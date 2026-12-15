@@ -62,6 +62,7 @@ typedef struct Road
 	const RoadSample* samples; // borrowed — owned by the Track, must outlive us
 	uint32_t count;
 	float* kappa;	// owned: smoothed signed horizontal curvature per sample (1/m)
+	float* line;   // lateral center of the polished groove, one value per sample
 	float ground_y; // off-corridor grass height: min sample pos.y - ROAD_GROUND_DROP
 	// Off-corridor grass fallback enabled (TRK1 v2 tracks only). v1 tracks
 	// keep the legacy behavior — off-corridor queries report on_road = 0 with
@@ -76,6 +77,9 @@ typedef struct RoadQuery
 {
 	b3Vec3 point;  // analytic surface point at the query's (u, lateral)
 	b3Vec3 normal; // unit surface normal (up-facing), continuous through banking
+	float half_width;
+	float line;
+	int kerb;
 	float lateral; // signed lateral offset from the centerline (m, + = left)
 	int on_road;   // |lateral| <= width/2 + ROAD_SHOULDER_W (kind == ASPHALT)
 	int kind;	   // ROAD_KIND_ASPHALT or ROAD_KIND_GRASS (query is total)
@@ -88,6 +92,10 @@ typedef struct RoadQuery
 // behavior bit-exactly). Returns 0 on success, <0 on alloc failure.
 int road_load( Road* r, const RoadSample* samples, uint32_t count, int grass_fallback );
 void road_free( Road* r );
+
+// Local multiplier on bristle friction. Inputs in m/s and [0,1] wetness.
+// Includes the driver's line, standing water, edge paint and kerbs.
+float road_wet_grip( const RoadQuery* q, float speed, float wetness );
 
 // Full deterministic O(S) scan for the nearest centerline sample. Used once
 // to bootstrap a wheel's incremental hint after create/reset.

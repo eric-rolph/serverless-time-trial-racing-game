@@ -12,6 +12,7 @@ export class Sim {
     if (!cachedModule) {
       const resp = await fetch("/api/sim/current");
       if (!resp.ok) throw new Error(`sim fetch failed: ${resp.status}`);
+      Sim.build = resp.headers.get("x-sim-hash") ?? "legacy";
       // Streaming compile overlaps download and compilation, but the engine
       // requires content-type application/wasm. Branch BEFORE touching the
       // body — a Response body is single-use.
@@ -23,14 +24,16 @@ export class Sim {
     return Sim.instantiate();
   }
 
-  /** Fresh instance from the cached module (used for the ghost car). */
-  static async instantiate() {
+  // Share compiled code with the replay worker, never live WASM memory.
+  static get module() { return cachedModule; }
+
+  static async instantiate(module = cachedModule) {
     const imports = {};
-    for (const im of WebAssembly.Module.imports(cachedModule)) {
+    for (const im of WebAssembly.Module.imports(module)) {
       if (im.kind !== "function") continue;
       (imports[im.module] ??= {})[im.name] = () => 0;
     }
-    const instance = await WebAssembly.instantiate(cachedModule, imports);
+    const instance = await WebAssembly.instantiate(module, imports);
     const sim = new Sim(instance.exports);
     if (sim.e.sim_abi_version() !== 1) throw new Error("sim ABI mismatch");
     return sim;
@@ -67,10 +70,13 @@ export class Sim {
     };
   }
 
-  loadTrack(trackBytes) {
+  loadTrack(trackBytes, wet = false) {
     const ptr = this.e.sim_alloc(trackBytes.length);
     new Uint8Array(this.e.memory.buffer, ptr, trackBytes.length).set(trackBytes);
     if (this.e.sim_load_track(ptr, trackBytes.length) !== 0) throw new Error("track load failed");
+    if (wet && !this.e.sim_set_wetness) throw new Error("Wet sessions require the latest practice physics");
+    this.wet = wet;
+    this.e.sim_set_wetness?.(Number(wet));
     this.e.sim_reset();
   }
 
@@ -84,9 +90,17 @@ export class Sim {
    *  Fills one of two persistent buffers in place, alternating per call —
    *  each returned object stays valid until the call after next. */
   state() {
-    const dv = new DataView(this.e.memory.buffer, this.e.sim_state_ptr(), 200);
+    const buffer = this.e.memory.buffer, ptr = this.e.sim_state_ptr();
+    if (this._view?.buffer !== buffer || this._view.byteOffset !== ptr) {
+      this._view = new DataView(buffer, ptr, 200);
+    }
+    const dv = this._view;
     this._stateFlip ^= 1;
-    const s = this._stateBufs[this._stateFlip];
+    return Sim.readFrame(dv, this._stateBufs[this._stateFlip]);
+  }
+
+  /** Decode a recorded snapshot without mutating a live WASM instance. */
+  static readFrame(dv, s) {
     s.tick = dv.getUint32(0, true);
     const p = s.pos;
     p[0] = dv.getFloat32(4, true); p[1] = dv.getFloat32(8, true); p[2] = dv.getFloat32(12, true);
@@ -128,6 +142,15 @@ export class Sim {
 
   /** Tire surface temperature °C (ABI 1.2 export; null on older binaries). */
   tireTemp(i) { return this.e.sim_tire_temp ? this.e.sim_tire_temp(i) : null; }
+
+  // Wheel-level forces come from the last integrated contact, in newtons.
+  // Absent channels on older kernels stay null instead of indicating no grip.
+  tireLoad(i) { return this.e.sim_tire_load?.(i) ?? null; }
+  tireCore(i) { return this.e.sim_tire_core?.(i) ?? null; }
+  tireUtilization(i) { return this.e.sim_tire_utilization?.(i) ?? null; }
+  tireGrip(i) { return this.e.sim_tire_grip?.(i) ?? null; }
+  tireFx(i) { return this.e.sim_tire_fx?.(i) ?? null; }
+  tireFy(i) { return this.e.sim_tire_fy?.(i) ?? null; }
 
   /** Crash-damage scalar (ABI 1.3 export; null on older binaries). Component
    *  0 = overall [0,1], 1 = steer loss [0,1], 2 = |front toe| rad,

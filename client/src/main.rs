@@ -22,7 +22,7 @@ use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use crate::input::{
-    detect_gamepads, parse_binding, KeyboardInput, SelectedInput, WheelConfig, WheelInput,
+    detect_gamepads, parse_binding, parse_shift_button, Binding, SelectedInput, WheelConfig, WheelInput,
 };
 use crate::laplog::LapLog;
 use crate::sim::{Sim, SimBackend, STATUS_ERROR, STATUS_LAP_COMPLETE, STATUS_LAP_INVALID};
@@ -77,6 +77,12 @@ struct RaceArgs {
     /// gilrs binding for brake (axis or trigger, e.g. lefttrigger2, leftz).
     #[arg(long, default_value = "lefttrigger2")]
     brake_axis: String,
+    /// Upshift paddle (RB). Use a gilrs button such as north, west, south or righttrigger.
+    #[arg(long, default_value = "righttrigger", value_parser = parse_shift_button)]
+    shift_up_button: gilrs::Button,
+    /// Downshift paddle (LB). Q/E also shift down/up in either input mode.
+    #[arg(long, default_value = "lefttrigger", value_parser = parse_shift_button)]
+    shift_down_button: gilrs::Button,
     /// Display name on the leaderboard (max 24 chars).
     #[arg(long, default_value = "anonymous")]
     name: String,
@@ -164,38 +170,55 @@ fn load_track_bytes(track: &Option<PathBuf>, server: &Option<String>) -> Result<
 }
 
 fn select_input(args: &RaceArgs) -> Result<SelectedInput> {
-    let config = WheelConfig {
+    let mut config = WheelConfig {
         steer: parse_binding(&args.steer_axis)
             .with_context(|| format!("unknown --steer-axis '{}'", args.steer_axis))?,
         throttle: parse_binding(&args.throttle_axis)
             .with_context(|| format!("unknown --throttle-axis '{}'", args.throttle_axis))?,
         brake: parse_binding(&args.brake_axis)
             .with_context(|| format!("unknown --brake-axis '{}'", args.brake_axis))?,
+        shift_up: Some(args.shift_up_button),
+        shift_down: Some(args.shift_down_button),
         ..WheelConfig::default()
     };
+
+    if args.input != Some(InputKind::Keyboard) {
+        let axes = [config.steer, config.throttle, config.brake];
+        if config.shift_up == config.shift_down {
+            bail!("choose distinct --shift-up-button and --shift-down-button values");
+        }
+        // Existing custom pedal bindings take priority over default bumpers.
+        for (direction, binding) in [("up", &mut config.shift_up), ("down", &mut config.shift_down)] {
+            if binding.is_some_and(|button| axes.contains(&Binding::Button(button))) {
+                eprintln!("shift {direction} button already drives an axis, use Q/E or remap --shift-{direction}-button");
+                *binding = None;
+            }
+        }
+    }
+    println!("shifting: Q/E down/up (LB/RB on a standard pad by default)");
 
     match args.input {
         Some(InputKind::Wheel) => {
             let w = WheelInput::new(config).map_err(|e| anyhow::anyhow!(e))?;
             println!("input: wheel/gamepad (forced)");
-            Ok(SelectedInput::Wheel(w))
+            Ok(SelectedInput::new(Some(w)))
         }
         Some(InputKind::Keyboard) => {
             println!("input: keyboard (forced) — WASD/arrows drive, space = handbrake");
-            Ok(SelectedInput::Keyboard(KeyboardInput::new()))
+            Ok(SelectedInput::new(None))
         }
         None => {
             let pads = detect_gamepads();
             if pads.is_empty() {
                 println!("input: keyboard (no gamepad detected) — WASD/arrows, space = handbrake");
-                Ok(SelectedInput::Keyboard(KeyboardInput::new()))
+                Ok(SelectedInput::new(None))
             } else {
                 println!("input: wheel/gamepad (detected: {})", pads.join(", "));
                 match WheelInput::new(config) {
-                    Ok(w) => Ok(SelectedInput::Wheel(w)),
+                    Ok(w) => Ok(SelectedInput::new(Some(w))),
                     Err(e) => {
                         eprintln!("wheel init failed ({e}); falling back to keyboard");
-                        Ok(SelectedInput::Keyboard(KeyboardInput::new()))
+                        Ok(SelectedInput::new(None))
                     }
                 }
             }

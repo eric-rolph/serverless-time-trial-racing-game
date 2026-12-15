@@ -2,3 +2,5 @@
 *.sh text eol=lf
 *.bin binary
 *.wasm binary
+*.blend binary
+*.woff2 binary

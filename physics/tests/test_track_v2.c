@@ -539,16 +539,17 @@ static void test_grass_drive( void )
 // 5. TERRAIN RAYCAST (docs/TERRAIN.md §2) — off-corridor wheels ride the real
 // static collision mesh via a straight-down ray (landscape only, props
 // excluded); ray miss falls back to the flat ground_y plane; on-corridor
-// behavior is bit-identical to the pre-raycast kernel (capture-compare); and
+// behavior is bit-identical to the flat-plane control (capture-compare); and
 // a v2 excursion log replays step==step==replay bit-identically.
 // ---------------------------------------------------------------------------
 
-// Captures for the Stribeck brush-tire kernel (re-captured after the
-// deliberate progressive Stribeck sliding transition landed in vehicle.c):
+// Reference captures after the load-dependent longitudinal relaxation change.
+// Verified against a separate build bypassing the off-corridor mesh ray:
+// grass retains the analytic flat ground_y surface for this control run.
 // straight full-throttle drive from spawn — 800 ticks on-corridor, and 2400
 // ticks with a lift to 40% throttle once pos.x > 50 for the excursion.
-#define CAPTURE_ONCORRIDOR_800 0x77d60661d50191b5ull
-#define CAPTURE_EXCURSION_MISS_2400 0x00b703c084c79a47ull
+#define CAPTURE_ONCORRIDOR_800 0xb54b530081c94c55ull
+#define CAPTURE_EXCURSION_MISS_2400 0xd9e7994901857c4dull
 
 static uint64_t v2_state_hash( void )
 {
@@ -593,7 +594,7 @@ static void test_terrain_raycast( void )
 {
 	// --- (a) On-corridor capture-compare: 800 ticks straight from spawn on a
 	// v2 track never leave the corridor, so the terrain ray never fires and
-	// the final hash must be BIT-IDENTICAL to the pre-raycast kernel — on the
+	// the final hash must be BIT-IDENTICAL to the flat-plane control — on the
 	// standard oval AND on the sloped oval (the extra off-corridor mesh and
 	// the SIM_CAT_MESH category bit must not perturb on-corridor physics). ---
 	{
@@ -611,7 +612,7 @@ static void test_terrain_raycast( void )
 		uint64_t h = v2_state_hash();
 		printf( "terrain raycast: on-corridor std hash %016llx (capture %016llx)\n", (unsigned long long)h,
 				(unsigned long long)CAPTURE_ONCORRIDOR_800 );
-		CHECK( h == CAPTURE_ONCORRIDOR_800, "on-corridor v2 drive bit-identical to pre-raycast capture (std oval)" );
+		CHECK( h == CAPTURE_ONCORRIDOR_800, "on-corridor v2 drive bit-identical to flat-plane capture (std oval)" );
 		free( blob );
 	}
 	{
@@ -629,7 +630,7 @@ static void test_terrain_raycast( void )
 		uint64_t h = v2_state_hash();
 		printf( "terrain raycast: on-corridor slp hash %016llx\n", (unsigned long long)h );
 		CHECK( h == CAPTURE_ONCORRIDOR_800,
-			   "on-corridor v2 drive bit-identical to pre-raycast capture (sloped oval)" );
+			   "on-corridor v2 drive bit-identical to flat-plane capture (sloped oval)" );
 		free( blob );
 	}
 

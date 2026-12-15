@@ -57,6 +57,20 @@ describe("leaderboard", () => {
     expect(top[0].ticks).toBe(33000);
   });
 
+  it("keeps the same player's rank and best time separate across physics revisions", async () => {
+    const kv = mockKV();
+    const player = "aa".repeat(32);
+    const previous = TRACK + "-1111111111111111", current = TRACK + "-2222222222222222";
+    await recordLap(kv, TRACK, entry(player, 24000));
+    await recordLap(kv, previous, entry(player, 26000));
+    await recordLap(kv, current, entry("bb".repeat(32), 28000));
+    const revision = await recordLap(kv, current, entry(player, 31000));
+    expect(revision).toEqual({ improved: true, rank: 2 });
+    expect((await topEntries(kv, current)).map(row => row.ticks)).toEqual([28000, 31000]);
+    expect((await topEntries(kv, previous)).map(row => row.ticks)).toEqual([26000]);
+    expect((await topEntries(kv, TRACK)).map(row => row.ticks)).toEqual([24000]);
+  });
+
   it("computes rank among existing entries", async () => {
     const kv = mockKV();
     await recordLap(kv, TRACK, entry("aa".repeat(32), 30000));

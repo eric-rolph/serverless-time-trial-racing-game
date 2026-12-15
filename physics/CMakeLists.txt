@@ -117,7 +117,15 @@ target_include_directories(harness_skidpad PRIVATE src)
 set_target_properties(harness_skidpad PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES)
 add_test(NAME skidpad COMMAND harness_skidpad)
 
+# Tire/road integration, brake release, telemetry and wet-session replay.
+add_executable(test_tire_dynamics tests/test_tire_dynamics.c tests/make_test_track.c)
+target_link_libraries(test_tire_dynamics PRIVATE sim)
+target_include_directories(test_tire_dynamics PRIVATE src)
+set_target_properties(test_tire_dynamics PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES)
+add_test(NAME tire_dynamics COMMAND test_tire_dynamics)
+
 if (UNIX)
+    target_link_libraries(test_tire_dynamics PRIVATE m)
     target_link_libraries(test_determinism PRIVATE m)
     target_link_libraries(test_vehicle PRIVATE m)
     target_link_libraries(test_tire PRIVATE m)

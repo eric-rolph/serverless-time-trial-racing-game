@@ -48,7 +48,7 @@ static int g_failures = 0;
 #define K_SPRING 60000.0f
 #define K_TIRE 200000.0f
 #define M_UNSPRUNG 22.0f
-#define REST_LENGTH 0.35f
+#define REST_LENGTH 0.31f
 #define WHEEL_RADIUS 0.33f
 #define GRAVITY 9.81f
 #define SUB_DT ( 0.0025f / 4.0f ) // 1600 Hz
@@ -62,8 +62,64 @@ static int g_failures = 0;
 
 #define DEG2RAD 0.017453293f
 
+// Exercise the real wheel loop at yaw=0 on a level floor. At zero chassis
+// speed there is no lateral velocity, so any relaxed lateral slip comes
+// exclusively from camber. Use the measured hub X rather than the slot name
+// as the oracle for all three side-dependent terms.
+static void test_wheel_sides( void )
+{
+	b3WorldDef wd = b3DefaultWorldDef();
+	b3WorldId world = b3CreateWorld( &wd );
+	b3BodyDef base = b3DefaultBodyDef();
+	base.position.y = -0.5f;
+	b3BodyId floor = b3CreateBody( world, &base );
+	b3ShapeDef shape = b3DefaultShapeDef();
+	shape.filter.categoryBits = SIM_CAT_TERRAIN;
+	b3BoxHull box = b3MakeBoxHull( 5.0f, 0.5f, 5.0f );
+	b3CreateHullShape( floor, &shape, &box.base );
+
+	Vehicle v;
+	b3Vec3 pos = { 0.0f, 0.825f, 0.0f };
+	vehicle_create( world, &v, pos, 0.0f );
+	float scrub[2];
+	for ( int front = 0; front < 2; ++front )
+	{
+		// Reverse just one front contact's longitudinal slip. The lateral
+		// trail term is even in that slip, so the difference isolates scrub.
+		float rack[2];
+		for ( int k = 0; k < 2; ++k )
+		{
+			vehicle_reset( world, &v, pos, 0.0f );
+			for ( int i = 0; i < SIM_WHEEL_COUNT; ++i )
+			{
+				v.wheels[i].travel = REST_LENGTH - ( i < 2 ? SPRUNG_FRONT_N : SPRUNG_REAR_N ) / K_SPRING;
+			}
+			v.wheels[front].omega = k ? 40.0f : -40.0f;
+			vehicle_update( world, &v, NULL, 0.0f, 0.0f, 0.0f, 0 );
+			rack[k] = v.rack_torque;
+		}
+		scrub[front] = 0.5f * ( rack[1] - rack[0] );
+		CHECK( v.wheels[front].wheel_center.x * scrub[front] > 0.0f,
+			   "forward tire force contributes positive rack demand on the left and negative on the right" );
+	}
+	CHECK( fabsf( scrub[0] + scrub[1] ) < 1.0e-4f, "equal longitudinal forces cancel across the front axle" );
+	for ( int i = 0; i < SIM_WHEEL_COUNT; ++i )
+	{
+		const WheelRuntime* w = &v.wheels[i];
+		float x = w->wheel_center.x;
+		CHECK( w->in_contact && w->load > 0.0f, "fixture has a loaded tire" );
+		CHECK( ( i & 1 ) ? x > 0.0f : x < 0.0f, "wheel positions retain the original right-first ABI" );
+		CHECK( i < 2 ? x * w->steer_angle > 0.0f : x * w->steer_angle < 0.0f,
+			   "front toe points outward and rear toe points inward" );
+		CHECK( x * w->sigma_y_rel < 0.0f, "static negative camber develops thrust toward the centerline" );
+	}
+	vehicle_destroy( &v );
+	b3DestroyWorld( world );
+}
+
 int main( void )
 {
+	test_wheel_sides();
 	// --- mass layout sanity: report the computed tensor + CoM ---
 	{
 		b3MassData md = vehicle_mass_data();
@@ -104,9 +160,9 @@ int main( void )
 		}
 
 		// The flat oval road is at y = 0 with a parabolic crown; the wheels
-		// sit ±0.8 m off the centerline of a 10 m road: crown = -25 mm *
-		// (2*0.8/10)^2 = -0.64 mm at the contact point.
-		const float crown = -0.025f * ( 1.6f / 10.0f ) * ( 1.6f / 10.0f );
+		// sit ±0.84 m off the centerline of a 10 m road: crown = -25 mm *
+		// (2*0.84/10)^2 = -0.706 mm at the contact point.
+		const float crown = -0.025f * ( 1.68f / 10.0f ) * ( 1.68f / 10.0f );
 		for ( int i = 0; i < SIM_WHEEL_COUNT; ++i )
 		{
 			int front = i < 2;
@@ -224,32 +280,32 @@ int main( void )
 		float settle_f = SPRUNG_FRONT_N / K_SPRING;
 		float settle_r = SPRUNG_REAR_N / K_SPRING;
 		float cam, cam_bump, toe;
-		vehicle_wheel_kinematics( 0, settle_f, &cam, &toe );
+		vehicle_wheel_kinematics( 1, settle_f, &cam, &toe );
 		printf( "front: camber %.3f deg, FL toe steer %+.4f deg at settle\n", (double)( cam / DEG2RAD ),
 				(double)( toe / DEG2RAD ) );
 		CHECK( fabsf( cam - ( -1.5f * DEG2RAD ) ) < 0.05f * DEG2RAD, "front static camber -1.5 deg at settle" );
 		CHECK( fabsf( toe - ( 0.05f * DEG2RAD ) ) < 0.005f * DEG2RAD,
 			   "FL toe-out steers the left wheel left (+0.05 deg)" );
-		vehicle_wheel_kinematics( 0, settle_f + 0.025f, &cam_bump, &toe );
+		vehicle_wheel_kinematics( 1, settle_f + 0.025f, &cam_bump, &toe );
 		CHECK( fabsf( ( cam_bump - cam ) - ( -1.0f * DEG2RAD ) ) < 0.01f * DEG2RAD,
 			   "front camber gains -1.0 deg per 25 mm compression" );
 		CHECK( cam_bump < cam, "camber more negative with compression (front)" );
 
-		vehicle_wheel_kinematics( 2, settle_r, &cam, &toe );
+		vehicle_wheel_kinematics( 3, settle_r, &cam, &toe );
 		printf( "rear: camber %.3f deg, RL toe steer %+.4f deg at settle\n", (double)( cam / DEG2RAD ),
 				(double)( toe / DEG2RAD ) );
 		CHECK( fabsf( cam - ( -1.0f * DEG2RAD ) ) < 0.05f * DEG2RAD, "rear static camber -1.0 deg at settle" );
 		CHECK( fabsf( toe - ( -0.15f * DEG2RAD ) ) < 0.005f * DEG2RAD,
 			   "RL toe-in steers the left-rear wheel right (-0.15 deg)" );
 		float toe_bump;
-		vehicle_wheel_kinematics( 2, settle_r + 0.025f, &cam_bump, &toe_bump );
+		vehicle_wheel_kinematics( 3, settle_r + 0.025f, &cam_bump, &toe_bump );
 		CHECK( cam_bump < cam, "camber more negative with compression (rear)" );
 		CHECK( fabsf( ( toe_bump - toe ) - ( -0.10f * DEG2RAD ) ) < 0.01f * DEG2RAD,
 			   "rear bump toe: +0.10 deg toe-in per 25 mm (left wheel steers right)" );
 
 		// Mirroring: the right wheel's toe steer is the negation.
 		float cam_r, toe_r;
-		vehicle_wheel_kinematics( 3, settle_r, &cam_r, &toe_r );
+		vehicle_wheel_kinematics( 2, settle_r, &cam_r, &toe_r );
 		CHECK( cam_r == cam && toe_r == -toe, "right wheel mirrors toe, same camber" );
 	}
 

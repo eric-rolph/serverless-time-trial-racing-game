@@ -48,7 +48,7 @@ sim_ffb_torque() -> f32                   // ABI 1.1: steering rack torque (Nm)
                                           // for FFB — output-only, never affects
                                           // simulation state or hashes
 sim_tire_temp(wheel: u32) -> f32          // ABI 1.2: tire surface temp (°C),
-                                          // wheel 0-3 (FL FR RL RR); output-only
+                                          // wheel 0-3 (same slots as SimStateV1); output-only
 sim_damage(component: u32) -> f32         // ABI 1.3: deterministic crash damage,
                                           // component 0 = overall [0,1],
                                           // 1 = steer loss [0,1], 2 = |front toe| rad,
@@ -64,7 +64,21 @@ sim_rpm() -> f32                          // ABI 1.4: engine speed (rpm) for HUD
 sim_gear() -> i32                         // ABI 1.4: engaged gear, 0 = reverse,
                                           // 1..6. Reports the outgoing gear during
                                           // a shift. Output-only. No world → 1.
+sim_set_wetness(wetness: f32)            // ABI 1.5: 0 dry to 1 wet, practice
+sim_tire_load(wheel: u32) -> f32         // normal load, N
+sim_tire_fx(wheel: u32) -> f32           // mean forward force, N
+sim_tire_fy(wheel: u32) -> f32           // mean leftward force, N
+sim_tire_utilization(wheel: u32) -> f32  // fraction of local peak, 0..1
+sim_tire_grip(wheel: u32) -> f32         // thermal multiplier alone, 0.88..1
+sim_tire_core(wheel: u32) -> f32         // carcass temperature, °C
 ```
+
+Set the practice condition after loading a track and before the first tick.
+Reset and replay preserve the setting. Loading any track restores dry
+conditions. LAPLOG v1 does not encode wetness, so practice must store that
+context separately. The weekly referee uses the default dry condition.
+The additional telemetry functions return zero before loading a world or
+for an invalid wheel. The packed state layout is unchanged.
 
 ### 1.2 `SimStateV1` (packed, little-endian, fixed offsets)
 
@@ -80,6 +94,8 @@ sim_gear() -> i32                         // ABI 1.4: engaged gear, 0 = reverse,
 | 188    | f32       | lap progress [0,1] |
 | 192    | u32       | checkpoint mask |
 | 196    | u32       | lap_time_ticks (valid on completion) |
+
+**Driver-relative wheel labels.** The two front hubs precede the two rear hubs. The ABI order is FR, FL, RR, RL. Local +X points left when looking along +Z with +Y up. The browser projects the front axle onto that axis to label the HUD and CSV. Keep raw state, temperature and replay slots in their original order. Toe, camber and split-grip rack torque now follow this same convention. The correction changes replay hashes, so record keys include the physics build.
 
 Total size: 200 bytes. The client copies this out every tick and keeps
 previous+current for α-interpolation.
@@ -104,7 +120,7 @@ the client submits it, the validator recomputes it after replay; mismatch ⇒ re
 
 - `TICK_RATE = 400` Hz. `DT = 0.0025f` — a single float literal defined once in
   `physics/include/sim/sim.h`. Never computed as `1.0/400.0` at runtime.
-- `steer`: i16, −32767..32767 ⇒ −1.0..1.0 (full left..full right at max lock)
+- `steer`: i16, −32767..32767 ⇒ −1.0..1.0 (full right..full left at max lock)
 - `throttle`: u16, 0..65535 ⇒ 0.0..1.0
 - `brake`: u16, 0..65535 ⇒ 0.0..1.0
 - `flags`: u16 bitfield — bit 0 = handbrake; bit 1 = shift up; bit 2 = shift
@@ -187,12 +203,14 @@ validation still bounds). Flags are stored with the leaderboard entry for audit.
 
 ## 7. Leaderboard (Cloudflare KV, binding `LEADERBOARD`)
 
-- Entry: `lb:{track_hash_hex}:{lap_ticks zero-padded to 8}:{pubkey_hex[:16]}`
+- The event key is `{track_hash_hex}-{sim_hash_hex}` on the current referee. The `x-event-hash` header identifies the active key for queued replay validation. Older track-only records stay separate.
+- Entry: `lb:{event}:{lap_ticks zero-padded to 8}:{pubkey_hex[:16]}`
   → JSON `{ pubkey, name, ticks, ms, submittedAt, flags }`
   KV list is lexicographic ⇒ prefix scan returns ascending lap times for free.
-- Personal best: `best:{track_hash_hex}:{pubkey_hex}` → ticks. New entry written
+- Personal best: `best:{event}:{pubkey_hex}` → ticks. New entry written
   only on improvement; the superseded `lb:` key is deleted.
-- `GET /api/leaderboard?track=<hex>` → top 100 JSON.
+- Replay input is stored at `log:{event}:{pubkey_hex[:16]}`.
+- `GET /api/leaderboard?track=<hex>` → top 100 JSON with track and simulation hashes.
 - `GET /api/track/current` → active track.bin (binary) + `x-track-hash` header.
 
 ## 8. Track data: `TRK1` (little-endian)

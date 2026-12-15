@@ -147,10 +147,21 @@ uint32_t sim_lap_time_ticks( void );
 // reads never affect simulation or hashes. Added in ABI 1.1; hosts may ignore.
 float sim_ffb_torque( void );
 
-// Tire tread surface temperature (deg C) for wheel 0-3 (FL FR RL RR); out of
+// Tire tread surface temperature (deg C) for wheel 0-3 (FR FL RR RL); out of
 // range (or no loaded world) returns 0. Output-only — reads never affect
 // simulation or hashes. Added in ABI 1.2 (additive); hosts may ignore.
 float sim_tire_temp( uint32_t wheel );
+
+// Optional ABI 1.5. Set the practice condition AFTER loading a track.
+// A new track is dry. Reset and replay preserve wetness (0 dry, 1 wet).
+void sim_set_wetness( float wetness );
+// Read-only telemetry. No world or invalid wheel index returns 0.
+float sim_tire_load( uint32_t wheel );        // vertical reaction, N
+float sim_tire_fx( uint32_t wheel );          // mean force along wheel, N (+forward)
+float sim_tire_fy( uint32_t wheel );          // mean force across wheel, N (+left)
+float sim_tire_utilization( uint32_t wheel ); // fraction of estimated local peak, 0..1
+float sim_tire_grip( uint32_t wheel );        // thermal multiplier alone, 0.88..1
+float sim_tire_core( uint32_t wheel );        // carcass temperature, deg C
 
 // Deterministic crash-damage readout (docs/SOFTBODY.md Phase 2) for the HUD:
 //   component 0 → overall damage (0..1)

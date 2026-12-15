@@ -22,10 +22,17 @@ const kvPut = (key, value) =>
 const kvDelete = (key) => fetch(`${KV}/values/${encodeURIComponent(key)}`, { method: "DELETE", headers: AUTH });
 
 // ---- canonical binaries from the deployment itself --------------------------
-const simBytes = new Uint8Array(await (await fetch(`${WORKER}/api/sim/current`)).arrayBuffer());
+const simResp = await fetch(`${WORKER}/api/sim/current`);
+const simBytes = new Uint8Array(await simResp.arrayBuffer());
 const trackResp = await fetch(`${WORKER}/api/track/current`);
 const trackBytes = new Uint8Array(await trackResp.arrayBuffer());
 const trackHashHex = trackResp.headers.get("x-track-hash");
+// A sweeper can run before a rollout. Use the active referee's key space.
+const eventKey = trackResp.headers.get("x-event-hash") ?? trackHashHex;
+if (!trackResp.ok || !simResp.ok || !trackHashHex ||
+    simResp.headers.get("x-event-hash") !== trackResp.headers.get("x-event-hash")) {
+  throw new Error("Referee assets unavailable or changed during download. Retry before reading the queue.");
+}
 const module = new WebAssembly.Module(simBytes);
 console.log(`canonical: sim=${simBytes.length}B track=${trackBytes.length}B hash=${trackHashHex}`);
 
@@ -56,6 +63,7 @@ console.log(`${pending.length} pending submission(s)`);
 for (const { name: key } of pending) {
   try {
     const entry = await (await kvGet(key)).json();
+    if (entry.event && entry.event !== eventKey) throw new Error("track or simulation changed");
     const log = b64decode(entry.logB64);
     const dv = new DataView(log.buffer, log.byteOffset, log.byteLength);
     const tickCount = dv.getUint32(16, true);
@@ -83,17 +91,17 @@ for (const { name: key } of pending) {
 
     // Personal-best dedupe + leaderboard write (mirrors worker/src/leaderboard.ts).
     const pubkeyHex = Buffer.from(pubkey).toString("hex");
-    const bestKey = `best:${trackHashHex}:${pubkeyHex}`;
+    const bestKey = `best:${eventKey}:${pubkeyHex}`;
     const bestResp = await kvGet(bestKey);
     const prevTicks = bestResp.ok ? parseInt(await bestResp.text(), 10) : Infinity;
     if (lapTicks < prevTicks) {
       await kvPut(
-        `lb:${trackHashHex}:${pad8(lapTicks)}:${pubkeyHex.slice(0, 16)}`,
+        `lb:${eventKey}:${pad8(lapTicks)}:${pubkeyHex.slice(0, 16)}`,
         JSON.stringify({ pubkey: pubkeyHex, name: entry.name, ticks: lapTicks, ms: Math.round((lapTicks * 1000) / 400), submittedAt: entry.submittedAt, flags: entry.flags ?? [] }),
       );
       await kvPut(bestKey, String(lapTicks));
-      await kvPut(`log:${trackHashHex}:${pubkeyHex.slice(0, 16)}`, Buffer.from(log)); // replay viewer
-      if (Number.isFinite(prevTicks)) await kvDelete(`lb:${trackHashHex}:${pad8(prevTicks)}:${pubkeyHex.slice(0, 16)}`);
+      await kvPut(`log:${eventKey}:${pubkeyHex.slice(0, 16)}`, Buffer.from(log)); // replay viewer
+      if (Number.isFinite(prevTicks)) await kvDelete(`lb:${eventKey}:${pad8(prevTicks)}:${pubkeyHex.slice(0, 16)}`);
       console.log(`ACCEPTED ${key}: ${entry.name} ${(lapTicks / 400).toFixed(3)}s (PB)`);
     } else {
       console.log(`accepted ${key}: ${entry.name} — slower than PB, not listed`);

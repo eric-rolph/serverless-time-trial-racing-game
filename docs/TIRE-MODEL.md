@@ -1,104 +1,79 @@
-# Physically-based tire model — discretized brush / contact-patch model
+# AR-01 tire model
 
-Replaces the Pacejka Magic Formula (ADR-007) with a first-principles model in
-the spirit of rFactor 2's CPM and iRacing's NTM: instead of telling the tire
-how to behave via a pre-recorded curve, we build the contact patch out of
-mathematical bristles and let grip — and its loss — emerge from the forces.
-(Scope honesty: this is a quasi-static brush model with a two-node thermal
-layer, not a carcass FEM or polymer-chemistry simulation. It reproduces the
-*behaviors* that matter for feel: load-dependent patch growth, combined-slip
-friction sharing, the pneumatic-trail collapse that makes steering go light at
-the limit, and temperature-dependent grip. Wear is out of scope for 1–3 minute
-time trials.)
+The chassis integrates at 400 Hz. Each of the four corners runs four fixed
+substeps per tick for vertical load, slip, shared contact force, temperature
+and wheel rotation. The controller, track and replay all use the same kernel.
+This is a reduced-order brush model with two thermal nodes. It has no wear,
+inflation pressure, local tread damage or finite-element carcass model.
 
-## 1. The brush model (per wheel, per 400 Hz tick)
+## 1. The brush model
 
-The contact patch is a strip of `N = 16` bristle elements (fixed count —
-determinism) spanning length `2a` along the rolling direction.
+The normal force `Fz` comes from the tire spring and damper, including the
+effects of the suspension, anti-roll bars and road height. Positive wheel
+forces point forward and left. A contact with no load loses its shear state
+and transmits zero force.
 
-- **Patch half-length** grows with load: `a = a0 * sqrt(Fz / Fz0)`
-  with `a0 = 0.075 m`, `Fz0 = 3500 N`.
-- **Pressure distribution** is parabolic (standard brush assumption):
-  `q(ξ) = (3 Fz / 4a) * (1 − ξ²)`, ξ ∈ [−1, 1] across the patch.
-- **Slip vector** (dimensionless): `σ = (σx, σy)` with `σx = slip_ratio`
-  (already computed from ω·r vs v_long) and `σy = tan(slip_angle)`
-  (use `v_lat/denom` directly — it already is that tangent).
-- A bristle entering the patch sticks to the road; by the time it reaches
-  position `x` from the leading edge its deflection is `δ = σ · x`, giving
-  force density `f_adh(x) = cp · |σ| · x` along σ̂ (bristle stiffness
-  `cp` per unit length², tuned below).
-- The bristle **breaks away** where adhesion exceeds the local friction
-  budget: `cp·|σ|·x > μs(T)·q(x)`. From there to the trailing edge it
-  **slides**: `f_slide(x) = μk(T)·q(x)` along σ̂, with `μk = 0.85·μs` —
-  this static/kinetic gap is what makes the force *fall* past the peak
-  rather than plateau.
-- Sum the N elements: `Fx = Σ f·σ̂x·w`, `Fy = Σ f·σ̂y·w`, and the moment
-  about the patch center `Mz = Σ f·σ̂y·(x − a)·w`.
+- The contact strip has 16 elements and half-length
+  `a = 0.075 sqrt(Fz/3500)` metres. The pressure profile is
+  `q(ξ) = 3 Fz (1 − ξ²) / (4a)`, with `ξ = x/a − 1` and `x` measured from
+  the leading edge.
+- Raw longitudinal slip is `(ωr − v_long)/max(|v_long|, 0.8)`, clamped
+  to ±4. The lateral target is `−v_lat/max(|v_long|, 0.8)` plus the camber
+  contribution. Both components relax before entering the brush.
+- The elastic force density is `6.55e6 |σ| x`. It acts along the relaxed
+  slip vector. When it exceeds `μs q`, the local coefficient falls from
+  static friction toward `μk = 0.72 μs` according to
+  `μk + (μs − μk)/(1 + 1.9 excess)` with
+  `excess = (elastic − μs q)/(μs q + 1)`.
+- `μs = 1.325 μT μload μsurface`. The load term
+  `clamp(1 − 0.19 (Fz − 3500)/3500, 0.70, 1.15)` reduces axle grip under
+  load transfer. The warm paired peak drops by about 3.5% when 1.5 kN
+  shifts between two 3.5 kN tires. Wetness and off-track material affect
+  `μsurface`. See [Road surface §7](ROAD-SURFACE.md#7-wet-practice).
 
-**Pneumatic trail is not a formula — it's the output**:
-`t_p = −Mz / Fy` (guard Fy ≈ 0). At small slip the adhesion force ramps
-linearly toward the rear of the patch → centroid sits behind center → large
-trail. As slip grows, the rear of the patch slides (force capped, centroid
-marches forward) → trail shrinks → **Self-Aligning Torque collapses exactly
-when front grip peaks**. That collapse IS the understeer cliff in the wheel.
+Summing the strip gives one force vector shared by braking and cornering.
+The ratio of its first moment about the center to its magnitude gives the
+pneumatic trail, positive toward the rear of the patch.
 
-Combined slip needs no friction-ellipse hack: longitudinal and lateral demand
-share one budget through the vector treatment.
+## 2. Thermal layer
 
-**Base friction**: `μs0 = 1.05` (scaled by the thermal factor below).
-**Stiffness tuning**: `cp` such that cornering stiffness `Cα = 2·cp·a₀²`
-puts the lateral peak near 6–8° slip at Fz0: `cp ≈ 7.5e6 N/m²` as a starting
-point; validate with the sweep test (§4) and adjust.
+Both surface and core start at 25 °C. Dissipated power is
+`P = max(0, Fx (ωr − v_long) − Fy v_lat)`. During a reversal, a returning
+component can cancel work on another axis. Taking the absolute value on
+each axis would heat a tire as it returned energy.
 
-## 2. Thermal layer (two nodes per tire)
+The surface receives `P / 3000` °C/s. It exchanges heat with ambient air
+at `0.008 (1 + 0.05 v)` per second and with the core at 0.006 per second.
+The core follows the surface at 0.002 per second. Contact adds exchange
+with 30 °C pavement at 0.02 per second and, in the wet, with ambient water
+at `wetness (0.025 + 0.002 min(v,55))` per second. Speed is in m/s.
 
-State per tire: `T_surf`, `T_core` (°C), init at ambient `T_amb = 25`.
+The grip multiplier `μT = clamp(1 − 0.000025 (Tsurf − 85)², 0.88, 1)`
+is 0.91 at 25 and 145 °C. Thermal and slip state influence the replay hash
+through the forces.
 
-- Friction power into the surface:
-  `P = |Fx·v_slip_x| + |Fy·v_slip_y|` where `v_slip_x = ω·r − v_long`,
-  `v_slip_y = v_lat`.
-- `dT_surf = [P/C_s − h_conv·(1 + 0.05·v)·(T_surf−T_amb) − h_int·(T_surf−T_core)] · dt`
-- `dT_core = [h_int2·(T_surf − T_core)] · dt`
-- Grip factor: `μ_T = clamp(1 − k_T·(T_surf − T_opt)², 0.80, 1.00)` with
-  `T_opt = 85 °C`, `k_T` chosen so 25 °C (cold) ⇒ ≈ 0.85 and 145 °C ⇒ ≈ 0.85.
-  Cold tires grip less and snap earlier; a lap of work brings them in.
-- Constants (`C_s ≈ 9000 J/K`, `h_conv ≈ 0.04 /s`, `h_int ≈ 0.02 /s`,
-  `h_int2 ≈ 0.006 /s`) are starting points — tune so the surface reaches
-  ~70–90 °C after one hard lap (~60 s) and doesn't run away by lap three.
+## 3. Steering feedback
 
-All state is plain floats advanced with `SIM_DT` — deterministic by
-construction. Same input log ⇒ same temperatures ⇒ same grip ⇒ same hash.
+`rack = Σfront [Fy (trail + 0.025) + side Fx 0.008] / 13`
 
-## 3. FFB: SAT from the model, not a heuristic
+Side is +1 on the left and −1 on the right. Symmetric braking cancels at
+the rack. Trail falls as the patch starts sliding. A small negative
+pneumatic trail is possible around the peak while the mechanical caster
+term remains positive. The output is a simulated command at the rim.
+It cannot establish physical wheel torque or latency.
 
-Rack torque (existing `sim_ffb_torque()` export, same signature):
+## 4. Validation
 
-`rack = Σ_front [ Fy·(t_p_emergent + caster_trail) + s_i·Fx·scrub_radius ] / steering_ratio`
+`test_tire` measures a 3,990 N peak at 7.75° on a warm 3,500 N contact.
+Lateral force at 15° falls 8.54% below peak. Trail at 1°, 8° and 15° is
+20.46, −2.19 and −1.47 mm respectively. The tests check force, trail,
+cold grip, lateral relaxation, combined slip and load sensitivity.
 
-where `s_i` is the per-wheel mirror sign (+1 left, −1 right): the scrub moment
-arm mirrors about the kingpin between the two front wheels, so symmetric
-braking Fx produces equal and opposite kingpin moments that cancel at the rack
-(only left/right brake-force asymmetry tugs the wheel).
-
-Delete the old canned trail-collapse tunables (`ffb_trail0`,
-`ffb_trail_falloff`); keep `caster_trail = 0.025 m`, `scrub_radius = 0.008 m`,
-`steering_ratio = 13`. Kerb strikes already arrive through suspension load
-spikes → patch load → force → rack. No canned effects anywhere.
-
-## 4. Validation gates (all must pass)
-
-1. Existing `test_determinism` (2×8000 ticks, identical hashes) — unchanged.
-2. Existing `test_vehicle` sanity + closed-loop oval lap — retune the test's
-   expectations only if physically justified (cold tires are slower).
-3. NEW `test_tire`: pure-α sweep at Fz0, warm tire (force T_surf = T_opt):
-   - `Fy` peaks between 5° and 9° slip angle;
-   - peak `|Fy|` within [0.95, 1.10]·μs0·Fz0;
-   - `Fy` at 15° is 5–20 % below peak (kinetic drop-off);
-   - pneumatic trail at 1° > trail at 8° > trail at 15° ≥ 0-ish
-     (monotonic collapse through the peak);
-   - combined test: at σx = 0.10, lateral peak drops vs pure-α (budget sharing).
-4. Wasm smoke + `tools/autopilot_lap.mjs` completes a lap on
-   `assets/tracks/dev/track.bin` (use `--target-speed 18`; cold tires).
+`test_tire_dynamics` rotates 5,400 combined braking and turning inputs
+through two grip levels and nine loads. It also checks thermal power
+signs, 45 free-wheel stability cases, release from lock, local wet grip,
+wet replay and telemetry. `node physics/tests/wasm_smoke.mjs` verifies
+step and replay hashes in dry and wet conditions in the compiled module.
 
 ## 4b. Skidpad retuning (2026-07-08, after real-rig feedback)
 
@@ -119,36 +94,53 @@ After: breakaway 89.9 km/h (1.04 g) cold or warm, outside-front peaks 125 °C,
 still front-limited at the absolute limit (stable). Autopilot lap on the
 archetype track: 65.4 s → 57.6 s at its original target pace.
 
-## 5. Notes
+## 5. Wheel telemetry
 
-- `sPacejka` and its tunables are removed with the ADR-007 force path;
-  wheel-spin dynamics, brakes, drivetrain, suspension raycast stay as-is.
-- SimStateV1 layout and all existing exports are UNCHANGED (ABI stays 1.x).
-  Tire temperatures are internal state for now (HUD export is future work).
-- Slip-angle/-ratio fields in SimStateV1 keep their meaning.
-- Physics change ⇒ new binary ⇒ new lap times; the leaderboard rotates with
-  the next track seed at deploy.
+The packed ABI still reports raw kinematic slip. Additive getters expose
+surface and core temperatures, applied mean patch forces, final substep
+load and thermal grip. Utilization is the substep mean of
+`clamp(|F| / (0.8604 μs Fz), 0, 1)`. The denominator estimates the
+combined peak from the reference sweep. A sliding tire can read below
+100% because its force has dropped below peak. Use slip to detect a lock.
+These channels are read-only and do not change replay results.
 
-## 6. Drivetrain-wave addendum (2026-07-09, docs/DRIVETRAIN.md §5)
+## 6. Slip relaxation
 
-Two additions to the tire pipeline, implemented in `physics/src/vehicle.c`
-and gated in `tests/test_tire.c`:
+The lateral time constant is `min(0.3 / v, 0.05)` seconds, where `v`
+is longitudinal speed with the numerical floor above. Using that same
+lag on longitudinal slip left a braking force active as a released wheel
+reached rolling speed, accelerating it well past the road speed.
 
-- **Load sensitivity** inside `vehicle_brush_patch_mu`:
-  `μ_s(Fz) = μ_s0 · clamp(1 − k_load·(Fz − Fz0)/Fz0, 0.70, 1.15)` with
-  `k_load = 0.07`. At `Fz == Fz0` the factor is exactly 1.0f (IEEE identity),
-  so all reference-load sweeps in §4.3 are bit-identical. A ±1.5 kN
-  transferring axle pair now makes ~1.2 % less total peak force than the
-  untransferred pair — roll stiffness distribution became a real balance
-  lever (that is the ARBs' whole point).
-- **Slip relaxation** (`vehicle_slip_relax`, per-wheel state
-  `sigma_x_rel`/`sigma_y_rel` in WheelRuntime): first-order lag on the slip
-  vector fed to the patch, `τ = min(L/|v|, 50 ms)` with `L = 0.3 m`,
-  integrated at the 1600 Hz substep. Step-input force builds over ~L/v and
-  converges to the unrelaxed steady state within 0.5 % (measured: ~5τ);
-  exported slip_ratio/slip_angle stay the RAW kinematic values.
-- **Patch grip re-tune**: `brush_mu_s` 1.48 → 1.55 (patch-level peak
-  1.023 → 1.071·μ_s0·Fz0, still inside the §4.3 [0.95, 1.10] gate). The
-  load sensitivity above costs ~3–5 % of in-situ grip under lateral
-  transfer; DRIVETRAIN.md §5 mandates a balance re-tune to a 1.05–1.10 g
-  skidpad and this is the knob that keeps the §4.3 gates green.
+For the longitudinal update let `C = 2 cp a²` be the initial brush slope,
+`R = C r²/I` the free-wheel response coefficient, `r = 0.33 m` and
+`I = 1.2 kg m²`. The model uses a reference longitudinal length of
+0.16 m, comparable with the full 0.15 m nominal contact strip. It adds
+the wheel feedback rate to the contact renewal rate.
+
+```
+vx = max(v, dt R / 2.70)
+1/τx = vx / 0.16 + R / vx
+σx += dt / (τx + dt) (target_x v / vx − σx)
+```
+
+The denominator floor bounds the discrete wheel gain at low speed and
+high load. The update is backward Euler on the longitudinal lag at the
+current wheel speed. The applied force then changes angular velocity
+through reaction torque. The driven axle can carry additional reflected
+inertia. This calibration uses the free-wheel inertia for the lag.
+
+The native test accelerates on a 9 km radius flat circle, applies full
+brakes for 0.4 s, then releases. Overshoot is the maximum positive raw
+slip of the right front during the following half second. Recovery is the
+first time after which absolute slip stays within 4%.
+
+| Starting speed | Previous overshoot | Current overshoot | Previous recovery | Current recovery |
+|---|---:|---:|---:|---:|
+| 10 m/s | 140.59% | 3.14% | 382.5 ms | 20 ms |
+| 20 m/s | 39.20% | 1.94% | 145 ms | 42.5 ms |
+| 30 m/s | 16.08% | 1.08% | 105 ms | 62.5 ms |
+
+The comparison uses the previous build at `bda8ecf` and identical
+controls. Speeds at release differ slightly. These are internal regression
+measurements on the AR-01. They do not establish agreement with a
+different simulator or with physical tire data.

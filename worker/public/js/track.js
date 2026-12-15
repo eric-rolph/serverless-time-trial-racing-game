@@ -10,7 +10,7 @@
 //   • 3D sculpted 5-profile sawtooth chamfered FIA kerbs with 512×256 concrete/scuff PBR maps;
 //   • Weathered FIA track-limit lines, straightaway verge accents, checkered start/finish strip,
 //     staggered F1 starting grid boxes, and multi-tone mowed alpine turf + grass normal map;
-//   • Crisp F1 broadcast-style Minimap with racing stroke, checkered start bar, glow beacon & ghost.
+//   • Crisp F1 broadcast-style Minimap with racing stroke, checkered start bar, heading chevron & ghost.
 import * as THREE from "../vendor/three.module.js";
 
 export function parseTrack(buf) {
@@ -68,6 +68,103 @@ export function fnv1a64(bytes) {
 
 const v3 = (a) => new THREE.Vector3(a[0], a[1], a[2]);
 
+// An indexed loop such as the road or a mountain range surrounds the
+// camera, so whole-object frustum culling never rejects it. Bound short spans
+// using the actual faces and skip the longest run outside the current view.
+// Repeating the index stream permits a draw across the seam without splitting
+// a mesh or uploading new buffers as the camera turns. Vertices stay shared.
+export function cullIndexedLoop(mesh, facesPerSpan) {
+  const geo = mesh.geometry, position = geo.attributes.position;
+  const indices = geo.index.array, count = indices.length;
+  if (!Number.isInteger(facesPerSpan) || facesPerSpan < 1) throw new RangeError("Invalid span size");
+  const step = 3 * facesPerSpan;
+  if (count <= step) return mesh;
+  const spans = [];
+  const v = new THREE.Vector3();
+  for (let first = 0; first < count; first += step) {
+    const end = Math.min(first + step, count);
+    const box = new THREE.Box3();
+    for (let i = first; i < end; ++i) box.expandByPoint(v.fromBufferAttribute(position, indices[i]));
+    spans.push({ first, end, box: box.expandByScalar(.05) });
+  }
+  const doubled = new indices.constructor(count*2);
+  doubled.set(indices);
+  doubled.set(indices, count);
+  geo.setIndex(new THREE.BufferAttribute(doubled, 1));
+  geo.setDrawRange(0, count);
+  const frustum = new THREE.Frustum(), clip = new THREE.Matrix4();
+  function select(camera) {
+    clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).multiply(mesh.matrixWorld);
+    frustum.setFromProjectionMatrix(clip);
+    let first = -1, end = 0, gap = 0, start = 0;
+    for (const span of spans) {
+      if (!frustum.intersectsBox(span.box)) continue;
+      if (first < 0) first = span.first;
+      else if (span.first - end > gap) {
+        gap = span.first - end;
+        start = span.first;
+      }
+      end = span.end;
+    }
+    if (first < 0) geo.setDrawRange(0, 0);
+    else if (first + count - end >= gap) geo.setDrawRange(first, end-first);
+    else geo.setDrawRange(start, count-gap);
+  }
+  // Each pass sees its own projection, including the road reflection’s
+  // oblique near plane and the off-axis view used on the starting grid.
+  mesh.onBeforeRender = (_renderer, _scene, camera) => select(camera);
+  mesh.onBeforeShadow = (_renderer, _mesh, _camera, shadowCamera) => select(shadowCamera);
+  return mesh;
+}
+
+const roadH = f => 0.005 - 0.025 * f * f;
+
+// One mesh for all the arrows. Each follows the recorded car's first
+// passage through a station, projected onto the asphalt crown.
+export function buildReferenceLine(track, graph, finish = 1) {
+  const pos = [], colors = [];
+  const drive = new THREE.Color(0x4fffea), lift = new THREE.Color(0xffce48);
+  const hard = new THREE.Color(0xff4036);
+  const n = graph.tick.length - 1;
+  const point = new THREE.Vector3(), up = new THREE.Vector3();
+  const side = new THREE.Vector3(), tangent = new THREE.Vector3();
+  const shape = [[-.49,-1], [0,.28], [0,.96], [-.49,-.31], [0,.28], [.49,-1], [.49,-.31], [0,.96]];
+  const indices = [0,1,2, 2,3,0, 4,5,6, 6,7,4];
+  for (let i = 2; i < track.S * finish; i += 2) {
+    const index = Math.max(1, Math.round(i * n / track.S));
+    const c = track.center[i];
+    tangent.fromArray(track.tangent[i]);
+    up.fromArray(track.up[i]);
+    side.crossVectors(up, tangent).normalize();
+    const hw = track.width[i] / 2;
+    const offset = THREE.MathUtils.clamp(side.x * (graph.x[index] - c[0]) +
+      side.z * (graph.z[index] - c[2]), 1 - hw, hw - 1);
+    const color = graph.brake[index] > .32 ? hard : graph.brake[index] > .04 ? lift : drive;
+    for (const j of indices) {
+      const [lateral, ahead] = shape[j];
+      const x = offset + lateral;
+      point.fromArray(c).addScaledVector(side,x).addScaledVector(tangent,ahead)
+        .addScaledVector(up, roadH(x / hw) + .032);
+      pos.push(point.x,point.y,point.z);
+      colors.push(color.r,color.g,color.b);
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.Float32BufferAttribute(pos,3));
+  geometry.setAttribute("color", new THREE.Float32BufferAttribute(colors,3));
+  const material = new THREE.MeshBasicMaterial({
+    side:THREE.DoubleSide, vertexColors:true, transparent:true, opacity:.76,
+    depthWrite:false, toneMapped:false, polygonOffset:true, polygonOffsetFactor:-2, polygonOffsetUnits:-3,
+  });
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.name = "Reference line";
+  mesh.userData.showAhead = progress => {
+    const first = Math.max(0, Math.floor(progress * track.S / 2)) * indices.length;
+    geometry.setDrawRange(first, Math.max(0, Math.min(26 * indices.length, pos.length / 3 - first)));
+  };
+  return mesh;
+}
+
 export const KERB_KAPPA = 0.022;
 export const KERB_SMOOTH = 15;
 
@@ -78,7 +175,10 @@ export function smoothedCurvature(track, smooth = KERB_SMOOTH) {
   for (let i = 0; i < n; i++) {
     const t = track.tangent[i];
     const t2 = track.tangent[(i + 1) % n];
-    raw[i] = (t[0] * t2[2] - t[2] * t2[0]) / 2.5;
+    // Match the per-segment distance in road_init, including the closure.
+    const a = track.center[i], b = track.center[(i + 1) % n];
+    const spacing = Math.max(.001, Math.hypot(b[0]-a[0], b[1]-a[1], b[2]-a[2]));
+    raw[i] = (t[0] * t2[2] - t[2] * t2[0]) / spacing;
   }
   const kappa = new Float32Array(n);
   const half = (smooth / 2) | 0;
@@ -88,6 +188,82 @@ export function smoothedCurvature(track, smooth = KERB_SMOOTH) {
     kappa[i] = sum / smooth;
   }
   return kappa;
+}
+
+// Driver references are visual only. Keep the tighter, physics-matched KERB_KAPPA
+// threshold for rumble strips. A fast unkerbed bend can still need braking boards.
+export function circuitGuide(track, kappa = smoothedCurvature(track)) {
+  const n = track.S;
+  const distance = new Float64Array(n + 1);
+  for (let i = 0; i < n; i++) {
+    const a = track.center[i], b = track.center[(i + 1) % n];
+    distance[i + 1] = distance[i] + Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+  }
+  const length = distance[n];
+  const turns = [], boards = [];
+  const brake = new Float32Array(n);
+  const lineOff = new Float32Array(n);
+  // A positive XZ heading change turns to the driver's right. The rendering
+  // frame's lateral axis (up cross tangent) points LEFT.
+  const side = Float32Array.from(kappa, k => -Math.max(-1, Math.min(1, k / 0.02)));
+  const bend = k => Math.abs(k) >= 0.006 ? Math.sign(k) : 0;
+  for (let start = 0; start < n; start++) {
+    const direction = bend(kappa[start]);
+    if (!direction || bend(kappa[(start + n - 1) % n]) === direction) continue;
+    let angle = 0, peak = 0, peakIdx = start, count = 0;
+    while (count < n) {
+      const i = (start + count) % n;
+      if (bend(kappa[i]) !== direction) break;
+      const curvature = Math.abs(kappa[i]);
+      if (curvature > peak) { peak = curvature; peakIdx = i; }
+      angle += curvature * (distance[i + 1] - distance[i]);
+      count++;
+    }
+    // Include sustained sweepers in route descriptions. A shallow bend is
+    // not by itself a braking zone, so keep the stricter board threshold.
+    if (peak < 0.007 || angle < 0.30) continue;
+    turns.push({ start, end: Math.min(n, start + count), peak, peakIdx, direction });
+
+    if (peak < 0.01) continue;
+
+    // Walk the actual approach, including over the finish line. Stop before
+    // the preceding turn so a chicane never has a countdown through its first leg.
+    const severity = Math.min(1, peak / 0.026);
+    const approach = 45 + 78 * severity;
+    let back = 0, nextBoard = 50;
+    for (let step = 1; step < n && back < 150; step++) {
+      const i = (start - step + n) % n;
+      if (bend(kappa[i])) break;
+      const ds = distance[i + 1] - distance[i];
+      back += ds;
+      if (back >= nextBoard && ds > 0) {
+        // Fractional stations keep the distance accurate on hills and variable spacing.
+        boards.push({ start, direction, index: i, fraction: (back - nextBoard) / ds, meters: nextBoard });
+        nextBoard += 50;
+      }
+      if (back > approach) continue;
+      const phase = back / approach;
+      side[i] += direction * severity * 0.82 * Math.sin(Math.PI * phase);
+      brake[i] = severity * Math.sin(Math.PI * (0.25 + phase * 0.75)) ** 2;
+    }
+    // Carry fading trail-braking wear up to the apex, then open toward the exit.
+    const toPeak = (peakIdx - start + n) % n;
+    for (let j = 0; j < toPeak; j++) {
+      brake[(start + j) % n] = severity * 0.5 * (1 - j / toPeak);
+    }
+    for (let j = 0; j < 24; j++) {
+      const i = (start + count + j) % n;
+      if (bend(kappa[i])) break;
+      side[i] += direction * severity * 0.45 * Math.sin(Math.PI * j / 24);
+    }
+  }
+  // A triangular filter keeps the transition across the road continuous.
+  for (let i = 0; i < n; i++) {
+    let sum = 0;
+    for (let j = -8; j <= 8; j++) sum += (9 - Math.abs(j)) * side[(i + j + n) % n];
+    lineOff[i] = Math.max(-1, Math.min(1, sum / 81)) * Math.max(0, track.width[i] / 2 - 1.55);
+  }
+  return { length, distance, turns, boards, brake, lineOff };
 }
 
 // ---------------------------------------------------------------------------
@@ -323,7 +499,7 @@ function asphaltPBRMaps() {
           const w = 1 - dist / (widthR + 0.8);
           const idx = wy + ((ix + dx) & mask);
           if (w > tarMask[idx]) tarMask[idx] = w;
-          height[idx] -= w * 0.16; // recessed crack channel with raised sealant rim
+          height[idx] -= w * 0.065;
         }
       }
     }
@@ -333,7 +509,7 @@ function asphaltPBRMaps() {
     const wobble = Math.round(Math.sin((x / N) * Math.PI * 6) * 1.2);
     for (let dy = -2; dy <= 2; dy++) {
       const yy = ((N >> 1) + dy + wobble) & mask;
-      const w = (1 - Math.abs(dy) / 2.6) * 0.65;
+      const w = (1 - Math.abs(dy) / 2.6) * 0.35;
       const idx = yy * N + x;
       if (w > tarMask[idx]) tarMask[idx] = w;
       height[idx] -= w * 0.12;
@@ -355,10 +531,6 @@ function asphaltPBRMaps() {
 
   for (let y = 0; y < N; y++) {
     const vNorm = y / N;
-    // Dual longitudinal wheel-track compaction bands + subtle paver roller sheen
-    const laneWear =
-      Math.exp(-Math.pow((vNorm - 0.31) / 0.105, 2)) +
-      Math.exp(-Math.pow((vNorm - 0.69) / 0.105, 2));
     const edgeLighten = Math.pow(Math.min(1, Math.abs(vNorm - 0.5) * 2.05), 3.0) * 11;
     const rowOff = y * N;
     for (let x = 0; x < N; x++) {
@@ -368,9 +540,9 @@ function asphaltPBRMaps() {
       const tar = tarMask[idx];
 
       // Deep realistic charcoal race-grade basalt tarmac (never flat gray)
-      let baseLum = 56 + (h - 0.32) * 52 + tint * 34 - laneWear * 9 + edgeLighten;
+      let baseLum = 52 + (h - 0.32) * 54 + tint * 37 + edgeLighten * 0.34;
       // Sealed tar veins are rich dark glossy bitumen
-      baseLum = baseLum * (1 - tar * 0.58) + 20 * (tar * 0.58);
+      baseLum = baseLum * (1 - tar * 0.34) + 20 * (tar * 0.34);
       const rCol = Math.max(16, Math.min(220, baseLum * 0.97 + tint * 5));
       const gCol = Math.max(18, Math.min(225, baseLum * 1.00 + 2));
       const bCol = Math.max(21, Math.min(235, baseLum * 1.06 + 5 - tint * 3));
@@ -381,9 +553,9 @@ function asphaltPBRMaps() {
       dMap[o + 2] = bCol | 0;
       dMap[o + 3] = 255;
 
-      // Roughness: stone crowns ~0.72, porous binder ~0.94, wheel tracks smoother, tar veins glossy (~0.36)
-      let rough = 228 - (h - 0.45) * 72 - laneWear * 26;
-      rough = rough * (1 - tar * 0.62) + 92 * (tar * 0.62);
+      // Roughness: stone crowns ~0.72, porous binder ~0.94, wheel tracks smoother, sealed tar less porous
+      let rough = 224 - (h - 0.45) * 72;
+      rough = rough * (1 - tar * 0.36) + 124 * (tar * 0.36);
       const rByte = Math.max(78, Math.min(252, Math.round(rough)));
       dRough[o] = dRough[o + 1] = dRough[o + 2] = rByte;
       dRough[o + 3] = 255;
@@ -570,7 +742,15 @@ function kerbPBRMaps() {
       r *= seamDark; g *= seamDark; b *= seamDark;
 
       // Tire rubber scuff streaks along apex edge
-      const scuffNoise = tileValueNoise(u * 2.0, v * 0.6, 8, 643);
+      // Spalled paint chips cluster along expansion joints and the inside bevel.
+      const damage = tileValueNoise(u, v, 48, 914) + grit * 2.7;
+      const flake = Math.min(1, Math.max(0, (damage + seamGroove * .24
+        + scuffZone * .11 - .91) * 7)) * (1 - backingBlend);
+      r += (concR - r) * flake;
+      g += (concG - g) * flake;
+      b += (concB - b) * flake;
+      height[y * W + x] -= flake * .09;
+      const scuffNoise = tileValueNoise(u + v * .09, v * 2.8, 14, 643);
       const scuff = scuffZone * Math.max(0, scuffNoise - 0.32) * 0.92;
       r = r * (1 - scuff) + 34 * scuff;
       g = g * (1 - scuff) + 35 * scuff;
@@ -583,7 +763,7 @@ function kerbPBRMaps() {
       dMap[o + 3] = 255;
 
       // Roughness: painted kerb satin-matte (0.62), rubber scuffs smoother (0.48), concrete backing rough (0.88)
-      let rough = 158 + backingBlend * 68 - scuff * 36 + (pore - 0.5) * 28 + seamGroove * 40;
+      let rough = 183 + backingBlend * 43 + flake * 28 - scuff * 36 + (pore - 0.5) * 28 + seamGroove * 40;
       const rb = Math.max(95, Math.min(248, Math.round(rough)));
       dRough[o] = dRough[o + 1] = dRough[o + 2] = rb;
       dRough[o + 3] = 255;
@@ -593,7 +773,7 @@ function kerbPBRMaps() {
   gRough.putImageData(imgRough, 0, 0);
 
   // Subtle crisp rubber skid marks curving diagonally onto the apex edge
-  gMap.strokeStyle = "rgba(26,28,33,0.34)";
+  gMap.strokeStyle = "rgba(26,28,33,0.18)";
   for (let k = 0; k < 22; k++) {
     const sx = rnd() * W;
     gMap.lineWidth = 2 + rnd() * 5;
@@ -760,10 +940,10 @@ function gridBoxTexture() {
 // ---------------------------------------------------------------------------
 
 const ASPHALT_VERT_PARS = /* glsl */ `
-attribute vec3 aRoadData;
+attribute vec4 aRoadData;
 varying vec3 vWorldPos;
 varying vec2 vRoadUv;
-varying vec3 vRoadData;
+varying vec4 vRoadData;
 `;
 
 const ASPHALT_VERT_BODY = /* glsl */ `
@@ -776,9 +956,12 @@ const ASPHALT_FRAG_PARS = /* glsl */ `
 uniform float uWetness;
 uniform float uTime;
 uniform sampler2D uPuddleMap;
+uniform sampler2D uRoadMirror;
+uniform mat4 uMirrorVP;
+uniform float uMirrorStrength;
 varying vec3 vWorldPos;
 varying vec2 vRoadUv;
-varying vec3 vRoadData;
+varying vec4 vRoadData;
 
 float apexHash21( vec2 p ) {
   p = fract( p * vec2( 234.34, 435.345 ) );
@@ -802,7 +985,7 @@ vec2 apexRainRipples( vec2 wp, float t ) {
     vec2 d = f - offset;
     float dist = length( d );
     float rad = phase * 0.46;
-    float env = ( 1.0 - phase ) * smoothstep( 0.0, 0.08, phase ) * smoothstep( 0.48, 0.14, dist );
+    float env = ( 1.0 - phase ) * smoothstep( 0.0, 0.08, phase ) * ( 1.0 - smoothstep( 0.14, 0.48, dist ) );
     float ring = sin( ( dist - rad ) * 44.0 ) * exp( -abs( dist - rad ) * 17.0 ) * env;
     slope += ( d / ( dist + 0.002 ) ) * ( ring * 0.16 );
   }
@@ -827,26 +1010,70 @@ float apexMarbles = clamp( vRoadData.z, 0.0, 1.0 );
 float apexPatch = ( apexMacro.g - 0.5 ) * 0.24 + ( apexMed.g - 0.5 ) * 0.12 + ( apexFine.g - 0.5 ) * 0.05;
 diffuseColor.rgb *= ( 1.0 + apexPatch );
 
-// Compacted vulcanized rubber racing line + longitudinal braking-zone lockup streaks
-float apexStreakTex = texture2D( uPuddleMap, vec2( vRoadUv.x * 0.12, vRoadUv.y * 5.2 ) ).b;
-float apexBrakeStreak = apexBrake * smoothstep( 0.30, 0.84, apexStreakTex ) * 0.48;
-float apexRubAmt = clamp( apexRubber * 0.38 + apexBrakeStreak * 0.30, 0.0, 0.56 );
-diffuseColor.rgb = mix( diffuseColor.rgb, diffuseColor.rgb * vec3( 0.44, 0.46, 0.50 ), apexRubAmt );
+// Signed distance in metres keeps both tyre paths at a constant spacing through
+// width changes. Fade fine detail in the distance to avoid shimmering.
+float apexLine = vRoadData.w;
+float apexNear = 1.-smoothstep(20.,90.,length(vViewPosition));
+// Longitudinal paver seams, resurfaced panels and repairs. Vary the panels
+// along the road instead of stamping the same rectangular patch every 6 m.
+float station = vRoadUv.x*6.;
+float lane = 3.*vRoadUv.y + (apexMed.b-.5)*.008;
+float seamDist = abs(fract(lane+.5)-.5);
+float aa = max(.0005,fwidth(lane));
+float seam = (1.-smoothstep(.0025,.004+aa,seamDist)) * .004/(.004+aa);
+float stripe = apexHash21(vec2(floor(lane),floor(station/64.)));
+float panel = step(.78,stripe)*smoothstep(.005,.03,seamDist);
+float patchTone = (apexMacro.r-.5)*.37 + (apexFine.b-.5)*.16;
+diffuseColor.rgb *= 1. + patchTone - panel*.135 - seam*.42;
+float polish = 1.-smoothstep(.9,2.2,abs(apexLine));
+vec4 fibers = texture2D(uPuddleMap,vec2(station*.019,apexLine*1.23+.07*apexMacro.g));
+float thread = fibers.b;
+// Filter loose rubber and small stones with the pixel footprint. Fade the
+// underlying hash as soon as a cell spans less than a screen pixel.
+vec2 stoneUV = apexWp * vec2(34.,43.);
+float stoneAA = max(.001,max(fwidth(stoneUV.x),fwidth(stoneUV.y)));
+float grains = apexHash21(floor(stoneUV));
+float chips = (1.-smoothstep(.3,1.1,stoneAA)) * apexMarbles *
+  smoothstep(.87,.975,grains) * (1.-smoothstep(.15,.48,length(fract(stoneUV)-.5)));
+
+float apexStreakTex = texture2D( uPuddleMap, vec2( vRoadUv.x * 0.12, apexLine * 0.54 ) ).b;
+float apexTire = abs( abs( apexLine + ( apexMed.b - 0.5 ) * 0.22 ) - 0.78 );
+float apexBands = ( 1.0 - smoothstep( 0.08, 0.52, apexTire ) )
+  * ( 1.0 - smoothstep( 50.0, 135.0, length( vViewPosition ) ) );
+float apexRubAmt = clamp( apexRubber * 0.72 + apexBands * ( 0.29 + apexBrake * 0.65 )
+  * ( 0.40 + apexStreakTex ), 0.0, 0.90 );
+diffuseColor.rgb = mix( diffuseColor.rgb, diffuseColor.rgb * vec3( 0.36, 0.37, 0.39 ), apexRubAmt );
+// Braided tire deposits in braking zones. This is an artistic base layer,
+// independent of the live skid ribbons created by each actual tire.
+float striation = .5+.5*sin(96.*apexLine+apexMed.r*2.+apexMacro.g*4.)
+  * (1.-smoothstep(.008,.035,fwidth(apexLine)));
+float dark = (.55+apexBrake*.35)*(.5+thread*.48+striation*.09);
+float brakingTrack = 1.-smoothstep(.06,.17,abs(abs(apexLine+.4*(apexMacro.b-.5))-.83));
+diffuseColor.rgb *= 1.-apexNear*brakingTrack*dark*(.18+.56*apexBrake);
 
 // Compatible with both direct updateSurface(wetness, timeSec) and legacy lighting.js roughness drive
 float apexEffWet = max( uWetness, clamp( ( 0.82 - roughness ) / 0.56, 0.0, 1.0 ) );
 
+// Rubber absorbs the low sun even where the aggregate catches a highlight.
+// Scatter neighbouring passes across the groove to avoid twin hard rails.
+float wander = apexLine + .58*(apexMacro.b-.5) + .2*(apexMed.g-.5);
+float rubberPass = 1.-smoothstep(.035,.30,abs(abs(wander)-.81));
+float dryDeposit = apexNear * (1.-apexEffWet) * (1.-.30*apexBrake) * (
+    .12*apexRubber + .13*apexBands + rubberPass*(.065+.095*apexBrake)
+  + (.35*apexRubber+.14*apexBands)*(thread-.5)
+  + .08*polish*(fibers.r-.5));
+
 // Dusty off-line marbles near margins (washes darker when wet)
-float apexDust = apexMarbles * ( 0.18 + 0.16 * apexFine.g ) * ( 1.0 - apexEffWet * 0.72 );
+float apexDust = apexMarbles * ( 0.07 + 0.09 * apexFine.g ) * ( 1.0 - apexEffWet * 0.72 );
 diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.23, 0.24, 0.25 ), apexDust );
 
-// Natural standing-water puddle basins (pool off crown center & in micro-depressions)
+// Match road_wet_grip in road.c. Off-crown depressions and the polished
+// line have different grip. Ripples only perturb the reflected light.
 float apexLatEdge = abs( vRoadUv.y - 0.5 ) * 2.0;
-float apexBasin = ( apexMacro.r * 0.64 + apexMed.r * 0.28 + apexFine.a * 0.08 )
-  * mix( 0.86, 1.09, smoothstep( 0.14, 0.85, apexLatEdge ) );
-float apexPuddleThresh = mix( 0.92, 0.555, apexEffWet );
-float apexPuddle = smoothstep( apexPuddleThresh - 0.045, apexPuddleThresh + 0.065, apexBasin )
-  * smoothstep( 0.04, 0.32, apexEffWet );
+float apexPool = .55*sin(dot(apexWp,vec2(.31,.24)))+.45*sin(dot(apexWp,vec2(-.27,.63)));
+float apexPuddle = smoothstep(.52,.88,apexLatEdge) *
+  smoothstep(.55,.92,apexPool) * apexEffWet;
+float apexGroove = polish;
 float apexDamp = clamp( apexEffWet * ( 0.72 + 0.28 * apexMed.a ) + apexPuddle * 0.35, 0.0, 1.0 );
 
 // Physical wet porous basalt darkening (deep rain-soaked charcoal vs mirror puddles)
@@ -863,7 +1090,7 @@ const ASPHALT_FRAG_ROUGHNESS = /* glsl */ `
 #else
   float apexDryRough = 0.86;
 #endif
-apexDryRough = mix( apexDryRough, apexDryRough * 0.77, apexRubber * 0.78 );
+apexDryRough = mix( apexDryRough, apexDryRough * 0.89, apexRubber * 0.83 ) - .045*panel - seam*.12;
 apexDryRough = mix( apexDryRough, 0.95, apexMarbles * 0.48 );
 float apexWetRough = mix( 0.44, 0.28, apexFine.a ) * mix( 1.0, 0.84, apexRubber );
 roughnessFactor = mix( mix( apexDryRough, apexWetRough, apexDamp ), 0.032, apexPuddle );
@@ -873,7 +1100,7 @@ const ASPHALT_FRAG_NORMAL = /* glsl */ `
 vec2 apexRippleSlope = vec2( 0.0 );
 #ifdef USE_NORMALMAP_TANGENTSPACE
   if ( apexPuddle > 0.01 ) {
-    float apexRipFade = smoothstep( 58.0, 7.0, length( vViewPosition ) );
+    float apexRipFade = 1.0 - smoothstep( 7.0, 58.0, length( vViewPosition ) );
     apexRippleSlope = apexRainRipples( vWorldPos.xz, uTime ) * apexPuddle * apexRipFade;
     vec3 apexWaterN = normalize( nonPerturbedNormal + tbn[ 0 ] * apexRippleSlope.x + tbn[ 1 ] * apexRippleSlope.y );
     normal = normalize( mix( normal, apexWaterN, apexPuddle * 0.94 ) );
@@ -894,13 +1121,96 @@ const ASPHALT_FRAG_CLEARCOAT_NORMAL = /* glsl */ `
 const ASPHALT_FRAG_CLEARCOAT_PHYS = /* glsl */ `
 #ifdef USE_CLEARCOAT
   float apexWaterFilm = clamp( apexEffWet * 0.22 + apexPuddle * 0.78, 0.0, 1.0 );
-  material.clearcoat = mix( 0.04 + apexRubber * 0.06, 1.0, apexWaterFilm );
+  material.clearcoat = mix( 0.018 + apexRubber * 0.038, 1.0, apexWaterFilm );
   float apexTargetCcR = mix( 0.44, mix( 0.28, 0.035, apexPuddle ), apexEffWet );
   material.clearcoatRoughness = clamp( apexTargetCcR + geometryRoughness * ( 1.0 - apexPuddle * 0.80 ), 0.03, 1.0 );
 #endif
 `;
 
 // ---------------------------------------------------------------------------
+// A reduced-resolution pass captures nearby geometry under the local road
+// tangent plane. Reproject from world space between updates and fall back to
+// the sky probe beyond the flat patch. Render only when water is present.
+const WATER_REFLECTION = /* glsl */ `
+outgoingLight *= 1. - clamp(dryDeposit + chips*.64 + .16*seam*apexNear, 0., .8);
+if (uMirrorStrength > 0. && apexEffWet > .01) {
+  vec4 clip = uMirrorVP * vec4(vWorldPos,1.);
+  vec2 uvR = .5 + .5 * clip.xy / max(.001,clip.w);
+  vec2 rim = min(uvR,1.-uvR);
+  float valid = smoothstep(0.,.045,min(rim.x,rim.y)) * step(.01,clip.w);
+  float fresnel = pow(1.-abs(dot(normalize(vViewPosition),nonPerturbedNormal)),3.);
+  float farFade = 1.-smoothstep(22.,70.,length(vViewPosition));
+  float film = clamp(.19 + .26*apexGroove + .64*apexPuddle + .19*fresnel,.0,.87);
+  vec2 distort = (normal.xy - nonPerturbedNormal.xy)*.065
+       + (apexMed.rg-.5)*vec2(.011,.019) + .035*apexRippleSlope;
+  float blur = .002 + .008*(1.-apexPuddle)*(1.-.45*apexGroove);
+  vec2 tap = uvR+distort;
+  vec3 ref = .4*texture2D(uRoadMirror,tap).rgb
+    + .2*(texture2D(uRoadMirror,tap+vec2(.3,1.)*blur).rgb
+    + texture2D(uRoadMirror,tap+vec2(.1,-1.2)*blur).rgb
+    + texture2D(uRoadMirror,tap+vec2(-.4,.4)*blur).rgb);
+  outgoingLight = mix(outgoingLight, min(ref, vec3(3.5))*.85,
+    uMirrorStrength*valid*farFade*film);
+}
+`;
+
+function roadReflection(track, group, mirror, vp, strength) {
+  let target, previous = -Infinity;
+  const eye = new THREE.PerspectiveCamera();
+  const n = new THREE.Vector3(), center = new THREE.Vector3(), next = new THREE.Vector3();
+  const delta = new THREE.Vector3(), dir = new THREE.Vector3(), plane = new THREE.Plane();
+  const clip = new THREE.Vector4(), q = new THREE.Vector4();
+  return function(renderer, scene, camera, fraction, wetness, t) {
+    strength.value = 0;
+    if (wetness < .1 || innerWidth < 720 || fraction < 0 || !Number.isFinite(fraction)) return;
+    const pos = (fraction % 1) * track.S;
+    const i = Math.floor(pos), j = (i+1)%track.S;
+    n.fromArray(track.up[i]).lerp(next.fromArray(track.up[j]),pos-i).normalize();
+    center.fromArray(track.center[i]).lerp(next.fromArray(track.center[j]),pos-i);
+    delta.copy(camera.position).sub(center);
+    if (delta.dot(n) < .06 || delta.lengthSq() > 42*42) return;
+    strength.value = wetness;
+    if (target && t - previous < 1/40 && camera.position.distanceToSquared(eye.userData.source) < 1.0) return;
+    if (!target) {
+      target = new THREE.WebGLRenderTarget(640,360,{depthBuffer:true, stencilBuffer:false});
+      target.texture.name = "Water reflection";
+      mirror.value = target.texture;
+      eye.userData.source = new THREE.Vector3();
+    }
+    previous = t;
+    eye.userData.source.copy(camera.position);
+    eye.position.copy(delta.reflect(n)).add(center);
+    dir.set(0,0,-1).applyQuaternion(camera.quaternion).reflect(n);
+    eye.up.set(0,1,0).applyQuaternion(camera.quaternion).reflect(n);
+    eye.lookAt(dir.add(eye.position));
+    eye.updateMatrixWorld();
+    eye.projectionMatrix.copy(camera.projectionMatrix);
+    vp.value.multiplyMatrices(eye.projectionMatrix,eye.matrixWorldInverse);
+    // Replace the near clip plane with the road plane. This excludes terrain
+    // below the reflected camera and avoids drawing the undercroft of hills.
+    plane.setFromNormalAndCoplanarPoint(n,center).applyMatrix4(eye.matrixWorldInverse);
+    clip.set(plane.normal.x,plane.normal.y,plane.normal.z,plane.constant);
+    q.set(Math.sign(clip.x),Math.sign(clip.y),1,1).applyMatrix4(camera.projectionMatrixInverse);
+    clip.multiplyScalar(2/clip.dot(q));
+    const m = eye.projectionMatrix.elements;
+    m[2]=clip.x; m[6]=clip.y; m[10]=clip.z+1; m[14]=clip.w;
+    eye.projectionMatrixInverse.copy(eye.projectionMatrix).invert();
+    const old = renderer.getRenderTarget(), shadow = renderer.shadowMap.autoUpdate;
+    const visible = group.visible;
+    try {
+      renderer.shadowMap.autoUpdate=false;
+      group.visible=false;
+      renderer.setRenderTarget(target);
+      renderer.clear();
+      renderer.render(scene,eye);
+    } finally {
+      group.visible=visible;
+      renderer.setRenderTarget(old);
+      renderer.shadowMap.autoUpdate=shadow;
+    }
+  };
+}
+
 // Track Mesh Builder
 // ---------------------------------------------------------------------------
 
@@ -924,16 +1234,19 @@ export function buildTrackMeshes(track) {
   }
   terrainGeo.setAttribute("position", new THREE.BufferAttribute(terrainVerts, 3));
   terrainGeo.setAttribute("uv", new THREE.BufferAttribute(terrainUv, 2));
-  terrainGeo.setIndex(new THREE.BufferAttribute(track.tris.slice(), 1));
+  // TRK1 stores 32-bit collision indices even for compact layouts. Keep
+  // the source untouched and use the shortest safe GPU index for this mesh.
+  terrainGeo.setIndex(new THREE.BufferAttribute(
+    vcount <= 65535 ? new Uint16Array(track.tris) : track.tris.slice(), 1));
   terrainGeo.computeVertexNormals();
   {
     const apronEnd = vcount >= n * 12 + 4 ? n * 12 : n * 4;
     const colors = new Float32Array(vcount * 3);
     let s = (Number(fnv1a64(track.bytes) & 0xffffffffn) >>> 0) || 1;
     const rnd = () => (s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 2 ** 32;
-    const grassRich = new THREE.Color(0x365037);
-    const grassDeep = new THREE.Color(0x283e2c);
-    const vergeSoil = new THREE.Color(0x524b3d);
+    const grassRich = new THREE.Color(0x607343);
+    const grassDeep = new THREE.Color(0x435435);
+    const vergeSoil = new THREE.Color(0x675734);
     const tmpC = new THREE.Color();
 
     for (let v = 0; v < vcount; v++) {
@@ -971,76 +1284,56 @@ export function buildTrackMeshes(track) {
     color: 0xffffff,
     map: turfTex,
     normalMap: turfNorm,
-    normalScale: new THREE.Vector2(0.55, 0.55),
+    normalScale: new THREE.Vector2(0.30, 0.30),
     vertexColors: true,
     roughness: 0.94,
     metalness: 0.0,
     envMapIntensity: 0.42,
   });
-  group.add(new THREE.Mesh(terrainGeo, grassMat));
+  // Vary grass greenness and sun-scorched patches across the ground, at
+  // a different spatial scale from the mown strips.
+  grassMat.onBeforeCompile = shader => {
+    shader.fragmentShader = shader.fragmentShader.replace("#include <color_fragment>", `
+      #include <color_fragment>
+      vec2 field = vMapUv * 6.3;
+      float broad = sin(field.x + cos(field.y*.65))*cos(field.y*.47);
+      float dry = smoothstep(.25,1.05,broad+.27*sin(field.x*2.7 + field.y*3.6));
+      diffuseColor.rgb *= mix(vec3(.89,1.,.93),vec3(1.65,1.16,.76),dry);
+    `);
+  };
+  // Let the car and asphalt populate depth before shading the turf below.
+  const terrain = new THREE.Mesh(terrainGeo, grassMat);
+  terrain.renderOrder = 2;
+  group.add(cullIndexedLoop(terrain, 320));
   group.userData.grassMat = grassMat;
   group.userData.grassTex = turfTex;
 
-  // ---- Compute racing-line lateral offsets & heavy braking-zone intensities
-  const lineOff = new Float32Array(n);
-  {
-    const offs = new Float32Array(n);
-    for (let i = 0; i < n; i++) {
-      const u = v3(track.up[i]), t = v3(track.tangent[i]);
-      const side = new THREE.Vector3().crossVectors(u, t).normalize();
-      const t2 = v3(track.tangent[(i + 1) % n]);
-      const inside = Math.sign(t2.sub(t).dot(side)) || 1;
-      const pull = Math.min(1, Math.abs(kappa[i]) / 0.02);
-      offs[i] = inside * pull * (track.width[i] * 0.5 - 2.0);
-    }
-    for (let i = 0; i < n; i++) {
-      let sum = 0;
-      for (let k = -8; k <= 8; k++) sum += offs[(i + k + n) % n];
-      lineOff[i] = sum / 17;
-    }
-  }
-
-  const brake = new Float32Array(n);
-  {
-    const LOOK = 14;
-    for (let i = 0; i < n; i++) {
-      for (let d = 0; d <= LOOK; d++) {
-        if (Math.abs(kappa[(i + d) % n]) > KERB_KAPPA) {
-          brake[i] = 1 - d / (LOOK + 2);
-          break;
-        }
-      }
-    }
-    const sm = new Float32Array(n);
-    for (let i = 0; i < n; i++) {
-      let sum = 0;
-      for (let k = -3; k <= 3; k++) sum += brake[(i + k + n) % n];
-      sm[i] = sum / 7;
-    }
-    brake.set(sm);
-  }
+  const { brake, lineOff, distance } = circuitGuide(track, kappa);
 
   // ---- High-res 11-row drivable PBR asphalt ribbon (matches physics parabolic crown)
-  // Bakes aRoadData = (rubberGroove, brakeZone, edgeMarbles) directly into PBR shader!
+  // aRoadData = (rubber groove, braking intensity, edge marbles, line offset in m).
   const ROWS = [-1, -0.86, -0.68, -0.48, -0.25, 0, 0.25, 0.48, 0.68, 0.86, 1];
-  const roadH = (f) => 0.005 - 0.025 * f * f;
+
   const R = ROWS.length;
-  const pos = new Float32Array(n * R * 3);
-  const uvs = new Float32Array(n * R * 2);
-  const roadData = new Float32Array(n * R * 3);
-  let arc = 0;
-  for (let i = 0; i < n; i++) {
+  // Duplicate the first cross section at the end. Wrapping the last triangle
+  // directly to UV zero compresses every texture repeat onto the finish line.
+  const pos = new Float32Array((n + 1) * R * 3);
+  const uvs = new Float32Array((n + 1) * R * 2);
+  const roadData = new Float32Array((n + 1) * R * 4);
+  const repeats = Math.round(distance[n] / 6);
+  for (let station = 0; station <= n; station++) {
+    const i = station % n;
     const c = v3(track.center[i]), u = v3(track.up[i]), t = v3(track.tangent[i]);
     const side = new THREE.Vector3().crossVectors(u, t).normalize();
     const half = track.width[i] * 0.5;
-    const uAlong = arc / 6;
+    const uAlong = repeats * (distance[station] / distance[n]);
     const bVal = brake[i];
     const grooveW = 1.45 * (1 + 0.42 * bVal);
     for (let r = 0; r < R; r++) {
       const f = ROWS[r];
       const lat = f * half;
       const p = c.clone().addScaledVector(side, lat).addScaledVector(u, roadH(f));
-      const vIdx = i * R + r;
+      const vIdx = station * R + r;
       pos.set([p.x, p.y, p.z], vIdx * 3);
       uvs.set([uAlong, (f + 1) * 0.5], vIdx * 2);
 
@@ -1057,13 +1350,12 @@ export function buildTrackMeshes(track) {
       const nearEdge = Math.max(0, Math.min(1, (Math.abs(f) - 0.56) / 0.38));
       const offLine = Math.max(0, Math.min(1, (Math.abs(dLine) - 1.55) / 1.8));
       const marbles = nearEdge * offLine;
-      roadData.set([rub, brk, marbles], vIdx * 3);
+      roadData.set([rub, brk, marbles, dLine], vIdx * 4);
     }
-    arc += 2.5;
   }
   const idx = [];
   for (let i = 0; i < n; i++) {
-    const j = (i + 1) % n;
+    const j = i + 1;
     for (let r = 0; r < R - 1; r++) {
       const a = i * R + r, b = i * R + r + 1, c2 = j * R + r, d = j * R + r + 1;
       // CCW from +up: (c2 - a) x (b - a) = (+t) x (+side) = +up
@@ -1073,9 +1365,17 @@ export function buildTrackMeshes(track) {
   const ribbonGeo = new THREE.BufferGeometry();
   ribbonGeo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
   ribbonGeo.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
-  ribbonGeo.setAttribute("aRoadData", new THREE.BufferAttribute(roadData, 3));
+  ribbonGeo.setAttribute("aRoadData", new THREE.BufferAttribute(roadData, 4));
   ribbonGeo.setIndex(idx);
   ribbonGeo.computeVertexNormals();
+  const normals = ribbonGeo.attributes.normal;
+  for (let r = 0; r < R; r++) {
+    const last = n * R + r;
+    const avg = new THREE.Vector3().fromBufferAttribute(normals, r)
+      .add(new THREE.Vector3().fromBufferAttribute(normals, last)).normalize();
+    normals.setXYZ(r, avg.x, avg.y, avg.z);
+    normals.setXYZ(last, avg.x, avg.y, avg.z);
+  }
 
   const pbrMaps = asphaltPBRMaps();
   const asphaltUniforms = {
@@ -1083,16 +1383,19 @@ export function buildTrackMeshes(track) {
     uTime: { value: 0.0 },
     uPuddleMap: { value: pbrMaps.puddleMap },
   };
+  const mirror = { value:null }, mirrorVP = { value:new THREE.Matrix4() }, strength = { value:0 };
+  Object.assign(asphaltUniforms,{uRoadMirror:mirror, uMirrorVP:mirrorVP, uMirrorStrength:strength});
+  group.userData.reflectSurface = roadReflection(track, group, mirror, mirrorVP, strength);
   const asphaltMat = new THREE.MeshPhysicalMaterial({
     color: 0xffffff,
     map: pbrMaps.map,
     normalMap: pbrMaps.normalMap,
-    normalScale: new THREE.Vector2(0.38, 0.38),
+    normalScale: new THREE.Vector2(0.27, 0.27),
     roughnessMap: pbrMaps.roughnessMap,
     roughness: 0.86,
     metalness: 0.02,
     ior: 1.48,
-    reflectivity: 0.72,
+    reflectivity: 0.54,
     clearcoat: 0.08,
     clearcoatRoughness: 0.38,
     envMapIntensity: 1.42,
@@ -1100,9 +1403,7 @@ export function buildTrackMeshes(track) {
   });
   asphaltMat.customProgramCacheKey = () => "ApexAsphalt2026";
   asphaltMat.onBeforeCompile = (shader) => {
-    shader.uniforms.uWetness = asphaltUniforms.uWetness;
-    shader.uniforms.uTime = asphaltUniforms.uTime;
-    shader.uniforms.uPuddleMap = asphaltUniforms.uPuddleMap;
+    Object.assign(shader.uniforms,asphaltUniforms);
 
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", `#include <common>\n${ASPHALT_VERT_PARS}`)
@@ -1111,21 +1412,28 @@ export function buildTrackMeshes(track) {
     shader.fragmentShader = shader.fragmentShader
       .replace("#include <common>", `#include <common>\n${ASPHALT_FRAG_PARS}`)
       .replace("#include <color_fragment>", `#include <color_fragment>\n${ASPHALT_FRAG_COLOR}`)
+      // Avoid isolated, sub-pixel sun shadows at the edge of the moving
+      // shadow frustum. Keep headlamp illumination and nearby shadows intact.
+      .replace("#include <lights_fragment_begin>", THREE.ShaderChunk.lights_fragment_begin.replace(
+        "directionalLightShadow.shadowIntensity",
+        "directionalLightShadow.shadowIntensity * (1.-smoothstep(34.,68.,length(vViewPosition)))"))
       .replace("#include <roughnessmap_fragment>", `#include <roughnessmap_fragment>\n${ASPHALT_FRAG_ROUGHNESS}`)
       .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>\n${ASPHALT_FRAG_NORMAL}`)
       .replace("#include <clearcoat_normal_fragment_maps>", `#include <clearcoat_normal_fragment_maps>\n${ASPHALT_FRAG_CLEARCOAT_NORMAL}`)
+      .replace("#include <opaque_fragment>", `${WATER_REFLECTION}\n#include <opaque_fragment>`)
       .replace("#include <lights_physical_fragment>", `#include <lights_physical_fragment>\n${ASPHALT_FRAG_CLEARCOAT_PHYS}`);
   };
   const ribbonMesh = new THREE.Mesh(ribbonGeo, asphaltMat);
+  ribbonMesh.renderOrder = 1;
   ribbonMesh.receiveShadow = true;
-  group.add(ribbonMesh);
+  group.add(cullIndexedLoop(ribbonMesh, 20 * (R - 1)));
   group.userData.asphaltMat = asphaltMat;
 
   // Two-row strip index pairs (sign-aware CCW so normals always point +up)
   const stripIdxPos = [];
   const stripIdxNeg = [];
   for (let i = 0; i < n; i++) {
-    const j = (i + 1) % n;
+    const j = i + 1;
     stripIdxPos.push(2 * i, 2 * j, 2 * i + 1, 2 * j, 2 * j + 1, 2 * i + 1);
     stripIdxNeg.push(2 * i, 2 * i + 1, 2 * j, 2 * j, 2 * i + 1, 2 * j + 1);
   }
@@ -1146,9 +1454,10 @@ export function buildTrackMeshes(track) {
     side: THREE.DoubleSide,
   });
   for (const sign of [-1, 1]) {
-    const ep = new Float32Array(n * 2 * 3);
-    const euv = new Float32Array(n * 2 * 2);
-    for (let i = 0; i < n; i++) {
+    const ep = new Float32Array((n + 1) * 2 * 3);
+    const euv = new Float32Array((n + 1) * 2 * 2);
+    for (let station = 0; station <= n; station++) {
+      const i = station % n;
       const c = v3(track.center[i]), u = v3(track.up[i]), t = v3(track.tangent[i]);
       const side = new THREE.Vector3().crossVectors(u, t).normalize();
       const half = track.width[i] * 0.5;
@@ -1156,11 +1465,11 @@ export function buildTrackMeshes(track) {
       const latB = sign * (half - 0.02);
       const pA = c.clone().addScaledVector(side, latA).addScaledVector(u, roadH(latA / half) + 0.011);
       const pB = c.clone().addScaledVector(side, latB).addScaledVector(u, roadH(latB / half) + 0.011);
-      ep.set([pA.x, pA.y, pA.z], i * 6);
-      ep.set([pB.x, pB.y, pB.z], i * 6 + 3);
-      const uLen = (i * 2.5) / 5.0;
-      euv.set([uLen, 0], i * 4);
-      euv.set([uLen, 1], i * 4 + 2);
+      ep.set([pA.x, pA.y, pA.z], station * 6);
+      ep.set([pB.x, pB.y, pB.z], station * 6 + 3);
+      const uLen = Math.round(distance[n] / 5) * distance[station] / distance[n];
+      euv.set([uLen, 0], station * 4);
+      euv.set([uLen, 1], station * 4 + 2);
     }
     const eg = new THREE.BufferGeometry();
     eg.setAttribute("position", new THREE.BufferAttribute(ep, 3));
@@ -1173,25 +1482,22 @@ export function buildTrackMeshes(track) {
     group.add(em);
   }
 
-  // Subtle dashed outer concrete verge rumble blocks on non-kerb straight sections
+  // Narrow unpainted asphalt margin. Follow the actual slope from the road
+  // edge to the shoulder instead of suspending flat blocks above the grass.
   {
     const vp = [], vuv = [], vidx = [];
     for (const sign of [-1, 1]) {
-      for (let i = 0; i < n; i += 2) {
+      for (let i = 0; i < n; i++) {
         const j = (i + 1) % n;
         if (Math.abs(kappa[i]) > KERB_KAPPA * 0.85 || Math.abs(kappa[j]) > KERB_KAPPA * 0.85) continue;
-        // Skip right over start/finish grid area for clean pit-straight look
-        if (i < 4 || i > n - 18) continue;
         const vb = vp.length / 3;
         for (const s of [i, j]) {
-          const c = v3(track.center[s]), u = v3(track.up[s]), t = v3(track.tangent[s]);
-          const sd = new THREE.Vector3().crossVectors(u, t).normalize();
-          const half = track.width[s] * 0.5;
-          const p0 = c.clone().addScaledVector(sd, sign * (half + 0.02)).addScaledVector(u, roadH(1) + 0.008);
-          const p1 = c.clone().addScaledVector(sd, sign * (half + 0.42)).addScaledVector(u, roadH(1) + 0.016);
+          const p0 = new THREE.Vector3().fromArray(pos, (s * R + (sign > 0 ? R - 1 : 0)) * 3);
+          const outer = new THREE.Vector3().fromArray(terrainVerts, (s * 4 + (sign > 0 ? 3 : 0)) * 3);
+          const p1 = p0.clone().lerp(outer, 0.23 / 8);
           vp.push(p0.x, p0.y, p0.z, p1.x, p1.y, p1.z);
         }
-        vuv.push(0, 0, 0, 1, 1, 0, 1, 1);
+        vuv.push(0, 0, 0, 0.05, 0.5, 0, 0.5, 0.05);
         if (sign > 0) vidx.push(vb, vb + 2, vb + 1, vb + 2, vb + 3, vb + 1);
         else vidx.push(vb, vb + 1, vb + 2, vb + 2, vb + 1, vb + 3);
       }
@@ -1203,7 +1509,8 @@ export function buildTrackMeshes(track) {
       vg.setIndex(vidx);
       vg.computeVertexNormals();
       const vergeMat = new THREE.MeshStandardMaterial({
-        color: 0x6f767f,
+        color: 0xc2bdb1,
+        map: pbrMaps.map,
         roughness: 0.86,
         metalness: 0.02,
         side: THREE.DoubleSide,
@@ -1222,7 +1529,7 @@ export function buildTrackMeshes(track) {
     normalMap: kerbMaps.normalMap,
     normalScale: new THREE.Vector2(0.85, 0.85),
     roughnessMap: kerbMaps.roughnessMap,
-    roughness: 0.64,
+    roughness: 0.83,
     metalness: 0.02,
     clearcoat: 0.05,
     clearcoatRoughness: 0.36,
@@ -1232,10 +1539,11 @@ export function buildTrackMeshes(track) {
   group.userData.kerbMat = kerbMat;
 
   {
-    // 5-station 3D cross-section: flush inner lip -> bevel rise -> sawtooth deck -> crest -> buried concrete backing
-    const PROF_D = [-0.02, 0.14, 0.72, 1.06, 1.32];
-    const PROF_H = [-0.014, 0.032, 0.074, 0.082, -0.032];
-    const PROF_V = [0.0, 0.14, 0.56, 0.78, 1.0];
+    // A short inside bevel bridges the 2 cm road crown drop at the verge
+    // so grass cannot cut through the painted kerb on a banked corner.
+    const PROF_D = [-0.045, -0.012, 0.14, 0.72, 1.06, 1.32];
+    const PROF_H = [0.005, 0.039, 0.044, 0.074, 0.082, -0.032];
+    const PROF_V = [0.0, 0.025, 0.14, 0.56, 0.78, 1.0];
     const P = PROF_D.length;
     const kerbPos = [];
     const kerbUv = [];
@@ -1248,9 +1556,9 @@ export function buildTrackMeshes(track) {
       const pts = [];
       for (let p = 0; p < P; p++) {
         const dOut = PROF_D[p];
-        const saw = (p === 1 || p === 2) ? sawAmp * (p === 2 ? 1.0 : 0.6) : 0;
-        const h = PROF_H[p] >= 0
-          ? roadH(1) + (PROF_H[p] + saw) * rampScale
+        const saw = p === 3 ? sawAmp : p === 2 ? sawAmp * .6 : 0;
+        const h = p >= 2 && p <= 4
+          ? roadH(1) + Math.max(PROF_H[1], (PROF_H[p] + saw) * rampScale)
           : roadH(1) + PROF_H[p];
         pts.push(c.clone().addScaledVector(sd, sign * (half + dOut)).addScaledVector(u, h));
       }
@@ -1401,7 +1709,7 @@ export function buildTrackMeshes(track) {
     asphaltMat.clearcoat = 0.06 + 0.86 * w;
     asphaltMat.clearcoatRoughness = 0.42 - 0.34 * w;
     asphaltMat.envMapIntensity = 0.92 + 0.26 * w;
-    kerbMat.roughness = 0.64 - 0.34 * w;
+    kerbMat.roughness = 0.83 - 0.53 * w;
     kerbMat.clearcoat = 0.05 + 0.58 * w;
     kerbMat.clearcoatRoughness = 0.36 - 0.22 * w;
     kerbMat.envMapIntensity = 0.82 + 0.38 * w;
@@ -1418,8 +1726,8 @@ export function buildTrackMeshes(track) {
 export class Minimap {
   constructor(canvas, track) {
     this.ctx = canvas.getContext("2d");
-    this.w = canvas.width;
-    this.h = canvas.height;
+    this.w = this.h = 220;
+    this.ctx.setTransform(canvas.width/this.w,0,0,canvas.height/this.h,0,0);
     this.track = track;
     this.trail = [];
 
@@ -1439,25 +1747,33 @@ export class Minimap {
     this.map = (p) => [offX + (p[0] - minX) * scale, offY + (p[2] - minZ) * scale];
 
     // Precompute projected circuit points + start/finish perpendicular tick
-    this._pts = track.center.map((c) => this.map(c));
-    this._cpPts = track.checkpoints.map((cp) => this._pts[cp]);
-    const p0 = this._pts[0];
-    const p1 = this._pts[1 % this._pts.length];
+    const pts = track.center.map((c) => this.map(c));
+    this._cpPts = track.checkpoints.map((cp) => pts[cp]);
+    const p0 = pts[0];
+    const p1 = pts[1 % pts.length];
     const dx = p1[0] - p0[0], dy = p1[1] - p0[1];
     const len = Math.hypot(dx, dy) || 1;
-    this._sfNx = -dy / len;
-    this._sfNy = dx / len;
-  }
-
-  draw(carPos, checkpointMask, ghostPos = null) {
-    const { ctx, trail, _pts, _cpPts } = this;
-    ctx.clearRect(0, 0, this.w, this.h);
+    const nx = -dy / len, ny = dx / len;
+    // Rasterize the immutable road once. A weekly circuit has over a thousand
+    // samples and only checkpoint states, vehicles and the tail change per frame.
+    this.base = document.createElement("canvas");
+    this.base.width = canvas.width;
+    this.base.height = canvas.height;
+    const ctx = this.base.getContext("2d");
+    ctx.setTransform(canvas.width/this.w,0,0,canvas.height/this.h,0,0);
+    const bounds = [0,...track.checkpoints,pts.length];
+    this.sectors = bounds.slice(1).map((end,i) => {
+      const path = new Path2D();
+      path.moveTo(...pts[bounds[i]]);
+      for (let j=bounds[i]+1; j<=end; ++j) path.lineTo(...pts[j%pts.length]);
+      return path;
+    });
     ctx.lineCap = ctx.lineJoin = "round";
 
     // Build closed circuit path once
     ctx.beginPath();
-    for (let i = 0; i < _pts.length; i++) {
-      const pt = _pts[i];
+    for (let i = 0; i < pts.length; i++) {
+      const pt = pts[i];
       if (i === 0) ctx.moveTo(pt[0], pt[1]);
       else ctx.lineTo(pt[0], pt[1]);
     }
@@ -1471,12 +1787,11 @@ export class Minimap {
     ctx.lineWidth = 4.6;
     ctx.stroke();
     ctx.strokeStyle = "#d5e0ee";
-    ctx.lineWidth = 1.9;
+    ctx.lineWidth = 2.5;
     ctx.stroke();
 
     // Checkered FIA Start/Finish tick perpendicular to circuit
-    const s0 = _pts[0];
-    const nx = this._sfNx, ny = this._sfNy;
+    const s0 = pts[0];
     ctx.lineCap = "butt";
     ctx.strokeStyle = "#0b1018";
     ctx.lineWidth = 4.2;
@@ -1495,7 +1810,18 @@ export class Minimap {
       ctx.lineTo(s0[0] + nx * b, s0[1] + ny * b);
       ctx.stroke();
     }
-    ctx.lineCap = "round";
+  }
+
+  draw(carPos, checkpointMask, ghostPos = null, heading = 0) {
+    const { ctx, trail, _cpPts } = this;
+    ctx.clearRect(0, 0, this.w, this.h);
+    ctx.drawImage(this.base, 0, 0, this.w, this.h);
+    ctx.lineCap = ctx.lineJoin = "round";
+    let sector = 0;
+    while (sector<_cpPts.length && (checkpointMask & (1<<sector))) sector++;
+    ctx.strokeStyle = "#ff5147";
+    ctx.lineWidth = 3;
+    ctx.stroke(this.sectors[sector]);
 
     // Sector checkpoint markers
     for (let k = 0; k < _cpPts.length; k++) {
@@ -1515,7 +1841,7 @@ export class Minimap {
     const now = performance.now();
     const tail = trail[trail.length - 1];
     if (tail && Math.hypot(cx - tail[0], cy - tail[1]) > 25) trail.length = 0;
-    if (!tail || now - tail[2] > 45) trail.push([cx, cy, now]);
+    if (!trail.length || now - tail[2] > 45) trail.push([cx, cy, now]);
     while (trail.length && now - trail[0][2] > 2000) trail.shift();
 
     for (let i = 1; i < trail.length; i++) {
@@ -1544,22 +1870,22 @@ export class Minimap {
       ctx.stroke();
     }
 
-    // Player car broadcast beacon with subtle cyan/white radial glow
-    const grad = ctx.createRadialGradient(cx, cy, 1.0, cx, cy, 9.5);
-    grad.addColorStop(0, "rgba(38, 236, 220, 0.55)");
-    grad.addColorStop(0.55, "rgba(38, 236, 220, 0.16)");
-    grad.addColorStop(1, "rgba(38, 236, 220, 0.0)");
-    ctx.fillStyle = grad;
+    // A heading chevron still indicates travel direction at a standstill
+    // or immediately after a replay seek, when there is no motion trail.
+    ctx.save();
+    ctx.translate(cx,cy);
+    ctx.rotate(heading);
     ctx.beginPath();
-    ctx.arc(cx, cy, 9.5, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = "#ffffff";
-    ctx.strokeStyle = "rgba(6, 12, 22, 0.85)";
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    ctx.arc(cx, cy, 3.9, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.moveTo(10,0);
+    ctx.lineTo(-6,-7);
+    ctx.lineTo(-3.5,0);
+    ctx.lineTo(-6,7);
+    ctx.closePath();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = "#071120";
     ctx.stroke();
+    ctx.fillStyle = "#fff";
+    ctx.fill();
+    ctx.restore();
   }
 }

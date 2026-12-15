@@ -120,6 +120,8 @@ pub struct Sim {
     /// OPTIONAL export (docs/FFB.md): steering rack torque in Nm. Absent on
     /// kernels built before the FFB work — then `ffb_torque()` returns 0.0.
     f_ffb_torque: Option<TypedFunc<(), f32>>,
+    /// Engaged gear, available with the sequential gearbox (ABI 1.4).
+    f_gear: Option<TypedFunc<(), i32>>,
 }
 
 impl Sim {
@@ -185,6 +187,7 @@ impl Sim {
             f_state_hash_hi: func!("sim_state_hash_hi"),
             f_lap_time_ticks: func!("sim_lap_time_ticks"),
             f_ffb_torque,
+            f_gear: instance.get_typed_func(&mut store, "sim_gear").ok(),
             memory,
             store,
         };
@@ -276,6 +279,10 @@ impl Sim {
         }
     }
 
+    pub fn gear(&mut self) -> Option<i32> {
+        self.f_gear.as_ref()?.call(&mut self.store, ()).ok()
+    }
+
     fn read_state_hash(&mut self) -> Result<u64> {
         let lo = self.f_state_hash_lo.call(&mut self.store, ()).map_err(werr)? as u64;
         let hi = self.f_state_hash_hi.call(&mut self.store, ()).map_err(werr)? as u64;
@@ -301,6 +308,36 @@ impl SimBackend for Sim {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires a built physics/out/sim.wasm"]
+    fn held_shifts_engage_once_and_replay() -> Result<()> {
+        use crate::game_loop::{GameLoop, DT_NANOS};
+        use crate::input::{Control, SelectedInput};
+
+        let mut sim = Sim::load(Path::new("../physics/out/sim.wasm"))?;
+        sim.load_track(&std::fs::read("../assets/tracks/week-902651/track.bin")?)?;
+        sim.reset()?;
+        let input = SelectedInput::new(None);
+        let mut game = GameLoop::new(sim.state()?);
+        for (key, delay, from, to) in [(Control::ShiftUp, 28, 1, 2), (Control::ShiftDown, 48, 2, 1)] {
+            input.keyboard.set_control(key, true);
+            game.advance_ns(delay * DT_NANOS, &mut sim, &input)?;
+            assert_eq!(sim.gear(), Some(from));
+            game.advance_ns(DT_NANOS, &mut sim, &input)?;
+            assert_eq!(sim.gear(), Some(to));
+            game.advance_ns(100 * DT_NANOS, &mut sim, &input)?;
+            assert_eq!(sim.gear(), Some(to), "a held key must not retrigger");
+            input.keyboard.set_control(key, false);
+            game.advance_ns(DT_NANOS, &mut sim, &input)?;
+        }
+
+        let hash = sim.state_hash()?;
+        sim.reset()?;
+        sim.replay(&game.log)?;
+        assert_eq!(sim.state_hash()?, hash);
+        Ok(())
+    }
 
     /// Craft a 200-byte SimStateV1 buffer and check every field decodes from
     /// its exact contract offset.

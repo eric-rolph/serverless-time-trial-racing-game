@@ -1,5 +1,39 @@
 # physics/ — implementation notes, discoveries, contract deviations
 
+## Contact dynamics and wet practice
+
+The current kernel applies a load-dependent longitudinal relaxation time
+and computes thermal input from net dissipated work. A loaded tire in
+wet practice also loses heat to the water film. For equations, limitations
+and bench results, see [tire dynamics](../docs/TIRE-MODEL.md) and
+[wet grip](../docs/ROAD-SURFACE.md#7-wet-practice).
+
+The 200-byte state layout and tick record stay fixed. New tire getters
+are read-only. Practice hosts must set wetness after track load and
+restore it when replaying. Two vehicle hash fixtures in `test_track_v2`
+were regenerated with the off-corridor terrain ray forced to miss in a
+separate build, then checked against the normal build. Road geometry
+fixtures are unchanged.
+
+## Current wheel geometry and load calibration
+
+The chassis faces +Z with +Y up. The left axis is +X. The four stored slots
+are **FR, FL, RR, RL**. The wheel loop uses one side sign for hardpoint X,
+toe, camber thrust and scrub torque. Positive steering turns left.
+
+The struts have a 0.31 m rest length and 0.25 m of travel. The wheel centers
+are 0.84 m either side of the centerline. At rest, the front and rear springs
+compress about 46 and 57 mm respectively. The current brush model uses
+`brush_mu_s = 1.325`, `k_load = 0.19` and `camber_thrust = 0.6`. The
+[calibration results](../docs/SUSPENSION.md#load-transfer-calibration) explain
+the measured load-transfer effect. The corrected side signs and tire forces
+change replay hashes without changing the wheel slots or binary layout.
+
+The dated notes below preserve earlier configurations and measurements.
+For current values, see `kTuning` in [vehicle.c](src/vehicle.c).
+
+## Initial build
+
 Status (2026-07-05): native build green, both native tests pass, wasm build
 green, `tests/wasm_smoke.mjs` passes (sim_step and sim_replay paths produce the
 identical hash `6f375f286e4d406e` over 4000 scripted ticks).
@@ -58,7 +92,7 @@ identical hash `6f375f286e4d406e` over 4000 scripted ticks).
 
 ## Design decisions / clarifications (not deviations)
 
-- **Coordinates:** chassis-local +X right, +Y up, +Z forward. Yaw rotates
+- **Coordinates:** chassis-local +X left, +Y up, +Z forward. Yaw rotates
   about +Y; yaw = 0 faces +Z, so `forward = (sin yaw, 0, cos yaw)` and track
   generators should emit `spawn yaw = atan2(tangent.x, tangent.z)`.
 - **`sim_ptr_t`:** pointer parameters/returns (`sim_alloc`, `sim_load_track`,
@@ -93,7 +127,7 @@ identical hash `6f375f286e4d406e` over 4000 scripted ticks).
   along chassis-up at the contact point; damper velocity is the
   per-tick compression delta / SIM_DT.
 
-## Vehicle tunables (single struct `kTuning` in src/vehicle.c)
+## Original vehicle tunables (July 2026)
 
 - Chassis 1.9 × 1.1 × 4.4 m box hull, 1350 kg, CoM lowered 0.15 m, inertia
   diag (pitch 2400, yaw 2600, roll 550) kg·m².
@@ -386,7 +420,7 @@ the wasm export surface unchanged.
 ### Kinematic camber/toe (§2)
 
 - `vehicle_wheel_kinematics()` (non-static, test-driven): static camber
-  −1.5°F/−1.0°R, toe 0.05° OUT front / 0.15° IN rear per side; bump curves
+  −1.5° front / −1.0° rear, toe 0.05° OUT front / 0.15° IN rear per side; bump curves
   linear in spring travel about per-axle static settle: camber −1.0°/25 mm
   both axles, toe +0.10°/25 mm rear only. Toe adds to `steer_angle`
   (mirrored: toe-in steers left wheels right); camber feeds §3 only (no
@@ -402,9 +436,10 @@ the wasm export surface unchanged.
   γ = lean-left-positive camber vs the ROAD normal:
   `gamma = atan2(dot(up, wheel_side), dot(up, contact_normal)) + mirror·camber`
   — chassis roll and banking arrive through the contact-basis projection,
-  static/bump camber through the mirrored kinematic value. Sign verified:
-  negative camber on the outside wheel thrusts INTO the corner; body roll
-  (lean-out) reduces grip, which the static negative camber counteracts.
+  static/bump camber through the mirrored kinematic value. Negative camber
+  should direct thrust on the outside wheel into the corner. The original
+  tests covered signed slip in isolation. The current suspension suite also
+  verifies the result against each hub position in the full wheel loop.
 - Computed once per tick (travel moves ≪ 1 mm per tick); flows through the
   brush patch so it saturates with the shared friction budget — past the
   grip peak the shift SUBTRACTS force (measured, gate d).
@@ -585,7 +620,7 @@ docs/DRIVETRAIN.md §6.5; tire/suspension addenda in those specs.
   wins; requests during a shift dropped; downshift refused above 7800 rpm
   predicted; 1→R only below |v| = 1 m/s; R→1 any speed.
 
-### Tuning table (kTuning, final)
+### Tuning table for the July 2026 drivetrain update
 
 - Ratios (overall, incl. final drive): R −9.8, then 9.8 / 7.9 / 6.06 / 4.77 /
   3.75 / 2.95. Redline speeds 95.2 / 118.1 / 154.0 / 195.6 / 248.8 /

@@ -783,6 +783,55 @@ float sim_tire_temp( uint32_t wheel )
 	return g_sim.vehicle.wheels[wheel].t_surf;
 }
 
+void sim_set_wetness( float wetness )
+{
+	if ( g_sim.world_valid )
+	{
+		g_sim.vehicle.wetness = wetness > 0.0f ? b3MinFloat( 1.0f, wetness ) : 0.0f;
+	}
+}
+
+static const WheelRuntime* sTelemetryWheel( uint32_t wheel )
+{
+	return g_sim.world_valid && wheel < SIM_WHEEL_COUNT ? &g_sim.vehicle.wheels[wheel] : NULL;
+}
+
+float sim_tire_load( uint32_t wheel )
+{
+	const WheelRuntime* w = sTelemetryWheel( wheel );
+	return w ? w->load : 0.0f;
+}
+
+float sim_tire_fx( uint32_t wheel )
+{
+	const WheelRuntime* w = sTelemetryWheel( wheel );
+	return w ? w->fx : 0.0f;
+}
+
+float sim_tire_fy( uint32_t wheel )
+{
+	const WheelRuntime* w = sTelemetryWheel( wheel );
+	return w ? w->fy : 0.0f;
+}
+
+float sim_tire_utilization( uint32_t wheel )
+{
+	const WheelRuntime* w = sTelemetryWheel( wheel );
+	return w ? w->utilization : 0.0f;
+}
+
+float sim_tire_grip( uint32_t wheel )
+{
+	const WheelRuntime* w = sTelemetryWheel( wheel );
+	return w ? vehicle_tire_grip( w->t_surf ) : 0.0f;
+}
+
+float sim_tire_core( uint32_t wheel )
+{
+	const WheelRuntime* w = sTelemetryWheel( wheel );
+	return w ? w->t_core : 0.0f;
+}
+
 float sim_damage( uint32_t component )
 {
 	// ABI 1.3 (additive): deterministic crash-damage readout for the HUD,

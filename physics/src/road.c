@@ -27,6 +27,115 @@
 // tangents, window 15 — mirror trackgen").
 // ---------------------------------------------------------------------------
 
+static int sBend( float kappa )
+{
+	return kappa >= 0.006f ? 1 : kappa <= -0.006f ? -1 : 0;
+}
+
+// Geometry-derived polished groove. Mirror circuitGuide in track.js so
+// native replay does not need a host-provided map. Road curvature uses
+// measured spacing, including on the native tests' nonstandard circuits.
+static void sBuildLine( Road* r, float* side )
+{
+	uint32_t n = r->count;
+	const RoadSample* s = r->samples;
+	for ( uint32_t i = 0; i < n; ++i )
+	{
+		side[i] = -b3ClampFloat( r->kappa[i] / 0.02f, -1.0f, 1.0f );
+	}
+	for ( uint32_t start = 0; start < n; ++start )
+	{
+		int dir = sBend( r->kappa[start] );
+		if ( !dir || sBend( r->kappa[( start + n - 1 ) % n] ) == dir )
+		{
+			continue;
+		}
+		float peak = 0.0f, angle = 0.0f;
+		uint32_t end = start;
+		for ( uint32_t j = 0; j < n && sBend( r->kappa[end] ) == dir; ++j )
+		{
+			float k = b3AbsFloat( r->kappa[end] );
+			uint32_t next = ( end + 1 ) % n;
+			angle += k * b3Distance( s[end].pos, s[next].pos );
+			peak = b3MaxFloat( peak, k );
+			end = next;
+		}
+		if ( peak < 0.01f || angle < 0.30f )
+		{
+			continue;
+		}
+		float severity = b3MinFloat( 1.0f, peak / 0.026f );
+		float approach = 45.0f + 78.0f * severity;
+		float back = 0.0f;
+		for ( uint32_t step = 1; step < n; ++step )
+		{
+			uint32_t i = ( start + n - step ) % n;
+			back += b3Distance( s[i].pos, s[( i + 1 ) % n].pos );
+			if ( sBend( r->kappa[i] ) || back >= approach )
+			{
+				break;
+			}
+			side[i] += dir * severity * 0.82f * b3ComputeCosSin( B3_PI * back / approach ).sine;
+		}
+		for ( uint32_t j = 0; j < 24; ++j )
+		{
+			uint32_t i = ( end + j ) % n;
+			if ( sBend( r->kappa[i] ) )
+			{
+				break;
+			}
+			side[i] += dir * severity * 0.45f * b3ComputeCosSin( B3_PI * (float)j / 24.0f ).sine;
+		}
+	}
+	for ( uint32_t i = 0; i < n; ++i )
+	{
+		float sum = 0.0f;
+		for ( int j = -8; j <= 8; ++j )
+		{
+			int idx = ( (int)i + j + (int)n ) % (int)n;
+			sum += ( 9 - abs( j ) ) * side[idx];
+		}
+		float room = b3MaxFloat( 0.0f, s[i].width * 0.5f - 1.55f );
+		r->line[i] = b3ClampFloat( sum / 81.0f, -1.0f, 1.0f ) * room;
+	}
+}
+
+static float sRamp( float lo, float hi, float x )
+{
+	float a = b3ClampFloat( ( x - lo ) / ( hi - lo ), 0.0f, 1.0f );
+	return a * a * ( 3.0f - 2.0f * a );
+}
+
+float road_wet_grip( const RoadQuery* q, float speed, float wetness )
+{
+	if ( wetness <= 0.0f )
+	{
+		return 1.0f;
+	}
+	if ( q->kind == ROAD_KIND_GRASS || q->half_width <= 0.0f )
+	{
+		return 1.0f - 0.38f * wetness;
+	}
+	float edge = b3AbsFloat( q->lateral ) - q->half_width;
+	// The 21 cm painted edge and raised kerb have a 5 cm blend to avoid
+	// an impulse when only part of a tread crosses the boundary.
+	float paint = sRamp( -0.28f, -0.18f, edge ) * ( 1.0f - sRamp( -0.07f, 0.03f, edge ) );
+	float curb = q->kerb ? sRamp( -0.05f, 0.05f, edge ) * ( 1.0f - sRamp( 1.05f, 1.15f, edge ) ) : 0.0f;
+	float groove = 1.0f - sRamp( 0.9f, 2.2f, b3AbsFloat( q->lateral - q->line ) );
+	float pool = sRamp( 0.52f, 0.88f, b3AbsFloat( q->lateral ) / q->half_width );
+	if ( pool > 0.0f )
+	{
+		float x = q->point.x, z = q->point.z;
+		float basin = 0.55f * b3ComputeCosSin( x * 0.31f + z * 0.24f ).sine +
+					  0.45f * b3ComputeCosSin( z * 0.63f - x * 0.27f ).sine;
+		pool *= sRamp( 0.55f, 0.92f, basin );
+	}
+	float u = b3ClampFloat( speed / 55.0f, 0.0f, 1.0f );
+	float loss = 0.15f + 0.12f * u * u + 0.10f * groove +
+				 0.21f * b3MinFloat( 1.0f, paint + curb ) + 0.22f * pool * u * u;
+	return b3MaxFloat( 0.35f, 1.0f - wetness * loss );
+}
+
 int road_load( Road* r, const RoadSample* samples, uint32_t count, int grass_fallback )
 {
 	r->samples = samples;
@@ -48,7 +157,7 @@ int road_load( Road* r, const RoadSample* samples, uint32_t count, int grass_fal
 		r->ground_y = min_y - ROAD_GROUND_DROP;
 	}
 
-	r->kappa = (float*)malloc( sizeof( float ) * count );
+	r->kappa = (float*)malloc( 2 * sizeof( float ) * count );
 	float* raw = (float*)malloc( sizeof( float ) * count );
 	if ( r->kappa == NULL || raw == NULL )
 	{
@@ -90,6 +199,8 @@ int road_load( Road* r, const RoadSample* samples, uint32_t count, int grass_fal
 		r->kappa[i] = sum * inv_w;
 	}
 
+	r->line = r->kappa + count;
+	sBuildLine( r, raw );
 	free( raw );
 	return 0;
 }
@@ -98,6 +209,7 @@ void road_free( Road* r )
 {
 	free( r->kappa );
 	r->kappa = NULL;
+	r->line = NULL;
 	r->samples = NULL;
 	r->count = 0;
 }
@@ -326,6 +438,9 @@ void road_query( const Road* r, b3Vec3 p, uint32_t hint, RoadQuery* out )
 		out->on_road = 0;
 		out->kind = ROAD_KIND_GRASS;
 	}
+	out->half_width = half;
+	out->kerb = b3AbsFloat( kappa ) > ROAD_KERB_KAPPA;
+	out->line = ( 1.0f - u ) * r->line[i1] + u * r->line[i2];
 	out->lateral = l;
 	out->seg = i;
 }

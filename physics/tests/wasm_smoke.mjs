@@ -166,4 +166,32 @@ const progress = state.getFloat32(188, true);
 console.log(`state: tick=${tick} speed=${speed.toFixed(2)} m/s lap_progress=${progress.toFixed(4)}`);
 if (tick !== TICKS) throw new Error("tick counter mismatch");
 
+// A separate practice condition must survive reset and replay without
+// changing the binary state layout. Telemetry reads may not perturb physics.
+ex.sim_set_wetness(1);
+ex.sim_reset();
+let maxLoad = 0, maxUse = 0;
+for (let t = 0; t < TICKS; t++) {
+  const { steer, throttle, brake, flags } = scriptTick(t);
+  if (ex.sim_step(steer, throttle, brake, flags) & 0x80000000) throw new Error("wet step ERROR");
+  for (let i = 0; i < 4; ++i) {
+    const load = ex.sim_tire_load(i);
+    const use = ex.sim_tire_utilization(i);
+    const grip = ex.sim_tire_grip(i);
+    const values = [load, use, grip, ex.sim_tire_core(i), ex.sim_tire_temp(i), ex.sim_tire_fx(i), ex.sim_tire_fy(i)];
+    if (!values.every(Number.isFinite) || load < 0 || use < 0 || use > 1 || grip < Math.fround(.88) || grip > 1) {
+      throw new Error(`invalid wheel telemetry at tick ${t}, wheel ${i}`);
+    }
+    maxLoad = Math.max(maxLoad, load);
+    maxUse = Math.max(maxUse, use);
+  }
+}
+const wet = hash();
+if (wet === hashStep || maxLoad <= 0 || maxUse <= 0) throw new Error("wet conditions or telemetry are inert");
+ex.sim_reset();
+if (ex.sim_replay(logPtr, TICKS) & 0x80000000 || wet !== hash()) throw new Error("wet replay mismatch");
+console.log(`wet replay: ${hex(wet)}, peak wheel load ${Math.round(maxLoad)} N, peak use ${maxUse.toFixed(3)}`);
+if (ex.sim_load_track(trackPtr, track.length) !== 0) throw new Error("track reload failed");
+if (ex.sim_replay(logPtr, TICKS) & 0x80000000 || hashStep !== hash()) throw new Error("new track must start dry");
+
 console.log(`wasm_smoke PASS — hash=${hex(hashStep)}`);

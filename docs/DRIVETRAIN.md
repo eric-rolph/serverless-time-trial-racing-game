@@ -65,16 +65,16 @@ It deploys together with a track rotation so the leaderboard cut is clean.
   pedal and fronts never can — snap oversteer built into every stop).
   Verify stopping distance stays within ±10% of current.
 - **Tire load sensitivity**: μ_s(Fz) = μ_s0 · (1 − k_load·(Fz−Fz0)/Fz0),
-  k_load ≈ 0.07, clamped to [0.7, 1.15]·μ_s0. Lateral load transfer now
+  k_load ≈ 0.19, clamped to [0.7, 1.15]·μ_s0. Lateral load transfer now
   costs an axle grip, which makes roll stiffness a real balance lever.
 - **Anti-roll bars**: add ARB rates (front/rear) to kTuning acting on the
   suspension's roll moment distribution — now meaningful thanks to load
   sensitivity. Tune front-stiffer for mild limit understeer, throttle-on
   oversteer available.
-- **Slip relaxation length**: per-wheel first-order lag on slip quantities,
-  L_relax ≈ 0.3 m (τ = L/|v|, clamped ≤ 50 ms at low speed), integrated at
-  the 1600 Hz substep. Progressive on-center build-up instead of
-  instantaneous force = the "buzzy-stiff" FFB becomes progressive.
+- **Slip relaxation** runs at 1600 Hz. Lateral deformation follows a 0.3 m
+  relaxation length with a 50 ms cap. Longitudinal response accounts for
+  load, tread stiffness and the wheel inertia during braking and release.
+  See [TIRE-MODEL §6](TIRE-MODEL.md#6-slip-relaxation).
 - **Balance re-tune after all of the above** using the skidpad harness:
   target ~1.05–1.10 g steady-state with mild understeer at the limit;
   re-verify rollover threshold still > 1.25 g.

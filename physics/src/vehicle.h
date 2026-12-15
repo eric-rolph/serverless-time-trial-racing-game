@@ -33,8 +33,8 @@ typedef struct WheelRuntime
 	float slip_ratio;
 	float slip_angle;		// rad
 	// Relaxed slip state (docs/DRIVETRAIN.md §5 slip relaxation): first-order
-	// lag on the slip vector fed to the brush patch, tau = L_relax/|v| clamped
-	// at low speed, integrated at the 1600 Hz substep. The EXPORTED
+	// lateral lag and load-dependent longitudinal lag feed the brush
+	// patch at the 1600 Hz substep. The EXPORTED
 	// slip_ratio/slip_angle stay the raw kinematic values. Reset to 0 with the
 	// car (deterministic replays); never hashed directly (feeds forces).
 	float sigma_x_rel; // relaxed slip ratio seen by the contact patch
@@ -42,10 +42,12 @@ typedef struct WheelRuntime
 	int in_contact;			// road within suspension reach this tick
 	b3Vec3 contact_point;	// world
 	b3Vec3 wheel_center;	// world (unsprung wheel center)
+	float fx, fy;           // tick-mean patch forces, N, +forward / +left
+	float utilization;      // tick mean of combined demand / local peak
 	float load;				// tire-spring Fz (N) fed to the brush model, 0 if airborne
-	// Tire thermal state (docs/TIRE-MODEL.md §2). Internal only — never
-	// exported into SimStateV1 and never hashed directly (it feeds grip,
-	// which feeds the hashed dynamics). Reset to ambient (25 C) with the car.
+	// Tire thermal state (docs/TIRE-MODEL.md §2). Separate getters expose
+	// both values outside SimStateV1. Temperature feeds the hashed forces
+	// through grip. Both reset to ambient (25 C).
 	float t_surf; // tread surface temperature (deg C)
 	float t_core; // carcass core temperature (deg C)
 	// Incremental analytic-road hint (docs/ROAD-SURFACE.md §1): last segment
@@ -62,10 +64,11 @@ typedef struct Vehicle
 	// events can be identified in vehicle_accumulate_damage (docs/SOFTBODY.md
 	// Phase 2). Hit events are enabled on this shape.
 	b3ShapeId chassis_shape;
-	WheelRuntime wheels[SIM_WHEEL_COUNT]; // 0=FL 1=FR 2=RL 3=RR
+	WheelRuntime wheels[SIM_WHEEL_COUNT]; // 0=FR 1=FL 2=RR 3=RL
 	// Steering rack torque (Nm at the rim) for force feedback. Pure output —
 	// never feeds back into the simulation, so it has no replay/hash impact.
 	float rack_torque;
+	float wetness; // session condition, survives a vehicle reset
 	// --- Drivetrain state (docs/DRIVETRAIN.md §1-§3) ---------------------
 	// ONE engine, rigidly coupled to the mean rear wheel speed through the
 	// engaged ratio except during shift cuts (free integration under engine
@@ -127,7 +130,7 @@ void vehicle_export( const Vehicle* v, SimStateV1* state );
 
 // Accumulate deterministic damage from ONE chassis impact. approachSpeed is
 // the b3ContactHitEvent approach speed (m/s, positive); localPoint is the hit
-// point in chassis-local coordinates (+Z forward, +X right). Severity scales
+// point in chassis-local coordinates (+Z forward, +X left). Severity scales
 // with (approachSpeed - threshold); region (front/rear via local Z, side via
 // local X) routes it to steering / per-axle toe. Below threshold: no-op.
 // Pure float math (mul/add/div/compare + b3ClampFloat) — deterministic.
@@ -172,6 +175,8 @@ void vehicle_brush_patch_mu( float sigma_x, float sigma_y, float fz, float t_sur
 // exchange, plus track conduction while in contact. Advances w->t_surf and
 // w->t_core by dt. Exposed (like vehicle_brush_patch) for tests/test_road.c's
 // lockup flash-heat gate; NOT a wasm export.
+float vehicle_tire_grip( float t_surf );
+float vehicle_slip_power( float fx, float fy, float tread_minus_ground, float v_lat );
 void vehicle_tire_thermal( WheelRuntime* w, float power, float speed, int in_contact, float dt );
 
 // One 1600 Hz sub-step of the per-corner quarter-car (docs/SUSPENSION.md §1):
@@ -210,11 +215,11 @@ float vehicle_engine_brake_torque( float engine_omega, float throttle );
 
 // One 1600 Hz sub-step of the per-wheel slip relaxation filter
 // (docs/DRIVETRAIN.md §5): advances w->sigma_x_rel / w->sigma_y_rel toward
-// the raw targets with tau = min(L_relax/max(|v|, eps), tau_max).
-void vehicle_slip_relax( WheelRuntime* w, float target_x, float target_y, float speed, float dt );
+// the raw targets with separate longitudinal and lateral time constants.
+void vehicle_slip_relax( WheelRuntime* w, float target_x, float target_y, float speed, float fz, float dt );
 
 // Kinematic camber/toe from suspension spring compression (docs/SUSPENSION.md
-// §2). wheel = 0..3 (FL FR RL RR). Outputs conventional signed camber (rad,
+// §2). wheel = 0..3 (FR FL RR RL). Outputs conventional signed camber (rad,
 // negative = top of the wheel leaning toward the car centerline — same value
 // both sides of an axle) and the toe contribution to THIS wheel's steer angle
 // (rad, + = left; toe-in steers left wheels right and right wheels left).

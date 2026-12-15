@@ -17,6 +17,28 @@ async function identity() {
   return { priv, pub };
 }
 
+// Store the quantized command as its exact eight wire bytes, not one JS
+// object per tick. A completed log owns a copy so a restart can reuse storage.
+function writeCommand(view, offset, t) {
+  view.setInt16(offset, t.steer, true);
+  view.setUint16(offset + 2, t.throttle, true);
+  view.setUint16(offset + 4, t.brake, true);
+  view.setUint16(offset + 6, t.flags, true);
+}
+
+export class LapInputs {
+  constructor(limit) {
+    this.view = new DataView(new ArrayBuffer(limit*8));
+    this.length = 0;
+  }
+  push(command) {
+    writeCommand(this.view,this.length*8,command);
+    ++this.length;
+  }
+  clear() { this.length = 0; }
+  get bytes() { return new Uint8Array(this.view.buffer,0,this.length*8); }
+}
+
 export function buildLapLog(trackBytes, ticks, finalHash, lapTicks) {
   const n = ticks.length;
   const buf = new ArrayBuffer(20 + 8 * n + 12);
@@ -26,12 +48,8 @@ export function buildLapLog(trackBytes, ticks, finalHash, lapTicks) {
   dv.setUint16(6, 400, true);
   dv.setBigUint64(8, fnv1a64(trackBytes), true);
   dv.setUint32(16, n, true);
-  ticks.forEach((t, i) => {
-    dv.setInt16(20 + 8 * i, t.steer, true);
-    dv.setUint16(22 + 8 * i, t.throttle, true);
-    dv.setUint16(24 + 8 * i, t.brake, true);
-    dv.setUint16(26 + 8 * i, t.flags, true);
-  });
+  if (ticks instanceof LapInputs) new Uint8Array(buf,20,n*8).set(ticks.bytes);
+  else ticks.forEach((t, i) => writeCommand(dv,20+8*i,t));
   dv.setBigUint64(20 + 8 * n, finalHash, true);
   dv.setUint32(28 + 8 * n, lapTicks, true);
   return new Uint8Array(buf);

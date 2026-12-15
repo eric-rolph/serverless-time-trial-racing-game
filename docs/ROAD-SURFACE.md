@@ -48,7 +48,7 @@ height along the suspension axis; contact normal from the query.
 shoulders' outer void, rollover recovery, etc.). Chassis body still collides
 with the Box3D mesh; only WHEELS go analytic.
 
-Precompute at sim_load_track: kappa array (S floats) via sim arena alloc.
+Track loading allocates one block with S curvature values and S polished line offsets. Both arrays are released by road_free.
 All math fixed-iteration, no transcendentals beyond b3ComputeCosSin/b3Atan2 and
 sqrtf (sinf for the kerb: implement via b3ComputeCosSin on wrapped phase).
 
@@ -76,9 +76,9 @@ torque. Fixed 4 iterations — determinism unaffected.
 
 ## 4. New export (ABI 1.2, additive)
 
-`sim_tire_temp(uint32_t wheel) -> f32` — surface temperature °C (wheel 0-3,
-out of range → 0). Add to build_wasm.sh EXPORTS (`_sim_tire_temp`) and a
-declaration in sim.h. Everything else unchanged.
+`sim_tire_temp(uint32_t wheel) -> f32` returns surface temperature in °C.
+Indices 0–3 follow the wheel slots in `SimStateV1` (FR, FL, RR, RL).
+An out-of-range index returns zero.
 
 ## 5. Validation gates
 
@@ -92,7 +92,7 @@ declaration in sim.h. Everything else unchanged.
 3. wasm build + smoke PASS; autopilot lap on assets/tracks/dev-next/track.bin
    COMPLETES (--target-speed 15; report time — expect equal or faster than
    65.4 s thanks to the smoother surface).
-4. Export surface = CONTRACTS §1.1 + sim_ffb_torque + sim_tire_temp, nothing else.
+4. See the current additive exports in [CONTRACTS §1](CONTRACTS.md), including tire forces and the wet practice setting.
 
 ## 6. Off-corridor fallback (addendum, 2026-07-09)
 
@@ -135,3 +135,50 @@ bit-identical on every version (the grass mu multiplier is exactly 1.0f on
 asphalt — an IEEE identity — and the drag branch is untaken); verified by the
 byte-identical smoke hash and a bit-exact pre-change query capture in
 tests/test_track_v2.c.
+
+
+## 7. Wet practice
+
+The practice host sets a fixed wetness after loading the track. The
+referee remains dry. Wetness survives a vehicle reset. Reloading a track
+starts dry so that a previous session cannot silently affect a replay.
+
+Each wheel queries the same analytic surface used by the suspension.
+The following fields vary continuously across most of the road.
+
+- **Groove.** At load time the kernel estimates a polished line with
+  the approach, apex, exit and smoothing logic in the browser's
+  `circuitGuide`. The kernel and renderer both use measured segment
+  lengths. Floating-point rounding and the trigonometric approximations
+  in the kernel can cause small differences. The weight is 1 within 0.9 m of the line and fades
+  to zero at 2.2 m using a cubic smoothstep.
+- **Paint.** The line covers 2–23 cm inside each edge. The raised kerb
+  covers the first 1.1 m outside the edge when smoothed curvature exceeds
+  the existing kerb threshold. Each boundary blends over ±5 cm. The two
+  weights sum to at most 1.
+- **Pools.** A fixed world-space pattern places water away from the
+  crown. Let `f = |lateral| / half_width`. The weight is
+  `smoothstep(0.52, 0.88, f) smoothstep(0.55, 0.92, b)` where
+  `b = 0.55 sin(0.31 x + 0.24 z) + 0.45 sin(0.63 z − 0.27 x)`.
+  The kernel uses Box3D's deterministic trigonometry. The effect on grip
+  increases with speed.
+
+For speed in m/s, `s = clamp(speed/55, 0, 1)²`. The multiplier on the
+local bristle coefficient is
+
+```
+loss = 0.15 + 0.12 s + 0.10 groove + 0.21 paint + 0.22 pool s
+multiplier = max(0.35, 1 − wetness loss)
+```
+
+Off-corridor grass instead receives a further factor
+`1 − 0.38 wetness` on top of its dry grass coefficient. Water also cools
+the loaded patch as described in [Tire model §2](TIRE-MODEL.md#2-thermal-layer).
+This is a fixed surface approximation. It does not simulate evolving
+drainage, tread evacuation or a hydrodynamic lift force.
+
+The native `tire_dynamics` test accelerates from rest on a level 9 km
+radius circle, then applies full brake from 20 m/s to 0.5 m/s. Measured
+distances on this synthetic fixture were 21.08 m dry, 24.08 m at half
+wetness and 27.99 m fully wet. Launch and braking both use the selected
+condition, so position and tire temperature at brake onset also vary.
