@@ -370,6 +370,78 @@ void main() {
   #include <colorspace_fragment>
 }`;
 
+// The sky probe works all around the circuit. A stationary showroom or
+// photo also gets the actual paddock, trees and track in the clear coat.
+// The capture layer excludes cars, wheels, particles and the ghost, avoiding
+// both self-reflections and sampling the texture being written.
+const PROBE_LAYER = 29;
+class PaintProbe {
+  constructor(scene, car, dome) {
+    this.dome = dome;
+    this.origin = new THREE.Vector3();
+    this.savedDome = new THREE.Vector3();
+    this.cube = new THREE.WebGLCubeRenderTarget(256, { type: THREE.HalfFloatType });
+    this.camera = new THREE.CubeCamera(.1, 2200, this.cube);
+    this.camera.layers.set(PROBE_LAYER);
+    const enable = object => object.layers.enable(PROBE_LAYER);
+    enable(dome);
+    for (const child of scene.children) {
+      if (child.userData.updateSurface || child.userData.updateAmbience) child.traverse(enable);
+    }
+    scene.traverse(object => { if (object.isLight) enable(object); });
+    this.coats = new Set();
+    car.traverse(object => {
+      const m = object.material;
+      if (m?.isMeshPhysicalMaterial && m.clearcoat > 0 && !m.envMap) this.coats.add(m);
+    });
+  }
+
+  apply(local) {
+    if (this.active === local) return;
+    this.active = local;
+    // Both textures have the same filtered cube-UV layout. Changing the
+    // map does not change the material shader or recompile the car.
+    for (const m of this.coats) m.envMap = local ? this.filtered.texture : null;
+  }
+
+  capture(renderer, scene, sun, pmrem, position, envId) {
+    if (this.envId === envId && this.origin.distanceToSquared(position) < .01) return;
+    this.camera.position.copy(position);
+    this.camera.position.y += .4;
+    this.savedDome.copy(this.dome.position);
+    const target = renderer.getRenderTarget();
+    const face = renderer.getActiveCubeFace(), mip = renderer.getActiveMipmapLevel();
+    const xr = renderer.xr.enabled, shadows = renderer.shadowMap;
+    const auto = shadows.autoUpdate, pending = shadows.needsUpdate;
+    const intensity = sun.shadow.intensity;
+    try {
+      // A moving car can leave a stale shadow in the previous frame's map.
+      // Keep the key light, without baking that silhouette or issuing six
+      // shadow passes. The normal view still gets its own pending update.
+      shadows.autoUpdate = shadows.needsUpdate = false;
+      sun.shadow.intensity = 0;
+      this.dome.position.copy(this.camera.position);
+      this.camera.update(renderer, scene);
+      this.filtered = pmrem.fromCubemap(this.cube.texture, this.filtered);
+      this.origin.copy(position);
+      this.envId = envId;
+    } finally {
+      this.dome.position.copy(this.savedDome);
+      sun.shadow.intensity = intensity;
+      shadows.autoUpdate = auto;
+      shadows.needsUpdate = pending;
+      renderer.xr.enabled = xr;
+      renderer.setRenderTarget(target, face, mip);
+    }
+  }
+
+  dispose() {
+    this.apply(false);
+    this.filtered?.dispose();
+    this.cube.dispose();
+  }
+}
+
 export class Lighting {
   /**
    * @param {THREE.Scene} scene
@@ -455,6 +527,14 @@ export class Lighting {
     this._lUp = new THREE.Vector3();
     this._snapPos = new THREE.Vector3();
     this._focus = new THREE.Vector3();
+    this._shadowDir = new THREE.Vector3();
+    this._shadowCar = new THREE.Vector3();
+    this._shadowPose = new THREE.Quaternion();
+    this._shadowView = new THREE.Vector3();
+    this._casterGroups = [];
+    car.traverse(group => {
+      if (group.isGroup) this._casterGroups.push({group, visible:group.visible});
+    });
 
     this._buildSky();
     if (track) this._buildPoles();
@@ -488,6 +568,26 @@ export class Lighting {
     } catch {
       this._pmrem = null;
     }
+  }
+
+  // Context restoration recreates buffers from CPU data, but offscreen
+  // textures have lost their pixels. Re-bake them on the next real frame.
+  restoreContext() {
+    this._probe?.dispose();
+    this._probe = null;
+    this._probeFailed = false;
+    this.scene.environment = null;
+    for (const target of this._envCache.values()) target.dispose();
+    this._envCache.clear();
+    this._autoEnvRT?.dispose();
+    this._autoEnvRT = null;
+    this._activeEnvId = -1;
+    this._pmrem?.dispose();
+    this._pmrem = null;
+    this._initPMREM();
+    this.sun.shadow.map?.dispose();
+    this.sun.shadow.map = null;
+    this.sun.shadow.needsUpdate = true;
   }
 
   /** Bake (or fetch cached) high-contrast PMREM IBL cubemap for PBR paint, metal & puddles. */
@@ -682,12 +782,68 @@ export class Lighting {
       const m = Array.isArray(o.material) ? o.material[0] : o.material;
       if (!lit(m) || m.transparent) return;
       o.receiveShadow = true;
+      // Instanced mesh bounds describe a stand or a whole fence, while
+      // geometry bounds describe just one tree or one post. Honour the
+      // deliberate opt-out for scenery outside the shadow receiver area.
+      if (o.userData.skipShadowCast) {
+        o.castShadow = false;
+        return;
+      }
       const g = o.geometry;
       if (g) {
         if (!g.boundingSphere) g.computeBoundingSphere();
         if (g.boundingSphere && g.boundingSphere.radius < 55) o.castShadow = true;
       }
     });
+  }
+
+  // A still scene can reuse the same depth map as the sky drifts, the
+  // dash refreshes and the exposure changes. Compare the unsnapped car
+  // pose too: a short replay seek can stay inside one light-space texel.
+  _scheduleShadows(idle, view) {
+    const shadow = this.sun.shadow;
+    if (!idle) {
+      shadow.autoUpdate = true;
+      return;
+    }
+    // Steering and camera options can hide the helmet or virtual wheel.
+    // While dents settle Crumple re-skins all panels together.
+    let changed = false;
+    for (const entry of this._casterGroups) {
+      if (entry.group.visible !== entry.visible) {
+        changed = true;
+        entry.visible = entry.group.visible;
+      }
+    }
+    const version = this.car.userData.bodyMeshes?.[0]?.geometry.attributes.position.version;
+    if (changed || version !== this._shadowVersion || shadow.autoUpdate || !shadow.map ||
+        !this._shadowDir.equals(this._dir) || !this._shadowView.equals(view) ||
+        !this._shadowCar.equals(this.car.position) || !this._shadowPose.equals(this.car.quaternion)) {
+      shadow.needsUpdate = true;
+      this._shadowVersion = version;
+      this._shadowDir.copy(this._dir);
+      this._shadowView.copy(view);
+      this._shadowCar.copy(this.car.position);
+      this._shadowPose.copy(this.car.quaternion);
+    }
+    shadow.autoUpdate = false;
+  }
+
+  _syncPaintProbe(parked, envId) {
+    if (!parked || !this._pmrem || this._probeFailed) {
+      this._probe?.apply(false);
+      return;
+    }
+    try {
+      this._probe ??= new PaintProbe(this.scene, this.car, this.dome);
+      this._probe.capture(this.renderer, this.scene, this.sun, this._pmrem, this.car.position, envId);
+      this._probe.apply(true);
+    } catch {
+      // Keep the sky IBL if the GPU cannot allocate a half-float cubemap.
+      this._probe?.dispose();
+      this._probe = null;
+      this._probeFailed = true;
+    }
   }
 
   /** L key: auto → golden hour → midday → overcast → wet → night → auto. */
@@ -714,7 +870,7 @@ export class Lighting {
    * Per-frame zero-allocation lighting, atmosphere, PMREM IBL, texel-snapped
    * shadow frustum, headlight, stadium floodlight & surface wetness update.
    */
-  update(timeSec, cam = null) {
+  update(timeSec, cam = null, idle = false, parked = false) {
     const t = (typeof timeSec === "number" && Number.isFinite(timeSec))
       ? timeSec
       : (performance.now() - this._t0) * 0.001;
@@ -882,5 +1038,9 @@ export class Lighting {
     for (let i = 0; i < this.glow.length; i++) this.glow[i].emissiveIntensity = glowVal;
 
     this._lightPoles(p, pf);
+    // The showroom and photo camera orbit a fixed subject. Neither moves
+    // its shadow projection or changes the visible driver.
+    this._scheduleShadows(idle, parked ? p : skyOrigin);
+    this._syncPaintProbe(idle && parked, envId);
   }
 }

@@ -2,7 +2,7 @@
 // no install. Fixed 400 Hz accumulator + interpolated rendering (uncapped rAF).
 import * as THREE from "../vendor/three.module.js";
 import { cornerPractice, prepareCorner, checkAttempt } from "./corner-practice.js";
-import { guideLap } from "./guide-lap.js";
+import { prepareRecording } from "./replay-job.js";
 import { opportunities, reviewControls, orbitDrag, photoControls } from "./review-controls.js";
 import { DistanceTrace, lapGraph } from "./trace.js";
 import { describeTrack, practiceOption, sessionPreferences, touchControls, debrief } from "./session.js";
@@ -11,13 +11,14 @@ import { PaceBook, deltaSeconds, referenceAt } from "./pace.js";
 import { Sim, STATUS, DT_MS } from "./sim.js";
 import { parseTrack, buildTrackMeshes, buildReferenceLine, Minimap, fnv1a64 } from "./track.js";
 import { Input, quantize, RIM_LOCK_DEG } from "./input.js";
-import { buildLapLog, submitLap, fetchLeaderboard, fetchReplay, fmtMs } from "./lap.js";
+import { buildLapLog, LapInputs, submitLap, fetchLeaderboard, fetchReplay, fmtMs } from "./lap.js";
 import * as lapApi from "./lap.js";
 import { EngineAudio } from "./audio.js";
 import { buildCar, buildWheel } from "./car.js";
 import { Crumple } from "./crumple.js";
 import { buildAmbience } from "./ambience.js";
 import { Lighting } from "./lighting.js";
+import { graphicsControls } from "./graphics.js";
 import { PostProcessPipeline } from "./postprocess.js";
 import { RaceEffects } from "./effects.js";
 import { TelemetryHUD, driverWheelIndices } from "./telemetry.js";
@@ -268,7 +269,8 @@ const shiftModeLabel = () =>
 const fellOffY = Math.min(...track.center.map((c) => c[1])) - 25;
 let prev = gridState(sim);
 let curr = prev;
-let ticks = [];
+const ticks = new LapInputs(pace.limit);
+const command = {};
 let lapTrace = new DistanceTrace();
 let frozen = false;
 let invalid = false;
@@ -348,7 +350,7 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   ambience.userData.setStartLights?.(0, false);
   impactCooldown = 0;
   prevDamage = sim.damage(0) ?? 0;  // warm starts can include earlier impacts
-  ticks = [];
+  ticks.clear();
   lapTrace = new DistanceTrace();
   frozen = false;
   invalid = false;
@@ -419,6 +421,7 @@ let runId = 0;
 let replayId = 0;
 let loadingGhost = false;
 let hold = false;
+let graphicsLost = false;
 const running = () => !hold && !loadingGhost;
 const speedUnit = document.querySelector(".unit");
 function syncOptions() {
@@ -509,7 +512,7 @@ function leaveTrack() {
   syncOptions();
 }
 function startFirstRun() {
-  if (started || config.open || menu.open) return;
+  if (graphicsLost || started || config.open || menu.open) return;
   audio.start();
   resetRun({ countdownMs: 3000 });
 }
@@ -537,6 +540,7 @@ $("returnGrid").onclick = leaveTrack;
 $("export").onclick = () => telemetry.exportCSV(trackHashHex);
 $("dismiss").onclick = $("closeConfig").onclick = () => config.close();
 menu.addEventListener("cancel", e => {
+  if (graphicsLost) return e.preventDefault();
   if (frozen) { e.preventDefault(); leaveTrack(); }
 });
 menu.addEventListener("close", () => { if (!viewer && !preparing) releaseSession(); });
@@ -551,7 +555,8 @@ $("cleanReplay").onclick = toggleView;
 $("gl").addEventListener("pointerdown", () => document.body.classList.remove("cleanView"));
 addEventListener("keydown", e => {
   if (e.repeat || e.altKey || e.ctrlKey || e.metaKey) return;
-  if (preparing || $("circuits").open) return;
+  if (graphicsLost || preparing || $("circuits").open) return;
+  if (e.code === "KeyF" && !photo.active && !e.target.closest?.("input,textarea,select,dialog")) return graphics.toggle();
   if (viewer) {
     if (photo.active) return photo.key(e);
     if (e.code === "KeyH") return toggleView();
@@ -711,6 +716,7 @@ function exitReplay(race) {
 
 $("cancelReplay").onclick = () => preparing?.abort();
 $("preparing").addEventListener("cancel", e => { e.preventDefault(); preparing?.abort(); });
+let guideRecording = null; // One validated tape, scoped to this track, surface and WASM build.
 async function watch(source, start = 0) {
   if (viewer || preparing || config.open) return;
   ++replayId;
@@ -725,21 +731,18 @@ async function watch(source, start = 0) {
   $("preparing").showModal();
   try {
     const guideMode = source === "guide";
-    const options = { signal, progress: p => { $("replayProgress").value = guideMode ? .5 + p / 2 : p; } };
-    let recording;
-    if (guideMode) {
-      if (!practice) throw new Error("Guide laps require local practice");
-      const demo = await guideLap(await Sim.instantiate(), track, {
-        signal, wet, progress: p => { $("replayProgress").value = p / 2; },
-      });
-      $("preparingTitle").textContent = "Checking replay";
-      recording = await pace.replay(demo, trackHash, options);
-    } else if (source === "best") {
-      recording = await pace.review(pace.best, options);
-    } else {
-      recording = await pace.replay(log, trackHash, options);
-    }
+    const best = source === "best" && pace.best ? {
+      ticks:pace.best.ticks, lapTicks:pace.best.lapTicks, finalHash:pace.best.finalHash,
+    } : null;
+    const recording = (guideMode && guideRecording) || await prepareRecording({
+      source, module: Sim.module, trackBuffer: trackBuf, practice, wet, best,
+      log: source === "last" ? log : null,
+    }, progress => {
+      if (guideMode && progress >= .5) $("preparingTitle").textContent = "Checking replay";
+      $("replayProgress").value = progress;
+    }, signal);
     signal.throwIfAborted();
+    if (guideMode) guideRecording = recording;
     viewer = { recording, title, fromMenu, seat: cameraMode };
     $("preparing").close();
     if (fromMenu) menu.close();
@@ -937,6 +940,7 @@ if ($("postFx")) {
   });
 }
 
+const graphics = graphicsControls(renderer,postFx);
 $("steerInvert").checked = input.steerSettings.invert;
 $("steerSens").value = input.steerSettings.sensitivity;
 $("steerSensVal").textContent = `${input.steerSettings.sensitivity.toFixed(1)}×`;
@@ -1391,7 +1395,7 @@ function detectImpact(prevS, currS) {
 /** Step physics by dtMs of wall time. Extracted from the rAF handler so tests
  *  (and the debug hook below) can pump the sim when rAF is throttled. */
 function advance(dtMs) {
-  if (viewer || preparing || !started || !running()) return;
+  if (graphicsLost || viewer || preparing || !started || !running()) return;
   if (countdownMs > 0) {
     // Skip-on-input: an eager driver cuts the theater short. Pure client-side
     // presentation — the lap still starts at tick 0 from rest.
@@ -1423,19 +1427,15 @@ function advance(dtMs) {
     return;
   }
   if (frozen) return;
-  acc += dtMs;
-  let substeps = 0;
+  // Recover a dropped render frame without dropping 400 Hz inputs. A long
+  // suspension contributes at most 100 ticks, plus any fractional remainder.
+  acc += Math.min(250,Math.max(0,dtMs));
   while (acc >= DT_MS) {
-    // Cap physics work per frame (background-tab / long-stall spiral guard):
-    // sim time falls behind wall clock smoothly instead of freezing the frame.
-    // Every tick that DOES execute below is stepped and logged exactly as
-    // always — no protocol or determinism impact.
-    if (++substeps > 32) { acc = 0; break; }
     acc -= DT_MS;
     const raw = inputOverride ? inputOverride(curr) : input.sample(DT_MS / 1000, curr);
     lastThrottle = raw.throttle;
     lastBrake = raw.brake;
-    const q = quantize(raw);
+    const q = quantize(raw,command);
     lastSteer = q.steer / 32767;
     const status = sim.step(q.steer, q.throttle, q.brake, q.flags);
     lastOffTrack = (status & STATUS.OFF_TRACK) !== 0;
@@ -1664,7 +1664,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   }
 
   crumple.update();
-  lighting.update(timeSec, camera);
+  lighting.update(timeSec, camera, idle, !started || photo.active);
   ambience.userData.updateAmbience?.(timeSec, lighting.wetness);
   ambience.userData.focusVerge(camera);
   effects.update({
@@ -1706,6 +1706,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   if (postFxEnabled) {
     postFx.render({
       exposure,
+      capture: photo.capturing,
       focusDistance: photo.active ? photo.focusDistance : camera.position.distanceTo(car.position),
       aperture: !started ? 5 : photo.active ? photo.aperture : cameraMode === "tv" ? 3.5 : 0,
       bloomStrength: lighting.bloomStrength ?? 0.40,
@@ -1873,17 +1874,45 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   }
 }
 
+renderer.domElement.addEventListener("webglcontextlost", event => {
+  event.preventDefault();
+  graphicsLost = true;
+  $("drive").disabled = $("resume").disabled = $("again").disabled = true;
+  ffb?.neutral();
+  input.releaseControls();
+  if (viewer) viewer.recording.tape.playing = false;
+  else if (started && !frozen && !preparing) showMenu("Paused", "Waiting for graphics to recover.");
+  $("graphicsLost").hidden = false;
+});
+renderer.domElement.addEventListener("webglcontextrestored", () => {
+  lighting.restoreContext();
+  postFx.restoreContext();
+  resize();
+  graphics.reset();
+  snapCamera = snapLens = true;
+  last = performance.now();
+  graphicsLost = false;
+  $("drive").disabled = $("resume").disabled = $("again").disabled = false;
+  $("graphicsLost").hidden = true;
+  if (menu.open && !frozen) $("response").textContent = "Graphics restored. Resume when ready.";
+  else setStatus("Graphics restored");
+});
+
 await loading(5, "Rendering the starting grid…");
 renderFrame(performance.now());
-$("drive").disabled = false;
+$("drive").disabled = graphicsLost;
 document.body.classList.remove("loading");
 setStatus("");
 function frame(now) {
   requestAnimationFrame(frame);
+  if (graphicsLost) return;
   // The grid and pause screen don't need a full-rate render loop. Keep
   // calibration live and return to display refresh immediately when driving.
   if (!viewer && (!started || menu.open) && !config.open && now - last < 32) return;
-  renderFrame(now);
+  const active = postFxEnabled && !preparing && !config.open && !menu.open &&
+    (viewer ? viewer.recording.tape.playing : started && running() && !frozen && countdownMs <= 0);
+  graphics.begin(now,active);
+  try { renderFrame(now); } finally { graphics.end(); }
 }
 requestAnimationFrame(frame);
 

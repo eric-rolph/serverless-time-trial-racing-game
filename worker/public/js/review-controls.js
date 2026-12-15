@@ -175,6 +175,7 @@ export function photoControls(canvas, resume) {
   return {
     orbit, close,
     get active() { return !!tape; },
+    get capturing() { return capture && !!tape; },
     get exposure() { return tape ? 2**Number(ev.value) : 1; },
     get aperture() { return Number(blur.value); },
     get focal() { return Number(lens.value); },

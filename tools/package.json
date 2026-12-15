@@ -3,7 +3,9 @@
   "private": true,
   "scripts": {
     "test": "node light-regression.mjs",
-    "test:cameras": "node camera-regression.mjs"
+    "test:cameras": "node camera-regression.mjs",
+    "test:engine": "node engine-regression.mjs",
+    "benchmark": "node engine-benchmark.mjs"
   },
   "devDependencies": {
     "playwright": "1.66.0"

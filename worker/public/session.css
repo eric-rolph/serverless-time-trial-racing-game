@@ -88,7 +88,9 @@ nav button[aria-pressed=true]::after { content:""; position:absolute; height: 4p
 #btnSetup { border: var(--rule); padding-inline: 17px; border-radius: 4px }
 #event, #board { position:absolute; left: var(--edge); top: calc((100% + var(--head) - var(--dock))/2); transform: translateY(-50%) }
 .eyeline, #series, .lapTop, #revRow, #options span, .pedal, .panel h3 { font-weight: 700; text-transform: uppercase; font-size: 12px; letter-spacing: .13em }
-.eyeline { color: #eef1f5; gap: 11px }
+/* Large italic glyph hit boxes can reach into the grid actions at 4K. */
+#trackName { pointer-events:none }
+.eyeline { position:relative; z-index:1; color: #eef1f5; gap: 11px }
 .eyeline .icon { color: #ff5449 }
 h1, h2, .primary, .number, #vehicle b, #gear, #speed, #countdown { font-family: Barlow, sans-serif; font-weight: 800; font-style: italic; text-transform: uppercase }
 h1 { font-size: min(8.5vw,13.2vh); letter-spacing: -.018em; line-height: .86; margin: 1.4vh 0 2.6vh -.025em }
@@ -647,7 +649,7 @@ kbd { font: 600 12px "Titillium Web"; color:#dee7f5; padding:1px 5px; border:var
 }
 
 /* Keep calibration and feedback widgets mounted while switching tabs. */
-#config { padding:0; width:min(730px,95vw); overflow:hidden; height:min(685px,92dvh) }
+#config { padding:0; width:min(730px,95vw); overflow:hidden; height:min(780px,92dvh) }
 #config[open] { display:flex; flex-direction:column }
 #config .panelTitle { padding:19px 26px 15px }
 #config .panelTitle h2 { font-size:42px }
@@ -707,3 +709,22 @@ kbd { font: 600 12px "Titillium Web"; color:#dee7f5; padding:1px 5px; border:var
   #reviewActions #cleanReplay, #reviewActions #takePhoto { padding-inline:6px }
   #reviewActions button { padding-inline:5px }
 }
+
+/* A quiet performance readout outside the racing line and mirrors. */
+#frameMeter { position:fixed; z-index:2; display:flex; pointer-events:none; align-items:baseline; gap:13px; padding:7px 12px; border-radius:4px; top:calc(var(--head) + 14px); right:var(--edge); background:#060e1bee; color:#bac6d8; font:600 11px var(--mono) }
+#frameMeter b { color:#eff4ff; font-weight:700 }
+#frameMeter #frameRate { color:var(--accent); font-size:16px }
+#frameMeter #pixelCount { border-left:var(--rule); padding-left:12px }
+.racing #frameMeter { top:68px; right:20px }
+body:is(.cleanView,.photographing,.loading) #frameMeter { display:none }
+#frameTarget { min-width:115px }
+@media(max-width:900px),(max-height:600px) {
+  #frameMeter { font-size:10px; gap:6px; padding:4px 7px }
+  #frameMeter #frameRate { font-size:12px }
+  #frameMeter #pixelCount, #frameMeter span:nth-child(3) { display:none }
+  .racing #frameMeter { top:56px; right:10px }
+}
+@media(max-width:759px) and (orientation:portrait) {
+  body:not(.racing) #frameMeter { top:auto; bottom:calc(var(--dock) + 64px) }
+}
+#graphicsLost { position:fixed; inset:0; z-index:10; display:grid; place-items:center; padding:5vw; background:#09101e; font-weight:600 }

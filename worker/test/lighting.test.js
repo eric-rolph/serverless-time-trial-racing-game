@@ -14,7 +14,7 @@ beforeEach(() => {
     }),
   });
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 function rig(sites = []) {
   const scene = new THREE.Scene();
@@ -77,6 +77,116 @@ describe("circuit lighting", () => {
     lighting.update(3);
     expect(lights.every(l => !l.intensity)).toBe(true);
     expect(scene.getObjectByName("Floodlight glow").visible).toBe(false);
+  });
+
+  it("respects a distant batch that receives but never casts shadows", () => {
+    const {scene,lighting} = rig();
+    const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(),new THREE.MeshStandardMaterial(),8);
+    mesh.userData.skipShadowCast = true;
+    scene.add(mesh);
+    lighting._applyShadowFlags();
+    expect(mesh.castShadow).toBe(false);
+    expect(mesh.receiveShadow).toBe(true);
+  });
+
+  it("reuses only stationary shadow maps and invalidates on seats, tiny seeks, damage or weather", () => {
+    const { car, lighting } = rig();
+    const camera = new THREE.PerspectiveCamera();
+    const shadow = lighting.sun.shadow;
+    const shape = new THREE.Mesh(new THREE.BoxGeometry());
+    car.userData.bodyMeshes = [shape];
+    const frame = (parked = false) => {
+      lighting.update(1, camera, true, parked);
+      const dirty = shadow.needsUpdate;
+      // Simulate a completed Three.js shadow pass.
+      shadow.map ??= new THREE.WebGLRenderTarget(8,8);
+      shadow.needsUpdate = false;
+      return dirty;
+    };
+    lighting.override = "golden";
+    expect(frame()).toBe(true);
+    expect(shadow.autoUpdate).toBe(false);
+    expect(frame()).toBe(false);
+    camera.position.x = 5;
+    expect(frame()).toBe(true);
+    expect(frame()).toBe(false);
+    car.position.x += .001;
+    expect(frame()).toBe(true);
+    car.rotateY(.01);
+    expect(frame()).toBe(true);
+    shape.geometry.attributes.position.needsUpdate = true;
+    expect(frame()).toBe(true);
+    lighting.override = "night";
+    expect(frame()).toBe(true);
+    expect(frame()).toBe(false);
+    frame(true);
+    camera.position.x = -10;
+    expect(frame(true)).toBe(false);
+    car.visible = false;
+    expect(frame(true)).toBe(true);
+    lighting.update(2, camera, false);
+    expect(shadow.autoUpdate).toBe(true);
+    expect(frame()).toBe(true);
+    lighting.restoreContext();
+    expect(shadow.map).toBeNull();
+    expect(frame()).toBe(true);
+  });
+
+  it("filters just one local probe per location and condition, keeping paint out of the cube", () => {
+    const { scene, car, lighting } = rig();
+    const paint = new THREE.MeshPhysicalMaterial({clearcoat:1});
+    const body = new THREE.Mesh(new THREE.BoxGeometry(),paint);
+    car.add(body);
+    const tarmac = new THREE.Mesh();
+    tarmac.userData.updateSurface = () => {};
+    scene.add(tarmac);
+    const capture = vi.spyOn(THREE.CubeCamera.prototype, "update").mockImplementation(() => {});
+    const filter = vi.fn((_texture,previous) => previous || new THREE.WebGLRenderTarget(8,8));
+    const pmrem = {fromCubemap:filter,fromScene:()=>new THREE.WebGLRenderTarget(8,8),dispose:vi.fn()};
+    lighting._pmrem = pmrem;
+    const shadowMap = {autoUpdate:true, needsUpdate:true};
+    const target = {};
+    const renderer = {
+      shadowMap, xr:{enabled:false},
+      getRenderTarget:()=>target, getActiveCubeFace:()=>4, getActiveMipmapLevel:()=>2,
+      setRenderTarget:vi.fn(), extensions:{has:()=>false},
+    };
+    lighting.renderer = renderer;
+    const camera = new THREE.PerspectiveCamera();
+    const frame = () => lighting.update(1,camera,true,true);
+    lighting.override = "golden";
+    frame();
+    const map = paint.envMap;
+    expect(map).toBeTruthy();
+    expect(scene.environment).not.toBe(map);
+    const probeCamera = capture.mock.instances[0];
+    expect(probeCamera.layers.test(body.layers)).toBe(false);
+    expect(probeCamera.layers.test(tarmac.layers)).toBe(true);
+    camera.position.z = 20;
+    frame();
+    expect(capture).toHaveBeenCalledTimes(1);
+    lighting.override = "wet";
+    frame();
+    car.position.z = 70;
+    frame();
+    expect(capture).toHaveBeenCalledTimes(3);
+    expect(paint.envMap).toBe(map);
+    lighting.update(2,camera,false,false);
+    expect(paint.envMap).toBeNull();
+    car.position.z = 90;
+    capture.mockImplementationOnce(() => { throw new Error("No cube memory"); });
+    frame();
+    expect(paint.envMap).toBeNull();
+    expect(scene.environment).toBeTruthy();
+    expect(shadowMap).toEqual({autoUpdate:true, needsUpdate:true});
+    expect(renderer.setRenderTarget).toHaveBeenLastCalledWith(target,4,2);
+    expect(lighting.dome.position.equals(camera.position)).toBe(true);
+    frame();
+    expect(capture).toHaveBeenCalledTimes(4);
+    lighting.restoreContext();
+    expect(scene.environment).toBeNull();
+    expect(pmrem.dispose).toHaveBeenCalledTimes(1);
+    expect(lighting.override).toBe("wet");
   });
 
   it("interpolates the clock through midnight without a jump in light direction", () => {

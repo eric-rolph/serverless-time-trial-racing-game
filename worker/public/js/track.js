@@ -68,6 +68,55 @@ export function fnv1a64(bytes) {
 
 const v3 = (a) => new THREE.Vector3(a[0], a[1], a[2]);
 
+// An indexed loop such as the road or a mountain range surrounds the
+// camera, so whole-object frustum culling never rejects it. Bound short spans
+// using the actual faces and skip the longest run outside the current view.
+// Repeating the index stream permits a draw across the seam without splitting
+// a mesh or uploading new buffers as the camera turns. Vertices stay shared.
+export function cullIndexedLoop(mesh, facesPerSpan) {
+  const geo = mesh.geometry, position = geo.attributes.position;
+  const indices = geo.index.array, count = indices.length;
+  if (!Number.isInteger(facesPerSpan) || facesPerSpan < 1) throw new RangeError("Invalid span size");
+  const step = 3 * facesPerSpan;
+  if (count <= step) return mesh;
+  const spans = [];
+  const v = new THREE.Vector3();
+  for (let first = 0; first < count; first += step) {
+    const end = Math.min(first + step, count);
+    const box = new THREE.Box3();
+    for (let i = first; i < end; ++i) box.expandByPoint(v.fromBufferAttribute(position, indices[i]));
+    spans.push({ first, end, box: box.expandByScalar(.05) });
+  }
+  const doubled = new indices.constructor(count*2);
+  doubled.set(indices);
+  doubled.set(indices, count);
+  geo.setIndex(new THREE.BufferAttribute(doubled, 1));
+  geo.setDrawRange(0, count);
+  const frustum = new THREE.Frustum(), clip = new THREE.Matrix4();
+  function select(camera) {
+    clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).multiply(mesh.matrixWorld);
+    frustum.setFromProjectionMatrix(clip);
+    let first = -1, end = 0, gap = 0, start = 0;
+    for (const span of spans) {
+      if (!frustum.intersectsBox(span.box)) continue;
+      if (first < 0) first = span.first;
+      else if (span.first - end > gap) {
+        gap = span.first - end;
+        start = span.first;
+      }
+      end = span.end;
+    }
+    if (first < 0) geo.setDrawRange(0, 0);
+    else if (first + count - end >= gap) geo.setDrawRange(first, end-first);
+    else geo.setDrawRange(start, count-gap);
+  }
+  // Each pass sees its own projection, including the road reflection’s
+  // oblique near plane and the off-axis view used on the starting grid.
+  mesh.onBeforeRender = (_renderer, _scene, camera) => select(camera);
+  mesh.onBeforeShadow = (_renderer, _mesh, _camera, shadowCamera) => select(shadowCamera);
+  return mesh;
+}
+
 const roadH = f => 0.005 - 0.025 * f * f;
 
 // One mesh for all the arrows. Each follows the recorded car's first
@@ -1185,7 +1234,10 @@ export function buildTrackMeshes(track) {
   }
   terrainGeo.setAttribute("position", new THREE.BufferAttribute(terrainVerts, 3));
   terrainGeo.setAttribute("uv", new THREE.BufferAttribute(terrainUv, 2));
-  terrainGeo.setIndex(new THREE.BufferAttribute(track.tris.slice(), 1));
+  // TRK1 stores 32-bit collision indices even for compact layouts. Keep
+  // the source untouched and use the shortest safe GPU index for this mesh.
+  terrainGeo.setIndex(new THREE.BufferAttribute(
+    vcount <= 65535 ? new Uint16Array(track.tris) : track.tris.slice(), 1));
   terrainGeo.computeVertexNormals();
   {
     const apronEnd = vcount >= n * 12 + 4 ? n * 12 : n * 4;
@@ -1249,7 +1301,10 @@ export function buildTrackMeshes(track) {
       diffuseColor.rgb *= mix(vec3(.89,1.,.93),vec3(1.65,1.16,.76),dry);
     `);
   };
-  group.add(new THREE.Mesh(terrainGeo, grassMat));
+  // Let the car and asphalt populate depth before shading the turf below.
+  const terrain = new THREE.Mesh(terrainGeo, grassMat);
+  terrain.renderOrder = 2;
+  group.add(cullIndexedLoop(terrain, 320));
   group.userData.grassMat = grassMat;
   group.userData.grassTex = turfTex;
 
@@ -1369,8 +1424,9 @@ export function buildTrackMeshes(track) {
       .replace("#include <lights_physical_fragment>", `#include <lights_physical_fragment>\n${ASPHALT_FRAG_CLEARCOAT_PHYS}`);
   };
   const ribbonMesh = new THREE.Mesh(ribbonGeo, asphaltMat);
+  ribbonMesh.renderOrder = 1;
   ribbonMesh.receiveShadow = true;
-  group.add(ribbonMesh);
+  group.add(cullIndexedLoop(ribbonMesh, 20 * (R - 1)));
   group.userData.asphaltMat = asphaltMat;
 
   // Two-row strip index pairs (sign-aware CCW so normals always point +up)

@@ -100,7 +100,34 @@ void main() {
   gl_FragColor = vec4(max(hi + up * uLowWeight, vec3(0.0)), 1.0);
 }`;
 
-// Final composite: speed-reactive peripheral chromatic dispersion & radial
+const DISPLAY_GLSL = /* glsl */ `
+vec3 linearToSRGB(vec3 c) {
+  vec3 safe = max(c, vec3(0.0));
+  vec3 lo = safe * 12.92;
+  vec3 hi = 1.055 * pow(max(safe, vec3(1e-6)), vec3(1.0 / 2.4)) - 0.055;
+  return mix(lo, hi, step(vec3(0.0031308), safe));
+}
+
+// Interleaved Gradient Noise (Jimenez) for triangular-PDF 8-bit de-banding
+float ign(vec2 p) {
+  return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+}
+
+`;
+
+// Eight subpixel positions, symmetric about the lens axis.
+const STILL_SAMPLES = [[1,-3],[-1,3],[5,1],[-3,-5],[-5,5],[-7,-1],[3,7],[7,-7]];
+const RESOLVE_STILL = /* glsl */ `
+uniform sampler2D uImage;
+varying vec2 vUv;
+${DISPLAY_GLSL}
+void main(){
+  vec3 color = texture2D(uImage,vUv).rgb;
+  float noise = ign(gl_FragCoord.xy)-ign(gl_FragCoord.xy+vec2(17.1,31.7));
+  gl_FragColor = vec4(clamp(linearToSRGB(color)+noise/255.,0.,1.),1.);
+}`;
+
+// Final composite: speed-reactive peripheral radial
 // motion rush (center apex sightline kept 100% razor sharp), HDR bloom merge,
 // exposure, 2026 AgX Filmic Punchy tone mapping, optical lens vignette,
 // exact linear→sRGB transfer, and triangular-PDF dithering.
@@ -114,6 +141,10 @@ uniform float uExposure;
 uniform float uBloomStrength;
 uniform float uSpeedNorm;
 uniform float uWetness;
+uniform float uRenderScale;
+#ifdef STILL
+uniform float uWeight;
+#endif
 varying vec2 vUv;
 
 // AgX linear sRGB → AgX Inset matrix (GLSL column-major)
@@ -163,17 +194,7 @@ vec3 agxFilmicPunchy(vec3 hdr) {
   return pow(max(val, vec3(1e-6)), vec3(2.2));
 }
 
-vec3 linearToSRGB(vec3 c) {
-  vec3 safe = max(c, vec3(0.0));
-  vec3 lo = safe * 12.92;
-  vec3 hi = 1.055 * pow(max(safe, vec3(1e-6)), vec3(1.0 / 2.4)) - 0.055;
-  return mix(lo, hi, step(vec3(0.0031308), safe));
-}
-
-// Interleaved Gradient Noise (Jimenez) for triangular-PDF 8-bit de-banding
-float ign(vec2 p) {
-  return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
-}
+${DISPLAY_GLSL}
 
 // Reproject the current depth buffer with the live (possibly off-axis)
 // projection. A fixed spiral is stable when paused and has no history
@@ -196,6 +217,10 @@ vec3 lensColor(vec3 color, vec2 uv) {
   vec2 size = vec2(textureSize(uScene,0));
   vec2 radius = (uLens.y / 900.) * amount * vec2(size.y/size.x, 1.);
   vec2 dir = vec2(1.,0.);
+  #ifdef STILL
+    float angle = 2.39996 / uWeight;
+    dir = vec2(cos(angle),sin(angle));
+  #endif
   float weights = 1.;
   for (int i=0; i<18; ++i) {
     float t = (float(i)+.5)/18.;
@@ -225,8 +250,10 @@ float contactLight(vec2 uv) {
   float size = clamp(radius/scale, 3.0, 33.0);
   float occlusion = 0.0;
   vec2 dir = vec2(1.0, 0.0);
+  int taps = uRenderScale < .9 ? 6 : 12;
   for (int i = 0; i < 12; ++i) {
-    float f = (float(i) + .5) / 12.0;
+    if (i >= taps) break;
+    float f = (float(i) + .5) / float(taps);
     vec2 offset = round(dir * (1.0 + size * f*f));
     vec3 v = viewPoint(uv + offset * texel) - p;
     float d2 = max(dot(v,v), .0000001);
@@ -234,7 +261,7 @@ float contactLight(vec2 uv) {
     occlusion += above * max(0.0, 1.0 - d2 / (radius*radius));
     dir = mat2(-.737369,.67549,-.67549,-.737369) * dir;
   }
-  return 1.0 - min(.58, occlusion * .156) * (1.0 - smoothstep(28.0,58.0,-p.z));
+  return 1.0 - min(.58, occlusion * (1.872 / float(taps))) * (1.0 - smoothstep(28.0,58.0,-p.z));
 }
 
 void main() {
@@ -252,6 +279,19 @@ void main() {
   // instruments. Limit peripheral softness to two physical pixels.
   vec3 sceneCol = texture2D(uScene, vUv).rgb;
   if (uLens.y > .0) sceneCol = lensColor(sceneCol, vUv);
+  // Reconstruct detail at output resolution with a contrast-limited
+  // cross filter. The neighbourhood bounds prevent bright/dark halos.
+  if (uRenderScale < .999) {
+    vec2 px = 1./vec2(textureSize(uScene,0));
+    vec3 n = textureLod(uScene,vUv+vec2(0.,px.y),0.).rgb;
+    vec3 s = textureLod(uScene,vUv-vec2(0.,px.y),0.).rgb;
+    vec3 w = textureLod(uScene,vUv-vec2(px.x,0.),0.).rgb;
+    vec3 e = textureLod(uScene,vUv+vec2(px.x,0.),0.).rgb;
+    vec3 lo = min(min(n,s),min(w,e)), hi = max(max(n,s),max(w,e));
+    vec3 detail = sceneCol - .25*(n+s+e+w);
+    float gain = min(.52, (1.-uRenderScale)*1.8);
+    sceneCol = clamp(sceneCol + gain*detail, min(sceneCol,lo), max(sceneCol,hi));
+  }
   float rushAmt = speedFactor * edgeMask;
   if (rushAmt > 0.01) {
     vec2 shift = centered * (4.0 * rushAmt) / vec2(textureSize(uScene,0));
@@ -273,6 +313,10 @@ void main() {
   float vig = 1.0 - smoothstep(0.20, 0.98, r2) * (0.19 + 0.08 * speedFactor);
   col *= vig;
 
+  #ifdef STILL
+  // Normal alpha blending with weight 1/N updates a running linear mean.
+  gl_FragColor = vec4(clamp(col,0.,1.),uWeight);
+  #else
   // Exact sRGB encoding + triangular-PDF dither (zero 8-bit sky gradient banding)
   vec3 srgb = linearToSRGB(clamp(col, 0.0, 1.0));
   vec2 ditherSeed = gl_FragCoord.xy;
@@ -280,6 +324,7 @@ void main() {
   srgb = clamp(srgb + dither, 0.0, 1.0);
 
   gl_FragColor = vec4(srgb, 1.0);
+  #endif
 }`;
 
 /** Build a single oversized clip-space triangle covering NDC [-1, 1]^2 seamlessly. */
@@ -374,6 +419,7 @@ export class PostProcessPipeline {
 
     const caps = probeHalfFloatSupport(renderer);
     this._enabled = caps.hdr;
+    this.scale = 1;
     this._samples = caps.samples;
     this._validatedFirstFrame = false;
 
@@ -447,6 +493,7 @@ export class PostProcessPipeline {
         uBloomStrength: { value: 0.42 },
         uSpeedNorm: { value: 0.0 },
         uWetness: { value: 0.0 },
+        uRenderScale: { value: 1 },
       },
       vertexShader: FULLSCREEN_VERT,
       fragmentShader: COMPOSITE_FRAG,
@@ -550,7 +597,68 @@ export class PostProcessPipeline {
 
   get enabled() { return this._enabled; }
 
-  render({
+  restoreContext() {
+    this._disposeTargets();
+    this._validatedFirstFrame = false;
+    if (!this._fsMesh) return;
+    const caps = probeHalfFloatSupport(this.renderer);
+    this._enabled = caps.hdr;
+    this._samples = caps.samples;
+  }
+
+  render(options = {}) {
+    // Only a requested still incurs extra renders. All samples use exactly
+    // the same car, wheel, weather, mirror and shadow state as the preview.
+    if (options.capture && this._enabled && this._still(options)) return;
+    this._render(options);
+  }
+
+  _still(options) {
+    const {renderer,camera} = this;
+    const {width,height} = renderer.domElement;
+    // Cap temporary storage at 72 MB. Higher resolutions retain normal MSAA.
+    if (!width || !height || width*height > 9000000) return false;
+    const target = this._makeRT(width,height);
+    const previous = renderer.getRenderTarget();
+    const projection = camera.projectionMatrix.clone();
+    const scale = this.scale;
+    try {
+      this.scale = 1;
+      renderer.setRenderTarget(target);
+      const gl = renderer.getContext();
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE) return false;
+      this._stillMat ??= new THREE.ShaderMaterial({
+        uniforms:{...this._compMat.uniforms,uWeight:{value:1}},
+        defines:{STILL:1},vertexShader:FULLSCREEN_VERT,fragmentShader:COMPOSITE_FRAG,
+        transparent:true,depthTest:false,depthWrite:false,toneMapped:false,
+      });
+      this._resolveMat ??= new THREE.ShaderMaterial({
+        uniforms:{uImage:{value:null}},vertexShader:FULLSCREEN_VERT,fragmentShader:RESOLVE_STILL,
+        depthTest:false,depthWrite:false,toneMapped:false,
+      });
+      for (let i=0; i<STILL_SAMPLES.length; i++) {
+        const [x,y] = STILL_SAMPLES[i];
+        camera.projectionMatrix.copy(projection);
+        camera.projectionMatrix.elements[8] += x/(8*width);
+        camera.projectionMatrix.elements[9] += y/(8*height);
+        camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+        this._stillMat.uniforms.uWeight.value = 1/(i+1);
+        if (!this._render(options,this._stillMat)) return false;
+      }
+      this._resolveMat.uniforms.uImage.value = target.texture;
+      this._runFullscreenPass(this._resolveMat,previous);
+      return true;
+    } finally {
+      this.scale = scale;
+      camera.projectionMatrix.copy(projection);
+      camera.projectionMatrixInverse.copy(projection).invert();
+      renderer.setRenderTarget(previous);
+      if (this._resolveMat) this._resolveMat.uniforms.uImage.value = null;
+      target.dispose();
+    }
+  }
+
+  _render({
     exposure = 1.0,
     bloomStrength = 0.42,
     bloomThreshold = 1.05,
@@ -558,7 +666,7 @@ export class PostProcessPipeline {
     wetness = 0,
     focusDistance = 0,
     aperture = 0,
-  } = {}) {
+  }, composite = this._compMat) {
     const renderer = this.renderer;
 
     if (!this._enabled) {
@@ -571,8 +679,10 @@ export class PostProcessPipeline {
     const dbW = this._drawSize.x | 0;
     const dbH = this._drawSize.y | 0;
     if (dbW < 1 || dbH < 1) return;
-    if (dbW !== this._pw || dbH !== this._ph || !this._sceneRT) {
-      this.setSize(dbW, dbH, 1);
+    const width = Math.max(1,Math.floor(dbW*this.scale));
+    const height = Math.max(1,Math.floor(dbH*this.scale));
+    if (width !== this._pw || height !== this._ph || !this._sceneRT) {
+      this.setSize(width, height);
     }
 
     const prevToneMapping = renderer.toneMapping;
@@ -652,8 +762,9 @@ export class PostProcessPipeline {
       cU.uBloomStrength.value = bloomStrength;
       cU.uSpeedNorm.value = speedNorm;
       cU.uWetness.value = wetness;
+      cU.uRenderScale.value = this.scale;
       cU.uLens.value.set(focusDistance, aperture);
-      this._runFullscreenPass(this._compMat, prevTarget);
+      this._runFullscreenPass(composite, prevTarget);
     } catch {
       // Graceful downgrade: if MSAA threw at runtime, retry once without MSAA next frame;
       // otherwise fall back permanently to direct rendering.
@@ -675,6 +786,7 @@ export class PostProcessPipeline {
     renderer.toneMapping = prevToneMapping;
     renderer.autoClear = prevAutoClear;
     renderer.setRenderTarget(prevTarget);
+    return true;
   }
 
   dispose() {
@@ -684,6 +796,8 @@ export class PostProcessPipeline {
     this._downMat?.dispose();
     this._upMat?.dispose();
     this._compMat?.dispose();
+    this._stillMat?.dispose();
+    this._resolveMat?.dispose();
     this._fsGeo = this._brightMat = this._downMat = this._upMat = this._compMat = null;
   }
 }

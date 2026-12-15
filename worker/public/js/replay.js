@@ -10,10 +10,12 @@ const FIELDS = 10 + 4 * METRICS.length;
 const BYTES = SNAPSHOT + FIELDS * 4;
 
 export class ReplayTape {
-  constructor(lapTicks, ticks) {
+  constructor(lapTicks, ticks, frames = null) {
     this.lapTicks = lapTicks;
     this.ticks = ticks;
-    this.data = new ArrayBuffer((Math.ceil(lapTicks / STRIDE) + 1) * BYTES);
+    const size = (Math.ceil(lapTicks / STRIDE) + 1) * BYTES;
+    if (frames && frames.byteLength !== size) throw new Error("Invalid replay snapshot size");
+    this.data = frames ?? new ArrayBuffer(size);
     this.prev = Sim._blankState();
     this.curr = Sim._blankState();
     this.time = 0;

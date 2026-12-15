@@ -680,11 +680,11 @@ export class Input {
 /** Quantize per CONTRACTS §2 — these integers are the canonical truth.
  *  flags: bit 0 = handbrake, bit 1 = shift up, bit 2 = shift down (held
  *  state; the kernel edge-detects, DRIVETRAIN §1). */
-export function quantize(raw) {
-  return {
-    steer: Math.max(-32767, Math.min(32767, Math.round(raw.steer * 32767))),
-    throttle: Math.max(0, Math.min(65535, Math.round(raw.throttle * 65535))),
-    brake: Math.max(0, Math.min(65535, Math.round(raw.brake * 65535))),
-    flags: (raw.handbrake ? FLAG_HANDBRAKE : 0) | (raw.shiftUp ? FLAG_SHIFT_UP : 0) | (raw.shiftDown ? FLAG_SHIFT_DOWN : 0),
-  };
+export function quantize(raw, out = {}) {
+  out.steer = Math.max(-32767, Math.min(32767, Math.round(raw.steer * 32767)));
+  out.throttle = Math.max(0, Math.min(65535, Math.round(raw.throttle * 65535)));
+  out.brake = Math.max(0, Math.min(65535, Math.round(raw.brake * 65535)));
+  out.flags = (raw.handbrake ? FLAG_HANDBRAKE : 0) | (raw.shiftUp ? FLAG_SHIFT_UP : 0) |
+    (raw.shiftDown ? FLAG_SHIFT_DOWN : 0);
+  return out;
 }

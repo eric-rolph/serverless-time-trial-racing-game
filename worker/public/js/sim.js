@@ -24,14 +24,16 @@ export class Sim {
     return Sim.instantiate();
   }
 
-  /** Fresh instance from the cached module (used for the ghost car). */
-  static async instantiate() {
+  // Share compiled code with the replay worker, never live WASM memory.
+  static get module() { return cachedModule; }
+
+  static async instantiate(module = cachedModule) {
     const imports = {};
-    for (const im of WebAssembly.Module.imports(cachedModule)) {
+    for (const im of WebAssembly.Module.imports(module)) {
       if (im.kind !== "function") continue;
       (imports[im.module] ??= {})[im.name] = () => 0;
     }
-    const instance = await WebAssembly.instantiate(cachedModule, imports);
+    const instance = await WebAssembly.instantiate(module, imports);
     const sim = new Sim(instance.exports);
     if (sim.e.sim_abi_version() !== 1) throw new Error("sim ABI mismatch");
     return sim;
@@ -88,7 +90,11 @@ export class Sim {
    *  Fills one of two persistent buffers in place, alternating per call —
    *  each returned object stays valid until the call after next. */
   state() {
-    const dv = new DataView(this.e.memory.buffer, this.e.sim_state_ptr(), 200);
+    const buffer = this.e.memory.buffer, ptr = this.e.sim_state_ptr();
+    if (this._view?.buffer !== buffer || this._view.byteOffset !== ptr) {
+      this._view = new DataView(buffer, ptr, 200);
+    }
+    const dv = this._view;
     this._stateFlip ^= 1;
     return Sim.readFrame(dv, this._stateBufs[this._stateFlip]);
   }

@@ -1,0 +1,89 @@
+import { FrameBudget, GpuTimer } from "./frame-budget.js";
+
+const $ = id=>document.getElementById(id);
+const targetKey = "sttr-frame-target";
+const statsKey = "sttr-engine-stats";
+
+export function graphicsControls(renderer, pipeline) {
+  const target = $("frameTarget"), stats = $("engineStats"), panel = $("frameMeter");
+  const gl = renderer.getContext();
+  let timer = new GpuTimer(gl);
+  const saved = localStorage.getItem(targetKey);
+  if (Array.from(target.options).some(o=>o.value===saved)) target.value = saved;
+  const budget = new FrameBudget(Number(target.value));
+  let live = false, visible = false, gpu = 0, frames = 0, start = 0, nextQuery = 0;
+  const times = new Float32Array(240);
+  let last = 0, count = 0;
+
+  function reset() {
+    timer.clear();
+    budget.reset(Number(target.value));
+    pipeline.scale = 1;
+    live = false;
+    gpu = frames = start = last = count = nextQuery = 0;
+  }
+
+  function refresh() {
+    reset();
+    const canAdapt = Boolean(timer.ext && pipeline.enabled && $("postFx").checked);
+    target.disabled = !canAdapt;
+    $("frameHint").textContent = !canAdapt
+      ? "Fixed scale. Adaptive rendering requires HDR post effects and GPU timing."
+      : budget.target ? "Adjusts 3D detail under load. The HUD stays sharp." : "Always use the chosen render scale.";
+    visible = stats.checked;
+    panel.hidden = !visible;
+  }
+  stats.checked = localStorage.getItem(statsKey) === "true";
+  stats.onchange = () => {
+    visible = stats.checked;
+    localStorage.setItem(statsKey,String(visible));
+    panel.hidden = !visible;
+    frames = start = last = count = 0;
+  };
+  target.onchange = () => { localStorage.setItem(targetKey,target.value); refresh(); };
+  $("postFx").addEventListener("change",refresh);
+  $("resolution").addEventListener("change",reset);
+  window.addEventListener("resize",reset);
+  renderer.domElement.addEventListener("webglcontextrestored",()=>{
+    timer = new GpuTimer(gl);
+    refresh();
+  });
+  refresh();
+
+  function begin(now, active) {
+    if (active !== live) {
+      reset();
+      live = active;
+    }
+    const adaptive = live && !target.disabled && budget.target && pipeline.enabled;
+    if (!adaptive && !visible) return;
+    if (now >= nextQuery) {
+      const ms = timer.poll();
+      if (ms != null && ms>0) {
+        gpu = gpu ? gpu*.78 + ms*.22 : ms;
+        if (adaptive) budget.sample(ms);
+      }
+      pipeline.scale = adaptive ? budget.scale : 1;
+      timer.begin();
+      nextQuery = now + 48;
+    }
+    if (visible) {
+      if (!start) start = now;
+      if (last && now>last) times[count++ % times.length] = now-last;
+      last = now;
+      if (now-start >= 500) {
+        const sorted = times.slice(0,Math.min(count,times.length)).sort();
+        const p95 = sorted[Math.floor(.95*sorted.length)] ?? 0;
+        $("frameRate").textContent = Math.round(frames*1000/(now-start));
+        $("gpuTime").textContent = gpu ? gpu.toFixed(1) + " ms" : "—";
+        $("slowFrame").textContent = p95.toFixed(1) + " ms";
+        $("pixelCount").textContent = Math.floor(gl.drawingBufferWidth*pipeline.scale) + " × " +
+          Math.floor(gl.drawingBufferHeight*pipeline.scale);
+        start = now;
+        frames = 0;
+      }
+      frames++;
+    }
+  }
+  return { begin, end:()=>timer.end(), reset, toggle:()=>stats.click() };
+}

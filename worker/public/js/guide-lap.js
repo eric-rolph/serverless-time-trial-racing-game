@@ -2,7 +2,7 @@
 // runs in a separate simulator and never touches live input or submissions.
 import { circuitGuide, smoothedCurvature } from "./track.js";
 import { STATUS, TICK_RATE } from "./sim.js";
-import { buildLapLog } from "./lap.js";
+import { buildLapLog, LapInputs } from "./lap.js";
 
 const clamp = (v, max = 1) => Math.max(0, Math.min(max, v));
 
@@ -19,7 +19,7 @@ export function speedPlan(track, lateral = 7.5, braking = 6.2) {
   return speeds;
 }
 
-export async function guideLap(sim, track, { signal, progress, wet = false, lateral, braking } = {}) {
+export async function guideLap(sim, track, { signal, progress, wet = false, lateral, braking, background = false } = {}) {
   // A wet run starts braking earlier and uses less of the polished line.
   const speeds = speedPlan(track, lateral ?? (wet ? 5.15 : 7.5), braking ?? (wet ? 4.2 : 6.2));
   // Set up outside a corner and unwind from the apex. Leave generous
@@ -30,7 +30,8 @@ export async function guideLap(sim, track, { signal, progress, wet = false, late
     const offset = (wet ? .28 : .55) * lineOff[i];
     return [x + tz * offset, z - tx * offset];
   });
-  const ticks = [];
+  const ticks = new LapInputs(TICK_RATE * 300);
+  const q = {};
   sim.loadTrack(track.bytes, wet);
   let s = sim.state(), throttle = 0, brake = 0, steer = 0, cooldown = 0;
   let slice = performance.now();
@@ -39,7 +40,7 @@ export async function guideLap(sim, track, { signal, progress, wet = false, late
       signal?.throwIfAborted();
       if (performance.now() - slice > 10) {
         progress?.(s.lapProgress);
-        await new Promise(resolve => setTimeout(resolve, 0));
+        if (!background) await new Promise(resolve => setTimeout(resolve, 0));
         slice = performance.now();
       }
     }
@@ -66,8 +67,10 @@ export async function guideLap(sim, track, { signal, progress, wet = false, late
       else if (sim.rpm() < 4400 && sim.gear() > 1) flags = 4;
       if (flags) cooldown = 150;
     }
-    const q = { steer: Math.round(Math.max(-1, Math.min(1, steer)) * 32767),
-      throttle: Math.round(throttle * 65535), brake: Math.round(brake * 65535), flags };
+    q.steer = Math.round(Math.max(-1, Math.min(1, steer)) * 32767);
+    q.throttle = Math.round(throttle * 65535);
+    q.brake = Math.round(brake * 65535);
+    q.flags = flags;
     const status = sim.step(q.steer, q.throttle, q.brake, flags);
     ticks.push(q);
     s = sim.state();

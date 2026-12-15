@@ -193,6 +193,13 @@
     <button id="resetPhoto">Reset</button>
   </div>
 </section>
+<div id="graphicsLost" role="alert" hidden>Graphics interrupted. Waiting for the display to recover…</div>
+<aside id="frameMeter" hidden aria-label="Rendering performance">
+  <span><b id="frameRate">—</b> fps</span>
+  <span>GPU <b id="gpuTime">—</b></span>
+  <span title="95th percentile of recent frame intervals">P95 <b id="slowFrame">—</b></span>
+  <b id="pixelCount"></b>
+</aside>
 <div id="status" role="status"><span class="info" id="statusText">Loading circuit…</span></div>
 <dialog id="menu" class="panel" aria-labelledby="verdict">
   <div class="sessionContext" id="pauseContext"></div>
@@ -231,6 +238,11 @@
     <section id="displayPanel" role="tabpanel" aria-labelledby="displayTab">
       <h3>Camera &amp; rendering</h3>
       <div class="row"><label for="resolution">Render scale</label><input id="resolution" type="range" min="50" max="150" step="10" value="100"><output id="scaleText">100%</output></div>
+      <div class="row"><label for="frameTarget">Frame target</label>
+        <select id="frameTarget"><option value="0">Fixed scale</option><option value="60" selected>60 fps</option><option value="90">90 fps</option><option value="120">120 fps</option><option value="144">144 fps</option><option value="165">165 fps</option></select>
+        <span id="frameHint" class="sub"></span>
+      </div>
+      <div class="row"><label for="engineStats">Performance</label><input type="checkbox" id="engineStats"><span class="sub">F · Frame rate, GPU time and 3D resolution</span></div>
       <div class="row"><label for="cockpitFov">Vertical FOV</label><input type="range" id="cockpitFov" min="40" max="85" step="1" value="62"><output id="fovText">62°</output></div>
       <div class="row"><label for="virtualWheel">Virtual wheel</label><input type="checkbox" id="virtualWheel" checked><span class="sub">Show steering wheel and hands in cockpit view</span></div>
       <div class="row"><label for="cameraLock">Stable view</label><input type="checkbox" id="cameraLock" checked><span class="sub">Fixed field of view and reduced head motion</span></div>

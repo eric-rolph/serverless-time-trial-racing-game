@@ -30,7 +30,7 @@ async function trace(track, wet, ticks, lapTicks, limit, finalHash, review) {
   if (!Number.isInteger(lapTicks) || lapTicks < 1 || lapTicks > limit ||
       ticks.byteLength !== RECORD_BYTES * lapTicks) throw new Error("Invalid lap length");
 
-  const sim = await Sim.instantiate();
+  const sim = await Sim.instantiate(review?.module);
   sim.loadTrack(track, wet);
   const tape = review ? new ReplayTape(lapTicks, ticks) : null;
   tape?.capture(sim, 0, 0);
@@ -58,7 +58,7 @@ async function trace(track, wet, ticks, lapTicks, limit, finalHash, review) {
     if ((i & 511) === 511 && performance.now() - sliceStart >= 12) {
       review?.signal?.throwIfAborted();
       review?.progress?.(i / lapTicks);
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (!review?.background) await new Promise((resolve) => setTimeout(resolve, 0));
       sliceStart = performance.now();
     }
   }

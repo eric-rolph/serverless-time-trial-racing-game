@@ -59,11 +59,21 @@ Use `python trackgen/generate_practice.py` to rebuild the two fixed circuits and
 |---|---|
 | ![Following the AR-01 from trackside](docs/assets/apex-replay.jpg) | ![Reference path on the approach to turn eight](docs/assets/apex-turn.jpg) |
 
+### Frame pacing and engine checks
+
+Use **Setup → Display → Frame target** to choose 60 (default), 90, 120, 144 or 165 fps, or lock the render scale. This is a GPU time budget, not a frame limiter. During driving and replay, sustained GPU load can reduce each 3D dimension to 60% of the chosen scale. The HUD stays at full resolution. Without HDR post effects or WebGL 2 GPU timing the scale stays fixed.
+
+Press **F** to show fps, smoothed GPU time where available, the 95th percentile of recent frame intervals and the current 3D resolution. The compact phone display shows just fps and GPU time. A graphics interruption pauses a live lap while WebGL resources are rebuilt.
+
+Physics still runs at 400 Hz. The client recovers up to 250 ms of simulation per frame after a hitch. Guide generation and replay checks use a background worker with the same compiled WebAssembly module as the game. A time-sliced fallback supports browsers that block workers. Reopening a guide reuses its verified recording for the current session.
+
+See [engine measurements and reproduction steps](docs/ENGINE.md) for the before/after tests.
+
 ### Photograph a lap
 
 In a replay, cycle **C** to **Trackside** for automatically changing viewpoints. Press **H** for an unobstructed view. Press it again or tap the scene to bring the controls back. You can also hide the HUD this way while driving.
 
-Choose **Photo** or press **P** to pause on a frame. Drag to orbit and use the scroll wheel or **Lens** to zoom. **Aim** moves the subject along the car from rear to nose. **EV** adjusts exposure. **Blur** uses scene depth and requires HDR post effects. **Save PNG** exports the rendered frame without overlays at the current drawing buffer resolution. **Esc** or **P** returns to the same paused frame and camera.
+Choose **Photo** or press **P** to pause on a frame. Drag to orbit and use the scroll wheel or **Lens** to zoom. **Aim** moves the subject along the car from rear to nose. **EV** adjusts exposure. **Blur** uses scene depth and requires HDR post effects. **Save PNG** exports the rendered frame without overlays at the current drawing buffer resolution. With HDR post effects, exports up to nine megapixels average eight subpixel views in linear light for smoother edges and lens blur. Larger exports and the direct renderer use regular rendering. **Esc** or **P** returns to the same paused frame and camera.
 
 ![An in-game AR-01 photograph at Summit Crest](docs/assets/apex-photo.jpg)
 
@@ -147,7 +157,7 @@ Every Monday at 00:00 UTC, a GitHub Actions workflow generates a fresh seeded v2
 ## Live deployment
 
 - **Play in the browser: <https://sttr-referee.ericrolph.workers.dev>** — same `sim.wasm` physics, same referee, multi-device wheel/pedal calibration (`I`), and experimental WebHID Fanatec FFB.
-- **Controls** · `Enter` drive · `Esc` session menu · `W/S` or `↑/↓` throttle/brake · `A/D` or `←/→` steer · `Q/E` shift · `G` auto/manual · `C` camera (`chase · cockpit · bumper · TV`) · `L` lighting (`auto · golden · midday · overcast · wet · night`) · `T` telemetry overlay · `X` export lap CSV · `M` mute · `R` restart · `I` wheel & FFB setup.
+- **Controls** · `Enter` drive · `Esc` session menu · `W/S` or `↑/↓` throttle/brake · `A/D` or `←/→` steer · `Q/E` shift · `G` auto/manual · `C` camera (`chase · cockpit · bumper · TV`) · `L` lighting (`auto · golden · midday · overcast · wet · night`) · `F` performance · `T` telemetry overlay · `X` export lap CSV · `M` mute · `R` restart · `I` wheel & FFB setup.
 - **Referee API:** `/api/leaderboard`, `/api/track/current`, `/api/sim/current`, `/api/replay?track&player`, `/api/submit` (WebSocket).
 - Always race native runs with the **canonical** binaries the referee validates against (`curl -O https://sttr-referee.ericrolph.workers.dev/api/sim/current`) — a self-built `sim.wasm` from a different compiler version will replay-mismatch.
 

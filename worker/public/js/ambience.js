@@ -13,7 +13,7 @@
 //     reflector chevrons, weathered precast concrete walls with catch-fence uprights) + v1 fallback;
 //   • Raked gravel traps, layered pines, broadleaf trees and instanced driver reference boards.
 import * as THREE from "../vendor/three.module.js";
-import { fnv1a64, circuitGuide, smoothedCurvature, KERB_KAPPA, grassTexture, grassNormalMap } from "./track.js";
+import { cullIndexedLoop, fnv1a64, circuitGuide, smoothedCurvature, KERB_KAPPA, grassTexture, grassNormalMap } from "./track.js";
 
 const v3 = (a) => new THREE.Vector3(a[0], a[1], a[2]);
 
@@ -1093,6 +1093,38 @@ function buildGuardrails(group, props, steel, zinc) {
   group.add(rail, supports, reflectors);
 }
 
+// Limit each draw to nearby copies of a repeated prop. Otherwise one
+// fence post in view submits every corrugated rail on the entire circuit,
+// including in the rear mirror, the reflection and the shadow map.
+function addSpatialInstances(group, source, size) {
+  const cells = new Map();
+  const matrices = source.instanceMatrix.array;
+  for (let i=0; i<source.count; ++i) {
+    const x = Math.floor(matrices[i*16+12]/size);
+    const z = Math.floor(matrices[i*16+14]/size);
+    const key = x + "," + z;
+    if (!cells.has(key)) cells.set(key, []);
+    cells.get(key).push(i);
+  }
+  if (cells.size === 1) { group.add(source); return; }
+  const m = new THREE.Matrix4(), color = new THREE.Color();
+  for (const members of cells.values()) {
+    const mesh = new THREE.InstancedMesh(source.geometry, source.material, members.length);
+    mesh.name = source.name;
+    mesh.receiveShadow = source.receiveShadow;
+    mesh.castShadow = source.castShadow;
+    members.forEach((index, i) => {
+      source.getMatrixAt(index, m);
+      mesh.setMatrixAt(i, m);
+      if (source.instanceColor) {
+        source.getColorAt(index, color);
+        mesh.setColorAt(i, color);
+      }
+    });
+    group.add(mesh);
+  }
+}
+
 // Perimeter fencing is scenery beyond the shoulder. Keep the actual on-course
 // collision props separate. Every span rests on two measured terrain elevations.
 function straightFencing(group, spans, steel, zinc) {
@@ -1110,7 +1142,8 @@ function straightFencing(group, spans, steel, zinc) {
     const mesh = new THREE.InstancedMesh(geo, mat, matrices.length);
     mesh.name = name;
     matrices.forEach((m, i) => mesh.setMatrixAt(i, m));
-    group.add(mesh);
+    if (name === "Perimeter rails") addSpatialInstances(group, mesh, 184);
+    else group.add(mesh);
   };
   batch("Perimeter uprights", new THREE.BoxGeometry(0.12, 3.78, 0.12).translate(0, 1.49, 0),
     steel, posts);
@@ -1406,6 +1439,8 @@ function mountainRange(origin, radius, profile, seed, layer, map) {
     normal.setXYZ(far,v.x,v.y,v.z);
   }
 
+  // Draw distant layers after opaque scenery so hidden mountain fragments
+  // fail depth testing before sampling their rock materials.
   // Keep the range in the opaque queue for depth-tested rain, fences and
   // headlights. Its alpha mixes with the actual cloud field on stormy days.
   const mat=new THREE.MeshLambertMaterial({
@@ -1460,14 +1495,15 @@ function mountainRange(origin, radius, profile, seed, layer, map) {
   };
   const mesh=new THREE.Mesh(geo,mat);
   mesh.name=["Wooded foothills","Rock escarpment","Far divide"][layer];
+  mesh.renderOrder = 12 + layer;
   mesh.userData.setCloudCover = (cover,skyOrder) => {
     const weight=THREE.MathUtils.clamp((cover-.61)/.33,0,1);
     if (weight===cloudWeight.value) return;
     cloudWeight.value = weight;
-    mesh.renderOrder = weight ? skyOrder + 3 - layer : 0;
+    mesh.renderOrder = weight ? skyOrder + 3 - layer : 12 + layer;
     mat.blending = weight ? THREE.CustomBlending : THREE.NormalBlending;
   };
-  return mesh;
+  return cullIndexedLoop(mesh, 2 * (rows-1) * 32);
 }
 
 // Paint individual boughs. The bole, branches and crowns
@@ -1570,6 +1606,9 @@ function plantedVerge(track, group, gravel, kappa) {
   };
   const n = track.S;
   for (let first=0; first<n; first+=32) {
+    // Keep world positions at full precision. Two normalized byte streams
+    // suffice for the normal and diffuse tint of these tiny blades. This cuts
+    // the largest static vertex allocation from 36 to 18 bytes per vertex.
     const xyz=[], rgb=[], normals=[];
     for (let i=first; i<Math.min(n,first+32); i++) for (const side of [0,1]) {
       if (gravel.has(i*2+side) || gravel.has(((i+1)%n)*2+side)) continue;
@@ -1593,15 +1632,18 @@ function plantedVerge(track, group, gravel, kappa) {
           const x=ground.x+(rand()-.5)*.42, z=ground.z+(rand()-.5)*.42, y=ground.y-.072;
           const dx=w*Math.sin(angle), dz=w*Math.cos(angle);
           xyz.push(x-dx,y,z-dz,x+dx,y,z+dz,x+3*dz+.035,y+.05+h*(.5+rand()),z-3*dx);
-          rgb.push(r*.43,g*.50,blue*.41,r*.43,g*.50,blue*.41,r,g,blue);
-          for (let p=0;p<3;p++) normals.push(dz*10,.96,-dx*10);
+          const R=Math.round(255*r*.43), G=Math.round(255*g*.5), B=Math.round(255*blue*.41);
+          rgb.push(R,G,B, R,G,B, Math.round(255*r),Math.round(255*g),Math.round(255*blue));
+          const nx=Math.round(1270*dz), nz=Math.round(-1270*dx);
+          for (let p=0;p<3;p++) normals.push(nx,122,nz);
         }
       }
     }
     if (!xyz.length) continue;
     const geo = new THREE.BufferGeometry();
-    for (const [key,values] of [["position",xyz],["normal",normals],["color",rgb]])
-      geo.setAttribute(key,new THREE.Float32BufferAttribute(values,3));
+    geo.setAttribute("position",new THREE.Float32BufferAttribute(xyz,3));
+    geo.setAttribute("normal",new THREE.Int8BufferAttribute(normals,3,true));
+    geo.setAttribute("color",new THREE.Uint8BufferAttribute(rgb,3,true));
     geo.computeBoundingSphere();
     const mesh = new THREE.Mesh(geo,mat);
     mesh.name = "Grass verge";
@@ -1735,6 +1777,7 @@ function plantStands(group, trees, material, broad, distant, palette, rand) {
     const mesh=new THREE.InstancedMesh(geo,material,members.length);
     mesh.name=distant?"Valley timber":broad?"Broadleaf canopy":"Spruce canopy";
     mesh.castShadow=!distant;
+    if (distant) mesh.userData.skipShadowCast = true;
     mesh.receiveShadow=true;
     members.forEach((tree,i)=>{
       q.setFromEuler(euler.set(tree.leanX,tree.rot,tree.leanZ));
@@ -1745,6 +1788,7 @@ function plantStands(group, trees, material, broad, distant, palette, rand) {
       tint.multiplyScalar(.84+.31*((variation*17)%1));
       mesh.setColorAt(i,tint);
     });
+    mesh.renderOrder = distant ? 5 : 4;
     group.add(mesh);
   }
 }
@@ -1822,6 +1866,7 @@ export function buildAmbience(track, hash = null) {
   );
   ground.position.set(cx, groundY - 0.02, cz);
   ground.receiveShadow = true;
+  ground.renderOrder = 10;
   group.add(ground);
 
   // Distinct horizons make orientation possible even away from split boards.
@@ -2810,7 +2855,8 @@ export function buildAmbience(track, hash = null) {
           }
         }
       }
-      group.add(barrier);
+      barrier.name = "Tire wall";
+      addSpatialInstances(group, barrier, 124);
     }
   } else {
     const stacks = [];
@@ -2839,7 +2885,8 @@ export function buildAmbience(track, hash = null) {
           barrier.setColorAt(2 * k + level, (k + level) % 2 ? red : white);
         }
       });
-      group.add(barrier);
+      barrier.name = "Tire wall";
+      addSpatialInstances(group, barrier, 124);
     }
   }
 
@@ -3410,6 +3457,7 @@ export function buildAmbience(track, hash = null) {
   };
 
   group.traverse((o) => {
+    if (o.isMesh) { o.updateMatrix(); o.matrixAutoUpdate = false; }
     if (o.isInstancedMesh) {
       o.instanceMatrix.needsUpdate = true;
       o.computeBoundingSphere();

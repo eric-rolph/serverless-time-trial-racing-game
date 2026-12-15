@@ -1205,24 +1205,22 @@ function buildExtrudedAero(pts2D, depth, bevelSize = 0.005, bevelSegs = 2) {
 function buildMergedGeometry(geos) {
   let totalVerts = 0;
   let totalIdx = 0;
-  const normalized = geos.map((g) => {
-    const geom = g.index ? g : g;
+  for (const geom of geos) {
     if (!geom.attributes.normal) geom.computeVertexNormals();
     const vc = geom.attributes.position.count;
     const ic = geom.index ? geom.index.count : vc;
     totalVerts += vc;
     totalIdx += ic;
-    return geom;
-  });
+  }
 
   const pos = new Float32Array(totalVerts * 3);
   const norm = new Float32Array(totalVerts * 3);
   const uv = new Float32Array(totalVerts * 2);
-  const idx = new Uint32Array(totalIdx);
+  const idx = totalVerts < 65536 ? new Uint16Array(totalIdx) : new Uint32Array(totalIdx);
 
   let vOff = 0;
   let iOff = 0;
-  for (const g of normalized) {
+  for (const g of geos) {
     const pAttr = g.attributes.position;
     const nAttr = g.attributes.normal;
     const uAttr = g.attributes.uv;
@@ -1248,6 +1246,47 @@ function buildMergedGeometry(geos) {
   out.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
   out.setIndex(new THREE.BufferAttribute(idx, 1));
   return out;
+}
+
+// Bake only rigid siblings in the same local frame. A common material lets
+// each batch participate in the colour, shadow and reflection passes once.
+// Named pieces (Blender parts, live mirror faces, halo post) retain their
+// identity and independent visibility. Never weld seams: coincident vertices
+// can carry different UVs, normals and crumple bindings.
+function batchRigidParts(parent, bakeAll = false) {
+  const batches = new Map();
+  for (const part of parent.children) {
+    if (!part.isMesh || part.isInstancedMesh || part.children.length) continue;
+    if (part.name || part.material.transparent || Array.isArray(part.material)) {
+      if (bakeAll) bake(part);
+      continue;
+    }
+    const material = part.material;
+    if (!batches.has(material)) batches.set(material, []);
+    batches.get(material).push(part);
+  }
+  for (const parts of batches.values()) {
+    if (parts.length === 1) {
+      if (bakeAll) bake(parts[0]);
+      continue;
+    }
+    const merged = buildMergedGeometry(parts.map(bake));
+    parts[0].geometry = merged;
+    parent.remove(...parts.slice(1));
+  }
+
+  function bake(mesh) {
+    // Clone before applying a local transform. Shared left/right originals
+    // must be read in their pristine frame, even with asymmetrical offsets.
+    mesh.updateMatrix();
+    mesh.geometry = mesh.geometry.clone().applyMatrix4(mesh.matrix);
+    mesh.position.set(0,0,0);
+    mesh.rotation.set(0,0,0);
+    mesh.scale.set(1,1,1);
+    mesh.updateMatrix();
+    mesh.matrixAutoUpdate = false;
+    return mesh.geometry;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1544,6 +1583,7 @@ export function buildWheel(opacity = 1) {
   const position = tireMesh.geometry.attributes.position;
   position.setUsage(THREE.DynamicDrawUsage);
   const shutter = { value: 0 };
+  let priorSpin, priorCamber, priorLoad, priorLateral, priorShear;
   // A finite shutter suppresses the strobing of the rotating letters.
   // Wheel lock sharpens them again, even when the car is still sliding.
   sidewallMat.onBeforeCompile = shader => {
@@ -1577,7 +1617,6 @@ export function buildWheel(opacity = 1) {
     const camber = side * ((front ? .02617994 : .01745329) + .6981317 * bump);
     holder.rotateX(-spin).rotateZ(camber).rotateX(spin);
 
-    const c = Math.cos(spin), s = Math.sin(spin);
     // Quasi-static carcass displacement from the kernel's 200 kN/m tire
     // spring. Sidewall bulge and tread shear are visual approximations.
     const load = THREE.MathUtils.clamp(loadRatio * (1350 * 9.81 / 4), 0, 9000);
@@ -1585,6 +1624,14 @@ export function buildWheel(opacity = 1) {
     const flat = -.33 + deflection;
     const lateral = -Math.tanh(slipAngle * 6) * deflection * .52;
     const shear = Math.tanh(slipRatio * 6) * deflection * .35;
+    // The hub orientation and shutter are live even when a paused replay,
+    // locked wheel or idle grid can reuse the previous GPU vertex buffer.
+    shutter.value = Math.min(.87, Math.abs(speed * (1 + slipRatio)) / (.33 * 180));
+    if (spin === priorSpin && camber === priorCamber && load === priorLoad &&
+        lateral === priorLateral && shear === priorShear) return;
+    priorSpin = spin; priorCamber = camber; priorLoad = load;
+    priorLateral = lateral; priorShear = shear;
+    const c = Math.cos(spin), s = Math.sin(spin);
     const dst = position.array;
     dst.set(base);
     for (let i = 0; i < base.length; i += 3) {
@@ -1598,7 +1645,6 @@ export function buildWheel(opacity = 1) {
       dst[i+2] += -s * offset + c * shear * edge;
     }
     position.needsUpdate = true;
-    shutter.value = Math.min(.87, Math.abs(speed * (1 + slipRatio)) / (.33 * 180));
   };
 
   const barrelMat = std(0x222630, {
@@ -1683,9 +1729,9 @@ function createOledDisplay() {
     const gearStr = gear === 0 ? "R" : gear === "N" ? "N" : String(gear ?? 1);
     const flash = rpm >= 7200 && Math.sin(timeSec * 36) > 0;
     const key = `${gearStr}|${indicated}|${unit}|${rpmRound}|${Math.round(brake * 66)}|${Math.round(throttle * 66)}|${lock}|${wetness > 0.35 ? 1 : 0}|${flash ? 1 : 0}`;
+    lastDrawTime = timeSec;
     if (key === lastKey) return;
     lastKey = key;
-    lastDrawTime = timeSec;
 
     // Deep OLED black-slate background
     ctx.fillStyle = flash ? "#1c0810" : "#050910";
@@ -1787,9 +1833,18 @@ function bakeReference(group, opacity, paint, accent, brake, rain) {
   });
   const shell = buildMergedGeometry(batches);
   shell.setAttribute("color",new THREE.Float32BufferAttribute(colors,3));
-  // Keep the original names and geometry accessible for the inspection
-  // tools without submitting those sub-meshes to the renderer.
-  for (const part of group.children) part.visible = false;
+  // Three still walks invisible subtrees on every world matrix update.
+  // Retain named inspection points and their ancestry only. The combined
+  // shell above already owns the complete driver, wheels and bodywork.
+  function keepNamed(parent) {
+    for (let i = parent.children.length-1; i >= 0; --i) {
+      const child = parent.children[i];
+      keepNamed(child);
+      if (!child.name && !child.children.length) parent.remove(child);
+      else child.visible = false;
+    }
+  }
+  keepNamed(group);
   const depth = new THREE.Mesh(shell, new THREE.MeshBasicMaterial({
     colorWrite:false, depthWrite:true, transparent:true
   }));
@@ -2594,25 +2649,8 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
   // CRUMPLE SOFT-BODY BAKE (MUST HAPPEN BEFORE DYNAMIC SUB-GROUPS!)
   // Guarantees every mesh in `bodyMeshes` owns a unique geometry baked in group space.
   // =========================================================================
-  if (deformable) {
-    const bodyMeshes = [];
-    const seenGeos = new Set();
-    for (const child of group.children) {
-      if (!child.isMesh) continue;
-      if (seenGeos.has(child.geometry)) {
-        child.geometry = child.geometry.clone();
-      }
-      seenGeos.add(child.geometry);
-      child.updateMatrix();
-      child.geometry.applyMatrix4(child.matrix);
-      child.position.set(0, 0, 0);
-      child.rotation.set(0, 0, 0);
-      child.scale.set(1, 1, 1);
-      child.updateMatrix();
-      bodyMeshes.push(child);
-    }
-    group.userData.bodyMeshes = bodyMeshes;
-  }
+  if (deformable || !translucent) batchRigidParts(group, deformable);
+  if (deformable) group.userData.bodyMeshes = group.children.filter(part => part.isMesh);
 
   // =========================================================================
   // DYNAMIC SUB-GROUPS (attached AFTER Crumple bake!)
@@ -2884,7 +2922,9 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
 
   const steerWheel = new THREE.Group();
   steerWheel.name = "AR-01 / rim";
-  const shiftLeds = [], tireLeds = [];
+  const tireLeds = [];
+  let shiftBar, lastShiftMask = -1;
+  const shiftColors = [0x1af064,0xff3624,0x19e8ff].map(c=>new THREE.Color(c));
   let oled = null;
 
   {
@@ -3010,23 +3050,32 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
     bezel.position.set(0, -0.002, -0.013);
     steerWheel.add(bezel);
 
-    // 15 Progressive Glowing RGB Shift LEDs across top wheel brow
-    // Positioned screen-left (+X) to screen-right (-X) so RPM climbs naturally left-to-right!
-    const ledGeo = new THREE.CylinderGeometry(.0059,.0059,.007,12).rotateX(Math.PI/2);
+    // Reuse the instance colour varying for linear HDR emission, leaving
+    // the dark lens albedo intact. The static ghost baker takes ordinary
+    // meshes, so give it the same profile without allocating a live bar.
+    const lens = stdMat(0x12161e, { roughness:.18, metalness:.1 });
+    const led = new THREE.CylinderGeometry(.0059,.0059,.007,12).rotateX(Math.PI/2);
+    if (!translucent) {
+      lens.onBeforeCompile = shader => {
+        shader.fragmentShader = shader.fragmentShader
+          .replace("#include <color_fragment>", "")
+          .replace("#include <emissivemap_fragment>", "totalEmissiveRadiance = vColor.rgb;");
+      };
+      shiftBar = new THREE.InstancedMesh(led, lens, 15);
+      shiftBar.name = "AR-01 / shift lights";
+      steerWheel.add(shiftBar);
+    }
+    const transform = new THREE.Matrix4();
     for (let k = 0; k < 15; k++) {
-      const col = k < 5 ? 0x1af064 : k < 10 ? 0xff3624 : 0x19e8ff;
-      const lm = stdMat(0x12161e, {
-        emissive: new THREE.Color(col),
-        emissiveIntensity: 0.06,
-        roughness: 0.18,
-        metalness: 0.1,
-      });
-      const led = new THREE.Mesh(ledGeo, lm);
-      const t = (k / 14) - 0.5; // -0.5 left .. +0.5 right
-      const archY = 0.055 - t * t * 0.011;
-      led.position.set((7 - k) * 0.0138, archY, -0.0175);
-      steerWheel.add(led);
-      shiftLeds.push({ mat: lm, threshold: 2800 + k * 310 });
+      const t = k/14 - .5;
+      transform.makeTranslation((7-k)*.0138, .055-t*t*.011, -.0175);
+      if (translucent) {
+        const bulb = new THREE.Mesh(led,lens);
+        bulb.applyMatrix4(transform);
+        steerWheel.add(bulb);
+      } else {
+        shiftBar.setMatrixAt(k,transform);
+      }
     }
   }
   wheelRig.add(steerWheel);
@@ -3167,6 +3216,7 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
   // --- D. Articulated Double-Wishbone (True V-Triangles!) + Pushrod Carbon Suspension
   // Plus non-spinning carbon uprights, aero brake ducts & 6-piston calipers
   const suspRigs = [];
+  let wishbones, pushrods;
   if (!translucent || !withWheels) {
     const suspGroup = new THREE.Group();
     // Aero-oval carbon wishbone blade (unit length along +Z)
@@ -3177,6 +3227,19 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
     // Circular carbon pushrod (unit length along +Z)
     const pushrodGeo = new THREE.CylinderGeometry(0.009, 0.009, 1, 8);
     pushrodGeo.rotateX(Math.PI / 2);
+
+    // Suspension links use two GPU draws for all four corners. Keep a
+    // conservative car-local bound as travel changes the instance poses.
+    function links(name, geometry, material, count) {
+      const batch = new THREE.InstancedMesh(geometry,material,count);
+      batch.name = "AR-01 / " + name;
+      batch.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      batch.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 2.2);
+      suspGroup.add(batch);
+      return batch;
+    }
+    wishbones = links("wishbones",wishboneGeo,carbonSatin,16);
+    pushrods = links("pushrods",pushrodGeo,carbonGloss,4);
 
     // Sculpted 6-piston racing caliper (curved anodized block hugging 0.168m rotor, clearing 0.190m barrel & ±0.063m spokes)
     const caliperGeo = buildExtrudedAero([
@@ -3226,13 +3289,6 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
     ];
 
     for (const hp of hardpoints) {
-      const upF = new THREE.Mesh(wishboneGeo, carbonSatin);
-      const upR = new THREE.Mesh(wishboneGeo, carbonSatin);
-      const loF = new THREE.Mesh(wishboneGeo, carbonSatin);
-      const loR = new THREE.Mesh(wishboneGeo, carbonSatin);
-      const push = new THREE.Mesh(pushrodGeo, carbonGloss);
-      suspGroup.add(upF, upR, loF, loR, push);
-
       // Non-spinning wheel upright + caliper sub-group centered at wheel center
       const hubNode = new THREE.Group();
       const upright = new THREE.Mesh(uprightGeo, carbonSatin);
@@ -3248,7 +3304,7 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
       suspRigs.push({
         side: hp.side,
         front: hp.front,
-        upF, upR, loF, loR, push, hubNode,
+        hubNode,
         uFx: hp.uF[0], uFy: hp.uF[1], uFz: hp.uF[2],
         uRx: hp.uR[0], uRy: hp.uR[1], uRz: hp.uR[2],
         lFx: hp.lF[0], lFy: hp.lF[1], lFz: hp.lF[2],
@@ -3363,13 +3419,22 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
     mesh.scale.set(1, 1, len);
   }
 
+  const rod = new THREE.Object3D();
+  function writeRod(batch, index, ax, ay, az, bx, by, bz) {
+    orientRod(rod,ax,ay,az,bx,by,bz);
+    rod.updateMatrix();
+    batch.setMatrixAt(index,rod.matrix);
+  }
+
   /** Update articulated double-wishbone V-arms, pushrods, uprights & calipers (zero allocs). */
   group.userData.updateSuspension = (wheelLocalPos) => {
     if (!wheelLocalPos || suspRigs.length === 0) return;
+    let changed = false;
     for (let i = 0; i < suspRigs.length; i++) {
       const r = suspRigs[i];
       const wp = wheelLocalPos[i];
-      if (!wp) continue;
+      if (!wp || r.hubNode.position.equals(wp)) continue;
+      changed = true;
       const wx = wp.x;
       const wy = wp.y;
       const wz = wp.z;
@@ -3378,16 +3443,20 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
       const loY = wy - 0.105;
 
       // Upper V-wishbone (front & rear legs)
-      orientRod(r.upF, r.uFx, r.uFy, r.uFz, jointX, upY, wz);
-      orientRod(r.upR, r.uRx, r.uRy, r.uRz, jointX, upY, wz);
+      writeRod(wishbones, i*4, r.uFx, r.uFy, r.uFz, jointX, upY, wz);
+      writeRod(wishbones, i*4+1, r.uRx, r.uRy, r.uRz, jointX, upY, wz);
       // Lower V-wishbone (front & rear legs)
-      orientRod(r.loF, r.lFx, r.lFy, r.lFz, jointX, loY, wz);
-      orientRod(r.loR, r.lRx, r.lRy, r.lRz, jointX, loY, wz);
+      writeRod(wishbones, i*4+2, r.lFx, r.lFy, r.lFz, jointX, loY, wz);
+      writeRod(wishbones, i*4+3, r.lRx, r.lRy, r.lRz, jointX, loY, wz);
       // Diagonal pushrod (chassis rocker -> lower upright clevis)
-      orientRod(r.push, r.prx, r.pry, r.prz, jointX, loY + 0.02, wz);
+      writeRod(pushrods, i, r.prx, r.pry, r.prz, jointX, loY + 0.02, wz);
 
       // Track non-spinning upright + aero brake duct + 6-piston caliper
       r.hubNode.position.set(wx, wy, wz);
+    }
+    if (changed) {
+      wishbones.instanceMatrix.needsUpdate = true;
+      pushrods.instanceMatrix.needsUpdate = true;
     }
   };
 
@@ -3473,11 +3542,18 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
       renderMirrors(renderer, scene, timeSec);
     }
 
-    // 15 progressive RGB shift LEDs across upper steering wheel brow
+    // A change in lit lamp count or the limiter flash is the only reason
+    // to upload new colours. The flash is brighter than a full progress bar.
     const flash = rpm >= 7200 && Math.sin(timeSec * 38) > 0;
-    for (let k = 0; k < shiftLeds.length; k++) {
-      const l = shiftLeds[k];
-      l.mat.emissiveIntensity = flash ? 4.2 : rpm >= l.threshold ? 2.6 : 0.05;
+    const lit = THREE.MathUtils.clamp(Math.floor((rpm-2800)/310)+1, 0, shiftBar.count);
+    const mask = flash ? shiftBar.count+1 : lit;
+    if (mask !== lastShiftMask) {
+      for (let k=0; k<shiftBar.count; k++) {
+        const intensity = flash ? 4.2 : k < lit ? 2.6 : .05;
+        shiftBar.setColorAt(k,_tmpColor.copy(shiftColors[Math.floor(k/5)]).multiplyScalar(intensity));
+      }
+      shiftBar.instanceColor.needsUpdate = true;
+      lastShiftMask = mask;
     }
 
     // Read surface heat from the active WASM instance or the replay tape.
@@ -3556,6 +3632,11 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
       w.position.set(wx, wy, wz);
       group.add(w);
     }
+  }
+
+  if (!translucent) {
+    batchRigidParts(steerWheel);
+    batchRigidParts(helmetRig);
   }
 
   // Position the articulated driver before the first telemetry sample.
