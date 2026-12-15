@@ -27,7 +27,7 @@ export function cornerPractice(guide, recording, index) {
 // cannot restore contact patches, wheel spin, temperatures or gear changes.
 export async function prepareCorner(track, exercise, signal, progress) {
   const sim = await Sim.instantiate();
-  sim.loadTrack(track.bytes);
+  sim.loadTrack(track.bytes, exercise.recording.wet);
   const { recording, start } = exercise;
   const ticks = recording.ticks;
   let slice = performance.now();

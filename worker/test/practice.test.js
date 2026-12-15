@@ -3,6 +3,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import { Sim, STATUS, TICK_RATE } from "../public/js/sim.js";
 import { circuitGuide, parseTrack, buildReferenceLine, fnv1a64 } from "../public/js/track.js";
 import { guideLap } from "../public/js/guide-lap.js";
+import { contactChannels, contactHeader, driverWheelIndices } from "../public/js/telemetry.js";
 import { PaceBook } from "../public/js/pace.js";
 import { cornerSplits } from "../public/js/replay.js";
 import { cornerPractice, prepareCorner, checkAttempt } from "../public/js/corner-practice.js";
@@ -15,12 +16,19 @@ beforeAll(async () => {
 });
 
 describe("offline driving school", () => {
-  it.each(["club", "week-902651", "gp"])("replays, seeks and restores a timed corner on %s", async name => {
+  const sessions = ["club", "week-902651", "gp"].flatMap(name => [[name,false],[name,true]]);
+  it.each(sessions)("replays and restores all corners on %s (wet %s)", async (name, wet) => {
     const bytes = asset("tracks/" + name + "/track.bin");
     const track = parseTrack(bytes);
     const guide = circuitGuide(track);
-    const book = new PaceBook("test", bytes, true);
-    const log = await guideLap(await Sim.instantiate(), track);
+    const book = new PaceBook("test", bytes, true, wet);
+    const log = await guideLap(await Sim.instantiate(), track, { wet });
+    // Replaying a wet reference with the weekly dry rule must never pass.
+    if (wet) {
+      const weekly = new PaceBook("test", bytes, false, true);
+      expect(weekly.wet).toBe(false);
+      await expect(weekly.replay(log, fnv1a64(track.bytes))).rejects.toThrow();
+    }
     const ref = await book.replay(log, fnv1a64(track.bytes), {});
     const { tape, ticks, graph, lapTicks } = ref;
     expect(graph.tick.at(-1)).toBe(lapTicks);
@@ -41,6 +49,14 @@ describe("offline driving school", () => {
     tape.advance(1000);
     expect(tape.time).toBe(TICK_RATE / 2);
     expect(tape.rpm()).toBeGreaterThan(0);
+    for (const wheel of [0,1,2,3]) {
+      expect(tape.tireLoad(wheel)).toBeGreaterThan(0);
+      expect(tape.tireCore(wheel)).toBeGreaterThan(0);
+      expect(tape.tireGrip(wheel)).toBeGreaterThan(0);
+      expect(tape.tireUtilization(wheel)).toBeGreaterThanOrEqual(0);
+      expect(tape.tireUtilization(wheel)).toBeLessThanOrEqual(1);
+      expect([tape.tireFx(wheel),tape.tireFy(wheel)].every(Number.isFinite)).toBe(true);
+    }
     const slower = { tick:graph.tick.map(t => t * 2) };
     const splits = cornerSplits(slower, graph, guide);
     expect(splits.reduce((total, s) => total + s.delta, 0)).toBeCloseTo(lapTicks / TICK_RATE);
@@ -53,25 +69,36 @@ describe("offline driving school", () => {
     line.geometry.dispose();
     line.material.dispose();
 
-    const exercise = cornerPractice(guide, ref, 3);
     const controller = new AbortController();
-    const sim = await prepareCorner(track, exercise, controller.signal, () => {});
-    expect(sim.state().tick).toBe(exercise.start);
-    exercise.previous = sim.state().lapProgress;
-    let result, i = exercise.start;
-    for (; i < exercise.finish && !result; ++i) {
-      const o = i * 8;
-      const status = sim.step(ticks.getInt16(o,true), ticks.getUint16(o+2,true),
-        ticks.getUint16(o+4,true), ticks.getUint16(o+6,true));
-      result = checkAttempt(exercise, sim.state(), i - exercise.start + 1, status);
+    expect(guide.turns.length).toBe({club:10, "week-902651":14, gp:11}[name]);
+    for (const [index] of guide.turns.entries()) {
+      const exercise = cornerPractice(guide, ref, index);
+      const sim = await prepareCorner(track, exercise, controller.signal, () => {});
+      const entry = sim.state();
+      expect(entry.tick).toBe(exercise.start);
+      expect(sim.wet).toBe(wet);
+      const channels = contactChannels(sim, driverWheelIndices(entry));
+      expect(channels).toHaveLength(contactHeader.length);
+      expect(channels[0]).toBe(wet ? "wet" : "dry");
+      expect(channels.slice(1).every(v => v !== "" && Number.isFinite(Number(v)))).toBe(true);
+      expect(+channels[contactHeader.indexOf("load_fl_n")]).toBeCloseTo(sim.tireLoad(1), 0);
+      exercise.previous = entry.lapProgress;
+      let result, i = exercise.start;
+      for (; i < exercise.finish && !result; ++i) {
+        const o = i * 8;
+        const status = sim.step(ticks.getInt16(o,true), ticks.getUint16(o+2,true),
+          ticks.getUint16(o+4,true), ticks.getUint16(o+6,true));
+        result = checkAttempt(exercise, sim.state(), i - exercise.start + 1, status);
+      }
+      expect(result, "Turn " + (index + 1)).toBe("Complete");
+      expect(i).toBe(exercise.finish);
     }
-    expect(result).toBe("Complete");
-    expect(i).toBe(exercise.finish);
+    const exercise = cornerPractice(guide, ref, 0);
     controller.abort();
     await expect(prepareCorner(track, { ...exercise, start:0 }, controller.signal, () => {}))
       .rejects.toMatchObject({ name:"AbortError" });
     expect(book.best).toBeNull();
-  }, 20000);
+  }, 60000);
 
   it("rejects track cuts and a backwards crossing of the start line", () => {
     const attempt = () => ({ previous:.01, target:.07 });

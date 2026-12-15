@@ -26,12 +26,12 @@ function decode(s, limit) {
   return bytes;
 }
 
-async function trace(track, ticks, lapTicks, limit, finalHash, review) {
+async function trace(track, wet, ticks, lapTicks, limit, finalHash, review) {
   if (!Number.isInteger(lapTicks) || lapTicks < 1 || lapTicks > limit ||
       ticks.byteLength !== RECORD_BYTES * lapTicks) throw new Error("Invalid lap length");
 
   const sim = await Sim.instantiate();
-  sim.loadTrack(track);
+  sim.loadTrack(track, wet);
   const tape = review ? new ReplayTape(lapTicks, ticks) : null;
   tape?.capture(sim, 0, 0);
   const progress = new Float32Array(lapTicks);
@@ -65,11 +65,12 @@ async function trace(track, ticks, lapTicks, limit, finalHash, review) {
   if (sim.lapTimeTicks() !== lapTicks || (finalHash !== undefined && sim.stateHash() !== finalHash)) {
     throw new Error("Replay does not match the current simulation");
   }
-  return { lapTicks, ticks, progress, graph, finalHash, tape };
+  return { lapTicks, ticks, progress, graph, finalHash, tape, wet };
 }
 
 export class PaceBook {
-  constructor(key, trackBuffer, practice = false) {
+  constructor(key, trackBuffer, practice = false, wet = false) {
+    this.wet = practice && wet;
     this.limit = practice ? PRACTICE_TICKS : WEEKLY_TICKS;
     this.key = key;
     this.track = new Uint8Array(trackBuffer);
@@ -88,14 +89,14 @@ export class PaceBook {
       // Rebuild that curve from the controls, ignoring the cached approximation.
       const ghost = stored.logB64 !== undefined
         ? await this.replay(decode(stored.logB64, this.limit), trackHash)
-        : await trace(this.track, new DataView(decode(stored.ticksB64, this.limit).buffer), stored.lapTicks, this.limit);
+        : await trace(this.track, this.wet, new DataView(decode(stored.ticksB64, this.limit).buffer), stored.lapTicks, this.limit);
       if (!this.best || ghost.lapTicks < this.best.lapTicks) this.best = ghost;
     } catch { /* Storage unavailable, corrupt, or recorded with incompatible physics. */ }
   }
 
   /** Parse LAPLOG v1 from fetchReplay (ArrayBuffer) or buildLapLog (Uint8Array). */
   async review(ghost, options = {}) {
-    return trace(this.track, ghost.ticks, ghost.lapTicks, this.limit, ghost.finalHash, options);
+    return trace(this.track, this.wet, ghost.ticks, ghost.lapTicks, this.limit, ghost.finalHash, options);
   }
 
   async replay(log, trackHash, review) {
@@ -112,7 +113,7 @@ export class PaceBook {
       throw new Error("Expected one complete standing-start lap");
     }
     const ticks = new DataView(bytes.buffer, bytes.byteOffset + 20, size);
-    return trace(this.track, ticks, n, this.limit, view.getBigUint64(20 + size, true), review);
+    return trace(this.track, this.wet, ticks, n, this.limit, view.getBigUint64(20 + size, true), review);
   }
 
   /** Keep the fastest valid reference in memory even when storage is full. */

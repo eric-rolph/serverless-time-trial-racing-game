@@ -504,7 +504,7 @@ function gravelTrapPBRMaps() {
   // Base longitudinal FIA raked gravel trap grooves (parallel to V across gravel width)
   for (let y = 0; y < N; y++) {
     // 10 crisp parallel rake furrows across each tile
-    const rake = Math.sin((y / N) * Math.PI * 20) * 0.34;
+    const rake = Math.sin((y / N) * Math.PI * 20) * 0.10;
     for (let x = 0; x < N; x++) {
       height[y * N + x] = 0.45 + rake + (rnd() - 0.5) * 0.22;
     }
@@ -529,7 +529,7 @@ function gravelTrapPBRMaps() {
     }
   }
   for (let y = 0; y < N; y++) {
-    const rakeShade = 1 + Math.sin((y / N) * Math.PI * 20) * 0.12;
+    const rakeShade = 1 + Math.sin((y / N) * Math.PI * 20) * 0.045;
     for (let x = 0; x < N; x++) {
       const idx = y * N + x;
       const h = height[idx];
@@ -776,7 +776,7 @@ function turnSigns(face, placements) {
 /** Sculpted unit-scale ribbed racing tire geometry (exact radius = 1.0, height = 1.0, Y in [-0.5, 0.5]). */
 function buildRibbedTireGeo() {
   const pts = [
-    new THREE.Vector2(0.0, -0.50),
+    new THREE.Vector2(0.50, -0.48),
     new THREE.Vector2(0.56, -0.50),
     new THREE.Vector2(0.56, -0.36),
     new THREE.Vector2(0.86, -0.50),
@@ -792,9 +792,18 @@ function buildRibbedTireGeo() {
     new THREE.Vector2(0.86,  0.50),
     new THREE.Vector2(0.56,  0.36),
     new THREE.Vector2(0.56,  0.50),
-    new THREE.Vector2(0.0,   0.50),
+    new THREE.Vector2(0.51,  0.48),
+    new THREE.Vector2(0.50, -0.48),
   ];
-  return new THREE.LatheGeometry(pts, 14);
+  const tire = new THREE.LatheGeometry(pts, 16);
+  const shade = new Float32Array(tire.attributes.position.count * 3);
+  for (let i=0; i<tire.attributes.position.count; i++) {
+    const p = pts[i%pts.length];
+    const value = p.x < .7 ? .053 : p.x < .98 ? .51 : .97;
+    shade.fill(value, i*3, i*3+3);
+  }
+  tire.setAttribute("color",new THREE.BufferAttribute(shade,3));
+  return tire;
 }
 
 // Tileable scree and exposed strata. The same map fits both mountain meshes,
@@ -837,7 +846,7 @@ function rockTexture() {
 function mountainRange(origin, radius, profile, phases, near, map) {
   const [a, b, c, d] = phases;
   const { limestone, treeLine, height, snow } = profile;
-  const cols = near ? 448 : 1280, rows = near ? 10 : 23;
+  const cols = near ? 448 : 1536, rows = near ? 10 : 28;
   const points = new Float32Array((cols+1) * rows * 3);
   const colors = new Float32Array(points.length);
   const coords = new Float32Array((cols+1) * rows * 2);
@@ -848,23 +857,27 @@ function mountainRange(origin, radius, profile, phases, near, map) {
   const tmp = new THREE.Color();
   for (let i = 0; i <= cols; ++i) {
     const t = 2 * Math.PI * (i % cols) / cols;
-    const range = .64 + .21 * Math.sin(3*t + a) + .19 * Math.sin(7*t + b)
-      + .16 * Math.cos(11*t + c) - .19 * Math.abs(Math.sin(18*t + d));
-    const ridge = .14 - .062 * Math.abs(Math.sin(37*t + b))
-      - .048 * Math.abs(Math.cos(73*t - c)) + .023 * Math.sin(193*t + a);
-    const peak = Math.max(.14, range + ridge) * (near ? 56 : height);
+    // Broad glacial valleys and spurs displace the angular coordinate before
+    // adding scree detail. Avoid a regular comb of peaks along the skyline.
+    const angle = t + .033*Math.sin(7*t+c) + .012*Math.cos(13*t+d);
+    const range = .59 + .17*Math.sin(3*angle+a) + .16*Math.sin(6*angle+b)
+      + .12*Math.cos(10*angle+c) - .12*Math.abs(Math.sin(16*angle+d));
+    const ridge = .1 - .054*Math.abs(Math.sin(31*angle+b))
+      - .037*Math.abs(Math.cos(58*t-c)) + .007*Math.sin(157*t+a);
+    const peak = Math.max(.15, range + ridge) * (near ? 52 : height);
     const length = near ? 130 : 304;
     const start = radius + (near ? 78 : 185);
     const peakDist = length * (.8 + .13 * Math.cos(9*t + b) + .06 * Math.sin(17*t - a));
     for (let j = 0; j < rows; ++j) {
       const u = j / (rows - 2);
       const k = i * rows + j;
-      const breaks = (1 - Math.abs(Math.sin(52*t + 2*u + c)))
-        + .48 * Math.sin(108*t - 4*u + d) + .24 * Math.cos(246*t + 6*u + a);
-      const crags = Math.sin(t*201 + u*19) * Math.cos(t*525 - u*42);
+      const a0 = angle + .025 * (1-u)*Math.sin(18*t+c) + .003*Math.sin(39*t+7*u);
+      const breaks = .54 - Math.abs(Math.sin(41*a0 + c))
+        + .28*Math.sin(112*a0 - u + d) + .13*Math.cos(219*a0 + u + a);
+      const crags = Math.sin(a0*182 + u*4) * Math.cos(t*407 - u*9);
       const amp = Math.sin(Math.PI * u);
-      const h = peak * (u ** 1.25 + .17 * amp * breaks + .037 * u * crags);
-      const dist = start + peakDist * u;
+      const h = peak * (u ** 1.32 + .10 * amp * breaks + .011 * u * crags);
+      const dist = start + peakDist * u + 13 * amp * breaks;
       // Revolved UVs preserve the scale of the rocks through the seam.
       coords[k*2] = i / cols * 30 + .11 * Math.sin(4*u + a);
       coords[k*2+1] = u * 1.7 + .35 * Math.sin(t*5) + h * .003;
@@ -872,9 +885,10 @@ function mountainRange(origin, radius, profile, phases, near, map) {
       points[k*3+1] = origin.y + (j === rows - 1 ? -6 : h - 3);
       points[k*3+2] = origin.z + Math.sin(t) * dist;
       const stone = THREE.MathUtils.smoothstep(h + 14 * crags, treeLine - 27, treeLine);
-      const cap = THREE.MathUtils.smoothstep(h + 12 * breaks + 23 * crags, snow - 14, snow);
+      // Snow lingers in gullies and clears on exposed ridges.
+      const cap = THREE.MathUtils.smoothstep(h - 39*breaks + 10*crags, snow-9, snow+2);
       tmp.copy(slope).lerp(rock, stone).lerp(ice, cap);
-      tmp.multiplyScalar(1.11 + .22 * breaks + .38 * crags);
+      tmp.multiplyScalar(.98 + .34 * breaks + .28 * crags);
       tmp.toArray(colors, k*3);
       if (j === rows - 1 || i === cols) continue;
       const next = (i + 1) * rows + j;
@@ -904,7 +918,7 @@ function mountainRange(origin, radius, profile, phases, near, map) {
       #include <fog_vertex>
       #ifdef USE_FOG
         float altitude = smoothstep(0., 108., position.y);
-        vFogDepth = max(vFogDepth * mix(1., .68, altitude), 340.);
+        vFogDepth = max(vFogDepth * mix(1., .77, altitude), 385.);
       #endif`);
   };
   const mesh = new THREE.Mesh(geo, mat);
@@ -943,12 +957,12 @@ function woodlandAtlas() {
     stroke(-4, roots, -2, 408, 2, "#826642");
     // Branches project out of the tree, so a portion foreshorten towards
     // the center. Leave holes between whorls for natural gaps in the sky.
-    const limbs = broad ? 48 : 67;
+    const limbs = broad ? 60 : 83;
     for (let i = 0; i < limbs; i++) {
       const k = 1 - i / limbs;
-      const spread = broad ? 147 * Math.sin(k * 2.76 + .11) : 158 * k ** .83;
+      const spread = broad ? 157 * Math.sin(k * 2.76 + .11) : (150 + 25*Math.cos(k*49)) * k ** .83;
       const dir = i % 2 ? 1 : -1;
-      const len = spread * (.36 + .64 * rand()) * dir;
+      const len = spread * (.49 + .51 * rand()) * dir;
       const top = broad ? 72 + k * 362 : 25 + k * (species ? 438 : 511);
       const base = broad ? top + 110 * rand() + 34 : top - k * (rand() * 70 - 10);
       const lum = 110 + rand() * 98 + (1 - k) * 28;
@@ -965,7 +979,7 @@ function woodlandAtlas() {
           const tx = x + dx * r + (rand() - .5) * radius;
           const ty = y + dy * r + (rand() - .5) * radius;
           const value = Math.min(255, Math.round(lum * (.6 + f * .3 + rand() * .43)));
-          const size = (broad ? 3 : 1.6 + k) + rand() * 2.8;
+          const size = (broad ? 2.9 : 1.1 + k*.45) + rand() * 2.3;
           c.fillStyle = `rgb(${value} ${value} ${Math.round(value * .91)})`;
           c.beginPath();
           c.ellipse(tx, ty, size + 2, size * .7, (rand() - .5) * 2, 0, Math.PI * 2);
@@ -980,12 +994,83 @@ function woodlandAtlas() {
   return map;
 }
 
+// Short tapered blades on the actual verge triangles. Coarse clusters stay
+// near the edge of the gravel and away from the driving surface and kerbs.
+// Cull in sections so GPU cost follows viewing distance instead of lap length.
+function plantedVerge(track, group, gravel, kappa) {
+  const sections = [];
+  let seed = 710255;
+  const rand = () => (seed = (Math.imul(seed,1664525)+1013904223)>>>0)/4294967296;
+  const ground = new THREE.Vector3(), tip = new THREE.Vector3();
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), d = new THREE.Vector3(), e = new THREE.Vector3();
+  const mat = new THREE.MeshLambertMaterial({side:THREE.DoubleSide,vertexColors:true});
+  mat.onBeforeCompile = shader => {
+    shader.vertexShader = shader.vertexShader.replace("#include <begin_vertex>", `
+      #include <begin_vertex>
+      float range = length(cameraPosition-position);
+      transformed.y -= smoothstep(47.,85.,range)*.29;`);
+    // Two-sided blades share the same upward leaf normal. Without this the
+    // rear of every other blade is fully black under a clear sky.
+    shader.fragmentShader = shader.fragmentShader.replace("#include <normal_fragment_begin>", `
+      #include <normal_fragment_begin>
+      normal *= faceDirection;`);
+  };
+  const n = track.S;
+  for (let first=0; first<n; first+=32) {
+    const xyz=[], rgb=[], normals=[];
+    for (let i=first; i<Math.min(n,first+32); i++) for (const side of [0,1]) {
+      if (gravel.has(i*2+side) || gravel.has(((i+1)%n)*2+side)) continue;
+      const j=(i+1)%n, edge=1+side, outer=side*3;
+      a.fromArray(track.verts,3*(4*i+edge));
+      b.fromArray(track.verts,3*(4*i+outer));
+      d.fromArray(track.verts,3*(4*j+edge));
+      e.fromArray(track.verts,3*(4*j+outer));
+      const width = a.distanceTo(b);
+      const clear = Math.abs(kappa[i])>.016 ? 1.44 : .55;
+      if (width<=clear+.55) continue;
+      const vigor = .77+.23*Math.sin(i*.43+side*3);
+      for (let tuft=0; tuft<27; tuft++) {
+        const u=rand(), v=(clear+(width-clear-.35)*rand()**1.75)/width;
+        ground.lerpVectors(a,d,u).lerp(tip.lerpVectors(b,e,u),v);
+        const h=(.059+rand()*.089)*vigor;
+        const dry=rand()**3;
+        const r=.105+.15*dry, g=.171+.07*dry, blue=.036+.026*dry;
+        for (let blade=0; blade<5; blade++) {
+          const angle=6.283*rand(), w=.006+rand()*.012;
+          const x=ground.x+(rand()-.5)*.42, z=ground.z+(rand()-.5)*.42, y=ground.y-.072;
+          const dx=w*Math.sin(angle), dz=w*Math.cos(angle);
+          xyz.push(x-dx,y,z-dz,x+dx,y,z+dz,x+3*dz+.035,y+.05+h*(.5+rand()),z-3*dx);
+          rgb.push(r*.43,g*.50,blue*.41,r*.43,g*.50,blue*.41,r,g,blue);
+          for (let p=0;p<3;p++) normals.push(dz*10,.96,-dx*10);
+        }
+      }
+    }
+    if (!xyz.length) continue;
+    const geo = new THREE.BufferGeometry();
+    for (const [key,values] of [["position",xyz],["normal",normals],["color",rgb]])
+      geo.setAttribute(key,new THREE.Float32BufferAttribute(values,3));
+    geo.computeBoundingSphere();
+    const mesh = new THREE.Mesh(geo,mat);
+    mesh.name = "Grass verge";
+    mesh.receiveShadow = true;
+    group.add(mesh);
+    sections.push(mesh);
+  }
+  return camera => {
+    for (const mesh of sections) {
+      const ball=mesh.geometry.boundingSphere;
+      mesh.visible = ball.center.distanceToSquared(camera.position)<(ball.radius+86)**2;
+      mesh.castShadow=false;
+    }
+  };
+}
+
 function woodlandGeometry(broad, distant) {
   const sprays = [];
-  const count = distant ? 2 : 3;
+  const count = distant ? 3 : 5;
   for (let i = 0; i < count; i++) {
-    const height = broad ? 4.8 : 6.55;
-    const width = broad ? 5.2 : 4.5;
+    const height = broad ? 4.8 : 7.25;
+    const width = broad ? 5.2 : 4.2;
     const card = new THREE.PlaneGeometry(width, height, 2, 2);
     const { position, uv, normal } = card.attributes;
     for (let v = 0; v < position.count; v++) {
@@ -994,12 +1079,14 @@ function woodlandGeometry(broad, distant) {
       uv.setX(v, (id + .006 + u * .988) / 4);
       const side = u * 2 - 1;
       // Fold the two wings slightly and tip the crown into the sky light.
-      position.setZ(v, Math.abs(side) * width * (.08 + .10 * (1 - h)) + Math.sin(h * 5 + i) * .085);
+      // Offset the entire layer. Let the tips converge but keep the lower
+      // boughs volumetric instead of intersecting right down the trunk.
+      position.setZ(v, (1-h)*(.16+.22*Math.sin(i*3.5)+side*side*.45) + Math.sin(h*5+i)*.09);
       normal.setXYZ(v, side * .7, .46 + h * .44, .45);
     }
     card.normalizeNormals();
-    card.rotateY(i * Math.PI / count);
-    card.translate(0, height / 2 - .18 - .15 * i, 0);
+    card.rotateY(i * Math.PI / count + (i%2)*Math.PI);
+    card.translate(0, height / 2 - .08 - .065 * i, 0);
     sprays.push(card);
   }
   return mergeSimpleGeos(sprays);
@@ -1085,7 +1172,7 @@ export function buildAmbience(track, hash = null) {
   const ridgeProfile = club
     ? { limestone: 0x627456, treeLine: 61, height: 102, snow: 500 }
     : ridge ? { limestone: 0xad6f50, treeLine: 34, height: 191, snow: 500 }
-    : { limestone: 0x596477, treeLine: 54, height: 181, snow: 106 };
+    : { limestone: 0x616776, treeLine: 68, height: 167, snow: 119 };
   const rock = rockTexture();
   for (const near of [true, false]) {
     group.add(mountainRange(new THREE.Vector3(cx, groundY, cz), maxR, ridgeProfile,
@@ -1721,7 +1808,7 @@ export function buildAmbience(track, hash = null) {
 
   // ------------------------------------------- Trackside Stadium Floodlight Masts (12–14 towers)
   {
-    const mastCount = 14;
+    const mastCount = Math.max(16, Math.round(n / 24));
     const mastSites = [];
     for (let k = 0; k < mastCount; k++) {
       const idx = Math.floor((n * (k + 0.25)) / mastCount) % n;
@@ -1784,6 +1871,7 @@ export function buildAmbience(track, hash = null) {
 
       const masts = new THREE.InstancedMesh(mastGeo, archSteelMat, mastSites.length);
       const faces = new THREE.InstancedMesh(faceGeo, floodLedMat, mastSites.length);
+    faces.name = "Circuit floodlights";
       const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), one = new THREE.Vector3(1, 1, 1);
       const rightV = new THREE.Vector3();
       mastSites.forEach((st, k) => {
@@ -1919,7 +2007,7 @@ export function buildAmbience(track, hash = null) {
 
   const barkMat = new THREE.MeshStandardMaterial({ color: 0x3b2c22, roughness: 0.95, metalness: 0.0 });
   const leafMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff, map: woodlandAtlas(), alphaTest: 0.38, side: THREE.DoubleSide,
+    color: 0xffffff, map: woodlandAtlas(), alphaTest: 0.44, side: THREE.DoubleSide,
     roughness: 0.89, metalness: 0.0, envMapIntensity: 0.42,
   });
   // Leaves scatter light on both faces. Keep their normal tilted toward
@@ -1928,7 +2016,8 @@ export function buildAmbience(track, hash = null) {
     shader.fragmentShader = shader.fragmentShader.replace("#include <normal_fragment_begin>", `
       #include <normal_fragment_begin>
       vec3 skyDirection = mat3(viewMatrix) * vec3(0., 1., 0.);
-      normal = normalize(normal + (2.6 - dot(normal, skyDirection)) * skyDirection);
+      // Soften back-facing leaf transitions while preserving a little volume.
+      normal = normalize(normal + (5.4 - dot(normal, skyDirection)) * skyDirection);
     `);
   };
   const m4t = new THREE.Matrix4(), qt = new THREE.Quaternion(), eut = new THREE.Euler();
@@ -1942,7 +2031,7 @@ export function buildAmbience(track, hash = null) {
       qt.setFromEuler(eut.set(tr.leanX, tr.rot, tr.leanZ));
       svt.set(tr.scale, tr.scale * tr.stretchY, tr.scale);
       forest.setMatrixAt(k, m4t.compose(tr.p, qt, svt));
-      forest.setColorAt(k, tint.setHex(club ? 0x668645 : 0x487557).multiplyScalar(0.58 + rand() * 0.85));
+      forest.setColorAt(k, tint.setHex(club ? 0x72844c : 0x506940).multiplyScalar(0.58 + rand() * 0.85));
     });
     group.add(forest);
   }
@@ -1979,7 +2068,7 @@ export function buildAmbience(track, hash = null) {
     const canopyGeo = woodlandGeometry(false, false);
     const trunks = new THREE.InstancedMesh(trunkGeo, barkMat, conifers.length);
     const canopies = new THREE.InstancedMesh(canopyGeo, leafMat, conifers.length);
-    const pineCols = [0x385f46, 0x436e42, 0x4f7439, 0x426a4a, 0x537842, 0x3b5649].map((c) => new THREE.Color(c));
+    const pineCols = [0x465d40, 0x536c3f, 0x576837, 0x465f45, 0x556b38, 0x455841].map((c) => new THREE.Color(c));
     conifers.forEach((tr, k) => {
       eut.set(tr.leanX, tr.rot, tr.leanZ);
       qt.setFromEuler(eut);
@@ -2015,7 +2104,7 @@ export function buildAmbience(track, hash = null) {
 
   // ------------------------------------------- Collision-Exact Barriers (v2) / Heuristics (v1)
   const tireMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff, roughness: 0.78, metalness: 0.05, envMapIntensity: 0.55,
+    color: 0xffffff, vertexColors:true, roughness: 0.78, metalness: 0.05, envMapIntensity: 0.55,
   });
 
   if (props) {
@@ -2037,7 +2126,7 @@ export function buildAmbience(track, hash = null) {
     if (total) {
       const tireGeo = buildRibbedTireGeo();
       const barrier = new THREE.InstancedMesh(tireGeo, tireMat, total);
-      const red = new THREE.Color(0xc82e24), white = new THREE.Color(0xe4e8ee);
+      const red = new THREE.Color(0xb1231e), white = new THREE.Color(0xc2c3be);
       const m4 = new THREE.Matrix4(), q = new THREE.Quaternion();
       const dir = new THREE.Vector3(), p = new THREE.Vector3(), s = new THREE.Vector3();
       let k = 0;
@@ -2076,7 +2165,7 @@ export function buildAmbience(track, hash = null) {
     if (stacks.length) {
       const tireGeo = buildRibbedTireGeo();
       const barrier = new THREE.InstancedMesh(tireGeo, tireMat, stacks.length * 2);
-      const red = new THREE.Color(0xc82e24), white = new THREE.Color(0xe4e8ee);
+      const red = new THREE.Color(0xb1231e), white = new THREE.Color(0xc2c3be);
       const m4 = new THREE.Matrix4(), q = new THREE.Quaternion();
       const sc = new THREE.Vector3(0.55, 0.55, 0.55);
       const pos = new THREE.Vector3();
@@ -2095,6 +2184,7 @@ export function buildAmbience(track, hash = null) {
   // ------------------------------------------- Raked FIA Pebble Gravel-Trap Run-Off Beds
   {
     const gMaps = gravelTrapPBRMaps();
+    const gravel = new Set();
     const pos = [], uvs = [], col = [], gidx = [];
     const tintBase = new THREE.Color(0xd2c8b0);
     for (const z of zones.slice(0, 4)) {
@@ -2106,6 +2196,7 @@ export function buildAmbience(track, hash = null) {
       const A = new THREE.Vector3(), B = new THREE.Vector3(), u = new THREE.Vector3();
       for (let s = 0; s < len; s++) {
         const i = (i0 + s) % n;
+        gravel.add(2*i + Number(out>0));
         u.set(track.up[i][0], track.up[i][1], track.up[i][2]);
         A.fromArray(track.verts, (i * 4 + rIn) * 3);
         B.fromArray(track.verts, (i * 4 + rOut) * 3);
@@ -2133,7 +2224,7 @@ export function buildAmbience(track, hash = null) {
       const gravelMesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({
         map: gMaps.map,
         normalMap: gMaps.normalMap,
-        normalScale: new THREE.Vector2(0.85, 0.85),
+        normalScale: new THREE.Vector2(0.48, 0.48),
         vertexColors: true,
         roughness: 0.96,
         metalness: 0.0,
@@ -2143,6 +2234,7 @@ export function buildAmbience(track, hash = null) {
       gravelMesh.receiveShadow = true;
       group.add(gravelMesh);
     }
+    group.userData.focusVerge = plantedVerge(track, group, gravel, kappa);
   }
 
   // ------------------------------------------- Corrugated Galvanized Armco + I-Posts + Precast Walls + Catch-Fence

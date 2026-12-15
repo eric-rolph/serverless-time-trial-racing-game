@@ -68,10 +68,13 @@ export class Sim {
     };
   }
 
-  loadTrack(trackBytes) {
+  loadTrack(trackBytes, wet = false) {
     const ptr = this.e.sim_alloc(trackBytes.length);
     new Uint8Array(this.e.memory.buffer, ptr, trackBytes.length).set(trackBytes);
     if (this.e.sim_load_track(ptr, trackBytes.length) !== 0) throw new Error("track load failed");
+    if (wet && !this.e.sim_set_wetness) throw new Error("Wet sessions require the latest practice physics");
+    this.wet = wet;
+    this.e.sim_set_wetness?.(Number(wet));
     this.e.sim_reset();
   }
 
@@ -133,6 +136,15 @@ export class Sim {
 
   /** Tire surface temperature °C (ABI 1.2 export; null on older binaries). */
   tireTemp(i) { return this.e.sim_tire_temp ? this.e.sim_tire_temp(i) : null; }
+
+  // Wheel-level forces come from the last integrated contact, in newtons.
+  // Absent channels on older kernels stay null instead of indicating no grip.
+  tireLoad(i) { return this.e.sim_tire_load?.(i) ?? null; }
+  tireCore(i) { return this.e.sim_tire_core?.(i) ?? null; }
+  tireUtilization(i) { return this.e.sim_tire_utilization?.(i) ?? null; }
+  tireGrip(i) { return this.e.sim_tire_grip?.(i) ?? null; }
+  tireFx(i) { return this.e.sim_tire_fx?.(i) ?? null; }
+  tireFy(i) { return this.e.sim_tire_fy?.(i) ?? null; }
 
   /** Crash-damage scalar (ABI 1.3 export; null on older binaries). Component
    *  0 = overall [0,1], 1 = steer loss [0,1], 2 = |front toe| rad,

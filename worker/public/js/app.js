@@ -43,7 +43,7 @@ setStatus("loading physics + track…");
 addEventListener("unhandledrejection", (e) => {
   setStatus(`failed to load: ${e.reason?.message ?? e.reason} — reload to retry`, "bad");
 });
-let sim, trackBuf, track, practice, selectedCircuit = "current";
+let sim, trackBuf, track, practice, wet = false, selectedCircuit = "current";
 const circuitStyles = { club: "Club", current: "National", gp: "Grand Prix" };
 async function practiceCircuit(id) {
   const url = id === "current" ? "/api/track/current" : "/api/practice/" + id;
@@ -61,7 +61,8 @@ try {
   if (practice && Object.hasOwn(circuitStyles, layout)) selectedCircuit = layout;
   trackBuf = selectedCircuit === "current" ? await trackResp.arrayBuffer() : await practiceCircuit(selectedCircuit);
   track = parseTrack(trackBuf);
-  sim.loadTrack(new Uint8Array(trackBuf));
+  wet = practice && new URLSearchParams(location.search).get("surface") === "wet";
+  sim.loadTrack(new Uint8Array(trackBuf), wet);
 } catch (err) {
   setStatus(`failed to load: ${err.message} — reload to retry`, "bad");
   throw err; // halt the module — nothing below can run without physics + track
@@ -174,7 +175,7 @@ function ensureCanvasSize() {
 
 // ---------------------------------------------------------------- ghost (PB)
 // Different handling builds must never share records or stale sectors.
-const eventKey = `${trackHashHex}-${Sim.build}`;
+const eventKey = `${trackHashHex}-${Sim.build}${wet ? "-wet" : ""}`;
 const BEST_KEY = `sttr-best-${eventKey}`;
 const SECT_KEY = `sttr-sectors-${eventKey}`;
 let ghostSim = null;
@@ -182,7 +183,7 @@ let ghost = null; // {lapTicks, ticks: DataView-able bytes, progress: Float32Arr
 let ghostIdx = 0;
 let ghostPrev = null;
 let ghostCurr = null;
-const pace = new PaceBook(BEST_KEY, trackBuf, practice);
+const pace = new PaceBook(BEST_KEY, trackBuf, practice, wet);
 await pace.restore(trackHash);
 
 /** Replay viewer: download a leaderboard lap and race it as the ghost. */
@@ -373,7 +374,7 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
       loadingGhost = true;
       const replay = await Sim.instantiate();
       if (currentRun !== runId) return;
-      replay.loadTrack(new Uint8Array(trackBuf));
+      replay.loadTrack(new Uint8Array(trackBuf), wet);
       ghostSim = replay;
       loadingGhost = false;
     }
@@ -429,7 +430,9 @@ function cycleCamera() {
   if (started && !viewer) setStatus("Camera · " + $("camTag").textContent);
 }
 function cycleLight() {
+  if (wet) return setStatus("Rain session · Select Dry on the grid to change lighting");
   lighting.cycle();
+  if (lighting.override === "wet") lighting.cycle();
   localStorage.setItem("sttr-condition", lighting.override ?? "auto");
   syncOptions();
   if (started) setStatus("Lighting · " + $("envTag").textContent);
@@ -525,6 +528,7 @@ addEventListener("keydown", e => {
   if (e.repeat || e.altKey || e.ctrlKey || e.metaKey) return;
   if (preparing || $("circuits").open) return;
   if (viewer) {
+    if (e.code === "KeyT") return toggleTelemetry();
     if (e.code === "KeyC") return cycleCamera();
     if (e.code === "KeyL") return cycleLight();
     if (e.code === "KeyM") return mute();
@@ -567,7 +571,23 @@ addEventListener("keydown", e => {
 const seat = localStorage.getItem("sttr-seat");
 if (CAMERA_SEATS.includes(seat)) cameraMode = seat;
 const light = localStorage.getItem("sttr-condition");
-if (Object.hasOwn(lightNames, light)) lighting.override = light === "auto" ? null : light;
+if (wet) lighting.override = "wet";
+else if (light !== "wet" && Object.hasOwn(lightNames, light)) lighting.override = light === "auto" ? null : light;
+if (practice && sim.e.sim_set_wetness) {
+  $("btnSurface").hidden = false;
+  $("btnSurface").setAttribute("aria-pressed", String(wet));
+  $("surfaceTag").textContent = wet ? "Wet" : "Dry";
+  $("btnSurface").title = wet ? "Switch to dry practice" : "Switch to wet practice with reduced grip";
+  $("btnSurface").onclick = () => {
+    const url = new URL(location.href);
+    if (wet) url.searchParams.delete("surface");
+    else url.searchParams.set("surface", "wet");
+    location.assign(url);
+  };
+  $("btnLight").disabled = wet;
+  $("btnLight").title = wet ? "Rain stays on throughout wet practice" : "Cycle lighting (L)";
+  $("conditionNote").textContent = wet ? "Wet practice · Less grip on the line, paint and standing water." : "Change track surface on the grid. Dry and wet records are separate.";
+}
 const guide = describeTrack(track, trackHash, practice);
 $("drivingLine").checked = practice;
 sessionPreferences();
@@ -672,7 +692,7 @@ async function watch(source, start = 0) {
     if (guideMode) {
       if (!practice) throw new Error("Guide laps require local practice");
       const demo = await guideLap(await Sim.instantiate(), track, {
-        signal, progress: p => { $("replayProgress").value = p / 2; },
+        signal, wet, progress: p => { $("replayProgress").value = p / 2; },
       });
       $("preparingTitle").textContent = "Checking replay";
       recording = await pace.replay(demo, trackHash, options);
@@ -686,6 +706,7 @@ async function watch(source, start = 0) {
     $("preparing").close();
     if (fromMenu) menu.close();
     document.body.classList.add("reviewing", "racing");
+    camera.clearViewOffset();
     controls.open(recording, title, start);
     if (document.hidden) recording.tape.playing = false;
     audio.start();
@@ -1542,7 +1563,12 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     wheelMeshes[i].position.set(lerp(wp.pos[0], wc.pos[0]), lerp(wp.pos[1], wc.pos[1]), lerp(wp.pos[2], wc.pos[2]));
     wheelMeshes[i].quaternion.copy(car.quaternion);
     wheelMeshes[i].rotateY(lerp(wp.steer, wc.steer));
-    wheelMeshes[i].rotateX(lerp(wp.spin, wc.spin));
+    const diff = wc.spin - wp.spin;
+    const spin = wp.spin + alpha * Math.atan2(Math.sin(diff), Math.cos(diff));
+    wheelMeshes[i].rotateX(spin);
+    const wheelLoad = sim.tireLoad?.(i);
+    const loadRatio = !curr.tick || wheelLoad == null ? 1 : wheelLoad / (1350 * 9.81 / 4);
+    wheelMeshes[i].userData.flex?.(spin, loadRatio, wc.slipAngle, wc.slipRatio, curr.speed, i, wc.compression);
     _wheelLocals[i].copy(wheelMeshes[i].position);
     car.worldToLocal(_wheelLocals[i]);
   }
@@ -1583,14 +1609,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     camera.position.copy(chaseOffset).add(car.position);
     camera.lookAt(car.position.x, car.position.y + 1.00, car.position.z);
   } else if (cameraMode === "cockpit") {
-    // Driver eye: seated naturally in the headrest so both the live OLED
-    // steering wheel + 15 shift LEDs AND a clean sightline down the track frame cleanly.
-    const eye = _camA.set(gLatShift * 0.26, 0.915, 0.03 + gLonShift * 0.18)
-      .applyQuaternion(car.quaternion).add(car.position);
-    const ahead = _camB.set(gLatShift * 1.4, -1.2, 30)
-      .applyQuaternion(car.quaternion).add(car.position);
-    camera.position.copy(eye);
-    camera.lookAt(ahead);
+    car.userData.placeCockpitEye(camera, gLatShift, gLonShift, Number($("cockpitFov").value));
     snapCamera = false;
   } else if (cameraMode === "bumper") {
     const nose = _camA.set(0, 0.35, 2.38).applyQuaternion(car.quaternion).add(car.position);
@@ -1632,6 +1651,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   crumple.update();
   lighting.update(timeSec, camera);
   ambience.userData.updateAmbience?.(timeSec, lighting.wetness);
+  ambience.userData.focusVerge(camera);
   effects.update({
     state: curr,
     carGroup: car,
@@ -1649,6 +1669,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
 
   // Live animated cockpit OLED wheel, 15 shift LEDs, driver helmet, brake/rain lights & exhaust flash
   car.userData.updateTelemetry?.({
+    renderer, scene, sim, wheels: curr.wheels,
     steerAngle: lerp(prev.wheels[0].steer + prev.wheels[1].steer,
                      curr.wheels[0].steer + curr.wheels[1].steer) / 2,
     virtualWheel: $("virtualWheel").checked,
@@ -1665,6 +1686,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     backfire: effects.backfireGlow ?? 0,
   });
 
+  trackGroup.userData.reflectSurface(renderer, scene, camera, curr.lapProgress, lighting.wetness, timeSec);
   if (postFxEnabled) {
     postFx.render({
       exposure: lighting.currentExposure ?? 1.05,
@@ -1728,7 +1750,11 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   // Tire surface temps (brush-model thermal layer) drive the wheel fills of
   // the car-schematic glyph: cold blue → in-window green → overheated red.
   // Order FL FR RL RR; exact °C on hover.
-  if (sim.tireTemp(0) !== null) {
+  $("contactForces").classList.toggle("onboard",cameraMode === "cockpit");
+  const tireData = started && telemetry.visible && sim.tireLoad(0) !== null;
+  $("contactForces").hidden = !tireData;
+  if (tireData) telemetry.drawTires($("contactForces"), curr, sim, wet);
+  if (!tireData && sim.tireTemp(0) !== null) {
     if ($("tireTemps").style.display !== "block") $("tireTemps").style.display = "block";
     let tip = "";
     const corners = driverWheelIndices(curr);
@@ -1738,7 +1764,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       tip += `${TIRE_LABELS[i]} ${Math.round(t)}°C  `;
     }
     $("tireTemps").title = tip.trimEnd();
-  }
+  } else $("tireTemps").style.display = "none";
 
   // Crash damage (SOFTBODY.md Phase 2, ABI 1.3). Deterministic overall-damage
   // scalar from the kernel — the same value the referee scores. Quiet while
@@ -1835,7 +1861,7 @@ window.__sttr = {
   advance,
   renderOnce: (stepMs = 0) => renderFrame(stepMs > 0 ? Math.max(performance.now(), last + stepMs) : performance.now()),
   skipCountdown: () => (countdownMs = 1),
-  info: () => ({ ticks: ticks.length, frozen, invalid, started, countdownMs, speed: curr.speed, pos: curr.pos, quat: curr.quat, checkpoints: curr.checkpoints, lapProgress: curr.lapProgress, ghost: ghostCar.visible, camera: cameraMode, ffbNm: sim.ffbTorque(), rpm: sim.rpm(), gear: sim.gear(), shiftMode: shiftModeLabel() }),
+  info: () => ({ wet, ticks: ticks.length, frozen, invalid, started, countdownMs, speed: curr.speed, pos: curr.pos, quat: curr.quat, checkpoints: curr.checkpoints, lapProgress: curr.lapProgress, ghost: ghostCar.visible, camera: cameraMode, ffbNm: sim.ffbTorque(), rpm: sim.rpm(), gear: sim.gear(), shiftMode: shiftModeLabel() }),
   track: { center: track.center, tangent: track.tangent },
   reset: resetRun,
   setInputOverride: (fn) => (inputOverride = fn),

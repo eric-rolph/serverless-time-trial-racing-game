@@ -1,5 +1,20 @@
 # physics/ — implementation notes, discoveries, contract deviations
 
+## Contact dynamics and wet practice
+
+The current kernel applies a load-dependent longitudinal relaxation time
+and computes thermal input from net dissipated work. A loaded tire in
+wet practice also loses heat to the water film. For equations, limitations
+and bench results, see [tire dynamics](../docs/TIRE-MODEL.md) and
+[wet grip](../docs/ROAD-SURFACE.md#7-wet-practice).
+
+The 200-byte state layout and tick record stay fixed. New tire getters
+are read-only. Practice hosts must set wetness after track load and
+restore it when replaying. Two vehicle hash fixtures in `test_track_v2`
+were regenerated with the off-corridor terrain ray forced to miss in a
+separate build, then checked against the normal build. Road geometry
+fixtures are unchanged.
+
 ## Current wheel geometry and load calibration
 
 The chassis faces +Z with +Y up. The left axis is +X. The four stored slots

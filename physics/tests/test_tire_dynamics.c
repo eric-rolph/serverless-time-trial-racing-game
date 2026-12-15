@@ -1,0 +1,232 @@
+// Contact-patch, vehicle, session and replay checks. No display or hardware.
+#include "make_test_track.h"
+#include "vehicle.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+static int failures;
+#define CHECK( expr ) do { if ( !( expr ) ) { fprintf( stderr, "FAIL %d: %s\n", __LINE__, #expr ); ++failures; } } while ( 0 )
+
+static void test_shear( void )
+{
+	// A reversed force can return energy. Only positive net work heats the patch.
+	CHECK( vehicle_slip_power( -100, 50, -3, -2 ) == 400 );
+	CHECK( vehicle_slip_power( -100, 50, -3, 2 ) == 200 );
+	CHECK( vehicle_slip_power( -100, 50, 3, -2 ) == 0 );
+	CHECK( vehicle_tire_grip( 85 ) == 1.0f );
+	CHECK( vehicle_tire_grip( 25 ) < vehicle_tire_grip( 85 ) );
+	CHECK( vehicle_tire_grip( 170 ) < vehicle_tire_grip( 85 ) );
+
+	// Rotate a braking vector through the lateral axis, deep into
+	// saturation. Both components must share the same finite capacity.
+	for ( int load = 1000; load <= 9000; load += 1000 )
+	{
+		for ( int surface = 0; surface < 2; ++surface )
+		{
+			float mu = surface ? 0.55f : 1.0f;
+			for ( int k = 1; k <= 20; ++k )
+			{
+				float slip = 0.05f * k;
+				float ref, tmp, trail;
+				vehicle_brush_patch_mu( slip, 0, load, 85, mu, &ref, &tmp, &trail );
+				for ( int j = 1; j < 16; ++j )
+				{
+					float angle = j * ( B3_PI / 32.0f );
+					float fx, fy;
+					vehicle_brush_patch_mu( -slip * cosf( angle ), slip * sinf( angle ), load, 85, mu, &fx, &fy, &trail );
+					CHECK( fx < 0 && fy > 0 && fy < ref );
+					CHECK( fabsf( hypotf( fx, fy ) - ref ) < 0.01f * ref );
+					CHECK( hypotf( fx, fy ) <= 1.325f * 1.15f * load * mu );
+				}
+			}
+		}
+		// Unpowered wheel, constant hub velocity. A small speed mismatch
+		// must decay even below walking speed at the maximum transient Fz.
+		for ( int j = 0; j < 5; ++j )
+		{
+			const float vx = (float[]){ 0.8f, 2.0f, 6.0f, 20.0f, 55.0f }[j];
+			float slip = 0.02f;
+			WheelRuntime w = { 0 };
+			for ( int i = 0; i < 3200; ++i )
+			{
+				float fx, fy, trail;
+				vehicle_slip_relax( &w, slip, 0.0f, vx, load, SIM_DT / 4 );
+				vehicle_brush_patch( w.sigma_x_rel, 0.0f, load, 85.0f, &fx, &fy, &trail );
+				slip -= fx * 0.33f * 0.33f * ( SIM_DT / 4 ) / ( vx * 1.2f );
+			}
+			CHECK( fabsf( slip ) < 0.0001f );
+		}
+	}
+}
+
+static void test_water( void )
+{
+	RoadQuery q = { .half_width = 6.0f };
+	float groove = road_wet_grip( &q, 25, 1 );
+	q.lateral = 2.5f;
+	float clean = road_wet_grip( &q, 25, 1 );
+	CHECK( clean > groove && clean < 1 );
+	CHECK( road_wet_grip( &q, 25, 0.5f ) > clean );
+	q.lateral = 5.88f;
+	CHECK( road_wet_grip( &q, 25, 1 ) < groove );
+	q.lateral = 6.50f;
+	q.kerb = 1;
+	CHECK( road_wet_grip( &q, 25, 1 ) < groove );
+	q.lateral = 5.30f;
+	float outside = road_wet_grip( &q, 55, 1 );
+	q.point = (b3Vec3){ 1, 0, 2.9f };
+	float pool = road_wet_grip( &q, 55, 1 );
+	CHECK( pool < outside - 0.18f && pool >= 0.35f );
+	CHECK( road_wet_grip( &q, 10, 1 ) > pool );
+	CHECK( road_wet_grip( &q, 55, 0 ) == 1 );
+	CHECK( road_wet_grip( &q, 110, 1 ) == pool );
+}
+
+static uint64_t state_hash( void )
+{
+	return ( (uint64_t)sim_state_hash_hi() << 32 ) | sim_state_hash_lo();
+}
+
+static void reach_speed( float target )
+{
+	const SimStateV1* s = sim_state();
+	sim_reset();
+	for ( int j = 0; j < 400; ++j )
+	{
+		sim_step( 0, 0, 65535, 0 );
+	}
+	float weight = 0;
+	for ( int i = 0; i < 4; ++i )
+	{
+		weight += sim_tire_load( i );
+	}
+	CHECK( fabsf( weight - 1350.0f * 9.81f ) < 250.0f );
+	for ( int j = 0; j < 10000 && s->speed < target; ++j )
+	{
+		sim_step( 0, 65535, 0, sim_gear() == 1 && sim_rpm() > 7000 ? SIM_FLAG_SHIFT_UP : 0 );
+	}
+	CHECK( s->speed >= target && s->speed < target + 0.05f );
+}
+
+static void test_lock_release( void )
+{
+	const SimStateV1* s = sim_state();
+	for ( int start = 10; start <= 30; start += 10 )
+	{
+		reach_speed( (float)start );
+		float before = sim_tire_temp( 0 );
+		for ( int i = 0; i < 160; ++i )
+		{
+			sim_step( 0, 0, 65535, 0 );
+		}
+		CHECK( s->wheels[0].slip_ratio < -0.99f );
+		CHECK( sim_tire_temp( 0 ) > before + 1.0f );
+		CHECK( sim_tire_core( 0 ) < sim_tire_temp( 0 ) );
+		CHECK( sim_tire_fx( 0 ) < -500.0f );
+		CHECK( sim_tire_load( 0 ) > sim_tire_load( 2 ) );
+		CHECK( sim_tire_utilization( 0 ) > 0.6f && sim_tire_utilization( 0 ) <= 1.0f );
+		CHECK( sim_tire_grip( 0 ) == vehicle_tire_grip( sim_tire_temp( 0 ) ) );
+		float peak = 0;
+		int settle = 0;
+		for ( int i = 0; i < 200; ++i )
+		{
+			sim_step( 0, 0, 0, 0 );
+			float slip = s->wheels[0].slip_ratio;
+			peak = fmaxf( peak, slip );
+			if ( fabsf( slip ) > 0.04f )
+			{
+				settle = i + 1;
+			}
+		}
+		printf( "%d m/s lock test: overshoot %.2f%%, settled within 4%% at %.1f ms\n", start, 100 * peak, 2.5 * settle );
+		CHECK( peak < 0.08f && settle < 40 );
+	}
+}
+
+static float stop( float wetness )
+{
+	sim_set_wetness( wetness );
+	reach_speed( 20.0f );
+	const SimStateV1* s = sim_state();
+	float x = s->pos[0], z = s->pos[2];
+	for ( int j = 0; j < 2000 && s->speed > 0.5f; ++j )
+	{
+		sim_step( 0, 0, 65535, 0 );
+	}
+	CHECK( s->speed <= 0.5f );
+	return hypotf( x - s->pos[0], z - s->pos[2] );
+}
+
+// Start both phases from the same hot tire, speed and position. With the
+// brakes held after a stop, the extra cooling comes from water contact.
+static float post_stop_cooling( float wetness )
+{
+	stop( 0.0f );
+	for ( int i = 0; i < 400; ++i )
+	{
+		sim_step( 0, 0, 65535, 0 );
+	}
+	float initial = sim_tire_temp( 0 );
+	sim_set_wetness( wetness );
+	for ( int i = 0; i < 2000; ++i )
+	{
+		sim_step( 0, 0, 65535, 0 );
+	}
+	return initial - sim_tire_temp( 0 );
+}
+
+static void test_wet_replay( void )
+{
+	uint16_t log[2000][4] = { { 0 } };
+	sim_set_wetness( 1 );
+	sim_reset();
+	for ( int i = 0; i < 2000; ++i )
+	{
+		log[i][0] = i >= 1500 ? 2000 : 0;
+		log[i][1] = i < 1500 ? 50000 : 0;
+		log[i][2] = i >= 1500 ? 23000 : 0;
+		sim_step( log[i][0], log[i][1], log[i][2], 0 );
+		for ( int k = 0; k < 4; ++k )
+		{
+			CHECK( isfinite( sim_tire_fy( k ) ) && isfinite( sim_tire_fx( k ) ) );
+			CHECK( sim_tire_utilization( k ) >= 0 && sim_tire_utilization( k ) <= 1 );
+		}
+	}
+	uint64_t wet = state_hash();
+	sim_reset();
+	sim_replay( (sim_ptr_t)log, 2000 );
+	CHECK( state_hash() == wet );
+	sim_set_wetness( 0 );
+	sim_reset();
+	sim_replay( (sim_ptr_t)log, 2000 );
+	CHECK( state_hash() != wet );
+}
+
+int main( void )
+{
+	test_shear();
+	test_water();
+	CHECK( sim_tire_grip( 0 ) == 0 && sim_tire_load( 0 ) == 0 );
+	size_t size;
+	uint8_t* blob = make_test_track_ex( &size, 9000, 9000, 4096, 20, 30 );
+	if ( !blob || sim_load_track( (sim_ptr_t)blob, (uint32_t)size ) != 0 )
+	{
+		free( blob );
+		return 1;
+	}
+	CHECK( sim_tire_load( 4 ) == 0 && sim_tire_utilization( UINT32_MAX ) == 0 );
+	test_lock_release();
+	float dry = stop( 0 ), damp = stop( 0.5f ), wet = stop( 1 );
+	printf( "20 m/s stopping distances: dry %.2f, damp %.2f, wet %.2f m\n", dry, damp, wet );
+	CHECK( wet > damp && damp > dry && wet > 1.1f * dry );
+	CHECK( stop( 2 ) == wet && stop( -1 ) == dry );
+	float dry_drop = post_stop_cooling( 0 );
+	float wet_drop = post_stop_cooling( 1 );
+	printf( "5 s of stationary cooling: dry %.2f, wet %.2f C\n", dry_drop, wet_drop );
+	CHECK( dry_drop > 0 && wet_drop > dry_drop + 0.5f );
+	test_wet_replay();
+	free( blob );
+	return failures ? 1 : 0;
+}

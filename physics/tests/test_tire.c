@@ -10,10 +10,10 @@
 //   4. pneumatic trail collapses through the peak:
 //        trail(1 deg) is large and positive, trail(15 deg) ~ 0.
 //      DEVIATION from the literal spec chain t1 > t8 > t15 >= 0: with the
-//      binary static/kinetic bristle split, the raw trail dips a few mm
+//      progressive Stribeck transition, the raw trail dips a few mm
 //      NEGATIVE just past the peak (adhesion centroid moves ahead of the
 //      patch center while the sliding rear is discounted by mu_k) and then
-//      returns to exactly 0 at full slide. That dip is inherent to this
+//      approaches 0 at full slide. That dip is inherent to this
 //      model class, so the 8-vs-15 degree link is checked with a small
 //      tolerance instead of strictly. See NOTES.md "Brush tire model".
 //   5. combined slip: with sigma_x = 0.10 the lateral peak drops vs pure
@@ -193,7 +193,7 @@ int main( void )
 		int n_tau = (int)( 0.02f / DT + 0.5f ); // 32 substeps
 		for ( int k = 1; k <= 480; ++k )		// 0.3 s
 		{
-			vehicle_slip_relax( &w, 0.0f, SIGMA, V, DT );
+			vehicle_slip_relax( &w, 0.0f, SIGMA, V, FZ0, DT );
 			vehicle_brush_patch( w.sigma_x_rel, w.sigma_y_rel, FZ0, T_OPT, &fx, &fy, &trail );
 			if ( k == n_tau )
 			{
@@ -217,7 +217,7 @@ int main( void )
 		int k63 = -1;
 		for ( int k = 1; k <= 800; ++k ) // 0.5 s
 		{
-			vehicle_slip_relax( &w2, 0.0f, SIGMA, 0.5f, DT );
+			vehicle_slip_relax( &w2, 0.0f, SIGMA, 0.5f, FZ0, DT );
 			if ( k63 < 0 && w2.sigma_y_rel >= 0.632f * SIGMA )
 			{
 				k63 = k;

@@ -126,7 +126,10 @@ export function smoothedCurvature(track, smooth = KERB_SMOOTH) {
   for (let i = 0; i < n; i++) {
     const t = track.tangent[i];
     const t2 = track.tangent[(i + 1) % n];
-    raw[i] = (t[0] * t2[2] - t[2] * t2[0]) / 2.5;
+    // Match the per-segment distance in road_init, including the closure.
+    const a = track.center[i], b = track.center[(i + 1) % n];
+    const spacing = Math.max(.001, Math.hypot(b[0]-a[0], b[1]-a[1], b[2]-a[2]));
+    raw[i] = (t[0] * t2[2] - t[2] * t2[0]) / spacing;
   }
   const kappa = new Float32Array(n);
   const half = (smooth / 2) | 0;
@@ -896,6 +899,9 @@ const ASPHALT_FRAG_PARS = /* glsl */ `
 uniform float uWetness;
 uniform float uTime;
 uniform sampler2D uPuddleMap;
+uniform sampler2D uRoadMirror;
+uniform mat4 uMirrorVP;
+uniform float uMirrorStrength;
 varying vec3 vWorldPos;
 varying vec2 vRoadUv;
 varying vec4 vRoadData;
@@ -950,28 +956,54 @@ diffuseColor.rgb *= ( 1.0 + apexPatch );
 // Signed distance in metres keeps both tyre paths at a constant spacing through
 // width changes. Fade fine detail in the distance to avoid shimmering.
 float apexLine = vRoadData.w;
+float apexNear = 1.-smoothstep(20.,90.,length(vViewPosition));
+// Longitudinal paver seams, resurfaced panels and repairs. Vary the panels
+// along the road instead of stamping the same rectangular patch every 6 m.
+float station = vRoadUv.x*6.;
+float lane = 3.*vRoadUv.y + (apexMed.b-.5)*.008;
+float seamDist = abs(fract(lane+.5)-.5);
+float aa = max(.0005,fwidth(lane));
+float seam = (1.-smoothstep(.0025,.004+aa,seamDist)) * .004/(.004+aa);
+float stripe = apexHash21(vec2(floor(lane),floor(station/64.)));
+float panel = step(.78,stripe)*smoothstep(.005,.03,seamDist);
+float patchTone = (apexMacro.r-.5)*.37 + (apexFine.b-.5)*.16;
+diffuseColor.rgb *= 1. + patchTone - panel*.135 - seam*.42;
+float polish = 1.-smoothstep(.9,2.2,abs(apexLine));
+float thread = texture2D(uPuddleMap,vec2(station*.019,apexLine*1.8)).b;
+float dustMask = apexMarbles*apexNear;
+float grains = apexHash21(floor(apexWp*46.));
+float chips = smoothstep(.948,.995,grains)*dustMask*
+  (1.-smoothstep(5.,18.,length(vViewPosition)));
+diffuseColor.rgb *= 1.-.68*chips;
+
 float apexStreakTex = texture2D( uPuddleMap, vec2( vRoadUv.x * 0.12, apexLine * 0.54 ) ).b;
 float apexTire = abs( abs( apexLine + ( apexMed.b - 0.5 ) * 0.22 ) - 0.78 );
 float apexBands = ( 1.0 - smoothstep( 0.08, 0.52, apexTire ) )
-  * ( 1.0 - smoothstep( 42.0, 106.0, length( vViewPosition ) ) );
-float apexRubAmt = clamp( apexRubber * 0.55 + apexBands * ( 0.12 + apexBrake * 0.58 )
+  * ( 1.0 - smoothstep( 50.0, 135.0, length( vViewPosition ) ) );
+float apexRubAmt = clamp( apexRubber * 0.72 + apexBands * ( 0.29 + apexBrake * 0.65 )
   * ( 0.40 + apexStreakTex ), 0.0, 0.90 );
-diffuseColor.rgb = mix( diffuseColor.rgb, diffuseColor.rgb * vec3( 0.44, 0.46, 0.50 ), apexRubAmt );
+diffuseColor.rgb = mix( diffuseColor.rgb, diffuseColor.rgb * vec3( 0.36, 0.37, 0.39 ), apexRubAmt );
+// Braided tire deposits in braking zones. This is an artistic base layer,
+// independent of the live skid ribbons created by each actual tire.
+float striation = .5+.5*sin(96.*apexLine+apexMed.r*2.+apexMacro.g*4.);
+float dark = (.55+apexBrake*.35)*(.5+thread*.48+striation*.09);
+float brakingTrack = 1.-smoothstep(.06,.17,abs(abs(apexLine+.4*(apexMacro.b-.5))-.83));
+diffuseColor.rgb *= 1.-apexNear*brakingTrack*dark*(.18+.56*apexBrake);
 
 // Compatible with both direct updateSurface(wetness, timeSec) and legacy lighting.js roughness drive
 float apexEffWet = max( uWetness, clamp( ( 0.82 - roughness ) / 0.56, 0.0, 1.0 ) );
 
 // Dusty off-line marbles near margins (washes darker when wet)
-float apexDust = apexMarbles * ( 0.18 + 0.16 * apexFine.g ) * ( 1.0 - apexEffWet * 0.72 );
+float apexDust = apexMarbles * ( 0.07 + 0.09 * apexFine.g ) * ( 1.0 - apexEffWet * 0.72 );
 diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.23, 0.24, 0.25 ), apexDust );
 
-// Natural standing-water puddle basins (pool off crown center & in micro-depressions)
+// Match road_wet_grip in road.c. Off-crown depressions and the polished
+// line have different grip. Ripples only perturb the reflected light.
 float apexLatEdge = abs( vRoadUv.y - 0.5 ) * 2.0;
-float apexBasin = ( apexMacro.r * 0.64 + apexMed.r * 0.28 + apexFine.a * 0.08 )
-  * mix( 0.86, 1.09, smoothstep( 0.14, 0.85, apexLatEdge ) );
-float apexPuddleThresh = mix( 0.92, 0.555, apexEffWet );
-float apexPuddle = smoothstep( apexPuddleThresh - 0.045, apexPuddleThresh + 0.065, apexBasin )
-  * smoothstep( 0.04, 0.32, apexEffWet );
+float apexPool = .55*sin(dot(apexWp,vec2(.31,.24)))+.45*sin(dot(apexWp,vec2(-.27,.63)));
+float apexPuddle = smoothstep(.52,.88,apexLatEdge) *
+  smoothstep(.55,.92,apexPool) * apexEffWet;
+float apexGroove = polish;
 float apexDamp = clamp( apexEffWet * ( 0.72 + 0.28 * apexMed.a ) + apexPuddle * 0.35, 0.0, 1.0 );
 
 // Physical wet porous basalt darkening (deep rain-soaked charcoal vs mirror puddles)
@@ -988,7 +1020,7 @@ const ASPHALT_FRAG_ROUGHNESS = /* glsl */ `
 #else
   float apexDryRough = 0.86;
 #endif
-apexDryRough = mix( apexDryRough, apexDryRough * 0.77, apexRubber * 0.78 );
+apexDryRough = mix( apexDryRough, apexDryRough * 0.77, apexRubber * 0.83 ) - .045*panel - seam*.12;
 apexDryRough = mix( apexDryRough, 0.95, apexMarbles * 0.48 );
 float apexWetRough = mix( 0.44, 0.28, apexFine.a ) * mix( 1.0, 0.84, apexRubber );
 roughnessFactor = mix( mix( apexDryRough, apexWetRough, apexDamp ), 0.032, apexPuddle );
@@ -1019,13 +1051,95 @@ const ASPHALT_FRAG_CLEARCOAT_NORMAL = /* glsl */ `
 const ASPHALT_FRAG_CLEARCOAT_PHYS = /* glsl */ `
 #ifdef USE_CLEARCOAT
   float apexWaterFilm = clamp( apexEffWet * 0.22 + apexPuddle * 0.78, 0.0, 1.0 );
-  material.clearcoat = mix( 0.04 + apexRubber * 0.06, 1.0, apexWaterFilm );
+  material.clearcoat = mix( 0.018 + apexRubber * 0.038, 1.0, apexWaterFilm );
   float apexTargetCcR = mix( 0.44, mix( 0.28, 0.035, apexPuddle ), apexEffWet );
   material.clearcoatRoughness = clamp( apexTargetCcR + geometryRoughness * ( 1.0 - apexPuddle * 0.80 ), 0.03, 1.0 );
 #endif
 `;
 
 // ---------------------------------------------------------------------------
+// A reduced-resolution pass captures nearby geometry under the local road
+// tangent plane. Reproject from world space between updates and fall back to
+// the sky probe beyond the flat patch. Render only when water is present.
+const WATER_REFLECTION = /* glsl */ `
+if (uMirrorStrength > 0. && apexEffWet > .01) {
+  vec4 clip = uMirrorVP * vec4(vWorldPos,1.);
+  vec2 uvR = .5 + .5 * clip.xy / max(.001,clip.w);
+  vec2 rim = min(uvR,1.-uvR);
+  float valid = smoothstep(0.,.045,min(rim.x,rim.y)) * step(.01,clip.w);
+  float fresnel = pow(1.-abs(dot(normalize(vViewPosition),nonPerturbedNormal)),3.);
+  float farFade = 1.-smoothstep(22.,70.,length(vViewPosition));
+  float film = clamp(.19 + .26*apexGroove + .64*apexPuddle + .19*fresnel,.0,.87);
+  vec2 distort = (normal.xy - nonPerturbedNormal.xy)*.065
+       + (apexMed.rg-.5)*vec2(.011,.019) + .035*apexRippleSlope;
+  float blur = .002 + .008*(1.-apexPuddle)*(1.-.45*apexGroove);
+  vec2 tap = uvR+distort;
+  vec3 ref = .4*texture2D(uRoadMirror,tap).rgb
+    + .2*(texture2D(uRoadMirror,tap+vec2(.3,1.)*blur).rgb
+    + texture2D(uRoadMirror,tap+vec2(.1,-1.2)*blur).rgb
+    + texture2D(uRoadMirror,tap+vec2(-.4,.4)*blur).rgb);
+  outgoingLight = mix(outgoingLight, min(ref, vec3(3.5))*.85,
+    uMirrorStrength*valid*farFade*film);
+}
+`;
+
+function roadReflection(track, group, mirror, vp, strength) {
+  let target, previous = -Infinity;
+  const eye = new THREE.PerspectiveCamera();
+  const n = new THREE.Vector3(), center = new THREE.Vector3(), next = new THREE.Vector3();
+  const delta = new THREE.Vector3(), dir = new THREE.Vector3(), plane = new THREE.Plane();
+  const clip = new THREE.Vector4(), q = new THREE.Vector4();
+  return function(renderer, scene, camera, fraction, wetness, t) {
+    strength.value = 0;
+    if (wetness < .1 || innerWidth < 720 || fraction < 0 || !Number.isFinite(fraction)) return;
+    const pos = (fraction % 1) * track.S;
+    const i = Math.floor(pos), j = (i+1)%track.S;
+    n.fromArray(track.up[i]).lerp(next.fromArray(track.up[j]),pos-i).normalize();
+    center.fromArray(track.center[i]).lerp(next.fromArray(track.center[j]),pos-i);
+    delta.copy(camera.position).sub(center);
+    if (delta.dot(n) < .06 || delta.lengthSq() > 42*42) return;
+    strength.value = wetness;
+    if (target && t - previous < 1/40 && camera.position.distanceToSquared(eye.userData.source) < 1.0) return;
+    if (!target) {
+      target = new THREE.WebGLRenderTarget(640,360,{depthBuffer:true, stencilBuffer:false});
+      target.texture.name = "Water reflection";
+      mirror.value = target.texture;
+      eye.userData.source = new THREE.Vector3();
+    }
+    previous = t;
+    eye.userData.source.copy(camera.position);
+    eye.position.copy(delta.reflect(n)).add(center);
+    dir.set(0,0,-1).applyQuaternion(camera.quaternion).reflect(n);
+    eye.up.set(0,1,0).applyQuaternion(camera.quaternion).reflect(n);
+    eye.lookAt(dir.add(eye.position));
+    eye.updateMatrixWorld();
+    eye.projectionMatrix.copy(camera.projectionMatrix);
+    vp.value.multiplyMatrices(eye.projectionMatrix,eye.matrixWorldInverse);
+    // Replace the near clip plane with the road plane. This excludes terrain
+    // below the reflected camera and avoids drawing the undercroft of hills.
+    plane.setFromNormalAndCoplanarPoint(n,center).applyMatrix4(eye.matrixWorldInverse);
+    clip.set(plane.normal.x,plane.normal.y,plane.normal.z,plane.constant);
+    q.set(Math.sign(clip.x),Math.sign(clip.y),1,1).applyMatrix4(camera.projectionMatrixInverse);
+    clip.multiplyScalar(2/clip.dot(q));
+    const m = eye.projectionMatrix.elements;
+    m[2]=clip.x; m[6]=clip.y; m[10]=clip.z+1; m[14]=clip.w;
+    eye.projectionMatrixInverse.copy(eye.projectionMatrix).invert();
+    const old = renderer.getRenderTarget(), shadow = renderer.shadowMap.autoUpdate;
+    const visible = group.visible;
+    try {
+      renderer.shadowMap.autoUpdate=false;
+      group.visible=false;
+      renderer.setRenderTarget(target);
+      renderer.clear();
+      renderer.render(scene,eye);
+    } finally {
+      group.visible=visible;
+      renderer.setRenderTarget(old);
+      renderer.shadowMap.autoUpdate=shadow;
+    }
+  };
+}
+
 // Track Mesh Builder
 // ---------------------------------------------------------------------------
 
@@ -1056,9 +1170,9 @@ export function buildTrackMeshes(track) {
     const colors = new Float32Array(vcount * 3);
     let s = (Number(fnv1a64(track.bytes) & 0xffffffffn) >>> 0) || 1;
     const rnd = () => (s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 2 ** 32;
-    const grassRich = new THREE.Color(0x365037);
-    const grassDeep = new THREE.Color(0x283e2c);
-    const vergeSoil = new THREE.Color(0x524b3d);
+    const grassRich = new THREE.Color(0x607343);
+    const grassDeep = new THREE.Color(0x435435);
+    const vergeSoil = new THREE.Color(0x675734);
     const tmpC = new THREE.Color();
 
     for (let v = 0; v < vcount; v++) {
@@ -1096,12 +1210,23 @@ export function buildTrackMeshes(track) {
     color: 0xffffff,
     map: turfTex,
     normalMap: turfNorm,
-    normalScale: new THREE.Vector2(0.55, 0.55),
+    normalScale: new THREE.Vector2(0.30, 0.30),
     vertexColors: true,
     roughness: 0.94,
     metalness: 0.0,
     envMapIntensity: 0.42,
   });
+  // Vary grass greenness and sun-scorched patches across the ground, at
+  // a different spatial scale from the mown strips.
+  grassMat.onBeforeCompile = shader => {
+    shader.fragmentShader = shader.fragmentShader.replace("#include <color_fragment>", `
+      #include <color_fragment>
+      vec2 field = vMapUv * 6.3;
+      float broad = sin(field.x + cos(field.y*.65))*cos(field.y*.47);
+      float dry = smoothstep(.25,1.05,broad+.27*sin(field.x*2.7 + field.y*3.6));
+      diffuseColor.rgb *= mix(vec3(.89,1.,.93),vec3(1.65,1.16,.76),dry);
+    `);
+  };
   group.add(new THREE.Mesh(terrainGeo, grassMat));
   group.userData.grassMat = grassMat;
   group.userData.grassTex = turfTex;
@@ -1181,16 +1306,19 @@ export function buildTrackMeshes(track) {
     uTime: { value: 0.0 },
     uPuddleMap: { value: pbrMaps.puddleMap },
   };
+  const mirror = { value:null }, mirrorVP = { value:new THREE.Matrix4() }, strength = { value:0 };
+  Object.assign(asphaltUniforms,{uRoadMirror:mirror, uMirrorVP:mirrorVP, uMirrorStrength:strength});
+  group.userData.reflectSurface = roadReflection(track, group, mirror, mirrorVP, strength);
   const asphaltMat = new THREE.MeshPhysicalMaterial({
     color: 0xffffff,
     map: pbrMaps.map,
     normalMap: pbrMaps.normalMap,
-    normalScale: new THREE.Vector2(0.38, 0.38),
+    normalScale: new THREE.Vector2(0.27, 0.27),
     roughnessMap: pbrMaps.roughnessMap,
     roughness: 0.86,
     metalness: 0.02,
     ior: 1.48,
-    reflectivity: 0.72,
+    reflectivity: 0.54,
     clearcoat: 0.08,
     clearcoatRoughness: 0.38,
     envMapIntensity: 1.42,
@@ -1198,9 +1326,7 @@ export function buildTrackMeshes(track) {
   });
   asphaltMat.customProgramCacheKey = () => "ApexAsphalt2026";
   asphaltMat.onBeforeCompile = (shader) => {
-    shader.uniforms.uWetness = asphaltUniforms.uWetness;
-    shader.uniforms.uTime = asphaltUniforms.uTime;
-    shader.uniforms.uPuddleMap = asphaltUniforms.uPuddleMap;
+    Object.assign(shader.uniforms,asphaltUniforms);
 
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", `#include <common>\n${ASPHALT_VERT_PARS}`)
@@ -1212,6 +1338,7 @@ export function buildTrackMeshes(track) {
       .replace("#include <roughnessmap_fragment>", `#include <roughnessmap_fragment>\n${ASPHALT_FRAG_ROUGHNESS}`)
       .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>\n${ASPHALT_FRAG_NORMAL}`)
       .replace("#include <clearcoat_normal_fragment_maps>", `#include <clearcoat_normal_fragment_maps>\n${ASPHALT_FRAG_CLEARCOAT_NORMAL}`)
+      .replace("#include <opaque_fragment>", `${WATER_REFLECTION}\n#include <opaque_fragment>`)
       .replace("#include <lights_physical_fragment>", `#include <lights_physical_fragment>\n${ASPHALT_FRAG_CLEARCOAT_PHYS}`);
   };
   const ribbonMesh = new THREE.Mesh(ribbonGeo, asphaltMat);

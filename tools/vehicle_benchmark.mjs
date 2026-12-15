@@ -37,10 +37,13 @@ for (const [n, i] of straight.entries()) {
     "Benchmark requires the original week-902651 grid straight");
 }
 
+// The two surfaces are separate sessions. Keep the throttle, shift points
+// and brake application speed identical for both pressure sweeps.
+const wet = process.argv.includes("--wet");
 function run(braking = 1) {
   const sim = new Sim(new WebAssembly.Instance(wasm, imports).exports);
   assert.equal(sim.e.sim_abi_version(), 1);
-  sim.loadTrack(track.bytes);
+  sim.loadTrack(track.bytes, wet);
   let expectedTick = 0;
   let minClearance = Infinity;
   function tick(throttle, brake, flags = 0) {
@@ -96,7 +99,7 @@ assert.deepEqual(run(), result, "Fresh instance replay diverged");
 const { start, brake, end, brakeGear, peakRearSlip, lockTicks, minClearance } = result;
 const seconds = ticks => (ticks / TICK_RATE).toFixed(4);
 console.log([
-  `AR-01 / week-902651 / grid straight / ${TICK_RATE} Hz / fresh replay matched`,
+  `AR-01 / week-902651 / ${wet ? "wet" : "dry"} grid straight / ${TICK_RATE} Hz / fresh replay matched`,
   `WASM SHA-256 ${hash(bytes)}`,
   `Track SHA-256 ${hash(track.bytes)}`,
   "Stock reset, 1 s brake hold, zero steering, no input assists or handbrake.",

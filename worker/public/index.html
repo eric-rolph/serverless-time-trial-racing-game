@@ -80,7 +80,8 @@
   </div>
   <footer>
     <div id="options">
-      <button id="btnLight" title="Cycle lighting (L). Weather is visual only."><svg class="icon"><use href="#sun"/></svg><span>Lighting<b id="envTag">Golden hour</b></span><svg class="arrow"><use href="#next"/></svg></button>
+      <button id="btnSurface" hidden aria-pressed="false"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2C10 5 5 10 5 14a7 7 0 1 0 14 0c0-4-5-9-7-12ZM8 14a4 4 0 0 0 4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span>Surface<b id="surfaceTag">Dry</b></span><svg class="arrow"><use href="#next"/></svg></button>
+      <button id="btnLight" title="Cycle lighting (L)"><svg class="icon"><use href="#sun"/></svg><span>Lighting<b id="envTag">Golden hour</b></span><svg class="arrow"><use href="#next"/></svg></button>
       <button id="btnCam" title="Cycle camera (C)"><svg class="icon"><use href="#lens"/></svg><span>Camera<b id="camTag">Chase</b></span><svg class="arrow"><use href="#next"/></svg></button>
       <button id="btnShift" title="Switch transmission (G)"><svg class="icon"><use href="#trans"/></svg><span>Gearbox<b id="gearTag">Automatic</b></span><svg class="arrow"><use href="#next"/></svg></button>
     </div>
@@ -119,6 +120,7 @@
     <div class="pedal">Brake<i><b id="braking"></b><em id="refBrake"></em></i></div>
     <div class="pedal">Throttle<i><b id="gas"></b><em id="refGas"></em></i></div>
   </div>
+  <canvas id="contactForces" class="hud" width="424" height="248" hidden aria-label="Tire force direction and utilization, surface temperatures and vertical loads"></canvas>
   <div id="tireTemps" class="hud">
     <span class="chassis"></span>
     <span class="wheel fl"></span><span class="wheel fr"></span>
@@ -193,10 +195,10 @@
   <div class="row"><label for="cockpitFov">Vertical FOV</label><input type="range" id="cockpitFov" min="40" max="85" step="1" value="62"><output id="fovText">62°</output></div>
   <div class="row"><label for="virtualWheel">Virtual wheel</label><input type="checkbox" id="virtualWheel" checked><span class="sub">Show steering wheel and hands in cockpit view</span></div>
   <div class="row"><label for="cameraLock">Stable view</label><input type="checkbox" id="cameraLock" checked><span class="sub">Fixed field of view and reduced head motion</span></div>
-  <div class="row"><label for="showTelemetry">Telemetry</label><input type="checkbox" id="showTelemetry"><span class="sub">Live input traces and G-force meter</span></div>
+  <div class="row"><label for="showTelemetry">Telemetry</label><input type="checkbox" id="showTelemetry"><span class="sub">Live tire forces, input traces and G-force meter</span></div>
   <div class="row"><label for="drivingLine">Ghost line</label><input type="checkbox" id="drivingLine"><span class="sub">V · Follow the reference. Amber and red show braking.</span></div>
   <div class="row"><label for="showGhost">Ghost car</label><input type="checkbox" id="showGhost" checked><span class="sub">White pedal ticks compare inputs at the same distance.</span></div>
-  <div class="row"><label for="units">Speed</label><select id="units"><option value="km/h">km/h</option><option value="mph">mph</option></select><span class="sub">Rain and lighting are visual only.</span></div>
+  <div class="row"><label for="units">Speed</label><select id="units"><option value="km/h">km/h</option><option value="mph">mph</option></select><span class="sub" id="conditionNote">The weekly time trial uses a dry track.</span></div>
   <hr>
   <h3>Keyboard &amp; driving assists</h3>
   <div class="row">

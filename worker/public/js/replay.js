@@ -2,10 +2,12 @@ import { Sim, STATUS, TICK_RATE } from "./sim.js";
 import { gridState } from "./presentation.js";
 
 // Sample every fourth tick during verified replay. A five-minute lap
-// needs at most 7.2 MB. Seeking cannot change the live car or its log.
+// needs about 10 MB. Seeking cannot change the live car or its log.
 const STRIDE = 4;
 const SNAPSHOT = 200;  // SimStateV1
-const BYTES = SNAPSHOT + 40;
+const METRICS = ["tireLoad", "tireCore", "tireUtilization", "tireGrip", "tireFx", "tireFy"];
+const FIELDS = 10 + 4 * METRICS.length;
+const BYTES = SNAPSHOT + FIELDS * 4;
 
 export class ReplayTape {
   constructor(lapTicks, ticks) {
@@ -24,12 +26,15 @@ export class ReplayTape {
     const offset = Math.ceil(tick / STRIDE) * BYTES;
     const raw = new Uint8Array(sim.e.memory.buffer, sim.e.sim_state_ptr(), SNAPSHOT);
     new Uint8Array(this.data, offset, SNAPSHOT).set(raw);
-    const info = new Float32Array(this.data, offset + SNAPSHOT, 10);
+    const info = new Float32Array(this.data, offset + SNAPSHOT, FIELDS);
     info[0] = sim.rpm(); info[1] = sim.gear();
     info[2] = status & STATUS.OFF_TRACK;
     info[3] = sim.ffbTorque();
     for (let i = 0; i < 4; ++i) info[4+i] = sim.tireTemp(i);
     info[8] = sim.damage(0); info[9] = sim.damage(1);
+    for (let j = 0; j < METRICS.length; j++) {
+      for (let i = 0; i < 4; i++) info[10 + 4*j + i] = sim[METRICS[j]]?.(i) ?? NaN;
+    }
     // At reset the kernel hasn't written any hub positions yet.
     if (!tick) {
       const wheels = gridState(sim).wheels;
@@ -51,7 +56,7 @@ export class ReplayTape {
     Sim.readFrame(new DataView(this.data, left * BYTES, SNAPSHOT), this.prev);
     Sim.readFrame(new DataView(this.data, right * BYTES, SNAPSHOT), this.curr);
     const at = this.alpha < .5 ? left : right;
-    this.info = new Float32Array(this.data, at * BYTES + SNAPSHOT, 10);
+    this.info = new Float32Array(this.data, at * BYTES + SNAPSHOT, FIELDS);
     const o = Math.max(0, Math.ceil(this.time) - 1) * 8;
     this.steer = this.time ? this.ticks.getInt16(o, true) / 32767 : 0;
     this.throttle = this.time ? this.ticks.getUint16(o+2, true) / 65535 : 0;
@@ -62,6 +67,16 @@ export class ReplayTape {
   rpm() { return this.info[0]; }
   gear() { return this.info[1]; }
   tireTemp(i) { return this.info[4+i]; }
+  metric(offset, i) {
+    const value = this.info[offset + i];
+    return Number.isFinite(value) ? value : null;
+  }
+  tireLoad(i) { return this.metric(10, i); }
+  tireCore(i) { return this.metric(14, i); }
+  tireUtilization(i) { return this.metric(18, i); }
+  tireGrip(i) { return this.metric(22, i); }
+  tireFx(i) { return this.metric(26, i); }
+  tireFy(i) { return this.metric(30, i); }
   damage(i) { return this.info[8+i]; }
   ffbTorque() { return this.info[3]; }
 }

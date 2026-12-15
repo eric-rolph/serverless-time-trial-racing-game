@@ -25,6 +25,20 @@ Choose **Drive**, press **Enter**, or apply throttle. Use **W/S** to accelerate 
 |---|---|---|---|
 | ![Chase view](docs/assets/apex-golden.jpg) | ![AR-01 cockpit](docs/assets/apex-cockpit.jpg) | ![Braking boards in rain](docs/assets/apex-wet.jpg) | ![Start straight at night](docs/assets/apex-night.jpg) |
 
+### Drive in the wet
+
+On the practice grid choose **Surface** to switch between **Dry** and **Wet**. This reloads the session and disarms force feedback. Wet laps have separate records, sectors and ghosts. The weekly referee stays dry.
+
+Brake earlier in rain. The polished line, white edge paint, kerbs and standing water reduce grip by different amounts at each contact patch. The rain guide uses an earlier braking point. The water pattern is fixed during a session. See [surface equations and limits](docs/ROAD-SURFACE.md#7-wet-practice) and [tire dynamics](docs/TIRE-MODEL.md).
+
+**T** toggles telemetry. On larger screens the four plots show tire force direction, surface temperature and vertical load. A dot near the rim means high use of estimated peak grip. Watch slip separately for a locked wheel. **X** exports 55 columns including the track condition, per-wheel load, longitudinal and lateral force, thermal grip, force utilization and core temperature.
+
+| Cockpit and live mirrors | Wet lap approaching turn eight |
+|---|---|
+| ![AR-01 driver view](docs/assets/ar01-driver.jpg) | ![Wet track with reflected scenery](docs/assets/ar01-rain.jpg) |
+
+The cockpit uses a single rear camera shared between the mirrors. The update rate drops under load and narrow screens skip the camera. The front halo post is hidden from this seat for a clear single-screen view. Tire bulge and shear are visual estimates driven by the simulated load and slip.
+
 ### Choose a practice circuit
 
 **Circuits** opens the local practice layouts. Falcon Park is a 1.876 km clockwise club circuit with a tight double hairpin. Copper Ridge is a 4.159 km counterclockwise layout with a long straight and flowing esses. The middle option uses Summit Crest or the staged weekly track. Each layout has a separate personal best, splits and ghost. Practice allows five minutes per lap. The weekly referee retains its three-minute limit.
@@ -60,9 +74,15 @@ The white ticks on the pedal bars show reference inputs at the same distance. Hi
 
 The CSV separates `ffb_nm` (simulated steering torque) from `ffb_command` (last signed normalized output) and `ffb_saturated` (demand reached full scale). Both output fields are blank without a connected device. Positive steering wheel degrees mean left. Each tire has separate slip angle, slip ratio, temperature and suspension compression channels.
 
-Run `node tools/vehicle_benchmark.mjs` to test acceleration and six fixed braking pressures on the week-902651 grid straight. The tool uses the staged kernel when available and falls back to the bundled practice build. It checks tire clearance, rejects damage and verifies fresh-instance replay equality.
+Run `node tools/vehicle_benchmark.mjs` and repeat with `--wet` to test acceleration and six fixed braking pressures on the week-902651 grid straight. The tool uses the staged kernel when available and falls back to the bundled practice build. It checks tire clearance, rejects damage and verifies fresh-instance replay equality.
 
 ![Comparing speed and brake pressure against a saved lap](docs/assets/apex-analysis.jpg)
+
+### Reproduce the checks
+
+- From `worker/`, run `npm ci`, `npm run check` and `npm test`. The practice tests run the bundled WebAssembly on all three layouts, dry and wet, including a restored timed attempt at all 35 turns.
+- With local practice running and Chrome installed, run `npm ci --prefix tools` and `npm test --prefix tools` from the project root. The Playwright test exercises 120 combinations of track, conditions, camera, viewport and rendering pipeline. It checks frame colors, target restoration, WebGL errors, lamp and halo counts and depth buffer sizes.
+- See the [test report](docs/TRACK-TEST.md) for the measured results and limitations.
 
 ### Edit the AR-01
 

@@ -1,48 +1,33 @@
-// 2026 AAA Sim-Racing Physical Atmosphere & Lighting Core —
-//   • Physical Rayleigh + Henyey-Greenstein Mie sky dome with crisp HDR solar
-//     disc, limb darkening, optical solar corona, moonlit night sky, twinkling
-//     multi-magnitude starfield + Milky Way veil, and dual-layer drifting
-//     procedural cirrus + sunlit silver-lining cumulus cloud deck;
-//   • High-contrast automotive PMREM IBL cubemap with intense solar specular
-//     lobes, overhead cloud-break skylight strips, night/wet stadium floodlight
-//     hotspots, and dark ground bounce for vivid clearcoat & puddle reflections;
-//   • Light-space texel-snapped 2048² PCFSoftShadowMap (±34 m tight frustum,
-//     zero edge shimmer or shadow crawl);
-//   • Dual wide + long-throw motorsport LED headlights, 16 cantilevered circuit
-//     stadium floodlights with 2 pooled nearest-tower dynamic PointLights, and
-//     per-condition HDR exposure/bloom parameters for PostProcessPipeline.
-//
-// Auto mode follows the player's local clock (purely cosmetic — zero physics
-// coupling). Press L (wired in app.js) to cycle:
-//   auto → golden hour → midday → overcast → wet → night → auto.
+// Sky radiance and its filtered reflection probe share a single cloud field.
+// The directional light is stabilized to the shadow texel grid. Lighting
+// presets and clock interpolation have no effect on car physics.
 import * as THREE from "../vendor/three.module.js";
 
 const smoothstep = (u) => u * u * (3 - 2 * u);
 const DEG = Math.PI / 180;
-const v3 = (a) => new THREE.Vector3(a[0], a[1], a[2]);
 
 // Per-condition physical lighting, atmosphere, cloud & HDR post-process targets.
 const COND = {
   golden: {
-    el: 14, az: 18, sunColor: 0xffb168, sunInt: 3.15,
-    hemiSky: 0xffd0a6, hemiGround: 0x3b312b, hemiInt: 0.66,
-    skyTop: 0x1d428a, skyHorizon: 0xffa65c, skyBottom: 0x262220,
-    glowC: 0xffc478, haze: 1.05, disc: 1.0,
-    cloudCover: 0.46, cirrusCover: 0.58, cloudTint: 0xffcfa0, cloudShadow: 0x523c4e,
-    stars: 0.0, wetness: 0.0, envInt: 1.08,
-    fog: 0xdca06e, fogNear: 185, fogFar: 920,
-    exposure: 1.06, bloomStrength: 0.42, bloomThreshold: 1.05,
-    head: 0.0, glow: 0.65, pole: 0.14,
+    el: 14.5, az: 18, sunColor: 0xffc78b, sunInt: 4.8,
+    hemiSky: 0xabc7ff, hemiGround: 0x484051, hemiInt: 0.67,
+    skyTop: 0x184989, skyHorizon: 0xffbd85, skyBottom: 0x534449,
+    glowC: 0xffc274, haze: .88, disc: 1.0,
+    cloudCover: .43, cirrusCover: .67, cloudTint: 0xffcd9d, cloudShadow: 0x646076,
+    stars: 0.0, wetness: 0.0, envInt: .85,
+    fog: 0xe4b995, fogNear: 86, fogFar: 1050,
+    exposure: 1.05, bloomStrength: .32, bloomThreshold: 1.15,
+    head: 0.0, glow: 0.65, pole: 0.0,
   },
   midday: {
-    el: 60, az: 82, sunColor: 0xfff7ea, sunInt: 3.45,
-    hemiSky: 0xbad9ff, hemiGround: 0x3b444d, hemiInt: 0.94,
-    skyTop: 0x1652b8, skyHorizon: 0x9ec9ed, skyBottom: 0x30373f,
+    el: 48, az: 61, sunColor: 0xfff3d9, sunInt: 4.72,
+    hemiSky: 0xcfdfff, hemiGround: 0x454a55, hemiInt: .68,
+    skyTop: 0x09529f, skyHorizon: 0xb5d8ff, skyBottom: 0x464444,
     glowC: 0xfff8ec, haze: 0.36, disc: 1.0,
-    cloudCover: 0.38, cirrusCover: 0.42, cloudTint: 0xffffff, cloudShadow: 0x728aa6,
-    stars: 0.0, wetness: 0.0, envInt: 1.12,
-    fog: 0xa0c2e0, fogNear: 280, fogFar: 1250,
-    exposure: 1.00, bloomStrength: 0.28, bloomThreshold: 1.15,
+    cloudCover: .41, cirrusCover: .45, cloudTint: 0xffffff, cloudShadow: 0x8899af,
+    stars: 0.0, wetness: 0.0, envInt: .76,
+    fog: 0xa3c3da, fogNear: 115, fogFar: 1120,
+    exposure: .91, bloomStrength: .24, bloomThreshold: 1.23,
     head: 0.0, glow: 0.22, pole: 0.0,
   },
   overcast: {
@@ -52,9 +37,9 @@ const COND = {
     glowC: 0xc8d0da, haze: 0.14, disc: 0.0,
     cloudCover: 0.86, cirrusCover: 0.25, cloudTint: 0xc9d0d8, cloudShadow: 0x505a66,
     stars: 0.0, wetness: 0.0, envInt: 0.90,
-    fog: 0x909ba6, fogNear: 145, fogFar: 680,
+    fog: 0x9aa6b2, fogNear: 84, fogFar: 910,
     exposure: 1.02, bloomStrength: 0.26, bloomThreshold: 1.08,
-    head: 0.30, glow: 0.50, pole: 0.18,
+    head: 0.14, glow: 0.50, pole: 0.14,
   },
   wet: {
     el: 44, az: 68, sunColor: 0xc6d5e6, sunInt: 0.88,
@@ -63,20 +48,20 @@ const COND = {
     glowC: 0xb8c8da, haze: 0.22, disc: 0.0,
     cloudCover: 0.94, cirrusCover: 0.20, cloudTint: 0x95a5b5, cloudShadow: 0x2d3744,
     stars: 0.0, wetness: 1.0, envInt: 1.06,
-    fog: 0x647484, fogNear: 120, fogFar: 560,
+    fog: 0x6e8094, fogNear: 54, fogFar: 825,
     exposure: 1.04, bloomStrength: 0.46, bloomThreshold: 0.96,
-    head: 0.78, glow: 1.15, pole: 0.64,
+    head: 0.61, glow: 1.15, pole: 0.48,
   },
   night: {
-    el: 18, az: 245, sunColor: 0x8fb4f2, sunInt: 0.56,
+    el: 18, az: 245, sunColor: 0xa1c4eb, sunInt: 0.66,
     hemiSky: 0x2c4674, hemiGround: 0x101824, hemiInt: 0.86,
-    skyTop: 0x040712, skyHorizon: 0x10203a, skyBottom: 0x05080f,
-    glowC: 0x4b70aa, haze: 0.18, disc: 0.0,
+    skyTop: 0x030712, skyHorizon: 0x1a2c49, skyBottom: 0x141b2c,
+    glowC: 0x4b70aa, haze: 0.14, disc: 0.0,
     cloudCover: 0.26, cirrusCover: 0.30, cloudTint: 0x2a3f62, cloudShadow: 0x09101e,
     stars: 1.0, wetness: 0.0, envInt: 0.96,
-    fog: 0x09101d, fogNear: 120, fogFar: 600,
+    fog: 0x112032, fogNear: 90, fogFar: 680,
     exposure: 1.12, bloomStrength: 0.66, bloomThreshold: 0.82,
-    head: 1.0, glow: 2.35, pole: 1.0,
+    head: 1.0, glow: 1.8, pole: 1.0,
   },
 };
 
@@ -102,7 +87,7 @@ const LABELS = {
 
 const DOME_R = 1400;
 const SUN_DIST = 1320;
-const SHADOW_HALF = 34;
+const SHADOW_HALF = 39;
 const SHADOW_RES = 2048;
 const SHADOW_TEXEL = (SHADOW_HALF * 2) / SHADOW_RES;
 
@@ -125,16 +110,61 @@ varying vec3 vDir;
 void main() {
   vDir = position;
   gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  #ifndef BAKE_ENV
+  gl_Position.z = gl_Position.w;
+  #endif
 }`;
 
-// 2026 Physical Rayleigh + Henyey-Greenstein Mie Sky Dome:
-//   • Air-mass horizon scattering + anti-solar twilight belt;
-//   • Crisp HDR solar disc (> 5.0 radiance) + limb darkening + optical corona
-//     (and HDR lunar disc + halo at night);
-//   • Two-magnitude twinkling spectral starfield + faint Milky Way band;
-//   • Dual-layer drifting cirrus + 5-octave lit cumulus deck with 2-step
-//     directional optical depth, Beer-Lambert silver-lining, and aerial horizon fade.
+// A repeating, scalar 64³ cloud field shared by all conditions. Bake the
+// coarse octaves once. Hardware filtering interpolates between slices.
+function cloudField() {
+  const n = 64;
+  const field = new Float32Array(n ** 3);
+  let seed = 0x4083;
+  for (const cells of [4, 8, 16, 32, 64]) {
+    const lattice = new Float32Array(cells ** 3);
+    for (let i = 0; i < lattice.length; ++i) {
+      seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
+      lattice[i] = seed / 4294967296;
+    }
+    const lo = new Int32Array(n), hi = new Int32Array(n), blend = new Float32Array(n);
+    for (let i = 0; i < n; ++i) {
+      const at = cells * i / n;
+      lo[i] = Math.floor(at);
+      hi[i] = (lo[i] + 1) % cells;
+      blend[i] = smoothstep(at - lo[i]);
+    }
+    const weight = Math.pow(4 / cells, .88);
+    let k = 0;
+    for (let z = 0; z < n; ++z) for (let y = 0; y < n; ++y) {
+      const a = (lo[z] * cells + lo[y]) * cells;
+      const b = (lo[z] * cells + hi[y]) * cells;
+      const c = (hi[z] * cells + lo[y]) * cells;
+      const d = (hi[z] * cells + hi[y]) * cells;
+      const v = blend[y], w = blend[z];
+      for (let x = 0; x < n; ++x) {
+        const u = blend[x], l = lo[x], r = hi[x];
+        const z0 = (lattice[a+l]*(1-u) + lattice[a+r]*u)*(1-v)
+          + (lattice[b+l]*(1-u) + lattice[b+r]*u)*v;
+        const z1 = (lattice[c+l]*(1-u) + lattice[c+r]*u)*(1-v)
+          + (lattice[d+l]*(1-u) + lattice[d+r]*u)*v;
+        field[k++] += weight * (z0*(1-w) + z1*w);
+      }
+    }
+  }
+  const texture = new THREE.Data3DTexture(Uint8Array.from(field, x => Math.round(122 * x)), n, n, n);
+  texture.format = THREE.RedFormat;
+  texture.minFilter = texture.magFilter = THREE.LinearFilter;
+  texture.wrapS = texture.wrapT = texture.wrapR = THREE.RepeatWrapping;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+// Traverse the lower cloud layer in world space. Curvature bounds the
+// path near the horizon. Direct light attenuates through two points towards
+// the sun while diffuse light cools the lower, optically thick portions.
 const DOME_FRAG = /* glsl */ `
+uniform highp sampler3D cloudNoise;
 uniform vec3 topColor;
 uniform vec3 horizonColor;
 uniform vec3 bottomColor;
@@ -148,8 +178,66 @@ uniform float cloudCover;
 uniform float cirrusCover;
 uniform float starVis;
 uniform float uTime;
+uniform float poleVis;
 uniform vec3 sunDir;
 varying vec3 vDir;
+
+float field(vec3 p) {
+  return textureLod(cloudNoise, p, 0.).r;
+}
+float cloudDensity(vec3 p, float h, float threshold) {
+  float edge = 1.0 - smoothstep(0.16, 0.96, abs(h * 2.0 - 1.0));
+  float coarse = field(p);
+  if (coarse < threshold - .14) return 0.0;
+  float detail = field(p*3.63 + vec3(.21,.62,.05));
+  float edgeDetail = field(p*12.8 + vec3(.61,.31,.17));
+  float v = coarse + .23*(detail-.50) + .108*(edgeDetail-.5);
+  return smoothstep(threshold, threshold + .16, v - .145 * (1.0 - edge));
+}
+
+vec3 throughClouds(vec3 d, vec3 source, float sunCos, float solar) {
+  const float radius = 84.0;
+  const float base = 1.0;
+  const float thickness = .295;
+  float b = radius * max(d.y, 0.0);
+  float begin = sqrt(b*b + base*(2.0*radius + base)) - b;
+  float top = base + thickness;
+  float end = sqrt(b*b + top*(2.0*radius + top)) - b;
+  float threshold = .634 - cloudCover * .365;
+  vec3 wind = vec3(uTime * .00068 + .407, .711, uTime * .00029 + .121);
+  vec3 scale = vec3(.216,.286,.216);
+  vec3 towardLight = sunDir * scale;
+  float forward = pow(sunCos, 9.0);
+  float haze = 1.0 - smoothstep(.018, .235, d.y);
+  // Never obscure the luminous disk without also reducing direct lighting.
+  threshold += .17 * solar * smoothstep(.955,.999,sunCos);
+  float delta = (end - begin) / float(STEPS);
+  // Interleave neighbouring rays to break up discrete layer contours.
+  float first = .25 + .5 * fract(52.982 * fract(dot(gl_FragCoord.xy, vec2(.067111,.005837))));
+  float transmittance = 1.0;
+  vec3 scatter = vec3(0.0);
+  for (int i = 0; i < STEPS; i++) {
+    float t = begin + (float(i) + first) * delta;
+    float height = (t * (d.y + t * .5 / radius) - base) / thickness;
+    vec3 p = t * d * scale + wind;
+    float density = cloudDensity(p, height, threshold);
+    if (density < .001) continue;
+    float local = field(p + towardLight * .091);
+    float far = field(p + towardLight * .274);
+    float optical = max(.0, local - threshold) * 5.3 + max(.0, far - threshold) * 2.9;
+    float lit = exp(-optical * (1.26 - .96 * clamp(height,0.0,1.0)));
+    float powder = .56 + .44 * (1.0 - exp(-density * 4.0));
+    vec3 indirect = cloudShadow * (.62 + .6 * height);
+    vec3 sunlit = cloudTint * lit * powder * (.56 + .76 * solar + forward * solar);
+    vec3 rim = glowColor * solar * (1.0 - density) * (.45 + 1.7 * forward) * lit;
+    float absorb = 1.0 - exp(-density * delta * 11.8);
+    scatter += (indirect + sunlit + rim) * transmittance * absorb;
+    transmittance *= 1.0 - absorb;
+    if (transmittance < .012) break;
+  }
+  vec3 col = source * transmittance + scatter;
+  return mix(col, source, haze * .78 + .08);
+}
 
 float hash21(vec2 p) {
   p = fract(p * vec2(234.34, 435.345));
@@ -180,58 +268,25 @@ float fbm4(vec2 p) {
   return v;
 }
 
-float fbm5(vec2 p) {
-  float v = 0.0;
-  float a = 0.5;
-  const mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
-  for (int i = 0; i < 5; i++) {
-    v += a * noise2(p);
-    p = rot * p * 2.04 + vec2(11.3, 19.7);
-    a *= 0.48;
-  }
-  return v;
-}
-
-// Henyey-Greenstein Mie phase function
-float hgPhase(float cosTheta, float g) {
-  float g2 = g * g;
-  float denom = max(1.0 + g2 - 2.0 * g * cosTheta, 0.002);
-  return (1.0 - g2) / (4.0 * 3.14159265 * pow(denom, 1.5));
-}
-
 void main() {
   vec3 d = normalize(vDir);
   vec3 sDir = normalize(sunDir);
   float elev = clamp(d.y, 0.0, 1.0);
   float cosTheta = dot(d, sDir);
-  float cosPos = max(cosTheta, 0.0);
-
-  // --- 1. Physical Rayleigh vertical ramp + horizon scattering belt
-  float rayleighT = pow(max(elev, 1e-5), 0.52);
-  vec3 skyCol = d.y >= 0.0
-    ? mix(horizonColor, topColor, rayleighT)
-    : mix(horizonColor, bottomColor, pow(max(-d.y, 1e-5), 0.42));
-
-  // Subtle horizon aerial scattering uplift (captures golden-hour peach/rose belt)
-  float horizonBand = exp(-abs(d.y) * 9.5);
-  float sunLow = clamp(1.0 - sDir.y * 1.6, 0.0, 1.0);
-  skyCol += horizonColor * (horizonBand * 0.22 * (0.4 + 0.6 * sunLow));
-
-  // --- 2. Mie forward-scattering aura around sun/moon
-  float mieBroad = hgPhase(cosTheta, 0.64) * 1.15;
-  float mieAureole = hgPhase(cosTheta, 0.935) * 0.16;
-  float airMass = 1.0 + 0.75 * pow(max(1.0 - elev, 1e-5), 3.0);
-  skyCol += glowColor * ((mieBroad + mieAureole) * glowAmount * airMass);
-
-  // --- 3. Crisp HDR Solar Disc + optical corona (blooms organically > 1.5 HDR)
+  float cosPos = max(cosTheta, .0);
   float sunAngular = 1.0 - cosTheta;
-  if (discVis > 0.01 && d.y > -0.04) {
-    // Limb-darkened sun disc (~1.35° apparent radius)
-    float discMask = smoothstep(0.00034, 0.00018, sunAngular);
-    float limb = pow(max(clamp(1.0 - sunAngular / 0.00032, 0.0, 1.0), 1e-5), 0.38);
-    float corona = exp(-sunAngular * 520.0) * 1.9 + exp(-sunAngular * 55.0) * 0.52;
-    vec3 sunCoreCol = mix(glowColor, vec3(1.0, 0.985, 0.95), 0.65);
-    skyCol += sunCoreCol * ((discMask * (4.4 + 1.8 * limb) + corona) * discVis * smoothstep(-0.04, 0.03, d.y));
+  float twilight = discVis * (1.0 - smoothstep(.25, .75, sDir.y));
+  vec3 antiSolar = mix(horizonColor, vec3(.54,.59,.83), twilight * (1.0 - cosPos));
+  float ramp = (1.0 - exp(-elev*4.6)) * .97;
+  vec3 skyCol = mix(antiSolar, topColor, ramp);
+  // Extra density at the horizon, especially when facing the low sun.
+  skyCol += antiSolar * (.24 * exp(-elev*12.0));
+  skyCol += glowColor * glowAmount * (pow(cosPos, 4.0) * .42 + pow(cosPos, 18.0) * .64
+    + pow(cosPos, 110.0) * .88);
+  if (discVis > 0.0) {
+    float discMask = 1.0 - smoothstep(.000026, .000061, sunAngular);
+    float corona = exp(-sunAngular * 680.0) * 1.6 + exp(-sunAngular * 115.0) * .6;
+    skyCol += mix(glowColor, vec3(1,.91,.76), .42) * ((12.0 * discMask + corona) * discVis);
   }
 
   // --- 4. Night starfield + faint Milky Way band + crisp HDR Moon
@@ -256,7 +311,7 @@ void main() {
       vec2 jit = vec2(hash21(c1 + 17.3) - 0.5, hash21(c1 + 41.9) - 0.5) * 0.58;
       float dist = length(f1 - jit);
       float mag = pow(max((h1 - 0.978) / 0.022, 1e-5), 1.4);
-      float star = smoothstep(0.17, 0.015, dist) * (0.55 + 1.35 * mag);
+      float star = (1.0 - smoothstep(0.015, 0.17, dist)) * (0.55 + 1.35 * mag);
       float tw = 0.74 + 0.26 * sin(uTime * (2.0 + h1 * 4.5) + h1 * 91.0);
       vec3 sCol = mix(vec3(0.72, 0.85, 1.0), vec3(1.0, 0.90, 0.74), fract(h1 * 137.3));
       skyCol += sCol * (star * tw * starVis * skyFade * 1.45);
@@ -269,130 +324,45 @@ void main() {
     float h2 = hash21(c2);
     if (h2 > 0.972) {
       vec2 jit = vec2(hash21(c2 + 9.7) - 0.5, hash21(c2 + 53.1) - 0.5) * 0.5;
-      float star2 = smoothstep(0.18, 0.02, length(f2 - jit));
+      float star2 = (1.0 - smoothstep(0.02,0.18,length(f2-jit)));
       float tw2 = 0.80 + 0.20 * sin(uTime * 1.8 + h2 * 73.0);
       skyCol += vec3(0.78, 0.86, 1.0) * (star2 * tw2 * starVis * skyFade * 0.52);
     }
 
     // Crisp HDR Moon disc & lunar aureole at night
-    float moonMask = smoothstep(0.00024, 0.00014, sunAngular);
+    float moonMask = 1.0 - smoothstep(0.00007,0.00011,sunAngular);
     float moonHalo = exp(-sunAngular * 220.0) * 0.65 + exp(-sunAngular * 24.0) * 0.14;
     skyCol += vec3(0.80, 0.89, 1.0) * ((moonMask * 2.6 + moonHalo) * starVis * skyFade);
   }
 
-  // --- 5. High-Altitude Wispy Cirrus Layer
-  if (d.y > 0.015 && cirrusCover > 0.01) {
-    vec2 cUv = d.xz / (d.y + 0.095) * 0.56;
-    vec2 cDrift = vec2(uTime * 0.0042, uTime * 0.0014);
-    float warp = fbm4(cUv * 1.2 + cDrift);
-    vec2 wUv = vec2(cUv.x * 1.65 + warp * 0.55, cUv.y * 0.52 - warp * 0.35);
-    float cN = fbm4(wUv + cDrift * 1.3);
-    float cMask = smoothstep(0.56, 0.82, cN) * cirrusCover * smoothstep(0.015, 0.20, d.y);
-    vec3 cirCol = mix(cloudTint, glowColor, 0.28 + 0.42 * pow(cosPos, 3.0));
-    cirCol *= 1.0 + 0.45 * pow(cosPos, 6.0) * glowAmount;
-    skyCol = mix(skyCol, cirCol, cMask * 0.42);
+  // Sheared, high-altitude cloud wisps above the thicker lower layer.
+  if (d.y > .01) {
+    vec3 uv = vec3(d.xz, .5) / (d.y + .16) * vec3(.21,.12,.04);
+    uv.x += uTime * .00071;
+    uv.y += .055 * field(uv * 2.8);
+    float wisps = smoothstep(.54,.76, field(uv) + .18 * (field(uv * 4.3) - .5));
+    skyCol += cloudTint * (wisps * cirrusCover * smoothstep(.025,.26,d.y) * (.48 + .44 * cosPos));
+    skyCol = throughClouds(d, skyCol, cosPos, discVis);
   }
+  skyCol = mix(fogColor, skyCol, smoothstep(-.02,.15,d.y));
 
-  // --- 6. Mid-Altitude Volumetric-Look Lit Cumulus / Stratocumulus Deck
-  if (d.y > 0.012 && cloudCover > 0.01) {
-    vec2 uv = d.xz / (d.y + 0.138) * 0.78;
-    vec2 drift = vec2(uTime * 0.0092, uTime * 0.0034);
-    float base = fbm5(uv + drift);
-    float detail = fbm4(uv * 2.35 - drift * 1.45 + vec2(4.7, -3.3));
-    float billow = 1.0 - abs(detail * 2.0 - 1.0);
-    float density = base * 0.70 + detail * 0.20 + billow * 0.10;
-
-    float thresh = mix(0.65, 0.26, cloudCover);
-    float mask = smoothstep(thresh, thresh + 0.23, density);
-
-    // 2-step directional light-march toward sun for self-shadowing + silver lining
-    float sunHLen = length(sDir.xz);
-    vec2 sunHoriz = sunHLen > 1e-4 ? (sDir.xz / sunHLen) : vec2(1.0, 0.0);
-    vec2 sunStep = sunHoriz * (0.065 / max(sDir.y + 0.35, 0.35));
-    float s1 = fbm4(uv + drift + sunStep);
-    float s2 = fbm4(uv + drift + sunStep * 2.4);
-    float opticalDepth = max(0.0, (s1 * 0.62 + s2 * 0.38) - thresh + 0.08);
-    float directTrans = exp(-opticalDepth * 3.1);
-    float powder = 1.0 - exp(-max(density - thresh, 0.0) * 5.2);
-    float lit = clamp(directTrans * (0.58 + 0.42 * powder) + 0.22 + pow(cosPos, 3.0) * 0.32, 0.0, 1.0);
-
-    vec3 cCol = mix(cloudShadow, cloudTint, lit);
-    // Silver-lining Henyey-Greenstein rim glow along sunlit cloud edges
-    float edgeThin = (1.0 - mask * 0.62) * smoothstep(0.05, 0.45, mask);
-    float silver = hgPhase(cosTheta, 0.76) * (0.35 + 0.65 * directTrans) * edgeThin;
-    cCol += glowColor * (silver * (0.45 + 0.95 * glowAmount));
-
-    // Aerial perspective fade near the horizon
-    float horFade = smoothstep(0.012, 0.22, d.y);
-    float opacity = mask * horFade * mix(0.74, 0.96, cloudCover);
-    skyCol = mix(skyCol, cCol, opacity);
-  }
-
-  // --- 7. Seamless aerial-perspective horizon fog lock
-  float fogLock = smoothstep(0.11, -0.02, d.y);
-  skyCol = mix(skyCol, fogColor, fogLock * 0.85);
-
-  gl_FragColor = vec4(max(skyCol, vec3(0.0)), 1.0);
+  #ifdef BAKE_ENV
+  // At paint and puddle level the lower hemisphere is road and the
+  // horizon is broken up by tree cover and trackside structures.
+  float az = atan(d.z,d.x + .000001);
+  float line = .016 + .17 * field(d * 1.22) + .072 * (field(d * 6.2) - .5);
+  vec3 ground = mix(bottomColor * .64, fogColor * .18, smoothstep(-.2,.04,d.y));
+  skyCol = mix(ground, skyCol, smoothstep(line - .014,line + .014,d.y));
+  // Broaden the solar lobe enough to survive the prefiltered cube.
+  skyCol += glowColor * discVis * pow(cosPos, 580.0) * 34.0;
+  float lamps = pow(max(.5 + .5 * cos(az * 7.0), 0.0), 25.0);
+  float ring = (d.y - .29) * 15.0;
+  vec3 lampColor = mix(vec3(1,.81,.61), vec3(.81,.91,1), .5 + .5 * cos(az * 3.0));
+  skyCol += lampColor * (lamps * exp(-ring*ring) * poleVis * 17.5);
+  #endif
+  gl_FragColor = vec4(max(skyCol,vec3(0.0)),1.0);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
-}`;
-
-// High-contrast studio/circuit HDRI environment sphere for PMREMGenerator IBL:
-// vivid sky/horizon contrast, bright cloud-break sky strips, intense solar
-// specular lobe, night/wet overhead stadium floodlight hotspots, and dark
-// grounded tarmac reflection below horizon so clearcoat paint & wet puddles gleam.
-const ENV_FRAG = /* glsl */ `
-uniform vec3 topColor;
-uniform vec3 horizonColor;
-uniform vec3 bottomColor;
-uniform vec3 glowColor;
-uniform float glowAmount;
-uniform float sunBoost;
-uniform float poleVis;
-uniform float wetness;
-uniform vec3 sunDir;
-varying vec3 vDir;
-
-void main() {
-  vec3 d = normalize(vDir);
-  vec3 sDir = normalize(sunDir);
-
-  // High-contrast sky-vs-dark-ground reflection split (key to metallic clearcoat)
-  vec3 col;
-  if (d.y >= 0.0) {
-    col = mix(horizonColor * 1.18, topColor * 0.92, pow(max(d.y, 1e-5), 0.52));
-    // Crisp bright horizon reflection ribbon (classic automotive highlight line)
-    float horStrip = exp(-d.y * 15.0);
-    col += horizonColor * (horStrip * (0.55 + 0.35 * wetness));
-    // Stylized overhead cloud-break softbox strips for sleek hood/sidepod reflections
-    float azSky = atan(d.z, d.x + 1e-6);
-    float band1 = exp(-pow((d.y - 0.42) * 7.5, 2.0)) * (0.5 + 0.5 * sin(azSky * 2.0 + 0.6));
-    float band2 = exp(-pow((d.y - 0.72) * 8.0, 2.0)) * (0.5 + 0.5 * cos(azSky * 3.0 - 0.8));
-    col += mix(horizonColor, vec3(1.0), 0.55) * ((band1 * 0.38 + band2 * 0.25) * (0.55 + 0.45 * wetness));
-  } else {
-    // Dark ground bounce with sharp drop across horizon line
-    col = mix(horizonColor * 0.32, bottomColor * 0.28, pow(max(-d.y, 1e-5), 0.35));
-  }
-
-  // Intense HDR directional solar specular lobe (razor glints on paint & puddles)
-  float cs = max(dot(d, sDir), 0.0);
-  col += glowColor * (pow(cs, 8.0) * glowAmount * 1.15 + pow(cs, 128.0) * sunBoost);
-
-  // Night & wet circuit stadium floodlight hotspots + trackside cyan/amber horizon glints
-  if (poleVis > 0.01) {
-    float az = atan(d.z, d.x + 1e-6);
-    float ringElev = exp(-pow((d.y - 0.36) * 11.5, 2.0));
-    float lamps = pow(max(0.5 + 0.5 * cos(az * 6.0), 0.0), 18.0);
-    vec3 lampCol = mix(vec3(1.0, 0.86, 0.68), vec3(0.84, 0.94, 1.0), 0.5 + 0.5 * sin(az * 3.0));
-    col += lampCol * (ringElev * lamps * poleVis * 14.5);
-
-    // Subtle trackside FIA cyan/warm-amber low-horizon reflection accents
-    float lowBand = exp(-pow((d.y - 0.05) * 22.0, 2.0));
-    float accent = pow(max(0.5 + 0.5 * sin(az * 4.0 + 1.1), 0.0), 10.0);
-    col += vec3(0.14, 0.88, 0.82) * (lowBand * accent * poleVis * 1.6);
-  }
-
-  gl_FragColor = vec4(max(col, vec3(0.0)), 1.0);
 }`;
 
 export class Lighting {
@@ -401,7 +371,7 @@ export class Lighting {
    * @param {THREE.Object3D} car player car group — headlights are parented to it.
    * @param {THREE.Material[]} glowMaterials materials whose emissiveIntensity tracks condition.
    * @param {THREE.WebGLRenderer|null} renderer optional — drives exposure, shadowMap & PMREM IBL.
-   * @param {object|null} track optional parsed TRK1 — places 16 instanced stadium floodlights.
+   * @param {object|null} track optional track, enables the circuit floodlights.
    * @param {object|null} trackMats optional { asphaltMat, grassMat, kerbMat, updateSurface }.
    */
   constructor(scene, car, glowMaterials = [], renderer = null, track = null, trackMats = {}) {
@@ -446,16 +416,16 @@ export class Lighting {
     sc.near = 10;
     sc.far = 360;
     sc.updateProjectionMatrix();
-    this.sun.shadow.bias = -0.0004;
-    this.sun.shadow.normalBias = 0.025;
-    this.sun.shadow.radius = 2.0;
+    this.sun.shadow.bias = -0.00009;
+    this.sun.shadow.normalBias = 0.016;
+    this.sun.shadow.radius = 1.5;
     scene.add(this.hemi, this.sun, this.sun.target);
 
     // ---- Upgraded dual wide + focused long-throw motorsport LED headlights
     this.heads = [];
     // Wide low-beam flood pair (illuminates kerbs, apexes & wide shoulders)
     for (const x of [-0.38, 0.38]) {
-      const s = new THREE.SpotLight(0xfff5e4, 0, 110, 0.78, 0.65, 1.1);
+      const s = new THREE.SpotLight(0xfff5e4, 0, 110, 0.92, 0.94, 1.06);
       s.position.set(x, 0.36, 1.72);
       s.target.position.set(x * 6.8, -1.05, 32);
       car.add(s);
@@ -463,7 +433,7 @@ export class Lighting {
       this.heads.push(s);
     }
     // Focused long-throw high-beam center spot (cuts straight down 180 m straights)
-    const highBeam = new THREE.SpotLight(0xeef7ff, 0, 185, 0.36, 0.42, 1.0);
+    const highBeam = new THREE.SpotLight(0xeef7ff, 0, 185, 0.52, 0.95, 1.0);
     highBeam.position.set(0, 0.42, 1.88);
     highBeam.target.position.set(0, -0.75, 58);
     car.add(highBeam);
@@ -479,39 +449,32 @@ export class Lighting {
     this._lRight = new THREE.Vector3();
     this._lUp = new THREE.Vector3();
     this._snapPos = new THREE.Vector3();
+    this._focus = new THREE.Vector3();
 
     this._buildSky();
-    this._initPMREM();
-    if (track) this._buildPoles(track);
+    if (track) this._buildPoles();
     this._applyShadowFlags();
 
     if (!(scene.background instanceof THREE.Color)) scene.background = new THREE.Color();
     this.update();
+    // Bake only the first requested sky, after the saved preset is applied.
+    this._initPMREM();
   }
 
   _initPMREM() {
     if (!this.renderer || typeof THREE.PMREMGenerator !== "function") return;
+    if (this.renderer.extensions && !this.renderer.extensions.has("EXT_color_buffer_float") &&
+        !this.renderer.extensions.has("EXT_color_buffer_half_float")) return;
     try {
       this._pmrem = new THREE.PMREMGenerator(this.renderer);
-      this._pmrem.compileEquirectangularShader?.();
-      this._envUniforms = {
-        topColor: { value: new THREE.Color(0x1d428a) },
-        horizonColor: { value: new THREE.Color(0xffa65c) },
-        bottomColor: { value: new THREE.Color(0x262220) },
-        glowColor: { value: new THREE.Color(0xffc478) },
-        glowAmount: { value: 1.05 },
-        sunBoost: { value: 24.0 },
-        poleVis: { value: 0.0 },
-        wetness: { value: 0.0 },
-        sunDir: { value: new THREE.Vector3(0, 0.25, 0.97) },
-      };
       this._envScene = new THREE.Scene();
       const envSphere = new THREE.Mesh(
         new THREE.SphereGeometry(20, 32, 18),
         new THREE.ShaderMaterial({
-          uniforms: this._envUniforms,
+          uniforms: this.domeUniforms,
+          defines: { BAKE_ENV: 1, STEPS: 7 },
           vertexShader: DOME_VERT,
-          fragmentShader: ENV_FRAG,
+          fragmentShader: DOME_FRAG,
           side: THREE.BackSide,
           depthWrite: false,
         }),
@@ -523,7 +486,7 @@ export class Lighting {
   }
 
   /** Bake (or fetch cached) high-contrast PMREM IBL cubemap for PBR paint, metal & puddles. */
-  _syncEnvMap(envId, isAuto, top, hor, bot, glow, haze, sunBoost, poleVis, wetness, dir) {
+  _syncEnvMap(envId, isAuto) {
     if (!this._pmrem) return;
     if (envId === this._activeEnvId) return;
     this._activeEnvId = envId;
@@ -531,18 +494,16 @@ export class Lighting {
       this.scene.environment = this._envCache.get(envId).texture;
       return;
     }
-    const U = this._envUniforms;
-    U.topColor.value.copy(top);
-    U.horizonColor.value.copy(hor);
-    U.bottomColor.value.copy(bot);
-    U.glowColor.value.copy(glow);
-    U.glowAmount.value = haze;
-    U.sunBoost.value = sunBoost;
-    U.poleVis.value = poleVis;
-    U.wetness.value = wetness;
-    U.sunDir.value.copy(dir);
-    // Low sigma (0.022) preserves crisp specular sky/sun/floodlight highlights on clearcoat & puddles
-    const rt = this._pmrem.fromScene(this._envScene, 0.022);
+    let rt;
+    try {
+      rt = this._pmrem.fromScene(this._envScene, 0.013);
+    } catch {
+      // The sky, key light and hemispheric fill still work if HDR filtering
+      // is unavailable. Avoid retrying the expensive probe every frame.
+      this._pmrem.dispose();
+      this._pmrem = null;
+      return;
+    }
     if (isAuto) {
       this._autoEnvRT?.dispose();
       this._autoEnvRT = rt;
@@ -554,6 +515,8 @@ export class Lighting {
 
   _buildSky() {
     this.domeUniforms = {
+      cloudNoise: { value: cloudField() },
+      poleVis: { value: 0 },
       topColor: { value: new THREE.Color(0x1d428a) },
       horizonColor: { value: new THREE.Color(0xffa65c) },
       bottomColor: { value: new THREE.Color(0x262220) },
@@ -571,14 +534,16 @@ export class Lighting {
     };
     const mat = new THREE.ShaderMaterial({
       uniforms: this.domeUniforms,
+      defines: { STEPS: 16 },
       vertexShader: DOME_VERT,
       fragmentShader: DOME_FRAG,
       side: THREE.BackSide,
       depthWrite: false,
-      depthTest: false,
+      depthTest: true,
     });
     this.dome = new THREE.Mesh(new THREE.SphereGeometry(DOME_R, 48, 24), mat);
-    this.dome.renderOrder = -100;
+    // Shade the sky only where the opaque landscape left depth uncovered.
+    this.dome.renderOrder = 900;
     this.dome.frustumCulled = false;
     this.scene.add(this.dome);
 
@@ -604,94 +569,98 @@ export class Lighting {
       this.scene.add(s);
       return s;
     };
-    this.sunDisc = sprite(discTex, 42);
+    this.sunDisc = sprite(discTex, 29);
     this.sunHalo = sprite(this._haloTex, 180);
   }
 
-  // ---- 16 instanced stadium floodlights around the circuit (alternating warm/cool
-  // LED luminaires) + 2 pooled nearest-tower dynamic PointLights so sweeping pools
-  // of real specular light glide across the car & wet asphalt at night/dusk.
-  _buildPoles(track) {
-    const n = track.S;
-    const count = 16;
-
-    // Tapered galvanized steel mast + angled cantilevered arm
-    const mastGeo = new THREE.CylinderGeometry(0.085, 0.165, 9.2, 8);
-    mastGeo.translate(0, 4.6, 0);
-    const armGeo = new THREE.BoxGeometry(2.1, 0.14, 0.16);
-    armGeo.translate(-0.92, 9.15, 0);
-    const housingGeo = new THREE.BoxGeometry(1.75, 0.22, 0.52);
-    housingGeo.translate(-1.35, 9.02, 0);
-
-    const poleMat = new THREE.MeshStandardMaterial({
-      color: 0x262d38, roughness: 0.48, metalness: 0.72,
+  // Reuse the terrain-checked masts from buildAmbience. Each panel supplies
+  // a light source and a camera-facing halo. Only the two nearest luminaires
+  // light geometry, and all the visible halos share one instanced draw.
+  _buildPoles() {
+    const faces = this.scene.getObjectByName("Circuit floodlights");
+    if (!faces?.isInstancedMesh || !faces.count) return;
+    this.poleHeadMat = faces.material;
+    faces.geometry.computeBoundingSphere();
+    const center = faces.geometry.boundingSphere.center;
+    const m = new THREE.Matrix4();
+    faces.updateWorldMatrix(true, false);
+    const mat = new THREE.ShaderMaterial({
+      uniforms: { strength: { value:0 } },
+      vertexShader: /* glsl */ `
+        varying vec2 vUV;
+        varying vec3 vLamp;
+        void main() {
+          vec4 p = modelViewMatrix * instanceMatrix * vec4(0.,0.,0.,1.);
+          vUV = uv * 2.0 - 1.0;
+          vLamp = instanceColor * (1.0 - smoothstep(180., 600., -p.z));
+          p.xy += position.xy;
+          gl_Position = projectionMatrix * p;
+        }`,
+      fragmentShader: /* glsl */ `
+        uniform float strength;
+        varying vec2 vUV;
+        varying vec3 vLamp;
+        void main() {
+          float r2 = dot(vUV,vUV);
+          float falloff = exp(-r2 * 6.0) * .21 + exp(-r2 * 42.) * .72;
+          gl_FragColor = vec4(vLamp * strength * falloff,1.);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }`,
+      fog:false, transparent:true, depthWrite:false, blending:THREE.AdditiveBlending,
     });
-    // Warm stadium LED emitters (even towers)
-    this.poleHeadMat = new THREE.MeshStandardMaterial({
-      color: 0x1b202a, roughness: 0.35, metalness: 0.25,
-      emissive: 0xffe2b4, emissiveIntensity: 0,
-    });
-    // Crisp cool stadium LED emitters (odd towers) for realistic Marina Bay contrast
-    this.poleHeadCoolMat = new THREE.MeshStandardMaterial({
-      color: 0x1b202a, roughness: 0.35, metalness: 0.25,
-      emissive: 0xdff0ff, emissiveIntensity: 0,
-    });
-    this.poleGlowMat = new THREE.SpriteMaterial({
-      map: this._haloTex, color: 0xffdea8, transparent: true, opacity: 0,
-      blending: THREE.AdditiveBlending, depthWrite: false, fog: false, toneMapped: false,
-    });
-    this.poleGlowCoolMat = new THREE.SpriteMaterial({
-      map: this._haloTex, color: 0xcce8ff, transparent: true, opacity: 0,
-      blending: THREE.AdditiveBlending, depthWrite: false, fog: false, toneMapped: false,
-    });
+    const halos = new THREE.InstancedMesh(new THREE.PlaneGeometry(16,16), mat, faces.count);
+    halos.name = "Floodlight glow";
+    for (let i = 0; i < faces.count; ++i) {
+      faces.getMatrixAt(i,m);
+      m.premultiply(faces.matrixWorld);
+      const pos = center.clone().applyMatrix4(m);
+      const color = new THREE.Color(i % 2 ? 0xdfedff : 0xffe7c6);
+      // Set the source just in front of the panel, clear of its housing.
+      pos.addScaledVector(new THREE.Vector3(0,0,1).transformDirection(m), .38);
+      this._poleLampPos.push({pos, color, distance:Infinity});
+      halos.setMatrixAt(i, m.makeTranslation(pos.x,pos.y,pos.z));
+      halos.setColorAt(i,color);
+    }
+    this.halos = halos;
+    this.scene.add(halos);
+    for (let k = 0; k < Math.min(2, faces.count); k++) {
+      const lamp = new THREE.PointLight(0xffffff, 0, 65, 1.5);
+      this.scene.add(lamp);
+      this._poleLights.push(lamp);
+    }
+  }
 
-    const idxs = [];
-    for (let k = 0; k < count; k++) idxs.push(Math.floor((n * (k + 0.5)) / count));
+  _lightPoles(p, brightness) {
+    if (!this.halos) return;
+    this.poleHeadMat.emissiveIntensity = brightness * 6.8;
+    this.halos.material.uniforms.strength.value = brightness;
+    this.halos.visible = brightness > .02;
+    if (!this.halos.visible) {
+      for (const lamp of this._poleLights) lamp.intensity = 0;
+      return;
+    }
 
-    const masts = new THREE.InstancedMesh(mastGeo, poleMat, count);
-    const arms = new THREE.InstancedMesh(armGeo, poleMat, count);
-    const warmCount = Math.ceil(count / 2);
-    const coolCount = Math.floor(count / 2);
-    const warmHeads = new THREE.InstancedMesh(housingGeo, this.poleHeadMat, warmCount);
-    const coolHeads = new THREE.InstancedMesh(housingGeo, this.poleHeadCoolMat, coolCount);
-    masts.castShadow = masts.receiveShadow = true;
-    arms.castShadow = arms.receiveShadow = true;
-
-    const m4 = new THREE.Matrix4();
-    const side = new THREE.Vector3();
-    let wi = 0, ci = 0;
-
-    idxs.forEach((i, k) => {
-      const c = v3(track.center[i]);
-      const u = v3(track.up[i]).normalize();
-      const t = v3(track.tangent[i]).normalize();
-      side.crossVectors(u, t).normalize();
-      const pos = c.clone().addScaledVector(side, track.width[i] * 0.5 + 5.2).addScaledVector(u, -1.2);
-      m4.makeBasis(side, u, t).setPosition(pos);
-      masts.setMatrixAt(k, m4);
-      arms.setMatrixAt(k, m4);
-
-      const isWarm = (k % 2) === 0;
-      if (isWarm) warmHeads.setMatrixAt(wi++, m4);
-      else coolHeads.setMatrixAt(ci++, m4);
-
-      const lampPos = pos.clone().addScaledVector(u, 8.85).addScaledVector(side, -1.35);
-      this._poleLampPos.push({ pos: lampPos, warm: isWarm });
-
-      const spr = new THREE.Sprite(isWarm ? this.poleGlowMat : this.poleGlowCoolMat);
-      spr.position.copy(lampPos);
-      spr.scale.set(8.2, 8.2, 1);
-      this.scene.add(spr);
-    });
-
-    this.scene.add(masts, arms, warmHeads, coolHeads);
-
-    // 2 pooled dynamic PointLights that track the 2 nearest stadium towers to the car
-    for (let k = 0; k < 2; k++) {
-      const pl = new THREE.PointLight(0xffe6be, 0, 52, 1.35);
-      pl.castShadow = false;
-      this.scene.add(pl);
-      this._poleLights.push(pl);
+    let first, second, third;
+    for (const source of this._poleLampPos) {
+      source.distance = source.pos.distanceTo(p);
+      if (!first || source.distance < first.distance) {
+        third = second; second = first; first = source;
+      } else if (!second || source.distance < second.distance) {
+        third = second; second = source;
+      } else if (!third || source.distance < third.distance) {
+        third = source;
+      }
+    }
+    // Fade before swapping a light slot between adjacent roads at hairpins.
+    for (let i = 0; i < this._poleLights.length; ++i) {
+      const lamp = this._poleLights[i], source = i === 0 ? first : second;
+      lamp.position.copy(source.pos);
+      lamp.color.copy(source.color);
+      const d = source.distance;
+      const range = 1 - THREE.MathUtils.smoothstep(d, 23, 56);
+      const swap = third ? THREE.MathUtils.smoothstep(third.distance - d, 0, 12) : 1;
+      lamp.intensity = 430 * brightness * range * swap;
     }
   }
 
@@ -805,16 +774,19 @@ export class Lighting {
       Math.sin(azr) * Math.cos(el),
     ).normalize();
 
-    // ---- Light-space texel-snapped shadow camera (eliminates edge crawling/shimmer)
+    // ---- Stabilize the shadow map in light space.
     const p = this.car.position;
     if (Math.abs(this._dir.y) > 0.99) this._wUp.set(0, 0, 1);
     else this._wUp.set(0, 1, 0);
     this._lRight.crossVectors(this._wUp, this._dir).normalize();
     this._lUp.crossVectors(this._dir, this._lRight).normalize();
 
-    const projX = p.dot(this._lRight);
-    const projY = p.dot(this._lUp);
-    const projZ = p.dot(this._dir);
+    // Prioritize the upcoming braking zone while keeping the entire car
+    // and its shadow in view. Camera cuts never move the light grid.
+    this._focus.set(0,0,13).applyQuaternion(this.car.quaternion).add(p);
+    const projX = this._focus.dot(this._lRight);
+    const projY = this._focus.dot(this._lUp);
+    const projZ = this._focus.dot(this._dir);
     const snapX = Math.round(projX / SHADOW_TEXEL) * SHADOW_TEXEL;
     const snapY = Math.round(projY / SHADOW_TEXEL) * SHADOW_TEXEL;
 
@@ -827,7 +799,7 @@ export class Lighting {
     this.sun.target.updateMatrixWorld();
     this.sun.position.copy(this._snapPos).addScaledVector(this._dir, 165);
 
-    // ---- Sky dome + layered cirrus & lit cumulus + starfield + HDR sun/moon
+    // ---- Sky dome, cloud layers, stars and solar or lunar disc
     // Anchor sky dome to active camera (falls back to car) so far TV tripods never clip it
     const skyOrigin = cam ? cam.position : p;
     this.dome.position.copy(skyOrigin);
@@ -847,23 +819,11 @@ export class Lighting {
     U.uTime.value = t;
     U.sunDir.value.copy(this._dir);
 
-    // ---- High-contrast PMREM studio/sky IBL (solar glints + floodlight lobes)
+    // ---- Sky lighting for paint, polished metal and surface reflections
     const pf = this._f("pole");
     const disc = this._f("disc");
-    const sunBoost = disc > 0.05 ? 26.0 : this.wetness > 0.5 ? 5.5 : 1.8;
-    this._syncEnvMap(
-      envId,
-      isAuto,
-      U.topColor.value,
-      U.horizonColor.value,
-      U.bottomColor.value,
-      U.glowColor.value,
-      U.glowAmount.value,
-      sunBoost,
-      pf,
-      this.wetness,
-      this._dir,
-    );
+    U.poleVis.value = pf;
+    this._syncEnvMap(envId, isAuto);
 
     // ---- Track surface dynamic wetness (prefer track.js custom updateSurface hook)
     if (typeof this.trackMats?.updateSurface === "function") {
@@ -889,7 +849,7 @@ export class Lighting {
     if (this.sunDisc.visible) {
       this.sunDisc.position.copy(skyOrigin).addScaledVector(this._dir, SUN_DIST);
       this.sunHalo.position.copy(this.sunDisc.position);
-      this.sunDisc.material.opacity = disc * 0.42;
+      this.sunDisc.material.opacity = disc * 0.22;
       this.sunHalo.material.opacity = disc * 0.48;
       this.sunDisc.material.color.copy(this._mix("glowC")).lerp(this._c2.set(0xffffff), 0.55);
       this.sunHalo.material.color.copy(this.sunDisc.material.color);
@@ -910,44 +870,6 @@ export class Lighting {
     const glowVal = this._f("glow");
     for (let i = 0; i < this.glow.length; i++) this.glow[i].emissiveIntensity = glowVal;
 
-    // ---- 16 stadium floodlights + 2 pooled dynamic PointLights tracking nearest towers
-    if (this.poleHeadMat) {
-      this.poleHeadMat.emissiveIntensity = 5.4 * pf;
-      this.poleHeadCoolMat.emissiveIntensity = 5.2 * pf;
-      this.poleGlowMat.opacity = 0.64 * pf;
-      this.poleGlowCoolMat.opacity = 0.58 * pf;
-
-      if (this._poleLights.length >= 2 && this._poleLampPos.length >= 2) {
-        if (pf > 0.02) {
-          let i0 = 0, i1 = 1;
-          let d0 = Infinity, d1 = Infinity;
-          for (let k = 0; k < this._poleLampPos.length; k++) {
-            const d2 = this._poleLampPos[k].pos.distanceToSquared(p);
-            if (d2 < d0) {
-              d1 = d0; i1 = i0;
-              d0 = d2; i0 = k;
-            } else if (d2 < d1) {
-              d1 = d2; i1 = k;
-            }
-          }
-          const info0 = this._poleLampPos[i0];
-          const pl0 = this._poleLights[0];
-          pl0.position.copy(info0.pos);
-          pl0.color.setHex(info0.warm ? 0xffe4bc : 0xdcf0ff);
-          const a0 = Math.max(0, 1 - Math.max(0, Math.sqrt(d0) - 14) / 38);
-          pl0.intensity = 42 * pf * a0 * a0;
-
-          const info1 = this._poleLampPos[i1];
-          const pl1 = this._poleLights[1];
-          pl1.position.copy(info1.pos);
-          pl1.color.setHex(info1.warm ? 0xffe4bc : 0xdcf0ff);
-          const a1 = Math.max(0, 1 - Math.max(0, Math.sqrt(d1) - 14) / 38);
-          pl1.intensity = 42 * pf * a1 * a1;
-        } else {
-          this._poleLights[0].intensity = 0;
-          this._poleLights[1].intensity = 0;
-        }
-      }
-    }
+    this._lightPoles(p, pf);
   }
 }

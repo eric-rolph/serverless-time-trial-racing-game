@@ -95,7 +95,7 @@ h1 { font-size: min(8.5vw,13.2vh); letter-spacing: -.018em; line-height: .86; ma
 h1 span { display: block }
 #stats { font-size: clamp(14px,1.15vw,21px); color: #ebeff5; font-weight: 600; line-height: 1.1 }
 #stats span + span { margin-left: 1.1em; padding-left: 1.1em; border-left: 1px solid #ffffff65 }
-#layout { width: min(23vw,34vh); display:block; margin: 3.5vh 0; overflow:visible; filter: drop-shadow(0 2px 4px #0008) }
+#layout { pointer-events:none; width: min(23vw,34vh); display:block; margin: 3.5vh 0; overflow:visible; filter: drop-shadow(0 2px 4px #0008) }
 #layout path { fill: none; stroke-width: 4; stroke-linejoin: round; stroke-linecap: round; stroke: white }
 #layout #firstSector { stroke: #ff463c }
 #pbLine { gap: 9px; color: #dce1ea; font-size: clamp(14px,1.1vw,20px) }
@@ -199,6 +199,24 @@ kbd { font: 600 12px "Titillium Web"; color:#dee7f5; padding:1px 5px; border:var
 #telemetryWrap { bottom:210px; right:18px; filter:drop-shadow(0 2px 6px #000) }
 #map { bottom:10px; left:10px; filter:drop-shadow(0 1px 4px #000) }
 #tireTemps { pointer-events:auto; bottom:226px }
+#contactForces { left:20px; bottom:238px; width:212px; height:124px; background:linear-gradient(120deg,#080e1cf0,#0c1220cf); border-radius:5px }
+#contactForces.onboard { bottom:auto; top:174px; transform-origin:top left }
+.reviewing #contactForces.onboard { top:72px }
+#btnSurface[aria-pressed="true"] b,#btnSurface[aria-pressed="true"] .icon { color:#65dbea }
+#options:has(#btnSurface:not([hidden])) { width:min(70%,1120px) }
+#options:has(#btnSurface:not([hidden])) button { gap:clamp(8px,1vw,17px); padding-right:0 }
+#options:has(#btnSurface:not([hidden])) button+button { padding-left:1.5vw }
+#options #btnSurface[hidden], #contactForces[hidden] { display:none }
+#options #btnLight:disabled { opacity:.9 }
+#btnLight:disabled .arrow { visibility:hidden }
+@media(max-width:1350px) { #options:has(#btnSurface:not([hidden])) .icon { display:none } }
+@media(max-width:1000px) { #options:has(#btnSurface:not([hidden])) .arrow { display:none } }
+@media(max-height:760px) { #contactForces { transform:scale(.84); transform-origin:bottom left } }
+@media(max-height:605px),(max-width:805px) { #contactForces { display:none } }
+@media(max-width:760px) and (orientation:portrait) {
+  #options:has(#btnSurface:not([hidden])) { width:100% }
+  #options:has(#btnSurface:not([hidden])) b { font-size:clamp(11px,3.4vw,15px) }
+}
 #countdown { line-height:1; font-size:min(13vh,110px); text-shadow:0 4px 12px #0009 }
 @media (max-width:1050px) {
   #options button { padding-right:0 }

@@ -19,18 +19,19 @@ export function speedPlan(track, lateral = 7.5, braking = 6.2) {
   return speeds;
 }
 
-export async function guideLap(sim, track, { signal, progress, lateral, braking } = {}) {
-  const speeds = speedPlan(track, lateral, braking);
+export async function guideLap(sim, track, { signal, progress, wet = false, lateral, braking } = {}) {
+  // A wet run starts braking earlier and uses less of the polished line.
+  const speeds = speedPlan(track, lateral ?? (wet ? 5.15 : 7.5), braking ?? (wet ? 4.2 : 6.2));
   // Set up outside a corner and unwind from the apex. Leave generous
   // space on both sides so a player can use the line as a reference.
   const { lineOff } = circuitGuide(track);
   const route = track.center.map(([x, , z], i) => {
     const [tx, , tz] = track.tangent[i];
-    const offset = .55 * lineOff[i];
+    const offset = (wet ? .28 : .55) * lineOff[i];
     return [x + tz * offset, z - tx * offset];
   });
   const ticks = [];
-  sim.loadTrack(track.bytes);
+  sim.loadTrack(track.bytes, wet);
   let s = sim.state(), throttle = 0, brake = 0, steer = 0, cooldown = 0;
   let slice = performance.now();
   for (let t = 0; t < TICK_RATE * 300; ++t) {

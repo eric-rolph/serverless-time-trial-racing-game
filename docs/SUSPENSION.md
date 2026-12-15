@@ -71,8 +71,8 @@ the factors are about 1.081 and 0.919. The warm tire sweep yields a
 combined peak of 7,703 N across the latter pair versus 7,980 N under
 equal loads, a 3.5% reduction. These are model measurements.
 
-The native skidpad harness measured 1.090 g with the front axle slipping
-4.09° more than the rear. The launch harness measured 41.33 m to stop from
+The native skidpad harness measured 1.089 g with the front axle slipping
+4.13° more than the rear. The launch harness measured 41.35 m to stop from
 29 m/s. Wheel positions and the state format are unchanged. The new tire
 forces change trajectories, so saved replays need their matching kernel.
 

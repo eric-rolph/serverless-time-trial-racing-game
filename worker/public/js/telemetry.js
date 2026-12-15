@@ -12,6 +12,17 @@ const TRACE_HZ = 100;
 const TRACE_LEN = TRACE_HZ * 4;
 const TRAIL_LEN = 45;
 const GRAVITY = 9.81;
+const TIRE_CHANNELS = [
+  ["tireLoad", "load", "_n", 1], ["tireFx","fx","_n",1], ["tireFy","fy","_n",1],
+  ["tireCore","core","_c",2], ["tireGrip","thermal_grip","",4], ["tireUtilization","utilization","",4],
+];
+const WHEEL_NAMES = ["fl","fr","rl","rr"];
+export const contactHeader = ["surface", ...TIRE_CHANNELS.flatMap(([, quantity, unit]) =>
+  WHEEL_NAMES.map(name => quantity + "_" + name + unit))];
+export function contactChannels(sim, corners) {
+  return [sim.wet ? "wet" : "dry", ...TIRE_CHANNELS.flatMap(([method,,, decimals]) =>
+    corners.map(i => sim[method]?.(i)?.toFixed(decimals) ?? ""))];
+}
 
 // ABI slots are axle pairs. The published build puts slot 0 on the
 // driver's RIGHT. Resolve actual sides from the hubs and chassis quaternion
@@ -55,6 +66,8 @@ export class TelemetryHUD {
     this.lapRows = [];
     this.lastCompletedRows = [];
     this.lastTick = 0;
+    this.contactSource = null;
+    this.contactFrame = -1;
     this.lockup = false;
   }
 
@@ -75,6 +88,8 @@ export class TelemetryHUD {
     this.lapRows = [];
     this.throttle = this.brake = this.steer = 0;
     this.lastTick = 0;
+    this.contactSource = null;
+    this.contactFrame = -1;
     this.lockup = false;
   }
 
@@ -148,6 +163,7 @@ export class TelemetryHUD {
       ffbCommand === null ? "" : ffbCommand.toFixed(5),
       ffbCommand === null ? "" : Number(ffb.saturated),
       ...w.map(tire => tire.slipRatio.toFixed(4)),
+      ...contactChannels(sim, corners),
       ...w.map(tire => (tire.compression * 1000).toFixed(2)),
     ]);
   }
@@ -163,6 +179,7 @@ export class TelemetryHUD {
       "temp_fl_c", "temp_fr_c", "temp_rl_c", "temp_rr_c",
       "steer_wheel_deg", "ffb_command", "ffb_saturated",
       "slip_ratio_fl", "slip_ratio_fr", "slip_ratio_rl", "slip_ratio_rr",
+      ...contactHeader,
       "compression_fl_mm", "compression_fr_mm", "compression_rl_mm", "compression_rr_mm",
     ].join(",");
     const csv = header + "\n" + rows.map((r) => r.join(",")).join("\n") + "\n";
@@ -176,6 +193,59 @@ export class TelemetryHUD {
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
     return true;
+  }
+
+  // Each dot is a force vector. Rotate lateral force into the driver's view
+  // (+Fy is left) and express the radius as a fraction of available grip.
+  drawTires(canvas, state, sim, wet) {
+    if (innerHeight <= 605 || innerWidth <= 805) return;
+    const tick = Math.floor(state.tick / 8);
+    if (this.contactFrame === tick && this.contactSource === sim) return;
+    this.contactFrame = tick;
+    this.contactSource = sim;
+    const c = canvas.getContext("2d");
+    c.setTransform(2,0,0,2,0,0);
+    c.clearRect(0,0,212,124);
+    c.textAlign = "left";
+    c.font = '700 11px "Titillium Web",sans-serif';
+    c.fillStyle = "#f4f7ff";
+    c.fillText("TIRE FORCES",12,18);
+    c.textAlign = "right";
+    c.fillStyle = wet ? "#70dafa" : "#b2bdce";
+    c.fillText(wet ? "WET" : "DRY",200,18);
+    const hubs = driverWheelIndices(state);
+    for (let n=0; n<4; n++) {
+      const i = hubs[n], x = 30 + n%2*99, y = 48 + (n>>1)*47;
+      const load = sim.tireLoad(i), t = sim.tireTemp(i);
+      const u = Math.max(0, Math.min(1, sim.tireUtilization(i)));
+      const fx = sim.tireFx(i), fy = sim.tireFy(i);
+      const scale = 16*u/Math.max(1e-5,Math.hypot(fx,fy));
+      const px = x - fy*scale, py = y - fx*scale;
+      const color = u >= .98 ? "#ff604e" : u > .83 ? "#ffc15a" : "#62eddb";
+      c.beginPath();
+      c.arc(x,y,16,0,2*Math.PI);
+      c.strokeStyle = "#7b8b9d";
+      c.lineWidth = 1;
+      c.stroke();
+      c.beginPath();
+      c.moveTo(x-16,y); c.lineTo(x+16,y); c.moveTo(x,y-16); c.lineTo(x,y+16);
+      c.strokeStyle = "#435163";
+      c.stroke();
+      c.beginPath(); c.moveTo(x,y); c.lineTo(px,py);
+      c.lineWidth = 1.6; c.strokeStyle = color; c.stroke();
+      c.beginPath(); c.arc(px,py,2.8,0,Math.PI*2);
+      c.fillStyle = load > 0 ? color : "#647181"; c.fill();
+      c.textAlign = "left";
+      c.font = '700 11px "Titillium Web",sans-serif';
+      c.fillStyle = "#bbc6d9";
+      c.fillText(WHEEL_NAMES[n].toUpperCase(),x+23,y-3);
+      c.font = '700 12px "JetBrains Mono",monospace';
+      c.fillStyle = t > 115 ? "#ff9563" : t < 60 ? "#81caff" : "#90eab5";
+      c.fillText(Math.round(t)+"°",x+42,y-3);
+      c.fillStyle = "#f6f8fc";
+      c.font = '10px "JetBrains Mono",monospace';
+      c.fillText(state.tick ? (load / 1000).toFixed(2)+" kN" : "— kN",x+23,y+11);
+    }
   }
 
   draw(ffb) {

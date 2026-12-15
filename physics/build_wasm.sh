@@ -51,7 +51,7 @@ done
 
 # CONTRACTS §1.1 export list, underscore-prefixed for EXPORTED_FUNCTIONS.
 # memory is exported automatically by STANDALONE_WASM.
-EXPORTS=_sim_abi_version,_sim_alloc,_sim_load_track,_sim_reset,_sim_step,_sim_replay,_sim_state_ptr,_sim_state_size,_sim_state_hash_lo,_sim_state_hash_hi,_sim_lap_time_ticks,_sim_ffb_torque,_sim_tire_temp,_sim_damage,_sim_rpm,_sim_gear
+EXPORTS=_sim_abi_version,_sim_alloc,_sim_load_track,_sim_reset,_sim_step,_sim_replay,_sim_state_ptr,_sim_state_size,_sim_state_hash_lo,_sim_state_hash_hi,_sim_lap_time_ticks,_sim_ffb_torque,_sim_tire_temp,_sim_damage,_sim_rpm,_sim_gear,_sim_set_wetness,_sim_tire_load,_sim_tire_fx,_sim_tire_fy,_sim_tire_utilization,_sim_tire_grip,_sim_tire_core
 
 "$EMCC" \
     -O2 \

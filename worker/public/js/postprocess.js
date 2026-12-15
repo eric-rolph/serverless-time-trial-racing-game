@@ -1,8 +1,5 @@
-// 2026 AAA HDR Post-Processing Pipeline — WebGL2 Half-Float MSAA capture,
-// 3-level Dual Kawase Bloom with Karis anti-firefly soft-knee prefilter &
-// 9-tap tent upsample, speed-reactive peripheral chromatic dispersion & motion
-// rush (zero apex blur), AgX Filmic Punchy tone mapping, optical lens vignette,
-// and triangular-PDF interleaved gradient noise dithering.
+// Half-float MSAA capture, filtered bloom, contact shading from scene depth,
+// AgX display transform and sub-code-value dithering for sky gradients.
 //
 // Graceful fallback ladder:
 //   WebGL2 RGBA16F MSAA (4x) → WebGL2 RGBA16F (0x) → direct renderer.render().
@@ -109,12 +106,13 @@ void main() {
 // exact linear→sRGB transfer, and triangular-PDF dithering.
 const COMPOSITE_FRAG = /* glsl */ `
 uniform sampler2D uScene;
+uniform highp sampler2D uDepth;
+uniform mat4 uProjectionInverse;
 uniform sampler2D uBloom;
 uniform float uExposure;
 uniform float uBloomStrength;
 uniform float uSpeedNorm;
 uniform float uWetness;
-uniform float uTime;
 varying vec2 vUv;
 
 // AgX linear sRGB → AgX Inset matrix (GLSL column-major)
@@ -154,9 +152,9 @@ vec3 agxFilmicPunchy(vec3 hdr) {
   val = clamp(agxDefaultContrastApprox(val), 0.0, 1.0);
 
   // Subtle Filmic Punchy Look: richer shadow floor, clean contrast, vivid motorsport hues
-  val = pow(max(val * 1.035, vec3(1e-6)), vec3(1.12));
+  val = pow(max(val * 1.048, vec3(1e-6)), vec3(1.155));
   float luma = dot(val, lw);
-  val = mix(vec3(luma), val, 1.13);
+  val = mix(vec3(luma), val, 1.12);
 
   val = AGX_OUTSET * val;
   val = clamp(val, 0.0, 1.0);
@@ -176,6 +174,44 @@ float ign(vec2 p) {
   return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
 }
 
+// Reproject the current depth buffer with the live (possibly off-axis)
+// projection. A fixed spiral is stable when paused and has no history
+// to invalidate when switching cameras or jumping to a different turn.
+vec3 viewPoint(vec2 uv) {
+  float depth = textureLod(uDepth, uv, 0.).x;
+  vec4 p = uProjectionInverse * vec4(uv*2.0 - 1.0, depth*2.0 - 1.0, 1.0);
+  return p.xyz / p.w;
+}
+
+float contactLight(vec2 uv) {
+  vec3 p = viewPoint(uv);
+  if (p.z < -58.0) return 1.0;
+  // Use the smaller depth discontinuity across each axis so wing
+  // silhouettes do not borrow the normal of the track behind them.
+  vec2 texel = 1.0 / vec2(textureSize(uDepth,0));
+  vec2 x = vec2(texel.x,0), y = vec2(0,texel.y);
+  vec3 l = p - viewPoint(uv-x), r = viewPoint(uv+x) - p;
+  vec3 b = p - viewPoint(uv-y), t = viewPoint(uv+y) - p;
+  vec3 n = cross(abs(l.z)<abs(r.z) ? l : r, abs(b.z)<abs(t.z) ? b : t);
+  n *= inversesqrt(max(dot(n,n),1e-21));
+
+  float scale = -2.0 * uProjectionInverse[1][1] * texel.y * p.z;
+  float radius = clamp(-p.z * .075, .085, .62);
+  float size = clamp(radius/scale, 3.0, 33.0);
+  float occlusion = 0.0;
+  vec2 dir = vec2(1.0, 0.0);
+  for (int i = 0; i < 12; ++i) {
+    float f = (float(i) + .5) / 12.0;
+    vec2 offset = round(dir * (1.0 + size * f*f));
+    vec3 v = viewPoint(uv + offset * texel) - p;
+    float d2 = max(dot(v,v), .0000001);
+    float above = max(dot(n,v) * inversesqrt(d2) - .12, .0);
+    occlusion += above * max(0.0, 1.0 - d2 / (radius*radius));
+    dir = mat2(-.737369,.67549,-.67549,-.737369) * dir;
+  }
+  return 1.0 - min(.58, occlusion * .156) * (1.0 - smoothstep(28.0,58.0,-p.z));
+}
+
 void main() {
   vec2 centered = vUv - 0.5;
   // Slightly wider horizontal safe zone for wide monitors / apex focus
@@ -187,34 +223,23 @@ void main() {
   // Strict apex-protection mask: center 26% radius stays 100% untouched
   float edgeMask = smoothstep(0.075, 0.44, r2);
 
-  // Subtle optical radial edge chromatic dispersion + speed-reactive peripheral streak
-  float caStrength = (0.00045 + 0.0034 * speedFactor) * edgeMask;
-  vec2 caOffset = centered * caStrength;
-
-  vec3 sceneCol;
-  if (caStrength > 0.0001) {
-    sceneCol.r = texture2D(uScene, clamp(vUv + caOffset, 0.001, 0.999)).r;
-    sceneCol.g = texture2D(uScene, vUv).g;
-    sceneCol.b = texture2D(uScene, clamp(vUv - caOffset, 0.001, 0.999)).b;
-  } else {
-    sceneCol = texture2D(uScene, vUv).rgb;
-  }
-
-  // Gentle 3-tap radial peripheral speed softening at high velocity (zero center blur)
+  // Preserve full green/red/blue alignment for braking points and cockpit
+  // instruments. Limit peripheral softness to two physical pixels.
+  vec3 sceneCol = texture2D(uScene, vUv).rgb;
   float rushAmt = speedFactor * edgeMask;
-  if (rushAmt > 0.005) {
-    vec2 stepUv = centered * (0.0075 * rushAmt);
-    vec3 tap1 = texture2D(uScene, clamp(vUv - stepUv, 0.001, 0.999)).rgb;
-    vec3 tap2 = texture2D(uScene, clamp(vUv - stepUv * 2.0, 0.001, 0.999)).rgb;
-    sceneCol = sceneCol * 0.62 + tap1 * 0.25 + tap2 * 0.13;
+  if (rushAmt > 0.01) {
+    vec2 shift = centered * (4.0 * rushAmt) / vec2(textureSize(uScene,0));
+    sceneCol = mix(sceneCol, textureLod(uScene, vUv - shift, 0.).rgb, .25);
   }
+
+  sceneCol *= contactLight(vUv);
 
   // Multi-scale linear HDR bloom merge (+ mild wet-air atmospheric halation)
   vec3 bloom = texture2D(uBloom, vUv).rgb;
   float bloomAmt = uBloomStrength * 0.36 * (1.0 + 0.14 * clamp(uWetness, 0.0, 1.0));
   vec3 hdr = max(sceneCol + bloom * bloomAmt, vec3(0.0));
 
-  // Exposure + 2026 AgX Filmic Punchy tone mapping
+  // Exposure and AgX tone mapping
   hdr *= uExposure;
   vec3 col = agxFilmicPunchy(hdr);
 
@@ -224,7 +249,7 @@ void main() {
 
   // Exact sRGB encoding + triangular-PDF dither (zero 8-bit sky gradient banding)
   vec3 srgb = linearToSRGB(clamp(col, 0.0, 1.0));
-  vec2 ditherSeed = gl_FragCoord.xy + vec2(fract(uTime * 13.7) * 29.0, fract(uTime * 7.3) * 17.0);
+  vec2 ditherSeed = gl_FragCoord.xy;
   float dither = (ign(ditherSeed) - ign(ditherSeed + vec2(17.1, 31.7))) / 255.0;
   srgb = clamp(srgb + dither, 0.0, 1.0);
 
@@ -388,12 +413,13 @@ export class PostProcessPipeline {
     this._compMat = new THREE.ShaderMaterial({
       uniforms: {
         uScene: { value: null },
+        uDepth: { value: null },
+        uProjectionInverse: { value: camera.projectionMatrixInverse },
         uBloom: { value: null },
         uExposure: { value: 1.0 },
         uBloomStrength: { value: 0.42 },
         uSpeedNorm: { value: 0.0 },
         uWetness: { value: 0.0 },
-        uTime: { value: 0.0 },
       },
       vertexShader: FULLSCREEN_VERT,
       fragmentShader: COMPOSITE_FRAG,
@@ -424,6 +450,7 @@ export class PostProcessPipeline {
       wrapS: THREE.ClampToEdgeWrapping,
       wrapT: THREE.ClampToEdgeWrapping,
       depthBuffer: depth,
+      depthTexture: depth ? new THREE.DepthTexture(w, h, THREE.UnsignedIntType) : null,
       stencilBuffer: false,
       generateMipmaps: false,
       samples,
@@ -477,6 +504,7 @@ export class PostProcessPipeline {
     const w3 = Math.max(1, w2 >> 1);
     const h3 = Math.max(1, h2 >> 1);
 
+    this._validatedFirstFrame = false;
     this._sceneRT.setSize(pw, ph);
     this._mip1.setSize(w1, h1);
     this._mip2.setSize(w2, h2);
@@ -499,7 +527,6 @@ export class PostProcessPipeline {
     bloomThreshold = 1.05,
     speedNorm = 0,
     wetness = 0,
-    timeSec = 0,
   } = {}) {
     const renderer = this.renderer;
 
@@ -585,15 +612,15 @@ export class PostProcessPipeline {
       uU.uLowWeight.value = 0.84;
       this._runFullscreenPass(this._upMat, this._up1);
 
-      // 4. Final Composite Pass to Screen (AgX Filmic Punchy + CA + Vignette + Dither)
+      // 4. Final Composite Pass to Screen (Contact shading + AgX + vignette + dither)
       const cU = this._compMat.uniforms;
       cU.uScene.value = this._sceneRT.texture;
+      cU.uDepth.value = this._sceneRT.depthTexture;
       cU.uBloom.value = this._up1.texture;
       cU.uExposure.value = exposure;
       cU.uBloomStrength.value = bloomStrength;
       cU.uSpeedNorm.value = speedNorm;
       cU.uWetness.value = wetness;
-      cU.uTime.value = timeSec;
       this._runFullscreenPass(this._compMat, prevTarget);
     } catch {
       // Graceful downgrade: if MSAA threw at runtime, retry once without MSAA next frame;

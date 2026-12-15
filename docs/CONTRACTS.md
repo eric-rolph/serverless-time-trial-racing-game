@@ -64,7 +64,21 @@ sim_rpm() -> f32                          // ABI 1.4: engine speed (rpm) for HUD
 sim_gear() -> i32                         // ABI 1.4: engaged gear, 0 = reverse,
                                           // 1..6. Reports the outgoing gear during
                                           // a shift. Output-only. No world → 1.
+sim_set_wetness(wetness: f32)            // ABI 1.5: 0 dry to 1 wet, practice
+sim_tire_load(wheel: u32) -> f32         // normal load, N
+sim_tire_fx(wheel: u32) -> f32           // mean forward force, N
+sim_tire_fy(wheel: u32) -> f32           // mean leftward force, N
+sim_tire_utilization(wheel: u32) -> f32  // fraction of local peak, 0..1
+sim_tire_grip(wheel: u32) -> f32         // thermal multiplier alone, 0.88..1
+sim_tire_core(wheel: u32) -> f32         // carcass temperature, °C
 ```
+
+Set the practice condition after loading a track and before the first tick.
+Reset and replay preserve the setting. Loading any track restores dry
+conditions. LAPLOG v1 does not encode wetness, so practice must store that
+context separately. The weekly referee uses the default dry condition.
+The additional telemetry functions return zero before loading a world or
+for an invalid wheel. The packed state layout is unchanged.
 
 ### 1.2 `SimStateV1` (packed, little-endian, fixed offsets)
 

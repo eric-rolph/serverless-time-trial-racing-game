@@ -543,13 +543,13 @@ static void test_grass_drive( void )
 // a v2 excursion log replays step==step==replay bit-identically.
 // ---------------------------------------------------------------------------
 
-// Reference captures after the wheel-side and load-sensitivity correction.
+// Reference captures after the load-dependent longitudinal relaxation change.
 // Verified against a separate build bypassing the off-corridor mesh ray:
 // grass retains the analytic flat ground_y surface for this control run.
 // straight full-throttle drive from spawn — 800 ticks on-corridor, and 2400
 // ticks with a lift to 40% throttle once pos.x > 50 for the excursion.
-#define CAPTURE_ONCORRIDOR_800 0x9b5e4a075346ea0eull
-#define CAPTURE_EXCURSION_MISS_2400 0x3a80756f2817138dull
+#define CAPTURE_ONCORRIDOR_800 0xb54b530081c94c55ull
+#define CAPTURE_EXCURSION_MISS_2400 0xd9e7994901857c4dull
 
 static uint64_t v2_state_hash( void )
 {
