@@ -14,6 +14,7 @@ import { Input, quantize, RIM_LOCK_DEG } from "./input.js";
 import { buildLapLog, LapInputs, submitLap, fetchLeaderboard, fetchReplay, fmtMs } from "./lap.js";
 import * as lapApi from "./lap.js";
 import { EngineAudio } from "./audio.js";
+import { setupSound } from "./sound-setup.js";
 import { buildCar, buildWheel } from "./car.js";
 import { Crumple } from "./crumple.js";
 import { buildAmbience } from "./ambience.js";
@@ -462,10 +463,10 @@ function cycleLight() {
   syncOptions();
   if (started) setStatus("Lighting · " + $("envTag").textContent);
 }
+const toggleSound = setupSound(audio, () => cameraMode, syncOptions);
 function mute() {
   audio.start();
-  audio.toggleMute();
-  syncOptions();
+  toggleSound();
   setStatus(audio.muted ? "Sound off" : "Sound on");
 }
 function toggleTelemetry() {
@@ -925,6 +926,28 @@ for (const key of ["deadZone", "brakeStart", "brakeEnd"]) {
     $(key + "Val").value = el.value + "%";
   };
 }
+// Wheel and keyboard preferences are independent. Keyboard-only mode leaves
+// saved bindings intact and inhibits feedback even for a connected base.
+const keyResponse = $("keyResponse");
+keyResponse.value = Math.round(input.kbAssist.response * 100);
+$("keyResponseVal").value = keyResponse.value + "%";
+keyResponse.oninput = () => {
+  input.setKbAssist({response: Number(keyResponse.value) / 100});
+  $("keyResponseVal").value = keyResponse.value + "%";
+};
+function syncKeyboardMode() {
+  const keys = input.kbAssist.keyboardOnly;
+  $("keyboardOnly").checked = keys;
+  $("keyFeedback").hidden = !keys;
+  $("ffbConnect").disabled = !FanatecFFB.supported() || (keys && !ffb);
+  if (keys) ffb?.release();
+}
+$("keyboardOnly").onchange = () => {
+  input.setKbAssist({keyboardOnly: $("keyboardOnly").checked});
+  syncKeyboardMode();
+};
+syncKeyboardMode();
+
 // Steering feel & keyboard driving assists
 const kbAssistPairs = [
   ["kbAssist", "enabled"],
@@ -1013,7 +1036,6 @@ $("saveRack").onclick = () => {
 };
 
 // FFB UI (WebHID, experimental)
-if (!FanatecFFB.supported()) $("ffbConnect").disabled = true;
 navigator.hid?.addEventListener?.("disconnect", event => {
   if (!ffb || ffb.device !== event.device) return;
   const lost = ffb;
@@ -1022,7 +1044,8 @@ navigator.hid?.addEventListener?.("disconnect", event => {
   $("mFfb").value = 0;
   $("ffbConnect").textContent = "Connect wheel";
   $("ffbMsg").textContent = "Wheel disconnected. Reconnect to enable feedback.";
-  if (started && !viewer && !frozen) showMenu("Paused", "Wheel disconnected.");
+  syncKeyboardMode();
+  if (!input.kbAssist.keyboardOnly && started && !viewer && !frozen) showMenu("Paused", "Wheel disconnected.");
 });
 $("ffbConnect").addEventListener("click", async () => {
   $("ffbConnect").disabled = true;
@@ -1046,7 +1069,7 @@ $("ffbConnect").addEventListener("click", async () => {
     ffb = null;
     $("ffbMsg").textContent = `FFB: ${err.message}`;
   } finally {
-    $("ffbConnect").disabled = false;
+    syncKeyboardMode();
   }
 });
 function syncForceSettings() {
@@ -1436,13 +1459,13 @@ function detectImpact(prevS, currS) {
 
 /** Step physics by dtMs of wall time. Extracted from the rAF handler so tests
  *  (and the debug hook below) can pump the sim when rAF is throttled. */
-function advance(dtMs) {
+function advance(dtMs, frameEndMs = Infinity) {
   if (graphicsLost || viewer || preparing || !started || !running()) return;
   if (countdownMs > 0) {
     // Skip-on-input: an eager driver cuts the theater short. Pure client-side
     // presentation — the lap still starts at tick 0 from rest.
     const raw = inputOverride ? inputOverride(curr) : input.sample(dtMs / 1000, curr);
-    if (!drill && (raw.throttle > 0.5 || Math.abs(raw.steer) > 0.5)) countdownMs = Math.min(countdownMs, 1);
+    if (!drill && (raw.throttle >= 0.5 || Math.abs(raw.steer) > 0.5)) countdownMs = Math.min(countdownMs, 1);
     countdownMs -= dtMs;
     const n = Math.ceil(countdownMs / 1000);
     $("countdown").textContent = countdownMs <= 0 ? "GO" : String(n);
@@ -1474,7 +1497,7 @@ function advance(dtMs) {
   acc += Math.min(250,Math.max(0,dtMs));
   while (acc >= DT_MS) {
     acc -= DT_MS;
-    const raw = inputOverride ? inputOverride(curr) : input.sample(DT_MS / 1000, curr);
+    const raw = inputOverride ? inputOverride(curr) : input.sample(DT_MS / 1000, curr, frameEndMs - acc);
     lastThrottle = raw.throttle;
     lastBrake = raw.brake;
     const q = quantize(raw,command);
@@ -1486,7 +1509,7 @@ function advance(dtMs) {
     curr = sim.state();
     const rackNm = sim.ffbTorque();
     rackTrace.record(rackNm, curr.speed, q.steer);
-    if (ffb) {
+    if (ffb && !input.kbAssist.keyboardOnly) {
       const fade = Math.min(1, Math.max(0, (curr.speed - 1.5) / 3));
       const handover = drill ? Math.min(1, ticks.length / 400) : 1;
       ffb.sample(rackNm * fade * handover, DT_MS / 1000);
@@ -1600,7 +1623,7 @@ function renderFrame(now) {
     if (raw.throttle < 0.15) padReady = true;
     if (padReady && raw.throttle > 0.5) startFirstRun();
   }
-  advance(dtMs);
+  advance(dtMs, last);
 
   if (drill) {
     const tape = drill.recording.tape;
@@ -1657,7 +1680,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   const rpmNow = sim.rpm();
   const gearNow = sim.gear() ?? 1;
   if (ffb && !viewer) {
-    if (idle || document.hidden || !document.hasFocus() || curr.speed <= 1.5) ffb.release();
+    if (input.kbAssist.keyboardOnly || idle || document.hidden || !document.hasFocus() || curr.speed <= 1.5) ffb.release();
     else ffb.flush();
     $("mFfb").value = ffb.command;
   }
@@ -1773,7 +1796,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   photo.finishFrame();
 
   // Audio follows the current frame.
-  audio.update(curr, lastThrottle, sim, dtMs, idle, lastOffTrack, lastBrake, cameraMode);
+  audio.update(curr, lastThrottle, sim, dtMs, idle, lastOffTrack, lastBrake, cameraMode,
+    lighting.wetness, camera.position);
 
   // ---- HUD
   if (photo.active || (!started && !config.open)) return;
@@ -1893,6 +1917,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     $("deltaBar").style.display = "none";
   }
 
+  $("flagFine").classList.toggle("on", !viewer && !idle && input.kFine);
   // Live keyboard assist intervention badges (TC / ABS / STAB)
   if (!viewer && !idle && input.kbAssist.enabled) {
     $("flagTc")?.classList.toggle("on", input.kTcEnv < 0.94);

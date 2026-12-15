@@ -123,7 +123,7 @@
   </div>
   <div id="hud" class="hud">
     <div id="assistFlags">
-      <span class="aflag" id="flagTc">TC</span><span class="aflag" id="flagAbs">ABS</span><span class="aflag" id="flagStab">STAB</span>
+      <span class="aflag" id="flagFine">FINE</span><span class="aflag" id="flagTc">TC</span><span class="aflag" id="flagAbs">ABS</span><span class="aflag" id="flagStab">STAB</span>
       <span id="damage"></span>
     </div>
     <div id="rpmBar"><span id="rpmFill"></span><span id="rpmTick"></span></div>
@@ -231,6 +231,7 @@
   <div id="settingsTabs" role="tablist" aria-label="Setup category">
     <button id="displayTab" role="tab" aria-controls="displayPanel" aria-selected="true" tabindex="0">Display</button>
     <button id="assistsTab" role="tab" aria-controls="assistsPanel" aria-selected="false" tabindex="-1">Driving</button>
+    <button id="soundTab" role="tab" aria-controls="soundPanel" aria-selected="false" tabindex="-1">Sound</button>
     <button id="rigTab" role="tab" aria-controls="rigPanel" aria-selected="false" tabindex="-1">Wheel &amp; pedals</button>
     <button id="feedbackTab" role="tab" aria-controls="feedbackPanel" aria-selected="false" tabindex="-1">Feedback</button>
   </div>
@@ -254,22 +255,21 @@
       <div class="row"><label for="units">Speed</label><select id="units"><option value="km/h">km/h</option><option value="mph">mph</option></select><span class="sub" id="conditionNote">The weekly time trial uses a dry track.</span></div>
     </section>
     <section id="assistsPanel" role="tabpanel" aria-labelledby="assistsTab" hidden>
-      <h3>Keyboard &amp; driving assists</h3>
-      <div class="row">
-        <label class="chk" style="width:auto"><input type="checkbox" id="kbAssist" checked> <span>Keyboard assist</span></label>
-        <span class="sub" style="margin-left:auto">A/← Left · D/→ Right</span>
-      </div>
+      <h3>Keyboard</h3>
+      <div class="row"><label class="chk"><input type="checkbox" id="keyboardOnly">Keyboard only</label>
+        <span class="sub">Ignore connected controllers and pause wheel feedback.</span></div>
+      <div class="row"><label for="keyResponse">Turn speed</label>
+        <input id="keyResponse" type="range" min="60" max="150" step="5" value="100"><output id="keyResponseVal" for="keyResponse">100%</output></div>
+      <p class="sub" id="fineHint">Tap to adjust your line. Hold to turn tighter. Hold <kbd>Shift</kbd> for finer steering and half pedals.</p>
+      <h3>Driver aids</h3>
+      <div class="row"><label class="chk"><input type="checkbox" id="kbAssist" checked>Keyboard assists</label>
+        <span class="sub">Applies to keys only</span></div>
       <div class="assist-grid">
         <label class="chk"><input type="checkbox" id="kbSpeedSteer" checked> <span>Speed-Sensitive Lock</span></label>
         <label class="chk"><input type="checkbox" id="kbStability" checked> <span>Counter-Steer Stability</span></label>
         <label class="chk"><input type="checkbox" id="kbTraction" checked> <span>Traction Control (TC)</span></label>
         <label class="chk"><input type="checkbox" id="kbAbs" checked> <span>Anti-Lock Brakes (ABS)</span></label>
       </div>
-      <div class="row"><label>Steering</label>
-        <label class="chk" style="width:auto"><input type="checkbox" id="steerInvert"><span>invert</span></label>
-        <span class="sub">sensitivity</span>
-        <input type="range" id="steerSens" min="0.4" max="2.6" step="0.05" value="1" style="flex:1">
-        <span class="sub" id="steerSensVal" style="width:34px;font-family:var(--mono)">1.0×</span></div>
       <div class="row"><label>Gearbox</label>
         <label class="chk" style="width:auto"><input type="checkbox" id="autoGear" checked>
         <span class="sub">automatic (<kbd>G</kbd>) · manual <kbd>Q</kbd>/<kbd>E</kbd> (pad LB/RB)</span></label></div>
@@ -279,7 +279,29 @@
         <kbd>R</kbd> Restart &nbsp; <kbd>Esc</kbd> Session menu &nbsp; <kbd>I</kbd> Setup<br>
         <kbd>P</kbd> Replay photo mode &nbsp; <kbd>H</kbd> Hide overlays</p>
     </section>
+    <section id="soundPanel" role="tabpanel" aria-labelledby="soundTab" hidden>
+      <div id="soundStage">
+        <div><h3>Apex AR-01</h3><span id="demoLabel">Engine sound check</span></div>
+        <button id="testSound" aria-pressed="false">Play preview</button>
+        <div id="demoBar"><div></div></div>
+      </div>
+      <div class="row"><label class="chk"><input type="checkbox" id="soundOn" checked>Sound on</label>
+        <span class="sub"><kbd>M</kbd> Mute while driving</span></div>
+      <div class="row"><label for="mixMaster">Master</label><input type="range" id="mixMaster" min="0" max="100"><output for="mixMaster"></output></div>
+      <div class="mixTitle"><h3>Sound levels</h3><button id="resetSound">Reset levels</button></div>
+      <div class="row"><label for="mixExhaust">Exhaust</label><input type="range" id="mixExhaust" min="0" max="100"><output for="mixExhaust"></output></div>
+      <div class="row"><label for="mixIntake">Intake</label><input type="range" id="mixIntake" min="0" max="100"><output for="mixIntake"></output></div>
+      <div class="row"><label for="mixGears">Gearbox</label><input type="range" id="mixGears" min="0" max="100"><output for="mixGears"></output></div>
+      <div class="row"><label for="mixTires">Tires &amp; brakes</label><input type="range" id="mixTires" min="0" max="100"><output for="mixTires"></output></div>
+      <div class="row"><label for="mixRoad">Road &amp; wind</label><input type="range" id="mixRoad" min="0" max="100"><output for="mixRoad"></output></div>
+      <p class="sub">Raise tires and brakes to hear slip sooner. Cockpit and chase cameras have different engine mixes.</p>
+    </section>
     <section id="rigPanel" role="tabpanel" aria-labelledby="rigTab" hidden>
+      <div class="row"><label>Steering</label>
+        <label class="chk" style="width:auto"><input type="checkbox" id="steerInvert"><span>Invert</span></label>
+        <label for="steerSens" class="sub">Sensitivity</label>
+        <input type="range" id="steerSens" min="0.4" max="2.6" step="0.05" value="1">
+        <output id="steerSensVal" for="steerSens">1.0×</output></div>
       <h3>Calibration <span class="sub">Move each wheel or pedal once to wake it.</span></h3>
       <div class="row" style="align-items:flex-start"><label>devices</label>
         <span id="gpName" class="sub" style="flex:1">none detected</span></div>
@@ -320,6 +342,7 @@
         <button id="sendDiag">Send diagnostics</button></div>
     </section>
     <section id="feedbackPanel" role="tabpanel" aria-labelledby="feedbackTab" hidden>
+      <p class="sub" id="keyFeedback" hidden>Keyboard only is on. Switch it off in Driving to enable wheel feedback.</p>
       <h3>Force feedback <span class="sub">Fanatec bases via WebHID in Chrome or Edge</span></h3>
       <div class="row"><button id="ffbConnect">Connect wheel</button>
         <span class="sub" id="ffbMsg">torque from the physics rack model</span></div>

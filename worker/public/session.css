@@ -653,7 +653,7 @@ kbd { font: 600 12px "Titillium Web"; color:#dee7f5; padding:1px 5px; border:var
 #config[open] { display:flex; flex-direction:column }
 #config .panelTitle { padding:19px 26px 15px }
 #config .panelTitle h2 { font-size:42px }
-#settingsTabs { display:grid; grid-template-columns:repeat(4,1fr); background:#0a111e91; border-block:var(--rule) }
+#settingsTabs { display:grid; grid-template-columns:repeat(5,1fr); background:#0a111e91; border-block:var(--rule) }
 #settingsTabs button { padding:11px 4px; color:#c6d0de; border:none; background:none; border-radius:0; font-size:16px; font-weight:700; position:relative }
 #settingsTabs button:hover { background:#ffffff0b }
 #settingsTabs button[aria-selected=true] { color:white; background:linear-gradient(0deg,#ff41341c,transparent) }
@@ -679,6 +679,19 @@ kbd { font: 600 12px "Titillium Web"; color:#dee7f5; padding:1px 5px; border:var
 #setupBody input[type=checkbox]:checked { background:var(--accent); border-color:var(--accent) }
 #setupBody input[type=checkbox]:checked::after { background:#092028; transform:translateX(16px) }
 #setupBody input:disabled { opacity:.48 }
+#setupBody .row label.chk { width:auto; flex:none; font-size:15px; color:var(--ink) }
+#fineHint { margin:12px 0 }
+#flagFine { color:var(--accent) }
+#soundStage { display:grid; grid-template-columns:1fr auto; gap:14px; align-items:center; margin:18px 0 8px; padding:14px 16px; background:linear-gradient(110deg,#17293a,#101a28); border:var(--rule); border-radius:7px }
+#soundStage h3, #setupBody .mixTitle h3 { margin:0 0 4px }
+#demoBar { grid-column:1/-1; height:4px; background:#304052; mask:repeating-linear-gradient(90deg,black 0 9px,transparent 9px 12px) }
+#demoBar div { height:100%; background:linear-gradient(90deg,var(--accent) 0 76%,#ffc144 84%,var(--red) 95%); clip-path:inset(0 100% 0 0) }
+#demoLabel { font:600 14px var(--mono) }
+#testSound { min-width:126px; background:var(--accent); color:#101621; border:0; font-weight:700 }
+#testSound:disabled { opacity:.5 }
+#testSound[aria-pressed=true] { color:var(--ink); background:#324459 }
+.mixTitle { display:flex; align-items:center; justify-content:space-between; margin-top:18px }
+#resetSound { padding:4px 10px; font-size:14px }
 #setupFooter { display:flex; justify-content:flex-end; border-top:var(--rule); padding:12px 26px; background:#0c1420 }
 #setupFooter button { background:#303f53; padding:7px 22px; font-size:16px }
 #keys { margin-top:6px; color:#cdd8e6; line-height:2.25 }
@@ -698,7 +711,12 @@ kbd { font: 600 12px "Titillium Web"; color:#dee7f5; padding:1px 5px; border:var
 @media(max-width:490px) {
   #setupBody .assist-grid { grid-template-columns:1fr }
   #displayPanel .row > .sub { width:100% }
-  #setupBody output { font-size:12px; width:52px }
+  #setupBody output { font-size:12px; width:46px }
+  #soundStage { gap:10px; padding:12px }
+  #demoLabel { font-size:12px }
+  #testSound { min-width:100px; padding:7px }
+  #settingsTabs button { overflow-wrap:anywhere }
+  #setupBody .row > .sub:not(:only-child) { flex:1 1 132px }
 }
 .cleanView #race .hud,.cleanView #review,.cleanView #status { display:none!important }
 .cleanView #gl { cursor:none }

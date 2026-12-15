@@ -30,9 +30,36 @@ function steeringOptions() {
     brakeEnd: finiteRange(s?.brakeEnd, 0.5, 1, 1),
   };
 }
-const KB_ASSIST_KEY = "sttr-kb-assist"; // {enabled, speedSteer, stability, traction, abs}
+const KB_ASSIST_KEY = "sttr-kb-assist";
+const DRIVE_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "KeyQ", "KeyE", "Space",
+  "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "ShiftLeft", "ShiftRight"]);
 const GEARBOX_KEY = "sttr-shift-mode"; // "auto" | "manual" (absent = auto, the default; key shared with the HUD's fallback read)
-const DEFAULT_KB_ASSIST = { enabled: true, speedSteer: true, stability: true, traction: true, abs: true };
+const DEFAULT_KB_ASSIST = {
+  enabled: true, speedSteer: true, stability: true, traction: true, abs: true, response: 1, keyboardOnly: false,
+};
+
+function keyboardOptions(saved) {
+  const options = { ...DEFAULT_KB_ASSIST };
+  for (const key of ["enabled", "speedSteer", "stability", "traction", "abs", "keyboardOnly"]) {
+    if (typeof saved?.[key] === "boolean") options[key] = saved[key];
+  }
+  options.response = finiteRange(saved?.response, 0.6, 1.5, 1);
+  return options;
+}
+
+const moveToward = (current, target, delta) =>
+  current + Math.max(-delta, Math.min(delta, target - current));
+const bounded = (x, limit) => Math.max(-limit, Math.min(limit, x));
+const finite = v => Number.isFinite(v) ? v : 0;
+const pedalStep = (value, target, rise, release, dt) =>
+  moveToward(value, target, (value < target ? rise : release) * dt);
+
+// Integrate pressure up to the driver's request. The slip error determines
+// the rate of application or release. Damping the rise in slip prevents
+// repeated lock and spin while the simulated contact patch is catching up.
+function limitPedal(value, demand, step, release, dt) {
+  return Math.max(0, Math.min(demand, value + Math.max(-release * dt, step)));
+}
 
 // Axis channels (per-device analog detect). Shifter buttons ("shiftUp" /
 // "shiftDown") live in the same calibration blob but bind (reportId, byte,
@@ -61,12 +88,8 @@ const AUTO_COOLDOWN_S = 0.25; // > the 120 ms downshift engagement; hysteresis
 export class Input {
   constructor() {
     this.keys = new Set();
-    this.kSteer = 0; // slewed keyboard steering (+1 = left, -1 = right)
-    this.kThrottle = 0; // slewed keyboard throttle
-    this.kBrake = 0; // slewed keyboard brake (rise ~200ms, fast release)
-    this.kTcEnv = 1; // keyboard traction-control throttle envelope
-    this.kAbsEnv = 1; // keyboard ABS brake envelope
-    this.kCounterEnv = 0; // keyboard counter-steer assist envelope
+    this.pendingKeys = [];
+    this.resetSmoothing();
     this.cal = null; // { steer: {id, axis, rest, ext}, throttle: {...}, ... }
     try {
       const stored = JSON.parse(localStorage.getItem(CAL_KEY) ?? "null");
@@ -80,7 +103,7 @@ export class Input {
     // Keyboard driving assist: speed-sensitive lock + slip stability + TC + ABS
     // (shaping runs purely before quantize(), keeping replays 100% honest).
     try {
-      this.kbAssist = { ...DEFAULT_KB_ASSIST, ...JSON.parse(localStorage.getItem(KB_ASSIST_KEY) ?? "{}") };
+      this.kbAssist = keyboardOptions(JSON.parse(localStorage.getItem(KB_ASSIST_KEY)));
     } catch {
       this.kbAssist = { ...DEFAULT_KB_ASSIST };
     }
@@ -89,27 +112,39 @@ export class Input {
     this.gearAuto = (localStorage.getItem(GEARBOX_KEY) ?? "auto") !== "manual";
     this.simHandle = null; // attachSim(), or discovered via globalThis.__sttr.sim
     this.onGearMode = null; // optional hook(msg); default announce = #statusText
-    this.autoPulseBits = 0;
-    this.autoPulseT = 0;
-    this.autoCooldown = 0;
     addEventListener("keydown", (e) => {
       if (e.target.closest?.("input,textarea,select,dialog") || e.altKey || e.ctrlKey || e.metaKey) return; // typing in a field, not driving
       if (e.repeat || globalThis.document?.body?.classList.contains("reviewing")) return;
       if (e.code === "KeyG") this.setGearMode(!this.gearAuto);
-      this.keys.add(e.code);
+      this.queueKey(e, true);
     });
-    addEventListener("keyup", (e) => this.keys.delete(e.code));
+    addEventListener("keyup", (e) => this.queueKey(e, false));
     this.wireGearPanel();
   }
 
+  // Use event time on the same performance clock as requestAnimationFrame.
+  // A press AND release between two rendered frames should still reach the
+  // physics ticks in between. Touch controls continue to update keys directly.
+  queueKey({code, timeStamp}, down) {
+    if (!DRIVE_KEYS.has(code)) return;
+    const at = Number.isFinite(timeStamp) && timeStamp <= performance.now() + 1000
+      ? timeStamp : performance.now();
+    this.pendingKeys.push({code, down, at});
+  }
+
   resetSmoothing() {
+    this.kFine = false;
     this.kSteer = this.kThrottle = this.kBrake = this.kCounterEnv = 0;
     this.kTcEnv = this.kAbsEnv = 1;
+    this.kFrontTrim = this.kYawTrim = 0;
+    this.kPriorRear = this.kPriorFront = 0;
+    this.kThrottleDemand = this.kBrakeDemand = 0;
     this.autoPulseBits = this.autoPulseT = this.autoCooldown = 0;
   }
 
   releaseControls() {
     this.keys.clear();
+    if (this.pendingKeys) this.pendingKeys.length = 0;
     this.resetSmoothing();
   }
 
@@ -167,6 +202,7 @@ export class Input {
   readShiftBits(pads) {
     let up = this.keys.has("KeyE");
     let down = this.keys.has("KeyQ");
+    if (this.kbAssist?.keyboardOnly) return (up ? FLAG_SHIFT_UP : 0) | (down ? FLAG_SHIFT_DOWN : 0);
     const std = pads.find((g) => g.mapping === "standard");
     if (std) {
       down ||= std.buttons[4]?.pressed ?? false;
@@ -411,15 +447,6 @@ export class Input {
       .join(" · ");
   }
 
-  /** Slew the keyboard brake toward 0/1 — same clamp pattern as kSteer, but
-   *  asymmetric: full pedal takes ~200ms (rise 5.0/s), release is fast (12/s).
-   *  Shaping happens BEFORE quantize(); the logged integers stay canonical. */
-  slewBrake(target, dtSec) {
-    const slew = (target > this.kBrake ? 5.0 : 12) * dtSec;
-    this.kBrake += Math.max(-slew, Math.min(slew, target - this.kBrake));
-    return this.kBrake;
-  }
-
   /** Read one calibrated channel from its own device. null = unbound/missing. */
   readChannel(ch, signed, pads) {
     const c = this.cal?.[ch];
@@ -449,49 +476,42 @@ export class Input {
     return Math.max(0, Math.min(1, value));
   }
 
-  /** Speed-sensitive max keyboard  /** Speed-sensitive max keyboard steering authority: full 30 deg lock below
-   *  ~30 km/h for hairpins, smoothly tapering down at highway speeds so holding
-   *  A/D carves apexes near peak tire grip instead of over-turning into a spin. */
+  /** A 1 g turn requires about wheelbase * g / speed² radians of steering,
+   *  plus the difference between front and rear tire slip. Normalize by 30°
+   *  lock. The denominator softens the transition to full lock at low speed. */
   speedSteerCap(speedMps) {
-    if (!this.kbAssist.enabled || !this.kbAssist.speedSteer) return 1.0;
-    const v = Math.max(0, speedMps - 8);
-    return Math.max(0.20, Math.min(1.0, 1 / (1 + 0.036 * v + 0.00042 * v * v)));
+    if (!this.kbAssist.enabled || !this.kbAssist.speedSteer) return 1;
+    return Math.min(1, 0.15 + 51 / (speedMps * speedMps + 18));
   }
 
   /** Read-only snapshot of live vehicle speed & wheel slip directly from either
    *  the caller's SimStateV1 or wasm linear memory (never flips Sim._stateBufs). */
   readLiveTelemetry(simState = null) {
-    if (simState && simState.wheels) {
-      const w = simState.wheels;
+    if (simState?.wheels?.length === 4) {
+      const [a, b, c, d] = simState.wheels;
       return {
-        speed: simState.speed || 0,
-        frontSlip: 0.5 * (w[0].slipAngle + w[1].slipAngle),
-        rearSlip: 0.5 * (w[2].slipAngle + w[3].slipAngle),
-        rearLon: Math.max(w[2].slipRatio, w[3].slipRatio),
-        frontMinLon: Math.min(w[0].slipRatio, w[1].slipRatio),
+        speed: finite(simState.speed),
+        steerAngle: 0.5 * (finite(a.steer) + finite(b.steer)),
+        frontSlip: 0.5 * (finite(a.slipAngle) + finite(b.slipAngle)),
+        rearSlip: 0.5 * (finite(c.slipAngle) + finite(d.slipAngle)),
+        rearLon: Math.max(finite(c.slipRatio), finite(d.slipRatio)),
+        frontMinLon: Math.min(finite(a.slipRatio), finite(b.slipRatio)),
       };
     }
-    const sim = this.sim();
-    const e = sim?.e;
+    const e = this.sim()?.e;
     if (!e?.memory || !e?.sim_state_ptr) {
-      return { speed: 0, frontSlip: 0, rearSlip: 0, rearLon: 0, frontMinLon: 0 };
+      return { speed: finite(simState?.speed), steerAngle: 0, frontSlip: 0, rearSlip: 0, rearLon: 0, frontMinLon: 0 };
     }
     const dv = new DataView(e.memory.buffer, e.sim_state_ptr(), 200);
-    const speed = dv.getFloat32(184, true);
-    const flLon = dv.getFloat32(56 + 0 * 32 + 24, true);
-    const frLon = dv.getFloat32(56 + 1 * 32 + 24, true);
-    const rlLon = dv.getFloat32(56 + 2 * 32 + 24, true);
-    const rrLon = dv.getFloat32(56 + 3 * 32 + 24, true);
-    const flLat = dv.getFloat32(56 + 0 * 32 + 28, true);
-    const frLat = dv.getFloat32(56 + 1 * 32 + 28, true);
-    const rlLat = dv.getFloat32(56 + 2 * 32 + 28, true);
-    const rrLat = dv.getFloat32(56 + 3 * 32 + 28, true);
+    const read = offset => finite(dv.getFloat32(offset, true));
+    const wheel = (i, offset) => read(56 + i * 32 + offset);
     return {
-      speed,
-      frontSlip: 0.5 * (flLat + frLat),
-      rearSlip: 0.5 * (rlLat + rrLat),
-      rearLon: Math.max(rlLon, rrLon),
-      frontMinLon: Math.min(flLon, frLon),
+      speed: read(184),
+      steerAngle: 0.5 * (wheel(0, 16) + wheel(1, 16)),
+      frontSlip: 0.5 * (wheel(0, 28) + wheel(1, 28)),
+      rearSlip: 0.5 * (wheel(2, 28) + wheel(3, 28)),
+      rearLon: Math.max(wheel(2, 24), wheel(3, 24)),
+      frontMinLon: Math.min(wheel(0, 24), wheel(1, 24)),
     };
   }
 
@@ -506,96 +526,98 @@ export class Input {
     const hbHeld = this.keys.has("Space");
 
     const tel = this.readLiveTelemetry(simState);
-    const assist = this.kbAssist.enabled;
-    const cap = this.speedSteerCap(tel.speed);
-    const sens = Math.max(0.4, Math.min(2.2, this.steerSettings.sensitivity));
-    const dir = (leftHeld ? 1 : 0) + (rightHeld ? -1 : 0);
-    const target = dir * cap;
-
-    // Progressive steering slew: responsive turn-in, fast 2.4x counter-steer
-    // snap across center, crisp self-centering on release.
-    const reversing = dir !== 0 && Math.sign(dir) !== Math.sign(this.kSteer) && Math.abs(this.kSteer) > 0.02;
-    const rate = dir === 0 ? 6.2 : reversing ? 6.8 : 2.0 + 1.45 * cap;
-    const slew = rate * sens * dtSec;
-    this.kSteer += Math.max(-slew, Math.min(slew, target - this.kSteer));
-    if (dir !== 0 && Math.abs(this.kSteer) > cap) {
-      this.kSteer += (Math.sign(this.kSteer) * cap - this.kSteer) * Math.min(1, 8 * dtSec);
-    }
-
-    // Subtle non-linear curve gives surgical tap precision near center
-    const norm = cap > 1e-3 ? Math.max(-1, Math.min(1, this.kSteer / cap)) : 0;
-    let shapedSteer = Math.sign(norm) * (0.70 * Math.abs(norm) + 0.30 * norm * norm) * cap;
-
-    // Dynamic slip-angle stability & automatic counter-steer (keyboard only)
-    if (assist && this.kbAssist.stability && tel.speed > 5.0 && !hbHeld) {
-      const absRear = Math.abs(tel.rearSlip);
-      let targetCounter = 0;
-      if (absRear > 0.085) {
-        // Rear stepping out: -sign(rearSlip) steers INTO the slide to catch it
-        targetCounter = -Math.sign(tel.rearSlip) * Math.min(0.42, (absRear - 0.085) * 1.65);
-      }
-      this.kCounterEnv += (targetCounter - this.kCounterEnv) * Math.min(1, 18 * dtSec);
-      shapedSteer += this.kCounterEnv;
-
-      // Gently damp front over-steering past peak tire grip (~8.3 deg)
-      const absFront = Math.abs(tel.frontSlip);
-      if (absFront > 0.145 && Math.sign(shapedSteer) === Math.sign(tel.frontSlip)) {
-        const excess = Math.min(1, (absFront - 0.145) / 0.14);
-        shapedSteer *= 1 - 0.30 * excess;
-      }
+    const { enabled, stability, traction, abs, response } = this.kbAssist;
+    const fine = this.keys.has("ShiftLeft") || this.keys.has("ShiftRight");
+    this.kFine = fine;
+    const travel = fine ? 0.5 : 1;
+    const dir = Number(leftHeld) - Number(rightHeld);
+    // Slew in fractions of the *available* steering range. Short taps then
+    // stay precise even at high speed, while a sustained press reaches lock.
+    // Cross center quickly but never carry that rate into the opposite turn.
+    if (dir * this.kSteer < 0) {
+      this.kSteer = moveToward(this.kSteer, 0, 9 * dtSec);
     } else {
-      this.kCounterEnv *= Math.max(0, 1 - 12 * dtSec);
+      const rate = !dir ? 5 : 2.9 * response * (fine ? 0.55 : 1);
+      this.kSteer = moveToward(this.kSteer, dir * travel, rate * dtSec);
     }
+    const u = this.kSteer;
+    let steer = u * (0.42 + 0.58 * Math.abs(u)) * this.speedSteerCap(tel.speed);
+    if (enabled && stability && tel.speed > 5 && !hbHeld) {
+      // The kernel exports signed radians. Positive rear slip corresponds to
+      // the tail moving right, requiring right (negative) countersteer.
+      const counter = -Math.sign(tel.rearSlip) * Math.min(0.65, Math.max(0, Math.abs(tel.rearSlip) - 0.063) * 2.55);
+      this.kCounterEnv += (counter - this.kCounterEnv) * Math.min(1, 38 * dtSec);
+      const trim = Math.max(0, Math.abs(tel.frontSlip) - 0.123) * 2.8;
+      this.kFrontTrim += (trim - this.kFrontTrim) * Math.min(1, 25 * dtSec);
+      if (steer * tel.frontSlip > 0) steer -= Math.sign(steer) * Math.min(Math.abs(steer) * 0.65, this.kFrontTrim);
 
-    const steer = Math.max(-1, Math.min(1, shapedSteer * (this.steerSettings.invert ? -1 : 1)));
-
-    // Smooth throttle ramp + Traction Control (prevents RWD snap-oversteer)
-    const thSlew = (thHeld ? (assist ? 3.4 : 4.5) : 9.5) * dtSec;
-    this.kThrottle += Math.max(-thSlew, Math.min(thSlew, (thHeld ? 1 : 0) - this.kThrottle));
-    let throttle = this.kThrottle;
-    if (assist && this.kbAssist.traction && thHeld && !hbHeld) {
-      let tcTarget = 1.0;
-      if (tel.rearLon > 0.13) {
-        tcTarget = Math.min(tcTarget, Math.max(0.28, 1 - 2.6 * (tel.rearLon - 0.13)));
-      }
-      const absRear = Math.abs(tel.rearSlip);
-      if (absRear > 0.105 && tel.speed > 5.0) {
-        tcTarget = Math.min(tcTarget, Math.max(0.34, 1 - 2.4 * (absRear - 0.105)));
-      }
-      const tcRate = tcTarget < this.kTcEnv ? 28 : 9;
-      this.kTcEnv += (tcTarget - this.kTcEnv) * Math.min(1, tcRate * dtSec);
-      throttle *= this.kTcEnv;
+      // In the bicycle model, delta - alphaFront + alphaRear = wheelbase / radius.
+      // Unwind early when rotation rises too quickly for the available grip.
+      const bend = tel.steerAngle - tel.frontSlip + tel.rearSlip;
+      const limit = 2.6 * 9.8 / (tel.speed * tel.speed);
+      const yawTrim = Math.sign(bend) * Math.max(0, Math.abs(bend) - limit) * 5;
+      this.kYawTrim += (yawTrim - this.kYawTrim) * Math.min(1, 55 * dtSec);
+      if (steer * this.kYawTrim > 0) steer -= bounded(this.kYawTrim, Math.abs(steer));
+      steer = bounded(steer + this.kCounterEnv, 1);
     } else {
-      this.kTcEnv += (1 - this.kTcEnv) * Math.min(1, 10 * dtSec);
+      this.kCounterEnv = this.kFrontTrim = this.kYawTrim = 0;
     }
 
-    // Smooth brake ramp + ABS threshold modulation
-    let brake = this.slewBrake(brHeld ? 1 : 0, dtSec);
-    if (assist && this.kbAssist.abs && brHeld && tel.speed > 4.0) {
-      let absTarget = 1.0;
-      if (tel.frontMinLon < -0.15) {
-        absTarget = Math.max(0.42, 1 - 2.8 * (-0.15 - tel.frontMinLon));
-      }
-      const absRate = absTarget < this.kAbsEnv ? 30 : 12;
-      this.kAbsEnv += (absTarget - this.kAbsEnv) * Math.min(1, absRate * dtSec);
-      brake *= this.kAbsEnv;
-    } else {
-      this.kAbsEnv += (1 - this.kAbsEnv) * Math.min(1, 12 * dtSec);
+    // Brake wins a key overlap. Integrate the pedal at the requested rate
+    // until measured wheel slip calls for a hold or release. This avoids the
+    // old fixed ABS floor, which could keep wet tires locked indefinitely.
+    const wet = this.sim()?.wet;
+    const gas = thHeld && !brHeld;
+    const gasTarget = gas ? travel : 0;
+    const brakeTarget = brHeld ? travel : 0;
+    // Below 4% slip, let the pedals take up normally. Each axis uses the
+    // tire closest to losing grip on its axle. Keep separate unassisted
+    // demands for the HUD so normal pedal travel never lights TC or ABS.
+    const rear = Math.max(0, tel.rearLon - 0.04);
+    const front = Math.max(0, -tel.frontMinLon - 0.04);
+    let gasStep = 3.6 * dtSec;
+    if (enabled && traction && gas && !hbHeld) {
+      const error = (wet ? 0.08 : 0.115) - tel.rearLon;
+      gasStep = Math.min(gasStep, error * 45 * dtSec - 2 * (rear - this.kPriorRear));
+      if (tel.speed > 5) gasStep = Math.min(gasStep, (0.095 - Math.abs(tel.rearSlip)) * 75 * dtSec);
     }
+    this.kPriorRear = rear;
+    this.kThrottleDemand = pedalStep(this.kThrottleDemand, gasTarget, 3.6, 12, dtSec);
+    const nextGas = pedalStep(this.kThrottle, gasTarget, 3.6, 12, dtSec);
+    this.kThrottle = limitPedal(this.kThrottle, nextGas, gasStep, 12, dtSec);
+    this.kTcEnv = gas && this.kThrottleDemand ? this.kThrottle / this.kThrottleDemand : 1;
 
-    return { steer, throttle, brake, handbrake: hbHeld };
+    let brakeStep = 6 * dtSec;
+    if (enabled && abs && brHeld && tel.speed > 2.5) {
+      const error = (wet ? 0.075 : 0.10) + tel.frontMinLon;
+      brakeStep = Math.min(brakeStep, error * 100 * dtSec - 1.2 * (front - this.kPriorFront));
+    }
+    this.kPriorFront = front;
+    this.kBrakeDemand = pedalStep(this.kBrakeDemand, brakeTarget, 6, 14, dtSec);
+    const nextBrake = pedalStep(this.kBrake, brakeTarget, 6, 14, dtSec);
+    this.kBrake = limitPedal(this.kBrake, nextBrake, brakeStep, 16, dtSec);
+    this.kAbsEnv = brHeld && this.kBrakeDemand ? this.kBrake / this.kBrakeDemand : 1;
+
+    return { steer, throttle: this.kThrottle, brake: this.kBrake, handbrake: hbHeld };
   }
 
   /** Latest sample as floats: steer -1..1 (+1 = LEFT, -1 = RIGHT), throttle/brake
    *  0..1, plus the momentary shift buttons (quantize() packs them into flags). */
-  sample(dtSec = 1 / 60, simState = null) {
+  sample(dtSec = 1 / 60, simState = null, tickEndMs = Infinity) {
+    while (this.pendingKeys?.length && this.pendingKeys[0].at <= tickEndMs) {
+      const {code, down} = this.pendingKeys.shift();
+      if (down) this.keys.add(code);
+      else this.keys.delete(code);
+    }
     // One navigator.getGamepads() snapshot per tick — threaded through helpers.
     // A single NaN dtSec would poison the slew accumulators permanently.
     if (!Number.isFinite(dtSec) || dtSec < 0) dtSec = 1 / 60;
     if (!Number.isFinite(this.kSteer)) this.kSteer = 0;
     if (!Number.isFinite(this.kThrottle)) this.kThrottle = 0;
     if (!Number.isFinite(this.kBrake)) this.kBrake = 0;
-    const pads = this.gamepads();
+    const keyboardOnly = this.kbAssist?.keyboardOnly;
+    const pads = keyboardOnly ? [] : this.gamepads();
+    this.kFine = false;
     const s = this.steerSettings;
     const shape = (v, scale = s.sensitivity) => Math.max(-1, Math.min(1, v * scale * (s.invert ? -1 : 1)));
     // Shift bits are path-independent: manual buttons OR the auto-shifter's
@@ -606,7 +628,7 @@ export class Input {
     // Calibrated multi-device rig takes precedence — any bound AXIS channel
     // activates it (unbound channels read 0 / fall back to keys; a lone
     // shifter binding must not hijack a standard pad's axes).
-    if (this.cal && CHANNELS.some((ch) => this.cal[ch])) {
+    if (!keyboardOnly && this.cal && CHANNELS.some((ch) => this.cal[ch])) {
       const boundIds = new Set(CHANNELS.map((ch) => this.cal?.[ch]?.id).filter(Boolean));
       const present = [...boundIds].filter((id) => this.padById(id, pads)).length;
       const rawSteer = this.readChannel("steer", true, pads);
@@ -665,7 +687,9 @@ export class Input {
   }
 
   setKbAssist(patch) {
-    this.kbAssist = { ...this.kbAssist, ...patch };
+    const next = keyboardOptions({ ...this.kbAssist, ...patch });
+    if (next.keyboardOnly !== this.kbAssist.keyboardOnly) this.releaseControls();
+    this.kbAssist = next;
     localStorage.setItem(KB_ASSIST_KEY, JSON.stringify(this.kbAssist));
   }
 

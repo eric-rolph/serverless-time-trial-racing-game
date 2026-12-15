@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { EngineAudio } from "../public/js/audio.js";
+import { EngineAudio, MIX } from "../public/js/audio.js";
+import { Combustion } from "../public/js/combustion.js";
 
 // Silent Web Audio graph. Retain parameter targets and reject invalid automation
 // values. No audio device, live WebGL context or browser permission needed.
@@ -19,7 +20,7 @@ function node() {
   return {
     connect: target => target, disconnect() {}, start() {}, stop() {},
     frequency: new Param(), gain: new Param(), Q: new Param(), pan: new Param(),
-    detune: new Param(), setPeriodicWave() {},
+    playbackRate: new Param(),
   };
 }
 
@@ -28,7 +29,7 @@ class SilentContext {
   sampleRate = 44100;
   state = "running";
   destination = node();
-  createBuffer = () => ({ getChannelData: () => new Float32Array(16) });
+  createBuffer = (_, n) => ({ getChannelData: () => new Float32Array(n) });
   createBufferSource = node;
   createGain = node;
   createWaveShaper = node;
@@ -38,7 +39,6 @@ class SilentContext {
   createDynamicsCompressor = () => ({
     ...node(), threshold: {}, knee: {}, ratio: {}, attack: {}, release: {},
   });
-  createPeriodicWave = vi.fn(() => ({}));
   resume = vi.fn(async () => { this.state = "running"; });
 }
 
@@ -65,11 +65,8 @@ afterEach(() => {
 describe("AR-01 sound", () => {
   it("locks the intake to the same four-pulse cycle and changes the load and cockpit balance", () => {
     sound.update(state, 1, sim);
-    expect(sound.pipePitch.value).toBe(50);
-    expect(sound.intakePitch.value).toBe(sound.pipePitch.value);
-    const [real, imag] = sound.ctx.createPeriodicWave.mock.calls[0];
-    const harmonic = i => Math.hypot(real[i], imag[i]);
-    expect(harmonic(4)).toBeGreaterThan(harmonic(1));
+    expect(sound.playbackRates).toHaveLength(2);
+    for (const rate of sound.playbackRates) expect(rate.value).toBeCloseTo(6000 / 3600);
     const pipe = sound.pipeLevel.value, induction = sound.induction.value;
     sound.update(state, 1, sim, 16, false, false, 0, "cockpit");
     expect(sound.pipeLevel.value).toBeLessThan(pipe);
@@ -77,6 +74,50 @@ describe("AR-01 sound", () => {
     sound.update(state, 0, sim, 16, false, false, .75);
     expect(sound.induction.value).toBe(0);
     expect(sound.brakes.level.value).toBeGreaterThan(0);
+  });
+
+  it("keeps pressure and runner state continuous across render quanta at multiple sample rates", () => {
+    for (const rate of [32000,44100,48000,96000]) {
+      const n = rate / 2;
+      const pipe = new Float32Array(n), intake = new Float32Array(n);
+      const a = new Float32Array(n), b = new Float32Array(n);
+      const rpm = Float32Array.from(pipe, (_, i) => 900 + i * 6700 / n);
+      const load = Float32Array.from(pipe, (_, i) => 1 - i / n);
+      new Combustion(rate).render(pipe, intake, rpm, load);
+      const block = new Combustion(rate);
+      for (let i = 0; i < n; i += 128) {
+        block.render(a.subarray(i,i+128), b.subarray(i,i+128), rpm.subarray(i,i+128), load.subarray(i,i+128));
+      }
+      expect(a.every((x,i) => x === pipe[i] && Math.abs(x) < 10)).toBe(true);
+      expect(b.every((x,i) => x === intake[i] && Math.abs(x) < 10)).toBe(true);
+      expect(a.some(x => x > 0.3)).toBe(true);
+      expect(b.some(x => x > 0.3)).toBe(true);
+    }
+  });
+
+  it("follows a passing car only in TV view and restores the mix after a camera change", () => {
+    state.pos = [0,0,0];
+    state.linVel = [40,0,0];
+    const pass = (x, mode) => sound.update(state, .8, sim, 16, false, false, 0, mode, 1, {x,y:2,z:0});
+    pass(50,"tv");
+    expect(sound.revTarget).toBeGreaterThan(6000);
+    expect(sound.distanceGain.value).toBeLessThan(1);
+    expect(sound.spray.level.value).toBeGreaterThan(0);
+    pass(-50,"tv");
+    expect(sound.revTarget).toBeLessThan(6000);
+    pass(20,"chase");
+    expect(sound.revTarget).toBe(6000);
+    expect(sound.distanceGain.value).toBe(1);
+  });
+
+  it("bounds stored mix values and keeps tire, exhaust and master controls independent", () => {
+    sound.setMix({master:Infinity, exhaust:-.2, tires:1.5, gears:0});
+    expect(sound.mix.master).toBe(MIX.master);
+    expect(sound.channels.exhaust.gain.value).toBe(0);
+    expect(sound.channels.tires.gain.value).toBe(1);
+    expect(sound.channels.gears.gain.value).toBe(0);
+    sound.setMix(MIX);
+    expect(sound.mix).toEqual(MIX);
   });
 
   it("routes one locked tire to the driver's side and drops its scrub when unloaded", () => {

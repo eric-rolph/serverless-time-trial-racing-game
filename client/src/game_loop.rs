@@ -13,7 +13,7 @@ use crate::sim::{SimBackend, SimState, WheelState, STATUS_LAP_COMPLETE};
 #[allow(dead_code)] // contract constant (§2); laplog re-declares its own u16 copy
 pub const TICK_RATE: u32 = 400;
 /// Matches the single DT literal in physics/include/sim/sim.h (0.0025f).
-/// Display/reporting only — the accumulator itself is integer nanoseconds so
+/// Used for keyboard ramps and reporting. The accumulator uses integer nanoseconds so
 /// tick counting never suffers binary-fraction drift (0.0025 is inexact in f64).
 pub const DT: f64 = 0.0025;
 pub const DT_NANOS: u64 = 2_500_000;
@@ -193,7 +193,7 @@ impl GameLoop {
 
         while self.acc_ns >= DT_NANOS {
             self.acc_ns -= DT_NANOS;
-            let rec = quantize(&input.sample());
+            let rec = quantize(&input.sample(&self.curr));
             let status = sim.step(rec)?;
             self.last_status = status;
             if !self.frozen {
@@ -263,7 +263,7 @@ mod tests {
 
     struct ConstInput(Mutex<RawInput>);
     impl InputSource for ConstInput {
-        fn sample(&self) -> RawInput {
+        fn sample(&self, _: &SimState) -> RawInput {
             *self.0.lock().unwrap()
         }
     }
@@ -339,6 +339,34 @@ mod tests {
         }
         assert_eq!(seen, [1, 2, 3, 4, 5, 6]);
         assert_eq!(gl.log.len(), seen.len());
+    }
+
+    #[test]
+    fn keyboard_log_is_independent_of_frame_batching() {
+        use crate::input::{Control, SelectedInput};
+
+        fn run(ticks_per_frame: u64) -> Vec<TickRecord> {
+            let mut sim = FakeSim { tick: 0, complete_at: None, last_rec: None };
+            let mut game = GameLoop::new(SimState::default());
+            let input = SelectedInput::new(None);
+            for (key, held) in [
+                (Control::Throttle, true), (Control::SteerLeft, true),
+                (Control::FineRight, true), (Control::SteerLeft, false),
+                (Control::SteerRight, true), (Control::Brake, true),
+            ] {
+                input.keyboard.set_control(key, held);
+                for _ in 0..80 / ticks_per_frame {
+                    game.advance_ns(ticks_per_frame * DT_NANOS, &mut sim, &input).unwrap();
+                }
+            }
+            game.log
+        }
+        let ticks = run(1);
+        assert!(ticks[0].throttle > 0);
+        assert!(ticks[159].steer > 0);
+        assert!(ticks[479].steer < 0);
+        assert_eq!(ticks, run(8));
+        assert_eq!(ticks, run(80));
     }
 
     #[test]

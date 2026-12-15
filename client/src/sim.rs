@@ -308,13 +308,81 @@ impl SimBackend for Sim {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game_loop::{GameLoop, DT_NANOS};
+    use crate::input::{Control, SelectedInput};
+
+    fn keyboard_launch() -> Result<(Sim, GameLoop, SelectedInput)> {
+        let mut sim = Sim::load(Path::new("../assets/practice/ar01.wasm"))?;
+        sim.load_track(&std::fs::read("../assets/tracks/week-902651/track.bin")?)?;
+        sim.reset()?;
+        let input = SelectedInput::new(None);
+        let mut game = GameLoop::new(sim.state()?);
+        input.keyboard.set_control(Control::Brake, true);
+        for _ in 0..4 {
+            game.advance_ns(100 * DT_NANOS, &mut sim, &input)?;
+        }
+        input.keyboard.set_control(Control::Brake, false);
+        input.keyboard.set_control(Control::Throttle, true);
+        while game.curr.speed * 3.6 < 80.0 {
+            assert!(game.curr.tick < 4000, "unable to reach 80 km/h");
+            game.advance_ns(DT_NANOS, &mut sim, &input)?;
+        }
+        Ok((sim, game, input))
+    }
+
+    #[test]
+    fn keyboard_tap_changes_heading_without_hard_turn_in() -> Result<()> {
+        let (mut sim, mut game, input) = keyboard_launch()?;
+        // Summit Crest starts on a straight along +X. A 50 ms left tap
+        // at 80 km/h should produce a small, positive yaw correction.
+        let start = game.curr;
+        input.keyboard.set_control(Control::SteerLeft, true);
+        game.advance_ns(20 * DT_NANOS, &mut sim, &input)?;
+        let angle = game.curr.wheels[0].steer_angle + game.curr.wheels[1].steer_angle;
+        let degrees = (angle * 0.5).to_degrees();
+        assert!((0.2..1.0).contains(&degrees), "road angle {degrees}°");
+        assert!(game.curr.ang_vel[1] > 0.0);
+        input.keyboard.set_control(Control::SteerLeft, false);
+        game.advance_ns(40 * DT_NANOS, &mut sim, &input)?;
+        assert_eq!(game.log.last().unwrap().steer, 0);
+        game.advance_ns(100 * DT_NANOS, &mut sim, &input)?;
+        let lateral = start.pos[2] - game.curr.pos[2];
+        eprintln!("80 km/h, 50 ms tap: {degrees:.3}° road angle, {lateral:.3} m left after 400 ms");
+        assert!((0.001..0.15).contains(&lateral), "lateral travel {lateral} m");
+        Ok(())
+    }
+
+    #[test]
+    fn keyboard_stops_without_front_lock_and_replays_exactly() -> Result<()> {
+        let (mut sim, mut game, input) = keyboard_launch()?;
+        let start = game.curr;
+        input.keyboard.set_control(Control::Throttle, false);
+        input.keyboard.set_control(Control::Brake, true);
+        let mut peak_slip = 0.0_f32;
+        while game.curr.speed * 3.6 > 1.0 {
+            assert!(game.curr.tick - start.tick < 2400, "failed to stop");
+            game.advance_ns(DT_NANOS, &mut sim, &input)?;
+            if game.curr.speed * 3.6 >= 12.0 {
+                for tire in &game.curr.wheels[..2] {
+                    peak_slip = peak_slip.max(-tire.slip_ratio);
+                }
+            }
+        }
+        let distance = game.curr.pos[0] - start.pos[0];
+        let launch = (start.tick - 400) as f32 / 400.0;
+        eprintln!("80 km/h after {launch:.3} s, stop {distance:.2} m, peak front slip {peak_slip:.3}");
+        assert!((20.0..30.0).contains(&distance), "stopping distance {distance} m");
+        assert!((0.07..0.4).contains(&peak_slip), "front braking slip {peak_slip}");
+        let hash = sim.state_hash()?;
+        sim.reset()?;
+        sim.replay(&game.log)?;
+        assert_eq!(sim.state_hash()?, hash);
+        Ok(())
+    }
 
     #[test]
     #[ignore = "requires a built physics/out/sim.wasm"]
     fn held_shifts_engage_once_and_replay() -> Result<()> {
-        use crate::game_loop::{GameLoop, DT_NANOS};
-        use crate::input::{Control, SelectedInput};
-
         let mut sim = Sim::load(Path::new("../physics/out/sim.wasm"))?;
         sim.load_track(&std::fs::read("../assets/tracks/week-902651/track.bin")?)?;
         sim.reset()?;
