@@ -86,13 +86,24 @@ export class Input {
     this.autoPulseT = 0;
     this.autoCooldown = 0;
     addEventListener("keydown", (e) => {
-      if (e.target.closest?.("input,textarea")) return; // typing in a field, not driving
+      if (e.target.closest?.("input,textarea,select,dialog") || e.altKey || e.ctrlKey || e.metaKey) return; // typing in a field, not driving
       if (e.repeat) return;
       if (e.code === "KeyG") this.setGearMode(!this.gearAuto);
       this.keys.add(e.code);
     });
     addEventListener("keyup", (e) => this.keys.delete(e.code));
     this.wireGearPanel();
+  }
+
+  resetSmoothing() {
+    this.kSteer = this.kThrottle = this.kBrake = this.kCounterEnv = 0;
+    this.kTcEnv = this.kAbsEnv = 1;
+    this.autoPulseBits = this.autoPulseT = this.autoCooldown = 0;
+  }
+
+  releaseControls() {
+    this.keys.clear();
+    this.resetSmoothing();
   }
 
   /** Gearbox mode as the HUD consumes it (app.js shiftModeLabel). */

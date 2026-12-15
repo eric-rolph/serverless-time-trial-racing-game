@@ -32,7 +32,7 @@ const COND = {
     stars: 0.0, wetness: 0.0, envInt: 1.08,
     fog: 0xdca06e, fogNear: 185, fogFar: 920,
     exposure: 1.06, bloomStrength: 0.42, bloomThreshold: 1.05,
-    head: 0.22, glow: 0.65, pole: 0.14,
+    head: 0.0, glow: 0.65, pole: 0.14,
   },
   midday: {
     el: 60, az: 82, sunColor: 0xfff7ea, sunInt: 3.45,

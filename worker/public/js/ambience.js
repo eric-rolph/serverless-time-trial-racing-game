@@ -2,8 +2,7 @@
 // Zero external URLs/assets; 100% Three.js r170 PBR + InstancedMesh architecture:
 //   • Exact CONTRACTS §8 ground plain (groundY = minY - 1.35) with alpine turf normal map;
 //   • Two-ring layered alpine horizon (wooded foothills + craggy snow-dusted alpine peaks);
-//   • Architectural F1/FIA Pit Complex (cantilevered roof, illuminated recessed garage bays,
-//     reflective curtain-wall hospitality floor, glass race control box) + sleek FIA Timing Tower;
+//   • Pit complex with garage bays, hospitality, race control and a circuit information tower;
 //   • Modern Stadium Grandstands with angled tension-cable roofs, under-roof LED stadium light bars,
 //     glass terrace balustrades, high-res 512×128 tiered crowd & FIA circuit sponsor barrier boards;
 //   • Open Space-Frame FIA Start/Finish Timing Gantry with 1024×256 dual-sided LED timing banner,
@@ -12,9 +11,9 @@
 //   • Digital FIA LED Marshal Flag Panels animated in updateAmbience(timeSec, wetness);
 //   • Collision-exact v2 barriers (ribbed tire walls, galvanized W-profile Armco with I-posts &
 //     reflector chevrons, weathered precast concrete walls with catch-fence uprights) + v1 fallback;
-//   • Raked FIA pebble gravel traps (256×256 albedo + Sobel normal) & 4-tier pines + organic oaks.
+//   • Raked gravel traps, five-tier pines, broadleaf trees and instanced driver reference boards.
 import * as THREE from "../vendor/three.module.js";
-import { fnv1a64, smoothedCurvature, KERB_KAPPA, grassTexture, grassNormalMap } from "./track.js";
+import { fnv1a64, circuitGuide, smoothedCurvature, KERB_KAPPA, grassTexture, grassNormalMap } from "./track.js";
 
 const v3 = (a) => new THREE.Vector3(a[0], a[1], a[2]);
 
@@ -90,7 +89,7 @@ function sobelNormalCanvas(height, W, H, strength) {
 // Procedural 2026 Circuit Textures (all 100% offline canvas/typed-array)
 // ---------------------------------------------------------------------------
 
-/** Crisp 1024×256 dual-sided FIA LED timing gantry banner texture. */
+/** Dual-sided APEX timing gantry banner texture. */
 function gantryBannerTexture() {
   const W = 1024, H = 256;
   const c = document.createElement("canvas");
@@ -105,38 +104,24 @@ function gantryBannerTexture() {
   g.fillStyle = bg;
   g.fillRect(0, 0, W, H);
 
-  // Diagonal motorsport chevron accent blocks on far ends
-  g.fillStyle = "#d92b24";
-  for (let k = 0; k < 3; k++) {
-    const xL = 22 + k * 28;
-    g.beginPath();
-    g.moveTo(xL, 26); g.lineTo(xL + 16, 26); g.lineTo(xL + 44, H - 26); g.lineTo(xL + 28, H - 26);
-    g.closePath(); g.fill();
-    const xR = W - 22 - k * 28;
-    g.beginPath();
-    g.moveTo(xR, 26); g.lineTo(xR - 16, 26); g.lineTo(xR - 44, H - 26); g.lineTo(xR - 28, H - 26);
-    g.closePath(); g.fill();
+  // Twin end plates and a checkerboard distinguish the timing line at speed.
+  for (const x of [0, W - 144]) {
+    g.fillStyle = "#ed3b31";
+    g.fillRect(x, 0, 144, H);
+    g.fillStyle = "#fafafa";
+    for (let col = 0; col < 3; col++) {
+      for (let row = 0; row < 4; row++) {
+        if ((row + col) % 2 === 0) g.fillRect(x + col * 48, row * 64, 48, 64);
+      }
+    }
   }
-
-  // Luminous top & bottom FIA cyan telemetry light bars
-  g.fillStyle = "#22e6d6";
-  g.fillRect(0, 0, W, 12);
-  g.fillRect(0, H - 12, W, 12);
-  g.fillStyle = "rgba(34,230,214,0.22)";
-  g.fillRect(0, 12, W, 8);
-  g.fillRect(0, H - 20, W, 8);
-
-  // Main broadcast lettering
   g.fillStyle = "#f2f7fd";
-  g.font = "900 84px sans-serif";
+  g.font = "italic 900 152px sans-serif";
   g.textAlign = "center";
   g.textBaseline = "middle";
-  g.fillText("STTR · APEX CIRCUIT", W / 2, 106);
-
-  // Sub-banner telemetry ticker
-  g.fillStyle = "#26ecd8";
-  g.font = "700 32px monospace";
-  g.fillText("FIA GRADE 1  ·  400 HZ DETERMINISTIC TIME TRIAL", W / 2, 184);
+  g.fillText("APEX", W / 2, 104);
+  g.font = "bold 42px sans-serif";
+  g.fillText("T I M E   T R I A L", W / 2, 208);
 
   // Subtle LED matrix scanline micro-grid for photorealistic close-up
   g.fillStyle = "rgba(0,0,0,0.22)";
@@ -148,44 +133,24 @@ function gantryBannerTexture() {
   return tex;
 }
 
-/** High-contrast 1024×128 FIA circuit sponsor barrier board strip. */
+/** Alternating APEX and Circuit Works pit wall fascia. */
 function sponsorBannerTexture() {
   const W = 1024, H = 128;
   const c = document.createElement("canvas");
   c.width = W; c.height = H;
   const g = c.getContext("2d");
 
-  const panels = [
-    { bg: "#101620", accent: "#e02e26", txt: "#f3f6fb", label: "APEX MOTORSPORT", sub: "PRECISION SIM" },
-    { bg: "#0c1c24", accent: "#20e4d2", txt: "#eff8fa", label: "400HZ TELEMETRY", sub: "LIVE DATA" },
-    { bg: "#1b1418", accent: "#f0a824", txt: "#f6f4ef", label: "BOX3D PHYSICS", sub: "DETERMINISTIC" },
-    { bg: "#101826", accent: "#4898ff", txt: "#f0f5fc", label: "ZERO-TRUST EDGE", sub: "VERIFIED LAPS" },
-  ];
-  const pw = W / panels.length;
-  panels.forEach((p, idx) => {
-    const x0 = idx * pw;
-    g.fillStyle = p.bg;
-    g.fillRect(x0, 0, pw, H);
-    // Bold angled left accent stripe
-    g.fillStyle = p.accent;
-    g.beginPath();
-    g.moveTo(x0, 0); g.lineTo(x0 + 22, 0); g.lineTo(x0 + 10, H); g.lineTo(x0, H);
-    g.closePath(); g.fill();
-    g.fillRect(x0, 0, pw, 6);
-    g.fillRect(x0, H - 6, pw, 6);
-    // Metallic panel seam divider
-    g.fillStyle = "#3a434f";
-    g.fillRect(x0 + pw - 3, 0, 3, H);
-
-    g.fillStyle = p.txt;
-    g.font = "900 24px sans-serif";
+  // Size the wordmarks for the physical fascia (roughly 16 m by 0.9 m).
+  for (let i = 0; i < 4; i++) {
+    const x = i * W / 4;
+    g.fillStyle = i % 2 ? "#18202b" : "#ed3b31";
+    g.fillRect(x, 0, W / 4, H);
     g.textAlign = "center";
     g.textBaseline = "middle";
-    g.fillText(p.label, x0 + pw * 0.53, 56);
-    g.fillStyle = p.accent;
-    g.font = "700 13px monospace";
-    g.fillText(p.sub, x0 + pw * 0.53, 92);
-  });
+    g.fillStyle = "#f7f8fa";
+    g.font = i % 2 ? "bold 68px sans-serif" : "italic 900 98px sans-serif";
+    g.fillText(i % 2 ? "CIRCUIT WORKS" : "APEX", x + W / 8, H * 0.54, W / 4 - 28);
+  }
 
   const tex = new THREE.CanvasTexture(c);
   tex.wrapS = THREE.RepeatWrapping;
@@ -355,58 +320,56 @@ function pitGlassTexture() {
   return { map, emissiveMap };
 }
 
-/** 256×512 sleek vertical FIA Timing Tower LED leaderboard display texture. */
-function timingTowerTexture() {
-  const W = 256, H = 512;
+/** Show the actual configuration of this week's circuit on the pit tower. */
+function timingTowerTexture(track, guide) {
+  const W = 256, H = 1280;
   const c = document.createElement("canvas");
   c.width = W; c.height = H;
   const g = c.getContext("2d");
-
-  g.fillStyle = "#070b12";
+  g.fillStyle = "#101722";
   g.fillRect(0, 0, W, H);
-
-  // Header badge
-  g.fillStyle = "#d9261e";
-  g.fillRect(10, 10, W - 20, 48);
-  g.fillStyle = "#ffffff";
-  g.font = "900 28px sans-serif";
+  g.fillStyle = "#ed3b31";
+  g.fillRect(0, 0, W, 140);
+  g.fillStyle = "#fff";
+  g.font = "italic 900 76px sans-serif";
   g.textAlign = "center";
   g.textBaseline = "middle";
-  g.fillText("APEX  FIA", W / 2, 35);
+  g.fillText("APEX", W / 2, 74);
 
-  // Sector & lap status bar
-  g.fillStyle = "#111b2a";
-  g.fillRect(10, 66, W - 20, 34);
-  g.fillStyle = "#22eedd";
-  g.font = "700 18px monospace";
-  g.fillText("400HZ · LIVE", W / 2, 84);
+  // Keep the front screen's aspect ratio close to the texture so this outline
+  // reads like the driver's map. Mark the start, not a simulated field of cars.
+  const xs = track.center.map(p => p[0]), zs = track.center.map(p => p[2]);
+  const left = Math.min(...xs), top = Math.min(...zs);
+  const width = Math.max(...xs) - left, height = Math.max(...zs) - top;
+  const scale = 210 / Math.max(1, width, height);
+  const x = i => W / 2 + (xs[i] - left - width / 2) * scale;
+  const y = i => 316 + (zs[i] - top - height / 2) * scale;
+  g.strokeStyle = "#e4ecf8";
+  g.lineWidth = 7;
+  g.lineJoin = "round";
+  g.beginPath();
+  g.moveTo(x(0), y(0));
+  for (let i = 1; i < track.S; i++) g.lineTo(x(i), y(i));
+  g.closePath();
+  g.stroke();
+  g.fillStyle = "#ed3b31";
+  g.fillRect(x(0) - 10, y(0) - 10, 20, 20);
 
-  // P1..P8 luminous timing rows
   const rows = [
-    ["1", "VER", "1:18.4", "#c85eff"],
-    ["2", "LEC", "+0.112", "#26ecd8"],
-    ["3", "NOR", "+0.248", "#26ecd8"],
-    ["4", "HAM", "+0.391", "#26ecd8"],
-    ["5", "PIA", "+0.504", "#e8eef6"],
-    ["6", "RUS", "+0.627", "#e8eef6"],
-    ["7", "ALO", "+0.790", "#e8eef6"],
-    ["8", "SAI", "+0.915", "#e8eef6"],
+    ["LAP  KM", (guide.length / 1000).toFixed(3)],
+    ["TURNS", guide.turns.length],
+    ["SECTORS", track.checkpoints.length + 1],
   ];
-  rows.forEach(([pos, tag, gap, col], idx) => {
-    const y = 112 + idx * 46;
-    g.fillStyle = idx === 0 ? "#1a132c" : "#0e1522";
-    g.fillRect(12, y, W - 24, 38);
-    g.fillStyle = idx === 0 ? "#c85eff" : "#22e0d0";
-    g.fillRect(12, y, 6, 38);
-    g.fillStyle = "#f2f6fc";
-    g.font = "900 22px monospace";
-    g.textAlign = "left";
-    g.fillText(pos, 26, y + 20);
-    g.fillText(tag, 54, y + 20);
-    g.fillStyle = col;
-    g.textAlign = "right";
-    g.font = "700 20px monospace";
-    g.fillText(gap, W - 20, y + 20);
+  rows.forEach(([label, value], i) => {
+    const top = 495 + i * 264;
+    g.fillStyle = "#202b39";
+    g.fillRect(8, top, W - 16, 244);
+    g.fillStyle = "#3ce4d0";
+    g.font = "bold 40px sans-serif";
+    g.fillText(label, W / 2, top + 52, W - 28);
+    g.fillStyle = "#fff";
+    g.font = "900 114px sans-serif";
+    g.fillText(String(value), W / 2, top + 159, W - 30);
   });
 
   // Subtle LED matrix grid
@@ -458,15 +421,14 @@ function marshalLedTexture() {
   g.fillStyle = "#080c10";
   g.fillRect(0, 0, N, N);
 
-  // High-contrast LED matrix chevron & corner sector indicator dots
+  // A flag panel shows status only. A fixed arrow here could contradict the
+  // actual turn direction on the yellow chevron boards.
   const step = 8;
   for (let y = 8; y < N - 8; y += step) {
     for (let x = 8; x < N - 8; x += step) {
       const nx = (x - N / 2) / (N / 2);
       const ny = (y - N / 2) / (N / 2);
-      const border = Math.abs(nx) > 0.72 || Math.abs(ny) > 0.72;
-      const chev = Math.abs(Math.abs(ny) * 0.75 - (nx + 0.25)) < 0.22 && Math.abs(ny) < 0.55;
-      const on = border || chev;
+      const on = Math.abs(nx) <= 0.75 && Math.abs(ny) <= 0.75;
       g.fillStyle = on ? "#eafff8" : "#121a20";
       g.beginPath();
       g.arc(x + 4, y + 4, on ? 2.8 : 1.8, 0, Math.PI * 2);
@@ -627,26 +589,84 @@ function galvanizedMetalTexture() {
   return tex;
 }
 
-/** Procedural crisp 512×352 FIA braking distance board ("150", "100", "50"). */
-function brakeBoardTexture(meters, bars) {
-  const W = 512, H = 352;
+// Perimeter fencing is scenery beyond the shoulder. Keep the actual on-course
+// collision props separate. Every span rests on two measured terrain elevations.
+function straightFencing(group, spans, steel, zinc) {
+  if (!spans.length) return;
+  const posts = [], frames = [];
+  const up = new THREE.Vector3(0, 1, 0);
+  for (const [a, b] of spans) {
+    const edge = b.clone().sub(a);
+    const normal = edge.clone().cross(up).normalize();
+    frames.push(new THREE.Matrix4().makeBasis(edge, up, normal).setPosition(a));
+    posts.push(new THREE.Matrix4().setPosition(a));
+    if (spans[frames.length]?.[0] !== b) posts.push(new THREE.Matrix4().setPosition(b));
+  }
+  const batch = (name, geo, mat, matrices) => {
+    const mesh = new THREE.InstancedMesh(geo, mat, matrices.length);
+    mesh.name = name;
+    matrices.forEach((m, i) => mesh.setMatrixAt(i, m));
+    group.add(mesh);
+  };
+  batch("Perimeter uprights", new THREE.BoxGeometry(0.12, 3.78, 0.12).translate(0, 1.49, 0),
+    steel, posts);
+  // Three pressed-steel courses and a tubular top rail. In panel space X spans
+  // one bay, while Y and Z stay in metres regardless of grade.
+  const rails = [new THREE.BoxGeometry(1, 0.055, 0.06).translate(0.5, 3.33, 0)];
+  for (const y of [0.26, 0.60, 0.94]) {
+    for (const sign of [-1, 1]) {
+      const strip = new THREE.BoxGeometry(1.001, 0.193, 0.10);
+      strip.rotateX(-sign * 0.44);
+      strip.translate(0.5, y + sign * 0.086, 0);
+      rails.push(strip);
+    }
+  }
+  // A weathered finish prevents long, continuous specular flashes at sunset.
+  const weathered = zinc.clone();
+  weathered.roughness = 0.72;
+  weathered.metalness = 0.48;
+  weathered.envMapIntensity = 0.85;
+  batch("Perimeter rails", mergeSimpleGeos(rails), weathered, frames);
+
+  // Mipmapped alpha smoothly resolves the wire at distance instead of aliasing
+  // thousands of sub-pixel line segments on approach.
+  const c = document.createElement("canvas");
+  c.width = c.height = 128;
+  const g = c.getContext("2d");
+  g.strokeStyle = "#fff";
+  g.lineWidth = 1.6;
+  for (let x = -128; x <= 256; x += 32) {
+    g.moveTo(x, 0); g.lineTo(x + 128, 128);
+    g.moveTo(x, 0); g.lineTo(x - 128, 128);
+  }
+  g.stroke();
+  const map = new THREE.CanvasTexture(c);
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  map.repeat.set(8, 4);
+  map.anisotropy = 4;
+  const wire = new THREE.MeshBasicMaterial({
+    map, color: 0x263139, transparent: true, opacity: 0.84,
+    side: THREE.DoubleSide, depthWrite: false, forceSinglePass: true,
+  });
+  batch("Perimeter mesh", new THREE.PlaneGeometry(1, 2.25).translate(0.5, 2.20, 0), wire, frames);
+}
+
+/** Large condensed numerals and redundant red countdown marks. */
+function brakeBoardTexture(meters) {
+  const W = 512, H = 320;
   const c = document.createElement("canvas");
   c.width = W; c.height = H;
   const g = c.getContext("2d");
-  g.fillStyle = "#f2f5f9";
+  g.fillStyle = "#f7f8fa";
   g.fillRect(0, 0, W, H);
-  g.strokeStyle = "#161c24";
-  g.lineWidth = 16;
-  g.strokeRect(8, 8, W - 16, H - 16);
-  // FIA red vertical countdown bars on left third
-  g.fillStyle = "#d92b24";
-  for (let k = 0; k < bars; k++) g.fillRect(36 + k * 48, 42, 28, H - 84);
-  // Bold distance numeral
-  g.fillStyle = "#0f141c";
-  g.font = "900 168px sans-serif";
-  g.textAlign = "right";
+  g.fillStyle = "#090e15";
+  g.font = "900 296px Arial, sans-serif";
+  g.textAlign = "center";
   g.textBaseline = "middle";
-  g.fillText(String(meters), W - 34, H * 0.53);
+  g.fillText(String(meters), W / 2, 156, W - 44);
+  g.fillStyle = "#ed3b31";
+  const marks = meters / 50;
+  for (let i = 0; i < marks; i++) g.fillRect(W / 2 + (i - marks / 2) * 138 + 6, H - 40, 126, 28);
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 8;
@@ -708,6 +728,36 @@ function buildRibbedTireGeo() {
   return new THREE.LatheGeometry(pts, 14);
 }
 
+// Bake a single cutout canopy texture for all the instanced trees. Painting
+// sprays of leaves at several scales breaks the silhouette without extra meshes.
+function foliageTexture() {
+  const size = 256;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = size;
+  const g = canvas.getContext("2d");
+  let seed = 5341;
+  const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32;
+  for (let i = 0; i < 620; i++) {
+    const x = random() * size, y = random() * size;
+    const light = 75 + 140 * random();
+    const tilt = (random() - 0.5) * 1.5;
+    for (let j = 0; j < 18; j++) {
+      const value = Math.min(255, Math.round(light + random() * 60));
+      const dx = (j - 9) * 1.35, dy = random() * 12 - 6;
+      const px = (size + x + dx) % size;
+      const py = (size + y + tilt * dx + dy) % size;
+      g.fillStyle = "rgb(" + value + "," + value + "," + Math.round(value * 0.94) + ")";
+      g.beginPath();
+      g.ellipse(px, py, 3 + random() * 4, 1.1 + random() * 1.3, tilt + dy * 0.08, 0, Math.PI * 2);
+      g.fill();
+    }
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(2.5, 0.85);
+  return texture;
+}
+
 /** Build a 5-tier sculpted alpine conifer crown with scalloped branch overhangs. */
 function buildSculptedConiferCrownGeo() {
   const tiers = [
@@ -718,15 +768,15 @@ function buildSculptedConiferCrownGeo() {
     { r: 0.50, h: 1.32, y: 4.88 },
   ];
   const geos = tiers.map((t, ti) => {
-    const g = new THREE.ConeGeometry(t.r, t.h, 12, 3, false);
+    const g = new THREE.ConeGeometry(t.r, t.h, 18, 2, true);
     const p = g.attributes.position;
     for (let i = 0; i < p.count; i++) {
       const vx = p.getX(i), vy = p.getY(i), vz = p.getZ(i);
       const rad = Math.hypot(vx, vz);
       if (rad > 0.05) {
         const ang = Math.atan2(vz, vx);
-        const scallop = 1.0 + 0.16 * Math.sin(ang * 5 + ti * 1.6) + 0.09 * Math.cos(ang * 3 - ti * 1.1);
-        const droop = vy < 0 ? -0.18 * (rad / t.r) * (0.5 + 0.5 * Math.sin(ang * 6 + ti)) : 0;
+        const scallop = 1.0 + 0.20 * Math.sin(ang * 8 + ti * 1.6) + 0.13 * Math.cos(ang * 3 - ti * 1.1);
+        const droop = vy < 0 ? -0.35 * (rad / t.r) * (0.5 + 0.5 * Math.sin(ang * 6 + ti)) : 0;
         p.setXYZ(i, vx * scallop, vy + droop, vz * scallop);
       }
     }
@@ -861,7 +911,9 @@ export function buildAmbience(track, hash = null) {
           // Sharp ridged alpine silhouette peaks
           ridge += hAmp * 0.24 * Math.pow(Math.abs(Math.sin(5 * a + p1 * 0.7)), 1.6);
           ridge += hAmp * 0.14 * Math.abs(Math.cos(17 * a + p2 * 1.3));
+          ridge += hAmp * (0.046 * Math.sin(67 * a + p4) + 0.024 * Math.sin(173 * a + p3));
         }
+        ridge += hAmp * (0.036 * Math.sin(43 * a + p1) + 0.017 * Math.cos(95 * a + p2));
         const hPeak = Math.max(10, ridge);
         const hMid = hPeak * (0.48 + 0.12 * Math.sin(11 * a + p3));
         const rJitter = 1.0 + 0.06 * Math.sin(9 * a + p2);
@@ -904,7 +956,7 @@ export function buildAmbience(track, hash = null) {
 
     // Ring 1: Closer forested foothills
     group.add(buildMountainRing({
-      segs: 84,
+      segs: 256,
       rIn: maxR + 100,
       rMid: maxR + 145,
       rPeak: maxR + 190,
@@ -922,7 +974,7 @@ export function buildAmbience(track, hash = null) {
 
     // Ring 2: Tall craggy snow-dusted alpine mountain range behind
     group.add(buildMountainRing({
-      segs: 104,
+      segs: 512,
       rIn: maxR + 185,
       rMid: maxR + 255,
       rPeak: maxR + 325,
@@ -1002,7 +1054,7 @@ export function buildAmbience(track, hash = null) {
       const gz = Math.floor((z - minZ) * invSpanZ);
       if (gx < 0 || gx >= GRID || gz < 0 || gz >= GRID) return null;
       const list = cells[gz * GRID + gx];
-      let bestY = -Infinity, bestNy = 1;
+      let bestY = -Infinity, bestNy = 1, slopeX = 0, slopeZ = 0;
       for (let k = 0; k < list.length; k++) {
         const t = list[k];
         const i0 = tris[t * 3] * 3, i1 = tris[t * 3 + 1] * 3, i2 = tris[t * 3 + 2] * 3;
@@ -1025,14 +1077,17 @@ export function buildAmbience(track, hash = null) {
           const ny = e1z * e2x - e1x * e2z;
           const nz = e1x * e2y - e1y * e2x;
           bestNy = Math.abs(ny) / (Math.hypot(nx, ny, nz) || 1);
+          slopeX = -nx / ny;
+          slopeZ = -nz / ny;
         }
       }
-      return bestY > -Infinity ? { point: { y: bestY }, face: { normal: { y: bestNy } } } : null;
+      return bestY > -Infinity ? { point: { y: bestY }, face: { normal: { y: bestNy } }, slopeX, slopeZ } : null;
     };
   })();
 
   // ------------------------------------------- curvature + corner zones
   const kappa = smoothedCurvature(track);
+  const guide = circuitGuide(track, kappa);
   const zones = (() => {
     let a = 0;
     while (a < n && Math.abs(kappa[a]) > KERB_KAPPA) a++;
@@ -1536,8 +1591,8 @@ export function buildAmbience(track, hash = null) {
       spire.position.set(towerX, towerH + 2.55, towerZ);
       pg.add(spire);
 
-      // 3-sided luminous FIA Timing Tower LED leaderboard screens (visible from all approaches)
-      const ttTex = timingTowerTexture();
+      // 3-sided luminous circuit information screens (visible from all approaches)
+      const ttTex = timingTowerTexture(track, guide);
       const ttMat = registerGlow(glowMaterials, new THREE.MeshStandardMaterial({
         map: ttTex,
         emissiveMap: ttTex,
@@ -1729,11 +1784,11 @@ export function buildAmbience(track, hash = null) {
     });
   }
 
-  // ------------------------------------------- Higher-Detail 4-Tier Conifers + Organic Broadleaves
-  const conifers = [], broads = [];
-  const tryTree = (p, scaleMin, scaleSpan) => {
+  // ------------------------------------------- Conifers + Broadleaves
+  const conifers = [], broads = [], woodland = [];
+  const tryTree = (p, scaleMin, scaleSpan, distant = false) => {
     p.y = groundY;
-    if (!clearOfTrack(p, 7.5)) return;
+    if (!clearOfTrack(p, distant ? 20 : 11.8)) return;
     if (!clearOfBuildings(p, 1.5)) return;
     if (!clearOfProps(p, 2.2)) return;
     const hit = groundHit(p.x, p.z);
@@ -1743,54 +1798,116 @@ export function buildAmbience(track, hash = null) {
     }
     const entry = {
       p,
+      slopeX: hit?.slopeX ?? 0, slopeZ: hit?.slopeZ ?? 0,
       scale: scaleMin + rand() * scaleSpan,
       stretchY: 0.92 + rand() * 0.28,
       rot: rand() * Math.PI * 2,
       leanX: (rand() - 0.5) * 0.08,
       leanZ: (rand() - 0.5) * 0.08,
     };
-    (rand() < 0.66 ? conifers : broads).push(entry);
+    (distant ? woodland : rand() < 0.66 ? conifers : broads).push(entry);
   };
 
   // Near-track woodland belt
-  for (let i = 0; i < n; i += 3 + ((rand() * 3) | 0)) {
+  for (let i = 0; i < n; i += 2 + ((rand() * 3) | 0)) {
     for (const s of [-1, 1]) {
-      if (rand() < 0.24) continue;
+      if (rand() < 0.12) continue;
       const f = frame(i);
       const lat = track.width[i] * 0.5 + 11.5 + rand() * 19;
       const p = f.c.clone()
         .addScaledVector(f.side, s * lat)
         .addScaledVector(f.t, (rand() - 0.5) * 5.0);
-      tryTree(p, 0.85, 0.78);
+      tryTree(p, 0.85, 1.0);
     }
   }
   // Secondary deeper alpine forest clusters for lush valley depth
-  for (let i = 0; i < n; i += 6 + ((rand() * 4) | 0)) {
+  for (let i = 0; i < n; i += 3) {
     for (const s of [-1, 1]) {
-      if (rand() < 0.35) continue;
+      if (rand() < 0.14) continue;
       const f = frame(i);
-      const lat = track.width[i] * 0.5 + 32 + rand() * 34;
-      const p = f.c.clone()
-        .addScaledVector(f.side, s * lat)
-        .addScaledVector(f.t, (rand() - 0.5) * 9.0);
-      tryTree(p, 1.05, 0.95);
+      const lat = track.width[i] * 0.5 + 32 + rand() * 32;
+      for (let k = 0; k < 4; k++) {
+        const p = f.c.clone()
+          .addScaledVector(f.side, s * (lat + k * 4.5))
+          .addScaledVector(f.t, (rand() - 0.5) * 22);
+        tryTree(p, 0.92, 1.54, true);
+      }
     }
   }
 
   const barkMat = new THREE.MeshStandardMaterial({ color: 0x3b2c22, roughness: 0.95, metalness: 0.0 });
   const leafMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff, roughness: 0.86, metalness: 0.0, envMapIntensity: 0.42,
+    color: 0xffffff, map: foliageTexture(), alphaTest: 0.51, side: THREE.DoubleSide,
+    roughness: 0.89, metalness: 0.0, envMapIntensity: 0.42,
   });
   const m4t = new THREE.Matrix4(), qt = new THREE.Quaternion(), eut = new THREE.Euler();
   const svt = new THREE.Vector3();
 
+  // Low-poly woodland clusters fill the valley beyond the detailed treeline.
+  // The trunk and crown are merged, keeping the whole forest in one batch.
+  if (woodland.length) {
+    const boughs = (radius, height, y, phase) => {
+      const bough = new THREE.ConeGeometry(radius, height, 12, 1, true);
+      const pos = bough.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        const a = Math.atan2(pos.getZ(i), pos.getX(i));
+        const r = 1 + 0.26 * Math.sin(a * 5 + phase);
+        const sag = pos.getY(i) < 0 ? 0.30 * Math.cos(a * 4 - phase) : 0;
+        pos.setXYZ(i, pos.getX(i) * r, pos.getY(i) + y + sag, pos.getZ(i) * r);
+      }
+      bough.computeVertexNormals();
+      return bough;
+    };
+    const geo = mergeSimpleGeos([
+      boughs(1.38, 3.32, 2.20, 0.8),
+      boughs(1.10, 3.04, 3.02, 2.4),
+      boughs(0.74, 2.72, 4.06, 0),
+      new THREE.CylinderGeometry(0.14, 0.29, 1.35, 5, 1, true).translate(0, 0.36, 0),
+    ]);
+    const forest = new THREE.InstancedMesh(geo, leafMat, woodland.length);
+    const tint = new THREE.Color();
+    woodland.forEach((tr, k) => {
+      qt.setFromEuler(eut.set(tr.leanX, tr.rot, tr.leanZ));
+      svt.set(tr.scale, tr.scale * tr.stretchY, tr.scale);
+      forest.setMatrixAt(k, m4t.compose(tr.p, qt, svt));
+      forest.setColorAt(k, tint.setHex(0x2e4935).multiplyScalar(0.58 + rand() * 0.85));
+    });
+    group.add(forest);
+  }
+
+  // Project a soft contact patch onto each trunk's supporting triangle. This
+  // persists beyond the dynamic shadow camera and keeps the tree rooted on slopes.
+  const trees = conifers.concat(broads);
+  if (trees.length) {
+    const c = document.createElement("canvas");
+    c.width = c.height = 64;
+    const g = c.getContext("2d");
+    const gradient = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+    gradient.addColorStop(0, "rgba(0,0,0,.76)");
+    gradient.addColorStop(0.3, "rgba(0,0,0,.44)");
+    gradient.addColorStop(1, "rgba(0,0,0,0)");
+    g.fillStyle = gradient;
+    g.fillRect(0, 0, 64, 64);
+    const shade = new THREE.MeshBasicMaterial({
+      map: new THREE.CanvasTexture(c), transparent: true, depthWrite: false,
+      polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+    });
+    const patches = new THREE.InstancedMesh(new THREE.PlaneGeometry(3.5, 3.5), shade, trees.length);
+    trees.forEach(({ p, slopeX, slopeZ, scale }, k) => {
+      m4t.set(scale, 0, 0, p.x, scale * slopeX, -scale * slopeZ, 1, p.y + 0.012,
+        0, -scale, 0, p.z, 0, 0, 0, 1);
+      patches.setMatrixAt(k, m4t);
+    });
+    group.add(patches);
+  }
+
   if (conifers.length) {
-    const trunkGeo = new THREE.CylinderGeometry(0.13, 0.27, 1.9, 7);
-    trunkGeo.translate(0, 0.85, 0); // dips 0.1m into ground
+    const trunkGeo = new THREE.CylinderGeometry(0.13, 0.27, 2.2, 7);
+    trunkGeo.translate(0, 0.70, 0);
     const canopyGeo = buildSculptedConiferCrownGeo();
     const trunks = new THREE.InstancedMesh(trunkGeo, barkMat, conifers.length);
     const canopies = new THREE.InstancedMesh(canopyGeo, leafMat, conifers.length);
-    const pineCols = [0x173022, 0x1e3c29, 0x24472e, 0x152a1e, 0x2b4e32, 0x203a2c].map((c) => new THREE.Color(c));
+    const pineCols = [0x223a2c, 0x294531, 0x345537, 0x21372c, 0x38583a, 0x263d34].map((c) => new THREE.Color(c));
     conifers.forEach((tr, k) => {
       eut.set(tr.leanX, tr.rot, tr.leanZ);
       qt.setFromEuler(eut);
@@ -1804,8 +1921,8 @@ export function buildAmbience(track, hash = null) {
   }
 
   if (broads.length) {
-    const trunkGeo = new THREE.CylinderGeometry(0.15, 0.30, 2.2, 7);
-    trunkGeo.translate(0, 1.0, 0);
+    const trunkGeo = new THREE.CylinderGeometry(0.15, 0.30, 2.5, 7);
+    trunkGeo.translate(0, 0.85, 0);
     const crownGeo = buildOrganicBroadleafCrownGeo();
     const trunks = new THREE.InstancedMesh(trunkGeo, barkMat, broads.length);
     const crowns = new THREE.InstancedMesh(crownGeo, leafMat, broads.length);
@@ -1875,9 +1992,11 @@ export function buildAmbience(track, hash = null) {
     for (let i = 0; i < n; i += 2) {
       if (Math.abs(kappa[i]) <= KERB_KAPPA) continue;
       const f = frame(i);
-      const lat = track.width[i] * 0.5 + 2.4 + rand() * 0.8;
+      const extra = 2.4 + rand() * 0.8;
+      const lat = track.width[i] * 0.5 + extra;
       const p = f.c.clone().addScaledVector(f.side, -insideSign(i) * lat)
         .addScaledVector(f.t, (rand() - 0.5) * 1.2);
+      p.y -= 1.2 * extra / 8; // v1 shoulders fall 1.2 m over their 8 m span.
       stacks.push({ p, u: f.u });
     }
     if (stacks.length) {
@@ -1967,6 +2086,44 @@ export function buildAmbience(track, hash = null) {
   });
 
   if (props) {
+    // The generated shoulder ends at 8 m. Anchor fencing on the apron beyond
+    // that boundary on long straights only, leaving turn runoffs unobstructed.
+    const spans = [];
+    for (const sign of [-1, 1]) {
+      let run = [];
+      const flush = () => {
+        if (run.length >= 5) {
+          for (let j = 1; j < run.length; j++) spans.push([run[j - 1], run[j]]);
+        }
+        run = [];
+      };
+      for (let i = 0; i < n; i += 2) {
+        if (Math.abs(kappa[i]) > 0.003 || Math.min(i, n - i) < 16) {
+          flush();
+          continue;
+        }
+        const f = frame(i);
+        const p = f.c.addScaledVector(f.side, sign * (track.width[i] / 2 + 8.85));
+        const hit = groundHit(p.x, p.z);
+        if (!hit || hit.face.normal.y < APRON_COS || !clearOfTrack(p, 8.1)
+          || !clearOfProps(p, 3) || !clearOfBuildings(p, 0.6)) {
+          flush();
+          continue;
+        }
+        p.y = hit.point.y;
+        const prev = run.at(-1);
+        if (prev) {
+          const middle = prev.clone().lerp(p, 0.5);
+          const ground = groundHit(middle.x, middle.z);
+          if (!ground || Math.abs(ground.point.y - middle.y) > 0.07
+            || Math.abs(p.y - prev.y) > 0.6 || !clearOfTrack(middle, 8.1)) flush();
+        }
+        run.push(p);
+      }
+      flush();
+    }
+    straightFencing(group, spans, postSteelMat, armcoMat);
+
     // Type 1: W-Profile Galvanized Armco (exact pr.pos, pr.yaw, pr.half) + I-posts + reflector chevrons
     const armco = props.filter((p) => p.type === 1);
     if (armco.length) {
@@ -2309,7 +2466,8 @@ export function buildAmbience(track, hash = null) {
     }), 0.65);
     const bannerW = Math.min(2 * postX - 1.4, 9.6);
     const bannerBox = new THREE.Mesh(
-      new THREE.BoxGeometry(bannerW, 1.56, 0.28),
+      // Both faces must sit outside the truss chords and X-bracing.
+      new THREE.BoxGeometry(bannerW, 1.56, 2 * (bDz + 0.11)),
       [archSteelMat, archSteelMat, archSteelMat, archSteelMat, bannerMat, bannerMat],
     );
     bannerBox.position.set(0, bridgeY + 0.34, 0);
@@ -2323,7 +2481,7 @@ export function buildAmbience(track, hash = null) {
       roughness: 0.26,
     }), 0.78);
     const strip = new THREE.Mesh(new THREE.BoxGeometry(2 * postX - 0.8, 0.10, 0.24), stripMat);
-    strip.position.set(0, bBot - 0.08, 0);
+    strip.position.set(0, bridgeY - 0.49, 0);
     gantry.add(strip);
 
     // 5 High-Contrast Hooded FIA LED Start-Light Pods (dual stacked lenses per pod!)
@@ -2333,7 +2491,7 @@ export function buildAmbience(track, hash = null) {
     // Twin vertical drop hangers connecting light bar to truss bridge
     for (const hx of [-1.45, 1.45]) {
       const hanger = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.82, 0.12), archSteelMat);
-      hanger.position.set(hx, 5.65, -0.50);
+      hanger.position.set(hx, 5.65, -0.46);
       gantry.add(hanger);
     }
 
@@ -2389,85 +2547,64 @@ export function buildAmbience(track, hash = null) {
     }
   };
 
-  // ------------------------------------------- Braking Boards (150/100/50m) + Apex Chevrons
+  // One instanced hardware batch and at most five face batches per circuit.
   {
-    const tex150 = brakeBoardTexture(150, 3);
-    const tex100 = brakeBoardTexture(100, 2);
-    const tex50 = brakeBoardTexture(50, 1);
-    const boardMats = [tex150, tex100, tex50].map((tex) => new THREE.MeshStandardMaterial({
-      map: tex,
-      emissive: 0x2a2e36,
-      emissiveMap: tex,
-      emissiveIntensity: 0.24,
-      roughness: 0.42,
-      metalness: 0.05,
-    }));
-    const backMat = new THREE.MeshStandardMaterial({ color: 0x1b2028, roughness: 0.72, metalness: 0.25 });
-
-    const chosenZones = [];
-    for (const z of zones) {
-      if (chosenZones.length >= 4) break;
-      const farEnough = chosenZones.every((oz) => {
-        const d = Math.abs(z.start - oz.start);
-        return Math.min(d, n - d) > 55;
-      });
-      if (farEnough) chosenZones.push(z);
+    const hardware = mergeSimpleGeos([
+      new THREE.BoxGeometry(1, 1.24, 0.095).translate(0, 1.62, 0),
+      ...[-0.32, 0.32].map(x => new THREE.BoxGeometry(0.045, 1.95, 0.08).translate(x, 0.10, 0)),
+    ]);
+    const face = new THREE.PlaneGeometry(0.966, 1.17).translate(0, 1.62, 0.050);
+    const supports = [], byDesign = new Map();
+    const place = (index, fraction, direction, meters = 0) => {
+      const f = frame(index), next = (index + 1) % n;
+      f.c.lerp(v3(track.center[next]), fraction);
+      f.t.lerp(v3(track.tangent[next]), fraction).normalize();
+      f.u.lerp(v3(track.up[next]), fraction).normalize();
+      f.side.crossVectors(f.u, f.t).normalize();
+      const half = THREE.MathUtils.lerp(track.width[index], track.width[next], fraction) / 2;
+      const width = meters ? 1.95 : 2.45;
+      const p = new THREE.Vector3();
+      // Outside of a right turn is the driver's left (+side). Keep each post
+      // embedded even on the sloping shoulder, clear of barriers and other loops.
+      for (const extra of meters ? [2.65, 4.0] : [3.9, 5.2, 6.5]) {
+        p.copy(f.c).addScaledVector(f.side, direction * (half + extra));
+        if (!clearOfTrack(p, 1.6) || !clearOfProps(p, width / 2)) continue;
+        const hit = groundHit(p.x, p.z);
+        if (props && (!hit || hit.face.normal.y < APRON_COS)) continue;
+        p.y = hit ? hit.point.y : p.y - extra * 1.2 / 8;
+        // +Z is the front face. Toe toward the approaching driver's sightline.
+        const normal = f.t.clone().negate().addScaledVector(f.side, -direction * (meters ? 0.20 : 0.75));
+        normal.y = 0;
+        normal.normalize();
+        const right = new THREE.Vector3().crossVectors(upY, normal);
+        const xf = new THREE.Matrix4().makeBasis(right, upY, normal)
+          .scale(new THREE.Vector3(width, 1, 1)).setPosition(p);
+        const key = meters || direction;
+        if (!byDesign.has(key)) byDesign.set(key, []);
+        byDesign.get(key).push(xf);
+        supports.push(xf);
+        break;
+      }
+    };
+    for (const b of guide.boards) place(b.index, b.fraction, b.direction, b.meters);
+    for (const turn of guide.turns) {
+      if (turn.peak >= 0.017) place(turn.peakIdx, 0, turn.direction);
     }
-
-    const postBox = new THREE.BoxGeometry(0.08, 1.15, 0.08);
-    const boardBox = new THREE.BoxGeometry(1.24, 0.86, 0.07);
-    const chevBox = new THREE.BoxGeometry(2.25, 1.02, 0.09);
-
-    for (const z of chosenZones) {
-      const out = -insideSign(z.peakIdx);
-      const specs = [[60, boardMats[0]], [40, boardMats[1]], [20, boardMats[2]]];
-      for (const [back, faceMat] of specs) {
-        const bi = (z.start - back + n) % n;
-        if (Math.abs(kappa[bi]) > 0.018) continue;
-        const f = frame(bi);
-        const pos = f.c.clone().addScaledVector(f.side, out * (track.width[bi] * 0.5 + 2.8));
-        const board = new THREE.Group();
-        board.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(f.side, f.u, f.t));
-        board.position.copy(pos);
-        for (const sx of [-0.36, 0.36]) {
-          const post = new THREE.Mesh(postBox, postSteelMat);
-          post.position.set(sx, 0.55, 0);
-          board.add(post);
-        }
-        // Box faces: +x,-x,+y,-y,+z,-z — local -z faces approaching cars
-        const face = new THREE.Mesh(boardBox, [
-          backMat, backMat, backMat, backMat, backMat, faceMat,
-        ]);
-        face.position.y = 1.44;
-        board.add(face);
-        group.add(board);
-      }
-
-      // Apex chevron sightline board on the outside of each signature corner
-      const fApex = frame(z.peakIdx);
-      const cTex = chevronTexture(insideSign(z.peakIdx));
-      const cFaceMat = new THREE.MeshStandardMaterial({
-        map: cTex,
-        emissive: 0x302b18,
-        emissiveMap: cTex,
-        emissiveIntensity: 0.22,
-        roughness: 0.44,
-        metalness: 0.05,
+    const batch = (name, geo, mat, transforms) => {
+      const mesh = new THREE.InstancedMesh(geo, mat, transforms.length);
+      mesh.name = name;
+      transforms.forEach((xf, i) => mesh.setMatrixAt(i, xf));
+      group.add(mesh);
+    };
+    if (supports.length) batch("Circuit marker supports", hardware, postSteelMat, supports);
+    for (const [key, transforms] of byDesign) {
+      const numeral = key > 1;
+      const texture = numeral ? brakeBoardTexture(key) : chevronTexture(key);
+      const mat = new THREE.MeshStandardMaterial({
+        map: texture, emissiveMap: texture, emissive: 0xffffff,
+        emissiveIntensity: 0.38, roughness: 0.64,
       });
-      const chev = new THREE.Group();
-      chev.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(fApex.side, fApex.u, fApex.t));
-      chev.position.copy(fApex.c).addScaledVector(fApex.side, out * (track.width[z.peakIdx] * 0.5 + 3.6));
-      for (const sx of [-0.80, 0.80]) {
-        const cPost = new THREE.Mesh(postBox, postSteelMat);
-        cPost.position.set(sx, 0.55, 0);
-        chev.add(cPost);
-      }
-      const cFace = new THREE.Mesh(chevBox, [
-        backMat, backMat, backMat, backMat, backMat, cFaceMat,
-      ]);
-      cFace.position.y = 1.48;
-      chev.add(cFace);
-      group.add(chev);
+      batch(numeral ? key + " m" : key > 0 ? "Turn right" : "Turn left", face, mat, transforms);
     }
   }
 

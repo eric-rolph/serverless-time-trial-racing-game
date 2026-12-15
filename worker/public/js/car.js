@@ -1,25 +1,41 @@
-// 2026 AAA Procedural Formula / Hypercar — zero external assets, Three.js r170.
-// Smooth Catmull-Rom multi-station spline-lofted monocoque & droop nosecone,
-// hourglass "Coke-bottle" undercut sidepods with recessed honeycomb radiators
-// & cooling louvers, cambered NACA airfoil multi-element front & rear wings
-// with swan-neck pylons and sculpted louvred endplates, multi-strake Venturi
-// rear diffuser, curved teardrop carbon Halo + tinted polycarbonate aero screen,
-// sculpted racing helmet with iridescent visor & HANS collar, butterfly carbon
-// F1 steering wheel with live 20 Hz 256×128 OLED telemetry & 15 RGB shift LEDs,
-// articulated double-wishbone + pushrod carbon suspension with non-spinning
-// uprights & 6-piston calipers, HDR rear LED blades / FIA rain strobe / nose
-// laser DRLs + volumetric dusk/night headlight cones, twin titanium exhausts
-// with animated plasma backfire, and beveled racing slicks on forged 10-spoke
-// concave Y-rims with glowing cross-drilled carbon-ceramic brake rotors.
-//
-// Preserves 100% compatibility with Crumple soft-body crash deformation:
-// all static bodywork meshes have unique geometries baked into group space in
-// `group.userData.bodyMeshes` BEFORE dynamic sub-groups are attached.
+// Apex AR-01 single-seater. The chassis and suspension are procedural, and
+// the rear aero and lamp clusters come from the editable Blender assembly.
+// All static meshes enter the same deformable body before the dynamic groups.
 import * as THREE from "../vendor/three.module.js";
+import { rearAero } from "./ar01-mesh.js";
 
 const CARBON_DARK = 0x13161c;
 const CYAN_HEX = 0x19e8d8;
 const TITANIUM_HEX = 0xbfc8d4;
+const SCARLET = 0xed3b31;
+
+// tools/blender/ar01.py batches by material. Give each car its own writable
+// vertices and normals, since Crumple deforms the player independently.
+function unpackAero([count, base64]) {
+  const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
+  const view = new DataView(bytes.buffer);
+  const xyz = new Float32Array(count * 3);
+  const normals = new Float32Array(count * 3);
+  const uv = new Float32Array(count * 2);
+  const index = new Uint16Array((bytes.length - count * 9) / 2);
+  let offset = 0;
+  for (let i = 0; i < count; ++i, offset += 9) {
+    for (let k = 0; k < 3; ++k) {
+      xyz[3*i+k] = view.getInt16(offset + 2*k, true) / 10000;
+      normals[3*i+k] = view.getInt8(offset + 6 + k) / 127;
+    }
+    // Oblique projection keeps carbon weave visible on fins and planes.
+    uv[2*i] = xyz[3*i] + xyz[3*i+2] * .46;
+    uv[2*i+1] = xyz[3*i+1] + xyz[3*i+2] * .78;
+  }
+  for (let i = 0; i < index.length; ++i) index[i] = view.getUint16(offset + 2*i, true);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(xyz, 3));
+  geo.setAttribute("normal", new THREE.BufferAttribute(normals, 3));
+  geo.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+  geo.setIndex(new THREE.BufferAttribute(index, 1));
+  return geo;
+}
 
 // Zero-allocation scratch math for live suspension & telemetry updates
 const _Z_AXIS = new THREE.Vector3(0, 0, 1);
@@ -162,7 +178,7 @@ function getCarbonTextures() {
 }
 
 const _liveryCache = new Map();
-function getLiveryTextures(colorHex = 0xd9483b) {
+function getLiveryTextures(colorHex = SCARLET) {
   const key = typeof colorHex === "number" ? colorHex : new THREE.Color(colorHex).getHex();
   if (_liveryCache.has(key)) return _liveryCache.get(key);
 
@@ -179,7 +195,7 @@ function getLiveryTextures(colorHex = 0xd9483b) {
   const { cv: albCv, ctx } = albRes;
   const baseCol = new THREE.Color(key);
   const darkCol = baseCol.clone().multiplyScalar(0.56);
-  const hiCol = baseCol.clone().lerp(new THREE.Color(0xffffff), 0.16);
+  const hiCol = baseCol.clone().lerp(new THREE.Color(0xffffff), 0.015);
   const css = (c) => `#${c.getHexString()}`;
 
   // 1. Rich metallic basecoat gradient across circumferential U (bottom dark -> flanks vibrant -> crown highlight)
@@ -232,7 +248,7 @@ function getLiveryTextures(colorHex = 0xd9483b) {
     ctx.stroke();
   }
 
-  // 4. Sculpted 2026 geometric motorsport livery flashes (symmetric around U = 0.50!)
+  // 4. Symmetric livery, reflected around the crown at U = 0.5
   const drawSymStrip = (pts, fill) => {
     ctx.fillStyle = fill;
     // Left half
@@ -257,71 +273,16 @@ function getLiveryTextures(colorHex = 0xd9483b) {
     ctx.fill();
   };
 
-  // Obsidian sweeping aero wedge from mid-nose back over engine cover
-  drawSymStrip([
-    [0.13, 0.06], [0.22, 0.24], [0.31, 0.56], [0.38, 0.94],
-    [0.33, 0.96], [0.23, 0.60], [0.15, 0.30], [0.11, 0.10],
-  ], "#12151c");
-
-  // Rear engine-cover dark carbon taper shroud
-  drawSymStrip([
-    [0.36, 0.68], [0.50, 0.80], [0.50, 1.00], [0.12, 1.00], [0.12, 0.72],
-  ], "#131720");
-
-  // Electric cyan razor flash running alongside obsidian wedge
-  drawSymStrip([
-    [0.215, 0.10], [0.242, 0.10], [0.340, 0.56], [0.408, 0.94],
-    [0.386, 0.95], [0.316, 0.57], [0.215, 0.10],
-  ], "#19e8d8");
-
-  // Crisp titanium-white secondary pinstripe
-  drawSymStrip([
-    [0.252, 0.12], [0.262, 0.12], [0.354, 0.56], [0.420, 0.93],
-    [0.411, 0.935], [0.344, 0.565],
-  ], "#f2f6fb");
-
-  // Center dorsal racing stripe (nose cone spine to airbox)
-  ctx.fillStyle = "#11141b";
-  ctx.fillRect(W * 0.486, H * 0.18, W * 0.028, H * 0.74);
-  ctx.fillStyle = "#19e8d8";
-  ctx.fillRect(W * 0.480, H * 0.20, W * 0.005, H * 0.70);
-  ctx.fillRect(W * 0.515, H * 0.20, W * 0.005, H * 0.70);
-
-  // 5. Crisp racing number "01" roundel on upper nose bulkhead (v ≈ 0.20 -> py ≈ 0.80*H)
-  ctx.save();
-  ctx.translate(W * 0.50, H * 0.79);
-  ctx.fillStyle = "#10141c";
-  ctx.beginPath();
-  ctx.roundRect(-52, -32, 104, 64, 10);
-  ctx.fill();
-  ctx.strokeStyle = "#19e8d8";
-  ctx.lineWidth = 3;
-  ctx.stroke();
-  ctx.fillStyle = "#f6f9fc";
-  ctx.font = "900 44px 'Segoe UI', Arial, sans-serif";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText("01", 0, 2);
-  ctx.restore();
-
-  // Clean sponsor typography along upper nose and side flanks
-  const drawText = (txt, x, y, size, color, rot = 0, skew = -0.18) => {
-    ctx.save();
-    ctx.translate(x, y);
-    ctx.rotate(rot);
-    ctx.transform(1, 0, skew, 1, 0, 0);
-    ctx.fillStyle = color;
-    ctx.font = `900 ${size}px 'Segoe UI', Arial, sans-serif`;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(txt, 0, 0);
-    ctx.restore();
-  };
-  drawText("APEX", W * 0.50, H * 0.89, 26, "#ffffff", 0, -0.14);
-  drawText("AERO-26", W * 0.23, H * 0.55, 22, "#eef4fa", -Math.PI / 2, -0.12);
-  drawText("AERO-26", W * 0.77, H * 0.55, 22, "#eef4fa", Math.PI / 2, -0.12);
-  drawText("STTR", W * 0.30, H * 0.35, 20, "#19e8d8", -Math.PI / 2, -0.12);
-  drawText("STTR", W * 0.70, H * 0.35, 20, "#19e8d8", Math.PI / 2, -0.12);
+  // Ceramic sweeps leave a red shoulder around the tapered engine cover.
+  drawSymStrip([[.12,0],[.14,0],[.21,.38],[.365,.86],[.35,1],[.12,1]], "#151921");
+  drawSymStrip([[.36,.72],[.5,.92],[.5,1],[.12,1],[.12,.86]], "#151921");
+  drawSymStrip([[.138,0],[.18,0],[.28,.42],[.403,.91],[.356,.86],[.214,.38]], "#f9f8f3");
+  drawSymStrip([[.17,.22],[.176,.22],[.28,.61],[.36,.91],[.348,.9]], "#e4352a");
+  ctx.fillStyle = "#151921";
+  ctx.fillRect(W * .484, 0, W * .032, H);
+  ctx.fillStyle = "#f9f8f3";
+  ctx.fillRect(W * .475, 0, W * .004, H);
+  ctx.fillRect(W * .521, 0, W * .004, H);
 
   // 6. Aerospace panel seams & Dzus fastener rivets (also mirrored into normal + roughness!)
   const seamLines = [
@@ -414,10 +375,54 @@ function getLiveryTextures(colorHex = 0xd9483b) {
     heights[i] += (nRnd() - 0.5) * 0.025;
   }
 
+  // Put artwork in the loft UVs. Separate colour maps share the same normal
+  // and roughness maps, so lettering sticks to the body even during impacts.
+  const paintMap = (draw) => {
+    const surface = makeCanvas(W, H);
+    if (!surface) return null;
+    const c = surface.ctx;
+    c.drawImage(albCv, 0, 0);
+    c.fillStyle = "#f9f8f3";
+    c.textAlign = "center";
+    c.textBaseline = "middle";
+    draw(c);
+    const tex = new THREE.CanvasTexture(surface.cv);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.anisotropy = 8;
+    return tex;
+  };
+  const noseMap = paintMap(c => {
+    c.translate(W * .5, H * .54);
+    // Increasing U points left when looking down at the nose from in front.
+    c.scale(-1, 1);
+    c.transform(1, 0, -.15, 1, 0, 0);
+    c.font = "900 177px Arial, sans-serif";
+    c.lineWidth = 10;
+    c.strokeStyle = "#151921";
+    c.strokeText("27", 0, 0);
+    c.fillText("27", 0, 0);
+    c.font = "900 46px Arial, sans-serif";
+    c.fillText("AR-01", 0, 105);
+  });
+  const sideMap = paintMap(c => {
+    for (const side of [-1, 1]) {
+      c.save();
+      c.translate(W * (.5 + side*.226), H * .725);
+      c.rotate(side * Math.PI / 2);
+      c.scale(1, -1);
+      c.transform(1.16, 0, -.16, 1, 0, 0);
+      c.font = "900 96px Arial, sans-serif";
+      c.lineWidth = 9;
+      c.strokeStyle = "#151921";
+      c.strokeText("APEX", 0, 0);
+      c.fillText("APEX", 0, 0);
+      c.restore();
+    }
+  });
   const map = new THREE.CanvasTexture(albCv);
   map.colorSpace = THREE.SRGBColorSpace;
   map.wrapS = THREE.RepeatWrapping;
-  map.wrapT = THREE.ClampToEdgeWrapping;
   map.anisotropy = 8;
 
   const roughnessMap = new THREE.CanvasTexture(rghRes.cv);
@@ -432,59 +437,9 @@ function getLiveryTextures(colorHex = 0xd9483b) {
     normalMap.wrapT = THREE.ClampToEdgeWrapping;
   }
 
-  const pack = { map, normalMap, roughnessMap };
+  const pack = { map, noseMap, sideMap, normalMap, roughnessMap };
   _liveryCache.set(key, pack);
   return pack;
-}
-
-let _sponsorCache = null;
-function getSponsorTexture() {
-  if (_sponsorCache !== null) return _sponsorCache;
-  const res = makeCanvas(512, 512);
-  if (!res) return null;
-  const { cv, ctx } = res;
-  const rows = [
-    ["APEX", "#f6f9fc"],
-    ["STTR", "#19e8d8"],
-    ["AERO-26", "#f6f9fc"],
-    ["BOX3D", "#19e8d8"],
-  ];
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.font = "900 84px 'Segoe UI', Arial, sans-serif";
-  for (let i = 0; i < rows.length; i++) {
-    const [word, fill] = rows[i];
-    ctx.save();
-    ctx.translate(256, 66 + i * 128);
-    ctx.transform(1, 0, -0.18, 1, 0, 0);
-    ctx.shadowColor = "rgba(0,0,0,0.55)";
-    ctx.shadowBlur = 8;
-    ctx.fillStyle = fill;
-    ctx.fillText(word, 0, 0);
-    ctx.restore();
-  }
-  const tex = new THREE.CanvasTexture(cv);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
-  _sponsorCache = tex;
-  return _sponsorCache;
-}
-
-function makeSponsorMaterial(row, opacity) {
-  const base = getSponsorTexture();
-  if (!base) return null;
-  const tex = base.clone();
-  tex.needsUpdate = true;
-  tex.repeat.set(1, 0.25);
-  tex.offset.set(0, 0.75 - row * 0.25);
-  return new THREE.MeshBasicMaterial({
-    map: tex,
-    transparent: true,
-    opacity,
-    depthWrite: false,
-    polygonOffset: true,
-    polygonOffsetFactor: -1,
-  });
 }
 
 let _tireCache = null;
@@ -513,7 +468,7 @@ function getTireTextures() {
     for (let x = 0; x < S; x++) {
       const grain = (rnd() - 0.5) * (0.14 + 0.18 * edgeDist);
       const streak = Math.sin(x * 0.06 + y * 0.7) * 0.025 + Math.sin(y * 0.22) * 0.02;
-      // Subtle F1 wear-indicator dimples along 3 lateral tracks
+      // Subtle wear-indicator dimples along 3 lateral tracks
       let dimple = 0;
       if (Math.abs(v - 0.28) < 0.015 || Math.abs(v - 0.50) < 0.015 || Math.abs(v - 0.72) < 0.015) {
         const cx = ((x % 128) - 64);
@@ -551,7 +506,7 @@ function getTireTextures() {
 
   const treadNormal = heightFieldToNormalTexture(tH, S, S, 1.4, true);
 
-  // --- 2. Polar-mapped racing slick sidewall (crisp Pirelli-style compound stripe + arched lettering!)
+  // --- 2. Polar-mapped racing slick sidewall (compound stripe and arched lettering)
   const sctx = swAlb.ctx;
   const cx = S / 2;
   const cy = S / 2;
@@ -575,7 +530,7 @@ function getTireTextures() {
   sctx.arc(cx, cy, 165, 0, Math.PI * 2);
   sctx.stroke();
 
-  // Signature 2026 Motorsport compound color arc (electric cyan + racing yellow brackets!)
+  // Paired compound marks on the outer bead.
   const drawArcBand = (radius, width, startA, endA, color) => {
     sctx.strokeStyle = color;
     sctx.lineWidth = width;
@@ -586,11 +541,11 @@ function getTireTextures() {
   };
   for (let k = 0; k < 2; k++) {
     const off = k * Math.PI;
-    drawArcBand(206, 9, off + 0.34, off + Math.PI - 0.34, "#19e8d8");
-    drawArcBand(206, 5, off - 0.24, off + 0.24, "#ffd426");
+    drawArcBand(206, 9, off + 0.34, off + Math.PI - 0.34, "#e3352c");
+    drawArcBand(206, 5, off - 0.24, off + 0.24, "#e8e6dd");
   }
 
-  // Crisp arched sidewall typography: "APEX P-ZERO" (top & bottom) + "SOFT · 305/670-18"
+  // Crisp arched sidewall typography: "APEX R27" (top & bottom) + "SOFT · 305/670-18"
   const drawCurvedText = (text, radius, centerAngle, spanPerChar, font, color) => {
     sctx.save();
     sctx.font = font;
@@ -608,8 +563,8 @@ function getTireTextures() {
     }
     sctx.restore();
   };
-  drawCurvedText("APEX  P-ZERO", 227, -Math.PI / 2, 0.088, "900 18px 'Segoe UI', Arial, sans-serif", "#eef4fa");
-  drawCurvedText("APEX  P-ZERO", 227, Math.PI / 2, 0.088, "900 18px 'Segoe UI', Arial, sans-serif", "#eef4fa");
+  drawCurvedText("APEX  R27", 227, -Math.PI / 2, 0.088, "900 18px 'Segoe UI', Arial, sans-serif", "#eef4fa");
+  drawCurvedText("APEX  R27", 227, Math.PI / 2, 0.088, "900 18px 'Segoe UI', Arial, sans-serif", "#eef4fa");
   drawCurvedText("SOFT · SLICK · 305/670-18", 187, 0, 0.060, "700 11px 'Segoe UI', Arial, sans-serif", "#a8b6c6");
   drawCurvedText("SOFT · SLICK · 305/670-18", 187, Math.PI, 0.060, "700 11px 'Segoe UI', Arial, sans-serif", "#a8b6c6");
 
@@ -1050,7 +1005,7 @@ function buildLoftedSurface(stations, radialSegs = 24, closedEnds = true) {
 
 /**
  * Build a genuine cambered NACA-style racing airfoil wing lofted along X.
- * Supports F1 gull-wing center spoon dip, swept tips, dihedral, and spanwise twist.
+ * Supports gull-wing center spoon dip, swept tips, dihedral, and spanwise twist.
  */
 function buildAirfoilWing({
   span = 1.6,
@@ -1061,7 +1016,7 @@ function buildAirfoilWing({
   aoa = 0.12,      // positive pitches nose down (downforce on front/rear)
   sweep = 0.0,     // rearward sweep at tips (-Z)
   dihedral = 0.0,
-  centerDrop = 0.0, // F1 front-wing central spoon dip
+  centerDrop = 0.0, // Front-wing central spoon dip
   twist = 0.0,
   spanSegs = 20,
   chordSegs = 16,
@@ -1150,34 +1105,6 @@ function buildAirfoilWing({
   geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
   geo.setIndex(indices);
-  geo.computeVertexNormals();
-  return geo;
-}
-
-/** Build a smoothly curved ribbon decal hugging a 3D flank path (zero floating edges). */
-function buildCurvedDecal(pts, halfH, outwardSign = 1) {
-  const n = pts.length;
-  const pos = [];
-  const uv = [];
-  const idx = [];
-  for (let i = 0; i < n; i++) {
-    const u = i / (n - 1);
-    const [x, y, z] = pts[i];
-    pos.push(x, y - halfH, z, x, y + halfH, z);
-    uv.push(u, 0, u, 1);
-  }
-  for (let i = 0; i < n - 1; i++) {
-    const a = i * 2;
-    const b = a + 1;
-    const c = a + 3;
-    const d = a + 2;
-    if (outwardSign > 0) idx.push(a, d, c, a, c, b);
-    else idx.push(a, c, d, a, b, c);
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-  geo.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
-  geo.setIndex(idx);
   geo.computeVertexNormals();
   return geo;
 }
@@ -1310,7 +1237,7 @@ function buildSlickTireGeometry(radialSegs = 36) {
       if (side) {
         // Polar planar UV centered at (0.5, 0.5), radius 0.33 -> 0.5
         const rNorm = (r / 0.331) * 0.495;
-        uvs.push(0.5 + ca * rNorm, 0.5 + sa * rNorm);
+        uvs.push(0.5 + Math.sign(x) * ca * rNorm, 0.5 + sa * rNorm);
       } else {
         uvs.push(u * 2.0, Math.max(0, Math.min(1, vTread)));
       }
@@ -1504,7 +1431,7 @@ function getWheelGeometries() {
 }
 
 /**
- * Build a 2026 AAA racing slick wheel with beveled profile, forged 10-spoke
+ * Build a racing slick wheel with beveled profile, forged 10-spoke
  * concave Y-rim, anodized center-lock nut, and glowing cross-drilled
  * carbon-ceramic brake rotor.
  * Exposes `holder.userData.setBrakeGlow(heat)` (heat 0..1, zero allocations).
@@ -1573,11 +1500,11 @@ export function buildWheel(opacity = 1) {
   });
   const spokeMesh = new THREE.Mesh(geos.spokes, spokeMat);
 
-  const nutMat = std(CYAN_HEX, {
+  const nutMat = std(0xb9a082, {
     metalness: 0.78,
     roughness: 0.22,
-    emissive: CYAN_HEX,
-    emissiveIntensity: 0.24,
+    emissive: 0x40271a,
+    emissiveIntensity: 0.12,
     envMapIntensity: 1.3,
   });
   const nutMesh = new THREE.Mesh(geos.centerNut, nutMat);
@@ -1630,13 +1557,13 @@ function createOledDisplay() {
   let lastDrawTime = -10;
   let lastKey = "";
 
-  const draw = (rpm, speedMs, gear, brake, throttle, wetness, timeSec) => {
-    if (timeSec - lastDrawTime < 0.048 && lastDrawTime >= 0) return;
-    const kmh = Math.round(Math.max(0, speedMs) * 3.6);
+  const draw = (rpm, speedMs, gear, brake, throttle, wetness, timeSec, unit = "km/h") => {
+    if (timeSec >= lastDrawTime && timeSec - lastDrawTime < 0.048) return;
+    const indicated = Math.round(Math.max(0, speedMs) * (unit === "mph" ? 2.236936 : 3.6));
     const rpmRound = Math.round(rpm / 25) * 25;
     const gearStr = gear === 0 ? "R" : gear === "N" ? "N" : String(gear ?? 1);
     const flash = rpm >= 7200 && Math.sin(timeSec * 36) > 0;
-    const key = `${gearStr}|${kmh}|${rpmRound}|${brake > 0.15 ? 1 : 0}|${throttle > 0.2 ? 1 : 0}|${wetness > 0.35 ? 1 : 0}|${flash ? 1 : 0}`;
+    const key = `${gearStr}|${indicated}|${unit}|${rpmRound}|${brake > 0.15 ? 1 : 0}|${throttle > 0.2 ? 1 : 0}|${wetness > 0.35 ? 1 : 0}|${flash ? 1 : 0}`;
     if (key === lastKey) return;
     lastKey = key;
     lastDrawTime = timeSec;
@@ -1680,13 +1607,13 @@ function createOledDisplay() {
     ctx.font = "700 11px 'Segoe UI', Arial, sans-serif";
     ctx.fillText("GEAR", 128, 114);
 
-    // Left panel: SPEED (km/h) + THR/BRK live micro-bars
+    // Left panel: SPEED + THR/BRK live micro-bars
     ctx.fillStyle = "#eef6ff";
     ctx.font = "900 30px 'Segoe UI', Arial, sans-serif";
-    ctx.fillText(String(kmh), 44, 62);
+    ctx.fillText(String(indicated), 44, 62);
     ctx.fillStyle = "#5c7d99";
     ctx.font = "700 11px 'Segoe UI', Arial, sans-serif";
-    ctx.fillText("KM/H", 44, 84);
+    ctx.fillText(unit.toUpperCase(), 44, 84);
 
     // Throttle (green) & Brake (red) micro-gauges
     ctx.fillStyle = "#101a24";
@@ -1700,7 +1627,7 @@ function createOledDisplay() {
     // Right panel: numeric RPM + mode badge
     ctx.fillStyle = rpm >= 7000 ? "#19e8ff" : "#d8e6f4";
     ctx.font = "800 22px 'Segoe UI', Arial, sans-serif";
-    ctx.fillText(String(Math.round(rpm)), 214, 60);
+    ctx.fillText(String(rpmRound), 214, 60);
     ctx.fillStyle = "#5c7d99";
     ctx.font = "700 11px 'Segoe UI', Arial, sans-serif";
     ctx.fillText("RPM", 214, 80);
@@ -1723,11 +1650,11 @@ function createOledDisplay() {
 }
 
 // ---------------------------------------------------------------------------
-// Hero 2026 Formula / Hypercar Builder
+// AR-01 chassis and driver
 // ---------------------------------------------------------------------------
 
 /**
- * Build the sculpted 2026 AAA formula/hypercar race car.
+ * Build an AR-01, optionally with static wheels and a deformable shell.
  *
  * Exposes live hooks on `group.userData`:
  *  • `bodyMeshes` — baked static bodywork meshes for Crumple crash deformation
@@ -1735,7 +1662,7 @@ function createOledDisplay() {
  *  • `updateTelemetry({ steerAngle, rpm, brake, throttle, speed, gear, wetness, timeSec, cameraMode, backfire })`
  *  • `setHeadlights(intensity)` — 0..1+ drives laser nose DRLs & volumetric headlight beams
  */
-export function buildCar(colorHex = 0xd9483b, opacity = 1, withWheels = false, deformable = false) {
+export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, deformable = false) {
   const group = new THREE.Group();
   const translucent = opacity < 1;
 
@@ -1760,11 +1687,11 @@ export function buildCar(colorHex = 0xd9483b, opacity = 1, withWheels = false, d
         normalMap: liveryTex.normalMap ?? null,
         normalScale: new THREE.Vector2(0.32, 0.32),
         roughnessMap: liveryTex.roughnessMap ?? null,
-        metalness: 0.52,
-        roughness: 0.24,
+        metalness: 0.32,
+        roughness: 1.0, // roughnessMap stores absolute values, not a multiplier
         clearcoat: 1.0,
-        clearcoatRoughness: 0.055,
-        envMapIntensity: 1.45,
+        clearcoatRoughness: 0.12,
+        envMapIntensity: 0.85,
       })
     : stdMat(colorHex, { metalness: 0.48, roughness: 0.26 });
 
@@ -1772,11 +1699,11 @@ export function buildCar(colorHex = 0xd9483b, opacity = 1, withWheels = false, d
   const paintSolid = (!translucent && typeof THREE.MeshPhysicalMaterial === "function")
     ? new THREE.MeshPhysicalMaterial({
         color: colorHex,
-        metalness: 0.52,
-        roughness: 0.22,
+        metalness: 0.32,
+        roughness: 0.25,
         clearcoat: 1.0,
-        clearcoatRoughness: 0.055,
-        envMapIntensity: 1.45,
+        clearcoatRoughness: 0.12,
+        envMapIntensity: 0.85,
       })
     : stdMat(colorHex, { metalness: 0.48, roughness: 0.26 });
 
@@ -1809,19 +1736,17 @@ export function buildCar(colorHex = 0xd9483b, opacity = 1, withWheels = false, d
         envMapIntensity: 0.9,
       });
 
-  // Electric cyan metallic motorsport accent
-  const accentMat = (!translucent && typeof THREE.MeshPhysicalMaterial === "function")
-    ? new THREE.MeshPhysicalMaterial({
-        color: CYAN_HEX,
-        metalness: 0.45,
-        roughness: 0.22,
-        clearcoat: 0.9,
-        clearcoatRoughness: 0.08,
-        emissive: CYAN_HEX,
-        emissiveIntensity: 0.28,
-        envMapIntensity: 1.25,
-      })
-    : stdMat(CYAN_HEX, { metalness: 0.45, roughness: 0.28, emissive: CYAN_HEX, emissiveIntensity: 0.25 });
+  const accentMat = stdMat(translucent ? colorHex : 0xf8f8f6, {
+    roughness: .32, metalness: .12,
+    emissive: 0xffffff, emissiveIntensity: translucent ? 0 : .12,
+  });
+  const panel = (map) => {
+    if (!map) return paintLivery;
+    const material = paintLivery.clone();
+    material.map = map;
+    return material;
+  };
+  const sidePaint = panel(liveryTex.sideMap);
 
   // Heat-blued machined titanium (exhaust pipes, fasteners, aero struts)
   const titaniumMat = stdMat(TITANIUM_HEX, {
@@ -1897,7 +1822,7 @@ export function buildCar(colorHex = 0xd9483b, opacity = 1, withWheels = false, d
   ];
   add(
     buildLoftedSurface(subdivideStations(noseCtrl, translucent ? 1 : 3), radialSegs, { front: true, back: true }),
-    paintLivery,
+    panel(liveryTex.noseMap),
   );
 
   // Sculpted carbon nose tip aero vane + pitot sensor
@@ -1981,7 +1906,7 @@ export function buildCar(colorHex = 0xd9483b, opacity = 1, withWheels = false, d
   finGeo.rotateY(-Math.PI / 2);
   add(finGeo, paintSolid);
 
-  // Electric cyan dorsal razor edge along shark fin top
+  // Ceramic dorsal razor edge along shark fin top
   const finTrim = buildExtrudedAero([
     [-0.59, 0.785],
     [-1.12, 0.735],
@@ -2020,7 +1945,7 @@ export function buildCar(colorHex = 0xd9483b, opacity = 1, withWheels = false, d
     ];
     add(
       buildLoftedSurface(subdivideStations(podCtrl, translucent ? 1 : 2), translucent ? 14 : 20, { front: false, back: true }),
-      paintLivery,
+      sidePaint,
     );
 
     // Beveled carbon air intake shroud lip + forward upper visor overbite
@@ -2041,7 +1966,7 @@ export function buildCar(colorHex = 0xd9483b, opacity = 1, withWheels = false, d
       radiatorMat,
     );
 
-    // Cyan horizontal aero flow-conditioner blade across sidepod intake
+    // Ceramic horizontal aero flow-conditioner blade across sidepod intake
     add(
       buildAirfoilWing({
         span: 0.36, chord: 0.12, thickness: 0.015, camber: -0.01, aoa: 0.06, spanSegs: 6, chordSegs: 8,
@@ -2064,7 +1989,7 @@ export function buildCar(colorHex = 0xd9483b, opacity = 1, withWheels = false, d
       );
     }
 
-    // Sculpted sidepod shoulder cyan aero accent fillet
+    // Sculpted sidepod shoulder ceramic aero accent fillet
     const streakCurve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(s * 0.68, 0.25, 0.54),
       new THREE.Vector3(s * 0.74, 0.26, 0.12),
@@ -2187,7 +2112,7 @@ export function buildCar(colorHex = 0xd9483b, opacity = 1, withWheels = false, d
     0, -0.042, 1.94,
   );
 
-  // 4c. Upper Trim Aero Flap with Cyan Trailing Accent
+  // 4c. Upper Trim Aero Flap with Ceramic Trailing Accent
   add(
     buildAirfoilWing({
       span: 1.64,
@@ -2219,6 +2144,19 @@ export function buildCar(colorHex = 0xd9483b, opacity = 1, withWheels = false, d
     fEndGeo.rotateY(-Math.PI / 2);
     add(fEndGeo, paintSolid, s * 0.892, 0, 1.95, 0, s * 0.04, -s * 0.05);
 
+    // Two ceramic stripes wrap the short endplate just ahead of the canard.
+    const cuts = [.072, .129].map((z, i) => {
+      const width = i ? .043 : .017;
+      const top = .112 - z*.35;
+      const strip = buildExtrudedAero([
+        [z,top], [z + width,top - width*.35],
+        [z + width + .074,-.129], [z + .074,-.129],
+      ], .036, .0007, 1);
+      strip.rotateY(-Math.PI / 2);
+      return strip;
+    });
+    add(buildMergedGeometry(cuts), accentMat, s * .892, 0, 1.95, 0, s * .04, -s * .05);
+
     // Swept outboard carbon diveplane / canard on front endplate
     add(
       buildAirfoilWing({
@@ -2237,124 +2175,28 @@ export function buildCar(colorHex = 0xd9483b, opacity = 1, withWheels = false, d
   }
 
   // =========================================================================
-  // 5. REAR WING: SWAN-NECK PYLONS, CAMBERED DRS AIRFOILS & LOUVRED ENDPLATES
+  // 5. Blender-built AR-01 wing, endplates, race numbers and lamp arrays
   // =========================================================================
-  // 5a. Cambered Spoon Rear Wing Mainplane (positive aoa pitches trailing edge UP for downforce!)
-  add(
-    buildAirfoilWing({
-      span: 1.46,
-      chord: 0.38,
-      tipChord: 0.34,
-      thickness: 0.036,
-      camber: -0.042,
-      aoa: 0.20,
-      centerDrop: 0.036,
-      spanSegs: 20,
-      chordSegs: 14,
-    }),
-    carbonGloss,
-    0, 0.725, -1.94,
-  );
-
-  // 5b. Upper DRS Aero Flap (clearcoat painted!)
-  add(
-    buildAirfoilWing({
-      span: 1.44,
-      chord: 0.20,
-      tipChord: 0.18,
-      thickness: 0.022,
-      camber: -0.032,
-      aoa: 0.44,
-      centerDrop: 0.018,
-      spanSegs: 18,
-      chordSegs: 12,
-    }),
-    paintSolid,
-    0, 0.822, -2.075,
-  );
-
-  // Center DRS hydraulic actuator pod atop rear wing
-  add(
-    buildLoftedSurface([
-      { z: -1.84, cy: 0.77, rx: 0.030, ryTop: 0.032, ryBot: 0.026 },
-      { z: -2.08, cy: 0.81, rx: 0.024, ryTop: 0.028, ryBot: 0.022 },
-    ], 12, true),
-    carbonGloss,
-  );
-
-  // 5c. Lower Bi-Plane Beam Wing (diffuser airflow extractor)
-  add(
-    buildAirfoilWing({
-      span: 1.24,
-      chord: 0.24,
-      tipChord: 0.20,
-      thickness: 0.022,
-      camber: -0.035,
-      aoa: 0.28,
-      spanSegs: 14,
-      chordSegs: 10,
-    }),
-    carbonGloss,
-    0, 0.455, -1.98,
-  );
-
-  // 5d. Twin Curved Swan-Neck Carbon Rear Wing Pylons (arch UP & OVER mainplane!)
-  for (const s of [-1, 1]) {
-    const swanShape = [
-      [-1.76, 0.16],
-      [-1.72, 0.54],
-      [-1.69, 0.78],
-      [-1.78, 0.815],
-      [-1.96, 0.775],
-      [-1.96, 0.720],
-      [-1.81, 0.745],
-      [-1.80, 0.52],
-      [-1.88, 0.16],
-    ];
-    const swanGeo = buildExtrudedAero(swanShape, 0.020, 0.004, 2);
-    swanGeo.rotateY(-Math.PI / 2);
-    add(swanGeo, carbonGloss, s * 0.105, 0, 0);
-  }
-
-  // 5e. Sculpted S-Curve Rear Wing Endplates + Recessed Cooling Louvers + Cyan Trim
-  for (const s of [-1, 1]) {
-    const rEndShape = [
-      [-1.72, 0.86],
-      [-2.16, 0.88],
-      [-2.17, 0.36],
-      [-1.96, 0.28],
-      [-1.80, 0.36],
-      [-1.74, 0.54],
-    ];
-    const rEndGeo = buildExtrudedAero(rEndShape, 0.024, 0.006, 2);
-    rEndGeo.rotateY(-Math.PI / 2);
-    add(rEndGeo, paintSolid, s * 0.735, 0, 0);
-
-    // Upper cyan accent strip on rear endplate edge
-    const rEdge = buildExtrudedAero([
-      [-1.73, 0.875], [-2.16, 0.895], [-2.16, 0.855], [-1.73, 0.835],
-    ], 0.028, 0.003, 1);
-    rEdge.rotateY(-Math.PI / 2);
-    add(rEdge, accentMat, s * 0.735, 0, 0);
-
-    // 4 sculpted aero vortex louver gills embedded along rear endplate flank
-    for (let lv = 0; lv < 4; lv++) {
-      const lGeo = new THREE.BoxGeometry(0.032, 0.016, 0.105);
-      add(lGeo, carbonSatin, s * 0.735, 0.66 - lv * 0.055, -1.90 - lv * 0.025, 0.36, 0, 0);
-    }
+  const aeroMaterials = {
+    scarlet: paintSolid, carbon: carbonGloss, ceramic: accentMat,
+    titanium: titaniumMat, brake: brakeLightMat, rain: rainStrobeMat,
+  };
+  for (const [key, packed] of Object.entries(rearAero)) {
+    if (translucent && (key === "ceramic" || key === "titanium")) continue;
+    add(unpackAero(packed), aeroMaterials[key]).name = "AR-01 / " + key;
   }
 
   // =========================================================================
   // 6. CURVED TEARDROP TITANIUM-CARBON HALO & AERODYNAMIC WING MIRRORS
   // =========================================================================
   const haloCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(-0.275, 0.555, -0.34),
+    new THREE.Vector3(-0.275, 0.475, -0.36),
     new THREE.Vector3(-0.345, 0.660, 0.16),
     new THREE.Vector3(-0.215, 0.715, 0.62),
     new THREE.Vector3(0.000, 0.742, 0.80),
     new THREE.Vector3(0.215, 0.715, 0.62),
     new THREE.Vector3(0.345, 0.660, 0.16),
-    new THREE.Vector3(0.275, 0.555, -0.34),
+    new THREE.Vector3(0.275, 0.475, -0.36),
   ]);
   add(new THREE.TubeGeometry(haloCurve, translucent ? 22 : 36, 0.029, 10, false), carbonGloss);
 
@@ -2362,13 +2204,13 @@ export function buildCar(colorHex = 0xd9483b, opacity = 1, withWheels = false, d
   const pillarCurve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(0, 0.742, 0.80),
     new THREE.Vector3(0, 0.585, 0.885),
-    new THREE.Vector3(0, 0.375, 0.94),
+    new THREE.Vector3(0, 0.345, 0.94),
   ]);
   const pillarGeo = new THREE.TubeGeometry(pillarCurve, 12, 0.024, 8, false);
   pillarGeo.scale(0.65, 1.0, 1.0);
   add(pillarGeo, carbonGloss);
 
-  // Subtle cyan Halo crest aero trim
+  // Subtle ceramic Halo crest aero trim
   const haloAccent = new THREE.CatmullRomCurve3([
     new THREE.Vector3(-0.18, 0.742, 0.64),
     new THREE.Vector3(0.00, 0.770, 0.805),
@@ -2380,13 +2222,13 @@ export function buildCar(colorHex = 0xd9483b, opacity = 1, withWheels = false, d
   for (const s of [-1, 1]) {
     // Primary lower stalk + outer aero stay
     const stalk1 = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(s * 0.36, 0.36, 0.52),
+      new THREE.Vector3(s * 0.308, 0.338, 0.52),
       new THREE.Vector3(s * 0.48, 0.43, 0.53),
       new THREE.Vector3(s * 0.56, 0.45, 0.52),
     ]);
     add(new THREE.TubeGeometry(stalk1, 10, 0.009, 6, false), carbonGloss);
     const stalk2 = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(s * 0.54, 0.31, 0.50),
+      new THREE.Vector3(s * 0.54, 0.272, 0.50),
       new THREE.Vector3(s * 0.56, 0.44, 0.51),
     ]);
     add(new THREE.TubeGeometry(stalk2, 8, 0.0075, 6, false), carbonGloss);
@@ -2422,19 +2264,6 @@ export function buildCar(colorHex = 0xd9483b, opacity = 1, withWheels = false, d
   }
 
   // =========================================================================
-  // 8. HDR EMISSIVE REAR LED LIGHT BLADES, FIA RAIN STROBE & LASER NOSE DRLs
-  // =========================================================================
-  // Twin vertical razor-sharp rear wing endplate LED light blades
-  for (const s of [-1, 1]) {
-    const blade = new THREE.BoxGeometry(0.028, 0.38, 0.026);
-    add(blade, brakeLightMat, s * 0.738, 0.59, -2.162);
-  }
-  // High-mount horizontal rear beam LED light bar
-  add(new THREE.BoxGeometry(0.56, 0.026, 0.028), brakeLightMat, 0, 0.455, -2.11);
-  // Central FIA rear crash-structure rain-light strobe LED array
-  add(new THREE.BoxGeometry(0.088, 0.155, 0.042), rainStrobeMat, 0, 0.115, -2.152);
-  add(new THREE.BoxGeometry(0.112, 0.180, 0.032), carbonGloss, 0, 0.115, -2.138);
-
   // Swept angular nose laser DRL eyebrow blades + twin recessed LED projector pods
   for (const s of [-1, 1]) {
     // Sleek carbon headlight intake cheek bezel
@@ -2454,39 +2283,6 @@ export function buildCar(colorHex = 0xd9483b, opacity = 1, withWheels = false, d
     const proj = new THREE.SphereGeometry(0.024, 10, 8);
     proj.scale(1.1, 0.75, 0.65);
     add(proj, projectorMat, s * 0.205, 0.148, 1.662);
-  }
-
-  // =========================================================================
-  // 9. CRISP MOTORSPORT SPONSOR DECALS (curved skin-tight & left-to-right!)
-  // =========================================================================
-  if (!translucent) {
-    const addDecal = (row, w, h, x, y, z, rx = 0, ry = 0, rz = 0) => {
-      const m = makeSponsorMaterial(row, opacity);
-      if (m) add(new THREE.PlaneGeometry(w, h), m, x, y, z, rx, ry, rz);
-    };
-    // Curved skin-tight sidepod flank decals wrapping Coke-bottle contour cleanly
-    const mLeft = makeSponsorMaterial(0, opacity);
-    if (mLeft) {
-      add(buildCurvedDecal([
-        [0.798, 0.145, 0.36],
-        [0.792, 0.135, 0.08],
-        [0.742, 0.120, -0.24],
-        [0.640, 0.100, -0.58],
-      ], 0.085, 1), mLeft);
-    }
-    const mRight = makeSponsorMaterial(1, opacity);
-    if (mRight) {
-      add(buildCurvedDecal([
-        [-0.640, 0.100, -0.58],
-        [-0.742, 0.120, -0.24],
-        [-0.792, 0.135, 0.08],
-        [-0.798, 0.145, 0.36],
-      ], 0.085, 1), mRight);
-    }
-    // Rear wing DRS flap rear face (tilted to face chase cam, reading cleanly left-to-right!)
-    addDecal(3, 1.18, 0.18, 0, 0.828, -2.142, 0.42, Math.PI, 0);
-    // Nose cone crest (hugs curved droop nose slope, upright from behind/above)
-    addDecal(2, 0.34, 0.085, 0, 0.227, 1.46, -Math.PI / 2 + 0.225, 0, Math.PI);
   }
 
   // =========================================================================
@@ -2635,16 +2431,16 @@ export function buildCar(colorHex = 0xd9483b, opacity = 1, withWheels = false, d
         })
       : stdMat(0xe8eef6, { metalness: 0.35, roughness: 0.22 });
     const helmet = new THREE.Mesh(helmetGeo, helmetMat);
-    helmet.position.set(0, 0.505, -0.145);
+    helmet.position.set(0, 0.548, -0.145);
     helmet.rotation.x = 0.08;
     driverGroup.add(helmet);
 
     // Helmet racing stripe & rear aerodynamic ducktail spoiler
     const hStripe = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.03, 0.25), paintSolid);
-    hStripe.position.set(0, 0.648, -0.155);
+    hStripe.position.set(0, 0.691, -0.155);
     driverGroup.add(hStripe);
     const hSpoil = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.022, 0.075), accentMat);
-    hSpoil.position.set(0, 0.575, -0.30);
+    hSpoil.position.set(0, 0.618, -0.30);
     hSpoil.rotation.x = 0.28;
     driverGroup.add(hSpoil);
 
@@ -2654,7 +2450,7 @@ export function buildCar(colorHex = 0xd9483b, opacity = 1, withWheels = false, d
       -Math.PI * 0.34, Math.PI * 0.68,
       Math.PI * 0.34, Math.PI * 0.23,
     );
-    visorGeo.scale(0.94, 1.0, 1.16);
+    visorGeo.scale(1.21, 1.0, .97);
     const visorMat = (!translucent && typeof THREE.MeshPhysicalMaterial === "function")
       ? new THREE.MeshPhysicalMaterial({
           color: 0x0a1c2e,
@@ -2670,22 +2466,22 @@ export function buildCar(colorHex = 0xd9483b, opacity = 1, withWheels = false, d
         })
       : stdMat(0x0c2438, { metalness: 0.9, roughness: 0.1 });
     const visor = new THREE.Mesh(visorGeo, visorMat);
-    visor.position.set(0, 0.508, -0.136);
+    visor.position.set(0, 0.551, -0.136);
     visor.rotation.y = Math.PI / 2; // center visor facing forward (+Z)
     driverGroup.add(visor);
   }
   group.add(driverGroup);
 
-  // --- C. Sculpted Cockpit F1 Butterfly Steering Wheel + 256×128 OLED + 15 RGB Shift LEDs
+  // --- C. Butterfly steering wheel + 256×128 OLED + 15 RGB Shift LEDs
   const wheelRig = new THREE.Group();
-  // Positioned cleanly inside the lower-center of cockpit view beneath the Halo!
-  wheelRig.position.set(0, 0.69, 0.72);
-  wheelRig.rotation.x = -0.34;
+  wheelRig.position.set(0, .447, .445);
+  // The screen faces the driver's eye, and the column runs down into the cowl.
+  wheelRig.rotation.x = 0.44;
 
   // Steering column shaft disappearing cleanly into forward bulkhead
-  const colShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.022, 0.36, 10), carbonSatin);
-  colShaft.rotation.x = Math.PI / 2;
-  colShaft.position.set(0, -0.01, 0.18);
+  const colShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.022, 0.39, 10), carbonSatin);
+  colShaft.rotation.x = Math.PI / 2 + .46;
+  colShaft.position.set(0, -.086, .175);
   wheelRig.add(colShaft);
 
   const steerWheel = new THREE.Group();
@@ -2773,15 +2569,59 @@ export function buildCar(colorHex = 0xd9483b, opacity = 1, withWheels = false, d
   wheelRig.add(steerWheel);
   group.add(wheelRig);
 
+  // The gauntlets ride on the grips. Connect the sleeves to their cuffs in
+  // chassis space, independently of the helmet hidden in the cockpit camera.
+  const arms = [];
+  const wrist = new THREE.Vector3();
+  if (!translucent) {
+    const fabric = stdMat(0x22252a, { metalness: 0, roughness: .93 });
+    const piping = stdMat(colorHex, { metalness: 0, roughness: .82 });
+    const sleeve = buildLoftedSurface([
+      { z: .5, cy: 0, rx: .033, ryTop: .035, ryBot: .035 },
+      { z: .38, cy: 0, rx: .039, ryTop: .041, ryBot: .041 },
+      { z: .31, cy: 0, rx: .038, ryTop: .038, ryBot: .038 },
+      { z: -.1, cy: 0, rx: .051, ryTop: .052, ryBot: .052 },
+      { z: -.5, cy: 0, rx: .059, ryTop: .056, ryBot: .052 },
+    ], 12);
+    for (const s of [-1, 1]) {
+      const arm = new THREE.Mesh(sleeve, fabric);
+      group.add(arm);
+      arms.push({ arm, s });
+      const hand = buildLoftedSurface([
+        { z: .024, cx: s*.158, cy: .006, rx: .016, ryTop: .031, ryBot: .031 },
+        { z: .005, cx: s*.166, cy: .006, rx: .026, ryTop: .046, ryBot: .046 },
+        { z: -.028, cx: s*.171, cy: .006, rx: .032, ryTop: .049, ryBot: .048 },
+        { z: -.064, cx: s*.182, cy: .002, rx: .031, ryTop: .041, ryBot: .041 },
+        { z: -.092, cx: s*.188, cy: -.005, rx: .035, ryTop: .037, ryBot: .037 },
+      ], 12);
+      const thumb = new THREE.SphereGeometry(1, 12, 8);
+      thumb.scale(.033,.017,.022);
+      thumb.rotateZ(.34*s);
+      thumb.translate(.145*s, .029, -.033);
+      steerWheel.add(new THREE.Mesh(buildMergedGeometry([hand, thumb]), fabric));
+
+      const cuff = buildLoftedSurface([
+        { z: -.063, cx: .182*s, cy: .002, rx: .033, ryTop: .043, ryBot: .043 },
+        { z: -.087, cx: .187*s, cy: -.004, rx: .037, ryTop: .039, ryBot: .039 },
+      ], 12, false);
+      const seam = new THREE.TubeGeometry(new THREE.CatmullRomCurve3([
+        new THREE.Vector3(.19*s, -.012, .012),
+        new THREE.Vector3(.202*s, .006, -.029),
+        new THREE.Vector3(.202*s, .026, -.064),
+      ]), 8, .0038, 5);
+      steerWheel.add(new THREE.Mesh(buildMergedGeometry([cuff, seam]), piping));
+    }
+  }
+
   // --- D. Articulated Double-Wishbone (True V-Triangles!) + Pushrod Carbon Suspension
-  // Plus non-spinning carbon uprights, aero brake ducts & 6-piston Brembo calipers!
+  // Plus non-spinning carbon uprights, aero brake ducts & 6-piston calipers
   const suspRigs = [];
-  if (!withWheels) {
+  if (!translucent || !withWheels) {
     const suspGroup = new THREE.Group();
     // Aero-oval carbon wishbone blade (unit length along +Z)
-    const wishboneGeo = new THREE.CylinderGeometry(0.011, 0.012, 1, 8);
-    wishboneGeo.scale(1.25, 0.62, 1.0);
+    const wishboneGeo = new THREE.CylinderGeometry(0.013, 0.015, 1, 8);
     wishboneGeo.rotateX(Math.PI / 2);
+    wishboneGeo.scale(1.25, 0.78, 1.0);
 
     // Circular carbon pushrod (unit length along +Z)
     const pushrodGeo = new THREE.CylinderGeometry(0.009, 0.009, 1, 8);
@@ -3000,11 +2840,22 @@ export function buildCar(colorHex = 0xd9483b, opacity = 1, withWheels = false, d
     gear = 1,
     wetness = 0,
     timeSec = 0,
+    unit = "km/h",
     cameraMode = "chase",
     backfire = 0,
   } = {}) => {
-    // CRITICAL BUG FIX: negative sign so +steerAngle left turn rotates wheel CCW left in cockpit!
+    // The elevated cockpit eye needs a matching instrument position. For
+    // outside views keep the top of the wheel below the seated driver's visor.
+    const cockpit = cameraMode === "cockpit";
+    wheelRig.position.set(0, cockpit ? .636 : .447, cockpit ? .65 : .445);
+    // Positive left lock rotates counterclockwise from the driver's seat.
     steerWheel.rotation.z = -steerAngle * 3.2;
+    for (let i = 0; i < arms.length; ++i) {
+      const { arm, s } = arms[i];
+      wrist.set(s*.188, -.005, -.08).applyQuaternion(steerWheel.quaternion)
+        .applyQuaternion(wheelRig.quaternion).add(wheelRig.position);
+      orientRod(arm, s*.201, .315, .007, wrist.x, wrist.y, wrist.z);
+    }
 
     // Steer front non-spinning brake calipers & aero ducts smoothly with front wheel lock
     for (let i = 0; i < suspRigs.length; i++) {
@@ -3012,7 +2863,7 @@ export function buildCar(colorHex = 0xd9483b, opacity = 1, withWheels = false, d
     }
 
     // Hide driver helmet & shoulders in cockpit view so camera never clips
-    driverGroup.visible = cameraMode !== "cockpit";
+    driverGroup.visible = !cockpit;
 
     if (translucent) return;
 
@@ -3025,10 +2876,10 @@ export function buildCar(colorHex = 0xd9483b, opacity = 1, withWheels = false, d
 
     // Throttled ~20 Hz live 256×128 OLED telemetry canvas update
     if (oled) {
-      oled.draw(rpm, speed, gear, brake, throttle, wetness, timeSec);
+      oled.draw(rpm, speed, gear, brake, throttle, wetness, timeSec, unit);
     }
 
-    // HDR Rear LED light blades & FIA wet-weather rain strobe
+    // Rear brake arrays and wet-weather rain strobe
     const brakeGlow = 0.85 + brake * 5.2;
     const rainPulse = wetness > 0.35 ? (Math.sin(timeSec * 20) > 0 ? 4.6 : 0.55) : 0.0;
     brakeLightMat.emissiveIntensity = brakeGlow;
@@ -3072,12 +2923,14 @@ export function buildCar(colorHex = 0xd9483b, opacity = 1, withWheels = false, d
 
   // --- G. Static Wheels for Ghost Car (`withWheels = true`)
   if (withWheels) {
+    // Static settle from vehicle.c, expressed in the lowered visual frame.
     const wheelCoords = [
-      [-0.84, -0.15, 1.30],
-      [0.84, -0.15, 1.30],
-      [-0.84, -0.15, -1.30],
-      [0.84, -0.15, -1.30],
+      [-0.84, 0.02627, 1.30],
+      [0.84, 0.02627, 1.30],
+      [-0.84, 0.03690, -1.30],
+      [0.84, 0.03690, -1.30],
     ];
+    group.userData.updateSuspension(wheelCoords.map(([x, y, z]) => ({ x, y, z })));
     for (const [wx, wy, wz] of wheelCoords) {
       const w = buildWheel(opacity);
       w.position.set(wx, wy, wz);
@@ -3085,5 +2938,7 @@ export function buildCar(colorHex = 0xd9483b, opacity = 1, withWheels = false, d
     }
   }
 
+  // Position the articulated driver before the first telemetry sample.
+  group.userData.updateTelemetry();
   return group;
 }

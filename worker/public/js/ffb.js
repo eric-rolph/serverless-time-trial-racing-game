@@ -86,6 +86,14 @@ export class FanatecFFB {
     this.send([(SLOT << 4) | 0x1, 0x08, u16 & 0xff, (u16 >> 8) & 0xff, 0x00, 0x00, 0x01]).catch(() => {});
   }
 
+  // Bypass the rate limiter when losing focus. A hidden tab may never
+  // receive another animation frame on which to release the wheel.
+  neutral() {
+    this.smoothed = 0;
+    this.lastSent = -Infinity;
+    this.update(0, 0);
+  }
+
   async stop() {
     try {
       await this.send([(SLOT << 4) | 0x3, 0x00, 0x80, 0x80, 0x00, 0x00, 0x01]); // disable slot

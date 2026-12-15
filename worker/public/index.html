@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b1019'/%3E%3Cpath d='M6 23 L16 6 L26 23 H21 L16 14 L11 23 Z' fill='%2322e0d0'/%3E%3C/svg%3E">
-<title>Serverless Time Trial — 2026 Apex Edition</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b1019'/%3E%3Cpath d='M6 23 L16 6 L26 23 H21 L16 14 L11 23 Z' fill='%23ff4337'/%3E%3C/svg%3E">
+<title>APEX | Time trial</title>
 <style>
   /* APEX type: Titillium Web for UI/labels, JetBrains Mono for every number
      (vendored woff2 — no CDN at runtime). */
@@ -19,239 +19,138 @@
   @font-face { font-family: "JetBrains Mono"; font-style: normal; font-weight: 700; font-display: swap;
                src: url("vendor/fonts/jetbrains-mono-latin-700-normal.woff2") format("woff2"); }
 
-  /* 2026 Motorsport Broadcast HUD: clean unboxed floating typography with crisp
-     optical halos + sleek precision telemetry bars and zero bulky card clutter. */
-  :root {
-    --ink: #f5f8fc;
-    --muted: #cfd9e6;
-    --faint: #98a6b8;
-    --accent: #22e0d0;
-    --crimson: #ff3b30;
-    --delta-session: #c084ff;
-    --delta-pb: #34e082;
-    --delta-off: #ffd038;
-    --good: #7ce8a8;
-    --bad: #ff7a7a;
-    --mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
-    --halo: 0 1px 2px rgba(0,0,0,.96), 0 2px 10px rgba(0,0,0,.82), 0 0 18px rgba(0,0,0,.55);
-  }
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #070a10; color: var(--ink);
-               font-family: "Titillium Web", system-ui, "Segoe UI", sans-serif; font-variant-numeric: tabular-nums; }
-  #gl { position: fixed; inset: 0; display: block; }
-
-  .hud { position: fixed; text-shadow: var(--halo); pointer-events: none; user-select: none; }
-  #board, #nameWrap, #sectors, #tireTemps, #quickBar { pointer-events: auto; }
-
-  /* --- top-left live session pill (camera / weather / assist badges) --- */
-  #quickBar { top: 16px; left: 18px; display: flex; align-items: center; gap: 6px; font-size: 10px;
-              letter-spacing: .16em; text-transform: uppercase; }
-  .pill { background: rgba(8,12,20,.46); border: 1px solid rgba(255,255,255,.12);
-          backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
-          border-radius: 999px; padding: 3px 10px; color: var(--muted); cursor: pointer;
-          transition: border-color .15s, color .15s, background .15s; }
-  .pill:hover { border-color: rgba(34,224,208,.55); color: var(--ink); background: rgba(12,18,30,.68); }
-  .pill b { color: var(--ink); font-weight: 700; margin-left: 3px; }
-  .pill.active { border-color: rgba(34,224,208,.5); color: var(--accent); }
-
-  /* --- timing stack: delta (hero) > lap time > speed + gear > rpm > sectors --- */
-  #hud { top: 14px; left: 50%; transform: translateX(-50%); text-align: center; }
-  #delta { font-family: var(--mono); font-size: 46px; font-weight: 700; line-height: 1; min-height: 46px; letter-spacing: .01em; }
-  #delta.ahead-session { color: var(--delta-session); }
-  #delta.ahead-pb { color: var(--delta-pb); }
-  #delta.behind { color: var(--delta-off); }
-  #deltaBar { position: relative; width: 236px; height: 4px; margin: 4px auto 0;
-              background: rgba(233,237,244,.14); border-radius: 2px; display: none; overflow: hidden; }
-  #deltaBar::after { content: ""; position: absolute; left: 50%; top: 0; bottom: 0; width: 1px;
-                     background: rgba(233,237,244,.65); }
-  #deltaBarFill { position: absolute; top: 0; bottom: 0; left: 50%; width: 0; border-radius: 2px; }
-  #deltaLabel { font-size: 10px; letter-spacing: .2em; text-transform: uppercase;
-                color: var(--faint); min-height: 13px; margin-top: 2px; }
-  #lapTime { font-family: var(--mono); font-size: 32px; font-weight: 700; margin-top: 1px; letter-spacing: .02em; }
-  #speedRow { font-size: 15px; color: var(--muted); display: inline-flex; align-items: baseline; gap: 3px; }
-  #speedRow #speed { font-family: var(--mono); font-size: 20px; font-weight: 700; color: var(--ink); }
-  #speedRow .unit { font-size: 10px; letter-spacing: .12em; text-transform: uppercase; color: var(--faint); }
-
-  /* --- drivetrain (ABI 1.4): gear numeral + F1-style segmented RPM bar --- */
-  #gear { font-family: var(--mono); font-size: 30px; font-weight: 700; color: var(--accent);
-          margin-right: 10px; line-height: 1; display: none; }
-  #shiftMode { font-size: 9px; letter-spacing: .2em; text-transform: uppercase;
-               color: var(--faint); margin-left: 10px; display: none; }
-  #rpmBar { position: relative; width: 176px; height: 5px; margin: 5px auto 0;
-            background: rgba(233,237,244,.14); border-radius: 3px; display: none; overflow: hidden; }
-  #rpmFill { position: absolute; left: 0; top: 0; bottom: 0; width: 0;
-             border-radius: inherit;
-             background: linear-gradient(90deg, #34e082 0%, #c8e838 58%, #ff8c28 82%, #ff3b30 94%, #22e0d0 100%);
-             transition: width 30ms linear; }
-  #rpmBar.shift #rpmFill { background: var(--accent); box-shadow: 0 0 12px var(--accent); animation: shiftPulse .12s infinite; }
-  @keyframes shiftPulse { 0%, 49% { opacity: 1; } 50%, 100% { opacity: .35; } }
-  #rpmTick { position: absolute; top: 0; bottom: 0; left: 93.75%; width: 1.5px;
-             background: rgba(255,255,255,.78); }
-
-  #assistFlags { display: flex; justify-content: center; gap: 6px; margin-top: 4px; min-height: 14px; }
-  .aflag { font-family: var(--mono); font-size: 9px; font-weight: 700; letter-spacing: .14em;
-           padding: 1px 6px; border-radius: 3px; opacity: 0; transition: opacity .1s;
-           background: rgba(8,12,20,.65); border: 1px solid currentColor; }
-  .aflag.on { opacity: 1; }
-  #flagTc { color: #ffd038; }
-  #flagAbs { color: #ff6b52; }
-  #flagStab { color: #22e0d0; }
-
-  #lapInfo { margin-top: 5px; font-size: 12.5px; color: var(--muted); }
-  #lapInfo .lbl { font-size: 9px; letter-spacing: .16em; color: var(--faint); }
-  #lapInfo .val { font-family: var(--mono); }
-  #lapInfo .accent { color: var(--accent); }
-
-  /* Sector small multiples */
-  #sectors { display: flex; gap: 3px; width: 248px; height: 4px; margin: 7px auto 0; }
-  .sector { border-radius: 2px; background: rgba(233,237,244,.16); min-width: 8px; }
-  .sector.done   { background: #cfd8e6; }
-  .sector.faster { background: var(--delta-pb); box-shadow: 0 0 8px rgba(52,224,130,.5); }
-  .sector.slower { background: var(--delta-off); }
-  #sectorNote { margin-top: 4px; font-family: var(--mono); font-size: 11px; min-height: 13px; color: var(--muted); }
-  #sectorNote.faster { color: var(--delta-pb); }
-  #sectorNote.slower { color: var(--delta-off); }
-
-  /* --- leaderboard --- */
-  #board { top: 14px; right: 16px; text-align: right; max-width: 274px;
-           padding: 8px 12px; border-radius: 10px;
-           background: linear-gradient(135deg, rgba(7,11,18,.42), rgba(7,11,18,.62));
-           border: 1px solid rgba(255,255,255,.09); backdrop-filter: blur(6px); }
-  #board .caps { font-size: 9.5px; letter-spacing: .24em; text-transform: uppercase;
-                 color: var(--faint); margin-bottom: 5px; }
-  #entries { list-style: none; margin: 0; padding: 0; font-size: 12.5px; color: var(--muted); }
-  #entries li { margin: 3px 0; white-space: nowrap; }
-  #entries .rank { color: var(--faint); font-size: 10px; margin-right: 5px; }
-  #entries .t { font-family: var(--mono); color: var(--ink); }
-  #entries .t.accent { color: var(--accent); }
-  button.race { background: none; border: none; padding: 0 0 0 4px; cursor: pointer;
-                color: var(--faint); font-size: 10px; text-shadow: var(--halo); }
-  button.race:hover { color: var(--ink); }
-  #board .reset { font-size: 9px; letter-spacing: .18em; text-transform: uppercase;
-                  color: var(--faint); margin: -3px 0 6px; }
-  #entries li[data-i] { cursor: pointer; position: relative; }
-  #entries li[data-i]:hover::before { content: "race ▸"; position: absolute; right: 100%; top: 2px;
-                  margin-right: 10px; font-size: 9px; letter-spacing: .18em; text-transform: uppercase;
-                  color: var(--muted); text-shadow: var(--halo); white-space: nowrap; }
-  #entries li.you { font-weight: 700; color: var(--ink);
-                    border-left: 2px solid var(--accent); padding-left: 8px; }
-
-  /* --- tire temps glyph --- */
-  #tireTemps { left: 24px; bottom: 258px; width: 36px; height: 60px; display: none; }
-  #tireTemps .chassis { position: absolute; left: 9px; top: 3px; width: 16px; height: 52px;
-                        border: 1px solid rgba(233,237,244,.34);
-                        border-radius: 8px 8px 5px 5px / 12px 12px 6px 6px; }
-  #tireTemps .wheel { position: absolute; width: 9px; height: 15px; border-radius: 3px;
-                      background: #566; box-shadow: 0 1px 4px rgba(0,0,0,.7); }
-  #tireTemps .fl { left: 0; top: 7px; }  #tireTemps .fr { right: 0; top: 7px; }
-  #tireTemps .rl { left: 0; bottom: 5px; } #tireTemps .rr { right: 0; bottom: 5px; }
-
-  #damage { left: 24px; bottom: 322px; width: 42px; text-align: center; font-family: var(--mono);
-            font-size: 10px; letter-spacing: .12em; color: var(--muted); display: none; }
-
-  #map { left: 14px; bottom: 14px; }
-  #map canvas { display: block; filter: drop-shadow(0 2px 10px rgba(0,0,0,.65)); }
-
-  #telemetryWrap { right: 14px; bottom: 44px; }
-  #telemetryWrap canvas { display: block; filter: drop-shadow(0 2px 8px rgba(0,0,0,.7)); }
-
-  #status { bottom: 40px; left: 50%; transform: translateX(-50%); font-size: 13.5px;
-            text-align: center; max-width: 680px; }
-  #status .ok { color: var(--good); } #status .bad { color: var(--bad); } #status .info { color: #7fd3ff; }
-  #keys { bottom: 12px; left: 50%; transform: translateX(-50%); font-size: 10.5px;
-          color: var(--faint); white-space: nowrap; }
-  kbd { color: #d5dfec; font-weight: 600; font-size: 10.5px; font-family: inherit; }
-
-  #nameWrap { right: 18px; bottom: 14px; }
-  #name { background: transparent; border: none; border-bottom: 1px solid rgba(233,237,244,.26);
-          color: var(--ink); padding: 2px; width: 136px; font-size: 12px; text-align: right;
-          font-family: inherit; text-shadow: var(--halo); outline: none; }
-  #name::placeholder { color: var(--faint); }
-  #name:focus { border-bottom-color: var(--accent); }
-
-  #countdown { position: fixed; top: 38%; left: 50%; transform: translate(-50%,-50%);
-               font-family: var(--mono); font-size: 112px; font-weight: 700; color: #f6f9ff;
-               pointer-events: none; text-align: center; max-width: 82vw;
-               text-shadow: 0 3px 10px rgba(0,0,0,.78), 0 0 46px rgba(34,224,208,.28); }
-
-  /* --- config / setup modal --- */
-  .panel { position: fixed; background: rgba(9,13,21,.91); border: 1px solid rgba(120,148,188,.26);
-           border-radius: 12px; padding: 14px 18px; backdrop-filter: blur(14px);
-           -webkit-backdrop-filter: blur(14px); box-shadow: 0 22px 60px rgba(0,0,0,.68); }
-  #config { top: 50%; left: 50%; transform: translate(-50%,-50%); display: none; width: 420px;
-            z-index: 20; max-height: 88vh; overflow-y: auto; }
-  #config h3 { margin: 4px 0 8px; font-size: 12.5px; letter-spacing: .16em; text-transform: uppercase;
-               color: var(--accent); }
-  #config .row { display: flex; align-items: center; gap: 8px; margin: 6px 0; font-size: 12.5px; }
-  #config .row label { width: 84px; color: var(--ink); flex-shrink: 0; }
-  #config .row .chk { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; font-size: 12px; color: var(--muted); }
-  #config .row .chk input { accent-color: var(--accent); }
-  #config .assist-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 12px; margin: 4px 0 8px 0; }
-  #config meter { flex: 1; }
-  #config kbd { background: #182233; border: 1px solid #33425f; border-radius: 4px; padding: 0 5px; }
-  #config hr { border: none; border-top: 1px solid rgba(120,148,188,.2); margin: 10px 0; }
-  .sub { font-size: 11.5px; color: var(--muted); text-transform: none; letter-spacing: 0; font-weight: 400; }
-  button { background: #1c2b44; color: #e4eeff; border: 1px solid #364b6e; border-radius: 6px;
-           padding: 4px 10px; cursor: pointer; font-size: 12px; font-family: inherit; }
-  button:hover { background: #273c5f; border-color: rgba(34,224,208,.5); }
+  @font-face { font-family: Barlow; font-weight: 800; font-style: italic; font-display: swap;
+               src: url("vendor/fonts/barlow-condensed-latin-800-italic.woff2") format("woff2"); }
 </style>
+<link rel="stylesheet" href="session.css">
 </head>
-<body>
-<canvas id="gl"></canvas>
-
-<div id="quickBar" class="hud">
-  <span class="pill" id="btnCam" title="Cycle camera seat (C)">CAM<b id="camTag">CHASE</b></span>
-  <span class="pill" id="btnLight" title="Cycle lighting & weather (L)">ENV<b id="envTag">AUTO</b></span>
-  <span class="pill active" id="btnSetup" title="Controls, Assists & Graphics (I)">SETUP <b>I</b></span>
-</div>
-
-<div id="hud" class="hud">
-  <div id="delta"></div>
-  <div id="deltaBar"><span id="deltaBarFill"></span></div>
-  <div id="deltaLabel"></div>
-  <div id="lapTime">0:00.000</div>
-  <div id="speedRow"><span id="gear"></span><span id="speed">0</span><span class="unit">km/h</span><span id="shiftMode"></span></div>
-  <div id="rpmBar"><span id="rpmFill"></span><span id="rpmTick"></span></div>
-  <div id="assistFlags">
-    <span class="aflag" id="flagTc">TC</span>
-    <span class="aflag" id="flagAbs">ABS</span>
-    <span class="aflag" id="flagStab">STAB</span>
+<body class="loading">
+<canvas id="gl" aria-hidden="true"></canvas>
+<svg id="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <symbol id="flag" viewBox="0 0 24 24"><path d="M4 22V3c6-4 10 4 17 0v12c-7 4-11-4-17 0"/><path fill="currentColor" stroke="none" d="M4 3h5v4H4zm5 4 6 1v4l-6-1zm6-3h6v4h-6zM4 11h5v3l-5 1zm11 1h6v3l-6 1z"/></symbol>
+  <symbol id="driver" viewBox="0 0 24 24"><path d="M2 13a10 10 0 1 1 19 4l-6 3H3z"/><path d="m3 10 12 1 1 3-13 1"/><circle cx="17" cy="10" r="1"/></symbol>
+  <symbol id="tune" viewBox="0 0 24 24"><path d="M3 7h4m6 0h8M3 17h10m6 0h2"/><circle cx="10" cy="7" r="3"/><circle cx="16" cy="17" r="3"/></symbol>
+  <symbol id="sound" viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3zM16 8q4 4 0 8M19 5q7 7 0 14"/></symbol>
+  <symbol id="muted" viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3zM16 9l6 6m0-6-6 6"/></symbol>
+  <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/></symbol>
+  <symbol id="lens" viewBox="0 0 24 24"><path d="M2 7h5l2-3h6l2 3h5v13H2z"/><circle cx="12" cy="13" r="4"/></symbol>
+  <symbol id="trans" viewBox="0 0 24 24"><path d="M5 4v16m7-16v16m7-16v8H5"/><path stroke-width="4" d="M5 4h0m7 0h0m7 0h0M5 20h0m7 0h0"/></symbol>
+  <symbol id="next" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+  <symbol id="return" viewBox="0 0 24 24"><path d="M20 5v10H4l5-5m-5 5 5 5"/></symbol>
+  <symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="14" r="8"/><path d="M12 14l3-4M9 2h6m-3 0v4m8 0-2 2"/></symbol>
+</svg>
+<main id="grid">
+  <header>
+    <svg class="wordmark" viewBox="0 0 223 40" role="img" aria-label="Apex">
+      <path fill="#ff4337" d="M0 38 27 2h10L10 38zm15 0L42 2h10L25 38z"/>
+      <path fill="currentColor" fill-rule="evenodd" d="m31 38 30-36h15l6 36H69l-.8-7H51l-5 7zm27-15h9L66 12zm26 15 9-36h32q10 0 8 10l-2 8q-2 8-11 8H99l-2.5 10zm17-19h17l2-8h-17zm30 19 9-36h39l-2.5 9H150l-1 4.5h23l-2 8.5h-23l-1.3 5H173l-2.5 9zm41 0 23-19-11-17h15l6 10 11-10h7v6l-13 11 12 19h-15l-7-11-13 11z"/>
+    </svg>
+    <nav aria-label="Session">
+      <button id="trialTab" aria-pressed="true">Time trial</button>
+      <button id="boardTab" aria-pressed="false">Standings</button>
+    </nav>
+    <div class="tools">
+      <label id="nameWrap"><svg class="icon"><use href="#driver"/></svg><input type="text" id="name" aria-label="Driver name" placeholder="Driver name" maxlength="24" autocomplete="off"></label>
+      <button id="mute" aria-label="Mute sound" title="Sound (M)"><svg class="icon"><use id="speaker" href="#sound"/></svg></button>
+      <button id="btnSetup" title="Driver setup (I)" aria-label="Driver setup"><svg class="icon"><use href="#tune"/></svg><span>Setup</span></button>
+    </div>
+  </header>
+  <section id="event">
+    <div class="eyeline"><svg class="icon"><use href="#flag"/></svg><span id="series">Weekly circuit</span></div>
+    <h1 id="trackName"></h1>
+    <div id="stats"><span id="distance"></span><span id="turns"></span><span id="gates"></span></div>
+    <svg id="layout" viewBox="0 0 255 164" role="img" aria-label="Circuit layout and split points">
+      <path id="course"/><path id="firstSector"/><g id="markers"></g>
+    </svg>
+    <div id="pbLine"><svg class="icon"><use href="#clock"/></svg>Personal best <b id="gridBest">—</b></div>
+  </section>
+  <section id="board" hidden>
+    <h2 class="caps">Standings</h2>
+    <ol id="entries"><li class="sub">Loading times…</li></ol>
+    <p id="ghostHelp">Select a driver to race their ghost.</p>
+    <button id="ownGhost">Use personal best</button>
+  </section>
+  <div id="vehicle">
+    <span class="number">27</span><div><b>Apex AR-01</b><small>Formula single-seater</small></div>
+    <div class="switch"><button id="prev" aria-label="Previous car angle"><svg class="icon"><use href="#next"/></svg></button><button id="nextAngle" aria-label="Next car angle"><svg class="icon"><use href="#next"/></svg></button></div>
   </div>
-  <div id="lapInfo">
-    <span class="lbl">BEST</span> <span id="bestVal" class="val accent">—</span>
-    <span class="lbl" style="margin-left:10px">LAST</span> <span id="lastVal" class="val">—</span>
+  <footer>
+    <div id="options">
+      <button id="btnLight" title="Cycle lighting (L). Weather is visual only."><svg class="icon"><use href="#sun"/></svg><span>Lighting<b id="envTag">Golden hour</b></span><svg class="arrow"><use href="#next"/></svg></button>
+      <button id="btnCam" title="Cycle camera (C)"><svg class="icon"><use href="#lens"/></svg><span>Camera<b id="camTag">Chase</b></span><svg class="arrow"><use href="#next"/></svg></button>
+      <button id="btnShift" title="Switch transmission (G)"><svg class="icon"><use href="#trans"/></svg><span>Gearbox<b id="gearTag">Automatic</b></span><svg class="arrow"><use href="#next"/></svg></button>
+    </div>
+    <button class="primary" id="drive" disabled>Drive<svg class="icon"><use href="#return"/></svg></button>
+  </footer>
+</main>
+<div id="race">
+  <div id="timing" class="hud">
+    <div class="lapTop"><span id="lapLabel">Lap time</span><span id="sectorId">S1</span></div>
+    <div id="lapTime">0:00.000</div>
+    <div id="sectors"></div>
+    <div id="lapInfo">
+      <span class="lbl">Best</span> <span id="bestVal" class="val accent">—</span>
+      <span class="lbl">Last</span> <span id="lastVal" class="val">—</span>
+    </div>
+    <div id="sectorNote"></div>
   </div>
-  <div id="sectors"></div>
-  <div id="sectorNote"></div>
+  <div id="comparison" class="hud">
+    <div id="delta"></div>
+    <div id="deltaBar"><span id="deltaBarFill"></span></div>
+    <div id="deltaLabel"></div>
+  </div>
+  <div id="quickBar" class="hud">
+    <button id="raceCam" aria-label="Cycle camera"><svg class="icon"><use href="#lens"/></svg></button>
+    <button id="restart" aria-label="Restart lap">Restart <kbd>R</kbd></button>
+    <button id="pause">Menu <kbd>Esc</kbd></button>
+  </div>
+  <div id="hud" class="hud">
+    <div id="assistFlags">
+      <span class="aflag" id="flagTc">TC</span><span class="aflag" id="flagAbs">ABS</span><span class="aflag" id="flagStab">STAB</span>
+      <span id="damage"></span>
+    </div>
+    <div id="rpmBar"><span id="rpmFill"></span><span id="rpmTick"></span></div>
+    <div id="speedRow"><span id="gear"></span><span id="speed">0</span><span class="unit">km/h</span></div>
+    <div id="revRow"><span id="shiftMode"></span><span id="revs"></span></div>
+    <div class="pedal">Brake<i><b id="braking"></b><em id="refBrake"></em></i></div>
+    <div class="pedal">Throttle<i><b id="gas"></b><em id="refGas"></em></i></div>
+  </div>
+  <div id="tireTemps" class="hud">
+    <span class="chassis"></span>
+    <span class="wheel fl"></span><span class="wheel fr"></span>
+    <span class="wheel rl"></span><span class="wheel rr"></span>
+  </div>
+  <div id="map" class="hud"><canvas id="minimap" width="220" height="220"></canvas></div>
+  <div id="telemetryWrap" class="hud"><canvas id="telemetryCanvas" width="310" height="112"></canvas></div>
+  <div id="touch"><button data-key="KeyA" aria-label="Left">◀</button><button data-key="KeyD" aria-label="Right">▶</button>
+    <button data-key="KeyQ" aria-label="Downshift">−</button><button data-key="KeyE" aria-label="Upshift">+</button>
+    <button data-key="KeyS">Brake</button><button data-key="KeyW">Gas</button></div>
+  <div id="countdown" style="display:none"></div>
 </div>
-
-<div id="board" class="hud">
-  <div class="caps">leaderboard</div>
-  <ol id="entries"><li class="sub">loading…</li></ol>
-</div>
-
-<div id="tireTemps" class="hud">
-  <span class="chassis"></span>
-  <span class="wheel fl"></span><span class="wheel fr"></span>
-  <span class="wheel rl"></span><span class="wheel rr"></span>
-</div>
-
-<div id="damage" class="hud"></div>
-
-<div id="map" class="hud"><canvas id="minimap" width="220" height="220"></canvas></div>
-
-<div id="telemetryWrap" class="hud"><canvas id="telemetryCanvas" width="310" height="112"></canvas></div>
-
-<div id="status" class="hud"><span class="info" id="statusText">loading physics…</span></div>
-
-<div id="keys" class="hud">
-  <kbd>A D</kbd>/<kbd>← →</kbd> steer · <kbd>W</kbd>/<kbd>↑</kbd> throttle · <kbd>S</kbd>/<kbd>↓</kbd> brake · <kbd>Q</kbd>/<kbd>E</kbd> gears · <kbd>G</kbd> auto ·
-  <kbd>R</kbd> restart · <kbd>C</kbd> camera · <kbd>L</kbd> weather · <kbd>M</kbd> mute · <kbd>T</kbd> telemetry · <kbd>I</kbd> controls
-</div>
-
-<div id="nameWrap" class="hud"><input type="text" id="name" placeholder="driver name" maxlength="24"></div>
-
-<div id="config" class="panel">
-  <h3>KEYBOARD &amp; DRIVING ASSISTS <span class="sub">(replay-honest shaping before quantization)</span></h3>
+<div id="status" role="status"><span class="info" id="statusText">Loading circuit…</span></div>
+<dialog id="menu" class="panel">
+  <h2 id="verdict">Paused</h2>
+  <div id="result"></div>
+  <div class="actions">
+    <button id="resume" class="primary">Resume</button><button id="again">Restart lap</button>
+    <button id="returnGrid">Leave track</button><button id="export">Export CSV</button>
+  </div>
+  <p id="response" role="status"></p>
+</dialog>
+<dialog id="config" class="panel" aria-label="Setup">
+  <div class="panelTitle"><h2>Driver setup</h2><button id="dismiss" aria-label="Close setup">×</button></div>
+  <p id="keys"><kbd>W</kbd> Throttle &nbsp; <kbd>S</kbd> Brake &nbsp; <kbd>A</kbd> <kbd>D</kbd> Steer &nbsp; <kbd>Space</kbd> Handbrake<br>
+    <kbd>C</kbd> Camera &nbsp; <kbd>L</kbd> Lighting &nbsp; <kbd>T</kbd> Telemetry &nbsp; <kbd>X</kbd> CSV &nbsp; <kbd>M</kbd> Sound<br>
+    <kbd>R</kbd> Restart &nbsp; <kbd>Esc</kbd> Session menu &nbsp; <kbd>I</kbd> Setup</p>
+  <h3>View</h3>
+  <div class="row"><label for="resolution">Render scale</label><input id="resolution" type="range" min="50" max="150" step="10" value="100"><output id="scaleText">100%</output></div>
+  <div class="row"><label for="cockpitFov">Cockpit FOV</label><input type="range" id="cockpitFov" min="40" max="85" step="1" value="62"><output id="fovText">62°</output></div>
+  <div class="row"><label for="cameraLock">Stable view</label><input type="checkbox" id="cameraLock" checked><span class="sub">Fixed field of view and reduced head motion</span></div>
+  <div class="row"><label for="showTelemetry">Telemetry</label><input type="checkbox" id="showTelemetry"><span class="sub">Live input traces and G-force meter</span></div>
+  <div class="row"><label for="showGhost">Ghost car</label><input type="checkbox" id="showGhost" checked><span class="sub">White pedal ticks compare inputs at the same distance.</span></div>
+  <div class="row"><label for="units">Speed</label><select id="units"><option value="km/h">km/h</option><option value="mph">mph</option></select><span class="sub">Rain and lighting are visual only.</span></div>
+  <hr>
+  <h3>Keyboard &amp; driving assists</h3>
   <div class="row">
     <label class="chk" style="width:auto"><input type="checkbox" id="kbAssist" checked> <span>Enable Keyboard Assist</span></label>
     <span class="sub" style="margin-left:auto">A/← Left · D/→ Right</span>
@@ -270,9 +169,9 @@
   <div class="row"><label>gearbox</label>
     <label class="chk" style="width:auto"><input type="checkbox" id="autoGear" checked>
     <span class="sub">automatic (<kbd>G</kbd>) · manual <kbd>Q</kbd>/<kbd>E</kbd> (pad LB/RB)</span></label></div>
-  <div class="row"><label>graphics</label>
+  <div class="row"><label for="postFx">Graphics</label>
     <label class="chk" style="width:auto"><input type="checkbox" id="postFx" checked>
-    <span class="sub">2026 HDR Bloom + AgX Filmic Post-Processing</span></label></div>
+    <span class="sub">HDR bloom and filmic tone mapping</span></label></div>
   <hr>
   <h3>WHEEL / PEDAL RIG CALIBRATION <span class="sub">(wiggle each USB device once first)</span></h3>
   <div class="row" style="align-items:flex-start"><label>devices</label>
@@ -305,10 +204,7 @@
   <div class="row"><label>invert</label><input type="checkbox" id="ffbInvert">
     <label style="width:auto">torque</label><meter id="mFfb" min="-1" max="1" value="0" style="flex:1"></meter></div>
   <div class="row" style="justify-content:flex-end;margin-top:10px"><button id="closeConfig">close (I)</button></div>
-</div>
-
-<div id="countdown" style="display:none"></div>
-
+</dialog>
 <script type="module" src="js/app.js"></script>
 </body>
 </html>

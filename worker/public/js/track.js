@@ -90,6 +90,78 @@ export function smoothedCurvature(track, smooth = KERB_SMOOTH) {
   return kappa;
 }
 
+// Driver references are visual only. Keep the tighter, physics-matched KERB_KAPPA
+// threshold for rumble strips. A fast unkerbed bend can still need braking boards.
+export function circuitGuide(track, kappa = smoothedCurvature(track)) {
+  const n = track.S;
+  const distance = new Float64Array(n + 1);
+  for (let i = 0; i < n; i++) {
+    const a = track.center[i], b = track.center[(i + 1) % n];
+    distance[i + 1] = distance[i] + Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+  }
+  const length = distance[n];
+  const turns = [], boards = [];
+  const brake = new Float32Array(n);
+  const lineOff = new Float32Array(n);
+  // A positive XZ heading change turns to the driver's right. The rendering
+  // frame's lateral axis (up cross tangent) points LEFT.
+  const side = Float32Array.from(kappa, k => -Math.max(-1, Math.min(1, k / 0.02)));
+  const bend = k => Math.abs(k) >= 0.006 ? Math.sign(k) : 0;
+  for (let start = 0; start < n; start++) {
+    const direction = bend(kappa[start]);
+    if (!direction || bend(kappa[(start + n - 1) % n]) === direction) continue;
+    let angle = 0, peak = 0, peakIdx = start, count = 0;
+    while (count < n) {
+      const i = (start + count) % n;
+      if (bend(kappa[i]) !== direction) break;
+      const curvature = Math.abs(kappa[i]);
+      if (curvature > peak) { peak = curvature; peakIdx = i; }
+      angle += curvature * (distance[i + 1] - distance[i]);
+      count++;
+    }
+    if (peak < 0.01 || angle < 0.30) continue;
+    turns.push({ start, peak, peakIdx, direction });
+
+    // Walk the actual approach, including over the finish line. Stop before
+    // the preceding turn so a chicane never has a countdown through its first leg.
+    const severity = Math.min(1, peak / 0.026);
+    const approach = 45 + 78 * severity;
+    let back = 0, nextBoard = 50;
+    for (let step = 1; step < n && back < 150; step++) {
+      const i = (start - step + n) % n;
+      if (bend(kappa[i])) break;
+      const ds = distance[i + 1] - distance[i];
+      back += ds;
+      if (back >= nextBoard && ds > 0) {
+        // Fractional stations keep the distance accurate on hills and variable spacing.
+        boards.push({ start, direction, index: i, fraction: (back - nextBoard) / ds, meters: nextBoard });
+        nextBoard += 50;
+      }
+      if (back > approach) continue;
+      const phase = back / approach;
+      side[i] += direction * severity * 0.82 * Math.sin(Math.PI * phase);
+      brake[i] = severity * Math.sin(Math.PI * (0.25 + phase * 0.75)) ** 2;
+    }
+    // Carry fading trail-braking wear up to the apex, then open toward the exit.
+    const toPeak = (peakIdx - start + n) % n;
+    for (let j = 0; j < toPeak; j++) {
+      brake[(start + j) % n] = severity * 0.5 * (1 - j / toPeak);
+    }
+    for (let j = 0; j < 24; j++) {
+      const i = (start + count + j) % n;
+      if (bend(kappa[i])) break;
+      side[i] += direction * severity * 0.45 * Math.sin(Math.PI * j / 24);
+    }
+  }
+  // A triangular filter keeps the transition across the road continuous.
+  for (let i = 0; i < n; i++) {
+    let sum = 0;
+    for (let j = -8; j <= 8; j++) sum += (9 - Math.abs(j)) * side[(i + j + n) % n];
+    lineOff[i] = Math.max(-1, Math.min(1, sum / 81)) * Math.max(0, track.width[i] / 2 - 1.55);
+  }
+  return { length, distance, turns, boards, brake, lineOff };
+}
+
 // ---------------------------------------------------------------------------
 // Fast deterministic tileable noise & Sobel normal helpers
 // ---------------------------------------------------------------------------
@@ -323,7 +395,7 @@ function asphaltPBRMaps() {
           const w = 1 - dist / (widthR + 0.8);
           const idx = wy + ((ix + dx) & mask);
           if (w > tarMask[idx]) tarMask[idx] = w;
-          height[idx] -= w * 0.16; // recessed crack channel with raised sealant rim
+          height[idx] -= w * 0.065;
         }
       }
     }
@@ -333,7 +405,7 @@ function asphaltPBRMaps() {
     const wobble = Math.round(Math.sin((x / N) * Math.PI * 6) * 1.2);
     for (let dy = -2; dy <= 2; dy++) {
       const yy = ((N >> 1) + dy + wobble) & mask;
-      const w = (1 - Math.abs(dy) / 2.6) * 0.65;
+      const w = (1 - Math.abs(dy) / 2.6) * 0.35;
       const idx = yy * N + x;
       if (w > tarMask[idx]) tarMask[idx] = w;
       height[idx] -= w * 0.12;
@@ -355,10 +427,6 @@ function asphaltPBRMaps() {
 
   for (let y = 0; y < N; y++) {
     const vNorm = y / N;
-    // Dual longitudinal wheel-track compaction bands + subtle paver roller sheen
-    const laneWear =
-      Math.exp(-Math.pow((vNorm - 0.31) / 0.105, 2)) +
-      Math.exp(-Math.pow((vNorm - 0.69) / 0.105, 2));
     const edgeLighten = Math.pow(Math.min(1, Math.abs(vNorm - 0.5) * 2.05), 3.0) * 11;
     const rowOff = y * N;
     for (let x = 0; x < N; x++) {
@@ -368,9 +436,9 @@ function asphaltPBRMaps() {
       const tar = tarMask[idx];
 
       // Deep realistic charcoal race-grade basalt tarmac (never flat gray)
-      let baseLum = 56 + (h - 0.32) * 52 + tint * 34 - laneWear * 9 + edgeLighten;
+      let baseLum = 54 + (h - 0.32) * 52 + tint * 34 + edgeLighten;
       // Sealed tar veins are rich dark glossy bitumen
-      baseLum = baseLum * (1 - tar * 0.58) + 20 * (tar * 0.58);
+      baseLum = baseLum * (1 - tar * 0.34) + 20 * (tar * 0.34);
       const rCol = Math.max(16, Math.min(220, baseLum * 0.97 + tint * 5));
       const gCol = Math.max(18, Math.min(225, baseLum * 1.00 + 2));
       const bCol = Math.max(21, Math.min(235, baseLum * 1.06 + 5 - tint * 3));
@@ -382,7 +450,7 @@ function asphaltPBRMaps() {
       dMap[o + 3] = 255;
 
       // Roughness: stone crowns ~0.72, porous binder ~0.94, wheel tracks smoother, tar veins glossy (~0.36)
-      let rough = 228 - (h - 0.45) * 72 - laneWear * 26;
+      let rough = 224 - (h - 0.45) * 72;
       rough = rough * (1 - tar * 0.62) + 92 * (tar * 0.62);
       const rByte = Math.max(78, Math.min(252, Math.round(rough)));
       dRough[o] = dRough[o + 1] = dRough[o + 2] = rByte;
@@ -760,10 +828,10 @@ function gridBoxTexture() {
 // ---------------------------------------------------------------------------
 
 const ASPHALT_VERT_PARS = /* glsl */ `
-attribute vec3 aRoadData;
+attribute vec4 aRoadData;
 varying vec3 vWorldPos;
 varying vec2 vRoadUv;
-varying vec3 vRoadData;
+varying vec4 vRoadData;
 `;
 
 const ASPHALT_VERT_BODY = /* glsl */ `
@@ -778,7 +846,7 @@ uniform float uTime;
 uniform sampler2D uPuddleMap;
 varying vec3 vWorldPos;
 varying vec2 vRoadUv;
-varying vec3 vRoadData;
+varying vec4 vRoadData;
 
 float apexHash21( vec2 p ) {
   p = fract( p * vec2( 234.34, 435.345 ) );
@@ -802,7 +870,7 @@ vec2 apexRainRipples( vec2 wp, float t ) {
     vec2 d = f - offset;
     float dist = length( d );
     float rad = phase * 0.46;
-    float env = ( 1.0 - phase ) * smoothstep( 0.0, 0.08, phase ) * smoothstep( 0.48, 0.14, dist );
+    float env = ( 1.0 - phase ) * smoothstep( 0.0, 0.08, phase ) * ( 1.0 - smoothstep( 0.14, 0.48, dist ) );
     float ring = sin( ( dist - rad ) * 44.0 ) * exp( -abs( dist - rad ) * 17.0 ) * env;
     slope += ( d / ( dist + 0.002 ) ) * ( ring * 0.16 );
   }
@@ -827,10 +895,15 @@ float apexMarbles = clamp( vRoadData.z, 0.0, 1.0 );
 float apexPatch = ( apexMacro.g - 0.5 ) * 0.24 + ( apexMed.g - 0.5 ) * 0.12 + ( apexFine.g - 0.5 ) * 0.05;
 diffuseColor.rgb *= ( 1.0 + apexPatch );
 
-// Compacted vulcanized rubber racing line + longitudinal braking-zone lockup streaks
-float apexStreakTex = texture2D( uPuddleMap, vec2( vRoadUv.x * 0.12, vRoadUv.y * 5.2 ) ).b;
-float apexBrakeStreak = apexBrake * smoothstep( 0.30, 0.84, apexStreakTex ) * 0.48;
-float apexRubAmt = clamp( apexRubber * 0.38 + apexBrakeStreak * 0.30, 0.0, 0.56 );
+// Signed distance in metres keeps both tyre paths at a constant spacing through
+// width changes. Fade fine detail in the distance to avoid shimmering.
+float apexLine = vRoadData.w;
+float apexStreakTex = texture2D( uPuddleMap, vec2( vRoadUv.x * 0.12, apexLine * 0.54 ) ).b;
+float apexTire = abs( abs( apexLine + ( apexMed.b - 0.5 ) * 0.22 ) - 0.78 );
+float apexBands = ( 1.0 - smoothstep( 0.08, 0.52, apexTire ) )
+  * ( 1.0 - smoothstep( 42.0, 106.0, length( vViewPosition ) ) );
+float apexRubAmt = clamp( apexRubber * 0.55 + apexBands * ( 0.12 + apexBrake * 0.58 )
+  * ( 0.40 + apexStreakTex ), 0.0, 0.90 );
 diffuseColor.rgb = mix( diffuseColor.rgb, diffuseColor.rgb * vec3( 0.44, 0.46, 0.50 ), apexRubAmt );
 
 // Compatible with both direct updateSurface(wetness, timeSec) and legacy lighting.js roughness drive
@@ -873,7 +946,7 @@ const ASPHALT_FRAG_NORMAL = /* glsl */ `
 vec2 apexRippleSlope = vec2( 0.0 );
 #ifdef USE_NORMALMAP_TANGENTSPACE
   if ( apexPuddle > 0.01 ) {
-    float apexRipFade = smoothstep( 58.0, 7.0, length( vViewPosition ) );
+    float apexRipFade = 1.0 - smoothstep( 7.0, 58.0, length( vViewPosition ) );
     apexRippleSlope = apexRainRipples( vWorldPos.xz, uTime ) * apexPuddle * apexRipFade;
     vec3 apexWaterN = normalize( nonPerturbedNormal + tbn[ 0 ] * apexRippleSlope.x + tbn[ 1 ] * apexRippleSlope.y );
     normal = normalize( mix( normal, apexWaterN, apexPuddle * 0.94 ) );
@@ -981,66 +1054,32 @@ export function buildTrackMeshes(track) {
   group.userData.grassMat = grassMat;
   group.userData.grassTex = turfTex;
 
-  // ---- Compute racing-line lateral offsets & heavy braking-zone intensities
-  const lineOff = new Float32Array(n);
-  {
-    const offs = new Float32Array(n);
-    for (let i = 0; i < n; i++) {
-      const u = v3(track.up[i]), t = v3(track.tangent[i]);
-      const side = new THREE.Vector3().crossVectors(u, t).normalize();
-      const t2 = v3(track.tangent[(i + 1) % n]);
-      const inside = Math.sign(t2.sub(t).dot(side)) || 1;
-      const pull = Math.min(1, Math.abs(kappa[i]) / 0.02);
-      offs[i] = inside * pull * (track.width[i] * 0.5 - 2.0);
-    }
-    for (let i = 0; i < n; i++) {
-      let sum = 0;
-      for (let k = -8; k <= 8; k++) sum += offs[(i + k + n) % n];
-      lineOff[i] = sum / 17;
-    }
-  }
-
-  const brake = new Float32Array(n);
-  {
-    const LOOK = 14;
-    for (let i = 0; i < n; i++) {
-      for (let d = 0; d <= LOOK; d++) {
-        if (Math.abs(kappa[(i + d) % n]) > KERB_KAPPA) {
-          brake[i] = 1 - d / (LOOK + 2);
-          break;
-        }
-      }
-    }
-    const sm = new Float32Array(n);
-    for (let i = 0; i < n; i++) {
-      let sum = 0;
-      for (let k = -3; k <= 3; k++) sum += brake[(i + k + n) % n];
-      sm[i] = sum / 7;
-    }
-    brake.set(sm);
-  }
+  const { brake, lineOff, distance } = circuitGuide(track, kappa);
 
   // ---- High-res 11-row drivable PBR asphalt ribbon (matches physics parabolic crown)
-  // Bakes aRoadData = (rubberGroove, brakeZone, edgeMarbles) directly into PBR shader!
+  // aRoadData = (rubber groove, braking intensity, edge marbles, line offset in m).
   const ROWS = [-1, -0.86, -0.68, -0.48, -0.25, 0, 0.25, 0.48, 0.68, 0.86, 1];
   const roadH = (f) => 0.005 - 0.025 * f * f;
   const R = ROWS.length;
-  const pos = new Float32Array(n * R * 3);
-  const uvs = new Float32Array(n * R * 2);
-  const roadData = new Float32Array(n * R * 3);
-  let arc = 0;
-  for (let i = 0; i < n; i++) {
+  // Duplicate the first cross section at the end. Wrapping the last triangle
+  // directly to UV zero compresses every texture repeat onto the finish line.
+  const pos = new Float32Array((n + 1) * R * 3);
+  const uvs = new Float32Array((n + 1) * R * 2);
+  const roadData = new Float32Array((n + 1) * R * 4);
+  const repeats = Math.round(distance[n] / 6);
+  for (let station = 0; station <= n; station++) {
+    const i = station % n;
     const c = v3(track.center[i]), u = v3(track.up[i]), t = v3(track.tangent[i]);
     const side = new THREE.Vector3().crossVectors(u, t).normalize();
     const half = track.width[i] * 0.5;
-    const uAlong = arc / 6;
+    const uAlong = repeats * (distance[station] / distance[n]);
     const bVal = brake[i];
     const grooveW = 1.45 * (1 + 0.42 * bVal);
     for (let r = 0; r < R; r++) {
       const f = ROWS[r];
       const lat = f * half;
       const p = c.clone().addScaledVector(side, lat).addScaledVector(u, roadH(f));
-      const vIdx = i * R + r;
+      const vIdx = station * R + r;
       pos.set([p.x, p.y, p.z], vIdx * 3);
       uvs.set([uAlong, (f + 1) * 0.5], vIdx * 2);
 
@@ -1057,13 +1096,12 @@ export function buildTrackMeshes(track) {
       const nearEdge = Math.max(0, Math.min(1, (Math.abs(f) - 0.56) / 0.38));
       const offLine = Math.max(0, Math.min(1, (Math.abs(dLine) - 1.55) / 1.8));
       const marbles = nearEdge * offLine;
-      roadData.set([rub, brk, marbles], vIdx * 3);
+      roadData.set([rub, brk, marbles, dLine], vIdx * 4);
     }
-    arc += 2.5;
   }
   const idx = [];
   for (let i = 0; i < n; i++) {
-    const j = (i + 1) % n;
+    const j = i + 1;
     for (let r = 0; r < R - 1; r++) {
       const a = i * R + r, b = i * R + r + 1, c2 = j * R + r, d = j * R + r + 1;
       // CCW from +up: (c2 - a) x (b - a) = (+t) x (+side) = +up
@@ -1073,9 +1111,17 @@ export function buildTrackMeshes(track) {
   const ribbonGeo = new THREE.BufferGeometry();
   ribbonGeo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
   ribbonGeo.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
-  ribbonGeo.setAttribute("aRoadData", new THREE.BufferAttribute(roadData, 3));
+  ribbonGeo.setAttribute("aRoadData", new THREE.BufferAttribute(roadData, 4));
   ribbonGeo.setIndex(idx);
   ribbonGeo.computeVertexNormals();
+  const normals = ribbonGeo.attributes.normal;
+  for (let r = 0; r < R; r++) {
+    const last = n * R + r;
+    const avg = new THREE.Vector3().fromBufferAttribute(normals, r)
+      .add(new THREE.Vector3().fromBufferAttribute(normals, last)).normalize();
+    normals.setXYZ(r, avg.x, avg.y, avg.z);
+    normals.setXYZ(last, avg.x, avg.y, avg.z);
+  }
 
   const pbrMaps = asphaltPBRMaps();
   const asphaltUniforms = {
@@ -1125,7 +1171,7 @@ export function buildTrackMeshes(track) {
   const stripIdxPos = [];
   const stripIdxNeg = [];
   for (let i = 0; i < n; i++) {
-    const j = (i + 1) % n;
+    const j = i + 1;
     stripIdxPos.push(2 * i, 2 * j, 2 * i + 1, 2 * j, 2 * j + 1, 2 * i + 1);
     stripIdxNeg.push(2 * i, 2 * i + 1, 2 * j, 2 * j, 2 * i + 1, 2 * j + 1);
   }
@@ -1146,9 +1192,10 @@ export function buildTrackMeshes(track) {
     side: THREE.DoubleSide,
   });
   for (const sign of [-1, 1]) {
-    const ep = new Float32Array(n * 2 * 3);
-    const euv = new Float32Array(n * 2 * 2);
-    for (let i = 0; i < n; i++) {
+    const ep = new Float32Array((n + 1) * 2 * 3);
+    const euv = new Float32Array((n + 1) * 2 * 2);
+    for (let station = 0; station <= n; station++) {
+      const i = station % n;
       const c = v3(track.center[i]), u = v3(track.up[i]), t = v3(track.tangent[i]);
       const side = new THREE.Vector3().crossVectors(u, t).normalize();
       const half = track.width[i] * 0.5;
@@ -1156,11 +1203,11 @@ export function buildTrackMeshes(track) {
       const latB = sign * (half - 0.02);
       const pA = c.clone().addScaledVector(side, latA).addScaledVector(u, roadH(latA / half) + 0.011);
       const pB = c.clone().addScaledVector(side, latB).addScaledVector(u, roadH(latB / half) + 0.011);
-      ep.set([pA.x, pA.y, pA.z], i * 6);
-      ep.set([pB.x, pB.y, pB.z], i * 6 + 3);
-      const uLen = (i * 2.5) / 5.0;
-      euv.set([uLen, 0], i * 4);
-      euv.set([uLen, 1], i * 4 + 2);
+      ep.set([pA.x, pA.y, pA.z], station * 6);
+      ep.set([pB.x, pB.y, pB.z], station * 6 + 3);
+      const uLen = Math.round(distance[n] / 5) * distance[station] / distance[n];
+      euv.set([uLen, 0], station * 4);
+      euv.set([uLen, 1], station * 4 + 2);
     }
     const eg = new THREE.BufferGeometry();
     eg.setAttribute("position", new THREE.BufferAttribute(ep, 3));
@@ -1173,25 +1220,22 @@ export function buildTrackMeshes(track) {
     group.add(em);
   }
 
-  // Subtle dashed outer concrete verge rumble blocks on non-kerb straight sections
+  // Narrow unpainted asphalt margin. Follow the actual slope from the road
+  // edge to the shoulder instead of suspending flat blocks above the grass.
   {
     const vp = [], vuv = [], vidx = [];
     for (const sign of [-1, 1]) {
-      for (let i = 0; i < n; i += 2) {
+      for (let i = 0; i < n; i++) {
         const j = (i + 1) % n;
         if (Math.abs(kappa[i]) > KERB_KAPPA * 0.85 || Math.abs(kappa[j]) > KERB_KAPPA * 0.85) continue;
-        // Skip right over start/finish grid area for clean pit-straight look
-        if (i < 4 || i > n - 18) continue;
         const vb = vp.length / 3;
         for (const s of [i, j]) {
-          const c = v3(track.center[s]), u = v3(track.up[s]), t = v3(track.tangent[s]);
-          const sd = new THREE.Vector3().crossVectors(u, t).normalize();
-          const half = track.width[s] * 0.5;
-          const p0 = c.clone().addScaledVector(sd, sign * (half + 0.02)).addScaledVector(u, roadH(1) + 0.008);
-          const p1 = c.clone().addScaledVector(sd, sign * (half + 0.42)).addScaledVector(u, roadH(1) + 0.016);
+          const p0 = new THREE.Vector3().fromArray(pos, (s * R + (sign > 0 ? R - 1 : 0)) * 3);
+          const outer = new THREE.Vector3().fromArray(terrainVerts, (s * 4 + (sign > 0 ? 3 : 0)) * 3);
+          const p1 = p0.clone().lerp(outer, 0.23 / 8);
           vp.push(p0.x, p0.y, p0.z, p1.x, p1.y, p1.z);
         }
-        vuv.push(0, 0, 0, 1, 1, 0, 1, 1);
+        vuv.push(0, 0, 0, 0.05, 0.5, 0, 0.5, 0.05);
         if (sign > 0) vidx.push(vb, vb + 2, vb + 1, vb + 2, vb + 3, vb + 1);
         else vidx.push(vb, vb + 1, vb + 2, vb + 2, vb + 1, vb + 3);
       }
@@ -1203,7 +1247,8 @@ export function buildTrackMeshes(track) {
       vg.setIndex(vidx);
       vg.computeVertexNormals();
       const vergeMat = new THREE.MeshStandardMaterial({
-        color: 0x6f767f,
+        color: 0xc2bdb1,
+        map: pbrMaps.map,
         roughness: 0.86,
         metalness: 0.02,
         side: THREE.DoubleSide,
@@ -1439,25 +1484,25 @@ export class Minimap {
     this.map = (p) => [offX + (p[0] - minX) * scale, offY + (p[2] - minZ) * scale];
 
     // Precompute projected circuit points + start/finish perpendicular tick
-    this._pts = track.center.map((c) => this.map(c));
-    this._cpPts = track.checkpoints.map((cp) => this._pts[cp]);
-    const p0 = this._pts[0];
-    const p1 = this._pts[1 % this._pts.length];
+    const pts = track.center.map((c) => this.map(c));
+    this._cpPts = track.checkpoints.map((cp) => pts[cp]);
+    const p0 = pts[0];
+    const p1 = pts[1 % pts.length];
     const dx = p1[0] - p0[0], dy = p1[1] - p0[1];
     const len = Math.hypot(dx, dy) || 1;
-    this._sfNx = -dy / len;
-    this._sfNy = dx / len;
-  }
-
-  draw(carPos, checkpointMask, ghostPos = null) {
-    const { ctx, trail, _pts, _cpPts } = this;
-    ctx.clearRect(0, 0, this.w, this.h);
+    const nx = -dy / len, ny = dx / len;
+    // Rasterize the immutable road once. A weekly circuit has over a thousand
+    // samples and only checkpoint states, vehicles and the tail change per frame.
+    this.base = document.createElement("canvas");
+    this.base.width = this.w;
+    this.base.height = this.h;
+    const ctx = this.base.getContext("2d");
     ctx.lineCap = ctx.lineJoin = "round";
 
     // Build closed circuit path once
     ctx.beginPath();
-    for (let i = 0; i < _pts.length; i++) {
-      const pt = _pts[i];
+    for (let i = 0; i < pts.length; i++) {
+      const pt = pts[i];
       if (i === 0) ctx.moveTo(pt[0], pt[1]);
       else ctx.lineTo(pt[0], pt[1]);
     }
@@ -1475,8 +1520,7 @@ export class Minimap {
     ctx.stroke();
 
     // Checkered FIA Start/Finish tick perpendicular to circuit
-    const s0 = _pts[0];
-    const nx = this._sfNx, ny = this._sfNy;
+    const s0 = pts[0];
     ctx.lineCap = "butt";
     ctx.strokeStyle = "#0b1018";
     ctx.lineWidth = 4.2;
@@ -1495,7 +1539,13 @@ export class Minimap {
       ctx.lineTo(s0[0] + nx * b, s0[1] + ny * b);
       ctx.stroke();
     }
-    ctx.lineCap = "round";
+  }
+
+  draw(carPos, checkpointMask, ghostPos = null) {
+    const { ctx, trail, _cpPts } = this;
+    ctx.clearRect(0, 0, this.w, this.h);
+    ctx.drawImage(this.base, 0, 0);
+    ctx.lineCap = ctx.lineJoin = "round";
 
     // Sector checkpoint markers
     for (let k = 0; k < _cpPts.length; k++) {
@@ -1515,7 +1565,7 @@ export class Minimap {
     const now = performance.now();
     const tail = trail[trail.length - 1];
     if (tail && Math.hypot(cx - tail[0], cy - tail[1]) > 25) trail.length = 0;
-    if (!tail || now - tail[2] > 45) trail.push([cx, cy, now]);
+    if (!trail.length || now - tail[2] > 45) trail.push([cx, cy, now]);
     while (trail.length && now - trail[0][2] > 2000) trail.shift();
 
     for (let i = 1; i < trail.length; i++) {

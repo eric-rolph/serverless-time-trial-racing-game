@@ -7,11 +7,41 @@
 
 Edge-authoritative asynchronous sim racing. You race alone against the clock (or any leaderboard ghost) in the browser or native Rust client; a Cloudflare Worker at the edge decides whether your lap was physically real — by re-simulating it through the exact same WebAssembly physics binary.
 
-![APEX 2026 Golden Hour — HDR AgX Filmic pipeline, spline-lofted F1 hypercar, FIA start gantry & pit complex, 1024px PBR asphalt](docs/assets/apex-golden.jpg)
+![Apex AR-01 at the Summit Crest practice grid](docs/assets/apex-grid.jpg)
 
-| Wet Puddles & 3D Rain | Night HDR Bloom & Headlights | Cockpit Halo & Live OLED Wheel |
-|---|---|---|
-| ![Wet basalt tarmac with standing puddles and 3D rain streaks](docs/assets/apex-wet.jpg) | ![Night circuit with starfield, stadium floodlights, LED headlights and tire smoke](docs/assets/apex-night.jpg) | ![Cockpit view with woven carbon Halo, 15 RGB shift LEDs and live 20 Hz OLED telemetry display](docs/assets/apex-cockpit.jpg) |
+## Drive the browser build locally
+
+With Node.js 20 or newer and a WebGL 2 browser, double-click **Play Practice.cmd** on Windows or run the following from the repository root.
+
+```sh
+node tools/practice.mjs --open
+```
+
+The launcher serves only on the loopback interface. When both `worker/assets/track.bin` and `worker/assets/sim.wasm` are present, practice works offline. A clean checkout fetches both from the public referee at startup. Practice does not upload laps or require a Cloudflare account. Personal bests belong to a browser profile, port and circuit. Keep the same port when returning to a previous lap.
+
+Choose **Drive**, press **Enter**, or apply throttle. Use **W/S** to accelerate and brake, **A/D** to steer, **C** for the camera, **I** for setup, **Esc** for the session menu and **R** to restart. Touch controls appear on coarse-pointer devices. Setup includes cockpit field of view, render scale, metric or imperial speed, a fixed lens, and controls for telemetry, assists and ghost visibility.
+
+| Approaching a bend | Cockpit | Rain | Night |
+|---|---|---|---|
+| ![Chase view](docs/assets/apex-golden.jpg) | ![AR-01 cockpit](docs/assets/apex-cockpit.jpg) | ![Braking boards in rain](docs/assets/apex-wet.jpg) | ![Start straight at night](docs/assets/apex-night.jpg) |
+
+### Review a lap
+
+The white ticks on the pedal bars show reference inputs at the same distance. Hiding the ghost keeps the timing reference active. A clean finish shows sector times against earlier sector records. Drag the cursor across the speed and brake graph or use the arrow keys to compare a point on the circuit with your reference. The dotted lines show the previous personal best or the chosen leaderboard driver. **X** exports CSV data in metric units.
+
+![Comparing speed and brake pressure against a saved lap](docs/assets/apex-analysis.jpg)
+
+### Edit the AR-01
+
+The original number 27 single-seater combines the procedural chassis in `worker/public/js/car.js` with a Blender rear assembly. Edit [AR-01.blend](tools/blender/AR-01.blend) and save it, then run the exporter from the repository root. It bakes six material groups into the checked-in browser module. The game needs no Blender installation at runtime.
+
+```sh
+uv run --python 3.13 --with bpy==5.3.1 tools/blender/ar01.py --export-only
+```
+
+The exporter uses the saved Blender file. The optional `--rebuild` flag replaces it with the procedural source. Keep custom edits backed up before using that flag.
+
+The browser derives each fictional venue name from the circuit hash. The map, length and sector boundaries come from the track file. Turn counts, braking boards and visible rubber buildup use curvature estimates. Weather and the added perimeter fencing are visual effects. This browser update leaves the physics binary, referee protocol and native renderer unchanged.
 
 ## Architecture
 
@@ -34,7 +64,7 @@ Every Monday at 00:00 UTC, a GitHub Actions workflow generates a fresh seeded v2
 ## Highlights
 
 - **Deterministic Vehicle Dynamics (`physics/`):** 400 Hz chassis + 1600 Hz quarter-car unsprung suspension, N=16 discretized brush contact patch with continuous Stribeck progressive-sliding friction transition, emergent pneumatic trail & combined-slip friction circle, 2-node tire thermal model with track conduction, kinematic camber/toe, anti-roll bars, slip relaxation length ODE, 6-speed sequential gearbox with viscous LSD & downshift rev-match shock, speed-squared aero downforce, analytic C1 road surface, and deterministic soft-body crash damage.
-- **2026 Browser PBR & HDR Post-Processing Engine (`worker/public/`):** Zero-CDN WebGL2 Three.js client with a 7-pass HDR Dual Kawase Bloom + AgX Filmic tone-mapping & speed-reactive chromatic dispersion pipeline (`postprocess.js`), Rayleigh/Mie atmospheric sky + drifting cirrus/cumulus clouds + night Milky Way starfield + texel-snapped `2048²` shadows (`lighting.js`), 1024px multi-scale basalt PBR asphalt with dynamic wet-puddle & raindrop-ripple GLSL shader + 3D chamfered sawtooth FIA kerbs (`track.js`), architectural pit complex, neon FIA timing tower, cantilevered grandstands & digital marshal LED panels (`ambience.js`), spline-lofted clearcoat F1 hypercar with 2×2 twill carbon Halo, live 20 Hz OLED steering wheel + 15 RGB shift LEDs, cross-drilled glowing carbon-ceramic rotors & articulated double-wishbones (`car.js`), plus feathered tire-tread skidmarks, volumetric smoke/gravel/spray, kerb titanium sparks, automatic exhaust backfire pops, and 3D rain streaks (`effects.js`).
+- **2026 Browser PBR & HDR Post-Processing Engine (`worker/public/`):** Zero-CDN WebGL2 Three.js client with a 7-pass HDR Dual Kawase Bloom + AgX Filmic tone-mapping & speed-reactive chromatic dispersion pipeline (`postprocess.js`), Rayleigh/Mie atmospheric sky + drifting cirrus/cumulus clouds + night Milky Way starfield + texel-snapped `2048²` shadows (`lighting.js`), 1024px multi-scale basalt PBR asphalt with dynamic wet-puddle & raindrop-ripple GLSL shader + 3D chamfered sawtooth kerbs (`track.js`), architectural pit complex, circuit information tower, cantilevered grandstands & digital marshal LED panels (`ambience.js`), Apex AR-01 single-seater with 2×2 twill carbon Halo, live 20 Hz OLED steering wheel + 15 RGB shift LEDs, cross-drilled glowing carbon-ceramic rotors & articulated double-wishbones (`car.js`), plus feathered tire-tread skidmarks, volumetric smoke/gravel/spray, kerb titanium sparks, automatic exhaust backfire pops, and 3D rain streaks (`effects.js`).
 - **Modern Replay-Honest Controls (`worker/public/js/input.js`, `client/src/input.rs`):** Consistent `A/←` left / `D/→` right steering across keyboard, gamepad, and calibrated wheels; configurable pre-quantization keyboard assists (speed-sensitive steering lock, dynamic rear-slip counter-steer stability, smooth throttle slew + Traction Control, and front-lockup ABS) with live HUD `TC`/`ABS`/`STAB` badges.
 - **Procedural Motorsport Audio (`worker/public/js/audio.js`):** Zero-asset Web Audio DSP featuring a 5-oscillator firing-order harmonic engine bank, asymmetric `tanh` WaveShaper load saturation, exhaust/intake formant filters, straight-cut sequential gearbox whine, off-throttle overrun exhaust pops, $v^2$ wind rush, stereo-panned front/rear tire scrub + over-limit squeal, kerb suspension thumps, and off-track gravel rumble.
 - **APEX Unboxed HUD & Pro Telemetry:** Timing-tower delta numeral + centered graphical delta bar, sector splits + theoretical optimal lap (`OPT`), ghost minimap, toggleable (`T`) Garage 61-style rolling pedal/steer sparkline + FFB clipping meter + live 2D G-force friction circle, and 1-click MoTeC-ready CSV telemetry export (`X`).
@@ -54,7 +84,7 @@ Every Monday at 00:00 UTC, a GitHub Actions workflow generates a fresh seeded v2
 ## Live deployment
 
 - **Play in the browser: <https://sttr-referee.ericrolph.workers.dev>** — same `sim.wasm` physics, same referee, multi-device wheel/pedal calibration (`I`), and experimental WebHID Fanatec FFB.
-- **Controls:** `W/S` or `↑/↓` throttle/brake · `A/D` or `←/→` steer · `Q/E` shift · `G` auto/manual · `C` camera (`chase · cockpit · bumper · TV`) · `L` lighting (`auto · golden · midday · overcast · wet · night`) · `T` telemetry overlay · `X` export lap CSV · `M` mute · `R` restart · `I` wheel & FFB setup.
+- **Controls** · `Enter` drive · `Esc` session menu · `W/S` or `↑/↓` throttle/brake · `A/D` or `←/→` steer · `Q/E` shift · `G` auto/manual · `C` camera (`chase · cockpit · bumper · TV`) · `L` lighting (`auto · golden · midday · overcast · wet · night`) · `T` telemetry overlay · `X` export lap CSV · `M` mute · `R` restart · `I` wheel & FFB setup.
 - **Referee API:** `/api/leaderboard`, `/api/track/current`, `/api/sim/current`, `/api/replay?track&player`, `/api/submit` (WebSocket).
 - Always race native runs with the **canonical** binaries the referee validates against (`curl -O https://sttr-referee.ericrolph.workers.dev/api/sim/current`) — a self-built `sim.wasm` from a different compiler version will replay-mismatch.
 
