@@ -142,14 +142,19 @@ impl GameLoop {
 
     /// Run one render frame: accumulate real time, step the sim zero or more
     /// whole DTs, return alpha for interpolation.
-    pub fn frame(&mut self, sim: &mut dyn SimBackend, input: &dyn InputSource) -> Result<FrameResult> {
+    pub fn frame<S: SimBackend>(
+        &mut self,
+        sim: &mut S,
+        input: &dyn InputSource,
+        on_tick: impl FnMut(&mut S, &SimState),
+    ) -> Result<FrameResult> {
         let now = Instant::now();
         let frame_ns = self
             .last_frame
             .map(|l| now.duration_since(l).as_nanos().min(u128::from(MAX_FRAME_NANOS)) as u64)
             .unwrap_or(0);
         self.last_frame = Some(now);
-        self.advance_ns(frame_ns, sim, input)
+        self.advance_observed_ns(frame_ns, sim, input, on_tick)
     }
 
     /// Time-explicit seconds wrapper (unit-testable without real clocks).
@@ -171,6 +176,16 @@ impl GameLoop {
         sim: &mut dyn SimBackend,
         input: &dyn InputSource,
     ) -> Result<FrameResult> {
+        self.advance_observed_ns(frame_ns, sim, input, |_, _| {})
+    }
+
+    fn advance_observed_ns<S: SimBackend + ?Sized>(
+        &mut self,
+        frame_ns: u64,
+        sim: &mut S,
+        input: &dyn InputSource,
+        mut on_tick: impl FnMut(&mut S, &SimState),
+    ) -> Result<FrameResult> {
         self.acc_ns += frame_ns.min(MAX_FRAME_NANOS);
 
         let mut ticks_run = 0u32;
@@ -185,6 +200,7 @@ impl GameLoop {
                 self.log.push(rec);
             }
             self.prev = std::mem::replace(&mut self.curr, sim.state()?);
+            on_tick(sim, &self.curr);
             ticks_run += 1;
 
             if status & STATUS_LAP_COMPLETE != 0 && !self.frozen {
@@ -307,6 +323,22 @@ mod tests {
         // inputs got quantized into the log
         assert_eq!(gl.log[0].steer, (0.5f32 * 32767.0).round() as i16);
         assert_eq!(gl.log[0].throttle, 65535);
+    }
+
+    #[test]
+    fn observer_sees_each_fresh_state_through_the_finish() {
+        let mut sim = FakeSim { tick: 0, complete_at: Some(6), last_rec: None };
+        let inp = input(0.5, 1.0, 0.0, false);
+        let mut gl = GameLoop::new(SimState::default());
+        let mut seen = Vec::new();
+        for dt in [1_000_000, 5_000_000, 20_000_000] {
+            gl.advance_observed_ns(dt, &mut sim, &inp, |s, state| {
+                assert_eq!(s.tick, state.tick);
+                seen.push(state.tick);
+            }).unwrap();
+        }
+        assert_eq!(seen, [1, 2, 3, 4, 5, 6]);
+        assert_eq!(gl.log.len(), seen.len());
     }
 
     #[test]

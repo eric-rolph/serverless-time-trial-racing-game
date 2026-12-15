@@ -5,6 +5,8 @@
     "test": "node light-regression.mjs",
     "test:cameras": "node camera-regression.mjs",
     "test:engine": "node engine-regression.mjs",
+    "test:feedback": "node feedback-regression.mjs",
+    "benchmark:dynamics": "node dynamics-benchmark.mjs --guide",
     "benchmark": "node engine-benchmark.mjs"
   },
   "devDependencies": {

@@ -122,12 +122,14 @@ int main( void )
 	float turn = fz_before * fx_after - fx_before * fz_after;
 	printf( "turn cross-product after 1 s of steering: %.3f\n", (double)turn );
 	CHECK( turn > 0.05f, "positive steering yaws the chassis left" );
-	// Steer angle now includes kinematic toe (docs/SUSPENSION.md §2): front
-	// runs 0.05 deg toe-out (~0.9 mrad per side), the rear 0.15 deg toe-in
-	// plus bump toe — so the front check tolerates the toe offset and the
-	// rear check bounds the angle instead of expecting exactly zero.
-	CHECK( fabsf( s->wheels[0].steer_angle - 20000.0f / 32767.0f * 0.5235988f ) < 2e-3f,
-		   "front wheel steer angle matches linear map (+/- toe)" );
+	// Remove the fixed front toe-out and measure the two turn radii
+	// independently. Both steering axes should meet at one rear-axle point.
+	float center = 20000.0f / 32767.0f * 0.5235988f;
+	float outer = s->wheels[0].steer_angle + 8.7266462e-4f;
+	float inner = s->wheels[1].steer_angle - 8.7266462e-4f;
+	CHECK( outer < center && inner > center, "inside wheel steers further" );
+	CHECK( fabsf( 2.6f / tanf( outer ) - 2.6f / tanf( center ) - 0.84f ) < 0.01f, "outer turn radius" );
+	CHECK( fabsf( 2.6f / tanf( inner ) - 2.6f / tanf( center ) + 0.84f ) < 0.01f, "inner turn radius" );
 	CHECK( fabsf( s->wheels[2].steer_angle ) < 0.01f, "rear wheels carry only toe (no steering input)" );
 
 	// --- 5. Handbrake locks rears ---

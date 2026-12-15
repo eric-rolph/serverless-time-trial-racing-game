@@ -84,7 +84,13 @@ For a local visual regression run, start practice on port 8788. Run `npm ci --pr
 1. Open **Setup** with **I** and select **Wheel & pedals**. Move each control once, then center the wheel and release both pedals. Select the actual lock-to-lock rotation configured on the base. In **Display**, uncheck **Virtual wheel** to hide the rim and hands in cockpit view.
 2. Choose **Detect** for steering. Wait for the prompt and save each stop separately. The game preserves your previous binding until you finish. At zero center dead zone, steering tracks the rim degree for degree up to ±390° on bases with at least 780° rotation. Shorter ranges scale to full lock. **Use sensitivity** keeps the old multiplier.
 3. Detect each pedal separately. For a load cell, apply your usual maximum braking pressure when prompted. **Brake rest** removes initial input and **Full brake** sets the point that produces 100% braking. The response between them is linear.
-4. Open **Feedback** for experimental, opt-in force feedback. Start at zero gain. The **F** bar shows the magnitude of the last normalized command. It turns red when demand reaches full scale before compression. It cannot measure torque at the rim. Changing circuits reloads the page and requires a fresh connection.
+4. Open **Feedback** for experimental, opt-in force feedback. Move **Gain** to zero before connecting. The **F** bar shows the magnitude of the last normalized command. It turns red when demand reaches full scale before compression. Increase **Torque scale** from 18 toward 50 N·m if red is frequent. This value scales simulated torque and cannot measure or limit torque at the physical rim. Changing circuits reloads the page and requires a fresh connection.
+
+**Setup → Feedback** also works without a wheel. The graph shows the last five seconds of simulated steering torque before output filtering. **Export run CSV** saves every 400 Hz tick of the current or last driven run, including steering angle, speed and torque. Starting another run clears the trace.
+
+The browser filters signed steering torque at 400 Hz and averages samples over each output interval. This keeps short kerb impulses and reduces false steady pull from vibration. **Run peak** shows the largest magnitude of this average before gain. **Time at limit** shows how much of the active signal reached full scale before compression, weighted by simulation time. Both reset on the next run.
+
+WebHID commands follow rendered frames, capped at 125 Hz during driving. A slow write blocks new force commands while release commands take priority. Pausing clears pending samples. If reports stop, a browser timer attempts to release the wheel after 100 ms. This depends on a responsive page and a working connection.
 
 The native client uses **Q/E** for downshifts and upshifts in either input mode. Default pad bindings are **LB/RB**. Use `--shift-down-button` and `--shift-up-button` to change them.
 
@@ -102,7 +108,7 @@ Run `node tools/vehicle_benchmark.mjs` and repeat with `--wet` to test accelerat
 
 - From `worker/`, run `npm ci`, `npm run check` and `npm test`. The practice tests run the bundled WebAssembly on all three layouts, dry and wet, including a restored timed attempt at all 35 turns.
 - With local practice running and Chrome installed, run `npm ci --prefix tools` and `npm test --prefix tools` from the project root. The Playwright test exercises 120 combinations of track, conditions, camera, viewport and rendering pipeline. It checks frame colors, target restoration, WebGL errors, lamp and halo counts and depth buffer sizes.
-- See the [test report](docs/TRACK-TEST.md) for the measured results and limitations.
+- Run `node tools/dynamics-benchmark.mjs --guide` for paired dry and wet braking, steering, torque and guide measurements. With local practice running, `npm run test:feedback --prefix tools` exercises the controls and CSV with a mock device. See the [dynamics report](docs/DYNAMICS.md) and [earlier track test](docs/TRACK-TEST.md).
 
 ### Edit the AR-01
 

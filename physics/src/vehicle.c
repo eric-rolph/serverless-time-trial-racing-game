@@ -1,4 +1,4 @@
-// vehicle.c — raycast-suspension vehicle with discretized brush-model tires
+// vehicle.c — raycast-suspension vehicle with continuous brush-model tires
 // (docs/TIRE-MODEL.md, replacing the Pacejka MF of ADR-007) contacting the
 // analytic C1 road surface of docs/ROAD-SURFACE.md.
 //
@@ -12,9 +12,9 @@
 // brush contact patch IS the tire spring force, so kerb/bump load spikes
 // come from tire stiffness + unsprung dynamics. Kinematic camber/toe follow
 // spring travel and camber feeds the patch as equivalent lateral slip
-// (docs/SUSPENSION.md §2-3). The patch is N=16 bristle elements under a
+// (docs/SUSPENSION.md §2-3). The contact strip uses a continuous
 // parabolic pressure distribution; grip, combined-slip budget sharing and
-// the pneumatic-trail collapse all emerge from the per-element
+// the pneumatic-trail collapse all emerge from the moving
 // adhesion/sliding split. A two-node thermal layer (T_surf/T_core per tire,
 // plus track conduction) scales friction with surface temperature. The
 // per-wheel pipeline (strut -> slip -> brush -> thermal -> spin) runs 4
@@ -24,8 +24,8 @@
 //   chassis local: +X left, +Y up, +Z forward. Yaw about +Y; yaw = 0 faces +Z.
 //   world: Y up (Box3D default gravity direction is -Y).
 //
-// Determinism notes: all transcendental math goes through Box3D's
-// deterministic b3ComputeCosSin/b3Atan2; sqrtf lowers to the IEEE-exact
+// Determinism: scalar steering series and Box3D's trigonometric routines
+// with FP contraction disabled. sqrtf lowers to the IEEE-exact
 // hardware/wasm sqrt instruction. No time(), no rand(), no I/O.
 
 #include "vehicle.h"
@@ -85,11 +85,13 @@ typedef struct VehicleTuning
 	float settle_comp_rear;		// static settle spring compression, rear (m)
 	float camber_thrust;		// sigma_y += camber_thrust * sin(gamma) (§3)
 
-	// Tires — discretized brush contact patch (docs/TIRE-MODEL.md §1).
+	// Tires — continuous brush contact patch (docs/TIRE-MODEL.md §1).
 	// brush_mu_s is the BRISTLE-level static friction coefficient; the
 	// patch-level peak grip that the car actually sees is lower because the
 	// rear of the patch always slides at mu_k. Tuned so the emergent peak is
 	// ~1.02 * (mu_s0 = 1.05) * Fz — see NOTES.md "Brush tire model".
+	float brush_x_gain;     // longitudinal stiffness / nominal cornering stiffness
+	float brush_y_flex;     // load dependence of lateral compliance
 	float brush_cp;			// bristle stiffness per unit length^2 (N/m^2)
 	float brush_a0;			// patch half-length at reference load (m)
 	float brush_fz0;		// reference load Fz0 (N)
@@ -156,7 +158,7 @@ typedef struct VehicleTuning
 	float handbrake_torque;	  // Nm per rear wheel when handbrake held
 
 	// Steering
-	float max_steer; // rad (±30°)
+	float max_steer; // virtual central wheel, rad (±30°)
 
 	// Force-feedback signal (docs/TIRE-MODEL.md §3). Output-only; the
 	// pneumatic trail is emergent from the brush patch, not a tunable.
@@ -210,6 +212,8 @@ static const VehicleTuning kTuning = {
 	.settle_comp_rear = 0.056898f,
 	.camber_thrust = 0.6f, // docs/SUSPENSION.md §3
 
+	.brush_x_gain = 1.14f, // warm peak near 12% longitudinal slip
+	.brush_y_flex = 0.42f,
 	.brush_cp = 6.55e6f,
 	.brush_a0 = 0.075f,
 	.brush_fz0 = 3500.0f,
@@ -626,11 +630,16 @@ float vehicle_effect_max_steer( const Vehicle* v )
 }
 
 // ---------------------------------------------------------------------------
-// Tire model — discretized brush contact patch (docs/TIRE-MODEL.md §1)
+// Tire model — continuous brush contact patch (docs/TIRE-MODEL.md §1)
 // ---------------------------------------------------------------------------
 
-// Fixed bristle count: determinism requires a compile-time loop bound.
-#define SIM_BRUSH_N 16
+// Cornering stiffness grows sublinearly with vertical load. The longitudinal
+// belt and lateral carcass have distinct elastic rates but share one cap.
+static float sLateralGain( float load_ratio )
+{
+	const float flex = kTuning.brush_y_flex;
+	return ( 1.0f + flex ) / ( 1.0f + flex * load_ratio );
+}
 
 float vehicle_tire_grip( float t_surf )
 {
@@ -655,8 +664,8 @@ float vehicle_slip_power( float fx, float fy, float tread_minus_ground, float v_
 // Per element (position x from the leading edge, parabolic pressure q):
 //   adhesion: f = cp * |sigma| * x       while cp*|sigma|*x <= mu_s(T)*q(x)
 //   sliding:  f = mu_eff * q(x)          mu_eff falls from mu_s toward mu_k
-// Both act along sigma-hat, so longitudinal and lateral demand share one
-// friction budget. The scale combines surface material and wet grip
+// Both act along the normalized elastic demand, sharing one friction
+// budget across both directions. The scale combines surface material and wet grip
 // (docs/ROAD-SURFACE.md §6–7). Dry asphalt uses 1. The public C wrappers
 // below expose this function to test sweeps without changing the state ABI.
 static float sBrushPatch( float sigma_x, float sigma_y, float fz, float t_surf, float mu_scale, float* out_fx,
@@ -664,9 +673,12 @@ static float sBrushPatch( float sigma_x, float sigma_y, float fz, float t_surf, 
 {
 	const VehicleTuning* t = &kTuning;
 
-	float a = t->brush_a0 * sqrtf( fz > 0.0f ? fz / t->brush_fz0 : 0.0f );
+	float load_ratio = b3MaxFloat( 0, fz / t->brush_fz0 );
+	float a = t->brush_a0 * sqrtf( load_ratio );
+	sigma_x *= t->brush_x_gain;
+	sigma_y *= sLateralGain( load_ratio );
 	float sig = sqrtf( sigma_x * sigma_x + sigma_y * sigma_y );
-	if ( sig < 1.0e-6f || fz <= 0.0f )
+	if ( sig < 1.0e-6f || fz <= 0.0f || mu_scale <= 0.0f )
 	{
 		*out_fx = 0.0f;
 		*out_fy = 0.0f;
@@ -687,46 +699,37 @@ static float sBrushPatch( float sigma_x, float sigma_y, float fz, float t_surf, 
 	float mu_load = 1.0f - t->k_load * ( ( fz - t->brush_fz0 ) / t->brush_fz0 );
 	mu_load = b3ClampFloat( mu_load, t->load_clamp_lo, t->load_clamp_hi );
 	float mu_s = t->brush_mu_s * mu_t * mu_load * mu_scale;
-	float mu_k = t->brush_mu_k_ratio * mu_s;
+	const float capacity = mu_s * fz;
+	// With u=x/(2a) from the leading edge the elastic density is
+	// 6*capacity*b*u and the static limit 6*capacity*u*(1-u).
+	// Integrate the adhering region [0,h] and its first moment exactly.
+	// Cancel Fz in b because a² is proportional to load.
+	const float b = ( 2 * t->brush_cp * t->brush_a0 * t->brush_a0 / ( 3 * t->brush_fz0 ) ) * sig / mu_s;
+	const float slide = b3MinFloat( 1, b );
+	const float h = 1 - slide;
+	float force = 0.5f * b * h * h;
+	float moment = force * ( ( 4.0f / 3.0f ) * h - 1.0f );
 
-	float w = ( 2.0f * a ) / (float)SIM_BRUSH_N; // element width
-	float q_scale = ( 3.0f * fz ) / ( 4.0f * a ); // parabolic pressure, N/m
-
-	float f_sum = 0.0f; // total force magnitude along sigma-hat
-	float m_sum = 0.0f; // first moment of that force about the patch center
-	for ( int j = 0; j < SIM_BRUSH_N; ++j )
+	// Integrate just the sliding tail using fixed Gauss-Legendre nodes.
+	// Moving the interval with breakaway removes jumps in force slope
+	// when the adhesion boundary passes a fixed sample. y = 1-u.
+	static const float nodes[4] = { .0694318442f, .3300094782f, .6699905218f, .9305681558f };
+	static const float weights[4] = { .1739274226f, .3260725774f, .3260725774f, .1739274226f };
+	for ( int j = 0; j < 4; j++ )
 	{
-		float x = ( (float)j + 0.5f ) * w; // element center, from leading edge
-		float xi = x / a - 1.0f;		   // [-1, 1] across the patch
-		float q = q_scale * ( 1.0f - xi * xi );
-		float f_adh = t->brush_cp * sig * x;
-		float f_lim = mu_s * q;
-		float f;
-		if ( f_adh <= f_lim )
-		{
-			f = f_adh;
-		}
-		else
-		{
-			// Continuous Stribeck decay from mu_s toward mu_k as local bristle
-			// over-strain increases: C0-continuous breakaway, broad progressive
-			// grip plateau, no sudden snap-spin cliff.
-			float excess = ( f_adh - f_lim ) / ( f_lim + 1.0f );
-			float mu_eff = mu_k + ( mu_s - mu_k ) / ( 1.0f + t->brush_stribeck * excess );
-			f = mu_eff * q;
-		}
-		float fe = f * w;
-		f_sum += fe;
-		m_sum += fe * ( x - a );
+		float y = slide * nodes[j];
+		float falloff = y / ( y + t->brush_stribeck * ( b - y ) );
+		float traction = t->brush_mu_k_ratio + ( 1 - t->brush_mu_k_ratio ) * falloff;
+		float df = weights[j] * slide * y * ( 1 - y ) * traction;
+		force += df;
+		moment += df * ( 1 - 2 * y );
 	}
 
-	*out_fx = f_sum * sx_hat;
-	*out_fy = f_sum * sy_hat;
-	*out_trail = ( f_sum > 1.0e-3f ) ? ( m_sum / f_sum ) : a * ( 1.0f / 3.0f );
-	// The 16-element Stribeck curve peaks at 0.8604 of the static
-	// bristle bound (reference sweep). The +1 N/m denominator in the
-	// transition makes this an estimate, particularly at very low Fz.
-	return b3MinFloat( 1.0f, f_sum / ( 0.8604f * mu_s * fz ) );
+	*out_fx = ( 6 * capacity * force ) * sx_hat;
+	*out_fy = ( 6 * capacity * force ) * sy_hat;
+	*out_trail = a * moment / force;
+	// Normalized peak from the continuous reference curve at b=0.7237.
+	return b3MinFloat( 1, 6 * force / 0.85832f );
 }
 
 void vehicle_brush_patch_mu( float sigma_x, float sigma_y, float fz, float t_surf, float mu_scale, float* out_fx,
@@ -939,19 +942,22 @@ void vehicle_slip_relax( WheelRuntime* w, float target_x, float target_y, float 
 {
 	const VehicleTuning* t = &kTuning;
 	float v = speed > 0.001f ? speed : 0.001f;
-	float tau = t->relax_len / v;
+	// Relaxation length = cornering stiffness / lateral carcass stiffness.
+	// Take carcass stiffness proportional to patch length, with a small
+	// bounded increase of relaxation length with road speed.
+	const float load_ratio = b3MaxFloat( 0, fz / t->brush_fz0 );
+	float speed_factor = b3ClampFloat( 1.0f + 0.003f * ( v - 15.0f ), 0.95f, 1.15f );
+	float length = t->relax_len * sqrtf( load_ratio ) * sLateralGain( load_ratio ) * speed_factor;
+	float tau = length / v;
 	if ( tau > t->relax_tau_max )
 	{
 		tau = t->relax_tau_max;
 	}
-	float alpha = dt / tau;
-	if ( alpha > 1.0f )
-	{
-		alpha = 1.0f;
-	}
+	// Midpoint integration tracks the exponential step at 1600 Hz.
+	float alpha = b3MinFloat( 1, dt / ( tau + 0.5f * dt ) );
 	// Contact renewal is shorter longitudinally. Account for the wheel
 	// and tire as a coupled oscillator, especially during lock release.
-	const float cx = 2.0f * t->brush_cp * t->brush_a0 * t->brush_a0 * ( fz / t->brush_fz0 );
+	const float cx = 2.0f * t->brush_cp * t->brush_x_gain * t->brush_a0 * t->brush_a0 * load_ratio;
 	const float rate = cx * t->wheel_radius * t->wheel_radius / t->wheel_inertia;
 	// Limit the explicit wheel feedback gain (dt * rate / vx) at walking
 	// speed, including heavily loaded contacts. The public slip stays raw.
@@ -1198,14 +1204,28 @@ typedef struct WheelTick
 	float denom;
 	float sigma_y; // lateral slip target incl. camber thrust
 	float mirror;
+	float steering_gain; // d(wheel heading)/d(central steer) for virtual work
 	// Sub-step accumulators / last values
 	float fx_sum;
 	float fy_sum;
 	float utilization_sum;
 	float rack_sum;
+	float aligning_sum; // external pneumatic moment about the road normal
+	b3Vec3 normal;
 	float fsusp_sum;
 	float fz; // last sub-step's tire spring force
 } WheelTick;
+
+// Small-angle series on the steering linkage's bounded range (|a| < 0.7).
+// Keeping sin and cos consistent matters when converting angles to radii.
+// Use only scalar operations with FP contraction disabled on both targets.
+static b3CosSin sSteerTrig( float a )
+{
+	float z = a * a;
+	float s = a * ( 1.0f + z * ( -1.0f / 6 + z * ( 1.0f / 120 - z / 5040 ) ) );
+	float c = 1.0f + z * ( -0.5f + z * ( 1.0f / 24 + z * ( -1.0f / 720 + z / 40320 ) ) );
+	return (b3CosSin){ .sine = s, .cosine = c };
+}
 
 void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer, float throttle, float brake,
 					 uint32_t flags )
@@ -1229,11 +1249,12 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 	// pipeline so cut timing is exact in ticks. Forward speed gates reverse.
 	sShiftMachine( v, flags, b3Dot( chassis_vel, fwd ) );
 
-	// Steering: linear map, front axle only. Front-end crash damage shrinks the
+	// The rim drives a virtual central wheel. Front-end crash damage shrinks the
 	// lock (docs/SOFTBODY.md Phase 2). At damage_steer = 0 the factor is exactly
 	// 1.0, so a clean lap is bit-identical to an undamaged car.
 	float damaged_max_steer = t->max_steer * ( 1.0f - SIM_DAMAGE_STEER_LOSS * v->damage_steer );
 	float steer_angle = steer * damaged_max_steer;
+	const b3CosSin central = sSteerTrig( steer_angle );
 
 	// FFB: front-axle rack torque accumulated over the wheel loop.
 	float rack = 0.0f;
@@ -1272,7 +1293,16 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 		// Crash toe damage bends the axle (docs/SOFTBODY.md Phase 2); 0 when
 		// undamaged, so a clean lap adds exactly 0.0f (bit-identical).
 		float damage_toe = front ? v->damage_toe_front : v->damage_toe_rear;
-		w->steer_angle = ( front ? steer_angle : 0.0f ) + toe_add + damage_toe;
+		w->steer_angle = toe_add + damage_toe;
+		if ( front )
+		{
+			// Ackermann geometry. Each front rolls about the same instantaneous
+			// center on the rear axle. The atan2 form is regular at straight ahead.
+			float offset = sWheelSide( i ) * t->track_half / ( 2.0f * t->wheelbase_half );
+			float den = central.cosine - offset * central.sine;
+			w->steer_angle += b3Atan2( central.sine, den );
+			c->steering_gain = 1.0f / ( den * den + central.sine * central.sine );
+		}
 
 		b3Vec3 hp_local = sVehicleHardpoint( i );
 		b3Pos origin = b3Body_GetWorldPoint( chassis, hp_local );
@@ -1416,7 +1446,7 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 		{
 			b3Quat steer_q;
 			{
-				b3CosSin cs = b3ComputeCosSin( 0.5f * w->steer_angle );
+				b3CosSin cs = sSteerTrig( 0.5f * w->steer_angle );
 				steer_q = ( b3Quat ){ { up.x * cs.sine, up.y * cs.sine, up.z * cs.sine }, cs.cosine };
 			}
 			wheel_fwd = b3RotateVector( steer_q, fwd );
@@ -1468,10 +1498,13 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 		c->contact_point = contact_point;
 		c->wheel_fwd = wheel_fwd;
 		c->wheel_side = wheel_side;
+		c->normal = contact_normal;
 		c->v_long = v_long;
 		c->v_lat = v_lat;
 		c->denom = denom;
-		c->sigma_y = -v_lat / denom + sigma_camber;
+		// Camber thrust needs a rolling patch. A parked tire cannot
+		// generate lateral force from its inclination alone.
+		c->sigma_y = ( -v_lat + sigma_camber * b3AbsFloat( v_long ) ) / denom;
 		c->mirror = mirror;
 	}
 
@@ -1529,6 +1562,12 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 				c->fy_sum += fy;
 				fx_k[i] = fx;
 
+				// All four contact forces act at the pressure centroid.
+				// Positive left force behind the patch gives a negative yaw
+				// moment. Reverse travel moves the trailing edge forward.
+				float pneumatic = trail * ( c->v_long / c->denom );
+				c->aligning_sum -= fy * pneumatic;
+
 				// FFB rack torque (front axle only, output-only): lateral
 				// force behind the steering axis by the EMERGENT pneumatic
 				// trail plus mechanical caster (docs/TIRE-MODEL.md §3). The
@@ -1537,7 +1576,10 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 				// both fronts cancels at the rack instead of doubling.
 				if ( front )
 				{
-					c->rack_sum += fy * ( trail + t->ffb_caster_trail ) + c->mirror * fx * t->ffb_scrub_radius;
+					// Only the pneumatic part acts on the whole vehicle.
+					// Include caster and scrub once, at the steering linkage.
+					float moment = fy * ( pneumatic + t->ffb_caster_trail ) + c->mirror * fx * t->ffb_scrub_radius;
+					c->rack_sum += c->steering_gain * moment;
 				}
 
 				// Thermal: friction power from the slip velocity at the
@@ -1623,6 +1665,7 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 		b3Vec3 tire_force =
 			b3Add( b3MulSV( c->fx_sum * inv_n, c->wheel_fwd ), b3MulSV( c->fy_sum * inv_n, c->wheel_side ) );
 		b3Body_ApplyForce( chassis, tire_force, c->contact_point, true );
+		b3Body_ApplyTorque( chassis, b3MulSV( c->aligning_sum * inv_n, c->normal ), true );
 
 		// Grass rolling drag (§6): linear in the in-plane patch velocity,
 		// ~600 N per wheel at 20 m/s — grass is drivable but slow. This

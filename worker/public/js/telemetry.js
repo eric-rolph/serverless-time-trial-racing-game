@@ -38,6 +38,72 @@ export function driverWheelIndices({ wheels, quat: [x, y, z, w] }) {
   return side > 0 ? LEFT_FIRST : RIGHT_FIRST;
 }
 
+// Keep raw steering effort independent of device calibration and frame
+// timing. These arrays are reused on every run. Only export formats strings.
+export class RackTrace {
+  constructor(limit) {
+    this.rack = new Float32Array(limit);
+    this.speed = new Float32Array(limit);
+    this.steer = new Int16Array(limit);
+    this.clear();
+  }
+
+  clear() { this.length = this.peak = 0; }
+
+  record(nm, speed, steer) {
+    if (this.length >= this.rack.length) return;
+    const i = this.length++;
+    this.rack[i] = nm;
+    this.speed[i] = speed;
+    this.steer[i] = steer;
+    this.peak = Math.max(this.peak, Math.abs(nm));
+  }
+
+  // Plot min and max in each column. Sampling a single point per pixel
+  // would hide exactly the short impulses the 400 Hz trace is for.
+  plot(canvas) {
+    const {width, height} = canvas;
+    const ctx = canvas.getContext("2d");
+    const mid = height / 2;
+    const count = Math.min(this.length, 5 * TICK_RATE);
+    const first = this.length-count;
+    let scale = 5;
+    for (let i=first; i<this.length; i++) scale = Math.max(scale, Math.abs(this.rack[i]));
+    ctx.clearRect(0,0,width,height);
+    ctx.fillStyle = "#334054";
+    for (let x=0; x<width; x+=width/5) ctx.fillRect(x,0,1,height);
+    ctx.fillRect(0,mid,width,1);
+    const y = nm => mid - nm*(mid-4)/scale;
+    let last = mid;
+    for (let x=0; x<width && count; x++) {
+      const a = first+Math.floor(x*count/width);
+      const b = first+Math.floor((x+1)*count/width);
+      let lo = y(this.rack[a]), hi = lo;
+      if (x) { lo = Math.min(lo,last); hi = Math.max(hi,last); }
+      for (let i=a+1; i<b; i++) {
+        const v = y(this.rack[i]);
+        lo = Math.min(lo,v);
+        hi = Math.max(hi,v);
+      }
+      last = y(this.rack[Math.max(a,b-1)]);
+      ctx.fillStyle = "#5ee0d1";
+      if (lo <= mid) ctx.fillRect(x,lo-1,1,Math.min(mid,hi)-lo+2);
+      ctx.fillStyle = "#ff786b";
+      if (hi > mid) ctx.fillRect(x,Math.max(mid,lo)-1,1,hi-Math.max(mid,lo)+2);
+    }
+    return { seconds:count/TICK_RATE, scale };
+  }
+
+  csv() {
+    const rows = ["tick,time_s,speed_m_s,steer_wheel_deg,rack_nm"];
+    for (let i=0; i<this.length; i++) {
+      rows.push([i+1,(i+1)/TICK_RATE,this.speed[i].toFixed(4),
+        (this.steer[i]*RIM_LOCK_DEG/32767).toFixed(3),this.rack[i].toFixed(6)].join(","));
+    }
+    return rows.join("\n")+"\n";
+  }
+}
+
 export class TelemetryHUD {
   constructor(canvas) {
     this.canvas = canvas;

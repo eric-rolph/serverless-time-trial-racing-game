@@ -325,8 +325,16 @@
         <span class="sub" id="ffbMsg">torque from the physics rack model</span></div>
       <div class="row"><label for="ffbGain">Gain</label>
         <input type="range" id="ffbGain" min="0" max="1.5" step="0.05" value="0.8" style="flex:1"><output id="gainPct">80%</output></div>
+      <div class="row"><label for="ffbScale">Torque scale</label>
+        <input type="range" id="ffbScale" min="18" max="50" step="1" value="18" aria-describedby="scaleHelp"><output id="scaleNm">18 N·m</output></div>
+      <div class="row sub" id="scaleHelp">Raise the scale if the F bar often turns red. This adjusts simulated torque only. Start with gain at zero.</div>
+      <div class="row"><label for="ffbPeak">Run peak</label><output id="ffbPeak">—</output>
+        <label for="ffbClip" style="width:auto">Time at limit</label><output id="ffbClip">—</output></div>
       <div class="row"><label for="ffbInvert">Invert force</label><input type="checkbox" id="ffbInvert">
-        <label for="mFfb" style="width:auto">command</label><meter id="mFfb" min="-1" max="1" value="0" style="flex:1"></meter></div>
+        <label for="mFfb" style="width:auto">Command</label><meter id="mFfb" min="-1" max="1" value="0" style="flex:1"></meter></div>
+      <div id="rackInfo"><h3>Steering torque · 400 Hz</h3><button id="saveRack" disabled>Export run CSV</button></div>
+      <canvas id="rackTrace" width="1200" height="132" role="img" aria-label="Simulated rack torque. Positive above zero, negative below."></canvas>
+      <div id="rackSummary" class="sub"></div>
     </section>
   </div>
   <div id="setupFooter"><button id="closeConfig">Done <kbd>I</kbd></button></div>

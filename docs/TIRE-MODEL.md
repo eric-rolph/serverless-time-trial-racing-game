@@ -13,25 +13,34 @@ effects of the suspension, anti-roll bars and road height. Positive wheel
 forces point forward and left. A contact with no load loses its shear state
 and transmits zero force.
 
-- The contact strip has 16 elements and half-length
+- The continuous contact strip has half-length
   `a = 0.075 sqrt(Fz/3500)` metres. The pressure profile is
   `q(ξ) = 3 Fz (1 − ξ²) / (4a)`, with `ξ = x/a − 1` and `x` measured from
   the leading edge.
 - Raw longitudinal slip is `(ωr − v_long)/max(|v_long|, 0.8)`, clamped
   to ±4. The lateral target is `−v_lat/max(|v_long|, 0.8)` plus the camber
-  contribution. Both components relax before entering the brush.
-- The elastic force density is `6.55e6 |σ| x`. It acts along the relaxed
-  slip vector. When it exceeds `μs q`, the local coefficient falls from
-  static friction toward `μk = 0.72 μs` according to
-  `μk + (μs − μk)/(1 + 1.9 excess)` with
-  `excess = (elastic − μs q)/(μs q + 1)`.
+  contribution scaled by `|v_long|/max(|v_long|,0.8)`. Both components
+  relax before entering the brush.
+- With `r = Fz/3500`, the elastic demand vector is
+  `d = (1.14 σx, 1.42 σy / (1 + 0.42 r))`. The bristle shear density
+  `6.55e6 |d| x` acts along that vector. The longitudinal belt and lateral
+  carcass have different elastic rates. Cornering stiffness grows
+  sublinearly with load. Where elastic demand exceeds `μs q`, friction
+  falls toward `μk = 0.72 μs` as
+  `μk + (μs − μk)/(1 + 1.9 (elastic / (μs q) − 1))`.
 - `μs = 1.325 μT μload μsurface`. The load term
   `clamp(1 − 0.19 (Fz − 3500)/3500, 0.70, 1.15)` reduces axle grip under
   load transfer. The warm paired peak drops by about 3.5% when 1.5 kN
   shifts between two 3.5 kN tires. Wetness and off-track material affect
   `μsurface`. See [Road surface §7](ROAD-SURFACE.md#7-wet-practice).
 
-Summing the strip gives one force vector shared by braking and cornering.
+In normalized coordinates `u = x/(2a)`, the adhering region ends at
+`max(0, 1 − 2 cp a² |d| / (3 μs Fz))`. We integrate its force and first
+moment analytically. A four-point Gauss–Legendre rule follows the
+remaining sliding interval. The moving boundary avoids the periodic
+change in slope caused by whole bristles switching between states.
+
+Integrating the strip gives one force vector shared by braking and cornering.
 The ratio of its first moment about the center to its magnitude gives the
 pneumatic trail, positive toward the rear of the patch.
 
@@ -54,23 +63,34 @@ through the forces.
 
 ## 3. Steering feedback
 
-`rack = Σfront [Fy (trail + 0.025) + side Fx 0.008] / 13`
+The virtual central wheel uses ±30° for ±390° of rim input. For each
+front hub define `D = cos(δ) − side (0.84/2.60) sin(δ)`. Its heading
+is `atan2(sin(δ),D)` plus toe. The virtual-work multiplier at that
+knuckle is `J = 1 / (D² + sin²(δ))`.
 
-Side is +1 on the left and −1 on the right. Symmetric braking cancels at
-the rack. Trail falls as the patch starts sliding. A small negative
+`rack = Σfront J [Fy (signed_trail + 0.025) + side Fx 0.008] / 13`
+
+Pneumatic trail follows travel via `signed_trail = trail v_long / max(|v_long|,0.8)`.
+All four wheels apply the corresponding external moment `−Fy signed_trail`
+about the road normal to the chassis. Caster and scrub act only in the
+steering linkage, avoiding a second application of the contact force.
+
+Side is +1 on the left and −1 on the right. Symmetric braking cancels
+with the rack centered. Trail falls as the patch starts sliding. A small negative
 pneumatic trail is possible around the peak while the mechanical caster
 term remains positive. The output is a simulated command at the rim.
 It cannot establish physical wheel torque or latency.
 
 ## 4. Validation
 
-`test_tire` measures a 3,990 N peak at 7.75° on a warm 3,500 N contact.
-Lateral force at 15° falls 8.54% below peak. Trail at 1°, 8° and 15° is
-20.46, −2.19 and −1.47 mm respectively. The tests check force, trail,
+`test_tire` measures a 3,980 N peak at 7.80° on a warm 3,500 N contact.
+Lateral force at 15° falls 8.50% below peak. Trail at 1°, 8° and 15° is
+19.95, −2.20 and −1.45 mm respectively. The tests check force, trail,
 cold grip, lateral relaxation, combined slip and load sensitivity.
 
 `test_tire_dynamics` rotates 5,400 combined braking and turning inputs
-through two grip levels and nine loads. It also checks thermal power
+through two grip levels and nine loads, comparing force and trail to an
+independent 2,048-point integration. It also checks thermal power
 signs, 45 free-wheel stability cases, release from lock, local wet grip,
 wet replay and telemetry. `node physics/tests/wasm_smoke.mjs` verifies
 step and replay hashes in dry and wet conditions in the compiled module.
@@ -99,19 +119,25 @@ archetype track: 65.4 s → 57.6 s at its original target pace.
 The packed ABI still reports raw kinematic slip. Additive getters expose
 surface and core temperatures, applied mean patch forces, final substep
 load and thermal grip. Utilization is the substep mean of
-`clamp(|F| / (0.8604 μs Fz), 0, 1)`. The denominator estimates the
+`clamp(|F| / (0.85832 μs Fz), 0, 1)`. The denominator estimates the
 combined peak from the reference sweep. A sliding tire can read below
 100% because its force has dropped below peak. Use slip to detect a lock.
 These channels are read-only and do not change replay results.
 
 ## 6. Slip relaxation
 
-The lateral time constant is `min(0.3 / v, 0.05)` seconds, where `v`
-is longitudinal speed with the numerical floor above. Using that same
-lag on longitudinal slip left a braking force active as a released wheel
-reached rolling speed, accelerating it well past the road speed.
+With load ratio `r = Fz/3500` and road speed `v` in m/s, the lateral
+relaxation length in metres is
+`L = 0.3 sqrt(r) 1.42/(1+0.42r) clamp(1+0.003(v−15),0.95,1.15)`.
+This models lateral stiffness divided by carcass stiffness, taking
+carcass stiffness proportional to patch length. The time constant
+`min(L / v, 0.05)` uses the numerical speed floor above. The bounded
+implicit midpoint step takes a fraction `min(1, dt/(τ+0.5 dt))` of
+the remaining error. The coefficients are AR-01 calibration choices.
+[Experimental tire research](https://doi.org/10.3390/s22176380)
+informs the direction of speed and load effects, using a different tire.
 
-For the longitudinal update let `C = 2 cp a²` be the initial brush slope,
+For the longitudinal update let `C = 2 × 1.14 cp a²` be the initial brush slope,
 `R = C r²/I` the free-wheel response coefficient, `r = 0.33 m` and
 `I = 1.2 kg m²`. The model uses a reference longitudinal length of
 0.16 m, comparable with the full 0.15 m nominal contact strip. It adds
@@ -136,11 +162,11 @@ first time after which absolute slip stays within 4%.
 
 | Starting speed | Previous overshoot | Current overshoot | Previous recovery | Current recovery |
 |---|---:|---:|---:|---:|
-| 10 m/s | 140.59% | 3.14% | 382.5 ms | 20 ms |
-| 20 m/s | 39.20% | 1.94% | 145 ms | 42.5 ms |
-| 30 m/s | 16.08% | 1.08% | 105 ms | 62.5 ms |
+| 10 m/s | 3.14% | 2.84% | 20 ms | 20 ms |
+| 20 m/s | 1.94% | 1.86% | 42.5 ms | 42.5 ms |
+| 30 m/s | 1.08% | 1.08% | 62.5 ms | 62.5 ms |
 
-The comparison uses the previous build at `bda8ecf` and identical
+The comparison uses the previous build at `f5e5c22` and identical
 controls. Speeds at release differ slightly. These are internal regression
 measurements on the AR-01. They do not establish agreement with a
 different simulator or with physical tire data.

@@ -62,10 +62,8 @@ static int g_failures = 0;
 
 #define DEG2RAD 0.017453293f
 
-// Exercise the real wheel loop at yaw=0 on a level floor. At zero chassis
-// speed there is no lateral velocity, so any relaxed lateral slip comes
-// exclusively from camber. Use the measured hub X rather than the slot name
-// as the oracle for all three side-dependent terms.
+// Exercise parked and rolling contacts at yaw=0 on a level floor. Use
+// the measured hub X rather than the slot name as the side oracle.
 static void test_wheel_sides( void )
 {
 	b3WorldDef wd = b3DefaultWorldDef();
@@ -111,7 +109,14 @@ static void test_wheel_sides( void )
 		CHECK( ( i & 1 ) ? x > 0.0f : x < 0.0f, "wheel positions retain the original right-first ABI" );
 		CHECK( i < 2 ? x * w->steer_angle > 0.0f : x * w->steer_angle < 0.0f,
 			   "front toe points outward and rear toe points inward" );
-		CHECK( x * w->sigma_y_rel < 0.0f, "static negative camber develops thrust toward the centerline" );
+		CHECK( w->sigma_y_rel == 0 && w->fy == 0, "a stationary tire develops no spurious camber thrust" );
+	}
+	b3Body_SetLinearVelocity( v.chassis, (b3Vec3){ 0, 0, 8 } );
+	vehicle_update( world, &v, NULL, 0, 0, 0, 0 );
+	for ( int i = 0; i < SIM_WHEEL_COUNT; ++i )
+	{
+		const WheelRuntime* w = &v.wheels[i];
+		CHECK( w->wheel_center.x * w->sigma_y_rel < 0.0f, "rolling negative camber thrust points inward" );
 	}
 	vehicle_destroy( &v );
 	b3DestroyWorld( world );

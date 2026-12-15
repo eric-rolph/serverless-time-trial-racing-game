@@ -661,6 +661,10 @@ kbd { font: 600 12px "Titillium Web"; color:#dee7f5; padding:1px 5px; border:var
 #settingsTabs button:focus-visible { outline-offset:-3px }
 #setupBody { flex:1; overflow:auto; padding:4px 26px 20px; scrollbar-color:#4a5b70 transparent }
 #setupBody h3 { margin:21px 0 6px; color:var(--accent); font-size:13px }
+#rackInfo { display:flex; justify-content:space-between; align-items:center; margin:15px 0 7px; gap:8px }
+#rackInfo h3 { margin:0 }
+#rackTrace { display:block; width:100%; height:84px; background:#0a1320; border-radius:4px }
+#rackSummary { margin:6px 0; font-variant-numeric:tabular-nums }
 #setupBody .row { gap:14px; margin:0; padding:9px 0; border-bottom:1px solid #ffffff14; font-size:16px; font-weight:600 }
 #setupBody .row:empty { display:none }
 #setupBody .row label:not(.chk) { width:116px }
