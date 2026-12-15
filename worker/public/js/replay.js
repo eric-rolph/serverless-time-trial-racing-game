@@ -44,6 +44,19 @@ export class ReplayTape {
     }
   }
 
+  // Read interpolated speed without moving the playhead. The final interval
+  // can be shorter than STRIDE if the car crossed between sample ticks.
+  speedAt(tick) {
+    const t = Math.max(0, Math.min(this.lapTicks, tick));
+    const left = Math.floor(t / STRIDE);
+    const data = new DataView(this.data);
+    const a = data.getFloat32(left * BYTES + 184, true);
+    const delta = t - left * STRIDE;
+    if (!delta) return a;
+    const b = data.getFloat32((left + 1) * BYTES + 184, true);
+    return a + (b - a) * delta / Math.min(STRIDE, this.lapTicks - left * STRIDE);
+  }
+
   seek(tick) {
     this.time = Math.max(0, Math.min(this.lapTicks, tick));
     if (this.time === this.lapTicks) this.playing = false;
@@ -91,14 +104,14 @@ export function cornerSplits(graph, reference, guide) {
   let start = 0;
   return turns.map((turn, i) => {
     const next = turns[i+1];
-    const apex = guide.distance[turn.peakIdx];
-    const end = next ? Math.round(n * (apex + guide.distance[next.peakIdx]) / (2 * guide.length)) : n;
+    const apex = turn.peakIdx;
+    const end = next ? Math.round(n * (apex + next.peakIdx) / (2 * (guide.distance.length - 1))) : n;
     const elapsed = g => g.tick[end] - g.tick[start];
     const split = {
       number: i+1, direction: turn.direction > 0 ? "Right" : "Left",
       time: elapsed(graph) / TICK_RATE,
       delta: reference ? (elapsed(graph) - elapsed(reference)) / TICK_RATE : null,
-      tick: Math.max(0, graph.tick[Math.round(n * apex / guide.length)] - 3 * TICK_RATE),
+      tick: Math.max(0, graph.tick[Math.round(n * apex / (guide.distance.length - 1))] - 3 * TICK_RATE),
     };
     start = end;
     return split;

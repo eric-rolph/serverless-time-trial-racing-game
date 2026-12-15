@@ -162,6 +162,19 @@ describe("AR-01 sound", () => {
     expect(shift).toHaveBeenLastCalledWith(false);
   });
 
+  it("silences a paused replay and resumes a new gear without a false engagement", () => {
+    const shift = vi.spyOn(sound, "shiftCut");
+    sound.update(state,1,sim);
+    sound.setStill(true);
+    expect(sound.playback.gain.value).toBe(0);
+    gear = 2;
+    sound.setStill(false);
+    sound.update(state,0,sim);
+    expect(shift).not.toHaveBeenCalled();
+    expect(sound.muted).toBe(false);
+    expect(sound.playback.gain.value).toBe(1);
+  });
+
   it("never queues stale events while suspended or muted", () => {
     sound.update(state, 1, sim);
     const burst = vi.spyOn(sound, "burst");

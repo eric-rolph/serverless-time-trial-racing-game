@@ -131,19 +131,31 @@ export function buildReferenceLine(track, graph, finish = 1) {
   const shape = [[-.49,-1], [0,.28], [0,.96], [-.49,-.31], [0,.28], [.49,-1], [.49,-.31], [0,.96]];
   const indices = [0,1,2, 2,3,0, 4,5,6, 6,7,4];
   for (let i = 2; i < track.S * finish; i += 2) {
-    const index = Math.max(1, Math.round(i * n / track.S));
+    // Physics reports fractional sample index, including the closing
+    // segment. Trace bin zero is the start time with no recorded position.
+    const station = Math.max(1, i * n / track.S);
+    const lo = Math.floor(station), hi = Math.min(n, lo + 1), a = station - lo;
+    const px = THREE.MathUtils.lerp(graph.x[lo], graph.x[hi], a);
+    const pz = THREE.MathUtils.lerp(graph.z[lo], graph.z[hi], a);
+    const brake = THREE.MathUtils.lerp(graph.brake[lo], graph.brake[hi], a);
     const c = track.center[i];
     tangent.fromArray(track.tangent[i]);
     up.fromArray(track.up[i]);
     side.crossVectors(up, tangent).normalize();
     const hw = track.width[i] / 2;
-    const offset = THREE.MathUtils.clamp(side.x * (graph.x[index] - c[0]) +
-      side.z * (graph.z[index] - c[2]), 1 - hw, hw - 1);
-    const color = graph.brake[index] > .32 ? hard : graph.brake[index] > .04 ? lift : drive;
+    const offset = THREE.MathUtils.clamp(side.x * (px - c[0]) + side.z * (pz - c[2]), 1 - hw, hw - 1);
+    // Steer each chevron along the recorded line as it crosses the lane.
+    // Use a short chord to smooth sampling jitter and reject reverse travel.
+    const prev = Math.max(1, lo - 1), next = Math.min(n, hi + 1);
+    const dx = graph.x[next] - graph.x[prev], dz = graph.z[next] - graph.z[prev];
+    const forward = tangent.x * dx + tangent.z * dz;
+    const slope = forward > .1 ? THREE.MathUtils.clamp((side.x * dx + side.z * dz) / forward, -.45, .45) : 0;
+    const cos = 1 / Math.sqrt(1 + slope * slope), sin = cos * slope;
+    const color = brake > .32 ? hard : brake > .04 ? lift : drive;
     for (const j of indices) {
       const [lateral, ahead] = shape[j];
-      const x = offset + lateral;
-      point.fromArray(c).addScaledVector(side,x).addScaledVector(tangent,ahead)
+      const x = offset + lateral * cos + ahead * sin;
+      point.fromArray(c).addScaledVector(side,x).addScaledVector(tangent, ahead * cos - lateral * sin)
         .addScaledVector(up, roadH(x / hw) + .032);
       pos.push(point.x,point.y,point.z);
       colors.push(color.r,color.g,color.b);
@@ -609,12 +621,12 @@ export function grassTexture() {
   for (let y = 0; y < N; y++) {
     const v = y * invN;
     // Crisp mowed FIA circuit-verge lawn stripes (soft alternating light/dark bands)
-    const mowerStripe = Math.sin(v * Math.PI * 8) * 11;
+    const mowerStripe = Math.tanh(Math.sin(v * Math.PI * 8) * 3) * 6;
     for (let x = 0; x < N; x++) {
       const u = x * invN;
-      const macro = (tileFbm(u, v, 4, 3, 409) - 0.5) * 34;
-      const clump = (tileValueNoise(u, v, 24, 733) - 0.5) * 20;
-      const grain = (rnd() - 0.5) * 24;
+      const macro = (tileFbm(u, v, 4, 3, 409) - 0.5) * 43;
+      const clump = (tileValueNoise(u, v, 24, 733) - 0.5) * 54;
+      const grain = (rnd() - 0.5) * 59;
       const delta = mowerStripe + macro + clump + grain;
       const warm = (tileValueNoise(u, v, 8, 881) - 0.5) * 16;
       const o = (y * N + x) * 4;
@@ -1037,10 +1049,12 @@ float chips = (1.-smoothstep(.3,1.1,stoneAA)) * apexMarbles *
   smoothstep(.87,.975,grains) * (1.-smoothstep(.15,.48,length(fract(stoneUV)-.5)));
 
 float apexStreakTex = texture2D( uPuddleMap, vec2( vRoadUv.x * 0.12, apexLine * 0.54 ) ).b;
-float apexTire = abs( abs( apexLine + ( apexMed.b - 0.5 ) * 0.22 ) - 0.78 );
+// Disperse worn tire paths more in fast sections than under braking.
+float drift = ((apexMacro.r-.5)*1.07+(apexMed.b-.5)*.42)*(1.-apexBrake*.8);
+float apexTire = abs(abs(apexLine+drift)-.78);
 float apexBands = ( 1.0 - smoothstep( 0.08, 0.52, apexTire ) )
   * ( 1.0 - smoothstep( 50.0, 135.0, length( vViewPosition ) ) );
-float apexRubAmt = clamp( apexRubber * 0.72 + apexBands * ( 0.29 + apexBrake * 0.65 )
+float apexRubAmt = clamp( apexRubber * 0.83 + apexBands * ( 0.19 + apexBrake * 0.56 )
   * ( 0.40 + apexStreakTex ), 0.0, 0.90 );
 diffuseColor.rgb = mix( diffuseColor.rgb, diffuseColor.rgb * vec3( 0.36, 0.37, 0.39 ), apexRubAmt );
 // Braided tire deposits in braking zones. This is an artistic base layer,
@@ -1048,8 +1062,8 @@ diffuseColor.rgb = mix( diffuseColor.rgb, diffuseColor.rgb * vec3( 0.36, 0.37, 0
 float striation = .5+.5*sin(96.*apexLine+apexMed.r*2.+apexMacro.g*4.)
   * (1.-smoothstep(.008,.035,fwidth(apexLine)));
 float dark = (.55+apexBrake*.35)*(.5+thread*.48+striation*.09);
-float brakingTrack = 1.-smoothstep(.06,.17,abs(abs(apexLine+.4*(apexMacro.b-.5))-.83));
-diffuseColor.rgb *= 1.-apexNear*brakingTrack*dark*(.18+.56*apexBrake);
+float brakingTrack = 1.-smoothstep(.06,.17,abs(abs(apexLine+.5*drift+.4*(apexMacro.b-.5))-.83));
+diffuseColor.rgb *= 1.-apexNear*brakingTrack*dark*(.05+.55*apexBrake);
 
 // Compatible with both direct updateSurface(wetness, timeSec) and legacy lighting.js roughness drive
 float apexEffWet = max( uWetness, clamp( ( 0.82 - roughness ) / 0.56, 0.0, 1.0 ) );
@@ -1059,7 +1073,7 @@ float apexEffWet = max( uWetness, clamp( ( 0.82 - roughness ) / 0.56, 0.0, 1.0 )
 float wander = apexLine + .58*(apexMacro.b-.5) + .2*(apexMed.g-.5);
 float rubberPass = 1.-smoothstep(.035,.30,abs(abs(wander)-.81));
 float dryDeposit = apexNear * (1.-apexEffWet) * (1.-.30*apexBrake) * (
-    .12*apexRubber + .13*apexBands + rubberPass*(.065+.095*apexBrake)
+    .145*apexRubber + .055*apexBands + rubberPass*(.04+.1*apexBrake)
   + (.35*apexRubber+.14*apexBands)*(thread-.5)
   + .08*polish*(fibers.r-.5));
 
@@ -1244,7 +1258,7 @@ export function buildTrackMeshes(track) {
     const colors = new Float32Array(vcount * 3);
     let s = (Number(fnv1a64(track.bytes) & 0xffffffffn) >>> 0) || 1;
     const rnd = () => (s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 2 ** 32;
-    const grassRich = new THREE.Color(0x607343);
+    const grassRich = new THREE.Color(0x627347);
     const grassDeep = new THREE.Color(0x435435);
     const vergeSoil = new THREE.Color(0x675734);
     const tmpC = new THREE.Color();
@@ -1284,7 +1298,7 @@ export function buildTrackMeshes(track) {
     color: 0xffffff,
     map: turfTex,
     normalMap: turfNorm,
-    normalScale: new THREE.Vector2(0.30, 0.30),
+    normalScale: new THREE.Vector2(0.51, 0.51),
     vertexColors: true,
     roughness: 0.94,
     metalness: 0.0,
@@ -1295,10 +1309,13 @@ export function buildTrackMeshes(track) {
   grassMat.onBeforeCompile = shader => {
     shader.fragmentShader = shader.fragmentShader.replace("#include <color_fragment>", `
       #include <color_fragment>
-      vec2 field = vMapUv * 6.3;
-      float broad = sin(field.x + cos(field.y*.65))*cos(field.y*.47);
-      float dry = smoothstep(.25,1.05,broad+.27*sin(field.x*2.7 + field.y*3.6));
-      diffuseColor.rgb *= mix(vec3(.89,1.,.93),vec3(1.65,1.16,.76),dry);
+      // A second pass of the turf atlas at a different orientation and
+      // frequency breaks up the mown ground texture on broad slopes.
+      vec3 fieldDetail = texture2D(map,mat2(1.83,1.22,-1.22,1.83)*vMapUv).rgb;
+      float broad = sin(vMapUv.x*4.4 + cos(vMapUv.y*5.1))*cos(vMapUv.y*4.6);
+      float dry = smoothstep(.21,1.05,broad+.63*(fieldDetail.r-.53));
+      diffuseColor.rgb *= mix(vec3(.84,.96,.79),vec3(1.56,1.12,.64),dry);
+      diffuseColor.rgb *= .52+.68*fieldDetail.g;
     `);
   };
   // Let the car and asphalt populate depth before shading the turf below.

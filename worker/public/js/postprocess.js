@@ -196,13 +196,11 @@ vec3 agxFilmicPunchy(vec3 hdr) {
 
 ${DISPLAY_GLSL}
 
-// Reproject the current depth buffer with the live (possibly off-axis)
-// projection. A fixed spiral is stable when paused and has no history
-// to invalidate when switching cameras or jumping to a different turn.
-vec3 viewPoint(vec2 uv) {
-  float depth = textureLod(uDepth, uv, 0.).x;
-  vec4 p = uProjectionInverse * vec4(uv*2.0 - 1.0, depth*2.0 - 1.0, 1.0);
-  return p.xyz / p.w;
+// Perspective depth maps 1/z to the clip range. Only the W row of the
+// inverse changes along a ray, even for a shifted grid or still projection.
+float viewDistance(vec2 uv) {
+  float z = textureLod(uDepth, uv, 0.).x * 2.0 - 1.0;
+  return 1.0 / (uProjectionInverse[2][3] * z + uProjectionInverse[3][3]);
 }
 
 // Keep the whole chassis sharp. The circle of confusion tends to a fixed
@@ -212,7 +210,7 @@ float defocus(float z) {
   return smoothstep(.0, .83, max(abs(z-uLens.x)-2.55, 0.)/max(z, .1));
 }
 vec3 lensColor(vec3 color, vec2 uv) {
-  float amount = defocus(-viewPoint(uv).z);
+  float amount = defocus(viewDistance(uv));
   if (amount < .04) return color;
   vec2 size = vec2(textureSize(uScene,0));
   vec2 radius = (uLens.y / 900.) * amount * vec2(size.y/size.x, 1.);
@@ -225,7 +223,7 @@ vec3 lensColor(vec3 color, vec2 uv) {
   for (int i=0; i<18; ++i) {
     float t = (float(i)+.5)/18.;
     vec2 tap = uv + dir * radius * sqrt(t);
-    float w = smoothstep(.0, .7*amount, defocus(-viewPoint(tap).z))*(1.0-.45*t);
+    float w = smoothstep(.0, .7*amount, defocus(viewDistance(tap)))*(1.0-.45*t);
     color += w*textureLod(uScene,tap,0.).rgb;
     weights += w;
     dir = mat2(-.737369,.67549,-.67549,-.737369)*dir;
@@ -234,19 +232,31 @@ vec3 lensColor(vec3 color, vec2 uv) {
 }
 
 float contactLight(vec2 uv) {
-  vec3 p = viewPoint(uv);
-  if (p.z < -58.0) return 1.0;
-  // Use the smaller depth discontinuity across each axis so wing
-  // silhouettes do not borrow the normal of the track behind them.
-  vec2 texel = 1.0 / vec2(textureSize(uDepth,0));
+  vec2 sizePx = vec2(textureSize(uDepth,0));
+  vec2 texel = 1.0 / sizePx;
+  // A scaled buffer can map multiple output pixels onto the same depth
+  // texel. Use its actual center to keep contact shadows tied to geometry.
+  if (uRenderScale < .999) uv = (floor(uv*sizePx) + .5)*texel;
+  float z = viewDistance(uv);
+  if (z >= 58.0) return 1.0;
+  vec2 inverseFocal = vec2(uProjectionInverse[0][0],uProjectionInverse[1][1]);
+  vec2 perPixel = 2.0 * inverseFocal * texel;
+  vec3 ray = vec3((uv*2.0 - 1.0)*inverseFocal + uProjectionInverse[3].xy, -1.);
+  // Pick the shallower depth step before reconstructing the normal.
+  // This avoids borrowing a background normal across suspension edges.
   vec2 x = vec2(texel.x,0), y = vec2(0,texel.y);
-  vec3 l = p - viewPoint(uv-x), r = viewPoint(uv+x) - p;
-  vec3 b = p - viewPoint(uv-y), t = viewPoint(uv+y) - p;
-  vec3 n = cross(abs(l.z)<abs(r.z) ? l : r, abs(b.z)<abs(t.z) ? b : t);
+  float l = viewDistance(uv-x), r = viewDistance(uv+x);
+  float b = viewDistance(uv-y), t = viewDistance(uv+y);
+  vec2 side = vec2(abs(z-l) < abs(r-z) ? -1. : 1., abs(z-b) < abs(t-z) ? -1. : 1.);
+  vec2 depth = vec2(side.x < 0. ? l : r, side.y < 0. ? b : t);
+  vec2 dz = (depth-z)*side;
+  vec3 dx = ray * dz.x + vec3(perPixel.x * depth.x, 0., 0.);
+  vec3 dy = ray * dz.y + vec3(0., perPixel.y * depth.y, 0.);
+  vec3 n = cross(dx, dy);
   n *= inversesqrt(max(dot(n,n),1e-21));
 
-  float scale = -2.0 * uProjectionInverse[1][1] * texel.y * p.z;
-  float radius = clamp(-p.z * .075, .085, .62);
+  float scale = perPixel.y * z;
+  float radius = clamp(z * .075, .085, .62);
   float size = clamp(radius/scale, 3.0, 33.0);
   float occlusion = 0.0;
   vec2 dir = vec2(1.0, 0.0);
@@ -255,13 +265,14 @@ float contactLight(vec2 uv) {
     if (i >= taps) break;
     float f = (float(i) + .5) / float(taps);
     vec2 offset = round(dir * (1.0 + size * f*f));
-    vec3 v = viewPoint(uv + offset * texel) - p;
+    float tapZ = viewDistance(uv + offset * texel);
+    vec3 v = ray * (tapZ-z) + vec3(offset*perPixel*tapZ, 0.);
     float d2 = max(dot(v,v), .0000001);
     float above = max(dot(n,v) * inversesqrt(d2) - .12, .0);
     occlusion += above * max(0.0, 1.0 - d2 / (radius*radius));
     dir = mat2(-.737369,.67549,-.67549,-.737369) * dir;
   }
-  return 1.0 - min(.58, occlusion * (1.872 / float(taps))) * (1.0 - smoothstep(28.0,58.0,-p.z));
+  return 1.0 - min(.58, occlusion * (1.872 / float(taps))) * (1.0 - smoothstep(28.0,58.0,z));
 }
 
 void main() {
@@ -281,7 +292,7 @@ void main() {
   if (uLens.y > .0) sceneCol = lensColor(sceneCol, vUv);
   // Reconstruct detail at output resolution with a contrast-limited
   // cross filter. The neighbourhood bounds prevent bright/dark halos.
-  if (uRenderScale < .999) {
+  if (uRenderScale < .999 && uLens.y <= .0) {
     vec2 px = 1./vec2(textureSize(uScene,0));
     vec3 n = textureLod(uScene,vUv+vec2(0.,px.y),0.).rgb;
     vec3 s = textureLod(uScene,vUv-vec2(0.,px.y),0.).rgb;
@@ -290,7 +301,20 @@ void main() {
     vec3 lo = min(min(n,s),min(w,e)), hi = max(max(n,s),max(w,e));
     vec3 detail = sceneCol - .25*(n+s+e+w);
     float gain = min(.52, (1.-uRenderScale)*1.8);
-    sceneCol = clamp(sceneCol + gain*detail, min(sceneCol,lo), max(sceneCol,hi));
+    // Do not boost the bright staircase along thin markings, cockpit
+    // framing and fences. Average along the local edge, never across it.
+    const vec3 Y = vec3(.2126,.7152,.0722);
+    float contrast = dot(hi-lo,Y) / (.045 + dot(hi+lo,Y));
+    float edge = smoothstep(.32,.67,contrast);
+    sceneCol = clamp(sceneCol + (1.-edge)*gain*detail, min(sceneCol,lo), max(sceneCol,hi));
+    if (edge > .02) {
+      vec2 gradient = vec2(dot(e-w,Y),dot(n-s,Y));
+      vec2 tangent = vec2(-gradient.y,gradient.x);
+      tangent *= .58 * inversesqrt(dot(gradient,gradient) + 1e-6);
+      vec3 along = .5 * (textureLod(uScene,vUv + tangent*px,0.).rgb
+                       + textureLod(uScene,vUv - tangent*px,0.).rgb);
+      sceneCol = mix(sceneCol,along,.52*edge);
+    }
   }
   float rushAmt = speedFactor * edgeMask;
   if (rushAmt > 0.01) {

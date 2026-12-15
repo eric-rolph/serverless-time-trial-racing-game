@@ -106,7 +106,20 @@ try {
   await page.click("#assistsTab");
   assert.equal(await page.inputValue("#keyResponse"), "90");
   assert.ok(await page.isChecked("#keyboardOnly"));
-  await page.click("#dismiss");
+  // A dialog queues its close event. A new press can arrive before that
+  // callback runs, particularly when the 3D renderer is under load.
+  const kept = await page.evaluate(async () => {
+    const closed = new Promise(resolve => document.querySelector("#config")
+      .addEventListener("close", resolve, {once:true}));
+    document.querySelector("#dismiss").click();
+    window.dispatchEvent(new KeyboardEvent("keydown", {code:"KeyD"}));
+    await closed;
+    const input = window.__sttr.input;
+    const down = input.keys.has("KeyD") || input.pendingKeys.some(e => e.code === "KeyD" && e.down);
+    window.dispatchEvent(new KeyboardEvent("keyup", {code:"KeyD"}));
+    return down;
+  });
+  assert.equal(kept,true);
   await page.keyboard.down("Shift");
   await page.keyboard.down("w");
   await page.waitForFunction(() => window.__sttr.info().ticks > 120);

@@ -61,9 +61,14 @@ Use `python trackgen/generate_practice.py` to rebuild the two fixed circuits and
 
 ### Learn a turn
 
-1. Choose **Guide lap** on the practice grid. The AR-01 drives a full demonstration in a separate simulation. Use **Corner** to jump to an approach, **Space** to pause, **←/→** to skip five seconds and **C** to change cameras. Slow the replay to ¼ speed to see when the driver releases the brakes.
-2. Select **Drive T8** for turn eight, for example. Take over 2.5 seconds before the bend where the approach allows. The timer ends 60 metres past the bend or at the finish line. **R** restores the same speed, gear, tire temperatures and suspension state. Attempts stay separate from lap records.
-3. Choose **Race ghost** in the replay to run a full lap. **V** toggles arrows along the reference path. Amber and red show light and heavy braking. After finishing, click a turn in **Time lost by turn** to inspect the approach. These gaps include the adjoining straights, divided halfway between apexes.
+1. Choose **Practice turns** on the local grid. Pick a numbered bend on the map or use **←/→**. The teal trace shows guide speed over the entire run. Orange shows braking. Compare entry, apex and exit speeds before choosing **Watch** or **Drive**.
+2. **Drive T8**, for example, puts you in the car up to 2.5 seconds before turn eight. The clock stops about 60 metres past the bend or at the finish line. Check your three speeds against the reference at the same points on the road. Press **R** to restore the approach, including gear, tire temperatures and suspension state, or choose the next turn after a clean run.
+3. For a whole lap, choose **Guide lap**. The AR-01 drives in a separate simulation. Use **Corner** to jump to an approach, **Space** to pause, **←/→** to skip five seconds and **C** to change cameras. Try ¼ speed to study brake release.
+4. Choose **Race ghost** in a replay to run a full lap. **V** toggles the reference path. Amber and red arrows show light and heavy braking. After a lap, click a turn in **Time lost by turn** to inspect the approach. These gaps include adjoining straights, divided halfway between apexes.
+
+Guide-based turn bests are stored in this browser by circuit, surface and physics build. Attempts from other replays stay with that session. Turn practice never submits a lap or changes your full-lap or sector records.
+
+**I → Display → Turn cues** controls practice prompts for direction, distance to apex, target speed and braking. They use your current speed and the dry or wet guide pace. They never apply the brakes or steer. **T** toggles detailed telemetry and remembers your choice. The first run uses compact instruments. Recording and lap CSV export work with the plots hidden.
 
 | Guide lap | Turn eight practice |
 |---|---|
@@ -87,7 +92,7 @@ Choose **Photo** or press **P** to pause on a frame. Drag to orbit and use the s
 
 ![An in-game AR-01 photograph at Summit Crest](docs/assets/apex-photo.jpg)
 
-For a local visual regression run, start practice on port 8788. Run `npm ci --prefix tools` with Chrome installed, then `npm test --prefix tools` for lighting and `npm run test:cameras --prefix tools` for grid, circuit, setup, replay visibility and photo controls. The camera check uses paired renders with and without the car to detect obstructions. Increase sampling with `node tools/camera-regression.mjs 8788 180`.
+For a local visual regression run, start practice on port 8788. Run `npm ci --prefix tools` with Chrome installed, then `npm test --prefix tools` for lighting and `npm run test:cameras --prefix tools` for grid, circuit, setup, replay visibility and photo controls. The camera check uses paired renders with and without the car to detect obstructions. Increase sampling with `node tools/camera-regression.mjs 8788 180`. Run `npm run test:turns --prefix tools` to check corner selection, replay, retries, measured times, display settings and separate records across three viewport sizes.
 
 ### Calibrate a wheel and pedals
 

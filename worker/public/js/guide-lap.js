@@ -6,6 +6,10 @@ import { buildLapLog, LapInputs } from "./lap.js";
 
 const clamp = (v, max = 1) => Math.max(0, Math.min(max, v));
 
+export const guidePace = wet => wet
+  ? { lateral:5.15, braking:4.2 }
+  : { lateral:7.5, braking:6.2 };
+
 // Back-propagate a braking envelope from each bend, using actual sample
 // distances. Two passes account for approaches across the timing line.
 export function speedPlan(track, lateral = 7.5, braking = 6.2) {
@@ -21,7 +25,8 @@ export function speedPlan(track, lateral = 7.5, braking = 6.2) {
 
 export async function guideLap(sim, track, { signal, progress, wet = false, lateral, braking, background = false } = {}) {
   // A wet run starts braking earlier and uses less of the polished line.
-  const speeds = speedPlan(track, lateral ?? (wet ? 5.15 : 7.5), braking ?? (wet ? 4.2 : 6.2));
+  const pace = guidePace(wet);
+  const speeds = speedPlan(track, lateral ?? pace.lateral, braking ?? pace.braking);
   // Set up outside a corner and unwind from the apex. Leave generous
   // space on both sides so a player can use the line as a reference.
   const { lineOff } = circuitGuide(track);

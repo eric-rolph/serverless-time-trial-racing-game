@@ -28,6 +28,7 @@ const MAX_SETTLE = 90;     // hard cap on settling frames (safety)
 
 // ---- impact shaping -------------------------------------------------------
 const DENT_SCALE = 0.42;  // metres of inward crush at the face for severity 1
+const MAX_CRUSH = .36; // maximum local displacement after successive impacts
 const BIND_K = 3;         // lattice nodes each vertex blends between
 
 const _v = new THREE.Vector3();
@@ -93,8 +94,9 @@ export class Crumple {
         }
 
     // ---- bind each vertex to its BIND_K nearest nodes (inverse distance) ----
-    // Skin rule: vertexNew = vertexOrig + Σ w·(node.pos − node.rest). With the
-    // weights summing to 1 this is exactly pristine when no node has moved.
+    // Hold the survival cell and the suspension mounts in chassis space.
+    // The articulated steering, driver, and wishbones all use that frame.
+    // Fade in the crush at the ends of the tub and in the sidepods.
     this.bind = this.orig.map((o) => {
       const n = o.length / 3;
       const nodeIdx = new Int32Array(n * BIND_K);
@@ -119,7 +121,14 @@ export class Crumple {
           nodeIdx[vi * BIND_K + k] = near[k].i;
           sum += w;
         }
-        for (let k = 0; k < BIND_K; k++) weight[vi * BIND_K + k] /= sum;
+        // Taper each sidepod below the mirror stays and inside the axles.
+        // The wing tips then bend with the nose, clear of the tires.
+        const { smoothstep } = THREE.MathUtils;
+        const z = Math.abs(_v.z);
+        const flank = smoothstep(Math.abs(_v.x), .36, .84)
+          * (1 - smoothstep(_v.y, .18, .35)) * (1 - smoothstep(z, .82, 1.46));
+        const mobility = Math.max(smoothstep(z, 1.56, 2.28), .58 * flank);
+        for (let k = 0; k < BIND_K; k++) weight[vi * BIND_K + k] *= mobility / sum;
       }
       return { nodeIdx, weight };
     });
@@ -159,7 +168,10 @@ export class Crumple {
     for (let i = 0; i < this.nodes.length; i++) {
       const t = (proj[i] - lo) / span; // 0 far side … 1 struck face
       const w = t * t;                 // crush concentrated at the face
-      this.nodes[i].pos.addScaledVector(_d, reach * w);
+      // Several impacts can arrive in one render frame. Clip the total
+      // deformation, including previous permanent set, before relaxation.
+      const nd = this.nodes[i];
+      nd.pos.addScaledVector(_d, reach * w).sub(nd.rest).clampLength(0, MAX_CRUSH).add(nd.rest);
     }
     this.active = true;
     this._quiet = 0;
@@ -187,6 +199,9 @@ export class Crumple {
         const corr = ((len - beam.rest) * STIFFNESS * 0.5) / len;
         a.addScaledVector(_d, corr);
         b.addScaledVector(_d, -corr);
+      }
+      for (const nd of this.nodes) {
+        nd.pos.sub(nd.rest).clampLength(0, MAX_CRUSH).add(nd.rest);
       }
     }
     let maxMove = 0;

@@ -84,7 +84,7 @@ export function reviewControls(track, guide, { seek, camera, race, close }) {
         jump(current.time + TICK_RATE * (e.code === "ArrowLeft" ? -5 : 5));
       }
     },
-    open(recording, title, start) {
+    open(recording, title, start, pinned = -1) {
       current = recording.tape;
       current.rate = 1;
       current.playing = true;
@@ -106,7 +106,7 @@ export function reviewControls(track, guide, { seek, camera, race, close }) {
       }
       $("review").hidden = false;
       $("playRecording").focus({preventScroll:true});
-      jump(start);
+      jump(start, pinned);
     },
     hide() {
       current = null;

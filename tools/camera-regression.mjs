@@ -68,10 +68,19 @@ try {
     await page.waitForSelector("#review");
     await page.click("#playRecording");
     await page.evaluate(()=>{ __sttr.setCamera("tv"); __sttr.setLighting("midday"); });
-    const counts = [];
-    for (let i=0; i<steps; i++) counts.push(await page.evaluate(visible,(i+.5)/steps));
-    const obscured = counts.flatMap((pixels,i)=>pixels<500 ? [{fraction:(i+.5)/steps,pixels}] : []);
-    console.log(layout,steps,"trackside samples, min pixels",Math.min(...counts),"obscured",obscured);
+    // Retain shots where a 50 m board on Falcon Park and the sector 3 sign
+    // on Copper Ridge once hid the car, even between regular sweep samples.
+    const fractions = new Set(Array.from({length:steps}, (_,i) => (i+.5)/steps));
+    if (layout === "club") fractions.add(50.5/72);
+    if (layout === "gp") fractions.add(98.5/180);
+    const obscured = [];
+    let minimum = Infinity;
+    for (const fraction of [...fractions].sort((a,b) => a-b)) {
+      const pixels = await page.evaluate(visible,fraction);
+      minimum = Math.min(minimum, pixels);
+      if (pixels < 500) obscured.push({fraction,pixels});
+    }
+    console.log(layout,fractions.size,"trackside samples, min pixels",minimum,"obscured",obscured);
     if (obscured.length) issues.push({layout,obscured});
     await page.click("#cleanReplay");
     assert.ok(await page.isHidden("#review"));

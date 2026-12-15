@@ -69,7 +69,8 @@
       <button id="watchGuide" hidden><svg viewBox="0 0 12 14" aria-hidden="true"><path fill="currentColor" d="M1 1v12l10-6z"/></svg>Guide lap</button>
     </div>
     <h1 id="trackName"></h1>
-    <div id="stats"><span id="distance"></span><span id="turns"></span><span id="gates"></span></div>
+    <div id="stats"><span id="distance"></span><span id="turns"></span><span id="gates"></span>
+      <button id="pickTurn" hidden>Practice turns <svg class="icon"><use href="#next"/></svg></button></div>
     <svg id="layout" viewBox="0 0 255 164" role="img" aria-label="Circuit layout and split points">
       <path id="courseBed"/><path id="course"/><path id="firstSector"/><g id="markers"></g>
       <polygon id="runDirection" points="-5,-6 6,0 -5,6 -2,0" fill="#fff" stroke="#e62f24" stroke-width="1.4" stroke-linejoin="round"/>
@@ -110,6 +111,11 @@
       <span class="lbl">Last</span> <span id="lastVal" class="val">—</span>
     </div>
     <div id="sectorNote"></div>
+    <div id="cornerCue" hidden>
+      <svg viewBox="0 0 36 36" aria-hidden="true"><path d="M7 31V19Q7 10 16 10H29M22 3l7 7-7 7"/></svg>
+      <div><b id="cueName"></b><span id="cueDistance"></span></div>
+      <div><b id="cueAction"></b><span id="cueSpeed"></span></div>
+    </div>
   </div>
   <div id="comparison" class="hud">
     <div id="delta"></div>
@@ -145,6 +151,43 @@
     <button data-key="KeyS">Brake</button><button data-key="KeyW">Gas</button></div>
   <div id="countdown" style="display:none"></div>
 </div>
+<dialog id="turnsDialog" class="panel" aria-labelledby="turnHeading">
+  <div class="panelTitle"><h2 id="turnHeading">Corner practice</h2>
+    <button id="dismissTurns" aria-label="Close corner practice">×</button>
+  </div>
+  <div id="turnBody">
+    <div id="turnAtlas">
+      <div id="turnVenue"></div>
+      <svg id="turnMap" aria-label="Select a turn on the circuit map">
+        <path id="turnBase"/><path id="turnRoute"/><path id="turnFocus"/><g id="turnDots"></g>
+      </svg>
+      <div id="turnProgress"></div>
+    </div>
+    <div id="turnProfile">
+      <div class="turnRow"><span id="turnSector"></span><span id="turnLength"></span></div>
+      <div class="turnRow">
+        <button id="prevTurn" aria-label="Previous turn"><svg class="icon"><use href="#next"/></svg></button>
+        <h3 id="turnTitle"></h3>
+        <button id="nextTurn" aria-label="Next turn"><svg class="icon"><use href="#next"/></svg></button>
+      </div>
+      <div class="turnRow"><b>Guide speeds</b><span id="turnUnit"></span></div>
+      <svg id="turnChart" viewBox="0 0 320 86" preserveAspectRatio="none" role="img" aria-label="Guide speed and brake pressure from approach to exit">
+        <defs><linearGradient id="speedShade" x2="0" y2="1"><stop stop-color="#59e1d6" stop-opacity=".28"/><stop offset="1" stop-color="#59e1d6" stop-opacity="0"/></linearGradient></defs>
+        <path id="chartFill" fill="url(#speedShade)"/><path id="chartSpeed"/>
+        <path id="chartBrake"/><path id="chartGates"/>
+      </svg>
+      <div id="turnSpeeds"></div>
+      <div class="turnRow turnClock"><span>Guide time</span><b id="guideClock"></b></div>
+      <div class="turnRow turnClock"><span>Best attempt</span><b id="turnBest"></b></div>
+    </div>
+  </div>
+  <div id="turnPicker" role="group" aria-label="Select turn"></div>
+  <div id="turnBar">
+    <span id="turnNotice">Orange marks braking. Attempts stay separate from full laps.</span>
+    <button id="watchTurn">Watch turn</button>
+    <button id="driveTurn" class="primary">Drive turn</button>
+  </div>
+</dialog>
 <dialog id="preparing" class="panel" aria-labelledby="preparingTitle">
   <h2 id="preparingTitle">Preparing replay</h2>
   <progress id="replayProgress" max="1" value="0"></progress>
@@ -208,7 +251,8 @@
   <div id="result"></div>
   <div class="actions">
     <button id="resume" class="primary">Resume</button><button id="again">Restart lap</button>
-    <button id="returnGrid">Leave track</button><button id="watchLast" hidden>Watch lap</button><button id="export">Export CSV</button>
+    <button id="advanceTurn" hidden>Next turn</button><button id="openTurns" hidden>Practice turns</button>
+      <button id="returnGrid">Leave track</button><button id="watchLast" hidden>Watch lap</button><button id="export">Export CSV</button>
   </div>
   <p id="response" role="status"></p>
 </dialog>
@@ -250,6 +294,7 @@
       <div class="row"><label for="postFx">Post effects</label><input type="checkbox" id="postFx" checked><span class="sub">HDR bloom, contact shadows and lens effects</span></div>
       <h3>Race information</h3>
       <div class="row"><label for="showTelemetry">Telemetry</label><input type="checkbox" id="showTelemetry"><span class="sub">Live tire forces, input traces and G-force meter</span></div>
+      <div class="row" id="cueSetting" hidden><label for="turnCues">Turn cues</label><input type="checkbox" id="turnCues" checked><span class="sub">Practice only · Distance to apex, target speed and braking prompt</span></div>
       <div class="row"><label for="drivingLine">Ghost line</label><input type="checkbox" id="drivingLine"><span class="sub">V · Follow the reference. Amber and red show braking.</span></div>
       <div class="row"><label for="showGhost">Ghost car</label><input type="checkbox" id="showGhost" checked><span class="sub">White pedal ticks compare inputs at the same distance.</span></div>
       <div class="row"><label for="units">Speed</label><select id="units"><option value="km/h">km/h</option><option value="mph">mph</option></select><span class="sub" id="conditionNote">The weekly time trial uses a dry track.</span></div>

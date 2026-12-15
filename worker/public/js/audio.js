@@ -145,7 +145,8 @@ export class EngineAudio {
     this.bus.connect(this.master).connect(ch.master).connect(ctx.destination);
     const vehicle = gain(ctx, 1);
     this.distanceGain = vehicle.gain;
-    vehicle.connect(this.bus);
+    this.playback = gain(ctx, 1);
+    vehicle.connect(this.playback).connect(this.bus);
     for (const key of ["gears","tires","road"]) ch[key].connect(vehicle);
 
     this.engineDuck = gain(ctx, 1);
@@ -242,6 +243,15 @@ export class EngineAudio {
       } catch (error) { console.warn("Using the local engine loop", error.message); }
     }
     if (ctx.state !== "closed") this.playbackRates = fallbackEngine(ctx, pipe, intake);
+  }
+
+  // Silence the car in a still frame, keeping the player's mute and mixer
+  // settings untouched. This also avoids revving through an edit or seek.
+  setStill(value) {
+    if (!this.ctx || this.still === value) return;
+    this.still = value;
+    this.resetMotion();
+    target(this.playback.gain, value ? 0 : 1, this.ctx.currentTime, 0.012);
   }
 
   toggleMute() {
