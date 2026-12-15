@@ -7,13 +7,20 @@
 // commands. Torque source is the physics kernel's sim_ffb_torque() — the same
 // rack-torque model desktop sims feed to DirectInput (docs/FFB.md).
 //
-// Honest caveats: untested protocol variance across firmware versions; Windows
-// may deny opening a HID interface another driver holds exclusively; and if
-// nothing happens the wheel simply stays passive — there is no unsafe failure
-// mode beyond "no force".
+// Firmware support varies. A sent command is not confirmation of the physical
+// wheel's output. Keep a way to disable the base independently of the page.
 
 const FANATEC_VID = 0x0eb7;
 const SLOT = 1;
+const NEUTRAL = 0x8000;
+
+// Same soft knee as client/src/ffb.rs. Preserve the linear response through
+// 85%, then approach full output without boosting any part of the signal.
+function softLimit(value) {
+  const a = Math.abs(value);
+  if (a <= 0.85) return value;
+  return Math.sign(value) * (0.85 + 0.15 * Math.tanh((a - 0.85) / 0.15));
+}
 
 export class FanatecFFB {
   static supported() {
@@ -36,8 +43,11 @@ export class FanatecFFB {
   constructor(device) {
     this.device = device;
     this.reportId = device.collections.flatMap((c) => c.outputReports ?? [])[0]?.reportId ?? 0;
-    this.lastSent = 0;
+    this.lastSent = -Infinity;
     this.lastValue = null;
+    this.stopped = false;
+    this.command = 0; // signed, quantized command actually issued, [-1, 1]
+    this.saturated = false; // pre-knee demand reached full scale
     this.gain = 0.8;
     this.maxNm = 18.0; // rack torque (Nm) mapping to full wheel output — the
     // brush model peaks near ~16-18 Nm of rack torque; mapping 8 Nm clipped
@@ -63,43 +73,71 @@ export class FanatecFFB {
 
   /** torqueNm: physics rack torque. Rate-limited; call every render frame. */
   update(torqueNm, dtSec) {
+    if (this.stopped) return;
+    const now = performance.now();
+    // Never let NaN reach bitwise packing: it becomes 0x0000 (full negative
+    // force). Release immediately, even within the normal transmit interval.
+    if (!Number.isFinite(torqueNm) || !Number.isFinite(dtSec) || dtSec <= 0 ||
+        !Number.isFinite(this.gain) || this.gain <= 0 || this.gain > 1.5 ||
+        !Number.isFinite(this.maxNm) || this.maxNm <= 0) {
+      this.smoothed = 0;
+      if (this.lastValue !== NEUTRAL || now - this.lastSent >= 50) this.neutral();
+      return;
+    }
     // 1-pole low-pass (~120 Hz knee) keeps kerb detail, kills per-tick hash.
     const k = 1 - Math.exp(-2 * Math.PI * 120 * Math.min(dtSec, 0.05));
     this.smoothed += (torqueNm - this.smoothed) * k;
-
-    const now = performance.now();
-    if (now - this.lastSent < 8) return; // ≤125 Hz on the wire
 
     // Base sign −1: the kernel's rack-torque convention lands opposite the
     // Fanatec constant-force direction (user-verified on a CSL DD, matching
     // the rig steering-axis flip in input.js). `invert` stays a relative
     // flip for bases that differ.
-    let norm = (this.smoothed / this.maxNm) * this.gain * -1 * (this.invert ? -1 : 1);
-    norm = Math.max(-1, Math.min(1, norm));
-    const s16 = Math.round(norm * 32767);
-    const u16 = (s16 + 0x8000) & 0xffff;
-    if (this.lastValue !== null && Math.abs(u16 - this.lastValue) < 64 && now - this.lastSent < 50) {
+    const demand = (this.smoothed / this.maxNm) * this.gain * (this.invert ? 1 : -1);
+    if (!Number.isFinite(demand)) return this.neutral();
+    if (now - this.lastSent < 8) return; // ≤125 Hz on the wire
+    const saturated = Math.abs(demand) >= 1;
+    const u16 = NEUTRAL + Math.round(softLimit(demand) * 32767);
+    if (this.lastValue !== null && this.saturated === saturated &&
+        Math.abs(u16 - this.lastValue) < 64 && now - this.lastSent < 50) {
       return; // unchanged within deadband — 50 ms keepalive still applies
     }
+    this.writeForce(u16, saturated, now);
+  }
+
+  writeForce(u16, saturated, now) {
+    this.command = (u16 - NEUTRAL) / 32767;
+    this.saturated = saturated;
     this.lastValue = u16;
     this.lastSent = now;
-    this.send([(SLOT << 4) | 0x1, 0x08, u16 & 0xff, (u16 >> 8) & 0xff, 0x00, 0x00, 0x01]).catch(() => {});
+    this.send([(SLOT << 4) | 0x1, 0x08, u16 & 0xff, (u16 >> 8) & 0xff, 0x00, 0x00, 0x01]).catch(() => {
+      // A rejected write must not leave us suppressing the next release.
+      this.lastValue = null;
+      if (u16 !== NEUTRAL) this.neutral();
+    });
   }
 
   // Bypass the rate limiter when losing focus. A hidden tab may never
   // receive another animation frame on which to release the wheel.
   neutral() {
+    if (this.stopped) return;
     this.smoothed = 0;
-    this.lastSent = -Infinity;
-    this.update(0, 0);
+    this.writeForce(NEUTRAL, false, performance.now());
   }
 
   async stop() {
+    if (this.stopped) return;
+    // Render frames can still arrive while the disable report is pending.
+    this.neutral();
+    this.stopped = true;
     try {
       await this.send([(SLOT << 4) | 0x3, 0x00, 0x80, 0x80, 0x00, 0x00, 0x01]); // disable slot
-      await this.device.close();
     } catch {
       /* device already gone */
+    }
+    try {
+      await this.device.close();
+    } catch {
+      /* disconnected */
     }
   }
 }

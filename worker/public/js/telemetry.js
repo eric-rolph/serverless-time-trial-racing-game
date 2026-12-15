@@ -2,12 +2,30 @@
 // Draws directly onto a transparent canvas with dark halo strokes (zero boxes):
 //   • Rolling 4-second pedal & steering sparkline (throttle green, brake red,
 //     steering cyan — Garage 61 / MoTeC style);
-//   • Live vertical pedal + FFB rack-torque clipping meter;
+//   • Live vertical pedal + FFB command and saturation meter;
 //   • Live 2D G-force friction circle with fading trail & peak G readout;
 //   • Compact 20 Hz lap telemetry ring/log for 1-click CSV export (KeyX).
-const TRACE_LEN = 180; // ~3–4 s at 50–60 fps
-const TRAIL_LEN = 26;
+import { RIM_LOCK_DEG } from "./input.js";
+import { TICK_RATE } from "./sim.js";
+
+const TRACE_HZ = 100;
+const TRACE_LEN = TRACE_HZ * 4;
+const TRAIL_LEN = 45;
 const GRAVITY = 9.81;
+
+// ABI slots are axle pairs. The published build puts slot 0 on the
+// driver's RIGHT. Resolve actual sides from the hubs and chassis quaternion
+// so labels stay correct if a future kernel changes the hardpoint order.
+const RIGHT_FIRST = Object.freeze([1, 0, 3, 2]);
+const LEFT_FIRST = Object.freeze([0, 1, 2, 3]);
+export function driverWheelIndices({ wheels, quat: [x, y, z, w] }) {
+  const a = wheels[0].pos, b = wheels[1].pos;
+  // Local +X = up cross forward = left. Project the axle onto that axis.
+  const side = (a[0] - b[0]) * (1 - 2*(y*y + z*z))
+    + (a[1] - b[1]) * 2*(x*y + z*w)
+    + (a[2] - b[2]) * 2*(x*z - y*w);
+  return side > 0 ? LEFT_FIRST : RIGHT_FIRST;
+}
 
 export class TelemetryHUD {
   constructor(canvas) {
@@ -29,15 +47,15 @@ export class TelemetryHUD {
     this.peakG = 0;
     this.prevVel = null;
 
-    this.ffbNm = 0;
     this.throttle = 0;
     this.brake = 0;
     this.steer = 0;
 
-    // Lap CSV recorder (sampled at ~20 Hz so a 90 s lap is ~1800 lightweight rows)
+    // Lap CSV recorder (sampled at 20 Hz so a 90 s lap is ~1800 lightweight rows)
     this.lapRows = [];
     this.lastCompletedRows = [];
-    this._csvAcc = 0;
+    this.lastTick = 0;
+    this.lockup = false;
   }
 
   toggle() {
@@ -46,34 +64,39 @@ export class TelemetryHUD {
     return this.visible;
   }
 
-  resetLap() {
+  resetLap(state) {
     this.head = 0;
     this.count = 0;
     this.gTrail.length = 0;
     this.latG = 0;
     this.lonG = 0;
     this.peakG = 0;
-    this.prevVel = null;
+    this.prevVel = state ? [...state.linVel] : null;
     this.lapRows = [];
-    this._csvAcc = 0;
+    this.throttle = this.brake = this.steer = 0;
+    this.lastTick = 0;
+    this.lockup = false;
   }
 
   finishLap() {
     if (this.lapRows.length) this.lastCompletedRows = this.lapRows.slice();
   }
 
-  /** Feed one render frame of read-only state + inputs. Returns { latG, lonG }
-   *  so camera G-force head inertia can reuse the exact smoothed accelerations. */
-  sample({ state, throttle, brake, steer, ffbNm = 0, rpm = 0, gear = 1, sim = null, dtSec = 0.016, idle = false, elapsedSec = 0 }) {
-    const dt = Math.max(0.002, Math.min(dtSec, 0.1));
-    this.throttle = throttle;
-    this.brake = brake;
-    this.steer = steer;
-    this.ffbNm = ffbNm;
+  // Sample in the physics loop. The HUD gets a four-second history regardless
+  // of screen refresh. Export every twentieth tick plus the exact finish.
+  record(state, tick, q, sim, ffb, finished) {
+    if (tick % (TICK_RATE / TRACE_HZ) && !finished) return;
+    const dt = (tick - this.lastTick) / TICK_RATE;
+    this.lastTick = tick;
+    const throttle = this.throttle = q.throttle / 65535;
+    const brake = this.brake = q.brake / 65535;
+    const steer = this.steer = q.steer / 32767;
+    this.lockup = brake > 0 && state.speed * 3.6 >= 10 &&
+      state.wheels.some(w => w.slipRatio <= -0.99);
 
     // World velocity delta rotated into car-local axes via inverse chassis quat
     const v = state.linVel;
-    if (this.prevVel && !idle) {
+    if (this.prevVel) {
       const ax = (v[0] - this.prevVel[0]) / dt;
       const ay = (v[1] - this.prevVel[1]) / dt;
       const az = (v[2] - this.prevVel[2]) / dt;
@@ -93,51 +116,40 @@ export class TelemetryHUD {
       this.lonG += (rawLon - this.lonG) * alpha;
       const totalG = Math.hypot(this.latG, this.lonG);
       if (totalG > this.peakG) this.peakG = totalG;
-    } else if (idle) {
-      this.latG *= 0.85;
-      this.lonG *= 0.85;
     }
-    this.prevVel = [v[0], v[1], v[2]];
+    this.prevVel = [...v];
 
-    if (!idle) {
-      this.traceThrottle[this.head] = throttle;
-      this.traceBrake[this.head] = brake;
-      this.traceSteer[this.head] = steer;
-      this.head = (this.head + 1) % TRACE_LEN;
-      if (this.count < TRACE_LEN) this.count++;
-
-      this.gTrail.push([this.latG, this.lonG]);
-      if (this.gTrail.length > TRAIL_LEN) this.gTrail.shift();
-
-      this._csvAcc += dt;
-      if (this._csvAcc >= 0.05) {
-        this._csvAcc = 0;
-        const w = state.wheels;
-        this.lapRows.push([
-          elapsedSec.toFixed(3),
-          state.lapProgress.toFixed(4),
-          (state.speed * 3.6).toFixed(2),
-          Math.round(rpm ?? 0),
-          gear ?? 1,
-          throttle.toFixed(3),
-          brake.toFixed(3),
-          steer.toFixed(3),
-          this.latG.toFixed(3),
-          this.lonG.toFixed(3),
-          ffbNm.toFixed(2),
-          (w[0]?.slipAngle ?? 0).toFixed(3),
-          (w[1]?.slipAngle ?? 0).toFixed(3),
-          (w[2]?.slipAngle ?? 0).toFixed(3),
-          (w[3]?.slipAngle ?? 0).toFixed(3),
-          Math.round(sim?.tireTemp?.(0) ?? 0),
-          Math.round(sim?.tireTemp?.(1) ?? 0),
-          Math.round(sim?.tireTemp?.(2) ?? 0),
-          Math.round(sim?.tireTemp?.(3) ?? 0),
-        ]);
-      }
-    }
-
-    return { latG: this.latG, lonG: this.lonG };
+    this.traceThrottle[this.head] = throttle;
+    this.traceBrake[this.head] = brake;
+    this.traceSteer[this.head] = steer;
+    this.head = (this.head + 1) % TRACE_LEN;
+    if (this.count < TRACE_LEN) this.count++;
+    this.gTrail.push([this.latG, this.lonG]);
+    if (this.gTrail.length > TRAIL_LEN) this.gTrail.shift();
+    if (tick % (TICK_RATE / 20) && !finished) return;
+    const ffbCommand = ffb?.command ?? null;
+    const corners = driverWheelIndices(state);
+    const w = corners.map(i => state.wheels[i]);
+    this.lapRows.push([
+      (tick / TICK_RATE).toFixed(4),
+      (finished ? 1 : state.lapProgress).toFixed(5),
+      (state.speed * 3.6).toFixed(2),
+      Math.round(sim.rpm() ?? 0),
+      sim.gear() ?? 1,
+      throttle.toFixed(3),
+      brake.toFixed(3),
+      steer.toFixed(3),
+      this.latG.toFixed(3),
+      this.lonG.toFixed(3),
+      sim.ffbTorque().toFixed(2),
+      ...w.map(tire => tire.slipAngle.toFixed(3)),
+      ...corners.map(i => Math.round(sim.tireTemp(i) ?? 0)),
+      (steer * RIM_LOCK_DEG).toFixed(2),
+      ffbCommand === null ? "" : ffbCommand.toFixed(5),
+      ffbCommand === null ? "" : Number(ffb.saturated),
+      ...w.map(tire => tire.slipRatio.toFixed(4)),
+      ...w.map(tire => (tire.compression * 1000).toFixed(2)),
+    ]);
   }
 
   /** Export latest completed lap (or live lap so far) as a MoTeC-ready CSV file. */
@@ -149,6 +161,9 @@ export class TelemetryHUD {
       "throttle", "brake", "steer", "lat_g", "lon_g", "ffb_nm",
       "slip_fl_rad", "slip_fr_rad", "slip_rl_rad", "slip_rr_rad",
       "temp_fl_c", "temp_fr_c", "temp_rl_c", "temp_rr_c",
+      "steer_wheel_deg", "ffb_command", "ffb_saturated",
+      "slip_ratio_fl", "slip_ratio_fr", "slip_ratio_rl", "slip_ratio_rr",
+      "compression_fl_mm", "compression_fr_mm", "compression_rl_mm", "compression_rr_mm",
     ].join(",");
     const csv = header + "\n" + rows.map((r) => r.join(",")).join("\n") + "\n";
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
@@ -163,7 +178,7 @@ export class TelemetryHUD {
     return true;
   }
 
-  draw() {
+  draw(ffb) {
     if (!this.visible || !this.ctx) return;
     const ctx = this.ctx;
     ctx.clearRect(0, 0, this.w, this.h);
@@ -213,7 +228,7 @@ export class TelemetryHUD {
     ctx.fillText("STR", gx + 76, gy + gh + 14);
     ctx.fillStyle = "#22e0d0"; ctx.fillRect(gx + 98, gy + gh + 8, 8, 3);
 
-    // ---- 2. Live Vertical Pedal + FFB Rack-Torque Clipping Bars ------------
+    // ---- 2. Live Vertical Pedal + FFB Command Bars ------------
     const bx = 176;
     const barW = 7;
     const drawBar = (x, val, color, clip = false) => {
@@ -225,13 +240,18 @@ export class TelemetryHUD {
     };
     drawBar(bx, this.brake, "#ff4b42");
     drawBar(bx + 11, this.throttle, "#37d67a");
-    const ffbNorm = Math.min(1, Math.abs(this.ffbNm) / 18.0);
-    drawBar(bx + 22, ffbNorm, "#22e0d0", Math.abs(this.ffbNm) > 16.5);
+    // No wheel attached means no command. Never mark raw rack torque as clipping.
+    drawBar(bx + 22, Math.abs(ffb?.command ?? 0), "#22e0d0", ffb?.saturated);
+    if (this.lockup) {
+      ctx.fillStyle = "#ffb32c";
+      ctx.font = '700 10px "JetBrains Mono", monospace';
+      ctx.fillText("LOCK", bx - 1, gy - 3);
+    }
     ctx.fillStyle = "rgba(152,162,174,0.8)";
     ctx.font = '600 8px "JetBrains Mono", monospace';
     ctx.fillText("B", bx + 1, gy + gh + 13);
     ctx.fillText("T", bx + 12, gy + gh + 13);
-    ctx.fillText("F", bx + 23, gy + gh + 13);
+    ctx.fillText(ffb ? "F" : "–", bx + 23, gy + gh + 13);
 
     // ---- 3. 2D G-Force Friction Circle (right 92 px) -----------------------
     const cx = 258, cy = 53, rad = 38;

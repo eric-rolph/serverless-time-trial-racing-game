@@ -28,6 +28,21 @@ describe("AR-01 Blender assembly", () => {
     }
   });
 
+  it("drives the rim independently of front toe and hides it only in the cockpit", () => {
+    const car = player();
+    const wheel = part(car, "virtual wheel");
+    const rim = part(car, "rim");
+    car.userData.updateTelemetry({ steerAngle: .002, cameraMode: "cockpit" });
+    expect(rim.rotation.z).toBeCloseTo(0);
+    const lock = 390 * Math.PI / 180;
+    car.userData.updateTelemetry({ steerAngle: .52, rimAngle: lock, cameraMode: "cockpit" });
+    expect(rim.rotation.z).toBeCloseTo(-lock);
+    car.userData.updateTelemetry({ cameraMode: "cockpit", virtualWheel: false });
+    expect(wheel.visible).toBe(false);
+    car.userData.updateTelemetry({ cameraMode: "chase", virtualWheel: false });
+    expect(wheel.visible).toBe(true);
+  });
+
   it("controls the brake arrays and pulsed wet lamp separately", () => {
     const car = player();
     const brake = part(car, "brake").material;

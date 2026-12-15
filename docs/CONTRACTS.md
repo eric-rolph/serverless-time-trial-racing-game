@@ -48,7 +48,7 @@ sim_ffb_torque() -> f32                   // ABI 1.1: steering rack torque (Nm)
                                           // for FFB — output-only, never affects
                                           // simulation state or hashes
 sim_tire_temp(wheel: u32) -> f32          // ABI 1.2: tire surface temp (°C),
-                                          // wheel 0-3 (FL FR RL RR); output-only
+                                          // wheel 0-3 (same slots as SimStateV1); output-only
 sim_damage(component: u32) -> f32         // ABI 1.3: deterministic crash damage,
                                           // component 0 = overall [0,1],
                                           // 1 = steer loss [0,1], 2 = |front toe| rad,
@@ -81,6 +81,8 @@ sim_gear() -> i32                         // ABI 1.4: engaged gear, 0 = reverse,
 | 192    | u32       | checkpoint mask |
 | 196    | u32       | lap_time_ticks (valid on completion) |
 
+**Driver-relative wheel labels.** The two front hubs precede the two rear hubs. In the published week-902651 WASM the actual order is FR, FL, RR, RL. Local +X points left when looking along +Z with +Y up. The browser projects the front axle onto that axis to label the HUD and CSV. Keep raw state, temperature and replay slots in their original order. The suspension source uses the opposite left/right convention for toe and camber mirroring. Check those signs and split-grip rack response before changing the physics version, as a change affects replay hashes.
+
 Total size: 200 bytes. The client copies this out every tick and keeps
 previous+current for α-interpolation.
 
@@ -104,7 +106,7 @@ the client submits it, the validator recomputes it after replay; mismatch ⇒ re
 
 - `TICK_RATE = 400` Hz. `DT = 0.0025f` — a single float literal defined once in
   `physics/include/sim/sim.h`. Never computed as `1.0/400.0` at runtime.
-- `steer`: i16, −32767..32767 ⇒ −1.0..1.0 (full left..full right at max lock)
+- `steer`: i16, −32767..32767 ⇒ −1.0..1.0 (full right..full left at max lock)
 - `throttle`: u16, 0..65535 ⇒ 0.0..1.0
 - `brake`: u16, 0..65535 ⇒ 0.0..1.0
 - `flags`: u16 bitfield — bit 0 = handbrake; bit 1 = shift up; bit 2 = shift

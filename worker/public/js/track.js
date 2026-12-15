@@ -119,8 +119,12 @@ export function circuitGuide(track, kappa = smoothedCurvature(track)) {
       angle += curvature * (distance[i + 1] - distance[i]);
       count++;
     }
-    if (peak < 0.01 || angle < 0.30) continue;
+    // Include sustained sweepers in route descriptions. A shallow bend is
+    // not by itself a braking zone, so keep the stricter board threshold.
+    if (peak < 0.007 || angle < 0.30) continue;
     turns.push({ start, peak, peakIdx, direction });
+
+    if (peak < 0.01) continue;
 
     // Walk the actual approach, including over the finish line. Stop before
     // the preceding turn so a chicane never has a countdown through its first leg.

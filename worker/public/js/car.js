@@ -1659,7 +1659,7 @@ function createOledDisplay() {
  * Exposes live hooks on `group.userData`:
  *  • `bodyMeshes` — baked static bodywork meshes for Crumple crash deformation
  *  • `updateSuspension(wheelLocalPos)` — 4 Vector3s in car-local space (zero allocs)
- *  • `updateTelemetry({ steerAngle, rpm, brake, throttle, speed, gear, wetness, timeSec, cameraMode, backfire })`
+ *  • `updateTelemetry({ steerAngle, rimAngle, rpm, brake, throttle, speed, gear, wetness, timeSec, cameraMode, backfire })`
  *  • `setHeadlights(intensity)` — 0..1+ drives laser nose DRLs & volumetric headlight beams
  */
 export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, deformable = false) {
@@ -2474,6 +2474,7 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
 
   // --- C. Butterfly steering wheel + 256×128 OLED + 15 RGB Shift LEDs
   const wheelRig = new THREE.Group();
+  wheelRig.name = "AR-01 / virtual wheel";
   wheelRig.position.set(0, .447, .445);
   // The screen faces the driver's eye, and the column runs down into the cowl.
   wheelRig.rotation.x = 0.44;
@@ -2485,6 +2486,7 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
   wheelRig.add(colShaft);
 
   const steerWheel = new THREE.Group();
+  steerWheel.name = "AR-01 / rim";
   const shiftLeds = [];
   let oled = null;
 
@@ -2833,6 +2835,8 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
   /** Drive cockpit steering wheel, live OLED dash, 15 shift LEDs, rear blades, rain strobe & backfire. */
   group.userData.updateTelemetry = ({
     steerAngle = 0,
+    rimAngle = 0,
+    virtualWheel = true,
     rpm = 1200,
     brake = 0,
     throttle = 0,
@@ -2847,11 +2851,16 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
     // The elevated cockpit eye needs a matching instrument position. For
     // outside views keep the top of the wheel below the seated driver's visor.
     const cockpit = cameraMode === "cockpit";
+    wheelRig.visible = !cockpit || virtualWheel;
     wheelRig.position.set(0, cockpit ? .636 : .447, cockpit ? .65 : .445);
     // Positive left lock rotates counterclockwise from the driver's seat.
-    steerWheel.rotation.z = -steerAngle * 3.2;
+    // Drive the rim from the logged command. Tire toe and damage belong
+    // to the road wheels, and should not move a centered steering wheel.
+    steerWheel.rotation.z = -rimAngle;
     for (let i = 0; i < arms.length; ++i) {
       const { arm, s } = arms[i];
+      arm.visible = wheelRig.visible;
+      if (!arm.visible) continue;
       wrist.set(s*.188, -.005, -.08).applyQuaternion(steerWheel.quaternion)
         .applyQuaternion(wheelRig.quaternion).add(wheelRig.position);
       orientRod(arm, s*.201, .315, .007, wrist.x, wrist.y, wrist.z);

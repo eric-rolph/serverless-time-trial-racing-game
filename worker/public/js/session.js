@@ -4,13 +4,43 @@ import { fmtMs } from "./lap.js";
 const $ = id => document.getElementById(id);
 const svgNS = "http://www.w3.org/2000/svg";
 
-export function describeTrack(track, hash, practice) {
+function venue(hash) {
+  if (hash === 0xa536a86bb2ea2e20n) return ["Copper", "Ridge"];
   // A stable fictional venue name for each generated layout. The length,
   // bends, sectors, route and split markers all come from the binary.
   const first = ["Summit", "Copper", "Juniper", "Aspen", "Kestrel", "Cinder", "Quartz", "Falcon"];
   const last = ["Vale", "Crest", "Point", "Hills", "Run", "Basin", "Ridge", "Park"];
+  return [first[Number(hash & 7n)], last[Number((hash >> 8n) & 7n)]];
+}
+
+function routeShape(track) {
+  const xs = track.center.map(p => p[0]), zs = track.center.map(p => p[2]);
+  const minX = Math.min(...xs), minZ = Math.min(...zs);
+  const w = Math.max(...xs) - minX, h = Math.max(...zs) - minZ;
+  const scale = Math.min(238 / w, 146 / h);
+  const points = xs.map((x, i) => [(x - minX) * scale + 9, (zs[i] - minZ) * scale + 9]);
+  const path = pts => "M" + pts.map(([x,z]) => x.toFixed(2) + " " + z.toFixed(2)).join("L");
+  return { points, path, viewBox: `0 0 ${w*scale+18} ${h*scale+18}` };
+}
+
+export function practiceOption(track, hash, style, selected) {
+  const { points, path, viewBox } = routeShape(track);
   const guide = circuitGuide(track);
-  const parts = [first[Number(hash & 7n)], last[Number((hash >> 8n) & 7n)]];
+  const row = $("circuitRow").content.firstElementChild.cloneNode(true);
+  row.querySelector("svg").setAttribute("viewBox", viewBox);
+  row.querySelector("path").setAttribute("d", path(points) + "Z");
+  row.querySelector("b").textContent = venue(hash).join(" ");
+  row.querySelector("small").textContent = `${style} · ${(guide.length / 1000).toFixed(3)} km · ${guide.turns.length} turns`;
+  if (selected) {
+    row.setAttribute("aria-current", "true");
+    row.querySelector("strong").textContent = "✓";
+  }
+  return row;
+}
+
+export function describeTrack(track, hash, practice) {
+  const guide = circuitGuide(track);
+  const parts = venue(hash);
   for (const part of parts) {
     const line = document.createElement("span");
     line.textContent = part;
@@ -21,15 +51,10 @@ export function describeTrack(track, hash, practice) {
   $("distance").textContent = (guide.length / 1000).toFixed(3) + " km";
   $("turns").textContent = guide.turns.length + " turns";
   $("gates").textContent = (track.checkpoints.length + 1) + " sectors";
-  const xs = track.center.map(p => p[0]), zs = track.center.map(p => p[2]);
-  const minX = Math.min(...xs), minZ = Math.min(...zs);
-  const w = Math.max(...xs) - minX, h = Math.max(...zs) - minZ;
-  const scale = Math.min(238 / w, 146 / h);
-  const points = xs.map((x, i) => [(x - minX) * scale + 9, (zs[i] - minZ) * scale + 9]);
-  $("layout").setAttribute("viewBox", `0 0 ${w*scale+18} ${h*scale+18}`);
+  const { points, path, viewBox } = routeShape(track);
+  $("layout").setAttribute("viewBox", viewBox);
   $("layout").setAttribute("preserveAspectRatio","xMinYMid meet");
   $("layout").style.aspectRatio = "255/164";
-  const path = pts => "M" + pts.map(([x,z]) => x.toFixed(2) + " " + z.toFixed(2)).join("L");
   $("course").setAttribute("d", path(points) + "Z");
   $("firstSector").setAttribute("d", path(points.slice(0, track.checkpoints[0] + 1)));
   for (const i of [0, ...track.checkpoints]) {
@@ -47,7 +72,7 @@ export function describeTrack(track, hash, practice) {
 
 export function sessionPreferences() {
   const saved = id => localStorage.getItem("sttr-" + id);
-  const options = ["cameraLock","showGhost","cockpitFov","units"];
+  const options = ["cameraLock","virtualWheel","showGhost","cockpitFov","units"];
   const update = () => {
     $("fovText").textContent = $("cockpitFov").value + "°";
     document.querySelector(".unit").textContent = $("units").value;

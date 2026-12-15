@@ -13,7 +13,16 @@ function distanceToEntry({ distance, length }, { start, index, fraction }) {
 }
 
 describe("circuit guide", () => {
-  it.each(["dev", "circuit1", "week-902651"])("measures the 3D approach on %s", name => {
+  it.each([["club",1876.42,10],["gp",4158.56,11],["week-902651",3105.25,14]])(
+    "includes sustained fast bends on %s without adding braking boards", (name, length, turns) => {
+      const guide = circuitGuide(loadCircuit(name));
+      expect(guide.length).toBeCloseTo(length, 1);
+      expect(guide.turns).toHaveLength(turns);
+      const fast = guide.turns.filter(t => t.peak < .01);
+      expect(guide.boards.some(b => fast.some(t => t.start === b.start))).toBe(false);
+    });
+
+  it.each(["dev", "circuit1", "week-902651", "club", "gp"])("measures the 3D approach on %s", name => {
     const track = loadCircuit(name);
     const guide = circuitGuide(track);
     expect(guide.boards.length).toBeGreaterThan(0);

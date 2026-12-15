@@ -27,7 +27,9 @@ pub fn quantize(raw: &RawInput) -> TickRecord {
         steer: (raw.steer.clamp(-1.0, 1.0) * 32767.0).round() as i16,
         throttle: (raw.throttle.clamp(0.0, 1.0) * 65535.0).round() as u16,
         brake: (raw.brake.clamp(0.0, 1.0) * 65535.0).round() as u16,
-        flags: raw.handbrake as u16, // bit 0 = handbrake; bits 1–15 reserved = 0
+        // Log button levels verbatim. The kernel edge-detects shift requests
+        // identically during live play and replay (CONTRACTS.md §2).
+        flags: raw.handbrake as u16 | (raw.shift_up as u16) << 1 | (raw.shift_down as u16) << 2,
     }
 }
 
@@ -250,20 +252,20 @@ mod tests {
         }
     }
     fn input(steer: f32, throttle: f32, brake: f32, hb: bool) -> ConstInput {
-        ConstInput(Mutex::new(RawInput { steer, throttle, brake, handbrake: hb }))
+        ConstInput(Mutex::new(RawInput { steer, throttle, brake, handbrake: hb, ..Default::default() }))
     }
 
     // -- quantization -------------------------------------------------------
 
     #[test]
     fn quantize_endpoints_and_center() {
-        let r = quantize(&RawInput { steer: -1.0, throttle: 0.0, brake: 1.0, handbrake: true });
+        let r = quantize(&RawInput { steer: -1.0, brake: 1.0, handbrake: true, ..Default::default() });
         assert_eq!(r.steer, -32767);
         assert_eq!(r.throttle, 0);
         assert_eq!(r.brake, 65535);
         assert_eq!(r.flags, 1);
 
-        let r = quantize(&RawInput { steer: 1.0, throttle: 1.0, brake: 0.0, handbrake: false });
+        let r = quantize(&RawInput { steer: 1.0, throttle: 1.0, ..Default::default() });
         assert_eq!(r.steer, 32767);
         assert_eq!(r.throttle, 65535);
         assert_eq!(r.flags, 0);
@@ -274,7 +276,7 @@ mod tests {
 
     #[test]
     fn quantize_clamps_out_of_range() {
-        let r = quantize(&RawInput { steer: -7.0, throttle: 2.0, brake: -1.0, handbrake: false });
+        let r = quantize(&RawInput { steer: -7.0, throttle: 2.0, brake: -1.0, ..Default::default() });
         assert_eq!(r.steer, -32767);
         assert_eq!(r.throttle, 65535);
         assert_eq!(r.brake, 0);

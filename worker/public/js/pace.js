@@ -3,7 +3,8 @@
 import { DistanceTrace } from "./trace.js";
 import { Sim, STATUS, TICK_RATE } from "./sim.js";
 
-const MAX_TICKS = 180 * TICK_RATE;
+export const WEEKLY_TICKS = 180 * TICK_RATE;
+export const PRACTICE_TICKS = 300 * TICK_RATE;
 const RECORD_BYTES = 8;
 
 function encode(bytes) {
@@ -14,8 +15,8 @@ function encode(bytes) {
   return btoa(raw);
 }
 
-function decode(s) {
-  if (typeof s !== "string" || s.length > 4 * Math.ceil((32 + RECORD_BYTES * MAX_TICKS) / 3)) {
+function decode(s, limit) {
+  if (typeof s !== "string" || s.length > 4 * Math.ceil((32 + RECORD_BYTES * limit) / 3)) {
     throw new Error("Invalid stored lap");
   }
   const bin = atob(s);
@@ -24,8 +25,8 @@ function decode(s) {
   return bytes;
 }
 
-async function trace(track, ticks, lapTicks, finalHash) {
-  if (!Number.isInteger(lapTicks) || lapTicks < 1 || lapTicks > MAX_TICKS ||
+async function trace(track, ticks, lapTicks, limit, finalHash) {
+  if (!Number.isInteger(lapTicks) || lapTicks < 1 || lapTicks > limit ||
       ticks.byteLength !== RECORD_BYTES * lapTicks) throw new Error("Invalid lap length");
 
   const sim = await Sim.instantiate();
@@ -62,7 +63,8 @@ async function trace(track, ticks, lapTicks, finalHash) {
 }
 
 export class PaceBook {
-  constructor(key, trackBuffer) {
+  constructor(key, trackBuffer, practice = false) {
+    this.limit = practice ? PRACTICE_TICKS : WEEKLY_TICKS;
     this.key = key;
     this.track = new Uint8Array(trackBuffer);
     this.best = null;
@@ -79,8 +81,8 @@ export class PaceBook {
       // Older clients stored raw input records and a redundant progress array.
       // Rebuild that curve from the controls, ignoring the cached approximation.
       const ghost = stored.logB64 !== undefined
-        ? await this.replay(decode(stored.logB64), trackHash)
-        : await trace(this.track, new DataView(decode(stored.ticksB64).buffer), stored.lapTicks);
+        ? await this.replay(decode(stored.logB64, this.limit), trackHash)
+        : await trace(this.track, new DataView(decode(stored.ticksB64, this.limit).buffer), stored.lapTicks, this.limit);
       if (!this.best || ghost.lapTicks < this.best.lapTicks) this.best = ghost;
     } catch { /* Storage unavailable, corrupt, or recorded with incompatible physics. */ }
   }
@@ -100,7 +102,7 @@ export class PaceBook {
       throw new Error("Expected one complete standing-start lap");
     }
     const ticks = new DataView(bytes.buffer, bytes.byteOffset + 20, size);
-    return trace(this.track, ticks, n, view.getBigUint64(20 + size, true));
+    return trace(this.track, ticks, n, this.limit, view.getBigUint64(20 + size, true));
   }
 
   /** Keep the fastest valid reference in memory even when storage is full. */

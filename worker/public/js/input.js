@@ -11,7 +11,25 @@
 import { cancelButtonCapture, readReportBit, startButtonCapture } from "./hid-input.js";
 
 const CAL_KEY = "sttr-input-cal-v2"; // v1 was single-device; ignored on load
-const STEER_KEY = "sttr-steer-settings"; // {invert, sensitivity}
+const STEER_KEY = "sttr-steer-settings";
+// kTuning in vehicle.c: ±30° of front steer at a 13:1 steering ratio.
+export const RIM_LOCK_DEG = 30 * 13;
+const finiteRange = (value, min, max, fallback) =>
+  Number.isFinite(value) && value >= min && value <= max ? value : fallback;
+
+function steeringOptions() {
+  let s;
+  try { s = JSON.parse(localStorage.getItem(STEER_KEY)); } catch { /* reset malformed settings */ }
+  return {
+    sign2: true,
+    invert: !!s?.sign2 && !!s.invert,
+    sensitivity: finiteRange(s?.sensitivity, 0.4, 2.6, 1),
+    range: finiteRange(s?.range, 180, 2520, 0), // 0 preserves legacy sensitivity
+    deadZone: finiteRange(s?.deadZone, 0, 0.1, 0),
+    brakeStart: finiteRange(s?.brakeStart, 0, 0.2, 0),
+    brakeEnd: finiteRange(s?.brakeEnd, 0.5, 1, 1),
+  };
+}
 const KB_ASSIST_KEY = "sttr-kb-assist"; // {enabled, speedSteer, stability, traction, abs}
 const GEARBOX_KEY = "sttr-shift-mode"; // "auto" | "manual" (absent = auto, the default; key shared with the HUD's fallback read)
 const DEFAULT_KB_ASSIST = { enabled: true, speedSteer: true, stability: true, traction: true, abs: true };
@@ -58,24 +76,13 @@ export class Input {
     }
     this.calibrating = null;
     this.onCalDone = null;
-    // Steering feel: invert (rigs/axes vary) and sensitivity — the ratio of
-    // wheel-axis travel to full car lock. sensitivity 2 = half the physical
-    // rotation reaches full lock (for high-rotation-range DD bases).
-    this.steerSettings = { invert: false, sensitivity: 1.0, ...JSON.parse(localStorage.getItem(STEER_KEY) ?? "{}") };
+    this.steerSettings = steeringOptions();
     // Keyboard driving assist: speed-sensitive lock + slip stability + TC + ABS
     // (shaping runs purely before quantize(), keeping replays 100% honest).
     try {
       this.kbAssist = { ...DEFAULT_KB_ASSIST, ...JSON.parse(localStorage.getItem(KB_ASSIST_KEY) ?? "{}") };
     } catch {
       this.kbAssist = { ...DEFAULT_KB_ASSIST };
-    }
-    // One-time migration: rig axes now default inverted at the source (see
-    // sample()); a pre-flip stored invert=true would double-flip, so land
-    // existing installs on the corrected default once and mark the blob.
-    if (!this.steerSettings.sign2) {
-      this.steerSettings.invert = false;
-      this.steerSettings.sign2 = true;
-      localStorage.setItem(STEER_KEY, JSON.stringify(this.steerSettings));
     }
     // Gearbox mode: AUTO by default; mapping a wheel shifter flips the
     // profile to MANUAL (DRIVETRAIN §6 — wheel users shift for themselves).
@@ -286,12 +293,14 @@ export class Input {
    *  0-700 ms  "hold still" — axes that move on their own get blacklisted
    *            (some devices report rolling counters/noise as axes, which
    *            would otherwise win every detection race);
-   *  0.7-3.2 s capture — largest deviation among quiet axes wins. */
+   *  Pedals detect maximum travel automatically. The driver confirms
+   *  each steering stop separately so neither sweep has a time limit. */
   startCalibration(channel, onDone) {
     const pads = this.gamepads();
     if (!pads.length) return false;
     this.calibrating = {
       channel,
+      phase: channel === "steer" ? "left" : "pedal",
       baselines: new Map(pads.map((g) => [g.index, [...g.axes]])),
       noisy: new Set(),
       best: null,
@@ -310,6 +319,14 @@ export class Input {
     if (!c) return;
     c.ticks++;
     const elapsed = performance.now() - c.t0;
+    if (c.phase === "right") {
+      const { id, axis, rest, ext } = c.best;
+      const v = this.padById(id)?.axes[axis];
+      // Only the same device and axis on the OTHER side can complete this.
+      if (Number.isFinite(v) && (v - rest) * (ext - rest) < 0 &&
+          Math.abs(v - rest) > Math.abs((c.best.right ?? rest) - rest)) c.best.right = v;
+      return;
+    }
     for (const gp of this.gamepads()) {
       let base = c.baselines.get(gp.index);
       if (!base) {
@@ -317,6 +334,7 @@ export class Input {
         continue;
       }
       gp.axes.forEach((v, i) => {
+        if (!Number.isFinite(v) || !Number.isFinite(base[i])) return;
         const dev = Math.abs(v - base[i]);
         const key = `${gp.index}:${i}`;
         if (elapsed < 700) {
@@ -330,7 +348,7 @@ export class Input {
         }
       });
     }
-    if (elapsed > 3200) {
+    if (c.phase === "pedal" && elapsed > 3200) {
       // Snapshot for remote diagnostics (sent via the panel's diag button).
       this.lastCalDebug = {
         channel: c.channel,
@@ -362,6 +380,25 @@ export class Input {
     }
   }
 
+  confirmSteeringStop() {
+    const c = this.calibrating;
+    if (c?.channel !== "steer") return;
+    this.tickCalibration();
+    const b = c.best;
+    if (!b || c.bestDev <= 0.15) return "Turn fully left before saving the left stop.";
+    if (!Number.isFinite(this.padById(b.id)?.axes[b.axis])) return "Wheel disconnected. Reconnect it and retry.";
+    if (c.phase === "left") {
+      c.phase = "right";
+      return "Turn fully right, then save the right stop.";
+    }
+    if (!(Math.abs(b.right - b.rest) > 0.15)) return "Turn fully right before saving the right stop.";
+    this.cal ??= {};
+    this.cal.steer = b;
+    localStorage.setItem(CAL_KEY, JSON.stringify(this.cal));
+    this.calibrating = null;
+    this.onCalDone?.("Both stops saved. Center the wheel and check the steering meter.");
+  }
+
   /** Human-readable current bindings for the setup panel. */
   bindingSummary() {
     if (!this.cal) return "no bindings yet";
@@ -389,17 +426,30 @@ export class Input {
     if (!c) return null;
     const gp = this.padById(c.id, pads);
     if (!gp) return null;
-    const v = gp.axes[c.axis] ?? c.rest;
-    const span = c.ext - c.rest;
+    const v = gp.axes[c.axis];
+    if (!Number.isFinite(v) || !Number.isFinite(c.rest) || !Number.isFinite(c.ext)) return null;
+    const delta = v - c.rest;
+    let span = c.ext - c.rest;
+    // +1 is left, regardless of the hardware's polarity. A legacy one-stop
+    // calibration retains its original mirrored range until detected again.
+    if (signed && delta * span < 0 && Number.isFinite(c.right)) {
+      const right = c.right - c.rest;
+      if (right * span >= 0) return null;
+      span = -right;
+    }
     if (Math.abs(span) < 1e-3) return null;
-    const n = (v - c.rest) / span; // 1 = the direction moved during detect
-    // Signed channel (steering): the wizard says "turn LEFT", and left is -1
-    // in the sim convention — so the detect direction maps to -1. This makes
-    // polarity deterministic regardless of the device's native axis sign.
-    return signed ? Math.max(-1, Math.min(1, -n)) : Math.max(0, Math.min(1, n));
+    const n = delta / span;
+    const s = this.steerSettings;
+    if (signed) {
+      const magnitude = (Math.abs(n) - s.deadZone) / (1 - s.deadZone);
+      return magnitude > 0 ? Math.sign(n) * Math.min(1, magnitude) : 0;
+    }
+    // Preserve a linear load-cell response between the two pressure points.
+    const value = ch === "brake" ? (n - s.brakeStart) / (s.brakeEnd - s.brakeStart) : n;
+    return Math.max(0, Math.min(1, value));
   }
 
-  /** Speed-sensitive max keyboard steering authority: full 30 deg lock below
+  /** Speed-sensitive max keyboard  /** Speed-sensitive max keyboard steering authority: full 30 deg lock below
    *  ~30 km/h for hairpins, smoothly tapering down at highway speeds so holding
    *  A/D carves apexes near peak tire grip instead of over-turning into a spin. */
   speedSteerCap(speedMps) {
@@ -547,7 +597,7 @@ export class Input {
     if (!Number.isFinite(this.kBrake)) this.kBrake = 0;
     const pads = this.gamepads();
     const s = this.steerSettings;
-    const shape = (v) => Math.max(-1, Math.min(1, v * s.sensitivity * (s.invert ? -1 : 1)));
+    const shape = (v, scale = s.sensitivity) => Math.max(-1, Math.min(1, v * scale * (s.invert ? -1 : 1)));
     // Shift bits are path-independent: manual buttons OR the auto-shifter's
     // pulses (manual presses still work in auto — the kernel arbitrates).
     const shiftBits = this.readShiftBits(pads) | this.autoShiftBits(dtSec);
@@ -566,10 +616,11 @@ export class Input {
         ? this.sampleKeyboard(dtSec, simState)
         : null;
       return {
-        // Rig axes default INVERTED (−rawSteer): readChannel returns -1 when
-        // turning left, and the kernel's +Y yaw convention uses +1 = LEFT.
-        // The invert setting stays a relative flip for rigs that differ.
-        steer: rawSteer !== null ? shape(-rawSteer) : kb.steer,
+        // Match rim degrees on high-rotation bases. Shorter ranges scale
+        // to full car lock, so tight turns remain accessible.
+        steer: rawSteer !== null
+          ? shape(rawSteer, s.range ? Math.max(1, s.range / (2 * RIM_LOCK_DEG)) : s.sensitivity)
+          : kb.steer,
         throttle: rawThrottle !== null ? rawThrottle : kb.throttle,
         brake: rawBrake !== null ? rawBrake : kb.brake,
         handbrake: (this.readChannel("handbrake", false, pads) ?? 0) > 0.5 || this.keys.has("Space"),
@@ -619,6 +670,7 @@ export class Input {
   }
 
   clearCalibration() {
+    this.calibrating = null;
     this.cal = null; // includes shiftUp/shiftDown button bindings
     localStorage.removeItem(CAL_KEY);
     this.refreshShiftUI?.();

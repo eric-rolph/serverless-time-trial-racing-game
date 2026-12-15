@@ -83,6 +83,13 @@ async function main() {
   const files = new Map();
   await indexPublic(files, join(worker, "public"));
   const { track, sim } = await loadAssets();
+  const circuits = new Map([["/api/track/current", track]]);
+  for (const layout of ["club", "gp"]) {
+    const file = new URL(`../assets/tracks/${layout}/track.bin`, import.meta.url);
+    const bytes = await readFile(file);
+    if (bytes.toString("ascii", 0, 4) !== "STRK") throw new Error(`Invalid practice track: ${layout}`);
+    circuits.set("/api/practice/" + layout, bytes);
+  }
   const server = createServer(async (req, res) => {
     const send = (status, body, type = "text/plain; charset=utf-8") => {
       res.writeHead(status, {
@@ -96,7 +103,7 @@ async function main() {
     let path;
     try { path = decodeURIComponent(req.url.split("?", 1)[0]); }
     catch { return send(400, "Bad path"); }
-    if (path === "/api/track/current") return send(200, track, "application/octet-stream");
+    if (circuits.has(path)) return send(200, circuits.get(path), "application/octet-stream");
     if (path === "/api/sim/current") return send(200, sim, "application/wasm");
     if (path === "/api/leaderboard") return send(200, '{"entries":[]}', "application/json");
     const file = files.get(path === "/" ? "/index.html" : path);

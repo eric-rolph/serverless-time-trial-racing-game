@@ -25,7 +25,7 @@ use winit::window::{Window, WindowId};
 
 use crate::ffb::{Ffb, FfbConfig};
 use crate::game_loop::{interpolate, GameLoop};
-use crate::input::{Control, InputSource, KeyboardInput, SelectedInput};
+use crate::input::{Control, SelectedInput};
 use crate::laplog::LapLog;
 use crate::sim::Sim;
 use crate::signing::Identity;
@@ -955,13 +955,6 @@ struct RaceApp {
 }
 
 impl RaceApp {
-    fn keyboard(&self) -> Option<&Arc<KeyboardInput>> {
-        match &self.ctx.input {
-            SelectedInput::Keyboard(kb) => Some(kb),
-            SelectedInput::Wheel(_) => None,
-        }
-    }
-
     fn fail(&mut self, event_loop: &ActiveEventLoop, err: anyhow::Error) {
         eprintln!("fatal: {err:#}");
         self.fatal = Some(err);
@@ -985,16 +978,17 @@ impl RaceApp {
             KeyCode::KeyW | KeyCode::ArrowUp => Some(Control::Throttle),
             KeyCode::KeyS | KeyCode::ArrowDown => Some(Control::Brake),
             KeyCode::Space => Some(Control::Handbrake),
+            KeyCode::KeyE => Some(Control::ShiftUp),
+            KeyCode::KeyQ => Some(Control::ShiftDown),
             _ => None,
         };
-        if let (Some(c), Some(kb)) = (control, self.keyboard()) {
-            kb.set_control(c, pressed);
+        if let Some(c) = control {
+            self.ctx.input.keyboard.set_control(c, pressed);
         }
     }
 
     fn frame(&mut self) -> Result<()> {
-        let input: &dyn InputSource = self.ctx.input.source();
-        let fr = self.game.frame(&mut self.ctx.sim, input)?;
+        let fr = self.game.frame(&mut self.ctx.sim, &self.ctx.input)?;
 
         if fr.lap_just_completed {
             self.on_lap_complete()?;
@@ -1047,14 +1041,19 @@ impl RaceApp {
             if let Some(win) = &self.window {
                 let kmh = pose.speed * 3.6;
                 let seat = self.cam.seat.label();
+                let gear = match self.ctx.sim.gear() {
+                    Some(0) => "R · ".to_string(),
+                    Some(g) => format!("{g} · "),
+                    None => String::new(),
+                };
                 let title = match self.lap_result {
                     Some(ticks) => format!(
-                        "sttr-client [APEX] — LAP {:.3}s — {:.0} km/h — cam:{seat} (C)",
+                        "sttr-client [APEX] — LAP {:.3}s — {gear}{:.0} km/h — cam:{seat} (C)",
                         ticks as f64 * crate::game_loop::DT,
                         kmh
                     ),
                     None => format!(
-                        "sttr-client [APEX] — {:.0} km/h — lap {:.0}% — cam:{seat} (C)",
+                        "sttr-client [APEX] — {gear}{:.0} km/h — lap {:.0}% — cam:{seat} (C)",
                         kmh,
                         pose.lap_progress * 100.0
                     ),
@@ -1149,6 +1148,7 @@ impl ApplicationHandler for RaceApp {
                     gfx.resize(size.width, size.height);
                 }
             }
+            WindowEvent::Focused(false) => self.ctx.input.keyboard.clear(),
             WindowEvent::KeyboardInput { event, .. } => self.on_key(event_loop, &event),
             WindowEvent::RedrawRequested => {
                 if let Err(e) = self.frame() {

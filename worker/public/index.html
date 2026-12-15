@@ -56,7 +56,9 @@
     </div>
   </header>
   <section id="event">
-    <div class="eyeline"><svg class="icon"><use href="#flag"/></svg><span id="series">Weekly circuit</span></div>
+    <div class="eyeline"><svg class="icon"><use href="#flag"/></svg><span id="series">Weekly circuit</span>
+      <button id="pickCircuit" hidden>Circuits <svg class="icon"><use href="#next"/></svg></button>
+    </div>
     <h1 id="trackName"></h1>
     <div id="stats"><span id="distance"></span><span id="turns"></span><span id="gates"></span></div>
     <svg id="layout" viewBox="0 0 255 164" role="img" aria-label="Circuit layout and split points">
@@ -137,6 +139,17 @@
   </div>
   <p id="response" role="status"></p>
 </dialog>
+<dialog id="circuits" class="panel" aria-labelledby="circuitTitle">
+  <div class="panelTitle"><h2 id="circuitTitle">Select circuit</h2><button id="closeCircuits" aria-label="Close circuits">✕</button></div>
+  <div id="circuitList" aria-live="polite"></div>
+  <p>Each circuit keeps its own records and ghost in this browser.</p>
+</dialog>
+<template id="circuitRow">
+  <button class="route">
+    <svg aria-hidden="true"><path/></svg>
+    <span><b></b><small></small></span><strong aria-hidden="true">›</strong>
+  </button>
+</template>
 <dialog id="config" class="panel" aria-label="Setup">
   <div class="panelTitle"><h2>Driver setup</h2><button id="dismiss" aria-label="Close setup">×</button></div>
   <p id="keys"><kbd>W</kbd> Throttle &nbsp; <kbd>S</kbd> Brake &nbsp; <kbd>A</kbd> <kbd>D</kbd> Steer &nbsp; <kbd>Space</kbd> Handbrake<br>
@@ -144,7 +157,8 @@
     <kbd>R</kbd> Restart &nbsp; <kbd>Esc</kbd> Session menu &nbsp; <kbd>I</kbd> Setup</p>
   <h3>View</h3>
   <div class="row"><label for="resolution">Render scale</label><input id="resolution" type="range" min="50" max="150" step="10" value="100"><output id="scaleText">100%</output></div>
-  <div class="row"><label for="cockpitFov">Cockpit FOV</label><input type="range" id="cockpitFov" min="40" max="85" step="1" value="62"><output id="fovText">62°</output></div>
+  <div class="row"><label for="cockpitFov">Vertical FOV</label><input type="range" id="cockpitFov" min="40" max="85" step="1" value="62"><output id="fovText">62°</output></div>
+  <div class="row"><label for="virtualWheel">Virtual wheel</label><input type="checkbox" id="virtualWheel" checked><span class="sub">Show steering wheel and hands in cockpit view</span></div>
   <div class="row"><label for="cameraLock">Stable view</label><input type="checkbox" id="cameraLock" checked><span class="sub">Fixed field of view and reduced head motion</span></div>
   <div class="row"><label for="showTelemetry">Telemetry</label><input type="checkbox" id="showTelemetry"><span class="sub">Live input traces and G-force meter</span></div>
   <div class="row"><label for="showGhost">Ghost car</label><input type="checkbox" id="showGhost" checked><span class="sub">White pedal ticks compare inputs at the same distance.</span></div>
@@ -176,15 +190,31 @@
   <h3>WHEEL / PEDAL RIG CALIBRATION <span class="sub">(wiggle each USB device once first)</span></h3>
   <div class="row" style="align-items:flex-start"><label>devices</label>
     <span id="gpName" class="sub" style="flex:1">none detected</span></div>
-  <div class="row"><label>steering</label><meter id="mSteer" min="-1" max="1" value="0"></meter>
-    <button data-cal="steer">detect</button></div>
+  <div class="row"><label for="wheelRange">Wheel range</label>
+    <select id="wheelRange">
+      <option value="0">Use sensitivity</option>
+      <option>180</option><option>270</option><option>360</option><option>450</option>
+      <option>540</option><option>600</option><option>720</option><option>780</option>
+      <option>900</option><option>1080</option><option>1200</option><option>1440</option>
+      <option>1800</option><option>2160</option><option>2520</option>
+    </select><span class="sub">Degrees from lock to lock</span>
+  </div>
+  <div class="row sub" id="rangeHint"></div>
+  <div class="row"><label for="deadZone">Center zone</label><input id="deadZone" type="range" min="0" max="10" value="0" step="0.1"><output id="deadZoneVal"></output></div>
+  <div class="row"><label for="mSteer">Steering</label><meter id="mSteer" min="-1" max="1" value="0"></meter>
+    <output id="rimAngle">0°</output><button data-cal="steer">detect</button></div>
   <div class="row"><label>throttle</label><meter id="mThrottle" min="0" max="1" value="0"></meter>
     <button data-cal="throttle">detect</button></div>
   <div class="row"><label>brake</label><meter id="mBrake" min="0" max="1" value="0"></meter>
-    <button data-cal="brake">detect</button></div>
+    <output id="brakePct">0%</output><button data-cal="brake">detect</button></div>
+  <div class="row"><label for="brakeStart">Brake rest</label><input id="brakeStart" type="range" min="0" max="20" value="0"><output id="brakeStartVal"></output></div>
+  <div class="row"><label for="brakeEnd">Full brake</label><input id="brakeEnd" type="range" min="50" max="100" value="100"><output id="brakeEndVal"></output></div>
   <div class="row"><label>handbrake</label><meter id="mHandbrake" min="0" max="1" value="0"></meter>
     <button data-cal="handbrake">detect</button></div>
-  <div class="row sub" id="calMsg">click detect, then move only that control (any device)</div>
+  <div class="row sub" id="calMsg" role="status">Center the wheel and release the pedals before detection.</div>
+  <div class="row" id="stopButtons" hidden>
+    <button id="saveStop">Save left stop</button><button id="cancelStop">Cancel</button>
+  </div>
   <div class="row"><button id="addHid">add device via raw HID (WebHID)</button>
     <span class="sub">for Fanatec / raw HID bases</span></div>
   <div class="row"><label>shift up</label><span id="bindShiftUp" class="sub" style="flex:1">not bound</span>
@@ -200,9 +230,9 @@
   <div class="row"><button id="ffbConnect">connect wheel FFB</button>
     <span class="sub" id="ffbMsg">torque from the physics rack model</span></div>
   <div class="row"><label>gain</label>
-    <input type="range" id="ffbGain" min="0" max="1.5" step="0.05" value="0.8" style="flex:1"></div>
+    <input type="range" id="ffbGain" min="0" max="1.5" step="0.05" value="0.8" style="flex:1"><output id="gainPct">80%</output></div>
   <div class="row"><label>invert</label><input type="checkbox" id="ffbInvert">
-    <label style="width:auto">torque</label><meter id="mFfb" min="-1" max="1" value="0" style="flex:1"></meter></div>
+    <label for="mFfb" style="width:auto">command</label><meter id="mFfb" min="-1" max="1" value="0" style="flex:1"></meter></div>
   <div class="row" style="justify-content:flex-end;margin-top:10px"><button id="closeConfig">close (I)</button></div>
 </dialog>
 <script type="module" src="js/app.js"></script>

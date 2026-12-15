@@ -25,9 +25,32 @@ Choose **Drive**, press **Enter**, or apply throttle. Use **W/S** to accelerate 
 |---|---|---|---|
 | ![Chase view](docs/assets/apex-golden.jpg) | ![AR-01 cockpit](docs/assets/apex-cockpit.jpg) | ![Braking boards in rain](docs/assets/apex-wet.jpg) | ![Start straight at night](docs/assets/apex-night.jpg) |
 
+### Choose a practice circuit
+
+**Circuits** opens the local practice layouts. Falcon Park is a 1.876 km clockwise club circuit with a tight double hairpin. Copper Ridge is a 4.159 km counterclockwise layout with a long straight and flowing esses. The middle option uses the staged weekly track. Each layout has a separate personal best, splits and ghost. Practice allows five minutes per lap. The weekly referee retains its three-minute limit.
+
+Use `python trackgen/generate_practice.py` to rebuild the two fixed circuits and `python trackgen/test_practice.py` to verify geometry and clearance. With `worker/assets/sim.wasm` present, the test also drives both laps and checks their replay hashes.
+
+| Practice circuit selection | Copper Ridge with the virtual wheel hidden |
+|---|---|
+| ![Three practice layouts](docs/assets/practice-circuits.jpg) | ![Physical rig cockpit view](docs/assets/copper-ridge-cockpit.jpg) |
+
+### Calibrate a wheel and pedals
+
+1. Open **Setup** with **I**. Move each control once, then center the wheel and release both pedals. Select the actual lock-to-lock rotation configured on the base. You can uncheck **Virtual wheel** to hide the rim and hands in cockpit view.
+2. Choose **Detect** for steering. Wait for the prompt and save each stop separately. The game preserves your previous binding until you finish. At zero center dead zone, steering tracks the rim degree for degree up to ±390° on bases with at least 780° rotation. Shorter ranges scale to full lock. **Use sensitivity** keeps the old multiplier.
+3. Detect each pedal separately. For a load cell, apply your usual maximum braking pressure when prompted. **Brake rest** removes initial input and **Full brake** sets the point that produces 100% braking. The response between them is linear.
+4. Force feedback is experimental and opt-in. Start at zero gain. The **F** bar shows the magnitude of the last normalized command. It turns red when demand reaches full scale before compression. It cannot measure torque at the rim. Changing circuits reloads the page and requires a fresh connection.
+
+The native client uses **Q/E** for downshifts and upshifts in either input mode. Default pad bindings are **LB/RB**. Use `--shift-down-button` and `--shift-up-button` to change them.
+
 ### Review a lap
 
-The white ticks on the pedal bars show reference inputs at the same distance. Hiding the ghost keeps the timing reference active. A clean finish shows sector times against earlier sector records. Drag the cursor across the speed and brake graph or use the arrow keys to compare a point on the circuit with your reference. The dotted lines show the previous personal best or the chosen leaderboard driver. **X** exports CSV data in metric units.
+The white ticks on the pedal bars show reference inputs at the same distance. Hiding the ghost keeps the timing reference active. A clean finish shows sector times against earlier sector records. Drag the cursor across the speed and brake graph or use the arrow keys to compare a point on the circuit with your reference. The dotted lines show the previous personal best or the chosen leaderboard driver. **X** exports metric CSV data at 20 Hz of simulation time plus a final sample at the finish. The telemetry overlay shows **LOCK** when braking above 10 km/h with any wheel at a slip ratio of −0.99 or lower.
+
+The CSV separates `ffb_nm` (simulated steering torque) from `ffb_command` (last signed normalized output) and `ffb_saturated` (demand reached full scale). Both output fields are blank without a connected device. Positive steering wheel degrees mean left. Each tire has separate slip angle, slip ratio, temperature and suspension compression channels.
+
+Run `node tools/vehicle_benchmark.mjs` with a staged local WASM to test acceleration and six fixed braking pressures on the week-902651 grid straight. The tool checks tire clearance, rejects damage and verifies fresh-instance replay equality.
 
 ![Comparing speed and brake pressure against a saved lap](docs/assets/apex-analysis.jpg)
 

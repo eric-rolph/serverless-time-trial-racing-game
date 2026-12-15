@@ -9,21 +9,17 @@ use std::time::{Duration, Instant};
 use gilrs::{Axis, Button, Gilrs};
 
 /// Raw, un-quantized analog input state.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct RawInput {
-    /// −1.0 (full left) .. 1.0 (full right)
+    /// Kernel convention: +1.0 full left, −1.0 full right.
     pub steer: f32,
     /// 0.0 .. 1.0
     pub throttle: f32,
     /// 0.0 .. 1.0
     pub brake: f32,
     pub handbrake: bool,
-}
-
-impl Default for RawInput {
-    fn default() -> Self {
-        RawInput { steer: 0.0, throttle: 0.0, brake: 0.0, handbrake: false }
-    }
+    pub shift_up: bool,
+    pub shift_down: bool,
 }
 
 pub trait InputSource: Send + Sync {
@@ -66,7 +62,17 @@ pub fn parse_binding(name: &str) -> Option<Binding> {
         "righttrigger2" => Some(Binding::Button(Button::RightTrigger2)),
         "south" => Some(Binding::Button(Button::South)),
         "east" => Some(Binding::Button(Button::East)),
+        "north" => Some(Binding::Button(Button::North)),
+        "west" => Some(Binding::Button(Button::West)),
         _ => None,
+    }
+}
+
+pub fn parse_shift_button(name: &str) -> Result<Button, String> {
+    match parse_binding(name) {
+        Some(Binding::Button(Button::East)) => Err("east is reserved for the handbrake".into()),
+        Some(Binding::Button(button)) => Ok(button),
+        _ => Err(format!("unknown shift button '{name}'")),
     }
 }
 
@@ -76,6 +82,8 @@ pub struct WheelConfig {
     pub throttle: Binding,
     pub brake: Binding,
     pub handbrake: Button,
+    pub shift_up: Option<Button>,
+    pub shift_down: Option<Button>,
 }
 
 impl Default for WheelConfig {
@@ -85,6 +93,28 @@ impl Default for WheelConfig {
             throttle: Binding::Button(Button::RightTrigger2),
             brake: Binding::Button(Button::LeftTrigger2),
             handbrake: Button::East,
+            shift_up: Some(Button::RightTrigger),
+            shift_down: Some(Button::LeftTrigger),
+        }
+    }
+}
+
+impl WheelConfig {
+    fn read(&self, value: impl Fn(Binding) -> f32, pressed: impl Fn(Button) -> bool) -> RawInput {
+        // gilrs horizontal axes are positive to the right. Keep custom
+        // non-horizontal bindings in their original orientation.
+        let steer = value(self.steer).clamp(-1.0, 1.0);
+        let steer = match self.steer {
+            Binding::Axis(Axis::LeftStickX | Axis::RightStickX | Axis::DPadX) => -steer,
+            _ => steer,
+        };
+        RawInput {
+            steer,
+            throttle: value(self.throttle).clamp(0.0, 1.0),
+            brake: value(self.brake).clamp(0.0, 1.0),
+            handbrake: pressed(self.handbrake),
+            shift_up: self.shift_up.is_some_and(&pressed),
+            shift_down: self.shift_down.is_some_and(pressed),
         }
     }
 }
@@ -94,7 +124,7 @@ impl Default for WheelConfig {
 // ---------------------------------------------------------------------------
 
 pub struct WheelInput {
-    latest: Arc<Mutex<RawInput>>,
+    latest: Arc<Mutex<Option<RawInput>>>,
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
 }
@@ -110,7 +140,7 @@ impl WheelInput {
         }
         drop(probe);
 
-        let latest = Arc::new(Mutex::new(RawInput::default()));
+        let latest = Arc::new(Mutex::new(None));
         let stop = Arc::new(AtomicBool::new(false));
         let latest_t = Arc::clone(&latest);
         let stop_t = Arc::clone(&stop);
@@ -131,7 +161,7 @@ fn read_binding(gamepad: &gilrs::Gamepad<'_>, b: Binding) -> f32 {
     }
 }
 
-fn poll_loop(config: WheelConfig, latest: Arc<Mutex<RawInput>>, stop: Arc<AtomicBool>) {
+fn poll_loop(config: WheelConfig, latest: Arc<Mutex<Option<RawInput>>>, stop: Arc<AtomicBool>) {
     // gilrs context lives on this thread (it is not Send on every platform).
     let mut gilrs = match Gilrs::new() {
         Ok(g) => g,
@@ -144,21 +174,22 @@ fn poll_loop(config: WheelConfig, latest: Arc<Mutex<RawInput>>, stop: Arc<Atomic
     // sleep() overshoot margin before switching to the busy tail
     const SPIN_MARGIN: Duration = Duration::from_micros(300);
 
+    // Stick to one device for the session. A disconnected wheel must never
+    // leave a held pedal in the sample or hand control to a different pad.
+    let mut device = None;
     while !stop.load(Ordering::Relaxed) {
         let t0 = Instant::now();
 
         // Drain events so cached gamepad state is current.
         while gilrs.next_event().is_some() {}
 
-        if let Some((_, gamepad)) = gilrs.gamepads().next() {
-            let raw = RawInput {
-                steer: read_binding(&gamepad, config.steer).clamp(-1.0, 1.0),
-                throttle: read_binding(&gamepad, config.throttle).clamp(0.0, 1.0),
-                brake: read_binding(&gamepad, config.brake).clamp(0.0, 1.0),
-                handbrake: gamepad.is_pressed(config.handbrake),
-            };
-            *latest.lock().unwrap() = raw;
+        if device.is_none() {
+            device = gilrs.gamepads().next().map(|(id, _)| id);
         }
+        let raw = device.and_then(|id| gilrs.connected_gamepad(id)).map(|pad| {
+            config.read(|binding| read_binding(&pad, binding), |button| pad.is_pressed(button))
+        });
+        *latest.lock().unwrap() = raw;
 
         // ~1 kHz pacing: coarse sleep, then busy tail for precision.
         let elapsed = t0.elapsed();
@@ -173,7 +204,7 @@ fn poll_loop(config: WheelConfig, latest: Arc<Mutex<RawInput>>, stop: Arc<Atomic
 
 impl InputSource for WheelInput {
     fn sample(&self) -> RawInput {
-        *self.latest.lock().unwrap()
+        self.latest.lock().unwrap().unwrap_or_default()
     }
 }
 
@@ -186,19 +217,26 @@ impl Drop for WheelInput {
     }
 }
 
-/// The input backend chosen for a race session. The keyboard variant keeps
-/// the Arc so the window event loop can feed key transitions in.
-pub enum SelectedInput {
-    Wheel(WheelInput),
-    Keyboard(Arc<KeyboardInput>),
+/// Keyboard shifts are available even when a wheel supplies the axes.
+pub struct SelectedInput {
+    pub keyboard: KeyboardInput,
+    wheel: Option<WheelInput>,
 }
 
 impl SelectedInput {
-    pub fn source(&self) -> &dyn InputSource {
-        match self {
-            SelectedInput::Wheel(w) => w,
-            SelectedInput::Keyboard(k) => k.as_ref(),
-        }
+    pub fn new(wheel: Option<WheelInput>) -> Self {
+        Self { wheel, keyboard: KeyboardInput::new() }
+    }
+}
+
+impl InputSource for SelectedInput {
+    fn sample(&self) -> RawInput {
+        let Some(wheel) = &self.wheel else { return self.keyboard.sample() };
+        let mut raw = wheel.sample();
+        let keys = self.keyboard.state.lock().unwrap();
+        raw.shift_up |= keys.shift_up;
+        raw.shift_down |= keys.shift_down;
+        raw
     }
 }
 
@@ -225,15 +263,19 @@ pub enum Control {
     Throttle,
     Brake,
     Handbrake,
+    ShiftUp,
+    ShiftDown,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct KbState {
     left: bool,
     right: bool,
     throttle: bool,
     brake: bool,
     handbrake: bool,
+    shift_up: bool,
+    shift_down: bool,
     // smoothed analog values
     steer: f32,
     throttle_v: f32,
@@ -255,20 +297,12 @@ pub const BRAKE_ATTACK: f32 = 6.0;
 pub const BRAKE_RELEASE: f32 = 10.0;
 
 impl KeyboardInput {
-    pub fn new() -> Arc<KeyboardInput> {
-        Arc::new(KeyboardInput {
-            state: Mutex::new(KbState {
-                left: false,
-                right: false,
-                throttle: false,
-                brake: false,
-                handbrake: false,
-                steer: 0.0,
-                throttle_v: 0.0,
-                brake_v: 0.0,
-                last: None,
-            }),
-        })
+    pub fn new() -> Self {
+        Self { state: Mutex::new(KbState::default()) }
+    }
+
+    pub fn clear(&self) {
+        *self.state.lock().unwrap() = KbState::default();
     }
 
     /// Feed a key transition from the window event loop.
@@ -280,6 +314,8 @@ impl KeyboardInput {
             Control::Throttle => s.throttle = pressed,
             Control::Brake => s.brake = pressed,
             Control::Handbrake => s.handbrake = pressed,
+            Control::ShiftUp => s.shift_up = pressed,
+            Control::ShiftDown => s.shift_down = pressed,
         }
     }
 
@@ -303,6 +339,8 @@ impl KeyboardInput {
             throttle: s.throttle_v,
             brake: s.brake_v,
             handbrake: s.handbrake,
+            shift_up: s.shift_up,
+            shift_down: s.shift_down,
         }
     }
 }
@@ -334,6 +372,59 @@ impl InputSource for KeyboardInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game_loop::quantize;
+
+    #[test]
+    fn wheel_horizontal_axis_matches_keyboard_at_the_kernel() {
+        let config = WheelConfig::default();
+        for (x, expected) in [(-1.0, 32767), (0.0, 0), (1.0, -32767)] {
+            let raw = config.read(|binding| if binding == config.steer { x } else { 0.0 }, |_| false);
+            assert_eq!(quantize(&raw).steer, expected);
+        }
+    }
+
+    #[test]
+    fn disconnected_wheel_clears_held_axes_and_buttons() {
+        let config = WheelConfig::default();
+        let held = config.read(|_| 1.0, |b| matches!(b, Button::East | Button::RightTrigger));
+        let latest = Arc::new(Mutex::new(Some(held)));
+        let input = SelectedInput::new(Some(WheelInput {
+            latest: Arc::clone(&latest),
+            stop: Arc::new(AtomicBool::new(false)),
+            handle: None,
+        }));
+        assert_eq!(quantize(&input.sample()).flags, 0b011);
+        assert_eq!(input.sample().throttle, 1.0);
+        *latest.lock().unwrap() = None;
+        assert_eq!(input.sample(), RawInput::default());
+
+        // Reconnect, then use a keyboard downshift with wheel axes.
+        *latest.lock().unwrap() = Some(config.read(|_| 0.5, |_| false));
+        input.keyboard.set_control(Control::ShiftDown, true);
+        assert_eq!(quantize(&input.sample()).flags, 0b100);
+        assert_eq!(input.sample().throttle, 0.5);
+        input.keyboard.clear();
+        assert_eq!(quantize(&input.sample()).flags, 0);
+    }
+
+    #[test]
+    fn shifters_and_keys_log_the_same_held_levels() {
+        let input = SelectedInput::new(None);
+        let config = WheelConfig::default();
+        for (button, key, flags) in [
+            (Button::RightTrigger, Control::ShiftUp, 2),
+            (Button::LeftTrigger, Control::ShiftDown, 4),
+        ] {
+            let paddle = config.read(|_| 0.0, |b| b == button);
+            assert_eq!(quantize(&paddle).flags, flags);
+            input.keyboard.set_control(key, true);
+            for _ in 0..100 {
+                assert_eq!(quantize(&input.sample()).flags, flags);
+            }
+            input.keyboard.set_control(key, false);
+            assert_eq!(quantize(&input.sample()).flags, 0);
+        }
+    }
 
     #[test]
     fn keyboard_steer_slews_at_3_per_second() {
@@ -390,5 +481,8 @@ mod tests {
             Some(Binding::Button(Button::RightTrigger2))
         );
         assert_eq!(parse_binding("warpdrive"), None);
+        assert_eq!(parse_shift_button("West"), Ok(Button::West));
+        assert!(parse_shift_button("LeftStickX").is_err());
+        assert!(parse_shift_button("East").is_err());
     }
 }
