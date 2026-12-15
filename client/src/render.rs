@@ -988,11 +988,16 @@ impl RaceApp {
     }
 
     fn frame(&mut self) -> Result<()> {
-        let fr = self.game.frame(&mut self.ctx.sim, &self.ctx.input)?;
-
-        if fr.lap_just_completed {
-            self.on_lap_complete()?;
-        }
+        let focused = self.window.as_ref().is_some_and(|window| window.has_focus());
+        // The native loop keeps stepping after the recorded lap has ended.
+        // Keep feedback released while the result is on screen.
+        let active = focused && self.lap_result.is_none();
+        let mut output = self.ffb.as_mut().filter(|f| f.connected() && active);
+        let fr = self.game.frame(&mut self.ctx.sim, &self.ctx.input, |sim, state| {
+            if let Some(ffb) = &mut output {
+                ffb.sample(sim.ffb_torque(), state.speed);
+            }
+        })?;
 
         let pose = interpolate(&self.game.prev, &self.game.curr, fr.alpha);
         let now = Instant::now();
@@ -1003,8 +1008,14 @@ impl RaceApp {
         self.last_render = Some(now);
 
         if let Some(ffb) = &mut self.ffb {
-            let torque = self.ctx.sim.ffb_torque();
-            ffb.frame_with_speed(torque, pose.speed, rdt);
+            if !active || fr.lap_just_completed || rdt > 0.1 {
+                ffb.release();
+            } else {
+                ffb.flush(now);
+            }
+        }
+        if fr.lap_just_completed {
+            self.on_lap_complete()?;
         }
 
         let car_pos = Vec3::from(pose.pos);
@@ -1148,7 +1159,12 @@ impl ApplicationHandler for RaceApp {
                     gfx.resize(size.width, size.height);
                 }
             }
-            WindowEvent::Focused(false) => self.ctx.input.keyboard.clear(),
+            WindowEvent::Focused(false) => {
+                self.ctx.input.keyboard.clear();
+                if let Some(ffb) = &mut self.ffb {
+                    ffb.release();
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } => self.on_key(event_loop, &event),
             WindowEvent::RedrawRequested => {
                 if let Err(e) = self.frame() {

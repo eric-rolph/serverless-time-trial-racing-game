@@ -20,20 +20,27 @@ one simulated steering torque in N·m per 400 Hz physics tick through
 `sim_ffb_torque()`.
 
 ```text
-Σ_front [ Fy · (pneumatic_trail + caster_trail) + s · Fx · scrub_radius ] / steering_ratio
+Σ_front gain · [ Fy · (signed_trail + caster_trail) + s · Fx · scrub_radius ] / steering_ratio
 ```
 
 Here `s` is the sign of local hub X, positive on the driver's left.
-The front slots are FR then FL. Symmetric braking cancels the scrub
+The front slots are FR then FL. Each wheel's linkage gain is the derivative
+of its Ackermann angle with respect to virtual central steer. Signed trail
+follows rolling direction, while caster stays fixed to the upright.
+With the rack straight, symmetric braking cancels the scrub
 terms, and a difference in braking forces produces a signed contribution.
 Pneumatic trail falls as the patch slides. The AR-01 uses 25 mm of
 mechanical trail, 8 mm of scrub radius and a 13:1 steering ratio.
 
 ## Native output
 
-The Windows client uses DirectInput constant force. The render loop
-samples the latest rack torque once per frame. The configured update
-rate is a maximum, and the client skips unchanged commands. Other
+The Windows client uses DirectInput constant force. It filters signed torque on
+every physics tick and averages those samples over the output interval.
+The render loop sends at most one ordinary update per frame, limited by
+the configured rate. Losing focus, a long frame or finishing a lap clears
+the accumulator and requests zero. A steady nonzero command is refreshed
+after 100 ms at the next eligible opportunity. The DirectInput effect
+requests a 250 ms lifetime. Firmware and driver behavior can vary. Other
 platforms currently run without native force output.
 
 The client reads `ffb.toml` from its configuration directory at startup
@@ -63,7 +70,17 @@ The browser has an opt-in experimental Fanatec path through WebHID.
 The normal Gamepad API handles inputs separately. Output follows rendered
 frames and is rate limited to 125 updates per second during driving.
 The browser scales low-speed demand from zero at 1.5 m/s to full at
-4.5 m/s. Its default gain is 0.8 and its normalization scale is 18 N·m.
+4.5 m/s. It filters at each 400 Hz tick, integrates signed torque and
+divides by elapsed simulation time when a write is available. The
+default gain is 0.8 and the scale ranges from 18 (default) to 50 N·m.
+A slow write postpones the next driving command. A release bypasses that
+gate. A 100 ms timer requests neutral on stale output, but cannot run
+if the browser event loop is blocked. No software timer guarantees release.
+
+The Feedback tab shows the peak delivered-interval demand before gain
+and the fraction of measured simulation time at full pre-compression
+demand. The graph and CSV separately show raw simulated torque,
+including when no output device is present. See [benchmarks](DYNAMICS.md).
 
 Both clients apply soft limiting above 85% normalized demand. In the browser
 the **F** meter shows the magnitude of the last command and turns red when

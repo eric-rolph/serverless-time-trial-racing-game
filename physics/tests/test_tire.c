@@ -102,8 +102,61 @@ static float trail_at( float alpha_deg, float t_surf )
 	return trail;
 }
 
+static float lateral_length( float fz, float speed )
+{
+	WheelRuntime w = { 0 };
+	const float dt = SIM_DT / 4;
+	for ( int n = 1; n <= 400; n++ )
+	{
+		vehicle_slip_relax( &w, 0.0f, 0.01f, speed, fz, dt );
+		if ( w.sigma_y_rel >= 0.00632f )
+		{
+			return n * dt * speed;
+		}
+	}
+	return -1;
+}
+
+static void test_contact_response( void )
+{
+	float fx, fy, trail;
+	vehicle_brush_patch( 0.001f, 0.001f, FZ0, T_OPT, &fx, &fy, &trail );
+	CHECK( fx > 1.10f * fy && fx < 1.20f * fy, "longitudinal and lateral shear rates differ" );
+	float peak = 0, peak_slip = 0;
+	float last = 0, last_step = 0, roughness = 0;
+	for ( int i = 1; i <= 2500; ++i )
+	{
+		float slip = i * 0.0001f;
+		vehicle_brush_patch( slip, 0, FZ0, T_OPT, &fx, &fy, &trail );
+		if ( fx > peak )
+		{
+			peak = fx;
+			peak_slip = slip;
+		}
+		// At fixed load a smooth sweep through breakaway should not
+		// produce a periodic kick as individual bristles start sliding.
+		vehicle_brush_patch( 0, slip, FZ0, T_OPT, &fx, &fy, &trail );
+		float aligning = fy * trail;
+		float step = aligning - last;
+		if ( i > 1 ) roughness = fmaxf( roughness, fabsf( step - last_step ) );
+		last = aligning;
+		last_step = step;
+	}
+	printf( "longitudinal peak %.1f N at %.2f%%, largest moment second difference %.6f Nm\n",
+			(double)peak, (double)( peak_slip * 100 ), (double)roughness );
+	CHECK( peak_slip > 0.11f && peak_slip < 0.13f, "warm longitudinal peak in calibrated range" );
+	CHECK( roughness < 0.002f, "smooth pneumatic moment through breakaway" );
+	float light = lateral_length( 2000, 15 ), normal = lateral_length( FZ0, 15 );
+	float heavy = lateral_length( 6000, 15 ), fast = lateral_length( FZ0, 50 );
+	printf( "lateral relaxation length 2/3.5/6 kN: %.3f/%.3f/%.3f m, fast %.3f m\n",
+			(double)light, (double)normal, (double)heavy, (double)fast );
+	CHECK( light > 0.2f && light < normal && normal < heavy && heavy < 0.45f, "load-dependent relaxation" );
+	CHECK( fast > normal && fast < 0.45f, "distance to build side force increases with road speed" );
+}
+
 int main( void )
 {
+	test_contact_response();
 	// --- 1+2. pure-alpha sweep, warm tire ---
 	SweepResult warm = sweep( 0.0f, T_OPT );
 	printf( "warm pure-alpha: peak Fy = %.1f N at %.2f deg (%.4f x mu_s0*Fz0)\n", (double)warm.peak_fy,

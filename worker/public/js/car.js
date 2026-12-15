@@ -3476,7 +3476,7 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
 
   /** Drive cockpit steering wheel, live OLED dash, 15 shift LEDs, rear blades, rain strobe & backfire. */
   group.userData.updateTelemetry = ({
-    steerAngle = 0,
+    steerAngle = 0, wheelSteer,
     rimAngle = 0,
     virtualWheel = true,
     rpm = 1200,
@@ -3524,7 +3524,7 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
 
     // Steer front non-spinning brake calipers & aero ducts smoothly with front wheel lock
     for (let i = 0; i < suspRigs.length; i++) {
-      if (suspRigs[i].front) suspRigs[i].hubNode.rotation.y = steerAngle;
+      suspRigs[i].hubNode.rotation.y = wheelSteer?.[i] ?? (suspRigs[i].front ? steerAngle : 0);
     }
 
     // Hide driver helmet & shoulders in cockpit view so camera never clips

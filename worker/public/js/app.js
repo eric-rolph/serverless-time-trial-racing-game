@@ -21,7 +21,7 @@ import { Lighting } from "./lighting.js";
 import { graphicsControls } from "./graphics.js";
 import { PostProcessPipeline } from "./postprocess.js";
 import { RaceEffects } from "./effects.js";
-import { TelemetryHUD, driverWheelIndices } from "./telemetry.js";
+import { RackTrace, TelemetryHUD, driverWheelIndices } from "./telemetry.js";
 import { FanatecFFB } from "./ffb.js";
 import { addHidDevices, autoReconnectHid, hidDiagnostics, hidDump, hidVirtualPads, registerHidDevice } from "./hid-input.js";
 
@@ -270,6 +270,7 @@ const fellOffY = Math.min(...track.center.map((c) => c[1])) - 25;
 let prev = gridState(sim);
 let curr = prev;
 const ticks = new LapInputs(pace.limit);
+const rackTrace = new RackTrace(pace.limit);
 const command = {};
 let lapTrace = new DistanceTrace();
 let frozen = false;
@@ -317,6 +318,11 @@ function showOverlay(text, { color = "", fontSize = "", hideAfterMs = 0 } = {}) 
 }
 
 async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exercise = null } = {}) {
+  ffb?.release();
+  if (!grid) {
+    ffb?.resetStats();
+    rackTrace.clear();
+  }
   drill = exercise;
   document.body.classList.toggle("drilling", !!drill);
   $("again").textContent = drill ? "Retry turn" : "Restart lap";
@@ -475,6 +481,9 @@ function holdSession() {
   if (audio.ctx?.state === "running") audio.ctx.suspend().catch(() => {});
 }
 function releaseSession() {
+  // A dialog's close event can arrive after the next dialog has opened.
+  // Never re-arm steering torque or advance the car underneath a pause.
+  if (config.open || menu.open || $("circuits").open) return;
   hold = false;
   last = performance.now();
   input.releaseControls();
@@ -486,6 +495,12 @@ function showSetup() {
   if (menu.open) return;
   holdSession();
   config.showModal();
+  const {seconds,scale} = rackTrace.plot($("rackTrace"));
+  $("saveRack").disabled = !rackTrace.length;
+  $("rackSummary").textContent = rackTrace.length
+    ? "Last " + seconds.toFixed(2) + " s · Scale ±" + scale.toFixed(1) + " N·m · Raw peak " +
+      rackTrace.peak.toFixed(1) + " N·m · Before gain"
+    : "Drive to record simulated steering torque. A wheel connection is optional.";
 }
 config.addEventListener("close", releaseSession);
 function showMenu(reason = "Paused", message = "") {
@@ -550,6 +565,9 @@ addEventListener("blur", () => {
   else if (started && !frozen) showMenu();
 });
 addEventListener("pagehide", () => ffb?.neutral());
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) ffb?.release();
+});
 const toggleView = () => document.body.classList.toggle("cleanView");
 $("cleanReplay").onclick = toggleView;
 $("gl").addEventListener("pointerdown", () => document.body.classList.remove("cleanView"));
@@ -985,8 +1003,27 @@ $("addHid").addEventListener("click", async () => {
   }
 });
 
+$("saveRack").onclick = () => {
+  if (!rackTrace.length) return;
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([rackTrace.csv()], {type:"text/csv;charset=utf-8"}));
+  link.download = "apex-rack-" + trackHashHex.slice(0,8) + (wet ? "-wet" : "-dry") + ".csv";
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+};
+
 // FFB UI (WebHID, experimental)
 if (!FanatecFFB.supported()) $("ffbConnect").disabled = true;
+navigator.hid?.addEventListener?.("disconnect", event => {
+  if (!ffb || ffb.device !== event.device) return;
+  const lost = ffb;
+  ffb = null;
+  lost.stop();
+  $("mFfb").value = 0;
+  $("ffbConnect").textContent = "Connect wheel";
+  $("ffbMsg").textContent = "Wheel disconnected. Reconnect to enable feedback.";
+  if (started && !viewer && !frozen) showMenu("Paused", "Wheel disconnected.");
+});
 $("ffbConnect").addEventListener("click", async () => {
   $("ffbConnect").disabled = true;
   try {
@@ -994,16 +1031,16 @@ $("ffbConnect").addEventListener("click", async () => {
       await ffb.stop();
       ffb = null;
       $("mFfb").value = 0;
-      $("ffbConnect").textContent = "connect wheel FFB";
-      $("ffbMsg").textContent = "disconnected";
+      $("ffbConnect").textContent = "Connect wheel";
+      $("ffbMsg").textContent = "Disconnected";
       return;
     }
     ffb = await FanatecFFB.connect();
     syncForceSettings();
     // Same open connection also feeds the input binder (raw HID axes).
     await registerHidDevice(ffb.device);
-    $("ffbConnect").textContent = "disconnect FFB";
-    $("ffbMsg").textContent = `connected: ${ffb.device.productName || "Fanatec base"} — now re-detect steering above (move the wheel)`;
+    $("ffbConnect").textContent = "Disconnect wheel";
+    $("ffbMsg").textContent = `${ffb.device.productName || "Fanatec base"} connected. Check steering under Wheel & pedals.`;
   } catch (err) {
     await ffb?.stop();
     ffb = null;
@@ -1014,13 +1051,17 @@ $("ffbConnect").addEventListener("click", async () => {
 });
 function syncForceSettings() {
   const gain = Number($("ffbGain").value);
+  const maxNm = Number($("ffbScale").value);
   $("gainPct").value = Math.round(100 * gain) + "%";
+  $("scaleNm").value = maxNm + " N·m";
   if (!ffb) return;
   ffb.gain = gain;
+  ffb.maxNm = maxNm;
   ffb.invert = $("ffbInvert").checked;
-  if (!gain) ffb.neutral();
+  ffb.release();
 }
 $("ffbGain").addEventListener("input", syncForceSettings);
+$("ffbScale").addEventListener("input", syncForceSettings);
 $("ffbInvert").addEventListener("change", syncForceSettings);
 
 // ---------------------------------------------------------------- leaderboard
@@ -1315,6 +1356,7 @@ async function onLapComplete() {
 const tmpQa = new THREE.Quaternion(), tmpQb = new THREE.Quaternion();
 const chaseOffset = new THREE.Vector3();
 const _camA = new THREE.Vector3(), _camB = new THREE.Vector3(); // per-frame camera scratch
+const _wheelSteer = new Float32Array(4);
 const _wheelLocals = [
   new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(),
 ];
@@ -1442,6 +1484,13 @@ function advance(dtMs) {
     ticks.push(q);
     prev = curr;
     curr = sim.state();
+    const rackNm = sim.ffbTorque();
+    rackTrace.record(rackNm, curr.speed, q.steer);
+    if (ffb) {
+      const fade = Math.min(1, Math.max(0, (curr.speed - 1.5) / 3));
+      const handover = drill ? Math.min(1, ticks.length / 400) : 1;
+      ffb.sample(rackNm * fade * handover, DT_MS / 1000);
+    }
     telemetry.record(curr, ticks.length, q, sim, ffb, status & STATUS.LAP_COMPLETE);
     lapTrace.record(curr, q.brake / 65535, status & STATUS.LAP_COMPLETE);
     detectImpact(prev, curr); // cosmetic crash denting; no sim coupling
@@ -1584,7 +1633,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     const wp = prev.wheels[i], wc = curr.wheels[i];
     wheelMeshes[i].position.set(lerp(wp.pos[0], wc.pos[0]), lerp(wp.pos[1], wc.pos[1]), lerp(wp.pos[2], wc.pos[2]));
     wheelMeshes[i].quaternion.copy(car.quaternion);
-    wheelMeshes[i].rotateY(lerp(wp.steer, wc.steer));
+    _wheelSteer[i] = lerp(wp.steer, wc.steer);
+    wheelMeshes[i].rotateY(_wheelSteer[i]);
     const diff = wc.spin - wp.spin;
     const spin = wp.spin + alpha * Math.atan2(Math.sin(diff), Math.cos(diff));
     wheelMeshes[i].rotateX(spin);
@@ -1607,9 +1657,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   const rpmNow = sim.rpm();
   const gearNow = sim.gear() ?? 1;
   if (ffb && !viewer) {
-    const fade = Math.min(1, Math.max(0, (curr.speed - 1.5) / 3));
-    const handover = drill ? Math.min(1, ticks.length / 400) : 1;
-    ffb.update(idle ? 0 : sim.ffbTorque() * fade * handover, dtSec);
+    if (idle || document.hidden || !document.hasFocus() || curr.speed <= 1.5) ffb.release();
+    else ffb.flush();
     $("mFfb").value = ffb.command;
   }
   const timeSec = photo.active ? photo.sceneTime : now * 0.001;
@@ -1684,7 +1733,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
 
   // Live animated cockpit OLED wheel, 15 shift LEDs, driver helmet, brake/rain lights & exhaust flash
   car.userData.updateTelemetry?.({
-    renderer, scene, sim, wheels: curr.wheels,
+    renderer, scene, sim, wheels: curr.wheels, wheelSteer: _wheelSteer,
     steerAngle: lerp(prev.wheels[0].steer + prev.wheels[1].steer,
                      curr.wheels[0].steer + curr.wheels[1].steer) / 2,
     virtualWheel: $("virtualWheel").checked,
@@ -1857,6 +1906,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
 
   if (config.open) {
     const raw = input.sample(dtMs / 1000, curr);
+    $("ffbPeak").value = ffb?.activeSec ? ffb.peakNm.toFixed(1) + " N·m" : "—";
+    $("ffbClip").value = ffb?.activeSec ? (100 * ffb.saturatedSec / ffb.activeSec).toFixed(1) + "%" : "—";
     $("mSteer").value = -raw.steer; // -1 left .. +1 right visually on HTML meter
     const angle = Math.round(raw.steer * RIM_LOCK_DEG);
     $("rimAngle").value = Math.abs(angle) + "°" + (angle > 0 ? " L" : angle < 0 ? " R" : "");

@@ -1,10 +1,11 @@
 //! Native force feedback — DirectInput8 constant-force output (docs/FFB.md).
 //!
-//! Signal path, once per render frame:
+//! Signal path, sampled at each fixed step:
 //!   kernel `sim_ffb_torque()` (steering rack torque, Nm, 400 Hz native)
 //!     -> 1-pole low-pass at `smoothing_hz`
-//!     -> * gain / max_torque_nm, min_force floor, invert   (pure, unit-tested)
-//!     -> IDirectInputEffect::SetParameters(DICONSTANTFORCE) at `update_hz`
+//!     -> signed average over all ticks in the output interval
+//!     -> gain / max_torque_nm, soft knee, min_force floor, invert
+//!     -> DirectInput once per eligible frame, capped at `update_hz`
 //!
 //! The DirectInput plumbing is Windows-only (`device` module below); every
 //! other platform gets a stub whose `open` fails, so the client runs normally
@@ -32,7 +33,7 @@ const MIN_FORCE_NOISE_EPS: f32 = 1e-4;
 #[serde(default)]
 pub struct FfbConfig {
     pub enabled: bool,
-    /// Peak torque of the wheel base in Nm (CSL DD = 8.0); torque clips here.
+    /// Simulated steering torque at full demand with unity gain, in Nm.
     pub max_torque_nm: f32,
     /// Overall strength multiplier applied before clipping.
     pub gain: f32,
@@ -44,7 +45,7 @@ pub struct FfbConfig {
     pub friction: f32,
     /// 1-pole low-pass cutoff (Hz) on rack torque.
     pub smoothing_hz: f32,
-    /// Reserved: parsed but not yet applied by the client.
+    /// Fade steering torque between 0.8 and 4 m/s.
     pub standstill_reduction: bool,
     /// Reserved: parsed but not yet applied by the client.
     pub kerb_vibration_gain: f32,
@@ -84,18 +85,18 @@ struct FfbFile {
 /// Commented default config written on first run. Kept in sync with
 /// `FfbConfig::default()` by a unit test.
 pub const DEFAULT_FFB_TOML: &str = r#"# sttr-client force feedback (docs/FFB.md §3).
-# Signal path each render frame: kernel rack torque (Nm)
-#   -> 1-pole low-pass at smoothing_hz
-#   -> * gain / max_torque_nm  (clipped to +/- full force)
+# Kernel steering torque sampled at 400 Hz
+#   -> 1-pole low-pass at smoothing_hz, signed output interval average
+#   -> * gain / max_torque_nm, soft knee above 85%
 #   -> min_force floor, invert
-#   -> DirectInput constant force in [-10000, 10000], sent at update_hz.
+#   -> DirectInput constant force in [-10000, 10000], capped at update_hz.
 # Delete this file to regenerate the defaults.
 
 [ffb]
 enabled = true
 
-# Peak torque your wheel base can produce, in Nm (brush model peaks ~16-18 Nm).
-# Rack torque above this soft-limits cleanly toward full force.
+# Simulated steering torque at full demand with unity gain, in Nm.
+# The physical base has its own torque settings.
 max_torque_nm = 18.0
 
 # Overall strength multiplier applied before clipping.
@@ -112,8 +113,9 @@ friction = 0.03
 # 1-pole low-pass cutoff (Hz) on rack torque before it reaches the wheel.
 smoothing_hz = 120
 
-# Reserved (parsed, not applied yet).
+# Fade steering effort at low speeds.
 standstill_reduction = true
+# Reserved (parsed, not applied yet).
 kerb_vibration_gain = 0.5
 understeer_drop = 1.0
 
@@ -275,33 +277,15 @@ pub fn soft_limit(norm: f32) -> f32 {
     norm.signum() * shaped.min(1.0)
 }
 
-/// Map filtered rack torque (Nm) to a DirectInput constant-force magnitude in
-/// [-10000, 10000]: normalize by gain / max_torque_nm, apply the min_force
-/// floor (deadzone crossing), then invert. Pure function — see unit tests.
-pub fn torque_to_magnitude(torque_nm: f32, cfg: &FfbConfig) -> i32 {
-    if !torque_nm.is_finite() || cfg.max_torque_nm <= 0.0 {
+/// Map the filtered interval mean to DirectInput [-10000, 10000]. Gain,
+/// soft compression, inversion and the force floor follow averaging.
+fn torque_to_magnitude(torque_nm: f32, cfg: &FfbConfig) -> i32 {
+    if !torque_nm.is_finite() || !cfg.max_torque_nm.is_finite() || cfg.max_torque_nm <= 0.0
+        || !cfg.gain.is_finite() || !cfg.min_force.is_finite()
+    {
         return 0;
     }
-    let mut n = torque_nm * cfg.gain / cfg.max_torque_nm;
-    if cfg.invert {
-        n = -n;
-    }
-    let a = n.abs();
-    if a < MIN_FORCE_NOISE_EPS {
-        return 0;
-    }
-    let shaped = (cfg.min_force + a * (1.0 - cfg.min_force)).clamp(0.0, 1.0);
-    (n.signum() * shaped * DI_MAX_MAGNITUDE).round() as i32
-}
-
-/// SOTA shaped FFB mapping with standstill attenuation and soft-knee headroom
-/// limiting used by the live race loop.
-pub fn shaped_torque_to_magnitude(torque_nm: f32, speed_mps: f32, cfg: &FfbConfig) -> i32 {
-    if !torque_nm.is_finite() || cfg.max_torque_nm <= 0.0 {
-        return 0;
-    }
-    let scaled = torque_nm * standstill_scale(speed_mps, cfg.standstill_reduction);
-    let mut n = soft_limit(scaled * cfg.gain / cfg.max_torque_nm);
+    let mut n = soft_limit(torque_nm * cfg.gain / cfg.max_torque_nm);
     if cfg.invert {
         n = -n;
     }
@@ -317,15 +301,60 @@ pub fn shaped_torque_to_magnitude(torque_nm: f32, speed_mps: f32, cfg: &FfbConfi
 // Controller (owned by the race app; one per window)
 // ---------------------------------------------------------------------------
 
+/// Uniform 400 Hz sampling makes the arithmetic mean a time-weighted mean.
+/// Keep pending ticks across skipped frames, never across a release.
+#[derive(Default)]
+struct RackWindow {
+    filter: LowPass,
+    sum: f64,
+    count: u32,
+    release: bool,
+}
+
+impl RackWindow {
+    fn sample(&mut self, torque_nm: f32, speed: f32, cfg: &FfbConfig) {
+        if self.release {
+            return;
+        }
+        let fade = standstill_scale(speed, cfg.standstill_reduction);
+        if !torque_nm.is_finite() || !speed.is_finite() || fade == 0.0 {
+            self.release = true;
+            return;
+        }
+        let nm = self.filter.step(torque_nm * fade, cfg.smoothing_hz, crate::game_loop::DT as f32);
+        if !nm.is_finite() {
+            self.release = true;
+            return;
+        }
+        self.sum += f64::from(nm);
+        self.count += 1;
+    }
+
+    fn command(&mut self, cfg: &FfbConfig, limiter: &mut RateLimiter, now: Instant) -> Option<i32> {
+        if self.release {
+            *self = Self::default();
+            return Some(0);
+        }
+        if self.count == 0 || !limiter.ready(now) {
+            return None;
+        }
+        let mean = (self.sum / f64::from(self.count)) as f32;
+        self.sum = 0.0;
+        self.count = 0;
+        Some(torque_to_magnitude(mean, cfg))
+    }
+}
+
 /// Per-frame FFB driver. Owns the (optional) DirectInput device; when no
 /// device is present every call is a cheap no-op, so the race loop never has
 /// to care whether FFB is live.
 pub struct Ffb {
     cfg: FfbConfig,
-    filter: LowPass,
+    rack: RackWindow,
     limiter: RateLimiter,
     device: Option<device::Device>,
     last_magnitude: i32,
+    last_write: Option<Instant>,
     /// False while updates are failing (device lost and unrecoverable this
     /// frame) — used to log state *transitions* instead of spamming per frame.
     link_ok: bool,
@@ -359,37 +388,47 @@ impl Ffb {
             None
         };
         Ffb {
-            filter: LowPass::default(),
-            limiter: RateLimiter::new(Duration::from_secs_f32(1.0 / cfg.update_hz.max(1.0))),
+            rack: RackWindow::default(),
+            limiter: RateLimiter::new(Duration::from_secs_f64(1.0 / f64::from(cfg.update_hz.max(1.0)))),
             device,
             last_magnitude: 0,
+            last_write: None,
             link_ok: true,
             cfg,
         }
     }
 
-    /// Feed one render frame's rack torque (Nm) through the filter chain and
-    /// out to the wheel. `dt` = seconds since the previous render frame.
-    #[allow(dead_code)]
-    pub fn frame(&mut self, torque_nm: f32, dt: f32) {
-        self.frame_with_speed(torque_nm, 10.0, dt);
+    pub fn connected(&self) -> bool {
+        self.device.is_some()
     }
 
-    /// Feed rack torque (Nm) + live car speed (m/s) for standstill attenuation
-    /// and soft-knee non-clipping DirectInput output.
-    pub fn frame_with_speed(&mut self, torque_nm: f32, speed_mps: f32, dt: f32) {
-        let filtered = self.filter.step(torque_nm, self.cfg.smoothing_hz, dt);
-        let Some(device) = self.device.as_mut() else { return };
-        if !self.limiter.ready(Instant::now()) {
-            return;
+    pub fn sample(&mut self, torque_nm: f32, speed: f32) {
+        self.rack.sample(torque_nm, speed, &self.cfg);
+    }
+
+    pub fn release(&mut self) {
+        self.rack = RackWindow::default();
+        self.write(0, Instant::now());
+    }
+
+    pub fn flush(&mut self, now: Instant) {
+        if let Some(magnitude) = self.rack.command(&self.cfg, &mut self.limiter, now) {
+            self.write(magnitude, now);
         }
-        let magnitude = shaped_torque_to_magnitude(filtered, speed_mps, &self.cfg);
-        if magnitude == self.last_magnitude && self.link_ok {
-            return; // nothing new for the wheel; skip the USB round-trip
+    }
+
+    fn write(&mut self, magnitude: i32, now: Instant) {
+        let Some(device) = self.device.as_mut() else { return };
+        // Refresh a steady nonzero command before its finite lifetime expires.
+        if magnitude == self.last_magnitude && self.link_ok
+            && (magnitude == 0 || self.last_write.is_some_and(|t| now.duration_since(t) < Duration::from_millis(100)))
+        {
+            return;
         }
         match device.set_magnitude(magnitude) {
             Ok(()) => {
                 self.last_magnitude = magnitude;
+                self.last_write = Some(now);
                 if !self.link_ok {
                     println!("ffb: device reacquired, forces restored");
                     self.link_ok = true;
@@ -493,7 +532,7 @@ mod device {
         /// Full acquisition sequence per docs/FFB.md: DirectInput8Create ->
         /// enumerate FF game controllers -> CreateDevice -> SetDataFormat ->
         /// SetCooperativeLevel(EXCLUSIVE|BACKGROUND) -> autocenter off ->
-        /// Acquire -> CreateEffect(constant force, one X axis, infinite).
+        /// Acquire -> CreateEffect(constant force, one X axis, finite duration).
         pub fn open(window: &winit::window::Window) -> Result<Device> {
             let hwnd =
                 win32_hwnd(window).context("window has no Win32 handle (FFB needs one)")?;
@@ -556,8 +595,7 @@ mod device {
                 };
                 dev.SetDataFormat(&mut fmt).context("SetDataFormat(X axis)")?;
 
-                // Exclusive is REQUIRED for FFB output; background keeps the
-                // forces alive across alt-tab instead of killing the effect.
+                // Keep the device acquired so the focus-loss handler can zero it.
                 dev.SetCooperativeLevel(hwnd, DISCL_EXCLUSIVE | DISCL_BACKGROUND)
                     .context("SetCooperativeLevel(exclusive|background)")?;
 
@@ -579,15 +617,15 @@ mod device {
                      (Fanatec app, another sim); close it and retry",
                 )?;
 
-                // Infinite-duration constant force on the X axis, starting at
-                // zero magnitude. Per-frame updates only touch lMagnitude.
+                // DIEP_START restarts a short effect. Request expiry even if
+                // the render thread stops and cannot explicitly release it.
                 let mut axes = [0u32]; // DIEFF_OBJECTOFFSETS: X axis = data offset 0
                 let mut dirs = [0i32]; // single axis: sign lives in lMagnitude
                 let mut cf = DICONSTANTFORCE { lMagnitude: 0 };
                 let mut eff = DIEFFECT {
                     dwSize: size_of::<DIEFFECT>() as u32,
                     dwFlags: DIEFF_CARTESIAN | DIEFF_OBJECTOFFSETS,
-                    dwDuration: u32::MAX, // INFINITE
+                    dwDuration: 250_000, // microseconds
                     dwSamplePeriod: 0,
                     dwGain: DI_FFNOMINALMAX,
                     dwTriggerButton: DIEB_NOTRIGGER,
@@ -767,8 +805,68 @@ update_hz            = 400
     #[test]
     fn standstill_reduction_attenuates_when_stopped() {
         let c = cfg();
-        assert_eq!(shaped_torque_to_magnitude(6.0, 0.0, &c), 0);
-        assert!(shaped_torque_to_magnitude(6.0, 10.0, &c) > 5000);
+        let mut rack = RackWindow::default();
+        let mut limiter = RateLimiter::new(Duration::ZERO);
+        let now = Instant::now();
+        rack.sample(6.0, 0.0, &c);
+        assert_eq!(rack.command(&c, &mut limiter, now), Some(0));
+        rack.sample(6.0, 10.0, &c);
+        assert!(rack.command(&c, &mut limiter, now).unwrap() > 5000);
+    }
+
+    #[test]
+    fn ripple_cannot_turn_into_a_steady_pull_at_display_rate() {
+        let c = FfbConfig { gain: 1.0, min_force: 0.0, ..FfbConfig::default() };
+        for fps in [30, 50, 60, 90, 100, 120, 144, 165, 240] {
+            let mut rack = RackWindow::default();
+            let mut limiter = RateLimiter::new(Duration::from_millis(8));
+            let t0 = Instant::now();
+            let mut tick = 0;
+            let mut output = 0;
+            let mut bias = 0.0;
+            for frame in 1..=4 * fps {
+                while tick < frame * 400 / fps {
+                    tick += 1;
+                    let phase = std::f64::consts::TAU * f64::from(fps.min(100)) * f64::from(tick) / 400.0;
+                    rack.sample(6.0 + 6.0 * phase.cos() as f32, 20.0, &c);
+                }
+                let now = t0 + Duration::from_secs_f64(f64::from(frame) / f64::from(fps));
+                if let Some(force) = rack.command(&c, &mut limiter, now) {
+                    output = force;
+                }
+                if frame > fps {
+                    bias += output as f32 * c.max_torque_nm / DI_MAX_MAGNITUDE - 6.0;
+                }
+            }
+            assert!(bias.abs() / ((3 * fps) as f32) < 0.1, "bias at {fps} fps");
+        }
+    }
+
+    #[test]
+    fn skipped_reports_preserve_impulses_and_invalid_ticks_release_immediately() {
+        let c = FfbConfig { gain: 1.0, min_force: 0.0, ..FfbConfig::default() };
+        let mut rack = RackWindow::default();
+        let mut limiter = RateLimiter::new(Duration::from_millis(10));
+        let now = Instant::now();
+        rack.sample(0.0, 10.0, &c);
+        assert_eq!(rack.command(&c, &mut limiter, now), Some(0));
+        rack.sample(12.0, 10.0, &c);
+        assert_eq!(rack.command(&c, &mut limiter, now + Duration::from_millis(3)), None);
+        for _ in 0..3 {
+            rack.sample(0.0, 10.0, &c);
+        }
+        let t1 = now + Duration::from_millis(10);
+        let pulse = rack.command(&c, &mut limiter, t1).unwrap();
+        assert!((1660..=1668).contains(&pulse));
+        for (nm, speed) in [(6.0, 0.0), (f32::NAN, 5.0), (6.0, f32::INFINITY)] {
+            rack.sample(18.0, 5.0, &c);
+            rack.sample(nm, speed, &c);
+            rack.sample(-18.0, 5.0, &c);
+            assert_eq!(rack.command(&c, &mut limiter, t1), Some(0));
+            assert_eq!(rack.command(&c, &mut limiter, t1), None);
+        }
+        rack.sample(0.0, 10.0, &c);
+        assert_eq!(rack.command(&c, &mut limiter, t1 + Duration::from_millis(10)), Some(0));
     }
 
     #[test]

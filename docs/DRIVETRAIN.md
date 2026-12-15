@@ -71,8 +71,8 @@ It deploys together with a track rotation so the leaderboard cut is clean.
   suspension's roll moment distribution — now meaningful thanks to load
   sensitivity. Tune front-stiffer for mild limit understeer, throttle-on
   oversteer available.
-- **Slip relaxation** runs at 1600 Hz. Lateral deformation follows a 0.3 m
-  relaxation length with a 50 ms cap. Longitudinal response accounts for
+- **Slip relaxation** runs at 1600 Hz. Lateral relaxation varies with load
+  and speed around a 0.3 m reference with a 50 ms time cap. Longitudinal response accounts for
   load, tread stiffness and the wheel inertia during braking and release.
   See [TIRE-MODEL §6](TIRE-MODEL.md#6-slip-relaxation).
 - **Balance re-tune after all of the above** using the skidpad harness:

@@ -1,5 +1,5 @@
 // vehicle.h — internal vehicle model interface.
-// Quarter-car unsprung corners (docs/SUSPENSION.md) + discretized brush-model
+// Quarter-car unsprung corners (docs/SUSPENSION.md) + continuous brush-model
 // tires (docs/TIRE-MODEL.md) on a single Box3D rigid body.
 
 #ifndef SIM_VEHICLE_H
