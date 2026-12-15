@@ -1,5 +1,7 @@
 import { circuitGuide } from "./track.js";
 import { fmtMs } from "./lap.js";
+import { cornerPractice, stationMetres } from "./corner-practice.js";
+import { DT_MS } from "./sim.js";
 
 const $ = id => document.getElementById(id);
 const svgNS = "http://www.w3.org/2000/svg";
@@ -120,7 +122,7 @@ function setupTabs() {
 export function sessionPreferences() {
   setupTabs();
   const saved = id => localStorage.getItem("sttr-" + id);
-  const options = ["cameraLock","virtualWheel","drivingLine","showGhost","cockpitFov","units"];
+  const options = ["cameraLock","virtualWheel","drivingLine","showGhost","cockpitFov","units","turnCues"];
   const update = () => {
     $("fovText").textContent = $("cockpitFov").value + "°";
     document.querySelector(".unit").textContent = $("units").value;
@@ -135,6 +137,163 @@ export function sessionPreferences() {
     });
   }
   update();
+}
+
+const gateNames = ["Entry","Apex","Exit"];
+const clock = ticks => fmtMs(Math.round(ticks * DT_MS));
+const speedIn = (value, unit) => Math.round(value * (unit === "mph" ? 2.236936 : 3.6));
+export function distanceLabel(metres, unit) {
+  return unit === "mph" ? Math.round(metres * 3.28084) + " ft" : Math.round(metres) + " m";
+}
+
+// Tight chicanes can put successive apexes inside one label diameter.
+// Move only the labels. The highlighted bend always follows the true line.
+export function turnLabels(anchors) {
+  const points = anchors.map(([x,y]) => [x,y]);
+  for (let pass=0; pass<18; ++pass) {
+    let clear = true;
+    for (let i=0; i<points.length; ++i) {
+      for (let j=0; j<i; ++j) {
+        const a = points[i], b = points[j];
+        const dx = a[0]-b[0], dy = a[1]-b[1];
+        const distance = Math.hypot(dx, dy);
+        if (distance >= 19.9) continue;
+        const push = (20-distance) / 2;
+        const sx = distance ? dx * push / distance : push;
+        const sy = distance ? dy * push / distance : 0;
+        a[0] += sx; a[1] += sy;
+        b[0] -= sx; b[1] -= sy;
+        clear = false;
+      }
+    }
+    if (clear) break;
+  }
+  return points;
+}
+
+// A guide is already a verified replay. All previews inspect its samples
+// without seeking it, advancing the live simulation or taking over the car.
+export function turnSelector(track, guide, records, context, watch, drive) {
+  const dialog = $("turnsDialog"), map = $("turnMap");
+  const {points, viewBox, path} = routeShape(track);
+  const [, , width, height] = viewBox.split(" ").map(Number);
+  map.setAttribute("viewBox", [-12,-12,width+24,height+24].join(" "));
+  for (const id of ["turnBase","turnRoute"]) $(id).setAttribute("d",path(points)+"Z");
+  $("turnVenue").textContent = context;
+  const start = document.createElementNS(svgNS, "path");
+  const [x0,y0] = points[0], [x1,y1] = points[1];
+  start.setAttribute("d","M-4 -4L4 0L-4 4");
+  start.setAttribute("transform","translate("+x0+" "+y0+") rotate("+Math.atan2(y1-y0,x1-x0)*180/Math.PI+")");
+  map.append(start);
+  const labels = turnLabels(guide.turns.map(turn => points[turn.peakIdx]));
+  const dots = [], buttons = [];
+  let selected = 0, exercise, recording;
+  const count = guide.turns.length;
+  for (const [i, turn] of guide.turns.entries()) {
+    const dot = document.createElementNS(svgNS,"g");
+    const [x,z] = labels[i];
+    dot.setAttribute("transform", "translate(" + x + " " + z + ")");
+    const circle = document.createElementNS(svgNS,"circle");
+    circle.setAttribute("r",7.6);
+    const number = document.createElementNS(svgNS,"text");
+    number.textContent = i+1;
+    dot.append(circle,number);
+    dot.onclick = () => select(i);
+    dots.push(dot);
+    $("turnDots").append(dot);
+    const btn = document.createElement("button");
+    btn.textContent = i+1;
+    btn.setAttribute("aria-label","Turn " + (i+1) + (turn.direction > 0 ? " right" : " left"));
+    btn.onclick = () => select(i);
+    buttons.push(btn);
+    $("turnPicker").append(btn);
+  }
+
+  function select(index) {
+    selected = (index + count) % count;
+    const turn = guide.turns[selected];
+    const unit = $("units").value;
+    const e = exercise = cornerPractice(guide, recording, selected);
+    e.best = records.best[selected];
+    $("turnTitle").textContent = "T" + e.number + (turn.direction > 0 ? " Right" : " Left");
+    const start = stationMetres(guide, recording.progress[e.start - 1] ?? 0);
+    $("turnLength").textContent = "Run " + distanceLabel(stationMetres(guide, e.target) - start, unit);
+    $("turnUnit").textContent = unit;
+    $("turnLength").dataset.unit = unit;
+    $("turnSector").textContent = "Sector " + (1 + track.checkpoints.filter(cp => cp <= turn.peakIdx).length);
+    $("turnFocus").setAttribute("d", path(points.slice(turn.start, turn.end+1)));
+    $("turnProgress").textContent = records.best.filter(Boolean).length + " of " + count + " turns completed";
+    $("guideClock").textContent = clock(e.finish-e.start);
+    $("turnBest").textContent = e.best ? clock(e.best) : "—";
+    $("driveTurn").textContent = "Drive T" + e.number;
+    $("watchTurn").textContent = "Watch T" + e.number;
+    for (let i=0; i<count; i++) {
+      dots[i].classList.toggle("chosen", i===selected);
+      buttons[i].setAttribute("aria-pressed",String(i===selected));
+      buttons[i].classList.toggle("completed", !!records.best[i]);
+      buttons[i].tabIndex = i===selected ? 0 : -1;
+    }
+    $("turnDots").append(dots[selected]);
+    $("turnSpeeds").replaceChildren(...e.gates.map((gate, j) => {
+      const label = document.createElement("div"), value = document.createElement("b");
+      value.textContent = speedIn(gate.speed, unit);
+      label.append(gateNames[j],value);
+      return label;
+    }));
+    // Plot in time so the shape includes the lead-in and acceleration away.
+    const x = tick => 320 * (tick - e.start) / (e.finish-e.start);
+    const speeds = [], braking = [];
+    for (let k=0; k<=160; ++k) {
+      const tick = e.start + Math.round(k * (e.finish-e.start) / 160);
+      speeds.push(recording.tape.speedAt(tick));
+      braking.push(recording.ticks.getUint16(8 * Math.max(0,tick-1) + 4, true) / 65535);
+    }
+    const top = Math.max(1,...speeds);
+    const line = path(speeds.map((v,i) => [2*i, 68-62*v/top]));
+    $("chartSpeed").setAttribute("d",line);
+    $("chartFill").setAttribute("d",line+"L320 68H0Z");
+    $("chartBrake").setAttribute("d",path(braking.map((v,i) => [2*i,86-28*v]))+"L320 86H0Z");
+    $("chartGates").setAttribute("d",e.gates.map(g => "M"+x(g.tick)+" 0V86").join(""));
+  }
+  $("prevTurn").onclick = () => select(selected - 1);
+  $("nextTurn").onclick = () => select(selected + 1);
+  dialog.onkeydown = event => {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    select(selected + (event.key === "ArrowLeft" ? -1 : 1));
+    if ($("turnPicker").contains(event.target)) buttons[selected].focus();
+  };
+  $("watchTurn").onclick = () => watch(exercise.start,selected);
+  $("driveTurn").onclick = () => drive(exercise);
+  $("dismissTurns").onclick = () => dialog.close();
+  return (guideLap, index=selected) => {
+    recording = guideLap;
+    $("turnNotice").textContent = "Orange shows braking. Practice times stay separate from laps.";
+    select(index);
+    dialog.showModal();
+    $("driveTurn").focus({preventScroll:true});
+    dialog.scrollTop = 0;
+  };
+}
+
+export function cornerDebrief(exercise, unit) {
+  const table = document.createElement("table");
+  table.className = "turnResults";
+  const head = table.createTHead().insertRow();
+  for (const item of [unit, ...gateNames]) {
+    const cell = document.createElement("th");
+    cell.textContent = item;
+    head.append(cell);
+  }
+  const body = table.createTBody();
+  for (const [label,key] of [["You","actual"],["Reference","speed"]]) {
+    const row = body.insertRow();
+    row.insertCell().textContent = label;
+    for (const gate of exercise.gates) {
+      row.insertCell().textContent = gate[key] == null ? "—" : speedIn(gate[key],unit);
+    }
+  }
+  $("result").append(table);
 }
 
 // Race debrief. Compare to the sector record *before* the current lap and

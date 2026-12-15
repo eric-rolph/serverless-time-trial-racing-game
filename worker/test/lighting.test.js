@@ -16,7 +16,7 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
-function rig(sites = []) {
+function rig(sites = [], road = null) {
   const scene = new THREE.Scene();
   scene.fog = new THREE.Fog(0x000000, 8, 100);
   const car = new THREE.Group();
@@ -33,7 +33,8 @@ function rig(sites = []) {
     scene.add(panels);
   }
   const surface = vi.fn();
-  const lighting = new Lighting(scene, car, [], null, {}, { updateSurface:surface });
+  if (road) scene.add(road);
+  const lighting = new Lighting(scene, car, [], null, {}, { updateSurface:surface, asphaltMat:road?.material });
   return { scene, car, lighting, surface };
 }
 
@@ -77,6 +78,46 @@ describe("circuit lighting", () => {
     lighting.update(3);
     expect(lights.every(l => !l.intensity)).toBe(true);
     expect(scene.getObjectByName("Floodlight glow").visible).toBe(false);
+  });
+
+  it("bakes directional light on stationary geometry and preserves surface shader hooks", () => {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.Float32BufferAttribute([
+      0, 0, 20,   // lit from above and behind
+      0, 0, -20,  // behind the housing
+      0, 0, 90,   // beyond the beam
+    ], 3));
+    const mat = new THREE.MeshPhysicalMaterial();
+    const surfaceHook = vi.fn();
+    mat.onBeforeCompile = surfaceHook;
+    mat.customProgramCacheKey = () => "road";
+    const road = new THREE.Mesh(geo, mat);
+    road.position.x = 150;
+    const {lighting, car} = rig([150], road);
+    const rgb = geo.getAttribute("apexPoleRGB");
+    expect(rgb.normalized).toBe(true);
+    expect(rgb.array.byteLength).toBe(9);
+    expect(rgb.getX(0)).toBeGreaterThan(rgb.getZ(0)); // first lamp is warm
+    expect(rgb.getX(1)).toBe(0);
+    expect(rgb.getX(2)).toBe(0);
+
+    const shader = {...THREE.ShaderLib.physical, uniforms:{}};
+    mat.onBeforeCompile(shader);
+    expect(surfaceHook).toHaveBeenCalledOnce();
+    expect(mat.customProgramCacheKey()).toContain("road");
+    expect(shader.vertexShader).toContain("apexPoleRGB");
+    expect(shader.fragmentShader).toContain("vApexPole");
+    lighting.override = "night";
+    lighting.update(1);
+    const lamps = [...lighting.heads, ...lighting._poleLights];
+    expect(lamps.every(l => l.visible)).toBe(true);
+    expect(shader.uniforms.apexLampStrength.value).toBe(1);
+    car.position.x = 150;
+    lighting.override = "golden";
+    lighting.update(2);
+    expect(lamps.every(l => !l.visible)).toBe(true);
+    expect(shader.uniforms.apexLampStrength.value).toBe(0);
+    expect(geo.getAttribute("apexPoleRGB")).toBe(rgb);
   });
 
   it("respects a distant batch that receives but never casts shadows", () => {

@@ -69,7 +69,8 @@
       <button id="watchGuide" hidden><svg viewBox="0 0 12 14" aria-hidden="true"><path fill="currentColor" d="M1 1v12l10-6z"/></svg>Guide lap</button>
     </div>
     <h1 id="trackName"></h1>
-    <div id="stats"><span id="distance"></span><span id="turns"></span><span id="gates"></span></div>
+    <div id="stats"><span id="distance"></span><span id="turns"></span><span id="gates"></span>
+      <button id="pickTurn" hidden>Practice turns <svg class="icon"><use href="#next"/></svg></button></div>
     <svg id="layout" viewBox="0 0 255 164" role="img" aria-label="Circuit layout and split points">
       <path id="courseBed"/><path id="course"/><path id="firstSector"/><g id="markers"></g>
       <polygon id="runDirection" points="-5,-6 6,0 -5,6 -2,0" fill="#fff" stroke="#e62f24" stroke-width="1.4" stroke-linejoin="round"/>
@@ -110,6 +111,11 @@
       <span class="lbl">Last</span> <span id="lastVal" class="val">—</span>
     </div>
     <div id="sectorNote"></div>
+    <div id="cornerCue" hidden>
+      <svg viewBox="0 0 36 36" aria-hidden="true"><path d="M7 31V19Q7 10 16 10H29M22 3l7 7-7 7"/></svg>
+      <div><b id="cueName"></b><span id="cueDistance"></span></div>
+      <div><b id="cueAction"></b><span id="cueSpeed"></span></div>
+    </div>
   </div>
   <div id="comparison" class="hud">
     <div id="delta"></div>
@@ -123,7 +129,7 @@
   </div>
   <div id="hud" class="hud">
     <div id="assistFlags">
-      <span class="aflag" id="flagTc">TC</span><span class="aflag" id="flagAbs">ABS</span><span class="aflag" id="flagStab">STAB</span>
+      <span class="aflag" id="flagFine">FINE</span><span class="aflag" id="flagTc">TC</span><span class="aflag" id="flagAbs">ABS</span><span class="aflag" id="flagStab">STAB</span>
       <span id="damage"></span>
     </div>
     <div id="rpmBar"><span id="rpmFill"></span><span id="rpmTick"></span></div>
@@ -145,6 +151,43 @@
     <button data-key="KeyS">Brake</button><button data-key="KeyW">Gas</button></div>
   <div id="countdown" style="display:none"></div>
 </div>
+<dialog id="turnsDialog" class="panel" aria-labelledby="turnHeading">
+  <div class="panelTitle"><h2 id="turnHeading">Corner practice</h2>
+    <button id="dismissTurns" aria-label="Close corner practice">×</button>
+  </div>
+  <div id="turnBody">
+    <div id="turnAtlas">
+      <div id="turnVenue"></div>
+      <svg id="turnMap" aria-label="Select a turn on the circuit map">
+        <path id="turnBase"/><path id="turnRoute"/><path id="turnFocus"/><g id="turnDots"></g>
+      </svg>
+      <div id="turnProgress"></div>
+    </div>
+    <div id="turnProfile">
+      <div class="turnRow"><span id="turnSector"></span><span id="turnLength"></span></div>
+      <div class="turnRow">
+        <button id="prevTurn" aria-label="Previous turn"><svg class="icon"><use href="#next"/></svg></button>
+        <h3 id="turnTitle"></h3>
+        <button id="nextTurn" aria-label="Next turn"><svg class="icon"><use href="#next"/></svg></button>
+      </div>
+      <div class="turnRow"><b>Guide speeds</b><span id="turnUnit"></span></div>
+      <svg id="turnChart" viewBox="0 0 320 86" preserveAspectRatio="none" role="img" aria-label="Guide speed and brake pressure from approach to exit">
+        <defs><linearGradient id="speedShade" x2="0" y2="1"><stop stop-color="#59e1d6" stop-opacity=".28"/><stop offset="1" stop-color="#59e1d6" stop-opacity="0"/></linearGradient></defs>
+        <path id="chartFill" fill="url(#speedShade)"/><path id="chartSpeed"/>
+        <path id="chartBrake"/><path id="chartGates"/>
+      </svg>
+      <div id="turnSpeeds"></div>
+      <div class="turnRow turnClock"><span>Guide time</span><b id="guideClock"></b></div>
+      <div class="turnRow turnClock"><span>Best attempt</span><b id="turnBest"></b></div>
+    </div>
+  </div>
+  <div id="turnPicker" role="group" aria-label="Select turn"></div>
+  <div id="turnBar">
+    <span id="turnNotice">Orange marks braking. Attempts stay separate from full laps.</span>
+    <button id="watchTurn">Watch turn</button>
+    <button id="driveTurn" class="primary">Drive turn</button>
+  </div>
+</dialog>
 <dialog id="preparing" class="panel" aria-labelledby="preparingTitle">
   <h2 id="preparingTitle">Preparing replay</h2>
   <progress id="replayProgress" max="1" value="0"></progress>
@@ -208,7 +251,8 @@
   <div id="result"></div>
   <div class="actions">
     <button id="resume" class="primary">Resume</button><button id="again">Restart lap</button>
-    <button id="returnGrid">Leave track</button><button id="watchLast" hidden>Watch lap</button><button id="export">Export CSV</button>
+    <button id="advanceTurn" hidden>Next turn</button><button id="openTurns" hidden>Practice turns</button>
+      <button id="returnGrid">Leave track</button><button id="watchLast" hidden>Watch lap</button><button id="export">Export CSV</button>
   </div>
   <p id="response" role="status"></p>
 </dialog>
@@ -231,6 +275,7 @@
   <div id="settingsTabs" role="tablist" aria-label="Setup category">
     <button id="displayTab" role="tab" aria-controls="displayPanel" aria-selected="true" tabindex="0">Display</button>
     <button id="assistsTab" role="tab" aria-controls="assistsPanel" aria-selected="false" tabindex="-1">Driving</button>
+    <button id="soundTab" role="tab" aria-controls="soundPanel" aria-selected="false" tabindex="-1">Sound</button>
     <button id="rigTab" role="tab" aria-controls="rigPanel" aria-selected="false" tabindex="-1">Wheel &amp; pedals</button>
     <button id="feedbackTab" role="tab" aria-controls="feedbackPanel" aria-selected="false" tabindex="-1">Feedback</button>
   </div>
@@ -249,27 +294,27 @@
       <div class="row"><label for="postFx">Post effects</label><input type="checkbox" id="postFx" checked><span class="sub">HDR bloom, contact shadows and lens effects</span></div>
       <h3>Race information</h3>
       <div class="row"><label for="showTelemetry">Telemetry</label><input type="checkbox" id="showTelemetry"><span class="sub">Live tire forces, input traces and G-force meter</span></div>
+      <div class="row" id="cueSetting" hidden><label for="turnCues">Turn cues</label><input type="checkbox" id="turnCues" checked><span class="sub">Practice only · Distance to apex, target speed and braking prompt</span></div>
       <div class="row"><label for="drivingLine">Ghost line</label><input type="checkbox" id="drivingLine"><span class="sub">V · Follow the reference. Amber and red show braking.</span></div>
       <div class="row"><label for="showGhost">Ghost car</label><input type="checkbox" id="showGhost" checked><span class="sub">White pedal ticks compare inputs at the same distance.</span></div>
       <div class="row"><label for="units">Speed</label><select id="units"><option value="km/h">km/h</option><option value="mph">mph</option></select><span class="sub" id="conditionNote">The weekly time trial uses a dry track.</span></div>
     </section>
     <section id="assistsPanel" role="tabpanel" aria-labelledby="assistsTab" hidden>
-      <h3>Keyboard &amp; driving assists</h3>
-      <div class="row">
-        <label class="chk" style="width:auto"><input type="checkbox" id="kbAssist" checked> <span>Keyboard assist</span></label>
-        <span class="sub" style="margin-left:auto">A/← Left · D/→ Right</span>
-      </div>
+      <h3>Keyboard</h3>
+      <div class="row"><label class="chk"><input type="checkbox" id="keyboardOnly">Keyboard only</label>
+        <span class="sub">Ignore connected controllers and pause wheel feedback.</span></div>
+      <div class="row"><label for="keyResponse">Turn speed</label>
+        <input id="keyResponse" type="range" min="60" max="150" step="5" value="100"><output id="keyResponseVal" for="keyResponse">100%</output></div>
+      <p class="sub" id="fineHint">Tap to adjust your line. Hold to turn tighter. Hold <kbd>Shift</kbd> for finer steering and half pedals.</p>
+      <h3>Driver aids</h3>
+      <div class="row"><label class="chk"><input type="checkbox" id="kbAssist" checked>Keyboard assists</label>
+        <span class="sub">Applies to keys only</span></div>
       <div class="assist-grid">
         <label class="chk"><input type="checkbox" id="kbSpeedSteer" checked> <span>Speed-Sensitive Lock</span></label>
         <label class="chk"><input type="checkbox" id="kbStability" checked> <span>Counter-Steer Stability</span></label>
         <label class="chk"><input type="checkbox" id="kbTraction" checked> <span>Traction Control (TC)</span></label>
         <label class="chk"><input type="checkbox" id="kbAbs" checked> <span>Anti-Lock Brakes (ABS)</span></label>
       </div>
-      <div class="row"><label>Steering</label>
-        <label class="chk" style="width:auto"><input type="checkbox" id="steerInvert"><span>invert</span></label>
-        <span class="sub">sensitivity</span>
-        <input type="range" id="steerSens" min="0.4" max="2.6" step="0.05" value="1" style="flex:1">
-        <span class="sub" id="steerSensVal" style="width:34px;font-family:var(--mono)">1.0×</span></div>
       <div class="row"><label>Gearbox</label>
         <label class="chk" style="width:auto"><input type="checkbox" id="autoGear" checked>
         <span class="sub">automatic (<kbd>G</kbd>) · manual <kbd>Q</kbd>/<kbd>E</kbd> (pad LB/RB)</span></label></div>
@@ -279,7 +324,29 @@
         <kbd>R</kbd> Restart &nbsp; <kbd>Esc</kbd> Session menu &nbsp; <kbd>I</kbd> Setup<br>
         <kbd>P</kbd> Replay photo mode &nbsp; <kbd>H</kbd> Hide overlays</p>
     </section>
+    <section id="soundPanel" role="tabpanel" aria-labelledby="soundTab" hidden>
+      <div id="soundStage">
+        <div><h3>Apex AR-01</h3><span id="demoLabel">Engine sound check</span></div>
+        <button id="testSound" aria-pressed="false">Play preview</button>
+        <div id="demoBar"><div></div></div>
+      </div>
+      <div class="row"><label class="chk"><input type="checkbox" id="soundOn" checked>Sound on</label>
+        <span class="sub"><kbd>M</kbd> Mute while driving</span></div>
+      <div class="row"><label for="mixMaster">Master</label><input type="range" id="mixMaster" min="0" max="100"><output for="mixMaster"></output></div>
+      <div class="mixTitle"><h3>Sound levels</h3><button id="resetSound">Reset levels</button></div>
+      <div class="row"><label for="mixExhaust">Exhaust</label><input type="range" id="mixExhaust" min="0" max="100"><output for="mixExhaust"></output></div>
+      <div class="row"><label for="mixIntake">Intake</label><input type="range" id="mixIntake" min="0" max="100"><output for="mixIntake"></output></div>
+      <div class="row"><label for="mixGears">Gearbox</label><input type="range" id="mixGears" min="0" max="100"><output for="mixGears"></output></div>
+      <div class="row"><label for="mixTires">Tires &amp; brakes</label><input type="range" id="mixTires" min="0" max="100"><output for="mixTires"></output></div>
+      <div class="row"><label for="mixRoad">Road &amp; wind</label><input type="range" id="mixRoad" min="0" max="100"><output for="mixRoad"></output></div>
+      <p class="sub">Raise tires and brakes to hear slip sooner. Cockpit and chase cameras have different engine mixes.</p>
+    </section>
     <section id="rigPanel" role="tabpanel" aria-labelledby="rigTab" hidden>
+      <div class="row"><label>Steering</label>
+        <label class="chk" style="width:auto"><input type="checkbox" id="steerInvert"><span>Invert</span></label>
+        <label for="steerSens" class="sub">Sensitivity</label>
+        <input type="range" id="steerSens" min="0.4" max="2.6" step="0.05" value="1">
+        <output id="steerSensVal" for="steerSens">1.0×</output></div>
       <h3>Calibration <span class="sub">Move each wheel or pedal once to wake it.</span></h3>
       <div class="row" style="align-items:flex-start"><label>devices</label>
         <span id="gpName" class="sub" style="flex:1">none detected</span></div>
@@ -320,6 +387,7 @@
         <button id="sendDiag">Send diagnostics</button></div>
     </section>
     <section id="feedbackPanel" role="tabpanel" aria-labelledby="feedbackTab" hidden>
+      <p class="sub" id="keyFeedback" hidden>Keyboard only is on. Switch it off in Driving to enable wheel feedback.</p>
       <h3>Force feedback <span class="sub">Fanatec bases via WebHID in Chrome or Edge</span></h3>
       <div class="row"><button id="ffbConnect">Connect wheel</button>
         <span class="sub" id="ffbMsg">torque from the physics rack model</span></div>

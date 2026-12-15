@@ -29,6 +29,30 @@ describe("AR-01 rendering batches", () => {
     }
   });
 
+  it("limits repeated crash deformation and keeps the cockpit and suspension mounts fixed", () => {
+    const car = player();
+    const shell = new Crumple(car);
+    for (let hit=0; hit<32; hit++) shell.applyImpact([0,0,1],1);
+    shell.update();
+    let fixed = 0, peak = 0;
+    for (const [i,mesh] of car.userData.bodyMeshes.entries()) {
+      const before = shell.orig[i], after = mesh.geometry.attributes.position.array;
+      for (let j=0; j<before.length; j+=3) {
+        const delta = Math.hypot(after[j]-before[j], after[j+1]-before[j+1], after[j+2]-before[j+2]);
+        peak = Math.max(peak, delta);
+        const z = Math.abs(before[j+2]);
+        if (z < 1.54 && (Math.abs(before[j]) < .35 || z > 1.47)) fixed = Math.max(fixed, delta);
+      }
+    }
+    expect(fixed).toBe(0);
+    expect(peak).toBeGreaterThan(.05);
+    expect(peak).toBeLessThanOrEqual(.36001);
+    shell.reset();
+    for (const [i,mesh] of car.userData.bodyMeshes.entries()) {
+      expect(mesh.geometry.attributes.position.array.every((v,j) => v === shell.orig[i][j])).toBe(true);
+    }
+  });
+
   it("places each wishbone and pushrod at the moving upright without stale matrices", () => {
     const car = player();
     const joints = named(car,"wishbones"), rods = named(car,"pushrods");

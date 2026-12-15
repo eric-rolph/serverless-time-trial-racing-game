@@ -978,6 +978,8 @@ impl RaceApp {
             KeyCode::KeyW | KeyCode::ArrowUp => Some(Control::Throttle),
             KeyCode::KeyS | KeyCode::ArrowDown => Some(Control::Brake),
             KeyCode::Space => Some(Control::Handbrake),
+            KeyCode::ShiftLeft => Some(Control::FineLeft),
+            KeyCode::ShiftRight => Some(Control::FineRight),
             KeyCode::KeyE => Some(Control::ShiftUp),
             KeyCode::KeyQ => Some(Control::ShiftDown),
             _ => None,

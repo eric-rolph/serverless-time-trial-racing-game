@@ -653,7 +653,7 @@ kbd { font: 600 12px "Titillium Web"; color:#dee7f5; padding:1px 5px; border:var
 #config[open] { display:flex; flex-direction:column }
 #config .panelTitle { padding:19px 26px 15px }
 #config .panelTitle h2 { font-size:42px }
-#settingsTabs { display:grid; grid-template-columns:repeat(4,1fr); background:#0a111e91; border-block:var(--rule) }
+#settingsTabs { display:grid; grid-template-columns:repeat(5,1fr); background:#0a111e91; border-block:var(--rule) }
 #settingsTabs button { padding:11px 4px; color:#c6d0de; border:none; background:none; border-radius:0; font-size:16px; font-weight:700; position:relative }
 #settingsTabs button:hover { background:#ffffff0b }
 #settingsTabs button[aria-selected=true] { color:white; background:linear-gradient(0deg,#ff41341c,transparent) }
@@ -679,6 +679,19 @@ kbd { font: 600 12px "Titillium Web"; color:#dee7f5; padding:1px 5px; border:var
 #setupBody input[type=checkbox]:checked { background:var(--accent); border-color:var(--accent) }
 #setupBody input[type=checkbox]:checked::after { background:#092028; transform:translateX(16px) }
 #setupBody input:disabled { opacity:.48 }
+#setupBody .row label.chk { width:auto; flex:none; font-size:15px; color:var(--ink) }
+#fineHint { margin:12px 0 }
+#flagFine { color:var(--accent) }
+#soundStage { display:grid; grid-template-columns:1fr auto; gap:14px; align-items:center; margin:18px 0 8px; padding:14px 16px; background:linear-gradient(110deg,#17293a,#101a28); border:var(--rule); border-radius:7px }
+#soundStage h3, #setupBody .mixTitle h3 { margin:0 0 4px }
+#demoBar { grid-column:1/-1; height:4px; background:#304052; mask:repeating-linear-gradient(90deg,black 0 9px,transparent 9px 12px) }
+#demoBar div { height:100%; background:linear-gradient(90deg,var(--accent) 0 76%,#ffc144 84%,var(--red) 95%); clip-path:inset(0 100% 0 0) }
+#demoLabel { font:600 14px var(--mono) }
+#testSound { min-width:126px; background:var(--accent); color:#101621; border:0; font-weight:700 }
+#testSound:disabled { opacity:.5 }
+#testSound[aria-pressed=true] { color:var(--ink); background:#324459 }
+.mixTitle { display:flex; align-items:center; justify-content:space-between; margin-top:18px }
+#resetSound { padding:4px 10px; font-size:14px }
 #setupFooter { display:flex; justify-content:flex-end; border-top:var(--rule); padding:12px 26px; background:#0c1420 }
 #setupFooter button { background:#303f53; padding:7px 22px; font-size:16px }
 #keys { margin-top:6px; color:#cdd8e6; line-height:2.25 }
@@ -698,7 +711,12 @@ kbd { font: 600 12px "Titillium Web"; color:#dee7f5; padding:1px 5px; border:var
 @media(max-width:490px) {
   #setupBody .assist-grid { grid-template-columns:1fr }
   #displayPanel .row > .sub { width:100% }
-  #setupBody output { font-size:12px; width:52px }
+  #setupBody output { font-size:12px; width:46px }
+  #soundStage { gap:10px; padding:12px }
+  #demoLabel { font-size:12px }
+  #testSound { min-width:100px; padding:7px }
+  #settingsTabs button { overflow-wrap:anywhere }
+  #setupBody .row > .sub:not(:only-child) { flex:1 1 132px }
 }
 .cleanView #race .hud,.cleanView #review,.cleanView #status { display:none!important }
 .cleanView #gl { cursor:none }
@@ -732,3 +750,148 @@ body:is(.cleanView,.photographing,.loading) #frameMeter { display:none }
   body:not(.racing) #frameMeter { top:auto; bottom:calc(var(--dock) + 64px) }
 }
 #graphicsLost { position:fixed; inset:0; z-index:10; display:grid; place-items:center; padding:5vw; background:#09101e; font-weight:600 }
+
+/* Turn selection and rehearsal */
+#pickTurn { margin-left:15px; padding:6px 9px; border:1px solid #79ebe67a; border-radius:4px; background:#102a31e0; color:var(--accent); font-size:clamp(14px,1vw,18px); line-height:1.1; gap:4px; white-space:nowrap }
+#pickTurn .icon { width:14px; height:14px }
+#pickTurn:hover { background:#123d49; color:white }
+#turnsDialog { width:min(860px,95vw); padding:0; max-height:94dvh; scrollbar-color:#455675 #101927 }
+#turnsDialog .panelTitle { padding:18px 25px 14px; border-bottom:var(--rule) }
+#turnsDialog h2 { font-size:clamp(30px,4vw,42px); line-height:1 }
+#turnBody { display:grid; grid-template-columns:1.25fr 1fr; border-bottom:var(--rule) }
+#turnAtlas { display:flex; flex-direction:column; padding:20px 24px; gap:8px; justify-content:space-between; background:linear-gradient(#ffffff07 1px,transparent 1px),linear-gradient(90deg,#ffffff07 1px,transparent 1px),radial-gradient(ellipse at center,#1b2b3f,#0a1320); background-size:32px 32px,32px 32px,100% 100%; border-right:var(--rule) }
+#turnVenue { font-weight:700; font-size:17px }
+#turnProgress, #turnNotice { font-size:14px; color:#c5d1e2; line-height:1.35 }
+#turnMap { display:block; width:100%; height:260px; overflow:visible }
+#turnMap path { fill:none; stroke-linecap:round; stroke-linejoin:round }
+#turnBase { stroke:#030c18; stroke-width:6 }
+#turnRoute { stroke:#91a1b8; stroke-width:2.5 }
+#turnFocus { stroke:var(--accent); stroke-width:5 }
+#turnDots g { cursor:pointer }
+#turnDots circle { stroke:#a5b6ce; stroke-width:.85; fill:#15243b }
+#turnDots text { font:700 8px var(--mono); fill:var(--ink); text-anchor:middle; dominant-baseline:central; pointer-events:none; user-select:none }
+#turnDots .chosen circle,#turnDots g:hover circle { fill:var(--accent); stroke:#06121f; stroke-width:1.2 }
+#turnDots .chosen text,#turnDots g:hover text { fill:#071528 }
+#turnProfile { padding:20px 26px; min-width:0 }
+.turnRow { display:flex; justify-content:space-between; align-items:center; font-size:14px; color:var(--muted) }
+#turnTitle { margin:13px 0 20px; font:italic 800 41px/.98 Barlow,sans-serif; color:var(--ink); letter-spacing:0 }
+#turnProfile button { padding:7px }
+#turnProfile .icon { width:16px; height:16px }
+#prevTurn svg { transform:rotate(180deg) }
+#turnChart { width:100%; height:86px; display:block; margin:7px 0; background:linear-gradient(0deg,#ffffff12 1px,transparent 1px) 0 0/100% 22px,#08111f }
+#chartSpeed { fill:none; stroke:var(--accent); stroke-width:2.5; stroke-linejoin:round }
+#chartBrake { fill:#ff9d56; stroke:none }
+#chartGates { fill:none; stroke:#eee9; stroke-dasharray:3 3 }
+#turnSpeeds { display:grid; grid-template-columns:repeat(3,1fr); font-size:13px; color:var(--muted); text-align:center; margin:12px 0 16px }
+#turnSpeeds div+div { border-left:var(--rule) }
+#turnSpeeds b { display:block; font:700 22px/1.3 var(--mono); color:var(--ink) }
+#turnSpeeds div:nth-child(2) b,#turnBest { color:var(--accent) }
+.turnClock { border-top:1px solid #ffffff20; padding:8px 0; font-size:16px }
+.turnClock b { font:600 16px var(--mono) }
+#turnPicker { display:flex; flex-wrap:wrap; justify-content:center; gap:6px; padding:16px 18px }
+#turnPicker button { flex:1; min-width:32px; max-width:56px; font:600 15px var(--mono); padding:8px 0; background:#172233 }
+#turnPicker .completed { border-bottom-color:var(--accent) }
+#turnPicker [aria-pressed=true] { color:#0a1621; background:var(--accent); border-color:transparent }
+#turnBar { display:flex; align-items:center; gap:10px; border-top:var(--rule); padding:15px 24px; background:#0a1320 }
+#turnBar button { min-width:120px; min-height:46px; font-size:17px; font-weight:700 }
+#turnBar .primary { font-size:24px; min-width:180px }
+#turnNotice { margin-right:auto; max-width:355px }
+#menu .actions:has(#openTurns:not([hidden])):has(#watchLast:not([hidden])),
+#menu .actions:has(#openTurns:not([hidden])):has(#resume:not([hidden])) { grid-template-columns:repeat(2,1fr) }
+#menu .actions:has(#advanceTurn:not([hidden])) #again,
+#menu .actions:has(#openTurns:not([hidden])):has(#export[hidden]) #resume:not([hidden]) { grid-column:auto }
+#menu #advanceTurn { color:var(--accent); border-color:#59e1d675 }
+.turnResults { width:100%; margin-top:14px; border-collapse:collapse; font:600 15px var(--mono); text-align:right }
+.turnResults th,.turnResults td { padding:5px; border-bottom:1px solid #ffffff20 }
+.turnResults th,.turnResults td:first-child { color:#cbd6e7; font:600 14px "Titillium Web",sans-serif }
+.turnResults :first-child:is(td,th) { text-align:left }
+.turnResults tbody tr:first-child { color:var(--accent) }
+#cornerCue { display:flex; align-items:center; border-top:1px solid #ffffff36; margin:10px -3px -4px; padding:8px 3px 0; gap:12px; line-height:1.18; color:var(--accent) }
+#cornerCue svg { width:31px; height:31px; fill:none; stroke:currentColor; stroke-width:4; stroke-linejoin:round; stroke-linecap:round }
+#cornerCue.turnLeft svg { transform:scaleX(-1) }
+#cornerCue b,#cornerCue span { display:block }
+#cornerCue b { font-weight:700; font-size:16px }
+#cornerCue span { font:600 13px var(--mono); color:var(--ink); margin-top:3px }
+#cornerCue div:last-child { text-align:right; margin-left:auto }
+#cornerCue.brakeNow { color:#ffb56c }
+#cornerCue.brakeNow #cueAction { background:#b9321a; padding-inline:6px; color:white; border-radius:2px; text-shadow:none; text-transform:uppercase }
+body:not(.reviewing) #race:has(#cornerCue:not([hidden])) #contactForces.onboard { top:238px }
+@media (max-height:665px) and (min-width:760px) {
+  #turnMap { height:170px }
+  #turnChart { height:54px }
+  #turnProfile,#turnAtlas { padding:10px 17px }
+  #turnTitle { margin:7px 0 12px; font-size:32px }
+  #turnSpeeds { margin:5px 0 }
+  #turnPicker,#turnBar,#turnsDialog .panelTitle { padding:8px 15px }
+  .turnClock { padding:3px 0 }
+}
+@media(max-width:980px),(max-height:620px) {
+  #pickTurn { font-size:12px; gap:1px; padding:4px 5px; margin-left:9px }
+}
+@media(max-width:759px) {
+  #turnsDialog .panelTitle { padding:10px 15px }
+  #turnProfile,#turnAtlas { padding:9px 14px }
+  #turnAtlas { gap:3px }
+  #turnVenue { font-size:14px }
+  #turnMap { height:clamp(114px,21vh,178px) }
+  #turnProgress { font-size:12px }
+  #turnBody { grid-template-columns:1fr 1fr }
+  #turnTitle { font-size:30px; margin:4px 0 9px }
+  #turnChart { height:46px }
+  #turnSpeeds { margin:6px 0 }
+  #turnSpeeds b { font-size:18px }
+  .turnClock { padding:4px 0; font-size:14px }
+  #turnPicker { gap:4px; padding:8px }
+  #turnPicker button { min-width:34px; font-size:14px }
+  #turnBar { padding:10px 13px; gap:6px }
+  #turnBar button { min-width:104px; font-size:15px }
+  #turnBar .primary { min-width:118px; font-size:22px }
+  #turnNotice { font-size:13px }
+}
+@media (max-width:580px) {
+  #turnBody { grid-template-columns:1fr }
+  #turnAtlas { border-right:none; border-bottom:var(--rule) }
+  #turnBar { flex-wrap:wrap }
+  #turnNotice { flex-basis:100%; max-width:none }
+  #turnBar button { flex:1 }
+  #stats span+span { margin-left:7px; padding-left:7px }
+  #stats { font-size:13px }
+  #pickTurn { padding:4px 5px; font-size:12px }
+}
+@media(max-width:360px) { #stats #gates { display:none } }
+
+#turnMap > path:last-child { fill:var(--red); stroke:white; stroke-width:1 }
+#countdown.launch { top:19%; font-size:clamp(30px,7vh,64px); line-height:1; background:#07111cd6; padding:6px 17px 8px; border-radius:4px; border-bottom:3px solid var(--accent) }
+@media(max-height:500px) and (orientation:landscape) {
+  #turnsDialog { width:min(840px,98vw); max-height:98dvh }
+  #turnsDialog .panelTitle { padding:4px 12px }
+  #turnsDialog .panelTitle h2 { font-size:26px }
+  #turnMap { height:clamp(100px,38vh,168px) }
+  #turnAtlas,#turnProfile { padding:5px 13px }
+  #turnProfile { display:grid; grid-template-columns:1fr 1fr; gap:0 14px; align-content:center }
+  #turnProfile .turnRow:nth-child(-n+2), #turnChart, #turnSpeeds { grid-column:1/-1 }
+  #turnProfile .turnRow:nth-child(3) { display:none }
+  #turnLength::after { content:" · Guide speeds in " attr(data-unit) }
+  #turnTitle { font-size:26px; margin:2px 0 }
+  #turnChart { height:12vh; margin:3px 0 }
+  #turnSpeeds { margin:2px 0 }
+  #turnSpeeds b { font-size:15px }
+  #turnProfile button { padding:4px }
+  #turnProgress,#turnVenue,.turnClock { font-size:13px }
+  .turnClock { flex-direction:column; padding:2px 0 }
+  .turnClock b { font-size:14px }
+  #turnPicker { padding:5px 9px; gap:4px }
+  #turnPicker button { padding:6px 0; font-size:13px; min-width:27px }
+  #turnBar { padding:5px 12px }
+  #turnBar button { min-height:34px }
+  #turnBar .primary { font-size:20px; min-width:120px }
+  #turnNotice { font-size:13px; max-width:245px }
+  #countdown.launch { top:28% }
+}
+@media(max-width:759px) and (orientation:portrait) {
+  body:not(.reviewing) #race #map { top:145px }
+  #countdown.launch { top:29% }
+}
+@media (prefers-reduced-motion:reduce) {
+  #grid *, .panel *, .hud * { animation:none!important; transition:none!important }
+}

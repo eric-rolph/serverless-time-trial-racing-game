@@ -53,6 +53,18 @@ try {
   await page.waitForFunction(()=>window.writes.some(([slot,v])=>slot===17 && Math.abs(v)>100));
   await page.keyboard.press("i");
   await page.waitForFunction(()=>document.querySelector("#ffbPeak").value!=="—");
+  // Keyboard-only mode must release an already armed base and keep it
+  // quiet across active steering ticks without clearing its binding.
+  await page.click("#assistsTab");
+  await page.check("#keyboardOnly");
+  const [beforeKeys, count] = await page.evaluate(()=>[window.__sttr.info().ticks, window.writes.length]);
+  assert.deepEqual(await page.evaluate(()=>window.writes.at(-1)),[17,0]);
+  await page.click("#dismiss");
+  await page.waitForFunction(n=>window.__sttr.info().ticks > n+60, beforeKeys);
+  assert.ok(await page.evaluate(n=>window.writes.slice(n).every(([slot,v])=>slot!==17 || v===0), count));
+  await page.keyboard.press("i");
+  await page.uncheck("#keyboardOnly");
+  await page.click("#feedbackTab");
   // The setup close event can arrive after the pause opens.
   const stopped = await page.evaluate(()=>{
     document.getElementById("dismiss").click();
@@ -71,5 +83,5 @@ try {
   assert.deepEqual(reports[0],[17,0]);
   assert.equal(reports[1][0],19);
   assert.deepEqual(errors,[]);
-  console.log("400 Hz CSV, signal reversal, mock wheel, pause, resume and disconnect passed");
+  console.log("400 Hz CSV, signal reversal, keyboard override, mock wheel, pause, resume and disconnect passed");
 } finally { await browser.close(); }

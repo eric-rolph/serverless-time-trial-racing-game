@@ -197,6 +197,7 @@ fn select_input(args: &RaceArgs) -> Result<SelectedInput> {
     }
     println!("shifting: Q/E down/up (LB/RB on a standard pad by default)");
 
+    const KEYBOARD_HELP: &str = "WASD/arrows drive, hold Shift for fine control, Space for handbrake";
     match args.input {
         Some(InputKind::Wheel) => {
             let w = WheelInput::new(config).map_err(|e| anyhow::anyhow!(e))?;
@@ -204,20 +205,20 @@ fn select_input(args: &RaceArgs) -> Result<SelectedInput> {
             Ok(SelectedInput::new(Some(w)))
         }
         Some(InputKind::Keyboard) => {
-            println!("input: keyboard (forced) — WASD/arrows drive, space = handbrake");
+            println!("input: keyboard (forced) — {KEYBOARD_HELP}");
             Ok(SelectedInput::new(None))
         }
         None => {
             let pads = detect_gamepads();
             if pads.is_empty() {
-                println!("input: keyboard (no gamepad detected) — WASD/arrows, space = handbrake");
+                println!("input: keyboard (no gamepad detected) — {KEYBOARD_HELP}");
                 Ok(SelectedInput::new(None))
             } else {
                 println!("input: wheel/gamepad (detected: {})", pads.join(", "));
                 match WheelInput::new(config) {
                     Ok(w) => Ok(SelectedInput::new(Some(w))),
                     Err(e) => {
-                        eprintln!("wheel init failed ({e}); falling back to keyboard");
+                        eprintln!("wheel init failed ({e}); falling back to keyboard — {KEYBOARD_HELP}");
                         Ok(SelectedInput::new(None))
                     }
                 }

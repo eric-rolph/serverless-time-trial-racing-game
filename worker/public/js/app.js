@@ -1,11 +1,11 @@
 // Serverless Time Trial — browser client. Same wasm physics, same referee,
 // no install. Fixed 400 Hz accumulator + interpolated rendering (uncapped rAF).
 import * as THREE from "../vendor/three.module.js";
-import { cornerPractice, prepareCorner, checkAttempt } from "./corner-practice.js";
+import { cornerPractice, prepareCorner, checkAttempt, cornerPlan, TurnRecords, stationMetres } from "./corner-practice.js";
 import { prepareRecording } from "./replay-job.js";
 import { opportunities, reviewControls, orbitDrag, photoControls } from "./review-controls.js";
 import { DistanceTrace, lapGraph } from "./trace.js";
-import { describeTrack, practiceOption, sessionPreferences, touchControls, debrief } from "./session.js";
+import { describeTrack, practiceOption, sessionPreferences, touchControls, debrief, turnSelector, cornerDebrief, distanceLabel } from "./session.js";
 import { gridState, gridCamera, contactPatch, photoCamera, broadcastPlan, filmPass, SHELL_Y } from "./presentation.js";
 import { PaceBook, deltaSeconds, referenceAt } from "./pace.js";
 import { Sim, STATUS, DT_MS } from "./sim.js";
@@ -14,6 +14,7 @@ import { Input, quantize, RIM_LOCK_DEG } from "./input.js";
 import { buildLapLog, LapInputs, submitLap, fetchLeaderboard, fetchReplay, fmtMs } from "./lap.js";
 import * as lapApi from "./lap.js";
 import { EngineAudio } from "./audio.js";
+import { setupSound } from "./sound-setup.js";
 import { buildCar, buildWheel } from "./car.js";
 import { Crumple } from "./crumple.js";
 import { buildAmbience } from "./ambience.js";
@@ -233,7 +234,6 @@ autoReconnectHid().then((n) => {
 });
 const minimap = new Minimap($("minimap"), track);
 const telemetry = new TelemetryHUD($("telemetryCanvas"));
-if (matchMedia("(pointer: coarse)").matches) telemetry.toggle();
 const audio = new EngineAudio();
 
 // Tire glyph: the four wheel rects of the car schematic, order FL FR RL RR.
@@ -310,6 +310,7 @@ let sessionGhostRank = null; // leaderboard rank of the downloaded lap (1 = P1)
 function showOverlay(text, { color = "", fontSize = "", hideAfterMs = 0 } = {}) {
   const el = $("countdown");
   clearTimeout(countdownHideTimer);
+  el.classList.remove("launch");
   el.textContent = text;
   el.style.color = color;
   el.style.fontSize = fontSize;
@@ -372,6 +373,7 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   countdownMs = grid ? 0 : startCountdownMs;
   countdownBeepN = 0; // re-arm the per-integer countdown beeps
   clearTimeout(countdownHideTimer);
+  $("countdown").classList.remove("launch");
   $("countdown").style.color = "";
   $("countdown").style.fontSize = "";
 
@@ -421,7 +423,8 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
 // dialog freezes the accumulator without adding blank ticks to a recording.
 const menu = $("menu"), config = $("config");
 const lightNames = { golden: "Golden hour", midday: "Midday", overcast: "Overcast", wet: "Rain", night: "Night", auto: "Local time" };
-const gridBlocked = () => $("circuits").open || config.open || menu.open || !$("board").hidden || document.activeElement === $("name");
+const turnsDialog = $("turnsDialog");
+const gridBlocked = () => turnsDialog.open || $("circuits").open || config.open || menu.open || !$("board").hidden || document.activeElement === $("name");
 let padReady = false;
 let runId = 0;
 let replayId = 0;
@@ -462,16 +465,20 @@ function cycleLight() {
   syncOptions();
   if (started) setStatus("Lighting · " + $("envTag").textContent);
 }
+const toggleSound = setupSound(audio, () => cameraMode, syncOptions);
 function mute() {
   audio.start();
-  audio.toggleMute();
-  syncOptions();
+  toggleSound();
   setStatus(audio.muted ? "Sound off" : "Sound on");
 }
 function toggleTelemetry() {
   $("showTelemetry").checked = telemetry.toggle();
+  localStorage.setItem("sttr-telemetry", String(telemetry.visible));
   setStatus(telemetry.visible ? "Telemetry on" : "Telemetry off");
 }
+// Keep instruments compact on a first run. Recording continues even when
+// the detailed tire and control plots are hidden.
+if (localStorage.getItem("sttr-telemetry") !== "true") telemetry.toggle();
 $("showTelemetry").checked = telemetry.visible;
 $("showTelemetry").onchange = toggleTelemetry;
 function holdSession() {
@@ -483,10 +490,12 @@ function holdSession() {
 function releaseSession() {
   // A dialog's close event can arrive after the next dialog has opened.
   // Never re-arm steering torque or advance the car underneath a pause.
-  if (config.open || menu.open || $("circuits").open) return;
+  if (config.open || menu.open || turnsDialog.open || $("circuits").open) return;
   hold = false;
   last = performance.now();
-  input.releaseControls();
+  // holdSession already cleared held keys. Dialog close fires asynchronously,
+  // so a new press after dismissal can already be waiting for the next tick.
+  input.resetSmoothing();
   if (started) audio.start();
   padReady = false;
 }
@@ -509,6 +518,8 @@ function showMenu(reason = "Paused", message = "") {
   document.body.classList.remove("cleanView");
   $("resume").hidden = frozen;
   $("watchLast").hidden = true;
+  $("advanceTurn").hidden = true;
+  $("openTurns").hidden = !practice || !guide.turns.length || (!drill && !frozen && !invalid);
   $("export").hidden = !!drill || !telemetry.lastCompletedRows.length && !telemetry.lapRows.length;
   $("verdict").textContent = reason;
   $("pauseContext").textContent = sessionContext;
@@ -573,7 +584,7 @@ $("cleanReplay").onclick = toggleView;
 $("gl").addEventListener("pointerdown", () => document.body.classList.remove("cleanView"));
 addEventListener("keydown", e => {
   if (e.repeat || e.altKey || e.ctrlKey || e.metaKey) return;
-  if (graphicsLost || preparing || $("circuits").open) return;
+  if (graphicsLost || preparing || turnsDialog.open || $("circuits").open) return;
   if (e.code === "KeyF" && !photo.active && !e.target.closest?.("input,textarea,select,dialog")) return graphics.toggle();
   if (viewer) {
     if (photo.active) return photo.key(e);
@@ -643,6 +654,13 @@ if (practice && sim.e.sim_set_wetness) {
 const guide = describeTrack(track, trackHash, practice);
 const sessionContext = [...$("trackName").children].map(node => node.textContent).join(" ") +
   "  ·  " + (wet ? "Wet" : "Dry") + "  ·  " + $("distance").textContent;
+const cueAt = practice && guide.turns.length ? cornerPlan(track, guide, wet) : null;
+function updateCue(id, label) {
+  const element = $(id);
+  if (element.textContent !== label) element.textContent = label;
+}
+const turnRecords = practice ? new TurnRecords(eventKey, guide.turns.length) : null;
+$("cueSetting").hidden = !cueAt;
 $("drivingLine").checked = practice;
 sessionPreferences();
 touchControls(input);
@@ -686,6 +704,7 @@ if (practice) {
 let viewer = null, preparing = null, lastLog = null;
 const controls = reviewControls(track, guide, {
   seek() {
+    audio.resetMotion();
     snapCamera = snapLens = true;
     effects.reset();
     last = performance.now();
@@ -735,7 +754,7 @@ function exitReplay(race) {
 $("cancelReplay").onclick = () => preparing?.abort();
 $("preparing").addEventListener("cancel", e => { e.preventDefault(); preparing?.abort(); });
 let guideRecording = null; // One validated tape, scoped to this track, surface and WASM build.
-async function watch(source, start = 0) {
+async function watch(source, start = 0, { pick = false, pinned = -1 } = {}) {
   if (viewer || preparing || config.open) return;
   ++replayId;
   const fromMenu = menu.open;
@@ -761,12 +780,19 @@ async function watch(source, start = 0) {
     }, signal);
     signal.throwIfAborted();
     if (guideMode) guideRecording = recording;
+    if (pick) {
+      $("preparing").close();
+      const near = started ? guide.turns.findIndex(t => t.end >= curr.lapProgress * track.S) : -1;
+      showTurns(recording, drill ? drill.number - 1 : near < 0 ? undefined : near);
+      return;
+    }
+    if (turnsDialog.open) turnsDialog.close();
     viewer = { recording, title, fromMenu, seat: cameraMode };
     $("preparing").close();
     if (fromMenu) menu.close();
     document.body.classList.add("reviewing", "racing");
     camera.clearViewOffset();
-    controls.open(recording, title, start);
+    controls.open(recording, title, start, pinned);
     if (document.hidden) recording.tape.playing = false;
     audio.start();
     setStatus("");
@@ -781,6 +807,16 @@ async function watch(source, start = 0) {
     if (!viewer && !fromMenu) releaseSession();
   }
 }
+const showTurns = cueAt && turnSelector(track, guide, turnRecords, sessionContext,
+  (start, pinned) => watch("guide", start, { pinned }), startCorner);
+$("pickTurn").hidden = !showTurns;
+$("pickTurn").onclick = $("openTurns").onclick = () => watch("guide", 0, {pick:true});
+turnsDialog.addEventListener("close", () => {
+  if (!preparing && !viewer) releaseSession();
+});
+$("advanceTurn").onclick = () => {
+  if (drill && !preparing) startCorner(cornerPractice(guide, drill.recording, drill.number % guide.turns.length));
+};
 $("watchGuide").hidden = !practice;
 $("studyCircuit").onclick = $("watchGuide").onclick = () => watch("guide");
 $("watchBest").onclick = $("watchRecord").onclick = () => watch("best");
@@ -812,6 +848,8 @@ async function startCorner(exercise) {
       controls.hide();
       document.body.classList.remove("reviewing");
     }
+    if (turnsDialog.open) turnsDialog.close();
+    if (exercise.recording === guideRecording) exercise.best = turnRecords.best[exercise.number-1];
     sim = warmed;
     input.attachSim(sim);
     boardView(false);
@@ -821,8 +859,12 @@ async function startCorner(exercise) {
     syncOptions();
     if (document.hidden || !document.hasFocus()) showMenu();
   } catch (error) {
-    if (!task.signal.aborted) setStatus(error.message, "bad");
-    if (!viewer && !paused) showMenu();
+    if (!task.signal.aborted) {
+      if (turnsDialog.open) $("turnNotice").textContent = error.message;
+      else if (paused) $("response").textContent = error.message;
+      else setStatus(error.message, "bad");
+    }
+    if (!viewer && !paused && !turnsDialog.open) showMenu();
   } finally {
     preparing = null;
     $("preparing").close();
@@ -841,7 +883,11 @@ function endCorner(result) {
   const target = drill.finish - drill.start;
   const time = ticks.length;
   drill.attempts++;
-  if (clean) drill.best = Math.min(time, drill.best ?? Infinity);
+  const improvement = clean && (drill.best === null || time < drill.best);
+  if (improvement) {
+    drill.best = time;
+    if (drill.recording === guideRecording) turnRecords.record(drill.number-1, time);
+  }
   const clock = t => fmtMs(Math.round(t * DT_MS));
   const delta = (time - target) * DT_MS / 1000;
   showMenu("Turn " + drill.number + (clean ? " complete" : " · Retry"),
@@ -860,7 +906,12 @@ function endCorner(result) {
   compare.append(label, ref, diff);
   const best = document.createElement("p");
   best.textContent = "Attempt " + drill.attempts + "   ·   Best " + (drill.best ? clock(drill.best) : "—");
-  $("result").append(summary, compare, best);
+  $("result").append(summary, compare);
+  cornerDebrief(drill, speedUnit.textContent);
+  if (improvement) best.textContent += " · New best";
+  $("result").append(best);
+  $("advanceTurn").hidden = !clean || guide.turns.length < 2;
+  $("advanceTurn").textContent = "Drive T" + (drill.number % guide.turns.length + 1);
   $("export").hidden = true;
 }
 
@@ -925,6 +976,28 @@ for (const key of ["deadZone", "brakeStart", "brakeEnd"]) {
     $(key + "Val").value = el.value + "%";
   };
 }
+// Wheel and keyboard preferences are independent. Keyboard-only mode leaves
+// saved bindings intact and inhibits feedback even for a connected base.
+const keyResponse = $("keyResponse");
+keyResponse.value = Math.round(input.kbAssist.response * 100);
+$("keyResponseVal").value = keyResponse.value + "%";
+keyResponse.oninput = () => {
+  input.setKbAssist({response: Number(keyResponse.value) / 100});
+  $("keyResponseVal").value = keyResponse.value + "%";
+};
+function syncKeyboardMode() {
+  const keys = input.kbAssist.keyboardOnly;
+  $("keyboardOnly").checked = keys;
+  $("keyFeedback").hidden = !keys;
+  $("ffbConnect").disabled = !FanatecFFB.supported() || (keys && !ffb);
+  if (keys) ffb?.release();
+}
+$("keyboardOnly").onchange = () => {
+  input.setKbAssist({keyboardOnly: $("keyboardOnly").checked});
+  syncKeyboardMode();
+};
+syncKeyboardMode();
+
 // Steering feel & keyboard driving assists
 const kbAssistPairs = [
   ["kbAssist", "enabled"],
@@ -1013,7 +1086,6 @@ $("saveRack").onclick = () => {
 };
 
 // FFB UI (WebHID, experimental)
-if (!FanatecFFB.supported()) $("ffbConnect").disabled = true;
 navigator.hid?.addEventListener?.("disconnect", event => {
   if (!ffb || ffb.device !== event.device) return;
   const lost = ffb;
@@ -1022,7 +1094,8 @@ navigator.hid?.addEventListener?.("disconnect", event => {
   $("mFfb").value = 0;
   $("ffbConnect").textContent = "Connect wheel";
   $("ffbMsg").textContent = "Wheel disconnected. Reconnect to enable feedback.";
-  if (started && !viewer && !frozen) showMenu("Paused", "Wheel disconnected.");
+  syncKeyboardMode();
+  if (!input.kbAssist.keyboardOnly && started && !viewer && !frozen) showMenu("Paused", "Wheel disconnected.");
 });
 $("ffbConnect").addEventListener("click", async () => {
   $("ffbConnect").disabled = true;
@@ -1046,7 +1119,7 @@ $("ffbConnect").addEventListener("click", async () => {
     ffb = null;
     $("ffbMsg").textContent = `FFB: ${err.message}`;
   } finally {
-    $("ffbConnect").disabled = false;
+    syncKeyboardMode();
   }
 });
 function syncForceSettings() {
@@ -1436,15 +1509,16 @@ function detectImpact(prevS, currS) {
 
 /** Step physics by dtMs of wall time. Extracted from the rAF handler so tests
  *  (and the debug hook below) can pump the sim when rAF is throttled. */
-function advance(dtMs) {
+function advance(dtMs, frameEndMs = Infinity) {
   if (graphicsLost || viewer || preparing || !started || !running()) return;
   if (countdownMs > 0) {
     // Skip-on-input: an eager driver cuts the theater short. Pure client-side
     // presentation — the lap still starts at tick 0 from rest.
     const raw = inputOverride ? inputOverride(curr) : input.sample(dtMs / 1000, curr);
-    if (!drill && (raw.throttle > 0.5 || Math.abs(raw.steer) > 0.5)) countdownMs = Math.min(countdownMs, 1);
+    if (!drill && (raw.throttle >= 0.5 || Math.abs(raw.steer) > 0.5)) countdownMs = Math.min(countdownMs, 1);
     countdownMs -= dtMs;
     const n = Math.ceil(countdownMs / 1000);
+    $("countdown").classList.add("launch");
     $("countdown").textContent = countdownMs <= 0 ? "GO" : String(n);
     $("countdown").style.display = "block";
     // Sync the 5 overhead FIA start-gantry LEDs with the countdown sequence
@@ -1474,7 +1548,7 @@ function advance(dtMs) {
   acc += Math.min(250,Math.max(0,dtMs));
   while (acc >= DT_MS) {
     acc -= DT_MS;
-    const raw = inputOverride ? inputOverride(curr) : input.sample(DT_MS / 1000, curr);
+    const raw = inputOverride ? inputOverride(curr) : input.sample(DT_MS / 1000, curr, frameEndMs - acc);
     lastThrottle = raw.throttle;
     lastBrake = raw.brake;
     const q = quantize(raw,command);
@@ -1486,7 +1560,7 @@ function advance(dtMs) {
     curr = sim.state();
     const rackNm = sim.ffbTorque();
     rackTrace.record(rackNm, curr.speed, q.steer);
-    if (ffb) {
+    if (ffb && !input.kbAssist.keyboardOnly) {
       const fade = Math.min(1, Math.max(0, (curr.speed - 1.5) / 3));
       const handover = drill ? Math.min(1, ticks.length / 400) : 1;
       ffb.sample(rackNm * fade * handover, DT_MS / 1000);
@@ -1600,7 +1674,7 @@ function renderFrame(now) {
     if (raw.throttle < 0.15) padReady = true;
     if (padReady && raw.throttle > 0.5) startFirstRun();
   }
-  advance(dtMs);
+  advance(dtMs, last);
 
   if (drill) {
     const tape = drill.recording.tape;
@@ -1640,7 +1714,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     wheelMeshes[i].rotateX(spin);
     const wheelLoad = sim.tireLoad?.(i);
     const loadRatio = !curr.tick || wheelLoad == null ? 1 : wheelLoad / (1350 * 9.81 / 4);
-    wheelMeshes[i].userData.flex?.(spin, loadRatio, wc.slipAngle, wc.slipRatio, curr.speed, i, wc.compression);
+    wheelMeshes[i].userData.flex?.(spin, loadRatio, wc.slipAngle, wc.slipRatio, curr.speed, i, wc.compression, lighting.wetness);
     _wheelLocals[i].copy(wheelMeshes[i].position);
     car.worldToLocal(_wheelLocals[i]);
   }
@@ -1657,7 +1731,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   const rpmNow = sim.rpm();
   const gearNow = sim.gear() ?? 1;
   if (ffb && !viewer) {
-    if (idle || document.hidden || !document.hasFocus() || curr.speed <= 1.5) ffb.release();
+    if (input.kbAssist.keyboardOnly || idle || document.hidden || !document.hasFocus() || curr.speed <= 1.5) ffb.release();
     else ffb.flush();
     $("mFfb").value = ffb.command;
   }
@@ -1773,7 +1847,9 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   photo.finishFrame();
 
   // Audio follows the current frame.
-  audio.update(curr, lastThrottle, sim, dtMs, idle, lastOffTrack, lastBrake, cameraMode);
+  audio.setStill(!started || (!!viewer && !sim.playing));
+  if (!audio.still) audio.update(curr, lastThrottle, sim, dtMs, idle, lastOffTrack, lastBrake,
+    cameraMode, lighting.wetness, camera.position);
 
   // ---- HUD
   if (photo.active || (!started && !config.open)) return;
@@ -1782,9 +1858,22 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   $("speed").textContent = Math.round(curr.speed * (speedUnit.textContent === "mph" ? 2.236936 : 3.6));
   $("sectorId").textContent = drill ? "T" + drill.number : "S" + Math.min(sectorCount, sectorTicks.length + 1);
   if (drill) {
-    const remaining = Math.max(0, (drill.target - curr.lapProgress) * guide.length);
-    $("sectorNote").textContent = Math.round(remaining) + " m to finish";
+    const remaining = Math.max(0, stationMetres(guide, drill.target) - stationMetres(guide, curr.lapProgress));
+    $("sectorNote").textContent = distanceLabel(remaining, speedUnit.textContent) + " to finish";
     $("sectorNote").className = "";
+  }
+  const cue = cueAt && !viewer && (!idle || (drill && countdownMs > 0)) &&
+    !invalid && $("turnCues").checked ? cueAt(curr, drill) : null;
+  const panel = $("cornerCue");
+  if (panel.hidden !== !cue) panel.hidden = !cue;
+  if (cue) {
+    const unit = speedUnit.textContent;
+    panel.classList.toggle("brakeNow", cue.brake);
+    panel.classList.toggle("turnLeft", !cue.right);
+    updateCue("cueName", "T" + cue.number + (cue.right ? " Right" : " Left"));
+    updateCue("cueDistance", distanceLabel(Math.round(cue.distance / 5) * 5, unit));
+    updateCue("cueAction", cue.brake ? "Brake" : "Apex");
+    updateCue("cueSpeed", Math.round(cue.target * (unit === "mph" ? 2.236936 : 3.6)) + " " + unit);
   }
   $("revs").textContent = rpmNow == null ? "" : Math.round(rpmNow) + " RPM";
   $("braking").style.transform = `scaleX(${lastBrake})`;
@@ -1893,6 +1982,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     $("deltaBar").style.display = "none";
   }
 
+  $("flagFine").classList.toggle("on", !viewer && !idle && input.kFine);
   // Live keyboard assist intervention badges (TC / ABS / STAB)
   if (!viewer && !idle && input.kbAssist.enabled) {
     $("flagTc")?.classList.toggle("on", input.kTcEnv < 0.94);

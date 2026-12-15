@@ -1,5 +1,5 @@
-// 2026 AAA Motorsport VFX Engine — 100% read-only on SimStateV1 + lighting,
-// zero physics coupling, ZERO per-frame allocations inside update():
+// Race effects read the simulated car and lighting without changing physics.
+// All geometry and particles are pooled across frames and replay seeks.
 //   • Feathered procedural tire-tread skidmark ribbons (MAX_SKIDS = 1100):
 //     vulcanized hot rubber on dry tarmac, translucent water-clearing wake on
 //     wet asphalt, earthy dark ruts off-track;
@@ -298,6 +298,7 @@ export class RaceEffects {
         transparent: true,
         depthWrite: false,
         side: THREE.DoubleSide,
+        forceSinglePass: true,
         polygonOffset: true,
         polygonOffsetFactor: -2,
         polygonOffsetUnits: -2,
@@ -485,7 +486,6 @@ export class RaceEffects {
     this._q = new THREE.Quaternion();
     this._qSpin = new THREE.Quaternion();
     this._s = new THREE.Vector3();
-    this._zeroM = new THREE.Matrix4().makeScale(0, 0, 0);
     this._cScratch = new THREE.Color();
 
     this._emitAcc = [0, 0, 0, 0];
@@ -502,13 +502,12 @@ export class RaceEffects {
   }
 
   reset() {
-    this._skidPos.fill(0);
-    this._skidUv.fill(0);
-    this._skidCol.fill(0);
+    // Keep storage allocated. The draw range hides old laps until each
+    // slot has been rewritten, even when seeking backwards in a replay.
     this._skidHead = 0;
-    this._skidGeo.attributes.position.needsUpdate = true;
-    this._skidGeo.attributes.uv.needsUpdate = true;
-    this._skidGeo.attributes.color.needsUpdate = true;
+    this._skidGeo.setDrawRange(0, 0);
+    this._skidMesh.visible = false;
+    for (const attr of Object.values(this._skidGeo.attributes)) attr.clearUpdateRanges();
 
     for (let i = 0; i < 4; i++) {
       this._hasPrevPatch[i] = false;
@@ -526,21 +525,11 @@ export class RaceEffects {
     this._flameGroup.visible = false;
     this._flameLight.intensity = 0;
 
-    this._smokeColArr.fill(0);
-    for (let i = 0; i < MAX_SMOKE; i++) {
-      this._smokePool[i].alive = false;
-      this._smokeMesh.setMatrixAt(i, this._zeroM);
-    }
-    this._smokeMesh.instanceMatrix.needsUpdate = true;
-    this._smokeColAttr.needsUpdate = true;
-
-    this._sparkColArr.fill(0);
-    for (let i = 0; i < MAX_SPARKS; i++) {
-      this._sparkPool[i].alive = false;
-      this._sparkMesh.setMatrixAt(i, this._zeroM);
-    }
-    this._sparkMesh.instanceMatrix.needsUpdate = true;
-    this._sparkColAttr.needsUpdate = true;
+    for (const particle of this._smokePool) particle.alive = false;
+    for (const particle of this._sparkPool) particle.alive = false;
+    this._smokeCursor = this._sparkCursor = 0;
+    this._smokeMesh.count = this._sparkMesh.count = 0;
+    this._smokeMesh.visible = this._sparkMesh.visible = false;
   }
 
   _writeSkidQuad(p0, r0, p1, r1, v0, v1, r, g, b, alpha) {
@@ -579,9 +568,15 @@ export class RaceEffects {
       C[co + k * 4 + 2] = b;
       C[co + k * 4 + 3] = alpha;
     }
-    this._skidGeo.attributes.position.needsUpdate = true;
-    this._skidGeo.attributes.uv.needsUpdate = true;
-    this._skidGeo.attributes.color.needsUpdate = true;
+    // Each wheel appends one contiguous quad. Three merges adjacent
+    // updates, including the separate ranges on either side of a wrap.
+    const {position,uv,color} = this._skidGeo.attributes;
+    position.addUpdateRange(po,18);
+    uv.addUpdateRange(uo,12);
+    color.addUpdateRange(co,24);
+    position.needsUpdate = uv.needsUpdate = color.needsUpdate = true;
+    this._skidGeo.drawRange.count = Math.max(this._skidGeo.drawRange.count, (seg + 1) * 6);
+    this._skidMesh.visible = true;
   }
 
   _spawnSmoke(pos, vel, size0, size1, life, hexColor, peakAlpha = 0.52, drag = 2.0, vyAccel = 0.35) {
@@ -718,7 +713,7 @@ export class RaceEffects {
   }
 
   /**
-   * Per-frame zero-allocation VFX update: skidmarks, volumetric smoke/gravel/spray,
+   * Per-frame VFX update: skidmarks, volumetric smoke/gravel/spray,
    * brake-disc thermal glow, kerb/bottoming titanium sparks, exhaust backfire pops,
    * and 3D atmospheric rain streaks.
    */
@@ -736,7 +731,10 @@ export class RaceEffects {
     sim = null,
     frozen = false,
   }) {
-    const dt = Math.min(Math.max(dtSec || 0, 0), 0.05);
+    // Pause heat and particles with the replay, including in photo mode.
+    // The live pre-start scene still has falling rain.
+    const frame = Math.min(Math.max(dtSec || 0, 0), 0.05);
+    const dt = frozen ? 0 : frame * (sim?.rate ?? 1);
     this._up.set(0, 1, 0).applyQuaternion(carGroup.quaternion).normalize();
     this._fwd.set(0, 0, 1).applyQuaternion(carGroup.quaternion).normalize();
     this._right.set(1, 0, 0).applyQuaternion(carGroup.quaternion).normalize();
@@ -776,7 +774,7 @@ export class RaceEffects {
       this.backfireGlow = 0;
       this._flameGroup.visible = false;
       this._flameLight.intensity = 0;
-    } else {
+    } else if (!frozen) {
       this._exhaustPos.set(0, 0.22, -2.18)
         .applyQuaternion(carGroup.quaternion)
         .add(carGroup.position);
@@ -1001,17 +999,16 @@ export class RaceEffects {
     }
 
     // ---- Advance volumetric smoke / gravel / spray billboards (zero GC, true alpha fade)
-    let smokeDirty = false;
+    // Keep the simulation ring but submit a dense prefix of live instances.
+    // Expired particles never reach the renderer and empty pools cost no draws.
+    let smokeCount = 0;
     const SCOL = this._smokeColArr;
     for (let i = 0; i < MAX_SMOKE; i++) {
       const p = this._smokePool[i];
       if (!p.alive) continue;
-      smokeDirty = true;
       p.age += dt;
       if (p.age >= p.life) {
         p.alive = false;
-        this._smokeMesh.setMatrixAt(i, this._zeroM);
-        SCOL[i * 4 + 3] = 0;
         continue;
       }
       const u = p.age / p.life;
@@ -1027,33 +1024,32 @@ export class RaceEffects {
       this._qSpin.setFromAxisAngle(this._zAxis, p.rot);
       this._q.multiplyQuaternions(camera.quaternion, this._qSpin);
       this._m4.compose(p.pos, this._q, this._s.set(sz, sz, 1));
-      this._smokeMesh.setMatrixAt(i, this._m4);
+      this._smokeMesh.setMatrixAt(smokeCount, this._m4);
 
       const fadeIn = Math.min(1, u / 0.14);
       const fadeOut = (1 - u) * (1 - u);
-      const o = i * 4;
+      const o = smokeCount++ * 4;
       SCOL[o] = p.r;
       SCOL[o + 1] = p.g;
       SCOL[o + 2] = p.b;
       SCOL[o + 3] = p.peakAlpha * fadeIn * fadeOut;
     }
-    if (smokeDirty) {
+    this._smokeMesh.count = smokeCount;
+    this._smokeMesh.visible = smokeCount > 0;
+    if (smokeCount) {
       this._smokeMesh.instanceMatrix.needsUpdate = true;
       this._smokeColAttr.needsUpdate = true;
     }
 
     // ---- Advance ballistic HDR titanium sparks (with ground bounce & thermal cooling)
-    let sparkDirty = false;
+    let sparkCount = 0;
     const KCOL = this._sparkColArr;
     for (let i = 0; i < MAX_SPARKS; i++) {
       const p = this._sparkPool[i];
       if (!p.alive) continue;
-      sparkDirty = true;
       p.age += dt;
       if (p.age >= p.life) {
         p.alive = false;
-        this._sparkMesh.setMatrixAt(i, this._zeroM);
-        KCOL[i * 4 + 3] = 0;
         continue;
       }
       p.vel.y -= 15.5 * dt;
@@ -1076,15 +1072,17 @@ export class RaceEffects {
       const thick = 1.0 - u * 0.65;
       const stretch = thick * (0.75 + Math.min(3.4, vLen * 0.11));
       this._m4.compose(p.pos, this._q, this._s.set(thick, thick, stretch));
-      this._sparkMesh.setMatrixAt(i, this._m4);
+      this._sparkMesh.setMatrixAt(sparkCount, this._m4);
 
-      const o = i * 4;
+      const o = sparkCount++ * 4;
       KCOL[o] = p.r0 + (p.r1 - p.r0) * u;
       KCOL[o + 1] = p.g0 + (p.g1 - p.g0) * u;
       KCOL[o + 2] = p.b0 + (p.b1 - p.b0) * u;
       KCOL[o + 3] = (1 - u) * (1 - 0.35 * u);
     }
-    if (sparkDirty) {
+    this._sparkMesh.count = sparkCount;
+    this._sparkMesh.visible = sparkCount > 0;
+    if (sparkCount) {
       this._sparkMesh.instanceMatrix.needsUpdate = true;
       this._sparkColAttr.needsUpdate = true;
     }
@@ -1095,7 +1093,7 @@ export class RaceEffects {
     if (rainActive) {
       const rainVis = Math.min(1, Math.max(0, (wetness - 0.45) / 0.50));
       this._rainMat.uniforms.uOpacity.value = rainVis * 0.44;
-      this._rainTime += dt;
+      this._rainTime += frozen && !state.tick && sim?.playing == null ? frame : dt;
 
       // Center rain box slightly ahead of camera so visible density is maximized
       camera.getWorldDirection(this._camFwd);

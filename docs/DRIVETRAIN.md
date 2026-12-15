@@ -94,9 +94,11 @@ It deploys together with a track rotation so the leaderboard cut is clean.
   the choice is announced in the status line.
 - **HUD (Apex/Tufte, unboxed)**: gear numeral next to speed, thin RPM bar
   with redline tick, shift light (cyan pulse ≥ 7200 rpm).
-- **audio.js**: update() consumes real sim_rpm() (null-guarded: falls back
-  to the current speed-fake on old wasm). Shift cut = 70 ms gain dip +
-  clunk one-shot; limiter = hard stutter at redline.
+- **audio.js** reads the actual engine speed and engaged gear. The browser
+  synthesizes two firings per crank revolution with damped reflections
+  in the exhaust and intake. A gear change adds a short gain dip, an
+  engagement knock and a rev blip on downshifts. The limiter modulates
+  the engine bus at audio rate. Older builds can estimate rpm from speed.
 - **tools/autopilot_lap.mjs**: MUST learn to shift (read sim_rpm each tick,
   emit up/down bits at 7000/3000 with hysteresis) — the weekly-track CI
   raceability gate depends on the autopilot completing laps.
@@ -168,8 +170,7 @@ The §6 presentation pieces owned by the HUD/audio builder are implemented in
 `worker/public/js/sim.js` (`rpm()`/`gear()` accessors, null on pre-1.4
 binaries), `worker/public/js/app.js` + `index.html` (gear numeral, RPM bar,
 shift light, AUTO/MANUAL tag, keys hints) and `worker/public/js/audio.js`
-(real-rpm engine, shift cut + clunk, limiter stutter — all falling back to the
-old speed-fake when `sim_rpm` is absent). input.js (Q/E/G, paddle capture,
+(engine and gearbox audio with a speed-based fallback). input.js (Q/E/G, paddle capture,
 auto-shifter) and the autopilot auto-shift are a DIFFERENT builder's scope.
 
 **Binding contract between input.js and the HUD's AUTO/MANUAL tag:**

@@ -21,6 +21,16 @@ Practice works offline from a clean checkout. The launcher listens only on your 
 
 Drag on the grid to orbit the AR-01, or use the arrows beside the car name for front, rear and side views. Choose **Drive**, press **Enter**, or apply throttle. Use **W/S** to accelerate and brake, **A/D** to steer, **C** for the camera, **I** for setup, **Esc** for the session menu and **R** to restart. Touch controls appear on coarse-pointer devices. Setup includes cockpit field of view, render scale, metric or imperial speed, a fixed lens, and controls for telemetry, assists and ghost visibility.
 
+### Drive with the keyboard
+
+**Tap A/D** for a correction or hold to build up steering angle. The same applies to the arrow keys. **Hold either Shift** for finer steering and a 50% limit on the gas and brake pedals. Pressing brake takes priority over throttle. A held key builds pedal pressure progressively. With assists on, tire slip determines when to back off.
+
+Under **I → Driving**, start at **100% turn speed**. Lower that for gentler turn-in or raise it for a faster response. If a connected rig or gamepad takes over, enable **Keyboard only**. This pauses force feedback and keeps bindings for your next wheel session. The native client supports Shift and the default dry response with `race --input keyboard`. Use Q/E for manual shifts in that client.
+
+### Tune the sound
+
+In the browser, open **I → Sound → Play preview** to hear a launch, shifts, braking and tire slip without moving your car. Adjust exhaust, intake, gearbox, tires and brakes, road and wind, and master level. Levels and mute persist in this browser. **M** toggles sound. **C** changes perspective from the exhaust in chase view to the intake and gearbox in the cockpit. Trackside cameras hear the car approach and recede.
+
 | Approaching a bend | Cockpit | Rain | Night |
 |---|---|---|---|
 | ![Chase view](docs/assets/apex-golden.jpg) | ![AR-01 cockpit](docs/assets/apex-cockpit.jpg) | ![Braking boards in rain](docs/assets/apex-wet.jpg) | ![Floodlit straight at night](docs/assets/apex-night.jpg) |
@@ -51,9 +61,14 @@ Use `python trackgen/generate_practice.py` to rebuild the two fixed circuits and
 
 ### Learn a turn
 
-1. Choose **Guide lap** on the practice grid. The AR-01 drives a full demonstration in a separate simulation. Use **Corner** to jump to an approach, **Space** to pause, **←/→** to skip five seconds and **C** to change cameras. Slow the replay to ¼ speed to see when the driver releases the brakes.
-2. Select **Drive T8** for turn eight, for example. Take over 2.5 seconds before the bend where the approach allows. The timer ends 60 metres past the bend or at the finish line. **R** restores the same speed, gear, tire temperatures and suspension state. Attempts stay separate from lap records.
-3. Choose **Race ghost** in the replay to run a full lap. **V** toggles arrows along the reference path. Amber and red show light and heavy braking. After finishing, click a turn in **Time lost by turn** to inspect the approach. These gaps include the adjoining straights, divided halfway between apexes.
+1. Choose **Practice turns** on the local grid. Pick a numbered bend on the map or use **←/→**. The teal trace shows guide speed over the entire run. Orange shows braking. Compare entry, apex and exit speeds before choosing **Watch** or **Drive**.
+2. **Drive T8**, for example, puts you in the car up to 2.5 seconds before turn eight. The clock stops about 60 metres past the bend or at the finish line. Check your three speeds against the reference at the same points on the road. Press **R** to restore the approach, including gear, tire temperatures and suspension state, or choose the next turn after a clean run.
+3. For a whole lap, choose **Guide lap**. The AR-01 drives in a separate simulation. Use **Corner** to jump to an approach, **Space** to pause, **←/→** to skip five seconds and **C** to change cameras. Try ¼ speed to study brake release.
+4. Choose **Race ghost** in a replay to run a full lap. **V** toggles the reference path. Amber and red arrows show light and heavy braking. After a lap, click a turn in **Time lost by turn** to inspect the approach. These gaps include adjoining straights, divided halfway between apexes.
+
+Guide-based turn bests are stored in this browser by circuit, surface and physics build. Attempts from other replays stay with that session. Turn practice never submits a lap or changes your full-lap or sector records.
+
+**I → Display → Turn cues** controls practice prompts for direction, distance to apex, target speed and braking. They use your current speed and the dry or wet guide pace. They never apply the brakes or steer. **T** toggles detailed telemetry and remembers your choice. The first run uses compact instruments. Recording and lap CSV export work with the plots hidden.
 
 | Guide lap | Turn eight practice |
 |---|---|
@@ -77,7 +92,7 @@ Choose **Photo** or press **P** to pause on a frame. Drag to orbit and use the s
 
 ![An in-game AR-01 photograph at Summit Crest](docs/assets/apex-photo.jpg)
 
-For a local visual regression run, start practice on port 8788. Run `npm ci --prefix tools` with Chrome installed, then `npm test --prefix tools` for lighting and `npm run test:cameras --prefix tools` for grid, circuit, setup, replay visibility and photo controls. The camera check uses paired renders with and without the car to detect obstructions. Increase sampling with `node tools/camera-regression.mjs 8788 180`.
+For a local visual regression run, start practice on port 8788. Run `npm ci --prefix tools` with Chrome installed, then `npm test --prefix tools` for lighting and `npm run test:cameras --prefix tools` for grid, circuit, setup, replay visibility and photo controls. The camera check uses paired renders with and without the car to detect obstructions. Increase sampling with `node tools/camera-regression.mjs 8788 180`. Run `npm run test:turns --prefix tools` to check corner selection, replay, retries, measured times, display settings and separate records across three viewport sizes.
 
 ### Calibrate a wheel and pedals
 
@@ -144,8 +159,8 @@ Every Monday at 00:00 UTC, a GitHub Actions workflow generates a fresh seeded v2
 
 - **Deterministic Vehicle Dynamics (`physics/`):** 400 Hz chassis + 1600 Hz quarter-car unsprung suspension, N=16 discretized brush contact patch with continuous Stribeck progressive-sliding friction transition, emergent pneumatic trail & combined-slip friction circle, 2-node tire thermal model with track conduction, kinematic camber/toe, anti-roll bars, slip relaxation length ODE, 6-speed sequential gearbox with viscous LSD & downshift rev-match shock, speed-squared aero downforce, analytic C1 road surface, and deterministic soft-body crash damage.
 - The **browser renderer** in `worker/public/` uses Three.js and WebGL 2 with local assets. The AR-01 has an articulated driver, working dash, live mirrors and tire deformation. The circuits feature graded guardrails, weather-responsive marshal panels, rolling terrain, floodlights and wet asphalt reflections. Depth-based lens blur is reserved for the grid, trackside and photo views.
-- **Modern Replay-Honest Controls (`worker/public/js/input.js`, `client/src/input.rs`):** Consistent `A/←` left / `D/→` right steering across keyboard, gamepad, and calibrated wheels; configurable pre-quantization keyboard assists (speed-sensitive steering lock, dynamic rear-slip counter-steer stability, smooth throttle slew + Traction Control, and front-lockup ABS) with live HUD `TC`/`ABS`/`STAB` badges.
-- **Procedural Motorsport Audio (`worker/public/js/audio.js`):** Zero-asset Web Audio DSP featuring a 5-oscillator firing-order harmonic engine bank, asymmetric `tanh` WaveShaper load saturation, exhaust/intake formant filters, straight-cut sequential gearbox whine, off-throttle overrun exhaust pops, $v^2$ wind rush, stereo-panned front/rear tire scrub + over-limit squeal, kerb suspension thumps, and off-track gravel rumble.
+- **Controls** in `worker/public/js/input.js` and `client/src/input.rs` process steering, traction control and braking at 400 Hz before quantization. The browser timestamps key events so both ends of a short tap can land within a single rendered frame.
+- **Browser sound** in `worker/public/js/audio.js` and `combustion.js` uses a four-cylinder pressure model with separate exhaust and induction paths. AudioWorklet runs at the device sample rate. Browsers without worklet support use synchronized loops synthesized locally by the same model. With practice running locally and Chrome and the tools dependencies installed, `npm run test:sound --prefix tools` renders both versions offline.
 - The **APEX HUD** shows your gap, sector progress, optimal time and heading. Press **T** to toggle pedal and steering traces, tire plots, the force feedback meter and the G-force display. Press **X** to export a lap to CSV.
 - **Native Rust `wgpu` Client & DirectInput8 FFB (`client/`):** Cook-Torrance GGX PBR shader + full-screen physical atmospheric sky pass + ACES Filmic tone mapping, sculpted 3-material open-wheeler, multi-camera (`C`: chase / cockpit / bumper), speed-reactive FOV, native ultrawide (`21:9` / `32:9`), and DirectInput8 constant-force FFB with standstill attenuation and soft-knee non-clipping limiting.
 - **Seeded v2 Clothoid Circuit Composer (`trackgen/`):** Deterministic archetype-based clothoid composer (`--circuit seeded --seed <N>`) with exact 360° heading closure, POCS loop closure, CW/CCW mirroring, C1 elevation anchors + corkscrew drops, fold-capped C1 cosine terrain aprons, tire/Armco collision props, and zero-tolerance mesh/prop verification (`check_apron.py`).
@@ -163,7 +178,7 @@ Every Monday at 00:00 UTC, a GitHub Actions workflow generates a fresh seeded v2
 ## Live deployment
 
 - **Play in the browser: <https://sttr-referee.ericrolph.workers.dev>** — same `sim.wasm` physics, same referee, multi-device wheel/pedal calibration (`I`), and experimental WebHID Fanatec FFB.
-- **Controls** · `Enter` drive · `Esc` session menu · `W/S` or `↑/↓` throttle/brake · `A/D` or `←/→` steer · `Q/E` shift · `G` auto/manual · `C` camera (`chase · cockpit · bumper · TV`) · `L` lighting (`auto · golden · midday · overcast · wet · night`) · `F` performance · `T` telemetry overlay · `X` export lap CSV · `M` mute · `R` restart · `I` wheel & FFB setup.
+- **Controls** · `Enter` drive · `Esc` session menu · `W/S` or `↑/↓` throttle/brake · `A/D` or `←/→` steer · `Shift` fine control · `Q/E` shift · `G` auto/manual · `C` camera (`chase · cockpit · bumper · TV`) · `L` lighting (`auto · golden · midday · overcast · wet · night`) · `F` performance · `T` telemetry overlay · `X` export lap CSV · `M` mute · `R` restart · `I` driver setup and sound mixer.
 - **Referee API:** `/api/leaderboard`, `/api/track/current`, `/api/sim/current`, `/api/replay?track&player`, `/api/submit` (WebSocket).
 - Always race native runs with the **canonical** binaries the referee validates against (`curl -O https://sttr-referee.ericrolph.workers.dev/api/sim/current`) — a self-built `sim.wasm` from a different compiler version will replay-mismatch.
 

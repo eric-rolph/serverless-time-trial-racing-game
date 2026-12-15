@@ -6,7 +6,8 @@ import { guideLap } from "../public/js/guide-lap.js";
 import { contactChannels, contactHeader, driverWheelIndices } from "../public/js/telemetry.js";
 import { PaceBook } from "../public/js/pace.js";
 import { cornerSplits } from "../public/js/replay.js";
-import { cornerPractice, prepareCorner, checkAttempt } from "../public/js/corner-practice.js";
+import { turnLabels } from "../public/js/session.js";
+import { cornerPractice, prepareCorner, checkAttempt, cornerPlan, TurnRecords, stationMetres } from "../public/js/corner-practice.js";
 
 const asset = path => Uint8Array.from(readFileSync(new URL("../../assets/" + path, import.meta.url))).buffer;
 
@@ -35,6 +36,8 @@ describe("offline driving school", () => {
     tape.seek(lapTicks + 10);
     tape.advance(0);
     expect(tape.curr.tick).toBe(lapTicks);
+    expect(tape.speedAt(lapTicks + 1)).toBeCloseTo(tape.curr.speed, 5);
+    expect(tape.speedAt((tape.prev.tick + lapTicks) / 2)).toBeCloseTo((tape.prev.speed + tape.curr.speed) / 2, 5);
     expect(tape.alpha).toBe(1);
     expect(tape.playing).toBe(false);
     tape.seek(-5);
@@ -71,10 +74,16 @@ describe("offline driving school", () => {
 
     const controller = new AbortController();
     expect(guide.turns.length).toBe({club:10, "week-902651":14, gp:11}[name]);
+    const cue = cornerPlan(track, guide, wet);
+    const playhead = tape.time;
     for (const [index] of guide.turns.entries()) {
       const exercise = cornerPractice(guide, ref, index);
       const sim = await prepareCorner(track, exercise, controller.signal, () => {});
+      expect(tape.time).toBe(playhead);
+      expect(exercise.gates.every(g => g.speed > 0 && g.speed < 100)).toBe(true);
       const entry = sim.state();
+      expect(cue(entry, exercise)?.number).toBe(index+1);
+      expect(cue(entry, exercise)?.target).toBe(exercise.gates[1].speed);
       expect(entry.tick).toBe(exercise.start);
       expect(sim.wet).toBe(wet);
       const channels = contactChannels(sim, driverWheelIndices(entry));
@@ -92,6 +101,11 @@ describe("offline driving school", () => {
       }
       expect(result, "Turn " + (index + 1)).toBe("Complete");
       expect(i).toBe(exercise.finish);
+      for (const gate of exercise.gates) {
+        expect(gate.actual).not.toBeNull();
+        // Tape is sampled at 100 Hz, gate crossings at 400 Hz.
+        expect(Math.abs(gate.speed-gate.actual)).toBeLessThan(.16);
+      }
     }
     const exercise = cornerPractice(guide, ref, 0);
     controller.abort();
@@ -99,6 +113,58 @@ describe("offline driving school", () => {
       .rejects.toMatchObject({ name:"AbortError" });
     expect(book.best).toBeNull();
   }, 60000);
+
+  it("warns earlier on wet approaches and clears the prompt past the apex", () => {
+    const track = parseTrack(asset("tracks/club/track.bin"));
+    const guide = circuitGuide(track);
+    const wet = cornerPlan(track, guide, true), dry = cornerPlan(track, guide, false);
+    const exercise = {number:1, gates:[{}, {speed:15}]};
+    const apex = guide.turns[0].peakIdx;
+    // At 30 m/s the cue threshold for the same 15 m/s target is
+    // about 64 metres in dry conditions and 90 metres in rain.
+    const i = guide.distance.findIndex(d => d >= guide.distance[apex] - 78);
+    const state = {speed:30, lapProgress:i / track.S};
+    expect(wet(state, exercise).brake).toBe(true);
+    expect(dry(state, exercise).brake).toBe(false);
+    expect(wet({...state, speed:15}, exercise).brake).toBe(false);
+    expect(dry({...state, lapProgress:(apex+1)/track.S}, exercise)).toBeNull();
+  });
+
+  it("converts fractional stations to road metres on nonuniform sections", () => {
+    const guide = {distance: [0,2,8,10]};
+    expect(stationMetres(guide, -1)).toBe(0);
+    expect(stationMetres(guide, 1/3)).toBe(2);
+    expect(stationMetres(guide, .5)).toBe(5);
+    expect(stationMetres(guide, 1)).toBe(10);
+  });
+
+  it("keeps tight corner labels apart and preserves the original apexes", () => {
+    const apexes = [[10,20],[12,21],[11,19],[82,73]];
+    const layout = turnLabels(apexes);
+    for (const [i,[x,y]] of layout.entries()) {
+      for (const [a,b] of layout.slice(0,i)) expect(Math.hypot(x-a,y-b)).toBeGreaterThan(19);
+    }
+    expect(apexes[0]).toEqual([10,20]);
+    expect(layout[3]).toEqual(apexes[3]);
+  });
+
+  it("keeps faster clean attempts per layout, build and surface, even when storage fills", () => {
+    const db = new Map();
+    vi.stubGlobal("localStorage", {getItem:k=>db.get(k), setItem:(k,v)=>db.set(k,v)});
+    try {
+      const dry = new TurnRecords("xyz-build", 4);
+      expect(dry.record(1, 3000)).toBe(true);
+      for (const t of [3100,0,-2,2.5,Infinity,30000]) expect(dry.record(1,t)).toBe(false);
+      expect(new TurnRecords("xyz-build",4).best).toEqual([null,3000,null,null]);
+      expect(new TurnRecords("xyz-build-wet",4).best[1]).toBeNull();
+      expect(new TurnRecords("xyz-newBuild",4).best[1]).toBeNull();
+      db.set(dry.key,JSON.stringify([-2,null,5.5,1e9]));
+      expect(new TurnRecords("xyz-build",4).best.every(t => t===null)).toBe(true);
+      localStorage.setItem = () => { throw Error("Quota"); };
+      expect(dry.record(1,2900)).toBe(true);
+      expect(dry.best[1]).toBe(2900);
+    } finally { vi.unstubAllGlobals(); }
+  });
 
   it("rejects track cuts and a backwards crossing of the start line", () => {
     const attempt = () => ({ previous:.01, target:.07 });

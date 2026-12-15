@@ -1,5 +1,6 @@
 // First passage through 640 equally spaced stations. Recording from the 400 Hz
 // simulation rather than the render loop keeps the graph independent of FPS.
+import { stationMetres } from "./corner-practice.js";
 const BINS = 640;
 export class DistanceTrace {
   constructor() {
@@ -46,7 +47,7 @@ export function lapGraph(trace, reference, label, guide, gates, unit) {
   };
   for (const g of gates) {
     ctx.fillStyle = "#ffffff40";
-    ctx.fillRect(guide.distance[g] / guide.length * canvas.width, 0, 2, canvas.height);
+    ctx.fillRect(g / (guide.distance.length - 1) * canvas.width, 0, 2, canvas.height);
   }
   const speedY = v => 166 - v / topSpeed * 150;
   const brakeY = v => 229 - v * 48;
@@ -67,7 +68,7 @@ export function lapGraph(trace, reference, label, guide, gates, unit) {
   const text = document.createElement("output");
   const render = () => {
     const i = Number(slider.value);
-    let summary = Math.round(guide.length * i / BINS) + " m";
+    let summary = Math.round(stationMetres(guide, i / BINS)) + " m";
     const readout = data => displaySpeed(data.speed[i]) + " · " + Math.round(100 * data.brake[i]) + "%";
     if (reference) {
       const delta = (trace.tick[i] - reference.tick[i]) / 400;

@@ -268,6 +268,13 @@ float fbm4(vec2 p) {
   return v;
 }
 
+// Widen subpixel stars as render scale falls, conserving their energy.
+float starPoint(float r, float pixel) {
+  const float core2 = .12 * .12;
+  float radius2 = core2 + .64 * pixel * pixel;
+  return (1.0 - smoothstep(.015, min(.29, sqrt(radius2)), r)) * (core2 / radius2);
+}
+
 void main() {
   vec3 d = normalize(vDir);
   vec3 sDir = normalize(sunDir);
@@ -289,7 +296,10 @@ void main() {
     skyCol += mix(glowColor, vec3(1,.91,.76), .42) * ((12.0 * discMask + corona) * discVis);
   }
 
-  // --- 4. Night starfield + faint Milky Way band + crisp HDR Moon
+  // Project stars stereographically so points stay round near the horizon.
+  // Estimate the pixel footprint before branching on a star's location.
+  vec2 starUv = d.xz / (1.0 + elev);
+  float starPx = starVis > 0.01 ? length(dFdx(starUv)) : 0.0;
   if (starVis > 0.01 && d.y > 0.01) {
     float skyFade = smoothstep(0.01, 0.22, d.y);
 
@@ -303,30 +313,30 @@ void main() {
     skyCol += vec3(0.11, 0.16, 0.28) * (mwBand * mwDust * (0.45 + 0.55 * mwRift) * starVis * skyFade * 0.55);
 
     // Primary bright stars
-    vec2 sp1 = d.xz / (d.y + 0.26) * 88.0;
+    vec2 sp1 = starUv * 154.0;
     vec2 c1 = floor(sp1);
     vec2 f1 = fract(sp1) - 0.5;
     float h1 = hash21(c1);
     if (h1 > 0.978) {
-      vec2 jit = vec2(hash21(c1 + 17.3) - 0.5, hash21(c1 + 41.9) - 0.5) * 0.58;
+      vec2 jit = vec2(hash21(c1 + 17.3) - 0.5, hash21(c1 + 41.9) - 0.5) * 0.42;
       float dist = length(f1 - jit);
       float mag = pow(max((h1 - 0.978) / 0.022, 1e-5), 1.4);
-      float star = (1.0 - smoothstep(0.015, 0.17, dist)) * (0.55 + 1.35 * mag);
+      float star = starPoint(dist, 154.0 * starPx) * (.22 + 1.42 * mag);
       float tw = 0.74 + 0.26 * sin(uTime * (2.0 + h1 * 4.5) + h1 * 91.0);
       vec3 sCol = mix(vec3(0.72, 0.85, 1.0), vec3(1.0, 0.90, 0.74), fract(h1 * 137.3));
       skyCol += sCol * (star * tw * starVis * skyFade * 1.45);
     }
 
     // Secondary fainter pinpoint stars
-    vec2 sp2 = d.xz / (d.y + 0.30) * 168.0 + vec2(31.4, -19.2);
+    vec2 sp2 = starUv * 264.0 + vec2(31.4, -19.2);
     vec2 c2 = floor(sp2);
     vec2 f2 = fract(sp2) - 0.5;
     float h2 = hash21(c2);
     if (h2 > 0.972) {
-      vec2 jit = vec2(hash21(c2 + 9.7) - 0.5, hash21(c2 + 53.1) - 0.5) * 0.5;
-      float star2 = (1.0 - smoothstep(0.02,0.18,length(f2-jit)));
+      vec2 jit = vec2(hash21(c2 + 9.7) - 0.5, hash21(c2 + 53.1) - 0.5) * 0.42;
+      float star2 = starPoint(length(f2-jit), 264.0 * starPx);
       float tw2 = 0.80 + 0.20 * sin(uTime * 1.8 + h2 * 73.0);
-      skyCol += vec3(0.78, 0.86, 1.0) * (star2 * tw2 * starVis * skyFade * 0.52);
+      skyCol += vec3(0.78, 0.86, 1.0) * (star2 * tw2 * starVis * skyFade * 0.34);
     }
 
     // Crisp HDR Moon disc & lunar aureole at night
@@ -439,6 +449,64 @@ class PaintProbe {
     this.apply(false);
     this.filtered?.dispose();
     this.cube.dispose();
+  }
+}
+
+// Bake diffuse irradiance from the panel positions and normals into each
+// road, verge and kerb vertex. Drivers can see the next lit bend before
+// the two nearby dynamic lights begin lighting the car there.
+function bakeCircuitLight(scene, trackMats, sources, strength) {
+  const {asphaltMat, grassMat, kerbMat} = trackMats;
+  const receivers = new Set([asphaltMat, grassMat, kerbMat].filter(m => m?.isMeshStandardMaterial));
+  if (!receivers.size) return;
+  const point = new THREE.Vector3(), ray = new THREE.Vector3();
+  scene.traverse(mesh => {
+    if (!mesh.isMesh || !receivers.has(mesh.material)) return;
+    const geometry = mesh.geometry;
+    if (geometry.hasAttribute("apexPoleRGB")) return;
+    mesh.updateWorldMatrix(true, false);
+    const vertices = geometry.getAttribute("position");
+    const rgb = new Uint8Array(vertices.count * 3);
+    for (let i = 0; i < vertices.count; ++i) {
+      point.fromBufferAttribute(vertices, i).applyMatrix4(mesh.matrixWorld);
+      let r = 0, g = 0, b = 0;
+      for (const source of sources) {
+        ray.subVectors(point, source.pos);
+        const d2 = ray.lengthSq();
+        if (ray.y >= 0 || d2 >= 72*72) continue;
+        const inv = 1 / Math.sqrt(d2);
+        const beam = THREE.MathUtils.smoothstep(ray.dot(source.normal)*inv, .08, .86);
+        const falloff = 1 - d2/(72*72);
+        const spill = beam * (-ray.y * inv) * falloff*falloff * 1450 / (100 + d2);
+        r += source.color.r * spill;
+        g += source.color.g * spill;
+        b += source.color.b * spill;
+      }
+      rgb[i*3] = Math.min(255, Math.round(64*r));
+      rgb[i*3+1] = Math.min(255, Math.round(64*g));
+      rgb[i*3+2] = Math.min(255, Math.round(64*b));
+    }
+    geometry.setAttribute("apexPoleRGB", new THREE.BufferAttribute(rgb, 3, true));
+  });
+
+  for (const mat of receivers) {
+    const compile = mat.onBeforeCompile, key = mat.customProgramCacheKey();
+    mat.customProgramCacheKey = () => key + "/circuit-spill";
+    mat.onBeforeCompile = function(shader, renderer) {
+      compile.call(this, shader, renderer);
+      shader.uniforms.apexLampStrength = strength;
+      shader.vertexShader = shader.vertexShader
+        .replace("#include <common>", `#include <common>
+          attribute vec3 apexPoleRGB;
+          varying vec3 vApexPole;
+          uniform float apexLampStrength;`)
+        .replace("#include <begin_vertex>", `#include <begin_vertex>
+          vApexPole = apexPoleRGB * (apexLampStrength * (255.0 / 64.0));`);
+      shader.fragmentShader = shader.fragmentShader
+        .replace("#include <common>", "#include <common>\nvarying vec3 vApexPole;")
+        .replace("#include <lights_fragment_end>", `#include <lights_fragment_end>
+          reflectedLight.directDiffuse += vApexPole * material.diffuseColor * RECIPROCAL_PI;`);
+    };
   }
 }
 
@@ -684,25 +752,32 @@ export class Lighting {
   }
 
   // Reuse the terrain-checked masts from buildAmbience. Each panel supplies
-  // a light source and a camera-facing halo. Only the two nearest luminaires
-  // light geometry, and all the visible halos share one instanced draw.
+  // a surface light and a camera-facing halo. Only the two nearest panels
+  // need dynamic lights, and all halos share one instanced draw.
   _buildPoles() {
     const faces = this.scene.getObjectByName("Circuit floodlights");
     if (!faces?.isInstancedMesh || !faces.count) return;
     this.poleHeadMat = faces.material;
     faces.geometry.computeBoundingSphere();
     const center = faces.geometry.boundingSphere.center;
+    const panelNormal = new THREE.Vector3().fromBufferAttribute(faces.geometry.getAttribute("normal"), 0);
     const m = new THREE.Matrix4();
     faces.updateWorldMatrix(true, false);
     const mat = new THREE.ShaderMaterial({
-      uniforms: { strength: { value:0 } },
+      uniforms: { strength: { value:0 }, panelNormal: { value:panelNormal } },
       vertexShader: /* glsl */ `
+        uniform vec3 panelNormal;
         varying vec2 vUV;
         varying vec3 vLamp;
         void main() {
           vec4 p = modelViewMatrix * instanceMatrix * vec4(0.,0.,0.,1.);
           vUV = uv * 2.0 - 1.0;
-          vLamp = instanceColor * (1.0 - smoothstep(180., 600., -p.z));
+          // The billboard faces the eye but the fixture does not. Dim
+          // across the side and hide the glare behind its steel housing.
+          vec3 normalEye = normalize(mat3(modelViewMatrix * instanceMatrix) * panelNormal);
+          float facing = dot(normalEye, normalize(-p.xyz));
+          vLamp = instanceColor * (1.0 - smoothstep(180., 600., -p.z))
+                * smoothstep(-.08, .60, facing);
           p.xy += position.xy;
           gl_Position = projectionMatrix * p;
         }`,
@@ -712,7 +787,7 @@ export class Lighting {
         varying vec3 vLamp;
         void main() {
           float r2 = dot(vUV,vUV);
-          float falloff = exp(-r2 * 6.0) * .21 + exp(-r2 * 42.) * .72;
+          float falloff = exp(-r2 * 6.0) * .12 + exp(-r2 * 42.) * .43;
           gl_FragColor = vec4(vLamp * strength * falloff,1.);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
@@ -727,11 +802,13 @@ export class Lighting {
       const pos = center.clone().applyMatrix4(m);
       const color = new THREE.Color(i % 2 ? 0xdfedff : 0xffe7c6);
       // Set the source just in front of the panel, clear of its housing.
-      pos.addScaledVector(new THREE.Vector3(0,0,1).transformDirection(m), .38);
-      this._poleLampPos.push({pos, color, distance:Infinity});
-      halos.setMatrixAt(i, m.makeTranslation(pos.x,pos.y,pos.z));
+      const normal = panelNormal.clone().transformDirection(m);
+      pos.addScaledVector(normal, .38);
+      this._poleLampPos.push({pos, color, normal, distance:Infinity});
+      halos.setMatrixAt(i, m.setPosition(pos));
       halos.setColorAt(i,color);
     }
+    bakeCircuitLight(this.scene, this.trackMats, this._poleLampPos, mat.uniforms.strength);
     this.halos = halos;
     this.scene.add(halos);
     for (let k = 0; k < Math.min(2, faces.count); k++) {
@@ -746,6 +823,9 @@ export class Lighting {
     this.poleHeadMat.emissiveIntensity = brightness * 6.8;
     this.halos.material.uniforms.strength.value = brightness;
     this.halos.visible = brightness > .02;
+    // An intensity of zero alone still keeps point lights in every shader.
+    // Keep a constant count while driving through individual pools of light.
+    for (const lamp of this._poleLights) lamp.visible = this.halos.visible;
     if (!this.halos.visible) {
       for (const lamp of this._poleLights) lamp.intensity = 0;
       return;
@@ -770,7 +850,7 @@ export class Lighting {
       const d = source.distance;
       const range = 1 - THREE.MathUtils.smoothstep(d, 23, 56);
       const swap = third ? THREE.MathUtils.smoothstep(third.distance - d, 0, 12) : 1;
-      lamp.intensity = 430 * brightness * range * swap;
+      lamp.intensity = 280 * brightness * range * swap;
     }
   }
 
@@ -1025,6 +1105,7 @@ export class Lighting {
     // ---- Car headlights (dual wide + focused high-beam) & car.js headlight hook
     const headLevel = this._f("head");
     this.car?.userData?.setHeadlights?.(headLevel);
+    for (const lamp of this.heads) lamp.visible = headLevel > .02;
     if (this.heads.length >= 3) {
       this.heads[0].intensity = headLevel * 58; // wide left low-beam
       this.heads[1].intensity = headLevel * 58; // wide right low-beam

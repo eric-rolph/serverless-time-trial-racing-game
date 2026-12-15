@@ -8,6 +8,9 @@ use std::time::{Duration, Instant};
 
 use gilrs::{Axis, Button, Gilrs};
 
+use crate::game_loop::DT;
+use crate::sim::SimState;
+
 /// Raw, un-quantized analog input state.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct RawInput {
@@ -23,8 +26,8 @@ pub struct RawInput {
 }
 
 pub trait InputSource: Send + Sync {
-    /// Return the most recent input sample. Must be cheap (called at 400 Hz).
-    fn sample(&self) -> RawInput;
+    /// Called exactly once per physics tick with the last committed state.
+    fn sample(&self, state: &SimState) -> RawInput;
 }
 
 // ---------------------------------------------------------------------------
@@ -203,7 +206,7 @@ fn poll_loop(config: WheelConfig, latest: Arc<Mutex<Option<RawInput>>>, stop: Ar
 }
 
 impl InputSource for WheelInput {
-    fn sample(&self) -> RawInput {
+    fn sample(&self, _: &SimState) -> RawInput {
         self.latest.lock().unwrap().unwrap_or_default()
     }
 }
@@ -230,9 +233,9 @@ impl SelectedInput {
 }
 
 impl InputSource for SelectedInput {
-    fn sample(&self) -> RawInput {
-        let Some(wheel) = &self.wheel else { return self.keyboard.sample() };
-        let mut raw = wheel.sample();
+    fn sample(&self, state: &SimState) -> RawInput {
+        let Some(wheel) = &self.wheel else { return self.keyboard.sample(state) };
+        let mut raw = wheel.sample(state);
         let keys = self.keyboard.state.lock().unwrap();
         raw.shift_up |= keys.shift_up;
         raw.shift_down |= keys.shift_down;
@@ -263,38 +266,40 @@ pub enum Control {
     Throttle,
     Brake,
     Handbrake,
+    FineLeft,
+    FineRight,
     ShiftUp,
     ShiftDown,
 }
 
 #[derive(Debug, Default)]
 struct KbState {
+    active: bool,
     left: bool,
     right: bool,
     throttle: bool,
     brake: bool,
     handbrake: bool,
+    fine_left: bool,
+    fine_right: bool,
     shift_up: bool,
     shift_down: bool,
     // smoothed analog values
     steer: f32,
     throttle_v: f32,
     brake_v: f32,
-    last: Option<Instant>,
+    counter_steer: f32,
+    front_trim: f32,
+    yaw_trim: f32,
+    previous_rear: f32,
+    previous_front: f32,
 }
 
-/// Digital keys with attack/release smoothing. Steer slews at
-/// [`STEER_SLEW`]/s toward the held direction and recenters a bit faster.
+/// Drive all keyboard ramps from the simulation clock. A slow frame can
+/// contain many ticks, even though almost no wall time elapses between them.
 pub struct KeyboardInput {
     state: Mutex<KbState>,
 }
-
-pub const STEER_SLEW: f32 = 3.0; // full-scale units per second, per spec
-pub const STEER_RECENTER: f32 = 5.0;
-pub const THROTTLE_ATTACK: f32 = 4.0;
-pub const THROTTLE_RELEASE: f32 = 8.0;
-pub const BRAKE_ATTACK: f32 = 6.0;
-pub const BRAKE_RELEASE: f32 = 10.0;
 
 impl KeyboardInput {
     pub fn new() -> Self {
@@ -308,64 +313,132 @@ impl KeyboardInput {
     /// Feed a key transition from the window event loop.
     pub fn set_control(&self, control: Control, pressed: bool) {
         let mut s = self.state.lock().unwrap();
+        s.active |= pressed;
         match control {
             Control::SteerLeft => s.left = pressed,
             Control::SteerRight => s.right = pressed,
             Control::Throttle => s.throttle = pressed,
             Control::Brake => s.brake = pressed,
             Control::Handbrake => s.handbrake = pressed,
+            Control::FineLeft => s.fine_left = pressed,
+            Control::FineRight => s.fine_right = pressed,
             Control::ShiftUp => s.shift_up = pressed,
             Control::ShiftDown => s.shift_down = pressed,
         }
     }
+}
 
-    /// Advance smoothing by `dt` seconds and return the state. Split out from
-    /// `sample()` so tests can drive time deterministically.
-    /// Kernel convention (+Y yaw): +1.0 = full left, -1.0 = full right.
-    fn advance(&self, dt: f32) -> RawInput {
+const STEP: f32 = DT as f32;
+
+fn approach(from: f32, target: f32, rate: f32) -> f32 {
+    let step = rate * STEP;
+    from + (target - from).clamp(-step, step)
+}
+
+// The tire can call for a negative step even with the key held. Integrate
+// actual pedal travel so lifting a key never exposes a hidden full pedal.
+fn pedal(current: f32, target: f32, step: f32, release: f32) -> f32 {
+    let request = target.max(current - release * STEP);
+    (current + step).clamp(0.0, request)
+}
+
+impl KbState {
+    fn steering(&mut self, state: &SimState, rear_slip: f32, fine: bool) -> f32 {
+        let dir = (self.left as i32 - self.right as i32) as f32;
+        self.steer = if dir * self.steer < 0.0 {
+            // Never carry the fast reversal rate into the opposite turn.
+            approach(self.steer, 0.0, 9.0)
+        } else if dir == 0.0 {
+            approach(self.steer, 0.0, 5.0)
+        } else if fine {
+            approach(self.steer, dir * 0.5, 2.9 * 0.55)
+        } else {
+            approach(self.steer, dir, 2.9)
+        };
+
+        // Match the browser's default response. At fixed lateral force,
+        // wheelbase / turning radius scales as 1/v². Allow extra lock for
+        // front-to-rear tire slip and keep short taps precise near center.
+        let speed2 = state.speed * state.speed;
+        let cap = (0.15 + 51.0 / (speed2 + 18.0)).min(1.0);
+        let mut steer = cap * self.steer * (0.42 + 0.58 * self.steer.abs());
+        let [fr, fl, ..] = &state.wheels;
+        let front_slip = 0.5 * (fr.slip_angle + fl.slip_angle);
+        let angle = 0.5 * (fr.steer_angle + fl.steer_angle);
+
+        // In the bicycle model, steer − front slip + rear slip approximates
+        // wheelbase / radius. Unwind toward center above roughly 1 g.
+        let bend = angle - front_slip + rear_slip;
+        if state.speed <= 5.0 || self.handbrake || !bend.is_finite() {
+            self.counter_steer = 0.0;
+            self.front_trim = 0.0;
+            self.yaw_trim = 0.0;
+            return steer;
+        }
+        let yaw = bend.signum() * (bend.abs() - 2.6 * 9.8 / speed2).max(0.0) * 5.0;
+        let trim = (front_slip.abs() - 0.123).max(0.0) * 2.8;
+        self.yaw_trim += (yaw - self.yaw_trim) * (55.0 * STEP);
+        self.front_trim += (trim - self.front_trim) * (25.0 * STEP);
+        if steer * front_slip > 0.0 {
+            steer -= steer.signum() * (steer.abs() * 0.65).min(self.front_trim);
+        }
+        if steer * self.yaw_trim > 0.0 {
+            steer -= self.yaw_trim.clamp(-steer.abs(), steer.abs());
+        }
+
+        // A positive rear slip angle means the tail is moving right.
+        let counter = -rear_slip.signum() * ((rear_slip.abs() - 0.063) * 2.55).clamp(0.0, 0.65);
+        self.counter_steer += (counter - self.counter_steer) * (38.0 * STEP);
+        (steer + self.counter_steer).clamp(-1.0, 1.0)
+    }
+
+    fn pedals(&mut self, state: &SimState, rear_slip: f32, fine: bool) {
+        let [fr, fl, rr, rl] = &state.wheels;
+        let spin = rr.slip_ratio.max(rl.slip_ratio);
+        let lock = -fr.slip_ratio.min(fl.slip_ratio);
+        // Above 4% longitudinal slip, damp changes as well as responding to
+        // the absolute slip. This helps avoid cycles of lock and release.
+        let rear = (spin - 0.04).max(0.0);
+        let front = (lock - 0.04).max(0.0);
+        let limit = if fine { 0.5 } else { 1.0 };
+        let gas = self.throttle && !self.brake;
+        let mut gas_step = 3.6 * STEP;
+        if gas && !self.handbrake {
+            gas_step = gas_step.min((0.115 - spin) * 45.0 * STEP - 2.0 * (rear - self.previous_rear));
+            if state.speed > 5.0 {
+                gas_step = gas_step.min((0.095 - rear_slip.abs()) * 75.0 * STEP);
+            }
+        }
+        let mut brake_step = 6.0 * STEP;
+        if self.brake && state.speed > 2.5 {
+            brake_step = brake_step.min((0.10 - lock) * 100.0 * STEP - 1.2 * (front - self.previous_front));
+        }
+        self.previous_rear = rear;
+        self.previous_front = front;
+        let gas_target = if gas { limit } else { 0.0 };
+        let brake_target = if self.brake { limit } else { 0.0 };
+        self.throttle_v = pedal(self.throttle_v, gas_target, gas_step.max(-12.0 * STEP), 12.0);
+        self.brake_v = pedal(self.brake_v, brake_target, brake_step.max(-16.0 * STEP), 14.0);
+    }
+}
+
+impl InputSource for KeyboardInput {
+    fn sample(&self, state: &SimState) -> RawInput {
         let mut s = self.state.lock().unwrap();
-        let target_steer = (s.left as i32 - s.right as i32) as f32;
-
-        let rate = if target_steer == 0.0 { STEER_RECENTER } else { STEER_SLEW };
-        let max_delta = rate * dt;
-        let delta = (target_steer - s.steer).clamp(-max_delta, max_delta);
-        s.steer = (s.steer + delta).clamp(-1.0, 1.0);
-
-        s.throttle_v = slew01(s.throttle_v, s.throttle, THROTTLE_ATTACK, THROTTLE_RELEASE, dt);
-        s.brake_v = slew01(s.brake_v, s.brake, BRAKE_ATTACK, BRAKE_RELEASE, dt);
-
+        if !s.active {
+            return RawInput::default(); // focus loss also disarms automatic corrections
+        }
+        let fine = s.fine_left || s.fine_right;
+        let rear_slip = 0.5 * (state.wheels[2].slip_angle + state.wheels[3].slip_angle);
+        s.pedals(state, rear_slip, fine);
         RawInput {
-            steer: s.steer,
+            steer: s.steering(state, rear_slip, fine),
             throttle: s.throttle_v,
             brake: s.brake_v,
             handbrake: s.handbrake,
             shift_up: s.shift_up,
             shift_down: s.shift_down,
         }
-    }
-}
-
-fn slew01(current: f32, held: bool, attack: f32, release: f32, dt: f32) -> f32 {
-    let target = if held { 1.0 } else { 0.0 };
-    let rate = if held { attack } else { release };
-    let max_delta = rate * dt;
-    (current + (target - current).clamp(-max_delta, max_delta)).clamp(0.0, 1.0)
-}
-
-impl InputSource for KeyboardInput {
-    fn sample(&self) -> RawInput {
-        let now = Instant::now();
-        let dt = {
-            let mut s = self.state.lock().unwrap();
-            let dt = s
-                .last
-                .map(|l| now.duration_since(l).as_secs_f32())
-                .unwrap_or(0.0)
-                .min(0.1);
-            s.last = Some(now);
-            dt
-        };
-        self.advance(dt)
     }
 }
 
@@ -385,6 +458,7 @@ mod tests {
 
     #[test]
     fn disconnected_wheel_clears_held_axes_and_buttons() {
+        let state = SimState::default();
         let config = WheelConfig::default();
         let held = config.read(|_| 1.0, |b| matches!(b, Button::East | Button::RightTrigger));
         let latest = Arc::new(Mutex::new(Some(held)));
@@ -393,22 +467,26 @@ mod tests {
             stop: Arc::new(AtomicBool::new(false)),
             handle: None,
         }));
-        assert_eq!(quantize(&input.sample()).flags, 0b011);
-        assert_eq!(input.sample().throttle, 1.0);
+        assert_eq!(quantize(&input.sample(&state)).flags, 0b011);
+        assert_eq!(input.sample(&state).throttle, 1.0);
         *latest.lock().unwrap() = None;
-        assert_eq!(input.sample(), RawInput::default());
+        assert_eq!(input.sample(&state), RawInput::default());
 
         // Reconnect, then use a keyboard downshift with wheel axes.
         *latest.lock().unwrap() = Some(config.read(|_| 0.5, |_| false));
+        input.keyboard.set_control(Control::FineRight, true);
+        input.keyboard.set_control(Control::SteerLeft, true);
         input.keyboard.set_control(Control::ShiftDown, true);
-        assert_eq!(quantize(&input.sample()).flags, 0b100);
-        assert_eq!(input.sample().throttle, 0.5);
+        assert_eq!(input.sample(&state).steer, -0.5);
+        assert_eq!(quantize(&input.sample(&state)).flags, 0b100);
+        assert_eq!(input.sample(&state).throttle, 0.5);
         input.keyboard.clear();
-        assert_eq!(quantize(&input.sample()).flags, 0);
+        assert_eq!(quantize(&input.sample(&state)).flags, 0);
     }
 
     #[test]
     fn shifters_and_keys_log_the_same_held_levels() {
+        let state = SimState::default();
         let input = SelectedInput::new(None);
         let config = WheelConfig::default();
         for (button, key, flags) in [
@@ -419,57 +497,115 @@ mod tests {
             assert_eq!(quantize(&paddle).flags, flags);
             input.keyboard.set_control(key, true);
             for _ in 0..100 {
-                assert_eq!(quantize(&input.sample()).flags, flags);
+                assert_eq!(quantize(&input.sample(&state)).flags, flags);
             }
             input.keyboard.set_control(key, false);
-            assert_eq!(quantize(&input.sample()).flags, 0);
+            assert_eq!(quantize(&input.sample(&state)).flags, 0);
         }
     }
 
+    fn hold(kb: &KeyboardInput, state: &SimState, ticks: u32) -> RawInput {
+        assert!(ticks > 0);
+        for _ in 1..ticks {
+            kb.sample(state);
+        }
+        kb.sample(state)
+    }
+
     #[test]
-    fn keyboard_steer_slews_at_3_per_second() {
+    fn keyboard_taps_hold_reverse_and_release() {
         let kb = KeyboardInput::new();
         kb.set_control(Control::SteerLeft, true);
-        // 0.1 s at 3/s -> +0.3 (kernel +Y yaw: +1 = left, -1 = right)
-        let r = kb.advance(0.1);
-        assert!((r.steer - 0.3).abs() < 1e-5, "steer = {}", r.steer);
-        // saturates at +1.0
-        for _ in 0..10 {
-            kb.advance(0.1);
-        }
-        assert!((kb.advance(0.0).steer - 1.0).abs() < 1e-5);
-        // release: recenters (faster than slew), never overshoots
+        let fast = SimState { speed: 30.0, ..Default::default() };
+        let tap = hold(&kb, &fast, 20).steer; // 50 ms at 108 km/h
+        assert!((0.002..0.035).contains(&tap), "tap={tap}");
+        let held = hold(&kb, &fast, 200).steer;
+        assert!((0.13..0.35).contains(&held), "held={held}");
         kb.set_control(Control::SteerLeft, false);
-        let r = kb.advance(0.1);
-        assert!(r.steer < 1.0 && r.steer > 0.0);
-        for _ in 0..10 {
-            kb.advance(0.1);
-        }
-        assert_eq!(kb.advance(0.0).steer, 0.0);
-        // steer right -> negative steer
         kb.set_control(Control::SteerRight, true);
-        let r = kb.advance(0.1);
-        assert!((r.steer + 0.3).abs() < 1e-5, "steer right = {}", r.steer);
+        assert!(hold(&kb, &fast, 70).steer < 0.0);
+        let slow = SimState { speed: 3.0, ..Default::default() };
+        assert_eq!(hold(&kb, &slow, 240).steer, -1.0);
+        kb.set_control(Control::SteerRight, false);
+        assert_eq!(hold(&kb, &slow, 120).steer, 0.0);
     }
 
     #[test]
-    fn keyboard_throttle_attack_release() {
+    fn keyboard_precision_keys_overlap_and_clear_with_focus() {
         let kb = KeyboardInput::new();
+        let state = SimState::default();
+        kb.set_control(Control::FineLeft, true);
+        kb.set_control(Control::FineRight, true);
+        kb.set_control(Control::FineLeft, false);
+        kb.set_control(Control::SteerLeft, true);
         kb.set_control(Control::Throttle, true);
-        let r = kb.advance(0.1); // 4/s * 0.1 = 0.4
-        assert!((r.throttle - 0.4).abs() < 1e-5);
-        kb.set_control(Control::Throttle, false);
-        let r = kb.advance(0.025); // 8/s * 0.025 = 0.2 down
-        assert!((r.throttle - 0.2).abs() < 1e-5);
+        let tap = hold(&kb, &state, 20);
+        assert!(tap.throttle > 0.0 && tap.throttle < 0.5);
+        let held = hold(&kb, &state, 200);
+        assert!((0.2..0.61).contains(&held.steer));
+        assert_eq!(held.throttle, 0.5);
+        kb.set_control(Control::Brake, true);
+        let braking = hold(&kb, &state, 120);
+        assert_eq!(braking.throttle, 0.0);
+        assert_eq!(braking.brake, 0.5);
+        kb.clear();
+        assert_eq!(kb.sample(&state), RawInput::default());
+        kb.set_control(Control::Brake, true);
+        assert_eq!(hold(&kb, &state, 160).brake, 1.0);
+        kb.set_control(Control::Brake, false);
+        assert_eq!(hold(&kb, &state, 48).brake, 0.0);
+    }
+
+    #[test]
+    fn keyboard_responds_to_slip_and_recovers() {
+        let kb = KeyboardInput::new();
+        let mut state = SimState { speed: 20.0, ..Default::default() };
+        kb.set_control(Control::Throttle, true);
+        assert_eq!(hold(&kb, &state, 200).throttle, 1.0);
+        state.wheels[2].slip_ratio = 0.9;
+        assert!(hold(&kb, &state, 60).throttle < 0.75);
+        state.wheels[2].slip_ratio = 0.01;
+        assert_eq!(hold(&kb, &state, 300).throttle, 1.0);
+        kb.set_control(Control::Brake, true);
+        assert_eq!(hold(&kb, &state, 150).brake, 1.0);
+        state.wheels[1].slip_ratio = -0.95;
+        assert!(hold(&kb, &state, 40).brake < 0.7);
+        state.wheels[1].slip_ratio = 0.0;
+        assert_eq!(hold(&kb, &state, 300).brake, 1.0);
+    }
+
+    #[test]
+    fn keyboard_catches_the_slide_until_handbrake_or_focus_loss() {
+        let kb = KeyboardInput::new();
+        let mut state = SimState { speed: 24.0, ..Default::default() };
+        kb.set_control(Control::SteerLeft, true);
+        let under_limit = hold(&kb, &state, 200).steer;
+        for wheel in &mut state.wheels[..2] {
+            wheel.slip_angle = 0.25;
+        }
+        let pushing = hold(&kb, &state, 80).steer;
+        assert!(pushing > 0.0 && pushing < under_limit);
+        kb.set_control(Control::SteerLeft, false);
+        for wheel in &mut state.wheels[2..] {
+            wheel.slip_angle = 0.21;
+        }
+        assert!(hold(&kb, &state, 120).steer < -0.1);
+        kb.set_control(Control::Handbrake, true);
+        assert_eq!(kb.sample(&state).steer, 0.0);
+        kb.set_control(Control::Handbrake, false);
+        assert!(kb.sample(&state).steer < 0.0);
+        kb.clear();
+        assert_eq!(kb.sample(&state), RawInput::default());
     }
 
     #[test]
     fn keyboard_handbrake_is_instant() {
         let kb = KeyboardInput::new();
+        let state = SimState::default();
         kb.set_control(Control::Handbrake, true);
-        assert!(kb.advance(0.001).handbrake);
+        assert!(kb.sample(&state).handbrake);
         kb.set_control(Control::Handbrake, false);
-        assert!(!kb.advance(0.001).handbrake);
+        assert!(!kb.sample(&state).handbrake);
     }
 
     #[test]
