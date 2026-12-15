@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Loopback-only practice for the browser client. No npm packages or Worker
 // credentials required. Run from anywhere with node tools/practice.mjs --open.
+import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { readFile, readdir } from "node:fs/promises";
@@ -11,7 +12,7 @@ import { parseArgs } from "node:util";
 
 const host = "127.0.0.1";
 const worker = fileURLToPath(new URL("../worker/", import.meta.url));
-const referee = "https://sttr-referee.ericrolph.workers.dev";
+
 const mime = {
   ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
   ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8",
@@ -21,14 +22,6 @@ const mime = {
   ".glb": "model/gltf-binary", ".wasm": "application/wasm",
 };
 
-async function download(path) {
-  const response = await fetch(referee + path, {
-    redirect: "error", signal: AbortSignal.timeout(20000),
-  });
-  if (!response.ok) throw new Error(`${path} returned HTTP ${response.status}`);
-  return Buffer.from(await response.arrayBuffer());
-}
-
 async function loadAssets() {
   let track, sim;
   try {
@@ -36,14 +29,10 @@ async function loadAssets() {
     sim = await readFile(join(worker, "assets", "sim.wasm"));
   } catch (err) {
     if (err.code !== "ENOENT") throw err;
-    // A clean checkout excludes worker/assets. Fetch a matching pair once
-    // instead of mixing a staged file with a potentially newer deployment.
-    console.log("Loading the current circuit and physics from the public referee…");
-    try {
-      [track, sim] = await Promise.all([download("/api/track/current"), download("/api/sim/current")]);
-    } catch (error) {
-      throw new Error(`Download failed (${error.message}). Check your connection or put track.bin and sim.wasm in worker/assets/.`);
-    }
+    // A clean checkout can drive without fetching code from a deployment.
+    // This pinned practice pair is independent of the weekly referee.
+    track = await readFile(new URL("../assets/tracks/week-902651/track.bin", import.meta.url));
+    sim = await readFile(new URL("../assets/practice/ar01.wasm", import.meta.url));
   }
   if (track.toString("ascii", 0, 4) !== "STRK" || !WebAssembly.validate(sim)) {
     throw new Error("Invalid track.bin or sim.wasm. Check the practice assets.");
@@ -83,6 +72,7 @@ async function main() {
   const files = new Map();
   await indexPublic(files, join(worker, "public"));
   const { track, sim } = await loadAssets();
+  const build = createHash("sha256").update(sim).digest("hex").slice(0, 16);
   const circuits = new Map([["/api/track/current", track]]);
   for (const layout of ["club", "gp"]) {
     const file = new URL(`../assets/tracks/${layout}/track.bin`, import.meta.url);
@@ -95,7 +85,7 @@ async function main() {
       res.writeHead(status, {
         "Content-Type": type, "Content-Length": Buffer.byteLength(body),
         "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
-        "X-Apex-Practice": "1",
+        "X-Apex-Practice": "1", "X-Sim-Hash": build,
       });
       res.end(req.method === "HEAD" ? undefined : body);
     };

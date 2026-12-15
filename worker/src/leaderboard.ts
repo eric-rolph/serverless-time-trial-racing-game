@@ -15,27 +15,27 @@ const pad8 = (ticks: number) => ticks.toString(10).padStart(8, "0");
 
 export async function recordLap(
   kv: KVNamespace,
-  trackHashHex: string,
+  eventKey: string,
   entry: LeaderboardEntry,
 ): Promise<{ improved: boolean; rank: number }> {
-  const bestKey = `best:${trackHashHex}:${entry.pubkey}`;
+  const bestKey = `best:${eventKey}:${entry.pubkey}`;
   const prevBest = await kv.get(bestKey);
   const prevTicks = prevBest === null ? Infinity : parseInt(prevBest, 10);
 
   if (entry.ticks < prevTicks) {
-    const lbKey = `lb:${trackHashHex}:${pad8(entry.ticks)}:${entry.pubkey.slice(0, 16)}`;
+    const lbKey = `lb:${eventKey}:${pad8(entry.ticks)}:${entry.pubkey.slice(0, 16)}`;
     await kv.put(lbKey, JSON.stringify(entry));
     await kv.put(bestKey, String(entry.ticks));
     if (Number.isFinite(prevTicks)) {
-      await kv.delete(`lb:${trackHashHex}:${pad8(prevTicks)}:${entry.pubkey.slice(0, 16)}`);
+      await kv.delete(`lb:${eventKey}:${pad8(prevTicks)}:${entry.pubkey.slice(0, 16)}`);
     }
-    return { improved: true, rank: await rankOf(kv, trackHashHex, entry.ticks) };
+    return { improved: true, rank: await rankOf(kv, eventKey, entry.ticks) };
   }
-  return { improved: false, rank: await rankOf(kv, trackHashHex, prevTicks) };
+  return { improved: false, rank: await rankOf(kv, eventKey, prevTicks) };
 }
 
-async function rankOf(kv: KVNamespace, trackHashHex: string, ticks: number): Promise<number> {
-  const list = await kv.list({ prefix: `lb:${trackHashHex}:`, limit: 1000 });
+async function rankOf(kv: KVNamespace, eventKey: string, ticks: number): Promise<number> {
+  const list = await kv.list({ prefix: `lb:${eventKey}:`, limit: 1000 });
   let rank = 1;
   for (const key of list.keys) {
     const keyTicks = parseInt(key.name.split(":")[2], 10);
@@ -46,10 +46,10 @@ async function rankOf(kv: KVNamespace, trackHashHex: string, ticks: number): Pro
 
 export async function topEntries(
   kv: KVNamespace,
-  trackHashHex: string,
+  eventKey: string,
   limit = 100,
 ): Promise<LeaderboardEntry[]> {
-  const list = await kv.list({ prefix: `lb:${trackHashHex}:`, limit });
+  const list = await kv.list({ prefix: `lb:${eventKey}:`, limit });
   const entries = await Promise.all(list.keys.map((k) => kv.get(k.name, "json")));
   return entries.filter((e): e is LeaderboardEntry => e !== null);
 }

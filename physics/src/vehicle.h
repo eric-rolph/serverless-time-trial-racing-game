@@ -62,7 +62,7 @@ typedef struct Vehicle
 	// events can be identified in vehicle_accumulate_damage (docs/SOFTBODY.md
 	// Phase 2). Hit events are enabled on this shape.
 	b3ShapeId chassis_shape;
-	WheelRuntime wheels[SIM_WHEEL_COUNT]; // 0=FL 1=FR 2=RL 3=RR
+	WheelRuntime wheels[SIM_WHEEL_COUNT]; // 0=FR 1=FL 2=RR 3=RL
 	// Steering rack torque (Nm at the rim) for force feedback. Pure output —
 	// never feeds back into the simulation, so it has no replay/hash impact.
 	float rack_torque;
@@ -127,7 +127,7 @@ void vehicle_export( const Vehicle* v, SimStateV1* state );
 
 // Accumulate deterministic damage from ONE chassis impact. approachSpeed is
 // the b3ContactHitEvent approach speed (m/s, positive); localPoint is the hit
-// point in chassis-local coordinates (+Z forward, +X right). Severity scales
+// point in chassis-local coordinates (+Z forward, +X left). Severity scales
 // with (approachSpeed - threshold); region (front/rear via local Z, side via
 // local X) routes it to steering / per-axle toe. Below threshold: no-op.
 // Pure float math (mul/add/div/compare + b3ClampFloat) — deterministic.
@@ -214,7 +214,7 @@ float vehicle_engine_brake_torque( float engine_omega, float throttle );
 void vehicle_slip_relax( WheelRuntime* w, float target_x, float target_y, float speed, float dt );
 
 // Kinematic camber/toe from suspension spring compression (docs/SUSPENSION.md
-// §2). wheel = 0..3 (FL FR RL RR). Outputs conventional signed camber (rad,
+// §2). wheel = 0..3 (FR FL RR RL). Outputs conventional signed camber (rad,
 // negative = top of the wheel leaning toward the car centerline — same value
 // both sides of an axle) and the toe contribution to THIS wheel's steer angle
 // (rad, + = left; toe-in steers left wheels right and right wheels left).

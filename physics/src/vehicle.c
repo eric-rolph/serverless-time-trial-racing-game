@@ -21,7 +21,7 @@
 // fixed sub-steps per 400 Hz tick (ROAD-SURFACE §3).
 //
 // Coordinate convention (recorded in physics/NOTES.md):
-//   chassis local: +X right, +Y up, +Z forward. Yaw about +Y; yaw = 0 faces +Z.
+//   chassis local: +X left, +Y up, +Z forward. Yaw about +Y; yaw = 0 faces +Z.
 //   world: Y up (Box3D default gravity direction is -Y).
 //
 // Determinism notes: all transcendental math goes through Box3D's
@@ -273,9 +273,11 @@ static const VehicleTuning kTuning = {
 	.shock_max = 400.0f,
 
 	.arb_front = 20000.0f, // skidpad-tuned: front-stiffer = mild limit understeer
-	.arb_rear = 14000.0f,  // (1.06 g steady state, front slips first by ~1 deg)
+	.arb_rear = 14000.0f,
 
-	.k_load = 0.07f, // docs/DRIVETRAIN.md §5
+	// Rebalanced after correcting the camber and toe side signs. A 1.5 kN
+	// transfer reduces warm axle grip by 3.5% with unchanged reference grip.
+	.k_load = 0.19f, // docs/SUSPENSION.md §3
 	.load_clamp_lo = 0.70f,
 	.load_clamp_hi = 1.15f,
 
@@ -295,11 +297,18 @@ static const VehicleTuning kTuning = {
 
 #define TWO_PI_F 6.2831855f
 
-// Wheel order: 0=FL 1=FR 2=RL 3=RR. Front wheels steer; rear wheels drive.
+// In this right-handed chassis frame, up cross forward = +X = driver left.
+// Preserve the original right-first wheel slots (FR, FL, RR, RL). Use the
+// same side sign for hub position, toe, camber thrust and kingpin scrub.
+static float sWheelSide( int i )
+{
+	return ( i & 1 ) ? 1.0f : -1.0f;
+}
+
 static b3Vec3 sVehicleHardpoint( int i )
 {
 	const VehicleTuning* t = &kTuning;
-	float x = ( i == 0 || i == 2 ) ? -t->track_half : t->track_half;
+	float x = sWheelSide( i ) * t->track_half;
 	float z = ( i < 2 ) ? t->wheelbase_half : -t->wheelbase_half;
 	return ( b3Vec3 ){ x, t->hardpoint_y, z };
 }
@@ -570,7 +579,7 @@ void vehicle_apply_impact( Vehicle* v, float approachSpeed, b3Vec3 localPoint )
 	// Overall damage accrues from every impact (HUD + aero loss).
 	v->damage_overall = b3ClampFloat( v->damage_overall + sev * SIM_DAMAGE_K_OVERALL, 0.0f, 1.0f );
 
-	// Region: front (+Z) vs rear (-Z); side sign from local X (+ = right).
+	// Region: front (+Z) vs rear (-Z); side sign from local X (+ = left).
 	int front = localPoint.z >= 0.0f;
 	float side = ( localPoint.x >= 0.0f ) ? 1.0f : -1.0f;
 
@@ -816,11 +825,9 @@ void vehicle_wheel_kinematics( int wheel, float compression, float* out_camber, 
 	float camber = ( front ? t->camber_static_front : t->camber_static_rear ) + t->camber_bump_gain * bump;
 	float toe_in = front ? t->toe_in_front : ( t->toe_in_rear + t->toe_bump_gain_rear * bump );
 
-	// Toe-in points the leading edge at the centerline: the LEFT wheel (x<0,
-	// indices 0/2) steers right (-), the RIGHT wheel steers left (+).
-	float mirror = ( wheel == 0 || wheel == 2 ) ? 1.0f : -1.0f; // +1 on left wheels
+	// Toe-in points the leading edge inward, opposite the hub's X sign.
 	*out_camber = camber;
-	*out_steer_add = -mirror * toe_in;
+	*out_steer_add = -sWheelSide( wheel ) * toe_in;
 }
 
 float vehicle_camber_thrust_sigma( float gamma )
@@ -1088,7 +1095,7 @@ static void sDrivetrainSubstep( Vehicle* v, int handbrake, float throttle, float
 		}
 	}
 
-	vehicle_lsd_split( t_axle, v->wheels[2].omega, v->wheels[3].omega, out_t_rl, out_t_rr );
+	vehicle_lsd_split( t_axle, v->wheels[3].omega, v->wheels[2].omega, out_t_rl, out_t_rr );
 
 	// Downshift driveline shock (spec §1): brief deterministic retarding
 	// torque on the rear axle right after the rev-match snap.
@@ -1397,7 +1404,7 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 		// the contact-basis projection) plus the kinematic camber, mirrored
 		// so "negative camber" leans both wheel tops toward the centerline.
 		// gamma > 0 = wheel top leaning LEFT (+side) => thrust to the left.
-		float mirror = ( i == 0 || i == 2 ) ? 1.0f : -1.0f; // +1 on left wheels
+		float mirror = sWheelSide( i );
 		float lean = b3Atan2( b3Dot( up, wheel_side ), b3Dot( up, contact_normal ) );
 		float gamma = lean + mirror * camber_conv;
 		float sigma_camber = vehicle_camber_thrust_sigma( gamma );
@@ -1449,8 +1456,8 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 		// Anti-roll bars (docs/DRIVETRAIN.md §5): F = k_arb * (c_this -
 		// c_other) per axle, equal and opposite left/right — pure roll-moment
 		// redistribution, made meaningful by tire load sensitivity.
-		float dc_front = v->wheels[1].travel - v->wheels[0].travel; // = c_FL - c_FR
-		float dc_rear = v->wheels[3].travel - v->wheels[2].travel;	// = c_RL - c_RR
+		float dc_front = v->wheels[1].travel - v->wheels[0].travel; // = c_FR - c_FL
+		float dc_rear = v->wheels[3].travel - v->wheels[2].travel;	// = c_RR - c_RL
 		float f_arb[SIM_WHEEL_COUNT];
 		f_arb[0] = t->arb_front * dc_front;
 		f_arb[1] = -f_arb[0];
@@ -1527,7 +1534,7 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 		{
 			WheelRuntime* w = &v->wheels[i];
 			int front = sIsFront( i );
-			float drive = front ? 0.0f : ( i == 2 ? t_rl : t_rr );
+			float drive = front ? 0.0f : ( i == 3 ? t_rl : t_rr );
 			float inertia = front ? t->wheel_inertia : i_rear;
 			float brake_cap = front ? t->brake_torque_front : t->brake_torque_rear;
 			float brake_trq = brake * brake_cap;

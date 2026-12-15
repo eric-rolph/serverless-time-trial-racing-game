@@ -12,45 +12,63 @@ Surveyed 2026-07-07. Goal: physics-derived FFB for direct-drive wheels
 | [OpenFFBoard](https://github.com/Ultrawipf/OpenFFBoard) (firmware) | The device side: universal FFB interface implementing the USB PID device class | effect gains per class (constant/spring/damper/friction/inertia), rotation range, endstop behavior — a good checklist of what effects a wheel consumes |
 | [unity-ffb](https://github.com/skaughtx0r/unity-ffb) / [SimSteeringTest](https://github.com/amcgee7/SimSteeringTest) | Minimal DirectInput FFB host examples (effect acquisition, constant force + spring updates, focus-loss reacquisition) | the plumbing patterns, incl. the classic re-acquire-on-focus-loss bug |
 
-Key architectural takeaway (consistent across irFFB and LMUFFB): **the base FFB
-signal is steering rack torque from the tire model — everything else is
-seasoning.** We are unusually well positioned: unlike telemetry apps that
-reverse-engineer torque at 60–360 Hz, our kernel computes tire forces at 400 Hz
-natively.
+## Rack torque
 
-## Integration design (native client)
+The brush patch supplies longitudinal force `Fx`, lateral force `Fy` and
+pneumatic trail at 1,600 Hz. The kernel averages four substeps and reports
+one simulated steering torque in N·m per 400 Hz physics tick through
+`sim_ffb_torque()`.
 
-1. **Kernel** (non-breaking ABI addition — new export, SimStateV1 unchanged):
-   `sim_ffb_torque() -> f32` — steering rack torque in Nm:
-   `Σ_front [ Fy · (pneumatic_trail(slip_angle) + caster_trail) + Fx · scrub_radius ] / steering_ratio`
-   with pneumatic trail collapsing toward 0 as slip angle approaches the Pacejka
-   peak (this collapse is *the* understeer cue LMUFFB reconstructs artificially).
-2. **Client output path**: no mature Rust FFB crate exists → DirectInput8 via
-   the `windows` crate: create `ConstantForce` effect on the wheel device,
-   update magnitude each render frame (wheel-side interpolation smooths 60–400 Hz
-   gaps; irFFB ships ~360 Hz updates through the same API). SDL3 haptics is the
-   portable fallback.
-3. **Config** (`ffb.toml`, hot-reloadable):
+```text
+Σ_front [ Fy · (pneumatic_trail + caster_trail) + s · Fx · scrub_radius ] / steering_ratio
+```
+
+Here `s` is the sign of local hub X, positive on the driver's left.
+The front slots are FR then FL. Symmetric braking cancels the scrub
+terms, and a difference in braking forces produces a signed contribution.
+Pneumatic trail falls as the patch slides. The AR-01 uses 25 mm of
+mechanical trail, 8 mm of scrub radius and a 13:1 steering ratio.
+
+## Native output
+
+The Windows client uses DirectInput constant force. The render loop
+samples the latest rack torque once per frame. The configured update
+rate is a maximum, and the client skips unchanged commands. Other
+platforms currently run without native force output.
+
+The client reads `ffb.toml` from its configuration directory at startup
+and writes the defaults on first run. The `--no-ffb` flag overrides the
+file. The torque scale normalizes simulated demand. The physical base
+has its own output settings.
 
 ```toml
 [ffb]
 enabled      = true
-max_torque_nm = 8.0    # clip vs CSL DD's 8 Nm peak
+max_torque_nm = 18.0   # rack torque normalization scale
 gain          = 0.85
 min_force     = 0.02   # deadzone-crossing floor (belt-drive rigs need more)
-damping       = 0.10   # velocity-proportional, also near lock stops
-friction      = 0.03
+damping       = 0.10   # reserved
+friction      = 0.03   # reserved
 smoothing_hz  = 120    # 1-pole low-pass on rack torque
-standstill_reduction = true   # irFFB-style anti-oscillation below 2 m/s
-kerb_vibration_gain  = 0.5    # from susp_compression velocity spikes
-understeer_drop      = 1.0    # scale of pneumatic-trail collapse
+standstill_reduction = true   # fades in from 0.8 to 4.0 m/s
+kerb_vibration_gain  = 0.5    # reserved
+understeer_drop      = 1.0    # reserved
 invert               = false
-update_hz            = 400    # effect update rate (DirectInput will coalesce)
+update_hz            = 400    # upper bound on effect updates
 ```
 
-**Determinism note**: FFB is read-only on sim state — it must never feed back
-into the input log except through the human's hands. No ABI or replay impact.
+## Browser output
 
-**Browser limitation**: the Gamepad API has no torque FFB (only rumble), and
-WebHID cannot express PID effects usefully — so the web client (worker/public)
-is play-without-FFB; the native client is where the wheel comes alive.
+The browser has an opt-in experimental Fanatec path through WebHID.
+The normal Gamepad API handles inputs separately. Output follows rendered
+frames and is rate limited to 125 updates per second during driving.
+The browser scales low-speed demand from zero at 1.5 m/s to full at
+4.5 m/s. Its default gain is 0.8 and its normalization scale is 18 N·m.
+
+Both clients apply soft limiting above 85% normalized demand. In the browser
+the **F** meter shows the magnitude of the last command and turns red when
+demand before compression reaches full scale. This is a software signal.
+The game does not measure output torque at the physical rim.
+
+Force feedback reads the simulation without changing it. Only the driver's
+subsequent inputs can affect the recorded lap.

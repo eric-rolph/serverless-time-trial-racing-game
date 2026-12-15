@@ -1,12 +1,15 @@
 // Serverless Time Trial — browser client. Same wasm physics, same referee,
 // no install. Fixed 400 Hz accumulator + interpolated rendering (uncapped rAF).
 import * as THREE from "../vendor/three.module.js";
+import { cornerPractice, prepareCorner, checkAttempt } from "./corner-practice.js";
+import { guideLap } from "./guide-lap.js";
+import { opportunities, reviewControls } from "./review-controls.js";
 import { DistanceTrace, lapGraph } from "./trace.js";
 import { describeTrack, practiceOption, sessionPreferences, touchControls, debrief } from "./session.js";
 import { gridState, gridCamera, contactPatch, SHELL_Y } from "./presentation.js";
 import { PaceBook, deltaSeconds, referenceAt } from "./pace.js";
 import { Sim, STATUS, DT_MS } from "./sim.js";
-import { parseTrack, buildTrackMeshes, Minimap, fnv1a64 } from "./track.js";
+import { parseTrack, buildTrackMeshes, buildReferenceLine, Minimap, fnv1a64 } from "./track.js";
 import { Input, quantize, RIM_LOCK_DEG } from "./input.js";
 import { buildLapLog, submitLap, fetchLeaderboard, fetchReplay, fmtMs } from "./lap.js";
 import * as lapApi from "./lap.js";
@@ -170,8 +173,10 @@ function ensureCanvasSize() {
 }
 
 // ---------------------------------------------------------------- ghost (PB)
-const BEST_KEY = `sttr-best-${trackHashHex}`;
-const SECT_KEY = `sttr-sectors-${trackHashHex}`;
+// Different handling builds must never share records or stale sectors.
+const eventKey = `${trackHashHex}-${Sim.build}`;
+const BEST_KEY = `sttr-best-${eventKey}`;
+const SECT_KEY = `sttr-sectors-${eventKey}`;
 let ghostSim = null;
 let ghost = null; // {lapTicks, ticks: DataView-able bytes, progress: Float32Array}
 let ghostIdx = 0;
@@ -182,9 +187,9 @@ await pace.restore(trackHash);
 
 /** Replay viewer: download a leaderboard lap and race it as the ghost. */
 async function raceReplay(entry, rank = null) {
+  const request = ++replayId;
   try {
     setStatus(`downloading ${entry.name}'s lap…`);
-    const request = ++replayId;
     const buf = await fetchReplay(entry.pubkey.slice(0, 16));
     const rival = await pace.replay(buf, trackHash);
     if (request !== replayId || started) return;
@@ -195,7 +200,7 @@ async function raceReplay(entry, rank = null) {
     await resetRun({ countdownMs: 3000 });
     setStatus(`racing ${entry.name}'s ${fmtMs(entry.ms)} lap — beat the ghost! (R restarts, ghost stays)`, "ok");
   } catch (err) {
-    setStatus(`replay: ${err.message}`, "bad");
+    if (request === replayId) setStatus(`replay: ${err.message}`, "bad");
   }
 }
 
@@ -255,6 +260,8 @@ let bestMs = pace.bestMs;
 let lastMs = null;
 let inputOverride = null; // test hook: (state) => RawInput
 let countdownMs = 0; // > 0 → standing start in progress
+let referenceLine = null;
+let drill = null;
 let started = false; // live grid until Drive / Enter / throttle
 let countdownHideTimer = 0; // pending auto-hide for the #countdown overlay
 let countdownBeepN = 0; // last countdown integer beeped (0 = none yet this run)
@@ -289,7 +296,10 @@ function showOverlay(text, { color = "", fontSize = "", hideAfterMs = 0 } = {}) 
   if (hideAfterMs) countdownHideTimer = setTimeout(() => (el.style.display = "none"), hideAfterMs);
 }
 
-async function resetRun({ countdownMs: startCountdownMs = 400, grid = false } = {}) {
+async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exercise = null } = {}) {
+  drill = exercise;
+  document.body.classList.toggle("drilling", !!drill);
+  $("again").textContent = drill ? "Retry turn" : "Restart lap";
   const currentRun = ++runId;
   replayId++;
   if (menu.open) menu.close();
@@ -305,9 +315,10 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false } = 
   lastThrottle = 0;
   $("countdown").style.display = "none";
   setStatus("");
-  $("lapLabel").textContent = "Lap time";
-  sim.reset();
-  prev = curr = gridState(sim);
+  $("lapLabel").textContent = drill ? "Corner practice" : "Lap time";
+  if (!drill) sim.reset();
+  prev = curr = drill && drill.start ? sim.state() : gridState(sim);
+  if (drill) drill.previous = curr.lapProgress;
   crumple.reset(); // restore the player car to pristine (undented)
   effects.reset();
   telemetry.resetLap(curr);
@@ -318,7 +329,7 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false } = 
   goLightUntil = 0;
   ambience.userData.setStartLights?.(0, false);
   impactCooldown = 0;
-  prevDamage = 0;  // sim_reset() zeroes kernel damage; rebaseline the delta trigger
+  prevDamage = sim.damage(0) ?? 0;  // warm starts can include earlier impacts
   ticks = [];
   lapTrace = new DistanceTrace();
   frozen = false;
@@ -339,9 +350,24 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false } = 
   $("countdown").style.fontSize = "";
 
   rolloverTicks = 0;
-  ghost = grid ? null : sessionGhost ?? pace.best;
+  ghost = grid ? null : drill?.recording ?? sessionGhost ?? pace.best;
+  if (referenceLine) {
+    scene.remove(referenceLine);
+    referenceLine.geometry.dispose();
+    referenceLine.material.dispose();
+    referenceLine = null;
+  }
+  if (ghost) {
+    referenceLine = buildReferenceLine(track, ghost.graph, drill?.target ?? 1);
+    scene.add(referenceLine);
+  }
   ghostCar.visible = false;
   ghostIdx = 0;
+  if (drill) {
+    ghostIdx = drill.start;
+    $("deltaLabel").textContent = "vs reference";
+    return;
+  }
   if (ghost) {
     if (!ghostSim) {
       loadingGhost = true;
@@ -361,7 +387,7 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false } = 
   // leaderboard ghost → "vs P1 name" (session-best reference, purple when
   // ahead); own PB ghost → "vs best lap" (green when ahead).
   $("deltaLabel").textContent = ghost
-    ? (sessionGhostName ? `vs P${sessionGhostRank ?? "?"} ${sessionGhostName}` : "vs best lap")
+    ? (sessionGhostName ? (sessionGhostRank ? `vs P${sessionGhostRank} ${sessionGhostName}` : `vs ${sessionGhostName}`) : "vs best lap")
     : "";
 }
 
@@ -383,6 +409,7 @@ function syncOptions() {
   $("gearTag").textContent = input.gearAuto ? "Automatic" : "Manual";
   $("gridBest").textContent = bestMs == null ? "—" : fmtMs(bestMs);
   $("ownGhost").hidden = !sessionGhost;
+  $("watchBest").hidden = $("watchRecord").hidden = !pace.best;
   $("speaker").setAttribute("href", audio.muted ? "#muted" : "#sound");
   $("mute").setAttribute("aria-label", audio.muted ? "Enable sound" : "Mute sound");
 }
@@ -394,12 +421,12 @@ function boardView(visible) {
 }
 function cycleCamera() {
   cameraMode = CAMERA_SEATS[(CAMERA_SEATS.indexOf(cameraMode) + 1) % CAMERA_SEATS.length];
-  localStorage.setItem("sttr-seat", cameraMode);
+  if (!viewer) localStorage.setItem("sttr-seat", cameraMode);
   tvIdx = -1;
   snapCamera = true;
   syncOptions();
   snapLens = true;
-  if (started) setStatus("Camera · " + $("camTag").textContent);
+  if (started && !viewer) setStatus("Camera · " + $("camTag").textContent);
 }
 function cycleLight() {
   lighting.cycle();
@@ -443,7 +470,8 @@ function showMenu(reason = "Paused", message = "") {
   if (config.open || menu.open || !started) return;
   holdSession();
   $("resume").hidden = frozen;
-  $("export").hidden = !telemetry.lastCompletedRows.length && !telemetry.lapRows.length;
+  $("watchLast").hidden = true;
+  $("export").hidden = !!drill || !telemetry.lastCompletedRows.length && !telemetry.lapRows.length;
   $("verdict").textContent = reason;
   $("result").replaceChildren();
   $("response").textContent = message;
@@ -478,7 +506,7 @@ input.onGearMode = msg => { syncOptions(); if (started) setStatus(msg); };
 $("mute").onclick = mute;
 $("drive").onclick = startFirstRun;
 $("pause").onclick = () => showMenu();
-$("restart").onclick = $("again").onclick = () => resetRun();
+$("restart").onclick = $("again").onclick = restartSession;
 $("resume").onclick = () => menu.close();
 $("returnGrid").onclick = leaveTrack;
 $("export").onclick = () => telemetry.exportCSV(trackHashHex);
@@ -486,22 +514,29 @@ $("dismiss").onclick = $("closeConfig").onclick = () => config.close();
 menu.addEventListener("cancel", e => {
   if (frozen) { e.preventDefault(); leaveTrack(); }
 });
-menu.addEventListener("close", releaseSession);
+menu.addEventListener("close", () => { if (!viewer && !preparing) releaseSession(); });
 addEventListener("blur", () => {
   input.releaseControls();
-  if (started && !frozen) showMenu();
+  if (viewer) viewer.recording.tape.playing = false;
+  else if (started && !frozen) showMenu();
 });
 addEventListener("pagehide", () => ffb?.neutral());
 addEventListener("keydown", e => {
   if (e.repeat || e.altKey || e.ctrlKey || e.metaKey) return;
-  if ($("circuits").open) return;
+  if (preparing || $("circuits").open) return;
+  if (viewer) {
+    if (e.code === "KeyC") return cycleCamera();
+    if (e.code === "KeyL") return cycleLight();
+    if (e.code === "KeyM") return mute();
+    return controls.key(e);
+  }
   if (config.open) {
     if (e.code === "KeyI") config.close();
     return;
   }
   if (menu.open) {
-    if (e.code === "KeyR") resetRun();
-    if (e.code === "KeyX") telemetry.exportCSV(trackHashHex);
+    if (e.code === "KeyR") restartSession();
+    if (!drill && e.code === "KeyX") telemetry.exportCSV(trackHashHex);
     return;
   }
   if (e.target.closest?.("input,textarea,select")) return;
@@ -516,13 +551,17 @@ addEventListener("keydown", e => {
   if (e.code === "KeyM") return mute();
   if (e.code === "KeyL") return cycleLight();
   if (e.code === "KeyT") return toggleTelemetry();
-  if (e.code === "KeyX") return setStatus(telemetry.exportCSV(trackHashHex) ? "Lap CSV exported" : "Drive a lap to record telemetry");
+  if (e.code === "KeyV") {
+    $("drivingLine").click();
+    return setStatus($("drivingLine").checked ? "Reference line on with a ghost" : "Reference line off");
+  }
+  if (!drill && e.code === "KeyX") return setStatus(telemetry.exportCSV(trackHashHex) ? "Lap CSV exported" : "Drive a lap to record telemetry");
   if (!started) {
     if (gridBlocked()) return;
     if (e.code === "KeyW" || e.code === "ArrowUp" || (e.code === "Enter" && !e.target.closest?.("button"))) startFirstRun();
   } else {
     audio.start();
-    if (e.code === "KeyR") resetRun();
+    if (e.code === "KeyR") restartSession();
   }
 });
 const seat = localStorage.getItem("sttr-seat");
@@ -530,6 +569,7 @@ if (CAMERA_SEATS.includes(seat)) cameraMode = seat;
 const light = localStorage.getItem("sttr-condition");
 if (Object.hasOwn(lightNames, light)) lighting.override = light === "auto" ? null : light;
 const guide = describeTrack(track, trackHash, practice);
+$("drivingLine").checked = practice;
 sessionPreferences();
 touchControls(input);
 syncOptions();
@@ -565,6 +605,183 @@ if (practice) {
   $("sendDiag").hidden = true;
   $("boardTab").textContent = "Records";
   $("ghostHelp").textContent = "Practice laps stay in this browser.";
+}
+
+// The replay transport owns its own WASM recording. Live state, telemetry,
+// lap timer and race controls stay untouched while the camera reviews a lap.
+let viewer = null, preparing = null, lastLog = null;
+const controls = reviewControls(track, guide, {
+  seek() {
+    tvIdx = -1;
+    snapCamera = snapLens = true;
+    effects.reset();
+    last = performance.now();
+  },
+  camera: cycleCamera,
+  race: () => exitReplay(true),
+  close: () => exitReplay(false),
+});
+
+function exitReplay(race) {
+  if (!viewer) return;
+  const { recording, title, fromMenu, seat } = viewer;
+  viewer = null;
+  controls.hide();
+  document.body.classList.remove("reviewing");
+  document.body.classList.toggle("racing", started);
+  cameraMode = seat;
+  effects.reset();
+  tvIdx = -1;
+  snapCamera = snapLens = true;
+  input.releaseControls();
+  if (race) {
+    const { tape, ...reference } = recording;
+    sessionGhost = title === "Personal best" ? null : reference;
+    sessionGhostName = sessionGhost ? title : null;
+    sessionGhostRank = null;
+    boardView(false);
+    releaseSession();
+    resetRun({ countdownMs: 3000 });
+  } else if (fromMenu) {
+    holdSession();
+    menu.showModal();
+  } else {
+    releaseSession();
+  }
+  syncOptions();
+}
+
+$("cancelReplay").onclick = () => preparing?.abort();
+$("preparing").addEventListener("cancel", e => { e.preventDefault(); preparing?.abort(); });
+async function watch(source, start = 0) {
+  if (viewer || preparing || config.open) return;
+  ++replayId;
+  const fromMenu = menu.open;
+  const title = source === "guide" ? "Guide lap" : source === "best" ? "Personal best" : "Last lap";
+  const log = lastLog;
+  const task = preparing = new AbortController();
+  const signal = task.signal;
+  holdSession();
+  $("preparingTitle").textContent = source === "guide" ? "Driving guide lap" : "Preparing replay";
+  $("replayProgress").value = 0;
+  $("preparing").showModal();
+  try {
+    const guideMode = source === "guide";
+    const options = { signal, progress: p => { $("replayProgress").value = guideMode ? .5 + p / 2 : p; } };
+    let recording;
+    if (guideMode) {
+      if (!practice) throw new Error("Guide laps require local practice");
+      const demo = await guideLap(await Sim.instantiate(), track, {
+        signal, progress: p => { $("replayProgress").value = p / 2; },
+      });
+      $("preparingTitle").textContent = "Checking replay";
+      recording = await pace.replay(demo, trackHash, options);
+    } else if (source === "best") {
+      recording = await pace.review(pace.best, options);
+    } else {
+      recording = await pace.replay(log, trackHash, options);
+    }
+    signal.throwIfAborted();
+    viewer = { recording, title, fromMenu, seat: cameraMode };
+    $("preparing").close();
+    if (fromMenu) menu.close();
+    document.body.classList.add("reviewing", "racing");
+    controls.open(recording, title, start);
+    if (document.hidden) recording.tape.playing = false;
+    audio.start();
+    setStatus("");
+  } catch (err) {
+    if (!signal.aborted) {
+      if (fromMenu) $("response").textContent = err.message;
+      else setStatus(err.message, "bad");
+    }
+  } finally {
+    preparing = null;
+    $("preparing").close();
+    if (!viewer && !fromMenu) releaseSession();
+  }
+}
+$("watchGuide").hidden = !practice;
+$("watchGuide").onclick = () => watch("guide");
+$("watchBest").onclick = $("watchRecord").onclick = () => watch("best");
+$("watchLast").onclick = () => watch("last");
+
+// Dedicated practice sessions never submit, save a PB or change sector records.
+$("practiceTurn").hidden = !practice || !guide.turns.length;
+$("practiceTurn").onclick = () => {
+  if (!viewer || !practice) return;
+  const index = Number($("practiceTurn").dataset.turn);
+  startCorner(cornerPractice(guide, viewer.recording, index));
+};
+
+async function startCorner(exercise) {
+  if (!practice || preparing) return;
+  const task = preparing = new AbortController();
+  if (viewer) viewer.recording.tape.playing = false;
+  const paused = menu.open;
+  holdSession();
+  $("preparingTitle").textContent = "Setting up turn " + exercise.number;
+  $("replayProgress").value = 0;
+  $("preparing").showModal();
+  try {
+    const warmed = await prepareCorner(track, exercise, task.signal, p => { $("replayProgress").value = p; });
+    task.signal.throwIfAborted();
+    if (viewer) {
+      cameraMode = viewer.seat;
+      viewer = null;
+      controls.hide();
+      document.body.classList.remove("reviewing");
+    }
+    sim = warmed;
+    input.attachSim(sim);
+    boardView(false);
+    await resetRun({ countdownMs: 3000, exercise });
+    $("preparing").close();
+    releaseSession();
+    syncOptions();
+    if (document.hidden || !document.hasFocus()) showMenu();
+  } catch (error) {
+    if (!task.signal.aborted) setStatus(error.message, "bad");
+    if (!viewer && !paused) showMenu();
+  } finally {
+    preparing = null;
+    $("preparing").close();
+  }
+}
+
+function restartSession() {
+  if (drill) startCorner(drill);
+  else resetRun();
+}
+
+function endCorner(result) {
+  frozen = true;
+  ffb?.neutral();
+  const clean = result === "Complete";
+  const target = drill.finish - drill.start;
+  const time = ticks.length;
+  drill.attempts++;
+  if (clean) drill.best = Math.min(time, drill.best ?? Infinity);
+  const clock = t => fmtMs(Math.round(t * DT_MS));
+  const delta = (time - target) * DT_MS / 1000;
+  showMenu("Turn " + drill.number + (clean ? " complete" : " · Retry"),
+    clean ? "Practice only. Press R to repeat the same approach." : result + ". Keep all attempts on track.");
+  const summary = document.createElement("strong");
+  summary.textContent = clean ? clock(time) : "No time";
+  const compare = document.createElement("div");
+  compare.className = "split";
+  const label = document.createElement("span");
+  label.textContent = "Reference";
+  const ref = document.createElement("span");
+  ref.textContent = clock(target);
+  const diff = document.createElement("b");
+  diff.className = delta <= 0 ? "faster" : "";
+  diff.textContent = clean ? (delta > 0 ? "+" : "") + delta.toFixed(3) : "—";
+  compare.append(label, ref, diff);
+  const best = document.createElement("p");
+  best.textContent = "Attempt " + drill.attempts + "   ·   Best " + (drill.best ? clock(drill.best) : "—");
+  $("result").append(summary, compare, best);
+  $("export").hidden = true;
 }
 
 // Calibration UI. Keep the previous binding until the driver confirms both stops.
@@ -975,7 +1192,7 @@ async function onLapComplete() {
   }
   const lapId = runId;
   const driver = $("name").value.trim() || "anon";
-  const log = buildLapLog(track.bytes, ticks, sim.stateHash(), lapTicks);
+  const log = lastLog = buildLapLog(track.bytes, ticks, sim.stateHash(), lapTicks);
   lastMs = Math.round(lapTicks * DT_MS);
   const isPB = bestMs === null || lastMs < bestMs;
   if (isPB) bestMs = lastMs;
@@ -989,14 +1206,17 @@ async function onLapComplete() {
   syncOptions();
   showMenu("Lap complete", practice ? "Saving practice lap…" : "Validating lap…");
   debrief(lastMs, isPB, sectors, prior);
+  $("watchLast").hidden = false;
   $("result").append(lapGraph(lapTrace, ghost?.graph, sessionGhostName || "Previous best",
     guide, track.checkpoints, speedUnit.textContent));
+  if (ghost?.graph) opportunities(lapTrace, ghost.graph, guide, tick => watch("last", tick));
   const report = message => {
     if (runId === lapId) $("response").textContent = message;
   };
   // Capture timing and log before yielding. A restart or return to the grid
   // during validation must never change the data sent or overwrite a new run.
   const persisted = !isPB || await pace.save(log, trackHash);
+  syncOptions();
   if (practice) {
     report(persisted ? (isPB ? "Ghost saved on this device." : "Your faster ghost is still selected.")
       : "Ghost could not be saved to browser storage.");
@@ -1128,12 +1348,12 @@ function detectImpact(prevS, currS) {
 /** Step physics by dtMs of wall time. Extracted from the rAF handler so tests
  *  (and the debug hook below) can pump the sim when rAF is throttled. */
 function advance(dtMs) {
-  if (!started || !running()) return;
+  if (viewer || preparing || !started || !running()) return;
   if (countdownMs > 0) {
     // Skip-on-input: an eager driver cuts the theater short. Pure client-side
     // presentation — the lap still starts at tick 0 from rest.
     const raw = inputOverride ? inputOverride(curr) : input.sample(dtMs / 1000, curr);
-    if (raw.throttle > 0.5 || Math.abs(raw.steer) > 0.5) countdownMs = Math.min(countdownMs, 1);
+    if (!drill && (raw.throttle > 0.5 || Math.abs(raw.steer) > 0.5)) countdownMs = Math.min(countdownMs, 1);
     countdownMs -= dtMs;
     const n = Math.ceil(countdownMs / 1000);
     $("countdown").textContent = countdownMs <= 0 ? "GO" : String(n);
@@ -1182,6 +1402,14 @@ function advance(dtMs) {
     telemetry.record(curr, ticks.length, q, sim, ffb, status & STATUS.LAP_COMPLETE);
     lapTrace.record(curr, q.brake / 65535, status & STATUS.LAP_COMPLETE);
     detectImpact(prev, curr); // cosmetic crash denting; no sim coupling
+
+    if (drill) {
+      // Consume every drill tick here, including finish crossings. Neither
+      // lap validation nor the competitive record path may see a partial lap.
+      const outcome = checkAttempt(drill, curr, ticks.length, status);
+      if (outcome) { endCorner(outcome); break; }
+      continue;
+    }
 
     // Ghost runs one recorded tick per live tick — true side-by-side racing.
     if (ghost && ghostIdx < ghost.lapTicks) {
@@ -1265,6 +1493,14 @@ function renderFrame(now) {
   ensureCanvasSize(); // heal a 0×0 boot buffer / DPR change (see resize)
   const dtMs = Math.max(0, Math.min(now - last, 250)); // monotonic + anti-spiral clamp
   if (now > last) last = now;
+  if (viewer) {
+    const tape = viewer.recording.tape;
+    tape.advance(dtMs);
+    controls.reflect();
+    drawFrame(now, dtMs, tape, tape.prev, tape.curr, tape.alpha, tape.brake,
+      tape.throttle, tape.steer, tape.offTrack, true);
+    return;
+  }
   input.tickCalibration();
   if (!started && running() && !gridBlocked()) {
     // Require a released pedal first so leaving the track never restarts a lap.
@@ -1274,14 +1510,31 @@ function renderFrame(now) {
   }
   advance(dtMs);
 
-  const alpha = Math.min(acc / DT_MS, 1);
+  if (drill) {
+    const tape = drill.recording.tape;
+    ghostIdx = drill.start + ticks.length;
+    tape.playing = false;
+    tape.seek(ghostIdx + acc / DT_MS);
+    tape.advance(0);
+    ghostPrev = tape.prev;
+    ghostCurr = tape.curr;
+  }
+  drawFrame(now, dtMs, sim, prev, curr, Math.min(acc / DT_MS, 1),
+    lastBrake, lastThrottle, lastSteer, lastOffTrack, started);
+}
+
+function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, lastSteer, lastOffTrack, started) {
   const lerp = (a, b) => a + (b - a) * alpha;
+  if (referenceLine) {
+    referenceLine.visible = !viewer && $("drivingLine").checked;
+    if (referenceLine.visible) referenceLine.userData.showAhead(curr.lapProgress);
+  }
   poseGroup(car, prev, curr, alpha);
   // Hide the reference of the driver's view at overlap and
   // when it has finished. The delta remains available even with the car off.
-  ghostCar.visible = !!ghost && !!ghostCurr && !loadingGhost && ghostIdx < ghost.lapTicks &&
+  ghostCar.visible = !viewer && !!ghost && !!ghostCurr && !loadingGhost && ghostIdx < ghost.lapTicks &&
     $("showGhost").checked && car.position.distanceToSquared(_camA.fromArray(ghostCurr.pos)) > 9;
-  if (ghostCar.visible) poseGroup(ghostCar, ghostPrev, ghostCurr, alpha);
+  if (ghostCar.visible) poseGroup(ghostCar, ghostPrev, ghostCurr, drill ? drill.recording.tape.alpha : alpha);
 
   car.updateMatrixWorld(true);
   for (let i = 0; i < 4; i++) {
@@ -1297,7 +1550,7 @@ function renderFrame(now) {
   updateShadow(wheelMeshes, curr.tick === 0);
 
   const dtSec = dtMs * 0.001;
-  const idle = frozen || countdownMs > 0 || !started || !running();
+  const idle = viewer ? !sim.playing : frozen || countdownMs > 0 || !started || !running();
   if (goLightUntil && now > goLightUntil && countdownMs <= 0) {
     goLightUntil = 0;
     ambience.userData.setStartLights?.(0, false);
@@ -1305,15 +1558,16 @@ function renderFrame(now) {
 
   const rpmNow = sim.rpm();
   const gearNow = sim.gear() ?? 1;
-  if (ffb) {
+  if (ffb && !viewer) {
     const fade = Math.min(1, Math.max(0, (curr.speed - 1.5) / 3));
-    ffb.update(idle ? 0 : sim.ffbTorque() * fade, dtSec);
+    const handover = drill ? Math.min(1, ticks.length / 400) : 1;
+    ffb.update(idle ? 0 : sim.ffbTorque() * fade * handover, dtSec);
     $("mFfb").value = ffb.command;
   }
   const timeSec = now * 0.001;
   // Camera seats (C cycles) — all posed from the interpolated render state
   // (car group position/quaternion) + subtle G-force head inertia, no physics coupling.
-  const stable = $("cameraLock").checked;
+  const stable = viewer || $("cameraLock").checked;
   const gLatShift = stable ? 0 : Math.max(-0.22, Math.min(0.22, -telemetry.latG * 0.065));
   const gLonShift = stable ? 0 : Math.max(-0.18, Math.min(0.18, -telemetry.lonG * 0.055));
   if (!started) {
@@ -1427,18 +1681,23 @@ function renderFrame(now) {
   }
 
   // Audio follows the current frame.
-  audio.update(curr, lastThrottle, sim, dtMs, idle, lastOffTrack);
+  audio.update(curr, lastThrottle, sim, dtMs, idle, lastOffTrack, lastBrake, cameraMode);
 
   // ---- HUD
   if (!started && !config.open) return;
-  const runningTicks = frozen ? sim.lapTimeTicks() || ticks.length : ticks.length;
+  const runningTicks = viewer ? sim.time : drill ? ticks.length : frozen ? sim.lapTimeTicks() || ticks.length : ticks.length;
   $("lapTime").textContent = fmtMs(Math.round((runningTicks * 1000) / 400));
   $("speed").textContent = Math.round(curr.speed * (speedUnit.textContent === "mph" ? 2.236936 : 3.6));
-  $("sectorId").textContent = "S" + Math.min(sectorCount, sectorTicks.length + 1);
+  $("sectorId").textContent = drill ? "T" + drill.number : "S" + Math.min(sectorCount, sectorTicks.length + 1);
+  if (drill) {
+    const remaining = Math.max(0, (drill.target - curr.lapProgress) * guide.length);
+    $("sectorNote").textContent = Math.round(remaining) + " m to finish";
+    $("sectorNote").className = "";
+  }
   $("revs").textContent = rpmNow == null ? "" : Math.round(rpmNow) + " RPM";
   $("braking").style.transform = `scaleX(${lastBrake})`;
   $("gas").style.transform = `scaleX(${lastThrottle})`;
-  const ref = ghost && !idle ? referenceAt(ghost, curr.lapProgress) : null;
+  const ref = !viewer && ghost && !idle ? referenceAt(ghost, curr.lapProgress) : null;
   $("refBrake").hidden = $("refGas").hidden = !ref;
   if (ref) {
     $("refBrake").style.left = `${ref.brake * 100}%`;
@@ -1447,7 +1706,7 @@ function renderFrame(now) {
   $("bestVal").textContent = bestMs ? fmtMs(bestMs) : "—";
   $("lastVal").textContent = lastMs ? fmtMs(lastMs) : "—";
   minimap.draw(car.position.toArray(), curr.checkpoints, ghostCar.visible ? ghostCar.position.toArray() : null);
-  telemetry.draw(ffb);
+  if (!viewer) telemetry.draw(ffb);
 
   // Drivetrain readouts (ABI 1.4, DRIVETRAIN.md §6)
   if (rpmNow !== null) {
@@ -1462,7 +1721,7 @@ function renderFrame(now) {
     if (gearEl.textContent !== gearTxt) gearEl.textContent = gearTxt;
     rpmFillEl.style.width = `${((Math.min(rpmNow, RPM_BAR_MAX) / RPM_BAR_MAX) * 100).toFixed(1)}%`;
     rpmBarEl.classList.toggle("shift", rpmNow >= SHIFT_LIGHT_RPM);
-    const mode = shiftModeLabel();
+    const mode = viewer ? "REPLAY" : shiftModeLabel();
     if (shiftModeEl.textContent !== mode) shiftModeEl.textContent = mode;
   }
 
@@ -1502,8 +1761,8 @@ function renderFrame(now) {
   // the hero readout — big, centered, timing-tower convention: PURPLE when
   // ahead of the session-best reference (a downloaded leaderboard ghost),
   // GREEN when ahead of your own PB ghost, YELLOW when behind either.
-  if (ghost && !frozen && countdownMs <= 0 && curr.lapProgress > 0.01) {
-    const d = deltaSeconds(ghost, curr.lapProgress, ticks.length);
+  if (!viewer && ghost && !frozen && countdownMs <= 0 && curr.lapProgress > 0.01) {
+    const d = deltaSeconds(ghost, curr.lapProgress, ticks.length + (drill?.start ?? 0));
     const cls = d >= 0 ? "behind" : ghost === sessionGhost ? "ahead-session" : "ahead-pb";
     $("delta").textContent = `${d >= 0 ? "+" : "−"}${Math.abs(d).toFixed(2)}`;
     $("delta").className = cls;
@@ -1522,13 +1781,13 @@ function renderFrame(now) {
     }
   }
 
-  if (ghost && !frozen && curr.lapProgress <= 0.01) {
+  if (!viewer && ghost && !frozen && curr.lapProgress <= 0.01) {
     $("delta").textContent = "";
     $("deltaBar").style.display = "none";
   }
 
   // Live keyboard assist intervention badges (TC / ABS / STAB)
-  if (!idle && input.kbAssist.enabled) {
+  if (!viewer && !idle && input.kbAssist.enabled) {
     $("flagTc")?.classList.toggle("on", input.kTcEnv < 0.94);
     $("flagAbs")?.classList.toggle("on", input.kAbsEnv < 0.94);
     $("flagStab")?.classList.toggle("on", Math.abs(input.kCounterEnv) > 0.035);
@@ -1564,7 +1823,7 @@ function frame(now) {
   requestAnimationFrame(frame);
   // The grid and pause screen don't need a full-rate render loop. Keep
   // calibration live and return to display refresh immediately when driving.
-  if ((!started || menu.open) && !config.open && now - last < 32) return;
+  if (!viewer && (!started || menu.open) && !config.open && now - last < 32) return;
   renderFrame(now);
 }
 requestAnimationFrame(frame);

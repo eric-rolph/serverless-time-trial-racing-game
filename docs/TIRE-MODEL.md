@@ -136,7 +136,7 @@ and gated in `tests/test_tire.c`:
 
 - **Load sensitivity** inside `vehicle_brush_patch_mu`:
   `μ_s(Fz) = μ_s0 · clamp(1 − k_load·(Fz − Fz0)/Fz0, 0.70, 1.15)` with
-  `k_load = 0.07`. At `Fz == Fz0` the factor is exactly 1.0f (IEEE identity),
+  `k_load = 0.19`. At `Fz == Fz0` the factor is exactly 1.0f (IEEE identity),
   so all reference-load sweeps in §4.3 are bit-identical. A ±1.5 kN
   transferring axle pair now makes ~1.2 % less total peak force than the
   untransferred pair — roll stiffness distribution became a real balance

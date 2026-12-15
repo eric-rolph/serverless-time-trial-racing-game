@@ -76,9 +76,9 @@ torque. Fixed 4 iterations — determinism unaffected.
 
 ## 4. New export (ABI 1.2, additive)
 
-`sim_tire_temp(uint32_t wheel) -> f32` — surface temperature °C (wheel 0-3,
-out of range → 0). Add to build_wasm.sh EXPORTS (`_sim_tire_temp`) and a
-declaration in sim.h. Everything else unchanged.
+`sim_tire_temp(uint32_t wheel) -> f32` returns surface temperature in °C.
+Indices 0–3 follow the wheel slots in `SimStateV1` (FR, FL, RR, RL).
+An out-of-range index returns zero.
 
 ## 5. Validation gates
 

@@ -1,5 +1,6 @@
 // Personal and leaderboard references share the same 400 Hz input format.
 // Replay in a separate WASM instance, never in the player's live simulation.
+import { ReplayTape } from "./replay.js";
 import { DistanceTrace } from "./trace.js";
 import { Sim, STATUS, TICK_RATE } from "./sim.js";
 
@@ -25,12 +26,14 @@ function decode(s, limit) {
   return bytes;
 }
 
-async function trace(track, ticks, lapTicks, limit, finalHash) {
+async function trace(track, ticks, lapTicks, limit, finalHash, review) {
   if (!Number.isInteger(lapTicks) || lapTicks < 1 || lapTicks > limit ||
       ticks.byteLength !== RECORD_BYTES * lapTicks) throw new Error("Invalid lap length");
 
   const sim = await Sim.instantiate();
   sim.loadTrack(track);
+  const tape = review ? new ReplayTape(lapTicks, ticks) : null;
+  tape?.capture(sim, 0, 0);
   const progress = new Float32Array(lapTicks);
   const graph = new DistanceTrace();
   let furthest = 0;
@@ -48,10 +51,13 @@ async function trace(track, ticks, lapTicks, limit, finalHash) {
     // The kernel wraps to zero on the finish tick. Keep first passage at each
     // distance, including when the reference spins and retraces some tarmac.
     const state = sim.state();
+    tape?.capture(sim, i+1, status);
     graph.record(state, ticks.getUint16(o + 4, true) / 65535, finished);
     furthest = finished ? 1 : Math.max(furthest, state.lapProgress);
     progress[i] = furthest;
     if ((i & 511) === 511 && performance.now() - sliceStart >= 12) {
+      review?.signal?.throwIfAborted();
+      review?.progress?.(i / lapTicks);
       await new Promise((resolve) => setTimeout(resolve, 0));
       sliceStart = performance.now();
     }
@@ -59,7 +65,7 @@ async function trace(track, ticks, lapTicks, limit, finalHash) {
   if (sim.lapTimeTicks() !== lapTicks || (finalHash !== undefined && sim.stateHash() !== finalHash)) {
     throw new Error("Replay does not match the current simulation");
   }
-  return { lapTicks, ticks, progress, graph };
+  return { lapTicks, ticks, progress, graph, finalHash, tape };
 }
 
 export class PaceBook {
@@ -88,7 +94,11 @@ export class PaceBook {
   }
 
   /** Parse LAPLOG v1 from fetchReplay (ArrayBuffer) or buildLapLog (Uint8Array). */
-  async replay(log, trackHash) {
+  async review(ghost, options = {}) {
+    return trace(this.track, ghost.ticks, ghost.lapTicks, this.limit, ghost.finalHash, options);
+  }
+
+  async replay(log, trackHash, review) {
     const bytes = log instanceof Uint8Array ? log : new Uint8Array(log);
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     if (view.byteLength < 32 || view.getUint32(0, true) !== 0x474c5453 ||
@@ -102,7 +112,7 @@ export class PaceBook {
       throw new Error("Expected one complete standing-start lap");
     }
     const ticks = new DataView(bytes.buffer, bytes.byteOffset + 20, size);
-    return trace(this.track, ticks, n, this.limit, view.getBigUint64(20 + size, true));
+    return trace(this.track, ticks, n, this.limit, view.getBigUint64(20 + size, true), review);
   }
 
   /** Keep the fastest valid reference in memory even when storage is full. */

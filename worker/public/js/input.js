@@ -94,7 +94,7 @@ export class Input {
     this.autoCooldown = 0;
     addEventListener("keydown", (e) => {
       if (e.target.closest?.("input,textarea,select,dialog") || e.altKey || e.ctrlKey || e.metaKey) return; // typing in a field, not driving
-      if (e.repeat) return;
+      if (e.repeat || globalThis.document?.body?.classList.contains("reviewing")) return;
       if (e.code === "KeyG") this.setGearMode(!this.gearAuto);
       this.keys.add(e.code);
     });

@@ -2852,7 +2852,7 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
     // outside views keep the top of the wheel below the seated driver's visor.
     const cockpit = cameraMode === "cockpit";
     wheelRig.visible = !cockpit || virtualWheel;
-    wheelRig.position.set(0, cockpit ? .636 : .447, cockpit ? .65 : .445);
+    wheelRig.position.set(0, cockpit ? .565 : .447, cockpit ? .72 : .445);
     // Positive left lock rotates counterclockwise from the driver's seat.
     // Drive the rim from the logged command. Tire toe and damage belong
     // to the road wheels, and should not move a centered steering wheel.

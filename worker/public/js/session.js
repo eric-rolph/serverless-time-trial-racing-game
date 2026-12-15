@@ -72,7 +72,7 @@ export function describeTrack(track, hash, practice) {
 
 export function sessionPreferences() {
   const saved = id => localStorage.getItem("sttr-" + id);
-  const options = ["cameraLock","virtualWheel","showGhost","cockpitFov","units"];
+  const options = ["cameraLock","virtualWheel","drivingLine","showGhost","cockpitFov","units"];
   const update = () => {
     $("fovText").textContent = $("cockpitFov").value + "°";
     document.querySelector(".unit").textContent = $("units").value;

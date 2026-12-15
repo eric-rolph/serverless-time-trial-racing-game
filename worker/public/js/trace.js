@@ -6,6 +6,8 @@ export class DistanceTrace {
     this.speed = new Float32Array(BINS + 1);
     this.brake = new Float32Array(BINS + 1);
     this.tick = new Uint32Array(BINS + 1);
+    this.x = new Float32Array(BINS + 1);
+    this.z = new Float32Array(BINS + 1);
     this.cursor = 0;
   }
 
@@ -13,6 +15,8 @@ export class DistanceTrace {
     const index = finished ? BINS : Math.floor(state.lapProgress * BINS);
     while (this.cursor < index && this.cursor < BINS) {
       const i = ++this.cursor;
+      this.x[i] = state.pos?.[0] ?? 0;
+      this.z[i] = state.pos?.[2] ?? 0;
       this.speed[i] = state.speed;
       this.brake[i] = brake;
       this.tick[i] = state.tick;

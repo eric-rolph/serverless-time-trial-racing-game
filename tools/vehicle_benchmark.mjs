@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Run with node tools/vehicle_benchmark.mjs. Uses the staged local referee
+// Run with node tools/vehicle_benchmark.mjs. Uses the staged or bundled
 // kernel and the original week-902651 circuit. No network, lap logs or hardware.
 //
 // AR-01, stock reset temperatures. Hold the service brake for 1 s to settle
@@ -11,13 +11,14 @@
 // wheel speed. The slight uphill grade is part of this circuit-specific test.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { Sim, STATUS, TICK_RATE } from "../worker/public/js/sim.js";
 import { parseTrack } from "../worker/public/js/track.js";
 
 const read = path => readFileSync(new URL("../" + path, import.meta.url));
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
-const bytes = read("worker/assets/sim.wasm");
+const staged = new URL("../worker/assets/sim.wasm", import.meta.url);
+const bytes = existsSync(staged) ? readFileSync(staged) : read("assets/practice/ar01.wasm");
 const wasm = new WebAssembly.Module(bytes);
 const imports = {};
 for (const { module, name } of WebAssembly.Module.imports(wasm)) {

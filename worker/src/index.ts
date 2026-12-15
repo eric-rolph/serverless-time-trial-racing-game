@@ -41,6 +41,10 @@ const trackHashHex = hex64(trackHash);
 // Same idea for the served sim binary (identity of the deployed kernel).
 const simHashHex = hex64(fnv1a64(new Uint8Array(SIM_WASM_BYTES as ArrayBuffer)));
 
+// A change of physics creates a new competition even on the same layout.
+// Use a hyphen within the event key to preserve the KV rank field offsets.
+const eventKey = (track: string) => `${track}-${simHashHex}`;
+
 const json = (obj: unknown, status = 200, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(obj), {
     status,
@@ -62,6 +66,7 @@ const binaryWithEtag = (
   const headers: Record<string, string> = {
     "content-type": contentType,
     [hashHeader]: hashHex,
+    "x-event-hash": eventKey(trackHashHex),
     etag,
     "cache-control": "no-cache",
     "access-control-allow-origin": "*",
@@ -81,7 +86,8 @@ export default {
       case "/":
         return json({
           service: "sttr-referee",
-          rev: 5,
+          rev: 6,
+          sim: simHashHex,
           track: trackHashHex,
           endpoints: ["/api/submit (ws)", "/api/leaderboard", "/api/track/current", "/api/sim/current", "/api/replay?track&player"],
         });
@@ -106,7 +112,7 @@ export default {
         if (!/^[0-9a-f]{16}$/.test(t) || !/^[0-9a-f]{16}$/.test(player)) {
           return json({ error: "bad track/player id" }, 400);
         }
-        const bytes = await env.LEADERBOARD.get(`log:${t}:${player}`, "arrayBuffer");
+        const bytes = await env.LEADERBOARD.get(`log:${eventKey(t)}:${player}`, "arrayBuffer");
         if (!bytes) return json({ error: "no replay stored" }, 404);
         return new Response(bytes, {
           headers: { "content-type": "application/octet-stream", "access-control-allow-origin": "*" },
@@ -119,7 +125,7 @@ export default {
       case "/api/leaderboard": {
         const track = url.searchParams.get("track") ?? trackHashHex;
         if (!/^[0-9a-f]{16}$/.test(track)) return json({ error: "bad track hash" }, 400);
-        return json({ track, entries: await topEntries(env.LEADERBOARD, track) });
+        return json({ track, sim: simHashHex, entries: await topEntries(env.LEADERBOARD, eventKey(track)) });
       }
 
       case "/api/submit": {
@@ -245,7 +251,7 @@ async function processLog(
     const key = `pending:${Date.now()}:${crypto.randomUUID().slice(0, 8)}`;
     await env.LEADERBOARD.put(
       key,
-      JSON.stringify({ name: header.name, pubkey: header.pubkey, sig: header.sig, logB64: b64, flags: verdict.flags, submittedAt: new Date().toISOString() }),
+      JSON.stringify({ event: eventKey(trackHashHex), name: header.name, pubkey: header.pubkey, sig: header.sig, logB64: b64, flags: verdict.flags, submittedAt: new Date().toISOString() }),
       { expirationTtl: 7 * 24 * 3600 },
     );
     return done({ type: "result", status: "pending", lapTimeMs: ticksToMs(log.claimedLapTicks) });
@@ -260,7 +266,7 @@ async function processLog(
 
   // 5. Leaderboard ---------------------------------------------------------------
   const pubkeyHex = [...pubkey].map((b) => b.toString(16).padStart(2, "0")).join("");
-  const { improved, rank } = await recordLap(env.LEADERBOARD, trackHashHex, {
+  const { improved, rank } = await recordLap(env.LEADERBOARD, eventKey(trackHashHex), {
     pubkey: pubkeyHex,
     name: header.name,
     ticks: replay.lapTicks!,
@@ -272,7 +278,7 @@ async function processLog(
   // Replay viewer: persist the validated log so anyone can race this lap as a
   // ghost. Input logs are public by design — they ARE the leaderboard entry.
   if (improved) {
-    await env.LEADERBOARD.put(`log:${trackHashHex}:${pubkeyHex.slice(0, 16)}`, rawBytes.buffer as ArrayBuffer, {
+    await env.LEADERBOARD.put(`log:${eventKey(trackHashHex)}:${pubkeyHex.slice(0, 16)}`, rawBytes.buffer as ArrayBuffer, {
       expirationTtl: 30 * 24 * 3600,
     });
   }

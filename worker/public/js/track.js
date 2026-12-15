@@ -68,6 +68,54 @@ export function fnv1a64(bytes) {
 
 const v3 = (a) => new THREE.Vector3(a[0], a[1], a[2]);
 
+const roadH = f => 0.005 - 0.025 * f * f;
+
+// One mesh for all the arrows. Each follows the recorded car's first
+// passage through a station, projected onto the asphalt crown.
+export function buildReferenceLine(track, graph, finish = 1) {
+  const pos = [], colors = [];
+  const drive = new THREE.Color(0x4fffea), lift = new THREE.Color(0xffce48);
+  const hard = new THREE.Color(0xff4036);
+  const n = graph.tick.length - 1;
+  const point = new THREE.Vector3(), up = new THREE.Vector3();
+  const side = new THREE.Vector3(), tangent = new THREE.Vector3();
+  const shape = [[-.49,-1], [0,.28], [0,.96], [-.49,-.31], [0,.28], [.49,-1], [.49,-.31], [0,.96]];
+  const indices = [0,1,2, 2,3,0, 4,5,6, 6,7,4];
+  for (let i = 2; i < track.S * finish; i += 2) {
+    const index = Math.max(1, Math.round(i * n / track.S));
+    const c = track.center[i];
+    tangent.fromArray(track.tangent[i]);
+    up.fromArray(track.up[i]);
+    side.crossVectors(up, tangent).normalize();
+    const hw = track.width[i] / 2;
+    const offset = THREE.MathUtils.clamp(side.x * (graph.x[index] - c[0]) +
+      side.z * (graph.z[index] - c[2]), 1 - hw, hw - 1);
+    const color = graph.brake[index] > .32 ? hard : graph.brake[index] > .04 ? lift : drive;
+    for (const j of indices) {
+      const [lateral, ahead] = shape[j];
+      const x = offset + lateral;
+      point.fromArray(c).addScaledVector(side,x).addScaledVector(tangent,ahead)
+        .addScaledVector(up, roadH(x / hw) + .032);
+      pos.push(point.x,point.y,point.z);
+      colors.push(color.r,color.g,color.b);
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.Float32BufferAttribute(pos,3));
+  geometry.setAttribute("color", new THREE.Float32BufferAttribute(colors,3));
+  const material = new THREE.MeshBasicMaterial({
+    side:THREE.DoubleSide, vertexColors:true, transparent:true, opacity:.76,
+    depthWrite:false, toneMapped:false, polygonOffset:true, polygonOffsetFactor:-2, polygonOffsetUnits:-3,
+  });
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.name = "Reference line";
+  mesh.userData.showAhead = progress => {
+    const first = Math.max(0, Math.floor(progress * track.S / 2)) * indices.length;
+    geometry.setDrawRange(first, Math.max(0, Math.min(26 * indices.length, pos.length / 3 - first)));
+  };
+  return mesh;
+}
+
 export const KERB_KAPPA = 0.022;
 export const KERB_SMOOTH = 15;
 
@@ -122,7 +170,7 @@ export function circuitGuide(track, kappa = smoothedCurvature(track)) {
     // Include sustained sweepers in route descriptions. A shallow bend is
     // not by itself a braking zone, so keep the stricter board threshold.
     if (peak < 0.007 || angle < 0.30) continue;
-    turns.push({ start, peak, peakIdx, direction });
+    turns.push({ start, end: Math.min(n, start + count), peak, peakIdx, direction });
 
     if (peak < 0.01) continue;
 
@@ -1063,7 +1111,7 @@ export function buildTrackMeshes(track) {
   // ---- High-res 11-row drivable PBR asphalt ribbon (matches physics parabolic crown)
   // aRoadData = (rubber groove, braking intensity, edge marbles, line offset in m).
   const ROWS = [-1, -0.86, -0.68, -0.48, -0.25, 0, 0.25, 0.48, 0.68, 0.86, 1];
-  const roadH = (f) => 0.005 - 0.025 * f * f;
+
   const R = ROWS.length;
   // Duplicate the first cross section at the end. Wrapping the last triangle
   // directly to UV zero compresses every texture repeat onto the finish line.

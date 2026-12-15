@@ -58,18 +58,20 @@
   <section id="event">
     <div class="eyeline"><svg class="icon"><use href="#flag"/></svg><span id="series">Weekly circuit</span>
       <button id="pickCircuit" hidden>Circuits <svg class="icon"><use href="#next"/></svg></button>
+      <button id="watchGuide" hidden><svg viewBox="0 0 12 14" aria-hidden="true"><path fill="currentColor" d="M1 1v12l10-6z"/></svg>Guide lap</button>
     </div>
     <h1 id="trackName"></h1>
     <div id="stats"><span id="distance"></span><span id="turns"></span><span id="gates"></span></div>
     <svg id="layout" viewBox="0 0 255 164" role="img" aria-label="Circuit layout and split points">
       <path id="course"/><path id="firstSector"/><g id="markers"></g>
     </svg>
-    <div id="pbLine"><svg class="icon"><use href="#clock"/></svg>Personal best <b id="gridBest">—</b></div>
+    <div id="pbLine"><svg class="icon"><use href="#clock"/></svg>Personal best <b id="gridBest">—</b><button id="watchBest" hidden>Watch</button></div>
   </section>
   <section id="board" hidden>
     <h2 class="caps">Standings</h2>
     <ol id="entries"><li class="sub">Loading times…</li></ol>
     <p id="ghostHelp">Select a driver to race their ghost.</p>
+    <button id="watchRecord" hidden>Watch best lap</button>
     <button id="ownGhost">Use personal best</button>
   </section>
   <div id="vehicle">
@@ -129,13 +131,44 @@
     <button data-key="KeyS">Brake</button><button data-key="KeyW">Gas</button></div>
   <div id="countdown" style="display:none"></div>
 </div>
+<dialog id="preparing" class="panel" aria-labelledby="preparingTitle">
+  <h2 id="preparingTitle">Preparing replay</h2>
+  <progress id="replayProgress" max="1" value="0"></progress>
+  <button id="cancelReplay">Cancel</button>
+</dialog>
+<section id="review" aria-label="Lap replay" hidden>
+  <div id="reviewLabel">
+    <span><i></i>Replay</span><b id="replayName"></b>
+  </div>
+  <div id="reviewActions">
+    <button id="practiceTurn" title="Practice this turn from the replay approach">Drive T1</button>
+    <button id="raceRecording">Race ghost</button>
+    <button id="leaveReview">Exit replay</button>
+  </div>
+  <div id="transport">
+    <div class="transportRow">
+      <button id="playRecording" aria-label="Pause replay" title="Play or pause (Space)"><svg viewBox="0 0 16 16"><path id="playGlyph" fill="currentColor"/></svg></button>
+      <span id="playhead"></span><span id="duration"></span>
+      <span class="spacer"></span>
+      <select id="reviewRate" aria-label="Playback speed">
+        <option value=".25">¼×</option><option value=".5">½×</option><option value="1" selected>1×</option><option value="2">2×</option>
+      </select>
+      <select id="reviewTurn" aria-label="Jump to corner"></select>
+      <button id="reviewCamera" aria-label="Change replay camera" title="Change camera (C)"><svg class="icon"><use href="#lens"/></svg><span></span></button>
+    </div>
+    <div id="scrub">
+      <div id="replayGates"></div>
+      <input type="range" id="replaySeek" min="0" max="1" step="1" value="0" aria-label="Seek in replay">
+    </div>
+  </div>
+</section>
 <div id="status" role="status"><span class="info" id="statusText">Loading circuit…</span></div>
 <dialog id="menu" class="panel">
   <h2 id="verdict">Paused</h2>
   <div id="result"></div>
   <div class="actions">
     <button id="resume" class="primary">Resume</button><button id="again">Restart lap</button>
-    <button id="returnGrid">Leave track</button><button id="export">Export CSV</button>
+    <button id="returnGrid">Leave track</button><button id="watchLast" hidden>Watch lap</button><button id="export">Export CSV</button>
   </div>
   <p id="response" role="status"></p>
 </dialog>
@@ -161,6 +194,7 @@
   <div class="row"><label for="virtualWheel">Virtual wheel</label><input type="checkbox" id="virtualWheel" checked><span class="sub">Show steering wheel and hands in cockpit view</span></div>
   <div class="row"><label for="cameraLock">Stable view</label><input type="checkbox" id="cameraLock" checked><span class="sub">Fixed field of view and reduced head motion</span></div>
   <div class="row"><label for="showTelemetry">Telemetry</label><input type="checkbox" id="showTelemetry"><span class="sub">Live input traces and G-force meter</span></div>
+  <div class="row"><label for="drivingLine">Ghost line</label><input type="checkbox" id="drivingLine"><span class="sub">V · Follow the reference. Amber and red show braking.</span></div>
   <div class="row"><label for="showGhost">Ghost car</label><input type="checkbox" id="showGhost" checked><span class="sub">White pedal ticks compare inputs at the same distance.</span></div>
   <div class="row"><label for="units">Speed</label><select id="units"><option value="km/h">km/h</option><option value="mph">mph</option></select><span class="sub">Rain and lighting are visual only.</span></div>
   <hr>

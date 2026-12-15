@@ -17,7 +17,7 @@ With Node.js 20 or newer and a WebGL 2 browser, double-click **Play Practice.cmd
 node tools/practice.mjs --open
 ```
 
-The launcher serves only on the loopback interface. When both `worker/assets/track.bin` and `worker/assets/sim.wasm` are present, practice works offline. A clean checkout fetches both from the public referee at startup. Practice does not upload laps or require a Cloudflare account. Personal bests belong to a browser profile, port and circuit. Keep the same port when returning to a previous lap.
+Practice works offline from a clean checkout. The launcher listens only on your computer and never submits laps. It uses the included `assets/practice/ar01.wasm` and Summit Crest from week 902651. If both `worker/assets/track.bin` and `worker/assets/sim.wasm` are staged, it uses those instead. To keep racing a saved personal best, use the same browser profile, port, circuit and physics build.
 
 Choose **Drive**, press **Enter**, or apply throttle. Use **W/S** to accelerate and brake, **A/D** to steer, **C** for the camera, **I** for setup, **Esc** for the session menu and **R** to restart. Touch controls appear on coarse-pointer devices. Setup includes cockpit field of view, render scale, metric or imperial speed, a fixed lens, and controls for telemetry, assists and ghost visibility.
 
@@ -27,13 +27,23 @@ Choose **Drive**, press **Enter**, or apply throttle. Use **W/S** to accelerate 
 
 ### Choose a practice circuit
 
-**Circuits** opens the local practice layouts. Falcon Park is a 1.876 km clockwise club circuit with a tight double hairpin. Copper Ridge is a 4.159 km counterclockwise layout with a long straight and flowing esses. The middle option uses the staged weekly track. Each layout has a separate personal best, splits and ghost. Practice allows five minutes per lap. The weekly referee retains its three-minute limit.
+**Circuits** opens the local practice layouts. Falcon Park is a 1.876 km clockwise club circuit with a tight double hairpin. Copper Ridge is a 4.159 km counterclockwise layout with a long straight and flowing esses. The middle option uses Summit Crest or the staged weekly track. Each layout has a separate personal best, splits and ghost. Practice allows five minutes per lap. The weekly referee retains its three-minute limit.
 
 Use `python trackgen/generate_practice.py` to rebuild the two fixed circuits and `python trackgen/test_practice.py` to verify geometry and clearance. With `worker/assets/sim.wasm` present, the test also drives both laps and checks their replay hashes.
 
 | Practice circuit selection | Copper Ridge with the virtual wheel hidden |
 |---|---|
 | ![Three practice layouts](docs/assets/practice-circuits.jpg) | ![Physical rig cockpit view](docs/assets/copper-ridge-cockpit.jpg) |
+
+### Learn a turn
+
+1. Choose **Guide lap** on the practice grid. The AR-01 drives a full demonstration in a separate simulation. Use **Corner** to jump to an approach, **Space** to pause, **←/→** to skip five seconds and **C** to change cameras. Slow the replay to ¼ speed to see when the driver releases the brakes.
+2. Select **Drive T8** for turn eight, for example. Take over 2.5 seconds before the bend where the approach allows. The timer ends 60 metres past the bend or at the finish line. **R** restores the same speed, gear, tire temperatures and suspension state. Attempts stay separate from lap records.
+3. Choose **Race ghost** in the replay to run a full lap. **V** toggles arrows along the reference path. Amber and red show light and heavy braking. After finishing, click a turn in **Time lost by turn** to inspect the approach. These gaps include the adjoining straights, divided halfway between apexes.
+
+| Guide lap | Turn eight practice |
+|---|---|
+| ![Seeking the approach to turn two](docs/assets/apex-replay.jpg) | ![Reference path on the approach to turn eight](docs/assets/apex-turn.jpg) |
 
 ### Calibrate a wheel and pedals
 
@@ -50,7 +60,7 @@ The white ticks on the pedal bars show reference inputs at the same distance. Hi
 
 The CSV separates `ffb_nm` (simulated steering torque) from `ffb_command` (last signed normalized output) and `ffb_saturated` (demand reached full scale). Both output fields are blank without a connected device. Positive steering wheel degrees mean left. Each tire has separate slip angle, slip ratio, temperature and suspension compression channels.
 
-Run `node tools/vehicle_benchmark.mjs` with a staged local WASM to test acceleration and six fixed braking pressures on the week-902651 grid straight. The tool checks tire clearance, rejects damage and verifies fresh-instance replay equality.
+Run `node tools/vehicle_benchmark.mjs` to test acceleration and six fixed braking pressures on the week-902651 grid straight. The tool uses the staged kernel when available and falls back to the bundled practice build. It checks tire clearance, rejects damage and verifies fresh-instance replay equality.
 
 ![Comparing speed and brake pressure against a saved lap](docs/assets/apex-analysis.jpg)
 

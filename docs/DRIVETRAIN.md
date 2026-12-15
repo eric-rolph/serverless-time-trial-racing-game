@@ -65,7 +65,7 @@ It deploys together with a track rotation so the leaderboard cut is clean.
   pedal and fronts never can — snap oversteer built into every stop).
   Verify stopping distance stays within ±10% of current.
 - **Tire load sensitivity**: μ_s(Fz) = μ_s0 · (1 − k_load·(Fz−Fz0)/Fz0),
-  k_load ≈ 0.07, clamped to [0.7, 1.15]·μ_s0. Lateral load transfer now
+  k_load ≈ 0.19, clamped to [0.7, 1.15]·μ_s0. Lateral load transfer now
   costs an axle grip, which makes roll stiffness a real balance lever.
 - **Anti-roll bars**: add ARB rates (front/rear) to kTuning acting on the
   suspension's roll moment distribution — now meaningful thanks to load

@@ -115,13 +115,13 @@ int main( void )
 	run_ticks( 800, 0, 65535, 0, 0 ); // get moving straight
 	float fx_before, fz_before;
 	heading( s, &fx_before, &fz_before );
-	run_ticks( 400, 20000, 39321, 0, 0 ); // steer right 1 s
+	run_ticks( 400, 20000, 39321, 0, 0 ); // steer left 1 s
 	float fx_after, fz_after;
 	heading( s, &fx_after, &fz_after );
 	// Signed turn angle about +Y: cross(before, after).y = fz_before*fx_after - fx_before*fz_after
 	float turn = fz_before * fx_after - fx_before * fz_after;
 	printf( "turn cross-product after 1 s of steering: %.3f\n", (double)turn );
-	CHECK( fabsf( turn ) > 0.05f, "steering yaws the chassis" );
+	CHECK( turn > 0.05f, "positive steering yaws the chassis left" );
 	// Steer angle now includes kinematic toe (docs/SUSPENSION.md §2): front
 	// runs 0.05 deg toe-out (~0.9 mrad per side), the rear 0.15 deg toe-in
 	// plus bump toe — so the front check tolerates the toe offset and the

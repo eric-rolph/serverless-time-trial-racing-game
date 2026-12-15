@@ -12,6 +12,7 @@ export class Sim {
     if (!cachedModule) {
       const resp = await fetch("/api/sim/current");
       if (!resp.ok) throw new Error(`sim fetch failed: ${resp.status}`);
+      Sim.build = resp.headers.get("x-sim-hash") ?? "legacy";
       // Streaming compile overlaps download and compilation, but the engine
       // requires content-type application/wasm. Branch BEFORE touching the
       // body — a Response body is single-use.
@@ -86,7 +87,11 @@ export class Sim {
   state() {
     const dv = new DataView(this.e.memory.buffer, this.e.sim_state_ptr(), 200);
     this._stateFlip ^= 1;
-    const s = this._stateBufs[this._stateFlip];
+    return Sim.readFrame(dv, this._stateBufs[this._stateFlip]);
+  }
+
+  /** Decode a recorded snapshot without mutating a live WASM instance. */
+  static readFrame(dv, s) {
     s.tick = dv.getUint32(0, true);
     const p = s.pos;
     p[0] = dv.getFloat32(4, true); p[1] = dv.getFloat32(8, true); p[2] = dv.getFloat32(12, true);

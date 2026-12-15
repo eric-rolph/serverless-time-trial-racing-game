@@ -35,6 +35,21 @@ travel along the strut axis (chassis-local −Y at the hardpoint):
   bump toe `+0.10°` per 25 mm on the rear only (toe-in under load = stability).
 - Toe adds to each wheel's steer angle (mind left/right sign); camber feeds §3.
 
+### Wheel sides
+
+The chassis faces +Z with +Y up. The left axis is `up × forward = +X`.
+Wheel slots retain their original hardpoints in FR, FL, RR, RL order.
+Let `s` denote the sign of the local hub X coordinate. A positive steering
+angle turns left. The wheel receives `−s · toe_in` so the leading edge
+moves inward for positive toe. Negative camber inclines the top of each
+wheel inward through `γ = chassis_lean + s · camber`.
+
+At the front axle, the kingpin scrub term in the rack demand is
+`s · Fx · scrub_radius` before division by the steering ratio. Equal forces
+on both sides cancel. Unequal forces leave a signed contribution.
+The suspension test reverses longitudinal slip on one tire at a time to
+isolate this contribution from the lateral trail term.
+
 ## 3. Camber thrust in the brush model
 
 Camber acts as an equivalent lateral slip contribution at the patch:
@@ -44,6 +59,22 @@ banking included via the contact-basis projection). It flows through the same
 bristle adhesion/sliding split — thrust saturates with everything else, no
 bolt-on force. Sign such that negative camber on the outside wheel adds grip
 INTO the corner.
+
+### Load transfer calibration
+
+Correcting the side signs raised the 60 m skidpad result to 1.144 g.
+Reducing the camber coefficient to 0.3 raised it further to 1.158 g.
+The current calibration retains the 0.6 coefficient and uses
+`k_load = 0.19` in the load sensitivity model in DRIVETRAIN.md §5.
+At 3,500 N the load factor is still exactly 1. At 2,000 N and 5,000 N
+the factors are about 1.081 and 0.919. The warm tire sweep yields a
+combined peak of 7,703 N across the latter pair versus 7,980 N under
+equal loads, a 3.5% reduction. These are model measurements.
+
+The native skidpad harness measured 1.090 g with the front axle slipping
+4.09° more than the rear. The launch harness measured 41.33 m to stop from
+29 m/s. Wheel positions and the state format are unchanged. The new tire
+forces change trajectories, so saved replays need their matching kernel.
 
 ## 4. Inertia tensor + CoM from a mass layout
 

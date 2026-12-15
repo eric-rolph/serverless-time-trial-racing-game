@@ -1,0 +1,89 @@
+import { Sim, STATUS, TICK_RATE } from "./sim.js";
+import { gridState } from "./presentation.js";
+
+// Sample every fourth tick during verified replay. A five-minute lap
+// needs at most 7.2 MB. Seeking cannot change the live car or its log.
+const STRIDE = 4;
+const SNAPSHOT = 200;  // SimStateV1
+const BYTES = SNAPSHOT + 40;
+
+export class ReplayTape {
+  constructor(lapTicks, ticks) {
+    this.lapTicks = lapTicks;
+    this.ticks = ticks;
+    this.data = new ArrayBuffer((Math.ceil(lapTicks / STRIDE) + 1) * BYTES);
+    this.prev = Sim._blankState();
+    this.curr = Sim._blankState();
+    this.time = 0;
+    this.rate = 1;
+    this.playing = true;
+  }
+
+  capture(sim, tick, status) {
+    if (tick % STRIDE && tick !== this.lapTicks) return;
+    const offset = Math.ceil(tick / STRIDE) * BYTES;
+    const raw = new Uint8Array(sim.e.memory.buffer, sim.e.sim_state_ptr(), SNAPSHOT);
+    new Uint8Array(this.data, offset, SNAPSHOT).set(raw);
+    const info = new Float32Array(this.data, offset + SNAPSHOT, 10);
+    info[0] = sim.rpm(); info[1] = sim.gear();
+    info[2] = status & STATUS.OFF_TRACK;
+    info[3] = sim.ffbTorque();
+    for (let i = 0; i < 4; ++i) info[4+i] = sim.tireTemp(i);
+    info[8] = sim.damage(0); info[9] = sim.damage(1);
+    // At reset the kernel hasn't written any hub positions yet.
+    if (!tick) {
+      const wheels = gridState(sim).wheels;
+      wheels.forEach(({pos}, i) => new Float32Array(this.data, 56 + i*32, 3).set(pos));
+    }
+  }
+
+  seek(tick) {
+    this.time = Math.max(0, Math.min(this.lapTicks, tick));
+    if (this.time === this.lapTicks) this.playing = false;
+  }
+
+  advance(ms) {
+    if (this.playing) this.seek(this.time + ms * TICK_RATE / 1000 * this.rate);
+    const left = Math.min(Math.floor(this.time / STRIDE), Math.ceil(this.lapTicks / STRIDE) - 1);
+    const right = left + 1;
+    const a = left * STRIDE, b = Math.min(this.lapTicks, right * STRIDE);
+    this.alpha = (this.time - a) / (b - a);
+    Sim.readFrame(new DataView(this.data, left * BYTES, SNAPSHOT), this.prev);
+    Sim.readFrame(new DataView(this.data, right * BYTES, SNAPSHOT), this.curr);
+    const at = this.alpha < .5 ? left : right;
+    this.info = new Float32Array(this.data, at * BYTES + SNAPSHOT, 10);
+    const o = Math.max(0, Math.ceil(this.time) - 1) * 8;
+    this.steer = this.time ? this.ticks.getInt16(o, true) / 32767 : 0;
+    this.throttle = this.time ? this.ticks.getUint16(o+2, true) / 65535 : 0;
+    this.brake = this.time ? this.ticks.getUint16(o+4, true) / 65535 : 0;
+    this.offTrack = !!this.info[2];
+  }
+
+  rpm() { return this.info[0]; }
+  gear() { return this.info[1]; }
+  tireTemp(i) { return this.info[4+i]; }
+  damage(i) { return this.info[8+i]; }
+  ffbTorque() { return this.info[3]; }
+}
+
+// Divide the lap halfway between consecutive apexes. Every tick belongs
+// to just one interval so segment gaps add back to the full lap delta.
+export function cornerSplits(graph, reference, guide) {
+  const n = graph.tick.length - 1;
+  const turns = guide.turns;
+  let start = 0;
+  return turns.map((turn, i) => {
+    const next = turns[i+1];
+    const apex = guide.distance[turn.peakIdx];
+    const end = next ? Math.round(n * (apex + guide.distance[next.peakIdx]) / (2 * guide.length)) : n;
+    const elapsed = g => g.tick[end] - g.tick[start];
+    const split = {
+      number: i+1, direction: turn.direction > 0 ? "Right" : "Left",
+      time: elapsed(graph) / TICK_RATE,
+      delta: reference ? (elapsed(graph) - elapsed(reference)) / TICK_RATE : null,
+      tick: Math.max(0, graph.tick[Math.round(n * apex / guide.length)] - 3 * TICK_RATE),
+    };
+    start = end;
+    return split;
+  });
+}

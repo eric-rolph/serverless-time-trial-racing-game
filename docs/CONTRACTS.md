@@ -81,7 +81,7 @@ sim_gear() -> i32                         // ABI 1.4: engaged gear, 0 = reverse,
 | 192    | u32       | checkpoint mask |
 | 196    | u32       | lap_time_ticks (valid on completion) |
 
-**Driver-relative wheel labels.** The two front hubs precede the two rear hubs. In the published week-902651 WASM the actual order is FR, FL, RR, RL. Local +X points left when looking along +Z with +Y up. The browser projects the front axle onto that axis to label the HUD and CSV. Keep raw state, temperature and replay slots in their original order. The suspension source uses the opposite left/right convention for toe and camber mirroring. Check those signs and split-grip rack response before changing the physics version, as a change affects replay hashes.
+**Driver-relative wheel labels.** The two front hubs precede the two rear hubs. The ABI order is FR, FL, RR, RL. Local +X points left when looking along +Z with +Y up. The browser projects the front axle onto that axis to label the HUD and CSV. Keep raw state, temperature and replay slots in their original order. Toe, camber and split-grip rack torque now follow this same convention. The correction changes replay hashes, so record keys include the physics build.
 
 Total size: 200 bytes. The client copies this out every tick and keeps
 previous+current for α-interpolation.
@@ -189,12 +189,14 @@ validation still bounds). Flags are stored with the leaderboard entry for audit.
 
 ## 7. Leaderboard (Cloudflare KV, binding `LEADERBOARD`)
 
-- Entry: `lb:{track_hash_hex}:{lap_ticks zero-padded to 8}:{pubkey_hex[:16]}`
+- The event key is `{track_hash_hex}-{sim_hash_hex}` on the current referee. The `x-event-hash` header identifies the active key for queued replay validation. Older track-only records stay separate.
+- Entry: `lb:{event}:{lap_ticks zero-padded to 8}:{pubkey_hex[:16]}`
   → JSON `{ pubkey, name, ticks, ms, submittedAt, flags }`
   KV list is lexicographic ⇒ prefix scan returns ascending lap times for free.
-- Personal best: `best:{track_hash_hex}:{pubkey_hex}` → ticks. New entry written
+- Personal best: `best:{event}:{pubkey_hex}` → ticks. New entry written
   only on improvement; the superseded `lb:` key is deleted.
-- `GET /api/leaderboard?track=<hex>` → top 100 JSON.
+- Replay input is stored at `log:{event}:{pubkey_hex[:16]}`.
+- `GET /api/leaderboard?track=<hex>` → top 100 JSON with track and simulation hashes.
 - `GET /api/track/current` → active track.bin (binary) + `x-track-hash` header.
 
 ## 8. Track data: `TRK1` (little-endian)
