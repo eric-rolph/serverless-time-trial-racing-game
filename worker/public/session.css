@@ -196,7 +196,14 @@ kbd { font: 600 12px "Titillium Web"; color:#dee7f5; padding:1px 5px; border:var
 .pedal b { display:block; height:100%; background:var(--delta-pb); transform-origin:left }
 #braking { background:#ff594f }
 .pedal em { position:absolute; height:12px; top:-3px; width:2px; background:white; box-shadow:0 0 3px black }
-#telemetryWrap { bottom:210px; right:18px; filter:drop-shadow(0 2px 6px #000) }
+#telemetryCanvas { display:block; width:310px; height:112px; background:linear-gradient(115deg,#070d19ef,#0b1421d9); border-radius:5px; padding:0 5px 4px; box-sizing:content-box }
+#telemetryWrap { bottom:187px; right:20px }
+#timing,#hud { background:linear-gradient(110deg,#070d18f2,#0b1421d9) }
+#gear { font-size:55px }
+#rpmFill { background:linear-gradient(90deg,#55e2ce 0% 54%,#ffd066 70% 83%,#ff5649 90%); background-size:190px 100% }
+#sectors .sector.current { background:linear-gradient(90deg,var(--accent) var(--sectorPct),#ffffff25 var(--sectorPct)) }
+
+#minimap { width:220px; height:220px }
 #map { bottom:10px; left:10px; filter:drop-shadow(0 1px 4px #000) }
 #tireTemps { pointer-events:auto; bottom:226px }
 #contactForces { left:20px; bottom:238px; width:212px; height:124px; background:linear-gradient(120deg,#080e1cf0,#0c1220cf); border-radius:5px }
@@ -383,23 +390,58 @@ kbd { font: 600 12px "Titillium Web"; color:#dee7f5; padding:1px 5px; border:var
 #pickCircuit { border:1px solid #ffffff4d; border-radius:4px; padding:4px 9px; text-transform:uppercase; letter-spacing:.08em; font-size:11px; font-weight:700; background:#111925a3; gap:6px }
 #pickCircuit:hover { background:#2c3747 }
 #pickCircuit svg { width:13px; height:13px; color:white; transform:rotate(90deg) }
-#circuitList { margin:16px 0; display:grid; gap:9px }
-#circuits .route { display:grid; grid-template-columns:23% 1fr 20px; gap:15px; align-items:center; padding:16px; text-align:left; line-height:1.2; color:white; background:#1b2432 }
-#circuits .route[aria-current] { border-color:var(--accent); background:#152d35 }
-#circuits .route[aria-current] strong, #circuits .route[aria-current] path { color:var(--accent) }
-.route svg { width:100%; height:60px }
-.route path { stroke:currentColor; stroke-width:6; fill:none; stroke-linejoin:round }
-.route b { display:block; font:italic 800 25px Barlow,sans-serif; text-transform:uppercase }
-.route small, #circuits p { display:block; margin:4px 0 0; font-size:13px; font-weight:500; color:var(--muted) }
-.route strong { text-align:right; font-size:22px }
+#circuits { width:min(1120px,94vw); padding:clamp(16px,2vw,32px) }
+#circuits .panelTitle h2 { font-size:clamp(34px,4vw,54px) }
+#circuitList { margin:22px 0; display:grid; gap:clamp(9px,1.2vw,22px); grid-template-columns:repeat(3,1fr) }
+#circuits .route { display:grid; grid-template-columns:1fr 34%; grid-template-rows:auto 1fr auto; gap:0; align-items:center; padding:0; text-align:left; line-height:1.2; color:white; background:#192334; overflow:hidden; position:relative; border-radius:6px }
+#circuits .route:hover { border-color:white; background:#243249; filter:none }
+#circuits .route[aria-current] { border-color:var(--accent); background:linear-gradient(135deg,#1d3145,#132531) }
+.route img { width:100%; height:auto; aspect-ratio:5/3; grid-column:1/-1; object-fit:cover; display:block }
+.route .venue { padding:16px 0 16px 18px }
+.route b,.route em,.route small { display:block }
+.route b { font:italic 800 clamp(24px,2.25vw,36px)/1.1 Barlow,sans-serif; text-transform:uppercase; margin:5px 0 }
+.route em,.route[aria-current] strong { font:700 12px "Titillium Web"; text-transform:uppercase; letter-spacing:.12em }
+.route em { color:#acc0d8 }
+.route small,#circuits p { margin:0; font-size:15px; color:var(--muted) }
+.route strong { position:absolute; right:10px; top:10px; font-size:23px; color:white; border-radius:3px; padding:0 9px; background:#081220d4 }
+.route[aria-current] strong { color:#081622; background:var(--accent); padding:5px 10px }
+.route .plan { width:86%; height:72px; margin-right:14%; filter:drop-shadow(0 2px 2px #0008) }
+.route .plan path { stroke:currentColor; stroke-width:7; fill:none; stroke-linejoin:round }
+.route[aria-current] .plan,.route[aria-current] .profile { color:var(--accent) }
+.route .profile { grid-column:1/-1; margin:0 18px; padding:9px 0 12px; border-top:var(--rule); color:#96a9be }
+.profile svg { width:100%; height:34px; display:block }
+.profile path { stroke:currentColor; stroke-width:1.4; fill:currentColor; fill-opacity:.17; vector-effect:non-scaling-stroke }
+.profile span { display:block; text-align:right; margin-top:6px; font-size:13px; font-weight:600 }
+@media(max-width:940px) {
+  .route .venue { padding:10px }
+  .route b { font-size:21px }
+  .route small,.route .profile span { font-size:12px }
+}
+@media(max-width:760px),(max-height:540px) {
+  #circuits { width:min(610px,96vw); padding:14px }
+  #circuitList { grid-template-columns:1fr; margin:12px 0 }
+  #circuits .route { grid-template-columns:31% 1fr 20%; grid-template-rows:auto; min-height:90px }
+  .route img { grid-column:auto; height:100%; position:absolute; inset:0; width:31% }
+  .route .venue { grid-column:2; padding:10px 0 10px 12px }
+  .route .profile { display:none }
+  .route .plan { height:45px }
+  .route strong { display:none }
+  .route[aria-current] strong { display:block; top:auto; left:0; bottom:0; right:auto; font-size:10px; padding:2px 5px }
+  #circuits p { font-size:13px }
+}
+@media(max-height:450px) {
+  #circuits { padding:9px 14px }
+  #circuits .route { min-height:66px }
+  .route .venue { padding:4px 12px }
+  .route .venue em { display:none }
+  .route b { margin:0 0 3px }
+  #circuitList { margin:8px 0; gap:5px }
+}
 #config .row input[type=range] { flex:1 }
 #config output { width:56px; font:600 11px var(--mono); text-align:right; color:var(--accent) }
 #config #calMsg { color:var(--accent); font-size:14px }
 #config #saveStop { background:var(--accent); color:#101621; font-weight:700 }
 @media(max-width:520px){
-  #circuits .route { gap:9px; padding:10px; grid-template-columns:22% 1fr 15px }
-  .route b { font-size:20px }
-  .route small { font-size:11px }
   #pickCircuit { font-size:10px; padding:4px 5px; gap:3px }
   #series { font-size:10px }
   .eyeline { gap:6px }
@@ -498,3 +540,170 @@ kbd { font: 600 12px "Titillium Web"; color:#dee7f5; padding:1px 5px; border:var
   #menu:has(#watchLast:not([hidden])) .actions button { padding-inline:3px; font-size:13px }
 }
 @media(max-width:355px) { #reviewActions button { font-size:12px; padding-inline:6px } #reviewLabel { padding-inline:6px } }
+
+/* Leave the mirrors clear in a short cockpit. */
+@media(max-height:550px) and (orientation:landscape) {
+  #race.cockpit #telemetryWrap { top:66px; bottom:auto; transform-origin:top right; transform:scale(.52); translate:none }
+  .reviewing #race.cockpit #map { top:52px; bottom:auto; translate:none; transform-origin:top left; transform:scale(.55) }
+  .reviewing #race.cockpit #hud { top:52px; bottom:auto; translate:none; transform-origin:top right; transform:scale(.55) }
+}
+@media(max-height:370px) and (orientation:landscape) {
+  #race.cockpit #telemetryWrap { display:none }
+  .reviewing #race.cockpit #map { transform:scale(.45) }
+  .reviewing #race.cockpit #hud { transform:scale(.48) }
+}
+@media(max-width:759px) and (orientation:portrait) {
+  .reviewing #race #hud { transform:none; bottom:8px }
+  .reviewing #race #map { translate:none; top:63px; transform-origin:top left }
+}
+
+/* Showroom and replay photography */
+#grid, #studio { touch-action:none; cursor:grab }
+#grid.rotating, #studio.rotating { cursor:grabbing }
+#grid > *, #studio > * { cursor:default }
+#grid button, #studio button { cursor:pointer }
+#reviewActions #takePhoto { gap:7px }
+#takePhoto svg { width:19px; height:19px }
+.photographing :is(#race,#review,#status) { display:none!important }
+#studio { position:fixed; inset:0; user-select:none; --inset:clamp(12px,2.8vh,40px) }
+#studio.clean > * { display:none }
+#studio.clean { cursor:none }
+#studio button { padding:8px 16px; font-weight:700; font-size:15px; border-radius:4px; background:#0b1321ed; border:var(--rule) }
+#studio button:hover { background:#293445 }
+#studio #savePhoto { background:var(--red); border:0 }
+#studio #savePhoto:hover { background:#fd5447 }
+.photoTop { position:absolute; top:var(--inset); inset-inline:var(--inset); display:flex; gap:8px; pointer-events:none }
+.photoTop button { pointer-events:auto }
+#backToReplay { margin-right:auto }
+#backToReplay svg { transform:rotate(180deg) }
+.photoBar { position:absolute; bottom:var(--inset); width:min(980px,95vw); left:50%; transform:translateX(-50%); display:flex; align-items:center; gap:clamp(14px,2.2vw,36px); background:#08101eeb; border:var(--rule); border-radius:6px; padding:16px 24px; backdrop-filter:blur(16px) }
+.photoBar b { display:block; font:italic 800 25px/1 Barlow; text-transform:uppercase }
+.photoBar small { font-size:14px; color:#c8d0dd }
+.photoBar label { flex:1; font-size:15px; font-weight:700; min-width:0 }
+.photoBar input { display:block; width:100%; margin:7px 0 0 }
+.photoBar output { float:right; font:700 13px/1.7 var(--mono); color:var(--accent) }
+@media(max-width:850px) {
+  .photoBar { padding:9px 14px; gap:12px }
+  .photoBar > div, #takePhoto span { display:none }
+  #studio button { padding:6px 9px; font-size:13px }
+  #reviewActions #takePhoto { padding-inline:9px }
+}
+@media(max-width:620px) {
+  .photoBar { display:grid; grid-template-columns:1fr 1fr; gap:6px 16px }
+  .photoBar label { font-size:13px }
+  .photoBar input { margin-top:1px }
+  #resetPhoto { grid-column:span 2 }
+}
+
+
+/* Boot and track selection */
+#splash { display:none }
+.loading #splash { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:5vh; position:fixed; inset:0; padding-bottom:9vh; background:linear-gradient(129deg,transparent 34%,#ffffff03 34% 40%,transparent 40% 42%,#ffffff03 42% 48%,transparent 48%),radial-gradient(ellipse at 50% 70%,#253147,#0b111d 52%,#070a11 87%) }
+#splash svg { width:min(54vw,380px) }
+#loadStages { display:flex; gap:5px; width:min(54vw,380px); transform:skewX(-27deg) }
+#loadStages i { flex:1; height:4px; background:#495163 }
+#loadStages .lit { background:var(--red); box-shadow:0 0 12px #ff43375e }
+.loading #status { top:calc(50% + min(8vw,60px)); background:transparent; width:max-content; max-width:90vw; color:#d1d9e7; font-weight:600; font-size:16px }
+#layout #courseBed { stroke:#090e1d; stroke-width:8 }
+#layout #course { stroke:#f4f8ff; stroke-width:4 }
+.orbitHint { display:flex; gap:8px; align-items:center; padding-right:8px; font-weight:600; color:#eef3fa; font-size:14px }
+.orbitHint svg { width:28px; height:20px; stroke:currentColor; fill:none; stroke-width:1.6 }
+#grid.rotating .orbitHint { color:var(--accent) }
+@media(min-width:970px) and (min-height:560px) {
+  #pickCircuit,#watchGuide,#watchBest { min-height:34px; font-size:clamp(12px,.87vw,16px); padding-inline:12px }
+  #series { font-size:clamp(12px,.87vw,16px) }
+  .switch button { background:#0d1522ab; width:44px; height:44px }
+  #vehicle { bottom:calc(var(--dock) + 2.45vh) }
+}
+@media(max-width:969px),(max-height:559px) { .orbitHint { display:none } }
+
+/* Session menus */
+.panel { background:linear-gradient(155deg,#1a2638,#0c1320 52%); box-shadow:0 12px 80px #01040b69; border-radius:7px }
+.panel::backdrop { background:#0309128c; backdrop-filter:blur(9px) }
+.panelTitle button { font-size:18px!important; width:36px; height:36px }
+.sessionContext { text-transform:uppercase; font-weight:700; font-size:13px; color:#b7c6d9; letter-spacing:.1em; margin-bottom:10px }
+#menu { padding:clamp(18px,3vh,34px) clamp(16px,2.4vw,35px) }
+#verdict { font-size:clamp(36px,6.4vh,64px) }
+#sessionClock { display:flex; align-items:center; justify-content:space-between; border-block:var(--rule); margin:22px 0; padding:13px 0; font-weight:600; font-size:17px }
+#sessionClock time { font:700 23px var(--mono); color:var(--accent) }
+#menu .actions button { min-height:41px; font-size:16px; font-weight:700 }
+#menu .actions .primary { font-size:23px }
+#menu .actions #resume:not([hidden]) { grid-column:1/-1; min-height:50px }
+#menu:has(#resume:not([hidden])) .actions:not(:has(#export[hidden])) { grid-template-columns:repeat(3,1fr) }
+#board:has(#recordContext:not([hidden])) { padding:22px; width:min(420px,35vw); background:linear-gradient(110deg,#081121ed,#0c1424aa); border-left:3px solid var(--red); backdrop-filter:blur(18px) }
+#recordContext:not([hidden]) + h2 { font-size:clamp(30px,3.2vw,54px) }
+#entries li b { margin-left:auto; font:700 16px var(--mono) }
+#entries li:first-child b { font-size:21px; color:var(--accent) }
+#studyCircuit,#watchRecord { border:var(--rule); border-radius:4px; padding:9px 16px; background:#15333d; color:var(--accent); font-size:16px }
+#studyCircuit:hover,#watchRecord:hover { background:#244d5a }
+@media(max-width:759px) and (orientation:portrait) {
+  #board:has(#recordContext:not([hidden])) { width:92vw; background:#0c1424ed }
+}
+@media(max-height:620px) {
+  #sessionClock { margin:10px 0; padding:5px 0 }
+  #menu .actions button:not(.primary) { font-size:13px; padding-inline:4px }
+  #menu .actions { margin-top:8px }
+  #entries li { padding-block:5px }
+}
+
+/* Keep calibration and feedback widgets mounted while switching tabs. */
+#config { padding:0; width:min(730px,95vw); overflow:hidden; height:min(685px,92dvh) }
+#config[open] { display:flex; flex-direction:column }
+#config .panelTitle { padding:19px 26px 15px }
+#config .panelTitle h2 { font-size:42px }
+#settingsTabs { display:grid; grid-template-columns:repeat(4,1fr); background:#0a111e91; border-block:var(--rule) }
+#settingsTabs button { padding:11px 4px; color:#c6d0de; border:none; background:none; border-radius:0; font-size:16px; font-weight:700; position:relative }
+#settingsTabs button:hover { background:#ffffff0b }
+#settingsTabs button[aria-selected=true] { color:white; background:linear-gradient(0deg,#ff41341c,transparent) }
+#settingsTabs button[aria-selected=true]::after { content:""; position:absolute; inset:auto 0 0; height:3px; background:var(--red) }
+#settingsTabs button:focus-visible { outline-offset:-3px }
+#setupBody { flex:1; overflow:auto; padding:4px 26px 20px; scrollbar-color:#4a5b70 transparent }
+#setupBody h3 { margin:21px 0 6px; color:var(--accent); font-size:13px }
+#setupBody .row { gap:14px; margin:0; padding:9px 0; border-bottom:1px solid #ffffff14; font-size:16px; font-weight:600 }
+#setupBody .row:empty { display:none }
+#setupBody .row label:not(.chk) { width:116px }
+#setupBody .sub { line-height:1.35; font-size:14px; font-weight:400; text-transform:none; letter-spacing:normal; color:#bfccdc }
+#setupBody h3 .sub { display:block; margin:6px 0 13px }
+#setupBody .chk { display:flex; align-items:center; gap:10px; cursor:pointer; font-size:15px; font-weight:600; color:#f5f8fc }
+#setupBody .assist-grid { gap:14px; margin:16px 0 }
+#setupBody output { font-size:14px; width:64px }
+#setupBody meter { min-width:32px }
+#setupBody input[type=checkbox] { appearance:none; flex:none; width:36px; height:20px; margin:0; padding:2px; background:#364456; border:1px solid #52627a; border-radius:15px; cursor:pointer }
+#setupBody input[type=checkbox]::after { content:""; display:block; width:14px; height:14px; border-radius:50%; background:#becadb }
+#setupBody input[type=checkbox]:checked { background:var(--accent); border-color:var(--accent) }
+#setupBody input[type=checkbox]:checked::after { background:#092028; transform:translateX(16px) }
+#setupBody input:disabled { opacity:.48 }
+#setupFooter { display:flex; justify-content:flex-end; border-top:var(--rule); padding:12px 26px; background:#0c1420 }
+#setupFooter button { background:#303f53; padding:7px 22px; font-size:16px }
+#keys { margin-top:6px; color:#cdd8e6; line-height:2.25 }
+#keys kbd { color:#fff; font:600 13px var(--mono); padding:2px 6px }
+@media(max-width:700px),(max-height:590px) {
+  #config .panelTitle { padding:8px 14px }
+  #config .panelTitle h2 { font-size:30px }
+  #settingsTabs button { font-size:13px; padding:8px 2px; line-height:1.2 }
+  #setupBody { padding:0 14px 14px }
+  #setupBody .row { font-size:14px; gap:8px; flex-wrap:wrap }
+  #setupBody .row label:not(.chk) { width:94px }
+  #setupBody .row > .sub:not(:only-child) { font-size:13px }
+  #setupBody .chk { font-size:14px }
+  #setupFooter { padding:6px 14px }
+  #setupFooter button { font-size:14px; padding:5px 14px }
+}
+@media(max-width:490px) {
+  #setupBody .assist-grid { grid-template-columns:1fr }
+  #displayPanel .row > .sub { width:100% }
+  #setupBody output { font-size:12px; width:52px }
+}
+.cleanView #race .hud,.cleanView #review,.cleanView #status { display:none!important }
+.cleanView #gl { cursor:none }
+#reviewActions #cleanReplay { padding-inline:11px }
+#cleanReplay svg { width:19px; height:19px }
+@media(max-width:660px) {
+  #reviewLabel { display:none }
+  #reviewActions { left:var(--rim); justify-content:flex-end }
+  #reviewActions #cleanReplay { margin-right:auto }
+}
+@media(max-width:360px) {
+  #reviewActions #cleanReplay, #reviewActions #takePhoto { padding-inline:6px }
+  #reviewActions button { padding-inline:5px }
+}

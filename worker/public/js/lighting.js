@@ -344,7 +344,12 @@ void main() {
     skyCol += cloudTint * (wisps * cirrusCover * smoothstep(.025,.26,d.y) * (.48 + .44 * cosPos));
     skyCol = throughClouds(d, skyCol, cosPos, discVis);
   }
-  skyCol = mix(fogColor, skyCol, smoothstep(-.02,.15,d.y));
+  // Under a low ceiling suspended droplets soften the base of the clouds.
+  float ceiling = 0.;
+  #ifndef BAKE_ENV
+  ceiling = smoothstep(.55,.94,cloudCover);
+  #endif
+  skyCol = mix(fogColor, skyCol, smoothstep(-.02,.15 + .115 * ceiling,d.y));
 
   #ifdef BAKE_ENV
   // At paint and puddle level the lower hemisphere is road and the
@@ -542,7 +547,12 @@ export class Lighting {
       depthTest: true,
     });
     this.dome = new THREE.Mesh(new THREE.SphereGeometry(DOME_R, 48, 24), mat);
-    // Shade the sky only where the opaque landscape left depth uncovered.
+    // Solid scenery masks the sky. Under low cloud the distant ridges are
+    // composited into the same sky samples immediately after the dome pass.
+    this._ranges = [];
+    this.scene.traverse(mesh => {
+      if (mesh.userData.setCloudCover) this._ranges.push(mesh.userData.setCloudCover);
+    });
     this.dome.renderOrder = 900;
     this.dome.frustumCulled = false;
     this.scene.add(this.dome);
@@ -814,6 +824,7 @@ export class Lighting {
     U.glowAmount.value = this._f("haze");
     U.discVis.value = this._f("disc");
     U.cloudCover.value = this._f("cloudCover");
+    for (const setCover of this._ranges) setCover(U.cloudCover.value, this.dome.renderOrder);
     U.cirrusCover.value = this._f("cirrusCover");
     U.starVis.value = this._f("stars");
     U.uTime.value = t;

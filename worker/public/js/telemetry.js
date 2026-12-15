@@ -42,8 +42,9 @@ export class TelemetryHUD {
   constructor(canvas) {
     this.canvas = canvas;
     this.ctx = canvas ? canvas.getContext("2d") : null;
-    this.w = canvas?.width ?? 310;
-    this.h = canvas?.height ?? 118;
+    this.w = 310;
+    this.h = 112;
+    this.ctx?.setTransform(canvas.width / this.w, 0, 0, canvas.height / this.h, 0, 0);
     this.visible = true;
 
     this.traceThrottle = new Float32Array(TRACE_LEN);
@@ -287,14 +288,14 @@ export class TelemetryHUD {
     drawSeries(this.traceThrottle, "#37d67a", (v) => gy + gh * (1 - v * 0.96), 1.8);
 
     // Compact legend caption beneath trace
-    ctx.font = '600 9px "JetBrains Mono", monospace';
-    ctx.fillStyle = "rgba(152,162,174,0.85)";
+    ctx.font = '600 10px "JetBrains Mono", monospace';
+    ctx.fillStyle = "#dbe4f0";
     ctx.fillText("THR", gx, gy + gh + 14);
     ctx.fillStyle = "#37d67a"; ctx.fillRect(gx + 22, gy + gh + 8, 8, 3);
-    ctx.fillStyle = "rgba(152,162,174,0.85)";
+    ctx.fillStyle = "#dbe4f0";
     ctx.fillText("BRK", gx + 38, gy + gh + 14);
     ctx.fillStyle = "#ff4b42"; ctx.fillRect(gx + 60, gy + gh + 8, 8, 3);
-    ctx.fillStyle = "rgba(152,162,174,0.85)";
+    ctx.fillStyle = "#dbe4f0";
     ctx.fillText("STR", gx + 76, gy + gh + 14);
     ctx.fillStyle = "#22e0d0"; ctx.fillRect(gx + 98, gy + gh + 8, 8, 3);
 
@@ -317,8 +318,8 @@ export class TelemetryHUD {
       ctx.font = '700 10px "JetBrains Mono", monospace';
       ctx.fillText("LOCK", bx - 1, gy - 3);
     }
-    ctx.fillStyle = "rgba(152,162,174,0.8)";
-    ctx.font = '600 8px "JetBrains Mono", monospace';
+    ctx.fillStyle = "#dbe4f0";
+    ctx.font = '600 9px "JetBrains Mono", monospace';
     ctx.fillText("B", bx + 1, gy + gh + 13);
     ctx.fillText("T", bx + 12, gy + gh + 13);
     ctx.fillText(ffb ? "F" : "–", bx + 23, gy + gh + 13);
@@ -361,7 +362,7 @@ export class TelemetryHUD {
     ctx.beginPath(); ctx.arc(gxDot, gyDot, 3.6, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
 
     // Numeric G readout
-    ctx.font = '600 9.5px "JetBrains Mono", monospace';
+    ctx.font = '600 10px "JetBrains Mono", monospace';
     ctx.fillStyle = "#eef2f6";
     ctx.textAlign = "center";
     ctx.fillText(`${Math.hypot(this.latG, this.lonG).toFixed(2)}G  PK ${this.peakG.toFixed(1)}`, cx, gy + gh + 14);

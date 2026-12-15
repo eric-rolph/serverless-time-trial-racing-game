@@ -3,10 +3,10 @@
 import * as THREE from "../vendor/three.module.js";
 import { cornerPractice, prepareCorner, checkAttempt } from "./corner-practice.js";
 import { guideLap } from "./guide-lap.js";
-import { opportunities, reviewControls } from "./review-controls.js";
+import { opportunities, reviewControls, orbitDrag, photoControls } from "./review-controls.js";
 import { DistanceTrace, lapGraph } from "./trace.js";
 import { describeTrack, practiceOption, sessionPreferences, touchControls, debrief } from "./session.js";
-import { gridState, gridCamera, contactPatch, SHELL_Y } from "./presentation.js";
+import { gridState, gridCamera, contactPatch, photoCamera, broadcastPlan, filmPass, SHELL_Y } from "./presentation.js";
 import { PaceBook, deltaSeconds, referenceAt } from "./pace.js";
 import { Sim, STATUS, DT_MS } from "./sim.js";
 import { parseTrack, buildTrackMeshes, buildReferenceLine, Minimap, fnv1a64 } from "./track.js";
@@ -37,7 +37,14 @@ function setStatus(text, cls = "info") {
 }
 
 // ---------------------------------------------------------------- bootstrap
-setStatus("loading physics + track…");
+function loading(stage, text) {
+  setStatus(text);
+  const steps = $("loadStages").children;
+  for (let i = 0; i < steps.length; i++) steps[i].classList.toggle("lit", i < stage);
+  // Yield so the browser can paint a milestone before generating the meshes.
+  return new Promise(resolve => setTimeout(resolve, 18));
+}
+setStatus("Loading simulation and circuit…");
 // Backstop: any unhandled async failure surfaces on the status line instead of
 // dying silently in the console.
 addEventListener("unhandledrejection", (e) => {
@@ -103,13 +110,16 @@ scene.background = new THREE.Color(0x0e1420); // Lighting owns bg/fog from frame
 scene.fog = new THREE.Fog(0x0e1420, 150, 480);
 const camera = new THREE.PerspectiveCamera(62, 1, 0.1, 2400);
 
+await loading(1, "Laying the track surface…");
 const trackGroup = buildTrackMeshes(track);
 scene.add(trackGroup);
 // Trackside dressing — trees, tire barriers, gantry, brake boards — all
 // seeded from the track hash so placement is deterministic per track.
+await loading(2, "Building the paddock and landscape…");
 const ambience = buildAmbience(track, trackHash);
 scene.add(ambience);
 
+await loading(3, "Preparing the AR-01…");
 const car = buildCar(0xed3b31, 1, false, true); // deformable body for crash denting
 scene.add(car);
 // Cosmetic crash deformation (SOFTBODY.md Phase 1). Only the player car owns a
@@ -132,6 +142,7 @@ const effects = new RaceEffects(scene);
 // shadow-casting key light, hemisphere fill, exposure, and night headlights.
 // Constructed AFTER every scene mesh (car, wheels, track, ambience) so its
 // one-time shadow cast/receive traversal sees them all.
+await loading(4, "Setting up lighting and reflections…");
 const lighting = new Lighting(
   scene,
   car,
@@ -147,6 +158,12 @@ const lighting = new Lighting(
 );
 const updateShadow = contactPatch(scene);
 let angle = 0;
+const orbit = {yaw:0, pitch:0};
+function turnGrid(step) {
+  angle = (angle + step + 3) % 3;
+  orbit.yaw = orbit.pitch = 0;
+}
+orbitDrag($("grid"),orbit,()=>!started && !gridBlocked());
 lighting.override = "golden";
 const postFx = new PostProcessPipeline(renderer, scene, camera);
 let postFxEnabled = localStorage.getItem("sttr-postfx") !== "false";
@@ -306,12 +323,12 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   if (menu.open) menu.close();
   $("result").replaceChildren();
   document.activeElement?.blur();
+  document.body.classList.remove("cleanView");
   document.body.classList.toggle("racing", !grid);
   camera.clearViewOffset();
   started = !grid;
   loadingGhost = false;
   snapLens = true;
-  tvIdx = -1;
   input.resetSmoothing();
   lastThrottle = 0;
   $("countdown").style.display = "none";
@@ -423,7 +440,6 @@ function boardView(visible) {
 function cycleCamera() {
   cameraMode = CAMERA_SEATS[(CAMERA_SEATS.indexOf(cameraMode) + 1) % CAMERA_SEATS.length];
   if (!viewer) localStorage.setItem("sttr-seat", cameraMode);
-  tvIdx = -1;
   snapCamera = true;
   syncOptions();
   snapLens = true;
@@ -472,10 +488,16 @@ config.addEventListener("close", releaseSession);
 function showMenu(reason = "Paused", message = "") {
   if (config.open || menu.open || !started) return;
   holdSession();
+  document.body.classList.remove("cleanView");
   $("resume").hidden = frozen;
   $("watchLast").hidden = true;
   $("export").hidden = !!drill || !telemetry.lastCompletedRows.length && !telemetry.lapRows.length;
   $("verdict").textContent = reason;
+  $("pauseContext").textContent = sessionContext;
+  $("sessionClock").hidden = frozen;
+  $("sessionClock").querySelector("span").textContent = drill
+    ? "Turn " + drill.number : "Sector " + Math.min(sectorCount,sectorTicks.length+1) + " / " + sectorCount;
+  $("sessionClock").querySelector("time").textContent = fmtMs(Math.round(ticks.length * DT_MS));
   $("result").replaceChildren();
   $("response").textContent = message;
   menu.showModal();
@@ -499,8 +521,8 @@ $("ownGhost").onclick = () => {
   boardView(false);
   syncOptions();
 };
-$("prev").onclick = () => { angle = (angle + 2) % 3; };
-$("nextAngle").onclick = () => { angle = (angle + 1) % 3; };
+$("prev").onclick = () => { turnGrid(-1); };
+$("nextAngle").onclick = () => { turnGrid(1); };
 $("btnCam").onclick = $("raceCam").onclick = cycleCamera;
 $("btnLight").onclick = cycleLight;
 $("btnSetup").onclick = showSetup;
@@ -524,10 +546,16 @@ addEventListener("blur", () => {
   else if (started && !frozen) showMenu();
 });
 addEventListener("pagehide", () => ffb?.neutral());
+const toggleView = () => document.body.classList.toggle("cleanView");
+$("cleanReplay").onclick = toggleView;
+$("gl").addEventListener("pointerdown", () => document.body.classList.remove("cleanView"));
 addEventListener("keydown", e => {
   if (e.repeat || e.altKey || e.ctrlKey || e.metaKey) return;
   if (preparing || $("circuits").open) return;
   if (viewer) {
+    if (photo.active) return photo.key(e);
+    if (e.code === "KeyH") return toggleView();
+    if (e.code === "KeyP") return $("takePhoto").click();
     if (e.code === "KeyT") return toggleTelemetry();
     if (e.code === "KeyC") return cycleCamera();
     if (e.code === "KeyL") return cycleLight();
@@ -549,6 +577,7 @@ addEventListener("keydown", e => {
     else boardView(false);
     return;
   }
+  if (started && e.code === "KeyH") return toggleView();
   if (started && e.code === "Space" && e.target.closest?.("button")) e.preventDefault();
   if (e.code === "KeyI") return showSetup();
   if (e.code === "KeyC") return cycleCamera();
@@ -589,6 +618,8 @@ if (practice && sim.e.sim_set_wetness) {
   $("conditionNote").textContent = wet ? "Wet practice · Less grip on the line, paint and standing water." : "Change track surface on the grid. Dry and wet records are separate.";
 }
 const guide = describeTrack(track, trackHash, practice);
+const sessionContext = [...$("trackName").children].map(node => node.textContent).join(" ") +
+  "  ·  " + (wet ? "Wet" : "Dry") + "  ·  " + $("distance").textContent;
 $("drivingLine").checked = practice;
 sessionPreferences();
 touchControls(input);
@@ -632,7 +663,6 @@ if (practice) {
 let viewer = null, preparing = null, lastLog = null;
 const controls = reviewControls(track, guide, {
   seek() {
-    tvIdx = -1;
     snapCamera = snapLens = true;
     effects.reset();
     last = performance.now();
@@ -642,7 +672,16 @@ const controls = reviewControls(track, guide, {
   close: () => exitReplay(false),
 });
 
+const photo = photoControls($("gl"), () => {
+  snapCamera = snapLens = true;
+  last = performance.now();
+  controls.reflect();
+});
+$("takePhoto").onclick = () => { if (viewer) photo.open(viewer.recording,postFxEnabled && postFx.enabled); };
+
 function exitReplay(race) {
+  photo.close();
+  document.body.classList.remove("cleanView");
   if (!viewer) return;
   const { recording, title, fromMenu, seat } = viewer;
   viewer = null;
@@ -651,7 +690,6 @@ function exitReplay(race) {
   document.body.classList.toggle("racing", started);
   cameraMode = seat;
   effects.reset();
-  tvIdx = -1;
   snapCamera = snapLens = true;
   input.releaseControls();
   if (race) {
@@ -723,7 +761,7 @@ async function watch(source, start = 0) {
   }
 }
 $("watchGuide").hidden = !practice;
-$("watchGuide").onclick = () => watch("guide");
+$("studyCircuit").onclick = $("watchGuide").onclick = () => watch("guide");
 $("watchBest").onclick = $("watchRecord").onclick = () => watch("best");
 $("watchLast").onclick = () => watch("last");
 
@@ -1023,14 +1061,24 @@ async function refreshBoard() {
     resetEl.hidden = true;
     const list = $("entries");
     list.replaceChildren();
-    const row = document.createElement("li");
-    row.textContent = bestMs === null ? "Finish a clean lap to record a ghost." : "Personal best · " + fmtMs(bestMs);
-    list.appendChild(row);
-    sectorBests.forEach((t, i) => {
-      const split = document.createElement("li");
-      split.textContent = `Sector ${i + 1} · ${fmtMs(Math.round(t * DT_MS))}`;
-      list.appendChild(split);
-    });
+    $("recordContext").hidden = false;
+    $("recordContext").textContent = sessionContext;
+    $("studyCircuit").hidden = !!pace.best;
+    $("ghostHelp").textContent = bestMs == null
+      ? "Finish a clean lap to save your first ghost on this surface."
+      : "Best sectors can come from different laps. Records stay in this browser.";
+    function addTime(label, ms) {
+      const row = document.createElement("li");
+      const value = document.createElement("b");
+      value.textContent = ms == null ? "—" : fmtMs(ms);
+      row.append(label, value);
+      list.append(row);
+    }
+    addTime("Personal best", bestMs);
+    for (let i = 0; i < sectorCount; i++) {
+      addTime("Sector " + (i+1), sectorBests[i] ? Math.round(sectorBests[i] * DT_MS) : null);
+    }
+    if (sectorBests.length) addTime("Optimal lap", Math.round(sectorBests.reduce((a,b)=>a+b,0)*DT_MS));
     return;
   }
   try {
@@ -1115,7 +1163,7 @@ function renderSectors(durations) {
         noteCls = diff <= 0 ? "faster" : "slower";
       }
     } else {
-      el.className = "sector";
+      el.className = i === durations.length && !drill ? "sector current" : "sector";
       el.title = `S${i + 1}`;
     }
   }
@@ -1269,33 +1317,7 @@ const _wheelLocals = [
 let snapLens = true;
 let fov = 62; // per-seat FOV, smoothed toward its target each frame
 
-// TV seat: ~8 fixed trackside tripods — one every S/8 centerline samples,
-// 14 m outside the loop (away from the track centroid), 4 m up. The camera
-// stands still on the nearest tripod, tracks the car with lookAt, and hands
-// off to the next tripod once the car passes its cross-section — classic
-// broadcast coverage. Built once from track data already in memory.
-const tvPoints = (() => {
-  const S = track.S, n = 8;
-  let cx = 0, cz = 0;
-  for (const c of track.center) { cx += c[0]; cz += c[2]; }
-  cx /= S; cz /= S;
-  const pts = [];
-  for (let k = 0; k < n; k++) {
-    const s = Math.floor((k * S) / n);
-    const c = track.center[s], t = track.tangent[s];
-    let lx = t[2], lz = -t[0]; // horizontal perpendicular to the travel direction
-    const ll = Math.hypot(lx, lz) || 1;
-    lx /= ll; lz /= ll;
-    const side = (c[0] - cx) * lx + (c[2] - cz) * lz >= 0 ? 1 : -1; // outside = away from centroid
-    pts.push({
-      pos: new THREE.Vector3(c[0] + 14 * side * lx, c[1] + 4, c[2] + 14 * side * lz),
-      gate: new THREE.Vector3(c[0], c[1], c[2]), // the tripod's track cross-section
-      dir: new THREE.Vector3(t[0], t[1], t[2]).normalize(), // travel direction there
-    });
-  }
-  return pts;
-})();
-let tvIdx = -1; // active tripod; -1 → pick the nearest on the next TV frame
+const coverage = broadcastPlan(track);
 
 // Crash-deformation trigger (render-only). Two sources, preferring the
 // authoritative one:
@@ -1517,7 +1539,7 @@ function renderFrame(now) {
   if (viewer) {
     const tape = viewer.recording.tape;
     tape.advance(dtMs);
-    controls.reflect();
+    if (!photo.active) controls.reflect();
     drawFrame(now, dtMs, tape, tape.prev, tape.curr, tape.alpha, tape.brake,
       tape.throttle, tape.steer, tape.offTrack, true);
     return;
@@ -1590,14 +1612,16 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     ffb.update(idle ? 0 : sim.ffbTorque() * fade * handover, dtSec);
     $("mFfb").value = ffb.command;
   }
-  const timeSec = now * 0.001;
+  const timeSec = photo.active ? photo.sceneTime : now * 0.001;
   // Camera seats (C cycles) — all posed from the interpolated render state
   // (car group position/quaternion) + subtle G-force head inertia, no physics coupling.
   const stable = viewer || $("cameraLock").checked;
   const gLatShift = stable ? 0 : Math.max(-0.22, Math.min(0.22, -telemetry.latG * 0.065));
   const gLonShift = stable ? 0 : Math.max(-0.18, Math.min(0.18, -telemetry.lonG * 0.055));
   if (!started) {
-    fov = gridCamera(camera, car, angle);
+    fov = gridCamera(camera, car, angle, orbit);
+  } else if (photo.active) {
+    fov = photoCamera(camera,car,photo);
   } else if (cameraMode === "chase") {
     // Dampen the change in orientation, not world translation. Filtering a
     // world position let the car shrink into the distance as speed increased.
@@ -1618,18 +1642,9 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     camera.lookAt(ahead);
     snapCamera = false;
   } else {
-    if (tvIdx < 0) {
-      let best = 0, bestD = Infinity;
-      for (let i = 0; i < tvPoints.length; i++) {
-        const d2 = tvPoints[i].pos.distanceToSquared(car.position);
-        if (d2 < bestD) { bestD = d2; best = i; }
-      }
-      tvIdx = best;
-    }
-    const pt = tvPoints[tvIdx];
-    if (_camA.copy(car.position).sub(pt.gate).dot(pt.dir) > 6) tvIdx = (tvIdx + 1) % tvPoints.length;
-    camera.position.copy(tvPoints[tvIdx].pos);
-    camera.lookAt(car.position);
+    const station = Math.max(0,Math.min(track.S-1,Math.floor(curr.lapProgress*track.S)));
+    const tvIdx = coverage.stations[station];
+    fov = filmPass(camera, car, coverage.shots[tvIdx]);
     snapCamera = false;
   }
 
@@ -1637,9 +1652,9 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   const fovTarget = cameraMode === "cockpit"
     ? Number($("cockpitFov").value) + (stable ? 0 : 4 * Math.min(1, curr.speed / 65))
     : cameraMode === "tv"
-      ? 45 - 15 * Math.min(1, Math.max(0, (camera.position.distanceTo(car.position) - 30) / 90))
+      ? fov
       : 56 + (stable ? 0 : 10 * Math.min(1, curr.speed / 62));
-  if (started) {
+  if (started && !photo.active) {
     fov = snapLens ? fovTarget : fov + (fovTarget - fov) * (1 - Math.exp(-3.2 * dtSec));
     snapLens = false;
   }
@@ -1682,31 +1697,36 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     wetness: lighting.wetness,
     timeSec,
     unit: speedUnit.textContent,
-    cameraMode: started ? cameraMode : "chase",
+    cameraMode: started && !photo.active ? cameraMode : "chase",
     backfire: effects.backfireGlow ?? 0,
   });
 
   trackGroup.userData.reflectSurface(renderer, scene, camera, curr.lapProgress, lighting.wetness, timeSec);
+  const exposure = (lighting.currentExposure ?? 1.05) * photo.exposure;
   if (postFxEnabled) {
     postFx.render({
-      exposure: lighting.currentExposure ?? 1.05,
+      exposure,
+      focusDistance: photo.active ? photo.focusDistance : camera.position.distanceTo(car.position),
+      aperture: !started ? 5 : photo.active ? photo.aperture : cameraMode === "tv" ? 3.5 : 0,
       bloomStrength: lighting.bloomStrength ?? 0.40,
       bloomThreshold: lighting.bloomThreshold ?? 1.05,
-      speedNorm: Math.min(1, curr.speed / 72),
+      speedNorm: idle ? 0 : Math.min(1, curr.speed / 72),
       wetness: lighting.wetness,
       timeSec,
     });
   } else {
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = lighting.currentExposure ?? 1.05;
+    renderer.toneMappingExposure = exposure;
     renderer.render(scene, camera);
   }
+
+  photo.finishFrame();
 
   // Audio follows the current frame.
   audio.update(curr, lastThrottle, sim, dtMs, idle, lastOffTrack, lastBrake, cameraMode);
 
   // ---- HUD
-  if (!started && !config.open) return;
+  if (photo.active || (!started && !config.open)) return;
   const runningTicks = viewer ? sim.time : drill ? ticks.length : frozen ? sim.lapTimeTicks() || ticks.length : ticks.length;
   $("lapTime").textContent = fmtMs(Math.round((runningTicks * 1000) / 400));
   $("speed").textContent = Math.round(curr.speed * (speedUnit.textContent === "mph" ? 2.236936 : 3.6));
@@ -1727,7 +1747,17 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   }
   $("bestVal").textContent = bestMs ? fmtMs(bestMs) : "—";
   $("lastVal").textContent = lastMs ? fmtMs(lastMs) : "—";
-  minimap.draw(car.position.toArray(), curr.checkpoints, ghostCar.visible ? ghostCar.position.toArray() : null);
+  const forward = _camA.set(0,0,1).applyQuaternion(car.quaternion);
+  minimap.draw(car.position.toArray(), curr.checkpoints,
+    ghostCar.visible ? ghostCar.position.toArray() : null, Math.atan2(forward.z,forward.x));
+  if (!viewer && !drill && !frozen) {
+    const i = sectorTicks.length;
+    const start = track.checkpoints[i-1] ?? 0;
+    const end = track.checkpoints[i] ?? track.S;
+    const fraction = (curr.lapProgress*track.S-start)/(end-start);
+    const percent = Math.max(0, Math.min(100, Math.round(100*fraction)));
+    sectorEls[i]?.style.setProperty("--sectorPct", percent + "%");
+  }
   if (!viewer) telemetry.draw(ffb);
 
   // Drivetrain readouts (ABI 1.4, DRIVETRAIN.md §6)
@@ -1750,6 +1780,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   // Tire surface temps (brush-model thermal layer) drive the wheel fills of
   // the car-schematic glyph: cold blue → in-window green → overheated red.
   // Order FL FR RL RR; exact °C on hover.
+  $("race").classList.toggle("cockpit",cameraMode === "cockpit");
   $("contactForces").classList.toggle("onboard",cameraMode === "cockpit");
   const tireData = started && telemetry.visible && sim.tireLoad(0) !== null;
   $("contactForces").hidden = !tireData;
@@ -1842,6 +1873,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   }
 }
 
+await loading(5, "Rendering the starting grid…");
+renderFrame(performance.now());
 $("drive").disabled = false;
 document.body.classList.remove("loading");
 setStatus("");
@@ -1879,7 +1912,6 @@ window.__sttr = {
   setCamera: (mode) => {
     if (CAMERA_SEATS.includes(mode)) {
       cameraMode = mode;
-      tvIdx = -1;
       snapCamera = true;
       syncOptions();
     }

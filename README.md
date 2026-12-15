@@ -19,11 +19,11 @@ node tools/practice.mjs --open
 
 Practice works offline from a clean checkout. The launcher listens only on your computer and never submits laps. It uses the included `assets/practice/ar01.wasm` and Summit Crest from week 902651. If both `worker/assets/track.bin` and `worker/assets/sim.wasm` are staged, it uses those instead. To keep racing a saved personal best, use the same browser profile, port, circuit and physics build.
 
-Choose **Drive**, press **Enter**, or apply throttle. Use **W/S** to accelerate and brake, **A/D** to steer, **C** for the camera, **I** for setup, **Esc** for the session menu and **R** to restart. Touch controls appear on coarse-pointer devices. Setup includes cockpit field of view, render scale, metric or imperial speed, a fixed lens, and controls for telemetry, assists and ghost visibility.
+Drag on the grid to orbit the AR-01, or use the arrows beside the car name for front, rear and side views. Choose **Drive**, press **Enter**, or apply throttle. Use **W/S** to accelerate and brake, **A/D** to steer, **C** for the camera, **I** for setup, **Esc** for the session menu and **R** to restart. Touch controls appear on coarse-pointer devices. Setup includes cockpit field of view, render scale, metric or imperial speed, a fixed lens, and controls for telemetry, assists and ghost visibility.
 
 | Approaching a bend | Cockpit | Rain | Night |
 |---|---|---|---|
-| ![Chase view](docs/assets/apex-golden.jpg) | ![AR-01 cockpit](docs/assets/apex-cockpit.jpg) | ![Braking boards in rain](docs/assets/apex-wet.jpg) | ![Start straight at night](docs/assets/apex-night.jpg) |
+| ![Chase view](docs/assets/apex-golden.jpg) | ![AR-01 cockpit](docs/assets/apex-cockpit.jpg) | ![Braking boards in rain](docs/assets/apex-wet.jpg) | ![Floodlit straight at night](docs/assets/apex-night.jpg) |
 
 ### Drive in the wet
 
@@ -33,7 +33,7 @@ Brake earlier in rain. The polished line, white edge paint, kerbs and standing w
 
 **T** toggles telemetry. On larger screens the four plots show tire force direction, surface temperature and vertical load. A dot near the rim means high use of estimated peak grip. Watch slip separately for a locked wheel. **X** exports 55 columns including the track condition, per-wheel load, longitudinal and lateral force, thermal grip, force utilization and core temperature.
 
-| Cockpit and live mirrors | Wet lap approaching turn eight |
+| Cockpit and live mirrors | Wet lap at Summit Crest |
 |---|---|
 | ![AR-01 driver view](docs/assets/ar01-driver.jpg) | ![Wet track with reflected scenery](docs/assets/ar01-rain.jpg) |
 
@@ -57,14 +57,24 @@ Use `python trackgen/generate_practice.py` to rebuild the two fixed circuits and
 
 | Guide lap | Turn eight practice |
 |---|---|
-| ![Seeking the approach to turn two](docs/assets/apex-replay.jpg) | ![Reference path on the approach to turn eight](docs/assets/apex-turn.jpg) |
+| ![Following the AR-01 from trackside](docs/assets/apex-replay.jpg) | ![Reference path on the approach to turn eight](docs/assets/apex-turn.jpg) |
+
+### Photograph a lap
+
+In a replay, cycle **C** to **Trackside** for automatically changing viewpoints. Press **H** for an unobstructed view. Press it again or tap the scene to bring the controls back. You can also hide the HUD this way while driving.
+
+Choose **Photo** or press **P** to pause on a frame. Drag to orbit and use the scroll wheel or **Lens** to zoom. **Aim** moves the subject along the car from rear to nose. **EV** adjusts exposure. **Blur** uses scene depth and requires HDR post effects. **Save PNG** exports the rendered frame without overlays at the current drawing buffer resolution. **Esc** or **P** returns to the same paused frame and camera.
+
+![An in-game AR-01 photograph at Summit Crest](docs/assets/apex-photo.jpg)
+
+For a local visual regression run, start practice on port 8788. Run `npm ci --prefix tools` with Chrome installed, then `npm test --prefix tools` for lighting and `npm run test:cameras --prefix tools` for grid, circuit, setup, replay visibility and photo controls. The camera check uses paired renders with and without the car to detect obstructions. Increase sampling with `node tools/camera-regression.mjs 8788 180`.
 
 ### Calibrate a wheel and pedals
 
-1. Open **Setup** with **I**. Move each control once, then center the wheel and release both pedals. Select the actual lock-to-lock rotation configured on the base. You can uncheck **Virtual wheel** to hide the rim and hands in cockpit view.
+1. Open **Setup** with **I** and select **Wheel & pedals**. Move each control once, then center the wheel and release both pedals. Select the actual lock-to-lock rotation configured on the base. In **Display**, uncheck **Virtual wheel** to hide the rim and hands in cockpit view.
 2. Choose **Detect** for steering. Wait for the prompt and save each stop separately. The game preserves your previous binding until you finish. At zero center dead zone, steering tracks the rim degree for degree up to ±390° on bases with at least 780° rotation. Shorter ranges scale to full lock. **Use sensitivity** keeps the old multiplier.
 3. Detect each pedal separately. For a load cell, apply your usual maximum braking pressure when prompted. **Brake rest** removes initial input and **Full brake** sets the point that produces 100% braking. The response between them is linear.
-4. Force feedback is experimental and opt-in. Start at zero gain. The **F** bar shows the magnitude of the last normalized command. It turns red when demand reaches full scale before compression. It cannot measure torque at the rim. Changing circuits reloads the page and requires a fresh connection.
+4. Open **Feedback** for experimental, opt-in force feedback. Start at zero gain. The **F** bar shows the magnitude of the last normalized command. It turns red when demand reaches full scale before compression. It cannot measure torque at the rim. Changing circuits reloads the page and requires a fresh connection.
 
 The native client uses **Q/E** for downshifts and upshifts in either input mode. Default pad bindings are **LB/RB**. Use `--shift-down-button` and `--shift-up-button` to change them.
 
@@ -76,7 +86,7 @@ The CSV separates `ffb_nm` (simulated steering torque) from `ffb_command` (last 
 
 Run `node tools/vehicle_benchmark.mjs` and repeat with `--wet` to test acceleration and six fixed braking pressures on the week-902651 grid straight. The tool uses the staged kernel when available and falls back to the bundled practice build. It checks tire clearance, rejects damage and verifies fresh-instance replay equality.
 
-![Comparing speed and brake pressure against a saved lap](docs/assets/apex-analysis.jpg)
+![Comparing speed and brake pressure against the guide lap](docs/assets/apex-analysis.jpg)
 
 ### Reproduce the checks
 
@@ -117,10 +127,10 @@ Every Monday at 00:00 UTC, a GitHub Actions workflow generates a fresh seeded v2
 ## Highlights
 
 - **Deterministic Vehicle Dynamics (`physics/`):** 400 Hz chassis + 1600 Hz quarter-car unsprung suspension, N=16 discretized brush contact patch with continuous Stribeck progressive-sliding friction transition, emergent pneumatic trail & combined-slip friction circle, 2-node tire thermal model with track conduction, kinematic camber/toe, anti-roll bars, slip relaxation length ODE, 6-speed sequential gearbox with viscous LSD & downshift rev-match shock, speed-squared aero downforce, analytic C1 road surface, and deterministic soft-body crash damage.
-- **2026 Browser PBR & HDR Post-Processing Engine (`worker/public/`):** Zero-CDN WebGL2 Three.js client with a 7-pass HDR Dual Kawase Bloom + AgX Filmic tone-mapping & speed-reactive chromatic dispersion pipeline (`postprocess.js`), Rayleigh/Mie atmospheric sky + drifting cirrus/cumulus clouds + night Milky Way starfield + texel-snapped `2048²` shadows (`lighting.js`), 1024px multi-scale basalt PBR asphalt with dynamic wet-puddle & raindrop-ripple GLSL shader + 3D chamfered sawtooth kerbs (`track.js`), architectural pit complex, circuit information tower, cantilevered grandstands & digital marshal LED panels (`ambience.js`), Apex AR-01 single-seater with 2×2 twill carbon Halo, live 20 Hz OLED steering wheel + 15 RGB shift LEDs, cross-drilled glowing carbon-ceramic rotors & articulated double-wishbones (`car.js`), plus feathered tire-tread skidmarks, volumetric smoke/gravel/spray, kerb titanium sparks, automatic exhaust backfire pops, and 3D rain streaks (`effects.js`).
+- The **browser renderer** in `worker/public/` uses Three.js and WebGL 2 with local assets. The AR-01 has an articulated driver, working dash, live mirrors and tire deformation. The circuits feature graded guardrails, weather-responsive marshal panels, rolling terrain, floodlights and wet asphalt reflections. Depth-based lens blur is reserved for the grid, trackside and photo views.
 - **Modern Replay-Honest Controls (`worker/public/js/input.js`, `client/src/input.rs`):** Consistent `A/←` left / `D/→` right steering across keyboard, gamepad, and calibrated wheels; configurable pre-quantization keyboard assists (speed-sensitive steering lock, dynamic rear-slip counter-steer stability, smooth throttle slew + Traction Control, and front-lockup ABS) with live HUD `TC`/`ABS`/`STAB` badges.
 - **Procedural Motorsport Audio (`worker/public/js/audio.js`):** Zero-asset Web Audio DSP featuring a 5-oscillator firing-order harmonic engine bank, asymmetric `tanh` WaveShaper load saturation, exhaust/intake formant filters, straight-cut sequential gearbox whine, off-throttle overrun exhaust pops, $v^2$ wind rush, stereo-panned front/rear tire scrub + over-limit squeal, kerb suspension thumps, and off-track gravel rumble.
-- **APEX Unboxed HUD & Pro Telemetry:** Timing-tower delta numeral + centered graphical delta bar, sector splits + theoretical optimal lap (`OPT`), ghost minimap, toggleable (`T`) Garage 61-style rolling pedal/steer sparkline + FFB clipping meter + live 2D G-force friction circle, and 1-click MoTeC-ready CSV telemetry export (`X`).
+- The **APEX HUD** shows your gap, sector progress, optimal time and heading. Press **T** to toggle pedal and steering traces, tire plots, the force feedback meter and the G-force display. Press **X** to export a lap to CSV.
 - **Native Rust `wgpu` Client & DirectInput8 FFB (`client/`):** Cook-Torrance GGX PBR shader + full-screen physical atmospheric sky pass + ACES Filmic tone mapping, sculpted 3-material open-wheeler, multi-camera (`C`: chase / cockpit / bumper), speed-reactive FOV, native ultrawide (`21:9` / `32:9`), and DirectInput8 constant-force FFB with standstill attenuation and soft-knee non-clipping limiting.
 - **Seeded v2 Clothoid Circuit Composer (`trackgen/`):** Deterministic archetype-based clothoid composer (`--circuit seeded --seed <N>`) with exact 360° heading closure, POCS loop closure, CW/CCW mirroring, C1 elevation anchors + corkscrew drops, fold-capped C1 cosine terrain aprons, tire/Armco collision props, and zero-tolerance mesh/prop verification (`check_apron.py`).
 

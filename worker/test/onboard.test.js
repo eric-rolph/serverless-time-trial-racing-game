@@ -108,3 +108,44 @@ describe("AR-01 cockpit", () => {
     expect(color("RR")).toBe(0x2be79a);
   });
 });
+
+describe("AR-01 driver and ghost", () => {
+  it("joins both sleeves at the articulated elbow throughout steering travel", () => {
+    const car = buildCar();
+    for (const rimAngle of [-6.8, -Math.PI, -Math.PI/2, 0, Math.PI/2, Math.PI, 6.8]) {
+      car.userData.updateTelemetry({ cameraMode:"chase", rimAngle, steerAngle:rimAngle/13 });
+      car.updateMatrixWorld(true);
+      for (const side of ["left","right"]) {
+        const upper = part(car,side+" upper arm"), lower = part(car,side+" forearm");
+        const elbow = part(car,side+" elbow").getWorldPosition(new Vector3());
+        expect(upper.localToWorld(new Vector3(0,0,.5)).distanceTo(elbow)).toBeLessThan(1e-5);
+        expect(lower.localToWorld(new Vector3(0,0,-.5)).distanceTo(elbow)).toBeLessThan(1e-5);
+      }
+      expect(Math.sign(part(car,"helmet").rotation.y)).toBe(Math.sign(rimAngle));
+    }
+    car.userData.updateTelemetry({ cameraMode:"cockpit", virtualWheel:false });
+    expect(part(car,"helmet").parent.visible).toBe(false);
+    expect(part(car,"left forearm").visible).toBe(false);
+    expect(part(car,"right forearm").visible).toBe(false);
+  });
+
+  it("uses a single shared ghost silhouette with depth first and translucent paint second", () => {
+    const car = buildCar(0xbfd9ff,.35,true);
+    car.userData.updateTelemetry({ cameraMode:"chase" });
+    const visible = [];
+    car.traverseVisible(obj => { if (obj.isMesh) visible.push(obj); });
+    const depth = part(car,"reference depth"), paint = part(car,"reference shell");
+    expect(visible).toHaveLength(2);
+    expect(visible[0]).toBe(depth);
+    expect(visible[1]).toBe(paint);
+    expect(depth.renderOrder).toBeLessThan(paint.renderOrder);
+    expect(depth.material.colorWrite).toBe(false);
+    expect(depth.material.depthWrite).toBe(true);
+    expect(paint.material.depthWrite).toBe(false);
+    expect(paint.material.opacity).toBe(.35);
+    expect(depth.geometry).toBe(paint.geometry);
+    const { position, color } = paint.geometry.attributes;
+    expect(color.count).toBe(position.count);
+    expect(color.array.every(Number.isFinite)).toBe(true);
+  });
+});

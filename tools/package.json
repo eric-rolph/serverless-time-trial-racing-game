@@ -2,7 +2,8 @@
   "name": "apex-visual-tests",
   "private": true,
   "scripts": {
-    "test": "node light-regression.mjs"
+    "test": "node light-regression.mjs",
+    "test:cameras": "node camera-regression.mjs"
   },
   "devDependencies": {
     "playwright": "1.66.0"

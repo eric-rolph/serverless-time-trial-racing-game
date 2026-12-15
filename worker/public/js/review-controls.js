@@ -114,3 +114,101 @@ export function reviewControls(track, guide, { seek, camera, race, close }) {
     },
   };
 }
+
+// Both showroom and photo controls orbit in chassis coordinates.
+export function orbitDrag(layer, orbit, allowed, tap) {
+  let drag = null;
+  layer.addEventListener("pointerdown", e => {
+    if (drag || e.target !== layer || e.button !== 0 || !allowed()) return;
+    drag = {x:e.clientX, y:e.clientY, yaw:orbit.yaw, pitch:orbit.pitch, id:e.pointerId};
+    layer.setPointerCapture(e.pointerId);
+    layer.classList.add("rotating");
+  });
+  layer.addEventListener("pointermove", e => {
+    if (drag?.id !== e.pointerId) return;
+    orbit.yaw = drag.yaw - (e.clientX-drag.x)*300/innerWidth;
+    orbit.pitch = Math.max(-10,Math.min(72,drag.pitch+(e.clientY-drag.y)*90/innerHeight));
+  });
+  layer.addEventListener("pointerup", e => {
+    if (drag?.id === e.pointerId && Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<4) tap?.();
+  });
+  layer.addEventListener("lostpointercapture", () => { drag=null; layer.classList.remove("rotating"); });
+}
+
+export function photoControls(canvas, resume) {
+  const studio = $("studio"), lens = $("focal"), target = $("focusPoint");
+  const blur = $("blur"), ev = $("exposure"), save = $("savePhoto");
+  const orbit = {yaw:0,pitch:0};
+  let tape, capture = false;
+  function reflect() {
+    $("lensValue").value = lens.value + " mm";
+    $("focusValue").value = Number(target.value).toFixed(2) + " m";
+    $("blurValue").value = blur.disabled ? "Off" : blur.value;
+    $("evValue").value = Number(ev.value).toFixed(1);
+  }
+  function reset() {
+    orbit.yaw = orbit.pitch = 0;
+    for (const control of [lens,target,blur,ev]) control.value = control.defaultValue;
+    reflect();
+  }
+  function close() {
+    if (!tape) return;
+    tape = null;
+    if (capture) { capture = false; save.disabled = false; }
+    document.body.classList.remove("photographing");
+    studio.hidden = true;
+    resume();
+    $("takePhoto").focus({preventScroll:true});
+  }
+  function clean() { studio.classList.toggle("clean"); }
+  orbitDrag(studio,orbit,()=>!!tape,()=>studio.classList.remove("clean"));
+  studio.addEventListener("wheel", e => {
+    e.preventDefault();
+    lens.value = Number(lens.value) - 3*Math.sign(e.deltaY);
+    reflect();
+  },{passive:false});
+  studio.oninput = reflect;
+  $("backToReplay").onclick = close;
+  $("resetPhoto").onclick = reset;
+  $("hideStudio").onclick = clean;
+  save.onclick = () => { capture = true; save.disabled = true; };
+  return {
+    orbit, close,
+    get active() { return !!tape; },
+    get exposure() { return tape ? 2**Number(ev.value) : 1; },
+    get aperture() { return Number(blur.value); },
+    get focal() { return Number(lens.value); },
+    get target() { return Number(target.value); },
+    open(recording, hasLens) {
+      tape = recording.tape;
+      tape.playing = false;
+      this.sceneTime = performance.now()*.001;
+      document.body.classList.remove("cleanView");
+      studio.hidden = false;
+      studio.classList.remove("clean");
+      document.body.classList.add("photographing");
+      blur.disabled = !hasLens;
+      reset();
+      save.focus({preventScroll:true});
+    },
+    key(e) {
+      if (e.code==="Escape" || e.code==="KeyP") { e.preventDefault(); close(); }
+      if (e.code==="KeyH") clean();
+    },
+    // Capture immediately after WebGL resolves the frame, before the default
+    // framebuffer is cleared. HTML overlays never enter the image.
+    finishFrame() {
+      if (!capture) return;
+      capture = false;
+      canvas.toBlob(blob => {
+        save.disabled = false;
+        if (!blob) { save.textContent = "Retry PNG"; return; }
+        const a = document.createElement("a");
+        a.download = "APEX-AR01-" + Date.now() + ".png";
+        a.href = URL.createObjectURL(blob);
+        a.click();
+        setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+      }, "image/png");
+    }
+  };
+}

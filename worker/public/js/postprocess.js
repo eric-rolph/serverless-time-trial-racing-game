@@ -108,6 +108,7 @@ const COMPOSITE_FRAG = /* glsl */ `
 uniform sampler2D uScene;
 uniform highp sampler2D uDepth;
 uniform mat4 uProjectionInverse;
+uniform vec2 uLens; // focus plane in metres, far blur radius at 900p
 uniform sampler2D uBloom;
 uniform float uExposure;
 uniform float uBloomStrength;
@@ -183,6 +184,30 @@ vec3 viewPoint(vec2 uv) {
   return p.xyz / p.w;
 }
 
+// Keep the whole chassis sharp. The circle of confusion tends to a fixed
+// size at infinity. Reject in-focus taps so fine suspension and wing edges
+// don't tint the landscape. Driving cameras skip this pass entirely.
+float defocus(float z) {
+  return smoothstep(.0, .83, max(abs(z-uLens.x)-2.55, 0.)/max(z, .1));
+}
+vec3 lensColor(vec3 color, vec2 uv) {
+  float amount = defocus(-viewPoint(uv).z);
+  if (amount < .04) return color;
+  vec2 size = vec2(textureSize(uScene,0));
+  vec2 radius = (uLens.y / 900.) * amount * vec2(size.y/size.x, 1.);
+  vec2 dir = vec2(1.,0.);
+  float weights = 1.;
+  for (int i=0; i<18; ++i) {
+    float t = (float(i)+.5)/18.;
+    vec2 tap = uv + dir * radius * sqrt(t);
+    float w = smoothstep(.0, .7*amount, defocus(-viewPoint(tap).z))*(1.0-.45*t);
+    color += w*textureLod(uScene,tap,0.).rgb;
+    weights += w;
+    dir = mat2(-.737369,.67549,-.67549,-.737369)*dir;
+  }
+  return color / weights;
+}
+
 float contactLight(vec2 uv) {
   vec3 p = viewPoint(uv);
   if (p.z < -58.0) return 1.0;
@@ -226,6 +251,7 @@ void main() {
   // Preserve full green/red/blue alignment for braking points and cockpit
   // instruments. Limit peripheral softness to two physical pixels.
   vec3 sceneCol = texture2D(uScene, vUv).rgb;
+  if (uLens.y > .0) sceneCol = lensColor(sceneCol, vUv);
   float rushAmt = speedFactor * edgeMask;
   if (rushAmt > 0.01) {
     vec2 shift = centered * (4.0 * rushAmt) / vec2(textureSize(uScene,0));
@@ -414,6 +440,7 @@ export class PostProcessPipeline {
       uniforms: {
         uScene: { value: null },
         uDepth: { value: null },
+        uLens: { value: new THREE.Vector2() },
         uProjectionInverse: { value: camera.projectionMatrixInverse },
         uBloom: { value: null },
         uExposure: { value: 1.0 },
@@ -521,12 +548,16 @@ export class PostProcessPipeline {
     this.renderer.render(this._fsScene, this._fsCam);
   }
 
+  get enabled() { return this._enabled; }
+
   render({
     exposure = 1.0,
     bloomStrength = 0.42,
     bloomThreshold = 1.05,
     speedNorm = 0,
     wetness = 0,
+    focusDistance = 0,
+    aperture = 0,
   } = {}) {
     const renderer = this.renderer;
 
@@ -621,6 +652,7 @@ export class PostProcessPipeline {
       cU.uBloomStrength.value = bloomStrength;
       cU.uSpeedNorm.value = speedNorm;
       cU.uWetness.value = wetness;
+      cU.uLens.value.set(focusDistance, aperture);
       this._runFullscreenPass(this._compMat, prevTarget);
     } catch {
       // Graceful downgrade: if MSAA threw at runtime, retry once without MSAA next frame;

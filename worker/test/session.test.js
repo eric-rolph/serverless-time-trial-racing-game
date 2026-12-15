@@ -1,11 +1,71 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as THREE from "../public/vendor/three.module.js";
-import { gridState, gridCamera } from "../public/js/presentation.js";
+import { readFileSync } from "node:fs";
+import { parseTrack } from "../public/js/track.js";
+import { gridState, gridCamera, broadcastPlan, filmPass, photoCamera } from "../public/js/presentation.js";
 import { DistanceTrace } from "../public/js/trace.js";
 import { FanatecFFB } from "../public/js/ffb.js";
 import { Input } from "../public/js/input.js";
 
 afterEach(() => vi.unstubAllGlobals());
+
+describe("camera coverage", () => {
+  it.each(["week-902651", "club", "gp"])("keeps the centreline car in frame throughout %s", name => {
+    const track = parseTrack(Uint8Array.from(readFileSync(
+      new URL("../../assets/tracks/" + name + "/track.bin", import.meta.url))).buffer);
+    const {shots, stations} = broadcastPlan(track);
+    expect(shots[0].first).toBe(0);
+    expect(shots.at(-1).end).toBe(track.S);
+    for (let i=1; i<shots.length; ++i) expect(shots[i].first).toBe(shots[i-1].end);
+    const camera = new THREE.PerspectiveCamera(60, 16/9, .1, 2400);
+    const car = new THREE.Group(), ahead = new THREE.Vector3(), v = new THREE.Vector3();
+    for (const aspect of [16/9, 390/844, 32/9]) {
+      camera.aspect = aspect;
+      let maxX = 0, maxY = 0, closest = Infinity;
+      for (let i=0; i<track.S; ++i) {
+        const shot = shots[stations[i]];
+        if (i<shot.first || i>=shot.end) throw new Error("Uncovered station " + i);
+        car.position.fromArray(track.center[i]);
+        car.up.fromArray(track.up[i]);
+        car.lookAt(ahead.fromArray(track.tangent[i]).add(car.position));
+        camera.fov = filmPass(camera,car,shot);
+        camera.updateProjectionMatrix();
+        camera.updateMatrixWorld();
+        closest = Math.min(closest, camera.position.distanceTo(car.position));
+        for (const x of [-1.05,1.05]) for (const z of [-2.35,2.35]) for (const y of [0,1.2]) {
+          v.set(x,y,z).applyQuaternion(car.quaternion).add(car.position).project(camera);
+          maxX = Math.max(maxX,Math.abs(v.x));
+          maxY = Math.max(maxY,Math.abs(v.y));
+        }
+      }
+      expect(closest).toBeGreaterThan(4);
+      expect(maxX).toBeLessThan(1);
+      expect(maxY).toBeLessThan(1);
+    }
+  });
+  it("keeps the showroom lens inside the gantry through an orbit", () => {
+    const camera = new THREE.PerspectiveCamera(60,16/9,.1,2400);
+    const car = new THREE.Group();
+    vi.stubGlobal("innerWidth",1920);
+    vi.stubGlobal("innerHeight",1080);
+    for (const pitch of [-10,0,35,70]) for (let yaw=0;yaw<360;yaw+=10) {
+      const orbit = {yaw,pitch};
+      gridCamera(camera,car,0,orbit);
+      expect(Math.abs(camera.position.x)).toBeLessThan(5.4);
+      expect(camera.position.y).toBeLessThan(4.7);
+      for (const x of [-1.02,1.02]) for (const z of [-2.18,2.34]) {
+        const p = new THREE.Vector3(x,z < 0 ? .88 : -.31,z).project(camera);
+        expect(Math.abs(p.x)).toBeLessThan(.98);
+        expect(Math.abs(p.y)).toBeLessThan(.85);
+      }
+      const photo = { orbit, target:.75, focal:50 };
+      const wide = photoCamera(camera,car,photo);
+      expect(photo.focusDistance).toBeCloseTo(camera.position.distanceTo(new THREE.Vector3(0,.4,.75)));
+      photo.focal = 125;
+      expect(photoCamera(camera,car,photo)).toBeLessThan(wide);
+    }
+  });
+});
 
 describe("pre-race presentation", () => {
   it("places four distinct hubs in the spawn frame without stepping physics", () => {

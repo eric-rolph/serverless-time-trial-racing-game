@@ -195,7 +195,7 @@ function getLiveryTextures(colorHex = SCARLET) {
   const { cv: albCv, ctx } = albRes;
   const baseCol = new THREE.Color(key);
   const darkCol = baseCol.clone().multiplyScalar(0.56);
-  const hiCol = baseCol.clone().lerp(new THREE.Color(0xffffff), 0.015);
+  const hiCol = baseCol.clone().lerp(new THREE.Color(0xff9464), .072);
   const css = (c) => `#${c.getHexString()}`;
 
   // 1. Rich metallic basecoat gradient across circumferential U (bottom dark -> flanks vibrant -> crown highlight)
@@ -273,16 +273,13 @@ function getLiveryTextures(colorHex = SCARLET) {
     ctx.fill();
   };
 
-  // Ceramic sweeps leave a red shoulder around the tapered engine cover.
-  drawSymStrip([[.12,0],[.14,0],[.21,.38],[.365,.86],[.35,1],[.12,1]], "#151921");
-  drawSymStrip([[.36,.72],[.5,.92],[.5,1],[.12,1],[.12,.86]], "#151921");
-  drawSymStrip([[.138,0],[.18,0],[.28,.42],[.403,.91],[.356,.86],[.214,.38]], "#f9f8f3");
-  drawSymStrip([[.17,.22],[.176,.22],[.28,.61],[.36,.91],[.348,.9]], "#e4352a");
-  ctx.fillStyle = "#151921";
-  ctx.fillRect(W * .484, 0, W * .032, H);
-  ctx.fillStyle = "#f9f8f3";
-  ctx.fillRect(W * .475, 0, W * .004, H);
-  ctx.fillRect(W * .521, 0, W * .004, H);
+  // A dark sill flows into the exhaust shroud. Pearl white and sulphur
+  // key lines follow the same profile on the nose and both cooling ducts.
+  drawSymStrip([[.10,0],[.154,0],[.231,.47],[.365,.89],[.5,1],[.1,1]], "#10141c");
+  drawSymStrip([[.143,0],[.158,0],[.23,.45],[.289,.698],[.36,.90],[.274,.723],[.206,.446]], "#ff3625");
+  drawSymStrip([[.165,0],[.206,0],[.264,.524],[.406,.939],[.298,.716],[.207,.338]], "#f5f3ec");
+  drawSymStrip([[.141,0],[.146,0],[.204,.4],[.246,.62],[.239,.609]], "#ffb226");
+  drawSymStrip([[.363,.93],[.41,.96],[.5,1],[.25,1]], "#111621");
 
   // 6. Aerospace panel seams & Dzus fastener rivets (also mirrored into normal + roughness!)
   const seamLines = [
@@ -392,38 +389,106 @@ function getLiveryTextures(colorHex = SCARLET) {
     tex.anisotropy = 8;
     return tex;
   };
+  const ink = "#11151c", porcelain = "#fbf9f3", amber = "#ffd348";
+  const polygon = (c, color, pts) => {
+    c.fillStyle = color;
+    c.beginPath();
+    for (const [x,y] of pts) c.lineTo(x,y);
+    c.closePath();
+    c.fill();
+  };
+  // Shared lettering plates, located on opposite lobes of the vehicle
+  // loft. A negative canvas Y scale compensates the local UV handedness.
+  const flanks = (c, u, v, paint) => {
+    for (const side of [-1,1]) {
+      c.save();
+      c.translate(W*(.5 + side*u),H*v);
+      c.rotate(side*Math.PI/2);
+      c.scale(side, -1);
+      paint(c,side);
+      c.restore();
+    }
+  };
   const noseMap = paintMap(c => {
-    c.translate(W * .5, H * .54);
-    // Increasing U points left when looking down at the nose from in front.
-    c.scale(-1, 1);
-    c.transform(1, 0, -.15, 1, 0, 0);
-    c.font = "900 177px Arial, sans-serif";
-    c.lineWidth = 10;
-    c.strokeStyle = "#151921";
-    c.strokeText("27", 0, 0);
-    c.fillText("27", 0, 0);
-    c.font = "900 46px Arial, sans-serif";
-    c.fillText("AR-01", 0, 105);
+    c.translate(W*.5,H*.53);
+    c.scale(-1,1);
+    polygon(c,ink,[[-45,-535],[45,-535],[18,492],[-18,492]]);
+    for (const s of [-1,1]) {
+      polygon(c,porcelain,[[49*s,-535],[57*s,-535],[26*s,492],[22*s,492]]);
+      polygon(c,amber,[[49*s,-175],[60*s,-175],[54*s,-105],[44*s,-105]]);
+    }
+    polygon(c,ink,[[-38,238],[38,238],[58,306],[46,346],[-46,346],[-58,306]]);
+    polygon(c,amber,[[-28,280],[5,280],[5,266],[33,299],[4,331],[4,316],[-30,316]]);
+    c.transform(1,0,-.15,1,0,0);
+    c.font = "900 192px Arial, sans-serif";
+    c.lineWidth = 14;
+    c.fillStyle = porcelain;
+    c.strokeStyle = ink;
+    c.strokeText("27",0,-8);
+    c.fillText("27",0,-8);
+    c.font = "900 39px Arial, sans-serif";
+    c.strokeText("AR-01",0,105);
+    c.fillText("AR-01",0,105);
   });
   const sideMap = paintMap(c => {
-    for (const side of [-1, 1]) {
+    flanks(c,.215,.71,(c,side) => {
+      polygon(c,ink,[[-344,-42],[-190,-83],[101,-80],[295,-77],[273,44],[-235,62]]);
+      polygon(c,porcelain,[[-316,-31],[-149,-94],[118,-86],[-149,-78]]);
+      polygon(c,amber,[[-310,-26],[-138,-75],[42,-71],[-129,-69]]);
+      polygon(c,porcelain,[[-255,73],[273,40],[273,50],[-145,80]]);
+      // Reflect the artwork independently from the lettering.
+      c.scale(side,1);
+      c.transform(1.13,0,-.20,1,0,0);
+      c.font = "900 108px Arial, sans-serif";
+      c.fillStyle = porcelain;
+      c.fillText("APEX",20*side,-4);
+    });
+  });
+  const map = paintMap(c => {
+    flanks(c,.15,.693,(c,side) => {
+      // Forward-swept rear bodywork flash, inset into the scarlet cowling.
+      polygon(c,ink,[[-684,-43],[-247,-124],[334,29],[334,105],[-684,196]]);
+      polygon(c,porcelain,[[-497,-84],[-252,-117],[244,17],[262,53],[-138,56]]);
+      polygon(c,"#e92c1a",[[-345,-90],[-291,-104],[66,39],[4,55]]);
+      polygon(c,amber,[[-280,-105],[-260,-110],[165,51],[121,51]]);
+      polygon(c,ink,[[-475,85],[97,-4],[290,48],[121,70],[-78,90]]);
+      c.scale(side,1);
+      c.transform(1.01,0,-.19,1,0,0);
+      c.font = "900 63px Arial,sans-serif";
+      c.fillStyle = porcelain;
+      c.fillText("AR-01",44*side,59);
+    });
+  });
+  const flapMap = paintMap(c => {
+    c.fillStyle = ink;
+    c.fillRect(0,0,W,H);
+    for (const s of [-1,1]) {
       c.save();
-      c.translate(W * (.5 + side*.226), H * .725);
-      c.rotate(side * Math.PI / 2);
-      c.scale(1, -1);
-      c.transform(1.16, 0, -.16, 1, 0, 0);
-      c.font = "900 96px Arial, sans-serif";
-      c.lineWidth = 9;
-      c.strokeStyle = "#151921";
-      c.strokeText("APEX", 0, 0);
-      c.fillText("APEX", 0, 0);
+      c.translate(W/2,0);c.scale(s,1);
+      polygon(c,"#e92719",[[105,0],[518,0],[518,H],[250,H],[123,660]]);
+      polygon(c,porcelain,[[336,0],[443,0],[490,H],[415,H]]);
+      polygon(c,amber,[[300,0],[320,0],[392,H],[373,H]]);
+      polygon(c,ink,[[452,0],[514,0],[514,H],[498,H]]);
       c.restore();
     }
   });
-  const map = new THREE.CanvasTexture(albCv);
-  map.colorSpace = THREE.SRGBColorSpace;
-  map.wrapS = THREE.RepeatWrapping;
-  map.anisotropy = 8;
+
+  const sillMap = paintMap(c => {
+    c.fillStyle=css(baseCol);
+    c.fillRect(0,0,W,H);
+    for(const sign of [-1,1]) {
+      c.save();
+      c.translate(W/2,0); c.scale(sign,1);
+      polygon(c,ink,[[79,0],[177,678],[210,871],[180,1024],[520,1024],[520,0]]);
+      polygon(c,porcelain,[[12,0],[56,0],[155,793],[120,746]]);
+      polygon(c,amber,[[64,0],[77,0],[175,764],[161,727]]);
+      for (let i=0; i<3; ++i) {
+        const y=608-i*30;
+        polygon(c,ink,[[9,y],[106,y-24],[108,y-38],[8,y-14]]);
+      }
+      c.restore();
+    }
+  });
 
   const roughnessMap = new THREE.CanvasTexture(rghRes.cv);
   roughnessMap.colorSpace = THREE.NoColorSpace;
@@ -437,7 +502,7 @@ function getLiveryTextures(colorHex = SCARLET) {
     normalMap.wrapT = THREE.ClampToEdgeWrapping;
   }
 
-  const pack = { map, noseMap, sideMap, normalMap, roughnessMap };
+  const pack = { map, noseMap, sideMap, flapMap, sillMap, normalMap, roughnessMap };
   _liveryCache.set(key, pack);
   return pack;
 }
@@ -542,11 +607,16 @@ function getTireTextures() {
   };
   for (let k = 0; k < 2; k++) {
     const off = k * Math.PI;
-    drawArcBand(202, 7, off + 0.34, off + Math.PI - 0.34, "#e3352c");
-    drawArcBand(202, 5, off - 0.24, off + 0.24, "#e8e6dd");
+    drawArcBand(201, 5, off + .28, off + Math.PI - .28, "#e63320");
+    drawArcBand(237, 3, off + .59, off + 1.04, "#eee6d5");
+    drawArcBand(237, 3, off + 2.10, off + 2.55, "#eee6d5");
+    for (let j=0; j<3; ++j) {
+      const start = off-.167 + j*.112;
+      drawArcBand(212, 17, start, start+.063, j === 2 ? "#ffc641" : "#f9f7e9");
+    }
   }
 
-  // Crisp arched sidewall typography: "APEX R27" (top & bottom) + "SOFT · 305/670-18"
+  // Raised compound markings on the moulded sidewall.
   const drawCurvedText = (text, radius, centerAngle, spanPerChar, font, color) => {
     sctx.save();
     sctx.font = font;
@@ -564,10 +634,10 @@ function getTireTextures() {
     }
     sctx.restore();
   };
-  drawCurvedText("APEX R27", 222, -Math.PI / 2, 0.099, "italic 900 25px 'Segoe UI', Arial, sans-serif", "#eef4fa");
-  drawCurvedText("APEX R27", 222, Math.PI / 2, 0.099, "italic 900 25px 'Segoe UI', Arial, sans-serif", "#eef4fa");
-  drawCurvedText("SOFT · SLICK · 305/670-18", 187, 0, 0.060, "700 11px 'Segoe UI', Arial, sans-serif", "#a8b6c6");
-  drawCurvedText("SOFT · SLICK · 305/670-18", 187, Math.PI, 0.060, "700 11px 'Segoe UI', Arial, sans-serif", "#a8b6c6");
+  drawCurvedText("APEX R27", 222, -Math.PI / 2, 0.107, "italic 900 28px 'Segoe UI', Arial, sans-serif", "#eef4fa");
+  drawCurvedText("APEX R27", 222, Math.PI / 2, 0.107, "italic 900 28px 'Segoe UI', Arial, sans-serif", "#eef4fa");
+  drawCurvedText("R27 · SLICK · 305/660", 187, 0, 0.060, "700 11px 'Segoe UI', Arial, sans-serif", "#a8b6c6");
+  drawCurvedText("R27 · SLICK · 305/660", 187, Math.PI, 0.060, "700 11px 'Segoe UI', Arial, sans-serif", "#a8b6c6");
 
   // Sidewall normal heightfield (subtle concentric molding rings + raised lettering relief)
   const swH = new Float32Array(S * S);
@@ -1291,64 +1361,32 @@ function buildSlickTireGeometry(radialSegs = 36) {
 /** Build merged symmetric 10-spoke concave forged Y-rim spokes (both wheel faces). */
 function buildForgedYSpokesGeometry() {
   const parts = [];
-  const m4 = new THREE.Matrix4();
-  const q = new THREE.Quaternion();
-  const pos = new THREE.Vector3();
-  const scl = new THREE.Vector3(1, 1, 1);
-  const dir = new THREE.Vector3();
-  const yAxis = new THREE.Vector3(0, 1, 0);
-
-  const addStrut = (ax, ay, az, bx, by, bz, wX, wTan) => {
-    dir.set(bx - ax, by - ay, bz - az);
-    const len = dir.length();
-    if (len < 1e-4) return;
-    dir.divideScalar(len);
-    const g = new THREE.BoxGeometry(wX, len, wTan);
-    q.setFromUnitVectors(yAxis, dir);
-    pos.set((ax + bx) * 0.5, (ay + by) * 0.5, (az + bz) * 0.5);
-    m4.compose(pos, q, scl);
-    g.applyMatrix4(m4);
-    parts.push(g);
-  };
-
-  // Symmetric outer concave faces on both +X and -X so buildWheel() works on all 4 corners!
-  for (const side of [-1, 1]) {
-    const xHub = side * 0.074;
-    const xFork = side * 0.104;
-    const xRim = side * 0.128;
-
-    // 5 twin-Y spoke pairs = 10 sculpted spokes per face
-    for (let k = 0; k < 5; k++) {
-      const a0 = (k / 5) * Math.PI * 2;
-      const r0 = 0.056;
-      const rFork = 0.112;
-      const rTip = 0.200;
-      const spread = 0.235; // Y-branch angular half-spread
-
-      const y0 = Math.cos(a0) * r0;
-      const z0 = Math.sin(a0) * r0;
-      const yf = Math.cos(a0) * rFork;
-      const zf = Math.sin(a0) * rFork;
-
-      // Stem from hub boss to Y-junction
-      addStrut(xHub, y0, z0, xFork, yf, zf, 0.022, 0.022);
-
-      // Left & right concave Y-arms sweeping to stepped outer rim flange
-      for (const bSign of [-1, 1]) {
-        const aTip = a0 + bSign * spread;
-        const yt = Math.cos(aTip) * rTip;
-        const zt = Math.sin(aTip) * rTip;
-        addStrut(xFork, yf, zf, xRim, yt, zt, 0.018, 0.0155);
+  for (const side of [-1,1]) {
+    // Taper the section and flare the roots of each forged fork into the
+    // hub and rim. The profile's local Z is radial and Y is tangential.
+    const rib = stations => buildLoftedSurface(stations.map(
+      ([z,x,cy,rx,w]) => ({ z, cx:x*side, cy, rx, ryTop:w, ryBot:w, nTop:3.6, nBot:3.6 })
+    ), 10);
+    for (let k=0; k<5; ++k) {
+      const a = k * 2 * Math.PI / 5;
+      parts.push(rib([
+        [.046,.081,0,.016,.032],[.078,.095,0,.015,.025],
+        [.106,.11,0,.013,.018],[.121,.115,0,.01,.011]
+      ]).rotateX(a));
+      for (const bend of [-1,1]) {
+        parts.push(rib([
+          [.087,.099,.012*bend,.013,.013],[.12,.116,.020*bend,.011,.010],
+          [.147,.123,.034*bend,.011,.009],[.174,.126,.051*bend,.011,.011],
+          [.190,.130,.060*bend,.013,.016],
+        ]).rotateX(a));
       }
     }
-
-    // Concave machined central hub bowl ring
-    const hubRing = new THREE.CylinderGeometry(0.068, 0.076, 0.024, 18);
-    hubRing.rotateZ(Math.PI / 2);
-    hubRing.translate(side * 0.072, 0, 0);
-    parts.push(hubRing);
+    const center = new THREE.LatheGeometry([
+      [.035,-.003],[.047,0],[.061,.003],[.065,.007],[.061,.021],
+      [.049,.027],[.041,.023],[.038,.020],[.035,-.003]
+    ].map(([r,x])=>new THREE.Vector2(r,.063+x)), 40);
+    parts.push(center.rotateZ(-side * Math.PI / 2));
   }
-
   return buildMergedGeometry(parts);
 }
 
@@ -1392,7 +1430,20 @@ function getWheelGeometries() {
     new THREE.Vector2(0.203, -0.146),
     new THREE.Vector2(0.214, -0.146),
   ];
-  const barrel = new THREE.LatheGeometry(barrelPts, 56);
+  const barrel = new THREE.LatheGeometry(barrelPts, 72);
+  const trimParts = [];
+  for (const side of [-1,1]) {
+    const ring = (radius, tube, x) => new THREE.TorusGeometry(radius,tube,6,56)
+      .rotateY(Math.PI / 2).translate(side*x,0,0);
+    trimParts.push(ring(.205,.0023,.146),ring(.044,.003,.098),ring(.022,.003,.115));
+    for (let k=0; k<10; ++k) {
+      const a = k*Math.PI/5 + Math.PI/10;
+      const boss = new THREE.CylinderGeometry(.004,.005,.007,6)
+        .rotateZ(Math.PI/2).translate(side*.088,Math.cos(a)*.054,Math.sin(a)*.054);
+      trimParts.push(boss);
+    }
+  }
+  const trim = buildMergedGeometry(trimParts);
   barrel.rotateZ(Math.PI / 2);
 
   const spokes = buildForgedYSpokesGeometry();
@@ -1427,7 +1478,7 @@ function getWheelGeometries() {
   }
   const rotorHat = buildMergedGeometry(hatParts);
 
-  _sharedWheelGeos = { tire, barrel, spokes, centerNut, rotor, rotorHat };
+  _sharedWheelGeos = { tire, barrel, spokes, centerNut, trim, rotor, rotorHat };
   return _sharedWheelGeos;
 }
 
@@ -1557,17 +1608,17 @@ export function buildWheel(opacity = 1) {
   });
   const barrelMesh = new THREE.Mesh(geos.barrel, barrelMat);
 
-  const spokeMat = std(0xadb7c4, {
-    metalness: 0.92,
-    roughness: 0.17,
+  const spokeMat = std(0xb2a690, {
+    metalness: .82,
+    roughness: .26,
     envMapIntensity: 1.35,
   });
   const spokeMesh = new THREE.Mesh(geos.spokes, spokeMat);
 
-  const nutMat = std(0xb9a082, {
+  const nutMat = std(0xe3351a, {
     metalness: 0.78,
     roughness: 0.22,
-    emissive: 0x40271a,
+    emissive: 0xcd2e19,
     emissiveIntensity: 0.12,
     envMapIntensity: 1.3,
   });
@@ -1591,7 +1642,11 @@ export function buildWheel(opacity = 1) {
   const hatMat = std(0x2a2f3a, { metalness: 0.84, roughness: 0.28 });
   const hatMesh = new THREE.Mesh(geos.rotorHat, hatMat);
 
-  holder.add(tireMesh, barrelMesh, spokeMesh, nutMesh, discMesh, hatMesh);
+  const brightwork = new THREE.Mesh(geos.trim, std(0xd6d2c8, {
+    roughness:.24, metalness:.82, envMapIntensity:1.42,
+  }));
+  brightwork.name = "AR-01 / machined flanges";
+  holder.add(tireMesh, barrelMesh, spokeMesh, nutMesh, discMesh, hatMesh, brightwork);
 
   // Zero-allocation incandescent blackbody glow ramp (cherry red -> molten orange -> white-hot!)
   holder.userData.setBrakeGlow = (heat) => {
@@ -1624,7 +1679,7 @@ function createOledDisplay() {
   const draw = (rpm, speedMs, gear, brake, throttle, wetness, timeSec, unit = "km/h", lock = false) => {
     if (timeSec >= lastDrawTime && timeSec - lastDrawTime < 0.048) return;
     const indicated = Math.round(Math.max(0, speedMs) * (unit === "mph" ? 2.236936 : 3.6));
-    const rpmRound = Math.round(rpm / 25) * 25;
+    const rpmRound = Math.round(rpm);
     const gearStr = gear === 0 ? "R" : gear === "N" ? "N" : String(gear ?? 1);
     const flash = rpm >= 7200 && Math.sin(timeSec * 36) > 0;
     const key = `${gearStr}|${indicated}|${unit}|${rpmRound}|${Math.round(brake * 66)}|${Math.round(throttle * 66)}|${lock}|${wetness > 0.35 ? 1 : 0}|${flash ? 1 : 0}`;
@@ -1663,18 +1718,18 @@ function createOledDisplay() {
 
     // Center hero GEAR numeral
     ctx.fillStyle = flash ? "#19e8ff" : "#f6faff";
-    ctx.font = "900 72px 'Segoe UI', Arial, sans-serif";
+    ctx.font = "900 80px 'Segoe UI', Arial, sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(gearStr, 128, 78);
+    ctx.fillText(gearStr, 128, 74, 83);
     ctx.fillStyle = "#4d6b85";
     ctx.font = "700 11px 'Segoe UI', Arial, sans-serif";
     ctx.fillText("GEAR", 128, 114);
 
     // Left panel: SPEED + THR/BRK live micro-bars
     ctx.fillStyle = "#eef6ff";
-    ctx.font = "900 30px 'Segoe UI', Arial, sans-serif";
-    ctx.fillText(String(indicated), 44, 62);
+    ctx.font = "900 36px 'Segoe UI', Arial, sans-serif";
+    ctx.fillText(String(indicated), 44, 58, 70);
     ctx.fillStyle = "#5c7d99";
     ctx.font = "700 11px 'Segoe UI', Arial, sans-serif";
     ctx.fillText(unit.toUpperCase(), 44, 84);
@@ -1690,8 +1745,8 @@ function createOledDisplay() {
 
     // Right panel: numeric RPM + mode badge
     ctx.fillStyle = rpm >= 7000 ? "#19e8ff" : "#d8e6f4";
-    ctx.font = "800 22px 'Segoe UI', Arial, sans-serif";
-    ctx.fillText(String(rpmRound), 214, 60);
+    ctx.font = "800 29px 'Segoe UI', Arial, sans-serif";
+    ctx.fillText(String(rpmRound), 214, 58, 69);
     ctx.fillStyle = "#5c7d99";
     ctx.font = "700 11px 'Segoe UI', Arial, sans-serif";
     ctx.fillText("RPM", 214, 80);
@@ -1711,6 +1766,52 @@ function createOledDisplay() {
   // Initial standby telemetry frame
   draw(1200, 0, 1, 0, 0, 0, 0);
   return { tex, draw };
+}
+
+// The reference car has a fixed pose relative to its four wheels. Collapse it
+// into one shell for both passes. A depth prepass selects the outer skin, so
+// far-side wheels and interior geometry cannot stack up through tinted paint.
+function bakeReference(group, opacity, paint, accent, brake, rain) {
+  group.updateMatrixWorld(true);
+  const batches = [], colors = [];
+  group.traverseVisible(part => {
+    if (!part.isMesh) return;
+    const g = part.geometry.clone().applyMatrix4(part.matrixWorld);
+    const material = Array.isArray(part.material) ? part.material[0] : part.material;
+    const color = new THREE.Color(
+      material === brake || material === rain ? 0x43f9ff :
+      material === accent ? 0xe6ffff : material.color.equals(paint.color) ? 0x60d5ea : 0x224552
+    );
+    for (let i=0; i<g.attributes.position.count; ++i) colors.push(color.r, color.g, color.b);
+    batches.push(g);
+  });
+  const shell = buildMergedGeometry(batches);
+  shell.setAttribute("color",new THREE.Float32BufferAttribute(colors,3));
+  // Keep the original names and geometry accessible for the inspection
+  // tools without submitting those sub-meshes to the renderer.
+  for (const part of group.children) part.visible = false;
+  const depth = new THREE.Mesh(shell, new THREE.MeshBasicMaterial({
+    colorWrite:false, depthWrite:true, transparent:true
+  }));
+  depth.renderOrder = 16;
+  depth.name = "AR-01 / reference depth";
+  const coat = new THREE.MeshStandardMaterial({
+    roughness:.36, metalness:.12, vertexColors:true,
+    transparent:true, opacity, depthWrite:false, depthFunc:THREE.LessEqualDepth
+  });
+  coat.onBeforeCompile = shader => {
+    shader.fragmentShader = shader.fragmentShader.replace("#include <opaque_fragment>", `
+      float rim = pow(1. - abs(dot(normalize(vViewPosition), normal)), 2.);
+      outgoingLight += vec3(.06, .27, .33) * rim + diffuseColor.rgb * .28;
+      diffuseColor.a = min(.85, diffuseColor.a * (1.12 + .8 * rim));
+      #include <opaque_fragment>
+    `);
+  };
+  const ref = new THREE.Mesh(shell,coat);
+  ref.renderOrder = 17;
+  ref.name = "AR-01 / reference shell";
+  group.add(depth,ref);
+  group.userData.staticReference = true;
 }
 
 // ---------------------------------------------------------------------------
@@ -1811,6 +1912,17 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
     return material;
   };
   const sidePaint = panel(liveryTex.sideMap);
+  const sillPaint = paintSolid.clone();
+  if (liveryTex.sillMap) {
+    sillPaint.color.setHex(0xffffff);
+    sillPaint.map=liveryTex.sillMap;
+  }
+  const flapPaint = paintSolid.clone();
+  if (liveryTex.flapMap) {
+    flapPaint.color.setHex(0xffffff);
+    flapPaint.map = liveryTex.flapMap;
+  }
+  const flash = stdMat(translucent ? colorHex : 0xffc11e, { metalness:.28,roughness:.26 });
 
   // Heat-blued machined titanium (exhaust pipes, fasteners, aero struts)
   const titaniumMat = stdMat(TITANIUM_HEX, {
@@ -1894,8 +2006,8 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
     buildLoftedSurface([
       { z: 2.355, cy: -0.026, rx: 0.044, ryTop: 0.022, ryBot: 0.018, nTop: 2.2, nBot: 2.4 },
       { z: 2.22, cy: -0.010, rx: 0.102, ryTop: 0.046, ryBot: 0.032, nTop: 2.2, nBot: 2.6 },
-    ], 14, true),
-    accentMat,
+    ], 24, true),
+    carbonGloss,
   );
 
   // 1b. Lower Survival-Cell Carbon Monocoque Keel under cockpit (z = +0.86 -> -0.46)
@@ -1918,6 +2030,10 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
     add(pad,lining);
   }
   add(new THREE.BoxGeometry(.56,.064,.66),lining,0,.179,.392);
+  add(buildLoftedSurface([
+    {z:.827,cy:.25,rx:.21,ryTop:.126,ryBot:.142},
+    {z:.662,cy:.26,rx:.195,ryTop:.12,ryBot:.12}
+  ],18),lining);
 
   // 1c. Sculpted Left & Right Curved Cockpit Side Coaming Bolsters (leaves true open cockpit bay!)
   for (const s of [-1, 1]) {
@@ -1927,7 +2043,7 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
       { z: -0.05, cx: s * 0.34, cy: 0.33, rx: 0.066, ryTop: 0.130, ryBot: 0.15, nTop: 2.3, nBot: 2.8, skewX: -s * 0.02 },
       { z: -0.44, cx: s * 0.28, cy: 0.38, rx: 0.085, ryTop: 0.165, ryBot: 0.18, nTop: 2.4, nBot: 2.8, skewX: -s * 0.04 },
     ];
-    add(buildLoftedSurface(subdivideStations(coamCtrl, 3), 28, true), paintSolid);
+    add(buildLoftedSurface(subdivideStations(coamCtrl, 3), 36, true), sillPaint);
     const piping = new THREE.CatmullRomCurve3([
       new THREE.Vector3(s*.214,.386,.86), new THREE.Vector3(s*.309,.43,.42),
       new THREE.Vector3(s*.318,.463,-.05), new THREE.Vector3(s*.252,.545,-.44)
@@ -1954,16 +2070,18 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
     { z: -2.14, cy: 0.13, rx: 0.078, ryTop: 0.085, ryBot: 0.11, nTop: 2.4, nBot: 2.6, pinch: 0.10 },
   ];
   add(
-    buildLoftedSurface(subdivideStations(engineCtrl, translucent ? 1 : 3), radialSegs, { front: true, back: true }),
+    buildLoftedSurface(subdivideStations(engineCtrl, translucent ? 1 : 5), radialSegs, { front: true, back: true }),
     paintLivery,
   );
 
   // Recessed Overhead Airbox Intake Scoop Lip + Honeycomb Mesh Mouth (z = -0.33)
   add(
     buildLoftedSurface([
-      { z: -0.31, cy: 0.635, rx: 0.145, ryTop: 0.135, ryBot: 0.095, nTop: 1.8, nBot: 2.8, pinch: 0.35 },
-      { z: -0.44, cy: 0.640, rx: 0.160, ryTop: 0.142, ryBot: 0.100, nTop: 1.8, nBot: 2.8, pinch: 0.36 },
-    ], 16, { front: false, back: true }),
+      {z:-.306,cy:.632,rx:.123,ryTop:.11,ryBot:.069,nTop:2,nBot:2.5,pinch:.27},
+      {z:-.323,cy:.632,rx:.138,ryTop:.121,ryBot:.080,nTop:2,nBot:2.5,pinch:.27},
+      {z:-.371,cy:.63,rx:.129,ryTop:.126,ryBot:.095,nTop:2,nBot:2.5,pinch:.27},
+      {z:-.503,cy:.626,rx:.103,ryTop:.122,ryBot:.073,nTop:2,nBot:2.5,pinch:.31},
+    ], 32, {front:false, back:true}),
     carbonGloss,
   );
   add(
@@ -2000,7 +2118,7 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
     [-0.59, 0.755],
   ], 0.026, 0.003, 1);
   finTrim.rotateY(-Math.PI / 2);
-  add(finTrim, accentMat);
+  add(finTrim, carbonGloss);
 
   // Broadcast T-Cam stem & winglet bar atop roll hoop (y = 0.88, z = -0.56)
   const tStem = buildExtrudedAero([
@@ -2010,7 +2128,7 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
   add(tStem, carbonGloss);
   add(buildAirfoilWing({
     span: 0.30, chord: 0.075, thickness: 0.024, camber: 0, aoa: 0, spanSegs: 8, chordSegs: 8,
-  }), accentMat, 0, 0.885, -0.56);
+  }), flash, 0, 0.885, -0.56);
 
   // =========================================================================
   // 2. SCULPTED HOURGLASS "COKE-BOTTLE" SIDEPODS + RADIATORS + LOUVERS
@@ -2026,7 +2144,7 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
       { z: -1.58, cx: s * 0.17, cy: 0.060, rx: 0.072, ryTop: 0.082, ryBot: 0.105, nTop: 2.2, nBot: 2.6, pinch: 0.12, skewX: 0 },
     ];
     add(
-      buildLoftedSurface(subdivideStations(podCtrl, translucent ? 1 : 2), translucent ? 14 : 20, { front: false, back: true }),
+      buildLoftedSurface(subdivideStations(podCtrl, translucent ? 1 : 4), translucent ? 14 : 40, { front: false, back: true }),
       sidePaint,
     );
 
@@ -2071,15 +2189,6 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
       );
     }
 
-    // Sculpted sidepod shoulder ceramic aero accent fillet
-    const streakCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(s * 0.68, 0.25, 0.54),
-      new THREE.Vector3(s * 0.74, 0.26, 0.12),
-      new THREE.Vector3(s * 0.66, 0.22, -0.45),
-      new THREE.Vector3(s * 0.44, 0.16, -1.04),
-      new THREE.Vector3(s * 0.25, 0.13, -1.50),
-    ]);
-    add(new THREE.TubeGeometry(streakCurve, 20, 0.014, 6, false), accentMat);
   }
 
   // =========================================================================
@@ -2115,7 +2224,7 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
       new THREE.Vector3(s * 0.80, -0.115, -0.54),
       new THREE.Vector3(s * 0.58, -0.125, -0.84),
     ]);
-    add(new THREE.TubeGeometry(edgeCurve, 18, 0.014, 6, false), accentMat);
+    add(new THREE.TubeGeometry(edgeCurve, 24, .005, 8, false), flash);
 
     // Sculpted boomerang bargeboard fence (centered locally at z=0.47 so yaw pivots cleanly!)
     const bbShape = [
@@ -2156,6 +2265,25 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
   }
 
   // =========================================================================
+  // The diffuser floor rises to meet the strakes. A continuous carbon
+  // lip closes the lower tray and avoids visible pavement through the rear.
+  const exits = [];
+  for (const x of [-.34, -.113, .113, .34]) {
+    const funnel = buildLoftedSurface([
+      { z:-1.61, cx:x*.79, cy:-.106, rx:.08, ryTop:.041, ryBot:.036,nTop:3,nBot:4 },
+      { z:-1.95, cx:x*.96, cy:-.085, rx:.099, ryTop:.079, ryBot:.063,nTop:4,nBot:5 },
+      { z:-2.144,cx:x,cy:-.063,rx:.111,ryTop:.109,ryBot:.084,nTop:6,nBot:6 }
+    ],18,{front:true,back:false});
+    exits.push(funnel);
+  }
+  const ventCarbon = carbonSatin.clone();
+  ventCarbon.side = THREE.DoubleSide;
+  add(buildMergedGeometry(exits),ventCarbon);
+  add(buildLoftedSurface([
+    {z:-1.959,cy:-.142,rx:.514,ryTop:.014,ryBot:.021,nTop:6,nBot:6},
+    {z:-2.156,cy:-.137,rx:.467,ryTop:.012,ryBot:.014,nTop:6,nBot:6}
+  ],28),carbonGloss);
+
   // 4. MULTI-ELEMENT CAMBERED AIRFOIL FRONT WING + SCULPTED ENDPLATES
   // =========================================================================
   // 4a. Gull-wing cambered Front Wing Mainplane (swept tips, central nose spoon dip!)
@@ -2167,7 +2295,7 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
       thickness: 0.032,
       camber: -0.032,
       aoa: 0.06,
-      sweep: 0.14,
+      sweep: 0.105,
       centerDrop: 0.042,
       spanSegs: 22,
       chordSegs: 12,
@@ -2179,48 +2307,47 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
   // 4b. Secondary Cambered Aero Flap (clearcoat painted!)
   add(
     buildAirfoilWing({
-      span: 1.72,
+      span: 1.775,
       chord: 0.19,
       tipChord: 0.16,
       thickness: 0.022,
       camber: -0.036,
       aoa: 0.24,
-      sweep: 0.14,
+      sweep: 0.105,
       centerDrop: 0.025,
       spanSegs: 20,
       chordSegs: 10,
     }),
-    paintSolid,
-    0, -0.042, 1.94,
+    flapPaint,
+    0, -0.041, 1.94,
   );
 
   // 4c. Upper Trim Aero Flap with Ceramic Trailing Accent
   add(
     buildAirfoilWing({
-      span: 1.64,
+      span: 1.764,
       chord: 0.125,
       tipChord: 0.10,
       thickness: 0.016,
       camber: -0.030,
       aoa: 0.38,
-      sweep: 0.14,
+      sweep: 0.105,
       centerDrop: 0.015,
+      twist: .10, dihedral:.024,
       spanSegs: 18,
       chordSegs: 10,
     }),
-    accentMat,
-    0, 0.018, 1.82,
+    carbonGloss,
+    0, 0.006, 1.845,
   );
 
   // 4d. Sculpted Curved Front Wing Endplates + Outboard Diveplanes + Nose Pylons
   for (const s of [-1, 1]) {
     // Centered locally around z=1.95 so slight outward cant pivots flush on wingtip!
     const fEndShape = [
-      [0.26, -0.135],
-      [0.20, 0.045],
-      [-0.03, 0.125],
-      [-0.25, 0.115],
-      [-0.27, -0.125],
+      [.273,-.141],[.246,-.075],[.196,.047],[.07,.099],
+      [-.044,.127],[-.174,.132],[-.242,.108],
+      [-.278,.053],[-.28,-.088],[-.215,-.143],
     ];
     const fEndGeo = buildExtrudedAero(fEndShape, 0.024, 0.005, 2);
     fEndGeo.rotateY(-Math.PI / 2);
@@ -2237,7 +2364,8 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
       strip.rotateY(-Math.PI / 2);
       return strip;
     });
-    add(buildMergedGeometry(cuts), accentMat, s * .892, 0, 1.95, 0, s * .04, -s * .05);
+    add(cuts[0], flash, s * .892, 0, 1.95, 0, s * .04, -s * .05);
+    add(cuts[1], accentMat, s * .892, 0, 1.95, 0, s * .04, -s * .05);
 
     // Swept outboard carbon diveplane / canard on front endplate
     add(
@@ -2257,6 +2385,40 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
   }
 
   // =========================================================================
+  // Carbon flap supports and flush mounting screws. Group by finish so the
+  // extra fittings only cost one opaque draw per material.
+  if (!translucent) {
+    const brackets = [], fittings = [], serrations = [];
+    for (const sign of [-1,1]) {
+      for (const x of [.354,.67]) {
+        const sweep = .105 * (x/.89)**2;
+        const rib = buildExtrudedAero([[2.012,-.1],[1.998,-.03],[1.875,.037],
+          [1.818,.046],[1.827,-.012],[1.939,-.097]],.008,.002,1);
+        brackets.push(rib.rotateY(-Math.PI/2).translate(x*sign,0,-sweep));
+      }
+      for (const [y,z] of [[.072,1.82],[-.087,2.024],[-.044,1.765]]) {
+        const nut = new THREE.CylinderGeometry(.009,.009,.01,8);
+        fittings.push(nut.rotateZ(Math.PI/2).translate(sign*(.91 + (z-1.95)*.04+y*.05),y,z));
+      }
+      const base = new THREE.CylinderGeometry(.033,.027,.048,12).rotateZ(Math.PI/2);
+      brackets.push(base.translate(.27*sign,.452,-.328));
+      const bezel = new THREE.TorusGeometry(.023,.0033,6,20).scale(1.18,.81,1);
+      fittings.push(bezel.translate(sign*.205,.147,1.665));
+      for (let k=0; k<3; ++k) {
+        const seal = new THREE.TorusGeometry(.05-k*.001,.0025,5,24);
+        fittings.push(seal.translate(.095*sign,.215,-1.986-k*.028));
+      }
+      for (let k=0; k<5; ++k) {
+        const z = .124 - .15*k;
+        const vane = buildExtrudedAero([[.077,-.144],[.018,-.098],[-.024,-.087],[-.048,-.136]],.018,.003,1);
+        serrations.push(vane.rotateY(-Math.PI/2).translate(.776*sign,0,z));
+      }
+    }
+    add(buildMergedGeometry(brackets),carbonGloss);
+    add(buildMergedGeometry(fittings),titaniumMat);
+    add(buildMergedGeometry(serrations),carbonSatin);
+  }
+
   // 5. Blender-built AR-01 wing, endplates, race numbers and lamp arrays
   // =========================================================================
   const aeroMaterials = {
@@ -2264,7 +2426,7 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
     titanium: titaniumMat, brake: brakeLightMat, rain: rainStrobeMat,
   };
   for (const [key, packed] of Object.entries(rearAero)) {
-    if (translucent && (key === "ceramic" || key === "titanium")) continue;
+    if (translucent && key === "titanium") continue;
     add(unpackAero(packed), aeroMaterials[key]).name = "AR-01 / " + key;
   }
 
@@ -2299,7 +2461,7 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
     new THREE.Vector3(0.00, 0.865, 0.805),
     new THREE.Vector3(0.18, 0.831, 0.64),
   ]);
-  add(new THREE.TubeGeometry(haloAccent, 14, 0.007, 6, false), accentMat);
+  add(new THREE.TubeGeometry(haloAccent, 20, .005, 8, false), flash);
 
   // Both mirror lenses use complementary fields of one rear camera.
   // At the apex, the left lens shows the driver's left (car space +X).
@@ -2335,7 +2497,7 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
       uv.setXY(i, .5 + .22 * s - uv.getX(i) * 3.06, .49 + uv.getY(i) * 13);
     }
     const place = (geo, mat) => add(geo, mat, s*.54, .447, .626, .12, s*.29, 0);
-    place(shell, paintSolid);
+    place(shell, flash);
     place(lens.clone().scale(1.123,1.14,1), carbonSatin);
     const glass = translucent ? titaniumMat : stdMat(0x536270, { metalness:.88, roughness:.09 });
     const face = place(lens.translate(0, 0, -.002), glass);
@@ -2399,6 +2561,11 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
     const exIn = new THREE.CylinderGeometry(0.039, 0.042, 0.20, 14);
     exIn.rotateX(Math.PI / 2);
     add(exIn, exhaustInnerMat, s * 0.095, 0.215, -2.01);
+    const baffle = new THREE.CylinderGeometry(.042,.047,.124,24,1,true)
+      .rotateX(Math.PI / 2);
+    const recess=lining.clone();
+    recess.side=THREE.BackSide;
+    add(baffle,recess,s*.095,.215,-2.078);
   }
 
   // =========================================================================
@@ -2515,6 +2682,9 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
   // --- B. Sculpted Driver, HANS Collar & Racing Helmet with Iridescent Visor
   // Automatically hidden when `cameraMode === "cockpit"` so camera never clips!
   const driverGroup = new THREE.Group();
+  const helmetRig = new THREE.Group();
+  helmetRig.name = "AR-01 / helmet";
+  helmetRig.position.set(0,.526,-.144);
   {
     // Race suit shoulders + upper chest tucked in carbon bucket seat
     const suitMat = stdMat(0x1b202a, { roughness: 0.84, metalness: 0.05 });
@@ -2538,11 +2708,31 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
     ]);
     driverGroup.add(new THREE.Mesh(new THREE.TubeGeometry(hansCurve, 16, 0.022, 8, false), carbonGloss));
     for (const s of [-1, 1]) {
-      const strap = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.012, 0.22), paintSolid);
-      strap.position.set(s * 0.095, 0.355, -0.02);
-      strap.rotation.x = 0.26;
-      driverGroup.add(strap);
+      // Let the harness follow the driver's sloping shoulders rather than
+      // floating above them. The rounded section catches the edge lighting.
+      const belt = buildLoftedSurface([
+        {z:.109,cx:s*.079,cy:.292,rx:.019,ryTop:.005,ryBot:.006,nTop:5},
+        {z:.018,cx:s*.096,cy:.337,rx:.022,ryTop:.006,ryBot:.006,nTop:5},
+        {z:-.071,cx:s*.115,cy:.371,rx:.023,ryTop:.006,ryBot:.006,nTop:5},
+        {z:-.158,cx:s*.134,cy:.39,rx:.024,ryTop:.006,ryBot:.006,nTop:5},
+        {z:-.226,cx:s*.145,cy:.375,rx:.025,ryTop:.008,ryBot:.007,nTop:5}
+      ],12);
+      driverGroup.add(new THREE.Mesh(belt,stdMat(0xd52119,{roughness:.78})));
+      const slider = new THREE.Mesh(new THREE.BoxGeometry(.051,.012,.014), titaniumMat);
+      slider.position.set(s*.099,.345,-.003);
+      slider.rotation.x=.39;
+      driverGroup.add(slider);
     }
+
+    const collar = new THREE.Mesh(new THREE.CylinderGeometry(.086,.11,.117,20),suitMat);
+    collar.position.set(0,.405,-.148);
+    driverGroup.add(collar);
+    const seat = new THREE.Mesh(buildLoftedSurface([
+      {z:-.214,cy:.383,rx:.236,ryTop:.053,ryBot:.145},
+      {z:-.301,cy:.392,rx:.255,ryTop:.103,ryBot:.16},
+      {z:-.359,cy:.419,rx:.257,ryTop:.094,ryBot:.17}
+    ],18),lining);
+    driverGroup.add(seat);
 
     // Sculpted Aero Racing Helmet (smooth Lathe profile + rear aero spoiler!)
     const helmetPts = [
@@ -2557,7 +2747,15 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
       new THREE.Vector2(0.001, 0.160),
     ];
     const helmetGeo = new THREE.LatheGeometry(helmetPts, 40);
-    helmetGeo.scale(0.94, 1.0, 1.16);
+    helmetGeo.scale(.94, 1, 1.16);
+    const outer = helmetGeo.attributes.position;
+    for (let k=0;k<outer.count;k++) {
+      const y = outer.getY(k), z = outer.getZ(k);
+      // The chin guard projects past the dome, with a recessed neckline.
+      const chin = Math.exp(-Math.pow((y+.093)/.042,2));
+      outer.setZ(k,z + chin * Math.max(0,z) * .38);
+    }
+    helmetGeo.computeVertexNormals();
     const helmetMat = (!translucent && typeof THREE.MeshPhysicalMaterial === "function")
       ? new THREE.MeshPhysicalMaterial({
           color: 0xf4f7fc,
@@ -2576,7 +2774,7 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
       // The shell wraps continuously over the crown and chin. Twin cheek
       // stripes follow the visor and meet over the rear spoiler.
       for (const [y,w,col] of [[25,63,"#19202b"],[91,8,"#ef2a21"],[125,29,"#d21b16"],
-        [196,20,"#181c23"],[273,38,"#ee2417"],[314,10,"#1c202c"],[362,22,"#11151d"]]) {
+        [196,20,"#181c23"],[268,6,"#ffbe15"],[299,33,"#ee2417"],[326,12,"#1c202c"],[362,22,"#11151d"]]) {
         ctx.beginPath();
         for (let x = 0; x <= 768; ++x) ctx.lineTo(x,y+23*Math.sin(x*Math.PI/192));
         ctx.strokeStyle = col;
@@ -2584,9 +2782,9 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
         ctx.stroke();
       }
       ctx.fillStyle = "#14191f";
-      ctx.font = "italic 900 47px Arial,sans-serif";
+      ctx.font = "italic 900 37px Arial,sans-serif";
       ctx.textAlign = "center";
-      for (const x of [192,576]) ctx.fillText("27",x,261);
+      for (const x of [192,576]) ctx.fillText("27",x,252);
       const tex = new THREE.CanvasTexture(cv);
       tex.colorSpace = THREE.SRGBColorSpace;
       helmetMat.map = tex;
@@ -2594,6 +2792,7 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
     const helmet = new THREE.Mesh(helmetGeo, helmetMat);
     helmet.position.set(0, 0.548, -0.145);
     helmet.rotation.x = 0.08;
+    const fixedParts = driverGroup.children.length;
     driverGroup.add(helmet);
 
     // Recessed visor pivots.
@@ -2603,28 +2802,56 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
       pivot.position.set(side*.148,.568,-.077);
       driverGroup.add(pivot);
     }
-    const hSpoil = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.022, 0.075), accentMat);
-    hSpoil.position.set(0, 0.618, -0.30);
+    const hSpoil = new THREE.Mesh(buildAirfoilWing({
+      span:.216,chord:.066,tipChord:.035,camber:-.006,thickness:.011,dihedral:-.032,
+    }),carbonGloss);
+    hSpoil.position.set(0,.618,-.281);
     hSpoil.rotation.x = 0.28;
     driverGroup.add(hSpoil);
 
+    // Visor seal with a wide amber tear-off strip under the brow.
+    const seal = new THREE.SphereGeometry(.157,32,10,-1.32,2.64,1.004,.829);
+    seal.scale(1.21,1,.991);
+    const rim = new THREE.Mesh(seal,lining);
+    rim.position.set(0,.55,-.135);
+    rim.rotation.y=Math.PI/2;
+    driverGroup.add(rim);
+    const strip = new THREE.SphereGeometry(.158,32,4,-1.23,2.46,1.047,.075);
+    strip.scale(1.246,1,1.01);
+    const brow = new THREE.Mesh(strip,flash);
+    brow.position.copy(rim.position);
+    brow.rotation.y=Math.PI/2;
+    driverGroup.add(brow);
+
+    // Vent slots wrap the lower shell of the chin guard.
+    const vents = [];
+    for (const s of [-1,1]) {
+      for (let i=0; i<3; ++i) {
+        const slot = new THREE.SphereGeometry(1,12,6);
+        slot.scale(.004,.017,.003).rotateZ(.34*s).rotateX(.05);
+        const x = .018 + .012 * i;
+        vents.push(slot.translate(s*x,.47,.046 - x*x*4.7));
+      }
+    }
+    driverGroup.add(new THREE.Mesh(buildMergedGeometry(vents), lining));
+
     // Metallic Iridescent Curved Racing Visor
     const visorGeo = new THREE.SphereGeometry(
-      0.156, 18, 10,
-      -Math.PI * 0.34, Math.PI * 0.68,
-      Math.PI * 0.34, Math.PI * 0.23,
+      .157,32,12,
+      -1.246, 2.492,
+      1.115,.675,
     );
-    visorGeo.scale(1.21, 1.0, .97);
+    visorGeo.scale(1.239,1,1.001);
     const visorMat = (!translucent && typeof THREE.MeshPhysicalMaterial === "function")
       ? new THREE.MeshPhysicalMaterial({
-          color: 0x0a1c2e,
+          color: 0xbf6b22,
           metalness: 0.88,
           roughness: 0.06,
           clearcoat: 1.0,
           clearcoatRoughness: 0.03,
-          iridescence: 0.92,
+          iridescence: .54,
           iridescenceIOR: 1.38,
-          emissive: 0x0a3848,
+          emissive: 0x8a3006,
           emissiveIntensity: 0.22,
           envMapIntensity: 1.6,
         })
@@ -2633,6 +2860,11 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
     visor.position.set(0, 0.551, -0.136);
     visor.rotation.y = Math.PI / 2; // center visor facing forward (+Z)
     driverGroup.add(visor);
+    for (const obj of driverGroup.children.slice(fixedParts)) {
+      obj.position.sub(helmetRig.position);
+      helmetRig.add(obj);
+    }
+    driverGroup.add(helmetRig);
   }
   group.add(driverGroup);
 
@@ -2803,7 +3035,7 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
   // The gauntlets ride on the grips. Connect the sleeves to their cuffs in
   // chassis space, independently of the helmet hidden in the cockpit camera.
   const arms = [];
-  const wrist = new THREE.Vector3();
+  const wrist = new THREE.Vector3(), reach = new THREE.Vector3(), pole = new THREE.Vector3();
   if (!translucent) {
     const fabric = stdMat(0x242528, { metalness: 0, roughness: .93 });
     const thread = stdMat(0xf5f1e9,{roughness:.8, metalness:0});
@@ -2854,6 +3086,13 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
       sleeveMat.map = tex;
     }
     const piping = stdMat(colorHex, { metalness: 0, roughness: .82 });
+    const upperSleeve = buildLoftedSurface([
+      {z:.53,cy:.0,rx:.043,ryTop:.044,ryBot:.043},
+      {z:.37,cy:.0,rx:.056,ryTop:.056,ryBot:.054},
+      {z:.08,cy:.0,rx:.061,ryTop:.059,ryBot:.061},
+      {z:-.32,cy:.0,rx:.068,ryTop:.07,ryBot:.065},
+      {z:-.52,cy:.0,rx:.042,ryTop:.046,ryBot:.047}
+    ],16);
     const sleeve = buildLoftedSurface([
       { z: .5, cy: 0, rx: .033, ryTop: .035, ryBot: .035 },
       { z: .38, cy: 0, rx: .039, ryTop: .041, ryBot: .041 },
@@ -2866,11 +3105,18 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
       { z: -.115, cy: 0, rx: .05, ryTop: .051, ryBot: .051 },
       { z: -.14, cy: .003, rx: .05, ryTop: .048, ryBot: .048 },
       { z: -.5, cy: 0, rx: .059, ryTop: .056, ryBot: .052 },
-    ], 12);
+    ], 20);
     for (const s of [-1, 1]) {
       const arm = new THREE.Mesh(sleeve, sleeveMat);
+      const upper = new THREE.Mesh(upperSleeve,sleeveMat);
+      const elbow = new THREE.Mesh(new THREE.SphereGeometry(.055,14,10),fabric);
+      const side = s===1 ? "left" : "right";
+      arm.name = "AR-01 / " + side + " forearm";
+      upper.name = "AR-01 / " + side + " upper arm";
+      elbow.name = "AR-01 / " + side + " elbow";
+      driverGroup.add(upper,elbow);
       group.add(arm);
-      arms.push({ arm, s });
+      arms.push({ arm, upper, elbow, s, shoulder:new THREE.Vector3(s*.194,.313,-.129) });
       const hand = buildLoftedSurface([
         { z: .024, cx: s*.158, cy: .006, rx: .016, ryTop: .031, ryBot: .031 },
         { z: .005, cx: s*.166, cy: .006, rx: .026, ryTop: .046, ryBot: .046 },
@@ -3176,6 +3422,7 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
     sim, wheels, renderer, scene,
     backfire = 0,
   } = {}) => {
+    if (group.userData.staticReference) return;
     const cockpit = cameraMode === "cockpit";
     // A single pinhole camera would mask the apex with the narrow centre
     // post. A driver looking at the road sees around it with binocular vision.
@@ -3186,13 +3433,24 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
     // to the road wheels, and should not move a centered steering wheel.
     steerWheel.rotation.z = -rimAngle;
     for (let i = 0; i < arms.length; ++i) {
-      const { arm, s } = arms[i];
+      const { arm, upper, elbow, s, shoulder } = arms[i];
       arm.visible = wheelRig.visible;
       if (!arm.visible) continue;
       wrist.set(s*.188, -.005, -.08).multiplyScalar(wheelRig.scale.x).applyQuaternion(steerWheel.quaternion)
         .applyQuaternion(wheelRig.quaternion).add(wheelRig.position);
-      const across = Math.max(0, -s*wrist.x);
-      orientRod(arm, s*(.202-across*.34), .162, .117, wrist.x, wrist.y, wrist.z);
+      // Solve the elbow as the intersection of two spheres centred on the
+      // shoulder and wrist. Bias the free joint down and out into the tub.
+      reach.subVectors(wrist,shoulder);
+      const d = Math.max(1e-4,reach.length());
+      reach.divideScalar(d);
+      const a=.346, b=.342;
+      const along=(a*a-b*b+d*d)/(2*d);
+      const h=Math.sqrt(Math.max(0,a*a-along*along));
+      pole.set(s*.185,-1,0);
+      pole.addScaledVector(reach,-pole.dot(reach)).normalize();
+      const e = elbow.position.copy(shoulder).addScaledVector(reach,along).addScaledVector(pole,h);
+      orientRod(upper, shoulder.x,shoulder.y,shoulder.z,e.x,e.y,e.z);
+      orientRod(arm, e.x,e.y,e.z,wrist.x,wrist.y,wrist.z);
     }
 
     // Steer front non-spinning brake calipers & aero ducts smoothly with front wheel lock
@@ -3202,6 +3460,9 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
 
     // Hide driver helmet & shoulders in cockpit view so camera never clips
     driverGroup.visible = !cockpit;
+    // Head and visor follow the direction of travel as a single assembly.
+    const look = THREE.MathUtils.clamp(steerAngle * 1.26,-.3,.3);
+    helmetRig.rotation.set(.025 + brake * .041, look, -.24 * look);
 
     if (translucent) return;
 
@@ -3299,5 +3560,8 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
 
   // Position the articulated driver before the first telemetry sample.
   group.userData.updateTelemetry();
+  if (withWheels && translucent) {
+    bakeReference(group, opacity, paintSolid, accentMat, brakeLightMat, rainStrobeMat);
+  }
   return group;
 }

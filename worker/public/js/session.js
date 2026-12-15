@@ -27,13 +27,30 @@ export function practiceOption(track, hash, style, selected) {
   const { points, path, viewBox } = routeShape(track);
   const guide = circuitGuide(track);
   const row = $("circuitRow").content.firstElementChild.cloneNode(true);
-  row.querySelector("svg").setAttribute("viewBox", viewBox);
-  row.querySelector("path").setAttribute("d", path(points) + "Z");
+  // Only show a photograph for the actual layout it depicts. A rotating
+  // weekly course can legitimately have a different "current" track hash.
+  const preview = {
+    "1af3d34e95b4c727": "club",
+    "5cfd08055b56a1e8": "current",
+    "a536a86bb2ea2e20": "gp",
+  }[hash.toString(16)];
+  if (preview) row.querySelector("img").src = "media/" + preview + ".jpg";
+  else row.querySelector("img").hidden = true;
+  row.querySelector("em").textContent = style;
+  row.querySelector(".plan").setAttribute("viewBox", viewBox);
+  row.querySelector(".plan path").setAttribute("d", path(points) + "Z");
+  const heights = track.center.map(p => p[1]);
+  const low = Math.min(...heights), rise = Math.max(...heights)-low;
+  // A common scale makes the relief of the three courses comparable.
+  const profile = heights.map((h,i) => [260*i/track.S, 30-28*(h-low)/Math.max(22,rise)]);
+  profile.push([260,profile[0][1]]);
+  row.querySelector(".profile path").setAttribute("d",path(profile)+"L260 32H0Z");
+  row.querySelector(".profile span").textContent = rise.toFixed(1) + " m elevation change";
   row.querySelector("b").textContent = venue(hash).join(" ");
-  row.querySelector("small").textContent = `${style} · ${(guide.length / 1000).toFixed(3)} km · ${guide.turns.length} turns`;
+  row.querySelector("small").textContent = `${(guide.length / 1000).toFixed(3)} km · ${guide.turns.length} turns`;
   if (selected) {
     row.setAttribute("aria-current", "true");
-    row.querySelector("strong").textContent = "✓";
+    row.querySelector("strong").textContent = "Selected";
   }
   return row;
 }
@@ -56,6 +73,7 @@ export function describeTrack(track, hash, practice) {
   $("layout").setAttribute("preserveAspectRatio","xMinYMid meet");
   $("layout").style.aspectRatio = "255/164";
   $("course").setAttribute("d", path(points) + "Z");
+  $("courseBed").setAttribute("d", path(points) + "Z");
   $("firstSector").setAttribute("d", path(points.slice(0, track.checkpoints[0] + 1)));
   for (const i of [0, ...track.checkpoints]) {
     const marker = document.createElementNS(svgNS, "circle");
@@ -67,10 +85,40 @@ export function describeTrack(track, hash, practice) {
     marker.setAttribute("fill", i === 0 ? "#ff443b" : "#fff");
     $("markers").append(marker);
   }
+  // Direction is taken from the actual centreline, including the winding
+  // of a generated weekly layout. Leave the timing line visible.
+  const idx = Math.max(2,Math.round(track.checkpoints[0]*.26));
+  const [x,y] = points[idx], [x1,y1] = points[idx+1];
+  $("runDirection").setAttribute("transform",
+    `translate(${x} ${y}) rotate(${Math.atan2(y1-y,x1-x)*180/Math.PI})`);
   return guide;
 }
 
+function setupTabs() {
+  const tabs = [...$("settingsTabs").querySelectorAll('[role="tab"]')];
+  function select(index) {
+    tabs.forEach((tab,i) => {
+      const selected = index === i;
+      tab.setAttribute("aria-selected",String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+      $(tab.getAttribute("aria-controls")).hidden = !selected;
+    });
+    $("setupBody").scrollTop = 0;
+    tabs[index].focus({preventScroll:true});
+  }
+  tabs.forEach((tab,i) => {
+    tab.onclick = () => select(i);
+    tab.onkeydown = e => {
+      const target = {ArrowRight:i+1, ArrowLeft:i-1, Home:0, End:tabs.length-1}[e.key];
+      if (target == null) return;
+      e.preventDefault();
+      select((target+tabs.length)%tabs.length);
+    };
+  });
+}
+
 export function sessionPreferences() {
+  setupTabs();
   const saved = id => localStorage.getItem("sttr-" + id);
   const options = ["cameraLock","virtualWheel","drivingLine","showGhost","cockpitFov","units"];
   const update = () => {
