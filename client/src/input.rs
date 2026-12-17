@@ -129,6 +129,7 @@ impl WheelConfig {
 pub struct WheelInput {
     latest: Arc<Mutex<Option<RawInput>>>,
     stop: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -145,15 +146,21 @@ impl WheelInput {
 
         let latest = Arc::new(Mutex::new(None));
         let stop = Arc::new(AtomicBool::new(false));
+        let paused = Arc::new(AtomicBool::new(false));
         let latest_t = Arc::clone(&latest);
         let stop_t = Arc::clone(&stop);
+        let paused_t = Arc::clone(&paused);
 
         let handle = std::thread::Builder::new()
             .name("input-poll-1khz".into())
-            .spawn(move || poll_loop(config, latest_t, stop_t))
+            .spawn(move || poll_loop(config, latest_t, stop_t, paused_t))
             .map_err(|e| format!("failed to spawn input thread: {e}"))?;
 
-        Ok(WheelInput { latest, stop, handle: Some(handle) })
+        Ok(WheelInput { latest, stop, paused, handle: Some(handle) })
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::Relaxed);
     }
 }
 
@@ -164,7 +171,12 @@ fn read_binding(gamepad: &gilrs::Gamepad<'_>, b: Binding) -> f32 {
     }
 }
 
-fn poll_loop(config: WheelConfig, latest: Arc<Mutex<Option<RawInput>>>, stop: Arc<AtomicBool>) {
+fn poll_loop(
+    config: WheelConfig,
+    latest: Arc<Mutex<Option<RawInput>>>,
+    stop: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
+) {
     // gilrs context lives on this thread (it is not Send on every platform).
     let mut gilrs = match Gilrs::new() {
         Ok(g) => g,
@@ -175,12 +187,16 @@ fn poll_loop(config: WheelConfig, latest: Arc<Mutex<Option<RawInput>>>, stop: Ar
     };
     const PERIOD: Duration = Duration::from_micros(1000);
     // sleep() overshoot margin before switching to the busy tail
-    const SPIN_MARGIN: Duration = Duration::from_micros(300);
+    const SPIN_MARGIN: Duration = Duration::from_micros(50);
 
     // Stick to one device for the session. A disconnected wheel must never
     // leave a held pedal in the sample or hand control to a different pad.
     let mut device = None;
     while !stop.load(Ordering::Relaxed) {
+        if paused.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        }
         let t0 = Instant::now();
 
         // Drain events so cached gamepad state is current.
@@ -193,6 +209,11 @@ fn poll_loop(config: WheelConfig, latest: Arc<Mutex<Option<RawInput>>>, stop: Ar
             config.read(|binding| read_binding(&pad, binding), |button| pad.is_pressed(button))
         });
         *latest.lock().unwrap() = raw;
+
+        if raw.is_none() {
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        }
 
         // ~1 kHz pacing: coarse sleep, then busy tail for precision.
         let elapsed = t0.elapsed();
@@ -229,6 +250,16 @@ pub struct SelectedInput {
 impl SelectedInput {
     pub fn new(wheel: Option<WheelInput>) -> Self {
         Self { wheel, keyboard: KeyboardInput::new() }
+    }
+
+    pub fn is_analog(&self) -> bool {
+        self.wheel.is_some()
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        if let Some(wheel) = &self.wheel {
+            wheel.set_paused(paused);
+        }
     }
 }
 
@@ -462,11 +493,17 @@ mod tests {
         let config = WheelConfig::default();
         let held = config.read(|_| 1.0, |b| matches!(b, Button::East | Button::RightTrigger));
         let latest = Arc::new(Mutex::new(Some(held)));
+        let paused = Arc::new(AtomicBool::new(false));
         let input = SelectedInput::new(Some(WheelInput {
             latest: Arc::clone(&latest),
             stop: Arc::new(AtomicBool::new(false)),
+            paused: Arc::clone(&paused),
             handle: None,
         }));
+        input.set_paused(true);
+        assert!(paused.load(Ordering::Relaxed));
+        input.set_paused(false);
+        assert!(!paused.load(Ordering::Relaxed));
         assert_eq!(quantize(&input.sample(&state)).flags, 0b011);
         assert_eq!(input.sample(&state).throttle, 1.0);
         *latest.lock().unwrap() = None;

@@ -59,7 +59,7 @@
     </nav>
     <div class="tools">
       <label id="nameWrap"><svg class="icon"><use href="#driver"/></svg><input type="text" id="name" aria-label="Driver name" placeholder="Driver name" maxlength="24" autocomplete="off"></label>
-      <button id="mute" aria-label="Mute sound" title="Sound (M)"><svg class="icon"><use id="speaker" href="#sound"/></svg></button>
+      <button id="mute" aria-label="Mute sound" aria-pressed="false" title="Sound (M)"><svg class="icon"><use id="speaker" href="#sound"/></svg></button>
       <button id="btnSetup" title="Driver setup (I)" aria-label="Driver setup"><svg class="icon"><use href="#tune"/></svg><span>Setup</span></button>
     </div>
   </header>
@@ -76,6 +76,7 @@
       <polygon id="runDirection" points="-5,-6 6,0 -5,6 -2,0" fill="#fff" stroke="#e62f24" stroke-width="1.4" stroke-linejoin="round"/>
     </svg>
     <div id="pbLine"><svg class="icon"><use href="#clock"/></svg>Personal best <b id="gridBest">—</b><button id="watchBest" hidden>Watch</button></div>
+    <div id="rivalLine" hidden>Ghost <b id="rivalName"></b><button id="clearRival" aria-label="Switch back to personal best ghost">Clear</button></div>
   </section>
   <section id="board" hidden>
     <div class="sessionContext" id="recordContext" hidden></div>
@@ -83,7 +84,7 @@
     <ol id="entries"><li class="sub">Loading times…</li></ol>
     <p id="ghostHelp">Select a driver to race their ghost.</p>
     <button id="studyCircuit" hidden>Watch guide lap <svg class="icon"><use href="#next"/></svg></button>
-    <button id="watchRecord" hidden>Watch best lap</button>
+    <button id="watchRecord" hidden>Watch personal best</button>
     <button id="ownGhost">Use personal best</button>
   </section>
   <div id="vehicle">
@@ -129,7 +130,7 @@
   </div>
   <div id="hud" class="hud">
     <div id="assistFlags">
-      <span class="aflag" id="flagFine">FINE</span><span class="aflag" id="flagTc">TC</span><span class="aflag" id="flagAbs">ABS</span><span class="aflag" id="flagStab">STAB</span>
+      <span class="aflag" id="flagFine">FINE</span><span class="aflag" id="flagTc">TC</span><span class="aflag" id="flagAbs">ABS</span><span class="aflag" id="flagStab">STAB</span><span class="aflag" id="flagLock">LOCK</span>
       <span id="damage"></span>
     </div>
     <div id="rpmBar"><span id="rpmFill"></span><span id="rpmTick"></span></div>
@@ -318,11 +319,13 @@
       <div class="row"><label>Gearbox</label>
         <label class="chk" style="width:auto"><input type="checkbox" id="autoGear" checked>
         <span class="sub">automatic (<kbd>G</kbd>) · manual <kbd>Q</kbd>/<kbd>E</kbd> (pad LB/RB)</span></label></div>
-      <h3>Keyboard shortcuts</h3>
-      <p id="keys"><kbd>W</kbd> Throttle &nbsp; <kbd>S</kbd> Brake &nbsp; <kbd>A</kbd> <kbd>D</kbd> Steer &nbsp; <kbd>Space</kbd> Handbrake<br>
-        <kbd>C</kbd> Camera &nbsp; <kbd>L</kbd> Lighting &nbsp; <kbd>T</kbd> Telemetry &nbsp; <kbd>X</kbd> CSV &nbsp; <kbd>M</kbd> Sound<br>
+      <h3>Keyboard &amp; controller shortcuts</h3>
+      <p id="keys"><kbd>W</kbd>/<kbd>↑</kbd> Throttle &nbsp; <kbd>S</kbd>/<kbd>↓</kbd> Brake &nbsp; <kbd>A</kbd><kbd>D</kbd>/<kbd>←</kbd><kbd>→</kbd> Steer &nbsp; <kbd>Shift</kbd> Fine &nbsp; <kbd>Space</kbd> Handbrake<br>
+        <kbd>G</kbd> Auto/Manual &nbsp; <kbd>Q</kbd>/<kbd>E</kbd> Shift down/up &nbsp; <kbd>C</kbd> Camera &nbsp; <kbd>L</kbd> Lighting &nbsp; <kbd>M</kbd> Sound<br>
+        <kbd>T</kbd> Telemetry &nbsp; <kbd>V</kbd> Ghost line &nbsp; <kbd>F</kbd> Performance &nbsp; <kbd>X</kbd> CSV<br>
         <kbd>R</kbd> Restart &nbsp; <kbd>Esc</kbd> Session menu &nbsp; <kbd>I</kbd> Setup<br>
-        <kbd>P</kbd> Replay photo mode &nbsp; <kbd>H</kbd> Hide overlays</p>
+        <strong>Replay:</strong> <kbd>Space</kbd> Play/Pause &nbsp; <kbd>←</kbd>/<kbd>→</kbd> Seek ±5 s &nbsp; <kbd>P</kbd> Photo &nbsp; <kbd>H</kbd> Hide overlays<br>
+        <strong>Controller:</strong> Stick Steer &nbsp; RT/LT Gas/Brake &nbsp; A Handbrake &nbsp; LB/RB Shift &nbsp; Y Camera &nbsp; View Restart &nbsp; Menu Pause</p>
     </section>
     <section id="soundPanel" role="tabpanel" aria-labelledby="soundTab" hidden>
       <div id="soundStage">
@@ -348,7 +351,7 @@
         <input type="range" id="steerSens" min="0.4" max="2.6" step="0.05" value="1">
         <output id="steerSensVal" for="steerSens">1.0×</output></div>
       <h3>Calibration <span class="sub">Move each wheel or pedal once to wake it.</span></h3>
-      <div class="row" style="align-items:flex-start"><label>devices</label>
+      <div class="row" style="align-items:flex-start"><label>Devices</label>
         <span id="gpName" class="sub" style="flex:1">none detected</span></div>
       <div class="row"><label for="wheelRange">Wheel range</label>
         <select id="wheelRange">
@@ -389,13 +392,13 @@
     <section id="feedbackPanel" role="tabpanel" aria-labelledby="feedbackTab" hidden>
       <p class="sub" id="keyFeedback" hidden>Keyboard only is on. Switch it off in Driving to enable wheel feedback.</p>
       <h3>Force feedback <span class="sub">Fanatec bases via WebHID in Chrome or Edge</span></h3>
-      <div class="row"><button id="ffbConnect">Connect wheel</button>
+      <div class="row"><button id="ffbConnect">Connect wheel</button><button id="ffbZero">Zero force</button>
         <span class="sub" id="ffbMsg">torque from the physics rack model</span></div>
       <div class="row"><label for="ffbGain">Gain</label>
-        <input type="range" id="ffbGain" min="0" max="1.5" step="0.05" value="0.8" style="flex:1"><output id="gainPct">80%</output></div>
+        <input type="range" id="ffbGain" min="0" max="1.5" step="0.05" value="0.3" style="flex:1"><output id="gainPct">30%</output></div>
       <div class="row"><label for="ffbScale">Torque scale</label>
         <input type="range" id="ffbScale" min="18" max="50" step="1" value="18" aria-describedby="scaleHelp"><output id="scaleNm">18 N·m</output></div>
-      <div class="row sub" id="scaleHelp">Raise the scale if the F bar often turns red. This adjusts simulated torque only. Start with gain at zero.</div>
+      <div class="row sub" id="scaleHelp">Raise the scale if the F bar often turns red. This adjusts simulated torque only. Default gain starts gentle at 30%.</div>
       <div class="row"><label for="ffbPeak">Run peak</label><output id="ffbPeak">—</output>
         <label for="ffbClip" style="width:auto">Time at limit</label><output id="ffbClip">—</output></div>
       <div class="row"><label for="ffbInvert">Invert force</label><input type="checkbox" id="ffbInvert">

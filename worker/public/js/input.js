@@ -17,19 +17,50 @@ export const RIM_LOCK_DEG = 30 * 13;
 const finiteRange = (value, min, max, fallback) =>
   Number.isFinite(value) && value >= min && value <= max ? value : fallback;
 
-function steeringOptions() {
-  let s;
-  try { s = JSON.parse(localStorage.getItem(STEER_KEY)); } catch { /* reset malformed settings */ }
+function storageGet(key) {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+function storageSet(key, value) {
+  try { localStorage.setItem(key, value); } catch {}
+}
+function storageRemove(key) {
+  try { localStorage.removeItem(key); } catch {}
+}
+
+const DEFAULT_STEER_SETTINGS = Object.freeze({
+  sign2: true,
+  invert: false,
+  sensitivity: 1,
+  range: 0, // 0 preserves legacy sensitivity
+  deadZone: 0,
+  brakeStart: 0,
+  brakeEnd: 1,
+});
+
+export function sanitizeSteerSettings(s, base = DEFAULT_STEER_SETTINGS) {
+  const b = base ?? DEFAULT_STEER_SETTINGS;
+  const deadZone = finiteRange(s?.deadZone, 0, 0.1, b.deadZone);
+  const brakeStart = finiteRange(s?.brakeStart, 0, 0.2, b.brakeStart);
+  let brakeEnd = finiteRange(s?.brakeEnd, 0.5, 1, b.brakeEnd);
+  if (brakeEnd < brakeStart + 0.05) brakeEnd = Math.min(1, brakeStart + 0.05);
   return {
     sign2: true,
-    invert: !!s?.sign2 && !!s.invert,
-    sensitivity: finiteRange(s?.sensitivity, 0.4, 2.6, 1),
-    range: finiteRange(s?.range, 180, 2520, 0), // 0 preserves legacy sensitivity
-    deadZone: finiteRange(s?.deadZone, 0, 0.1, 0),
-    brakeStart: finiteRange(s?.brakeStart, 0, 0.2, 0),
-    brakeEnd: finiteRange(s?.brakeEnd, 0.5, 1, 1),
+    invert: typeof s?.invert === "boolean" ? s.invert : b.invert,
+    sensitivity: finiteRange(s?.sensitivity, 0.4, 2.6, b.sensitivity),
+    range: s?.range === 0 ? 0 : finiteRange(s?.range, 180, 2520, b.range),
+    deadZone,
+    brakeStart,
+    brakeEnd,
   };
 }
+
+function steeringOptions() {
+  let s;
+  try { s = JSON.parse(storageGet(STEER_KEY)); } catch { /* reset malformed settings */ }
+  if (!s || typeof s !== "object" || Array.isArray(s)) return sanitizeSteerSettings(null);
+  return sanitizeSteerSettings({ ...s, invert: !!s.sign2 && !!s.invert });
+}
+const EMPTY_PADS = Object.freeze([]);
 const KB_ASSIST_KEY = "sttr-kb-assist";
 const DRIVE_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "KeyQ", "KeyE", "Space",
   "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "ShiftLeft", "ShiftRight"]);
@@ -51,6 +82,7 @@ const moveToward = (current, target, delta) =>
   current + Math.max(-delta, Math.min(delta, target - current));
 const bounded = (x, limit) => Math.max(-limit, Math.min(limit, x));
 const finite = v => Number.isFinite(v) ? v : 0;
+const shapeSteer = (v, scale, invert) => Math.max(-1, Math.min(1, v * scale * (invert ? -1 : 1)));
 const pedalStep = (value, target, rise, release, dt) =>
   moveToward(value, target, (value < target ? rise : release) * dt);
 
@@ -92,26 +124,43 @@ export class Input {
     this.resetSmoothing();
     this.cal = null; // { steer: {id, axis, rest, ext}, throttle: {...}, ... }
     try {
-      const stored = JSON.parse(localStorage.getItem(CAL_KEY) ?? "null");
-      if (stored && Object.values(stored).every((c) => typeof c?.id === "string")) this.cal = stored;
+      const stored = JSON.parse(storageGet(CAL_KEY) ?? "null");
+      if (stored && typeof stored === "object" && !Array.isArray(stored) &&
+          Object.values(stored).every((c) => typeof c?.id === "string")) {
+        this.cal = stored;
+      }
     } catch {
       /* corrupted -> recalibrate */
     }
     this.calibrating = null;
     this.onCalDone = null;
     this.steerSettings = steeringOptions();
+    // Preallocated hot-path buffers (zero GC at 400 Hz).
+    this._pads = [];
+    this._framePadsReady = false;
+    this._sampleOut = {
+      steer: 0, throttle: 0, brake: 0, handbrake: false,
+      shiftUp: false, shiftDown: false, source: "keyboard", padTs: 0, device: "keyboard",
+    };
+    this._kbOut = { steer: 0, throttle: 0, brake: 0, handbrake: false };
+    this._liveOut = { speed: 0, steerAngle: 0, frontSlip: 0, rearSlip: 0, rearLon: 0, frontMinLon: 0 };
+    this._boundIds = [];
+    this._calSnap = [null, null, null, null];
+    this._calSnapIds = [null, null, null, null];
     // Keyboard driving assist: speed-sensitive lock + slip stability + TC + ABS
     // (shaping runs purely before quantize(), keeping replays 100% honest).
     try {
-      this.kbAssist = keyboardOptions(JSON.parse(localStorage.getItem(KB_ASSIST_KEY)));
+      this.kbAssist = keyboardOptions(JSON.parse(storageGet(KB_ASSIST_KEY)));
     } catch {
       this.kbAssist = { ...DEFAULT_KB_ASSIST };
     }
     // Gearbox mode: AUTO by default; mapping a wheel shifter flips the
     // profile to MANUAL (DRIVETRAIN §6 — wheel users shift for themselves).
-    this.gearAuto = (localStorage.getItem(GEARBOX_KEY) ?? "auto") !== "manual";
+    this.gearAuto = (storageGet(GEARBOX_KEY) ?? "auto") !== "manual";
+    if (typeof document !== "undefined") document.body?.classList?.toggle("gear-auto", this.gearAuto);
     this.simHandle = null; // attachSim(), or discovered via globalThis.__sttr.sim
     this.onGearMode = null; // optional hook(msg); default announce = #statusText
+    this.onBehaviorKey = null; // optional passive behavioral hook(code, down, isTrusted, atMs)
     addEventListener("keydown", (e) => {
       if (e.target.closest?.("input,textarea,select,dialog") || e.altKey || e.ctrlKey || e.metaKey) return; // typing in a field, not driving
       if (e.repeat || globalThis.document?.body?.classList.contains("reviewing")) return;
@@ -125,11 +174,14 @@ export class Input {
   // Use event time on the same performance clock as requestAnimationFrame.
   // A press AND release between two rendered frames should still reach the
   // physics ticks in between. Touch controls continue to update keys directly.
-  queueKey({code, timeStamp}, down) {
+  queueKey(e, down) {
+    const { code, timeStamp, isTrusted } = e;
     if (!DRIVE_KEYS.has(code)) return;
-    const at = Number.isFinite(timeStamp) && timeStamp <= performance.now() + 1000
-      ? timeStamp : performance.now();
-    this.pendingKeys.push({code, down, at});
+    const now = performance.now();
+    const at = Number.isFinite(timeStamp) && timeStamp >= 0 && timeStamp <= now + 1000
+      ? timeStamp : now;
+    this.pendingKeys.push({ code, down, at });
+    this.onBehaviorKey?.(code, down, isTrusted !== false, at);
   }
 
   resetSmoothing() {
@@ -182,9 +234,12 @@ export class Input {
 
   setGearMode(auto, note) {
     this.gearAuto = !!auto;
-    localStorage.setItem(GEARBOX_KEY, this.gearAuto ? "auto" : "manual");
-    const box = typeof document !== "undefined" ? document.getElementById("autoGear") : null;
-    if (box) box.checked = this.gearAuto;
+    storageSet(GEARBOX_KEY, this.gearAuto ? "auto" : "manual");
+    if (typeof document !== "undefined") {
+      document.body?.classList?.toggle("gear-auto", this.gearAuto);
+      const box = document.getElementById("autoGear");
+      if (box) box.checked = this.gearAuto;
+    }
     const msg = note ?? (this.gearAuto ? "gearbox: AUTO — G for manual" : "gearbox: MANUAL — Q down / E up, G for auto");
     if (this.onGearMode) this.onGearMode(msg);
     else {
@@ -196,6 +251,13 @@ export class Input {
     }
   }
 
+  _findStandardPad(pads) {
+    for (let i = 0; i < pads.length; i++) {
+      if (pads[i].mapping === "standard") return pads[i];
+    }
+    return null;
+  }
+
   /** Held shift-button state across all sources: keyboard Q/E, standard-pad
    *  LB(4)/RB(5), and mapped wheel-shifter HID bits. Momentary state only —
    *  edge detection is the kernel's job (DRIVETRAIN §1). */
@@ -203,7 +265,7 @@ export class Input {
     let up = this.keys.has("KeyE");
     let down = this.keys.has("KeyQ");
     if (this.kbAssist?.keyboardOnly) return (up ? FLAG_SHIFT_UP : 0) | (down ? FLAG_SHIFT_DOWN : 0);
-    const std = pads.find((g) => g.mapping === "standard");
+    const std = this._findStandardPad(pads);
     if (std) {
       down ||= std.buttons[4]?.pressed ?? false;
       up ||= std.buttons[5]?.pressed ?? false;
@@ -284,14 +346,14 @@ export class Input {
           clearTimeout(this.mapTimeoutTimer);
           this.cal ??= {};
           this.cal[ch] = binding;
-          localStorage.setItem(CAL_KEY, JSON.stringify(this.cal));
+          storageSet(CAL_KEY, JSON.stringify(this.cal));
           refresh();
           msg(`${name} → "${binding.id.replace("WebHID ", "").slice(0, 22)}" report ${binding.reportId}, byte ${binding.byte}, bit ${binding.bit}`);
           // A mapped wheel shifter defaults the profile to MANUAL (§6).
           if (this.gearAuto) this.setGearMode(false, `${name.toLowerCase()} mapped — gearbox now MANUAL (G toggles auto)`);
         });
         if (!ok) {
-          msg("no raw-HID devices — click 'add device via raw HID' first, then map");
+          msg("no raw-HID devices — click 'Add HID device' first, then map");
           return;
         }
         msg("HOLD EVERYTHING STILL…");
@@ -314,15 +376,103 @@ export class Input {
     this.virtualPadsFn = fn;
   }
 
+  _refreshPads() {
+    const out = this._pads;
+    out.length = 0;
+    const native = navigator.getGamepads?.();
+    if (native) {
+      for (let i = 0; i < native.length; i++) {
+        const g = native[i];
+        if (g && g.connected) out.push(g);
+      }
+    }
+    const virt = this.virtualPadsFn?.();
+    if (virt) {
+      for (let i = 0; i < virt.length; i++) {
+        const v = virt[i];
+        if (v && v.connected) out.push(v);
+      }
+    }
+    return out;
+  }
+
+  /** Snapshot native + WebHID gamepads once per render frame so 400 Hz sub-ticks
+   *  never re-poll navigator.getGamepads() or allocate arrays. */
+  beginFrame() {
+    this._framePadsReady = true;
+    return this._refreshPads();
+  }
+
+  /** End the per-frame snapshot window so out-of-frame callers read live pads. */
+  endFrame() {
+    this._framePadsReady = false;
+  }
+
   /** All connected input devices: native gamepads + WebHID virtual pads. */
   gamepads() {
-    const pads = [...(navigator.getGamepads?.() ?? [])].filter((g) => g && g.connected);
-    for (const v of this.virtualPadsFn?.() ?? []) if (v?.connected) pads.push(v);
-    return pads;
+    if (this._framePadsReady) return this._pads;
+    return this._refreshPads();
   }
 
   padById(id, pads = this.gamepads()) {
-    return pads.find((g) => g.id === id) ?? null;
+    for (let i = 0; i < pads.length; i++) {
+      if (pads[i].id === id) return pads[i];
+    }
+    return null;
+  }
+
+  _getBoundIds() {
+    const cal = this.cal;
+    const bound = this._boundIds;
+    if (!cal) {
+      if (bound.length) {
+        bound.length = 0;
+        for (let i = 0; i < 4; i++) { this._calSnap[i] = null; this._calSnapIds[i] = null; }
+      }
+      return bound;
+    }
+    let dirty = false;
+    for (let i = 0; i < 4; i++) {
+      const entry = cal[CHANNELS[i]] ?? null;
+      const id = entry?.id ?? null;
+      if (entry !== this._calSnap[i] || id !== this._calSnapIds[i]) {
+        dirty = true;
+        break;
+      }
+    }
+    if (dirty) {
+      bound.length = 0;
+      for (let i = 0; i < 4; i++) {
+        const entry = cal[CHANNELS[i]] ?? null;
+        const id = entry?.id ?? null;
+        this._calSnap[i] = entry;
+        this._calSnapIds[i] = id;
+        if (id && !bound.includes(id)) bound.push(id);
+      }
+    }
+    return bound;
+  }
+
+  /** Lazy human-readable active device description (called only when setup UI is open). */
+  describeDevice(pads = this.gamepads()) {
+    const keyboardOnly = this.kbAssist?.keyboardOnly;
+    if (!keyboardOnly) {
+      const boundIds = this._getBoundIds();
+      if (boundIds.length) {
+        let present = 0;
+        for (let i = 0; i < boundIds.length; i++) {
+          if (this.padById(boundIds[i], pads)) present++;
+        }
+        return `rig: ${present}/${boundIds.length} bound device(s) present`;
+      }
+      const std = this._findStandardPad(pads);
+      if (std) {
+        return `${std.id.slice(0, 40)} (standard mapping) — A = handbrake, LB/RB = shift`;
+      }
+    }
+    return !keyboardOnly && pads.length
+      ? `keyboard (${pads.length} device(s) seen — press I to bind)`
+      : "keyboard";
   }
 
   /** Begin per-channel detection across ALL devices. Two phases:
@@ -398,7 +548,7 @@ export class Input {
       if (c.best && c.bestDev > 0.15) {
         this.cal ??= {};
         this.cal[c.channel] = c.best;
-        localStorage.setItem(CAL_KEY, JSON.stringify(this.cal));
+        storageSet(CAL_KEY, JSON.stringify(this.cal));
         const short = c.best.id.split("(")[0].trim().slice(0, 28);
         this.onCalDone?.(
           `${c.channel} → "${short}" axis ${c.best.axis}` +
@@ -430,7 +580,7 @@ export class Input {
     if (!(Math.abs(b.right - b.rest) > 0.15)) return "Turn fully right before saving the right stop.";
     this.cal ??= {};
     this.cal.steer = b;
-    localStorage.setItem(CAL_KEY, JSON.stringify(this.cal));
+    storageSet(CAL_KEY, JSON.stringify(this.cal));
     this.calibrating = null;
     this.onCalDone?.("Both stops saved. Center the wheel and check the steering meter.");
   }
@@ -486,33 +636,38 @@ export class Input {
 
   /** Read-only snapshot of live vehicle speed & wheel slip directly from either
    *  the caller's SimStateV1 or wasm linear memory (never flips Sim._stateBufs). */
-  readLiveTelemetry(simState = null) {
+  readLiveTelemetry(simState = null, out = this._liveOut) {
     if (simState?.wheels?.length === 4) {
-      const [a, b, c, d] = simState.wheels;
-      return {
-        speed: finite(simState.speed),
-        steerAngle: 0.5 * (finite(a.steer) + finite(b.steer)),
-        frontSlip: 0.5 * (finite(a.slipAngle) + finite(b.slipAngle)),
-        rearSlip: 0.5 * (finite(c.slipAngle) + finite(d.slipAngle)),
-        rearLon: Math.max(finite(c.slipRatio), finite(d.slipRatio)),
-        frontMinLon: Math.min(finite(a.slipRatio), finite(b.slipRatio)),
-      };
+      const w = simState.wheels;
+      const a = w[0], b = w[1], c = w[2], d = w[3];
+      out.speed = finite(simState.speed);
+      out.steerAngle = 0.5 * (finite(a.steer) + finite(b.steer));
+      out.frontSlip = 0.5 * (finite(a.slipAngle) + finite(b.slipAngle));
+      out.rearSlip = 0.5 * (finite(c.slipAngle) + finite(d.slipAngle));
+      out.rearLon = Math.max(finite(c.slipRatio), finite(d.slipRatio));
+      out.frontMinLon = Math.min(finite(a.slipRatio), finite(b.slipRatio));
+      return out;
     }
     const e = this.sim()?.e;
     if (!e?.memory || !e?.sim_state_ptr) {
-      return { speed: finite(simState?.speed), steerAngle: 0, frontSlip: 0, rearSlip: 0, rearLon: 0, frontMinLon: 0 };
+      out.speed = finite(simState?.speed);
+      out.steerAngle = 0;
+      out.frontSlip = 0;
+      out.rearSlip = 0;
+      out.rearLon = 0;
+      out.frontMinLon = 0;
+      return out;
     }
     const dv = new DataView(e.memory.buffer, e.sim_state_ptr(), 200);
     const read = offset => finite(dv.getFloat32(offset, true));
     const wheel = (i, offset) => read(56 + i * 32 + offset);
-    return {
-      speed: read(184),
-      steerAngle: 0.5 * (wheel(0, 16) + wheel(1, 16)),
-      frontSlip: 0.5 * (wheel(0, 28) + wheel(1, 28)),
-      rearSlip: 0.5 * (wheel(2, 28) + wheel(3, 28)),
-      rearLon: Math.max(wheel(2, 24), wheel(3, 24)),
-      frontMinLon: Math.min(wheel(0, 24), wheel(1, 24)),
-    };
+    out.speed = read(184);
+    out.steerAngle = 0.5 * (wheel(0, 16) + wheel(1, 16));
+    out.frontSlip = 0.5 * (wheel(0, 28) + wheel(1, 28));
+    out.rearSlip = 0.5 * (wheel(2, 28) + wheel(3, 28));
+    out.rearLon = Math.max(wheel(2, 24), wheel(3, 24));
+    out.frontMinLon = Math.min(wheel(0, 24), wheel(1, 24));
+    return out;
   }
 
   /** Shape digital keyboard steering/throttle/brake BEFORE quantize() so
@@ -598,7 +753,12 @@ export class Input {
     this.kBrake = limitPedal(this.kBrake, nextBrake, brakeStep, 16, dtSec);
     this.kAbsEnv = brHeld && this.kBrakeDemand ? this.kBrake / this.kBrakeDemand : 1;
 
-    return { steer, throttle: this.kThrottle, brake: this.kBrake, handbrake: hbHeld };
+    const kbOut = this._kbOut;
+    kbOut.steer = steer;
+    kbOut.throttle = this.kThrottle;
+    kbOut.brake = this.kBrake;
+    kbOut.handbrake = hbHeld;
+    return kbOut;
   }
 
   /** Latest sample as floats: steer -1..1 (+1 = LEFT, -1 = RIGHT), throttle/brake
@@ -609,17 +769,17 @@ export class Input {
       if (down) this.keys.add(code);
       else this.keys.delete(code);
     }
-    // One navigator.getGamepads() snapshot per tick — threaded through helpers.
+    // One navigator.getGamepads() snapshot per render frame — threaded through helpers.
     // A single NaN dtSec would poison the slew accumulators permanently.
     if (!Number.isFinite(dtSec) || dtSec < 0) dtSec = 1 / 60;
     if (!Number.isFinite(this.kSteer)) this.kSteer = 0;
     if (!Number.isFinite(this.kThrottle)) this.kThrottle = 0;
     if (!Number.isFinite(this.kBrake)) this.kBrake = 0;
     const keyboardOnly = this.kbAssist?.keyboardOnly;
-    const pads = keyboardOnly ? [] : this.gamepads();
+    const pads = keyboardOnly ? EMPTY_PADS : this.gamepads();
     this.kFine = false;
     const s = this.steerSettings;
-    const shape = (v, scale = s.sensitivity) => Math.max(-1, Math.min(1, v * scale * (s.invert ? -1 : 1)));
+    const out = this._sampleOut;
     // Shift bits are path-independent: manual buttons OR the auto-shifter's
     // pulses (manual presses still work in auto — the kernel arbitrates).
     const shiftBits = this.readShiftBits(pads) | this.autoShiftBits(dtSec);
@@ -628,75 +788,86 @@ export class Input {
     // Calibrated multi-device rig takes precedence — any bound AXIS channel
     // activates it (unbound channels read 0 / fall back to keys; a lone
     // shifter binding must not hijack a standard pad's axes).
-    if (!keyboardOnly && this.cal && CHANNELS.some((ch) => this.cal[ch])) {
-      const boundIds = new Set(CHANNELS.map((ch) => this.cal?.[ch]?.id).filter(Boolean));
-      const present = [...boundIds].filter((id) => this.padById(id, pads)).length;
-      const rawSteer = this.readChannel("steer", true, pads);
-      const rawThrottle = this.readChannel("throttle", false, pads);
-      const rawBrake = this.readChannel("brake", false, pads);
-      const kb = (rawSteer === null || rawThrottle === null || rawBrake === null)
-        ? this.sampleKeyboard(dtSec, simState)
-        : null;
-      return {
+    if (!keyboardOnly && this.cal) {
+      const boundIds = this._getBoundIds();
+      if (boundIds.length) {
+        const rawSteer = this.readChannel("steer", true, pads);
+        const rawThrottle = this.readChannel("throttle", false, pads);
+        const rawBrake = this.readChannel("brake", false, pads);
+        const kb = (rawSteer === null || rawThrottle === null || rawBrake === null)
+          ? this.sampleKeyboard(dtSec, simState)
+          : null;
+        let rigTs = 0;
+        for (let i = 0; i < boundIds.length; i++) {
+          const ts = finite(this.padById(boundIds[i], pads)?.timestamp);
+          if (ts > rigTs) rigTs = ts;
+        }
         // Match rim degrees on high-rotation bases. Shorter ranges scale
         // to full car lock, so tight turns remain accessible.
-        steer: rawSteer !== null
-          ? shape(rawSteer, s.range ? Math.max(1, s.range / (2 * RIM_LOCK_DEG)) : s.sensitivity)
-          : kb.steer,
-        throttle: rawThrottle !== null ? rawThrottle : kb.throttle,
-        brake: rawBrake !== null ? rawBrake : kb.brake,
-        handbrake: (this.readChannel("handbrake", false, pads) ?? 0) > 0.5 || this.keys.has("Space"),
-        shiftUp,
-        shiftDown,
-        device: `rig: ${present}/${boundIds.size} bound device(s) present`,
-      };
+        out.steer = rawSteer !== null
+          ? shapeSteer(rawSteer, s.range ? Math.max(1, s.range / (2 * RIM_LOCK_DEG)) : s.sensitivity, s.invert)
+          : kb.steer;
+        out.throttle = rawThrottle !== null ? rawThrottle : kb.throttle;
+        out.brake = rawBrake !== null ? rawBrake : kb.brake;
+        out.handbrake = (this.readChannel("handbrake", false, pads) ?? 0) > 0.5 || this.keys.has("Space");
+        out.shiftUp = shiftUp;
+        out.shiftDown = shiftDown;
+        out.source = rawSteer !== null || rawThrottle !== null || rawBrake !== null ? "analog" : "keyboard";
+        out.padTs = rigTs;
+        out.device = "rig";
+        return out;
+      }
     }
     // Zero-config controllers: prefer a standard-mapped pad among ALL devices.
     // W3C Gamepad axes[0] reports left = -1, right = +1 → negate for kernel (+1 = LEFT).
-    const std = pads.find((g) => g.mapping === "standard");
+    const std = this._findStandardPad(pads);
     if (std) {
-      const dz = (v) => (Math.abs(v) < 0.08 ? 0 : (v - Math.sign(v) * 0.08) / 0.92);
-      const rawPad = -dz(std.axes[0] ?? 0);
+      const d = s.deadZone > 0 ? s.deadZone : 0.08;
+      const ax = finite(std.axes[0]);
+      const dz = Math.abs(ax) < d ? 0 : (ax - Math.sign(ax) * d) / (1 - d);
+      const rawPad = -dz || 0;
       const curved = Math.sign(rawPad) * (0.72 * Math.abs(rawPad) + 0.28 * rawPad * rawPad);
-      return {
-        steer: shape(curved),
-        throttle: std.buttons[7]?.value ?? 0,
-        brake: std.buttons[6]?.value ?? 0,
-        handbrake: std.buttons[0]?.pressed ?? false,
-        shiftUp,
-        shiftDown,
-        device: `${std.id.slice(0, 40)} (standard mapping) — A = handbrake, LB/RB = shift`,
-      };
+      out.steer = shapeSteer(curved, s.sensitivity, s.invert);
+      out.throttle = Math.max(0, Math.min(1, finite(std.buttons[7]?.value)));
+      out.brake = Math.max(0, Math.min(1, finite(std.buttons[6]?.value)));
+      out.handbrake = !!(std.buttons[0]?.pressed);
+      out.shiftUp = shiftUp;
+      out.shiftDown = shiftDown;
+      out.source = "gamepad";
+      out.padTs = finite(std.timestamp);
+      out.device = "gamepad";
+      return out;
     }
     // Keyboard: speed-sensitive progressive steering + optional TC/ABS/stability.
     const kb = this.sampleKeyboard(dtSec, simState);
-    return {
-      steer: kb.steer,
-      throttle: kb.throttle,
-      brake: kb.brake,
-      handbrake: kb.handbrake,
-      shiftUp,
-      shiftDown,
-      device: pads.length ? `keyboard (${pads.length} device(s) seen — press I to bind)` : "keyboard",
-    };
+    out.steer = kb.steer;
+    out.throttle = kb.throttle;
+    out.brake = kb.brake;
+    out.handbrake = kb.handbrake;
+    out.shiftUp = shiftUp;
+    out.shiftDown = shiftDown;
+    out.source = "keyboard";
+    out.padTs = 0;
+    out.device = "keyboard";
+    return out;
   }
 
   setSteerSettings(patch) {
-    this.steerSettings = { ...this.steerSettings, ...patch };
-    localStorage.setItem(STEER_KEY, JSON.stringify(this.steerSettings));
+    this.steerSettings = sanitizeSteerSettings({ ...this.steerSettings, ...patch }, this.steerSettings);
+    storageSet(STEER_KEY, JSON.stringify(this.steerSettings));
   }
 
   setKbAssist(patch) {
     const next = keyboardOptions({ ...this.kbAssist, ...patch });
     if (next.keyboardOnly !== this.kbAssist.keyboardOnly) this.releaseControls();
     this.kbAssist = next;
-    localStorage.setItem(KB_ASSIST_KEY, JSON.stringify(this.kbAssist));
+    storageSet(KB_ASSIST_KEY, JSON.stringify(this.kbAssist));
   }
 
   clearCalibration() {
     this.calibrating = null;
     this.cal = null; // includes shiftUp/shiftDown button bindings
-    localStorage.removeItem(CAL_KEY);
+    storageRemove(CAL_KEY);
     this.refreshShiftUI?.();
   }
 }
@@ -705,9 +876,12 @@ export class Input {
  *  flags: bit 0 = handbrake, bit 1 = shift up, bit 2 = shift down (held
  *  state; the kernel edge-detects, DRIVETRAIN §1). */
 export function quantize(raw, out = {}) {
-  out.steer = Math.max(-32767, Math.min(32767, Math.round(raw.steer * 32767)));
-  out.throttle = Math.max(0, Math.min(65535, Math.round(raw.throttle * 65535)));
-  out.brake = Math.max(0, Math.min(65535, Math.round(raw.brake * 65535)));
+  const steer = Number.isFinite(raw.steer) ? raw.steer : 0;
+  const throttle = Number.isFinite(raw.throttle) ? raw.throttle : 0;
+  const brake = Number.isFinite(raw.brake) ? raw.brake : 0;
+  out.steer = Math.max(-32767, Math.min(32767, Math.round(steer * 32767)));
+  out.throttle = Math.max(0, Math.min(65535, Math.round(throttle * 65535)));
+  out.brake = Math.max(0, Math.min(65535, Math.round(brake * 65535)));
   out.flags = (raw.handbrake ? FLAG_HANDBRAKE : 0) | (raw.shiftUp ? FLAG_SHIFT_UP : 0) |
     (raw.shiftDown ? FLAG_SHIFT_DOWN : 0);
   return out;

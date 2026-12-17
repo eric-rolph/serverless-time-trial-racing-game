@@ -9,6 +9,7 @@ try {
   const page = await browser.newPage({ viewport:{width:1440,height:810} });
   const errors = [];
   page.on("pageerror", err => errors.push(err.message));
+  page.on("console", msg => { if (msg.type() === "error") errors.push(msg.text().slice(0, 300)); });
   const home = "http://127.0.0.1:" + port + "/";
   const $ = id => page.locator("#" + id);
   const open = async (suffix="") => {

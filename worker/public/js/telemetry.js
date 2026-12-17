@@ -12,6 +12,10 @@ const TRACE_HZ = 100;
 const TRACE_LEN = TRACE_HZ * 4;
 const TRAIL_LEN = 45;
 const GRAVITY = 9.81;
+const G_TRAIL_PALETTE = Array.from(
+  { length: 64 },
+  (_, i) => `rgba(34,224,208,${(0.55 * (i / 63)).toFixed(3)})`,
+);
 const TIRE_CHANNELS = [
   ["tireLoad", "load", "_n", 1], ["tireFx","fx","_n",1], ["tireFy","fy","_n",1],
   ["tireCore","core","_c",2], ["tireGrip","thermal_grip","",4], ["tireUtilization","utilization","",4],
@@ -119,11 +123,15 @@ export class TelemetryHUD {
     this.head = 0;
     this.count = 0;
 
-    this.gTrail = [];
+    this.gTrailLat = new Float32Array(TRAIL_LEN);
+    this.gTrailLon = new Float32Array(TRAIL_LEN);
+    this.gTrailHead = 0;
+    this.gTrailCount = 0;
     this.latG = 0;
     this.lonG = 0;
     this.peakG = 0;
-    this.prevVel = null;
+    this.prevVel = new Float32Array(3);
+    this.hasPrevVel = false;
 
     this.throttle = 0;
     this.brake = 0;
@@ -147,11 +155,20 @@ export class TelemetryHUD {
   resetLap(state) {
     this.head = 0;
     this.count = 0;
-    this.gTrail.length = 0;
+    this.gTrailHead = 0;
+    this.gTrailCount = 0;
     this.latG = 0;
     this.lonG = 0;
     this.peakG = 0;
-    this.prevVel = state ? [...state.linVel] : null;
+    if (state?.linVel) {
+      this.prevVel[0] = state.linVel[0];
+      this.prevVel[1] = state.linVel[1];
+      this.prevVel[2] = state.linVel[2];
+      this.hasPrevVel = true;
+    } else {
+      this.prevVel[0] = this.prevVel[1] = this.prevVel[2] = 0;
+      this.hasPrevVel = false;
+    }
     this.lapRows = [];
     this.throttle = this.brake = this.steer = 0;
     this.lastTick = 0;
@@ -173,18 +190,27 @@ export class TelemetryHUD {
     const throttle = this.throttle = q.throttle / 65535;
     const brake = this.brake = q.brake / 65535;
     const steer = this.steer = q.steer / 32767;
-    this.lockup = brake > 0 && state.speed * 3.6 >= 10 &&
-      state.wheels.some(w => w.slipRatio <= -0.99);
+    let lockup = false;
+    if (brake > 0 && state.speed * 3.6 >= 10) {
+      const wheels = state.wheels;
+      for (let i = 0; i < 4; i++) {
+        if (wheels[i].slipRatio <= -0.99) {
+          lockup = true;
+          break;
+        }
+      }
+    }
+    this.lockup = lockup;
 
     // World velocity delta rotated into car-local axes via inverse chassis quat
     const v = state.linVel;
-    if (this.prevVel) {
+    if (this.hasPrevVel && dt > 0) {
       const ax = (v[0] - this.prevVel[0]) / dt;
       const ay = (v[1] - this.prevVel[1]) / dt;
       const az = (v[2] - this.prevVel[2]) / dt;
       // Rotate world accel by conjugate of quat (qx, qy, qz, qw)
-      const [qx, qy, qz, qw] = state.quat;
-      const ix = -qx, iy = -qy, iz = -qz, iw = qw;
+      const q = state.quat;
+      const ix = -q[0], iy = -q[1], iz = -q[2], iw = q[3];
       // t = 2 * cross(q_xyz, a)
       const tx = 2 * (iy * az - iz * ay);
       const ty = 2 * (iz * ax - ix * az);
@@ -199,15 +225,20 @@ export class TelemetryHUD {
       const totalG = Math.hypot(this.latG, this.lonG);
       if (totalG > this.peakG) this.peakG = totalG;
     }
-    this.prevVel = [...v];
+    this.prevVel[0] = v[0];
+    this.prevVel[1] = v[1];
+    this.prevVel[2] = v[2];
+    this.hasPrevVel = true;
 
     this.traceThrottle[this.head] = throttle;
     this.traceBrake[this.head] = brake;
     this.traceSteer[this.head] = steer;
     this.head = (this.head + 1) % TRACE_LEN;
     if (this.count < TRACE_LEN) this.count++;
-    this.gTrail.push([this.latG, this.lonG]);
-    if (this.gTrail.length > TRAIL_LEN) this.gTrail.shift();
+    this.gTrailLat[this.gTrailHead] = this.latG;
+    this.gTrailLon[this.gTrailHead] = this.lonG;
+    this.gTrailHead = (this.gTrailHead + 1) % TRAIL_LEN;
+    if (this.gTrailCount < TRAIL_LEN) this.gTrailCount++;
     if (tick % (TICK_RATE / 20) && !finished) return;
     const ffbCommand = ffb?.command ?? null;
     const corners = driverWheelIndices(state);
@@ -315,6 +346,32 @@ export class TelemetryHUD {
     }
   }
 
+  _drawSeries(ctx, arr, color, gx, gy, gw, gh, yOffset, yScale, lw = 1.6) {
+    if (this.count < 2) return;
+    ctx.beginPath();
+    for (let i = 0; i < this.count; i++) {
+      const idx = (this.head - this.count + i + TRACE_LEN) % TRACE_LEN;
+      const x = gx + (i / (TRACE_LEN - 1)) * gw;
+      const y = gy + gh * (yOffset - arr[idx] * yScale);
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle = "rgba(5,9,15,0.65)";
+    ctx.lineWidth = lw + 2;
+    ctx.stroke();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = lw;
+    ctx.stroke();
+  }
+
+  _drawBar(ctx, x, gy, barW, gh, val, color, clip = false) {
+    ctx.fillStyle = "rgba(233,237,244,0.14)";
+    ctx.fillRect(x, gy, barW, gh);
+    const h = Math.max(0, Math.min(1, val)) * gh;
+    ctx.fillStyle = clip ? "#ff3b2e" : color;
+    ctx.fillRect(x, gy + gh - h, barW, h);
+  }
+
   draw(ffb) {
     if (!this.visible || !this.ctx) return;
     const ctx = this.ctx;
@@ -331,27 +388,10 @@ export class TelemetryHUD {
     ctx.moveTo(gx, gy); ctx.lineTo(gx + gw, gy);
     ctx.stroke();
 
-    const drawSeries = (arr, color, mapY, lw = 1.6) => {
-      if (this.count < 2) return;
-      ctx.beginPath();
-      for (let i = 0; i < this.count; i++) {
-        const idx = (this.head - this.count + i + TRACE_LEN) % TRACE_LEN;
-        const x = gx + (i / (TRACE_LEN - 1)) * gw;
-        const y = mapY(arr[idx]);
-        i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
-      }
-      ctx.strokeStyle = "rgba(5,9,15,0.65)";
-      ctx.lineWidth = lw + 2;
-      ctx.stroke();
-      ctx.strokeStyle = color;
-      ctx.lineWidth = lw;
-      ctx.stroke();
-    };
-
     // Steering centered on midline, throttle & brake 0..1 bottom→top
-    drawSeries(this.traceSteer, "rgba(34,224,208,0.85)", (v) => gy + gh * (0.5 - v * 0.45), 1.3);
-    drawSeries(this.traceBrake, "#ff4b42", (v) => gy + gh * (1 - v * 0.96), 1.8);
-    drawSeries(this.traceThrottle, "#37d67a", (v) => gy + gh * (1 - v * 0.96), 1.8);
+    this._drawSeries(ctx, this.traceSteer, "rgba(34,224,208,0.85)", gx, gy, gw, gh, 0.5, 0.45, 1.3);
+    this._drawSeries(ctx, this.traceBrake, "#ff4b42", gx, gy, gw, gh, 1, 0.96, 1.8);
+    this._drawSeries(ctx, this.traceThrottle, "#37d67a", gx, gy, gw, gh, 1, 0.96, 1.8);
 
     // Compact legend caption beneath trace
     ctx.font = '600 10px "JetBrains Mono", monospace';
@@ -368,17 +408,10 @@ export class TelemetryHUD {
     // ---- 2. Live Vertical Pedal + FFB Command Bars ------------
     const bx = 176;
     const barW = 7;
-    const drawBar = (x, val, color, clip = false) => {
-      ctx.fillStyle = "rgba(233,237,244,0.14)";
-      ctx.fillRect(x, gy, barW, gh);
-      const h = Math.max(0, Math.min(1, val)) * gh;
-      ctx.fillStyle = clip ? "#ff3b2e" : color;
-      ctx.fillRect(x, gy + gh - h, barW, h);
-    };
-    drawBar(bx, this.brake, "#ff4b42");
-    drawBar(bx + 11, this.throttle, "#37d67a");
+    this._drawBar(ctx, bx, gy, barW, gh, this.brake, "#ff4b42");
+    this._drawBar(ctx, bx + 11, gy, barW, gh, this.throttle, "#37d67a");
     // No wheel attached means no command. Never mark raw rack torque as clipping.
-    drawBar(bx + 22, Math.abs(ffb?.command ?? 0), "#22e0d0", ffb?.saturated);
+    this._drawBar(ctx, bx + 22, gy, barW, gh, Math.abs(ffb?.command ?? 0), "#22e0d0", ffb?.saturated);
     if (this.lockup) {
       ctx.fillStyle = "#ffb32c";
       ctx.font = '700 10px "JetBrains Mono", monospace';
@@ -406,22 +439,28 @@ export class TelemetryHUD {
     ctx.moveTo(cx, cy - rad); ctx.lineTo(cx, cy + rad);
     ctx.stroke();
 
-    const gToPx = (lat, lon) => [
-      cx + Math.max(-1.6, Math.min(1.6, lat)) * (rad / 1.5),
-      cy - Math.max(-1.6, Math.min(1.6, lon)) * (rad / 1.5),
-    ];
+    const gScale = rad / 1.5;
 
-    // Breadcrumb trail
-    for (let i = 1; i < this.gTrail.length; i++) {
-      const [x0, y0] = gToPx(this.gTrail[i - 1][0], this.gTrail[i - 1][1]);
-      const [x1, y1] = gToPx(this.gTrail[i][0], this.gTrail[i][1]);
-      ctx.strokeStyle = `rgba(34,224,208,${(0.55 * (i / this.gTrail.length)).toFixed(3)})`;
+    // Breadcrumb trail (ring buffer, oldest -> newest, zero allocations)
+    if (this.gTrailCount > 1) {
+      let idx0 = (this.gTrailHead - this.gTrailCount + TRAIL_LEN) % TRAIL_LEN;
+      let x0 = cx + Math.max(-1.6, Math.min(1.6, this.gTrailLat[idx0])) * gScale;
+      let y0 = cy - Math.max(-1.6, Math.min(1.6, this.gTrailLon[idx0])) * gScale;
       ctx.lineWidth = 1.6;
-      ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+      for (let i = 1; i < this.gTrailCount; i++) {
+        const idx = (this.gTrailHead - this.gTrailCount + i + TRAIL_LEN) % TRAIL_LEN;
+        const x1 = cx + Math.max(-1.6, Math.min(1.6, this.gTrailLat[idx])) * gScale;
+        const y1 = cy - Math.max(-1.6, Math.min(1.6, this.gTrailLon[idx])) * gScale;
+        ctx.strokeStyle = G_TRAIL_PALETTE[Math.min(63, Math.round((i * 63) / this.gTrailCount))];
+        ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+        x0 = x1;
+        y0 = y1;
+      }
     }
 
     // Live G dot
-    const [gxDot, gyDot] = gToPx(this.latG, this.lonG);
+    const gxDot = cx + Math.max(-1.6, Math.min(1.6, this.latG)) * gScale;
+    const gyDot = cy - Math.max(-1.6, Math.min(1.6, this.lonG)) * gScale;
     ctx.fillStyle = "#ffffff";
     ctx.strokeStyle = "#22e0d0";
     ctx.lineWidth = 1.5;

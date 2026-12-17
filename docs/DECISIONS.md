@@ -103,3 +103,44 @@ imports beyond optional WASI stubs that are never called on the hot path.
 
 **Consequences.** One artifact, two hosts. Must avoid libc calls that pull in
 WASI imports the Worker can't satisfy (no printf/fopen in kernel code paths).
+
+## ADR-009 — Runtime Behavioral Analytics, Stateless Session Proofs & Deep Anti-TAS Forensics
+
+**Context.** ADR-006 notes that Stage 2 input-only heuristics can be evaded by
+injecting synthetic white-noise jitter onto an offline-crafted trajectory, by
+binary PWM macro tapping on keyboard channels exempted from analog checks, by
+slow-motion / frame-advance splicing, or by cloning and slightly perturbing a
+public leaderboard replay from `/api/replay`. Meanwhile, honest keyboard and
+deadzone-gamepad drivers produce legitimately flat zero-steer straightaways that
+must never be false-flagged as `no_sensor_noise`.
+
+**Decision.** Add a three-tier defense-in-depth behavioral layer without altering
+`LAPLOG v1` or `sim.wasm` determinism:
+1. **Stateless HMAC real-time session challenge (`GET /api/session`).** Before a
+   competitive lap begins, the Worker issues a signed `{ sid, track, sim, issuedAtMs, mac }`
+   token (zero KV writes). On submission, the Worker checks that real server wall-clock
+   time elapsed since issuance is consistent with the claimed lap duration, blocking
+   instant offline solver uploads.
+2. **Cryptographically bound runtime behavioral telemetry (`RuntimeBehaviorV1`).**
+   Both browser and native clients passively record hardware/OS event trust
+   (`KeyboardEvent.isTrusted`, gamepad/HID timestamps), render/poll frame-dt jitter,
+   keystroke dwell-time biometrics, per-sector wall-vs-sim timing ratios, and raw
+   input mode (`analog` / `gamepad` / `keyboard` / `mixed`), bound to `fnv1a64(LAPLOG)`
+   and signed with the driver's Ed25519 key under domain tag `"sttr-behavior-v1"`.
+   Submissions omitting session proof remain backward-compatible but receive an
+   advisory `no_session_proof` flag; tampered envelopes are hard-rejected.
+3. **Deep server-side unforgeable forensics & replay-clone fingerprinting.**
+   Stage 2 expands across all 4 tick channels (`steer`, `throttle`, `brake`, `flags`)
+   with `pwm_micro_pulse` (< 22.5 ms sub-human binary tapping), `hf_bot_oscillation`
+   (> 12 Hz sustained closed-loop PID/MPC hunting), `synthetic_dither` (multi-channel
+   anti-correlated high-frequency white-noise injection), `shift_bot_spam`, and
+   `replay_clone` (128-byte normalized steering+pedal behavioral fingerprint stored
+   with KV leaderboard entries to catch perturbed ghost copies from other keys).
+   Honest keyboard and deadzone-gamepad players are explicitly distinguished from
+   analog hardware so center deadzone holds never trigger false `no_sensor_noise` flags.
+
+**Consequences.** Raising TAS cost from "add `Math.random()` to an offline spline"
+to "defeat server wall-clock bounds, real-time OS/frame jitter, neuromuscular bandwidth,
+keystroke biomechanics, cross-channel noise physics, and leaderboard fingerprint
+deduplication simultaneously" — at ~1.5 KB JSON overhead per submission, 0 extra KV
+writes on `/api/session`, and zero impact on 400 Hz physics determinism.

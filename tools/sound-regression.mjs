@@ -10,6 +10,7 @@ try {
   const page = await browser.newPage();
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
+  page.on("console", msg => { if (msg.type() === "error") errors.push(msg.text().slice(0, 300)); });
   await page.goto("http://127.0.0.1:" + port + "/js/audio.js");
   for (const [hz, fallback] of [[44100,false], [48000,false], [48000,true]]) {
     const result = await page.evaluate(async ({hz, fallback}) => {

@@ -121,7 +121,7 @@ function setupTabs() {
 
 export function sessionPreferences() {
   setupTabs();
-  const saved = id => localStorage.getItem("sttr-" + id);
+  const saved = id => { try { return localStorage.getItem("sttr-" + id); } catch { return null; } };
   const options = ["cameraLock","virtualWheel","drivingLine","showGhost","cockpitFov","units","turnCues"];
   const update = () => {
     $("fovText").textContent = $("cockpitFov").value + "°";
@@ -133,7 +133,7 @@ export function sessionPreferences() {
     if (stored !== null) el[value] = value === "checked" ? stored === "true" : stored;
     el.addEventListener("input", () => {
       update();
-      localStorage.setItem("sttr-" + id, el[value]);
+      try { localStorage.setItem("sttr-" + id, el[value]); } catch {}
     });
   }
   update();
@@ -322,20 +322,38 @@ export function debrief(lapMs, record, sectors, prior) {
   });
 }
 
+function safeEventTime(e) {
+  const now = performance.now();
+  return Number.isFinite(e?.timeStamp) && e.timeStamp >= 0 && e.timeStamp <= now + 1000
+    ? e.timeStamp : now;
+}
+
 export function touchControls(input) {
   const pointers = new Map();
+  document.body?.classList?.toggle("gear-auto", !!input.gearAuto);
   for (const button of document.querySelectorAll("#touch button")) {
     const key = button.dataset.key;
+    const release = e => {
+      if (!pointers.has(e.pointerId)) return;
+      pointers.delete(e.pointerId);
+      if (![...pointers.values()].includes(key) && input.keys.has(key)) {
+        input.keys.delete(key);
+        input.onBehaviorKey?.(key, false, e.isTrusted !== false, safeEventTime(e));
+      }
+    };
     button.addEventListener("pointerdown", e => {
       e.preventDefault();
-      button.setPointerCapture(e.pointerId);
+      try { button.setPointerCapture(e.pointerId); } catch {}
+      const wasHeld = input.keys.has(key);
       pointers.set(e.pointerId, key);
       input.keys.add(key);
+      if (!wasHeld) {
+        input.onBehaviorKey?.(key, true, e.isTrusted !== false, safeEventTime(e));
+      }
     });
-    button.addEventListener("lostpointercapture", e => {
-      pointers.delete(e.pointerId);
-      if (![...pointers.values()].includes(key)) input.keys.delete(key);
-    });
+    button.addEventListener("lostpointercapture", release);
+    button.addEventListener("pointerup", release);
+    button.addEventListener("pointercancel", release);
     button.addEventListener("contextmenu", e => e.preventDefault());
   }
 }

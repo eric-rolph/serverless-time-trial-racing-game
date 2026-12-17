@@ -6,110 +6,572 @@
 //
 // Env: CLOUDFLARE_API_TOKEN (required), CF_ACCOUNT_ID, KV_NAMESPACE_ID, WORKER_URL
 
-const TOKEN = process.env.CLOUDFLARE_API_TOKEN;
-if (!TOKEN) throw new Error("CLOUDFLARE_API_TOKEN not set");
-const ACCOUNT = process.env.CF_ACCOUNT_ID ?? "0d47baeaa7616f08763e6ab8b13aec34";
-const NS = process.env.KV_NAMESPACE_ID ?? "427a0d7959b741f3bda621d63196711b";
-const WORKER = process.env.WORKER_URL ?? "https://sttr-referee.ericrolph.workers.dev";
-const KV = `https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}/storage/kv/namespaces/${NS}`;
-const AUTH = { Authorization: `Bearer ${TOKEN}` };
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-const kvList = async (prefix) =>
-  (await (await fetch(`${KV}/keys?prefix=${encodeURIComponent(prefix)}&limit=1000`, { headers: AUTH })).json()).result ?? [];
-const kvGet = (key) => fetch(`${KV}/values/${encodeURIComponent(key)}`, { headers: AUTH });
-const kvPut = (key, value) =>
-  fetch(`${KV}/values/${encodeURIComponent(key)}`, { method: "PUT", headers: AUTH, body: value });
-const kvDelete = (key) => fetch(`${KV}/values/${encodeURIComponent(key)}`, { method: "DELETE", headers: AUTH });
+const LAPLOG_MAGIC = 0x474c5453; // "STLG" LE
+const TICK_RATE = 400;
+const MAX_TICKS = 72_000;
+const MAX_LOG_BYTES = 1024 * 1024;
+const LOG_TTL_S = 2_592_000; // 30 days
+const FP_BINS = 64;
+const FP_LEN = FP_BINS * 2;
+const NAME_STRIP_RE = /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g;
+const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 
-// ---- canonical binaries from the deployment itself --------------------------
-const simResp = await fetch(`${WORKER}/api/sim/current`);
-const simBytes = new Uint8Array(await simResp.arrayBuffer());
-const trackResp = await fetch(`${WORKER}/api/track/current`);
-const trackBytes = new Uint8Array(await trackResp.arrayBuffer());
-const trackHashHex = trackResp.headers.get("x-track-hash");
-// A sweeper can run before a rollout. Use the active referee's key space.
-const eventKey = trackResp.headers.get("x-event-hash") ?? trackHashHex;
-if (!trackResp.ok || !simResp.ok || !trackHashHex ||
-    simResp.headers.get("x-event-hash") !== trackResp.headers.get("x-event-hash")) {
-  throw new Error("Referee assets unavailable or changed during download. Retry before reading the queue.");
-}
-const module = new WebAssembly.Module(simBytes);
-console.log(`canonical: sim=${simBytes.length}B track=${trackBytes.length}B hash=${trackHashHex}`);
+const encoder = new TextEncoder();
 
-function instantiate() {
-  const imports = {};
-  for (const im of WebAssembly.Module.imports(module)) {
-    if (im.kind !== "function") continue;
-    (imports[im.module] ??= {})[im.name] = () => 0;
+class ValidationError extends Error {}
+class KvError extends Error {}
+
+function b64decodeStrict(s, label) {
+  if (typeof s !== "string" || s.length === 0 || s.length % 4 !== 0 || !BASE64_RE.test(s)) {
+    throw new ValidationError(`invalid base64 (${label})`);
   }
-  return new WebAssembly.Instance(module, imports).exports;
+  return Uint8Array.from(Buffer.from(s, "base64"));
 }
 
-const b64decode = (s) => Uint8Array.from(Buffer.from(s, "base64"));
-const pad8 = (t) => String(t).padStart(8, "0");
+function pad8(ticks) {
+  return String(ticks).padStart(8, "0");
+}
+
+function sanitizeName(raw) {
+  const clean = typeof raw === "string" ? raw.replace(NAME_STRIP_RE, "").trim().slice(0, 24).trim() : "";
+  return clean.length > 0 ? clean : "anon";
+}
 
 async function verifySig(pubkey, sig, log) {
-  const key = await crypto.subtle.importKey("raw", pubkey, { name: "Ed25519" }, false, ["verify"]);
-  const tag = new TextEncoder().encode("sttr-lap-v1");
+  let key;
+  try {
+    key = await crypto.subtle.importKey("raw", pubkey, { name: "Ed25519" }, false, ["verify"]);
+  } catch {
+    return false;
+  }
+  const tag = encoder.encode("sttr-lap-v1");
   const msg = new Uint8Array(tag.length + log.length);
   msg.set(tag, 0);
   msg.set(log, tag.length);
   return crypto.subtle.verify({ name: "Ed25519" }, key, sig, msg);
 }
 
-const pending = await kvList("pending:");
-console.log(`${pending.length} pending submission(s)`);
-
-for (const { name: key } of pending) {
+// ---- Behavioral fingerprint & clone detector (mirrors worker/src/fingerprint.ts) ----
+function decodeFp(s) {
+  if (typeof s !== "string") return null;
   try {
-    const entry = await (await kvGet(key)).json();
-    if (entry.event && entry.event !== eventKey) throw new Error("track or simulation changed");
-    const log = b64decode(entry.logB64);
-    const dv = new DataView(log.buffer, log.byteOffset, log.byteLength);
-    const tickCount = dv.getUint32(16, true);
-    const logTrackHash = dv.getBigUint64(8, true).toString(16).padStart(16, "0");
-    const finalHash = dv.getBigUint64(20 + 8 * tickCount, true);
-    const claimed = dv.getUint32(28 + 8 * tickCount, true);
-
-    if (logTrackHash !== trackHashHex) throw new Error(`track rotated (log=${logTrackHash})`);
-    const pubkey = b64decode(entry.pubkey);
-    if (entry.sig && !(await verifySig(pubkey, b64decode(entry.sig), log))) throw new Error("bad signature");
-
-    const sim = instantiate();
-    const tp = sim.sim_alloc(trackBytes.length);
-    new Uint8Array(sim.memory.buffer, tp, trackBytes.length).set(trackBytes);
-    if (sim.sim_load_track(tp, trackBytes.length) !== 0) throw new Error("track load failed");
-    sim.sim_reset();
-    const lp = sim.sim_alloc(8 * tickCount);
-    new Uint8Array(sim.memory.buffer, lp, 8 * tickCount).set(log.subarray(20, 20 + 8 * tickCount));
-    const status = sim.sim_replay(lp, tickCount) >>> 0;
-    const hash = (BigInt(sim.sim_state_hash_hi() >>> 0) << 32n) | BigInt(sim.sim_state_hash_lo() >>> 0);
-    const lapTicks = sim.sim_lap_time_ticks();
-
-    if (!(status & 0x2) || status & 0x8) throw new Error(`lap not valid (status=0x${status.toString(16)})`);
-    if (hash !== finalHash || lapTicks !== claimed) throw new Error("replay mismatch");
-
-    // Personal-best dedupe + leaderboard write (mirrors worker/src/leaderboard.ts).
-    const pubkeyHex = Buffer.from(pubkey).toString("hex");
-    const bestKey = `best:${eventKey}:${pubkeyHex}`;
-    const bestResp = await kvGet(bestKey);
-    const prevTicks = bestResp.ok ? parseInt(await bestResp.text(), 10) : Infinity;
-    if (lapTicks < prevTicks) {
-      await kvPut(
-        `lb:${eventKey}:${pad8(lapTicks)}:${pubkeyHex.slice(0, 16)}`,
-        JSON.stringify({ pubkey: pubkeyHex, name: entry.name, ticks: lapTicks, ms: Math.round((lapTicks * 1000) / 400), submittedAt: entry.submittedAt, flags: entry.flags ?? [] }),
-      );
-      await kvPut(bestKey, String(lapTicks));
-      await kvPut(`log:${eventKey}:${pubkeyHex.slice(0, 16)}`, Buffer.from(log)); // replay viewer
-      if (Number.isFinite(prevTicks)) await kvDelete(`lb:${eventKey}:${pad8(prevTicks)}:${pubkeyHex.slice(0, 16)}`);
-      console.log(`ACCEPTED ${key}: ${entry.name} ${(lapTicks / 400).toFixed(3)}s (PB)`);
-    } else {
-      console.log(`accepted ${key}: ${entry.name} — slower than PB, not listed`);
-    }
-    await kvDelete(key);
-  } catch (err) {
-    console.log(`REJECTED ${key}: ${err.message}`);
-    await kvDelete(key); // rejected submissions don't get retried
+    const buf = Buffer.from(s, "base64");
+    if (buf.length !== FP_LEN) return null;
+    const out = new Int8Array(FP_LEN);
+    for (let i = 0; i < FP_LEN; i++) out[i] = buf[i] > 127 ? buf[i] - 256 : buf[i];
+    return out;
+  } catch {
+    return null;
   }
 }
-console.log("sweep complete");
+
+export function computeLapFingerprint(steer, throttle, brake) {
+  const n = steer.length;
+  const out = new Int8Array(FP_LEN);
+  if (n < FP_BINS) return Buffer.from(out.buffer).toString("base64");
+
+  // Sustained launch-activity trim: find earliest index i whose 40-tick lookahead
+  // window [i, min(n, i + 40)) contains at least 20 active ticks so a single-tick
+  // throttle blip before idle padding cannot defeat leading-idle trimming.
+  const LAUNCH_WIN = 40;
+  const LAUNCH_MIN_ACTIVE = 20;
+  const isActive = (k) =>
+    Math.abs(steer[k]) >= 1000 || throttle[k] >= 5000 || brake[k] >= 5000;
+
+  let activeInWin = 0;
+  const initEnd = Math.min(n, LAUNCH_WIN);
+  for (let k = 0; k < initEnd; k++) {
+    if (isActive(k)) activeInWin++;
+  }
+  let start = -1;
+  for (let i = 0; i < n; i++) {
+    if (isActive(i) && activeInWin >= LAUNCH_MIN_ACTIVE) {
+      start = i;
+      break;
+    }
+    if (isActive(i)) activeInWin--;
+    const enter = i + LAUNCH_WIN;
+    if (enter < n && isActive(enter)) activeInWin++;
+  }
+  if (start < 0 || n - start < FP_BINS) start = 0;
+  const len = n - start;
+
+  for (let b = 0; b < FP_BINS; b++) {
+    const i0 = start + Math.floor((b * len) / FP_BINS);
+    const i1 = Math.max(i0 + 1, start + Math.floor(((b + 1) * len) / FP_BINS));
+    let sSum = 0;
+    let pSum = 0;
+    const count = i1 - i0;
+    for (let i = i0; i < i1; i++) {
+      sSum += steer[i] / 32767;
+      pSum += (throttle[i] - brake[i]) / 65535;
+    }
+    out[b] = Math.max(-127, Math.min(127, Math.round((sSum / count) * 127)));
+    out[FP_BINS + b] = Math.max(-127, Math.min(127, Math.round((pSum / count) * 127)));
+  }
+  return Buffer.from(out.buffer).toString("base64");
+}
+
+function channelStd(arr, offset) {
+  let mean = 0;
+  for (let i = 0; i < FP_BINS; i++) mean += arr[offset + i] / 127;
+  mean /= FP_BINS;
+  let variance = 0;
+  for (let i = 0; i < FP_BINS; i++) {
+    const d = arr[offset + i] / 127 - mean;
+    variance += d * d;
+  }
+  return Math.sqrt(variance / FP_BINS);
+}
+
+function compareChannelAtLag(a, b, offset, lag) {
+  const iStart = lag < 0 ? -lag : 0;
+  const iEnd = lag > 0 ? FP_BINS - lag : FP_BINS;
+  const count = iEnd - iStart;
+  let meanA = 0;
+  let meanB = 0;
+  for (let i = iStart; i < iEnd; i++) {
+    meanA += a[offset + i] / 127;
+    meanB += b[offset + i + lag] / 127;
+  }
+  meanA /= count;
+  meanB /= count;
+
+  let cov = 0;
+  let varA = 0;
+  let varB = 0;
+  let l1Sum = 0;
+  for (let i = iStart; i < iEnd; i++) {
+    const va = a[offset + i] / 127;
+    const vb = b[offset + i + lag] / 127;
+    const da = va - meanA;
+    const db = vb - meanB;
+    cov += da * db;
+    varA += da * da;
+    varB += db * db;
+    l1Sum += Math.abs(va - vb);
+  }
+  const denom = Math.sqrt(varA * varB);
+  return {
+    corr: denom > 1e-6 ? cov / denom : 0,
+    l1: l1Sum / count,
+    stdA: Math.sqrt(varA / count),
+    stdB: Math.sqrt(varB / count),
+  };
+}
+
+function compareDecoded(a, b, steerStdA) {
+  let best = null;
+  let bestScore = -Infinity;
+  for (const lag of [-3, -2, -1, 0, 1, 2, 3]) {
+    const s = compareChannelAtLag(a, b, 0, lag);
+    const p = compareChannelAtLag(a, b, FP_BINS, lag);
+    const pedalStd = Math.max(p.stdA, p.stdB);
+    const correlation = pedalStd < 0.05 ? s.corr : Math.min(s.corr, p.corr);
+    const meanL1 = 0.5 * (s.l1 + p.l1);
+    const score = s.corr - s.l1 + (pedalStd < 0.05 ? 0 : p.corr - p.l1);
+    if (score > bestScore) {
+      bestScore = score;
+      best = {
+        correlation,
+        meanL1,
+        steerStd: steerStdA,
+        steerCorr: s.corr,
+        steerL1: s.l1,
+        pedalCorr: p.corr,
+        pedalL1: p.l1,
+        pedalStd,
+      };
+    }
+  }
+  return best;
+}
+
+export function findReplayClone(candidateFp, candidatePubkeyHex, entries) {
+  const cand = decodeFp(candidateFp);
+  if (!cand) return null;
+  const steerStd = channelStd(cand, 0);
+  if (steerStd < 0.015) return null;
+
+  let bestMatch = null;
+  for (const e of entries) {
+    if (!e || !e.fp || e.pubkey === candidatePubkeyHex) continue;
+    const other = decodeFp(e.fp);
+    if (!other) continue;
+    const cmp = compareDecoded(cand, other, steerStd);
+    const isClone =
+      cmp.steerCorr > 0.99 &&
+      cmp.steerL1 < 0.018 &&
+      (cmp.pedalStd < 0.05 || (cmp.pedalCorr > 0.985 && cmp.pedalL1 < 0.02));
+    if (!isClone) continue;
+
+    const severe =
+      cmp.steerCorr > 0.996 &&
+      cmp.steerL1 < 0.012 &&
+      (cmp.pedalStd < 0.05 || (cmp.pedalCorr > 0.99 && cmp.pedalL1 < 0.015));
+
+    const match = {
+      clonedFrom: e.pubkey.slice(0, 16),
+      correlation: cmp.correlation,
+      meanL1: cmp.meanL1,
+      steerCorr: cmp.steerCorr,
+      steerL1: cmp.steerL1,
+      pedalCorr: cmp.pedalCorr,
+      pedalL1: cmp.pedalL1,
+      severe,
+    };
+    if (severe) return match;
+    if (!bestMatch || match.steerCorr > bestMatch.steerCorr) {
+      bestMatch = match;
+    }
+  }
+  return bestMatch;
+}
+
+function parseLapLogStrict(log, expectedTrackHashHex) {
+  if (log.byteLength > MAX_LOG_BYTES) throw new ValidationError("log too large");
+  if (log.byteLength < 32) throw new ValidationError("truncated header");
+  const dv = new DataView(log.buffer, log.byteOffset, log.byteLength);
+  if (dv.getUint32(0, true) !== LAPLOG_MAGIC) throw new ValidationError("bad magic");
+  const version = dv.getUint16(4, true);
+  if (version !== 1) throw new ValidationError(`unsupported version ${version}`);
+  const tickRate = dv.getUint16(6, true);
+  if (tickRate !== TICK_RATE) throw new ValidationError(`bad tick rate ${tickRate}`);
+  const logTrackHash = dv.getBigUint64(8, true).toString(16).padStart(16, "0");
+  if (logTrackHash !== expectedTrackHashHex) {
+    throw new ValidationError(`track rotated (log=${logTrackHash})`);
+  }
+  const tickCount = dv.getUint32(16, true);
+  if (tickCount < 1 || tickCount > MAX_TICKS) {
+    throw new ValidationError(`tick count out of range (${tickCount})`);
+  }
+  const expectedLen = 20 + 8 * tickCount + 12;
+  if (log.byteLength !== expectedLen) {
+    throw new ValidationError(`length ${log.byteLength} != expected ${expectedLen}`);
+  }
+
+  const steer = new Int16Array(tickCount);
+  const throttle = new Uint16Array(tickCount);
+  const brake = new Uint16Array(tickCount);
+  for (let i = 0; i < tickCount; i++) {
+    const o = 20 + 8 * i;
+    steer[i] = dv.getInt16(o, true);
+    throttle[i] = dv.getUint16(o + 2, true);
+    brake[i] = dv.getUint16(o + 4, true);
+    const f = dv.getUint16(o + 6, true);
+    if ((f & ~0x0007) !== 0) throw new ValidationError("reserved flag bits set");
+  }
+
+  const finalHash = dv.getBigUint64(20 + 8 * tickCount, true);
+  const claimed = dv.getUint32(28 + 8 * tickCount, true);
+  if (claimed < 1 || claimed > tickCount) {
+    throw new ValidationError(`claimed lap ticks out of range (${claimed}/${tickCount})`);
+  }
+  return { tickCount, steer, throttle, brake, finalHash, claimed };
+}
+
+function instantiateSim(module) {
+  const imports = {};
+  for (const im of WebAssembly.Module.imports(module)) {
+    if (im.kind !== "function") continue;
+    (imports[im.module] ??= {})[im.name] =
+      im.name === "proc_exit"
+        ? (code) => {
+            throw new Error(`sim called proc_exit(${code})`);
+          }
+        : () => 0;
+  }
+  return new WebAssembly.Instance(module, imports).exports;
+}
+
+export async function sweepPending(opts = {}) {
+  const token = opts.token ?? process.env.CLOUDFLARE_API_TOKEN;
+  if (!token) throw new Error("CLOUDFLARE_API_TOKEN not set");
+  const accountId = opts.accountId ?? process.env.CF_ACCOUNT_ID ?? "0d47baeaa7616f08763e6ab8b13aec34";
+  const namespaceId = opts.namespaceId ?? process.env.KV_NAMESPACE_ID ?? "427a0d7959b741f3bda621d63196711b";
+  const workerUrl = opts.workerUrl ?? process.env.WORKER_URL ?? "https://sttr-referee.ericrolph.workers.dev";
+  const fetchFn = opts.fetchFn ?? globalThis.fetch;
+  const logOut = opts.log ?? console.log;
+
+  const kvBase = `https://api.cloudflare.com/client/v4/accounts/${accountId}/storage/kv/namespaces/${namespaceId}`;
+  const authHeaders = { Authorization: `Bearer ${token}` };
+
+  const kvList = async (prefix) => {
+    const resp = await fetchFn(
+      `${kvBase}/keys?prefix=${encodeURIComponent(prefix)}&limit=1000`,
+      { headers: authHeaders },
+    );
+    if (!resp.ok) throw new KvError(`kvList(${prefix}) failed: HTTP ${resp.status}`);
+    const body = await resp.json();
+    if (body && body.success === false) {
+      throw new KvError(`kvList(${prefix}) API error`);
+    }
+    return body?.result ?? [];
+  };
+
+  const kvGet = async (key) => {
+    const resp = await fetchFn(
+      `${kvBase}/values/${encodeURIComponent(key)}`,
+      { headers: authHeaders },
+    );
+    if (resp.status === 404) return null;
+    if (!resp.ok) throw new KvError(`kvGet(${key}) failed: HTTP ${resp.status}`);
+    return resp;
+  };
+
+  const kvPut = async (key, value, { metadata, expirationTtl } = {}) => {
+    const qs = expirationTtl ? `?expiration_ttl=${encodeURIComponent(String(expirationTtl))}` : "";
+    const url = `${kvBase}/values/${encodeURIComponent(key)}${qs}`;
+    let body = value;
+    if (metadata !== undefined) {
+      const form = new FormData();
+      form.append("value", typeof value === "string" ? value : new Blob([value]));
+      form.append("metadata", JSON.stringify(metadata));
+      body = form;
+    }
+    const resp = await fetchFn(url, { method: "PUT", headers: authHeaders, body });
+    if (!resp.ok) throw new KvError(`kvPut(${key}) failed: HTTP ${resp.status}`);
+    return resp;
+  };
+
+  const kvDelete = async (key) => {
+    const resp = await fetchFn(
+      `${kvBase}/values/${encodeURIComponent(key)}`,
+      { method: "DELETE", headers: authHeaders },
+    );
+    if (!resp.ok && resp.status !== 404) {
+      throw new KvError(`kvDelete(${key}) failed: HTTP ${resp.status}`);
+    }
+    return resp;
+  };
+
+  // ---- canonical binaries from the deployment itself --------------------------
+  const simResp = await fetchFn(`${workerUrl}/api/sim/current`);
+  const trackResp = await fetchFn(`${workerUrl}/api/track/current`);
+  const trackHashHex = trackResp.headers.get("x-track-hash");
+  const eventKey = trackResp.headers.get("x-event-hash") ?? trackHashHex;
+  if (
+    !trackResp.ok ||
+    !simResp.ok ||
+    !trackHashHex ||
+    simResp.headers.get("x-event-hash") !== trackResp.headers.get("x-event-hash")
+  ) {
+    throw new Error("Referee assets unavailable or changed during download. Retry before reading the queue.");
+  }
+  const simBytes = new Uint8Array(await simResp.arrayBuffer());
+  const trackBytes = new Uint8Array(await trackResp.arrayBuffer());
+  const module = new WebAssembly.Module(simBytes);
+  logOut(`canonical: sim=${simBytes.length}B track=${trackBytes.length}B hash=${trackHashHex}`);
+
+  // Verify ABI once up front; warm reusable Wasm instance across the batch.
+  let warm = null;
+  function getWarmSim() {
+    if (!warm) {
+      const sim = instantiateSim(module);
+      if (sim.sim_abi_version() !== 1) {
+        throw new Error(`unsupported sim_abi_version=${sim.sim_abi_version()}`);
+      }
+      const trackPtr = sim.sim_alloc(trackBytes.length);
+      const logPtr = sim.sim_alloc(8 * MAX_TICKS);
+      if (!trackPtr || !logPtr) throw new Error("sim_alloc failed");
+      new Uint8Array(sim.memory.buffer, trackPtr, trackBytes.length).set(trackBytes);
+      warm = { sim, trackPtr, logPtr };
+    }
+    return warm;
+  }
+  // Eagerly check ABI before touching queue.
+  getWarmSim();
+
+  // Load existing leaderboard entries for replay-clone checks (preferring KV metadata).
+  const knownEntries = [];
+  const lbKeys = await kvList(`lb:${eventKey}:`);
+  for (const k of lbKeys) {
+    if (k.metadata && typeof k.metadata === "object" && typeof k.metadata.pubkey === "string") {
+      knownEntries.push(k.metadata);
+    } else {
+      const r = await kvGet(k.name);
+      if (r !== null) {
+        try {
+          const parsed = await r.json();
+          if (parsed && typeof parsed.pubkey === "string") knownEntries.push(parsed);
+        } catch {
+          // Ignore corrupt legacy leaderboard row.
+        }
+      }
+    }
+  }
+
+  const pending = await kvList("pending:");
+  logOut(`${pending.length} pending submission(s)`);
+
+  let accepted = 0;
+  let rejected = 0;
+  let deferred = 0;
+  const errors = [];
+
+  for (const { name: key } of pending) {
+    try {
+      const entryResp = await kvGet(key);
+      if (entryResp === null) continue; // already processed/removed concurrently
+      let entry;
+      try {
+        entry = JSON.parse(await entryResp.text());
+      } catch {
+        throw new ValidationError("invalid pending JSON");
+      }
+      if (!entry || typeof entry !== "object") {
+        throw new ValidationError("invalid pending entry");
+      }
+      if (entry.event && entry.event !== eventKey) {
+        throw new ValidationError("track or simulation changed");
+      }
+      if (!entry.sig) throw new ValidationError("missing signature");
+      if (!entry.pubkey) throw new ValidationError("missing pubkey");
+      if (!entry.logB64) throw new ValidationError("missing logB64");
+
+      const log = b64decodeStrict(entry.logB64, "logB64");
+      const parsed = parseLapLogStrict(log, trackHashHex);
+      const pubkey = b64decodeStrict(entry.pubkey, "pubkey");
+      const sig = b64decodeStrict(entry.sig, "sig");
+      if (pubkey.length !== 32 || sig.length !== 64) {
+        throw new ValidationError("invalid pubkey or sig length");
+      }
+      if (!(await verifySig(pubkey, sig, log))) {
+        throw new ValidationError("bad signature");
+      }
+
+      // Recompute behavioral fingerprint & check against existing + same-batch entries
+      const pubkeyHex = Buffer.from(pubkey).toString("hex");
+      const fp = computeLapFingerprint(parsed.steer, parsed.throttle, parsed.brake);
+      const combinedFlags = new Set(
+        Array.isArray(entry.flags) ? entry.flags.filter((f) => typeof f === "string") : [],
+      );
+      const cloneMatch = findReplayClone(fp, pubkeyHex, knownEntries);
+      if (cloneMatch?.severe) {
+        throw new ValidationError("replay_clone");
+      }
+      if (cloneMatch) combinedFlags.add("replay_clone");
+      const allFlags = [...combinedFlags];
+      if (allFlags.length >= 2) {
+        throw new ValidationError(`heuristics_failed: ${allFlags.join(",")}`);
+      }
+      const trust =
+        allFlags.length === 0
+          ? "verified"
+          : allFlags.length === 1 && allFlags[0] === "no_session_proof"
+            ? "legacy"
+            : "flagged";
+
+      // Headless replay against canonical sim.wasm
+      const { sim, trackPtr, logPtr } = getWarmSim();
+      if (sim.sim_load_track(trackPtr, trackBytes.length) !== 0) {
+        warm = null;
+        throw new Error("track load failed");
+      }
+      sim.sim_reset();
+      const tickBytes = log.subarray(20, 20 + 8 * parsed.tickCount);
+      new Uint8Array(sim.memory.buffer, logPtr, tickBytes.length).set(tickBytes);
+      let status;
+      let hash;
+      let lapTicks;
+      try {
+        status = sim.sim_replay(logPtr, parsed.tickCount) >>> 0;
+        hash = (BigInt(sim.sim_state_hash_hi() >>> 0) << 32n) | BigInt(sim.sim_state_hash_lo() >>> 0);
+        lapTicks = sim.sim_lap_time_ticks();
+      } catch (simErr) {
+        warm = null;
+        throw new ValidationError(`sim replay trapped: ${simErr.message}`);
+      }
+
+      if ((status & 0x80000000) !== 0) {
+        warm = null;
+        throw new ValidationError(`sim error (status=0x${status.toString(16)})`);
+      }
+      if (!(status & 0x2) || (status & 0x8) !== 0) {
+        throw new ValidationError(`lap not valid (status=0x${status.toString(16)})`);
+      }
+      if (hash !== parsed.finalHash || lapTicks !== parsed.claimed) {
+        throw new ValidationError("replay mismatch");
+      }
+
+      // Personal-best dedupe + leaderboard write (mirrors worker/src/leaderboard.ts).
+      const bestKey = `best:${eventKey}:${pubkeyHex}`;
+      const bestResp = await kvGet(bestKey);
+      const parsedPrev = bestResp === null ? Infinity : parseInt(await bestResp.text(), 10);
+      const prevTicks = Number.isFinite(parsedPrev) && parsedPrev > 0 ? parsedPrev : Infinity;
+
+      const cleanName = sanitizeName(entry.name);
+      const lbEntry = {
+        pubkey: pubkeyHex,
+        name: cleanName,
+        ticks: lapTicks,
+        ms: Math.round((lapTicks * 1000) / TICK_RATE),
+        submittedAt: typeof entry.submittedAt === "string" ? entry.submittedAt : new Date().toISOString(),
+        flags: allFlags,
+        fp,
+        trust,
+      };
+
+      if (lapTicks < prevTicks) {
+        await kvPut(
+          `lb:${eventKey}:${pad8(lapTicks)}:${pubkeyHex.slice(0, 16)}`,
+          JSON.stringify(lbEntry),
+          { metadata: lbEntry },
+        );
+        await kvPut(bestKey, String(lapTicks));
+        await kvPut(
+          `log:${eventKey}:${pubkeyHex.slice(0, 16)}`,
+          Buffer.from(log),
+          { expirationTtl: LOG_TTL_S },
+        );
+        if (Number.isFinite(prevTicks)) {
+          await kvDelete(`lb:${eventKey}:${pad8(prevTicks)}:${pubkeyHex.slice(0, 16)}`);
+        }
+        logOut(`ACCEPTED ${key}: ${cleanName} ${(lapTicks / TICK_RATE).toFixed(3)}s (PB)`);
+      } else {
+        logOut(`accepted ${key}: ${cleanName} — slower than PB, not listed`);
+      }
+
+      // Record accepted entry for same-batch replay-clone detection without evicting a faster PB.
+      const existingIdx = knownEntries.findIndex((e) => e.pubkey === pubkeyHex);
+      if (existingIdx >= 0 && lapTicks < prevTicks) knownEntries[existingIdx] = lbEntry;
+      else knownEntries.push(lbEntry);
+
+      await kvDelete(key);
+      accepted++;
+    } catch (err) {
+      if (err instanceof ValidationError) {
+        rejected++;
+        logOut(`REJECTED ${key}: ${err.message}`);
+        try {
+          await kvDelete(key); // rejected submissions don't get retried
+        } catch (delErr) {
+          logOut(`WARN failed to delete rejected ${key}: ${delErr.message}`);
+        }
+      } else {
+        deferred++;
+        errors.push({ key, message: err instanceof Error ? err.message : String(err) });
+        logOut(`DEFERRED ${key} (transient error): ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  }
+  logOut("sweep complete");
+  return { processed: pending.length, accepted, rejected, deferred, errors };
+}
+
+async function main() {
+  await sweepPending();
+}
+
+const isMain =
+  typeof process.argv[1] === "string" &&
+  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+if (isMain) {
+  main().catch((err) => {
+    console.error(err);
+    process.exitCode = 1;
+  });
+}

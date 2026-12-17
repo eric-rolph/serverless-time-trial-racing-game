@@ -141,6 +141,8 @@ uniform float uExposure;
 uniform float uBloomStrength;
 uniform float uSpeedNorm;
 uniform float uWetness;
+uniform float uCockpit;
+uniform float uTime;
 uniform float uRenderScale;
 #ifdef STILL
 uniform float uWeight;
@@ -183,10 +185,10 @@ vec3 agxFilmicPunchy(vec3 hdr) {
   val = (val - minEv) / (maxEv - minEv);
   val = clamp(agxDefaultContrastApprox(val), 0.0, 1.0);
 
-  // Subtle Filmic Punchy Look: richer shadow floor, clean contrast, vivid motorsport hues
-  val = pow(max(val * 1.048, vec3(1e-6)), vec3(1.155));
+  // Filmic Punchy Look: deep grounded shadow floor, crisp dynamic contrast, vivid motorsport hues
+  val = pow(max(val * 1.052, vec3(1e-6)), vec3(1.175));
   float luma = dot(val, lw);
-  val = mix(vec3(luma), val, 1.12);
+  val = mix(vec3(luma), val, 1.14);
 
   val = AGX_OUTSET * val;
   val = clamp(val, 0.0, 1.0);
@@ -212,23 +214,40 @@ float defocus(float z) {
 vec3 lensColor(vec3 color, vec2 uv) {
   float amount = defocus(viewDistance(uv));
   if (amount < .04) return color;
-  vec2 size = vec2(textureSize(uScene,0));
-  vec2 radius = (uLens.y / 900.) * amount * vec2(size.y/size.x, 1.);
-  vec2 dir = vec2(1.,0.);
+  vec2 size = vec2(textureSize(uScene, 0));
+  vec2 radius = (uLens.y / 900.0) * amount * vec2(size.y / size.x, 1.0);
+  float baseAngle = ign(gl_FragCoord.xy) * 6.2831853;
   #ifdef STILL
-    float angle = 2.39996 / uWeight;
-    dir = vec2(cos(angle),sin(angle));
+    baseAngle += 2.3999632 / max(uWeight, 0.05);
   #endif
-  float weights = 1.;
-  for (int i=0; i<18; ++i) {
-    float t = (float(i)+.5)/18.;
-    vec2 tap = uv + dir * radius * sqrt(t);
-    float w = smoothstep(.0, .7*amount, defocus(viewDistance(tap)))*(1.0-.45*t);
-    color += w*textureLod(uScene,tap,0.).rgb;
-    weights += w;
-    dir = mat2(-.737369,.67549,-.67549,-.737369)*dir;
+  vec2 dir = vec2(cos(baseAngle), sin(baseAngle));
+  const vec3 lumaW = vec3(0.2126, 0.7152, 0.0722);
+  float cLuma = max(0.0, dot(color, lumaW));
+  #ifdef STILL
+    float cWeight = 1.0 + 0.42 * smoothstep(0.85, 3.2, cLuma);
+  #else
+    float cWeight = 1.0 / (1.0 + 0.35 * cLuma);
+  #endif
+  vec3 accum = color * cWeight;
+  float weights = cWeight;
+  for (int i = 0; i < 28; ++i) {
+    float t = (float(i) + 0.5) / 28.0;
+    vec2 tap = clamp(uv + dir * radius * sqrt(t), vec2(0.001), vec2(0.999));
+    float w = smoothstep(0.0, 0.7 * amount, defocus(viewDistance(tap))) * (1.0 - 0.30 * t);
+    vec3 tapCol = textureLod(uScene, tap, 0.0).rgb;
+    float tapLuma = max(0.0, dot(tapCol, lumaW));
+    #ifdef STILL
+      float hiBoost = 1.0 + 0.42 * smoothstep(0.85, 3.2, tapLuma);
+      float tw = w * hiBoost;
+    #else
+      float karis = 1.0 / (1.0 + 0.35 * tapLuma);
+      float tw = w * karis;
+    #endif
+    accum += tw * tapCol;
+    weights += tw;
+    dir = mat2(-0.73736888, 0.67549029, -0.67549029, -0.73736888) * dir;
   }
-  return color / weights;
+  return accum / max(weights, 1e-5);
 }
 
 float contactLight(vec2 uv) {
@@ -256,10 +275,12 @@ float contactLight(vec2 uv) {
   n *= inversesqrt(max(dot(n,n),1e-21));
 
   float scale = perPixel.y * z;
-  float radius = clamp(z * .075, .085, .62);
-  float size = clamp(radius/scale, 3.0, 33.0);
+  float radius = clamp(z * .078, .082, .68);
+  float size = clamp(radius/scale, 3.0, 34.0);
   float occlusion = 0.0;
-  vec2 dir = vec2(1.0, 0.0);
+  // Deterministic per-pixel IGN rotation eliminates concentric spiral banding
+  float rotAng = ign(gl_FragCoord.xy) * 6.2831853;
+  vec2 dir = vec2(cos(rotAng), sin(rotAng));
   int taps = uRenderScale < .9 ? 6 : 12;
   for (int i = 0; i < 12; ++i) {
     if (i >= taps) break;
@@ -268,11 +289,13 @@ float contactLight(vec2 uv) {
     float tapZ = viewDistance(uv + offset * texel);
     vec3 v = ray * (tapZ-z) + vec3(offset*perPixel*tapZ, 0.);
     float d2 = max(dot(v,v), .0000001);
-    float above = max(dot(n,v) * inversesqrt(d2) - .12, .0);
-    occlusion += above * max(0.0, 1.0 - d2 / (radius*radius));
+    float above = max(dot(n,v) * inversesqrt(d2) - .10, .0);
+    // Smooth bilateral distance falloff prevents dark halos around front wing / tire silhouettes
+    float falloff = max(0.0, 1.0 - d2 / (radius*radius));
+    occlusion += above * falloff * falloff;
     dir = mat2(-.737369,.67549,-.67549,-.737369) * dir;
   }
-  return 1.0 - min(.58, occlusion * (1.872 / float(taps))) * (1.0 - smoothstep(28.0,58.0,z));
+  return 1.0 - min(.64, occlusion * (2.35 / float(taps))) * (1.0 - smoothstep(28.0,58.0,z));
 }
 
 void main() {
@@ -288,8 +311,53 @@ void main() {
 
   // Preserve full green/red/blue alignment for braking points and cockpit
   // instruments. Limit peripheral softness to two physical pixels.
-  vec3 sceneCol = texture2D(uScene, vUv).rgb;
-  if (uLens.y > .0) sceneCol = lensColor(sceneCol, vUv);
+  vec2 sampleUv = vUv;
+  // Subtle peripheral wet-weather visor micro-beads (cockpit camera only, strictly outside central sightline)
+  float dropSpec = 0.0;
+  float dropEdge = 0.0;
+  if (uCockpit > 0.5 && uWetness > 0.30 && uLens.y <= 0.0 && r2 > 0.16) {
+    float dropRim = smoothstep(0.16, 0.54, r2) * smoothstep(0.30, 0.85, uWetness);
+    if (dropRim > 0.01) {
+      vec2 aspectUv = vec2(vUv.x * 1.77, vUv.y);
+      float spdBoost = 0.65 + 0.55 * clamp(uSpeedNorm, 0.0, 1.0);
+      for (int dl = 0; dl < 2; dl++) {
+        float scale = dl == 0 ? 12.5 : 18.5;
+        float colId = floor(aspectUv.x * scale);
+        float colHash = fract(sin(colId * 91.7 + float(dl) * 37.3) * 43758.5453);
+        float fallSpd = (0.045 + 0.075 * colHash) * spdBoost;
+        vec2 grid = vec2(aspectUv.x * scale, aspectUv.y * scale + uTime * fallSpd + colHash * 13.0);
+        vec2 cell = floor(grid);
+        vec2 f = fract(grid) - 0.5;
+        float h = fract(sin(dot(cell, vec2(127.1, 311.7)) + float(dl) * 53.1) * 43758.5453);
+        if (h > 0.64) {
+          float life = fract(uTime * (0.16 + 0.14 * fract(h * 13.7)) + h * 7.3);
+          float fade = sin(life * 3.14159265);
+          vec2 j = vec2((fract(h * 19.3) - 0.5) * 0.34, (fract(h * 47.7) - 0.5) * 0.22 - (life - 0.5) * 0.16);
+          vec2 d = f - j;
+          d.y *= 0.82;
+          float rad = (0.065 + fract(h * 71.1) * 0.085) * (0.55 + 0.45 * fade);
+          float dist = length(d);
+          if (dist < rad) {
+            float dome = smoothstep(rad, rad * 0.16, dist) * fade;
+            sampleUv -= d * (0.042 * dome * dropRim);
+            dropSpec += smoothstep(0.52, 0.94, dot(normalize(d + vec2(0.0001)), vec2(-0.45, 0.89))) * dome * dropRim * 0.22;
+            dropEdge = max(dropEdge, smoothstep(rad * 0.72, rad, dist) * 0.22 * dome * dropRim);
+          }
+        }
+      }
+    }
+  }
+  vec3 sceneCol = texture2D(uScene, clamp(sampleUv, vec2(0.001), vec2(0.999))).rgb;
+  if (dropEdge > 0.001) sceneCol *= 1.0 - dropEdge;
+  if (dropSpec > 0.001) sceneCol += vec3(0.28, 0.34, 0.42) * dropSpec;
+  float contactAO = contactLight(vUv);
+  if (uLens.y > 0.0) {
+    float focusKeep = 1.0 - defocus(viewDistance(vUv));
+    sceneCol *= mix(1.0, contactAO, focusKeep);
+    sceneCol = lensColor(sceneCol, vUv);
+  } else {
+    sceneCol *= contactAO;
+  }
   // Reconstruct detail at output resolution with a contrast-limited
   // cross filter. The neighbourhood bounds prevent bright/dark halos.
   if (uRenderScale < .999 && uLens.y <= .0) {
@@ -321,8 +389,6 @@ void main() {
     vec2 shift = centered * (4.0 * rushAmt) / vec2(textureSize(uScene,0));
     sceneCol = mix(sceneCol, textureLod(uScene, vUv - shift, 0.).rgb, .25);
   }
-
-  sceneCol *= contactLight(vUv);
 
   // Multi-scale linear HDR bloom merge (+ mild wet-air atmospheric halation)
   vec3 bloom = texture2D(uBloom, vUv).rgb;
@@ -517,6 +583,8 @@ export class PostProcessPipeline {
         uBloomStrength: { value: 0.42 },
         uSpeedNorm: { value: 0.0 },
         uWetness: { value: 0.0 },
+        uCockpit: { value: 0 },
+        uTime: { value: 0.0 },
         uRenderScale: { value: 1 },
       },
       vertexShader: FULLSCREEN_VERT,
@@ -575,6 +643,7 @@ export class PostProcessPipeline {
   }
 
   _disposeTargets() {
+    this._sceneRT?.depthTexture?.dispose();
     this._sceneRT?.dispose();
     this._mip1?.dispose();
     this._mip2?.dispose();
@@ -688,6 +757,8 @@ export class PostProcessPipeline {
     bloomThreshold = 1.05,
     speedNorm = 0,
     wetness = 0,
+    cockpit,
+    timeSec = 0,
     focusDistance = 0,
     aperture = 0,
   }, composite = this._compMat) {
@@ -786,6 +857,8 @@ export class PostProcessPipeline {
       cU.uBloomStrength.value = bloomStrength;
       cU.uSpeedNorm.value = speedNorm;
       cU.uWetness.value = wetness;
+      cU.uCockpit.value = (cockpit ?? this.scene?.userData?.apexCockpit) ? 1 : 0;
+      cU.uTime.value = timeSec || 0;
       cU.uRenderScale.value = this.scale;
       cU.uLens.value.set(focusDistance, aperture);
       this._runFullscreenPass(composite, prevTarget);
@@ -822,6 +895,6 @@ export class PostProcessPipeline {
     this._compMat?.dispose();
     this._stillMat?.dispose();
     this._resolveMat?.dispose();
-    this._fsGeo = this._brightMat = this._downMat = this._upMat = this._compMat = null;
+    this._fsGeo = this._brightMat = this._downMat = this._upMat = this._compMat = this._stillMat = this._resolveMat = null;
   }
 }

@@ -96,6 +96,10 @@ async function main() {
     if (circuits.has(path)) return send(200, circuits.get(path), "application/octet-stream");
     if (path === "/api/sim/current") return send(200, sim, "application/wasm");
     if (path === "/api/leaderboard") return send(200, '{"entries":[]}', "application/json");
+    if (path === "/api/session") {
+      return send(200, JSON.stringify({ token: "practice", sid: "practice", issuedAtMs: Date.now(), track: "practice", sim: build }), "application/json");
+    }
+    if (path === "/favicon.ico") return send(204, "");
     const file = files.get(path === "/" ? "/index.html" : path);
     if (!file) return send(404, "Not found");
     try { send(200, await readFile(file), mime[extname(file)] || "application/octet-stream"); }

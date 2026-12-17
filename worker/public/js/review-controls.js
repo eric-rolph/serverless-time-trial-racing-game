@@ -24,7 +24,7 @@ export function opportunities(graph, reference, guide, jump) {
   $("result").append(group);
 }
 
-export function reviewControls(track, guide, { seek, camera, race, close }) {
+export function reviewControls(track, guide, { seek, toggle: onToggle, camera, race, close }) {
   let current, pinnedTurn = -1;
   const seekBar = $("replaySeek");
   const jump = (ticks, turn = -1) => {
@@ -37,6 +37,7 @@ export function reviewControls(track, guide, { seek, camera, race, close }) {
   const toggle = () => {
     if (current.time >= current.lapTicks) jump(0);
     current.playing = !current.playing;
+    onToggle?.(current.playing);
     reflect();
   };
   function reflect() {

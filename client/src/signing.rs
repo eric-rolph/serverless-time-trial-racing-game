@@ -10,6 +10,8 @@ use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 
 /// ASCII domain separation tag prepended to the LAPLOG bytes before signing.
 pub const DOMAIN_TAG: &[u8] = b"sttr-lap-v1";
+/// ASCII domain separation tag for RuntimeBehaviorV1 telemetry (ADR-009).
+pub const BEHAVIOR_DOMAIN_TAG: &[u8] = b"sttr-behavior-v1";
 
 pub const KEY_FILE: &str = "key.bin";
 
@@ -50,9 +52,18 @@ impl Identity {
 
     /// Sign `"sttr-lap-v1" ‖ laplog_bytes` (the exact bytes as transmitted).
     pub fn sign_laplog(&self, laplog_bytes: &[u8]) -> [u8; 64] {
-        let mut msg = Vec::with_capacity(DOMAIN_TAG.len() + laplog_bytes.len());
-        msg.extend_from_slice(DOMAIN_TAG);
-        msg.extend_from_slice(laplog_bytes);
+        self.sign_tagged(DOMAIN_TAG, laplog_bytes)
+    }
+
+    /// Sign `"sttr-behavior-v1" ‖ behavior_json_bytes` (ADR-009).
+    pub fn sign_behavior(&self, behavior_json: &[u8]) -> [u8; 64] {
+        self.sign_tagged(BEHAVIOR_DOMAIN_TAG, behavior_json)
+    }
+
+    fn sign_tagged(&self, tag: &[u8], payload: &[u8]) -> [u8; 64] {
+        let mut msg = Vec::with_capacity(tag.len() + payload.len());
+        msg.extend_from_slice(tag);
+        msg.extend_from_slice(payload);
         self.key.sign(&msg).to_bytes()
     }
 
@@ -126,5 +137,20 @@ mod tests {
         let b = Identity::from_seed([1u8; 32]);
         assert_eq!(a.public_key_bytes(), b.public_key_bytes());
         assert_eq!(a.sign_laplog(b"lap"), b.sign_laplog(b"lap"));
+    }
+
+    #[test]
+    fn behavior_signature_is_domain_separated_from_laplog() {
+        let id = Identity::from_seed([9u8; 32]);
+        let payload = br#"{"v":1}"#;
+        let lap_sig = id.sign_laplog(payload);
+        let beh_sig = id.sign_behavior(payload);
+        assert_ne!(lap_sig, beh_sig);
+        let pk = id.public_key_bytes();
+        let vk = VerifyingKey::from_bytes(&pk).unwrap();
+        let mut msg = BEHAVIOR_DOMAIN_TAG.to_vec();
+        msg.extend_from_slice(payload);
+        vk.verify(&msg, &Signature::from_bytes(&beh_sig)).expect("behavior sig must verify");
+        assert!(Identity::verify_laplog(&pk, payload, &beh_sig).is_err());
     }
 }

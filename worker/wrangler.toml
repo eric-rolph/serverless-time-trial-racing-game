@@ -30,3 +30,6 @@ directory = "public"
 
 [observability]
 enabled = true
+
+[observability.traces]
+enabled = true

@@ -260,8 +260,21 @@ if (args.submit) {
   console.log(`submitting to ${args.submit} ...`);
   const ws = new WebSocket(args.submit);
   ws.binaryType = "arraybuffer";
+  let submissionStatus = "accepted";
   await new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error("timeout")), 60_000);
+    let settled = false;
+    const finish = (fn, arg) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      try {
+        ws.close();
+      } catch {
+        // Already closed.
+      }
+      fn(arg);
+    };
+    const timeout = setTimeout(() => finish(reject, new Error("timeout")), 60_000);
     ws.onopen = () => {
       ws.send(
         JSON.stringify({
@@ -278,15 +291,20 @@ if (args.submit) {
       console.log("  server:", ev.data);
       const msg = JSON.parse(ev.data);
       if (msg.type === "result") {
-        clearTimeout(timeout);
-        ws.close();
-        msg.status === "accepted" ? resolve() : reject(new Error(`rejected: ${msg.reason} ${msg.detail ?? ""}`));
+        if (msg.status === "accepted" || msg.status === "pending") {
+          submissionStatus = msg.status;
+          finish(resolve);
+        } else {
+          finish(reject, new Error(`rejected: ${msg.reason} ${msg.detail ?? ""}`));
+        }
       }
     };
     ws.onerror = (e) => {
-      clearTimeout(timeout);
-      reject(new Error(`ws error: ${e.message ?? e}`));
+      finish(reject, new Error(`ws error: ${e.message ?? e}`));
+    };
+    ws.onclose = (e) => {
+      finish(reject, new Error(`ws closed (${e.code}) before result`));
     };
   });
-  console.log("SUBMISSION ACCEPTED ✔");
+  console.log(submissionStatus === "pending" ? "SUBMISSION QUEUED (PENDING) ✔" : "SUBMISSION ACCEPTED ✔");
 }

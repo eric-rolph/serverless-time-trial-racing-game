@@ -3,12 +3,14 @@ import { FrameBudget, GpuTimer } from "./frame-budget.js";
 const $ = id=>document.getElementById(id);
 const targetKey = "sttr-frame-target";
 const statsKey = "sttr-engine-stats";
+const storageGet = k => { try { return localStorage.getItem(k); } catch { return null; } };
+const storageSet = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
 
 export function graphicsControls(renderer, pipeline) {
   const target = $("frameTarget"), stats = $("engineStats"), panel = $("frameMeter");
   const gl = renderer.getContext();
   let timer = new GpuTimer(gl);
-  const saved = localStorage.getItem(targetKey);
+  const saved = storageGet(targetKey);
   if (Array.from(target.options).some(o=>o.value===saved)) target.value = saved;
   const budget = new FrameBudget(Number(target.value));
   let live = false, visible = false, gpu = 0, frames = 0, start = 0, nextQuery = 0;
@@ -33,14 +35,14 @@ export function graphicsControls(renderer, pipeline) {
     visible = stats.checked;
     panel.hidden = !visible;
   }
-  stats.checked = localStorage.getItem(statsKey) === "true";
+  stats.checked = storageGet(statsKey) === "true";
   stats.onchange = () => {
     visible = stats.checked;
-    localStorage.setItem(statsKey,String(visible));
+    storageSet(statsKey,String(visible));
     panel.hidden = !visible;
     frames = start = last = count = 0;
   };
-  target.onchange = () => { localStorage.setItem(targetKey,target.value); refresh(); };
+  target.onchange = () => { storageSet(targetKey,target.value); refresh(); };
   $("postFx").addEventListener("change",refresh);
   $("resolution").addEventListener("change",reset);
   window.addEventListener("resize",reset);

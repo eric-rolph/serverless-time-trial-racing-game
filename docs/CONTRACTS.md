@@ -161,56 +161,89 @@ Max size ≈ 576 KiB — fits one WebSocket binary message (< 1 MiB Workers limi
   it does **not** prove the inputs came from physical hardware. That is the
   heuristic gate's job (§6).
 
-## 5. WebSocket protocol — `wss://…/api/submit`
+## 5. WebSocket protocol — `wss://…/api/submit` & `GET /api/session`
+
+Before starting a competitive run, clients request a stateless HMAC-signed session
+challenge from `GET /api/session` → `{ token, sid, issuedAtMs, track, sim }`.
 
 Client sends one JSON text frame, then one binary frame:
 
 ```json
 { "type": "submit", "pubkey": "<base64 32B>", "sig": "<base64 64B>",
-  "name": "<display name ≤ 24 chars>", "logBytes": 123456 }
+  "name": "<display name ≤ 24 chars>", "logBytes": 123456,
+  "sessionToken": "<optional HMAC session token>",
+  "behaviorJson": "<optional canonical JSON string of RuntimeBehaviorV1>",
+  "behaviorSig": "<optional base64 64B Ed25519 over sttr-behavior-v1 || behaviorJson>" }
 ```
 
 Server responses (JSON text frames):
 
 ```json
 { "type": "ack", "stage": "received" | "verified" | "heuristics" | "replayed" }
-{ "type": "result", "status": "accepted", "lapTimeMs": 83452, "rank": 4 }
+{ "type": "result", "status": "accepted", "lapTimeMs": 83452, "rank": 4,
+  "trust": "verified" | "legacy" | "flagged", "flags": ["…"] }
+   // "flags" is omitted when empty
 { "type": "result", "status": "pending", "lapTimeMs": 83452 }
    // VALIDATE_MODE=queue (free tier): signature+heuristics passed; replay
    // validation happens in the Actions sweeper within ~30 min
 { "type": "result", "status": "rejected",
-  "reason": "bad_signature" | "heuristics_failed" | "replay_mismatch" |
+  "reason": "bad_signature" | "heuristics_failed" | "telemetry_tampered" | "replay_mismatch" |
             "track_mismatch" | "log_malformed" | "too_large",
   "detail": "…" }
 ```
 
-## 6. Heuristic gate (anti-TAS telemetry analysis)
+- Session tokens are **single-use**: once a validated submission consumes `sid`,
+  re-submitting with the same `sessionToken` hard-rejects with
+  `reason: "telemetry_tampered"`, `detail: "session_token_reused"`.
+- Logs exceeding `MAX_LOG_BYTES` (1 MiB) — whether declared in `header.logBytes`
+  or observed on the binary frame — reject with `reason: "too_large"`.
 
-Runs on the steer channel (i16 series) before the expensive replay. Metrics:
+## 6. Heuristic & behavioral gate (anti-TAS telemetry analysis — ADR-006 / ADR-009)
 
-- `identical_run_ratio` — fraction of consecutive identical values outside the
-  center dead zone. Real wheels have ADC noise; long flat runs are synthetic.
-- `jerk_variance` — variance of the second difference. Spline-generated inputs
-  are pathologically smooth.
-- `distinct_value_ratio` — distinct values / samples. Scripted inputs cluster on
-  few quantization points.
-- `micro_jitter_energy` — mean |first difference| within "quiet" segments; a
-  physical sensor never reads exactly constant.
+Runs across all four LAPLOG channels (`steer`, `throttle`, `brake`, `flags`), optional
+signed `RuntimeBehaviorV1` telemetry + server session challenge, and top leaderboard
+behavioral fingerprints before the expensive replay:
 
-Verdict `{ score, flags[] }`; reject only on ≥ 2 independent flags (conservative —
-false-rejecting humans is worse than admitting a marginal entry, which replay
-validation still bounds). Flags are stored with the leaderboard entry for audit.
+- **Input-stream forensics**: `flat_runs` (sustained ≥ 16-tick plateaus),
+  `spline_smooth`, `value_grid`, `no_sensor_noise` (excluding legitimate
+  verified keyboard/deadzone/rail holds and 60 Hz ADC noise), `inhuman_slew`,
+  `pedal_staircase`, `sync_macro`, `pwm_micro_pulse` (< 22.5 ms binary PWM
+  macro bursts), `hf_bot_oscillation` (> 16 Hz sustained steering hunting),
+  `synthetic_dither` (multi-channel injected white noise), and `shift_bot_spam`.
+- **Runtime behavioral & real-time proofs**: `no_session_proof` (missing live
+  session token), `session_clock_impossible` (wall time elapsed < lap time),
+  `timescale_manipulation` (slow-motion / speedhack sector ratios, client wall
+  clock exceeding server elapsed time, or 60 Hz 1-tick/frame advance),
+  `synthetic_dom_events` (`isTrusted === false`), `subhuman_key_dwell` (< 22 ms
+  keystroke dwell biometrics), `synthetic_frame_clock` (zero-jitter headless
+  tick loop), and `telemetry_log_mismatch`.
+- **Cross-replay deduplication**: `replay_clone` (128-byte normalized steer+pedal
+  fingerprint trimmed of leading idle ticks via sustained launch-activity
+  detection — earliest active tick with ≥ 20 active ticks in its 40-tick
+  lookahead window — and compared independently per channel across bin lags
+  {-3..+3} against other pubkeys on the active leaderboard; severe clones
+  hard-reject immediately).
+
+Verdict `{ score, flags[] }`; reject on ≥ 2 independent flags (or immediately on
+cryptographic telemetry tampering or severe replay cloning). Flags, verification
+tier (`trust`), and compact behavioral fingerprints (`fp`) are stored with the
+leaderboard entry for audit.
 
 ## 7. Leaderboard (Cloudflare KV, binding `LEADERBOARD`)
 
 - The event key is `{track_hash_hex}-{sim_hash_hex}` on the current referee. The `x-event-hash` header identifies the active key for queued replay validation. Older track-only records stay separate.
 - Entry: `lb:{event}:{lap_ticks zero-padded to 8}:{pubkey_hex[:16]}`
-  → JSON `{ pubkey, name, ticks, ms, submittedAt, flags }`
+  → JSON `{ pubkey, name, ticks, ms, submittedAt, flags, fp, trust }`, mirrored
+  identically in KV entry `metadata` so `GET /api/leaderboard` reads top 100
+  from a single `kv.list()` without N+1 `kv.get()` calls.
   KV list is lexicographic ⇒ prefix scan returns ascending lap times for free.
 - Personal best: `best:{event}:{pubkey_hex}` → ticks. New entry written
   only on improvement; the superseded `lb:` key is deleted.
-- Replay input is stored at `log:{event}:{pubkey_hex[:16]}`.
-- `GET /api/leaderboard?track=<hex>` → top 100 JSON with track and simulation hashes.
+- Replay input is stored at `log:{event}:{pubkey_hex[:16]}` (30-day TTL).
+- Single-use session markers are stored at `sid:{session_id}` (TTL 6h + 5m;
+  written only on validated submission, 0 KV writes on `GET /api/session`).
+- `GET /api/leaderboard?track=<hex>` → top 100 JSON with track and simulation
+  hashes (`cache-control: public, max-age=15, stale-while-revalidate=30`).
 - `GET /api/track/current` → active track.bin (binary) + `x-track-hash` header.
 
 ## 8. Track data: `TRK1` (little-endian)

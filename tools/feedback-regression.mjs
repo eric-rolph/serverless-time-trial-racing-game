@@ -10,6 +10,7 @@ try {
   const page = await browser.newPage({viewport:{width:1440,height:900}});
   const errors = [];
   page.on("pageerror", e => errors.push(e.message));
+  page.on("console", msg => { if (msg.type() === "error") errors.push(msg.text().slice(0, 300)); });
   await page.addInitScript(() => {
     const writes = window.writes = [];
     const device = Object.assign(new EventTarget(), {

@@ -8,7 +8,8 @@
 // Permissions persist per origin, so previously-added devices auto-reconnect
 // on page load (input reading only — FFB stays behind its own button).
 
-const sources = new Map(); // HIDDevice -> {axes: number[], reports, reportsSeen, fields: Map}
+const sources = new Map(); // HIDDevice -> {axes: number[], reports, reportsSeen, lastReportTs, fields: Map, pad}
+const _virtualPads = [];
 
 /** Virtual-pad id for a device — the identity string bindings persist under
  *  (must stay in lockstep with what hidVirtualPads() reports). */
@@ -72,7 +73,10 @@ export function readBits(dv, bitOffset, size, signed) {
 }
 
 /** Open (if needed) and start decoding a device. Idempotent per device. */
-export async function registerHidDevice(device) {
+export async function registerHidDevice(device, { allowMock = false } = {}) {
+  if (!allowMock && typeof globalThis.HIDDevice === "function" && !(device instanceof globalThis.HIDDevice)) {
+    throw new TypeError("expected HIDDevice");
+  }
   if (!device.opened) await device.open();
   if (sources.has(device)) {
     const cached = sources.get(device);
@@ -81,19 +85,36 @@ export async function registerHidDevice(device) {
     cached.axes = [];
     cached.axesByReport.clear();
     cached.reports.clear();
+    cached.lastReportTs = 0;
+    cached.pad.axes = cached.axes;
+    cached.pad.connected = device.opened;
+    cached.pad.timestamp = 0;
     return cached;
   }
+  const axes = [];
   const src = {
-    axes: [],
+    axes,
     axesByReport: new Map(),
     reports: new Map(), // reportId -> latest raw payload bytes (Uint8Array copy)
     reportsSeen: 0,
+    lastReportTs: 0,
     fields: buildAxisMap(device),
     lastRaw: "",
+    pad: {
+      id: padIdFor(device),
+      index: 100,
+      axes,
+      buttons: [],
+      mapping: "",
+      connected: device.opened,
+      timestamp: 0,
+    },
   };
   sources.set(device, src);
   device.addEventListener("inputreport", (e) => {
+    if (e.isTrusted === false) return;
     src.reportsSeen++;
+    src.lastReportTs = Number.isFinite(e.timeStamp) && e.timeStamp > 0 ? e.timeStamp : performance.now();
     // Latest raw payload is kept per report id: shifter-button bindings read
     // single bits out of here every tick, and the capture flow watches these
     // same merged bytes for a rising bit.
@@ -218,17 +239,20 @@ export async function autoReconnectHid() {
   }
 }
 
-/** Gamepad-shaped views for the input binder. */
+/** Gamepad-shaped views for the input binder (preallocated per device — zero allocations per tick). */
 export function hidVirtualPads() {
   let i = 0;
-  return [...sources.entries()].map(([device, src]) => ({
-    id: padIdFor(device),
-    index: 100 + i++,
-    axes: src.axes,
-    buttons: [],
-    mapping: "",
-    connected: device.opened,
-  }));
+  _virtualPads.length = 0;
+  for (const [device, src] of sources) {
+    const pad = src.pad;
+    pad.id = padIdFor(device);
+    pad.index = 100 + i++;
+    pad.axes = src.axes;
+    pad.connected = device.opened;
+    pad.timestamp = src.lastReportTs ?? 0;
+    _virtualPads.push(pad);
+  }
+  return _virtualPads;
 }
 
 /** Full state dump for remote diagnostics (the panel's "send diagnostics"). */

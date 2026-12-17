@@ -1,10 +1,10 @@
-//! TRK1 track parser — CONTRACTS.md §8. Rendering use only: the kernel parses
-//! the same blob itself inside sim.wasm; we never feed it parsed data.
+//! TRK1 track parser — CONTRACTS.md §8 (v1 & v2). Rendering use only: the kernel
+//! parses the same blob itself inside sim.wasm; we never feed it parsed data.
 //!
 //! ```text
 //! offset  size  field
 //! 0       4     magic "STRK"
-//! 4       2     version = 1
+//! 4       2     version = 1 | 2
 //! 6       2     checkpoint_count C
 //! 8       8     seed (u64)
 //! 16      4     centerline sample count S
@@ -15,12 +15,22 @@
 //! …       12·V  terrain vertices f32[3]
 //! …       12·T  triangle indices u32[3]
 //! …       12    spawn pose: position index u32, yaw f32, reserved f32
+//! (v2 only)
+//! …       4     prop_count P (0..=4096)
+//! …       36·P  prop records: kind u16, _pad u16, pos f32[3], yaw f32, half f32[3], _reserved u32
 //! ```
 
 use crate::laplog::fnv1a64;
 
 pub const MAGIC: [u8; 4] = *b"STRK";
 pub const VERSION: u16 = 1;
+pub const VERSION_V2: u16 = 2;
+pub const MAX_SAMPLES: u32 = 1_000_000;
+pub const MAX_VERTICES: u32 = 4_000_000;
+pub const MAX_TRIANGLES: u32 = 8_000_000;
+pub const MAX_CHECKPOINTS: usize = 32;
+pub const MAX_PROPS: u32 = 4096;
+const PROP_RECORD_LEN: usize = 36;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CenterlineSample {
@@ -28,6 +38,14 @@ pub struct CenterlineSample {
     pub up: [f32; 3],
     pub tangent: [f32; 3],
     pub width: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TrackProp {
+    pub kind: u16,
+    pub pos: [f32; 3],
+    pub yaw: f32,
+    pub half: [f32; 3],
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -41,6 +59,8 @@ pub struct Track {
     /// Index into `centerline` of the spawn position.
     pub spawn_pos_index: u32,
     pub spawn_yaw: f32,
+    /// Static collision props (TRK1 v2; empty for v1).
+    pub props: Vec<TrackProp>,
     /// FNV-1a-64 of the exact track.bin bytes (LAPLOG track_hash).
     pub hash: u64,
 }
@@ -50,6 +70,7 @@ pub enum TrackError {
     TooShort,
     BadMagic,
     BadVersion(u16),
+    BadCounts,
     Truncated { need: usize, have: usize },
     CheckpointOutOfRange { index: u32, samples: u32 },
     TriangleOutOfRange { index: u32, vertices: u32 },
@@ -62,6 +83,7 @@ impl std::fmt::Display for TrackError {
             TrackError::TooShort => write!(f, "track blob too short for header"),
             TrackError::BadMagic => write!(f, "bad magic (expected \"STRK\")"),
             TrackError::BadVersion(v) => write!(f, "unsupported TRK version {v}"),
+            TrackError::BadCounts => write!(f, "track section counts exceed limits"),
             TrackError::Truncated { need, have } => {
                 write!(f, "track blob truncated: need {need} bytes, have {have}")
             }
@@ -122,7 +144,7 @@ impl Track {
             return Err(TrackError::BadMagic);
         }
         let version = c.u16()?;
-        if version != VERSION {
+        if version != VERSION && version != VERSION_V2 {
             return Err(TrackError::BadVersion(version));
         }
         let checkpoint_count = c.u16()? as usize;
@@ -130,6 +152,28 @@ impl Track {
         let sample_count = c.u32()?;
         let vertex_count = c.u32()?;
         let triangle_count = c.u32()?;
+
+        if sample_count > MAX_SAMPLES
+            || vertex_count > MAX_VERTICES
+            || triangle_count > MAX_TRIANGLES
+            || checkpoint_count > MAX_CHECKPOINTS
+        {
+            return Err(TrackError::BadCounts);
+        }
+        let s_bytes = (sample_count as usize).checked_mul(40).ok_or(TrackError::BadCounts)?;
+        let c_bytes = checkpoint_count.checked_mul(4).ok_or(TrackError::BadCounts)?;
+        let v_bytes = (vertex_count as usize).checked_mul(12).ok_or(TrackError::BadCounts)?;
+        let t_bytes = (triangle_count as usize).checked_mul(12).ok_or(TrackError::BadCounts)?;
+        let v1_need = 28usize
+            .checked_add(s_bytes)
+            .and_then(|n| n.checked_add(c_bytes))
+            .and_then(|n| n.checked_add(v_bytes))
+            .and_then(|n| n.checked_add(t_bytes))
+            .and_then(|n| n.checked_add(12))
+            .ok_or(TrackError::BadCounts)?;
+        if v1_need > bytes.len() {
+            return Err(TrackError::Truncated { need: v1_need, have: bytes.len() });
+        }
 
         let mut centerline = Vec::with_capacity(sample_count as usize);
         for _ in 0..sample_count {
@@ -173,6 +217,33 @@ impl Track {
             return Err(TrackError::SpawnOutOfRange { index: spawn_pos_index, samples: sample_count });
         }
 
+        let props = if version == VERSION_V2 {
+            let prop_count = c.u32()?;
+            if prop_count > MAX_PROPS {
+                return Err(TrackError::BadCounts);
+            }
+            let need = c
+                .off
+                .checked_add((prop_count as usize) * PROP_RECORD_LEN)
+                .ok_or(TrackError::BadCounts)?;
+            if need > bytes.len() {
+                return Err(TrackError::Truncated { need, have: bytes.len() });
+            }
+            let mut props = Vec::with_capacity(prop_count as usize);
+            for _ in 0..prop_count {
+                let kind = c.u16()?;
+                let _pad = c.u16()?;
+                let pos = c.f32x3()?;
+                let yaw = c.f32()?;
+                let half = c.f32x3()?;
+                let _reserved = c.u32()?;
+                props.push(TrackProp { kind, pos, yaw, half });
+            }
+            props
+        } else {
+            Vec::new()
+        };
+
         Ok(Track {
             seed,
             centerline,
@@ -181,6 +252,7 @@ impl Track {
             terrain_triangles,
             spawn_pos_index,
             spawn_yaw,
+            props,
             hash: fnv1a64(bytes),
         })
     }
@@ -244,7 +316,81 @@ mod tests {
         assert_eq!(t.terrain_triangles, vec![[0, 1, 2]]);
         assert_eq!(t.spawn_pos_index, 1);
         assert!((t.spawn_yaw - 0.25).abs() < 1e-6);
+        assert!(t.props.is_empty());
         assert_eq!(t.hash, fnv1a64(&bytes));
+    }
+
+    #[test]
+    fn parses_synthetic_v2_props_and_preserves_full_hash() {
+        let mut bytes = synthetic_track_bytes();
+        bytes[4..6].copy_from_slice(&2u16.to_le_bytes()); // version = 2
+        let expected = vec![
+            TrackProp { kind: 0, pos: [12.0, 0.5, -6.0], yaw: 0.5, half: [0.8, 0.5, 2.0] },
+            TrackProp { kind: 1, pos: [24.0, 0.4, 7.5], yaw: -1.25, half: [0.2, 0.45, 4.0] },
+            TrackProp { kind: 2, pos: [-5.0, 1.0, 3.0], yaw: 0.0, half: [0.5, 1.0, 5.0] },
+        ];
+        bytes.extend_from_slice(&(expected.len() as u32).to_le_bytes());
+        for p in &expected {
+            bytes.extend_from_slice(&p.kind.to_le_bytes());
+            bytes.extend_from_slice(&0u16.to_le_bytes()); // _pad
+            for v in p.pos {
+                bytes.extend_from_slice(&v.to_le_bytes());
+            }
+            bytes.extend_from_slice(&p.yaw.to_le_bytes());
+            for v in p.half {
+                bytes.extend_from_slice(&v.to_le_bytes());
+            }
+            bytes.extend_from_slice(&0u32.to_le_bytes()); // _reserved
+        }
+
+        let t = Track::parse(&bytes).unwrap();
+        assert_eq!(t.props, expected);
+        assert_eq!(t.hash, fnv1a64(&bytes));
+    }
+
+    #[test]
+    fn rejects_truncated_v2_and_oversized_prop_count() {
+        // v2 header with missing prop_count
+        let mut missing_count = synthetic_track_bytes();
+        missing_count[4..6].copy_from_slice(&2u16.to_le_bytes());
+        assert!(matches!(
+            Track::parse(&missing_count),
+            Err(TrackError::Truncated { .. })
+        ));
+
+        // v2 claiming 2 props but only 1 record present
+        let mut trunc_props = missing_count.clone();
+        trunc_props.extend_from_slice(&2u32.to_le_bytes());
+        trunc_props.extend_from_slice(&[0u8; 36]);
+        assert!(matches!(
+            Track::parse(&trunc_props),
+            Err(TrackError::Truncated { .. })
+        ));
+
+        // v2 with prop_count > 4096
+        let mut too_many = missing_count;
+        too_many.extend_from_slice(&(MAX_PROPS + 1).to_le_bytes());
+        assert_eq!(Track::parse(&too_many), Err(TrackError::BadCounts));
+    }
+
+    #[test]
+    fn parses_real_repo_tracks_if_present() {
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        for rel in [
+            "../assets/tracks/week-902651/track.bin",
+            "../assets/tracks/club/track.bin",
+            "../assets/tracks/gp/track.bin",
+        ] {
+            let path = manifest.join(rel);
+            if !path.exists() {
+                continue;
+            }
+            let bytes = std::fs::read(&path).expect("read track.bin");
+            let t = Track::parse(&bytes).unwrap_or_else(|e| panic!("failed to parse {rel}: {e}"));
+            assert!(!t.centerline.is_empty(), "{rel} has empty centerline");
+            assert!(!t.terrain_triangles.is_empty(), "{rel} has empty terrain");
+            assert_eq!(t.hash, fnv1a64(&bytes), "{rel} hash mismatch");
+        }
     }
 
     #[test]
@@ -272,6 +418,53 @@ mod tests {
         assert_eq!(
             Track::parse(&bad),
             Err(TrackError::CheckpointOutOfRange { index: 99, samples: 3 })
+        );
+    }
+
+    fn header_only_bytes(c: u16, s: u32, v: u32, t: u32) -> Vec<u8> {
+        let mut b = Vec::with_capacity(28);
+        b.extend_from_slice(b"STRK");
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&c.to_le_bytes());
+        b.extend_from_slice(&0u64.to_le_bytes());
+        b.extend_from_slice(&s.to_le_bytes());
+        b.extend_from_slice(&v.to_le_bytes());
+        b.extend_from_slice(&t.to_le_bytes());
+        assert_eq!(b.len(), 28);
+        b
+    }
+
+    #[test]
+    fn rejects_adversarial_v1_header_counts_without_oom() {
+        assert_eq!(
+            Track::parse(&header_only_bytes(0, u32::MAX, 0, 0)),
+            Err(TrackError::BadCounts)
+        );
+        assert_eq!(
+            Track::parse(&header_only_bytes(0, MAX_SAMPLES + 1, 0, 0)),
+            Err(TrackError::BadCounts)
+        );
+        assert_eq!(
+            Track::parse(&header_only_bytes(0, 3, MAX_VERTICES + 1, 0)),
+            Err(TrackError::BadCounts)
+        );
+        assert_eq!(
+            Track::parse(&header_only_bytes(0, 3, 3, MAX_TRIANGLES + 1)),
+            Err(TrackError::BadCounts)
+        );
+        assert_eq!(
+            Track::parse(&header_only_bytes((MAX_CHECKPOINTS + 1) as u16, 3, 3, 1)),
+            Err(TrackError::BadCounts)
+        );
+    }
+
+    #[test]
+    fn rejects_valid_count_truncated_v1_header_before_alloc() {
+        let hdr = header_only_bytes(4, 1000, 2000, 1000);
+        let expected_need = 28 + 40 * 1000 + 4 * 4 + 12 * 2000 + 12 * 1000 + 12;
+        assert_eq!(
+            Track::parse(&hdr),
+            Err(TrackError::Truncated { need: expected_need, have: 28 })
         );
     }
 }
