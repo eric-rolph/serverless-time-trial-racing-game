@@ -603,7 +603,8 @@ pub fn build_edge_lines(track: &Track) -> MeshData {
 }
 
 /// Striped FIA apex kerbs along tight corners (|smoothed kappa| > 0.022),
-/// split into (red_mesh, white_mesh) for clean two-draw coloring.
+/// sculpted with terrain-conforming outer chamfer, buried foundation skirt,
+/// and tapered entry/exit ramps, split into (red_mesh, white_mesh).
 pub fn build_kerbs(track: &Track) -> (MeshData, MeshData) {
     let n = track.centerline.len();
     let mut red = MeshData::default();
@@ -627,40 +628,158 @@ pub fn build_kerbs(track: &Track) -> (MeshData, MeshData) {
         kappa[i] = sum / 15.0;
     }
     const KERB_KAPPA: f32 = 0.022;
-    const KERB_W: f32 = 1.1;
+    let has_shoulders = track.terrain_vertices.len() >= n * 4;
+    let active: Vec<bool> = kappa.iter().map(|k| k.abs() > KERB_KAPPA).collect();
+
+    // Extract contiguous kerb runs (wrapping around station 0).
+    let mut runs: Vec<(usize, usize, bool)> = Vec::new();
+    let first_gap = active.iter().position(|&a| !a);
+    match first_gap {
+        None => runs.push((0, n, true)),
+        Some(gap) => {
+            let mut run_start: Option<usize> = None;
+            for step in 0..=n {
+                let idx = (gap + step) % n;
+                let on = step < n && active[idx];
+                if on && run_start.is_none() {
+                    run_start = Some(step);
+                } else if !on {
+                    if let Some(st) = run_start.take() {
+                        let len = step - st;
+                        if len >= 2 {
+                            runs.push(((gap + st) % n, len, false));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let sample_shoulder = |idx: usize, sign: f32, d_out: f32| -> (Vec3, f32, f32) {
+        let s = &track.centerline[idx];
+        let pos = Vec3::from(s.pos);
+        let up = Vec3::from(s.up).normalize_or_zero();
+        let tan = Vec3::from(s.tangent).normalize_or_zero();
+        let side = up.cross(tan).normalize_or_zero();
+        let hw = s.width * 0.5;
+        let road_edge = pos + side * (sign * hw) + up * 0.015;
+        if has_shoulders {
+            let e_lane = if sign > 0.0 { 2 } else { 1 };
+            let o_lane = if sign > 0.0 { 3 } else { 0 };
+            let ev = Vec3::from(track.terrain_vertices[idx * 4 + e_lane]);
+            let ov = Vec3::from(track.terrain_vertices[idx * 4 + o_lane]);
+            let dx = ov.x - ev.x;
+            let dz = ov.z - ev.z;
+            let span = dx.hypot(dz).max(0.5);
+            let ux = dx / span;
+            let uz = dz / span;
+            let frac = if d_out > 0.0 { (d_out / span).min(1.0) } else { 0.0 };
+            let terr_y = if d_out > 0.0 { ev.y + (ov.y - ev.y) * frac } else { road_edge.y };
+            (Vec3::new(road_edge.x + ux * d_out, road_edge.y, road_edge.z + uz * d_out), road_edge.y, terr_y)
+        } else {
+            let p = road_edge + side * (sign * d_out);
+            let terr_y = road_edge.y - d_out.max(0.0) * 0.15;
+            (p, road_edge.y, terr_y)
+        }
+    };
+
+    let sample_ring = |idx: usize, sign: f32, w_scale: f32, h_scale: f32| -> [Vec3; 4] {
+        let ds = [-0.02_f32, 0.16 * w_scale, 1.04 * w_scale, 1.18 * w_scale];
+        let mut ring = [Vec3::ZERO; 4];
+        for (p, &d) in ds.iter().enumerate() {
+            let (base_p, road_y, terr_y) = sample_shoulder(idx, sign, d);
+            let y = match p {
+                0 => road_y + 0.002,
+                1 => (road_y + 0.042 * h_scale).max(terr_y + 0.025 * h_scale),
+                2 => terr_y + 0.036 * h_scale + 0.004,
+                _ => road_y.min(terr_y) - 0.14,
+            };
+            ring[p] = Vec3::new(base_p.x, y, base_p.z);
+        }
+        ring
+    };
+
+    let smooth01 = |t: f32| -> f32 {
+        let c = t.clamp(0.0, 1.0);
+        c * c * (3.0 - 2.0 * c)
+    };
+
     for sign in [-1.0_f32, 1.0_f32] {
-        for i in 0..n {
-            let j = (i + 1) % n;
-            if kappa[i].abs() <= KERB_KAPPA || kappa[j].abs() <= KERB_KAPPA {
-                continue;
+        for &(start, len, closed) in &runs {
+            let pad = if closed { 0 } else { 1 };
+            let total = len + pad * 2;
+            let ramp_span = ((total - 1) as f32 * 0.45).min(2.2).max(1.0);
+            let mut rings = Vec::with_capacity(total);
+            for k in 0..total {
+                let idx = (start + n - pad + k) % n;
+                let ramp = if closed {
+                    1.0
+                } else {
+                    let d_end = k.min(total - 1 - k) as f32;
+                    smooth01(d_end / ramp_span)
+                };
+                let w_scale = 0.08 + 0.92 * ramp.powf(0.72);
+                rings.push((idx, sample_ring(idx, sign, w_scale, ramp)));
             }
-            let target = if i % 2 == 1 { &mut red } else { &mut white };
-            let base = target.vertices.len() as u32;
-            for idx in [i, j] {
-                let s = &track.centerline[idx];
-                let pos = Vec3::from(s.pos);
-                let up = Vec3::from(s.up).normalize_or_zero();
-                let tan = Vec3::from(s.tangent).normalize_or_zero();
-                let sd = tan.cross(up).normalize_or_zero();
-                let hw = s.width * 0.5;
-                let inner = pos + sd * (sign * hw) + up * 0.045;
-                let outer = pos + sd * (sign * (hw + KERB_W)) + up * 0.085;
-                target.vertices.push(Vertex { pos: inner.into(), normal: up.into() });
-                target.vertices.push(Vertex { pos: outer.into(), normal: up.into() });
+            let segs = if closed { total } else { total - 1 };
+            for k in 0..segs {
+                let (idx_a, ring_a) = rings[k];
+                let (_, ring_b) = rings[(k + 1) % total];
+                let target = if idx_a % 2 == 1 { &mut red } else { &mut white };
+                for p in 0..3 {
+                    let a0 = ring_a[p];
+                    let a1 = ring_a[p + 1];
+                    let b0 = ring_b[p];
+                    let b1 = ring_b[p + 1];
+                    let n_raw = if sign > 0.0 {
+                        (b0 - a0).cross(a1 - a0)
+                    } else {
+                        (a1 - a0).cross(b0 - a0)
+                    };
+                    let normal = n_raw.normalize_or_zero();
+                    let base = target.vertices.len() as u32;
+                    for pt in [a0, a1, b0, b1] {
+                        target.vertices.push(Vertex { pos: pt.into(), normal: normal.into() });
+                    }
+                    if sign > 0.0 {
+                        target.indices.extend_from_slice(&[base, base + 2, base + 1, base + 2, base + 3, base + 1]);
+                    } else {
+                        target.indices.extend_from_slice(&[base, base + 1, base + 2, base + 2, base + 1, base + 3]);
+                    }
+                }
             }
-            target.indices.extend_from_slice(&[
-                base, base + 1, base + 2, base + 1, base + 3, base + 2,
-            ]);
         }
     }
     (red, white)
 }
 
+/// Returns the vertex index range `[start, end)` of TRK1 physics-only kerb
+/// strips inside `terrain_vertices` so visual terrain and ground sampling
+/// ignore them and never render grass slices through sculpted FIA kerbs.
+fn phys_kerb_vert_range(track: &Track) -> (usize, usize) {
+    let n = track.centerline.len();
+    let vcount = track.terrain_vertices.len();
+    if n < 8 || vcount < n * 4 {
+        return (vcount, vcount);
+    }
+    let has_apron = vcount >= n * 12 + 4;
+    let start = if has_apron { n * 12 } else { n * 4 };
+    let end = if has_apron { vcount - 4 } else { vcount };
+    (start, end)
+}
+
 /// Terrain: expand the indexed triangle soup to flat-shaded (face-normal)
-/// triangles.
+/// triangles, skipping physics-only kerb strips embedded in TRK1.
 pub fn build_terrain(track: &Track) -> MeshData {
     let mut mesh = MeshData::default();
+    let (k_start, k_end) = phys_kerb_vert_range(track);
     for tri in &track.terrain_triangles {
+        if tri.iter().any(|&idx| {
+            let v = idx as usize;
+            v >= k_start && v < k_end
+        }) {
+            continue;
+        }
         let a = Vec3::from(track.terrain_vertices[tri[0] as usize]);
         let b = Vec3::from(track.terrain_vertices[tri[1] as usize]);
         let c = Vec3::from(track.terrain_vertices[tri[2] as usize]);
@@ -674,17 +793,75 @@ pub fn build_terrain(track: &Track) -> MeshData {
     mesh
 }
 
+/// Sample highest terrain surface Y directly under world `(x, z)` for prop footing.
+fn sample_terrain_y(track: &Track, x: f32, z: f32) -> Option<f32> {
+    let (k_start, k_end) = phys_kerb_vert_range(track);
+    let mut best = f32::NEG_INFINITY;
+    for tri in &track.terrain_triangles {
+        if tri.iter().any(|&idx| {
+            let v = idx as usize;
+            v >= k_start && v < k_end
+        }) {
+            continue;
+        }
+        let a = track.terrain_vertices[tri[0] as usize];
+        let b = track.terrain_vertices[tri[1] as usize];
+        let c = track.terrain_vertices[tri[2] as usize];
+        let e1x = b[0] - a[0];
+        let e1z = b[2] - a[2];
+        let e2x = c[0] - a[0];
+        let e2z = c[2] - a[2];
+        let det = e1x * e2z - e1z * e2x;
+        if det.abs() < 1e-9 {
+            continue;
+        }
+        let dx = x - a[0];
+        let dz = z - a[2];
+        let u = (dx * e2z - dz * e2x) / det;
+        if !(-1e-5..=1.0 + 1e-5).contains(&u) {
+            continue;
+        }
+        let v = (e1x * dz - e1z * dx) / det;
+        if v < -1e-5 || u + v > 1.0 + 1e-5 {
+            continue;
+        }
+        let y = a[1] + u * (b[1] - a[1]) + v * (c[1] - a[1]);
+        if y > best {
+            best = y;
+        }
+    }
+    if best.is_finite() { Some(best) } else { None }
+}
+
 /// Batch TRK1 v2 static collision props into 3 draw-call meshes:
 /// `(tire_stacks [kind == 0], armco [kind == 1], walls [kind >= 2])`.
+/// Extends tire-stack and concrete-wall footings below sloping terrain so props
+/// never float while preserving exact top collision heights.
 pub fn build_props(track: &Track) -> (MeshData, MeshData, MeshData) {
     let mut tires = MeshData::default();
     let mut armco = MeshData::default();
     let mut walls = MeshData::default();
     for p in &track.props {
-        let pos = Vec3::from(p.pos);
-        let half = Vec3::from(p.half);
+        let mut pos = Vec3::from(p.pos);
+        let mut half = Vec3::from(p.half);
         if !pos.is_finite() || !half.is_finite() || !p.yaw.is_finite() || half.min_element() <= 0.0 {
             continue;
+        }
+        if (p.kind == 0 || p.kind >= 2) && !track.terrain_triangles.is_empty() {
+            let along_x = half.x >= half.z;
+            let half_long = half.x.max(half.z);
+            let (s, c) = p.yaw.sin_cos();
+            let dir = if along_x { Vec3::new(c, 0.0, -s) } else { Vec3::new(s, 0.0, c) };
+            let top_y = pos.y + half.y;
+            let mut min_bot = pos.y - half.y;
+            for frac in [-1.0_f32, 0.0, 1.0] {
+                let pt = pos + dir * (half_long * frac);
+                if let Some(gy) = sample_terrain_y(track, pt.x, pt.z) {
+                    min_bot = min_bot.min(gy - 0.08);
+                }
+            }
+            half.y = (top_y - min_bot) * 0.5;
+            pos.y = (top_y + min_bot) * 0.5;
         }
         let target = match p.kind {
             0 => &mut tires,

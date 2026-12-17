@@ -1325,10 +1325,25 @@ export function buildTrackMeshes(track) {
   }
   terrainGeo.setAttribute("position", new THREE.BufferAttribute(terrainVerts, 3));
   terrainGeo.setAttribute("uv", new THREE.BufferAttribute(terrainUv, 2));
-  // TRK1 stores 32-bit collision indices even for compact layouts. Keep
-  // the source untouched and use the shortest safe GPU index for this mesh.
+  // TRK1 stores 32-bit collision indices including floating physics-only kerb strips
+  // at vertices [n*12 .. vcount-4) (v2) or [n*4 .. vcount) (v1) for road.c rumble
+  // physics. Exclude those physics strips from the visual grass mesh so they never
+  // slice through our sculpted FIA kerbs, while keeping track.tris untouched.
+  const hasApron = vcount >= n * 12 + 4;
+  const physKerbStart = hasApron ? n * 12 : n * 4;
+  const physKerbEnd = hasApron ? vcount - 4 : vcount;
+  const visTerrainTris = [];
+  for (let t = 0; t < track.tris.length; t += 3) {
+    const a = track.tris[t], b = track.tris[t + 1], c = track.tris[t + 2];
+    if (
+      (a >= physKerbStart && a < physKerbEnd) ||
+      (b >= physKerbStart && b < physKerbEnd) ||
+      (c >= physKerbStart && c < physKerbEnd)
+    ) continue;
+    visTerrainTris.push(a, b, c);
+  }
   terrainGeo.setIndex(new THREE.BufferAttribute(
-    vcount <= 65535 ? new Uint16Array(track.tris) : track.tris.slice(), 1));
+    vcount <= 65535 ? new Uint16Array(visTerrainTris) : new Uint32Array(visTerrainTris), 1));
   terrainGeo.computeVertexNormals();
   {
     const apronEnd = vcount >= n * 12 + 4 ? n * 12 : n * 4;
@@ -1614,24 +1629,54 @@ export function buildTrackMeshes(track) {
     group.add(em);
   }
 
-  // Narrow unpainted asphalt margin. Follow the actual slope from the road
-  // edge to the shoulder instead of suspending flat blocks above the grass.
+  // Helper: sample exact rendered asphalt edge & terrain shoulder elevation at lateral offset dOut
+  // (dOut = 0 at asphalt edge, dOut > 0 outward along the terrain shoulder quad).
+  const sampleShoulder = (sIdx, sign, dOut) => {
+    const ri = (sIdx * R + (sign > 0 ? R - 1 : 0)) * 3;
+    const ei = (sIdx * 4 + (sign > 0 ? 2 : 1)) * 3;
+    const oi = (sIdx * 4 + (sign > 0 ? 3 : 0)) * 3;
+    const rx = pos[ri], ry = pos[ri + 1], rz = pos[ri + 2];
+    const ex = terrainVerts[ei], ey = terrainVerts[ei + 1], ez = terrainVerts[ei + 2];
+    const ox = terrainVerts[oi], oy = terrainVerts[oi + 1], oz = terrainVerts[oi + 2];
+    const dx = ox - ex, dz = oz - ez;
+    const span = Math.hypot(dx, dz) || 8.0;
+    const ux = dx / span, uz = dz / span;
+    const x = rx + ux * dOut;
+    const z = rz + uz * dOut;
+    const frac = dOut > 0 ? Math.min(1, dOut / span) : 0;
+    const terrY = dOut > 0 ? ey + (oy - ey) * frac : ry;
+    return { x, z, roadY: ry, terrY };
+  };
+
+  // Continuous weathered asphalt/gravel road-edge margin sealing the -4 cm terrain
+  // offset everywhere around the circuit (including kerb entry/exit transitions).
   {
     const vp = [], vuv = [], vidx = [];
+    const M = 3;
     for (const sign of [-1, 1]) {
+      const baseSign = vp.length / 3;
+      for (let station = 0; station <= n; station++) {
+        const s = station % n;
+        const p0 = sampleShoulder(s, sign, -0.02);
+        const p1 = sampleShoulder(s, sign, 0.22);
+        const p2 = sampleShoulder(s, sign, 0.44);
+        const uLen = (distance[station] / 4.0);
+        // Inner edge meets asphalt flush; middle hugs shoulder slope; outer skirt embeds underground
+        vp.push(
+          p0.x, p0.roadY - 0.001, p0.z,
+          p1.x, Math.max(p1.terrY + 0.006, (p1.roadY + p1.terrY) * 0.5), p1.z,
+          p2.x, p2.terrY - 0.065, p2.z,
+        );
+        vuv.push(uLen, 0.0, uLen, 0.05, uLen, 0.11);
+      }
       for (let i = 0; i < n; i++) {
-        const j = (i + 1) % n;
-        if (Math.abs(kappa[i]) > KERB_KAPPA * 0.85 || Math.abs(kappa[j]) > KERB_KAPPA * 0.85) continue;
-        const vb = vp.length / 3;
-        for (const s of [i, j]) {
-          const p0 = new THREE.Vector3().fromArray(pos, (s * R + (sign > 0 ? R - 1 : 0)) * 3);
-          const outer = new THREE.Vector3().fromArray(terrainVerts, (s * 4 + (sign > 0 ? 3 : 0)) * 3);
-          const p1 = p0.clone().lerp(outer, 0.23 / 8);
-          vp.push(p0.x, p0.y, p0.z, p1.x, p1.y, p1.z);
+        const rowA = baseSign + i * M;
+        const rowB = baseSign + (i + 1) * M;
+        for (let m = 0; m < M - 1; m++) {
+          const a0 = rowA + m, a1 = rowA + m + 1, b0 = rowB + m, b1 = rowB + m + 1;
+          if (sign > 0) vidx.push(a0, b0, a1, b0, b1, a1);
+          else vidx.push(a0, a1, b0, b0, a1, b1);
         }
-        vuv.push(0, 0, 0, 0.05, 0.5, 0, 0.5, 0.05);
-        if (sign > 0) vidx.push(vb, vb + 2, vb + 1, vb + 2, vb + 3, vb + 1);
-        else vidx.push(vb, vb + 1, vb + 2, vb + 2, vb + 1, vb + 3);
       }
     }
     if (vp.length) {
@@ -1641,10 +1686,13 @@ export function buildTrackMeshes(track) {
       vg.setIndex(vidx);
       vg.computeVertexNormals();
       const vergeMat = new THREE.MeshStandardMaterial({
-        color: 0xc2bdb1,
+        color: 0xbcb6aa,
         map: pbrMaps.map,
-        roughness: 0.86,
+        roughness: 0.88,
         metalness: 0.02,
+        polygonOffset: true,
+        polygonOffsetFactor: 1,
+        polygonOffsetUnits: 1,
         side: THREE.DoubleSide,
       });
       const vm = new THREE.Mesh(vg, vergeMat);
@@ -1653,7 +1701,7 @@ export function buildTrackMeshes(track) {
     }
   }
 
-  // ---- 3D Sculpted Sawtooth Chamfered FIA Kerbs with PBR Concrete/Scuff Maps
+  // ---- 3D Sculpted Sawtooth Chamfered FIA Kerbs + Terrain-Hugging Tapered Astroturf
   const kerbMaps = kerbPBRMaps();
   const kerbMat = new THREE.MeshPhysicalMaterial({
     color: 0xffffff,
@@ -1671,66 +1719,203 @@ export function buildTrackMeshes(track) {
   group.userData.kerbMat = kerbMat;
 
   {
-    // A short inside bevel bridges the 2 cm road crown drop at the verge
-    // so grass cannot cut through the painted kerb on a banked corner.
-    const PROF_D = [-0.045, -0.012, 0.14, 0.72, 1.06, 1.32];
-    const PROF_H = [0.005, 0.039, 0.044, 0.074, 0.082, -0.032];
-    const PROF_V = [0.0, 0.025, 0.14, 0.56, 0.78, 1.0];
+    // Extract contiguous kerb runs (handling wrap-around across station 0) so each
+    // kerb + Astroturf apron gets smooth tapered entry/exit ramps and sealed end-caps.
+    const active = new Uint8Array(n);
+    for (let i = 0; i < n; i++) active[i] = Math.abs(kappa[i]) > KERB_KAPPA ? 1 : 0;
+
+    const runs = [];
+    let firstGap = 0;
+    while (firstGap < n && active[firstGap]) firstGap++;
+    if (firstGap === n) {
+      runs.push({ start: 0, len: n, closed: true });
+    } else {
+      let runStart = -1;
+      for (let step = 0; step <= n; step++) {
+        const idx = (firstGap + step) % n;
+        const on = step < n && active[idx] === 1;
+        if (on && runStart < 0) runStart = step;
+        else if (!on && runStart >= 0) {
+          const len = step - runStart;
+          if (len >= 2) runs.push({ start: (firstGap + runStart) % n, len, closed: false });
+          runStart = -1;
+        }
+      }
+    }
+
+    // 6-point sculpted FIA sawtooth concrete cross-section:
+    //   p=0: flush asphalt edge (-0.04m)
+    //   p=1: inner bevel rise
+    //   p=2: inner sawtooth tread
+    //   p=3: main sawtooth peak
+    //   p=4: outer chamfered concrete back-lip (tracks actual shoulder terrain slope!)
+    //   p=5: buried concrete foundation skirt (extends 14 cm BELOW rendered terrain!)
+    const PROF_D = [-0.04, 0.02, 0.18, 0.70, 1.04, 1.18];
+    const PROF_V = [0.0, 0.04, 0.16, 0.58, 0.84, 1.0];
     const P = PROF_D.length;
     const kerbPos = [];
     const kerbUv = [];
     const kerbIdx = [];
 
-    const sampleRing = (sIdx, sign, sawAmp, rampScale) => {
-      const c = v3(track.center[sIdx]), u = v3(track.up[sIdx]), t = v3(track.tangent[sIdx]);
-      const sd = new THREE.Vector3().crossVectors(u, t).normalize();
-      const half = track.width[sIdx] * 0.5;
+    const astroPos = [];
+    const astroUv = [];
+    const astroFade = [];
+    const astroIdx = [];
+    const A = 4; // 4-point terrain-hugging Astroturf cross-section with feathered outer edge
+
+    const sampleKerbRing = (sIdx, sign, sawAmp, wScale, hScale) => {
       const pts = [];
       for (let p = 0; p < P; p++) {
-        const dOut = PROF_D[p];
-        const saw = p === 3 ? sawAmp : p === 2 ? sawAmp * .6 : 0;
-        const h = p >= 2 && p <= 4
-          ? roadH(1) + Math.max(PROF_H[1], (PROF_H[p] + saw) * rampScale)
-          : roadH(1) + PROF_H[p];
-        pts.push(c.clone().addScaledVector(sd, sign * (half + dOut)).addScaledVector(u, h));
+        const dOut = p === 0 ? PROF_D[0] : PROF_D[p] * wScale;
+        const sh = sampleShoulder(sIdx, sign, dOut);
+        let y;
+        if (p === 0) {
+          // Sealed flush with the asphalt margin (zero step or inner lip)
+          y = sh.roadY + 0.002;
+        } else if (p === 1) {
+          y = Math.max(sh.terrY + 0.016 * hScale, sh.roadY + 0.022 * hScale);
+        } else if (p === 2) {
+          const base = sh.roadY * 0.80 + sh.terrY * 0.20;
+          y = Math.max(sh.terrY + 0.028 * hScale, base + (0.036 + sawAmp * 0.55) * hScale);
+        } else if (p === 3) {
+          // Tilt smoothly with the actual shoulder slope while staying clear of terrain
+          const base = sh.roadY * 0.45 + sh.terrY * 0.55;
+          y = Math.max(sh.terrY + 0.044 * hScale, base + (0.064 + sawAmp) * hScale);
+        } else if (p === 4) {
+          // Outer concrete chamfer sits snugly on the terrain slope (zero floating shelf)
+          y = sh.terrY + 0.034 * hScale + 0.004;
+        } else {
+          // Concrete foundation skirt plunges solidly 14 cm below rendered terrain
+          y = Math.min(sh.roadY, sh.terrY) - 0.14;
+        }
+        pts.push(new THREE.Vector3(sh.x, y, sh.z));
       }
       return pts;
     };
 
-    const pushStrip = (ringA, ringB, uA, uB, sign) => {
+    const pushKerbCap = (ring, uVal, sign, isEnd) => {
       const base = kerbPos.length / 3;
+      const anchor = ring[0].clone();
+      anchor.y = Math.min(ring[0].y, ring[P - 1].y) - 0.08;
+      kerbPos.push(anchor.x, anchor.y, anchor.z);
+      kerbUv.push(uVal, 0.5);
       for (let p = 0; p < P; p++) {
-        kerbPos.push(ringA[p].x, ringA[p].y, ringA[p].z);
-        kerbUv.push(uA, PROF_V[p]);
+        kerbPos.push(ring[p].x, ring[p].y, ring[p].z);
+        kerbUv.push(uVal, PROF_V[p]);
       }
-      for (let p = 0; p < P; p++) {
-        kerbPos.push(ringB[p].x, ringB[p].y, ringB[p].z);
-        kerbUv.push(uB, PROF_V[p]);
-      }
+      const flip = (sign > 0) !== isEnd;
       for (let p = 0; p < P - 1; p++) {
-        const a0 = base + p, a1 = base + p + 1, b0 = base + P + p, b1 = base + P + p + 1;
-        if (sign > 0) kerbIdx.push(a0, b0, a1, b0, b1, a1);
-        else kerbIdx.push(a0, a1, b0, b0, a1, b1);
+        const v1 = base + 1 + p;
+        const v2 = base + 1 + p + 1;
+        if (flip) kerbIdx.push(base, v1, v2);
+        else kerbIdx.push(base, v2, v1);
       }
     };
 
-    for (const sign of [-1, 1]) {
-      const active = new Uint8Array(n);
-      for (let i = 0; i < n; i++) active[i] = Math.abs(kappa[i]) > KERB_KAPPA ? 1 : 0;
+    const smooth01 = (t) => {
+      const c = Math.max(0, Math.min(1, t));
+      return c * c * (3 - 2 * c);
+    };
 
-      for (let i = 0; i < n; i++) {
-        const j = (i + 1) % n;
-        if (!active[i] || !active[j]) continue;
-        const prevAct = active[(i - 1 + n) % n];
-        const nextAct = active[(j + 1) % n];
-        const rampA = prevAct ? 1.0 : 0.25;
-        const rampB = nextAct ? 1.0 : 0.25;
-        const sawA = (i & 1) ? 0.018 : 0.0;
-        const sawB = (j & 1) ? 0.018 : 0.0;
-        // Each sample step (2.5m) maps 0.5 U => exact 2.5m red / 2.5m white FIA blocks
-        const uA = i * 0.5;
-        const uB = uA + 0.5;
-        pushStrip(sampleRing(i, sign, sawA, rampA), sampleRing(j, sign, sawB, rampB), uA, uB, sign);
+    for (const sign of [-1, 1]) {
+      for (const run of runs) {
+        // Add 2 lead-in and 2 lead-out stations (~5 m) on open runs so kerbs and
+        // Astroturf emerge smoothly out of the asphalt and grass with natural FIA ramps.
+        const pad = run.closed ? 0 : 2;
+        const totalPts = run.len + pad * 2;
+        const rampSpan = Math.min(2.8, (totalPts - 1) * 0.45);
+        const rings = [];
+        const uVals = [];
+        const astroRings = [];
+        const astroUVs = [];
+        const astroEndFades = [];
+
+        for (let k = 0; k < totalPts; k++) {
+          const sIdx = (run.start - pad + k + n) % n;
+          let ramp = 1.0;
+          if (!run.closed) {
+            const dEnd = Math.min(k, totalPts - 1 - k);
+            ramp = smooth01(dEnd / Math.max(1, rampSpan));
+          }
+          // Taper both width (0.04 -> 1.0) and height (0.0 -> 1.0) cleanly at entry & exit
+          const wScale = 0.04 + 0.96 * Math.pow(ramp, 0.78);
+          const hScale = ramp;
+          const saw = (sIdx & 1) ? 0.018 * hScale : 0.0;
+          rings.push(sampleKerbRing(sIdx, sign, saw, wScale, hScale));
+          uVals.push((run.start - pad + k) * 0.5);
+
+          // Rounded, smoothly tapered FIA Astroturf pad tucked under outer kerb lip
+          const astroRaw = run.closed ? 1.0 : Math.min(1, Math.max(0, (Math.min(k, totalPts - 1 - k) - 0.5) / Math.max(1, rampSpan)));
+          const astroRamp = Math.sin(astroRaw * Math.PI * 0.5);
+          const outerLipD = PROF_D[4] * wScale;
+          const astroW = 0.66 * astroRamp;
+          const d0 = Math.max(0.03, outerLipD - 0.10);
+          const d1 = outerLipD + Math.min(0.06, astroW * 0.25);
+          const d2 = outerLipD + astroW * 0.72;
+          const d3 = outerLipD + astroW + 0.18 * (0.2 + 0.8 * astroRamp);
+          const s0 = sampleShoulder(sIdx, sign, d0);
+          const s1 = sampleShoulder(sIdx, sign, d1);
+          const s2 = sampleShoulder(sIdx, sign, d2);
+          const s3 = sampleShoulder(sIdx, sign, d3);
+          const lift = 0.014 * astroRamp - 0.025 * (1 - astroRamp);
+          astroRings.push([
+            new THREE.Vector3(s0.x, s0.terrY + lift, s0.z),
+            new THREE.Vector3(s1.x, s1.terrY + lift + 0.002 * astroRamp, s1.z),
+            new THREE.Vector3(s2.x, s2.terrY + lift, s2.z),
+            new THREE.Vector3(s3.x, s3.terrY - 0.055, s3.z),
+          ]);
+          astroUVs.push((run.start - pad + k) * 0.45);
+          astroEndFades.push(smooth01(astroRaw * 1.35));
+        }
+
+        // Emit kerb strip with continuous shared rings along each run
+        const kBase = kerbPos.length / 3;
+        for (let k = 0; k < totalPts; k++) {
+          const ring = rings[k];
+          const u = uVals[k];
+          for (let p = 0; p < P; p++) {
+            kerbPos.push(ring[p].x, ring[p].y, ring[p].z);
+            kerbUv.push(u, PROF_V[p]);
+          }
+        }
+        const segCount = run.closed ? totalPts : totalPts - 1;
+        for (let k = 0; k < segCount; k++) {
+          const rA = kBase + k * P;
+          const rB = kBase + ((k + 1) % totalPts) * P;
+          for (let p = 0; p < P - 1; p++) {
+            const a0 = rA + p, a1 = rA + p + 1, b0 = rB + p, b1 = rB + p + 1;
+            if (sign > 0) kerbIdx.push(a0, b0, a1, b0, b1, a1);
+            else kerbIdx.push(a0, a1, b0, b0, a1, b1);
+          }
+        }
+        if (!run.closed) {
+          pushKerbCap(rings[0], uVals[0], sign, false);
+          pushKerbCap(rings[totalPts - 1], uVals[totalPts - 1], sign, true);
+        }
+
+        // Emit continuous terrain-hugging Astroturf apron strip with feathered alpha fade
+        const aBase = astroPos.length / 3;
+        const ASTRO_V = [0.0, 0.06, 0.28, 0.42];
+        const ASTRO_EDGE_ALPHA = [1.0, 1.0, 0.72, 0.0];
+        for (let k = 0; k < totalPts; k++) {
+          const ring = astroRings[k];
+          const u = astroUVs[k];
+          const ef = astroEndFades[k];
+          for (let q = 0; q < A; q++) {
+            astroPos.push(ring[q].x, ring[q].y, ring[q].z);
+            astroUv.push(u, ASTRO_V[q]);
+            astroFade.push(ASTRO_EDGE_ALPHA[q] * ef);
+          }
+        }
+        for (let k = 0; k < segCount; k++) {
+          const rA = aBase + k * A;
+          const rB = aBase + ((k + 1) % totalPts) * A;
+          for (let q = 0; q < A - 1; q++) {
+            const a0 = rA + q, a1 = rA + q + 1, b0 = rB + q, b1 = rB + q + 1;
+            if (sign > 0) astroIdx.push(a0, b0, a1, b0, b1, a1);
+            else astroIdx.push(a0, a1, b0, b0, a1, b1);
+          }
+        }
       }
     }
 
@@ -1741,55 +1926,69 @@ export function buildTrackMeshes(track) {
       kg.setIndex(kerbIdx);
       kg.computeVertexNormals();
       const km = new THREE.Mesh(kg, kerbMat);
+      km.name = "FIA kerbs";
       km.receiveShadow = true;
       group.add(km);
     }
 
-    // FIA Grade 1 textured emerald Astroturf verge apron behind serrated kerbs
-    const astroPos = [], astroUv = [], astroIdx = [];
-    for (const sign of [-1, 1]) {
-      const active = new Uint8Array(n);
-      for (let i = 0; i < n; i++) active[i] = Math.abs(kappa[i]) > KERB_KAPPA ? 1 : 0;
-      for (let i = 0; i < n; i++) {
-        const j = (i + 1) % n;
-        if (!active[i] || !active[j]) continue;
-        const base = astroPos.length / 3;
-        for (const sIdx of [i, j]) {
-          const c = v3(track.center[sIdx]), u = v3(track.up[sIdx]), t = v3(track.tangent[sIdx]);
-          const sd = new THREE.Vector3().crossVectors(u, t).normalize();
-          const half = track.width[sIdx] * 0.5;
-          const pIn = c.clone().addScaledVector(sd, sign * (half + 1.20)).addScaledVector(u, roadH(1) - 0.018);
-          const pOut = c.clone().addScaledVector(sd, sign * (half + 1.88)).addScaledVector(u, roadH(1) - 0.095);
-          astroPos.push(pIn.x, pIn.y, pIn.z, pOut.x, pOut.y, pOut.z);
-        }
-        const uA = i * 0.45, uB = uA + 0.45;
-        astroUv.push(uA, 0, uA, 0.35, uB, 0, uB, 0.35);
-        if (sign > 0) astroIdx.push(base, base + 2, base + 1, base + 2, base + 3, base + 1);
-        else astroIdx.push(base, base + 1, base + 2, base + 2, base + 1, base + 3);
-      }
-    }
     if (astroPos.length) {
       const ag = new THREE.BufferGeometry();
       ag.setAttribute("position", new THREE.BufferAttribute(new Float32Array(astroPos), 3));
       ag.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(astroUv), 2));
+      ag.setAttribute("aFade", new THREE.BufferAttribute(new Float32Array(astroFade), 1));
       ag.setIndex(astroIdx);
       ag.computeVertexNormals();
       const astroTex = astroTurfTexture();
       const astroMat = new THREE.MeshStandardMaterial({
-        color: 0xffffff,
+        color: 0xd0dec8,
         map: astroTex,
         normalMap: turfNorm,
         normalScale: new THREE.Vector2(0.85, 0.85),
-        roughness: 0.90,
+        roughness: 0.92,
         metalness: 0.0,
-        envMapIntensity: 0.42,
+        envMapIntensity: 0.36,
+        transparent: true,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -2,
         side: THREE.DoubleSide,
       });
+      // Feather outer & tapered Astroturf margins organically into surrounding mowed turf
+      astroMat.customProgramCacheKey = () => "apex_astroturf_feather_2026";
+      astroMat.onBeforeCompile = (shader) => {
+        shader.vertexShader = "attribute float aFade;\nvarying float vAstroFade;\n" +
+          shader.vertexShader.replace("#include <begin_vertex>", "#include <begin_vertex>\nvAstroFade = aFade;");
+        shader.fragmentShader = "varying float vAstroFade;\n" +
+          shader.fragmentShader.replace(
+            "#include <map_fragment>",
+            `#include <map_fragment>
+            float edgeNoise = (diffuseColor.g - 0.28) * 0.45;
+            diffuseColor.a *= smoothstep(0.05, 0.72, vAstroFade + edgeNoise * (1.0 - vAstroFade));`,
+          );
+      };
       const am = new THREE.Mesh(ag, astroMat);
+      am.name = "FIA Astroturf";
+      am.renderOrder = 3;
       am.receiveShadow = true;
       group.add(am);
     }
   }
+
+  // Helper: build a width-subdivided strip that hugs the exact parabolic road crown roadH(f)
+  const buildCrownedStripGeo = (stripW, stripLen, halfRoadW, lift = 0.008) => {
+    const segs = 10;
+    const g = new THREE.PlaneGeometry(stripW, stripLen, segs, 1);
+    g.rotateX(-Math.PI / 2);
+    const pAttr = g.attributes.position;
+    for (let k = 0; k < pAttr.count; k++) {
+      const x = pAttr.getX(k);
+      const f = Math.max(-1, Math.min(1, x / Math.max(0.5, halfRoadW)));
+      pAttr.setY(k, roadH(f) + lift);
+    }
+    g.computeVertexNormals();
+    return g;
+  };
 
   // ---- Checkered FIA Start/Finish Line + Staggered F1 Grid Boxes + Sector Strips
   {
@@ -1798,8 +1997,7 @@ export function buildTrackMeshes(track) {
     const basis0 = new THREE.Matrix4().makeBasis(s0, u0, t0);
     const q0 = new THREE.Quaternion().setFromRotationMatrix(basis0);
 
-    const startGeo = new THREE.PlaneGeometry(track.width[0] - 0.44, 2.05);
-    startGeo.rotateX(-Math.PI / 2);
+    const startGeo = buildCrownedStripGeo(track.width[0] - 0.44, 2.05, track.width[0] * 0.5, 0.008);
     const startMat = new THREE.MeshStandardMaterial({
       map: checkerTexture(),
       emissive: 0x262c34,
@@ -1811,7 +2009,7 @@ export function buildTrackMeshes(track) {
       polygonOffsetUnits: -2,
     });
     const startMesh = new THREE.Mesh(startGeo, startMat);
-    startMesh.position.copy(c0).addScaledVector(u0, 0.015);
+    startMesh.position.copy(c0);
     startMesh.quaternion.copy(q0);
     startMesh.renderOrder = 4;
     startMesh.receiveShadow = true;
@@ -1842,7 +2040,7 @@ export function buildTrackMeshes(track) {
       const gm = new THREE.Mesh(gridGeo, gridMat);
       gm.position.copy(cs)
         .addScaledVector(ss, lat)
-        .addScaledVector(us, roadH(lat / (track.width[idxBack] * 0.5)) + 0.014);
+        .addScaledVector(us, roadH(lat / (track.width[idxBack] * 0.5)) + 0.011);
       gm.quaternion.copy(qs);
       gm.renderOrder = 4;
       gm.receiveShadow = true;
@@ -1868,10 +2066,9 @@ export function buildTrackMeshes(track) {
     for (const cp of track.checkpoints) {
       const c = v3(track.center[cp]), u = v3(track.up[cp]).normalize(), t = v3(track.tangent[cp]).normalize();
       const side = new THREE.Vector3().crossVectors(u, t).normalize();
-      const g = new THREE.PlaneGeometry(track.width[cp] - 0.5, 0.42);
-      g.rotateX(-Math.PI / 2);
+      const g = buildCrownedStripGeo(track.width[cp] - 0.5, 0.42, track.width[cp] * 0.5, 0.008);
       const m = new THREE.Mesh(g, secMat);
-      m.position.copy(c).addScaledVector(u, 0.015);
+      m.position.copy(c);
       m.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(side, u, t));
       m.renderOrder = 4;
       group.add(m);
