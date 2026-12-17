@@ -1039,7 +1039,7 @@ function galvanizedMetalTexture() {
 // Their 15 cm expansion gaps plus the height step on a grade must not break
 // the visible steel. Pass a single closed section through each box centre.
 // Only bridge small gaps between matching ends, never separate runs.
-function buildGuardrails(group, props, steel, zinc) {
+function buildGuardrails(group, props, steel, zinc, groundHit = null) {
   const sections = props.map(({pos, yaw, half}) => {
     const alongZ = half[2] > half[0];
     const angle = yaw - (alongZ ? Math.PI / 2 : 0);
@@ -1090,8 +1090,12 @@ function buildGuardrails(group, props, steel, zinc) {
   const upright = (p, section, marker) => {
     const {h, angle} = section;
     const m = new THREE.Matrix4().makeRotationY(angle);
-    posts.push(m.clone().scale(new THREE.Vector3(1, 2 * h + 0.85, 1))
-      .setPosition(p.x, p.y - 0.42, p.z));
+    const hit = groundHit ? groundHit(p.x, p.z) : null;
+    const postTop = p.y + h;
+    const postBot = Math.min(p.y - h - 0.45, (hit ? hit.point.y : p.y - h) - 0.38);
+    const postH = Math.max(2 * h + 0.85, postTop - postBot);
+    posts.push(m.clone().scale(new THREE.Vector3(1, postH, 1))
+      .setPosition(p.x, (postTop + postBot) * 0.5, p.z));
     // Mount compact retroreflective prism delineators flush in the W-beam middle trough
     if (marker) markers.push(m.setPosition(p.x, p.y, p.z));
   };
@@ -1796,8 +1800,16 @@ function plantedVerge(track, group, gravel, kappa, windUniform) {
       b.fromArray(track.verts,3*(4*i+outer));
       d.fromArray(track.verts,3*(4*j+edge));
       e.fromArray(track.verts,3*(4*j+outer));
+      // Match track.js's -0.04 m inner road-edge terrain depression so blade roots sit in turf
+      a.y -= 0.04;
+      d.y -= 0.04;
       const width = a.distanceTo(b);
-      const clear = Math.abs(kappa[i])>.016 ? 1.40 : .28;
+      let nearKerb = false;
+      for (let dk = -2; dk <= 2; dk++) {
+        if (Math.abs(kappa[(i + dk + n) % n]) > KERB_KAPPA) { nearKerb = true; break; }
+      }
+      // Stay cleanly outside sculpted kerbs + tapered Astroturf pads (<= 1.96 m) + blade scatter
+      const clear = nearKerb ? 2.22 : 0.50;
       if (width<=clear+.45) continue;
       const vigor = .82+.22*Math.sin(i*.43+side*3);
       for (let tuft=0; tuft<48; tuft++) {
@@ -1808,7 +1820,7 @@ function plantedVerge(track, group, gravel, kappa, windUniform) {
         const r=.125+.155*dry, g=.175+.052*dry, blue=.042+.024*dry;
         for (let blade=0; blade<5; blade++) {
           const angle=6.283*rand(), w=.011+rand()*.016;
-          const x=ground.x+(rand()-.5)*.40, z=ground.z+(rand()-.5)*.40, y=ground.y-.02;
+          const x=ground.x+(rand()-.5)*.30, z=ground.z+(rand()-.5)*.30, y=ground.y-.025;
           const dx=w*Math.sin(angle), dz=w*Math.cos(angle);
           xyz.push(x-dx,y,z-dz,x+dx,y,z+dz,x+3*dz+.035,y+h*(.65+.55*rand()),z-3*dx);
           const R=Math.round(255*r*.53), G=Math.round(255*g*.58), B=Math.round(255*blue*.55);
@@ -2107,6 +2119,10 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     if (!props) return () => null;
     const verts = track.verts, tris = track.tris;
     const triCount = tris.length / 3;
+    const vcount = verts.length / 3;
+    const hasApron = vcount >= n * 12 + 4;
+    const physKerbStart = hasApron ? n * 12 : n * 4;
+    const physKerbEnd = hasApron ? vcount - 4 : vcount;
     let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
     for (let i = 0; i < verts.length; i += 3) {
       const vx = verts[i], vz = verts[i + 2];
@@ -2120,7 +2136,13 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     const invSpanZ = GRID / Math.max(1e-3, maxZ - minZ);
     const cells = Array.from({ length: GRID * GRID }, () => []);
     for (let t = 0; t < triCount; t++) {
-      const i0 = tris[t * 3] * 3, i1 = tris[t * 3 + 1] * 3, i2 = tris[t * 3 + 2] * 3;
+      const v0 = tris[t * 3], v1 = tris[t * 3 + 1], v2 = tris[t * 3 + 2];
+      if (
+        (v0 >= physKerbStart && v0 < physKerbEnd) ||
+        (v1 >= physKerbStart && v1 < physKerbEnd) ||
+        (v2 >= physKerbStart && v2 < physKerbEnd)
+      ) continue;
+      const i0 = v0 * 3, i1 = v1 * 3, i2 = v2 * 3;
       const ax = verts[i0], az = verts[i0 + 2];
       const bx = verts[i1], bz = verts[i1 + 2];
       const cx2 = verts[i2], cz2 = verts[i2 + 2];
@@ -3076,19 +3098,30 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       const barrier = new THREE.InstancedMesh(tireGeo, tireMat, total);
       const red = new THREE.Color(0xb1231e), white = new THREE.Color(0xc2c3be);
       const m4 = new THREE.Matrix4(), q = new THREE.Quaternion();
-      const dir = new THREE.Vector3(), p = new THREE.Vector3(), s = new THREE.Vector3();
+      const dir = new THREE.Vector3(), sideDir = new THREE.Vector3(), p = new THREE.Vector3(), s = new THREE.Vector3();
       let k = 0;
       for (const it of items) {
         const { pr } = it;
         q.setFromAxisAngle(upY, pr.yaw);
         dir.set(it.alongX ? 1 : 0, 0, it.alongX ? 0 : 1).applyQuaternion(q);
-        s.set(it.alongX ? it.rLong : it.r, it.levelH, it.alongX ? it.r : it.rLong);
+        sideDir.set(-dir.z, 0, dir.x);
         const bottomY = pr.pos[1] - pr.half[1];
+        const topY = pr.pos[1] + pr.half[1];
         for (let c = 0; c < it.cols; c++) {
+          p.set(pr.pos[0], 0, pr.pos[2])
+            .addScaledVector(dir, -it.halfLong + (2 * c + 1) * it.rLong);
+          // Ground every individual tire stack column solidly into sloping shoulders
+          // while preserving exact physics collision top height (topY).
+          let minTerrY = bottomY;
+          for (const off of [0, -it.r * 0.85, it.r * 0.85]) {
+            const hit = groundHit(p.x + sideDir.x * off, p.z + sideDir.z * off);
+            if (hit && hit.point.y < minTerrY) minTerrY = hit.point.y;
+          }
+          const colBotY = Math.min(bottomY, minTerrY - 0.06);
+          const colLevelH = Math.max(it.levelH, (topY - colBotY) / it.levels);
+          s.set(it.alongX ? it.rLong : it.r, colLevelH, it.alongX ? it.r : it.rLong);
           for (let lev = 0; lev < it.levels; lev++) {
-            p.set(pr.pos[0], 0, pr.pos[2])
-              .addScaledVector(dir, -it.halfLong + (2 * c + 1) * it.rLong);
-            p.y = bottomY + (lev + 0.5) * it.levelH;
+            p.y = colBotY + (lev + 0.5) * colLevelH;
             m4.compose(p, q, s);
             barrier.setMatrixAt(k, m4);
             barrier.setColorAt(k, (c + lev) % 2 ? red : white);
@@ -3137,6 +3170,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     const gravel = new Set();
     const pos = [], uvs = [], col = [], gidx = [];
     const tintBase = new THREE.Color(0xd2c8b0);
+    const G = 5; // inner buried lip -> inner bed -> center -> outer bed -> outer buried lip
     for (const z of zones.slice(0, 4)) {
       const out = -insideSign(z.peakIdx);
       const rIn = out > 0 ? 2 : 1, rOut = out > 0 ? 3 : 0;
@@ -3150,17 +3184,41 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         u.set(track.up[i][0], track.up[i][1], track.up[i][2]);
         A.fromArray(track.verts, (i * 4 + rIn) * 3);
         B.fromArray(track.verts, (i * 4 + rOut) * 3);
-        const wSpan = A.distanceTo(B);
-        for (const f of [0.05, 0.5, 0.92]) {
-          const p = A.clone().lerp(B, f).addScaledVector(u, 0.048);
+        // Match track.js's -0.04 m inner road-edge terrain depression
+        A.y -= 0.04;
+        const wSpan = Math.max(1.0, A.distanceTo(B));
+        let nearKerb = false;
+        for (let dk = -2; dk <= 2; dk++) {
+          if (Math.abs(kappa[(i + dk + n) % n]) > KERB_KAPPA) { nearKerb = true; break; }
+        }
+        // Start gravel cleanly outside kerbs + Astroturf so it never clips through them
+        const dIn = Math.min(wSpan * 0.45, nearKerb ? 2.08 : 0.50);
+        const dOut = Math.max(dIn + 1.2, wSpan * 0.94);
+        const dMid = (dIn + dOut) * 0.5;
+        const fs = [
+          dIn / wSpan,
+          Math.min(dMid, dIn + 0.35) / wSpan,
+          dMid / wSpan,
+          Math.max(dMid, dOut - 0.35) / wSpan,
+          dOut / wSpan,
+        ];
+        const endCap = s === 0 || s === len - 1;
+        const lifts = endCap
+          ? [-0.065, -0.055, -0.055, -0.055, -0.065]
+          : [-0.065, 0.014, 0.016, 0.014, -0.065];
+        for (let k = 0; k < G; k++) {
+          const p = A.clone().lerp(B, fs[k]).addScaledVector(u, lifts[k]);
           pos.push(p.x, p.y, p.z);
-          uvs.push((s * 2.5) / 3.0, (f * wSpan) / 3.0);
+          uvs.push((s * 2.5) / 3.0, (fs[k] * wSpan) / 3.0);
           const m = 0.92 + (rand() - 0.5) * 0.12;
           col.push(tintBase.r * m, tintBase.g * m, tintBase.b * m);
         }
         if (s) {
-          const a = vbase + (s - 1) * 3, b = vbase + s * 3;
-          for (let k = 0; k < 2; k++) gidx.push(a + k, b + k, a + k + 1, a + k + 1, b + k, b + k + 1);
+          const a = vbase + (s - 1) * G, b = vbase + s * G;
+          for (let k = 0; k < G - 1; k++) {
+            if (out > 0) gidx.push(a + k, b + k, a + k + 1, a + k + 1, b + k, b + k + 1);
+            else gidx.push(a + k, a + k + 1, b + k, a + k + 1, b + k + 1, b + k);
+          }
         }
       }
     }
@@ -3179,8 +3237,12 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         roughness: 0.96,
         metalness: 0.0,
         envMapIntensity: 0.35,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
         side: THREE.DoubleSide,
       }));
+      gravelMesh.name = "Gravel traps";
       gravelMesh.receiveShadow = true;
       group.add(gravelMesh);
     }
@@ -3243,7 +3305,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     straightFencing(group, spans, postSteelMat, armcoMat);
 
     const armco = props.filter((p) => p.type === 1);
-    if (armco.length) buildGuardrails(group, armco, postSteelMat, armcoMat);
+    if (armco.length) buildGuardrails(group, armco, postSteelMat, armcoMat, groundHit);
 
     // Type 2: Weathered Precast FIA Concrete Walls (exact pr.pos, pr.yaw, pr.half) + Catch-Fence Uprights
     const walls = props.filter((p) => p.type === 2);
@@ -3265,17 +3327,26 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
 
       walls.forEach((pr, k) => {
         q.setFromAxisAngle(upY, pr.yaw);
-        p.set(pr.pos[0], pr.pos[1], pr.pos[2]);
-        s.set(pr.half[0], pr.half[1], pr.half[2]);
+        const alongX = pr.half[0] >= pr.half[2];
+        const halfLen = alongX ? pr.half[0] : pr.half[2];
+        const topY = pr.pos[1] + pr.half[1];
+        const baseBotY = pr.pos[1] - pr.half[1];
+        dirW.set(alongX ? 1 : 0, 0, alongX ? 0 : 1).applyQuaternion(q);
+        // Extend wall footing below lowest terrain elevation along its span while keeping topY exact
+        let minTerrY = baseBotY;
+        for (const frac of [-1, 0, 1]) {
+          const hit = groundHit(pr.pos[0] + dirW.x * halfLen * frac, pr.pos[2] + dirW.z * halfLen * frac);
+          if (hit && hit.point.y < minTerrY) minTerrY = hit.point.y;
+        }
+        const wallBotY = Math.min(baseBotY, minTerrY - 0.18);
+        const wallHalfY = (topY - wallBotY) * 0.5;
+        p.set(pr.pos[0], (topY + wallBotY) * 0.5, pr.pos[2]);
+        s.set(pr.half[0], wallHalfY, pr.half[2]);
         m4.compose(p, q, s);
         wallMesh.setMatrixAt(k, m4);
 
         // Subtle FIA debris catch-fence steel uprights & tension cables rising above wall top
-        const alongX = pr.half[0] >= pr.half[2];
-        const halfLen = alongX ? pr.half[0] : pr.half[2];
-        const topY = pr.pos[1] + pr.half[1];
         const fCount = Math.max(2, Math.min(20, Math.floor((halfLen * 2) / 3.4) + 1));
-        dirW.set(alongX ? 1 : 0, 0, alongX ? 0 : 1).applyQuaternion(q);
         for (let fi = 0; fi < fCount; fi++) {
           const frac = -1 + (2 * fi) / (fCount - 1);
           const fp = new THREE.Vector3(pr.pos[0], topY, pr.pos[2])
@@ -3445,9 +3516,9 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         addBeam(cxP - hw, y0,  hd, cxP - hw, y1, -hd, 0.036);
       }
 
-      // Beveled Concrete Plinth Foundation
-      const plinth = new THREE.Mesh(new THREE.BoxGeometry(1.32, 1.35, 1.36), archConcreteMat);
-      plinth.position.set(cxP, 0.25, 0);
+      // Beveled Concrete Plinth Foundation (deeply embedded to seal sloped shoulders)
+      const plinth = new THREE.Mesh(new THREE.BoxGeometry(1.32, 2.60, 1.36), archConcreteMat);
+      plinth.position.set(cxP, -0.375, 0);
       gantry.add(plinth);
       const collarStripe = new THREE.Mesh(
         new THREE.BoxGeometry(1.36, 0.22, 1.40),
