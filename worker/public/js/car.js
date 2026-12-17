@@ -37,9 +37,16 @@ function unpackAero([count, base64]) {
   return geo;
 }
 
-// Zero-allocation scratch math for live suspension & telemetry updates
+// Zero-allocation scratch math for live suspension, driver IK & telemetry updates
 const _Z_AXIS = new THREE.Vector3(0, 0, 1);
 const _rodDir = new THREE.Vector3();
+const _limbX = new THREE.Vector3();
+const _limbY = new THREE.Vector3();
+const _limbZ = new THREE.Vector3();
+const _limbMat = new THREE.Matrix4();
+const _handUp = new THREE.Vector3();
+const _carUp = new THREE.Vector3();
+const _shPos = new THREE.Vector3();
 const _tmpColor = new THREE.Color();
 
 // ---------------------------------------------------------------------------
@@ -4007,58 +4014,76 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
   wheelRig.add(steerWheel);
   group.add(wheelRig);
 
-  // The gauntlets ride on the grips. Connect the sleeves to their cuffs in
-  // chassis space, independently of the helmet hidden in the cockpit camera.
+  // The gauntlets ride squarely on the 9-and-3 ergonomic handles. Connect the
+  // tapered Nomex sleeves through articulated wrist & elbow joints in chassis
+  // space, independently of the helmet hidden in the cockpit camera.
   const arms = [];
+  const gripX = useHeroWheel ? 0.140 : 0.146;
+  const gripY = useHeroWheel ? -0.026 : -0.015;
+  const gripZ = useHeroWheel ? 0.001 : -0.004;
+  const wristLocalX = gripX + 0.017;
+  const wristLocalY = gripY - 0.020;
+  const wristLocalZ = gripZ - 0.048;
   const wrist = new THREE.Vector3(), reach = new THREE.Vector3(), pole = new THREE.Vector3();
   if (!translucent) {
-    const fabric = stdMat(0x242528, {
+    const fabric = stdMat(0x202227, {
       metalness: 0,
-      roughness: 0.93,
+      roughness: 0.92,
       normalMap: nomexTex.normalMap ?? null,
-      normalScale: new THREE.Vector2(0.40, 0.40),
+      normalScale: new THREE.Vector2(0.36, 0.36),
       roughnessMap: nomexTex.roughnessMap ?? null,
     });
-    const thread = stdMat(0xf5f1e9,{roughness:.8, metalness:0});
+    const palmLeather = stdMat(0x14161b, {
+      metalness: 0.04,
+      roughness: 0.86,
+      normalMap: nomexTex.normalMap ?? null,
+      normalScale: new THREE.Vector2(0.24, 0.24),
+    });
+    const thread = stdMat(0xe8e4dc, { roughness: 0.82, metalness: 0 });
     const sleeveMat = fabric.clone();
-    const textile = makeCanvas(512,512);
+    const textile = makeCanvas(512, 512);
     if (textile) {
       const { cv, ctx } = textile;
       const rng = mulberry32(27);
-      ctx.fillStyle = "#22232a";
-      ctx.fillRect(0,0,512,512);
-      // Sewn forearm cuff and chest-to-wrist piping. Retain fabric relief
-      // at full steering lock where the wrist approaches the camera.
-      for (const [x,w,col] of [[40,13,"#f32c27"],[76,5,"#d0cfc9"],[427,5,"#d0cfc9"],[459,13,"#f32c27"]]) {
+      ctx.fillStyle = "#1f2128";
+      ctx.fillRect(0, 0, 512, 512);
+      // Tailored Nomex side piping + wrist gauntlet cuff band
+      for (const [x, w, col] of [[52, 9, "#e22622"], [74, 3, "#d8d6d0"], [435, 3, "#d8d6d0"], [451, 9, "#e22622"]]) {
         ctx.fillStyle = col;
-        ctx.fillRect(x,0,w,512);
+        ctx.fillRect(x, 0, w, 512);
       }
-      ctx.fillStyle = "#101216";
-      ctx.fillRect(0,0,512,104);
-      ctx.fillStyle = "#cc1715";
-      ctx.fillRect(0,5,512,34);
-      ctx.fillRect(0,94,512,10);
-      ctx.fillRect(0,377,512,9);
-      ctx.fillRect(0,396,512,36);
-      ctx.fillStyle = "#f7f4e8";
-      ctx.fillRect(0,42,512,4);
-      ctx.fillRect(0,386,512,6);
-      ctx.font = "italic 900 58px Arial,sans-serif";
+      // Glove gauntlet overlap at wrist end (v near 0 -> top of canvas)
+      ctx.fillStyle = "#12141a";
+      ctx.fillRect(0, 0, 512, 82);
+      ctx.fillStyle = "#c91c18";
+      ctx.fillRect(0, 12, 512, 20);
+      ctx.fillStyle = "#f2eee4";
+      ctx.fillRect(0, 34, 512, 3);
+      ctx.fillStyle = "#c91c18";
+      ctx.fillRect(0, 74, 512, 8);
+      // Subtle elbow-end crimson band
+      ctx.fillStyle = "#c91c18";
+      ctx.fillRect(0, 412, 512, 18);
+      ctx.fillStyle = "#f2eee4";
+      ctx.fillRect(0, 406, 512, 3);
+      // Crisp, proportional FIA sleeve wordmark centered on dorsal forearm
+      ctx.font = "italic 900 40px Arial,sans-serif";
       ctx.textAlign = "center";
+      ctx.fillStyle = "#f2eee6";
       ctx.save();
-      ctx.translate(256,344);
-      ctx.scale(0.72, -0.74);
-      ctx.fillText("APEX",0,15);
+      ctx.translate(256, 268);
+      ctx.scale(0.76, -0.78);
+      ctx.fillText("APEX", 0, 12);
       ctx.restore();
-      ctx.lineWidth = 2;
-      ctx.setLineDash([7,4]);
-      for (const x of [33,69,169,343,437,480]) {
-        ctx.strokeStyle = "#98979b";
-        ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,512); ctx.stroke();
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([6, 4]);
+      for (const x of [44, 86, 178, 334, 426, 468]) {
+        ctx.strokeStyle = "rgba(170,170,176,0.55)";
+        ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 512); ctx.stroke();
       }
-      for(let k=0;k<20000;k++) {
-        ctx.fillStyle = rng()>.5 ? "rgba(0,0,0,.20)" : "rgba(255,255,255,.09)";
-        ctx.fillRect(rng()*512,rng()*512,1,2);
+      for (let k = 0; k < 18000; k++) {
+        ctx.fillStyle = rng() > 0.5 ? "rgba(0,0,0,.18)" : "rgba(255,255,255,.07)";
+        ctx.fillRect(rng() * 512, rng() * 512, 1, 2);
       }
       const tex = new THREE.CanvasTexture(cv);
       tex.colorSpace = THREE.SRGBColorSpace;
@@ -4066,83 +4091,159 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
       sleeveMat.color.setHex(0xffffff);
       sleeveMat.map = tex;
     }
-    const piping = stdMat(colorHex, { metalness: 0, roughness: .82 });
+    const piping = stdMat(colorHex, { metalness: 0.02, roughness: 0.78 });
+    // Slender, athletic FIA Nomex upper-arm & forearm proportions matched to wheelRig.scale (0.86)
     const upperSleeve = buildLoftedSurface([
-      {z:.53,cy:.0,rx:.043,ryTop:.044,ryBot:.043},
-      {z:.37,cy:.0,rx:.056,ryTop:.056,ryBot:.054},
-      {z:.08,cy:.0,rx:.061,ryTop:.059,ryBot:.061},
-      {z:-.32,cy:.0,rx:.068,ryTop:.07,ryBot:.065},
-      {z:-.52,cy:.0,rx:.042,ryTop:.046,ryBot:.047}
-    ],16);
+      { z: 0.50, cy: 0, rx: 0.036, ryTop: 0.037, ryBot: 0.036 },
+      { z: 0.28, cy: 0, rx: 0.043, ryTop: 0.044, ryBot: 0.042 },
+      { z: 0.00, cy: 0, rx: 0.047, ryTop: 0.048, ryBot: 0.046 },
+      { z: -0.30, cy: 0, rx: 0.051, ryTop: 0.052, ryBot: 0.049 },
+      { z: -0.50, cy: 0, rx: 0.038, ryTop: 0.042, ryBot: 0.042 },
+    ], 16);
     const sleeve = buildLoftedSurface([
-      { z: .5, cy: 0, rx: .033, ryTop: .035, ryBot: .035 },
-      { z: .38, cy: 0, rx: .039, ryTop: .041, ryBot: .041 },
-      { z: .31, cy: 0, rx: .038, ryTop: .038, ryBot: .038 },
-      { z: .26, cy: 0, rx: .036, ryTop: .037, ryBot: .037 },
-      { z: .235, cy: 0, rx: .04, ryTop: .042, ryBot: .042 },
-      { z: .215, cy: 0, rx: .039, ryTop: .039, ryBot: .039 },
-      { z: -.03, cy: 0, rx: .047, ryTop: .047, ryBot: .048 },
-      { z: -.09, cy: 0, rx: .045, ryTop: .046, ryBot: .046 },
-      { z: -.115, cy: 0, rx: .05, ryTop: .051, ryBot: .051 },
-      { z: -.14, cy: .003, rx: .05, ryTop: .048, ryBot: .048 },
-      { z: -.5, cy: 0, rx: .059, ryTop: .056, ryBot: .052 },
+      { z: 0.50, cy: 0, rx: 0.0215, ryTop: 0.0235, ryBot: 0.0235 },
+      { z: 0.36, cy: 0, rx: 0.0245, ryTop: 0.0265, ryBot: 0.0265 },
+      { z: 0.22, cy: 0, rx: 0.0285, ryTop: 0.0295, ryBot: 0.0295 },
+      { z: 0.04, cy: 0, rx: 0.0335, ryTop: 0.0345, ryBot: 0.0345 },
+      { z: -0.16, cy: 0, rx: 0.0365, ryTop: 0.0370, ryBot: 0.0370 },
+      { z: -0.34, cy: 0, rx: 0.0375, ryTop: 0.0375, ryBot: 0.0370 },
+      { z: -0.50, cy: 0, rx: 0.0365, ryTop: 0.0365, ryBot: 0.0360 },
     ], 20);
+    // Helper to build a smoothly tapered curved anatomical digit/thumb tube
+    const buildTaperedDigit = (curve, rStart, rEnd, tubularSegs = 12, radialSegs = 8) => {
+      const geo = new THREE.TubeGeometry(curve, tubularSegs, 1, radialSegs, false);
+      const pos = geo.attributes.position;
+      const ringSize = radialSegs + 1;
+      const center = new THREE.Vector3();
+      const v = new THREE.Vector3();
+      for (let ti = 0; ti <= tubularSegs; ti++) {
+        const t = ti / tubularSegs;
+        curve.getPointAt(t, center);
+        const r = rStart + (rEnd - rStart) * t;
+        for (let ri = 0; ri < ringSize; ri++) {
+          const idx = ti * ringSize + ri;
+          v.fromBufferAttribute(pos, idx).sub(center).multiplyScalar(r).add(center);
+          pos.setXYZ(idx, v.x, v.y, v.z);
+        }
+      }
+      geo.computeVertexNormals();
+      return geo;
+    };
+
     for (const s of [-1, 1]) {
       const arm = new THREE.Mesh(sleeve, sleeveMat);
-      const upper = new THREE.Mesh(upperSleeve,sleeveMat);
-      const elbow = new THREE.Mesh(new THREE.SphereGeometry(.055,14,10),fabric);
-      const side = s===1 ? "left" : "right";
+      const upper = new THREE.Mesh(upperSleeve, sleeveMat);
+      const elbow = new THREE.Mesh(new THREE.SphereGeometry(0.037, 14, 10), fabric);
+      const wristJoint = new THREE.Mesh(new THREE.SphereGeometry(0.0225, 14, 10), palmLeather);
+      const side = s === 1 ? "left" : "right";
       arm.name = "AR-01 / " + side + " forearm";
       upper.name = "AR-01 / " + side + " upper arm";
       elbow.name = "AR-01 / " + side + " elbow";
-      driverGroup.add(upper,elbow);
-      group.add(arm);
-      arms.push({ arm, upper, elbow, s, shoulder:new THREE.Vector3(s*.194,.313,-.129) });
-      const hand = buildLoftedSurface([
-        { z: .024, cx: s*.158, cy: .006, rx: .016, ryTop: .031, ryBot: .031 },
-        { z: .005, cx: s*.166, cy: .006, rx: .026, ryTop: .046, ryBot: .046 },
-        { z: -.028, cx: s*.171, cy: .006, rx: .032, ryTop: .049, ryBot: .048 },
-        { z: -.064, cx: s*.182, cy: .002, rx: .031, ryTop: .041, ryBot: .041 },
-        { z: -.092, cx: s*.188, cy: -.005, rx: .035, ryTop: .037, ryBot: .037 },
-      ], 12);
-      // A suede saddle wraps the upper knuckle. Trace its lower
-      // seam on the same ellipse so the piping follows the thumb at lock.
-      const fitThumb = geo => geo.rotateZ(.34*s).translate(.145*s,.029,-.033);
-      const thumb = fitThumb(new THREE.SphereGeometry(1, 16, 10).scale(.033,.017,.022));
-      const segments = 14;
-      const saddle = fitThumb(new THREE.SphereGeometry(1, segments, 5, 3.4, 2.65, .26, 1.02)
-        .scale(.034,.018,.023));
-      const knuckles = [], seams = [];
-      for (let i=0; i<4; ++i) {
-        const finger = new THREE.SphereGeometry(1,10,7);
-        finger.scale(.026,.013,.024).translate((.164 + .002 * i)*s,.034-i*.019,-.001);
-        knuckles.push(finger);
-        const top = new THREE.CatmullRomCurve3([
-          new THREE.Vector3(.131*s,.037-i*.018,.014),
-          new THREE.Vector3(.164*s,.042-i*.018,.017),
-          new THREE.Vector3(.194*s,.039-i*.018,-.006),
-          new THREE.Vector3(.197*s,.035-i*.018,-.032),
-        ]);
-        seams.push(new THREE.TubeGeometry(top,8,.0017,5));
-      }
-      const edge = [], points = saddle.attributes.position;
-      for (let i = points.count - segments - 1; i < points.count; ++i) {
-        edge.push(new THREE.Vector3().fromBufferAttribute(points, i));
-      }
-      seams.push(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(edge),segments,.00135,5));
-      steerWheel.add(new THREE.Mesh(buildMergedGeometry(seams), thread));
-      steerWheel.add(new THREE.Mesh(buildMergedGeometry([hand, thumb, ...knuckles]), fabric));
+      wristJoint.name = "AR-01 / " + side + " wrist";
+      driverGroup.add(upper, elbow);
+      group.add(arm, wristJoint);
+      arms.push({ arm, upper, elbow, wristJoint, s, shoulder: new THREE.Vector3(s * 0.198, 0.304, -0.118) });
 
-      const cuff = buildLoftedSurface([
-        { z: -.063, cx: .182*s, cy: .002, rx: .033, ryTop: .043, ryBot: .043 },
-        { z: -.087, cx: .187*s, cy: -.004, rx: .037, ryTop: .039, ryBot: .039 },
-      ], 24, false);
-      const seam = new THREE.TubeGeometry(new THREE.CatmullRomCurve3([
-        new THREE.Vector3(.19*s, -.012, .012),
-        new THREE.Vector3(.202*s, .006, -.029),
-        new THREE.Vector3(.202*s, .026, -.064),
-      ]), 8, .0038, 5);
-      steerWheel.add(new THREE.Mesh(buildMergedGeometry([cuff, seam, saddle]), piping));
+      // Contoured dorsal metacarpal palm wrapping cleanly along the outer flank of the 9-and-3 handle
+      const hand = buildLoftedSurface([
+        { z: gripZ + 0.011, cx: s * (gripX + 0.013), cy: gripY + 0.002, rx: 0.0115, ryTop: 0.035, ryBot: 0.034, nTop: 2.2, nBot: 2.4 },
+        { z: gripZ - 0.006, cx: s * (gripX + 0.017), cy: gripY - 0.003, rx: 0.0155, ryTop: 0.036, ryBot: 0.034, nTop: 2.2, nBot: 2.4 },
+        { z: gripZ - 0.024, cx: s * (gripX + 0.018), cy: gripY - 0.010, rx: 0.0185, ryTop: 0.031, ryBot: 0.029, nTop: 2.2, nBot: 2.4 },
+        { z: wristLocalZ + 0.006, cx: s * (wristLocalX - 0.001), cy: wristLocalY + 0.003, rx: 0.0215, ryTop: 0.0255, ryBot: 0.0250 },
+        { z: wristLocalZ - 0.010, cx: s * (wristLocalX + 0.001), cy: wristLocalY - 0.002, rx: 0.0235, ryTop: 0.0265, ryBot: 0.0260 },
+      ], 16);
+
+      // Inner palm leather grip wrap hugging the driver-facing surface of the handle (eliminates air gap)
+      const palmWrapCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(s * (gripX + 0.014), gripY - 0.002, gripZ - 0.018),
+        new THREE.Vector3(s * (gripX + 0.002), gripY - 0.002, gripZ - 0.021),
+        new THREE.Vector3(s * (gripX - 0.010), gripY - 0.004, gripZ - 0.016),
+      ]);
+      const palmWrap = buildTaperedDigit(palmWrapCurve, 0.012, 0.009, 8, 8);
+      palmWrap.scale(1, 2.35, 1);
+
+      // Soft thenar muscle mound connecting palm heel to the opposable thumb base
+      const thenar = new THREE.SphereGeometry(1, 12, 8);
+      thenar.scale(0.015, 0.018, 0.020)
+        .rotateZ(s * 0.25)
+        .translate(s * (gripX + 0.006), gripY - 0.010, gripZ - 0.026);
+
+      // Anatomical opposable thumb emerging from thenar pad and resting squarely in the ergonomic thumb ledge
+      const thumbCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(s * (gripX + 0.007), gripY - 0.010, gripZ - 0.030),
+        new THREE.Vector3(s * (gripX - 0.001), gripY + 0.010, gripZ - 0.024),
+        new THREE.Vector3(s * (gripX - 0.016), gripY + 0.025, gripZ - 0.021),
+        new THREE.Vector3(s * (gripX - 0.032), gripY + 0.029, gripZ - 0.019),
+      ]);
+      const thumb = buildTaperedDigit(thumbCurve, 0.0120, 0.0082, 12, 10);
+      const thumbTip = new THREE.SphereGeometry(0.0082, 10, 8)
+        .translate(s * (gripX - 0.032), gripY + 0.029, gripZ - 0.019);
+
+      // Four individually sculpted curled fingers wrapping around the front (+Z) & inside of the handle
+      const fingerSpecs = [
+        [0.026, 0.0088, 0.0071, 0.016, 0.024],  // index (poised near rear shift paddle)
+        [0.008, 0.0092, 0.0074, 0.018, 0.025],  // middle
+        [-0.010, 0.0086, 0.0070, 0.017, 0.024], // ring
+        [-0.027, 0.0076, 0.0061, 0.014, 0.021], // little
+      ];
+      const fingerMeshes = [];
+      const knucklePads = [];
+      const seams = [];
+      for (let i = 0; i < fingerSpecs.length; ++i) {
+        const [dy, rBase, rTip, reachIn, zFwd] = fingerSpecs[i];
+        const fy = gripY + dy;
+        const fCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(s * (gripX + 0.015), fy, gripZ - 0.003),
+          new THREE.Vector3(s * (gripX + 0.015), fy, gripZ + zFwd * 0.62),
+          new THREE.Vector3(s * (gripX + 0.004), fy - 0.002, gripZ + zFwd),
+          new THREE.Vector3(s * (gripX - reachIn * 0.65), fy - 0.003, gripZ + zFwd * 0.72),
+          new THREE.Vector3(s * (gripX - reachIn), fy - 0.002, gripZ + 0.004),
+        ]);
+        fingerMeshes.push(buildTaperedDigit(fCurve, rBase, rTip, 12, 8));
+        // Sculpted MCP + PIP knuckle armor ridges for clear finger articulation
+        knucklePads.push(
+          new THREE.SphereGeometry(rBase * 1.14, 8, 6)
+            .translate(s * (gripX + 0.015), fy, gripZ + 0.002),
+          new THREE.SphereGeometry(rBase * 0.96, 8, 6)
+            .translate(s * (gripX + 0.013), fy - 0.001, gripZ + zFwd * 0.68),
+        );
+        fingerMeshes.push(
+          new THREE.SphereGeometry(rTip, 8, 6)
+            .translate(s * (gripX - reachIn), fy - 0.002, gripZ + 0.004),
+        );
+        // Subtle contrast dorsal finger stitching
+        const stitchCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(s * (gripX + 0.022), fy + 0.002, gripZ - 0.018),
+          new THREE.Vector3(s * (gripX + 0.023), fy + 0.001, gripZ + 0.004),
+          new THREE.Vector3(s * (gripX + 0.017), fy, gripZ + zFwd * 0.65),
+        ]);
+        seams.push(new THREE.TubeGeometry(stitchCurve, 6, 0.0011, 4, false));
+      }
+
+      // Dorsal FIA crimson racing accent stripe + tailored dark gauntlet cuff with crimson Velcro trim
+      const wristCuff = buildLoftedSurface([
+        { z: wristLocalZ + 0.007, cx: s * (wristLocalX - 0.001), cy: wristLocalY + 0.003, rx: 0.0228, ryTop: 0.0268, ryBot: 0.0262 },
+        { z: wristLocalZ - 0.008, cx: s * (wristLocalX + 0.001), cy: wristLocalY - 0.002, rx: 0.0246, ryTop: 0.0276, ryBot: 0.0272 },
+      ], 20, false);
+      const wristTrim = buildLoftedSurface([
+        { z: wristLocalZ + 0.007, cx: s * (wristLocalX - 0.001), cy: wristLocalY + 0.003, rx: 0.0233, ryTop: 0.0273, ryBot: 0.0267 },
+        { z: wristLocalZ + 0.002, cx: s * (wristLocalX), cy: wristLocalY + 0.001, rx: 0.0238, ryTop: 0.0275, ryBot: 0.0270 },
+      ], 20, false);
+      const dorsalStripe = new THREE.TubeGeometry(new THREE.CatmullRomCurve3([
+        new THREE.Vector3(s * (gripX + 0.024), gripY + 0.018, gripZ + 0.002),
+        new THREE.Vector3(s * (gripX + 0.026), gripY + 0.002, gripZ - 0.016),
+        new THREE.Vector3(s * (wristLocalX + 0.009), wristLocalY + 0.010, wristLocalZ + 0.004),
+      ]), 8, 0.0030, 6, false);
+      const thumbStripe = new THREE.TubeGeometry(new THREE.CatmullRomCurve3([
+        new THREE.Vector3(s * (gripX + 0.007), gripY + 0.006, gripZ - 0.027),
+        new THREE.Vector3(s * (gripX - 0.009), gripY + 0.025, gripZ - 0.026),
+        new THREE.Vector3(s * (gripX - 0.024), gripY + 0.031, gripZ - 0.022),
+      ]), 8, 0.0022, 5, false);
+
+      steerWheel.add(new THREE.Mesh(buildMergedGeometry([hand, thumb, thumbTip, ...fingerMeshes]), fabric));
+      steerWheel.add(new THREE.Mesh(buildMergedGeometry([palmWrap, thenar, wristCuff, ...knucklePads]), palmLeather));
+      steerWheel.add(new THREE.Mesh(buildMergedGeometry(seams), thread));
+      steerWheel.add(new THREE.Mesh(buildMergedGeometry([wristTrim, dorsalStripe, thumbStripe]), piping));
     }
   }
 
@@ -4352,6 +4453,30 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
     mesh.scale.set(1, 1, len);
   }
 
+  /** Roll-aligned limb frame from A -> B with dorsal +Y following upHint (zero allocs). */
+  function orientLimb(mesh, ax, ay, az, bx, by, bz, upHint, fallbackUp) {
+    const dx = bx - ax;
+    const dy = by - ay;
+    const dz = bz - az;
+    const len = Math.hypot(dx, dy, dz);
+    if (len < 1e-5) return;
+    mesh.position.set((ax + bx) * 0.5, (ay + by) * 0.5, (az + bz) * 0.5);
+    _limbZ.set(dx / len, dy / len, dz / len);
+    _limbY.copy(upHint).addScaledVector(_limbZ, -upHint.dot(_limbZ));
+    if (_limbY.lengthSq() < 1e-4) {
+      _limbY.copy(fallbackUp).addScaledVector(_limbZ, -fallbackUp.dot(_limbZ));
+    }
+    if (_limbY.lengthSq() < 1e-6) {
+      mesh.quaternion.setFromUnitVectors(_Z_AXIS, _limbZ);
+    } else {
+      _limbY.normalize();
+      _limbX.crossVectors(_limbY, _limbZ).normalize();
+      _limbMat.makeBasis(_limbX, _limbY, _limbZ);
+      mesh.quaternion.setFromRotationMatrix(_limbMat);
+    }
+    mesh.scale.set(1, 1, len);
+  }
+
   const rod = new THREE.Object3D();
   function writeRod(batch, index, ax, ay, az, bx, by, bz) {
     orientRod(rod,ax,ay,az,bx,by,bz);
@@ -4437,24 +4562,50 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
     // to the road wheels, and should not move a centered steering wheel.
     steerWheel.rotation.z = -rimAngle;
     for (let i = 0; i < arms.length; ++i) {
-      const { arm, upper, elbow, s, shoulder } = arms[i];
+      const { arm, upper, elbow, wristJoint, s, shoulder } = arms[i];
       arm.visible = wheelRig.visible;
+      wristJoint.visible = wheelRig.visible;
       if (!arm.visible) continue;
-      wrist.set(s*.188, -.005, -.08).multiplyScalar(wheelRig.scale.x).applyQuaternion(steerWheel.quaternion)
-        .applyQuaternion(wheelRig.quaternion).add(wheelRig.position);
-      // Solve the elbow as the intersection of two spheres centred on the
-      // shoulder and wrist. Bias the free joint down and out into the tub.
-      reach.subVectors(wrist,shoulder);
-      const d = Math.max(1e-4,reach.length());
+      wrist.set(s * wristLocalX, wristLocalY, wristLocalZ)
+        .multiplyScalar(wheelRig.scale.x)
+        .applyQuaternion(steerWheel.quaternion)
+        .applyQuaternion(wheelRig.quaternion)
+        .add(wheelRig.position);
+      wristJoint.position.copy(wrist);
+
+      // Dynamic anatomical shoulder protraction when turning past ~45 deg so
+      // the reaching arm stays naturally bent instead of snapping stiff.
+      const crossPull = THREE.MathUtils.clamp((wrist.y - 0.34) * 2.2 - s * wrist.x * 1.4, -0.35, 1.0);
+      _shPos.copy(shoulder);
+      _shPos.z += crossPull * 0.036;
+      _shPos.x -= s * Math.max(0, crossPull) * 0.022;
+      _shPos.y += Math.max(0, crossPull) * 0.014;
+
+      // Solve the elbow via analytical 2-bone IK with a wider, relaxed race-driver
+      // elbow pole inside the tub so forearms converge naturally onto the grips.
+      reach.subVectors(wrist, _shPos);
+      const d = Math.max(1e-4, reach.length());
       reach.divideScalar(d);
-      const a=.346, b=.342;
-      const along=(a*a-b*b+d*d)/(2*d);
-      const h=Math.sqrt(Math.max(0,a*a-along*along));
-      pole.set(s*.185,-1,0);
-      pole.addScaledVector(reach,-pole.dot(reach)).normalize();
-      const e = elbow.position.copy(shoulder).addScaledVector(reach,along).addScaledVector(pole,h);
-      orientRod(upper, shoulder.x,shoulder.y,shoulder.z,e.x,e.y,e.z);
-      orientRod(arm, e.x,e.y,e.z,wrist.x,wrist.y,wrist.z);
+      const a = 0.358, b = 0.352;
+      const clampedD = Math.min(d, a + b - 1e-4);
+      const along = (a * a - b * b + clampedD * clampedD) / (2 * clampedD);
+      const h = Math.sqrt(Math.max(0, a * a - along * along));
+      pole.set(s * 0.44, -0.89, -0.05);
+      pole.addScaledVector(reach, -pole.dot(reach));
+      if (pole.lengthSq() < 1e-5) pole.set(0, -1, 0);
+      pole.normalize();
+      const e = elbow.position.copy(_shPos).addScaledVector(reach, along).addScaledVector(pole, h);
+
+      // Align forearm dorsal +Y with natural radioulnar pronation/supination from the
+      // rotated steering grip blended with the anatomical cockpit vertical axis.
+      _handUp.set(s * 0.34, 0.94, 0)
+        .applyQuaternion(steerWheel.quaternion)
+        .applyQuaternion(wheelRig.quaternion);
+      _carUp.set(s * 0.24, 0.97, 0);
+      _handUp.multiplyScalar(0.68).addScaledVector(_carUp, 0.32);
+
+      orientLimb(upper, _shPos.x, _shPos.y, _shPos.z, e.x, e.y, e.z, _carUp, pole);
+      orientLimb(arm, e.x, e.y, e.z, wrist.x, wrist.y, wrist.z, _handUp, _carUp);
     }
 
     // Steer front non-spinning brake calipers & aero ducts smoothly with front wheel lock
