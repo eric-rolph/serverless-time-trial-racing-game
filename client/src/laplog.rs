@@ -77,6 +77,7 @@ pub enum LapLogError {
     BadTickRate(u16),
     BadTickCount(u32),
     LengthMismatch { expected: usize, actual: usize },
+    ReservedFlags(u16),
 }
 
 impl std::fmt::Display for LapLogError {
@@ -89,6 +90,9 @@ impl std::fmt::Display for LapLogError {
             LapLogError::BadTickCount(n) => write!(f, "tick count {n} out of range 1..=72000"),
             LapLogError::LengthMismatch { expected, actual } => {
                 write!(f, "laplog length mismatch: expected {expected} bytes, got {actual}")
+            }
+            LapLogError::ReservedFlags(flags) => {
+                write!(f, "reserved tick flag bits set ({flags:#06x})")
             }
         }
     }
@@ -146,7 +150,11 @@ impl LapLog {
         let mut ticks = Vec::with_capacity(n as usize);
         for i in 0..n as usize {
             let off = HEADER_LEN + i * TICK_RECORD_LEN;
-            ticks.push(TickRecord::from_bytes(&bytes[off..off + TICK_RECORD_LEN]));
+            let rec = TickRecord::from_bytes(&bytes[off..off + TICK_RECORD_LEN]);
+            if (rec.flags & !0x0007) != 0 {
+                return Err(LapLogError::ReservedFlags(rec.flags));
+            }
+            ticks.push(rec);
         }
         let toff = HEADER_LEN + TICK_RECORD_LEN * n as usize;
         let final_state_hash = u64::from_le_bytes(bytes[toff..toff + 8].try_into().unwrap());
@@ -248,5 +256,23 @@ mod tests {
         assert_eq!(LapLog::deserialize(&zero), Err(LapLogError::BadTickCount(0)));
 
         assert_eq!(LapLog::deserialize(&[]), Err(LapLogError::TooShort));
+    }
+
+    #[test]
+    fn rejects_reserved_flag_bits() {
+        // Valid bits 0..=2 (mask 0x0007) are accepted.
+        let mut valid = three_tick_log();
+        valid.ticks[0].flags = 0x0007;
+        assert_eq!(LapLog::deserialize(&valid.serialize()), Ok(valid));
+
+        // Bit 3 (0x0008) and high bits must be rejected.
+        for bad_flags in [0x0008u16, 0x0010, 0x8000, 0xFFFF] {
+            let mut bad = three_tick_log();
+            bad.ticks[1].flags = bad_flags;
+            assert_eq!(
+                LapLog::deserialize(&bad.serialize()),
+                Err(LapLogError::ReservedFlags(bad_flags))
+            );
+        }
     }
 }

@@ -74,5 +74,11 @@ export class GpuTimer {
   clear() {
     for (const q of this.pending) this.gl.deleteQuery(q);
     this.pending.length = 0;
+    for (const q of this.free) this.gl.deleteQuery(q);
+    this.free.length = 0;
+    if (this.active) {
+      this.gl.deleteQuery(this.active);
+      this.active = null;
+    }
   }
 }

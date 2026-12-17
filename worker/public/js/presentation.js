@@ -155,30 +155,53 @@ export function filmPass(camera, car, shot) {
   return THREE.MathUtils.radToDeg(2*Math.atan(.5*shotHeight/distance));
 }
 
-// A soft contact patch anchors the low floor and four tires under diffuse
-// lighting. One transparent draw, aligned to the averaged axle plane.
+// High-resolution sculpted multi-lobe contact patch anchors the Venturi floor,
+// four tires, front wing endplates and rear diffuser under all lighting conditions.
 export function contactPatch(scene) {
   const c = document.createElement("canvas");
-  c.width = 192; c.height = 320;
+  c.width = 256; c.height = 512;
   const ctx = c.getContext("2d");
-  function shadow(x,z,w,h,a) {
+  function shadow(x, z, w, h, a, mid = 0.54) {
     ctx.save();
-    ctx.translate(96 + x * 60, 160 - z * 60);
-    ctx.scale(w * 60, h * 60);
-    const grad = ctx.createRadialGradient(0,0,0,0,0,1);
-    grad.addColorStop(0, 'rgba(0,0,0,' + a + ')');
-    grad.addColorStop(0.56, 'rgba(0,0,0,' + (a * .78) + ')');
-    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.translate(128 + x * 80, 256 - z * 96);
+    ctx.scale(w * 80, h * 96);
+    const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+    grad.addColorStop(0, `rgba(0,0,0,${a})`);
+    grad.addColorStop(mid, `rgba(0,0,0,${a * 0.78})`);
+    grad.addColorStop(1, "rgba(0,0,0,0)");
     ctx.fillStyle = grad;
-    ctx.fillRect(-1,-1,2,2);
+    ctx.fillRect(-1, -1, 2, 2);
     ctx.restore();
   }
-  shadow(0,-.2,1.18,2.36,.9);
-  shadow(0,2.04,1.2,.4,.62);
-  shadow(0,-1.75,.93,.65,.58);
-  for (const x of [-.84,.84]) for (const z of [-1.3,1.3]) shadow(x,z,.39,.52,.96);
-  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(3.2, 320/60).rotateX(-Math.PI/2),
-    new THREE.MeshBasicMaterial({map:new THREE.CanvasTexture(c), transparent:true, depthWrite:false}));
+  // Ambient penumbra under wide carbon floor & sidepod undercut
+  shadow(0, -0.18, 1.14, 2.26, 0.58, 0.44);
+  // Tight core Venturi floor & monocoque keel occlusion
+  shadow(0, -0.12, 0.80, 1.86, 0.78, 0.60);
+  // Swept front wing & endplate drop shadow
+  shadow(0, 2.02, 1.04, 0.30, 0.62, 0.48);
+  // Rear diffuser exit occlusion
+  shadow(0, -1.82, 0.78, 0.48, 0.62, 0.50);
+  // Tight dark 4-tire ground contact footprints
+  for (const x of [-0.84, 0.84]) {
+    for (const z of [-1.30, 1.30]) {
+      shadow(x, z, 0.27, 0.36, 0.92, 0.52);
+      shadow(x, z, 0.17, 0.21, 0.98, 0.64);
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.anisotropy = 4;
+  const mesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(3.2, 512 / 96).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({
+      map: tex,
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -3,
+    }),
+  );
+  mesh.renderOrder = 4;
   scene.add(mesh);
   const x = new THREE.Vector3(), y = new THREE.Vector3(), z = new THREE.Vector3(), basis = new THREE.Matrix4();
   return (wheels, onGrid) => {
@@ -190,6 +213,6 @@ export function contactPatch(scene) {
     z.crossVectors(x,y).normalize();
     mesh.quaternion.setFromRotationMatrix(basis.makeBasis(x,y,z));
     mesh.position.copy(fl.position).add(fr.position).add(rl.position).add(rr.position)
-      .multiplyScalar(.25).addScaledVector(y, onGrid ? -.297 : -.267);
+      .multiplyScalar(.25).addScaledVector(y, onGrid ? -.314 : -.308);
   };
 }

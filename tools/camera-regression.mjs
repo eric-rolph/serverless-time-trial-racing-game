@@ -37,7 +37,10 @@ function visible(fraction) {
   return different;
 }
 
-const browser = await chromium.launch({ channel:"chrome", args:["--enable-gpu","--ignore-gpu-blocklist","--use-angle=d3d11"] });
+const browser = await chromium.launch({
+  channel: "chrome",
+  args: ["--enable-gpu", "--ignore-gpu-blocklist", ...(process.platform === "win32" ? ["--use-angle=d3d11"] : [])],
+});
 const issues = [];
 try {
   const page = await browser.newPage({viewport:{width:640,height:360}});

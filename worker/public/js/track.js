@@ -61,9 +61,16 @@ export function parseTrack(buf) {
 }
 
 export function fnv1a64(bytes) {
-  let h = 0xcbf29ce484222325n;
-  for (let i = 0; i < bytes.length; i++) h = ((h ^ BigInt(bytes[i])) * 0x100000001b3n) & 0xffffffffffffffffn;
-  return h;
+  let lo = 0x84222325;
+  let hi = 0xcbf29ce4;
+  for (let i = 0; i < bytes.length; i++) {
+    lo ^= bytes[i];
+    const p0 = (lo & 0xffff) * 0x1b3;
+    const p1 = ((lo >>> 16) * 0x1b3) + (p0 >>> 16);
+    hi = (Math.imul(hi, 0x1b3) + (lo << 8) + (p1 >>> 16)) >>> 0;
+    lo = ((p0 & 0xffff) | (p1 << 16)) >>> 0;
+  }
+  return (BigInt(hi) << 32n) | BigInt(lo);
 }
 
 const v3 = (a) => new THREE.Vector3(a[0], a[1], a[2]);
@@ -516,17 +523,6 @@ function asphaltPBRMaps() {
       }
     }
   }
-  // Subtle longitudinal center paving joint seam at y = N/2
-  for (let x = 0; x < N; x++) {
-    const wobble = Math.round(Math.sin((x / N) * Math.PI * 6) * 1.2);
-    for (let dy = -2; dy <= 2; dy++) {
-      const yy = ((N >> 1) + dy + wobble) & mask;
-      const w = (1 - Math.abs(dy) / 2.6) * 0.35;
-      const idx = yy * N + x;
-      if (w > tarMask[idx]) tarMask[idx] = w;
-      height[idx] -= w * 0.12;
-    }
-  }
 
   // Compose Albedo & Roughness canvases
   const cMap = document.createElement("canvas");
@@ -542,8 +538,6 @@ function asphaltPBRMaps() {
   const dRough = imgRough.data;
 
   for (let y = 0; y < N; y++) {
-    const vNorm = y / N;
-    const edgeLighten = Math.pow(Math.min(1, Math.abs(vNorm - 0.5) * 2.05), 3.0) * 11;
     const rowOff = y * N;
     for (let x = 0; x < N; x++) {
       const idx = rowOff + x;
@@ -552,7 +546,7 @@ function asphaltPBRMaps() {
       const tar = tarMask[idx];
 
       // Deep realistic charcoal race-grade basalt tarmac (never flat gray)
-      let baseLum = 52 + (h - 0.32) * 54 + tint * 37 + edgeLighten * 0.34;
+      let baseLum = 52 + (h - 0.32) * 54 + tint * 37;
       // Sealed tar veins are rich dark glossy bitumen
       baseLum = baseLum * (1 - tar * 0.34) + 20 * (tar * 0.34);
       const rCol = Math.max(16, Math.min(220, baseLum * 0.97 + tint * 5));
@@ -589,6 +583,9 @@ function asphaltPBRMaps() {
   const setup = (canvas, isSRGB) => {
     const t = new THREE.CanvasTexture(canvas);
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    // Match 6 m longitudinal repeat to ~12 m track width for 1:1 isotropic texels
+    // while preserving vRoadUv.y in [0..1] for 3 paver lanes & apexLatEdge.
+    t.repeat.set(1, 2);
     t.anisotropy = 16;
     if (isSRGB) t.colorSpace = THREE.SRGBColorSpace;
     return t;
@@ -620,15 +617,16 @@ export function grassTexture() {
 
   for (let y = 0; y < N; y++) {
     const v = y * invN;
-    // Crisp mowed FIA circuit-verge lawn stripes (soft alternating light/dark bands)
-    const mowerStripe = Math.tanh(Math.sin(v * Math.PI * 8) * 3) * 6;
+    // Subtle mowed FIA circuit-verge lawn stripes (gentle amplitude for organic alpine feel)
+    const mowerStripe = Math.tanh(Math.sin(v * Math.PI * 8) * 3) * 1.2;
     for (let x = 0; x < N; x++) {
       const u = x * invN;
-      const macro = (tileFbm(u, v, 4, 3, 409) - 0.5) * 43;
-      const clump = (tileValueNoise(u, v, 24, 733) - 0.5) * 54;
-      const grain = (rnd() - 0.5) * 59;
-      const delta = mowerStripe + macro + clump + grain;
-      const warm = (tileValueNoise(u, v, 8, 881) - 0.5) * 16;
+      const macro = (tileFbm(u, v, 4, 3, 409) - 0.5) * 40;
+      const clump = (tileValueNoise(u, v, 24, 733) - 0.5) * 46;
+      const micro = (tileValueNoise(u, v, 64, 977) - 0.5) * 28;
+      const grain = (rnd() - 0.5) * 34;
+      const delta = mowerStripe + macro + clump + micro + grain;
+      const warm = (tileValueNoise(u, v, 8, 881) - 0.5) * 18;
       const o = (y * N + x) * 4;
       d[o]     = Math.max(0, Math.min(255, Math.round(196 + delta * 0.72 + warm)));
       d[o + 1] = Math.max(0, Math.min(255, Math.round(218 + delta * 0.96 + warm * 0.3)));
@@ -638,27 +636,42 @@ export function grassTexture() {
   }
   g.putImageData(img, 0, 0);
 
-  // Fine organic grass blades & alpine meadow flecks
-  for (let k = 0; k < 2600; k++) {
-    const bx = rnd() * N;
-    const by = rnd() * N;
-    const len = 2 + rnd() * 5;
-    const ang = -0.35 + rnd() * 0.7;
-    const roll = rnd();
-    g.strokeStyle = roll > 0.48
-      ? "rgba(195,214,158,0.22)"
-      : roll > 0.12
-        ? "rgba(84,108,68,0.28)"
-        : "rgba(168,154,108,0.20)";
-    g.lineWidth = 1;
-    g.beginPath();
-    g.moveTo(bx, by);
-    g.lineTo(bx + Math.sin(ang) * len, by - Math.cos(ang) * len);
-    g.stroke();
-  }
-
   const tex = new THREE.CanvasTexture(c);
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
+
+/** 256×256 woven synthetic FIA Grade 1 emerald Astroturf texture with micro-tuft grain. */
+function astroTurfTexture() {
+  const N = 256;
+  const c = document.createElement("canvas");
+  c.width = c.height = N;
+  const g = c.getContext("2d");
+  const img = g.createImageData(N, N);
+  const d = img.data;
+  let s = 0x2026a570;
+  const rnd = () => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0), s / 4294967296);
+
+  for (let y = 0; y < N; y++) {
+    const rowWeave = Math.sin(y * Math.PI * 0.5) * 9;
+    for (let x = 0; x < N; x++) {
+      const colWeave = Math.sin(x * Math.PI * 0.5 + ((y & 2) ? 1.57 : 0)) * 8;
+      const tuft = (rnd() - 0.5) * 30;
+      const pore = ((x & 15) === 0 && (y & 15) === 0) ? -28 : 0;
+      const delta = rowWeave + colWeave + tuft + pore;
+      const o = (y * N + x) * 4;
+      d[o]     = Math.max(12, Math.min(255, Math.round(46 + delta * 0.65)));
+      d[o + 1] = Math.max(24, Math.min(255, Math.round(118 + delta * 1.1)));
+      d[o + 2] = Math.max(14, Math.min(255, Math.round(64 + delta * 0.72)));
+      d[o + 3] = 255;
+    }
+  }
+  g.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(3, 3);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 8;
   return tex;
@@ -675,7 +688,7 @@ export function grassNormalMap() {
 
   for (let y = 0; y < N; y++) {
     const v = y * invN;
-    const stripe = Math.sin(v * Math.PI * 8) * 0.08;
+    const stripe = Math.sin(v * Math.PI * 8) * 0.025;
     const rowOff = y * N;
     for (let x = 0; x < N; x++) {
       const u = x * invN;
@@ -970,6 +983,7 @@ uniform float uTime;
 uniform sampler2D uPuddleMap;
 uniform sampler2D uRoadMirror;
 uniform mat4 uMirrorVP;
+uniform vec4 uMirrorPlane;
 uniform float uMirrorStrength;
 varying vec3 vWorldPos;
 varying vec2 vRoadUv;
@@ -981,13 +995,14 @@ float apexHash21( vec2 p ) {
   return fract( p.x * p.y );
 }
 
-// Smooth concentric raindrop rings + subtle breeze shimmer in standing puddles
-vec2 apexRainRipples( vec2 wp, float t ) {
+// Physical 5-12 cm raindrop splash rings + capillary breeze shimmer with fwidth AA
+vec2 apexRainRipples( vec2 wp, float t, float pxFoot ) {
   vec2 slope = vec2( 0.0 );
-  // Two staggered raindrop grid scales for organic non-repeating impacts
   for ( int layer = 0; layer < 2; layer++ ) {
-    float sc = layer == 0 ? 1.15 : 1.85;
-    float spd = layer == 0 ? 0.72 : 0.94;
+    float sc = layer == 0 ? 4.6 : 7.4;
+    float layerAA = 1.0 - smoothstep( 0.09, 0.42, pxFoot * sc );
+    if ( layerAA < 0.005 ) continue;
+    float spd = layer == 0 ? 1.15 : 1.52;
     vec2 g = wp * sc + vec2( float( layer ) * 17.3, float( layer ) * 31.7 );
     vec2 cell = floor( g );
     vec2 f = fract( g ) - 0.5;
@@ -996,20 +1011,21 @@ vec2 apexRainRipples( vec2 wp, float t ) {
     vec2 offset = ( vec2( apexHash21( cell + 11.7 ), apexHash21( cell + 43.1 ) ) - 0.5 ) * 0.42;
     vec2 d = f - offset;
     float dist = length( d );
-    float rad = phase * 0.46;
-    float env = ( 1.0 - phase ) * smoothstep( 0.0, 0.08, phase ) * ( 1.0 - smoothstep( 0.14, 0.48, dist ) );
-    float ring = sin( ( dist - rad ) * 44.0 ) * exp( -abs( dist - rad ) * 17.0 ) * env;
-    slope += ( d / ( dist + 0.002 ) ) * ( ring * 0.16 );
+    float rad = phase * 0.44;
+    float env = ( 1.0 - phase ) * smoothstep( 0.0, 0.08, phase ) * ( 1.0 - smoothstep( 0.12, 0.46, dist ) );
+    float ring = sin( ( dist - rad ) * 26.0 ) * exp( -abs( dist - rad ) * 14.0 ) * env;
+    slope += ( d / ( dist + 0.002 ) ) * ( ring * 0.052 * layerAA );
   }
-  // Subtle wind micro-capillary wave across mirror water film
-  slope.x += sin( wp.x * 3.4 + wp.y * 1.7 + t * 2.6 ) * 0.007;
-  slope.y += cos( wp.y * 3.1 - wp.x * 1.4 + t * 2.2 ) * 0.007;
+  float windAA = 1.0 - smoothstep( 0.12, 0.50, pxFoot * 3.2 );
+  slope.x += sin( wp.x * 3.4 + wp.y * 1.7 + t * 2.6 ) * 0.006 * windAA;
+  slope.y += cos( wp.y * 3.1 - wp.x * 1.4 + t * 2.2 ) * 0.006 * windAA;
   return slope;
 }
 `;
 
 const ASPHALT_FRAG_COLOR = /* glsl */ `
 vec2 apexWp = vWorldPos.xz;
+float apexWorldPx = max( fwidth( apexWp.x ), fwidth( apexWp.y ) );
 vec4 apexMacro = texture2D( uPuddleMap, apexWp * 0.0115 );
 vec4 apexMed   = texture2D( uPuddleMap, apexWp * 0.043 + vec2( 0.37, 0.61 ) );
 vec4 apexFine  = texture2D( uPuddleMap, apexWp * 0.19 - vec2( 0.19, 0.43 ) );
@@ -1017,15 +1033,25 @@ vec4 apexFine  = texture2D( uPuddleMap, apexWp * 0.19 - vec2( 0.19, 0.43 ) );
 float apexRubber  = clamp( vRoadData.x, 0.0, 1.0 );
 float apexBrake   = clamp( vRoadData.y, 0.0, 1.0 );
 float apexMarbles = clamp( vRoadData.z, 0.0, 1.0 );
+float apexLine    = vRoadData.w;
+float apexNear    = 1.0 - smoothstep( 20.0, 90.0, length( vViewPosition ) );
 
 // Multi-frequency world-space asphalt breakup (eliminates straightaway tiling)
-float apexPatch = ( apexMacro.g - 0.5 ) * 0.24 + ( apexMed.g - 0.5 ) * 0.12 + ( apexFine.g - 0.5 ) * 0.05;
-diffuseColor.rgb *= ( 1.0 + apexPatch );
+float apexPatch = ( apexMacro.g - 0.5 ) * 0.24 + ( apexMed.g - 0.5 ) * 0.14 + ( apexFine.g - 0.5 ) * 0.08;
+// World-space isotropic basalt micro-aggregate + subtle tar sealant crack veins
+vec2 apexAggUv = apexWp * 16.5;
+float apexAggAA = 1.0 - smoothstep( 0.25, 1.35, max( fwidth( apexAggUv.x ), fwidth( apexAggUv.y ) ) );
+float apexAggA = apexHash21( floor( apexAggUv ) );
+float apexAggB = apexHash21( floor( apexWp * 42.0 + vec2( 13.7, 7.3 ) ) );
+float apexMicroGrain = ( ( apexAggA - 0.5 ) * 0.13 + ( apexAggB - 0.5 ) * 0.09 ) * apexAggAA;
+// Fine millimeter-scale basalt/quartz mineral glints (damped in shadow & at distance)
+float apexSparkleAA = 1.0 - smoothstep( 0.30, 1.15, max( fwidth( apexWp.x * 86.0 ), fwidth( apexWp.y * 86.0 ) ) );
+float apexSparkle = smoothstep( 0.972, 0.998, apexHash21( floor( apexWp * 86.0 ) ) ) * apexSparkleAA;
+// Organic fine tar-sealed repair cracks running sparsely through macro fissures
+float apexCrackField = abs( ( apexMed.r - 0.5 ) * 1.4 + ( apexFine.b - 0.5 ) * 0.45 );
+float apexTarCrack = ( 1.0 - smoothstep( 0.008, 0.024, apexCrackField ) ) * smoothstep( 0.58, 0.80, apexMacro.b ) * apexNear;
+diffuseColor.rgb *= ( 1.0 + apexPatch + apexMicroGrain - apexTarCrack * 0.34 );
 
-// Signed distance in metres keeps both tyre paths at a constant spacing through
-// width changes. Fade fine detail in the distance to avoid shimmering.
-float apexLine = vRoadData.w;
-float apexNear = 1.-smoothstep(20.,90.,length(vViewPosition));
 // Longitudinal paver seams, resurfaced panels and repairs. Vary the panels
 // along the road instead of stamping the same rectangular patch every 6 m.
 float station = vRoadUv.x*6.;
@@ -1081,33 +1107,35 @@ float dryDeposit = apexNear * (1.-apexEffWet) * (1.-.30*apexBrake) * (
 float apexDust = apexMarbles * ( 0.07 + 0.09 * apexFine.g ) * ( 1.0 - apexEffWet * 0.72 );
 diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.23, 0.24, 0.25 ), apexDust );
 
-// Match road_wet_grip in road.c. Off-crown depressions and the polished
-// line have different grip. Ripples only perturb the reflected light.
+// Organic multi-octave world-space drainage puddles (replaces periodic sine grid!)
+// Off-crown margins and micro-depressions collect standing water while tires partially sweep the racing groove.
 float apexLatEdge = abs( vRoadUv.y - 0.5 ) * 2.0;
-float apexPool = .55*sin(dot(apexWp,vec2(.31,.24)))+.45*sin(dot(apexWp,vec2(-.27,.63)));
-float apexPuddle = smoothstep(.52,.88,apexLatEdge) *
-  smoothstep(.55,.92,apexPool) * apexEffWet;
+float apexBasin = apexMacro.r * 0.50 + apexMed.b * 0.32 + apexFine.r * 0.18;
+float apexBasinEdge = apexBasin + smoothstep( 0.44, 0.92, apexLatEdge ) * 0.24 - apexRubber * 0.09;
+float apexPuddle = smoothstep( 0.54, 0.74, apexBasinEdge ) * apexEffWet;
 float apexGroove = polish;
-float apexDamp = clamp( apexEffWet * ( 0.72 + 0.28 * apexMed.a ) + apexPuddle * 0.35, 0.0, 1.0 );
+float apexDamp = clamp( apexEffWet * ( 0.74 + 0.26 * apexMed.a ) + apexPuddle * 0.38, 0.0, 1.0 );
 
 // Physical wet porous basalt darkening (deep rain-soaked charcoal vs mirror puddles)
 float apexMatLum = max( max( diffuse.r, diffuse.g ), max( diffuse.b, 0.001 ) );
-float apexWetTarget = mix( 1.0, 0.38, apexDamp ) * mix( 1.0, 0.74, apexPuddle );
-float apexSafeWet = mix( 1.0, clamp( apexWetTarget / apexMatLum, 0.28, 1.0 ), apexEffWet );
+float apexWetTarget = mix( 1.0, 0.34, apexDamp ) * mix( 1.0, 0.72, apexPuddle );
+float apexSafeWet = mix( 1.0, clamp( apexWetTarget / apexMatLum, 0.24, 1.0 ), apexEffWet );
 diffuseColor.rgb *= apexSafeWet;
-diffuseColor.rgb *= mix( vec3( 1.0 ), vec3( 0.90, 0.95, 1.03 ), apexEffWet * 0.42 );
+diffuseColor.rgb *= mix( vec3( 1.0 ), vec3( 0.89, 0.94, 1.04 ), apexEffWet * 0.46 );
 `;
 
 const ASPHALT_FRAG_ROUGHNESS = /* glsl */ `
 #ifdef USE_ROUGHNESSMAP
-  float apexDryRough = clamp( texelRoughness.g * 0.96 + ( apexMed.g - 0.5 ) * 0.08, 0.48, 0.98 );
+  float apexDryRough = clamp( texelRoughness.g * 0.94 + ( apexMed.g - 0.5 ) * 0.11 - apexMicroGrain * 0.45, 0.42, 0.98 );
 #else
   float apexDryRough = 0.86;
 #endif
-apexDryRough = mix( apexDryRough, apexDryRough * 0.89, apexRubber * 0.83 ) - .045*panel - seam*.12;
+apexDryRough = mix( apexDryRough, apexDryRough * 0.86, apexRubber * 0.85 ) - .055*panel - seam*.16 - apexTarCrack*.38;
 apexDryRough = mix( apexDryRough, 0.95, apexMarbles * 0.48 );
-float apexWetRough = mix( 0.44, 0.28, apexFine.a ) * mix( 1.0, 0.84, apexRubber );
-roughnessFactor = mix( mix( apexDryRough, apexWetRough, apexDamp ), 0.032, apexPuddle );
+// Sunlit basalt/quartz crystal glints subtly lower micro-roughness on isolated fine crystals
+apexDryRough = max( 0.24, apexDryRough - apexSparkle * 0.26 * ( 1.0 - apexEffWet * 0.75 ) );
+float apexWetRough = mix( 0.38, 0.22, apexFine.a ) * mix( 1.0, 0.80, apexRubber );
+roughnessFactor = mix( mix( apexDryRough, apexWetRough, apexDamp ), 0.085, apexPuddle );
 `;
 
 const ASPHALT_FRAG_NORMAL = /* glsl */ `
@@ -1115,7 +1143,7 @@ vec2 apexRippleSlope = vec2( 0.0 );
 #ifdef USE_NORMALMAP_TANGENTSPACE
   if ( apexPuddle > 0.01 ) {
     float apexRipFade = 1.0 - smoothstep( 7.0, 58.0, length( vViewPosition ) );
-    apexRippleSlope = apexRainRipples( vWorldPos.xz, uTime ) * apexPuddle * apexRipFade;
+    apexRippleSlope = apexRainRipples( vWorldPos.xz, uTime, apexWorldPx ) * apexPuddle * apexRipFade;
     vec3 apexWaterN = normalize( nonPerturbedNormal + tbn[ 0 ] * apexRippleSlope.x + tbn[ 1 ] * apexRippleSlope.y );
     normal = normalize( mix( normal, apexWaterN, apexPuddle * 0.94 ) );
   }
@@ -1136,8 +1164,8 @@ const ASPHALT_FRAG_CLEARCOAT_PHYS = /* glsl */ `
 #ifdef USE_CLEARCOAT
   float apexWaterFilm = clamp( apexEffWet * 0.22 + apexPuddle * 0.78, 0.0, 1.0 );
   material.clearcoat = mix( 0.018 + apexRubber * 0.038, 1.0, apexWaterFilm );
-  float apexTargetCcR = mix( 0.44, mix( 0.28, 0.035, apexPuddle ), apexEffWet );
-  material.clearcoatRoughness = clamp( apexTargetCcR + geometryRoughness * ( 1.0 - apexPuddle * 0.80 ), 0.03, 1.0 );
+  float apexTargetCcR = mix( 0.44, mix( 0.30, 0.09, apexPuddle ), apexEffWet );
+  material.clearcoatRoughness = clamp( apexTargetCcR + geometryRoughness * ( 1.0 - apexPuddle * 0.72 ), 0.08, 1.0 );
 #endif
 `;
 
@@ -1147,33 +1175,70 @@ const ASPHALT_FRAG_CLEARCOAT_PHYS = /* glsl */ `
 // the sky probe beyond the flat patch. Render only when water is present.
 const WATER_REFLECTION = /* glsl */ `
 outgoingLight *= 1. - clamp(dryDeposit + chips*.64 + .16*seam*apexNear, 0., .8);
-if (uMirrorStrength > 0. && apexEffWet > .01) {
-  vec4 clip = uMirrorVP * vec4(vWorldPos,1.);
-  vec2 uvR = .5 + .5 * clip.xy / max(.001,clip.w);
-  vec2 rim = min(uvR,1.-uvR);
-  float valid = smoothstep(0.,.045,min(rim.x,rim.y)) * step(.01,clip.w);
-  float fresnel = pow(1.-abs(dot(normalize(vViewPosition),nonPerturbedNormal)),3.);
-  float farFade = 1.-smoothstep(22.,70.,length(vViewPosition));
-  float film = clamp(.19 + .26*apexGroove + .64*apexPuddle + .19*fresnel,.0,.87);
-  vec2 distort = (normal.xy - nonPerturbedNormal.xy)*.065
-       + (apexMed.rg-.5)*vec2(.011,.019) + .035*apexRippleSlope;
-  float blur = .002 + .008*(1.-apexPuddle)*(1.-.45*apexGroove);
-  vec2 tap = uvR+distort;
-  vec3 ref = .4*texture2D(uRoadMirror,tap).rgb
-    + .2*(texture2D(uRoadMirror,tap+vec2(.3,1.)*blur).rgb
-    + texture2D(uRoadMirror,tap+vec2(.1,-1.2)*blur).rgb
-    + texture2D(uRoadMirror,tap+vec2(-.4,.4)*blur).rgb);
-  outgoingLight = mix(outgoingLight, min(ref, vec3(3.5))*.85,
-    uMirrorStrength*valid*farFade*film);
+if (apexEffWet > .01) {
+  float ndv = clamp(abs(dot(normalize(vViewPosition), nonPerturbedNormal)), 0.0, 1.0);
+  float waterFresnel = 0.02 + 0.98 * pow(1.0 - ndv, 4.2);
+  float wetFilm = clamp((0.18 + 0.24 * apexGroove + 0.72 * apexPuddle) * apexEffWet, 0.0, 1.0);
+  float reflWeight = clamp(wetFilm * (0.14 + 0.86 * waterFresnel), 0.0, 0.88);
+  float planarCov = 0.0;
+  vec3 planarCol = vec3(0.0);
+  if (uMirrorStrength > 0.01) {
+    vec4 clip = uMirrorVP * vec4(vWorldPos, 1.0);
+    vec2 uvR = 0.5 + 0.5 * clip.xy / max(0.001, clip.w);
+    vec2 rim = min(uvR, 1.0 - uvR);
+    float valid = smoothstep(0.0, 0.05, min(rim.x, rim.y)) * step(0.01, clip.w);
+    float farFade = 1.0 - smoothstep(26.0, 82.0, length(vViewPosition));
+    float planeFade = 1.0 - smoothstep(0.45, 2.80, abs(dot(vWorldPos, uMirrorPlane.xyz) + uMirrorPlane.w));
+    planarCov = clamp(uMirrorStrength * valid * farFade * planeFade, 0.0, 1.0);
+    if (planarCov > 0.004) {
+      vec2 distort = (normal.xy - nonPerturbedNormal.xy) * 0.055
+        + (apexMed.rg - 0.5) * vec2(0.009, 0.015) + 0.036 * apexRippleSlope;
+      vec2 tap = uvR + distort;
+      float rAng = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2831853;
+      float rC = cos(rAng), rS = sin(rAng);
+      mat2 rRot = mat2(rC, -rS, rS, rC);
+      float blur = 0.0012 + 0.0115 * (1.0 - apexPuddle) * (1.0 - 0.35 * apexGroove);
+      vec2 p0 = rRot * vec2(-0.613,  0.617);
+      vec2 p1 = rRot * vec2( 0.170, -0.040);
+      vec2 p2 = rRot * vec2(-0.299,  0.791);
+      vec2 p3 = rRot * vec2( 0.645,  0.421);
+      vec2 p4 = rRot * vec2(-0.835, -0.228);
+      vec2 p5 = rRot * vec2( 0.291, -0.785);
+      vec2 p6 = rRot * vec2(-0.344, -0.576);
+      vec2 p7 = rRot * vec2( 0.822, -0.264);
+      planarCol = (
+        texture2D(uRoadMirror, clamp(tap + p0 * blur, vec2(0.002), vec2(0.998))).rgb +
+        texture2D(uRoadMirror, clamp(tap + p1 * blur, vec2(0.002), vec2(0.998))).rgb +
+        texture2D(uRoadMirror, clamp(tap + p2 * blur, vec2(0.002), vec2(0.998))).rgb +
+        texture2D(uRoadMirror, clamp(tap + p3 * blur, vec2(0.002), vec2(0.998))).rgb +
+        texture2D(uRoadMirror, clamp(tap + p4 * blur, vec2(0.002), vec2(0.998))).rgb +
+        texture2D(uRoadMirror, clamp(tap + p5 * blur, vec2(0.002), vec2(0.998))).rgb +
+        texture2D(uRoadMirror, clamp(tap + p6 * blur, vec2(0.002), vec2(0.998))).rgb +
+        texture2D(uRoadMirror, clamp(tap + p7 * blur, vec2(0.002), vec2(0.998))).rgb
+      ) * 0.125;
+    }
+  }
+  vec3 baseDiff = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse;
+  vec3 baseSpec = reflectedLight.directSpecular + reflectedLight.indirectSpecular;
+  vec3 skyFallback = baseDiff * (0.68 - 0.28 * apexPuddle) + min(baseSpec, vec3(2.2)) * (0.85 + 0.20 * apexPuddle);
+  vec3 envChoice = mix(skyFallback, min(planarCol, vec3(3.2)) * 0.88, planarCov);
+  outgoingLight = mix(outgoingLight, envChoice, reflWeight);
 }
 `;
 
-function roadReflection(track, group, mirror, vp, strength) {
+function roadReflection(track, group, mirror, vp, strength, mirrorPlane) {
   let target, previous = -Infinity;
   const eye = new THREE.PerspectiveCamera();
   const n = new THREE.Vector3(), center = new THREE.Vector3(), next = new THREE.Vector3();
   const delta = new THREE.Vector3(), dir = new THREE.Vector3(), plane = new THREE.Plane();
   const clip = new THREE.Vector4(), q = new THREE.Vector4();
+  group.userData.restoreContext = () => {
+    target?.dispose();
+    target = null;
+    mirror.value = null;
+    strength.value = 0;
+    previous = -Infinity;
+  };
   return function(renderer, scene, camera, fraction, wetness, t) {
     strength.value = 0;
     if (wetness < .1 || innerWidth < 720 || fraction < 0 || !Number.isFinite(fraction)) return;
@@ -1184,9 +1249,18 @@ function roadReflection(track, group, mirror, vp, strength) {
     delta.copy(camera.position).sub(center);
     if (delta.dot(n) < .06 || delta.lengthSq() > 42*42) return;
     strength.value = wetness;
-    if (target && t - previous < 1/40 && camera.position.distanceToSquared(eye.userData.source) < 1.0) return;
+    mirrorPlane.value.set(n.x, n.y, n.z, -n.dot(center));
+    if (target && t - previous < 1/30 && camera.position.distanceToSquared(eye.userData.source) < 64.0) return;
     if (!target) {
-      target = new THREE.WebGLRenderTarget(640,360,{depthBuffer:true, stencilBuffer:false});
+      const useHalfFloat = !!(renderer.capabilities?.isWebGL2 &&
+        (renderer.extensions?.has?.("EXT_color_buffer_half_float") ||
+         renderer.extensions?.has?.("EXT_color_buffer_float")));
+      target = new THREE.WebGLRenderTarget(512, 288, {
+        type: useHalfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType,
+        colorSpace: THREE.LinearSRGBColorSpace,
+        depthBuffer: true,
+        stencilBuffer: false,
+      });
       target.texture.name = "Water reflection";
       mirror.value = target.texture;
       eye.userData.source = new THREE.Vector3();
@@ -1210,17 +1284,20 @@ function roadReflection(track, group, mirror, vp, strength) {
     m[2]=clip.x; m[6]=clip.y; m[10]=clip.z+1; m[14]=clip.w;
     eye.projectionMatrixInverse.copy(eye.projectionMatrix).invert();
     const old = renderer.getRenderTarget(), shadow = renderer.shadowMap.autoUpdate;
+    const prevToneMapping = renderer.toneMapping;
     const visible = group.visible;
     try {
-      renderer.shadowMap.autoUpdate=false;
-      group.visible=false;
+      renderer.shadowMap.autoUpdate = false;
+      if ("toneMapping" in renderer) renderer.toneMapping = THREE.NoToneMapping;
+      group.visible = false;
       renderer.setRenderTarget(target);
       renderer.clear();
-      renderer.render(scene,eye);
+      renderer.render(scene, eye);
     } finally {
-      group.visible=visible;
+      group.visible = visible;
+      if ("toneMapping" in renderer) renderer.toneMapping = prevToneMapping;
       renderer.setRenderTarget(old);
-      renderer.shadowMap.autoUpdate=shadow;
+      renderer.shadowMap.autoUpdate = shadow;
     }
   };
 }
@@ -1304,18 +1381,34 @@ export function buildTrackMeshes(track) {
     metalness: 0.0,
     envMapIntensity: 0.42,
   });
-  // Vary grass greenness and sun-scorched patches across the ground, at
-  // a different spatial scale from the mown strips.
+  // Multi-octave organic alpine meadow breakup: natural chlorophyll greens,
+  // warm dry clover/straw patches, cool shaded moss hollows & subtle soil micro-grain.
   grassMat.onBeforeCompile = shader => {
-    shader.fragmentShader = shader.fragmentShader.replace("#include <color_fragment>", `
+    shader.vertexShader = "varying vec3 vTurfWorld;\n" + shader.vertexShader.replace(
+      "#include <begin_vertex>",
+      "#include <begin_vertex>\nvTurfWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;",
+    );
+    shader.fragmentShader = "varying vec3 vTurfWorld;\n" + shader.fragmentShader.replace("#include <color_fragment>", `
       #include <color_fragment>
-      // A second pass of the turf atlas at a different orientation and
-      // frequency breaks up the mown ground texture on broad slopes.
-      vec3 fieldDetail = texture2D(map,mat2(1.83,1.22,-1.22,1.83)*vMapUv).rgb;
-      float broad = sin(vMapUv.x*4.4 + cos(vMapUv.y*5.1))*cos(vMapUv.y*4.6);
-      float dry = smoothstep(.21,1.05,broad+.63*(fieldDetail.r-.53));
-      diffuseColor.rgb *= mix(vec3(.84,.96,.79),vec3(1.56,1.12,.64),dry);
-      diffuseColor.rgb *= .52+.68*fieldDetail.g;
+      vec2 turfWp = vTurfWorld.xz;
+      vec3 fieldDetail = texture2D(map, mat2(1.83, 1.22, -1.22, 1.83) * vMapUv).rgb;
+      vec3 fieldMacro  = texture2D(map, mat2(0.19, -0.14, 0.14, 0.19) * turfWp * 0.12).rgb;
+      vec3 fieldFine   = texture2D(map, turfWp * 0.42 + vec2(0.31, 0.77)).rgb;
+      float broad = sin(turfWp.x * 0.045 + fieldMacro.g * 3.8) * cos(turfWp.y * 0.052 - fieldMacro.r * 3.1);
+      float dry   = smoothstep(0.18, 0.96, broad * 0.65 + (fieldDetail.r - 0.48) * 0.95 + (fieldMacro.b - 0.5) * 0.55);
+      float moss  = smoothstep(0.55, 0.88, fieldMacro.g * 0.72 + fieldDetail.g * 0.35);
+      // Desaturate synthetic neon-green toward authentic European alpine pasture & sunlit meadow straw
+      vec3 lushTone = vec3(0.76, 0.88, 0.68);
+      vec3 dryTone  = vec3(1.24, 0.98, 0.60);
+      vec3 mossTone = vec3(0.56, 0.69, 0.52);
+      vec3 meadowTint = mix(lushTone, dryTone, dry * 0.78);
+      meadowTint = mix(meadowTint, mossTone, moss * 0.42);
+      #ifdef USE_COLOR
+        float vergeMask = smoothstep(0.76, 1.06, vColor.r / max(vColor.g, 0.001));
+        vec3 gravelVerge = vec3(0.95, 0.85, 0.67) * (0.76 + 0.46 * fieldFine.g);
+        meadowTint = mix(meadowTint, gravelVerge, vergeMask * (0.42 + 0.36 * fieldFine.r));
+      #endif
+      diffuseColor.rgb *= meadowTint * (0.60 + 0.58 * fieldDetail.g) * (0.86 + 0.28 * fieldFine.r);
     `);
   };
   // Let the car and asphalt populate depth before shading the turf below.
@@ -1400,22 +1493,28 @@ export function buildTrackMeshes(track) {
     uTime: { value: 0.0 },
     uPuddleMap: { value: pbrMaps.puddleMap },
   };
-  const mirror = { value:null }, mirrorVP = { value:new THREE.Matrix4() }, strength = { value:0 };
-  Object.assign(asphaltUniforms,{uRoadMirror:mirror, uMirrorVP:mirrorVP, uMirrorStrength:strength});
-  group.userData.reflectSurface = roadReflection(track, group, mirror, mirrorVP, strength);
+  const mirror = { value: null }, mirrorVP = { value: new THREE.Matrix4() };
+  const mirrorPlane = { value: new THREE.Vector4(0, 1, 0, 0) }, strength = { value: 0 };
+  Object.assign(asphaltUniforms, {
+    uRoadMirror: mirror,
+    uMirrorVP: mirrorVP,
+    uMirrorPlane: mirrorPlane,
+    uMirrorStrength: strength,
+  });
+  group.userData.reflectSurface = roadReflection(track, group, mirror, mirrorVP, strength, mirrorPlane);
   const asphaltMat = new THREE.MeshPhysicalMaterial({
     color: 0xffffff,
     map: pbrMaps.map,
     normalMap: pbrMaps.normalMap,
-    normalScale: new THREE.Vector2(0.27, 0.27),
+    normalScale: new THREE.Vector2(0.42, 0.42),
     roughnessMap: pbrMaps.roughnessMap,
     roughness: 0.86,
     metalness: 0.02,
-    ior: 1.48,
-    reflectivity: 0.54,
+    ior: 1.50,
+    reflectivity: 0.58,
     clearcoat: 0.08,
     clearcoatRoughness: 0.38,
-    envMapIntensity: 1.42,
+    envMapIntensity: 1.48,
     side: THREE.DoubleSide,
   });
   asphaltMat.customProgramCacheKey = () => "ApexAsphalt2026";
@@ -1443,7 +1542,23 @@ export function buildTrackMeshes(track) {
   const ribbonMesh = new THREE.Mesh(ribbonGeo, asphaltMat);
   ribbonMesh.renderOrder = 1;
   ribbonMesh.receiveShadow = true;
-  group.add(cullIndexedLoop(ribbonMesh, 20 * (R - 1)));
+  cullIndexedLoop(ribbonMesh, 20 * (R - 1));
+  const cullRibbon = ribbonMesh.onBeforeRender;
+  let savedMirrorStrength = null;
+  ribbonMesh.onBeforeRender = (renderer, scene, camera, ...rest) => {
+    cullRibbon(renderer, scene, camera, ...rest);
+    if (scene?.userData?.apexMirrorPass) {
+      savedMirrorStrength = strength.value;
+      strength.value = 0;
+    }
+  };
+  ribbonMesh.onAfterRender = () => {
+    if (savedMirrorStrength !== null) {
+      strength.value = savedMirrorStrength;
+      savedMirrorStrength = null;
+    }
+  };
+  group.add(ribbonMesh);
   group.userData.asphaltMat = asphaltMat;
 
   // Two-row strip index pairs (sign-aware CCW so normals always point +up)
@@ -1629,6 +1744,51 @@ export function buildTrackMeshes(track) {
       km.receiveShadow = true;
       group.add(km);
     }
+
+    // FIA Grade 1 textured emerald Astroturf verge apron behind serrated kerbs
+    const astroPos = [], astroUv = [], astroIdx = [];
+    for (const sign of [-1, 1]) {
+      const active = new Uint8Array(n);
+      for (let i = 0; i < n; i++) active[i] = Math.abs(kappa[i]) > KERB_KAPPA ? 1 : 0;
+      for (let i = 0; i < n; i++) {
+        const j = (i + 1) % n;
+        if (!active[i] || !active[j]) continue;
+        const base = astroPos.length / 3;
+        for (const sIdx of [i, j]) {
+          const c = v3(track.center[sIdx]), u = v3(track.up[sIdx]), t = v3(track.tangent[sIdx]);
+          const sd = new THREE.Vector3().crossVectors(u, t).normalize();
+          const half = track.width[sIdx] * 0.5;
+          const pIn = c.clone().addScaledVector(sd, sign * (half + 1.20)).addScaledVector(u, roadH(1) - 0.018);
+          const pOut = c.clone().addScaledVector(sd, sign * (half + 1.88)).addScaledVector(u, roadH(1) - 0.095);
+          astroPos.push(pIn.x, pIn.y, pIn.z, pOut.x, pOut.y, pOut.z);
+        }
+        const uA = i * 0.45, uB = uA + 0.45;
+        astroUv.push(uA, 0, uA, 0.35, uB, 0, uB, 0.35);
+        if (sign > 0) astroIdx.push(base, base + 2, base + 1, base + 2, base + 3, base + 1);
+        else astroIdx.push(base, base + 1, base + 2, base + 2, base + 1, base + 3);
+      }
+    }
+    if (astroPos.length) {
+      const ag = new THREE.BufferGeometry();
+      ag.setAttribute("position", new THREE.BufferAttribute(new Float32Array(astroPos), 3));
+      ag.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(astroUv), 2));
+      ag.setIndex(astroIdx);
+      ag.computeVertexNormals();
+      const astroTex = astroTurfTexture();
+      const astroMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map: astroTex,
+        normalMap: turfNorm,
+        normalScale: new THREE.Vector2(0.85, 0.85),
+        roughness: 0.90,
+        metalness: 0.0,
+        envMapIntensity: 0.42,
+        side: THREE.DoubleSide,
+      });
+      const am = new THREE.Mesh(ag, astroMat);
+      am.receiveShadow = true;
+      group.add(am);
+    }
   }
 
   // ---- Checkered FIA Start/Finish Line + Staggered F1 Grid Boxes + Sector Strips
@@ -1740,13 +1900,23 @@ export function buildTrackMeshes(track) {
 // 2026 F1 Broadcast-Style Minimap
 // ---------------------------------------------------------------------------
 
+const MINIMAP_TRAIL_PALETTE = Array.from({ length: 64 }, (_, i) => {
+  const age = i / 63;
+  return `rgba(38, 232, 214, ${(0.62 * age * age).toFixed(3)})`;
+});
+
 export class Minimap {
   constructor(canvas, track) {
     this.ctx = canvas.getContext("2d");
     this.w = this.h = 220;
     this.ctx.setTransform(canvas.width/this.w,0,0,canvas.height/this.h,0,0);
     this.track = track;
-    this.trail = [];
+    this._trailCap = 64;
+    this._trailX = new Float32Array(64);
+    this._trailY = new Float32Array(64);
+    this._trailT = new Float64Array(64);
+    this._trailHead = 0;
+    this._trailLen = 0;
 
     let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
     for (const c of track.center) {
@@ -1761,6 +1931,11 @@ export class Minimap {
     const scale = Math.min((this.w - 2 * pad) / spanX, (this.h - 2 * pad) / spanZ);
     const offX = (this.w - spanX * scale) * 0.5;
     const offY = (this.h - spanZ * scale) * 0.5;
+    this._minX = minX;
+    this._minZ = minZ;
+    this._scale = scale;
+    this._offX = offX;
+    this._offY = offY;
     this.map = (p) => [offX + (p[0] - minX) * scale, offY + (p[2] - minZ) * scale];
 
     // Precompute projected circuit points + start/finish perpendicular tick
@@ -1830,7 +2005,7 @@ export class Minimap {
   }
 
   draw(carPos, checkpointMask, ghostPos = null, heading = 0) {
-    const { ctx, trail, _cpPts } = this;
+    const { ctx, _cpPts } = this;
     ctx.clearRect(0, 0, this.w, this.h);
     ctx.drawImage(this.base, 0, 0, this.w, this.h);
     ctx.lineCap = ctx.lineJoin = "round";
@@ -1853,27 +2028,52 @@ export class Minimap {
       ctx.stroke();
     }
 
-    // Smooth glowing motion trail (~2 s)
-    const [cx, cy] = this.map(carPos);
+    // Smooth glowing motion trail (~2 s) — zero-allocation ring buffer
+    const cx = this._offX + (carPos[0] - this._minX) * this._scale;
+    const cy = this._offY + (carPos[2] - this._minZ) * this._scale;
     const now = performance.now();
-    const tail = trail[trail.length - 1];
-    if (tail && Math.hypot(cx - tail[0], cy - tail[1]) > 25) trail.length = 0;
-    if (!trail.length || now - tail[2] > 45) trail.push([cx, cy, now]);
-    while (trail.length && now - trail[0][2] > 2000) trail.shift();
+    const cap = this._trailCap;
+    const tx = this._trailX, ty = this._trailY, tt = this._trailT;
 
-    for (let i = 1; i < trail.length; i++) {
-      const age = 1 - (now - trail[i][2]) / 2000;
-      ctx.strokeStyle = `rgba(38, 232, 214, ${(0.62 * age * age).toFixed(3)})`;
+    if (this._trailLen > 0) {
+      const lastIdx = (this._trailHead + this._trailLen - 1) & 63;
+      if (Math.hypot(cx - tx[lastIdx], cy - ty[lastIdx]) > 25) {
+        this._trailHead = 0;
+        this._trailLen = 0;
+      }
+    }
+    if (this._trailLen === 0 || now - tt[(this._trailHead + this._trailLen - 1) & 63] > 45) {
+      if (this._trailLen === cap) {
+        this._trailHead = (this._trailHead + 1) & 63;
+        this._trailLen--;
+      }
+      const writeIdx = (this._trailHead + this._trailLen) & 63;
+      tx[writeIdx] = cx;
+      ty[writeIdx] = cy;
+      tt[writeIdx] = now;
+      this._trailLen++;
+    }
+    while (this._trailLen > 0 && now - tt[this._trailHead] > 2000) {
+      this._trailHead = (this._trailHead + 1) & 63;
+      this._trailLen--;
+    }
+
+    for (let i = 1; i < this._trailLen; i++) {
+      const prevIdx = (this._trailHead + i - 1) & 63;
+      const currIdx = (this._trailHead + i) & 63;
+      const age = Math.max(0, Math.min(1, 1 - (now - tt[currIdx]) / 2000));
+      ctx.strokeStyle = MINIMAP_TRAIL_PALETTE[(age * 63 + 0.5) | 0];
       ctx.lineWidth = 1.1 + 1.4 * age;
       ctx.beginPath();
-      ctx.moveTo(trail[i - 1][0], trail[i - 1][1]);
-      ctx.lineTo(trail[i][0], trail[i][1]);
+      ctx.moveTo(tx[prevIdx], ty[prevIdx]);
+      ctx.lineTo(tx[currIdx], ty[currIdx]);
       ctx.stroke();
     }
 
     // Ghost dot (translucent ice-blue beacon with subtle halo)
     if (ghostPos) {
-      const [gx, gy] = this.map(ghostPos);
+      const gx = this._offX + (ghostPos[0] - this._minX) * this._scale;
+      const gy = this._offY + (ghostPos[2] - this._minZ) * this._scale;
       ctx.fillStyle = "rgba(175, 215, 255, 0.25)";
       ctx.beginPath();
       ctx.arc(gx, gy, 5.6, 0, Math.PI * 2);

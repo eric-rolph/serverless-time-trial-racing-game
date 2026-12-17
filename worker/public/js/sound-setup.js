@@ -35,7 +35,7 @@ export function setupSound(sound, seat, syncOptions) {
   }
   function save() {
     reflect();
-    localStorage.setItem(KEY, JSON.stringify({muted:sound.muted, levels:sound.mix}));
+    try { localStorage.setItem(KEY, JSON.stringify({muted:sound.muted, levels:sound.mix})); } catch {}
   }
   try {
     const settings = JSON.parse(localStorage.getItem(KEY));

@@ -6,6 +6,7 @@
 //!   replay  headless local verification of a lap.laplog through sim.wasm
 //!   devices list input devices gilrs can see
 
+mod behavior;
 mod ffb;
 mod game_loop;
 mod input;
@@ -62,9 +63,10 @@ struct RaceArgs {
     /// Server base URL; fetches {server}/api/track/current.
     #[arg(long)]
     server: Option<String>,
-    /// Path to the deterministic physics kernel.
-    #[arg(long, default_value = "../physics/out/sim.wasm")]
-    sim_wasm: PathBuf,
+    /// Path to the deterministic physics kernel (defaults to fetching {server}/api/sim/current
+    /// when --server is set, or ../physics/out/sim.wasm otherwise).
+    #[arg(long)]
+    sim_wasm: Option<PathBuf>,
     /// Force an input backend (default: wheel if a gamepad is detected).
     #[arg(long, value_enum)]
     input: Option<InputKind>,
@@ -227,6 +229,58 @@ fn select_input(args: &RaceArgs) -> Result<SelectedInput> {
     }
 }
 
+fn load_sim_for_race(
+    sim_wasm: &Option<PathBuf>,
+    server: &Option<String>,
+) -> Result<(Sim, String)> {
+    if let Some(path) = sim_wasm {
+        let sim = Sim::load(path)?;
+        return Ok((sim, path.display().to_string()));
+    }
+    if let Some(server) = server {
+        let url = format!("{}/api/sim/current", server.trim_end_matches('/'));
+        println!("fetching sim.wasm from {url} …");
+        let resp = reqwest::blocking::get(&url)
+            .with_context(|| format!("GET {url}"))?
+            .error_for_status()
+            .context("server returned an error for sim.wasm")?;
+        let advertised = resp
+            .headers()
+            .get("x-sim-hash")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let bytes = resp.bytes().context("reading sim.wasm body")?.to_vec();
+        let actual = format!("{:016x}", laplog::fnv1a64(&bytes));
+        if let Some(adv) = &advertised {
+            if !adv.eq_ignore_ascii_case(&actual) {
+                bail!(
+                    "sim.wasm hash mismatch: server x-sim-hash '{adv}' != computed fnv1a64 '{actual}'"
+                );
+            }
+        }
+        let cached_path = std::env::temp_dir().join(format!("sttr-sim-{actual}.wasm"));
+        let cache_valid = std::fs::read(&cached_path)
+            .map(|existing| format!("{:016x}", laplog::fnv1a64(&existing)) == actual)
+            .unwrap_or(false);
+        if !cache_valid {
+            let tmp_path = std::env::temp_dir()
+                .join(format!("sttr-sim-{actual}-{}.tmp", std::process::id()));
+            std::fs::write(&tmp_path, &bytes)
+                .with_context(|| format!("writing cached sim.wasm '{}'", tmp_path.display()))?;
+            if let Err(_) = std::fs::rename(&tmp_path, &cached_path) {
+                let _ = std::fs::remove_file(&tmp_path);
+                std::fs::write(&cached_path, &bytes)
+                    .with_context(|| format!("writing cached sim.wasm '{}'", cached_path.display()))?;
+            }
+        }
+        let sim = Sim::load(&cached_path)?;
+        return Ok((sim, format!("{url} (hash {actual})")));
+    }
+    let default_path = PathBuf::from("../physics/out/sim.wasm");
+    let sim = Sim::load(&default_path)?;
+    Ok((sim, default_path.display().to_string()))
+}
+
 fn cmd_race(args: RaceArgs) -> Result<()> {
     if args.name.chars().count() > 24 {
         bail!("--name must be at most 24 characters (CONTRACTS.md §5)");
@@ -234,17 +288,18 @@ fn cmd_race(args: RaceArgs) -> Result<()> {
     let track_bytes = load_track_bytes(&args.track, &args.server)?;
     let track = Track::parse(&track_bytes).map_err(|e| anyhow::anyhow!("bad track: {e}"))?;
     println!(
-        "track: hash {:016x}, {} centerline samples, {} checkpoints, {} terrain tris",
+        "track: hash {:016x}, {} centerline samples, {} checkpoints, {} terrain tris, {} props",
         track.hash,
         track.centerline.len(),
         track.checkpoints.len(),
-        track.terrain_triangles.len()
+        track.terrain_triangles.len(),
+        track.props.len()
     );
 
-    let mut sim = Sim::load(&args.sim_wasm)?;
+    let (mut sim, sim_src) = load_sim_for_race(&args.sim_wasm, &args.server)?;
     sim.load_track(&track_bytes)?;
     sim.reset()?;
-    println!("sim.wasm loaded from '{}'", args.sim_wasm.display());
+    println!("sim.wasm loaded from '{sim_src}'");
 
     let input = select_input(&args)?;
 
@@ -283,10 +338,16 @@ fn cmd_submit(args: SubmitArgs) -> Result<()> {
 
     let identity = Identity::load_or_generate()?;
     let sig = identity.sign_laplog(&bytes);
-    let outcome =
-        submit::submit_blocking(&args.to, &identity.public_key_bytes(), &sig, &args.name, &bytes)?;
+    let outcome = submit::submit_blocking(
+        &args.to,
+        &identity.public_key_bytes(),
+        &sig,
+        &args.name,
+        &bytes,
+        None,
+    )?;
     println!("server verdict: {outcome}");
-    if !outcome.accepted {
+    if outcome.status == submit::SubmitStatus::Rejected {
         std::process::exit(2);
     }
     Ok(())

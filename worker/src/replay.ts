@@ -2,7 +2,7 @@
 // the input log through it headlessly at max compute speed, and compare the
 // outcome against the claim (docs/CONTRACTS.md §1, ADR-001).
 
-import { type LapLog, ticksToMs } from "./protocol";
+import { MAX_TICKS, type LapLog, ticksToMs } from "./protocol";
 
 // Status bits — CONTRACTS §1.3
 const LAP_COMPLETE = 0x2;
@@ -47,6 +47,21 @@ function stubImports(module: WebAssembly.Module): WebAssembly.Imports {
   return imports;
 }
 
+interface CachedReplayInstance {
+  simModule: WebAssembly.Module;
+  trackBin: Uint8Array;
+  sim: SimExports;
+  trackPtr: number;
+  logPtr: number;
+}
+
+let cachedInstance: CachedReplayInstance | null = null;
+
+/** Drop cached warm Wasm replay instance (used in unit tests). */
+export function resetReplayCache(): void {
+  cachedInstance = null;
+}
+
 export function replayLap(
   simModule: WebAssembly.Module,
   trackBin: Uint8Array,
@@ -54,40 +69,66 @@ export function replayLap(
   rawLog: Uint8Array,
 ): ReplayResult {
   const t0 = Date.now();
-  const instance = new WebAssembly.Instance(simModule, stubImports(simModule));
-  const sim = instance.exports as unknown as SimExports;
-
-  if (sim.sim_abi_version() !== 1) return { ok: false, reason: "sim_error" };
-
-  const trackPtr = sim.sim_alloc(trackBin.length);
-  new Uint8Array(sim.memory.buffer, trackPtr, trackBin.length).set(trackBin);
-  if (sim.sim_load_track(trackPtr, trackBin.length) !== 0) {
-    return { ok: false, reason: "track_load_failed" };
+  if (log.tickCount < 1 || log.tickCount > MAX_TICKS) {
+    return { ok: false, reason: "sim_error", replayCpuMs: Date.now() - t0 };
   }
-  sim.sim_reset();
 
-  // Tick records live at rawLog[ticksByteOffset .. +8*tickCount] — copy them
-  // verbatim into wasm memory; sim_replay consumes the exact quantized integers.
-  const tickBytes = rawLog.subarray(log.ticksByteOffset, log.ticksByteOffset + 8 * log.tickCount);
-  const logPtr = sim.sim_alloc(tickBytes.length);
-  new Uint8Array(sim.memory.buffer, logPtr, tickBytes.length).set(tickBytes);
+  try {
+    if (
+      !cachedInstance ||
+      cachedInstance.simModule !== simModule ||
+      cachedInstance.trackBin !== trackBin
+    ) {
+      cachedInstance = null;
+      const instance = new WebAssembly.Instance(simModule, stubImports(simModule));
+      const sim = instance.exports as unknown as SimExports;
+      if (sim.sim_abi_version() !== 1) return { ok: false, reason: "sim_error" };
 
-  const status = sim.sim_replay(logPtr, log.tickCount) >>> 0;
-  const replayCpuMs = Date.now() - t0;
+      const trackPtr = sim.sim_alloc(trackBin.length);
+      const logPtr = sim.sim_alloc(8 * MAX_TICKS);
+      if (!trackPtr || !logPtr) return { ok: false, reason: "sim_error" };
+      new Uint8Array(sim.memory.buffer, trackPtr, trackBin.length).set(trackBin);
+      cachedInstance = { simModule, trackBin, sim, trackPtr, logPtr };
+    }
 
-  if (status & SIM_ERROR) return { ok: false, reason: "sim_error", replayCpuMs };
-  if (status & LAP_INVALID) return { ok: false, reason: "lap_invalid", replayCpuMs };
-  if (!(status & LAP_COMPLETE)) return { ok: false, reason: "lap_not_complete", replayCpuMs };
+    const { sim, trackPtr, logPtr } = cachedInstance;
+    if (sim.sim_load_track(trackPtr, trackBin.length) !== 0) {
+      cachedInstance = null;
+      return { ok: false, reason: "track_load_failed", replayCpuMs: Date.now() - t0 };
+    }
+    sim.sim_reset();
 
-  const stateHash =
-    (BigInt(sim.sim_state_hash_hi() >>> 0) << 32n) | BigInt(sim.sim_state_hash_lo() >>> 0);
-  const lapTicks = sim.sim_lap_time_ticks();
+    // Tick records live at rawLog[ticksByteOffset .. +8*tickCount] — copy them
+    // verbatim into preallocated wasm memory; sim_replay consumes the exact quantized integers.
+    const tickBytes = rawLog.subarray(log.ticksByteOffset, log.ticksByteOffset + 8 * log.tickCount);
+    if (log.ticksByteOffset < 0 || tickBytes.length !== 8 * log.tickCount) {
+      return { ok: false, reason: "sim_error", replayCpuMs: Date.now() - t0 };
+    }
+    new Uint8Array(sim.memory.buffer, logPtr, tickBytes.length).set(tickBytes);
 
-  if (stateHash !== log.finalStateHash) {
-    return { ok: false, reason: "hash_mismatch", lapTicks, stateHash, replayCpuMs };
+    const status = sim.sim_replay(logPtr, log.tickCount) >>> 0;
+    const replayCpuMs = Date.now() - t0;
+
+    if (status & SIM_ERROR) {
+      cachedInstance = null;
+      return { ok: false, reason: "sim_error", replayCpuMs };
+    }
+    if (status & LAP_INVALID) return { ok: false, reason: "lap_invalid", replayCpuMs };
+    if (!(status & LAP_COMPLETE)) return { ok: false, reason: "lap_not_complete", replayCpuMs };
+
+    const stateHash =
+      (BigInt(sim.sim_state_hash_hi() >>> 0) << 32n) | BigInt(sim.sim_state_hash_lo() >>> 0);
+    const lapTicks = sim.sim_lap_time_ticks();
+
+    if (stateHash !== log.finalStateHash) {
+      return { ok: false, reason: "hash_mismatch", lapTicks, stateHash, replayCpuMs };
+    }
+    if (lapTicks !== log.claimedLapTicks) {
+      return { ok: false, reason: "time_mismatch", lapTicks, stateHash, replayCpuMs };
+    }
+    return { ok: true, lapTicks, lapTimeMs: ticksToMs(lapTicks), stateHash, replayCpuMs };
+  } catch {
+    cachedInstance = null;
+    return { ok: false, reason: "sim_error", replayCpuMs: Date.now() - t0 };
   }
-  if (lapTicks !== log.claimedLapTicks) {
-    return { ok: false, reason: "time_mismatch", lapTicks, stateHash, replayCpuMs };
-  }
-  return { ok: true, lapTicks, lapTimeMs: ticksToMs(lapTicks), stateHash, replayCpuMs };
 }

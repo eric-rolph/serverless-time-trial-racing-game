@@ -8,7 +8,7 @@ use anyhow::Result;
 
 use crate::input::{InputSource, RawInput};
 use crate::laplog::TickRecord;
-use crate::sim::{SimBackend, SimState, WheelState, STATUS_LAP_COMPLETE};
+use crate::sim::{SimBackend, SimState, WheelState, STATUS_LAP_COMPLETE, STATUS_LAP_INVALID};
 
 #[allow(dead_code)] // contract constant (§2); laplog re-declares its own u16 copy
 pub const TICK_RATE: u32 = 400;
@@ -140,6 +140,22 @@ impl GameLoop {
         self.frozen
     }
 
+    /// Reset accumulator, state history, and tick log for a fresh lap.
+    pub fn reset(&mut self, initial: SimState) {
+        self.acc_ns = 0;
+        self.last_frame = None;
+        self.prev = initial;
+        self.curr = initial;
+        self.log.clear();
+        self.frozen = false;
+        self.last_status = 0;
+    }
+
+    /// Clear wall-clock reference so resuming from focus-pause never bursts ticks.
+    pub fn pause(&mut self) {
+        self.last_frame = None;
+    }
+
     /// Run one render frame: accumulate real time, step the sim zero or more
     /// whole DTs, return alpha for interpolation.
     pub fn frame<S: SimBackend>(
@@ -196,21 +212,28 @@ impl GameLoop {
             let rec = quantize(&input.sample(&self.curr));
             let status = sim.step(rec)?;
             self.last_status = status;
-            if !self.frozen {
+            if !self.frozen && self.log.len() < crate::laplog::MAX_TICKS as usize {
                 self.log.push(rec);
             }
             self.prev = std::mem::replace(&mut self.curr, sim.state()?);
             on_tick(sim, &self.curr);
             ticks_run += 1;
 
-            if status & STATUS_LAP_COMPLETE != 0 && !self.frozen {
-                // Freeze the log: the record that produced LAP_COMPLETE is the
-                // last one included.
-                self.frozen = true;
-                lap_just_completed = true;
-                // Stop consuming leftover accumulator this frame so the lap
-                // state is exactly the state at completion when we snapshot.
-                break;
+            if !self.frozen {
+                let valid_complete =
+                    (status & STATUS_LAP_COMPLETE != 0) && (status & STATUS_LAP_INVALID == 0);
+                if valid_complete {
+                    // Freeze the log: the record that produced valid LAP_COMPLETE is
+                    // the last one included.
+                    self.frozen = true;
+                    lap_just_completed = true;
+                    // Stop consuming leftover accumulator this frame so the lap
+                    // state is exactly the state at completion when we snapshot.
+                    break;
+                } else if self.log.len() >= crate::laplog::MAX_TICKS as usize {
+                    // Time limit (MAX_TICKS) reached — stop recording.
+                    self.frozen = true;
+                }
             }
         }
 
@@ -395,6 +418,77 @@ mod tests {
         assert!(!fr.lap_just_completed, "completion fires exactly once");
         assert_eq!(gl.log.len(), 3);
         assert!(fr.ticks_run > 0);
+    }
+
+    #[test]
+    fn invalid_lap_complete_does_not_fire_completion() {
+        struct InvalidLapSim {
+            tick: u32,
+        }
+        impl SimBackend for InvalidLapSim {
+            fn step(&mut self, _: TickRecord) -> Result<u32> {
+                self.tick += 1;
+                let mut status = crate::sim::STATUS_RUNNING | STATUS_LAP_INVALID;
+                if self.tick == 3 {
+                    status |= STATUS_LAP_COMPLETE;
+                }
+                Ok(status)
+            }
+            fn state(&mut self) -> Result<SimState> {
+                Ok(SimState { tick: self.tick, quat: [0.0, 0.0, 0.0, 1.0], ..Default::default() })
+            }
+            fn state_hash(&mut self) -> Result<u64> {
+                Ok(0)
+            }
+            fn lap_time_ticks(&mut self) -> Result<u32> {
+                Ok(self.tick)
+            }
+        }
+
+        let mut sim = InvalidLapSim { tick: 0 };
+        let inp = input(0.0, 1.0, 0.0, false);
+        let mut gl = GameLoop::new(SimState::default());
+        let fr = gl.advance(0.010, &mut sim, &inp).unwrap();
+        assert!(!fr.lap_just_completed);
+        assert!(!gl.is_frozen());
+        assert_eq!(gl.log.len(), 4);
+    }
+
+    #[test]
+    fn max_ticks_cap_freezes_log() {
+        let mut sim = FakeSim { tick: 0, complete_at: None, last_rec: None };
+        let inp = input(0.0, 1.0, 0.0, false);
+        let mut gl = GameLoop::new(SimState::default());
+        gl.log.resize(crate::laplog::MAX_TICKS as usize - 2, TickRecord::default());
+
+        let fr = gl.advance(0.015, &mut sim, &inp).unwrap(); // 6 ticks
+        assert!(!fr.lap_just_completed);
+        assert!(gl.is_frozen());
+        assert_eq!(gl.log.len(), crate::laplog::MAX_TICKS as usize);
+    }
+
+    #[test]
+    fn reset_clears_log_and_unfreezes() {
+        let mut sim = FakeSim { tick: 0, complete_at: Some(2), last_rec: None };
+        let inp = input(0.0, 1.0, 0.0, false);
+        let initial = SimState { pos: [1.0, 2.0, 3.0], quat: [0.0, 0.0, 0.0, 1.0], ..Default::default() };
+        let mut gl = GameLoop::new(initial);
+
+        let fr = gl.advance(0.010, &mut sim, &inp).unwrap();
+        assert!(fr.lap_just_completed);
+        assert!(gl.is_frozen());
+        assert_eq!(gl.log.len(), 2);
+
+        gl.reset(initial);
+        assert!(!gl.is_frozen());
+        assert!(gl.log.is_empty());
+        assert_eq!(gl.prev, initial);
+        assert_eq!(gl.curr, initial);
+
+        sim.tick = 0;
+        let fr = gl.advance(0.010, &mut sim, &inp).unwrap();
+        assert!(fr.lap_just_completed);
+        assert_eq!(gl.log.len(), 2);
     }
 
     #[test]

@@ -11,11 +11,13 @@ import { PaceBook, deltaSeconds, referenceAt } from "./pace.js";
 import { Sim, STATUS, DT_MS } from "./sim.js";
 import { parseTrack, buildTrackMeshes, buildReferenceLine, Minimap, fnv1a64 } from "./track.js";
 import { Input, quantize, RIM_LOCK_DEG } from "./input.js";
-import { buildLapLog, LapInputs, submitLap, fetchLeaderboard, fetchReplay, fmtMs } from "./lap.js";
+import { RuntimeBehaviorCollector } from "./behavior.js";
+import { buildLapLog, LapInputs, submitLap, fetchLeaderboard, fetchReplay, SessionManager, fmtMs } from "./lap.js";
 import * as lapApi from "./lap.js";
 import { EngineAudio } from "./audio.js";
 import { setupSound } from "./sound-setup.js";
 import { buildCar, buildWheel } from "./car.js";
+import { loadHeroAssets } from "./assets.js";
 import { Crumple } from "./crumple.js";
 import { buildAmbience } from "./ambience.js";
 import { Lighting } from "./lighting.js";
@@ -27,6 +29,14 @@ import { FanatecFFB } from "./ffb.js";
 import { addHidDevices, autoReconnectHid, hidDiagnostics, hidDump, hidVirtualPads, registerHidDevice } from "./hid-input.js";
 
 const $ = (id) => document.getElementById(id);
+const lerp = (a, b, t) => a + (b - a) * t;
+const TIRE_STOPS = [[35, 212], [60, 148], [105, 96], [125, 6]]; // [°C, hue]
+function storageGet(key) {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+function storageSet(key, value) {
+  try { localStorage.setItem(key, value); } catch {}
+}
 let statusTimer;
 function setStatus(text, cls = "info") {
   clearTimeout(statusTimer);
@@ -60,6 +70,7 @@ async function practiceCircuit(id) {
   if (!res.ok || res.headers.get("X-Apex-Practice") !== "1") throw new Error("Practice circuit unavailable");
   return res.arrayBuffer();
 }
+const heroAssetsPromise = loadHeroAssets();
 try {
   const [simLoaded, trackResp] = await Promise.all([Sim.load(), fetch("/api/track/current")]);
   // sim.wasm response .ok is checked inside Sim.load(); mirror it for the track.
@@ -79,19 +90,19 @@ try {
 const trackHash = fnv1a64(track.bytes);
 const trackHashHex = trackHash.toString(16).padStart(16, "0");
 
-$("name").value = localStorage.getItem("sttr-name") ?? "";
-$("name").addEventListener("change", () => localStorage.setItem("sttr-name", $("name").value));
+$("name").value = storageGet("sttr-name") ?? "";
+$("name").addEventListener("change", () => storageSet("sttr-name", $("name").value));
 $("name").addEventListener("keydown", (e) => { if (e.key === "Enter") e.target.blur(); });
 
 // ---------------------------------------------------------------- three.js
 const resolution = $("resolution");
-const storedScale = Number(localStorage.getItem("sttr-resolution"));
+const storedScale = Number(storageGet("sttr-resolution"));
 if (storedScale >= 50 && storedScale <= 150) resolution.value = storedScale;
 const pixelRatio = () => Math.min(devicePixelRatio, 2) * Number(resolution.value) / 100;
 $("scaleText").textContent = resolution.value + "%";
 resolution.oninput = () => { $("scaleText").textContent = resolution.value + "%"; };
 resolution.onchange = () => {
-  localStorage.setItem("sttr-resolution", resolution.value);
+  storageSet("sttr-resolution", resolution.value);
   resize();
 };
 let renderer;
@@ -118,16 +129,17 @@ scene.add(trackGroup);
 // Trackside dressing — trees, tire barriers, gantry, brake boards — all
 // seeded from the track hash so placement is deterministic per track.
 await loading(2, "Building the paddock and landscape…");
-const ambience = buildAmbience(track, trackHash);
+const heroAssets = await heroAssetsPromise;
+const ambience = buildAmbience(track, trackHash, heroAssets);
 scene.add(ambience);
 
 await loading(3, "Preparing the AR-01…");
-const car = buildCar(0xed3b31, 1, false, true); // deformable body for crash denting
+const car = buildCar(0xed3b31, 1, false, true, heroAssets); // deformable body for crash denting
 scene.add(car);
 // Cosmetic crash deformation (SOFTBODY.md Phase 1). Only the player car owns a
 // Crumple; the ghost keeps its own pristine geometries and gets none.
 const crumple = new Crumple(car);
-const ghostCar = buildCar(0xbfd9ff, 0.35, true); // translucent, with static wheels
+const ghostCar = buildCar(0xbfd9ff, 0.35, true, false, heroAssets); // translucent, with static wheels
 ghostCar.visible = false;
 scene.add(ghostCar);
 
@@ -168,7 +180,8 @@ function turnGrid(step) {
 orbitDrag($("grid"),orbit,()=>!started && !gridBlocked());
 lighting.override = "golden";
 const postFx = new PostProcessPipeline(renderer, scene, camera);
-let postFxEnabled = localStorage.getItem("sttr-postfx") !== "false";
+let postFxEnabled = storageGet("sttr-postfx") !== "false";
+let syncTimingBottom = null;
 
 function resize() {
   if (!innerWidth || !innerHeight) return; // mid-layout; the frame guard retries
@@ -178,6 +191,7 @@ function resize() {
   postFx.setSize(innerWidth, innerHeight, pr);
   camera.aspect = innerWidth / innerHeight; // aspect-native: 32:9 just works
   camera.updateProjectionMatrix();
+  syncTimingBottom?.();
 }
 addEventListener("resize", resize);
 resize();
@@ -216,6 +230,7 @@ async function raceReplay(entry, rank = null) {
     sessionGhost = rival;
     sessionGhostName = entry.name;
     sessionGhostRank = rank;
+    sessionGhostPubkey = entry.pubkey;
     syncOptions();
     await resetRun({ countdownMs: 3000 });
     setStatus(`racing ${entry.name}'s ${fmtMs(entry.ms)} lap — beat the ghost! (R restarts, ghost stays)`, "ok");
@@ -226,6 +241,35 @@ async function raceReplay(entry, rank = null) {
 
 // ---------------------------------------------------------------- game state
 const input = new Input();
+const behavior = new RuntimeBehaviorCollector();
+input.onBehaviorKey = (code, down, isTrusted, atMs) => behavior.recordKeyEvent(code, down, isTrusted, atMs);
+let sessionStatusEl = null;
+function renderSessionStatus() {
+  if (!sessionStatusEl) return;
+  if (practice) {
+    sessionStatusEl.hidden = true;
+    return;
+  }
+  sessionStatusEl.hidden = false;
+  const st = sessionMgr.state;
+  if (st === "ready") {
+    sessionStatusEl.textContent = "Live verification ready";
+    sessionStatusEl.className = "sessionStatus ready";
+  } else if (st === "pending") {
+    sessionStatusEl.textContent = "Connecting verification…";
+    sessionStatusEl.className = "sessionStatus pending";
+  } else {
+    sessionStatusEl.textContent = "Offline · local ghost only";
+    sessionStatusEl.className = "sessionStatus offline";
+  }
+}
+const sessionMgr = new SessionManager({
+  onStateChange: () => {
+    if (sessionMgr.current?.sid) behavior.setSessionId(sessionMgr.current.sid);
+    renderSessionStatus();
+  },
+});
+if (!practice) sessionMgr.refresh();
 input.setVirtualPads(hidVirtualPads);
 input.attachSim(sim); // auto-gearbox reads sim.rpm()/sim.gear() thresholds (DRIVETRAIN §6)
 // Reopen previously-granted WebHID input devices (permission persists).
@@ -242,20 +286,34 @@ const tireEls = ["fl", "fr", "rl", "rr"].map((p) => document.querySelector(`#tir
 /** Continuous temp → color scale: cold blue → operating-window green →
  *  overheated red (hue interpolated between anchor stops). */
 function tireColor(t) {
-  const stops = [[35, 212], [60, 148], [105, 96], [125, 6]]; // [°C, hue]
-  if (t <= stops[0][0]) return `hsl(${stops[0][1]} 62% 56%)`;
-  for (let i = 1; i < stops.length; i++) {
-    if (t <= stops[i][0]) {
-      const [a, ha] = stops[i - 1], [b, hb] = stops[i];
+  if (t <= TIRE_STOPS[0][0]) return `hsl(${TIRE_STOPS[0][1]} 62% 56%)`;
+  for (let i = 1; i < TIRE_STOPS.length; i++) {
+    if (t <= TIRE_STOPS[i][0]) {
+      const a = TIRE_STOPS[i - 1][0], ha = TIRE_STOPS[i - 1][1];
+      const b = TIRE_STOPS[i][0], hb = TIRE_STOPS[i][1];
       return `hsl(${Math.round(ha + ((hb - ha) * (t - a)) / (b - a))} 62% 56%)`;
     }
   }
-  return `hsl(${stops[stops.length - 1][1]} 62% 56%)`;
+  return `hsl(${TIRE_STOPS[TIRE_STOPS.length - 1][1]} 62% 56%)`;
 }
-// Drivetrain HUD (ABI 1.4): gear numeral, AUTO/MANUAL tag, thin RPM bar.
-// All hidden until the loaded binary exports sim_rpm — old wasm keeps the
-// pre-gearbox HUD exactly as it was.
+// Drivetrain HUD (ABI 1.4) + cached per-frame HUD DOM refs (zero getElementById churn).
 const gearEl = $("gear"), shiftModeEl = $("shiftMode"), rpmBarEl = $("rpmBar"), rpmFillEl = $("rpmFill");
+const lapTimeEl = $("lapTime"), speedEl = $("speed"), sectorIdEl = $("sectorId"), sectorNoteEl = $("sectorNote");
+const cornerCueEl = $("cornerCue"), cueNameEl = $("cueName"), cueDistanceEl = $("cueDistance");
+const cueActionEl = $("cueAction"), cueSpeedEl = $("cueSpeed"), revsEl = $("revs");
+const brakingEl = $("braking"), gasEl = $("gas"), refBrakeEl = $("refBrake"), refGasEl = $("refGas");
+const bestValEl = $("bestVal"), lastValEl = $("lastVal"), raceEl = $("race");
+const contactForcesEl = $("contactForces"), tireTempsEl = $("tireTemps"), damageEl = $("damage");
+const deltaEl = $("delta"), deltaBarEl = $("deltaBar"), deltaBarFillEl = $("deltaBarFill");
+const flagFineEl = $("flagFine"), flagTcEl = $("flagTc"), flagAbsEl = $("flagAbs");
+const flagStabEl = $("flagStab"), flagLockEl = $("flagLock"), timingEl = $("timing");
+const drivingLineEl = $("drivingLine"), showGhostEl = $("showGhost"), cameraLockEl = $("cameraLock");
+const cockpitFovEl = $("cockpitFov"), virtualWheelEl = $("virtualWheel"), turnCuesEl = $("turnCues");
+const mFfbEl = $("mFfb"), ffbPeakEl = $("ffbPeak"), ffbClipEl = $("ffbClip"), mSteerEl = $("mSteer");
+const rimAngleEl = $("rimAngle"), brakePctEl = $("brakePct"), mThrottleEl = $("mThrottle");
+const mBrakeEl = $("mBrake"), mHandbrakeEl = $("mHandbrake"), gpNameEl = $("gpName");
+const hidDiagEl = $("hidDiag"), bindingsEl = $("bindings");
+
 const SHIFT_LIGHT_RPM = 7200; // cyan pulse threshold (DRIVETRAIN.md §6); redline (fuel cut) is 7500
 const RPM_BAR_MAX = 8000;     // bar full scale — the redline tick sits at 7500/8000 = 93.75% (CSS)
 let drivetrainHudOn = false;
@@ -264,7 +322,7 @@ let drivetrainHudOn = false;
  *  else the persisted localStorage key "sttr-shift-mode" that the input side
  *  keeps in sync. A missing key means "auto" — the spec's default-ON. */
 const shiftModeLabel = () =>
-  (input.shiftMode ?? localStorage.getItem("sttr-shift-mode") ?? "auto") === "manual" ? "MANUAL" : "AUTO";
+  (input.shiftMode ?? storageGet("sttr-shift-mode") ?? "auto") === "manual" ? "MANUAL" : "AUTO";
 
 const fellOffY = Math.min(...track.center.map((c) => c[1])) - 25;
 let prev = gridState(sim);
@@ -280,6 +338,8 @@ let last = performance.now();
 let bestMs = pace.bestMs;
 let lastMs = null;
 let inputOverride = null; // test hook: (state) => RawInput
+let runTainted = false;   // true if inputOverride or external debug advance touched this run
+let debugHidRegistered = false; // true if debug __sttr.registerHidDevice was called
 let countdownMs = 0; // > 0 → standing start in progress
 let referenceLine = null;
 let drill = null;
@@ -302,6 +362,7 @@ let rolloverTicks = 0;
 let sessionGhost = null; // downloaded leaderboard lap (replay viewer)
 let sessionGhostName = null;
 let sessionGhostRank = null; // leaderboard rank of the downloaded lap (1 = P1)
+let sessionGhostPubkey = null; // pubkey of armed leaderboard rival ghost
 
 /** Text overlay in the reused #countdown element — client theater only (never
  *  touches the sim, the input quantiser, or the lap log). Big countdown type
@@ -358,14 +419,17 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   impactCooldown = 0;
   prevDamage = sim.damage(0) ?? 0;  // warm starts can include earlier impacts
   ticks.clear();
+  runTainted = !!inputOverride || debugHidRegistered;
+  sessionMgr.clearLap();
+  behavior.reset(!grid && !exercise && !practice ? sessionMgr.current?.sid : undefined);
   lapTrace = new DistanceTrace();
   frozen = false;
   invalid = false;
   acc = 0;
   sectorTicks = [];
   prevCpMask = 0;
-  $("delta").textContent = "";
-  $("deltaBar").style.display = "none";
+  deltaEl.textContent = "";
+  deltaBarEl.style.display = "none";
   renderSectors([]);
   // Countdown length is client theater: the lap starts at tick 0 from rest
   // either way (no ticks are stepped or logged until it hits zero). Restarts
@@ -394,20 +458,39 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   if (drill) {
     ghostIdx = drill.start;
     $("deltaLabel").textContent = "vs reference";
+    syncTimingBottom?.();
     return;
+  }
+  // Competitive runs wait briefly (<= 1200 ms) if /api/session is still in flight
+  // so the token is minted before tick 0 rather than missing or arriving mid-lap.
+  if (!grid && !practice) {
+    const pendingSession = sessionMgr.refresh();
+    if (sessionMgr.state !== "ready") {
+      loadingGhost = true;
+      try {
+        await Promise.race([pendingSession, new Promise((r) => setTimeout(r, 1200))]);
+      } finally {
+        if (currentRun === runId) loadingGhost = false;
+      }
+      if (currentRun !== runId) return;
+      behavior.reset(sessionMgr.current?.sid);
+    }
   }
   if (ghost) {
     if (!ghostSim) {
       loadingGhost = true;
-      const replay = await Sim.instantiate();
-      if (currentRun !== runId) return;
-      replay.loadTrack(new Uint8Array(trackBuf), wet);
-      ghostSim = replay;
-      loadingGhost = false;
+      try {
+        const replay = await Sim.instantiate();
+        if (currentRun !== runId) return;
+        replay.loadTrack(new Uint8Array(trackBuf), wet);
+        ghostSim = replay;
+      } finally {
+        if (currentRun === runId) loadingGhost = false;
+      }
     }
     ghostSim.reset();
     ghostPrev = ghostCurr = gridState(ghostSim);
-    ghostCar.visible = $("showGhost").checked;
+    ghostCar.visible = showGhostEl.checked;
   } else {
     ghostCar.visible = false;
   }
@@ -417,6 +500,10 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   $("deltaLabel").textContent = ghost
     ? (sessionGhostName ? (sessionGhostRank ? `vs P${sessionGhostRank} ${sessionGhostName}` : `vs ${sessionGhostName}`) : "vs best lap")
     : "";
+  syncTimingBottom?.();
+}
+function safeReset(opts) {
+  return resetRun(opts).catch((err) => setStatus(`reset failed: ${err?.message ?? err}`, "bad"));
 }
 
 // Session controls. Only deliberate driving input launches a lap. Opening a
@@ -433,15 +520,24 @@ let hold = false;
 let graphicsLost = false;
 const running = () => !hold && !loadingGhost;
 const speedUnit = document.querySelector(".unit");
+let syncArmedBoardRow = null;
 function syncOptions() {
   $("envTag").textContent = lightNames[lighting.override ?? "auto"];
   $("camTag").textContent = cameraMode === "tv" ? "Trackside" : cameraMode[0].toUpperCase() + cameraMode.slice(1);
   $("gearTag").textContent = input.gearAuto ? "Automatic" : "Manual";
+  document.body.classList.toggle("gear-auto", input.gearAuto);
   $("gridBest").textContent = bestMs == null ? "—" : fmtMs(bestMs);
+  const hasRival = Boolean(sessionGhost && sessionGhostName);
+  $("rivalLine").hidden = !hasRival;
+  if (hasRival) {
+    $("rivalName").textContent = sessionGhostRank ? `P${sessionGhostRank} ${sessionGhostName}` : sessionGhostName;
+  }
   $("ownGhost").hidden = !sessionGhost;
   $("watchBest").hidden = $("watchRecord").hidden = !pace.best;
   $("speaker").setAttribute("href", audio.muted ? "#muted" : "#sound");
   $("mute").setAttribute("aria-label", audio.muted ? "Enable sound" : "Mute sound");
+  $("mute").setAttribute("aria-pressed", String(audio.muted));
+  syncArmedBoardRow?.();
 }
 function boardView(visible) {
   $("board").hidden = !visible;
@@ -451,7 +547,7 @@ function boardView(visible) {
 }
 function cycleCamera() {
   cameraMode = CAMERA_SEATS[(CAMERA_SEATS.indexOf(cameraMode) + 1) % CAMERA_SEATS.length];
-  if (!viewer) localStorage.setItem("sttr-seat", cameraMode);
+  if (!viewer) storageSet("sttr-seat", cameraMode);
   snapCamera = true;
   syncOptions();
   snapLens = true;
@@ -461,7 +557,7 @@ function cycleLight() {
   if (wet) return setStatus("Rain session · Select Dry on the grid to change lighting");
   lighting.cycle();
   if (lighting.override === "wet") lighting.cycle();
-  localStorage.setItem("sttr-condition", lighting.override ?? "auto");
+  storageSet("sttr-condition", lighting.override ?? "auto");
   syncOptions();
   if (started) setStatus("Lighting · " + $("envTag").textContent);
 }
@@ -473,16 +569,17 @@ function mute() {
 }
 function toggleTelemetry() {
   $("showTelemetry").checked = telemetry.toggle();
-  localStorage.setItem("sttr-telemetry", String(telemetry.visible));
+  storageSet("sttr-telemetry", String(telemetry.visible));
   setStatus(telemetry.visible ? "Telemetry on" : "Telemetry off");
 }
 // Keep instruments compact on a first run. Recording continues even when
 // the detailed tire and control plots are hidden.
-if (localStorage.getItem("sttr-telemetry") !== "true") telemetry.toggle();
+if (storageGet("sttr-telemetry") !== "true") telemetry.toggle();
 $("showTelemetry").checked = telemetry.visible;
 $("showTelemetry").onchange = toggleTelemetry;
 function holdSession() {
   hold = true;
+  behavior.onPauseStart(performance.now());
   input.releaseControls();
   ffb?.neutral();
   if (audio.ctx?.state === "running") audio.ctx.suspend().catch(() => {});
@@ -493,6 +590,7 @@ function releaseSession() {
   if (config.open || menu.open || turnsDialog.open || $("circuits").open) return;
   hold = false;
   last = performance.now();
+  behavior.onPauseEnd(last);
   // holdSession already cleared held keys. Dialog close fires asynchronously,
   // so a new press after dismissal can already be waiting for the next tick.
   input.resetSmoothing();
@@ -529,27 +627,34 @@ function showMenu(reason = "Paused", message = "") {
   $("sessionClock").querySelector("time").textContent = fmtMs(Math.round(ticks.length * DT_MS));
   $("result").replaceChildren();
   $("response").textContent = message;
+  $("response").className = "";
+  $("response").title = "";
   menu.showModal();
 }
 function leaveTrack() {
   replayId++;
-  resetRun({ grid: true });
+  safeReset({ grid: true });
   boardView(false);
   syncOptions();
 }
 function startFirstRun() {
   if (graphicsLost || started || config.open || menu.open) return;
   audio.start();
-  resetRun({ countdownMs: 3000 });
+  safeReset({ countdownMs: 3000 });
 }
 $("boardTab").onclick = () => boardView(true);
 $("trialTab").onclick = () => boardView(false);
-$("ownGhost").onclick = () => {
+function clearRivalGhost() {
   replayId++;
-  sessionGhost = sessionGhostName = sessionGhostRank = null;
+  sessionGhost = sessionGhostName = sessionGhostRank = sessionGhostPubkey = null;
   boardView(false);
   syncOptions();
-};
+}
+$("ownGhost").onclick = clearRivalGhost;
+$("clearRival").onclick = clearRivalGhost;
+for (const btn of document.querySelectorAll("#quickBar button")) {
+  btn.addEventListener("click", () => btn.blur());
+}
 $("prev").onclick = () => { turnGrid(-1); };
 $("nextAngle").onclick = () => { turnGrid(1); };
 $("btnCam").onclick = $("raceCam").onclick = cycleCamera;
@@ -571,13 +676,21 @@ menu.addEventListener("cancel", e => {
 });
 menu.addEventListener("close", () => { if (!viewer && !preparing) releaseSession(); });
 addEventListener("blur", () => {
+  behavior.onFocusLoss();
   input.releaseControls();
   if (viewer) viewer.recording.tape.playing = false;
   else if (started && !frozen) showMenu();
 });
 addEventListener("pagehide", () => ffb?.neutral());
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) ffb?.release();
+  if (document.hidden) {
+    behavior.onFocusLoss();
+    ffb?.release();
+    audio.ctx?.suspend?.().catch(() => {});
+    if (started && !frozen && !viewer) showMenu();
+  } else if ((viewer && !config.open) || (!hold && started)) {
+    audio.start();
+  }
 });
 const toggleView = () => document.body.classList.toggle("cleanView");
 $("cleanReplay").onclick = toggleView;
@@ -631,9 +744,9 @@ addEventListener("keydown", e => {
     if (e.code === "KeyR") restartSession();
   }
 });
-const seat = localStorage.getItem("sttr-seat");
+const seat = storageGet("sttr-seat");
 if (CAMERA_SEATS.includes(seat)) cameraMode = seat;
-const light = localStorage.getItem("sttr-condition");
+const light = storageGet("sttr-condition");
 if (wet) lighting.override = "wet";
 else if (light !== "wet" && Object.hasOwn(lightNames, light)) lighting.override = light === "auto" ? null : light;
 if (practice && sim.e.sim_set_wetness) {
@@ -655,8 +768,7 @@ const guide = describeTrack(track, trackHash, practice);
 const sessionContext = [...$("trackName").children].map(node => node.textContent).join(" ") +
   "  ·  " + (wet ? "Wet" : "Dry") + "  ·  " + $("distance").textContent;
 const cueAt = practice && guide.turns.length ? cornerPlan(track, guide, wet) : null;
-function updateCue(id, label) {
-  const element = $(id);
+function updateCue(element, label) {
   if (element.textContent !== label) element.textContent = label;
 }
 const turnRecords = practice ? new TurnRecords(eventKey, guide.turns.length) : null;
@@ -702,12 +814,30 @@ if (practice) {
 // The replay transport owns its own WASM recording. Live state, telemetry,
 // lap timer and race controls stay untouched while the camera reviews a lap.
 let viewer = null, preparing = null, lastLog = null;
+let lastTimingBottom = -1;
+syncTimingBottom = () => {
+  if (!started || viewer || !timingEl) return;
+  const rect = timingEl.getBoundingClientRect();
+  if (!rect.height) return;
+  const next = Math.ceil(rect.bottom) + 10;
+  if (next !== lastTimingBottom) {
+    lastTimingBottom = next;
+    raceEl.style.setProperty("--timing-bottom", next + "px");
+  }
+};
+if (typeof ResizeObserver !== "undefined" && timingEl) {
+  new ResizeObserver(syncTimingBottom).observe(timingEl);
+}
 const controls = reviewControls(track, guide, {
   seek() {
+    if (!document.hidden) audio.start();
     audio.resetMotion();
     snapCamera = snapLens = true;
     effects.reset();
     last = performance.now();
+  },
+  toggle() {
+    if (!document.hidden) audio.start();
   },
   camera: cycleCamera,
   race: () => exitReplay(true),
@@ -725,7 +855,7 @@ function exitReplay(race) {
   photo.close();
   document.body.classList.remove("cleanView");
   if (!viewer) return;
-  const { recording, title, fromMenu, seat } = viewer;
+  const { recording, title, fromMenu, seat, rival } = viewer;
   viewer = null;
   controls.hide();
   document.body.classList.remove("reviewing");
@@ -737,11 +867,12 @@ function exitReplay(race) {
   if (race) {
     const { tape, ...reference } = recording;
     sessionGhost = title === "Personal best" ? null : reference;
-    sessionGhostName = sessionGhost ? title : null;
-    sessionGhostRank = null;
+    sessionGhostName = sessionGhost ? (rival?.name ?? title) : null;
+    sessionGhostRank = sessionGhost ? (rival?.rank ?? null) : null;
+    sessionGhostPubkey = sessionGhost ? (rival?.pubkey ?? null) : null;
     boardView(false);
     releaseSession();
-    resetRun({ countdownMs: 3000 });
+    safeReset({ countdownMs: 3000 });
   } else if (fromMenu) {
     holdSession();
     menu.showModal();
@@ -754,26 +885,33 @@ function exitReplay(race) {
 $("cancelReplay").onclick = () => preparing?.abort();
 $("preparing").addEventListener("cancel", e => { e.preventDefault(); preparing?.abort(); });
 let guideRecording = null; // One validated tape, scoped to this track, surface and WASM build.
-async function watch(source, start = 0, { pick = false, pinned = -1 } = {}) {
+async function watch(source, start = 0, { pick = false, pinned = -1, rival = null } = {}) {
   if (viewer || preparing || config.open) return;
   ++replayId;
   const fromMenu = menu.open;
-  const title = source === "guide" ? "Guide lap" : source === "best" ? "Personal best" : "Last lap";
-  const log = lastLog;
+  const rivalTitle = rival ? (rival.rank ? `P${rival.rank} ${rival.entry.name}` : rival.entry.name) : "Rival lap";
+  const title = source === "guide" ? "Guide lap" : source === "best" ? "Personal best" : source === "rival" ? rivalTitle : "Last lap";
+  let log = lastLog;
   const task = preparing = new AbortController();
   const signal = task.signal;
   holdSession();
-  $("preparingTitle").textContent = source === "guide" ? "Driving guide lap" : "Preparing replay";
+  $("preparingTitle").textContent = source === "guide" ? "Driving guide lap" : source === "rival" ? "Downloading replay" : "Preparing replay";
   $("replayProgress").value = 0;
   $("preparing").showModal();
   try {
+    if (source === "rival") {
+      log = await fetchReplay(rival.entry.pubkey.slice(0, 16));
+      signal.throwIfAborted();
+      $("preparingTitle").textContent = "Preparing replay";
+    }
     const guideMode = source === "guide";
     const best = source === "best" && pace.best ? {
       ticks:pace.best.ticks, lapTicks:pace.best.lapTicks, finalHash:pace.best.finalHash,
     } : null;
     const recording = (guideMode && guideRecording) || await prepareRecording({
-      source, module: Sim.module, trackBuffer: trackBuf, practice, wet, best,
-      log: source === "last" ? log : null,
+      source: source === "rival" ? "last" : source,
+      module: Sim.module, trackBuffer: trackBuf, practice, wet, best,
+      log: source === "last" || source === "rival" ? log : null,
     }, progress => {
       if (guideMode && progress >= .5) $("preparingTitle").textContent = "Checking replay";
       $("replayProgress").value = progress;
@@ -787,14 +925,15 @@ async function watch(source, start = 0, { pick = false, pinned = -1 } = {}) {
       return;
     }
     if (turnsDialog.open) turnsDialog.close();
-    viewer = { recording, title, fromMenu, seat: cameraMode };
+    const rivalMeta = rival ? { name: rival.entry.name, rank: rival.rank ?? null, pubkey: rival.entry.pubkey } : null;
+    viewer = { recording, title, fromMenu, seat: cameraMode, rival: rivalMeta };
     $("preparing").close();
     if (fromMenu) menu.close();
     document.body.classList.add("reviewing", "racing");
     camera.clearViewOffset();
     controls.open(recording, title, start, pinned);
     if (document.hidden) recording.tape.playing = false;
-    audio.start();
+    else audio.start();
     setStatus("");
   } catch (err) {
     if (!signal.aborted) {
@@ -873,7 +1012,7 @@ async function startCorner(exercise) {
 
 function restartSession() {
   if (drill) startCorner(drill);
-  else resetRun();
+  else safeReset();
 }
 
 function endCorner(result) {
@@ -958,7 +1097,7 @@ const range = $("wheelRange");
 range.value = String(input.steerSettings.range);
 function explainRange() {
   const deg = Number(range.value);
-  $("rangeHint").textContent = deg === 0 ? "Uses steer feel above. Choose your base’s actual rotation to match the AR-01."
+  $("rangeHint").textContent = deg === 0 ? "Uses Sensitivity above. Choose your base’s actual rotation to match the AR-01."
     : deg >= 2 * RIM_LOCK_DEG ? "1:1 up to 390° each way. Rotation beyond this has no effect."
     : "Short range scaled to reach full AR-01 lock. Wheel sensitivity is automatic.";
 }
@@ -1027,7 +1166,7 @@ if ($("postFx")) {
   $("postFx").checked = postFxEnabled;
   $("postFx").addEventListener("change", () => {
     postFxEnabled = $("postFx").checked;
-    localStorage.setItem("sttr-postfx", String(postFxEnabled));
+    storageSet("sttr-postfx", String(postFxEnabled));
   });
 }
 
@@ -1059,8 +1198,11 @@ $("sendDiag").addEventListener("click", async () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify(payload),
     });
-    const { key } = await r.json();
-    $("calMsg").textContent = `Diagnostics sent (${key})`;
+    let body = null;
+    try { body = await r.json(); } catch {}
+    if (!r.ok) throw new Error(body?.error || `HTTP ${r.status}`);
+    if (!body?.key) throw new Error("unexpected response");
+    $("calMsg").textContent = `Diagnostics sent (${body.key})`;
   } catch (err) {
     $("calMsg").textContent = `diag send failed: ${err.message}`;
   }
@@ -1111,7 +1253,7 @@ $("ffbConnect").addEventListener("click", async () => {
     ffb = await FanatecFFB.connect();
     syncForceSettings();
     // Same open connection also feeds the input binder (raw HID axes).
-    await registerHidDevice(ffb.device);
+    await registerHidDevice(ffb.device, { allowMock: practice });
     $("ffbConnect").textContent = "Disconnect wheel";
     $("ffbMsg").textContent = `${ffb.device.productName || "Fanatec base"} connected. Check steering under Wheel & pedals.`;
   } catch (err) {
@@ -1122,20 +1264,46 @@ $("ffbConnect").addEventListener("click", async () => {
     syncKeyboardMode();
   }
 });
-function syncForceSettings() {
-  const gain = Number($("ffbGain").value);
-  const maxNm = Number($("ffbScale").value);
+const FFB_KEY = "sttr-ffb-v1";
+function loadForceSettings() {
+  let saved = null;
+  try { saved = JSON.parse(storageGet(FFB_KEY)); } catch {}
+  const gain = Number.isFinite(saved?.gain) && saved.gain >= 0 && saved.gain <= 1.5 ? saved.gain : 0.3;
+  const maxNm = Number.isFinite(saved?.maxNm) && saved.maxNm >= 18 && saved.maxNm <= 50 ? Math.round(saved.maxNm) : 18;
+  const invert = typeof saved?.invert === "boolean" ? saved.invert : false;
+  $("ffbGain").value = String(gain);
+  $("ffbScale").value = String(maxNm);
+  $("ffbInvert").checked = invert;
+}
+function syncForceSettings(persist = true) {
+  const rawGain = Number($("ffbGain").value);
+  const rawMax = Number($("ffbScale").value);
+  const gain = Number.isFinite(rawGain) ? Math.max(0, Math.min(1.5, rawGain)) : 0.3;
+  const maxNm = Number.isFinite(rawMax) ? Math.max(18, Math.min(50, Math.round(rawMax))) : 18;
+  const invert = $("ffbInvert").checked;
   $("gainPct").value = Math.round(100 * gain) + "%";
   $("scaleNm").value = maxNm + " N·m";
+  if (persist) storageSet(FFB_KEY, JSON.stringify({ gain, maxNm, invert }));
   if (!ffb) return;
   ffb.gain = gain;
   ffb.maxNm = maxNm;
-  ffb.invert = $("ffbInvert").checked;
+  ffb.invert = invert;
   ffb.release();
 }
-$("ffbGain").addEventListener("input", syncForceSettings);
-$("ffbScale").addEventListener("input", syncForceSettings);
-$("ffbInvert").addEventListener("change", syncForceSettings);
+loadForceSettings();
+syncForceSettings(false);
+if (!FanatecFFB.supported()) {
+  $("ffbMsg").textContent = "Requires WebHID in Chrome or Edge.";
+}
+$("ffbZero")?.addEventListener("click", () => {
+  $("ffbGain").value = "0";
+  syncForceSettings();
+  ffb?.neutral();
+  if (ffb) $("ffbMsg").textContent = "Force zeroed (gain 0%).";
+});
+$("ffbGain").addEventListener("input", () => syncForceSettings());
+$("ffbScale").addEventListener("input", () => syncForceSettings());
+$("ffbInvert").addEventListener("change", () => syncForceSettings());
 
 // ---------------------------------------------------------------- leaderboard
 // Full fetched board kept in memory; rendered as top-5 plus a 3-row window
@@ -1149,31 +1317,49 @@ let myKeyHex = null;     // this client's pubkey, lowercase hex (matches entry.p
 // myPubkeyHex ships with lap.js; if an older copy lacks the export, derive the
 // same identity locally (same localStorage seed, same vendored ed25519).
 const myPubkeyHex = lapApi.myPubkeyHex ?? (async () => {
-  const seedHex = localStorage.getItem("sttr-ed25519-seed");
-  if (!seedHex) return null;
+  const seedHex = storageGet("sttr-ed25519-seed");
+  if (!seedHex || !/^[0-9a-f]{64}$/i.test(seedHex)) return null;
   const ed = await import("../vendor/ed25519.js");
   const pub = await ed.getPublicKeyAsync(new Uint8Array(seedHex.match(/../g).map((h) => parseInt(h, 16))));
   return [...pub].map((b) => b.toString(16).padStart(2, "0")).join("");
 });
 
-const sanitizeName = (s) => String(s).replace(/[<>&]/g, "");
+const sanitizeName = (s) => String(s).replace(/[<>&"']/g, "");
 
 /** Player's best lap in ms: this session's, else the stored PB ghost's. */
 function playerBestMs() {
   return bestMs;
 }
 
+function trustBadge(trust) {
+  if (trust === "verified") return `<span class="trust verified" title="Verified live session &amp; telemetry" aria-label="Verified">✓</span>`;
+  if (trust === "legacy") return `<span class="trust legacy" title="Legacy client (no live session proof)" aria-label="Legacy client">LEG</span>`;
+  if (trust === "flagged") return `<span class="trust flagged" title="Flagged for review" aria-label="Flagged for review">!</span>`;
+  return "";
+}
+
 /** One board row (i = index into boardEntries; rank = i + 1). */
 function boardRow(e, i, isYou) {
+  const safeName = sanitizeName(e.name);
+  const armed = Boolean(sessionGhost && sessionGhostPubkey && e.pubkey === sessionGhostPubkey);
+  const cls = [isYou ? "you" : "", armed ? "armed" : ""].filter(Boolean).join(" ");
   const time = i === 0
     ? `<span class="t accent">${fmtMs(e.ms)}</span>`
     : `<span class="t" title="${fmtMs(e.ms)}">+${((e.ms - boardEntries[0].ms) / 1000).toFixed(3)}</span>`;
-  return `<li data-i="${i}"${isYou ? ' class="you"' : ""}>` +
-    `<span class="rank">${i + 1}</span>${time} ${sanitizeName(e.name)}` +
-    `<button class="race" title="race this lap as a ghost">▶</button></li>`;
+  return `<li data-i="${i}"${cls ? ` class="${cls}"` : ""}>` +
+    `<span class="rank">${i + 1}</span>${time}<span class="driver"><span class="driverName" title="${safeName}">${safeName}</span>${trustBadge(e.trust)}</span>` +
+    `<button class="watchEntry" title="Watch this lap in replay viewer" aria-label="Watch ${safeName}'s replay">Watch</button>` +
+    `<button class="race" title="Race this lap as a ghost" aria-label="Race ${safeName}'s ghost">▶</button></li>`;
 }
 
-async function refreshBoard() {
+syncArmedBoardRow = () => {
+  for (const li of $("entries").querySelectorAll("li[data-i]")) {
+    const entry = boardEntries[Number(li.dataset.i)];
+    li.classList.toggle("armed", Boolean(entry && sessionGhost && sessionGhostPubkey && entry.pubkey === sessionGhostPubkey));
+  }
+};
+
+async function refreshBoard(fresh = false) {
   if (practice) {
     $("board").querySelector(".caps").textContent = "Local records";
     resetEl.hidden = true;
@@ -1200,7 +1386,7 @@ async function refreshBoard() {
     return;
   }
   try {
-    boardEntries = await fetchLeaderboard(); // keep everything the API returns
+    boardEntries = await fetchLeaderboard({ fresh }); // keep everything the API returns
     if (myKeyHex === null) myKeyHex = await myPubkeyHex().catch(() => null);
     const myIdx = myKeyHex ? boardEntries.findIndex((e) => e.pubkey === myKeyHex) : -1;
     let rows;
@@ -1231,10 +1417,19 @@ async function refreshBoard() {
     $("entries").innerHTML = `<li class="sub">leaderboard unavailable</li>`;
   }
 }
-// Whole row races that ghost (the ▶ button's click bubbles to the row too).
+// Row races that ghost; secondary Watch button opens it in the replay viewer.
 $("entries").addEventListener("click", (e) => {
   const li = e.target.closest("li[data-i]");
-  if (li) { audio.start(); raceReplay(boardEntries[Number(li.dataset.i)], Number(li.dataset.i) + 1); }
+  if (!li) return;
+  const idx = Number(li.dataset.i);
+  const entry = boardEntries[idx];
+  if (!entry) return;
+  audio.start();
+  if (e.target.closest("button.watchEntry")) {
+    watch("rival", 0, { rival: { entry, rank: idx + 1 } });
+  } else {
+    raceReplay(entry, idx + 1);
+  }
 });
 
 // Sector small multiples: one thin bar per sector, width proportional to the
@@ -1244,7 +1439,7 @@ $("entries").addEventListener("click", (e) => {
 const sectorCount = track.checkpoints.length + 1;
 let sectorBests = [];
 try {
-  const saved = JSON.parse(localStorage.getItem(SECT_KEY) ?? "[]");
+  const saved = JSON.parse(storageGet(SECT_KEY) ?? "[]");
   if (Array.isArray(saved) && saved.length === sectorCount &&
       saved.every(t => Number.isInteger(t) && t > 0 && t < pace.limit)) sectorBests = saved;
 } catch { /* Ignore corrupt and pre-fix sector records. */ }
@@ -1347,6 +1542,11 @@ function renderTarget() {
 const resetEl = document.createElement("div");
 resetEl.className = "reset";
 document.querySelector("#board .caps").insertAdjacentElement("afterend", resetEl);
+sessionStatusEl = document.createElement("div");
+sessionStatusEl.id = "sessionStatus";
+sessionStatusEl.className = "sessionStatus";
+resetEl.insertAdjacentElement("afterend", sessionStatusEl);
+renderSessionStatus();
 function nextMondayUtc(now = new Date()) {
   const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
   d.setUTCDate(d.getUTCDate() + ((8 - d.getUTCDay()) % 7 || 7));
@@ -1362,7 +1562,87 @@ function updateResetLabel() {
 updateResetLabel();
 updateOpt();
 refreshBoard();
-if (!practice) setInterval(() => { updateResetLabel(); refreshBoard(); }, 60_000);
+if (!practice) setInterval(() => { updateResetLabel(); refreshBoard(); sessionMgr.refresh(); }, 60_000);
+
+const REJECTION_DETAIL_MAP = {
+  no_session_proof: "Live session proof was missing (offline at lap start) — return to the grid to reconnect and drive a fresh lap.",
+  session_expired: "Session expired — start a fresh lap from the grid to reconnect.",
+  session_event_mismatch: "Circuit updated — reload the page to load this week's track.",
+  session_token_reused: "Session already used — start a fresh lap from the grid.",
+  invalid_session_mac: "Session proof invalid — reload and drive a fresh lap.",
+  behavior_log_hash_mismatch: "Telemetry did not match lap recording — reload and retry.",
+  behavior_bad_signature: "Telemetry signature invalid — reload and retry.",
+  behavior_session_mismatch: "Session changed mid-lap — start a fresh lap from the grid.",
+  behavior_too_large: "Telemetry proof exceeded size limit — reload and drive a fresh lap.",
+  behavior_sig_malformed: "Telemetry signature was malformed — reload and drive a fresh lap.",
+  behavior_schema_invalid: "Telemetry proof format was invalid — reload the page to update your client.",
+  incomplete_behavior_envelope: "Incomplete telemetry proof — reload and retry.",
+  timescale_manipulation: "Unusual clock speed detected — keep the browser tab active while driving.",
+  synthetic_dom_events: "Synthetic input events detected — drive with physical keyboard, pad or wheel.",
+  synthetic_frame_clock: "Non-standard display clock detected — drive in a standard browser tab.",
+  subhuman_key_dwell: "Macro or sub-human key timing detected — disable input macros.",
+  telemetry_log_mismatch: "Input telemetry mismatch — reload and drive a fresh lap.",
+  replay_clone: "Inputs matched an existing leaderboard lap — drive your own lap.",
+  flat_runs: "Steering stayed abnormally flat — drive directly without macros or frozen virtual axes.",
+  spline_smooth: "Steering curve looked synthetically smooth — disable steering scripts or smoothing macros.",
+  value_grid: "Steering used too few distinct steps — disable macro step tables or re-calibrate your device.",
+  no_sensor_noise: "Missing natural steering sensor variation — drive with physical controls instead of scripted input.",
+  inhuman_slew: "Instantaneous full-lock steering snaps detected — disable steering macros or scripts.",
+  pedal_staircase: "Throttle or brake held in artificial stepped plateaus — disable pedal macros.",
+  sync_macro: "Simultaneous steering and pedal snaps detected — disable synchronized input macros.",
+  pwm_micro_pulse: "Rapid macro pulsing detected — disable throttle/brake macros.",
+  hf_bot_oscillation: "Automated steering oscillation detected — disable steering scripts.",
+  shift_bot_spam: "Automated shift spam detected — use standard manual or auto shifting.",
+  synthetic_dither: "Synthetic input noise detected — use genuine driver controls.",
+  session_clock_impossible: "Lap submitted faster than real time — drive live in one session.",
+};
+
+const FLAG_LABELS = {
+  no_session_proof: "no live session",
+  flat_runs: "flat steering",
+  spline_smooth: "smooth steering",
+  value_grid: "stepped steering",
+  no_sensor_noise: "low sensor variation",
+  inhuman_slew: "rapid steering snap",
+  pedal_staircase: "stepped pedals",
+  sync_macro: "synced snaps",
+  pwm_micro_pulse: "rapid pulsing",
+  hf_bot_oscillation: "steering oscillation",
+  shift_bot_spam: "rapid shifts",
+  synthetic_dither: "synthetic noise",
+  replay_clone: "similar line",
+  timescale_manipulation: "clock drift",
+  synthetic_dom_events: "untrusted events",
+  synthetic_frame_clock: "irregular frame clock",
+  subhuman_key_dwell: "ultra-short key taps",
+  telemetry_log_mismatch: "telemetry mismatch",
+  session_clock_impossible: "session timing",
+};
+
+function formatRejection(reason, detail = "") {
+  const d = String(detail || "");
+  const tokens = d.split(",").map((t) => t.trim()).filter(Boolean);
+  const withGhostNote = (msg) => (/pb ghost/i.test(msg) ? msg : `${msg} Your local PB ghost is still saved.`);
+  if (tokens.includes("no_session_proof")) {
+    return withGhostNote(`Rejected · ${REJECTION_DETAIL_MAP.no_session_proof}`);
+  }
+  const matched = tokens.find((t) => Object.hasOwn(REJECTION_DETAIL_MAP, t));
+  if (matched) return withGhostNote(`Rejected · ${REJECTION_DETAIL_MAP[matched]}`);
+  const reasonMap = {
+    track_mismatch: "Circuit updated — reload the page for this week's track.",
+    replay_mismatch: "Physics version changed — reload the page to sync the simulator.",
+    bad_signature: "Driver key signature failed — reload and try another lap.",
+    telemetry_tampered: "Session or telemetry proof failed — reload and drive a fresh lap.",
+    session_expired: "Session expired — start a fresh lap from the grid to reconnect.",
+    session_token_reused: "Session already used — start a fresh lap from the grid.",
+    heuristics_failed: "Input verification flagged anomalous patterns — disable macros/scripts and retry.",
+    log_malformed: "Lap recording was incomplete — start a fresh lap from the grid.",
+    too_large: "Lap recording exceeded size limit — complete a faster clean lap.",
+    internal: "Referee error — your PB ghost is saved locally; try submitting again.",
+  };
+  if (Object.hasOwn(reasonMap, reason)) return withGhostNote(`Rejected · ${reasonMap[reason]}`);
+  return withGhostNote(`Rejected · ${reason || "unknown"}${d ? ` (${d})` : ""}`);
+}
 
 async function onLapComplete() {
   frozen = true;
@@ -1380,6 +1660,10 @@ async function onLapComplete() {
   const lapId = runId;
   const driver = $("name").value.trim() || "anon";
   const log = lastLog = buildLapLog(track.bytes, ticks, sim.stateHash(), lapTicks);
+  const activeSession = !practice ? sessionMgr.consume() : null;
+  const submissionProof = !practice
+    ? { sessionToken: activeSession?.token, behavior: behavior.finalize(log, lapTicks, performance.now()) }
+    : null;
   lastMs = Math.round(lapTicks * DT_MS);
   const isPB = bestMs === null || lastMs < bestMs;
   if (isPB) bestMs = lastMs;
@@ -1387,8 +1671,7 @@ async function onLapComplete() {
   const prior = sectorBests;
   renderSectors(sectors);
   sectorBests = sectors.map((t, i) => Math.min(t, prior[i] ?? Infinity));
-  try { localStorage.setItem(SECT_KEY, JSON.stringify(sectorBests)); }
-  catch { /* Keep the current session's records even if storage is full. */ }
+  storageSet(SECT_KEY, JSON.stringify(sectorBests));
   updateOpt();
   syncOptions();
   showMenu("Lap complete", practice ? "Saving practice lap…" : "Validating lap…");
@@ -1397,8 +1680,12 @@ async function onLapComplete() {
   $("result").append(lapGraph(lapTrace, ghost?.graph, sessionGhostName || "Previous best",
     guide, track.checkpoints, speedUnit.textContent));
   if (ghost?.graph) opportunities(lapTrace, ghost.graph, guide, tick => watch("last", tick));
-  const report = message => {
-    if (runId === lapId) $("response").textContent = message;
+  const report = (message, cls = "", title = "") => {
+    if (runId !== lapId) return;
+    const el = $("response");
+    el.textContent = message;
+    el.className = cls;
+    el.title = title;
   };
   // Capture timing and log before yielding. A restart or return to the grid
   // during validation must never change the data sent or overwrite a new run.
@@ -1406,23 +1693,47 @@ async function onLapComplete() {
   syncOptions();
   if (practice) {
     report(persisted ? (isPB ? "Ghost saved on this device." : "Your faster ghost is still selected.")
-      : "Ghost could not be saved to browser storage.");
+      : "Ghost could not be saved to browser storage.", persisted ? "ok" : "warn");
+    refreshBoard();
+    return;
+  }
+  if (runTainted) {
+    report("Local debug/override run — not submitted to the leaderboard.", "warn");
     refreshBoard();
     return;
   }
   try {
-    const result = await submitLap(log, driver, stage => report("Referee · " + stage));
+    const result = await submitLap(log, driver, stage => report("Referee · " + stage), submissionProof);
     if (result.status === "accepted") {
-      report(`Accepted · World rank #${result.rank}${tier ? " · " + tier : ""}`);
+      let trustTag = "";
+      let trustTitle = "";
+      if (result.trust === "verified") {
+        trustTag = " · Verified";
+      } else if (result.trust === "flagged") {
+        const flags = Array.isArray(result.flags) ? result.flags.filter(Boolean) : [];
+        if (flags.length) {
+          const summary = flags.map((f) => FLAG_LABELS[f] || f.replace(/_/g, " ")).join(", ");
+          trustTag = ` · Flagged for review (${summary})`;
+          trustTitle = flags.map((f) => (REJECTION_DETAIL_MAP[f] ? `${f} — ${REJECTION_DETAIL_MAP[f]}` : f)).join("\n");
+        } else {
+          trustTag = " · Flagged for review";
+        }
+      } else if (result.trust === "legacy") {
+        trustTag = " · Legacy (no live session)";
+      } else if (submissionProof?.sessionToken) {
+        trustTag = " · Verified";
+      }
+      report(`Accepted · World rank #${result.rank}${tier ? " · " + tier : ""}${trustTag}`,
+        result.trust === "flagged" ? "warn" : "ok", trustTitle);
     } else if (result.status === "pending") {
-      report("Queued for validation. Check the standings in 30 minutes.");
+      report("Queued for validation. Check the standings in 30 minutes.", "warn");
     } else {
-      report(`Rejected · ${result.reason}${result.detail ? " (" + result.detail + ")" : ""}`);
+      report(formatRejection(result.reason, result.detail), "bad", result.detail ? String(result.detail) : "");
     }
   } catch (err) {
-    report("Submission failed · " + err.message);
+    report("Submission failed · " + err.message, "bad");
   }
-  refreshBoard();
+  refreshBoard(true);
 }
 
 // ---------------------------------------------------------------- main loop
@@ -1433,6 +1744,63 @@ const _wheelSteer = new Float32Array(4);
 const _wheelLocals = [
   new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(),
 ];
+const _carMinimapPos = [0, 0, 0];
+const _ghostMinimapPos = [0, 0, 0];
+const _effectsParams = {
+  state: null, carGroup: car, wheelMeshes, camera, dtSec: 0,
+  brake: 0, throttle: 0, gear: 1, offTrack: false, wetness: 0, sim: null, frozen: true,
+};
+const _carTelParams = {
+  renderer, scene, sim: null, wheels: null, wheelSteer: _wheelSteer,
+  steerAngle: 0, virtualWheel: true, rimAngle: 0, rpm: 900,
+  brake: 0, throttle: 0, speed: 0, gear: 1, wetness: 0, timeSec: 0,
+  unit: "km/h", cameraMode: "chase", backfire: 0,
+};
+const _postFxParams = {
+  exposure: 1, capture: false, focusDistance: 10, aperture: 0,
+  bloomStrength: 0.4, bloomThreshold: 1.05, speedNorm: 0, wetness: 0, timeSec: 0, cockpit: false,
+};
+let prevPadStart = false, prevPadView = false, prevPadY = false;
+function pollGamepadUI() {
+  if (config.open || input.kbAssist.keyboardOnly || graphicsLost || preparing || turnsDialog.open || $("circuits").open) {
+    prevPadStart = prevPadView = prevPadY = false;
+    return;
+  }
+  const pads = input.gamepads();
+  let std = null;
+  for (let i = 0; i < pads.length; i++) {
+    if (pads[i].mapping === "standard") { std = pads[i]; break; }
+  }
+  if (!std) {
+    prevPadStart = prevPadView = prevPadY = false;
+    return;
+  }
+  const startDown = !!std.buttons[9]?.pressed;
+  const viewDown = !!std.buttons[8]?.pressed;
+  const yDown = !!std.buttons[3]?.pressed;
+  const startEdge = startDown && !prevPadStart;
+  const viewEdge = viewDown && !prevPadView;
+  const yEdge = yDown && !prevPadY;
+  prevPadStart = startDown;
+  prevPadView = viewDown;
+  prevPadY = yDown;
+
+  if (startEdge) {
+    if (viewer) {
+      if (photo.active) photo.close();
+      else exitReplay(false);
+    } else if (menu.open) {
+      if (frozen) leaveTrack();
+      else menu.close();
+    } else if (started) {
+      showMenu();
+    }
+  } else if (viewEdge) {
+    if (!viewer && (started || menu.open)) restartSession();
+  } else if (yEdge) {
+    if (!photo.active && !menu.open) cycleCamera();
+  }
+}
 let snapLens = true;
 let fov = 62; // per-seat FOV, smoothed toward its target each frame
 
@@ -1514,7 +1882,13 @@ function advance(dtMs, frameEndMs = Infinity) {
   if (countdownMs > 0) {
     // Skip-on-input: an eager driver cuts the theater short. Pure client-side
     // presentation — the lap still starts at tick 0 from rest.
-    const raw = inputOverride ? inputOverride(curr) : input.sample(dtMs / 1000, curr);
+    let raw;
+    if (inputOverride) {
+      runTainted = true;
+      raw = inputOverride(curr);
+    } else {
+      raw = input.sample(dtMs / 1000, curr);
+    }
     if (!drill && (raw.throttle >= 0.5 || Math.abs(raw.steer) > 0.5)) countdownMs = Math.min(countdownMs, 1);
     countdownMs -= dtMs;
     const n = Math.ceil(countdownMs / 1000);
@@ -1546,9 +1920,20 @@ function advance(dtMs, frameEndMs = Infinity) {
   // Recover a dropped render frame without dropping 400 Hz inputs. A long
   // suspension contributes at most 100 ticks, plus any fractional remainder.
   acc += Math.min(250,Math.max(0,dtMs));
+  const ticksBefore = ticks.length;
   while (acc >= DT_MS) {
     acc -= DT_MS;
-    const raw = inputOverride ? inputOverride(curr) : input.sample(DT_MS / 1000, curr, frameEndMs - acc);
+    if (!drill && ticks.length === 0) {
+      const activeSession = !practice ? sessionMgr.snapshotForLap() : null;
+      behavior.beginLap(activeSession?.sid, performance.now());
+    }
+    let raw;
+    if (inputOverride) {
+      runTainted = true;
+      raw = inputOverride(curr);
+    } else {
+      raw = input.sample(DT_MS / 1000, curr, frameEndMs - acc);
+    }
     lastThrottle = raw.throttle;
     lastBrake = raw.brake;
     const q = quantize(raw,command);
@@ -1556,6 +1941,7 @@ function advance(dtMs, frameEndMs = Infinity) {
     const status = sim.step(q.steer, q.throttle, q.brake, q.flags);
     lastOffTrack = (status & STATUS.OFF_TRACK) !== 0;
     ticks.push(q);
+    if (!drill) behavior.recordTick(raw.source ?? "keyboard", raw.padTs ?? 0, q.steer);
     prev = curr;
     curr = sim.state();
     const rackNm = sim.ffbTorque();
@@ -1588,6 +1974,7 @@ function advance(dtMs, frameEndMs = Infinity) {
 
     // Sector boundaries: new checkpoint bits appearing.
     if (curr.checkpoints & ~prevCpMask) {
+      behavior.recordSector(ticks.length, performance.now());
       sectorTicks.push(ticks.length);
       prevCpMask = curr.checkpoints;
       const durations = sectorTicks.map((t, i) => t - (sectorTicks[i - 1] ?? 0));
@@ -1630,84 +2017,96 @@ function advance(dtMs, frameEndMs = Infinity) {
       break;
     }
     if (curr.pos[1] < fellOffY) {
-      resetRun();
+      safeReset();
       setStatus("off into the void — respawned at the start line", "bad");
       break;
     }
     // Rollover recovery: on its side/roof and stationary → respawn.
-    const [qx, , qz] = [curr.quat[0], curr.quat[1], curr.quat[2]];
+    const qx = curr.quat[0], qz = curr.quat[2];
     const upY = 1 - 2 * (qx * qx + qz * qz);
     rolloverTicks = upY < 0.35 && curr.speed < 1.0 ? rolloverTicks + 1 : 0;
     if (rolloverTicks > 800) { // 2 s
-      resetRun();
+      safeReset();
       setStatus("rolled over — respawned at the start line", "bad");
       break;
     }
   }
+  const stepped = ticks.length - ticksBefore;
+  if (!drill && stepped > 0) behavior.recordFrame(dtMs, stepped);
 }
 
 function poseGroup(group, prevS, currS, alpha) {
-  const lerp = (a, b) => a + (b - a) * alpha;
-  group.position.set(lerp(prevS.pos[0], currS.pos[0]), lerp(prevS.pos[1], currS.pos[1]), lerp(prevS.pos[2], currS.pos[2]));
-  tmpQa.set(...prevS.quat);
-  tmpQb.set(...currS.quat);
+  const pp = prevS.pos, cp = currS.pos;
+  group.position.set(lerp(pp[0], cp[0], alpha), lerp(pp[1], cp[1], alpha), lerp(pp[2], cp[2], alpha));
+  const pq = prevS.quat, cq = currS.quat;
+  tmpQa.set(pq[0], pq[1], pq[2], pq[3]);
+  tmpQb.set(cq[0], cq[1], cq[2], cq[3]);
   group.quaternion.slerpQuaternions(tmpQa, tmpQb, alpha);
   group.translateY(SHELL_Y);
 }
 
 function renderFrame(now) {
-  ensureCanvasSize(); // heal a 0×0 boot buffer / DPR change (see resize)
-  const dtMs = Math.max(0, Math.min(now - last, 250)); // monotonic + anti-spiral clamp
-  if (now > last) last = now;
-  if (viewer) {
-    const tape = viewer.recording.tape;
-    tape.advance(dtMs);
-    if (!photo.active) controls.reflect();
-    drawFrame(now, dtMs, tape, tape.prev, tape.curr, tape.alpha, tape.brake,
-      tape.throttle, tape.steer, tape.offTrack, true);
-    return;
-  }
-  input.tickCalibration();
-  if (!started && running() && !gridBlocked()) {
-    // Require a released pedal first so leaving the track never restarts a lap.
-    const raw = input.sample(dtMs / 1000, curr);
-    if (raw.throttle < 0.15) padReady = true;
-    if (padReady && raw.throttle > 0.5) startFirstRun();
-  }
-  advance(dtMs, last);
+  input.beginFrame();
+  try {
+    ensureCanvasSize(); // heal a 0×0 boot buffer / DPR change (see resize)
+    const dtMs = Math.max(0, Math.min(now - last, 250)); // monotonic + anti-spiral clamp
+    if (now > last) last = now;
+    pollGamepadUI();
+    if (viewer) {
+      const tape = viewer.recording.tape;
+      tape.advance(dtMs);
+      if (!photo.active) controls.reflect();
+      drawFrame(now, dtMs, tape, tape.prev, tape.curr, tape.alpha, tape.brake,
+        tape.throttle, tape.steer, tape.offTrack, true);
+      return;
+    }
+    input.tickCalibration();
+    if (!started && running() && !gridBlocked()) {
+      // Require a released pedal first so leaving the track never restarts a lap.
+      const raw = input.sample(dtMs / 1000, curr);
+      if (raw.throttle < 0.15) padReady = true;
+      if (padReady && raw.throttle > 0.5) startFirstRun();
+    }
+    advance(dtMs, last);
 
-  if (drill) {
-    const tape = drill.recording.tape;
-    ghostIdx = drill.start + ticks.length;
-    tape.playing = false;
-    tape.seek(ghostIdx + acc / DT_MS);
-    tape.advance(0);
-    ghostPrev = tape.prev;
-    ghostCurr = tape.curr;
+    if (drill) {
+      const tape = drill.recording.tape;
+      ghostIdx = drill.start + ticks.length;
+      tape.playing = false;
+      tape.seek(ghostIdx + acc / DT_MS);
+      tape.advance(0);
+      ghostPrev = tape.prev;
+      ghostCurr = tape.curr;
+    }
+    drawFrame(now, dtMs, sim, prev, curr, Math.min(acc / DT_MS, 1),
+      lastBrake, lastThrottle, lastSteer, lastOffTrack, started);
+  } finally {
+    input.endFrame();
   }
-  drawFrame(now, dtMs, sim, prev, curr, Math.min(acc / DT_MS, 1),
-    lastBrake, lastThrottle, lastSteer, lastOffTrack, started);
 }
 
 function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, lastSteer, lastOffTrack, started) {
-  const lerp = (a, b) => a + (b - a) * alpha;
   if (referenceLine) {
-    referenceLine.visible = !viewer && $("drivingLine").checked;
+    referenceLine.visible = !viewer && drivingLineEl.checked;
     if (referenceLine.visible) referenceLine.userData.showAhead(curr.lapProgress);
   }
   poseGroup(car, prev, curr, alpha);
   // Hide the reference of the driver's view at overlap and
   // when it has finished. The delta remains available even with the car off.
   ghostCar.visible = !viewer && !!ghost && !!ghostCurr && !loadingGhost && ghostIdx < ghost.lapTicks &&
-    $("showGhost").checked && car.position.distanceToSquared(_camA.fromArray(ghostCurr.pos)) > 9;
+    showGhostEl.checked && car.position.distanceToSquared(_camA.fromArray(ghostCurr.pos)) > 9;
   if (ghostCar.visible) poseGroup(ghostCar, ghostPrev, ghostCurr, drill ? drill.recording.tape.alpha : alpha);
 
   car.updateMatrixWorld(true);
   for (let i = 0; i < 4; i++) {
     const wp = prev.wheels[i], wc = curr.wheels[i];
-    wheelMeshes[i].position.set(lerp(wp.pos[0], wc.pos[0]), lerp(wp.pos[1], wc.pos[1]), lerp(wp.pos[2], wc.pos[2]));
+    wheelMeshes[i].position.set(
+      lerp(wp.pos[0], wc.pos[0], alpha),
+      lerp(wp.pos[1], wc.pos[1], alpha),
+      lerp(wp.pos[2], wc.pos[2], alpha),
+    );
     wheelMeshes[i].quaternion.copy(car.quaternion);
-    _wheelSteer[i] = lerp(wp.steer, wc.steer);
+    _wheelSteer[i] = lerp(wp.steer, wc.steer, alpha);
     wheelMeshes[i].rotateY(_wheelSteer[i]);
     const diff = wc.spin - wp.spin;
     const spin = wp.spin + alpha * Math.atan2(Math.sin(diff), Math.cos(diff));
@@ -1733,14 +2132,18 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   if (ffb && !viewer) {
     if (input.kbAssist.keyboardOnly || idle || document.hidden || !document.hasFocus() || curr.speed <= 1.5) ffb.release();
     else ffb.flush();
-    $("mFfb").value = ffb.command;
+    mFfbEl.value = ffb.command;
   }
   const timeSec = photo.active ? photo.sceneTime : now * 0.001;
   // Camera seats (C cycles) — all posed from the interpolated render state
   // (car group position/quaternion) + subtle G-force head inertia, no physics coupling.
-  const stable = viewer || $("cameraLock").checked;
+  const stable = viewer || cameraLockEl.checked;
   const gLatShift = stable ? 0 : Math.max(-0.22, Math.min(0.22, -telemetry.latG * 0.065));
   const gLonShift = stable ? 0 : Math.max(-0.18, Math.min(0.18, -telemetry.lonG * 0.055));
+  // Subtle high-speed aero/kerb chassis micro-feel when actively driving (zero when stable/idle/replay)
+  const spdFrac = (!stable && !idle) ? Math.max(0, Math.min(1, (curr.speed - 36) / 48)) : 0;
+  const vibAmp = spdFrac * spdFrac * 0.0022 + ((!stable && !idle && lastOffTrack) ? 0.0045 : 0);
+  const vibY = vibAmp > 0 ? Math.sin(timeSec * 47.0) * vibAmp : 0;
   if (!started) {
     fov = gridCamera(camera, car, angle, orbit);
   } else if (photo.active) {
@@ -1748,15 +2151,18 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   } else if (cameraMode === "chase") {
     // Dampen the change in orientation, not world translation. Filtering a
     // world position let the car shrink into the distance as speed increased.
-    const desired = _camA.set(gLatShift * 1.6, 2.20, -6.40 + gLonShift * 1.5)
+    const desired = _camA.set(gLatShift * 1.65, 2.20 + vibY, -6.40 + gLonShift * 1.55)
       .applyQuaternion(car.quaternion);
     if (snapCamera || chaseOffset.dot(desired) < 0) chaseOffset.copy(desired);
     else chaseOffset.lerp(desired, 1 - Math.exp(-10 * dtSec));
     snapCamera = false;
     camera.position.copy(chaseOffset).add(car.position);
-    camera.lookAt(car.position.x, car.position.y + 1.00, car.position.z);
+    // Subtle look-to-apex lead so high-speed alpine sweepers feel alive & natural
+    const apexLead = _camB.set(-gLatShift * 0.65, 1.00, 0).applyQuaternion(car.quaternion).add(car.position);
+    camera.lookAt(apexLead);
   } else if (cameraMode === "cockpit") {
-    car.userData.placeCockpitEye(camera, gLatShift, gLonShift, Number($("cockpitFov").value));
+    car.userData.placeCockpitEye(camera, gLatShift, gLonShift, Number(cockpitFovEl.value));
+    if (vibY !== 0) camera.position.y += vibY * 0.7;
     snapCamera = false;
   } else if (cameraMode === "bumper") {
     const nose = _camA.set(0, 0.35, 2.38).applyQuaternion(car.quaternion).add(car.position);
@@ -1773,7 +2179,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
 
   // Optional speed-based widening. The default is a fixed lens.
   const fovTarget = cameraMode === "cockpit"
-    ? Number($("cockpitFov").value) + (stable ? 0 : 4 * Math.min(1, curr.speed / 65))
+    ? Number(cockpitFovEl.value) + (stable ? 0 : 4 * Math.min(1, curr.speed / 65))
     : cameraMode === "tv"
       ? fov
       : 56 + (stable ? 0 : 10 * Math.min(1, curr.speed / 62));
@@ -1790,54 +2196,55 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   lighting.update(timeSec, camera, idle, !started || photo.active);
   ambience.userData.updateAmbience?.(timeSec, lighting.wetness);
   ambience.userData.focusVerge(camera);
-  effects.update({
-    state: curr,
-    carGroup: car,
-    wheelMeshes,
-    camera,
-    dtSec,
-    brake: lastBrake,
-    throttle: lastThrottle,
-    gear: gearNow,
-    offTrack: lastOffTrack,
-    wetness: lighting.wetness,
-    sim,
-    frozen: idle,
-  });
+  _effectsParams.state = curr;
+  _effectsParams.dtSec = dtSec;
+  _effectsParams.brake = lastBrake;
+  _effectsParams.throttle = lastThrottle;
+  _effectsParams.gear = gearNow;
+  _effectsParams.offTrack = lastOffTrack;
+  _effectsParams.wetness = lighting.wetness;
+  _effectsParams.sim = sim;
+  _effectsParams.frozen = idle;
+  effects.update(_effectsParams);
 
   // Live animated cockpit OLED wheel, 15 shift LEDs, driver helmet, brake/rain lights & exhaust flash
-  car.userData.updateTelemetry?.({
-    renderer, scene, sim, wheels: curr.wheels, wheelSteer: _wheelSteer,
-    steerAngle: lerp(prev.wheels[0].steer + prev.wheels[1].steer,
-                     curr.wheels[0].steer + curr.wheels[1].steer) / 2,
-    virtualWheel: $("virtualWheel").checked,
-    rimAngle: lastSteer * RIM_LOCK_DEG * Math.PI / 180,
-    rpm: rpmNow ?? (900 + curr.speed * 260),
-    brake: lastBrake,
-    throttle: lastThrottle,
-    speed: curr.speed,
-    gear: gearNow,
-    wetness: lighting.wetness,
-    timeSec,
-    unit: speedUnit.textContent,
-    cameraMode: started && !photo.active ? cameraMode : "chase",
-    backfire: effects.backfireGlow ?? 0,
-  });
+  if (car.userData.updateTelemetry) {
+    _carTelParams.sim = sim;
+    _carTelParams.wheels = curr.wheels;
+    _carTelParams.steerAngle = lerp(
+      prev.wheels[0].steer + prev.wheels[1].steer,
+      curr.wheels[0].steer + curr.wheels[1].steer,
+      alpha,
+    ) * 0.5;
+    _carTelParams.virtualWheel = virtualWheelEl.checked;
+    _carTelParams.rimAngle = lastSteer * RIM_LOCK_DEG * Math.PI / 180;
+    _carTelParams.rpm = rpmNow ?? (900 + curr.speed * 260);
+    _carTelParams.brake = lastBrake;
+    _carTelParams.throttle = lastThrottle;
+    _carTelParams.speed = curr.speed;
+    _carTelParams.gear = gearNow;
+    _carTelParams.wetness = lighting.wetness;
+    _carTelParams.timeSec = timeSec;
+    _carTelParams.unit = speedUnit.textContent;
+    _carTelParams.cameraMode = started && !photo.active ? cameraMode : "chase";
+    _carTelParams.backfire = effects.backfireGlow ?? 0;
+    car.userData.updateTelemetry(_carTelParams);
+  }
 
   trackGroup.userData.reflectSurface(renderer, scene, camera, curr.lapProgress, lighting.wetness, timeSec);
   const exposure = (lighting.currentExposure ?? 1.05) * photo.exposure;
   if (postFxEnabled) {
-    postFx.render({
-      exposure,
-      capture: photo.capturing,
-      focusDistance: photo.active ? photo.focusDistance : camera.position.distanceTo(car.position),
-      aperture: !started ? 5 : photo.active ? photo.aperture : cameraMode === "tv" ? 3.5 : 0,
-      bloomStrength: lighting.bloomStrength ?? 0.40,
-      bloomThreshold: lighting.bloomThreshold ?? 1.05,
-      speedNorm: idle ? 0 : Math.min(1, curr.speed / 72),
-      wetness: lighting.wetness,
-      timeSec,
-    });
+    _postFxParams.exposure = exposure;
+    _postFxParams.capture = photo.capturing;
+    _postFxParams.focusDistance = photo.active ? photo.focusDistance : camera.position.distanceTo(car.position);
+    _postFxParams.aperture = !started ? 5 : photo.active ? photo.aperture : cameraMode === "tv" ? 3.5 : 0;
+    _postFxParams.bloomStrength = lighting.bloomStrength ?? 0.40;
+    _postFxParams.bloomThreshold = lighting.bloomThreshold ?? 1.05;
+    _postFxParams.speedNorm = idle ? 0 : Math.min(1, curr.speed / 72);
+    _postFxParams.wetness = lighting.wetness;
+    _postFxParams.timeSec = timeSec;
+    _postFxParams.cockpit = started && !photo.active && cameraMode === "cockpit";
+    postFx.render(_postFxParams);
   } else {
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = exposure;
@@ -1849,52 +2256,66 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   // Audio follows the current frame.
   audio.setStill(!started || (!!viewer && !sim.playing));
   if (!audio.still) audio.update(curr, lastThrottle, sim, dtMs, idle, lastOffTrack, lastBrake,
-    cameraMode, lighting.wetness, camera.position);
+    cameraMode, lighting.wetness, camera.position, viewer ? sim.rate : 1);
 
   // ---- HUD
   if (photo.active || (!started && !config.open)) return;
   const runningTicks = viewer ? sim.time : drill ? ticks.length : frozen ? sim.lapTimeTicks() || ticks.length : ticks.length;
-  $("lapTime").textContent = fmtMs(Math.round((runningTicks * 1000) / 400));
-  $("speed").textContent = Math.round(curr.speed * (speedUnit.textContent === "mph" ? 2.236936 : 3.6));
-  $("sectorId").textContent = drill ? "T" + drill.number : "S" + Math.min(sectorCount, sectorTicks.length + 1);
+  lapTimeEl.textContent = fmtMs(Math.round((runningTicks * 1000) / 400));
+  const unitText = speedUnit.textContent;
+  speedEl.textContent = Math.round(curr.speed * (unitText === "mph" ? 2.236936 : 3.6));
+  const sectorLabel = drill ? "T" + drill.number : "S" + Math.min(sectorCount, sectorTicks.length + 1);
+  if (sectorIdEl.textContent !== sectorLabel) sectorIdEl.textContent = sectorLabel;
   if (drill) {
     const remaining = Math.max(0, stationMetres(guide, drill.target) - stationMetres(guide, curr.lapProgress));
-    $("sectorNote").textContent = distanceLabel(remaining, speedUnit.textContent) + " to finish";
-    $("sectorNote").className = "";
+    sectorNoteEl.textContent = distanceLabel(remaining, unitText) + " to finish";
+    sectorNoteEl.className = "";
   }
   const cue = cueAt && !viewer && (!idle || (drill && countdownMs > 0)) &&
-    !invalid && $("turnCues").checked ? cueAt(curr, drill) : null;
-  const panel = $("cornerCue");
-  if (panel.hidden !== !cue) panel.hidden = !cue;
+    !invalid && turnCuesEl.checked ? cueAt(curr, drill) : null;
+  if (cornerCueEl.hidden !== !cue) {
+    cornerCueEl.hidden = !cue;
+    syncTimingBottom?.();
+  }
   if (cue) {
-    const unit = speedUnit.textContent;
-    panel.classList.toggle("brakeNow", cue.brake);
-    panel.classList.toggle("turnLeft", !cue.right);
-    updateCue("cueName", "T" + cue.number + (cue.right ? " Right" : " Left"));
-    updateCue("cueDistance", distanceLabel(Math.round(cue.distance / 5) * 5, unit));
-    updateCue("cueAction", cue.brake ? "Brake" : "Apex");
-    updateCue("cueSpeed", Math.round(cue.target * (unit === "mph" ? 2.236936 : 3.6)) + " " + unit);
+    cornerCueEl.classList.toggle("brakeNow", cue.brake);
+    cornerCueEl.classList.toggle("turnLeft", !cue.right);
+    updateCue(cueNameEl, "T" + cue.number + (cue.right ? " Right" : " Left"));
+    updateCue(cueDistanceEl, distanceLabel(Math.round(cue.distance / 5) * 5, unitText));
+    updateCue(cueActionEl, cue.brake ? "Brake" : "Apex");
+    updateCue(cueSpeedEl, Math.round(cue.target * (unitText === "mph" ? 2.236936 : 3.6)) + " " + unitText);
   }
-  $("revs").textContent = rpmNow == null ? "" : Math.round(rpmNow) + " RPM";
-  $("braking").style.transform = `scaleX(${lastBrake})`;
-  $("gas").style.transform = `scaleX(${lastThrottle})`;
+  revsEl.textContent = rpmNow == null ? "" : Math.round(rpmNow) + " RPM";
+  brakingEl.style.transform = `scaleX(${lastBrake})`;
+  gasEl.style.transform = `scaleX(${lastThrottle})`;
   const ref = !viewer && ghost && !idle ? referenceAt(ghost, curr.lapProgress) : null;
-  $("refBrake").hidden = $("refGas").hidden = !ref;
+  refBrakeEl.hidden = refGasEl.hidden = !ref;
   if (ref) {
-    $("refBrake").style.left = `${ref.brake * 100}%`;
-    $("refGas").style.left = `${ref.throttle * 100}%`;
+    refBrakeEl.style.left = `${ref.brake * 100}%`;
+    refGasEl.style.left = `${ref.throttle * 100}%`;
   }
-  $("bestVal").textContent = bestMs ? fmtMs(bestMs) : "—";
-  $("lastVal").textContent = lastMs ? fmtMs(lastMs) : "—";
-  const forward = _camA.set(0,0,1).applyQuaternion(car.quaternion);
-  minimap.draw(car.position.toArray(), curr.checkpoints,
-    ghostCar.visible ? ghostCar.position.toArray() : null, Math.atan2(forward.z,forward.x));
+  const bestStr = bestMs ? fmtMs(bestMs) : "—";
+  if (bestValEl.textContent !== bestStr) bestValEl.textContent = bestStr;
+  const lastStr = lastMs ? fmtMs(lastMs) : "—";
+  if (lastValEl.textContent !== lastStr) lastValEl.textContent = lastStr;
+  const forward = _camA.set(0, 0, 1).applyQuaternion(car.quaternion);
+  _carMinimapPos[0] = car.position.x;
+  _carMinimapPos[1] = car.position.y;
+  _carMinimapPos[2] = car.position.z;
+  let ghostPos = null;
+  if (ghostCar.visible) {
+    _ghostMinimapPos[0] = ghostCar.position.x;
+    _ghostMinimapPos[1] = ghostCar.position.y;
+    _ghostMinimapPos[2] = ghostCar.position.z;
+    ghostPos = _ghostMinimapPos;
+  }
+  minimap.draw(_carMinimapPos, curr.checkpoints, ghostPos, Math.atan2(forward.z, forward.x));
   if (!viewer && !drill && !frozen) {
     const i = sectorTicks.length;
-    const start = track.checkpoints[i-1] ?? 0;
+    const start = track.checkpoints[i - 1] ?? 0;
     const end = track.checkpoints[i] ?? track.S;
-    const fraction = (curr.lapProgress*track.S-start)/(end-start);
-    const percent = Math.max(0, Math.min(100, Math.round(100*fraction)));
+    const fraction = (curr.lapProgress * track.S - start) / (end - start);
+    const percent = Math.max(0, Math.min(100, Math.round(100 * fraction)));
     sectorEls[i]?.style.setProperty("--sectorPct", percent + "%");
   }
   if (!viewer) telemetry.draw(ffb);
@@ -1910,7 +2331,10 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     const g = sim.gear();
     const gearTxt = g === 0 ? "R" : String(g ?? 1);
     if (gearEl.textContent !== gearTxt) gearEl.textContent = gearTxt;
-    rpmFillEl.style.width = `${((Math.min(rpmNow, RPM_BAR_MAX) / RPM_BAR_MAX) * 100).toFixed(1)}%`;
+    const rpmFrac = Math.max(0, Math.min(1, rpmNow / RPM_BAR_MAX));
+    rpmFillEl.style.transform = `scaleX(${rpmFrac.toFixed(4)})`;
+    rpmBarEl.classList.toggle("high", rpmNow >= 5600 && rpmNow < 6800);
+    rpmBarEl.classList.toggle("redline", rpmNow >= 6800 && rpmNow < SHIFT_LIGHT_RPM);
     rpmBarEl.classList.toggle("shift", rpmNow >= SHIFT_LIGHT_RPM);
     const mode = viewer ? "REPLAY" : shiftModeLabel();
     if (shiftModeEl.textContent !== mode) shiftModeEl.textContent = mode;
@@ -1919,13 +2343,13 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   // Tire surface temps (brush-model thermal layer) drive the wheel fills of
   // the car-schematic glyph: cold blue → in-window green → overheated red.
   // Order FL FR RL RR; exact °C on hover.
-  $("race").classList.toggle("cockpit",cameraMode === "cockpit");
-  $("contactForces").classList.toggle("onboard",cameraMode === "cockpit");
+  raceEl.classList.toggle("cockpit", cameraMode === "cockpit");
+  contactForcesEl.classList.toggle("onboard", cameraMode === "cockpit");
   const tireData = started && telemetry.visible && sim.tireLoad(0) !== null;
-  $("contactForces").hidden = !tireData;
-  if (tireData) telemetry.drawTires($("contactForces"), curr, sim, wet);
+  contactForcesEl.hidden = !tireData;
+  if (tireData) telemetry.drawTires(contactForcesEl, curr, sim, wet);
   if (!tireData && sim.tireTemp(0) !== null) {
-    if ($("tireTemps").style.display !== "block") $("tireTemps").style.display = "block";
+    if (tireTempsEl.style.display !== "block") tireTempsEl.style.display = "block";
     let tip = "";
     const corners = driverWheelIndices(curr);
     for (let i = 0; i < 4; i++) {
@@ -1933,23 +2357,24 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       tireEls[i].style.background = tireColor(t);
       tip += `${TIRE_LABELS[i]} ${Math.round(t)}°C  `;
     }
-    $("tireTemps").title = tip.trimEnd();
-  } else $("tireTemps").style.display = "none";
+    tireTempsEl.title = tip.trimEnd();
+  } else if (tireTempsEl.style.display !== "none") {
+    tireTempsEl.style.display = "none";
+  }
 
   // Crash damage (SOFTBODY.md Phase 2, ABI 1.3). Deterministic overall-damage
   // scalar from the kernel — the same value the referee scores. Quiet while
   // pristine; only appears past 1% and tints toward --bad as the car limps.
   const dmg = sim.damage(0);
   if (dmg !== null) {
-    const el = $("damage");
     if (dmg > 0.01) {
-      el.style.display = "block";
-      el.textContent = `DMG ${Math.round(dmg * 100)}%`;
+      damageEl.style.display = "block";
+      damageEl.textContent = `DMG ${Math.round(dmg * 100)}%`;
       // muted → --bad, crossing over as damage passes ~half (car handling hurt).
-      el.style.color = dmg > 0.5 ? "var(--bad)" : "var(--muted)";
-      el.title = `steer −${Math.round((sim.damage(1) ?? 0) * 100)}%`;
-    } else if (el.style.display !== "none") {
-      el.style.display = "none";
+      damageEl.style.color = dmg > 0.5 ? "var(--bad)" : "var(--muted)";
+      damageEl.title = `steer −${Math.round((sim.damage(1) ?? 0) * 100)}%`;
+    } else if (damageEl.style.display !== "none") {
+      damageEl.style.display = "none";
     }
   }
 
@@ -1960,58 +2385,55 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   if (!viewer && ghost && !frozen && countdownMs <= 0 && curr.lapProgress > 0.01) {
     const d = deltaSeconds(ghost, curr.lapProgress, ticks.length + (drill?.start ?? 0));
     const cls = d >= 0 ? "behind" : ghost === sessionGhost ? "ahead-session" : "ahead-pb";
-    $("delta").textContent = `${d >= 0 ? "+" : "−"}${Math.abs(d).toFixed(2)}`;
-    $("delta").className = cls;
-    const bar = $("deltaBar");
-    const fill = $("deltaBarFill");
-    bar.style.display = "block";
-    const frac = Math.min(1, Math.abs(d) / 2.0) * 50; // ±2.0 s = full half-bar
+    deltaEl.textContent = `${d >= 0 ? "+" : "−"}${Math.abs(d).toFixed(2)}`;
+    deltaEl.className = cls;
+    deltaBarEl.style.display = "block";
+    const frac = Math.min(1, Math.abs(d) / 2.0) * 0.5; // ±2.0 s = full half-bar
     if (d < 0) {
-      fill.style.left = `${(50 - frac).toFixed(2)}%`;
-      fill.style.width = `${frac.toFixed(2)}%`;
-      fill.style.background = ghost === sessionGhost ? "var(--delta-session)" : "var(--delta-pb)";
+      deltaBarFillEl.style.transform = `translateX(${((0.5 - frac) * 100).toFixed(2)}%) scaleX(${frac.toFixed(4)})`;
+      deltaBarFillEl.style.background = ghost === sessionGhost ? "var(--delta-session)" : "var(--delta-pb)";
     } else {
-      fill.style.left = "50%";
-      fill.style.width = `${frac.toFixed(2)}%`;
-      fill.style.background = "var(--delta-off)";
+      deltaBarFillEl.style.transform = `translateX(50%) scaleX(${frac.toFixed(4)})`;
+      deltaBarFillEl.style.background = "var(--delta-off)";
     }
   }
 
   if (!viewer && ghost && !frozen && curr.lapProgress <= 0.01) {
-    $("delta").textContent = "";
-    $("deltaBar").style.display = "none";
+    if (deltaEl.textContent) deltaEl.textContent = "";
+    if (deltaBarEl.style.display !== "none") deltaBarEl.style.display = "none";
   }
 
-  $("flagFine").classList.toggle("on", !viewer && !idle && input.kFine);
+  flagFineEl.classList.toggle("on", !viewer && !idle && input.kFine);
+  flagLockEl?.classList.toggle("on", !viewer && !idle && telemetry.lockup);
   // Live keyboard assist intervention badges (TC / ABS / STAB)
   if (!viewer && !idle && input.kbAssist.enabled) {
-    $("flagTc")?.classList.toggle("on", input.kTcEnv < 0.94);
-    $("flagAbs")?.classList.toggle("on", input.kAbsEnv < 0.94);
-    $("flagStab")?.classList.toggle("on", Math.abs(input.kCounterEnv) > 0.035);
+    flagTcEl?.classList.toggle("on", input.kTcEnv < 0.94);
+    flagAbsEl?.classList.toggle("on", input.kAbsEnv < 0.94);
+    flagStabEl?.classList.toggle("on", Math.abs(input.kCounterEnv) > 0.035);
   } else {
-    $("flagTc")?.classList.remove("on");
-    $("flagAbs")?.classList.remove("on");
-    $("flagStab")?.classList.remove("on");
+    flagTcEl?.classList.remove("on");
+    flagAbsEl?.classList.remove("on");
+    flagStabEl?.classList.remove("on");
   }
 
   if (config.open) {
     const raw = input.sample(dtMs / 1000, curr);
-    $("ffbPeak").value = ffb?.activeSec ? ffb.peakNm.toFixed(1) + " N·m" : "—";
-    $("ffbClip").value = ffb?.activeSec ? (100 * ffb.saturatedSec / ffb.activeSec).toFixed(1) + "%" : "—";
-    $("mSteer").value = -raw.steer; // -1 left .. +1 right visually on HTML meter
+    ffbPeakEl.value = ffb?.activeSec ? ffb.peakNm.toFixed(1) + " N·m" : "—";
+    ffbClipEl.value = ffb?.activeSec ? (100 * ffb.saturatedSec / ffb.activeSec).toFixed(1) + "%" : "—";
+    mSteerEl.value = -raw.steer; // -1 left .. +1 right visually on HTML meter
     const angle = Math.round(raw.steer * RIM_LOCK_DEG);
-    $("rimAngle").value = Math.abs(angle) + "°" + (angle > 0 ? " L" : angle < 0 ? " R" : "");
-    $("brakePct").value = Math.round(100 * raw.brake) + "%";
-    $("mThrottle").value = raw.throttle;
-    $("mBrake").value = raw.brake;
-    $("mHandbrake").value = raw.handbrake ? 1 : 0;
+    rimAngleEl.value = Math.abs(angle) + "°" + (angle > 0 ? " L" : angle < 0 ? " R" : "");
+    brakePctEl.value = Math.round(100 * raw.brake) + "%";
+    mThrottleEl.value = raw.throttle;
+    mBrakeEl.value = raw.brake;
+    mHandbrakeEl.value = raw.handbrake ? 1 : 0;
     const pads = input.gamepads();
-    $("gpName").textContent = pads.length
-      ? pads.map((p) => p.id.split("(")[0].trim().slice(0, 34)).join("  ·  ") + `  —  ${raw.device}`
+    gpNameEl.textContent = pads.length
+      ? pads.map((p) => p.id.split("(")[0].trim().slice(0, 34)).join("  ·  ") + `  —  ${input.describeDevice(pads)}`
       : "none detected — wiggle each device once";
     const diag = hidDiagnostics();
-    if (diag) $("hidDiag").textContent = diag + " — move a control; its report count should climb";
-    $("bindings").textContent = "bound → " + input.bindingSummary();
+    if (diag) hidDiagEl.textContent = diag + " — move a control; its report count should climb";
+    bindingsEl.textContent = "bound → " + input.bindingSummary();
   }
 }
 
@@ -2028,6 +2450,8 @@ renderer.domElement.addEventListener("webglcontextlost", event => {
 renderer.domElement.addEventListener("webglcontextrestored", () => {
   lighting.restoreContext();
   postFx.restoreContext();
+  trackGroup.userData.restoreContext?.();
+  car.userData.restoreContext?.();
   resize();
   graphics.reset();
   snapCamera = snapLens = true;
@@ -2057,17 +2481,13 @@ function frame(now) {
 }
 requestAnimationFrame(frame);
 
-// Debug/test hook: lets automated checks pump physics when the tab is
-// occluded (browsers throttle rAF to ~1 fps for background tabs, which for
-// players just pauses the run — the accumulator clamp prevents catch-up).
-window.__sttr = {
-  advance,
-  renderOnce: (stepMs = 0) => renderFrame(stepMs > 0 ? Math.max(performance.now(), last + stepMs) : performance.now()),
-  skipCountdown: () => (countdownMs = 1),
+// Debug/test hook: read-only scene inspection is always exposed; mutating
+// physics/input hooks are restricted to practice mode or localhost and taint
+// competitive runs so they cannot submit to /api/submit.
+const allowDebugHooks = practice || location.hostname === "localhost" || location.hostname === "127.0.0.1";
+const sttrHandle = {
   info: () => ({ wet, ticks: ticks.length, frozen, invalid, started, countdownMs, speed: curr.speed, pos: curr.pos, quat: curr.quat, checkpoints: curr.checkpoints, lapProgress: curr.lapProgress, ghost: ghostCar.visible, camera: cameraMode, ffbNm: sim.ffbTorque(), rpm: sim.rpm(), gear: sim.gear(), shiftMode: shiftModeLabel() }),
   track: { center: track.center, tangent: track.tangent },
-  reset: resetRun,
-  setInputOverride: (fn) => (inputOverride = fn),
   // Crash deformation (SOFTBODY.md Phase 1). Phase B can drive dents straight
   // from the kernel's deterministic damage signal via applyImpact(localDir,
   // severity): localDir = inward crush direction in car-local space (nose hit →
@@ -2088,12 +2508,39 @@ window.__sttr = {
   },
   setPostFx: (v) => { postFxEnabled = !!v; },
   setTelemetryVisible: (v) => { telemetry.visible = !v; telemetry.toggle(); },
-  input,
   scene,
   lighting,
   postFx,
   car,
   effects,
-  FanatecFFB,
-  registerHidDevice,
 };
+if (allowDebugHooks) {
+  Object.assign(sttrHandle, {
+    advance: (dtMs, frameEndMs = Infinity) => {
+      runTainted = true;
+      return advance(dtMs, frameEndMs);
+    },
+    renderOnce: (stepMs = 0) => {
+      if (stepMs > 0) runTainted = true;
+      return renderFrame(stepMs > 0 ? Math.max(performance.now(), last + stepMs) : performance.now());
+    },
+    skipCountdown: () => {
+      runTainted = true;
+      return (countdownMs = 1);
+    },
+    reset: resetRun,
+    setInputOverride: (fn) => {
+      inputOverride = fn;
+      if (fn) runTainted = true;
+      return inputOverride;
+    },
+    input,
+    FanatecFFB,
+    registerHidDevice: (device) => {
+      debugHidRegistered = true;
+      runTainted = true;
+      return registerHidDevice(device);
+    },
+  });
+}
+window.__sttr = sttrHandle;

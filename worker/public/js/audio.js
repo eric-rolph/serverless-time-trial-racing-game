@@ -85,7 +85,7 @@ function target(param, value, now, time = 0.035) {
   param.setTargetAtTime(value, now, time);
 }
 
-function transient(ctx, source, destination, t, level, duration, offset = 0) {
+function transient(ctx, source, destination, t, level, duration, offset = 0, extraNode = null) {
   const envelope = gain(ctx);
   envelope.gain.setValueAtTime(0, t);
   envelope.gain.linearRampToValueAtTime(level, t + 0.002);
@@ -96,6 +96,7 @@ function transient(ctx, source, destination, t, level, duration, offset = 0) {
   source.onended = () => {
     source.disconnect();
     envelope.disconnect();
+    extraNode?.disconnect();
   };
 }
 
@@ -204,7 +205,17 @@ export class EngineAudio {
     this.wind = noiseVoice(ctx, buffer, ch.road, 0, 560, 0.65);
     this.gravel = noiseVoice(ctx, buffer, ch.road, 0.25, 320, 0.85);
     this.brakes = noiseVoice(ctx, buffer, ch.tires, 0.44, 3200, 6.5);
-    this.spray = noiseVoice(ctx, buffer, ch.road, 0.73, 3150, 0.58);
+    this.spray = noiseVoice(ctx, buffer, ch.road, 0.73, 2100, 0.58);
+    this.rain = [-0.62, 0.62].map((pan, i) => {
+      let dest = ch.road;
+      if (ctx.createStereoPanner) {
+        const side = ctx.createStereoPanner();
+        side.pan.value = pan;
+        side.connect(ch.road);
+        dest = side;
+      }
+      return noiseVoice(ctx, buffer, dest, 0.11 + i * 0.53, 2150 + i * 240, 0.45);
+    });
     const stereo = [-0.69, 0.69].map(pan => {
       if (!ctx.createStereoPanner) return ch.tires;
       const side = ctx.createStereoPanner();
@@ -293,7 +304,7 @@ export class EngineAudio {
     source.buffer = this.noiseBuf;
     const bp = filter(ctx, "bandpass", frequency, q);
     bp.connect(destination);
-    transient(ctx, source, bp, ctx.currentTime + delay, level, duration, Math.random() * 2);
+    transient(ctx, source, bp, ctx.currentTime + delay, level, duration, Math.random() * 2, bp);
   }
 
   // The exhaust and transmission also excite the body with a brief,
@@ -312,11 +323,11 @@ export class EngineAudio {
     const ctx = this.ctx;
     const t = ctx.currentTime;
     const amp = 0.48 * clamp(severity);
-    this.burst(1850, amp, 0.16, 0.72);
+    this.burst(1850, amp, 0.16, 0.72, 0, this.channels.road);
     const osc = ctx.createOscillator();
     osc.frequency.setValueAtTime(82, t);
     osc.frequency.exponentialRampToValueAtTime(42, t + 0.19);
-    transient(ctx, osc, this.bus, t, amp * 0.8, 0.23);
+    transient(ctx, osc, this.channels.road, t, amp * 0.8, 0.23);
   }
 
   // sim.gear() changes at engagement, after the physics cut. Punctuate
@@ -339,13 +350,14 @@ export class EngineAudio {
 
   /** Observe the current frame. The audio clock is independent of sim ticks. */
   update(state, throttle, sim = null, dtMs = 16.7, idle = false, offTrack = false,
-         brake = 0, camera = "chase", wetness = 0, eye = null) {
+         brake = 0, camera = "chase", wetness = 0, eye = null, rate = 1) {
     if (!this.audible) {
       this.resetMotion();
       return;
     }
     const t = this.ctx.currentTime;
     const dt = clamp(finite(dtMs, 16.7), 2, 150);
+    const playbackRate = clamp(finite(rate, 1), 0.2, 2.5);
     if (idle || state.tick < this.prevTick) this.resetMotion();
     this.prevTick = state.tick;
     const cockpit = camera === "cockpit";
@@ -359,7 +371,7 @@ export class EngineAudio {
     const reported = idle ? 900 : sim?.rpm?.();
     const rpm = clamp(finite(reported, 900 + speed * 260 + throttle * 600), 900, 8500);
     const rev = clamp((rpm - 900) / 6600);
-    if (gear != null && this.prevGear != null && gear !== this.prevGear) {
+    if (gear != null && this.prevGear != null && gear !== this.prevGear && playbackRate <= 1.5) {
       this.shiftCut(gear > 0 && gear < this.prevGear);
     }
     this.prevGear = gear;
@@ -368,7 +380,7 @@ export class EngineAudio {
     // coast must never sound like a succession of gear changes.
     if (throttle > 0.56 && rpm > 4200) this.liftArmed = true;
     if (this.liftArmed && (throttle < 0.16 || rpm < 4000)) {
-      if (rpm >= 4000 && t >= this.popAfter) {
+      if (rpm >= 4000 && t >= this.popAfter && playbackRate <= 1.5) {
         this.knock(163, 0.34 * rev, 0.15, this.channels.exhaust);
         this.burst(330, 0.83 * rev, 0.14, 1.1, 0, this.channels.exhaust);
         if (rpm > 6000) this.burst(720, 0.42 * rev, 0.076, 0.74, 0.089, this.channels.exhaust);
@@ -390,13 +402,13 @@ export class EngineAudio {
     target(this.distanceGain, Math.min(1, Math.sqrt(14 / distance)), t, 0.05);
     // A short throttle blip accompanies the rev match on engagement.
     const opening = Math.max(throttle, 0.74 * clamp((this.blipEnd - t) / 0.086));
-    this.revTarget = clamp(rpm * pitch, 600, 11500);
+    this.revTarget = clamp(rpm * pitch * playbackRate, 600, 11500);
     this.loadTarget = opening;
     if (this.engine) {
       target(this.engine.parameters.get("rpm"), this.revTarget, t, 0.017);
       target(this.engine.parameters.get("load"), opening, t, 0.025);
     } else if (this.playbackRates) {
-      for (const rate of this.playbackRates) target(rate, this.revTarget / 3600, t, 0.017);
+      for (const r of this.playbackRates) target(r, this.revTarget / 3600, t, 0.017);
     }
     const load = Math.sqrt(opening);
     const overrun = (1 - load) * fade(rpm, 2100, 5000);
@@ -411,12 +423,19 @@ export class EngineAudio {
 
     const ratio = GEAR_RATIOS[gear] ?? 9.8;
     const shaftHz = speed / (2 * Math.PI * 0.33);
-    target(this.gearPitch, Math.max(60, shaftHz * 15 * Math.sqrt(ratio) * pitch), t, 0.02);
+    target(this.gearPitch, Math.max(40, shaftHz * 15 * Math.sqrt(ratio) * pitch * playbackRate), t, 0.02);
     target(this.gearLevel, moving * (0.022 + 0.029 * Math.abs(2 * throttle - 1) + 0.024 * overrun)
       * (cockpit ? 0.98 : 0.56), t);
     target(this.wind.level, speedNorm * (0.3 + 0.7 * speedNorm) * (cockpit ? 0.24 : camera === "bumper" ? 0.55 : camera === "tv" ? 0.05 : 0.32), t, 0.08);
     target(this.wind.frequency, 280 + 680 * speedNorm, t, 0.08);
-    target(this.spray.level, clamp(finite(wetness)) * moving * speedNorm * 0.12, t, 0.08);
+    const wet = clamp(finite(wetness));
+    const rainLevel = wet > 0.35 ? fade(wet, 0.35, 0.9) * (cockpit ? 0.042 : 0.062) : 0;
+    for (let i = 0; i < this.rain.length; i++) {
+      target(this.rain[i].level, rainLevel, t, 0.12);
+      target(this.rain[i].frequency, (cockpit ? 1350 : 2150) + i * 240 + speedNorm * 450, t, 0.12);
+    }
+    target(this.spray.level, wet * moving * (0.04 + 0.22 * speedNorm) * (cockpit ? 0.72 : 1), t, 0.08);
+    target(this.spray.frequency, 1600 + 2100 * speedNorm, t, 0.08);
     target(this.gravel.level, offTrack ? 0.24 * moving * clamp(speed / 25) : 0, t);
     target(this.gravel.frequency, 190 + speed * 6.5, t);
     target(this.brakes.level, 0.105 * moving * brake * (offTrack ? 0.25 : 1), t, 0.017);
@@ -434,17 +453,17 @@ export class EngineAudio {
       const comp = finite(wheel.compression);
       const load = clamp(comp / (front ? 0.046 : 0.057), 0, 1.35);
       const lateral = finite(wheel.slipAngle) / PEAK_ANGLE;
-      const ratio = finite(wheel.slipRatio);
-      const slip = Math.hypot(lateral, ratio / PEAK_RATIO);
-      const lock = fade(-ratio, 0.42, 0.98);
+      const slipRatio = finite(wheel.slipRatio);
+      const slip = Math.hypot(lateral, slipRatio / PEAK_RATIO);
+      const lock = fade(-slipRatio, 0.42, 0.98);
       const temp = finite(sim?.tireTemp?.(index), 80);
       const grip = moving * load * (offTrack ? 0.28 : 1);
       const scrub = fade(slip, 0.37, 1.08);
-      target(voice.rub.level, grip * (0.046 * speedNorm + scrub * (0.335 + 0.14 * lock)), t, 0.022);
-      target(voice.rub.frequency, (front ? 810 : 615) + 210 * scrub - 350 * lock + speed * 3, t);
-      const pitch = (front ? 1570 : 1080) * clamp(1 - (temp - 80) * 0.003, 0.85, 1.12);
-      target(voice.howl.frequency, pitch * (1 + 0.18 * scrub - 0.31 * lock), t);
-      target(voice.howl.level, 0.46 * grip * fade(slip, 0.76, 1.5), t, 0.025);
+      target(voice.rub.level, grip * (0.046 * speedNorm + scrub * (0.335 + 0.14 * lock) * (1 + 0.28 * wet)), t, 0.022);
+      target(voice.rub.frequency, (front ? 810 : 615) + 210 * scrub - 350 * lock + speed * 3 + wet * (420 + 620 * scrub), t);
+      const tirePitch = (front ? 1570 : 1080) * clamp(1 - (temp - 80) * 0.003, 0.85, 1.12);
+      target(voice.howl.frequency, tirePitch * (1 + 0.18 * scrub - 0.31 * lock), t);
+      target(voice.howl.level, 0.46 * grip * fade(slip, 0.76, 1.5) * (1 - 0.62 * wet), t, 0.025);
 
       const compRate = this.wasDriving ? Math.abs(comp - this.prevComp[index]) * 1000 / dt : 0;
       this.prevComp[index] = comp;

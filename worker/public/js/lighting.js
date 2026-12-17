@@ -9,59 +9,59 @@ const DEG = Math.PI / 180;
 // Per-condition physical lighting, atmosphere, cloud & HDR post-process targets.
 const COND = {
   golden: {
-    el: 14.5, az: 18, sunColor: 0xffc78b, sunInt: 4.8,
-    hemiSky: 0xabc7ff, hemiGround: 0x484051, hemiInt: 0.67,
-    skyTop: 0x184989, skyHorizon: 0xffbd85, skyBottom: 0x534449,
-    glowC: 0xffc274, haze: .88, disc: 1.0,
-    cloudCover: .43, cirrusCover: .67, cloudTint: 0xffcd9d, cloudShadow: 0x646076,
-    stars: 0.0, wetness: 0.0, envInt: .85,
-    fog: 0xe4b995, fogNear: 86, fogFar: 1050,
-    exposure: 1.05, bloomStrength: .32, bloomThreshold: 1.15,
-    head: 0.0, glow: 0.65, pole: 0.0,
+    el: 14.5, az: 18, sunColor: 0xffc380, sunInt: 5.05,
+    hemiSky: 0x9ec0ff, hemiGround: 0x3e3748, hemiInt: 0.64,
+    skyTop: 0x113d7d, skyHorizon: 0xffb878, skyBottom: 0x4a3d44,
+    glowC: 0xffbe6c, haze: .78, disc: 1.0,
+    cloudCover: .43, cirrusCover: .67, cloudTint: 0xffcc98, cloudShadow: 0x5c5870,
+    stars: 0.0, wetness: 0.0, envInt: .96,
+    fog: 0xdfb28a, fogNear: 96, fogFar: 1120,
+    exposure: 1.05, bloomStrength: .34, bloomThreshold: 1.12,
+    head: 0.0, glow: 0.68, pole: 0.0,
   },
   midday: {
-    el: 48, az: 61, sunColor: 0xfff3d9, sunInt: 4.72,
-    hemiSky: 0xcfdfff, hemiGround: 0x454a55, hemiInt: .68,
-    skyTop: 0x09529f, skyHorizon: 0xb5d8ff, skyBottom: 0x464444,
-    glowC: 0xfff8ec, haze: 0.36, disc: 1.0,
-    cloudCover: .41, cirrusCover: .45, cloudTint: 0xffffff, cloudShadow: 0x8899af,
-    stars: 0.0, wetness: 0.0, envInt: .76,
-    fog: 0xa3c3da, fogNear: 115, fogFar: 1120,
-    exposure: .91, bloomStrength: .24, bloomThreshold: 1.23,
+    el: 48, az: 61, sunColor: 0xfff4dc, sunInt: 4.90,
+    hemiSky: 0xc5dcff, hemiGround: 0x3d434f, hemiInt: .66,
+    skyTop: 0x074896, skyHorizon: 0xadd4ff, skyBottom: 0x3d3f44,
+    glowC: 0xfff8ec, haze: 0.34, disc: 1.0,
+    cloudCover: .41, cirrusCover: .45, cloudTint: 0xffffff, cloudShadow: 0x7b8ea8,
+    stars: 0.0, wetness: 0.0, envInt: .88,
+    fog: 0x9ebfd8, fogNear: 120, fogFar: 1180,
+    exposure: .94, bloomStrength: .24, bloomThreshold: 1.22,
     head: 0.0, glow: 0.22, pole: 0.0,
   },
   overcast: {
-    el: 50, az: 68, sunColor: 0xd8e1eb, sunInt: 0.68,
-    hemiSky: 0xb4bec9, hemiGround: 0x353b42, hemiInt: 1.28,
-    skyTop: 0x4c5866, skyHorizon: 0x95a0ab, skyBottom: 0x2d3238,
+    el: 50, az: 68, sunColor: 0xd8e1eb, sunInt: 0.72,
+    hemiSky: 0xb4bec9, hemiGround: 0x30363e, hemiInt: 1.28,
+    skyTop: 0x465260, skyHorizon: 0x929ea9, skyBottom: 0x2a2f36,
     glowC: 0xc8d0da, haze: 0.14, disc: 0.0,
-    cloudCover: 0.86, cirrusCover: 0.25, cloudTint: 0xc9d0d8, cloudShadow: 0x505a66,
-    stars: 0.0, wetness: 0.0, envInt: 0.90,
-    fog: 0x9aa6b2, fogNear: 84, fogFar: 910,
+    cloudCover: 0.86, cirrusCover: 0.25, cloudTint: 0xc9d0d8, cloudShadow: 0x4b5562,
+    stars: 0.0, wetness: 0.0, envInt: 0.96,
+    fog: 0x96a2ae, fogNear: 88, fogFar: 930,
     exposure: 1.02, bloomStrength: 0.26, bloomThreshold: 1.08,
-    head: 0.14, glow: 0.50, pole: 0.14,
+    head: 0.14, glow: 0.52, pole: 0.14,
   },
   wet: {
-    el: 44, az: 68, sunColor: 0xc6d5e6, sunInt: 0.88,
-    hemiSky: 0x9ab0c7, hemiGround: 0x181e26, hemiInt: 1.24,
-    skyTop: 0x303c4d, skyHorizon: 0x6c7c8d, skyBottom: 0x181e25,
+    el: 44, az: 68, sunColor: 0xc6d5e6, sunInt: 0.42,
+    hemiSky: 0x94acc5, hemiGround: 0x151b23, hemiInt: 1.40,
+    skyTop: 0x263242, skyHorizon: 0x657688, skyBottom: 0x151a22,
     glowC: 0xb8c8da, haze: 0.22, disc: 0.0,
-    cloudCover: 0.94, cirrusCover: 0.20, cloudTint: 0x95a5b5, cloudShadow: 0x2d3744,
-    stars: 0.0, wetness: 1.0, envInt: 1.06,
-    fog: 0x6e8094, fogNear: 54, fogFar: 825,
-    exposure: 1.04, bloomStrength: 0.46, bloomThreshold: 0.96,
-    head: 0.61, glow: 1.15, pole: 0.48,
+    cloudCover: 0.94, cirrusCover: 0.20, cloudTint: 0x93a3b4, cloudShadow: 0x283240,
+    stars: 0.0, wetness: 1.0, envInt: 1.18,
+    fog: 0x687b90, fogNear: 56, fogFar: 840,
+    exposure: 1.05, bloomStrength: 0.50, bloomThreshold: 0.94,
+    head: 0.25, glow: 1.22, pole: 0.42,
   },
   night: {
-    el: 18, az: 245, sunColor: 0xa1c4eb, sunInt: 0.66,
-    hemiSky: 0x2c4674, hemiGround: 0x101824, hemiInt: 0.86,
-    skyTop: 0x030712, skyHorizon: 0x1a2c49, skyBottom: 0x141b2c,
+    el: 18, az: 245, sunColor: 0x86b0e4, sunInt: 0.24,
+    hemiSky: 0x1a2e52, hemiGround: 0x05080f, hemiInt: 0.30,
+    skyTop: 0x020610, skyHorizon: 0x162744, skyBottom: 0x101726,
     glowC: 0x4b70aa, haze: 0.14, disc: 0.0,
-    cloudCover: 0.26, cirrusCover: 0.30, cloudTint: 0x2a3f62, cloudShadow: 0x09101e,
-    stars: 1.0, wetness: 0.0, envInt: 0.96,
-    fog: 0x112032, fogNear: 90, fogFar: 680,
-    exposure: 1.12, bloomStrength: 0.66, bloomThreshold: 0.82,
-    head: 1.0, glow: 1.8, pole: 1.0,
+    cloudCover: 0.26, cirrusCover: 0.30, cloudTint: 0x283d60, cloudShadow: 0x080f1d,
+    stars: 1.0, wetness: 0.0, envInt: 0.44,
+    fog: 0x08111f, fogNear: 92, fogFar: 690,
+    exposure: 1.04, bloomStrength: 0.60, bloomThreshold: 0.92,
+    head: 1.0, glow: 1.85, pole: 1.0,
   },
 };
 
@@ -87,9 +87,9 @@ const LABELS = {
 
 const DOME_R = 1400;
 const SUN_DIST = 1320;
-const SHADOW_HALF = 39;
+const SHADOW_HALF = 36;
+const SHADOW_HALF_PARKED = 14;
 const SHADOW_RES = 2048;
-const SHADOW_TEXEL = (SHADOW_HALF * 2) / SHADOW_RES;
 
 /** Soft radial gradient canvas texture for volumetric lamp / solar halation. */
 function radialTex(stops) {
@@ -227,9 +227,9 @@ vec3 throughClouds(vec3 d, vec3 source, float sunCos, float solar) {
     float optical = max(.0, local - threshold) * 5.3 + max(.0, far - threshold) * 2.9;
     float lit = exp(-optical * (1.26 - .96 * clamp(height,0.0,1.0)));
     float powder = .56 + .44 * (1.0 - exp(-density * 4.0));
-    vec3 indirect = cloudShadow * (.62 + .6 * height);
-    vec3 sunlit = cloudTint * lit * powder * (.56 + .76 * solar + forward * solar);
-    vec3 rim = glowColor * solar * (1.0 - density) * (.45 + 1.7 * forward) * lit;
+    vec3 indirect = cloudShadow * (.58 + .64 * height);
+    vec3 sunlit = cloudTint * lit * powder * (.58 + .82 * solar + 1.15 * forward * solar);
+    vec3 rim = glowColor * solar * (1.0 - density) * (.55 + 2.1 * forward) * lit;
     float absorb = 1.0 - exp(-density * delta * 11.8);
     scatter += (indirect + sunlit + rim) * transmittance * absorb;
     transmittance *= 1.0 - absorb;
@@ -270,9 +270,9 @@ float fbm4(vec2 p) {
 
 // Widen subpixel stars as render scale falls, conserving their energy.
 float starPoint(float r, float pixel) {
-  const float core2 = .12 * .12;
-  float radius2 = core2 + .64 * pixel * pixel;
-  return (1.0 - smoothstep(.015, min(.29, sqrt(radius2)), r)) * (core2 / radius2);
+  const float core2 = 0.055 * 0.055;
+  float radius2 = core2 + 0.64 * pixel * pixel;
+  return (1.0 - smoothstep(0.01, min(0.24, sqrt(radius2)), r)) * (core2 / radius2);
 }
 
 void main() {
@@ -313,28 +313,28 @@ void main() {
     skyCol += vec3(0.11, 0.16, 0.28) * (mwBand * mwDust * (0.45 + 0.55 * mwRift) * starVis * skyFade * 0.55);
 
     // Primary bright stars
-    vec2 sp1 = starUv * 154.0;
+    vec2 sp1 = starUv * 220.0;
     vec2 c1 = floor(sp1);
     vec2 f1 = fract(sp1) - 0.5;
     float h1 = hash21(c1);
     if (h1 > 0.978) {
       vec2 jit = vec2(hash21(c1 + 17.3) - 0.5, hash21(c1 + 41.9) - 0.5) * 0.42;
       float dist = length(f1 - jit);
-      float mag = pow(max((h1 - 0.978) / 0.022, 1e-5), 1.4);
-      float star = starPoint(dist, 154.0 * starPx) * (.22 + 1.42 * mag);
+      float mag = pow(max((h1 - 0.978) / 0.022, 1e-5), 2.4);
+      float star = starPoint(dist, 220.0 * starPx) * (0.20 + 1.65 * mag);
       float tw = 0.74 + 0.26 * sin(uTime * (2.0 + h1 * 4.5) + h1 * 91.0);
       vec3 sCol = mix(vec3(0.72, 0.85, 1.0), vec3(1.0, 0.90, 0.74), fract(h1 * 137.3));
       skyCol += sCol * (star * tw * starVis * skyFade * 1.45);
     }
 
     // Secondary fainter pinpoint stars
-    vec2 sp2 = starUv * 264.0 + vec2(31.4, -19.2);
+    vec2 sp2 = starUv * 380.0 + vec2(31.4, -19.2);
     vec2 c2 = floor(sp2);
     vec2 f2 = fract(sp2) - 0.5;
     float h2 = hash21(c2);
     if (h2 > 0.972) {
       vec2 jit = vec2(hash21(c2 + 9.7) - 0.5, hash21(c2 + 53.1) - 0.5) * 0.42;
-      float star2 = starPoint(length(f2-jit), 264.0 * starPx);
+      float star2 = starPoint(length(f2-jit), 380.0 * starPx);
       float tw2 = 0.80 + 0.20 * sin(uTime * 1.8 + h2 * 73.0);
       skyCol += vec3(0.78, 0.86, 1.0) * (star2 * tw2 * starVis * skyFade * 0.34);
     }
@@ -363,17 +363,20 @@ void main() {
 
   #ifdef BAKE_ENV
   // At paint and puddle level the lower hemisphere is road and the
-  // horizon is broken up by tree cover and trackside structures.
+  // horizon is broken up by crisp alpine treeline silhouettes and bright sky reflection bands.
   float az = atan(d.z,d.x + .000001);
-  float line = .016 + .17 * field(d * 1.22) + .072 * (field(d * 6.2) - .5);
-  vec3 ground = mix(bottomColor * .64, fogColor * .18, smoothstep(-.2,.04,d.y));
-  skyCol = mix(ground, skyCol, smoothstep(line - .014,line + .014,d.y));
-  // Broaden the solar lobe enough to survive the prefiltered cube.
-  skyCol += glowColor * discVis * pow(cosPos, 580.0) * 34.0;
-  float lamps = pow(max(.5 + .5 * cos(az * 7.0), 0.0), 25.0);
-  float ring = (d.y - .29) * 15.0;
-  vec3 lampColor = mix(vec3(1,.81,.61), vec3(.81,.91,1), .5 + .5 * cos(az * 3.0));
-  skyCol += lampColor * (lamps * exp(-ring*ring) * poleVis * 17.5);
+  float line = .018 + .18 * field(d * 1.28) + .082 * (field(d * 6.4) - .5);
+  vec3 ground = mix(bottomColor * .48, fogColor * .15, smoothstep(-.22,.04,d.y));
+  skyCol = mix(ground, skyCol, smoothstep(line - .012,line + .012,d.y));
+  // Crisp solar specular highlight lobe for automotive clearcoat & visor glint.
+  skyCol += glowColor * discVis * pow(cosPos, 520.0) * 42.0;
+  float nightLampVis = poleVis * starVis;
+  if (nightLampVis > 0.01) {
+    float lamps = pow(max(.5 + .5 * cos(az * 7.0), 0.0), 64.0);
+    float ring = (d.y - .30) * 20.0;
+    vec3 lampColor = mix(vec3(.98,.92,.84), vec3(.84,.92,1.), .5 + .5 * cos(az * 3.0));
+    skyCol += lampColor * (lamps * exp(-ring*ring) * nightLampVis * 11.0);
+  }
   #endif
   gl_FragColor = vec4(max(skyCol,vec3(0.0)),1.0);
   #include <tonemapping_fragment>
@@ -473,24 +476,27 @@ function bakeCircuitLight(scene, trackMats, sources, strength) {
       for (const source of sources) {
         ray.subVectors(point, source.pos);
         const d2 = ray.lengthSq();
-        if (ray.y >= 0 || d2 >= 72*72) continue;
+        if (ray.y >= 0 || d2 >= 44*44) continue;
         const inv = 1 / Math.sqrt(d2);
-        const beam = THREE.MathUtils.smoothstep(ray.dot(source.normal)*inv, .08, .86);
-        const falloff = 1 - d2/(72*72);
-        const spill = beam * (-ray.y * inv) * falloff*falloff * 1450 / (100 + d2);
+        const beam = THREE.MathUtils.smoothstep(ray.dot(source.normal)*inv, 0.32, 0.90);
+        const falloff = 1 - d2/(44*44);
+        const spill = beam * (-ray.y * inv) * falloff*falloff * 880 / (90 + d2);
         r += source.color.r * spill;
         g += source.color.g * spill;
         b += source.color.b * spill;
       }
-      rgb[i*3] = Math.min(255, Math.round(64*r));
-      rgb[i*3+1] = Math.min(255, Math.round(64*g));
-      rgb[i*3+2] = Math.min(255, Math.round(64*b));
+      rgb[i*3] = Math.min(255, Math.round(48*r));
+      rgb[i*3+1] = Math.min(255, Math.round(48*g));
+      rgb[i*3+2] = Math.min(255, Math.round(48*b));
     }
     geometry.setAttribute("apexPoleRGB", new THREE.BufferAttribute(rgb, 3, true));
   });
 
   for (const mat of receivers) {
     const compile = mat.onBeforeCompile, key = mat.customProgramCacheKey();
+    const specLift = mat === asphaltMat
+      ? "\nfloat pNdv = clamp(abs(dot(normalize(vViewPosition), normal)), 0.0, 1.0);\nreflectedLight.directSpecular += vApexPole * (0.008 + 0.024 * pow(1.0 - pNdv, 3.0));"
+      : "";
     mat.customProgramCacheKey = () => key + "/circuit-spill";
     mat.onBeforeCompile = function(shader, renderer) {
       compile.call(this, shader, renderer);
@@ -501,11 +507,11 @@ function bakeCircuitLight(scene, trackMats, sources, strength) {
           varying vec3 vApexPole;
           uniform float apexLampStrength;`)
         .replace("#include <begin_vertex>", `#include <begin_vertex>
-          vApexPole = apexPoleRGB * (apexLampStrength * (255.0 / 64.0));`);
+          vApexPole = apexPoleRGB * (apexLampStrength * (255.0 / 48.0));`);
       shader.fragmentShader = shader.fragmentShader
         .replace("#include <common>", "#include <common>\nvarying vec3 vApexPole;")
         .replace("#include <lights_fragment_end>", `#include <lights_fragment_end>
-          reflectedLight.directDiffuse += vApexPole * material.diffuseColor * RECIPROCAL_PI;`);
+          reflectedLight.directDiffuse += vApexPole * material.diffuseColor * RECIPROCAL_PI;${specLift}`);
     };
   }
 }
@@ -548,11 +554,15 @@ export class Lighting {
       renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     }
 
-    // ---- Key light + light-space texel-snapped 2048² shadow rig + hemisphere fill
+    // ---- Key light + light-space texel-snapped shadow rig (2048² default, 4096² only on HiDPI >= 8K-tex GPUs)
+    const dpr = typeof window !== "undefined" ? (window.devicePixelRatio || 1) : 1;
+    const maxTex = renderer?.capabilities?.maxTextureSize || 0;
+    this._shadowRes = (dpr >= 1.5 && maxTex >= 8192) ? 4096 : SHADOW_RES;
+    this._shadowHalf = SHADOW_HALF;
     this.hemi = new THREE.HemisphereLight(0xffd0a6, 0x3b312b, 0.66);
     this.sun = new THREE.DirectionalLight(0xffb168, 3.15);
     this.sun.castShadow = true;
-    this.sun.shadow.mapSize.set(SHADOW_RES, SHADOW_RES);
+    this.sun.shadow.mapSize.set(this._shadowRes, this._shadowRes);
     const sc = this.sun.shadow.camera;
     sc.left = -SHADOW_HALF;
     sc.right = SHADOW_HALF;
@@ -561,26 +571,26 @@ export class Lighting {
     sc.near = 10;
     sc.far = 360;
     sc.updateProjectionMatrix();
-    this.sun.shadow.bias = -0.00009;
-    this.sun.shadow.normalBias = 0.016;
-    this.sun.shadow.radius = 1.5;
+    this.sun.shadow.bias = -0.00007;
+    this.sun.shadow.normalBias = 0.014;
+    this.sun.shadow.radius = 1.6;
     scene.add(this.hemi, this.sun, this.sun.target);
 
     // ---- Upgraded dual wide + focused long-throw motorsport LED headlights
     this.heads = [];
     // Wide low-beam flood pair (illuminates kerbs, apexes & wide shoulders)
     for (const x of [-0.38, 0.38]) {
-      const s = new THREE.SpotLight(0xfff5e4, 0, 110, 0.92, 0.94, 1.06);
-      s.position.set(x, 0.36, 1.72);
-      s.target.position.set(x * 6.8, -1.05, 32);
+      const s = new THREE.SpotLight(0xfff5e4, 0, 135, 0.54, 0.58, 1.18);
+      s.position.set(x, 0.46, 1.75);
+      s.target.position.set(x * 4.2, -0.85, 28);
       car.add(s);
       car.add(s.target);
       this.heads.push(s);
     }
-    // Focused long-throw high-beam center spot (cuts straight down 180 m straights)
-    const highBeam = new THREE.SpotLight(0xeef7ff, 0, 185, 0.52, 0.95, 1.0);
-    highBeam.position.set(0, 0.42, 1.88);
-    highBeam.target.position.set(0, -0.75, 58);
+    // Focused long-throw high-beam center spot (cuts straight down 200 m straights)
+    const highBeam = new THREE.SpotLight(0xeef7ff, 0, 215, 0.28, 0.46, 1.12);
+    highBeam.position.set(0, 0.52, 1.88);
+    highBeam.target.position.set(0, -0.55, 62);
     car.add(highBeam);
     car.add(highBeam.target);
     this.heads.push(highBeam);
@@ -724,6 +734,7 @@ export class Lighting {
     this.dome.renderOrder = 900;
     this.dome.frustumCulled = false;
     this.scene.add(this.dome);
+    this.scene.userData.apexSky = this.dome;
 
     // Subtle soft atmospheric lens veil sprite (primary crisp HDR solar disc
     // lives inside DOME_FRAG so clouds naturally occlude it with silver lining).
@@ -800,7 +811,7 @@ export class Lighting {
       faces.getMatrixAt(i,m);
       m.premultiply(faces.matrixWorld);
       const pos = center.clone().applyMatrix4(m);
-      const color = new THREE.Color(i % 2 ? 0xdfedff : 0xffe7c6);
+      const color = new THREE.Color(i % 2 ? 0xdfedff : 0xf4eee4);
       // Set the source just in front of the panel, clear of its housing.
       const normal = panelNormal.clone().transformDirection(m);
       pos.addScaledVector(normal, .38);
@@ -812,7 +823,7 @@ export class Lighting {
     this.halos = halos;
     this.scene.add(halos);
     for (let k = 0; k < Math.min(2, faces.count); k++) {
-      const lamp = new THREE.PointLight(0xffffff, 0, 65, 1.5);
+      const lamp = new THREE.PointLight(0xffffff, 0, 48, 2.0);
       this.scene.add(lamp);
       this._poleLights.push(lamp);
     }
@@ -850,7 +861,7 @@ export class Lighting {
       const d = source.distance;
       const range = 1 - THREE.MathUtils.smoothstep(d, 23, 56);
       const swap = third ? THREE.MathUtils.smoothstep(third.distance - d, 0, 12) : 1;
-      lamp.intensity = 280 * brightness * range * swap;
+      lamp.intensity = 240 * brightness * (1.0 - 0.75 * this.wetness) * range * swap;
     }
   }
 
@@ -897,10 +908,12 @@ export class Lighting {
     }
     const version = this.car.userData.bodyMeshes?.[0]?.geometry.attributes.position.version;
     if (changed || version !== this._shadowVersion || shadow.autoUpdate || !shadow.map ||
+        this._shadowHalf !== this._lastShadowHalf ||
         !this._shadowDir.equals(this._dir) || !this._shadowView.equals(view) ||
         !this._shadowCar.equals(this.car.position) || !this._shadowPose.equals(this.car.quaternion)) {
       shadow.needsUpdate = true;
       this._shadowVersion = version;
+      this._lastShadowHalf = this._shadowHalf;
       this._shadowDir.copy(this._dir);
       this._shadowView.copy(view);
       this._shadowCar.copy(this.car.position);
@@ -934,8 +947,12 @@ export class Lighting {
   }
 
   hour() {
+    const now = performance.now();
+    if (this._hourVal !== undefined && now - this._hourMs < 1000) return this._hourVal;
     const d = new Date();
-    return d.getHours() + d.getMinutes() / 60 + d.getSeconds() / 3600;
+    this._hourMs = now;
+    this._hourVal = d.getHours() + d.getMinutes() / 60 + d.getSeconds() / 3600;
+    return this._hourVal;
   }
 
   _f(k) {
@@ -1027,14 +1044,27 @@ export class Lighting {
     this._lRight.crossVectors(this._wUp, this._dir).normalize();
     this._lUp.crossVectors(this._dir, this._lRight).normalize();
 
-    // Prioritize the upcoming braking zone while keeping the entire car
-    // and its shadow in view. Camera cuts never move the light grid.
-    this._focus.set(0,0,13).applyQuaternion(this.car.quaternion).add(p);
+    // Tighten shadow frustum dynamically for razor-sharp Showroom & Photo Mode detail (0.68 cm/texel!)
+    const targetHalf = parked ? SHADOW_HALF_PARKED : SHADOW_HALF;
+    if (targetHalf !== this._shadowHalf) {
+      this._shadowHalf = targetHalf;
+      const sc = this.sun.shadow.camera;
+      sc.left = -targetHalf;
+      sc.right = targetHalf;
+      sc.top = targetHalf;
+      sc.bottom = -targetHalf;
+      sc.updateProjectionMatrix();
+    }
+    const shadowTexel = (this._shadowHalf * 2) / this._shadowRes;
+
+    // Prioritize the upcoming braking zone while driving; center tightly on the car when parked.
+    if (parked) this._focus.copy(p);
+    else this._focus.set(0, 0, 12).applyQuaternion(this.car.quaternion).add(p);
     const projX = this._focus.dot(this._lRight);
     const projY = this._focus.dot(this._lUp);
     const projZ = this._focus.dot(this._dir);
-    const snapX = Math.round(projX / SHADOW_TEXEL) * SHADOW_TEXEL;
-    const snapY = Math.round(projY / SHADOW_TEXEL) * SHADOW_TEXEL;
+    const snapX = Math.round(projX / shadowTexel) * shadowTexel;
+    const snapY = Math.round(projY / shadowTexel) * shadowTexel;
 
     this._snapPos
       .copy(this._lRight).multiplyScalar(snapX)
@@ -1107,11 +1137,11 @@ export class Lighting {
     this.car?.userData?.setHeadlights?.(headLevel);
     for (const lamp of this.heads) lamp.visible = headLevel > .02;
     if (this.heads.length >= 3) {
-      this.heads[0].intensity = headLevel * 58; // wide left low-beam
-      this.heads[1].intensity = headLevel * 58; // wide right low-beam
-      this.heads[2].intensity = headLevel * 86; // focused center high-beam
+      this.heads[0].intensity = headLevel * 280; // wide left low-beam
+      this.heads[1].intensity = headLevel * 280; // wide right low-beam
+      this.heads[2].intensity = headLevel * 480; // focused center high-beam
     } else {
-      for (let i = 0; i < this.heads.length; i++) this.heads[i].intensity = headLevel * 58;
+      for (let i = 0; i < this.heads.length; i++) this.heads[i].intensity = headLevel * 280;
     }
 
     // ---- Emissive gantry / trackside glow materials
