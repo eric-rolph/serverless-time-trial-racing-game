@@ -290,6 +290,8 @@
       </div>
       <div class="row"><label for="engineStats">Performance</label><input type="checkbox" id="engineStats"><span class="sub">F · Frame rate, GPU time and 3D resolution</span></div>
       <div class="row"><label for="cockpitFov">Vertical FOV</label><input type="range" id="cockpitFov" min="40" max="85" step="1" value="62"><output id="fovText">62°</output></div>
+      <div class="row"><label for="horizonLock">Horizon lock</label><input type="range" id="horizonLock" min="0" max="100" step="5" value="65"><output id="horizonText">65%</output><span class="sub">Stabilizes horizon over kerbs, bumps and brake dive</span></div>
+      <div class="row"><label for="headMotion">Head motion</label><input type="range" id="headMotion" min="0" max="100" step="5" value="65"><output id="headMotionText">65%</output><span class="sub">Suspension shocks, shift kick and look-to-apex</span></div>
       <div class="row"><label for="virtualWheel">Virtual wheel</label><input type="checkbox" id="virtualWheel" checked><span class="sub">Show steering wheel and hands in cockpit view</span></div>
       <div class="row"><label for="cameraLock">Stable view</label><input type="checkbox" id="cameraLock" checked><span class="sub">Fixed field of view and reduced head motion</span></div>
       <div class="row"><label for="postFx">Post effects</label><input type="checkbox" id="postFx" checked><span class="sub">HDR bloom, contact shadows and lens effects</span></div>
@@ -372,6 +374,7 @@
         <output id="brakePct">0%</output><button data-cal="brake">Detect</button></div>
       <div class="row"><label for="brakeStart">Brake rest</label><input id="brakeStart" type="range" min="0" max="20" value="0"><output id="brakeStartVal"></output></div>
       <div class="row"><label for="brakeEnd">Full brake</label><input id="brakeEnd" type="range" min="50" max="100" value="100"><output id="brakeEndVal"></output></div>
+      <div class="row"><label for="brakeCurve">Brake curve</label><input id="brakeCurve" type="range" min="1.0" max="2.4" step="0.1" value="1.0"><output id="brakeCurveVal">1.0</output><span class="sub">1.0 linear (load-cell) · 1.6–2.0 progressive trail-braking</span></div>
       <div class="row"><label for="mHandbrake">Handbrake</label><meter id="mHandbrake" min="0" max="1" value="0"></meter>
         <button data-cal="handbrake">Detect</button></div>
       <div class="row sub" id="calMsg" role="status">Center the wheel and release the pedals before detection.</div>

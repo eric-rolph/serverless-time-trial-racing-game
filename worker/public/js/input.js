@@ -35,6 +35,7 @@ const DEFAULT_STEER_SETTINGS = Object.freeze({
   deadZone: 0,
   brakeStart: 0,
   brakeEnd: 1,
+  brakeCurve: 1, // iRacing Force Factor: 1.0 = linear load-cell, 1.6..2.4 = progressive trail-braking
 });
 
 export function sanitizeSteerSettings(s, base = DEFAULT_STEER_SETTINGS) {
@@ -43,6 +44,7 @@ export function sanitizeSteerSettings(s, base = DEFAULT_STEER_SETTINGS) {
   const brakeStart = finiteRange(s?.brakeStart, 0, 0.2, b.brakeStart);
   let brakeEnd = finiteRange(s?.brakeEnd, 0.5, 1, b.brakeEnd);
   if (brakeEnd < brakeStart + 0.05) brakeEnd = Math.min(1, brakeStart + 0.05);
+  const brakeCurve = finiteRange(s?.brakeCurve, 1, 2.4, b.brakeCurve ?? 1);
   return {
     sign2: true,
     invert: typeof s?.invert === "boolean" ? s.invert : b.invert,
@@ -51,6 +53,7 @@ export function sanitizeSteerSettings(s, base = DEFAULT_STEER_SETTINGS) {
     deadZone,
     brakeStart,
     brakeEnd,
+    brakeCurve,
   };
 }
 
@@ -621,9 +624,11 @@ export class Input {
       const magnitude = (Math.abs(n) - s.deadZone) / (1 - s.deadZone);
       return magnitude > 0 ? Math.sign(n) * Math.min(1, magnitude) : 0;
     }
-    // Preserve a linear load-cell response between the two pressure points.
-    const value = ch === "brake" ? (n - s.brakeStart) / (s.brakeEnd - s.brakeStart) : n;
-    return Math.max(0, Math.min(1, value));
+    // Linear load-cell response by default (brakeCurve = 1.0); values > 1.0
+    // apply an iRacing-style progressive curve for potentiometer trail-braking.
+    const raw = ch === "brake" ? (n - s.brakeStart) / (s.brakeEnd - s.brakeStart) : n;
+    const clamped = Math.max(0, Math.min(1, raw));
+    return ch === "brake" && s.brakeCurve > 1 ? Math.pow(clamped, s.brakeCurve) : clamped;
   }
 
   /** A 1 g turn requires about wheelbase * g / speed² radians of steering,
@@ -829,7 +834,8 @@ export class Input {
       const curved = Math.sign(rawPad) * (0.72 * Math.abs(rawPad) + 0.28 * rawPad * rawPad);
       out.steer = shapeSteer(curved, s.sensitivity, s.invert);
       out.throttle = Math.max(0, Math.min(1, finite(std.buttons[7]?.value)));
-      out.brake = Math.max(0, Math.min(1, finite(std.buttons[6]?.value)));
+      const padBrake = Math.max(0, Math.min(1, finite(std.buttons[6]?.value)));
+      out.brake = s.brakeCurve > 1 ? Math.pow(padBrake, s.brakeCurve) : padBrake;
       out.handbrake = !!(std.buttons[0]?.pressed);
       out.shiftUp = shiftUp;
       out.shiftDown = shiftDown;

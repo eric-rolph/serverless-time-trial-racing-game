@@ -17,7 +17,7 @@ import * as lapApi from "./lap.js";
 import { EngineAudio } from "./audio.js";
 import { setupSound } from "./sound-setup.js";
 import { buildCar, buildWheel } from "./car.js";
-import { loadHeroAssets } from "./assets.js";
+import { loadHeroAssets, loadGisMountain } from "./assets.js";
 import { Crumple } from "./crumple.js";
 import { buildAmbience } from "./ambience.js";
 import { Lighting } from "./lighting.js";
@@ -26,6 +26,8 @@ import { PostProcessPipeline } from "./postprocess.js";
 import { RaceEffects } from "./effects.js";
 import { RackTrace, TelemetryHUD, driverWheelIndices } from "./telemetry.js";
 import { FanatecFFB } from "./ffb.js";
+import { CockpitFeel } from "./cockpit-feel.js";
+import { GamepadHaptics } from "./haptics.js";
 import { addHidDevices, autoReconnectHid, hidDiagnostics, hidDump, hidVirtualPads, registerHidDevice } from "./hid-input.js";
 
 const $ = (id) => document.getElementById(id);
@@ -89,6 +91,9 @@ try {
 }
 const trackHash = fnv1a64(track.bytes);
 const trackHashHex = trackHash.toString(16).padStart(16, "0");
+const gisSite = trackHash === 0x1af3d34e95b4c727n ? "eifel"
+  : trackHash === 0xa536a86bb2ea2e20n ? "moab" : "alpine";
+const gisPromise = loadGisMountain(gisSite);
 
 $("name").value = storageGet("sttr-name") ?? "";
 $("name").addEventListener("change", () => storageSet("sttr-name", $("name").value));
@@ -129,8 +134,8 @@ scene.add(trackGroup);
 // Trackside dressing — trees, tire barriers, gantry, brake boards — all
 // seeded from the track hash so placement is deterministic per track.
 await loading(2, "Building the paddock and landscape…");
-const heroAssets = await heroAssetsPromise;
-const ambience = buildAmbience(track, trackHash, heroAssets);
+const [heroAssets, gisMountain] = await Promise.all([heroAssetsPromise, gisPromise]);
+const ambience = buildAmbience(track, trackHash, { ...heroAssets, gis: gisMountain });
 scene.add(ambience);
 
 await loading(3, "Preparing the AR-01…");
@@ -279,6 +284,8 @@ autoReconnectHid().then((n) => {
 const minimap = new Minimap($("minimap"), track);
 const telemetry = new TelemetryHUD($("telemetryCanvas"));
 const audio = new EngineAudio();
+const cockpitFeel = new CockpitFeel();
+const haptics = new GamepadHaptics();
 
 // Tire glyph: the four wheel rects of the car schematic, order FL FR RL RR.
 const TIRE_LABELS = ["FL", "FR", "RL", "RR"];
@@ -309,6 +316,7 @@ const flagFineEl = $("flagFine"), flagTcEl = $("flagTc"), flagAbsEl = $("flagAbs
 const flagStabEl = $("flagStab"), flagLockEl = $("flagLock"), timingEl = $("timing");
 const drivingLineEl = $("drivingLine"), showGhostEl = $("showGhost"), cameraLockEl = $("cameraLock");
 const cockpitFovEl = $("cockpitFov"), virtualWheelEl = $("virtualWheel"), turnCuesEl = $("turnCues");
+const horizonLockEl = $("horizonLock"), headMotionEl = $("headMotion");
 const mFfbEl = $("mFfb"), ffbPeakEl = $("ffbPeak"), ffbClipEl = $("ffbClip"), mSteerEl = $("mSteer");
 const rimAngleEl = $("rimAngle"), brakePctEl = $("brakePct"), mThrottleEl = $("mThrottle");
 const mBrakeEl = $("mBrake"), mHandbrakeEl = $("mHandbrake"), gpNameEl = $("gpName");
@@ -354,6 +362,7 @@ let ffb = null;
 let lastThrottle = 0;
 let lastBrake = 0;
 let lastSteer = 0;
+let lastRackNm = 0;
 let lastOffTrack = false;
 let goLightUntil = 0;
 let sectorTicks = []; // ticks at S1/S2/S3 boundaries this run
@@ -409,9 +418,12 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   if (drill) drill.previous = curr.lapProgress;
   crumple.reset(); // restore the player car to pristine (undented)
   effects.reset();
+  cockpitFeel.reset();
+  haptics.stop();
   telemetry.resetLap(curr);
   lastBrake = 0;
   lastSteer = 0;
+  lastRackNm = 0;
   lastOffTrack = false;
   snapCamera = true;
   goLightUntil = 0;
@@ -549,6 +561,7 @@ function cycleCamera() {
   cameraMode = CAMERA_SEATS[(CAMERA_SEATS.indexOf(cameraMode) + 1) % CAMERA_SEATS.length];
   if (!viewer) storageSet("sttr-seat", cameraMode);
   snapCamera = true;
+  cockpitFeel.reset();
   syncOptions();
   snapLens = true;
   if (started && !viewer) setStatus("Camera · " + $("camTag").textContent);
@@ -582,6 +595,7 @@ function holdSession() {
   behavior.onPauseStart(performance.now());
   input.releaseControls();
   ffb?.neutral();
+  haptics.stop();
   if (audio.ctx?.state === "running") audio.ctx.suspend().catch(() => {});
 }
 function releaseSession() {
@@ -678,14 +692,16 @@ menu.addEventListener("close", () => { if (!viewer && !preparing) releaseSession
 addEventListener("blur", () => {
   behavior.onFocusLoss();
   input.releaseControls();
+  haptics.stop();
   if (viewer) viewer.recording.tape.playing = false;
   else if (started && !frozen) showMenu();
 });
-addEventListener("pagehide", () => ffb?.neutral());
+addEventListener("pagehide", () => { ffb?.neutral(); haptics.stop(); });
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
     behavior.onFocusLoss();
     ffb?.release();
+    haptics.stop();
     audio.ctx?.suspend?.().catch(() => {});
     if (started && !frozen && !viewer) showMenu();
   } else if ((viewer && !config.open) || (!hold && started)) {
@@ -832,6 +848,7 @@ const controls = reviewControls(track, guide, {
   seek() {
     if (!document.hidden) audio.start();
     audio.resetMotion();
+    cockpitFeel.reset();
     snapCamera = snapLens = true;
     effects.reset();
     last = performance.now();
@@ -862,6 +879,7 @@ function exitReplay(race) {
   document.body.classList.toggle("racing", started);
   cameraMode = seat;
   effects.reset();
+  cockpitFeel.reset();
   snapCamera = snapLens = true;
   input.releaseControls();
   if (race) {
@@ -1113,6 +1131,16 @@ for (const key of ["deadZone", "brakeStart", "brakeEnd"]) {
   el.oninput = () => {
     input.setSteerSettings({ [key]: Number(el.value) / 100 });
     $(key + "Val").value = el.value + "%";
+  };
+}
+if ($("brakeCurve")) {
+  const bc = $("brakeCurve");
+  bc.value = String(input.steerSettings.brakeCurve ?? 1);
+  $("brakeCurveVal").value = Number(bc.value).toFixed(1);
+  bc.oninput = () => {
+    const v = Number(bc.value);
+    input.setSteerSettings({ brakeCurve: v });
+    $("brakeCurveVal").value = v.toFixed(1);
   };
 }
 // Wheel and keyboard preferences are independent. Keyboard-only mode leaves
@@ -1860,6 +1888,7 @@ function detectImpact(prevS, currS) {
     }
     crumple.applyImpact(_dv, severity);
     audio.impact(severity); // crunch + body thump scaled to the same severity
+    haptics.impact(severity);
     effects.emitImpactSparks(car.position, severity);
     return;
   }
@@ -1871,6 +1900,7 @@ function detectImpact(prevS, currS) {
   const severity = Math.min(1.5, (dv - IMPACT_DV) / IMPACT_SEV_SCALE + 0.25);
   crumple.applyImpact(_dv, severity);
   audio.impact(severity); // crunch + body thump scaled to the same severity
+  haptics.impact(severity);
   effects.emitImpactSparks(car.position, severity);
   impactCooldown = IMPACT_COOLDOWN;
 }
@@ -1945,6 +1975,7 @@ function advance(dtMs, frameEndMs = Infinity) {
     prev = curr;
     curr = sim.state();
     const rackNm = sim.ffbTorque();
+    lastRackNm = rackNm;
     rackTrace.record(rackNm, curr.speed, q.steer);
     if (ffb && !input.kbAssist.keyboardOnly) {
       const fade = Math.min(1, Math.max(0, (curr.speed - 1.5) / 3));
@@ -2136,14 +2167,40 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   }
   const timeSec = photo.active ? photo.sceneTime : now * 0.001;
   // Camera seats (C cycles) — all posed from the interpolated render state
-  // (car group position/quaternion) + subtle G-force head inertia, no physics coupling.
+  // (car group position/quaternion) + physics-derived iRacing-grade head/neck
+  // suspension motion & vestibulo-ocular horizon lock (zero physics coupling).
   const stable = viewer || cameraLockEl.checked;
+  const horizonLockVal = horizonLockEl ? Number(horizonLockEl.value) / 100 : 0.65;
+  const headMotionVal = headMotionEl ? Number(headMotionEl.value) / 100 : 0.65;
+  const rackNow = viewer ? 0 : lastRackNm;
+  const feel = cockpitFeel.step({
+    dtSec,
+    quat: car.quaternion,
+    wheels: curr.wheels,
+    speed: curr.speed,
+    latG: telemetry.latG,
+    lonG: telemetry.lonG,
+    steer: lastSteer,
+    gear: gearNow,
+    rackNm: rackNow,
+    offTrack: lastOffTrack,
+    idle: idle || !started || photo.active,
+    horizonLock: horizonLockVal,
+    headMotion: headMotionVal,
+    stableView: stable,
+  });
+  haptics.update({
+    pads: input.gamepads(),
+    state: curr,
+    gear: gearNow,
+    dtSec,
+    offTrack: lastOffTrack,
+    idle: idle || !started || photo.active || !!viewer,
+    disabled: input.kbAssist.keyboardOnly || document.hidden || !document.hasFocus(),
+    nowMs: now,
+  });
   const gLatShift = stable ? 0 : Math.max(-0.22, Math.min(0.22, -telemetry.latG * 0.065));
   const gLonShift = stable ? 0 : Math.max(-0.18, Math.min(0.18, -telemetry.lonG * 0.055));
-  // Subtle high-speed aero/kerb chassis micro-feel when actively driving (zero when stable/idle/replay)
-  const spdFrac = (!stable && !idle) ? Math.max(0, Math.min(1, (curr.speed - 36) / 48)) : 0;
-  const vibAmp = spdFrac * spdFrac * 0.0022 + ((!stable && !idle && lastOffTrack) ? 0.0045 : 0);
-  const vibY = vibAmp > 0 ? Math.sin(timeSec * 47.0) * vibAmp : 0;
   if (!started) {
     fov = gridCamera(camera, car, angle, orbit);
   } else if (photo.active) {
@@ -2151,7 +2208,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   } else if (cameraMode === "chase") {
     // Dampen the change in orientation, not world translation. Filtering a
     // world position let the car shrink into the distance as speed increased.
-    const desired = _camA.set(gLatShift * 1.65, 2.20 + vibY, -6.40 + gLonShift * 1.55)
+    const desired = _camA.set(gLatShift * 1.65, 2.20 + feel.headY * 1.2, -6.40 + gLonShift * 1.55)
       .applyQuaternion(car.quaternion);
     if (snapCamera || chaseOffset.dot(desired) < 0) chaseOffset.copy(desired);
     else chaseOffset.lerp(desired, 1 - Math.exp(-10 * dtSec));
@@ -2161,8 +2218,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     const apexLead = _camB.set(-gLatShift * 0.65, 1.00, 0).applyQuaternion(car.quaternion).add(car.position);
     camera.lookAt(apexLead);
   } else if (cameraMode === "cockpit") {
-    car.userData.placeCockpitEye(camera, gLatShift, gLonShift, Number(cockpitFovEl.value));
-    if (vibY !== 0) camera.position.y += vibY * 0.7;
+    car.userData.placeCockpitEye(camera, gLatShift, gLonShift, Number(cockpitFovEl.value), feel, horizonLockVal);
     snapCamera = false;
   } else if (cameraMode === "bumper") {
     const nose = _camA.set(0, 0.35, 2.38).applyQuaternion(car.quaternion).add(car.position);
@@ -2218,6 +2274,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     ) * 0.5;
     _carTelParams.virtualWheel = virtualWheelEl.checked;
     _carTelParams.rimAngle = lastSteer * RIM_LOCK_DEG * Math.PI / 180;
+    _carTelParams.rackKick = feel.rackKick;
     _carTelParams.rpm = rpmNow ?? (900 + curr.speed * 260);
     _carTelParams.brake = lastBrake;
     _carTelParams.throttle = lastThrottle;

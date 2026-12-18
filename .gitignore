@@ -21,6 +21,7 @@ emsdk/
 __pycache__/
 .venv/
 .wrangler/
+tools/.gis_tile_cache/
 
 # Editor
 .vscode/

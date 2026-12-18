@@ -1,0 +1,163 @@
+// Physics-derived Dual-Rumble Gamepad Haptics (Xbox / DualSense / standard pads).
+// Translates live 4-corner suspension shock velocity, front tire lockup / slip-limit
+// scrub, gear-shift thud, and chassis impacts into clean rate-limited dual-actuator
+// rumble. Read-only on simulation state; silently no-ops when unsupported or idle.
+
+const clamp = (v, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v));
+const finite = (v, fallback = 0) => (Number.isFinite(v) ? v : fallback);
+const fade = (x, lo, hi) => {
+  const a = clamp((x - lo) / (hi - lo));
+  return a * a * (3 - 2 * a);
+};
+
+const UPDATE_MS = 32;
+const PULSE_MS = 72;
+const PEAK_ANGLE = 0.136;
+const PEAK_RATIO = 0.12;
+
+export class GamepadHaptics {
+  constructor() {
+    this.prevComp = new Float32Array(4);
+    this.prevGear = null;
+    this.hasPrev = false;
+    this.lastSent = -Infinity;
+    this.activePad = null;
+    this.activeStrong = 0;
+    this.activeWeak = 0;
+    this.impactEnv = 0;
+    this.shiftEnv = 0;
+  }
+
+  /** Trigger a short low-frequency actuator pulse on chassis impact (0..1.5). */
+  impact(severity) {
+    if (!Number.isFinite(severity) || severity <= 0) return;
+    this.impactEnv = Math.max(this.impactEnv, clamp(severity * 0.85));
+  }
+
+  /** Immediately silence any active rumble actuator and clear filter state. */
+  stop() {
+    this.hasPrev = false;
+    this.prevGear = null;
+    this.impactEnv = 0;
+    this.shiftEnv = 0;
+    this.activeStrong = 0;
+    this.activeWeak = 0;
+    const act = this.activePad?.vibrationActuator;
+    this.activePad = null;
+    if (act && typeof act.reset === "function") {
+      try { Promise.resolve(act.reset()).catch(() => {}); } catch {}
+    } else if (act && typeof act.playEffect === "function") {
+      try {
+        Promise.resolve(act.playEffect("dual-rumble", {
+          startDelay: 0, duration: 1, weakMagnitude: 0, strongMagnitude: 0,
+        })).catch(() => {});
+      } catch {}
+    }
+  }
+
+  /** Sample current frame and update the connected standard gamepad's rumble motors. */
+  update({
+    pads = null,
+    state = null,
+    gear = null,
+    dtSec = 1 / 60,
+    offTrack = false,
+    idle = false,
+    disabled = false,
+    nowMs = performance.now(),
+  } = {}) {
+    if (disabled || idle || !state?.wheels || state.wheels.length < 4) {
+      if (this.activePad || this.activeStrong > 0 || this.activeWeak > 0) this.stop();
+      return;
+    }
+
+    // Find the first connected standard gamepad with dual-rumble support
+    let pad = null;
+    if (pads) {
+      for (let i = 0; i < pads.length; i++) {
+        const g = pads[i];
+        if (g?.connected && g.mapping === "standard" && typeof g.vibrationActuator?.playEffect === "function") {
+          pad = g;
+          break;
+        }
+      }
+    }
+    if (!pad) {
+      if (this.activePad) this.stop();
+      return;
+    }
+
+    const dt = clamp(finite(dtSec, 1 / 60), 0.002, 0.08);
+    const speed = Math.max(0, finite(state.speed));
+    const moving = fade(speed, 1.5, 9);
+    const wheels = state.wheels;
+
+    if (!this.hasPrev) {
+      for (let i = 0; i < 4; i++) this.prevComp[i] = finite(wheels[i].compression);
+      this.prevGear = gear;
+      this.hasPrev = true;
+    }
+
+    // 1. Real 4-corner suspension bump/kerb velocity + gear-shift thud + impact -> strong motor (low-freq)
+    let peakBump = 0;
+    let peakSlip = 0;
+    let peakLock = 0;
+    for (let i = 0; i < 4; i++) {
+      const w = wheels[i];
+      const comp = finite(w.compression);
+      const compRate = Math.abs(comp - this.prevComp[i]) / dt;
+      this.prevComp[i] = comp;
+      if (compRate > peakBump) peakBump = compRate;
+
+      const load = clamp(comp / (i < 2 ? 0.046 : 0.057), 0, 1.2);
+      if (load > 0.08) {
+        const lat = Math.abs(finite(w.slipAngle)) / PEAK_ANGLE;
+        const sr = finite(w.slipRatio);
+        const slip = Math.hypot(lat, sr / PEAK_RATIO) * Math.min(1, load);
+        if (slip > peakSlip) peakSlip = slip;
+        // Front brake lockup shudder (gives clear threshold-braking feedback!)
+        if (i < 2 && sr < -0.14) {
+          const lk = fade(-sr, 0.14, 0.92) * Math.min(1, load);
+          if (lk > peakLock) peakLock = lk;
+        }
+      }
+    }
+
+    if (gear != null && this.prevGear != null && gear !== this.prevGear && moving > 0.2) {
+      this.shiftEnv = Math.max(this.shiftEnv, 0.34);
+    }
+    this.prevGear = gear;
+
+    this.impactEnv *= Math.exp(-dt / 0.11);
+    this.shiftEnv *= Math.exp(-dt / 0.045);
+
+    const kerbStrong = moving * fade(peakBump, 0.28, 1.55) * 0.56;
+    const gravelStrong = offTrack ? moving * clamp(speed / 30) * 0.24 : 0;
+    const strong = clamp(Math.max(this.impactEnv, this.shiftEnv, kerbStrong + gravelStrong), 0, 0.92);
+
+    // 2. Pre-limit tire scrub + front brake lockup + gravel texture -> weak motor (high-freq)
+    const scrubWeak = moving * fade(peakSlip, 0.58, 1.25) * 0.38;
+    const lockWeak = moving * peakLock * 0.58;
+    const gravelWeak = offTrack ? moving * clamp(speed / 28) * 0.30 : 0;
+    const weak = clamp(Math.max(lockWeak, scrubWeak + gravelWeak), 0, 0.88);
+
+    if (nowMs - this.lastSent < UPDATE_MS) return;
+    if (strong < 0.015 && weak < 0.015) {
+      if (this.activeStrong > 0 || this.activeWeak > 0) this.stop();
+      return;
+    }
+
+    this.activePad = pad;
+    this.activeStrong = strong;
+    this.activeWeak = weak;
+    this.lastSent = nowMs;
+    try {
+      Promise.resolve(pad.vibrationActuator.playEffect("dual-rumble", {
+        startDelay: 0,
+        duration: PULSE_MS,
+        strongMagnitude: strong,
+        weakMagnitude: weak,
+      })).catch(() => {});
+    } catch {}
+  }
+}

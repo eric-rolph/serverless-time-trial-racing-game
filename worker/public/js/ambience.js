@@ -1481,6 +1481,290 @@ function valleyNoise(seed) {
   };
 }
 
+// Real 30m GIS DEM panoramic massif (Dolomites / Vosges / Sedona Red Rock)
+// shaded with analytical polar GIS normals (2048x512), baked slope/concavity/AO
+// geological channels, and world-space triplanar fractured rock micro-detail.
+function gisMountainRange(origin, radius, gis, profile, rockMaps) {
+  const { dem, normMap, geoMap, site } = gis;
+  const { cols, rows, rInOffset, rOutOffset, heights } = dem;
+  const rInner = radius + rInOffset;
+  const rOuter = radius + rOutOffset;
+  const rSpan = rOuter - rInner;
+
+  const vertCols = cols + 1;
+  const points = new Float32Array(vertCols * rows * 3);
+  const coords = new Float32Array(vertCols * rows * 2);
+  const faces = [];
+
+  for (let i = 0; i <= cols; i++) {
+    const ic = i % cols;
+    const u = i / cols;
+    const theta = u * Math.PI * 2;
+    const cosT = Math.cos(theta);
+    const sinT = Math.sin(theta);
+    for (let j = 0; j < rows; j++) {
+      const k = i * rows + j;
+      const v = j / (rows - 1);
+      const rFrac = Math.pow(v, 1.18);
+      const r = rInner + rFrac * rSpan;
+      const h = heights[j * cols + ic];
+      points[k * 3] = origin.x + cosT * r;
+      points[k * 3 + 1] = origin.y + h;
+      points[k * 3 + 2] = origin.z + sinT * r;
+      coords[k * 2] = u;
+      coords[k * 2 + 1] = v;
+      if (j < rows - 1 && i < cols) {
+        const next = (i + 1) * rows + j;
+        faces.push(k, next, k + 1, k + 1, next, next + 1);
+      }
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(points, 3));
+  geo.setAttribute("uv", new THREE.BufferAttribute(coords, 2));
+  geo.setIndex(faces);
+  geo.computeVertexNormals();
+  const nAttr = geo.attributes.normal;
+  const nA = new THREE.Vector3(), nB = new THREE.Vector3();
+  for (let j = 0; j < rows; j++) {
+    const seamIdx = cols * rows + j;
+    nA.fromBufferAttribute(nAttr, j).add(nB.fromBufferAttribute(nAttr, seamIdx)).normalize();
+    nAttr.setXYZ(j, nA.x, nA.y, nA.z);
+    nAttr.setXYZ(seamIdx, nA.x, nA.y, nA.z);
+  }
+
+  const biomeId = site === "eifel" ? 1.0 : site === "moab" ? 2.0 : 0.0;
+  const cloudWeight = { value: 0 };
+  const mat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.96,
+    metalness: 0.0,
+    envMapIntensity: 0.14,
+    blendSrcAlpha: THREE.OneFactor,
+  });
+  mat.customProgramCacheKey = () => `apex_gis_mountain_2026_v3_${site}`;
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uGisNorm = { value: normMap };
+    shader.uniforms.uGisGeo = { value: geoMap };
+    shader.uniforms.uRockMap = { value: rockMaps.map };
+    shader.uniforms.uRockNorm = { value: rockMaps.normalMap };
+    shader.uniforms.uOriginXZ = { value: new THREE.Vector2(origin.x, origin.z) };
+    shader.uniforms.uGroundY = { value: origin.y };
+    shader.uniforms.uTreeLine = { value: profile.treeLine };
+    shader.uniforms.uSnowLine = { value: profile.snow };
+    shader.uniforms.uBiome = { value: biomeId };
+    shader.uniforms.cloudWeight = cloudWeight;
+
+    shader.vertexShader = `
+      uniform vec2 uOriginXZ;
+      varying vec2 vGisUv;
+      varying vec3 vMtnWorld;
+      varying vec2 vPolarDir;
+    ` + shader.vertexShader
+      .replace("#include <begin_vertex>", `
+        #include <begin_vertex>
+        vGisUv = uv;
+        vec4 mtnW = modelMatrix * vec4(transformed, 1.0);
+        vMtnWorld = mtnW.xyz;
+        vec2 relXZ = mtnW.xz - uOriginXZ;
+        vPolarDir = relXZ / max(length(relXZ), 1.0);
+      `)
+      .replace("#include <fog_vertex>", `
+        #include <fog_vertex>
+        #ifdef USE_FOG
+          float alt = smoothstep(22.0, 210.0, position.y);
+          // Preserve crisp sunlit alpine & red-rock contrast through natural atmospheric depth
+          vFogDepth = max(vFogDepth * 0.56 * (1.0 - 0.44 * alt), 135.0);
+        #endif
+      `);
+
+    shader.fragmentShader = `
+      uniform sampler2D uGisNorm;
+      uniform sampler2D uGisGeo;
+      uniform sampler2D uRockMap;
+      uniform sampler2D uRockNorm;
+      uniform float uGroundY;
+      uniform float uTreeLine;
+      uniform float uSnowLine;
+      uniform float uBiome;
+      uniform float cloudWeight;
+      varying vec2 vGisUv;
+      varying vec3 vMtnWorld;
+      varying vec2 vPolarDir;
+
+      // Anisotropic triplanar geological sampler (clean multi-scale rock/forest structure, zero UV stretch)
+      float sampleTriAniso(sampler2D tex, vec3 wp, vec3 wN, vec3 scale) {
+        vec3 blend = pow(abs(wN), vec3(4.0));
+        blend /= max(blend.x + blend.y + blend.z, 1e-4);
+        vec3 sp = wp * scale;
+        float tx = texture2D(tex, sp.zy).r;
+        float ty = texture2D(tex, sp.xz).r;
+        float tz = texture2D(tex, sp.xy).r;
+        return tx * blend.x + ty * blend.y + tz * blend.z;
+      }
+
+      vec3 sampleTriNormAniso(sampler2D tex, vec3 wp, vec3 wN, vec3 scale) {
+        vec3 blend = pow(abs(wN), vec3(4.0));
+        blend /= max(blend.x + blend.y + blend.z, 1e-4);
+        vec3 sp = wp * scale;
+        vec3 nx = texture2D(tex, sp.zy).rgb * 2.0 - 1.0;
+        vec3 ny = texture2D(tex, sp.xz).rgb * 2.0 - 1.0;
+        vec3 nz = texture2D(tex, sp.xy).rgb * 2.0 - 1.0;
+        vec3 wx = vec3(0.0, nx.y, nx.x);
+        vec3 wy = vec3(ny.x, 0.0, ny.y);
+        vec3 wz = vec3(nz.x, nz.y, 0.0);
+        return wx * blend.x + wy * blend.y + wz * blend.z;
+      }
+    ` + shader.fragmentShader
+      .replace("#include <color_fragment>", `
+        #include <color_fragment>
+        vec3 gisN_raw = texture2D(uGisNorm, vGisUv).rgb * 2.0 - 1.0;
+        vec3 T_az = normalize(vec3(-vPolarDir.y, 0.0, vPolarDir.x));
+        vec3 B_rad = normalize(vec3(vPolarDir.x, 0.0, vPolarDir.y));
+        vec3 gisWorldN = normalize(T_az * gisN_raw.x + B_rad * gisN_raw.y + vec3(0.0, 1.0, 0.0) * gisN_raw.z);
+
+        vec3 gisGeo = texture2D(uGisGeo, vGisUv).rgb;
+        float gisSlope = gisGeo.r;      // 0 = valley floor, 1 = sheer vertical cliff
+        float couloir = gisGeo.g;       // >0.5 concave snow-catching chute, <0.5 sharp rock arête
+        float gisAo = gisGeo.b;         // real GIS horizon sky-view AO
+
+        float relAlt = vMtnWorld.y - uGroundY;
+        // Coherent geological macro/meso scales (360m massifs, 145m cliff ribs, 75m strata/stands — zero carpet static!)
+        float macroGeo   = sampleTriAniso(uRockMap, vMtnWorld, gisWorldN, vec3(0.0026));
+        float cliffFlute = sampleTriAniso(uRockMap, vMtnWorld, gisWorldN, vec3(0.0082, 0.0028, 0.0082));
+        float mesoGeo    = sampleTriAniso(uRockMap, vMtnWorld, gisWorldN, vec3(0.0074));
+        float canopyCell = sampleTriAniso(uRockMap, vMtnWorld, gisWorldN, vec3(0.0175));
+        float ridgeCut   = 1.0 - abs(cliffFlute * 2.0 - 1.0);
+        float cragShade  = mix(0.68, 1.15, macroGeo * 0.52 + ridgeCut * 0.36 + mesoGeo * 0.12);
+
+        // Stratified geological bedding ledges (vivid horizontal Navajo bands on Sedona, subtle tilted beds on Dolomites)
+        float strataCoord = relAlt * (uBiome > 1.5 ? 0.165 : 0.062) + (macroGeo - 0.5) * 2.6 + (mesoGeo - 0.5) * 0.85;
+        float strataWave  = sin(strataCoord * 3.14159);
+        float strataBand  = smoothstep(-0.28, 0.42, strataWave);
+        float markerBed   = smoothstep(0.74, 0.94, sin(strataCoord * 1.5708 + 0.9));
+        float ledgeShadow = smoothstep(0.78, 0.96, abs(sin(strataCoord * 6.28318)));
+
+        vec3 col;
+        float snowMask = 0.0;
+        float forestMask = 0.0;
+        if (uBiome > 1.5) {
+          // Sedona & Oak Creek Red Rock Mesas: vivid Schnebly Hill terracotta cliffs, cream marker beds & Coconino caprock
+          float juniperStand = smoothstep(0.38, 0.64, mesoGeo * 0.65 + canopyCell * 0.35);
+          vec3 desertFloor = mix(vec3(0.46, 0.24, 0.13), vec3(0.15, 0.22, 0.10), juniperStand * 0.78);
+          vec3 talus       = vec3(0.56, 0.22, 0.11) * (0.85 + 0.28 * mesoGeo);
+          vec3 rustDeep    = vec3(0.40, 0.10, 0.05);
+          vec3 navajoRed   = vec3(0.78, 0.23, 0.10);
+          vec3 sandstone   = vec3(0.84, 0.48, 0.26);
+          vec3 capCream    = vec3(0.86, 0.68, 0.46);
+          vec3 cliff = mix(rustDeep, navajoRed, strataBand);
+          cliff = mix(cliff, sandstone, markerBed * 0.58);
+          // Pale buff Coconino sandstone rim only near highest mesa summits (>118m)
+          float capRim = smoothstep(116.0, 146.0, relAlt + (macroGeo - 0.5) * 14.0);
+          cliff = mix(cliff, capCream, capRim * 0.62);
+          // Dark vertical manganese desert varnish down concave chutes
+          float varnish = smoothstep(0.50, 0.70, couloir) * smoothstep(0.24, 0.56, gisSlope);
+          cliff *= (1.0 - 0.45 * varnish) * (1.0 - 0.28 * ledgeShadow) * cragShade;
+          float rockExpose = smoothstep(0.14, 0.38, gisSlope + smoothstep(28.0, 72.0, relAlt) * 0.22 + (macroGeo - 0.5) * 0.10);
+          col = mix(desertFloor * (0.82 + 0.32 * canopyCell), talus, smoothstep(0.08, 0.24, gisSlope));
+          col = mix(col, cliff, rockExpose);
+        } else if (uBiome > 0.5) {
+          // Vosges / Eifel Highlands: realistic European patchwork forestry (dark fir stands, beech woods, sunlit alpine clearings)
+          float standPatch  = smoothstep(0.36, 0.62, macroGeo * 0.62 + mesoGeo * 0.38);
+          float clearing    = smoothstep(0.66, 0.76, macroGeo * 0.72 + mesoGeo * 0.28) * (1.0 - smoothstep(0.26, 0.48, gisSlope));
+          float crownVar    = 0.72 + 0.54 * smoothstep(0.22, 0.78, canopyCell * 0.65 + mesoGeo * 0.35);
+          vec3 darkFir      = vec3(0.065, 0.145, 0.065) * crownVar;
+          vec3 beechWood    = vec3(0.175, 0.275, 0.105) * crownVar;
+          vec3 sunlitPasture = vec3(0.30, 0.38, 0.16) * (0.84 + 0.30 * canopyCell);
+          vec3 slateOutcrop = vec3(0.26, 0.27, 0.25) * cragShade * (1.0 - 0.24 * ledgeShadow);
+          float sunlitAlt   = smoothstep(42.0, 108.0, relAlt + (macroGeo - 0.5) * 24.0);
+          col = mix(darkFir, beechWood, standPatch * 0.78 + sunlitAlt * 0.22);
+          col = mix(col, sunlitPasture, clamp(clearing * 0.82 + smoothstep(96.0, 134.0, relAlt) * (1.0 - gisSlope) * 0.42, 0.0, 0.85));
+          float rockOut = smoothstep(0.40, 0.68, gisSlope + (mesoGeo - 0.5) * 0.12);
+          col = mix(col, slateOutcrop, rockOut);
+          forestMask = (1.0 - clearing) * (1.0 - rockOut);
+        } else {
+          // Italian Dolomites (Cortina): deep dark conifer flanks up to timberline -> limestone scree -> dramatic Dolomite crags & couloir snow
+          float standMix = smoothstep(0.32, 0.68, macroGeo * 0.58 + mesoGeo * 0.42);
+          float crownTex = 0.70 + 0.56 * smoothstep(0.20, 0.80, canopyCell * 0.65 + mesoGeo * 0.35);
+          vec3 spruce   = mix(vec3(0.065, 0.140, 0.070), vec3(0.135, 0.225, 0.105), standMix) * crownTex;
+          vec3 alpGrass = vec3(0.23, 0.29, 0.15) * (0.82 + 0.32 * mesoGeo);
+          vec3 scree    = vec3(0.50, 0.49, 0.46) * (0.84 + 0.28 * mesoGeo);
+          vec3 doloPale = vec3(0.66, 0.64, 0.60);
+          vec3 doloWarm = vec3(0.54, 0.50, 0.46);
+          vec3 doloDark = vec3(0.21, 0.24, 0.29);
+          vec3 cliff = mix(doloDark, mix(doloWarm, doloPale, markerBed), strataBand * 0.66 + macroGeo * 0.34);
+          cliff *= cragShade * (1.0 - 0.28 * ledgeShadow);
+
+          // Authentic Cortina timberline (~88m scaled): conifers carpet lower valley flanks while sheer cliffs & upper peaks break cleanly into bare limestone
+          float timberH   = uTreeLine + 26.0;
+          float aboveTree = smoothstep(timberH - 22.0, timberH + 26.0, relAlt + (macroGeo - 0.5) * 28.0 + max(0.0, gisSlope - 0.34) * 58.0);
+          float screeZone = smoothstep(0.47, 0.64, couloir) * smoothstep(timberH - 28.0, timberH + 18.0, relAlt) * (1.0 - smoothstep(0.48, 0.72, gisSlope));
+          float rockFace  = smoothstep(0.44, 0.66, gisSlope + aboveTree * 0.32 + (mesoGeo - 0.5) * 0.10);
+
+          col = mix(spruce, alpGrass, aboveTree);
+          col = mix(col, scree, screeZone * 0.70);
+          col = mix(col, cliff, rockFace);
+          forestMask = (1.0 - aboveTree) * (1.0 - rockFace);
+
+          // Real GIS curvature-driven snow: fills concave couloirs & alpine basins while sharp limestone arêtes punch cleanly through!
+          float couloirLift = (couloir - 0.49) * 115.0;
+          float snowAlt = relAlt + couloirLift + (macroGeo - 0.5) * 26.0 + (cliffFlute - 0.5) * 14.0;
+          float altGate = smoothstep(uSnowLine - 16.0, uSnowLine + 22.0, snowAlt);
+          float slopeHold = 1.0 - smoothstep(0.36, 0.62, gisSlope - (couloir - 0.5) * 0.52 + (mesoGeo - 0.5) * 0.14);
+          snowMask = smoothstep(0.30, 0.58, altGate * slopeHold);
+          vec3 snowCol = vec3(0.91, 0.94, 0.99) * (0.92 + 0.12 * mesoGeo);
+          col = mix(col, snowCol, snowMask);
+        }
+
+        // Rich alpine shadow contrast via real GIS sky-view AO (cool blue-violet valley depth vs crisp sunlit ridges)
+        float aoFactor = mix(0.30, 1.08, gisAo);
+        vec3 shadowTint = mix(vec3(0.68, 0.79, 0.98), vec3(1.0), smoothstep(0.28, 0.85, gisAo));
+        diffuseColor.rgb = col * aoFactor * shadowTint;
+      `)
+      .replace("#include <normal_fragment_maps>", `
+        #include <normal_fragment_maps>
+        // Let the real 2048x512 30m GIS ridge/gully normals lead, enhanced with distance-damped coherent cliff ribs & forest canopy relief (zero high-freq carpet stipple!)
+        float camDist = length(vViewPosition);
+        float distFade = smoothstep(2200.0, 420.0, camDist);
+        float rockDetailAmp = mix(0.10, 0.34, gisSlope) * (1.0 - 0.72 * snowMask) * (0.45 + 0.55 * distFade);
+        vec3 triRock = sampleTriNormAniso(uRockNorm, vMtnWorld, gisWorldN, vec3(0.0082, 0.0028, 0.0082)) * 0.72
+                     + sampleTriNormAniso(uRockNorm, vMtnWorld, gisWorldN, vec3(0.0038)) * 0.28;
+        vec3 triCanopy = sampleTriNormAniso(uRockNorm, vMtnWorld, gisWorldN, vec3(0.0175)) * (0.24 * forestMask * (0.55 + 0.45 * distFade));
+        float strataSlope = cos(strataCoord * 3.14159) * (uBiome > 1.5 ? 0.32 : 0.20) * smoothstep(0.22, 0.56, gisSlope) * (1.0 - snowMask);
+        vec3 pertWorldN = normalize(gisWorldN + triRock * rockDetailAmp + triCanopy + vec3(0.0, strataSlope, 0.0));
+        normal = normalize((viewMatrix * vec4(pertWorldN, 0.0)).xyz);
+      `)
+      .replace("#include <fog_fragment>", `
+        vec3 rockLight = gl_FragColor.rgb;
+        #include <fog_fragment>
+        #ifdef USE_FOG
+          if (cloudWeight > 0.0) {
+            float sight = (vMtnWorld.y - cameraPosition.y) / max(1.0, length(vViewPosition));
+            float high = smoothstep(0.027, 0.216, sight);
+            float bank = smoothstep(26.0, 161.0, vMtnWorld.y + 31.0 * (macroGeo - 0.58));
+            vec3 mist = fogColor * (1.0 - 0.706 * high);
+            vec3 dimmed = mix(rockLight * 0.63, mist, fogFactor * 0.765);
+            gl_FragColor.rgb = mix(gl_FragColor.rgb, dimmed, cloudWeight);
+            gl_FragColor.a = 1.0 - cloudWeight * (0.41 * high + 0.255 * bank + 0.195 * fogFactor);
+          }
+        #endif
+      `);
+  };
+
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.name = `GIS mountain range (${site})`;
+  mesh.renderOrder = 12;
+  mesh.userData.setCloudCover = (cover, skyOrder) => {
+    const weight = THREE.MathUtils.clamp((cover - 0.61) / 0.33, 0, 1);
+    if (weight === cloudWeight.value) return;
+    cloudWeight.value = weight;
+    mesh.renderOrder = weight ? skyOrder + 2 : 12;
+    mat.blending = weight ? THREE.CustomBlending : THREE.NormalBlending;
+  };
+  return cullIndexedLoop(mesh, 2 * (rows - 1) * 24);
+}
+
 // Three independently eroded watersheds. Broad glacial shoulders give way
 // to ridges, scree and asymmetric gullies. The ground nearest the circuit
 // remains the height required by the simulation.
@@ -2078,13 +2362,17 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   const ridgeProfile = club
     ? { limestone:0x748052, treeLine:64, height:106, snow:500, rolling:true }
     : ridge ? { limestone:0xb46a49, treeLine:32, height:202, snow:500, mesa:true }
-    : { limestone:0x5f6571, treeLine:74, height:189, snow:139 };
+    : { limestone:0x5f6571, treeLine:62, height:189, snow:118 };
   const rock = rockTexture();
   // Keep the eight original horizon seed draws independent of mesh detail.
   const landscapeSeeds = Array.from({length:8},()=>Math.floor(rand()*4294967296));
-  for (const layer of [0,1,2]) {
-    group.add(mountainRange(new THREE.Vector3(cx,groundY,cz),maxR,ridgeProfile,
-      landscapeSeeds[layer],layer,rock));
+  if (heroAssets?.gis?.dem && heroAssets?.gis?.normMap && heroAssets?.gis?.geoMap) {
+    group.add(gisMountainRange(new THREE.Vector3(cx, groundY, cz), maxR, heroAssets.gis, ridgeProfile, rock));
+  } else {
+    for (const layer of [0,1,2]) {
+      group.add(mountainRange(new THREE.Vector3(cx,groundY,cz),maxR,ridgeProfile,
+        landscapeSeeds[layer],layer,rock));
+    }
   }
 
   // Skirts (v1 ONLY — v2 uses terrain aprons per TERRAIN.md)
