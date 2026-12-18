@@ -203,8 +203,10 @@ export class EngineAudio {
     for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1;
 
     this.wind = noiseVoice(ctx, buffer, ch.road, 0, 560, 0.65);
+    this.roadGrain = noiseVoice(ctx, buffer, ch.road, 0.19, 215, 0.85);
     this.gravel = noiseVoice(ctx, buffer, ch.road, 0.25, 320, 0.85);
     this.brakes = noiseVoice(ctx, buffer, ch.tires, 0.44, 3200, 6.5);
+    this.brakePad = noiseVoice(ctx, buffer, ch.tires, 0.58, 1380, 1.45);
     this.spray = noiseVoice(ctx, buffer, ch.road, 0.73, 2100, 0.58);
     this.rain = [-0.62, 0.62].map((pan, i) => {
       let dest = ch.road;
@@ -224,13 +226,17 @@ export class EngineAudio {
       return side;
     });
     // Voice order is always driver-relative FL, FR, RL, RR.
+    // Distinct front/rear pre-limit bite bands (1060 Hz front vs 520 Hz rear)
+    // let drivers hear understeer vs oversteer buildup before full squeal.
     this.tires = Array.from({ length: 4 }, (_, i) => {
+      const front = i < 2;
       const channel = stereo[i % 2];
       const offset = 1 + i * 0.47;
       return {
         rub: noiseVoice(ctx, buffer, channel, offset, 650, 1.3),
+        bite: noiseVoice(ctx, buffer, channel, offset + 0.07, front ? 1060 : 520, front ? 3.1 : 2.5),
         howl: noiseVoice(ctx, buffer, channel, offset + 0.14, 1500, 13),
-        bump: noiseVoice(ctx, buffer, channel, offset + 0.28, 145, 1.1),
+        bump: noiseVoice(ctx, buffer, channel, offset + 0.28, front ? 118 : 96, 1.25),
         rumble: 0,
       };
     });
@@ -428,6 +434,9 @@ export class EngineAudio {
       * (cockpit ? 0.98 : 0.56), t);
     target(this.wind.level, speedNorm * (0.3 + 0.7 * speedNorm) * (cockpit ? 0.24 : camera === "bumper" ? 0.55 : camera === "tv" ? 0.05 : 0.32), t, 0.08);
     target(this.wind.frequency, 280 + 680 * speedNorm, t, 0.08);
+    // Subtle chassis-transmitted asphalt grain in cockpit view (tactile speed & surface texture)
+    target(this.roadGrain.level, moving * speedNorm * (cockpit ? 0.036 : 0) * (offTrack ? 0.3 : 1), t, 0.06);
+    target(this.roadGrain.frequency, 170 + 135 * speedNorm, t, 0.06);
     const wet = clamp(finite(wetness));
     const rainLevel = wet > 0.35 ? fade(wet, 0.35, 0.9) * (cockpit ? 0.042 : 0.062) : 0;
     for (let i = 0; i < this.rain.length; i++) {
@@ -438,13 +447,34 @@ export class EngineAudio {
     target(this.spray.frequency, 1600 + 2100 * speedNorm, t, 0.08);
     target(this.gravel.level, offTrack ? 0.24 * moving * clamp(speed / 25) : 0, t);
     target(this.gravel.frequency, 190 + speed * 6.5, t);
-    target(this.brakes.level, 0.105 * moving * brake * (offTrack ? 0.25 : 1), t, 0.017);
-    target(this.brakes.frequency, 2400 + speed * 21, t);
+    // Carbon-ceramic brake soundscape: warm pad-bite scrape from light trail-braking
+    // plus classic high-frequency carbon squeal under firmer pressure.
+    const brakeSurface = offTrack ? 0.25 : 1;
+    target(this.brakes.level, 0.092 * moving * brake * (0.45 + 0.55 * fade(brake, 0.12, 0.8)) * brakeSurface, t, 0.017);
+    target(this.brakes.frequency, 2350 + speed * 21 + brake * 220, t);
+    target(this.brakePad.level, 0.075 * moving * fade(brake, 0.03, 0.55) * (0.55 + 0.45 * speedNorm) * brakeSurface, t, 0.016);
+    target(this.brakePad.frequency, 1180 + speed * 11 + brake * 340, t);
 
     // Separate loaded tires by side and axle. A locked tire makes a deeper
-    // rasp than a lateral slide. A corner in the air contributes no scrub.
+    // rasp than a lateral slide. Pre-limit rubber bite starts ~55% of peak grip
+    // with distinct front (understeer) vs rear (oversteer) tonal balance.
     const order = state.quat && state.wheels[0]?.pos && state.wheels[1]?.pos
       ? driverWheelIndices(state) : null;
+    // Measure front vs rear peak slip so axle-dominant slides stand out acoustically
+    let frontPeak = 0, rearPeak = 0;
+    const cornerSlips = [0, 0, 0, 0];
+    for (let c = 0; c < 4; c++) {
+      const idx = order?.[c] ?? c;
+      const w = state.wheels[idx];
+      const lat = finite(w.slipAngle) / PEAK_ANGLE;
+      const sr = finite(w.slipRatio);
+      const sl = Math.hypot(lat, sr / PEAK_RATIO);
+      cornerSlips[c] = sl;
+      if (c < 2) frontPeak = Math.max(frontPeak, sl);
+      else rearPeak = Math.max(rearPeak, sl);
+    }
+    const understeerBias = fade(frontPeak - rearPeak, 0.08, 0.45);
+    const oversteerBias = fade(rearPeak - frontPeak, 0.08, 0.45);
     for (let corner = 0; corner < 4; corner++) {
       const index = order?.[corner] ?? corner;
       const wheel = state.wheels[index];
@@ -452,24 +482,30 @@ export class EngineAudio {
       const front = corner < 2;
       const comp = finite(wheel.compression);
       const load = clamp(comp / (front ? 0.046 : 0.057), 0, 1.35);
-      const lateral = finite(wheel.slipAngle) / PEAK_ANGLE;
       const slipRatio = finite(wheel.slipRatio);
-      const slip = Math.hypot(lateral, slipRatio / PEAK_RATIO);
+      const slip = cornerSlips[corner];
       const lock = fade(-slipRatio, 0.42, 0.98);
+      const preLock = fade(-slipRatio, 0.14, 0.52) * (1 - lock);
       const temp = finite(sim?.tireTemp?.(index), 80);
       const grip = moving * load * (offTrack ? 0.28 : 1);
       const scrub = fade(slip, 0.37, 1.08);
-      target(voice.rub.level, grip * (0.046 * speedNorm + scrub * (0.335 + 0.14 * lock) * (1 + 0.28 * wet)), t, 0.022);
+      // Pre-limit rubber-bite band: speaks early (0.44 -> 1.02) right where trail-braking & apex balance live
+      const biteEnv = fade(slip, 0.44, 1.02) * (1 - 0.32 * fade(slip, 1.15, 1.8));
+      const axleEmphasis = front ? (1 + 0.32 * understeerBias + 0.35 * preLock) : (1 + 0.34 * oversteerBias);
+      target(voice.rub.level, grip * (0.046 * speedNorm + scrub * (0.315 + 0.14 * lock) * (1 + 0.28 * wet)), t, 0.022);
       target(voice.rub.frequency, (front ? 810 : 615) + 210 * scrub - 350 * lock + speed * 3 + wet * (420 + 620 * scrub), t);
+      target(voice.bite.level, grip * biteEnv * (front ? 0.145 : 0.135) * axleEmphasis * (1 - 0.45 * wet), t, 0.018);
+      target(voice.bite.frequency, (front ? 1020 + 260 * scrub + 160 * understeerBias - 240 * preLock : 495 + 190 * scrub - 75 * oversteerBias) + speed * 2.5, t);
       const tirePitch = (front ? 1570 : 1080) * clamp(1 - (temp - 80) * 0.003, 0.85, 1.12);
       target(voice.howl.frequency, tirePitch * (1 + 0.18 * scrub - 0.31 * lock), t);
-      target(voice.howl.level, 0.46 * grip * fade(slip, 0.76, 1.5) * (1 - 0.62 * wet), t, 0.025);
+      target(voice.howl.level, 0.44 * grip * fade(slip, 0.74, 1.48) * (1 - 0.62 * wet), t, 0.025);
 
       const compRate = this.wasDriving ? Math.abs(comp - this.prevComp[index]) * 1000 / dt : 0;
       this.prevComp[index] = comp;
       voice.rumble = this.wasDriving
-        ? Math.max(voice.rumble * Math.exp(-dt / 65), fade(compRate, 0.32, 1.7)) : 0;
-      target(voice.bump.level, moving * voice.rumble * 0.53, t, 0.012);
+        ? Math.max(voice.rumble * Math.exp(-dt / 65), fade(compRate, 0.26, 1.55)) : 0;
+      target(voice.bump.frequency, (front ? 112 : 92) + clamp(speed * 0.65, 0, 42), t, 0.015);
+      target(voice.bump.level, moving * voice.rumble * 0.56, t, 0.012);
     }
     this.wasDriving = !idle;
   }

@@ -4521,15 +4521,34 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
   // Keep the eye inside the helmet at visor height. The downward gaze is
   // defined by the useful viewport fraction so the wheel remains legible
   // across vertical FOV changes without stretching or relocating the car.
+  // When `feel` (CockpitFeel output) is supplied, applies vestibulo-ocular
+  // horizon lock, 2nd-order neck/suspension shock motion, and look-to-apex
+  // while keeping `camera.up` clean for all other camera seats.
   const gaze = new THREE.Vector3();
-  group.userData.placeCockpitEye = (camera, lateral = 0, longitudinal = 0, fov = 62) => {
-    const shift = lateral * .24;
-    const eyeZ = -.073 + longitudinal * .22;
+  const _chassisUp = new THREE.Vector3();
+  const _worldUp = new THREE.Vector3(0, 1, 0);
+  group.userData.placeCockpitEye = (camera, lateral = 0, longitudinal = 0, fov = 62, feel = null, horizonLock = 0) => {
+    const shift = feel ? feel.headX : lateral * .24;
+    const eyeY = .579 + (feel ? feel.headY : 0);
+    const eyeZ = -.073 + (feel ? feel.headZ : longitudinal * .22);
     const tilt = .203 - (Math.min(85, Math.max(40, fov)) - 40) * .0039;
-    camera.position.set(shift, .579, eyeZ).applyQuaternion(group.quaternion).add(group.position);
-    gaze.set(shift + lateral * 1.45, .579 - tilt * 30, eyeZ + 30)
+    camera.position.set(shift, eyeY, eyeZ).applyQuaternion(group.quaternion).add(group.position);
+    const gazeX = feel ? shift : shift + lateral * 1.45;
+    gaze.set(gazeX, eyeY - tilt * 30, eyeZ + 30)
       .applyQuaternion(group.quaternion).add(group.position);
-    camera.lookAt(gaze);
+    if (feel) {
+      const hLock = Math.max(0, Math.min(1, horizonLock));
+      _chassisUp.set(0, 1, 0).applyQuaternion(group.quaternion);
+      camera.up.copy(_chassisUp).lerp(_worldUp, hLock).normalize();
+      camera.lookAt(gaze);
+      camera.up.set(0, 1, 0);
+      if (feel.lookYaw) camera.rotateY(feel.lookYaw);
+      if (feel.pitchOffset) camera.rotateX(feel.pitchOffset);
+      if (feel.rollOffset) camera.rotateZ(feel.rollOffset);
+    } else {
+      camera.up.set(0, 1, 0);
+      camera.lookAt(gaze);
+    }
   };
 
   let lastWetness = -1;
@@ -4537,6 +4556,7 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
   group.userData.updateTelemetry = ({
     steerAngle = 0, wheelSteer,
     rimAngle = 0,
+    rackKick = 0,
     virtualWheel = true,
     rpm = 1200,
     brake = 0,
@@ -4558,9 +4578,10 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
     pillar.visible = !cockpit;
     wheelRig.visible = !cockpit || virtualWheel;
     // Positive left lock rotates counterclockwise from the driver's seat.
-    // Drive the rim from the logged command. Tire toe and damage belong
-    // to the road wheels, and should not move a centered steering wheel.
-    steerWheel.rotation.z = -rimAngle;
+    // Drive the rim from the logged command plus subtle physics rack micro-kick
+    // in cockpit view so kerb strikes & road texture read visually on the rim.
+    const visualKick = cockpit && Number.isFinite(rackKick) ? rackKick : 0;
+    steerWheel.rotation.z = -(rimAngle + visualKick);
     for (let i = 0; i < arms.length; ++i) {
       const { arm, upper, elbow, wristJoint, s, shoulder } = arms[i];
       arm.visible = wheelRig.visible;
@@ -4663,16 +4684,22 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
     }
 
     // Read surface heat from the active WASM instance or the replay tape.
-    // Left column uses slots 1/3 and right 0/2. A red flash indicates a
-    // locked tire independent of the normal heat colours.
+    // Left column uses slots 1/3 and right 0/2. A pulsing amber warning
+    // catches threshold-braking incipient slip (-0.18..-0.99) before a full
+    // red lockup flash (<= -0.99) so cockpit drivers can modulate trail-braking.
     let locked = false;
     for (let i = 0; i < tireLeds.length; ++i) {
       const t = sim?.tireTemp?.(i) ?? 20;
-      const lock = brake > 0 && speed * 3.6 >= 10 && wheels?.[i]?.slipRatio <= -.99;
+      const sr = wheels?.[i]?.slipRatio ?? 0;
+      const brakingFast = brake > 0 && speed * 3.6 >= 10;
+      const lock = brakingFast && sr <= -.99;
+      const preLock = brakingFast && !lock && brake > 0.15 && sr <= -.18;
       const led = tireLeds[i];
       led.emissive.setHex(lock || t > 118 ? 0xff2815 :
+        preLock ? 0xff9a1a :
         t < 60 ? 0x1586ff : t <= 105 ? 0x2be79a : 0xffb722);
-      led.emissiveIntensity = lock ? (Math.sin(timeSec * 48) > 0 ? 6 : .5) : .87;
+      led.emissiveIntensity = lock ? (Math.sin(timeSec * 48) > 0 ? 6 : .5) :
+        preLock ? (Math.sin(timeSec * 28) > 0 ? 3.6 : .8) : .87;
       if (lock) locked = true;
     }
 

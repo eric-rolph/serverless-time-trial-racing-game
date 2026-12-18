@@ -122,13 +122,17 @@ function setupTabs() {
 export function sessionPreferences() {
   setupTabs();
   const saved = id => { try { return localStorage.getItem("sttr-" + id); } catch { return null; } };
-  const options = ["cameraLock","virtualWheel","drivingLine","showGhost","cockpitFov","units","turnCues"];
+  const options = ["cameraLock","virtualWheel","drivingLine","showGhost","cockpitFov","horizonLock","headMotion","units","turnCues"];
   const update = () => {
     $("fovText").textContent = $("cockpitFov").value + "°";
+    if ($("horizonText") && $("horizonLock")) $("horizonText").textContent = $("horizonLock").value + "%";
+    if ($("headMotionText") && $("headMotion")) $("headMotionText").textContent = $("headMotion").value + "%";
     document.querySelector(".unit").textContent = $("units").value;
   };
   for (const id of options) {
-    const el = $(id), value = el.type === "checkbox" ? "checked" : "value";
+    const el = $(id);
+    if (!el) continue;
+    const value = el.type === "checkbox" ? "checked" : "value";
     const stored = saved(id);
     if (stored !== null) el[value] = value === "checked" ? stored === "true" : stored;
     el.addEventListener("input", () => {
