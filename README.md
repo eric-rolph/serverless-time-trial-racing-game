@@ -178,7 +178,7 @@ Every Monday at 00:00 UTC, a GitHub Actions workflow generates a fresh seeded v2
 ## Live deployment
 
 - **Play in the browser: <https://sttr-referee.ericrolph.workers.dev>** — same `sim.wasm` physics, same referee, multi-device wheel/pedal calibration (`I`), and experimental WebHID Fanatec FFB.
-- **Controls** · `Enter` drive · `Esc` session menu · `W/S` or `↑/↓` throttle/brake · `A/D` or `←/→` steer · `Shift` fine control · `Q/E` shift · `G` auto/manual · `C` camera (`chase · cockpit · bumper · TV`) · `L` lighting (`auto · golden · midday · overcast · wet · night`) · `F` performance · `T` telemetry overlay · `X` export lap CSV · `M` mute · `R` restart · `I` driver setup and sound mixer.
+- **Controls** · `Enter` drive · `Esc` session menu · `W/S` or `↑/↓` throttle/brake · `A/D` or `←/→` steer · `Shift` fine control · `Q/E` shift · `G` auto/manual · `C` camera (`chase · cockpit · T-Cam · bumper · TV`) · `L` lighting (`auto · golden · midday · overcast · wet · night`) · `F` performance · `T` telemetry overlay · `X` export lap CSV · `M` mute · `R` restart · `I` driver setup and sound mixer.
 - **Referee API:** `/api/leaderboard`, `/api/track/current`, `/api/sim/current`, `/api/replay?track&player`, `/api/submit` (WebSocket).
 - Always race native runs with the **canonical** binaries the referee validates against (`curl -O https://sttr-referee.ericrolph.workers.dev/api/sim/current`) — a self-built `sim.wasm` from a different compiler version will replay-mismatch.
 

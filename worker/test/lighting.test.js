@@ -67,8 +67,11 @@ describe("circuit lighting", () => {
     lighting.update(1);
     const lights = scene.children.filter(o => o.isPointLight);
     expect(lights).toHaveLength(2);
+    expect(lights[0].distance).toBe(34);
+    expect(lights[0].decay).toBeCloseTo(2.05);
     expect(lights[0].position.toArray()).toEqual([0, 17, 2.38]);
     expect(lights[0].intensity).toBeGreaterThan(0);
+    expect(lights[0].intensity).toBeLessThanOrEqual(175);
     expect(lights[1].intensity).toBe(0); // second and third are tied
     expect(scene.getObjectByName("Floodlight glow").count).toBe(4);
     car.position.x = 81;
@@ -158,16 +161,22 @@ describe("circuit lighting", () => {
     expect(stdFrag.indexOf("vec3 normal =")).toBeGreaterThan(-1);
     expect(stdFrag.indexOf("vec3 normal =")).toBeLessThan(stdSpecIdx);
 
+    car.position.x = 150;
     lighting.override = "night";
     lighting.update(1);
     const lamps = [...lighting.heads, ...lighting._poleLights];
     expect(lamps.every(l => l.visible)).toBe(true);
+    expect(lamps.every(l => l.intensity > 0)).toBe(true);
     expect(shader.uniforms.apexLampStrength.value).toBe(1);
-    car.position.x = 150;
     lighting.override = "golden";
     lighting.update(2);
-    expect(lamps.every(l => !l.visible)).toBe(true);
+    expect(lamps.every(l => l.visible)).toBe(true);
+    expect(lamps.every(l => l.intensity === 0)).toBe(true);
     expect(shader.uniforms.apexLampStrength.value).toBe(0);
+    lighting.override = "midday";
+    lighting.update(3);
+    expect(lamps.every(l => l.visible)).toBe(true);
+    expect(lamps.every(l => l.intensity === 0)).toBe(true);
     expect(geo.getAttribute("apexPoleRGB")).toBe(rgb);
   });
 
@@ -486,10 +495,17 @@ describe("circuit lighting", () => {
 
     lighting.override = "night";
     lighting.update(5, camera);
-    expect(lighting.sun.intensity).toBeCloseTo(0.09);
-    expect(lighting.hemi.intensity).toBeCloseTo(0.13);
-    expect(scene.environmentIntensity).toBeCloseTo(0.24);
+    expect(lighting.sun.intensity).toBeCloseTo(0.16);
+    expect(lighting.hemi.intensity).toBeCloseTo(0.24);
+    expect(lighting.hemi.groundColor.getHex()).toBe(0x0b1220);
+    expect(scene.environmentIntensity).toBeCloseTo(0.44);
     expect(scene.fog.color.getHex()).toBe(0x040812);
+    expect(lighting.heads[0].penumbra).toBe(1);
+    expect(lighting.heads[0].angle).toBeCloseTo(1.05);
+    expect(lighting.heads[0].intensity).toBeCloseTo(95);
+    expect(lighting.heads[2].penumbra).toBe(1);
+    expect(lighting.heads[2].angle).toBeCloseTo(0.52);
+    expect(lighting.heads[2].intensity).toBeCloseTo(195);
 
     // restoreContext() disposes previous _envScene sphere geometry & material
     const envGeo = new THREE.SphereGeometry(20, 8, 6);
@@ -558,6 +574,10 @@ describe("circuit lighting", () => {
     expect(scaleIdx).toBeGreaterThan(0);
     expect(dropIdx).toBeGreaterThan(scaleIdx);
     expect(aoIdx).toBeGreaterThan(dropIdx);
+    expect(compFrag).toContain("float visorWin");
+    expect(compFrag).toContain("float wheelClear");
+    expect(compFrag).toContain("float dropCaustic");
+    expect(compFrag).toContain("float localVis");
 
     const brightFrag = pipeline._brightMat.fragmentShader;
     expect(brightFrag).toContain("clamp(c, vec3(0.0), vec3(8.0))");
@@ -565,5 +585,196 @@ describe("circuit lighting", () => {
     expect(brightFrag).not.toContain("vec3(32.0)");
 
     pipeline.dispose();
+  });
+
+  it("does not call gl.checkFramebufferStatus on setSize resize, avoids double-resize when scale < 1, and cleans up on HDR loss", () => {
+    let fboStatus = 0x8cd5;
+    const checkFramebufferStatus = vi.fn(() => fboStatus);
+    const gl = {
+      RGBA16F: 0x881a,
+      HALF_FLOAT: 0x140b,
+      RGBA: 0x1908,
+      TEXTURE_2D: 0x0de1,
+      LINEAR: 0x2601,
+      TEXTURE_MIN_FILTER: 0x2801,
+      TEXTURE_MAG_FILTER: 0x2800,
+      FRAMEBUFFER: 0x8d40,
+      COLOR_ATTACHMENT0: 0x8ce0,
+      FRAMEBUFFER_COMPLETE: 0x8cd5,
+      FRAMEBUFFER_BINDING: 0x8ca6,
+      RENDERBUFFER_BINDING: 0x8ca7,
+      TEXTURE_BINDING_2D: 0x8069,
+      MAX_SAMPLES: 0x8d57,
+      NO_ERROR: 0,
+      getParameter: () => 0,
+      createFramebuffer: () => ({}),
+      createTexture: () => ({}),
+      bindTexture: () => {},
+      texParameteri: () => {},
+      texImage2D: () => {},
+      bindFramebuffer: () => {},
+      bindRenderbuffer: () => {},
+      framebufferTexture2D: () => {},
+      checkFramebufferStatus,
+      deleteTexture: () => {},
+      deleteFramebuffer: () => {},
+      getError: () => 0,
+    };
+    let drawW = 1280, drawH = 720;
+    let currentTarget = null;
+    const mockRenderer = {
+      capabilities: { isWebGL2: true },
+      extensions: { get: () => null },
+      getContext: () => gl,
+      getDrawingBufferSize: (v) => v.set(drawW, drawH),
+      getPixelRatio: () => 1,
+      getRenderTarget: () => currentTarget,
+      setRenderTarget: vi.fn((t) => { currentTarget = t; }),
+      render: vi.fn(),
+      toneMapping: THREE.ACESFilmicToneMapping,
+      autoClear: true,
+    };
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(60, 16 / 9, 0.1, 1000);
+    camera.updateProjectionMatrix();
+    camera.updateMatrixWorld();
+
+    const pipeline = new PostProcessPipeline(mockRenderer, scene, camera);
+    expect(pipeline.enabled).toBe(true);
+
+    // Clear probe call from constructor; verify setSize() does NOT call checkFramebufferStatus
+    checkFramebufferStatus.mockClear();
+    pipeline.setSize(1600, 900, 1);
+    expect(checkFramebufferStatus).not.toHaveBeenCalled();
+
+    // First rendered frame validates FBO status exactly once
+    drawW = 1600; drawH = 900;
+    pipeline.render({ speedNorm: 0.7, focusDistance: 6.0 });
+    expect(checkFramebufferStatus).toHaveBeenCalledTimes(1);
+
+    // Subsequent resizes + frames must NOT call checkFramebufferStatus
+    pipeline.setSize(1920, 1080, 1);
+    drawW = 1920; drawH = 1080;
+    pipeline.render({ speedNorm: 0.7, focusDistance: 6.0 });
+    expect(checkFramebufferStatus).toHaveBeenCalledTimes(1);
+
+    // With scale < 1, setSize() applies scale so the immediately following render() does NOT resize again
+    pipeline.scale = 0.75;
+    pipeline.setSize(1280, 720, 1);
+    expect(pipeline._pw).toBe(960);
+    expect(pipeline._ph).toBe(540);
+    drawW = 1280; drawH = 720;
+    const resizeSpy = vi.spyOn(pipeline, "setSize");
+    pipeline.render({ speedNorm: 0.7, focusDistance: 6.0 });
+    expect(resizeSpy).not.toHaveBeenCalled();
+    expect(checkFramebufferStatus).toHaveBeenCalledTimes(1);
+
+    // After restoreContext(), setSize() still does not call checkFramebufferStatus,
+    // while the first render() after restore validates FBO status exactly once
+    pipeline.restoreContext();
+    checkFramebufferStatus.mockClear();
+    pipeline.setSize(1280, 720, 1);
+    expect(checkFramebufferStatus).not.toHaveBeenCalled();
+    pipeline.render({ speedNorm: 0.5, focusDistance: 6.0 });
+    expect(checkFramebufferStatus).toHaveBeenCalledTimes(1);
+
+    // If restoreContext() loses HDR capability, fullscreen geometry & materials are disposed cleanly
+    fboStatus = 0;
+    pipeline.restoreContext();
+    expect(pipeline.enabled).toBe(false);
+    expect(pipeline._fsGeo).toBeNull();
+    expect(pipeline._compMat).toBeNull();
+    expect(pipeline._fsMesh).toBeNull();
+    pipeline.dispose();
+  });
+
+  it("builds volumetric floodlight cones modulated by opacity only and keeps PaintProbe.liveFiltered in-place", () => {
+    const { scene, car, lighting } = rig([-40, 40]);
+    expect(scene.getObjectByName("Circuit floodlights").count).toBe(2);
+    expect(lighting.halos.count).toBe(2);
+    const cones = scene.getObjectByName("Floodlight cones");
+    expect(cones?.isInstancedMesh).toBe(true);
+    expect(cones.count).toBe(2);
+    expect(cones.visible).toBe(true);
+    expect(cones.material.customProgramCacheKey()).toBe("ApexFloodlightCone2026_v1");
+    expect(cones.material.depthWrite).toBe(false);
+    expect(cones.material.blending).toBe(THREE.AdditiveBlending);
+
+    // Verify cone shader compiles cleanly against ShaderLib.basic with Gaussian atmospheric scatter
+    const coneShader = {
+      vertexShader: THREE.ShaderLib.basic.vertexShader,
+      fragmentShader: THREE.ShaderLib.basic.fragmentShader,
+      uniforms: {},
+    };
+    cones.material.onBeforeCompile(coneShader);
+    expect(coneShader.vertexShader).toContain("vConeN");
+    expect(coneShader.fragmentShader).toContain("coneEdge");
+    expect(coneShader.fragmentShader).toContain("pow(max(0.0, coneNdv), 3.6)");
+    expect(coneShader.fragmentShader).toContain("pow(clamp(vConeH, 0.0, 1.0), 2.5)");
+    expect(cones.geometry.parameters.radiusTop).toBeCloseTo(0.35);
+    expect(cones.geometry.parameters.radiusBottom).toBeCloseTo(7.2);
+    expect(cones.geometry.parameters.height).toBeCloseTo(22.0);
+
+    lighting.override = "midday";
+    lighting.update(1);
+    expect(cones.visible).toBe(true);
+    expect(cones.material.opacity).toBe(0);
+
+    lighting.override = "night";
+    lighting.update(2);
+    expect(cones.visible).toBe(true);
+    expect(cones.material.opacity).toBeCloseTo(0.055);
+
+    // PaintProbe keeps liveFiltered allocated in-place across parked->driving & envId changes
+    const paint = new THREE.MeshPhysicalMaterial({ clearcoat: 1 });
+    car.add(new THREE.Mesh(new THREE.BoxGeometry(), paint));
+    vi.spyOn(THREE.CubeCamera.prototype, "update").mockImplementation(() => {});
+    const liveRT = new THREE.WebGLRenderTarget(8, 8);
+    const liveDispose = vi.spyOn(liveRT, "dispose");
+    let liveAllocCount = 0;
+    const pmrem = {
+      fromCubemap: vi.fn((_tex, prev) => {
+        if (prev) return prev;
+        liveAllocCount++;
+        return liveAllocCount === 1 ? liveRT : new THREE.WebGLRenderTarget(8, 8);
+      }),
+      fromScene: vi.fn(() => new THREE.WebGLRenderTarget(8, 8)),
+      dispose: vi.fn(),
+    };
+    lighting._pmrem = pmrem;
+    const renderer = {
+      toneMapping: THREE.ACESFilmicToneMapping,
+      autoClear: true,
+      coordinateSystem: THREE.WebGLCoordinateSystem,
+      shadowMap: { autoUpdate: true, needsUpdate: true },
+      xr: { enabled: false },
+      getRenderTarget: () => null,
+      getActiveCubeFace: () => 0,
+      getActiveMipmapLevel: () => 0,
+      setRenderTarget: vi.fn(),
+      render: vi.fn(),
+      extensions: { has: () => false },
+    };
+    lighting.renderer = renderer;
+    const camera = new THREE.PerspectiveCamera();
+
+    // Boot prewarm: 6 driving frames allocate liveFiltered once
+    lighting.override = "golden";
+    for (let f = 0; f < 6; f++) lighting.update(10 + f, camera, false, false);
+    expect(lighting._probe.liveFiltered).toBe(liveRT);
+
+    // Parked grid frame, then Run 1 launch must NOT dispose liveFiltered or null paint.envMap
+    lighting.update(20, camera, true, true);
+    lighting.update(21, camera, false, false);
+    expect(liveDispose).not.toHaveBeenCalled();
+    expect(lighting._probe.liveFiltered).toBe(liveRT);
+    expect(paint.envMap).not.toBeNull();
+
+    // Mid-drive condition switch reuses liveFiltered in-place (zero disposal/reallocation)
+    lighting.override = "night";
+    for (let f = 0; f < 6; f++) lighting.update(30 + f, camera, false, false);
+    expect(liveDispose).not.toHaveBeenCalled();
+    expect(lighting._probe.liveFiltered).toBe(liveRT);
+    expect(paint.envMap).toBe(liveRT.texture);
   });
 });

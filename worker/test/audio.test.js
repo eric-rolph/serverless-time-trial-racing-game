@@ -313,6 +313,130 @@ describe("AR-01 sound", () => {
     const beforeWet = live.brakeHeat[1];
     live.update(state, 0, sim, 100, false, false, 0, "cockpit", 1);
     expect(live.brakeHeat[1]).toBeLessThan(beforeWet);
+
+    // No double-chop: live ar01-four Combustion worklet handles spark cuts, so sine AM depth stays 0
+    live.update(state, 1, { rpm: () => 7550, gear: () => 4, tireTemp: () => 85 }, 16, false, false, 0, "chase");
+    expect(live.depth.value).toBe(0);
+    expect(live.limiter.value).toBe(1);
+  });
+
+  it("places tcam audio mix cleanly between chase and cockpit across exhaust, intake, gearbox, wind, and helmetWind", () => {
+    const hiState = {
+      tick: 400, speed: 58, quat: [0, 0, 0, 1],
+      wheels: [-.84, .84, -.84, .84].map(x => ({
+        pos: [x, 0, 0], compression: .05, slipAngle: 0, slipRatio: 0,
+      })),
+    };
+    const hiSim = { rpm: () => 6200, gear: () => 4, tireTemp: () => 85 };
+
+    const sampleCam = (cam) => {
+      sound.update(hiState, 0.9, hiSim, 16, false, false, 0, cam);
+      return {
+        pipeLevel: sound.pipeLevel.value,
+        induction: sound.induction.value,
+        gearLevel: sound.gearLevel.value,
+        wind: sound.wind.level.value,
+        helmetWindL: sound.windStereo[0].level.value,
+        helmetWindR: sound.windStereo[1].level.value,
+      };
+    };
+
+    const chase = sampleCam("chase");
+    const tcam = sampleCam("tcam");
+    const cockpit = sampleCam("cockpit");
+
+    const between = (val, a, b) => val > Math.min(a, b) && val < Math.max(a, b);
+    expect(between(tcam.pipeLevel, chase.pipeLevel, cockpit.pipeLevel)).toBe(true);
+    expect(between(tcam.induction, chase.induction, cockpit.induction)).toBe(true);
+    expect(between(tcam.gearLevel, chase.gearLevel, cockpit.gearLevel)).toBe(true);
+    expect(between(tcam.wind, chase.wind, cockpit.wind)).toBe(true);
+    expect(between(tcam.helmetWindL, chase.helmetWindL, cockpit.helmetWindL)).toBe(true);
+    expect(between(tcam.helmetWindR, chase.helmetWindR, cockpit.helmetWindR)).toBe(true);
+  });
+
+  it("keeps Combustion ignition-cut rev limiter deterministic, buffer-size invariant, and strictly gated on rpm > 7420 && load > 0.25", () => {
+    for (const rate of [44100, 48000, 96000]) {
+      const n = Math.round(rate * 0.25);
+      const rpm = new Float32Array(n).fill(7550);
+      const load = new Float32Array(n).fill(0.9);
+
+      // (a) Deterministic bit-exact output across two instances & across 128-sample vs full-buffer quanta
+      const fullPipe = new Float32Array(n), fullIn = new Float32Array(n);
+      const dupPipe = new Float32Array(n), dupIn = new Float32Array(n);
+      const blkPipe = new Float32Array(n), blkIn = new Float32Array(n);
+
+      const engA = new Combustion(rate);
+      const engB = new Combustion(rate);
+      const engBlk = new Combustion(rate);
+
+      engA.render(fullPipe, fullIn, rpm, load);
+      engB.render(dupPipe, dupIn, rpm, load);
+      for (let i = 0; i < n; i += 128) {
+        const end = Math.min(n, i + 128);
+        engBlk.render(blkPipe.subarray(i, end), blkIn.subarray(i, end), rpm.subarray(i, end), load.subarray(i, end));
+      }
+
+      expect(dupPipe.every((x, i) => x === fullPipe[i] && Number.isFinite(x) && Math.abs(x) < 10)).toBe(true);
+      expect(dupIn.every((x, i) => x === fullIn[i] && Number.isFinite(x) && Math.abs(x) < 10)).toBe(true);
+      expect(blkPipe.every((x, i) => x === fullPipe[i])).toBe(true);
+      expect(blkIn.every((x, i) => x === fullIn[i])).toBe(true);
+
+      // (b) Limiter cut/pop activation above 7420 RPM && load > 0.25
+      const initialCutSeed = new Combustion(rate).cutSeed;
+      expect(engA.cutSeed).not.toBe(initialCutSeed);
+      let sawPop = false;
+      const probe = new Combustion(rate);
+      const pOut = new Float32Array(128), iOut = new Float32Array(128);
+      for (let k = 0; k < 40; k++) {
+        probe.render(pOut, iOut, [7550], [0.9]);
+        if (probe.popEnergy > 0.2) sawPop = true;
+      }
+      expect(sawPop).toBe(true);
+
+      // (c) Zero cuts when load <= 0.25 OR rpm < 7400
+      for (const [rVal, lVal] of [[7550, 0.25], [7550, 0], [7350, 1.0], [7400, 0.9]]) {
+        const calm = new Combustion(rate);
+        const startSeed = calm.cutSeed;
+        let maxUnburned = 0, maxPop = 0;
+        for (let k = 0; k < 20; k++) {
+          calm.render(pOut, iOut, [rVal], [lVal]);
+          maxUnburned = Math.max(maxUnburned, calm.unburned);
+          maxPop = Math.max(maxPop, calm.popEnergy);
+        }
+        expect(calm.cutSeed).toBe(startSeed);
+        expect(maxUnburned).toBe(0);
+        expect(maxPop).toBe(0);
+      }
+    }
+  });
+
+  it("weights kerbFlutter by L/R compression asymmetry and decouples gearbox pinion from gear shifts", () => {
+    // Warm up wasDriving
+    sound.update(state, 0.8, sim, 16);
+    // Symmetrical tarmac crest (all 4 wheels jump equally) -> bump fires, kerbFlutter stays silent!
+    for (let i = 0; i < 4; i++) state.wheels[i].compression += 0.035;
+    sound.update(state, 0.8, sim, 16);
+    expect(sound.tires[0].bump.level.value).toBeGreaterThan(0);
+    expect(sound.kerbFlutter[0].level.value).toBe(0);
+    expect(sound.kerbFlutter[1].level.value).toBe(0);
+
+    // Let symmetrical crest rumble decay cleanly on flat tarmac, then test isolated left kerb strike
+    for (let k = 0; k < 15; k++) sound.update(state, 0.8, sim, 30);
+    expect(sound.tires[1].rumble).toBeLessThan(0.05);
+    state.wheels[1].compression += 0.04; // driver FL
+    state.wheels[3].compression += 0.04; // driver RL
+    sound.update(state, 0.8, sim, 16);
+    expect(sound.kerbFlutter[0].level.value).toBeGreaterThan(0);
+    expect(sound.kerbFlutter[1].level.value).toBe(0);
+
+    // Gearbox kinematics: gearPinionPitch follows wheel speed independently of gear/RPM,
+    // while gearPitch steps with engine RPM across shifts.
+    sound.update(state, 0.8, { rpm: () => 7200, gear: () => 2, tireTemp: () => 80 }, 16);
+    const pinionG2 = sound.gearPinionPitch.value;
+    const meshG2 = sound.gearPitch.value;
+    sound.update(state, 0.8, { rpm: () => 5600, gear: () => 3, tireTemp: () => 80 }, 16);
+    expect(sound.gearPinionPitch.value).toBeCloseTo(pinionG2, 4);
+    expect(sound.gearPitch.value).toBeLessThan(meshG2 * 0.82);
   });
 });
 

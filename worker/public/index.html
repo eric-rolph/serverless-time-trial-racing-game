@@ -123,7 +123,7 @@
     </div>
   </div>
   <div id="comparison" class="hud">
-    <div id="delta"></div>
+    <div id="deltaRow"><div id="delta"></div><span id="deltaTrend" aria-hidden="true"></span></div>
     <div id="deltaBar"><span id="deltaBarFill"></span></div>
     <div id="deltaLabel"></div>
   </div>
@@ -134,10 +134,10 @@
   </div>
   <div id="hud" class="hud">
     <div id="assistFlags">
-      <span class="aflag" id="flagFine">FINE</span><span class="aflag" id="flagTc">TC</span><span class="aflag" id="flagAbs">ABS</span><span class="aflag" id="flagStab">STAB</span><span class="aflag" id="flagLock">LOCK</span>
+      <span class="aflag" id="flagDrs">DRS</span><span class="aflag" id="flagFine">FINE</span><span class="aflag" id="flagTc">TC</span><span class="aflag" id="flagAbs">ABS</span><span class="aflag" id="flagStab">STAB</span><span class="aflag" id="flagLock">LOCK</span>
       <span id="damage"></span>
     </div>
-    <div id="rpmBar"><span id="rpmFill"></span><span id="rpmTick"></span></div>
+    <div id="rpmBar"><span id="rpmFill"><i class="z-green"></i><i class="z-amber"></i><i class="z-red"></i><i class="z-cyan"></i></span><span id="rpmTick"></span></div>
     <div id="speedRow"><span id="gear"></span><span id="speed">0</span><span class="unit">km/h</span></div>
     <div id="revRow"><span id="shiftMode"></span><span id="revs"></span></div>
     <div class="pedal">Brake<i><b id="braking"></b><em id="refBrake"></em></i></div>
@@ -154,7 +154,23 @@
   <div id="touch"><button data-key="KeyA" aria-label="Left">◀</button><button data-key="KeyD" aria-label="Right">▶</button>
     <button data-key="KeyQ" aria-label="Downshift">−</button><button data-key="KeyE" aria-label="Upshift">+</button>
     <button data-key="KeyS">Brake</button><button data-key="KeyW">Gas</button></div>
-  <div id="countdown" style="display:none"></div>
+  <div id="startGantryWrap">
+    <div id="startGantry" class="hud" hidden aria-hidden="true">
+      <div class="gantryPod"><i></i><i></i></div>
+      <div class="gantryPod"><i></i><i></i></div>
+      <div class="gantryPod"><i></i><i></i></div>
+      <div class="gantryPod"><i></i><i></i></div>
+      <div class="gantryPod"><i></i><i></i></div>
+    </div>
+    <div id="countdown" style="display:none"></div>
+  </div>
+  <div id="sectorBanner" class="hud" hidden aria-live="polite">
+    <span id="sbBadge" class="sbBadge">S1</span>
+    <div class="sbBody">
+      <div class="sbTop"><span id="sbStatus">PERSONAL BEST</span><span id="sbTrap"></span></div>
+      <div class="sbTimes"><b id="sbTime">0:00.000</b><span id="sbDelta"></span></div>
+    </div>
+  </div>
 </div>
 <dialog id="turnsDialog" class="panel" aria-labelledby="turnHeading">
   <div class="panelTitle"><h2 id="turnHeading">Corner practice</h2>

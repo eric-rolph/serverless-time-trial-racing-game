@@ -1,7 +1,8 @@
-// Physics-derived Dual-Rumble Gamepad Haptics (Xbox / DualSense / standard pads).
-// Translates live 4-corner suspension shock velocity, front tire lockup / slip-limit
-// scrub, gear-shift thud, and chassis impacts into clean rate-limited dual-actuator
-// rumble. Read-only on simulation state; silently no-ops when unsupported or idle.
+// Physics-derived Dual-Rumble & Impulse Trigger Gamepad Haptics (Xbox / DualSense / standard pads).
+// Translates live 4-corner suspension shock velocity, front tire lockup / brake
+// threshold (leftTrigger), rear traction slip / oversteer (rightTrigger), gear-shift
+// thud, and chassis impacts into clean rate-limited actuator rumble. Read-only on
+// simulation state; silently falls back to dual-rumble or no-ops when unsupported.
 
 const clamp = (v, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v));
 const finite = (v, fallback = 0) => (Number.isFinite(v) ? v : fallback);
@@ -24,14 +25,29 @@ export class GamepadHaptics {
     this.activePad = null;
     this.activeStrong = 0;
     this.activeWeak = 0;
+    this.activeLeftTrigger = 0;
+    this.activeRightTrigger = 0;
+    this._noTriggerRumble = typeof WeakSet !== "undefined" ? new WeakSet() : null;
     this.impactEnv = 0;
     this.shiftEnv = 0;
+    this.kerbEnv = 0;
+    this.absPhase = 0;
+    this._pendingImpact = false;
+  }
+
+  _supportsTriggerRumble(act) {
+    return (
+      Array.isArray(act?.effects) &&
+      act.effects.includes("trigger-rumble") &&
+      !(this._noTriggerRumble?.has(act))
+    );
   }
 
   /** Trigger a short low-frequency actuator pulse on chassis impact (0..1.5). */
   impact(severity) {
     if (!Number.isFinite(severity) || severity <= 0) return;
     this.impactEnv = Math.max(this.impactEnv, clamp(severity * 0.85));
+    this._pendingImpact = true;
   }
 
   /** Immediately silence any active rumble actuator and clear filter state. */
@@ -40,17 +56,30 @@ export class GamepadHaptics {
     this.prevGear = null;
     this.impactEnv = 0;
     this.shiftEnv = 0;
+    this.kerbEnv = 0;
+    this.absPhase = 0;
+    this._pendingImpact = false;
     this.activeStrong = 0;
     this.activeWeak = 0;
+    this.activeLeftTrigger = 0;
+    this.activeRightTrigger = 0;
     const act = this.activePad?.vibrationActuator;
     this.activePad = null;
     if (act && typeof act.reset === "function") {
       try { Promise.resolve(act.reset()).catch(() => {}); } catch {}
     } else if (act && typeof act.playEffect === "function") {
       try {
-        Promise.resolve(act.playEffect("dual-rumble", {
-          startDelay: 0, duration: 1, weakMagnitude: 0, strongMagnitude: 0,
-        })).catch(() => {});
+        if (this._supportsTriggerRumble(act)) {
+          Promise.resolve(act.playEffect("trigger-rumble", {
+            startDelay: 0, duration: 1,
+            weakMagnitude: 0, strongMagnitude: 0,
+            leftTrigger: 0, rightTrigger: 0,
+          })).catch(() => {});
+        } else {
+          Promise.resolve(act.playEffect("dual-rumble", {
+            startDelay: 0, duration: 1, weakMagnitude: 0, strongMagnitude: 0,
+          })).catch(() => {});
+        }
       } catch {}
     }
   }
@@ -63,12 +92,16 @@ export class GamepadHaptics {
     dtSec = 1 / 60,
     offTrack = false,
     wetness = 0,
+    brake = undefined,
+    throttle = undefined,
+    absActive = false,
     idle = false,
     disabled = false,
     nowMs = performance.now(),
   } = {}) {
     if (disabled || idle || !state?.wheels || state.wheels.length < 4) {
-      if (this.activePad || this.activeStrong > 0 || this.activeWeak > 0) this.stop();
+      if (this.activePad || this.activeStrong > 0 || this.activeWeak > 0 ||
+          this.activeLeftTrigger > 0 || this.activeRightTrigger > 0) this.stop();
       return;
     }
 
@@ -103,9 +136,12 @@ export class GamepadHaptics {
     const wet = clamp(finite(wetness)) > 0.35;
     const biteOnset = wet ? 0.060 : 0.085;
     const lockKnee = wet ? 0.16 : 0.22;
+    const spinOnset = wet ? 0.065 : 0.095;
+    const spinFull = wet ? 0.24 : 0.35;
     let peakBump = 0;
     let peakSlip = 0;
     let peakLock = 0;
+    let peakRearTraction = 0;
     for (let i = 0; i < 4; i++) {
       const w = wheels[i];
       const comp = finite(w.compression);
@@ -129,39 +165,106 @@ export class GamepadHaptics {
           const lk = (bite + lock) * Math.min(1, load);
           if (lk > peakLock) peakLock = lk;
         }
+        // Rear traction wheelspin & oversteer slip -> right impulse trigger
+        if (i >= 2) {
+          const spin = sr > spinOnset ? fade(sr, spinOnset, spinFull) : 0;
+          const oversteer = lat > 0.85 ? fade(lat, 0.85, 1.45) * 0.55 : 0;
+          const rearSlip = Math.max(spin, oversteer) * Math.min(1, load);
+          if (rearSlip > peakRearTraction) peakRearTraction = rearSlip;
+        }
       }
     }
 
+    let shifted = false;
     if (gear != null && this.prevGear != null && gear !== this.prevGear && moving > 0.2) {
       this.shiftEnv = Math.max(this.shiftEnv, 0.34);
+      shifted = true;
     }
     this.prevGear = gear;
 
     this.impactEnv *= Math.exp(-dt / 0.11);
     this.shiftEnv *= Math.exp(-dt / 0.045);
 
+    const act = pad.vibrationActuator;
+    const useTriggers = this._supportsTriggerRumble(act);
+    const brakeActive = brake === undefined ? true : clamp(finite(brake)) > 0.05;
+    const throttleEmphasis = throttle === undefined ? 1 : (clamp(finite(throttle)) > 0.15 ? 1 : 0.35);
+
     const kerbStrong = moving * fade(peakBump, 0.28, 1.55) * 0.56;
+    this.kerbEnv = Math.max(this.kerbEnv * Math.exp(-dt / 0.040), kerbStrong);
     const gravelStrong = offTrack ? moving * clamp(speed / 30) * 0.24 : 0;
-    const strong = clamp(Math.max(this.impactEnv, this.shiftEnv, kerbStrong + gravelStrong), 0, 0.92);
+    const rearStrong = !useTriggers ? moving * peakRearTraction * 0.18 * throttleEmphasis : 0;
+    const strong = clamp(Math.max(this.impactEnv, this.shiftEnv, this.kerbEnv + gravelStrong + rearStrong), 0, 0.92);
 
-    // 2. Pre-limit tire scrub + front brake threshold/lockup + gravel texture -> weak motor (high-freq)
+    // 2. Pre-limit tire scrub + front brake threshold/lockup + gravel + dual-rumble rear wheelspin -> weak motor (high-freq)
+    this.absPhase = (this.absPhase + dt * 18 * Math.PI * 2) % (Math.PI * 2);
+    const absPulse = absActive ? (0.45 + 0.55 * Math.max(0, Math.sin(this.absPhase))) : 1;
+    const effLock = brakeActive ? peakLock : 0;
     const scrubWeak = moving * fade(peakSlip, 0.58, 1.25) * 0.38;
-    const lockWeak = moving * peakLock * 0.62;
+    const lockWeak = moving * effLock * 0.62 * (!useTriggers ? absPulse : 1);
     const gravelWeak = offTrack ? moving * clamp(speed / 28) * 0.30 : 0;
-    const weak = clamp(Math.max(lockWeak, scrubWeak + gravelWeak), 0, 0.88);
+    const rearWeak = !useTriggers ? moving * peakRearTraction * 0.38 * throttleEmphasis : 0;
+    const weak = clamp(Math.max(lockWeak, scrubWeak + gravelWeak + rearWeak), 0, 0.88);
 
-    if (nowMs - this.lastSent < UPDATE_MS) return;
-    if (strong < 0.015 && weak < 0.015) {
-      if (this.activeStrong > 0 || this.activeWeak > 0) this.stop();
+    // 3. Impulse triggers (leftTrigger = front brake threshold/lockup with 18 Hz ABS pulse,
+    //    rightTrigger = rear traction slip emphasized under throttle)
+    const leftTrigger = useTriggers ? clamp(moving * effLock * 0.90 * absPulse, 0, 0.92) : 0;
+    const rightTrigger = useTriggers ? clamp(moving * peakRearTraction * 0.85 * throttleEmphasis, 0, 0.88) : 0;
+
+    const urgent = this._pendingImpact || shifted || (strong - this.activeStrong > 0.22);
+    if (!urgent && nowMs - this.lastSent < UPDATE_MS) return;
+    this._pendingImpact = false;
+    if (strong < 0.015 && weak < 0.015 && leftTrigger < 0.015 && rightTrigger < 0.015) {
+      if (this.activeStrong > 0 || this.activeWeak > 0 ||
+          this.activeLeftTrigger > 0 || this.activeRightTrigger > 0) this.stop();
       return;
     }
 
     this.activePad = pad;
     this.activeStrong = strong;
     this.activeWeak = weak;
+    this.activeLeftTrigger = leftTrigger;
+    this.activeRightTrigger = rightTrigger;
     this.lastSent = nowMs;
+    if (useTriggers) {
+      try {
+        Promise.resolve(act.playEffect("trigger-rumble", {
+          startDelay: 0,
+          duration: PULSE_MS,
+          strongMagnitude: strong,
+          weakMagnitude: weak,
+          leftTrigger,
+          rightTrigger,
+        })).catch(() => {
+          this._noTriggerRumble?.add(act);
+          if (strong >= 0.015 || weak >= 0.015) {
+            try {
+              Promise.resolve(act.playEffect("dual-rumble", {
+                startDelay: 0,
+                duration: PULSE_MS,
+                strongMagnitude: strong,
+                weakMagnitude: weak,
+              })).catch(() => {});
+            } catch {}
+          }
+        });
+      } catch {
+        this._noTriggerRumble?.add(act);
+        if (strong >= 0.015 || weak >= 0.015) {
+          try {
+            Promise.resolve(act.playEffect("dual-rumble", {
+              startDelay: 0,
+              duration: PULSE_MS,
+              strongMagnitude: strong,
+              weakMagnitude: weak,
+            })).catch(() => {});
+          } catch {}
+        }
+      }
+      return;
+    }
     try {
-      Promise.resolve(pad.vibrationActuator.playEffect("dual-rumble", {
+      Promise.resolve(act.playEffect("dual-rumble", {
         startDelay: 0,
         duration: PULSE_MS,
         strongMagnitude: strong,

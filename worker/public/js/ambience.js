@@ -417,7 +417,7 @@ function paddock(pg, bays, width, height, venue, lampMaterial) {
   const {block, beam, add} = detail;
   const silver=0xa1a6ab, white=0xe0e3df, rubber=0x181a1e, graphite=0x323943, red=0xd42822;
   const teams=[0xc03124,0xd4d7d6,0x294161,0x962921,0xe16f25,0x282d34,0xb72222,0x26594d];
-  const closed = i => i === 1 || i === bays-2;
+  const closed = i => bays >= 6 ? (i === 3 || i === bays - 1) : (i === bays - 1);
   const headers = printPanel(512*bays,72,(g,W,H)=>{
     g.fillStyle="#20262e";
     g.fillRect(0,0,W,H);
@@ -448,10 +448,10 @@ function paddock(pg, bays, width, height, venue, lampMaterial) {
       g.translate(448*i,0);
       const accent="#"+teams[i%teams.length].toString(16).padStart(6,"0");
       const gradient=g.createLinearGradient(0,0,0,H);
-      gradient.addColorStop(0,"#3c4652");
-      gradient.addColorStop(.21,"#c3d1da");
-      gradient.addColorStop(.6,"#a2afba");
-      gradient.addColorStop(1,"#192024");
+      gradient.addColorStop(0,"#505c6a");
+      gradient.addColorStop(.21,"#dfe9f0");
+      gradient.addColorStop(.6,"#bcc8d2");
+      gradient.addColorStop(1,"#303a44");
       g.fillStyle=gradient;g.fillRect(0,0,448,H);
       g.fillStyle=accent;g.fillRect(0,96,448,14);
       g.fillStyle="#242a31";
@@ -475,7 +475,7 @@ function paddock(pg, bays, width, height, venue, lampMaterial) {
       g.restore();
     }
   });
-  printedFascia(pg,0,1.78,5.29,width,3.6,interior,.39);
+  printedFascia(pg,0,1.78,5.29,width,3.6,interior,.84);
   const shutterMap = printPanel(512,256,(g,w,h)=>{
     for (let k=0;k<32;k++) {
       g.fillStyle=k===25?"#b42f27":"#636971";
@@ -490,6 +490,15 @@ function paddock(pg, bays, width, height, venue, lampMaterial) {
   });
   const doorMat=new THREE.MeshStandardMaterial({map:shutterMap,roughness:.54,metalness:.44});
   const whiteBar=new THREE.BoxGeometry(1,.065,.175);
+  const bayBounceMat = new THREE.MeshStandardMaterial({
+    color: 0x463d32,
+    emissive: 0xffe8be,
+    emissiveIntensity: 0.78,
+    roughness: 0.42,
+    metalness: 0.08,
+  });
+  const bayBounceGeo = new THREE.PlaneGeometry(1, 4.4);
+  bayBounceGeo.rotateX(-Math.PI / 2);
   const floor=printPanel(1024,256,(g,W,H)=>{
     const pavement=g.createLinearGradient(0,0,0,H);
     pavement.addColorStop(0,"#646669");pavement.addColorStop(.5,"#98999b");pavement.addColorStop(1,"#39414b");
@@ -535,7 +544,7 @@ function paddock(pg, bays, width, height, venue, lampMaterial) {
     const accent=teams[i%teams.length];
     const r=x+w*.5;
     block(r,1.95,2.75,.17,3.90,5.5,graphite);
-    block(r-.112,1.91,2.8,.062,3.74,5.48,0x858d97);
+    block(r-.112,1.91,2.8,.062,3.74,5.48,0xa2acb6);
     block(r,1.39,-.058,.29,2.78,.19,silver);
     block(r,.55,-.16,.33,.78,.055,red);
     block(x,height-.37,-.076,w,.79,.3,graphite);
@@ -553,6 +562,11 @@ function paddock(pg, bays, width, height, venue, lampMaterial) {
       pg.add(fixture);
       block(x,3.29,z,w*.71,.14,.22,graphite);
     }
+    // Warm garage overhead-LED floor bounce pad inside each open service stall
+    const bouncePad = new THREE.Mesh(bayBounceGeo, bayBounceMat);
+    bouncePad.position.set(x, 0.044, 2.35);
+    bouncePad.scale.x = w - 0.55;
+    pg.add(bouncePad);
     // Tool chests with recessed handles, hose rails and stacks of slicks.
     const tx=x+(i%2?1:-1)*w*.285;
     const sx=2*x-tx;
@@ -575,6 +589,37 @@ function paddock(pg, bays, width, height, venue, lampMaterial) {
     }
     block(sx,.077,.95,.765,.077,.765,graphite);
     block(x,2.97,2.5,.18,.18,4.7,accent);
+
+    // 2-tier tubular steel spare slick tire rack along rear pit stall wall with FIA compound stripes
+    const rackX = sx;
+    const rackZ = 3.25;
+    for (const endZ of [-0.95, 0.95]) {
+      beam(rackX - 0.34, 0.04, rackZ + endZ, rackX - 0.34, 1.82, rackZ + endZ, 0.032, silver);
+      beam(rackX + 0.34, 0.04, rackZ + endZ, rackX + 0.34, 1.82, rackZ + endZ, 0.032, silver);
+    }
+    for (const tierY of [0.36, 1.18]) {
+      beam(rackX - 0.24, tierY, rackZ - 0.96, rackX - 0.24, tierY, rackZ + 0.96, 0.026, graphite);
+      beam(rackX + 0.24, tierY, rackZ - 0.96, rackX + 0.24, tierY, rackZ + 0.96, 0.026, graphite);
+      const compColor = tierY < 0.8 ? (i % 2 === 0 ? 0xe42622 : 0xf2c822) : 0xe8ecf0;
+      for (let t = 0; t < 4; t++) {
+        const tz = rackZ - 0.63 + t * 0.42;
+        add(new THREE.CylinderGeometry(0.32, 0.32, 0.28, 12).rotateX(Math.PI / 2), rubber, rackX, tierY + 0.26, tz);
+        add(new THREE.CylinderGeometry(0.324, 0.324, 0.04, 12, 1, true).rotateX(Math.PI / 2), compColor, rackX, tierY + 0.26, tz);
+      }
+    }
+
+    // Overhead F1 pit-box swing-arm air-jack boom + coiled pneumatic wheel-gun drops
+    const boomX = x + (i % 2 ? -0.35 : 0.35);
+    block(boomX, 3.32, -0.05, 0.22, 0.42, 0.24, graphite);
+    beam(boomX, 3.42, -0.05, boomX, 3.28, -3.55, 0.055, silver);
+    beam(boomX, 3.74, -0.05, boomX, 3.30, -2.55, 0.032, accent);
+    block(boomX, 3.24, -1.95, 0.16, 0.12, 3.35, graphite);
+    block(boomX, 3.16, -3.48, 0.56, 0.11, 0.14, accent);
+    for (const dropZ of [-1.75, -3.18]) {
+      beam(boomX, 3.20, dropZ, boomX, 1.72, dropZ, 0.020, 0xd8a21e);
+      block(boomX, 1.66, dropZ, 0.12, 0.18, 0.22, red);
+    }
+
     if(i%2===0 || i===bays-1)crew(x+.3,-.46,accent,i%2===0?.68:-.85);
     if(i%3===0)crew(x+1.2,-.43,graphite,-.78);
   }
@@ -665,8 +710,8 @@ function paddock(pg, bays, width, height, venue, lampMaterial) {
 }
 
 // Keep a handful of draws per terrace. The occasional empty seat, varied
-// gaze and three different gestures break up the rows in side-on shots.
-function seatCrowd(stand, length, tiers, rise, depth, seed) {
+// gaze, three different gestures, GPU cheering crowd bob & warm main-straight camera flashes.
+function seatCrowd(stand, length, tiers, rise, depth, seed, windUniform = null, isMain = false) {
   const random = () => (seed = (Math.imul(seed,1664525)+1013904223) >>> 0) / 2**32;
   const shirts = [0xc03224,0x7694a8,0xb5bec4,0xe5e0d4,0x343539,0xd2a348,0x29435a,
     0x7c322f,0x354c46,0x485665,0xea6c42,0x963020,0x30343c,0xdee4ec];
@@ -709,12 +754,33 @@ function seatCrowd(stand, length, tiers, rise, depth, seed) {
     }
   }
   const mat = new THREE.MeshLambertMaterial({emissive:0x101015, emissiveIntensity:.51});
+  const upperMat = new THREE.MeshLambertMaterial({emissive:0x101015, emissiveIntensity:.51});
+  if (windUniform) {
+    upperMat.customProgramCacheKey = () => "ApexCrowdCheer2026_v1";
+    upperMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uWindTime = windUniform;
+      shader.vertexShader = shader.vertexShader
+        .replace("#include <common>", "#include <common>\nuniform float uWindTime;")
+        .replace("#include <begin_vertex>", `
+          #include <begin_vertex>
+          #ifdef USE_INSTANCING
+            float cSeed = fract(sin(dot(instanceMatrix[3].xz, vec2(12.9898, 78.233))) * 43758.5453);
+            float cRate = 2.6 + cSeed * 3.8;
+            float cWave = sin(uWindTime * cRate + cSeed * 62.8318);
+            float cBurst = smoothstep(0.32, 0.92, sin(uWindTime * 0.72 + cSeed * 19.3 + instanceMatrix[3].x * 0.14));
+            float cLift = smoothstep(0.45, 0.98, position.y);
+            transformed.y += max(0.0, cWave) * (0.016 + 0.056 * cBurst) * cLift;
+            transformed.x += sin(uWindTime * (cRate * 0.5) + cSeed * 31.4) * 0.018 * cBurst * smoothstep(0.65, 1.35, position.y);
+          #endif
+        `);
+    };
+  }
   const tint = new THREE.Color();
   const pose = new THREE.Object3D();
   const near = new THREE.Group();
   function part(geometry, field, list=people, upper=false) {
     if(!list.length)return;
-    const batch = new THREE.InstancedMesh(geometry, mat, list.length);
+    const batch = new THREE.InstancedMesh(geometry, upper ? upperMat : mat, list.length);
     list.forEach((p,k) => {
       pose.position.set(p.x,p.y,p.z);
       pose.rotation.set(upper?-p.lean:0,p.angle??0,0,"YXZ");
@@ -778,15 +844,96 @@ function seatCrowd(stand, length, tiers, rise, depth, seed) {
   farGeo.setAttribute("position",new THREE.Float32BufferAttribute(positions,3));
   farGeo.setAttribute("color",new THREE.Float32BufferAttribute(tints,3));
   farGeo.computeVertexNormals();
-  const far=new THREE.Mesh(farGeo,new THREE.MeshLambertMaterial({
+  const farMat = new THREE.MeshLambertMaterial({
     vertexColors:true,side:THREE.DoubleSide,
-  }));
+  });
+  if (windUniform) {
+    farMat.customProgramCacheKey = () => "ApexCrowdFarCheer2026_v1";
+    farMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uWindTime = windUniform;
+      shader.vertexShader = shader.vertexShader
+        .replace("#include <common>", "#include <common>\nuniform float uWindTime;")
+        .replace("#include <begin_vertex>", `
+          #include <begin_vertex>
+          float fSeed = fract(sin(dot(floor(position.xz * 1.5), vec2(12.9898, 78.233))) * 43758.5453);
+          transformed.y += max(0.0, sin(uWindTime * (3.0 + fSeed * 3.0) + fSeed * 40.0)) * 0.025;
+        `);
+    };
+  }
+  const far=new THREE.Mesh(farGeo,farMat);
   const lod=new THREE.LOD();
   lod.name="Spectators";
   lod.addLevel(near,0);
   lod.addLevel(far,74,.09);
   lod.addLevel(new THREE.Group(),285,.1);
   stand.add(lod);
+
+  // Occasional warm HDR stadium camera flashes along the main grandstand (100% GPU driven!)
+  if (isMain && windUniform && people.length > 8) {
+    const flashCount = Math.min(54, Math.max(16, Math.floor(people.length / 8)));
+    const flashGeo = new THREE.PlaneGeometry(0.46, 0.46);
+    const flashMat = new THREE.ShaderMaterial({
+      uniforms: { uTime: windUniform },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        varying float vPulse;
+        uniform float uTime;
+        void main() {
+          vUv = uv;
+          #ifdef USE_INSTANCING
+            float h1 = fract(sin(dot(instanceMatrix[3].xyz, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+            float h2 = fract(sin(dot(instanceMatrix[3].xyz, vec3(39.346, 11.135, 83.155))) * 24634.6345);
+            float period = 4.6 + h1 * 6.4;
+            float phase = mod(uTime + h2 * period, period);
+            float pulse = exp(-phase * 24.0) * smoothstep(0.0, 0.018, phase);
+            vPulse = pulse;
+            vec4 mvPosition = modelViewMatrix * instanceMatrix * vec4(position * (0.45 + 0.85 * pulse), 1.0);
+          #else
+            vPulse = 0.0;
+            vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+          #endif
+          gl_Position = projectionMatrix * mvPosition;
+        }`,
+      fragmentShader: /* glsl */ `
+        varying vec2 vUv;
+        varying float vPulse;
+        void main() {
+          if (vPulse < 0.03) discard;
+          vec2 p = vUv * 2.0 - 1.0;
+          float r = length(p);
+          float core = exp(-r * r * 14.0);
+          float star = exp(-abs(p.x) * 16.0 - abs(p.y) * 2.6) + exp(-abs(p.y) * 16.0 - abs(p.x) * 2.6);
+          float shape = clamp(core + star * 0.42, 0.0, 1.4) * smoothstep(1.0, 0.15, r);
+          float a = shape * vPulse;
+          if (a < 0.01) discard;
+          vec3 col = vec3(5.6, 4.7, 3.1) * a;
+          gl_FragColor = vec4(col, a);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }`,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const flashes = new THREE.InstancedMesh(flashGeo, flashMat, flashCount);
+    flashes.name = "Stadium camera flashes";
+    flashes.castShadow = false;
+    flashes.userData.skipShadowCast = true;
+    const fm = new THREE.Matrix4();
+    const fq = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
+    const fs = new THREE.Vector3(1, 1, 1);
+    const fp = new THREE.Vector3();
+    for (let k = 0; k < flashCount; k++) {
+      const sp = people[Math.floor((k + 0.5) * people.length / flashCount) % people.length];
+      fp.set(sp.x, sp.y + 1.08 * sp.scale, sp.z - 0.36);
+      fm.compose(fp, fq, fs);
+      flashes.setMatrixAt(k, fm);
+    }
+    flashes.instanceMatrix.needsUpdate = true;
+    flashes.computeBoundingSphere();
+    stand.add(flashes);
+  }
   detail.build("Terrace stair nosings and balustrades");
 }
 
@@ -820,19 +967,24 @@ function pitGlassTexture() {
     // Interior recessed ceiling light band (warm architectural white)
     const lit = b !== 2 && b !== 6;
     if (lit) {
-      const wg = g.createLinearGradient(0, 26, 0, 150);
-      wg.addColorStop(0, "rgba(255,226,184,0.42)");
-      wg.addColorStop(0.3, "rgba(255,214,162,0.16)");
-      wg.addColorStop(1, "rgba(40,65,92,0.02)");
+      const wg = g.createLinearGradient(0, 18, 0, 210);
+      wg.addColorStop(0, "rgba(255,228,176,0.72)");
+      wg.addColorStop(0.32, "rgba(255,204,136,0.42)");
+      wg.addColorStop(0.75, "rgba(255,186,112,0.20)");
+      wg.addColorStop(1, "rgba(58,48,38,0.08)");
       g.fillStyle = wg;
-      g.fillRect(x0 + 8, 22, bw - 16, 150);
+      g.fillRect(x0 + 8, 18, bw - 16, 192);
 
-      const eg = ge.createLinearGradient(0, 24, 0, 145);
-      eg.addColorStop(0, "rgba(255,232,192,0.92)");
-      eg.addColorStop(0.22, "rgba(255,210,152,0.42)");
-      eg.addColorStop(1, "rgba(255,195,128,0.06)");
+      const eg = ge.createLinearGradient(0, 18, 0, 212);
+      eg.addColorStop(0, "rgba(255,232,182,1.0)");
+      eg.addColorStop(0.28, "rgba(255,206,138,0.74)");
+      eg.addColorStop(0.68, "rgba(255,184,108,0.36)");
+      eg.addColorStop(1, "rgba(255,164,92,0.12)");
       ge.fillStyle = eg;
-      ge.fillRect(x0 + 10, 22, bw - 20, 130);
+      ge.fillRect(x0 + 9, 18, bw - 18, 194);
+      // Warm architectural recessed hospitality pendant glow bar
+      ge.fillStyle = "rgba(255,244,212,1.0)";
+      ge.fillRect(x0 + 13, 22, bw - 26, 9);
     }
     // Subtle dark hospitality table silhouettes near floor
     g.fillStyle = "rgba(8,12,18,0.55)";
@@ -959,68 +1111,174 @@ function floodlightArrayTexture() {
   return tex;
 }
 
-// Realistic FIA Grade 1 Digi-Flag 16×16 circular LED diode matrix panel.
-function marshalLedTexture(wet) {
-  return printPanel(256, 256, (g, w, h) => {
-    // Deep matte-black anti-glare recessed LED board
-    g.fillStyle = "#07090c";
+/** 256×128 woven ripstop nylon racing flag cloth texture (multiplied by per-instance color). */
+function flagClothTexture() {
+  return printPanel(256, 128, (g, w, h) => {
+    g.fillStyle = "#e8ecef";
     g.fillRect(0, 0, w, h);
-    // Subtle dark bezel inner lip with FIA hazard corner ticks
-    g.strokeStyle = "#1b2028";
-    g.lineWidth = 8;
-    g.strokeRect(4, 4, w - 8, h - 8);
-    g.fillStyle = "#d9a61e";
-    for (const [cx, cy] of [[8, 8], [w - 22, 8], [8, h - 22], [w - 22, h - 22]]) {
-      g.fillRect(cx, cy, 14, 5);
-      g.fillRect(cx, cy, 5, 14);
-    }
+    // Crisp FIA/motorsport horizontal racing band & hoist sleeve
+    g.fillStyle = "#ffffff";
+    g.fillRect(0, Math.round(h * 0.36), w, Math.round(h * 0.24));
+    g.fillStyle = "rgba(18,22,28,0.22)";
+    g.fillRect(0, Math.round(h * 0.32), w, 4);
+    g.fillRect(0, Math.round(h * 0.60), w, 4);
+    g.fillStyle = "#cfd5dc";
+    g.fillRect(0, 0, 16, h);
+    // Subtle ripstop fabric weave cross-hatch
+    g.fillStyle = "rgba(0,0,0,0.05)";
+    for (let x = 0; x < w; x += 8) g.fillRect(x, 0, 1, h);
+    for (let y = 0; y < h; y += 8) g.fillRect(0, y, w, 1);
+  });
+}
 
-    // Rasterize crisp icon onto a 16×16 LED diode grid (like real EM Motorsport FIA panels!)
-    const N = 16;
-    const pad = 22;
-    const step = (w - pad * 2) / N;
-    const isLit = (gx, gy) => {
-      if (wet) {
-        // Double chevron + water drop pattern for wet-surface caution
-        const dx = Math.abs(gx - 7.5);
-        const drop = (gy >= 2 && gy <= 9) && (dx <= (gy - 1.5) * 0.58) && (gy < 8 || dx < 3.4);
-        const bar = (gy === 12 || gy === 13) && gx >= 2 && gx <= 13 && ((gx + gy) % 2 === 0 || gy === 12);
-        return drop || bar;
-      }
-      // Crisp FIA green clear-track full-field / subtle waving flag band on 16×16 LED grid
-      const border = gx === 0 || gx === 15 || gy === 0 || gy === 15;
-      const wave = Math.round(Math.sin(gx * 0.45) * 1.1);
-      const band = gy >= 3 + wave && gy <= 11 + wave && gx >= 2 && gx <= 13;
-      return border || band;
-    };
-
-    for (let gy = 0; gy < N; gy++) {
-      for (let gx = 0; gx < N; gx++) {
-        const cx = pad + (gx + 0.5) * step;
-        const cy = pad + (gy + 0.5) * step;
-        const lit = isLit(gx, gy);
-        if (lit) {
-          const gr = g.createRadialGradient(cx, cy, 0.8, cx, cy, step * 0.46);
-          gr.addColorStop(0.0, "#ffffff");
-          gr.addColorStop(0.45, "#e6fff0");
-          gr.addColorStop(0.85, "#689878");
-          gr.addColorStop(1.0, "rgba(0,0,0,0)");
-          g.fillStyle = gr;
-          g.beginPath();
-          g.arc(cx, cy, step * 0.46, 0, Math.PI * 2);
-          g.fill();
-        } else {
-          // Unlit dark LED diode lens housing
-          g.fillStyle = "#14181f";
-          g.beginPath();
-          g.arc(cx, cy, step * 0.30, 0, Math.PI * 2);
-          g.fill();
-        }
-      }
+/** 256×128 FAA/FIA international orange-and-white 5-band pit-lane windsock fabric texture. */
+function windsockTexture() {
+  return printPanel(256, 128, (g, w, h) => {
+    const bands = 5;
+    const bw = w / bands;
+    for (let i = 0; i < bands; i++) {
+      g.fillStyle = (i & 1) === 0 ? "#f2581c" : "#f4f7fa";
+      g.fillRect(i * bw, 0, bw + 1, h);
+      g.fillStyle = "rgba(0,0,0,0.14)";
+      g.fillRect(i * bw, 0, 2, h);
     }
-    // Horizontal anti-glare louver shading lines across the LED array
-    g.fillStyle = "rgba(0,0,0,0.34)";
-    for (let y = 0; y < h; y += 8) g.fillRect(0, y, w, 2);
+    g.fillStyle = "rgba(0,0,0,0.06)";
+    for (let y = 0; y < h; y += 6) g.fillRect(0, y, w, 1);
+  });
+}
+
+/** 256×256 crisp metallic silver-steel diamond chain-link catch-fence wire texture with alpha cutout. */
+function catchFenceTexture() {
+  const N = 256;
+  const c = document.createElement("canvas");
+  c.width = c.height = N;
+  const g = c.getContext("2d");
+  const img = g.createImageData(N, N);
+  const d = img.data;
+  const freq = 4; // 4 crisp diamond cells per tile
+  for (let y = 0; y < N; y++) {
+    const v = (y / N) * freq;
+    for (let x = 0; x < N; x++) {
+      const u = (x / N) * freq;
+      const d1 = Math.abs(((u + v) % 1 + 1) % 1 - 0.5);
+      const d2 = Math.abs(((u - v) % 1 + 1) % 1 - 0.5);
+      const dist = Math.min(d1, d2);
+      const wireW = 0.068;
+      const edge = Math.max(0, Math.min(1, (wireW - dist) / 0.026));
+      const highlight = Math.max(0, 1 - dist / 0.032);
+      const twist = 0.84 + 0.16 * Math.sin((u + v) * Math.PI * 6);
+      const lum = Math.round((152 + 86 * highlight) * twist);
+      const o = (y * N + x) * 4;
+      d[o] = Math.min(255, lum);
+      d[o + 1] = Math.min(255, Math.round(lum * 1.02));
+      d[o + 2] = Math.min(255, Math.round(lum * 1.06));
+      d[o + 3] = Math.round(edge * 255);
+    }
+  }
+  g.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
+
+/** Shared metallic silver-steel diamond chain-link catch-fence material with fwidth-AA lattice. */
+function createCatchFenceMaterial(panelHeight = 2.56) {
+  const cfTex = catchFenceTexture();
+  const cfMat = new THREE.MeshStandardMaterial({
+    color: 0xc4ceda,
+    map: cfTex,
+    metalness: 0.80,
+    roughness: 0.34,
+    envMapIntensity: 1.15,
+    alphaTest: 0.34,
+    alphaToCoverage: true,
+    side: THREE.DoubleSide,
+  });
+  cfMat.customProgramCacheKey = () => "ApexCatchFenceMesh2026_v1";
+  cfMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uFenceHeight = { value: panelHeight };
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "#include <common>\nuniform float uFenceHeight;\nvarying vec2 vFenceUv;")
+      .replace("#include <begin_vertex>", `
+        #include <begin_vertex>
+        #ifdef USE_INSTANCING
+          float cfLen = length(instanceMatrix[0].xyz);
+          vFenceUv = vec2(uv.x * cfLen * 3.2, uv.y * uFenceHeight * 3.2);
+        #else
+          vFenceUv = uv * vec2(12.0, uFenceHeight * 3.2);
+        #endif
+        #ifdef USE_MAP
+          vMapUv = vFenceUv * 0.25;
+        #endif
+      `);
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", "#include <common>\nvarying vec2 vFenceUv;")
+      .replace("#include <map_fragment>", `
+        #include <map_fragment>
+        // Analytic fwidth-AA diamond chain-link wire weave so mesh stays crisp at all ranges
+        vec2 fw = max(fwidth(vFenceUv), vec2(0.004));
+        float fDiag1 = abs(fract(vFenceUv.x + vFenceUv.y) - 0.5);
+        float fDiag2 = abs(fract(vFenceUv.x - vFenceUv.y) - 0.5);
+        float fDist = min(fDiag1, fDiag2);
+        float aaWidth = clamp(max(fw.x, fw.y) * 1.15, 0.015, 0.14);
+        float wireMask = 1.0 - smoothstep(0.055, 0.055 + aaWidth, fDist);
+        float farFade = 1.0 - smoothstep(95.0, 210.0, length(vViewPosition));
+        diffuseColor.a = max(diffuseColor.a * 0.85, wireMask) * farFade;
+      `);
+    applyWorldAtmosphere?.(shader, {
+      cloudShadows: true,
+      dualCascade: true,
+      aerialPerspective: true,
+      cloudStrength: 0.55,
+      farFadeStart: 155.0,
+      farFadeEnd: 225.0,
+    });
+  };
+  return cfMat;
+}
+
+/** 128×256 flexible fluorescent orange/yellow FIA corner-cut apex bollard texture with retro-reflective rings. */
+function apexBollardTexture() {
+  return printPanel(128, 256, (g, w, h) => {
+    const grad = g.createLinearGradient(0, 0, 0, h);
+    grad.addColorStop(0.0, "#ff9b12");
+    grad.addColorStop(0.55, "#ff6808");
+    grad.addColorStop(0.84, "#e64e08");
+    grad.addColorStop(0.85, "#1a1e24");
+    grad.addColorStop(1.0, "#12151a");
+    g.fillStyle = grad;
+    g.fillRect(0, 0, w, h);
+    // Twin bright white/silver retro-reflective collar bands near top
+    g.fillStyle = "#f4f7fc";
+    g.fillRect(0, 26, w, 26);
+    g.fillRect(0, 74, w, 24);
+    g.fillStyle = "rgba(180,200,220,0.45)";
+    for (let x = 0; x < w; x += 8) {
+      g.fillRect(x, 26, 2, 26);
+      g.fillRect(x, 74, 2, 24);
+    }
+  });
+}
+
+/** 256×256 multi-gore striped hot-air balloon envelope texture. */
+function balloonEnvelopeTexture(palette) {
+  return printPanel(256, 256, (g, w, h) => {
+    const gores = 12;
+    const gw = w / gores;
+    for (let i = 0; i < gores; i++) {
+      g.fillStyle = palette[i % palette.length];
+      g.fillRect(i * gw, 0, gw + 1, h);
+      g.fillStyle = "rgba(0,0,0,0.16)";
+      g.fillRect(i * gw, 0, 1.5, h);
+    }
+    // Crisp equatorial contrast band
+    g.fillStyle = palette[palette.length - 1];
+    g.fillRect(0, Math.round(h * 0.42), w, Math.round(h * 0.14));
+    g.fillStyle = "rgba(255,255,255,0.88)";
+    g.fillRect(0, Math.round(h * 0.40), w, 5);
+    g.fillRect(0, Math.round(h * 0.56), w, 5);
   });
 }
 
@@ -1568,8 +1826,9 @@ function buildGuardrails(group, props, steel, zinc, groundHit = null) {
   const stride = loop.length;
   const positions = [], uv = [], indices = [], posts = [], markers = [];
   let lastRing;
-  const ring = (p, section, u, end, hScale = 1, wScale = 1) => {
-    const {dir, h, w} = section, base = positions.length / 3;
+  const ring = (p, section, u, end, hScale = 1, wScale = 1, customDir = null) => {
+    const dir = customDir || section.dir;
+    const {h, w} = section, base = positions.length / 3;
     for (let k = 0; k < stride; k++) {
       const [y,z] = loop[k];
       positions.push(p.x - dir.z * z * w * wScale, p.y + h * y * hScale, p.z + dir.x * z * w * wScale);
@@ -1629,25 +1888,59 @@ function buildGuardrails(group, props, steel, zinc, groundHit = null) {
     tip.y = tipY;
     return { mid, tip };
   };
+  // Precompute smoothed continuous tangents across connected curved Armco runs (removes alternating yaw kinks)
+  const smoothDirs = sections.map((section, i) => {
+    const prev = sections[i - 1], next = sections[i + 1];
+    const hasPrev = connected(prev, section);
+    const hasNext = connected(section, next);
+    const d = new THREE.Vector3();
+    if (hasPrev && hasNext) {
+      d.subVectors(next.p, prev.p).setY(0);
+    } else if (hasNext) {
+      d.subVectors(next.p, section.p).setY(0).normalize().add(section.dir);
+    } else if (hasPrev) {
+      d.subVectors(section.p, prev.p).setY(0).normalize().add(section.dir);
+    } else {
+      d.copy(section.dir);
+    }
+    return d.lengthSq() > 1e-6 ? d.normalize() : section.dir.clone();
+  });
+  const midPt = new THREE.Vector3();
+  const midDir = new THREE.Vector3();
   sections.forEach((section, i) => {
     const prev = sections[i - 1], next = sections[i + 1];
+    const hasPrev = connected(prev, section);
+    const hasNext = connected(section, next);
+    const sDir = smoothDirs[i];
     const {p, a, b} = section;
-    if (!connected(prev, section)) {
-      if (connected(section, next)) a.y += (p.y - next.p.y) * p.distanceTo(a) / p.distanceTo(next.p);
+    if (!hasPrev) {
+      if (hasNext) a.y += (p.y - next.p.y) * p.distanceTo(a) / p.distanceTo(next.p);
       const { mid, tip } = terminalPts(a, section, -1);
       ring(tip, section, i - 0.55, -1, 0.52, 0.65);
       ring(mid, section, i - 0.28, 0, 0.84, 0.88);
-      ring(a, section, i, 0, 1.0, 1.0);
+      ring(a, section, i, 0, 1.0, 1.0, sDir);
       upright(a.clone().lerp(p, 0.04), section, false);
     } else {
-      upright(p.clone().lerp(prev.p, 0.5), section, false);
+      // Cubic Hermite midpoint ring between connected sections keeps curved Armco runs silky-smooth
+      const prevDir = smoothDirs[i - 1];
+      const segLen = Math.hypot(p.x - prev.p.x, p.z - prev.p.z);
+      midPt.set(
+        0.5 * (prev.p.x + p.x) + 0.125 * segLen * (prevDir.x - sDir.x),
+        0.5 * (prev.p.y + p.y),
+        0.5 * (prev.p.z + p.z) + 0.125 * segLen * (prevDir.z - sDir.z),
+      );
+      midDir.addVectors(prevDir, sDir).setY(0);
+      if (midDir.lengthSq() > 1e-6) midDir.normalize();
+      else midDir.copy(sDir);
+      ring(midPt, section, i, 0, 1.0, 1.0, midDir);
+      upright(midPt.clone(), section, false);
     }
-    ring(p, section, i + 0.5);
+    ring(p, section, i + 0.5, 0, 1.0, 1.0, sDir);
     upright(p, section, true);
-    if (!connected(section, next)) {
-      if (connected(prev, section)) b.y += (p.y - prev.p.y) * p.distanceTo(b) / p.distanceTo(prev.p);
+    if (!hasNext) {
+      if (hasPrev) b.y += (p.y - prev.p.y) * p.distanceTo(b) / p.distanceTo(prev.p);
       const { mid, tip } = terminalPts(b, section, 1);
-      ring(b, section, i + 1, 0, 1.0, 1.0);
+      ring(b, section, i + 1, 0, 1.0, 1.0, sDir);
       upright(b.clone().lerp(p, 0.04), section, false);
       ring(mid, section, i + 1.28, 0, 0.84, 0.88);
       ring(tip, section, i + 1.55, 1, 0.52, 0.65);
@@ -1727,31 +2020,83 @@ function addSpatialInstances(group, source, size) {
 }
 
 // Perimeter fencing is scenery beyond the shoulder. Keep the actual on-course
-// collision props separate. Every span rests on two measured terrain elevations.
+// collision props separate. Every span rests on two measured terrain elevations,
+// with smooth tapered catch-fence transitions at open ends (zero abrupt vertical chops).
 function straightFencing(group, spans, steel, zinc, groundHit = null) {
   if (!spans.length) return;
-  const posts = [], frames = [];
+  const posts = [], railFrames = [], fullMeshFrames = [], fullTopFrames = [];
+  const taperBays = [];
   const terminals = [];
   const up = new THREE.Vector3(0, 1, 0);
+  const MESH_BASE_Y = 1.08;
+  const MESH_FULL_H = 2.24;
+
+  // Group spans into contiguous runs so first/last 2 bays smoothly taper down to rail height
+  const runs = [];
+  let curRun = [];
   for (let idx = 0; idx < spans.length; idx++) {
-    const [a, b] = spans[idx];
-    const edge = b.clone().sub(a);
-    const normal = edge.clone().cross(up).normalize();
-    frames.push(new THREE.Matrix4().makeBasis(edge, up, normal).setPosition(a));
-    posts.push(new THREE.Matrix4().setPosition(a));
-    const isStart = idx === 0 || spans[idx - 1][1] !== a;
-    const isEnd = idx === spans.length - 1 || spans[idx + 1][0] !== b;
-    if (isEnd) posts.push(new THREE.Matrix4().setPosition(b));
-    if (isStart) {
-      const outDir = a.clone().sub(b).setY(0).normalize();
-      terminals.push({ anchor: a, dir: outDir });
+    const sp = spans[idx];
+    if (curRun.length && curRun[curRun.length - 1][1] !== sp[0]) {
+      runs.push(curRun);
+      curRun = [];
     }
-    if (isEnd) {
-      const outDir = b.clone().sub(a).setY(0).normalize();
-      terminals.push({ anchor: b, dir: outDir });
+    curRun.push(sp);
+  }
+  if (curRun.length) runs.push(curRun);
+
+  const postHeightFromMeters = (dEndMeters) => {
+    if (dEndMeters <= 0.05) return 0.0;
+    if (dEndMeters >= 9.6) return MESH_FULL_H;
+    const t = dEndMeters / 9.6;
+    return MESH_FULL_H * (t * t * (3 - 2 * t));
+  };
+  const pushPost = (pt, extraH) => {
+    const topY = MESH_BASE_Y + extraH + 0.06;
+    const botY = -0.45;
+    const h = topY - botY;
+    posts.push(
+      new THREE.Matrix4()
+        .makeScale(1, h, 1)
+        .setPosition(pt.x, pt.y + (topY + botY) * 0.5, pt.z),
+    );
+  };
+
+  for (const run of runs) {
+    const m = run.length;
+    const cumLen = new Float32Array(m + 1);
+    for (let k = 0; k < m; k++) cumLen[k + 1] = cumLen[k] + run[k][0].distanceTo(run[k][1]);
+    const totalLen = cumLen[m];
+    for (let k = 0; k < m; k++) {
+      const [a, b] = run[k];
+      const edge = b.clone().sub(a);
+      const normal = edge.clone().cross(up).normalize();
+      const frameM = new THREE.Matrix4().makeBasis(edge, up, normal).setPosition(a);
+      railFrames.push(frameM);
+
+      const hA = postHeightFromMeters(Math.min(cumLen[k], totalLen - cumLen[k]));
+      const hB = postHeightFromMeters(Math.min(cumLen[k + 1], totalLen - cumLen[k + 1]));
+      pushPost(a, hA);
+      if (k === m - 1) pushPost(b, hB);
+
+      if (hA >= MESH_FULL_H - 0.01 && hB >= MESH_FULL_H - 0.01) {
+        fullMeshFrames.push(frameM);
+        fullTopFrames.push(frameM);
+      } else if (hA > 0.01 || hB > 0.01) {
+        taperBays.push({ a, b, hA, hB, normal });
+      }
+      if (k === 0) {
+        const outDir = a.clone().sub(b).setY(0).normalize();
+        terminals.push({ anchor: a, dir: outDir });
+      }
+      if (k === m - 1) {
+        const outDir = b.clone().sub(a).setY(0).normalize();
+        terminals.push({ anchor: b, dir: outDir });
+      }
     }
   }
+
   const batch = (name, geo, mat, matrices, castShadow = false) => {
+    if (!matrices.length) return;
     const mesh = new THREE.InstancedMesh(geo, mat, matrices.length);
     mesh.name = name;
     mesh.castShadow = castShadow;
@@ -1762,11 +2107,10 @@ function straightFencing(group, spans, steel, zinc, groundHit = null) {
     if (name === "Perimeter rails") addSpatialInstances(group, mesh, 184);
     else group.add(mesh);
   };
-  batch("Perimeter uprights", new THREE.BoxGeometry(0.12, 3.78, 0.12).translate(0, 1.49, 0),
-    steel, posts, true);
-  // Three pressed-steel courses and a tubular top rail. In panel space X spans
-  // one bay, while Y and Z stay in metres regardless of grade.
-  const rails = [new THREE.BoxGeometry(1, 0.055, 0.06).translate(0.5, 3.33, 0)];
+  batch("Perimeter uprights", new THREE.BoxGeometry(0.12, 1.0, 0.12), steel, posts, true);
+
+  // Three pressed-steel lower W-beam courses along the full run
+  const rails = [];
   for (const y of [0.26, 0.60, 0.94]) {
     for (const sign of [-1, 1]) {
       const strip = new THREE.BoxGeometry(1.001, 0.193, 0.10);
@@ -1791,10 +2135,90 @@ function straightFencing(group, spans, steel, zinc, groundHit = null) {
       farFadeEnd: 215.0,
     });
   };
-  batch("Perimeter rails", mergeSimpleGeos(rails), weathered, frames, true);
+  batch("Perimeter rails", mergeSimpleGeos(rails), weathered, railFrames, true);
 
-  // Smooth 2.2m downward-sloping galvanized W-beam Armco terminal ramps dipping >= 0.68m
-  // (end-cap top >= 8cm below turf) at every open start/end — omitting tall uprights/chainlink on the ramp!
+  // Tubular catch-fence top rail for full-height interior bays
+  if (fullTopFrames.length) {
+    batch(
+      "Perimeter top rails",
+      new THREE.BoxGeometry(1, 0.055, 0.06).translate(0.5, MESH_BASE_Y + MESH_FULL_H + 0.01, 0),
+      weathered,
+      fullTopFrames,
+      false,
+    );
+  }
+
+  // Crisp metallic diamond chain-link catch-fence mesh spanning full-height bays + tapered transitions
+  const cfMat = createCatchFenceMaterial(MESH_FULL_H);
+  if (fullMeshFrames.length) {
+    const meshGeo = new THREE.PlaneGeometry(1, MESH_FULL_H).translate(0.5, MESH_BASE_Y + MESH_FULL_H * 0.5, 0);
+    const cfMesh = new THREE.InstancedMesh(meshGeo, cfMat, fullMeshFrames.length);
+    cfMesh.name = "Perimeter catch-fence mesh";
+    cfMesh.castShadow = false;
+    cfMesh.userData.skipShadowCast = true;
+    cfMesh.receiveShadow = true;
+    fullMeshFrames.forEach((m, i) => cfMesh.setMatrixAt(i, m));
+    cfMesh.instanceMatrix.needsUpdate = true;
+    cfMesh.computeBoundingSphere();
+    group.add(cfMesh);
+  }
+  if (taperBays.length) {
+    // Tapered trapezoid wire-mesh transition panels + sloped top-rail tubes down to rail top
+    const tpPos = [], tpUv = [], tpIdx = [];
+    const topGeos = [];
+    for (const tb of taperBays) {
+      const len = tb.a.distanceTo(tb.b);
+      if (len < 0.05) continue;
+      const base = tpPos.length / 3;
+      const yA0 = tb.a.y + MESH_BASE_Y;
+      const yA1 = tb.a.y + MESH_BASE_Y + tb.hA;
+      const yB0 = tb.b.y + MESH_BASE_Y;
+      const yB1 = tb.b.y + MESH_BASE_Y + tb.hB;
+      tpPos.push(
+        tb.a.x, yA0, tb.a.z,
+        tb.b.x, yB0, tb.b.z,
+        tb.b.x, yB1, tb.b.z,
+        tb.a.x, yA1, tb.a.z,
+      );
+      const uLen = len / 12.0;
+      tpUv.push(0, 0, uLen, 0, uLen, tb.hB / MESH_FULL_H, 0, tb.hA / MESH_FULL_H);
+      tpIdx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+
+      const p0 = new THREE.Vector3(tb.a.x, yA1 + 0.01, tb.a.z);
+      const p1 = new THREE.Vector3(tb.b.x, yB1 + 0.01, tb.b.z);
+      const dir = p1.clone().sub(p0);
+      const dLen = dir.length();
+      if (dLen > 0.05) {
+        const tube = new THREE.BoxGeometry(0.055, dLen, 0.06);
+        tube.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(up, dir.divideScalar(dLen)));
+        tube.translate((p0.x + p1.x) * 0.5, (p0.y + p1.y) * 0.5, (p0.z + p1.z) * 0.5);
+        topGeos.push(tube);
+      }
+    }
+    if (tpPos.length) {
+      const tpGeo = new THREE.BufferGeometry();
+      tpGeo.setAttribute("position", new THREE.Float32BufferAttribute(tpPos, 3));
+      tpGeo.setAttribute("uv", new THREE.Float32BufferAttribute(tpUv, 2));
+      tpGeo.setIndex(tpIdx);
+      tpGeo.computeVertexNormals();
+      tpGeo.computeBoundingSphere();
+      const tpMesh = new THREE.Mesh(tpGeo, cfMat);
+      tpMesh.name = "Perimeter catch-fence tapers";
+      tpMesh.castShadow = false;
+      tpMesh.userData.skipShadowCast = true;
+      tpMesh.receiveShadow = true;
+      group.add(tpMesh);
+    }
+    if (topGeos.length) {
+      const topMesh = new THREE.Mesh(mergeSimpleGeos(topGeos), weathered);
+      topMesh.name = "Perimeter sloped top rails";
+      topMesh.receiveShadow = true;
+      group.add(topMesh);
+    }
+  }
+
+  // Smooth 3.2m downward-sloping galvanized W-beam Armco terminal ramps dipping cleanly
+  // into turf/gravel (end-cap top >= 12cm below ground) at every open start/end.
   if (terminals.length) {
     const face = [[1, 0.28], [0.81, 0.35], [0.68, 0.96], [0.53, 1], [0.39, 0.96],
       [0.13, 0.36], [-0.13, 0.36], [-0.39, 0.96], [-0.53, 1], [-0.68, 0.96],
@@ -1802,7 +2226,7 @@ function straightFencing(group, spans, steel, zinc, groundHit = null) {
     const loop = [...face, ...face.slice().reverse().map(([y, z]) => [y, -z])];
     const stride = loop.length;
     const tPos = [], tUv = [], tIdx = [];
-    const termLen = 2.2, termH = 0.46, termW = 0.11, tipHScale = 0.50;
+    const termLen = 3.2, termH = 0.44, termW = 0.105, tipHScale = 0.46;
     const addTermRing = (p, dir, u, hScale, wScale, prevRing, cap) => {
       const base = tPos.length / 3;
       for (let k = 0; k < stride; k++) {
@@ -1841,19 +2265,19 @@ function straightFencing(group, spans, steel, zinc, groundHit = null) {
         }
       }
       const tipY = Math.min(
-        anchorCenter.y - 0.68,
-        minTipTerrY < Infinity ? minTipTerrY - termH * tipHScale - 0.10 : anchorCenter.y - 0.68,
+        anchorCenter.y - 0.72,
+        minTipTerrY < Infinity ? minTipTerrY - termH * tipHScale - 0.12 : anchorCenter.y - 0.72,
       );
       const drop = anchorCenter.y - tipY;
       const mid = new THREE.Vector3(
-        anchor.x + dir.x * (termLen * 0.5),
-        anchorCenter.y - drop * 0.34,
-        anchor.z + dir.z * (termLen * 0.5),
+        anchor.x + dir.x * (termLen * 0.52),
+        anchorCenter.y - drop * 0.36,
+        anchor.z + dir.z * (termLen * 0.52),
       );
       tip.y = tipY;
       const r0 = addTermRing(anchorCenter, dir, 0.0, 1.0, 1.0, -1, false);
-      const r1 = addTermRing(mid, dir, 0.45, 0.80, 0.86, r0, false);
-      addTermRing(tip, dir, 0.90, tipHScale, 0.65, r1, true);
+      const r1 = addTermRing(mid, dir, 0.55, 0.76, 0.84, r0, false);
+      addTermRing(tip, dir, 1.15, tipHScale, 0.62, r1, true);
     }
     const termGeo = new THREE.BufferGeometry();
     termGeo.setAttribute("position", new THREE.Float32BufferAttribute(tPos, 3));
@@ -1867,28 +2291,6 @@ function straightFencing(group, spans, steel, zinc, groundHit = null) {
     termMesh.receiveShadow = true;
     group.add(termMesh);
   }
-
-  // Mipmapped alpha smoothly resolves the wire at distance instead of aliasing
-  // thousands of sub-pixel line segments on approach.
-  const c = document.createElement("canvas");
-  c.width = c.height = 128;
-  const g = c.getContext("2d");
-  g.strokeStyle = "#fff";
-  g.lineWidth = 1.6;
-  for (let x = -128; x <= 256; x += 32) {
-    g.moveTo(x, 0); g.lineTo(x + 128, 128);
-    g.moveTo(x, 0); g.lineTo(x - 128, 128);
-  }
-  g.stroke();
-  const map = new THREE.CanvasTexture(c);
-  map.wrapS = map.wrapT = THREE.RepeatWrapping;
-  map.repeat.set(8, 4);
-  map.anisotropy = 4;
-  const wire = new THREE.MeshBasicMaterial({
-    map, color: 0x263139, transparent: true, opacity: 0.84,
-    side: THREE.DoubleSide, depthWrite: false, forceSinglePass: true,
-  });
-  batch("Perimeter mesh", new THREE.PlaneGeometry(1, 2.25).translate(0.5, 2.20, 0), wire, frames);
 }
 
 // A trackside lens can see across the inside of a bend, including the
@@ -2343,15 +2745,15 @@ function gisMountainRange(origin, radius, gis, profile, rockMaps) {
           float standPatch   = smoothstep(0.34, 0.68, macroGeo * 0.44 + standBound * 0.36 + mesoGeo * 0.20);
           float ridgeMottle  = smoothstep(0.42, 0.78, (1.0 - gisSlope) * 0.45 + smoothstep(32.0, 108.0, relAlt) * 0.55)
                              * smoothstep(0.38, 0.72, standBound * 0.58 + crownCluster * 0.42);
-          float clearing     = smoothstep(0.72, 0.82, macroGeo * 0.68 + standBound * 0.32) * (1.0 - smoothstep(0.24, 0.46, gisSlope));
+          float clearing     = smoothstep(0.75, 0.86, macroGeo * 0.68 + standBound * 0.32) * (1.0 - smoothstep(0.24, 0.46, gisSlope));
           vec3 darkFir       = vec3(0.018, 0.052, 0.022) * crownSelfShadow;
           vec3 beechWood     = vec3(0.095, 0.168, 0.056) * crownSelfShadow;
-          vec3 sunlitPasture = vec3(0.21, 0.28, 0.11) * (0.76 + 0.38 * crownCoarse);
+          vec3 sunlitPasture = vec3(0.135, 0.205, 0.082) * (0.76 + 0.38 * crownCoarse);
           vec3 slateOutcrop  = vec3(0.24, 0.25, 0.23) * cragShade * (1.0 - 0.26 * ledgeShadow);
           float sunlitAlt    = smoothstep(46.0, 114.0, relAlt + (macroGeo - 0.5) * 24.0);
           col = mix(darkFir, beechWood, standPatch * 0.62 + sunlitAlt * 0.18);
           col = mix(col, darkFir * 0.78, ridgeMottle * 0.55);
-          col = mix(col, sunlitPasture, clamp(clearing * 0.74 + smoothstep(104.0, 142.0, relAlt) * (1.0 - gisSlope) * 0.28, 0.0, 0.76));
+          col = mix(col, sunlitPasture, clamp(clearing * 0.42 + smoothstep(108.0, 148.0, relAlt) * (1.0 - gisSlope) * 0.12, 0.0, 0.48));
           float rockOut = smoothstep(0.40, 0.68, gisSlope + (mesoGeo - 0.5) * 0.12);
           col = mix(col, slateOutcrop, rockOut);
           forestMask = (1.0 - clearing) * (1.0 - rockOut);
@@ -2735,13 +3137,37 @@ function woodlandAtlas() {
 
 // Short tapered blades on the actual verge triangles. Biome-aware color palettes
 // (emerald-olive on Alpine/Eifel; golden-ochre desert sage & dry tussocks on Sedona/GP).
+// Excludes grass within 1.2 m of tire-wall/TecPro/barrier footprints and 0.35 m of FIA apex bollards.
 // Cull in sections so GPU cost follows viewing distance instead of lap length.
-function plantedVerge(track, group, gravel, kappa, windUniform, biome = "alpine", undergrowthMeshes = []) {
+function plantedVerge(track, group, gravel, kappa, windUniform, biome = "alpine", undergrowthMeshes = [], grassExclusions = null) {
   const sections = [];
   let seed = 710255;
   const rand = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
   const ground = new THREE.Vector3(), tip = new THREE.Vector3();
   const a = new THREE.Vector3(), b = new THREE.Vector3(), d = new THREE.Vector3(), e = new THREE.Vector3();
+  const barrierExcl = grassExclusions?.barriers ?? [];
+  const bollardExcl = grassExclusions?.bollards ?? [];
+  const pointBlocked = (px, pz, secBarriers, secBollards, extraPad = 0) => {
+    for (let bi = 0; bi < secBarriers.length; bi++) {
+      const fb = secBarriers[bi];
+      const dx = px - fb.cx, dz = pz - fb.cz;
+      if (fb.isCircle) {
+        const rr = fb.r + extraPad;
+        if (dx * dx + dz * dz < rr * rr) return true;
+      } else {
+        const lx = dx * fb.cosY - dz * fb.sinY;
+        const lz = dx * fb.sinY + dz * fb.cosY;
+        if (Math.abs(lx) < fb.hx + extraPad && Math.abs(lz) < fb.hz + extraPad) return true;
+      }
+    }
+    for (let ki = 0; ki < secBollards.length; ki++) {
+      const bp = secBollards[ki];
+      const dx = px - bp.x, dz = pz - bp.z;
+      const rr = bp.r + extraPad;
+      if (dx * dx + dz * dz < rr * rr) return true;
+    }
+    return false;
+  };
   const mat = new THREE.MeshLambertMaterial({ side: THREE.DoubleSide, vertexColors: true });
   mat.customProgramCacheKey = () => `ApexVergeGrass2026_v3_${biome}`;
   mat.onBeforeCompile = (shader) => {
@@ -2788,6 +3214,25 @@ function plantedVerge(track, group, gravel, kappa, windUniform, biome = "alpine"
     const normals = new Int8Array(maxFloats);
     let cursor = 0;
 
+    // Pre-filter barrier & bollard exclusion zones overlapping this 32-station section
+    let secMinX = Infinity, secMaxX = -Infinity, secMinZ = Infinity, secMaxZ = -Infinity;
+    for (let si = first; si < Math.min(n, first + 32); si++) {
+      const c = track.center[si];
+      if (c[0] < secMinX) secMinX = c[0];
+      if (c[0] > secMaxX) secMaxX = c[0];
+      if (c[2] < secMinZ) secMinZ = c[2];
+      if (c[2] > secMaxZ) secMaxZ = c[2];
+    }
+    const secPad = 24;
+    const secBarriers = barrierExcl.filter((fb) =>
+      fb.cx + fb.boundR >= secMinX - secPad && fb.cx - fb.boundR <= secMaxX + secPad &&
+      fb.cz + fb.boundR >= secMinZ - secPad && fb.cz - fb.boundR <= secMaxZ + secPad,
+    );
+    const secBollards = bollardExcl.filter((bp) =>
+      bp.x + bp.r >= secMinX - secPad && bp.x - bp.r <= secMaxX + secPad &&
+      bp.z + bp.r >= secMinZ - secPad && bp.z - bp.r <= secMaxZ + secPad,
+    );
+
     for (let i = first; i < Math.min(n, first + 32); i++) for (const side of [0, 1]) {
       if (gravel.has(i * 2 + side) || gravel.has(((i + 1) % n) * 2 + side)) continue;
       const j = (i + 1) % n, edge = 1 + side, outer = side * 3;
@@ -2800,29 +3245,38 @@ function plantedVerge(track, group, gravel, kappa, windUniform, biome = "alpine"
       d.y -= 0.04;
       const width = a.distanceTo(b);
       let nearKerb = false;
-      for (let dk = -2; dk <= 2; dk++) {
+      for (let dk = -3; dk <= 3; dk++) {
         if (Math.abs(kappa[(i + dk + n) % n]) > KERB_KAPPA) { nearKerb = true; break; }
       }
-      // Stay cleanly outside sculpted kerbs + tapered Astroturf pads (<= 1.96 m) + blade scatter
-      const clear = nearKerb ? 2.18 : 0.40;
+      // Stay cleanly outside sculpted kerbs + tapered Astroturf pads (<= 1.96 m)
+      // and leave a crisp 0.72 m concrete/dirt verge shoulder on straights
+      const clear = nearKerb ? 2.24 : 0.72;
       if (width <= clear + 0.45) continue;
       const vigor = 0.84 + 0.22 * Math.sin(i * 0.43 + side * 3);
       const availSpan = width - clear - 0.26;
       const nearSpan = Math.min(availSpan, nearKerb ? 3.6 : 4.1);
       for (let tuft = 0; tuft < tuftCount; tuft++) {
         const u = rand();
-        // Concentrate richly in the near 0.4-4.5m verge (rand() ** 2.1) with smooth sparse outer tail
-        const dOut = clear + (rand() < 0.84 ? nearSpan * (rand() ** 2.1) : availSpan * (rand() ** 1.45));
-        const v = dOut / width;
+        // Organic scalloped verge edge + dense near-shoulder clumping with sparse outer tail
+        const edgeJitter = nearKerb ? 0 : Math.max(0, Math.sin((i + u) * 0.58 + side * 2.1) * 0.09 + rand() * 0.14);
+        const dOut = clear + edgeJitter + (rand() < 0.84 ? nearSpan * (rand() ** 2.1) : availSpan * (rand() ** 1.45));
+        const v = Math.min(0.99, dOut / width);
         ground.lerpVectors(a, d, u).lerp(tip.lerpVectors(b, e, u), v);
+        // Never allow grass tufts or splayed blades to poke through barriers, tire walls, or FIA apex bollards
+        if (pointBlocked(ground.x, ground.z, secBarriers, secBollards, 0.34)) continue;
+        // Organic world-space clumping field across all biomes (patchy desert scrub on Moab, natural meadow tussocks on Alpine/Eifel)
+        const clumpField = Math.sin(ground.x * 0.41 + Math.cos(ground.z * 0.33) * 1.35)
+          * Math.cos(ground.z * 0.45 - Math.sin(ground.x * 0.27) * 1.15);
         if (isMoab) {
-          // Organic world-space desert scrub clumping: ~45% bare red-ochre earth patches between dense bunchgrass/sage clumps
-          const clumpField = Math.sin(ground.x * 0.41 + Math.cos(ground.z * 0.33) * 1.35)
-            * Math.cos(ground.z * 0.45 - Math.sin(ground.x * 0.27) * 1.15);
           if (clumpField < -0.04) continue;
+        } else if (clumpField < -0.38 && rand() < 0.72) {
+          continue;
         }
-        const h = (isMoab ? (0.08 + rand() * 0.13) : (0.10 + rand() * 0.15)) * vigor;
-        const dry = rand() ** (isMoab ? 1.35 : 2.1);
+        const clumpBoost = 0.72 + 0.58 * (0.5 + 0.5 * clumpField);
+        const edgeTaper = nearKerb ? 1.0 : Math.min(1.0, Math.max(0.46, (dOut - clear) / 0.85));
+        const h = (isMoab ? (0.08 + rand() * 0.13) : (0.085 + rand() * 0.165)) * vigor * clumpBoost * edgeTaper;
+        const dry = rand() ** (isMoab ? 1.35 : 1.85);
+        const thatch = !isMoab && rand() < 0.20 ? (0.32 + 0.48 * rand()) : 0;
         let r, g, blue;
         if (isMoab) {
           // Warm golden-ochre dry bunchgrass & silvery-olive desert sagebrush tussocks
@@ -2837,15 +3291,15 @@ function plantedVerge(track, group, gravel, kappa, windUniform, biome = "alpine"
             blue = 0.14 + 0.05 * dry;
           }
         } else if (isEifel) {
-          // Lush rich European clover-emerald & warm golden tips
-          r = 0.15 + 0.18 * dry;
-          g = 0.25 + 0.09 * dry;
-          blue = 0.068 + 0.036 * dry;
+          // Lush rich European clover-emerald with organic golden dry-thatch stalks
+          r = 0.15 + 0.18 * dry + 0.15 * thatch;
+          g = 0.25 + 0.09 * dry + 0.07 * thatch;
+          blue = 0.068 + 0.036 * dry - 0.012 * thatch;
         } else {
-          // Sunlit alpine meadow emerald-olive with clover & warm hay highlights
-          r = 0.18 + 0.19 * dry;
-          g = 0.27 + 0.08 * dry;
-          blue = 0.076 + 0.038 * dry;
+          // Sunlit alpine meadow emerald-olive with clover & warm hay/thatch highlights
+          r = 0.18 + 0.19 * dry + 0.15 * thatch;
+          g = 0.27 + 0.08 * dry + 0.07 * thatch;
+          blue = 0.076 + 0.038 * dry - 0.012 * thatch;
         }
         // Lock blade root vertex colors to rich biomePal turf (0.94 multiplier kills dark tick-marks!)
         const nearSoil = Math.max(0, 1 - dOut / 1.2);
@@ -2910,7 +3364,8 @@ function plantedVerge(track, group, gravel, kappa, windUniform, biome = "alpine"
     for (const um of undergrowthMeshes) {
       const ball = um.boundingSphere;
       if (ball) {
-        um.visible = ball.center.distanceToSquared(camera.position) < (ball.radius + 175) ** 2;
+        // Shader fades undergrowth seamlessly across 155-185 m; hide well past full dissolve (195 m)
+        um.visible = ball.center.distanceToSquared(camera.position) < (ball.radius + 195) ** 2;
       }
     }
   };
@@ -3429,11 +3884,22 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   // CONTRACTS §8 exact ground rule — MUST stay minY - 1.35!
   const groundY = minY - 1.35;
 
+  // Pre-packed flat typed arrays for fast track distance & clearance queries (zero GC, 5x faster boot)
+  const trackHalfN = Math.ceil(n / 2);
+  const trackFlatX = new Float32Array(trackHalfN);
+  const trackFlatZ = new Float32Array(trackHalfN);
+  const trackFlatHW = new Float32Array(trackHalfN);
+  for (let k = 0; k < trackHalfN; k++) {
+    const i = k * 2;
+    const c = track.center[i];
+    trackFlatX[k] = c[0];
+    trackFlatZ[k] = c[2];
+    trackFlatHW[k] = track.width[i] * 0.5;
+  }
   const distToTrackXZ = (px, pz) => {
     let bestD2 = Infinity;
-    for (let i = 0; i < n; i += 4) {
-      const c = track.center[i];
-      const dx = px - c[0], dz = pz - c[2];
+    for (let k = 0; k < trackHalfN; k += 2) {
+      const dx = px - trackFlatX[k], dz = pz - trackFlatZ[k];
       const d2 = dx * dx + dz * dz;
       if (d2 < bestD2) bestD2 = d2;
     }
@@ -3443,26 +3909,34 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     const t = THREE.MathUtils.clamp((x - edge0) / (edge1 - edge0), 0, 1);
     return t * t * (3 - 2 * t);
   };
+  const gisRInOffset = heroAssets?.gis?.dem?.rInOffset ?? 180;
+  const moabFoothillStart = maxR + Math.max(36, gisRInOffset - 90);
+  const moabFoothillEnd = maxR + gisRInOffset + 45;
   const moabValleySample = (wx, wz) => {
     const dTrack = distToTrackXZ(wx, wz);
-    const corridorFade = smoothstep01(22, 62, dTrack);
-    if (corridorFade <= 0.0001) return { yOff: 0, washMask: 1, corridorFade: 0, terraced: 0 };
+    const corridorFade = smoothstep01(16, 46, dTrack);
+    if (corridorFade <= 0.0001) return { yOff: 0, washMask: 1, corridorFade: 0, terraced: 0, foothillT: 0, dTrack };
     const rFromC = Math.hypot(wx - cx, wz - cz);
-    const outerTaper = 1 - smoothstep01(maxR + 110, maxR + 210, rFromC);
+    // Keep undulating desert benches & rocky foothills continuous past maxR + rInOffset + 45m
+    // (zero flat pale-grey patch under Turn-1 bend or before the GIS Sedona red-rock mesa ring!)
+    const outerTaper = 1 - smoothstep01(moabFoothillEnd + 95, moabFoothillEnd + 215, rFromC);
+    const foothillT = smoothstep01(moabFoothillStart, moabFoothillEnd, rFromC) * outerTaper;
     const nx = wx * 0.0068, nz = wz * 0.0068;
     // Winding dry canyon arroyo washes carved smoothly between terraced sandstone benches
     const arroyo = Math.abs(Math.sin(nx * 1.45 + Math.cos(nz * 1.15) * 1.65 + 0.4));
     const washMask = smoothstep01(0.14, 0.58, arroyo);
     const swell1 = 0.5 + 0.5 * Math.sin(nx * 2.1 - nz * 1.3 + 0.8) * Math.cos(nz * 1.7 + nx * 0.9);
     const swell2 = 0.5 + 0.5 * Math.sin(wx * 0.017 + wz * 0.013 + 1.4) * Math.cos(wx * 0.011 - wz * 0.019);
-    const rawH = (swell1 * 5.6 + swell2 * 2.4) * washMask;
-    // Terraced sandstone bench steps (horizontal Navajo/Sedona bedding ledges)
+    const floorRipple = 0.16 + 0.34 * swell2 + 0.18 * (0.5 + 0.5 * Math.sin(wx * 0.041 - wz * 0.037 + 0.6));
+    const rawH = (swell1 * 5.8 + swell2 * 2.6) * (washMask * (1 - foothillT * 0.45) + foothillT * 0.45);
+    // Terraced sandstone bench steps (horizontal Navajo/Sedona bedding ledges) + foothill apron rise
     const stepSize = 2.15;
     const st = rawH / stepSize;
     const stFloor = Math.floor(st);
     const terraced = (stFloor + smoothstep01(0.28, 0.72, st - stFloor)) * stepSize;
-    const yOff = terraced * corridorFade * outerTaper;
-    return { yOff, washMask, corridorFade, terraced };
+    const foothillRise = foothillT * (2.4 + swell1 * 4.8 + swell2 * 2.4);
+    const yOff = ((terraced + floorRipple) * outerTaper + foothillRise) * corridorFade;
+    return { yOff, washMask, corridorFade, terraced, foothillT, dTrack };
   };
   const moabValleySurfaceY = (wx, wz) => groundY - 0.02 + moabValleySample(wx, wz).yOff;
 
@@ -3470,9 +3944,9 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   const groundNorm = grassNormalMap();
   let groundGeo;
   if (biome === "moab") {
-    // Subdivided radial canyon disc (48 rings x 96 segs) sculpted with undulating canyon washes,
-    // dry red-rock arroyos & terraced sandstone benches outside the track corridor (dTrack > 22m).
-    const rings = 48, segs = 96, discR = maxR + 460;
+    // Subdivided radial canyon disc (64 rings x 112 segs) sculpted with undulating canyon washes,
+    // dry red-rock arroyos & terraced sandstone benches blending organically into GIS mesa foothills.
+    const rings = 64, segs = 112, discR = Math.max(maxR + 460, moabFoothillEnd + 220);
     const vertCount = 1 + rings * segs;
     const gPosArr = new Float32Array(vertCount * 3);
     const gUvArr = new Float32Array(vertCount * 2);
@@ -3485,12 +3959,15 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       gPosArr[idx * 3 + 2] = lz;
       gUvArr[idx * 2] = wx * 0.065;
       gUvArr[idx * 2 + 1] = wz * 0.065;
-      // Seamless corridor lock (1,1,1) near track apron; sandy arroyo floor vs terracotta benches in valley
-      const benchT = smoothstep01(0.6, 5.2, s.yOff);
-      const washT = (1 - s.washMask) * s.corridorFade;
-      const rC = 1.0 + 0.06 * washT + 0.24 * benchT;
-      const gC = 1.0 - 0.01 * washT - 0.16 * benchT;
-      const bC = 1.0 - 0.10 * washT - 0.30 * benchT;
+      // Continuous warm red-ochre/terracotta ground coloring across bend basins, arroyos & sandstone foothills
+      const strataBand = 0.5 + 0.5 * Math.sin(s.yOff * 0.72 + Math.sin(wx * 0.012 + wz * 0.009) * 1.4);
+      const foothillBlend = s.foothillT * s.corridorFade;
+      const baseWarm = smoothstep01(12, 34, s.dTrack);
+      const benchT = Math.min(1, smoothstep01(0.45, 4.8, s.yOff) + foothillBlend * (0.42 + 0.34 * strataBand));
+      const washT = (1 - s.washMask) * s.corridorFade * (1 - foothillBlend * 0.55);
+      const rC = 1.0 + 0.12 * baseWarm + 0.06 * washT + 0.24 * benchT + 0.14 * foothillBlend * strataBand;
+      const gC = 1.0 - 0.06 * baseWarm - 0.02 * washT - 0.16 * benchT - 0.10 * foothillBlend;
+      const bC = 1.0 - 0.14 * baseWarm - 0.08 * washT - 0.30 * benchT - 0.16 * foothillBlend;
       gColArr[idx * 3] = rC;
       gColArr[idx * 3 + 1] = gC;
       gColArr[idx * 3 + 2] = bC;
@@ -3541,7 +4018,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     color: biomePal.outerHex,
     map: groundTex,
     normalMap: groundNorm,
-    normalScale: new THREE.Vector2(biome === "moab" ? 0.72 : 0.50, biome === "moab" ? 0.72 : 0.50),
+    normalScale: new THREE.Vector2(biome === "moab" ? 0.95 : 0.50, biome === "moab" ? 0.95 : 0.50),
     vertexColors: biome === "moab",
     roughness: 0.95,
     metalness: 0.0,
@@ -3708,10 +4185,10 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   })();
 
   const clearOfTrack = (p, extraMargin = 7.0) => {
-    for (let i = 0; i < n; i += 2) {
-      const c = track.center[i];
-      const dx = p.x - c[0], dz = p.z - c[2];
-      const r = track.width[i] * 0.5 + extraMargin;
+    const px = p.x, pz = p.z;
+    for (let k = 0; k < trackHalfN; k++) {
+      const dx = px - trackFlatX[k], dz = pz - trackFlatZ[k];
+      const r = trackFlatHW[k] + extraMargin;
       if (dx * dx + dz * dz < r * r) return false;
     }
     return true;
@@ -3788,6 +4265,11 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   }), "ApexSponsor2026_v1");
 
   // ------------------------------------------- Modern Stadium Grandstands + Sponsor Boards
+  const flagSites = [];
+  let pitWindsockSite = null;
+  const FLAG_PALETTE = [
+    0xdc2824, 0xf2f5f8, 0x1e58b8, 0xf4a81e, 0x16a85a, 0xe85a1c, 0x18a4b8, 0xd42244,
+  ];
   let mainStandOut = 1;
   let mainStraightLen = 40;
   {
@@ -3875,10 +4357,24 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         const depth = tiers * STEP_D;
         const topTierY = tiers * STEP_H;
 
-        // Ground-hugging foundation plinth with baked base contact AO
+        // Ground-hugging foundation plinth with deep slope-probed skirt & baked base contact AO
+        // so grandstands on sloped terrain (especially far Moab corner stands) never appear perched/floating
+        let minFootY = base.y;
+        const { rightAlong: stRight, fwdOut: stOut } = buildingBasis(th, sh, out);
+        for (const [dl, dd] of [
+          [-L * 0.5, 0], [0, 0], [L * 0.5, 0],
+          [-L * 0.5, depth + 1.0], [0, depth + 1.0], [L * 0.5, depth + 1.0],
+        ]) {
+          const fx = base.x + stRight.x * dl + stOut.x * dd;
+          const fz = base.z + stRight.z * dl + stOut.z * dd;
+          const fh = groundHit(fx, fz);
+          const fy = fh ? fh.point.y : (biome === "moab" ? moabValleySurfaceY(fx, fz) : groundY);
+          if (fy < minFootY) minFootY = fy;
+        }
+        const skirtDepth = Math.min(14.0, Math.max(3.6, base.y - minFootY + 1.5));
         const plinth = new THREE.Mesh(makeAoBoxGeo(0.56, 0.86, 0.94, 0.80), archConcreteAoMat);
-        plinth.scale.set(L + 0.6, 1.8, depth + 1.8);
-        plinth.position.set(0, -0.88, depth * 0.5 + 0.3);
+        plinth.scale.set(L + 0.8, skirtDepth, depth + 2.2);
+        plinth.position.set(0, 0.04 - skirtDepth * 0.5, depth * 0.5 + 0.4);
         sg.add(plinth);
 
         // Stepped concrete seating tiers with baked riser-crease + cantilevered roof overhang AO
@@ -3992,7 +4488,26 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
           sg.add(rib);
         }
 
-        seatCrowd(sg, L, tiers, STEP_H, STEP_D, seed ^ Math.round(base.x * 200));
+        seatCrowd(sg, L, tiers, STEP_H, STEP_D, seed ^ Math.round(base.x * 200), windUniform, isMain);
+
+        // Register rooftop racing pennants atop the grandstand rear tension masts
+        {
+          const { rightAlong: sRight, fwdOut: sOut } = buildingBasis(th, sh, out);
+          const flagStep = isMain ? 1 : Math.max(1, Math.floor(bays / 2));
+          for (let b = 0; b <= bays; b += flagStep) {
+            const mx = -L * 0.5 + (b / bays) * L;
+            const fp = base.clone()
+              .addScaledVector(sRight, mx)
+              .addScaledVector(sOut, mastZ)
+              .addScaledVector(upY, mastTopY - 0.15);
+            flagSites.push({
+              p: fp,
+              poleH: 2.85,
+              scale: isMain ? 1.12 : 0.92,
+              colorHex: FLAG_PALETTE[(flagSites.length + (isMain ? 0 : 2)) % FLAG_PALETTE.length],
+            });
+          }
+        }
 
         // A folded aluminium leading edge and visible underside ribs give
         // the canopy depth in profile. Access stairways align to seats.
@@ -4128,11 +4643,11 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       pg.add(garageBack);
 
       const garageLedMat = registerGlow(glowMaterials, new THREE.MeshStandardMaterial({
-        color: 0x1c1e22,
-        emissive: 0xfff0d2,
-        emissiveIntensity: 0.92,
-        roughness: 0.25,
-      }), 0.92);
+        color: 0x2e2a24,
+        emissive: 0xfff2d8,
+        emissiveIntensity: 2.35,
+        roughness: 0.22,
+      }), 2.35);
 
       const bayCount = Math.max(4, Math.min(8, Math.round(pitL / 7.5)));
       const bayW = pitL / bayCount;
@@ -4161,14 +4676,14 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       const hospGlassMat = registerGlow(glowMaterials, new THREE.MeshPhysicalMaterial({
         map: pitGlass.map,
         emissiveMap: pitGlass.emissiveMap,
-        emissive: 0xffe4bc,
-        emissiveIntensity: 0.52,
-        roughness: 0.10,
-        metalness: 0.24,
+        emissive: 0xffd699,
+        emissiveIntensity: 1.45,
+        roughness: 0.12,
+        metalness: 0.22,
         clearcoat: 1.0,
         clearcoatRoughness: 0.08,
-        envMapIntensity: 1.85,
-      }), 0.52);
+        envMapIntensity: 0.85,
+      }), 1.45);
 
       const hospCore = new THREE.Mesh(boxGeo, [
         archSteelMat, archSteelMat, darkRoofMat, archSteelMat, archSteelMat, hospGlassMat,
@@ -4177,6 +4692,41 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       hospCore.position.set(0, garageH + 0.62 + hospH * 0.5, pitDepth * 0.5 + 0.4);
       pg.add(hospCore);
 
+      // 3D VIP hospitality glass curtain-wall mullions + warm interior lounge glow panels
+      const vipGlowMat = registerGlow(glowMaterials, new THREE.MeshStandardMaterial({
+        color: 0x2a1f14,
+        emissive: 0xffcd88,
+        emissiveIntensity: 1.45,
+        roughness: 0.28,
+        metalness: 0.05,
+      }), 1.45);
+      const mullionCount = Math.max(8, Math.round(pitL / 2.6));
+      const hospCenterY = garageH + 0.62 + hospH * 0.5;
+      const hospFrontZ = pitDepth * 0.5 + 0.4 - (pitDepth - 1.2) * 0.5;
+      for (let m = 0; m <= mullionCount; m++) {
+        const mx = -(pitL - 0.8) * 0.5 + (m / mullionCount) * (pitL - 0.8);
+        const mullion = new THREE.Mesh(boxGeo, archSteelMat);
+        mullion.scale.set(0.09, hospH + 0.06, 0.22);
+        mullion.position.set(mx, hospCenterY, hospFrontZ - 0.06);
+        pg.add(mullion);
+        if (m < mullionCount && (m % 3 !== 1)) {
+          const bayCx = mx + ((pitL - 0.8) / mullionCount) * 0.5;
+          const baySpan = (pitL - 0.8) / mullionCount - 0.28;
+          // Recessed warm VIP hospitality ceiling cove glow strip
+          const cove = new THREE.Mesh(boxGeo, vipGlowMat);
+          cove.scale.set(Math.max(0.4, baySpan), 0.14, 0.12);
+          cove.position.set(bayCx, garageH + 0.62 + hospH - 0.26, hospFrontZ - 0.02);
+          pg.add(cove);
+        }
+      }
+      // Horizontal anodized curtain-wall transom rails
+      for (const ty of [garageH + 0.74, garageH + 0.62 + hospH * 0.38, garageH + 0.62 + hospH - 0.10]) {
+        const transom = new THREE.Mesh(boxGeo, archSteelLightMat);
+        transom.scale.set(pitL - 0.2, 0.10, 0.20);
+        transom.position.set(0, ty, hospFrontZ - 0.07);
+        pg.add(transom);
+      }
+
       // Cantilevered Glass Race-Control Overhang Box aligned near Start/Finish line
       const rcBox = new THREE.Mesh(boxGeo, [
         hospGlassMat, hospGlassMat, darkRoofMat, archSteelMat, archSteelMat, hospGlassMat,
@@ -4184,6 +4734,17 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       rcBox.scale.set(9.2, 2.95, 3.2);
       rcBox.position.set(0, garageH + 2.35, -1.15);
       pg.add(rcBox);
+      // Race-control vertical glass fins + warm interior desk console glow
+      for (let rm = -2; rm <= 2; rm++) {
+        const rcFin = new THREE.Mesh(boxGeo, archSteelMat);
+        rcFin.scale.set(0.08, 2.96, 0.18);
+        rcFin.position.set(rm * 2.25, garageH + 2.35, -2.78);
+        pg.add(rcFin);
+      }
+      const rcSoffitGlow = new THREE.Mesh(boxGeo, vipGlowMat);
+      rcSoffitGlow.scale.set(8.6, 0.11, 0.16);
+      rcSoffitGlow.position.set(0, garageH + 3.64, -2.74);
+      pg.add(rcSoffitGlow);
 
       // Sweeping cantilevered aerodynamic roof canopy with a thin red LED architectural edge
       const canopyY = totalH + 0.82;
@@ -4215,6 +4776,35 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
 
       // ---- Vertical timing pylon next to the pit complex (track-clearance verified)
       const { rightAlong, fwdOut } = buildingBasis(th0, sh0, sideOut);
+
+      // Register pit-roof racing flags along the cantilevered roof canopy
+      {
+        const roofFlags = Math.max(5, Math.min(9, Math.round(pitL / 7.5)));
+        for (let fIdx = 0; fIdx < roofFlags; fIdx++) {
+          const rx = -pitL * 0.45 + (fIdx / Math.max(1, roofFlags - 1)) * pitL * 0.90;
+          const fp = base.clone()
+            .addScaledVector(rightAlong, rx)
+            .addScaledVector(fwdOut, -3.1)
+            .addScaledVector(upY, canopyY + 0.14);
+          flagSites.push({
+            p: fp,
+            poleH: 2.55,
+            scale: 0.98,
+            colorHex: FLAG_PALETTE[(fIdx + 1) % FLAG_PALETTE.length],
+          });
+        }
+        // Place pit-lane windsock near pit exit (+th0 downstream end of pit complex)
+        for (const wsLat of [-2.4, 1.4, 4.0]) {
+          const wp = base.clone()
+            .addScaledVector(th0, pitL * 0.5 + 3.2)
+            .addScaledVector(sh0, sideOut * wsLat);
+          if (!clearOfTrack(wp, 5.2)) continue;
+          const hit = groundHit(wp.x, wp.z);
+          wp.y = hit ? hit.point.y : base.y;
+          pitWindsockSite = { p: wp, yaw: Math.atan2(th0.x, th0.z) };
+          break;
+        }
+      }
       let towerX = pitL * 0.5 + 3.0;
       let towerZ = 1.6;
       const towerWorldA = base.clone().addScaledVector(rightAlong, towerX).addScaledVector(fwdOut, towerZ);
@@ -4386,7 +4976,8 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   }
 
   // ------------------------------------------- Digital FIA Grade 1 Digi-Flag Marshal Panels
-  const marshalScreens = [marshalLedTexture(false),marshalLedTexture(true)];
+  const flagModeUniform = { value: 0.0 };
+  let explicitFlagMode = null;
   let marshalMaterial;
   {
     const postGeo = new THREE.CylinderGeometry(.048,.062,3.1,8).translate(0,.52,0);
@@ -4422,19 +5013,93 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       }
     }
 
-    // Realistic FIA LED matrix luminosity (punchy green/amber diodes without cartoon neon wash)
+    // Live shader-driven 16×16 EM Motorsport FIA Digi-Flag LED panel (ZERO material.needsUpdate!)
+    // uFlagMode: 0 = steady green, 1 = wet amber pulse, 2 = flashing yellow off-track, 3 = checkered wave
     marshalMaterial = new THREE.MeshStandardMaterial({
-      color: 0x09140e,
-      map: marshalScreens[0],
-      emissive: 0x22e874,
-      emissiveMap: marshalScreens[0],
-      emissiveIntensity: 1.55,
+      color: 0x0a0d12,
+      emissive: 0xffffff,
+      emissiveIntensity: 1.0,
       roughness: 0.24,
-      metalness: 0.12,
+      metalness: 0.14,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -2,
     });
+    marshalMaterial.customProgramCacheKey = () => "ApexMarshalDigiFlag2026_v1";
+    marshalMaterial.onBeforeCompile = (shader) => {
+      shader.uniforms.uFlagTime = windUniform;
+      shader.uniforms.uFlagMode = flagModeUniform;
+      shader.vertexShader = shader.vertexShader
+        .replace("#include <common>", "#include <common>\nvarying vec2 vMarshalUv;")
+        .replace("#include <begin_vertex>", "#include <begin_vertex>\nvMarshalUv = uv;");
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          "#include <common>",
+          "#include <common>\nuniform float uFlagTime;\nuniform float uFlagMode;\nvarying vec2 vMarshalUv;",
+        )
+        .replace(
+          "#include <emissivemap_fragment>",
+          `#include <emissivemap_fragment>
+          {
+            vec2 mUv = vMarshalUv;
+            // Outer anti-glare bezel & FIA corner hazard ticks
+            vec2 bEdge = min(mUv, 1.0 - mUv);
+            float inScreen = step(0.075, bEdge.x) * step(0.075, bEdge.y);
+            vec2 gUv = clamp((mUv - 0.075) / 0.85, 0.0, 0.9999);
+            vec2 gCell = floor(gUv * 16.0);
+            vec2 gLocal = fract(gUv * 16.0) - 0.5;
+            float diode = smoothstep(0.42, 0.20, length(gLocal));
+            float louver = 0.82 + 0.18 * smoothstep(-0.35, 0.15, gLocal.y);
+            float gx = gCell.x;
+            float gy = 15.0 - gCell.y; // top = 0, bottom = 15
+
+            vec3 ledCol = vec3(0.0);
+            float ledLit = 0.0;
+            if (uFlagMode < 0.5) {
+              // Mode 0: Steady FIA Green clear-track waving flag
+              float border = (gx < 0.5 || gx > 14.5 || gy < 0.5 || gy > 14.5) ? 1.0 : 0.0;
+              float wave = sin(gx * 0.48 - uFlagTime * 2.4) * 1.15;
+              float band = step(3.0 + wave, gy) * step(gy, 11.5 + wave) * step(1.5, gx) * step(gx, 13.5);
+              ledLit = max(border, band) * (0.94 + 0.06 * sin(uFlagTime * 3.0 + gx * 0.4));
+              ledCol = vec3(0.08, 1.95, 0.52);
+            } else if (uFlagMode < 1.5) {
+              // Mode 1: Wet Amber Pulse (raindrop + slick-surface warning bars)
+              float dx = abs(gx - 7.5);
+              float drop = step(1.5, gy) * step(gy, 9.5) * step(dx, (gy - 1.2) * 0.58) * (gy < 7.5 ? 1.0 : step(dx, 3.4));
+              float bar = step(11.5, gy) * step(gy, 13.5) * step(1.5, gx) * step(gx, 13.5) * (mod(gx + gy, 2.0) < 0.5 || gy < 12.5 ? 1.0 : 0.0);
+              float pulse = 0.55 + 0.45 * sin(uFlagTime * 5.2);
+              ledLit = max(drop, bar) * pulse;
+              ledCol = vec3(2.45, 1.28, 0.08);
+            } else if (uFlagMode < 2.5) {
+              // Mode 2: Flashing Yellow Off-Track (alternating double-yellow caution bars & hazard mark)
+              float flashA = step(0.0, sin(uFlagTime * 11.5));
+              float topHalf = step(gy, 7.5);
+              float sideBar = (gx < 2.5 || gx > 12.5) ? 1.0 : 0.0;
+              float exStem = step(abs(gx - 7.5), 1.1) * step(2.0, gy) * step(gy, 9.5);
+              float exDot = step(abs(gx - 7.5), 1.1) * step(11.5, gy) * step(gy, 13.5);
+              float altPanel = mix(topHalf, 1.0 - topHalf, flashA);
+              ledLit = max(max(exStem, exDot) * (0.45 + 0.55 * flashA), sideBar * altPanel);
+              ledCol = vec3(2.95, 2.28, 0.06);
+            } else {
+              // Mode 3: Animated Checkered Wave on Lap Finish
+              float wPhase = gx * 0.45 - uFlagTime * 7.5;
+              float yShift = gy + sin(wPhase) * 1.4;
+              float chkX = floor((gx + uFlagTime * 4.0) * 0.5);
+              float chkY = floor(yShift * 0.5);
+              float isWhite = mod(chkX + chkY, 2.0);
+              float sheen = 0.82 + 0.28 * cos(wPhase);
+              ledLit = isWhite * sheen;
+              ledCol = vec3(2.45, 2.50, 2.62);
+            }
+            // Subtle FIA yellow corner hazard ticks on bezel
+            float cornerTick = (1.0 - inScreen) * step(bEdge.x, 0.09) * step(bEdge.y, 0.09)
+              * step(0.02, bEdge.x) * step(0.02, bEdge.y);
+            totalEmissiveRadiance = inScreen * diode * louver * ledLit * ledCol
+              + vec3(0.02, 0.025, 0.03) * inScreen * diode
+              + vec3(0.55, 0.42, 0.06) * cornerTick;
+          }`,
+        );
+    };
     const posts = new THREE.InstancedMesh(housing,archSteelMat,panelIndices.length);
     const screens = new THREE.InstancedMesh(screenGeo,marshalMaterial,panelIndices.length);
     posts.name = "Marshal posts";
@@ -4456,6 +5121,19 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       posts.setMatrixAt(count,xf);
       screens.setMatrixAt(count,xf);
       count++;
+
+      // Place a grounded marshal-tower trackside flag pole cleanly behind the marshal post
+      const fp = f.c.clone().addScaledVector(f.side, out * (track.width[idx] * 0.5 + 4.8));
+      const fHit = groundHit(fp.x, fp.z);
+      if (clearOfTrack(fp, 2.5) && clearOfProps(fp, 0.9) && (!props || (fHit && Math.abs(fHit.face.normal.y) >= APRON_COS))) {
+        fp.y = fHit ? fHit.point.y : p.y;
+        flagSites.push({
+          p: fp,
+          poleH: 4.35,
+          scale: 0.95,
+          colorHex: FLAG_PALETTE[(count + 3) % FLAG_PALETTE.length],
+        });
+      }
     });
     posts.count = screens.count = count;
     posts.instanceMatrix.needsUpdate = true;
@@ -4463,6 +5141,161 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     screens.instanceMatrix.needsUpdate = true;
     screens.computeBoundingSphere();
     group.add(posts,screens);
+  }
+
+  // ------------------------------------------- Animated GPU-Vertex-Wave Flags, Pennants & Pit-Lane Windsock
+  if (flagSites.length) {
+    const poleGeo = new THREE.CylinderGeometry(0.022, 0.036, 1.0, 6);
+    poleGeo.translate(0, 0.38, 0); // bottom -0.12 embeds into roof/ground; top +0.88
+    const poleMesh = new THREE.InstancedMesh(poleGeo, archSteelLightMat, flagSites.length);
+    poleMesh.name = "Circuit flagpoles";
+    poleMesh.castShadow = false;
+    poleMesh.userData.skipShadowCast = true;
+    poleMesh.receiveShadow = true;
+
+    const flagGeo = new THREE.PlaneGeometry(1.42, 0.78, 10, 4);
+    flagGeo.translate(0.71, 0, 0); // hoist pinned cleanly at x = 0
+    const flagMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: flagClothTexture(),
+      roughness: 0.60,
+      metalness: 0.02,
+      side: THREE.DoubleSide,
+    });
+    flagMat.customProgramCacheKey = () => "ApexWaveFlag2026_v1";
+    flagMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uWindTime = windUniform;
+      shader.vertexShader = shader.vertexShader
+        .replace("#include <common>", "#include <common>\nuniform float uWindTime;\nvarying vec2 vFlagUv;\nvarying float vFlagWave;")
+        .replace("#include <begin_vertex>", `
+          #include <begin_vertex>
+          vFlagUv = uv;
+          float fPhase = 0.0;
+          #ifdef USE_INSTANCING
+            fPhase = instanceMatrix[3][0] * 0.17 + instanceMatrix[3][2] * 0.23;
+          #endif
+          float fFlex = smoothstep(0.0, 0.95, uv.x);
+          float w1 = sin(uv.x * 7.8 - uWindTime * 6.8 + fPhase);
+          float w2 = sin(uv.x * 14.2 - uWindTime * 11.4 + uv.y * 2.6 + fPhase * 1.7) * 0.36;
+          float flutter = (w1 + w2) * 0.15 * fFlex * fFlex;
+          vFlagWave = w1 * fFlex;
+          transformed.z += flutter;
+          transformed.y += cos(uv.x * 6.4 - uWindTime * 6.8 + fPhase) * 0.048 * fFlex;
+          transformed.x -= abs(flutter) * 0.16 * fFlex;
+        `);
+      shader.fragmentShader = shader.fragmentShader
+        .replace("#include <common>", "#include <common>\nvarying vec2 vFlagUv;\nvarying float vFlagWave;")
+        .replace("#include <lights_fragment_end>", `
+          #include <lights_fragment_end>
+          // Sunlit cloth sheen & translucent fabric fold glow
+          float clothRim = pow(1.0 - abs(dot(normalize(vViewPosition), normal)), 2.2);
+          float clothCrest = 0.5 + 0.5 * vFlagWave;
+          float flagSun = clamp(dot(reflectedLight.directDiffuse, vec3(0.333)) * 2.4, 0.0, 1.0);
+          reflectedLight.directDiffuse += material.diffuseColor * vec3(1.12, 1.04, 0.88) * (clothRim * 0.28 + clothCrest * 0.10) * flagSun;
+        `);
+      applyWorldAtmosphere?.(shader, {
+        cloudShadows: true,
+        dualCascade: true,
+        aerialPerspective: true,
+        cloudStrength: 0.55,
+        farFadeStart: 155.0,
+        farFadeEnd: 225.0,
+      });
+    };
+    const flagMesh = new THREE.InstancedMesh(flagGeo, flagMat, flagSites.length);
+    flagMesh.name = "Circuit waving flags";
+    flagMesh.castShadow = false;
+    flagMesh.userData.skipShadowCast = true;
+    flagMesh.receiveShadow = true;
+
+    const fm4 = new THREE.Matrix4(), fq = new THREE.Quaternion(), fs = new THREE.Vector3(), fp = new THREE.Vector3();
+    const fc = new THREE.Color();
+    // Shared prevailing cross-circuit breeze heading so all circuit flags stream coherently
+    const windYaw = 0.62;
+    fq.setFromAxisAngle(upY, windYaw);
+    flagSites.forEach((site, idx) => {
+      fm4.compose(site.p, fq, fs.set(1, site.poleH, 1));
+      poleMesh.setMatrixAt(idx, fm4);
+      fp.copy(site.p);
+      fp.y += site.poleH * 0.88 - 0.44 * site.scale;
+      fm4.compose(fp, fq, fs.set(site.scale, site.scale, site.scale));
+      flagMesh.setMatrixAt(idx, fm4);
+      flagMesh.setColorAt(idx, fc.setHex(site.colorHex));
+    });
+    poleMesh.instanceMatrix.needsUpdate = true;
+    poleMesh.computeBoundingSphere();
+    flagMesh.instanceMatrix.needsUpdate = true;
+    if (flagMesh.instanceColor) flagMesh.instanceColor.needsUpdate = true;
+    flagMesh.computeBoundingSphere();
+    group.add(poleMesh, flagMesh);
+  }
+
+  if (pitWindsockSite) {
+    const wsGroup = new THREE.Group();
+    wsGroup.name = "Pit-lane windsock";
+    wsGroup.position.copy(pitWindsockSite.p);
+    wsGroup.rotation.y = 0.62; // aligned with prevailing circuit breeze
+
+    // Grounded galvanized mast buried -0.35 m into terrain
+    const wsPole = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.032, 0.056, 6.2, 8).translate(0, 2.75, 0),
+      archSteelLightMat,
+    );
+    wsPole.castShadow = false;
+    wsPole.userData.skipShadowCast = true;
+    wsPole.receiveShadow = true;
+    wsGroup.add(wsPole);
+
+    // Top swivel hoop bracket
+    const wsRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.27, 0.018, 6, 14).rotateY(Math.PI / 2).translate(0.18, 5.58, 0),
+      archSteelLightMat,
+    );
+    wsRing.castShadow = false;
+    wsRing.userData.skipShadowCast = true;
+    wsGroup.add(wsRing);
+
+    // Tapered open-ended striped windsock cone animated on GPU by uWindTime
+    const sockGeo = new THREE.CylinderGeometry(0.11, 0.27, 1.92, 14, 10, true);
+    sockGeo.rotateZ(-Math.PI / 2); // mouth (radius 0.27) at x = -0.96, tail (0.11) at x = +0.96
+    sockGeo.translate(1.14, 5.58, 0); // mouth sits cleanly at swivel hoop x = 0.18
+    const sockMat = new THREE.MeshStandardMaterial({
+      map: windsockTexture(),
+      roughness: 0.62,
+      metalness: 0.02,
+      side: THREE.DoubleSide,
+    });
+    sockMat.customProgramCacheKey = () => "ApexWindsock2026_v1";
+    sockMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uWindTime = windUniform;
+      shader.vertexShader = shader.vertexShader
+        .replace("#include <common>", "#include <common>\nuniform float uWindTime;")
+        .replace("#include <begin_vertex>", `
+          #include <begin_vertex>
+          float sAlong = clamp((transformed.x - 0.18) / 1.92, 0.0, 1.0);
+          float sFlex = sAlong * sAlong;
+          float gust = sin(uWindTime * 2.2) * 0.5 + 0.5;
+          float droop = -(0.22 + 0.14 * (1.0 - gust)) * sFlex;
+          float ripple = sin(sAlong * 9.5 - uWindTime * 8.4) * 0.085 * sFlex;
+          float swayZ = (sin(uWindTime * 3.1 - sAlong * 5.2) * 0.14 + sin(sAlong * 13.0 - uWindTime * 11.0) * 0.045) * sFlex;
+          transformed.y += droop + ripple;
+          transformed.z += swayZ;
+        `);
+      applyWorldAtmosphere?.(shader, {
+        cloudShadows: true,
+        dualCascade: true,
+        aerialPerspective: true,
+        cloudStrength: 0.55,
+        farFadeStart: 155.0,
+        farFadeEnd: 225.0,
+      });
+    };
+    const sockMesh = new THREE.Mesh(sockGeo, sockMat);
+    sockMesh.castShadow = false;
+    sockMesh.userData.skipShadowCast = true;
+    sockMesh.receiveShadow = true;
+    wsGroup.add(sockMesh);
+    group.add(wsGroup);
   }
 
   // ------------------------------------------- Conifers + Broadleaves + Desert Junipers & Sandstone Outcrops
@@ -4528,18 +5361,18 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   }
   // Secondary deeper forest clusters for lush valley & Eifel hillside depth
   const deepStep = club ? 2 : 3;
-  const deepClump = club ? 6 : 4;
+  const deepClump = club ? 8 : 4;
   for (let i = 0; i < n; i += deepStep) {
     for (const s of [-1, 1]) {
-      if (rand() < (club ? 0.07 : 0.14)) continue;
+      if (rand() < (club ? 0.05 : 0.14)) continue;
       if ((biome === "moab" || ridge) && rand() < 0.50) continue;
       const f = frame(i);
-      const lat = track.width[i] * 0.5 + (club ? 24 + rand() * 48 : 32 + rand() * 32);
+      const lat = track.width[i] * 0.5 + (club ? 22 + rand() * 68 : 32 + rand() * 32);
       for (let k = 0; k < deepClump; k++) {
         if ((biome === "moab" || ridge) && rand() < 0.50) continue;
         const p = f.c.clone()
-          .addScaledVector(f.side, s * (lat + k * 4.5))
-          .addScaledVector(f.t, (rand() - 0.5) * 22);
+          .addScaledVector(f.side, s * (lat + k * 4.8))
+          .addScaledVector(f.t, (rand() - 0.5) * 24);
         tryTree(p, 1.08, 1.65, true);
       }
     }
@@ -4548,7 +5381,9 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   // Moab/Sedona desert terracotta sandstone rock outcrops, canyon mesas & valley-floor talus scatter
   if (biome === "moab" || ridge) {
     const rockRand = groveRandom((seed ^ 0x9e3779b9) >>> 0);
+    const BOULDER_COS = Math.cos((25 * Math.PI) / 180);
     const boulders = [];
+    const outerCorridorRocks = [];
     const tryBoulder = (px, pz, minClear, scaleMin, scaleSpan, yAspect) => {
       const scXZ = scaleMin + rockRand() * scaleSpan;
       const scY = scXZ * (yAspect + rockRand() * 0.26);
@@ -4560,7 +5395,32 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       if (!clearOfBuildings(pt, 3.0 + rMax)) return;
       if (!clearOfProps(pt, 2.2 + rMax)) return;
       const hit = groundHit(px, pz);
-      if (!hit || Math.abs(hit.face.normal.y) < APRON_COS) return;
+      if (!hit) {
+        // Beyond track apron in outer Moab mid-ground: seat onto valley floor as talus boulder
+        if (outerCorridorRocks.length < 120) {
+          const cY = moabValleySurfaceY(px, pz);
+          const minPerimY = Math.min(
+            cY,
+            moabValleySurfaceY(px + sx * 0.85, pz),
+            moabValleySurfaceY(px - sx * 0.85, pz),
+            moabValleySurfaceY(px, pz + sz * 0.85),
+            moabValleySurfaceY(px, pz - sz * 0.85),
+          );
+          pt.y = Math.min(cY - scY * 0.26, minPerimY - scY * 0.12);
+          outerCorridorRocks.push({
+            p: pt,
+            rot: rockRand() * Math.PI * 2,
+            tiltX: (rockRand() - 0.5) * 0.10,
+            tiltZ: (rockRand() - 0.5) * 0.10,
+            sx,
+            sy: scY,
+            sz,
+            hue: rockRand(),
+          });
+        }
+        return;
+      }
+      if (Math.abs(hit.face.normal.y) < BOULDER_COS) return;
       const centerY = hit.point.y;
       let minTerrY = centerY;
       // Sample center + 4 cardinal + 4 diagonal perimeter probes so the ENTIRE boulder base perimeter is strictly buried!
@@ -4579,13 +5439,13 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         if (!ph) return;
         if (ph.point.y < minTerrY) minTerrY = ph.point.y;
       }
-      if (centerY - minTerrY > scY * 0.55) return;
-      pt.y = Math.min(centerY - scY * 0.24, minTerrY - scY * 0.08);
+      if (centerY - minTerrY > scY * 0.62) return;
+      pt.y = Math.min(centerY - scY * 0.28, minTerrY - scY * 0.14);
       boulders.push({
         p: pt,
         rot: rockRand() * Math.PI * 2,
-        tiltX: THREE.MathUtils.clamp(-hit.slopeZ * 0.42, -0.18, 0.18) + (rockRand() - 0.5) * 0.06,
-        tiltZ: THREE.MathUtils.clamp(hit.slopeX * 0.42, -0.18, 0.18) + (rockRand() - 0.5) * 0.06,
+        tiltX: THREE.MathUtils.clamp(-hit.slopeZ * 0.38, -0.16, 0.16) + (rockRand() - 0.5) * 0.05,
+        tiltZ: THREE.MathUtils.clamp(hit.slopeX * 0.38, -0.16, 0.16) + (rockRand() - 0.5) * 0.05,
         sx,
         sy: scY,
         sz,
@@ -4594,25 +5454,71 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     };
     for (let i = 0; i < n; i += 2) {
       for (const s of [-1, 1]) {
-        if (rockRand() < 0.42) continue;
+        if (rockRand() < 0.38) continue;
         const f = frame(i);
-        const lat = track.width[i] * 0.5 + 10.5 + rockRand() * 34;
+        const lat = track.width[i] * 0.5 + 10.2 + rockRand() * 44;
         const baseP = f.c.clone()
           .addScaledVector(f.side, s * lat)
-          .addScaledVector(f.t, (rockRand() - 0.5) * 8.0);
+          .addScaledVector(f.t, (rockRand() - 0.5) * 9.0);
         // Primary boulder + 1-2 smaller companion talus rocks
-        tryBoulder(baseP.x, baseP.z, 9.8, 0.95, 1.95, 0.56);
+        tryBoulder(baseP.x, baseP.z, 9.6, 0.95, 2.05, 0.56);
         const companions = 1 + ((rockRand() * 2) | 0);
         for (let c = 0; c < companions; c++) {
           const ang = rockRand() * Math.PI * 2;
-          const dist = 1.4 + rockRand() * 3.2;
-          tryBoulder(baseP.x + Math.cos(ang) * dist, baseP.z + Math.sin(ang) * dist, 9.6, 0.55, 1.05, 0.52);
+          const dist = 1.4 + rockRand() * 3.8;
+          tryBoulder(baseP.x + Math.cos(ang) * dist, baseP.z + Math.sin(ang) * dist, 9.4, 0.55, 1.15, 0.52);
         }
-        // Occasional hero stratified sandstone slab outcrop on outer canyon hillsides
-        if (rockRand() < 0.24) {
-          const hLat = track.width[i] * 0.5 + 26 + rockRand() * 44;
-          const hp = f.c.clone().addScaledVector(f.side, s * hLat).addScaledVector(f.t, (rockRand() - 0.5) * 14.0);
-          tryBoulder(hp.x, hp.z, 15.5, 2.4, 2.8, 0.58);
+        // Hero stratified sandstone slab outcrop on outer canyon hillsides
+        if (rockRand() < 0.28) {
+          const hLat = track.width[i] * 0.5 + 24 + rockRand() * 54;
+          const hp = f.c.clone().addScaledVector(f.side, s * hLat).addScaledVector(f.t, (rockRand() - 0.5) * 16.0);
+          tryBoulder(hp.x, hp.z, 14.5, 2.4, 3.0, 0.58);
+        }
+      }
+    }
+
+    // 24 sculpted multi-scale red-sandstone boulder clusters grounded cleanly along Moab near-track verges
+    // (guaranteed foreground visual presence along straightaway, Turn-1 bend & full circuit lap)
+    {
+      const vergeStations = [
+        22, 42, 64, 88, 114, 138, 162, 184, 206, 232, 258,
+        340, 460, 580, 700, 820, 940, 1060, 1180, 1300, 1420, 1520, 1590, 1635,
+      ];
+      let placedClusters = 0;
+      for (let vi = 0; vi < vergeStations.length && placedClusters < 25; vi++) {
+        const stIdx = vergeStations[vi] % n;
+        const f = frame(stIdx);
+        const prefSide = vi % 2 === 0 ? -1 : 1;
+        let clusterPlaced = false;
+        for (const sgn of [prefSide, -prefSide]) {
+          for (const extraLat of [5.4, 7.2, 10.6]) {
+            const beforeCount = boulders.length;
+            const lat = track.width[stIdx] * 0.5 + extraLat + rockRand() * 1.4;
+            const bp = f.c.clone()
+              .addScaledVector(f.side, sgn * lat)
+              .addScaledVector(f.t, (rockRand() - 0.5) * 4.5);
+            tryBoulder(bp.x, bp.z, 3.8, 0.78, 0.72, 0.54);
+            if (boulders.length > beforeCount) {
+              // Anchor 2-3 companion red-sandstone rocks tightly around the hero boulder
+              const compCount = 2 + (vi % 2);
+              for (let c = 0; c < compCount; c++) {
+                const ang = (c / compCount) * Math.PI * 2 + rockRand() * 1.1;
+                const dist = 0.85 + rockRand() * 1.35;
+                tryBoulder(
+                  bp.x + Math.cos(ang) * dist,
+                  bp.z + Math.sin(ang) * dist,
+                  3.5,
+                  0.38,
+                  0.46,
+                  0.50,
+                );
+              }
+              placedClusters++;
+              clusterPlaced = true;
+              break;
+            }
+          }
+          if (clusterPlaced) break;
         }
       }
     }
@@ -4691,23 +5597,28 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       addSpatialInstances(group, rockMesh, 180);
     }
 
-    // Moab valley-floor mesa/butte & canyon-floor scatter pass across the valley basin (r = 48..340m around centroid):
-    // 55 large terraced flat-topped terracotta sandstone buttes/slabs + 130 companion talus boulders + valley junipers/sage!
+    // Moab valley-floor mesa/butte & canyon-floor scatter pass spanning out into the GIS mesa foothills:
+    // 78 large terraced flat-topped terracotta sandstone buttes/slabs + 240 companion talus boulders + valley junipers/sage!
     const valleyRand = groveRandom((seed ^ 0x7f4a7c15) >>> 0);
+    const sampleMoabGround = (px, pz) => {
+      const vY = moabValleySurfaceY(px, pz);
+      const h = groundHit(px, pz);
+      return h ? Math.min(h.point.y, vY) : vY;
+    };
     const mesas = [];
-    const mesaMinR = 48, mesaMaxR = 340;
-    for (let attempt = 0; attempt < 900 && mesas.length < 55; attempt++) {
+    const mesaMinR = 44, mesaMaxR = Math.max(380, maxR + gisRInOffset + 25);
+    for (let attempt = 0; attempt < 1350 && mesas.length < 78; attempt++) {
       const ang = valleyRand() * Math.PI * 2;
       const rad = Math.sqrt(mesaMinR * mesaMinR + valleyRand() * (mesaMaxR * mesaMaxR - mesaMinR * mesaMinR));
       const px = cx + Math.cos(ang) * rad;
       const pz = cz + Math.sin(ang) * rad;
-      const scXZ = 6.0 + valleyRand() * 11.0;
-      const scY = 3.5 + valleyRand() * 8.0;
+      const scXZ = 6.0 + valleyRand() * 11.5;
+      const scY = 3.5 + valleyRand() * 8.2;
       const sx = scXZ * (0.82 + valleyRand() * 0.36);
       const sz = scXZ * (0.82 + valleyRand() * 0.36);
       const rMax = Math.max(sx, sz);
       const pt = new THREE.Vector3(px, groundY, pz);
-      if (!clearOfTrack(pt, 22 + rMax)) continue;
+      if (!clearOfTrack(pt, 20 + rMax)) continue;
       if (!clearOfBuildings(pt, 6 + rMax)) continue;
       if (!clearOfProps(pt, 4 + rMax)) continue;
       let overlap = false;
@@ -4718,15 +5629,15 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         if (dx * dx + dz * dz < minSep * minSep) { overlap = true; break; }
       }
       if (overlap) continue;
-      const cY = moabValleySurfaceY(px, pz);
+      const cY = sampleMoabGround(px, pz);
       const minPerimY = Math.min(
         cY,
-        moabValleySurfaceY(px + sx * 0.85, pz),
-        moabValleySurfaceY(px - sx * 0.85, pz),
-        moabValleySurfaceY(px, pz + sz * 0.85),
-        moabValleySurfaceY(px, pz - sz * 0.85),
+        sampleMoabGround(px + sx * 0.85, pz),
+        sampleMoabGround(px - sx * 0.85, pz),
+        sampleMoabGround(px, pz + sz * 0.85),
+        sampleMoabGround(px, pz - sz * 0.85),
       );
-      pt.y = Math.min(cY - scY * 0.18, minPerimY - scY * 0.08);
+      pt.y = Math.min(cY - scY * 0.20, minPerimY - scY * 0.10);
       mesas.push({
         p: pt,
         rMax,
@@ -4740,13 +5651,13 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       });
     }
 
-    const talusBoulders = [];
-    for (let attempt = 0; attempt < 900 && talusBoulders.length < 130; attempt++) {
+    const talusBoulders = outerCorridorRocks;
+    for (let attempt = 0; attempt < 1100 && talusBoulders.length < 280; attempt++) {
       let px, pz;
-      if (mesas.length && valleyRand() < 0.72) {
+      if (mesas.length && valleyRand() < 0.66) {
         const host = mesas[Math.floor(valleyRand() * mesas.length)];
         const ang = valleyRand() * Math.PI * 2;
-        const dist = host.rMax * (0.95 + valleyRand() * 1.15) + 1.5;
+        const dist = host.rMax * (0.95 + valleyRand() * 1.35) + 1.5;
         px = host.p.x + Math.cos(ang) * dist;
         pz = host.p.z + Math.sin(ang) * dist;
       } else {
@@ -4755,24 +5666,24 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         px = cx + Math.cos(ang) * rad;
         pz = cz + Math.sin(ang) * rad;
       }
-      const scXZ = 1.6 + valleyRand() * 2.8;
-      const scY = 0.9 + valleyRand() * 1.7;
+      const scXZ = 1.4 + valleyRand() * 3.4;
+      const scY = 0.85 + valleyRand() * 1.95;
       const sx = scXZ * (0.82 + valleyRand() * 0.36);
       const sz = scXZ * (0.82 + valleyRand() * 0.36);
       const rMax = Math.max(sx, sz);
       const pt = new THREE.Vector3(px, groundY, pz);
-      if (!clearOfTrack(pt, 22 + rMax)) continue;
+      if (!clearOfTrack(pt, 16 + rMax)) continue;
       if (!clearOfBuildings(pt, 4 + rMax)) continue;
       if (!clearOfProps(pt, 3 + rMax)) continue;
-      const cY = moabValleySurfaceY(px, pz);
+      const cY = sampleMoabGround(px, pz);
       const minPerimY = Math.min(
         cY,
-        moabValleySurfaceY(px + sx * 0.85, pz),
-        moabValleySurfaceY(px - sx * 0.85, pz),
-        moabValleySurfaceY(px, pz + sz * 0.85),
-        moabValleySurfaceY(px, pz - sz * 0.85),
+        sampleMoabGround(px + sx * 0.85, pz),
+        sampleMoabGround(px - sx * 0.85, pz),
+        sampleMoabGround(px, pz + sz * 0.85),
+        sampleMoabGround(px, pz - sz * 0.85),
       );
-      pt.y = Math.min(cY - scY * 0.24, minPerimY - scY * 0.10);
+      pt.y = Math.min(cY - scY * 0.26, minPerimY - scY * 0.12);
       talusBoulders.push({
         p: pt,
         rot: valleyRand() * Math.PI * 2,
@@ -4825,13 +5736,13 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       addSpatialInstances(group, talusMesh, 200);
     }
 
-    // Valley-floor desert juniper & sagebrush clumps around mesa skirts & dry washes (r = 48..340m)
-    for (let attempt = 0; attempt < 420 && moabValleySage.length < 140; attempt++) {
+    // Valley-floor desert juniper & sagebrush clumps around mesa skirts, foothills & dry washes
+    for (let attempt = 0; attempt < 720 && moabValleySage.length < 240; attempt++) {
       let px, pz;
-      if (mesas.length && valleyRand() < 0.65) {
+      if (mesas.length && valleyRand() < 0.62) {
         const host = mesas[Math.floor(valleyRand() * mesas.length)];
         const ang = valleyRand() * Math.PI * 2;
-        const dist = host.rMax * (1.05 + valleyRand() * 1.45) + 2.0;
+        const dist = host.rMax * (1.02 + valleyRand() * 1.55) + 1.8;
         px = host.p.x + Math.cos(ang) * dist;
         pz = host.p.z + Math.sin(ang) * dist;
       } else {
@@ -4841,8 +5752,9 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         pz = cz + Math.sin(ang) * rad;
       }
       const pt = new THREE.Vector3(px, groundY, pz);
-      if (!clearOfTrack(pt, 24) || !clearOfBuildings(pt, 4) || !clearOfProps(pt, 3)) continue;
-      const surfY = moabValleySurfaceY(px, pz);
+      if (!clearOfTrack(pt, 18) || !clearOfBuildings(pt, 4) || !clearOfProps(pt, 3)) continue;
+      const hSurf = groundHit(px, pz);
+      const surfY = hSurf ? Math.max(hSurf.point.y, moabValleySurfaceY(px, pz)) : moabValleySurfaceY(px, pz);
       if (valleyRand() < 0.44) {
         // Stunted gnarled valley-floor desert juniper tree
         pt.y = surfY - 0.18;
@@ -4875,7 +5787,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   // Photographic botanical foliage atlas + Sobel normal map + shadow-gated backlit translucency + wind sway
   // MeshLambertMaterial (pure diffuse + normalMap!) eliminates waxy white specular blowout against low sun!
   const usePhotoFoliage = !!(heroAssets?.foliageAtlas);
-  const leafMat = new THREE.MeshLambertMaterial({
+  const foliageBaseOpts = {
     color: 0xffffff,
     vertexColors: true,
     map: usePhotoFoliage ? heroAssets.foliageAtlas : woodlandAtlas(),
@@ -4884,96 +5796,115 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     alphaTest: usePhotoFoliage ? 0.34 : 0.31,
     alphaToCoverage: true,
     side: THREE.DoubleSide,
-  });
-  // Fix TBN double-inversion on DOUBLE_SIDED foliage cards, shadow-gate foliage SSS & canopy wrap
-  // inside lights_fragment_begin using shadow/cloud-attenuated directLight.color, and wire world atmosphere.
-  leafMat.customProgramCacheKey = () => "ApexFoliage2026_v3";
-  leafMat.onBeforeCompile = (shader) => {
-    shader.uniforms.uWindTime = windUniform;
-    shader.vertexShader = shader.vertexShader
-      .replace("#include <common>", "#include <common>\nuniform float uWindTime;")
-      .replace("#include <begin_vertex>", `
-        #include <begin_vertex>
-        #ifdef USE_INSTANCING
-          float crownMask = smoothstep(0.35, 5.6, position.y);
-          float phase = instanceMatrix[3][0] * 0.13 + instanceMatrix[3][2] * 0.17;
-          float gust = sin(uWindTime * 1.15 + phase) * 0.075 + sin(uWindTime * 2.6 + phase * 2.1 + position.y * 0.7) * 0.025;
-          transformed.x += gust * crownMask;
-          transformed.z += gust * 0.55 * crownMask;
-        #endif
-      `);
-    // Counteract coverage loss on distant sprays + fix DOUBLE_SIDED TBN base normal (never invert vNormal!)
-    shader.fragmentShader = shader.fragmentShader
-      .replace("#include <map_fragment>", `
-        #include <map_fragment>
-        diffuseColor.a = min(1., diffuseColor.a * (1. + .68 * smoothstep(47., 180., vViewPosition.z)));
-      `)
-      .replace("#include <normal_fragment_begin>", `
-        float faceDirection = gl_FrontFacing ? 1.0 : - 1.0;
-        // Outward spherical crown normal stays un-flipped on backfaces BEFORE TBN construction
-        // so foliage_normal.webp leaf/needle veins stay oriented accurately on BOTH front & back faces!
-        vec3 normal = normalize( vNormal );
-        #if defined( USE_NORMALMAP_TANGENTSPACE )
-          #ifdef USE_TANGENT
-            mat3 tbn = mat3( normalize( vTangent ), normalize( vBitangent ), normal );
-          #else
-            mat3 tbn = getTangentFrame( - vViewPosition, normal, vNormalMapUv );
-          #endif
-          #if defined( DOUBLE_SIDED ) && ! defined( FLAT_SHADED )
-            tbn[0] *= faceDirection;
-            tbn[1] *= faceDirection;
-          #endif
-        #endif
-        vec3 nonPerturbedNormal = normal;
-      `)
-      .replace("#include <lights_fragment_end>", `
-        #include <lights_fragment_end>
-        // Gentle sky-bounce ambient floor gated by indirect sky irradiance (organic backlit foliage, zero night glow!)
-        float fSkyFloor = smoothstep( 0.0015, 0.010, dot( reflectedLight.indirectDiffuse, vec3( 0.333 ) ) );
-        reflectedLight.indirectDiffuse = max( reflectedLight.indirectDiffuse, material.diffuseColor * vec3( 0.11, 0.16, 0.14 ) * fSkyFloor );
-      `);
-
-    // Apply dual-cascade shadows, drifting cloud shadows & aerial perspective FIRST so directLight.color
-    // carries full shadow + cloud attenuation before our foliage SSS & canopy wrap lighting reads it!
-    applyWorldAtmosphere?.(shader, {
-      cloudShadows: true,
-      dualCascade: true,
-      aerialPerspective: true,
-      cloudStrength: 0.65,
-      farFadeStart: 145.0,
-      farFadeEnd: 215.0,
-    });
-
-    if (shader.fragmentShader.includes("#include <lights_fragment_begin>")) {
-      shader.fragmentShader = shader.fragmentShader.replace(
-        "#include <lights_fragment_begin>",
-        THREE.ShaderChunk.lights_fragment_begin,
-      );
-    }
-    const dirIdx = shader.fragmentShader.indexOf("NUM_DIR_LIGHTS");
-    if (dirIdx !== -1) {
-      const needle = "RE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );";
-      const hitIdx = shader.fragmentShader.indexOf(needle, dirIdx);
-      if (hitIdx !== -1) {
-        const sssChunk = `
-        {
-          float fNdl = dot( geometryNormal, directLight.direction );
-          float fHalf = clamp( fNdl * 0.5 + 0.5, 0.0, 1.0 );
-          float fWrapLift = max( 0.0, fHalf * fHalf - max( fNdl, 0.0 ) ) * 0.30;
-          float fBack = pow( clamp( dot( geometryViewDir, -directLight.direction ), 0.0, 1.0 ), 3.0 );
-          float fBackWrap = max( 0.0, -fNdl );
-          vec3 fSssTint = material.diffuseColor * vec3( 1.15, 1.25, 0.45 );
-          // Shadow-gated & cloud-shadowed directLight.color -> warm golden backlit rim translucency
-          reflectedLight.directDiffuse += material.diffuseColor * directLight.color * ( fWrapLift * RECIPROCAL_PI );
-          reflectedLight.directDiffuse += fSssTint * directLight.color * ( ( 0.045 + 0.16 * fBackWrap + 0.48 * fBack ) * RECIPROCAL_PI );
-        }`;
-        shader.fragmentShader =
-          shader.fragmentShader.slice(0, hitIdx + needle.length) +
-          sssChunk +
-          shader.fragmentShader.slice(hitIdx + needle.length);
-      }
-    }
   };
+  const applyFoliageShader = (mat, cacheKey, distanceFade = false) => {
+    mat.customProgramCacheKey = () => cacheKey;
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uWindTime = windUniform;
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          "#include <common>",
+          `#include <common>\nuniform float uWindTime;${distanceFade ? "\nvarying float vUnderFade;" : ""}`,
+        )
+        .replace("#include <begin_vertex>", `
+          #include <begin_vertex>
+          #ifdef USE_INSTANCING
+            float crownMask = smoothstep(0.35, 5.6, position.y);
+            float phase = instanceMatrix[3][0] * 0.13 + instanceMatrix[3][2] * 0.17;
+            float gust = sin(uWindTime * 1.15 + phase) * 0.075 + sin(uWindTime * 2.6 + phase * 2.1 + position.y * 0.7) * 0.025;
+            transformed.x += gust * crownMask;
+            transformed.z += gust * 0.55 * crownMask;
+            ${distanceFade ? `
+            vec3 uWorldCenter = (modelMatrix * vec4(instanceMatrix[3].xyz, 1.0)).xyz;
+            float uDist = length(cameraPosition - uWorldCenter);
+            vUnderFade = 1.0 - smoothstep(155.0, 185.0, uDist);
+            transformed *= mix(0.28, 1.0, vUnderFade);
+            transformed.y -= (1.0 - vUnderFade) * 0.22;
+            ` : ""}
+          #else
+            ${distanceFade ? "vUnderFade = 1.0;" : ""}
+          #endif
+        `);
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          "#include <common>",
+          `#include <common>${distanceFade ? "\nvarying float vUnderFade;" : ""}`,
+        )
+        .replace("#include <map_fragment>", `
+          #include <map_fragment>
+          diffuseColor.a = min(1., diffuseColor.a * (1. + .68 * smoothstep(47., 180., vViewPosition.z)));
+          ${distanceFade ? "diffuseColor.a *= vUnderFade;" : ""}
+        `)
+        .replace("#include <normal_fragment_begin>", `
+          float faceDirection = gl_FrontFacing ? 1.0 : - 1.0;
+          // Outward spherical crown normal stays un-flipped on backfaces BEFORE TBN construction
+          // so foliage_normal.webp leaf/needle veins stay oriented accurately on BOTH front & back faces!
+          vec3 normal = normalize( vNormal );
+          #if defined( USE_NORMALMAP_TANGENTSPACE )
+            #ifdef USE_TANGENT
+              mat3 tbn = mat3( normalize( vTangent ), normalize( vBitangent ), normal );
+            #else
+              mat3 tbn = getTangentFrame( - vViewPosition, normal, vNormalMapUv );
+            #endif
+            #if defined( DOUBLE_SIDED ) && ! defined( FLAT_SHADED )
+              tbn[0] *= faceDirection;
+              tbn[1] *= faceDirection;
+            #endif
+          #endif
+          vec3 nonPerturbedNormal = normal;
+        `)
+        .replace("#include <lights_fragment_end>", `
+          #include <lights_fragment_end>
+          // Gentle sky-bounce ambient floor gated by indirect sky irradiance (organic backlit foliage, zero night glow!)
+          float fSkyFloor = smoothstep( 0.0015, 0.010, dot( reflectedLight.indirectDiffuse, vec3( 0.333 ) ) );
+          reflectedLight.indirectDiffuse = max( reflectedLight.indirectDiffuse, material.diffuseColor * vec3( 0.11, 0.16, 0.14 ) * fSkyFloor );
+        `);
+
+      // Apply dual-cascade shadows, drifting cloud shadows & aerial perspective FIRST so directLight.color
+      // carries full shadow + cloud attenuation before our foliage SSS & canopy wrap lighting reads it!
+      applyWorldAtmosphere?.(shader, {
+        cloudShadows: true,
+        dualCascade: true,
+        aerialPerspective: true,
+        cloudStrength: 0.65,
+        farFadeStart: 145.0,
+        farFadeEnd: 215.0,
+      });
+
+      if (shader.fragmentShader.includes("#include <lights_fragment_begin>")) {
+        shader.fragmentShader = shader.fragmentShader.replace(
+          "#include <lights_fragment_begin>",
+          THREE.ShaderChunk.lights_fragment_begin,
+        );
+      }
+      const dirIdx = shader.fragmentShader.indexOf("NUM_DIR_LIGHTS");
+      if (dirIdx !== -1) {
+        const needle = "RE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );";
+        const hitIdx = shader.fragmentShader.indexOf(needle, dirIdx);
+        if (hitIdx !== -1) {
+          const sssChunk = `
+          {
+            float fNdl = dot( geometryNormal, directLight.direction );
+            float fHalf = clamp( fNdl * 0.5 + 0.5, 0.0, 1.0 );
+            float fWrapLift = max( 0.0, fHalf * fHalf - max( fNdl, 0.0 ) ) * 0.30;
+            float fBack = pow( clamp( dot( geometryViewDir, -directLight.direction ), 0.0, 1.0 ), 3.0 );
+            float fBackWrap = max( 0.0, -fNdl );
+            vec3 fSssTint = material.diffuseColor * vec3( 1.15, 1.25, 0.45 );
+            // Shadow-gated & cloud-shadowed directLight.color -> warm golden backlit rim translucency
+            reflectedLight.directDiffuse += material.diffuseColor * directLight.color * ( fWrapLift * RECIPROCAL_PI );
+            reflectedLight.directDiffuse += fSssTint * directLight.color * ( ( 0.045 + 0.16 * fBackWrap + 0.48 * fBack ) * RECIPROCAL_PI );
+          }`;
+          shader.fragmentShader =
+            shader.fragmentShader.slice(0, hitIdx + needle.length) +
+            sssChunk +
+            shader.fragmentShader.slice(hitIdx + needle.length);
+        }
+      }
+    };
+    return mat;
+  };
+  const leafMat = applyFoliageShader(new THREE.MeshLambertMaterial(foliageBaseOpts), "ApexFoliage2026_v3", false);
+  const undergrowthMat = applyFoliageShader(new THREE.MeshLambertMaterial(foliageBaseOpts), "ApexUndergrowth2026_v1", true);
 
   // Separate fissured pine/beech bark PBR material (warm dark grey-brown, zero green foliage tint!)
   const barkMaps = barkPBRMaps();
@@ -5022,8 +5953,8 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     const rOuter = maxR + rOutOffset;
     const rSpan = Math.max(1, rOuter - rInner);
     const minHillR = rInner + 4;
-    const maxHillR = Math.min(rInner + 260, rOuter - 20);
-    const maxRidgeR = Math.min(rInner + 340, rOuter - 20);
+    const maxHillR = Math.min(rInner + 335, rOuter - 20);
+    const maxRidgeR = Math.min(rInner + 345, rOuter - 20);
     const sampleDemH = (r, theta) => {
       const rFrac = THREE.MathUtils.clamp((r - rInner) / rSpan, 0, 1);
       const v = Math.pow(rFrac, 1 / 1.18);
@@ -5047,12 +5978,12 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     };
     const hRand = groveRandom((seed ^ 0x3c6ef372) >>> 0);
     const eifelHillConifers = [];
-    const targetCount = 1800;
+    const targetCount = 4800;
 
-    // Pass 1: Dedicated 360° ridge-crest treeline pass (hDem > 24 m) so every Eifel hilltop bristles
-    // with a continuous serrated Nürburgring spruce silhouette against the sky.
-    const ridgeSlices = 200;
-    const ridgeCap = 520;
+    // Pass 1: Dedicated 360° ridge-crest treeline + cascading upper-mid sub-crest skirt
+    // so every Eifel hilltop bristles with serrated pines AND zero bare light-green slopes peek below the crest.
+    const ridgeSlices = 220;
+    const ridgeCap = 1650;
     for (let sIdx = 0; sIdx < ridgeSlices && eifelHillConifers.length < ridgeCap; sIdx++) {
       const baseTheta = ((sIdx + (hRand() - 0.5) * 0.45) / ridgeSlices) * Math.PI * 2;
       let bestAng = -Infinity;
@@ -5067,7 +5998,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         }
       }
       if (bestR < 0) continue;
-      const crestCount = 2 + (hRand() < 0.65 ? 1 : 0);
+      const crestCount = 2 + (hRand() < 0.72 ? 1 : 0);
       for (let k = 0; k < crestCount && eifelHillConifers.length < ridgeCap; k++) {
         const dr = (hRand() - 0.5) * 16;
         const dTheta = ((hRand() - 0.5) * 18) / Math.max(120, bestR);
@@ -5083,8 +6014,32 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
           p: new THREE.Vector3(px, groundY + hDem - 0.75, pz),
           slopeX: 0,
           slopeZ: 0,
-          scale: 1.05 + hRand() * 0.85,
+          scale: 1.10 + hRand() * 0.88,
           stretchY: 0.98 + hRand() * 0.24,
+          rot: hRand() * Math.PI * 2,
+          leanX: (hRand() - 0.5) * 0.07,
+          leanZ: (hRand() - 0.5) * 0.07,
+        });
+      }
+      // Sub-crest upper-mid hillside conifer belt cascading 14..105 m below the crest pines
+      const skirtCount = 4 + (hRand() < 0.65 ? 1 : 0);
+      for (let k = 0; k < skirtCount && eifelHillConifers.length < ridgeCap; k++) {
+        const dropR = 14 + ((k + hRand() * 0.75) / skirtCount) * 92;
+        const r = THREE.MathUtils.clamp(bestR - dropR, minHillR, maxRidgeR);
+        const dTheta = ((hRand() - 0.5) * 28) / Math.max(120, r);
+        const theta = baseTheta + dTheta;
+        const hDem = sampleDemH(r, theta);
+        if (!Number.isFinite(hDem) || hDem < 6.0) continue;
+        const slope = Math.abs(sampleDemH(Math.min(maxRidgeR, r + 6), theta) - sampleDemH(Math.max(rInner, r - 6), theta)) / 12;
+        if (slope > 1.10) continue;
+        const px = cx + Math.cos(theta) * r;
+        const pz = cz + Math.sin(theta) * r;
+        eifelHillConifers.push({
+          p: new THREE.Vector3(px, groundY + hDem - 0.80, pz),
+          slopeX: 0,
+          slopeZ: 0,
+          scale: 1.20 + hRand() * 0.92,
+          stretchY: 1.00 + hRand() * 0.26,
           rot: hRand() * Math.PI * 2,
           leanX: (hRand() - 0.5) * 0.07,
           leanZ: (hRand() - 0.5) * 0.07,
@@ -5092,28 +6047,60 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       }
     }
 
-    // Pass 2: Dense interlocking hillside spruce forest stands spanning rInner + 4 m .. rInner + 260 m
-    for (let attempt = 0; attempt < 480 && eifelHillConifers.length < targetCount; attempt++) {
+    // Pass 1b: Dense interlocking lower-to-mid slope Nürburgring pine forest carpet (rInner + 4 .. rInner + 215 m)
+    // eliminates bare green mid-slope bands beneath the ridge-top silhouettes
+    const midSlopeCap = 3550;
+    const maxMidR = Math.min(rInner + 215, maxHillR);
+    for (let attempt = 0; attempt < 680 && eifelHillConifers.length < midSlopeCap; attempt++) {
       const baseTheta = hRand() * Math.PI * 2;
-      const baseR = minHillR + hRand() * Math.max(10, maxHillR - minHillR);
-      const clusterSize = 10 + ((hRand() * 9) | 0);
-      for (let k = 0; k < clusterSize && eifelHillConifers.length < targetCount; k++) {
-        const dr = (hRand() - 0.5) * 36;
-        const dTheta = ((hRand() - 0.5) * 40) / Math.max(120, baseR);
-        const r = THREE.MathUtils.clamp(baseR + dr, minHillR, maxHillR);
+      const baseR = minHillR + Math.pow(hRand(), 0.88) * Math.max(12, maxMidR - minHillR);
+      const clusterSize = 14 + ((hRand() * 11) | 0);
+      for (let k = 0; k < clusterSize && eifelHillConifers.length < midSlopeCap; k++) {
+        const dr = (hRand() - 0.5) * 26;
+        const dTheta = ((hRand() - 0.5) * 30) / Math.max(110, baseR);
+        const r = THREE.MathUtils.clamp(baseR + dr, minHillR, maxMidR);
         const theta = baseTheta + dTheta;
         const hDem = sampleDemH(r, theta);
-        if (!Number.isFinite(hDem) || hDem < 1.5) continue;
+        if (!Number.isFinite(hDem) || hDem < 0.4) continue;
         const slope = Math.abs(sampleDemH(Math.min(maxHillR, r + 6), theta) - sampleDemH(Math.max(rInner, r - 6), theta)) / 12;
-        if (slope > 0.95) continue;
+        if (slope > 1.12) continue;
         const px = cx + Math.cos(theta) * r;
         const pz = cz + Math.sin(theta) * r;
         eifelHillConifers.push({
-          p: new THREE.Vector3(px, groundY + hDem - 0.75, pz),
+          p: new THREE.Vector3(px, groundY + hDem - 0.80, pz),
           slopeX: 0,
           slopeZ: 0,
-          scale: 1.05 + hRand() * 0.85,
-          stretchY: 0.98 + hRand() * 0.24,
+          scale: 1.18 + hRand() * 0.90,
+          stretchY: 1.00 + hRand() * 0.26,
+          rot: hRand() * Math.PI * 2,
+          leanX: (hRand() - 0.5) * 0.07,
+          leanZ: (hRand() - 0.5) * 0.07,
+        });
+      }
+    }
+
+    // Pass 2: Upper-to-mid interlocking hillside spruce stands spanning rInner + 4 m .. rInner + 260 m
+    for (let attempt = 0; attempt < 720 && eifelHillConifers.length < targetCount; attempt++) {
+      const baseTheta = hRand() * Math.PI * 2;
+      const baseR = minHillR + hRand() * Math.max(10, maxHillR - minHillR);
+      const clusterSize = 12 + ((hRand() * 10) | 0);
+      for (let k = 0; k < clusterSize && eifelHillConifers.length < targetCount; k++) {
+        const dr = (hRand() - 0.5) * 34;
+        const dTheta = ((hRand() - 0.5) * 38) / Math.max(120, baseR);
+        const r = THREE.MathUtils.clamp(baseR + dr, minHillR, maxHillR);
+        const theta = baseTheta + dTheta;
+        const hDem = sampleDemH(r, theta);
+        if (!Number.isFinite(hDem) || hDem < 1.0) continue;
+        const slope = Math.abs(sampleDemH(Math.min(maxHillR, r + 6), theta) - sampleDemH(Math.max(rInner, r - 6), theta)) / 12;
+        if (slope > 1.05) continue;
+        const px = cx + Math.cos(theta) * r;
+        const pz = cz + Math.sin(theta) * r;
+        eifelHillConifers.push({
+          p: new THREE.Vector3(px, groundY + hDem - 0.78, pz),
+          slopeX: 0,
+          slopeZ: 0,
+          scale: 1.12 + hRand() * 0.88,
+          stretchY: 0.98 + hRand() * 0.26,
           rot: hRand() * Math.PI * 2,
           leanX: (hRand() - 0.5) * 0.07,
           leanZ: (hRand() - 0.5) * 0.07,
@@ -5257,6 +6244,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       const dir = new THREE.Vector3(), sideDir = new THREE.Vector3(), p = new THREE.Vector3(), s = new THREE.Vector3();
       const toTrack = new THREE.Vector3();
       const fPos = [], fUv = [], fIdx = [];
+      const stackRecords = [];
       let k = 0;
 
       for (const it of items) {
@@ -5266,7 +6254,6 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         sideDir.set(-dir.z, 0, dir.x);
         const bottomY = pr.pos[1] - pr.half[1];
         const topY = pr.pos[1] + pr.half[1];
-        const frontSign = towardTrackXZ(pr.pos[0], pr.pos[2], toTrack).dot(sideDir) >= 0 ? 1 : -1;
         const colBots = new Float32Array(it.cols);
 
         for (let c = 0; c < it.cols; c++) {
@@ -5291,34 +6278,207 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
             k++;
           }
         }
+        const toTrk = towardTrackXZ(pr.pos[0], pr.pos[2], toTrack).clone().normalize();
+        stackRecords.push({
+          it,
+          pr,
+          x: pr.pos[0],
+          z: pr.pos[2],
+          r: Math.max(it.r, it.rLong),
+          colBots,
+          minBotY: Math.min(...colBots),
+          topY,
+          toTrk,
+          isSquare: Math.abs(pr.half[0] - pr.half[2]) <= 0.05 && it.cols === 1,
+        });
+      }
 
-        // Emit continuous grounded FIA conveyor-belt front fascia wrapping the track-facing tire fronts
-        const steps = it.cols * 2;
+      // Group contiguous square tire-wall stacks into curved corner runs so the FIA red/white
+      // TecPro / conveyor-belt front fascia wraps cleanly IN FRONT of the tire wall with ZERO overlap!
+      const emitFasciaStrip = (pts, runStacks) => {
+        if (pts.length < 2) return;
+        // Guarantee every fascia vertex stays cleanly in front of ALL tire stacks in this run (>= r + 0.065 m)
+        for (let i = 0; i < pts.length; i++) {
+          const pt = pts[i];
+          for (let pass = 0; pass < 2; pass++) {
+            for (let si = 0; si < runStacks.length; si++) {
+              const st = runStacks[si];
+              const dx = pt.x - st.x;
+              const dz = pt.z - st.z;
+              const dist = Math.hypot(dx, dz);
+              const minR = st.r + 0.075;
+              if (dist < minR) {
+                if (dist > 1e-4) {
+                  const push = (minR - dist) / dist;
+                  pt.x += dx * push;
+                  pt.z += dz * push;
+                } else {
+                  pt.x += st.toTrk.x * minR;
+                  pt.z += st.toTrk.z * minR;
+                }
+              }
+            }
+          }
+        }
         const baseV = fPos.length / 3;
-        const beltTopY = topY - 0.03;
-        for (let st = 0; st <= steps; st++) {
-          const frac = st / steps;
-          const distAlong = -it.halfLong + frac * (2 * it.halfLong);
-          const colIdx = Math.min(it.cols - 1, Math.floor(st / 2));
-          // Subtle outward pillow contour hugging each cylindrical tire stack
-          const pillow = (st & 1) === 1 ? 0.022 : -0.014;
-          const frontOff = frontSign * (it.r + 0.024 + pillow);
-          const fx = pr.pos[0] + dir.x * distAlong + sideDir.x * frontOff;
-          const fz = pr.pos[2] + dir.z * distAlong + sideDir.z * frontOff;
-          const fHit = groundHit(fx, fz);
-          const beltBotY = Math.min(colBots[colIdx], fHit ? fHit.point.y - 0.06 : colBots[colIdx]);
-          const uCoord = (frac * (2 * it.halfLong)) / 4.2;
-          fPos.push(fx, beltBotY, fz, fx, beltTopY, fz);
+        let uAcc = 0;
+        let windSum = 0;
+        for (let i = 0; i < pts.length; i++) {
+          const pt = pts[i];
+          if (i > 0) uAcc += Math.hypot(pt.x - pts[i - 1].x, pt.z - pts[i - 1].z);
+          if (i < pts.length - 1) {
+            const tx = pts[i + 1].x - pt.x;
+            const tz = pts[i + 1].z - pt.z;
+            // (-tz, tx) is cross(tan, up); positive dot with track-facing normal means (b0,b1,t0) faces track
+            windSum += (-tz) * pt.nx + tx * pt.nz;
+          }
+          const fHit = groundHit(pt.x, pt.z);
+          const beltBotY = Math.min(pt.botY, fHit ? fHit.point.y - 0.06 : pt.botY);
+          const beltTopY = Math.max(pt.topY - 0.03, fHit ? fHit.point.y + 0.16 : pt.topY - 0.03);
+          const uCoord = uAcc / 4.2;
+          fPos.push(pt.x, beltBotY, pt.z, pt.x, beltTopY, pt.z);
           fUv.push(uCoord, 0.0, uCoord, 1.0);
         }
-        for (let st = 0; st < steps; st++) {
-          const b0 = baseV + st * 2;
+        const flipWinding = windSum < 0;
+        for (let i = 0; i < pts.length - 1; i++) {
+          const b0 = baseV + i * 2;
           const t0 = b0 + 1;
           const b1 = b0 + 2;
           const t1 = b0 + 3;
-          if (frontSign > 0) fIdx.push(b0, b1, t0, b1, t1, t0);
+          if (!flipWinding) fIdx.push(b0, b1, t0, b1, t1, t0);
           else fIdx.push(b0, t0, b1, b1, t0, t1);
         }
+      };
+
+      const squareRuns = [];
+      let curRun = [];
+      for (const rec of stackRecords) {
+        if (!rec.isSquare) {
+          if (curRun.length) { squareRuns.push(curRun); curRun = []; }
+          // Non-square multi-column prop: orient front face strictly toward track
+          const { it, pr } = rec;
+          q.setFromAxisAngle(upY, pr.yaw);
+          dir.set(it.alongX ? 1 : 0, 0, it.alongX ? 0 : 1).applyQuaternion(q);
+          sideDir.set(-dir.z, 0, dir.x);
+          const fSign = rec.toTrk.dot(sideDir) >= 0 ? 1 : -1;
+          const nx = sideDir.x * fSign, nz = sideDir.z * fSign;
+          const frontOff = it.r + 0.095;
+          const steps = Math.max(2, it.cols * 2);
+          const pts = [];
+          for (let st = 0; st <= steps; st++) {
+            const frac = st / steps;
+            const dAlong = -it.halfLong + frac * (2 * it.halfLong);
+            const colIdx = Math.min(it.cols - 1, Math.floor(st / 2));
+            pts.push({
+              x: pr.pos[0] + dir.x * dAlong + nx * frontOff,
+              z: pr.pos[2] + dir.z * dAlong + nz * frontOff,
+              nx, nz,
+              botY: rec.colBots[colIdx],
+              topY: rec.topY,
+            });
+          }
+          emitFasciaStrip(pts, [rec]);
+          continue;
+        }
+        if (curRun.length) {
+          const prev = curRun[curRun.length - 1];
+          const dXZ = Math.hypot(rec.x - prev.x, rec.z - prev.z);
+          if (dXZ > 4.5 || rec.toTrk.dot(prev.toTrk) < 0.25) {
+            squareRuns.push(curRun);
+            curRun = [];
+          }
+        }
+        curRun.push(rec);
+      }
+      if (curRun.length) squareRuns.push(curRun);
+
+      for (const run of squareRuns) {
+        const M = run.length;
+        const tans = [];
+        const nrms = [];
+        for (let m = 0; m < M; m++) {
+          let tx, tz;
+          if (M === 1) {
+            // Single isolated stack: tangent perpendicular to track vector
+            tx = -run[0].toTrk.z;
+            tz = run[0].toTrk.x;
+          } else {
+            const pA = run[Math.max(0, m - 1)];
+            const pB = run[Math.min(M - 1, m + 1)];
+            tx = pB.x - pA.x;
+            tz = pB.z - pA.z;
+          }
+          const tLen = Math.hypot(tx, tz) || 1;
+          tx /= tLen; tz /= tLen;
+          let nx = -tz, nz = tx;
+          if (nx * run[m].toTrk.x + nz * run[m].toTrk.z < 0) {
+            nx = -nx; nz = -nz;
+          }
+          tans.push({ x: tx, z: tz });
+          nrms.push({ x: nx, z: nz });
+        }
+        const pts = [];
+        const frontPad = 0.095;
+        // Start cap extension cleanly framing first stack front
+        {
+          const r0 = run[0];
+          const off = r0.r + frontPad;
+          const ext = r0.r * 0.45;
+          pts.push({
+            x: r0.x - tans[0].x * ext + nrms[0].x * off,
+            z: r0.z - tans[0].z * ext + nrms[0].z * off,
+            nx: nrms[0].x, nz: nrms[0].z,
+            botY: r0.minBotY,
+            topY: r0.topY,
+          });
+        }
+        for (let m = 0; m < M; m++) {
+          const rA = run[m];
+          const offA = rA.r + frontPad;
+          pts.push({
+            x: rA.x + nrms[m].x * offA,
+            z: rA.z + nrms[m].z * offA,
+            nx: nrms[m].x, nz: nrms[m].z,
+            botY: rA.minBotY,
+            topY: rA.topY,
+          });
+          if (m < M - 1) {
+            const rB = run[m + 1];
+            const offB = rB.r + frontPad;
+            const subSteps = 3;
+            for (let sub = 1; sub < subSteps; sub++) {
+              const t = sub / subSteps;
+              let nx = nrms[m].x * (1 - t) + nrms[m + 1].x * t;
+              let nz = nrms[m].z * (1 - t) + nrms[m + 1].z * t;
+              const nLen = Math.hypot(nx, nz) || 1;
+              nx /= nLen; nz /= nLen;
+              const cxM = rA.x * (1 - t) + rB.x * t;
+              const czM = rA.z * (1 - t) + rB.z * t;
+              const offM = offA * (1 - t) + offB * t;
+              pts.push({
+                x: cxM + nx * offM,
+                z: czM + nz * offM,
+                nx, nz,
+                botY: rA.minBotY * (1 - t) + rB.minBotY * t,
+                topY: rA.topY * (1 - t) + rB.topY * t,
+              });
+            }
+          }
+        }
+        // End cap extension cleanly framing last stack front
+        {
+          const rL = run[M - 1];
+          const off = rL.r + frontPad;
+          const ext = rL.r * 0.45;
+          pts.push({
+            x: rL.x + tans[M - 1].x * ext + nrms[M - 1].x * off,
+            z: rL.z + tans[M - 1].z * ext + nrms[M - 1].z * off,
+            nx: nrms[M - 1].x, nz: nrms[M - 1].z,
+            botY: rL.minBotY,
+            topY: rL.topY,
+          });
+        }
+        emitFasciaStrip(pts, run);
       }
       barrier.name = "Tire wall";
       barrier.castShadow = true;
@@ -5397,6 +6557,26 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       if (barrier.instanceColor) barrier.instanceColor.needsUpdate = true;
       barrier.computeBoundingSphere();
       addSpatialInstances(group, barrier, 124);
+    }
+  }
+
+  // Precompute FIA apex bollard placements so both plantedVerge exclusion & bollard mesh share exact positions
+  const apexBollardPos = [];
+  for (const z of zones) {
+    if (z.len < 3) continue;
+    const sampleIdxs = z.peak > 0.032 && z.len >= 6
+      ? [(z.peakIdx - 2 + n) % n, z.peakIdx, (z.peakIdx + 2) % n]
+      : [z.peakIdx];
+    for (const idx of sampleIdxs) {
+      const f = frame(idx);
+      const inSgn = insideSign(idx);
+      const bp = f.c.clone().addScaledVector(f.side, inSgn * (track.width[idx] * 0.5 + 1.24));
+      if (!clearOfTrack(bp, 0.85) || !clearOfProps(bp, 0.55)) continue;
+      const hit = groundHit(bp.x, bp.z);
+      if (props && (!hit || Math.abs(hit.face.normal.y) < APRON_COS)) continue;
+      const surfaceY = hit ? hit.point.y : bp.y;
+      bp.y = surfaceY - 0.04; // buried cleanly 4 cm below terrain surface; rises 0.48 m above ground
+      apexBollardPos.push(bp);
     }
   }
 
@@ -5591,7 +6771,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         const q = new THREE.Quaternion(), eu = new THREE.Euler();
         const sc = new THREE.Vector3(), m = new THREE.Matrix4(), colC = new THREE.Color();
         for (const members of cells.values()) {
-          const im = new THREE.InstancedMesh(geo, leafMat, members.length);
+          const im = new THREE.InstancedMesh(geo, undergrowthMat, members.length);
           im.name = isFern ? "Undergrowth ferns" : "Undergrowth shrubs";
           im.castShadow = false;
           im.userData.skipShadowCast = true;
@@ -5616,7 +6796,34 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       emitUndergrowth(ferns, true);
     }
 
-    group.userData.focusVerge = plantedVerge(track, group, gravel, kappa, windUniform, biome, undergrowthMeshes);
+    // Build fast XZ grass-blade exclusion footprints (1.2 m around tire walls/TecPro/barriers, 0.35 m around apex bollards)
+    const grassExclusions = {
+      barriers: [],
+      bollards: apexBollardPos.map((bp) => ({ x: bp.x, z: bp.z, r: 0.35 })),
+    };
+    if (props) {
+      for (let pi = 0; pi < props.length; pi++) {
+        const pr = props[pi];
+        if (pr.type > 2) continue;
+        const pad = 1.20;
+        if (pr.type === 0 && Math.abs(pr.half[0] - pr.half[2]) <= 0.05) {
+          const r = Math.max(pr.half[0], pr.half[2]) + 0.12 + pad;
+          grassExclusions.barriers.push({
+            cx: pr.pos[0], cz: pr.pos[2], isCircle: true, r, boundR: r,
+          });
+        } else {
+          const cosY = Math.cos(pr.yaw), sinY = Math.sin(pr.yaw);
+          const hx = pr.half[0] + pad;
+          const hz = pr.half[2] + pad;
+          grassExclusions.barriers.push({
+            cx: pr.pos[0], cz: pr.pos[2], isCircle: false,
+            cosY, sinY, hx, hz, boundR: Math.hypot(hx, hz),
+          });
+        }
+      }
+    }
+
+    group.userData.focusVerge = plantedVerge(track, group, gravel, kappa, windUniform, biome, undergrowthMeshes, grassExclusions);
   }
 
   // ------------------------------------------- Corrugated Galvanized Armco + I-Posts + Precast Walls + Catch-Fence
@@ -5648,21 +6855,36 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   }), "ApexBarrierPost2026_v1", 0.62);
 
   if (props) {
-    // The generated shoulder ends at 8 m. Anchor fencing on the apron beyond
-    // that boundary on long straights only, leaving turn runoffs unobstructed.
+    // The generated shoulder ends at 8 m. Anchor perimeter catch-fencing on the apron
+    // along straights & sweeping corner entries so it transitions smoothly into corner barriers
+    // instead of terminating abruptly on bare dirt before Turn 1.
     const spans = [];
     for (const sign of [-1, 1]) {
       let run = [];
       const flush = () => {
-        // Ignore isolated straight samples at the inflection of an S-bend.
-        // This is scenery on the apron, separate from all collision rails.
-        if (run.length && run[0].distanceTo(run.at(-1)) >= 60) {
+        if (run.length && run[0].distanceTo(run.at(-1)) >= 44) {
+          // 2-pass gentle XZ smoothing on interior points removes track-widening S-kinks entering curved bends
+          for (let pass = 0; pass < 2; pass++) {
+            const nextPts = run.map((pt) => pt.clone());
+            for (let j = 1; j < run.length - 1; j++) {
+              const sx = 0.25 * run[j - 1].x + 0.50 * run[j].x + 0.25 * run[j + 1].x;
+              const sz = 0.25 * run[j - 1].z + 0.50 * run[j].z + 0.25 * run[j + 1].z;
+              const cand = new THREE.Vector3(sx, run[j].y, sz);
+              const hit = groundHit(sx, sz);
+              if (hit && hit.face.normal.y >= APRON_COS && clearOfTrack(cand, 7.9)
+                && clearOfProps(cand, 2.0) && clearOfBuildings(cand, 0.5)) {
+                cand.y = hit.point.y;
+                nextPts[j] = cand;
+              }
+            }
+            run = nextPts;
+          }
           for (let j = 1; j < run.length; j++) spans.push([run[j - 1], run[j]]);
         }
         run = [];
       };
-      for (let i = 0; i < n; i += 2) {
-        if (Math.abs(kappa[i]) > 0.003 || Math.min(i, n - i) < 16) {
+      for (let i = 0; i < n; i += (Math.abs(kappa[i]) > 0.002 ? 1 : 2)) {
+        if (Math.abs(kappa[i]) > 0.013 || Math.min(i, n - i) < 10) {
           flush();
           continue;
         }
@@ -5670,7 +6892,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         const p = f.c.addScaledVector(f.side, sign * (track.width[i] / 2 + 8.85));
         const hit = groundHit(p.x, p.z);
         if (!hit || hit.face.normal.y < APRON_COS || !clearOfTrack(p, 8.1)
-          || !clearOfProps(p, 3) || !clearOfBuildings(p, 0.6)) {
+          || !clearOfProps(p, 2.2) || !clearOfBuildings(p, 0.6)) {
           flush();
           continue;
         }
@@ -5679,8 +6901,8 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         if (prev) {
           const middle = prev.clone().lerp(p, 0.5);
           const ground = groundHit(middle.x, middle.z);
-          if (!ground || Math.abs(ground.point.y - middle.y) > 0.07
-            || Math.abs(p.y - prev.y) > 0.6 || !clearOfTrack(middle, 8.1)) flush();
+          if (!ground || Math.abs(ground.point.y - middle.y) > 0.14
+            || Math.abs(p.y - prev.y) > 0.85 || !clearOfTrack(middle, 8.1)) flush();
         }
         run.push(p);
       }
@@ -5748,7 +6970,8 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       wallMesh.receiveShadow = true;
       const fencePosts = [];
       const fenceRails = [];
-      const m4 = new THREE.Matrix4(), q = new THREE.Quaternion();
+      const fencePanels = [];
+      const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), q90 = new THREE.Quaternion().setFromAxisAngle(upY, Math.PI * 0.5);
       const p = new THREE.Vector3(), s = new THREE.Vector3(), dirW = new THREE.Vector3();
 
       walls.forEach((pr, k) => {
@@ -5788,6 +7011,14 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
             sz: alongX ? 0.03 : halfLen * 2,
           });
         }
+        // Crisp diamond chain-link wire-mesh ribbon spanning between posts & cables
+        const spanLen = Math.max(0.25, halfLen * 2 - 0.10);
+        const panelQ = alongX ? q.clone() : q.clone().multiply(q90);
+        fencePanels.push({
+          p: new THREE.Vector3(pr.pos[0], topY + 1.32, pr.pos[2]),
+          q: panelQ,
+          len: spanLen,
+        });
       });
       wallMesh.instanceMatrix.needsUpdate = true;
       wallMesh.computeBoundingSphere();
@@ -5825,6 +7056,23 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         wMesh.instanceMatrix.needsUpdate = true;
         wMesh.computeBoundingSphere();
         group.add(wMesh);
+      }
+      if (fencePanels.length) {
+        const panelGeo = new THREE.PlaneGeometry(1, 2.56);
+        const cfMesh = new THREE.InstancedMesh(panelGeo, createCatchFenceMaterial(2.56), fencePanels.length);
+        cfMesh.name = "Catch-fence wire mesh";
+        cfMesh.castShadow = false;
+        cfMesh.userData.skipShadowCast = true;
+        cfMesh.receiveShadow = true;
+        const sp = new THREE.Vector3();
+        fencePanels.forEach((xf, idx) => {
+          sp.set(xf.len, 1, 1);
+          m4.compose(xf.p, xf.q, sp);
+          cfMesh.setMatrixAt(idx, m4);
+        });
+        cfMesh.instanceMatrix.needsUpdate = true;
+        cfMesh.computeBoundingSphere();
+        group.add(cfMesh);
       }
     }
   } else {
@@ -5924,7 +7172,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     gantry.position.copy(f.c);
 
     const postX = track.width[0] * 0.5 + 1.85;
-    const bridgeY = 6.2;
+    const bridgeY = 6.85;
     const trussGeos = [];
     const addBeam = (ax, ay, az, bx, by, bz, radius) => {
       const a = new THREE.Vector3(ax, ay, az);
@@ -5947,7 +7195,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
           addBeam(cxP + dx, 0.3, dz, cxP + dx, bridgeY + 0.85, dz, 0.065);
         }
       }
-      const tiers = 5;
+      const tiers = 6;
       for (let t = 0; t < tiers; t++) {
         const y0 = 0.75 + (t / tiers) * (bridgeY - 0.5);
         const y1 = 0.75 + ((t + 1) / tiers) * (bridgeY - 0.5);
@@ -5962,9 +7210,9 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         addBeam(cxP - hw, y0,  hd, cxP - hw, y1, -hd, 0.036);
       }
 
-      // Beveled Concrete Plinth Foundation (deeply embedded to seal sloped shoulders)
-      const plinth = new THREE.Mesh(new THREE.BoxGeometry(1.32, 2.60, 1.36), archConcreteMat);
-      plinth.position.set(cxP, -0.375, 0);
+      // Beveled Concrete Plinth Foundation (deeply embedded to seal sloped shoulders cleanly)
+      const plinth = new THREE.Mesh(new THREE.BoxGeometry(1.32, 3.40, 1.36), archConcreteMat);
+      plinth.position.set(cxP, -0.775, 0);
       gantry.add(plinth);
       const collarStripe = new THREE.Mesh(
         new THREE.BoxGeometry(1.36, 0.22, 1.40),
@@ -6034,13 +7282,17 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     gantry.add(strip);
 
     // 5 High-Contrast Hooded FIA LED Start-Light Pods (dual stacked lenses per pod!)
+    const podY = bridgeY - 0.85;
     const podBar = new THREE.Mesh(new THREE.BoxGeometry(4.1, 0.84, 0.26), archSteelMat);
-    podBar.position.set(0, 4.92, -0.52);
+    podBar.position.set(0, podY, -0.52);
     gantry.add(podBar);
-    // Twin vertical drop hangers connecting light bar to truss bridge
+    // Twin vertical drop hangers connecting light bar solidly up to raised truss bridge
+    const hangerBot = podY + 0.32;
+    const hangerTop = bBot + 0.12;
+    const hangerH = Math.max(0.24, hangerTop - hangerBot);
     for (const hx of [-1.45, 1.45]) {
-      const hanger = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.82, 0.12), archSteelMat);
-      hanger.position.set(hx, 5.65, -0.46);
+      const hanger = new THREE.Mesh(new THREE.BoxGeometry(0.10, hangerH, 0.12), archSteelMat);
+      hanger.position.set(hx, (hangerBot + hangerTop) * 0.5, -0.46);
       gantry.add(hanger);
     }
 
@@ -6061,7 +7313,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         metalness: 0.08,
       });
       // Dual stacked FIA lenses (top & bottom) inside individual sun-hood visors
-      for (const py of [5.10, 4.74]) {
+      for (const py of [podY + 0.18, podY - 0.18]) {
         const hood = new THREE.Mesh(hoodGeo, hoodMat);
         hood.position.set(px, py, -0.76);
         gantry.add(hood);
@@ -6086,7 +7338,8 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     }
     for(const s of [-1,1]){
       const x=s*postX;
-      for(let k=0;k<=13;k++)bridge.beam(x-.29,1.02+k*.32,.51,x+.29,1.02+k*.32,.51,.024,steel);
+      const rungCount = Math.floor((bTop + 0.45 - 1.02) / 0.32);
+      for(let k=0;k<=rungCount;k++)bridge.beam(x-.29,1.02+k*.32,.51,x+.29,1.02+k*.32,.51,.024,steel);
       for(const sign of [-1,1]){
         bridge.beam(x+sign*.29,.85,.51,x+sign*.29,bTop+.62,.51,.036,steel);
       }
@@ -6193,6 +7446,189 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     }
   }
 
+  // ------------------------------------------- Flexible Orange/Yellow FIA Apex Corner-Cut Bollards
+  {
+    const bollardPos = apexBollardPos;
+    if (bollardPos.length) {
+      const postG = new THREE.CylinderGeometry(0.046, 0.062, 0.52, 10);
+      postG.translate(0, 0.26, 0); // local y in [0, 0.52] -> world top = surfaceY + 0.48 m
+      const baseRingG = new THREE.CylinderGeometry(0.088, 0.098, 0.06, 10);
+      baseRingG.translate(0, 0.05, 0);
+      const bGeo = mergeSimpleGeos([postG, baseRingG]);
+      const bMat = wireAtmo(new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map: apexBollardTexture(),
+        roughness: 0.38,
+        metalness: 0.06,
+        emissive: 0x331604,
+        emissiveIntensity: 0.35,
+      }), "ApexFiaBollard2026_v1", 0.55);
+      const bollards = new THREE.InstancedMesh(bGeo, bMat, bollardPos.length);
+      bollards.name = "FIA apex bollards";
+      bollards.castShadow = true;
+      bollards.receiveShadow = true;
+      const bm4 = new THREE.Matrix4(), bq = new THREE.Quaternion(), bs = new THREE.Vector3(1, 1, 1);
+      bollardPos.forEach((bp, i) => {
+        bm4.compose(bp, bq, bs);
+        bollards.setMatrixAt(i, bm4);
+      });
+      bollards.instanceMatrix.needsUpdate = true;
+      bollards.computeBoundingSphere();
+      group.add(bollards);
+    }
+  }
+
+  // ------------------------------------------- Distant Living Sky Landmarks (TV Helicopter + 2 Hot-Air Balloons)
+  const heliOrbitR = Math.max(125, maxR * 0.90);
+  const heliAlt = maxCY + 62;
+  const heliGroup = new THREE.Group();
+  heliGroup.name = "TV Helicopter";
+  heliGroup.userData.dynamicTransform = true;
+  const heliMainRotor = new THREE.Group();
+  const heliTailRotor = new THREE.Group();
+  let heliRedStrobeMat = null;
+  let heliWhiteStrobeMat = null;
+  {
+    const heliBodyMat = new THREE.MeshStandardMaterial({ color: 0xeaf0f6, roughness: 0.28, metalness: 0.35 });
+    const heliTrimMat = new THREE.MeshStandardMaterial({ color: 0x16243a, roughness: 0.32, metalness: 0.45 });
+    const heliRedMat = new THREE.MeshStandardMaterial({ color: 0xd82420, roughness: 0.34, metalness: 0.25 });
+    const heliGlassMat = new THREE.MeshStandardMaterial({ color: 0x102030, roughness: 0.08, metalness: 0.85 });
+    const heliCarbonMat = new THREE.MeshStandardMaterial({ color: 0x181c22, roughness: 0.40, metalness: 0.35 });
+
+    const fuselage = new THREE.Mesh(new THREE.SphereGeometry(1.0, 12, 10).scale(1.05, 0.92, 2.55), heliBodyMat);
+    const cabin = new THREE.Mesh(new THREE.SphereGeometry(0.95, 10, 8).scale(0.98, 0.78, 1.35).translate(0, 0.14, 1.05), heliGlassMat);
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(2.12, 0.24, 3.1).translate(0, -0.05, 0.15), heliRedMat);
+    const belly = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.45, 2.8).translate(0, -0.58, 0.1), heliTrimMat);
+    // Chin-mounted broadcast gyro-stabilized TV camera sphere
+    const gimbal = new THREE.Mesh(new THREE.SphereGeometry(0.32, 8, 8).translate(0, -0.82, 1.95), heliCarbonMat);
+    const tailBoom = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.34, 5.4, 8).rotateX(Math.PI / 2).translate(0, 0.18, -4.4), heliBodyMat);
+    const tailFin = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.65, 0.88).translate(0, 0.65, -7.05), heliRedMat);
+    const hStab = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.08, 0.46).translate(0, 0.24, -6.15), heliTrimMat);
+    const mastHub = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.22, 0.75, 8).translate(0, 1.15, 0.1), heliCarbonMat);
+
+    // Landing skids
+    for (const sx of [-0.95, 0.95]) {
+      const skid = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 3.8, 6).rotateX(Math.PI / 2).translate(sx, -1.22, 0.25), heliCarbonMat);
+      const strutF = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.82, 6).rotateZ(sx * -0.25).translate(sx * 0.82, -0.86, 1.05), heliCarbonMat);
+      const strutR = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.82, 6).rotateZ(sx * -0.25).translate(sx * 0.82, -0.86, -0.75), heliCarbonMat);
+      heliGroup.add(skid, strutF, strutR);
+    }
+    heliGroup.add(fuselage, cabin, stripe, belly, gimbal, tailBoom, tailFin, hStab, mastHub);
+
+    // Spinning 4-blade main rotor
+    heliMainRotor.position.set(0, 1.54, 0.1);
+    heliMainRotor.userData.dynamicTransform = true;
+    const bladeGeo = new THREE.BoxGeometry(9.6, 0.045, 0.28);
+    const b1 = new THREE.Mesh(bladeGeo, heliCarbonMat);
+    const b2 = new THREE.Mesh(bladeGeo, heliCarbonMat);
+    b2.rotation.y = Math.PI / 2;
+    heliMainRotor.add(b1, b2);
+    heliGroup.add(heliMainRotor);
+
+    // Spinning 2-blade tail rotor
+    heliTailRotor.position.set(0.18, 0.82, -7.12);
+    heliTailRotor.userData.dynamicTransform = true;
+    const tBlade = new THREE.Mesh(new THREE.BoxGeometry(0.04, 1.48, 0.12), heliCarbonMat);
+    heliTailRotor.add(tBlade);
+    heliGroup.add(heliTailRotor);
+
+    // Subtle HDR red/white anti-collision strobes (pure emissive spheres — ZERO PointLight!)
+    heliRedStrobeMat = new THREE.MeshBasicMaterial({ color: 0xff2218, toneMapped: false });
+    heliWhiteStrobeMat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false });
+    const redStrobe = new THREE.Mesh(new THREE.SphereGeometry(0.16, 6, 6), heliRedStrobeMat);
+    redStrobe.position.set(0, -0.86, -0.95);
+    const whiteStrobe = new THREE.Mesh(new THREE.SphereGeometry(0.15, 6, 6), heliWhiteStrobeMat);
+    whiteStrobe.position.set(0, 1.52, -7.12);
+    heliGroup.add(redStrobe, whiteStrobe);
+
+    heliGroup.traverse((o) => {
+      o.userData.dynamicTransform = true;
+      if (o.isMesh) {
+        o.castShadow = false;
+        o.receiveShadow = false;
+        o.userData.skipShadowCast = true;
+      }
+    });
+    heliGroup.position.set(cx + heliOrbitR, heliAlt, cz);
+    group.add(heliGroup);
+  }
+
+  // 2 Distant Drifting Hot-Air Balloons high over valley/summit
+  const balloonSpecs = [];
+  {
+    // Sculpted teardrop envelope lathe profile (~15 m tall, 11 m diameter)
+    const lathePts = [];
+    for (let k = 0; k <= 14; k++) {
+      const t = k / 14;
+      const y = t * 15.0;
+      const r = t < 0.14
+        ? 1.15 + (t / 0.14) * 1.35
+        : Math.sin(Math.pow((t - 0.08) / 0.92, 0.72) * Math.PI) * 5.6;
+      lathePts.push(new THREE.Vector2(Math.max(0.05, r), y));
+    }
+    const envGeo = new THREE.LatheGeometry(lathePts, 18);
+    const basketMat = new THREE.MeshStandardMaterial({ color: 0x7c5634, roughness: 0.92, metalness: 0.0 });
+    const ropeMat = new THREE.MeshStandardMaterial({ color: 0x3a3e44, roughness: 0.75 });
+    const palettes = [
+      ["#d42c24", "#f4efe4", "#1b3a66", "#f4efe4", "#e49b22"],
+      ["#18889a", "#f4f0e6", "#ea6c24", "#f4f0e6", "#e8b824"],
+    ];
+    for (let bi = 0; bi < 2; bi++) {
+      const bg = new THREE.Group();
+      bg.name = `Hot-air balloon ${bi + 1}`;
+      bg.userData.dynamicTransform = true;
+      const envMat = new THREE.MeshStandardMaterial({
+        map: balloonEnvelopeTexture(palettes[bi]),
+        roughness: 0.72,
+        metalness: 0.02,
+      });
+      const env = new THREE.Mesh(envGeo, envMat);
+      env.position.y = 3.2;
+      const basket = new THREE.Mesh(new THREE.BoxGeometry(1.75, 1.35, 1.75), basketMat);
+      basket.position.y = 0.68;
+      bg.add(env, basket);
+      for (const sx of [-0.72, 0.72]) {
+        for (const sz of [-0.72, 0.72]) {
+          const rope = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 2.2, 4), ropeMat);
+          rope.position.set(sx, 2.25, sz);
+          bg.add(rope);
+        }
+      }
+      const burnerMat = new THREE.MeshBasicMaterial({ color: 0xffa838, toneMapped: false });
+      const burner = new THREE.Mesh(new THREE.SphereGeometry(0.62, 8, 6), burnerMat);
+      burner.position.set(0, 3.65, 0);
+      bg.add(burner);
+
+      const angle = bi === 0 ? 0.85 : 3.65;
+      const dist = maxR * 1.55 + 150 + bi * 85;
+      const baseX = cx + Math.cos(angle) * dist;
+      const baseZ = cz + Math.sin(angle) * dist;
+      const baseY = maxCY + 84 + bi * 26;
+      bg.position.set(baseX, baseY, baseZ);
+      bg.traverse((o) => {
+        o.userData.dynamicTransform = true;
+        if (o.isMesh) {
+          o.castShadow = false;
+          o.receiveShadow = false;
+          o.userData.skipShadowCast = true;
+        }
+      });
+      group.add(bg);
+      balloonSpecs.push({ group: bg, burnerMat, baseX, baseY, baseZ, phase: bi * 2.9 + 0.7 });
+    }
+  }
+
+  // Expose live FIA Digi-Flag mode hook (0=green, 1=wet amber, 2=flashing yellow, 3=checkered; null=auto)
+  group.userData.setFlagMode = (mode) => {
+    if (mode == null) {
+      explicitFlagMode = null;
+      return;
+    }
+    const clamped = Math.max(0, Math.min(3, Math.round(Number(mode) || 0)));
+    explicitFlagMode = clamped;
+    flagModeUniform.value = clamped;
+  };
+
   // ------------------------------------------- Dynamic Circuit Life Hook (zero per-frame allocations)
   group.userData.updateAmbience = (timeSec = 0, wetness = 0) => {
     const t = timeSec || 0;
@@ -6201,14 +7637,50 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     groundWetUniform.value = w;
     groundMat.roughness = 0.95 - 0.18 * w;
     groundMat.envMapIntensity = 0.40 + 0.32 * w;
-    const wet = w > 0.35;
-    const map = marshalScreens[wet ? 1 : 0];
-    if (map !== marshalMaterial.map) {
-      marshalMaterial.map = map;
-      marshalMaterial.emissiveMap = map;
-      marshalMaterial.emissive.setHex(wet ? 0xffa822 : 0x22e874);
-      marshalMaterial.needsUpdate = true;
+
+    // Live shader-driven FIA Digi-Flag panels (zero material.needsUpdate / zero texture swaps!)
+    if (explicitFlagMode === null) {
+      flagModeUniform.value = w > 0.35 ? 1.0 : 0.0;
     }
+
+    // Orbiting Broadcast TV Helicopter + spinning rotors + pulsing anti-collision strobes
+    {
+      const ang = t * 0.082 + 0.45;
+      const cosA = Math.cos(ang), sinA = Math.sin(ang);
+      const rx = heliOrbitR;
+      const rz = heliOrbitR * 0.78;
+      heliGroup.position.set(
+        cx + cosA * rx,
+        heliAlt + Math.sin(t * 0.34) * 5.2,
+        cz + sinA * rz,
+      );
+      // Tangent heading along ellipse: (-rx * sinA, rz * cosA)
+      const vx = -rx * sinA;
+      const vz = rz * cosA;
+      heliGroup.rotation.set(-0.065, Math.atan2(vx, vz), 0.16, "YXZ");
+      heliMainRotor.rotation.y = (t * 28.0) % 6.2831853;
+      heliTailRotor.rotation.x = (t * 62.0) % 6.2831853;
+      const redPulse = (t % 1.35) < 0.12 ? 5.2 : 0.25;
+      const whtPulse = ((t + 0.65) % 1.85) < 0.09 ? 6.0 : 0.20;
+      heliRedStrobeMat.color.setRGB(redPulse, redPulse * 0.08, redPulse * 0.04);
+      heliWhiteStrobeMat.color.setRGB(whtPulse, whtPulse * 0.98, whtPulse);
+    }
+
+    // Gentle distant drifting hot-air balloons + intermittent propane burner glow
+    for (let bi = 0; bi < balloonSpecs.length; bi++) {
+      const b = balloonSpecs[bi];
+      const ph = b.phase;
+      b.group.position.set(
+        b.baseX + Math.sin(t * 0.045 + ph) * 24.0,
+        b.baseY + Math.sin(t * 0.18 + ph * 1.4) * 4.5,
+        b.baseZ + Math.cos(t * 0.038 + ph * 0.8) * 18.0,
+      );
+      b.group.rotation.y = Math.sin(t * 0.07 + ph) * 0.65;
+      const burnCycle = (t + ph * 3.1) % 9.5;
+      const burn = burnCycle < 1.1 ? Math.sin((burnCycle / 1.1) * Math.PI) : 0.0;
+      b.burnerMat.color.setRGB(0.28 + burn * 3.6, 0.12 + burn * 2.0, 0.04 + burn * 0.45);
+    }
+
     // Subtle timing tower accent pulse
     for (let i = 0; i < timingPulseMats.length; i++) {
       const hb = 0.74 + 0.26 * Math.sin(t * 2.2 + i);
@@ -6217,7 +7689,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   };
 
   group.traverse((o) => {
-    if (o.isMesh) { o.updateMatrix(); o.matrixAutoUpdate = false; }
+    if (o.isMesh && !o.userData.dynamicTransform) { o.updateMatrix(); o.matrixAutoUpdate = false; }
     if (o.isInstancedMesh) {
       o.instanceMatrix.needsUpdate = true;
       o.computeBoundingSphere();

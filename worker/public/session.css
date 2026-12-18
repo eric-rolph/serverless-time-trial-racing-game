@@ -18,16 +18,18 @@
   #sectors { display: flex; gap: 3px; width: 248px; height: 4px; margin: 7px auto 0; }
   .sector { border-radius: 2px; background: rgba(233,237,244,.16); min-width: 8px; }
   .sector.done   { background: #cfd8e6; }
+  .sector.purple { background: var(--delta-session); box-shadow: 0 0 8px rgba(192,132,255,.55); }
   .sector.faster { background: var(--delta-pb); box-shadow: 0 0 8px rgba(52,224,130,.5); }
   .sector.slower { background: var(--delta-off); }
   #sectorNote { margin-top: 4px; font-family: var(--mono); font-size: 11px; min-height: 13px; color: var(--muted); }
+  #sectorNote.purple { color: var(--delta-session); }
   #sectorNote.faster { color: var(--delta-pb); }
   #sectorNote.slower { color: var(--delta-off); }
 
   /* --- tire temps glyph --- */
   #tireTemps { left: 20px; bottom: 230px; width: 48px; height: 72px; display: none;
                background: linear-gradient(135deg, rgba(7,12,21,.90), rgba(11,19,32,.78));
-               border: 1px solid rgba(255,255,255,.11); border-radius: 5px;
+               border: 1px solid rgba(255,255,255,.11); border-top-color: rgba(255,255,255,.22); border-radius: 5px;
                box-shadow: 0 8px 22px rgba(0,0,0,.44), inset 0 1px 0 rgba(255,255,255,.08);
                backdrop-filter: blur(12px) saturate(135%); }
   #tireTemps .chassis { position: absolute; left: 15px; top: 9px; width: 16px; height: 52px;
@@ -183,7 +185,14 @@ body:not(.racing) #status { bottom:calc(var(--dock) + 1vh) }
 #response:empty { display:none }
 /* Keep the road and the driver's sightline clear. */
 .hud { position:fixed; pointer-events:none; user-select:none; text-shadow:var(--halo) }
-#timing, #hud { background:linear-gradient(135deg,rgba(7,12,21,.90),rgba(11,19,32,.78)); padding:12px 16px; border-radius:5px; border:1px solid rgba(255,255,255,.11); box-shadow:0 10px 28px rgba(0,0,0,.46), inset 0 1px 0 rgba(255,255,255,.08); backdrop-filter:blur(12px) saturate(135%) }
+#timing, #hud {
+  background:linear-gradient(155deg,rgba(8,13,22,.88) 0%,rgba(12,19,32,.76) 62%,rgba(7,11,19,.86) 100%);
+  padding:12px 16px; border-radius:6px;
+  border:1px solid rgba(255,255,255,.12);
+  border-top-color:rgba(255,255,255,.24);
+  box-shadow:0 12px 32px rgba(0,0,0,.52), inset 0 1px 0 rgba(255,255,255,.18), inset 0 -1px 0 rgba(255,255,255,.04);
+  backdrop-filter:blur(12px) saturate(145%);
+}
 #timing { left:20px; top:20px; width:238px; border-left:3px solid var(--red); pointer-events:auto }
 .lapTop, #revRow { display:flex; justify-content:space-between; color:var(--muted); font-size:11px }
 #lapTime, #delta { font: 700 34px/1.2 var(--mono); letter-spacing:-.04em }
@@ -194,49 +203,161 @@ body:not(.racing) #status { bottom:calc(var(--dock) + 1vh) }
 #sectorNote:empty { display:none }
 #comparison { top:18px; left:50%; transform:translateX(-50%); text-align:center }
 #comparison:has(#delta:not(:empty)), #comparison:has(#deltaLabel:not(:empty)) {
-  padding:8px 16px 9px; border-radius:5px;
-  background:linear-gradient(135deg,rgba(7,12,21,.86),rgba(11,19,32,.74));
-  border:1px solid rgba(255,255,255,.11);
-  box-shadow:0 8px 24px rgba(0,0,0,.44), inset 0 1px 0 rgba(255,255,255,.08);
-  backdrop-filter:blur(12px) saturate(135%);
+  padding:8px 30px 10px; min-width:248px; border-radius:6px;
+  background:linear-gradient(155deg,rgba(8,13,22,.86) 0%,rgba(12,19,32,.74) 100%);
+  border:1px solid rgba(255,255,255,.12);
+  border-top-color:rgba(255,255,255,.24);
+  box-shadow:0 10px 28px rgba(0,0,0,.48), inset 0 1px 0 rgba(255,255,255,.18);
+  backdrop-filter:blur(12px) saturate(145%);
 }
+#deltaRow { position:relative; display:inline-flex; align-items:center; justify-content:center }
+#deltaTrend { position:absolute; left:calc(100% + 7px); font:700 16px/1 var(--mono); width:14px; text-align:center; opacity:0; transition:opacity .12s ease, transform .14s ease }
+#deltaRow.gaining #deltaTrend { opacity:1; color:var(--delta-pb); text-shadow:0 0 10px rgba(52,224,130,.92); transform:translateY(-1px) }
+#deltaRow.losing #deltaTrend { opacity:1; color:#ff6454; text-shadow:0 0 10px rgba(255,100,84,.9); transform:translateY(1px) }
 #delta.ahead-session { color:var(--delta-session) }
 #delta.ahead-pb { color:var(--delta-pb) }
 #delta.behind { color:var(--delta-off) }
-#deltaBar { display:none; position:relative; margin: 5px auto; width:220px; height:6px; background:#09101acc; border:1px solid rgba(255,255,255,.18); border-radius:2px; overflow:hidden }
-#deltaBar::after { content:""; position:absolute; left:50%; width:1px; background:white; height:100%; z-index:1 }
-#deltaBarFill { position:absolute; left:0; top:0; width:100%; height:100%; transform-origin:left center; will-change:transform }
-#deltaLabel { font-weight:700; font-size:14px }
-#quickBar { top:20px; right:20px; display:flex; gap:4px; pointer-events:auto }
-#quickBar button { background:#080e19c4; border:1px solid rgba(255,255,255,.16); font-size:14px; padding:6px 11px; border-radius:3px; backdrop-filter:blur(10px) }
-#quickBar button:hover { background:#080e19ed; border-color:rgba(255,255,255,.32) }
+#deltaBar { display:none; position:relative; margin: 5px auto; width:220px; height:6px; background:rgba(6,11,20,.88); border:1px solid rgba(255,255,255,.18); border-radius:3px; overflow:hidden; box-shadow:inset 0 1px 2px rgba(0,0,0,.7) }
+#deltaBar::after { content:""; position:absolute; left:50%; width:1px; background:rgba(255,255,255,.85); height:100%; z-index:1 }
+#deltaBarFill { position:absolute; left:0; top:0; width:100%; height:100%; transform-origin:left center; will-change:transform; transition:box-shadow .14s ease, filter .14s ease }
+#deltaBarFill.gaining { filter:brightness(1.22); box-shadow:0 0 12px rgba(52,224,130,.9) }
+#deltaBarFill.losing { filter:brightness(1.12); box-shadow:0 0 12px rgba(255,96,68,.85) }
+#deltaLabel { font-weight:700; font-size:13px; letter-spacing:.04em; color:var(--muted) }
+#quickBar { top:20px; right:20px; display:flex; gap:5px; pointer-events:auto }
+#quickBar button {
+  background:linear-gradient(160deg,rgba(9,15,26,.84),rgba(13,21,35,.72));
+  border:1px solid rgba(255,255,255,.14);
+  border-top-color:rgba(255,255,255,.26);
+  box-shadow:0 6px 18px rgba(0,0,0,.38), inset 0 1px 0 rgba(255,255,255,.14);
+  font-size:14px; padding:6px 12px; border-radius:5px;
+  backdrop-filter:blur(12px) saturate(140%);
+  transition:background .15s ease, border-color .15s ease;
+}
+#quickBar button:hover { background:rgba(16,26,44,.94); border-color:rgba(255,255,255,.36) }
 kbd { font: 600 12px "Titillium Web"; color:#dee7f5; padding:1px 5px; border:var(--rule); border-radius:3px }
-#hud { bottom:20px; right:20px; width:222px; border-top:2px solid rgba(255,67,55,.72) }
+#hud { bottom:20px; right:20px; width:228px; border-top:2px solid rgba(255,67,55,.84) }
 #assistFlags { display:flex; position:absolute; top:-26px; right:0; gap:4px; font:700 12px var(--mono); color:var(--delta-off) }
 .aflag { display:none }
-.aflag.on, #damage:not(:empty) { display:block; padding:4px 8px; background:var(--panel); border:1px solid rgba(255,255,255,.10); border-radius:3px }
-#flagLock { color:#ff6e54; border-color:rgba(255,110,84,.45) }
-#rpmBar { height:8px; background:#ffffff20; position:relative; overflow:hidden; mask:repeating-linear-gradient(90deg,black 0 8px,transparent 8px 10px); filter:drop-shadow(0 0 6px rgba(85,226,206,.24)) }
-#rpmFill { position:absolute; left:0; top:0; width:100%; height:100%; transform-origin:left center; will-change:transform; background:#55e2ce }
-#rpmBar.high #rpmFill { background:linear-gradient(90deg,#55e2ce 0% 62%,#ffd066 86%) }
-#rpmBar.redline #rpmFill { background:linear-gradient(90deg,#55e2ce 0% 54%,#ffd066 70% 83%,#ff5649 92%) }
-#rpmBar.shift #rpmFill { background: var(--accent); box-shadow:0 0 12px var(--accent) }
-#rpmTick { position:absolute; left:93.75%; width:2px; height:100%; background:var(--bad) }
+.aflag.on, #damage:not(:empty) { display:block; padding:4px 8px; background:rgba(8,14,24,.88); border:1px solid rgba(255,255,255,.14); border-top-color:rgba(255,255,255,.24); border-radius:4px; backdrop-filter:blur(10px) }
+#flagDrs { color:#34e082; border-color:rgba(52,224,130,.55); box-shadow:0 0 10px rgba(52,224,130,.40) }
+#flagLock { color:#ff6e54; border-color:rgba(255,110,84,.55); box-shadow:0 0 10px rgba(255,70,54,.45) }
+@keyframes rpmShiftFlash {
+  0%, 100% { filter:brightness(1.32) drop-shadow(0 0 11px rgba(38,240,255,.95)); opacity:1 }
+  50%      { filter:brightness(0.80) drop-shadow(0 0 3px rgba(38,240,255,.35)); opacity:.72 }
+}
+#rpmBar { height:9px; background:rgba(255,255,255,.14); position:relative; overflow:hidden; border-radius:2px; mask:repeating-linear-gradient(90deg,black 0 8px,transparent 8px 10px); filter:drop-shadow(0 0 6px rgba(45,242,130,.24)) }
+#rpmFill { position:absolute; left:0; top:0; width:100%; height:100%; display:flex; will-change:clip-path; clip-path:inset(0 100% 0 0) }
+#rpmFill i { display:block; height:100% }
+#rpmFill .z-green { flex:0 0 64%; background:#2df282 }
+#rpmFill .z-amber { flex:0 0 17%; background:#ffb224 }
+#rpmFill .z-red   { flex:0 0 14%; background:#ff3238 }
+#rpmFill .z-cyan  { flex:0 0 5%;  background:#26f0ff }
+#rpmBar.high { filter:drop-shadow(0 0 7px rgba(255,178,36,.42)) }
+#rpmBar.redline { filter:drop-shadow(0 0 9px rgba(255,50,56,.62)) }
+#rpmBar.shift { animation:rpmShiftFlash .14s steps(2,end) infinite }
+#rpmBar.shift #rpmFill i { background:#26f0ff }
+#rpmBar.shift #rpmFill { box-shadow:0 0 14px rgba(38,240,255,.95) }
+#rpmTick { position:absolute; left:95%; width:2px; height:100%; background:#ffffffcc; z-index:1 }
 #speedRow { display:flex; align-items:baseline; gap:9px; margin:4px 0 }
 #gear, #speed { font-size:58px; line-height:1.1 }
 #gear { color:var(--accent); margin-right:auto }
 .unit { color:var(--muted); font-size:14px; font-weight:700 }
 #revRow { margin-bottom:8px }
 .pedal { display:flex; align-items:center; justify-content:space-between; font-size:10px; color:#d4deee; letter-spacing:.05em }
-.pedal i { width:68%; height:6px; background:#ffffff24; position:relative }
-.pedal b { display:block; height:100%; background:var(--delta-pb); transform-origin:left }
-#braking { background:#ff594f }
+.pedal i { width:68%; height:6px; background:rgba(255,255,255,.15); border-radius:2px; position:relative; box-shadow:inset 0 1px 2px rgba(0,0,0,.55) }
+.pedal b { display:block; height:100%; border-radius:2px; background:var(--delta-pb); transform-origin:left }
+#braking { background:#ff4d42 }
 .pedal em { position:absolute; height:12px; top:-3px; width:2px; background:white; box-shadow:0 0 3px black }
-#telemetryCanvas { display:block; width:310px; height:112px; background:linear-gradient(135deg,rgba(7,12,21,.90),rgba(11,19,32,.78)); border:1px solid rgba(255,255,255,.10); box-shadow:0 8px 24px rgba(0,0,0,.42); border-radius:5px; padding:0 5px 4px; box-sizing:content-box; backdrop-filter:blur(10px) }
-#telemetryWrap { bottom:214px; right:20px }
-#timing,#hud { background:linear-gradient(135deg,rgba(7,12,21,.90),rgba(11,19,32,.78)) }
+#telemetryCanvas { display:block; width:310px; height:112px; background:linear-gradient(155deg,rgba(8,13,22,.88),rgba(12,19,32,.76)); border:1px solid rgba(255,255,255,.12); border-top-color:rgba(255,255,255,.22); box-shadow:0 10px 28px rgba(0,0,0,.46), inset 0 1px 0 rgba(255,255,255,.14); border-radius:6px; padding:0 5px 4px; box-sizing:content-box; backdrop-filter:blur(12px) saturate(140%) }
+#telemetryWrap { bottom:222px; right:20px }
 #gear { font-size:55px }
 #sectors .sector.current { background:linear-gradient(90deg,var(--accent) var(--sectorPct),#ffffff25 var(--sectorPct)) }
+
+/* 5-Pod FIA Red Start Lights Gantry HUD */
+#startGantryWrap {
+  position:fixed; top:12%; left:0; right:0;
+  display:flex; flex-direction:column; align-items:center; gap:10px;
+  pointer-events:none; z-index:4;
+  transform:translate3d(0,0,0);
+  will-change:transform;
+}
+#startGantryWrap.faded { transform:translate3d(0,-200vh,0) }
+#startGantry {
+  position:relative; top:auto; left:auto; transform:none;
+  display:flex; align-items:center; gap:12px;
+  padding:10px 18px 11px; border-radius:8px;
+  background:linear-gradient(180deg,rgba(14,19,28,.96) 0%,rgba(7,10,16,.98) 100%);
+  border:1px solid rgba(255,255,255,.15);
+  border-top:2px solid rgba(255,255,255,.28);
+  box-shadow:0 14px 36px rgba(0,0,0,.68), inset 0 1px 0 rgba(255,255,255,.16);
+}
+#startGantry.is-hidden { opacity:0 }
+#startGantry::before {
+  content:""; position:absolute; left:14px; right:14px; top:-6px; height:5px;
+  background:linear-gradient(90deg,#1a222f,#3b4759 50%,#1a222f);
+  border-radius:3px 3px 0 0; border:1px solid rgba(255,255,255,.16); border-bottom:none;
+}
+.gantryPod {
+  display:flex; flex-direction:column; gap:7px;
+  padding:7px 8px; border-radius:5px;
+  background:linear-gradient(180deg,#0c1018,#05070c);
+  border:1px solid rgba(255,255,255,.10);
+  box-shadow:inset 0 2px 5px rgba(0,0,0,.85);
+}
+.gantryPod i {
+  display:block; width:24px; height:24px; border-radius:50%;
+  background:radial-gradient(circle at 38% 35%,#3d1414,#1a0707 68%,#0c0303);
+  border:1.5px solid rgba(255,255,255,.12);
+  box-shadow:inset 0 2px 4px rgba(0,0,0,.85);
+  transition:background .06s ease, box-shadow .06s ease, border-color .06s ease;
+}
+.gantryPod.lit i {
+  background:radial-gradient(circle at 38% 35%,#fff0ee 0%,#ff3c30 34%,#e00c08 74%,#800404 100%);
+  border-color:#ff8a80;
+  box-shadow:0 0 12px rgba(255,34,24,.95), 0 0 28px rgba(255,26,18,.78), 0 0 48px rgba(255,18,12,.45);
+}
+
+/* F1 Broadcast Sector Split Pop-In Banner */
+#sectorBanner {
+  top:22px; left:50%;
+  display:flex; align-items:stretch; min-width:254px;
+  border-radius:6px; overflow:hidden;
+  background:linear-gradient(155deg,rgba(8,13,22,.92) 0%,rgba(13,20,34,.84) 100%);
+  border:1px solid rgba(255,255,255,.16);
+  border-top-color:rgba(255,255,255,.30);
+  box-shadow:0 14px 36px rgba(0,0,0,.58), inset 0 1px 0 rgba(255,255,255,.18);
+  backdrop-filter:blur(12px) saturate(145%);
+  transform:translate(-50%,-10px) scale(.97);
+  opacity:0;
+  transition:transform .22s cubic-bezier(.16,1,.3,1), opacity .22s ease;
+  z-index:3;
+}
+#sectorBanner.below-comparison { top:124px }
+#sectorBanner.show { transform:translate(-50%,0) scale(1); opacity:1 }
+#sbBadge {
+  display:flex; align-items:center; justify-content:center;
+  min-width:52px; padding:0 12px;
+  font:italic 800 22px/1 Barlow,sans-serif; letter-spacing:.02em;
+  color:#08101a; background:var(--delta-pb);
+  text-shadow:none;
+}
+#sectorBanner.purple #sbBadge  { background:var(--delta-session); color:#120620; box-shadow:0 0 18px rgba(192,132,255,.65) }
+#sectorBanner.green #sbBadge   { background:var(--delta-pb); color:#051a0f; box-shadow:0 0 16px rgba(52,224,130,.55) }
+#sectorBanner.neutral #sbBadge { background:var(--accent); color:#05161a; box-shadow:0 0 14px rgba(89,225,214,.48) }
+#sectorBanner.amber #sbBadge   { background:var(--delta-off); color:#1f1602; box-shadow:0 0 14px rgba(255,208,56,.45) }
+.sbBody { flex:1; padding:8px 14px 9px; display:flex; flex-direction:column; gap:3px }
+.sbTop { display:flex; align-items:center; justify-content:space-between; gap:14px; font-size:10.5px; font-weight:700; text-transform:uppercase; letter-spacing:.11em }
+#sbStatus { color:var(--delta-pb) }
+#sectorBanner.purple #sbStatus  { color:var(--delta-session) }
+#sectorBanner.neutral #sbStatus { color:var(--accent) }
+#sectorBanner.amber #sbStatus   { color:var(--delta-off) }
+#sbTrap { font:600 11px var(--mono); color:var(--muted); letter-spacing:.02em }
+.sbTimes { display:flex; align-items:baseline; justify-content:space-between; gap:14px }
+#sbTime { font:700 21px/1.15 var(--mono); color:#f7faff; letter-spacing:-.02em }
+#sbDelta { font:700 15px/1.15 var(--mono); color:var(--delta-pb) }
+#sectorBanner.purple #sbDelta  { color:var(--delta-session) }
+#sectorBanner.neutral #sbDelta { color:var(--muted) }
+#sectorBanner.amber #sbDelta   { color:var(--delta-off) }
 
 #minimap { width:220px; height:220px }
 #map { bottom:10px; left:10px; filter:drop-shadow(0 1px 4px #000) }
@@ -497,7 +618,7 @@ kbd { font: 600 12px "Titillium Web"; color:#dee7f5; padding:1px 5px; border:var
 #preparing { width:min(360px,90vw); text-align:center }
 #preparing h2 { font-size:32px }
 #replayProgress { width:100%; height:10px; margin:18px 0; accent-color:var(--accent) }
-.reviewing :is(#timing,#touch,#telemetryWrap,#comparison,#quickBar,#countdown,#assistFlags,#tireTemps) { display:none!important }
+.reviewing :is(#timing,#touch,#telemetryWrap,#comparison,#quickBar,#startGantryWrap,#countdown,#startGantry,#sectorBanner,#damage,#tireTemps) { display:none!important }
 .reviewing #status { bottom:116px }
 #review { position:fixed; inset:0; pointer-events:none; color:#fff; --rim:20px }
 #reviewLabel,#reviewActions,#transport,.transportRow { display:flex; align-items:center }
@@ -642,12 +763,12 @@ kbd { font: 600 12px "Titillium Web"; color:#dee7f5; padding:1px 5px; border:var
 
 /* Boot and track selection */
 #splash { display:none }
-.loading #splash { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:5vh; position:fixed; inset:0; padding-bottom:9vh; background:linear-gradient(129deg,transparent 34%,#ffffff03 34% 40%,transparent 40% 42%,#ffffff03 42% 48%,transparent 48%),radial-gradient(ellipse at 50% 70%,#253147,#0b111d 52%,#070a11 87%) }
+.loading #splash { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:5vh; position:fixed; inset:0; z-index:20; opacity:0.999; padding-bottom:9vh; background:linear-gradient(129deg,transparent 34%,#ffffff03 34% 40%,transparent 40% 42%,#ffffff03 42% 48%,transparent 48%),radial-gradient(ellipse at 50% 70%,#253147,#0b111d 52%,#070a11 87%) }
 #splash svg { width:min(54vw,380px) }
 #loadStages { display:flex; gap:5px; width:min(54vw,380px); transform:skewX(-27deg) }
 #loadStages i { flex:1; height:4px; background:#495163 }
 #loadStages .lit { background:var(--red); box-shadow:0 0 12px #ff43375e }
-.loading #status { top:calc(50% + min(8vw,60px)); background:transparent; width:max-content; max-width:90vw; color:#d1d9e7; font-weight:600; font-size:16px }
+.loading #status { z-index:21; top:calc(50% + min(8vw,60px)); background:transparent; width:max-content; max-width:90vw; color:#d1d9e7; font-weight:600; font-size:16px }
 #layout #courseBed { stroke:#090e1d; stroke-width:8 }
 #layout #course { stroke:#f4f8ff; stroke-width:4 }
 .orbitHint { display:flex; gap:8px; align-items:center; padding-right:8px; font-weight:600; color:#eef3fa; font-size:14px }
@@ -760,7 +881,7 @@ kbd { font: 600 12px "Titillium Web"; color:#dee7f5; padding:1px 5px; border:var
   #settingsTabs button { overflow-wrap:anywhere }
   #setupBody .row > .sub:not(:only-child) { flex:1 1 132px }
 }
-.cleanView #race .hud,.cleanView #review,.cleanView #status { display:none!important }
+.cleanView #race .hud,.cleanView #startGantryWrap,.cleanView #review,.cleanView #status { display:none!important }
 .cleanView #gl { cursor:none }
 #reviewActions #cleanReplay { padding-inline:11px }
 #cleanReplay svg { width:19px; height:19px }
@@ -902,7 +1023,19 @@ body:is(.cleanView,.photographing,.loading) #frameMeter { display:none }
 @media(max-width:360px) { #stats #gates { display:none } }
 
 #turnMap > path:last-child { fill:var(--red); stroke:white; stroke-width:1 }
-#countdown.launch { top:19%; font-size:clamp(30px,7vh,64px); line-height:1; background:#07111cd6; padding:6px 17px 8px; border-radius:4px; border-bottom:3px solid var(--accent) }
+#countdown.launch { position:relative; top:auto; left:auto; transform:none; font-size:clamp(20px,3.6vh,34px); line-height:1; letter-spacing:.10em; background:rgba(7,12,22,.92); padding:6px 20px 7px; border-radius:999px; border:1px solid rgba(255,255,255,.16); border-bottom:2px solid var(--accent) }
+#countdown.launch.go { color:var(--delta-pb); border-color:rgba(52,224,130,.36); border-bottom-color:var(--delta-pb); text-shadow:0 0 18px rgba(52,224,130,.65) }
+@media(max-width:759px) {
+  #startGantryWrap { top:11%; gap:8px }
+  #startGantry { gap:7px; padding:7px 10px }
+  .gantryPod { gap:5px; padding:5px }
+  .gantryPod i { width:16px; height:16px }
+  #sectorBanner { top:14px; min-width:210px }
+  #sectorBanner.below-comparison { top:100px }
+  #sbBadge { min-width:40px; font-size:18px; padding:0 8px }
+  #sbTime { font-size:17px }
+  #sbDelta { font-size:13px }
+}
 @media(max-height:500px) and (orientation:landscape) {
   #turnsDialog { width:min(840px,98vw); max-height:98dvh }
   #turnsDialog .panelTitle { padding:4px 12px }
@@ -927,11 +1060,12 @@ body:is(.cleanView,.photographing,.loading) #frameMeter { display:none }
   #turnBar button { min-height:34px }
   #turnBar .primary { font-size:20px; min-width:120px }
   #turnNotice { font-size:13px; max-width:245px }
-  #countdown.launch { top:28% }
+  #startGantryWrap { top:9%; gap:6px }
 }
 @media(max-width:759px) and (orientation:portrait) {
   body:not(.reviewing) #race #map { top:145px }
-  #countdown.launch { top:29% }
+  #sectorBanner { top:62px }
+  #sectorBanner.below-comparison { top:196px }
 }
 @media (prefers-reduced-motion:reduce) {
   #grid *, .panel *, .hud * { animation:none!important; transition:none!important }

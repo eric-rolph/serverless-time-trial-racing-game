@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as THREE from "../public/vendor/three.module.js";
 import { parseTrack, buildTrackMeshes } from "../public/js/track.js";
 import { buildAmbience } from "../public/js/ambience.js";
+import { RaceEffects } from "../public/js/effects.js";
 
 function makeCanvasStub() {
   const base = {
@@ -232,6 +233,62 @@ describe("Track and trackside terrain grounding", () => {
       expect(checkedFasciaBot).toBeGreaterThan(20);
       expect(checkedFasciaTop).toBeGreaterThan(20);
 
+      // 5b. Tire barrier fascia must NEVER clip inside any Tire wall cylinder stack (cleanly separated in front)
+      const tireStacks = [];
+      for (const pr of track.props) {
+        if (pr.type === 0) tireStacks.push({ x: pr.pos[0], z: pr.pos[2], r: Math.max(pr.half[0], pr.half[2]) });
+      }
+      let minFasciaClear = Infinity;
+      for (let i = 0; i < fPos.count; i++) {
+        const fx = fPos.getX(i), fz = fPos.getZ(i);
+        for (let si = 0; si < tireStacks.length; si++) {
+          const st = tireStacks[si];
+          const clr = Math.hypot(fx - st.x, fz - st.z) - st.r;
+          if (clr < minFasciaClear) minFasciaClear = clr;
+        }
+      }
+      expect(minFasciaClear).toBeGreaterThanOrEqual(0.04);
+
+      // 5c. Grass verge blades must NEVER poke within 1.2 m of tire-wall footprints or 0.35 m of FIA apex bollards
+      const bollardsMesh = ambGroup.getObjectByName("FIA apex bollards");
+      const bollardPts = [];
+      if (bollardsMesh?.isInstancedMesh) {
+        for (let i = 0; i < bollardsMesh.count; i++) {
+          bollardsMesh.getMatrixAt(i, m4);
+          m4.decompose(p, q, s);
+          bollardPts.push({ x: p.x, z: p.z });
+        }
+      }
+      let minGrassTireClear = Infinity;
+      let minGrassBollardClear = Infinity;
+      ambGroup.traverse((obj) => {
+        if (!obj.isMesh || obj.name !== "Grass verge") return;
+        const bs = obj.geometry.boundingSphere;
+        const nearTires = tireStacks.filter((st) =>
+          !bs || Math.hypot(bs.center.x - st.x, bs.center.z - st.z) <= bs.radius + st.r + 3.0,
+        );
+        const nearBollards = bollardPts.filter((bp) =>
+          !bs || Math.hypot(bs.center.x - bp.x, bs.center.z - bp.z) <= bs.radius + 3.0,
+        );
+        if (!nearTires.length && !nearBollards.length) return;
+        const arr = obj.geometry.attributes.position.array;
+        for (let i = 0; i < arr.length; i += 9) {
+          const gx = arr[i], gz = arr[i + 2];
+          for (let si = 0; si < nearTires.length; si++) {
+            const st = nearTires[si];
+            const clr = Math.hypot(gx - st.x, gz - st.z) - st.r;
+            if (clr < minGrassTireClear) minGrassTireClear = clr;
+          }
+          for (let bi = 0; bi < nearBollards.length; bi++) {
+            const bp = nearBollards[bi];
+            const clr = Math.hypot(gx - bp.x, gz - bp.z);
+            if (clr < minGrassBollardClear) minGrassBollardClear = clr;
+          }
+        }
+      });
+      if (tireStacks.length) expect(minGrassTireClear).toBeGreaterThanOrEqual(1.19);
+      if (bollardPts.length) expect(minGrassBollardClear).toBeGreaterThanOrEqual(0.34);
+
       // 6. Undergrowth shrubs & ferns: present, embedded root geometry (<= -0.08m), and grounded into terrain
       let checkedUndergrowth = 0;
       ambGroup.traverse((obj) => {
@@ -377,6 +434,24 @@ describe("Track and trackside terrain grounding", () => {
       }
     });
 
+    // Verify sculpted near-track Moab boulder clusters exist along trackside verges (3.5..13.5 m off road edge)
+    let nearTrackBoulders = 0;
+    ambGroup.traverse((obj) => {
+      if (!obj.isInstancedMesh || obj.name !== "Desert sandstone outcrops") return;
+      for (let i = 0; i < obj.count; i++) {
+        obj.getMatrixAt(i, m4);
+        m4.decompose(p, q, s);
+        let minEdgeDist = Infinity;
+        for (let k = 0; k < track.S; k += 2) {
+          const c = track.center[k];
+          const d = Math.hypot(p.x - c[0], p.z - c[2]) - track.width[k] * 0.5;
+          if (d < minEdgeDist) minEdgeDist = d;
+        }
+        if (minEdgeDist >= 3.0 && minEdgeDist <= 13.5) nearTrackBoulders++;
+      }
+    });
+    expect(nearTrackBoulders).toBeGreaterThanOrEqual(20);
+
     expect(checkedOutcrops).toBeGreaterThan(20);
     expect(checkedMesas).toBeGreaterThanOrEqual(30);
     expect(checkedTalus).toBeGreaterThanOrEqual(60);
@@ -469,5 +544,178 @@ describe("Track and trackside terrain grounding", () => {
       expect(floodFaces.boundingSphere.radius).toBeGreaterThanOrEqual(trackRadius * 0.5);
       expect(floodMasts.boundingSphere.radius).toBeGreaterThanOrEqual(trackRadius * 0.5);
     }
+  });
+});
+
+describe("Dynamic circuit VFX, shader uniform & prewarm contracts", () => {
+  it("updates FIA Digi-Flag uniform via setFlagMode(0/1/2/3/null) with zero material.needsUpdate mutations", () => {
+    const track = loadTrack("../../assets/tracks/week-902651/track.bin");
+    const ambGroup = buildAmbience(track);
+    const marshalPanels = ambGroup.getObjectByName("Marshal panels");
+    expect(marshalPanels).toBeTruthy();
+
+    const mat = marshalPanels.material;
+    let needsUpdateWrites = 0;
+    let needsUpdateVal = false;
+    Object.defineProperty(mat, "needsUpdate", {
+      configurable: true,
+      get: () => needsUpdateVal,
+      set: (v) => {
+        needsUpdateWrites++;
+        needsUpdateVal = Boolean(v);
+      },
+    });
+
+    const shader = {
+      vertexShader: THREE.ShaderLib.standard.vertexShader,
+      fragmentShader: THREE.ShaderLib.standard.fragmentShader,
+      uniforms: {},
+    };
+    mat.onBeforeCompile(shader);
+    expect(shader.uniforms.uFlagMode).toBeDefined();
+    expect(shader.fragmentShader).toContain("uFlagMode");
+    expect(shader.fragmentShader).toContain("uFlagTime");
+
+    for (const mode of [0, 1, 2, 3]) {
+      ambGroup.userData.setFlagMode(mode);
+      expect(shader.uniforms.uFlagMode.value).toBe(mode);
+    }
+
+    ambGroup.userData.setFlagMode(null);
+    ambGroup.userData.updateAmbience(1.5, 0.85);
+    expect(shader.uniforms.uFlagMode.value).toBe(1);
+    ambGroup.userData.updateAmbience(2.5, 0.0);
+    expect(shader.uniforms.uFlagMode.value).toBe(0);
+
+    expect(needsUpdateWrites).toBe(0);
+  });
+
+  it("injects car-wake uniforms into asphaltMat and updates them with finite values only", () => {
+    const track = loadTrack("../../assets/tracks/gp/track.bin");
+    const trackGroup = buildTrackMeshes(track);
+    const asphaltMat = trackGroup.userData.asphaltMat;
+    expect(asphaltMat).toBeTruthy();
+
+    const shader = {
+      vertexShader: THREE.ShaderLib.physical.vertexShader,
+      fragmentShader: THREE.ShaderLib.physical.fragmentShader,
+      uniforms: {},
+    };
+    asphaltMat.onBeforeCompile(shader);
+
+    expect(shader.fragmentShader).toContain("uCarWakePos");
+    expect(shader.fragmentShader).toContain("uCarWakeFwd");
+    expect(shader.fragmentShader).toContain("uCarWakeSpeed");
+    expect(shader.uniforms.uCarWakePos).toBeDefined();
+    expect(shader.uniforms.uCarWakeFwd).toBeDefined();
+    expect(shader.uniforms.uCarWakeSpeed).toBeDefined();
+
+    trackGroup.userData.setCarWake(new THREE.Vector3(12.5, 0.8, -34.2), new THREE.Vector3(3, 0, 4), 48.5);
+    expect(shader.uniforms.uCarWakePos.value.toArray()).toEqual([12.5, 0.8, -34.2]);
+    expect(shader.uniforms.uCarWakeFwd.value.x).toBeCloseTo(0.6, 5);
+    expect(shader.uniforms.uCarWakeFwd.value.z).toBeCloseTo(0.8, 5);
+    expect(shader.uniforms.uCarWakeSpeed.value).toBe(48.5);
+
+    trackGroup.userData.setCarWake([5.0, 1.25, -10.0], [0, 0, -2], 25.0);
+    expect(shader.uniforms.uCarWakePos.value.toArray()).toEqual([5.0, 1.25, -10.0]);
+    expect(shader.uniforms.uCarWakeFwd.value.toArray()).toEqual([0, 0, -1]);
+    expect(shader.uniforms.uCarWakeSpeed.value).toBe(25.0);
+
+    // Degenerate / NaN inputs must never taint wake uniforms with NaNs
+    trackGroup.userData.setCarWake(new THREE.Vector3(NaN, Infinity, 0), [0, 0, 0], NaN);
+    expect(shader.uniforms.uCarWakePos.value.toArray().every(Number.isFinite)).toBe(true);
+    expect(shader.uniforms.uCarWakeFwd.value.toArray().every(Number.isFinite)).toBe(true);
+    expect(Number.isFinite(shader.uniforms.uCarWakeSpeed.value)).toBe(true);
+    expect(shader.uniforms.uCarWakeSpeed.value).toBe(0);
+
+    trackGroup.userData.setCarWake(null, [NaN, 0, NaN], -12);
+    expect(shader.uniforms.uCarWakePos.value.toArray().every(Number.isFinite)).toBe(true);
+    expect(shader.uniforms.uCarWakeFwd.value.toArray().every(Number.isFinite)).toBe(true);
+    expect(shader.uniforms.uCarWakeSpeed.value).toBe(0);
+
+    // Verify cullIndexedLoop bypasses draw-range truncation when scene/parent apexPrewarm is set
+    const scene = new THREE.Scene();
+    scene.add(trackGroup);
+    const ribbonMesh = trackGroup.children.find((o) => o.material === asphaltMat);
+    expect(ribbonMesh).toBeTruthy();
+    const eye = new THREE.PerspectiveCamera(45, 1.6, 0.1, 1.0);
+    eye.position.set(0, 500, 0);
+    eye.lookAt(0, 600, 0);
+    eye.updateMatrixWorld();
+    ribbonMesh.onBeforeRender(null, scene, eye);
+    expect(ribbonMesh.geometry.drawRange.count).toBe(0);
+
+    scene.userData.apexPrewarm = true;
+    const fullCount = ribbonMesh.geometry.index.count / 2;
+    ribbonMesh.onBeforeRender(null, scene, eye);
+    expect(ribbonMesh.geometry.drawRange).toEqual({ start: 0, count: fullCount });
+    scene.userData.apexPrewarm = false;
+  });
+
+  it("arms non-degenerate in-frustum VFX primitives on setPrewarm(true, anchorPos) and cleanly resets on false", () => {
+    const scene = new THREE.Scene();
+    const fx = new RaceEffects(scene);
+    expect(fx._flameLight.visible).toBe(true);
+    expect(fx._flameLight.distance).toBeCloseTo(4.5, 4);
+    expect(fx._flameOuterMat.uniforms.uLength.value).toBeCloseTo(0.38, 4);
+    expect(fx._flameInnerMat.uniforms.uLength.value).toBeCloseTo(0.28, 4);
+
+    const anchor = new THREE.Vector3(10.5, 2.25, -6.0);
+    fx.setPrewarm(true, anchor);
+
+    expect(fx._flameLight.visible).toBe(true);
+    expect(fx._flameLight.intensity).toBe(0);
+
+    const m4 = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    const scl = new THREE.Vector3();
+
+    for (const im of [fx._smokeMesh, fx._sparkMesh, fx._pebbleMesh, fx._rainMesh]) {
+      expect(im.visible).toBe(true);
+      expect(im.count).toBe(1);
+      im.getMatrixAt(0, m4);
+      m4.decompose(pos, quat, scl);
+      expect(pos.distanceTo(anchor)).toBeLessThan(1e-5);
+      expect(scl.x).toBeCloseTo(0.025, 5);
+      expect(scl.y).toBeCloseTo(0.025, 5);
+      expect(scl.z).toBeCloseTo(0.025, 5);
+    }
+
+    expect(fx._flameGroup.visible).toBe(true);
+    expect(fx._flameGroup.position.distanceTo(anchor)).toBeLessThan(1e-5);
+    expect(fx._flameOuterMat.uniforms.uIntensity.value).toBeCloseTo(0.01, 5);
+    expect(fx._flameInnerMat.uniforms.uIntensity.value).toBeCloseTo(0.01, 5);
+
+    const triArea = (arr) => {
+      const a = new THREE.Vector3(arr[0], arr[1], arr[2]);
+      const b = new THREE.Vector3(arr[3], arr[4], arr[5]);
+      const c = new THREE.Vector3(arr[6], arr[7], arr[8]);
+      return b.sub(a).cross(c.sub(a)).length() * 0.5;
+    };
+
+    expect(fx._skidMesh.visible).toBe(true);
+    expect(fx._skidGeo.drawRange).toEqual({ start: 0, count: 3 });
+    expect(triArea(fx._skidPos)).toBeGreaterThan(1e-6);
+
+    expect(fx._vortexMesh.visible).toBe(true);
+    expect(fx._vortexGeo.drawRange).toEqual({ start: 0, count: 3 });
+    expect(triArea(fx._vortexPos)).toBeGreaterThan(1e-6);
+
+    fx.setPrewarm(false);
+    expect(fx._flameLight.visible).toBe(true);
+    expect(fx._flameLight.intensity).toBe(0);
+    for (const im of [fx._smokeMesh, fx._sparkMesh, fx._pebbleMesh, fx._rainMesh]) {
+      expect(im.visible).toBe(false);
+      expect(im.count).toBe(0);
+    }
+    expect(fx._flameGroup.visible).toBe(false);
+    expect(fx._flameOuterMat.uniforms.uIntensity.value).toBe(0);
+    expect(fx._flameInnerMat.uniforms.uIntensity.value).toBe(0);
+    expect(fx._skidMesh.visible).toBe(false);
+    expect(fx._skidGeo.drawRange.count).toBe(0);
+    expect(fx._vortexMesh.visible).toBe(false);
+    expect(fx._vortexGeo.drawRange.count).toBe(0);
+    expect(fx._rainMat.uniforms.uOpacity.value).toBe(0);
   });
 });
