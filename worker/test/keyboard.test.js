@@ -141,6 +141,132 @@ describe("keyboard source selection", () => {
     expect(driver.keys.size).toBe(0);
     hid.opened = false;
   });
+
+  it("allows keyboard driving when a connected standard pad or calibrated rig is idle, and yields immediately when moved", () => {
+    const pad = {
+      id: "idle-pad",
+      connected: true,
+      mapping: "standard",
+      timestamp: 42,
+      axes: [0, 0, 0, 0],
+      buttons: Array.from({ length: 8 }, () => ({ pressed: false, value: 0 })),
+    };
+    pads.push(pad);
+
+    // No keys held -> idle pad remains reported as default source
+    expect(driver.sample(dt)).toMatchObject({ source: "gamepad", steer: 0, throttle: 0, brake: 0 });
+
+    // Driving with WASD works seamlessly despite idle connected gamepad
+    const accel = hold(["KeyW", "KeyA"], 200);
+    expect(accel).toMatchObject({ source: "keyboard", device: "keyboard" });
+    expect(accel.throttle).toBeGreaterThan(0.5);
+    expect(accel.steer).toBeGreaterThan(0.05);
+
+    const brake = hold(["KeyS", "KeyD"], 200);
+    expect(brake).toMatchObject({ source: "keyboard", device: "keyboard" });
+    expect(brake.brake).toBeGreaterThan(0.8);
+    expect(brake.steer).toBeLessThan(-0.05);
+
+    // Actively deflecting the pad immediately reclaims control and clears keyboard accumulators
+    pad.axes[0] = -0.8;
+    pad.buttons[6].value = 0.7;
+    const reclaimed = driver.sample(dt);
+    expect(reclaimed).toMatchObject({ source: "gamepad", device: "gamepad", brake: 0.7 });
+    expect(reclaimed.steer).toBeGreaterThan(0.5);
+    expect(driver.kBrake).toBe(0);
+    expect(driver.kSteer).toBe(0);
+
+    // Idle calibrated rig also yields to keyboard without losing calibration, then reclaims on input
+    pad.axes[0] = 0;
+    pad.axes[1] = 0;
+    pad.buttons[6].value = 0;
+    driver.cal = {
+      steer: { id: "idle-pad", axis: 0, rest: 0, ext: -1 },
+      brake: { id: "idle-pad", axis: 1, rest: 0, ext: 1 },
+    };
+    const kbOverRig = hold(["KeyS", "KeyA"], 200);
+    expect(kbOverRig).toMatchObject({ source: "keyboard", device: "keyboard" });
+    expect(kbOverRig.brake).toBeGreaterThan(0.8);
+    expect(driver.cal).not.toBeNull();
+
+    pad.axes[1] = 0.6;
+    const rigReclaimed = driver.sample(dt);
+    expect(rigReclaimed).toMatchObject({ source: "analog", device: "rig", brake: 0.6 });
+  });
+
+  it("persists keyboard ownership while coasting >200 ms with an idle gamepad connected, and yields on deflection", () => {
+    const pad = {
+      id: "desk-pad",
+      connected: true,
+      mapping: "standard",
+      timestamp: 99,
+      axes: [0, 0, 0, 0],
+      buttons: Array.from({ length: 8 }, () => ({ pressed: false, value: 0 })),
+    };
+    pads.push(pad);
+
+    // Untouched pad reports gamepad initially
+    expect(driver.sample(dt).source).toBe("gamepad");
+
+    // Accelerate on keyboard -> kbOwned latches true
+    const accel = hold(["KeyW"], 150);
+    expect(accel).toMatchObject({ source: "keyboard", device: "keyboard" });
+    expect(driver.kbOwned).toBe(true);
+
+    // Lift off KeyW and coast for 200 ms (well past the ~83 ms throttle decay):
+    // EVERY tick must remain keyboard with zero gamepad leak
+    driver.keys = new Set();
+    let decayedToZero = false;
+    for (let i = 0; i < Math.round(200 * TICK_RATE / 1000); i++) {
+      const sample = driver.sample(dt, { speed: 40 });
+      expect(sample.source).toBe("keyboard");
+      expect(sample.device).toBe("keyboard");
+      if (sample.throttle === 0) decayedToZero = true;
+    }
+    expect(decayedToZero).toBe(true);
+
+    // Deflecting the pad immediately reclaims control and clears kbOwned
+    pad.axes[0] = -0.6;
+    const reclaimed = driver.sample(dt, { speed: 40 });
+    expect(reclaimed).toMatchObject({ source: "gamepad", device: "gamepad" });
+    expect(driver.kbOwned).toBe(false);
+
+    // Returning pad to center stays on gamepad; releaseControls also resets kbOwned
+    pad.axes[0] = 0;
+    expect(driver.sample(dt, { speed: 40 }).source).toBe("gamepad");
+    hold(["KeyW"], 40);
+    expect(driver.kbOwned).toBe(true);
+    driver.releaseControls();
+    expect(driver.kbOwned).toBe(false);
+    expect(driver.sample(dt, { speed: 40 }).source).toBe("gamepad");
+  });
+
+  it("modulates ABS OFF keyboard braking with a two-stage progressive pedal curve on dry and wet", () => {
+    const state = { speed: 35, wheels: Array.from({ length: 4 }, () => ({ slipAngle: 0, slipRatio: 0, compression: 0.05 })) };
+    driver.setKbAssist({ abs: false });
+
+    // Dry: crisp initial bite to 0.55 knee in ~48 ms, then slower 3.2/s ramp for 65-85% threshold modulation
+    const dryBite = hold(["KeyS"], 45, state);
+    expect(dryBite.brake).toBeGreaterThan(0.50);
+    expect(dryBite.brake).toBeLessThanOrEqual(0.56);
+    const dryMid = hold(["KeyS"], 65, state); // 110 ms total -> ~0.75
+    expect(dryMid.brake).toBeGreaterThan(0.68);
+    expect(dryMid.brake).toBeLessThan(0.84);
+    expect(driver.kAbsEnv).toBe(1);
+    const dryFull = hold(["KeyS"], 150, state); // 260 ms total -> 1.0
+    expect(dryFull.brake).toBe(1);
+
+    // Wet: lower 0.38 knee and gentler 2.4/s upper ramp for progressive wet threshold modulation
+    driver.releaseControls();
+    driver.attachSim({ wet: true, rpm: () => null, gear: () => null });
+    const wetBite = hold(["KeyS"], 35, state);
+    expect(wetBite.brake).toBeGreaterThan(0.36);
+    expect(wetBite.brake).toBeLessThan(0.45);
+    const wetMid = hold(["KeyS"], 85, state); // 120 ms total -> ~0.59
+    expect(wetMid.brake).toBeGreaterThan(0.52);
+    expect(wetMid.brake).toBeLessThan(0.68);
+    expect(driver.kAbsEnv).toBe(1);
+  });
 });
 
 // The Copper Ridge start straight has enough room to validate both surfaces
@@ -209,4 +335,254 @@ it.each([[false,"KeyA",1],[true,"KeyD",-1]])("turns from 100 km/h without a snap
   expect(peakAngle * 180 / Math.PI).toBeLessThan(10);
   expect(driver.readLiveTelemetry()).toEqual(driver.readLiveTelemetry(state));
   verify();
+});
+
+it.each([
+  ["week-902651", 130],
+  ["gp", 115],
+])("trail-brakes cleanly into a corner at 400 Hz on %s without ABS collapse or spin", async (track, entryKmh) => {
+  const sim = await Sim.instantiate(await WebAssembly.compile(asset("practice/ar01.wasm")));
+  sim.loadTrack(asset(`tracks/${track}/track.bin`), false);
+  driver.attachSim(sim);
+  let state = sim.state(), status = 0;
+  const commands = [];
+  function step() {
+    const raw = driver.sample(dt, state);
+    const q = quantize(raw);
+    const row = [q.steer, q.throttle, q.brake, q.flags];
+    commands.push(row);
+    status |= sim.step(...row);
+    state = sim.state();
+    return raw;
+  }
+  driver.keys = new Set(["KeyS"]);
+  for (let i = 0; i < TICK_RATE; i++) step();
+  driver.keys = new Set(["KeyW"]);
+  while (state.speed * 3.6 < entryKmh && state.tick < TICK_RATE * 12) step();
+  expect(state.speed * 3.6).toBeGreaterThanOrEqual(entryKmh);
+
+  const vEntry = state.speed * 3.6;
+  driver.keys = new Set(["KeyS", "KeyA"]);
+  const ticks = Math.round(1.4 * TICK_RATE);
+  let sumBrake = 0, minBrake = 1, zeroDropouts = 0, peakHeavyLock = 0, peakRearSlip = 0;
+  for (let i = 0; i < ticks; i++) {
+    const raw = step();
+    sumBrake += raw.brake;
+    if (i >= 40) {
+      if (raw.brake < minBrake) minBrake = raw.brake;
+      if (raw.brake < 0.01) zeroDropouts++;
+    }
+    const w = state.wheels;
+    const heavyLock = w[0].compression >= w[1].compression ? -w[0].slipRatio : -w[1].slipRatio;
+    peakHeavyLock = Math.max(peakHeavyLock, heavyLock);
+    peakRearSlip = Math.max(peakRearSlip, Math.abs(w[2].slipAngle), Math.abs(w[3].slipAngle));
+  }
+
+  expect(sumBrake / ticks).toBeGreaterThan(0.50);
+  expect(minBrake).toBeGreaterThan(0.35);
+  expect(zeroDropouts).toBe(0);
+  expect(vEntry - state.speed * 3.6).toBeGreaterThan(35);
+  expect(-state.pos[2]).toBeGreaterThan(3.2);
+  expect(peakHeavyLock).toBeLessThan(0.18);
+  expect(peakRearSlip * 180 / Math.PI).toBeLessThan(10);
+  expect(driver.readLiveTelemetry(null, {})).toEqual(driver.readLiveTelemetry(state, {}));
+  expect(status).toBe(STATUS.RUNNING);
+  const hash = sim.stateHash();
+  sim.reset();
+  for (const command of commands) sim.step(...command);
+  expect(sim.stateHash()).toBe(hash);
+});
+
+// Flat wide proving-ground oval (TRK1 v1, 6 km straight along +X) for
+// repeatable 400 Hz high-speed hairpin (240->50 km/h) and 190 km/h aero sweeper proofs.
+function buildProvingGroundOval(straightM = 6000) {
+  const pts = [];
+  const R = 320, step = 10;
+  for (let x = 0; x < straightM; x += step) pts.push([x, 0, 0]);
+  const nArc = Math.round(Math.PI * R / step);
+  for (let i = 0; i < nArc; i++) {
+    const a = -Math.PI / 2 + (Math.PI * i) / nArc;
+    pts.push([straightM + R * Math.cos(a), 0, -R - R * Math.sin(a)]);
+  }
+  for (let x = straightM; x > 0; x -= step) pts.push([x, 0, -2 * R]);
+  for (let i = 0; i < nArc; i++) {
+    const a = Math.PI / 2 + (Math.PI * i) / nArc;
+    pts.push([R * Math.cos(a), 0, -R - R * Math.sin(a)]);
+  }
+  const S = pts.length, hw = 45, V = S * 2, T = S * 2, cpCount = 2;
+  const buf = new ArrayBuffer(28 + 40 * S + 4 * cpCount + 12 * V + 12 * T + 12);
+  const dv = new DataView(buf);
+  dv.setUint32(0, 0x4b525453, true);
+  dv.setUint16(4, 1, true);
+  dv.setUint16(6, cpCount, true);
+  dv.setUint32(16, S, true);
+  dv.setUint32(20, V, true);
+  dv.setUint32(24, T, true);
+  const tangents = [];
+  for (let i = 0; i < S; i++) {
+    const p0 = pts[(i - 1 + S) % S], p1 = pts[(i + 1) % S];
+    const dx = p1[0] - p0[0], dz = p1[2] - p0[2], len = Math.hypot(dx, dz);
+    const tx = dx / len, tz = dz / len;
+    tangents.push([tx, 0, tz]);
+    const o = 28 + 40 * i;
+    dv.setFloat32(o, pts[i][0], true); dv.setFloat32(o + 4, 0, true); dv.setFloat32(o + 8, pts[i][2], true);
+    dv.setFloat32(o + 12, 0, true); dv.setFloat32(o + 16, 1, true); dv.setFloat32(o + 20, 0, true);
+    dv.setFloat32(o + 24, tx, true); dv.setFloat32(o + 28, 0, true); dv.setFloat32(o + 32, tz, true);
+    dv.setFloat32(o + 36, hw, true);
+  }
+  let o = 28 + 40 * S;
+  dv.setUint32(o, Math.floor(S / 3), true);
+  dv.setUint32(o + 4, Math.floor((2 * S) / 3), true);
+  o += 8;
+  for (let i = 0; i < S; i++) {
+    const [tx, , tz] = tangents[i];
+    const lx = tz, lz = -tx;
+    for (const s of [-1, 1]) {
+      dv.setFloat32(o, pts[i][0] + s * hw * lx, true);
+      dv.setFloat32(o + 4, 0, true);
+      dv.setFloat32(o + 8, pts[i][2] + s * hw * lz, true);
+      o += 12;
+    }
+  }
+  for (let i = 0; i < S; i++) {
+    const n = (i + 1) % S;
+    const a = 2 * i, b = 2 * i + 1, c = 2 * n, d = 2 * n + 1;
+    dv.setUint32(o, a, true); dv.setUint32(o + 4, d, true); dv.setUint32(o + 8, b, true); o += 12;
+    dv.setUint32(o, a, true); dv.setUint32(o + 4, c, true); dv.setUint32(o + 8, d, true); o += 12;
+  }
+  dv.setUint32(o, 10, true);
+  dv.setFloat32(o + 4, Math.PI / 2, true);
+  return new Uint8Array(buf);
+}
+
+it("brakes cleanly from 240 to 50 km/h at 400 Hz with rapid auto-downshifts on keyboard and gamepad (zeroT = 0)", async () => {
+  const mod = await WebAssembly.compile(asset("practice/ar01.wasm"));
+  const oval = buildProvingGroundOval();
+
+  async function accelerateTo(sim, inp, targetKmh) {
+    let state = sim.state();
+    const step = () => {
+      const raw = inp.sample(dt, state);
+      const q = quantize(raw);
+      sim.step(q.steer, q.throttle, q.brake, q.flags);
+      state = sim.state();
+      return raw;
+    };
+    inp.keys = new Set(["KeyS"]);
+    for (let i = 0; i < TICK_RATE; i++) step();
+    let shiftHold = 0;
+    for (let i = 0; i < TICK_RATE * 35 && state.speed * 3.6 < targetKmh; i++) {
+      if (shiftHold > 0) { shiftHold--; inp.keys = new Set(["KeyW", "KeyE"]); }
+      else if (sim.gear() < 6 && sim.rpm() >= 6850) { shiftHold = 8; inp.keys = new Set(["KeyW", "KeyE"]); }
+      else inp.keys = new Set(["KeyW"]);
+      step();
+    }
+    return { state, step };
+  }
+
+  // 1. Keyboard 240 -> 50 km/h hairpin braking
+  const simKb = await Sim.instantiate(mod);
+  simKb.loadTrack(oval, false);
+  driver.attachSim(simKb);
+  let { state, step } = await accelerateTo(simKb, driver, 240);
+  expect(state.speed * 3.6).toBeGreaterThanOrEqual(240);
+  expect(simKb.gear()).toBe(6);
+
+  driver.keys = new Set(["KeyS"]);
+  let zeroT = 0, minB = 1, sumB = 0, n = 0, downshifts = 0, prevG = simKb.gear(), maxRpm = 0;
+  while (state.speed * 3.6 > 50 && n < TICK_RATE * 10) {
+    const raw = step();
+    state = simKb.state();
+    n++;
+    const g = simKb.gear();
+    if (g < prevG) downshifts++;
+    prevG = g;
+    sumB += raw.brake;
+    if (n >= 40) {
+      if (raw.brake < minB) minB = raw.brake;
+      if (raw.brake < 0.01) zeroT++;
+    }
+    maxRpm = Math.max(maxRpm, simKb.rpm());
+  }
+  expect(state.speed * 3.6).toBeLessThanOrEqual(50.5);
+  expect(zeroT).toBe(0);
+  expect(minB).toBeGreaterThan(0.35);
+  expect(sumB / n).toBeGreaterThan(0.60);
+  expect(downshifts).toBe(5);
+  expect(simKb.gear()).toBe(1);
+  expect(maxRpm).toBeLessThan(7400);
+
+  // 2. Gamepad 240 -> 50 km/h braking also receives identical rapid auto-downshifts
+  const simPad = await Sim.instantiate(mod);
+  simPad.loadTrack(oval, false);
+  driver.releaseControls();
+  driver.attachSim(simPad);
+  ({ state, step } = await accelerateTo(simPad, driver, 240));
+  driver.keys = new Set();
+  pads.push({
+    id: "hairpin-pad",
+    connected: true,
+    mapping: "standard",
+    timestamp: 100,
+    axes: [0, 0, 0, 0],
+    buttons: Array.from({ length: 8 }, (_, i) => ({ pressed: false, value: i === 6 ? 0.65 : 0 })),
+  });
+  let padDs = 0, padPrevG = simPad.gear(), padN = 0;
+  while (state.speed * 3.6 > 50 && padN < TICK_RATE * 10) {
+    const raw = step();
+    expect(raw.source).toBe("gamepad");
+    state = simPad.state();
+    padN++;
+    const g = simPad.gear();
+    if (g < padPrevG) padDs++;
+    padPrevG = g;
+  }
+  expect(padDs).toBe(5);
+  expect(simPad.gear()).toBe(1);
+});
+
+it("corners a 190 km/h high-speed aero sweeper above 1.30 g at 400 Hz without snap slide", async () => {
+  const mod = await WebAssembly.compile(asset("practice/ar01.wasm"));
+  const sim = await Sim.instantiate(mod);
+  sim.loadTrack(buildProvingGroundOval(), false);
+  driver.attachSim(sim);
+  let state = sim.state(), status = 0;
+  const step = () => {
+    const q = quantize(driver.sample(dt, state));
+    status |= sim.step(q.steer, q.throttle, q.brake, q.flags);
+    state = sim.state();
+  };
+  driver.keys = new Set(["KeyS"]);
+  for (let i = 0; i < TICK_RATE; i++) step();
+  let shiftHold = 0;
+  for (let i = 0; i < TICK_RATE * 25 && state.speed * 3.6 < 190; i++) {
+    if (shiftHold > 0) { shiftHold--; driver.keys = new Set(["KeyW", "KeyE"]); }
+    else if (sim.gear() < 6 && sim.rpm() >= 6850) { shiftHold = 8; driver.keys = new Set(["KeyW", "KeyE"]); }
+    else driver.keys = new Set(["KeyW"]);
+    step();
+  }
+  expect(state.speed * 3.6).toBeGreaterThanOrEqual(190);
+
+  driver.keys = new Set(["KeyW", "KeyA"]);
+  let peakLatG = 0, peakFrontDeg = 0, peakRearDeg = 0;
+  for (let i = 0; i < Math.round(0.9 * TICK_RATE); i++) {
+    const pv0 = state.linVel[0], pv1 = state.linVel[1], pv2 = state.linVel[2];
+    step();
+    const ax = (state.linVel[0] - pv0) / dt;
+    const ay = (state.linVel[1] - pv1) / dt;
+    const az = (state.linVel[2] - pv2) / dt;
+    const q = state.quat;
+    const ix = -q[0], iy = -q[1], iz = -q[2], iw = q[3];
+    const tx = 2 * (iy * az - iz * ay);
+    const ty = 2 * (iz * ax - ix * az);
+    const tz = 2 * (ix * ay - iy * ax);
+    const lx = ax + iw * tx + (iy * tz - iz * ty);
+    if (i >= 80) peakLatG = Math.max(peakLatG, Math.abs(lx) / 9.81);
+    peakFrontDeg = Math.max(peakFrontDeg, Math.abs(state.wheels[0].slipAngle) * 180 / Math.PI, Math.abs(state.wheels[1].slipAngle) * 180 / Math.PI);
+    peakRearDeg = Math.max(peakRearDeg, Math.abs(state.wheels[2].slipAngle) * 180 / Math.PI, Math.abs(state.wheels[3].slipAngle) * 180 / Math.PI);
+  }
+  expect(peakLatG).toBeGreaterThan(1.30);
+  expect(peakFrontDeg).toBeLessThan(10);
+  expect(peakRearDeg).toBeLessThan(11);
+  expect(status).toBe(STATUS.RUNNING);
 });

@@ -21,6 +21,10 @@
 
   @font-face { font-family: Barlow; font-weight: 800; font-style: italic; font-display: swap;
                src: url("vendor/fonts/barlow-condensed-latin-800-italic.woff2") format("woff2"); }
+
+  /* Per-wheel lockup proximity rings on the #tireTemps schematic */
+  #tireTemps .wheel.prelock { box-shadow: 0 0 0 1.5px #ffb32c, 0 0 8px rgba(255,179,44,.78); }
+  #tireTemps .wheel.locked  { box-shadow: 0 0 0 2px #ff3b2e, 0 0 10px rgba(255,59,46,.95); }
 </style>
 <link rel="stylesheet" href="session.css">
 </head>
@@ -293,7 +297,7 @@
       <div class="row"><label for="horizonLock">Horizon lock</label><input type="range" id="horizonLock" min="0" max="100" step="5" value="65"><output id="horizonText">65%</output><span class="sub">Stabilizes horizon over kerbs, bumps and brake dive</span></div>
       <div class="row"><label for="headMotion">Head motion</label><input type="range" id="headMotion" min="0" max="100" step="5" value="65"><output id="headMotionText">65%</output><span class="sub">Suspension shocks, shift kick and look-to-apex</span></div>
       <div class="row"><label for="virtualWheel">Virtual wheel</label><input type="checkbox" id="virtualWheel" checked><span class="sub">Show steering wheel and hands in cockpit view</span></div>
-      <div class="row"><label for="cameraLock">Stable view</label><input type="checkbox" id="cameraLock" checked><span class="sub">Fixed field of view and reduced head motion</span></div>
+      <div class="row"><label for="cameraLock">Stable view</label><input type="checkbox" id="cameraLock"><span class="sub">Fixed field of view and reduced head motion</span></div>
       <div class="row"><label for="postFx">Post effects</label><input type="checkbox" id="postFx" checked><span class="sub">HDR bloom, contact shadows and lens effects</span></div>
       <h3>Race information</h3>
       <div class="row"><label for="showTelemetry">Telemetry</label><input type="checkbox" id="showTelemetry"><span class="sub">Live tire forces, input traces and G-force meter</span></div>

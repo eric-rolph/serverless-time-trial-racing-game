@@ -144,6 +144,7 @@ export class TelemetryHUD {
     this.contactSource = null;
     this.contactFrame = -1;
     this.lockup = false;
+    this.preLock = false;
   }
 
   toggle() {
@@ -175,6 +176,7 @@ export class TelemetryHUD {
     this.contactSource = null;
     this.contactFrame = -1;
     this.lockup = false;
+    this.preLock = false;
   }
 
   finishLap() {
@@ -191,16 +193,24 @@ export class TelemetryHUD {
     const brake = this.brake = q.brake / 65535;
     const steer = this.steer = q.steer / 32767;
     let lockup = false;
+    let preLock = false;
     if (brake > 0 && state.speed * 3.6 >= 10) {
       const wheels = state.wheels;
+      const lockThresh = sim?.wet ? -0.35 : -0.45;
+      const preThresh = sim?.wet ? -0.11 : -0.16;
       for (let i = 0; i < 4; i++) {
-        if (wheels[i].slipRatio <= -0.99) {
+        const w = wheels[i];
+        if (!(w.compression > 0.008)) continue;
+        if (w.slipRatio <= lockThresh) {
           lockup = true;
+          preLock = true;
           break;
         }
+        if (w.slipRatio <= preThresh) preLock = true;
       }
     }
     this.lockup = lockup;
+    this.preLock = preLock;
 
     // World velocity delta rotated into car-local axes via inverse chassis quat
     const v = state.linVel;
@@ -408,14 +418,26 @@ export class TelemetryHUD {
     // ---- 2. Live Vertical Pedal + FFB Command Bars ------------
     const bx = 176;
     const barW = 7;
-    this._drawBar(ctx, bx, gy, barW, gh, this.brake, "#ff4b42");
+    if (this.preLock && !this.lockup) {
+      ctx.save();
+      ctx.shadowColor = "#ffb32c";
+      ctx.shadowBlur = 7;
+      this._drawBar(ctx, bx, gy, barW, gh, this.brake, "#ffb32c");
+      ctx.restore();
+    } else {
+      this._drawBar(ctx, bx, gy, barW, gh, this.brake, this.lockup ? "#ff2e22" : "#ff4b42");
+    }
     this._drawBar(ctx, bx + 11, gy, barW, gh, this.throttle, "#37d67a");
     // No wheel attached means no command. Never mark raw rack torque as clipping.
     this._drawBar(ctx, bx + 22, gy, barW, gh, Math.abs(ffb?.command ?? 0), "#22e0d0", ffb?.saturated);
     if (this.lockup) {
-      ctx.fillStyle = "#ffb32c";
+      ctx.fillStyle = "#ff4b42";
       ctx.font = '700 10px "JetBrains Mono", monospace';
       ctx.fillText("LOCK", bx - 1, gy - 3);
+    } else if (this.preLock) {
+      ctx.fillStyle = "#ffb32c";
+      ctx.font = '700 10px "JetBrains Mono", monospace';
+      ctx.fillText("SLIP", bx - 1, gy - 3);
     }
     ctx.fillStyle = "#dbe4f0";
     ctx.font = '600 9px "JetBrains Mono", monospace';

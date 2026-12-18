@@ -6,6 +6,7 @@ import * as THREE from "../vendor/three.module.js";
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const finite = (v, fallback = 0) => (Number.isFinite(v) ? v : fallback);
+const applyDeadzone = (v, dz) => (Math.abs(v) < dz ? 0 : v - Math.sign(v) * dz);
 
 // Scratch math objects (module-level, never allocated per frame)
 const _fwd = new THREE.Vector3();
@@ -81,6 +82,7 @@ export class CockpitFeel {
     this.lookYaw = 0;
     this.rackKick = 0;
     this.rackKickVel = 0;
+    this.gravelPhase = 0;
     this.out.headX = 0;
     this.out.headY = 0;
     this.out.headZ = 0;
@@ -114,8 +116,8 @@ export class CockpitFeel {
     const dt = clamp(finite(dtSec, 1 / 60), 0.001, 0.05);
     const hLock = clamp(finite(horizonLock, 0.65), 0, 1);
     const motion = clamp(finite(headMotion, 0.65), 0, 1);
-    // Stable view keeps crisp, subtle kerb/shift/suspension texture (~35%) without G-sway or apex panning
-    const shockGain = idle ? 0 : motion * (stableView ? 0.38 : 1.0);
+    // Stable view keeps crisp, subtle kerb/shift/suspension texture (~52%) without G-sway or apex panning
+    const shockGain = idle ? 0 : motion * (stableView ? 0.52 : 1.0);
     const gGain = idle || stableView ? 0 : motion;
 
     const att = quat ? extractChassisAttitude(quat, this.attitude) : (this.attitude.pitch = 0, this.attitude.roll = 0, this.attitude);
@@ -152,6 +154,7 @@ export class CockpitFeel {
     let heaveImp = 0;
     let rollImp = 0;
     let pitchImp = 0;
+    let frontSlipAbs = 0;
     const spd = Math.max(0, finite(speed));
     const moving = clamp((spd - 1.5) / 10, 0, 1);
     if (!idle && wheels && wheels.length === 4) {
@@ -161,6 +164,7 @@ export class CockpitFeel {
       const dc2 = finite(wheels[2]?.compression) - this.prevComp[2];
       const dc3 = finite(wheels[3]?.compression) - this.prevComp[3];
       for (let i = 0; i < 4; i++) this.prevComp[i] = finite(wheels[i]?.compression);
+      frontSlipAbs = Math.abs(0.5 * (finite(wheels[0]?.slipAngle) + finite(wheels[1]?.slipAngle)));
 
       const invDt = 1 / Math.max(dt, 0.008);
       const v0 = clamp(dc0 * invDt, -2.2, 2.2);
@@ -168,32 +172,41 @@ export class CockpitFeel {
       const v2 = clamp(dc2 * invDt, -2.2, 2.2);
       const v3 = clamp(dc3 * invDt, -2.2, 2.2);
 
-      // Ignore micro-noise < 0.035 m/s so smooth straight asphalt stays dead calm
-      const dead = (v) => (Math.abs(v) < 0.035 ? 0 : v - Math.sign(v) * 0.035);
-      const d0 = dead(v0), d1 = dead(v1), d2 = dead(v2), d3 = dead(v3);
-      heaveImp = -(d0 + d1 + d2 + d3) * 0.25; // chassis compresses up -> head lags down
+      // Speed-sensitive suspension micro-texture deadzone: 0.035 m/s at low speed
+      // so idle/pit-lane stays dead calm, tightening smoothly to 0.022 m/s above
+      // 25 m/s so real road crown/undulations transmit taut formula-car stiffness
+      // purely from live physics compression jitter (zero synthetic waves).
+      const dz = 0.035 - 0.013 * clamp((spd - 10) / 15, 0, 1);
+      const tarmacGain = 1 + 0.16 * clamp((spd - 25) / 40, 0, 1);
+      const d0 = applyDeadzone(v0, dz);
+      const d1 = applyDeadzone(v1, dz);
+      const d2 = applyDeadzone(v2, dz);
+      const d3 = applyDeadzone(v3, dz);
+      heaveImp = -(d0 + d1 + d2 + d3) * 0.25 * tarmacGain; // chassis compresses up -> head lags down
       rollImp = ((d1 + d3) - (d0 + d2)) * 0.5; // left compression tilts head slightly right
-      pitchImp = ((d0 + d1) - (d2 + d3)) * 0.5; // front bump pitches chassis nose up
+      pitchImp = ((d0 + d1) - (d2 + d3)) * 0.5 * tarmacGain; // front bump pitches chassis nose up
     }
 
     // Sequential dogbox shift impulse (crisp longitudinal head nod on upshift/downshift)
     if (!idle && gear != null && this.prevGear != null && gear !== this.prevGear && moving > 0.2) {
       if (gear > this.prevGear && this.prevGear >= 1) {
         // Upshift: ignition cut dips head forward, engagement snaps back
-        this.shiftZVel += 0.24 * shockGain;
-        this.pitchShockVel -= 0.16 * shockGain;
+        this.shiftZVel += 0.30 * shockGain;
+        this.pitchShockVel -= 0.24 * shockGain;
       } else if (gear > 0 && gear < this.prevGear) {
         // Downshift: engine-braking drag nudges head forward
-        this.shiftZVel += 0.17 * shockGain;
-        this.pitchShockVel -= 0.12 * shockGain;
+        this.shiftZVel += 0.22 * shockGain;
+        this.pitchShockVel -= 0.18 * shockGain;
       }
     }
     this.prevGear = gear;
 
-    // Off-track gravel/grass high-frequency chatter (only when moving off track)
-    const gravelJolt = !idle && offTrack && moving > 0.1
-      ? Math.sin(performance.now() * 0.085) * 0.16 * moving * shockGain
-      : 0;
+    // Off-track gravel/grass high-frequency chatter (speed-scaled deterministic phase)
+    let gravelJolt = 0;
+    if (!idle && offTrack && moving > 0.1) {
+      this.gravelPhase = (this.gravelPhase + dt * (40 + spd * 2.2)) % (Math.PI * 2);
+      gravelJolt = Math.sin(this.gravelPhase) * 0.16 * moving * shockGain;
+    }
 
     // 2nd-order critically/near-critically damped spring-mass neck integration
     // Substep if dt > 1/60 to guarantee unconditional stability on low-FPS frames
@@ -205,24 +218,36 @@ export class CockpitFeel {
     const targetLon = -sLon * 0.0145 * gGain;
 
     // Rack-torque high-pass delta -> tiny visual steering-rim kick (kerb teeth & bumps)
+    // plus front-grip understeer unloading cue when pneumatic trail drops sharply past 0.15 rad.
     const rNm = finite(rackNm);
-    const dRack = clamp((rNm - this.prevRackNm) / Math.max(dt, 0.008), -320, 320);
+    const prevNm = this.prevRackNm;
+    const invRackDt = 1 / Math.max(dt, 0.008);
+    const dRack = clamp((rNm - prevNm) * invRackDt, -320, 320);
     this.prevRackNm = rNm;
-    const rackDrive = idle ? 0 : clamp(dRack * 0.00055 * moving * (0.4 + 0.6 * motion), -0.18, 0.18);
+    let understeerRelease = 0;
+    if (!idle && frontSlipAbs > 0.15) {
+      const rackDropRate = Math.max(0, (Math.abs(prevNm) - Math.abs(rNm)) * invRackDt);
+      if (rackDropRate > 12) {
+        const understeerEnv = clamp((frontSlipAbs - 0.15) / 0.10, 0, 1);
+        const unloadSign = prevNm !== 0 ? -Math.sign(prevNm) : Math.sign(dRack);
+        understeerRelease = unloadSign * clamp(rackDropRate * 0.0011 * understeerEnv * moving * (0.4 + 0.6 * motion), 0, 0.14);
+      }
+    }
+    const rackDrive = idle ? 0 : clamp(dRack * 0.00055 * moving * (0.4 + 0.6 * motion) + understeerRelease, -0.18, 0.18);
 
     for (let s = 0; s < steps; s++) {
       // Vertical heave (wn = 26 rad/s, zeta = 0.72 -> taut formula-car seat & HANS feel)
-      const aHeave = -676 * this.heave - 37.4 * this.heaveVel + (heaveImp * 0.42 + gravelJolt) * shockGain * 14;
+      const aHeave = -676 * this.heave - 37.4 * this.heaveVel + (heaveImp * 0.65 + gravelJolt) * shockGain * 22;
       this.heaveVel += aHeave * h;
       this.heave += this.heaveVel * h;
 
       // Roll micro-shock (wn = 22 rad/s, zeta = 0.78)
-      const aRoll = -484 * this.rollShock - 34.3 * this.rollShockVel + rollImp * shockGain * 0.52;
+      const aRoll = -484 * this.rollShock - 34.3 * this.rollShockVel + rollImp * shockGain * 7.8;
       this.rollShockVel += aRoll * h;
       this.rollShock += this.rollShockVel * h;
 
       // Pitch micro-shock (wn = 20 rad/s, zeta = 0.80)
-      const aPitch = -400 * this.pitchShock - 32.0 * this.pitchShockVel - pitchImp * shockGain * 0.36;
+      const aPitch = -400 * this.pitchShock - 32.0 * this.pitchShockVel - pitchImp * shockGain * 5.6;
       this.pitchShockVel += aPitch * h;
       this.pitchShock += this.pitchShockVel * h;
 
@@ -241,7 +266,7 @@ export class CockpitFeel {
       this.lonPos += this.lonVel * h;
 
       // Steering-column visual micro-kick (wn = 42 rad/s, zeta = 0.65 -> crisp kerb chatter on rim)
-      const aKick = -1764 * this.rackKick - 54.6 * this.rackKickVel + rackDrive * 45;
+      const aKick = -1764 * this.rackKick - 54.6 * this.rackKickVel + rackDrive * 290;
       this.rackKickVel += aKick * h;
       this.rackKick += this.rackKickVel * h;
     }
@@ -257,13 +282,13 @@ export class CockpitFeel {
     this.out.headX = clamp(this.latPos, -0.028, 0.028);
     this.out.headY = clamp(this.heave, -0.014, 0.014);
     this.out.headZ = clamp(this.lonPos + this.shiftZ, -0.032, 0.032);
-    // Subtle brake-dive nod + horizon pitch stabilization + bump/kerb shocks
-    const gPitchNod = clamp(-sLon * 0.0085 * gGain, -0.022, 0.022);
-    const gRollLean = clamp(sLat * 0.011 * gGain, -0.026, 0.026);
+    // Three.js camera looks down -Z: rotateX(-) nods DOWN, rotateZ(-) rolls head RIGHT.
+    const gPitchNod = clamp(sLon * 0.011 * gGain, -0.026, 0.026);
+    const gRollLean = clamp(-sLat * 0.014 * gGain, -0.030, 0.030);
     this.out.pitchOffset = clamp(horizonPitch + this.pitchShock + gPitchNod, -0.18, 0.18);
-    this.out.rollOffset = clamp(this.rollShock + gRollLean, -0.12, 0.12);
+    this.out.rollOffset = clamp(-this.rollShock + gRollLean, -0.12, 0.12);
     this.out.lookYaw = this.lookYaw;
-    this.out.rackKick = clamp(this.rackKick, -0.024, 0.024);
+    this.out.rackKick = clamp(this.rackKick, -0.038, 0.038);
     return this.out;
   }
 }

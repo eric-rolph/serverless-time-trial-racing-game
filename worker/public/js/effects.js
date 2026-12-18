@@ -17,7 +17,7 @@
 import * as THREE from "../vendor/three.module.js";
 
 const MAX_SKIDS = 1100;
-const MAX_SMOKE = 340;
+const MAX_SMOKE = 520;
 const MAX_SPARKS = 160;
 const MAX_RAIN = 640;
 
@@ -132,10 +132,11 @@ function volumetricPuffTexture() {
       const nx = (x / (N - 1)) * 2 - 1;
       const r = Math.hypot(nx, ny);
       const radial = Math.max(0, 1 - r);
-      const env = radial * radial * (3 - 2 * radial);
+      const env = Math.pow(radial, 2.2);
       const n = fbm(x / N, y / N);
-      const billow = Math.min(1, Math.max(0, (n - 0.22) * 1.45));
-      const alpha = Math.min(1, env * (0.48 + 0.68 * billow));
+      const tBreak = Math.min(1, Math.max(0, (n - 0.32) / (0.78 - 0.32)));
+      const billow = tBreak * tBreak * (3 - 2 * tBreak);
+      const alpha = Math.min(1, env * (0.14 + 0.86 * billow));
 
       // Subtle sculpted top-left volumetric shading
       const lit = Math.min(1, Math.max(0.62, 0.80 - nx * 0.14 - ny * 0.24 + (n - 0.5) * 0.26));
@@ -178,7 +179,7 @@ varying vec2 vUv;
 varying vec4 vColor;
 varying float vCamDist;
 void main() {
-  float nearFade = smoothstep(1.3, 3.6, vCamDist);
+  float nearFade = smoothstep(0.7, 2.0, vCamDist);
   if (nearFade < 0.004) discard;
   vec4 tex = texture2D(uMap, vUv);
   float a = tex.a * vColor.a * nearFade;
@@ -236,10 +237,10 @@ uniform float uOpacity;
 varying vec2 vUv;
 varying float vCamDist;
 void main() {
-  float nearFade = smoothstep(0.85, 2.5, vCamDist);
+  float nearFade = smoothstep(2.4, 4.8, vCamDist);
   float farFade = 1.0 - smoothstep(11.0, 21.0, vCamDist);
   float across = pow(max(0.0, 1.0 - abs(vUv.x * 2.0 - 1.0)), 1.6);
-  float along = sin(vUv.y * 3.14159265);
+  float along = min(1.0, pow(clamp(vUv.y, 0.0, 1.0), 1.8) * (1.0 - clamp(vUv.y, 0.0, 1.0)) * 5.2);
   float alpha = across * along * uOpacity * nearFade * farFade;
   if (alpha < 0.004) discard;
   gl_FragColor = vec4(0.76, 0.86, 0.98, alpha);
@@ -346,6 +347,7 @@ export class RaceEffects {
       vel: new THREE.Vector3(),
       size0: 0.3,
       size1: 1.5,
+      aspect: 1.0,
       rot: 0,
       spin: 0,
       drag: 2.0,
@@ -439,7 +441,7 @@ export class RaceEffects {
     scene.add(this._flameLight);
 
     // --------------------------------------------------------- 5. 3D Atmospheric Rain Streaks
-    const rainGeo = new THREE.PlaneGeometry(0.022, 0.72);
+    const rainGeo = new THREE.PlaneGeometry(0.0055, 0.55);
     this._rainMat = new THREE.ShaderMaterial({
       uniforms: { uOpacity: { value: 0.0 } },
       vertexShader: RAIN_VERT,
@@ -492,6 +494,7 @@ export class RaceEffects {
     this._emitAcc = [0, 0, 0, 0];
     this._diffuserAcc = 0;
     this._brakeHeat = [0, 0, 0, 0];
+    this._tireDirt = [0, 0, 0, 0];
     this._prevComp = [0, 0, 0, 0];
     this._kerbSparkCd = 0;
     this._prevGear = -1;
@@ -515,6 +518,7 @@ export class RaceEffects {
       this._skidV[i] = 0;
       this._emitAcc[i] = 0;
       this._brakeHeat[i] = 0;
+      this._tireDirt[i] = 0;
       this._prevComp[i] = 0;
     }
     this._diffuserAcc = 0;
@@ -580,7 +584,7 @@ export class RaceEffects {
     this._skidMesh.visible = true;
   }
 
-  _spawnSmoke(pos, vel, size0, size1, life, hexColor, peakAlpha = 0.52, drag = 2.0, vyAccel = 0.35) {
+  _spawnSmoke(pos, vel, size0, size1, life, hexColor, peakAlpha = 0.52, drag = 2.0, vyAccel = 0.35, aspect = 1.0) {
     const p = this._smokePool[this._smokeCursor];
     this._smokeCursor = (this._smokeCursor + 1) % MAX_SMOKE;
     p.alive = true;
@@ -590,6 +594,7 @@ export class RaceEffects {
     p.vel.copy(vel);
     p.size0 = size0;
     p.size1 = size1;
+    p.aspect = aspect;
     p.rot = Math.random() * Math.PI * 2;
     p.spin = (Math.random() - 0.5) * 3.4;
     p.drag = drag;
@@ -803,12 +808,28 @@ export class RaceEffects {
     for (let i = 0; i < 4; i++) {
       const w = state.wheels[i];
 
-      // Brake disc thermal model (front takes 65% of thermal load)
-      const frontBias = i < 2 ? 1.18 : 0.72;
-      const heatGain = brake * Math.min(1, speed / 34) * frontBias * 1.7;
-      const cool = (0.34 + speed * 0.018) * this._brakeHeat[i];
+      // Brake disc thermal model (fast racing carbon-carbon ramp: 0.35s hard braking -> blazing cherry-orange)
+      const frontBias = i < 2 ? 1.65 : 1.42;
+      const heatGain = brake * Math.min(1, speed / 18) * frontBias * 5.2;
+      const cool = (0.12 + speed * 0.006) * this._brakeHeat[i];
       this._brakeHeat[i] = Math.max(0, Math.min(1, this._brakeHeat[i] + (heatGain - cool) * dt));
       wheelMeshes[i]?.userData?.setBrakeGlow?.(this._brakeHeat[i]);
+      carGroup?.userData?.setCaliperGlow?.(i, this._brakeHeat[i]);
+
+      const loaded = w.compression > 0.005;
+      // Per-wheel off-track ochre/grass tire grime accumulation & ~2.5s tarmac scrub-off
+      if (!frozen && dt > 0) {
+        if (offTrack && loaded && speed > 2) {
+          const dirtGain = (0.75 + 0.65 * Math.min(1, speed / 22)) * dt;
+          this._tireDirt[i] = Math.min(1, this._tireDirt[i] + dirtGain);
+        } else if (!offTrack && loaded && speed > 4) {
+          const slipScrub = Math.hypot(Math.abs(w.slipAngle) * 1.15, Math.abs(w.slipRatio));
+          const spdFactor = 0.55 + 0.45 * Math.min(1, (speed - 4) / 26);
+          const scrubRate = (0.40 * spdFactor + Math.min(0.25, slipScrub * 0.45)) * (1 + wetness * 0.35);
+          this._tireDirt[i] = Math.max(0, this._tireDirt[i] - scrubRate * dt);
+        }
+      }
+      wheelMeshes[i]?.userData?.setTireDirt?.(this._tireDirt[i]);
 
       if (frozen) {
         this._hasPrevPatch[i] = false;
@@ -816,7 +837,6 @@ export class RaceEffects {
         continue;
       }
 
-      const loaded = w.compression > 0.005;
       const slipLat = Math.abs(w.slipAngle);
       const slipLon = Math.abs(w.slipRatio);
       const slipMag = Math.hypot(slipLat * 1.15, slipLon);
@@ -940,28 +960,37 @@ export class RaceEffects {
           1.6,
           -2.4, // ballistic dust fall
         );
-      } else if (loaded && wetness > 0.32 && speed > 6.0 && this._emitAcc[i] > (i >= 2 ? 0.020 : 0.044)) {
-        // 3. Tier-1 wet-weather rooster-tail spray (low-slung, dense rear kick-up, camera-safe)
+      } else if (loaded && wetness > 0.32 && speed > 6.0 && this._emitAcc[i] > (i >= 2 ? 0.011 : 0.026)) {
+        // 3. Tier-1 turbulent overlapping elongated tire spray sheets trailing behind the tires
         this._emitAcc[i] = 0;
-        const sprayV = Math.min(1, (speed - 6.0) / 38);
-        const rearMul = i >= 2 ? 1.32 : 0.78;
+        const sprayV = Math.min(1, (speed - 6.0) / 36);
+        const isRear = i >= 2;
+        const rearMul = isRear ? 1.38 : 0.82;
         const outSign = (i % 2 === 0) ? -1 : 1;
-        this._spawnVel.set(
-          this._right.x * (outSign * (0.42 + Math.random() * 0.62)) - this._fwd.x * (3.2 + speed * 0.14),
-          (0.52 + sprayV * 1.15 + Math.random() * 0.42) * rearMul,
-          this._right.z * (outSign * (0.42 + Math.random() * 0.62)) - this._fwd.z * (3.2 + speed * 0.14),
-        );
-        this._spawnSmoke(
-          this._patch,
-          this._spawnVel,
-          i >= 2 ? 0.22 : 0.16,
-          (1.05 + sprayV * 0.72) * rearMul,
-          0.38 + Math.random() * 0.24,
-          0xcadceb,
-          (i >= 2 ? (0.24 + 0.22 * sprayV) : (0.14 + 0.12 * sprayV)) * wetness,
-          2.3,
-          -1.55,
-        );
+        const burst = isRear && speed > 14 ? 2 : 1;
+        for (let b = 0; b < burst; b++) {
+          this._spawnPos.copy(this._patch)
+            .addScaledVector(this._fwd, -(0.18 + b * 0.38 + Math.random() * 0.25))
+            .addScaledVector(this._right, outSign * (Math.random() * 0.14) + (Math.random() - 0.5) * 0.10)
+            .addScaledVector(this._up, 0.08 + b * 0.12 + Math.random() * 0.14);
+          this._spawnVel.set(
+            this._right.x * (outSign * (0.35 + Math.random() * 0.65)) - this._fwd.x * (3.6 + speed * 0.18),
+            (0.62 + sprayV * 1.35 + Math.random() * 0.50) * rearMul,
+            this._right.z * (outSign * (0.35 + Math.random() * 0.65)) - this._fwd.z * (3.6 + speed * 0.18),
+          );
+          this._spawnSmoke(
+            this._spawnPos,
+            this._spawnVel,
+            isRear ? 0.26 : 0.18,
+            (0.92 + sprayV * 0.52) * rearMul,
+            0.48 + Math.random() * 0.24,
+            0xb8c6d4,
+            (isRear ? (0.24 + 0.10 * sprayV) : (0.15 + 0.06 * sprayV)) * wetness,
+            1.75,
+            -1.05,
+            1.45 + Math.random() * 0.35,
+          );
+        }
       }
     }
 
@@ -971,103 +1000,108 @@ export class RaceEffects {
       this._kerbSparkCd = 0.048;
     }
 
-    // ---- Tier-2 wet-weather rear diffuser vortex mist plume (stays low beneath chase sightline)
-    if (!frozen && wetness > 0.35 && !offTrack && speed > 10.0) {
+    // ---- Tier-2 rising central diffuser rooster-tail mist sheets (dense, turbulent, low-alpha)
+    if (!frozen && wetness > 0.35 && !offTrack && speed > 8.0) {
       this._diffuserAcc += dt;
-      if (this._diffuserAcc > 0.030) {
+      if (this._diffuserAcc > 0.014) {
         this._diffuserAcc = 0;
-        const sprayV = Math.min(1, (speed - 10.0) / 40);
-        this._spawnPos.set((Math.random() - 0.5) * 0.68, 0.20 + Math.random() * 0.16, -2.28)
+        const sprayV = Math.min(1, (speed - 8.0) / 38);
+        this._spawnPos.set((Math.random() - 0.5) * 0.88, 0.18 + Math.random() * 0.24, -2.25 - Math.random() * 0.45)
           .applyQuaternion(carGroup.quaternion)
           .add(carGroup.position);
         this._spawnVel.set(
-          (Math.random() - 0.5) * 1.20 - this._fwd.x * (3.4 + speed * 0.15),
-          0.60 + sprayV * 1.18 + Math.random() * 0.44,
-          (Math.random() - 0.5) * 1.20 - this._fwd.z * (3.4 + speed * 0.15),
+          (Math.random() - 0.5) * 1.45 - this._fwd.x * (4.0 + speed * 0.19),
+          0.85 + sprayV * 1.48 + Math.random() * 0.55,
+          (Math.random() - 0.5) * 1.45 - this._fwd.z * (4.0 + speed * 0.19),
         );
         this._spawnSmoke(
           this._spawnPos,
           this._spawnVel,
-          0.30,
-          1.40 + sprayV * 0.75,
-          0.42 + Math.random() * 0.24,
-          0xc0d6ea,
-          (0.20 + 0.20 * sprayV) * wetness,
-          2.2,
-          -1.35,
+          0.32,
+          1.12 + sprayV * 0.44,
+          0.52 + Math.random() * 0.26,
+          0xb8c6d4,
+          (0.22 + 0.08 * sprayV) * wetness,
+          1.65,
+          -0.88,
+          1.55 + Math.random() * 0.35,
         );
       }
     }
 
-    // ---- One-shot wet rooster-tail wake pre-seed (so paused wet replays & instant captures show live spray)
+    // ---- One-shot wet rooster-tail wake pre-seed (dense elongated mist sheets trailing 1.0-7.0m behind wing)
     if (wetness > 0.45 && speed > 7 && !offTrack && this._smokeMesh.count === 0) {
       let hasLive = false;
       for (let i = 0; i < MAX_SMOKE; i++) {
         if (this._smokePool[i].alive) { hasLive = true; break; }
       }
       if (!hasLive) {
-        const sprayV = Math.min(1, (speed - 6.0) / 38);
-        const wakeLen = 2.6 + speed * 0.26;
-        // 4 wheel rooster-tails (denser behind rear wheels)
+        const sprayV = Math.min(1, (speed - 6.0) / 36);
+        const wakeLen = Math.min(7.0, Math.max(3.6, 1.8 + speed * 0.18));
+        // 4 wheel rooster-tails (dense overlapping elongated sheets behind rear slicks)
         for (let wi = 0; wi < 4; wi++) {
           const w = state.wheels[wi];
           const isRear = wi >= 2;
           const outSign = (wi % 2 === 0) ? -1 : 1;
-          const steps = isRear ? 8 : 4;
-          const rearMul = isRear ? 1.32 : 0.78;
+          const steps = isRear ? 16 : 8;
+          const rearMul = isRear ? 1.38 : 0.82;
           for (let s = 0; s < steps; s++) {
-            const frac = (s + 0.35) / steps;
-            const back = frac * wakeLen * (isRear ? 1.0 : 0.65);
-            const lift = Math.max(0.06, (0.36 + sprayV * 0.72) * rearMul * Math.sin(Math.min(1, frac * 1.25) * Math.PI * 0.68));
-            const spread = outSign * (0.06 + frac * 0.38);
+            const frac = (s + 0.2) / steps;
+            const back = 0.25 + frac * wakeLen * (isRear ? 1.0 : 0.58);
+            const lift = Math.max(0.06, (0.34 + sprayV * 0.88) * rearMul * Math.pow(frac, 0.72) * (1.0 - 0.18 * frac));
+            const spread = (outSign * (0.04 + frac * 0.56) + Math.sin(s * 2.7 + wi) * 0.14) * 0.72;
             this._spawnPos.set(w.pos[0], w.pos[1], w.pos[2])
-              .addScaledVector(this._up, -(WHEEL_RADIUS - 0.04) + lift)
+              .addScaledVector(this._up, -(WHEEL_RADIUS - 0.05) + lift)
               .addScaledVector(this._fwd, -back)
               .addScaledVector(this._right, spread);
             this._spawnVel.set(
-              this._right.x * (outSign * 0.5) - this._fwd.x * (3.0 + speed * 0.12),
-              0.45 * rearMul,
-              this._right.z * (outSign * 0.5) - this._fwd.z * (3.0 + speed * 0.12),
+              this._right.x * (outSign * 0.36) - this._fwd.x * (3.4 + speed * 0.15),
+              0.52 * rearMul,
+              this._right.z * (outSign * 0.36) - this._fwd.z * (3.4 + speed * 0.15),
             );
-            const life = 0.46;
+            const life = 0.58;
             const idx = this._smokeCursor;
             this._spawnSmoke(
               this._spawnPos,
               this._spawnVel,
-              isRear ? 0.22 : 0.16,
-              (1.05 + sprayV * 0.72) * rearMul,
+              isRear ? 0.26 : 0.18,
+              (0.92 + sprayV * 0.52) * rearMul,
               life,
-              0xcadceb,
-              (isRear ? (0.24 + 0.22 * sprayV) : (0.14 + 0.12 * sprayV)) * wetness,
-              2.3,
-              -1.55,
+              0xb8c6d4,
+              (isRear ? (0.24 + 0.10 * sprayV) : (0.15 + 0.06 * sprayV)) * wetness,
+              1.75,
+              -1.05,
+              1.48 + (s % 3) * 0.14,
             );
-            this._smokePool[idx].age = frac * life * 0.85;
+            this._smokePool[idx].age = frac * life * 0.62;
           }
         }
-        // Central diffuser vortex plume
-        for (let s = 0; s < 10; s++) {
-          const frac = (s + 0.25) / 10;
-          const back = frac * wakeLen * 1.15;
-          const lift = 0.18 + (0.42 + sprayV * 0.78) * Math.sin(Math.min(1, frac * 1.15) * Math.PI * 0.65);
-          this._spawnPos.set((Math.sin(s * 2.1) * 0.32), lift, -2.28 - back)
+        // Rising central diffuser vortex mist sheets trailing 1.0-7.0m behind rear wing
+        const diffSteps = 22;
+        for (let s = 0; s < diffSteps; s++) {
+          const frac = (s + 0.15) / diffSteps;
+          const back = 0.45 + frac * wakeLen;
+          const lift = 0.18 + (0.68 + sprayV * 0.98) * Math.pow(frac, 0.76) * (1.0 - 0.12 * frac);
+          const lat = Math.sin(s * 2.35) * (0.18 + frac * 0.24);
+          this._spawnPos.set(lat, lift, -2.22 - back)
             .applyQuaternion(carGroup.quaternion)
             .add(carGroup.position);
-          this._spawnVel.set(-this._fwd.x * (3.2 + speed * 0.13), 0.5, -this._fwd.z * (3.2 + speed * 0.13));
-          const life = 0.50;
+          this._spawnVel.set(-this._fwd.x * (3.8 + speed * 0.16), 0.78, -this._fwd.z * (3.8 + speed * 0.16));
+          const life = 0.62;
           const idx = this._smokeCursor;
           this._spawnSmoke(
             this._spawnPos,
             this._spawnVel,
-            0.30,
-            1.40 + sprayV * 0.75,
+            0.32,
+            1.12 + sprayV * 0.44,
             life,
-            0xc0d6ea,
-            (0.20 + 0.20 * sprayV) * wetness,
-            2.2,
-            -1.35,
+            0xb8c6d4,
+            (0.22 + 0.08 * sprayV) * wetness,
+            1.65,
+            -0.88,
+            1.60 + (s % 2) * 0.22,
           );
-          this._smokePool[idx].age = frac * life * 0.85;
+          this._smokePool[idx].age = frac * life * 0.62;
         }
       }
     }
@@ -1097,11 +1131,11 @@ export class RaceEffects {
       const sz = p.size0 + (p.size1 - p.size0) * grow;
       this._qSpin.setFromAxisAngle(this._zAxis, p.rot);
       this._q.multiplyQuaternions(camera.quaternion, this._qSpin);
-      this._m4.compose(p.pos, this._q, this._s.set(sz, sz, 1));
+      this._m4.compose(p.pos, this._q, this._s.set(sz * p.aspect, sz, 1));
       this._smokeMesh.setMatrixAt(smokeCount, this._m4);
 
       const fadeIn = Math.min(1, u / 0.14);
-      const fadeOut = (1 - u) * (1 - u);
+      const fadeOut = Math.pow(1 - u, 1.35);
       const o = smokeCount++ * 4;
       SCOL[o] = p.r;
       SCOL[o + 1] = p.g;
@@ -1166,7 +1200,7 @@ export class RaceEffects {
     this._rainMesh.visible = rainActive;
     if (rainActive) {
       const rainVis = Math.min(1, Math.max(0, (wetness - 0.45) / 0.50));
-      this._rainMat.uniforms.uOpacity.value = rainVis * 0.24;
+      this._rainMat.uniforms.uOpacity.value = rainVis * 0.16;
       this._rainTime += frozen && !state.tick && sim?.playing == null ? frame : dt;
 
       // Center rain box slightly ahead of camera so visible density is maximized
@@ -1181,9 +1215,9 @@ export class RaceEffects {
       const cz = this._rainBoxCenter.z;
       const vx = state.linVel ? state.linVel[0] : this._fwd.x * speed;
       const vz = state.linVel ? state.linVel[2] : this._fwd.z * speed;
-      const rakeX = vx * 0.34;
-      const rakeZ = vz * 0.34;
-      const rakeStretch = 1.0 + Math.min(1.45, speed * 0.022);
+      const rakeX = vx * 0.78;
+      const rakeZ = vz * 0.78;
+      const rakeStretch = 1.0 + Math.min(2.1, speed * 0.036);
 
       for (let i = 0; i < MAX_RAIN; i++) {
         const d = this._rainDrops[i];

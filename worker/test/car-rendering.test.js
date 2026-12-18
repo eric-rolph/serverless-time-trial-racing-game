@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Color, Matrix4, Vector3 } from "../public/vendor/three.module.js";
+import { Color, Matrix4, ShaderLib, Vector3 } from "../public/vendor/three.module.js";
 import { buildCar, buildWheel } from "../public/js/car.js";
 import { Crumple } from "../public/js/crumple.js";
 
@@ -117,5 +117,96 @@ describe("AR-01 rendering batches", () => {
     update(.06);
     expect(pos.version).toBeGreaterThan(version);
     expect(pos.array.some((v,i) => v !== original[i])).toBe(true);
+  });
+
+  it("injects footprint & geometric normal Specular AA, suppresses cockpit brake-light bleed, and keeps rotors molten cherry-orange", () => {
+    const car = player();
+    const paintSolid = named(car, "scarlet").material;
+    const carbonGloss = named(car, "carbon").material;
+    expect(paintSolid.isMeshPhysicalMaterial).toBe(true);
+    expect(paintSolid.metalness).toBeCloseTo(0.24, 3);
+    expect(paintSolid.clearcoatRoughness).toBeCloseTo(0.015, 4);
+    expect(paintSolid.envMapIntensity).toBeCloseTo(1.05, 3);
+
+    for (const mat of [paintSolid, carbonGloss]) {
+      const shader = {
+        uniforms: {},
+        vertexShader: ShaderLib.physical.vertexShader,
+        fragmentShader: ShaderLib.physical.fragmentShader,
+      };
+      mat.onBeforeCompile(shader);
+      expect(shader.fragmentShader).toContain("apexSpecAA");
+      expect(shader.fragmentShader).toContain("geomSpecAA");
+      expect(shader.fragmentShader).toContain("fwidth(normal)");
+      expect(shader.fragmentShader).toContain("rAA * rAA");
+      expect(shader.fragmentShader).toContain("cAA * cAA");
+      expect(shader.fragmentShader).toContain("clearcoatSpecularDirect = clearcoatSpecularDirect /");
+      expect(shader.fragmentShader).toContain("reflectedLight.directSpecular = reflectedLight.directSpecular /");
+    }
+
+    const wheel = buildWheel();
+    const [treadMat, sidewallMat] = named(wheel, "carcass").material;
+    expect(treadMat.isMeshPhysicalMaterial).toBe(true);
+    expect(treadMat.specularIntensity).toBeLessThanOrEqual(0.35);
+    expect(sidewallMat.specularIntensity).toBeLessThanOrEqual(0.35);
+
+    const discMesh = wheel.children.find(m => m.material?.customProgramCacheKey?.() === "apex_rotor_blackbody_2026");
+    expect(discMesh).toBeTruthy();
+    const discShader = {
+      uniforms: {},
+      vertexShader: ShaderLib.standard.vertexShader,
+      fragmentShader: ShaderLib.standard.fragmentShader,
+    };
+    discMesh.material.onBeforeCompile(discShader);
+    expect(discShader.fragmentShader).toContain("tHot");
+    expect(discShader.fragmentShader).not.toContain("tWhite");
+    wheel.userData.setBrakeGlow(0.09);
+    expect(discMesh.material.emissiveIntensity).toBe(0);
+    wheel.userData.setBrakeGlow(1.0);
+    expect(discMesh.material.emissiveIntensity).toBeCloseTo(6.5, 4);
+
+    const rrLight = named(car, "RR brake light");
+    const rlLight = named(car, "RL brake light");
+    expect(rrLight?.isPointLight).toBe(true);
+    expect(rlLight?.isPointLight).toBe(true);
+    expect(rrLight.distance).toBeCloseTo(1.85, 3);
+    expect(rrLight.position.x).toBeCloseTo(-0.90, 3);
+    expect(rrLight.position.y).toBeCloseTo(-0.10, 3);
+    expect(rrLight.position.z).toBeCloseTo(-1.30, 3);
+
+    car.userData.setCaliperGlow(2, 0.15);
+    expect(rrLight.visible).toBe(false);
+    expect(rrLight.intensity).toBe(0);
+    car.userData.setCaliperGlow(2, 0.9);
+    expect(rrLight.visible).toBe(true);
+    const dayIntensity = rrLight.intensity;
+    expect(dayIntensity).toBeGreaterThan(0.5);
+    expect(dayIntensity).toBeLessThan(1.2);
+
+    car.userData.setHeadlights(1.0);
+    expect(rrLight.visible).toBe(true);
+    expect(rrLight.intensity).toBeGreaterThan(3.0);
+
+    car.userData.setCockpitView(true);
+    expect(rrLight.visible).toBe(false);
+    expect(rrLight.intensity).toBe(0);
+    car.userData.setCaliperGlow(2, 0.95);
+    expect(rrLight.visible).toBe(false);
+    expect(rrLight.intensity).toBe(0);
+
+    car.userData.setCockpitView(false);
+    expect(rrLight.visible).toBe(true);
+    expect(rrLight.intensity).toBeGreaterThan(3.0);
+
+    car.userData.updateTelemetry({ cameraMode: "cockpit" });
+    expect(rrLight.visible).toBe(false);
+    expect(rrLight.intensity).toBe(0);
+
+    car.userData.updateTelemetry({ cameraMode: "chase" });
+    expect(rrLight.visible).toBe(true);
+
+    car.userData.setCaliperGlow(2, 0.0);
+    expect(rrLight.visible).toBe(false);
+    expect(rrLight.intensity).toBe(0);
   });
 });

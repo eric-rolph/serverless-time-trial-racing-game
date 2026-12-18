@@ -209,6 +209,265 @@ describe("Track and trackside terrain grounding", () => {
         }
       });
       expect(checkedPosts).toBeGreaterThan(20);
+
+      // 5. Tire barrier fascia: present and bottom skirt vertices grounded into terrain
+      const fasciaMesh = ambGroup.getObjectByName("Tire barrier fascia");
+      expect(fasciaMesh).toBeTruthy();
+      const fPos = fasciaMesh.geometry.attributes.position;
+      const fUv = fasciaMesh.geometry.attributes.uv;
+      let checkedFasciaBot = 0, checkedFasciaTop = 0;
+      for (let i = 0; i < fPos.count; i++) {
+        const v = fUv.getY(i);
+        const x = fPos.getX(i), y = fPos.getY(i), z = fPos.getZ(i);
+        const gy = terrY(x, z);
+        if (gy === null) continue;
+        if (v < 0.01) {
+          expect(y).toBeLessThanOrEqual(gy + 0.005);
+          checkedFasciaBot++;
+        } else if (v > 0.99) {
+          expect(y).toBeGreaterThan(gy + 0.10);
+          checkedFasciaTop++;
+        }
+      }
+      expect(checkedFasciaBot).toBeGreaterThan(20);
+      expect(checkedFasciaTop).toBeGreaterThan(20);
+
+      // 6. Undergrowth shrubs & ferns: present, embedded root geometry (<= -0.08m), and grounded into terrain
+      let checkedUndergrowth = 0;
+      ambGroup.traverse((obj) => {
+        if (!obj.isInstancedMesh) return;
+        if (obj.name !== "Undergrowth shrubs" && obj.name !== "Undergrowth ferns") return;
+        const uPos = obj.geometry.attributes.position;
+        let minLocalY = Infinity;
+        for (let vi = 0; vi < uPos.count; vi++) {
+          if (uPos.getY(vi) < minLocalY) minLocalY = uPos.getY(vi);
+        }
+        expect(minLocalY).toBeLessThanOrEqual(-0.08);
+        for (let i = 0; i < obj.count; i++) {
+          obj.getMatrixAt(i, m4);
+          m4.decompose(p, q, s);
+          const gy = terrY(p.x, p.z);
+          if (gy !== null) {
+            expect(p.y).toBeLessThanOrEqual(gy - 0.04);
+            checkedUndergrowth++;
+          }
+        }
+      });
+      expect(checkedUndergrowth).toBeGreaterThan(10);
+
+      // 7. Circuit signs: face plane Z-clearance >= 12 mm from backing box (prevents 75m Z-fighting)
+      const signSupports = ambGroup.getObjectByName("Circuit marker supports");
+      const circuitSignsMesh = ambGroup.getObjectByName("Circuit signs");
+      expect(signSupports).toBeTruthy();
+      expect(circuitSignsMesh).toBeTruthy();
+      expect(circuitSignsMesh.material.polygonOffset).toBe(true);
+      const supPos = signSupports.geometry.attributes.position;
+      let supportMaxZ = -Infinity;
+      for (let i = 0; i < supPos.count; i++) {
+        if (supPos.getZ(i) > supportMaxZ) supportMaxZ = supPos.getZ(i);
+      }
+      signSupports.getMatrixAt(0, m4);
+      const invSignM4 = m4.clone().invert();
+      const sPos = circuitSignsMesh.geometry.attributes.position;
+      const tmpV = new THREE.Vector3();
+      let signLocalZ = Infinity;
+      for (let i = 0; i < Math.min(6, sPos.count); i++) {
+        tmpV.fromBufferAttribute(sPos, i).applyMatrix4(invSignM4);
+        if (tmpV.z < signLocalZ) signLocalZ = tmpV.z;
+      }
+      expect(signLocalZ - supportMaxZ).toBeGreaterThanOrEqual(0.012);
+
+      // 8. Marshal panels: screen Z-clearance >= 12 mm from backing housing + grounded cleanly
+      const marshalPosts = ambGroup.getObjectByName("Marshal posts");
+      const marshalPanels = ambGroup.getObjectByName("Marshal panels");
+      expect(marshalPosts).toBeTruthy();
+      expect(marshalPanels).toBeTruthy();
+      expect(marshalPanels.material.polygonOffset).toBe(true);
+      const mpPos = marshalPosts.geometry.attributes.position;
+      let housingFrontZ = Infinity;
+      for (let i = 0; i < mpPos.count; i++) {
+        const mx = mpPos.getX(i), my = mpPos.getY(i), mz = mpPos.getZ(i);
+        // Isolate the 0.90x0.90x0.16 backing housing box front face behind screen (excluding side/top visors)
+        if (Math.abs(Math.abs(mx) - 0.45) < 0.005 && Math.abs(my - 2.28) <= 0.455 && mz < housingFrontZ) {
+          housingFrontZ = mz;
+        }
+      }
+      const scrPos = marshalPanels.geometry.attributes.position;
+      let screenMaxZ = -Infinity;
+      for (let i = 0; i < scrPos.count; i++) {
+        if (scrPos.getZ(i) > screenMaxZ) screenMaxZ = scrPos.getZ(i);
+      }
+      // Screen faces -Z, so clearance is (housingFrontZ - screenMaxZ)
+      expect(housingFrontZ - screenMaxZ).toBeGreaterThanOrEqual(0.012);
+      for (let i = 0; i < marshalPosts.count; i++) {
+        marshalPosts.getMatrixAt(i, m4);
+        m4.decompose(p, q, s);
+        const gy = terrY(p.x, p.z);
+        expect(gy).not.toBeNull();
+        expect(Math.abs(p.y - gy)).toBeLessThan(0.05);
+      }
     });
   }
+
+  it("grounds ALL Desert sandstone outcrops base perimeters cleanly below terrain on gp (moab)", () => {
+    const track = loadTrack("../../assets/tracks/gp/track.bin");
+    const terrY = makeTerrainSampler(track);
+    const ambGroup = buildAmbience(track);
+    const m4 = new THREE.Matrix4(), p = new THREE.Vector3(), q = new THREE.Quaternion(), s = new THREE.Vector3();
+    const tmpV = new THREE.Vector3();
+
+    let checkedOutcrops = 0, checkedMesas = 0, checkedTalus = 0;
+    ambGroup.traverse((obj) => {
+      if (!obj.isInstancedMesh) return;
+      if (obj.name === "Canyon mesas") {
+        expect(obj.boundingSphere).not.toBeNull();
+        expect(Number.isFinite(obj.boundingSphere.radius) && obj.boundingSphere.radius > 0).toBe(true);
+        const mPos = obj.geometry.attributes.position;
+        expect(mPos.count).toBeGreaterThanOrEqual(900);
+        let minMesaY = Infinity;
+        for (let vi = 0; vi < mPos.count; vi++) {
+          const y = mPos.getY(vi);
+          if (y < minMesaY) minMesaY = y;
+        }
+        expect(minMesaY).toBeLessThanOrEqual(-0.55);
+        checkedMesas += obj.count;
+        return;
+      }
+      if (obj.name === "Canyon talus") {
+        expect(obj.boundingSphere).not.toBeNull();
+        checkedTalus += obj.count;
+        return;
+      }
+      if (obj.name !== "Desert sandstone outcrops") return;
+      expect(obj.boundingSphere).not.toBeNull();
+      expect(Number.isFinite(obj.boundingSphere.radius) && obj.boundingSphere.radius > 0).toBe(true);
+
+      const gPos = obj.geometry.attributes.position;
+      const baseVertIndices = [];
+      for (let vi = 0; vi < gPos.count; vi++) {
+        if (gPos.getY(vi) <= -0.25) baseVertIndices.push(vi);
+      }
+      expect(baseVertIndices.length).toBeGreaterThan(4);
+
+      for (let i = 0; i < obj.count; i++) {
+        obj.getMatrixAt(i, m4);
+        m4.decompose(p, q, s);
+        // Check center + 4 cardinal perimeter probes
+        const probes = [
+          [p.x, p.z],
+          [p.x + s.x * 0.85, p.z],
+          [p.x - s.x * 0.85, p.z],
+          [p.x, p.z + s.z * 0.85],
+          [p.x, p.z - s.z * 0.85],
+        ];
+        for (const [px, pz] of probes) {
+          const gy = terrY(px, pz);
+          expect(gy).not.toBeNull();
+          expect(p.y).toBeLessThanOrEqual(gy + 0.01);
+        }
+        // Check actual transformed base-skirt vertices around the boulder perimeter
+        for (const vi of baseVertIndices) {
+          tmpV.fromBufferAttribute(gPos, vi).applyMatrix4(m4);
+          const gy = terrY(tmpV.x, tmpV.z);
+          if (gy !== null) {
+            expect(tmpV.y).toBeLessThanOrEqual(gy + 0.01);
+          }
+        }
+        checkedOutcrops++;
+      }
+    });
+
+    expect(checkedOutcrops).toBeGreaterThan(20);
+    expect(checkedMesas).toBeGreaterThanOrEqual(30);
+    expect(checkedTalus).toBeGreaterThanOrEqual(60);
+  });
+
+  it("buries Armco terminal end-cap top edges below terrain and computes finite InstancedMesh bounding spheres", () => {
+    const checkCapFans = (mesh, terrY) => {
+      const pos = mesh.geometry.attributes.position;
+      const idx = mesh.geometry.index.array;
+      const triTouch = new Int32Array(pos.count);
+      for (let i = 0; i < idx.length; i++) triTouch[idx[i]]++;
+      const capCenters = new Set();
+      for (let v = 0; v < pos.count; v++) {
+        if (triTouch[v] >= 12) capCenters.add(v);
+      }
+      let checkedVertices = 0;
+      for (let t = 0; t < idx.length; t += 3) {
+        const a = idx[t], b = idx[t + 1], c = idx[t + 2];
+        const center = capCenters.has(a) ? a : capCenters.has(b) ? b : capCenters.has(c) ? c : -1;
+        if (center < 0) continue;
+        for (const rv of [a, b, c]) {
+          if (rv === center) continue;
+          const x = pos.getX(rv), y = pos.getY(rv), z = pos.getZ(rv);
+          const gy = terrY(x, z);
+          if (gy !== null) {
+            expect(y).toBeLessThanOrEqual(gy);
+            checkedVertices++;
+          }
+        }
+      }
+      return { capCount: capCenters.size, checkedVertices };
+    };
+
+    for (const [_name, relPath] of CIRCUITS) {
+      const track = loadTrack(relPath);
+      const terrY = makeTerrainSampler(track);
+      const ambGroup = buildAmbience(track);
+
+      // 1. Armco terminal end-cap top edges strictly below terrain (<= gy)
+      const armcoMesh = ambGroup.getObjectByName("Armco");
+      expect(armcoMesh).toBeTruthy();
+      const armcoCaps = checkCapFans(armcoMesh, terrY);
+      expect(armcoCaps.capCount).toBeGreaterThan(0);
+      expect(armcoCaps.checkedVertices).toBeGreaterThan(20);
+
+      const perimTermMesh = ambGroup.getObjectByName("Perimeter Armco terminals");
+      if (perimTermMesh) {
+        const perimCaps = checkCapFans(perimTermMesh, terrY);
+        expect(perimCaps.capCount).toBeGreaterThan(0);
+        expect(perimCaps.checkedVertices).toBeGreaterThan(20);
+      }
+
+      // 2. InstancedMesh bounding spheres (canopy, floodlights, and every populated InstancedMesh)
+      let cx = 0, cz = 0;
+      for (const c of track.center) { cx += c[0] / track.S; cz += c[2] / track.S; }
+      let trackRadius = 0;
+      for (const c of track.center) {
+        trackRadius = Math.max(trackRadius, Math.hypot(c[0] - cx, c[2] - cz));
+      }
+
+      const canopyUnion = new THREE.Sphere();
+      let canopyMeshes = 0;
+      ambGroup.traverse((obj) => {
+        if (!obj.isInstancedMesh || obj.count === 0) return;
+        const bs = obj.boundingSphere;
+        expect(bs).not.toBeNull();
+        expect(Number.isFinite(bs.center.x)).toBe(true);
+        expect(Number.isFinite(bs.center.y)).toBe(true);
+        expect(Number.isFinite(bs.center.z)).toBe(true);
+        expect(Number.isFinite(bs.radius) && bs.radius > 0).toBe(true);
+
+        if (obj.name.includes("canopy") || obj.name === "Valley timber") {
+          if (canopyMeshes === 0) canopyUnion.copy(bs);
+          else canopyUnion.union(bs);
+          canopyMeshes++;
+        }
+      });
+
+      expect(canopyMeshes).toBeGreaterThan(0);
+      expect(Number.isFinite(canopyUnion.radius)).toBe(true);
+      expect(canopyUnion.radius).toBeGreaterThanOrEqual(trackRadius * 0.75);
+
+      const floodFaces = ambGroup.getObjectByName("Circuit floodlights");
+      const floodMasts = ambGroup.getObjectByName("Circuit floodlight masts");
+      expect(floodFaces).toBeTruthy();
+      expect(floodMasts).toBeTruthy();
+      expect(floodMasts.castShadow).toBe(true);
+      expect(floodFaces.boundingSphere).not.toBeNull();
+      expect(floodMasts.boundingSphere).not.toBeNull();
+      expect(floodFaces.boundingSphere.radius).toBeGreaterThanOrEqual(trackRadius * 0.5);
+      expect(floodMasts.boundingSphere.radius).toBeGreaterThanOrEqual(trackRadius * 0.5);
+    }
+  });
 });

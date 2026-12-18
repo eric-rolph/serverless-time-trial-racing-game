@@ -54,14 +54,33 @@ describe("CockpitFeel horizon stabilization, neck physics & rack micro-kick", ()
       dtSec: 1 / 60, quat: q, wheels: kerbW, speed: 45, steer: 0.6, latG: 1.4,
       gear: 3, rackNm: 14, headMotion: 1, stableView: false,
     });
-    expect(Math.abs(hit.headY)).toBeGreaterThan(0.001);
-    expect(Math.abs(hit.rollOffset)).toBeGreaterThan(0.0005);
-    expect(Math.abs(hit.headZ)).toBeGreaterThan(0.001);
+    expect(Math.abs(hit.headY)).toBeGreaterThan(0.002);
+    expect(hit.rollOffset).toBeLessThan(-0.004); // left kerb + left turn -> rolls head right (negative rotateZ)
+    expect(Math.abs(hit.headZ)).toBeGreaterThan(0.002);
     expect(hit.lookYaw).toBeGreaterThan(0.003);
-    expect(Math.abs(hit.rackKick)).toBeGreaterThan(0.001);
-    expect(Math.abs(hit.rackKick)).toBeLessThanOrEqual(0.024);
+    expect(Math.abs(hit.rackKick)).toBeGreaterThan(0.005);
+    expect(Math.abs(hit.rackKick)).toBeLessThanOrEqual(0.038);
 
-    // Stable view suppresses look-to-apex while retaining bounded subtle suspension shocks
+    // Verify corrected physical camera rotation signs on a level chassis:
+    // braking (lonG < 0) -> negative rotateX (nods forward/down);
+    // left cornering (latG > 0) -> negative rotateZ (head leans right).
+    feel.reset();
+    feel.step({ dtSec: 1 / 60, quat: q, wheels: w, speed: 45, gear: 3, headMotion: 1, stableView: false });
+    const brakeTurn = feel.step({
+      dtSec: 1 / 60, quat: q, wheels: w, speed: 45, gear: 3,
+      lonG: -2.0, latG: 1.8, headMotion: 1, stableView: false,
+    });
+    expect(brakeTurn.pitchOffset).toBeLessThan(-0.015);
+    expect(brakeTurn.rollOffset).toBeLessThan(-0.015);
+
+    // Deterministic speed-scaled gravel phase advances off-track and resets cleanly
+    feel.reset();
+    feel.step({ dtSec: 1 / 60, quat: q, wheels: w, speed: 30, offTrack: true, headMotion: 1 });
+    expect(feel.gravelPhase).toBeGreaterThan(0);
+    feel.reset();
+    expect(feel.gravelPhase).toBe(0);
+
+    // Stable view suppresses look-to-apex while retaining crisp bounded suspension shocks (0.52 gain)
     feel.reset();
     feel.step({ dtSec: 1 / 60, quat: q, wheels: w, speed: 45, gear: 2, headMotion: 1, stableView: true });
     const stableHit = feel.step({
@@ -69,7 +88,7 @@ describe("CockpitFeel horizon stabilization, neck physics & rack micro-kick", ()
       gear: 3, headMotion: 1, stableView: true,
     });
     expect(stableHit.lookYaw).toBe(0);
-    expect(Math.abs(stableHit.headY)).toBeGreaterThan(0.0003);
+    expect(Math.abs(stableHit.headY)).toBeGreaterThan(0.001);
   });
 
   it("applies horizon roll blend in placeCockpitEye without leaking tilted camera.up", () => {
@@ -123,6 +142,20 @@ describe("GamepadHaptics dual-rumble feedback", () => {
     // Pausing / idling immediately silences the controller
     haptics.update({ pads: [pad], state: hitState, gear: 3, dtSec: 1 / 60, idle: true, nowMs: 200 });
     expect(reset).toHaveBeenCalledOnce();
+
+    // Wet-aware threshold bite starts earlier (-0.09 pulses on wet, stays quiet below dry onset -0.075)
+    calls.length = 0;
+    const wetThreshState = { speed: 40, wheels: flatWheels(0.045) };
+    wetThreshState.wheels[0].slipRatio = -0.095;
+    haptics.update({ pads: [pad], state: wetThreshState, gear: 3, dtSec: 1 / 60, wetness: 0.9, nowMs: 300 });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].weakMagnitude).toBeGreaterThan(0.02);
+
+    calls.length = 0;
+    const mildDryState = { speed: 40, wheels: flatWheels(0.045) };
+    mildDryState.wheels[0].slipRatio = -0.075;
+    haptics.update({ pads: [pad], state: mildDryState, gear: 3, dtSec: 1 / 60, wetness: 0, nowMs: 400 });
+    expect(calls).toHaveLength(0);
   });
 });
 

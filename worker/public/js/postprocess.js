@@ -25,7 +25,7 @@ uniform float uKnee;
 varying vec2 vUv;
 
 vec3 softPrefilter(vec3 c, float threshold, float knee) {
-  c = clamp(c, vec3(0.0), vec3(32.0));
+  c = clamp(c, vec3(0.0), vec3(8.0));
   float br = max(c.r, max(c.g, c.b));
   float soft = clamp(br - threshold + knee, 0.0, 2.0 * knee);
   soft = (soft * soft) / (4.0 * knee + 1e-5);
@@ -100,6 +100,13 @@ void main() {
   gl_FragColor = vec4(max(hi + up * uLowWeight, vec3(0.0)), 1.0);
 }`;
 
+const IGN_GLSL = /* glsl */ `
+// Interleaved Gradient Noise (Jimenez) for triangular-PDF 8-bit de-banding & AO rotation
+float ign(vec2 p) {
+  return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+}
+`;
+
 const DISPLAY_GLSL = /* glsl */ `
 vec3 linearToSRGB(vec3 c) {
   vec3 safe = max(c, vec3(0.0));
@@ -107,13 +114,112 @@ vec3 linearToSRGB(vec3 c) {
   vec3 hi = 1.055 * pow(max(safe, vec3(1e-6)), vec3(1.0 / 2.4)) - 0.055;
   return mix(lo, hi, step(vec3(0.0031308), safe));
 }
+${IGN_GLSL}
+`;
 
-// Interleaved Gradient Noise (Jimenez) for triangular-PDF 8-bit de-banding
-float ign(vec2 p) {
-  return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+// Pass A (Half-Res Horizon Contact AO): 8 IGN-rotated horizon taps reconstructing
+// edge-preserving view-space normal from uDepth; outputs vec4(ao, linearZ, 0, 1).
+const SSAO_FRAG = /* glsl */ `
+uniform highp sampler2D uDepth;
+uniform mat4 uProjectionInverse;
+uniform float uStillPhase;
+varying vec2 vUv;
+${IGN_GLSL}
+float viewDistance(vec2 uv) {
+  float z = textureLod(uDepth, clamp(uv, vec2(0.0005), vec2(0.9995)), 0.0).x * 2.0 - 1.0;
+  return 1.0 / (uProjectionInverse[2][3] * z + uProjectionInverse[3][3]);
 }
 
-`;
+void main() {
+  vec2 sizePx = vec2(textureSize(uDepth, 0));
+  vec2 texel = 1.0 / sizePx;
+  vec2 uv = (floor(vUv * sizePx) + 0.5) * texel;
+  float z = viewDistance(uv);
+  if (z >= 58.0 || z <= 0.0) {
+    gl_FragColor = vec4(1.0, clamp(z, 0.0, 1000.0), 0.0, 1.0);
+    return;
+  }
+
+  vec2 inverseFocal = vec2(uProjectionInverse[0][0], uProjectionInverse[1][1]);
+  vec2 perPixel = 2.0 * inverseFocal * texel;
+  vec3 ray = vec3((uv * 2.0 - 1.0) * inverseFocal + uProjectionInverse[3].xy, -1.0);
+
+  // Pick the shallower depth step before reconstructing the normal so thin
+  // suspension wishbones, wings and pillars never borrow background normals.
+  vec2 x = vec2(texel.x, 0.0), y = vec2(0.0, texel.y);
+  float l = viewDistance(uv - x), r = viewDistance(uv + x);
+  float b = viewDistance(uv - y), t = viewDistance(uv + y);
+  vec2 side = vec2(abs(z - l) < abs(r - z) ? -1.0 : 1.0, abs(z - b) < abs(t - z) ? -1.0 : 1.0);
+  vec2 depth = vec2(side.x < 0.0 ? l : r, side.y < 0.0 ? b : t);
+  vec2 dz = (depth - z) * side;
+  vec3 dx = ray * dz.x + vec3(perPixel.x * depth.x, 0.0, 0.0);
+  vec3 dy = ray * dz.y + vec3(0.0, perPixel.y * depth.y, 0.0);
+  vec3 n = cross(dx, dy);
+  n *= inversesqrt(max(dot(n, n), 1e-21));
+
+  float scale = perPixel.y * z;
+  float radius = clamp(z * 0.078, 0.082, 0.68);
+  float size = clamp(radius / max(scale, 1e-6), 3.0, 34.0);
+  float occlusion = 0.0;
+  float rotAng = ign(gl_FragCoord.xy) * 6.2831853 + uStillPhase;
+  vec2 dir = vec2(cos(rotAng), sin(rotAng));
+  const int TAPS = 8;
+  for (int i = 0; i < TAPS; ++i) {
+    float f = (float(i) + 0.5) / float(TAPS);
+    vec2 offset = round(dir * (1.0 + size * f * f));
+    float tapZ = viewDistance(uv + offset * texel);
+    vec3 v = ray * (tapZ - z) + vec3(offset * perPixel * tapZ, 0.0);
+    float d2 = max(dot(v, v), 1e-7);
+    float above = max(dot(n, v) * inversesqrt(d2) - 0.10, 0.0);
+    float falloff = max(0.0, 1.0 - d2 / (radius * radius));
+    occlusion += above * falloff * falloff;
+    dir = mat2(-0.737369, 0.67549, -0.67549, -0.737369) * dir;
+  }
+  float ao = 1.0 - min(0.66, occlusion * (2.45 / float(TAPS))) * (1.0 - smoothstep(28.0, 58.0, z));
+  gl_FragColor = vec4(clamp(ao, 0.0, 1.0), min(z, 1000.0), 0.0, 1.0);
+}`;
+
+// Pass B & C (Separable 5-Tap Depth-Aware Bilateral Blur): removes half-res
+// horizon stipple across smooth cockpit cowls & car flanks while edge-stopping
+// cleanly across wheels, front wings and halo/pillars (zero silhouette halos).
+const AO_BLUR_FRAG = /* glsl */ `
+uniform highp sampler2D uTex;
+uniform vec2 uDir;
+varying vec2 vUv;
+
+void main() {
+  vec2 center = textureLod(uTex, vUv, 0.0).rg;
+  float centerAO = center.r;
+  float centerZ = center.g;
+  if (centerZ >= 58.0 || centerZ <= 0.0) {
+    gl_FragColor = vec4(1.0, centerZ, 0.0, 1.0);
+    return;
+  }
+  float invSigmaZ = 1.0 / max(0.08, centerZ * 0.045);
+  float sum = centerAO * 0.30;
+  float wSum = 0.30;
+
+  vec2 s;
+  float w;
+
+  s = textureLod(uTex, clamp(vUv - uDir * 2.0, vec2(0.001), vec2(0.999)), 0.0).rg;
+  w = 0.12 * exp(-abs(s.g - centerZ) * invSigmaZ);
+  sum += s.r * w; wSum += w;
+
+  s = textureLod(uTex, clamp(vUv - uDir, vec2(0.001), vec2(0.999)), 0.0).rg;
+  w = 0.23 * exp(-abs(s.g - centerZ) * invSigmaZ);
+  sum += s.r * w; wSum += w;
+
+  s = textureLod(uTex, clamp(vUv + uDir, vec2(0.001), vec2(0.999)), 0.0).rg;
+  w = 0.23 * exp(-abs(s.g - centerZ) * invSigmaZ);
+  sum += s.r * w; wSum += w;
+
+  s = textureLod(uTex, clamp(vUv + uDir * 2.0, vec2(0.001), vec2(0.999)), 0.0).rg;
+  w = 0.12 * exp(-abs(s.g - centerZ) * invSigmaZ);
+  sum += s.r * w; wSum += w;
+
+  gl_FragColor = vec4(clamp(sum / max(wSum, 1e-5), 0.0, 1.0), centerZ, 0.0, 1.0);
+}`;
 
 // Eight subpixel positions, symmetric about the lens axis.
 const STILL_SAMPLES = [[1,-3],[-1,3],[5,1],[-3,-5],[-5,5],[-7,-1],[3,7],[7,-7]];
@@ -134,6 +240,7 @@ void main(){
 const COMPOSITE_FRAG = /* glsl */ `
 uniform sampler2D uScene;
 uniform highp sampler2D uDepth;
+uniform sampler2D uAO;
 uniform mat4 uProjectionInverse;
 uniform vec2 uLens; // focus plane in metres, far blur radius at 900p
 uniform sampler2D uBloom;
@@ -250,54 +357,6 @@ vec3 lensColor(vec3 color, vec2 uv) {
   return accum / max(weights, 1e-5);
 }
 
-float contactLight(vec2 uv) {
-  vec2 sizePx = vec2(textureSize(uDepth,0));
-  vec2 texel = 1.0 / sizePx;
-  // A scaled buffer can map multiple output pixels onto the same depth
-  // texel. Use its actual center to keep contact shadows tied to geometry.
-  if (uRenderScale < .999) uv = (floor(uv*sizePx) + .5)*texel;
-  float z = viewDistance(uv);
-  if (z >= 58.0) return 1.0;
-  vec2 inverseFocal = vec2(uProjectionInverse[0][0],uProjectionInverse[1][1]);
-  vec2 perPixel = 2.0 * inverseFocal * texel;
-  vec3 ray = vec3((uv*2.0 - 1.0)*inverseFocal + uProjectionInverse[3].xy, -1.);
-  // Pick the shallower depth step before reconstructing the normal.
-  // This avoids borrowing a background normal across suspension edges.
-  vec2 x = vec2(texel.x,0), y = vec2(0,texel.y);
-  float l = viewDistance(uv-x), r = viewDistance(uv+x);
-  float b = viewDistance(uv-y), t = viewDistance(uv+y);
-  vec2 side = vec2(abs(z-l) < abs(r-z) ? -1. : 1., abs(z-b) < abs(t-z) ? -1. : 1.);
-  vec2 depth = vec2(side.x < 0. ? l : r, side.y < 0. ? b : t);
-  vec2 dz = (depth-z)*side;
-  vec3 dx = ray * dz.x + vec3(perPixel.x * depth.x, 0., 0.);
-  vec3 dy = ray * dz.y + vec3(0., perPixel.y * depth.y, 0.);
-  vec3 n = cross(dx, dy);
-  n *= inversesqrt(max(dot(n,n),1e-21));
-
-  float scale = perPixel.y * z;
-  float radius = clamp(z * .078, .082, .68);
-  float size = clamp(radius/scale, 3.0, 34.0);
-  float occlusion = 0.0;
-  // Deterministic per-pixel IGN rotation eliminates concentric spiral banding
-  float rotAng = ign(gl_FragCoord.xy) * 6.2831853;
-  vec2 dir = vec2(cos(rotAng), sin(rotAng));
-  int taps = uRenderScale < .9 ? 6 : 12;
-  for (int i = 0; i < 12; ++i) {
-    if (i >= taps) break;
-    float f = (float(i) + .5) / float(taps);
-    vec2 offset = round(dir * (1.0 + size * f*f));
-    float tapZ = viewDistance(uv + offset * texel);
-    vec3 v = ray * (tapZ-z) + vec3(offset*perPixel*tapZ, 0.);
-    float d2 = max(dot(v,v), .0000001);
-    float above = max(dot(n,v) * inversesqrt(d2) - .10, .0);
-    // Smooth bilateral distance falloff prevents dark halos around front wing / tire silhouettes
-    float falloff = max(0.0, 1.0 - d2 / (radius*radius));
-    occlusion += above * falloff * falloff;
-    dir = mat2(-.737369,.67549,-.67549,-.737369) * dir;
-  }
-  return 1.0 - min(.64, occlusion * (2.35 / float(taps))) * (1.0 - smoothstep(28.0,58.0,z));
-}
-
 void main() {
   vec2 centered = vUv - 0.5;
   // Slightly wider horizontal safe zone for wide monitors / apex focus
@@ -347,25 +406,17 @@ void main() {
       }
     }
   }
-  vec3 sceneCol = texture2D(uScene, clamp(sampleUv, vec2(0.001), vec2(0.999))).rgb;
-  if (dropEdge > 0.001) sceneCol *= 1.0 - dropEdge;
-  if (dropSpec > 0.001) sceneCol += vec3(0.28, 0.34, 0.42) * dropSpec;
-  float contactAO = contactLight(vUv);
-  if (uLens.y > 0.0) {
-    float focusKeep = 1.0 - defocus(viewDistance(vUv));
-    sceneCol *= mix(1.0, contactAO, focusKeep);
-    sceneCol = lensColor(sceneCol, vUv);
-  } else {
-    sceneCol *= contactAO;
-  }
+  vec2 baseUv = clamp(sampleUv, vec2(0.001), vec2(0.999));
+  vec3 sceneCol = texture2D(uScene, baseUv).rgb;
   // Reconstruct detail at output resolution with a contrast-limited
-  // cross filter. The neighbourhood bounds prevent bright/dark halos.
+  // cross filter BEFORE visor drops and bilateral contact AO so adaptive
+  // scaling never mixes raw un-occluded neighbors back over contact shadows.
   if (uRenderScale < .999 && uLens.y <= .0) {
     vec2 px = 1./vec2(textureSize(uScene,0));
-    vec3 n = textureLod(uScene,vUv+vec2(0.,px.y),0.).rgb;
-    vec3 s = textureLod(uScene,vUv-vec2(0.,px.y),0.).rgb;
-    vec3 w = textureLod(uScene,vUv-vec2(px.x,0.),0.).rgb;
-    vec3 e = textureLod(uScene,vUv+vec2(px.x,0.),0.).rgb;
+    vec3 n = textureLod(uScene,baseUv+vec2(0.,px.y),0.).rgb;
+    vec3 s = textureLod(uScene,baseUv-vec2(0.,px.y),0.).rgb;
+    vec3 w = textureLod(uScene,baseUv-vec2(px.x,0.),0.).rgb;
+    vec3 e = textureLod(uScene,baseUv+vec2(px.x,0.),0.).rgb;
     vec3 lo = min(min(n,s),min(w,e)), hi = max(max(n,s),max(w,e));
     vec3 detail = sceneCol - .25*(n+s+e+w);
     float gain = min(.52, (1.-uRenderScale)*1.8);
@@ -379,10 +430,25 @@ void main() {
       vec2 gradient = vec2(dot(e-w,Y),dot(n-s,Y));
       vec2 tangent = vec2(-gradient.y,gradient.x);
       tangent *= .58 * inversesqrt(dot(gradient,gradient) + 1e-6);
-      vec3 along = .5 * (textureLod(uScene,vUv + tangent*px,0.).rgb
-                       + textureLod(uScene,vUv - tangent*px,0.).rgb);
+      vec3 along = .5 * (textureLod(uScene,baseUv + tangent*px,0.).rgb
+                       + textureLod(uScene,baseUv - tangent*px,0.).rgb);
       sceneCol = mix(sceneCol,along,.52*edge);
     }
+  }
+  if (dropEdge > 0.001) sceneCol *= 1.0 - dropEdge;
+  if (dropSpec > 0.001) sceneCol += vec3(0.28, 0.34, 0.42) * dropSpec;
+  // Half-res bilateral contact AO with physical luminance protection: shaded crevices
+  // stay rich while direct sun, clearcoat glints, OLED digits & glowing rotors stay crisp.
+  float contactAO = texture2D(uAO, vUv).r;
+  float luma = dot(sceneCol, vec3(0.2126, 0.7152, 0.0722));
+  float aoProtect = 1.0 - smoothstep(0.62, 1.95, luma);
+  float finalAO = mix(1.0, contactAO, aoProtect);
+  if (uLens.y > 0.0) {
+    float focusKeep = 1.0 - defocus(viewDistance(vUv));
+    sceneCol *= mix(1.0, finalAO, focusKeep);
+    sceneCol = lensColor(sceneCol, vUv);
+  } else {
+    sceneCol *= finalAO;
   }
   float rushAmt = speedFactor * edgeMask;
   if (rushAmt > 0.01) {
@@ -518,11 +584,14 @@ export class PostProcessPipeline {
     this._drawSize = new THREE.Vector2(1, 1);
 
     this._sceneRT = null;
+    this._aoRT = null;
+    this._aoBlurRT = null;
     this._mip1 = null;
     this._mip2 = null;
     this._mip3 = null;
     this._up2 = null;
     this._up1 = null;
+    this._stillPhase = 0.0;
 
     if (!this._enabled) return;
 
@@ -572,10 +641,36 @@ export class PostProcessPipeline {
       toneMapped: false,
     });
 
+    this._aoMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uDepth: { value: null },
+        uProjectionInverse: { value: camera.projectionMatrixInverse },
+        uStillPhase: { value: 0.0 },
+      },
+      vertexShader: FULLSCREEN_VERT,
+      fragmentShader: SSAO_FRAG,
+      depthTest: false,
+      depthWrite: false,
+      toneMapped: false,
+    });
+
+    this._aoBlurMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTex: { value: null },
+        uDir: { value: new THREE.Vector2(1 / 640, 0) },
+      },
+      vertexShader: FULLSCREEN_VERT,
+      fragmentShader: AO_BLUR_FRAG,
+      depthTest: false,
+      depthWrite: false,
+      toneMapped: false,
+    });
+
     this._compMat = new THREE.ShaderMaterial({
       uniforms: {
         uScene: { value: null },
         uDepth: { value: null },
+        uAO: { value: null },
         uLens: { value: new THREE.Vector2() },
         uProjectionInverse: { value: camera.projectionMatrixInverse },
         uBloom: { value: null },
@@ -633,6 +728,8 @@ export class PostProcessPipeline {
     const h3 = Math.max(1, h2 >> 1);
 
     this._sceneRT = this._makeRT(pw, ph, { depth: true, samples: this._samples });
+    this._aoRT = this._makeRT(w1, h1);
+    this._aoBlurRT = this._makeRT(w1, h1);
     this._mip1 = this._makeRT(w1, h1);
     this._mip2 = this._makeRT(w2, h2);
     this._mip3 = this._makeRT(w3, h3);
@@ -645,12 +742,14 @@ export class PostProcessPipeline {
   _disposeTargets() {
     this._sceneRT?.depthTexture?.dispose();
     this._sceneRT?.dispose();
+    this._aoRT?.dispose();
+    this._aoBlurRT?.dispose();
     this._mip1?.dispose();
     this._mip2?.dispose();
     this._mip3?.dispose();
     this._up2?.dispose();
     this._up1?.dispose();
-    this._sceneRT = this._mip1 = this._mip2 = this._mip3 = this._up2 = this._up1 = null;
+    this._sceneRT = this._aoRT = this._aoBlurRT = this._mip1 = this._mip2 = this._mip3 = this._up2 = this._up1 = null;
   }
 
   setSize(width, height, pixelRatio = 1) {
@@ -673,6 +772,8 @@ export class PostProcessPipeline {
 
     this._validatedFirstFrame = false;
     this._sceneRT.setSize(pw, ph);
+    this._aoRT.setSize(w1, h1);
+    this._aoBlurRT.setSize(w1, h1);
     this._mip1.setSize(w1, h1);
     this._mip2.setSize(w2, h2);
     this._mip3.setSize(w3, h3);
@@ -736,12 +837,14 @@ export class PostProcessPipeline {
         camera.projectionMatrix.elements[9] += y/(8*height);
         camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
         this._stillMat.uniforms.uWeight.value = 1/(i+1);
+        this._stillPhase = i * 0.78539816;
         if (!this._render(options,this._stillMat)) return false;
       }
       this._resolveMat.uniforms.uImage.value = target.texture;
       this._runFullscreenPass(this._resolveMat,previous);
       return true;
     } finally {
+      this._stillPhase = 0.0;
       this.scale = scale;
       camera.projectionMatrix.copy(projection);
       camera.projectionMatrixInverse.copy(projection).invert();
@@ -814,6 +917,21 @@ export class PostProcessPipeline {
       // Post-processing fullscreen passes do not need buffer clears
       renderer.autoClear = false;
 
+      // 0b. Half-Res Horizon Contact AO + Separable 5-Tap Depth-Aware Bilateral Blur
+      const aoU = this._aoMat.uniforms;
+      aoU.uDepth.value = this._sceneRT.depthTexture;
+      aoU.uStillPhase.value = this._stillPhase;
+      this._runFullscreenPass(this._aoMat, this._aoRT);
+
+      const abU = this._aoBlurMat.uniforms;
+      abU.uTex.value = this._aoRT.texture;
+      abU.uDir.value.set(1 / this._aoRT.width, 0);
+      this._runFullscreenPass(this._aoBlurMat, this._aoBlurRT);
+
+      abU.uTex.value = this._aoBlurRT.texture;
+      abU.uDir.value.set(0, 1 / this._aoRT.height);
+      this._runFullscreenPass(this._aoBlurMat, this._aoRT);
+
       // 1. Bright-pass extract + Karis anti-firefly downsample → mip1 (1/2 res)
       const bU = this._brightMat.uniforms;
       bU.uTex.value = this._sceneRT.texture;
@@ -848,10 +966,11 @@ export class PostProcessPipeline {
       uU.uLowWeight.value = 0.84;
       this._runFullscreenPass(this._upMat, this._up1);
 
-      // 4. Final Composite Pass to Screen (Contact shading + AgX + vignette + dither)
+      // 4. Final Composite Pass to Screen (Luminance-protected Bilateral AO + AgX + vignette + dither)
       const cU = this._compMat.uniforms;
       cU.uScene.value = this._sceneRT.texture;
       cU.uDepth.value = this._sceneRT.depthTexture;
+      cU.uAO.value = this._aoRT.texture;
       cU.uBloom.value = this._up1.texture;
       cU.uExposure.value = exposure;
       cU.uBloomStrength.value = bloomStrength;
@@ -889,12 +1008,14 @@ export class PostProcessPipeline {
   dispose() {
     this._disposeTargets();
     this._fsGeo?.dispose();
+    this._aoMat?.dispose();
+    this._aoBlurMat?.dispose();
     this._brightMat?.dispose();
     this._downMat?.dispose();
     this._upMat?.dispose();
     this._compMat?.dispose();
     this._stillMat?.dispose();
     this._resolveMat?.dispose();
-    this._fsGeo = this._brightMat = this._downMat = this._upMat = this._compMat = this._stillMat = this._resolveMat = null;
+    this._fsGeo = this._aoMat = this._aoBlurMat = this._brightMat = this._downMat = this._upMat = this._compMat = this._stillMat = this._resolveMat = null;
   }
 }
