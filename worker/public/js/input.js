@@ -229,6 +229,8 @@ export class Input {
     this.kFrontTrim = this.kYawTrim = 0;
     this.kPriorRear = this.kPriorFront = 0;
     this.kThrottleDemand = this.kBrakeDemand = 0;
+    this.padSteer = 0;
+    this.padSteerActive = false;
     this.autoPulseBits = this.autoPulseT = this.autoCooldown = 0;
   }
 
@@ -677,6 +679,17 @@ export class Input {
     return Math.min(1, 0.15 + 51 / (speedMps * speedMps + 18));
   }
 
+  /** Speed-sensitive steering authority for standard analog thumbsticks:
+   *  preserves 100% full lock through hairpins and medium corners (<= 108 km/h)
+   *  while smoothly narrowing high-speed authority (C1 continuous) for surgical
+   *  precision at 250 km/h. */
+  padSpeedSteerScale(speedMps) {
+    const v = Math.max(0, finite(speedMps));
+    if (v <= 30) return 1;
+    const dv = v - 30;
+    return 0.38 + 0.62 / (1 + 0.0022 * dv * dv);
+  }
+
   /** Read-only snapshot of live vehicle speed & wheel slip directly from either
    *  the caller's SimStateV1 or wasm linear memory (never flips Sim._stateBufs). */
   readLiveTelemetry(simState = null, out = this._liveOut) {
@@ -872,7 +885,7 @@ export class Input {
 
   /** Latest sample as floats: steer -1..1 (+1 = LEFT, -1 = RIGHT), throttle/brake
    *  0..1, plus the momentary shift buttons (quantize() packs them into flags). */
-  sample(dtSec = 1 / 60, simState = null, tickEndMs = Infinity) {
+  sample(dtSec = 1 / 60, simState = undefined, tickEndMs = Infinity) {
     while (this.pendingKeys?.length && this.pendingKeys[0].at <= tickEndMs) {
       const {code, down} = this.pendingKeys.shift();
       if (down) this.keys.add(code);
@@ -884,6 +897,7 @@ export class Input {
     if (!Number.isFinite(this.kSteer)) this.kSteer = 0;
     if (!Number.isFinite(this.kThrottle)) this.kThrottle = 0;
     if (!Number.isFinite(this.kBrake)) this.kBrake = 0;
+    if (!Number.isFinite(this.padSteer)) this.padSteer = 0;
     const keyboardOnly = this.kbAssist?.keyboardOnly;
     const pads = keyboardOnly ? EMPTY_PADS : this.gamepads();
     this.kFine = false;
@@ -912,6 +926,8 @@ export class Input {
         if (rigActive || (!kbMoving && !this.kbOwned)) {
           if (rigActive) {
             this.kbOwned = false;
+            this.padSteer = 0;
+            this.padSteerActive = false;
             if (rawSteer !== null) {
               this.kSteer = 0;
               this.kCounterEnv = this.kFrontTrim = this.kYawTrim = 0;
@@ -950,13 +966,40 @@ export class Input {
         const ax = finite(std.axes[0]);
         const dz = Math.abs(ax) < d ? 0 : (ax - Math.sign(ax) * d) / (1 - d);
         const rawPad = -dz || 0;
-        const curved = Math.sign(rawPad) * (0.72 * Math.abs(rawPad) + 0.28 * rawPad * rawPad);
-        const padSteer = shapeSteer(curved, s.sensitivity, s.invert);
+        const tel = simState === null ? null : this.readLiveTelemetry(simState);
+        const padSpeed = tel ? Math.max(0, finite(tel.speed)) : 0;
+        const rearSlip = tel ? finite(tel.rearSlip) : 0;
+        const speedNorm = Math.max(0, Math.min(1, (padSpeed - 12) / 58));
+        const mag = Math.abs(rawPad);
+        const lowCurve = 0.72 * mag + 0.28 * mag * mag;
+        const hiCurve = 0.25 * mag + 0.35 * mag * mag + 0.40 * mag * mag * mag;
+        const curved = Math.sign(rawPad) * (lowCurve + (hiCurve - lowCurve) * speedNorm);
+        const rawPadSteer = shapeSteer(curved, s.sensitivity, s.invert);
+        const baseScale = this.padSpeedSteerScale(padSpeed);
+        const counterSteering = rawPadSteer * rearSlip < 0 && Math.abs(rearSlip) > 0.055;
+        let steerScale = baseScale;
+        if (counterSteering) {
+          const slipT = Math.min(1, (Math.abs(rearSlip) - 0.055) / 0.12);
+          const catchFloor = 0.38 + (0.62 - 0.38) * slipT;
+          steerScale = Math.max(baseScale, catchFloor);
+        }
+        const targetPadSteer = rawPadSteer * steerScale;
+        let padSteer = targetPadSteer;
+        if (padSpeed > 6 && this.padSteerActive) {
+          const turningIn = targetPadSteer * this.padSteer >= 0 && Math.abs(targetPadSteer) > Math.abs(this.padSteer);
+          const rate = counterSteering
+            ? 12.5
+            : turningIn
+              ? (6.4 - 2.4 * speedNorm)
+              : (12.0 - 2.0 * speedNorm);
+          padSteer = moveToward(this.padSteer, targetPadSteer, rate * dtSec);
+          if (targetPadSteer === 0 && Math.abs(padSteer) < 0.002) padSteer = 0;
+        }
         const padThrottle = Math.max(0, Math.min(1, finite(std.buttons[7]?.value)));
         const rawPadBrake = Math.max(0, Math.min(1, finite(std.buttons[6]?.value)));
         const padBrake = s.brakeCurve > 1 ? Math.pow(rawPadBrake, s.brakeCurve) : rawPadBrake;
         const padHb = !!(std.buttons[0]?.pressed);
-        const padActive = Math.abs(padSteer) > 0.03 || padThrottle > 0.03 || padBrake > 0.03 || padHb;
+        const padActive = Math.abs(rawPadSteer) > 0.03 || padThrottle > 0.03 || padBrake > 0.03 || padHb;
         if (padActive || (!kbMoving && !this.kbOwned)) {
           if (padActive) {
             this.kbOwned = false;
@@ -964,6 +1007,8 @@ export class Input {
             this.kThrottleDemand = this.kBrakeDemand = 0;
             this.kCounterEnv = this.kFrontTrim = this.kYawTrim = 0;
           }
+          this.padSteer = padSteer;
+          this.padSteerActive = true;
           out.steer = padSteer;
           out.throttle = padThrottle;
           out.brake = padBrake;
@@ -978,6 +1023,8 @@ export class Input {
     if (!sampled) {
       // Keyboard: speed-sensitive progressive steering + optional TC/ABS/stability.
       if (hasKbDrive) this.kbOwned = true;
+      this.padSteer = 0;
+      this.padSteerActive = false;
       const kb = this.sampleKeyboard(dtSec, simState);
       out.steer = kb.steer;
       out.throttle = kb.throttle;

@@ -53,12 +53,12 @@ const COND = {
     head: 0.25, glow: 1.22, pole: 0.42,
   },
   night: {
-    el: 18, az: 245, sunColor: 0x86b0e4, sunInt: 0.09,
-    hemiSky: 0x1a2e52, hemiGround: 0x05080f, hemiInt: 0.13,
+    el: 18, az: 245, sunColor: 0x86b0e4, sunInt: 0.16,
+    hemiSky: 0x1a2e52, hemiGround: 0x0b1220, hemiInt: 0.24,
     skyTop: 0x020610, skyHorizon: 0x162744, skyBottom: 0x101726,
     glowC: 0x4b70aa, haze: 0.14, disc: 0.0,
     cloudCover: 0.26, cirrusCover: 0.30, cloudTint: 0x283d60, cloudShadow: 0x080f1d,
-    stars: 1.0, wetness: 0.0, envInt: 0.24,
+    stars: 1.0, wetness: 0.0, envInt: 0.44,
     fog: 0x040812, fogNear: 92, fogFar: 690,
     exposure: 1.04, bloomStrength: 0.60, bloomThreshold: 0.92,
     head: 1.0, glow: 1.85, pole: 1.0,
@@ -241,6 +241,8 @@ export const WORLD_ATMO = {
   uSunDisc: { value: 1.0 },
   uSunGlowColor: { value: new THREE.Color(0xffbe6c) },
   uFogColor: { value: new THREE.Color(0xdfb28a) },
+  uSkyHorizonColor: { value: new THREE.Color(0xffb878) },
+  uSkyTopColor: { value: new THREE.Color(0x113d7d) },
   uAtmoGroundY: { value: 0.0 },
 };
 
@@ -305,6 +307,8 @@ uniform vec3 uSunDir;
 uniform float uSunDisc;
 uniform vec3 uSunGlowColor;
 uniform vec3 uFogColor;
+uniform vec3 uSkyHorizonColor;
+uniform vec3 uSkyTopColor;
 uniform float uAtmoGroundY;
 float atmoCloudVis(vec3 wp, float strength) {
   float cloudAct = smoothstep(0.06, 0.20, uSunDir.y) * smoothstep(0.05, 0.25, uSunDisc) * smoothstep(0.08, 0.36, uCloudCover);
@@ -411,14 +415,26 @@ ${cascade0Shadow}${cloudLine}
   float atmoDist = length( atmoToFrag );
   vec3 atmoViewDir = atmoToFrag / max( atmoDist, 1e-4 );
   float atmoRelY = max( vAtmoWorldPos.y - uAtmoGroundY, 0.0 );
-  float atmoHeightDecay = exp( -atmoRelY * 0.0085 );
-  float atmoExpHaze = 1.0 - exp( -max( atmoDist - atmoNearStart, 0.0 ) * 0.00072 * atmoHeightDecay );
-  float atmoFog = clamp( max( fogFactor, atmoExpHaze * 0.65 ), 0.0, 1.0 );
-  float atmoSunAlign = max( dot( atmoViewDir, normalize( uSunDir ) ), 0.0 );
-  float atmoMie = pow( atmoSunAlign, 5.0 ) * uSunDisc * 0.28;
-  vec3 atmoHazeCol = mix( fogColor, uSunGlowColor, clamp( atmoMie * 1.45, 0.0, 0.55 ) );
+  // Layered alpine valley mist (low trough pooling) + wide Rayleigh mountain ridge separation
+  float atmoHeightDecay = exp( -atmoRelY * 0.0072 );
+  float atmoValleyDecay = exp( -atmoRelY * 0.024 );
+  float atmoRange = max( atmoDist - atmoNearStart, 0.0 );
+  float atmoExpHaze = 1.0 - exp( -atmoRange * 0.00076 * atmoHeightDecay );
+  float atmoValleyHaze = ( 1.0 - exp( -max( atmoDist - atmoNearStart * 0.78, 0.0 ) * 0.00105 ) ) * atmoValleyDecay;
+  float atmoFog = clamp( max( fogFactor, max( atmoExpHaze * 0.68, atmoValleyHaze * 0.46 ) ), 0.0, 1.0 );
+  vec3 atmoSunN = normalize( uSunDir );
+  float atmoSunAlign = max( dot( atmoViewDir, atmoSunN ), 0.0 );
+  float atmoLowSun = uSunDisc * ( 1.0 - smoothstep( 0.16, 0.70, atmoSunN.y ) );
+  // Cool Rayleigh alpine blue on distant anti-solar ridges, warm Mie golden scatter toward the sun
+  float atmoA2 = atmoSunAlign * atmoSunAlign;
+  float atmoA4 = atmoA2 * atmoA2;
+  float atmoA16 = atmoA4 * atmoA4 * atmoA4 * atmoA4;
+  float atmoMie = ( atmoA4 * sqrt( atmoSunAlign ) * 0.24 + atmoA16 * atmoA2 * 0.18 ) * uSunDisc * ( 0.75 + 0.55 * atmoLowSun );
+  vec3 atmoRayleighCol = mix( fogColor, mix( uSkyHorizonColor, uSkyTopColor, 0.34 ), clamp( 0.24 * ( 1.0 - atmoSunAlign * 0.75 ) * ( 0.25 + 0.75 * uSunDisc ), 0.0, 0.32 ) );
+  vec3 atmoValleyTint = mix( atmoRayleighCol, mix( fogColor, uSkyHorizonColor, 0.42 ), clamp( atmoValleyHaze * 0.65, 0.0, 0.55 ) );
+  vec3 atmoHazeCol = mix( atmoValleyTint, uSunGlowColor, clamp( atmoMie * 1.55, 0.0, 0.62 ) );
   vec3 atmoOut = mix( gl_FragColor.rgb, atmoHazeCol, atmoFog );
-  atmoOut += uSunGlowColor * ( atmoMie * atmoFog * 0.42 );
+  atmoOut += uSunGlowColor * ( atmoMie * atmoFog * ( 0.44 + 0.24 * atmoLowSun ) );
   gl_FragColor.rgb = atmoOut;
 #endif`;
     shader.fragmentShader = shader.fragmentShader.replace("#include <fog_fragment>", aerialFog);
@@ -473,6 +489,10 @@ vec3 throughClouds(vec3 d, vec3 source, float sunCos, float solar) {
   vec3 scale = vec3(.216,.286,.216);
   vec3 towardLight = sunDir * scale;
   float forward = pow(sunCos, 9.0);
+  float s2 = sunCos * sunCos;
+  float s4 = s2 * s2;
+  float s8 = s4 * s4;
+  float silverPeak = s8 * s8 * s8;
   float haze = 1.0 - smoothstep(.018, .235, d.y);
   // Never obscure the luminous disk without also reducing direct lighting.
   threshold += .17 * solar * smoothstep(.955,.999,sunCos);
@@ -490,11 +510,16 @@ vec3 throughClouds(vec3 d, vec3 source, float sunCos, float solar) {
     float local = field(p + towardLight * .091);
     float far = field(p + towardLight * .274);
     float optical = max(.0, local - threshold) * 5.3 + max(.0, far - threshold) * 2.9;
-    float lit = exp(-optical * (1.26 - .96 * clamp(height,0.0,1.0)));
-    float powder = .56 + .44 * (1.0 - exp(-density * 4.0));
-    vec3 indirect = cloudShadow * (.58 + .64 * height);
-    vec3 sunlit = cloudTint * lit * powder * (.58 + .82 * solar + 1.15 * forward * solar);
-    vec3 rim = glowColor * solar * (1.0 - density) * (.55 + 2.1 * forward) * lit;
+    // Dual-lobe multi-scattering Beer-Lambert + crisp backlit silver-lining contrast
+    float primaryLit = exp(-optical * (1.36 - .94 * clamp(height, 0.0, 1.0)));
+    float multiLit = exp(-optical * 0.32) * 0.34;
+    float lit = max(primaryLit, multiLit);
+    float powder = .50 + .50 * (1.0 - exp(-density * 4.6));
+    vec3 indirect = cloudShadow * (.48 + .68 * height);
+    vec3 sunlit = cloudTint * lit * powder * (.56 + .86 * solar + 1.25 * forward * solar);
+    float edgeBand = smoothstep(0.03, 0.34, density) * (1.0 - smoothstep(0.32, 0.88, density));
+    vec3 rimCol = mix(glowColor, vec3(1.0, 0.94, 0.84), 0.35 * silverPeak);
+    vec3 rim = rimCol * solar * (0.45 * (1.0 - density) + edgeBand * 0.85) * (.58 + 2.35 * forward + 3.2 * silverPeak) * lit;
     float absorb = 1.0 - exp(-density * delta * 11.8);
     scatter += (indirect + sunlit + rim) * transmittance * absorb;
     transmittance *= 1.0 - absorb;
@@ -551,10 +576,19 @@ void main() {
   vec3 antiSolar = mix(horizonColor, vec3(.54,.59,.83), twilight * (1.0 - cosPos));
   float ramp = (1.0 - exp(-elev*4.6)) * .97;
   vec3 skyCol = mix(antiSolar, topColor, ramp);
-  // Extra density at the horizon, especially when facing the low sun.
+  // Rayleigh horizon optical airmass + anti-solar Belt of Venus + Henyey-Greenstein Mie scatter
+  float horizBand = exp(-elev * 9.0);
+  vec3 solarHorizon = mix(glowColor, vec3(1.0, 0.62, 0.28), 0.30 * twilight);
   skyCol += antiSolar * (.24 * exp(-elev*12.0));
+  skyCol += solarHorizon * (horizBand * twilight * (0.12 + 0.34 * cosPos * cosPos * sqrt(cosPos)));
+  float venusDelta = (elev - 0.085) * 10.5;
+  float antiCos = max(1.0 - cosPos, 0.0);
+  skyCol += vec3(0.68, 0.46, 0.62) * (exp(-venusDelta * venusDelta) * twilight * antiCos * sqrt(antiCos) * 0.22);
+  float gMie = 0.76;
+  float mieDenom = max(1.0 + gMie * gMie - 2.0 * gMie * cosTheta, 0.04);
+  float miePhase = (1.0 - gMie * gMie) / (12.5663706 * mieDenom * sqrt(mieDenom));
   skyCol += glowColor * glowAmount * (pow(cosPos, 4.0) * .42 + pow(cosPos, 18.0) * .64
-    + pow(cosPos, 110.0) * .88);
+    + pow(cosPos, 110.0) * .88 + min(miePhase, 3.0) * (0.11 + 0.16 * twilight) * (0.35 + 0.65 * discVis));
   if (discVis > 0.0) {
     float discMask = 1.0 - smoothstep(.000026, .000061, sunAngular);
     float corona = exp(-sunAngular * 680.0) * 1.6 + exp(-sunAngular * 115.0) * .6;
@@ -620,11 +654,14 @@ void main() {
     skyCol = throughClouds(d, skyCol, cosPos, discVis);
   }
   // Under a low ceiling suspended droplets soften the base of the clouds.
+  // Directional alpine valley mist warms toward the low sun so distant ridges blend seamlessly.
   float ceiling = 0.;
   #ifndef BAKE_ENV
   ceiling = smoothstep(.55,.94,cloudCover);
   #endif
-  skyCol = mix(fogColor, skyCol, smoothstep(-.02,.15 + .115 * ceiling,d.y));
+  float cosPos2 = cosPos * cosPos;
+  vec3 horizonFog = mix(fogColor, glowColor, clamp(cosPos2 * cosPos2 * discVis * (0.16 + 0.22 * twilight), 0.0, 0.42));
+  skyCol = mix(horizonFog, skyCol, smoothstep(-.02,.15 + .115 * ceiling,d.y));
 
   #ifdef BAKE_ENV
   // At paint and puddle level the lower hemisphere is road and the
@@ -650,8 +687,10 @@ void main() {
 
 // The sky probe works all around the circuit. A stationary showroom or
 // photo captures a high-res 256² local probe of paddock, trees and track.
-// While driving, a compact 128² half-float cubemap renders 1 face per frame
-// (~10 Hz full refresh) so live trackside scenery slides across clearcoat paint.
+// While driving, a 256² half-float cubemap (matching PMREMGenerator's 256²
+// ping-pong targets so targets are reused in-place with zero reallocation)
+// renders 1 face per frame (~10 Hz full refresh) so live trackside scenery
+// slides across clearcoat paint.
 // The capture layer excludes cars, wheels, particles and the ghost, avoiding
 // both self-reflections and sampling the texture being written.
 const PROBE_LAYER = 29;
@@ -702,20 +741,13 @@ class PaintProbe {
   resetLive() {
     this._liveFace = 0;
     this._liveReady = false;
-    if (this.liveFiltered) {
+    if (!this.liveFiltered) {
       this.applyTexture(null);
-      this.liveFiltered.dispose();
-      this.liveFiltered = null;
     }
   }
 
   capture(renderer, scene, sun, sunFar, pmrem, position, envId) {
     if (this.envId === envId && this.origin.distanceToSquared(position) < .01) return;
-    if (this._pmremWasLive && this.filtered) {
-      this.applyTexture(null);
-      this.filtered.dispose();
-      this.filtered = null;
-    }
     this.camera.position.copy(position);
     this.camera.position.y += 1.45;
     this.savedDome.copy(this.dome.position);
@@ -761,17 +793,13 @@ class PaintProbe {
       this._liveFace = 0;
       this._liveReady = false;
       this.applyTexture(null);
-      if (this.liveFiltered) {
-        this.liveFiltered.dispose();
-        this.liveFiltered = null;
-      }
     }
     if (idle && this._liveReady && this.liveOrigin.distanceToSquared(position) < 0.04) {
       this.applyTexture(this.liveFiltered?.texture ?? null);
       return true;
     }
     if (!this.liveCube) {
-      this.liveCube = new THREE.WebGLCubeRenderTarget(128, {
+      this.liveCube = new THREE.WebGLCubeRenderTarget(256, {
         type: THREE.HalfFloatType,
         generateMipmaps: false,
         minFilter: THREE.LinearFilter,
@@ -831,7 +859,11 @@ class PaintProbe {
       renderer.xr.enabled = xr;
       renderer.setRenderTarget(target, prevFace, prevMip);
     }
-    this.applyTexture(this._liveReady ? (this.liveFiltered?.texture ?? null) : null);
+    if (this._liveReady) {
+      this.applyTexture(this.liveFiltered?.texture ?? null);
+    } else if (!this.liveFiltered) {
+      this.applyTexture(null);
+    }
     return this._liveReady;
   }
 
@@ -868,11 +900,11 @@ function bakeCircuitLight(scene, trackMats, sources, strength) {
       for (const source of sources) {
         ray.subVectors(point, source.pos);
         const d2 = ray.lengthSq();
-        if (ray.y >= 0 || d2 >= 44*44) continue;
+        if (ray.y >= 0 || d2 >= 34*34) continue;
         const inv = 1 / Math.sqrt(d2);
-        const beam = THREE.MathUtils.smoothstep(ray.dot(source.normal)*inv, 0.32, 0.90);
-        const falloff = 1 - d2/(44*44);
-        const spill = beam * (-ray.y * inv) * falloff*falloff * 9500 / (90 + d2);
+        const beam = THREE.MathUtils.smoothstep(ray.dot(source.normal)*inv, 0.46, 0.94);
+        const falloff = 1 - d2/(34*34);
+        const spill = beam * (-ray.y * inv) * falloff*falloff * 2100 / (110 + d2);
         r += source.color.r * spill;
         g += source.color.g * spill;
         b += source.color.b * spill;
@@ -886,8 +918,9 @@ function bakeCircuitLight(scene, trackMats, sources, strength) {
 
   for (const mat of receivers) {
     const compile = mat.onBeforeCompile, key = mat.customProgramCacheKey();
+    const diffScale = mat && mat === grassMat ? " * 0.22" : "";
     const specLift = mat === asphaltMat
-      ? "\nfloat pNdv = clamp(abs(dot(normalize(vViewPosition), normal)), 0.0, 1.0);\nreflectedLight.directSpecular += vApexPole * (0.055 + 0.14 * pow(1.0 - pNdv, 3.0)) * (1.15 - roughnessFactor) * (0.75 + 0.50 * clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0));"
+      ? "\nfloat pNdv = clamp(abs(dot(normalize(vViewPosition), normal)), 0.0, 1.0);\nreflectedLight.directSpecular += vApexPole * (0.025 + 0.075 * pow(1.0 - pNdv, 3.0)) * (1.15 - roughnessFactor) * (0.75 + 0.50 * clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0));"
       : "";
     mat.customProgramCacheKey = () => key + "/circuit-spill";
     mat.onBeforeCompile = function(shader, renderer) {
@@ -903,7 +936,7 @@ function bakeCircuitLight(scene, trackMats, sources, strength) {
       shader.fragmentShader = shader.fragmentShader
         .replace("#include <common>", "#include <common>\nvarying vec3 vApexPole;")
         .replace("#include <lights_fragment_end>", `#include <lights_fragment_end>
-          reflectedLight.directDiffuse += vApexPole * material.diffuseColor * RECIPROCAL_PI;${specLift}`);
+          reflectedLight.directDiffuse += vApexPole${diffScale} * material.diffuseColor * RECIPROCAL_PI;${specLift}`);
     };
   }
 }
@@ -1001,19 +1034,21 @@ export class Lighting {
 
     // ---- Upgraded dual wide + focused long-throw motorsport LED headlights
     this.heads = [];
-    // Wide low-beam flood pair (soft wide penumbra eliminates hard V-fan cutoff)
+    // Wide low-beam flood pair (soft full penumbra blends cleanly across the tarmac)
     for (const x of [-0.38, 0.38]) {
-      const s = new THREE.SpotLight(0xfff5e4, 0, 135, 0.74, 0.92, 1.35);
+      const s = new THREE.SpotLight(0xfff5e4, 0, 135, 1.05, 1.0, 1.35);
       s.position.set(x, 0.46, 1.75);
       s.target.position.set(x * 4.8, -0.55, 44);
       car.add(s);
+      s.target.userData.isLightTarget = true;
       car.add(s.target);
       this.heads.push(s);
     }
     // Focused long-throw high-beam center spot (cuts cleanly down long straights)
-    const highBeam = new THREE.SpotLight(0xeef7ff, 0, 260, 0.36, 0.85, 1.08);
+    const highBeam = new THREE.SpotLight(0xeef7ff, 0, 260, 0.52, 1.0, 1.08);
     highBeam.position.set(0, 0.52, 1.88);
     highBeam.target.position.set(0, -0.20, 92);
+    highBeam.target.userData.isLightTarget = true;
     car.add(highBeam);
     car.add(highBeam.target);
     this.heads.push(highBeam);
@@ -1252,6 +1287,62 @@ export class Lighting {
     });
     const halos = new THREE.InstancedMesh(new THREE.PlaneGeometry(16,16), mat, faces.count);
     halos.name = "Floodlight glow";
+
+    // Single InstancedMesh of downward Gaussian volumetric stadium floodlight beams with
+    // soft atmospheric scatter. Permanently visible = true so boot prewarm compiles once
+    // and night/day transitions modulate opacity only.
+    const coneGeo = new THREE.CylinderGeometry(0.35, 7.2, 22.0, 20, 1, true);
+    coneGeo.translate(0, -11.0, 0);
+    const coneMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.FrontSide,
+      fog: false,
+    });
+    coneMat.customProgramCacheKey = () => "ApexFloodlightCone2026_v1";
+    coneMat.onBeforeCompile = (shader) => {
+      shader.vertexShader = shader.vertexShader
+        .replace("#include <common>", `#include <common>
+          varying vec3 vConeN;
+          varying vec3 vConeV;
+          varying float vConeH;
+          varying float vConeDist;`)
+        .replace("#include <project_vertex>", `#include <project_vertex>
+          vec3 coneObjN = normal;
+          #ifdef USE_INSTANCING
+            coneObjN = mat3(instanceMatrix) * coneObjN;
+          #endif
+          vConeN = normalize(mat3(modelViewMatrix) * coneObjN);
+          vConeV = -mvPosition.xyz;
+          vConeH = uv.y;
+          vConeDist = -mvPosition.z;`);
+      shader.fragmentShader = shader.fragmentShader
+        .replace("#include <common>", `#include <common>
+          varying vec3 vConeN;
+          varying vec3 vConeV;
+          varying float vConeH;
+          varying float vConeDist;`)
+        .replace("#include <opaque_fragment>", `
+          float coneNdv = abs(dot(normalize(vConeN), normalize(vConeV)));
+          float coneEdge = pow(max(0.0, coneNdv), 3.6);
+          float coneLen = pow(clamp(vConeH, 0.0, 1.0), 2.5) * (1.0 - smoothstep(0.93, 1.0, vConeH));
+          float coneFar = 1.0 - smoothstep(180.0, 560.0, vConeDist);
+          diffuseColor.a *= coneEdge * coneLen * coneFar;
+          #include <opaque_fragment>`);
+    };
+    const floodCones = new THREE.InstancedMesh(coneGeo, coneMat, faces.count);
+    floodCones.name = "Floodlight cones";
+    floodCones.visible = true;
+
+    const coneDown = new THREE.Vector3(0, -1, 0);
+    const beamDir = new THREE.Vector3();
+    const coneQuat = new THREE.Quaternion();
+    const coneScale = new THREE.Vector3(1, 1, 1);
+    const coneM = new THREE.Matrix4();
+
     for (let i = 0; i < faces.count; ++i) {
       faces.getMatrixAt(i,m);
       m.premultiply(faces.matrixWorld);
@@ -1263,12 +1354,23 @@ export class Lighting {
       this._poleLampPos.push({pos, color, normal, distance:Infinity});
       halos.setMatrixAt(i, m.setPosition(pos));
       halos.setColorAt(i,color);
+
+      beamDir.copy(normal).addScaledVector(coneDown, 0.85).normalize();
+      coneQuat.setFromUnitVectors(coneDown, beamDir);
+      coneM.compose(pos, coneQuat, coneScale);
+      floodCones.setMatrixAt(i, coneM);
+      floodCones.setColorAt(i, color);
     }
+    floodCones.instanceMatrix.needsUpdate = true;
+    if (floodCones.instanceColor) floodCones.instanceColor.needsUpdate = true;
+    floodCones.computeBoundingSphere();
+
     bakeCircuitLight(this.scene, this.trackMats, this._poleLampPos, mat.uniforms.strength);
     this.halos = halos;
-    this.scene.add(halos);
+    this.floodCones = floodCones;
+    this.scene.add(halos, floodCones);
     for (let k = 0; k < Math.min(2, faces.count); k++) {
-      const lamp = new THREE.PointLight(0xffffff, 0, 75, 1.65);
+      const lamp = new THREE.PointLight(0xffffff, 0, 34, 2.05);
       this.scene.add(lamp);
       this._poleLights.push(lamp);
     }
@@ -1279,9 +1381,9 @@ export class Lighting {
     this.poleHeadMat.emissiveIntensity = brightness * 6.8;
     this.halos.material.uniforms.strength.value = brightness;
     this.halos.visible = brightness > .02;
-    // An intensity of zero alone still keeps point lights in every shader.
-    // Keep a constant count while driving through individual pools of light.
-    for (const lamp of this._poleLights) lamp.visible = this.halos.visible;
+    if (this.floodCones) this.floodCones.material.opacity = brightness * 0.055;
+    // Keep all pooled PointLights permanently visible (constant NUM_POINT_LIGHTS
+    // prevents WebGL shader recompiles when cycling conditions); modulate intensity only.
     if (!this.halos.visible) {
       for (const lamp of this._poleLights) lamp.intensity = 0;
       return;
@@ -1304,9 +1406,9 @@ export class Lighting {
       lamp.position.copy(source.pos);
       lamp.color.copy(source.color);
       const d = source.distance;
-      const range = 1 - THREE.MathUtils.smoothstep(d, 23, 56);
+      const range = 1 - THREE.MathUtils.smoothstep(d, 16, 36);
       const swap = third ? THREE.MathUtils.smoothstep(third.distance - d, 0, 12) : 1;
-      lamp.intensity = 950 * brightness * (1.0 - 0.35 * this.wetness) * range * swap;
+      lamp.intensity = 175 * brightness * (1.0 - 0.35 * this.wetness) * range * swap;
     }
   }
 
@@ -1383,7 +1485,7 @@ export class Lighting {
       if (this._wasParked) {
         this._wasParked = false;
         this._probe?.resetLive();
-        this._probe?.apply(false);
+        if (!this._probe?.liveFiltered) this._probe?.apply(false);
       }
       if (!this.renderer || typeof this.renderer.render !== "function") {
         this._probe?.apply(false);
@@ -1602,6 +1704,8 @@ export class Lighting {
     WORLD_ATMO.uSunDisc.value = disc;
     WORLD_ATMO.uSunGlowColor.value.copy(U.glowColor.value);
     WORLD_ATMO.uFogColor.value.copy(this._cFog);
+    WORLD_ATMO.uSkyHorizonColor.value.copy(U.horizonColor.value);
+    WORLD_ATMO.uSkyTopColor.value.copy(U.topColor.value);
     WORLD_ATMO.uAtmoGroundY.value = this._groundY ?? 0;
 
     this._syncEnvMap(envId, isAuto);
@@ -1637,15 +1741,16 @@ export class Lighting {
     }
 
     // ---- Car headlights (dual wide + focused high-beam) & car.js headlight hook
+    // Keep all 3 SpotLights permanently visible (constant NUM_SPOT_LIGHTS = zero
+    // shader recompiles when toggling night/wet/day); modulate intensity only.
     const headLevel = this._f("head");
     this.car?.userData?.setHeadlights?.(headLevel);
-    for (const lamp of this.heads) lamp.visible = headLevel > .02;
     if (this.heads.length >= 3) {
-      this.heads[0].intensity = headLevel * 155; // wide left low-beam
-      this.heads[1].intensity = headLevel * 155; // wide right low-beam
-      this.heads[2].intensity = headLevel * 340; // focused center high-beam
+      this.heads[0].intensity = headLevel * 95; // wide left low-beam
+      this.heads[1].intensity = headLevel * 95; // wide right low-beam
+      this.heads[2].intensity = headLevel * 195; // focused center high-beam
     } else {
-      for (let i = 0; i < this.heads.length; i++) this.heads[i].intensity = headLevel * 155;
+      for (let i = 0; i < this.heads.length; i++) this.heads[i].intensity = headLevel * 95;
     }
 
     // ---- Emissive gantry / trackside glow materials

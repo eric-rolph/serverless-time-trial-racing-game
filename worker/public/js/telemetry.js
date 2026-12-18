@@ -67,7 +67,7 @@ export class RackTrace {
   // would hide exactly the short impulses the 400 Hz trace is for.
   plot(canvas) {
     const {width, height} = canvas;
-    const ctx = canvas.getContext("2d");
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
     const mid = height / 2;
     const count = Math.min(this.length, 5 * TICK_RATE);
     const first = this.length-count;
@@ -111,7 +111,9 @@ export class RackTrace {
 export class TelemetryHUD {
   constructor(canvas) {
     this.canvas = canvas;
-    this.ctx = canvas ? canvas.getContext("2d") : null;
+    // Keep live 2D telemetry overlays on CPU Skia rasterization so toggling HUD
+    // overlays mid-lap never stalls CrGpuMain on Dawn 2D shader compilation.
+    this.ctx = canvas ? canvas.getContext("2d", { willReadFrequently: true }) : null;
     this.w = 310;
     this.h = 112;
     this.ctx?.setTransform(canvas.width / this.w, 0, 0, canvas.height / this.h, 0, 0);
@@ -311,7 +313,7 @@ export class TelemetryHUD {
     if (this.contactFrame === tick && this.contactSource === sim) return;
     this.contactFrame = tick;
     this.contactSource = sim;
-    const c = canvas.getContext("2d");
+    const c = canvas.getContext("2d", { willReadFrequently: true });
     c.setTransform(2,0,0,2,0,0);
     c.clearRect(0,0,212,124);
     c.textAlign = "left";

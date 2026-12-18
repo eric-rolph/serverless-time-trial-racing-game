@@ -441,3 +441,124 @@ describe("hid-input WebHID trust guards", () => {
     expect(hid.readReportBit({ id: "WebHID Fanatec DD", reportId: 1, byte: 0, bit: 0 })).toBe(true);
   });
 });
+
+describe("standard gamepad speed-sensitive scaling, asymmetric slew, and counter-steer catch", () => {
+  const makePad = (ax0 = 0) => ({
+    id: "Xbox Wireless Controller",
+    index: 0,
+    connected: true,
+    mapping: "standard",
+    timestamp: 1000,
+    axes: [ax0, 0, 0, 0],
+    buttons: Array.from({ length: 8 }, () => ({ pressed: false, value: 0 })),
+  });
+
+  const makeState = (speed, rearSlip = 0) => ({
+    speed,
+    wheels: [
+      { steer: 0, slipAngle: 0, slipRatio: 0, compression: 0.05 },
+      { steer: 0, slipAngle: 0, slipRatio: 0, compression: 0.05 },
+      { steer: 0, slipAngle: rearSlip, slipRatio: 0, compression: 0.05 },
+      { steer: 0, slipAngle: rearSlip, slipRatio: 0, compression: 0.05 },
+    ],
+  });
+
+  it("keeps padSpeedSteerScale monotonic above 30 m/s with an asymptotic 0.38 floor", () => {
+    const input = new Input();
+    expect(input.padSpeedSteerScale(NaN)).toBe(1);
+    expect(input.padSpeedSteerScale(-10)).toBe(1);
+    expect(input.padSpeedSteerScale(0)).toBe(1);
+    expect(input.padSpeedSteerScale(30)).toBe(1);
+
+    const speeds = [30, 35, 45, 55, 70, 90, 140, 300];
+    let prev = Infinity;
+    for (const v of speeds) {
+      const s = input.padSpeedSteerScale(v);
+      expect(s).toBeLessThanOrEqual(prev);
+      if (v > 30) expect(s).toBeLessThan(prev);
+      expect(s).toBeGreaterThan(0.38);
+      prev = s;
+    }
+    expect(input.padSpeedSteerScale(1000)).toBeCloseTo(0.38, 2);
+  });
+
+  it("damps partial thumbstick deflection more strongly at high speed than low speed", () => {
+    const pad = makePad(-0.5);
+    pads.push(pad);
+
+    const lowInput = new Input();
+    const lowSteer = lowInput.sample(1 / 60, makeState(10)).steer;
+
+    const hiInput = new Input();
+    const hiSteer = hiInput.sample(1 / 60, makeState(70)).steer;
+
+    expect(lowSteer).toBeGreaterThan(0.35);
+    expect(hiSteer).toBeGreaterThan(0.05);
+    expect(hiSteer).toBeLessThan(lowSteer * 0.5);
+
+    // Passing simState = null explicitly (Setup calibration) returns full 100% raw travel
+    pad.axes[0] = -1;
+    expect(hiInput.sample(1 / 60, null).steer).toBeCloseTo(1, 5);
+  });
+
+  it("rate-limits turn-in more gently than unwinding back to center at speed", () => {
+    const pad = makePad(0);
+    pads.push(pad);
+    const input = new Input();
+    const st = makeState(55);
+    const dt = 1 / 60;
+
+    // Prime padSteerActive at center
+    expect(input.sample(dt, st).steer).toBe(0);
+
+    // Turning IN from 0 -> full left (axes[0] = -1): slews at slow turn-in rate
+    pad.axes[0] = -1;
+    const afterTurnIn = input.sample(dt, st).steer;
+    const turnInRate = Math.abs(afterTurnIn) / dt;
+    expect(turnInRate).toBeGreaterThan(3.5);
+    expect(turnInRate).toBeLessThan(5.8);
+
+    // Let steering settle at steady left deflection, then UNWIND back to center
+    for (let i = 0; i < 60; i++) input.sample(dt, st);
+    const settled = input.padSteer;
+    expect(settled).toBeGreaterThan(0.5);
+
+    pad.axes[0] = 0;
+    const afterUnwind = input.sample(dt, st).steer;
+    const unwindRate = Math.abs(settled - afterUnwind) / dt;
+    expect(unwindRate).toBeGreaterThan(turnInRate * 1.8);
+    expect(unwindRate).toBeGreaterThan(9.5);
+  });
+
+  it("boosts catch slew rate to 12.5/s and relaxes high-speed floor up to 0.62 when counter-steering opposing rearSlip", () => {
+    const dt = 1 / 60;
+
+    // Baseline at 75 m/s with zero rearSlip: turning right (axes[0] = +1 -> steer < 0)
+    const padNormal = makePad(0);
+    pads.push(padNormal);
+    const normal = new Input();
+    normal.sample(dt, makeState(75, 0)); // prime padSteerActive
+    padNormal.axes[0] = 1;
+    const normalStep = normal.sample(dt, makeState(75, 0)).steer;
+    const normalRate = Math.abs(normalStep) / dt;
+    for (let i = 0; i < 60; i++) normal.sample(dt, makeState(75, 0));
+    const normalMax = Math.abs(normal.sample(dt, makeState(75, 0)).steer);
+
+    // Active counter-steer at 75 m/s: tail sliding right (rearSlip = +0.18 > 0.055),
+    // driver steers right (axes[0] = +1 -> rawPadSteer = -1, rawPadSteer * rearSlip < 0)
+    const catchInp = new Input();
+    padNormal.axes[0] = 0;
+    catchInp.sample(dt, makeState(75, 0.18)); // prime padSteerActive at 0
+    padNormal.axes[0] = 1;
+    const catchStep = catchInp.sample(dt, makeState(75, 0.18)).steer;
+    const catchRate = Math.abs(catchStep) / dt;
+    expect(catchRate).toBeCloseTo(12.5, 1);
+    expect(catchRate).toBeGreaterThan(normalRate * 2.5);
+
+    for (let i = 0; i < 60; i++) catchInp.sample(dt, makeState(75, 0.18));
+    const catchMax = Math.abs(catchInp.sample(dt, makeState(75, 0.18)).steer);
+    expect(normalMax).toBeLessThan(0.55);
+    expect(catchMax).toBeCloseTo(0.62, 2);
+    expect(catchMax).toBeGreaterThan(normalMax + 0.08);
+  });
+});

@@ -5,6 +5,7 @@
 //   WebGL2 RGBA16F MSAA (4x) → WebGL2 RGBA16F (0x) → direct renderer.render().
 // Zero per-frame allocations inside render().
 import * as THREE from "../vendor/three.module.js";
+import { WORLD_ATMO } from "./lighting.js";
 
 const FULLSCREEN_VERT = /* glsl */ `
 varying vec2 vUv;
@@ -117,11 +118,16 @@ vec3 linearToSRGB(vec3 c) {
 ${IGN_GLSL}
 `;
 
-// Pass A (Half-Res Horizon Contact AO): 8 IGN-rotated horizon taps reconstructing
-// edge-preserving view-space normal from uDepth; outputs vec4(ao, linearZ, 0, 1).
+// Pass A (Half-Res Horizon Contact AO + Sun Micro-Contact Shadows):
+// 8 IGN-rotated horizon taps reconstructing edge-preserving view-space normal from uDepth,
+// plus 4 short view-space sun-ray steps (0.08m → 0.55m) for crisp tire/wing/kerb contact shadows.
+// Outputs vec4(ao, linearZ, contactShadow, 1).
 const SSAO_FRAG = /* glsl */ `
 uniform highp sampler2D uDepth;
+uniform mat4 uProjection;
 uniform mat4 uProjectionInverse;
+uniform vec3 uSunDirView;
+uniform float uSunContactStrength;
 uniform float uStillPhase;
 varying vec2 vUv;
 ${IGN_GLSL}
@@ -136,7 +142,7 @@ void main() {
   vec2 uv = (floor(vUv * sizePx) + 0.5) * texel;
   float z = viewDistance(uv);
   if (z >= 58.0 || z <= 0.0) {
-    gl_FragColor = vec4(1.0, clamp(z, 0.0, 1000.0), 0.0, 1.0);
+    gl_FragColor = vec4(1.0, clamp(z, 0.0, 1000.0), 1.0, 1.0);
     return;
   }
 
@@ -176,49 +182,135 @@ void main() {
     dir = mat2(-0.737369, 0.67549, -0.67549, -0.737369) * dir;
   }
   float ao = 1.0 - min(0.66, occlusion * (2.45 / float(TAPS))) * (1.0 - smoothstep(28.0, 58.0, z));
-  gl_FragColor = vec4(clamp(ao, 0.0, 1.0), min(z, 1000.0), 0.0, 1.0);
+
+  // Screen-space sun micro-contact shadow: 4 short depth steps (0.08m → 0.55m) toward sun
+  float contactShadow = 1.0;
+  float ndl = dot(n, uSunDirView);
+  if (uSunContactStrength > 0.01 && z < 42.0 && ndl > 0.04) {
+    vec3 viewPos = ray * z;
+    vec3 marchOrigin = viewPos + n * (0.014 + z * 0.0022);
+    float cJit = ign(gl_FragCoord.xy + vec2(29.3 + uStillPhase * 11.1, 17.7 + uStillPhase * 19.3));
+    float thickness = 0.09 + z * 0.014;
+    float maxOcc = 0.0;
+    for (int s = 0; s < 4; ++s) {
+      float frac = (float(s) + 0.35 + 0.55 * cJit) * 0.25;
+      float stepDist = mix(0.08, 0.55, frac);
+      vec3 samplePos = marchOrigin + uSunDirView * stepDist;
+      vec4 clip = uProjection * vec4(samplePos, 1.0);
+      if (clip.w <= 0.05) continue;
+      vec2 suv = (clip.xy / clip.w) * 0.5 + 0.5;
+      if (suv.x <= 0.002 || suv.x >= 0.998 || suv.y <= 0.002 || suv.y >= 0.998) continue;
+      float sampleDepth = -samplePos.z;
+      float sceneDepth = viewDistance(suv);
+      float delta = sampleDepth - sceneDepth;
+      if (delta > 0.012 && delta < thickness) {
+        float hit = smoothstep(0.012, 0.045, delta) * (1.0 - smoothstep(thickness * 0.45, thickness, delta));
+        float distAtten = 1.0 - 0.35 * frac;
+        maxOcc = max(maxOcc, hit * distAtten);
+      }
+    }
+    float rangeFade = 1.0 - smoothstep(22.0, 42.0, z);
+    float faceFade = smoothstep(0.04, 0.20, ndl);
+    contactShadow = 1.0 - 0.45 * maxOcc * rangeFade * faceFade * uSunContactStrength;
+  }
+
+  gl_FragColor = vec4(clamp(ao, 0.0, 1.0), min(z, 1000.0), clamp(contactShadow, 0.55, 1.0), 1.0);
 }`;
 
 // Pass B & C (Separable 5-Tap Depth-Aware Bilateral Blur): removes half-res
-// horizon stipple across smooth cockpit cowls & car flanks while edge-stopping
-// cleanly across wheels, front wings and halo/pillars (zero silhouette halos).
+// horizon stipple and contact-shadow dither across smooth cockpit cowls & car flanks
+// while edge-stopping cleanly across wheels, front wings and halo/pillars (zero silhouette halos).
 const AO_BLUR_FRAG = /* glsl */ `
 uniform highp sampler2D uTex;
 uniform vec2 uDir;
 varying vec2 vUv;
 
 void main() {
-  vec2 center = textureLod(uTex, vUv, 0.0).rg;
+  vec3 center = textureLod(uTex, vUv, 0.0).rgb;
   float centerAO = center.r;
   float centerZ = center.g;
+  float centerCS = center.b;
   if (centerZ >= 58.0 || centerZ <= 0.0) {
-    gl_FragColor = vec4(1.0, centerZ, 0.0, 1.0);
+    gl_FragColor = vec4(1.0, centerZ, 1.0, 1.0);
     return;
   }
   float invSigmaZ = 1.0 / max(0.08, centerZ * 0.045);
-  float sum = centerAO * 0.30;
+  vec2 sum = vec2(centerAO, centerCS) * 0.30;
   float wSum = 0.30;
 
-  vec2 s;
+  vec3 s;
   float w;
 
-  s = textureLod(uTex, clamp(vUv - uDir * 2.0, vec2(0.001), vec2(0.999)), 0.0).rg;
+  s = textureLod(uTex, clamp(vUv - uDir * 2.0, vec2(0.001), vec2(0.999)), 0.0).rgb;
   w = 0.12 * exp(-abs(s.g - centerZ) * invSigmaZ);
-  sum += s.r * w; wSum += w;
+  sum += s.rb * w; wSum += w;
 
-  s = textureLod(uTex, clamp(vUv - uDir, vec2(0.001), vec2(0.999)), 0.0).rg;
+  s = textureLod(uTex, clamp(vUv - uDir, vec2(0.001), vec2(0.999)), 0.0).rgb;
   w = 0.23 * exp(-abs(s.g - centerZ) * invSigmaZ);
-  sum += s.r * w; wSum += w;
+  sum += s.rb * w; wSum += w;
 
-  s = textureLod(uTex, clamp(vUv + uDir, vec2(0.001), vec2(0.999)), 0.0).rg;
+  s = textureLod(uTex, clamp(vUv + uDir, vec2(0.001), vec2(0.999)), 0.0).rgb;
   w = 0.23 * exp(-abs(s.g - centerZ) * invSigmaZ);
-  sum += s.r * w; wSum += w;
+  sum += s.rb * w; wSum += w;
 
-  s = textureLod(uTex, clamp(vUv + uDir * 2.0, vec2(0.001), vec2(0.999)), 0.0).rg;
+  s = textureLod(uTex, clamp(vUv + uDir * 2.0, vec2(0.001), vec2(0.999)), 0.0).rgb;
   w = 0.12 * exp(-abs(s.g - centerZ) * invSigmaZ);
-  sum += s.r * w; wSum += w;
+  sum += s.rb * w; wSum += w;
 
-  gl_FragColor = vec4(clamp(sum / max(wSum, 1e-5), 0.0, 1.0), centerZ, 0.0, 1.0);
+  vec2 outRB = clamp(sum / max(wSum, 1e-5), vec2(0.0), vec2(1.0));
+  gl_FragColor = vec4(outRB.x, centerZ, outRB.y, 1.0);
+}`;
+
+// Quarter-Res Volumetric Crepuscular Sun Shafts (God-Rays):
+// 10 IGN-jittered radial taps toward projected uSunUv testing sky visibility (depth >= 0.9998).
+const SHAFTS_FRAG = /* glsl */ `
+uniform highp sampler2D uDepth;
+uniform sampler2D uScene;
+uniform vec2 uSunUv;
+uniform vec3 uSunColor;
+uniform float uShaftStrength;
+uniform float uStillPhase;
+varying vec2 vUv;
+${IGN_GLSL}
+
+void main() {
+  if (uShaftStrength <= 0.001) {
+    gl_FragColor = vec4(0.0);
+    return;
+  }
+  vec2 toSun = uSunUv - vUv;
+  float dist = length(toSun);
+  float radialFalloff = exp(-dist * 2.15) * (0.45 + 0.55 * smoothstep(1.35, 0.0, dist));
+  if (radialFalloff <= 0.004) {
+    gl_FragColor = vec4(0.0);
+    return;
+  }
+  vec2 delta = toSun * (min(dist, 0.72) / max(dist, 1e-4));
+  float jitter = ign(gl_FragCoord.xy + vec2(uStillPhase * 17.3, uStillPhase * 31.1));
+  const int SAMPLES = 10;
+  vec2 stepUv = delta * (0.90 / float(SAMPLES));
+  vec2 sampleUv = vUv + stepUv * jitter;
+  float decay = 1.0;
+  float accum = 0.0;
+  float weightSum = 0.0;
+  for (int i = 0; i < SAMPLES; ++i) {
+    vec2 suv = clamp(sampleUv, vec2(0.001), vec2(0.999));
+    float d = textureLod(uDepth, suv, 0.0).x;
+    float skyOpen = step(0.9998, d);
+    if (skyOpen > 0.5) {
+      vec3 skySample = textureLod(uScene, suv, 0.0).rgb;
+      float skyLum = clamp(dot(skySample, vec3(0.2126, 0.7152, 0.0722)), 0.0, 2.5);
+      accum += decay * (0.35 + 0.65 * clamp(skyLum * 0.55, 0.0, 1.0));
+    }
+    weightSum += decay;
+    decay *= 0.87;
+    sampleUv += stepUv;
+  }
+  float shaft = (accum / max(weightSum, 1e-4)) * radialFalloff * uShaftStrength;
+  float centerDepth = textureLod(uDepth, vUv, 0.0).x;
+  float fgLift = mix(1.0, 0.62, step(0.9998, centerDepth));
+  vec3 warmTint = mix(uSunColor, vec3(1.0, 0.92, 0.78), 0.25);
+  gl_FragColor = vec4(warmTint * (shaft * fgLift * 0.42), 1.0);
 }`;
 
 // Eight subpixel positions, symmetric about the lens axis.
@@ -242,8 +334,16 @@ uniform sampler2D uScene;
 uniform highp sampler2D uDepth;
 uniform sampler2D uAO;
 uniform mat4 uProjectionInverse;
+uniform mat4 uViewProjInv;
+uniform mat4 uPrevViewProj;
 uniform vec2 uLens; // focus plane in metres, far blur radius at 900p
+uniform float uFocusDistance;
 uniform sampler2D uBloom;
+uniform sampler2D uShafts;
+uniform float uShaftStrength;
+uniform vec2 uSunUv;
+uniform vec3 uSunColor;
+uniform float uVisorSun;
 uniform float uExposure;
 uniform float uBloomStrength;
 uniform float uSpeedNorm;
@@ -357,6 +457,22 @@ vec3 lensColor(vec3 color, vec2 uv) {
   return accum / max(weights, 1e-5);
 }
 
+// Hero car & cockpit foreground protection mask for 3D velocity motion blur:
+// uses a wide, derivative-smooth gradient so the hero car / T-Cam / cockpit stays
+// 100% razor-sharp with ZERO visible oval halo or horizontal depth seam on asphalt.
+float motionBgMask(float linDepth, vec2 uv) {
+  float carDist = uFocusDistance > 0.5 ? uFocusDistance : 6.0;
+  if (uCockpit > 0.5 || carDist < 2.6) {
+    return smoothstep(2.95, 9.5, linDepth);
+  }
+  vec2 fromCar = uv - vec2(0.5, 0.34);
+  float radRamp = smoothstep(0.15, 0.68, length(fromCar * vec2(1.12, 1.32)));
+  float smoothField = radRamp * sqrt(radRamp);
+  float tightCar = (1.0 - smoothstep(1.9, 3.8, abs(linDepth - carDist)))
+                 * (1.0 - smoothstep(0.12, 0.24, length(fromCar * vec2(1.75, 1.85))));
+  return smoothField * (1.0 - tightCar) * smoothstep(0.85, 1.60, linDepth);
+}
+
 void main() {
   vec2 centered = vUv - 0.5;
   // Slightly wider horizontal safe zone for wide monitors / apex focus
@@ -365,42 +481,115 @@ void main() {
 
   // Strictly zero below ~110 km/h (speedNorm ~0.40), smooth ramp toward 250+ km/h
   float speedFactor = smoothstep(0.40, 1.0, clamp(uSpeedNorm, 0.0, 1.0));
-  // Strict apex-protection mask: center 26% radius stays 100% untouched
-  float edgeMask = smoothstep(0.075, 0.44, r2);
 
   // Preserve full green/red/blue alignment for braking points and cockpit
-  // instruments. Limit peripheral softness to two physical pixels.
+  // instruments. Apply subtle polycarbonate visor edge curvature strictly outside
+  // the central sightline when driving in cockpit view.
   vec2 sampleUv = vUv;
-  // Subtle peripheral wet-weather visor micro-beads (cockpit camera only, strictly outside central sightline)
+  if (uCockpit > 0.5 && uLens.y <= 0.0) {
+    float curveMask = smoothstep(0.24, 0.85, r2);
+    float curveAmt = (0.008 + 0.006 * uVisorSun) * curveMask;
+    sampleUv += centered * (r2 * curveAmt);
+  }
+  // Wet-weather crystal-clear refractive polycarbonate visor beads & radial aero streaks
+  // (cockpit camera only; preserves central apex sightline and masks out lower tub/arms/wheel)
   float dropSpec = 0.0;
   float dropEdge = 0.0;
-  if (uCockpit > 0.5 && uWetness > 0.30 && uLens.y <= 0.0 && r2 > 0.16) {
-    float dropRim = smoothstep(0.16, 0.54, r2) * smoothstep(0.30, 0.85, uWetness);
+  float dropCaustic = 0.0;
+  if (uCockpit > 0.5 && uWetness > 0.25 && uLens.y <= 0.0 && r2 > 0.11) {
+    float dropRim = smoothstep(0.11, 0.38, r2) * smoothstep(0.25, 0.75, uWetness);
+    float visorWin = smoothstep(0.18, 0.44, vUv.y + abs(centered.x) * 0.22);
+    float wheelClear = smoothstep(0.14, 0.26, abs(centered.x)) + smoothstep(0.30, 0.44, vUv.y);
+    dropRim *= visorWin * min(1.0, wheelClear);
     if (dropRim > 0.01) {
-      vec2 aspectUv = vec2(vUv.x * 1.77, vUv.y);
-      float spdBoost = 0.65 + 0.55 * clamp(uSpeedNorm, 0.0, 1.0);
-      for (int dl = 0; dl < 2; dl++) {
-        float scale = dl == 0 ? 12.5 : 18.5;
-        float colId = floor(aspectUv.x * scale);
-        float colHash = fract(sin(colId * 91.7 + float(dl) * 37.3) * 43758.5453);
-        float fallSpd = (0.045 + 0.075 * colHash) * spdBoost;
-        vec2 grid = vec2(aspectUv.x * scale, aspectUv.y * scale + uTime * fallSpd + colHash * 13.0);
-        vec2 cell = floor(grid);
-        vec2 f = fract(grid) - 0.5;
-        float h = fract(sin(dot(cell, vec2(127.1, 311.7)) + float(dl) * 53.1) * 43758.5453);
-        if (h > 0.64) {
-          float life = fract(uTime * (0.16 + 0.14 * fract(h * 13.7)) + h * 7.3);
-          float fade = sin(life * 3.14159265);
-          vec2 j = vec2((fract(h * 19.3) - 0.5) * 0.34, (fract(h * 47.7) - 0.5) * 0.22 - (life - 0.5) * 0.16);
-          vec2 d = f - j;
-          d.y *= 0.82;
-          float rad = (0.065 + fract(h * 71.1) * 0.085) * (0.55 + 0.45 * fade);
-          float dist = length(d);
-          if (dist < rad) {
-            float dome = smoothstep(rad, rad * 0.16, dist) * fade;
-            sampleUv -= d * (0.042 * dome * dropRim);
-            dropSpec += smoothstep(0.52, 0.94, dot(normalize(d + vec2(0.0001)), vec2(-0.45, 0.89))) * dome * dropRim * 0.22;
-            dropEdge = max(dropEdge, smoothstep(rad * 0.72, rad, dist) * 0.22 * dome * dropRim);
+      float spd = clamp(uSpeedNorm, 0.0, 1.0);
+      float aeroBlend = smoothstep(0.08, 0.72, spd);
+
+      // Gravity-driven beads at low speed, smoothly yielding to radial airspeed sweep at 220+ km/h
+      float gravWeight = dropRim * (1.0 - 0.82 * aeroBlend);
+      if (gravWeight > 0.01) {
+        vec2 aspectUv = vec2(vUv.x * 1.77, vUv.y);
+        float spdBoost = 0.65 + 0.55 * spd;
+        for (int dl = 0; dl < 2; dl++) {
+          float scale = dl == 0 ? 7.0 : 11.5;
+          float colId = floor(aspectUv.x * scale);
+          float colHash = fract(sin(colId * 91.7 + float(dl) * 37.3) * 43758.5453);
+          float fallSpd = (0.045 + 0.075 * colHash) * spdBoost;
+          vec2 grid = vec2(aspectUv.x * scale, aspectUv.y * scale + uTime * fallSpd + colHash * 13.0);
+          vec2 cell = floor(grid);
+          vec2 f = fract(grid) - 0.5;
+          float h = fract(sin(dot(cell, vec2(127.1, 311.7)) + float(dl) * 53.1) * 43758.5453);
+          if (h > 0.52) {
+            float life = fract(uTime * (0.16 + 0.14 * fract(h * 13.7)) + h * 7.3);
+            float fade = sin(life * 3.14159265);
+            vec2 j = vec2((fract(h * 19.3) - 0.5) * 0.34, (fract(h * 47.7) - 0.5) * 0.22 - (life - 0.5) * 0.16);
+            vec2 d = f - j;
+            d.y *= 0.82;
+            float rad = (0.11 + fract(h * 71.1) * 0.11) * (0.55 + 0.45 * fade);
+            float dist = length(d);
+            if (dist < rad) {
+              vec2 dDir = normalize(d + vec2(1e-4));
+              float dome = (1.0 - smoothstep(rad * 0.16, rad, dist)) * fade;
+              sampleUv -= d * (0.13 * dome * gravWeight);
+              float specArc = pow(smoothstep(0.74, 0.97, dot(dDir, vec2(-0.38, 0.92))), 2.2)
+                            * smoothstep(rad * 0.45, rad * 0.88, dist)
+                            * (1.0 - smoothstep(rad * 0.90, rad, dist)) * fade;
+              dropSpec += specArc * gravWeight * 0.40;
+              float causticCore = smoothstep(0.15, 0.82, dot(dDir, vec2(0.38, -0.92)))
+                                * smoothstep(rad * 0.12, rad * 0.58, dist)
+                                * (1.0 - smoothstep(rad * 0.65, rad * 0.95, dist)) * fade;
+              dropCaustic = max(dropCaustic, causticCore * 0.22 * gravWeight);
+              float edgeRing = smoothstep(rad * 0.72, rad * 0.90, dist) * (1.0 - smoothstep(rad * 0.88, rad, dist)) * fade;
+              dropEdge = max(dropEdge, edgeRing * 0.34 * gravWeight);
+            }
+          }
+        }
+      }
+
+      // Airspeed-swept radial polycarbonate visor streaks (stagnation airflow outward from visor apex)
+      float aeroWeight = dropRim * aeroBlend;
+      if (aeroWeight > 0.01) {
+        vec2 pVec = vec2(centered.x * 1.48, centered.y + 0.04);
+        float pRad = length(pVec);
+        vec2 radDir = pVec / max(pRad, 1e-4);
+        vec2 tanDir = vec2(-radDir.y, radDir.x);
+        float angNorm = atan(pVec.y, pVec.x) * 0.15915494 + 0.5;
+        float stretch = mix(0.42, 0.14, aeroBlend);
+        for (int al = 0; al < 2; al++) {
+          float sectors = al == 0 ? 18.0 : 28.0;
+          float radScale = al == 0 ? 5.2 : 8.5;
+          float secId = floor(angNorm * sectors);
+          float secHash = fract(sin(secId * 113.3 + float(al) * 41.7) * 43758.5453);
+          float sweepSpd = (0.38 + 0.85 * secHash) * (0.55 + 1.45 * spd);
+          vec2 pGrid = vec2(angNorm * sectors, pRad * radScale - uTime * sweepSpd + secHash * 17.0);
+          vec2 cell = floor(pGrid);
+          vec2 f = fract(pGrid) - 0.5;
+          float h = fract(sin(dot(cell, vec2(157.3, 289.1)) + float(al) * 67.3) * 43758.5453);
+          if (h > 0.50) {
+            float life = fract(uTime * (0.28 + 0.24 * fract(h * 17.3)) + h * 9.1);
+            float fade = sin(life * 3.14159265);
+            vec2 j = vec2((fract(h * 23.7) - 0.5) * 0.30, (fract(h * 53.9) - 0.5) * 0.08 + (life - 0.5) * 0.06);
+            vec2 d = f - j;
+            vec2 ds = vec2(d.x, d.y * stretch);
+            float rad = (0.075 + fract(h * 83.1) * 0.065) * (0.55 + 0.45 * fade);
+            float dist = length(ds);
+            if (dist < rad) {
+              vec2 dsDir = normalize(ds + vec2(1e-4));
+              float cellFade = 1.0 - smoothstep(0.34, 0.50, abs(f.y));
+              float dome = (1.0 - smoothstep(rad * 0.18, rad, dist)) * fade * cellFade;
+              vec2 screenD = tanDir * d.x + radDir * (d.y * 0.45);
+              sampleUv -= screenD * (0.112 * dome * aeroWeight);
+              float specArc = pow(smoothstep(0.74, 0.97, dot(dsDir, vec2(-0.38, 0.92))), 2.2)
+                            * smoothstep(rad * 0.45, rad * 0.88, dist)
+                            * (1.0 - smoothstep(rad * 0.90, rad, dist)) * fade * cellFade;
+              dropSpec += specArc * aeroWeight * 0.44;
+              float causticCore = smoothstep(0.15, 0.82, dot(dsDir, vec2(0.38, -0.92)))
+                                * smoothstep(rad * 0.12, rad * 0.58, dist)
+                                * (1.0 - smoothstep(rad * 0.65, rad * 0.95, dist)) * fade * cellFade;
+              dropCaustic = max(dropCaustic, causticCore * 0.22 * aeroWeight);
+              float edgeRing = smoothstep(rad * 0.72, rad * 0.90, dist) * (1.0 - smoothstep(rad * 0.88, rad, dist)) * fade * cellFade;
+              dropEdge = max(dropEdge, edgeRing * 0.34 * aeroWeight);
+            }
           }
         }
       }
@@ -435,31 +624,123 @@ void main() {
       sceneCol = mix(sceneCol,along,.52*edge);
     }
   }
-  if (dropEdge > 0.001) sceneCol *= 1.0 - dropEdge;
-  if (dropSpec > 0.001) sceneCol += vec3(0.28, 0.34, 0.42) * dropSpec;
-  // Half-res bilateral contact AO with physical luminance protection: shaded crevices
-  // stay rich while direct sun, clearcoat glints, OLED digits & glowing rotors stay crisp.
-  float contactAO = texture2D(uAO, vUv).r;
+  if (dropEdge > 0.001 || dropCaustic > 0.001 || dropSpec > 0.001) {
+    float localLuma = dot(sceneCol, vec3(0.2126, 0.7152, 0.0722));
+    float localVis = mix(0.28, 1.0, smoothstep(0.26, 0.58, vUv.y)) * (0.22 + 0.78 * smoothstep(0.02, 0.35, localLuma));
+    if (dropEdge > 0.001) sceneCol *= 1.0 - min(dropEdge, 0.36);
+    if (dropCaustic > 0.001) sceneCol *= 1.0 + min(dropCaustic, 0.22);
+    if (dropSpec > 0.001) sceneCol += vec3(0.66, 0.76, 0.90) * min(dropSpec, 0.62) * localVis;
+  }
+  // Half-res bilateral contact AO + screen-space sun micro-contact shadow with
+  // physical luminance protection: shaded crevices & tire patches stay grounded
+  // while direct glints, OLED digits & glowing rotors stay crisp.
+  vec3 aoSample = texture2D(uAO, baseUv).rgb;
+  float contactAO = aoSample.r;
+  float contactShadow = aoSample.b;
   float luma = dot(sceneCol, vec3(0.2126, 0.7152, 0.0722));
   float aoProtect = 1.0 - smoothstep(0.62, 1.95, luma);
-  float finalAO = mix(1.0, contactAO, aoProtect);
+  float csProtect = 1.0 - smoothstep(1.6, 3.6, luma);
+  float finalAO = mix(1.0, contactAO, aoProtect) * mix(1.0, contactShadow, 0.38 * csProtect);
   if (uLens.y > 0.0) {
-    float focusKeep = 1.0 - defocus(viewDistance(vUv));
+    float focusKeep = 1.0 - defocus(viewDistance(baseUv));
     sceneCol *= mix(1.0, finalAO, focusKeep);
-    sceneCol = lensColor(sceneCol, vUv);
+    sceneCol = lensColor(sceneCol, baseUv);
   } else {
     sceneCol *= finalAO;
-  }
-  float rushAmt = speedFactor * edgeMask;
-  if (rushAmt > 0.01) {
-    vec2 shift = centered * (4.0 * rushAmt) / vec2(textureSize(uScene,0));
-    sceneCol = mix(sceneCol, textureLod(uScene, vUv - shift, 0.).rgb, .25);
+    // Depth-reconstructed 3D camera-velocity motion blur:
+    // keeps foreground hero car & cockpit wheel razor-sharp while foreground asphalt,
+    // kerbs, Armco, brake boards and alpine trees streak along true 3D motion vectors.
+    float mbGate = smoothstep(0.22, 0.85, clamp(uSpeedNorm, 0.0, 1.0));
+    if (mbGate > 0.001) {
+      float rawDepth = textureLod(uDepth, baseUv, 0.0).x;
+      float linDepth = 1.0 / (uProjectionInverse[2][3] * (rawDepth * 2.0 - 1.0) + uProjectionInverse[3][3]);
+      float bgMask = motionBgMask(linDepth, baseUv);
+      if (bgMask > 0.01) {
+        vec4 worldH = uViewProjInv * vec4(baseUv * 2.0 - 1.0, rawDepth * 2.0 - 1.0, 1.0);
+        vec3 worldPos = worldH.xyz / max(abs(worldH.w), 1e-6);
+        vec4 prevClip = uPrevViewProj * vec4(worldPos, 1.0);
+        vec2 vel = vec2(0.0);
+        if (prevClip.w > 0.05) {
+          vec2 prevUv = (prevClip.xy / prevClip.w) * 0.5 + 0.5;
+          vel = baseUv - prevUv;
+        }
+        vec2 blurVel = vel * (1.35 * mbGate * bgMask);
+        if (length(vel) < 1e-5 && uSpeedNorm > 0.35) {
+          float radDist = length(centered);
+          vec2 radDir = centered / max(radDist, 1e-4);
+          blurVel = radDir * (smoothstep(0.06, 0.48, radDist) * mbGate * bgMask * 0.022);
+        }
+        float velLen = length(blurVel);
+        if (velLen > 0.036) blurVel *= 0.036 / velLen;
+        if (velLen > 0.00035) {
+          float mbJitter = ign(gl_FragCoord.xy) - 0.5;
+          vec3 mbAccum = sceneCol;
+          float mbWeight = 1.0;
+          const int MB_TAPS = 11;
+          for (int i = 0; i < MB_TAPS; ++i) {
+            float t = ((float(i) + 0.5 + mbJitter * 0.85) / float(MB_TAPS)) - 0.5;
+            vec2 tapUv = clamp(baseUv + blurVel * t, vec2(0.001), vec2(0.999));
+            float tapDepth = viewDistance(tapUv);
+            float tapBg = motionBgMask(tapDepth, tapUv);
+            if (tapBg > 0.01) {
+              vec3 tapCol = textureLod(uScene, tapUv, 0.0).rgb;
+              float tapLuma = dot(tapCol, vec3(0.2126, 0.7152, 0.0722));
+              float tapAoKeep = 1.0 - smoothstep(0.62, 1.95, tapLuma);
+              mbAccum += tapCol * mix(1.0, finalAO, tapAoKeep) * tapBg;
+              mbWeight += tapBg;
+            }
+          }
+          sceneCol = mbAccum / mbWeight;
+        }
+      }
+    }
   }
 
   // Multi-scale linear HDR bloom merge (+ mild wet-air atmospheric halation)
   vec3 bloom = texture2D(uBloom, vUv).rgb;
   float bloomAmt = uBloomStrength * 0.36 * (1.0 + 0.14 * clamp(uWetness, 0.0, 1.0));
-  vec3 hdr = max(sceneCol + bloom * bloomAmt, vec3(0.0));
+
+  // Subtle horizontal anamorphic HDR streak from bright specular/emissive cores
+  vec2 bloomTexel = 1.0 / vec2(textureSize(uBloom, 0));
+  vec3 ana2 = textureLod(uBloom, clamp(vUv + vec2( 2.0 * bloomTexel.x, 0.0), vec2(0.001), vec2(0.999)), 0.0).rgb
+            + textureLod(uBloom, clamp(vUv + vec2(-2.0 * bloomTexel.x, 0.0), vec2(0.001), vec2(0.999)), 0.0).rgb;
+  vec3 ana4 = textureLod(uBloom, clamp(vUv + vec2( 4.0 * bloomTexel.x, 0.0), vec2(0.001), vec2(0.999)), 0.0).rgb
+            + textureLod(uBloom, clamp(vUv + vec2(-4.0 * bloomTexel.x, 0.0), vec2(0.001), vec2(0.999)), 0.0).rgb;
+  vec3 ana7 = textureLod(uBloom, clamp(vUv + vec2( 7.0 * bloomTexel.x, 0.0), vec2(0.001), vec2(0.999)), 0.0).rgb
+            + textureLod(uBloom, clamp(vUv + vec2(-7.0 * bloomTexel.x, 0.0), vec2(0.001), vec2(0.999)), 0.0).rgb;
+  vec3 anaRaw = ana2 * 0.24 + ana4 * 0.16 + ana7 * 0.10;
+  float anaLuma = dot(anaRaw, vec3(0.2126, 0.7152, 0.0722));
+  vec3 anaTint = mix(vec3(0.76, 0.88, 1.18), vec3(1.16, 0.94, 0.82), smoothstep(0.15, 0.85, anaRaw.r / max(anaRaw.r + anaRaw.b, 1e-4)));
+  vec3 anamorphic = anaRaw * anaTint * (smoothstep(0.18, 0.95, anaLuma) * uBloomStrength * 0.20);
+
+  // Quarter-res volumetric crepuscular sun shafts (smooth 4-tap tent upsample, pre-AgX)
+  vec3 shafts = vec3(0.0);
+  if (uShaftStrength > 0.001) {
+    vec2 st = 0.75 / vec2(textureSize(uShafts, 0));
+    shafts = 0.25 * (
+      textureLod(uShafts, clamp(vUv + vec2(-st.x, -st.y), vec2(0.001), vec2(0.999)), 0.0).rgb +
+      textureLod(uShafts, clamp(vUv + vec2( st.x, -st.y), vec2(0.001), vec2(0.999)), 0.0).rgb +
+      textureLod(uShafts, clamp(vUv + vec2(-st.x,  st.y), vec2(0.001), vec2(0.999)), 0.0).rgb +
+      textureLod(uShafts, clamp(vUv + vec2( st.x,  st.y), vec2(0.001), vec2(0.999)), 0.0).rgb
+    );
+  }
+
+  // Subtle sun-facing peripheral polycarbonate helmet visor micro-glint (cockpit only)
+  vec3 visorGlintCol = vec3(0.0);
+  if (uCockpit > 0.5 && uVisorSun > 0.001 && uLens.y <= 0.0) {
+    float visorRim = smoothstep(0.14, 0.72, r2);
+    vec2 toSunV = uSunUv - vUv;
+    float sunProx = exp(-dot(toSunV, toSunV) * 1.45);
+    float visorR = length(vec2(centered.x * 0.85, centered.y * 1.25));
+    float microGroove = sin(visorR * 190.0 + centered.x * 14.0) * 0.5 + 0.5;
+    float microGrain = fract(sin(dot(floor(vUv * vec2(260.0, 145.0)), vec2(127.1, 311.7))) * 43758.5453);
+    float microSpark = smoothstep(0.91, 0.995, microGrain) * (0.4 + 0.6 * microGroove);
+    float visorGlint = visorRim * uVisorSun * (0.042 * (0.35 + 0.65 * sunProx) + 0.095 * microSpark * (0.25 + 0.75 * sunProx));
+    vec3 visorTint = mix(uSunColor, vec3(1.0, 0.86, 0.68), 0.35) * (1.0 + 0.14 * vec3(centered.x, -centered.y * 0.5, -centered.x));
+    visorGlintCol = max(visorTint, vec3(0.0)) * visorGlint;
+  }
+
+  vec3 hdr = max(sceneCol + bloom * bloomAmt + anamorphic + shafts + visorGlintCol, vec3(0.0));
 
   // Exposure and AgX tone mapping
   hdr *= uExposure;
@@ -586,12 +867,28 @@ export class PostProcessPipeline {
     this._sceneRT = null;
     this._aoRT = null;
     this._aoBlurRT = null;
+    this._shaftRT = null;
     this._mip1 = null;
     this._mip2 = null;
     this._mip3 = null;
     this._up2 = null;
     this._up1 = null;
     this._stillPhase = 0.0;
+
+    // 3D camera-velocity & sun-projection scratch state (zero per-frame allocations)
+    this._prevViewProj = new THREE.Matrix4();
+    this._currViewProj = new THREE.Matrix4();
+    this._viewProjInv = new THREE.Matrix4();
+    this._prevCamPos = new THREE.Vector3();
+    this._currCamPos = new THREE.Vector3();
+    this._hasPrevVP = false;
+    this._prevCockpit = -1;
+    this._camForward = new THREE.Vector3();
+    this._sunWorldPos = new THREE.Vector3();
+    this._sunNdc = new THREE.Vector3();
+    this._sunDirView = new THREE.Vector3(0, 0.5, -0.866);
+    this._fallbackSunDir = new THREE.Vector3(0.95, 0.25, 0.20).normalize();
+    this._fallbackSunColor = new THREE.Color(0xffbe6c);
 
     if (!this._enabled) return;
 
@@ -644,7 +941,10 @@ export class PostProcessPipeline {
     this._aoMat = new THREE.ShaderMaterial({
       uniforms: {
         uDepth: { value: null },
+        uProjection: { value: camera.projectionMatrix },
         uProjectionInverse: { value: camera.projectionMatrixInverse },
+        uSunDirView: { value: this._sunDirView },
+        uSunContactStrength: { value: 0.0 },
         uStillPhase: { value: 0.0 },
       },
       vertexShader: FULLSCREEN_VERT,
@@ -666,14 +966,38 @@ export class PostProcessPipeline {
       toneMapped: false,
     });
 
+    this._shaftMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uDepth: { value: null },
+        uScene: { value: null },
+        uSunUv: { value: new THREE.Vector2(0.5, 0.5) },
+        uSunColor: { value: new THREE.Color(0xffbe6c) },
+        uShaftStrength: { value: 0.0 },
+        uStillPhase: { value: 0.0 },
+      },
+      vertexShader: FULLSCREEN_VERT,
+      fragmentShader: SHAFTS_FRAG,
+      depthTest: false,
+      depthWrite: false,
+      toneMapped: false,
+    });
+
     this._compMat = new THREE.ShaderMaterial({
       uniforms: {
         uScene: { value: null },
         uDepth: { value: null },
         uAO: { value: null },
         uLens: { value: new THREE.Vector2() },
+        uFocusDistance: { value: 0.0 },
         uProjectionInverse: { value: camera.projectionMatrixInverse },
+        uViewProjInv: { value: this._viewProjInv },
+        uPrevViewProj: { value: this._prevViewProj },
         uBloom: { value: null },
+        uShafts: { value: null },
+        uShaftStrength: { value: 0.0 },
+        uSunUv: { value: new THREE.Vector2(0.5, 0.5) },
+        uSunColor: { value: new THREE.Color(0xffbe6c) },
+        uVisorSun: { value: 0.0 },
         uExposure: { value: 1.0 },
         uBloomStrength: { value: 0.42 },
         uSpeedNorm: { value: 0.0 },
@@ -730,6 +1054,7 @@ export class PostProcessPipeline {
     this._sceneRT = this._makeRT(pw, ph, { depth: true, samples: this._samples });
     this._aoRT = this._makeRT(w1, h1);
     this._aoBlurRT = this._makeRT(w1, h1);
+    this._shaftRT = this._makeRT(w2, h2);
     this._mip1 = this._makeRT(w1, h1);
     this._mip2 = this._makeRT(w2, h2);
     this._mip3 = this._makeRT(w3, h3);
@@ -744,18 +1069,22 @@ export class PostProcessPipeline {
     this._sceneRT?.dispose();
     this._aoRT?.dispose();
     this._aoBlurRT?.dispose();
+    this._shaftRT?.dispose();
     this._mip1?.dispose();
     this._mip2?.dispose();
     this._mip3?.dispose();
     this._up2?.dispose();
     this._up1?.dispose();
-    this._sceneRT = this._aoRT = this._aoBlurRT = this._mip1 = this._mip2 = this._mip3 = this._up2 = this._up1 = null;
+    this._sceneRT = this._aoRT = this._aoBlurRT = this._shaftRT = this._mip1 = this._mip2 = this._mip3 = this._up2 = this._up1 = null;
   }
 
   setSize(width, height, pixelRatio = 1) {
     if (!this._enabled) return;
-    const pw = Math.max(1, Math.floor(width * pixelRatio));
-    const ph = Math.max(1, Math.floor(height * pixelRatio));
+    const scale = Number.isFinite(this.scale) && this.scale > 0 ? this.scale : 1;
+    const rawW = Math.max(1, Math.floor(width * pixelRatio));
+    const rawH = Math.max(1, Math.floor(height * pixelRatio));
+    const pw = Math.max(1, Math.floor(rawW * scale));
+    const ph = Math.max(1, Math.floor(rawH * scale));
     if (pw === this._pw && ph === this._ph && this._sceneRT) return;
 
     if (!this._sceneRT) {
@@ -770,10 +1099,12 @@ export class PostProcessPipeline {
     const w3 = Math.max(1, w2 >> 1);
     const h3 = Math.max(1, h2 >> 1);
 
-    this._validatedFirstFrame = false;
+    // Only revalidate FBO status on initial allocation or after context restore;
+    // avoids synchronous gl.checkFramebufferStatus() pipeline flushes during adaptive scaling.
     this._sceneRT.setSize(pw, ph);
     this._aoRT.setSize(w1, h1);
     this._aoBlurRT.setSize(w1, h1);
+    this._shaftRT.setSize(w2, h2);
     this._mip1.setSize(w1, h1);
     this._mip2.setSize(w2, h2);
     this._mip3.setSize(w3, h3);
@@ -793,11 +1124,21 @@ export class PostProcessPipeline {
 
   restoreContext() {
     this._disposeTargets();
+    this._pw = 0;
+    this._ph = 0;
     this._validatedFirstFrame = false;
-    if (!this._fsMesh) return;
+    this._hasPrevVP = false;
+    if (!this._fsMesh || !this._compMat) {
+      this._enabled = false;
+      this._samples = 0;
+      return;
+    }
     const caps = probeHalfFloatSupport(this.renderer);
     this._enabled = caps.hdr;
     this._samples = caps.samples;
+    if (!this._enabled) {
+      this.dispose();
+    }
   }
 
   render(options = {}) {
@@ -864,10 +1205,11 @@ export class PostProcessPipeline {
     timeSec = 0,
     focusDistance = 0,
     aperture = 0,
+    capture = false,
   }, composite = this._compMat) {
     const renderer = this.renderer;
 
-    if (!this._enabled) {
+    if (!this._enabled || !this._fsMesh || !this._compMat) {
       renderer.render(this.scene, this.camera);
       return;
     }
@@ -877,10 +1219,11 @@ export class PostProcessPipeline {
     const dbW = this._drawSize.x | 0;
     const dbH = this._drawSize.y | 0;
     if (dbW < 1 || dbH < 1) return;
-    const width = Math.max(1,Math.floor(dbW*this.scale));
-    const height = Math.max(1,Math.floor(dbH*this.scale));
+    const scale = Number.isFinite(this.scale) && this.scale > 0 ? this.scale : 1;
+    const width = Math.max(1, Math.floor(dbW * scale));
+    const height = Math.max(1, Math.floor(dbH * scale));
     if (width !== this._pw || height !== this._ph || !this._sceneRT) {
-      this.setSize(width, height);
+      this.setSize(dbW, dbH, 1);
     }
 
     const prevToneMapping = renderer.toneMapping;
@@ -917,9 +1260,64 @@ export class PostProcessPipeline {
       // Post-processing fullscreen passes do not need buffer clears
       renderer.autoClear = false;
 
-      // 0b. Half-Res Horizon Contact AO + Separable 5-Tap Depth-Aware Bilateral Blur
+      // Update camera view-projection history for true 3D motion blur (zero allocations)
+      const isStill = Boolean(capture) || composite !== this._compMat;
+      const cockpitFlag = (cockpit ?? this.scene?.userData?.apexCockpit) ? 1 : 0;
+      this._currViewProj.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
+      this._viewProjInv.copy(this._currViewProj).invert();
+      this._currCamPos.setFromMatrixPosition(this.camera.matrixWorld);
+      const resetMotion = !this._hasPrevVP || isStill || speedNorm < 0.06 ||
+        cockpitFlag !== this._prevCockpit ||
+        this._currCamPos.distanceToSquared(this._prevCamPos) > 64.0;
+      if (resetMotion) {
+        this._prevViewProj.copy(this._currViewProj);
+      }
+
+      // Read live sun direction/glow safely from scene sky dome or shared WORLD_ATMO
+      const skyU = this.scene?.userData?.apexSky?.material?.uniforms;
+      const sunDir = skyU?.sunDir?.value || WORLD_ATMO?.uSunDir?.value || this._fallbackSunDir;
+      const discVis = skyU?.discVis?.value ?? WORLD_ATMO?.uSunDisc?.value ?? 0.0;
+      const sunColor = skyU?.glowColor?.value || WORLD_ATMO?.uSunGlowColor?.value || this._fallbackSunColor;
+
+      this.camera.getWorldDirection(this._camForward);
+      const sunFacing = this._camForward.dot(sunDir);
+      this._sunDirView.copy(sunDir).transformDirection(this.camera.matrixWorldInverse);
+      const contactStr = THREE.MathUtils.smoothstep(discVis, 0.05, 0.35) *
+        THREE.MathUtils.smoothstep(sunDir.y, 0.03, 0.14);
+
+      let sunU = 0.5;
+      let sunV = 0.5;
+      let shaftStrength = 0.0;
+      let visorSun = 0.0;
+      if (sunFacing > 0.12 && discVis > 0.05) {
+        this._sunWorldPos.copy(this._currCamPos).addScaledVector(sunDir, 1000.0);
+        this._sunNdc.copy(this._sunWorldPos).applyMatrix4(this._currViewProj);
+        const projU = this._sunNdc.x * 0.5 + 0.5;
+        const projV = this._sunNdc.y * 0.5 + 0.5;
+        if (Number.isFinite(projU) && Number.isFinite(projV)) {
+          sunU = projU;
+          sunV = projV;
+          const faceFade = THREE.MathUtils.smoothstep(sunFacing, 0.12, 0.58);
+          const discFade = THREE.MathUtils.smoothstep(discVis, 0.05, 0.35);
+          const offX = Math.max(0, Math.abs(sunU - 0.5) - 0.5);
+          const offY = Math.max(0, Math.abs(sunV - 0.5) - 0.5);
+          const edgeFade = 1.0 - THREE.MathUtils.smoothstep(Math.hypot(offX, offY), 0.15, 0.95);
+          const lowSunBoost = 0.55 + 0.70 * (1.0 - THREE.MathUtils.smoothstep(sunDir.y, 0.12, 0.65));
+          shaftStrength = faceFade * discFade * edgeFade * lowSunBoost;
+          if (sunFacing > 0.45) {
+            const visorFace = THREE.MathUtils.smoothstep(sunFacing, 0.45, 0.92);
+            const goldenBias = 0.45 + 0.55 * (1.0 - THREE.MathUtils.smoothstep(sunDir.y, 0.12, 0.65));
+            visorSun = visorFace * discFade * goldenBias;
+          }
+        }
+      }
+
+      // 0b. Half-Res Horizon Contact AO + Sun Micro-Contact Shadows + Bilateral Blur
       const aoU = this._aoMat.uniforms;
       aoU.uDepth.value = this._sceneRT.depthTexture;
+      aoU.uProjection.value = this.camera.projectionMatrix;
+      aoU.uProjectionInverse.value = this.camera.projectionMatrixInverse;
+      aoU.uSunContactStrength.value = contactStr;
       aoU.uStillPhase.value = this._stillPhase;
       this._runFullscreenPass(this._aoMat, this._aoRT);
 
@@ -931,6 +1329,16 @@ export class PostProcessPipeline {
       abU.uTex.value = this._aoBlurRT.texture;
       abU.uDir.value.set(0, 1 / this._aoRT.height);
       this._runFullscreenPass(this._aoBlurMat, this._aoRT);
+
+      // 0c. Quarter-Res Volumetric Crepuscular Sun Shafts (always dispatched so prewarm compiles it)
+      const sU = this._shaftMat.uniforms;
+      sU.uDepth.value = this._sceneRT.depthTexture;
+      sU.uScene.value = this._sceneRT.texture;
+      sU.uSunUv.value.set(sunU, sunV);
+      sU.uSunColor.value.copy(sunColor);
+      sU.uShaftStrength.value = shaftStrength;
+      sU.uStillPhase.value = this._stillPhase;
+      this._runFullscreenPass(this._shaftMat, this._shaftRT);
 
       // 1. Bright-pass extract + Karis anti-firefly downsample → mip1 (1/2 res)
       const bU = this._brightMat.uniforms;
@@ -966,21 +1374,37 @@ export class PostProcessPipeline {
       uU.uLowWeight.value = 0.84;
       this._runFullscreenPass(this._upMat, this._up1);
 
-      // 4. Final Composite Pass to Screen (Luminance-protected Bilateral AO + AgX + vignette + dither)
+      // 4. Final Composite Pass to Screen (AO/ContactShadow + 3D Motion Blur + God-Rays + Anamorphic + AgX)
       const cU = this._compMat.uniforms;
       cU.uScene.value = this._sceneRT.texture;
       cU.uDepth.value = this._sceneRT.depthTexture;
       cU.uAO.value = this._aoRT.texture;
+      cU.uProjectionInverse.value = this.camera.projectionMatrixInverse;
       cU.uBloom.value = this._up1.texture;
+      cU.uShafts.value = this._shaftRT.texture;
+      cU.uShaftStrength.value = shaftStrength;
+      cU.uSunUv.value.set(sunU, sunV);
+      cU.uSunColor.value.copy(sunColor);
+      cU.uVisorSun.value = visorSun;
       cU.uExposure.value = exposure;
       cU.uBloomStrength.value = bloomStrength;
       cU.uSpeedNorm.value = speedNorm;
       cU.uWetness.value = wetness;
-      cU.uCockpit.value = (cockpit ?? this.scene?.userData?.apexCockpit) ? 1 : 0;
+      cU.uCockpit.value = cockpitFlag;
       cU.uTime.value = timeSec || 0;
       cU.uRenderScale.value = this.scale;
       cU.uLens.value.set(focusDistance, aperture);
+      cU.uFocusDistance.value = focusDistance;
       this._runFullscreenPass(composite, prevTarget);
+
+      if (isStill) {
+        this._hasPrevVP = false;
+      } else {
+        this._prevViewProj.copy(this._currViewProj);
+        this._prevCamPos.copy(this._currCamPos);
+        this._prevCockpit = cockpitFlag;
+        this._hasPrevVP = true;
+      }
     } catch {
       // Graceful downgrade: if MSAA threw at runtime, retry once without MSAA next frame;
       // otherwise fall back permanently to direct rendering.
@@ -1010,12 +1434,14 @@ export class PostProcessPipeline {
     this._fsGeo?.dispose();
     this._aoMat?.dispose();
     this._aoBlurMat?.dispose();
+    this._shaftMat?.dispose();
     this._brightMat?.dispose();
     this._downMat?.dispose();
     this._upMat?.dispose();
     this._compMat?.dispose();
     this._stillMat?.dispose();
     this._resolveMat?.dispose();
-    this._fsGeo = this._aoMat = this._aoBlurMat = this._brightMat = this._downMat = this._upMat = this._compMat = this._stillMat = this._resolveMat = null;
+    this._fsGeo = this._aoMat = this._aoBlurMat = this._shaftMat = this._brightMat = this._downMat = this._upMat = this._compMat = this._stillMat = this._resolveMat = null;
+    this._fsMesh = null;
   }
 }

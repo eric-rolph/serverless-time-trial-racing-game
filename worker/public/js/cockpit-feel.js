@@ -83,6 +83,10 @@ export class CockpitFeel {
     this.rackKick = 0;
     this.rackKickVel = 0;
     this.gravelPhase = 0;
+    this.aeroPhase = 0;
+    this.buzzPhase = 0;
+    this.kerbBuzzEnv = 0;
+    this.kerbBuzzSide = 0;
     this.out.headX = 0;
     this.out.headY = 0;
     this.out.headZ = 0;
@@ -155,8 +159,11 @@ export class CockpitFeel {
     let rollImp = 0;
     let pitchImp = 0;
     let frontSlipAbs = 0;
+    let frontLockEnv = 0;
+    let rearLockEnv = 0;
     const spd = Math.max(0, finite(speed));
     const moving = clamp((spd - 1.5) / 10, 0, 1);
+    this.kerbBuzzEnv *= Math.exp(-14 * dt);
     if (!idle && wheels && wheels.length === 4) {
       // Kernel slot order: 0=FR, 1=FL, 2=RR, 3=RL (symmetry still holds even if swapped)
       const dc0 = finite(wheels[0]?.compression) - this.prevComp[0];
@@ -166,11 +173,33 @@ export class CockpitFeel {
       for (let i = 0; i < 4; i++) this.prevComp[i] = finite(wheels[i]?.compression);
       frontSlipAbs = Math.abs(0.5 * (finite(wheels[0]?.slipAngle) + finite(wheels[1]?.slipAngle)));
 
+      // Detect brake lockup on loaded wheels for crisp high-frequency wheel/chassis judder
+      if (spd > 5) {
+        const sr0 = (wheels[0]?.compression === undefined || finite(wheels[0]?.compression) > 0.008) ? finite(wheels[0]?.slipRatio) : 0;
+        const sr1 = (wheels[1]?.compression === undefined || finite(wheels[1]?.compression) > 0.008) ? finite(wheels[1]?.slipRatio) : 0;
+        const sr2 = (wheels[2]?.compression === undefined || finite(wheels[2]?.compression) > 0.008) ? finite(wheels[2]?.slipRatio) : 0;
+        const sr3 = (wheels[3]?.compression === undefined || finite(wheels[3]?.compression) > 0.008) ? finite(wheels[3]?.slipRatio) : 0;
+        frontLockEnv = clamp((-Math.min(sr0, sr1) - 0.14) / 0.36, 0, 1);
+        rearLockEnv = clamp((-Math.min(sr2, sr3) - 0.16) / 0.36, 0, 1);
+      }
+
       const invDt = 1 / Math.max(dt, 0.008);
       const v0 = clamp(dc0 * invDt, -2.2, 2.2);
       const v1 = clamp(dc1 * invDt, -2.2, 2.2);
       const v2 = clamp(dc2 * invDt, -2.2, 2.2);
       const v3 = clamp(dc3 * invDt, -2.2, 2.2);
+
+      // Asymmetric single-side compression spike excites brief kerb-sawtooth high-frequency buzz
+      const asymFront = v1 - v0;
+      const asymRear = v3 - v2;
+      const asymPeak = Math.max(Math.abs(asymFront), Math.abs(asymRear));
+      if (asymPeak > 0.32 && moving > 0.15) {
+        const hitEnv = clamp((asymPeak - 0.32) / 1.10, 0, 1);
+        if (hitEnv >= this.kerbBuzzEnv) {
+          this.kerbBuzzEnv = hitEnv;
+          this.kerbBuzzSide = Math.sign(Math.abs(asymFront) >= Math.abs(asymRear) ? asymFront : asymRear) || 1;
+        }
+      }
 
       // Speed-sensitive suspension micro-texture deadzone: 0.035 m/s at low speed
       // so idle/pit-lane stays dead calm, tightening smoothly to 0.022 m/s above
@@ -187,16 +216,19 @@ export class CockpitFeel {
       pitchImp = ((d0 + d1) - (d2 + d3)) * 0.5 * tarmacGain; // front bump pitches chassis nose up
     }
 
-    // Sequential dogbox shift impulse (crisp longitudinal head nod on upshift/downshift)
+    // Sequential dogbox shift impulse (crisp mechanical longitudinal surge + torque-cut pitch kick + driveline thud)
     if (!idle && gear != null && this.prevGear != null && gear !== this.prevGear && moving > 0.2) {
+      const shiftEnergy = 0.82 + 0.32 * clamp(spd / 55, 0, 1);
       if (gear > this.prevGear && this.prevGear >= 1) {
-        // Upshift: ignition cut dips head forward, engagement snaps back
-        this.shiftZVel += 0.30 * shockGain;
-        this.pitchShockVel -= 0.24 * shockGain;
+        // Upshift: dogbox engagement snaps driver back into the carbon seat with subtle chin lift
+        this.shiftZVel -= 0.44 * shockGain * shiftEnergy;
+        this.pitchShockVel += 0.24 * shockGain * shiftEnergy;
+        this.heaveVel -= 0.045 * shockGain * shiftEnergy;
       } else if (gear > 0 && gear < this.prevGear) {
-        // Downshift: engine-braking drag nudges head forward
-        this.shiftZVel += 0.22 * shockGain;
-        this.pitchShockVel -= 0.18 * shockGain;
+        // Downshift: rev-match + engine-braking drag pitches driver forward
+        this.shiftZVel += 0.32 * shockGain * shiftEnergy;
+        this.pitchShockVel -= 0.24 * shockGain * shiftEnergy;
+        this.heaveVel -= 0.032 * shockGain * shiftEnergy;
       }
     }
     this.prevGear = gear;
@@ -206,6 +238,51 @@ export class CockpitFeel {
     if (!idle && offTrack && moving > 0.1) {
       this.gravelPhase = (this.gravelPhase + dt * (40 + spd * 2.2)) % (Math.PI * 2);
       gravelJolt = Math.sin(this.gravelPhase) * 0.16 * moving * shockGain;
+    }
+
+    // High-speed aero micro-buffet (> 210 km/h = 58.33 m/s): open-cockpit vortex helmet turbulence
+    // Sub-Nyquist vortex-shedding spectrum (~9.5–15 Hz) -> crisp ~1.5 mm tactile pressure at 280+ km/h
+    let aeroHeave = 0;
+    let aeroRoll = 0;
+    let aeroPitch = 0;
+    let aeroRack = 0;
+    const aeroEnv = clamp((spd - 58.33) / 28.0, 0, 1);
+    if (!idle && aeroEnv > 0 && (shockGain > 0 || motion > 0)) {
+      this.aeroPhase = (this.aeroPhase + dt * (32 + spd * 0.35)) % (Math.PI * 200);
+      const p = this.aeroPhase;
+      const wA = Math.sin(p) + 0.50 * Math.sin(p * 1.618 + 1.1);
+      const wB = Math.cos(p * 1.37 + 0.4) + 0.42 * Math.sin(p * 2.05);
+      const aeroSq = aeroEnv * aeroEnv;
+      aeroHeave = wA * 0.46 * aeroSq;
+      aeroRoll = wB * 0.28 * aeroSq;
+      aeroPitch = wA * 0.22 * aeroSq;
+      aeroRack = wB * 0.032 * aeroSq * (0.4 + 0.6 * motion);
+    }
+
+    // Crisp kerb-sawtooth & brake-lockup high-frequency steering-wheel/chassis buzz (~14–21 Hz, sub-Nyquist at 60 FPS)
+    let buzzHeave = 0;
+    let buzzRoll = 0;
+    let buzzPitch = 0;
+    let buzzRack = 0;
+    const lockPeak = Math.max(frontLockEnv, rearLockEnv * 0.72);
+    if (!idle && (this.kerbBuzzEnv > 0.02 || lockPeak > 0.02) && (shockGain > 0 || motion > 0)) {
+      const buzzFreq = 86 + clamp(spd, 0, 80) * 0.58;
+      this.buzzPhase = (this.buzzPhase + dt * buzzFreq) % (Math.PI * 200);
+      const bp = this.buzzPhase;
+      const saw = Math.sin(bp) + 0.42 * Math.sin(bp * 1.85 + 0.5);
+      const rimGain = 0.4 + 0.6 * motion;
+      if (this.kerbBuzzEnv > 0.02) {
+        const kb = this.kerbBuzzEnv * moving;
+        buzzHeave += saw * 0.32 * kb;
+        buzzRoll += saw * 0.24 * kb * this.kerbBuzzSide;
+        buzzRack += saw * 0.085 * kb * this.kerbBuzzSide * rimGain;
+      }
+      if (lockPeak > 0.02) {
+        const lk = lockPeak * moving;
+        buzzHeave += saw * 0.26 * lk;
+        buzzPitch += Math.cos(bp * 1.25) * 0.18 * lk;
+        buzzRack += Math.sin(bp * 1.2) * 0.115 * frontLockEnv * moving * rimGain;
+      }
     }
 
     // 2nd-order critically/near-critically damped spring-mass neck integration
@@ -233,26 +310,26 @@ export class CockpitFeel {
         understeerRelease = unloadSign * clamp(rackDropRate * 0.0011 * understeerEnv * moving * (0.4 + 0.6 * motion), 0, 0.14);
       }
     }
-    const rackDrive = idle ? 0 : clamp(dRack * 0.00055 * moving * (0.4 + 0.6 * motion) + understeerRelease, -0.18, 0.18);
+    const rackDrive = idle ? 0 : clamp(dRack * 0.00055 * moving * (0.4 + 0.6 * motion) + understeerRelease + buzzRack + aeroRack, -0.18, 0.18);
 
     for (let s = 0; s < steps; s++) {
       // Vertical heave (wn = 26 rad/s, zeta = 0.72 -> taut formula-car seat & HANS feel)
-      const aHeave = -676 * this.heave - 37.4 * this.heaveVel + (heaveImp * 0.65 + gravelJolt) * shockGain * 22;
+      const aHeave = -676 * this.heave - 37.4 * this.heaveVel + (heaveImp * 0.65 + gravelJolt + aeroHeave + buzzHeave) * shockGain * 22;
       this.heaveVel += aHeave * h;
       this.heave += this.heaveVel * h;
 
       // Roll micro-shock (wn = 22 rad/s, zeta = 0.78)
-      const aRoll = -484 * this.rollShock - 34.3 * this.rollShockVel + rollImp * shockGain * 7.8;
+      const aRoll = -484 * this.rollShock - 34.3 * this.rollShockVel + (rollImp + aeroRoll + buzzRoll) * shockGain * 7.8;
       this.rollShockVel += aRoll * h;
       this.rollShock += this.rollShockVel * h;
 
       // Pitch micro-shock (wn = 20 rad/s, zeta = 0.80)
-      const aPitch = -400 * this.pitchShock - 32.0 * this.pitchShockVel - pitchImp * shockGain * 5.6;
+      const aPitch = -400 * this.pitchShock - 32.0 * this.pitchShockVel - (pitchImp + aeroPitch + buzzPitch) * shockGain * 5.6;
       this.pitchShockVel += aPitch * h;
       this.pitchShock += this.pitchShockVel * h;
 
-      // Gear-shift longitudinal impulse (wn = 24 rad/s, zeta = 0.70)
-      const aShift = -576 * this.shiftZ - 33.6 * this.shiftZVel;
+      // Gear-shift longitudinal impulse (wn = 26 rad/s, zeta = 0.68 -> crisp mechanical snap)
+      const aShift = -676 * this.shiftZ - 35.4 * this.shiftZVel;
       this.shiftZVel += aShift * h;
       this.shiftZ += this.shiftZVel * h;
 
@@ -271,12 +348,15 @@ export class CockpitFeel {
       this.rackKick += this.rackKickVel * h;
     }
 
-    // Subtle speed-gated Look-to-Apex (natural foveal turn anticipation, max ±5.2°)
+    // Smooth, responsive speed-gated Look-to-Apex (natural foveal turn anticipation, max ±6.0°)
     const st = clamp(finite(steer), -1, 1);
+    const steerCue = Math.sign(st) * Math.pow(Math.abs(st), 0.90);
     const apexTarget = gGain > 0
-      ? clamp((st * 0.068 + clamp(sLat, -2.5, 2.5) * 0.016) * moving * gGain, -0.092, 0.092)
+      ? clamp((steerCue * 0.074 + clamp(sLat, -2.5, 2.5) * 0.019) * moving * gGain, -0.105, 0.105)
       : 0;
-    this.lookYaw += (apexTarget - this.lookYaw) * (1 - Math.exp(-8.5 * dt));
+    const turningIn = (apexTarget * this.lookYaw < 0) || Math.abs(apexTarget) > Math.abs(this.lookYaw);
+    const apexRate = turningIn ? 10.5 : 7.2;
+    this.lookYaw += (apexTarget - this.lookYaw) * (1 - Math.exp(-apexRate * dt));
 
     // Clamp outputs tightly inside helmet visor clearance box
     this.out.headX = clamp(this.latPos, -0.028, 0.028);
