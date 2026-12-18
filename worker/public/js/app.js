@@ -364,6 +364,7 @@ let lastBrake = 0;
 let lastSteer = 0;
 let lastRackNm = 0;
 let lastOffTrack = false;
+let lastInputSource = "keyboard";
 let goLightUntil = 0;
 let sectorTicks = []; // ticks at S1/S2/S3 boundaries this run
 let prevCpMask = 0;
@@ -1781,7 +1782,7 @@ const _effectsParams = {
 const _carTelParams = {
   renderer, scene, sim: null, wheels: null, wheelSteer: _wheelSteer,
   steerAngle: 0, virtualWheel: true, rimAngle: 0, rpm: 900,
-  brake: 0, throttle: 0, speed: 0, gear: 1, wetness: 0, timeSec: 0,
+  brake: 0, throttle: 0, speed: 0, gear: 1, wet: false, wetness: 0, timeSec: 0,
   unit: "km/h", cameraMode: "chase", backfire: 0,
 };
 const _postFxParams = {
@@ -1919,6 +1920,7 @@ function advance(dtMs, frameEndMs = Infinity) {
     } else {
       raw = input.sample(dtMs / 1000, curr);
     }
+    lastInputSource = raw.source ?? "keyboard";
     if (!drill && (raw.throttle >= 0.5 || Math.abs(raw.steer) > 0.5)) countdownMs = Math.min(countdownMs, 1);
     countdownMs -= dtMs;
     const n = Math.ceil(countdownMs / 1000);
@@ -1966,6 +1968,7 @@ function advance(dtMs, frameEndMs = Infinity) {
     }
     lastThrottle = raw.throttle;
     lastBrake = raw.brake;
+    lastInputSource = raw.source ?? "keyboard";
     const q = quantize(raw,command);
     lastSteer = q.steer / 32767;
     const status = sim.step(q.steer, q.throttle, q.brake, q.flags);
@@ -2095,6 +2098,7 @@ function renderFrame(now) {
     if (!started && running() && !gridBlocked()) {
       // Require a released pedal first so leaving the track never restarts a lap.
       const raw = input.sample(dtMs / 1000, curr);
+      lastInputSource = raw.source ?? "keyboard";
       if (raw.throttle < 0.15) padReady = true;
       if (padReady && raw.throttle > 0.5) startFirstRun();
     }
@@ -2195,8 +2199,9 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     gear: gearNow,
     dtSec,
     offTrack: lastOffTrack,
+    wetness: lighting.wetness,
     idle: idle || !started || photo.active || !!viewer,
-    disabled: input.kbAssist.keyboardOnly || document.hidden || !document.hasFocus(),
+    disabled: input.kbAssist.keyboardOnly || lastInputSource !== "gamepad" || document.hidden || !document.hasFocus(),
     nowMs: now,
   });
   const gLatShift = stable ? 0 : Math.max(-0.22, Math.min(0.22, -telemetry.latG * 0.065));
@@ -2280,6 +2285,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _carTelParams.throttle = lastThrottle;
     _carTelParams.speed = curr.speed;
     _carTelParams.gear = gearNow;
+    _carTelParams.wet = !!(sim.wet ?? wet);
     _carTelParams.wetness = lighting.wetness;
     _carTelParams.timeSec = timeSec;
     _carTelParams.unit = speedUnit.textContent;
@@ -2409,9 +2415,20 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     if (tireTempsEl.style.display !== "block") tireTempsEl.style.display = "block";
     let tip = "";
     const corners = driverWheelIndices(curr);
+    const brakingFast = !idle && lastBrake > 0 && curr.speed * 3.6 > 10;
+    const isWet = !!(sim.wet ?? wet);
+    const lockThresh = isWet ? -0.35 : -0.45;
+    const preThresh = isWet ? -0.11 : -0.16;
     for (let i = 0; i < 4; i++) {
-      const t = sim.tireTemp(corners[i]);
+      const idx = corners[i];
+      const t = sim.tireTemp(idx);
+      const w = curr.wheels[idx];
+      const loaded = brakingFast && w.compression > 0.008;
+      const locked = loaded && w.slipRatio <= lockThresh;
+      const prelock = loaded && !locked && w.slipRatio <= preThresh;
       tireEls[i].style.background = tireColor(t);
+      tireEls[i].classList.toggle("locked", locked);
+      tireEls[i].classList.toggle("prelock", prelock);
       tip += `${TIRE_LABELS[i]} ${Math.round(t)}°C  `;
     }
     tireTempsEl.title = tip.trimEnd();

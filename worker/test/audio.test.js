@@ -207,4 +207,42 @@ describe("AR-01 sound", () => {
     expect(sound.depth.value).toBe(0);
     expect(sound.wind.level.value).toBe(0);
   });
+
+  it("drives audio-rate front threshold shudder, drops disc squeal on lockup, and pans kerb knocks L/R independently", () => {
+    // Threshold braking at -0.14 dry slip: front LFO shudder active, disc still rolling so brake squeal present
+    state.wheels[1].slipRatio = -0.14; // driver FL (pos[0] > 0 -> index 1 when slots are right-first)
+    sound.update(state, 0, sim, 16, false, false, 0.8);
+    expect(sound.tires[0].shudder.value).toBeGreaterThan(0.05);
+    expect(sound.tires[1].shudder.value).toBe(0);
+    expect(sound.brakes.level.value).toBeGreaterThan(0.02);
+
+    // Full front lockup: rolling-gated disc squeal & pad scrape drop to 0 while earlier lockup rasp surges
+    state.wheels[0].slipRatio = -1.0;
+    state.wheels[1].slipRatio = -1.0;
+    sound.update(state, 0, sim, 16, false, false, 0.9);
+    expect(sound.brakes.level.value).toBe(0);
+    expect(sound.brakePad.level.value).toBe(0);
+    expect(sound.tires[0].shudder.value).toBe(0);
+
+    // Independent stereo left/right kerb knocks in the same frame
+    state.wheels[0].slipRatio = 0;
+    state.wheels[1].slipRatio = 0;
+    const knockSpy = vi.spyOn(sound, "knock");
+    sound.update(state, 1, sim, 16);
+    state.wheels[0].compression += 0.04; // driver FR (side 1)
+    state.wheels[1].compression += 0.04; // driver FL (side 0)
+    sound.update(state, 1, sim, 16);
+    expect(knockSpy).toHaveBeenCalledTimes(2);
+    expect(knockSpy.mock.calls[0][3]).toBe(sound.roadStereo[0]);
+    expect(knockSpy.mock.calls[1][3]).toBe(sound.roadStereo[1]);
+    expect(sound.roadStereo[0].pan.value).toBeCloseTo(-0.65, 5);
+    expect(sound.roadStereo[1].pan.value).toBeCloseTo(0.65, 5);
+
+    // Graceful fallback when AudioContext lacks createStereoPanner
+    vi.stubGlobal("AudioContext", class extends SilentContext { createStereoPanner = undefined; });
+    const mono = new EngineAudio();
+    mono.start();
+    expect(mono.roadStereo).toEqual([mono.channels.road, mono.channels.road]);
+    expect(() => mono.update(state, 0, sim, 16, false, false, 0.5)).not.toThrow();
+  });
 });

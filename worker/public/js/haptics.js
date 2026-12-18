@@ -62,6 +62,7 @@ export class GamepadHaptics {
     gear = null,
     dtSec = 1 / 60,
     offTrack = false,
+    wetness = 0,
     idle = false,
     disabled = false,
     nowMs = performance.now(),
@@ -99,6 +100,9 @@ export class GamepadHaptics {
     }
 
     // 1. Real 4-corner suspension bump/kerb velocity + gear-shift thud + impact -> strong motor (low-freq)
+    const wet = clamp(finite(wetness)) > 0.35;
+    const biteOnset = wet ? 0.060 : 0.085;
+    const lockKnee = wet ? 0.16 : 0.22;
     let peakBump = 0;
     let peakSlip = 0;
     let peakLock = 0;
@@ -115,9 +119,14 @@ export class GamepadHaptics {
         const sr = finite(w.slipRatio);
         const slip = Math.hypot(lat, sr / PEAK_RATIO) * Math.min(1, load);
         if (slip > peakSlip) peakSlip = slip;
-        // Front brake lockup shudder (gives clear threshold-braking feedback!)
-        if (i < 2 && sr < -0.14) {
-          const lk = fade(-sr, 0.14, 0.92) * Math.min(1, load);
+        // Front brake threshold-bite & lockup shudder (wet-aware):
+        // gentle pulse from threshold bite (-0.085 dry / -0.060 wet),
+        // escalating sharply past incipient lock (-0.22 dry / -0.16 wet).
+        if (i < 2 && sr < -biteOnset) {
+          const slipMag = -sr;
+          const bite = fade(slipMag, biteOnset, lockKnee) * 0.28;
+          const lock = fade(slipMag, lockKnee, 0.85) * 0.72;
+          const lk = (bite + lock) * Math.min(1, load);
           if (lk > peakLock) peakLock = lk;
         }
       }
@@ -135,9 +144,9 @@ export class GamepadHaptics {
     const gravelStrong = offTrack ? moving * clamp(speed / 30) * 0.24 : 0;
     const strong = clamp(Math.max(this.impactEnv, this.shiftEnv, kerbStrong + gravelStrong), 0, 0.92);
 
-    // 2. Pre-limit tire scrub + front brake lockup + gravel texture -> weak motor (high-freq)
+    // 2. Pre-limit tire scrub + front brake threshold/lockup + gravel texture -> weak motor (high-freq)
     const scrubWeak = moving * fade(peakSlip, 0.58, 1.25) * 0.38;
-    const lockWeak = moving * peakLock * 0.58;
+    const lockWeak = moving * peakLock * 0.62;
     const gravelWeak = offTrack ? moving * clamp(speed / 28) * 0.30 : 0;
     const weak = clamp(Math.max(lockWeak, scrubWeak + gravelWeak), 0, 0.88);
 

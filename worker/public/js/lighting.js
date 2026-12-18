@@ -15,7 +15,7 @@ const COND = {
     glowC: 0xffbe6c, haze: .78, disc: 1.0,
     cloudCover: .43, cirrusCover: .67, cloudTint: 0xffcc98, cloudShadow: 0x5c5870,
     stars: 0.0, wetness: 0.0, envInt: .96,
-    fog: 0xdfb28a, fogNear: 96, fogFar: 1120,
+    fog: 0xdfb28a, fogNear: 145, fogFar: 1320,
     exposure: 1.05, bloomStrength: .34, bloomThreshold: 1.12,
     head: 0.0, glow: 0.68, pole: 0.0,
   },
@@ -39,7 +39,7 @@ const COND = {
     stars: 0.0, wetness: 0.0, envInt: 0.96,
     fog: 0x96a2ae, fogNear: 88, fogFar: 930,
     exposure: 1.02, bloomStrength: 0.26, bloomThreshold: 1.08,
-    head: 0.14, glow: 0.52, pole: 0.14,
+    head: 0.14, glow: 0.52, pole: 0.0,
   },
   wet: {
     el: 44, az: 68, sunColor: 0xc6d5e6, sunInt: 0.42,
@@ -53,13 +53,13 @@ const COND = {
     head: 0.25, glow: 1.22, pole: 0.42,
   },
   night: {
-    el: 18, az: 245, sunColor: 0x86b0e4, sunInt: 0.24,
-    hemiSky: 0x1a2e52, hemiGround: 0x05080f, hemiInt: 0.30,
+    el: 18, az: 245, sunColor: 0x86b0e4, sunInt: 0.09,
+    hemiSky: 0x1a2e52, hemiGround: 0x05080f, hemiInt: 0.13,
     skyTop: 0x020610, skyHorizon: 0x162744, skyBottom: 0x101726,
     glowC: 0x4b70aa, haze: 0.14, disc: 0.0,
     cloudCover: 0.26, cirrusCover: 0.30, cloudTint: 0x283d60, cloudShadow: 0x080f1d,
-    stars: 1.0, wetness: 0.0, envInt: 0.44,
-    fog: 0x08111f, fogNear: 92, fogFar: 690,
+    stars: 1.0, wetness: 0.0, envInt: 0.24,
+    fog: 0x040812, fogNear: 92, fogFar: 690,
     exposure: 1.04, bloomStrength: 0.60, bloomThreshold: 0.92,
     head: 1.0, glow: 1.85, pole: 1.0,
   },
@@ -87,9 +87,11 @@ const LABELS = {
 
 const DOME_R = 1400;
 const SUN_DIST = 1320;
-const SHADOW_HALF = 36;
-const SHADOW_HALF_PARKED = 14;
+const SHADOW_HALF = 30;
+const SHADOW_HALF_PARKED = 7;
 const SHADOW_RES = 2048;
+const SHADOW_FAR_HALF = 125;
+const SHADOW_FAR_RES = 2048;
 
 /** Soft radial gradient canvas texture for volumetric lamp / solar halation. */
 function radialTex(stops) {
@@ -158,6 +160,269 @@ function cloudField() {
   texture.wrapS = texture.wrapT = texture.wrapR = THREE.RepeatWrapping;
   texture.needsUpdate = true;
   return texture;
+}
+
+// Seamless 256×256 percentile-normalized 2D cumulus cloud shadow map.
+// Rank-normalization maps values uniformly to [0..1] so thresholding at
+// (1 - cov) guarantees exact ~34% shaded cloud islands / ~66% blazing sun.
+function cloudShadowField() {
+  const N = 256;
+  const hash2P = (ix, iy, period, seed) => {
+    const x = ((ix % period) + period) % period;
+    const y = ((iy % period) + period) % period;
+    let h = (Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(seed, 1442695041)) | 0;
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+  };
+  const tvn = (u, v, period, seed) => {
+    const fx = u * period, fy = v * period;
+    const ix = Math.floor(fx), iy = Math.floor(fy);
+    const sx = smoothstep(fx - ix), sy = smoothstep(fy - iy);
+    const n00 = hash2P(ix, iy, period, seed);
+    const n10 = hash2P(ix + 1, iy, period, seed);
+    const n01 = hash2P(ix, iy + 1, period, seed);
+    const n11 = hash2P(ix + 1, iy + 1, period, seed);
+    return (n00 + (n10 - n00) * sx) + ((n01 + (n11 - n01) * sx) - (n00 + (n10 - n00) * sx)) * sy;
+  };
+  const raw = new Float32Array(N * N);
+  for (let y = 0; y < N; y++) {
+    const v = y / N;
+    for (let x = 0; x < N; x++) {
+      const u = x / N;
+      const wx = (tvn(u, v, 2, 19) - 0.5) * 0.22;
+      const wy = (tvn(u, v, 2, 73) - 0.5) * 0.22;
+      const uu = u + wx, vv = v + wy;
+      raw[y * N + x] =
+        tvn(uu, vv, 3, 107) * 0.56 +
+        tvn(uu, vv, 6, 229) * 0.28 +
+        tvn(uu, vv, 12, 419) * 0.11 +
+        tvn(uu, vv, 24, 701) * 0.05;
+    }
+  }
+  const order = new Uint32Array(N * N);
+  for (let i = 0; i < order.length; i++) order[i] = i;
+  order.sort((a, b) => raw[a] - raw[b]);
+  const rgba = new Uint8Array(N * N * 4);
+  const invMax = 255 / (order.length - 1);
+  for (let r = 0; r < order.length; r++) {
+    const val = Math.round(r * invMax);
+    const o = order[r] * 4;
+    rgba[o] = rgba[o + 1] = rgba[o + 2] = val;
+    rgba[o + 3] = 255;
+  }
+  const tex = new THREE.DataTexture(rgba, N, N, THREE.RGBAFormat);
+  tex.minFilter = tex.magFilter = THREE.LinearFilter;
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+let _sharedCloudNoise = null;
+function getSharedCloudNoise() {
+  if (!_sharedCloudNoise) _sharedCloudNoise = cloudField();
+  return _sharedCloudNoise;
+}
+
+let _sharedCloudShadowMap = null;
+function getSharedCloudShadowMap() {
+  if (!_sharedCloudShadowMap) _sharedCloudShadowMap = cloudShadowField();
+  return _sharedCloudShadowMap;
+}
+
+// Shared world-space atmosphere, cloud shadow & directional aerial perspective
+// uniforms. Initialized immediately at module load so samplers are never null.
+export const WORLD_ATMO = {
+  uCloudNoise: { value: getSharedCloudNoise() },
+  uCloudShadowMap: { value: getSharedCloudShadowMap() },
+  uCloudCover: { value: 0.43 },
+  uCloudTime: { value: 0.0 },
+  uSunDir: { value: new THREE.Vector3(0.95, 0.25, 0.20).normalize() },
+  uSunDisc: { value: 1.0 },
+  uSunGlowColor: { value: new THREE.Color(0xffbe6c) },
+  uFogColor: { value: new THREE.Color(0xdfb28a) },
+  uAtmoGroundY: { value: 0.0 },
+};
+
+const DIR_SHADOW_RE =
+  /[ \t]*#if\s+defined\(\s*USE_SHADOWMAP\s*\)\s*&&\s*\(\s*UNROLLED_LOOP_INDEX\s*<\s*NUM_DIR_LIGHT_SHADOWS\s*\)[\s\S]*?directionalShadowMap\s*\[\s*i\s*\][\s\S]*?#endif/;
+
+/**
+ * Inject shared world-space dynamic cloud shadows, dual-cascade 180m directional
+ * shadow blending, and optional height-aware directional Mie aerial perspective
+ * into any Three.js MeshStandard/Physical/Lambert/Phong shader inside onBeforeCompile.
+ */
+export function applyWorldAtmosphere(shader, {
+  cloudShadows = true,
+  dualCascade = true,
+  aerialPerspective = false,
+  cloudStrength = 0.76,
+  farFadeStart = 145.0,
+  farFadeEnd = 215.0,
+} = {}) {
+  if (!shader) return;
+  shader.uniforms = shader.uniforms || {};
+  Object.assign(shader.uniforms, WORLD_ATMO);
+
+  const needWorldPos = cloudShadows || aerialPerspective;
+  if (needWorldPos && typeof shader.vertexShader === "string") {
+    if (!shader.vertexShader.includes("varying vec3 vAtmoWorldPos;")) {
+      shader.vertexShader = shader.vertexShader.replace(
+        "#include <common>",
+        "#include <common>\nvarying vec3 vAtmoWorldPos;\n",
+      );
+    }
+    if (!shader.vertexShader.includes("vAtmoWorldPos =")) {
+      const wpAssign = `
+#ifdef USE_INSTANCING
+  vAtmoWorldPos = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;
+#else
+  vAtmoWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+#endif
+`;
+      if (shader.vertexShader.includes("#include <begin_vertex>")) {
+        shader.vertexShader = shader.vertexShader.replace(
+          "#include <begin_vertex>",
+          `#include <begin_vertex>${wpAssign}`,
+        );
+      } else if (shader.vertexShader.includes("#include <project_vertex>")) {
+        shader.vertexShader = shader.vertexShader.replace(
+          "#include <project_vertex>",
+          `${wpAssign}#include <project_vertex>`,
+        );
+      }
+    }
+  }
+
+  if (typeof shader.fragmentShader !== "string") return;
+
+  if (!shader.fragmentShader.includes("uniform sampler2D uCloudShadowMap;")) {
+    const fragHeader = `#include <common>
+${needWorldPos && !shader.fragmentShader.includes("varying vec3 vAtmoWorldPos;") ? "varying vec3 vAtmoWorldPos;\n" : ""}uniform sampler2D uCloudShadowMap;
+uniform float uCloudCover;
+uniform float uCloudTime;
+uniform vec3 uSunDir;
+uniform float uSunDisc;
+uniform vec3 uSunGlowColor;
+uniform vec3 uFogColor;
+uniform float uAtmoGroundY;
+float atmoCloudVis(vec3 wp, float strength) {
+  float cloudAct = smoothstep(0.06, 0.20, uSunDir.y) * smoothstep(0.05, 0.25, uSunDisc) * smoothstep(0.08, 0.36, uCloudCover);
+  if (cloudAct <= 0.001) return 1.0;
+  vec2 proj = wp.xz + uSunDir.xz * (320.0 / max(uSunDir.y, 0.24));
+  vec2 drift = vec2(uCloudTime * 0.0042, -uCloudTime * 0.0016);
+  vec2 uvNear = proj * 0.00294 + drift + vec2(0.16, 0.60);
+  vec2 uvFar  = proj * 0.00112 + drift * 0.45 + vec2(0.53, 0.19);
+  float cNear = texture2D(uCloudShadowMap, uvNear).r;
+  float cFar  = texture2D(uCloudShadowMap, uvFar).r;
+  float distBlend = smoothstep(210.0, 560.0, length(wp - cameraPosition));
+  float d = mix(cNear, cFar, distBlend * 0.85);
+  float cov = clamp(0.16 + uCloudCover * 0.44, 0.12, 0.55);
+  float sh = smoothstep(1.0 - cov - 0.065, 1.0 - cov + 0.065, d);
+  return 1.0 - sh * strength * cloudAct;
+}
+`;
+    shader.fragmentShader = shader.fragmentShader.replace("#include <common>", fragHeader);
+  }
+
+  if ((dualCascade || cloudShadows) && !shader.fragmentShader.includes("atmoC0Edge") && !shader.fragmentShader.includes("/*atmoDirLit*/")) {
+    const fade0 = Number(farFadeStart).toFixed(1);
+    const fade1 = Number(farFadeEnd).toFixed(1);
+    const cStr = Number(cloudStrength).toFixed(3);
+
+    const cascade0Shadow = dualCascade
+      ? `\t\t\t#if defined( USE_SHADOWMAP ) && ( 0 < NUM_DIR_LIGHT_SHADOWS )
+\t\t\t\tif ( directLight.visible && receiveShadow ) {
+\t\t\t\t\tdirectionalLightShadow = directionalLightShadows[ 0 ];
+\t\t\t\t\tvec3 atmoSc0 = vDirectionalShadowCoord[ 0 ].xyz / max( vDirectionalShadowCoord[ 0 ].w, 1e-6 );
+\t\t\t\t\tfloat atmoC0Edge = max( max( abs( atmoSc0.x - 0.5 ), abs( atmoSc0.y - 0.5 ) ) * 2.0, ( atmoSc0.z < 0.0 || atmoSc0.z > 1.0 ) ? 1.0 : 0.0 );
+\t\t\t\t\tfloat atmoC0Blend = smoothstep( 0.76, 0.96, atmoC0Edge );
+\t\t\t\t\tfloat atmoSNear = atmoC0Blend < 0.999
+\t\t\t\t\t\t? getShadow( directionalShadowMap[ 0 ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowIntensity, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ 0 ] )
+\t\t\t\t\t\t: 1.0;
+\t\t\t\t\tfloat atmoCShadow = mix( atmoSNear, 1.0, atmoC0Blend );
+\t\t\t\t\t#if NUM_DIR_LIGHT_SHADOWS > 1
+\t\t\t\t\t\tif ( atmoC0Blend > 0.001 ) {
+\t\t\t\t\t\t\tDirectionalLightShadow atmoFarSh = directionalLightShadows[ 1 ];
+\t\t\t\t\t\t\tvec3 atmoSc1 = vDirectionalShadowCoord[ 1 ].xyz / max( vDirectionalShadowCoord[ 1 ].w, 1e-6 );
+\t\t\t\t\t\t\tfloat atmoC1Edge = max( max( abs( atmoSc1.x - 0.5 ), abs( atmoSc1.y - 0.5 ) ) * 2.0, ( atmoSc1.z < 0.0 || atmoSc1.z > 1.0 ) ? 1.0 : 0.0 );
+\t\t\t\t\t\t\tfloat atmoC1Blend = smoothstep( 0.84, 0.99, atmoC1Edge );
+\t\t\t\t\t\t\tfloat atmoSFar = atmoC1Blend < 0.999
+\t\t\t\t\t\t\t\t? getShadow( directionalShadowMap[ 1 ], atmoFarSh.shadowMapSize, atmoFarSh.shadowIntensity, atmoFarSh.shadowBias, atmoFarSh.shadowRadius, vDirectionalShadowCoord[ 1 ] )
+\t\t\t\t\t\t\t\t: 1.0;
+\t\t\t\t\t\t\tatmoSFar = mix( atmoSFar, 1.0, atmoC1Blend );
+\t\t\t\t\t\t\tatmoCShadow = mix( atmoSNear, atmoSFar, atmoC0Blend );
+\t\t\t\t\t\t}
+\t\t\t\t\t#endif
+\t\t\t\t\tfloat atmoDistFade = 1.0 - smoothstep( ${fade0}, ${fade1}, length( vViewPosition ) );
+\t\t\t\t\tdirectLight.color *= mix( 1.0, atmoCShadow, atmoDistFade );
+\t\t\t\t}
+\t\t\t#endif`
+      : `\t\t\t#if defined( USE_SHADOWMAP ) && ( 0 < NUM_DIR_LIGHT_SHADOWS )
+\t\t\t\tdirectionalLightShadow = directionalLightShadows[ 0 ];
+\t\t\t\tdirectLight.color *= ( directLight.visible && receiveShadow ) ? getShadow( directionalShadowMap[ 0 ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowIntensity, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ 0 ] ) : 1.0;
+\t\t\t#endif`;
+
+    const cloudLine = cloudShadows
+      ? `\n\t\t\tdirectLight.color *= atmoCloudVis( vAtmoWorldPos, ${cStr} );`
+      : "";
+
+    const patchedDirBlock = `\t\t/*atmoDirLit*/
+\t\t#if UNROLLED_LOOP_INDEX == 0
+${cascade0Shadow}${cloudLine}
+\t\t#elif UNROLLED_LOOP_INDEX == 1
+\t\t\tdirectLight.color = vec3( 0.0 );
+\t\t#else
+\t\t\t#if defined( USE_SHADOWMAP ) && ( UNROLLED_LOOP_INDEX < NUM_DIR_LIGHT_SHADOWS )
+\t\t\t\tif ( any( greaterThan( directLight.color, vec3( 0.0 ) ) ) && directLight.visible && receiveShadow ) {
+\t\t\t\t\tdirectionalLightShadow = directionalLightShadows[ i ];
+\t\t\t\t\tdirectLight.color *= getShadow( directionalShadowMap[ i ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowIntensity, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ i ] );
+\t\t\t\t}
+\t\t\t#endif
+\t\t#endif`;
+
+    if (shader.fragmentShader.includes("#include <lights_fragment_begin>")) {
+      const expanded = THREE.ShaderChunk.lights_fragment_begin.replace(
+        DIR_SHADOW_RE,
+        () => patchedDirBlock,
+      );
+      shader.fragmentShader = shader.fragmentShader.replace(
+        "#include <lights_fragment_begin>",
+        () => expanded,
+      );
+    } else if (DIR_SHADOW_RE.test(shader.fragmentShader)) {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        DIR_SHADOW_RE,
+        () => patchedDirBlock,
+      );
+    }
+  }
+
+  if (aerialPerspective && shader.fragmentShader.includes("#include <fog_fragment>") && !shader.fragmentShader.includes("atmoHazeCol")) {
+    const aerialFog = `#ifdef USE_FOG
+  #ifdef FOG_EXP2
+    float fogFactor = 1.0 - exp( - fogDensity * fogDensity * vFogDepth * vFogDepth );
+    float atmoNearStart = 35.0;
+  #else
+    float fogFactor = smoothstep( fogNear, fogFar, vFogDepth );
+    float atmoNearStart = fogNear * 0.45;
+  #endif
+  vec3 atmoToFrag = vAtmoWorldPos - cameraPosition;
+  float atmoDist = length( atmoToFrag );
+  vec3 atmoViewDir = atmoToFrag / max( atmoDist, 1e-4 );
+  float atmoRelY = max( vAtmoWorldPos.y - uAtmoGroundY, 0.0 );
+  float atmoHeightDecay = exp( -atmoRelY * 0.0085 );
+  float atmoExpHaze = 1.0 - exp( -max( atmoDist - atmoNearStart, 0.0 ) * 0.00072 * atmoHeightDecay );
+  float atmoFog = clamp( max( fogFactor, atmoExpHaze * 0.65 ), 0.0, 1.0 );
+  float atmoSunAlign = max( dot( atmoViewDir, normalize( uSunDir ) ), 0.0 );
+  float atmoMie = pow( atmoSunAlign, 5.0 ) * uSunDisc * 0.28;
+  vec3 atmoHazeCol = mix( fogColor, uSunGlowColor, clamp( atmoMie * 1.45, 0.0, 0.55 ) );
+  vec3 atmoOut = mix( gl_FragColor.rgb, atmoHazeCol, atmoFog );
+  atmoOut += uSunGlowColor * ( atmoMie * atmoFog * 0.42 );
+  gl_FragColor.rgb = atmoOut;
+#endif`;
+    shader.fragmentShader = shader.fragmentShader.replace("#include <fog_fragment>", aerialFog);
+  }
 }
 
 // Traverse the lower cloud layer in world space. Curvature bounds the
@@ -384,7 +649,9 @@ void main() {
 }`;
 
 // The sky probe works all around the circuit. A stationary showroom or
-// photo also gets the actual paddock, trees and track in the clear coat.
+// photo captures a high-res 256² local probe of paddock, trees and track.
+// While driving, a compact 128² half-float cubemap renders 1 face per frame
+// (~10 Hz full refresh) so live trackside scenery slides across clearcoat paint.
 // The capture layer excludes cars, wheels, particles and the ghost, avoiding
 // both self-reflections and sampling the texture being written.
 const PROBE_LAYER = 29;
@@ -392,10 +659,21 @@ class PaintProbe {
   constructor(scene, car, dome) {
     this.dome = dome;
     this.origin = new THREE.Vector3();
+    this.liveOrigin = new THREE.Vector3();
     this.savedDome = new THREE.Vector3();
     this.cube = new THREE.WebGLCubeRenderTarget(256, { type: THREE.HalfFloatType });
     this.camera = new THREE.CubeCamera(.1, 2200, this.cube);
     this.camera.layers.set(PROBE_LAYER);
+    this.liveCube = null;
+    this.liveCamera = null;
+    this.livePmrem = null;
+    this._ownsLivePmrem = false;
+    this.liveFiltered = null;
+    this._liveFace = 0;
+    this._liveReady = false;
+    this._liveEnvId = -1;
+    this._pmremWasLive = false;
+    this._appliedTex = null;
     const enable = object => object.layers.enable(PROBE_LAYER);
     enable(dome);
     for (const child of scene.children) {
@@ -409,49 +687,163 @@ class PaintProbe {
     });
   }
 
-  apply(local) {
-    if (this.active === local) return;
-    this.active = local;
+  applyTexture(tex) {
+    if (this._appliedTex === tex) return;
+    this._appliedTex = tex;
     // Both textures have the same filtered cube-UV layout. Changing the
     // map does not change the material shader or recompile the car.
-    for (const m of this.coats) m.envMap = local ? this.filtered.texture : null;
+    for (const m of this.coats) m.envMap = tex;
   }
 
-  capture(renderer, scene, sun, pmrem, position, envId) {
+  apply(local) {
+    this.applyTexture(local ? (this.filtered?.texture ?? null) : null);
+  }
+
+  resetLive() {
+    this._liveFace = 0;
+    this._liveReady = false;
+    if (this.liveFiltered) {
+      this.applyTexture(null);
+      this.liveFiltered.dispose();
+      this.liveFiltered = null;
+    }
+  }
+
+  capture(renderer, scene, sun, sunFar, pmrem, position, envId) {
     if (this.envId === envId && this.origin.distanceToSquared(position) < .01) return;
+    if (this._pmremWasLive && this.filtered) {
+      this.applyTexture(null);
+      this.filtered.dispose();
+      this.filtered = null;
+    }
     this.camera.position.copy(position);
-    this.camera.position.y += .4;
+    this.camera.position.y += 1.45;
     this.savedDome.copy(this.dome.position);
     const target = renderer.getRenderTarget();
     const face = renderer.getActiveCubeFace(), mip = renderer.getActiveMipmapLevel();
     const xr = renderer.xr.enabled, shadows = renderer.shadowMap;
     const auto = shadows.autoUpdate, pending = shadows.needsUpdate;
+    const prevToneMapping = renderer.toneMapping;
     const intensity = sun.shadow.intensity;
+    const farIntensity = sunFar ? sunFar.shadow.intensity : 0;
     try {
       // A moving car can leave a stale shadow in the previous frame's map.
       // Keep the key light, without baking that silhouette or issuing six
       // shadow passes. The normal view still gets its own pending update.
       shadows.autoUpdate = shadows.needsUpdate = false;
       sun.shadow.intensity = 0;
+      if (sunFar) sunFar.shadow.intensity = 0;
+      if ("toneMapping" in renderer) renderer.toneMapping = THREE.NoToneMapping;
       this.dome.position.copy(this.camera.position);
       this.camera.update(renderer, scene);
       this.filtered = pmrem.fromCubemap(this.cube.texture, this.filtered);
+      this._pmremWasLive = false;
       this.origin.copy(position);
       this.envId = envId;
     } finally {
       this.dome.position.copy(this.savedDome);
       sun.shadow.intensity = intensity;
+      if (sunFar) sunFar.shadow.intensity = farIntensity;
       shadows.autoUpdate = auto;
       shadows.needsUpdate = pending;
+      if ("toneMapping" in renderer) renderer.toneMapping = prevToneMapping;
       renderer.xr.enabled = xr;
       renderer.setRenderTarget(target, face, mip);
     }
   }
 
+  stepLive(renderer, scene, sun, sunFar, pmrem, position, envId, idle) {
+    if (!renderer || typeof renderer.render !== "function" || !pmrem) {
+      return false;
+    }
+    if (this._liveEnvId !== envId) {
+      this._liveEnvId = envId;
+      this._liveFace = 0;
+      this._liveReady = false;
+      this.applyTexture(null);
+      if (this.liveFiltered) {
+        this.liveFiltered.dispose();
+        this.liveFiltered = null;
+      }
+    }
+    if (idle && this._liveReady && this.liveOrigin.distanceToSquared(position) < 0.04) {
+      this.applyTexture(this.liveFiltered?.texture ?? null);
+      return true;
+    }
+    if (!this.liveCube) {
+      this.liveCube = new THREE.WebGLCubeRenderTarget(128, {
+        type: THREE.HalfFloatType,
+        generateMipmaps: false,
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+      });
+      this.liveCamera = new THREE.CubeCamera(0.1, 2200, this.liveCube);
+      this.liveCamera.layers.set(PROBE_LAYER);
+      this.livePmrem = pmrem;
+      this._ownsLivePmrem = false;
+    }
+    if (this._liveFace === 0) {
+      this.liveOrigin.copy(position);
+      this.liveCamera.position.copy(position);
+      this.liveCamera.position.y += 0.4;
+    }
+    this.savedDome.copy(this.dome.position);
+    const target = renderer.getRenderTarget();
+    const prevFace = renderer.getActiveCubeFace(), prevMip = renderer.getActiveMipmapLevel();
+    const xr = renderer.xr.enabled, prevAutoClear = renderer.autoClear;
+    const prevToneMapping = renderer.toneMapping;
+    const shadows = renderer.shadowMap;
+    const auto = shadows.autoUpdate, pending = shadows.needsUpdate;
+    const intensity = sun.shadow.intensity;
+    const farIntensity = sunFar ? sunFar.shadow.intensity : 0;
+    try {
+      shadows.autoUpdate = shadows.needsUpdate = false;
+      sun.shadow.intensity = 0;
+      if (sunFar) sunFar.shadow.intensity = 0;
+      if ("toneMapping" in renderer) renderer.toneMapping = THREE.NoToneMapping;
+      renderer.xr.enabled = false;
+      renderer.autoClear = true;
+      if (this.liveCamera.coordinateSystem !== renderer.coordinateSystem) {
+        this.liveCamera.coordinateSystem = renderer.coordinateSystem;
+        this.liveCamera.updateCoordinateSystem();
+      }
+      if (this.liveCamera.parent === null) this.liveCamera.updateMatrixWorld();
+      this.dome.position.copy(this.liveCamera.position);
+      const faceCam = this.liveCamera.children[this._liveFace];
+      renderer.setRenderTarget(this.liveCube, this._liveFace, 0);
+      renderer.render(scene, faceCam);
+      this._liveFace++;
+      if (this._liveFace >= 6) {
+        this._liveFace = 0;
+        this.liveCube.texture.needsPMREMUpdate = true;
+        this.liveFiltered = this.livePmrem.fromCubemap(this.liveCube.texture, this.liveFiltered);
+        this._pmremWasLive = true;
+        this._liveReady = true;
+      }
+    } finally {
+      this.dome.position.copy(this.savedDome);
+      sun.shadow.intensity = intensity;
+      if (sunFar) sunFar.shadow.intensity = farIntensity;
+      shadows.autoUpdate = auto;
+      shadows.needsUpdate = pending;
+      if ("toneMapping" in renderer) renderer.toneMapping = prevToneMapping;
+      renderer.autoClear = prevAutoClear;
+      renderer.xr.enabled = xr;
+      renderer.setRenderTarget(target, prevFace, prevMip);
+    }
+    this.applyTexture(this._liveReady ? (this.liveFiltered?.texture ?? null) : null);
+    return this._liveReady;
+  }
+
   dispose() {
-    this.apply(false);
+    this.applyTexture(null);
     this.filtered?.dispose();
     this.cube.dispose();
+    this.liveFiltered?.dispose();
+    this.liveCube?.dispose();
+    if (this._ownsLivePmrem) this.livePmrem?.dispose();
+    this._ownsLivePmrem = false;
+    this.filtered = this.liveFiltered = this.liveCube = this.liveCamera = this.livePmrem = null;
   }
 }
 
@@ -480,14 +872,14 @@ function bakeCircuitLight(scene, trackMats, sources, strength) {
         const inv = 1 / Math.sqrt(d2);
         const beam = THREE.MathUtils.smoothstep(ray.dot(source.normal)*inv, 0.32, 0.90);
         const falloff = 1 - d2/(44*44);
-        const spill = beam * (-ray.y * inv) * falloff*falloff * 880 / (90 + d2);
+        const spill = beam * (-ray.y * inv) * falloff*falloff * 9500 / (90 + d2);
         r += source.color.r * spill;
         g += source.color.g * spill;
         b += source.color.b * spill;
       }
-      rgb[i*3] = Math.min(255, Math.round(48*r));
-      rgb[i*3+1] = Math.min(255, Math.round(48*g));
-      rgb[i*3+2] = Math.min(255, Math.round(48*b));
+      rgb[i*3] = Math.min(255, Math.round(12*r));
+      rgb[i*3+1] = Math.min(255, Math.round(12*g));
+      rgb[i*3+2] = Math.min(255, Math.round(12*b));
     }
     geometry.setAttribute("apexPoleRGB", new THREE.BufferAttribute(rgb, 3, true));
   });
@@ -495,7 +887,7 @@ function bakeCircuitLight(scene, trackMats, sources, strength) {
   for (const mat of receivers) {
     const compile = mat.onBeforeCompile, key = mat.customProgramCacheKey();
     const specLift = mat === asphaltMat
-      ? "\nfloat pNdv = clamp(abs(dot(normalize(vViewPosition), normal)), 0.0, 1.0);\nreflectedLight.directSpecular += vApexPole * (0.008 + 0.024 * pow(1.0 - pNdv, 3.0));"
+      ? "\nfloat pNdv = clamp(abs(dot(normalize(vViewPosition), normal)), 0.0, 1.0);\nreflectedLight.directSpecular += vApexPole * (0.055 + 0.14 * pow(1.0 - pNdv, 3.0)) * (1.15 - roughnessFactor) * (0.75 + 0.50 * clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0));"
       : "";
     mat.customProgramCacheKey = () => key + "/circuit-spill";
     mat.onBeforeCompile = function(shader, renderer) {
@@ -507,7 +899,7 @@ function bakeCircuitLight(scene, trackMats, sources, strength) {
           varying vec3 vApexPole;
           uniform float apexLampStrength;`)
         .replace("#include <begin_vertex>", `#include <begin_vertex>
-          vApexPole = apexPoleRGB * (apexLampStrength * (255.0 / 48.0));`);
+          vApexPole = apexPoleRGB * (apexLampStrength * (255.0 / 12.0));`);
       shader.fragmentShader = shader.fragmentShader
         .replace("#include <common>", "#include <common>\nvarying vec3 vApexPole;")
         .replace("#include <lights_fragment_end>", `#include <lights_fragment_end>
@@ -554,10 +946,21 @@ export class Lighting {
       renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     }
 
-    // ---- Key light + light-space texel-snapped shadow rig (2048² default, 4096² only on HiDPI >= 8K-tex GPUs)
-    const dpr = typeof window !== "undefined" ? (window.devicePixelRatio || 1) : 1;
-    const maxTex = renderer?.capabilities?.maxTextureSize || 0;
-    this._shadowRes = (dpr >= 1.5 && maxTex >= 8192) ? 4096 : SHADOW_RES;
+    // Base elevation for height-aware aerial perspective
+    let groundY = 0;
+    if (track && Array.isArray(track.center) && track.center.length > 0) {
+      let minY = Infinity;
+      for (let i = 0; i < track.center.length; i++) {
+        const y = track.center[i]?.[1];
+        if (Number.isFinite(y) && y < minY) minY = y;
+      }
+      if (Number.isFinite(minY)) groundY = minY;
+    }
+    this._groundY = groundY;
+
+    // ---- Dual-cascade key light + light-space texel-snapped shadow rig
+    // Cascade 0 (Near ±28m driving / ±7m parked): 2048² universally (avoids 4096² HiDPI/mobile trap)
+    this._shadowRes = SHADOW_RES;
     this._shadowHalf = SHADOW_HALF;
     this.hemi = new THREE.HemisphereLight(0xffd0a6, 0x3b312b, 0.66);
     this.sun = new THREE.DirectionalLight(0xffb168, 3.15);
@@ -572,25 +975,45 @@ export class Lighting {
     sc.far = 360;
     sc.updateProjectionMatrix();
     this.sun.shadow.bias = -0.00007;
-    this.sun.shadow.normalBias = 0.014;
+    this.sun.shadow.normalBias = 0.015;
     this.sun.shadow.radius = 1.6;
-    scene.add(this.hemi, this.sun, this.sun.target);
+
+    // Cascade 1 (Amortized Far ±125m): tiny non-zero intensity prevents Three.js culling,
+    // while patched lights_fragment_begin zeroes directLight.color at UNROLLED_LOOP_INDEX == 1.
+    this.sunFar = new THREE.DirectionalLight(0xffffff, 0.001);
+    this.sunFar.castShadow = true;
+    this.sunFar.shadow.mapSize.set(SHADOW_FAR_RES, SHADOW_FAR_RES);
+    const fsc = this.sunFar.shadow.camera;
+    fsc.left = -SHADOW_FAR_HALF;
+    fsc.right = SHADOW_FAR_HALF;
+    fsc.top = SHADOW_FAR_HALF;
+    fsc.bottom = -SHADOW_FAR_HALF;
+    fsc.near = 10;
+    fsc.far = 480;
+    fsc.updateProjectionMatrix();
+    this.sunFar.shadow.bias = -0.00018;
+    this.sunFar.shadow.normalBias = 0.024;
+    this.sunFar.shadow.radius = 0.85;
+    this.sunFar.shadow.autoUpdate = false;
+    this.sunFar.shadow.needsUpdate = true;
+
+    scene.add(this.hemi, this.sun, this.sun.target, this.sunFar, this.sunFar.target);
 
     // ---- Upgraded dual wide + focused long-throw motorsport LED headlights
     this.heads = [];
-    // Wide low-beam flood pair (illuminates kerbs, apexes & wide shoulders)
+    // Wide low-beam flood pair (soft wide penumbra eliminates hard V-fan cutoff)
     for (const x of [-0.38, 0.38]) {
-      const s = new THREE.SpotLight(0xfff5e4, 0, 135, 0.54, 0.58, 1.18);
+      const s = new THREE.SpotLight(0xfff5e4, 0, 135, 0.74, 0.92, 1.35);
       s.position.set(x, 0.46, 1.75);
-      s.target.position.set(x * 4.2, -0.85, 28);
+      s.target.position.set(x * 4.8, -0.55, 44);
       car.add(s);
       car.add(s.target);
       this.heads.push(s);
     }
-    // Focused long-throw high-beam center spot (cuts straight down 200 m straights)
-    const highBeam = new THREE.SpotLight(0xeef7ff, 0, 215, 0.28, 0.46, 1.12);
+    // Focused long-throw high-beam center spot (cuts cleanly down long straights)
+    const highBeam = new THREE.SpotLight(0xeef7ff, 0, 260, 0.36, 0.85, 1.08);
     highBeam.position.set(0, 0.52, 1.88);
-    highBeam.target.position.set(0, -0.55, 62);
+    highBeam.target.position.set(0, -0.20, 92);
     car.add(highBeam);
     car.add(highBeam.target);
     this.heads.push(highBeam);
@@ -605,6 +1028,14 @@ export class Lighting {
     this._lUp = new THREE.Vector3();
     this._snapPos = new THREE.Vector3();
     this._focus = new THREE.Vector3();
+    this._farFocus = new THREE.Vector3();
+    this._farSnapPos = new THREE.Vector3();
+    this._lastFarSnap = new THREE.Vector3(Infinity, Infinity, Infinity);
+    this._farShadowDir = new THREE.Vector3();
+    this._lastFarParked = null;
+    this._lastFarCond = null;
+    this._farInitialized = false;
+    this._wasParked = false;
     this._shadowDir = new THREE.Vector3();
     this._shadowCar = new THREE.Vector3();
     this._shadowPose = new THREE.Quaternion();
@@ -660,12 +1091,26 @@ export class Lighting {
     this._autoEnvRT?.dispose();
     this._autoEnvRT = null;
     this._activeEnvId = -1;
+    if (this._envScene) {
+      this._envScene.traverse((obj) => {
+        obj.geometry?.dispose?.();
+        if (Array.isArray(obj.material)) obj.material.forEach((m) => m?.dispose?.());
+        else obj.material?.dispose?.();
+      });
+      this._envScene = null;
+    }
     this._pmrem?.dispose();
     this._pmrem = null;
     this._initPMREM();
     this.sun.shadow.map?.dispose();
     this.sun.shadow.map = null;
     this.sun.shadow.needsUpdate = true;
+    this.sunFar.shadow.map?.dispose();
+    this.sunFar.shadow.map = null;
+    this._farInitialized = false;
+    this.sunFar.shadow.needsUpdate = true;
+    if (WORLD_ATMO.uCloudNoise.value) WORLD_ATMO.uCloudNoise.value.needsUpdate = true;
+    if (WORLD_ATMO.uCloudShadowMap.value) WORLD_ATMO.uCloudShadowMap.value.needsUpdate = true;
   }
 
   /** Bake (or fetch cached) high-contrast PMREM IBL cubemap for PBR paint, metal & puddles. */
@@ -698,7 +1143,7 @@ export class Lighting {
 
   _buildSky() {
     this.domeUniforms = {
-      cloudNoise: { value: cloudField() },
+      cloudNoise: { value: WORLD_ATMO.uCloudNoise.value },
       poleVis: { value: 0 },
       topColor: { value: new THREE.Color(0x1d428a) },
       horizonColor: { value: new THREE.Color(0xffa65c) },
@@ -823,7 +1268,7 @@ export class Lighting {
     this.halos = halos;
     this.scene.add(halos);
     for (let k = 0; k < Math.min(2, faces.count); k++) {
-      const lamp = new THREE.PointLight(0xffffff, 0, 48, 2.0);
+      const lamp = new THREE.PointLight(0xffffff, 0, 75, 1.65);
       this.scene.add(lamp);
       this._poleLights.push(lamp);
     }
@@ -861,7 +1306,7 @@ export class Lighting {
       const d = source.distance;
       const range = 1 - THREE.MathUtils.smoothstep(d, 23, 56);
       const swap = third ? THREE.MathUtils.smoothstep(third.distance - d, 0, 12) : 1;
-      lamp.intensity = 240 * brightness * (1.0 - 0.75 * this.wetness) * range * swap;
+      lamp.intensity = 950 * brightness * (1.0 - 0.35 * this.wetness) * range * swap;
     }
   }
 
@@ -922,15 +1367,30 @@ export class Lighting {
     shadow.autoUpdate = false;
   }
 
-  _syncPaintProbe(parked, envId) {
-    if (!parked || !this._pmrem || this._probeFailed) {
+  _syncPaintProbe(parked, envId, idle = false) {
+    if (!this._pmrem || this._probeFailed) {
       this._probe?.apply(false);
       return;
     }
     try {
+      if (parked) {
+        this._wasParked = true;
+        this._probe ??= new PaintProbe(this.scene, this.car, this.dome);
+        this._probe.capture(this.renderer, this.scene, this.sun, this.sunFar, this._pmrem, this.car.position, envId);
+        this._probe.apply(true);
+        return;
+      }
+      if (this._wasParked) {
+        this._wasParked = false;
+        this._probe?.resetLive();
+        this._probe?.apply(false);
+      }
+      if (!this.renderer || typeof this.renderer.render !== "function") {
+        this._probe?.apply(false);
+        return;
+      }
       this._probe ??= new PaintProbe(this.scene, this.car, this.dome);
-      this._probe.capture(this.renderer, this.scene, this.sun, this._pmrem, this.car.position, envId);
-      this._probe.apply(true);
+      this._probe.stepLive(this.renderer, this.scene, this.sun, this.sunFar, this._pmrem, this.car.position, envId, idle);
     } catch {
       // Keep the sky IBL if the GPU cannot allocate a half-float cubemap.
       this._probe?.dispose();
@@ -1059,7 +1519,7 @@ export class Lighting {
 
     // Prioritize the upcoming braking zone while driving; center tightly on the car when parked.
     if (parked) this._focus.copy(p);
-    else this._focus.set(0, 0, 12).applyQuaternion(this.car.quaternion).add(p);
+    else this._focus.set(0, 0, 16).applyQuaternion(this.car.quaternion).add(p);
     const projX = this._focus.dot(this._lRight);
     const projY = this._focus.dot(this._lUp);
     const projZ = this._focus.dot(this._dir);
@@ -1074,6 +1534,40 @@ export class Lighting {
     this.sun.target.position.copy(this._snapPos);
     this.sun.target.updateMatrixWorld();
     this.sun.position.copy(this._snapPos).addScaledVector(this._dir, 165);
+
+    // ---- Amortized Cascade 1 (Far ±125m): texel-snapped, updated only on >= 8m shift or state change
+    if (parked) this._farFocus.copy(p);
+    else this._farFocus.set(0, 0, 68).applyQuaternion(this.car.quaternion).add(p);
+    const farTexel = (SHADOW_FAR_HALF * 2) / SHADOW_FAR_RES;
+    const fProjX = this._farFocus.dot(this._lRight);
+    const fProjY = this._farFocus.dot(this._lUp);
+    const fProjZ = this._farFocus.dot(this._dir);
+    const fSnapX = Math.round(fProjX / farTexel) * farTexel;
+    const fSnapY = Math.round(fProjY / farTexel) * farTexel;
+    this._farSnapPos
+      .copy(this._lRight).multiplyScalar(fSnapX)
+      .addScaledVector(this._lUp, fSnapY)
+      .addScaledVector(this._dir, fProjZ);
+
+    const farShadow = this.sunFar.shadow;
+    farShadow.autoUpdate = false;
+    const farDirty = !farShadow.map || !this._farInitialized ||
+      this._farSnapPos.distanceToSquared(this._lastFarSnap) >= 64.0 ||
+      !this._farShadowDir.equals(this._dir) ||
+      parked !== this._lastFarParked ||
+      this.conditionKey !== this._lastFarCond;
+    if (farDirty) {
+      this.sunFar.target.position.copy(this._farSnapPos);
+      this.sunFar.target.updateMatrixWorld();
+      this.sunFar.position.copy(this._farSnapPos).addScaledVector(this._dir, 235);
+      this.sunFar.updateMatrixWorld();
+      this._lastFarSnap.copy(this._farSnapPos);
+      this._farShadowDir.copy(this._dir);
+      this._lastFarParked = parked;
+      this._lastFarCond = this.conditionKey;
+      this._farInitialized = true;
+      farShadow.needsUpdate = true;
+    }
 
     // ---- Sky dome, cloud layers, stars and solar or lunar disc
     // Anchor sky dome to active camera (falls back to car) so far TV tripods never clip it
@@ -1100,6 +1594,16 @@ export class Lighting {
     const pf = this._f("pole");
     const disc = this._f("disc");
     U.poleVis.value = pf;
+
+    // Sync shared world-space atmosphere & cloud shadow hub (zero allocations)
+    WORLD_ATMO.uCloudCover.value = U.cloudCover.value;
+    WORLD_ATMO.uCloudTime.value = t;
+    WORLD_ATMO.uSunDir.value.copy(this._dir);
+    WORLD_ATMO.uSunDisc.value = disc;
+    WORLD_ATMO.uSunGlowColor.value.copy(U.glowColor.value);
+    WORLD_ATMO.uFogColor.value.copy(this._cFog);
+    WORLD_ATMO.uAtmoGroundY.value = this._groundY ?? 0;
+
     this._syncEnvMap(envId, isAuto);
 
     // ---- Track surface dynamic wetness (prefer track.js custom updateSurface hook)
@@ -1137,11 +1641,11 @@ export class Lighting {
     this.car?.userData?.setHeadlights?.(headLevel);
     for (const lamp of this.heads) lamp.visible = headLevel > .02;
     if (this.heads.length >= 3) {
-      this.heads[0].intensity = headLevel * 280; // wide left low-beam
-      this.heads[1].intensity = headLevel * 280; // wide right low-beam
-      this.heads[2].intensity = headLevel * 480; // focused center high-beam
+      this.heads[0].intensity = headLevel * 155; // wide left low-beam
+      this.heads[1].intensity = headLevel * 155; // wide right low-beam
+      this.heads[2].intensity = headLevel * 340; // focused center high-beam
     } else {
-      for (let i = 0; i < this.heads.length; i++) this.heads[i].intensity = headLevel * 280;
+      for (let i = 0; i < this.heads.length; i++) this.heads[i].intensity = headLevel * 155;
     }
 
     // ---- Emissive gantry / trackside glow materials
@@ -1152,6 +1656,6 @@ export class Lighting {
     // The showroom and photo camera orbit a fixed subject. Neither moves
     // its shadow projection or changes the visible driver.
     this._scheduleShadows(idle, parked ? p : skyOrigin);
-    this._syncPaintProbe(idle && parked, envId);
+    this._syncPaintProbe(idle && parked, envId, idle);
   }
 }

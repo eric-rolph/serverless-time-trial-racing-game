@@ -241,15 +241,17 @@ impl Drop for WheelInput {
     }
 }
 
-/// Keyboard shifts are available even when a wheel supplies the axes.
+/// Keyboard shifts are available even when a wheel supplies the axes, and an
+/// idle connected wheel/pad never blocks keyboard driving or coasting.
 pub struct SelectedInput {
     pub keyboard: KeyboardInput,
     wheel: Option<WheelInput>,
+    kb_owned: AtomicBool,
 }
 
 impl SelectedInput {
     pub fn new(wheel: Option<WheelInput>) -> Self {
-        Self { wheel, keyboard: KeyboardInput::new() }
+        Self { wheel, keyboard: KeyboardInput::new(), kb_owned: AtomicBool::new(false) }
     }
 
     pub fn is_analog(&self) -> bool {
@@ -267,6 +269,35 @@ impl InputSource for SelectedInput {
     fn sample(&self, state: &SimState) -> RawInput {
         let Some(wheel) = &self.wheel else { return self.keyboard.sample(state) };
         let mut raw = wheel.sample(state);
+        let wheel_active =
+            raw.steer.abs() > 0.03 || raw.throttle > 0.03 || raw.brake > 0.03 || raw.handbrake;
+        if wheel_active {
+            self.kb_owned.store(false, Ordering::Relaxed);
+            let mut keys = self.keyboard.state.lock().unwrap();
+            keys.clear_drive_smoothers();
+            raw.shift_up |= keys.shift_up;
+            raw.shift_down |= keys.shift_down;
+            return raw;
+        }
+        let (kb_active, has_kb_drive, kb_moving) = {
+            let keys = self.keyboard.state.lock().unwrap();
+            let has_drive =
+                keys.left || keys.right || keys.throttle || keys.brake || keys.handbrake;
+            let moving = has_drive
+                || keys.steer.abs() > 1e-4
+                || keys.throttle_v > 1e-4
+                || keys.brake_v > 1e-4;
+            (keys.active, has_drive, moving)
+        };
+        if !kb_active {
+            self.kb_owned.store(false, Ordering::Relaxed);
+        } else if has_kb_drive || kb_moving || self.kb_owned.load(Ordering::Relaxed) {
+            self.kb_owned.store(true, Ordering::Relaxed);
+            let mut kb = self.keyboard.sample(state);
+            kb.shift_up |= raw.shift_up;
+            kb.shift_down |= raw.shift_down;
+            return kb;
+        }
         let keys = self.keyboard.state.lock().unwrap();
         raw.shift_up |= keys.shift_up;
         raw.shift_down |= keys.shift_down;
@@ -361,6 +392,38 @@ impl KeyboardInput {
 
 const STEP: f32 = DT as f32;
 
+fn finite(v: f32) -> f32 {
+    if v.is_finite() { v } else { 0.0 }
+}
+
+// Quadratic load-weighted axle braking slip so an unloaded inside tire during
+// trail-braking never collapses brake pressure while the heavily loaded outside
+// tire still has threshold grip. Smoothly enforces peak slip when straight
+// (balanced axle load). Falls back to peak slip when compression is absent.
+fn compute_axle_lock(sr0: f32, sr1: f32, comp0: f32, comp1: f32) -> f32 {
+    let l0 = (-finite(sr0)).max(0.0);
+    let l1 = (-finite(sr1)).max(0.0);
+    let peak_lock = l0.max(l1);
+    let c0 = finite(comp0).max(0.0);
+    let c1 = finite(comp1).max(0.0);
+    if c0 + c1 <= 1e-4 {
+        return peak_lock;
+    }
+    let max_c = c0.max(c1);
+    let min_c = c0.min(c1);
+    let balance = min_c / max_c;
+    let (heavy_lock, light_lock) = if c0 >= c1 { (l0, l1) } else { (l1, l0) };
+    let w_h = max_c * max_c;
+    let w_l = min_c * min_c;
+    let b_t = ((balance - 0.55) / 0.35).clamp(0.0, 1.0);
+    let b_smooth = b_t * b_t * (3.0 - 2.0 * b_t);
+    let light_eff = light_lock.min(heavy_lock + 0.015 + 0.38 * b_smooth);
+    let weighted = (w_h * heavy_lock + w_l * light_eff) / (w_h + w_l);
+    let s_t = ((balance - 0.86) / 0.10).clamp(0.0, 1.0);
+    let straight = s_t * s_t * (3.0 - 2.0 * s_t);
+    weighted + (peak_lock - weighted) * straight
+}
+
 fn approach(from: f32, target: f32, rate: f32) -> f32 {
     let step = rate * STEP;
     from + (target - from).clamp(-step, step)
@@ -374,6 +437,17 @@ fn pedal(current: f32, target: f32, step: f32, release: f32) -> f32 {
 }
 
 impl KbState {
+    fn clear_drive_smoothers(&mut self) {
+        self.steer = 0.0;
+        self.throttle_v = 0.0;
+        self.brake_v = 0.0;
+        self.counter_steer = 0.0;
+        self.front_trim = 0.0;
+        self.yaw_trim = 0.0;
+        self.previous_rear = 0.0;
+        self.previous_front = 0.0;
+    }
+
     fn steering(&mut self, state: &SimState, rear_slip: f32, fine: bool) -> f32 {
         let dir = (self.left as i32 - self.right as i32) as f32;
         self.steer = if dir * self.steer < 0.0 {
@@ -406,7 +480,8 @@ impl KbState {
             self.yaw_trim = 0.0;
             return steer;
         }
-        let yaw = bend.signum() * (bend.abs() - 2.6 * 9.8 / speed2).max(0.0) * 5.0;
+        let max_lat_a = 10.8 + 0.00165 * speed2;
+        let yaw = bend.signum() * (bend.abs() - 2.6 * max_lat_a / speed2).max(0.0) * 5.0;
         let trim = (front_slip.abs() - 0.123).max(0.0) * 2.8;
         self.yaw_trim += (yaw - self.yaw_trim) * (55.0 * STEP);
         self.front_trim += (trim - self.front_trim) * (25.0 * STEP);
@@ -425,12 +500,32 @@ impl KbState {
 
     fn pedals(&mut self, state: &SimState, rear_slip: f32, fine: bool) {
         let [fr, fl, rr, rl] = &state.wheels;
-        let spin = rr.slip_ratio.max(rl.slip_ratio);
-        let lock = -fr.slip_ratio.min(fl.slip_ratio);
-        // Above 4% longitudinal slip, damp changes as well as responding to
-        // the absolute slip. This helps avoid cycles of lock and release.
+        let spin = finite(rr.slip_ratio).max(finite(rl.slip_ratio));
+        let front_lock = compute_axle_lock(
+            fr.slip_ratio,
+            fl.slip_ratio,
+            fr.susp_compression,
+            fl.susp_compression,
+        );
+        let rear_lock = compute_axle_lock(
+            rr.slip_ratio,
+            rl.slip_ratio,
+            rr.susp_compression,
+            rl.susp_compression,
+        );
+        let front_slip = 0.5 * (finite(fr.slip_angle) + finite(fl.slip_angle));
+        let lat_frac = (front_slip.abs() / 0.145).min(1.0);
+        let target_lock = 0.113_f32 * (1.0 - 0.45 * lat_frac * lat_frac).max(0.32).sqrt();
+        let eff_lock = if rear_lock > target_lock + 0.035 {
+            front_lock.max(rear_lock - 0.025)
+        } else {
+            front_lock
+        };
+        // Above threshold slip, damp changes as well as responding to the
+        // absolute slip. This avoids bang-bang cycles of lock and release.
         let rear = (spin - 0.04).max(0.0);
-        let front = (lock - 0.04).max(0.0);
+        let front = (eff_lock - 0.055).max(0.0);
+        let d_front = (front - self.previous_front).clamp(-0.075, 0.075);
         let limit = if fine { 0.5 } else { 1.0 };
         let gas = self.throttle && !self.brake;
         let mut gas_step = 3.6 * STEP;
@@ -440,16 +535,36 @@ impl KbState {
                 gas_step = gas_step.min((0.095 - rear_slip.abs()) * 75.0 * STEP);
             }
         }
-        let mut brake_step = 6.0 * STEP;
-        if self.brake && state.speed > 2.5 {
-            brake_step = brake_step.min((0.10 - lock) * 100.0 * STEP - 1.2 * (front - self.previous_front));
+        let brake_rise = 11.5_f32;
+        let mut brake_step = brake_rise * STEP;
+        let abs_active = self.brake && state.speed > 2.5;
+        if abs_active {
+            let err = target_lock - eff_lock;
+            brake_step = if err >= 0.0 {
+                (brake_rise * STEP).min((3.4 + err * 105.0) * STEP - 1.25 * d_front.max(0.0))
+            } else {
+                (-14.5 * STEP).max(err * 65.0 * STEP - 1.25 * d_front)
+            };
         }
         self.previous_rear = rear;
         self.previous_front = front;
         let gas_target = if gas { limit } else { 0.0 };
         let brake_target = if self.brake { limit } else { 0.0 };
         self.throttle_v = pedal(self.throttle_v, gas_target, gas_step.max(-12.0 * STEP), 12.0);
-        self.brake_v = pedal(self.brake_v, brake_target, brake_step.max(-16.0 * STEP), 14.0);
+        let next_brake_cap = approach(
+            self.brake_v,
+            brake_target,
+            if self.brake_v < brake_target { brake_rise } else { 14.0 },
+        );
+        let mut next_brake = pedal(self.brake_v, brake_target, brake_step.max(-16.0 * STEP), 14.0);
+        if abs_active && eff_lock < 0.26 {
+            let floor = next_brake_cap
+                .min(brake_target)
+                .min(self.brake_v + brake_rise * STEP)
+                .min(0.15);
+            next_brake = next_brake.max(floor);
+        }
+        self.brake_v = next_brake;
     }
 }
 
@@ -643,6 +758,110 @@ mod tests {
         assert!(kb.sample(&state).handbrake);
         kb.set_control(Control::Handbrake, false);
         assert!(!kb.sample(&state).handbrake);
+    }
+
+    #[test]
+    fn keyboard_trail_braking_holds_pressure_with_unloaded_inside_front() {
+        let kb = KeyboardInput::new();
+        let mut state = SimState { speed: 35.0, ..Default::default() };
+        // Left-turn trail-braking: heavily loaded outside front (FR, slot 0) is near
+        // threshold while unloaded inside front (FL, slot 1) slips heavily.
+        state.wheels[0].susp_compression = 0.088;
+        state.wheels[0].slip_ratio = -0.075;
+        state.wheels[0].slip_angle = 0.08;
+        state.wheels[1].susp_compression = 0.028;
+        state.wheels[1].slip_ratio = -0.45;
+        state.wheels[1].slip_angle = 0.08;
+        state.wheels[2].susp_compression = 0.062;
+        state.wheels[2].slip_ratio = -0.035;
+        state.wheels[3].susp_compression = 0.022;
+        state.wheels[3].slip_ratio = -0.22;
+
+        kb.set_control(Control::Brake, true);
+        kb.set_control(Control::SteerLeft, true);
+        let mut sum_brake = 0.0_f32;
+        for _ in 0..200 {
+            sum_brake += kb.sample(&state).brake;
+        }
+        let avg_brake = sum_brake / 200.0;
+        let held = kb.sample(&state).brake;
+        assert!(avg_brake > 0.55, "avg_brake={avg_brake}");
+        assert!(held > 0.55, "held={held}");
+
+        // Once the heavily loaded outside front tire also exceeds threshold, ABS modulates down.
+        state.wheels[0].slip_ratio = -0.35;
+        let modulated = hold(&kb, &state, 80).brake;
+        assert!(modulated < held - 0.2, "modulated={modulated}, held={held}");
+    }
+
+    #[test]
+    fn idle_wheel_yields_to_keyboard_driving_coasting_and_reclaims_immediately() {
+        let mut state = SimState { speed: 25.0, ..Default::default() };
+        let config = WheelConfig::default();
+        let idle = config.read(|_| 0.0, |_| false);
+        let latest = Arc::new(Mutex::new(Some(idle)));
+        let input = SelectedInput::new(Some(WheelInput {
+            latest: Arc::clone(&latest),
+            stop: Arc::new(AtomicBool::new(false)),
+            paused: Arc::new(AtomicBool::new(false)),
+            handle: None,
+        }));
+
+        // Idle wheel with untouched keyboard stays centered at zero.
+        assert_eq!(input.sample(&state), RawInput::default());
+
+        // Keyboard driving & braking work smoothly despite connected idle wheel,
+        // and wheel paddle shifts still OR cleanly into the keyboard sample.
+        *latest.lock().unwrap() = Some(config.read(|_| 0.0, |b| b == Button::RightTrigger));
+        input.keyboard.set_control(Control::Throttle, true);
+        input.keyboard.set_control(Control::SteerLeft, true);
+        let mut out = RawInput::default();
+        for _ in 0..80 {
+            out = input.sample(&state);
+        }
+        assert!(out.throttle > 0.5, "throttle={}", out.throttle);
+        assert!(out.steer > 0.05, "steer={}", out.steer);
+        assert!(out.shift_up);
+
+        // Lifting off throttle to coast >120 ms keeps keyboard ownership (countersteer stays active).
+        *latest.lock().unwrap() = Some(idle);
+        input.keyboard.set_control(Control::Throttle, false);
+        input.keyboard.set_control(Control::SteerLeft, false);
+        state.wheels[2].slip_angle = 0.20;
+        state.wheels[3].slip_angle = 0.20;
+        for _ in 0..80 {
+            out = input.sample(&state);
+        }
+        assert_eq!(out.throttle, 0.0);
+        assert!(out.steer < -0.1, "expected keyboard countersteer while coasting, got {}", out.steer);
+
+        // Braking on keyboard while idle wheel is connected.
+        state.wheels[2].slip_angle = 0.0;
+        state.wheels[3].slip_angle = 0.0;
+        input.keyboard.set_control(Control::Brake, true);
+        for _ in 0..60 {
+            out = input.sample(&state);
+        }
+        assert!(out.brake > 0.8, "brake={}", out.brake);
+
+        // Deflecting the wheel immediately reclaims control, clears keyboard smoothers,
+        // and preserves keyboard shift bits.
+        input.keyboard.set_control(Control::Brake, false);
+        input.keyboard.set_control(Control::ShiftDown, true);
+        *latest.lock().unwrap() = Some(config.read(
+            |b| match b {
+                Binding::Axis(Axis::LeftStickX) => -0.75,
+                Binding::Button(Button::LeftTrigger2) => 0.6,
+                _ => 0.0,
+            },
+            |_| false,
+        ));
+        let reclaimed = input.sample(&state);
+        assert_eq!(reclaimed.steer, 0.75);
+        assert_eq!(reclaimed.brake, 0.6);
+        assert!(reclaimed.shift_down);
+        assert_eq!(input.keyboard.state.lock().unwrap().brake_v, 0.0);
+        assert!(!input.kb_owned.load(Ordering::Relaxed));
     }
 
     #[test]

@@ -122,6 +122,7 @@ export class EngineAudio {
     this.prevGear = null;
     this.liftArmed = false;
     this.popAfter = this.blipEnd = 0;
+    this.kerbThudAfter = [0, 0];
     this.wasDriving = false;
     this.prevTick = null;
   }
@@ -218,6 +219,13 @@ export class EngineAudio {
       }
       return noiseVoice(ctx, buffer, dest, 0.11 + i * 0.53, 2150 + i * 240, 0.45);
     });
+    this.roadStereo = [-0.65, 0.65].map(pan => {
+      if (!ctx.createStereoPanner) return ch.road;
+      const side = ctx.createStereoPanner();
+      side.pan.value = pan;
+      side.connect(ch.road);
+      return side;
+    });
     const stereo = [-0.69, 0.69].map(pan => {
       if (!ctx.createStereoPanner) return ch.tires;
       const side = ctx.createStereoPanner();
@@ -225,6 +233,11 @@ export class EngineAudio {
       side.connect(ch.tires);
       return side;
     });
+    // Audio-rate 24 Hz LFO for front threshold-braking tread-block shudder
+    // (framerate-independent, zero 60 Hz Nyquist aliasing).
+    const shudderLfo = ctx.createOscillator();
+    shudderLfo.frequency.value = 24;
+    shudderLfo.start(t);
     // Voice order is always driver-relative FL, FR, RL, RR.
     // Distinct front/rear pre-limit bite bands (1060 Hz front vs 520 Hz rear)
     // let drivers hear understeer vs oversteer buildup before full squeal.
@@ -232,11 +245,22 @@ export class EngineAudio {
       const front = i < 2;
       const channel = stereo[i % 2];
       const offset = 1 + i * 0.47;
+      let contactDest = channel;
+      let shudder = null;
+      if (front) {
+        const shudderMod = gain(ctx, 1);
+        const shudderDepth = gain(ctx, 0);
+        shudderMod.connect(channel);
+        shudderLfo.connect(shudderDepth).connect(shudderMod.gain);
+        contactDest = shudderMod;
+        shudder = shudderDepth.gain;
+      }
       return {
-        rub: noiseVoice(ctx, buffer, channel, offset, 650, 1.3),
-        bite: noiseVoice(ctx, buffer, channel, offset + 0.07, front ? 1060 : 520, front ? 3.1 : 2.5),
+        rub: noiseVoice(ctx, buffer, contactDest, offset, 650, 1.3),
+        bite: noiseVoice(ctx, buffer, contactDest, offset + 0.07, front ? 1060 : 520, front ? 3.1 : 2.5),
         howl: noiseVoice(ctx, buffer, channel, offset + 0.14, 1500, 13),
-        bump: noiseVoice(ctx, buffer, channel, offset + 0.28, front ? 118 : 96, 1.25),
+        bump: noiseVoice(ctx, buffer, channel, offset + 0.28, front ? 124 : 98, 1.45),
+        shudder,
         rumble: 0,
       };
     });
@@ -448,8 +472,12 @@ export class EngineAudio {
     target(this.gravel.level, offTrack ? 0.24 * moving * clamp(speed / 25) : 0, t);
     target(this.gravel.frequency, 190 + speed * 6.5, t);
     // Carbon-ceramic brake soundscape: warm pad-bite scrape from light trail-braking
-    // plus classic high-frequency carbon squeal under firmer pressure.
-    const brakeSurface = offTrack ? 0.25 : 1;
+    // plus classic high-frequency carbon squeal under firmer pressure, gated by
+    // front wheel rolling fraction so disc squeal drops out naturally on lockup.
+    const sr0 = finite(state.wheels?.[0]?.slipRatio);
+    const sr1 = finite(state.wheels?.[1]?.slipRatio);
+    const frontRoll = 0.5 * (clamp(1 + sr0, 0, 1) + clamp(1 + sr1, 0, 1));
+    const brakeSurface = (offTrack ? 0.25 : 1) * frontRoll;
     target(this.brakes.level, 0.092 * moving * brake * (0.45 + 0.55 * fade(brake, 0.12, 0.8)) * brakeSurface, t, 0.017);
     target(this.brakes.frequency, 2350 + speed * 21 + brake * 220, t);
     target(this.brakePad.level, 0.075 * moving * fade(brake, 0.03, 0.55) * (0.55 + 0.45 * speedNorm) * brakeSurface, t, 0.016);
@@ -475,6 +503,9 @@ export class EngineAudio {
     }
     const understeerBias = fade(frontPeak - rearPeak, 0.08, 0.45);
     const oversteerBias = fade(rearPeak - frontPeak, 0.08, 0.45);
+    const threshLo = wet > 0.35 ? 0.055 : 0.075;
+    const threshHi = wet > 0.35 ? 0.16 : 0.21;
+    const lockLo = wet > 0.35 ? 0.18 : 0.24;
     for (let corner = 0; corner < 4; corner++) {
       const index = order?.[corner] ?? corner;
       const wheel = state.wheels[index];
@@ -484,28 +515,43 @@ export class EngineAudio {
       const load = clamp(comp / (front ? 0.046 : 0.057), 0, 1.35);
       const slipRatio = finite(wheel.slipRatio);
       const slip = cornerSlips[corner];
-      const lock = fade(-slipRatio, 0.42, 0.98);
-      const preLock = fade(-slipRatio, 0.14, 0.52) * (1 - lock);
+      const lock = fade(-slipRatio, lockLo, 0.72);
+      // Threshold-braking front-tire scrub shudder: speaks right at peak grip
+      // (~8-14% dry / ~6-12% wet) via the audio-rate 24 Hz LFO so drivers hear
+      // the exact millimeter before lockup without frame-rate aliasing.
+      const preLock = fade(-slipRatio, threshLo, threshHi) * (1 - lock);
       const temp = finite(sim?.tireTemp?.(index), 80);
       const grip = moving * load * (offTrack ? 0.28 : 1);
+      if (voice.shudder) {
+        target(voice.shudder, moving * clamp(load, 0, 1) * (offTrack ? 0.28 : 1) * 0.28 * preLock, t, 0.014);
+      }
       const scrub = fade(slip, 0.37, 1.08);
       // Pre-limit rubber-bite band: speaks early (0.44 -> 1.02) right where trail-braking & apex balance live
       const biteEnv = fade(slip, 0.44, 1.02) * (1 - 0.32 * fade(slip, 1.15, 1.8));
-      const axleEmphasis = front ? (1 + 0.32 * understeerBias + 0.35 * preLock) : (1 + 0.34 * oversteerBias);
-      target(voice.rub.level, grip * (0.046 * speedNorm + scrub * (0.315 + 0.14 * lock) * (1 + 0.28 * wet)), t, 0.022);
-      target(voice.rub.frequency, (front ? 810 : 615) + 210 * scrub - 350 * lock + speed * 3 + wet * (420 + 620 * scrub), t);
-      target(voice.bite.level, grip * biteEnv * (front ? 0.145 : 0.135) * axleEmphasis * (1 - 0.45 * wet), t, 0.018);
-      target(voice.bite.frequency, (front ? 1020 + 260 * scrub + 160 * understeerBias - 240 * preLock : 495 + 190 * scrub - 75 * oversteerBias) + speed * 2.5, t);
+      const axleEmphasis = front
+        ? (1 + 0.32 * understeerBias + 0.55 * preLock)
+        : (1 + 0.34 * oversteerBias);
+      target(voice.rub.level, grip * (0.046 * speedNorm + scrub * (0.315 + 0.14 * lock) * (1 + 0.28 * wet) + (front ? 0.14 * preLock : 0)), t, 0.020);
+      target(voice.rub.frequency, (front ? 810 : 615) + 210 * scrub - 350 * lock - (front ? 140 * preLock : 0) + speed * 3 + wet * (420 + 620 * scrub), t);
+      target(voice.bite.level, grip * Math.max(biteEnv, front ? 0.68 * preLock : 0) * (front ? 0.145 : 0.135) * axleEmphasis * (1 - 0.45 * wet * (1 - 0.4 * preLock)), t, 0.016);
+      target(voice.bite.frequency, (front ? 1020 + 260 * scrub + 160 * understeerBias - 260 * preLock : 495 + 190 * scrub - 75 * oversteerBias) + speed * 2.5, t);
       const tirePitch = (front ? 1570 : 1080) * clamp(1 - (temp - 80) * 0.003, 0.85, 1.12);
       target(voice.howl.frequency, tirePitch * (1 + 0.18 * scrub - 0.31 * lock), t);
       target(voice.howl.level, 0.44 * grip * fade(slip, 0.74, 1.48) * (1 - 0.62 * wet), t, 0.025);
 
       const compRate = this.wasDriving ? Math.abs(comp - this.prevComp[index]) * 1000 / dt : 0;
       this.prevComp[index] = comp;
+      const tooth = this.wasDriving ? fade(compRate, 0.22, 1.35) : 0;
       voice.rumble = this.wasDriving
-        ? Math.max(voice.rumble * Math.exp(-dt / 65), fade(compRate, 0.26, 1.55)) : 0;
-      target(voice.bump.frequency, (front ? 112 : 92) + clamp(speed * 0.65, 0, 42), t, 0.015);
-      target(voice.bump.level, moving * voice.rumble * 0.56, t, 0.012);
+        ? Math.max(voice.rumble * Math.exp(-dt / 52), tooth) : 0;
+      target(voice.bump.frequency, (front ? 124 : 98) + clamp(speed * 0.72, 0, 48) + tooth * 34, t, 0.012);
+      target(voice.bump.level, moving * voice.rumble * (0.62 + 0.16 * tooth) * (0.45 + 0.55 * clamp(load, 0, 1)), t, 0.010);
+      const side = corner % 2;
+      if (this.wasDriving && moving > 0.15 && playbackRate <= 1.5 && compRate > 0.85 && load > 0.25 && t >= this.kerbThudAfter[side]) {
+        const thudAmp = clamp((compRate - 0.85) / 1.4, 0.15, 1) * clamp(load, 0.3, 1.1) * moving * (cockpit ? 0.28 : 0.20);
+        this.knock(front ? 96 : 78, thudAmp, 0.068, this.roadStereo[side]);
+        this.kerbThudAfter[side] = t + 0.055;
+      }
     }
     this.wasDriving = !idle;
   }
