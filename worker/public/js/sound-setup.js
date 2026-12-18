@@ -82,7 +82,12 @@ export function setupSound(sound, seat, syncOptions) {
         1150 * ramp(3.51, 4.78) - 2560 * ramp(4.88, 5.85) +
         1020 * ramp(5.85, 5.93) - 4530 * ramp(5.93, 7.2);
       state.tick = Math.floor(t * 400);
-      state.speed = 31 * ramp(.8, 4.78) * (1 - ramp(4.88, 7.2));
+      state.speed = 46 * ramp(.8, 4.78) * (1 - ramp(4.88, 7.2));
+      const threshSlip = -0.13 * brake * ramp(4.95, 5.22) * (1 - ramp(6.25, 6.68));
+      for (let i = 0; i < 4; i++) {
+        state.wheels[i].compression = 0.05 + (i < 2 ? 0.016 : -0.012) * brake;
+        state.wheels[i].slipRatio = i < 2 ? threshSlip : threshSlip * 0.55;
+      }
       state.wheels[1].slipAngle = .18 * ramp(5.1, 5.65) * (1 - ramp(5.65, 6.38));
       demo.update(state, throttle, sim, (t - last) * 1000, false, false, brake, seat());
       last = t;

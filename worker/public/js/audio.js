@@ -1,6 +1,7 @@
 // The AR-01's sound is synthesized entirely from the live drivetrain and hubs.
 // Local synthesis only. The audio clock never drives the simulation.
 import { Combustion } from "./combustion.js";
+import { BrakeSynth } from "./brakes.js";
 import { driverWheelIndices } from "./telemetry.js";
 
 const MASTER = 0.78;
@@ -37,6 +38,50 @@ function fallbackEngine(ctx, pipe, intake) {
     src.start();
     return src.playbackRate;
   });
+}
+
+// On origins without AudioWorklet, pre-render a seamless stereo carbon-ceramic
+// braking bed from BrakeSynth so fallback origins keep realistic rotor & pad timbre.
+function fallbackBrakes(ctx, destination) {
+  const length = Math.round(ctx.sampleRate * 1.1);
+  const overlap = Math.round(ctx.sampleRate * 0.05);
+  const total = length + overlap;
+  const rawL = new Float32Array(total), rawR = new Float32Array(total);
+  const synth = new BrakeSynth(ctx.sampleRate);
+  // Warm up transient & modal states before capturing the loop bed
+  const warmL = new Float32Array(Math.round(ctx.sampleRate * 0.18));
+  const warmR = new Float32Array(warmL.length);
+  const params = {
+    brake: [0.68], speed: [32], rollL: [0.95], rollR: [0.95],
+    loadL: [1.0], loadR: [1.0], heatL: [0.48], heatR: [0.48],
+    preLockL: [0], preLockR: [0], wetness: [0], surface: [1],
+    cockpit: [0.3], doppler: [1],
+  };
+  synth.render(warmL, warmR, params);
+  synth.render(rawL, rawR, params);
+  const buf = ctx.createBuffer(2, length, ctx.sampleRate);
+  const outL = buf.getChannelData(0);
+  const outR = buf.numberOfChannels > 1 ? buf.getChannelData(1) : null;
+  for (let i = 0; i < length; i++) {
+    if (i < overlap) {
+      const a = (i / overlap) * Math.PI * 0.5;
+      const gIn = Math.sin(a), gOut = Math.cos(a);
+      outL[i] = rawL[i + length] * gOut + rawL[i] * gIn;
+      if (outR) outR[i] = rawR[i + length] * gOut + rawR[i] * gIn;
+    } else {
+      outL[i] = rawL[i];
+      if (outR) outR[i] = rawR[i];
+    }
+  }
+  const src = ctx.createBufferSource();
+  src.buffer = buf;
+  src.loop = true;
+  src.playbackRate.value = 1;
+  const bp = filter(ctx, "lowpass", 6500, 0.707);
+  const level = gain(ctx, 0);
+  src.connect(bp).connect(level).connect(destination);
+  src.start();
+  return { rate: src.playbackRate, cutoff: bp.frequency, level: level.gain };
 }
 
 function gain(ctx, level = 0) {
@@ -107,6 +152,11 @@ export class EngineAudio {
     this.ctx = null;
     this.muted = false;
     this.prevComp = new Float32Array(4);
+    this.brakeHeat = new Float32Array([0.18, 0.18, 0.14, 0.14]);
+    this._cornerSlips = new Float32Array(4);
+    this._cornerLoads = new Float32Array(4);
+    this._cornerPreLocks = new Float32Array(4);
+    this._cornerRolls = new Float32Array(4);
     this.resetMotion();
   }
 
@@ -122,6 +172,7 @@ export class EngineAudio {
     this.prevGear = null;
     this.liftArmed = false;
     this.popAfter = this.blipEnd = 0;
+    this.brakePopAfter = 0;
     this.kerbThudAfter = [0, 0];
     this.wasDriving = false;
     this.prevTick = null;
@@ -176,7 +227,11 @@ export class EngineAudio {
     this.runner = runner.frequency;
     this.revTarget = 900;
     this.loadTarget = 0;
-    this.ready = this.connectEngine(pipe, runner);
+    this.brakeBus = gain(ctx, 1);
+    this.brakeBus.connect(ch.tires);
+    this.brakeFallbackGate = gain(ctx, 0);
+    this.brakeFallbackGate.connect(ch.tires);
+    this.ready = this.connectEngine(pipe, runner, this.brakeBus, this.brakeFallbackGate);
 
     // Keep the rev cut at audio rate even at low display frame rates.
     const chop = ctx.createOscillator();
@@ -206,8 +261,9 @@ export class EngineAudio {
     this.wind = noiseVoice(ctx, buffer, ch.road, 0, 560, 0.65);
     this.roadGrain = noiseVoice(ctx, buffer, ch.road, 0.19, 215, 0.85);
     this.gravel = noiseVoice(ctx, buffer, ch.road, 0.25, 320, 0.85);
-    this.brakes = noiseVoice(ctx, buffer, ch.tires, 0.44, 3200, 6.5);
-    this.brakePad = noiseVoice(ctx, buffer, ch.tires, 0.58, 1380, 1.45);
+    // Telemetry-synced fallback brake bands (gated to 0 whenever ar01-brakes AudioWorklet is live)
+    this.brakes = noiseVoice(ctx, buffer, this.brakeFallbackGate, 0.44, 3720, 14);
+    this.brakePad = noiseVoice(ctx, buffer, this.brakeFallbackGate, 0.58, 1280, 1.35);
     this.spray = noiseVoice(ctx, buffer, ch.road, 0.73, 2100, 0.58);
     this.rain = [-0.62, 0.62].map((pan, i) => {
       let dest = ch.road;
@@ -233,11 +289,40 @@ export class EngineAudio {
       side.connect(ch.tires);
       return side;
     });
-    // Audio-rate 24 Hz LFO for front threshold-braking tread-block shudder
-    // (framerate-independent, zero 60 Hz Nyquist aliasing).
+    // Dual inharmonic speed-coupled LFOs for organic front threshold-braking tread-block
+    // shudder (eliminates sterile single-frequency tremolo buzz while remaining audio-rate).
     const shudderLfo = ctx.createOscillator();
-    shudderLfo.frequency.value = 24;
+    shudderLfo.frequency.value = 21;
     shudderLfo.start(t);
+    this.shudderFreq = shudderLfo.frequency;
+    const shudderLfo2 = ctx.createOscillator();
+    shudderLfo2.frequency.value = 29;
+    shudderLfo2.start(t);
+    this.shudderFreq2 = shudderLfo2.frequency;
+
+    // Shared organic FM warble & flat-spot carcass-hop LFOs for screaming locked racing slicks
+    const lockFm1 = ctx.createOscillator();
+    lockFm1.frequency.value = 6.4;
+    lockFm1.start(t);
+    const lockFm2 = ctx.createOscillator();
+    lockFm2.type = "triangle";
+    lockFm2.frequency.value = 14.3;
+    lockFm2.start(t);
+    const lockHopLfo = ctx.createOscillator();
+    lockHopLfo.frequency.value = 22;
+    lockHopLfo.start(t);
+    this.lockHopFreq = lockHopLfo.frequency;
+    const lockHopLfo2 = ctx.createOscillator();
+    lockHopLfo2.type = "triangle";
+    lockHopLfo2.frequency.value = 31.5;
+    lockHopLfo2.start(t);
+    this.lockHopFreq2 = lockHopLfo2.frequency;
+
+    const lockTearCurve = Float32Array.from({ length: 1025 }, (_, i) => {
+      const x = i / 512 - 1;
+      return Math.tanh(1.95 * (x + 0.16 * x * x));
+    });
+
     // Voice order is always driver-relative FL, FR, RL, RR.
     // Distinct front/rear pre-limit bite bands (1060 Hz front vs 520 Hz rear)
     // let drivers hear understeer vs oversteer buildup before full squeal.
@@ -247,27 +332,92 @@ export class EngineAudio {
       const offset = 1 + i * 0.47;
       let contactDest = channel;
       let shudder = null;
+      let shudder2 = null;
       if (front) {
         const shudderMod = gain(ctx, 1);
         const shudderDepth = gain(ctx, 0);
+        const shudderDepth2 = gain(ctx, 0);
         shudderMod.connect(channel);
         shudderLfo.connect(shudderDepth).connect(shudderMod.gain);
+        shudderLfo2.connect(shudderDepth2).connect(shudderMod.gain);
         contactDest = shudderMod;
         shudder = shudderDepth.gain;
+        shudder2 = shudderDepth2.gain;
       }
+
+      // Cohesive stereo locked-slick howling rubber tear & vulcanized flat-spot hammer per corner
+      let lockPan = channel;
+      if (ctx.createStereoPanner) {
+        const lp = ctx.createStereoPanner();
+        lp.pan.value = (i % 2 === 0 ? -1 : 1) * (front ? 0.68 : 0.60);
+        lp.connect(ch.tires);
+        lockPan = lp;
+      }
+      const tearDrive = gain(ctx, 1);
+      // Resonant screaming slick rubber modes BEFORE gentle asymmetric saturation (never fuzzy static!)
+      const tear1 = noiseVoice(ctx, buffer, tearDrive, offset + 0.31, front ? 1320 : 1020, 8.8);
+      const tear2 = noiseVoice(ctx, buffer, tearDrive, offset + 0.39, front ? 2280 : 1780, 7.6);
+      const fmDepth1 = gain(ctx, 0);
+      const fmDepth2 = gain(ctx, 0);
+      lockFm1.connect(fmDepth1);
+      fmDepth1.connect(tear1.frequency);
+      fmDepth1.connect(tear2.frequency);
+      lockFm2.connect(fmDepth2).connect(tear2.frequency);
+      const tearShaper = ctx.createWaveShaper();
+      tearShaper.curve = lockTearCurve;
+      tearShaper.oversample = "2x";
+      const tearLP = filter(ctx, "lowpass", 6400, 0.707);
+      // Route high asphalt rubber-smoke rip AFTER shaper so it stays crisp and never clips into fuzz!
+      const tearRip = noiseVoice(ctx, buffer, tearLP, offset + 0.43, front ? 3950 : 3200, 2.4);
+      const tearHopMod = gain(ctx, 1);
+      const tearHopDepth = gain(ctx, 0);
+      const tearHopDepth2 = gain(ctx, 0);
+      lockHopLfo.connect(tearHopDepth).connect(tearHopMod.gain);
+      lockHopLfo2.connect(tearHopDepth2).connect(tearHopMod.gain);
+      const tearOut = gain(ctx, 0);
+      tearDrive.connect(tearShaper).connect(tearLP).connect(tearHopMod).connect(tearOut).connect(lockPan);
+
+      // Flat-spot carcass hammer (tight vulcanized rubber slap + restrained sub-throb AM-gated by hop)
+      const throbOsc = ctx.createOscillator();
+      throbOsc.type = "triangle";
+      throbOsc.frequency.value = front ? 56 : 48;
+      throbOsc.start(t);
+      const throbLP = filter(ctx, "lowpass", 135, 1.15);
+      const throbSubGain = gain(ctx, 0.62);
+      const throbMix = gain(ctx, 1);
+      throbOsc.connect(throbLP).connect(throbSubGain).connect(throbMix);
+      const throbSlap = noiseVoice(ctx, buffer, throbMix, offset + 0.51, front ? 155 : 122, 2.2);
+      const throbHopMod = gain(ctx, 1);
+      const throbHopDepth = gain(ctx, 0);
+      lockHopLfo.connect(throbHopDepth).connect(throbHopMod.gain);
+      const throbOut = gain(ctx, 0);
+      throbMix.connect(throbHopMod).connect(throbOut).connect(lockPan);
+
       return {
-        rub: noiseVoice(ctx, buffer, contactDest, offset, 650, 1.3),
-        bite: noiseVoice(ctx, buffer, contactDest, offset + 0.07, front ? 1060 : 520, front ? 3.1 : 2.5),
-        howl: noiseVoice(ctx, buffer, channel, offset + 0.14, 1500, 13),
+        rub: noiseVoice(ctx, buffer, contactDest, offset, 650, 1.25),
+        bite: noiseVoice(ctx, buffer, contactDest, offset + 0.07, front ? 1060 : 520, front ? 2.8 : 2.3),
+        howl: noiseVoice(ctx, buffer, channel, offset + 0.14, 1500, 7.2),
+        howl2: noiseVoice(ctx, buffer, channel, offset + 0.21, 2180, 5.8),
         bump: noiseVoice(ctx, buffer, channel, offset + 0.28, front ? 124 : 98, 1.45),
+        lockTear: {
+          tear1, tear2, tearRip,
+          fm1: fmDepth1.gain, fm2: fmDepth2.gain,
+          hop1: tearHopDepth.gain, hop2: tearHopDepth2.gain,
+          level: tearOut.gain, cutoff: tearLP.frequency,
+        },
+        lockThrob: {
+          freq: throbOsc.frequency, slap: throbSlap,
+          hop: throbHopDepth.gain, level: throbOut.gain,
+        },
         shudder,
+        shudder2,
         rumble: 0,
       };
     });
     this.master.gain.linearRampToValueAtTime(this.muted ? 0 : MASTER, t + 0.35);
   }
 
-  async connectEngine(pipe, intake) {
+  async connectEngine(pipe, intake, brakeDest, brakeFallbackGate) {
     const ctx = this.ctx;
     if (ctx.audioWorklet && typeof AudioWorkletNode !== "undefined") {
       try {
@@ -280,10 +430,30 @@ export class EngineAudio {
         src.connect(pipe, 0);
         src.connect(intake, 1);
         this.engine = src;
+      } catch (error) {
+        console.warn("Using the local engine loop", error.message);
+        if (ctx.state !== "closed") this.playbackRates = fallbackEngine(ctx, pipe, intake);
+      }
+      try {
+        await ctx.audioWorklet.addModule(new URL("./brakes.js", import.meta.url));
+        if (ctx.state === "closed") return;
+        const bNode = new AudioWorkletNode(ctx, "ar01-brakes", {
+          numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2],
+        });
+        bNode.connect(brakeDest);
+        this.brakeWorklet = bNode;
+        brakeFallbackGate.gain.value = 0;
         return;
-      } catch (error) { console.warn("Using the local engine loop", error.message); }
+      } catch (error) {
+        console.warn("Using local brake synthesis fallback", error.message);
+      }
+    } else if (ctx.state !== "closed") {
+      this.playbackRates = fallbackEngine(ctx, pipe, intake);
     }
-    if (ctx.state !== "closed") this.playbackRates = fallbackEngine(ctx, pipe, intake);
+    if (ctx.state !== "closed") {
+      this.brakeLoop = fallbackBrakes(ctx, brakeDest);
+      target(brakeFallbackGate.gain, 0.28, ctx.currentTime, 0.02);
+    }
   }
 
   // Silence the car in a still frame, keeping the player's mute and mixer
@@ -380,7 +550,7 @@ export class EngineAudio {
 
   /** Observe the current frame. The audio clock is independent of sim ticks. */
   update(state, throttle, sim = null, dtMs = 16.7, idle = false, offTrack = false,
-         brake = 0, camera = "chase", wetness = 0, eye = null, rate = 1) {
+         brake = 0, camera = "chase", wetness = 0, eye = null, rate = 1, brakeHeat = null) {
     if (!this.audible) {
       this.resetMotion();
       return;
@@ -388,7 +558,11 @@ export class EngineAudio {
     const t = this.ctx.currentTime;
     const dt = clamp(finite(dtMs, 16.7), 2, 150);
     const playbackRate = clamp(finite(rate, 1), 0.2, 2.5);
-    if (idle || state.tick < this.prevTick) this.resetMotion();
+    if (idle || state.tick < this.prevTick) {
+      this.resetMotion();
+      this.brakeHeat[0] = this.brakeHeat[1] = 0.18;
+      this.brakeHeat[2] = this.brakeHeat[3] = 0.14;
+    }
     this.prevTick = state.tick;
     const cockpit = camera === "cockpit";
     const speed = idle ? 0 : clamp(finite(state.speed), 0, 130);
@@ -417,6 +591,16 @@ export class EngineAudio {
         this.popAfter = t + 0.24;
       }
       this.liftArmed = false;
+    }
+    // Subtle stochastic hot-header overrun crackles during heavy off-throttle braking
+    if (!idle && brake > 0.28 && throttle < 0.08 && rpm > 3600 && speed > 14 &&
+        t >= this.brakePopAfter && t >= this.popAfter && playbackRate <= 1.5) {
+      const burble = (0.14 + 0.16 * rev) * clamp(brake, 0.3, 1);
+      this.burst(285 + (state.tick % 9) * 18, burble, 0.068, 1.35, 0, this.channels.exhaust);
+      if (rpm > 5200 && (state.tick & 1)) {
+        this.burst(620 + (state.tick % 7) * 24, burble * 0.52, 0.048, 0.95, 0.055, this.channels.exhaust);
+      }
+      this.brakePopAfter = t + 0.22 + ((state.tick * 37) % 100) * 0.0022;
     }
 
     // A trackside pass uses the instantaneous radial velocity, avoiding
@@ -458,30 +642,19 @@ export class EngineAudio {
       * (cockpit ? 0.98 : 0.56), t);
     target(this.wind.level, speedNorm * (0.3 + 0.7 * speedNorm) * (cockpit ? 0.24 : camera === "bumper" ? 0.55 : camera === "tv" ? 0.05 : 0.32), t, 0.08);
     target(this.wind.frequency, 280 + 680 * speedNorm, t, 0.08);
-    // Subtle chassis-transmitted asphalt grain in cockpit view (tactile speed & surface texture)
-    target(this.roadGrain.level, moving * speedNorm * (cockpit ? 0.036 : 0) * (offTrack ? 0.3 : 1), t, 0.06);
-    target(this.roadGrain.frequency, 170 + 135 * speedNorm, t, 0.06);
+    // Subtle chassis-transmitted asphalt grain & braking floor-load rumble in cockpit view
+    target(this.roadGrain.level, moving * speedNorm * (cockpit ? (0.036 + 0.032 * brake) : 0.012 * brake) * (offTrack ? 0.3 : 1), t, 0.05);
+    target(this.roadGrain.frequency, 170 + 135 * speedNorm - 35 * brake, t, 0.05);
     const wet = clamp(finite(wetness));
-    const rainLevel = wet > 0.35 ? fade(wet, 0.35, 0.9) * (cockpit ? 0.042 : 0.062) : 0;
+    const rainLevel = wet > 0.35 ? fade(wet, 0.35, 0.9) * (cockpit ? 0.028 : 0.056) : 0;
     for (let i = 0; i < this.rain.length; i++) {
       target(this.rain[i].level, rainLevel, t, 0.12);
-      target(this.rain[i].frequency, (cockpit ? 1350 : 2150) + i * 240 + speedNorm * 450, t, 0.12);
+      target(this.rain[i].frequency, (cockpit ? 980 : 2100) + i * 210 + speedNorm * (cockpit ? 300 : 450), t, 0.12);
     }
-    target(this.spray.level, wet * moving * (0.04 + 0.22 * speedNorm) * (cockpit ? 0.72 : 1), t, 0.08);
-    target(this.spray.frequency, 1600 + 2100 * speedNorm, t, 0.08);
+    target(this.spray.level, wet * moving * (0.04 + 0.22 * speedNorm) * (cockpit ? 0.24 : 0.78), t, 0.08);
+    target(this.spray.frequency, (cockpit ? 980 + 820 * speedNorm : 1600 + 2100 * speedNorm), t, 0.08);
     target(this.gravel.level, offTrack ? 0.24 * moving * clamp(speed / 25) : 0, t);
     target(this.gravel.frequency, 190 + speed * 6.5, t);
-    // Carbon-ceramic brake soundscape: warm pad-bite scrape from light trail-braking
-    // plus classic high-frequency carbon squeal under firmer pressure, gated by
-    // front wheel rolling fraction so disc squeal drops out naturally on lockup.
-    const sr0 = finite(state.wheels?.[0]?.slipRatio);
-    const sr1 = finite(state.wheels?.[1]?.slipRatio);
-    const frontRoll = 0.5 * (clamp(1 + sr0, 0, 1) + clamp(1 + sr1, 0, 1));
-    const brakeSurface = (offTrack ? 0.25 : 1) * frontRoll;
-    target(this.brakes.level, 0.092 * moving * brake * (0.45 + 0.55 * fade(brake, 0.12, 0.8)) * brakeSurface, t, 0.017);
-    target(this.brakes.frequency, 2350 + speed * 21 + brake * 220, t);
-    target(this.brakePad.level, 0.075 * moving * fade(brake, 0.03, 0.55) * (0.55 + 0.45 * speedNorm) * brakeSurface, t, 0.016);
-    target(this.brakePad.frequency, 1180 + speed * 11 + brake * 340, t);
 
     // Separate loaded tires by side and axle. A locked tire makes a deeper
     // rasp than a lateral slide. Pre-limit rubber bite starts ~55% of peak grip
@@ -490,40 +663,98 @@ export class EngineAudio {
       ? driverWheelIndices(state) : null;
     // Measure front vs rear peak slip so axle-dominant slides stand out acoustically
     let frontPeak = 0, rearPeak = 0;
-    const cornerSlips = [0, 0, 0, 0];
+    const cornerSlips = this._cornerSlips;
+    const cornerLoads = this._cornerLoads;
+    const cornerPreLocks = this._cornerPreLocks;
+    const cornerRolls = this._cornerRolls;
+    const threshLo = wet > 0.35 ? 0.055 : 0.075;
+    const threshHi = wet > 0.35 ? 0.16 : 0.21;
+    const lockLo = wet > 0.35 ? 0.18 : 0.24;
+    const dtSec = dt * 0.001;
     for (let c = 0; c < 4; c++) {
       const idx = order?.[c] ?? c;
       const w = state.wheels[idx];
+      const front = c < 2;
       const lat = finite(w.slipAngle) / PEAK_ANGLE;
       const sr = finite(w.slipRatio);
       const sl = Math.hypot(lat, sr / PEAK_RATIO);
       cornerSlips[c] = sl;
-      if (c < 2) frontPeak = Math.max(frontPeak, sl);
+      cornerLoads[c] = clamp(finite(w.compression) / (front ? 0.046 : 0.057), 0, 1.35);
+      cornerRolls[c] = clamp(1 + sr, 0, 1);
+      const lk = fade(-sr, lockLo, 0.72);
+      cornerPreLocks[c] = fade(-sr, threshLo, threshHi) * (1 - lk);
+      if (brakeHeat && Number.isFinite(brakeHeat[idx])) {
+        this.brakeHeat[c] = clamp(brakeHeat[idx], 0, 1);
+      } else {
+        const heatIn = brake * speed * cornerRolls[c] * (front ? 0.011 : 0.0065) * dtSec;
+        const coolOut = this.brakeHeat[c] * (0.14 + speed * 0.0045 + wet * 0.22) * dtSec;
+        this.brakeHeat[c] = clamp(this.brakeHeat[c] + heatIn - coolOut, 0.08, 1);
+      }
+      if (front) frontPeak = Math.max(frontPeak, sl);
       else rearPeak = Math.max(rearPeak, sl);
     }
+
+    // Physical stereo carbon-ceramic braking synthesis (ar01-brakes AudioWorklet + loop fallback).
+    // Independent L/R rotor spin, slotted whir, tanh carbon roar, 4-mode Stribeck squeal,
+    // low-speed creep groan, wet boil-off sizzle, and hydraulic ABS chatter.
+    const frontRoll = 0.5 * (cornerRolls[0] + cornerRolls[1]);
+    const brakeSurface = (offTrack ? 0.25 : 1) * frontRoll;
+    const brakeMoving = fade(speed, 0.4, 6);
+    if (this.brakeWorklet) {
+      const bp = this.brakeWorklet.parameters;
+      target(bp.get("brake"), brake, t, 0.008);
+      target(bp.get("speed"), speed, t, 0.016);
+      target(bp.get("rollL"), cornerRolls[0], t, 0.010);
+      target(bp.get("rollR"), cornerRolls[1], t, 0.010);
+      target(bp.get("loadL"), cornerLoads[0], t, 0.016);
+      target(bp.get("loadR"), cornerLoads[1], t, 0.016);
+      target(bp.get("heatL"), this.brakeHeat[0], t, 0.04);
+      target(bp.get("heatR"), this.brakeHeat[1], t, 0.04);
+      target(bp.get("preLockL"), cornerPreLocks[0], t, 0.012);
+      target(bp.get("preLockR"), cornerPreLocks[1], t, 0.012);
+      target(bp.get("wetness"), wet, t, 0.06);
+      target(bp.get("surface"), offTrack ? 0.25 : 1, t, 0.02);
+      target(bp.get("cockpit"), cockpit ? 1 : 0, t, 0.03);
+      target(bp.get("doppler"), clamp(pitch * playbackRate, 0.6, 1.5), t, 0.02);
+    } else if (this.brakeLoop) {
+      target(this.brakeLoop.rate, clamp((0.86 + speed / 220) * pitch * playbackRate, 0.72, 1.32), t, 0.02);
+      target(this.brakeLoop.cutoff, cockpit ? 6000 : 11200, t, 0.03);
+      target(this.brakeLoop.level, 0.85 * brakeMoving * Math.pow(brake, 0.78) * brakeSurface, t, 0.015);
+    }
+    // Keep telemetry-coupled fallback voice params accurate for both non-worklet & unit tests
+    const frontHeat = 0.5 * (this.brakeHeat[0] + this.brakeHeat[1]);
+    target(this.brakes.level, 0.088 * brakeMoving * brake * (0.45 + 0.55 * fade(brake, 0.12, 0.8)) * brakeSurface, t, 0.017);
+    target(this.brakes.frequency, (3680 + brake * 95 - frontHeat * 110) * clamp(pitch * playbackRate, 0.6, 1.5), t);
+    target(this.brakePad.level, 0.072 * brakeMoving * fade(brake, 0.03, 0.55) * (0.55 + 0.45 * speedNorm) * brakeSurface, t, 0.016);
+    target(this.brakePad.frequency, 920 + speed * 12 + brake * 320, t);
+
+    // Speed-coupled organic dual-LFO threshold shudder & locked-slick carcass hop frequencies
+    const shHz = clamp(15.5 + speed * 0.24, 14, 33);
+    if (this.shudderFreq) target(this.shudderFreq, shHz, t, 0.03);
+    if (this.shudderFreq2) target(this.shudderFreq2, shHz * 1.37, t, 0.03);
+    const hopHz = clamp(19 + speed * 0.36, 16, 44);
+    if (this.lockHopFreq) target(this.lockHopFreq, hopHz, t, 0.025);
+    if (this.lockHopFreq2) target(this.lockHopFreq2, hopHz * 1.43, t, 0.025);
+
     const understeerBias = fade(frontPeak - rearPeak, 0.08, 0.45);
     const oversteerBias = fade(rearPeak - frontPeak, 0.08, 0.45);
-    const threshLo = wet > 0.35 ? 0.055 : 0.075;
-    const threshHi = wet > 0.35 ? 0.16 : 0.21;
-    const lockLo = wet > 0.35 ? 0.18 : 0.24;
     for (let corner = 0; corner < 4; corner++) {
       const index = order?.[corner] ?? corner;
       const wheel = state.wheels[index];
       const voice = this.tires[corner];
       const front = corner < 2;
       const comp = finite(wheel.compression);
-      const load = clamp(comp / (front ? 0.046 : 0.057), 0, 1.35);
+      const load = cornerLoads[corner];
       const slipRatio = finite(wheel.slipRatio);
       const slip = cornerSlips[corner];
       const lock = fade(-slipRatio, lockLo, 0.72);
-      // Threshold-braking front-tire scrub shudder: speaks right at peak grip
-      // (~8-14% dry / ~6-12% wet) via the audio-rate 24 Hz LFO so drivers hear
-      // the exact millimeter before lockup without frame-rate aliasing.
-      const preLock = fade(-slipRatio, threshLo, threshHi) * (1 - lock);
+      const preLock = cornerPreLocks[corner];
       const temp = finite(sim?.tireTemp?.(index), 80);
       const grip = moving * load * (offTrack ? 0.28 : 1);
       if (voice.shudder) {
-        target(voice.shudder, moving * clamp(load, 0, 1) * (offTrack ? 0.28 : 1) * 0.28 * preLock, t, 0.014);
+        const shAmp = moving * clamp(load, 0, 1) * (offTrack ? 0.28 : 1) * 0.22 * preLock;
+        target(voice.shudder, shAmp, t, 0.014);
+        if (voice.shudder2) target(voice.shudder2, shAmp * 0.48, t, 0.014);
       }
       const scrub = fade(slip, 0.37, 1.08);
       // Pre-limit rubber-bite band: speaks early (0.44 -> 1.02) right where trail-braking & apex balance live
@@ -531,21 +762,56 @@ export class EngineAudio {
       const axleEmphasis = front
         ? (1 + 0.32 * understeerBias + 0.55 * preLock)
         : (1 + 0.34 * oversteerBias);
-      target(voice.rub.level, grip * (0.046 * speedNorm + scrub * (0.315 + 0.14 * lock) * (1 + 0.28 * wet) + (front ? 0.14 * preLock : 0)), t, 0.020);
-      target(voice.rub.frequency, (front ? 810 : 615) + 210 * scrub - 350 * lock - (front ? 140 * preLock : 0) + speed * 3 + wet * (420 + 620 * scrub), t);
-      target(voice.bite.level, grip * Math.max(biteEnv, front ? 0.68 * preLock : 0) * (front ? 0.145 : 0.135) * axleEmphasis * (1 - 0.45 * wet * (1 - 0.4 * preLock)), t, 0.016);
+      target(voice.rub.level, grip * (0.046 * speedNorm + scrub * (0.33 + 0.30 * lock) * (1 + (cockpit ? 0.06 : 0.24) * wet) + (front ? 0.16 * preLock : 0)), t, 0.020);
+      target(voice.rub.frequency, (front ? 810 : 615) + 210 * scrub - 340 * lock - (front ? 140 * preLock : 0) + speed * 3 + wet * (cockpit ? (140 + 240 * scrub) : (320 + 480 * scrub)), t);
+      target(voice.bite.level, grip * Math.max(biteEnv, front ? 0.72 * preLock : 0) * (front ? 0.155 : 0.135) * axleEmphasis * (1 - 0.42 * wet * (1 - 0.4 * preLock)), t, 0.016);
       target(voice.bite.frequency, (front ? 1020 + 260 * scrub + 160 * understeerBias - 260 * preLock : 495 + 190 * scrub - 75 * oversteerBias) + speed * 2.5, t);
-      const tirePitch = (front ? 1570 : 1080) * clamp(1 - (temp - 80) * 0.003, 0.85, 1.12);
-      target(voice.howl.frequency, tirePitch * (1 + 0.18 * scrub - 0.31 * lock), t);
-      target(voice.howl.level, 0.44 * grip * fade(slip, 0.74, 1.48) * (1 - 0.62 * wet), t, 0.025);
+      const tirePitch = (front ? 1520 : 1060) * clamp(1 - (temp - 80) * 0.003, 0.85, 1.12);
+      target(voice.howl.frequency, tirePitch * (1 + 0.18 * scrub - 0.34 * lock), t);
+      const howlEnv = grip * fade(slip, 0.84, 1.54) * (1 - 0.68 * wet);
+      target(voice.howl.level, 0.46 * howlEnv * (1 + 0.48 * lock), t, 0.020);
+      // Secondary upper rubber-slip harmonic for lateral slides & slip peaks
+      target(voice.howl2.frequency, tirePitch * 1.44 * (1 + 0.12 * scrub - 0.28 * lock), t);
+      target(voice.howl2.level, 0.22 * howlEnv * (0.35 + 0.85 * lock), t, 0.020);
+
+      // Visceral locked racing-slick screaming rubber tear + tight vulcanized flat-spot hammer
+      const lockDry = grip * lock * (1 - 0.52 * wet);
+      const lt = voice.lockTear;
+      if (lt) {
+        const tearSpeed = 0.55 + 0.45 * speedNorm;
+        const pitchDroop = 1 - 0.08 * lock;
+        target(lt.tear1.frequency, ((front ? 1320 : 1020) + speed * 4.2) * pitchDroop, t, 0.016);
+        target(lt.tear1.level, lock > 0.01 ? 1.85 * tearSpeed : 0, t, 0.014);
+        target(lt.tear2.frequency, ((front ? 2280 : 1780) + speed * 6.8) * pitchDroop, t, 0.016);
+        target(lt.tear2.level, lock > 0.01 ? 1.55 * tearSpeed : 0, t, 0.014);
+        target(lt.tearRip.frequency, (front ? 3950 : 3200) + speed * 10, t, 0.016);
+        target(lt.tearRip.level, lock > 0.01 ? 0.36 * tearSpeed * (1 - 0.25 * cockpit) : 0, t, 0.014);
+        target(lt.fm1, lock * 68, t, 0.018);
+        target(lt.fm2, lock * 95, t, 0.018);
+        target(lt.hop1, lock * 0.24, t, 0.016);
+        target(lt.hop2, lock * 0.13, t, 0.016);
+        target(lt.cutoff, cockpit ? 5600 : 7400, t, 0.03);
+        target(lt.level, (front ? 0.38 : 0.25) * lockDry, t, 0.014);
+      }
+      const th = voice.lockThrob;
+      if (th) {
+        target(th.freq, (front ? 48 : 42) + clamp(speed * 0.34, 0, 22), t, 0.018);
+        target(th.slap.frequency, (front ? 142 : 114) + clamp(speed * 0.85, 0, 44), t, 0.016);
+        target(th.slap.level, lock > 0.01 ? 1.45 : 0, t, 0.014);
+        target(th.hop, lock * 0.54, t, 0.014);
+        target(th.level, (front ? 0.105 : 0.072) * lockDry * (0.78 + 0.42 * cockpit), t, 0.014);
+      }
 
       const compRate = this.wasDriving ? Math.abs(comp - this.prevComp[index]) * 1000 / dt : 0;
       this.prevComp[index] = comp;
       const tooth = this.wasDriving ? fade(compRate, 0.22, 1.35) : 0;
       voice.rumble = this.wasDriving
         ? Math.max(voice.rumble * Math.exp(-dt / 52), tooth) : 0;
-      target(voice.bump.frequency, (front ? 124 : 98) + clamp(speed * 0.72, 0, 48) + tooth * 34, t, 0.012);
-      target(voice.bump.level, moving * voice.rumble * (0.62 + 0.16 * tooth) * (0.45 + 0.55 * clamp(load, 0, 1)), t, 0.010);
+      // Add heavy tire-carcass compression sub-thrum during threshold braking & lockup
+      const brakeCarcass = (front ? 0.30 * preLock + 0.58 * lock : 0.22 * lock) * clamp(brake, 0, 1) * (offTrack ? 0.25 : 1);
+      const bumpLevel = Math.max(voice.rumble * (0.62 + 0.16 * tooth), brakeCarcass);
+      target(voice.bump.frequency, (front ? 124 : 98) + clamp(speed * 0.72, 0, 48) + tooth * 34 + lock * 18, t, 0.012);
+      target(voice.bump.level, moving * bumpLevel * (0.45 + 0.55 * clamp(load, 0, 1)), t, 0.012);
       const side = corner % 2;
       if (this.wasDriving && moving > 0.15 && playbackRate <= 1.5 && compRate > 0.85 && load > 0.25 && t >= this.kerbThudAfter[side]) {
         const thudAmp = clamp((compRate - 0.85) / 1.4, 0.15, 1) * clamp(load, 0.3, 1.1) * moving * (cockpit ? 0.28 : 0.20);
