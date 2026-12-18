@@ -2316,7 +2316,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
 
   photo.finishFrame();
 
-  // Audio follows the current frame.
+  // Audio follows the current frame (using its physical rolling-energy brake thermal model).
   audio.setStill(!started || (!!viewer && !sim.playing));
   if (!audio.still) audio.update(curr, lastThrottle, sim, dtMs, idle, lastOffTrack, lastBrake,
     cameraMode, lighting.wetness, camera.position, viewer ? sim.rate : 1);

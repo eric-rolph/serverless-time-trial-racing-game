@@ -15,7 +15,7 @@ try {
   for (const [hz, fallback] of [[44100,false], [48000,false], [48000,true]]) {
     const result = await page.evaluate(async ({hz, fallback}) => {
       const {EngineAudio} = await import("/js/audio.js");
-      const sections = ["idle", "loaded", "coast", "left", "right", "locked", "cockpit",
+      const sections = ["idle", "loaded", "coast", "braking", "left", "right", "locked", "cockpit",
         "limiter", "muted", "resume", "wet", "downshift", "idle2"];
       const ctx = new OfflineAudioContext(2, hz * sections.length, hz);
       // Schedule the real AudioParams ahead of the offline render.
@@ -42,14 +42,14 @@ try {
         gear = mode === "downshift" ? 2 : 3;
         rpm = idle ? 900 : cut ? 7500 : 6000;
         state.tick = Math.floor(now * 400);
-        state.speed = idle ? 0 : cut ? 73 : 24;
+        state.speed = idle ? 0 : cut ? 73 : mode === "braking" ? 44 : 24;
         for (const [index, wheel] of wheels.entries()) {
-          wheel.slipRatio = cut || mode === "locked" ? -1 : 0;
+          wheel.slipRatio = cut || mode === "locked" ? -1 : mode === "braking" ? -0.10 : 0;
           wheel.slipAngle = mode === (index === 0 ? "left" : index === 1 ? "right" : null) ? .24 : 0;
         }
         if (cut && f % 20 === 0) { audio.impact(1); audio.beep(880, 280); }
         if (audio.muted !== (mode === "muted")) audio.toggleMute();
-        audio.update(state, gas, sim, 1000/60, idle, cut, cut ? 1 : 0,
+        audio.update(state, gas, sim, 1000/60, idle, cut, cut ? 1 : mode === "braking" ? 0.85 : 0,
           mode === "cockpit" ? mode : "chase", mode === "wet" ? 1 : 0);
       }
       const pcm = await ctx.startRendering();
@@ -73,6 +73,7 @@ try {
     const {peak,levels:s} = result;
     assert.ok(Number.isFinite(peak) && peak < .95);
     assert.ok(s.loaded.left > 1.4 * s.coast.left && s.idle.left > .001);
+    assert.ok(s.braking.left > s.coast.left * 1.15 && s.braking.side > s.coast.side * 1.4);
     assert.ok(s.left.left > s.left.right * 1.1 && s.right.right > s.right.left * 1.1);
     assert.ok(s.locked.side > s.coast.side * 2);
     assert.equal(s.muted.left + s.muted.right, 0);

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EngineAudio, MIX } from "../public/js/audio.js";
+import { BrakeSynth } from "../public/js/brakes.js";
 import { Combustion } from "../public/js/combustion.js";
 
 // Silent Web Audio graph. Retain parameter targets and reject invalid automation
@@ -244,5 +245,283 @@ describe("AR-01 sound", () => {
     mono.start();
     expect(mono.roadStereo).toEqual([mono.channels.road, mono.channels.road]);
     expect(() => mono.update(state, 0, sim, 16, false, false, 0.5)).not.toThrow();
+  });
+
+  it("drives visceral locked-slick tear & carcass throb on lockup and resets cleanly when unloaded", () => {
+    state.wheels[1].slipRatio = -0.95; // driver FL locked
+    sound.update(state, 0, sim, 16, false, false, 0.85);
+    const [fl, fr] = sound.tires;
+    expect(fl.lockTear.level.value).toBeGreaterThan(0.15);
+    expect(fl.lockTear.fm1.value).toBeGreaterThan(50);
+    expect(fl.lockThrob.level.value).toBeGreaterThan(0.05);
+    expect(fr.lockTear.level.value).toBe(0);
+    expect(fr.lockThrob.level.value).toBe(0);
+    state.wheels[1].compression = 0;
+    sound.update(state, 0, sim, 16, false, false, 0.85);
+    expect(fl.lockTear.level.value).toBe(0);
+    expect(fl.lockThrob.level.value).toBe(0);
+  });
+
+  it("wires ar01-brakes AudioWorklet without fallback double-play and maps right-first wheels accurately", async () => {
+    const modules = [];
+    const created = [];
+    class FakeWorkletNode {
+      constructor(_, name) {
+        this.name = name;
+        this.parameters = new Map();
+        const names = name === "ar01-four"
+          ? ["rpm", "load"]
+          : ["brake", "speed", "rollL", "rollR", "loadL", "loadR", "heatL", "heatR",
+             "preLockL", "preLockR", "wetness", "surface", "cockpit", "doppler"];
+        for (const k of names) this.parameters.set(k, new Param());
+        created.push(this);
+      }
+      connect(dest) { return dest; }
+      disconnect() {}
+    }
+    vi.stubGlobal("AudioWorkletNode", FakeWorkletNode);
+    vi.stubGlobal("AudioContext", class extends SilentContext {
+      audioWorklet = { addModule: vi.fn(async url => { modules.push(String(url)); }) };
+    });
+
+    const live = new EngineAudio();
+    live.start();
+    await live.ready;
+    expect(modules.some(u => u.includes("brakes.js"))).toBe(true);
+    expect(live.brakeWorklet?.name).toBe("ar01-brakes");
+    expect(live.brakeLoop).toBeUndefined();
+    expect(live.brakeFallbackGate.gain.value).toBe(0);
+
+    // RIGHT_FIRST layout (wheels[0].pos[0] = -0.84 -> FR, wheels[1].pos[0] = +0.84 -> FL)
+    state.wheels[0].slipRatio = -0.10; // FR rolling
+    state.wheels[1].slipRatio = -0.95; // FL locked
+    live.update(state, 0, sim, 16, false, false, 0.85, "cockpit", 0.5, null, 1, [0.32, 0.78, 0.2, 0.2]);
+    const bp = live.brakeWorklet.parameters;
+    expect(bp.get("brake").value).toBeCloseTo(0.85);
+    expect(bp.get("rollL").value).toBeCloseTo(0.05);
+    expect(bp.get("rollR").value).toBeCloseTo(0.90);
+    expect(bp.get("heatL").value).toBeCloseTo(0.78);
+    expect(bp.get("heatR").value).toBeCloseTo(0.32);
+    expect(bp.get("cockpit").value).toBe(1);
+    expect(bp.get("wetness").value).toBeCloseTo(0.5);
+
+    // Internal rolling-energy thermal model heats rolling corner, freezes locked corner, cools faster in wet
+    const dryHeatStart = live.brakeHeat[1];
+    live.update(state, 0, sim, 100, false, false, 0.9, "cockpit", 0);
+    expect(live.brakeHeat[1]).toBeGreaterThan(dryHeatStart); // FR rolling -> heats up
+    expect(live.brakeHeat[0]).toBeLessThan(0.78);            // FL locked -> cools, never heats
+    const beforeWet = live.brakeHeat[1];
+    live.update(state, 0, sim, 100, false, false, 0, "cockpit", 1);
+    expect(live.brakeHeat[1]).toBeLessThan(beforeWet);
+  });
+});
+
+function brakeParams(over = {}) {
+  return {
+    brake: [0.78], speed: [36], rollL: [0.92], rollR: [0.92],
+    loadL: [1.1], loadR: [1.1], heatL: [0.48], heatR: [0.48],
+    preLockL: [0.35], preLockR: [0.35], wetness: [0], surface: [1],
+    cockpit: [0], doppler: [1], ...over,
+  };
+}
+
+function stats(l, r) {
+  let peak = 0, sL = 0, sR = 0, sLR = 0, mL = 0, mR = 0, maxJump = 0, bad = 0;
+  for (let i = 0; i < l.length; i++) {
+    if (!Number.isFinite(l[i]) || !Number.isFinite(r[i])) { bad++; continue; }
+    peak = Math.max(peak, Math.abs(l[i]), Math.abs(r[i]));
+    sL += l[i] * l[i]; sR += r[i] * r[i]; sLR += l[i] * r[i];
+    mL += l[i]; mR += r[i];
+    if (i > 0) maxJump = Math.max(maxJump, Math.abs(l[i] - l[i - 1]), Math.abs(r[i] - r[i - 1]));
+  }
+  const n = l.length;
+  const rmsL = Math.sqrt(sL / n), rmsR = Math.sqrt(sR / n);
+  const rms = Math.sqrt(0.5 * (sL + sR) / n);
+  const corr = sL > 1e-12 && sR > 1e-12 ? sLR / Math.sqrt(sL * sR) : 1;
+  return {
+    peak, rmsL, rmsR, rms, maxJump, bad, corr,
+    crestDb: rms > 1e-8 ? 20 * Math.log10(peak / rms) : 0,
+    dc: Math.max(Math.abs(mL / n), Math.abs(mR / n)),
+  };
+}
+
+function hfRatio(buf, sr, splitHz) {
+  // Bilinear TPT 1-pole crossover so splitHz cutoff is exact across 32–96 kHz
+  const g = Math.tan(Math.PI * splitHz / sr);
+  const f = g / (1 + g);
+  let s = 0, hiE = 0, totE = 0;
+  for (let i = 0; i < buf.length; i++) {
+    const v = (buf[i] - s) * f;
+    const lp = v + s;
+    s = lp + v;
+    const hp = buf[i] - lp;
+    hiE += hp * hp;
+    totE += buf[i] * buf[i];
+  }
+  return totE > 1e-12 ? hiE / totE : 0;
+}
+
+describe("AR-01 BrakeSynth physical DSP", () => {
+  it("is bit-exact across 128-sample render quanta and sample-rate-invariant across 32–96 kHz", () => {
+    const dryRms = [], dryCrest = [], dryHf = [], wetRms = [], wetHf = [], creepRms = [];
+    for (const rate of [32000, 44100, 48000, 96000]) {
+      const n = Math.round(rate * 0.6);
+      const l1 = new Float32Array(n), r1 = new Float32Array(n);
+      const l2 = new Float32Array(n), r2 = new Float32Array(n);
+      const p = brakeParams();
+      new BrakeSynth(rate).render(l1, r1, p);
+      const blk = new BrakeSynth(rate);
+      for (let i = 0; i < n; i += 128) {
+        const end = Math.min(n, i + 128);
+        blk.render(l2.subarray(i, end), r2.subarray(i, end), p);
+      }
+      expect(l2.every((x, i) => x === l1[i])).toBe(true);
+      expect(r2.every((x, i) => x === r1[i])).toBe(true);
+
+      const st = stats(l1, r1);
+      expect(st.bad).toBe(0);
+      expect(st.peak).toBeLessThan(0.95);
+      expect(st.dc).toBeLessThan(0.002);
+      expect(st.rms).toBeGreaterThan(0.015);
+      dryRms.push(st.rms);
+      dryCrest.push(st.crestDb);
+      dryHf.push(hfRatio(l1, rate, 2000));
+
+      // Wet boil-off SR invariance
+      const sw = new BrakeSynth(rate);
+      const pre = new Float32Array(Math.round(rate * 0.3));
+      sw.render(pre, new Float32Array(pre.length), brakeParams({ brake: [0], speed: [45], wetness: [1] }));
+      const wl = new Float32Array(n), wr = new Float32Array(n);
+      sw.render(wl, wr, brakeParams({ brake: [0.8], speed: [38], wetness: [1], heatL: [0.65], heatR: [0.65] }));
+      const wst = stats(wl, wr);
+      expect(wst.bad).toBe(0);
+      wetRms.push(wst.rms);
+      wetHf.push(hfRatio(wl, rate, 3500));
+
+      // Low-speed creep groan SR invariance across 32–96 kHz
+      const sc = new BrakeSynth(rate);
+      const crl = new Float32Array(n), crr = new Float32Array(n);
+      sc.render(crl, crr, brakeParams({ brake: [0.55], speed: [2.5], preLockL: [0], preLockR: [0], cockpit: [1] }));
+      const cst = stats(crl, crr);
+      expect(cst.bad).toBe(0);
+      creepRms.push(cst.rms);
+    }
+    const spread = arr => Math.max(...arr) / Math.min(...arr);
+    expect(spread(dryRms)).toBeLessThan(1.18);
+    expect(Math.max(...dryCrest) - Math.min(...dryCrest)).toBeLessThan(2.5);
+    expect(Math.max(...dryHf) - Math.min(...dryHf)).toBeLessThan(0.14);
+    expect(spread(wetRms)).toBeLessThan(1.18);
+    expect(Math.max(...wetHf) - Math.min(...wetHf)).toBeLessThan(0.14);
+    expect(spread(creepRms)).toBeLessThan(1.22);
+  });
+
+  it("stays silent at rest or zero brake, decays cleanly on release, and recovers from NaN/bad rates", () => {
+    const s = new BrakeSynth(48000);
+    const l = new Float32Array(4800), r = new Float32Array(4800);
+    // speed === 0 with brake === 1 -> exact 0.0 silence (no stationary clamp pop!)
+    s.render(l, r, brakeParams({ brake: [1], speed: [0] }));
+    expect(stats(l, r).peak).toBe(0);
+
+    // brake === 0 at high speed (fresh instance) -> exact 0.0 silence
+    const sCoast = new BrakeSynth(48000);
+    sCoast.render(l, r, brakeParams({ brake: [0], speed: [60] }));
+    expect(stats(l, r).peak).toBe(0);
+
+    // Engage then release -> decays cleanly within 300 ms, bowState returns to 0 (Layer 3 idles!), zero click spikes
+    const runL = new Float32Array(24000), runR = new Float32Array(24000);
+    s.render(runL.subarray(0, 9600), runR.subarray(0, 9600), brakeParams({ brake: [0.9], speed: [45] }));
+    s.render(runL.subarray(9600), runR.subarray(9600), brakeParams({ brake: [0], speed: [45] }));
+    expect(stats(runL.subarray(0, 9600), runR.subarray(0, 9600)).rms).toBeGreaterThan(0.015);
+    expect(stats(runL.subarray(21600), runR.subarray(21600)).rms).toBeLessThan(1e-3);
+    expect(stats(runL, runR).maxJump).toBeLessThan(0.65);
+    expect(Math.abs(s.left.bowState)).toBeLessThan(1e-5);
+    expect(Math.abs(s.right.bowState)).toBeLessThan(1e-5);
+
+    // Sudden step lockup (rollL: 0.92 -> 0) stays click-free (bounded sample-to-sample jump)
+    const stepS = new BrakeSynth(48000);
+    const stL = new Float32Array(9600), stR = new Float32Array(9600);
+    stepS.render(stL.subarray(0, 4800), stR.subarray(0, 4800), brakeParams({ brake: [0.85], speed: [40], rollL: [0.92] }));
+    stepS.render(stL.subarray(4800), stR.subarray(4800), brakeParams({ brake: [0.85], speed: [40], rollL: [0] }));
+    expect(stats(stL, stR).maxJump).toBeLessThan(0.65);
+
+    // Corrupt NaN/Infinity telemetry + extreme constructor rates -> zero NaNs & full recovery!
+    const corrupt = new BrakeSynth(48000);
+    const cl = new Float32Array(512), cr = new Float32Array(512);
+    corrupt.render(cl, cr, {
+      brake: [NaN], speed: [Infinity], rollL: [-Infinity], rollR: [NaN],
+      loadL: [NaN], loadR: [Infinity], heatL: [NaN], heatR: [NaN],
+      preLockL: [NaN], preLockR: [NaN], wetness: [NaN], surface: [NaN],
+      cockpit: [NaN], doppler: [0],
+    });
+    expect(stats(cl, cr).bad).toBe(0);
+    const recL = new Float32Array(9600), recR = new Float32Array(9600);
+    corrupt.render(recL, recR, brakeParams());
+    expect(stats(recL, recR).bad).toBe(0);
+    expect(stats(recL, recR).rms).toBeGreaterThan(0.015);
+
+    for (const badRate of [0, NaN, -48000, Infinity]) {
+      const b = new BrakeSynth(badRate);
+      const bl = new Float32Array(1024), br = new Float32Array(1024);
+      expect(() => b.render(bl, br, brakeParams())).not.toThrow();
+      expect(stats(bl, br).bad).toBe(0);
+    }
+  });
+
+  it("models asymmetric FL lockup stereo cutout, wet boil-off drying, creep groan, ABS chatter, cockpit voicing, and mono mixdown", () => {
+    const SR = 48000;
+    // 1. Asymmetric FL lockup (rollL = 0, rollR = 0.92) -> Right strongly dominates Left (> 10 dB cutout),
+    //    while symmetric rolling braking is genuinely decorrelated stereo (|corr| < 0.60)
+    const sLock = new BrakeSynth(SR);
+    const ll = new Float32Array(SR), lr = new Float32Array(SR);
+    sLock.render(ll, lr, brakeParams({ brake: [0.88], speed: [40], rollL: [0], rollR: [0.92], preLockL: [0], preLockR: [0.4] }));
+    const stLock = stats(ll.subarray(SR / 4), lr.subarray(SR / 4));
+    expect(stLock.rmsR).toBeGreaterThan(stLock.rmsL * 3.5);
+    const sSym = new BrakeSynth(SR);
+    const sl = new Float32Array(SR), srBuf = new Float32Array(SR);
+    sSym.render(sl, srBuf, brakeParams({ brake: [0.88], speed: [40], rollL: [0.92], rollR: [0.92] }));
+    expect(Math.abs(stats(sl.subarray(SR / 4), srBuf.subarray(SR / 4)).corr)).toBeLessThan(0.60);
+
+    // 2. Wet rotor boil-off -> strong HF steam early, then dries into stronger dry carbon squeal
+    const sWet = new BrakeSynth(SR);
+    sWet.render(new Float32Array(SR * 0.5), new Float32Array(SR * 0.5),
+      brakeParams({ brake: [0], speed: [48], wetness: [1], heatL: [0.7], heatR: [0.7] }));
+    const wl = new Float32Array(SR * 2), wr = new Float32Array(SR * 2);
+    sWet.render(wl, wr, brakeParams({ brake: [0.85], speed: [36], wetness: [1], heatL: [0.75], heatR: [0.75] }));
+    const earlyAir = hfRatio(wl.subarray(0, SR * 0.35), SR, 4500);
+    const lateAir = hfRatio(wl.subarray(SR * 1.4), SR, 4500);
+    expect(earlyAir).toBeGreaterThan(lateAir * 1.3);
+
+    // 3. Low-speed creep groan (2.5 m/s) -> tactile mid/high stick-slip with tiny sub-bass (< 8%)
+    const sCreep = new BrakeSynth(SR);
+    const crL = new Float32Array(SR), crR = new Float32Array(SR);
+    sCreep.render(crL, crR, brakeParams({ brake: [0.55], speed: [2.5], preLockL: [0], preLockR: [0], cockpit: [1] }));
+    const stCreep = stats(crL, crR);
+    expect(stCreep.rms).toBeGreaterThan(0.005);
+    expect(1 - hfRatio(crL, SR, 150)).toBeLessThan(0.15);
+
+    // 4. Hydraulic ABS chatter adds distinct valve-pulse energy at preLock = 0.95 vs 0
+    const sNoAbs = new BrakeSynth(SR), sAbs = new BrakeSynth(SR);
+    const naL = new Float32Array(SR), naR = new Float32Array(SR);
+    const abL = new Float32Array(SR), abR = new Float32Array(SR);
+    sNoAbs.render(naL, naR, brakeParams({ preLockL: [0], preLockR: [0], speed: [32], cockpit: [1] }));
+    sAbs.render(abL, abR, brakeParams({ preLockL: [0.95], preLockR: [0.95], speed: [32], cockpit: [1] }));
+    let diffE = 0;
+    for (let i = 0; i < SR; i++) diffE += (abL[i] - naL[i]) ** 2;
+    expect(Math.sqrt(diffE / SR)).toBeGreaterThan(0.005);
+    expect(stats(abL, abR).rms).toBeGreaterThan(stats(naL, naR).rms);
+
+    // 5. Cockpit vs Chase voicing: cockpit attenuates > 5.5 kHz air relative to open-air chase
+    const sCock = new BrakeSynth(SR), sChase = new BrakeSynth(SR);
+    const ckL = new Float32Array(SR), ckR = new Float32Array(SR);
+    const chL = new Float32Array(SR), chR = new Float32Array(SR);
+    sCock.render(ckL, ckR, brakeParams({ cockpit: [1] }));
+    sChase.render(chL, chR, brakeParams({ cockpit: [0] }));
+    expect(hfRatio(ckL, SR, 5500)).toBeLessThan(hfRatio(chL, SR, 5500) * 0.7);
+
+    // 6. Mono output target (outL === outR) averages both corners rather than dropping Left
+    const sMono = new BrakeSynth(SR);
+    const mBuf = new Float32Array(SR / 2);
+    sMono.render(mBuf, mBuf, brakeParams({ rollL: [0.92], rollR: [0] }));
+    expect(stats(mBuf, mBuf).rms).toBeGreaterThan(0.01);
   });
 });
