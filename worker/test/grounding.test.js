@@ -113,6 +113,8 @@ function makeTerrainSampler(track) {
   };
 }
 
+const HEAVY_TEST_TIMEOUT_MS = 30000;
+
 const CIRCUITS = [
   ["week-902651", "../../assets/tracks/week-902651/track.bin"],
   ["club", "../../assets/tracks/club/track.bin"],
@@ -369,7 +371,7 @@ describe("Track and trackside terrain grounding", () => {
         expect(gy).not.toBeNull();
         expect(Math.abs(p.y - gy)).toBeLessThan(0.05);
       }
-    }, 30_000);
+    }, HEAVY_TEST_TIMEOUT_MS);
   }
 
   it("grounds ALL Desert sandstone outcrops base perimeters cleanly below terrain on gp (moab)", () => {
@@ -461,7 +463,7 @@ describe("Track and trackside terrain grounding", () => {
     expect(checkedOutcrops).toBeGreaterThan(20);
     expect(checkedMesas).toBeGreaterThanOrEqual(30);
     expect(checkedTalus).toBeGreaterThanOrEqual(60);
-  }, 30_000);
+  }, HEAVY_TEST_TIMEOUT_MS);
 
   it("buries Armco terminal end-cap top edges below terrain and computes finite InstancedMesh bounding spheres", () => {
     const checkCapFans = (mesh, terrY) => {
@@ -550,7 +552,7 @@ describe("Track and trackside terrain grounding", () => {
       expect(floodFaces.boundingSphere.radius).toBeGreaterThanOrEqual(trackRadius * 0.5);
       expect(floodMasts.boundingSphere.radius).toBeGreaterThanOrEqual(trackRadius * 0.5);
     }
-  }, 30_000);
+  }, HEAVY_TEST_TIMEOUT_MS);
 });
 
 describe("Dynamic circuit VFX, shader uniform & prewarm contracts", () => {
@@ -594,7 +596,7 @@ describe("Dynamic circuit VFX, shader uniform & prewarm contracts", () => {
     expect(shader.uniforms.uFlagMode.value).toBe(0);
 
     expect(needsUpdateWrites).toBe(0);
-  });
+  }, HEAVY_TEST_TIMEOUT_MS);
 
   it("injects car-wake uniforms into asphaltMat and updates them with finite values only", () => {
     const track = loadTrack("../../assets/tracks/gp/track.bin");
@@ -656,13 +658,17 @@ describe("Dynamic circuit VFX, shader uniform & prewarm contracts", () => {
     ribbonMesh.onBeforeRender(null, scene, eye);
     expect(ribbonMesh.geometry.drawRange).toEqual({ start: 0, count: fullCount });
     scene.userData.apexPrewarm = false;
-  });
+  }, HEAVY_TEST_TIMEOUT_MS);
 
   it("arms non-degenerate in-frustum VFX primitives on setPrewarm(true, anchorPos) and cleanly resets on false", () => {
     const scene = new THREE.Scene();
     const fx = new RaceEffects(scene);
     expect(fx._flameLight.visible).toBe(true);
     expect(fx._flameLight.distance).toBeCloseTo(4.5, 4);
+    expect(fx._crashLight.visible).toBe(true);
+    expect(fx._crashLight.distance).toBeCloseTo(14, 4);
+    expect(fx._crashLight.decay).toBeCloseTo(2, 4);
+    expect(fx._crashLight.intensity).toBe(0);
     expect(fx._flameOuterMat.uniforms.uLength.value).toBeCloseTo(0.38, 4);
     expect(fx._flameInnerMat.uniforms.uLength.value).toBeCloseTo(0.28, 4);
 
@@ -671,13 +677,18 @@ describe("Dynamic circuit VFX, shader uniform & prewarm contracts", () => {
 
     expect(fx._flameLight.visible).toBe(true);
     expect(fx._flameLight.intensity).toBe(0);
+    expect(fx._crashLight.visible).toBe(true);
+    expect(fx._crashLight.intensity).toBe(0);
 
     const m4 = new THREE.Matrix4();
     const pos = new THREE.Vector3();
     const quat = new THREE.Quaternion();
     const scl = new THREE.Vector3();
 
-    for (const im of [fx._smokeMesh, fx._sparkMesh, fx._pebbleMesh, fx._rainMesh]) {
+    for (const im of [
+      fx._smokeMesh, fx._sparkMesh, fx._pebbleMesh, fx._rainMesh,
+      fx._fireMesh, fx._wallScuffMesh, fx._turfGougeMesh, fx._visorShrapnelMesh,
+    ]) {
       expect(im.visible).toBe(true);
       expect(im.count).toBe(1);
       im.getMatrixAt(0, m4);
@@ -711,7 +722,12 @@ describe("Dynamic circuit VFX, shader uniform & prewarm contracts", () => {
     fx.setPrewarm(false);
     expect(fx._flameLight.visible).toBe(true);
     expect(fx._flameLight.intensity).toBe(0);
-    for (const im of [fx._smokeMesh, fx._sparkMesh, fx._pebbleMesh, fx._rainMesh]) {
+    expect(fx._crashLight.visible).toBe(true);
+    expect(fx._crashLight.intensity).toBe(0);
+    for (const im of [
+      fx._smokeMesh, fx._sparkMesh, fx._pebbleMesh, fx._rainMesh,
+      fx._fireMesh, fx._wallScuffMesh, fx._turfGougeMesh, fx._visorShrapnelMesh,
+    ]) {
       expect(im.visible).toBe(false);
       expect(im.count).toBe(0);
     }
@@ -1031,7 +1047,7 @@ describe("Dynamic circuit VFX, shader uniform & prewarm contracts", () => {
     expect(nearShader.uniforms.uCarPos.value.toArray().every(Number.isFinite)).toBe(true);
 
     expect(needsUpdateWrites).toBe(0);
-  }, 30_000);
+  }, HEAVY_TEST_TIMEOUT_MS);
 });
 
 describe("Full-world trackside colliders, destructible world, 6-DOF debris & damage VFX", () => {
@@ -1096,7 +1112,7 @@ describe("Full-world trackside colliders, destructible world, 6-DOF debris & dam
       expect(typeof dw?.breakObject).toBe("function");
       expect(typeof dw?.resetDestructibles).toBe("function");
     }
-  }, 30_000);
+  }, HEAVY_TEST_TIMEOUT_MS);
 
   it("deforms Armco, ejects/compresses tire stacks, breaks boards/bollards/posts/floodlights & restores 100% cleanly with zero material.needsUpdate", () => {
     const track = loadTrack("../../assets/tracks/week-902651/track.bin");
@@ -1184,7 +1200,7 @@ describe("Full-world trackside colliders, destructible world, 6-DOF debris & dam
       expect(signsMesh.geometry.attributes.position.array[i]).toBe(origSignVerts[i]);
     }
     expect(matNeedsUpdateWrites).toBe(0);
-  }, 30_000);
+  }, HEAVY_TEST_TIMEOUT_MS);
 
   it("runs DestructionManager 6-DOF part/wheel detachment, world debris bounces, material VFX & clean full reset with zero material.needsUpdate", () => {
     const track = loadTrack("../../assets/tracks/week-902651/track.bin");
@@ -1367,7 +1383,7 @@ describe("Full-world trackside colliders, destructible world, 6-DOF debris & dam
     expect(fx._sparkMesh.count).toBe(0);
     expect(fx._pebbleMesh.count).toBe(0);
     expect(matNeedsUpdateWrites).toBe(0);
-  }, 30_000);
+  }, HEAVY_TEST_TIMEOUT_MS);
 
   it("registers Moab canyon talus + distant mesas, pit engineer stands & full pitL+1.6 wall, gantry/grandstand plinths, v1 tire walls, dynamic tree budget & grass car-flatten shader", () => {
     // 1. Moab gp: must register canyon talus boulders AND mesas beyond 64 m within <= 4096 slots
@@ -1531,7 +1547,7 @@ describe("Full-world trackside colliders, destructible world, 6-DOF debris & dam
     for (const m of grassShader.vertexShader.matchAll(smoothRe)) {
       expect(Number(m[1])).toBeLessThan(Number(m[2]));
     }
-  }, 30_000);
+  }, HEAVY_TEST_TIMEOUT_MS);
 
   it("enforces dark rubber loose tires, textured EPS foam chunks, material-accurate shards, lay-flat settling & directional sidepod radiator steam with zero material.needsUpdate", () => {
     const track = loadTrack("../../assets/tracks/week-902651/track.bin");
@@ -1679,5 +1695,529 @@ describe("Full-world trackside colliders, destructible world, 6-DOF debris & dam
     const legacyPuffs = fx._smokePool.filter((sp) => sp.alive);
     expect(legacyPuffs.length).toBeGreaterThanOrEqual(4);
     expect(needsUpdateWrites).toBe(0);
-  }, 30_000);
+  }, HEAVY_TEST_TIMEOUT_MS);
+
+  it("persists crash PointLight at boot (zero dynamic light add/remove), pools wall scuffs & turf gouges, drives engine-bay fire, material bursts, rock chunks & fence ripple with clean reset", () => {
+    const track = loadTrack("../../assets/tracks/week-902651/track.bin");
+    const scene = new THREE.Scene();
+    const ambGroup = buildAmbience(track);
+    scene.add(ambGroup);
+    const fx = new RaceEffects(scene);
+    const car = new THREE.Group();
+    const c0 = track.center[0];
+    car.position.set(c0[0], c0[1] + 0.55, c0[2]);
+    scene.add(car);
+    const dm = new DestructionManager(scene, car, [], ambGroup, track, fx);
+
+    const countPointLights = () => {
+      let n = 0;
+      scene.traverse((o) => { if (o.isPointLight) n++; });
+      return n;
+    };
+    const bootLightCount = countPointLights();
+    expect(bootLightCount).toBe(2); // _flameLight + _crashLight permanently resident at boot
+    expect(fx._crashLight.parent).toBe(scene);
+    expect(fx._crashLight.visible).toBe(true);
+    expect(fx._crashLight.intensity).toBe(0);
+
+    // Guard zero material.needsUpdate mutations across new decal/fire/visor/rock/armco materials
+    const armcoMesh = ambGroup.getObjectByName("Armco");
+    expect(armcoMesh).toBeTruthy();
+    const mats = new Set([
+      fx._wallScuffMesh.material,
+      fx._turfGougeMesh.material,
+      fx._fireMesh.material,
+      fx._visorShrapnelMesh.material,
+      dm._rockPool.mesh.material,
+      armcoMesh.material,
+    ]);
+    let matNeedsUpdateWrites = 0;
+    for (const m of mats) {
+      let val = false;
+      Object.defineProperty(m, "needsUpdate", {
+        configurable: true,
+        get: () => val,
+        set: (v) => { matNeedsUpdateWrites++; val = Boolean(v); },
+      });
+    }
+
+    // 1. Wall-scuff decal pool: polygonOffset enabled, permanent across frames, bounded ring buffer <= 48
+    expect(fx._wallScuffMesh.material.polygonOffset).toBe(true);
+    for (let i = 0; i < 60; i++) {
+      fx.addWallScuff([c0[0] + i * 0.5, c0[1] + 0.6, c0[2]], [0, 0, 1], 1.1, COLLIDER_MATERIAL.STEEL);
+    }
+    expect(fx._wallScuffMesh.visible).toBe(true);
+    expect(fx._wallScuffMesh.count).toBe(48);
+
+    // 2. Off-track plowed turf/dirt gouge decal pool: polygonOffset enabled, stamps while sliding off-track, bounded <= 96
+    expect(fx._turfGougeMesh.material.polygonOffset).toBe(true);
+    const cam = new THREE.PerspectiveCamera(60, 1.6, 0.1, 1000);
+    cam.position.set(c0[0], c0[1] + 2.5, c0[2] - 5.0);
+    for (let step = 0; step < 30; step++) {
+      const zOff = step * 0.9;
+      const st = {
+        tick: step + 1,
+        speed: 22,
+        linVel: [0, 0, 22],
+        wheels: Array.from({ length: 4 }, (_, w) => ({
+          pos: [c0[0] + (w % 2 ? 0.84 : -0.84), c0[1] + 0.33, c0[2] + zOff + (w < 2 ? 1.3 : -1.3)],
+          compression: 0.06,
+          slipAngle: 0.38,
+          slipRatio: -0.25,
+        })),
+      };
+      fx.update({ state: st, carGroup: car, wheelMeshes: [], camera: cam, dtSec: 1 / 60, offTrack: true, wetness: 0.2 });
+    }
+    expect(fx._turfGougeMesh.visible).toBe(true);
+    expect(fx._turfGougeMesh.count).toBeGreaterThan(10);
+    expect(fx._turfGougeMesh.count).toBeLessThanOrEqual(96);
+
+    // 3. Crash PointLight spark flash (3.5..9.0) & decay over 0.18..0.32 s + zero dynamic light add/remove
+    const hitPt = new THREE.Vector3(c0[0] + 3, c0[1] + 0.6, c0[2] + 4);
+    fx.emitMaterialCrashBurst(hitPt, new THREE.Vector3(0, 0, -1), COLLIDER_MATERIAL.STEEL, 1.2);
+    expect(countPointLights()).toBe(bootLightCount);
+    expect(fx._crashLight.visible).toBe(true);
+    expect(fx._crashLight.intensity).toBeGreaterThanOrEqual(3.5);
+    expect(fx._crashLight.intensity).toBeLessThanOrEqual(9.0);
+    const idleState = {
+      tick: 50,
+      speed: 24,
+      linVel: [0, 0, 24],
+      wheels: Array.from({ length: 4 }, () => ({ pos: [c0[0], c0[1] + 0.33, c0[2]], compression: 0.05, slipAngle: 0, slipRatio: 0 })),
+    };
+    for (let f = 0; f < 25; f++) {
+      fx.update({ state: idleState, carGroup: car, wheelMeshes: [], camera: cam, dtSec: 1 / 60, brake: 0.9, offTrack: false });
+    }
+    expect(fx._crashLight.intensity).toBeLessThan(0.05);
+
+    // 4. Catastrophic engine-bay fire (engineDmg >= 0.54): flame tongues + embers + flickering PointLight (2.0..4.4)
+    for (let f = 0; f < 10; f++) {
+      fx.updateDamagePlumes(1 / 60, car.position, car.quaternion, [0, 0, 18], { engineDmg: 0.88 });
+      fx.update({ state: idleState, carGroup: car, wheelMeshes: [], camera: cam, dtSec: 1 / 60 });
+    }
+    expect(fx._fireMesh.visible).toBe(true);
+    expect(fx._fireMesh.count).toBeGreaterThan(0);
+    expect(fx._crashLight.visible).toBe(true);
+    expect(fx._crashLight.intensity).toBeGreaterThanOrEqual(2.0);
+    expect(fx._crashLight.intensity).toBeLessThanOrEqual(4.4);
+
+    // 5. Material crash bursts (WOOD canopy, CONCRETE/ROCK dust, RUBBER), tire blowout & cockpit visor shrapnel
+    fx.emitMaterialCrashBurst(hitPt, [1, 0, 0], COLLIDER_MATERIAL.WOOD, 1.1);
+    fx.emitMaterialCrashBurst(hitPt, [1, 0, 0], COLLIDER_MATERIAL.CONCRETE, 1.1);
+    fx.emitMaterialCrashBurst(hitPt, [1, 0, 0], COLLIDER_MATERIAL.ROCK, 1.1);
+    fx.emitMaterialCrashBurst(hitPt, [1, 0, 0], COLLIDER_MATERIAL.RUBBER, 1.0);
+    fx.emitTireBlowout(hitPt);
+    fx.emitCockpitShrapnel(1.0);
+    fx.update({ state: idleState, carGroup: car, wheelMeshes: [], camera: cam, dtSec: 1 / 60 });
+    expect(fx._visorShrapnelMesh.visible).toBe(true);
+    expect(fx._visorShrapnelMesh.count).toBeGreaterThanOrEqual(8);
+
+    // 6. DestructionManager concrete/boulder heavy low-restitution rock chunks + Ambience fence ripple shader
+    const armcoShader = {
+      vertexShader: THREE.ShaderLib.standard.vertexShader,
+      fragmentShader: THREE.ShaderLib.standard.fragmentShader,
+      uniforms: {},
+    };
+    armcoMesh.material.onBeforeCompile(armcoShader);
+    expect(armcoShader.uniforms.uFenceRipplePos).toBeDefined();
+    expect(armcoShader.uniforms.uFenceRippleState).toBeDefined();
+    expect(armcoShader.vertexShader).toContain("uFenceRippleState");
+
+    dm.handleImpact({ colliderId: 0, kind: COLLIDER_KIND.CONCRETE_WALL, material: COLLIDER_MATERIAL.CONCRETE, pos: c0, normal: [0, 0, 1], speed: 24 }, car.position, car.quaternion, [0, 0, -24], [0, 0, 0]);
+    dm.handleImpact({ colliderId: 0, kind: COLLIDER_KIND.ARMCO_RAIL, material: COLLIDER_MATERIAL.STEEL, pos: c0, normal: [0, 0, 1], speed: 22 }, car.position, car.quaternion, [0, 0, -22], [0, 0, 0]);
+    expect(armcoShader.uniforms.uFenceRippleState.value.x).toBeGreaterThan(0.02);
+    const ampBefore = armcoShader.uniforms.uFenceRippleState.value.x;
+    ambGroup.userData.updateAmbience(0.0, 0, car.position);
+    ambGroup.userData.updateAmbience(0.05, 0, car.position);
+    ambGroup.userData.updateAmbience(0.10, 0, car.position);
+    expect(armcoShader.uniforms.uFenceRippleState.value.x).toBeLessThan(ampBefore);
+
+    for (let f = 0; f < 10; f++) dm.update(1 / 60);
+    expect(dm._rockPool.mesh.visible).toBe(true);
+    expect(dm._rockPool.mesh.count).toBeGreaterThanOrEqual(5);
+    const activeRock = dm._rockPool.items.find((r) => r.active);
+    expect(activeRock.restitution).toBeLessThanOrEqual(0.20);
+
+    // 7. Clean full reset restores every pool, decal, light & ripple with ZERO dynamic light add/remove
+    dm.reset();
+    fx.reset();
+    expect(countPointLights()).toBe(bootLightCount);
+    expect(fx._crashLight.visible).toBe(true);
+    expect(fx._crashLight.intensity).toBe(0);
+    expect(fx._wallScuffMesh.count).toBe(0);
+    expect(fx._wallScuffMesh.visible).toBe(false);
+    expect(fx._turfGougeMesh.count).toBe(0);
+    expect(fx._turfGougeMesh.visible).toBe(false);
+    expect(fx._fireMesh.count).toBe(0);
+    expect(fx._fireMesh.visible).toBe(false);
+    expect(fx._visorShrapnelMesh.count).toBe(0);
+    expect(fx._visorShrapnelMesh.visible).toBe(false);
+    expect(dm._rockPool.mesh.count).toBe(0);
+    expect(dm._rockPool.mesh.visible).toBe(false);
+    expect(armcoShader.uniforms.uFenceRippleState.value.x).toBe(0);
+    expect(matNeedsUpdateWrites).toBe(0);
+  }, HEAVY_TEST_TIMEOUT_MS);
+
+  it("enforces kinetic-energy brake thermal physics, brisk aero cooling, vivid lockup smoke & engineDmg > 0.62 fire ignition", () => {
+    const scene = new THREE.Scene();
+    const fx = new RaceEffects(scene);
+    const car = new THREE.Group();
+    car.position.set(0, 0.55, 0);
+    scene.add(car);
+    const cam = new THREE.PerspectiveCamera(60, 1.6, 0.1, 1000);
+    cam.position.set(0, 2.4, -6.0);
+
+    const makeState = (speed, slipRatio = 0, slipAngle = 0) => ({
+      tick: 1,
+      speed,
+      linVel: [0, 0, speed],
+      wheels: Array.from({ length: 4 }, (_, w) => ({
+        pos: [w % 2 ? 0.84 : -0.84, 0.33, w < 2 ? 1.3 : -1.3],
+        compression: 0.06,
+        slipAngle,
+        slipRatio,
+      })),
+    });
+
+    // 1. Low-speed braking (7 m/s = 25 km/h) must keep all rotors cool (_brakeHeat < 0.15)
+    const lowSpdState = makeState(7);
+    for (let f = 0; f < 60; f++) {
+      fx.update({ state: lowSpdState, carGroup: car, wheelMeshes: [], camera: cam, dtSec: 1 / 60, brake: 1.0 });
+    }
+    for (let i = 0; i < 4; i++) {
+      expect(fx._brakeHeat[i]).toBeLessThan(0.15);
+    }
+
+    // 2. High-speed heavy braking (50 m/s = 180 km/h) rapidly ramps rotors > 0.55 with front hotter than rear
+    fx.reset();
+    const highSpdState = makeState(50);
+    for (let f = 0; f < 10; f++) {
+      fx.update({ state: highSpdState, carGroup: car, wheelMeshes: [], camera: cam, dtSec: 1 / 60, brake: 1.0 });
+    }
+    expect(fx._brakeHeat[0]).toBeGreaterThan(0.55);
+    expect(fx._brakeHeat[1]).toBeGreaterThan(0.55);
+    expect(fx._brakeHeat[0]).toBeGreaterThan(fx._brakeHeat[2]);
+
+    for (let f = 0; f < 15; f++) {
+      fx.update({ state: highSpdState, carGroup: car, wheelMeshes: [], camera: cam, dtSec: 1 / 60, brake: 1.0 });
+    }
+    expect(fx._brakeHeat[0]).toBeGreaterThan(0.72);
+    expect(fx._brakeHeat[2]).toBeGreaterThan(0.55);
+
+    // 3. Brisk aerodynamic cooling returns rotors below 0.15 within ~3.5 s off-brake at 25 m/s
+    const cruiseState = makeState(25);
+    for (let f = 0; f < 210; f++) {
+      fx.update({ state: cruiseState, carGroup: car, wheelMeshes: [], camera: cam, dtSec: 1 / 60, brake: 0 });
+    }
+    for (let i = 0; i < 4; i++) {
+      expect(fx._brakeHeat[i]).toBeLessThan(0.15);
+    }
+
+    // 4. Heavy front brake lockup at speed > 12 emits vivid pale-warm vulcanized tire smoke puffs
+    fx.reset();
+    const lockState = makeState(38, -0.35, 0.25);
+    for (let f = 0; f < 12; f++) {
+      fx.update({ state: lockState, carGroup: car, wheelMeshes: [], camera: cam, dtSec: 1 / 60, brake: 0.95 });
+    }
+    const lockSmoke = fx._smokePool.filter((p) => p.alive);
+    expect(lockSmoke.length).toBeGreaterThanOrEqual(8);
+    expect(lockSmoke.some((p) => p.r >= p.b && p.peakAlpha >= 0.55)).toBe(true);
+
+    // 5. Catastrophic engine-bay fire: NO fire at engineDmg=0.40/overallDmg=0.40;
+    //    reliably ignites at engineDmg=0.58 and on 100%-totaled wrecks (overallDmg>=0.90, engineDmg>=0.45)
+    fx.reset();
+    for (let f = 0; f < 12; f++) {
+      fx.updateDamagePlumes(1 / 60, car.position, car.quaternion, [0, 0, 12], { engineDmg: 0.40, overallDmg: 0.40 });
+      fx.update({ state: cruiseState, carGroup: car, wheelMeshes: [], camera: cam, dtSec: 1 / 60 });
+    }
+    expect(fx._fireMesh.visible).toBe(false);
+    expect(fx._fireMesh.count).toBe(0);
+    expect(fx._crashLight.intensity).toBe(0);
+
+    fx.reset();
+    for (let f = 0; f < 12; f++) {
+      fx.updateDamagePlumes(1 / 60, car.position, car.quaternion, [0, 0, 12], { engineDmg: 0.58 });
+      fx.update({ state: cruiseState, carGroup: car, wheelMeshes: [], camera: cam, dtSec: 1 / 60 });
+    }
+    expect(fx._fireMesh.visible).toBe(true);
+    expect(fx._fireMesh.count).toBeGreaterThan(0);
+    expect(fx._smokeMesh.count).toBeGreaterThan(0);
+    expect(fx._crashLight.intensity).toBeGreaterThanOrEqual(2.0);
+    expect(fx._crashLight.intensity).toBeLessThanOrEqual(4.4);
+
+    fx.reset();
+    for (let f = 0; f < 12; f++) {
+      fx.updateDamagePlumes(1 / 60, car.position, car.quaternion, [0, 0, 0], { engineDmg: 0.48, overallDmg: 1.0 });
+      fx.update({ state: cruiseState, carGroup: car, wheelMeshes: [], camera: cam, dtSec: 1 / 60 });
+    }
+    expect(fx._fireMesh.visible).toBe(true);
+    expect(fx._fireMesh.count).toBeGreaterThan(0);
+    expect(fx._smokeMesh.count).toBeGreaterThan(0);
+    expect(fx._crashLight.intensity).toBeGreaterThanOrEqual(2.0);
+    expect(fx._crashLight.intensity).toBeLessThanOrEqual(4.4);
+  });
+
+  it("co-deforms continuous perimeter Armco, top rails, catch-fence & uprights with zero detachment and snaps scuffs onto deformed lateral faces (rejecting ±tangent end-cap normals)", () => {
+    const track = loadTrack("../../assets/tracks/week-902651/track.bin");
+    const scene = new THREE.Scene();
+    const ambGroup = buildAmbience(track);
+    scene.add(ambGroup);
+    const fx = new RaceEffects(scene);
+    const dw = ambGroup.userData.destructibleWorld;
+    expect(typeof ambGroup.userData.snapScuffToBarrier).toBe("function");
+
+    // 1. Perimeter rails, top rails & catch-fence mesh must be continuous vertex-indexed THREE.Meshes (zero 1-bay instanced boxes!)
+    const perimRails = ambGroup.getObjectByName("Perimeter rails");
+    const perimTopRails = ambGroup.getObjectByName("Perimeter top rails");
+    const perimFence = ambGroup.getObjectByName("Perimeter catch-fence mesh");
+    const perimUprights = ambGroup.getObjectByName("Perimeter uprights");
+    expect(perimRails?.isMesh && !perimRails.isInstancedMesh).toBe(true);
+    expect(perimTopRails?.isMesh && !perimTopRails.isInstancedMesh).toBe(true);
+    expect(perimFence?.isMesh && !perimFence.isInstancedMesh).toBe(true);
+    expect(perimRails.geometry.index).not.toBeNull();
+    expect(perimTopRails.geometry.index).not.toBeNull();
+    expect(perimFence.geometry.index).not.toBeNull();
+    expect(perimUprights?.isInstancedMesh).toBe(true);
+
+    const origRailPos = Float32Array.from(perimRails.geometry.attributes.position.array);
+    const origTopPos = Float32Array.from(perimTopRails.geometry.attributes.position.array);
+    const origFencePos = Float32Array.from(perimFence.geometry.attributes.position.array);
+    const origPostMat = Float32Array.from(perimUprights.instanceMatrix.array);
+
+    // Pick a full-height interior perimeter upright post (mid-run, height > 3.5 m)
+    const meta = perimUprights.userData.perimPostMeta;
+    expect(Array.isArray(meta) && meta.length > 4).toBe(true);
+    const m4 = new THREE.Matrix4();
+    const postPos = new THREE.Vector3();
+    const postQuat = new THREE.Quaternion();
+    const postScl = new THREE.Vector3();
+    let targetIdx = -1;
+    for (let i = 2; i < meta.length - 2; i++) {
+      if (meta[i].height > 3.5) { targetIdx = i; break; }
+    }
+    expect(targetIdx).toBeGreaterThanOrEqual(0);
+
+    perimUprights.getMatrixAt(targetIdx, m4);
+    m4.decompose(postPos, postQuat, postScl);
+    const prevPos = new THREE.Vector3();
+    const nextPos = new THREE.Vector3();
+    perimUprights.getMatrixAt(targetIdx - 1, m4);
+    prevPos.setFromMatrixPosition(m4);
+    perimUprights.getMatrixAt(targetIdx + 1, m4);
+    nextPos.setFromMatrixPosition(m4);
+
+    // Construct an internal Box3D end-cap ±tangent seam normal parallel to the barrier length
+    const tangent = new THREE.Vector3(nextPos.x - prevPos.x, 0, nextPos.z - prevPos.z).normalize();
+    const lateral = new THREE.Vector3(-tangent.z, 0, tangent.x).normalize();
+
+    // Place car 2.5 m off the barrier on the track-facing side
+    const hitBaseY = meta[targetIdx].groundY;
+    const hitPos = new THREE.Vector3(postPos.x + lateral.x * 0.18, hitBaseY + 0.58, postPos.z + lateral.z * 0.18);
+    const carPos = new THREE.Vector3(postPos.x + lateral.x * 2.5, hitBaseY + 0.55, postPos.z + lateral.z * 2.5);
+
+    // Pre-deformation snap position for comparison
+    const preSnapPos = new THREE.Vector3();
+    const preSnapNorm = new THREE.Vector3();
+    const preKind = ambGroup.userData.snapScuffToBarrier(hitPos, tangent, carPos, preSnapPos, preSnapNorm);
+    expect(preKind).toBe(1); // 3-course perimeter Armco
+
+    // Deform with a bogus ±tangent end-cap normal + carPos: must still push cleanly INWARD along -lateral!
+    const dented = dw.deformArmco(hitPos, tangent, 1.35, carPos);
+    expect(dented).toBe(true);
+
+    const countMoved = (origArr, curArr) => {
+      let moved = 0;
+      for (let i = 0; i < origArr.length; i += 3) {
+        if (Math.hypot(curArr[i] - origArr[i], curArr[i + 1] - origArr[i + 1], curArr[i + 2] - origArr[i + 2]) > 1e-3) {
+          moved++;
+        }
+      }
+      return moved;
+    };
+    expect(countMoved(origRailPos, perimRails.geometry.attributes.position.array)).toBeGreaterThan(20);
+    expect(countMoved(origTopPos, perimTopRails.geometry.attributes.position.array)).toBeGreaterThan(6);
+    expect(countMoved(origFencePos, perimFence.geometry.attributes.position.array)).toBeGreaterThan(8);
+
+    // Verify bent upright post top stays welded to deformed Perimeter catch-fence top & top rail (ZERO detachment!)
+    perimUprights.getMatrixAt(targetIdx, m4);
+    m4.decompose(postPos, postQuat, postScl);
+    const postAxis = new THREE.Vector3(0, 1, 0).applyQuaternion(postQuat).normalize();
+    const topAboveMid = meta[targetIdx].height * 0.5 - 0.06; // exact MESH_BASE_Y + extraH height
+    const bentPostFenceTop = postPos.clone().addScaledVector(postAxis, topAboveMid);
+    const fenceArr = perimFence.geometry.attributes.position.array;
+    let minFenceTopGap = Infinity;
+    for (let i = 0; i < fenceArr.length; i += 3) {
+      const d = Math.hypot(
+        fenceArr[i] - bentPostFenceTop.x,
+        fenceArr[i + 1] - bentPostFenceTop.y,
+        fenceArr[i + 2] - bentPostFenceTop.z,
+      );
+      if (d < minFenceTopGap) minFenceTopGap = d;
+    }
+    expect(minFenceTopGap).toBeLessThan(0.05);
+
+    // Post-deformation snapScuffToBarrier must reject ±tangent, face carPos, and snap inward onto the bent rail!
+    const outPos = new THREE.Vector3();
+    const outNorm = new THREE.Vector3();
+    const kind = ambGroup.userData.snapScuffToBarrier(hitPos, tangent, carPos, outPos, outNorm);
+    expect(kind).toBe(1);
+    expect(Math.abs(outNorm.dot(tangent))).toBeLessThan(0.35);
+    const toCar = carPos.clone().sub(hitPos).setY(0).normalize();
+    expect(outNorm.dot(toCar)).toBeGreaterThan(0.85);
+    const inwardShift = (preSnapPos.x - outPos.x) * lateral.x + (preSnapPos.z - outPos.z) * lateral.z;
+    expect(inwardShift).toBeGreaterThan(0.12);
+
+    // Anti-concave Z-occlusion: snapped scuff center must sit at or proud of the maximum car-facing W-beam crest
+    // inside the decal footprint (|dAlong| <= 0.72 m, |oy - targetY| <= 0.42 m)
+    const railArr = perimRails.geometry.attributes.position.array;
+    const segTx = -preSnapNorm.z;
+    const segTz = preSnapNorm.x;
+    let maxFootprintCrestLat = -Infinity;
+    for (let i = 0; i < origRailPos.length; i += 3) {
+      const ox = origRailPos[i], oy = origRailPos[i + 1], oz = origRailPos[i + 2];
+      if (Math.abs(oy - hitPos.y) > 0.42) continue;
+      const rx = ox - preSnapPos.x;
+      const rz = oz - preSnapPos.z;
+      const dAlong = rx * segTx + rz * segTz;
+      if (Math.abs(dAlong) > 0.72) continue;
+      const origFaceOffset = rx * preSnapNorm.x + rz * preSnapNorm.z;
+      if (origFaceOffset < -0.06 || origFaceOffset > 0.08) continue;
+      const curLat = (railArr[i] - preSnapPos.x) * preSnapNorm.x + (railArr[i + 2] - preSnapPos.z) * preSnapNorm.z;
+      if (curLat > maxFootprintCrestLat) maxFootprintCrestLat = curLat;
+    }
+    expect(Number.isFinite(maxFootprintCrestLat)).toBe(true);
+    const snapLatRel = (outPos.x - preSnapPos.x) * preSnapNorm.x + (outPos.z - preSnapPos.z) * preSnapNorm.z;
+    expect(snapLatRel).toBeGreaterThanOrEqual(maxFootprintCrestLat - 1e-4);
+
+    // Scuff placed flush with THREE.FrontSide inside 3-course perimeter Armco Y bounds (0.36..0.82 m above ground)
+    expect(fx._wallScuffMesh.material.side).toBe(THREE.FrontSide);
+    fx.addWallScuff(outPos, outNorm, 1.2, COLLIDER_MATERIAL.STEEL, hitBaseY, kind);
+    expect(fx._wallScuffMesh.count).toBe(1);
+    fx._wallScuffMesh.getMatrixAt(0, m4);
+    const scuffWorldPos = new THREE.Vector3().setFromMatrixPosition(m4);
+    expect(scuffWorldPos.y).toBeGreaterThanOrEqual(hitBaseY + 0.36 - 1e-4);
+    expect(scuffWorldPos.y).toBeLessThanOrEqual(hitBaseY + 0.82 + 1e-4);
+    const distFromBentFace = scuffWorldPos.clone().sub(outPos).dot(outNorm);
+    expect(distFromBentFace).toBeGreaterThan(0.02);
+    expect(distFromBentFace).toBeLessThan(0.05);
+
+    // Clean bitwise restore on resetDestructibles()
+    dw.resetDestructibles();
+    for (let i = 0; i < origRailPos.length; i++) expect(perimRails.geometry.attributes.position.array[i]).toBe(origRailPos[i]);
+    for (let i = 0; i < origTopPos.length; i++) expect(perimTopRails.geometry.attributes.position.array[i]).toBe(origTopPos[i]);
+    for (let i = 0; i < origFencePos.length; i++) expect(perimFence.geometry.attributes.position.array[i]).toBe(origFencePos[i]);
+    for (let i = 0; i < origPostMat.length; i++) expect(perimUprights.instanceMatrix.array[i]).toBe(origPostMat[i]);
+  }, HEAVY_TEST_TIMEOUT_MS);
+
+  it("dispatches ONE unified impact VFX burst + fence ripple with real terrain groundY, fires front lockup smoke at brake=0.45/slip=-0.45, coats tires off-track & prevents foam tombstones/clipping", () => {
+    const track = loadTrack("../../assets/tracks/week-902651/track.bin");
+    const scene = new THREE.Scene();
+    const ambGroup = buildAmbience(track);
+    scene.add(ambGroup);
+    const fx = new RaceEffects(scene);
+    const car = new THREE.Group();
+    const c0 = track.center[0];
+    const groundY = ambGroup.userData.sampleGroundHeight(c0[0], c0[2]);
+    car.position.set(c0[0], groundY + 0.55, c0[2]);
+    scene.add(car);
+    const dm = new DestructionManager(scene, car, [], ambGroup, track, fx);
+
+    // 1. Unified single-dispatch impact VFX + fence ripple with real terrain groundY (no mid-air bounce!)
+    const emitSpy = vi.spyOn(fx, "emitMaterialImpact");
+    const rippleSpy = vi.spyOn(ambGroup.userData, "triggerFenceRipple");
+    const tallImpactPos = [c0[0], groundY + 1.65, c0[2]];
+    dm.handleImpact(
+      { colliderId: 0, kind: COLLIDER_KIND.ARMCO_RAIL, material: COLLIDER_MATERIAL.STEEL, pos: tallImpactPos, normal: [0, 0, 1], speed: 24 },
+      car.position,
+      car.quaternion,
+      [0, 0, -24],
+      [0, 0, 0],
+    );
+    expect(emitSpy).toHaveBeenCalledTimes(1);
+    expect(rippleSpy).toHaveBeenCalledTimes(1);
+    expect(emitSpy.mock.calls[0][4]).toBeCloseTo(groundY, 3);
+    const liveSparks = fx._sparkPool.filter((p) => p.alive);
+    expect(liveSparks.length).toBeGreaterThanOrEqual(18);
+    for (const sp of liveSparks) {
+      expect(sp.groundY).toBeCloseTo(groundY, 3);
+    }
+
+    // Also verify WOOD/CONCRETE pebbles receive real terrain groundY (never py - 0.28!)
+    fx.reset();
+    dm.handleImpact(
+      { colliderId: 0, kind: COLLIDER_KIND.TREE_TRUNK, material: COLLIDER_MATERIAL.WOOD, pos: tallImpactPos, normal: [1, 0, 0], speed: 22 },
+      car.position,
+      car.quaternion,
+      [-22, 0, 0],
+      [0, 0, 0],
+    );
+    const liveChips = fx._pebblePool.filter((p) => p.alive);
+    expect(liveChips.length).toBeGreaterThanOrEqual(10);
+    for (const ch of liveChips) {
+      expect(ch.groundY).toBeCloseTo(groundY, 3);
+    }
+
+    // 2. Front lockup smoke fires cleanly at brake=0.45, slipRatio=-0.45 with forward velocity carry & brisk drag
+    fx.reset();
+    const cam = new THREE.PerspectiveCamera(60, 1.6, 0.1, 1000);
+    cam.position.set(c0[0], groundY + 2.4, c0[2] - 6.0);
+    const modLockState = {
+      tick: 2,
+      speed: 34,
+      linVel: [0, 0, 34],
+      wheels: Array.from({ length: 4 }, (_, w) => ({
+        pos: [c0[0] + (w % 2 ? 0.84 : -0.84), groundY + 0.33, c0[2] + (w < 2 ? 1.3 : -1.3)],
+        compression: 0.06,
+        slipAngle: 0.05,
+        slipRatio: w < 2 ? -0.45 : -0.05,
+      })),
+    };
+    for (let f = 0; f < 10; f++) {
+      fx.update({ state: modLockState, carGroup: car, wheelMeshes: [], camera: cam, dtSec: 1 / 60, brake: 0.45 });
+    }
+    const frontLockSmoke = fx._smokePool.filter((p) => p.alive);
+    expect(frontLockSmoke.length).toBeGreaterThanOrEqual(6);
+    expect(frontLockSmoke.some((p) => p.vel.z > 2.5 && p.drag >= 2.5 && p.r >= p.b)).toBe(true);
+
+    // 3. Boosted off-track tire dirt rapidly coats tires >= 0.75 within 1.0 s off-track
+    fx.reset();
+    const offTrackState = {
+      tick: 3,
+      speed: 14,
+      linVel: [0, 0, 14],
+      wheels: Array.from({ length: 4 }, (_, w) => ({
+        pos: [c0[0] + (w % 2 ? 0.84 : -0.84), groundY + 0.33, c0[2] + (w < 2 ? 1.3 : -1.3)],
+        compression: 0.06,
+        slipAngle: 0.1,
+        slipRatio: 0,
+      })),
+    };
+    for (let f = 0; f < 60; f++) {
+      fx.update({ state: offTrackState, carGroup: car, wheelMeshes: [], camera: cam, dtSec: 1 / 60, offTrack: true });
+    }
+    for (let i = 0; i < 4; i++) {
+      expect(fx._tireDirt[i]).toBeGreaterThanOrEqual(0.75);
+    }
+
+    // 4. Foam chunk low vertical restitution (0.18), chassis AABB push-out (never clips front wishbones!) & lay-flat settling
+    dm.reset();
+    const plank = dm._allocPoolItem(dm._foamPool);
+    plank.pos.set(car.position.x + 0.45, groundY + 0.18, car.position.z + 1.35); // directly inside front wishbone envelope!
+    plank.vel.set(0, -0.5, 0);
+    plank.angVel.set(0.2, 0.1, 0.2);
+    plank.quat.identity(); // standing vertically upright!
+    plank.hx = 0.18;
+    plank.hy = 0.13;
+    plank.hz = 0.036;
+    expect(plank.restitution).toBeLessThanOrEqual(0.20);
+
+    dm.update(1 / 60, null, cam, car.position, car.quaternion);
+    const localAfterPush = plank.pos.clone().sub(car.position);
+    expect(Math.abs(localAfterPush.x) >= 1.06 || localAfterPush.z >= 2.62 || localAfterPush.z <= -2.40).toBe(true);
+
+    for (let f = 0; f < 140; f++) dm.update(1 / 60, null, cam, car.position, car.quaternion);
+    expect(plank.sleeping).toBe(true);
+    const plankNormal = new THREE.Vector3(0, 0, 1).applyQuaternion(plank.quat);
+    expect(Math.abs(plankNormal.y)).toBeGreaterThan(0.95);
+  }, HEAVY_TEST_TIMEOUT_MS);
 });

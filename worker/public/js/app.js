@@ -1137,6 +1137,10 @@ const controls = reviewControls(track, guide, {
     replayLonG = 0;
     snapCamera = snapLens = true;
     effects.reset();
+    destruction.reset();
+    crumple.reset();
+    car.userData.setWindscreenCrack?.(0);
+    lastCrackLevel = 0;
     last = performance.now();
   },
   toggle() {
@@ -1165,6 +1169,11 @@ function exitReplay(race) {
   document.body.classList.toggle("racing", started);
   cameraMode = seat;
   effects.reset();
+  destruction.reset();
+  crumple.reset();
+  car.userData.setWindscreenCrack?.(0);
+  lastPartFlags = 0;
+  lastCrackLevel = 0;
   cockpitFeel.reset();
   replayLatG = 0;
   replayLonG = 0;
@@ -2105,9 +2114,14 @@ const _impCarQuat = new THREE.Quaternion();
 const _impLinVel = new THREE.Vector3();
 const _impAngVel = new THREE.Vector3();
 const _impLocalNormal = new THREE.Vector3();
+const _impWorldPos = new THREE.Vector3();
+const _impWorldNormal = new THREE.Vector3();
+const _scuffSnapPos = new THREE.Vector3();
+const _scuffSnapNorm = new THREE.Vector3();
+const _wheelBlowoutPos = new THREE.Vector3();
 const _carLinVelVec = new THREE.Vector3();
 const _scrapeWorldPos = new THREE.Vector3();
-const _damagePlumes = { radiatorDmg: 0, radDmgL: 0, radDmgR: 0, engineDmg: 0, scrapeIntensity: 0, scrapeWorldPos: _scrapeWorldPos };
+const _damagePlumes = { radiatorDmg: 0, radDmgL: 0, radDmgR: 0, engineDmg: 0, overallDmg: 0, scrapeIntensity: 0, scrapeWorldPos: _scrapeWorldPos };
 const _suspDamageState = { wheelDamage: new Float32Array(4), wheelDetached: [false, false, false, false] };
 let lastPartFlags = 0;
 let lastCrackLevel = 0;
@@ -2127,6 +2141,29 @@ function localCrushDir(prevS, currS) {
     _dv.applyQuaternion(_iq).normalize();
   }
   return mag;
+}
+
+/** Trigger stereo tire-blowout audio & rubber blowout VFX for any newly-sheared wheel bits (10..13). */
+function notifyDetachedWheels(prevMask, nextMask, currS) {
+  const newWheelBits = ((nextMask & ~prevMask) >>> 0) & (0xf << 10);
+  if (newWheelBits === 0) return;
+  for (let w = 0; w < 4; w++) {
+    if ((newWheelBits & (1 << (10 + w))) === 0) continue;
+    const wm = wheelMeshes[w];
+    if (wm) {
+      _wheelBlowoutPos.copy(wm.position);
+    } else if (currS?.wheels?.[w]?.pos) {
+      const wp = currS.wheels[w].pos;
+      _wheelBlowoutPos.set(wp[0], wp[1], wp[2]);
+    } else {
+      _wheelBlowoutPos.copy(_impCarPos);
+    }
+    // 0=FR (-X -> right ear +), 1=FL (+X -> left ear -), 2=RR (+), 3=RL (-)
+    const wheelPan = (w === 0 || w === 2) ? 0.72 : -0.72;
+    audio.playTireBlowout?.(wheelPan, 1.0);
+    const blowoutGroundY = ambience.userData.sampleGroundHeight?.(_wheelBlowoutPos.x, _wheelBlowoutPos.z) ?? null;
+    effects.emitTireBlowout?.(_wheelBlowoutPos, blowoutGroundY);
+  }
 }
 
 /** Process authoritative ABI 1.6 impact events + part detachments + JBeam crush. */
@@ -2162,20 +2199,50 @@ function detectImpact(prevS, currS) {
       const pan = Math.max(-0.85, Math.min(0.85, -ev.localPos[0] * 0.85));
       audio.impact(sev, ev.material, ev.approachSpeed, pan);
 
-      _impLocalNormal.set(ev.worldNormal[0], ev.worldNormal[1], ev.worldNormal[2]).applyQuaternion(_iq);
+      _impWorldPos.set(ev.worldPos[0], ev.worldPos[1], ev.worldPos[2]);
+      _impWorldNormal.set(ev.worldNormal[0], ev.worldNormal[1], ev.worldNormal[2]);
+      if (_impWorldNormal.lengthSq() > 1e-6) _impWorldNormal.normalize();
+      else _impWorldNormal.set(0, 1, 0);
+
+      _impLocalNormal.copy(_impWorldNormal).applyQuaternion(_iq);
       if (_impLocalNormal.lengthSq() > 1e-6) _impLocalNormal.normalize();
       else _impLocalNormal.set(0, 0, -1);
+
+      cockpitFeel.triggerImpact?.(_impLocalNormal.x, _impLocalNormal.y, _impLocalNormal.z, isFrangible ? sev * 0.25 : sev);
 
       if (!isFrangible || ev.approachSpeed > 8.0) {
         crumple.applyPointImpact(ev.localPos, _impLocalNormal, isFrangible ? ev.approachSpeed * 0.18 : ev.approachSpeed, ev.material);
       }
       destruction.handleImpact(ev, _impCarPos, _impCarQuat, _impLinVel, _impAngVel, _impAudioCb);
+      if (ev.colliderKind === 1 || ev.colliderKind === 2 || ev.colliderKind === 4) {
+        let barrierKind = 0;
+        let scuffPos = _impWorldPos;
+        let scuffNorm = _impWorldNormal;
+        if (ambience.userData.snapScuffToBarrier) {
+          barrierKind = ambience.userData.snapScuffToBarrier(
+            _impWorldPos,
+            _impWorldNormal,
+            _impCarPos,
+            _scuffSnapPos,
+            _scuffSnapNorm,
+          );
+          scuffPos = _scuffSnapPos;
+          scuffNorm = _scuffSnapNorm;
+        }
+        const scuffGroundY = ambience.userData.sampleGroundHeight?.(scuffPos.x, scuffPos.z) ?? null;
+        effects.addWallScuff?.(scuffPos, scuffNorm, sev, ev.material, scuffGroundY, barrierKind);
+      }
+      if (cameraMode === "cockpit" && !isFrangible && sev > 0.35) {
+        effects.emitCockpitShrapnel?.(sev);
+      }
       haptics.impact(isFrangible ? sev * 0.30 : sev);
     }
 
     const partFlags = sim.partFlags?.() ?? 0;
     if (partFlags !== lastPartFlags) {
+      const prevPartFlags = lastPartFlags;
       lastPartFlags = partFlags;
+      notifyDetachedWheels(prevPartFlags, partFlags, currS);
       destruction.syncCarParts(partFlags, _impCarPos, _impCarQuat, _impLinVel, _impAngVel, wheelMeshes, crumple, _impAudioCb, camera);
     }
     const dmgNow = sim.damage(0);
@@ -2186,6 +2253,7 @@ function detectImpact(prevS, currS) {
   // Sync any part detachments triggered without a fresh impact event (e.g. direct debug)
   const partFlags = sim.partFlags?.() ?? 0;
   if (partFlags !== lastPartFlags) {
+    const prevPartFlags = lastPartFlags;
     lastPartFlags = partFlags;
     _impCarQuat.set(currS.quat[0], currS.quat[1], currS.quat[2], currS.quat[3]);
     _impCarPos.set(currS.pos[0], currS.pos[1], currS.pos[2]);
@@ -2194,6 +2262,7 @@ function detectImpact(prevS, currS) {
     _impLinVel.set(currS.linVel[0], currS.linVel[1], currS.linVel[2]);
     if (currS.angVel) _impAngVel.set(currS.angVel[0], currS.angVel[1], currS.angVel[2]);
     else _impAngVel.set(0, 0, 0);
+    notifyDetachedWheels(prevPartFlags, partFlags, currS);
     destruction.syncCarParts(partFlags, _impCarPos, _impCarQuat, _impLinVel, _impAngVel, wheelMeshes, crumple, _impAudioCb, camera);
   }
 
@@ -2209,10 +2278,12 @@ function detectImpact(prevS, currS) {
       const front = sim.damage(2) ?? 0, rear = sim.damage(3) ?? 0;
       _dv.set(0, 0, front >= rear ? -1 : 1);
     }
+    cockpitFeel.triggerImpact?.(_dv.x, _dv.y, _dv.z, severity);
     crumple.applyImpact(_dv, severity);
     audio.impact(severity);
     haptics.impact(severity);
     effects.emitImpactSparks(car.position, severity);
+    if (cameraMode === "cockpit" && severity > 0.35) effects.emitCockpitShrapnel?.(severity);
     return;
   }
 
@@ -2221,10 +2292,12 @@ function detectImpact(prevS, currS) {
   const dv = localCrushDir(prevS, currS);
   if (dv < IMPACT_DV) return;
   const severity = Math.min(1.5, (dv - IMPACT_DV) / IMPACT_SEV_SCALE + 0.25);
+  cockpitFeel.triggerImpact?.(_dv.x, _dv.y, _dv.z, severity);
   crumple.applyImpact(_dv, severity);
   audio.impact(severity);
   haptics.impact(severity);
   effects.emitImpactSparks(car.position, severity);
+  if (cameraMode === "cockpit" && severity > 0.35) effects.emitCockpitShrapnel?.(severity);
   impactCooldown = IMPACT_COOLDOWN;
 }
 
@@ -2843,7 +2916,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
 
   crumple.setSpeed?.(idle ? 0 : curr.speed);
   crumple.update(dtSec);
-  if (!viewer) destruction.update(idle ? 0 : dtSec, _impAudioCb, camera);
+  if (!viewer) destruction.update(idle ? 0 : dtSec, _impAudioCb, camera, car.position, car.quaternion);
   const zFront = sim.zoneDamage?.(0) ?? 0;
   const zHalo = sim.zoneDamage?.(9) ?? 0;
   const crackTarget = Math.min(1, Math.max(0, (Math.max(zFront, zHalo * 1.18) - 0.28) / 0.52));
@@ -2868,13 +2941,15 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   const radDmgR = sim.zoneDamage?.(4) ?? 0;
   const radDmg = Math.max(radDmgL, radDmgR);
   const engDmg = sim.engineDamage?.() ?? 0;
+  const overallDmgNow = sim.damage?.(0) ?? 0;
   const scrapeInt = sim.scrapeIntensity?.() ?? 0;
-  if (!viewer && (radDmg > 0.30 || engDmg > 0.40 || scrapeInt > 0.04)) {
+  if (!viewer && (radDmg > 0.30 || engDmg > 0.40 || overallDmgNow >= 0.90 || scrapeInt > 0.04)) {
     _carLinVelVec.set(curr.linVel[0], curr.linVel[1], curr.linVel[2]);
     _damagePlumes.radDmgL = radDmgL;
     _damagePlumes.radDmgR = radDmgR;
     _damagePlumes.radiatorDmg = radDmg;
     _damagePlumes.engineDmg = engDmg;
+    _damagePlumes.overallDmg = overallDmgNow;
     _damagePlumes.scrapeIntensity = idle ? 0 : scrapeInt;
     // Locate scrape spark source at the detached wheel corner (or car underside)
     const pfNow = sim.partFlags?.() ?? 0;
@@ -2892,7 +2967,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       _scrapeWorldPos.y -= 0.22;
     }
     _damagePlumes.scrapeWorldPos = _scrapeWorldPos;
-    effects.updateDamagePlumes?.(dtSec, car.position, car.quaternion, _carLinVelVec, _damagePlumes);
+    effects.updateDamagePlumes?.(idle ? 0 : dtSec, car.position, car.quaternion, _carLinVelVec, _damagePlumes);
   }
 
   const runningTicks = viewer ? sim.time : drill ? ticks.length : frozen ? sim.lapTimeTicks() || ticks.length : ticks.length;
@@ -3375,8 +3450,8 @@ async function prewarmScene() {
   const savedLodAuto = [];
   const anchorPos = _camA.copy(_camB).sub(camera.position).normalize().multiplyScalar(4.5).add(camera.position);
   scene.userData.apexPrewarm = true;
-  effects.setPrewarm(true, anchorPos);
-  destruction.setPrewarm(true, anchorPos);
+  effects.setPrewarm?.(true, anchorPos);
+  destruction.setPrewarm?.(true, anchorPos);
 
   // Dummy 1-triangle reference line matching buildReferenceLine()'s exact MeshBasicMaterial
   // so Three.js compiles & caches its WebGLProgram before a ghost lap is ever armed.
@@ -3817,8 +3892,8 @@ async function prewarmScene() {
     for (let i = 0; i < savedCulled.length; i++) savedCulled[i].frustumCulled = true;
     for (let i = 0; i < saved.length; i++) saved[i].visible = false;
     delete scene.userData.apexPrewarm;
-    effects.setPrewarm(false);
-    destruction.setPrewarm(false);
+    effects.setPrewarm?.(false);
+    destruction.setPrewarm?.(false);
     car.userData.setHeadlights?.(0);
     car.userData.setWindscreenCrack?.(0);
     car.userData.renderMirrors?.(renderer, scene, 0, false);

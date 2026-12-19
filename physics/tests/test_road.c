@@ -298,6 +298,266 @@ int main( void )
 		CHECK( t_locked - w.t_surf > 5.0f, "flash heat sheds > 5 C within 5 s of release" );
 	}
 
+	// --- 5. TRK1 v2 laser-scanned micro-topography, FIA sawtooth kerbs & bumpy grass ---
+	{
+		Road road_v2;
+		if ( road_load( &road_v2, flat, OVAL_S, 1 ) != 0 )
+		{
+			fprintf( stderr, "road_load(v2) failed\n" );
+			g_failures++;
+		}
+		else
+		{
+			// 5a. Asphalt micro-undulation bounds, non-flatness, braking washboard & expansion joints
+			float min_dev = 1.0e9f, max_dev = -1.0e9f;
+			float sum_sq = 0.0f;
+			int samples_n = 0;
+			int joint_dips = 0;
+			int in_dip = 0;
+			float min_joint_h = 0.0f;
+
+			uint32_t hint = 0;
+			for ( int i = 0; i < OVAL_S; ++i )
+			{
+				b3Vec3 p0 = flat[i].pos;
+				b3Vec3 p1 = flat[( i + 1 ) % OVAL_S].pos;
+				for ( int sub = 0; sub < 8; ++sub )
+				{
+					float a = (float)sub / 8.0f;
+					b3Vec3 p = b3Lerp( p0, p1, a );
+					RoadQuery q;
+					road_query( &road_v2, p, hint, &q );
+					hint = q.seg;
+					float crown = -ROAD_CROWN_M * ( q.lateral / q.half_width ) * ( q.lateral / q.half_width );
+					float dev = q.point.y - crown;
+					if ( dev < min_dev ) min_dev = dev;
+					if ( dev > max_dev ) max_dev = dev;
+					sum_sq += dev * dev;
+					samples_n++;
+
+					// Track narrow dips below -7.5 mm or local sharp expansion-joint dips
+					if ( dev < min_joint_h ) min_joint_h = dev;
+				}
+			}
+			float rms_mm = sqrtf( sum_sq / (float)samples_n ) * 1000.0f;
+			printf( "v2 asphalt micro-topography: dev in [%.2f, %.2f] mm, RMS = %.2f mm\n",
+					(double)( min_dev * 1000.0f ), (double)( max_dev * 1000.0f ), (double)rms_mm );
+			CHECK( rms_mm > 1.5f && rms_mm < 5.5f, "v2 asphalt has realistic laser-scanned RMS roughness (1.5..5.5 mm)" );
+			CHECK( max_dev < 0.014f && min_dev > -0.017f, "v2 asphalt height deviations stay realistically bounded" );
+
+			// 5b. Count sharp expansion-joint impulses along the loop via 2nd-derivative curvature
+			// (~0.04 m spacing -> d²h/ds² at a -4.5 mm, r=0.32 m joint bottom is +0.264 /m,
+			// well above washboard +0.116 /m)
+			{
+				const int subs = 30; // ~4.1 cm steps on the ~317 m oval
+				const int total_steps = OVAL_S * subs;
+				float prev2 = 0.0f, prev1 = 0.0f;
+				b3Vec3 p_prev = flat[0].pos;
+				hint = 0;
+				for ( int k = 0; k < total_steps; ++k )
+				{
+					int idx = k / subs;
+					float a = (float)( k % subs ) / (float)subs;
+					b3Vec3 p = b3Lerp( flat[idx].pos, flat[( idx + 1 ) % OVAL_S].pos, a );
+					RoadQuery q;
+					road_query( &road_v2, p, hint, &q );
+					hint = q.seg;
+					float y = q.point.y;
+					float step_m = b3Distance( p, p_prev );
+					if ( k >= 2 && step_m > 0.01f )
+					{
+						float d2_per_m = ( y - 2.0f * prev1 + prev2 ) / ( step_m * step_m );
+						if ( d2_per_m > 0.21f )
+						{
+							if ( !in_dip )
+							{
+								joint_dips++;
+								in_dip = 1;
+							}
+						}
+						else if ( d2_per_m < 0.08f )
+						{
+							in_dip = 0;
+						}
+					}
+					p_prev = p;
+					prev2 = prev1;
+					prev1 = y;
+				}
+				printf( "v2 expansion joints detected along ~317 m oval: %d (expect ~7-8 at ~42 m spacing)\n", joint_dips );
+				CHECK( joint_dips >= 6 && joint_dips <= 10, "v2 asphalt expansion joints occur at ~42 m intervals" );
+			}
+
+			// 5c. Braking-zone washboard: corner approach (samples 38..54) has higher short-wave
+			// roughness than corner exit (samples 76..92)
+			{
+				float energy_approach = 0.0f, energy_exit = 0.0f;
+				int cnt_a = 0, cnt_e = 0;
+				uint32_t ha = 38, he = 76;
+				for ( int i = 38; i < 54; ++i )
+				{
+					for ( int sub = 0; sub < 6; ++sub )
+					{
+						b3Vec3 p = b3Lerp( flat[i].pos, flat[i + 1].pos, (float)sub / 6.0f );
+						RoadQuery q;
+						road_query( &road_v2, p, ha, &q );
+						ha = q.seg;
+						float nt = b3Dot( q.normal, flat[i].tangent );
+						energy_approach += nt * nt;
+						cnt_a++;
+					}
+				}
+				for ( int i = 76; i < 92; ++i )
+				{
+					for ( int sub = 0; sub < 6; ++sub )
+					{
+						b3Vec3 p = b3Lerp( flat[i].pos, flat[i + 1].pos, (float)sub / 6.0f );
+						RoadQuery q;
+						road_query( &road_v2, p, he, &q );
+						he = q.seg;
+						float nt = b3Dot( q.normal, flat[i].tangent );
+						energy_exit += nt * nt;
+						cnt_e++;
+					}
+				}
+				float rms_slope_a = sqrtf( energy_approach / (float)cnt_a );
+				float rms_slope_e = sqrtf( energy_exit / (float)cnt_e );
+				printf( "v2 braking-zone washboard RMS slope: approach=%.5f vs exit=%.5f rad\n",
+						(double)rms_slope_a, (double)rms_slope_e );
+				CHECK( rms_slope_a > rms_slope_e * 1.45f,
+					   "braking-zone approach carries distinctly stronger washboard slope than corner exit" );
+			}
+
+			// 5d. Seamless C1 wrap continuity across start/finish seam (sample OVAL_S-1 -> 0)
+			{
+				b3Vec3 p_before = b3MulAdd( flat[0].pos, -0.05f, flat[0].tangent );
+				b3Vec3 p_after = b3MulAdd( flat[0].pos, 0.05f, flat[0].tangent );
+				RoadQuery qb, qa;
+				road_query( &road_v2, p_before, OVAL_S - 1, &qb );
+				road_query( &road_v2, p_after, 0, &qa );
+				float dh = fabsf( qa.point.y - qb.point.y );
+				float dn = angle_deg( qa.normal, qb.normal );
+				printf( "v2 start/finish wrap (10 cm across seam): |dh|=%.4f mm, dnormal=%.4f deg\n",
+						(double)( dh * 1000.0f ), (double)dn );
+				CHECK( dh < 0.002f && dn < 0.5f, "v2 micro-topography wraps seamlessly across start/finish seam" );
+			}
+
+			// 5e. Exact analytical C1 normal accuracy via finite differences (asphalt, braking zone, kerb, grass)
+			{
+				const float eps = 0.004f;
+				float max_err_deg = 0.0f;
+				b3Vec3 probes[5];
+				uint32_t hints[5] = { 10, 44, 64, 0, 128 };
+				probes[0] = b3MulAdd( flat[10].pos, 1.8f, side_of( &flat[10] ) );                   // asphalt micro-undulation
+				probes[1] = b3MulAdd( flat[44].pos, -1.2f, side_of( &flat[44] ) );                 // braking-zone washboard
+				probes[2] = b3MulAdd( flat[64].pos, 0.5f * OVAL_WIDTH + 0.55f, side_of( &flat[64] ) ); // FIA sawtooth kerb
+				probes[3] = b3MulAdd( flat[0].pos, 0.5f * OVAL_WIDTH + 3.0f, side_of( &flat[0] ) );    // bumpy grass shoulder
+				probes[4] = ( b3Vec3 ){ 14.0f, 0.0f, 8.0f };                                       // off-corridor bumpy grass
+
+				const char* zone_names[5] = { "asphalt", "washboard", "kerb", "shoulder", "grass" };
+				for ( int m = 0; m < 5; ++m )
+				{
+					RoadQuery qc, qxp, qxm, qzp, qzm;
+					road_query( &road_v2, probes[m], hints[m], &qc );
+					road_query( &road_v2, ( b3Vec3 ){ probes[m].x + eps, probes[m].y, probes[m].z }, qc.seg, &qxp );
+					road_query( &road_v2, ( b3Vec3 ){ probes[m].x - eps, probes[m].y, probes[m].z }, qc.seg, &qxm );
+					road_query( &road_v2, ( b3Vec3 ){ probes[m].x, probes[m].y, probes[m].z + eps }, qc.seg, &qzp );
+					road_query( &road_v2, ( b3Vec3 ){ probes[m].x, probes[m].y, probes[m].z - eps }, qc.seg, &qzm );
+					float dh_dx = ( qxp.point.y - qxm.point.y ) / ( 2.0f * eps );
+					float dh_dz = ( qzp.point.y - qzm.point.y ) / ( 2.0f * eps );
+					b3Vec3 fd_n = b3Normalize( ( b3Vec3 ){ -dh_dx, 1.0f, -dh_dz } );
+					float err = angle_deg( qc.normal, fd_n );
+					printf( "  zone[%s]: normal err = %.4f deg\n", zone_names[m], (double)err );
+					if ( err > max_err_deg ) max_err_deg = err;
+				}
+				printf( "v2 analytical normal max error vs finite diff across all 5 zones: %.4f deg\n",
+						(double)max_err_deg );
+				CHECK( max_err_deg < 0.55f, "v2 analytical normals match finite-difference surface gradients (<0.55 deg)" );
+			}
+
+			// 5f. Crisp FIA asymmetric sawtooth kerb (~0.42 m pitch, raised outer lip, perturbed normal)
+			{
+				b3Vec3 side = side_of( &flat[64] );
+				float h_min = 1.0e9f, h_max = -1.0e9f;
+				float max_pos_slope = 0.0f, max_neg_slope = 0.0f;
+				int peaks = 0;
+				float y_prev2 = 0.0f, y_prev1 = 0.0f;
+				uint32_t khint = 64;
+				// Walk 2.52 m along the kerb arc in 2 cm steps (126 steps -> ~6 teeth at 0.42 m pitch)
+				for ( int k = 0; k <= 126; ++k )
+				{
+					b3Vec3 p = b3MulAdd( flat[64].pos, 0.02f * (float)k, flat[64].tangent );
+					p = b3MulAdd( p, 0.5f * OVAL_WIDTH + 0.55f, side );
+					RoadQuery q;
+					road_query( &road_v2, p, khint, &q );
+					khint = q.seg;
+					if ( q.point.y < h_min ) h_min = q.point.y;
+					if ( q.point.y > h_max ) h_max = q.point.y;
+					// Longitudinal slope dh/ds = -dot(normal, tangent) / normal.y
+					float slope = -b3Dot( q.normal, flat[64].tangent ) / b3MaxFloat( 0.2f, q.normal.y );
+					if ( slope > max_pos_slope ) max_pos_slope = slope;
+					if ( -slope > max_neg_slope ) max_neg_slope = -slope;
+					if ( k >= 2 && y_prev1 > y_prev2 && y_prev1 > q.point.y )
+					{
+						peaks++;
+					}
+					y_prev2 = y_prev1;
+					y_prev1 = q.point.y;
+				}
+				// Raised outer shoulder lip check (mean height at over=0.75 > over=0.22)
+				float mean_in = 0.0f, mean_out = 0.0f;
+				for ( int k = 0; k < 21; ++k )
+				{
+					RoadQuery qi, qo;
+					b3Vec3 pi = b3MulAdd( b3MulAdd( flat[64].pos, 0.02f * (float)k, flat[64].tangent ),
+										  0.5f * OVAL_WIDTH + 0.22f, side );
+					b3Vec3 po = b3MulAdd( b3MulAdd( flat[64].pos, 0.02f * (float)k, flat[64].tangent ),
+										  0.5f * OVAL_WIDTH + 0.75f, side );
+					road_query( &road_v2, pi, 64, &qi );
+					road_query( &road_v2, po, 64, &qo );
+					mean_in += qi.point.y;
+					mean_out += qo.point.y;
+				}
+				mean_in /= 21.0f;
+				mean_out /= 21.0f;
+				printf( "v2 FIA sawtooth kerb: h in [%.2f, %.2f] mm, peaks/2.52m=%d, slope(+%.3f / -%.3f), lip=%.2f mm\n",
+						(double)( h_min * 1000.0f ), (double)( h_max * 1000.0f ), peaks, (double)max_pos_slope,
+						(double)max_neg_slope, (double)( ( mean_out - mean_in ) * 1000.0f ) );
+				CHECK( peaks >= 5 && peaks <= 7, "v2 FIA kerb has ~0.42 m sawtooth pitch (5..7 peaks per 2.52 m)" );
+				CHECK( h_max - h_min > 0.017f && h_max < 0.036f, "v2 FIA kerb sweeps ~20 mm sawtooth + raised lip" );
+				CHECK( max_neg_slope > max_pos_slope * 1.6f, "v2 FIA kerb has asymmetric sawtooth (drop steeper than rise)" );
+				CHECK( mean_out - mean_in > 0.004f, "v2 FIA kerb includes a raised outer shoulder lip" );
+			}
+
+			// 5g. Off-track bumpy grass undulations (±16..32 mm with perturbed normals)
+			{
+				float g_min = 1.0e9f, g_max = -1.0e9f, max_tilt_deg = 0.0f;
+				for ( int gx = -20; gx <= 20; gx += 2 )
+				{
+					for ( int gz = -14; gz <= 14; gz += 2 )
+					{
+						RoadQuery q;
+						road_query( &road_v2, ( b3Vec3 ){ (float)gx, 0.0f, (float)gz }, 0, &q );
+						if ( q.kind != ROAD_KIND_GRASS ) continue;
+						float dy = q.point.y - road_v2.ground_y;
+						if ( dy < g_min ) g_min = dy;
+						if ( dy > g_max ) g_max = dy;
+						float tilt = angle_deg( q.normal, ( b3Vec3 ){ 0.0f, 1.0f, 0.0f } );
+						if ( tilt > max_tilt_deg ) max_tilt_deg = tilt;
+					}
+				}
+				printf( "v2 off-track grass undulations: dy in [%.1f, %.1f] mm, max normal tilt=%.2f deg\n",
+						(double)( g_min * 1000.0f ), (double)( g_max * 1000.0f ), (double)max_tilt_deg );
+				CHECK( g_max > 0.014f && g_min < -0.014f && g_max < 0.032f && g_min > -0.032f,
+					   "v2 off-track grass has realistic ±16..32 mm spatial undulations" );
+				CHECK( max_tilt_deg > 1.0f && max_tilt_deg < 4.5f,
+					   "v2 off-track grass normals tilt realistically across undulations" );
+			}
+
+			road_free( &road_v2 );
+		}
+	}
+
 	road_free( &road_flat );
 	road_free( &road_banked );
 

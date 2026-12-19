@@ -79,6 +79,7 @@ const MAX_BOLLARDS = 12;
 const MAX_FOAM_CHUNKS = 48;
 const MAX_POSTS = 8;
 const MAX_SHARDS = 240;
+const MAX_ROCK_CHUNKS = 48;
 
 const GRAVITY = 9.81;
 const WHEEL_RADIUS = 0.33;
@@ -93,6 +94,9 @@ const CAR_SHARD_PALETTE = [
 const STEEL_SHARD_PALETTE = [0x8894a0, 0x5c6672, 0xdc2820, 0x1b1f26, 0xb8c2cc];
 const CONCRETE_SHARD_PALETTE = [0x9ea2a6, 0x808488, 0xc2c4c6, 0x1b1f26, 0xed3b31];
 const WOOD_SHARD_PALETTE = [0x6e4b2c, 0x52361e, 0x8c643c, 0x486e32, 0x1b1f26];
+const TREE_CANOPY_PALETTE = [0x2e5422, 0x3f6b2c, 0x5c3e24, 0x6e4b2c, 0x24421a, 0x4b7434];
+const MASONRY_CHUNK_PALETTE = [0xb2b0a8, 0x98968e, 0xc8c6be, 0x82807a];
+const ROCK_CHUNK_PALETTE = [0xb45232, 0x9c4226, 0xc86c44, 0x7e3420];
 const ROCK_SHARD_PALETTE = [0xb45232, 0x9c4226, 0xc86c44, 0x7e3420, 0x1b1f26];
 const RUBBER_SHARD_PALETTE = [0x1c1f24, 0x282c32, 0x15181c, 0xdc2820];
 const FOAM_SHARD_PALETTE = [0xf2f4f8, 0xdce0e6, 0xdc2e26, 0x1a1e24];
@@ -288,6 +292,20 @@ function buildPostPanelGeo() {
   return out;
 }
 
+/** Angular fractured craggy masonry/boulder chunk geometry for concrete & rock impacts. */
+function buildRockChunkGeo() {
+  const geo = new THREE.DodecahedronGeometry(0.11, 0);
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    const h = Math.sin(x * 37.3 + y * 51.7 + z * 29.1) * 43758.5453;
+    const jitter = 0.78 + (h - Math.floor(h)) * 0.44;
+    pos.setXYZ(i, x * jitter * 1.12, y * jitter * 0.86, z * jitter * 1.04);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
 /** Razor-angled aerodynamic carbon/livery splinter prism for impact shard showers. */
 function buildShardGeo() {
   const verts = new Float32Array([
@@ -332,7 +350,7 @@ function buildFallbackWheel() {
   return g;
 }
 
-function makeBodyState(hx, hy, hz, restitution, friction, airDrag, angDrag, material, isWheel = false, sparkOnBounce = false) {
+function makeBodyState(hx, hy, hz, restitution, friction, airDrag, angDrag, material, isWheel = false, sparkOnBounce = false, dustOnBounce = false) {
   return {
     active: false,
     sleeping: false,
@@ -353,6 +371,7 @@ function makeBodyState(hx, hy, hz, restitution, friction, airDrag, angDrag, mate
     material,
     isWheel,
     sparkOnBounce,
+    dustOnBounce,
     hex: 0xffffff,
   };
 }
@@ -577,7 +596,7 @@ export class DestructionManager {
       foamMat,
       MAX_FOAM_CHUNKS,
       true,
-      () => makeBodyState(0.18, 0.13, 0.036, 0.38, 0.52, 1.35, 1.15, COLLIDER_MATERIAL.FOAM, false, false),
+      () => makeBodyState(0.18, 0.13, 0.036, 0.18, 0.68, 1.35, 1.15, COLLIDER_MATERIAL.FOAM, false, false),
     );
 
     // 3d. 8 Toppling marshal panels / steel flag posts
@@ -610,12 +629,28 @@ export class DestructionManager {
       () => makeBodyState(0.09, 0.012, 0.065, 0.32, 0.56, 0.65, 0.75, COLLIDER_MATERIAL.STEEL, false, false),
     );
 
+    // 3f. 48 Heavy low-restitution broken concrete masonry & boulder rock chunks
+    const rockChunkMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.94,
+      metalness: 0.03,
+    });
+    this._rockPool = initPool(
+      "Debris masonry rock chunks",
+      buildRockChunkGeo(),
+      rockChunkMat,
+      MAX_ROCK_CHUNKS,
+      true,
+      () => makeBodyState(0.11, 0.092, 0.11, 0.16, 0.78, 0.18, 0.42, COLLIDER_MATERIAL.CONCRETE, false, false, true),
+    );
+
     this._allPools = [
       this._tirePool,
       this._bollardPool,
       this._foamPool,
       this._postPool,
       this._shardPool,
+      this._rockPool,
     ];
 
     // ---- 4. Scratch math objects (ZERO GC in hot loops!)
@@ -633,6 +668,11 @@ export class DestructionManager {
     this._vTanB = new THREE.Vector3();
     this._vAxis = new THREE.Vector3();
     this._vUpLocal = new THREE.Vector3();
+    this._pushCarPos = new THREE.Vector3();
+    this._pushCarQ = new THREE.Quaternion();
+    this._pushCarInvQ = new THREE.Quaternion();
+    this._pushLocal = new THREE.Vector3();
+    this._pushWorld = new THREE.Vector3();
     this._qDelta = new THREE.Quaternion();
     this._qTmp = new THREE.Quaternion();
     this._m4 = new THREE.Matrix4();
@@ -779,6 +819,143 @@ export class DestructionManager {
       item.hx = 0.09 * item.scale.x;
       item.hy = 0.012 * item.scale.y;
       item.hz = 0.065 * item.scale.z;
+      item.restitution = 0.32;
+      item.friction = 0.56;
+      item.airDrag = 0.65;
+      item.angDrag = 0.75;
+      item.material = COLLIDER_MATERIAL.STEEL;
+      item.dustOnBounce = false;
+      item.hex = palette[(this._rand() * palette.length) | 0];
+    }
+  }
+
+  /** Spawn extra bark/branch wood splinters at impact height + fluttering canopy chunks from upper tree crown. */
+  _spawnTreeCanopyBurst(worldPos, normal, baseVel, severity) {
+    const n = this._vNrm.copy(normal);
+    if (n.lengthSq() < 1e-6) n.set(0, 1, 0);
+    else n.normalize();
+    if (Math.abs(n.y) < 0.92) this._vTanA.set(-n.z, 0, n.x).normalize();
+    else this._vTanA.set(1, 0, 0);
+    this._vTanB.crossVectors(n, this._vTanA).normalize();
+
+    const sev = Math.max(0.25, Math.min(2.0, severity));
+    // 1. Elongated bark & torn branch splinters bursting from trunk
+    const barkCount = Math.min(14, Math.max(6, Math.round(sev * 10)));
+    for (let k = 0; k < barkCount; k++) {
+      const item = this._allocPoolItem(this._shardPool);
+      const ang = this._rand() * Math.PI * 2;
+      const spd = 3.2 + this._rand() * (7.5 * sev + 3.0);
+      const ca = Math.cos(ang), sa = Math.sin(ang);
+      item.pos.set(
+        worldPos.x + (this._rand() - 0.5) * 0.55,
+        worldPos.y + 0.14 + this._rand() * 0.75,
+        worldPos.z + (this._rand() - 0.5) * 0.55,
+      );
+      item.vel.set(
+        baseVel.x * 0.25 + (n.x * 0.7 + this._vTanA.x * ca + this._vTanB.x * sa) * spd,
+        2.2 + this._rand() * (5.2 * sev + 1.6),
+        baseVel.z * 0.25 + (n.z * 0.7 + this._vTanA.z * ca + this._vTanB.z * sa) * spd,
+      );
+      item.quat.setFromAxisAngle(
+        this._vAxis.set(this._rand() - 0.5, this._rand() - 0.5, this._rand() - 0.5).normalize(),
+        this._rand() * Math.PI * 2,
+      );
+      item.angVel.set((this._rand() - 0.5) * 24, (this._rand() - 0.5) * 24, (this._rand() - 0.5) * 24);
+      const lenSc = 1.15 + this._rand() * 1.05;
+      const wSc = 0.35 + this._rand() * 0.35;
+      item.scale.set(lenSc, 0.75 + this._rand() * 0.5, wSc);
+      item.hx = 0.09 * item.scale.x;
+      item.hy = 0.012 * item.scale.y;
+      item.hz = 0.065 * item.scale.z;
+      item.restitution = 0.22;
+      item.friction = 0.68;
+      item.airDrag = 0.72;
+      item.angDrag = 0.85;
+      item.material = COLLIDER_MATERIAL.WOOD;
+      item.dustOnBounce = false;
+      item.hex = WOOD_SHARD_PALETTE[(this._rand() * 3) | 0];
+    }
+
+    // 2. Fluttering pine-bough / leaf canopy debris chunks shaken loose from upper crown
+    const canopyCount = Math.min(16, Math.max(8, Math.round(sev * 11)));
+    for (let k = 0; k < canopyCount; k++) {
+      const item = this._allocPoolItem(this._shardPool);
+      const ang = this._rand() * Math.PI * 2;
+      const r = 0.35 + this._rand() * 1.45;
+      const spd = 1.4 + this._rand() * (3.6 * sev + 1.4);
+      item.pos.set(
+        worldPos.x + Math.cos(ang) * r,
+        worldPos.y + 1.5 + this._rand() * 2.4,
+        worldPos.z + Math.sin(ang) * r,
+      );
+      item.vel.set(
+        Math.cos(ang) * spd + n.x * 1.2,
+        0.5 + this._rand() * (2.4 * sev),
+        Math.sin(ang) * spd + n.z * 1.2,
+      );
+      item.quat.setFromAxisAngle(
+        this._vAxis.set(this._rand() - 0.5, this._rand() - 0.5, this._rand() - 0.5).normalize(),
+        this._rand() * Math.PI * 2,
+      );
+      item.angVel.set((this._rand() - 0.5) * 14, (this._rand() - 0.5) * 14, (this._rand() - 0.5) * 14);
+      const sc = 0.65 + this._rand() * 0.85;
+      item.scale.set(sc * 1.2, sc * 0.45, sc * 0.9);
+      item.hx = 0.09 * item.scale.x;
+      item.hy = 0.012 * item.scale.y;
+      item.hz = 0.065 * item.scale.z;
+      item.restitution = 0.14;
+      item.friction = 0.78;
+      item.airDrag = 1.45; // fluttering canopy twigs/leaves descend gently
+      item.angDrag = 1.20;
+      item.material = COLLIDER_MATERIAL.WOOD;
+      item.dustOnBounce = false;
+      item.hex = TREE_CANOPY_PALETTE[(this._rand() * TREE_CANOPY_PALETTE.length) | 0];
+    }
+  }
+
+  /** Spawn heavy low-restitution broken concrete masonry or boulder rock chunks with rolling dust. */
+  _spawnRockChunks(worldPos, normal, baseVel, count, palette, material, severity) {
+    const n = this._vNrm.copy(normal);
+    if (n.lengthSq() < 1e-6) n.set(0, 1, 0);
+    else n.normalize();
+    if (Math.abs(n.y) < 0.92) this._vTanA.set(-n.z, 0, n.x).normalize();
+    else this._vTanA.set(1, 0, 0);
+    this._vTanB.crossVectors(n, this._vTanA).normalize();
+
+    const sev = Math.max(0.25, Math.min(2.0, severity));
+    for (let k = 0; k < count; k++) {
+      const item = this._allocPoolItem(this._rockPool);
+      const ang = this._rand() * Math.PI * 2;
+      const spread = 0.30 + this._rand() * 0.95;
+      const spd = 2.4 + this._rand() * (6.2 * sev + 2.4);
+      const ca = Math.cos(ang) * spread;
+      const sa = Math.sin(ang) * spread;
+      item.pos.set(
+        worldPos.x + (this._rand() - 0.5) * 0.55,
+        worldPos.y + 0.14 + this._rand() * 0.52,
+        worldPos.z + (this._rand() - 0.5) * 0.55,
+      );
+      item.vel.set(
+        baseVel.x * 0.22 + (n.x * 0.72 + this._vTanA.x * ca + this._vTanB.x * sa) * spd,
+        1.8 + this._rand() * (4.2 * sev + 1.2),
+        baseVel.z * 0.22 + (n.z * 0.72 + this._vTanA.z * ca + this._vTanB.z * sa) * spd,
+      );
+      item.quat.setFromAxisAngle(
+        this._vAxis.set(this._rand() - 0.5, this._rand() - 0.5, this._rand() - 0.5).normalize(),
+        this._rand() * Math.PI * 2,
+      );
+      item.angVel.set((this._rand() - 0.5) * 16, (this._rand() - 0.5) * 16, (this._rand() - 0.5) * 16);
+      const sc = 0.65 + this._rand() * (0.75 + sev * 0.35);
+      item.scale.set(sc * (0.85 + this._rand() * 0.35), sc * (0.78 + this._rand() * 0.32), sc * (0.85 + this._rand() * 0.35));
+      item.hx = 0.11 * item.scale.x;
+      item.hy = 0.092 * item.scale.y;
+      item.hz = 0.11 * item.scale.z;
+      item.restitution = 0.14 + this._rand() * 0.05; // heavy masonry/stone barely bounces
+      item.friction = 0.78;
+      item.airDrag = 0.18;
+      item.angDrag = 0.44;
+      item.material = material;
+      item.dustOnBounce = true;
       item.hex = palette[(this._rand() * palette.length) | 0];
     }
   }
@@ -823,6 +1000,8 @@ export class DestructionManager {
       item.hx = 0.18 * item.scale.x;
       item.hy = 0.13 * item.scale.y;
       item.hz = 0.036 * item.scale.z;
+      item.restitution = 0.18;
+      item.friction = 0.68;
       item.hex = k % 3 === 0 ? 0xffffff : (k % 2 === 0 ? 0xf2f4f8 : 0xe4e8ee);
     }
   }
@@ -971,7 +1150,8 @@ export class DestructionManager {
           }
         }
       } else if (kind === COLLIDER_KIND.ARMCO_RAIL) {
-        dw.deformArmco(worldPos, worldNormal, severity);
+        dw.deformArmco(worldPos, worldNormal, severity, this._vCarPos);
+        this.ambience?.userData?.triggerFenceRipple?.(worldPos, severity);
       } else if (
         colliderId > 0 && !isTrkProp && (
           kind === COLLIDER_KIND.FOAM_BOARD ||
@@ -1027,10 +1207,29 @@ export class DestructionManager {
         0.22,
         isSoftProp ? 0.48 : 0.52,
       );
+
+      // World-obstacle specialized 3D debris physics
+      if (kind === COLLIDER_KIND.TREE_TRUNK) {
+        this._spawnTreeCanopyBurst(worldPos, worldNormal, this._vVel, severity);
+      } else if (kind === COLLIDER_KIND.CONCRETE_WALL || kind === COLLIDER_KIND.BOULDER) {
+        const isRock = kind === COLLIDER_KIND.BOULDER || material === COLLIDER_MATERIAL.ROCK;
+        const chunkCount = Math.min(14, Math.max(5, Math.round(severity * 9)));
+        this._spawnRockChunks(
+          worldPos,
+          worldNormal,
+          this._vVel,
+          chunkCount,
+          isRock ? ROCK_CHUNK_PALETTE : MASONRY_CHUNK_PALETTE,
+          isRock ? COLLIDER_MATERIAL.ROCK : COLLIDER_MATERIAL.CONCRETE,
+          severity,
+        );
+      }
     }
 
-    // Material-tailored destruction VFX burst (sparks / dust / bark / foam)
-    this.effects?.emitMaterialImpact?.(worldPos, worldNormal, severity, material);
+    // Authoritative single-dispatch material-tailored destruction VFX burst with real terrain groundY
+    const rawGroundY = this.ambience?.userData?.sampleGroundHeight?.(worldPos.x, worldPos.z);
+    const impactGroundY = Number.isFinite(rawGroundY) ? rawGroundY : null;
+    this.effects?.emitMaterialImpact?.(worldPos, worldNormal, severity, material, impactGroundY);
     audioCb?.onImpact?.(severity, material, kind);
 
     return { colliderId, kind, material, severity, broke };
@@ -1165,7 +1364,8 @@ export class DestructionManager {
 
       this.car?.userData?.setWheelDetached?.(w, true);
       this._vNrm.set(outSign, 0.5, 0).applyQuaternion(this._qCar).normalize();
-      this.effects?.emitMaterialImpact?.(body.pos, this._vNrm, 1.0, COLLIDER_MATERIAL.STEEL);
+      const rawGroundY = this.ambience?.userData?.sampleGroundHeight?.(body.pos.x, body.pos.z);
+      this.effects?.emitMaterialImpact?.(body.pos, this._vNrm, 1.0, COLLIDER_MATERIAL.STEEL, Number.isFinite(rawGroundY) ? rawGroundY : null);
       this._spawnShardBurst(body.pos, this._vNrm, this._vVel, 12, STEEL_SHARD_PALETTE, 0.9);
       const pan = this._computePan(body.pos, localDef[0], camera);
       audioCb?.onPartDetach?.(`wheel_${w}`, pan);
@@ -1239,11 +1439,12 @@ export class DestructionManager {
             }
           }
         } else {
+          const isFoam = body.material === COLLIDER_MATERIAL.FOAM;
           const isFlatBody = body.hy < body.hx * 0.48 || body.hz < Math.min(body.hx, body.hy) * 0.48;
-          const kickScale = isFlatBody ? Math.max(0, Math.min(1, (impactSpd - 0.85) / 1.15)) : 1.0;
+          const kickScale = (isFlatBody ? Math.max(0, Math.min(1, (impactSpd - 0.85) / 1.15)) : 1.0) * (isFoam ? 0.42 : 1.0);
           const spinKick = Math.min(8.5, impactSpd * 0.95) * kickScale;
-          body.angVel.x = body.angVel.x * 0.78 + (body.vel.z * 0.45 * kickScale + (m12 >= 0 ? 1 : -1) * spinKick * 0.25);
-          body.angVel.z = body.angVel.z * 0.78 + (-body.vel.x * 0.45 * kickScale + (m10 >= 0 ? -1 : 1) * spinKick * 0.25);
+          body.angVel.x = body.angVel.x * (isFoam ? 0.62 : 0.78) + (body.vel.z * 0.45 * kickScale + (m12 >= 0 ? 1 : -1) * spinKick * 0.25);
+          body.angVel.z = body.angVel.z * (isFoam ? 0.62 : 0.78) + (-body.vel.x * 0.45 * kickScale + (m10 >= 0 ? -1 : 1) * spinKick * 0.25);
           body.angVel.y *= 0.80;
         }
 
@@ -1253,11 +1454,19 @@ export class DestructionManager {
           audioCb?.onBounce?.(bounceInt, body.material, pan);
           if (body.sparkOnBounce && impactSpd > 3.2) {
             this._vPos.set(body.pos.x, groundY + 0.03, body.pos.z);
-            this.effects?.emitMaterialImpact?.(this._vPos, this._up, Math.min(0.75, impactSpd / 18.0), body.material);
+            this.effects?.emitMaterialImpact?.(this._vPos, this._up, Math.min(0.75, impactSpd / 18.0), body.material, groundY);
           }
+        }
+        if (body.dustOnBounce && impactSpd > 1.35) {
+          this._vPos.set(body.pos.x, groundY + 0.04, body.pos.z);
+          this.effects?.emitBounceDust?.(this._vPos, body.material, Math.min(1.0, impactSpd / 10.0));
         }
       } else {
         // Continuous ground slide damping while skittering along asphalt
+        if (body.dustOnBounce && (body.vel.x * body.vel.x + body.vel.z * body.vel.z) > 4.0 && this._rand() < 0.14) {
+          this._vPos.set(body.pos.x, groundY + 0.04, body.pos.z);
+          this.effects?.emitBounceDust?.(this._vPos, body.material, 0.38);
+        }
         const slideDamp = Math.max(0, 1 - body.friction * 4.2 * subDt);
         body.vel.x *= slideDamp;
         body.vel.z *= slideDamp;
@@ -1266,10 +1475,12 @@ export class DestructionManager {
 
       // Lay-flat ground settling torque: prevent flat shards, foam chunks, loose tires & wings
       // from freezing balanced vertically on sharp corners or thin edges!
+      const isFoam = body.material === COLLIDER_MATERIAL.FOAM;
       const isFlatY = !body.isWheel && body.hy < body.hx * 0.48;
       const isFlatZ = !body.isWheel && !isFlatY && body.hz < Math.min(body.hx, body.hy) * 0.48;
       let flatAligned = true;
-      if ((isFlatY || isFlatZ) && Math.abs(body.vel.y) < 1.8) {
+      const flatVelThresh = isFoam ? 2.8 : 1.8;
+      if ((isFlatY || isFlatZ) && Math.abs(body.vel.y) < flatVelThresh) {
         this._vUpLocal.set(0, isFlatY ? 1 : 0, isFlatZ ? 1 : 0).applyQuaternion(body.quat);
         const dotY = this._vUpLocal.y;
         const absDotY = Math.abs(dotY);
@@ -1278,13 +1489,13 @@ export class DestructionManager {
           const axLen = Math.hypot(this._vUpLocal.x, this._vUpLocal.z);
           if (axLen > 1e-5) {
             const tilt = Math.acos(Math.min(1, Math.max(-1, this._vUpLocal.y)));
-            const alignStep = Math.min(1.0, 11.0 * subDt);
+            const alignStep = Math.min(1.0, (isFoam ? 18.0 : 11.0) * subDt);
             this._vAxis.set(-this._vUpLocal.z / axLen, 0, this._vUpLocal.x / axLen);
             this._qDelta.setFromAxisAngle(this._vAxis, tilt * alignStep);
             body.quat.premultiply(this._qDelta).normalize();
           }
           // Damp upright tilt angular velocity while preserving natural flat yaw spin
-          const tiltDamp = Math.max(0, 1 - 12.0 * subDt);
+          const tiltDamp = Math.max(0, 1 - (isFoam ? 18.0 : 12.0) * subDt);
           body.angVel.x *= tiltDamp;
           body.angVel.z *= tiltDamp;
 
@@ -1297,7 +1508,7 @@ export class DestructionManager {
           body.pos.y = groundY + newSupportY;
           this._vUpLocal.set(0, isFlatY ? 1 : 0, isFlatZ ? 1 : 0).applyQuaternion(body.quat);
         }
-        flatAligned = Math.abs(this._vUpLocal.y) >= 0.96;
+        flatAligned = Math.abs(this._vUpLocal.y) >= (isFoam ? 0.985 : 0.96);
       }
 
       // Auto-sleep once settled at rest (0 CPU on idle frames!)
@@ -1328,11 +1539,74 @@ export class DestructionManager {
     return true;
   }
 
+  /**
+   * Zero-alloc car-local AABB push-out so active foam planks & debris chunks NEVER rest
+   * clipped inside the front wishbones, front wing, sidepods, or wheels.
+   */
+  _pushOutOfCarChassis(body) {
+    const dx = body.pos.x - this._pushCarPos.x;
+    const dy = body.pos.y - this._pushCarPos.y;
+    const dz = body.pos.z - this._pushCarPos.z;
+    if (dx * dx + dy * dy + dz * dz > 11.5) return false;
+
+    this._pushLocal.set(dx, dy, dz).applyQuaternion(this._pushCarInvQ);
+    const pad = Math.max(body.hx, body.hz) * 0.65;
+    const halfX = 1.06 + pad;
+    const minY = -0.32 - body.hy;
+    const maxY = 0.95 + body.hy;
+    const minZ = -2.40 - pad;
+    const maxZ = 2.62 + pad;
+    const lx = this._pushLocal.x;
+    const ly = this._pushLocal.y;
+    const lz = this._pushLocal.z;
+    if (lx <= -halfX || lx >= halfX || ly <= minY || ly >= maxY || lz <= minZ || lz >= maxZ) {
+      return false;
+    }
+
+    const penX = halfX - Math.abs(lx);
+    const penZPos = maxZ - lz;
+    const penZNeg = lz - minZ;
+    const penZ = penZPos < penZNeg ? penZPos : penZNeg;
+    if (penX <= penZ) {
+      const sgn = lx >= 0 ? 1 : -1;
+      this._pushWorld.set(sgn * (penX + 0.04), 0, 0).applyQuaternion(this._pushCarQ);
+    } else {
+      const sgn = penZPos <= penZNeg ? 1 : -1;
+      this._pushWorld.set(0, 0, sgn * (penZ + 0.04)).applyQuaternion(this._pushCarQ);
+    }
+    body.pos.x += this._pushWorld.x;
+    body.pos.z += this._pushWorld.z;
+    const pushLen = Math.hypot(this._pushWorld.x, this._pushWorld.z);
+    if (pushLen > 1e-4) {
+      const inv = 1.35 / pushLen;
+      body.vel.x += this._pushWorld.x * inv;
+      body.vel.z += this._pushWorld.z * inv;
+    }
+    body.sleeping = false;
+    body.sleepTimer = 0;
+    return true;
+  }
+
   /** Step all active 6-DOF debris bodies & sync InstancedMesh buffers (zero allocations). */
-  update(dtSec, audioCb = null, camera = null) {
+  update(dtSec, audioCb = null, camera = null, carPos = null, carQuat = null) {
     this._camera = camera;
     const dt = Math.min(Math.max(dtSec || 0, 0), 0.05);
     if (dt <= 0) return;
+
+    const srcCarPos = carPos || this.car?.position || null;
+    const srcCarQuat = carQuat || this.car?.quaternion || null;
+    let hasCarPose = false;
+    if (srcCarPos && srcCarQuat) {
+      const cx = Array.isArray(srcCarPos) ? srcCarPos[0] : srcCarPos.x;
+      const cy = Array.isArray(srcCarPos) ? srcCarPos[1] : srcCarPos.y;
+      const cz = Array.isArray(srcCarPos) ? srcCarPos[2] : srcCarPos.z;
+      if (Number.isFinite(cx) && Number.isFinite(cy) && Number.isFinite(cz)) {
+        this._pushCarPos.set(cx, cy, cz);
+        readQuat(srcCarQuat, this._pushCarQ);
+        this._pushCarInvQ.copy(this._pushCarQ).invert();
+        hasCarPose = true;
+      }
+    }
 
     const steps = dt > 0.025 ? 2 : 1;
     const subDt = dt / steps;
@@ -1364,8 +1638,14 @@ export class DestructionManager {
       for (let i = 0; i < items.length; i++) {
         const b = items[i];
         if (!b.active) continue;
+        if (hasCarPose && this._pushOutOfCarChassis(b)) {
+          anyMoved = true;
+        }
         if (!b.sleeping) {
           for (let s = 0; s < steps; s++) this._stepBody(b, subDt, audioCb, camera);
+          if (hasCarPose && this._pushOutOfCarChassis(b)) {
+            anyMoved = true;
+          }
           anyMoved = true;
         }
         if (!b.active) anyMoved = true;

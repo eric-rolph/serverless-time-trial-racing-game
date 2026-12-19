@@ -204,13 +204,15 @@ class CornerBrake {
     this.prevSlideV = 0;
     this.engaged = false;
 
-    // Tight dry hydraulic pad-contact thk, initial grab surge & subtle front-dive weight
+    // Tight dry hydraulic pad-contact clack (3–12 ms), initial grab surge & subtle front-dive weight
     this.biteEnv = 0;
+    this.biteClackEnv = 0;
     this.grabSurge = 0;
     this.biteCooldown = 0;
     this.thudEnv = 0;
     this.thudPhase = 0;
-    this.biteDecay = Math.exp(-1 / (rate * 0.008));
+    this.biteDecay = Math.exp(-1 / (rate * 0.0075));
+    this.biteClackDecay = Math.exp(-1 / (rate * 0.0034));
     this.grabDecay = Math.exp(-1 / (rate * 0.042));
     this.thudDecay = Math.exp(-1 / (rate * 0.042));
 
@@ -272,8 +274,9 @@ class CornerBrake {
 
     // Filter banks (preallocated, zero runtime allocation)
     this.blueHP = new Svf(rate, 3600, 0.707);
-    this.biteF1 = new Svf(rate, 520, 2.3);
-    this.biteF2 = new Svf(rate, 1180, 2.5);
+    this.biteF1 = new Svf(rate, 560, 2.5);
+    this.biteF2 = new Svf(rate, 1340, 2.7);
+    this.biteClackF = new Svf(rate, 2480, 2.9);
 
     // Dark, dense, dry carbon-graphite friction bands
     this.bodyF = new Svf(rate, 195, 0.92);       // deep caliper/upright deceleration weight (135–290 Hz)
@@ -282,10 +285,10 @@ class CornerBrake {
     this.airF = new Svf(rate, 3050, 0.85);       // dry ceramic dust air-shear (2400–3800 Hz)
     this.fricHP = new Svf(rate, 75, 0.707);
 
-    // Wet water-film steam flash & subtle droplet sizzle (5.6–8.6 kHz bright steam -> dries into warm carbon grind!)
-    this.steamBedF = new Svf(rate, 5800, 1.15);
-    this.dropF1 = new Svf(rate, 6200, 2.3);
-    this.dropF2 = new Svf(rate, 8200, 2.6);
+    // Wet water-film steam flash & crisp droplet sizzle (4.3–6.6 kHz bright steam -> cuts through wet cockpit & dries into carbon grind!)
+    this.steamBedF = new Svf(rate, 4300, 1.15);
+    this.dropF1 = new Svf(rate, 4900, 2.1);
+    this.dropF2 = new Svf(rate, 6600, 2.4);
 
     // Heavy metallic/upright low-speed pad groan (de-ringed organic pit-lane groan + dry sintered scrape)
     this.creepF1 = new Svf(rate, 190, 1.7);      // heavy upright groan fundamental
@@ -344,6 +347,7 @@ class CornerBrake {
     this.blueHP.flush();
     this.biteF1.flush();
     this.biteF2.flush();
+    this.biteClackF.flush();
     this.bodyF.flush();
     this.scrapeLoF.flush();
     this.scrapeHiF.flush();
@@ -391,7 +395,7 @@ class CornerBrake {
 
     // Fast idle bypass: exact 0.0 silence when stationary or fully released
     const isIdle = b < 1e-4 && speed < 0.05 &&
-      this.biteEnv === 0 && this.thudEnv === 0 && this.squealEnv < 1e-5 &&
+      this.biteEnv === 0 && this.biteClackEnv === 0 && this.thudEnv === 0 && this.squealEnv < 1e-5 &&
       Math.abs(this.bowState) < 1e-5 &&
       this.creepTooth === 0 && this.creepSnap === 0 &&
       this.stopCreakEnv === 0 && this.absPulse === 0 && this.dropEnv === 0;
@@ -409,8 +413,9 @@ class CornerBrake {
     if (!this.engaged && b > 0.055) {
       this.engaged = true;
       if (biteSpeedGate > 0.001) {
-        const slam = clamp((dBdt / 28) * 0.65 + (b - this.bSlow) * 2.1 + 0.24, 0.24, 1.15);
+        const slam = clamp((dBdt / 26) * 0.68 + (b - this.bSlow) * 2.15 + 0.28, 0.28, 1.20);
         this.biteEnv = Math.max(this.biteEnv, slam * biteSpeedGate);
+        this.biteClackEnv = Math.max(this.biteClackEnv, slam * biteSpeedGate);
         this.grabSurge = Math.max(this.grabSurge, slam * smoothstep(slideV, 2.0, 18.0));
         if (thudSpeedGate > 0.001) {
           this.thudEnv = Math.max(this.thudEnv, slam * thudSpeedGate * loadScale);
@@ -421,8 +426,9 @@ class CornerBrake {
     } else if (this.engaged && b < 0.025) {
       this.engaged = false;
     } else if (dBdt > 5.0 && b > 0.16 && this.biteCooldown <= 0 && biteSpeedGate > 0.001) {
-      const jab = clamp((dBdt - 5.0) / 30, 0.18, 0.80) * biteSpeedGate;
-      this.biteEnv = Math.max(this.biteEnv, jab * 0.72);
+      const jab = clamp((dBdt - 5.0) / 28, 0.20, 0.85) * biteSpeedGate;
+      this.biteEnv = Math.max(this.biteEnv, jab * 0.76);
+      this.biteClackEnv = Math.max(this.biteClackEnv, jab * 0.82);
       this.grabSurge = Math.max(this.grabSurge, jab * 0.65 * smoothstep(slideV, 2.0, 18.0));
       if (thudSpeedGate > 0.001) {
         this.thudEnv = Math.max(this.thudEnv, jab * 0.55 * thudSpeedGate * loadScale);
@@ -435,6 +441,7 @@ class CornerBrake {
     if (roll > 0.24 && this.prevRoll <= 0.12 && b > 0.22 && speed > 8.0 && this.biteCooldown <= 0) {
       const rebite = clamp(0.48 + 0.40 * b, 0.40, 0.92) * smoothstep(speed, 8, 28);
       this.biteEnv = Math.max(this.biteEnv, rebite);
+      this.biteClackEnv = Math.max(this.biteClackEnv, rebite * 0.88);
       this.grabSurge = Math.max(this.grabSurge, rebite * 0.75);
       this.biteCooldown = 0.080;
     }
@@ -463,14 +470,18 @@ class CornerBrake {
     const w1 = clamp(this.wander * this.wanderNorm * 0.55, -1, 1);
     const w2 = clamp(this.wander2 * this.wander2Norm * 0.55, -1, 1);
 
-    // Subtle pink-weighted sintered-pad micro-roughness (NO harsh crackling white spikes!)
+    // Cross-drilled rotor slot phase (14 cooling-vent clusters per wheel rev) modulates sintered pad asperities
+    const ventSmooth = 0.5 + 0.5 * Math.sin(this.theta * SLOT_CLUSTERS * TWO_PI);
+    const ventPulse = ventSmooth * ventSmooth;
+
+    // Granular sintered-pad carbon-on-carbon micro-roughness (pink-weighted, slot-modulated, SR-invariant!)
     if (slideV > 0.2 && b > 0.01) {
-      const grainRate = clamp(45 + wheelHz * 55, 40, 1500);
-      if (this.rand01() < clamp(grainRate * this.invRate, 0, 0.18)) {
-        this.grainEnv = clamp(this.grainEnv + (0.30 + 0.36 * Math.abs(n2)), 0, 1.0);
+      const grainRate = clamp((52 + wheelHz * 64) * (0.76 + 0.48 * ventPulse), 40, 1650);
+      if (this.rand01() < clamp(grainRate * this.invRate, 0, 0.20)) {
+        this.grainEnv = clamp(this.grainEnv + (0.34 + 0.38 * Math.abs(n2)), 0, 1.05);
       }
     }
-    const padGrain = this.grainEnv * (pk * 0.80 + w * 0.20);
+    const padGrain = this.grainEnv * (pk * 0.76 + w * 0.24);
     if (this.grainEnv > 0) {
       this.grainEnv *= this.grainDecay;
       if (this.grainEnv <= 0.0004) this.grainEnv = 0;
@@ -485,19 +496,20 @@ class CornerBrake {
       const bodyHz = clamp((138 + slideV * 1.95 + b * 44) * doppler, 135, 290);
       this.bodyF.tune(bodyHz, 0.92);
       const sLoHz = clamp((475 + slideV * 6.8 + b * 105 - heat * 35) * doppler, 460, 920);
-      this.scrapeLoF.tune(sLoHz, 1.05);
+      this.scrapeLoF.tune(sLoHz, 1.08);
       const sHiHz = clamp((1080 + slideV * 10.5 + b * 140 - heat * 60) * doppler, 1050, 1750);
-      this.scrapeHiF.tune(sHiHz, 1.25);
+      this.scrapeHiF.tune(sHiHz, 1.28);
       const airHz = clamp((2650 + slideV * 22 + b * 180) * doppler, 2400, 3950);
       this.airF.tune(airHz, 0.85);
+      this.biteClackF.tune(clamp((2420 + b * 240) * (1 + 0.04 * w2) * doppler, 2100, 3100), 2.9);
       this.creepF2.tune(clamp((255 + slideV * 14) * (1 + 0.07 * w1) * doppler, 240, 335), 1.8);
       this.creepF3.tune(clamp((660 + slideV * 44) * (1 + 0.08 * w1) * doppler, 620, 960), 1.8);
       this.creepScrapeF.tune(clamp((1520 + slideV * 75) * (1 + 0.06 * w2) * doppler, 1350, 2050), 1.15);
 
-      // Living carbon-ceramic flexural bending modes with ±1.6–2.4% thermal/pressure/runout drift
+      // Living carbon-ceramic flexural bending modes with ±1.6–2.6% thermal/pressure/runout drift
       const runDrift = Math.sin(this.theta * TWO_PI + this.modePhase[0]);
-      const thermalShift = (1 - 0.020 * heat + 0.015 * b + 0.020 * w1 + 0.012 * w2 + 0.008 * runDrift) * doppler;
-      const qHot = 1 - 0.10 * heat;
+      const thermalShift = (1 - 0.022 * heat + 0.016 * b + 0.022 * w1 + 0.013 * w2 + 0.008 * runDrift) * doppler;
+      const qHot = 1 - 0.13 * heat - 0.07 * smoothstep(b, 0.48, 0.92);
       for (let m = 0; m < 3; m++) {
         const mf = clamp(this.baseModes[m] * thermalShift, 1700, this.rate * 0.42);
         this.curModes[m] = mf;
@@ -505,17 +517,21 @@ class CornerBrake {
       }
     }
 
-    // 5. Layer 1: Tight Dry Hydraulic Contact *Thk-Grk* & Subtle Front-Dive Chassis Weight
+    // 5. Layer 1: Sharp Dry Hydraulic Pad-to-Rotor Mechanical Contact Clack (3–12 ms) & Front-Dive Weight
     let out = 0;
     let plateExc = 0;
-    if (this.biteEnv > 0.0004) {
-      const bExc = this.biteEnv * (pk * 0.72 + w * 0.34 + padGrain * 0.25);
-      plateExc += bExc * 0.22;
+    if (this.biteEnv > 0.0004 || this.biteClackEnv > 0.0004) {
+      const bExc = this.biteEnv * (pk * 0.68 + w * 0.36 + padGrain * 0.28);
+      const clackExc = this.biteClackEnv * (pk * 0.42 + w * 0.58 + padGrain * 0.20);
+      plateExc += bExc * 0.24 + clackExc * 0.14;
       const b1 = this.biteF1.stepBP(bExc) * this.biteF1._unitBP;
       const b2 = this.biteF2.stepBP(bExc) * this.biteF2._unitBP;
-      out += Math.tanh((b1 * 0.62 + b2 * 0.38) * 1.15) * (0.22 + 0.05 * cockpit);
+      const bClack = this.biteClackF.stepBP(clackExc) * this.biteClackF._unitBP;
+      out += Math.tanh((b1 * 0.56 + b2 * 0.42 + bClack * 0.52) * 1.18) * (0.36 + 0.10 * cockpit);
       this.biteEnv *= this.biteDecay;
       if (this.biteEnv <= 0.0004) this.biteEnv = 0;
+      this.biteClackEnv *= this.biteClackDecay;
+      if (this.biteClackEnv <= 0.0004) this.biteClackEnv = 0;
     }
     if (this.thudEnv > 0.0004) {
       const thudHz = 36 + 32 * this.thudEnv;
@@ -538,10 +554,11 @@ class CornerBrake {
     const dryBrake = b * moving * surface * loadScale;
     const wetMute = 1 - 0.92 * smoothstep(this.waterFilm, 0.10, 0.58);
 
-    // 7. Layer 2: Dark, Dense, Muscular Dry Carbon-Graphite Friction Grind
+    // 7. Layer 2: Dark, Dense, Granular Sintered Carbon-on-Carbon Friction Rasp + Cross-Drilled Slot Modulation
     const runoutEnv = 1 + 0.12 * Math.sin(this.theta * TWO_PI) + 0.04 * Math.sin(this.theta * 4 * Math.PI + 1.1);
-    const ventSmooth = 0.5 + 0.5 * Math.sin(this.theta * SLOT_CLUSTERS * TWO_PI);
-    const ventSlotMod = 1 - 0.22 + 0.22 * ventSmooth;
+    const slotWindow = smoothstep(slideV, 2.5, 10) * (1 - 0.55 * smoothstep(slideV, 42, 68));
+    const ventSlotLo = 1 - (0.28 * slotWindow) + (0.34 * slotWindow) * ventPulse;
+    const ventSlotHi = 1 - (0.22 * slotWindow) + (0.28 * slotWindow) * ventPulse;
 
     const scrapeSpeedGate = smoothstep(slideV, 1.0, 5.2);
     const speedEnergy = smoothstep(slideV, 2.0, 28);
@@ -553,8 +570,8 @@ class CornerBrake {
       if (this.grabSurge <= 0.0004) this.grabSurge = 0;
     }
 
-    // Linear continuous-PSD carbon-graphite excitation (gentle max 0.15 pink-weighted padGrain!)
-    const rawGrit = (pk * 0.62 + w * 0.28 + padGrain * 0.15) * runoutEnv;
+    // Continuous-PSD sintered carbon-graphite excitation with granular pad-asperity bite
+    const rawGrit = (pk * 0.60 + w * 0.28 + padGrain * 0.20) * runoutEnv;
     const satGrit = rawGrit * (0.76 + 0.28 * b + 0.14 * heat);
 
     // Lightly damped waveguides add subtle solid-disc micro-dispersion (~20% blend)
@@ -620,20 +637,20 @@ class CornerBrake {
     const solidSrc = satGrit * 0.80 + discDisp * 0.20;
     // Compensate -3 dB/oct pink slope across bands so 120–300Hz ~30–35%, 300–1000Hz ~42–46%, 1000–2500Hz <= 23%
     const bodyBand = this.bodyF.stepBP(solidSrc * 0.62 + wD * 0.10) * this.bodyF._unitBP;
-    const scrapeLo = this.scrapeLoF.stepBP(solidSrc * 1.46) * this.scrapeLoF._unitBP * ventSlotMod;
-    const scrapeHi = this.scrapeHiF.stepBP(solidSrc * 0.65 + w * 0.05) * this.scrapeHiF._unitBP;
+    const scrapeLo = this.scrapeLoF.stepBP(solidSrc * 1.46) * this.scrapeLoF._unitBP * ventSlotLo;
+    const scrapeHi = this.scrapeHiF.stepBP(solidSrc * 0.68 + w * 0.05) * this.scrapeHiF._unitBP * ventSlotHi;
     const airBand = this.airF.stepBP(w * 0.82 + pk * 0.18) * this.airF._unitBP;
 
     // Dark, dense, dry carbon-graphite spectral tilt (muscular 120–1000 Hz weight + high-speed kinetic power)
     const highVBoost = 1 + 1.18 * smoothstep(slideV, 43, 55);
     const grindSum =
       bodyBand * (0.52 + 0.16 * cockpit) * (0.60 + 0.44 * speedEnergy) +
-      scrapeLo * 0.34 * (0.60 + 0.46 * speedEnergy) +
-      scrapeHi * 0.13 * (0.68 + 0.36 * speedEnergy);
-    let fricOut = Math.tanh(grindSum * (0.88 + 0.22 * b)) * fricAmp * thermalBody * 0.265 * highVBoost;
+      scrapeLo * 0.48 * (0.60 + 0.46 * speedEnergy) +
+      scrapeHi * 0.26 * (0.68 + 0.36 * speedEnergy);
+    let fricOut = Math.tanh(grindSum * (0.88 + 0.22 * b)) * fricAmp * thermalBody * 0.34 * highVBoost;
     fricOut += airBand * fricAmp * (0.056 * (0.60 + 0.40 * hiSpeedEnergy)) * (1 - 0.52 * cockpit);
 
-    // 9. Wet Water-Film Steam Boil-Off Flash + Subtle Droplet Sizzle
+    // 9. Wet Water-Film Steam Boil-Off Flash + Crisp Droplet Sizzle (4.3 / 4.9 / 6.6 kHz)
     if (this.waterFilm > 0.015 || this.dropEnv > 0.0004) {
       const boilActive = this.waterFilm * smoothstep(b, 0.04, 0.42) * smoothstep(slideV, 1, 18) * (0.65 + 0.85 * heat);
       const dropRate = clamp(boilActive * (220 + 380 * ventSmooth), 0, 1050);
@@ -643,8 +660,8 @@ class CornerBrake {
       const d1 = this.dropF1.stepBP(this.dropEnv * (0.78 * blue + 0.30 * w)) * this.dropF1._unitBP;
       const d2 = this.dropF2.stepBP(this.dropEnv * (0.82 * blue + 0.26 * w2n)) * this.dropF2._unitBP;
       const bed = this.steamBedF.stepBP(blue * 0.86 + w2n * 0.14) * this.steamBedF._unitBP;
-      const wetRaw = (d1 * 0.68 + d2 * 0.66) * 0.68 + bed * boilActive * 0.52;
-      fricOut += Math.tanh(wetRaw * 1.15) * 0.20 * (1 - 0.35 * cockpit);
+      const wetRaw = (d1 * 0.78 + d2 * 0.76) * 0.78 + bed * boilActive * 0.90;
+      fricOut += Math.tanh(wetRaw * 1.15) * 0.30 * (1 - 0.15 * cockpit);
       this.dropEnv *= this.dropDecay;
       if (this.dropEnv <= 0.0004) this.dropEnv = 0;
     }
@@ -751,6 +768,7 @@ export class BrakeSynth {
     this.outL = new Svf(sr, 11800, 0.707);
     this.outR = new Svf(sr, 11800, 0.707);
     this._cockpitPrev = -1;
+    this._wetPrev = -1;
     this.tuneMask = sr > 64000 ? 31 : 15;
     this.tuneCounter = 0;
   }
@@ -794,9 +812,11 @@ export class BrakeSynth {
       const cock = clamp(finite(cockA ? (cockA.length === 1 ? cockA[0] : cockA[i]) : 0, 0), 0, 1);
       const dop = clamp(finite(dopA ? (dopA.length === 1 ? dopA[0] : dopA[i]) : 1, 1), 0.5, 1.8);
 
-      if ((this.tuneCounter++ & this.tuneMask) === 0 && Math.abs(cock - this._cockpitPrev) > 0.01) {
+      if ((this.tuneCounter++ & this.tuneMask) === 0 &&
+          (Math.abs(cock - this._cockpitPrev) > 0.01 || Math.abs(wet - this._wetPrev) > 0.01)) {
         this._cockpitPrev = cock;
-        const cut = 11800 * Math.pow(3600 / 11800, cock); // 11.8 kHz chase -> 3.6 kHz cockpit helmet/tub!
+        this._wetPrev = wet;
+        const cut = (11800 * Math.pow(3600 / 11800, cock)) * (1 + 0.80 * wet * cock); // 11.8 kHz chase -> 3.6 kHz dry cockpit (~6.5 kHz wet cockpit for rotor steam boil-off!)
         this.outL.tune(cut, 0.707);
         this.outR.tune(cut, 0.707);
       }
