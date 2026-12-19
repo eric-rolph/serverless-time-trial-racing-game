@@ -709,169 +709,2617 @@ function paddock(pg, bays, width, height, venue, lampMaterial) {
   detail.build("Service apron, shop equipment and team personnel");
 }
 
-// Keep a handful of draws per terrace. The occasional empty seat, varied
-// gaze, three different gestures, GPU cheering crowd bob & warm main-straight camera flashes.
-function seatCrowd(stand, length, tiers, rise, depth, seed, windUniform = null, isMain = false) {
-  const random = () => (seed = (Math.imul(seed,1664525)+1013904223) >>> 0) / 2**32;
-  const shirts = [0xc03224,0x7694a8,0xb5bec4,0xe5e0d4,0x343539,0xd2a348,0x29435a,
-    0x7c322f,0x354c46,0x485665,0xea6c42,0x963020,0x30343c,0xdee4ec];
-  const skin = [0xc89d79,0x865742,0xe3bc96,0xae7657,0x724129,0x995832];
-  const pick = a => a[Math.floor(random()*a.length)];
-  const columns = Math.floor((length - 1.2)/.635);
-  const people = [], seats = [];
+// ---------------------------------------------------------------------------
+// AAA Motorsport Grandstand Crowd (Sculpted Anatomy + Articulated GPU Rig)
+// ---------------------------------------------------------------------------
+
+/** Remap all vertex UVs of a BufferGeometry into a clean rectangular UV sub-patch. */
+function remapGeoUvToPatch(geo, u0, u1, v0, v1) {
+  const uvAttr = geo.attributes.uv;
+  if (!uvAttr) return geo;
+  const du = u1 - u0;
+  const dv = v1 - v0;
+  for (let i = 0; i < uvAttr.count; i++) {
+    const u = Math.max(0, Math.min(1, uvAttr.getX(i)));
+    const v = Math.max(0, Math.min(1, uvAttr.getY(i)));
+    uvAttr.setXY(i, u0 + u * du, v0 + v * dv);
+  }
+  uvAttr.needsUpdate = true;
+  return geo;
+}
+
+/** Signed distance from 2D point (px, py) to line segment (ax, ay)-(bx, by). */
+function crowdSdSeg(px, py, ax, ay, bx, by) {
+  const pax = px - ax, pay = py - ay;
+  const bax = bx - ax, bay = by - ay;
+  const h = Math.max(0, Math.min(1, (pax * bax + pay * bay) / Math.max(1e-8, bax * bax + bay * bay)));
+  return Math.hypot(pax - bax * h, pay - bay * h);
+}
+
+/** Deterministic 2D hash in [-1, 1] for subtle textile/skin micro-grain. */
+function crowdHash2(x, y) {
+  let n = Math.imul(x, 374761393) + Math.imul(y, 668265263);
+  n = Math.imul(n ^ (n >>> 13), 1274126177);
+  return (((n ^ (n >>> 16)) >>> 0) / 2147483647.5) - 1.0;
+}
+
+/**
+ * Procedural 1024x512 4-Variant Motorsport Wardrobe Atlas (albedo+tintMask, roughness, soft Sobel normal)
+ * plus a clean 128x128 denim/twill normal map for trousers.
+ * Slots (256px each): 0=Team Graphic Tee, 1=Open-Zip Paddock Jacket, 2=F1 Team Polo, 3=Motorsport Pullover.
+ * RGB holds sRGB garment luminance/print color; Alpha holds team-color tint weight (1=full team color, 0=neutral graphic).
+ */
+function createCrowdFabricTextures() {
+  const W = 1024, H = 512, SLOT_W = 256;
+  const mapData = new Uint8Array(W * H * 4);
+  const roughData = new Uint8Array(W * H * 4);
+  const height = new Float32Array(W * H);
+
+  for (let y = 0; y < H; y++) {
+    const v = 1.0 - y / (H - 1); // 0 = waist hem, 1 = collar/shoulders
+    const flipRow = (H - 1 - y) * W;
+    for (let x = 0; x < W; x++) {
+      const slot = x >> 8; // 0..3
+      const lx = x & 255;
+      const lu = lx / (SLOT_W - 1);
+      // Front center of lofted torso is at lu = 0.25 (-Z); back center is lu = 0.75 (+Z); sides at 0/1 & 0.50
+      const df = lu - 0.25;
+      const absDf = Math.abs(df);
+      const isFront = absDf < 0.23;
+      const grain = crowdHash2(x, y) * 0.011;
+
+      // Fine matte cotton/pique micro-weave (ZERO horizontal sin(y) ribbing!)
+      const weaveA = ((x ^ y) & 3) === 0 ? 0.016 : -0.007;
+      const weaveB = ((x + y) & 1) === 0 ? 0.008 : -0.008;
+      // Gentle multi-axis natural vertical/diagonal cloth ease (no horizontal bands)
+      const drapeSoft = Math.sin(lu * Math.PI * 6.0 + v * 1.4 + slot * 1.7) * 0.010 * (1.0 - Math.abs(v - 0.45));
+
+      let r = 0.945 + weaveA + weaveB + grain + drapeSoft;
+      let g = r;
+      let b = r * 0.996;
+      let tint = 1.0;
+      let hVal = 0.5 + weaveA * 1.2 + weaveB * 0.8 + grain * 0.9 + drapeSoft * 0.8;
+      let rough = 0.88 - weaveA * 0.4;
+
+      // Keep outer 4 px of each slot uniform neutral seam fabric so mipmaps never bleed across slots
+      const inGuard = lx < 4 || lx > 251;
+      // Actual anatomical side torso seams (lu near 0.50)
+      if (!inGuard && Math.abs(lu - 0.50) < 0.0055) {
+        r *= 0.89; g *= 0.89; b *= 0.89;
+        hVal -= 0.05;
+      }
+      // Tailored subtle waist hem stitch
+      if (Math.abs(v - 0.048) < 0.005) {
+        r *= 0.90; g *= 0.90; b *= 0.90;
+        hVal -= 0.04;
+      }
+
+      if (!inGuard) {
+        if (slot === 0) {
+          // Slot 0: Team Graphic Tee — matte cotton jersey + narrow 2% crew-neck + diagonal racing stripe + chest team badge
+          rough = 0.90 - weaveA * 0.35;
+          if (v > 0.962) {
+            const collarRib = Math.sin(lu * Math.PI * 72.0) * 0.018;
+            r = 0.80 + collarRib; g = r; b = r * 0.99;
+            tint = 0.82;
+            hVal += 0.03 + collarRib;
+          } else if (Math.abs(v - 0.960) < 0.005) {
+            r *= 0.82; g *= 0.82; b *= 0.82;
+            hVal -= 0.06;
+          }
+          // Subtle diagonal motorsport racing stripe across front chest
+          if (isFront && v > 0.14 && v < 0.88) {
+            const diag = (v - 0.48) - df * 1.15;
+            if (Math.abs(diag - 0.035) < 0.032) {
+              r = 0.92 + grain; g = 0.93 + grain; b = 0.95 + grain;
+              tint = 0.22;
+              rough = 0.83;
+            } else if (Math.abs(diag + 0.018) < 0.009) {
+              r = 0.19 + grain; g = 0.21 + grain; b = 0.25 + grain;
+              tint = 0.12;
+              rough = 0.82;
+            }
+          }
+          // Crisp miniature left-chest team shield badge (lu ~ 0.32, v ~ 0.70)
+          const bdx = (lu - 0.322) / 0.024;
+          const bdy = (v - 0.705) / 0.038;
+          const shieldW = bdy < 0 ? Math.max(0.05, 1.0 + bdy * 0.55) : 1.0;
+          if (Math.abs(bdy) <= 1.0 && Math.abs(bdx) <= shieldW) {
+            const onBorder = Math.abs(bdy) > 0.76 || Math.abs(bdx) > shieldW - 0.22;
+            if (onBorder) {
+              r = 0.16; g = 0.18; b = 0.22; tint = 0.05;
+            } else if (Math.abs(bdx + bdy * 0.55) < 0.24) {
+              r = 0.92; g = 0.92; b = 0.92; tint = 0.92;
+            } else {
+              r = 0.92; g = 0.93; b = 0.95; tint = 0.08;
+            }
+            hVal += 0.03;
+            rough = 0.78;
+          }
+        } else if (slot === 1) {
+          // Slot 1: Open-Zip Paddock Jacket / Hoodie — vertical dark center zipper + collar lapels + inner crew tee + pocket seams
+          rough = 0.83 - weaveA * 0.3;
+          const vOpenHalf = v > 0.71 ? (v - 0.71) * 0.25 : 0.0;
+          if (v > 0.71 && absDf < vOpenHalf) {
+            // Contrasting light heather-grey/off-white inner crew tee inside upper V-chest
+            const edgeAo = 0.86 + 0.14 * Math.min(1, (vOpenHalf - absDf) / 0.016);
+            r = (0.85 + weaveB + grain) * edgeAo;
+            g = (0.86 + weaveB + grain) * edgeAo;
+            b = (0.88 + weaveB + grain) * edgeAo;
+            if (v > 0.945) {
+              r *= 0.86; g *= 0.86; b *= 0.86;
+            }
+            tint = 0.08;
+            rough = 0.91;
+            hVal -= 0.06;
+          } else if (v > 0.71 && absDf < vOpenHalf + 0.030) {
+            // Subtle folded jacket collar lapels framing the V-opening
+            const lapelDist = absDf - vOpenHalf;
+            const edgeDark = lapelDist < 0.005 || lapelDist > 0.025 ? 0.76 : 0.93;
+            r *= edgeDark; g *= edgeDark; b *= edgeDark;
+            hVal += lapelDist < 0.025 ? 0.05 : -0.04;
+          } else if (v >= 0.02 && v <= 0.725 && absDf < 0.0125) {
+            // Crisp dark gunmetal vertical center zipper with subtle alternating teeth
+            const isTeeth = absDf < 0.0042;
+            if (isTeeth) {
+              const tooth = ((y >> 1) & 1) === 0 ? 0.30 : 0.14;
+              r = tooth; g = tooth * 1.03; b = tooth * 1.10;
+              tint = 0.04;
+              rough = 0.44;
+              hVal += ((y >> 1) & 1) === 0 ? 0.08 : -0.03;
+            } else {
+              r = 0.19; g = 0.21; b = 0.25;
+              tint = 0.06;
+              rough = 0.76;
+              hVal -= 0.03;
+            }
+          }
+          // Subtle hood/collar back trim
+          if (!isFront && v > 0.86) {
+            r *= 0.86; g *= 0.86; b *= 0.86;
+            hVal += 0.03;
+          }
+          // Faint diagonal lower hand-warmer pocket seams
+          if (isFront && v > 0.14 && v < 0.38) {
+            const pTarget = 0.088 + (v - 0.14) * 0.28;
+            if (Math.abs(absDf - pTarget) < 0.0055) {
+              r *= 0.74; g *= 0.74; b *= 0.74;
+              hVal -= 0.07;
+            }
+          }
+        } else if (slot === 2) {
+          // Slot 2: F1 Team Polo Shirt — folded dark collar + short 2-button placket + shoulder color-block yoke
+          const pique = (((x & 1) === 0) !== ((y & 1) === 0)) ? 0.014 : -0.010;
+          r += pique; g += pique; b += pique;
+          hVal += pique * 1.4;
+          rough = 0.88;
+          // Contrasting shoulder color-block yoke across upper chest/shoulders/back
+          if (v > 0.785 && v <= 0.915) {
+            r = 0.42 + pique + grain; g = 0.44 + pique + grain; b = 0.48 + pique + grain;
+            tint = 0.42;
+          } else if (Math.abs(v - 0.782) < 0.0065) {
+            // Crisp team piping separating yoke & body
+            r = 0.91; g = 0.92; b = 0.94;
+            tint = 0.18;
+            hVal += 0.03;
+          }
+          // Folded polo shirt collar
+          if (v > 0.915) {
+            const foldShade = v < 0.928 ? 0.72 : 1.0;
+            r = (0.24 + grain) * foldShade; g = (0.26 + grain) * foldShade; b = (0.30 + grain) * foldShade;
+            tint = 0.22;
+            hVal += v < 0.928 ? -0.05 : 0.05;
+          }
+          // Short 2-button front placket (v in [0.66..0.92], centered at lu = 0.25)
+          if (isFront && v >= 0.655 && v <= 0.922 && absDf < 0.016) {
+            const onBorder = absDf > 0.0125 || v < 0.666;
+            r = onBorder ? 0.20 : 0.34;
+            g = onBorder ? 0.22 : 0.36;
+            b = onBorder ? 0.25 : 0.40;
+            tint = onBorder ? 0.16 : 0.34;
+            hVal += onBorder ? -0.04 : 0.03;
+            // Two subtle placket buttons
+            for (const bv of [0.725, 0.825]) {
+              const bd = Math.hypot(df / 0.0065, (v - bv) / 0.012);
+              if (bd < 1.0) {
+                const btnShade = bd > 0.72 ? 0.45 : 0.82;
+                r = btnShade; g = btnShade; b = btnShade * 1.02;
+                tint = 0.06;
+                rough = 0.42;
+                hVal += 0.09 * (1.0 - bd);
+              }
+            }
+          }
+        } else {
+          // Slot 3: Motorsport Pullover / Windbreaker — athletic V-chevron + natural organic drape folds
+          rough = 0.78 - weaveA * 0.25;
+          const orgFold = Math.sin(lu * Math.PI * 10.0 + Math.cos(v * 3.8 + lu * 4.5) * 0.8) * 0.014;
+          r += orgFold; g += orgFold; b += orgFold;
+          hVal += orgFold * 1.1;
+          // Minimal athletic mock-neck collar trim
+          if (v > 0.952) {
+            r = 0.21 + grain; g = 0.23 + grain; b = 0.27 + grain;
+            tint = 0.22;
+            hVal += 0.03;
+          }
+          // Clean diagonal athletic chest chevron across front
+          if (isFront) {
+            const chevV = 0.55 + absDf * 0.68;
+            if (Math.abs(v - chevV) < 0.030) {
+              r = 0.92 + grain; g = 0.93 + grain; b = 0.95 + grain;
+              tint = 0.18;
+              rough = 0.74;
+              hVal += 0.025;
+            } else if (Math.abs(v - (chevV - 0.042)) < 0.011) {
+              r = 0.18 + grain; g = 0.20 + grain; b = 0.24 + grain;
+              tint = 0.08;
+              rough = 0.76;
+              hVal -= 0.02;
+            }
+          }
+        }
+      }
+
+      const o = (flipRow + x) * 4;
+      mapData[o] = Math.max(0, Math.min(255, Math.round(r * 255)));
+      mapData[o + 1] = Math.max(0, Math.min(255, Math.round(g * 255)));
+      mapData[o + 2] = Math.max(0, Math.min(255, Math.round(b * 255)));
+      mapData[o + 3] = Math.max(0, Math.min(255, Math.round(tint * 255)));
+
+      const rb = Math.max(105, Math.min(242, Math.round(rough * 255)));
+      roughData[o] = rb;
+      roughData[o + 1] = rb;
+      roughData[o + 2] = rb;
+      roughData[o + 3] = 255;
+
+      height[y * W + x] = hVal;
+    }
+  }
+
+  const map = new THREE.DataTexture(mapData, W, H, THREE.RGBAFormat);
+  map.wrapS = THREE.ClampToEdgeWrapping;
+  map.wrapT = THREE.ClampToEdgeWrapping;
+  map.magFilter = THREE.LinearFilter;
+  map.minFilter = THREE.LinearMipmapLinearFilter;
+  map.generateMipmaps = true;
+  map.flipY = false;
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 4;
+  map.needsUpdate = true;
+
+  const roughnessMap = new THREE.DataTexture(roughData, W, H, THREE.RGBAFormat);
+  roughnessMap.wrapS = THREE.ClampToEdgeWrapping;
+  roughnessMap.wrapT = THREE.ClampToEdgeWrapping;
+  roughnessMap.magFilter = THREE.LinearFilter;
+  roughnessMap.minFilter = THREE.LinearMipmapLinearFilter;
+  roughnessMap.generateMipmaps = true;
+  roughnessMap.flipY = false;
+  roughnessMap.anisotropy = 4;
+  roughnessMap.needsUpdate = true;
+
+  const normalMap = new THREE.CanvasTexture(sobelNormalCanvas(height, W, H, 0.85));
+  normalMap.wrapS = THREE.ClampToEdgeWrapping;
+  normalMap.wrapT = THREE.ClampToEdgeWrapping;
+  normalMap.anisotropy = 4;
+
+  // Clean 128x128 diagonal denim/twill normal map dedicated to pantsMat (zero shirt seams/zippers!)
+  const PW = 128, PH = 128;
+  const pHeight = new Float32Array(PW * PH);
+  for (let y = 0; y < PH; y++) {
+    for (let x = 0; x < PW; x++) {
+      const twill = ((x + y * 2) & 3) === 0 ? 0.045 : -0.015;
+      pHeight[y * PW + x] = 0.5 + twill + crowdHash2(x + 17, y + 31) * 0.018;
+    }
+  }
+  const pantsNormalMap = new THREE.CanvasTexture(sobelNormalCanvas(pHeight, PW, PH, 0.72));
+  pantsNormalMap.wrapS = THREE.RepeatWrapping;
+  pantsNormalMap.wrapT = THREE.RepeatWrapping;
+  pantsNormalMap.anisotropy = 4;
+
+  return { map, roughnessMap, normalMap, pantsNormalMap };
+}
+
+/**
+ * Procedural 512x512 realistic AAA sim Facial & Skin Texture (SRGBColorSpace).
+ * Front face (-Z) is centered cleanly at u = 0.25, v in [0.25..0.85].
+ * Region u in [0.68..0.88], v in [0.08..0.22] is guaranteed 100% clean unmarked matte skin for arms/hands/ears/nose.
+ */
+function createCrowdFaceTexture() {
+  const W = 512, H = 512;
+  const data = new Uint8Array(W * H * 4);
+  const frontU = 0.25;
+
+  for (let y = 0; y < H; y++) {
+    const v = 1.0 - y / (H - 1); // 0 = neck base, 1 = crown
+    const flipRow = (H - 1 - y) * W;
+    for (let x = 0; x < W; x++) {
+      const u = x / (W - 1);
+      const du = u - frontU;
+      const absDu = Math.abs(du);
+      const pore = crowdHash2(x + 71, y + 19) * 0.011;
+
+      // Base neutral matte skin (multiplied by diverse skinPal instanceColor!)
+      let r = 0.975 + pore;
+      let g = 0.962 + pore;
+      let b = 0.948 + pore;
+
+      // Only paint facial anatomy on front hemisphere (v >= 0.22 && absDu < 0.24)
+      // so neutral patch u in [0.68..0.88], v in [0.08..0.22] stays 100% pure matte skin!
+      if (v >= 0.22 && absDu < 0.24) {
+        // Soft under-chin / jawline ambient shadow
+        const chinD = Math.hypot(du / 0.135, (v - 0.255) / 0.048);
+        if (chinD < 1.0) {
+          const w = (1.0 - chinD) * (1.0 - chinD) * 0.15;
+          r *= 1.0 - w; g *= 1.0 - w * 1.04; b *= 1.0 - w * 1.06;
+        }
+
+        // Subtle living cheek warmth (zygomatic blush)
+        for (const s of [-1, 1]) {
+          const chkD = Math.hypot((du - s * 0.072) / 0.044, (v - 0.505) / 0.056);
+          if (chkD < 1.0) {
+            const w = (1.0 - chkD * chkD) * 0.55;
+            r += 0.020 * w;
+            g -= 0.010 * w;
+            b -= 0.016 * w;
+          }
+        }
+
+        // Recessed eye-socket ambient shading + mipmap-safe realistic eyes + arched eyebrows
+        for (const s of [-1, 1]) {
+          const ecU = s * 0.046;
+          const dx = du - ecU;
+
+          // Soft orbital socket shading (boosted for mipmap-safe close-up readability)
+          const sockD = Math.hypot(dx / 0.035, (v - 0.614) / 0.032);
+          if (sockD < 1.0) {
+            const w = (1.0 - sockD) * (1.0 - sockD) * 0.24;
+            r *= 1.0 - w; g *= 1.0 - w * 1.06; b *= 1.0 - w * 1.08;
+          }
+
+          // Natural arched shaded eyebrows (v ~ 0.67, crisp at 10 m)
+          const browSpan = (du * s - 0.015) / 0.068; // 0 = inner, 1 = outer temple
+          if (browSpan >= 0.0 && browSpan <= 1.0) {
+            const archV = 0.668 + Math.sin(browSpan * Math.PI * 0.92) * 0.014 - browSpan * 0.004;
+            const browHalfH = 0.0125 * (1.0 - browSpan * 0.42) * Math.min(1.0, browSpan * 5.0);
+            const bd = Math.abs(v - archV) / Math.max(0.001, browHalfH);
+            if (bd < 1.0) {
+              const bw = (1.0 - bd * bd) * 0.76;
+              r = r * (1.0 - bw) + (r * 0.30) * bw;
+              g = g * (1.0 - bw) + (g * 0.25) * bw;
+              b = b * (1.0 - bw) + (b * 0.23) * bw;
+            }
+          }
+
+          // Almond eye aperture (soft muted sclera + natural dark iris/pupil + defined upper lash line)
+          const eyeHalfW = 0.021;
+          if (Math.abs(dx) < eyeHalfW + 0.005) {
+            const nx = Math.max(-1, Math.min(1, dx / eyeHalfW));
+            const lidCurve = Math.cos(nx * Math.PI * 0.5);
+            const vTop = 0.609 + 0.012 * lidCurve;
+            const vBot = 0.609 - 0.012 * lidCurve;
+
+            if (Math.abs(dx) < eyeHalfW && v >= vBot && v <= vTop) {
+              // Soft muted realistic sclera with subtle upper-lid cast shadow
+              const lidShadow = 0.80 + 0.20 * Math.min(1.0, (vTop - v) / 0.0075);
+              const cornerShade = 0.86 + 0.14 * lidCurve;
+              r = 0.94 * lidShadow * cornerShade;
+              g = 0.925 * lidShadow * cornerShade;
+              b = 0.91 * lidShadow * cornerShade;
+
+              // Natural dark iris & pupil (mipmap-safe radius 0.0105)
+              const irisD = Math.hypot(dx / 0.0105, (v - 0.6085) / 0.0105);
+              if (irisD < 1.0) {
+                const iw = Math.min(1.0, (1.0 - irisD) * 4.5);
+                const pupil = irisD < 0.48 ? 0.50 : 1.0;
+                r = r * (1.0 - iw) + 0.14 * pupil * iw;
+                g = g * (1.0 - iw) + 0.11 * pupil * iw;
+                b = b * (1.0 - iw) + 0.10 * pupil * iw;
+                // Subtle realistic catchlight specular pin
+                const catchD = Math.hypot((dx + 0.0028) / 0.0028, (v - 0.6120) / 0.0030);
+                if (catchD < 1.0) {
+                  const cw = (1.0 - catchD) * 0.65;
+                  r = r * (1.0 - cw) + 0.84 * cw;
+                  g = g * (1.0 - cw) + 0.84 * cw;
+                  b = b * (1.0 - cw) + 0.86 * cw;
+                }
+              }
+            }
+
+            // Defined upper eyelid lash line (mipmap-safe width 0.0052)
+            const lashD = Math.abs(v - (vTop + 0.0008)) / 0.0052;
+            if (lashD < 1.0) {
+              const lw = (1.0 - lashD * lashD) * (0.58 + 0.36 * lidCurve);
+              r = r * (1.0 - lw) + (r * 0.18) * lw;
+              g = g * (1.0 - lw) + (g * 0.15) * lw;
+              b = b * (1.0 - lw) + (b * 0.14) * lw;
+            }
+            // Subtle upper eyelid crease & soft lower lid shadow
+            const creaseD = Math.abs(v - (vTop + 0.0105)) / 0.0040;
+            if (creaseD < 1.0) {
+              const cw = (1.0 - creaseD) * 0.18 * lidCurve;
+              r *= 1.0 - cw; g *= 1.0 - cw * 1.05; b *= 1.0 - cw * 1.08;
+            }
+            const lowD = Math.abs(v - (vBot - 0.0028)) / 0.0042;
+            if (lowD < 1.0) {
+              const lw = (1.0 - lowD) * 0.18 * lidCurve;
+              r *= 1.0 - lw; g *= 1.0 - lw * 1.04; b *= 1.0 - lw * 1.06;
+            }
+          }
+        }
+
+        // Subtle nose-bridge highlight, side contour, nostril base shadow & philtrum (v ~ 0.42..0.61)
+        if (v >= 0.48 && v <= 0.61 && absDu < 0.030) {
+          const bridgeW = Math.max(0, 1.0 - absDu / 0.010) * Math.sin(((v - 0.48) / 0.13) * Math.PI);
+          r += 0.030 * bridgeW; g += 0.028 * bridgeW; b += 0.025 * bridgeW;
+          const sideW = Math.exp(-Math.pow((absDu - 0.016) / 0.007, 2)) * Math.sin(((v - 0.48) / 0.13) * Math.PI) * 0.115;
+          r *= 1.0 - sideW; g *= 1.0 - sideW * 1.05; b *= 1.0 - sideW * 1.08;
+        }
+        const noseBaseD = Math.hypot(du / 0.024, (v - 0.492) / 0.0145);
+        if (noseBaseD < 1.0) {
+          const w = (1.0 - noseBaseD * noseBaseD) * 0.22;
+          r *= 1.0 - w; g *= 1.0 - w * 1.08; b *= 1.0 - w * 1.12;
+        }
+        for (const s of [-1, 1]) {
+          const nosD = Math.hypot((du - s * 0.0105) / 0.0062, (v - 0.496) / 0.0055);
+          if (nosD < 1.0) {
+            const w = (1.0 - nosD * nosD) * 0.50;
+            r *= 1.0 - w; g *= 1.0 - w * 1.08; b *= 1.0 - w * 1.10;
+          }
+        }
+        // Subtle philtrum recess & twin ridges connecting nasal septum to Cupid's bow
+        if (v >= 0.412 && v <= 0.482 && absDu < 0.016) {
+          const phEnv = Math.sin(((v - 0.412) / 0.070) * Math.PI);
+          const phRecess = Math.max(0, 1.0 - absDu / 0.0065) * phEnv * 0.11;
+          r *= 1.0 - phRecess; g *= 1.0 - phRecess * 1.05; b *= 1.0 - phRecess * 1.08;
+          const phRidge = Math.exp(-Math.pow((absDu - 0.0085) / 0.0038, 2)) * phEnv * 0.018;
+          r += phRidge; g += phRidge * 0.95; b += phRidge * 0.90;
+        }
+
+        // Natural muted lip/mouth tone with mipmap-safe upper-lip shadow & parting line (v ~ 0.39)
+        const lipHalfW = 0.038;
+        if (absDu < lipHalfW) {
+          const nx = absDu / lipHalfW;
+          const taper = Math.cos(nx * Math.PI * 0.5);
+          const cupidsBow = 0.0024 * Math.cos(nx * Math.PI * 2.0) * taper;
+          const vMid = 0.394 - 0.0022 * nx * nx;
+          const vUpperTop = vMid + 0.0135 * taper + cupidsBow;
+          const vLowerBot = vMid - 0.0155 * taper;
+          if (v >= vLowerBot && v <= vUpperTop) {
+            const isUpper = v > vMid;
+            const edgeSoft = isUpper
+              ? Math.min(1.0, (vUpperTop - v) / 0.0050)
+              : Math.min(1.0, (v - vLowerBot) / 0.0055);
+            const lw = edgeSoft * (0.56 + 0.32 * taper);
+            const lr = isUpper ? 0.64 : 0.78;
+            const lg = isUpper ? 0.46 : 0.60;
+            const lb = isUpper ? 0.44 : 0.57;
+            r = r * (1.0 - lw) + (r * lr) * lw;
+            g = g * (1.0 - lw) + (g * lg) * lw;
+            b = b * (1.0 - lw) + (b * lb) * lw;
+          }
+          // Defined mouth parting line (width 0.0052, pw = 0.64)
+          const partD = Math.abs(v - vMid) / 0.0052;
+          if (partD < 1.0) {
+            const pw = (1.0 - partD * partD) * 0.64 * (0.45 + 0.55 * taper);
+            r = r * (1.0 - pw) + (r * 0.34) * pw;
+            g = g * (1.0 - pw) + (g * 0.26) * pw;
+            b = b * (1.0 - pw) + (b * 0.25) * pw;
+          }
+          // Subtle under-lip mentolabial shadow
+          const subLipD = Math.hypot(du / 0.026, (v - 0.365) / 0.011);
+          if (subLipD < 1.0) {
+            const w = (1.0 - subLipD * subLipD) * 0.18;
+            r *= 1.0 - w; g *= 1.0 - w * 1.05; b *= 1.0 - w * 1.06;
+          }
+        }
+      }
+
+      const o = (flipRow + x) * 4;
+      data[o] = Math.max(0, Math.min(255, Math.round(r * 255)));
+      data[o + 1] = Math.max(0, Math.min(255, Math.round(g * 255)));
+      data[o + 2] = Math.max(0, Math.min(255, Math.round(b * 255)));
+      data[o + 3] = 255;
+    }
+  }
+
+  const map = new THREE.DataTexture(data, W, H, THREE.RGBAFormat);
+  map.wrapS = THREE.ClampToEdgeWrapping;
+  map.wrapT = THREE.ClampToEdgeWrapping;
+  map.magFilter = THREE.LinearFilter;
+  map.minFilter = THREE.LinearMipmapLinearFilter;
+  map.generateMipmaps = true;
+  map.flipY = false;
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 4;
+  map.needsUpdate = true;
+  return map;
+}
+
+/**
+ * Procedural 256x256 Anisotropic Hair-Strand Albedo + Normal DataTexture Pair.
+ * Albedo modulates cleanly around 0.85..1.00 (with subtle crown sheen) so per-instance hairPal tint multiplies richly.
+ * Fine vertical strand normal map gives crisp organic hair flow with zero UV seam.
+ */
+function createCrowdHairTextures() {
+  const W = 256, H = 256;
+  const albedoData = new Uint8Array(W * H * 4);
+  const normalData = new Uint8Array(W * H * 4);
+  const height = new Float32Array(W * H);
+
+  for (let y = 0; y < H; y++) {
+    const v = y / (H - 1); // 0 = hairline/nape, 1 = crown (flipY = false)
+    const rowOff = y * W;
+    // Subtle anisotropic crown sheen band across upper-mid hair curvature
+    const crownSheen = Math.exp(-Math.pow((v - 0.68) / 0.16, 2)) * 0.055;
+    for (let x = 0; x < W; x++) {
+      const u = x / W;
+      const wave = Math.sin(v * Math.PI * 2.0 + Math.sin(u * Math.PI * 6.0) * 0.8) * 0.012;
+      const uW = u + wave;
+      const colIdx = ((Math.floor(uW * W) % W) + W) % W;
+
+      // Strictly periodic harmonics around u in [0..1] for 100% seamless wrap around head
+      const clump = Math.sin(uW * Math.PI * 2.0 * 14.0 + Math.cos(v * Math.PI * 2.0) * 0.5);
+      const lock = Math.sin(uW * Math.PI * 2.0 * 34.0 + 1.3);
+      const fine = Math.sin(uW * Math.PI * 2.0 * 88.0 + Math.sin(uW * Math.PI * 2.0 * 18.0) * 1.6);
+      const fiber = crowdHash2(colIdx, 41) * 0.62 + crowdHash2(colIdx, (y >> 3) + 11) * 0.38;
+
+      const hVal = 0.5 + clump * 0.14 + lock * 0.10 + fine * 0.075 + fiber * 0.065;
+      height[rowOff + x] = hVal;
+
+      // Strand brightness variation around 0.85..1.00 + subtle crown sheen for crisp tinted hair
+      const lum = Math.max(0.84, Math.min(1.0, 0.925 + clump * 0.036 + lock * 0.026 + fine * 0.020 + fiber * 0.022 + crownSheen));
+      const bVal = Math.round(lum * 255);
+      const o = (rowOff + x) * 4;
+      albedoData[o] = bVal;
+      albedoData[o + 1] = bVal;
+      albedoData[o + 2] = bVal;
+      albedoData[o + 3] = 255;
+    }
+  }
+
+  // Tangent-space Sobel normal map directly in linear DataTexture (flipY = false: +y is +v)
+  const mx = W - 1, my = H - 1;
+  const strength = 1.65;
+  for (let y = 0; y < H; y++) {
+    const ym = ((y - 1) & my) * W;
+    const y0 = y * W;
+    const yp = ((y + 1) & my) * W;
+    for (let x = 0; x < W; x++) {
+      const xm = (x - 1) & mx;
+      const xp = (x + 1) & mx;
+      const gx = ((height[ym + xp] + 2 * height[y0 + xp] + height[yp + xp]) -
+                  (height[ym + xm] + 2 * height[y0 + xm] + height[yp + xm])) * strength;
+      const gy = ((height[yp + xm] + 2 * height[yp + x] + height[yp + xp]) -
+                  (height[ym + xm] + 2 * height[ym + x] + height[ym + xp])) * strength;
+      const nx = -gx, ny = -gy;
+      const inv = 1 / Math.hypot(nx, ny, 1);
+      const o = (y0 + x) * 4;
+      normalData[o] = Math.max(0, Math.min(255, Math.round((nx * inv * 0.5 + 0.5) * 255)));
+      normalData[o + 1] = Math.max(0, Math.min(255, Math.round((ny * inv * 0.5 + 0.5) * 255)));
+      normalData[o + 2] = Math.max(0, Math.min(255, Math.round((inv * 0.5 + 0.5) * 255)));
+      normalData[o + 3] = 255;
+    }
+  }
+
+  const map = new THREE.DataTexture(albedoData, W, H, THREE.RGBAFormat);
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.magFilter = THREE.LinearFilter;
+  map.minFilter = THREE.LinearMipmapLinearFilter;
+  map.generateMipmaps = true;
+  map.flipY = false;
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 4;
+  map.needsUpdate = true;
+
+  const normalMap = new THREE.DataTexture(normalData, W, H, THREE.RGBAFormat);
+  normalMap.wrapS = THREE.RepeatWrapping;
+  normalMap.wrapT = THREE.RepeatWrapping;
+  normalMap.magFilter = THREE.LinearFilter;
+  normalMap.minFilter = THREE.LinearMipmapLinearFilter;
+  normalMap.generateMipmaps = true;
+  normalMap.flipY = false;
+  normalMap.anisotropy = 4;
+  normalMap.needsUpdate = true;
+
+  return { map, normalMap };
+}
+
+/**
+ * Procedural 512x512 2x2 Motorsport Team Flag Texture Atlas (SRGBColorSpace).
+ * Q0 (0,0): Crisp B&W FIA Checkered Flag
+ * Q1 (1,0): Team Color Field + Crisp White Horizontal Band + Dark "APEX 27" Graphic (L->R trackside readable!)
+ * Q2 (0,1): Sleek 2-Stripe Motorsport Diagonal Racing Pennant (Team Color + Twin White/Dark Speed Stripes)
+ * Q3 (1,1): Team Field + Pinstriped Diagonal Racing Slash + Crisp White/Black Checkered Trailing Fly Edge
+ * RGB holds sRGB albedo; Alpha holds team-color tint weight (1=team color, 0=pure graphic).
+ */
+function createCrowdFlagTexture() {
+  const W = 512, H = 512, QW = 256, QH = 256;
+  const data = new Uint8Array(W * H * 4);
+
+  // Geometric italic vector strokes for centered, crisp "APEX 27" motorsport lettering in Q1
+  const apex27Glyphs = [
+    { u0: 0.125, w: 0.098, segs: [[0, 0, 0.5, 1], [0.5, 1, 1, 0], [0.22, 0.36, 0.78, 0.36]] }, // A
+    { u0: 0.248, w: 0.092, segs: [[0, 0, 0, 1], [0, 1, 0.76, 1], [0.76, 1, 0.96, 0.78], [0.96, 0.78, 0.76, 0.52], [0.76, 0.52, 0, 0.52]] }, // P
+    { u0: 0.365, w: 0.090, segs: [[0, 0, 0, 1], [0, 1, 0.94, 1], [0, 0.52, 0.78, 0.52], [0, 0, 0.94, 0]] }, // E
+    { u0: 0.478, w: 0.098, segs: [[0, 0, 1, 1], [0, 1, 1, 0]] }, // X
+    { u0: 0.640, w: 0.094, segs: [[0.06, 0.80, 0.32, 1], [0.32, 1, 0.78, 1], [0.78, 1, 0.96, 0.76], [0.96, 0.76, 0.02, 0], [0.02, 0, 0.98, 0]] }, // 2
+    { u0: 0.760, w: 0.094, segs: [[0, 1, 0.98, 1], [0.98, 1, 0.34, 0]] }, // 7
+  ];
+
+  for (let y = 0; y < H; y++) {
+    const qRow = y < QH ? 0 : 1; // 0 = bottom UV row (v in [0..0.5]), 1 = top UV row (v in [0.5..1])
+    const vf = (y - qRow * QH) / (QH - 1);
+    const rowOff = y * W;
+    for (let x = 0; x < W; x++) {
+      const qCol = x < QW ? 0 : 1;
+      const uf = (x - qCol * QW) / (QW - 1);
+      const q = qRow * 2 + qCol;
+
+      // Subtle ripstop nylon weave grid
+      const ripstop = ((x & 7) === 0 || (y & 7) === 0) ? -0.024 : 0.0;
+      const micro = (((x + y) & 1) === 0 ? 0.010 : -0.010) + ripstop;
+
+      let r = 0.95, g = 0.95, b = 0.95, tint = 1.0;
+
+      if (q === 0) {
+        // Q0: Crisp Black & White FIA Checkered Flag (8x5 checks, pure B&W)
+        const cx = Math.min(7, Math.floor(uf * 8));
+        const cy = Math.min(4, Math.floor(vf * 5));
+        const isWhite = ((cx + cy) & 1) === 0;
+        const base = isWhite ? 0.94 : 0.095;
+        r = base + micro; g = base + micro; b = (isWhite ? 0.95 : 0.11) + micro;
+        tint = 0.0;
+      } else if (q === 1) {
+        // Q1: Team Color Field + Crisp White Horizontal Band + Dark "APEX 27" Graphic (mirrored u so trackside reads L->R)
+        if (vf >= 0.27 && vf <= 0.73) {
+          r = 0.93 + micro; g = 0.94 + micro; b = 0.96 + micro;
+          tint = 0.0;
+          // Evaluate crisp forward-italic "APEX 27" lettering inside [0.36..0.64] using mUf = 1 - uf
+          const mUf = 1.0 - uf;
+          if (vf >= 0.33 && vf <= 0.67 && mUf >= 0.08 && mUf <= 0.90) {
+            const ly = (vf - 0.36) / 0.28;
+            let minD = 9.0;
+            for (let gi = 0; gi < apex27Glyphs.length; gi++) {
+              const gl = apex27Glyphs[gi];
+              const lx = (mUf - gl.u0) / gl.w - (ly - 0.5) * 0.16;
+              if (lx < -0.35 || lx > 1.35) continue;
+              const segs = gl.segs;
+              for (let si = 0; si < segs.length; si++) {
+                const s = segs[si];
+                const d = crowdSdSeg(lx, ly, s[0], s[1], s[2], s[3]);
+                if (d < minD) minD = d;
+              }
+            }
+            const ink = Math.max(0, Math.min(1, (0.125 - minD) / 0.045));
+            if (ink > 0) {
+              r = r * (1.0 - ink) + 0.09 * ink;
+              g = g * (1.0 - ink) + 0.11 * ink;
+              b = b * (1.0 - ink) + 0.15 * ink;
+            }
+          }
+        } else if ((vf >= 0.235 && vf < 0.27) || (vf > 0.73 && vf <= 0.765)) {
+          // Crisp dark racing pinstripes framing the white band
+          r = 0.11 + micro; g = 0.13 + micro; b = 0.17 + micro;
+          tint = 0.0;
+        } else {
+          r = 0.95 + micro; g = 0.95 + micro; b = 0.95 + micro;
+          tint = 1.0;
+        }
+      } else if (q === 2) {
+        // Q2: Sleek 2-Stripe Motorsport Diagonal Racing Pennant (team field + twin white/dark speed stripes)
+        if (uf < 0.045) {
+          // Crisp white hoist sleeve trim along flagpole
+          r = 0.93 + micro; g = 0.94 + micro; b = 0.96 + micro;
+          tint = 0.0;
+        } else {
+          const diag = (vf - 0.50) - (uf - 0.50) * 0.62;
+          if (diag >= 0.025 && diag <= 0.135) {
+            // Bold upper crisp white racing speed stripe
+            r = 0.94 + micro; g = 0.95 + micro; b = 0.97 + micro;
+            tint = 0.0;
+          } else if (diag >= -0.105 && diag <= -0.020) {
+            // Paired dark motorsport carbon speed stripe
+            r = 0.11 + micro; g = 0.13 + micro; b = 0.17 + micro;
+            tint = 0.0;
+          } else if (diag >= -0.125 && diag < -0.105) {
+            // Crisp lower white accent pinstripe
+            r = 0.93 + micro; g = 0.94 + micro; b = 0.96 + micro;
+            tint = 0.0;
+          } else {
+            r = 0.95 + micro; g = 0.95 + micro; b = 0.95 + micro;
+            tint = 1.0;
+          }
+        }
+      } else {
+        // Q3: Team Field + White-Pinstriped Diagonal Racing Slash + Crisp White/Black Checkered Trailing Fly Edge
+        if (uf >= 0.65) {
+          const cx = Math.min(2, Math.floor(((uf - 0.65) / 0.35) * 3));
+          const cy = Math.min(4, Math.floor(vf * 5));
+          const isWhite = ((cx + cy) & 1) === 0;
+          const base = isWhite ? 0.94 : 0.095;
+          r = base + micro; g = base + micro; b = (isWhite ? 0.95 : 0.11) + micro;
+          tint = 0.0;
+        } else if (uf < 0.055 || Math.abs(uf - 0.635) < 0.015) {
+          r = 0.93 + micro; g = 0.94 + micro; b = 0.96 + micro;
+          tint = 0.0;
+        } else {
+          const slashD = Math.abs((vf - 0.5) - (uf - 0.34) * 0.85);
+          if (slashD <= 0.036) {
+            r = 0.12 + micro; g = 0.14 + micro; b = 0.18 + micro;
+            tint = 0.0;
+          } else if (slashD < 0.056) {
+            // Crisp white racing pinstripes framing both sides of the diagonal slash
+            r = 0.93 + micro; g = 0.94 + micro; b = 0.96 + micro;
+            tint = 0.0;
+          } else {
+            r = 0.95 + micro; g = 0.95 + micro; b = 0.95 + micro;
+            tint = 1.0;
+          }
+        }
+      }
+
+      const o = (rowOff + x) * 4;
+      data[o] = Math.max(0, Math.min(255, Math.round(r * 255)));
+      data[o + 1] = Math.max(0, Math.min(255, Math.round(g * 255)));
+      data[o + 2] = Math.max(0, Math.min(255, Math.round(b * 255)));
+      data[o + 3] = Math.max(0, Math.min(255, Math.round(tint * 255)));
+    }
+  }
+
+  const map = new THREE.DataTexture(data, W, H, THREE.RGBAFormat);
+  map.wrapS = THREE.ClampToEdgeWrapping;
+  map.wrapT = THREE.ClampToEdgeWrapping;
+  map.magFilter = THREE.LinearFilter;
+  map.minFilter = THREE.LinearMipmapLinearFilter;
+  map.generateMipmaps = true;
+  map.flipY = false;
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 4;
+  map.needsUpdate = true;
+  return map;
+}
+
+/** Merge crowd sub-geometries preserving position, normal, uv, color, aAnim (vec4), and aPivot (vec3). */
+function mergeCrowdGeos(parts) {
+  const expanded = parts.map((p) => {
+    const src = p.geo;
+    const g = src.index ? src.toNonIndexed() : src;
+    if (!g.attributes.normal) g.computeVertexNormals();
+    return { g, src, anim: p.anim || null, pivot: p.pivot || null, color: p.color || null };
+  });
+  let totalVerts = 0;
+  for (const item of expanded) totalVerts += item.g.attributes.position.count;
+
+  const pos = new Float32Array(totalVerts * 3);
+  const nrm = new Float32Array(totalVerts * 3);
+  const uv = new Float32Array(totalVerts * 2);
+  const col = new Float32Array(totalVerts * 3);
+  const anim = new Float32Array(totalVerts * 4);
+  const pivot = new Float32Array(totalVerts * 3);
+
+  let off = 0;
+  for (const item of expanded) {
+    const { g } = item;
+    const count = g.attributes.position.count;
+    pos.set(g.attributes.position.array, off * 3);
+    nrm.set(g.attributes.normal.array, off * 3);
+
+    if (g.attributes.uv) {
+      uv.set(g.attributes.uv.array, off * 2);
+    } else {
+      for (let i = 0; i < count; i++) {
+        uv[(off + i) * 2] = 0.5;
+        uv[(off + i) * 2 + 1] = 0.5;
+      }
+    }
+
+    if (g.attributes.color) {
+      col.set(g.attributes.color.array, off * 3);
+    } else {
+      const c = item.color || [1, 1, 1];
+      for (let i = 0; i < count; i++) {
+        col[(off + i) * 3] = c[0];
+        col[(off + i) * 3 + 1] = c[1];
+        col[(off + i) * 3 + 2] = c[2];
+      }
+    }
+
+    if (g.attributes.aAnim) {
+      anim.set(g.attributes.aAnim.array, off * 4);
+    } else {
+      const a = item.anim || [0, 0, 0, 0];
+      for (let i = 0; i < count; i++) {
+        anim[(off + i) * 4] = a[0];
+        anim[(off + i) * 4 + 1] = a[1];
+        anim[(off + i) * 4 + 2] = a[2];
+        anim[(off + i) * 4 + 3] = a[3];
+      }
+    }
+
+    if (g.attributes.aPivot) {
+      pivot.set(g.attributes.aPivot.array, off * 3);
+    } else {
+      const pv = item.pivot || [0, 0, 0];
+      for (let i = 0; i < count; i++) {
+        pivot[(off + i) * 3] = pv[0];
+        pivot[(off + i) * 3 + 1] = pv[1];
+        pivot[(off + i) * 3 + 2] = pv[2];
+      }
+    }
+
+    off += count;
+    if (g !== item.src) g.dispose();
+    item.src.dispose();
+  }
+
+  const out = new THREE.BufferGeometry();
+  out.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  out.setAttribute("normal", new THREE.BufferAttribute(nrm, 3));
+  out.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+  out.setAttribute("color", new THREE.BufferAttribute(col, 3));
+  out.setAttribute("aAnim", new THREE.BufferAttribute(anim, 4));
+  out.setAttribute("aPivot", new THREE.BufferAttribute(pivot, 3));
+  out.computeBoundingSphere();
+  return out;
+}
+
+/** Smooth anatomically lofted ring surface with stitched seam normals, UVs, vertex AO, and joint attributes. */
+function buildCrowdLoftGeo(rings, segs = 12, capBot = true, capTop = true, colorFn = null, animFn = null, pivot = [0, 0, 0]) {
+  const rCount = rings.length;
+  const cols = segs + 1;
+  const sideVerts = rCount * cols;
+  const extraVerts = (capBot ? 1 : 0) + (capTop ? 1 : 0);
+  const total = sideVerts + extraVerts;
+
+  const pos = new Float32Array(total * 3);
+  const uv = new Float32Array(total * 2);
+  const col = new Float32Array(total * 3);
+  const anim = new Float32Array(total * 4);
+  const piv = new Float32Array(total * 3);
+
+  for (let r = 0; r < rCount; r++) {
+    const rg = rings[r];
+    const cx = rg.cx ?? 0;
+    const cz = rg.cz ?? 0;
+    const vCoord = rg.v ?? (r / Math.max(1, rCount - 1));
+    const frontBulge = rg.front ?? 0;
+    const backBulge = rg.back ?? 0;
+    for (let s = 0; s <= segs; s++) {
+      const idx = r * cols + s;
+      const u = s / segs;
+      const th = u * Math.PI * 2;
+      const cosT = Math.cos(th);
+      const sinT = Math.sin(th); // sinT > 0 is -Z (front toward track), sinT < 0 is +Z (back)
+      const zScale = rg.rz + (sinT > 0 ? frontBulge * sinT : backBulge * (-sinT));
+      const x = cx + rg.rx * cosT;
+      const z = cz - zScale * sinT;
+      const y = rg.y + (rg.yFront ? rg.yFront * sinT : 0);
+
+      pos[idx * 3] = x;
+      pos[idx * 3 + 1] = y;
+      pos[idx * 3 + 2] = z;
+      uv[idx * 2] = u;
+      uv[idx * 2 + 1] = vCoord;
+
+      const c = colorFn ? colorFn(r, vCoord, th, sinT, cosT, x, y, z) : (rg.color || [1, 1, 1]);
+      col[idx * 3] = c[0];
+      col[idx * 3 + 1] = c[1];
+      col[idx * 3 + 2] = c[2];
+
+      const a = animFn ? animFn(r, vCoord, th, x, y, z) : [0, 0, 0, 0];
+      anim[idx * 4] = a[0];
+      anim[idx * 4 + 1] = a[1];
+      anim[idx * 4 + 2] = a[2];
+      anim[idx * 4 + 3] = a[3];
+
+      piv[idx * 3] = pivot[0];
+      piv[idx * 3 + 1] = pivot[1];
+      piv[idx * 3 + 2] = pivot[2];
+    }
+  }
+
+  const indices = [];
+  for (let r = 0; r < rCount - 1; r++) {
+    for (let s = 0; s < segs; s++) {
+      const a = r * cols + s;
+      const b = a + 1;
+      const c = (r + 1) * cols + s;
+      const d = c + 1;
+      indices.push(a, b, d, a, d, c);
+    }
+  }
+
+  let capIdx = sideVerts;
+  if (capBot) {
+    const r0 = rings[0];
+    const c = colorFn ? colorFn(0, r0.v ?? 0, 0, 0, 0, r0.cx ?? 0, r0.y, r0.cz ?? 0) : (r0.color || [0.85, 0.85, 0.85]);
+    const a = animFn ? animFn(0, r0.v ?? 0, 0, r0.cx ?? 0, r0.y, r0.cz ?? 0) : [0, 0, 0, 0];
+    pos[capIdx * 3] = r0.cx ?? 0; pos[capIdx * 3 + 1] = r0.y; pos[capIdx * 3 + 2] = r0.cz ?? 0;
+    uv[capIdx * 2] = 0.5; uv[capIdx * 2 + 1] = r0.v ?? 0;
+    col[capIdx * 3] = c[0]; col[capIdx * 3 + 1] = c[1]; col[capIdx * 3 + 2] = c[2];
+    anim[capIdx * 4] = a[0]; anim[capIdx * 4 + 1] = a[1]; anim[capIdx * 4 + 2] = a[2]; anim[capIdx * 4 + 3] = a[3];
+    piv[capIdx * 3] = pivot[0]; piv[capIdx * 3 + 1] = pivot[1]; piv[capIdx * 3 + 2] = pivot[2];
+    for (let s = 0; s < segs; s++) indices.push(capIdx, s + 1, s);
+    capIdx++;
+  }
+  if (capTop) {
+    const rL = rings[rCount - 1];
+    const base = (rCount - 1) * cols;
+    const c = colorFn ? colorFn(rCount - 1, rL.v ?? 1, 0, 0, 0, rL.cx ?? 0, rL.y, rL.cz ?? 0) : (rL.color || [1, 1, 1]);
+    const a = animFn ? animFn(rCount - 1, rL.v ?? 1, 0, rL.cx ?? 0, rL.y, rL.cz ?? 0) : [0, 0, 0, 0];
+    pos[capIdx * 3] = rL.cx ?? 0; pos[capIdx * 3 + 1] = rL.y; pos[capIdx * 3 + 2] = rL.cz ?? 0;
+    uv[capIdx * 2] = 0.5; uv[capIdx * 2 + 1] = rL.v ?? 1;
+    col[capIdx * 3] = c[0]; col[capIdx * 3 + 1] = c[1]; col[capIdx * 3 + 2] = c[2];
+    anim[capIdx * 4] = a[0]; anim[capIdx * 4 + 1] = a[1]; anim[capIdx * 4 + 2] = a[2]; anim[capIdx * 4 + 3] = a[3];
+    piv[capIdx * 3] = pivot[0]; piv[capIdx * 3 + 1] = pivot[1]; piv[capIdx * 3 + 2] = pivot[2];
+    for (let s = 0; s < segs; s++) indices.push(capIdx, base + s, base + s + 1);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+  geo.setAttribute("color", new THREE.BufferAttribute(col, 3));
+  geo.setAttribute("aAnim", new THREE.BufferAttribute(anim, 4));
+  geo.setAttribute("aPivot", new THREE.BufferAttribute(piv, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+
+  // Stitch seam normals at s=0 and s=segs for 100% smooth cylindrical shading
+  const nArr = geo.attributes.normal.array;
+  for (let r = 0; r < rCount; r++) {
+    const i0 = (r * cols) * 3;
+    const i1 = (r * cols + segs) * 3;
+    let nx = nArr[i0] + nArr[i1];
+    let ny = nArr[i0 + 1] + nArr[i1 + 1];
+    let nz = nArr[i0 + 2] + nArr[i1 + 2];
+    const len = Math.hypot(nx, ny, nz) || 1;
+    nx /= len; ny /= len; nz /= len;
+    nArr[i0] = nArr[i1] = nx;
+    nArr[i0 + 1] = nArr[i1 + 1] = ny;
+    nArr[i0 + 2] = nArr[i1 + 2] = nz;
+  }
+  return geo;
+}
+
+/** Smooth Bishop-frame swept articulated limb with rounded hemispherical caps (zero open-ended pipes). */
+function buildCrowdLimbGeo(pts, radii, segs = 8, capStart = true, capEnd = true, colorFn = null, animFn = null, pivot = [0, 0, 0]) {
+  const rawPts = pts.map((p) => new THREE.Vector3(p[0], p[1], p[2]));
+  const stations = [];
+  const stRadii = [];
+  const stFracs = [];
+
+  if (capStart && rawPts.length >= 2) {
+    const dir0 = rawPts[1].clone().sub(rawPts[0]).normalize();
+    const r0 = radii[0];
+    stations.push(rawPts[0].clone().addScaledVector(dir0, -r0 * 0.45));
+    stRadii.push(r0 * 0.52);
+    stFracs.push(0);
+  }
+  for (let i = 0; i < rawPts.length; i++) {
+    stations.push(rawPts[i]);
+    stRadii.push(radii[i]);
+    stFracs.push(i / Math.max(1, rawPts.length - 1));
+  }
+  if (capEnd && rawPts.length >= 2) {
+    const nL = rawPts.length - 1;
+    const dirL = rawPts[nL].clone().sub(rawPts[nL - 1]).normalize();
+    const rL = radii[nL];
+    stations.push(rawPts[nL].clone().addScaledVector(dirL, rL * 0.45));
+    stRadii.push(rL * 0.52);
+    stFracs.push(1);
+  }
+
+  const m = stations.length;
+  const cols = segs + 1;
+  const tangents = [];
+  for (let i = 0; i < m; i++) {
+    const t = new THREE.Vector3();
+    if (i === 0) t.subVectors(stations[1], stations[0]);
+    else if (i === m - 1) t.subVectors(stations[m - 1], stations[m - 2]);
+    else t.subVectors(stations[i + 1], stations[i - 1]);
+    if (t.lengthSq() < 1e-10) t.set(0, 1, 0);
+    tangents.push(t.normalize());
+  }
+
+  // Parallel-transport (Bishop) orthonormal cross-section frames (N x B = T)
+  const normals = [];
+  const binormals = [];
+  const ref = Math.abs(tangents[0].y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0);
+  const n0 = new THREE.Vector3().crossVectors(ref, tangents[0]).normalize();
+  const b0 = new THREE.Vector3().crossVectors(tangents[0], n0).normalize();
+  normals.push(n0);
+  binormals.push(b0);
+  const qRot = new THREE.Quaternion();
+  for (let i = 1; i < m; i++) {
+    qRot.setFromUnitVectors(tangents[i - 1], tangents[i]);
+    const ni = normals[i - 1].clone().applyQuaternion(qRot);
+    ni.addScaledVector(tangents[i], -ni.dot(tangents[i])).normalize();
+    const bi = new THREE.Vector3().crossVectors(tangents[i], ni).normalize();
+    normals.push(ni);
+    binormals.push(bi);
+  }
+
+  const sideVerts = m * cols;
+  const total = sideVerts + (capStart ? 1 : 0) + (capEnd ? 1 : 0);
+  const pos = new Float32Array(total * 3);
+  const uv = new Float32Array(total * 2);
+  const col = new Float32Array(total * 3);
+  const anim = new Float32Array(total * 4);
+  const piv = new Float32Array(total * 3);
+
+  for (let i = 0; i < m; i++) {
+    const cP = stations[i];
+    const rad = stRadii[i];
+    const frac = stFracs[i];
+    const N = normals[i];
+    const B = binormals[i];
+    for (let s = 0; s <= segs; s++) {
+      const idx = i * cols + s;
+      const u = s / segs;
+      const th = u * Math.PI * 2;
+      const cosT = Math.cos(th), sinT = Math.sin(th);
+      const vx = cP.x + rad * (cosT * N.x + sinT * B.x);
+      const vy = cP.y + rad * (cosT * N.y + sinT * B.y);
+      const vz = cP.z + rad * (cosT * N.z + sinT * B.z);
+      pos[idx * 3] = vx; pos[idx * 3 + 1] = vy; pos[idx * 3 + 2] = vz;
+      uv[idx * 2] = u; uv[idx * 2 + 1] = 0.25 + frac * 0.55;
+
+      const c = colorFn ? colorFn(frac, th, vx, vy, vz) : [0.96, 0.96, 0.96];
+      col[idx * 3] = c[0]; col[idx * 3 + 1] = c[1]; col[idx * 3 + 2] = c[2];
+
+      const a = animFn ? animFn(frac, vx, vy, vz) : [0, 0, 0, 0];
+      anim[idx * 4] = a[0]; anim[idx * 4 + 1] = a[1]; anim[idx * 4 + 2] = a[2]; anim[idx * 4 + 3] = a[3];
+
+      piv[idx * 3] = pivot[0]; piv[idx * 3 + 1] = pivot[1]; piv[idx * 3 + 2] = pivot[2];
+    }
+  }
+
+  const indices = [];
+  for (let i = 0; i < m - 1; i++) {
+    for (let s = 0; s < segs; s++) {
+      const a = i * cols + s;
+      const b = a + 1;
+      const c = (i + 1) * cols + s;
+      const d = c + 1;
+      indices.push(a, b, d, a, d, c);
+    }
+  }
+
+  let capIdx = sideVerts;
+  if (capStart) {
+    const p0 = stations[0];
+    const c = colorFn ? colorFn(0, 0, p0.x, p0.y, p0.z) : [0.92, 0.92, 0.92];
+    const a = animFn ? animFn(0, p0.x, p0.y, p0.z) : [0, 0, 0, 0];
+    pos[capIdx * 3] = p0.x; pos[capIdx * 3 + 1] = p0.y; pos[capIdx * 3 + 2] = p0.z;
+    uv[capIdx * 2] = 0.5; uv[capIdx * 2 + 1] = 0.25;
+    col[capIdx * 3] = c[0]; col[capIdx * 3 + 1] = c[1]; col[capIdx * 3 + 2] = c[2];
+    anim[capIdx * 4] = a[0]; anim[capIdx * 4 + 1] = a[1]; anim[capIdx * 4 + 2] = a[2]; anim[capIdx * 4 + 3] = a[3];
+    piv[capIdx * 3] = pivot[0]; piv[capIdx * 3 + 1] = pivot[1]; piv[capIdx * 3 + 2] = pivot[2];
+    for (let s = 0; s < segs; s++) indices.push(capIdx, s + 1, s);
+    capIdx++;
+  }
+  if (capEnd) {
+    const pL = stations[m - 1];
+    const base = (m - 1) * cols;
+    const c = colorFn ? colorFn(1, 0, pL.x, pL.y, pL.z) : [0.92, 0.92, 0.92];
+    const a = animFn ? animFn(1, pL.x, pL.y, pL.z) : [0, 0, 0, 0];
+    pos[capIdx * 3] = pL.x; pos[capIdx * 3 + 1] = pL.y; pos[capIdx * 3 + 2] = pL.z;
+    uv[capIdx * 2] = 0.5; uv[capIdx * 2 + 1] = 0.80;
+    col[capIdx * 3] = c[0]; col[capIdx * 3 + 1] = c[1]; col[capIdx * 3 + 2] = c[2];
+    anim[capIdx * 4] = a[0]; anim[capIdx * 4 + 1] = a[1]; anim[capIdx * 4 + 2] = a[2]; anim[capIdx * 4 + 3] = a[3];
+    piv[capIdx * 3] = pivot[0]; piv[capIdx * 3 + 1] = pivot[1]; piv[capIdx * 3 + 2] = pivot[2];
+    for (let s = 0; s < segs; s++) indices.push(capIdx, base + s, base + s + 1);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+  geo.setAttribute("color", new THREE.BufferAttribute(col, 3));
+  geo.setAttribute("aAnim", new THREE.BufferAttribute(anim, 4));
+  geo.setAttribute("aPivot", new THREE.BufferAttribute(piv, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+
+  const nArr = geo.attributes.normal.array;
+  for (let i = 0; i < m; i++) {
+    const i0 = (i * cols) * 3;
+    const i1 = (i * cols + segs) * 3;
+    let nx = nArr[i0] + nArr[i1];
+    let ny = nArr[i0 + 1] + nArr[i1 + 1];
+    let nz = nArr[i0 + 2] + nArr[i1 + 2];
+    const len = Math.hypot(nx, ny, nz) || 1;
+    nx /= len; ny /= len; nz /= len;
+    nArr[i0] = nArr[i1] = nx;
+    nArr[i0 + 1] = nArr[i1 + 1] = ny;
+    nArr[i0 + 2] = nArr[i1 + 2] = nz;
+  }
+  return geo;
+}
+
+/** Sculpted sneaker resting flat on y = 0 concrete tier deck. */
+function buildCrowdSneakerGeo(cx, cz, yaw = 0) {
+  const geo = buildCrowdLoftGeo([
+    { y: 0.000, rx: 0.052, rz: 0.125, cx: 0, cz: -0.020, color: [0.24, 0.25, 0.28] },
+    { y: 0.028, rx: 0.055, rz: 0.128, cx: 0, cz: -0.020, color: [0.36, 0.37, 0.40] },
+    { y: 0.088, rx: 0.044, rz: 0.062, cx: 0, cz: 0.028, color: [0.26, 0.28, 0.32] },
+  ], 6, true, true, null, () => [0, 0, 0, -1]);
+  if (yaw) geo.rotateY(yaw);
+  geo.translate(cx, 0, cz);
+  return geo;
+}
+
+/** Sculpted rounded human hand/fist oriented along forearm direction. */
+function buildCrowdHandGeo(pos, dir, anim, pivot, isFist = false) {
+  const len = isFist ? 0.068 : 0.088;
+  const rx = isFist ? 0.036 : 0.032;
+  const rz = isFist ? 0.034 : 0.019;
+  const g = new THREE.SphereGeometry(1, 6, 4);
+  g.scale(rx, len * 0.52, rz);
+  const d = new THREE.Vector3(dir[0], dir[1], dir[2]).normalize();
+  const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), d);
+  g.applyQuaternion(q);
+  g.translate(pos[0] + d.x * len * 0.32, pos[1] + d.y * len * 0.32, pos[2] + d.z * len * 0.32);
+  // Lock UVs to clean unmarked neutral-skin patch so facial features never appear on hands
+  remapGeoUvToPatch(g, 0.68, 0.88, 0.08, 0.22);
+  return { geo: g, anim, pivot, color: [0.94, 0.90, 0.88] };
+}
+
+/** Contoured molded stadium bucket seat + reclined ergonomic backrest + dark structural mounting brackets. */
+function buildCrowdSeatGeo() {
+  const parts = [];
+  // Structural dark steel mounting stanchions & cross-bar bolted cleanly to tier deck (y=0)
+  for (const s of [-1, 1]) {
+    const leg = new THREE.BoxGeometry(0.044, 0.39, 0.072);
+    leg.translate(s * 0.19, 0.195, 0.09);
+    parts.push({ geo: leg, color: [0.22, 0.24, 0.27] });
+
+    const armGusset = new THREE.BoxGeometry(0.032, 0.19, 0.25);
+    armGusset.rotateX(0.14);
+    armGusset.translate(s * 0.235, 0.48, 0.02);
+    parts.push({ geo: armGusset, color: [0.25, 0.27, 0.30] });
+  }
+  const rail = new THREE.BoxGeometry(0.42, 0.045, 0.055);
+  rail.translate(0, 0.365, 0.08);
+  parts.push({ geo: rail, color: [0.20, 0.22, 0.25] });
+
+  // Contoured molded bucket seat pan with raised side bolsters & waterfall front edge
+  const pan = new THREE.BoxGeometry(0.46, 0.058, 0.37, 2, 1, 2);
+  const pPos = pan.attributes.position;
+  const pCol = new Float32Array(pPos.count * 3);
+  for (let i = 0; i < pPos.count; i++) {
+    const x = pPos.getX(i), y = pPos.getY(i), z = pPos.getZ(i);
+    const nx = Math.abs(x) / 0.23;
+    const bolsterY = nx * nx * 0.030;
+    const frontDrop = z < -0.11 ? (z + 0.11) * 0.28 : 0;
+    pPos.setY(i, y + bolsterY + frontDrop);
+    const shade = y < 0 ? 0.68 : (0.90 + 0.10 * nx);
+    pCol[i * 3] = shade; pCol[i * 3 + 1] = shade; pCol[i * 3 + 2] = shade;
+  }
+  pan.setAttribute("color", new THREE.BufferAttribute(pCol, 3));
+  pan.translate(0, 0.415, -0.025);
+  pan.computeVertexNormals();
+  parts.push({ geo: pan });
+
+  // Contoured concave reclined ergonomic backrest
+  const back = new THREE.BoxGeometry(0.45, 0.44, 0.052, 3, 2, 1);
+  const bPos = back.attributes.position;
+  const bCol = new Float32Array(bPos.count * 3);
+  for (let i = 0; i < bPos.count; i++) {
+    const x = bPos.getX(i), y = bPos.getY(i), z = bPos.getZ(i);
+    const nx = Math.abs(x) / 0.225;
+    const ny = (y + 0.22) / 0.44;
+    // Slight concave wrap forward at side bolsters + tapered rounded upper shoulders
+    const wrapZ = -nx * nx * 0.048;
+    const topTaper = ny > 0.72 ? 1.0 - (ny - 0.72) * 0.38 : 1.0;
+    bPos.setX(i, x * topTaper);
+    bPos.setZ(i, z + wrapZ);
+    const shade = (z > 0 ? 0.78 : 0.94) * (0.86 + 0.16 * ny);
+    bCol[i * 3] = shade; bCol[i * 3 + 1] = shade; bCol[i * 3 + 2] = shade;
+  }
+  back.setAttribute("color", new THREE.BufferAttribute(bCol, 3));
+  back.rotateX(0.18);
+  back.translate(0, 0.64, 0.175);
+  back.computeVertexNormals();
+  parts.push({ geo: back });
+
+  return mergeCrowdGeos(parts);
+}
+
+/** Sculpted seated and standing lower bodies (pelvis, contoured thighs/knees/calves, and sneakers on deck). */
+function buildCrowdLowerBodyGeos() {
+  const lowerAnim = () => [0, 0, 0, -1];
+
+  // Seated lower body (thighs resting naturally on bucket seat pan, top pelvis tapered cleanly inside shirt hem + belt)
+  const seatedParts = [];
+  seatedParts.push({
+    geo: buildCrowdLoftGeo([
+      { y: 0.43, rx: 0.160, rz: 0.104, cz: 0.002, color: [0.76, 0.76, 0.78] },
+      { y: 0.50, rx: 0.166, rz: 0.108, cz: 0.002, color: [0.92, 0.92, 0.94] },
+      { y: 0.535, rx: 0.158, rz: 0.102, cz: 0.004, color: [0.24, 0.24, 0.26] }, // dark leather belt band
+      { y: 0.56, rx: 0.152, rz: 0.098, cz: 0.004, color: [0.22, 0.22, 0.24] },  // tapered cleanly inside torso hem
+    ], 8, true, true, null, lowerAnim),
+  });
+  for (const s of [-1, 1]) {
+    seatedParts.push({
+      geo: buildCrowdLimbGeo(
+        [
+          [s * 0.092, 0.492, -0.015],
+          [s * 0.106, 0.488, -0.185],
+          [s * 0.112, 0.460, -0.335],
+          [s * 0.114, 0.275, -0.355],
+          [s * 0.114, 0.088, -0.358],
+        ],
+        [0.084, 0.076, 0.064, 0.056, 0.044],
+        7, true, false,
+        (f, _th, _x, y) => {
+          const ao = 0.78 + 0.22 * Math.min(1, y / 0.52);
+          return [ao, ao, ao * 1.01];
+        },
+        lowerAnim,
+      ),
+    });
+    seatedParts.push({ geo: buildCrowdSneakerGeo(s * 0.114, -0.388, s * -0.06) });
+  }
+
+  // Standing lower body (athletic staggered stance, top pelvis tapered cleanly inside flared shirt hem + belt band)
+  const standParts = [];
+  standParts.push({
+    geo: buildCrowdLoftGeo([
+      { y: 0.78, rx: 0.156, rz: 0.102, cz: 0.005, color: [0.82, 0.82, 0.84] },
+      { y: 0.84, rx: 0.164, rz: 0.106, cz: 0.006, color: [0.94, 0.94, 0.96] },
+      { y: 0.88, rx: 0.158, rz: 0.102, cz: 0.006, color: [0.24, 0.24, 0.26] }, // dark leather belt band
+      { y: 0.91, rx: 0.152, rz: 0.098, cz: 0.006, color: [0.22, 0.22, 0.24] }, // tapered cleanly inside torso hem
+    ], 8, true, true, null, lowerAnim),
+  });
+  for (const s of [-1, 1]) {
+    const zOff = s === -1 ? -0.025 : 0.025;
+    standParts.push({
+      geo: buildCrowdLimbGeo(
+        [
+          [s * 0.084, 0.825, 0.004 + zOff * 0.3],
+          [s * 0.091, 0.645, -0.012 + zOff * 0.6],
+          [s * 0.098, 0.460, -0.026 + zOff * 0.8],
+          [s * 0.100, 0.265, 0.008 + zOff],
+          [s * 0.102, 0.088, 0.016 + zOff],
+        ],
+        [0.092, 0.078, 0.060, 0.056, 0.044],
+        7, true, false,
+        (_f, _th, x, y, z) => {
+          const baseAo = 0.77 + 0.23 * Math.min(1, y / 0.88);
+          // Subtle inner-thigh/inseam ambient occlusion + natural knee-crease shading
+          const inseam = Math.max(0, Math.min(1, (0.096 - x * s) / 0.088));
+          const inseamAo = 1.0 - inseam * (0.08 + 0.10 * Math.min(1, Math.max(0, (y - 0.25) / 0.55)));
+          const kneeBand = Math.exp(-Math.pow((y - 0.46) / 0.095, 2));
+          const kneeShade = 1.0 + kneeBand * (z < -0.02 ? 0.045 : -0.085);
+          const ao = Math.max(0.62, Math.min(1.02, baseAo * inseamAo * kneeShade));
+          return [ao, ao, ao * 1.01];
+        },
+        lowerAnim,
+      ),
+    });
+    standParts.push({ geo: buildCrowdSneakerGeo(s * 0.102, -0.018 + zOff, s * -0.10) });
+  }
+
+  return {
+    seated: mergeCrowdGeos(seatedParts),
+    standing: mergeCrowdGeos(standParts),
+  };
+}
+
+/** Sculpted 11-ring anatomical upper torso (flared hem -> waist -> chest -> sloped deltoids/trapezius -> collar). */
+function buildCrowdTorsoGeo(motionType) {
+  const animFn = () => [0, 0, 0, motionType];
+  return buildCrowdLoftGeo([
+    { y: 0.500, rx: 0.188, rz: 0.124, cz: 0.006, v: 0.00 },                           // 0: flared hem outside pelvis
+    { y: 0.542, rx: 0.183, rz: 0.120, cz: 0.005, v: 0.08 },                           // 1: lower hip ease
+    { y: 0.585, rx: 0.178, rz: 0.117, cz: 0.004, v: 0.16 },                           // 2: waist outside belt
+    { y: 0.655, rx: 0.174, rz: 0.114, cz: 0.002, front: 0.006, v: 0.29 },             // 3: natural waist taper
+    { y: 0.735, rx: 0.188, rz: 0.120, cz: 0.000, front: 0.011, back: 0.004, v: 0.44 },// 4: lower ribcage
+    { y: 0.815, rx: 0.205, rz: 0.124, cz: -0.003, front: 0.015, back: 0.007, v: 0.58 },// 5: mid chest
+    { y: 0.890, rx: 0.218, rz: 0.122, cz: -0.004, front: 0.014, back: 0.008, v: 0.72 },// 6: upper chest / lats
+    { y: 0.955, rx: 0.218, rz: 0.112, cz: -0.001, front: 0.007, back: 0.005, v: 0.83 },// 7: deltoid peak
+    { y: 0.995, rx: 0.186, rz: 0.100, cz: 0.000, front: 0.003, v: 0.90 },             // 8: sloped outer trapezius
+    { y: 1.032, rx: 0.132, rz: 0.084, cz: 0.001, v: 0.96 },                           // 9: upper trapezius / shoulder slope
+    { y: 1.058, rx: 0.072, rz: 0.066, cz: 0.000, v: 1.00 },                           // 10: neckline collar rim
+  ], 12, true, true, (r, v, _th, sinT) => {
+    const ao = 0.87 + 0.12 * Math.min(1, v * 1.12) + (sinT > 0 ? 0.025 : -0.020);
+    return [ao, ao, ao];
+  }, animFn);
+}
+
+/** Sculpted anatomical head, tapered neck, smooth rounded nasal bridge & ears (zero D20 facets!). */
+function buildCrowdHeadNeckParts(motionType) {
+  const neckPivot = [0, 1.045, 0];
+  const headAnim = [0, 0, 1, motionType];
+  const parts = [];
+
+  // Continuous smooth 12-segment tapered neck + oval human skull (s=3 => u=0.25 exact front center -Z!)
+  parts.push({
+    geo: buildCrowdLoftGeo([
+      { y: 1.022, rx: 0.063, rz: 0.060, cz: 0.004, v: 0.00 },
+      { y: 1.095, rx: 0.056, rz: 0.056, cz: -0.004, v: 0.18 },
+      { y: 1.128, rx: 0.058, rz: 0.068, cz: -0.016, front: 0.016, v: 0.30 }, // chin & jaw
+      { y: 1.168, rx: 0.072, rz: 0.084, cz: -0.016, front: 0.012, v: 0.45 }, // lower cheeks
+      { y: 1.215, rx: 0.078, rz: 0.092, cz: -0.014, front: 0.008, v: 0.62 }, // brow / cheekbones
+      { y: 1.268, rx: 0.078, rz: 0.094, cz: -0.008, back: 0.008, v: 0.78 }, // forehead / occiput
+      { y: 1.312, rx: 0.062, rz: 0.076, cz: -0.004, v: 0.91 },               // upper cranium
+      { y: 1.336, rx: 0.030, rz: 0.036, cz: -0.002, v: 1.00 },               // crown
+    ], 12, true, true, (r, _v, _th, sinT) => {
+      // Restrained natural head shading (facial detail is painted cleanly on createCrowdFaceTexture)
+      let s = 0.97;
+      if (r <= 1) s = 0.86;                                 // neck under-chin shadow
+      else if (r === 2 && sinT > 0.2) s = 0.94;             // chin
+      else if (sinT < -0.3 && r >= 3) s = 0.88;             // nape/back shadow
+      return [s, s * 0.99, s * 0.985];
+    }, (r) => [0, 0, r === 0 ? 0.25 : 1.0, motionType], neckPivot),
+  });
+
+  // Smooth natural low-profile rounded nasal bridge (zero Pinocchio cone!)
+  const nose = new THREE.SphereGeometry(1, 7, 5);
+  nose.scale(0.012, 0.021, 0.015);
+  nose.rotateX(-0.22);
+  nose.translate(0, 1.202, -0.104);
+  remapGeoUvToPatch(nose, 0.68, 0.88, 0.08, 0.22);
+  parts.push({ geo: nose, anim: headAnim, pivot: neckPivot, color: [0.98, 0.96, 0.94] });
+
+  // Sculpted ears at left & right temples (UVs mapped cleanly to neutral skin patch)
+  for (const s of [-1, 1]) {
+    const ear = new THREE.SphereGeometry(0.022, 5, 4);
+    ear.scale(0.48, 1.15, 0.72);
+    ear.translate(s * 0.080, 1.208, -0.006);
+    remapGeoUvToPatch(ear, 0.68, 0.88, 0.08, 0.22);
+    parts.push({ geo: ear, anim: headAnim, pivot: neckPivot, color: [0.91, 0.88, 0.86] });
+  }
+
+  return parts;
+}
+
+/** Build all 6 authentic motorsport upper-body pose geometries (paired shirtGeo + skinGeo). */
+function buildCrowdPoseGeos() {
+  const poses = [];
+
+  const addArm = (shirtParts, skinParts, pts, radii, side, motionType, pivot, shortSleeve, elbowBlend, isFist) => {
+    const isLeft = side < 0;
+    const armAnim = (frac) => {
+      const w = elbowBlend ? THREE.MathUtils.smoothstep(frac, 0.49, 0.62) : 1.0;
+      return [isLeft ? w : 0, isLeft ? 0 : w, 0, motionType];
+    };
+    const sleeveAnim = (frac) => {
+      if (elbowBlend) return [0, 0, 0, motionType];
+      const w = THREE.MathUtils.smoothstep(frac, 0.0, 0.18);
+      return [isLeft ? w : 0, isLeft ? 0 : w, 0, motionType];
+    };
+
+    if (shortSleeve) {
+      // Short-sleeve team jersey: flared sleeve hem + bare arm starting 2.5+ cm UP inside sleeve (0.55 along sh->el)
+      const sh = pts[0], el = pts[1], wr = pts[2];
+      const lerpPt = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+      const cuffPt = lerpPt(sh, el, 0.68);
+      const sleeveGeo = buildCrowdLimbGeo([sh, cuffPt], [radii[0], radii[0] * 0.93], 7, true, false, null, sleeveAnim, pivot);
+      // Map sleeve UVs to clean back-fabric cloth region so front chest zippers/badges/plackets never appear on arms
+      remapGeoUvToPatch(sleeveGeo, 0.58, 0.92, 0.18, 0.72);
+      shirtParts.push({ geo: sleeveGeo });
+
+      const bareStart = lerpPt(sh, el, 0.55);
+      const midUpper = lerpPt(sh, el, 0.78);
+      const midFore = lerpPt(el, wr, 0.30);
+      // 5 stations place elbow cleanly at f = 0.50: upper arm (f<=0.49) stays 100% rigid (w=0), forearm rotates cleanly!
+      const bareArmGeo = buildCrowdLimbGeo(
+        [bareStart, midUpper, el, midFore, wr],
+        [radii[0] * 0.76, radii[0] * 0.78, radii[1], radii[1] * 0.92 + radii[2] * 0.08, radii[2]],
+        7, false, false,
+        (f) => { const s = 0.88 + 0.10 * f; return [s, s * 0.985, s * 0.97]; },
+        (f) => {
+          if (elbowBlend) {
+            const w = THREE.MathUtils.smoothstep(f, 0.49, 0.62);
+            return [isLeft ? w : 0, isLeft ? 0 : w, 0, motionType];
+          }
+          return [isLeft ? 1 : 0, isLeft ? 0 : 1, 0, motionType];
+        },
+        pivot,
+      );
+      remapGeoUvToPatch(bareArmGeo, 0.68, 0.88, 0.08, 0.22);
+      skinParts.push({ geo: bareArmGeo });
+    } else {
+      // Long-sleeve hoodie / motorsport jacket down to wrist cuff + sculpted skin hand
+      const longSleeveGeo = buildCrowdLimbGeo(pts, radii, 7, true, false, null, armAnim, pivot);
+      remapGeoUvToPatch(longSleeveGeo, 0.58, 0.92, 0.18, 0.72);
+      shirtParts.push({ geo: longSleeveGeo });
+    }
+
+    const wr = pts[pts.length - 1];
+    const el = pts[pts.length - 2];
+    const handDir = [wr[0] - el[0], wr[1] - el[1], wr[2] - el[2]];
+    const handAnim = [isLeft ? 1 : 0, isLeft ? 0 : 1, 0, motionType];
+    skinParts.push(buildCrowdHandGeo(wr, handDir, handAnim, pivot, isFist));
+  };
+
+  // Pose 0 (~36%): Seated Attentive / Leaning Forward (short-sleeve team jersey, elbows near knees)
+  {
+    const shirtParts = [{ geo: buildCrowdTorsoGeo(0) }];
+    const skinParts = buildCrowdHeadNeckParts(0);
+    for (const s of [-1, 1]) {
+      const shPiv = [s * 0.200, 0.938, 0.0];
+      addArm(shirtParts, skinParts, [
+        [s * 0.198, 0.935, 0.000],
+        [s * 0.232, 0.725, -0.115],
+        [s * 0.135, 0.575, -0.265],
+      ], [0.056, 0.046, 0.036], s, 0, shPiv, true, false, false);
+    }
+    poses.push({ shirt: mergeCrowdGeos(shirtParts), skin: mergeCrowdGeos(skinParts) });
+  }
+
+  // Pose 1 (~20%): Seated Clapping (short-sleeve jersey, forearms & palms pivoting cleanly at elbows without pinching!)
+  {
+    const shirtParts = [{ geo: buildCrowdTorsoGeo(1) }];
+    const skinParts = buildCrowdHeadNeckParts(1);
+    for (const s of [-1, 1]) {
+      const elPiv = [s * 0.230, 0.720, -0.060];
+      addArm(shirtParts, skinParts, [
+        [s * 0.198, 0.935, 0.000],
+        [s * 0.230, 0.720, -0.060],
+        [s * 0.056, 0.865, -0.265],
+      ], [0.055, 0.045, 0.035], s, 1, elPiv, true, true, false);
+    }
+    poses.push({ shirt: mergeCrowdGeos(shirtParts), skin: mergeCrowdGeos(skinParts) });
+  }
+
+  // Pose 2 (~14%): Smartphone / Camera Filmer (long-sleeve jacket, hands raised gripping phone, panning toward car!)
+  {
+    const shirtParts = [{ geo: buildCrowdTorsoGeo(2) }];
+    const skinParts = buildCrowdHeadNeckParts(2);
+    const filmPiv = [0.0, 0.955, -0.015];
+    for (const s of [-1, 1]) {
+      const isLeft = s < 0;
+      const pts = [
+        [s * 0.198, 0.935, 0.000],
+        [s * 0.175, 0.855, -0.205],
+        [s * 0.082, 1.075, -0.325],
+      ];
+      const sleeveGeo = buildCrowdLimbGeo(pts, [0.056, 0.046, 0.037], 7, true, false, null, (f) => {
+        const w = THREE.MathUtils.smoothstep(f, 0.06, 0.42) * 0.85;
+        return [isLeft ? w : 0, isLeft ? 0 : w, 0, 2];
+      }, filmPiv);
+      remapGeoUvToPatch(sleeveGeo, 0.58, 0.92, 0.18, 0.72);
+      shirtParts.push({ geo: sleeveGeo });
+      skinParts.push(buildCrowdHandGeo(
+        pts[2],
+        [pts[2][0] - pts[1][0], pts[2][1] - pts[1][1], pts[2][2] - pts[1][2]],
+        [isLeft ? 0.85 : 0, isLeft ? 0 : 0.85, 0, 2],
+        filmPiv,
+        true,
+      ));
+    }
+    poses.push({ shirt: mergeCrowdGeos(shirtParts), skin: mergeCrowdGeos(skinParts) });
+  }
+
+  // Pose 3 (~13%): Standing Single-Arm Fist-Pump / Cheer (long-sleeve jacket, right fist raised high!)
+  {
+    const shirtParts = [{ geo: buildCrowdTorsoGeo(3) }];
+    const skinParts = buildCrowdHeadNeckParts(3);
+    // Left arm braced at hip/side
+    addArm(shirtParts, skinParts, [
+      [-0.198, 0.935, 0.000],
+      [-0.252, 0.740, 0.018],
+      [-0.202, 0.585, -0.072],
+    ], [0.056, 0.046, 0.036], -1, 3, [-0.200, 0.938, 0.0], false, false, true);
+    // Right arm raised high pumping fist
+    addArm(shirtParts, skinParts, [
+      [0.198, 0.935, 0.000],
+      [0.305, 1.148, -0.078],
+      [0.268, 1.375, -0.135],
+    ], [0.056, 0.046, 0.036], 1, 3, [0.200, 0.938, 0.0], false, false, true);
+    poses.push({ shirt: mergeCrowdGeos(shirtParts), skin: mergeCrowdGeos(skinParts) });
+  }
+
+  // Pose 4 (~11%): Standing Double-Arm Celebration V-Cheer (short-sleeve jersey, both arms waving wide!)
+  {
+    const shirtParts = [{ geo: buildCrowdTorsoGeo(4) }];
+    const skinParts = buildCrowdHeadNeckParts(4);
+    for (const s of [-1, 1]) {
+      addArm(shirtParts, skinParts, [
+        [s * 0.198, 0.935, 0.000],
+        [s * 0.342, 1.135, -0.068],
+        [s * 0.405, 1.355, -0.118],
+      ], [0.055, 0.045, 0.035], s, 4, [s * 0.200, 0.938, 0.0], true, false, false);
+    }
+    poses.push({ shirt: mergeCrowdGeos(shirtParts), skin: mergeCrowdGeos(skinParts) });
+  }
+
+  // Pose 5 (~5.5%): Team Flag / Pennant Waver (long-sleeve jacket, right arm raised gripping waving pole!)
+  {
+    const shirtParts = [{ geo: buildCrowdTorsoGeo(5) }];
+    const skinParts = buildCrowdHeadNeckParts(5);
+    addArm(shirtParts, skinParts, [
+      [-0.198, 0.935, 0.000],
+      [-0.245, 0.742, -0.035],
+      [-0.185, 0.595, -0.145],
+    ], [0.056, 0.046, 0.036], -1, 5, [-0.200, 0.938, 0.0], false, false, false);
+    addArm(shirtParts, skinParts, [
+      [0.198, 0.935, 0.000],
+      [0.268, 1.045, -0.118],
+      [0.285, 1.238, -0.218],
+    ], [0.056, 0.046, 0.036], 1, 5, [0.200, 0.938, 0.0], false, false, true);
+    poses.push({ shirt: mergeCrowdGeos(shirtParts), skin: mergeCrowdGeos(skinParts) });
+  }
+
+  return poses;
+}
+
+/** 4 sculpted headwear & hairstyle geometries locked cleanly to the neck pivot (zero flat boxes!). */
+function buildCrowdHeadwearGeos() {
+  const neckPivot = [0, 1.045, 0];
+  const headAnim = [0, 0, 1, 0];
+
+  // Style 0: Contoured Motorsport Baseball Cap (smooth crown + cosine-rounded visor + embroidered crown badge)
+  const capParts = [];
+  capParts.push({
+    geo: buildCrowdLoftGeo([
+      { y: 1.242, rx: 0.085, rz: 0.102, cz: -0.010, color: [0.90, 0.90, 0.90] },
+      { y: 1.282, rx: 0.086, rz: 0.104, cz: -0.008, color: [0.98, 0.98, 0.98] },
+      { y: 1.324, rx: 0.070, rz: 0.086, cz: -0.004, color: [1.00, 1.00, 1.00] },
+      { y: 1.348, rx: 0.034, rz: 0.042, cz: -0.002, color: [0.96, 0.96, 0.96] },
+    ], 12, false, true, null, () => headAnim, neckPivot),
+  });
+  // Cosine-rounded arched cap visor (6x2 contoured brim, dark shaded underside AO!)
+  const visor = new THREE.BoxGeometry(0.168, 0.013, 0.118, 6, 1, 2);
+  const vPos = visor.attributes.position;
+  const vCol = new Float32Array(vPos.count * 3);
+  for (let i = 0; i < vPos.count; i++) {
+    const x = vPos.getX(i), y = vPos.getY(i), z = vPos.getZ(i);
+    const nx = x / 0.084;
+    const nz = (0.059 - z) / 0.118; // 0 at brow, 1 at visor tip
+    const archY = -nx * nx * 0.019 - nz * 0.014;
+    const tipTaper = 1.0 - nz * nz * 0.24;
+    // Cosine-rounded front visor contour pulling outer sides smoothly back toward brow
+    const roundZ = -0.018 * (Math.cos(nx * Math.PI * 0.5) - 1.0) * nz;
+    vPos.setX(i, x * tipTaper);
+    vPos.setY(i, y + archY);
+    vPos.setZ(i, z + roundZ);
+    const s = y < 0 ? 0.52 : 0.96;
+    vCol[i * 3] = s; vCol[i * 3 + 1] = s; vCol[i * 3 + 2] = s;
+  }
+  visor.setAttribute("color", new THREE.BufferAttribute(vCol, 3));
+  visor.translate(0, 1.254, -0.150);
+  visor.computeVertexNormals();
+  capParts.push({ geo: visor, anim: headAnim, pivot: neckPivot });
+  // Tiny subtle embroidered crown badge + top crown button
+  const badgeRim = new THREE.BoxGeometry(0.040, 0.024, 0.004);
+  badgeRim.rotateX(-0.18);
+  badgeRim.translate(0, 1.287, -0.111);
+  capParts.push({ geo: badgeRim, anim: headAnim, pivot: neckPivot, color: [0.36, 0.36, 0.40] });
+  const badgeCore = new THREE.BoxGeometry(0.030, 0.015, 0.005);
+  badgeCore.rotateX(-0.18);
+  badgeCore.translate(0, 1.287, -0.112);
+  capParts.push({ geo: badgeCore, anim: headAnim, pivot: neckPivot, color: [1.0, 1.0, 1.0] });
+  const btn = new THREE.SphereGeometry(0.012, 6, 4);
+  btn.translate(0, 1.351, -0.002);
+  capParts.push({ geo: btn, anim: headAnim, pivot: neckPivot, color: [0.85, 0.85, 0.85] });
+
+  // Style 1: Motorsport Bucket Hat (classic trackside flared sun hat with solid shaded underside brim!)
+  const bucketGeo = buildCrowdLoftGeo([
+    { y: 1.248, rx: 0.086, rz: 0.102, cz: -0.008, color: [0.42, 0.42, 0.42] }, // inner underside brim at head
+    { y: 1.222, rx: 0.130, rz: 0.144, cz: -0.008, color: [0.46, 0.46, 0.46] }, // outer brim lip underside
+    { y: 1.226, rx: 0.130, rz: 0.144, cz: -0.008, color: [0.78, 0.78, 0.78] }, // outer brim edge topside
+    { y: 1.256, rx: 0.088, rz: 0.104, cz: -0.008, color: [0.90, 0.90, 0.90] }, // hatband crease
+    { y: 1.318, rx: 0.079, rz: 0.092, cz: -0.006, color: [0.98, 0.98, 0.98] }, // sloped crown
+    { y: 1.348, rx: 0.064, rz: 0.076, cz: -0.004, color: [1.00, 1.00, 1.00] }, // flat top crown
+  ], 12, false, true, null, () => headAnim, neckPivot);
+
+  // Style 2: Sculpted Short Cropped Hair (hugging crown, sides, and nape cleanly outside forehead!)
+  const shortHairGeo = buildCrowdLoftGeo([
+    { y: 1.190, rx: 0.084, rz: 0.098, cz: -0.004, front: 0.008, back: 0.010, yFront: 0.068 }, // natural angled hairline
+    { y: 1.262, rx: 0.087, rz: 0.103, cz: -0.006, front: 0.008, back: 0.010, yFront: 0.020 },
+    { y: 1.312, rx: 0.076, rz: 0.090, cz: -0.004, front: 0.006 },
+    { y: 1.345, rx: 0.046, rz: 0.056, cz: -0.003 },
+    { y: 1.356, rx: 0.016, rz: 0.020, cz: -0.002 },
+  ], 12, false, true, (r, v, th) => {
+    const strand = 0.88 + 0.12 * Math.sin(th * 6.0 + r * 1.4);
+    const lift = 0.86 + 0.16 * v;
+    return [strand * lift, strand * lift, strand * lift];
+  }, () => headAnim, neckPivot);
+
+  // Style 3: Sculpted Natural Layered Hair + Curved Ponytail Silhouette (smooth symmetrical hairline arch!)
+  const longHairParts = [];
+  longHairParts.push({
+    geo: buildCrowdLoftGeo([
+      { y: 1.206, rx: 0.090, rz: 0.102, cz: -0.004, front: 0.007, back: 0.014, yFront: 0.052 }, // smooth symmetrical hairline & nape
+      { y: 1.252, rx: 0.090, rz: 0.104, cz: -0.005, front: 0.006, back: 0.012, yFront: 0.022 },
+      { y: 1.296, rx: 0.087, rz: 0.102, cz: -0.005, front: 0.005, back: 0.008, yFront: 0.006 },
+      { y: 1.332, rx: 0.070, rz: 0.084, cz: -0.004 },
+      { y: 1.355, rx: 0.026, rz: 0.032, cz: -0.003 },
+    ], 12, false, true, (r, v, th) => {
+      const strand = 0.88 + 0.12 * Math.cos(th * 7.0 + r * 1.1);
+      const lift = 0.86 + 0.15 * v;
+      return [strand * lift, strand * lift, strand * lift];
+    }, () => headAnim, neckPivot),
+  });
+  longHairParts.push({
+    geo: buildCrowdLimbGeo(
+      [
+        [0.0, 1.224, 0.094],
+        [0.0, 1.168, 0.125],
+        [0.0, 1.088, 0.128],
+      ],
+      [0.026, 0.040, 0.020],
+      7, true, true,
+      (f) => { const s = 0.94 - 0.16 * f; return [s, s, s]; },
+      () => headAnim,
+      neckPivot,
+    ),
+  });
+
+  return [
+    mergeCrowdGeos(capParts),
+    bucketGeo,
+    shortHairGeo,
+    mergeCrowdGeos(longHairParts),
+  ];
+}
+
+/** Team racing flag / checkered pennant (dark carbon pole + 8x5 subdivided textured cloth), locked to right shoulder pivot. */
+function buildCrowdFlagGeo() {
+  const shPivot = [0.200, 0.938, 0.0];
+  const parts = [];
+
+  // Raised slender carbon-graphite flagpole extending cleanly above adjacent heads (y = 2.24 m!)
+  const polePts = [
+    [0.282, 1.180, -0.205],
+    [0.297, 1.710, -0.270],
+    [0.312, 2.240, -0.335],
+  ];
+  parts.push({
+    geo: buildCrowdLimbGeo(
+      polePts,
+      [0.011, 0.0095, 0.008],
+      6, true, true,
+      () => [0.24, 0.26, 0.30],
+      () => [0, 1, 0, 5],
+      shPivot,
+    ),
+  });
+
+  // 8x5 subdivided flag cloth mapped cleanly to 2x2 motorsport flag texture atlas!
+  const cols = 8, rows = 5;
+  const flagW = 0.54;
+  const vCount = (cols + 1) * (rows + 1);
+  const pos = new Float32Array(vCount * 3);
+  const uv = new Float32Array(vCount * 2);
+  const col = new Float32Array(vCount * 3);
+  const anim = new Float32Array(vCount * 4);
+  const piv = new Float32Array(vCount * 3);
+
+  for (let r = 0; r <= rows; r++) {
+    const vf = r / rows; // 0 = bottom edge of cloth, 1 = top edge
+    // Interpolate attachment edge high along upper flagpole (t in [0.58, 0.98])
+    const tPole = 0.58 + vf * 0.40;
+    const ax = polePts[0][0] + (polePts[2][0] - polePts[0][0]) * tPole;
+    const ay = polePts[0][1] + (polePts[2][1] - polePts[0][1]) * tPole;
+    const az = polePts[0][2] + (polePts[2][2] - polePts[0][2]) * tPole;
+
+    for (let c = 0; c <= cols; c++) {
+      const uf = c / cols; // 0 = attached to pole, 1 = trailing fly edge
+      const idx = r * (cols + 1) + c;
+      const droop = -uf * uf * 0.048;
+      pos[idx * 3] = ax + uf * flagW * 0.88;
+      pos[idx * 3 + 1] = ay + droop;
+      pos[idx * 3 + 2] = az + uf * flagW * 0.44;
+      uv[idx * 2] = uf;
+      uv[idx * 2 + 1] = vf;
+
+      // Subtle hoist AO only (crisp checkered/APEX-27/chevron graphics come from 512x512 flag texture atlas!)
+      const shade = 0.91 + 0.09 * Math.min(1, uf * 3.5);
+      col[idx * 3] = shade;
+      col[idx * 3 + 1] = shade;
+      col[idx * 3 + 2] = shade;
+
+      // aAnim.y = 1 (inherits right-arm pole swing), aAnim.z = uf (cloth flutter weight), aAnim.w = 6 (flag cloth)
+      anim[idx * 4] = 0;
+      anim[idx * 4 + 1] = 1;
+      anim[idx * 4 + 2] = uf;
+      anim[idx * 4 + 3] = 6;
+
+      piv[idx * 3] = shPivot[0];
+      piv[idx * 3 + 1] = shPivot[1];
+      piv[idx * 3 + 2] = shPivot[2];
+    }
+  }
+  const indices = [];
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const a = r * (cols + 1) + c;
+      const b = a + 1;
+      const d = (r + 1) * (cols + 1) + c;
+      const e = d + 1;
+      indices.push(a, b, e, a, e, d);
+    }
+  }
+  const clothGeo = new THREE.BufferGeometry();
+  clothGeo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  clothGeo.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+  clothGeo.setAttribute("color", new THREE.BufferAttribute(col, 3));
+  clothGeo.setAttribute("aAnim", new THREE.BufferAttribute(anim, 4));
+  clothGeo.setAttribute("aPivot", new THREE.BufferAttribute(piv, 3));
+  clothGeo.setIndex(indices);
+  clothGeo.computeVertexNormals();
+  parts.push({ geo: clothGeo });
+
+  return mergeCrowdGeos(parts);
+}
+
+/** Sleek landscape smartphone (obsidian glass back + dark camera island + silver lens rings + red tally dot + LCD). */
+function buildCrowdPhoneGeos() {
+  const filmPiv = [0.0, 0.955, -0.015];
+  const filmAnim = [0.85, 0.85, 0, 2];
+  const bodyParts = [];
+
+  const chassis = new THREE.BoxGeometry(0.148, 0.080, 0.012);
+  chassis.rotateX(0.08);
+  chassis.translate(0, 1.088, -0.342);
+  bodyParts.push({ geo: chassis, anim: filmAnim, pivot: filmPiv, color: [0.09, 0.11, 0.15] });
+
+  const island = new THREE.BoxGeometry(0.038, 0.028, 0.005);
+  island.rotateX(0.08);
+  island.translate(0.044, 1.104, -0.349);
+  bodyParts.push({ geo: island, anim: filmAnim, pivot: filmPiv, color: [0.13, 0.15, 0.19] });
+
+  for (const lx of [0.035, 0.053]) {
+    const ring = new THREE.CylinderGeometry(0.0072, 0.0072, 0.003, 8);
+    ring.rotateX(Math.PI * 0.5 + 0.08);
+    ring.translate(lx, 1.106, -0.352);
+    bodyParts.push({ geo: ring, anim: filmAnim, pivot: filmPiv, color: [0.72, 0.76, 0.82] });
+
+    const glass = new THREE.CylinderGeometry(0.0044, 0.0044, 0.004, 6);
+    glass.rotateX(Math.PI * 0.5 + 0.08);
+    glass.translate(lx, 1.106, -0.3525);
+    bodyParts.push({ geo: glass, anim: filmAnim, pivot: filmPiv, color: [0.04, 0.06, 0.10] });
+  }
+
+  // Tiny red recording tally indicator dot
+  const tally = new THREE.BoxGeometry(0.005, 0.005, 0.004);
+  tally.rotateX(0.08);
+  tally.translate(0.044, 1.094, -0.352);
+  bodyParts.push({ geo: tally, anim: filmAnim, pivot: filmPiv, color: [0.95, 0.14, 0.12] });
+
+  const body = mergeCrowdGeos(bodyParts);
+
+  // Subtle glowing LCD display facing the spectator (+Z) so side/oblique/TV views catch real phone screen light!
+  const scr = new THREE.PlaneGeometry(0.134, 0.068);
+  scr.rotateX(0.08);
+  scr.translate(0, 1.088, -0.334);
+  const screen = mergeCrowdGeos([
+    { geo: scr, anim: filmAnim, pivot: filmPiv, color: [1, 1, 1] },
+  ]);
+
+  return { body, screen };
+}
+
+/** Wrap-around motorsport sunglasses (cleanly seated forward of face) & paddock ear-defender headsets locked to neck pivot. */
+function buildCrowdAccessoryGeos() {
+  const neckPivot = [0, 1.045, 0];
+  const headAnim = [0, 0, 1, 0];
+
+  // Motorsport wrap-around sunglasses pushed cleanly forward (-0.016 m) with zero skull clipping
+  const glassParts = [];
+  for (const s of [-1, 1]) {
+    const lens = new THREE.BoxGeometry(0.056, 0.028, 0.012);
+    lens.rotateY(s * -0.18);
+    lens.translate(s * 0.035, 1.224, -0.114);
+    glassParts.push({ geo: lens, anim: headAnim, pivot: neckPivot, color: [0.10, 0.12, 0.16] });
+
+    // Temple arms spanning z = -0.110..-0.018 at x = +/-0.082
+    const arm = new THREE.BoxGeometry(0.009, 0.010, 0.092);
+    arm.translate(s * 0.082, 1.226, -0.064);
+    glassParts.push({ geo: arm, anim: headAnim, pivot: neckPivot, color: [0.22, 0.24, 0.28] });
+  }
+  const bridge = new THREE.BoxGeometry(0.022, 0.009, 0.012);
+  bridge.translate(0, 1.228, -0.118);
+  glassParts.push({ geo: bridge, anim: headAnim, pivot: neckPivot, color: [0.24, 0.26, 0.30] });
+
+  // Paddock ear-defender headphones (curved band over crown + twin acoustic cups)
+  const hsParts = [];
+  const bandPts = [];
+  for (let i = 0; i <= 5; i++) {
+    const th = (i / 5) * Math.PI;
+    bandPts.push([Math.cos(th) * 0.090, 1.215 + Math.sin(th) * 0.144, -0.005]);
+  }
+  hsParts.push({
+    geo: buildCrowdLimbGeo(
+      bandPts,
+      bandPts.map(() => 0.012),
+      5, false, false,
+      () => [0.20, 0.22, 0.25],
+      () => headAnim,
+      neckPivot,
+    ),
+  });
+  for (const s of [-1, 1]) {
+    const cup = new THREE.CylinderGeometry(0.036, 0.038, 0.032, 7);
+    cup.rotateZ(Math.PI * 0.5);
+    cup.translate(s * 0.092, 1.208, -0.006);
+    hsParts.push({ geo: cup, anim: headAnim, pivot: neckPivot, color: [0.96, 0.96, 0.96] });
+  }
+
+  return {
+    eyewear: mergeCrowdGeos(glassParts),
+    headset: mergeCrowdGeos(hsParts),
+  };
+}
+
+/** Attach true joint-pivoted articulated GPU crowd shader (natural gaze + elevPitch + passing wave + wardrobe/flag atlases). */
+function applyCrowdArticulatedShader(mat, windUniform, carPosUniform, cacheKey = "ApexCrowdArticulated2026_v3", options = null) {
+  const atlasMode = options?.atlasMode || null;
+  mat.customProgramCacheKey = () => cacheKey;
+  mat.onBeforeCompile = (shader) => {
+    applyWorldAtmosphere?.(shader, {
+      cloudShadows: true,
+      dualCascade: true,
+      aerialPerspective: false,
+      cloudStrength: 0.62,
+      farFadeStart: 145.0,
+      farFadeEnd: 215.0,
+    });
+    shader.uniforms.uWindTime = windUniform;
+    shader.uniforms.uCarPos = carPosUniform;
+
+    const extraVertDecl = atlasMode === "shirt"
+      ? "\nvarying float vCrowdAO;"
+      : atlasMode === "flag"
+        ? "\nvarying float vCrowdAO;\nvarying float vFlagIsCloth;"
+        : "";
+
+    let vert = shader.vertexShader
+      .replace("#include <common>", `#include <common>
+uniform float uWindTime;
+uniform vec3 uCarPos;
+attribute vec4 aAnim;
+attribute vec3 aPivot;
+attribute vec4 aCrowd;${extraVertDecl}
+
+vec3 apexCrowdRotX(vec3 v, float a) {
+  float c = cos(a), s = sin(a);
+  return vec3(v.x, v.y * c - v.z * s, v.y * s + v.z * c);
+}
+vec3 apexCrowdRotY(vec3 v, float a) {
+  float c = cos(a), s = sin(a);
+  return vec3(v.x * c + v.z * s, v.y, -v.x * s + v.z * c);
+}
+vec3 apexCrowdRotZ(vec3 v, float a) {
+  float c = cos(a), s = sin(a);
+  return vec3(v.x * c - v.y * s, v.x * s + v.y * c, v.z);
+}
+
+void apexEvalCrowd(in vec3 inPos, in vec3 inNrm, in mat4 instMat, out vec3 outPos, out vec3 outNrm) {
+  vec3 pos = inPos;
+  vec3 nrm = inNrm;
+
+  float cSeed = aCrowd.x;
+  float isStanding = aCrowd.y;
+  float poseType = aCrowd.z;
+  float phaseOff = aCrowd.w;
+
+  // Spectator world origin & horizontal facing basis (-Z faces track, +X is spectator right)
+  mat4 worldInst = modelMatrix * instMat;
+  vec3 wPos = (worldInst * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+  vec3 wRightRaw = (worldInst * vec4(1.0, 0.0, 0.0, 0.0)).xyz;
+  vec3 wFwdRaw = (worldInst * vec4(0.0, 0.0, -1.0, 0.0)).xyz;
+  vec2 wRightXZ = normalize(wRightRaw.xz + vec2(1e-5, 0.0));
+  vec2 wFwdXZ = normalize(wFwdRaw.xz + vec2(0.0, -1e-5));
+
+  // Signed horizontal vector to live race car
+  vec2 toCarXZ = uCarPos.xz - wPos.xz;
+  float carDist = length(toCarXZ);
+  float fwdProj = dot(toCarXZ, wFwdXZ);
+  float rightProj = dot(toCarXZ, wRightXZ);
+
+  // Car-passing longitudinal travelling stadium wave (surges cleanly along grandstand as car passes!)
+  float carNear = 1.0 - smoothstep(10.0, 48.0, carDist);
+  float baseBurst = smoothstep(0.30, 0.90, sin(uWindTime * (0.65 + cSeed * 0.25) + phaseOff * 6.28318 + instMat[3].x * 0.16));
+  float waveArg = (rightProj - 1.5) / 13.0;
+  float passWave = exp(-(waveArg * waveArg));
+  float cExcite = clamp(baseBurst * 0.45 + (0.35 + 0.75 * passWave) * carNear, 0.0, 1.35);
+
+  // Natural per-spectator gaze variation + true vertical track-elevation pitch (upper rows look DOWN!)
+  float trackProx = (1.0 - smoothstep(42.0, 95.0, carDist)) * smoothstep(-0.25, 0.18, fwdProj / max(carDist, 0.25));
+  float attn = (poseType > 1.5 && poseType < 2.5)
+    ? (0.86 + 0.14 * cSeed)
+    : (0.55 + 0.45 * fract(cSeed * 7.31));
+  float gazeOff = (fract(cSeed * 13.7) - 0.5) * 0.22;
+  float rawCarYaw = atan(-rightProj, max(fwdProj, 0.35));
+  float clampedCarYaw = clamp(rawCarYaw + gazeOff, -0.64, 0.64);
+  float idleGaze = sin(uWindTime * (0.42 + cSeed * 0.35) + cSeed * 43.1) * 0.20
+                 + sin(uWindTime * 0.19 + phaseOff * 17.0) * 0.10;
+  float trackBlend = trackProx * attn;
+  float totalYaw = clamp(mix(idleGaze, clampedCarYaw, trackBlend) + idleGaze * (1.0 - attn * 0.65) * trackProx * 0.45, -0.68, 0.68);
+  float waistYawFrac = (poseType > 1.5 && poseType < 2.5) ? 0.28 : 0.15;
+  float waistYaw = totalYaw * waistYawFrac;
+  float headYaw = totalYaw - waistYaw;
+  float elevPitch = clamp(atan(uCarPos.y - (wPos.y + 1.22), max(carDist, 2.5)), -0.34, 0.10);
+  float headPitch = sin(uWindTime * (1.4 + cSeed * 0.8) + cSeed * 19.7) * 0.030
+                  + elevPitch * trackBlend - 0.028 * carNear;
+
+  float t = uWindTime;
+  float motionType = aAnim.w;
+
+  // Standing cheer bounce (quadratic pulse, zero NaN risk!)
+  float hopRate = 4.2 + cSeed * 2.1;
+  float hopSin = max(0.0, sin(t * hopRate + phaseOff * 12.56637));
+  float hopWave = hopSin * hopSin;
+  float hopAmp = (0.008 + 0.026 * cExcite) * (poseType > 2.5 ? 1.0 : 0.42);
+  float standShiftX = sin(t * (1.2 + cSeed * 0.6) + phaseOff * 9.0) * 0.012;
+
+  // Lower-body mode (motionType < -0.5): seated legs stay firmly planted; standing legs knee-flex in sync!
+  if (motionType < -0.5) {
+    if (isStanding > 0.5) {
+      float kneeFlex = smoothstep(0.08, 0.86, pos.y);
+      pos.y += hopWave * hopAmp * kneeFlex;
+      pos.x += standShiftX * kneeFlex;
+    }
+    outPos = pos;
+    outNrm = nrm;
+    return;
+  }
+
+  // 1a. Flag cloth aerodynamic ripple (local space BEFORE right-arm flagpole swing!)
+  if (motionType > 5.5) {
+    float clothU = aAnim.z;
+    float waveSpd = 9.4 + cSeed * 3.4 + 3.0 * cExcite;
+    float flutter = sin(t * waveSpd - clothU * 5.6 + cSeed * 31.4) * 0.075
+                  + sin(t * (waveSpd * 1.73) - clothU * 9.2 + phaseOff * 11.0) * 0.026;
+    pos.z += flutter * clothU * (0.65 + 0.55 * cExcite);
+    pos.y += cos(t * (waveSpd * 0.85) - clothU * 4.4 + cSeed * 17.2) * 0.024 * clothU;
+  }
+
+  // 1b. Head, hair, cap & eyewear clean neck-pivoted rotation (zero vertical stretching!)
+  if (aAnim.z > 0.01 && motionType < 5.5) {
+    float hw = aAnim.z;
+    float clapNod = (poseType > 0.5 && poseType < 1.5)
+      ? sin(t * (4.5 + cSeed * 2.0) + phaseOff * 18.0) * 0.042 * (0.3 + 0.7 * cExcite)
+      : 0.0;
+    vec3 rel = pos - aPivot;
+    rel = apexCrowdRotX(rel, (headPitch + clapNod) * hw);
+    rel = apexCrowdRotY(rel, headYaw * hw);
+    pos = aPivot + rel;
+    nrm = apexCrowdRotX(nrm, (headPitch + clapNod) * hw);
+    nrm = apexCrowdRotY(nrm, headYaw * hw);
+  }
+
+  // 1c. Joint-pivoted left & right arm / forearm / smartphone / flagpole rotations around aPivot
+  if (aAnim.x > 0.01 || aAnim.y > 0.01) {
+    vec3 rel = pos - aPivot;
+    float pitch = 0.0;
+    float yaw = 0.0;
+    float roll = 0.0;
+
+    if (poseType < 0.5) {
+      // Pose 0: Seated attentive subtle arm readiness shift
+      float w = max(aAnim.x, aAnim.y);
+      float sgn = aAnim.y > aAnim.x ? 1.0 : -1.0;
+      pitch = (-0.045 * carNear + sin(t * (1.3 + cSeed * 0.7) + cSeed * 23.0 + sgn) * 0.028) * w;
+      roll = sgn * sin(t * 0.9 + phaseOff * 7.0) * 0.018 * w;
+    } else if (poseType < 1.5) {
+      // Pose 1: Seated rhythmic clapping cleanly around elbow pivots (palms kiss without crossing!)
+      float clapRate = 4.5 + cSeed * 2.0;
+      float cp = 0.5 + 0.5 * sin(t * clapRate + phaseOff * 25.1327);
+      float clapPulse = cp * cp;
+      float clapAmp = 0.38 + 0.62 * clamp(cExcite, 0.0, 1.0);
+      float clapAngle = mix(0.22, -0.19, clapPulse) * clapAmp;
+      if (aAnim.x > 0.01) {
+        yaw = clapAngle * aAnim.x;
+        pitch = (clapPulse - 0.5) * 0.075 * clapAmp * aAnim.x;
+      } else {
+        yaw = -clapAngle * aAnim.y;
+        pitch = (clapPulse - 0.5) * 0.075 * clapAmp * aAnim.y;
+      }
+    } else if (poseType < 2.5) {
+      // Pose 2: Smartphone filmer — pans smoothly with car-tracking gaze!
+      float w = max(aAnim.x, aAnim.y);
+      yaw = (headYaw * 0.62 + sin(t * 1.1 + cSeed * 19.0) * 0.020) * w;
+      pitch = (headPitch * 0.55 + sin(t * 1.7 + phaseOff * 13.0) * 0.016) * w;
+    } else if (poseType < 3.5) {
+      // Pose 3: Standing single-arm fist-pump / cheer!
+      float pumpRate = 4.1 + cSeed * 2.2;
+      float pumpW = sin(t * pumpRate + phaseOff * 19.0);
+      float pumpW2 = cos(t * (pumpRate * 0.5) + cSeed * 11.0);
+      float amp = 0.45 + 0.55 * clamp(cExcite, 0.0, 1.25);
+      if (aAnim.y > 0.01) {
+        pitch = (-0.16 + pumpW * 0.24) * amp * aAnim.y;
+        roll = (pumpW * 0.20 + pumpW2 * 0.12) * amp * aAnim.y;
+      } else {
+        pitch = (-pumpW * 0.06) * amp * aAnim.x;
+        roll = (-pumpW * 0.04) * amp * aAnim.x;
+      }
+    } else if (poseType < 4.5) {
+      // Pose 4: Standing double-arm V-cheer waving vigorously!
+      float waveRate = 3.8 + cSeed * 2.3;
+      float amp = 0.48 + 0.58 * clamp(cExcite, 0.0, 1.25);
+      if (aAnim.x > 0.01) {
+        float lw = sin(t * waveRate + phaseOff * 21.0);
+        roll = (lw * 0.28 + 0.06 * carNear) * amp * aAnim.x;
+        pitch = cos(t * (waveRate * 0.9) + cSeed * 13.0) * 0.14 * amp * aAnim.x;
+      } else {
+        float rw = sin(t * waveRate + phaseOff * 21.0 + 0.55);
+        roll = (-rw * 0.28 - 0.06 * carNear) * amp * aAnim.y;
+        pitch = cos(t * (waveRate * 0.9) + cSeed * 13.0 + 0.4) * 0.14 * amp * aAnim.y;
+      }
+    } else {
+      // Pose 5: Team flag figure-8 sweep around right shoulder pivot!
+      float flagRate = 2.6 + cSeed * 1.4 + 0.85 * carNear;
+      float amp = 0.55 + 0.55 * clamp(cExcite, 0.0, 1.25);
+      if (aAnim.y > 0.01) {
+        roll = sin(t * flagRate + phaseOff * 17.0) * 0.34 * amp * aAnim.y;
+        pitch = sin(t * (flagRate * 2.0) + phaseOff * 17.0) * 0.14 * amp * aAnim.y;
+      } else {
+        pitch = sin(t * flagRate + cSeed * 9.0) * 0.05 * aAnim.x;
+      }
+    }
+
+    rel = apexCrowdRotX(rel, pitch);
+    rel = apexCrowdRotZ(rel, roll);
+    rel = apexCrowdRotY(rel, yaw);
+    pos = aPivot + rel;
+    nrm = apexCrowdRotX(nrm, pitch);
+    nrm = apexCrowdRotZ(nrm, roll);
+    nrm = apexCrowdRotY(nrm, yaw);
+  }
+
+  // 2. Parent waist-pivoted breathing, rest lean, excitement surge & rigid standing cheer hop!
+  // Above y=0.62, waistW == 1.0 rigidly so torso/neck/head/arms NEVER stretch!
+  float waistW = smoothstep(0.49, 0.62, inPos.y);
+  vec3 waistPivot = vec3(0.0, 0.56, 0.01);
+  float restLean = (poseType < 0.5 ? -0.075 : (poseType < 1.5 ? -0.035 : 0.0)) + (cSeed - 0.5) * 0.07;
+  float breathPitch = sin(t * (1.35 + cSeed * 0.55) + cSeed * 29.0) * 0.016;
+  float exciteLean = (poseType < 0.5 ? -0.080 : (poseType > 2.5 && poseType < 4.5 ? 0.045 : -0.035)) * carNear;
+  float swayRoll = sin(t * (1.2 + cSeed * 0.6) + phaseOff * 9.0) * (0.015 + 0.020 * cExcite);
+
+  vec3 wRel = pos - waistPivot;
+  wRel = apexCrowdRotX(wRel, (restLean + breathPitch + exciteLean) * waistW);
+  wRel = apexCrowdRotZ(wRel, swayRoll * waistW);
+  wRel = apexCrowdRotY(wRel, waistYaw * waistW);
+  pos = waistPivot + wRel;
+  nrm = apexCrowdRotX(nrm, (restLean + breathPitch + exciteLean) * waistW);
+  nrm = apexCrowdRotZ(nrm, swayRoll * waistW);
+  nrm = apexCrowdRotY(nrm, waistYaw * waistW);
+
+  if (isStanding > 0.5) {
+    pos.y += hopWave * hopAmp;
+    pos.x += standShiftX;
+  }
+
+  outPos = pos;
+  outNrm = normalize(nrm + vec3(0.0, 1e-5, 0.0));
+}
+`)
+      .replace("#include <beginnormal_vertex>", `#include <beginnormal_vertex>
+vec3 apexCrowdPos = position;
+#ifdef USE_INSTANCING
+  apexEvalCrowd(position, objectNormal, instanceMatrix, apexCrowdPos, objectNormal);
+#endif`)
+      .replace("#include <begin_vertex>", `#include <begin_vertex>
+#ifdef USE_INSTANCING
+  transformed = apexCrowdPos;
+#endif`);
+
+    if (atlasMode === "shirt") {
+      vert = vert.replace("#include <uv_vertex>", `#include <uv_vertex>
+#ifdef USE_COLOR
+  vCrowdAO = color.r;
+#else
+  vCrowdAO = 1.0;
+#endif
+#if defined( USE_INSTANCING ) && defined( USE_MAP )
+  bool isShortSleeve = (aCrowd.z < 1.5) || (aCrowd.z > 3.5 && aCrowd.z < 4.5);
+  float apexShirtSlot = isShortSleeve
+    ? (fract(aCrowd.x * 11.37) < 0.55 ? 0.0 : 2.0)
+    : (fract(aCrowd.x * 11.37) < 0.55 ? 1.0 : 3.0);
+  vec2 apexShirtUv = vec2((apexShirtSlot + clamp(uv.x, 0.015, 0.985)) * 0.25, clamp(uv.y, 0.004, 0.996));
+  vMapUv = apexShirtUv;
+  #ifdef USE_NORMALMAP
+    vNormalMapUv = apexShirtUv;
+  #endif
+  #ifdef USE_ROUGHNESSMAP
+    vRoughnessMapUv = apexShirtUv;
+  #endif
+#endif`);
+      shader.fragmentShader = shader.fragmentShader
+        .replace("#include <common>", "#include <common>\nvarying float vCrowdAO;")
+        .replace("#include <color_fragment>", `#if defined( USE_COLOR )
+  float apexTintW = clamp(diffuseColor.a, 0.0, 1.0);
+  vec3 apexTinted = diffuseColor.rgb * vColor;
+  vec3 apexNeutral = diffuseColor.rgb * vCrowdAO;
+  diffuseColor.rgb = mix(apexNeutral, apexTinted, apexTintW);
+  diffuseColor.a = 1.0;
+#else
+  diffuseColor.a = 1.0;
+#endif`);
+    } else if (atlasMode === "flag") {
+      vert = vert.replace("#include <uv_vertex>", `#include <uv_vertex>
+vFlagIsCloth = step(5.5, aAnim.w);
+#ifdef USE_COLOR
+  vCrowdAO = color.r;
+#else
+  vCrowdAO = 1.0;
+#endif
+#if defined( USE_INSTANCING ) && defined( USE_MAP )
+  float apexFlagQ = min(3.0, floor(fract(aCrowd.z + 0.01) * 4.0));
+  float apexFlagCol = mod(apexFlagQ, 2.0);
+  float apexFlagRow = floor(apexFlagQ * 0.5);
+  vec2 apexFlagUv = vec2(
+    (apexFlagCol + clamp(uv.x, 0.015, 0.985)) * 0.5,
+    (apexFlagRow + clamp(uv.y, 0.015, 0.985)) * 0.5
+  );
+  vMapUv = apexFlagUv;
+#endif`);
+      shader.fragmentShader = shader.fragmentShader
+        .replace("#include <common>", "#include <common>\nvarying float vCrowdAO;\nvarying float vFlagIsCloth;")
+        .replace("#include <color_fragment>", `#if defined( USE_COLOR )
+  if (vFlagIsCloth < 0.5) {
+    // Sleek dark carbon-graphite flagpole (#242830 in linear sRGB), ignoring team instanceColor
+    diffuseColor.rgb = vec3(0.018, 0.021, 0.030);
+    diffuseColor.a = 1.0;
+  } else {
+    float apexFlagTint = clamp(diffuseColor.a, 0.0, 1.0);
+    vec3 apexFlagTinted = diffuseColor.rgb * vColor;
+    vec3 apexFlagGraphic = diffuseColor.rgb * vCrowdAO;
+    diffuseColor.rgb = mix(apexFlagGraphic, apexFlagTinted, apexFlagTint);
+    diffuseColor.a = 1.0;
+  }
+#else
+  diffuseColor.a = 1.0;
+#endif`);
+    }
+
+    shader.vertexShader = vert;
+  };
+  return mat;
+}
+
+/** Build shared crowd textures, PBR materials, and sculpted geometry templates ONCE per circuit. */
+function createCrowdAssets(windUniform, carPosUniform) {
+  const fabric = createCrowdFabricTextures();
+  const faceMap = createCrowdFaceTexture();
+  const hairTex = createCrowdHairTextures();
+  const flagMap = createCrowdFlagTexture();
+  const uTime = windUniform || { value: 0 };
+  const uCar = carPosUniform || { value: new THREE.Vector3(0, 0, 0) };
+
+  const seatMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.56,
+    metalness: 0.05,
+    vertexColors: true,
+  });
+  seatMat.customProgramCacheKey = () => "ApexCrowdSeat2026_v2";
+  seatMat.onBeforeCompile = (shader) => {
+    applyWorldAtmosphere?.(shader, {
+      cloudShadows: true,
+      dualCascade: true,
+      aerialPerspective: false,
+      cloudStrength: 0.62,
+      farFadeStart: 145.0,
+      farFadeEnd: 215.0,
+    });
+  };
+
+  const shirtMat = applyCrowdArticulatedShader(new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: fabric.map,
+    roughnessMap: fabric.roughnessMap,
+    normalMap: fabric.normalMap,
+    normalScale: new THREE.Vector2(0.15, 0.15),
+    roughness: 1.0,
+    metalness: 0.02,
+    vertexColors: true,
+  }), uTime, uCar, "ApexCrowdShirtArticulated2026_v3", { atlasMode: "shirt" });
+
+  const pantsMat = applyCrowdArticulatedShader(new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    normalMap: fabric.pantsNormalMap,
+    normalScale: new THREE.Vector2(0.16, 0.16),
+    roughness: 0.88,
+    metalness: 0.02,
+    vertexColors: true,
+  }), uTime, uCar, "ApexCrowdArticulated2026_v3");
+
+  const skinMat = applyCrowdArticulatedShader(new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: faceMap,
+    roughness: 0.72,
+    metalness: 0.0,
+    vertexColors: true,
+  }), uTime, uCar, "ApexCrowdArticulated2026_v3");
+
+  const capMat = applyCrowdArticulatedShader(new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.80,
+    metalness: 0.02,
+    vertexColors: true,
+  }), uTime, uCar, "ApexCrowdArticulated2026_v3");
+
+  const hairMat = applyCrowdArticulatedShader(new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: hairTex.map,
+    normalMap: hairTex.normalMap,
+    normalScale: new THREE.Vector2(0.28, 0.28),
+    roughness: 0.62,
+    metalness: 0.04,
+    vertexColors: true,
+  }), uTime, uCar, "ApexCrowdHairArticulated2026_v3");
+
+  const flagMat = applyCrowdArticulatedShader(new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: flagMap,
+    roughness: 0.84,
+    metalness: 0.02,
+    side: THREE.DoubleSide,
+    vertexColors: true,
+  }), uTime, uCar, "ApexCrowdFlagArticulated2026_v3", { atlasMode: "flag" });
+
+  const accessoryMat = applyCrowdArticulatedShader(new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.24,
+    metalness: 0.26,
+    vertexColors: true,
+  }), uTime, uCar, "ApexCrowdArticulated2026_v3");
+
+  const phoneScreenMat = applyCrowdArticulatedShader(new THREE.MeshStandardMaterial({
+    color: 0x182536,
+    emissive: 0x7ab8f2,
+    emissiveIntensity: 0.78,
+    roughness: 0.16,
+    metalness: 0.08,
+    vertexColors: true,
+  }), uTime, uCar, "ApexCrowdArticulated2026_v3");
+
+  const farMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.88,
+    metalness: 0.02,
+    vertexColors: true,
+    side: THREE.DoubleSide,
+  });
+  farMat.customProgramCacheKey = () => "ApexCrowdFarArticulated2026_v2";
+  farMat.onBeforeCompile = (shader) => {
+    applyWorldAtmosphere?.(shader, {
+      cloudShadows: true,
+      dualCascade: true,
+      aerialPerspective: false,
+      cloudStrength: 0.62,
+      farFadeStart: 145.0,
+      farFadeEnd: 215.0,
+    });
+    shader.uniforms.uWindTime = uTime;
+    shader.uniforms.uCarPos = uCar;
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", `#include <common>
+uniform float uWindTime;
+uniform vec3 uCarPos;
+attribute float aFarMask;`)
+      .replace("#include <begin_vertex>", `#include <begin_vertex>
+vec3 farWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+float fSeed = fract(sin(dot(floor(position.xz * 1.5), vec2(12.9898, 78.233))) * 43758.5453);
+float fCarNear = 1.0 - smoothstep(14.0, 62.0, length(farWPos.xz - uCarPos.xz));
+float fWave = max(0.0, sin(uWindTime * (3.2 + fSeed * 3.0) + fSeed * 40.0 + position.x * 0.22));
+transformed.y += fWave * (0.016 + 0.044 * fCarNear) * aFarMask;
+transformed.x += sin(uWindTime * (2.2 + fSeed * 2.0) + fSeed * 19.0) * (0.010 + 0.022 * fCarNear) * aFarMask;`);
+  };
+
+  return {
+    mats: { seatMat, pantsMat, shirtMat, skinMat, capMat, hairMat, flagMat, accessoryMat, phoneScreenMat, farMat },
+    geos: {
+      seat: buildCrowdSeatGeo(),
+      lower: buildCrowdLowerBodyGeos(),
+      poses: buildCrowdPoseGeos(),
+      headwear: buildCrowdHeadwearGeos(),
+      flag: buildCrowdFlagGeo(),
+      phone: buildCrowdPhoneGeos(),
+      acc: buildCrowdAccessoryGeos(),
+    },
+  };
+}
+
+/** Share vertex attribute buffers from a sculpted crowd template and attach per-batch aCrowd InstancedBufferAttribute. */
+function instantiateCrowdGeo(template, crowdData) {
+  const g = new THREE.BufferGeometry();
+  for (const key in template.attributes) {
+    g.setAttribute(key, template.attributes[key]);
+  }
+  if (template.index) g.setIndex(template.index);
+  if (crowdData) {
+    g.setAttribute("aCrowd", new THREE.InstancedBufferAttribute(crowdData, 4));
+  }
+  g.computeBoundingSphere();
+  return g;
+}
+
+// Sculpted, anatomically proportioned motorsport grandstand crowd with 6 authentic poses,
+// textured PBR wardrobe, GPU car-tracking head rotation, passing-car stadium wave & flashes.
+function seatCrowd(stand, length, tiers, rise, depth, seed, windUniform = null, isMain = false, carPosUniform = null, crowdAssets = null) {
+  const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32;
+  const pick = (a) => a[Math.floor(random() * a.length)];
+
+  // Curated realistic motorsport crowd palette (rich team colors + paddock neutrals, zero plastic neon!)
+  const shirts = [
+    0xb82420, 0x8c211e, 0xd96424, 0x1e3046, 0x24528a, 0x5e7d94, 0x1f4739,
+    0x255b5a, 0xc9962c, 0xdedad0, 0xb4bcc4, 0x2c3038, 0x1e222a, 0x8d8578,
+  ];
+  const pantsPal = [0x273549, 0x42566d, 0x242830, 0x252d3a, 0x8c7d65, 0x43493a, 0x1c1f24];
+  const skinPal = [0xe8c3a3, 0xd9ad88, 0xc7956f, 0xb07855, 0x8f5b3d, 0x6f422b, 0x553220];
+  const hairPal = [0x1b1817, 0x2e221b, 0x4a3324, 0x6d4b32, 0x9c7a4d, 0x7a3d24, 0x9b9994];
+  const capPal = [0xb82420, 0x1e3046, 0xd96424, 0x1f4739, 0x262a32, 0xdad6cc, 0x24528a, 0xc9962c];
+  const flagPal = [0xd62822, 0x1d5cb8, 0xe86c1e, 0xebb424, 0x1e8a52, 0xf0f4f8, 0x222832];
+  const headsetPal = [0xd42c24, 0x1f5cb4, 0xe8701e, 0x20252d, 0xd8a822];
+
+  const assets = crowdAssets || createCrowdAssets(windUniform, carPosUniform);
+  const { mats, geos } = assets;
+
+  const columns = Math.floor((length - 1.2) / 0.635);
+  const people = [];
+  const seats = [];
   const detail = buildingDetails(stand);
   const steel = 0xa3abb1;
+
   // Intermediate treads and rails mark clear access to the back row.
-  for(let col=5;col<columns-1;col+=18) {
-    const x=(col+1-columns/2)*.635;
-    for(let row=0;row<tiers;row++){
-      const y=(row+1)*rise, z=row*depth;
-      if(row>0) {
-        detail.block(x,y-.23,z-.25,1.19,.076,.52,0x707778);
-        detail.block(x,y-.21,z-.49,1.16,.039,.038,0xcbb88b);
+  for (let col = 5; col < columns - 1; col += 18) {
+    const x = (col + 1 - columns / 2) * 0.635;
+    for (let row = 0; row < tiers; row++) {
+      const y = (row + 1) * rise, z = row * depth;
+      if (row > 0) {
+        detail.block(x, y - 0.23, z - 0.25, 1.19, 0.076, 0.52, 0x707778);
+        detail.block(x, y - 0.21, z - 0.49, 1.16, 0.039, 0.038, 0xcbb88b);
       }
-      detail.block(x,y+.015,z+.018,1.16,.035,.06,0xdbc995);
-      for(const side of [-1,1])detail.beam(x+.55*side,y,z,x+.55*side,y+.93,z,.026,steel);
+      detail.block(x, y + 0.015, z + 0.018, 1.16, 0.035, 0.06, 0xdbc995);
+      for (const side of [-1, 1]) detail.beam(x + 0.55 * side, y, z, x + 0.55 * side, y + 0.93, z, 0.026, steel);
     }
-    for(const side of [-1,1]){
-      const sideX=x+.55*side;
-      detail.beam(sideX,rise+.93,0,sideX,tiers*rise+.93,(tiers-1)*depth,.038,steel);
+    for (const side of [-1, 1]) {
+      const sideX = x + 0.55 * side;
+      detail.beam(sideX, rise + 0.93, 0, sideX, tiers * rise + 0.93, (tiers - 1) * depth, 0.038, steel);
     }
   }
+
+  // Generate spectators with organic team-fan clusters & excited standing pockets!
   for (let i = 0; i < tiers; i++) {
+    let prevShirt = null;
+    let prevStanding = false;
+    const rowSeatColor = i % 4 === 0 ? 0x962e29 : (i % 4 === 2 ? 0x42505e : 0x2e3b48);
     for (let j = 0; j < columns; j++) {
-      if (j%18===5 || j%18===6) continue;
-      const x=(j+.5-columns/2)*.635, y=(i+1)*rise, z=(i+.56)*depth;
-      seats.push({x,y,z,seat:i%4===0?0x943c35:0x394653});
-      if (random()<.15) continue;
-      const hat = random()<.39;
-      const gesture = random();
-      people.push({x:x+(random()-.5)*.08,y,z:z-.035+random()*.08,
-        scale:.88+random()*.22, angle:(random()-.5)*.92, lean:random()*.18,
-        pose:gesture<.11?1:gesture<.19?2:0,
-        pants:pick([0x252934,0x2c343d,0x455969,0x8d7f6b]),shirt:pick(shirts),
-        head:pick(skin), hat, cap:hat?pick(shirts):pick([0x332318,0x161622,0x473123,0x9a7042])});
+      if (j % 18 === 5 || j % 18 === 6) {
+        prevShirt = null;
+        prevStanding = false;
+        continue;
+      }
+      const x = (j + 0.5 - columns / 2) * 0.635;
+      const y = (i + 1) * rise;
+      const z = (i + 0.56) * depth;
+      seats.push({ x, y, z, seat: rowSeatColor });
+
+      if (random() < 0.14) {
+        prevShirt = null;
+        prevStanding = false;
+        continue;
+      }
+
+      // 6 authentic motorsport poses (~36.5% attentive, ~20.5% clapping, ~14% filmer, ~12.5% fist-pump, ~11% V-cheer, ~5.5% flag)
+      // ~24% standing overall; Pose 5 flaggers strictly stand on tiers >= 1 so front row (i === 0) stays unobstructed!
+      const standBoost = prevStanding ? 0.05 : 0.0;
+      const rPose = random();
+      let pose;
+      let standing;
+      if (rPose < 0.365 - standBoost * 0.4) {
+        pose = 0; standing = false;
+      } else if (rPose < 0.570 - standBoost * 0.3) {
+        pose = 1; standing = false;
+      } else if (rPose < 0.710 - standBoost * 0.2) {
+        pose = 2; standing = random() < (0.14 + standBoost);
+      } else if (rPose < 0.835) {
+        pose = 3; standing = random() < (0.86 + standBoost);
+      } else if (rPose < 0.945 || i === 0) {
+        pose = 4; standing = random() < (0.88 + standBoost);
+      } else {
+        pose = 5; standing = true;
+      }
+
+      // 4 headwear/hair styles: 0=forward cap (~32%), 1=bucket hat (~12%), 2=short hair (~34%), 3=layered/ponytail (~22%)
+      const rHead = random();
+      const headStyle = rHead < 0.32 ? 0 : rHead < 0.44 ? 1 : rHead < 0.78 ? 2 : 3;
+      const hasEyewear = random() < 0.18;
+      const hasHeadset = headStyle >= 2 && random() < 0.16;
+
+      // Subtle 2-3 friend team-color clustering
+      const shirt = (prevShirt !== null && random() < 0.26) ? prevShirt : pick(shirts);
+      const cap = headStyle < 2
+        ? (random() < 0.38 ? shirt : pick(capPal))
+        : pick(hairPal);
+
+      const scale = 0.92 + random() * 0.16;
+      const px = x + (random() - 0.5) * 0.06;
+      const pz = (standing ? z - 0.29 : z) + (random() - 0.5) * 0.04;
+      const angle = (random() - 0.5) * (standing ? 0.38 : 0.22);
+
+      people.push({
+        x: px,
+        y,
+        z: pz,
+        scale,
+        angle,
+        standing,
+        upperY: standing ? 0.34 * scale : 0,
+        pose,
+        headStyle,
+        hasEyewear,
+        hasHeadset,
+        seedVal: random(),
+        phaseVal: random(),
+        pants: pick(pantsPal),
+        shirt,
+        skin: pick(skinPal),
+        cap,
+        flagColor: pick(flagPal),
+        headsetColor: pick(headsetPal),
+      });
+
+      prevShirt = shirt;
+      prevStanding = standing;
     }
   }
-  const mat = new THREE.MeshLambertMaterial({emissive:0x101015, emissiveIntensity:.51});
-  const upperMat = new THREE.MeshLambertMaterial({emissive:0x101015, emissiveIntensity:.51});
-  if (windUniform) {
-    upperMat.customProgramCacheKey = () => "ApexCrowdCheer2026_v1";
-    upperMat.onBeforeCompile = (shader) => {
-      shader.uniforms.uWindTime = windUniform;
-      shader.vertexShader = shader.vertexShader
-        .replace("#include <common>", "#include <common>\nuniform float uWindTime;")
-        .replace("#include <begin_vertex>", `
-          #include <begin_vertex>
-          #ifdef USE_INSTANCING
-            float cSeed = fract(sin(dot(instanceMatrix[3].xz, vec2(12.9898, 78.233))) * 43758.5453);
-            float cRate = 2.6 + cSeed * 3.8;
-            float cWave = sin(uWindTime * cRate + cSeed * 62.8318);
-            float cBurst = smoothstep(0.32, 0.92, sin(uWindTime * 0.72 + cSeed * 19.3 + instanceMatrix[3].x * 0.14));
-            float cLift = smoothstep(0.45, 0.98, position.y);
-            transformed.y += max(0.0, cWave) * (0.016 + 0.056 * cBurst) * cLift;
-            transformed.x += sin(uWindTime * (cRate * 0.5) + cSeed * 31.4) * 0.018 * cBurst * smoothstep(0.65, 1.35, position.y);
-          #endif
-        `);
-    };
-  }
+
   const tint = new THREE.Color();
-  const pose = new THREE.Object3D();
+  const dummy = new THREE.Object3D();
   const near = new THREE.Group();
-  function part(geometry, field, list=people, upper=false) {
-    if(!list.length)return;
-    const batch = new THREE.InstancedMesh(geometry, upper ? upperMat : mat, list.length);
-    list.forEach((p,k) => {
-      pose.position.set(p.x,p.y,p.z);
-      pose.rotation.set(upper?-p.lean:0,p.angle??0,0,"YXZ");
-      // Rotate at the waist, not the toes.
-      if(upper)pose.position.z+=p.lean*.43;
-      pose.scale.setScalar(p.scale??1);
-      pose.updateMatrix();
-      batch.setMatrixAt(k,pose.matrix);
-      batch.setColorAt(k,tint.setHex(p[field]));
-    });
+
+  // Helper to instantiate an articulated crowd InstancedMesh batch with finite boundingSphere
+  function addCrowdBatch(name, templateGeo, material, list, colorGetter, isUpper, skipShadow = false, poseGetter = null) {
+    if (!list.length) return null;
+    const crowdData = new Float32Array(list.length * 4);
+    for (let k = 0; k < list.length; k++) {
+      const p = list[k];
+      crowdData[k * 4] = p.seedVal;
+      crowdData[k * 4 + 1] = p.standing ? 1.0 : 0.0;
+      crowdData[k * 4 + 2] = poseGetter ? poseGetter(p) : p.pose;
+      crowdData[k * 4 + 3] = p.phaseVal;
+    }
+    const geo = instantiateCrowdGeo(templateGeo, crowdData);
+    const batch = new THREE.InstancedMesh(geo, material, list.length);
+    batch.name = name;
+    if (skipShadow) {
+      batch.castShadow = false;
+      batch.userData.skipShadowCast = true;
+    }
+    batch.receiveShadow = true;
+
+    for (let k = 0; k < list.length; k++) {
+      const p = list[k];
+      dummy.position.set(p.x, p.y + (isUpper ? p.upperY : 0), p.z);
+      dummy.rotation.set(0, p.angle, 0);
+      dummy.scale.setScalar(p.scale);
+      dummy.updateMatrix();
+      batch.setMatrixAt(k, dummy.matrix);
+      batch.setColorAt(k, tint.setHex(colorGetter(p)));
+    }
     batch.instanceMatrix.needsUpdate = true;
     if (batch.instanceColor) batch.instanceColor.needsUpdate = true;
     batch.computeBoundingSphere();
     near.add(batch);
+    return batch;
   }
-  part(mergeSimpleGeos([
-    new THREE.BoxGeometry(.48,.08,.39).translate(0,.39,-.04),
-    new THREE.BoxGeometry(.47,.45,.07).rotateX(.12).translate(0,.59,.15),
-  ]),"seat",seats);
-  const limbs=(x,y,z,angle,h,r)=>new THREE.CylinderGeometry(r,r*.87,h,5,1,true)
-    .rotateX(angle).translate(x,y,z);
-  part(mergeSimpleGeos([-1,1].flatMap(s=>[
-    limbs(s*.095,.50,-.19,Math.PI/2,.42,.105),
-    limbs(s*.126,.269,-.376,-.03,.47,.078),
-  ])),"pants");
-  for(let variant=0;variant<3;variant++){
-    const body=[new THREE.CylinderGeometry(.224,.168,.54,7).scale(1,1,.62).translate(0,.743,0)];
-    for(const s of [-1,1]){
-      const raised=variant===2 || (variant===1&&s===1);
-      if(raised){
-        body.push(limbs(s*.235,1.023,-.082,-.68,.32,.063),
-          limbs(s*.235,1.29,-.17,.08,.316,.049));
-      }else{
-        body.push(limbs(s*.205,.782,-.069,.47,.32,.067),
-          limbs(s*.189,.595,-.237,1.19,.286,.049));
-      }
+
+  // 1. Sculpted stadium bucket seats (static InstancedMesh)
+  if (seats.length) {
+    const seatBatch = new THREE.InstancedMesh(geos.seat, mats.seatMat, seats.length);
+    seatBatch.name = "Crowd stadium seats";
+    seatBatch.castShadow = false;
+    seatBatch.userData.skipShadowCast = true;
+    seatBatch.receiveShadow = true;
+    for (let k = 0; k < seats.length; k++) {
+      const s = seats[k];
+      dummy.position.set(s.x, s.y, s.z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.setScalar(1);
+      dummy.updateMatrix();
+      seatBatch.setMatrixAt(k, dummy.matrix);
+      seatBatch.setColorAt(k, tint.setHex(s.seat));
     }
-    part(mergeSimpleGeos(body),"shirt",people.filter(p=>p.pose===variant),true);
+    seatBatch.instanceMatrix.needsUpdate = true;
+    if (seatBatch.instanceColor) seatBatch.instanceColor.needsUpdate = true;
+    seatBatch.computeBoundingSphere();
+    near.add(seatBatch);
   }
-  part(new THREE.IcosahedronGeometry(.132,0).scale(.91,1.17,1).translate(0,1.125,-.038),"head",people,true);
-  part(new THREE.CylinderGeometry(.088,.137,.102,6).translate(0,1.223,-.029),"cap",people,true);
-  part(new THREE.BoxGeometry(.179,.021,.133).translate(0,1.183,-.169),"cap",people.filter(p=>p.hat),true);
-  // At long range the same seated poses can be read from a few coloured
-  // triangles. Keep the real rows and gaps so the silhouettes do not pop.
-  const positions=[],tints=[];
-  const crowdColour=new THREE.Color();
-  function silhouette(p,lo,hi,width,top,colour,offset) {
-    const x=p.x,z=p.z+offset, y=p.y+lo*p.scale,Y=p.y+hi*p.scale;
-    positions.push(x-width,y,z, x-top,Y,z, x+width,y,z,
-                   x-top,Y,z, x+top,Y,z, x+width,y,z);
+
+  // 2. Sculpted seated & standing lower bodies (trousers + knees + calves + sneakers on deck)
+  addCrowdBatch("Crowd lower body (seated)", geos.lower.seated, mats.pantsMat, people.filter((p) => !p.standing), (p) => p.pants, false, true);
+  addCrowdBatch("Crowd lower body (standing)", geos.lower.standing, mats.pantsMat, people.filter((p) => p.standing), (p) => p.pants, false, true);
+
+  // 3. Sculpted upper torsos + sleeves (textured motorsport jerseys/jackets) & anatomical heads/necks/hands (skin)
+  for (let variant = 0; variant < 6; variant++) {
+    const subset = people.filter((p) => p.pose === variant);
+    if (!subset.length) continue;
+    addCrowdBatch(`Crowd torso pose ${variant}`, geos.poses[variant].shirt, mats.shirtMat, subset, (p) => p.shirt, true, false);
+    addCrowdBatch(`Crowd head & hands pose ${variant}`, geos.poses[variant].skin, mats.skinMat, subset, (p) => p.skin, true, true);
+  }
+
+  // 4. Diverse sculpted hairstyles & headwear (caps & bucket hats use capMat; cropped & layered hair use anisotropic hairMat)
+  const headwearNames = ["Crowd baseball caps", "Crowd bucket hats", "Crowd short hair", "Crowd layered hair"];
+  for (let hs = 0; hs < 4; hs++) {
+    const subset = people.filter((p) => p.headStyle === hs);
+    addCrowdBatch(headwearNames[hs], geos.headwear[hs], hs < 2 ? mats.capMat : mats.hairMat, subset, (p) => p.cap, true, true);
+  }
+
+  // 5. Authentic motorsport props (waving team flags, tracking smartphones, sunglasses & ear-defender headsets)
+  // Stratify flag atlas quadrants along grandstand X so Q0/Q1/Q2/Q3 all appear evenly in every close-up framing!
+  const flaggers = people.filter((p) => p.pose === 5);
+  const flagOrder = flaggers.map((_, idx) => idx).sort((a, b) => flaggers[a].x - flaggers[b].x);
+  for (let rank = 0; rank < flagOrder.length; rank++) {
+    flaggers[flagOrder[rank]].flagQuad = (rank * 3 + 1) & 3;
+  }
+  addCrowdBatch("Crowd team flags", geos.flag, mats.flagMat, flaggers, (p) => p.flagColor, true, true, (p) => 5.0 + (p.flagQuad ?? 0) * 0.25);
+
+  const filmers = people.filter((p) => p.pose === 2);
+  addCrowdBatch("Crowd smartphones", geos.phone.body, mats.accessoryMat, filmers, () => 0xffffff, true, true);
+  addCrowdBatch("Crowd smartphone screens", geos.phone.screen, mats.phoneScreenMat, filmers, () => 0xffffff, true, true);
+
+  addCrowdBatch("Crowd eyewear", geos.acc.eyewear, mats.accessoryMat, people.filter((p) => p.hasEyewear), () => 0xffffff, true, true);
+  addCrowdBatch("Crowd headsets", geos.acc.headset, mats.accessoryMat, people.filter((p) => p.hasHeadset), (p) => p.headsetColor, true, true);
+
+  // 6. Upgraded Far LOD (74..285 m): matches seated & standing silhouettes, raised cheering arms, waving flags & car wave!
+  const positions = [];
+  const tints = [];
+  const farMasks = [];
+  const crowdColour = new THREE.Color();
+  function silhouette(p, lo, hi, width, top, colour, offset, maskLo, maskHi) {
+    const sc = p.scale;
+    const x = p.x;
+    const z = p.z + offset;
+    const y = p.y + lo * sc;
+    const Y = p.y + hi * sc;
+    const w0 = width * sc;
+    const w1 = top * sc;
+    positions.push(
+      x - w0, y, z, x - w1, Y, z, x + w0, y, z,
+      x - w1, Y, z, x + w1, Y, z, x + w0, y, z,
+    );
     crowdColour.setHex(colour);
-    for(let i=0;i<6;i++)tints.push(crowdColour.r,crowdColour.g,crowdColour.b);
+    for (let i = 0; i < 6; i++) tints.push(crowdColour.r, crowdColour.g, crowdColour.b);
+    farMasks.push(maskLo, maskHi, maskLo, maskHi, maskHi, maskLo);
   }
   for (const p of people) {
-    silhouette(p,.08,.57,.166,.19,p.pants,-.24);
-    silhouette(p,.47,1.01,.18,.242,p.shirt,-.08);
-    silhouette(p,1.0,1.20,.075,.125,p.head,-.10);
-    silhouette(p,1.20,1.29,.129,.085,p.cap,-.10);
+    const uy = p.standing ? 0.34 : 0.0;
+    silhouette(p, 0.04, 0.56 + uy, 0.165, 0.185, p.pants, p.standing ? -0.02 : -0.22, 0.0, 0.18);
+    silhouette(p, 0.50 + uy, 1.05 + uy, 0.180, 0.235, p.shirt, -0.02, 0.22, 0.85);
+    silhouette(p, 1.04 + uy, 1.28 + uy, 0.072, 0.082, p.skin, -0.03, 0.88, 1.0);
+    silhouette(p, 1.24 + uy, 1.35 + uy, 0.095, 0.076, p.cap, -0.03, 0.95, 1.0);
+    // Raised arms & waving flags remain readable even at far range so LOD transitions never pop!
+    if (p.pose === 3 || p.pose === 4) {
+      silhouette(p, 1.02 + uy, 1.40 + uy, 0.28, 0.36, p.shirt, -0.06, 0.90, 1.25);
+    } else if (p.pose === 5) {
+      silhouette(p, 1.78 + uy, 2.22 + uy, 0.26, 0.30, p.flagColor, -0.18, 1.15, 1.45);
+    }
   }
   const farGeo = new THREE.BufferGeometry();
-  farGeo.setAttribute("position",new THREE.Float32BufferAttribute(positions,3));
-  farGeo.setAttribute("color",new THREE.Float32BufferAttribute(tints,3));
+  farGeo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  farGeo.setAttribute("color", new THREE.Float32BufferAttribute(tints, 3));
+  farGeo.setAttribute("aFarMask", new THREE.Float32BufferAttribute(farMasks, 1));
   farGeo.computeVertexNormals();
-  const farMat = new THREE.MeshLambertMaterial({
-    vertexColors:true,side:THREE.DoubleSide,
-  });
-  if (windUniform) {
-    farMat.customProgramCacheKey = () => "ApexCrowdFarCheer2026_v1";
-    farMat.onBeforeCompile = (shader) => {
-      shader.uniforms.uWindTime = windUniform;
-      shader.vertexShader = shader.vertexShader
-        .replace("#include <common>", "#include <common>\nuniform float uWindTime;")
-        .replace("#include <begin_vertex>", `
-          #include <begin_vertex>
-          float fSeed = fract(sin(dot(floor(position.xz * 1.5), vec2(12.9898, 78.233))) * 43758.5453);
-          transformed.y += max(0.0, sin(uWindTime * (3.0 + fSeed * 3.0) + fSeed * 40.0)) * 0.025;
-        `);
-    };
-  }
-  const far=new THREE.Mesh(farGeo,farMat);
-  const lod=new THREE.LOD();
-  lod.name="Spectators";
-  lod.addLevel(near,0);
-  lod.addLevel(far,74,.09);
-  lod.addLevel(new THREE.Group(),285,.1);
+  farGeo.computeBoundingSphere();
+
+  const far = new THREE.Mesh(farGeo, mats.farMat);
+  far.name = "Crowd far silhouettes";
+  far.castShadow = false;
+  far.userData.skipShadowCast = true;
+  far.receiveShadow = true;
+
+  const lod = new THREE.LOD();
+  lod.name = "Spectators";
+  lod.addLevel(near, 0);
+  lod.addLevel(far, 74, 0.09);
+  lod.addLevel(new THREE.Group(), 285, 0.1);
   stand.add(lod);
 
-  // Occasional warm HDR stadium camera flashes along the main grandstand (100% GPU driven!)
+  // 7. Occasional warm HDR stadium camera flashes along the main grandstand (100% GPU driven!)
   if (isMain && windUniform && people.length > 8) {
+    const flashSources = filmers.length >= 12 ? filmers : people;
     const flashCount = Math.min(54, Math.max(16, Math.floor(people.length / 8)));
-    const flashGeo = new THREE.PlaneGeometry(0.46, 0.46);
+    const flashGeo = new THREE.PlaneGeometry(0.44, 0.44);
     const flashMat = new THREE.ShaderMaterial({
       uniforms: { uTime: windUniform },
       vertexShader: /* glsl */ `
@@ -883,9 +3331,9 @@ function seatCrowd(stand, length, tiers, rise, depth, seed, windUniform = null, 
           #ifdef USE_INSTANCING
             float h1 = fract(sin(dot(instanceMatrix[3].xyz, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
             float h2 = fract(sin(dot(instanceMatrix[3].xyz, vec3(39.346, 11.135, 83.155))) * 24634.6345);
-            float period = 4.6 + h1 * 6.4;
+            float period = 4.8 + h1 * 6.8;
             float phase = mod(uTime + h2 * period, period);
-            float pulse = exp(-phase * 24.0) * smoothstep(0.0, 0.018, phase);
+            float pulse = exp(-phase * 26.0) * smoothstep(0.0, 0.018, phase);
             vPulse = pulse;
             vec4 mvPosition = modelViewMatrix * instanceMatrix * vec4(position * (0.45 + 0.85 * pulse), 1.0);
           #else
@@ -903,7 +3351,7 @@ function seatCrowd(stand, length, tiers, rise, depth, seed, windUniform = null, 
           float r = length(p);
           float core = exp(-r * r * 14.0);
           float star = exp(-abs(p.x) * 16.0 - abs(p.y) * 2.6) + exp(-abs(p.y) * 16.0 - abs(p.x) * 2.6);
-          float shape = clamp(core + star * 0.42, 0.0, 1.4) * smoothstep(1.0, 0.15, r);
+          float shape = clamp(core + star * 0.42, 0.0, 1.4) * (1.0 - smoothstep(0.15, 1.0, r));
           float a = shape * vPulse;
           if (a < 0.01) discard;
           vec3 col = vec3(5.6, 4.7, 3.1) * a;
@@ -925,8 +3373,8 @@ function seatCrowd(stand, length, tiers, rise, depth, seed, windUniform = null, 
     const fs = new THREE.Vector3(1, 1, 1);
     const fp = new THREE.Vector3();
     for (let k = 0; k < flashCount; k++) {
-      const sp = people[Math.floor((k + 0.5) * people.length / flashCount) % people.length];
-      fp.set(sp.x, sp.y + 1.08 * sp.scale, sp.z - 0.36);
+      const sp = flashSources[Math.floor((k + 0.5) * flashSources.length / flashCount) % flashSources.length];
+      fp.set(sp.x, sp.y + sp.upperY + 1.10 * sp.scale, sp.z - 0.38);
       fm.compose(fp, fq, fs);
       flashes.setMatrixAt(k, fm);
     }
@@ -3838,6 +6286,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   const glowMaterials = [];
   group.userData.glowMaterials = glowMaterials;
   const windUniform = { value: 0 };
+  const carPosUniform = { value: new THREE.Vector3(0, 0, 0) };
   const n = track.S;
   const props = track.props && track.props.length ? track.props : null;
 
@@ -4346,6 +6795,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       });
 
       const boxGeo = new THREE.BoxGeometry(1, 1, 1);
+      const crowdAssets = createCrowdAssets(windUniform, carPosUniform);
 
       for (const sd of standDefs) {
         const { base, th, sh, out, L, tiers, isMain } = sd;
@@ -4488,7 +6938,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
           sg.add(rib);
         }
 
-        seatCrowd(sg, L, tiers, STEP_H, STEP_D, seed ^ Math.round(base.x * 200), windUniform, isMain);
+        seatCrowd(sg, L, tiers, STEP_H, STEP_D, seed ^ Math.round(base.x * 200), windUniform, isMain, carPosUniform, crowdAssets);
 
         // Register rooftop racing pennants atop the grandstand rear tension masts
         {
@@ -7630,10 +10080,18 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   };
 
   // ------------------------------------------- Dynamic Circuit Life Hook (zero per-frame allocations)
-  group.userData.updateAmbience = (timeSec = 0, wetness = 0) => {
+  group.userData.updateAmbience = (timeSec = 0, wetness = 0, carPos = null) => {
     const t = timeSec || 0;
     const w = wetness > 1 ? 1 : wetness < 0 ? 0 : (wetness || 0);
     windUniform.value = t;
+    if (carPos) {
+      const cxp = Array.isArray(carPos) ? carPos[0] : carPos.x;
+      const cyp = Array.isArray(carPos) ? carPos[1] : carPos.y;
+      const czp = Array.isArray(carPos) ? carPos[2] : carPos.z;
+      if (Number.isFinite(cxp) && Number.isFinite(cyp) && Number.isFinite(czp)) {
+        carPosUniform.value.set(cxp, cyp, czp);
+      }
+    }
     groundWetUniform.value = w;
     groundMat.roughness = 0.95 - 0.18 * w;
     groundMat.envMapIntensity = 0.40 + 0.32 * w;

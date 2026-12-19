@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EngineAudio, MIX } from "../public/js/audio.js";
 import { BrakeSynth } from "../public/js/brakes.js";
 import { Combustion } from "../public/js/combustion.js";
+import { TiresRoadSynth } from "../public/js/tires-road.js";
 
 // Silent Web Audio graph. Retain parameter targets and reject invalid automation
 // values. No audio device, live WebGL context or browser permission needed.
@@ -647,5 +648,385 @@ describe("AR-01 BrakeSynth physical DSP", () => {
     const mBuf = new Float32Array(SR / 2);
     sMono.render(mBuf, mBuf, brakeParams({ rollL: [0.92], rollR: [0] }));
     expect(stats(mBuf, mBuf).rms).toBeGreaterThan(0.01);
+
+    // 7. Pressure/speed-windowed squeal & non-laser halt settle:
+    //    Heavy high-speed stomp emphasizes authoritative sintered grind (higher RMS),
+    //    while warm trail braking blooms proportionally higher silky high-Q carbon squeal.
+    const sStomp = new BrakeSynth(SR), sTrail = new BrakeSynth(SR);
+    const stL2 = new Float32Array(SR), stR2 = new Float32Array(SR);
+    const trL = new Float32Array(SR), trR = new Float32Array(SR);
+    sStomp.render(stL2, stR2, brakeParams({ brake: [0.96], speed: [55], preLockL: [0], preLockR: [0], heatL: [0.6], heatR: [0.6] }));
+    sTrail.render(trL, trR, brakeParams({ brake: [0.42], speed: [16], preLockL: [0], preLockR: [0], heatL: [0.65], heatR: [0.65] }));
+    expect(stats(stL2, stR2).rms).toBeGreaterThan(stats(trL, trR).rms * 1.8);
+    expect(hfRatio(trL.subarray(SR / 4), SR, 2200)).toBeGreaterThan(hfRatio(stL2.subarray(SR / 4), SR, 2200));
+
+    // Final stop (1.6 -> 0 m/s under brake) produces subtle dry mechanical settle, NO loud synth laser spike
+    const sStop = new BrakeSynth(SR);
+    const stopN = Math.round(SR * 0.45);
+    const spRamp = Float32Array.from({ length: stopN }, (_, i) => Math.max(0, 1.6 * (1 - i / (stopN * 0.6))));
+    const stopL = new Float32Array(stopN), stopR = new Float32Array(stopN);
+    sStop.render(stopL, stopR, brakeParams({ brake: [0.5], speed: spRamp, preLockL: [0], preLockR: [0], cockpit: [1] }));
+    expect(stats(stopL.subarray(Math.round(stopN * 0.5)), stopR.subarray(Math.round(stopN * 0.5))).peak).toBeLessThan(0.32);
+  });
+});
+
+function tiresRoadParams(over = {}) {
+  return {
+    speed: [35],
+    slipFL: [0], slipFR: [0], slipRL: [0], slipRR: [0],
+    loadFL: [1], loadFR: [1], loadRL: [1], loadRR: [1],
+    lockFL: [0], lockFR: [0], lockRL: [0], lockRR: [0],
+    preLockFL: [0], preLockFR: [0],
+    tempF: [80], tempR: [80],
+    kerbL: [0], kerbR: [0],
+    bumpL: [0], bumpR: [0],
+    offTrack: [0], wetness: [0], brake: [0],
+    cockpit: [0], camWind: [1], yaw: [0], doppler: [1],
+    ...over,
+  };
+}
+
+describe("AR-01 TiresRoadSynth physical DSP & EngineAudio wiring", () => {
+  it("wires ar01-tires-road AudioWorklet with 2 stereo outputs, gates fallbacks to 0, and falls back cleanly on error", async () => {
+    const modules = [];
+    const connections = [];
+    const trParamNames = [
+      "speed", "slipFL", "slipFR", "slipRL", "slipRR", "loadFL", "loadFR", "loadRL", "loadRR",
+      "lockFL", "lockFR", "lockRL", "lockRR", "preLockFL", "preLockFR", "tempF", "tempR",
+      "kerbL", "kerbR", "bumpL", "bumpR", "offTrack", "wetness", "brake", "cockpit", "camWind", "yaw", "doppler",
+    ];
+    class FakeWorkletNode {
+      constructor(_, name, opts) {
+        this.name = name;
+        this.opts = opts;
+        this.parameters = new Map();
+        const names = name === "ar01-four"
+          ? ["rpm", "load"]
+          : name === "ar01-brakes"
+            ? ["brake", "speed", "rollL", "rollR", "loadL", "loadR", "heatL", "heatR",
+               "preLockL", "preLockR", "wetness", "surface", "cockpit", "doppler"]
+            : trParamNames;
+        for (const k of names) this.parameters.set(k, new Param());
+      }
+      connect(dest, outIdx = 0) {
+        connections.push({ name: this.name, dest, outIdx });
+        return dest;
+      }
+      disconnect() {}
+    }
+    vi.stubGlobal("AudioWorkletNode", FakeWorkletNode);
+    vi.stubGlobal("AudioContext", class extends SilentContext {
+      audioWorklet = { addModule: vi.fn(async url => { modules.push(String(url)); }) };
+    });
+
+    const live = new EngineAudio();
+    live.start();
+    await live.ready;
+    expect(modules.some(u => u.includes("tires-road.js"))).toBe(true);
+    expect(live.tiresRoadWorklet?.name).toBe("ar01-tires-road");
+    expect(live.tiresRoadWorklet?.opts?.numberOfOutputs).toBe(2);
+    expect(live.tiresRoadWorklet?.opts?.outputChannelCount).toEqual([2, 2]);
+    expect(live.tiresFallbackGate.gain.value).toBe(0);
+    expect(live.roadFallbackGate.gain.value).toBe(0);
+    expect(live.brakeFallbackGate.gain.value).toBe(0);
+    expect(connections.some(c => c.name === "ar01-tires-road" && c.outIdx === 0 && c.dest === live.channels.tires)).toBe(true);
+    expect(connections.some(c => c.name === "ar01-tires-road" && c.outIdx === 1 && c.dest === live.channels.road)).toBe(true);
+
+    // RIGHT_FIRST layout (wheels[1] -> driver FL, wheels[0] -> driver FR)
+    state.wheels[1].slipRatio = -0.95; // FL locked
+    state.wheels[0].slipAngle = 0.20;  // FR lateral slip
+    live.update(state, 0, sim, 16, false, true, 0.7, "cockpit", 0.6);
+    const tp = live.tiresRoadWorklet.parameters;
+    expect(tp.get("speed").value).toBeCloseTo(30);
+    expect(tp.get("lockFL").value).toBeGreaterThan(0.9);
+    expect(tp.get("lockFR").value).toBe(0);
+    expect(tp.get("slipFR").value).toBeGreaterThan(1.2);
+    expect(tp.get("offTrack").value).toBe(1);
+    expect(tp.get("wetness").value).toBeCloseTo(0.6);
+    expect(tp.get("cockpit").value).toBe(1);
+
+    // If tires-road.js fails to load, fallback gates open smoothly to 1 (zero silence!)
+    vi.stubGlobal("AudioContext", class extends SilentContext {
+      audioWorklet = {
+        addModule: vi.fn(async url => {
+          if (String(url).includes("tires-road.js")) throw new Error("blocked");
+        }),
+      };
+    });
+    const fb = new EngineAudio();
+    fb.start();
+    await fb.ready;
+    expect(fb.tiresRoadWorklet).toBeUndefined();
+    expect(fb.tiresFallbackGate.gain.value).toBe(1);
+    expect(fb.roadFallbackGate.gain.value).toBe(1);
+  });
+
+  it("is bit-exact across 128-sample quanta and sample-rate-invariant across 32–96 kHz", () => {
+    const roadRms = [], roadHf = [], scrubRms = [], howlRms = [], howlHf = [], gravelRms = [], wetRms = [];
+    for (const rate of [32000, 44100, 48000, 96000]) {
+      const n = Math.round(rate * 0.65);
+      // Bit-exact 128-sample vs full-buffer verification across BOTH stereo outputs simultaneously
+      const tL1 = new Float32Array(n), tR1 = new Float32Array(n), rL1 = new Float32Array(n), rR1 = new Float32Array(n);
+      const tL2 = new Float32Array(n), tR2 = new Float32Array(n), rL2 = new Float32Array(n), rR2 = new Float32Array(n);
+      const pCombo = tiresRoadParams({ speed: [44], slipFL: [1.25], slipFR: [1.15], kerbL: [0.5], wetness: [0.4], cockpit: [0.5] });
+      new TiresRoadSynth(rate).render(tL1, tR1, rL1, rR1, pCombo);
+      const blk = new TiresRoadSynth(rate);
+      for (let i = 0; i < n; i += 128) {
+        const end = Math.min(n, i + 128);
+        blk.render(tL2.subarray(i, end), tR2.subarray(i, end), rL2.subarray(i, end), rR2.subarray(i, end), pCombo);
+      }
+      expect(tL2.every((x, i) => x === tL1[i])).toBe(true);
+      expect(tR2.every((x, i) => x === tR1[i])).toBe(true);
+      expect(rL2.every((x, i) => x === rL1[i])).toBe(true);
+      expect(rR2.every((x, i) => x === rR1[i])).toBe(true);
+      expect(stats(tL1, tR1).bad).toBe(0);
+      expect(stats(rL1, rR1).bad).toBe(0);
+      expect(stats(tL1, tR1).peak).toBeLessThan(0.95);
+      expect(stats(rL1, rR1).peak).toBeLessThan(0.95);
+
+      const run = (over, pickTires) => {
+        const tl = new Float32Array(n), tr = new Float32Array(n), rl = new Float32Array(n), rr = new Float32Array(n);
+        new TiresRoadSynth(rate).render(tl, tr, rl, rr, tiresRoadParams(over));
+        const l = pickTires ? tl : rl, r = pickTires ? tr : rr;
+        const st = stats(l, r);
+        expect(st.bad).toBe(0);
+        expect(st.dc).toBeLessThan(0.002);
+        return { st, hf2k: hfRatio(l, rate, 2000) };
+      };
+      const rd = run({ speed: [48] }, false);
+      roadRms.push(rd.st.rms); roadHf.push(rd.hf2k);
+      scrubRms.push(run({ speed: [32], slipFL: [0.65], slipFR: [0.65] }, true).st.rms);
+      const hw = run({ speed: [32], slipFL: [1.30], slipFR: [1.30] }, true);
+      howlRms.push(hw.st.rms); howlHf.push(hw.hf2k);
+      gravelRms.push(run({ speed: [28], offTrack: [1] }, false).st.rms);
+      wetRms.push(run({ speed: [38], wetness: [1] }, false).st.rms);
+    }
+    const spread = arr => Math.max(...arr) / Math.min(...arr);
+    expect(spread(roadRms)).toBeLessThan(1.18);
+    expect(Math.max(...roadHf) - Math.min(...roadHf)).toBeLessThan(0.10);
+    expect(spread(scrubRms)).toBeLessThan(1.15);
+    expect(spread(howlRms)).toBeLessThan(1.15);
+    expect(Math.max(...howlHf) - Math.min(...howlHf)).toBeLessThan(0.10);
+    expect(spread(gravelRms)).toBeLessThan(1.15);
+    expect(spread(wetRms)).toBeLessThan(1.15);
+  });
+
+  it("stays silent at rest, survives NaN/bad rates, and models rolling road, cavity, wheelbase seams, kerbs, gravel, wet, and 4-corner slicks", () => {
+    const SR = 48000;
+    const render = (over, sec = 0.8, synth = new TiresRoadSynth(SR)) => {
+      const n = Math.round(SR * sec);
+      const tL = new Float32Array(n), tR = new Float32Array(n), rL = new Float32Array(n), rR = new Float32Array(n);
+      synth.render(tL, tR, rL, rR, tiresRoadParams(over));
+      return { tL, tR, rL, rR, synth };
+    };
+
+    // 1. Exact 0.0 silence at rest (dry)
+    const rest = render({ speed: [0], wetness: [0] }, 0.15);
+    expect(stats(rest.tL, rest.tR).peak).toBe(0);
+    expect(stats(rest.rL, rest.rR).peak).toBe(0);
+
+    // 2. Straight-line asphalt & toroidal tire cavity audible in BOTH chase AND cockpit (tires silent at 0 slip!)
+    const straightChase = render({ speed: [50] }, 0.8);
+    const straightCock = render({ speed: [50], cockpit: [1], camWind: [0.78] }, 0.8);
+    expect(stats(straightChase.tL, straightChase.tR).peak).toBe(0);
+    expect(stats(straightChase.rL, straightChase.rR).rms).toBeGreaterThan(0.025);
+    expect(stats(straightCock.rL, straightCock.rR).rms).toBeGreaterThan(0.040);
+    // Cockpit carbon tub is warmer (less >2.5 kHz air than open-air chase)
+    expect(hfRatio(straightCock.rL, SR, 2500)).toBeLessThan(hfRatio(straightChase.rL, SR, 2500) * 0.75);
+
+    // 3. Wheelbase-delayed expansion-joint seams: driving ~24 m triggers front seam then rear seam (2.75 m / speed later)
+    const seamSynth = new TiresRoadSynth(SR);
+    let frontFiredAt = -1, rearFiredAt = -1;
+    const blk = 128;
+    const btL = new Float32Array(blk), btR = new Float32Array(blk), brL = new Float32Array(blk), brR = new Float32Array(blk);
+    for (let step = 0; step < Math.ceil((SR * 1.2) / blk); step++) {
+      seamSynth.render(btL, btR, brL, brR, tiresRoadParams({ speed: [30], cockpit: [1] }));
+      if (frontFiredAt < 0 && seamSynth.frontSeamEnv > 0.1) frontFiredAt = step * blk / SR;
+      if (frontFiredAt >= 0 && rearFiredAt < 0 && seamSynth.rearSeamEnv > 0.1) rearFiredAt = step * blk / SR;
+    }
+    expect(frontFiredAt).toBeGreaterThan(0);
+    expect(rearFiredAt - frontFiredAt).toBeCloseTo(2.75 / 30, 1);
+
+    // 4. Axle-distinct pre-limit scrub (Front brighter than Rear), L/R stereo slip pan, unloaded drops to 0
+    const frontPre = render({ speed: [32], slipFL: [0.65], slipFR: [0.65] }, 0.7);
+    const rearPre = render({ speed: [32], slipRL: [0.65], slipRR: [0.65] }, 0.7);
+    expect(stats(frontPre.tL, frontPre.tR).rms).toBeGreaterThan(0.03);
+    expect(stats(rearPre.tL, rearPre.tR).rms).toBeGreaterThan(0.02);
+    expect(hfRatio(frontPre.tL, SR, 900)).toBeGreaterThan(hfRatio(rearPre.tL, SR, 900) * 1.15);
+
+    const slipLeft = render({ speed: [28], slipFL: [1.45] }, 0.6);
+    const slipRight = render({ speed: [28], slipFR: [1.45] }, 0.6);
+    const stSL = stats(slipLeft.tL, slipLeft.tR), stSR = stats(slipRight.tL, slipRight.tR);
+    expect(stSL.rmsL).toBeGreaterThan(stSL.rmsR * 3.5);
+    expect(stSR.rmsR).toBeGreaterThan(stSR.rmsL * 3.5);
+
+    const unloaded = render({ speed: [28], slipFL: [1.45], loadFL: [0] }, 0.4);
+    expect(stats(unloaded.tL, unloaded.tR).peak).toBe(0);
+
+    // 5. Full 4-wheel lockup produces strong, wide decorrelated stereo tear (|corr| < 0.55)
+    const locked = render({ speed: [28], slipFL: [2.4], slipFR: [2.4], slipRL: [2.4], slipRR: [2.4], lockFL: [1], lockFR: [1], lockRL: [1], lockRR: [1] }, 0.8);
+    const stLock = stats(locked.tL.subarray(SR / 5), locked.tR.subarray(SR / 5));
+    expect(stLock.rms).toBeGreaterThan(0.10);
+    expect(Math.abs(stLock.corr)).toBeLessThan(0.55);
+
+    // 6. Independent L/R two-axle FIA sawtooth kerbs pan cleanly & beat flat tarmac energy
+    const flat35 = render({ speed: [35] }, 0.7);
+    const kerbL = render({ speed: [35], kerbL: [0.85] }, 0.7);
+    const kerbR = render({ speed: [35], kerbR: [0.85] }, 0.7);
+    const stKL = stats(kerbL.rL, kerbL.rR), stKR = stats(kerbR.rL, kerbR.rR);
+    expect(stKL.rmsL).toBeGreaterThan(stKL.rmsR * 2.5);
+    expect(stKR.rmsR).toBeGreaterThan(stKR.rmsL * 2.5);
+    expect(stKL.rms).toBeGreaterThan(stats(flat35.rL, flat35.rR).rms * 1.8);
+
+    // 7. Off-track gravel & stone pings + wet hydro-slosh & raindrops elevate energy & HF texture cleanly
+    const dry28 = render({ speed: [28] }, 0.8);
+    const gravel = render({ speed: [28], offTrack: [1] }, 0.8);
+    expect(stats(gravel.rL, gravel.rR).rms).toBeGreaterThan(stats(dry28.rL, dry28.rR).rms * 2.0);
+    expect(hfRatio(gravel.rL, SR, 2000)).toBeGreaterThan(hfRatio(dry28.rL, SR, 2000) * 1.3);
+
+    const dry40 = render({ speed: [40] }, 0.8);
+    const wet40 = render({ speed: [40], wetness: [1] }, 0.8);
+    expect(stats(wet40.rL, wet40.rR).rms).toBeGreaterThan(stats(dry40.rL, dry40.rR).rms * 1.5);
+    expect(hfRatio(wet40.rL, SR, 2000)).toBeGreaterThan(hfRatio(dry40.rL, SR, 2000) * 2.0);
+
+    // 8. Mono mixdown + NaN/Infinity/bad-rate immunity & full recovery
+    const monoSynth = new TiresRoadSynth(SR);
+    const mt = new Float32Array(SR / 2), mr = new Float32Array(SR / 2);
+    monoSynth.render(mt, mt, mr, mr, tiresRoadParams({ speed: [36], slipFL: [1.3], kerbR: [0.8] }));
+    expect(stats(mt, mt).rms).toBeGreaterThan(0.03);
+    expect(stats(mr, mr).rms).toBeGreaterThan(0.03);
+
+    const corrupt = new TiresRoadSynth(SR);
+    const z1 = new Float32Array(512), z2 = new Float32Array(512), z3 = new Float32Array(512), z4 = new Float32Array(512);
+    corrupt.render(z1, z2, z3, z4, {
+      speed: [NaN], slipFL: [Infinity], slipFR: [-Infinity], loadFL: [NaN],
+      lockFL: [NaN], preLockFL: [Infinity], tempF: [NaN], kerbL: [Infinity],
+      offTrack: [NaN], wetness: [Infinity], brake: [NaN], cockpit: [NaN], doppler: [0],
+    });
+    expect(stats(z1, z2).bad + stats(z3, z4).bad).toBe(0);
+    const rec = render({ speed: [35], slipFL: [1.2] }, 0.4, corrupt);
+    expect(stats(rec.tL, rec.tR).bad + stats(rec.rL, rec.rR).bad).toBe(0);
+    expect(stats(rec.tL, rec.tR).rms).toBeGreaterThan(0.03);
+
+    for (const badRate of [0, NaN, -48000, Infinity]) {
+      const s = new TiresRoadSynth(badRate);
+      const a = new Float32Array(512), b = new Float32Array(512), c = new Float32Array(512), d = new Float32Array(512);
+      expect(() => s.render(a, b, c, d, tiresRoadParams({ speed: [30], slipFL: [1.1] }))).not.toThrow();
+      expect(stats(a, b).bad + stats(c, d).bad).toBe(0);
+    }
+
+    // 9. Smooth raindrop ring-out & filter-energy quiescence on sudden dry halt (zero abrupt cutoff click)
+    const wetStop = new TiresRoadSynth(SR);
+    const wLen = Math.round(SR * 0.4), dLen = Math.round(SR * 0.25);
+    const wtL = new Float32Array(wLen), wtR = new Float32Array(wLen), wrL = new Float32Array(wLen), wrR = new Float32Array(wLen);
+    wetStop.render(wtL, wtR, wrL, wrR, tiresRoadParams({ speed: [30], wetness: [1], cockpit: [1] }));
+    const dtL = new Float32Array(dLen), dtR = new Float32Array(dLen), drL = new Float32Array(dLen), drR = new Float32Array(dLen);
+    wetStop.render(dtL, dtR, drL, drR, tiresRoadParams({ speed: [0], wetness: [0], cockpit: [1] }));
+    expect(stats(drL, drR).bad).toBe(0);
+    expect(stats(drL, drR).maxJump).toBeLessThan(0.35);
+    expect(stats(drL.subarray(Math.round(SR * 0.2)), drR.subarray(Math.round(SR * 0.2))).peak).toBeLessThan(1e-3);
+  });
+
+  it("clamps AudioParams strictly within descriptor bounds, disconnects & gates fallbacks when worklets are live, and avoids resetMotion allocations", async () => {
+    class BoundedParam extends Param {
+      constructor(min, max, def = 0) {
+        super();
+        this.minValue = min;
+        this.maxValue = max;
+        this.defaultValue = def;
+        this.value = def;
+        this.calls = 0;
+      }
+      setTargetAtTime(v) {
+        this.calls++;
+        expect(Number.isFinite(v)).toBe(true);
+        expect(v).toBeGreaterThanOrEqual(this.minValue);
+        expect(v).toBeLessThanOrEqual(this.maxValue);
+        this.value = v;
+      }
+    }
+
+    const trBounds = {
+      speed: [0, 150, 0], slipFL: [0, 4, 0], slipFR: [0, 4, 0], slipRL: [0, 4, 0], slipRR: [0, 4, 0],
+      loadFL: [0, 1.5, 1], loadFR: [0, 1.5, 1], loadRL: [0, 1.5, 1], loadRR: [0, 1.5, 1],
+      lockFL: [0, 1, 0], lockFR: [0, 1, 0], lockRL: [0, 1, 0], lockRR: [0, 1, 0],
+      preLockFL: [0, 1, 0], preLockFR: [0, 1, 0], tempF: [20, 140, 80], tempR: [20, 140, 80],
+      kerbL: [0, 1, 0], kerbR: [0, 1, 0], bumpL: [0, 1, 0], bumpR: [0, 1, 0],
+      offTrack: [0, 1, 0], wetness: [0, 1, 0], brake: [0, 1, 0], cockpit: [0, 1, 0],
+      camWind: [0, 2, 1], yaw: [-1, 1, 0], doppler: [0.5, 1.8, 1],
+    };
+    const brBounds = {
+      brake: [0, 1, 0], speed: [0, 150, 0], rollL: [0, 1, 1], rollR: [0, 1, 1],
+      loadL: [0, 1.5, 1], loadR: [0, 1.5, 1], heatL: [0, 1, 0.25], heatR: [0, 1, 0.25],
+      preLockL: [0, 1, 0], preLockR: [0, 1, 0], wetness: [0, 1, 0], surface: [0, 1, 1],
+      cockpit: [0, 1, 0], doppler: [0.5, 1.8, 1],
+    };
+
+    class BoundedWorkletNode {
+      constructor(_, name) {
+        this.name = name;
+        this.parameters = new Map();
+        const spec = name === "ar01-four"
+          ? { rpm: [600, 12000, 900], load: [0, 1, 0] }
+          : name === "ar01-brakes" ? brBounds : trBounds;
+        for (const [k, [mn, mx, df]] of Object.entries(spec)) {
+          this.parameters.set(k, new BoundedParam(mn, mx, df));
+        }
+      }
+      connect(dest) { return dest; }
+      disconnect() {}
+    }
+
+    const disconnected = [];
+    class SpyContext extends SilentContext {
+      audioWorklet = { addModule: vi.fn(async () => {}) };
+      createGain = () => {
+        const g = node();
+        g.disconnect = () => { disconnected.push(g); };
+        return g;
+      };
+    }
+
+    vi.stubGlobal("AudioWorkletNode", BoundedWorkletNode);
+    vi.stubGlobal("AudioContext", SpyContext);
+
+    const live = new EngineAudio();
+    const thudBuf = live.kerbThudAfter;
+    expect(thudBuf).toBeInstanceOf(Float64Array);
+    expect(thudBuf.length).toBe(2);
+    live.start();
+    await live.ready;
+
+    // Fallback gates disconnected when both worklets are live
+    expect(disconnected).toContain(live.brakeFallbackGate);
+    expect(disconnected).toContain(live.tiresFallbackGate);
+    expect(disconnected).toContain(live.roadFallbackGate);
+
+    // Extreme slip ratio/angle gets clamped strictly to [0, 4] without throwing/warning
+    state.wheels[0].slipRatio = -4.5;
+    state.wheels[0].slipAngle = 3.2;
+    state.wheels[1].slipRatio = -2.8;
+    const windSpy = vi.spyOn(live.wind.level, "setTargetAtTime");
+    const brkSpy = vi.spyOn(live.brakes.level, "setTargetAtTime");
+    const tireSpy = vi.spyOn(live.tires[0].rub.level, "setTargetAtTime");
+
+    live.update(state, 0.5, sim, 16, false, true, 0.9, "cockpit", 0.8);
+    expect(live.tiresRoadWorklet.parameters.get("slipFR").value).toBe(4);
+    expect(live.tiresRoadWorklet.parameters.get("slipFL").value).toBe(4);
+    expect(live._cornerSlips[0]).toBeLessThanOrEqual(4);
+    expect(live._cornerSlips[1]).toBeLessThanOrEqual(4);
+
+    // Legacy fallback voice AudioParams are NOT updated while worklets are live
+    expect(windSpy).not.toHaveBeenCalled();
+    expect(brkSpy).not.toHaveBeenCalled();
+    expect(tireSpy).not.toHaveBeenCalled();
+
+    // resetMotion mutates preallocated kerbThudAfter in place (zero allocation)
+    live.kerbThudAfter[0] = 42;
+    live.kerbThudAfter[1] = 99;
+    live.resetMotion();
+    expect(live.kerbThudAfter).toBe(thudBuf);
+    expect(live.kerbThudAfter[0]).toBe(0);
+    expect(live.kerbThudAfter[1]).toBe(0);
   });
 });

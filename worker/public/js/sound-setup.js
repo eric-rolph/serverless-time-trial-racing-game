@@ -77,18 +77,21 @@ export function setupSound(sound, seat, syncOptions) {
       const ramp = (start, end) => Math.max(0, Math.min(1, (t - start) / (end - start)));
       gear = t < 3.45 || t >= 5.85 ? 1 : 2;
       const throttle = ramp(.65, 1.08) * (1 - ramp(4.72, 4.88));
-      const brake = ramp(4.92, 5.15) * (1 - ramp(6.48, 6.98));
+      // Heavy initial stomp transitioning into trail-braking release so preview showcases
+      // sintered carbon bite, silky trail-brake squeal, front slick scrub & low-speed groan.
+      const brake = ramp(4.92, 5.12) * (0.94 - 0.50 * ramp(5.55, 6.15)) * (1 - ramp(6.55, 7.05));
       revs = 900 + 6280 * ramp(.7, 3.45) - 1360 * ramp(3.45, 3.51) +
         1150 * ramp(3.51, 4.78) - 2560 * ramp(4.88, 5.85) +
         1020 * ramp(5.85, 5.93) - 4530 * ramp(5.93, 7.2);
       state.tick = Math.floor(t * 400);
       state.speed = 46 * ramp(.8, 4.78) * (1 - ramp(4.88, 7.2));
-      const threshSlip = -0.13 * brake * ramp(4.95, 5.22) * (1 - ramp(6.25, 6.68));
+      const threshSlip = -0.125 * brake * ramp(4.95, 5.22) * (1 - ramp(6.15, 6.60));
+      const turnIn = ramp(5.25, 5.75) * (1 - ramp(6.05, 6.62));
       for (let i = 0; i < 4; i++) {
-        state.wheels[i].compression = 0.05 + (i < 2 ? 0.016 : -0.012) * brake;
+        state.wheels[i].compression = 0.05 + (i < 2 ? 0.016 : -0.012) * brake + (i % 2 === 1 ? 0.008 : -0.006) * turnIn;
         state.wheels[i].slipRatio = i < 2 ? threshSlip : threshSlip * 0.55;
+        state.wheels[i].slipAngle = (i === 1 ? 0.165 : i === 0 ? 0.115 : i === 3 ? 0.095 : 0.06) * turnIn;
       }
-      state.wheels[1].slipAngle = .18 * ramp(5.1, 5.65) * (1 - ramp(5.65, 6.38));
       demo.update(state, throttle, sim, (t - last) * 1000, false, false, brake, seat());
       last = t;
       label.textContent = "G" + gear + "  ·  " + Math.round(revs) + " RPM";
