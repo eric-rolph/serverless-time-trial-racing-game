@@ -718,4 +718,312 @@ describe("Dynamic circuit VFX, shader uniform & prewarm contracts", () => {
     expect(fx._vortexGeo.drawRange.count).toBe(0);
     expect(fx._rainMat.uniforms.uOpacity.value).toBe(0);
   });
+
+  it("builds sculpted articulated Spectators LOD with car-tracking uniforms, finite bounds, and zero material.needsUpdate mutations", () => {
+    const track = loadTrack("../../assets/tracks/week-902651/track.bin");
+    const ambGroup = buildAmbience(track);
+
+    const spectatorLods = [];
+    ambGroup.traverse((obj) => {
+      if (obj.isLOD && obj.name === "Spectators") spectatorLods.push(obj);
+    });
+    expect(spectatorLods.length).toBeGreaterThanOrEqual(1);
+
+    const lod = spectatorLods[0];
+    expect(lod.levels.length).toBe(3);
+    const nearGroup = lod.levels[0].object;
+    const farMesh = lod.levels[1].object;
+    expect(nearGroup).toBeTruthy();
+    expect(farMesh?.isMesh).toBe(true);
+
+    const nearBatches = [];
+    nearGroup.traverse((obj) => {
+      if (obj.isInstancedMesh) nearBatches.push(obj);
+    });
+    expect(nearBatches.length).toBeGreaterThanOrEqual(12);
+
+    const batchNames = new Set(nearBatches.map((b) => b.name));
+    expect(batchNames.has("Crowd stadium seats")).toBe(true);
+    expect(batchNames.has("Crowd lower body (seated)")).toBe(true);
+    expect(batchNames.has("Crowd lower body (standing)")).toBe(true);
+    expect(batchNames.has("Crowd team flags")).toBe(true);
+    expect(batchNames.has("Crowd smartphones")).toBe(true);
+
+    // Every near InstancedMesh must have finite positive boundingSphere and sculpted vertex density
+    const uniqueMats = new Set();
+    let articulatedCount = 0;
+    let firstArticulatedMat = null;
+    let shirtMat = null;
+    let skinMat = null;
+    let capMat = null;
+    let hairMat = null;
+    let flagMat = null;
+    let flagBatch = null;
+    let torsoGeo = null;
+    let standingLowerGeo = null;
+    let seatedLowerGeo = null;
+    for (const batch of nearBatches) {
+      expect(batch.count).toBeGreaterThan(0);
+      expect(batch.boundingSphere).not.toBeNull();
+      expect(Number.isFinite(batch.boundingSphere.center.x)).toBe(true);
+      expect(Number.isFinite(batch.boundingSphere.center.y)).toBe(true);
+      expect(Number.isFinite(batch.boundingSphere.center.z)).toBe(true);
+      expect(Number.isFinite(batch.boundingSphere.radius) && batch.boundingSphere.radius > 0).toBe(true);
+
+      const posAttr = batch.geometry.attributes.position;
+      expect(posAttr.count).toBeGreaterThan(0);
+      for (let i = 0; i < posAttr.array.length; i++) {
+        expect(Number.isFinite(posAttr.array[i])).toBe(true);
+      }
+
+      uniqueMats.add(batch.material);
+      if (batch.name !== "Crowd stadium seats") {
+        // Articulated crowd geometry attributes: aAnim (vec4), aPivot (vec3), aCrowd (Instanced vec4)
+        const aAnim = batch.geometry.attributes.aAnim;
+        const aPivot = batch.geometry.attributes.aPivot;
+        const aCrowd = batch.geometry.attributes.aCrowd;
+        expect(aAnim?.itemSize).toBe(4);
+        expect(aPivot?.itemSize).toBe(3);
+        expect(aCrowd?.itemSize).toBe(4);
+        expect(aCrowd?.isInstancedBufferAttribute).toBe(true);
+        expect(aCrowd.count).toBe(batch.count);
+        for (let i = 0; i < aCrowd.array.length; i++) {
+          expect(Number.isFinite(aCrowd.array[i])).toBe(true);
+        }
+        if (batch.name.startsWith("Crowd head & hands")) {
+          // Sculpted anatomical head + neck + ears + nose + hands (far denser than old 20-tri icosahedron!)
+          expect(posAttr.count).toBeGreaterThanOrEqual(450);
+          // Bare arms & hands (aAnim.x > 0 || aAnim.y > 0) must map strictly inside unmarked neutral-skin UV patch!
+          const uvAttr = batch.geometry.attributes.uv;
+          let checkedArmHandVerts = 0;
+          for (let vi = 0; vi < posAttr.count; vi++) {
+            if (aAnim.getX(vi) > 0.01 || aAnim.getY(vi) > 0.01) {
+              const u = uvAttr.getX(vi), v = uvAttr.getY(vi);
+              expect(u).toBeGreaterThanOrEqual(0.679);
+              expect(u).toBeLessThanOrEqual(0.881);
+              expect(v).toBeGreaterThanOrEqual(0.079);
+              expect(v).toBeLessThanOrEqual(0.221);
+              checkedArmHandVerts++;
+            }
+          }
+          expect(checkedArmHandVerts).toBeGreaterThan(20);
+          if (!skinMat) skinMat = batch.material;
+        }
+        if (batch.name.startsWith("Crowd torso pose")) {
+          expect(batch.material.customProgramCacheKey?.()).toBe("ApexCrowdShirtArticulated2026_v3");
+          if (!shirtMat) shirtMat = batch.material;
+          if (!torsoGeo) torsoGeo = batch.geometry;
+        } else if (batch.name === "Crowd team flags") {
+          expect(batch.material.customProgramCacheKey?.()).toBe("ApexCrowdFlagArticulated2026_v3");
+          flagMat = batch.material;
+          flagBatch = batch;
+        } else if (batch.name === "Crowd short hair" || batch.name === "Crowd layered hair") {
+          expect(batch.material.customProgramCacheKey?.()).toBe("ApexCrowdHairArticulated2026_v3");
+          hairMat = batch.material;
+        } else {
+          expect(batch.material.customProgramCacheKey?.()).toBe("ApexCrowdArticulated2026_v3");
+          if (batch.name === "Crowd baseball caps" || batch.name === "Crowd bucket hats") {
+            capMat = batch.material;
+          }
+          if (!firstArticulatedMat) firstArticulatedMat = batch.material;
+        }
+        if (batch.name === "Crowd lower body (standing)") standingLowerGeo = batch.geometry;
+        if (batch.name === "Crowd lower body (seated)") seatedLowerGeo = batch.geometry;
+        articulatedCount++;
+      } else {
+        expect(batch.material.customProgramCacheKey?.()).toBe("ApexCrowdSeat2026_v2");
+      }
+    }
+    expect(articulatedCount).toBeGreaterThanOrEqual(11);
+    expect(firstArticulatedMat).toBeTruthy();
+    expect(shirtMat).toBeTruthy();
+    expect(skinMat).toBeTruthy();
+    expect(capMat).toBeTruthy();
+    expect(hairMat).toBeTruthy();
+    expect(hairMat).not.toBe(capMat);
+    expect(flagMat).toBeTruthy();
+    expect(flagBatch).toBeTruthy();
+
+    // Verify 1024x512 4-variant wardrobe atlas, 512x512 facial skin texture, 256x256 anisotropic hair textures, and 512x512 2x2 flag atlas
+    expect(shirtMat.map?.image?.width).toBe(1024);
+    expect(shirtMat.map?.image?.height).toBe(512);
+    expect(shirtMat.normalScale.x).toBeCloseTo(0.15, 4);
+    expect(skinMat.map?.image?.width).toBe(512);
+    expect(skinMat.map?.image?.height).toBe(512);
+    expect(hairMat.map?.image?.width).toBe(256);
+    expect(hairMat.map?.image?.height).toBe(256);
+    expect(hairMat.normalMap?.image?.width).toBe(256);
+    expect(hairMat.normalMap?.image?.height).toBe(256);
+    expect(hairMat.roughness).toBeCloseTo(0.62, 4);
+    expect(hairMat.normalScale.x).toBeCloseTo(0.28, 4);
+    expect(flagMat.map?.image?.width).toBe(512);
+    expect(flagMat.map?.image?.height).toBe(512);
+
+    // Verify Pose 5 flaggers ALWAYS stand (aCrowd.y === 1), stay off front row (tier >= 1), clear heads (pole >= 2.20m), and span all 4 flag quadrants
+    const flagCrowd = flagBatch.geometry.attributes.aCrowd;
+    const flagM4 = new THREE.Matrix4(), flagPos = new THREE.Vector3(), flagQuat = new THREE.Quaternion(), flagScl = new THREE.Vector3();
+    const flagQuadSet = new Set();
+    for (let i = 0; i < flagBatch.count; i++) {
+      expect(flagCrowd.getY(i)).toBe(1);
+      flagBatch.getMatrixAt(i, flagM4);
+      flagM4.decompose(flagPos, flagQuat, flagScl);
+      expect(flagPos.y).toBeGreaterThanOrEqual(1.15);
+      const fq = Math.min(3, Math.floor((flagCrowd.getZ(i) + 0.01 - Math.floor(flagCrowd.getZ(i) + 0.01)) * 4));
+      flagQuadSet.add(fq);
+    }
+    expect(flagQuadSet.size).toBe(4);
+    const flagVerts = flagBatch.geometry.attributes.position;
+    let maxFlagLocalY = -Infinity;
+    for (let i = 0; i < flagVerts.count; i++) {
+      if (flagVerts.getY(i) > maxFlagLocalY) maxFlagLocalY = flagVerts.getY(i);
+    }
+    expect(maxFlagLocalY).toBeGreaterThanOrEqual(2.20);
+
+    // Verify flared torso hem (y~0.50) wraps cleanly OUTSIDE both seated (y~0.56) & standing (y~0.91) pelvis top rings
+    const maxRadiusNearY = (geo, yLo, yHi, minZ = -Infinity) => {
+      const pa = geo.attributes.position;
+      let maxX = 0, maxZ = 0;
+      for (let i = 0; i < pa.count; i++) {
+        const y = pa.getY(i), z = pa.getZ(i);
+        if (y >= yLo && y <= yHi && z >= minZ) {
+          maxX = Math.max(maxX, Math.abs(pa.getX(i)));
+          maxZ = Math.max(maxZ, Math.abs(z));
+        }
+      }
+      return { maxX, maxZ };
+    };
+    const hemR = maxRadiusNearY(torsoGeo, 0.495, 0.515);
+    // Isolate seated pelvis ring (excluding horizontal lap thighs extending forward to z = -0.34)
+    const seatedTopR = maxRadiusNearY(seatedLowerGeo, 0.555, 0.565, -0.115);
+    const standTopR = maxRadiusNearY(standingLowerGeo, 0.905, 0.915);
+    expect(hemR.maxX).toBeGreaterThan(seatedTopR.maxX + 0.025);
+    expect(hemR.maxX).toBeGreaterThan(standTopR.maxX + 0.025);
+    expect(hemR.maxZ).toBeGreaterThan(seatedTopR.maxZ + 0.015);
+    expect(hemR.maxZ).toBeGreaterThan(standTopR.maxZ + 0.015);
+
+    // Verify face texture has dark realistic eye irises on front face & clean unmarked neutral skin on arm/hand patch
+    const faceData = skinMat.map.image.data;
+    const facePx = (u, v) => {
+      const fx = Math.round(u * 511), fy = Math.round(v * 511); // flipY=false: row 0 = v=0
+      const o = (fy * 512 + fx) * 4;
+      return [faceData[o] / 255, faceData[o + 1] / 255, faceData[o + 2] / 255];
+    };
+    const eyeIris = facePx(0.25 + 0.046, 0.6085);
+    const neutralPatch = facePx(0.78, 0.15);
+    expect(eyeIris[0]).toBeLessThan(0.35);
+    expect(neutralPatch[0]).toBeGreaterThan(0.92);
+
+    // Verify 2x2 flag atlas Q0 is pure un-tinted B&W checkered (alpha=0) and Q1 has both team field (alpha=255) & crisp graphic (alpha=0)
+    const flagData = flagMat.map.image.data;
+    const flagPx = (x, y) => {
+      const o = (y * 512 + x) * 4;
+      return [flagData[o], flagData[o + 1], flagData[o + 2], flagData[o + 3]];
+    };
+    const q0White = flagPx(12, 12);
+    const q0Black = flagPx(44, 12);
+    expect(q0White[3]).toBe(0);
+    expect(q0Black[3]).toBe(0);
+    expect(q0White[0]).toBeGreaterThan(210);
+    expect(q0Black[0]).toBeLessThan(45);
+    const q1Team = flagPx(256 + 128, 20);
+    const q1WhiteBand = flagPx(256 + 12, 128);
+    expect(q1Team[3]).toBe(255);
+    expect(q1WhiteBand[3]).toBe(0);
+    expect(q1WhiteBand[0]).toBeGreaterThan(215);
+    // Verify Q1 "APEX 27" is mirrored horizontally in UV so 'A' sits on trackside-left (uf ~ 0.818)
+    const q1ApexA = flagPx(256 + Math.round((1.0 - 0.182) * 255), Math.round(0.64 * 255));
+    expect(q1ApexA[3]).toBe(0);
+    expect(q1ApexA[0]).toBeLessThan(80);
+    // Verify Q3 diagonal slash is framed by crisp white racing pinstripes (0.036 < slashD < 0.056)
+    const q3Pinstripe = flagPx(256 + Math.round(0.34 * 255), 256 + Math.round(0.546 * 255));
+    expect(q3Pinstripe[3]).toBe(0);
+    expect(q3Pinstripe[0]).toBeGreaterThan(215);
+
+    // Far LOD finite bounds + aFarMask + keyed articulated far shader
+    expect(farMesh.geometry.boundingSphere).not.toBeNull();
+    expect(Number.isFinite(farMesh.geometry.boundingSphere.radius) && farMesh.geometry.boundingSphere.radius > 0).toBe(true);
+    expect(farMesh.geometry.attributes.aFarMask?.itemSize).toBe(1);
+    expect(farMesh.material.customProgramCacheKey?.()).toBe("ApexCrowdFarArticulated2026_v2");
+    uniqueMats.add(farMesh.material);
+
+    // Guard zero material.needsUpdate mutations across ALL crowd materials during live updates
+    let needsUpdateWrites = 0;
+    for (const mat of uniqueMats) {
+      let val = false;
+      Object.defineProperty(mat, "needsUpdate", {
+        configurable: true,
+        get: () => val,
+        set: (v) => {
+          needsUpdateWrites++;
+          val = Boolean(v);
+        },
+      });
+    }
+
+    // Verify articulated base, shirt-atlas, flag-atlas & far shader compilation hooks and live carPos uniform updates
+    const compileMock = (mat) => {
+      const sh = {
+        vertexShader: THREE.ShaderLib.standard.vertexShader,
+        fragmentShader: THREE.ShaderLib.standard.fragmentShader,
+        uniforms: {},
+      };
+      mat.onBeforeCompile(sh);
+      return sh;
+    };
+    const nearShader = compileMock(firstArticulatedMat);
+    const shirtShader = compileMock(shirtMat);
+    const hairShader = compileMock(hairMat);
+    const flagShader = compileMock(flagMat);
+    const farShader = compileMock(farMesh.material);
+
+    for (const sh of [nearShader, shirtShader, hairShader, flagShader]) {
+      expect(sh.uniforms.uWindTime).toBeDefined();
+      expect(sh.uniforms.uCarPos).toBeDefined();
+      expect(sh.vertexShader).toContain("apexEvalCrowd");
+      expect(sh.vertexShader).toContain("uCarPos");
+      expect(sh.vertexShader).toContain("elevPitch");
+      expect(sh.vertexShader).toContain("passWave");
+      expect(sh.vertexShader).toContain("aAnim");
+      expect(sh.vertexShader).toContain("aPivot");
+      expect(sh.vertexShader).toContain("aCrowd");
+      expect(sh.vertexShader).toContain("mix(0.22, -0.19, clapPulse)");
+    }
+    expect(shirtShader.vertexShader).toContain("isShortSleeve");
+    expect(shirtShader.vertexShader).toContain("apexShirtSlot");
+    expect(shirtShader.fragmentShader).toContain("vCrowdAO");
+    expect(flagShader.vertexShader).toContain("apexFlagQ");
+    expect(flagShader.fragmentShader).toContain("vFlagIsCloth");
+
+    expect(farShader.uniforms.uWindTime).toBeDefined();
+    expect(farShader.uniforms.uCarPos).toBeDefined();
+    expect(farShader.vertexShader).toContain("uCarPos");
+    expect(farShader.vertexShader).toContain("aFarMask");
+
+    // Verify no inverted smoothstep(a, b, x) with literal a > b in ANY crowd vertex or fragment shader
+    const smoothRe = /smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g;
+    for (const sh of [nearShader, shirtShader, hairShader, flagShader, farShader]) {
+      for (const src of [sh.vertexShader, sh.fragmentShader]) {
+        for (const m of src.matchAll(smoothRe)) {
+          expect(Number(m[1])).toBeLessThan(Number(m[2]));
+        }
+      }
+    }
+
+    // Drive updateAmbience with live car positions (Vector3, array, and malformed NaN guard)
+    ambGroup.userData.updateAmbience(4.25, 0.35, new THREE.Vector3(18.5, 1.2, -42.0));
+    expect(nearShader.uniforms.uWindTime.value).toBeCloseTo(4.25, 6);
+    expect(nearShader.uniforms.uCarPos.value.toArray()).toEqual([18.5, 1.2, -42.0]);
+    expect(farShader.uniforms.uCarPos.value.toArray()).toEqual([18.5, 1.2, -42.0]);
+
+    ambGroup.userData.updateAmbience(6.5, 0.8, [-12.0, 0.5, 33.25]);
+    expect(nearShader.uniforms.uWindTime.value).toBeCloseTo(6.5, 6);
+    expect(nearShader.uniforms.uCarPos.value.toArray()).toEqual([-12.0, 0.5, 33.25]);
+
+    // NaN / Infinity carPos must never poison uCarPos
+    ambGroup.userData.updateAmbience(7.0, 0.1, new THREE.Vector3(NaN, Infinity, 5));
+    expect(nearShader.uniforms.uCarPos.value.toArray()).toEqual([-12.0, 0.5, 33.25]);
+    expect(nearShader.uniforms.uCarPos.value.toArray().every(Number.isFinite)).toBe(true);
+
+    expect(needsUpdateWrites).toBe(0);
+  });
 });

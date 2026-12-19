@@ -2005,7 +2005,7 @@ const _effectsParams = {
 };
 const _carTelParams = {
   renderer, scene, sim: null, wheels: null, wheelSteer: _wheelSteer,
-  steerAngle: 0, virtualWheel: true, rimAngle: 0, rpm: 900,
+  steerAngle: 0, virtualWheel: true, rimAngle: 0, rackKick: 0, rpm: 900,
   brake: 0, throttle: 0, speed: 0, gear: 1, wet: false, wetness: 0, timeSec: 0,
   unit: "km/h", cameraMode: "chase", backfire: 0,
   delta: null, lapTimeMs: 0, tireTemps: _carTireTemps, drs: false, latG: 0, lonG: 0,
@@ -2666,7 +2666,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
 
   crumple.update();
   lighting.update(timeSec, camera, idle, !started || photo.active);
-  ambience.userData.updateAmbience?.(timeSec, lighting.wetness);
+  ambience.userData.updateAmbience?.(timeSec, lighting.wetness, car.position);
   ambience.userData.focusVerge(camera);
   _effectsParams.state = curr;
   _effectsParams.dtSec = dtSec;
@@ -3113,6 +3113,9 @@ async function prewarmScene() {
     // Step driving PaintProbe across all 6 faces during boot so liveCube + CubeUV PMREM
     // and all ENVMAP_TYPE_CUBE_UV car-paint shaders compile BEFORE the green flag (0 ms launch!).
     for (let f = 0; f < 7; f++) lighting.update(f * 0.016, camera, false, false);
+    // Apply resolved session wetness to wheel materials before compileAsync so wet-tire
+    // procedural maps generate & upload cleanly during boot prewarm instead of Frame 0.
+    poseWheels(prev, curr, 0, sim);
     if (typeof renderer.compileAsync === "function") {
       await renderer.compileAsync(scene, camera);
     } else {
