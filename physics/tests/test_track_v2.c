@@ -558,8 +558,8 @@ static void test_grass_drive( void )
 // FIA asymmetric sawtooth kerbs, and bumpy off-track grass undulations.
 // straight full-throttle drive from spawn — 800 ticks on-corridor, and 2400
 // ticks with a lift to 40% throttle once pos.x > 50 for the excursion.
-#define CAPTURE_ONCORRIDOR_800 0x2f403e7be7441580ull
-#define CAPTURE_EXCURSION_MISS_2400 0x6683d9dadc3cdb0aull
+#define CAPTURE_ONCORRIDOR_800 0x67543a28da83a727ull
+#define CAPTURE_EXCURSION_MISS_2400 0xde9f41a68f3344cbull
 
 static uint64_t v2_state_hash( void )
 {

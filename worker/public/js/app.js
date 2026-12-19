@@ -2,6 +2,7 @@
 // no install. Fixed 400 Hz accumulator + interpolated rendering (uncapped rAF).
 import * as THREE from "../vendor/three.module.js";
 import { cornerPractice, prepareCorner, checkAttempt, cornerPlan, TurnRecords, stationMetres } from "./corner-practice.js";
+import { REJECTION_DETAIL_MAP, FLAG_LABELS, formatRejection } from "./rejection.js";
 import { prepareRecording } from "./replay-job.js";
 import { opportunities, reviewControls, orbitDrag, photoControls } from "./review-controls.js";
 import { DistanceTrace, lapGraph } from "./trace.js";
@@ -765,6 +766,9 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
         const replay = await Sim.instantiate();
         if (currentRun !== runId) return;
         replay.loadTrack(new Uint8Array(trackBuf), wet);
+        if (ambience.userData.worldColliders?.length) {
+          replay.registerColliders?.(ambience.userData.worldColliders);
+        }
         ghostSim = replay;
       } finally {
         if (currentRun === runId) loadingGhost = false;
@@ -1292,7 +1296,13 @@ async function startCorner(exercise) {
   $("replayProgress").value = 0;
   $("preparing").showModal();
   try {
-    const warmed = await prepareCorner(track, exercise, task.signal, p => { $("replayProgress").value = p; });
+    const warmed = await prepareCorner(
+      track,
+      exercise,
+      task.signal,
+      p => { $("replayProgress").value = p; },
+      ambience.userData.worldColliders,
+    );
     task.signal.throwIfAborted();
     if (viewer) {
       cameraMode = viewer.seat;
@@ -1304,9 +1314,6 @@ async function startCorner(exercise) {
     if (exercise.recording === guideRecording) exercise.best = turnRecords.best[exercise.number-1];
     sim = warmed;
     input.attachSim(sim);
-    if (ambience.userData.worldColliders?.length) {
-      sim.registerColliders?.(ambience.userData.worldColliders);
-    }
     boardView(false);
     await resetRun({ countdownMs: 3000, exercise });
     $("preparing").close();
@@ -1894,86 +1901,6 @@ updateOpt();
 refreshBoard();
 if (!practice) setInterval(() => { updateResetLabel(); refreshBoard(); sessionMgr.refresh(); }, 60_000);
 
-const REJECTION_DETAIL_MAP = {
-  no_session_proof: "Live session proof was missing (offline at lap start) — return to the grid to reconnect and drive a fresh lap.",
-  session_expired: "Session expired — start a fresh lap from the grid to reconnect.",
-  session_event_mismatch: "Circuit updated — reload the page to load this week's track.",
-  session_token_reused: "Session already used — start a fresh lap from the grid.",
-  invalid_session_mac: "Session proof invalid — reload and drive a fresh lap.",
-  behavior_log_hash_mismatch: "Telemetry did not match lap recording — reload and retry.",
-  behavior_bad_signature: "Telemetry signature invalid — reload and retry.",
-  behavior_session_mismatch: "Session changed mid-lap — start a fresh lap from the grid.",
-  behavior_too_large: "Telemetry proof exceeded size limit — reload and drive a fresh lap.",
-  behavior_sig_malformed: "Telemetry signature was malformed — reload and drive a fresh lap.",
-  behavior_schema_invalid: "Telemetry proof format was invalid — reload the page to update your client.",
-  incomplete_behavior_envelope: "Incomplete telemetry proof — reload and retry.",
-  timescale_manipulation: "Unusual clock speed detected — keep the browser tab active while driving.",
-  synthetic_dom_events: "Synthetic input events detected — drive with physical keyboard, pad or wheel.",
-  synthetic_frame_clock: "Non-standard display clock detected — drive in a standard browser tab.",
-  subhuman_key_dwell: "Macro or sub-human key timing detected — disable input macros.",
-  telemetry_log_mismatch: "Input telemetry mismatch — reload and drive a fresh lap.",
-  replay_clone: "Inputs matched an existing leaderboard lap — drive your own lap.",
-  flat_runs: "Steering stayed abnormally flat — drive directly without macros or frozen virtual axes.",
-  spline_smooth: "Steering curve looked synthetically smooth — disable steering scripts or smoothing macros.",
-  value_grid: "Steering used too few distinct steps — disable macro step tables or re-calibrate your device.",
-  no_sensor_noise: "Missing natural steering sensor variation — drive with physical controls instead of scripted input.",
-  inhuman_slew: "Instantaneous full-lock steering snaps detected — disable steering macros or scripts.",
-  pedal_staircase: "Throttle or brake held in artificial stepped plateaus — disable pedal macros.",
-  sync_macro: "Simultaneous steering and pedal snaps detected — disable synchronized input macros.",
-  pwm_micro_pulse: "Rapid macro pulsing detected — disable throttle/brake macros.",
-  hf_bot_oscillation: "Automated steering oscillation detected — disable steering scripts.",
-  shift_bot_spam: "Automated shift spam detected — use standard manual or auto shifting.",
-  synthetic_dither: "Synthetic input noise detected — use genuine driver controls.",
-  session_clock_impossible: "Lap submitted faster than real time — drive live in one session.",
-};
-
-const FLAG_LABELS = {
-  no_session_proof: "no live session",
-  flat_runs: "flat steering",
-  spline_smooth: "smooth steering",
-  value_grid: "stepped steering",
-  no_sensor_noise: "low sensor variation",
-  inhuman_slew: "rapid steering snap",
-  pedal_staircase: "stepped pedals",
-  sync_macro: "synced snaps",
-  pwm_micro_pulse: "rapid pulsing",
-  hf_bot_oscillation: "steering oscillation",
-  shift_bot_spam: "rapid shifts",
-  synthetic_dither: "synthetic noise",
-  replay_clone: "similar line",
-  timescale_manipulation: "clock drift",
-  synthetic_dom_events: "untrusted events",
-  synthetic_frame_clock: "irregular frame clock",
-  subhuman_key_dwell: "ultra-short key taps",
-  telemetry_log_mismatch: "telemetry mismatch",
-  session_clock_impossible: "session timing",
-};
-
-function formatRejection(reason, detail = "") {
-  const d = String(detail || "");
-  const tokens = d.split(",").map((t) => t.trim()).filter(Boolean);
-  const withGhostNote = (msg) => (/pb ghost/i.test(msg) ? msg : `${msg} Your local PB ghost is still saved.`);
-  if (tokens.includes("no_session_proof")) {
-    return withGhostNote(`Rejected · ${REJECTION_DETAIL_MAP.no_session_proof}`);
-  }
-  const matched = tokens.find((t) => Object.hasOwn(REJECTION_DETAIL_MAP, t));
-  if (matched) return withGhostNote(`Rejected · ${REJECTION_DETAIL_MAP[matched]}`);
-  const reasonMap = {
-    track_mismatch: "Circuit updated — reload the page for this week's track.",
-    replay_mismatch: "Physics version changed — reload the page to sync the simulator.",
-    bad_signature: "Driver key signature failed — reload and try another lap.",
-    telemetry_tampered: "Session or telemetry proof failed — reload and drive a fresh lap.",
-    session_expired: "Session expired — start a fresh lap from the grid to reconnect.",
-    session_token_reused: "Session already used — start a fresh lap from the grid.",
-    heuristics_failed: "Input verification flagged anomalous patterns — disable macros/scripts and retry.",
-    log_malformed: "Lap recording was incomplete — start a fresh lap from the grid.",
-    too_large: "Lap recording exceeded size limit — complete a faster clean lap.",
-    internal: "Referee error — your PB ghost is saved locally; try submitting again.",
-  };
-  if (Object.hasOwn(reasonMap, reason)) return withGhostNote(`Rejected · ${reasonMap[reason]}`);
-  return withGhostNote(`Rejected · ${reason || "unknown"}${d ? ` (${d})` : ""}`);
-}
-
 async function onLapComplete() {
   frozen = true;
   hideSectorBanner();
@@ -2258,9 +2185,6 @@ function detectImpact(prevS, currS) {
       const ev = impacts[i];
       const isBreakable = ev.colliderKind === 5 || ev.colliderKind === 6 || ev.colliderKind === 7;
       const isFrangible = ev.colliderKind === 5 || ev.colliderKind === 6;
-      const sev = Math.min(1.5, Math.max(0.16, ev.approachSpeed / 22));
-      const pan = Math.max(-0.85, Math.min(0.85, -ev.localPos[0] * 0.85));
-      audio.impact(sev, ev.material, ev.approachSpeed, pan);
 
       const cid = ev.colliderId ?? -1;
       const afterMs = _impactVisAfter.get(cid) ?? 0;
@@ -2270,6 +2194,10 @@ function detectImpact(prevS, currS) {
       }
       _impactVisAfter.set(cid, nowMs + 28);
       _impactVisSpeed.set(cid, ev.approachSpeed);
+
+      const sev = Math.min(1.5, Math.max(0.16, ev.approachSpeed / 22));
+      const pan = Math.max(-0.85, Math.min(0.85, -ev.localPos[0] * 0.85));
+      audio.impact(sev, ev.material, ev.approachSpeed, pan);
 
       _impWorldPos.set(ev.worldPos[0], ev.worldPos[1], ev.worldPos[2]);
       _impWorldNormal.set(ev.worldNormal[0], ev.worldNormal[1], ev.worldNormal[2]);

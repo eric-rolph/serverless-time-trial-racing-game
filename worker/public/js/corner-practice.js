@@ -1,5 +1,6 @@
 import { Sim, STATUS, TICK_RATE } from "./sim.js";
 import { guidePace, speedPlan } from "./guide-lap.js";
+import { buildWorldColliders } from "./world-colliders.js";
 
 function arrival(progress, target) {
   let lo = 0, hi = progress.length;
@@ -31,9 +32,11 @@ export function cornerPractice(guide, recording, index) {
 
 // Fast-forward a *fresh* instance through verified controls. A pose alone
 // cannot restore contact patches, wheel spin, temperatures or gear changes.
-export async function prepareCorner(track, exercise, signal, progress) {
+export async function prepareCorner(track, exercise, signal, progress, worldColliders = null) {
   const sim = await Sim.instantiate();
   sim.loadTrack(track.bytes, exercise.recording.wet);
+  const colliders = Array.isArray(worldColliders) ? worldColliders : buildWorldColliders(track);
+  if (colliders.length) sim.registerColliders?.(colliders);
   const { recording, start } = exercise;
   for (const gate of exercise.gates) gate.actual = null;
   const ticks = recording.ticks;

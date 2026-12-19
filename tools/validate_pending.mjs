@@ -8,6 +8,7 @@
 
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { buildWorldColliders, packWorldColliders } from "../worker/public/js/world-colliders.js";
 
 const LAPLOG_MAGIC = 0x474c5453; // "STLG" LE
 const TICK_RATE = 400;
@@ -300,16 +301,27 @@ export async function sweepPending(opts = {}) {
   const authHeaders = { Authorization: `Bearer ${token}` };
 
   const kvList = async (prefix) => {
-    const resp = await fetchFn(
-      `${kvBase}/keys?prefix=${encodeURIComponent(prefix)}&limit=1000`,
-      { headers: authHeaders },
-    );
-    if (!resp.ok) throw new KvError(`kvList(${prefix}) failed: HTTP ${resp.status}`);
-    const body = await resp.json();
-    if (body && body.success === false) {
-      throw new KvError(`kvList(${prefix}) API error`);
+    const all = [];
+    let cursor = "";
+    while (true) {
+      const cursorQs = cursor ? `&cursor=${encodeURIComponent(cursor)}` : "";
+      const resp = await fetchFn(
+        `${kvBase}/keys?prefix=${encodeURIComponent(prefix)}&limit=1000${cursorQs}`,
+        { headers: authHeaders },
+      );
+      if (!resp.ok) throw new KvError(`kvList(${prefix}) failed: HTTP ${resp.status}`);
+      const body = await resp.json();
+      if (body && body.success === false) {
+        throw new KvError(`kvList(${prefix}) API error`);
+      }
+      const page = Array.isArray(body?.result) ? body.result : [];
+      all.push(...page);
+      const nextCursor = body?.result_info?.cursor ?? body?.cursor ?? "";
+      const listComplete = body?.result_info?.list_complete ?? body?.list_complete;
+      if (listComplete === true || !nextCursor || page.length === 0 || nextCursor === cursor) break;
+      cursor = nextCursor;
     }
-    return body?.result ?? [];
+    return all;
   };
 
   const kvGet = async (key) => {
@@ -364,7 +376,9 @@ export async function sweepPending(opts = {}) {
   const simBytes = new Uint8Array(await simResp.arrayBuffer());
   const trackBytes = new Uint8Array(await trackResp.arrayBuffer());
   const module = new WebAssembly.Module(simBytes);
-  logOut(`canonical: sim=${simBytes.length}B track=${trackBytes.length}B hash=${trackHashHex}`);
+  const worldColliders = buildWorldColliders(trackBytes);
+  const packedColliders = packWorldColliders(worldColliders);
+  logOut(`canonical: sim=${simBytes.length}B track=${trackBytes.length}B colliders=${worldColliders.length} hash=${trackHashHex}`);
 
   // Verify ABI once up front; warm reusable Wasm instance across the batch.
   let warm = null;
@@ -378,7 +392,15 @@ export async function sweepPending(opts = {}) {
       const logPtr = sim.sim_alloc(8 * MAX_TICKS);
       if (!trackPtr || !logPtr) throw new Error("sim_alloc failed");
       new Uint8Array(sim.memory.buffer, trackPtr, trackBytes.length).set(trackBytes);
-      warm = { sim, trackPtr, logPtr };
+      let colliderPtr = 0;
+      let colliderCount = 0;
+      if (sim.sim_register_colliders && worldColliders.length > 0 && packedColliders.byteLength > 0) {
+        colliderPtr = sim.sim_alloc(packedColliders.byteLength);
+        if (!colliderPtr) throw new Error("sim_alloc collider buffer failed");
+        new Uint8Array(sim.memory.buffer, colliderPtr, packedColliders.byteLength).set(packedColliders);
+        colliderCount = worldColliders.length;
+      }
+      warm = { sim, trackPtr, logPtr, colliderPtr, colliderCount };
     }
     return warm;
   }
@@ -466,10 +488,16 @@ export async function sweepPending(opts = {}) {
             : "flagged";
 
       // Headless replay against canonical sim.wasm
-      const { sim, trackPtr, logPtr } = getWarmSim();
+      const { sim, trackPtr, logPtr, colliderPtr, colliderCount } = getWarmSim();
       if (sim.sim_load_track(trackPtr, trackBytes.length) !== 0) {
         warm = null;
         throw new Error("track load failed");
+      }
+      if (colliderCount > 0 && sim.sim_register_colliders) {
+        if (sim.sim_register_colliders(colliderPtr, colliderCount) < 0) {
+          warm = null;
+          throw new Error("collider registration failed");
+        }
       }
       sim.sim_reset();
       const tickBytes = log.subarray(20, 20 + 8 * parsed.tickCount);
@@ -537,8 +565,11 @@ export async function sweepPending(opts = {}) {
 
       // Record accepted entry for same-batch replay-clone detection without evicting a faster PB.
       const existingIdx = knownEntries.findIndex((e) => e.pubkey === pubkeyHex);
-      if (existingIdx >= 0 && lapTicks < prevTicks) knownEntries[existingIdx] = lbEntry;
-      else knownEntries.push(lbEntry);
+      if (existingIdx >= 0) {
+        if (lapTicks < prevTicks) knownEntries[existingIdx] = lbEntry;
+      } else {
+        knownEntries.push(lbEntry);
+      }
 
       await kvDelete(key);
       accepted++;

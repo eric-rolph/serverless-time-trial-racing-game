@@ -14,16 +14,17 @@
 //   • Raked gravel traps, layered pines, broadleaf trees and instanced driver reference boards.
 import * as THREE from "../vendor/three.module.js";
 import { applyWorldAtmosphere } from "./lighting.js";
-import { broadcastPlan } from "./presentation.js";
+import {
+  COLLIDER_KIND,
+  buildWorldLayout,
+  computeGuardrailLayout,
+  computePerimeterFencingLayout,
+} from "./world-colliders.js";
 import {
   cullIndexedLoop,
-  fnv1a64,
-  circuitGuide,
-  smoothedCurvature,
   KERB_KAPPA,
   grassTexture,
   grassNormalMap,
-  inferCircuitBiome,
   getBiomeGrassPalette,
   applyMeadowTurfShader,
 } from "./track.js";
@@ -4282,28 +4283,37 @@ function fiaFasciaPBRMaps() {
 // Their 15 cm expansion gaps plus the height step on a grade must not break
 // the visible steel. Pass a single closed section through each box centre.
 // Only bridge small gaps between matching ends, never separate runs.
-function buildGuardrails(group, props, steel, zinc, groundHit = null) {
-  const sections = props.map(({pos, yaw, half}) => {
-    const alongZ = half[2] > half[0];
-    const angle = yaw - (alongZ ? Math.PI / 2 : 0);
-    const dir = new THREE.Vector3(Math.cos(angle), 0, -Math.sin(angle));
-    const length = Math.max(half[0], half[2]);
-    const p = v3(pos);
-    return {
-      p, dir, angle, h: half[1], w: Math.min(half[0], half[2]),
-      a: p.clone().addScaledVector(dir, -length),
-      b: p.clone().addScaledVector(dir, length),
-    };
-  });
-  const connected = (a, b) => a && b && a.dir.dot(b.dir) > 0.94
-    && Math.hypot(a.b.x - b.a.x, a.b.z - b.a.z) < 0.45
-    && Math.abs(a.b.y - b.a.y) < 0.8;
+function buildGuardrails(group, props, steel, zinc, groundHit = null, precomputedLayout = null) {
+  const gl = precomputedLayout ?? computeGuardrailLayout(props, groundHit);
+  const sections = gl.sections.map((s) => ({
+    p: v3(s.p),
+    dir: v3(s.dir),
+    angle: s.angle,
+    h: s.h,
+    w: s.w,
+    a: v3(s.a),
+    b: v3(s.b),
+    hasPrev: s.hasPrev,
+    hasNext: s.hasNext,
+    startTerm: s.startTerm,
+    endTerm: s.endTerm,
+  }));
+  const smoothDirs = gl.smoothDirs.map((d) => v3(d));
+  const terminals = gl.terminals.map((t) => ({
+    anchor: v3(t.anchor),
+    mid: v3(t.mid),
+    tip: v3(t.tip),
+    dir: v3(t.dir),
+    w: t.w,
+    h: t.h,
+    len: t.len,
+  }));
   const face = [[1, 0.28], [0.81, 0.35], [0.68, 0.96], [0.53, 1], [0.39, 0.96],
     [0.13, 0.36], [-0.13, 0.36], [-0.39, 0.96], [-0.53, 1], [-0.68, 0.96],
     [-0.81, 0.35], [-1, 0.28]];
   const loop = [...face, ...face.slice().reverse().map(([y,z]) => [y, -z])];
   const stride = loop.length;
-  const positions = [], uv = [], indices = [], posts = [], markers = [], terminals = [];
+  const positions = [], uv = [], indices = [], posts = [], markers = [];
   let lastRing;
   const ring = (p, section, u, end, hScale = 1, wScale = 1, customDir = null) => {
     const dir = customDir || section.dir;
@@ -4343,59 +4353,15 @@ function buildGuardrails(group, props, steel, zinc, groundHit = null) {
     // Mount compact retroreflective prism delineators flush in the W-beam middle trough
     if (marker) markers.push(m.setPosition(p.x, p.y, p.z));
   };
-  // Compute smooth 2.2m turned-down earth-anchor terminal points sloping >= 0.68m into turf (end-cap top >= 8cm below turf)
-  const terminalPts = (anchor, section, dirSign) => {
-    const termLen = 2.2;
-    const tip = anchor.clone().addScaledVector(section.dir, dirSign * termLen);
-    const tipHit = groundHit ? groundHit(tip.x, tip.z) : null;
-    let minTipTerrY = tipHit ? tipHit.point.y : Infinity;
-    if (groundHit && tipHit) {
-      const nx = -section.dir.z * section.w * 0.65;
-      const nz = section.dir.x * section.w * 0.65;
-      const hL = groundHit(tip.x + nx, tip.z + nz);
-      const hR = groundHit(tip.x - nx, tip.z - nz);
-      if (hL && hL.point.y < minTipTerrY) minTipTerrY = hL.point.y;
-      if (hR && hR.point.y < minTipTerrY) minTipTerrY = hR.point.y;
-    }
-    const tipY = Math.min(
-      anchor.y - 0.68,
-      minTipTerrY < Infinity ? minTipTerrY - section.h * 0.55 - 0.08 : anchor.y - 0.68,
-    );
-    const drop = anchor.y - tipY;
-    const mid = anchor.clone().addScaledVector(section.dir, dirSign * (termLen * 0.5));
-    mid.y = anchor.y - drop * 0.32;
-    tip.y = tipY;
-    return { mid, tip };
-  };
-  // Precompute smoothed continuous tangents across connected curved Armco runs (removes alternating yaw kinks)
-  const smoothDirs = sections.map((section, i) => {
-    const prev = sections[i - 1], next = sections[i + 1];
-    const hasPrev = connected(prev, section);
-    const hasNext = connected(section, next);
-    const d = new THREE.Vector3();
-    if (hasPrev && hasNext) {
-      d.subVectors(next.p, prev.p).setY(0);
-    } else if (hasNext) {
-      d.subVectors(next.p, section.p).setY(0).normalize().add(section.dir);
-    } else if (hasPrev) {
-      d.subVectors(section.p, prev.p).setY(0).normalize().add(section.dir);
-    } else {
-      d.copy(section.dir);
-    }
-    return d.lengthSq() > 1e-6 ? d.normalize() : section.dir.clone();
-  });
   const midPt = new THREE.Vector3();
   const midDir = new THREE.Vector3();
   sections.forEach((section, i) => {
-    const prev = sections[i - 1], next = sections[i + 1];
-    const hasPrev = connected(prev, section);
-    const hasNext = connected(section, next);
+    const prev = sections[i - 1];
+    const { hasPrev, hasNext, startTerm, endTerm } = section;
     const sDir = smoothDirs[i];
     const {p, a, b} = section;
     if (!hasPrev) {
-      if (hasNext) a.y += (p.y - next.p.y) * p.distanceTo(a) / p.distanceTo(next.p);
-      const { mid, tip } = terminalPts(a, section, -1);
-      terminals.push({ anchor: a.clone(), mid: mid.clone(), tip: tip.clone(), dir: section.dir.clone().negate(), w: section.w, h: section.h, len: 2.2 });
+      const mid = v3(startTerm.mid), tip = v3(startTerm.tip);
       ring(tip, section, i - 0.55, -1, 0.52, 0.65);
       ring(mid, section, i - 0.28, 0, 0.84, 0.88);
       ring(a, section, i, 0, 1.0, 1.0, sDir);
@@ -4418,9 +4384,7 @@ function buildGuardrails(group, props, steel, zinc, groundHit = null) {
     ring(p, section, i + 0.5, 0, 1.0, 1.0, sDir);
     upright(p, section, true);
     if (!hasNext) {
-      if (hasPrev) b.y += (p.y - prev.p.y) * p.distanceTo(b) / p.distanceTo(prev.p);
-      const { mid, tip } = terminalPts(b, section, 1);
-      terminals.push({ anchor: b.clone(), mid: mid.clone(), tip: tip.clone(), dir: section.dir.clone(), w: section.w, h: section.h, len: 2.2 });
+      const mid = v3(endTerm.mid), tip = v3(endTerm.tip);
       ring(b, section, i + 1, 0, 1.0, 1.0, sDir);
       upright(b.clone().lerp(p, 0.04), section, false);
       ring(mid, section, i + 1.28, 0, 0.84, 0.88);
@@ -4510,33 +4474,21 @@ function addSpatialInstances(group, source, size) {
 // Perimeter fencing is scenery beyond the shoulder. Keep the actual on-course
 // collision props separate. Every span rests on two measured terrain elevations,
 // with continuous vertex-indexed W-beam rails, catch-fence mesh & top rails
-// (smooth shared subdivided vertices so crash dents bend cleanly with ZERO
-// rectangular stair-step shearing gaps or detached leaning posts).
-function straightFencing(group, spans, steel, zinc, groundHit = null, fenceRipple = null) {
-  if (!spans.length) return null;
-  const posts = [], uprightMeta = [], railSpans = [], terminals = [];
-  const MESH_BASE_Y = 1.08;
-  const MESH_FULL_H = 2.24;
-
-  // Group spans into contiguous runs so first/last 2 bays smoothly taper down to rail height
-  const runs = [];
-  let curRun = [];
-  for (let idx = 0; idx < spans.length; idx++) {
-    const sp = spans[idx];
-    if (curRun.length && curRun[curRun.length - 1][1] !== sp[0]) {
-      runs.push(curRun);
-      curRun = [];
-    }
-    curRun.push(sp);
-  }
-  if (curRun.length) runs.push(curRun);
-
+// (smooth shared subdivided vertices driven by deterministic world-colliders layout
+// so crash dents bend cleanly with ZERO rectangular stair-step shearing gaps or detached posts).
+function straightFencing(group, spans, steel, zinc, groundHit = null, precomputedLayout = null, fenceRipple = null) {
+  const pf = precomputedLayout ?? computePerimeterFencingLayout(spans, groundHit);
+  if (!pf || !pf.railSpans.length) return null;
+  const posts = [], uprightMeta = [], railSpans = [];
   const postHeightFromMeters = (dEndMeters) => {
     if (dEndMeters <= 0.05) return 0.0;
     if (dEndMeters >= 9.6) return MESH_FULL_H;
     const t = dEndMeters / 9.6;
     return MESH_FULL_H * (t * t * (3 - 2 * t));
   };
+  const MESH_BASE_Y = 1.08;
+  const MESH_FULL_H = 2.24;
+
   const pushPost = (pt, extraH) => {
     const topY = MESH_BASE_Y + extraH + 0.06;
     const botY = -0.45;
@@ -4549,7 +4501,6 @@ function straightFencing(group, spans, steel, zinc, groundHit = null, fenceRippl
     );
     uprightMeta.push({ groundY: pt.y, midLocalY, height: h });
   };
-
   // Continuous vertex-indexed geometry buffers for:
   //   1. 3-course corrugated steel W-beam Perimeter rails
   //   2. Continuous Perimeter top rails (tubular steel rail matching tapered ends)
@@ -4574,31 +4525,25 @@ function straightFencing(group, spans, steel, zinc, groundHit = null, fenceRippl
   const topStride = topLoop.length; // 4
   const CF_V_STEPS = 4; // 5 vertical vertices per station for smooth bend coupling
 
-  for (const run of runs) {
-    const m = run.length;
-    const rawPts = [run[0][0]];
+  for (const rawRun of pf.runs) {
+    const m = rawRun.length;
+    if (!m) continue;
+    const rawPts = [v3(rawRun[0][0])];
     const cumLen = new Float32Array(m + 1);
     for (let k = 0; k < m; k++) {
-      const [a, b] = run[k];
+      const a = k === 0 ? rawPts[0] : rawPts[k];
+      const b = v3(rawRun[k][1]);
       railSpans.push([a, b]);
       rawPts.push(b);
       cumLen[k + 1] = cumLen[k] + a.distanceTo(b);
     }
     const totalLen = cumLen[m];
     for (let k = 0; k < m; k++) {
-      const [a, b] = run[k];
+      const a = rawPts[k], b = rawPts[k + 1];
       const hA = postHeightFromMeters(Math.min(cumLen[k], totalLen - cumLen[k]));
       const hB = postHeightFromMeters(Math.min(cumLen[k + 1], totalLen - cumLen[k + 1]));
       pushPost(a, hA);
       if (k === m - 1) pushPost(b, hB);
-      if (k === 0) {
-        const outDir = a.clone().sub(b).setY(0).normalize();
-        terminals.push({ anchor: a, dir: outDir });
-      }
-      if (k === m - 1) {
-        const outDir = b.clone().sub(a).setY(0).normalize();
-        terminals.push({ anchor: b, dir: outDir });
-      }
     }
 
     // Subdivide bays to <= 1.5 m spacing so 3.0 m dent radius yields silky smooth curves
@@ -4819,15 +4764,23 @@ function straightFencing(group, spans, steel, zinc, groundHit = null, fenceRippl
   // Smooth 3.2m downward-sloping galvanized W-beam Armco terminal ramps dipping cleanly
   // into turf/gravel (end-cap top >= 12cm below ground) at every open start/end.
   let termMesh = null;
-  const terminalSpecs = [];
-  if (terminals.length) {
+  const terminalSpecs = pf.terminals.map((t) => ({
+    anchor: v3(t.anchor),
+    mid: v3(t.mid),
+    tip: v3(t.tip),
+    dir: v3(t.dir),
+    len: t.len,
+    h: t.h,
+    w: t.w,
+  }));
+  if (terminalSpecs.length) {
     const face = [[1, 0.28], [0.81, 0.35], [0.68, 0.96], [0.53, 1], [0.39, 0.96],
       [0.13, 0.36], [-0.13, 0.36], [-0.39, 0.96], [-0.53, 1], [-0.68, 0.96],
       [-0.81, 0.35], [-1, 0.28]];
     const loop = [...face, ...face.slice().reverse().map(([y, z]) => [y, -z])];
     const stride = loop.length;
     const tPos = [], tUv = [], tIdx = [];
-    const termLen = 3.2, termH = 0.44, termW = 0.105, tipHScale = 0.46;
+    const termH = 0.44, termW = 0.105, tipHScale = 0.46;
     const addTermRing = (p, dir, u, hScale, wScale, prevRing, cap) => {
       const base = tPos.length / 3;
       for (let k = 0; k < stride; k++) {
@@ -4853,31 +4806,8 @@ function straightFencing(group, spans, steel, zinc, groundHit = null, fenceRippl
       }
       return base;
     };
-    for (const { anchor, dir } of terminals) {
-      const anchorCenter = new THREE.Vector3(anchor.x, anchor.y + 0.60, anchor.z);
-      const tip = new THREE.Vector3(anchor.x + dir.x * termLen, 0, anchor.z + dir.z * termLen);
-      let minTipTerrY = Infinity;
-      if (groundHit) {
-        const nx = -dir.z * termW * 0.65;
-        const nz = dir.x * termW * 0.65;
-        for (const sOff of [0, -1, 1]) {
-          const h = groundHit(tip.x + nx * sOff, tip.z + nz * sOff);
-          if (h && h.point.y < minTipTerrY) minTipTerrY = h.point.y;
-        }
-      }
-      const tipY = Math.min(
-        anchorCenter.y - 0.72,
-        minTipTerrY < Infinity ? minTipTerrY - termH * tipHScale - 0.12 : anchorCenter.y - 0.72,
-      );
-      const drop = anchorCenter.y - tipY;
-      const mid = new THREE.Vector3(
-        anchor.x + dir.x * (termLen * 0.52),
-        anchorCenter.y - drop * 0.36,
-        anchor.z + dir.z * (termLen * 0.52),
-      );
-      tip.y = tipY;
-      terminalSpecs.push({ anchor: anchorCenter, mid, tip, dir, len: termLen, h: termH, w: termW });
-      const r0 = addTermRing(anchorCenter, dir, 0.0, 1.0, 1.0, -1, false);
+    for (const { anchor, mid, tip, dir } of terminalSpecs) {
+      const r0 = addTermRing(anchor, dir, 0.0, 1.0, 1.0, -1, false);
       const r1 = addTermRing(mid, dir, 0.55, 0.76, 0.84, r0, false);
       addTermRing(tip, dir, 1.15, tipHScale, 0.62, r1, true);
     }
@@ -4902,34 +4832,6 @@ function straightFencing(group, spans, steel, zinc, groundHit = null, fenceRippl
     railSpans,
     termMesh,
     terminals: terminalSpecs,
-  };
-}
-
-// A trackside lens can see across the inside of a bend, including the
-// backs of signs on the exit. Reserve its view of the entire width of
-// each road station, not just the centre of the guide car. Include the
-// next station at a cut so the last stretch of the old shot stays clear.
-function broadcastClearance(track) {
-  const views = broadcastPlan(track).shots.map(({pos,first,end}) => {
-    const spans = [], bounds = new THREE.Box3().expandByPoint(pos);
-    for (let i = first; i <= end; i++) {
-      const base = 12 * (i % track.S);
-      const left = new THREE.Vector3().fromArray(track.verts,base+3);
-      const right = new THREE.Vector3().fromArray(track.verts,base+6);
-      left.y += .4;
-      right.y += .4;
-      bounds.expandByPoint(left).expandByPoint(right);
-      spans.push(new THREE.Triangle(pos,left,right));
-    }
-    return {spans,bounds};
-  });
-  const box = new THREE.Box3();
-  return (p,width,height) => {
-    const radius = width/2 + .2;
-    box.min.set(p.x-radius,p.y-.15,p.z-radius);
-    box.max.set(p.x+radius,p.y+height*2.24+.15,p.z+radius);
-    return !views.some(view => box.intersectsBox(view.bounds) &&
-      view.spans.some(span => box.intersectsTriangle(span)));
   };
 }
 
@@ -6472,27 +6374,8 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   const n = track.S;
   const props = track.props && track.props.length ? track.props : null;
 
-  // Frozen ABI collider & material enums (matching sim.wasm & destruction.js)
-  const CK_TIRE = 0;
-  const CK_ARMCO = 1;
-  const CK_CONCRETE = 2;
-  const CK_TREE = 3;
-  const CK_BOULDER = 4;
-  const CK_FOAM_BOARD = 5;
-  const CK_FLEX_BOLLARD = 6;
-  const CK_BREAKABLE_POST = 7;
-  const CK_FLOODLIGHT = 8;
-
-  const CM_RUBBER = 0;
-  const CM_STEEL = 1;
-  const CM_CONCRETE = 2;
-  const CM_WOOD = 3;
-  const CM_ROCK = 4;
-  const CM_FOAM = 5;
-  const CM_PLASTIC = 6;
-
-  const MAX_WORLD_COLLIDERS = 3900; // cleanly below SIM_MAX_WORLD_COLLIDERS (4096)
-  const worldColliders = [];
+  const layout = buildWorldLayout(track, hash);
+  const worldColliders = layout.worldColliders;
   const destructibleById = new Map();
   const armcoDeformMeshes = [];
   const armcoDeformPosts = [];
@@ -6518,42 +6401,35 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   let tireFasciaMesh = null;
   const tireWallRecords = [];
   const tiresByProp = new Map();
-  let desertBouldersAll = [];
-  let desertMesasAll = [];
   const eifelHillConifers = [];
 
-  const addWorldCollider = ({ kind, material, pos, yaw = 0, half, mass = 0, breakSpeed = 0, deformMax = 0 }) => {
-    if (worldColliders.length >= MAX_WORLD_COLLIDERS) return 0;
-    const px = Number(pos[0]), py = Number(pos[1]), pz = Number(pos[2]);
-    const hx = Math.max(0.05, Math.abs(Number(half[0])));
-    const hy = Math.max(0.05, Math.abs(Number(half[1])));
-    const hz = Math.max(0.05, Math.abs(Number(half[2])));
-    const yw = Number.isFinite(yaw) ? yaw : 0;
-    if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)
-      || !Number.isFinite(hx) || !Number.isFinite(hy) || !Number.isFinite(hz)) {
-      return 0;
-    }
-    const id = worldColliders.length + 1;
-    worldColliders.push({
-      id,
-      kind,
-      material,
-      pos: [px, py, pz],
-      yaw: yw,
-      half: [hx, hy, hz],
-      mass,
-      breakSpeed,
-      deformMax,
-    });
-    return id;
-  };
-
-  const circuit = hash ?? fnv1a64(track.bytes);
-  const club = circuit === 0x1af3d34e95b4c727n, ridge = circuit === 0xa536a86bb2ea2e20n;
-  const biome = inferCircuitBiome(track, circuit);
+  const {
+    circuit,
+    club,
+    ridge,
+    biome,
+    baseSeed,
+    forestSeed,
+    minY,
+    maxCY,
+    cx,
+    cz,
+    maxR,
+    groundY,
+    landscapeSeeds,
+    moabFoothillEnd,
+    moabValleySample,
+    moabValleySurfaceY,
+    groundHit,
+    sampleGroundHeight,
+    kappa,
+    guide,
+    zones,
+    distToTrackXZ,
+  } = layout;
   const biomePal = getBiomeGrassPalette(biome);
-  let seed = (Number(circuit & 0xffffffffn) >>> 0) || 1;
-  const rand = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32;
+  const visualRand = groveRandom((forestSeed ^ 0x243f6a88) >>> 0);
+  const gravelRand = groveRandom((forestSeed ^ 0x85a308d3) >>> 0);
 
   const upY = new THREE.Vector3(0, 1, 0);
   const frame = (i) => {
@@ -6579,73 +6455,14 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     return { rightAlong, fwdOut, q };
   };
 
-  // ------------------------------------------------------------- ground plain + 2-ring alpine horizon
-  let minY = Infinity, maxCY = -Infinity, cx = 0, cz = 0, maxR = 0;
-  for (const c of track.center) {
-    if (c[1] < minY) minY = c[1];
-    if (c[1] > maxCY) maxCY = c[1];
-    cx += c[0] / n;
-    cz += c[2] / n;
-  }
-  for (const c of track.center) maxR = Math.max(maxR, Math.hypot(c[0] - cx, c[2] - cz));
-  // CONTRACTS §8 exact ground rule — MUST stay minY - 1.35!
-  const groundY = minY - 1.35;
-
-  // Pre-packed flat typed arrays for fast track distance & clearance queries (zero GC, 5x faster boot)
-  const trackHalfN = Math.ceil(n / 2);
-  const trackFlatX = new Float32Array(trackHalfN);
-  const trackFlatZ = new Float32Array(trackHalfN);
-  const trackFlatHW = new Float32Array(trackHalfN);
-  for (let k = 0; k < trackHalfN; k++) {
-    const i = k * 2;
-    const c = track.center[i];
-    trackFlatX[k] = c[0];
-    trackFlatZ[k] = c[2];
-    trackFlatHW[k] = track.width[i] * 0.5;
-  }
-  const distToTrackXZ = (px, pz) => {
-    let bestD2 = Infinity;
-    for (let k = 0; k < trackHalfN; k += 2) {
-      const dx = px - trackFlatX[k], dz = pz - trackFlatZ[k];
-      const d2 = dx * dx + dz * dz;
-      if (d2 < bestD2) bestD2 = d2;
-    }
-    return Math.sqrt(bestD2);
-  };
   const smoothstep01 = (edge0, edge1, x) => {
     const t = THREE.MathUtils.clamp((x - edge0) / (edge1 - edge0), 0, 1);
     return t * t * (3 - 2 * t);
   };
-  const gisRInOffset = heroAssets?.gis?.dem?.rInOffset ?? 180;
-  const moabFoothillStart = maxR + Math.max(36, gisRInOffset - 90);
-  const moabFoothillEnd = maxR + gisRInOffset + 45;
-  const moabValleySample = (wx, wz) => {
-    const dTrack = distToTrackXZ(wx, wz);
-    const corridorFade = smoothstep01(16, 46, dTrack);
-    if (corridorFade <= 0.0001) return { yOff: 0, washMask: 1, corridorFade: 0, terraced: 0, foothillT: 0, dTrack };
-    const rFromC = Math.hypot(wx - cx, wz - cz);
-    // Keep undulating desert benches & rocky foothills continuous past maxR + rInOffset + 45m
-    // (zero flat pale-grey patch under Turn-1 bend or before the GIS Sedona red-rock mesa ring!)
-    const outerTaper = 1 - smoothstep01(moabFoothillEnd + 95, moabFoothillEnd + 215, rFromC);
-    const foothillT = smoothstep01(moabFoothillStart, moabFoothillEnd, rFromC) * outerTaper;
-    const nx = wx * 0.0068, nz = wz * 0.0068;
-    // Winding dry canyon arroyo washes carved smoothly between terraced sandstone benches
-    const arroyo = Math.abs(Math.sin(nx * 1.45 + Math.cos(nz * 1.15) * 1.65 + 0.4));
-    const washMask = smoothstep01(0.14, 0.58, arroyo);
-    const swell1 = 0.5 + 0.5 * Math.sin(nx * 2.1 - nz * 1.3 + 0.8) * Math.cos(nz * 1.7 + nx * 0.9);
-    const swell2 = 0.5 + 0.5 * Math.sin(wx * 0.017 + wz * 0.013 + 1.4) * Math.cos(wx * 0.011 - wz * 0.019);
-    const floorRipple = 0.16 + 0.34 * swell2 + 0.18 * (0.5 + 0.5 * Math.sin(wx * 0.041 - wz * 0.037 + 0.6));
-    const rawH = (swell1 * 5.8 + swell2 * 2.6) * (washMask * (1 - foothillT * 0.45) + foothillT * 0.45);
-    // Terraced sandstone bench steps (horizontal Navajo/Sedona bedding ledges) + foothill apron rise
-    const stepSize = 2.15;
-    const st = rawH / stepSize;
-    const stFloor = Math.floor(st);
-    const terraced = (stFloor + smoothstep01(0.28, 0.72, st - stFloor)) * stepSize;
-    const foothillRise = foothillT * (2.4 + swell1 * 4.8 + swell2 * 2.4);
-    const yOff = ((terraced + floorRipple) * outerTaper + foothillRise) * corridorFade;
-    return { yOff, washMask, corridorFade, terraced, foothillT, dTrack };
-  };
-  const moabValleySurfaceY = (wx, wz) => groundY - 0.02 + moabValleySample(wx, wz).yOff;
+  const APRON_COS = Math.cos((20 * Math.PI) / 180);
+  const clearOfTrack = (p, extraMargin = 7.0) => layout.clearOfTrack(p.x, p.z, extraMargin);
+  const clearOfProps = (p, margin = 2.0) => layout.clearOfProps(p.x, p.z, margin);
+  const clearOfBuildings = (p, margin = 0) => layout.clearOfBuildings(p.x, p.z, margin);
 
   const groundTex = grassTexture();
   const groundNorm = grassNormalMap();
@@ -6750,8 +6567,6 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     : ridge ? { limestone:0xb46a49, treeLine:32, height:202, snow:500, mesa:true }
     : { limestone:0x5f6571, treeLine:62, height:189, snow:118 };
   const rock = rockTexture();
-  // Keep the eight original horizon seed draws independent of mesh detail.
-  const landscapeSeeds = Array.from({length:8},()=>Math.floor(rand()*4294967296));
   if (heroAssets?.gis?.dem && heroAssets?.gis?.normMap && heroAssets?.gis?.geoMap) {
     group.add(gisMountainRange(new THREE.Vector3(cx, groundY, cz), maxR, heroAssets.gis, ridgeProfile, rock));
   } else {
@@ -6786,179 +6601,6 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       group.add(new THREE.Mesh(g, skirtMat));
     }
   }
-
-  // ---------------------------------------------- fast XZ-binned terrain height sampling (v2 + zero-alloc sampler)
-  const APRON_COS = Math.cos((20 * Math.PI) / 180);
-  const { groundHit, sampleGroundHeight } = (() => {
-    const verts = track.verts, tris = track.tris;
-    const hasMesh = Boolean(verts && verts.length >= 9 && tris && tris.length >= 3);
-    if (!hasMesh) {
-      return {
-        groundHit: () => null,
-        sampleGroundHeight: (x, z) => (biome === "moab" && Number.isFinite(x) && Number.isFinite(z)
-          ? moabValleySurfaceY(x, z)
-          : groundY),
-      };
-    }
-    const triCount = tris.length / 3;
-    const vcount = verts.length / 3;
-    const hasApron = vcount >= n * 12 + 4;
-    const physKerbStart = hasApron ? n * 12 : n * 4;
-    const physKerbEnd = hasApron ? vcount - 4 : vcount;
-    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
-    for (let i = 0; i < verts.length; i += 3) {
-      const vx = verts[i], vz = verts[i + 2];
-      if (vx < minX) minX = vx;
-      if (vx > maxX) maxX = vx;
-      if (vz < minZ) minZ = vz;
-      if (vz > maxZ) maxZ = vz;
-    }
-    const GRID = 32;
-    const invSpanX = GRID / Math.max(1e-3, maxX - minX);
-    const invSpanZ = GRID / Math.max(1e-3, maxZ - minZ);
-    const cells = Array.from({ length: GRID * GRID }, () => []);
-    for (let t = 0; t < triCount; t++) {
-      const v0 = tris[t * 3], v1 = tris[t * 3 + 1], v2 = tris[t * 3 + 2];
-      if (
-        (v0 >= physKerbStart && v0 < physKerbEnd) ||
-        (v1 >= physKerbStart && v1 < physKerbEnd) ||
-        (v2 >= physKerbStart && v2 < physKerbEnd)
-      ) continue;
-      const i0 = v0 * 3, i1 = v1 * 3, i2 = v2 * 3;
-      const ax = verts[i0], az = verts[i0 + 2];
-      const bx = verts[i1], bz = verts[i1 + 2];
-      const cx2 = verts[i2], cz2 = verts[i2 + 2];
-      const x0 = Math.max(0, Math.min(GRID - 1, Math.floor((Math.min(ax, bx, cx2) - minX) * invSpanX)));
-      const x1 = Math.max(0, Math.min(GRID - 1, Math.floor((Math.max(ax, bx, cx2) - minX) * invSpanX)));
-      const z0 = Math.max(0, Math.min(GRID - 1, Math.floor((Math.min(az, bz, cz2) - minZ) * invSpanZ)));
-      const z1 = Math.max(0, Math.min(GRID - 1, Math.floor((Math.max(az, bz, cz2) - minZ) * invSpanZ)));
-      for (let gz = z0; gz <= z1; gz++) {
-        const row = gz * GRID;
-        for (let gx = x0; gx <= x1; gx++) cells[row + gx].push(t);
-      }
-    }
-    const sampleYOnly = (x, z) => {
-      if (!Number.isFinite(x) || !Number.isFinite(z)) return groundY;
-      const gx = Math.floor((x - minX) * invSpanX);
-      const gz = Math.floor((z - minZ) * invSpanZ);
-      if (gx >= 0 && gx < GRID && gz >= 0 && gz < GRID) {
-        const list = cells[gz * GRID + gx];
-        let bestY = -Infinity;
-        for (let k = 0; k < list.length; k++) {
-          const t = list[k];
-          const i0 = tris[t * 3] * 3, i1 = tris[t * 3 + 1] * 3, i2 = tris[t * 3 + 2] * 3;
-          const ax = verts[i0], ay = verts[i0 + 1], az = verts[i0 + 2];
-          const bx = verts[i1], by = verts[i1 + 1], bz = verts[i1 + 2];
-          const cx2 = verts[i2], cy2 = verts[i2 + 1], cz2 = verts[i2 + 2];
-          const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
-          const e2x = cx2 - ax, e2y = cy2 - ay, e2z = cz2 - az;
-          const det = e1x * e2z - e1z * e2x;
-          if (Math.abs(det) < 1e-9) continue;
-          const dx = x - ax, dz = z - az;
-          const u = (dx * e2z - dz * e2x) / det;
-          if (u < -1e-6 || u > 1 + 1e-6) continue;
-          const v = (e1x * dz - e1z * dx) / det;
-          if (v < -1e-6 || u + v > 1 + 1e-6) continue;
-          const y = ay + u * e1y + v * e2y;
-          if (y > bestY) bestY = y;
-        }
-        if (bestY > -Infinity) return bestY;
-      }
-      return biome === "moab" ? moabValleySurfaceY(x, z) : groundY;
-    };
-    const hitFn = !props
-      ? () => null
-      : (x, z) => {
-          const gx = Math.floor((x - minX) * invSpanX);
-          const gz = Math.floor((z - minZ) * invSpanZ);
-          if (gx < 0 || gx >= GRID || gz < 0 || gz >= GRID) return null;
-          const list = cells[gz * GRID + gx];
-          let bestY = -Infinity, bestNy = 1, slopeX = 0, slopeZ = 0;
-          for (let k = 0; k < list.length; k++) {
-            const t = list[k];
-            const i0 = tris[t * 3] * 3, i1 = tris[t * 3 + 1] * 3, i2 = tris[t * 3 + 2] * 3;
-            const ax = verts[i0], ay = verts[i0 + 1], az = verts[i0 + 2];
-            const bx = verts[i1], by = verts[i1 + 1], bz = verts[i1 + 2];
-            const cx2 = verts[i2], cy2 = verts[i2 + 1], cz2 = verts[i2 + 2];
-            const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
-            const e2x = cx2 - ax, e2y = cy2 - ay, e2z = cz2 - az;
-            const det = e1x * e2z - e1z * e2x;
-            if (Math.abs(det) < 1e-9) continue;
-            const dx = x - ax, dz = z - az;
-            const u = (dx * e2z - dz * e2x) / det;
-            if (u < -1e-6 || u > 1 + 1e-6) continue;
-            const v = (e1x * dz - e1z * dx) / det;
-            if (v < -1e-6 || u + v > 1 + 1e-6) continue;
-            const y = ay + u * e1y + v * e2y;
-            if (y > bestY) {
-              bestY = y;
-              const nx = e1y * e2z - e1z * e2y;
-              const ny = e1z * e2x - e1x * e2z;
-              const nz = e1x * e2y - e1y * e2x;
-              bestNy = Math.abs(ny) / (Math.hypot(nx, ny, nz) || 1);
-              slopeX = -nx / ny;
-              slopeZ = -nz / ny;
-            }
-          }
-          return bestY > -Infinity ? { point: { y: bestY }, face: { normal: { y: bestNy } }, slopeX, slopeZ } : null;
-        };
-    return { groundHit: hitFn, sampleGroundHeight: sampleYOnly };
-  })();
-
-  // ------------------------------------------- curvature + corner zones
-  const kappa = smoothedCurvature(track);
-  const guide = circuitGuide(track, kappa);
-  const zones = (() => {
-    let a = 0;
-    while (a < n && Math.abs(kappa[a]) > KERB_KAPPA) a++;
-    if (a >= n) return [];
-    const out = [];
-    let runStart = -1;
-    for (let s = 1; s <= n; s++) {
-      const inz = s < n && Math.abs(kappa[(a + s) % n]) > KERB_KAPPA;
-      if (inz && runStart < 0) runStart = s;
-      else if (!inz && runStart >= 0) {
-        let peak = 0, peakIdx = (a + runStart) % n;
-        for (let k = runStart; k < s; k++) {
-          const ii = (a + k) % n;
-          if (Math.abs(kappa[ii]) > peak) { peak = Math.abs(kappa[ii]); peakIdx = ii; }
-        }
-        out.push({ start: (a + runStart) % n, len: s - runStart, peak, peakIdx });
-        runStart = -1;
-      }
-    }
-    out.sort((p, q) => q.peak - p.peak);
-    return out;
-  })();
-
-  const clearOfTrack = (p, extraMargin = 7.0) => {
-    const px = p.x, pz = p.z;
-    for (let k = 0; k < trackHalfN; k++) {
-      const dx = px - trackFlatX[k], dz = pz - trackFlatZ[k];
-      const r = trackFlatHW[k] + extraMargin;
-      if (dx * dx + dz * dz < r * r) return false;
-    }
-    return true;
-  };
-
-  const clearOfProps = (p, margin = 2.0) => {
-    if (!props) return true;
-    for (let i = 0; i < props.length; i++) {
-      const pr = props[i];
-      const dx = p.x - pr.pos[0], dz = p.z - pr.pos[2];
-      const r = Math.hypot(pr.half[0], pr.half[2]) + margin;
-      if (dx * dx + dz * dz < r * r) return false;
-    }
-    return true;
-  };
-
-  const buildingFootprints = [];
-  const clearOfBuildings = (p, margin = 0) =>
-    !buildingFootprints.some((fp) => {
-      const dx = p.x - fp.x, dz = p.z - fp.z;
-      const rr = fp.r + margin;
-      return dx * dx + dz * dz < rr * rr;
-    });
 
   // Shared architectural PBR materials (weathered poured concrete + Sobel normal + world atmosphere)
   const wireAtmo = (mat, key, cloudStrength = 0.60) => {
@@ -7012,63 +6654,11 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   }), "ApexSponsor2026_v1");
 
   // ------------------------------------------- Modern Stadium Grandstands + Sponsor Boards
-  const flagSites = [];
-  let pitWindsockSite = null;
-  const FLAG_PALETTE = [
-    0xdc2824, 0xf2f5f8, 0x1e58b8, 0xf4a81e, 0x16a85a, 0xe85a1c, 0x18a4b8, 0xd42244,
-  ];
-  let mainStandOut = 1;
-  let mainStraightLen = 40;
+  const flagSites = layout.flagSites;
+  const pitWindsockSite = layout.pitWindsockSite;
   {
     const STEP_H = 0.49, STEP_D = 1.06;
-    const standDefs = [];
-    const tryStand = (i0, out, L, tiers, dist, isMain = false) => {
-      const f = frame(i0);
-      const th = f.t.clone().setY(0).normalize();
-      const sh = new THREE.Vector3().crossVectors(upY, th).normalize();
-      const base = f.c.clone().addScaledVector(sh, out * dist);
-      base.y = groundY;
-      const depth = tiers * STEP_D + 3.2;
-      for (const [dl, dd] of [
-        [0, 0], [-L / 2, 0], [L / 2, 0],
-        [-L / 2, depth], [L / 2, depth], [0, depth],
-      ]) {
-        const p = base.clone().addScaledVector(th, dl).addScaledVector(sh, out * dd);
-        if (!clearOfTrack(p, 7.2)) return false;
-      }
-      const hit = groundHit(base.x, base.z);
-      if (hit) {
-        if (Math.abs(hit.face.normal.y) < APRON_COS) return false;
-        base.y = hit.point.y;
-      }
-      if(isMain)base.y=Math.max(base.y, f.c.y-.73);
-      standDefs.push({ base, th, sh, out, L, tiers, isMain });
-      buildingFootprints.push({
-        x: base.x + sh.x * out * depth * 0.5,
-        z: base.z + sh.z * out * depth * 0.5,
-        r: Math.hypot(L * 0.5, depth * 0.5) + 2.8,
-      });
-      return true;
-    };
-
-    let run = 1;
-    while (run < 16 && Math.abs(kappa[run % n]) < 0.008 && Math.abs(kappa[(n - run) % n]) < 0.008) run++;
-    mainStraightLen = Math.max(32, Math.min(72, run * 2 * 2.5 * 0.8));
-    const d0 = track.width[0] * 0.5 + 11.5;
-    if (tryStand(0, 1, mainStraightLen, 8, d0, true)) {
-      mainStandOut = 1;
-    } else if (tryStand(0, -1, mainStraightLen, 8, d0, true)) {
-      mainStandOut = -1;
-    }
-    let small = 0;
-    for (const z of zones) {
-      if (small >= 3) break;
-      if (z.len < 4) continue;
-      if (tryStand(z.peakIdx, -insideSign(z.peakIdx), 18, 4, track.width[z.peakIdx] * 0.5 + 15.5, false)) {
-        small++;
-      }
-    }
-
+    const standDefs = layout.standDefs;
     if (standDefs.length) {
       const standLedMat = registerGlow(glowMaterials, new THREE.MeshStandardMaterial({
         color: 0x161b22,
@@ -7096,7 +6686,8 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       const crowdAssets = createCrowdAssets(windUniform, carPosUniform);
 
       for (const sd of standDefs) {
-        const { base, th, sh, out, L, tiers, isMain } = sd;
+        const base = v3(sd.base), th = v3(sd.th), sh = v3(sd.sh);
+        const { out, L, tiers, isMain, skirtDepth } = sd;
         const { q } = buildingBasis(th, sh, out);
         const sg = new THREE.Group();
         sg.position.copy(base);
@@ -7105,21 +6696,6 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         const depth = tiers * STEP_D;
         const topTierY = tiers * STEP_H;
 
-        // Ground-hugging foundation plinth with deep slope-probed skirt & baked base contact AO
-        // so grandstands on sloped terrain (especially far Moab corner stands) never appear perched/floating
-        let minFootY = base.y;
-        const { rightAlong: stRight, fwdOut: stOut } = buildingBasis(th, sh, out);
-        for (const [dl, dd] of [
-          [-L * 0.5, 0], [0, 0], [L * 0.5, 0],
-          [-L * 0.5, depth + 1.0], [0, depth + 1.0], [L * 0.5, depth + 1.0],
-        ]) {
-          const fx = base.x + stRight.x * dl + stOut.x * dd;
-          const fz = base.z + stRight.z * dl + stOut.z * dd;
-          const fh = groundHit(fx, fz);
-          const fy = fh ? fh.point.y : (biome === "moab" ? moabValleySurfaceY(fx, fz) : groundY);
-          if (fy < minFootY) minFootY = fy;
-        }
-        const skirtDepth = Math.min(14.0, Math.max(3.6, base.y - minFootY + 1.5));
         const plinth = new THREE.Mesh(makeAoBoxGeo(0.56, 0.86, 0.94, 0.80), archConcreteAoMat);
         plinth.scale.set(L + 0.8, skirtDepth, depth + 2.2);
         plinth.position.set(0, 0.04 - skirtDepth * 0.5, depth * 0.5 + 0.4);
@@ -7236,26 +6812,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
           sg.add(rib);
         }
 
-        seatCrowd(sg, L, tiers, STEP_H, STEP_D, seed ^ Math.round(base.x * 200), windUniform, isMain, carPosUniform, crowdAssets);
-
-        // Register rooftop racing pennants atop the grandstand rear tension masts
-        {
-          const { rightAlong: sRight, fwdOut: sOut } = buildingBasis(th, sh, out);
-          const flagStep = isMain ? 1 : Math.max(1, Math.floor(bays / 2));
-          for (let b = 0; b <= bays; b += flagStep) {
-            const mx = -L * 0.5 + (b / bays) * L;
-            const fp = base.clone()
-              .addScaledVector(sRight, mx)
-              .addScaledVector(sOut, mastZ)
-              .addScaledVector(upY, mastTopY - 0.15);
-            flagSites.push({
-              p: fp,
-              poleH: 2.85,
-              scale: isMain ? 1.12 : 0.92,
-              colorHex: FLAG_PALETTE[(flagSites.length + (isMain ? 0 : 2)) % FLAG_PALETTE.length],
-            });
-          }
-        }
+        seatCrowd(sg, L, tiers, STEP_H, STEP_D, baseSeed ^ Math.round(base.x * 200), windUniform, isMain, carPosUniform, crowdAssets);
 
         // A folded aluminium leading edge and visible underside ribs give
         // the canopy depth in profile. Access stairways align to seats.
@@ -7320,35 +6877,6 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
 
         batchArchitecture(sg);
         group.add(sg);
-
-        // Register solid concrete grandstand front fascia wall + main seating body colliders
-        // (non-overlapping Z boundary at z=0, rear coverage past tension masts at mastZ = depth + 0.95,
-        // and downward coverage to full concrete plinth skirt bottom at y = 0.04 - skirtDepth)
-        const standYaw = Math.atan2(stOut.x, stOut.z);
-        const plinthBotY = 0.04 - skirtDepth;
-        const frontTopY = 1.75;
-        const frontCy = (frontTopY + plinthBotY) * 0.5;
-        const frontHy = (frontTopY - plinthBotY) * 0.5;
-        const frontC = new THREE.Vector3(0, frontCy, -0.19).applyQuaternion(q).add(base);
-        addWorldCollider({
-          kind: CK_CONCRETE,
-          material: CM_CONCRETE,
-          pos: [frontC.x, frontC.y, frontC.z],
-          yaw: standYaw,
-          half: [L * 0.5 + 0.15, frontHy, 0.19],
-        });
-        const standTopY = Math.max(5.2, topTierY + 2.2);
-        const standCy = (standTopY + plinthBotY) * 0.5;
-        const standHy = (standTopY - plinthBotY) * 0.5;
-        const standSpanZ = depth + 1.05;
-        const standC = new THREE.Vector3(0, standCy, standSpanZ * 0.5).applyQuaternion(q).add(base);
-        addWorldCollider({
-          kind: CK_CONCRETE,
-          material: CM_CONCRETE,
-          pos: [standC.x, standC.y, standC.z],
-          yaw: standYaw,
-          half: [L * 0.5 + 0.40, standHy, standSpanZ * 0.5],
-        });
       }
     }
   }
@@ -7356,44 +6884,13 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   // ------------------------------------------- Pit complex and timing tower
   const timingPulseMats = [];
   {
-    const pitOut = -mainStandOut;
-    const f0 = frame(0);
-    const th0 = f0.t.clone().setY(0).normalize();
-    const sh0 = new THREE.Vector3().crossVectors(upY, th0).normalize();
-    const pitL = Math.max(30, Math.min(62, mainStraightLen * 0.92));
-    const pitDepth = 12.5;
-    const pitDist = track.width[0] * 0.5 + 12.2;
-
-    const tryPit = (sideOut) => {
-      const base = f0.c.clone().addScaledVector(sh0, sideOut * pitDist);
-      base.y = groundY;
-      for (const [dl, dd] of [
-        [0, 0], [-pitL / 2, 0], [pitL / 2, 0],
-        [-pitL / 2, pitDepth], [pitL / 2, pitDepth], [0, pitDepth],
-      ]) {
-        const p = base.clone().addScaledVector(th0, dl).addScaledVector(sh0, sideOut * dd);
-        if (!clearOfTrack(p, 7.2) || !clearOfBuildings(p, 2.0)) return null;
-      }
-      const hit = groundHit(base.x, base.z);
-      if (hit) {
-        if (Math.abs(hit.face.normal.y) < APRON_COS) return null;
-        base.y = hit.point.y;
-      }
-      // The terrain apron is lower than the straight. Keep the garage floor
-      // above the shoulder and embed the plinth in the slope.
-      base.y = Math.max(base.y, f0.c.y - .38);
-      return { base, sideOut };
-    };
-
-    const pitPlacement = tryPit(pitOut) || tryPit(-pitOut);
+    const pitPlacement = layout.pitPlacement;
     if (pitPlacement) {
-      const { base, sideOut } = pitPlacement;
+      const base = v3(pitPlacement.base);
+      const th0 = v3(pitPlacement.th0);
+      const sh0 = v3(pitPlacement.sh0);
+      const { sideOut, pitL, pitDepth, towerX, towerZ, towerH } = pitPlacement;
       const { q } = buildingBasis(th0, sh0, sideOut);
-      buildingFootprints.push({
-        x: base.x + sh0.x * sideOut * pitDepth * 0.5,
-        z: base.z + sh0.z * sideOut * pitDepth * 0.5,
-        r: Math.hypot(pitL * 0.5, pitDepth * 0.5) + 4.5,
-      });
 
       const pg = new THREE.Group();
       pg.name = "Team garages and race control";
@@ -7552,53 +7049,6 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       pg.add(pwBoard);
 
       // ---- Vertical timing pylon next to the pit complex (track-clearance verified)
-      const { rightAlong, fwdOut } = buildingBasis(th0, sh0, sideOut);
-
-      // Register pit-roof racing flags along the cantilevered roof canopy
-      {
-        const roofFlags = Math.max(5, Math.min(9, Math.round(pitL / 7.5)));
-        for (let fIdx = 0; fIdx < roofFlags; fIdx++) {
-          const rx = -pitL * 0.45 + (fIdx / Math.max(1, roofFlags - 1)) * pitL * 0.90;
-          const fp = base.clone()
-            .addScaledVector(rightAlong, rx)
-            .addScaledVector(fwdOut, -3.1)
-            .addScaledVector(upY, canopyY + 0.14);
-          flagSites.push({
-            p: fp,
-            poleH: 2.55,
-            scale: 0.98,
-            colorHex: FLAG_PALETTE[(fIdx + 1) % FLAG_PALETTE.length],
-          });
-        }
-        // Place pit-lane windsock near pit exit (+th0 downstream end of pit complex)
-        for (const wsLat of [-2.4, 1.4, 4.0]) {
-          const wp = base.clone()
-            .addScaledVector(th0, pitL * 0.5 + 3.2)
-            .addScaledVector(sh0, sideOut * wsLat);
-          if (!clearOfTrack(wp, 5.2)) continue;
-          const hit = groundHit(wp.x, wp.z);
-          wp.y = hit ? hit.point.y : base.y;
-          pitWindsockSite = { p: wp, yaw: Math.atan2(th0.x, th0.z) };
-          break;
-        }
-      }
-      let towerX = pitL * 0.5 + 3.0;
-      let towerZ = 1.6;
-      const towerWorldA = base.clone().addScaledVector(rightAlong, towerX).addScaledVector(fwdOut, towerZ);
-      if (!clearOfTrack(towerWorldA, 7.2)) {
-        const altX = -pitL * 0.5 - 3.0;
-        const towerWorldB = base.clone().addScaledVector(rightAlong, altX).addScaledVector(fwdOut, towerZ);
-        if (clearOfTrack(towerWorldB, 7.2)) {
-          towerX = altX;
-        } else {
-          towerX = pitL * 0.32;
-          towerZ = pitDepth + 2.1;
-        }
-      }
-      const towerWorldFinal = base.clone().addScaledVector(rightAlong, towerX).addScaledVector(fwdOut, towerZ);
-      buildingFootprints.push({ x: towerWorldFinal.x, z: towerWorldFinal.z, r: 3.4 });
-
-      const towerH = 16.4;
       const towerBase = new THREE.Mesh(makeAoBoxGeo(0.60, 0.96, 0.96, 0.86), archConcreteAoMat);
       towerBase.scale.set(3.2, 2.8, 2.8);
       towerBase.position.set(towerX, 0.2, towerZ);
@@ -7663,79 +7113,12 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
 
       batchArchitecture(pg);
       group.add(pg);
-
-      // Register pit lane concrete wall (full pitL + 1.6 m width), two pit-wall engineer command stands,
-      // pit garage complex & vertical timing pylon colliders
-      const pitYaw = Math.atan2(fwdOut.x, fwdOut.z);
-      const pwC = new THREE.Vector3(0, 0.58, -6.10).applyQuaternion(q).add(base);
-      addWorldCollider({
-        kind: CK_CONCRETE,
-        material: CM_CONCRETE,
-        pos: [pwC.x, pwC.y, pwC.z],
-        yaw: pitYaw,
-        half: [(pitL + 1.6) * 0.5, 0.65, 0.28],
-      });
-      for (const ex of [pitL * 0.31, -pitL * 0.185]) {
-        const engC = new THREE.Vector3(ex, 1.25, -5.34).applyQuaternion(q).add(base);
-        addWorldCollider({
-          kind: CK_CONCRETE,
-          material: CM_STEEL,
-          pos: [engC.x, engC.y, engC.z],
-          yaw: pitYaw,
-          half: [2.40, 1.28, 0.88],
-        });
-      }
-      const bldgC = new THREE.Vector3(0, totalH * 0.5, pitDepth * 0.5).applyQuaternion(q).add(base);
-      addWorldCollider({
-        kind: CK_CONCRETE,
-        material: CM_CONCRETE,
-        pos: [bldgC.x, bldgC.y, bldgC.z],
-        yaw: pitYaw,
-        half: [pitL * 0.5 + 0.35, totalH * 0.5 + 0.4, pitDepth * 0.5],
-      });
-      const twrC = new THREE.Vector3(towerX, towerH * 0.5 + 0.2, towerZ).applyQuaternion(q).add(base);
-      addWorldCollider({
-        kind: CK_CONCRETE,
-        material: CM_CONCRETE,
-        pos: [twrC.x, twrC.y, twrC.z],
-        yaw: pitYaw,
-        half: [1.65, towerH * 0.5 + 0.5, 1.45],
-      });
     }
   }
 
   // ------------------------------------------- Trackside Stadium Floodlight Masts (12–14 towers)
   {
-    const mastCount = Math.max(16, Math.round(n / 24));
-    const mastSites = [];
-    for (let k = 0; k < mastCount; k++) {
-      const idx = Math.floor((n * (k + 0.25)) / mastCount) % n;
-      const f = frame(idx);
-      const prefSide = k % 2 === 0 ? -insideSign(idx) : insideSign(idx);
-      let placed = null;
-      for (const sgn of [prefSide, -prefSide]) {
-        for (const extra of [12.5, 16.5]) {
-          const p = f.c.clone().addScaledVector(f.side, sgn * (track.width[idx] * 0.5 + extra));
-          p.y = groundY;
-          if (!clearOfTrack(p, 8.2) || !clearOfBuildings(p, 3.0) || !clearOfProps(p, 2.2)) continue;
-          const hit = groundHit(p.x, p.z);
-          if (hit) {
-            if (Math.abs(hit.face.normal.y) < APRON_COS) continue;
-            p.y = hit.point.y;
-          }
-          // Face inward toward the track centerline
-          const toTrack = f.c.clone().sub(p).setY(0).normalize();
-          placed = { p, toTrack };
-          break;
-        }
-        if (placed) break;
-      }
-      if (placed) {
-        mastSites.push(placed);
-        buildingFootprints.push({ x: placed.p.x, z: placed.p.z, r: 2.6 });
-      }
-    }
-
+    const mastSites = layout.mastSites;
     if (mastSites.length) {
       // Composite steel mast geometry (concrete plinth + beefier tapered steel shaft + angled cantilever boom + housing)
       const plinthG = new THREE.CylinderGeometry(0.55, 0.72, 1.8, 8);
@@ -7776,22 +7159,15 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), one = new THREE.Vector3(1, 1, 1);
       const rightV = new THREE.Vector3();
       mastSites.forEach((st, k) => {
-        rightV.crossVectors(upY, st.toTrack).normalize();
-        q.setFromRotationMatrix(new THREE.Matrix4().makeBasis(rightV, upY, st.toTrack));
-        m4.compose(st.p, q, one);
+        const pVec = v3(st.p);
+        const toTrack = v3(st.toTrack);
+        rightV.crossVectors(upY, toTrack).normalize();
+        q.setFromRotationMatrix(new THREE.Matrix4().makeBasis(rightV, upY, toTrack));
+        m4.compose(pVec, q, one);
         masts.setMatrixAt(k, m4);
         faces.setMatrixAt(k, m4);
 
-        const yaw = Math.atan2(st.toTrack.x, st.toTrack.z);
-        const cid = addWorldCollider({
-          kind: CK_FLOODLIGHT,
-          material: CM_STEEL,
-          pos: [st.p.x, st.p.y + 4.5, st.p.z],
-          yaw,
-          half: [0.62, 4.5, 0.62],
-          mass: 420.0,
-          breakSpeed: 26.0,
-        });
+        const cid = st.colliderId;
         if (cid > 0) {
           destructibleById.set(cid, {
             type: "floodlight",
@@ -7799,10 +7175,10 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
             mastsMesh: masts,
             facesMesh: faces,
             index: k,
-            pos: [st.p.x, st.p.y, st.p.z],
-            basePos: st.p.clone(),
+            pos: [st.p[0], st.p[1], st.p[2]],
+            basePos: pVec.clone(),
             baseQuat: q.clone(),
-            yaw,
+            yaw: st.yaw,
             origMat: Float32Array.from(m4.elements),
             broken: false,
           });
@@ -7834,25 +7210,6 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     const screenGeo = new THREE.PlaneGeometry(.82,.82);
     screenGeo.rotateY(Math.PI);
     screenGeo.translate(0,2.28,-.098);
-
-    // Choose up to 8 well-spaced corners & straight sectors
-    const panelIndices = [];
-    for (const z of zones) {
-      if (panelIndices.length >= 6) break;
-      const idx = (z.start - 5 + n) % n;
-      const far = panelIndices.every((pi) => {
-        const d = Math.abs(idx - pi);
-        return Math.min(d, n - d) > 36;
-      });
-      if (far) panelIndices.push(idx);
-    }
-    // Guarantee at least start/finish & halfway marshal posts on smooth ovals
-    for (const fallback of [Math.floor(n * 0.12), Math.floor(n * 0.52), Math.floor(n * 0.78)]) {
-      if (panelIndices.length >= 8) break;
-      if (panelIndices.every((pi) => Math.min(Math.abs(fallback - pi), n - Math.abs(fallback - pi)) > 36)) {
-        panelIndices.push(fallback);
-      }
-    }
 
     // Live shader-driven 16×16 EM Motorsport FIA Digi-Flag LED panel (ZERO material.needsUpdate!)
     // uFlagMode: 0 = steady green, 1 = wet amber pulse, 2 = flashing yellow off-track, 3 = checkered wave
@@ -7941,36 +7298,21 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
           }`,
         );
     };
-    const posts = new THREE.InstancedMesh(housing,archSteelMat,panelIndices.length);
-    const screens = new THREE.InstancedMesh(screenGeo,marshalMaterial,panelIndices.length);
+    const marshalSites = layout.marshalSites;
+    const posts = new THREE.InstancedMesh(housing, archSteelMat, marshalSites.length);
+    const screens = new THREE.InstancedMesh(screenGeo, marshalMaterial, marshalSites.length);
     posts.name = "Marshal posts";
     posts.castShadow = true;
     posts.receiveShadow = true;
     screens.name = "Marshal panels";
-    let count = 0;
-    panelIndices.forEach(idx => {
-      const f = frame(idx);
-      const out = -insideSign(idx);
-      const p = f.c.clone().addScaledVector(f.side, out * (track.width[idx] * 0.5 + 3.2));
-      if (!clearOfProps(p, 1.2)) return;
-      const hit = groundHit(p.x, p.z);
-      if (props && (!hit || Math.abs(hit.face.normal.y) < APRON_COS)) return;
-      if (hit) p.y = hit.point.y;
-      const ahead = f.t.clone().setY(0).normalize().applyAxisAngle(upY,out*.18);
-      const across = new THREE.Vector3().crossVectors(upY,ahead);
-      const xf = new THREE.Matrix4().makeBasis(across,upY,ahead).setPosition(p);
-      posts.setMatrixAt(count,xf);
-      screens.setMatrixAt(count,xf);
-      const mYaw = Math.atan2(ahead.x, ahead.z);
-      const mCid = addWorldCollider({
-        kind: CK_BREAKABLE_POST,
-        material: CM_STEEL,
-        pos: [p.x, p.y + 1.45, p.z],
-        yaw: mYaw,
-        half: [0.52, 1.45, 0.22],
-        mass: 65.0,
-        breakSpeed: 9.0,
-      });
+    marshalSites.forEach((site, count) => {
+      const p = v3(site.p);
+      const ahead = v3(site.ahead);
+      const across = v3(site.across);
+      const xf = new THREE.Matrix4().makeBasis(across, upY, ahead).setPosition(p);
+      posts.setMatrixAt(count, xf);
+      screens.setMatrixAt(count, xf);
+      const mCid = site.colliderId;
       if (mCid > 0) {
         destructibleById.set(mCid, {
           type: "marshal_post",
@@ -7979,28 +7321,13 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
           screensMesh: screens,
           index: count,
           pos: [p.x, p.y + 1.4, p.z],
-          yaw: mYaw,
+          yaw: site.yaw,
           origMat: Float32Array.from(xf.elements),
           broken: false,
         });
       }
-      count++;
-
-      // Place a grounded marshal-tower trackside flag pole cleanly behind the marshal post
-      const fp = f.c.clone().addScaledVector(f.side, out * (track.width[idx] * 0.5 + 4.8));
-      const fHit = groundHit(fp.x, fp.z);
-      if (clearOfTrack(fp, 2.5) && clearOfProps(fp, 0.9) && (!props || (fHit && Math.abs(fHit.face.normal.y) >= APRON_COS))) {
-        fp.y = fHit ? fHit.point.y : p.y;
-        flagSites.push({
-          p: fp,
-          poleH: 4.35,
-          scale: 0.95,
-          colorHex: FLAG_PALETTE[(count + 3) % FLAG_PALETTE.length],
-          isGround: true,
-        });
-      }
     });
-    posts.count = screens.count = count;
+    posts.count = screens.count = marshalSites.length;
     posts.instanceMatrix.needsUpdate = true;
     posts.computeBoundingSphere();
     screens.instanceMatrix.needsUpdate = true;
@@ -8079,24 +7406,17 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     const windYaw = 0.62;
     fq.setFromAxisAngle(upY, windYaw);
     flagSites.forEach((site, idx) => {
-      fm4.compose(site.p, fq, fs.set(1, site.poleH, 1));
+      const siteP = v3(site.p);
+      fm4.compose(siteP, fq, fs.set(1, site.poleH, 1));
       poleMesh.setMatrixAt(idx, fm4);
       const origPoleMat = site.isGround ? Float32Array.from(fm4.elements) : null;
-      fp.copy(site.p);
+      fp.copy(siteP);
       fp.y += site.poleH * 0.88 - 0.44 * site.scale;
       fm4.compose(fp, fq, fs.set(site.scale, site.scale, site.scale));
       flagMesh.setMatrixAt(idx, fm4);
       flagMesh.setColorAt(idx, fc.setHex(site.colorHex));
       if (site.isGround) {
-        const fCid = addWorldCollider({
-          kind: CK_BREAKABLE_POST,
-          material: CM_STEEL,
-          pos: [site.p.x, site.p.y + site.poleH * 0.45, site.p.z],
-          yaw: windYaw,
-          half: [0.16, site.poleH * 0.45, 0.16],
-          mass: 45.0,
-          breakSpeed: 7.0,
-        });
+        const fCid = site.colliderId;
         if (fCid > 0) {
           destructibleById.set(fCid, {
             type: "flag_pole",
@@ -8104,7 +7424,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
             poleMesh,
             flagMesh,
             index: idx,
-            pos: [site.p.x, site.p.y + site.poleH * 0.45, site.p.z],
+            pos: [siteP.x, siteP.y + site.poleH * 0.45, siteP.z],
             yaw: windYaw,
             color: site.colorHex,
             poleH: site.poleH,
@@ -8124,9 +7444,10 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   }
 
   if (pitWindsockSite) {
+    const wsPos = v3(pitWindsockSite.p);
     const wsGroup = new THREE.Group();
     wsGroup.name = "Pit-lane windsock";
-    wsGroup.position.copy(pitWindsockSite.p);
+    wsGroup.position.copy(wsPos);
     wsGroup.rotation.y = 0.62; // aligned with prevailing circuit breeze
 
     // Grounded galvanized mast buried -0.35 m into terrain
@@ -8189,21 +7510,13 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     sockMesh.receiveShadow = true;
     wsGroup.add(sockMesh);
     group.add(wsGroup);
-    const wsCid = addWorldCollider({
-      kind: CK_BREAKABLE_POST,
-      material: CM_STEEL,
-      pos: [pitWindsockSite.p.x, pitWindsockSite.p.y + 2.8, pitWindsockSite.p.z],
-      yaw: 0.62,
-      half: [0.18, 2.8, 0.18],
-      mass: 45.0,
-      breakSpeed: 7.0,
-    });
+    const wsCid = pitWindsockSite.colliderId;
     if (wsCid > 0) {
       destructibleById.set(wsCid, {
         type: "windsock",
         colliderId: wsCid,
         group: wsGroup,
-        pos: [pitWindsockSite.p.x, pitWindsockSite.p.y + 2.8, pitWindsockSite.p.z],
+        pos: [wsPos.x, wsPos.y + 2.8, wsPos.z],
         yaw: 0.62,
         broken: false,
       });
@@ -8211,230 +7524,18 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   }
 
   // ------------------------------------------- Conifers + Broadleaves + Desert Junipers & Sandstone Outcrops
-  const conifers = [], broads = [], woodland = [], woodlandBroad = [];
-  const moabValleySage = [];
-  const tryTree = (p, scaleMin, scaleSpan, distant = false) => {
-    p.y = groundY;
-    if (!clearOfTrack(p, distant ? 20 : 11.8)) return;
-    if (!clearOfBuildings(p, 1.5)) return;
-    if (!clearOfProps(p, 2.2)) return;
-    const hit = groundHit(p.x, p.z);
-    if (hit) {
-      if (Math.abs(hit.face.normal.y) < APRON_COS) return;
-      p.y = hit.point.y;
-    }
-    const baseScale = scaleMin + rand() * scaleSpan;
-    const isDesert = biome === "moab" || ridge;
-    const entry = isDesert
-      ? {
-          p,
-          slopeX: hit?.slopeX ?? 0, slopeZ: hit?.slopeZ ?? 0,
-          scale: baseScale * (0.46 + rand() * 0.32),
-          stretchY: 0.52 + rand() * 0.20,
-          rot: rand() * Math.PI * 2,
-          leanX: (rand() - 0.5) * 0.18,
-          leanZ: (rand() - 0.5) * 0.18,
-        }
-      : {
-          p,
-          slopeX: hit?.slopeX ?? 0, slopeZ: hit?.slopeZ ?? 0,
-          scale: baseScale,
-          stretchY: 0.92 + rand() * 0.28,
-          rot: rand() * Math.PI * 2,
-          leanX: (rand() - 0.5) * 0.08,
-          leanZ: (rand() - 0.5) * 0.08,
-        };
-    if (isDesert) {
-      // Moab/Sedona: route 85% to stunted gnarled wide desert junipers/pinyons (NO tall Alpine Norway spruces!)
-      const isJuniper = rand() < 0.85;
-      if (distant) (isJuniper ? woodlandBroad : woodland).push(entry);
-      else (isJuniper ? broads : conifers).push(entry);
-    } else if (distant) {
-      woodland.push(entry);
-    } else {
-      (rand() < (club ? .46 : .74) ? conifers : broads).push(entry);
-    }
-  };
-
-  // Near-track woodland belt (double density on Eifel hillsides; 50% sparser in Moab desert)
-  const nearStepMax = club ? 2 : 3;
-  const nearStepBase = club ? 1 : 2;
-  for (let i = 0; i < n; i += nearStepBase + ((rand() * nearStepMax) | 0)) {
-    for (const s of [-1, 1]) {
-      if (rand() < (club ? 0.06 : 0.12)) continue;
-      if ((biome === "moab" || ridge) && rand() < 0.50) continue;
-      const f = frame(i);
-      const lat = track.width[i] * 0.5 + 11.5 + rand() * 19;
-      const p = f.c.clone()
-        .addScaledVector(f.side, s * lat)
-        .addScaledVector(f.t, (rand() - 0.5) * 5.0);
-      tryTree(p, .84, .97);
-    }
-  }
-  // Secondary deeper forest clusters for lush valley & Eifel hillside depth
-  const deepStep = club ? 2 : 3;
-  const deepClump = club ? 8 : 4;
-  for (let i = 0; i < n; i += deepStep) {
-    for (const s of [-1, 1]) {
-      if (rand() < (club ? 0.05 : 0.14)) continue;
-      if ((biome === "moab" || ridge) && rand() < 0.50) continue;
-      const f = frame(i);
-      const lat = track.width[i] * 0.5 + (club ? 22 + rand() * 68 : 32 + rand() * 32);
-      for (let k = 0; k < deepClump; k++) {
-        if ((biome === "moab" || ridge) && rand() < 0.50) continue;
-        const p = f.c.clone()
-          .addScaledVector(f.side, s * (lat + k * 4.8))
-          .addScaledVector(f.t, (rand() - 0.5) * 24);
-        tryTree(p, 1.08, 1.65, true);
-      }
-    }
-  }
+  const toV3Entries = (arr) => arr.map((it) => ({ ...it, p: v3(it.p) }));
+  const conifers = toV3Entries(layout.conifers);
+  const broads = toV3Entries(layout.broads);
+  const woodland = toV3Entries(layout.woodland);
+  const woodlandBroad = toV3Entries(layout.woodlandBroad);
+  const moabValleySage = toV3Entries(layout.moabValleySage);
+  const boulders = toV3Entries(layout.boulders);
+  const mesas = toV3Entries(layout.mesas);
+  const talusBoulders = toV3Entries(layout.talusBoulders);
 
   // Moab/Sedona desert terracotta sandstone rock outcrops, canyon mesas & valley-floor talus scatter
   if (biome === "moab" || ridge) {
-    const rockRand = groveRandom((seed ^ 0x9e3779b9) >>> 0);
-    const BOULDER_COS = Math.cos((25 * Math.PI) / 180);
-    const boulders = [];
-    const outerCorridorRocks = [];
-    const tryBoulder = (px, pz, minClear, scaleMin, scaleSpan, yAspect) => {
-      const scXZ = scaleMin + rockRand() * scaleSpan;
-      const scY = scXZ * (yAspect + rockRand() * 0.26);
-      const sx = scXZ * (0.85 + rockRand() * 0.35);
-      const sz = scXZ * (0.85 + rockRand() * 0.35);
-      const rMax = Math.max(sx, sz);
-      const pt = new THREE.Vector3(px, groundY, pz);
-      if (!clearOfTrack(pt, minClear + rMax)) return;
-      if (!clearOfBuildings(pt, 3.0 + rMax)) return;
-      if (!clearOfProps(pt, 2.2 + rMax)) return;
-      const hit = groundHit(px, pz);
-      if (!hit) {
-        // Beyond track apron in outer Moab mid-ground: seat onto valley floor as talus boulder
-        if (outerCorridorRocks.length < 120) {
-          const cY = moabValleySurfaceY(px, pz);
-          const minPerimY = Math.min(
-            cY,
-            moabValleySurfaceY(px + sx * 0.85, pz),
-            moabValleySurfaceY(px - sx * 0.85, pz),
-            moabValleySurfaceY(px, pz + sz * 0.85),
-            moabValleySurfaceY(px, pz - sz * 0.85),
-          );
-          pt.y = Math.min(cY - scY * 0.26, minPerimY - scY * 0.12);
-          outerCorridorRocks.push({
-            p: pt,
-            rot: rockRand() * Math.PI * 2,
-            tiltX: (rockRand() - 0.5) * 0.10,
-            tiltZ: (rockRand() - 0.5) * 0.10,
-            sx,
-            sy: scY,
-            sz,
-            hue: rockRand(),
-          });
-        }
-        return;
-      }
-      if (Math.abs(hit.face.normal.y) < BOULDER_COS) return;
-      const centerY = hit.point.y;
-      let minTerrY = centerY;
-      // Sample center + 4 cardinal + 4 diagonal perimeter probes so the ENTIRE boulder base perimeter is strictly buried!
-      const probes = [
-        [px + sx * 0.85, pz],
-        [px - sx * 0.85, pz],
-        [px, pz + sz * 0.85],
-        [px, pz - sz * 0.85],
-        [px + rMax * 0.65, pz + rMax * 0.65],
-        [px - rMax * 0.65, pz + rMax * 0.65],
-        [px + rMax * 0.65, pz - rMax * 0.65],
-        [px - rMax * 0.65, pz - rMax * 0.65],
-      ];
-      for (let pi = 0; pi < probes.length; pi++) {
-        const ph = groundHit(probes[pi][0], probes[pi][1]);
-        if (!ph) return;
-        if (ph.point.y < minTerrY) minTerrY = ph.point.y;
-      }
-      if (centerY - minTerrY > scY * 0.62) return;
-      pt.y = Math.min(centerY - scY * 0.28, minTerrY - scY * 0.14);
-      boulders.push({
-        p: pt,
-        rot: rockRand() * Math.PI * 2,
-        tiltX: THREE.MathUtils.clamp(-hit.slopeZ * 0.38, -0.16, 0.16) + (rockRand() - 0.5) * 0.05,
-        tiltZ: THREE.MathUtils.clamp(hit.slopeX * 0.38, -0.16, 0.16) + (rockRand() - 0.5) * 0.05,
-        sx,
-        sy: scY,
-        sz,
-        hue: rockRand(),
-      });
-    };
-    for (let i = 0; i < n; i += 2) {
-      for (const s of [-1, 1]) {
-        if (rockRand() < 0.38) continue;
-        const f = frame(i);
-        const lat = track.width[i] * 0.5 + 10.2 + rockRand() * 44;
-        const baseP = f.c.clone()
-          .addScaledVector(f.side, s * lat)
-          .addScaledVector(f.t, (rockRand() - 0.5) * 9.0);
-        // Primary boulder + 1-2 smaller companion talus rocks
-        tryBoulder(baseP.x, baseP.z, 9.6, 0.95, 2.05, 0.56);
-        const companions = 1 + ((rockRand() * 2) | 0);
-        for (let c = 0; c < companions; c++) {
-          const ang = rockRand() * Math.PI * 2;
-          const dist = 1.4 + rockRand() * 3.8;
-          tryBoulder(baseP.x + Math.cos(ang) * dist, baseP.z + Math.sin(ang) * dist, 9.4, 0.55, 1.15, 0.52);
-        }
-        // Hero stratified sandstone slab outcrop on outer canyon hillsides
-        if (rockRand() < 0.28) {
-          const hLat = track.width[i] * 0.5 + 24 + rockRand() * 54;
-          const hp = f.c.clone().addScaledVector(f.side, s * hLat).addScaledVector(f.t, (rockRand() - 0.5) * 16.0);
-          tryBoulder(hp.x, hp.z, 14.5, 2.4, 3.0, 0.58);
-        }
-      }
-    }
-
-    // 24 sculpted multi-scale red-sandstone boulder clusters grounded cleanly along Moab near-track verges
-    // (guaranteed foreground visual presence along straightaway, Turn-1 bend & full circuit lap)
-    {
-      const vergeStations = [
-        22, 42, 64, 88, 114, 138, 162, 184, 206, 232, 258,
-        340, 460, 580, 700, 820, 940, 1060, 1180, 1300, 1420, 1520, 1590, 1635,
-      ];
-      let placedClusters = 0;
-      for (let vi = 0; vi < vergeStations.length && placedClusters < 25; vi++) {
-        const stIdx = vergeStations[vi] % n;
-        const f = frame(stIdx);
-        const prefSide = vi % 2 === 0 ? -1 : 1;
-        let clusterPlaced = false;
-        for (const sgn of [prefSide, -prefSide]) {
-          for (const extraLat of [5.4, 7.2, 10.6]) {
-            const beforeCount = boulders.length;
-            const lat = track.width[stIdx] * 0.5 + extraLat + rockRand() * 1.4;
-            const bp = f.c.clone()
-              .addScaledVector(f.side, sgn * lat)
-              .addScaledVector(f.t, (rockRand() - 0.5) * 4.5);
-            tryBoulder(bp.x, bp.z, 3.8, 0.78, 0.72, 0.54);
-            if (boulders.length > beforeCount) {
-              // Anchor 2-3 companion red-sandstone rocks tightly around the hero boulder
-              const compCount = 2 + (vi % 2);
-              for (let c = 0; c < compCount; c++) {
-                const ang = (c / compCount) * Math.PI * 2 + rockRand() * 1.1;
-                const dist = 0.85 + rockRand() * 1.35;
-                tryBoulder(
-                  bp.x + Math.cos(ang) * dist,
-                  bp.z + Math.sin(ang) * dist,
-                  3.5,
-                  0.38,
-                  0.46,
-                  0.50,
-                );
-              }
-              placedClusters++;
-              clusterPlaced = true;
-              break;
-            }
-          }
-          if (clusterPlaced) break;
-        }
-      }
-    }
-
     const rockGeo = sandstoneRockGeometry();
     const rockMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
@@ -8509,105 +7610,6 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       addSpatialInstances(group, rockMesh, 180);
     }
 
-    // Moab valley-floor mesa/butte & canyon-floor scatter pass spanning out into the GIS mesa foothills:
-    // 78 large terraced flat-topped terracotta sandstone buttes/slabs + 240 companion talus boulders + valley junipers/sage!
-    const valleyRand = groveRandom((seed ^ 0x7f4a7c15) >>> 0);
-    const sampleMoabGround = (px, pz) => {
-      const vY = moabValleySurfaceY(px, pz);
-      const h = groundHit(px, pz);
-      return h ? Math.min(h.point.y, vY) : vY;
-    };
-    const mesas = [];
-    const mesaMinR = 44, mesaMaxR = Math.max(380, maxR + gisRInOffset + 25);
-    for (let attempt = 0; attempt < 1350 && mesas.length < 78; attempt++) {
-      const ang = valleyRand() * Math.PI * 2;
-      const rad = Math.sqrt(mesaMinR * mesaMinR + valleyRand() * (mesaMaxR * mesaMaxR - mesaMinR * mesaMinR));
-      const px = cx + Math.cos(ang) * rad;
-      const pz = cz + Math.sin(ang) * rad;
-      const scXZ = 6.0 + valleyRand() * 11.5;
-      const scY = 3.5 + valleyRand() * 8.2;
-      const sx = scXZ * (0.82 + valleyRand() * 0.36);
-      const sz = scXZ * (0.82 + valleyRand() * 0.36);
-      const rMax = Math.max(sx, sz);
-      const pt = new THREE.Vector3(px, groundY, pz);
-      if (!clearOfTrack(pt, 20 + rMax)) continue;
-      if (!clearOfBuildings(pt, 6 + rMax)) continue;
-      if (!clearOfProps(pt, 4 + rMax)) continue;
-      let overlap = false;
-      for (let mi = 0; mi < mesas.length; mi++) {
-        const om = mesas[mi];
-        const minSep = (rMax + om.rMax) * 0.85;
-        const dx = px - om.p.x, dz = pz - om.p.z;
-        if (dx * dx + dz * dz < minSep * minSep) { overlap = true; break; }
-      }
-      if (overlap) continue;
-      const cY = sampleMoabGround(px, pz);
-      const minPerimY = Math.min(
-        cY,
-        sampleMoabGround(px + sx * 0.85, pz),
-        sampleMoabGround(px - sx * 0.85, pz),
-        sampleMoabGround(px, pz + sz * 0.85),
-        sampleMoabGround(px, pz - sz * 0.85),
-      );
-      pt.y = Math.min(cY - scY * 0.20, minPerimY - scY * 0.10);
-      mesas.push({
-        p: pt,
-        rMax,
-        rot: valleyRand() * Math.PI * 2,
-        tiltX: (valleyRand() - 0.5) * 0.05,
-        tiltZ: (valleyRand() - 0.5) * 0.05,
-        sx,
-        sy: scY,
-        sz,
-        hue: valleyRand(),
-      });
-    }
-
-    const talusBoulders = outerCorridorRocks;
-    for (let attempt = 0; attempt < 1100 && talusBoulders.length < 280; attempt++) {
-      let px, pz;
-      if (mesas.length && valleyRand() < 0.66) {
-        const host = mesas[Math.floor(valleyRand() * mesas.length)];
-        const ang = valleyRand() * Math.PI * 2;
-        const dist = host.rMax * (0.95 + valleyRand() * 1.35) + 1.5;
-        px = host.p.x + Math.cos(ang) * dist;
-        pz = host.p.z + Math.sin(ang) * dist;
-      } else {
-        const ang = valleyRand() * Math.PI * 2;
-        const rad = Math.sqrt(mesaMinR * mesaMinR + valleyRand() * (mesaMaxR * mesaMaxR - mesaMinR * mesaMinR));
-        px = cx + Math.cos(ang) * rad;
-        pz = cz + Math.sin(ang) * rad;
-      }
-      const scXZ = 1.4 + valleyRand() * 3.4;
-      const scY = 0.85 + valleyRand() * 1.95;
-      const sx = scXZ * (0.82 + valleyRand() * 0.36);
-      const sz = scXZ * (0.82 + valleyRand() * 0.36);
-      const rMax = Math.max(sx, sz);
-      const pt = new THREE.Vector3(px, groundY, pz);
-      if (!clearOfTrack(pt, 16 + rMax)) continue;
-      if (!clearOfBuildings(pt, 4 + rMax)) continue;
-      if (!clearOfProps(pt, 3 + rMax)) continue;
-      const cY = sampleMoabGround(px, pz);
-      const minPerimY = Math.min(
-        cY,
-        sampleMoabGround(px + sx * 0.85, pz),
-        sampleMoabGround(px - sx * 0.85, pz),
-        sampleMoabGround(px, pz + sz * 0.85),
-        sampleMoabGround(px, pz - sz * 0.85),
-      );
-      pt.y = Math.min(cY - scY * 0.26, minPerimY - scY * 0.12);
-      talusBoulders.push({
-        p: pt,
-        rot: valleyRand() * Math.PI * 2,
-        tiltX: (valleyRand() - 0.5) * 0.10,
-        tiltZ: (valleyRand() - 0.5) * 0.10,
-        sx,
-        sy: scY,
-        sz,
-        hue: valleyRand(),
-      });
-    }
-
     if (mesas.length) {
       const mesaGeo = sandstoneMesaGeometry();
       const mesaHues = [0x8e381e, 0x7b2d17, 0x9c4526, 0x6e2715, 0x924d30].map((h) => new THREE.Color(h));
@@ -8627,7 +7629,6 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       if (mesaMesh.instanceColor) mesaMesh.instanceColor.needsUpdate = true;
       mesaMesh.computeBoundingSphere();
       addSpatialInstances(group, mesaMesh, 220);
-      desertMesasAll = mesas;
     }
 
     if (talusBoulders.length) {
@@ -8647,56 +7648,6 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       if (talusMesh.instanceColor) talusMesh.instanceColor.needsUpdate = true;
       talusMesh.computeBoundingSphere();
       addSpatialInstances(group, talusMesh, 200);
-    }
-    // Merge all near-track outcrops AND canyon talus boulders so zero talus rocks are drive-through ghosts
-    for (let ti = 0; ti < talusBoulders.length; ti++) talusBoulders[ti].isTalus = true;
-    desertBouldersAll = boulders.concat(talusBoulders);
-
-    // Valley-floor desert juniper & sagebrush clumps around mesa skirts, foothills & dry washes
-    for (let attempt = 0; attempt < 720 && moabValleySage.length < 240; attempt++) {
-      let px, pz;
-      if (mesas.length && valleyRand() < 0.62) {
-        const host = mesas[Math.floor(valleyRand() * mesas.length)];
-        const ang = valleyRand() * Math.PI * 2;
-        const dist = host.rMax * (1.02 + valleyRand() * 1.55) + 1.8;
-        px = host.p.x + Math.cos(ang) * dist;
-        pz = host.p.z + Math.sin(ang) * dist;
-      } else {
-        const ang = valleyRand() * Math.PI * 2;
-        const rad = Math.sqrt(mesaMinR * mesaMinR + valleyRand() * (mesaMaxR * mesaMaxR - mesaMinR * mesaMinR));
-        px = cx + Math.cos(ang) * rad;
-        pz = cz + Math.sin(ang) * rad;
-      }
-      const pt = new THREE.Vector3(px, groundY, pz);
-      if (!clearOfTrack(pt, 18) || !clearOfBuildings(pt, 4) || !clearOfProps(pt, 3)) continue;
-      const hSurf = groundHit(px, pz);
-      const surfY = hSurf ? Math.max(hSurf.point.y, moabValleySurfaceY(px, pz)) : moabValleySurfaceY(px, pz);
-      if (valleyRand() < 0.44) {
-        // Stunted gnarled valley-floor desert juniper tree
-        pt.y = surfY - 0.18;
-        woodlandBroad.push({
-          p: pt,
-          slopeX: 0,
-          slopeZ: 0,
-          scale: 0.58 + valleyRand() * 0.52,
-          stretchY: 0.52 + valleyRand() * 0.24,
-          rot: valleyRand() * Math.PI * 2,
-          leanX: (valleyRand() - 0.5) * 0.16,
-          leanZ: (valleyRand() - 0.5) * 0.16,
-        });
-      } else {
-        // Low spreading desert sagebrush clump
-        pt.y = surfY - 0.12;
-        moabValleySage.push({
-          p: pt,
-          rot: valleyRand() * Math.PI * 2,
-          scaleXZ: 1.05 + valleyRand() * 1.35,
-          scaleY: 0.72 + valleyRand() * 0.95,
-          tiltX: (valleyRand() - 0.5) * 0.10,
-          tiltZ: (valleyRand() - 0.5) * 0.10,
-          tintSeed: valleyRand(),
-        });
-      }
     }
   }
 
@@ -8855,14 +7806,19 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     : usePhotoFoliage
       ? (club ? [0xc0d2b2, 0xcad6b4, 0xb8cab0] : [0xb4c8b0, 0xbeceb4, 0xacc2b6, 0xa8beae])
       : (club ? [0x66804a, 0x728a52, 0x64784a] : [0x50684a, 0x58704c, 0x547256, 0x486252]);
-  plantStands(group, woodland, leafMat, barkMat, false, true, distantPalette, rand, distToTrackXZ);
+  plantStands(group, woodland, leafMat, barkMat, false, true, distantPalette, visualRand, distToTrackXZ);
   if (woodlandBroad.length) {
-    plantStands(group, woodlandBroad, leafMat, barkMat, true, true, distantPalette, rand, distToTrackXZ);
+    plantStands(group, woodlandBroad, leafMat, barkMat, true, true, distantPalette, visualRand, distToTrackXZ);
   }
 
   // Eifel (club) dense 1,800-tree 3D hillside conifer forest carpet & skyline ridge-crest treeline
   // scattered onto the GIS DEM hill slopes (all skipShadowCast = true, packed into spatial instanced chunks)
-  if (club && heroAssets?.gis?.dem) {
+  if (
+    club &&
+    heroAssets?.gis?.dem?.heights?.length &&
+    heroAssets.gis.dem.cols > 0 &&
+    heroAssets.gis.dem.rows > 0
+  ) {
     const dem = heroAssets.gis.dem;
     const { cols, rows, rInOffset, rOutOffset, heights } = dem;
     const rInner = maxR + rInOffset;
@@ -8892,7 +7848,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       const h1 = h01 + (h11 - h01) * ti;
       return h0 + (h1 - h0) * tj;
     };
-    const hRand = groveRandom((seed ^ 0x3c6ef372) >>> 0);
+    const hRand = groveRandom((forestSeed ^ 0x3c6ef372) >>> 0);
     const targetCount = 4800;
 
     // Pass 1: Dedicated 360° ridge-crest treeline + cascading upper-mid sub-crest skirt
@@ -9093,8 +8049,8 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     : usePhotoFoliage
       ? [0xb4c89e, 0xaac096, 0xc0cc9c, 0xb8c694, 0xa4bc98, 0xb2c29a]
       : [0x547833, 0x5c7436, 0x738640, 0x758a39, 0x50753a, 0x76873c];
-  plantStands(group, conifers, leafMat, barkMat, false, false, coniferPalette, rand, distToTrackXZ);
-  plantStands(group, broads, leafMat, barkMat, true, false, broadPalette, rand, distToTrackXZ);
+  plantStands(group, conifers, leafMat, barkMat, false, false, coniferPalette, visualRand, distToTrackXZ);
+  plantStands(group, broads, leafMat, barkMat, true, false, broadPalette, visualRand, distToTrackXZ);
 
   // ------------------------------------------- Collision-Aligned Barriers (v2) / Heuristics (v1)
   // Realistic vulcanized charcoal-black tire rubber PBR (zero bright plastic red/white donuts!)
@@ -9487,17 +8443,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       }
     }
   } else {
-    const stacks = [];
-    for (let i = 0; i < n; i += 2) {
-      if (Math.abs(kappa[i]) <= KERB_KAPPA) continue;
-      const f = frame(i);
-      const extra = 2.4 + rand() * 0.8;
-      const lat = track.width[i] * 0.5 + extra;
-      const p = f.c.clone().addScaledVector(f.side, -insideSign(i) * lat)
-        .addScaledVector(f.t, (rand() - 0.5) * 1.2);
-      p.y -= 1.2 * extra / 8; // v1 shoulders fall 1.2 m over their 8 m span.
-      stacks.push({ p, u: f.u });
-    }
+    const stacks = layout.v1TireStacks;
     if (stacks.length) {
       const tireGeo = buildRibbedTireGeo();
       const barrier = new THREE.InstancedMesh(tireGeo, tireMat, stacks.length * 2);
@@ -9505,22 +8451,28 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       const m4 = new THREE.Matrix4(), q = new THREE.Quaternion();
       const sc = new THREE.Vector3(0.55, 0.55, 0.55);
       const pos = new THREE.Vector3();
+      const tireMeta = new Array(stacks.length * 2);
       stacks.forEach((st, k) => {
+        const stP = v3(st.p);
+        const stU = v3(st.u);
         for (const level of [0, 1]) {
-          pos.copy(st.p).addScaledVector(st.u, 0.28 + level * 0.56);
+          pos.copy(stP).addScaledVector(stU, 0.28 + level * 0.56);
           m4.compose(pos, q, sc);
           barrier.setMatrixAt(2 * k + level, m4);
-          barrier.setColorAt(2 * k + level, rubberTones[(k + level) & 3]);
+          const tone = rubberTones[(k + level) & 3];
+          barrier.setColorAt(2 * k + level, tone);
+          tireMeta[2 * k + level] = {
+            propIdx: -1,
+            x: pos.x,
+            y: pos.y,
+            z: pos.z,
+            lev: level,
+            maxLev: 2,
+            radius: 0.55,
+            height: 0.56,
+            colorHex: tone.getHex(),
+          };
         }
-        pos.copy(st.p).addScaledVector(st.u, 0.56);
-        addWorldCollider({
-          kind: CK_TIRE,
-          material: CM_RUBBER,
-          pos: [pos.x, pos.y, pos.z],
-          yaw: 0,
-          half: [0.60, 0.56, 0.60],
-          deformMax: 0.35,
-        });
       });
       barrier.name = "Tire wall";
       barrier.castShadow = true;
@@ -9528,29 +8480,37 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       barrier.instanceMatrix.needsUpdate = true;
       if (barrier.instanceColor) barrier.instanceColor.needsUpdate = true;
       barrier.computeBoundingSphere();
-      addSpatialInstances(group, barrier, 124);
+      const tireSpatial = addSpatialInstances(group, barrier, 124);
+      if (tireSpatial?.map) {
+        for (let ti = 0; ti < tireMeta.length; ti++) {
+          const meta = tireMeta[ti];
+          const mapped = tireSpatial.map[ti];
+          if (!meta || !mapped) continue;
+          const matArr = mapped.mesh.instanceMatrix.array;
+          const off = mapped.localIdx * 16;
+          tireWallRecords.push({
+            propIdx: meta.propIdx,
+            mesh: mapped.mesh,
+            localIdx: mapped.localIdx,
+            x: meta.x,
+            y: meta.y,
+            z: meta.z,
+            lev: meta.lev,
+            maxLev: meta.maxLev,
+            radius: meta.radius,
+            height: meta.height,
+            colorHex: meta.colorHex,
+            origMat: Float32Array.from(matArr.subarray(off, off + 16)),
+            state: 0,
+            inDirty: false,
+            visitToken: 0,
+          });
+        }
+      }
     }
   }
 
-  // Precompute FIA apex bollard placements so both plantedVerge exclusion & bollard mesh share exact positions
-  const apexBollardPos = [];
-  for (const z of zones) {
-    if (z.len < 3) continue;
-    const sampleIdxs = z.peak > 0.032 && z.len >= 6
-      ? [(z.peakIdx - 2 + n) % n, z.peakIdx, (z.peakIdx + 2) % n]
-      : [z.peakIdx];
-    for (const idx of sampleIdxs) {
-      const f = frame(idx);
-      const inSgn = insideSign(idx);
-      const bp = f.c.clone().addScaledVector(f.side, inSgn * (track.width[idx] * 0.5 + 1.24));
-      if (!clearOfTrack(bp, 0.85) || !clearOfProps(bp, 0.55)) continue;
-      const hit = groundHit(bp.x, bp.z);
-      if (props && (!hit || Math.abs(hit.face.normal.y) < APRON_COS)) continue;
-      const surfaceY = hit ? hit.point.y : bp.y;
-      bp.y = surfaceY - 0.04; // buried cleanly 4 cm below terrain surface; rises 0.48 m above ground
-      apexBollardPos.push(bp);
-    }
-  }
+  const apexBollardPos = layout.apexBollardPos.map(v3);
 
   // ------------------------------------------- Raked FIA Pebble Gravel-Trap Run-Off Beds + Trackside Undergrowth Belt
   {
@@ -9598,7 +8558,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
           const p = A.clone().lerp(B, fs[k]).addScaledVector(u, lifts[k]);
           pos.push(p.x, p.y, p.z);
           uvs.push((s * 2.5) / 3.0, (fs[k] * wSpan) / 3.0);
-          const m = 0.92 + (rand() - 0.5) * 0.12;
+          const m = 0.92 + (gravelRand() - 0.5) * 0.12;
           col.push(tintBase.r * m, tintBase.g * m, tintBase.b * m);
         }
         if (s) {
@@ -9652,7 +8612,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     const undergrowthMeshes = [];
     {
       const shrubs = [], ferns = [];
-      const uRand = groveRandom((seed ^ 0x517cc1b7) >>> 0);
+      const uRand = groveRandom((forestSeed ^ 0x517cc1b7) >>> 0);
       const tryBush = (px, pz, fernBias = 0.45) => {
         const pt = new THREE.Vector3(px, groundY, pz);
         // Stay cleanly outside tarmac, kerbs, Astroturf, and 8m shoulder gravel traps
@@ -9828,60 +8788,9 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   }), "ApexBarrierPost2026_v1", 0.62);
 
   if (props) {
-    // The generated shoulder ends at 8 m. Anchor perimeter catch-fencing on the apron
-    // along straights & sweeping corner entries so it transitions smoothly into corner barriers
-    // instead of terminating abruptly on bare dirt before Turn 1.
-    const spans = [];
-    for (const sign of [-1, 1]) {
-      let run = [];
-      const flush = () => {
-        if (run.length && run[0].distanceTo(run.at(-1)) >= 44) {
-          // 2-pass gentle XZ smoothing on interior points removes track-widening S-kinks entering curved bends
-          for (let pass = 0; pass < 2; pass++) {
-            const nextPts = run.map((pt) => pt.clone());
-            for (let j = 1; j < run.length - 1; j++) {
-              const sx = 0.25 * run[j - 1].x + 0.50 * run[j].x + 0.25 * run[j + 1].x;
-              const sz = 0.25 * run[j - 1].z + 0.50 * run[j].z + 0.25 * run[j + 1].z;
-              const cand = new THREE.Vector3(sx, run[j].y, sz);
-              const hit = groundHit(sx, sz);
-              if (hit && hit.face.normal.y >= APRON_COS && clearOfTrack(cand, 7.9)
-                && clearOfProps(cand, 2.0) && clearOfBuildings(cand, 0.5)) {
-                cand.y = hit.point.y;
-                nextPts[j] = cand;
-              }
-            }
-            run = nextPts;
-          }
-          for (let j = 1; j < run.length; j++) spans.push([run[j - 1], run[j]]);
-        }
-        run = [];
-      };
-      for (let i = 0; i < n; i += (Math.abs(kappa[i]) > 0.002 ? 1 : 2)) {
-        if (Math.abs(kappa[i]) > 0.013 || Math.min(i, n - i) < 10) {
-          flush();
-          continue;
-        }
-        const f = frame(i);
-        const p = f.c.addScaledVector(f.side, sign * (track.width[i] / 2 + 8.85));
-        const hit = groundHit(p.x, p.z);
-        if (!hit || hit.face.normal.y < APRON_COS || !clearOfTrack(p, 8.1)
-          || !clearOfProps(p, 2.2) || !clearOfBuildings(p, 0.6)) {
-          flush();
-          continue;
-        }
-        p.y = hit.point.y;
-        const prev = run.at(-1);
-        if (prev) {
-          const middle = prev.clone().lerp(p, 0.5);
-          const ground = groundHit(middle.x, middle.z);
-          if (!ground || Math.abs(ground.point.y - middle.y) > 0.14
-            || Math.abs(p.y - prev.y) > 0.85 || !clearOfTrack(middle, 8.1)) flush();
-        }
-        run.push(p);
-      }
-      flush();
-    }
-    const sfRes = straightFencing(group, spans, postSteelMat, armcoMat, groundHit, fenceRipple);
+    const sfRes = layout.perimeterLayout?.railSpans?.length
+      ? straightFencing(group, null, postSteelMat, armcoMat, groundHit, layout.perimeterLayout, fenceRipple)
+      : null;
     if (sfRes) {
       if (sfRes.railsMesh) armcoDeformMeshes.push(sfRes.railsMesh);
       if (sfRes.topRailMesh) armcoDeformMeshes.push(sfRes.topRailMesh);
@@ -9891,86 +8800,15 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         sfRes.uprights.userData.perimPostMeta = sfRes.uprightMeta;
         armcoDeformPosts.push(sfRes.uprights);
       }
-      // Merge contiguous nearly-collinear perimeter bays into clean <=16 m Armco collider boxes
-      // (keeps total worldColliders compact & broadphase fast while tracking every individual visual bay).
-      let segStart = null, segEnd = null, segDirX = 0, segDirZ = 0, segLen = 0;
-      const flushFenceCollider = () => {
-        if (!segStart || !segEnd) return;
-        const dx = segEnd.x - segStart.x, dy = segEnd.y - segStart.y, dz = segEnd.z - segStart.z;
-        const lenXZ = Math.hypot(dx, dz);
-        if (lenXZ >= 0.25) {
-          addWorldCollider({
-            kind: CK_ARMCO,
-            material: CM_STEEL,
-            pos: [
-              (segStart.x + segEnd.x) * 0.5,
-              (segStart.y + segEnd.y) * 0.5 + 0.62,
-              (segStart.z + segEnd.z) * 0.5,
-            ],
-            yaw: Math.atan2(-dz / lenXZ, dx / lenXZ),
-            half: [lenXZ * 0.5 + 0.08, 0.62 + Math.abs(dy) * 0.35, 0.20],
-            deformMax: 0.42,
-          });
-        }
-        segStart = segEnd = null;
-        segLen = 0;
-      };
       for (let si = 0; si < sfRes.railSpans.length; si++) {
         const [a, b] = sfRes.railSpans[si];
         pushBarrierSeg(a.x, a.y, a.z, b.x, b.y, b.z, 0.105, 1, sfRes.railsMesh);
-        const dx = b.x - a.x, dz = b.z - a.z;
-        const lenXZ = Math.hypot(dx, dz);
-        if (lenXZ < 0.15) continue;
-        const ux = dx / lenXZ, uz = dz / lenXZ;
-        if (segEnd) {
-          const gap = Math.hypot(a.x - segEnd.x, a.z - segEnd.z);
-          const dot = ux * segDirX + uz * segDirZ;
-          const dY = Math.abs(b.y - segStart.y);
-          if (gap > 0.25 || dot < 0.994 || segLen + lenXZ > 16.0 || dY > 0.65) {
-            flushFenceCollider();
-          }
-        }
-        if (!segStart) {
-          segStart = a;
-          segEnd = b;
-          segDirX = ux;
-          segDirZ = uz;
-          segLen = lenXZ;
-        } else {
-          segEnd = b;
-          segLen += lenXZ;
-          const totalDx = segEnd.x - segStart.x, totalDz = segEnd.z - segStart.z;
-          const tLen = Math.hypot(totalDx, totalDz) || 1;
-          segDirX = totalDx / tLen;
-          segDirZ = totalDz / tLen;
-        }
-      }
-      flushFenceCollider();
-      // Register low Armco terminal end-ramp colliders covering every 3.2 m turned-down perimeter end
-      if (sfRes.terminals?.length) {
-        for (let ti = 0; ti < sfRes.terminals.length; ti++) {
-          const tm = sfRes.terminals[ti];
-          const topY = tm.mid.y + tm.h * 0.85;
-          const botY = Math.min(tm.tip.y, tm.mid.y - 0.35);
-          addWorldCollider({
-            kind: CK_ARMCO,
-            material: CM_STEEL,
-            pos: [
-              (tm.anchor.x + tm.tip.x) * 0.5,
-              (topY + botY) * 0.5,
-              (tm.anchor.z + tm.tip.z) * 0.5,
-            ],
-            yaw: Math.atan2(-tm.dir.z, tm.dir.x),
-            half: [tm.len * 0.5, Math.max(0.24, (topY - botY) * 0.5), 0.18],
-            deformMax: 0.30,
-          });
-        }
       }
     }
 
     const armco = props.filter((p) => p.type === 1);
     if (armco.length) {
-      const grRes = buildGuardrails(group, armco, postSteelMat, armcoMat, groundHit);
+      const grRes = buildGuardrails(group, armco, postSteelMat, armcoMat, groundHit, layout.guardrailLayout);
       if (grRes) {
         if (grRes.rail) armcoDeformMeshes.push(grRes.rail);
         if (grRes.supports) armcoDeformPosts.push(grRes.supports);
@@ -9987,26 +8825,6 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
             pos[0] + dx * halfLen, pos[1], pos[2] + dz * halfLen,
             halfThick, 2, grRes.rail,
           );
-        }
-        // Register low Armco terminal end-ramp colliders covering every 2.2 m turned-down guardrail end
-        if (grRes.terminals?.length) {
-          for (let ti = 0; ti < grRes.terminals.length; ti++) {
-            const tm = grRes.terminals[ti];
-            const topY = tm.mid.y + tm.h * 0.85;
-            const botY = Math.min(tm.tip.y, tm.mid.y - 0.35);
-            addWorldCollider({
-              kind: CK_ARMCO,
-              material: CM_STEEL,
-              pos: [
-                (tm.anchor.x + tm.tip.x) * 0.5,
-                (topY + botY) * 0.5,
-                (tm.anchor.z + tm.tip.z) * 0.5,
-              ],
-              yaw: Math.atan2(-tm.dir.z, tm.dir.x),
-              half: [tm.len * 0.5, Math.max(0.22, (topY - botY) * 0.5), Math.max(0.16, tm.w)],
-              deformMax: 0.30,
-            });
-          }
         }
       }
     }
@@ -10072,35 +8890,6 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), q90 = new THREE.Quaternion().setFromAxisAngle(upY, Math.PI * 0.5);
       const p = new THREE.Vector3(), s = new THREE.Vector3(), dirW = new THREE.Vector3();
 
-      // Consolidate contiguous nearly-collinear upper catch-fence screens (topY..topY+2.55,
-      // halfThin = 0.08) along concrete wall runs so airborne rollover cars cannot pass through
-      // the 2.55 m wire mesh while keeping worldColliders compact (< 3,900, never starving trees).
-      const CATCH_FENCE_H = 2.55;
-      const CATCH_FENCE_HALF_THIN = 0.08;
-      let cfStartX = 0, cfStartY = 0, cfStartZ = 0;
-      let cfEndX = 0, cfEndY = 0, cfEndZ = 0;
-      let cfDirX = 0, cfDirZ = 0, cfLen = 0, cfActive = false;
-      const flushCatchFenceCollider = () => {
-        if (!cfActive) return;
-        const dx = cfEndX - cfStartX, dy = cfEndY - cfStartY, dz = cfEndZ - cfStartZ;
-        const lenXZ = Math.hypot(dx, dz);
-        if (lenXZ >= 0.25) {
-          addWorldCollider({
-            kind: CK_ARMCO,
-            material: CM_STEEL,
-            pos: [
-              (cfStartX + cfEndX) * 0.5,
-              (cfStartY + cfEndY) * 0.5 + CATCH_FENCE_H * 0.5,
-              (cfStartZ + cfEndZ) * 0.5,
-            ],
-            yaw: Math.atan2(-dz / lenXZ, dx / lenXZ),
-            half: [lenXZ * 0.5 + 0.06, CATCH_FENCE_H * 0.5 + Math.abs(dy) * 0.35, CATCH_FENCE_HALF_THIN],
-          });
-        }
-        cfActive = false;
-        cfLen = 0;
-      };
-
       walls.forEach((pr, k) => {
         q.setFromAxisAngle(upY, pr.yaw);
         const alongX = pr.half[0] >= pr.half[2];
@@ -10146,49 +8935,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
           q: panelQ,
           len: spanLen,
         });
-
-        // Upper catch-fence screen collider segment accumulation (<= 20 m consolidated bays)
-        const segLen = halfLen * 2;
-        if (segLen >= 0.25) {
-          let ax = pr.pos[0] - dirW.x * halfLen;
-          let az = pr.pos[2] - dirW.z * halfLen;
-          let bx = pr.pos[0] + dirW.x * halfLen;
-          let bz = pr.pos[2] + dirW.z * halfLen;
-          if (cfActive) {
-            const dA = Math.hypot(ax - cfEndX, az - cfEndZ);
-            const dB = Math.hypot(bx - cfEndX, bz - cfEndZ);
-            const gap = Math.min(dA, dB);
-            if (gap > 0.35) {
-              flushCatchFenceCollider();
-            } else {
-              if (dB < dA) {
-                const tx = ax, tz = az;
-                ax = bx; az = bz;
-                bx = tx; bz = tz;
-              }
-              const ux = (bx - ax) / segLen;
-              const uz = (bz - az) / segLen;
-              const dot = ux * cfDirX + uz * cfDirZ;
-              const dY = Math.abs(topY - cfStartY);
-              if (dot < 0.994 || cfLen + segLen > 20.0 || dY > 0.45) {
-                flushCatchFenceCollider();
-              }
-            }
-          }
-          if (!cfActive) {
-            cfStartX = ax; cfStartY = topY; cfStartZ = az;
-            cfEndX = bx; cfEndY = topY; cfEndZ = bz;
-            cfDirX = (bx - ax) / segLen;
-            cfDirZ = (bz - az) / segLen;
-            cfLen = segLen;
-            cfActive = true;
-          } else {
-            cfEndX = bx; cfEndY = topY; cfEndZ = bz;
-            cfLen += segLen;
-          }
-        }
       });
-      flushCatchFenceCollider();
       wallMesh.instanceMatrix.needsUpdate = true;
       wallMesh.computeBoundingSphere();
       group.add(wallMesh);
@@ -10246,42 +8993,8 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     }
   } else {
     // v1 heuristic Armco guardrails
-    const MED_LO = 0.011;
-    const med = new Uint8Array(n);
-    for (let i = 0; i < n; i++) {
-      const ak = Math.abs(kappa[i]);
-      med[i] = ak > MED_LO && ak <= KERB_KAPPA ? 1 : 0;
-    }
-    const clearOfOtherLoop = (p, i) => {
-      for (let k = 0; k < n; k += 2) {
-        const raw = Math.abs(k - i);
-        if (Math.min(raw, n - raw) <= 14) continue;
-        const c = track.center[k];
-        const dx = p.x - c[0], dz = p.z - c[2];
-        const r = track.width[k] * 0.5 + 5;
-        if (dx * dx + dz * dz < r * r) return false;
-      }
-      return true;
-    };
-    const rails = [];
-    for (let i = 0; i < n; i++) {
-      if (!med[i]) continue;
-      let runLen = 1;
-      for (let d = 1; d < 6 && med[(i + d) % n]; d++) runLen++;
-      for (let d = 1; d < 6 && med[(i - d + n) % n]; d++) runLen++;
-      if (runLen < 5) continue;
-      const out = -insideSign(i);
-      const half = track.width[i] * 0.5;
-      const d = Math.min(14, Math.max(10, half + 4.5));
-      const f = frame(i);
-      const p = f.c.clone().addScaledVector(f.side, out * d);
-      p.y -= 1.2 * Math.min(1, Math.max(0, (d - half) / 8));
-      if (!clearOfOtherLoop(p, i)) continue;
-      rails.push({ p, t: f.t, u: f.u, out });
-    }
-    if (rails.length) {
-      const stride = Math.max(1, Math.ceil(rails.length / 380));
-      const use = stride > 1 ? rails.filter((_, k) => k % stride === 0) : rails;
+    const use = layout.v1ArmcoUse;
+    if (use.length) {
       const prof = [[0.78, 0.0], [0.72, 0.075], [0.655, 0.02], [0.59, 0.075], [0.53, 0.0]];
       const rp = new Float32Array(prof.length * 2 * 3);
       const ruv = new Float32Array(prof.length * 2 * 2);
@@ -10314,12 +9027,15 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), one = new THREE.Vector3(1, 1, 1);
       const x = new THREE.Vector3(), zed = new THREE.Vector3(), po = new THREE.Vector3();
       use.forEach((st, k) => {
-        x.copy(st.t).multiplyScalar(-st.out);
-        zed.crossVectors(x, st.u);
-        q.setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, st.u, zed));
-        m4.compose(st.p, q, one);
+        const stP = v3(st.p);
+        const stT = v3(st.t);
+        const stU = v3(st.u);
+        x.copy(stT).multiplyScalar(-st.out);
+        zed.crossVectors(x, stU);
+        q.setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, stU, zed));
+        m4.compose(stP, q, one);
         railMesh.setMatrixAt(k, m4);
-        po.copy(st.p).addScaledVector(zed, -0.06);
+        po.copy(stP).addScaledVector(zed, -0.06);
         m4.compose(po, q, one);
         postMesh.setMatrixAt(k, m4);
       });
@@ -10329,19 +9045,6 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       postMesh.computeBoundingSphere();
       group.add(railMesh, postMesh);
       armcoDeformPosts.push(postMesh);
-      for (let k = 0; k < use.length; k++) {
-        const st = use[k];
-        const tx = -st.out * st.t.x, tz = -st.out * st.t.z;
-        const tLen = Math.hypot(tx, tz) || 1;
-        addWorldCollider({
-          kind: CK_ARMCO,
-          material: CM_STEEL,
-          pos: [st.p.x, st.p.y + 0.65, st.p.z],
-          yaw: Math.atan2(-tz / tLen, tx / tLen),
-          half: [1.3, 0.65, 0.16],
-          deformMax: 0.42,
-        });
-      }
     }
   }
 
@@ -10403,20 +9106,6 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       );
       collarStripe.position.set(cxP, 0.78, 0);
       gantry.add(collarStripe);
-
-      // Register solid concrete/steel gantry column collider down to full plinth skirt (y = -2.475; overhead span open)
-      const colBotY = -2.475;
-      const colTopY = 7.20;
-      const colCy = (colTopY + colBotY) * 0.5;
-      const colHy = (colTopY - colBotY) * 0.5;
-      const colWorld = new THREE.Vector3(cxP, colCy, 0).applyQuaternion(gantry.quaternion).add(gantry.position);
-      addWorldCollider({
-        kind: CK_CONCRETE,
-        material: CM_CONCRETE,
-        pos: [colWorld.x, colWorld.y, colWorld.z],
-        yaw: Math.atan2(f.t.x, f.t.z),
-        half: [0.68, colHy, 0.70],
-      });
     }
 
     // Overhead Cantilevered Space-Frame Truss Span across track
@@ -10593,43 +9282,13 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       ...[-0.32, 0.32].map(x => new THREE.BoxGeometry(0.045, 1.95, 0.08).translate(x, 0.10, 0)),
     ]);
     const face = new THREE.PlaneGeometry(0.976, 1.18).translate(0, 1.62, 0.064);
-    const placements = [];
-    const clearOfCameras = broadcastClearance(track);
-    const place = (index, fraction, direction, label, meters = 0, sector = false) => {
-      const f = frame(index), next = (index + 1) % n;
-      f.c.lerp(v3(track.center[next]), fraction);
-      f.t.lerp(v3(track.tangent[next]), fraction).normalize();
-      f.u.lerp(v3(track.up[next]), fraction).normalize();
-      f.side.crossVectors(f.u, f.t).normalize();
-      const half = THREE.MathUtils.lerp(track.width[index], track.width[next], fraction) / 2;
-      const width = meters ? 2.38 : sector ? 1.96 : 2.91;
-      const height = meters ? 1.23 : sector ? 1.02 : 1.19;
-      const p = new THREE.Vector3();
-      const offsets = meters ? [2.9,4.2,5.5,6.5] : sector ? [3.5,5.5,6.5] : [4.1,5.5,6.5];
-      for (const extra of offsets) {
-        p.copy(f.c).addScaledVector(f.side, direction * (half + extra));
-        if (!clearOfTrack(p, 1.6) || !clearOfProps(p, width / 2)) continue;
-        if (sector && placements.some(other => p.distanceToSquared(other.p) < 16)) continue;
-        const hit = groundHit(p.x, p.z);
-        if (props && (!hit || hit.face.normal.y < APRON_COS)) continue;
-        p.y = hit ? hit.point.y : p.y - extra * 1.2 / 8;
-        if (!clearOfCameras(p,width,height)) continue;
-        const normal = f.t.clone().negate().addScaledVector(f.side, -direction * (meters || sector ? .19 : .71));
-        normal.y = 0;
-        normal.normalize();
-        const right = new THREE.Vector3().crossVectors(upY, normal);
-        const xf = new THREE.Matrix4().makeBasis(right, upY, normal)
-          .scale(new THREE.Vector3(width, height, 1)).setPosition(p);
-        placements.push({xf, p: p.clone(), label, direction, meters, sector, width, height, normal: normal.clone()});
-        return true;
-      }
-      return false;
-    };
-    for (const b of guide.boards) place(b.index, b.fraction, b.direction, String(b.meters), b.meters);
-    guide.turns.forEach((turn, i) => place(turn.peakIdx, 0, turn.direction, "T" + (i+1)));
-    track.checkpoints.forEach((cp,i) => {
-      const label = "S" + (i+2);
-      if (!place(cp,0,1,label,0,true)) place(cp,0,-1,label,0,true);
+    const placements = layout.signPlacements.map((pl) => {
+      const p = v3(pl.p);
+      const normal = v3(pl.normal);
+      const right = v3(pl.right);
+      const xf = new THREE.Matrix4().makeBasis(right, upY, normal)
+        .scale(new THREE.Vector3(pl.width, pl.height, 1)).setPosition(p);
+      return { ...pl, xf, p, normal };
     });
     if (placements.length) {
       const supports = new THREE.InstancedMesh(hardware, postSteelMat, placements.length);
@@ -10646,16 +9305,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       const boardCenter = new THREE.Vector3();
       placements.forEach((pl, i) => {
         boardCenter.set(0, 1.35, 0).applyMatrix4(pl.xf);
-        const yaw = Math.atan2(pl.normal.x, pl.normal.z);
-        const bCid = addWorldCollider({
-          kind: CK_FOAM_BOARD,
-          material: CM_FOAM,
-          pos: [boardCenter.x, pl.p.y + pl.height * 0.95, boardCenter.z],
-          yaw,
-          half: [pl.width * 0.5, pl.height * 0.95, 0.16],
-          mass: 4.0,
-          breakSpeed: 2.0,
-        });
+        const bCid = pl.colliderId;
         if (bCid > 0) {
           destructibleById.set(bCid, {
             type: "foam_board",
@@ -10664,7 +9314,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
             signsMesh,
             index: i,
             pos: [boardCenter.x, boardCenter.y, boardCenter.z],
-            yaw,
+            yaw: pl.yaw,
             width: pl.width,
             height: pl.height,
             meters: pl.meters,
@@ -10683,8 +9333,8 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
 
   // ------------------------------------------- Flexible Orange/Yellow FIA Apex Corner-Cut Bollards
   {
-    const bollardPos = apexBollardPos;
-    if (bollardPos.length) {
+    const bollardSites = layout.apexBollardSites;
+    if (bollardSites.length) {
       const postG = new THREE.CylinderGeometry(0.046, 0.062, 0.52, 10);
       postG.translate(0, 0.26, 0); // local y in [0, 0.52] -> world top = surfaceY + 0.48 m
       const baseRingG = new THREE.CylinderGeometry(0.088, 0.098, 0.06, 10);
@@ -10698,23 +9348,16 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         emissive: 0x331604,
         emissiveIntensity: 0.35,
       }), "ApexFiaBollard2026_v1", 0.55);
-      const bollards = new THREE.InstancedMesh(bGeo, bMat, bollardPos.length);
+      const bollards = new THREE.InstancedMesh(bGeo, bMat, bollardSites.length);
       bollards.name = "FIA apex bollards";
       bollards.castShadow = true;
       bollards.receiveShadow = true;
       const bm4 = new THREE.Matrix4(), bq = new THREE.Quaternion(), bs = new THREE.Vector3(1, 1, 1);
-      bollardPos.forEach((bp, i) => {
+      bollardSites.forEach((site, i) => {
+        const bp = v3(site.p);
         bm4.compose(bp, bq, bs);
         bollards.setMatrixAt(i, bm4);
-        const blCid = addWorldCollider({
-          kind: CK_FLEX_BOLLARD,
-          material: CM_PLASTIC,
-          pos: [bp.x, bp.y + 0.28, bp.z],
-          yaw: 0,
-          half: [0.12, 0.28, 0.12],
-          mass: 8.0,
-          breakSpeed: 3.0,
-        });
+        const blCid = site.colliderId;
         if (blCid > 0) {
           destructibleById.set(blCid, {
             type: "flex_bollard",
@@ -10986,75 +9629,6 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     }
   };
 
-  // ------------------------------------------- Near/Mid Track Trees & Desert Sandstone Outcrop / Talus / Mesa Colliders
-  {
-    // Dynamically allocate tree colliders across <= 85.0 m (no arbitrary 2200 cap) + ALL Moab outcrops, talus & mesas
-    // sorted by distance to track within MAX_WORLD_COLLIDERS (3900 <= SIM_MAX_WORLD_COLLIDERS = 4096)
-    const treeCands = [];
-    const pushTreeCands = (arr, isBroad) => {
-      for (let i = 0; i < arr.length; i++) {
-        const t = arr[i];
-        const d = distToTrackXZ(t.p.x, t.p.z);
-        if (d <= 85.0) treeCands.push({ t, isBroad, d });
-      }
-    };
-    pushTreeCands(conifers, false);
-    pushTreeCands(broads, true);
-    pushTreeCands(woodland, false);
-    pushTreeCands(woodlandBroad, true);
-    pushTreeCands(eifelHillConifers, false);
-    treeCands.sort((a, b) => a.d - b.d);
-
-    const boulderCands = [];
-    let priorityBoulderCount = 0;
-    for (let i = 0; i < desertBouldersAll.length; i++) {
-      const b = desertBouldersAll[i];
-      const d = distToTrackXZ(b.p.x, b.p.z);
-      const tier = (b.isTalus || d <= 40.0) ? 1 : 2;
-      if (tier <= 1) priorityBoulderCount++;
-      const sortKey = tier === 2 ? (d - Math.max(b.sx, b.sz) * 3.0) : d;
-      boulderCands.push({ b, d, tier, sortKey, isMesa: false });
-    }
-    for (let i = 0; i < desertMesasAll.length; i++) {
-      const b = desertMesasAll[i];
-      const d = distToTrackXZ(b.p.x, b.p.z);
-      priorityBoulderCount++;
-      boulderCands.push({ b, d, tier: 0, sortKey: d, isMesa: true });
-    }
-    boulderCands.sort((a, b) => (a.tier - b.tier) || (a.sortKey - b.sortKey));
-
-    const availSlots = Math.max(0, MAX_WORLD_COLLIDERS - worldColliders.length);
-    const reserveBoulders = Math.min(
-      availSlots,
-      Math.max(Math.min(boulderCands.length, 1400), Math.min(priorityBoulderCount, Math.floor(availSlots * 0.60))),
-    );
-    const maxTrees = Math.max(0, MAX_WORLD_COLLIDERS - worldColliders.length - reserveBoulders);
-    for (let i = 0; i < treeCands.length && i < maxTrees; i++) {
-      const { t, isBroad } = treeCands[i];
-      const trunkR = THREE.MathUtils.clamp((isBroad ? 0.52 : 0.45) * t.scale, 0.40, 0.82);
-      addWorldCollider({
-        kind: CK_TREE,
-        material: CM_WOOD,
-        pos: [t.p.x, t.p.y + 4.0, t.p.z],
-        yaw: t.rot,
-        half: [trunkR, 4.0, trunkR],
-      });
-    }
-    const maxBoulders = Math.max(0, MAX_WORLD_COLLIDERS - worldColliders.length);
-    for (let i = 0; i < boulderCands.length && i < maxBoulders; i++) {
-      const { b, isMesa } = boulderCands[i];
-      const scaleXZ = isMesa ? 0.84 : 0.78;
-      const scaleY = isMesa ? 0.56 : 0.58;
-      addWorldCollider({
-        kind: CK_BOULDER,
-        material: CM_ROCK,
-        pos: [b.p.x, b.p.y + b.sy * 0.20, b.p.z],
-        yaw: b.rot,
-        half: [Math.max(0.28, b.sx * scaleXZ), Math.max(0.35, b.sy * scaleY), Math.max(0.28, b.sz * scaleXZ)],
-      });
-    }
-  }
-
   // Register precast track concrete walls (props type 2) & world concrete/v1-Armco linear barriers
   // into barrierSegments so snapScuffToBarrier snaps scuffs strictly onto true lateral barrier faces.
   const pushBoxBarrierSeg = (pos, yaw, half, kind) => {
@@ -11078,10 +9652,9 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   }
   for (let i = 0; i < worldColliders.length; i++) {
     const c = worldColliders[i];
-    if (c.kind === CK_CONCRETE) pushBoxBarrierSeg(c.pos, c.yaw, c.half, 3);
-    else if (!props && c.kind === CK_ARMCO) pushBoxBarrierSeg(c.pos, c.yaw, c.half, 2);
+    if (c.kind === COLLIDER_KIND.CONCRETE_WALL) pushBoxBarrierSeg(c.pos, c.yaw, c.half, 3);
+    else if (!props && c.kind === COLLIDER_KIND.ARMCO_RAIL) pushBoxBarrierSeg(c.pos, c.yaw, c.half, 2);
   }
-
   // ------------------------------------------- Pre-Indexed O(1) Destructible World API (ZERO runtime allocs!)
   const DESTR_VERT_CELL = 4.0;
   const DESTR_INST_CELL = 6.0;

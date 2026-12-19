@@ -1510,6 +1510,7 @@ describe("Full-world trackside colliders, destructible world, 6-DOF debris & dam
     expect(clubTrees.length).toBeGreaterThan(2200);
 
     // 4. TRK1 v1 fallback tire walls (track with props stripped) must register CK_TIRE/CM_RUBBER colliders
+    //    AND populate tireWallRecords so hitTireStack ejects loose tires & resetDestructibles restores them
     const v1Track = { ...wkTrack, props: [] };
     const v1Amb = buildAmbience(v1Track);
     const v1Tires = v1Amb.userData.worldColliders.filter((c) => c.kind === COLLIDER_KIND.TIRE_STACK);
@@ -1519,6 +1520,15 @@ describe("Full-world trackside colliders, destructible world, 6-DOF debris & dam
       expect(tc.half).toEqual([0.60, 0.56, 0.60]);
       expect(tc.deformMax).toBeCloseTo(0.35, 4);
     }
+    const v1Ejected = v1Amb.userData.destructibleWorld.hitTireStack(-1, v1Tires[0].pos, [1, 0, 0], 1.1);
+    expect(v1Ejected.length).toBeGreaterThanOrEqual(2);
+    for (const t of v1Ejected) {
+      expect(t.pos.every(Number.isFinite)).toBe(true);
+      expect(Number.isFinite(t.color)).toBe(true);
+    }
+    v1Amb.userData.destructibleWorld.resetDestructibles();
+    const v1EjectedAgain = v1Amb.userData.destructibleWorld.hitTireStack(-1, v1Tires[0].pos, [1, 0, 0], 1.1);
+    expect(v1EjectedAgain.length).toBeGreaterThanOrEqual(2);
 
     // 5. Grass verge shader exposes uCarPos flattening with ascending smoothstep bounds & zero material.needsUpdate
     let grassMesh = null;

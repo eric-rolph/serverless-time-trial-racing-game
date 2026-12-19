@@ -3,6 +3,7 @@
 import { circuitGuide, smoothedCurvature } from "./track.js";
 import { STATUS, TICK_RATE } from "./sim.js";
 import { buildLapLog, LapInputs } from "./lap.js";
+import { buildWorldColliders } from "./world-colliders.js";
 
 const clamp = (v, max = 1) => Math.max(0, Math.min(max, v));
 
@@ -23,7 +24,7 @@ export function speedPlan(track, lateral = 7.5, braking = 6.2) {
   return speeds;
 }
 
-export async function guideLap(sim, track, { signal, progress, wet = false, lateral, braking, background = false } = {}) {
+export async function guideLap(sim, track, { signal, progress, wet = false, lateral, braking, background = false, colliders = null } = {}) {
   // A wet run starts braking earlier and uses less of the polished line.
   const pace = guidePace(wet);
   const speeds = speedPlan(track, lateral ?? pace.lateral, braking ?? pace.braking);
@@ -38,6 +39,8 @@ export async function guideLap(sim, track, { signal, progress, wet = false, late
   const ticks = new LapInputs(TICK_RATE * 300);
   const q = {};
   sim.loadTrack(track.bytes, wet);
+  const worldColliders = Array.isArray(colliders) ? colliders : buildWorldColliders(track);
+  if (worldColliders.length) sim.registerColliders?.(worldColliders);
   let s = sim.state(), throttle = 0, brake = 0, steer = 0, cooldown = 0;
   let slice = performance.now();
   for (let t = 0; t < TICK_RATE * 300; ++t) {

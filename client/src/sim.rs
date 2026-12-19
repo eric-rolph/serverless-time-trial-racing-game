@@ -102,10 +102,50 @@ fn werr(e: wasmtime::Error) -> anyhow::Error {
     anyhow!("wasm error: {e}")
 }
 
+/// Packed 48-byte `SimWorldCollider` descriptor (ABI 1.6).
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WorldCollider {
+    pub id: u32,
+    pub kind: u16,
+    pub material: u16,
+    pub pos: [f32; 3],
+    pub yaw: f32,
+    pub half: [f32; 3],
+    pub mass: f32,
+    pub break_speed: f32,
+    pub deform_max: f32,
+}
+
+#[allow(dead_code)]
+impl WorldCollider {
+    pub const SIZE: usize = 48;
+
+    pub fn to_bytes(&self) -> [u8; Self::SIZE] {
+        let mut b = [0u8; Self::SIZE];
+        b[0..4].copy_from_slice(&self.id.to_le_bytes());
+        b[4..6].copy_from_slice(&self.kind.to_le_bytes());
+        b[6..8].copy_from_slice(&self.material.to_le_bytes());
+        for (i, v) in self.pos.iter().enumerate() {
+            b[8 + i * 4..12 + i * 4].copy_from_slice(&v.to_le_bytes());
+        }
+        b[20..24].copy_from_slice(&self.yaw.to_le_bytes());
+        for (i, v) in self.half.iter().enumerate() {
+            b[24 + i * 4..28 + i * 4].copy_from_slice(&v.to_le_bytes());
+        }
+        b[36..40].copy_from_slice(&self.mass.to_le_bytes());
+        b[40..44].copy_from_slice(&self.break_speed.to_le_bytes());
+        b[44..48].copy_from_slice(&self.deform_max.to_le_bytes());
+        b
+    }
+}
+
 /// Typed handles to every §1.1 export.
 pub struct Sim {
     store: Store<()>,
     memory: Memory,
+    blob_ptr: u32,
+    blob_cap: usize,
     f_abi_version: TypedFunc<(), u32>,
     f_alloc: TypedFunc<u32, u32>,
     f_load_track: TypedFunc<(u32, u32), i32>,
@@ -122,6 +162,8 @@ pub struct Sim {
     f_ffb_torque: Option<TypedFunc<(), f32>>,
     /// Engaged gear, available with the sequential gearbox (ABI 1.4).
     f_gear: Option<TypedFunc<(), i32>>,
+    /// Optional ABI 1.6 world-collider registry.
+    f_register_colliders: Option<TypedFunc<(u32, u32), i32>>,
 }
 
 impl Sim {
@@ -175,6 +217,8 @@ impl Sim {
             .ok();
 
         let sim = Sim {
+            blob_ptr: 0,
+            blob_cap: 0,
             f_abi_version: func!("sim_abi_version"),
             f_alloc: func!("sim_alloc"),
             f_load_track: func!("sim_load_track"),
@@ -188,6 +232,9 @@ impl Sim {
             f_lap_time_ticks: func!("sim_lap_time_ticks"),
             f_ffb_torque,
             f_gear: instance.get_typed_func(&mut store, "sim_gear").ok(),
+            f_register_colliders: instance
+                .get_typed_func(&mut store, "sim_register_colliders")
+                .ok(),
             memory,
             store,
         };
@@ -204,19 +251,52 @@ impl Sim {
         Ok(sim)
     }
 
-    /// Copy a host buffer into wasm memory via sim_alloc; returns the wasm ptr.
+    /// Copy a host buffer into wasm memory, reusing a persistent allocation
+    /// (sim_alloc has no matching free export in ABI v1).
     fn write_blob(&mut self, bytes: &[u8]) -> Result<u32> {
-        let ptr = self
-            .f_alloc
-            .call(&mut self.store, bytes.len() as u32)
-            .map_err(werr)?;
-        if ptr == 0 {
-            bail!("sim_alloc({}) returned null", bytes.len());
+        if bytes.is_empty() {
+            return Ok(0);
+        }
+        if bytes.len() > self.blob_cap {
+            let ptr = self
+                .f_alloc
+                .call(&mut self.store, bytes.len() as u32)
+                .map_err(werr)?;
+            if ptr == 0 {
+                bail!("sim_alloc({}) returned null", bytes.len());
+            }
+            self.blob_ptr = ptr;
+            self.blob_cap = bytes.len();
         }
         self.memory
-            .write(&mut self.store, ptr as usize, bytes)
+            .write(&mut self.store, self.blob_ptr as usize, bytes)
             .context("writing blob into wasm memory")?;
-        Ok(ptr)
+        Ok(self.blob_ptr)
+    }
+
+    /// Register collidable / destructible world objects (ABI 1.6; no-op on
+    /// older binaries without `sim_register_colliders`).
+    #[allow(dead_code)]
+    pub fn register_colliders(&mut self, colliders: &[WorldCollider]) -> Result<i32> {
+        let Some(f_reg) = self.f_register_colliders.clone() else {
+            return Ok(0);
+        };
+        if colliders.is_empty() {
+            return f_reg.call(&mut self.store, (0, 0)).map_err(werr);
+        }
+        let count = colliders.len().min(4096);
+        let mut blob = Vec::with_capacity(count * WorldCollider::SIZE);
+        for c in &colliders[..count] {
+            blob.extend_from_slice(&c.to_bytes());
+        }
+        let ptr = self.write_blob(&blob)?;
+        let rc = f_reg
+            .call(&mut self.store, (ptr, count as u32))
+            .map_err(werr)?;
+        if rc < 0 {
+            bail!("sim_register_colliders rejected colliders (rc = {rc})");
+        }
+        Ok(rc)
     }
 
     /// Load the exact track.bin bytes (TRK1) into the kernel.
@@ -462,5 +542,88 @@ mod tests {
         };
         assert!(msg.contains("sim.wasm not found"), "unhelpful error: {msg}");
         assert!(msg.contains("--sim-wasm"), "should mention the CLI flag: {msg}");
+    }
+
+    #[test]
+    fn write_blob_reuses_allocation_for_equal_or_smaller_blobs() -> Result<()> {
+        let mut sim = Sim::load(Path::new("../assets/practice/ar01.wasm"))?;
+        let track = std::fs::read("../assets/tracks/week-902651/track.bin")?;
+
+        let ptr1 = sim.write_blob(&track)?;
+        assert_ne!(ptr1, 0);
+        let cap1 = sim.blob_cap;
+        assert_eq!(cap1, track.len());
+
+        // Equal size and smaller blobs reuse the exact same WASM heap allocation
+        let ptr2 = sim.write_blob(&track)?;
+        assert_eq!(ptr2, ptr1);
+        let ptr3 = sim.write_blob(&track[..128])?;
+        assert_eq!(ptr3, ptr1);
+        assert_eq!(sim.blob_cap, cap1);
+
+        // Strictly larger blob allocates a bigger buffer and updates blob_cap
+        let mut larger = track.clone();
+        larger.extend_from_slice(&[0u8; 64]);
+        let ptr4 = sim.write_blob(&larger)?;
+        assert_ne!(ptr4, ptr1);
+        assert_eq!(sim.blob_cap, larger.len());
+
+        // Repeated load_track calls never advance blob_ptr
+        for _ in 0..8 {
+            sim.load_track(&track)?;
+        }
+        assert_eq!(sim.blob_ptr, ptr4);
+        Ok(())
+    }
+
+    #[test]
+    fn world_collider_serializes_48_bytes_at_exact_abi_offsets() {
+        let c = WorldCollider {
+            id: 42,
+            kind: 6,
+            material: 5,
+            pos: [1.5, 2.5, -3.25],
+            yaw: 0.75,
+            half: [0.12, 0.28, 0.12],
+            mass: 8.0,
+            break_speed: 3.0,
+            deform_max: 0.35,
+        };
+        let b = c.to_bytes();
+        assert_eq!(b.len(), 48);
+        assert_eq!(u32::from_le_bytes(b[0..4].try_into().unwrap()), 42);
+        assert_eq!(u16::from_le_bytes(b[4..6].try_into().unwrap()), 6);
+        assert_eq!(u16::from_le_bytes(b[6..8].try_into().unwrap()), 5);
+        assert_eq!(f32::from_le_bytes(b[8..12].try_into().unwrap()), 1.5);
+        assert_eq!(f32::from_le_bytes(b[12..16].try_into().unwrap()), 2.5);
+        assert_eq!(f32::from_le_bytes(b[16..20].try_into().unwrap()), -3.25);
+        assert_eq!(f32::from_le_bytes(b[20..24].try_into().unwrap()), 0.75);
+        assert_eq!(f32::from_le_bytes(b[24..28].try_into().unwrap()), 0.12);
+        assert_eq!(f32::from_le_bytes(b[28..32].try_into().unwrap()), 0.28);
+        assert_eq!(f32::from_le_bytes(b[32..36].try_into().unwrap()), 0.12);
+        assert_eq!(f32::from_le_bytes(b[36..40].try_into().unwrap()), 8.0);
+        assert_eq!(f32::from_le_bytes(b[40..44].try_into().unwrap()), 3.0);
+        assert_eq!(f32::from_le_bytes(b[44..48].try_into().unwrap()), 0.35);
+    }
+
+    #[test]
+    fn register_colliders_binds_world_colliders_cleanly() -> Result<()> {
+        let mut sim = Sim::load(Path::new("../assets/practice/ar01.wasm"))?;
+        sim.load_track(&std::fs::read("../assets/tracks/week-902651/track.bin")?)?;
+        let colliders = [WorldCollider {
+            id: 1,
+            kind: 5,
+            material: 5,
+            pos: [25.0, 1.0, 0.0],
+            yaw: 0.0,
+            half: [1.0, 1.0, 0.2],
+            mass: 4.0,
+            break_speed: 2.0,
+            deform_max: 0.0,
+        }];
+        let rc = sim.register_colliders(&colliders)?;
+        assert!(rc >= 0);
+        sim.reset()?;
+        Ok(())
     }
 }

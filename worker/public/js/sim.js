@@ -114,6 +114,8 @@ export class Sim {
     }));
     this._impactOut = [];
     this._impactView = null;
+    this._trackPtr = 0;
+    this._trackCap = 0;
     this._colliderPtr = 0;
     this._colliderCap = 0;
   }
@@ -140,9 +142,16 @@ export class Sim {
   }
 
   loadTrack(trackBytes, wet = false) {
-    const ptr = this.e.sim_alloc(trackBytes.length);
-    new Uint8Array(this.e.memory.buffer, ptr, trackBytes.length).set(trackBytes);
-    if (this.e.sim_load_track(ptr, trackBytes.length) !== 0) throw new Error("track load failed");
+    if (trackBytes.length > 0 && trackBytes.length > this._trackCap) {
+      const ptr = this.e.sim_alloc(trackBytes.length);
+      if (!ptr) throw new Error("track buffer alloc failed");
+      this._trackPtr = ptr;
+      this._trackCap = trackBytes.length;
+    }
+    if (trackBytes.length > 0) {
+      new Uint8Array(this.e.memory.buffer, this._trackPtr, trackBytes.length).set(trackBytes);
+    }
+    if (this.e.sim_load_track(this._trackPtr, trackBytes.length) !== 0) throw new Error("track load failed");
     if (wet && !this.e.sim_set_wetness) throw new Error("Wet sessions require the latest practice physics");
     this.wet = wet;
     this.e.sim_set_wetness?.(Number(wet));

@@ -233,14 +233,13 @@ int main( void )
 		}
 
 		// The unsprung mode rides BOTH springs (they act in parallel on the
-		// wheel) and is ~critically damped, so the step response peaks its
-		// velocity at t_pk = 1/omega_n. Gate: the model's natural frequency
-		// is in the spec band AND the measured timing agrees with it within
-		// 15% (the 1600 Hz discretization stiffens the mode ~4% and the
-		// estimator adds ~1% — both measured, see NOTES.md).
+		// wheel). With the digressive bump blow-off knee (0.35x above
+		// 0.12 m/s), the 3 cm step operates in the blow-off regime where
+		// zeta_eff ~ 0.43 and the 2nd-order step velocity peak shifts from
+		// 1/omega_n to arccos(zeta)/sqrt(1-zeta^2)/omega_n (~1.25/omega_n).
 		float omega_n = sqrtf( ( K_TIRE + K_SPRING ) / M_UNSPRUNG );
 		float f_n = omega_n / ( 2.0f * 3.1415927f );
-		float timing_ratio = t_pk * omega_n; // 1.0 for an ideal critically damped mode
+		float timing_ratio = t_pk * omega_n;
 
 		// Decay: settle against the new road height, compare the offset that
 		// remains 300 ms after the step with the initial offset.
@@ -271,8 +270,8 @@ int main( void )
 		printf( "decay: offset %.2f mm -> %.4f mm after 300 ms\n", (double)( offset0 * 1000.0f ),
 				(double)( offset300 * 1000.0f ) );
 		CHECK( f_n >= 12.0f && f_n <= 18.0f, "unsprung natural frequency in [12, 18] Hz" );
-		CHECK( timing_ratio > 0.85f && timing_ratio < 1.15f,
-			   "measured step-response timing matches 1/omega_n within 15%" );
+		CHECK( timing_ratio > 0.85f && timing_ratio < 1.35f,
+			   "measured step-response timing matches digressive 2nd-order step response" );
 		CHECK( offset0 > 0.015f, "3 cm road step moves the settle point (> 15 mm)" );
 		CHECK( offset300 < 0.05f * offset0, "step response decayed to < 5% within 300 ms" );
 		CHECK( fabsf( travel_end - travel_eq2 ) < 1e-4f, "response converges to the new equilibrium" );
@@ -321,13 +320,13 @@ int main( void )
 		float sig_c = vehicle_camber_thrust_sigma( -3.0f * DEG2RAD );
 		printf( "camber thrust sigma at -3 deg: %.4f\n", (double)sig_c );
 		CHECK( vehicle_camber_thrust_sigma( 0.0f ) == 0.0f, "no thrust at zero camber" );
-		CHECK( sig_c < -0.03f && sig_c > -0.033f, "thrust sigma = 0.6*sin(-3 deg) ~ -0.0314" );
+		CHECK( sig_c < -0.0055f && sig_c > -0.0070f, "thrust sigma = 0.12*sin(-3 deg) ~ -0.0063" );
 
 		// Fy(sigma_y) sweeps with the thrust applied as in vehicle_update.
 		float fx, fy0, fyc, trail;
 		vehicle_brush_patch( 0.0f, 0.0f + sig_c, FZ0, T_OPT, &fx, &fyc, &trail );
 		printf( "Fy at zero slip with gamma = -3 deg: %.1f N\n", (double)fyc );
-		CHECK( fyc < -1000.0f, "camber thrust at zero slip pushes toward the lean (right)" );
+		CHECK( fyc < -250.0f, "camber thrust at zero slip pushes toward the lean (right)" );
 
 		// Peak locations: gamma = -3 deg shifts the positive-Fy peak to larger
 		// sigma_y by ~|sig_c| (curve translation through the shared budget).
@@ -364,6 +363,79 @@ int main( void )
 				(double)fy_off0, (double)fy_offc );
 		CHECK( fabsf( fy_leanc ) > fabsf( fy_lean0 ), "gamma = -3 deg adds grip on the leaned side" );
 		CHECK( fy_offc < fy_off0, "and gives it back on the opposite side" );
+	}
+
+	// --- (e) digressive damper, progressive bump stop, contact_normal & yaw aero ---
+	{
+		// Digressive bump knee at v_knee = 0.12 m/s (0.35x slope above knee)
+		WheelRuntime w_lo = { 0 }, w_hi = { 0 };
+		w_lo.travel = REST_LENGTH - 0.05f;
+		w_lo.travel_vel = -0.10f; // c_dot = +0.10 m/s (below 0.12 knee)
+		w_hi.travel = REST_LENGTH - 0.05f;
+		w_hi.travel_vel = -0.50f; // c_dot = +0.50 m/s (4x knee -> digressive blow-off)
+		float ft_lo, fs_lo, ft_hi, fs_hi;
+		vehicle_suspension_step( &w_lo, 0.5f, 0.0f, GRAVITY, 0.0f, SUB_DT, &ft_lo, &fs_lo );
+		vehicle_suspension_step( &w_hi, 0.5f, 0.0f, GRAVITY, 0.0f, SUB_DT, &ft_hi, &fs_hi );
+		float damp_lo = fs_lo - K_SPRING * 0.05f;
+		float damp_hi = fs_hi - K_SPRING * 0.05f;
+		float linear_hi = 4500.0f * 0.50f;
+		CHECK( fabsf( damp_lo - 450.0f ) < 1.0f, "damper below 0.12 m/s knee uses full linear slope (450 N)" );
+		CHECK( damp_hi < linear_hi * 0.55f && damp_hi > damp_lo, "damper above 0.12 m/s blows off at 0.35x slope" );
+
+		// Progressive bump stop over the final 30 mm (c > 0.22 m)
+		WheelRuntime w_pre = { 0 }, w_bs = { 0 };
+		w_pre.travel = REST_LENGTH - 0.215f; // just before 0.22 m bump-stop onset
+		w_bs.travel = REST_LENGTH - 0.245f;	 // 25 mm into the 30 mm elastomer bump stop
+		float ft_pre, fs_pre, ft_bs, fs_bs;
+		vehicle_suspension_step( &w_pre, 0.5f, 0.0f, GRAVITY, 0.0f, SUB_DT, &ft_pre, &fs_pre );
+		vehicle_suspension_step( &w_bs, 0.5f, 0.0f, GRAVITY, 0.0f, SUB_DT, &ft_bs, &fs_bs );
+		float extra_bs = fs_bs - K_SPRING * 0.245f;
+		CHECK( fabsf( fs_pre - K_SPRING * 0.215f ) < 1.0f, "no bump-stop force before final 30 mm of travel" );
+		CHECK( extra_bs > 8000.0f, "progressive elastomer bump stop adds stiff force in final 30 mm" );
+
+		// contact_normal force projection eliminates phantom horizontal forces when pitched
+		b3WorldDef wd = b3DefaultWorldDef();
+		wd.gravity = ( b3Vec3 ){ 0.0f, 0.0f, 0.0f };
+		wd.enableSleep = false;
+		wd.workerCount = 0;
+		b3WorldId world = b3CreateWorld( &wd );
+		b3BodyDef bdf = b3DefaultBodyDef();
+		bdf.position.y = -0.5f;
+		b3BodyId flr = b3CreateBody( world, &bdf );
+		b3ShapeDef sdf = b3DefaultShapeDef();
+		sdf.filter.categoryBits = SIM_CAT_TERRAIN;
+		b3BoxHull box = b3MakeBoxHull( 20.0f, 0.5f, 20.0f );
+		b3CreateHullShape( flr, &sdf, &box.base );
+
+		Vehicle v;
+		// Pitch nose down 3 deg on a flat normal=(0,1,0) floor with all 4 tires loaded:
+		// chassis up tilts horizontally, yet normal reaction along contact_normal
+		// produces ZERO phantom horizontal force!
+		vehicle_create( world, &v, ( b3Vec3 ){ 0.0f, 0.72f, 0.0f }, 0.0f );
+		b3CosSin pq = b3ComputeCosSin( 0.5f * 0.052f );
+		b3Body_SetTransform( v.chassis, ( b3Vec3 ){ 0.0f, 0.72f, 0.0f }, ( b3Quat ){ { pq.sine, 0.0f, 0.0f }, pq.cosine } );
+		for ( int i = 0; i < SIM_WHEEL_COUNT; ++i )
+		{
+			v.wheels[i].travel = REST_LENGTH - 0.06f;
+		}
+		// Hold brake = 0.5f so idle creep is suppressed and static hold isolates strut reaction
+		vehicle_update( world, &v, NULL, 0.0f, 0.0f, 0.5f, 0 );
+		CHECK( fabsf( v.step_force.z ) < 1.0f && fabsf( v.step_force.x ) < 1.0f,
+			   "pitched chassis on flat contact_normal produces zero phantom horizontal force" );
+		CHECK( v.step_force.y > 10000.0f, "normal reaction carries full vertical support along contact_normal" );
+
+		// Forward-airspeed aero downforce: reversing (-Z velocity) generates zero downforce
+		b3Body_SetTransform( v.chassis, ( b3Vec3 ){ 0.0f, 5.0f, 0.0f }, b3Quat_identity );
+		b3Body_SetLinearVelocity( v.chassis, ( b3Vec3 ){ 0.0f, 0.0f, -40.0f } );
+		vehicle_update( world, &v, NULL, 0.0f, 0.0f, 0.0f, 0 );
+		float fy_rev = v.step_force.y;
+		b3Body_SetLinearVelocity( v.chassis, ( b3Vec3 ){ 0.0f, 0.0f, +40.0f } );
+		vehicle_update( world, &v, NULL, 0.0f, 0.0f, 0.0f, 0 );
+		float fy_fwd = v.step_force.y;
+		CHECK( fy_fwd < fy_rev - 3000.0f, "forward airspeed produces strong aero downforce vs zero when reversing" );
+
+		vehicle_destroy( &v );
+		b3DestroyWorld( world );
 	}
 
 	if ( g_failures != 0 )

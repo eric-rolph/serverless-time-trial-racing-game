@@ -76,20 +76,37 @@ static void test_shear( void )
 			}
 		}
 		// Unpowered wheel, constant hub velocity. A small speed mismatch
-		// must decay even below walking speed at the maximum transient Fz.
+		// must decay even below walking speed at the maximum transient Fz
+		// using the same semi-implicit linearized brush denominator as
+		// sWheelSpinIntegrate (without steady-state v/vx attenuation).
 		for ( int j = 0; j < 5; ++j )
 		{
 			const float vx = (float[]){ 0.8f, 2.0f, 6.0f, 20.0f, 55.0f }[j];
 			float slip = 0.02f;
 			WheelRuntime w = { 0 };
+			const float sub_dt = SIM_DT / 4;
+			const float cx = 2.0f * 6.55e6f * 1.14f * 0.075f * 0.075f * ( (float)load / 3500.0f );
+			const float rate = cx * 0.33f * 0.33f / 1.2f;
+			const float tau_x = 0.16f * vx / ( vx * vx + 0.16f * rate );
+			const float alpha_x = sub_dt / ( tau_x + sub_dt );
+			const float d_tire = alpha_x * cx * 0.33f * 0.33f / vx;
 			for ( int i = 0; i < 3200; ++i )
 			{
 				float fx, fy, trail;
-				vehicle_slip_relax( &w, slip, 0.0f, vx, load, SIM_DT / 4 );
+				vehicle_slip_relax( &w, slip, 0.0f, vx, load, sub_dt );
 				vehicle_brush_patch( w.sigma_x_rel, 0.0f, load, 85.0f, &fx, &fy, &trail );
-				slip -= fx * 0.33f * 0.33f * ( SIM_DT / 4 ) / ( vx * 1.2f );
+				slip -= fx * 0.33f * 0.33f * sub_dt / ( vx * ( 1.2f + sub_dt * d_tire ) );
 			}
 			CHECK( fabsf( slip ) < 0.0001f );
+		}
+		// Verify vehicle_slip_relax converges to full target_x (zero v/vx attenuation).
+		{
+			WheelRuntime w = { 0 };
+			for ( int i = 0; i < 800; ++i )
+			{
+				vehicle_slip_relax( &w, 0.10f, 0.0f, 0.8f, load, SIM_DT / 4 );
+			}
+			CHECK( fabsf( w.sigma_x_rel - 0.10f ) < 1.0e-4f );
 		}
 	}
 }

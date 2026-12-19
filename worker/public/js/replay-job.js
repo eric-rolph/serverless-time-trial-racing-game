@@ -17,7 +17,7 @@ export async function buildRecording(job, progress, signal, background = false) 
   if (guide) {
     if (!practice) throw new Error("Guide laps require local practice");
     log = await guideLap(await Sim.instantiate(module), track, {
-      signal, wet, background, progress: p=>progress(p*.5),
+      signal, wet, background, colliders: book._worldColliders(), progress: p=>progress(p*.5),
     });
     progress(.5);
   }

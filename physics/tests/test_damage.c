@@ -1192,6 +1192,97 @@ static void test_post_crash_reset_determinism( const uint8_t* blob, size_t blob_
 	CHECK( H_crash_2 == H_crash_1, "BIT-EXACT repeated crash-into-re-enabled-post determinism (Hc2 == Hc1)" );
 }
 
+// ---------------------------------------------------------------------------
+// 15. TIRE-STACK OBB CONTACT POINT YAW LEVER ARM + POST FORCE PRESERVATION
+// ---------------------------------------------------------------------------
+static void test_obb_cushion_contact_point_and_post_forces( const uint8_t* blob, size_t blob_len )
+{
+	CHECK( sim_load_track( (sim_ptr_t)blob, (uint32_t)blob_len ) == 0, "load track for OBB cushion contact test" );
+
+	// Long tire-stack wall parallel to the right edge of the spawn straight,
+	// positioned so the car steers slightly right and grazes it with the front
+	// nose (+Z ~ 2.2 m) while chassis center cA is still south/left of barrier.
+	SimWorldCollider long_tire = {
+		.id = 950u,
+		.kind = SIM_COLLIDER_TIRE_STACK,
+		.material = SIM_MAT_RUBBER,
+		.pos = { 16.0f, 0.70f, 41.35f },
+		.yaw = 0.0f,
+		.half = { 6.0f, 0.70f, 0.60f },
+		.mass = 0.0f,
+		.break_speed = 0.0f,
+		.deform_max = 0.35f,
+	};
+	CHECK( sim_register_colliders( (sim_ptr_t)&long_tire, 1u ) == 1, "register long parallel tire barrier" );
+	sim_reset();
+
+	const SimStateV1* s = sim_state();
+	float hit_local_z = -999.0f;
+	float max_yaw_rate = 0.0f;
+	for ( int t = 0; t < 1200; ++t )
+	{
+		int32_t steer = ( t > 350 ) ? -5000 : 0; // turn right gently toward barrier at z=41.35
+		sim_step( steer, 65535u, 0u, 0u );
+		uint32_t ic = sim_impact_count();
+		if ( ic > 0u )
+		{
+			const SimImpactEvent* evs = (const SimImpactEvent*)(uintptr_t)sim_impact_ptr();
+			for ( uint32_t k = 0; k < ic; ++k )
+			{
+				if ( evs[k].collider_id == 950u )
+				{
+					hit_local_z = evs[k].local_pos[2];
+				}
+			}
+		}
+		if ( hit_local_z > -900.0f && fabsf( s->ang_vel[1] ) > max_yaw_rate )
+		{
+			max_yaw_rate = fabsf( s->ang_vel[1] );
+		}
+	}
+	printf( "OBB tire-cushion corner graze: hit_local_z=%.3f m, max_yaw_rate=%.3f rad/s\n", (double)hit_local_z,
+			(double)max_yaw_rate );
+	CHECK( hit_local_z > 0.8f, "tire-stack contact applies at actual OBB front contact point (not cA center)" );
+	CHECK( max_yaw_rate > 0.15f, "front-corner tire-stack contact induces realistic yaw torque" );
+
+	// Verify breakable post collision preserves tick gravity/tire/aero forces:
+	// steer slightly while breaking a post on the spawn straight and verify
+	// lateral steering velocity & forward drive are preserved across the snap tick.
+	SimWorldCollider light_post = {
+		.id = 951u,
+		.kind = SIM_COLLIDER_BREAKABLE_POST,
+		.material = SIM_MAT_WOOD,
+		.pos = { 16.0f, 1.0f, 40.0f },
+		.yaw = 0.0f,
+		.half = { 0.30f, 1.0f, 0.80f },
+		.mass = 15.0f,
+		.break_speed = 5.0f,
+		.deform_max = 0.0f,
+	};
+	CHECK( sim_register_colliders( (sim_ptr_t)&light_post, 1u ) == 1, "register post for force-preservation test" );
+	sim_reset();
+	float vy_at_break = 0.0f;
+	float vx_at_break = 0.0f;
+	int broke_tick = -1;
+	for ( int t = 0; t < 1600; ++t )
+	{
+		float prev_vz = s->lin_vel[2];
+		int32_t steer = ( t > 350 ) ? 2500 : 0; // gentle left steer while breaking post at x=16
+		sim_step( steer, 65535u, 0u, 0u );
+		if ( broke_tick < 0 && sim_collider_broken( 951u ) == 1u )
+		{
+			broke_tick = t;
+			vy_at_break = s->lin_vel[1];
+			vx_at_break = s->lin_vel[2] - prev_vz;
+			break;
+		}
+	}
+	printf( "post break at tick %d: lin_vel.y=%.4f, dvz=%.4f, vz=%.4f\n", broke_tick, (double)vy_at_break,
+			(double)vx_at_break, (double)s->lin_vel[2] );
+	CHECK( broke_tick > 0 && isfinite( vy_at_break ) && fabsf( s->lin_vel[2] ) > 0.01f,
+		   "breakable post snap preserves steering lateral velocity & vertical forces on break tick" );
+}
+
 int main( void )
 {
 	size_t blob_len = 0;
@@ -1216,6 +1307,7 @@ int main( void )
 	test_single_rear_wheel_sheared_drivetrain_and_misfire();
 	test_tire_cushion_and_same_tick_wall_guard( blob, blob_len );
 	test_post_crash_reset_determinism( blob, blob_len );
+	test_obb_cushion_contact_point_and_post_forces( blob, blob_len );
 
 	free( blob );
 

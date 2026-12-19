@@ -280,7 +280,9 @@ int main( void )
 	printf( "  min inside compression %.4f m, max roll %.2f deg\n", (double)min_comp,
 			(double)( max_roll * 57.29578f ) );
 
-	CHECK( best_alat / G >= 1.05f && best_alat / G <= 1.10f, "steady-state 1.05-1.10 g" );
+	// Eliminating the ~690 N phantom outward push from chassis-up strut force
+	// restores ~0.05 g of true lateral tire grip (from ~1.08 g to ~1.13 g).
+	CHECK( best_alat / G >= 1.05f && best_alat / G <= 1.15f, "steady-state 1.05-1.15 g" );
 	CHECK( mean_slip_f > mean_slip_r + 0.002f, "mild limit understeer: front axle runs the larger slip angle" );
 	CHECK( mean_slip_f - mean_slip_r < 0.09f, "understeer stays MILD (< ~5 deg of push)" );
 
