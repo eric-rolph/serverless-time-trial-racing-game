@@ -2944,7 +2944,7 @@ export function buildTrackMeshes(track) {
     startMesh.receiveShadow = true;
     group.add(startMesh);
 
-    // 4 Staggered F1 Starting Grid Boxes (weathered paint + twin launch burn marks)
+    // 8 Staggered F1 Starting Grid Boxes (weathered paint + twin launch burn marks)
     const gridTex = gridBoxTexture();
     gridMat = new THREE.MeshStandardMaterial({
       map: gridTex,
@@ -2972,8 +2972,8 @@ export function buildTrackMeshes(track) {
     const gridGeo = new THREE.PlaneGeometry(2.55, 3.1);
     gridGeo.rotateX(-Math.PI / 2);
     gridGeo.rotateY(Math.PI); // aligns front stop bar (+top of canvas) to +Z travel direction
-    for (let slot = 0; slot < 4; slot++) {
-      const idxBack = (n - 3 - slot * 3) % n;
+    for (let slot = 0; slot < 8; slot++) {
+      const idxBack = (n - 3 - slot * 3 + n * 4) % n;
       const cs = v3(track.center[idxBack]), us = v3(track.up[idxBack]).normalize(), ts = v3(track.tangent[idxBack]).normalize();
       const ss = new THREE.Vector3().crossVectors(us, ts).normalize();
       const qs = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(ss, us, ts));
@@ -3195,7 +3195,7 @@ export class Minimap {
     }
   }
 
-  draw(carPos, checkpointMask, ghostPos = null, heading = 0) {
+  draw(carPos, checkpointMask, ghostPos = null, heading = 0, rivals = null) {
     const { ctx, _cpPts } = this;
     ctx.clearRect(0, 0, this.w, this.h);
     ctx.drawImage(this.base, 0, 0, this.w, this.h);
@@ -3276,6 +3276,23 @@ export class Minimap {
       ctx.arc(gx, gy, 3.0, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
+    }
+
+    // AI rival colored dots on minimap during AI Race mode
+    if (rivals && rivals.length) {
+      for (let i = 0; i < rivals.length; i++) {
+        const rv = rivals[i];
+        if (!rv?.pos) continue;
+        const rx = this._offX + (rv.pos[0] - this._minX) * this._scale;
+        const ry = this._offY + (rv.pos[2] - this._minZ) * this._scale;
+        ctx.fillStyle = rv.hexCss || "#ffd038";
+        ctx.strokeStyle = "rgba(6, 12, 22, 0.90)";
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(rx, ry, 4.1, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
     }
 
     // A heading chevron still indicates travel direction at a standstill

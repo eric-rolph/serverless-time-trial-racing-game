@@ -513,6 +513,8 @@ void vehicle_create( b3WorldId world, Vehicle* v, b3Vec3 pos, float yaw )
 	v->shock_torque = 0.0f;
 	v->prev_flags = 0;
 	sClearDamage( v );
+	v->draft_drag_scale = 1.0f;
+	v->draft_front_aero_scale = 1.0f;
 	v->wetness = 0.0f;
 	v->valid = 1;
 }
@@ -557,6 +559,8 @@ void vehicle_reset( b3WorldId world, Vehicle* v, b3Vec3 pos, float yaw )
 	v->prev_flags = 0;
 	// A reset run must replay identically: crash damage back to pristine.
 	sClearDamage( v );
+	v->draft_drag_scale = 1.0f;
+	v->draft_front_aero_scale = 1.0f;
 }
 
 // ---------------------------------------------------------------------------
@@ -649,6 +653,8 @@ static float sMaterialDamageFactor( uint16_t colliderKind, uint16_t material )
 			return 1.00f;
 		case SIM_COLLIDER_BREAKABLE_POST:
 			return 0.65f;
+		case SIM_COLLIDER_CAR:
+			return 0.78f;
 		case SIM_COLLIDER_CONCRETE_WALL:
 		case SIM_COLLIDER_TREE_TRUNK:
 		case SIM_COLLIDER_BOULDER:
@@ -3040,6 +3046,10 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 	if ( chassis_speed > 0.01f )
 	{
 		float drag_c = t->drag_coef;
+		if ( v->draft_drag_scale < 0.9999f )
+		{
+			drag_c *= v->draft_drag_scale;
+		}
 		if ( v->damage_overall > 0.0f || v->part_flags != 0u )
 		{
 			float part_drag = 0.0f;
@@ -3089,6 +3099,10 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 		{
 			cl_front = vehicle_effect_aero_front( v );
 			cl_rear = vehicle_effect_aero_rear( v );
+		}
+		if ( v->draft_front_aero_scale < 0.9999f )
+		{
+			cl_front *= v->draft_front_aero_scale;
 		}
 		b3Pos front_ax = b3Body_GetWorldPoint( chassis, ( b3Vec3 ){ 0.0f, t->hardpoint_y, t->wheelbase_half } );
 		b3Pos rear_ax = b3Body_GetWorldPoint( chassis, ( b3Vec3 ){ 0.0f, t->hardpoint_y, -t->wheelbase_half } );

@@ -89,6 +89,7 @@
     </svg>
     <nav aria-label="Session">
       <button id="trialTab" aria-pressed="true">Time trial</button>
+      <button id="raceTab" aria-pressed="false">AI Race</button>
       <button id="boardTab" aria-pressed="false">Standings</button>
     </nav>
     <div class="tools">
@@ -111,6 +112,76 @@
     </svg>
     <div id="pbLine"><svg class="icon"><use href="#clock"/></svg>Personal best <b id="gridBest">—</b><button id="watchBest" hidden>Watch</button></div>
     <div id="rivalLine" hidden>Ghost <b id="rivalName"></b><button id="clearRival" aria-label="Switch back to personal best ghost">Clear</button></div>
+    <div id="raceConfig" hidden aria-label="AI Race configuration">
+      <div class="rcHead">
+        <span class="rcBadge">Cloudflare AI Grid</span>
+        <span id="rcBudgetHint" class="rcMeta">Adaptive · Zero-cost free tier</span>
+      </div>
+      <div class="rcRow">
+        <span class="rcLbl">Format</span>
+        <div class="rcPills" id="rcFormat" role="group" aria-label="Race format">
+          <button type="button" data-val="qualify_race">Qualify + Race</button>
+          <button type="button" data-val="straight" aria-pressed="true">Straight to Race</button>
+        </div>
+      </div>
+      <div class="rcRow" id="rcPlacementRow">
+        <span class="rcLbl">Grid Start</span>
+        <div class="rcPills" id="rcPlacement" role="group" aria-label="Grid placement">
+          <button type="button" data-val="random" aria-pressed="true">Random Grid</button>
+          <button type="button" data-val="choose">Choose Position</button>
+        </div>
+        <select id="rcSlotSelect" aria-label="Starting grid position" hidden>
+          <option value="1">P1 (Pole)</option>
+          <option value="2">P2</option>
+          <option value="3">P3</option>
+          <option value="4" selected>P4</option>
+          <option value="5">P5</option>
+          <option value="6">P6</option>
+          <option value="7">P7</option>
+          <option value="8">P8</option>
+        </select>
+      </div>
+      <div class="rcRow">
+        <span class="rcLbl">AI Skill</span>
+        <div class="rcPills" id="rcSkill" role="group" aria-label="AI skill">
+          <button type="button" data-val="adaptive" aria-pressed="true">Adaptive</button>
+          <button type="button" data-val="rookie">Rookie</button>
+          <button type="button" data-val="club">Club</button>
+          <button type="button" data-val="pro">Pro</button>
+          <button type="button" data-val="alien">Alien</button>
+        </div>
+      </div>
+      <div class="rcRow">
+        <span class="rcLbl">Aggression</span>
+        <div class="rcPills" id="rcAggression" role="group" aria-label="AI aggression">
+          <button type="button" data-val="realistic" aria-pressed="true">Realistic Mix</button>
+          <button type="button" data-val="clean">Clean</button>
+          <button type="button" data-val="balanced">Balanced</button>
+          <button type="button" data-val="aggressive">Aggressive</button>
+        </div>
+      </div>
+      <div class="rcRow rcCompact">
+        <label class="rcSel"><span>Grid</span>
+          <select id="rcGridSize" aria-label="Grid size">
+            <option value="4">4 cars (3 AI)</option>
+            <option value="6" selected>6 cars (5 AI)</option>
+            <option value="8">8 cars (7 AI)</option>
+          </select>
+        </label>
+        <label class="rcSel"><span>Laps</span>
+          <select id="rcLaps" aria-label="Race laps">
+            <option value="3" selected>3 laps</option>
+            <option value="5">5 laps</option>
+            <option value="10">10 laps</option>
+          </select>
+        </label>
+        <div class="rcPills" id="rcGearQuick" role="group" aria-label="Transmission mode">
+          <button type="button" data-val="auto" aria-pressed="true">Auto</button>
+          <button type="button" data-val="manual">Manual ✦</button>
+        </div>
+      </div>
+      <p id="rcShiftHint" class="rcShiftHint">Manual shifting (Q/E or paddles) gives optimal 6680 RPM peak-torque shifts &amp; stronger engine braking.</p>
+    </div>
   </section>
   <section id="board" hidden>
     <div class="sessionContext" id="recordContext" hidden></div>
@@ -138,7 +209,7 @@
       <button id="btnSurface" hidden aria-pressed="false"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2C10 5 5 10 5 14a7 7 0 1 0 14 0c0-4-5-9-7-12ZM8 14a4 4 0 0 0 4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span>Surface<b id="surfaceTag">Dry</b></span><svg class="arrow"><use href="#next"/></svg></button>
       <button id="btnLight" title="Cycle lighting (L)"><svg class="icon"><use href="#sun"/></svg><span>Lighting<b id="envTag">Golden hour</b></span><svg class="arrow"><use href="#next"/></svg></button>
       <button id="btnCam" title="Cycle camera (C)"><svg class="icon"><use href="#lens"/></svg><span>Camera<b id="camTag">Chase</b></span><svg class="arrow"><use href="#next"/></svg></button>
-      <button id="btnShift" title="Switch transmission (G)"><svg class="icon"><use href="#trans"/></svg><span>Gearbox<b id="gearTag">Automatic</b></span><svg class="arrow"><use href="#next"/></svg></button>
+      <button id="btnShift" title="Switch transmission (G) · Manual offers faster peak-torque shifts &amp; engine braking"><svg class="icon"><use href="#trans"/></svg><span>Gearbox<b id="gearTag">Automatic</b></span><svg class="arrow"><use href="#next"/></svg></button>
     </div>
     <button class="primary" id="drive" disabled>Drive<svg class="icon"><use href="#return"/></svg></button>
   </footer>
@@ -227,6 +298,14 @@
       <div class="sbTop"><span id="sbStatus">PERSONAL BEST</span><span id="sbTrap"></span></div>
       <div class="sbTimes"><b id="sbTime">0:00.000</b><span id="sbDelta"></span></div>
     </div>
+  </div>
+  <aside id="raceTower" class="hud" hidden aria-label="Live race standings">
+    <div class="rtHead"><span id="rtPosBig">P1</span><span id="rtLap">LAP 1 / 3</span><span id="rtAiTag">CF AI</span></div>
+    <ol id="rtList"></ol>
+  </aside>
+  <div id="raceRadio" class="hud" hidden aria-live="polite">
+    <span class="rrTag">RACE ENGINEER</span>
+    <span id="rrText"></span>
   </div>
 </div>
 <dialog id="turnsDialog" class="panel" aria-labelledby="turnHeading">
@@ -335,6 +414,7 @@
     </div>
   </div>
   <div class="actions">
+    <button id="launchRaceBtn" class="primary" hidden>Launch Race Grid</button>
     <button id="resume" class="primary">Resume</button><button id="again">Restart lap</button>
     <button id="advanceTurn" hidden>Next turn</button><button id="openTurns" hidden>Practice turns</button>
       <button id="returnGrid">Leave track</button><button id="watchLast" hidden>Watch lap</button><button id="export">Export CSV</button>

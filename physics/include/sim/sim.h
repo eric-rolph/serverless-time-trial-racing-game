@@ -201,6 +201,7 @@ int32_t sim_gear( void );
 #define SIM_COLLIDER_FLEX_BOLLARD    6u
 #define SIM_COLLIDER_BREAKABLE_POST  7u
 #define SIM_COLLIDER_FLOODLIGHT_MAST 8u
+#define SIM_COLLIDER_CAR             9u
 #define SIM_COLLIDER_TERRAIN         0xFFFFu
 
 // Collider surface materials
@@ -323,6 +324,20 @@ float sim_scrape_intensity( void );
 
 // Returns 1 if the registered world collider with `id` is currently broken, else 0.
 uint32_t sim_collider_broken( uint32_t id );
+
+// ---------------------------------------------------------------------------
+// ABI 1.7 (additive, AI Race Mode — never called during Time Trial replays):
+//   sim_set_grid_pose: spawn cleanly in any standing grid slot (x, y, z, yaw).
+//   sim_apply_car_contact: apply genuine 3D Box3D impulse + tuned wheel-to-wheel
+//     damage (light bumps < 4.6 m/s stay undamaged; real shunts deform/detach).
+//   sim_set_draft_factor: slipstream drag multiplier [0.82..1.0] & dirty-air
+//     front aero multiplier [0.85..1.0] (1.0 = clean air, zero Time Trial impact).
+// ---------------------------------------------------------------------------
+void sim_set_grid_pose( float x, float y, float z, float yaw );
+void sim_apply_car_contact( float world_x, float world_y, float world_z,
+							float normal_x, float normal_y, float normal_z,
+							float approach_speed, float impulse_mag, uint32_t other_id );
+void sim_set_draft_factor( float drag_scale, float front_aero_scale );
 
 // Native-test helper (not a wasm export): direct state access.
 const SimStateV1* sim_state( void );

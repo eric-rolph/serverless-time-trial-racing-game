@@ -18,6 +18,11 @@ class_name = "RefereeLedger"
 tag = "v1"
 new_sqlite_classes = ["RefereeLedger"]
 
+# Native Cloudflare Workers AI binding (zero API keys; hard-capped at 8,000/10,000
+# free Neurons/day in RefereeLedger SQLite DO -> strictly $0.00 spend).
+[ai]
+binding = "AI"
+
 [[rules]]
 type = "CompiledWasm"
 globs = ["**/*.wasm"]

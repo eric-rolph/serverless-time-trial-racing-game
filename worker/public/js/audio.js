@@ -510,6 +510,7 @@ export class EngineAudio {
     this._misfireMul = 1;
     this._misfirePopAfter = 0;
     this.setDamageState(0, 0, 0, 0, false);
+    this.updateRivals(null);
   }
 
   /** Created lazily on a user gesture. The session owns suspend/resume. */
@@ -652,6 +653,30 @@ export class EngineAudio {
     this.crowdBus = gain(ctx, 1);
     this.crowdGate = gain(ctx, 1);
     this.crowdBus.connect(ch.crowd).connect(this.crowdGate).connect(this.master);
+
+    // 2-voice spatialized AI rival proximity engine synth (0 gain in Time Trial!).
+    this.rivalVoices = [];
+    for (let rv = 0; rv < 2; rv++) {
+      const oscA = ctx.createOscillator();
+      const oscB = ctx.createOscillator();
+      oscA.type = "sawtooth";
+      oscB.type = "triangle";
+      oscA.frequency.value = 90 + rv * 7;
+      oscB.frequency.value = 180 + rv * 14;
+      const mixB = gain(ctx, 0.45);
+      const bp = filter(ctx, "bandpass", 420, 1.15);
+      const lp = filter(ctx, "lowpass", 1800, 0.7);
+      const vol = gain(ctx, 0);
+      const pan = typeof ctx.createStereoPanner === "function" ? ctx.createStereoPanner() : null;
+      oscA.connect(bp);
+      oscB.connect(mixB).connect(bp);
+      bp.connect(lp).connect(vol);
+      if (pan) vol.connect(pan).connect(ch.exhaust).connect(this.playback);
+      else vol.connect(ch.exhaust).connect(this.playback);
+      oscA.start(t);
+      oscB.start(t);
+      this.rivalVoices.push({ oscA, oscB, bp, lp, vol, pan });
+    }
     const hasWorklet = !!(ctx.audioWorklet && typeof AudioWorkletNode !== "undefined");
     this.tiresFallbackGate = gain(ctx, hasWorklet ? 0 : 1);
     this.tiresFallbackGate.connect(ch.tires);
@@ -1277,6 +1302,33 @@ export class EngineAudio {
       setParam(p, "horn", 0, t, 0.02);
     }
     if (this.crowdLoop) target(this.crowdLoop.level, 0, t, 0.04);
+  }
+
+  /** Spatialized 2-voice proximity engine audio for closest battling AI rivals (0 in Time Trial). */
+  updateRivals(nearest = null, cockpit = 0) {
+    if (!this.ctx || !this.rivalVoices?.length) return;
+    const t = this.ctx.currentTime;
+    const cockAtten = 1 - 0.34 * clamp(finite(cockpit, 0), 0, 1);
+    for (let i = 0; i < this.rivalVoices.length; i++) {
+      const v = this.rivalVoices[i];
+      const r = nearest && i < nearest.length ? nearest[i] : null;
+      if (!r || !Number.isFinite(r.dist) || r.dist > 48) {
+        target(v.vol.gain, 0, t, 0.06);
+        continue;
+      }
+      const distFactor = clamp(1 - r.dist / 48, 0, 1);
+      const prox = distFactor * distFactor;
+      const doppler = clamp(finite(r.doppler, 1), 0.80, 1.24);
+      const rpm = clamp(finite(r.rpm, 3200), 900, 7600);
+      const load = clamp(finite(r.throttle, 0.5), 0.1, 1);
+      const fFund = clamp((rpm / 60) * 2.0 * doppler, 32, 420); // 4-cyl firing fundamental
+      target(v.oscA.frequency, fFund, t, 0.035);
+      target(v.oscB.frequency, fFund * 2.01, t, 0.035);
+      target(v.bp.frequency, clamp(fFund * (2.6 + load * 1.4), 180, 2400), t, 0.04);
+      target(v.lp.frequency, clamp((1100 + 2400 * prox) * cockAtten, 450, 3800), t, 0.05);
+      target(v.vol.gain, prox * (0.042 + 0.058 * load) * cockAtten, t, 0.045);
+      if (v.pan) target(v.pan.pan, clamp(finite(r.pan, 0), -0.92, 0.92), t, 0.04);
+    }
   }
 
   /** Per-frame zero-allocation stadium crowd audio & visual cheer energy update. */

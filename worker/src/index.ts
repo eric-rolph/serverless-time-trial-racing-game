@@ -9,6 +9,14 @@ import SIM_WASM_BYTES from "../assets/sim_wasm.bin";
 import TRACK_BIN from "../assets/track.bin";
 
 import { verifyAndAnalyzeBehavior } from "./behavior";
+import {
+  adaptAIRace,
+  generateAIGrid,
+  getAiSystemStatus,
+  type AIAdaptRequest,
+  type AIGridRequest,
+  type WorkersAIBinding,
+} from "./ai-race";
 import { computeLapFingerprint, findReplayClone } from "./fingerprint";
 import { analyzeTelemetry, type HeuristicContext } from "./heuristics";
 import {
@@ -79,6 +87,8 @@ export interface Env {
   /** When "true" (enabled in production wrangler.toml), hard-rejects unauthenticated
    *  submissions missing a live /api/session token or signed RuntimeBehaviorV1. */
   REQUIRE_SESSION_PROOF?: string;
+  /** Native Cloudflare Workers AI binding (free-tier guarded in RefereeLedger). */
+  AI?: WorkersAIBinding;
 }
 
 export interface RefereeAssets {
@@ -1185,6 +1195,87 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
               "x-leaderboard-root": digest,
             },
           );
+        }
+
+        case "/api/ai/status": {
+          if (request.method !== "GET") return json({ error: "GET only" }, 405);
+          const ledger = createLedgerClient(env.REFEREE_LEDGER);
+          const st = await getAiSystemStatus(env.AI, ledger);
+          return json(st, 200, { "cache-control": "no-store" });
+        }
+
+        case "/api/ai/grid": {
+          if (request.method === "OPTIONS") {
+            return new Response(null, {
+              status: 204,
+              headers: {
+                "access-control-allow-origin": "*",
+                "access-control-allow-methods": "POST, OPTIONS",
+                "access-control-allow-headers": "content-type",
+                ...SECURITY_HEADERS,
+              },
+            });
+          }
+          if (request.method !== "POST") return json({ error: "POST only" }, 405);
+          const cl = Number(request.headers.get("content-length") ?? "0");
+          if (Number.isFinite(cl) && cl > 8192) return json({ error: "payload_too_large" }, 413);
+          const ledger = createLedgerClient(env.REFEREE_LEDGER);
+          const ip = clientIp(request);
+          if (ledger && ip) {
+            const secret = await resolveSessionSecret(env.LEADERBOARD, env.SESSION_SECRET, ledger);
+            const ipHash = await computeIpSubnetHash(secret, ip);
+            const rl = await checkRateLimit(ledger, `rl:ai:ip:${ipHash}`, 20, 60_000);
+            if (!rl.allowed) {
+              return json({ error: "rate_limited" }, 429, { "retry-after": String(Math.ceil(rl.retryAfterMs / 1000)) });
+            }
+          }
+          const rawBody = await request.text();
+          if (rawBody.length > 8192) return json({ error: "payload_too_large" }, 413);
+          let payload: AIGridRequest;
+          try {
+            payload = JSON.parse(rawBody) as AIGridRequest;
+          } catch {
+            return json({ error: "invalid_json" }, 400);
+          }
+          const res = await generateAIGrid(payload ?? {}, { ai: env.AI, kv: env.LEADERBOARD, ledger });
+          return json(res, 200, { "cache-control": "no-store" });
+        }
+
+        case "/api/ai/adapt": {
+          if (request.method === "OPTIONS") {
+            return new Response(null, {
+              status: 204,
+              headers: {
+                "access-control-allow-origin": "*",
+                "access-control-allow-methods": "POST, OPTIONS",
+                "access-control-allow-headers": "content-type",
+                ...SECURITY_HEADERS,
+              },
+            });
+          }
+          if (request.method !== "POST") return json({ error: "POST only" }, 405);
+          const cl = Number(request.headers.get("content-length") ?? "0");
+          if (Number.isFinite(cl) && cl > 8192) return json({ error: "payload_too_large" }, 413);
+          const ledger = createLedgerClient(env.REFEREE_LEDGER);
+          const ip = clientIp(request);
+          if (ledger && ip) {
+            const secret = await resolveSessionSecret(env.LEADERBOARD, env.SESSION_SECRET, ledger);
+            const ipHash = await computeIpSubnetHash(secret, ip);
+            const rl = await checkRateLimit(ledger, `rl:ai:ip:${ipHash}`, 20, 60_000);
+            if (!rl.allowed) {
+              return json({ error: "rate_limited" }, 429, { "retry-after": String(Math.ceil(rl.retryAfterMs / 1000)) });
+            }
+          }
+          const rawBody = await request.text();
+          if (rawBody.length > 8192) return json({ error: "payload_too_large" }, 413);
+          let payload: AIAdaptRequest;
+          try {
+            payload = JSON.parse(rawBody) as AIAdaptRequest;
+          } catch {
+            return json({ error: "invalid_json" }, 400);
+          }
+          const res = await adaptAIRace(payload ?? ({} as AIAdaptRequest), { ai: env.AI, ledger });
+          return json(res, 200, { "cache-control": "no-store" });
         }
 
         case "/api/integrity": {

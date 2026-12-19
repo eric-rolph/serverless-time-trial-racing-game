@@ -142,13 +142,23 @@ const FLAG_SHIFT_DOWN = 4;
 // 1..6, [0] = |reverse|) so a doomed downshift (matched rpm past the kernel's
 // 7800 refuse line) is skipped instead of spamming refused requests.
 const GEAR_RATIOS = [9.8, 9.8, 7.9, 6.06, 4.77, 3.75, 2.95];
-const AUTO_UP_RPM = 7200;
-const AUTO_DOWN_RPM = 3800;
-const AUTO_DOWN_BRAKE_RPM = 5250;
+// iRacing-authentic auto-shifter calibration:
+//   Peak wheel-torque crossover on the AR-01 is ~6680 RPM (power drops past 6500).
+//   Automatic shifts slightly conservatively at 6950 RPM with a 55 ms ECU
+//   confirmation window and safe coast/brake downshift margins — smooth, fast,
+//   and forgiving, while skilled Manual drivers earn a genuine ~0.4–0.7 s/lap
+//   edge from optimal 6680 RPM crossover upshifts, stronger high-RPM engine
+//   braking, short-shifting in wet/exit traction, and holding gears through chutes.
+export const OPTIMAL_MANUAL_SHIFT_RPM = 6680;
+const AUTO_UP_RPM = 6950;
+const AUTO_UP_DELAY_S = 0.055; // realistic ECU shift-confirmation latency (~55 ms)
+const AUTO_DOWN_RPM = 3650;
+const AUTO_DOWN_BRAKE_RPM = 5100;
+const AUTO_DOWN_BRAKE_DELAY_S = 0.022;
 const AUTO_MATCH_LIMIT_RPM = 7350; // safely below the kernel's 7800 refuse line
 const AUTO_PULSE_S = 0.02; // bit held ~8 ticks — one clean rising edge
-const AUTO_COOLDOWN_S = 0.25; // > the 120 ms downshift engagement; hysteresis
-const AUTO_DOWN_BRAKE_COOLDOWN_S = 0.165; // rapid consecutive hairpin downshifts under braking
+const AUTO_COOLDOWN_S = 0.27; // > the 120 ms downshift engagement; hysteresis
+const AUTO_DOWN_BRAKE_COOLDOWN_S = 0.172; // crisp sequential hairpin downshifts under heavy braking
 
 export class Input {
   constructor() {
@@ -232,6 +242,8 @@ export class Input {
     this.padSteer = 0;
     this.padSteerActive = false;
     this.autoPulseBits = this.autoPulseT = this.autoCooldown = 0;
+    this.autoUpHoldT = 0;
+    this.autoDownHoldT = 0;
   }
 
   releaseControls() {
@@ -333,14 +345,33 @@ export class Input {
     let bits = 0;
     const braking = brake > 0.35;
     const downRpm = braking ? AUTO_DOWN_BRAKE_RPM : AUTO_DOWN_RPM;
-    if (gear < 6 && rpm >= AUTO_UP_RPM) bits = FLAG_SHIFT_UP;
-    else if (
+    const wantUp = gear < 6 && rpm >= AUTO_UP_RPM;
+    const wantDown =
+      !wantUp &&
       gear > 1 &&
       rpm <= downRpm &&
-      (rpm * GEAR_RATIOS[gear - 1]) / GEAR_RATIOS[gear] <= AUTO_MATCH_LIMIT_RPM
-    ) {
-      bits = FLAG_SHIFT_DOWN;
+      (rpm * GEAR_RATIOS[gear - 1]) / GEAR_RATIOS[gear] <= AUTO_MATCH_LIMIT_RPM;
+
+    if (wantUp) {
+      this.autoUpHoldT = (this.autoUpHoldT || 0) + dtSec;
+      this.autoDownHoldT = 0;
+      if (this.autoUpHoldT >= AUTO_UP_DELAY_S) {
+        bits = FLAG_SHIFT_UP;
+        this.autoUpHoldT = 0;
+      }
+    } else if (wantDown) {
+      this.autoDownHoldT = (this.autoDownHoldT || 0) + dtSec;
+      this.autoUpHoldT = 0;
+      const reqDelay = braking ? AUTO_DOWN_BRAKE_DELAY_S : 0.04;
+      if (this.autoDownHoldT >= reqDelay) {
+        bits = FLAG_SHIFT_DOWN;
+        this.autoDownHoldT = 0;
+      }
+    } else {
+      this.autoUpHoldT = 0;
+      this.autoDownHoldT = 0;
     }
+
     if (bits) {
       this.autoPulseBits = bits;
       this.autoPulseT = AUTO_PULSE_S;

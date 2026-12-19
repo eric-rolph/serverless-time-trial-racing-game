@@ -1927,3 +1927,167 @@ const SimStateV1* sim_state( void )
 {
 	return &g_sim.state;
 }
+
+// ---------------------------------------------------------------------------
+// ABI 1.7 (additive, AI Race Mode): grid placement, wheel-to-wheel contact,
+// and slipstream/dirty-air scaling. Untouched in Time Trial mode.
+// ---------------------------------------------------------------------------
+
+void sim_set_grid_pose( float x, float y, float z, float yaw )
+{
+	Sim* sim = &g_sim;
+	if ( !sim->world_valid || !sim->track_valid )
+	{
+		return;
+	}
+	if ( !( x >= -1.0e6f && x <= 1.0e6f && y >= -1.0e5f && y <= 1.0e5f && z >= -1.0e6f && z <= 1.0e6f &&
+			yaw >= -1.0e4f && yaw <= 1.0e4f ) )
+	{
+		return;
+	}
+
+	for ( uint32_t i = 0; i < sim->track_prop_count; ++i )
+	{
+		sim->track_props[i].cushion_active = 0;
+	}
+	for ( uint32_t i = 0; i < sim->world_collider_count; ++i )
+	{
+		SimColliderRuntime* c = &sim->world_colliders[i];
+		c->cushion_active = 0;
+		if ( c->broken )
+		{
+			c->broken = 0;
+			if ( c->is_breakable && b3Body_IsValid( c->body ) )
+			{
+				b3Body_Enable( c->body );
+			}
+		}
+	}
+	sim->impact_count = 0u;
+
+	b3Vec3 pos = { x, y, z };
+	vehicle_reset( sim->world, &sim->vehicle, pos, yaw );
+	memset( &sim->state, 0, sizeof( sim->state ) );
+
+	// Locate nearest centerline index across full track so lap progress starts accurate.
+	const Track* t = &sim->track;
+	uint32_t best_i = t->spawn_index;
+	float best_d2 = 1.0e30f;
+	for ( uint32_t i = 0; i < t->sample_count; ++i )
+	{
+		float dx = t->samples[i].pos.x - x;
+		float dz = t->samples[i].pos.z - z;
+		float d2 = dx * dx + dz * dz;
+		if ( d2 < best_d2 )
+		{
+			best_d2 = d2;
+			best_i = i;
+		}
+	}
+	sim->nearest_idx = best_i;
+	sim->lap_start_tick = 0;
+	sim->lap_invalid = 0;
+	sim->lap_time_ticks = 0;
+	sim->last_status = SIM_STATUS_RUNNING;
+
+	sExportState();
+}
+
+void sim_apply_car_contact( float world_x, float world_y, float world_z,
+							float normal_x, float normal_y, float normal_z,
+							float approach_speed, float impulse_mag, uint32_t other_id )
+{
+	Sim* sim = &g_sim;
+	if ( !sim->world_valid || !sim->vehicle.valid )
+	{
+		return;
+	}
+	if ( !( approach_speed >= 0.0f && approach_speed <= 150.0f && impulse_mag >= 0.0f && impulse_mag <= 60000.0f ) )
+	{
+		return;
+	}
+	float nlen = sqrtf( normal_x * normal_x + normal_y * normal_y + normal_z * normal_z );
+	if ( !( nlen > 1.0e-4f ) )
+	{
+		return;
+	}
+	b3Vec3 nrm = { normal_x / nlen, normal_y / nlen, normal_z / nlen };
+	// Keep car-to-car push primarily horizontal so sidepod rubs never launch the chassis airborne.
+	nrm.y = b3ClampFloat( nrm.y, -0.18f, 0.18f );
+	float nlen2 = sqrtf( nrm.x * nrm.x + nrm.y * nrm.y + nrm.z * nrm.z );
+	if ( nlen2 > 1.0e-4f )
+	{
+		nrm.x /= nlen2;
+		nrm.y /= nlen2;
+		nrm.z /= nlen2;
+	}
+
+	b3BodyId chassis = sim->vehicle.chassis;
+	b3Vec3 local_com = b3Body_GetLocalCenter( chassis );
+	b3Vec3 raw_world = { world_x, world_y, world_z };
+	b3Vec3 local = b3Body_GetLocalPoint( chassis, raw_world );
+	local.x = b3ClampFloat( local.x, -0.95f, 0.95f );
+	local.y = b3ClampFloat( local.y, local_com.y - 0.12f, local_com.y + 0.12f );
+	local.z = b3ClampFloat( local.z, -2.20f, 2.20f );
+	b3Vec3 world_hit = b3Body_GetWorldPoint( chassis, local );
+
+	float clamped_j = b3ClampFloat( impulse_mag, 0.0f, 16000.0f );
+	if ( clamped_j > 0.0f )
+	{
+		// Scale lever arm slightly inward on glancing light rubs to prevent unrealistic instant spin-outs
+		// while preserving authentic pit-maneuver yaw on firm rear-quarter hits.
+		b3Vec3 lever_local = local;
+		if ( approach_speed < 4.6f )
+		{
+			lever_local.z *= 0.45f;
+		}
+		b3Vec3 apply_pt = b3Body_GetWorldPoint( chassis, lever_local );
+		b3Vec3 J = b3MulSV( clamped_j, nrm );
+		b3Body_ApplyLinearImpulse( chassis, J, apply_pt, true );
+	}
+
+	// Tuned wheel-to-wheel damage curve:
+	//   < 4.6 m/s (~16.5 km/h closing delta): forgiving light racing rub -> 0 damage, 0 detached parts!
+	//   4.6..10.2 m/s (~16.5..37 km/h): progressive structural denting / aero/mirror damage.
+	//   >= 10.2 m/s (> 37 km/h): full BeamNG-class crash damage & part/wheel detachment.
+	uint32_t dmg_flags = 0u;
+	if ( approach_speed >= 4.6f )
+	{
+		float eff_speed = approach_speed < 10.2f
+			? ( SIM_DAMAGE_THRESHOLD + ( approach_speed - 4.6f ) * 0.78f )
+			: approach_speed;
+		vehicle_apply_impact_ex( &sim->vehicle, eff_speed, local, SIM_COLLIDER_CAR, SIM_MAT_STEEL, &dmg_flags );
+	}
+
+	if ( sim->impact_count < SIM_MAX_IMPACTS )
+	{
+		SimImpactEvent* dst = &sim->impacts[sim->impact_count++];
+		dst->world_pos[0] = world_hit.x;
+		dst->world_pos[1] = world_hit.y;
+		dst->world_pos[2] = world_hit.z;
+		dst->local_pos[0] = local.x;
+		dst->local_pos[1] = local.y;
+		dst->local_pos[2] = local.z;
+		dst->world_normal[0] = nrm.x;
+		dst->world_normal[1] = nrm.y;
+		dst->world_normal[2] = nrm.z;
+		dst->approach_speed = approach_speed;
+		dst->impulse = clamped_j;
+		dst->collider_id = 0x40000000u | ( other_id & 0x0FFFFFFFu );
+		dst->collider_kind = SIM_COLLIDER_CAR;
+		dst->material = SIM_MAT_STEEL;
+		dst->flags = dmg_flags;
+	}
+}
+
+void sim_set_draft_factor( float drag_scale, float front_aero_scale )
+{
+	Sim* sim = &g_sim;
+	if ( !sim->world_valid )
+	{
+		return;
+	}
+	sim->vehicle.draft_drag_scale = ( drag_scale >= 0.80f && drag_scale <= 1.0f ) ? drag_scale : 1.0f;
+	sim->vehicle.draft_front_aero_scale =
+		( front_aero_scale >= 0.82f && front_aero_scale <= 1.0f ) ? front_aero_scale : 1.0f;
+}
