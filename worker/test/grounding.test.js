@@ -5,6 +5,12 @@ import * as THREE from "../public/vendor/three.module.js";
 import { parseTrack, buildTrackMeshes } from "../public/js/track.js";
 import { buildAmbience } from "../public/js/ambience.js";
 import { RaceEffects } from "../public/js/effects.js";
+import {
+  DestructionManager,
+  COLLIDER_KIND,
+  COLLIDER_MATERIAL,
+  DETACHABLE_PARTS,
+} from "../public/js/destruction.js";
 
 function makeCanvasStub() {
   const base = {
@@ -1024,6 +1030,644 @@ describe("Dynamic circuit VFX, shader uniform & prewarm contracts", () => {
     expect(nearShader.uniforms.uCarPos.value.toArray()).toEqual([-12.0, 0.5, 33.25]);
     expect(nearShader.uniforms.uCarPos.value.toArray().every(Number.isFinite)).toBe(true);
 
+    expect(needsUpdateWrites).toBe(0);
+  });
+});
+
+describe("Full-world trackside colliders, destructible world, 6-DOF debris & damage VFX", () => {
+  it("exports bounded worldColliders covering every trackside structure, destructibleWorld API & sampleGroundHeight across all circuits", () => {
+    for (const [name, relPath] of CIRCUITS) {
+      const track = loadTrack(relPath);
+      const ambGroup = buildAmbience(track);
+
+      const colliders = ambGroup.userData.worldColliders;
+      expect(Array.isArray(colliders)).toBe(true);
+      expect(colliders.length).toBeGreaterThan(80);
+      expect(colliders.length).toBeLessThanOrEqual(4096);
+
+      const byKind = new Map();
+      const seenIds = new Set();
+      for (const c of colliders) {
+        expect(Number.isInteger(c.id) && c.id > 0 && c.id < 0x80000000).toBe(true);
+        expect(seenIds.has(c.id)).toBe(false);
+        seenIds.add(c.id);
+        expect(c.kind).toBeGreaterThanOrEqual(0);
+        expect(c.kind).toBeLessThanOrEqual(8);
+        expect(c.material).toBeGreaterThanOrEqual(0);
+        expect(c.material).toBeLessThanOrEqual(6);
+        expect(Number.isFinite(c.yaw)).toBe(true);
+        for (let a = 0; a < 3; a++) {
+          expect(Number.isFinite(c.pos[a])).toBe(true);
+          expect(Number.isFinite(c.half[a])).toBe(true);
+          expect(c.half[a]).toBeGreaterThanOrEqual(0.05);
+          expect(c.half[a]).toBeLessThan(120);
+        }
+        byKind.set(c.kind, (byKind.get(c.kind) ?? 0) + 1);
+      }
+
+      // Must include concrete structures (grandstands, pit complex, gantry legs), floodlights,
+      // breakable marshal/flag posts, foam brake boards, apex bollards, trees & straight guardrails
+      expect(byKind.get(COLLIDER_KIND.CONCRETE_WALL)).toBeGreaterThanOrEqual(4);
+      expect(byKind.get(COLLIDER_KIND.FLOODLIGHT_MAST)).toBeGreaterThanOrEqual(8);
+      expect(byKind.get(COLLIDER_KIND.BREAKABLE_POST)).toBeGreaterThanOrEqual(4);
+      expect(byKind.get(COLLIDER_KIND.FOAM_BOARD)).toBeGreaterThanOrEqual(6);
+      expect(byKind.get(COLLIDER_KIND.FLEX_BOLLARD)).toBeGreaterThanOrEqual(1);
+      expect(byKind.get(COLLIDER_KIND.ARMCO_RAIL)).toBeGreaterThanOrEqual(4);
+      expect(byKind.get(COLLIDER_KIND.TREE_TRUNK)).toBeGreaterThanOrEqual(20);
+      if (name === "gp") {
+        expect(byKind.get(COLLIDER_KIND.BOULDER)).toBeGreaterThanOrEqual(15);
+      }
+
+      // sampleGroundHeight must return finite terrain elevations along centerline & handle NaN cleanly
+      const sampleH = ambGroup.userData.sampleGroundHeight;
+      expect(typeof sampleH).toBe("function");
+      for (let i = 0; i < track.S; i += Math.max(1, Math.floor(track.S / 12))) {
+        const c = track.center[i];
+        const gy = sampleH(c[0], c[2]);
+        expect(Number.isFinite(gy)).toBe(true);
+        expect(Math.abs(gy - c[1])).toBeLessThan(1.5);
+      }
+      expect(Number.isFinite(sampleH(NaN, Infinity))).toBe(true);
+
+      // destructibleWorld API contract
+      const dw = ambGroup.userData.destructibleWorld;
+      expect(typeof dw?.deformArmco).toBe("function");
+      expect(typeof dw?.hitTireStack).toBe("function");
+      expect(typeof dw?.breakObject).toBe("function");
+      expect(typeof dw?.resetDestructibles).toBe("function");
+    }
+  });
+
+  it("deforms Armco, ejects/compresses tire stacks, breaks boards/bollards/posts/floodlights & restores 100% cleanly with zero material.needsUpdate", () => {
+    const track = loadTrack("../../assets/tracks/week-902651/track.bin");
+    const ambGroup = buildAmbience(track);
+    const colliders = ambGroup.userData.worldColliders;
+    const dw = ambGroup.userData.destructibleWorld;
+
+    // Guard zero material.needsUpdate writes across the entire ambience scene graph
+    const mats = new Set();
+    ambGroup.traverse((o) => {
+      if (!o.isMesh || !o.material) return;
+      for (const m of (Array.isArray(o.material) ? o.material : [o.material])) mats.add(m);
+    });
+    let matNeedsUpdateWrites = 0;
+    for (const m of mats) {
+      let val = false;
+      Object.defineProperty(m, "needsUpdate", {
+        configurable: true,
+        get: () => val,
+        set: (v) => { matNeedsUpdateWrites++; val = Boolean(v); },
+      });
+    }
+
+    // 1. Armco deformation & exact bitwise reset
+    const armcoMesh = ambGroup.getObjectByName("Armco");
+    expect(armcoMesh).toBeTruthy();
+    const origArmcoPos = Float32Array.from(armcoMesh.geometry.attributes.position.array);
+    const origArmcoNorm = Float32Array.from(armcoMesh.geometry.attributes.normal.array);
+    const armcoProp = track.props.find((p) => p.type === 1);
+    expect(armcoProp).toBeTruthy();
+    const dented = dw.deformArmco(armcoProp.pos, [0, 0, 1], 1.2);
+    expect(dented).toBe(true);
+    let movedVerts = 0;
+    const afterArmcoPos = armcoMesh.geometry.attributes.position.array;
+    for (let i = 0; i < origArmcoPos.length; i += 3) {
+      if (Math.hypot(afterArmcoPos[i] - origArmcoPos[i], afterArmcoPos[i + 1] - origArmcoPos[i + 1], afterArmcoPos[i + 2] - origArmcoPos[i + 2]) > 1e-4) {
+        movedVerts++;
+      }
+    }
+    expect(movedVerts).toBeGreaterThan(6);
+
+    // 2. Tire stack hit -> ejects 2..5 upper tires & compresses lower tires
+    const tirePropIdx = track.props.findIndex((p) => p.type === 0);
+    expect(tirePropIdx).toBeGreaterThanOrEqual(0);
+    const tireProp = track.props[tirePropIdx];
+    const ejectedTires = dw.hitTireStack(tirePropIdx, tireProp.pos, [1, 0, 0], 1.1);
+    expect(ejectedTires.length).toBeGreaterThanOrEqual(2);
+    expect(ejectedTires.length).toBeLessThanOrEqual(5);
+    for (const t of ejectedTires) {
+      expect(t.pos.every(Number.isFinite)).toBe(true);
+      expect(Number.isFinite(t.color)).toBe(true);
+    }
+
+    // 3. Foam board break -> hides both support matrix & sign face vertices
+    const boardCol = colliders.find((c) => c.kind === COLLIDER_KIND.FOAM_BOARD);
+    expect(boardCol).toBeTruthy();
+    const signSupports = ambGroup.getObjectByName("Circuit marker supports");
+    const signsMesh = ambGroup.getObjectByName("Circuit signs");
+    const origSupportArr = Float32Array.from(signSupports.instanceMatrix.array);
+    const origSignVerts = Float32Array.from(signsMesh.geometry.attributes.position.array);
+    const brokenBoard = dw.breakObject(boardCol.id, boardCol.pos, [20, 0, 0]);
+    expect(brokenBoard?.type).toBe("foam_board");
+    expect(dw.breakObject(boardCol.id, boardCol.pos, [20, 0, 0])).toBeNull(); // idempotent
+
+    // 4. Apex bollard, marshal post & floodlight mast breaks
+    const bollardCol = colliders.find((c) => c.kind === COLLIDER_KIND.FLEX_BOLLARD);
+    const postCol = colliders.find((c) => c.kind === COLLIDER_KIND.BREAKABLE_POST);
+    const floodCol = colliders.find((c) => c.kind === COLLIDER_KIND.FLOODLIGHT_MAST);
+    expect(dw.breakObject(bollardCol.id, bollardCol.pos, [15, 0, 5])?.type).toBe("flex_bollard");
+    expect(dw.breakObject(postCol.id, postCol.pos, [22, 0, 0])).toBeTruthy();
+    expect(dw.breakObject(floodCol.id, floodCol.pos, [35, 0, 0])?.type).toBe("floodlight");
+
+    // 5. Instant resetDestructibles restores 100% of pristine geometry & matrices!
+    dw.resetDestructibles();
+    for (let i = 0; i < origArmcoPos.length; i++) {
+      expect(armcoMesh.geometry.attributes.position.array[i]).toBe(origArmcoPos[i]);
+    }
+    for (let i = 0; i < origArmcoNorm.length; i++) {
+      expect(armcoMesh.geometry.attributes.normal.array[i]).toBe(origArmcoNorm[i]);
+    }
+    for (let i = 0; i < origSupportArr.length; i++) {
+      expect(signSupports.instanceMatrix.array[i]).toBe(origSupportArr[i]);
+    }
+    for (let i = 0; i < origSignVerts.length; i++) {
+      expect(signsMesh.geometry.attributes.position.array[i]).toBe(origSignVerts[i]);
+    }
+    expect(matNeedsUpdateWrites).toBe(0);
+  });
+
+  it("runs DestructionManager 6-DOF part/wheel detachment, world debris bounces, material VFX & clean full reset with zero material.needsUpdate", () => {
+    const track = loadTrack("../../assets/tracks/week-902651/track.bin");
+    const scene = new THREE.Scene();
+    const ambGroup = buildAmbience(track);
+    scene.add(ambGroup);
+    const fx = new RaceEffects(scene);
+
+    // Mock car with detachable part groups, mirror hook, and 4 wheel meshes
+    const car = new THREE.Group();
+    const c0 = track.center[0];
+    car.position.set(c0[0], c0[1] + 0.55, c0[2]);
+    scene.add(car);
+
+    const detachableParts = {};
+    const partOrigState = new Map();
+    for (const partName of DETACHABLE_PARTS.slice(0, 10)) {
+      const g = new THREE.Group();
+      g.name = partName;
+      const m = new THREE.Mesh(
+        new THREE.BoxGeometry(0.4, 0.2, 0.4),
+        new THREE.MeshStandardMaterial({ color: 0xed3b31 }),
+      );
+      g.add(m);
+      g.position.set(0.1, 0.2, 0.3);
+      car.add(g);
+      detachableParts[partName] = { group: g, pivot: new THREE.Vector3(0.2, 0.3, 0.5) };
+      partOrigState.set(partName, { parent: car, pos: g.position.clone(), quat: g.quaternion.clone() });
+    }
+    const brokenMirrors = { L: false, R: false };
+    car.userData.detachableParts = detachableParts;
+    car.userData.setMirrorBroken = (side, broken) => { brokenMirrors[side] = Boolean(broken); };
+
+    const wheelMeshes = Array.from({ length: 4 }, (_, w) => {
+      const wg = new THREE.Group();
+      wg.position.set(c0[0] + (w % 2 ? 0.84 : -0.84), c0[1] + 0.33, c0[2] + (w < 2 ? 1.3 : -1.3));
+      scene.add(wg);
+      return wg;
+    });
+
+    const detachedInCrumple = [];
+    const mockCrumple = { detachPart: (name) => detachedInCrumple.push(name) };
+    const dm = new DestructionManager(scene, car, wheelMeshes, ambGroup, track, fx);
+
+    // Guard zero material.needsUpdate mutations across DestructionManager + RaceEffects
+    const allMats = new Set();
+    dm.root.traverse((o) => {
+      if (!o.isMesh || !o.material) return;
+      for (const m of (Array.isArray(o.material) ? o.material : [o.material])) allMats.add(m);
+    });
+    for (const m of [fx._smokeMesh.material, fx._sparkMesh.material, fx._pebbleMesh.material]) allMats.add(m);
+    let matNeedsUpdateWrites = 0;
+    for (const m of allMats) {
+      let val = false;
+      Object.defineProperty(m, "needsUpdate", {
+        configurable: true,
+        get: () => val,
+        set: (v) => { matNeedsUpdateWrites++; val = Boolean(v); },
+      });
+    }
+
+    // Verify prewarm arm & reset cycle
+    dm.setPrewarm(true, [c0[0], c0[1] + 1.0, c0[2]]);
+    expect(dm._shardPool.mesh.visible).toBe(true);
+    expect(dm._shardPool.mesh.count).toBe(1);
+    dm.setPrewarm(false);
+    expect(dm._shardPool.mesh.visible).toBe(false);
+    expect(dm._shardPool.mesh.count).toBe(0);
+
+    // Detach front_wing_L (bit 0), rear_wing (bit 3), mirror_L (bit 6), wheel_0 (bit 10), wheel_2 (bit 12)
+    const audioEvents = { detach: [], bounce: 0, impact: 0 };
+    const audioCb = {
+      onPartDetach: (n) => audioEvents.detach.push(n),
+      onBounce: () => { audioEvents.bounce++; },
+      onImpact: () => { audioEvents.impact++; },
+    };
+    const partMask = (1 << 0) | (1 << 3) | (1 << 6) | (1 << 10) | (1 << 12);
+    dm.syncCarParts(partMask, car.position, car.quaternion, [18, 0.5, 22], [0.4, 1.2, -0.3], wheelMeshes, mockCrumple, audioCb);
+
+    expect(detachedInCrumple).toEqual(["front_wing_L", "rear_wing", "mirror_L"]);
+    expect(brokenMirrors.L).toBe(true);
+    expect(brokenMirrors.R).toBe(false);
+    expect(wheelMeshes[0].visible).toBe(false);
+    expect(wheelMeshes[1].visible).toBe(true);
+    expect(wheelMeshes[2].visible).toBe(false);
+    expect(wheelMeshes[3].visible).toBe(true);
+    expect(detachableParts.front_wing_L.group.parent).toBe(dm._carParts[0].wrapper);
+    expect(audioEvents.detach).toEqual(["front_wing_L", "rear_wing", "mirror_L", "wheel_0", "wheel_2"]);
+
+    // Fire world impacts: tire stack, Armco, brake board, apex bollard, marshal post, tree trunk
+    const colliders = ambGroup.userData.worldColliders;
+    const tirePropIdx = track.props.findIndex((p) => p.type === 0);
+    const armcoPropIdx = track.props.findIndex((p) => p.type === 1);
+    const boardCol = colliders.find((c) => c.kind === COLLIDER_KIND.FOAM_BOARD);
+    const bollardCol = colliders.find((c) => c.kind === COLLIDER_KIND.FLEX_BOLLARD);
+    const postCol = colliders.find((c) => c.kind === COLLIDER_KIND.BREAKABLE_POST);
+    const treeCol = colliders.find((c) => c.kind === COLLIDER_KIND.TREE_TRUNK);
+
+    dm.handleImpact({ colliderId: (0x80000000 | tirePropIdx) >>> 0, kind: COLLIDER_KIND.TIRE_STACK, pos: track.props[tirePropIdx].pos, normal: [1, 0, 0], speed: 24 }, car.position, car.quaternion, [24, 0, 0], [0, 0, 0], audioCb);
+    dm.handleImpact({ colliderId: (0x80000000 | armcoPropIdx) >>> 0, kind: COLLIDER_KIND.ARMCO_RAIL, pos: track.props[armcoPropIdx].pos, normal: [0, 0, 1], speed: 26 }, car.position, car.quaternion, [0, 0, -26], [0, 0, 0], audioCb);
+    dm.handleImpact({ colliderId: boardCol.id, kind: COLLIDER_KIND.FOAM_BOARD, pos: boardCol.pos, normal: [0, 0, 1], speed: 20, broken: true }, car.position, car.quaternion, [20, 0, 0], [0, 0, 0], audioCb);
+    dm.handleImpact({ colliderId: bollardCol.id, kind: COLLIDER_KIND.FLEX_BOLLARD, pos: bollardCol.pos, normal: [1, 0, 0], speed: 18, broken: true }, car.position, car.quaternion, [18, 0, 0], [0, 0, 0], audioCb);
+    dm.handleImpact({ colliderId: postCol.id, kind: COLLIDER_KIND.BREAKABLE_POST, pos: postCol.pos, normal: [1, 0, 0], speed: 22, broken: true }, car.position, car.quaternion, [22, 0, 0], [0, 0, 0], audioCb);
+    dm.handleImpact({ colliderId: treeCol.id, kind: COLLIDER_KIND.TREE_TRUNK, pos: treeCol.pos, normal: [1, 0, 0], speed: 25 }, car.position, car.quaternion, [25, 0, 0], [0, 0, 0], audioCb);
+
+    expect(audioEvents.impact).toBe(6);
+    expect(dm.activeCount).toBeGreaterThan(30);
+
+    // Step 6-DOF tumbling physics for 2.5 seconds (150 frames @ 60 Hz)
+    for (let f = 0; f < 150; f++) {
+      dm.update(1 / 60, audioCb);
+    }
+    expect(audioEvents.bounce).toBeGreaterThan(0);
+    expect(dm._tirePool.mesh.count).toBeGreaterThanOrEqual(2);
+    expect(dm._foamPool.mesh.count).toBe(14);
+    expect(dm._bollardPool.mesh.count).toBe(1);
+    expect(dm._postPool.mesh.count).toBe(1);
+    expect(dm._shardPool.mesh.count).toBeGreaterThan(20);
+
+    // Every detached part & wheel pose must stay strictly finite above ground
+    for (const slot of dm._carParts) {
+      if (!slot.body.active) continue;
+      expect(slot.wrapper.position.toArray().every(Number.isFinite)).toBe(true);
+      expect(slot.wrapper.quaternion.toArray().every(Number.isFinite)).toBe(true);
+    }
+    for (const dw of dm._detachedWheels) {
+      if (!dw.body.active) continue;
+      expect(dw.mesh.position.toArray().every(Number.isFinite)).toBe(true);
+      expect(dw.mesh.quaternion.toArray().every(Number.isFinite)).toBe(true);
+    }
+
+    // Exercise RaceEffects material impacts (all 7 materials) + continuous radiator steam, engine smoke & tarmac scrape sparks
+    for (let mat = 0; mat <= 6; mat++) {
+      fx.emitMaterialImpact([c0[0], c0[1] + 0.5, c0[2]], [0, 1, 0], 1.1, mat);
+    }
+    for (let step = 0; step < 12; step++) {
+      fx.updateDamagePlumes(1 / 60, car.position, car.quaternion, [28, 0, 10], {
+        radiatorDmg: 0.85,
+        engineDmg: 0.90,
+        scrapeIntensity: 1.0,
+        scrapeWorldPos: [c0[0], c0[1] + 0.05, c0[2]],
+      });
+    }
+    const cam = new THREE.PerspectiveCamera(60, 1.6, 0.1, 1000);
+    cam.position.set(c0[0], c0[1] + 3, c0[2] - 6);
+    const dummyState = {
+      tick: 10,
+      speed: 28,
+      linVel: [28, 0, 10],
+      wheels: Array.from({ length: 4 }, () => ({ pos: [c0[0], c0[1] + 0.33, c0[2]], compression: 0.05, slipAngle: 0, slipRatio: 0 })),
+    };
+    fx.update({ state: dummyState, carGroup: car, wheelMeshes, camera: cam, dtSec: 1 / 60 });
+    expect(fx._smokeMesh.count).toBeGreaterThan(10);
+    expect(fx._sparkMesh.count).toBeGreaterThan(10);
+    expect(fx._pebbleMesh.count).toBeGreaterThan(10);
+
+    // Full reset restores 100% of detached car parts, wheel visibility, debris pools & VFX!
+    dm.reset();
+    fx.reset();
+
+    expect(dm.activeCount).toBe(0);
+    expect(brokenMirrors.L).toBe(false);
+    expect(brokenMirrors.R).toBe(false);
+    for (let w = 0; w < 4; w++) {
+      expect(wheelMeshes[w].visible).toBe(true);
+      expect(dm._detachedWheels[w].mesh.visible).toBe(false);
+    }
+    for (const partName of DETACHABLE_PARTS.slice(0, 10)) {
+      const g = detachableParts[partName].group;
+      const orig = partOrigState.get(partName);
+      expect(g.parent).toBe(orig.parent);
+      expect(g.position.distanceTo(orig.pos)).toBeLessThan(1e-6);
+      expect(g.quaternion.angleTo(orig.quat)).toBeLessThan(1e-6);
+    }
+    for (const pool of dm._allPools) {
+      expect(pool.mesh.count).toBe(0);
+      expect(pool.mesh.visible).toBe(false);
+    }
+    expect(fx._smokeMesh.count).toBe(0);
+    expect(fx._sparkMesh.count).toBe(0);
+    expect(fx._pebbleMesh.count).toBe(0);
+    expect(matNeedsUpdateWrites).toBe(0);
+  });
+
+  it("registers Moab canyon talus + distant mesas, pit engineer stands & full pitL+1.6 wall, gantry/grandstand plinths, v1 tire walls, dynamic tree budget & grass car-flatten shader", () => {
+    // 1. Moab gp: must register canyon talus boulders AND mesas beyond 64 m within <= 4096 slots
+    const gpTrack = loadTrack("../../assets/tracks/gp/track.bin");
+    const gpAmb = buildAmbience(gpTrack);
+    const gpColliders = gpAmb.userData.worldColliders;
+    expect(gpColliders.length).toBeLessThanOrEqual(4096);
+
+    const m4 = new THREE.Matrix4(), p = new THREE.Vector3(), q = new THREE.Quaternion(), s = new THREE.Vector3();
+    let visualTalusCount = 0;
+    let visualMesaCount = 0;
+    const allTalusPts = [];
+    const allFarMesaPts = [];
+    const nearOutcropPts = [];
+    const distToTrack = (tx, tz) => {
+      let best = Infinity;
+      for (let i = 0; i < gpTrack.S; i += 2) {
+        const c = gpTrack.center[i];
+        const d = Math.hypot(tx - c[0], tz - c[2]);
+        if (d < best) best = d;
+      }
+      return best;
+    };
+    gpAmb.traverse((obj) => {
+      if (!obj.isInstancedMesh) return;
+      if (obj.name === "Canyon talus") {
+        visualTalusCount += obj.count;
+        for (let i = 0; i < obj.count; i++) {
+          obj.getMatrixAt(i, m4);
+          m4.decompose(p, q, s);
+          allTalusPts.push([p.x, p.z]);
+        }
+      } else if (obj.name === "Desert sandstone outcrops") {
+        for (let i = 0; i < obj.count; i++) {
+          obj.getMatrixAt(i, m4);
+          m4.decompose(p, q, s);
+          if (distToTrack(p.x, p.z) <= 40.0) nearOutcropPts.push([p.x, p.z]);
+        }
+      } else if (obj.name === "Canyon mesas") {
+        visualMesaCount += obj.count;
+        for (let i = 0; i < obj.count; i++) {
+          obj.getMatrixAt(i, m4);
+          m4.decompose(p, q, s);
+          if (distToTrack(p.x, p.z) > 64.0) allFarMesaPts.push([p.x, p.z]);
+        }
+      }
+    });
+    const gpBoulders = gpColliders.filter((c) => c.kind === COLLIDER_KIND.BOULDER);
+    expect(visualTalusCount).toBeGreaterThanOrEqual(60);
+    expect(visualMesaCount).toBeGreaterThanOrEqual(30);
+    expect(allFarMesaPts.length).toBeGreaterThan(20);
+    expect(gpBoulders.length).toBeGreaterThanOrEqual(visualTalusCount + visualMesaCount + nearOutcropPts.length);
+    // 100% of canyon talus boulders AND 100% of far mesas (> 64 m) must have matching boulder colliders!
+    for (const [tx, tz] of allTalusPts) {
+      const matched = gpBoulders.some((c) => Math.hypot(c.pos[0] - tx, c.pos[2] - tz) < 0.25);
+      expect(matched).toBe(true);
+    }
+    for (const [mx, mz] of allFarMesaPts) {
+      const matched = gpBoulders.some((c) => Math.hypot(c.pos[0] - mx, c.pos[2] - mz) < 0.25);
+      expect(matched).toBe(true);
+    }
+
+    // 2. Pit lane: two solid CK_CONCRETE/CM_STEEL engineer stands (half=[2.40, 1.28, 0.88])
+    //    AND widened pit retaining wall covering full pitL + 1.6 m, plus gantry plinth to y = -2.475
+    const wkTrack = loadTrack("../../assets/tracks/week-902651/track.bin");
+    const wkAmb = buildAmbience(wkTrack);
+    const wkColliders = wkAmb.userData.worldColliders;
+    expect(wkColliders.length).toBeLessThanOrEqual(4096);
+
+    const engStands = wkColliders.filter(
+      (c) => c.kind === COLLIDER_KIND.CONCRETE_WALL
+        && c.material === COLLIDER_MATERIAL.STEEL
+        && Math.abs(c.half[0] - 2.40) < 1e-3
+        && Math.abs(c.half[1] - 1.28) < 1e-3
+        && Math.abs(c.half[2] - 0.88) < 1e-3,
+    );
+    expect(engStands.length).toBe(2);
+
+    const pitWall = wkColliders.find(
+      (c) => c.kind === COLLIDER_KIND.CONCRETE_WALL
+        && c.material === COLLIDER_MATERIAL.CONCRETE
+        && Math.abs(c.half[1] - 0.65) < 1e-3
+        && Math.abs(c.half[2] - 0.28) < 1e-3,
+    );
+    expect(pitWall).toBeTruthy();
+    const pitGarage = wkColliders.find(
+      (c) => c.kind === COLLIDER_KIND.CONCRETE_WALL
+        && c.material === COLLIDER_MATERIAL.CONCRETE
+        && Math.abs(c.half[2] - 6.25) < 1e-3,
+    );
+    expect(pitGarage).toBeTruthy();
+    // pitGarage.half[0] is pitL * 0.5 + 0.35; pitWall.half[0] must be (pitL + 1.6) * 0.5 = pitL * 0.5 + 0.80
+    expect(pitWall.half[0] - (pitGarage.half[0] - 0.35)).toBeCloseTo(0.80, 3);
+
+    // Start-gantry column colliders must cover concrete plinth skirt down to local y = -2.475
+    const gantryCols = wkColliders.filter(
+      (c) => c.kind === COLLIDER_KIND.CONCRETE_WALL
+        && Math.abs(c.half[0] - 0.68) < 1e-3
+        && Math.abs(c.half[2] - 0.70) < 1e-3,
+    );
+    expect(gantryCols.length).toBe(2);
+    for (const gc of gantryCols) {
+      expect(gc.half[1]).toBeCloseTo(4.8375, 4);
+      expect(gc.pos[1] - gc.half[1]).toBeLessThanOrEqual(wkTrack.center[0][1] - 2.45);
+    }
+
+    // Grandstand frontC (halfZ=0.19) & standC must NOT overlap along Z and must cover plinth skirts below ground
+    const standFronts = wkColliders.filter(
+      (c) => c.kind === COLLIDER_KIND.CONCRETE_WALL
+        && c.material === COLLIDER_MATERIAL.CONCRETE
+        && Math.abs(c.half[2] - 0.19) < 1e-3,
+    );
+    expect(standFronts.length).toBeGreaterThanOrEqual(1);
+    for (const sf of standFronts) {
+      expect(sf.half[1]).toBeGreaterThanOrEqual(2.5);
+    }
+
+    // 3. Dynamic tree budget (no 2200 hard cap on dense Eifel club circuit; stays <= 3900 <= 4096)
+    const clubTrack = loadTrack("../../assets/tracks/club/track.bin");
+    const clubAmb = buildAmbience(clubTrack);
+    const clubColliders = clubAmb.userData.worldColliders;
+    const clubTrees = clubColliders.filter((c) => c.kind === COLLIDER_KIND.TREE_TRUNK);
+    expect(clubColliders.length).toBeLessThanOrEqual(4096);
+    expect(clubTrees.length).toBeGreaterThan(2200);
+
+    // 4. TRK1 v1 fallback tire walls (track with props stripped) must register CK_TIRE/CM_RUBBER colliders
+    const v1Track = { ...wkTrack, props: [] };
+    const v1Amb = buildAmbience(v1Track);
+    const v1Tires = v1Amb.userData.worldColliders.filter((c) => c.kind === COLLIDER_KIND.TIRE_STACK);
+    expect(v1Tires.length).toBeGreaterThan(10);
+    for (const tc of v1Tires) {
+      expect(tc.material).toBe(COLLIDER_MATERIAL.RUBBER);
+      expect(tc.half).toEqual([0.60, 0.56, 0.60]);
+      expect(tc.deformMax).toBeCloseTo(0.35, 4);
+    }
+
+    // 5. Grass verge shader exposes uCarPos flattening with ascending smoothstep bounds & zero material.needsUpdate
+    let grassMesh = null;
+    wkAmb.traverse((o) => { if (!grassMesh && o.isMesh && o.name === "Grass verge") grassMesh = o; });
+    expect(grassMesh).toBeTruthy();
+    const grassShader = {
+      vertexShader: THREE.ShaderLib.lambert.vertexShader,
+      fragmentShader: THREE.ShaderLib.lambert.fragmentShader,
+      uniforms: {},
+    };
+    grassMesh.material.onBeforeCompile(grassShader);
+    expect(grassShader.uniforms.uCarPos).toBeDefined();
+    expect(grassShader.vertexShader).toContain("uCarPos");
+    expect(grassShader.vertexShader).toContain("carCrush");
+    const smoothRe = /smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g;
+    for (const m of grassShader.vertexShader.matchAll(smoothRe)) {
+      expect(Number(m[1])).toBeLessThan(Number(m[2]));
+    }
+  });
+
+  it("enforces dark rubber loose tires, textured EPS foam chunks, material-accurate shards, lay-flat settling & directional sidepod radiator steam with zero material.needsUpdate", () => {
+    const track = loadTrack("../../assets/tracks/week-902651/track.bin");
+    const scene = new THREE.Scene();
+    const ambGroup = buildAmbience(track);
+    scene.add(ambGroup);
+    const fx = new RaceEffects(scene);
+    const car = new THREE.Group();
+    const c0 = track.center[0];
+    car.position.set(c0[0], c0[1] + 0.55, c0[2]);
+    scene.add(car);
+    const dm = new DestructionManager(scene, car, [], ambGroup, track, fx);
+
+    // Guard zero material.needsUpdate mutations across DestructionManager + RaceEffects
+    const mats = new Set([
+      dm._tirePool.mesh.material,
+      dm._foamPool.mesh.material,
+      dm._shardPool.mesh.material,
+      fx._smokeMesh.material,
+      fx._sparkMesh.material,
+      fx._pebbleMesh.material,
+    ]);
+    let needsUpdateWrites = 0;
+    for (const m of mats) {
+      let val = false;
+      Object.defineProperty(m, "needsUpdate", {
+        configurable: true,
+        get: () => val,
+        set: (v) => { needsUpdateWrites++; val = Boolean(v); },
+      });
+    }
+
+    // 1. Loose tire material must be dark vulcanized rubber (r < 0.25) and clamp ejected tint multipliers
+    const looseTireMat = dm._tirePool.mesh.material;
+    expect(looseTireMat.color.r).toBeLessThan(0.25);
+    expect(looseTireMat.roughness).toBeCloseTo(0.90, 4);
+    dm._spawnLooseTire({ pos: [c0[0], c0[1] + 1.0, c0[2]], color: 0xffffff, radius: 0.42, height: 0.34 }, new THREE.Vector3(1, 0, 0), 1.0);
+    const spawnedTire = dm._tirePool.items[0];
+    expect((spawnedTire.hex >> 16) & 0xff).toBeLessThanOrEqual(0xd0);
+    expect((spawnedTire.hex >> 16) & 0xff).toBeGreaterThanOrEqual(0x8c);
+
+    // 2. Foam material has cached 128x128 procedural EPS polystyrene DataTexture
+    const foamMat = dm._foamPool.mesh.material;
+    expect(foamMat.map?.isDataTexture).toBe(true);
+    expect(foamMat.map.image.width).toBe(128);
+    expect(foamMat.map.image.height).toBe(128);
+
+    // 3. FOAM & PLASTIC impacts emit compact small chips (4..6) with ZERO bright cyan (0x28c8dc)
+    dm.reset();
+    const colliders = ambGroup.userData.worldColliders;
+    const boardCol = colliders.find((c) => c.kind === COLLIDER_KIND.FOAM_BOARD);
+    const bollardCol = colliders.find((c) => c.kind === COLLIDER_KIND.FLEX_BOLLARD);
+    for (let k = 0; k < 10; k++) {
+      dm.handleImpact({ colliderId: 0, kind: COLLIDER_KIND.FOAM_BOARD, material: COLLIDER_MATERIAL.FOAM, pos: boardCol.pos, normal: [0, 0, 1], speed: 20 }, car.position, car.quaternion, [20, 0, 0], [0, 0, 0]);
+      dm.handleImpact({ colliderId: 0, kind: COLLIDER_KIND.FLEX_BOLLARD, material: COLLIDER_MATERIAL.PLASTIC, pos: bollardCol.pos, normal: [1, 0, 0], speed: 18 }, car.position, car.quaternion, [18, 0, 0], [0, 0, 0]);
+    }
+    const activeSoftShards = dm._shardPool.items.filter((it) => it.active);
+    expect(activeSoftShards.length).toBeGreaterThanOrEqual(80);
+    expect(activeSoftShards.length).toBeLessThanOrEqual(120);
+    for (const sh of activeSoftShards) {
+      expect(sh.hex).not.toBe(0x28c8dc);
+      expect(sh.scale.y).toBeLessThanOrEqual(0.49);
+    }
+
+    // 4. Flat shards & foam chunks settle flat (Math.abs(localY.y) > 0.85) after stepping to sleep
+    dm.reset();
+    const shard = dm._allocPoolItem(dm._shardPool);
+    const groundY = ambGroup.userData.sampleGroundHeight(c0[0], c0[2]);
+    shard.pos.set(c0[0], groundY + 0.14, c0[2]);
+    shard.vel.set(0.2, -0.3, -0.1);
+    shard.angVel.set(0.1, 0.2, 0.1);
+    shard.scale.set(0.6, 0.6, 0.6);
+    shard.hx = 0.09 * 0.6;
+    shard.hy = 0.012 * 0.6;
+    shard.hz = 0.065 * 0.6;
+    // Start shard standing vertically on its thin edge (local +Y horizontal!)
+    shard.quat.setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI * 0.48);
+
+    const foamChunk = dm._allocPoolItem(dm._foamPool);
+    foamChunk.pos.set(c0[0] + 1.0, groundY + 0.20, c0[2]);
+    foamChunk.vel.set(0.1, -0.2, 0.1);
+    foamChunk.angVel.set(0.1, 0.1, 0.1);
+    foamChunk.hx = 0.18;
+    foamChunk.hy = 0.13;
+    foamChunk.hz = 0.036;
+    // Start foam chunk standing vertically upright (local +Z horizontal!)
+    foamChunk.quat.identity();
+
+    for (let f = 0; f < 180; f++) dm.update(1 / 60);
+    expect(shard.sleeping).toBe(true);
+    const shardLocalY = new THREE.Vector3(0, 1, 0).applyQuaternion(shard.quat);
+    expect(Math.abs(shardLocalY.y)).toBeGreaterThan(0.85);
+
+    expect(foamChunk.sleeping).toBe(true);
+    const foamLocalZ = new THREE.Vector3(0, 0, 1).applyQuaternion(foamChunk.quat);
+    expect(Math.abs(foamLocalZ.y)).toBeGreaterThan(0.85);
+
+    // 5. Slim sparks (0.0085 x 0.0085 x 0.24) & chalky white/grey MAT_FOAM dust (zero red smoke!)
+    const sparkParams = fx._sparkMesh.geometry.parameters;
+    expect(sparkParams.width).toBeCloseTo(0.0085, 5);
+    expect(sparkParams.height).toBeCloseTo(0.0085, 5);
+    expect(sparkParams.depth).toBeCloseTo(0.24, 5);
+
+    fx.reset();
+    fx.emitMaterialImpact([c0[0], c0[1] + 0.5, c0[2]], [0, 1, 0], 1.2, COLLIDER_MATERIAL.FOAM);
+    const foamPuffs = fx._smokePool.filter((sp) => sp.alive);
+    expect(foamPuffs.length).toBeGreaterThanOrEqual(7);
+    for (const sp of foamPuffs) {
+      // Chalky white/grey polystyrene dust: blue channel stays high (never bright red 0xdc3226!)
+      expect(sp.b).toBeGreaterThan(0.70);
+      expect(sp.g).toBeGreaterThan(0.75);
+    }
+
+    // 6. Directional sidepod radiator steam: radDmgL emits on +X side (+0.48), radDmgR on -X side (-0.48),
+    //    backward compatible with radiatorDmg alone, with zero material.needsUpdate writes
+    fx.reset();
+    const idQuat = new THREE.Quaternion();
+    const testCarPos = new THREE.Vector3(10, 1, 20);
+    for (let k = 0; k < 12; k++) {
+      fx.updateDamagePlumes(1 / 60, testCarPos, idQuat, [0, 0, 0], { radDmgL: 0.90, radDmgR: 0.0 });
+    }
+    const leftPuffs = fx._smokePool.filter((sp) => sp.alive);
+    expect(leftPuffs.length).toBeGreaterThanOrEqual(4);
+    for (const sp of leftPuffs) {
+      expect(sp.pos.x - testCarPos.x).toBeGreaterThan(0.40);
+      expect(sp.peakAlpha).toBeGreaterThan(0.65);
+    }
+
+    fx.reset();
+    for (let k = 0; k < 12; k++) {
+      fx.updateDamagePlumes(1 / 60, testCarPos, idQuat, [0, 0, 0], { radDmgL: 0.0, radDmgR: 0.90 });
+    }
+    const rightPuffs = fx._smokePool.filter((sp) => sp.alive);
+    expect(rightPuffs.length).toBeGreaterThanOrEqual(4);
+    for (const sp of rightPuffs) {
+      expect(sp.pos.x - testCarPos.x).toBeLessThan(-0.40);
+      expect(sp.peakAlpha).toBeGreaterThan(0.65);
+    }
+
+    // Backward-compatible legacy radiatorDmg-only call
+    fx.reset();
+    for (let k = 0; k < 12; k++) {
+      fx.updateDamagePlumes(1 / 60, testCarPos, idQuat, [0, 0, 0], { radiatorDmg: 0.85 });
+    }
+    const legacyPuffs = fx._smokePool.filter((sp) => sp.alive);
+    expect(legacyPuffs.length).toBeGreaterThanOrEqual(4);
     expect(needsUpdateWrites).toBe(0);
   });
 });

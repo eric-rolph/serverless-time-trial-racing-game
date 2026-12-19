@@ -33,6 +33,7 @@
 #include "box3d/math_functions.h"
 
 #include <math.h> // sqrtf only (IEEE-754 exact, bit-stable in wasm)
+#include <string.h>
 
 // ---------------------------------------------------------------------------
 // Tunables — every vehicle parameter lives in this one struct.
@@ -426,6 +427,23 @@ static b3Quat sYawQuat( float yaw )
 	return q;
 }
 
+static void sClearDamage( Vehicle* v )
+{
+	v->damage_overall = 0.0f;
+	v->damage_steer = 0.0f;
+	v->damage_toe_front = 0.0f;
+	v->damage_toe_rear = 0.0f;
+	memset( v->zone_damage, 0, sizeof( v->zone_damage ) );
+	v->part_flags = 0u;
+	memset( v->wheel_damage, 0, sizeof( v->wheel_damage ) );
+	memset( v->wheel_toe_bend, 0, sizeof( v->wheel_toe_bend ) );
+	memset( v->wheel_camber_bend, 0, sizeof( v->wheel_camber_bend ) );
+	memset( v->wheel_puncture, 0, sizeof( v->wheel_puncture ) );
+	v->engine_damage = 0.0f;
+	v->crank_phase = 0.0f;
+	v->scrape_intensity = 0.0f;
+}
+
 void vehicle_create( b3WorldId world, Vehicle* v, b3Vec3 pos, float yaw )
 {
 	const VehicleTuning* t = &kTuning;
@@ -474,10 +492,7 @@ void vehicle_create( b3WorldId world, Vehicle* v, b3Vec3 pos, float yaw )
 	v->shock_ticks = 0;
 	v->shock_torque = 0.0f;
 	v->prev_flags = 0;
-	v->damage_overall = 0.0f;
-	v->damage_steer = 0.0f;
-	v->damage_toe_front = 0.0f;
-	v->damage_toe_rear = 0.0f;
+	sClearDamage( v );
 	v->wetness = 0.0f;
 	v->valid = 1;
 }
@@ -494,7 +509,11 @@ void vehicle_destroy( Vehicle* v )
 void vehicle_reset( b3WorldId world, Vehicle* v, b3Vec3 pos, float yaw )
 {
 	(void)world;
+	// Tear down any stale chassis contacts / transient TOI flags before
+	// placing the body back at spawn so post-crash resets replay bit-exact.
+	b3Body_Disable( v->chassis );
 	b3Body_SetTransform( v->chassis, pos, sYawQuat( yaw ) );
+	b3Body_Enable( v->chassis );
 	b3Body_SetLinearVelocity( v->chassis, b3Vec3_zero );
 	b3Body_SetAngularVelocity( v->chassis, b3Vec3_zero );
 	for ( int i = 0; i < SIM_WHEEL_COUNT; ++i )
@@ -517,10 +536,7 @@ void vehicle_reset( b3WorldId world, Vehicle* v, b3Vec3 pos, float yaw )
 	v->shock_torque = 0.0f;
 	v->prev_flags = 0;
 	// A reset run must replay identically: crash damage back to pristine.
-	v->damage_overall = 0.0f;
-	v->damage_steer = 0.0f;
-	v->damage_toe_front = 0.0f;
-	v->damage_toe_rear = 0.0f;
+	sClearDamage( v );
 }
 
 // ---------------------------------------------------------------------------
@@ -572,56 +588,677 @@ static float sClampMag( float x, float m )
 #define SIM_TERRAIN_RAY_UP 5.0f
 #define SIM_TERRAIN_RAY_LEN 10.0f
 
-void vehicle_apply_impact( Vehicle* v, float approachSpeed, b3Vec3 localPoint )
+static float sMaterialDamageFactor( uint16_t colliderKind, uint16_t material )
 {
+	switch ( colliderKind )
+	{
+		case SIM_COLLIDER_FOAM_BOARD:
+			return 0.008f;
+		case SIM_COLLIDER_FLEX_BOLLARD:
+			return 0.015f;
+		case SIM_COLLIDER_TIRE_STACK:
+			return 0.72f;
+		case SIM_COLLIDER_ARMCO_RAIL:
+		case SIM_COLLIDER_FLOODLIGHT_MAST:
+			return 1.00f;
+		case SIM_COLLIDER_BREAKABLE_POST:
+			return 0.65f;
+		case SIM_COLLIDER_CONCRETE_WALL:
+		case SIM_COLLIDER_TREE_TRUNK:
+		case SIM_COLLIDER_BOULDER:
+			return 1.15f;
+		default:
+			break;
+	}
+	switch ( material )
+	{
+		case SIM_MAT_FOAM:
+			return 0.008f;
+		case SIM_MAT_PLASTIC:
+			return 0.015f;
+		case SIM_MAT_RUBBER:
+			return 0.72f;
+		case SIM_MAT_STEEL:
+			return 1.00f;
+		case SIM_MAT_CONCRETE:
+		case SIM_MAT_WOOD:
+		case SIM_MAT_ROCK:
+			return 1.15f;
+		default:
+			return 1.00f;
+	}
+}
+
+static void sDamageWheelCorner( Vehicle* v, int w, float eff_sev, float scale, b3Vec3 localPoint )
+{
+	float wd = eff_sev * 1.15f * scale;
+	v->wheel_damage[w] = b3ClampFloat( v->wheel_damage[w] + wd, 0.0f, 1.0f );
+
+	float side = sWheelSide( w ); // +1 left (FL/RL), -1 right (FR/RR)
+	float axle_z = ( w < 2 ) ? kTuning.wheelbase_half : -kTuning.wheelbase_half;
+	float toe_dir = ( localPoint.z > axle_z ) ? -side : side;
+	v->wheel_toe_bend[w] = sClampMag( v->wheel_toe_bend[w] + toe_dir * eff_sev * 0.14f * scale, 0.24f );
+
+	float cam_dir = ( localPoint.y >= 0.0f ) ? -side : side;
+	v->wheel_camber_bend[w] = sClampMag( v->wheel_camber_bend[w] + cam_dir * eff_sev * 0.16f * scale, 0.26f );
+
+	if ( v->wheel_damage[w] > 0.30f )
+	{
+		v->wheel_puncture[w] = b3ClampFloat( v->wheel_puncture[w] + eff_sev * 0.70f * scale, 0.0f, 1.0f );
+	}
+}
+
+void vehicle_apply_impact_ex( Vehicle* v, float approachSpeed, b3Vec3 localPoint, uint16_t colliderKind,
+							  uint16_t material, uint32_t* out_flags )
+{
+	if ( out_flags != NULL )
+	{
+		*out_flags = 0u;
+	}
 	if ( approachSpeed <= SIM_DAMAGE_THRESHOLD )
 	{
 		return; // below threshold: pristine, no damage (clean-lap guarantee)
 	}
+
 	float sev = ( approachSpeed - SIM_DAMAGE_THRESHOLD ) * SIM_DAMAGE_SEV_PER_MS;
 	sev = b3ClampFloat( sev, 0.0f, 1.0f );
 
-	// Overall damage accrues from every impact (HUD + aero loss).
-	v->damage_overall = b3ClampFloat( v->damage_overall + sev * SIM_DAMAGE_K_OVERALL, 0.0f, 1.0f );
+	float mat_factor = sMaterialDamageFactor( colliderKind, material );
+	float eff_sev = b3ClampFloat( sev * mat_factor, 0.0f, 1.15f );
+	int is_light = ( colliderKind == SIM_COLLIDER_FOAM_BOARD || colliderKind == SIM_COLLIDER_FLEX_BOLLARD ||
+					 material == SIM_MAT_FOAM || material == SIM_MAT_PLASTIC );
 
-	// Region: front (+Z) vs rear (-Z); side sign from local X (+ = left).
-	int front = localPoint.z >= 0.0f;
-	float side = ( localPoint.x >= 0.0f ) ? 1.0f : -1.0f;
-
-	if ( front )
+	// Legacy overall damage accrues from every above-threshold impact (light
+	// foam/plastic impacts cap cosmetic scuff contribution to 0.12f).
+	float prev_overall = v->damage_overall;
+	float next_overall = v->damage_overall + eff_sev * SIM_DAMAGE_K_OVERALL;
+	if ( is_light )
 	{
-		// Front-end hits bend the steering and the front toe.
-		v->damage_steer = b3ClampFloat( v->damage_steer + sev * SIM_DAMAGE_K_STEER, 0.0f, 1.0f );
-		v->damage_toe_front = sClampMag( v->damage_toe_front + side * sev * SIM_DAMAGE_K_TOE, SIM_DAMAGE_TOE_CLAMP );
+		float cap_overall = prev_overall > 0.12f ? prev_overall : 0.12f;
+		v->damage_overall = b3ClampFloat( next_overall, 0.0f, cap_overall );
 	}
 	else
 	{
-		// Rear hits bend the rear toe.
-		v->damage_toe_rear = sClampMag( v->damage_toe_rear + side * sev * SIM_DAMAGE_K_TOE, SIM_DAMAGE_TOE_CLAMP );
+		v->damage_overall = b3ClampFloat( next_overall, 0.0f, 1.0f );
+	}
+
+	// Region: front (+Z) vs rear (-Z); side sign from local X (+ = left).
+	if ( !is_light )
+	{
+		int front = localPoint.z >= 0.0f;
+		float side = ( localPoint.x >= 0.0f ) ? 1.0f : -1.0f;
+		if ( front )
+		{
+			v->damage_steer = b3ClampFloat( v->damage_steer + eff_sev * SIM_DAMAGE_K_STEER, 0.0f, 1.0f );
+			v->damage_toe_front =
+				sClampMag( v->damage_toe_front + side * eff_sev * SIM_DAMAGE_K_TOE, SIM_DAMAGE_TOE_CLAMP );
+		}
+		else
+		{
+			v->damage_toe_rear =
+				sClampMag( v->damage_toe_rear + side * eff_sev * SIM_DAMAGE_K_TOE, SIM_DAMAGE_TOE_CLAMP );
+		}
+	}
+
+	// 10-zone structural routing (+Z forward, +X left, +Y up).
+	// Strictly mutually exclusive lateral/vertical routing prevents zone &
+	// engine double-counting in overlap bands and keeps normal-height wall
+	// scrapes out of SIM_ZONE_UNDERBODY.
+	float z_gain = eff_sev * 1.40f;
+	float prev_zones[SIM_ZONE_COUNT];
+	float prev_zone_sum = 0.0f;
+	for ( uint32_t z = 0; z < SIM_ZONE_COUNT; ++z )
+	{
+		prev_zones[z] = v->zone_damage[z];
+		prev_zone_sum += prev_zones[z];
+	}
+
+	if ( localPoint.z > 0.95f )
+	{
+		if ( b3AbsFloat( localPoint.x ) < 0.28f )
+		{
+			v->zone_damage[SIM_ZONE_FRONT_CENTER] += z_gain;
+			v->zone_damage[SIM_ZONE_FRONT_LEFT] += z_gain * 0.48f;
+			v->zone_damage[SIM_ZONE_FRONT_RIGHT] += z_gain * 0.48f;
+			if ( !is_light )
+			{
+				// Frontal crashbox shock propagates rearward into both sidepods/radiators.
+				v->zone_damage[SIM_ZONE_SIDE_LEFT] += z_gain * 0.45f;
+				v->zone_damage[SIM_ZONE_SIDE_RIGHT] += z_gain * 0.45f;
+				v->engine_damage += eff_sev * 0.18f;
+			}
+		}
+		else if ( localPoint.x >= 0.28f )
+		{
+			v->zone_damage[SIM_ZONE_FRONT_LEFT] += z_gain;
+			v->zone_damage[SIM_ZONE_FRONT_CENTER] += z_gain * 0.58f;
+			if ( !is_light )
+			{
+				// Oblique front-left impact propagates structural shock into the left sidepod/radiator.
+				v->zone_damage[SIM_ZONE_SIDE_LEFT] += z_gain * 0.58f;
+				v->engine_damage += eff_sev * 0.20f;
+				sDamageWheelCorner( v, 1, eff_sev, 1.0f, localPoint ); // 1 = FL
+			}
+		}
+		else
+		{
+			v->zone_damage[SIM_ZONE_FRONT_RIGHT] += z_gain;
+			v->zone_damage[SIM_ZONE_FRONT_CENTER] += z_gain * 0.58f;
+			if ( !is_light )
+			{
+				// Oblique front-right impact propagates structural shock into the right sidepod/radiator.
+				v->zone_damage[SIM_ZONE_SIDE_RIGHT] += z_gain * 0.58f;
+				v->engine_damage += eff_sev * 0.20f;
+				sDamageWheelCorner( v, 0, eff_sev, 1.0f, localPoint ); // 0 = FR
+			}
+		}
+	}
+	else if ( localPoint.z < -0.95f )
+	{
+		if ( b3AbsFloat( localPoint.x ) < 0.28f )
+		{
+			v->zone_damage[SIM_ZONE_REAR_CENTER] += z_gain;
+			v->zone_damage[SIM_ZONE_REAR_LEFT] += z_gain * 0.40f;
+			v->zone_damage[SIM_ZONE_REAR_RIGHT] += z_gain * 0.40f;
+			if ( !is_light )
+			{
+				v->zone_damage[SIM_ZONE_SIDE_LEFT] += z_gain * 0.28f;
+				v->zone_damage[SIM_ZONE_SIDE_RIGHT] += z_gain * 0.28f;
+				v->engine_damage += eff_sev * 0.48f;
+			}
+		}
+		else if ( localPoint.x >= 0.28f )
+		{
+			v->zone_damage[SIM_ZONE_REAR_LEFT] += z_gain;
+			v->zone_damage[SIM_ZONE_REAR_CENTER] += z_gain * 0.48f;
+			if ( !is_light )
+			{
+				v->zone_damage[SIM_ZONE_SIDE_LEFT] += z_gain * 0.42f;
+				sDamageWheelCorner( v, 3, eff_sev, 1.0f, localPoint ); // 3 = RL
+				v->engine_damage += eff_sev * 0.26f;
+			}
+		}
+		else
+		{
+			v->zone_damage[SIM_ZONE_REAR_RIGHT] += z_gain;
+			v->zone_damage[SIM_ZONE_REAR_CENTER] += z_gain * 0.48f;
+			if ( !is_light )
+			{
+				v->zone_damage[SIM_ZONE_SIDE_RIGHT] += z_gain * 0.42f;
+				sDamageWheelCorner( v, 2, eff_sev, 1.0f, localPoint ); // 2 = RR
+				v->engine_damage += eff_sev * 0.26f;
+			}
+		}
+	}
+	else
+	{
+		if ( localPoint.y > 0.45f )
+		{
+			v->zone_damage[SIM_ZONE_ROOF_HALO] += z_gain;
+		}
+		else if ( ( localPoint.y < -0.35f && b3AbsFloat( localPoint.x ) <= 0.75f ) ||
+				  ( colliderKind == SIM_COLLIDER_TERRAIN && localPoint.y < -0.05f ) )
+		{
+			v->zone_damage[SIM_ZONE_UNDERBODY] += z_gain;
+			if ( !is_light )
+			{
+				v->engine_damage += eff_sev * 0.20f;
+			}
+		}
+		else if ( localPoint.x > 0.25f )
+		{
+			v->zone_damage[SIM_ZONE_SIDE_LEFT] += z_gain;
+			if ( !is_light )
+			{
+				v->engine_damage += eff_sev * 0.40f;
+				if ( localPoint.z > 0.45f )
+				{
+					v->zone_damage[SIM_ZONE_FRONT_LEFT] += z_gain * 0.45f;
+					v->zone_damage[SIM_ZONE_FRONT_CENTER] += z_gain * 0.30f;
+					sDamageWheelCorner( v, 1, eff_sev, 0.55f, localPoint );
+				}
+				else if ( localPoint.z < -0.45f )
+				{
+					v->zone_damage[SIM_ZONE_REAR_LEFT] += z_gain * 0.45f;
+					sDamageWheelCorner( v, 3, eff_sev, 0.55f, localPoint );
+				}
+			}
+		}
+		else if ( localPoint.x < -0.25f )
+		{
+			v->zone_damage[SIM_ZONE_SIDE_RIGHT] += z_gain;
+			if ( !is_light )
+			{
+				v->engine_damage += eff_sev * 0.40f;
+				if ( localPoint.z > 0.45f )
+				{
+					v->zone_damage[SIM_ZONE_FRONT_RIGHT] += z_gain * 0.45f;
+					v->zone_damage[SIM_ZONE_FRONT_CENTER] += z_gain * 0.30f;
+					sDamageWheelCorner( v, 0, eff_sev, 0.55f, localPoint );
+				}
+				else if ( localPoint.z < -0.45f )
+				{
+					v->zone_damage[SIM_ZONE_REAR_RIGHT] += z_gain * 0.45f;
+					sDamageWheelCorner( v, 2, eff_sev, 0.55f, localPoint );
+				}
+			}
+		}
+		else
+		{
+			v->zone_damage[SIM_ZONE_UNDERBODY] += z_gain * 0.50f;
+		}
+	}
+
+	float new_zone_sum = 0.0f;
+	for ( uint32_t z = 0; z < SIM_ZONE_COUNT; ++z )
+	{
+		if ( is_light )
+		{
+			// Foam boards & flexible bollards produce cosmetic paint scuff only (cap 0.12f).
+			float cap = prev_zones[z] > 0.12f ? prev_zones[z] : 0.12f;
+			v->zone_damage[z] = b3ClampFloat( v->zone_damage[z], 0.0f, cap );
+		}
+		else
+		{
+			v->zone_damage[z] = b3ClampFloat( v->zone_damage[z], 0.0f, 1.0f );
+		}
+		new_zone_sum += v->zone_damage[z];
+	}
+	v->engine_damage = b3ClampFloat( v->engine_damage, 0.0f, 1.0f );
+
+	// Monotonic part & wheel detachment thresholds (never triggered by foam/plastic).
+	uint32_t old_parts = v->part_flags;
+	uint32_t pf = old_parts;
+	if ( !is_light )
+	{
+		if ( v->zone_damage[SIM_ZONE_FRONT_LEFT] >= 0.26f || v->zone_damage[SIM_ZONE_FRONT_CENTER] >= 0.44f )
+		{
+			pf |= SIM_PART_FRONT_WING_L;
+		}
+		if ( v->zone_damage[SIM_ZONE_FRONT_RIGHT] >= 0.26f || v->zone_damage[SIM_ZONE_FRONT_CENTER] >= 0.44f )
+		{
+			pf |= SIM_PART_FRONT_WING_R;
+		}
+		if ( v->zone_damage[SIM_ZONE_FRONT_CENTER] >= 0.42f )
+		{
+			pf |= SIM_PART_NOSE_CONE;
+		}
+		if ( v->zone_damage[SIM_ZONE_REAR_CENTER] >= 0.34f )
+		{
+			pf |= SIM_PART_REAR_WING;
+		}
+		if ( v->zone_damage[SIM_ZONE_SIDE_LEFT] >= 0.38f )
+		{
+			pf |= SIM_PART_SIDEPOD_L;
+		}
+		if ( v->zone_damage[SIM_ZONE_SIDE_RIGHT] >= 0.38f )
+		{
+			pf |= SIM_PART_SIDEPOD_R;
+		}
+		if ( v->zone_damage[SIM_ZONE_SIDE_LEFT] >= 0.14f || v->zone_damage[SIM_ZONE_FRONT_LEFT] >= 0.22f )
+		{
+			pf |= SIM_PART_MIRROR_L;
+		}
+		if ( v->zone_damage[SIM_ZONE_SIDE_RIGHT] >= 0.14f || v->zone_damage[SIM_ZONE_FRONT_RIGHT] >= 0.22f )
+		{
+			pf |= SIM_PART_MIRROR_R;
+		}
+		if ( v->zone_damage[SIM_ZONE_ROOF_HALO] >= 0.38f ||
+			 ( v->zone_damage[SIM_ZONE_REAR_CENTER] >= 0.55f &&
+			   ( v->zone_damage[SIM_ZONE_SIDE_LEFT] + v->zone_damage[SIM_ZONE_SIDE_RIGHT] ) >= 0.30f ) )
+		{
+			pf |= SIM_PART_ENGINE_COVER;
+		}
+		if ( v->zone_damage[SIM_ZONE_REAR_CENTER] >= 0.46f || v->zone_damage[SIM_ZONE_UNDERBODY] >= 0.48f )
+		{
+			pf |= SIM_PART_DIFFUSER;
+		}
+		for ( int w = 0; w < SIM_WHEEL_COUNT; ++w )
+		{
+			if ( v->wheel_damage[w] >= 0.54f )
+			{
+				pf |= ( 1u << ( 10u + (uint32_t)w ) );
+			}
+		}
+	}
+	v->part_flags = pf;
+
+	if ( out_flags != NULL )
+	{
+		uint32_t added = pf & ~old_parts;
+		uint32_t fl = 0u;
+		if ( new_zone_sum > prev_zone_sum )
+		{
+			fl |= SIM_IMPACT_DEFORMED;
+		}
+		if ( added & 0x03FFu )
+		{
+			fl |= SIM_IMPACT_PART_OFF;
+		}
+		if ( added & 0x3C00u )
+		{
+			fl |= SIM_IMPACT_WHEEL_OFF;
+		}
+		*out_flags = fl;
+	}
+}
+
+void vehicle_apply_impact( Vehicle* v, float approachSpeed, b3Vec3 localPoint )
+{
+	vehicle_apply_impact_ex( v, approachSpeed, localPoint, SIM_COLLIDER_CONCRETE_WALL, SIM_MAT_CONCRETE, NULL );
+}
+
+typedef struct DedupHit
+{
+	b3Vec3 point;
+	b3Vec3 world_normal;
+	float approachSpeed;
+	SimColliderRuntime* col;
+	uint32_t col_id;
+	uint16_t col_kind;
+	uint16_t col_mat;
+	float emit_thresh;
+	int will_break;
+} DedupHit;
+
+#define SIM_MAX_TICK_HITS 64
+#define SIM_KIND_BUCKETS 10
+
+void vehicle_accumulate_damage_ex( b3WorldId world, Vehicle* v, b3Vec3 pre_vel, b3Vec3 pre_ang_vel,
+								   SimImpactSink* sink )
+{
+	b3ContactEvents ev = b3World_GetContactEvents( world );
+	if ( ev.hitCount <= 0 )
+	{
+		return;
+	}
+
+	float m_car = b3Body_GetMass( v->chassis );
+
+	// Pass 1: filter chassis contacts and deduplicate same-tick hits by col_id
+	// (retaining the maximum approachSpeed per col_id in deterministic order).
+	DedupHit hits[SIM_MAX_TICK_HITS];
+	int hit_count = 0;
+
+	for ( int i = 0; i < ev.hitCount; ++i )
+	{
+		const b3ContactHitEvent* h = &ev.hitEvents[i];
+		int chassis_is_a = B3_ID_EQUALS( h->shapeIdA, v->chassis_shape );
+		int chassis_is_b = B3_ID_EQUALS( h->shapeIdB, v->chassis_shape );
+		if ( !chassis_is_a && !chassis_is_b )
+		{
+			continue;
+		}
+
+		b3ShapeId other_shape = chassis_is_a ? h->shapeIdB : h->shapeIdA;
+		// Box3D normal points from shape A to shape B -> inward onto car:
+		b3Vec3 world_normal = chassis_is_b ? h->normal : b3Neg( h->normal );
+
+		SimColliderRuntime* col = NULL;
+		if ( b3Shape_IsValid( other_shape ) )
+		{
+			col = (SimColliderRuntime*)b3Shape_GetUserData( other_shape );
+		}
+		if ( col != NULL && col->broken )
+		{
+			continue;
+		}
+
+		uint32_t col_id = col != NULL ? col->id : 0xFFFFFFFFu;
+		uint16_t col_kind = col != NULL ? col->kind : SIM_COLLIDER_TERRAIN;
+		uint16_t col_mat = col != NULL ? col->material : SIM_MAT_CONCRETE;
+		// Terrain kerbs/bottoming require > 4.5 m/s so clean laps emit 0 events;
+		// walls/props emit down to 2.2 m/s for sparks, audio, and light dents.
+		float emit_thresh = ( col == NULL ) ? 4.5f : 2.2f;
+
+		int slot = -1;
+		for ( int k = 0; k < hit_count; ++k )
+		{
+			if ( hits[k].col_id == col_id )
+			{
+				slot = k;
+				break;
+			}
+		}
+		if ( slot >= 0 )
+		{
+			if ( h->approachSpeed > hits[slot].approachSpeed )
+			{
+				hits[slot].point = h->point;
+				hits[slot].world_normal = world_normal;
+				hits[slot].approachSpeed = h->approachSpeed;
+			}
+		}
+		else if ( hit_count < SIM_MAX_TICK_HITS )
+		{
+			hits[hit_count].point = h->point;
+			hits[hit_count].world_normal = world_normal;
+			hits[hit_count].approachSpeed = h->approachSpeed;
+			hits[hit_count].col = col;
+			hits[hit_count].col_id = col_id;
+			hits[hit_count].col_kind = col_kind;
+			hits[hit_count].col_mat = col_mat;
+			hits[hit_count].emit_thresh = emit_thresh;
+			hits[hit_count].will_break = 0;
+			hit_count++;
+		}
+	}
+
+	if ( hit_count == 0 )
+	{
+		return;
+	}
+
+	// Pass 2: determine whether any non-breaking solid collider touched the
+	// chassis this tick (prevents a simultaneous snapping post from restoring
+	// pre-step velocity and punching through a solid wall!), and select the
+	// strongest hit per colliderKind (eliminates barrier seam double-damage).
+	int has_solid_hit = 0;
+	int best_idx_by_kind[SIM_KIND_BUCKETS];
+	for ( int b = 0; b < SIM_KIND_BUCKETS; ++b )
+	{
+		best_idx_by_kind[b] = -1;
+	}
+
+	for ( int i = 0; i < hit_count; ++i )
+	{
+		DedupHit* d = &hits[i];
+		SimColliderRuntime* col = d->col;
+		int will_break = ( col != NULL && col->is_breakable && !col->broken && col->break_speed > 0.0f &&
+						   d->approachSpeed >= col->break_speed );
+		d->will_break = will_break;
+
+		if ( !will_break )
+		{
+			if ( col != NULL || d->approachSpeed >= d->emit_thresh )
+			{
+				has_solid_hit = 1;
+			}
+		}
+
+		if ( d->approachSpeed >= d->emit_thresh )
+		{
+			int kb = ( d->col_kind < 9u ) ? (int)d->col_kind : 9;
+			int prev = best_idx_by_kind[kb];
+			if ( prev < 0 || d->approachSpeed > hits[prev].approachSpeed )
+			{
+				best_idx_by_kind[kb] = i;
+			}
+		}
+	}
+
+	// Pass 3: execute snapping, directional residual velocity, deduplicated
+	// damage, plastic rebound absorption, and impact event emission.
+	b3Vec3 cur_pre_vel = pre_vel;
+	b3Vec3 cur_pre_ang = pre_ang_vel;
+
+	for ( int i = 0; i < hit_count; ++i )
+	{
+		DedupHit* d = &hits[i];
+		if ( d->approachSpeed < d->emit_thresh )
+		{
+			continue;
+		}
+
+		SimColliderRuntime* col = d->col;
+		int kb = ( d->col_kind < 9u ) ? (int)d->col_kind : 9;
+		int is_kind_best = ( i == best_idx_by_kind[kb] );
+
+		b3Vec3 local = b3Body_GetLocalPoint( v->chassis, d->point );
+		uint32_t ev_flags = 0u;
+		float impulse_est = m_car * d->approachSpeed;
+		int did_break = 0;
+
+		// Heavy breakable structures (BREAKABLE_POST, FLOODLIGHT_MAST): always
+		// snap & disable when struck at/above break_speed, but ONLY restore
+		// directional residual velocity if no solid collider was struck this tick.
+		if ( d->will_break && col != NULL && !col->broken )
+		{
+			col->broken = 1;
+			if ( b3Body_IsValid( col->body ) )
+			{
+				b3Body_Disable( col->body );
+			}
+			float m_obj = col->mass > 0.1f ? col->mass : ( col->kind == SIM_COLLIDER_BREAKABLE_POST ? 65.0f : 420.0f );
+			float keep = m_car / ( m_car + m_obj * 1.4f );
+
+			if ( has_solid_hit == 0 )
+			{
+				// Directional velocity decomposition: apply `keep` along impact
+				// normal and light metallic scrape damping along tangent.
+				float v_n = b3Dot( cur_pre_vel, d->world_normal );
+				b3Vec3 v_t = b3MulAdd( cur_pre_vel, -v_n, d->world_normal );
+				float t_keep = 1.0f - ( 1.0f - keep ) * 0.25f;
+				b3Vec3 v_post = b3Add( b3MulSV( keep * v_n, d->world_normal ), b3MulSV( t_keep, v_t ) );
+				b3Body_SetLinearVelocity( v->chassis, v_post );
+
+				b3Vec3 av_now = b3Body_GetAngularVelocity( v->chassis );
+				b3Vec3 av_post = b3Add(
+					cur_pre_ang,
+					b3MulSV( b3MinFloat( 1.0f, ( 1.0f - keep ) * 1.5f ), b3Sub( av_now, cur_pre_ang ) ) );
+				b3Body_SetAngularVelocity( v->chassis, av_post );
+
+				impulse_est = m_car * b3Length( b3Sub( cur_pre_vel, v_post ) );
+				cur_pre_vel = v_post;
+				cur_pre_ang = av_post;
+			}
+			else
+			{
+				impulse_est = m_car * d->approachSpeed * ( 1.0f - keep );
+			}
+
+			did_break = 1;
+			ev_flags |= SIM_IMPACT_BROKEN;
+		}
+
+		if ( is_kind_best )
+		{
+			uint32_t dmg_flags = 0u;
+			vehicle_apply_impact_ex( v, d->approachSpeed, local, d->col_kind, d->col_mat, &dmg_flags );
+			ev_flags |= dmg_flags;
+			if ( col != NULL && col->deform_max > 0.0f )
+			{
+				ev_flags |= SIM_IMPACT_DEFORMED;
+			}
+
+			// Plastic crumple-zone energy absorption on hard non-shearing strikes:
+			// damps excess outward rebound velocity along world_normal so crashes
+			// crunch realistically rather than bouncing like a rubber ball.
+			if ( !did_break && d->approachSpeed > 9.0f )
+			{
+				b3Vec3 v_now = b3Body_GetLinearVelocity( v->chassis );
+				float v_reb = b3Dot( v_now, d->world_normal );
+				if ( v_reb > 0.25f )
+				{
+					float absorb = 0.18f;
+					if ( d->col_mat == SIM_MAT_RUBBER || d->col_kind == SIM_COLLIDER_TIRE_STACK )
+					{
+						absorb = 0.32f;
+					}
+					else if ( d->col_mat == SIM_MAT_STEEL || d->col_kind == SIM_COLLIDER_ARMCO_RAIL )
+					{
+						absorb = 0.24f;
+					}
+					v_now = b3MulAdd( v_now, -absorb * v_reb, d->world_normal );
+					b3Body_SetLinearVelocity( v->chassis, v_now );
+				}
+			}
+		}
+
+		if ( ( is_kind_best || did_break ) && sink != NULL && sink->events != NULL && sink->count != NULL &&
+			 *sink->count < sink->capacity )
+		{
+			SimImpactEvent* dst = &sink->events[*sink->count];
+			dst->world_pos[0] = d->point.x;
+			dst->world_pos[1] = d->point.y;
+			dst->world_pos[2] = d->point.z;
+			dst->local_pos[0] = local.x;
+			dst->local_pos[1] = local.y;
+			dst->local_pos[2] = local.z;
+			dst->world_normal[0] = d->world_normal.x;
+			dst->world_normal[1] = d->world_normal.y;
+			dst->world_normal[2] = d->world_normal.z;
+			dst->approach_speed = d->approachSpeed;
+			dst->impulse = impulse_est;
+			dst->collider_id = d->col_id;
+			dst->collider_kind = d->col_kind;
+			dst->material = d->col_mat;
+			dst->flags = ev_flags;
+			( *sink->count )++;
+		}
 	}
 }
 
 void vehicle_accumulate_damage( b3WorldId world, Vehicle* v )
 {
-	b3ContactEvents ev = b3World_GetContactEvents( world );
-	for ( int i = 0; i < ev.hitCount; ++i )
-	{
-		const b3ContactHitEvent* h = &ev.hitEvents[i];
-		int is_chassis =
-			B3_ID_EQUALS( h->shapeIdA, v->chassis_shape ) || B3_ID_EQUALS( h->shapeIdB, v->chassis_shape );
-		if ( !is_chassis )
-		{
-			continue;
-		}
-		// Hit point into the chassis-local frame for region routing.
-		b3Vec3 local = b3Body_GetLocalPoint( v->chassis, h->point );
-		vehicle_apply_impact( v, h->approachSpeed, local );
-	}
+	b3Vec3 zero = b3Vec3_zero;
+	vehicle_accumulate_damage_ex( world, v, zero, zero, NULL );
 }
 
 float vehicle_effect_aero_front( const Vehicle* v )
 {
-	return kTuning.aero_cl_front * ( 1.0f - SIM_DAMAGE_AERO_LOSS * v->damage_overall );
+	float body_keep = 1.0f - SIM_DAMAGE_AERO_LOSS * v->damage_overall;
+	if ( v->part_flags == 0u )
+	{
+		return kTuning.aero_cl_front * body_keep;
+	}
+	float part_loss = 0.0f;
+	if ( v->part_flags & SIM_PART_FRONT_WING_L )
+	{
+		part_loss += 0.18f;
+	}
+	if ( v->part_flags & SIM_PART_FRONT_WING_R )
+	{
+		part_loss += 0.18f;
+	}
+	if ( v->part_flags & SIM_PART_NOSE_CONE )
+	{
+		part_loss += 0.14f;
+	}
+	// Multiplicative survival avoids double-penalizing missing wings on top of
+	// overall bodywork distortion while staying strictly monotonic & positive.
+	float f = b3ClampFloat( body_keep * ( 1.0f - part_loss ), 0.18f, 1.0f );
+	return kTuning.aero_cl_front * f;
+}
+
+float vehicle_effect_aero_rear( const Vehicle* v )
+{
+	float body_keep = 1.0f - SIM_DAMAGE_AERO_LOSS * v->damage_overall;
+	if ( v->part_flags == 0u )
+	{
+		return kTuning.aero_cl_rear * body_keep;
+	}
+	float part_loss = 0.0f;
+	if ( v->part_flags & SIM_PART_REAR_WING )
+	{
+		part_loss += 0.38f;
+	}
+	if ( v->part_flags & SIM_PART_DIFFUSER )
+	{
+		part_loss += 0.18f;
+	}
+	float r = b3ClampFloat( body_keep * ( 1.0f - part_loss ), 0.18f, 1.0f );
+	return kTuning.aero_cl_rear * r;
 }
 
 float vehicle_effect_max_steer( const Vehicle* v )
@@ -833,6 +1470,57 @@ void vehicle_suspension_step( WheelRuntime* w, float hit_dist, float hit_dist_do
 	*out_susp_force = f_susp;
 }
 
+// Damaged-corner suspension substep (ONLY called when wheel_damage > 0 or
+// wheel_puncture > 0; undamaged wheels execute vehicle_suspension_step
+// verbatim for clean-lap bit-exactness).
+static void sSuspensionStepDamaged( WheelRuntime* w, float hit_dist, float hit_dist_dot, float g_along, float f_arb,
+									float dt, float spring_scale, float radius_drop, float* out_tire_force,
+									float* out_susp_force )
+{
+	const VehicleTuning* t = &kTuning;
+
+	float c = t->rest_length - w->travel;
+	float c_dot = -w->travel_vel;
+	float damper = c_dot >= 0.0f ? t->damper_bump : t->damper_rebound;
+	float f_susp = ( t->spring_k * spring_scale ) * c + damper * c_dot + f_arb;
+	f_susp = b3ClampFloat( f_susp, -t->max_load, t->max_load );
+
+	float eff_radius = t->wheel_radius - radius_drop;
+	float pen = w->travel + eff_radius - hit_dist;
+	float f_tire = 0.0f;
+	if ( pen > 0.0f )
+	{
+		float eff_tire_k = t->tire_k * ( 1.0f - 0.45f * ( radius_drop / 0.06f ) );
+		f_tire = eff_tire_k * pen + t->tire_c * ( w->travel_vel - hit_dist_dot );
+		f_tire = b3ClampFloat( f_tire, 0.0f, t->max_load );
+	}
+
+	float accel = ( f_susp - f_tire ) / t->unsprung_mass + g_along;
+	w->travel_vel += accel * dt;
+	w->travel += w->travel_vel * dt;
+
+	float travel_min = t->rest_length - t->max_travel;
+	if ( w->travel > t->rest_length )
+	{
+		w->travel = t->rest_length;
+		if ( w->travel_vel > 0.0f )
+		{
+			w->travel_vel = 0.0f;
+		}
+	}
+	else if ( w->travel < travel_min )
+	{
+		w->travel = travel_min;
+		if ( w->travel_vel < 0.0f )
+		{
+			w->travel_vel = 0.0f;
+		}
+	}
+
+	*out_tire_force = f_tire;
+	*out_susp_force = f_susp;
+}
+
 // ---------------------------------------------------------------------------
 // Kinematic camber/toe + camber thrust (docs/SUSPENSION.md §2, §3)
 // ---------------------------------------------------------------------------
@@ -977,6 +1665,26 @@ void vehicle_slip_relax( WheelRuntime* w, float target_x, float target_y, float 
 // 48-tick delay with the engine snapped to the wheel-matched speed (auto-blip
 // illusion) plus a brief driveline shock torque sized by the snap delta.
 // ---------------------------------------------------------------------------
+// Mean intact rear wheel angular velocity (exact legacy expression when both
+// rear wheels are intact, surviving wheel omega when one is sheared, 0 when both off).
+static float sRearMeanOmega( const Vehicle* v )
+{
+	uint32_t rear_off = v->part_flags & ( SIM_PART_WHEEL_RR | SIM_PART_WHEEL_RL );
+	if ( rear_off == 0u )
+	{
+		return 0.5f * ( v->wheels[2].omega + v->wheels[3].omega );
+	}
+	if ( rear_off == SIM_PART_WHEEL_RR )
+	{
+		return v->wheels[3].omega;
+	}
+	if ( rear_off == SIM_PART_WHEEL_RL )
+	{
+		return v->wheels[2].omega;
+	}
+	return 0.0f;
+}
+
 static void sShiftMachine( Vehicle* v, uint32_t flags, float v_fwd )
 {
 	const VehicleTuning* t = &kTuning;
@@ -998,7 +1706,7 @@ static void sShiftMachine( Vehicle* v, uint32_t flags, float v_fwd )
 			v->gear = v->shift_target;
 			if ( v->shift_is_down )
 			{
-				float w_mean = 0.5f * ( v->wheels[2].omega + v->wheels[3].omega );
+				float w_mean = sRearMeanOmega( v );
 				float w_matched = w_mean * t->gear_ratios[v->gear];
 				w_matched = b3ClampFloat( w_matched, t->idle_omega, t->overrev_omega );
 				float delta = w_matched - v->engine_omega;
@@ -1046,7 +1754,7 @@ static void sShiftMachine( Vehicle* v, uint32_t flags, float v_fwd )
 		{
 			// Downshift protection: refuse any downshift that would put the
 			// engine above 7800 rpm at the current wheel speed.
-			float w_mean = 0.5f * ( v->wheels[2].omega + v->wheels[3].omega );
+			float w_mean = sRearMeanOmega( v );
 			float w_pred = w_mean * t->gear_ratios[v->gear - 1];
 			if ( w_pred <= t->overrev_omega )
 			{
@@ -1070,10 +1778,25 @@ static void sDrivetrainSubstep( Vehicle* v, int handbrake, float throttle, float
 								float* out_t_rr, float* out_i_rear )
 {
 	const VehicleTuning* t = &kTuning;
-	float w_mean = 0.5f * ( v->wheels[2].omega + v->wheels[3].omega );
+	int rr_off = ( v->part_flags & SIM_PART_WHEEL_RR ) != 0u;
+	int rl_off = ( v->part_flags & SIM_PART_WHEEL_RL ) != 0u;
+	int both_rear_off = rr_off && rl_off;
+	int one_rear_off = rr_off ^ rl_off;
+	float w_mean = sRearMeanOmega( v );
 	float ratio = t->gear_ratios[v->gear];
 	float t_axle = 0.0f;
 	float i_rear = t->wheel_inertia;
+
+	// Advance deterministic crank phase ONLY when engine misfire threshold is
+	// active (100% untaken on clean laps; immune to sheared rear wheels).
+	if ( v->engine_damage > 0.55f )
+	{
+		v->crank_phase += v->engine_omega * dt;
+		if ( v->crank_phase >= TWO_PI_F )
+		{
+			v->crank_phase -= TWO_PI_F;
+		}
+	}
 
 	if ( v->shift_ticks > 0 )
 	{
@@ -1090,6 +1813,30 @@ static void sDrivetrainSubstep( Vehicle* v, int handbrake, float throttle, float
 		float w_hold = t->idle_omega + throttle * ( t->clutch_hold_omega - t->idle_omega );
 		v->engine_omega = w_hold;
 	}
+	else if ( both_rear_off )
+	{
+		// Both rear wheels sheared: driveline is declutched and the engine
+		// free-revs cleanly under combustion + engine braking.
+		float t_comb = ( v->engine_omega <= t->limiter_omega )
+						   ? throttle * sEngineTorque( v->engine_omega * W_TO_RPM )
+						   : 0.0f;
+		if ( v->engine_damage > 0.0f )
+		{
+			float eng_scale = 1.0f - 0.52f * v->engine_damage;
+			if ( v->engine_damage > 0.55f )
+			{
+				b3CosSin mf = b3ComputeCosSin( v->crank_phase * 3.0f + v->engine_omega * 0.17f );
+				if ( mf.sine < -0.35f )
+				{
+					eng_scale *= 1.0f - 0.35f * ( ( v->engine_damage - 0.55f ) / 0.45f );
+				}
+			}
+			t_comb *= eng_scale;
+		}
+		float t_eb = vehicle_engine_brake_torque( v->engine_omega, throttle );
+		float w_e = v->engine_omega + ( ( t_comb + t_eb ) / t->engine_inertia ) * dt;
+		v->engine_omega = b3ClampFloat( w_e, t->idle_omega, t->limiter_omega );
+	}
 	else
 	{
 		float w_c = w_mean * ratio; // crank speed if rigidly coupled
@@ -1104,6 +1851,19 @@ static void sDrivetrainSubstep( Vehicle* v, int handbrake, float throttle, float
 			if ( w_c <= t->limiter_omega )
 			{
 				t_comb = throttle * sEngineTorque( w_c * W_TO_RPM );
+				if ( v->engine_damage > 0.0f )
+				{
+					float eng_scale = 1.0f - 0.52f * v->engine_damage;
+					if ( v->engine_damage > 0.55f )
+					{
+						b3CosSin mf = b3ComputeCosSin( v->crank_phase * 3.0f + w_c * 0.17f );
+						if ( mf.sine < -0.35f )
+						{
+							eng_scale *= 1.0f - 0.35f * ( ( v->engine_damage - 0.55f ) / 0.45f );
+						}
+					}
+					t_comb *= eng_scale;
+				}
 			}
 			float t_eb = vehicle_engine_brake_torque( w_c, throttle );
 			t_axle = ( t_comb + t_eb ) * ratio * t->driveline_eff;
@@ -1125,18 +1885,52 @@ static void sDrivetrainSubstep( Vehicle* v, int handbrake, float throttle, float
 			float frac = b3ClampFloat( w_c / t->clutch_omega, 0.0f, 1.0f );
 			float factor = t->clutch_min + ( 1.0f - t->clutch_min ) * frac;
 			t_axle = eff_th * sEngineTorque( w_e * W_TO_RPM ) * factor * ratio * t->driveline_eff;
+			if ( v->engine_damage > 0.0f )
+			{
+				float eng_scale = 1.0f - 0.52f * v->engine_damage;
+				if ( v->engine_damage > 0.55f )
+				{
+					b3CosSin mf = b3ComputeCosSin( v->crank_phase * 3.0f + w_e * 0.17f );
+					if ( mf.sine < -0.35f )
+					{
+						eng_scale *= 1.0f - 0.35f * ( ( v->engine_damage - 0.55f ) / 0.45f );
+					}
+				}
+				t_axle *= eng_scale;
+			}
 		}
 	}
 
-	vehicle_lsd_split( t_axle, v->wheels[3].omega, v->wheels[2].omega, out_t_rl, out_t_rr );
-
-	// Downshift driveline shock (spec §1): brief deterministic retarding
-	// torque on the rear axle right after the rev-match snap.
-	if ( v->shock_ticks > 0 )
+	if ( !rr_off && !rl_off )
 	{
-		float sgn = w_mean >= 0.0f ? 1.0f : -1.0f;
-		*out_t_rl -= 0.5f * v->shock_torque * sgn;
-		*out_t_rr -= 0.5f * v->shock_torque * sgn;
+		vehicle_lsd_split( t_axle, v->wheels[3].omega, v->wheels[2].omega, out_t_rl, out_t_rr );
+
+		// Downshift driveline shock (spec §1): brief deterministic retarding
+		// torque on the rear axle right after the rev-match snap.
+		if ( v->shock_ticks > 0 )
+		{
+			float sgn = w_mean >= 0.0f ? 1.0f : -1.0f;
+			*out_t_rl -= 0.5f * v->shock_torque * sgn;
+			*out_t_rr -= 0.5f * v->shock_torque * sgn;
+		}
+	}
+	else if ( one_rear_off )
+	{
+		// Single surviving rear wheel receives LSD clamp fraction of axle torque
+		// so the car limps realistically at true RPM.
+		float t_limp = t->lsd_clamp_frac * t_axle;
+		if ( v->shock_ticks > 0 )
+		{
+			float sgn = w_mean >= 0.0f ? 1.0f : -1.0f;
+			t_limp -= t->lsd_clamp_frac * v->shock_torque * sgn;
+		}
+		*out_t_rl = rl_off ? 0.0f : t_limp;
+		*out_t_rr = rr_off ? 0.0f : t_limp;
+	}
+	else
+	{
+		*out_t_rl = 0.0f;
+		*out_t_rr = 0.0f;
 	}
 
 	*out_i_rear = i_rear;
@@ -1277,6 +2071,7 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 	const float g_along = 9.81f * up.y;
 
 	WheelTick wt[SIM_WHEEL_COUNT];
+	float tick_scrape = 0.0f;
 
 	// --- Phase A: per-wheel kinematics, contact and slip inputs -------------
 	for ( int i = 0; i < SIM_WHEEL_COUNT; ++i )
@@ -1284,6 +2079,8 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 		WheelRuntime* w = &v->wheels[i];
 		WheelTick* c = &wt[i];
 		int front = sIsFront( i );
+		int sheared = ( v->part_flags & ( 1u << ( 10u + (uint32_t)i ) ) ) != 0u;
+		float wd = v->wheel_damage[i];
 		*c = ( WheelTick ){ .surface_scale = 1.0f };
 
 		// Kinematic camber/toe from the CURRENT spring compression
@@ -1302,6 +2099,12 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 			float den = central.cosine - offset * central.sine;
 			w->steer_angle += b3Atan2( central.sine, den );
 			c->steering_gain = 1.0f / ( den * den + central.sine * central.sine );
+		}
+		if ( wd > 0.0f && !sheared )
+		{
+			// Bent hub/tie-rod toe offset + spin-coupled wobble (inert when wd == 0).
+			b3CosSin wcs = b3ComputeCosSin( w->spin_angle );
+			w->steer_angle += v->wheel_toe_bend[i] + wcs.sine * 0.025f * wd;
 		}
 
 		b3Vec3 hp_local = sVehicleHardpoint( i );
@@ -1434,6 +2237,22 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 			}
 		}
 
+		if ( sheared )
+		{
+			// Sheared wheel: zero tire patch — keep hit_dist & contact_normal
+			// for upright-stub / floor metal-on-asphalt scraping in epilogue.
+			c->contact = 1;
+			c->grass = grass;
+			c->hit_dist = hit_dist;
+			c->hit_dist_dot = hit_dist_dot;
+			c->contact_point = contact_point;
+			c->normal = contact_normal;
+			w->in_contact = 0;
+			w->contact_point = contact_point;
+			w->slip_angle = 0.0f;
+			continue;
+		}
+
 		w->in_contact = 1;
 		w->contact_point = contact_point;
 
@@ -1470,6 +2289,10 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 		float mirror = sWheelSide( i );
 		float lean = b3Atan2( b3Dot( up, wheel_side ), b3Dot( up, contact_normal ) );
 		float gamma = lean + mirror * camber_conv;
+		if ( wd > 0.0f )
+		{
+			gamma += v->wheel_camber_bend[i];
+		}
 		float sigma_camber = vehicle_camber_thrust_sigma( gamma );
 
 		// --- Slip inputs from contact-patch velocity (constant across the
@@ -1529,6 +2352,16 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 		f_arb[1] = -f_arb[0];
 		f_arb[2] = t->arb_rear * dc_rear;
 		f_arb[3] = -f_arb[2];
+		if ( v->part_flags & ( SIM_PART_WHEEL_FR | SIM_PART_WHEEL_FL ) )
+		{
+			f_arb[0] = 0.0f;
+			f_arb[1] = 0.0f;
+		}
+		if ( v->part_flags & ( SIM_PART_WHEEL_RR | SIM_PART_WHEEL_RL ) )
+		{
+			f_arb[2] = 0.0f;
+			f_arb[3] = 0.0f;
+		}
 
 		float fx_k[SIM_WHEEL_COUNT]; // this sub-step's patch fx per wheel
 
@@ -1537,16 +2370,41 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 			WheelRuntime* w = &v->wheels[i];
 			WheelTick* c = &wt[i];
 			int front = sIsFront( i );
+			int sheared = ( v->part_flags & ( 1u << ( 10u + (uint32_t)i ) ) ) != 0u;
+
+			if ( sheared )
+			{
+				w->travel = t->rest_length;
+				w->travel_vel = 0.0f;
+				w->sigma_x_rel = 0.0f;
+				w->sigma_y_rel = 0.0f;
+				w->slip_ratio = 0.0f;
+				w->omega = 0.0f;
+				c->fz = 0.0f;
+				fx_k[i] = 0.0f;
+				continue;
+			}
 
 			float fz, f_susp;
-			vehicle_suspension_step( w, c->hit_dist, c->hit_dist_dot, g_along, f_arb[i], sub_dt, &fz, &f_susp );
+			if ( v->wheel_damage[i] > 0.0f || v->wheel_puncture[i] > 0.0f )
+			{
+				sSuspensionStepDamaged( w, c->hit_dist, c->hit_dist_dot, g_along, f_arb[i], sub_dt,
+										1.0f - 0.35f * v->wheel_damage[i], 0.06f * v->wheel_puncture[i], &fz,
+										&f_susp );
+			}
+			else
+			{
+				vehicle_suspension_step( w, c->hit_dist, c->hit_dist_dot, g_along, f_arb[i], sub_dt, &fz, &f_susp );
+			}
 			c->fsusp_sum += f_susp;
 			c->fz = fz;
 
 			fx_k[i] = 0.0f;
 			if ( c->contact && fz > 0.0f )
 			{
-				float slip_ratio = ( w->omega * t->wheel_radius - c->v_long ) / c->denom;
+				float eff_radius =
+					v->wheel_puncture[i] > 0.0f ? ( t->wheel_radius - 0.06f * v->wheel_puncture[i] ) : t->wheel_radius;
+				float slip_ratio = ( w->omega * eff_radius - c->v_long ) / c->denom;
 				slip_ratio = b3ClampFloat( slip_ratio, -4.0f, 4.0f );
 				w->slip_ratio = slip_ratio; // last sub-step's RAW value is exported
 
@@ -1555,7 +2413,11 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 				// build-up over ~L/v instead of instantaneous response.
 				vehicle_slip_relax( w, slip_ratio, c->sigma_y, c->denom, fz, sub_dt );
 
-				const float mu_scale = c->surface_scale * ( c->grass ? SIM_GRASS_MU_SCALE : 1.0f );
+				float mu_scale = c->surface_scale * ( c->grass ? SIM_GRASS_MU_SCALE : 1.0f );
+				if ( v->wheel_puncture[i] > 0.0f )
+				{
+					mu_scale *= ( 1.0f - 0.38f * v->wheel_puncture[i] );
+				}
 				float fx, fy, trail;
 				c->utilization_sum += sBrushPatch( w->sigma_x_rel, w->sigma_y_rel, fz, w->t_surf, mu_scale, &fx, &fy, &trail );
 				c->fx_sum += fx;
@@ -1585,7 +2447,7 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 				// Thermal: friction power from the slip velocity at the
 				// patch, with track conduction while the tread presses the
 				// road (ROAD-SURFACE §2).
-				float v_slip_x = w->omega * t->wheel_radius - c->v_long;
+				float v_slip_x = w->omega * eff_radius - c->v_long;
 				float p_fric = vehicle_slip_power( fx, fy, v_slip_x, c->v_lat );
 				vehicle_tire_thermal( w, p_fric, chassis_speed, 1, sub_dt );
 				// Fresh water flowing across a loaded patch exchanges heat
@@ -1614,6 +2476,11 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 		for ( int i = 0; i < SIM_WHEEL_COUNT; ++i )
 		{
 			WheelRuntime* w = &v->wheels[i];
+			if ( v->part_flags & ( 1u << ( 10u + (uint32_t)i ) ) )
+			{
+				w->omega = 0.0f;
+				continue;
+			}
 			int front = sIsFront( i );
 			float drive = front ? 0.0f : ( i == 3 ? t_rl : t_rr );
 			float inertia = front ? t->wheel_inertia : i_rear;
@@ -1623,8 +2490,14 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 			{
 				brake_trq += t->handbrake_torque;
 			}
+			if ( v->wheel_damage[i] > 0.0f )
+			{
+				brake_trq += v->wheel_damage[i] * 180.0f; // bent hub/disc rubbing drag
+			}
 			int hard_lock = handbrake && !front;
-			sWheelSpinIntegrate( w, inertia, drive, -fx_k[i] * t->wheel_radius, brake_trq, hard_lock, sub_dt );
+			float eff_radius =
+				v->wheel_puncture[i] > 0.0f ? ( t->wheel_radius - 0.06f * v->wheel_puncture[i] ) : t->wheel_radius;
+			sWheelSpinIntegrate( w, inertia, drive, -fx_k[i] * eff_radius, brake_trq, hard_lock, sub_dt );
 		}
 	}
 
@@ -1637,6 +2510,52 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 		WheelRuntime* w = &v->wheels[i];
 		WheelTick* c = &wt[i];
 		int front = sIsFront( i );
+		int sheared = ( v->part_flags & ( 1u << ( 10u + (uint32_t)i ) ) ) != 0u;
+
+		if ( sheared )
+		{
+			w->compression = 0.0f;
+			w->wheel_center = b3MulAdd( c->origin, -t->rest_length, up );
+			w->in_contact = 0;
+			w->load = 0.0f;
+			w->fx = 0.0f;
+			w->fy = 0.0f;
+			w->utilization = 0.0f;
+			w->slip_ratio = 0.0f;
+			w->slip_angle = 0.0f;
+
+			// Upright-stub / floor metal-on-asphalt support spring + heavy
+			// metallic scraping drag (mu = 0.52) with yaw pull toward the
+			// broken corner when the corner drops close to the ground.
+			float stub_reach = t->rest_length + 0.14f;
+			if ( c->contact && c->hit_dist < stub_reach )
+			{
+				float stub_pen = stub_reach - c->hit_dist;
+				float f_stub = 110000.0f * stub_pen - 5500.0f * c->hit_dist_dot;
+				f_stub = b3ClampFloat( f_stub, 0.0f, t->max_load );
+				if ( f_stub > 0.0f )
+				{
+					b3Body_ApplyForce( chassis, b3MulSV( f_stub, c->normal ), c->origin, true );
+					b3Vec3 v_pt = b3Body_GetWorldPointVelocity( chassis, c->contact_point );
+					b3Vec3 v_tan = b3MulAdd( v_pt, -b3Dot( v_pt, c->normal ), c->normal );
+					float v_tan_len = b3Length( v_tan );
+					if ( v_tan_len > 0.05f )
+					{
+						float ramp = b3MinFloat( 1.0f, v_tan_len / 0.5f );
+						float f_scrape = 0.52f * f_stub * ramp;
+						b3Vec3 scrape_force = b3MulSV( -f_scrape / v_tan_len, v_tan );
+						b3Body_ApplyForce( chassis, scrape_force, c->contact_point, true );
+						float si = b3ClampFloat( ( f_stub / 3200.0f ) * ( v_tan_len / 10.0f ), 0.0f, 1.0f );
+						if ( si > tick_scrape )
+						{
+							tick_scrape = si;
+						}
+					}
+				}
+			}
+			continue;
+		}
+
 		sWrapSpin( w );
 
 		w->compression = t->rest_length - w->travel;
@@ -1677,6 +2596,13 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 			b3Body_ApplyForce( chassis, grass_drag, c->contact_point, true );
 		}
 
+		// Punctured tire rolling resistance (inert when wheel_puncture == 0).
+		if ( v->wheel_puncture[i] > 0.0f )
+		{
+			b3Vec3 flat_drag = b3MulSV( -25.0f * v->wheel_puncture[i] * c->v_long, c->wheel_fwd );
+			b3Body_ApplyForce( chassis, flat_drag, c->contact_point, true );
+		}
+
 		if ( front )
 		{
 			rack += c->rack_sum * inv_n;
@@ -1690,24 +2616,82 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 	// only changes at the subsequent b3World_Step, so this is the same value.)
 	if ( chassis_speed > 0.01f )
 	{
-		b3Vec3 drag = b3MulSV( -t->drag_coef * chassis_speed, chassis_vel );
+		float drag_c = t->drag_coef;
+		if ( v->damage_overall > 0.0f || v->part_flags != 0u )
+		{
+			float part_drag = 0.0f;
+			if ( v->part_flags & SIM_PART_FRONT_WING_L )
+			{
+				part_drag += 0.04f;
+			}
+			if ( v->part_flags & SIM_PART_FRONT_WING_R )
+			{
+				part_drag += 0.04f;
+			}
+			if ( v->part_flags & SIM_PART_NOSE_CONE )
+			{
+				part_drag += 0.08f;
+			}
+			if ( v->part_flags & SIM_PART_SIDEPOD_L )
+			{
+				part_drag += 0.07f;
+			}
+			if ( v->part_flags & SIM_PART_SIDEPOD_R )
+			{
+				part_drag += 0.07f;
+			}
+			if ( v->part_flags & SIM_PART_ENGINE_COVER )
+			{
+				part_drag += 0.09f;
+			}
+			drag_c *= 1.0f + b3MinFloat( 0.42f, 0.22f * v->damage_overall + part_drag );
+		}
+		b3Vec3 drag = b3MulSV( -drag_c * chassis_speed, chassis_vel );
 		b3Body_ApplyForceToCenter( chassis, drag, true );
 	}
 
 	// --- Aerodynamic downforce, per axle along -body-up ---
 	// Crash damage sheds downforce (docs/SOFTBODY.md Phase 2): a wrecked wing/
-	// floor makes less grip. At damage_overall = 0 the factor is exactly 1.0,
-	// keeping a clean lap bit-identical to the undamaged car.
+	// floor makes less grip. At part_flags == 0 && damage_overall == 0 this
+	// executes the exact legacy path, keeping clean laps bit-identical.
 	{
 		float v2 = chassis_speed * chassis_speed;
-		float aero_factor = 1.0f - SIM_DAMAGE_AERO_LOSS * v->damage_overall;
-		float cl_front = t->aero_cl_front * aero_factor;
-		float cl_rear = t->aero_cl_rear * aero_factor;
+		float cl_front, cl_rear;
+		if ( v->part_flags == 0u )
+		{
+			float aero_factor = 1.0f - SIM_DAMAGE_AERO_LOSS * v->damage_overall;
+			cl_front = t->aero_cl_front * aero_factor;
+			cl_rear = t->aero_cl_rear * aero_factor;
+		}
+		else
+		{
+			cl_front = vehicle_effect_aero_front( v );
+			cl_rear = vehicle_effect_aero_rear( v );
+		}
 		b3Pos front_ax = b3Body_GetWorldPoint( chassis, ( b3Vec3 ){ 0.0f, t->hardpoint_y, t->wheelbase_half } );
 		b3Pos rear_ax = b3Body_GetWorldPoint( chassis, ( b3Vec3 ){ 0.0f, t->hardpoint_y, -t->wheelbase_half } );
 		b3Body_ApplyForce( chassis, b3MulSV( -cl_front * v2, up ), front_ax, true );
 		b3Body_ApplyForce( chassis, b3MulSV( -cl_rear * v2, up ), rear_ax, true );
 	}
+
+	// Severe underbody crush scraping on heavy compression while moving.
+	if ( v->zone_damage[SIM_ZONE_UNDERBODY] > 0.65f && chassis_speed > 2.0f )
+	{
+		for ( int i = 0; i < SIM_WHEEL_COUNT; ++i )
+		{
+			if ( v->wheels[i].compression > 0.14f )
+			{
+				float fs = b3ClampFloat(
+					( ( v->zone_damage[SIM_ZONE_UNDERBODY] - 0.65f ) / 0.35f ) * ( chassis_speed / 22.0f ), 0.0f,
+					0.75f );
+				if ( fs > tick_scrape )
+				{
+					tick_scrape = fs;
+				}
+			}
+		}
+	}
+	v->scrape_intensity = b3ClampFloat( tick_scrape, 0.0f, 1.0f );
 }
 
 void vehicle_export( const Vehicle* v, SimStateV1* state )

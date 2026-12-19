@@ -19,6 +19,7 @@ import { setupSound } from "./sound-setup.js";
 import { buildCar, buildWheel } from "./car.js";
 import { loadHeroAssets, loadGisMountain } from "./assets.js";
 import { Crumple } from "./crumple.js";
+import { DestructionManager } from "./destruction.js";
 import { buildAmbience } from "./ambience.js";
 import { Lighting } from "./lighting.js";
 import { graphicsControls } from "./graphics.js";
@@ -137,6 +138,11 @@ await loading(2, "Building the paddock and landscape…");
 const [heroAssets, gisMountain] = await Promise.all([heroAssetsPromise, gisPromise]);
 const ambience = buildAmbience(track, trackHash, { ...heroAssets, gis: gisMountain });
 scene.add(ambience);
+// Register every visible trackside structure as a deterministic Box3D / frangible
+// collider inside sim.wasm (0 impact on clean-lap replay hashes; 100% real-world collisions!).
+if (ambience.userData.worldColliders?.length) {
+  sim.registerColliders?.(ambience.userData.worldColliders);
+}
 
 await loading(3, "Preparing the AR-01…");
 const car = buildCar(0xed3b31, 1, false, true, heroAssets); // deformable body for crash denting
@@ -226,6 +232,9 @@ for (let i = 0; i < 4; i++) {
   wheelMeshes.push(holder);
 }
 const effects = new RaceEffects(scene);
+// 6-DOF tumbling detached car parts, rolling wheels, and destructible environment debris
+// (preallocated at boot and prewarmed below — zero mid-drive WebGL compiles or allocs).
+const destruction = new DestructionManager(scene, car, wheelMeshes, ambience, track, effects, buildWheel);
 
 // APEX lighting core (cosmetic; auto = local clock; L cycles the five
 // conditions). Owns sky dome + sun disc, PMREM sky IBL, dynamic wet tarmac,
@@ -382,6 +391,41 @@ const cueActionEl = $("cueAction"), cueSpeedEl = $("cueSpeed"), revsEl = $("revs
 const brakingEl = $("braking"), gasEl = $("gas"), refBrakeEl = $("refBrake"), refGasEl = $("refGas");
 const bestValEl = $("bestVal"), lastValEl = $("lastVal"), raceEl = $("race");
 const contactForcesEl = $("contactForces"), tireTempsEl = $("tireTemps"), damageEl = $("damage");
+const damageDiagramEl = $("damageDiagram"), dmgDiagramPctEl = $("dmgDiagramPct");
+const dmgSvgEls = damageDiagramEl ? {
+  fwl: $("dmgFwl"), fwr: $("dmgFwr"), nose: $("dmgNose"),
+  wfl: $("dmgWfl"), wfr: $("dmgWfr"), tub: $("dmgTub"),
+  spl: $("dmgSpl"), spr: $("dmgSpr"), rql: $("dmgRql"), rqr: $("dmgRqr"),
+  eng: $("dmgEng"), wrl: $("dmgWrl"), wrr: $("dmgWrr"),
+  rw: $("dmgRw"), diff: $("dmgDiff"),
+} : null;
+const dmgSvgList = dmgSvgEls ? Object.values(dmgSvgEls) : null;
+const DMG_SVG_CLASSES = ["dmg-part", "dmg-part warn", "dmg-part crit", "dmg-part off"];
+function dmgCode(v, off) {
+  return off ? 3 : v >= 0.55 ? 2 : v >= 0.18 ? 1 : 0;
+}
+function setDmgSvgCls(el, code) {
+  if (!el) return;
+  const cls = DMG_SVG_CLASSES[code] ?? "dmg-part";
+  if (el.className && typeof el.className === "object" && "baseVal" in el.className) {
+    el.className.baseVal = cls;
+  } else {
+    el.setAttribute("class", cls);
+  }
+}
+const _lastWheelDetached = [false, false, false, false];
+const _lastTireBg = ["", "", "", ""];
+const _impactVisAfter = new Map();
+const _impactVisSpeed = new Map();
+let _lastDmgHash = -1;
+let _lastDmgPct = -1;
+let _lastSteerDmgPct = -1;
+let _lastLapMs = -1;
+let _lastSpeedInt = -1;
+let _lastRpmInt = -2;
+let _lastBrakeHud = -1;
+let _lastThrottleHud = -1;
+let _lastRpmClip = -1;
 const deltaEl = $("delta"), deltaBarEl = $("deltaBar"), deltaBarFillEl = $("deltaBarFill");
 const deltaRowEl = $("deltaRow"), deltaTrendEl = $("deltaTrend");
 const startGantryWrapEl = $("startGantryWrap");
@@ -587,15 +631,56 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   prev = curr = drill && drill.start ? sim.state() : gridState(sim);
   if (drill) drill.previous = curr.lapProgress;
   crumple.reset(); // restore the player car to pristine (undented)
+  destruction.reset(); // reattach parts, restore barriers/boards/bollards, clear debris
+  car.userData.setWindscreenCrack?.(0);
   effects.reset();
   cockpitFeel.reset();
   haptics.stop();
+  audio.resetMotion?.();
+  audio.setDamageState?.(0, 0, 0, 0, 0);
+  lastPartFlags = 0;
+  lastCrackLevel = 0;
+  _lastDmgHash = -1;
+  _lastDmgPct = -1;
+  _lastSteerDmgPct = -1;
+  _lastLapMs = -1;
+  _lastSpeedInt = -1;
+  _lastRpmInt = -2;
+  _lastBrakeHud = -1;
+  _lastThrottleHud = -1;
+  _lastRpmClip = -1;
+  _impactVisAfter.clear();
+  _impactVisSpeed.clear();
+  _lastWheelDetached.fill(false);
+  _lastTireBg.fill("");
+  for (let w = 0; w < 4; w++) car.userData.setWheelDetached?.(w, false);
+  if (damageEl) {
+    damageEl.style.display = "none";
+    damageEl.textContent = "";
+    damageEl.style.color = "";
+  }
+  if (damageDiagramEl) damageDiagramEl.hidden = true;
+  if (dmgDiagramPctEl) dmgDiagramPctEl.textContent = "0%";
+  if (dmgSvgList) {
+    for (let i = 0; i < dmgSvgList.length; i++) setDmgSvgCls(dmgSvgList[i], 0);
+  }
+  for (let i = 0; i < tireEls.length; i++) {
+    if (!tireEls[i]) continue;
+    tireEls[i].style.background = "";
+    tireEls[i].classList.remove("detached", "locked", "prelock");
+  }
+  for (let i = 0; i < 4; i++) {
+    _suspDamageState.wheelDamage[i] = 0;
+    _suspDamageState.wheelDetached[i] = false;
+  }
   telemetry.resetLap(curr);
   lastBrake = 0;
   lastSteer = 0;
   lastRackNm = 0;
   lastOffTrack = false;
   snapCamera = true;
+  chaseCanopyPull = 0;
+  chaseCanopyLift = 0;
   goLightUntil = 0;
   lastFlagMode = -1;
   prevDeltaSec = 0;
@@ -1210,6 +1295,9 @@ async function startCorner(exercise) {
     if (exercise.recording === guideRecording) exercise.best = turnRecords.best[exercise.number-1];
     sim = warmed;
     input.attachSim(sim);
+    if (ambience.userData.worldColliders?.length) {
+      sim.registerColliders?.(ambience.userData.worldColliders);
+    }
     boardView(false);
     await resetRun({ countdownMs: 3000, exercise });
     $("preparing").close();
@@ -1983,6 +2071,7 @@ const _carWakeFwd = new THREE.Vector3();
 const _wallProx = { left: 0, right: 0, overhead: 0 };
 const _carTireTemps = new Float32Array(4);
 let chaseRoll = 0, chasePitch = 0, chaseLonSpring = 0, chaseBuffetPhase = 0;
+let chaseCanopyPull = 0, chaseCanopyLift = 0;
 const _wheelSteer = new Float32Array(4);
 const _wheelLocals = [
   new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(),
@@ -2084,6 +2173,22 @@ let impactCooldown = 0;
 let prevDamage = 0;            // previous tick's sim_damage(0), for the delta trigger
 const _dv = new THREE.Vector3();
 const _iq = new THREE.Quaternion();
+const _impCarPos = new THREE.Vector3();
+const _impCarQuat = new THREE.Quaternion();
+const _impLinVel = new THREE.Vector3();
+const _impAngVel = new THREE.Vector3();
+const _impLocalNormal = new THREE.Vector3();
+const _carLinVelVec = new THREE.Vector3();
+const _scrapeWorldPos = new THREE.Vector3();
+const _damagePlumes = { radiatorDmg: 0, radDmgL: 0, radDmgR: 0, engineDmg: 0, scrapeIntensity: 0, scrapeWorldPos: _scrapeWorldPos };
+const _suspDamageState = { wheelDamage: new Float32Array(4), wheelDetached: [false, false, false, false] };
+let lastPartFlags = 0;
+let lastCrackLevel = 0;
+
+const _impAudioCb = {
+  onBounce: (intensity, material, pan) => audio.debrisBounce?.(intensity, material, pan),
+  onPartDetach: (partName, pan) => audio.partDetach?.(partName, pan),
+};
 
 /** World Δv (prev→curr chassis velocity, horizontal) → normalised car-local
  *  crush direction. Returns the magnitude of the world Δv. */
@@ -2097,24 +2202,87 @@ function localCrushDir(prevS, currS) {
   return mag;
 }
 
-/** Dent the player car on impact. Cosmetic only — never feeds back into the sim. */
+/** Process authoritative ABI 1.6 impact events + part detachments + JBeam crush. */
 function detectImpact(prevS, currS) {
+  const impacts = sim.impacts?.();
+  if (impacts && impacts.length > 0) {
+    // World pose matching poseGroup() (+SHELL_Y along car up) for seamless part handoff
+    _impCarQuat.set(currS.quat[0], currS.quat[1], currS.quat[2], currS.quat[3]);
+    _impCarPos.set(currS.pos[0], currS.pos[1], currS.pos[2]);
+    _dv.set(0, SHELL_Y, 0).applyQuaternion(_impCarQuat);
+    _impCarPos.add(_dv);
+    _impLinVel.set(prevS.linVel[0], prevS.linVel[1], prevS.linVel[2]);
+    if (prevS.angVel) _impAngVel.set(prevS.angVel[0], prevS.angVel[1], prevS.angVel[2]);
+    else _impAngVel.set(0, 0, 0);
+    _iq.copy(_impCarQuat).invert();
+    const nowMs = performance.now();
+
+    for (let i = 0; i < impacts.length; i++) {
+      const ev = impacts[i];
+      const isBreakable = ev.colliderKind === 5 || ev.colliderKind === 6 || ev.colliderKind === 7;
+      const isFrangible = ev.colliderKind === 5 || ev.colliderKind === 6;
+      const sev = Math.min(1.5, Math.max(0.16, ev.approachSpeed / 22));
+      const pan = Math.max(-0.85, Math.min(0.85, -ev.localPos[0] * 0.85));
+      audio.impact(sev, ev.material, ev.approachSpeed, pan);
+
+      const cid = ev.colliderId ?? -1;
+      const afterMs = _impactVisAfter.get(cid) ?? 0;
+      const prevSpd = _impactVisSpeed.get(cid) ?? 0;
+      if (!isBreakable && nowMs < afterMs && ev.approachSpeed <= prevSpd * 1.35) {
+        continue;
+      }
+      _impactVisAfter.set(cid, nowMs + 28);
+      _impactVisSpeed.set(cid, ev.approachSpeed);
+
+      _impLocalNormal.set(ev.worldNormal[0], ev.worldNormal[1], ev.worldNormal[2]).applyQuaternion(_iq);
+      if (_impLocalNormal.lengthSq() > 1e-6) _impLocalNormal.normalize();
+      else _impLocalNormal.set(0, 0, -1);
+
+      if (!isFrangible || ev.approachSpeed > 8.0) {
+        crumple.applyPointImpact(ev.localPos, _impLocalNormal, isFrangible ? ev.approachSpeed * 0.18 : ev.approachSpeed, ev.material);
+      }
+      destruction.handleImpact(ev, _impCarPos, _impCarQuat, _impLinVel, _impAngVel, _impAudioCb);
+      haptics.impact(isFrangible ? sev * 0.30 : sev);
+    }
+
+    const partFlags = sim.partFlags?.() ?? 0;
+    if (partFlags !== lastPartFlags) {
+      lastPartFlags = partFlags;
+      destruction.syncCarParts(partFlags, _impCarPos, _impCarQuat, _impLinVel, _impAngVel, wheelMeshes, crumple, _impAudioCb, camera);
+    }
+    const dmgNow = sim.damage(0);
+    if (dmgNow !== null) prevDamage = dmgNow;
+    return;
+  }
+
+  // Sync any part detachments triggered without a fresh impact event (e.g. direct debug)
+  const partFlags = sim.partFlags?.() ?? 0;
+  if (partFlags !== lastPartFlags) {
+    lastPartFlags = partFlags;
+    _impCarQuat.set(currS.quat[0], currS.quat[1], currS.quat[2], currS.quat[3]);
+    _impCarPos.set(currS.pos[0], currS.pos[1], currS.pos[2]);
+    _dv.set(0, SHELL_Y, 0).applyQuaternion(_impCarQuat);
+    _impCarPos.add(_dv);
+    _impLinVel.set(currS.linVel[0], currS.linVel[1], currS.linVel[2]);
+    if (currS.angVel) _impAngVel.set(currS.angVel[0], currS.angVel[1], currS.angVel[2]);
+    else _impAngVel.set(0, 0, 0);
+    destruction.syncCarParts(partFlags, _impCarPos, _impCarQuat, _impLinVel, _impAngVel, wheelMeshes, crumple, _impAudioCb, camera);
+  }
+
   const dmg = sim.damage(0); // authoritative overall damage, or null on old binaries
 
   if (dmg !== null) {
-    // --- authoritative path: severity tracks the deterministic damage delta ---
+    // --- fallback authoritative delta path (pre-1.6 binaries without impact ring) ---
     const delta = dmg - prevDamage;
     prevDamage = dmg;
-    if (delta <= DAMAGE_DELTA_MIN) return; // no new damage this tick
+    if (delta <= DAMAGE_DELTA_MIN) return;
     const severity = Math.min(1.5, delta * DAMAGE_SEV_SCALE);
     if (localCrushDir(prevS, currS) <= 1e-4) {
-      // Damage rose without a velocity swing (rare): infer the struck axle from
-      // whichever toe component took the hit — nose (−Z) vs tail (+Z).
       const front = sim.damage(2) ?? 0, rear = sim.damage(3) ?? 0;
       _dv.set(0, 0, front >= rear ? -1 : 1);
     }
     crumple.applyImpact(_dv, severity);
-    audio.impact(severity); // crunch + body thump scaled to the same severity
+    audio.impact(severity);
     haptics.impact(severity);
     effects.emitImpactSparks(car.position, severity);
     return;
@@ -2126,7 +2294,7 @@ function detectImpact(prevS, currS) {
   if (dv < IMPACT_DV) return;
   const severity = Math.min(1.5, (dv - IMPACT_DV) / IMPACT_SEV_SCALE + 0.25);
   crumple.applyImpact(_dv, severity);
-  audio.impact(severity); // crunch + body thump scaled to the same severity
+  audio.impact(severity);
   haptics.impact(severity);
   effects.emitImpactSparks(car.position, severity);
   impactCooldown = IMPACT_COOLDOWN;
@@ -2323,8 +2491,19 @@ function poseGroup(group, prevS, currS, alpha) {
 
 function poseWheels(prevS, currS, alpha, simRef = null) {
   car.updateMatrixWorld(true);
+  const pf = simRef?.partFlags?.() ?? 0;
+  let anyWheelDmg = false;
   for (let i = 0; i < 4; i++) {
     const wp = prevS.wheels[i], wc = currS.wheels[i];
+    const wDmg = simRef?.wheelDamage?.(i) ?? 0;
+    const wDet = (pf & (1 << (10 + i))) !== 0;
+    if (wDet !== _lastWheelDetached[i]) {
+      _lastWheelDetached[i] = wDet;
+      car.userData.setWheelDetached?.(i, wDet);
+    }
+    _suspDamageState.wheelDamage[i] = wDmg;
+    _suspDamageState.wheelDetached[i] = wDet;
+    if (wDmg > 0.01 || wDet) anyWheelDmg = true;
     wheelMeshes[i].position.set(
       lerp(wp.pos[0], wc.pos[0], alpha),
       lerp(wp.pos[1], wc.pos[1], alpha),
@@ -2333,6 +2512,10 @@ function poseWheels(prevS, currS, alpha, simRef = null) {
     wheelMeshes[i].quaternion.copy(car.quaternion);
     _wheelSteer[i] = lerp(wp.steer ?? 0, wc.steer ?? 0, alpha);
     wheelMeshes[i].rotateY(_wheelSteer[i]);
+    if (wDmg > 0.01 && !wDet) {
+      const camberBend = simRef?.wheelCamber?.(i) ?? 0;
+      if (camberBend !== 0) wheelMeshes[i].rotateZ(-camberBend);
+    }
     const diff = (wc.spin ?? 0) - (wp.spin ?? 0);
     const spin = (wp.spin ?? 0) + alpha * Math.atan2(Math.sin(diff), Math.cos(diff));
     wheelMeshes[i].rotateX(spin);
@@ -2342,7 +2525,7 @@ function poseWheels(prevS, currS, alpha, simRef = null) {
     _wheelLocals[i].copy(wheelMeshes[i].position);
     car.worldToLocal(_wheelLocals[i]);
   }
-  car.userData.updateSuspension?.(_wheelLocals);
+  car.userData.updateSuspension?.(_wheelLocals, anyWheelDmg ? _suspDamageState : null);
 }
 
 function renderFrame(now) {
@@ -2575,7 +2758,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
 
     const lonTarget = stable ? 0 : Math.max(-0.46, Math.min(0.46, -liveLonG * 0.19 + cockpitFeel.shiftZ * 8.5));
     chaseLonSpring = snapCamera ? lonTarget : chaseLonSpring + (lonTarget - chaseLonSpring) * (1 - Math.exp(-10 * dtSec));
-    const distBack = 6.38 - chaseLonSpring;
+    const baseDist = 6.38 - chaseLonSpring;
 
     let buffetX = 0, buffetY = 0;
     if (!stable && !idle && curr.speed > 61.1) {
@@ -2588,12 +2771,78 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
 
     const bankTarget = stable ? 0 : Math.max(-0.044, Math.min(0.044, -liveLatG * 0.014));
     chaseRoll = snapCamera ? bankTarget : chaseRoll + (bankTarget - chaseRoll) * (1 - Math.exp(-5.0 * dtSec));
+    const wasSnap = snapCamera;
     snapCamera = false;
 
+    const latOff = gLatShift * 1.55 + buffetX;
+    const baseLift = 2.18 + feel.headY * 1.15 + buffetY;
+    const minDist = 2.65;
+    // Tree-canopy obstruction pullback: keep chase camera clear of wooded runoff canopies
+    // (zero per-frame allocations — reuses module-level _camA/chaseOffset scratch vectors).
+    chaseOffset.copy(_chaseDir).multiplyScalar(-baseDist)
+      .addScaledVector(_camSide, latOff)
+      .addScaledVector(_worldUp, baseLift);
+    _camA.copy(chaseOffset).add(car.position);
+    let targetPull = 0;
+    const worldColliders = ambience.userData.worldColliders;
+    if (worldColliders && worldColliders.length) {
+      const carX = car.position.x, carZ = car.position.z;
+      const rx = _camA.x - carX, rz = _camA.z - carZ;
+      const segLenSq = rx * rx + rz * rz;
+      if (segLenSq > 0.25) {
+        const segLen = Math.sqrt(segLenSq);
+        const invLen = 1 / segLen;
+        const ux = rx * invLen, uz = rz * invLen;
+        const nomY = _camA.y;
+        let clampedDist = baseDist;
+        for (let i = 0; i < worldColliders.length; i++) {
+          const c = worldColliders[i];
+          if (c.kind !== 3) continue;
+          const cp = c.pos;
+          const dx = cp[0] - carX;
+          if (dx > 12 || dx < -12) continue;
+          const dz = cp[2] - carZ;
+          if (dz > 12 || dz < -12) continue;
+          const d2 = dx * dx + dz * dz;
+          if (d2 > 144) continue;
+          const ch = c.half;
+          if (nomY > cp[1] + (ch[1] || 4) + 1.5) continue;
+          const canopyR = Math.max(2.1, (ch[0] || 0.5) * 3.0);
+          const canopyRSq = canopyR * canopyR;
+          const proj = dx * ux + dz * uz;
+          const perpSq = d2 - proj * proj;
+          if (perpSq >= canopyRSq) continue;
+          const chord = Math.sqrt(canopyRSq - perpSq);
+          const sEnter = proj - chord;
+          const sExit = proj + chord;
+          if (sExit <= 1.6 || sEnter >= segLen + 0.35) continue;
+          const clearDist = Math.max(minDist, sEnter - 0.35);
+          if (clearDist < clampedDist) clampedDist = clearDist;
+        }
+        targetPull = Math.max(0, baseDist - clampedDist);
+      }
+    }
+    const maxPull = Math.max(0.01, baseDist - minDist);
+    const targetLift = Math.min(1, targetPull / maxPull) * 0.35;
+    if (wasSnap) {
+      chaseCanopyPull = targetPull;
+      chaseCanopyLift = targetLift;
+    } else {
+      const pullRate = targetPull > chaseCanopyPull ? 18 : 5.5;
+      const pullAlpha = 1 - Math.exp(-pullRate * dtSec);
+      chaseCanopyPull += (targetPull - chaseCanopyPull) * pullAlpha;
+      chaseCanopyLift += (targetLift - chaseCanopyLift) * pullAlpha;
+    }
+
+    const distBack = Math.max(minDist, baseDist - chaseCanopyPull);
     chaseOffset.copy(_chaseDir).multiplyScalar(-distBack)
-      .addScaledVector(_camSide, gLatShift * 1.55 + buffetX)
-      .addScaledVector(_worldUp, 2.18 + feel.headY * 1.15 + buffetY);
+      .addScaledVector(_camSide, latOff)
+      .addScaledVector(_worldUp, baseLift + chaseCanopyLift);
     camera.position.copy(chaseOffset).add(car.position);
+    const camGroundY = ambience.userData.sampleGroundHeight?.(camera.position.x, camera.position.z);
+    if (Number.isFinite(camGroundY) && camera.position.y < camGroundY + 1.05) {
+      camera.position.y = camGroundY + 1.05;
+    }
     _camB.copy(car.position)
       .addScaledVector(_chaseDir, 1.35)
       .addScaledVector(_camSide, -gLatShift * 0.62);
@@ -2664,7 +2913,16 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   _carWakeFwd.set(0, 0, 1).applyQuaternion(car.quaternion);
   trackGroup.userData.setCarWake?.(car.position, _carWakeFwd, idle ? 0 : curr.speed);
 
-  crumple.update();
+  crumple.setSpeed?.(idle ? 0 : curr.speed);
+  crumple.update(dtSec);
+  if (!viewer) destruction.update(idle ? 0 : dtSec, _impAudioCb, camera);
+  const zFront = sim.zoneDamage?.(0) ?? 0;
+  const zHalo = sim.zoneDamage?.(9) ?? 0;
+  const crackTarget = Math.min(1, Math.max(0, (Math.max(zFront, zHalo * 1.18) - 0.28) / 0.52));
+  if (Math.abs(crackTarget - lastCrackLevel) > 0.02 || (crackTarget === 0 && lastCrackLevel !== 0)) {
+    lastCrackLevel = crackTarget;
+    car.userData.setWindscreenCrack?.(crackTarget);
+  }
   lighting.update(timeSec, camera, idle, !started || photo.active);
   ambience.userData.updateAmbience?.(timeSec, lighting.wetness, car.position);
   ambience.userData.focusVerge(camera);
@@ -2678,6 +2936,36 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   _effectsParams.sim = sim;
   _effectsParams.frozen = idle;
   effects.update(_effectsParams);
+  const radDmgL = sim.zoneDamage?.(3) ?? 0;
+  const radDmgR = sim.zoneDamage?.(4) ?? 0;
+  const radDmg = Math.max(radDmgL, radDmgR);
+  const engDmg = sim.engineDamage?.() ?? 0;
+  const scrapeInt = sim.scrapeIntensity?.() ?? 0;
+  if (!viewer && (radDmg > 0.30 || engDmg > 0.40 || scrapeInt > 0.04)) {
+    _carLinVelVec.set(curr.linVel[0], curr.linVel[1], curr.linVel[2]);
+    _damagePlumes.radDmgL = radDmgL;
+    _damagePlumes.radDmgR = radDmgR;
+    _damagePlumes.radiatorDmg = radDmg;
+    _damagePlumes.engineDmg = engDmg;
+    _damagePlumes.scrapeIntensity = idle ? 0 : scrapeInt;
+    // Locate scrape spark source at the detached wheel corner (or car underside)
+    const pfNow = sim.partFlags?.() ?? 0;
+    let foundCorner = false;
+    for (let w = 0; w < 4; w++) {
+      if ((pfNow & (1 << (10 + w))) !== 0) {
+        _scrapeWorldPos.copy(wheelMeshes[w].position);
+        _scrapeWorldPos.y -= 0.18;
+        foundCorner = true;
+        break;
+      }
+    }
+    if (!foundCorner) {
+      _scrapeWorldPos.copy(car.position);
+      _scrapeWorldPos.y -= 0.22;
+    }
+    _damagePlumes.scrapeWorldPos = _scrapeWorldPos;
+    effects.updateDamagePlumes?.(dtSec, car.position, car.quaternion, _carLinVelVec, _damagePlumes);
+  }
 
   const runningTicks = viewer ? sim.time : drill ? ticks.length : frozen ? sim.lapTimeTicks() || ticks.length : ticks.length;
   const liveLapMs = Math.round((runningTicks * 1000) / 400);
@@ -2763,14 +3051,24 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
 
   // Audio follows the current frame (using its physical rolling-energy brake thermal model).
   audio.setStill(!started || (!!viewer && !sim.playing));
-  if (!audio.still) audio.update(curr, lastThrottle, sim, dtMs, idle, lastOffTrack, lastBrake,
-    cameraMode, lighting.wetness, camera.position, viewer ? sim.rate : 1, null, _wallProx);
+  if (!audio.still) {
+    audio.setDamageState?.(idle ? 0 : scrapeInt, radDmg, engDmg, idle ? 0 : curr.speed, cameraMode === "cockpit" ? 1 : 0);
+    audio.update(curr, lastThrottle, sim, dtMs, idle, lastOffTrack, lastBrake,
+      cameraMode, lighting.wetness, camera.position, viewer ? sim.rate : 1, null, _wallProx);
+  }
 
   // ---- HUD
   if (photo.active || (!started && !config.open)) return;
-  lapTimeEl.textContent = fmtMs(liveLapMs);
+  if (liveLapMs !== _lastLapMs) {
+    _lastLapMs = liveLapMs;
+    lapTimeEl.textContent = fmtMs(liveLapMs);
+  }
   const unitText = speedUnit.textContent;
-  speedEl.textContent = Math.round(curr.speed * (unitText === "mph" ? 2.236936 : 3.6));
+  const speedInt = Math.round(curr.speed * (unitText === "mph" ? 2.236936 : 3.6));
+  if (speedInt !== _lastSpeedInt) {
+    _lastSpeedInt = speedInt;
+    speedEl.textContent = String(speedInt);
+  }
   const sectorLabel = drill ? "T" + drill.number : "S" + Math.min(sectorCount, sectorTicks.length + 1);
   if (sectorIdEl.textContent !== sectorLabel) sectorIdEl.textContent = sectorLabel;
   if (drill) {
@@ -2792,9 +3090,19 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     updateCue(cueActionEl, cue.brake ? "Brake" : "Apex");
     updateCue(cueSpeedEl, Math.round(cue.target * (unitText === "mph" ? 2.236936 : 3.6)) + " " + unitText);
   }
-  revsEl.textContent = rpmNow == null ? "" : Math.round(rpmNow) + " RPM";
-  brakingEl.style.transform = `scaleX(${lastBrake})`;
-  gasEl.style.transform = `scaleX(${lastThrottle})`;
+  const rpmInt = rpmNow == null ? -1 : Math.round(rpmNow);
+  if (rpmInt !== _lastRpmInt) {
+    _lastRpmInt = rpmInt;
+    revsEl.textContent = rpmInt < 0 ? "" : rpmInt + " RPM";
+  }
+  if (lastBrake !== _lastBrakeHud) {
+    _lastBrakeHud = lastBrake;
+    brakingEl.style.transform = `scaleX(${lastBrake})`;
+  }
+  if (lastThrottle !== _lastThrottleHud) {
+    _lastThrottleHud = lastThrottle;
+    gasEl.style.transform = `scaleX(${lastThrottle})`;
+  }
   const ref = !viewer && ghost && !idle ? referenceAt(ghost, curr.lapProgress) : null;
   refBrakeEl.hidden = refGasEl.hidden = !ref;
   if (ref) {
@@ -2839,7 +3147,11 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     const gearTxt = g === 0 ? "R" : String(g ?? 1);
     if (gearEl.textContent !== gearTxt) gearEl.textContent = gearTxt;
     const rpmFrac = Math.max(0, Math.min(1, (rpmNow - RPM_BAR_MIN) / (RPM_BAR_MAX - RPM_BAR_MIN)));
-    rpmFillEl.style.clipPath = `inset(0 ${((1 - rpmFrac) * 100).toFixed(2)}% 0 0)`;
+    const rpmClip = Math.round((1 - rpmFrac) * 10000);
+    if (rpmClip !== _lastRpmClip) {
+      _lastRpmClip = rpmClip;
+      rpmFillEl.style.clipPath = `inset(0 ${(rpmClip * 0.01).toFixed(2)}% 0 0)`;
+    }
     rpmBarEl.classList.toggle("high", rpmNow >= 5400 && rpmNow < 6400);
     rpmBarEl.classList.toggle("redline", rpmNow >= 6400 && rpmNow < SHIFT_LIGHT_RPM);
     rpmBarEl.classList.toggle("shift", rpmNow >= SHIFT_LIGHT_RPM);
@@ -2848,8 +3160,9 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   }
 
   // Tire surface temps (brush-model thermal layer) drive the wheel fills of
-  // the car-schematic glyph: cold blue → in-window green → overheated red.
-  // Order FL FR RL RR; exact °C on hover.
+  // the car-schematic glyph: cold blue → in-window green → overheated red,
+  // or hollow dashed outline when sheared off. Order FL FR RL RR; exact °C on hover.
+  const pfHud = sim.partFlags?.() ?? 0;
   raceEl.classList.toggle("cockpit", cameraMode === "cockpit");
   contactForcesEl.classList.toggle("onboard", cameraMode === "cockpit");
   const tireData = started && telemetry.visible && sim.tireLoad(0) !== null;
@@ -2865,34 +3178,113 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     const preThresh = isWet ? -0.11 : -0.16;
     for (let i = 0; i < 4; i++) {
       const idx = corners[i];
-      const t = sim.tireTemp(idx);
-      const w = curr.wheels[idx];
-      const loaded = brakingFast && w.compression > 0.008;
-      const locked = loaded && w.slipRatio <= lockThresh;
-      const prelock = loaded && !locked && w.slipRatio <= preThresh;
-      tireEls[i].style.background = tireColor(t);
-      tireEls[i].classList.toggle("locked", locked);
-      tireEls[i].classList.toggle("prelock", prelock);
-      tip += `${TIRE_LABELS[i]} ${Math.round(t)}°C  `;
+      const el = tireEls[i];
+      const detached = (pfHud & (1 << (10 + idx))) !== 0;
+      if (detached) {
+        if (el) {
+          if (_lastTireBg[i] !== "") {
+            _lastTireBg[i] = "";
+            el.style.background = "";
+          }
+          el.classList.add("detached");
+          el.classList.remove("locked", "prelock");
+        }
+        tip += `${TIRE_LABELS[i]} OFF  `;
+      } else {
+        const t = sim.tireTemp(idx);
+        const w = curr.wheels[idx];
+        const loaded = brakingFast && w.compression > 0.008;
+        const locked = loaded && w.slipRatio <= lockThresh;
+        const prelock = loaded && !locked && w.slipRatio <= preThresh;
+        if (el) {
+          el.classList.remove("detached");
+          const bg = tireColor(t);
+          if (bg !== _lastTireBg[i]) {
+            _lastTireBg[i] = bg;
+            el.style.background = bg;
+          }
+          el.classList.toggle("locked", locked);
+          el.classList.toggle("prelock", prelock);
+        }
+        tip += `${TIRE_LABELS[i]} ${Math.round(t)}°C  `;
+      }
     }
-    tireTempsEl.title = tip.trimEnd();
+    const nextTip = tip.trimEnd();
+    if (tireTempsEl.title !== nextTip) tireTempsEl.title = nextTip;
   } else if (tireTempsEl.style.display !== "none") {
     tireTempsEl.style.display = "none";
   }
 
-  // Crash damage (SOFTBODY.md Phase 2, ABI 1.3). Deterministic overall-damage
-  // scalar from the kernel — the same value the referee scores. Quiet while
-  // pristine; only appears past 1% and tints toward --bad as the car limps.
+  // Crash damage (ABI 1.3 + 1.6 BeamNG all 10 zones + diffuser + detached parts).
+  // Quiet while pristine; reveals #damageDiagram SVG schematic past 1% (zero duplicate #damage badge).
   const dmg = sim.damage(0);
   if (dmg !== null) {
-    if (dmg > 0.01) {
-      damageEl.style.display = "block";
-      damageEl.textContent = `DMG ${Math.round(dmg * 100)}%`;
-      // muted → --bad, crossing over as damage passes ~half (car handling hurt).
-      damageEl.style.color = dmg > 0.5 ? "var(--bad)" : "var(--muted)";
-      damageEl.title = `steer −${Math.round((sim.damage(1) ?? 0) * 100)}%`;
-    } else if (damageEl.style.display !== "none") {
-      damageEl.style.display = "none";
+    if (dmg > 0.01 || pfHud !== 0) {
+      const pct = Math.round(dmg * 100);
+      if (damageDiagramEl && dmgSvgEls) {
+        if (damageEl.style.display !== "none") {
+          damageEl.style.display = "none";
+          damageEl.textContent = "";
+        }
+        if (damageDiagramEl.hidden) damageDiagramEl.hidden = false;
+        const z0 = sim.zoneDamage?.(0) ?? dmg, z1 = sim.zoneDamage?.(1) ?? 0, z2 = sim.zoneDamage?.(2) ?? 0;
+        const z3 = sim.zoneDamage?.(3) ?? 0, z4 = sim.zoneDamage?.(4) ?? 0;
+        const z5 = sim.zoneDamage?.(5) ?? 0, z6 = sim.zoneDamage?.(6) ?? 0;
+        const z7 = sim.zoneDamage?.(7) ?? 0, z8 = sim.zoneDamage?.(8) ?? 0, z9 = sim.zoneDamage?.(9) ?? 0;
+        const w0 = sim.wheelDamage?.(0) ?? 0, w1 = sim.wheelDamage?.(1) ?? 0;
+        const w2 = sim.wheelDamage?.(2) ?? 0, w3 = sim.wheelDamage?.(3) ?? 0;
+        const eng = sim.engineDamage?.() ?? 0;
+        const noseOff = (pfHud & 4) !== 0;
+        const cFwl = dmgCode(z1, ((pfHud & 1) !== 0) || noseOff);
+        const cFwr = dmgCode(z2, ((pfHud & 2) !== 0) || noseOff);
+        const cNose = dmgCode(z0, noseOff), cRw = dmgCode(z7, (pfHud & 8) !== 0);
+        const cSpl = dmgCode(z3, (pfHud & 16) !== 0), cSpr = dmgCode(z4, (pfHud & 32) !== 0);
+        const cRql = dmgCode(z5, false), cRqr = dmgCode(z6, false);
+        const cTub = dmgCode(z9, false), cEng = dmgCode(Math.max(z7, eng), (pfHud & 256) !== 0);
+        const cDiff = dmgCode(z8, (pfHud & 512) !== 0);
+        const cWfr = dmgCode(w0, (pfHud & 1024) !== 0), cWfl = dmgCode(w1, (pfHud & 2048) !== 0);
+        const cWrr = dmgCode(w2, (pfHud & 4096) !== 0), cWrl = dmgCode(w3, (pfHud & 8192) !== 0);
+        const dmgHash = cFwl | (cFwr << 2) | (cNose << 4) | (cRw << 6)
+          | (cSpl << 8) | (cSpr << 10) | (cRql << 12) | (cRqr << 14)
+          | (cTub << 16) | (cEng << 18) | (cDiff << 20)
+          | (cWfl << 22) | (cWfr << 24) | (cWrl << 26) | (cWrr << 28);
+        if (pct !== _lastDmgPct) {
+          _lastDmgPct = pct;
+          if (dmgDiagramPctEl) dmgDiagramPctEl.textContent = `${pct}%`;
+        }
+        if (dmgHash !== _lastDmgHash) {
+          _lastDmgHash = dmgHash;
+          setDmgSvgCls(dmgSvgEls.fwl, cFwl); setDmgSvgCls(dmgSvgEls.fwr, cFwr);
+          setDmgSvgCls(dmgSvgEls.nose, cNose); setDmgSvgCls(dmgSvgEls.rw, cRw);
+          setDmgSvgCls(dmgSvgEls.spl, cSpl); setDmgSvgCls(dmgSvgEls.spr, cSpr);
+          setDmgSvgCls(dmgSvgEls.rql, cRql); setDmgSvgCls(dmgSvgEls.rqr, cRqr);
+          setDmgSvgCls(dmgSvgEls.tub, cTub); setDmgSvgCls(dmgSvgEls.eng, cEng);
+          setDmgSvgCls(dmgSvgEls.diff, cDiff);
+          setDmgSvgCls(dmgSvgEls.wfl, cWfl); setDmgSvgCls(dmgSvgEls.wfr, cWfr);
+          setDmgSvgCls(dmgSvgEls.wrl, cWrl); setDmgSvgCls(dmgSvgEls.wrr, cWrr);
+        }
+      } else {
+        if (damageEl.style.display !== "block") damageEl.style.display = "block";
+        const steerPct = Math.round((sim.damage(1) ?? 0) * 100);
+        if (pct !== _lastDmgPct) {
+          _lastDmgPct = pct;
+          damageEl.textContent = `DMG ${pct}%`;
+          damageEl.style.color = dmg > 0.5 ? "var(--bad)" : "var(--muted)";
+        }
+        if (steerPct !== _lastSteerDmgPct) {
+          _lastSteerDmgPct = steerPct;
+          damageEl.title = `steer −${steerPct}%`;
+        }
+      }
+    } else {
+      if (damageEl.style.display !== "none") {
+        damageEl.style.display = "none";
+        damageEl.textContent = "";
+      }
+      if (damageDiagramEl && !damageDiagramEl.hidden) damageDiagramEl.hidden = true;
+      _lastDmgHash = -1;
+      _lastDmgPct = -1;
+      _lastSteerDmgPct = -1;
     }
   }
 
@@ -3056,6 +3448,7 @@ async function prewarmScene() {
   const anchorPos = _camA.copy(_camB).sub(camera.position).normalize().multiplyScalar(4.5).add(camera.position);
   scene.userData.apexPrewarm = true;
   effects.setPrewarm(true, anchorPos);
+  destruction.setPrewarm(true, anchorPos);
 
   // Dummy 1-triangle reference line matching buildReferenceLine()'s exact MeshBasicMaterial
   // so Three.js compiles & caches its WebGLProgram before a ghost lap is ever armed.
@@ -3086,45 +3479,107 @@ async function prewarmScene() {
   refDummyMesh.frustumCulled = false;
   scene.add(refDummyMesh);
 
-  scene.traverse((obj) => {
-    if (obj.isLOD) {
-      savedLodAuto.push({ obj, autoUpdate: obj.autoUpdate });
-      obj.autoUpdate = false;
-      if (Array.isArray(obj.levels)) {
-        for (let i = 0; i < obj.levels.length; i++) {
-          const lvlObj = obj.levels[i]?.object;
-          if (lvlObj && !lvlObj.visible) {
-            saved.push(lvlObj);
-            lvlObj.visible = true;
+  let savedWetness = lighting.wetness;
+  try {
+    // 1. FIRST: run all state, pose, probe, telemetry & ambience updates BEFORE forcing visibility
+    // so none of their internal visibility toggles re-hide meshes prior to compileAsync!
+    for (let f = 0; f < 7; f++) lighting.update(f * 0.016, camera, false, false);
+    savedWetness = lighting.wetness;
+    // Temporarily warm wet-compound tire procedural textures & upload them during boot,
+    // then restore the session's real wetness & wheel pose cleanly.
+    lighting.wetness = 1.0;
+    poseWheels(prev, curr, 0, sim);
+    for (let i = 0; i < wheelMeshes.length; i++) {
+      wheelMeshes[i].traverse((o) => {
+        if (!o.isMesh || !o.material) return;
+        const mats = Array.isArray(o.material) ? o.material : [o.material];
+        for (let j = 0; j < mats.length; j++) {
+          const m = mats[j];
+          if (m?.map) renderer.initTexture?.(m.map);
+          if (m?.normalMap) renderer.initTexture?.(m.normalMap);
+          if (m?.roughnessMap) renderer.initTexture?.(m.roughnessMap);
+        }
+      });
+    }
+    lighting.wetness = savedWetness;
+    poseWheels(prev, curr, 0, sim);
+    updateShadow(wheelMeshes, false);
+
+    if (car.userData.updateTelemetry) {
+      for (let i = 0; i < 4; i++) _carTireTemps[i] = sim.tireTemp?.(i) ?? 80;
+      _carTelParams.sim = sim;
+      _carTelParams.wheels = curr.wheels;
+      _carTelParams.steerAngle = 0;
+      _carTelParams.virtualWheel = virtualWheelEl.checked;
+      _carTelParams.rimAngle = 0;
+      _carTelParams.rackKick = 0;
+      _carTelParams.rpm = 6800;
+      _carTelParams.brake = 1;
+      _carTelParams.throttle = 0.85;
+      _carTelParams.speed = 55;
+      _carTelParams.gear = 4;
+      _carTelParams.wet = !!(sim.wet ?? wet);
+      _carTelParams.wetness = lighting.wetness;
+      _carTelParams.timeSec = 0;
+      _carTelParams.unit = speedUnit.textContent;
+      _carTelParams.backfire = 0.5;
+      _carTelParams.delta = -0.12;
+      _carTelParams.lapTimeMs = 12345;
+      _carTelParams.tireTemps = _carTireTemps;
+      _carTelParams.drs = true;
+      _carTelParams.latG = 0.8;
+      _carTelParams.lonG = -1.2;
+      _carTelParams.tcActive = true;
+      _carTelParams.absActive = true;
+      // Paint OLED CanvasTexture once via "grid", then prime active driving "chase" state
+      _carTelParams.cameraMode = "grid";
+      car.userData.updateTelemetry(_carTelParams);
+      _carTelParams.cameraMode = "chase";
+      car.userData.updateTelemetry(_carTelParams);
+    }
+    ambience.userData.updateAmbience?.(0, lighting.wetness, car.position);
+    ambience.userData.focusVerge?.(camera);
+    ambience.userData.setStartLights?.(5, false);
+    ambience.userData.setFlagMode?.(2);
+
+    // 2. SECOND: force EVERY hidden visual object visible AFTER all state/probe updates
+    // so brokenStub, internal reveals, headlightBeamGroup, windscreenCrack, destruction &
+    // effects pools, lighting.halos, sunDisc, and sunHalo ALL compile during boot!
+    car.userData.setHeadlights?.(1);
+    car.userData.setWindscreenCrack?.(0.8);
+    scene.traverse((obj) => {
+      if (obj.isLOD) {
+        savedLodAuto.push({ obj, autoUpdate: obj.autoUpdate });
+        obj.autoUpdate = false;
+        if (Array.isArray(obj.levels)) {
+          for (let i = 0; i < obj.levels.length; i++) {
+            const lvlObj = obj.levels[i]?.object;
+            if (lvlObj && !lvlObj.visible) {
+              saved.push(lvlObj);
+              lvlObj.visible = true;
+            }
           }
         }
       }
-    }
-    if ((obj.isMesh || obj.isInstancedMesh || obj.isPoints || obj.isSprite || obj.isLine || obj.isGroup || obj.isLOD) && !obj.visible) {
-      saved.push(obj);
-      obj.visible = true;
-    }
-    if ((obj.isMesh || obj.isInstancedMesh || obj.isPoints || obj.isSprite) && obj.frustumCulled) {
-      savedCulled.push(obj);
-      obj.frustumCulled = false;
-    }
-  });
-  try {
-    // Step driving PaintProbe across all 6 faces during boot so liveCube + CubeUV PMREM
-    // and all ENVMAP_TYPE_CUBE_UV car-paint shaders compile BEFORE the green flag (0 ms launch!).
-    for (let f = 0; f < 7; f++) lighting.update(f * 0.016, camera, false, false);
-    // Apply resolved session wetness to wheel materials before compileAsync so wet-tire
-    // procedural maps generate & upload cleanly during boot prewarm instead of Frame 0.
-    poseWheels(prev, curr, 0, sim);
+      if (!obj.visible && !obj.isLight && !obj.isCamera) {
+        saved.push(obj);
+        obj.visible = true;
+      }
+      if ((obj.isMesh || obj.isInstancedMesh || obj.isPoints || obj.isSprite || obj.isLine) && obj.frustumCulled) {
+        savedCulled.push(obj);
+        obj.frustumCulled = false;
+      }
+    });
+
+    // 3. THIRD: compileAsync + BOTH mirror materials (mirrorGlass & mirrorFeed) +
+    // planar wet-road reflection + BOTH postFx passes (cockpit: false & cockpit: true).
+    car.userData.renderMirrors?.(renderer, scene, 0, false, 0);
     if (typeof renderer.compileAsync === "function") {
       await renderer.compileAsync(scene, camera);
     } else {
       renderer.compile(scene, camera);
     }
-    // Pre-warm mirror RenderTarget + shader & planar wet-road reflection pass
-    car.userData.renderMirrors?.(renderer, scene, 0, true, 0);
     trackGroup.userData.reflectSurface?.(renderer, scene, camera, 0, 1, 0);
-    // Warm full shadow + post-FX pipeline (active motion blur, sun-shaft, & wet cockpit visor shaders)
     const exp = lighting.currentExposure ?? 1.05;
     const focusDist = camera.position.distanceTo(car.position);
     if (postFxEnabled && postFx.enabled) {
@@ -3139,6 +3594,16 @@ async function prewarmScene() {
         timeSec: 0,
         cockpit: false,
       });
+    } else {
+      renderer.render(scene, camera);
+    }
+    car.userData.renderMirrors?.(renderer, scene, 0, true, 0);
+    if (typeof renderer.compileAsync === "function") {
+      await renderer.compileAsync(scene, camera);
+    } else {
+      renderer.compile(scene, camera);
+    }
+    if (postFxEnabled && postFx.enabled) {
       postFx.render({
         exposure: exp,
         focusDistance: focusDist,
@@ -3153,18 +3618,20 @@ async function prewarmScene() {
     } else {
       renderer.render(scene, camera);
     }
+    car.userData.renderMirrors?.(renderer, scene, 0, false, 0);
     // Synchronously drain GPU shader/PSO builds & buffer uploads ONCE at boot before dismissing #splash.
     renderer.getContext()?.finish?.();
-    // Pre-warm Chrome Skia Graphite (Dawn) 2D HUD compositor pipelines while #splash covers
+    // 4. FOURTH: Pre-warm Chrome Skia Graphite (Dawn) 2D HUD compositor pipelines while #splash covers
     // the viewport (z-index: 20, opacity: 0.999 to prevent Viz occlusion culling) so
     // #startGantry, #countdown.launch.go, #sectorBanner, #sectors, #minimap, #rpmBar (all 4
-    // states + shift-flash keyframe), #tireTemps lock rings, #cornerCue, #assistFlags, and
-    // #deltaBar never trigger 150-190ms Dawn shader compiles on Run 1 launch or ticks=271!
+    // states + shift-flash keyframe), #tireTemps lock/detached rings, #damageDiagram (backdrop-filter
+    // + all SVG solid/dashed states), #damage, #cornerCue, #assistFlags, and #deltaBar never trigger
+    // Dawn shader compiles on Run 1 launch or first crash!
     if (typeof document !== "undefined" && typeof requestAnimationFrame === "function") {
       document.body.classList.add("racing");
       // Pass 1: plain default green #rpmBar (no class), populated #hud text, #tireTemps
-      // prelock/locked rings, #cornerCue.brakeNow.turnLeft, 5-pod red #startGantry + HOLD,
-      // green #sectorBanner, #deltaBar gaining, #sectors hard-edge gradient, & 2-pt #minimap.
+      // detached/prelock/locked rings, #damageDiagram + #damage, #cornerCue.brakeNow.turnLeft,
+      // 5-pod red #startGantry + HOLD, green #sectorBanner, #deltaBar gaining, #sectors, & #minimap.
       syncStartGantry(5, false, true);
       const cdEl = $("countdown");
       if (cdEl) {
@@ -3184,6 +3651,31 @@ async function prewarmScene() {
       }
       for (const id of ["flagTc", "flagStab", "flagAbs", "flagLock", "flagDrs", "flagFine"]) {
         $(id)?.classList.add("on");
+      }
+      if (damageDiagramEl) {
+        damageDiagramEl.hidden = false;
+        if (dmgDiagramPctEl) dmgDiagramPctEl.textContent = "42%";
+        if (dmgSvgEls) {
+          setDmgSvgCls(dmgSvgEls.fwl, 3);
+          setDmgSvgCls(dmgSvgEls.fwr, 2);
+          setDmgSvgCls(dmgSvgEls.nose, 2);
+          setDmgSvgCls(dmgSvgEls.spl, 1);
+          setDmgSvgCls(dmgSvgEls.spr, 1);
+          setDmgSvgCls(dmgSvgEls.rql, 1);
+          setDmgSvgCls(dmgSvgEls.rqr, 2);
+          setDmgSvgCls(dmgSvgEls.tub, 0);
+          setDmgSvgCls(dmgSvgEls.eng, 2);
+          setDmgSvgCls(dmgSvgEls.rw, 3);
+          setDmgSvgCls(dmgSvgEls.diff, 3);
+          setDmgSvgCls(dmgSvgEls.wfl, 3);
+          setDmgSvgCls(dmgSvgEls.wfr, 2);
+          setDmgSvgCls(dmgSvgEls.wrl, 1);
+          setDmgSvgCls(dmgSvgEls.wrr, 0);
+        }
+      }
+      if (damageEl) {
+        damageEl.style.display = "block";
+        damageEl.textContent = "DMG 42%";
       }
       if (rpmBarEl && rpmFillEl) {
         rpmBarEl.classList.remove("high", "redline", "shift");
@@ -3205,8 +3697,9 @@ async function prewarmScene() {
       if (tireTempsEl) tireTempsEl.style.display = "block";
       for (let i = 0; i < tireEls.length; i++) {
         if (!tireEls[i]) continue;
-        tireEls[i].style.background = tireColor(i < 2 ? 82 : 112);
-        tireEls[i].classList.toggle("prelock", i < 2);
+        tireEls[i].style.background = i === 0 ? "" : tireColor(i < 2 ? 82 : 112);
+        tireEls[i].classList.toggle("detached", i === 0);
+        tireEls[i].classList.toggle("prelock", i === 1);
         tireEls[i].classList.toggle("locked", i >= 2);
       }
       const cueEl = $("cornerCue");
@@ -3298,6 +3791,7 @@ async function prewarmScene() {
   } catch {
     /* best-effort GPU pre-warm (never emit console.warn in headless regression suites) */
   } finally {
+    // 5. FIFTH: cleanly restore all 2D HUD, scene visibility, car/ambience/lighting state
     if (typeof document !== "undefined") {
       document.body.classList.remove("racing");
       startGantryWrapEl?.classList.remove("faded");
@@ -3311,6 +3805,16 @@ async function prewarmScene() {
       hideSectorBanner();
       for (const id of ["flagTc", "flagStab", "flagAbs", "flagLock", "flagDrs", "flagFine"]) {
         $(id)?.classList.remove("on");
+      }
+      if (damageDiagramEl) damageDiagramEl.hidden = true;
+      if (dmgDiagramPctEl) dmgDiagramPctEl.textContent = "0%";
+      if (dmgSvgList) {
+        for (let i = 0; i < dmgSvgList.length; i++) setDmgSvgCls(dmgSvgList[i], 0);
+      }
+      if (damageEl) {
+        damageEl.style.display = "none";
+        damageEl.textContent = "";
+        damageEl.style.color = "";
       }
       if (gearEl) {
         gearEl.textContent = "";
@@ -3336,7 +3840,7 @@ async function prewarmScene() {
       for (let i = 0; i < tireEls.length; i++) {
         if (!tireEls[i]) continue;
         tireEls[i].style.background = "";
-        tireEls[i].classList.remove("prelock", "locked");
+        tireEls[i].classList.remove("prelock", "locked", "detached");
       }
       const cueEl = $("cornerCue");
       if (cueEl) {
@@ -3367,6 +3871,16 @@ async function prewarmScene() {
       }
       minimap._trailHead = 0;
       minimap._trailLen = 0;
+      _lastDmgHash = -1;
+      _lastDmgPct = -1;
+      _lastSteerDmgPct = -1;
+      _lastLapMs = -1;
+      _lastSpeedInt = -1;
+      _lastRpmInt = -2;
+      _lastBrakeHud = -1;
+      _lastThrottleHud = -1;
+      _lastRpmClip = -1;
+      _lastTireBg.fill("");
     }
     scene.remove(refDummyMesh);
     refDummyGeo.dispose();
@@ -3376,9 +3890,17 @@ async function prewarmScene() {
     for (let i = 0; i < saved.length; i++) saved[i].visible = false;
     delete scene.userData.apexPrewarm;
     effects.setPrewarm(false);
+    destruction.setPrewarm(false);
+    car.userData.setHeadlights?.(0);
+    car.userData.setWindscreenCrack?.(0);
     car.userData.renderMirrors?.(renderer, scene, 0, false);
+    ambience.userData.setStartLights?.(0, false);
+    ambience.userData.setFlagMode?.(0);
+    lighting.wetness = savedWetness;
     // Restore clean parked grid state & surface reflection wetness before presenting frame 0
     lighting.update(0, camera, true, true);
+    poseWheels(prev, curr, 0, sim);
+    updateShadow(wheelMeshes, true);
     trackGroup.userData.reflectSurface?.(renderer, scene, camera, 0, lighting.wetness, 0);
   }
 }
@@ -3412,7 +3934,23 @@ const sttrHandle = {
   // severity): localDir = inward crush direction in car-local space (nose hit →
   // {x:0,y:0,z:-1}); severity ≈ 0..1.5. resetCrumple restores pristine.
   applyImpact: (localDir, severity) => crumple.applyImpact(localDir, severity),
+  applyPointImpact: (localPos, localNormal, speed, mat = 2) => crumple.applyPointImpact(localPos, localNormal, speed, mat),
   resetCrumple: () => crumple.reset(),
+  damageSnapshot: () => ({
+    overall: sim.damage(0) ?? 0,
+    steer: sim.damage(1) ?? 0,
+    zones: Array.from({ length: 10 }, (_, z) => +(sim.zoneDamage?.(z) ?? 0).toFixed(3)),
+    partFlags: sim.partFlags?.() ?? 0,
+    wheels: Array.from({ length: 4 }, (_, w) => ({
+      damage: +(sim.wheelDamage?.(w) ?? 0).toFixed(3),
+      toe: +(sim.wheelToe?.(w) ?? 0).toFixed(4),
+      camber: +(sim.wheelCamber?.(w) ?? 0).toFixed(4),
+    })),
+    engine: +(sim.engineDamage?.() ?? 0).toFixed(3),
+    scrape: +(sim.scrapeIntensity?.() ?? 0).toFixed(3),
+    worldColliderCount: ambience.userData.worldColliders?.length ?? 0,
+    trackPropCount: track.props?.length ?? 0,
+  }),
   setLighting: (mode) => {
     lighting.override = mode;
     lighting.update(performance.now() * 0.001, camera);
@@ -3432,6 +3970,10 @@ const sttrHandle = {
   postFx,
   car,
   effects,
+  get sim() { return sim; },
+  crumple,
+  destruction,
+  ambience,
 };
 if (allowDebugHooks) {
   Object.assign(sttrHandle, {

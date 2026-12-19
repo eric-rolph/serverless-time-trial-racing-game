@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { EngineAudio, MIX } from "../public/js/audio.js";
+import { CRASH_MATERIAL, EngineAudio, MIX } from "../public/js/audio.js";
 import { BrakeSynth } from "../public/js/brakes.js";
 import { Combustion } from "../public/js/combustion.js";
 import { TiresRoadSynth } from "../public/js/tires-road.js";
@@ -1028,5 +1028,716 @@ describe("AR-01 TiresRoadSynth physical DSP & EngineAudio wiring", () => {
     expect(live.kerbThudAfter).toBe(thudBuf);
     expect(live.kerbThudAfter[0]).toBe(0);
     expect(live.kerbThudAfter[1]).toBe(0);
+  });
+});
+
+describe("BeamNG material-aware crash, part-detach, debris & continuous damage audio", () => {
+  // Strict Chrome-spec AudioParam & AudioContext recorder that asserts every single
+  // scheduled value stays finite, inside [minValue, maxValue], and strictly positive for exp ramps.
+  class StrictParam {
+    constructor(min, max, def = 0) {
+      this.minValue = min;
+      this.maxValue = max;
+      this.defaultValue = def;
+      this._value = def;
+      this.events = [];
+    }
+    get value() { return this._value; }
+    set value(v) {
+      expect(Number.isFinite(v)).toBe(true);
+      expect(v).toBeGreaterThanOrEqual(this.minValue);
+      expect(v).toBeLessThanOrEqual(this.maxValue);
+      this._value = v;
+    }
+    cancelScheduledValues() {}
+    setValueAtTime(v, t) {
+      expect(Number.isFinite(v)).toBe(true);
+      expect(Number.isFinite(t)).toBe(true);
+      expect(t).toBeGreaterThanOrEqual(0);
+      expect(v).toBeGreaterThanOrEqual(this.minValue);
+      expect(v).toBeLessThanOrEqual(this.maxValue);
+      this._value = v;
+      this.events.push({ op: "set", v, t });
+    }
+    setTargetAtTime(v, t, tc) {
+      expect(Number.isFinite(v)).toBe(true);
+      expect(Number.isFinite(t)).toBe(true);
+      expect(Number.isFinite(tc)).toBe(true);
+      expect(tc).toBeGreaterThan(0);
+      expect(v).toBeGreaterThanOrEqual(this.minValue);
+      expect(v).toBeLessThanOrEqual(this.maxValue);
+      this._value = v;
+      this.events.push({ op: "target", v, t, tc });
+    }
+    linearRampToValueAtTime(v, t) {
+      expect(Number.isFinite(v)).toBe(true);
+      expect(Number.isFinite(t)).toBe(true);
+      expect(v).toBeGreaterThanOrEqual(this.minValue);
+      expect(v).toBeLessThanOrEqual(this.maxValue);
+      this._value = v;
+      this.events.push({ op: "lin", v, t });
+    }
+    exponentialRampToValueAtTime(v, t) {
+      expect(Number.isFinite(v)).toBe(true);
+      expect(Number.isFinite(t)).toBe(true);
+      expect(v).toBeGreaterThan(0);
+      expect(v).toBeGreaterThanOrEqual(this.minValue);
+      expect(v).toBeLessThanOrEqual(this.maxValue);
+      this._value = v;
+      this.events.push({ op: "exp", v, t });
+    }
+  }
+
+  function makeStrictContext(sampleRate = 48000, withPanner = true) {
+    const nyq = sampleRate / 2;
+    const log = { oscs: [], sources: [], filters: [], panners: [], gains: [], shapers: [], edges: [] };
+    const trackConnect = (src) => (dst) => {
+      log.edges.push([src, dst]);
+      return dst;
+    };
+    class StrictContext {
+      currentTime = 10;
+      sampleRate = sampleRate;
+      state = "running";
+      destination = { connect: x => x, disconnect() {} };
+      createBuffer = (_, n) => {
+        const data = new Float32Array(n);
+        return { length: n, sampleRate, getChannelData: () => data };
+      };
+      createGain = () => {
+        const g = {
+          gain: new StrictParam(-3.4e38, 3.4e38, 1),
+          disconnected: false,
+          disconnect() { this.disconnected = true; },
+        };
+        g.connect = trackConnect(g);
+        log.gains.push(g);
+        return g;
+      };
+      createBiquadFilter = () => {
+        const f = {
+          type: "lowpass",
+          frequency: new StrictParam(0, nyq, 350),
+          Q: new StrictParam(0.0001, 1000, 1),
+          gain: new StrictParam(-40, 40, 0),
+          disconnected: false,
+          disconnect() { this.disconnected = true; },
+        };
+        f.connect = trackConnect(f);
+        log.filters.push(f);
+        return f;
+      };
+      createOscillator = () => {
+        const o = {
+          type: "sine",
+          frequency: new StrictParam(-nyq, nyq, 440),
+          startedAt: null,
+          stoppedAt: null,
+          disconnected: false,
+          onended: null,
+          disconnect() { this.disconnected = true; },
+          start(when = 0) {
+            expect(Number.isFinite(when)).toBe(true);
+            this.startedAt = when;
+          },
+          stop(when = 0) {
+            expect(Number.isFinite(when)).toBe(true);
+            expect(when).toBeGreaterThan(this.startedAt ?? -1);
+            this.stoppedAt = when;
+          },
+        };
+        o.connect = trackConnect(o);
+        log.oscs.push(o);
+        return o;
+      };
+      createBufferSource = () => {
+        const s = {
+          buffer: null,
+          loop: false,
+          playbackRate: new StrictParam(-3.4e38, 3.4e38, 1),
+          startedAt: null,
+          offset: 0,
+          stoppedAt: null,
+          disconnected: false,
+          onended: null,
+          disconnect() { this.disconnected = true; },
+          start(when = 0, off = 0) {
+            expect(Number.isFinite(when)).toBe(true);
+            expect(Number.isFinite(off)).toBe(true);
+            expect(off).toBeGreaterThanOrEqual(0);
+            this.startedAt = when;
+            this.offset = off;
+          },
+          stop(when = 0) {
+            expect(Number.isFinite(when)).toBe(true);
+            expect(when).toBeGreaterThan(this.startedAt ?? -1);
+            this.stoppedAt = when;
+          },
+        };
+        s.connect = trackConnect(s);
+        log.sources.push(s);
+        return s;
+      };
+      createWaveShaper = () => {
+        const w = { curve: null, oversample: "none", disconnect() {} };
+        w.connect = trackConnect(w);
+        log.shapers.push(w);
+        return w;
+      };
+      createDynamicsCompressor = () => {
+        const c = {
+          threshold: { value: 0 }, knee: { value: 0 }, ratio: { value: 1 }, attack: { value: 0 }, release: { value: 0 },
+          disconnect() {},
+        };
+        c.connect = trackConnect(c);
+        return c;
+      };
+      resume = vi.fn(async () => { this.state = "running"; });
+    }
+    if (withPanner) {
+      StrictContext.prototype.createStereoPanner = function () {
+        const p = {
+          pan: new StrictParam(-1, 1, 0),
+          disconnected: false,
+          disconnect() { this.disconnected = true; },
+        };
+        p.connect = trackConnect(p);
+        log.panners.push(p);
+        return p;
+      };
+    }
+    return { StrictContext, log };
+  }
+
+  function reaches(edges, start, target, blocked = null) {
+    const seen = new Set([start]);
+    const queue = [start];
+    while (queue.length > 0) {
+      const cur = queue.shift();
+      if (cur === target) return true;
+      for (const [u, v] of edges) {
+        if (u === cur && v !== blocked && !seen.has(v)) {
+          seen.add(v);
+          queue.push(v);
+        }
+      }
+    }
+    return false;
+  }
+
+  it("routes impacts, partDetach, debrisBounce, scrape & steam through dedicated soft-clipped impactBus independent of channels.road", () => {
+    const { StrictContext, log } = makeStrictContext(48000, true);
+    vi.stubGlobal("AudioContext", StrictContext);
+    const audio = new EngineAudio();
+    audio.start();
+
+    // Dedicated impactBus + 1024-sample tanh(1.45x)/tanh(1.45) 2x oversampled soft clipper
+    expect(audio.impactBus).toBeDefined();
+    expect(audio.impactBus.gain.value).toBe(1);
+    expect(audio.impactClip).toBeDefined();
+    expect(audio.impactClip.oversample).toBe("2x");
+    expect(audio.impactClip.curve).toBeInstanceOf(Float32Array);
+    expect(audio.impactClip.curve.length).toBe(1024);
+    const k = 1.45;
+    expect(audio.impactClip.curve[0]).toBeCloseTo(-1, 5);
+    expect(audio.impactClip.curve[1023]).toBeCloseTo(1, 5);
+    expect(audio.impactClip.curve[511] + audio.impactClip.curve[512]).toBeCloseTo(0, 6);
+    const q3 = (768 * 2) / 1023 - 1;
+    expect(audio.impactClip.curve[768]).toBeCloseTo(Math.tanh(q3 * k) / Math.tanh(k), 5);
+
+    // Graph routing: impactBus reaches master & destination WITHOUT touching channels.road
+    expect(reaches(log.edges, audio.impactBus, audio.ctx.destination, audio.channels.road)).toBe(true);
+    expect(reaches(log.edges, audio.impactBus, audio.channels.road)).toBe(false);
+    // Impact bus output trim leaves clean transient headroom below master ceiling
+    const impactOutEdge = log.edges.find(([u]) => u === audio.impactClip);
+    expect(impactOutEdge?.[1]?.gain?.value).toBeCloseTo(1.26, 5);
+    // Master mute & mix.master gate impactBus cleanly
+    expect(reaches(log.edges, audio.impactBus, audio.ctx.destination, audio.master)).toBe(false);
+    expect(reaches(log.edges, audio.impactBus, audio.ctx.destination, audio.channels.master)).toBe(false);
+
+    // Muting Road & wind slider leaves impactBus at unity; muting master silences it cleanly
+    audio.setMix({ road: 0 });
+    expect(audio.channels.road.gain.value).toBe(0);
+    expect(audio.impactBus.gain.value).toBe(1);
+
+    // Zero WaveShaperNode allocations during impacts or wheel detach (all pre-allocated in start())
+    const shapersAtStart = log.shapers.length;
+    const pBefore = log.panners.length;
+    audio.impact(0.9, CRASH_MATERIAL.STEEL, 35, -0.5);
+    audio.partDetach("wheel_fl", 0.5);
+    audio.debrisBounce(0.8, CRASH_MATERIAL.STEEL, 0.7);
+    expect(log.shapers.length).toBe(shapersAtStart);
+    for (const p of log.panners.slice(pBefore)) {
+      expect(reaches(log.edges, p, audio.impactBus)).toBe(true);
+      expect(reaches(log.edges, p, audio.channels.road)).toBe(false);
+    }
+
+    // Master mute & mix.master = 0 cleanly silence the chain
+    audio.setMix({ master: 0 });
+    expect(audio.channels.master.gain.value).toBe(0);
+    expect(audio.toggleMute()).toBe(true);
+    expect(audio.master.gain.value).toBe(0);
+  });
+
+  it("synthesizes distinct material-aware multi-layer impacts across all 7 materials (0..6) with strict bounds, pan clamping, 35 ms debounce, and max-6 voice cap", () => {
+    const { StrictContext, log } = makeStrictContext(32000, true);
+    vi.stubGlobal("AudioContext", StrictContext);
+    const audio = new EngineAudio();
+    audio.start();
+
+    const snap = () => ({
+      oscs: log.oscs.length,
+      sources: log.sources.length,
+      filters: log.filters.length,
+      panners: log.panners.length,
+      shapers: log.shapers.length,
+    });
+    const sliceFrom = (s) => ({
+      oscs: log.oscs.slice(s.oscs),
+      sources: log.sources.slice(s.sources),
+      filters: log.filters.slice(s.filters),
+      panners: log.panners.slice(s.panners),
+      shapers: log.shapers.slice(s.shapers),
+    });
+
+    // 1. Backward compatibility: 1-arg impact(severity) defaults to CONCRETE (2) centered
+    const b0 = snap();
+    audio.impact(0.75);
+    const dDefault = sliceFrom(b0);
+    expect(dDefault.oscs.length).toBeGreaterThanOrEqual(2);
+    expect(dDefault.sources.length).toBeGreaterThanOrEqual(5); // low pink thump + carbon crunch + concrete wall boom & grit
+    expect(dDefault.panners).toHaveLength(1);
+    expect(dDefault.panners[0].pan.value).toBe(0);
+
+    // 2. Sweep all 7 materials (0..6) and verify unique material signatures + strict bounds + zero WaveShaper allocs
+    const byMat = {};
+    for (let mat = 0; mat <= 6; mat++) {
+      audio.ctx.currentTime += 0.5;
+      const before = snap();
+      const panIn = mat % 2 === 0 ? -2.2 : 2.4; // out-of-range pan -> must clamp to [-0.85, 0.85]
+      audio.impact(0.85, mat, 32, panIn);
+      const ev = sliceFrom(before);
+      byMat[mat] = ev;
+      expect(ev.oscs.length).toBeGreaterThanOrEqual(1);
+      expect(ev.panners).toHaveLength(1);
+      expect(ev.panners[0].pan.value).toBeCloseTo(mat % 2 === 0 ? -0.85 : 0.85, 5);
+      expect(ev.shapers).toHaveLength(0);
+    }
+
+    // 0 RUBBER: crisp ~10 ms pneumatic slap (360–920 Hz), damped body (< 130 Hz), + t+0.055 s rebound thump, zero metallic ring
+    const rubberOscs = byMat[CRASH_MATERIAL.RUBBER].oscs;
+    expect(rubberOscs.every(o => o.frequency.events[0].v < 130)).toBe(true);
+    expect(rubberOscs.some(o => Math.abs((o.startedAt - rubberOscs[0].startedAt) - 0.055) < 0.002)).toBe(true);
+    expect(byMat[CRASH_MATERIAL.RUBBER].filters.some(f => f.frequency.value >= 360 && f.frequency.value <= 920)).toBe(true);
+
+    // 1 STEEL: nonlinear FM metallic clangor (75–165 ms, no 310 ms gong!), FM modRatio ~2.73 (35–55 ms),
+    // corrugated slap in first 22 ms, and staggered buckle transient at t + 0.018 s (±4 ms)
+    const steelEv = byMat[CRASH_MATERIAL.STEEL];
+    const steelT0 = steelEv.oscs[0].startedAt;
+    const steelModalOscs = steelEv.oscs.filter(o => o.frequency.events[0].v > 240 && o.startedAt === steelT0);
+    // 4 plate modes + 1 inharmonic FM modulator at 2.73x lead mode
+    expect(steelModalOscs.length).toBe(5);
+    const modeDurs = steelModalOscs.map(o => (o.stoppedAt - o.startedAt) - 0.004);
+    const fmModDurs = modeDurs.filter(d => d >= 0.034 && d <= 0.056);
+    const ringDurs = modeDurs.filter(d => d >= 0.074 && d <= 0.166);
+    expect(fmModDurs.length).toBe(1);
+    expect(ringDurs.length).toBe(4);
+    expect(Math.max(...modeDurs)).toBeLessThanOrEqual(0.166);
+    // Staggered secondary metal-buckle transient at t + 0.018 s (±4 ms)
+    expect(steelEv.oscs.some(o => {
+      const dt = o.startedAt - steelT0;
+      return dt >= 0.0135 && dt <= 0.0225;
+    })).toBe(true);
+    // Corrugated slap bursts in first 22 ms
+    expect(steelEv.sources.filter(s => ((s.stoppedAt - s.startedAt) - 0.004) <= 0.023).length).toBeGreaterThanOrEqual(2);
+
+    // 2 CONCRETE: low-mid chassis punch (55–145 Hz, NO 38 Hz 808 sine!), hollow wall boom (85–210 Hz), & 1.2–2.8 kHz grit
+    const concEv = byMat[CRASH_MATERIAL.CONCRETE];
+    expect(concEv.oscs[0].frequency.events[1].v).toBeGreaterThanOrEqual(55);
+    expect(concEv.filters.some(f => f.frequency.value >= 1200 && f.frequency.value <= 2800)).toBe(true);
+    expect(concEv.sources.length).toBeGreaterThanOrEqual(6);
+
+    // 3 WOOD: NO studio wood-block/tom osc (> 220 Hz); dull short trunk thud (< 70 ms) + staggered fibrous cracks (1.4–3.8 kHz)
+    const woodEv = byMat[CRASH_MATERIAL.WOOD];
+    const woodT0 = woodEv.oscs[0].startedAt;
+    expect(woodEv.oscs).toHaveLength(1);
+    expect((woodEv.oscs[0].stoppedAt - woodEv.oscs[0].startedAt) - 0.004).toBeLessThan(0.070);
+    expect(woodEv.sources.some(s => Math.abs((s.startedAt - woodT0) - 0.014) < 0.002)).toBe(true);
+    expect(woodEv.sources.some(s => Math.abs((s.startedAt - woodT0) - 0.032) < 0.002)).toBe(true);
+
+    // 4 ROCK: brittle granite crack (680–1450 Hz) + staggered stone-chip/gravel scatter (2.4–5.4 kHz across t+0.02..0.16 s)
+    const rockEv = byMat[CRASH_MATERIAL.ROCK];
+    const rockT0 = rockEv.oscs[0].startedAt;
+    expect(rockEv.filters.some(f => f.frequency.value >= 680 && f.frequency.value <= 1450)).toBe(true);
+    const rockScatter = rockEv.sources.filter(s => (s.startedAt - rockT0) >= 0.020 && (s.startedAt - rockT0) <= 0.165);
+    expect(rockScatter.length).toBeGreaterThanOrEqual(4);
+
+    // 5 FOAM: crisp <= 68 ms dry polystyrene crunch-pop (900–2600 Hz), subtle ~180 Hz thump, zero sub-bass
+    const foamEv = byMat[CRASH_MATERIAL.FOAM];
+    const foamT0 = foamEv.oscs[0].startedAt;
+    const foamEnds = [...foamEv.oscs, ...foamEv.sources].map(n => (n.stoppedAt - foamT0) - 0.004);
+    expect(Math.max(...foamEnds)).toBeLessThanOrEqual(0.068);
+    expect(foamEv.oscs[0].frequency.events[0].v).toBeGreaterThan(150);
+    expect(foamEv.sources.length).toBe(2);
+
+    // 6 PLASTIC: short < 55 ms dead hollow polyurethane thwack (750–1550 Hz + ~190 Hz), ZERO 540->485 Hz cartoon boing!
+    const plastEv = byMat[CRASH_MATERIAL.PLASTIC];
+    const plastT0 = plastEv.oscs[0].startedAt;
+    const plastEnds = [...plastEv.oscs, ...plastEv.sources].map(n => (n.stoppedAt - plastT0) - 0.004);
+    expect(Math.max(...plastEnds)).toBeLessThan(0.055);
+    expect(plastEv.oscs).toHaveLength(1);
+    expect(plastEv.oscs.some(o => o.frequency.events[0].v > 300)).toBe(false);
+    expect(plastEv.filters.some(f => f.frequency.value >= 750 && f.frequency.value <= 1550)).toBe(true);
+
+    // 3. Strict 35 ms per-material debounce
+    audio.ctx.currentTime += 1.0;
+    const dStart = snap();
+    audio.impact(0.9, CRASH_MATERIAL.STEEL, 28, 0.4);
+    const afterFirst = snap();
+    expect(afterFirst.panners).toBe(dStart.panners + 1);
+    audio.ctx.currentTime += 0.020; // within 35 ms -> blocked!
+    audio.impact(0.9, CRASH_MATERIAL.STEEL, 28, 0.4);
+    expect(snap().panners).toBe(afterFirst.panners);
+    audio.ctx.currentTime += 0.020; // now 40 ms elapsed -> allowed!
+    audio.impact(0.9, CRASH_MATERIAL.STEEL, 28, 0.4);
+    expect(snap().panners).toBe(afterFirst.panners + 1);
+
+    // 4. Strict max-6 concurrent crash-burst voice cap
+    audio.ctx.currentTime += 1.0;
+    const capStart = snap();
+    for (let mat = 0; mat <= 6; mat++) audio.impact(0.8, mat, 25, 0);
+    // Materials 0..5 fill all 6 slots; 7th (material 6) is strictly capped!
+    expect(snap().panners - capStart.panners).toBe(6);
+    // Firing onended on the first event disconnects its panner & frees a slot immediately
+    const capEv = sliceFrom(capStart);
+    const firstPanner = capEv.panners[0];
+    expect(firstPanner.disconnected).toBe(false);
+    for (const o of capEv.oscs) o.onended?.();
+    for (const s of capEv.sources) s.onended?.();
+    expect(firstPanner.disconnected).toBe(true);
+    audio.ctx.currentTime += 0.05;
+    audio.impact(0.8, CRASH_MATERIAL.PLASTIC, 25, 0.5);
+    expect(snap().panners - capStart.panners).toBe(7);
+
+    // 5. Corrupt & non-positive inputs + mono AudioContext fallback (no createStereoPanner)
+    const badStart = snap();
+    audio.impact(NaN, 1, 20, 0);
+    audio.impact(0, 2, 20, 0);
+    audio.impact(-0.5, 2, 20, 0);
+    audio.impact(Infinity, 2, 20, 0);
+    expect(snap().panners).toBe(badStart.panners);
+    audio.ctx.currentTime += 0.5;
+    expect(() => audio.impact(0.6, NaN, Infinity, NaN)).not.toThrow();
+
+    const { StrictContext: MonoCtx } = makeStrictContext(44100, false);
+    vi.stubGlobal("AudioContext", MonoCtx);
+    const mono = new EngineAudio();
+    mono.start();
+    expect(() => mono.impact(0.8, CRASH_MATERIAL.STEEL, 40, -0.7)).not.toThrow();
+  });
+
+  it("enforces partDetach() and debrisBounce() acoustic differentiation, pan safety, and strict rate limits", () => {
+    const { StrictContext, log } = makeStrictContext(48000, true);
+    vi.stubGlobal("AudioContext", StrictContext);
+    const audio = new EngineAudio();
+    audio.start();
+
+    const snap = () => ({ oscs: log.oscs.length, sources: log.sources.length, panners: log.panners.length });
+
+    // 1. partDetach: wing crack-rip vs wheel heavy metallic bolt-shear CLANK
+    const w0 = snap();
+    audio.partDetach("frontWing", -1.5);
+    const w1 = snap();
+    expect(w1.panners - w0.panners).toBe(1);
+    expect(log.panners[w0.panners].pan.value).toBeCloseTo(-0.85, 5);
+    const wingOscCount = w1.oscs - w0.oscs;
+
+    // Duplicate aero detach within 40 ms debounce is dropped
+    audio.ctx.currentTime += 0.015;
+    audio.partDetach("rearWing", -0.3);
+    expect(snap().panners).toBe(w1.panners);
+
+    // Wheel detach fires violent titanium bolt snap + brief FM shear (< 90 ms) + hollow wheel thump (95–155 Hz)
+    const wh0 = snap();
+    audio.partDetach("wheel_fr", 1.9);
+    const wh1 = snap();
+    expect(wh1.panners - wh0.panners).toBe(1);
+    expect(log.panners[wh0.panners].pan.value).toBeCloseTo(0.85, 5);
+    expect(wh1.oscs - wh0.oscs).toBeGreaterThanOrEqual(wingOscCount + 5);
+    const wheelShearOscs = log.oscs.slice(wh0.oscs).filter(o => o.frequency.events[0].v > 500);
+    expect(wheelShearOscs.length).toBe(4); // 3 shear modes + 1 FM modulator
+    for (const o of wheelShearOscs) {
+      expect((o.stoppedAt - o.startedAt) - 0.004).toBeLessThan(0.090);
+    }
+
+    // Non-string / null partKind never throws after debounce expires
+    audio.ctx.currentTime += 0.25;
+    expect(() => audio.partDetach(null, NaN)).not.toThrow();
+    audio.ctx.currentTime += 0.25;
+    expect(() => audio.partDetach(undefined, Infinity)).not.toThrow();
+
+    // 2. debrisBounce: strict 45 ms rate limit + full stereo pan [-0.9, 0.9] + crisp 22–48 ms shards
+    audio.ctx.currentTime += 0.5;
+    const db0 = snap();
+    audio.debrisBounce(0.85, CRASH_MATERIAL.STEEL, -1.8);
+    const db1 = snap();
+    expect(db1.panners - db0.panners).toBe(1);
+    expect(log.panners[db0.panners].pan.value).toBeCloseTo(-0.9, 5);
+    for (const o of log.oscs.slice(db0.oscs)) {
+      const dur = (o.stoppedAt - o.startedAt) - 0.004;
+      expect(dur).toBeGreaterThanOrEqual(0.020);
+      expect(dur).toBeLessThanOrEqual(0.050);
+    }
+
+    // Calls at +15 ms and +40 ms are strictly dropped (45 ms minimum interval!)
+    audio.ctx.currentTime += 0.015;
+    audio.debrisBounce(0.9, CRASH_MATERIAL.RUBBER, 0.4);
+    audio.ctx.currentTime += 0.025;
+    audio.debrisBounce(0.9, CRASH_MATERIAL.PLASTIC, 0.7);
+    expect(snap().panners).toBe(db1.panners);
+
+    // After >= 45 ms elapsed, next bounce fires cleanly across each material type
+    for (const mat of [CRASH_MATERIAL.RUBBER, CRASH_MATERIAL.WOOD, CRASH_MATERIAL.FOAM, CRASH_MATERIAL.PLASTIC]) {
+      audio.ctx.currentTime += 0.060;
+      const before = snap();
+      audio.debrisBounce(0.75, mat, 0.5);
+      const after = snap();
+      expect(after.panners - before.panners).toBe(1);
+      expect(after.oscs - before.oscs).toBe(1);
+      expect(after.sources - before.sources).toBeGreaterThanOrEqual(1);
+    }
+
+    // Corrupt / tiny intensities & suspended / muted guard -> zero nodes
+    audio.ctx.currentTime += 0.2;
+    const quietStart = snap();
+    audio.debrisBounce(0.01, 1, 0);
+    audio.debrisBounce(NaN, 1, 0);
+    audio.debrisBounce(Infinity, 1, 0);
+    audio.toggleMute();
+    audio.partDetach("wheel", 0.5);
+    audio.debrisBounce(0.9, 1, 0.5);
+    expect(snap().panners).toBe(quietStart.panners);
+  });
+
+  it("drives gritty metallic scrape + spark ticks, pressurized pulsing steam + boiling sputters, zero-call pristine latch, and full resetMotion cleanup", () => {
+    const { StrictContext, log } = makeStrictContext(48000, true);
+    vi.stubGlobal("AudioContext", StrictContext);
+    const audio = new EngineAudio();
+    // Pre-allocated typed arrays must be preserved in-place across resetMotion()
+    const slotRefs = [
+      audio._impactSlots, audio._impactMatAfter, audio._detachSlots, audio._detachAfter, audio._debrisSlots,
+    ];
+    audio.start();
+
+    // 1. Pristine startup: continuous damage channels start silent at 0 and stay idle on clean laps
+    expect(audio.scrapeGain.value).toBe(0);
+    expect(audio.steamGain.value).toBe(0);
+    // Metallic drag rasp oscillator is sawtooth routed into scrapeRasp strictly upstream of scrapeMaster (zero pristine leak!)
+    const scrapeMasterNode = log.gains.find(g => g.gain === audio.scrapeGain);
+    const scrapeRaspOsc = log.oscs.find(o => o.frequency === audio.scrapeRaspFreq);
+    expect(scrapeRaspOsc).toBeDefined();
+    expect(scrapeRaspOsc.type).toBe("sawtooth");
+    expect(reaches(log.edges, scrapeRaspOsc, audio.scrapeRasp)).toBe(true);
+    expect(reaches(log.edges, scrapeRaspOsc, scrapeMasterNode)).toBe(true);
+    expect(reaches(log.edges, scrapeRaspOsc, audio.impactBus, scrapeMasterNode)).toBe(false);
+    expect(audio.scrapeBands[0].Q.value).toBeCloseTo(3.8, 4);
+    expect(audio.scrapeBands[1].Q.value).toBeCloseTo(5.4, 4);
+    expect(audio.scrapeBands[2].Q.value).toBeCloseTo(4.6, 4);
+
+    const scrapeSpy = vi.spyOn(audio.scrapeGain, "setTargetAtTime");
+    const raspFreqSpy = vi.spyOn(audio.scrapeRaspFreq, "setTargetAtTime");
+    const steamSpy = vi.spyOn(audio.steamGain, "setTargetAtTime");
+    const scrapeSetSpy = vi.spyOn(audio.scrapeGain, "setValueAtTime");
+    const steamSetSpy = vi.spyOn(audio.steamGain, "setValueAtTime");
+    audio.setDamageState(0, 0.35, 0.45, 55); // radiator <= 0.35 -> steam stays 0; zero redundant calls!
+    audio.setDamageState(0, 0, 0, 0, false);
+    expect(audio.scrapeGain.value).toBe(0);
+    expect(audio.steamGain.value).toBe(0);
+    expect(scrapeSpy).not.toHaveBeenCalled();
+    expect(raspFreqSpy).not.toHaveBeenCalled();
+    expect(steamSpy).not.toHaveBeenCalled();
+    expect(scrapeSetSpy).not.toHaveBeenCalled();
+    expect(steamSetSpy).not.toHaveBeenCalled();
+
+    // 2. Gritty metallic tarmac scrape: speed-scaled crackle playbackRate, sawtooth drag rasp (95–260 Hz),
+    //    620/1680/3400 Hz bands, 16–48 Hz grit LFO, AND crisp 4.2–7.6 kHz spark micro-ticks (> 5 m/s)
+    const srcBeforeScrape = log.sources.length;
+    audio.setDamageState(0.85, 0.0, 0.0, 20);
+    expect(audio.scrapeGain.value).toBeGreaterThan(0.15);
+    expect(audio.scrapeGain.value).toBeLessThanOrEqual(0.50);
+    expect(audio.steamGain.value).toBe(0);
+    expect(audio.scrapeRate.value).toBeCloseTo(0.68 + 20 * 0.024, 4);
+    expect(audio.scrapeRaspFreq.value).toBeCloseTo(105 + 20 * 1.8, 4);
+    expect(audio.scrapeLfoFreq.value).toBeGreaterThanOrEqual(16);
+    expect(audio.scrapeLfoFreq.value).toBeLessThanOrEqual(48);
+    expect(log.sources.length).toBeGreaterThan(srcBeforeScrape); // spark micro-tick fired!
+    const fLo20 = audio.scrapeBands[0].frequency.value;
+    const fMid20 = audio.scrapeBands[1].frequency.value;
+    const fHi20 = audio.scrapeBands[2].frequency.value;
+    audio.ctx.currentTime += 0.12;
+    audio.setDamageState(0.85, 0.0, 0.0, 65);
+    expect(audio.scrapeRate.value).toBeCloseTo(Math.min(2.4, 0.68 + 65 * 0.024), 4);
+    expect(audio.scrapeRaspFreq.value).toBeCloseTo(105 + 65 * 1.8, 4);
+    expect(audio.scrapeBands[0].frequency.value).toBeGreaterThan(fLo20);
+    expect(audio.scrapeBands[1].frequency.value).toBeGreaterThan(fMid20);
+    expect(audio.scrapeBands[2].frequency.value).toBeGreaterThan(fHi20);
+    // Extreme speed clamps drag rasp frequency cleanly at 260 Hz
+    audio.setDamageState(0.85, 0.0, 0.0, 120);
+    expect(audio.scrapeRaspFreq.value).toBeCloseTo(260, 4);
+
+    // Stopped car (speed === 0) silences tarmac scrape while burst radiator (> 0.35) hisses with gentle non-beating valve micro-flutter + wet sputter!
+    const srcBeforeSteam = log.sources.length;
+    audio.setDamageState(0.9, 0.85, 0.0, 0);
+    expect(audio.scrapeGain.value).toBe(0);
+    expect(audio.steamGain.value).toBeGreaterThan(0.06);
+    expect(audio.steamGain.value).toBeLessThanOrEqual(0.15);
+    expect(audio.steamFilter.type).toBe("highpass");
+    expect(audio.steamFilter.frequency.value).toBeGreaterThanOrEqual(2800);
+    expect(audio.steamFilter.frequency.value).toBeLessThanOrEqual(4200);
+    expect(audio.steamShimmer.type).toBe("peaking");
+    expect(audio.steamShimmer.gain.value).toBeCloseTo(2.2, 4);
+    expect(audio.steamShimmer.frequency.value).toBeGreaterThanOrEqual(4400);
+    expect(audio.steamLfoFreq.value).toBeGreaterThanOrEqual(1.15);
+    expect(audio.steamLfoFreq.value).toBeLessThanOrEqual(2.0);
+    expect(audio.steamLfoFreq2.value).toBeGreaterThanOrEqual(2.6);
+    expect(audio.steamLfoFreq2.value).toBeLessThanOrEqual(4.9);
+    expect(log.sources.length).toBeGreaterThan(srcBeforeSteam); // wet boiling sputter burst fired!
+
+    // Pristine latch check: after transitioning back to 0, repeated pristine frames perform ZERO AudioParam calls
+    // even if an asymptotic exponential tail left gain.value non-zero (e.g. 1e-5)!
+    audio.setDamageState(0, 0, 0, 0, false);
+    audio.scrapeGain._value = 1e-5;
+    audio.steamGain._value = 1e-5;
+    scrapeSpy.mockClear();
+    steamSpy.mockClear();
+    scrapeSetSpy.mockClear();
+    steamSetSpy.mockClear();
+    for (let k = 0; k < 5; k++) audio.setDamageState(0, 0, 0, 0, false);
+    expect(scrapeSpy).not.toHaveBeenCalled();
+    expect(steamSpy).not.toHaveBeenCalled();
+    expect(scrapeSetSpy).not.toHaveBeenCalled();
+    expect(steamSetSpy).not.toHaveBeenCalled();
+    audio.scrapeGain._value = 0;
+    audio.steamGain._value = 0;
+
+    // 3. update(..., damageAudio) drives scrape, steam, AND deterministic engine misfire sputter (> 0.50)
+    audio.resetMotion();
+    expect(audio.scrapeGain.value).toBe(0);
+    expect(audio.steamGain.value).toBe(0);
+    audio.update(state, 1, sim, 16, false, false, 0, "chase", 0, null, 1, null, 0, {
+      scrapeIntensity: 0, radiatorDamage: 0.2, engineDamage: 0.45,
+    });
+    const cleanPipe = audio.pipeLevel.value;
+    const cleanInd = audio.induction.value;
+    expect(audio._misfireMul).toBe(1);
+
+    let minPipe = cleanPipe;
+    let minInd = cleanInd;
+    for (let k = 0; k < 24; k++) {
+      audio.ctx.currentTime += 0.025;
+      state.tick += 1;
+      audio.update(state, 1, sim, 25, false, false, 0, "chase", 0, null, 1, null, 0, {
+        scrapeIntensity: 0.75, radiatorDamage: 0.9, engineDamage: 0.95,
+      });
+      minPipe = Math.min(minPipe, audio.pipeLevel.value);
+      minInd = Math.min(minInd, audio.induction.value);
+    }
+    expect(audio.scrapeGain.value).toBeGreaterThan(0.15);
+    expect(audio.steamGain.value).toBeGreaterThan(0.06);
+    expect(audio.steamGain.value).toBeLessThanOrEqual(0.15);
+    expect(minPipe).toBeLessThan(cleanPipe * 0.85);
+    expect(minInd).toBeLessThan(cleanInd * 0.95);
+
+    // 4. resetMotion() clears ALL cooldowns, spark/steam timers, misfirePhase, and zeroes channels in-place
+    audio.impact(0.8, CRASH_MATERIAL.STEEL, 30, 0);
+    audio.partDetach("wheel_fl", 0);
+    audio.debrisBounce(0.7, CRASH_MATERIAL.STEEL, 0);
+    expect(audio._impactMatAfter[CRASH_MATERIAL.STEEL]).toBeGreaterThan(0);
+    expect(audio._detachAfter[1]).toBeGreaterThan(0);
+    expect(audio._debrisAfter).toBeGreaterThan(0);
+    expect(audio._sparkTickAfter).toBeGreaterThan(0);
+    expect(audio._steamSputterAfter).toBeGreaterThan(0);
+    expect(audio._misfirePhase).toBeGreaterThan(0);
+    audio.resetMotion();
+    expect(audio.scrapeGain.value).toBe(0);
+    expect(audio.steamGain.value).toBe(0);
+    expect(audio._impactMatAfter[CRASH_MATERIAL.STEEL]).toBe(0);
+    expect(audio._detachAfter[1]).toBe(0);
+    expect(audio._debrisAfter).toBe(0);
+    expect(audio._sparkTickAfter).toBe(0);
+    expect(audio._steamSputterAfter).toBe(0);
+    expect(audio._misfirePhase).toBe(0);
+    expect(audio._impactSlots).toBe(slotRefs[0]);
+    expect(audio._impactMatAfter).toBe(slotRefs[1]);
+    expect(audio._detachSlots).toBe(slotRefs[2]);
+    expect(audio._detachAfter).toBe(slotRefs[3]);
+    expect(audio._debrisSlots).toBe(slotRefs[4]);
+    // Rapid R restart: immediate post-reset impact is NOT blocked by stale cooldown!
+    const pAfterReset = log.panners.length;
+    audio.impact(0.8, CRASH_MATERIAL.STEEL, 30, 0);
+    expect(log.panners.length).toBe(pAfterReset + 1);
+
+    // 5. toggleMute() silences active scrape/steam and prevents raising gains while muted
+    audio.setDamageState(0.9, 0.95, 0.8, 40);
+    expect(audio.scrapeGain.value).toBeGreaterThan(0);
+    expect(audio.steamGain.value).toBeGreaterThan(0);
+    expect(audio.toggleMute()).toBe(true);
+    expect(audio.scrapeGain.value).toBe(0);
+    expect(audio.steamGain.value).toBe(0);
+    audio.setDamageState(1, 1, 1, 80);
+    expect(audio.scrapeGain.value).toBe(0);
+    expect(audio.steamGain.value).toBe(0);
+
+    // 6. Corrupt NaN/Infinity damage state stays strictly valid
+    expect(audio.toggleMute()).toBe(false);
+    expect(() => audio.setDamageState(NaN, Infinity, -5, Infinity)).not.toThrow();
+    expect(audio.scrapeGain.value).toBe(0);
+    expect(audio.steamGain.value).toBe(0);
+  });
+
+  it("clamps shiftCut() duck safely in [0, 1] and clamps update() filter frequencies strictly within nyquistCap(ctx)", () => {
+    // Test low sample rate (16000 Hz -> nyquistCap = 7200 Hz) to verify strict upper clamps
+    const { StrictContext } = makeStrictContext(16000, true);
+    vi.stubGlobal("AudioContext", StrictContext);
+    const audio = new EngineAudio();
+    audio.start();
+
+    // 1. shiftCut() clamps out-of-range duck.value safely into [0, 1] without cancelAndHoldAtTime
+    audio.engineDuck.gain._value = 2.4;
+    audio.shiftCut(false);
+    const evNoHold = audio.engineDuck.gain.events;
+    expect(evNoHold[0].op).toBe("set");
+    expect(evNoHold[0].v).toBe(1);
+    for (const e of evNoHold) {
+      expect(e.v).toBeGreaterThanOrEqual(0);
+      expect(e.v).toBeLessThanOrEqual(1);
+    }
+
+    // 2. shiftCut() invokes cancelAndHoldAtTime when available and clamps into [0, 1]
+    const cancelHoldSpy = vi.fn();
+    audio.engineDuck.gain.cancelAndHoldAtTime = cancelHoldSpy;
+    audio.engineDuck.gain._value = -0.3;
+    audio.shiftCut(true);
+    expect(cancelHoldSpy).toHaveBeenCalledOnce();
+    for (const e of audio.engineDuck.gain.events) {
+      expect(e.v).toBeGreaterThanOrEqual(0);
+      expect(e.v).toBeLessThanOrEqual(1);
+    }
+
+    // 3. update() clamps cutoff, runner, and all high-frequency filters strictly within nyquistCap (7200 Hz)
+    const fastState = {
+      tick: 500, speed: 120, quat: [0, 0, 0, 1],
+      wheels: [-0.84, 0.84, -0.84, 0.84].map(x => ({
+        pos: [x, 0, 0], compression: 0.13, slipAngle: 0.25, slipRatio: -0.95,
+      })),
+    };
+    const hiSim = { rpm: () => 8500, gear: () => 6, tireTemp: () => 110 };
+    expect(() => audio.update(fastState, 1, hiSim, 16, false, false, 0.9, "chase", 0.5, null, 2.0)).not.toThrow();
+    const nyq = 16000 * 0.45;
+    expect(audio.cutoff.value).toBeLessThanOrEqual(nyq);
+    expect(audio.runner.value).toBeLessThanOrEqual(nyq);
+    expect(audio.floorScrapeLo.frequency.value).toBeLessThanOrEqual(nyq);
+    expect(audio.floorScrapeHi.frequency.value).toBeLessThanOrEqual(nyq);
+    expect(audio.tires[0].lockTear.cutoff.value).toBeLessThanOrEqual(nyq);
   });
 });

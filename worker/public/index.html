@@ -22,9 +22,25 @@
   @font-face { font-family: Barlow; font-weight: 800; font-style: italic; font-display: swap;
                src: url("vendor/fonts/barlow-condensed-latin-800-italic.woff2") format("woff2"); }
 
-  /* Per-wheel lockup proximity rings on the #tireTemps schematic */
-  #tireTemps .wheel.prelock { box-shadow: 0 0 0 1.5px #ffb32c, 0 0 8px rgba(255,179,44,.78); }
-  #tireTemps .wheel.locked  { box-shadow: 0 0 0 2px #ff3b2e, 0 0 10px rgba(255,59,46,.95); }
+  /* Per-wheel lockup proximity rings & sheared-wheel hollow dashed state on #tireTemps */
+  #tireTemps .wheel.prelock  { box-shadow: 0 0 0 1.5px #ffb32c, 0 0 8px rgba(255,179,44,.78); }
+  #tireTemps .wheel.locked   { box-shadow: 0 0 0 2px #ff3b2e, 0 0 10px rgba(255,59,46,.95); }
+  #tireTemps .wheel.detached { background: rgba(10, 14, 22, 0.55) !important; border: 1.5px dashed #ff3b2e; box-shadow: none; opacity: 0.52; }
+
+  /* Compact auto-hiding BeamNG structural damage schematic (hidden when pristine) */
+  #damageDiagram {
+    position: fixed; right: 262px; bottom: 20px; width: 78px; padding: 6px 6px 5px;
+    background: rgba(10, 15, 24, 0.78); border: 1px solid rgba(255,255,255,0.12);
+    border-radius: 9px; backdrop-filter: blur(8px); pointer-events: none; z-index: 14;
+    display: flex; flex-direction: column; align-items: center; gap: 2px;
+  }
+  #damageDiagram[hidden] { display: none; }
+  #damageDiagram svg { width: 62px; height: 116px; display: block; }
+  #damageDiagram .dmg-part { fill: #29c97a; fill-opacity: 0.78; stroke: rgba(255,255,255,0.28); stroke-width: 1; transition: fill 120ms ease; }
+  #damageDiagram .dmg-part.warn { fill: #f5b932; }
+  #damageDiagram .dmg-part.crit { fill: #ff3b2e; }
+  #damageDiagram .dmg-part.off  { fill: rgba(255,59,46,0.12); stroke: #ff3b2e; stroke-dasharray: 2.5 2; stroke-width: 1.25; }
+  #damageDiagram .dmg-lbl { font: 700 9px/1 "JetBrains Mono", monospace; letter-spacing: .06em; color: #f2f5fa; opacity: .88; }
 </style>
 <link rel="stylesheet" href="session.css">
 </head>
@@ -148,6 +164,26 @@
     <span class="chassis"></span>
     <span class="wheel fl"></span><span class="wheel fr"></span>
     <span class="wheel rl"></span><span class="wheel rr"></span>
+  </div>
+  <div id="damageDiagram" class="hud" hidden aria-label="Vehicle structural damage">
+    <svg viewBox="0 0 64 124" aria-hidden="true">
+      <rect id="dmgFwl" class="dmg-part" x="6" y="6" width="20" height="10" rx="2"/>
+      <rect id="dmgFwr" class="dmg-part" x="38" y="6" width="20" height="10" rx="2"/>
+      <polygon id="dmgNose" class="dmg-part" points="26,5 38,5 36,29 28,29"/>
+      <rect id="dmgWfl" class="dmg-part" x="7" y="21" width="10" height="19" rx="3"/>
+      <rect id="dmgWfr" class="dmg-part" x="47" y="21" width="10" height="19" rx="3"/>
+      <path id="dmgTub" class="dmg-part" d="M25,29 L39,29 L41,66 L23,66 Z"/>
+      <path id="dmgSpl" class="dmg-part" d="M12,42 L23,36 L23,67 L14,67 Z"/>
+      <path id="dmgSpr" class="dmg-part" d="M52,42 L41,36 L41,67 L50,67 Z"/>
+      <path id="dmgRql" class="dmg-part" d="M16,69 L24,69 L24,93 L18,93 Z"/>
+      <path id="dmgRqr" class="dmg-part" d="M48,69 L40,69 L40,93 L46,93 Z"/>
+      <rect id="dmgEng" class="dmg-part" x="25" y="68" width="14" height="25" rx="3"/>
+      <rect id="dmgWrl" class="dmg-part" x="5" y="72" width="10" height="22" rx="3"/>
+      <rect id="dmgWrr" class="dmg-part" x="49" y="72" width="10" height="22" rx="3"/>
+      <rect id="dmgRw" class="dmg-part" x="11" y="96" width="42" height="10" rx="2"/>
+      <rect id="dmgDiff" class="dmg-part" x="18" y="109" width="28" height="9" rx="2"/>
+    </svg>
+    <span class="dmg-lbl" id="dmgDiagramPct">0%</span>
   </div>
   <div id="map" class="hud"><canvas id="minimap" width="440" height="440" aria-label="Circuit and current sector"></canvas></div>
   <div id="telemetryWrap" class="hud"><canvas id="telemetryCanvas" width="620" height="224" aria-label="Control inputs and acceleration"></canvas></div>

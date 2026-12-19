@@ -4272,7 +4272,7 @@ function buildGuardrails(group, props, steel, zinc, groundHit = null) {
     [-0.81, 0.35], [-1, 0.28]];
   const loop = [...face, ...face.slice().reverse().map(([y,z]) => [y, -z])];
   const stride = loop.length;
-  const positions = [], uv = [], indices = [], posts = [], markers = [];
+  const positions = [], uv = [], indices = [], posts = [], markers = [], terminals = [];
   let lastRing;
   const ring = (p, section, u, end, hScale = 1, wScale = 1, customDir = null) => {
     const dir = customDir || section.dir;
@@ -4364,6 +4364,7 @@ function buildGuardrails(group, props, steel, zinc, groundHit = null) {
     if (!hasPrev) {
       if (hasNext) a.y += (p.y - next.p.y) * p.distanceTo(a) / p.distanceTo(next.p);
       const { mid, tip } = terminalPts(a, section, -1);
+      terminals.push({ anchor: a.clone(), mid: mid.clone(), tip: tip.clone(), dir: section.dir.clone().negate(), w: section.w, h: section.h, len: 2.2 });
       ring(tip, section, i - 0.55, -1, 0.52, 0.65);
       ring(mid, section, i - 0.28, 0, 0.84, 0.88);
       ring(a, section, i, 0, 1.0, 1.0, sDir);
@@ -4388,6 +4389,7 @@ function buildGuardrails(group, props, steel, zinc, groundHit = null) {
     if (!hasNext) {
       if (hasPrev) b.y += (p.y - prev.p.y) * p.distanceTo(b) / p.distanceTo(prev.p);
       const { mid, tip } = terminalPts(b, section, 1);
+      terminals.push({ anchor: b.clone(), mid: mid.clone(), tip: tip.clone(), dir: section.dir.clone(), w: section.w, h: section.h, len: 2.2 });
       ring(b, section, i + 1, 0, 1.0, 1.0, sDir);
       upright(b.clone().lerp(p, 0.04), section, false);
       ring(mid, section, i + 1.28, 0, 0.84, 0.88);
@@ -4422,6 +4424,7 @@ function buildGuardrails(group, props, steel, zinc, groundHit = null) {
   if (reflectors.instanceColor) reflectors.instanceColor.needsUpdate = true;
   reflectors.computeBoundingSphere();
   group.add(rail, supports, reflectors);
+  return { rail, supports, reflectors, terminals };
 }
 
 // Limit each draw to nearby copies of a repeated prop. Otherwise one
@@ -4437,13 +4440,16 @@ function addSpatialInstances(group, source, size) {
     if (!cells.has(key)) cells.set(key, []);
     cells.get(key).push(i);
   }
+  const map = new Array(source.count);
   if (cells.size === 1) {
     source.instanceMatrix.needsUpdate = true;
     if (source.instanceColor) source.instanceColor.needsUpdate = true;
     source.computeBoundingSphere();
     group.add(source);
-    return;
+    for (let i = 0; i < source.count; i++) map[i] = { mesh: source, localIdx: i };
+    return { chunks: [source], map };
   }
+  const chunks = [];
   const m = new THREE.Matrix4(), color = new THREE.Color();
   for (const members of cells.values()) {
     const mesh = new THREE.InstancedMesh(source.geometry, source.material, members.length);
@@ -4459,20 +4465,23 @@ function addSpatialInstances(group, source, size) {
         source.getColorAt(index, color);
         mesh.setColorAt(i, color);
       }
+      map[index] = { mesh, localIdx: i };
     });
     mesh.instanceMatrix.needsUpdate = true;
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     mesh.computeBoundingSphere();
     group.add(mesh);
+    chunks.push(mesh);
   }
+  return { chunks, map };
 }
 
 // Perimeter fencing is scenery beyond the shoulder. Keep the actual on-course
 // collision props separate. Every span rests on two measured terrain elevations,
 // with smooth tapered catch-fence transitions at open ends (zero abrupt vertical chops).
 function straightFencing(group, spans, steel, zinc, groundHit = null) {
-  if (!spans.length) return;
-  const posts = [], railFrames = [], fullMeshFrames = [], fullTopFrames = [];
+  if (!spans.length) return null;
+  const posts = [], railFrames = [], railSpans = [], fullMeshFrames = [], fullTopFrames = [];
   const taperBays = [];
   const terminals = [];
   const up = new THREE.Vector3(0, 1, 0);
@@ -4520,6 +4529,7 @@ function straightFencing(group, spans, steel, zinc, groundHit = null) {
       const normal = edge.clone().cross(up).normalize();
       const frameM = new THREE.Matrix4().makeBasis(edge, up, normal).setPosition(a);
       railFrames.push(frameM);
+      railSpans.push([a, b]);
 
       const hA = postHeightFromMeters(Math.min(cumLen[k], totalLen - cumLen[k]));
       const hB = postHeightFromMeters(Math.min(cumLen[k + 1], totalLen - cumLen[k + 1]));
@@ -4544,7 +4554,7 @@ function straightFencing(group, spans, steel, zinc, groundHit = null) {
   }
 
   const batch = (name, geo, mat, matrices, castShadow = false) => {
-    if (!matrices.length) return;
+    if (!matrices.length) return null;
     const mesh = new THREE.InstancedMesh(geo, mat, matrices.length);
     mesh.name = name;
     mesh.castShadow = castShadow;
@@ -4552,10 +4562,11 @@ function straightFencing(group, spans, steel, zinc, groundHit = null) {
     matrices.forEach((m, i) => mesh.setMatrixAt(i, m));
     mesh.instanceMatrix.needsUpdate = true;
     mesh.computeBoundingSphere();
-    if (name === "Perimeter rails") addSpatialInstances(group, mesh, 184);
-    else group.add(mesh);
+    if (name === "Perimeter rails") return addSpatialInstances(group, mesh, 184);
+    group.add(mesh);
+    return mesh;
   };
-  batch("Perimeter uprights", new THREE.BoxGeometry(0.12, 1.0, 0.12), steel, posts, true);
+  const uprightsMesh = batch("Perimeter uprights", new THREE.BoxGeometry(0.12, 1.0, 0.12), steel, posts, true);
 
   // Three pressed-steel lower W-beam courses along the full run
   const rails = [];
@@ -4583,7 +4594,7 @@ function straightFencing(group, spans, steel, zinc, groundHit = null) {
       farFadeEnd: 215.0,
     });
   };
-  batch("Perimeter rails", mergeSimpleGeos(rails), weathered, railFrames, true);
+  const railsSpatial = batch("Perimeter rails", mergeSimpleGeos(rails), weathered, railFrames, true);
 
   // Tubular catch-fence top rail for full-height interior bays
   if (fullTopFrames.length) {
@@ -4667,6 +4678,8 @@ function straightFencing(group, spans, steel, zinc, groundHit = null) {
 
   // Smooth 3.2m downward-sloping galvanized W-beam Armco terminal ramps dipping cleanly
   // into turf/gravel (end-cap top >= 12cm below ground) at every open start/end.
+  let termMesh = null;
+  const terminalSpecs = [];
   if (terminals.length) {
     const face = [[1, 0.28], [0.81, 0.35], [0.68, 0.96], [0.53, 1], [0.39, 0.96],
       [0.13, 0.36], [-0.13, 0.36], [-0.39, 0.96], [-0.53, 1], [-0.68, 0.96],
@@ -4723,6 +4736,7 @@ function straightFencing(group, spans, steel, zinc, groundHit = null) {
         anchor.z + dir.z * (termLen * 0.52),
       );
       tip.y = tipY;
+      terminalSpecs.push({ anchor: anchorCenter, mid, tip, dir, len: termLen, h: termH, w: termW });
       const r0 = addTermRing(anchorCenter, dir, 0.0, 1.0, 1.0, -1, false);
       const r1 = addTermRing(mid, dir, 0.55, 0.76, 0.84, r0, false);
       addTermRing(tip, dir, 1.15, tipHScale, 0.62, r1, true);
@@ -4733,12 +4747,20 @@ function straightFencing(group, spans, steel, zinc, groundHit = null) {
     termGeo.setIndex(tIdx);
     termGeo.computeVertexNormals();
     termGeo.computeBoundingSphere();
-    const termMesh = new THREE.Mesh(termGeo, weathered);
+    termMesh = new THREE.Mesh(termGeo, weathered);
     termMesh.name = "Perimeter Armco terminals";
     termMesh.castShadow = true;
     termMesh.receiveShadow = true;
     group.add(termMesh);
   }
+  return {
+    uprights: uprightsMesh,
+    railChunks: railsSpatial ? railsSpatial.chunks : [],
+    railMap: railsSpatial ? railsSpatial.map : [],
+    railSpans,
+    termMesh,
+    terminals: terminalSpecs,
+  };
 }
 
 // A trackside lens can see across the inside of a bend, including the
@@ -5587,7 +5609,7 @@ function woodlandAtlas() {
 // (emerald-olive on Alpine/Eifel; golden-ochre desert sage & dry tussocks on Sedona/GP).
 // Excludes grass within 1.2 m of tire-wall/TecPro/barrier footprints and 0.35 m of FIA apex bollards.
 // Cull in sections so GPU cost follows viewing distance instead of lap length.
-function plantedVerge(track, group, gravel, kappa, windUniform, biome = "alpine", undergrowthMeshes = [], grassExclusions = null) {
+function plantedVerge(track, group, gravel, kappa, windUniform, biome = "alpine", undergrowthMeshes = [], grassExclusions = null, carPosUniform = null) {
   const sections = [];
   let seed = 710255;
   const rand = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
@@ -5617,18 +5639,29 @@ function plantedVerge(track, group, gravel, kappa, windUniform, biome = "alpine"
     return false;
   };
   const mat = new THREE.MeshLambertMaterial({ side: THREE.DoubleSide, vertexColors: true });
-  mat.customProgramCacheKey = () => `ApexVergeGrass2026_v3_${biome}`;
+  const uCar = carPosUniform || { value: new THREE.Vector3(0, 0, 0) };
+  mat.customProgramCacheKey = () => `ApexVergeGrass2026_v4_${biome}`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uWindTime = windUniform;
+    shader.uniforms.uCarPos = uCar;
     shader.vertexShader = shader.vertexShader
-      .replace("#include <common>", "#include <common>\nuniform float uWindTime;")
+      .replace("#include <common>", "#include <common>\nuniform float uWindTime;\nuniform vec3 uCarPos;")
       .replace("#include <begin_vertex>", `
         #include <begin_vertex>
         float range = length(cameraPosition - position);
         transformed.y -= smoothstep(47., 85., range) * 0.29;
         // Gentle breeze rustle strictly on blade tips (roots anchored at normal.y = 114/127, tips at 127/127)
         float tipMask = smoothstep(0.93, 0.985, normal.y);
-        float sway = sin(uWindTime * 1.9 + position.x * 0.45 + position.z * 0.35) * 0.022;
+        // Flatten tall verge grass within ~2.1 m around resting/wrecked car chassis so blades never poke through Venturi floor
+        float carActive = step(0.0001, dot(uCarPos, uCarPos));
+        vec2 toCarXZ = position.xz - uCarPos.xz;
+        float carDistXZ = length(toCarXZ);
+        float carDistY = abs(position.y - uCarPos.y);
+        float carCrush = carActive * (1.0 - smoothstep(1.85, 2.45, carDistXZ)) * (1.0 - smoothstep(1.2, 2.2, carDistY));
+        vec2 pushDir = carDistXZ > 0.01 ? (toCarXZ / carDistXZ) : vec2(1.0, 0.0);
+        transformed.y -= carCrush * tipMask * 0.28;
+        transformed.xz += pushDir * (carCrush * tipMask * 0.14);
+        float sway = sin(uWindTime * 1.9 + position.x * 0.45 + position.z * 0.35) * 0.022 * (1.0 - carCrush);
         transformed.x += sway * tipMask;
         transformed.z += sway * 0.65 * tipMask;`);
     // Two-sided blades share the same upward leaf normal. Without this the
@@ -6290,6 +6323,64 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   const n = track.S;
   const props = track.props && track.props.length ? track.props : null;
 
+  // Frozen ABI collider & material enums (matching sim.wasm & destruction.js)
+  const CK_TIRE = 0;
+  const CK_ARMCO = 1;
+  const CK_CONCRETE = 2;
+  const CK_TREE = 3;
+  const CK_BOULDER = 4;
+  const CK_FOAM_BOARD = 5;
+  const CK_FLEX_BOLLARD = 6;
+  const CK_BREAKABLE_POST = 7;
+  const CK_FLOODLIGHT = 8;
+
+  const CM_RUBBER = 0;
+  const CM_STEEL = 1;
+  const CM_CONCRETE = 2;
+  const CM_WOOD = 3;
+  const CM_ROCK = 4;
+  const CM_FOAM = 5;
+  const CM_PLASTIC = 6;
+
+  const MAX_WORLD_COLLIDERS = 3900; // cleanly below SIM_MAX_WORLD_COLLIDERS (4096)
+  const worldColliders = [];
+  const destructibleById = new Map();
+  const armcoDeformMeshes = [];
+  const armcoDeformPosts = [];
+  const armcoDeformRails = [];
+  let tireFasciaMesh = null;
+  const tireWallRecords = [];
+  const tiresByProp = new Map();
+  let desertBouldersAll = [];
+  let desertMesasAll = [];
+  const eifelHillConifers = [];
+
+  const addWorldCollider = ({ kind, material, pos, yaw = 0, half, mass = 0, breakSpeed = 0, deformMax = 0 }) => {
+    if (worldColliders.length >= MAX_WORLD_COLLIDERS) return 0;
+    const px = Number(pos[0]), py = Number(pos[1]), pz = Number(pos[2]);
+    const hx = Math.max(0.05, Math.abs(Number(half[0])));
+    const hy = Math.max(0.05, Math.abs(Number(half[1])));
+    const hz = Math.max(0.05, Math.abs(Number(half[2])));
+    const yw = Number.isFinite(yaw) ? yaw : 0;
+    if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)
+      || !Number.isFinite(hx) || !Number.isFinite(hy) || !Number.isFinite(hz)) {
+      return 0;
+    }
+    const id = worldColliders.length + 1;
+    worldColliders.push({
+      id,
+      kind,
+      material,
+      pos: [px, py, pz],
+      yaw: yw,
+      half: [hx, hy, hz],
+      mass,
+      breakSpeed,
+      deformMax,
+    });
+    return id;
+  };
+
   const circuit = hash ?? fnv1a64(track.bytes);
   const club = circuit === 0x1af3d34e95b4c727n, ridge = circuit === 0xa536a86bb2ea2e20n;
   const biome = inferCircuitBiome(track, circuit);
@@ -6529,11 +6620,19 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     }
   }
 
-  // ---------------------------------------------- fast XZ-binned terrain height sampling (v2)
+  // ---------------------------------------------- fast XZ-binned terrain height sampling (v2 + zero-alloc sampler)
   const APRON_COS = Math.cos((20 * Math.PI) / 180);
-  const groundHit = (() => {
-    if (!props) return () => null;
+  const { groundHit, sampleGroundHeight } = (() => {
     const verts = track.verts, tris = track.tris;
+    const hasMesh = Boolean(verts && verts.length >= 9 && tris && tris.length >= 3);
+    if (!hasMesh) {
+      return {
+        groundHit: () => null,
+        sampleGroundHeight: (x, z) => (biome === "moab" && Number.isFinite(x) && Number.isFinite(z)
+          ? moabValleySurfaceY(x, z)
+          : groundY),
+      };
+    }
     const triCount = tris.length / 3;
     const vcount = verts.length / 3;
     const hasApron = vcount >= n * 12 + 4;
@@ -6571,40 +6670,72 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         for (let gx = x0; gx <= x1; gx++) cells[row + gx].push(t);
       }
     }
-    return (x, z) => {
+    const sampleYOnly = (x, z) => {
+      if (!Number.isFinite(x) || !Number.isFinite(z)) return groundY;
       const gx = Math.floor((x - minX) * invSpanX);
       const gz = Math.floor((z - minZ) * invSpanZ);
-      if (gx < 0 || gx >= GRID || gz < 0 || gz >= GRID) return null;
-      const list = cells[gz * GRID + gx];
-      let bestY = -Infinity, bestNy = 1, slopeX = 0, slopeZ = 0;
-      for (let k = 0; k < list.length; k++) {
-        const t = list[k];
-        const i0 = tris[t * 3] * 3, i1 = tris[t * 3 + 1] * 3, i2 = tris[t * 3 + 2] * 3;
-        const ax = verts[i0], ay = verts[i0 + 1], az = verts[i0 + 2];
-        const bx = verts[i1], by = verts[i1 + 1], bz = verts[i1 + 2];
-        const cx2 = verts[i2], cy2 = verts[i2 + 1], cz2 = verts[i2 + 2];
-        const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
-        const e2x = cx2 - ax, e2y = cy2 - ay, e2z = cz2 - az;
-        const det = e1x * e2z - e1z * e2x;
-        if (Math.abs(det) < 1e-9) continue;
-        const dx = x - ax, dz = z - az;
-        const u = (dx * e2z - dz * e2x) / det;
-        if (u < -1e-6 || u > 1 + 1e-6) continue;
-        const v = (e1x * dz - e1z * dx) / det;
-        if (v < -1e-6 || u + v > 1 + 1e-6) continue;
-        const y = ay + u * e1y + v * e2y;
-        if (y > bestY) {
-          bestY = y;
-          const nx = e1y * e2z - e1z * e2y;
-          const ny = e1z * e2x - e1x * e2z;
-          const nz = e1x * e2y - e1y * e2x;
-          bestNy = Math.abs(ny) / (Math.hypot(nx, ny, nz) || 1);
-          slopeX = -nx / ny;
-          slopeZ = -nz / ny;
+      if (gx >= 0 && gx < GRID && gz >= 0 && gz < GRID) {
+        const list = cells[gz * GRID + gx];
+        let bestY = -Infinity;
+        for (let k = 0; k < list.length; k++) {
+          const t = list[k];
+          const i0 = tris[t * 3] * 3, i1 = tris[t * 3 + 1] * 3, i2 = tris[t * 3 + 2] * 3;
+          const ax = verts[i0], ay = verts[i0 + 1], az = verts[i0 + 2];
+          const bx = verts[i1], by = verts[i1 + 1], bz = verts[i1 + 2];
+          const cx2 = verts[i2], cy2 = verts[i2 + 1], cz2 = verts[i2 + 2];
+          const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+          const e2x = cx2 - ax, e2y = cy2 - ay, e2z = cz2 - az;
+          const det = e1x * e2z - e1z * e2x;
+          if (Math.abs(det) < 1e-9) continue;
+          const dx = x - ax, dz = z - az;
+          const u = (dx * e2z - dz * e2x) / det;
+          if (u < -1e-6 || u > 1 + 1e-6) continue;
+          const v = (e1x * dz - e1z * dx) / det;
+          if (v < -1e-6 || u + v > 1 + 1e-6) continue;
+          const y = ay + u * e1y + v * e2y;
+          if (y > bestY) bestY = y;
         }
+        if (bestY > -Infinity) return bestY;
       }
-      return bestY > -Infinity ? { point: { y: bestY }, face: { normal: { y: bestNy } }, slopeX, slopeZ } : null;
+      return biome === "moab" ? moabValleySurfaceY(x, z) : groundY;
     };
+    const hitFn = !props
+      ? () => null
+      : (x, z) => {
+          const gx = Math.floor((x - minX) * invSpanX);
+          const gz = Math.floor((z - minZ) * invSpanZ);
+          if (gx < 0 || gx >= GRID || gz < 0 || gz >= GRID) return null;
+          const list = cells[gz * GRID + gx];
+          let bestY = -Infinity, bestNy = 1, slopeX = 0, slopeZ = 0;
+          for (let k = 0; k < list.length; k++) {
+            const t = list[k];
+            const i0 = tris[t * 3] * 3, i1 = tris[t * 3 + 1] * 3, i2 = tris[t * 3 + 2] * 3;
+            const ax = verts[i0], ay = verts[i0 + 1], az = verts[i0 + 2];
+            const bx = verts[i1], by = verts[i1 + 1], bz = verts[i1 + 2];
+            const cx2 = verts[i2], cy2 = verts[i2 + 1], cz2 = verts[i2 + 2];
+            const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+            const e2x = cx2 - ax, e2y = cy2 - ay, e2z = cz2 - az;
+            const det = e1x * e2z - e1z * e2x;
+            if (Math.abs(det) < 1e-9) continue;
+            const dx = x - ax, dz = z - az;
+            const u = (dx * e2z - dz * e2x) / det;
+            if (u < -1e-6 || u > 1 + 1e-6) continue;
+            const v = (e1x * dz - e1z * dx) / det;
+            if (v < -1e-6 || u + v > 1 + 1e-6) continue;
+            const y = ay + u * e1y + v * e2y;
+            if (y > bestY) {
+              bestY = y;
+              const nx = e1y * e2z - e1z * e2y;
+              const ny = e1z * e2x - e1x * e2z;
+              const nz = e1x * e2y - e1y * e2x;
+              bestNy = Math.abs(ny) / (Math.hypot(nx, ny, nz) || 1);
+              slopeX = -nx / ny;
+              slopeZ = -nz / ny;
+            }
+          }
+          return bestY > -Infinity ? { point: { y: bestY }, face: { normal: { y: bestNy } }, slopeX, slopeZ } : null;
+        };
+    return { groundHit: hitFn, sampleGroundHeight: sampleYOnly };
   })();
 
   // ------------------------------------------- curvature + corner zones
@@ -7022,6 +7153,35 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
 
         batchArchitecture(sg);
         group.add(sg);
+
+        // Register solid concrete grandstand front fascia wall + main seating body colliders
+        // (non-overlapping Z boundary at z=0, rear coverage past tension masts at mastZ = depth + 0.95,
+        // and downward coverage to full concrete plinth skirt bottom at y = 0.04 - skirtDepth)
+        const standYaw = Math.atan2(stOut.x, stOut.z);
+        const plinthBotY = 0.04 - skirtDepth;
+        const frontTopY = 1.75;
+        const frontCy = (frontTopY + plinthBotY) * 0.5;
+        const frontHy = (frontTopY - plinthBotY) * 0.5;
+        const frontC = new THREE.Vector3(0, frontCy, -0.19).applyQuaternion(q).add(base);
+        addWorldCollider({
+          kind: CK_CONCRETE,
+          material: CM_CONCRETE,
+          pos: [frontC.x, frontC.y, frontC.z],
+          yaw: standYaw,
+          half: [L * 0.5 + 0.15, frontHy, 0.19],
+        });
+        const standTopY = Math.max(5.2, topTierY + 2.2);
+        const standCy = (standTopY + plinthBotY) * 0.5;
+        const standHy = (standTopY - plinthBotY) * 0.5;
+        const standSpanZ = depth + 1.05;
+        const standC = new THREE.Vector3(0, standCy, standSpanZ * 0.5).applyQuaternion(q).add(base);
+        addWorldCollider({
+          kind: CK_CONCRETE,
+          material: CM_CONCRETE,
+          pos: [standC.x, standC.y, standC.z],
+          yaw: standYaw,
+          half: [L * 0.5 + 0.40, standHy, standSpanZ * 0.5],
+        });
       }
     }
   }
@@ -7336,6 +7496,44 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
 
       batchArchitecture(pg);
       group.add(pg);
+
+      // Register pit lane concrete wall (full pitL + 1.6 m width), two pit-wall engineer command stands,
+      // pit garage complex & vertical timing pylon colliders
+      const pitYaw = Math.atan2(fwdOut.x, fwdOut.z);
+      const pwC = new THREE.Vector3(0, 0.58, -6.10).applyQuaternion(q).add(base);
+      addWorldCollider({
+        kind: CK_CONCRETE,
+        material: CM_CONCRETE,
+        pos: [pwC.x, pwC.y, pwC.z],
+        yaw: pitYaw,
+        half: [(pitL + 1.6) * 0.5, 0.65, 0.28],
+      });
+      for (const ex of [pitL * 0.31, -pitL * 0.185]) {
+        const engC = new THREE.Vector3(ex, 1.25, -5.34).applyQuaternion(q).add(base);
+        addWorldCollider({
+          kind: CK_CONCRETE,
+          material: CM_STEEL,
+          pos: [engC.x, engC.y, engC.z],
+          yaw: pitYaw,
+          half: [2.40, 1.28, 0.88],
+        });
+      }
+      const bldgC = new THREE.Vector3(0, totalH * 0.5, pitDepth * 0.5).applyQuaternion(q).add(base);
+      addWorldCollider({
+        kind: CK_CONCRETE,
+        material: CM_CONCRETE,
+        pos: [bldgC.x, bldgC.y, bldgC.z],
+        yaw: pitYaw,
+        half: [pitL * 0.5 + 0.35, totalH * 0.5 + 0.4, pitDepth * 0.5],
+      });
+      const twrC = new THREE.Vector3(towerX, towerH * 0.5 + 0.2, towerZ).applyQuaternion(q).add(base);
+      addWorldCollider({
+        kind: CK_CONCRETE,
+        material: CM_CONCRETE,
+        pos: [twrC.x, twrC.y, twrC.z],
+        yaw: pitYaw,
+        half: [1.65, towerH * 0.5 + 0.5, 1.45],
+      });
     }
   }
 
@@ -7416,6 +7614,32 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         m4.compose(st.p, q, one);
         masts.setMatrixAt(k, m4);
         faces.setMatrixAt(k, m4);
+
+        const yaw = Math.atan2(st.toTrack.x, st.toTrack.z);
+        const cid = addWorldCollider({
+          kind: CK_FLOODLIGHT,
+          material: CM_STEEL,
+          pos: [st.p.x, st.p.y + 4.5, st.p.z],
+          yaw,
+          half: [0.62, 4.5, 0.62],
+          mass: 420.0,
+          breakSpeed: 26.0,
+        });
+        if (cid > 0) {
+          destructibleById.set(cid, {
+            type: "floodlight",
+            colliderId: cid,
+            mastsMesh: masts,
+            facesMesh: faces,
+            index: k,
+            pos: [st.p.x, st.p.y, st.p.z],
+            basePos: st.p.clone(),
+            baseQuat: q.clone(),
+            yaw,
+            origMat: Float32Array.from(m4.elements),
+            broken: false,
+          });
+        }
       });
       masts.instanceMatrix.needsUpdate = true;
       masts.computeBoundingSphere();
@@ -7570,6 +7794,29 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       const xf = new THREE.Matrix4().makeBasis(across,upY,ahead).setPosition(p);
       posts.setMatrixAt(count,xf);
       screens.setMatrixAt(count,xf);
+      const mYaw = Math.atan2(ahead.x, ahead.z);
+      const mCid = addWorldCollider({
+        kind: CK_BREAKABLE_POST,
+        material: CM_STEEL,
+        pos: [p.x, p.y + 1.45, p.z],
+        yaw: mYaw,
+        half: [0.52, 1.45, 0.22],
+        mass: 65.0,
+        breakSpeed: 9.0,
+      });
+      if (mCid > 0) {
+        destructibleById.set(mCid, {
+          type: "marshal_post",
+          colliderId: mCid,
+          postsMesh: posts,
+          screensMesh: screens,
+          index: count,
+          pos: [p.x, p.y + 1.4, p.z],
+          yaw: mYaw,
+          origMat: Float32Array.from(xf.elements),
+          broken: false,
+        });
+      }
       count++;
 
       // Place a grounded marshal-tower trackside flag pole cleanly behind the marshal post
@@ -7582,6 +7829,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
           poleH: 4.35,
           scale: 0.95,
           colorHex: FLAG_PALETTE[(count + 3) % FLAG_PALETTE.length],
+          isGround: true,
         });
       }
     });
@@ -7666,11 +7914,39 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     flagSites.forEach((site, idx) => {
       fm4.compose(site.p, fq, fs.set(1, site.poleH, 1));
       poleMesh.setMatrixAt(idx, fm4);
+      const origPoleMat = site.isGround ? Float32Array.from(fm4.elements) : null;
       fp.copy(site.p);
       fp.y += site.poleH * 0.88 - 0.44 * site.scale;
       fm4.compose(fp, fq, fs.set(site.scale, site.scale, site.scale));
       flagMesh.setMatrixAt(idx, fm4);
       flagMesh.setColorAt(idx, fc.setHex(site.colorHex));
+      if (site.isGround) {
+        const fCid = addWorldCollider({
+          kind: CK_BREAKABLE_POST,
+          material: CM_STEEL,
+          pos: [site.p.x, site.p.y + site.poleH * 0.45, site.p.z],
+          yaw: windYaw,
+          half: [0.16, site.poleH * 0.45, 0.16],
+          mass: 45.0,
+          breakSpeed: 7.0,
+        });
+        if (fCid > 0) {
+          destructibleById.set(fCid, {
+            type: "flag_pole",
+            colliderId: fCid,
+            poleMesh,
+            flagMesh,
+            index: idx,
+            pos: [site.p.x, site.p.y + site.poleH * 0.45, site.p.z],
+            yaw: windYaw,
+            color: site.colorHex,
+            poleH: site.poleH,
+            origPoleMat,
+            origFlagMat: Float32Array.from(fm4.elements),
+            broken: false,
+          });
+        }
+      }
     });
     poleMesh.instanceMatrix.needsUpdate = true;
     poleMesh.computeBoundingSphere();
@@ -7746,6 +8022,25 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     sockMesh.receiveShadow = true;
     wsGroup.add(sockMesh);
     group.add(wsGroup);
+    const wsCid = addWorldCollider({
+      kind: CK_BREAKABLE_POST,
+      material: CM_STEEL,
+      pos: [pitWindsockSite.p.x, pitWindsockSite.p.y + 2.8, pitWindsockSite.p.z],
+      yaw: 0.62,
+      half: [0.18, 2.8, 0.18],
+      mass: 45.0,
+      breakSpeed: 7.0,
+    });
+    if (wsCid > 0) {
+      destructibleById.set(wsCid, {
+        type: "windsock",
+        colliderId: wsCid,
+        group: wsGroup,
+        pos: [pitWindsockSite.p.x, pitWindsockSite.p.y + 2.8, pitWindsockSite.p.z],
+        yaw: 0.62,
+        broken: false,
+      });
+    }
   }
 
   // ------------------------------------------- Conifers + Broadleaves + Desert Junipers & Sandstone Outcrops
@@ -8165,6 +8460,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       if (mesaMesh.instanceColor) mesaMesh.instanceColor.needsUpdate = true;
       mesaMesh.computeBoundingSphere();
       addSpatialInstances(group, mesaMesh, 220);
+      desertMesasAll = mesas;
     }
 
     if (talusBoulders.length) {
@@ -8185,6 +8481,9 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       talusMesh.computeBoundingSphere();
       addSpatialInstances(group, talusMesh, 200);
     }
+    // Merge all near-track outcrops AND canyon talus boulders so zero talus rocks are drive-through ghosts
+    for (let ti = 0; ti < talusBoulders.length; ti++) talusBoulders[ti].isTalus = true;
+    desertBouldersAll = boulders.concat(talusBoulders);
 
     // Valley-floor desert juniper & sagebrush clumps around mesa skirts, foothills & dry washes
     for (let attempt = 0; attempt < 720 && moabValleySage.length < 240; attempt++) {
@@ -8427,7 +8726,6 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       return h0 + (h1 - h0) * tj;
     };
     const hRand = groveRandom((seed ^ 0x3c6ef372) >>> 0);
-    const eifelHillConifers = [];
     const targetCount = 4800;
 
     // Pass 1: Dedicated 360° ridge-crest treeline + cascading upper-mid sub-crest skirt
@@ -8673,7 +8971,8 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     // Type 0: Ribbed Tire Wall Stacks (exact pr.pos, pr.yaw, pr.half collision bounds!)
     // + Continuous Grounded FIA Conveyor-Belt Front Fascia Strip with weathered red/white stripes & rub marks
     const items = [];
-    for (const pr of props) {
+    for (let propIdx = 0; propIdx < props.length; propIdx++) {
+      const pr = props[propIdx];
       if (pr.type !== 0) continue;
       const [hx, hy, hz] = pr.half;
       const alongX = hx >= hz;
@@ -8683,7 +8982,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       const rLong = halfLong / cols;
       const levels = Math.max(1, Math.min(8, Math.round((2 * hy) / 0.55)));
       const levelH = Math.max(0.1, (2 * hy) / levels);
-      items.push({ pr, alongX, halfLong, r, cols, rLong, levels, levelH });
+      items.push({ propIdx, pr, alongX, halfLong, r, cols, rLong, levels, levelH });
     }
     const total = items.reduce((s, it) => s + it.cols * it.levels, 0);
     if (total) {
@@ -8695,6 +8994,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       const toTrack = new THREE.Vector3();
       const fPos = [], fUv = [], fIdx = [];
       const stackRecords = [];
+      const tireMeta = new Array(total);
       let k = 0;
 
       for (const it of items) {
@@ -8724,7 +9024,19 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
             p.y = colBotY + (lev + 0.5) * colLevelH;
             m4.compose(p, q, s);
             barrier.setMatrixAt(k, m4);
-            barrier.setColorAt(k, rubberTones[(c * 3 + lev * 5) & 3]);
+            const tone = rubberTones[(c * 3 + lev * 5) & 3];
+            barrier.setColorAt(k, tone);
+            tireMeta[k] = {
+              propIdx: it.propIdx,
+              x: p.x,
+              y: p.y,
+              z: p.z,
+              lev,
+              maxLev: it.levels,
+              radius: Math.max(it.r, it.rLong),
+              height: colLevelH,
+              colorHex: tone.getHex(),
+            };
             k++;
           }
         }
@@ -8936,7 +9248,40 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       barrier.instanceMatrix.needsUpdate = true;
       if (barrier.instanceColor) barrier.instanceColor.needsUpdate = true;
       barrier.computeBoundingSphere();
-      addSpatialInstances(group, barrier, 124);
+      const tireSpatial = addSpatialInstances(group, barrier, 124);
+      if (tireSpatial?.map) {
+        for (let ti = 0; ti < total; ti++) {
+          const meta = tireMeta[ti];
+          const mapped = tireSpatial.map[ti];
+          if (!meta || !mapped) continue;
+          const matArr = mapped.mesh.instanceMatrix.array;
+          const off = mapped.localIdx * 16;
+          const rec = {
+            propIdx: meta.propIdx,
+            mesh: mapped.mesh,
+            localIdx: mapped.localIdx,
+            x: meta.x,
+            y: meta.y,
+            z: meta.z,
+            lev: meta.lev,
+            maxLev: meta.maxLev,
+            radius: meta.radius,
+            height: meta.height,
+            colorHex: meta.colorHex,
+            origMat: Float32Array.from(matArr.subarray(off, off + 16)),
+            state: 0,
+            inDirty: false,
+            visitToken: 0,
+          };
+          tireWallRecords.push(rec);
+          let list = tiresByProp.get(meta.propIdx);
+          if (!list) {
+            list = [];
+            tiresByProp.set(meta.propIdx, list);
+          }
+          list.push(rec);
+        }
+      }
 
       if (fPos.length) {
         const fGeo = new THREE.BufferGeometry();
@@ -8971,6 +9316,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         fasciaMesh.castShadow = true;
         fasciaMesh.receiveShadow = true;
         group.add(fasciaMesh);
+        tireFasciaMesh = fasciaMesh;
       }
     }
   } else {
@@ -8999,6 +9345,15 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
           barrier.setMatrixAt(2 * k + level, m4);
           barrier.setColorAt(2 * k + level, rubberTones[(k + level) & 3]);
         }
+        pos.copy(st.p).addScaledVector(st.u, 0.56);
+        addWorldCollider({
+          kind: CK_TIRE,
+          material: CM_RUBBER,
+          pos: [pos.x, pos.y, pos.z],
+          yaw: 0,
+          half: [0.60, 0.56, 0.60],
+          deformMax: 0.35,
+        });
       });
       barrier.name = "Tire wall";
       barrier.castShadow = true;
@@ -9273,7 +9628,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       }
     }
 
-    group.userData.focusVerge = plantedVerge(track, group, gravel, kappa, windUniform, biome, undergrowthMeshes, grassExclusions);
+    group.userData.focusVerge = plantedVerge(track, group, gravel, kappa, windUniform, biome, undergrowthMeshes, grassExclusions, carPosUniform);
   }
 
   // ------------------------------------------- Corrugated Galvanized Armco + I-Posts + Precast Walls + Catch-Fence
@@ -9358,10 +9713,124 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       }
       flush();
     }
-    straightFencing(group, spans, postSteelMat, armcoMat, groundHit);
+    const sfRes = straightFencing(group, spans, postSteelMat, armcoMat, groundHit);
+    if (sfRes) {
+      if (sfRes.termMesh) armcoDeformMeshes.push(sfRes.termMesh);
+      if (sfRes.uprights) armcoDeformPosts.push(sfRes.uprights);
+      if (sfRes.railChunks?.length) {
+        for (const chunk of sfRes.railChunks) armcoDeformRails.push({ mesh: chunk, spansByLocal: [] });
+      }
+      const chunkMap = new Map(armcoDeformRails.map((r) => [r.mesh, r.spansByLocal]));
+      // Merge contiguous nearly-collinear perimeter bays into clean <=16 m Armco collider boxes
+      // (keeps total worldColliders compact & broadphase fast while still tracking every individual visual bay).
+      let segStart = null, segEnd = null, segDirX = 0, segDirZ = 0, segLen = 0;
+      const flushFenceCollider = () => {
+        if (!segStart || !segEnd) return;
+        const dx = segEnd.x - segStart.x, dy = segEnd.y - segStart.y, dz = segEnd.z - segStart.z;
+        const lenXZ = Math.hypot(dx, dz);
+        if (lenXZ >= 0.25) {
+          addWorldCollider({
+            kind: CK_ARMCO,
+            material: CM_STEEL,
+            pos: [
+              (segStart.x + segEnd.x) * 0.5,
+              (segStart.y + segEnd.y) * 0.5 + 0.62,
+              (segStart.z + segEnd.z) * 0.5,
+            ],
+            yaw: Math.atan2(-dz / lenXZ, dx / lenXZ),
+            half: [lenXZ * 0.5 + 0.08, 0.62 + Math.abs(dy) * 0.35, 0.20],
+            deformMax: 0.42,
+          });
+        }
+        segStart = segEnd = null;
+        segLen = 0;
+      };
+      for (let si = 0; si < sfRes.railSpans.length; si++) {
+        const [a, b] = sfRes.railSpans[si];
+        const mapped = sfRes.railMap[si];
+        if (mapped) {
+          const arr = chunkMap.get(mapped.mesh);
+          if (arr) arr[mapped.localIdx] = [a.x, a.z, b.x, b.z];
+        }
+        const dx = b.x - a.x, dz = b.z - a.z;
+        const lenXZ = Math.hypot(dx, dz);
+        if (lenXZ < 0.15) continue;
+        const ux = dx / lenXZ, uz = dz / lenXZ;
+        if (segEnd) {
+          const gap = Math.hypot(a.x - segEnd.x, a.z - segEnd.z);
+          const dot = ux * segDirX + uz * segDirZ;
+          const dY = Math.abs(b.y - segStart.y);
+          if (gap > 0.25 || dot < 0.994 || segLen + lenXZ > 16.0 || dY > 0.65) {
+            flushFenceCollider();
+          }
+        }
+        if (!segStart) {
+          segStart = a;
+          segEnd = b;
+          segDirX = ux;
+          segDirZ = uz;
+          segLen = lenXZ;
+        } else {
+          segEnd = b;
+          segLen += lenXZ;
+          const totalDx = segEnd.x - segStart.x, totalDz = segEnd.z - segStart.z;
+          const tLen = Math.hypot(totalDx, totalDz) || 1;
+          segDirX = totalDx / tLen;
+          segDirZ = totalDz / tLen;
+        }
+      }
+      flushFenceCollider();
+      // Register low Armco terminal end-ramp colliders covering every 3.2 m turned-down perimeter end
+      if (sfRes.terminals?.length) {
+        for (let ti = 0; ti < sfRes.terminals.length; ti++) {
+          const tm = sfRes.terminals[ti];
+          const topY = tm.mid.y + tm.h * 0.85;
+          const botY = Math.min(tm.tip.y, tm.mid.y - 0.35);
+          addWorldCollider({
+            kind: CK_ARMCO,
+            material: CM_STEEL,
+            pos: [
+              (tm.anchor.x + tm.tip.x) * 0.5,
+              (topY + botY) * 0.5,
+              (tm.anchor.z + tm.tip.z) * 0.5,
+            ],
+            yaw: Math.atan2(-tm.dir.z, tm.dir.x),
+            half: [tm.len * 0.5, Math.max(0.24, (topY - botY) * 0.5), 0.18],
+            deformMax: 0.30,
+          });
+        }
+      }
+    }
 
     const armco = props.filter((p) => p.type === 1);
-    if (armco.length) buildGuardrails(group, armco, postSteelMat, armcoMat, groundHit);
+    if (armco.length) {
+      const grRes = buildGuardrails(group, armco, postSteelMat, armcoMat, groundHit);
+      if (grRes) {
+        if (grRes.rail) armcoDeformMeshes.push(grRes.rail);
+        if (grRes.supports) armcoDeformPosts.push(grRes.supports);
+        if (grRes.reflectors) armcoDeformPosts.push(grRes.reflectors);
+        // Register low Armco terminal end-ramp colliders covering every 2.2 m turned-down guardrail end
+        if (grRes.terminals?.length) {
+          for (let ti = 0; ti < grRes.terminals.length; ti++) {
+            const tm = grRes.terminals[ti];
+            const topY = tm.mid.y + tm.h * 0.85;
+            const botY = Math.min(tm.tip.y, tm.mid.y - 0.35);
+            addWorldCollider({
+              kind: CK_ARMCO,
+              material: CM_STEEL,
+              pos: [
+                (tm.anchor.x + tm.tip.x) * 0.5,
+                (topY + botY) * 0.5,
+                (tm.anchor.z + tm.tip.z) * 0.5,
+              ],
+              yaw: Math.atan2(-tm.dir.z, tm.dir.x),
+              half: [tm.len * 0.5, Math.max(0.22, (topY - botY) * 0.5), Math.max(0.16, tm.w)],
+              deformMax: 0.30,
+            });
+          }
+        }
+      }
+    }
 
     // Type 2: Weathered Precast FIA Concrete Walls (world-meter UVs, zero stretch) + Catch-Fence Uprights
     const walls = props.filter((p) => p.type === 2);
@@ -9424,6 +9893,35 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), q90 = new THREE.Quaternion().setFromAxisAngle(upY, Math.PI * 0.5);
       const p = new THREE.Vector3(), s = new THREE.Vector3(), dirW = new THREE.Vector3();
 
+      // Consolidate contiguous nearly-collinear upper catch-fence screens (topY..topY+2.55,
+      // halfThin = 0.08) along concrete wall runs so airborne rollover cars cannot pass through
+      // the 2.55 m wire mesh while keeping worldColliders compact (< 3,900, never starving trees).
+      const CATCH_FENCE_H = 2.55;
+      const CATCH_FENCE_HALF_THIN = 0.08;
+      let cfStartX = 0, cfStartY = 0, cfStartZ = 0;
+      let cfEndX = 0, cfEndY = 0, cfEndZ = 0;
+      let cfDirX = 0, cfDirZ = 0, cfLen = 0, cfActive = false;
+      const flushCatchFenceCollider = () => {
+        if (!cfActive) return;
+        const dx = cfEndX - cfStartX, dy = cfEndY - cfStartY, dz = cfEndZ - cfStartZ;
+        const lenXZ = Math.hypot(dx, dz);
+        if (lenXZ >= 0.25) {
+          addWorldCollider({
+            kind: CK_ARMCO,
+            material: CM_STEEL,
+            pos: [
+              (cfStartX + cfEndX) * 0.5,
+              (cfStartY + cfEndY) * 0.5 + CATCH_FENCE_H * 0.5,
+              (cfStartZ + cfEndZ) * 0.5,
+            ],
+            yaw: Math.atan2(-dz / lenXZ, dx / lenXZ),
+            half: [lenXZ * 0.5 + 0.06, CATCH_FENCE_H * 0.5 + Math.abs(dy) * 0.35, CATCH_FENCE_HALF_THIN],
+          });
+        }
+        cfActive = false;
+        cfLen = 0;
+      };
+
       walls.forEach((pr, k) => {
         q.setFromAxisAngle(upY, pr.yaw);
         const alongX = pr.half[0] >= pr.half[2];
@@ -9469,7 +9967,49 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
           q: panelQ,
           len: spanLen,
         });
+
+        // Upper catch-fence screen collider segment accumulation (<= 20 m consolidated bays)
+        const segLen = halfLen * 2;
+        if (segLen >= 0.25) {
+          let ax = pr.pos[0] - dirW.x * halfLen;
+          let az = pr.pos[2] - dirW.z * halfLen;
+          let bx = pr.pos[0] + dirW.x * halfLen;
+          let bz = pr.pos[2] + dirW.z * halfLen;
+          if (cfActive) {
+            const dA = Math.hypot(ax - cfEndX, az - cfEndZ);
+            const dB = Math.hypot(bx - cfEndX, bz - cfEndZ);
+            const gap = Math.min(dA, dB);
+            if (gap > 0.35) {
+              flushCatchFenceCollider();
+            } else {
+              if (dB < dA) {
+                const tx = ax, tz = az;
+                ax = bx; az = bz;
+                bx = tx; bz = tz;
+              }
+              const ux = (bx - ax) / segLen;
+              const uz = (bz - az) / segLen;
+              const dot = ux * cfDirX + uz * cfDirZ;
+              const dY = Math.abs(topY - cfStartY);
+              if (dot < 0.994 || cfLen + segLen > 20.0 || dY > 0.45) {
+                flushCatchFenceCollider();
+              }
+            }
+          }
+          if (!cfActive) {
+            cfStartX = ax; cfStartY = topY; cfStartZ = az;
+            cfEndX = bx; cfEndY = topY; cfEndZ = bz;
+            cfDirX = (bx - ax) / segLen;
+            cfDirZ = (bz - az) / segLen;
+            cfLen = segLen;
+            cfActive = true;
+          } else {
+            cfEndX = bx; cfEndY = topY; cfEndZ = bz;
+            cfLen += segLen;
+          }
+        }
       });
+      flushCatchFenceCollider();
       wallMesh.instanceMatrix.needsUpdate = true;
       wallMesh.computeBoundingSphere();
       group.add(wallMesh);
@@ -9609,6 +10149,20 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       postMesh.instanceMatrix.needsUpdate = true;
       postMesh.computeBoundingSphere();
       group.add(railMesh, postMesh);
+      armcoDeformPosts.push(postMesh);
+      for (let k = 0; k < use.length; k++) {
+        const st = use[k];
+        const tx = -st.out * st.t.x, tz = -st.out * st.t.z;
+        const tLen = Math.hypot(tx, tz) || 1;
+        addWorldCollider({
+          kind: CK_ARMCO,
+          material: CM_STEEL,
+          pos: [st.p.x, st.p.y + 0.65, st.p.z],
+          yaw: Math.atan2(-tz / tLen, tx / tLen),
+          half: [1.3, 0.65, 0.16],
+          deformMax: 0.42,
+        });
+      }
     }
   }
 
@@ -9670,6 +10224,20 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       );
       collarStripe.position.set(cxP, 0.78, 0);
       gantry.add(collarStripe);
+
+      // Register solid concrete/steel gantry column collider down to full plinth skirt (y = -2.475; overhead span open)
+      const colBotY = -2.475;
+      const colTopY = 7.20;
+      const colCy = (colTopY + colBotY) * 0.5;
+      const colHy = (colTopY - colBotY) * 0.5;
+      const colWorld = new THREE.Vector3(cxP, colCy, 0).applyQuaternion(gantry.quaternion).add(gantry.position);
+      addWorldCollider({
+        kind: CK_CONCRETE,
+        material: CM_CONCRETE,
+        pos: [colWorld.x, colWorld.y, colWorld.z],
+        yaw: Math.atan2(f.t.x, f.t.z),
+        half: [0.68, colHy, 0.70],
+      });
     }
 
     // Overhead Cantilevered Space-Frame Truss Span across track
@@ -9873,7 +10441,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         const right = new THREE.Vector3().crossVectors(upY, normal);
         const xf = new THREE.Matrix4().makeBasis(right, upY, normal)
           .scale(new THREE.Vector3(width, height, 1)).setPosition(p);
-        placements.push({xf, p, label, direction, meters, sector});
+        placements.push({xf, p: p.clone(), label, direction, meters, sector, width, height, normal: normal.clone()});
         return true;
       }
       return false;
@@ -9892,7 +10460,45 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       placements.forEach(({xf},i) => supports.setMatrixAt(i,xf));
       supports.instanceMatrix.needsUpdate = true;
       supports.computeBoundingSphere();
-      group.add(supports, circuitSigns(face,placements));
+      const signsMesh = circuitSigns(face, placements);
+      group.add(supports, signsMesh);
+
+      const signPosArr = signsMesh.geometry.attributes.position.array;
+      const boardCenter = new THREE.Vector3();
+      placements.forEach((pl, i) => {
+        boardCenter.set(0, 1.35, 0).applyMatrix4(pl.xf);
+        const yaw = Math.atan2(pl.normal.x, pl.normal.z);
+        const bCid = addWorldCollider({
+          kind: CK_FOAM_BOARD,
+          material: CM_FOAM,
+          pos: [boardCenter.x, pl.p.y + pl.height * 0.95, boardCenter.z],
+          yaw,
+          half: [pl.width * 0.5, pl.height * 0.95, 0.16],
+          mass: 4.0,
+          breakSpeed: 2.0,
+        });
+        if (bCid > 0) {
+          destructibleById.set(bCid, {
+            type: "foam_board",
+            colliderId: bCid,
+            supportsMesh: supports,
+            signsMesh,
+            index: i,
+            pos: [boardCenter.x, boardCenter.y, boardCenter.z],
+            yaw,
+            width: pl.width,
+            height: pl.height,
+            meters: pl.meters,
+            sector: pl.sector,
+            label: pl.label,
+            color: pl.meters ? 0xd8dce2 : pl.sector ? 0x53edd4 : 0xffda3e,
+            accentColor: pl.meters ? 0xdc2e26 : 0x10161e,
+            origSupportMat: Float32Array.from(pl.xf.elements),
+            origVerts: Float32Array.from(signPosArr.subarray(i * 18, i * 18 + 18)),
+            broken: false,
+          });
+        }
+      });
     }
   }
 
@@ -9921,6 +10527,27 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       bollardPos.forEach((bp, i) => {
         bm4.compose(bp, bq, bs);
         bollards.setMatrixAt(i, bm4);
+        const blCid = addWorldCollider({
+          kind: CK_FLEX_BOLLARD,
+          material: CM_PLASTIC,
+          pos: [bp.x, bp.y + 0.28, bp.z],
+          yaw: 0,
+          half: [0.12, 0.28, 0.12],
+          mass: 8.0,
+          breakSpeed: 3.0,
+        });
+        if (blCid > 0) {
+          destructibleById.set(blCid, {
+            type: "flex_bollard",
+            colliderId: blCid,
+            mesh: bollards,
+            index: i,
+            pos: [bp.x, bp.y + 0.26, bp.z],
+            yaw: 0,
+            origMat: Float32Array.from(bm4.elements),
+            broken: false,
+          });
+        }
       });
       bollards.instanceMatrix.needsUpdate = true;
       bollards.computeBoundingSphere();
@@ -10144,6 +10771,853 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       const hb = 0.74 + 0.26 * Math.sin(t * 2.2 + i);
       timingPulseMats[i].emissive.setRGB(0.95 * hb, 0.041 * hb, 0.018 * hb);
     }
+  };
+
+  // ------------------------------------------- Near/Mid Track Trees & Desert Sandstone Outcrop / Talus / Mesa Colliders
+  {
+    // Dynamically allocate tree colliders across <= 85.0 m (no arbitrary 2200 cap) + ALL Moab outcrops, talus & mesas
+    // sorted by distance to track within MAX_WORLD_COLLIDERS (3900 <= SIM_MAX_WORLD_COLLIDERS = 4096)
+    const treeCands = [];
+    const pushTreeCands = (arr, isBroad) => {
+      for (let i = 0; i < arr.length; i++) {
+        const t = arr[i];
+        const d = distToTrackXZ(t.p.x, t.p.z);
+        if (d <= 85.0) treeCands.push({ t, isBroad, d });
+      }
+    };
+    pushTreeCands(conifers, false);
+    pushTreeCands(broads, true);
+    pushTreeCands(woodland, false);
+    pushTreeCands(woodlandBroad, true);
+    pushTreeCands(eifelHillConifers, false);
+    treeCands.sort((a, b) => a.d - b.d);
+
+    const boulderCands = [];
+    let priorityBoulderCount = 0;
+    for (let i = 0; i < desertBouldersAll.length; i++) {
+      const b = desertBouldersAll[i];
+      const d = distToTrackXZ(b.p.x, b.p.z);
+      const tier = (b.isTalus || d <= 40.0) ? 1 : 2;
+      if (tier <= 1) priorityBoulderCount++;
+      const sortKey = tier === 2 ? (d - Math.max(b.sx, b.sz) * 3.0) : d;
+      boulderCands.push({ b, d, tier, sortKey, isMesa: false });
+    }
+    for (let i = 0; i < desertMesasAll.length; i++) {
+      const b = desertMesasAll[i];
+      const d = distToTrackXZ(b.p.x, b.p.z);
+      priorityBoulderCount++;
+      boulderCands.push({ b, d, tier: 0, sortKey: d, isMesa: true });
+    }
+    boulderCands.sort((a, b) => (a.tier - b.tier) || (a.sortKey - b.sortKey));
+
+    const availSlots = Math.max(0, MAX_WORLD_COLLIDERS - worldColliders.length);
+    const reserveBoulders = Math.min(
+      availSlots,
+      Math.max(Math.min(boulderCands.length, 1400), Math.min(priorityBoulderCount, Math.floor(availSlots * 0.60))),
+    );
+    const maxTrees = Math.max(0, MAX_WORLD_COLLIDERS - worldColliders.length - reserveBoulders);
+    for (let i = 0; i < treeCands.length && i < maxTrees; i++) {
+      const { t, isBroad } = treeCands[i];
+      const trunkR = THREE.MathUtils.clamp((isBroad ? 0.52 : 0.45) * t.scale, 0.40, 0.82);
+      addWorldCollider({
+        kind: CK_TREE,
+        material: CM_WOOD,
+        pos: [t.p.x, t.p.y + 4.0, t.p.z],
+        yaw: t.rot,
+        half: [trunkR, 4.0, trunkR],
+      });
+    }
+    const maxBoulders = Math.max(0, MAX_WORLD_COLLIDERS - worldColliders.length);
+    for (let i = 0; i < boulderCands.length && i < maxBoulders; i++) {
+      const { b, isMesa } = boulderCands[i];
+      const scaleXZ = isMesa ? 0.84 : 0.78;
+      const scaleY = isMesa ? 0.56 : 0.58;
+      addWorldCollider({
+        kind: CK_BOULDER,
+        material: CM_ROCK,
+        pos: [b.p.x, b.p.y + b.sy * 0.20, b.p.z],
+        yaw: b.rot,
+        half: [Math.max(0.28, b.sx * scaleXZ), Math.max(0.35, b.sy * scaleY), Math.max(0.28, b.sz * scaleXZ)],
+      });
+    }
+  }
+
+  // ------------------------------------------- Pre-Indexed O(1) Destructible World API (ZERO runtime allocs!)
+  const DESTR_VERT_CELL = 4.0;
+  const DESTR_INST_CELL = 6.0;
+  const DESTR_TIRE_CELL = 5.0;
+  const cellKey = (gx, gz) => (gx + 4096) * 8192 + (gz + 4096);
+
+  const indexDeformMesh = (mesh) => {
+    const geo = mesh.geometry;
+    const posAttr = geo.attributes.position;
+    const normAttr = geo.attributes.normal;
+    const arr = posAttr.array;
+    const vCount = posAttr.count;
+    const grid = new Map();
+    for (let vi = 0; vi < vCount; vi++) {
+      const gx = Math.floor(arr[vi * 3] / DESTR_VERT_CELL);
+      const gz = Math.floor(arr[vi * 3 + 2] / DESTR_VERT_CELL);
+      const key = cellKey(gx, gz);
+      let bucket = grid.get(key);
+      if (!bucket) { bucket = []; grid.set(key, bucket); }
+      bucket.push(vi);
+    }
+    // Lightweight CSR vertex -> incident triangle adjacency for < 0.15 ms local-only normal updates
+    const idxAttr = geo.index;
+    let vertTriOffset = null;
+    let vertTriData = null;
+    let triVisitToken = null;
+    if (idxAttr && normAttr) {
+      const idxArr = idxAttr.array;
+      const triCount = (idxArr.length / 3) | 0;
+      const counts = new Int32Array(vCount);
+      for (let i = 0; i < triCount * 3; i++) {
+        const vi = idxArr[i];
+        if (vi >= 0 && vi < vCount) counts[vi]++;
+      }
+      vertTriOffset = new Int32Array(vCount + 1);
+      for (let vi = 0; vi < vCount; vi++) {
+        vertTriOffset[vi + 1] = vertTriOffset[vi] + counts[vi];
+      }
+      vertTriData = new Int32Array(vertTriOffset[vCount]);
+      const writeCursor = Int32Array.from(vertTriOffset);
+      for (let t = 0; t < triCount; t++) {
+        const b = t * 3;
+        const a = idxArr[b], bb = idxArr[b + 1], c = idxArr[b + 2];
+        if (a >= 0 && a < vCount) vertTriData[writeCursor[a]++] = t;
+        if (bb >= 0 && bb < vCount) vertTriData[writeCursor[bb]++] = t;
+        if (c >= 0 && c < vCount) vertTriData[writeCursor[c]++] = t;
+      }
+      triVisitToken = new Int32Array(triCount);
+    } else if (normAttr) {
+      triVisitToken = new Int32Array((vCount / 3) | 0);
+    }
+    return {
+      mesh,
+      origPos: Float32Array.from(arr),
+      origNorm: normAttr ? Float32Array.from(normAttr.array) : null,
+      grid,
+      vertTriOffset,
+      vertTriData,
+      triVisitToken,
+      normVisitToken: normAttr ? new Int32Array(vCount) : null,
+      dirtyFlag: new Uint8Array(vCount),
+      dirtyList: new Int32Array(vCount),
+      dirtyCount: 0,
+      dirtyNormFlag: normAttr ? new Uint8Array(vCount) : null,
+      dirtyNormList: normAttr ? new Int32Array(vCount) : null,
+      dirtyNormCount: 0,
+      isDirty: false,
+    };
+  };
+
+  const armcoMeshIndices = armcoDeformMeshes.map(indexDeformMesh);
+  const fasciaIndex = tireFasciaMesh ? indexDeformMesh(tireFasciaMesh) : null;
+  let maxDeformVerts = 1;
+  for (let i = 0; i < armcoMeshIndices.length; i++) {
+    const c = armcoMeshIndices[i].dirtyFlag.length;
+    if (c > maxDeformVerts) maxDeformVerts = c;
+  }
+  if (fasciaIndex && fasciaIndex.dirtyFlag.length > maxDeformVerts) {
+    maxDeformVerts = fasciaIndex.dirtyFlag.length;
+  }
+  const _localMovedVerts = new Int32Array(maxDeformVerts);
+  const _localNormVerts = new Int32Array(maxDeformVerts);
+  let _localNormalToken = 1;
+
+  const instGroups = [];
+  const instGrid = new Map();
+  const addInstToGrid = (groupIdx, instIdx, x, z) => {
+    const key = cellKey(Math.floor(x / DESTR_INST_CELL), Math.floor(z / DESTR_INST_CELL));
+    let bucket = instGrid.get(key);
+    if (!bucket) { bucket = []; instGrid.set(key, bucket); }
+    bucket.push(groupIdx, instIdx);
+  };
+  for (let pi = 0; pi < armcoDeformPosts.length; pi++) {
+    const mesh = armcoDeformPosts[pi];
+    const gIdx = instGroups.length;
+    const origMat = Float32Array.from(mesh.instanceMatrix.array);
+    const cnt = mesh.count;
+    instGroups.push({
+      mesh,
+      origMat,
+      dirtyFlag: new Uint8Array(cnt),
+      dirtyList: new Int32Array(cnt),
+      dirtyCount: 0,
+      isDirty: false,
+      isRail: false,
+      visitTokens: new Int32Array(cnt),
+    });
+    for (let i = 0; i < cnt; i++) {
+      addInstToGrid(gIdx, i, origMat[i * 16 + 12], origMat[i * 16 + 14]);
+    }
+  }
+  for (let ri = 0; ri < armcoDeformRails.length; ri++) {
+    const { mesh, spansByLocal } = armcoDeformRails[ri];
+    const gIdx = instGroups.length;
+    const origMat = Float32Array.from(mesh.instanceMatrix.array);
+    const cnt = mesh.count;
+    instGroups.push({
+      mesh,
+      origMat,
+      dirtyFlag: new Uint8Array(cnt),
+      dirtyList: new Int32Array(cnt),
+      dirtyCount: 0,
+      isDirty: false,
+      isRail: true,
+      visitTokens: new Int32Array(cnt),
+    });
+    for (let i = 0; i < cnt; i++) {
+      const sp = spansByLocal[i];
+      if (sp) {
+        addInstToGrid(gIdx, i, sp[0], sp[1]);
+        addInstToGrid(gIdx, i, (sp[0] + sp[2]) * 0.5, (sp[1] + sp[3]) * 0.5);
+        addInstToGrid(gIdx, i, sp[2], sp[3]);
+      } else {
+        addInstToGrid(gIdx, i, origMat[i * 16 + 12], origMat[i * 16 + 14]);
+      }
+    }
+  }
+
+  const tireGrid = new Map();
+  for (let ti = 0; ti < tireWallRecords.length; ti++) {
+    const rec = tireWallRecords[ti];
+    const key = cellKey(Math.floor(rec.x / DESTR_TIRE_CELL), Math.floor(rec.z / DESTR_TIRE_CELL));
+    let bucket = tireGrid.get(key);
+    if (!bucket) { bucket = []; tireGrid.set(key, bucket); }
+    bucket.push(rec);
+  }
+
+  // Scratch buffers & dirty lists (ZERO per-call allocations!)
+  const _dM4 = new THREE.Matrix4();
+  const _dPos = new THREE.Vector3();
+  const _dQuat = new THREE.Quaternion();
+  const _dTiltQ = new THREE.Quaternion();
+  const _dAxis = new THREE.Vector3();
+  const _dScl = new THREE.Vector3();
+  const _dZero = new THREE.Matrix4().makeScale(0, 0, 0);
+  const _tireCands = [];
+  const _dirtyTires = [];
+  const _dirtyBroken = [];
+  const _touchedTireMeshes = [];
+  let _instVisitToken = 1;
+  let _tireVisitToken = 1;
+
+  const deformMeshInward = (entry, wx, wy, wz, pushX, pushY, pushZ, radius, maxDent, maxTotalDent) => {
+    if (!entry) return false;
+    const geo = entry.mesh.geometry;
+    const posAttr = geo.attributes.position;
+    const arr = posAttr.array;
+    const orig = entry.origPos;
+    const r2 = radius * radius;
+    const gx0 = Math.floor((wx - radius) / DESTR_VERT_CELL);
+    const gx1 = Math.floor((wx + radius) / DESTR_VERT_CELL);
+    const gz0 = Math.floor((wz - radius) / DESTR_VERT_CELL);
+    const gz1 = Math.floor((wz + radius) / DESTR_VERT_CELL);
+    let movedCount = 0;
+    for (let gz = gz0; gz <= gz1; gz++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const bucket = entry.grid.get(cellKey(gx, gz));
+        if (!bucket) continue;
+        for (let bi = 0; bi < bucket.length; bi++) {
+          const vi = bucket[bi];
+          const o = vi * 3;
+          const px = arr[o], py = arr[o + 1], pz = arr[o + 2];
+          const dx = px - wx, dy = py - wy, dz = pz - wz;
+          const d2 = dx * dx + dz * dz + dy * dy * 0.25;
+          if (d2 >= r2) continue;
+          const d = Math.sqrt(d2);
+          const t = 1 - d / radius;
+          const w = t * t * (3 - 2 * t);
+          const crease = 0.88 + 0.12 * Math.cos(d * 5.8);
+          const delta = maxDent * w * crease;
+          let nx = px + pushX * delta;
+          let ny = py + pushY * delta;
+          let nz = pz + pushZ * delta;
+          const tx = nx - orig[o], ty = ny - orig[o + 1], tz = nz - orig[o + 2];
+          const tLen = Math.hypot(tx, ty, tz);
+          if (tLen > maxTotalDent) {
+            const sc = maxTotalDent / tLen;
+            nx = orig[o] + tx * sc;
+            ny = orig[o + 1] + ty * sc;
+            nz = orig[o + 2] + tz * sc;
+          }
+          arr[o] = nx;
+          arr[o + 1] = ny;
+          arr[o + 2] = nz;
+          if (!entry.dirtyFlag[vi]) {
+            entry.dirtyFlag[vi] = 1;
+            entry.dirtyList[entry.dirtyCount++] = vi;
+          }
+          _localMovedVerts[movedCount++] = vi;
+        }
+      }
+    }
+    if (movedCount > 0) {
+      posAttr.needsUpdate = true;
+      const normAttr = geo.attributes.normal;
+      if (normAttr && entry.origNorm) {
+        const nArr = normAttr.array;
+        const oNorm = entry.origNorm;
+        const tok = ++_localNormalToken;
+        const idxAttr = geo.index;
+        if (idxAttr && entry.vertTriOffset && entry.vertTriData) {
+          // Indexed geometry: accumulate & normalize exact area-weighted face normals ONLY for
+          // the touched triangles + 1-ring boundary vertices (< 0.15 ms vs 40 ms full-mesh rebuild!).
+          const idxArr = idxAttr.array;
+          const offsets = entry.vertTriOffset;
+          const triData = entry.vertTriData;
+          const triTok = entry.triVisitToken;
+          const nrmTok = entry.normVisitToken;
+          const dNormFlag = entry.dirtyNormFlag;
+          const dNormList = entry.dirtyNormList;
+          let normVertCount = 0;
+
+          for (let mi = 0; mi < movedCount; mi++) {
+            const vi = _localMovedVerts[mi];
+            const start = offsets[vi];
+            const end = offsets[vi + 1];
+            for (let p = start; p < end; p++) {
+              const tri = triData[p];
+              if (triTok[tri] === tok) continue;
+              triTok[tri] = tok;
+              const tb = tri * 3;
+              for (let c = 0; c < 3; c++) {
+                const u = idxArr[tb + c];
+                if (nrmTok[u] !== tok) {
+                  nrmTok[u] = tok;
+                  _localNormVerts[normVertCount++] = u;
+                  if (!dNormFlag[u]) {
+                    dNormFlag[u] = 1;
+                    dNormList[entry.dirtyNormCount++] = u;
+                  }
+                }
+              }
+            }
+          }
+
+          for (let ni = 0; ni < normVertCount; ni++) {
+            const u = _localNormVerts[ni];
+            const start = offsets[u];
+            const end = offsets[u + 1];
+            let sx = 0, sy = 0, sz = 0;
+            for (let p = start; p < end; p++) {
+              const tb = triData[p] * 3;
+              const ia = idxArr[tb] * 3;
+              const ib = idxArr[tb + 1] * 3;
+              const ic = idxArr[tb + 2] * 3;
+              const ax = arr[ia], ay = arr[ia + 1], az = arr[ia + 2];
+              const e1x = arr[ib] - ax, e1y = arr[ib + 1] - ay, e1z = arr[ib + 2] - az;
+              const e2x = arr[ic] - ax, e2y = arr[ic + 1] - ay, e2z = arr[ic + 2] - az;
+              sx += e1y * e2z - e1z * e2y;
+              sy += e1z * e2x - e1x * e2z;
+              sz += e1x * e2y - e1y * e2x;
+            }
+            const len = Math.hypot(sx, sy, sz);
+            const u3 = u * 3;
+            if (len > 1e-12) {
+              const inv = 1 / len;
+              nArr[u3] = sx * inv;
+              nArr[u3 + 1] = sy * inv;
+              nArr[u3 + 2] = sz * inv;
+            } else {
+              nArr[u3] = oNorm[u3];
+              nArr[u3 + 1] = oNorm[u3 + 1];
+              nArr[u3 + 2] = oNorm[u3 + 2];
+            }
+          }
+        } else if (entry.triVisitToken) {
+          // Non-indexed geometry: each vertex vi belongs exclusively to triangle (vi / 3) | 0
+          const triTok = entry.triVisitToken;
+          const dNormFlag = entry.dirtyNormFlag;
+          const dNormList = entry.dirtyNormList;
+          for (let mi = 0; mi < movedCount; mi++) {
+            const tri = (_localMovedVerts[mi] / 3) | 0;
+            if (triTok[tri] === tok) continue;
+            triTok[tri] = tok;
+            const v0 = tri * 3;
+            const ia = v0 * 3, ib = ia + 3, ic = ia + 6;
+            const ax = arr[ia], ay = arr[ia + 1], az = arr[ia + 2];
+            const e1x = arr[ib] - ax, e1y = arr[ib + 1] - ay, e1z = arr[ib + 2] - az;
+            const e2x = arr[ic] - ax, e2y = arr[ic + 1] - ay, e2z = arr[ic + 2] - az;
+            let sx = e1y * e2z - e1z * e2y;
+            let sy = e1z * e2x - e1x * e2z;
+            let sz = e1x * e2y - e1y * e2x;
+            const len = Math.hypot(sx, sy, sz);
+            if (len > 1e-12) {
+              const inv = 1 / len;
+              sx *= inv; sy *= inv; sz *= inv;
+              nArr[ia] = sx; nArr[ia + 1] = sy; nArr[ia + 2] = sz;
+              nArr[ib] = sx; nArr[ib + 1] = sy; nArr[ib + 2] = sz;
+              nArr[ic] = sx; nArr[ic + 1] = sy; nArr[ic + 2] = sz;
+            }
+            for (let c = 0; c < 3; c++) {
+              const u = v0 + c;
+              if (!dNormFlag[u]) {
+                dNormFlag[u] = 1;
+                dNormList[entry.dirtyNormCount++] = u;
+              }
+            }
+          }
+        }
+        normAttr.needsUpdate = true;
+      }
+      entry.isDirty = true;
+      return true;
+    }
+    return false;
+  };
+
+  const deformArmco = (worldPos, worldNormal, severity = 1.0) => {
+    if (!worldPos) return false;
+    const wx = Array.isArray(worldPos) ? worldPos[0] : worldPos.x;
+    const wy = Array.isArray(worldPos) ? worldPos[1] : worldPos.y;
+    const wz = Array.isArray(worldPos) ? worldPos[2] : worldPos.z;
+    if (!Number.isFinite(wx) || !Number.isFinite(wy) || !Number.isFinite(wz)) return false;
+
+    let nx = worldNormal ? (Array.isArray(worldNormal) ? worldNormal[0] : worldNormal.x) : 0;
+    let nz = worldNormal ? (Array.isArray(worldNormal) ? worldNormal[2] : worldNormal.z) : 1;
+    const nLen = Math.hypot(nx, nz);
+    if (nLen > 1e-4) { nx /= nLen; nz /= nLen; }
+    else { nx = 0; nz = 1; }
+    // Push inward along -worldNormal with slight downward steel crimp
+    const pushX = -nx;
+    const pushY = -0.07;
+    const pushZ = -nz;
+    const sev = THREE.MathUtils.clamp(Number(severity) || 0.5, 0.1, 2.0);
+    const radius = 2.6;
+    const maxDent = Math.min(0.42, 0.12 + sev * 0.22);
+
+    let anyChanged = false;
+    for (let mi = 0; mi < armcoMeshIndices.length; mi++) {
+      if (deformMeshInward(armcoMeshIndices[mi], wx, wy, wz, pushX, pushY, pushZ, radius, maxDent, 0.42)) {
+        anyChanged = true;
+      }
+    }
+
+    // Bend nearby Armco steel I-posts, reflectors & perimeter straight-fencing rails
+    const pRad = 3.2;
+    const pRad2 = pRad * pRad;
+    const gx0 = Math.floor((wx - pRad) / DESTR_INST_CELL);
+    const gx1 = Math.floor((wx + pRad) / DESTR_INST_CELL);
+    const gz0 = Math.floor((wz - pRad) / DESTR_INST_CELL);
+    const gz1 = Math.floor((wz + pRad) / DESTR_INST_CELL);
+    const tok = ++_instVisitToken;
+    // Bend axis = cross(UP, pushDir) = (pushZ, 0, -pushX)
+    _dAxis.set(pushZ, 0, -pushX);
+    if (_dAxis.lengthSq() < 1e-6) _dAxis.set(1, 0, 0);
+    else _dAxis.normalize();
+
+    for (let gz = gz0; gz <= gz1; gz++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const bucket = instGrid.get(cellKey(gx, gz));
+        if (!bucket) continue;
+        for (let bi = 0; bi < bucket.length; bi += 2) {
+          const gIdx = bucket[bi];
+          const instIdx = bucket[bi + 1];
+          const grp = instGroups[gIdx];
+          if (grp.visitTokens[instIdx] === tok) continue;
+          grp.visitTokens[instIdx] = tok;
+          const off = instIdx * 16;
+          const ox = grp.origMat[off + 12], oy = grp.origMat[off + 13], oz = grp.origMat[off + 14];
+          const dx = ox - wx, dz = oz - wz;
+          const d2 = dx * dx + dz * dz;
+          const lim2 = grp.isRail ? 36.0 : pRad2;
+          if (d2 >= lim2) continue;
+          const d = Math.sqrt(d2);
+          const falloff = Math.max(0, 1 - d / (grp.isRail ? 6.0 : pRad));
+          const w = falloff * falloff * (3 - 2 * falloff);
+          if (w < 0.01) continue;
+
+          grp.mesh.getMatrixAt(instIdx, _dM4);
+          if (grp.isRail) {
+            const shift = Math.min(0.32, (0.10 + sev * 0.16) * w);
+            let tx = _dM4.elements[12] + pushX * shift - ox;
+            let tz = _dM4.elements[14] + pushZ * shift - oz;
+            const tLen = Math.hypot(tx, tz);
+            if (tLen > 0.34) { tx *= 0.34 / tLen; tz *= 0.34 / tLen; }
+            _dM4.elements[12] = ox + tx;
+            _dM4.elements[14] = oz + tz;
+            grp.mesh.setMatrixAt(instIdx, _dM4);
+          } else {
+            _dM4.decompose(_dPos, _dQuat, _dScl);
+            const tiltRad = Math.min(0.55, (0.14 + sev * 0.26) * w);
+            _dTiltQ.setFromAxisAngle(_dAxis, tiltRad);
+            _dQuat.premultiply(_dTiltQ).normalize();
+            const shift = Math.min(0.28, (0.08 + sev * 0.14) * w);
+            let tx = _dPos.x + pushX * shift - ox;
+            let tz = _dPos.z + pushZ * shift - oz;
+            const tLen = Math.hypot(tx, tz);
+            if (tLen > 0.32) { tx *= 0.32 / tLen; tz *= 0.32 / tLen; }
+            _dPos.set(ox + tx, oy - 0.05 * w, oz + tz);
+            _dM4.compose(_dPos, _dQuat, _dScl);
+            grp.mesh.setMatrixAt(instIdx, _dM4);
+          }
+          if (!grp.dirtyFlag[instIdx]) {
+            grp.dirtyFlag[instIdx] = 1;
+            grp.dirtyList[grp.dirtyCount++] = instIdx;
+          }
+          grp.isDirty = true;
+          grp.mesh.instanceMatrix.needsUpdate = true;
+          anyChanged = true;
+        }
+      }
+    }
+    return anyChanged;
+  };
+
+  const hitTireStack = (propIdx, worldPos, impactDir, severity = 1.0) => {
+    const ejected = [];
+    if (!worldPos) return ejected;
+    const wx = Array.isArray(worldPos) ? worldPos[0] : worldPos.x;
+    const wy = Array.isArray(worldPos) ? worldPos[1] : worldPos.y;
+    const wz = Array.isArray(worldPos) ? worldPos[2] : worldPos.z;
+    if (!Number.isFinite(wx) || !Number.isFinite(wy) || !Number.isFinite(wz)) return ejected;
+
+    let dxDir = impactDir ? (Array.isArray(impactDir) ? impactDir[0] : impactDir.x) : 1;
+    let dzDir = impactDir ? (Array.isArray(impactDir) ? impactDir[2] : impactDir.z) : 0;
+    const dLen = Math.hypot(dxDir, dzDir);
+    if (dLen > 1e-4) { dxDir /= dLen; dzDir /= dLen; }
+    else { dxDir = 1; dzDir = 0; }
+    const sev = THREE.MathUtils.clamp(Number(severity) || 0.7, 0.15, 2.0);
+
+    _tireCands.length = 0;
+    _touchedTireMeshes.length = 0;
+    const tok = ++_tireVisitToken;
+    const addCand = (rec) => {
+      if (rec.visitToken === tok) return;
+      rec.visitToken = tok;
+      _tireCands.push(rec);
+    };
+    if (propIdx >= 0) {
+      const propList = tiresByProp.get(propIdx);
+      if (propList) {
+        for (let i = 0; i < propList.length; i++) addCand(propList[i]);
+      }
+    }
+    const rad = 2.8;
+    const rad2 = rad * rad;
+    const gx0 = Math.floor((wx - rad) / DESTR_TIRE_CELL);
+    const gx1 = Math.floor((wx + rad) / DESTR_TIRE_CELL);
+    const gz0 = Math.floor((wz - rad) / DESTR_TIRE_CELL);
+    const gz1 = Math.floor((wz + rad) / DESTR_TIRE_CELL);
+    for (let gz = gz0; gz <= gz1; gz++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const bucket = tireGrid.get(cellKey(gx, gz));
+        if (!bucket) continue;
+        for (let bi = 0; bi < bucket.length; bi++) {
+          const rec = bucket[bi];
+          const ddx = rec.x - wx, ddz = rec.z - wz;
+          if (ddx * ddx + ddz * ddz <= rad2) addCand(rec);
+        }
+      }
+    }
+
+    // Score & pick 2..5 upper-row intact tires to eject as 6-DOF bouncing loose tires
+    const ejectTarget = Math.min(5, Math.max(2, Math.round(1.5 + sev * 2.2)));
+    for (let e = 0; e < ejectTarget; e++) {
+      let bestIdx = -1;
+      let bestScore = -Infinity;
+      for (let i = 0; i < _tireCands.length; i++) {
+        const rec = _tireCands[i];
+        if (rec.state === 2) continue;
+        const dist = Math.hypot(rec.x - wx, rec.z - wz);
+        if (dist > 3.2 && rec.propIdx !== propIdx) continue;
+        const topBias = rec.maxLev > 1 ? (rec.lev / (rec.maxLev - 1)) * 3.5 : 1.0;
+        const score = topBias - dist * 0.75;
+        if (score > bestScore) { bestScore = score; bestIdx = i; }
+      }
+      if (bestIdx < 0) break;
+      const rec = _tireCands[bestIdx];
+      rec.state = 2;
+      rec.mesh.setMatrixAt(rec.localIdx, _dZero);
+      if (!rec.inDirty) { rec.inDirty = true; _dirtyTires.push(rec); }
+      if (!_touchedTireMeshes.includes(rec.mesh)) _touchedTireMeshes.push(rec.mesh);
+      ejected.push({
+        pos: [rec.x, rec.y, rec.z],
+        color: rec.colorHex,
+        radius: rec.radius,
+        height: rec.height,
+      });
+    }
+
+    // Permanently compress remaining struck lower/mid tires inward along impactDir
+    _dAxis.set(dzDir, 0, -dxDir);
+    if (_dAxis.lengthSq() < 1e-6) _dAxis.set(1, 0, 0);
+    else _dAxis.normalize();
+    for (let i = 0; i < _tireCands.length; i++) {
+      const rec = _tireCands[i];
+      if (rec.state === 2) continue;
+      const dist = Math.hypot(rec.x - wx, rec.z - wz);
+      if (dist > 2.6 && rec.propIdx !== propIdx) continue;
+      const falloff = Math.max(0.2, 1 - dist / 2.8);
+      const shift = Math.min(0.45, (0.15 + sev * 0.24) * falloff);
+      rec.mesh.getMatrixAt(rec.localIdx, _dM4);
+      _dM4.decompose(_dPos, _dQuat, _dScl);
+      let tx = _dPos.x + dxDir * shift - rec.origMat[12];
+      let tz = _dPos.z + dzDir * shift - rec.origMat[14];
+      const tLen = Math.hypot(tx, tz);
+      if (tLen > 0.45) { tx *= 0.45 / tLen; tz *= 0.45 / tLen; }
+      _dPos.set(rec.origMat[12] + tx, rec.origMat[13] - 0.03 * falloff, rec.origMat[14] + tz);
+      _dTiltQ.setFromAxisAngle(_dAxis, 0.12 * falloff);
+      _dQuat.premultiply(_dTiltQ).normalize();
+      _dM4.compose(_dPos, _dQuat, _dScl);
+      rec.mesh.setMatrixAt(rec.localIdx, _dM4);
+      rec.state = 1;
+      if (!rec.inDirty) { rec.inDirty = true; _dirtyTires.push(rec); }
+      if (!_touchedTireMeshes.includes(rec.mesh)) _touchedTireMeshes.push(rec.mesh);
+    }
+
+    for (let i = 0; i < _touchedTireMeshes.length; i++) {
+      _touchedTireMeshes[i].instanceMatrix.needsUpdate = true;
+    }
+
+    // Also crease the FIA conveyor-belt fascia strip inward over the compressed tires
+    if (fasciaIndex) {
+      deformMeshInward(fasciaIndex, wx, wy, wz, dxDir, -0.05, dzDir, 2.7, Math.min(0.40, 0.16 + sev * 0.18), 0.44);
+    }
+    return ejected;
+  };
+
+  const breakObject = (colliderId, worldPos, impactVel) => {
+    const handle = destructibleById.get(colliderId);
+    if (!handle || handle.broken) return null;
+    handle.broken = true;
+    _dirtyBroken.push(handle);
+
+    if (handle.type === "foam_board") {
+      handle.supportsMesh.setMatrixAt(handle.index, _dZero);
+      handle.supportsMesh.instanceMatrix.needsUpdate = true;
+      const posAttr = handle.signsMesh.geometry.attributes.position;
+      const arr = posAttr.array;
+      const base = handle.index * 18;
+      for (let k = 0; k < 18; k += 3) {
+        arr[base + k] = 0;
+        arr[base + k + 1] = -9999;
+        arr[base + k + 2] = 0;
+      }
+      posAttr.needsUpdate = true;
+      return {
+        type: "foam_board",
+        pos: handle.pos,
+        yaw: handle.yaw,
+        color: handle.color,
+        accentColor: handle.accentColor,
+        size: [handle.width, handle.height, 0.12],
+        meters: handle.meters,
+        sector: handle.sector,
+        label: handle.label,
+      };
+    }
+
+    if (handle.type === "flex_bollard") {
+      handle.mesh.setMatrixAt(handle.index, _dZero);
+      handle.mesh.instanceMatrix.needsUpdate = true;
+      return {
+        type: "flex_bollard",
+        pos: handle.pos,
+        yaw: handle.yaw,
+        color: 0xff6210,
+        size: [0.12, 0.52, 0.12],
+      };
+    }
+
+    if (handle.type === "marshal_post") {
+      handle.postsMesh.setMatrixAt(handle.index, _dZero);
+      handle.screensMesh.setMatrixAt(handle.index, _dZero);
+      handle.postsMesh.instanceMatrix.needsUpdate = true;
+      handle.screensMesh.instanceMatrix.needsUpdate = true;
+      return {
+        type: "marshal_post",
+        pos: handle.pos,
+        yaw: handle.yaw,
+        color: 0x1e242e,
+        size: [0.90, 2.75, 0.22],
+      };
+    }
+
+    if (handle.type === "flag_pole") {
+      handle.poleMesh.setMatrixAt(handle.index, _dZero);
+      handle.flagMesh.setMatrixAt(handle.index, _dZero);
+      handle.poleMesh.instanceMatrix.needsUpdate = true;
+      handle.flagMesh.instanceMatrix.needsUpdate = true;
+      return {
+        type: "flag_pole",
+        pos: handle.pos,
+        yaw: handle.yaw,
+        color: handle.color,
+        size: [0.12, handle.poleH, 0.12],
+      };
+    }
+
+    if (handle.type === "windsock") {
+      handle.group.visible = false;
+      return {
+        type: "windsock",
+        pos: handle.pos,
+        yaw: handle.yaw,
+        color: 0xee4c18,
+        size: [0.35, 5.8, 0.35],
+      };
+    }
+
+    if (handle.type === "floodlight") {
+      // Topple the heavy steel stadium mast away from impact velocity around its ground base
+      let vx = impactVel ? (Array.isArray(impactVel) ? impactVel[0] : impactVel.x) : 1;
+      let vz = impactVel ? (Array.isArray(impactVel) ? impactVel[2] : impactVel.z) : 0;
+      const vLen = Math.hypot(vx, vz);
+      if (vLen > 1e-3) { vx /= vLen; vz /= vLen; }
+      else { vx = 1; vz = 0; }
+      _dAxis.set(vz, 0, -vx).normalize();
+      _dTiltQ.setFromAxisAngle(_dAxis, 1.36); // ~78° dramatic topple toward ground
+      _dQuat.copy(handle.baseQuat).premultiply(_dTiltQ).normalize();
+      _dPos.copy(handle.basePos);
+      _dPos.y += 0.35;
+      _dScl.set(1, 1, 1);
+      _dM4.compose(_dPos, _dQuat, _dScl);
+      handle.mastsMesh.setMatrixAt(handle.index, _dM4);
+      handle.facesMesh.setMatrixAt(handle.index, _dM4);
+      handle.mastsMesh.instanceMatrix.needsUpdate = true;
+      handle.facesMesh.instanceMatrix.needsUpdate = true;
+      return {
+        type: "floodlight",
+        pos: handle.pos,
+        yaw: handle.yaw,
+        color: 0x3a4452,
+        size: [0.90, 16.0, 0.90],
+      };
+    }
+
+    return null;
+  };
+
+  const restoreDeformMesh = (entry) => {
+    if (!entry || !entry.isDirty) return;
+    const posAttr = entry.mesh.geometry.attributes.position;
+    const arr = posAttr.array;
+    const orig = entry.origPos;
+    for (let i = 0; i < entry.dirtyCount; i++) {
+      const vi = entry.dirtyList[i];
+      const o = vi * 3;
+      arr[o] = orig[o];
+      arr[o + 1] = orig[o + 1];
+      arr[o + 2] = orig[o + 2];
+      entry.dirtyFlag[vi] = 0;
+    }
+    posAttr.needsUpdate = true;
+    const normAttr = entry.mesh.geometry.attributes.normal;
+    if (normAttr && entry.origNorm && entry.dirtyNormList) {
+      const nArr = normAttr.array;
+      const oNorm = entry.origNorm;
+      for (let i = 0; i < entry.dirtyNormCount; i++) {
+        const vi = entry.dirtyNormList[i];
+        const o = vi * 3;
+        nArr[o] = oNorm[o];
+        nArr[o + 1] = oNorm[o + 1];
+        nArr[o + 2] = oNorm[o + 2];
+        entry.dirtyNormFlag[vi] = 0;
+      }
+      normAttr.needsUpdate = true;
+    }
+    entry.dirtyCount = 0;
+    entry.dirtyNormCount = 0;
+    entry.isDirty = false;
+  };
+
+  const resetDestructibles = () => {
+    for (let mi = 0; mi < armcoMeshIndices.length; mi++) restoreDeformMesh(armcoMeshIndices[mi]);
+    restoreDeformMesh(fasciaIndex);
+
+    for (let gi = 0; gi < instGroups.length; gi++) {
+      const grp = instGroups[gi];
+      if (!grp.isDirty) continue;
+      const dst = grp.mesh.instanceMatrix.array;
+      const src = grp.origMat;
+      for (let i = 0; i < grp.dirtyCount; i++) {
+        const idx = grp.dirtyList[i];
+        const off = idx * 16;
+        for (let k = 0; k < 16; k++) dst[off + k] = src[off + k];
+        grp.dirtyFlag[idx] = 0;
+      }
+      grp.mesh.instanceMatrix.needsUpdate = true;
+      grp.dirtyCount = 0;
+      grp.isDirty = false;
+    }
+
+    if (_dirtyTires.length) {
+      _touchedTireMeshes.length = 0;
+      for (let i = 0; i < _dirtyTires.length; i++) {
+        const rec = _dirtyTires[i];
+        const dst = rec.mesh.instanceMatrix.array;
+        const off = rec.localIdx * 16;
+        for (let k = 0; k < 16; k++) dst[off + k] = rec.origMat[k];
+        rec.state = 0;
+        rec.inDirty = false;
+        if (!_touchedTireMeshes.includes(rec.mesh)) _touchedTireMeshes.push(rec.mesh);
+      }
+      for (let i = 0; i < _touchedTireMeshes.length; i++) {
+        _touchedTireMeshes[i].instanceMatrix.needsUpdate = true;
+      }
+      _dirtyTires.length = 0;
+    }
+
+    if (_dirtyBroken.length) {
+      let signsDirtyMesh = null;
+      for (let i = 0; i < _dirtyBroken.length; i++) {
+        const h = _dirtyBroken[i];
+        h.broken = false;
+        if (h.type === "foam_board") {
+          const dst = h.supportsMesh.instanceMatrix.array;
+          const off = h.index * 16;
+          for (let k = 0; k < 16; k++) dst[off + k] = h.origSupportMat[k];
+          h.supportsMesh.instanceMatrix.needsUpdate = true;
+          const arr = h.signsMesh.geometry.attributes.position.array;
+          const base = h.index * 18;
+          for (let k = 0; k < 18; k++) arr[base + k] = h.origVerts[k];
+          signsDirtyMesh = h.signsMesh;
+        } else if (h.type === "flex_bollard") {
+          const dst = h.mesh.instanceMatrix.array;
+          const off = h.index * 16;
+          for (let k = 0; k < 16; k++) dst[off + k] = h.origMat[k];
+          h.mesh.instanceMatrix.needsUpdate = true;
+        } else if (h.type === "marshal_post") {
+          const off = h.index * 16;
+          const pDst = h.postsMesh.instanceMatrix.array;
+          const sDst = h.screensMesh.instanceMatrix.array;
+          for (let k = 0; k < 16; k++) { pDst[off + k] = h.origMat[k]; sDst[off + k] = h.origMat[k]; }
+          h.postsMesh.instanceMatrix.needsUpdate = true;
+          h.screensMesh.instanceMatrix.needsUpdate = true;
+        } else if (h.type === "flag_pole") {
+          const off = h.index * 16;
+          const pDst = h.poleMesh.instanceMatrix.array;
+          const fDst = h.flagMesh.instanceMatrix.array;
+          for (let k = 0; k < 16; k++) { pDst[off + k] = h.origPoleMat[k]; fDst[off + k] = h.origFlagMat[k]; }
+          h.poleMesh.instanceMatrix.needsUpdate = true;
+          h.flagMesh.instanceMatrix.needsUpdate = true;
+        } else if (h.type === "windsock") {
+          h.group.visible = true;
+        } else if (h.type === "floodlight") {
+          const off = h.index * 16;
+          const mDst = h.mastsMesh.instanceMatrix.array;
+          const fDst = h.facesMesh.instanceMatrix.array;
+          for (let k = 0; k < 16; k++) { mDst[off + k] = h.origMat[k]; fDst[off + k] = h.origMat[k]; }
+          h.mastsMesh.instanceMatrix.needsUpdate = true;
+          h.facesMesh.instanceMatrix.needsUpdate = true;
+        }
+      }
+      if (signsDirtyMesh) signsDirtyMesh.geometry.attributes.position.needsUpdate = true;
+      _dirtyBroken.length = 0;
+    }
+  };
+
+  group.userData.worldColliders = worldColliders;
+  group.userData.sampleGroundHeight = sampleGroundHeight;
+  group.userData.destructibleWorld = {
+    deformArmco,
+    hitTireStack,
+    breakObject,
+    resetDestructibles,
   };
 
   group.traverse((o) => {

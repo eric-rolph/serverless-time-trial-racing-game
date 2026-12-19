@@ -721,8 +721,16 @@ class PaintProbe {
     scene.traverse(object => { if (object.isLight) enable(object); });
     this.coats = new Set();
     car.traverse(object => {
-      const m = object.material;
-      if (m?.isMeshPhysicalMaterial && m.clearcoat > 0 && !m.envMap) this.coats.add(m);
+      const mat = object.material;
+      if (!mat) return;
+      if (Array.isArray(mat)) {
+        for (let i = 0; i < mat.length; i++) {
+          const m = mat[i];
+          if (m?.isMeshPhysicalMaterial && m.clearcoat > 0 && !m.envMap) this.coats.add(m);
+        }
+      } else if (mat.isMeshPhysicalMaterial && mat.clearcoat > 0 && !mat.envMap) {
+        this.coats.add(mat);
+      }
     });
   }
 
