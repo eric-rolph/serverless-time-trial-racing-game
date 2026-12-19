@@ -1,0 +1,285 @@
+/// <reference types="node" />
+import { readFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+// @ts-expect-error vendored Three.js ES module without .d.ts
+import * as THREE from "../public/vendor/three.module.js";
+// @ts-expect-error browser ES module without .d.ts
+import { buildAmbience } from "../public/js/ambience.js";
+// @ts-expect-error browser ES module without .d.ts
+import { parseTrack } from "../public/js/track.js";
+import { buildWorldLayout } from "../public/js/world-colliders.js";
+// @ts-expect-error browser ES module without .d.ts
+import { PitLaneManager, PIT_SERVICE_DURATION_SEC } from "../public/js/pit-lane.js";
+// @ts-expect-error browser ES module without .d.ts
+import { AIRaceManager, buildLocalFallbackGrid } from "../public/js/ai-race.js";
+// @ts-expect-error browser ES module without .d.ts
+import { Sim } from "../public/js/sim.js";
+
+function loadAsset(relPath: string): Uint8Array {
+  return new Uint8Array(readFileSync(new URL(relPath, import.meta.url)));
+}
+
+function stubCanvasDocument() {
+  const base = {
+    createImageData: (w: number, h: number) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }),
+    getImageData: (_x: number, _y: number, w: number, h: number) => ({
+      width: w,
+      height: h,
+      data: new Uint8ClampedArray(w * h * 4),
+    }),
+    createLinearGradient: () => ({ addColorStop() {} }),
+    createRadialGradient: () => ({ addColorStop() {} }),
+    measureText: () => ({ width: 20 }),
+    createPattern: () => ({}),
+  };
+  const ctx = new Proxy(base, {
+    get(target, prop) {
+      return prop in target ? (target as Record<string | symbol, unknown>)[prop] : () => {};
+    },
+  });
+  vi.stubGlobal("document", { createElement: () => ({ width: 256, height: 256, getContext: () => ctx }) });
+}
+
+beforeEach(() => {
+  stubCanvasDocument();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+const CIRCUITS: Array<[string, string]> = [
+  ["week-902651", "../../assets/tracks/week-902651/track.bin"],
+  ["club", "../../assets/tracks/club/track.bin"],
+  ["gp", "../../assets/tracks/gp/track.bin"],
+];
+
+describe("Race-day spectators, trackside venues & driveable iRacing pit lane", () => {
+  it("opens clear pit throats and populates walking spectators, RV camps, fan plaza, Jumbotrons & Medical bay on all procedural tracks", () => {
+    const smoothRe = /smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g;
+
+    for (const [_name, relPath] of CIRCUITS) {
+      const bytes = loadAsset(relPath);
+      const track = parseTrack(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+      const layout = buildWorldLayout(bytes)!;
+      expect(layout.pitLane).toBeTruthy();
+      expect(layout.pitLane.boxes.length).toBeGreaterThanOrEqual(4);
+      expect(layout.pitLane.playerBox?.number).toBe(27);
+
+      // 1. Zero worldColliders may obstruct any pit entry, working lane, or pit exit waypoint!
+      for (const wp of layout.pitLane.waypoints) {
+        for (const c of layout.worldColliders) {
+          const dx = wp[0] - c.pos[0];
+          const dz = wp[2] - c.pos[2];
+          const cy = Math.cos(c.yaw);
+          const sy = Math.sin(c.yaw);
+          const lx = dx * cy - dz * sy;
+          const lz = dx * sy + dz * cy;
+          const blocked = Math.abs(lx) < c.half[0] + 1.05 && Math.abs(lz) < c.half[2] + 1.05;
+          expect(blocked).toBe(false);
+        }
+      }
+
+      // 2. Full race-day venue coverage across every circuit/biome
+      expect(layout.raceDaySites.fanZones.length).toBeGreaterThanOrEqual(1);
+      expect(layout.raceDaySites.rvCamps.length).toBeGreaterThanOrEqual(3);
+      expect(layout.raceDaySites.jumbotrons.length).toBeGreaterThanOrEqual(1);
+      expect(layout.raceDaySites.medicalBay).toBeTruthy();
+
+      // 3. Build 3D ambience & verify zero PointLights, finite InstancedMesh bounds, and shader hygiene
+      const amb = buildAmbience(track);
+      expect(amb.userData.pitLane).toBeTruthy();
+      expect(amb.userData.raceDaySites).toBeTruthy();
+      expect(typeof amb.userData.setPitBoxState).toBe("function");
+
+      let pointLights = 0;
+      amb.traverse((o: any) => {
+        if (o.isPointLight) pointLights++;
+        if (o.isInstancedMesh && o.count > 0) {
+          expect(o.boundingSphere).not.toBeNull();
+          expect(Number.isFinite(o.boundingSphere.radius) && o.boundingSphere.radius > 0).toBe(true);
+        }
+      });
+      expect(pointLights).toBe(0);
+
+      // Walking pedestrians exist OUTSIDE Spectators LOD and have valid ApexPedestrianWalk2026_v1 shader
+      const peds = amb.getObjectByName("Pedestrians");
+      expect(peds).toBeTruthy();
+      expect(peds.userData.walkerCount).toBeGreaterThan(80);
+      const pedShirt = peds.getObjectByName("Walking fans shirts");
+      expect(pedShirt?.isInstancedMesh).toBe(true);
+      expect(pedShirt.material.customProgramCacheKey?.()).toBe("ApexPedestrianWalk2026_v1");
+
+      const pedShader: { vertexShader: string; fragmentShader: string; uniforms: Record<string, any> } = {
+        vertexShader: THREE.ShaderLib.standard.vertexShader,
+        fragmentShader: THREE.ShaderLib.standard.fragmentShader,
+        uniforms: {},
+      };
+      pedShirt.material.onBeforeCompile(pedShader);
+      expect(pedShader.vertexShader).toContain("apexEvalPedestrian");
+      expect(pedShader.vertexShader).toContain("stepRise");
+      expect(pedShader.uniforms.uWindTime).toBeDefined();
+      expect(pedShader.uniforms.uCarPos).toBeDefined();
+      expect(pedShader.uniforms.uCrowdCheer).toBeDefined();
+      for (const m of pedShader.vertexShader.matchAll(smoothRe)) {
+        expect(Number(m[1])).toBeLessThan(Number(m[2]));
+      }
+
+      // Upgraded in-stand spectators include organic seat-to-stand rising wave & neighbor chat
+      const specLod = amb.getObjectByName("Spectators");
+      const nearTorso = specLod.levels[0].object.children.find((c: any) => c.name?.startsWith("Crowd torso pose"));
+      const crowdShader = {
+        vertexShader: THREE.ShaderLib.standard.vertexShader,
+        fragmentShader: THREE.ShaderLib.standard.fragmentShader,
+        uniforms: {},
+      };
+      nearTorso.material.onBeforeCompile(crowdShader);
+      expect(crowdShader.vertexShader).toContain("seatRise");
+      expect(crowdShader.vertexShader).toContain("chatWindow");
+
+      // Race-day trackside venues & pit lane visuals present
+      expect(amb.getObjectByName("Pit lane asphalt")).toBeTruthy();
+      expect(amb.getObjectByName("Pit entry gantry")).toBeTruthy();
+      expect(amb.getObjectByName("Pit exit gantry")).toBeTruthy();
+      expect(amb.getObjectByName("Pit box 27 pad")).toBeTruthy();
+      expect(amb.getObjectByName("RV motorhomes")).toBeTruthy();
+      expect(amb.getObjectByName("RV camp flags")).toBeTruthy();
+      expect(amb.getObjectByName("RV BBQ smoke")).toBeTruthy();
+      expect(amb.getObjectByName("Fan zone plaza")).toBeTruthy();
+      expect(amb.getObjectByName("Trackside LED Jumbotron")).toBeTruthy();
+      expect(amb.getObjectByName("FIA Medical & Safety Car bay")).toBeTruthy();
+
+      // Pit lollipop state transition works cleanly with zero material.needsUpdate
+      amb.userData.setPitBoxState(true, true, false);
+      amb.userData.setPitBoxState(true, false, true);
+      amb.userData.setPitBoxState(false, false, false);
+    }
+  }, 30_000);
+
+  it("repairs chassis damage, restores 85 C slicks, and enforces 80 km/h pit speed limiter in real sim.wasm", async () => {
+    const simBytes = loadAsset("../../assets/practice/ar01.wasm");
+    const trackBytes = loadAsset("../../assets/tracks/week-902651/track.bin");
+    const WasmModuleCtor = WebAssembly.Module as unknown as new (bytes: Uint8Array) => WebAssembly.Module;
+    const simModule = new WasmModuleCtor(simBytes);
+    const layout = buildWorldLayout(trackBytes)!;
+    const pitLane = layout.pitLane;
+    expect(pitLane).toBeTruthy();
+
+    const sim = await Sim.instantiate(simModule);
+    sim.loadTrack(trackBytes, false);
+    sim.registerColliders(layout.worldColliders);
+
+    // 1. Apply severe collision impulse so chassis & bodywork take measurable damage
+    sim.applyCarContact(12000, 0, -14000, 0.85, 0, 1.4, 24.0, 0.72);
+    sim.step(0, 0, 0, 0);
+    expect(sim.damage(0)).toBeGreaterThan(0.15);
+
+    // 2. Place car cleanly inside Box #27 at rest & run PitLaneManager through 3.2s service
+    let startedSvc = 0;
+    let completedSvc = 0;
+    const pitMgr = new PitLaneManager(pitLane, {
+      serviceEnabled: true,
+      onServiceStart: () => { startedSvc++; },
+      onServiceComplete: () => { completedSvc++; },
+    });
+
+    const box = pitLane.playerBox;
+    sim.setGridPose(box.pos[0], box.pos[1] + 0.46, box.pos[2], pitLane.yaw);
+    sim.step(0, 0, 65535, 0);
+    let st = sim.state();
+
+    // First step inside Box #27 while stopped triggers servicing + smooth pit asphalt surface flag
+    let snap = pitMgr.step(0.01, st, sim);
+    expect(snap.state).toBe("servicing");
+    expect(snap.onPitAsphalt).toBe(true);
+    expect(snap.limiterActive).toBe(true);
+    expect(startedSvc).toBe(1);
+
+    // Hold inputs during service: PitLaneManager forces throttle=0, brake=1
+    const rawHeld = pitMgr.filterInputs({ steer: 0, throttle: 1, brake: 0 }, st.speed);
+    expect(rawHeld.throttle).toBe(0);
+    expect(rawHeld.brake).toBe(1);
+
+    // Step through full PIT_SERVICE_DURATION_SEC -> invokes sim.pitRepair()!
+    for (let k = 0; k < Math.ceil(PIT_SERVICE_DURATION_SEC / 0.1) + 2; k++) {
+      snap = pitMgr.step(0.1, st, sim);
+    }
+    expect(completedSvc).toBe(1);
+    expect(snap.state).toBe("released");
+    expect(snap.pitVisits).toBe(1);
+
+    // Verify real WASM physics state: damage == 0, partFlags == 0, fresh warm 85 C slicks!
+    sim.step(0, 0, 0, 0);
+    expect(sim.damage(0)).toBe(0);
+    expect(sim.partFlags()).toBe(0);
+    for (let w = 0; w < 4; w++) {
+      expect(sim.tireTemp(w)).toBeGreaterThanOrEqual(80);
+      expect(sim.tireTemp(w)).toBeLessThanOrEqual(90);
+      expect(sim.tireCore(w)).toBeGreaterThanOrEqual(78);
+    }
+
+    // 3. Pit speed limiter smoothly restricts throttle above 80 km/h (22.22 m/s)
+    const overRaw = pitMgr.filterInputs({ steer: 0, throttle: 1.0, brake: 0 }, 26.0);
+    expect(overRaw.throttle).toBe(0);
+    expect(overRaw.brake).toBeGreaterThan(0.2);
+
+    // 4. Driving back onto track past Pit Exit releases limiter & clears pit surface flag
+    const cTrack = layout.pitLane.exitPts[layout.pitLane.exitPts.length - 1];
+    const farTrackPos = [cTrack[0] + pitLane.th0[0] * 35, cTrack[1], cTrack[2] + pitLane.th0[2] * 35];
+    snap = pitMgr.step(0.05, { pos: farTrackPos, speed: 30 }, sim);
+    expect(snap.state).toBe("track");
+    expect(snap.limiterActive).toBe(false);
+    expect(pitMgr.lastSurfaceSent).toBe(0);
+  }, 20_000);
+
+  it("routes heavily damaged AI rivals into pitLane at <=80 km/h, repairs damage, and rejoins cleanly", () => {
+    const trackBytes = loadAsset("../../assets/tracks/week-902651/track.bin");
+    const track = parseTrack(trackBytes.buffer.slice(trackBytes.byteOffset, trackBytes.byteOffset + trackBytes.byteLength));
+    const layout = buildWorldLayout(trackBytes)!;
+    const aiRace = new AIRaceManager(track, {
+      sampleGroundHeight: layout.sampleGroundHeight,
+      pitLane: layout.pitLane,
+    });
+    const grid = buildLocalFallbackGrid({ gridSize: 6, skillMode: "pro" });
+    aiRace.setupRace(
+      grid,
+      { gridSize: 6, laps: 3, placementMode: "choose", chosenSlot: 1 },
+      { wet: false },
+    );
+    aiRace.goGreen();
+
+    // Place rival #0 right ahead of pit entry with severe damage (0.65)
+    const rival = aiRace.cars[0];
+    const entryS = aiRace.geom.cumS[layout.pitLane.entryTrackIdx % aiRace.geom.S];
+    rival.s = (entryS - 4 + aiRace.geom.totalLen) % aiRace.geom.totalLen;
+    rival.v = 24;
+    rival.damage = 0.65;
+
+    const fakePlayer = { pos: [0, 0, 0], quat: [0, 0, 0, 1], linVel: [0, 0, 0], speed: 0 };
+    let sawEntering = false;
+    let sawPitting = false;
+    let sawExiting = false;
+    let rejoinedTrack = false;
+
+    for (let step = 0; step < 900; step++) {
+      aiRace.stepPhysics(0.02, null, fakePlayer, false);
+      if (rival.pitPhase === "entering") sawEntering = true;
+      if (rival.pitPhase === "pitting") sawPitting = true;
+      if (rival.pitPhase === "exiting") {
+        sawExiting = true;
+        expect(rival.v).toBeLessThanOrEqual(layout.pitLane.speedLimitMps + 0.5);
+      }
+      if (sawExiting && rival.pitPhase === "track") {
+        rejoinedTrack = true;
+        break;
+      }
+    }
+
+    expect(sawEntering).toBe(true);
+    expect(sawPitting).toBe(true);
+    expect(sawExiting).toBe(true);
+    expect(rejoinedTrack).toBe(true);
+    expect(rival.damage).toBe(0);
+  });
+});

@@ -2091,3 +2091,23 @@ void sim_set_draft_factor( float drag_scale, float front_aero_scale )
 	sim->vehicle.draft_front_aero_scale =
 		( front_aero_scale >= 0.82f && front_aero_scale <= 1.0f ) ? front_aero_scale : 1.0f;
 }
+
+void sim_pit_repair( void )
+{
+	Sim* sim = &g_sim;
+	if ( !sim->world_valid || !sim->vehicle.valid )
+	{
+		return;
+	}
+	vehicle_pit_service( &sim->vehicle );
+}
+
+void sim_set_pit_surface( uint32_t on_pit_asphalt )
+{
+	Sim* sim = &g_sim;
+	if ( !sim->world_valid || !sim->vehicle.valid )
+	{
+		return;
+	}
+	sim->vehicle.in_pit_lane = on_pit_asphalt ? 1 : 0;
+}

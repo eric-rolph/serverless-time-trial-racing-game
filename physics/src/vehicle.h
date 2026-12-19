@@ -106,9 +106,10 @@ typedef struct Vehicle
 	float engine_damage;                      // 0..1
 	float crank_phase;                        // rad, only advanced when engine_damage > 0.55f
 	float scrape_intensity;                   // 0..1 per-tick metal-on-asphalt drag
-	// ABI 1.7 slipstream/dirty-air aero multipliers (1.0f = clean air; reset on vehicle_reset).
+	// ABI 1.7 slipstream/dirty-air aero multipliers & pit-lane paved surface flag (reset on vehicle_reset).
 	float draft_drag_scale;
 	float draft_front_aero_scale;
+	int in_pit_lane;
 	// Accumulated per-tick external forces/torques applied to the chassis
 	// before b3World_Step (vehicle_update + tire cushions), so breakable-post
 	// velocity recovery preserves tire/aero/gravity impulses cleanly.
@@ -157,6 +158,9 @@ void vehicle_destroy( Vehicle* v );
 
 // Teleport back to spawn pose and zero all dynamic state.
 void vehicle_reset( b3WorldId world, Vehicle* v, b3Vec3 pos, float yaw );
+
+// ABI 1.7 (AI Race pit stop): clear mechanical/aero/wheel damage & fit warm 85 C slicks.
+void vehicle_pit_service( Vehicle* v );
 
 // Apply a world-space force at a world point to v->chassis and accumulate it
 // into v->step_force / v->step_torque for post-step breakable recovery.

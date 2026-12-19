@@ -307,6 +307,11 @@
     <span class="rrTag">RACE ENGINEER</span>
     <span id="rrText"></span>
   </div>
+  <div id="pitHud" class="hud" hidden aria-live="polite">
+    <div class="pitHead"><span id="pitBadge">PIT LANE</span><span id="pitLimit">80 KM/H</span></div>
+    <div id="pitMsg">BOX #27 · APEX</div>
+    <div id="pitBar" hidden><i id="pitBarFill"></i></div>
+  </div>
 </div>
 <dialog id="turnsDialog" class="panel" aria-labelledby="turnHeading">
   <div class="panelTitle"><h2 id="turnHeading">Corner practice</h2>
@@ -488,7 +493,7 @@
       <h3>Keyboard &amp; controller shortcuts</h3>
       <p id="keys"><kbd>W</kbd>/<kbd>↑</kbd> Throttle &nbsp; <kbd>S</kbd>/<kbd>↓</kbd> Brake &nbsp; <kbd>A</kbd><kbd>D</kbd>/<kbd>←</kbd><kbd>→</kbd> Steer &nbsp; <kbd>Shift</kbd> Fine &nbsp; <kbd>Space</kbd> Handbrake<br>
         <kbd>G</kbd> Auto/Manual &nbsp; <kbd>Q</kbd>/<kbd>E</kbd> Shift down/up &nbsp; <kbd>C</kbd> Camera &nbsp; <kbd>L</kbd> Lighting &nbsp; <kbd>M</kbd> Sound<br>
-        <kbd>T</kbd> Telemetry &nbsp; <kbd>V</kbd> Ghost line &nbsp; <kbd>F</kbd> Performance &nbsp; <kbd>X</kbd> CSV<br>
+        <kbd>T</kbd> Telemetry &nbsp; <kbd>V</kbd> Ghost line &nbsp; <kbd>K</kbd> Pit limiter &nbsp; <kbd>F</kbd> Performance &nbsp; <kbd>X</kbd> CSV<br>
         <kbd>R</kbd> Restart &nbsp; <kbd>Esc</kbd> Session menu &nbsp; <kbd>I</kbd> Setup<br>
         <strong>Replay:</strong> <kbd>Space</kbd> Play/Pause &nbsp; <kbd>←</kbd>/<kbd>→</kbd> Seek ±5 s &nbsp; <kbd>P</kbd> Photo &nbsp; <kbd>H</kbd> Hide overlays<br>
         <strong>Controller:</strong> Stick Steer &nbsp; RT/LT Gas/Brake &nbsp; A Handbrake &nbsp; LB/RB Shift &nbsp; Y Camera &nbsp; View Restart &nbsp; Menu Pause</p>

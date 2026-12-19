@@ -35,6 +35,7 @@ import { loadHeroAssets, loadGisMountain } from "./assets.js";
 import { Crumple } from "./crumple.js";
 import { DestructionManager } from "./destruction.js";
 import { buildAmbience } from "./ambience.js";
+import { PitLaneManager } from "./pit-lane.js";
 import { Lighting } from "./lighting.js";
 import { graphicsControls } from "./graphics.js";
 import { PostProcessPipeline } from "./postprocess.js";
@@ -489,6 +490,7 @@ const aiRace = new AIRaceManager(track, {
   scene,
   heroAssets,
   sampleGroundHeight: ambience.userData.sampleGroundHeight,
+  pitLane: ambience.userData.pitLane,
   onCarContact: (ev) => {
     if (!ev?.worldPos) return;
     const pos = new THREE.Vector3(ev.worldPos[0], ev.worldPos[1], ev.worldPos[2]);
@@ -513,6 +515,100 @@ const aiRace = new AIRaceManager(track, {
     }
   },
 });
+
+const pitHudEl = $("pitHud");
+const pitBadgeEl = $("pitBadge");
+const pitLimitEl = $("pitLimit");
+const pitMsgEl = $("pitMsg");
+const pitBarEl = $("pitBar");
+const pitBarFillEl = $("pitBarFill");
+let lastPitHudKey = "";
+
+const pitMgr = new PitLaneManager(ambience.userData.pitLane, {
+  serviceEnabled: practice,
+  onServiceStart: () => {
+    audio.playPitService?.(3.2);
+    ambience.userData.setPitBoxState?.(true, true, false);
+    showRaceRadio("Box, box! Pit crew changing slicks & repairing bodywork — hold brakes!", "pit-crew");
+  },
+  onServiceComplete: () => {
+    crumple.reset();
+    destruction.repairCarParts?.();
+    car.userData.setWindscreenCrack?.(0);
+    lastPartFlags = 0;
+    lastCrackLevel = 0;
+    audio.setDamageState?.(0, 0, 0, 0, 0);
+    audio.triggerCrowdCheer?.("sector", 0.65, 0);
+    ambience.userData.setPitBoxState?.(true, false, true);
+    showRaceRadio("Fresh 85°C slicks & full repairs complete — GO! GO! GO! Watch the 80 km/h pit exit line!", "pit-crew");
+  },
+  onPitStateChange: (state) => {
+    if (state === "in_pit_lane" || state === "in_box") {
+      ambience.userData.setPitBoxState?.(true, false, false);
+    } else if (state === "track") {
+      ambience.userData.setPitBoxState?.(false, false, false);
+    }
+  },
+});
+
+function renderPitHud(snap) {
+  if (!pitHudEl) return;
+  const visible = started && !viewer && !photo.active && Boolean(
+    snap && (snap.state !== "track" || snap.limiterActive),
+  );
+  if (!visible) {
+    if (!pitHudEl.hidden) {
+      pitHudEl.hidden = true;
+      lastPitHudKey = "";
+    }
+    return;
+  }
+  let badge = "PIT LIMITER";
+  let limitTxt = `${snap.speedLimitKmh} KM/H`;
+  let msg = "LIMITER ACTIVE (PRESS K TO RELEASE)";
+  let cls = "";
+  let barPct = -1;
+
+  if (snap.state === "servicing") {
+    badge = "BOX #27 · SERVICING";
+    limitTxt = `${snap.serviceRemaining.toFixed(1)}s`;
+    msg = "FITTING FRESH SLICKS & REPAIRING CHASSIS";
+    barPct = Math.round(snap.serviceProgress * 100);
+  } else if (snap.state === "released") {
+    badge = "BOX COMPLETE · GO! GO! GO!";
+    limitTxt = snap.limiterActive ? `LIMIT ${snap.speedLimitKmh} KM/H` : "PIT EXIT";
+    msg = "MERGE CLEANLY AT PIT EXIT GANTRY";
+    cls = "go";
+  } else if (snap.state === "in_box") {
+    badge = "BOX #27 · APEX";
+    limitTxt = snap.serviceEnabled ? "STOP NOW" : "EXPLORE";
+    msg = snap.serviceEnabled ? "COME TO A STOP FOR TIRES & REPAIRS" : "PIT SERVICE ACTIVE IN AI RACE / PRACTICE";
+  } else if (snap.state === "in_pit_lane") {
+    badge = snap.speedingWarn ? "SLOW DOWN · PIT LIMIT" : "PIT LANE";
+    limitTxt = snap.limiterActive ? `LIM ${snap.speedLimitKmh} KM/H` : `${snap.speedLimitKmh} KM/H`;
+    const dM = Math.round(snap.boxDeltaAlong);
+    msg = dM > 3 ? `BOX #27 IN ${dM} m` : (dM < -4 ? "PROCEED TO PIT EXIT" : "APPROACHING BOX #27");
+    if (snap.speedingWarn) cls = "warn";
+  } else if (snap.state === "approaching") {
+    badge = "PIT ENTRY";
+    limitTxt = `LIMIT ${snap.speedLimitKmh} KM/H`;
+    msg = "KEEP INSIDE WHITE BLEND LINE";
+  }
+
+  const key = `${badge}|${limitTxt}|${msg}|${cls}|${barPct}`;
+  if (key === lastPitHudKey && !pitHudEl.hidden) return;
+  lastPitHudKey = key;
+  pitHudEl.hidden = false;
+  pitHudEl.classList.toggle("warn", cls === "warn");
+  pitHudEl.classList.toggle("go", cls === "go");
+  if (pitBadgeEl) pitBadgeEl.textContent = badge;
+  if (pitLimitEl) pitLimitEl.textContent = limitTxt;
+  if (pitMsgEl) pitMsgEl.textContent = msg;
+  if (pitBarEl) {
+    pitBarEl.hidden = barPct < 0;
+    if (barPct >= 0 && pitBarFillEl) pitBarFillEl.style.width = `${barPct}%`;
+  }
+}
 
 function renderRaceTower(force = false) {
   if (!raceTowerEl || !aiRace.active) {
@@ -784,6 +880,11 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   setStatus("");
   $("lapLabel").textContent = drill ? "Corner practice" : "Lap time";
   if (!drill) sim.reset();
+  pitMgr.reset();
+  pitMgr.setServiceEnabled(aiRace.active || practice);
+  sim.setPitSurface?.(0);
+  ambience.userData.setPitBoxState?.(false, false, false);
+  renderPitHud(null);
   prev = curr = drill && drill.start ? sim.state() : gridState(sim);
   if (drill) drill.previous = curr.lapProgress;
   crumple.reset(); // restore the player car to pristine (undented)
@@ -1375,6 +1476,11 @@ addEventListener("keydown", e => {
   if (e.code === "KeyM") return mute();
   if (e.code === "KeyL") return cycleLight();
   if (e.code === "KeyT") return toggleTelemetry();
+  if (started && !drill && e.code === "KeyK" && ambience.userData.pitLane) {
+    const on = pitMgr.toggleManualLimiter();
+    setStatus(on ? "Pit speed limiter ON (80 km/h)" : "Pit speed limiter OFF");
+    return;
+  }
   if (e.code === "KeyV") {
     $("drivingLine").click();
     return setStatus($("drivingLine").checked ? "Reference line on with a ghost" : "Reference line off");
@@ -2917,6 +3023,10 @@ function advance(dtMs, frameEndMs = Infinity) {
     } else {
       raw = input.sample(DT_MS / 1000, curr, frameEndMs - acc);
     }
+    if (!drill && pitMgr.pitLane) {
+      pitMgr.setServiceEnabled(aiRace.active || practice);
+      pitMgr.filterInputs(raw, curr.speed);
+    }
     lastThrottle = raw.throttle;
     lastBrake = raw.brake;
     lastInputSource = raw.source ?? "keyboard";
@@ -2928,6 +3038,9 @@ function advance(dtMs, frameEndMs = Infinity) {
     if (!drill) behavior.recordTick(raw.source ?? "keyboard", raw.padTs ?? 0, q.steer);
     prev = curr;
     curr = sim.state();
+    if (!drill && pitMgr.pitLane) {
+      pitMgr.step(DT_MS / 1000, curr, sim);
+    }
     if (aiRace.active) {
       aiRace.stepPhysics(DT_MS / 1000, sim, curr, lastOffTrack);
     }
@@ -3229,7 +3342,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   _feelParams.steer = lastSteer;
   _feelParams.gear = gearNow;
   _feelParams.rackNm = rackNow;
-  _feelParams.offTrack = lastOffTrack;
+  const visualOffTrack = lastOffTrack && !pitMgr.onPitAsphalt;
+  _feelParams.offTrack = visualOffTrack;
   _feelParams.idle = idle || !started || photo.active;
   _feelParams.horizonLock = horizonLockVal;
   _feelParams.headMotion = headMotionVal;
@@ -3239,7 +3353,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   _hapticsParams.state = curr;
   _hapticsParams.gear = gearNow;
   _hapticsParams.dtSec = dtSec;
-  _hapticsParams.offTrack = lastOffTrack;
+  _hapticsParams.offTrack = visualOffTrack;
   _hapticsParams.wetness = lighting.wetness;
   _hapticsParams.brake = lastBrake;
   _hapticsParams.throttle = lastThrottle;
@@ -3481,6 +3595,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   lighting.update(timeSec, camera, idle, !started || photo.active);
   ambience.userData.updateAmbience?.(timeSec, lighting.wetness, car.position);
   ambience.userData.focusVerge(camera);
+  renderPitHud(pitMgr.snapshot());
   const aiFrame = aiRace.active
     ? aiRace.syncVisuals(dtSec, curr.pos, curr.quat, curr.linVel, timeSec, lighting.headlights ?? 0)
     : null;
@@ -3489,7 +3604,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   _effectsParams.brake = lastBrake;
   _effectsParams.throttle = lastThrottle;
   _effectsParams.gear = gearNow;
-  _effectsParams.offTrack = lastOffTrack;
+  _effectsParams.offTrack = visualOffTrack;
   _effectsParams.wetness = lighting.wetness;
   _effectsParams.sim = sim;
   _effectsParams.frozen = idle;
@@ -3615,7 +3730,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   audio.setStill(!started || (!!viewer && !sim.playing));
   if (!audio.still) {
     audio.setDamageState?.(idle ? 0 : scrapeInt, radDmg, engDmg, idle ? 0 : curr.speed, cameraMode === "cockpit" ? 1 : 0);
-    audio.update(curr, lastThrottle, sim, dtMs, idle, lastOffTrack, lastBrake,
+    audio.update(curr, lastThrottle, sim, dtMs, idle, visualOffTrack, lastBrake,
       cameraMode, lighting.wetness, camera.position, viewer ? sim.rate : 1, null, _wallProx);
     audio.updateRivals?.(aiFrame?.nearestAudio ?? null, cameraMode === "cockpit" ? 1 : 0);
   }
@@ -4604,6 +4719,7 @@ const sttrHandle = {
   destruction,
   ambience,
   aiRace,
+  pitMgr,
   startAIRace,
 };
 if (allowDebugHooks) {

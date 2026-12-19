@@ -375,4 +375,14 @@ export class Sim {
   setDraftFactor(dragScale = 1.0, frontAeroScale = 1.0) {
     if (this.e.sim_set_draft_factor) this.e.sim_set_draft_factor(dragScale, frontAeroScale);
   }
+
+  /** ABI 1.7 (iRacing Pit Stop): repair all chassis/wheel/aero damage & fit fresh warm 85 C slicks. */
+  pitRepair() {
+    if (this.e.sim_pit_repair) this.e.sim_pit_repair();
+  }
+
+  /** ABI 1.7 (iRacing Pit Lane): treat pit-lane apron as paved asphalt (no grass drag). */
+  setPitSurface(onPitAsphalt) {
+    if (this.e.sim_set_pit_surface) this.e.sim_set_pit_surface(onPitAsphalt ? 1 : 0);
+  }
 }

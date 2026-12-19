@@ -1677,11 +1677,10 @@ export class DestructionManager {
   }
 
   /**
-   * Instantly re-attach all detached car parts & wheels at exact pristine transforms,
-   * clear all debris pools, and reset every deformed/broken trackside object.
+   * Re-attach all detached car parts & wheels back onto the player chassis (used by Box #27 pit repairs)
+   * while leaving trackside battle damage (deformed Armco, scattered barriers) intact!
    */
-  reset() {
-    // 1. Re-attach detached car parts back onto car cleanly
+  repairCarParts() {
     for (let i = 0; i < this._carParts.length; i++) {
       const slot = this._carParts[i];
       if (slot.partObj && slot.origParent && slot.partObj.parent !== slot.origParent) {
@@ -1707,7 +1706,6 @@ export class DestructionManager {
     this.car?.userData?.setMirrorBroken?.("L", false);
     this.car?.userData?.setMirrorBroken?.("R", false);
 
-    // 2. Restore car wheel meshes & hide detached wheel clones
     for (let w = 0; w < 4; w++) {
       if (this.wheelMeshes?.[w]) this.wheelMeshes[w].visible = true;
       const dw = this._detachedWheels[w];
@@ -1720,6 +1718,15 @@ export class DestructionManager {
       dw.body.sleepTimer = 0;
       this.car?.userData?.setWheelDetached?.(w, false);
     }
+    this._detachedMask = 0;
+  }
+
+  /**
+   * Instantly re-attach all detached car parts & wheels at exact pristine transforms,
+   * clear all debris pools, and reset every deformed/broken trackside object.
+   */
+  reset() {
+    this.repairCarParts();
 
     // 3. Clear & hide all pooled debris InstancedMeshes
     for (let pi = 0; pi < this._allPools.length; pi++) {

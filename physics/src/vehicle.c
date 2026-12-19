@@ -515,6 +515,7 @@ void vehicle_create( b3WorldId world, Vehicle* v, b3Vec3 pos, float yaw )
 	sClearDamage( v );
 	v->draft_drag_scale = 1.0f;
 	v->draft_front_aero_scale = 1.0f;
+	v->in_pit_lane = 0;
 	v->wetness = 0.0f;
 	v->valid = 1;
 }
@@ -561,6 +562,21 @@ void vehicle_reset( b3WorldId world, Vehicle* v, b3Vec3 pos, float yaw )
 	sClearDamage( v );
 	v->draft_drag_scale = 1.0f;
 	v->draft_front_aero_scale = 1.0f;
+	v->in_pit_lane = 0;
+}
+
+void vehicle_pit_service( Vehicle* v )
+{
+	if ( !v || !v->valid )
+	{
+		return;
+	}
+	sClearDamage( v );
+	for ( int i = 0; i < SIM_WHEEL_COUNT; ++i )
+	{
+		v->wheels[i].t_surf = kTuning.thermal_t_opt;
+		v->wheels[i].t_core = kTuning.thermal_t_opt - 3.0f;
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -2616,8 +2632,8 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 		w->slip_angle = b3Atan2( -v_lat, denom );
 
 		c->contact = 1;
-		c->grass = grass;
-		c->shoulder_grass = shoulder_grass;
+		c->grass = v->in_pit_lane ? 0 : grass;
+		c->shoulder_grass = v->in_pit_lane ? 0.0f : shoulder_grass;
 		c->hit_dist = hit_dist;
 		c->hit_dist_dot = hit_dist_dot;
 		c->contact_point = contact_point;
