@@ -624,6 +624,96 @@ static void test_crown_gate( void )
 	CHECK( h2 == h3, "crown gate: sim_step and sim_replay hashes identical" );
 }
 
+// --- 10. Zero brake creep, standstill hold on banked grade & smooth clutch ---
+static void test_brake_hold_and_smooth_clutch( void )
+{
+	// (a) Zero brake creep on flat ground & on a 6-deg sloped/banked plane:
+	// with brake > 0.1 and |v| < 0.15 m/s, idle creep is suppressed and static
+	// brake hold prevents any downhill or sideways creep.
+	b3WorldDef wd = b3DefaultWorldDef();
+	wd.gravity = ( b3Vec3 ){ 0.0f, -9.81f, 0.0f };
+	wd.enableSleep = false;
+	wd.workerCount = 0;
+	b3WorldId world = b3CreateWorld( &wd );
+
+	// 6-deg tilted ground plane (slope along -Z / side bank)
+	b3BodyDef gdef = b3DefaultBodyDef();
+	gdef.type = b3_staticBody;
+	gdef.position = ( b3Vec3 ){ 0.0f, -1.0f, 0.0f };
+	b3CosSin bank_q = b3ComputeCosSin( 0.5f * 0.105f ); // ~6 deg roll/bank about Z
+	gdef.rotation = ( b3Quat ){ { 0.0f, 0.0f, bank_q.sine }, bank_q.cosine };
+	b3BodyId gbody = b3CreateBody( world, &gdef );
+	b3ShapeDef gshape = b3DefaultShapeDef();
+	gshape.filter.categoryBits = SIM_CAT_TERRAIN | SIM_CAT_MESH;
+	gshape.filter.maskBits = ~0ull;
+	b3BoxHull gbox = b3MakeBoxHull( 200.0f, 1.0f, 200.0f );
+	b3CreateHullShape( gbody, &gshape, &gbox.base );
+
+	Vehicle v;
+	vehicle_create( world, &v, ( b3Vec3 ){ 0.0f, 0.85f, 0.0f }, 0.0f );
+	// Settle with brake held (0.5 > 0.1) for 1 s, then measure drift over next 2 s
+	for ( int t = 0; t < 400; ++t )
+	{
+		vehicle_update( world, &v, NULL, 0.0f, 0.0f, 0.5f, 0u );
+		b3World_Step( world, SIM_DT, 4 );
+	}
+	b3Vec3 p0 = b3Body_GetPosition( v.chassis );
+	for ( int t = 0; t < 800; ++t )
+	{
+		vehicle_update( world, &v, NULL, 0.0f, 0.0f, 0.5f, 0u );
+		b3World_Step( world, SIM_DT, 4 );
+	}
+	b3Vec3 p1 = b3Body_GetPosition( v.chassis );
+	float drift = hypotf( p1.x - p0.x, p1.z - p0.z );
+	float sp = b3Length( b3Body_GetLinearVelocity( v.chassis ) );
+	printf( "6-deg banked brake hold: drift=%.5f m, speed=%.5f m/s, eng_w=%.2f\n", (double)drift, (double)sp,
+			(double)v.engine_omega );
+	CHECK( drift < 0.005f && sp < 0.01f, "static brake hold stops creep completely on 6-deg banked grade" );
+	CHECK( v.engine_omega >= 94.0f && v.engine_omega < 100.0f, "engine idles smoothly at 900 rpm while held on brake" );
+
+	// (b) Smooth clutch lockup transition across clutch_omega (115.19 rad/s) under
+	// coasting/braking: NO sudden torque or wheel-deceleration spike across 1100 rpm.
+	vehicle_reset( world, &v, ( b3Vec3 ){ 0.0f, 0.85f, 0.0f }, 0.0f );
+	gdef.rotation = b3Quat_identity;
+	b3Body_SetTransform( gbody, ( b3Vec3 ){ 0.0f, -1.0f, 0.0f }, b3Quat_identity );
+	for ( int t = 0; t < 400; ++t )
+	{
+		vehicle_update( world, &v, NULL, 0.0f, 0.0f, 0.5f, 0u );
+		b3World_Step( world, SIM_DT, 4 );
+	}
+	// Roll at 6 m/s (w_c ~ 178 rad/s > 115 rad/s) and gently brake across clutch_omega down to 0
+	b3Body_SetLinearVelocity( v.chassis, ( b3Vec3 ){ 0.0f, 0.0f, 6.0f } );
+	float w_init = 6.0f / 0.33f;
+	for ( int i = 0; i < SIM_WHEEL_COUNT; ++i )
+	{
+		v.wheels[i].omega = w_init;
+	}
+	v.engine_omega = w_init * vehicle_gear_ratio( 1 );
+	float prev_dw = 0.0f;
+	float max_ddw = 0.0f;
+	for ( int t = 0; t < 400; ++t )
+	{
+		float w_prev = v.wheels[2].omega;
+		vehicle_update( world, &v, NULL, 0.0f, 0.0f, 0.20f, 0u );
+		b3World_Step( world, SIM_DT, 4 );
+		float dw = v.wheels[2].omega - w_prev;
+		if ( t > 5 )
+		{
+			float ddw = fabsf( dw - prev_dw );
+			if ( ddw > max_ddw )
+			{
+				max_ddw = ddw;
+			}
+		}
+		prev_dw = dw;
+	}
+	printf( "smooth clutch down-coast through 1100 rpm: max |d(dw)/dt| = %.4f rad/s/tick\n", (double)max_ddw );
+	CHECK( max_ddw < 0.25f, "smooth clutch transition has no +282 Nm creep jump or 7x inertia discontinuity" );
+
+	vehicle_destroy( &v );
+	b3DestroyWorld( world );
+}
+
 int main( void )
 {
 	size_t blob_len = 0;
@@ -653,6 +743,7 @@ int main( void )
 	test_reverse_rule();
 	test_overrev_protection();
 	test_crown_gate();
+	test_brake_hold_and_smooth_clutch();
 
 	free( blob );
 

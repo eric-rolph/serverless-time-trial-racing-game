@@ -26,15 +26,20 @@ function mockKVWithStats(): MockKVWithStats {
       stats.delete++;
       store.delete(key);
     },
-    list: async ({ prefix = "", limit = 1000 }: { prefix?: string; limit?: number }) => {
+    list: async ({ prefix = "", limit = 1000, cursor }: { prefix?: string; limit?: number; cursor?: string } = {}) => {
       stats.list++;
+      const all = [...store.entries()]
+        .filter(([k]) => k.startsWith(prefix))
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+      const offset = cursor ? parseInt(cursor, 10) : 0;
+      const pageSize = Math.min(1000, Math.max(1, limit));
+      const slice = all.slice(offset, offset + pageSize);
+      const nextOffset = offset + slice.length;
+      const list_complete = nextOffset >= all.length;
       return {
-        keys: [...store.entries()]
-          .filter(([k]) => k.startsWith(prefix))
-          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-          .slice(0, limit)
-          .map(([name, rec]) => (rec.metadata !== undefined ? { name, metadata: rec.metadata } : { name })),
-        list_complete: true,
+        keys: slice.map(([name, rec]) => (rec.metadata !== undefined ? { name, metadata: rec.metadata } : { name })),
+        list_complete,
+        ...(list_complete ? {} : { cursor: String(nextOffset) }),
         cacheStatus: null,
       };
     },
@@ -295,5 +300,76 @@ describe("leaderboard", () => {
     expect(stats.list).toBe(1);
     expect(stats.get).toBe(0);
     expect(stats.put).toBe(0);
+  });
+
+  it("paginates rankOf and topEntries past 1,000 KV keys and cleans up stale duplicate lb rows on read", async () => {
+    const { kv, store, stats } = mockKVWithStats();
+    const ev = `${TRACK}-paginated1250`;
+
+    // Populate 1,250 unique entries (spanning 2 KV list pages) plus 2 stale slower duplicate rows
+    const makePk = (n: number) => n.toString(16).padStart(16, "0").repeat(4);
+    for (let i = 0; i < 1250; i++) {
+      const pk = makePk(i + 1);
+      const ticks = 30000 + i;
+      const e = entry(pk, ticks);
+      await kv.put(`lb:${ev}:${String(ticks).padStart(8, "0")}:${pk.slice(0, 16)}`, JSON.stringify(e), {
+        metadata: e,
+      });
+      await kv.put(`best:${ev}:${pk}`, String(ticks));
+    }
+    // Insert stale duplicate rows for player 0 (page 1) and player 1100 (page 2)
+    const dup0Pk = makePk(1);
+    const dup0Key = `lb:${ev}:00030500:${dup0Pk.slice(0, 16)}`;
+    const dup0Entry = entry(dup0Pk, 30500);
+    store.set(dup0Key, { value: JSON.stringify(dup0Entry), metadata: dup0Entry });
+
+    const dup1100Pk = makePk(1101);
+    const dup1100Key = `lb:${ev}:00032000:${dup1100Pk.slice(0, 16)}`;
+    const dup1100Entry = entry(dup1100Pk, 32000);
+    store.set(dup1100Key, { value: JSON.stringify(dup1100Entry), metadata: dup1100Entry });
+
+    // Record a 1,251st entry slower than all 1,250 unique players -> must rank #1251 (not truncated at #1001, and not inflated by duplicates!)
+    const tailPk = "ff".repeat(32);
+    stats.list = 0;
+    const res = await recordLap(kv, ev, entry(tailPk, 35000));
+    expect(res).toEqual({ improved: true, rank: 1251 });
+    expect(stats.list).toBeGreaterThanOrEqual(2);
+
+    // topEntries(1251) paginates across both pages, returns 1251 unique entries, and deletes both stale duplicate keys
+    resetLeaderboardCache();
+    const top = await topEntries(kv, ev, 1251);
+    expect(top).toHaveLength(1251);
+    expect(top[0].ticks).toBe(30000);
+    expect(top[1250].ticks).toBe(35000);
+    expect(store.has(dup0Key)).toBe(false);
+    expect(store.has(dup1100Key)).toBe(false);
+  });
+
+  it("prevents a slower concurrent recordLap from clobbering a faster PB written mid-flight", async () => {
+    const { kv, store } = mockKVWithStats();
+    const ev = `${TRACK}-concurrentpb`;
+    const pk = "ab".repeat(32);
+
+    // Seed initial PB = 34000
+    await recordLap(kv, ev, entry(pk, 34000));
+
+    // Intercept kv.put on lb: so that right after slower submission writes its lb: key, a faster PB lands first
+    const origPut = kv.put.bind(kv);
+    let injected = false;
+    (kv as unknown as { put: typeof kv.put }).put = async (key: string, value: string, opts?: { metadata?: unknown }) => {
+      await origPut(key, value, opts);
+      if (!injected && key.startsWith(`lb:${ev}:00033000:`)) {
+        injected = true;
+        const fastEntry = entry(pk, 31000);
+        await origPut(`lb:${ev}:00031000:${pk.slice(0, 16)}`, JSON.stringify(fastEntry), { metadata: fastEntry });
+        await origPut(`best:${ev}:${pk}`, "31000");
+      }
+    };
+
+    const slowerRes = await recordLap(kv, ev, entry(pk, 33000));
+    expect(slowerRes).toEqual({ improved: false, rank: 1 });
+    expect(store.get(`best:${ev}:${pk}`)?.value).toBe("31000");
+    expect(store.has(`lb:${ev}:00033000:${pk.slice(0, 16)}`)).toBe(false);
+    expect(store.has(`lb:${ev}:00031000:${pk.slice(0, 16)}`)).toBe(true);
   });
 });

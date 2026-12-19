@@ -106,6 +106,11 @@ typedef struct Vehicle
 	float engine_damage;                      // 0..1
 	float crank_phase;                        // rad, only advanced when engine_damage > 0.55f
 	float scrape_intensity;                   // 0..1 per-tick metal-on-asphalt drag
+	// Accumulated per-tick external forces/torques applied to the chassis
+	// before b3World_Step (vehicle_update + tire cushions), so breakable-post
+	// velocity recovery preserves tire/aero/gravity impulses cleanly.
+	b3Vec3 step_force;
+	b3Vec3 step_torque;
 	int valid;
 } Vehicle;
 
@@ -149,6 +154,10 @@ void vehicle_destroy( Vehicle* v );
 
 // Teleport back to spawn pose and zero all dynamic state.
 void vehicle_reset( b3WorldId world, Vehicle* v, b3Vec3 pos, float yaw );
+
+// Apply a world-space force at a world point to v->chassis and accumulate it
+// into v->step_force / v->step_torque for post-step breakable recovery.
+void vehicle_apply_force( Vehicle* v, b3Vec3 force, b3Pos world_point );
 
 // Per-tick force computation, before b3World_Step. Inputs are unquantized
 // floats: steer [-1,1], throttle [0,1], brake [0,1], flags bitfield.

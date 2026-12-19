@@ -942,14 +942,18 @@ static int sObbOverlap( b3Vec3 cA, const b3Vec3 uA[3], const float eA[3], b3Vec3
 }
 
 // Exact 15-axis 3D OBB-OBB SAT overlap test returning Minimum Translation
-// Vector (penetration depth + unit normal pointing from B into A). Pure
-// deterministic scalar float math.
+// Vector (penetration depth, unit normal pointing from B into A, and winning
+// axis metadata for exact contact-point extraction). Pure deterministic float math.
 static int sObbOverlapMtv( b3Vec3 cA, const b3Vec3 uA[3], const float eA[3], b3Vec3 cB, const b3Vec3 uB[3],
-						   const float eB[3], float* out_pen, b3Vec3* out_normal )
+						   const float eB[3], float* out_pen, b3Vec3* out_normal, int* out_type, int* out_ia,
+						   int* out_ib )
 {
 	b3Vec3 d = b3Sub( cA, cB ); // points from tire stack B toward chassis A
 	float best_pen = 1.0e30f;
 	b3Vec3 best_axis = { 0.0f, 0.0f, 0.0f };
+	int best_type = 0;
+	int best_ia = 0;
+	int best_ib = 0;
 
 	// 3 face axes of B (tested first so barrier face normals win ties)
 	for ( int j = 0; j < 3; ++j )
@@ -968,6 +972,8 @@ static int sObbOverlapMtv( b3Vec3 cA, const b3Vec3 uA[3], const float eA[3], b3V
 		{
 			best_pen = overlap;
 			best_axis = ( proj >= 0.0f ) ? axis : b3Neg( axis );
+			best_type = 0;
+			best_ib = j;
 		}
 	}
 
@@ -988,6 +994,8 @@ static int sObbOverlapMtv( b3Vec3 cA, const b3Vec3 uA[3], const float eA[3], b3V
 		{
 			best_pen = overlap;
 			best_axis = ( proj >= 0.0f ) ? axis : b3Neg( axis );
+			best_type = 1;
+			best_ia = i;
 		}
 	}
 
@@ -1017,13 +1025,172 @@ static int sObbOverlapMtv( b3Vec3 cA, const b3Vec3 uA[3], const float eA[3], b3V
 			{
 				best_pen = overlap;
 				best_axis = ( proj >= 0.0f ) ? axis : b3Neg( axis );
+				best_type = 2;
+				best_ia = i;
+				best_ib = j;
 			}
 		}
 	}
 
 	*out_pen = best_pen;
 	*out_normal = best_axis;
+	*out_type = best_type;
+	*out_ia = best_ia;
+	*out_ib = best_ib;
 	return 1;
+}
+
+static int sClipPolyPlane( const b3Vec3* in_pts, int in_n, b3Vec3* out_pts, b3Vec3 plane_pt, b3Vec3 plane_n )
+{
+	if ( in_n <= 0 )
+	{
+		return 0;
+	}
+	int out_n = 0;
+	b3Vec3 prev = in_pts[in_n - 1];
+	float prev_d = b3Dot( b3Sub( prev, plane_pt ), plane_n );
+	for ( int i = 0; i < in_n; ++i )
+	{
+		b3Vec3 curr = in_pts[i];
+		float curr_d = b3Dot( b3Sub( curr, plane_pt ), plane_n );
+		if ( curr_d <= 0.0f )
+		{
+			if ( prev_d > 0.0f && out_n < 16 )
+			{
+				float t = prev_d / ( prev_d - curr_d );
+				out_pts[out_n++] = b3Add( prev, b3MulSV( t, b3Sub( curr, prev ) ) );
+			}
+			if ( out_n < 16 )
+			{
+				out_pts[out_n++] = curr;
+			}
+		}
+		else if ( prev_d <= 0.0f && out_n < 16 )
+		{
+			float t = prev_d / ( prev_d - curr_d );
+			out_pts[out_n++] = b3Add( prev, b3MulSV( t, b3Sub( curr, prev ) ) );
+		}
+		prev = curr;
+		prev_d = curr_d;
+	}
+	return out_n;
+}
+
+static void sBuildBoxFaceQuad( b3Vec3 c, const b3Vec3 u[3], const float e[3], int axis, float sign, b3Vec3 out[4] )
+{
+	int a1 = ( axis + 1 ) % 3;
+	int a2 = ( axis + 2 ) % 3;
+	b3Vec3 fc = b3MulAdd( c, sign * e[axis], u[axis] );
+	b3Vec3 s1 = b3MulSV( e[a1], u[a1] );
+	b3Vec3 s2 = b3MulSV( e[a2], u[a2] );
+	out[0] = b3Sub( b3Sub( fc, s1 ), s2 );
+	out[1] = b3Sub( b3Add( fc, s1 ), s2 );
+	out[2] = b3Add( b3Add( fc, s1 ), s2 );
+	out[3] = b3Add( b3Sub( fc, s1 ), s2 );
+}
+
+static b3Vec3 sObbContactPoint( b3Vec3 cA, const b3Vec3 uA[3], const float eA[3], b3Vec3 cB, const b3Vec3 uB[3],
+								const float eB[3], int axis_type, int ia, int ib, b3Vec3 sep_normal )
+{
+	if ( axis_type == 0 || axis_type == 1 )
+	{
+		int ref_is_b = ( axis_type == 0 );
+		b3Vec3 ref_c = ref_is_b ? cB : cA;
+		const b3Vec3* ref_u = ref_is_b ? uB : uA;
+		const float* ref_e = ref_is_b ? eB : eA;
+		int ref_axis = ref_is_b ? ib : ia;
+		b3Vec3 ref_n = ref_is_b ? sep_normal : b3Neg( sep_normal );
+
+		b3Vec3 inc_c = ref_is_b ? cA : cB;
+		const b3Vec3* inc_u = ref_is_b ? uA : uB;
+		const float* inc_e = ref_is_b ? eA : eB;
+
+		int inc_axis = 0;
+		float best_abs = -1.0f;
+		float inc_sign = 1.0f;
+		for ( int k = 0; k < 3; ++k )
+		{
+			float d = b3Dot( inc_u[k], ref_n );
+			float ad = b3AbsFloat( d );
+			if ( ad > best_abs )
+			{
+				best_abs = ad;
+				inc_axis = k;
+				inc_sign = ( d >= 0.0f ) ? -1.0f : 1.0f;
+			}
+		}
+
+		b3Vec3 buf0[16], buf1[16];
+		sBuildBoxFaceQuad( inc_c, inc_u, inc_e, inc_axis, inc_sign, buf0 );
+		int n = 4;
+
+		for ( int k = 0; k < 3; ++k )
+		{
+			if ( k == ref_axis )
+			{
+				continue;
+			}
+			b3Vec3 p_pos = b3MulAdd( ref_c, ref_e[k], ref_u[k] );
+			n = sClipPolyPlane( buf0, n, buf1, p_pos, ref_u[k] );
+			b3Vec3 p_neg = b3MulAdd( ref_c, -ref_e[k], ref_u[k] );
+			n = sClipPolyPlane( buf1, n, buf0, p_neg, b3Neg( ref_u[k] ) );
+		}
+
+		b3Vec3 ref_face_pt = b3MulAdd( ref_c, ref_e[ref_axis], ref_n );
+		int n_depth = sClipPolyPlane( buf0, n, buf1, ref_face_pt, ref_n );
+		if ( n_depth > 0 )
+		{
+			b3Vec3 sum = b3Vec3_zero;
+			for ( int k = 0; k < n_depth; ++k )
+			{
+				sum = b3Add( sum, buf1[k] );
+			}
+			return b3MulSV( 1.0f / (float)n_depth, sum );
+		}
+		if ( n > 0 )
+		{
+			b3Vec3 sum = b3Vec3_zero;
+			for ( int k = 0; k < n; ++k )
+			{
+				sum = b3Add( sum, buf0[k] );
+			}
+			return b3MulSV( 1.0f / (float)n, sum );
+		}
+		return b3MulAdd( inc_c, inc_sign * inc_e[inc_axis], inc_u[inc_axis] );
+	}
+
+	// Edge-edge contact: closest point between the two supporting edges.
+	b3Vec3 pA = cA;
+	for ( int k = 0; k < 3; ++k )
+	{
+		if ( k == ia )
+		{
+			continue;
+		}
+		float sgn = ( b3Dot( sep_normal, uA[k] ) <= 0.0f ) ? 1.0f : -1.0f;
+		pA = b3MulAdd( pA, sgn * eA[k], uA[k] );
+	}
+	b3Vec3 pB = cB;
+	for ( int m = 0; m < 3; ++m )
+	{
+		if ( m == ib )
+		{
+			continue;
+		}
+		float sgn = ( b3Dot( sep_normal, uB[m] ) >= 0.0f ) ? 1.0f : -1.0f;
+		pB = b3MulAdd( pB, sgn * eB[m], uB[m] );
+	}
+	b3Vec3 dA = uA[ia];
+	b3Vec3 dB = uB[ib];
+	b3Vec3 r = b3Sub( pA, pB );
+	float b = b3Dot( dA, dB );
+	float c = b3Dot( dA, r );
+	float f = b3Dot( dB, r );
+	float denom = 1.0f - b * b;
+	float s = denom > 1.0e-6f ? b3ClampFloat( ( b * f - c ) / denom, -eA[ia], eA[ia] ) : 0.0f;
+	float t = b3ClampFloat( b * s + f, -eB[ib], eB[ib] );
+	s = b3ClampFloat( b * t - c, -eA[ia], eA[ia] );
+	return b3MulSV( 0.5f, b3Add( b3MulAdd( pA, s, dA ), b3MulAdd( pB, t, dB ) ) );
 }
 
 static void sStepTireCushionObj( Sim* sim, SimColliderRuntime* obj, b3BodyId chassis, b3Vec3 cA, const b3Vec3 uA[3],
@@ -1059,7 +1226,8 @@ static void sStepTireCushionObj( Sim* sim, SimColliderRuntime* obj, b3BodyId cha
 	const float eB[3] = { obj->half.x, obj->half.y, obj->half.z };
 	float pen = 0.0f;
 	b3Vec3 sep_normal = { 0.0f, 0.0f, 0.0f };
-	if ( !sObbOverlapMtv( cA, uA, eA, obj->pos, uB, eB, &pen, &sep_normal ) )
+	int axis_type = 0, ia = 0, ib = 0;
+	if ( !sObbOverlapMtv( cA, uA, eA, obj->pos, uB, eB, &pen, &sep_normal, &axis_type, &ia, &ib ) )
 	{
 		if ( obj->cushion_active )
 		{
@@ -1068,16 +1236,11 @@ static void sStepTireCushionObj( Sim* sim, SimColliderRuntime* obj, b3BodyId cha
 		return;
 	}
 
-	// Closest point on outer tire-stack OBB to chassis center, clamped inside
-	// chassis bounds (vertical clamped near CoM to avoid pitch spikes).
-	b3Vec3 rel_ca = b3Sub( cA, obj->pos );
-	float bx = b3ClampFloat( b3Dot( rel_ca, uB[0] ), -obj->half.x, obj->half.x );
-	float by = b3ClampFloat( b3Dot( rel_ca, uB[1] ), -obj->half.y, obj->half.y );
-	float bz = b3ClampFloat( b3Dot( rel_ca, uB[2] ), -obj->half.z, obj->half.z );
-	b3Vec3 closest_on_b =
-		b3Add( obj->pos, b3Add( b3MulSV( bx, uB[0] ), b3Add( b3MulSV( by, uB[1] ), b3MulSV( bz, uB[2] ) ) ) );
+	// Actual OBB-to-OBB contact centroid clamped inside chassis bounds (vertical
+	// clamped near CoM to avoid spurious pitch flips against tall tire stacks).
+	b3Vec3 contact_pt = sObbContactPoint( cA, uA, eA, obj->pos, uB, eB, axis_type, ia, ib, sep_normal );
 
-	b3Vec3 local_hit = b3Body_GetLocalPoint( chassis, closest_on_b );
+	b3Vec3 local_hit = b3Body_GetLocalPoint( chassis, contact_pt );
 	local_hit.x = b3ClampFloat( local_hit.x, -0.95f, 0.95f );
 	local_hit.y = b3ClampFloat( local_hit.y, local_com.y - 0.15f, local_com.y + 0.15f );
 	local_hit.z = b3ClampFloat( local_hit.z, -2.20f, 2.20f );
@@ -1113,7 +1276,7 @@ static void sStepTireCushionObj( Sim* sim, SimColliderRuntime* obj, b3BodyId cha
 
 	if ( f_norm > 0.0f )
 	{
-		b3Body_ApplyForce( chassis, f_vec, world_hit, true );
+		vehicle_apply_force( &sim->vehicle, f_vec, world_hit );
 	}
 
 	// Emit a TIRE_STACK impact event (SIM_IMPACT_DEFORMED) on initial compression.
