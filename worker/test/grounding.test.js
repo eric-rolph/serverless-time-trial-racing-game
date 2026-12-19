@@ -832,18 +832,18 @@ describe("Dynamic circuit VFX, shader uniform & prewarm contracts", () => {
           if (!skinMat) skinMat = batch.material;
         }
         if (batch.name.startsWith("Crowd torso pose")) {
-          expect(batch.material.customProgramCacheKey?.()).toBe("ApexCrowdShirtArticulated2026_v3");
+          expect(batch.material.customProgramCacheKey?.()).toBe("ApexCrowdShirtArticulated2026_v4");
           if (!shirtMat) shirtMat = batch.material;
           if (!torsoGeo) torsoGeo = batch.geometry;
         } else if (batch.name === "Crowd team flags") {
-          expect(batch.material.customProgramCacheKey?.()).toBe("ApexCrowdFlagArticulated2026_v3");
+          expect(batch.material.customProgramCacheKey?.()).toBe("ApexCrowdFlagArticulated2026_v4");
           flagMat = batch.material;
           flagBatch = batch;
         } else if (batch.name === "Crowd short hair" || batch.name === "Crowd layered hair") {
-          expect(batch.material.customProgramCacheKey?.()).toBe("ApexCrowdHairArticulated2026_v3");
+          expect(batch.material.customProgramCacheKey?.()).toBe("ApexCrowdHairArticulated2026_v4");
           hairMat = batch.material;
         } else {
-          expect(batch.material.customProgramCacheKey?.()).toBe("ApexCrowdArticulated2026_v3");
+          expect(batch.material.customProgramCacheKey?.()).toBe("ApexCrowdArticulated2026_v4");
           if (batch.name === "Crowd baseball caps" || batch.name === "Crowd bucket hats") {
             capMat = batch.material;
           }
@@ -961,12 +961,17 @@ describe("Dynamic circuit VFX, shader uniform & prewarm contracts", () => {
     expect(q3Pinstripe[3]).toBe(0);
     expect(q3Pinstripe[0]).toBeGreaterThan(215);
 
-    // Far LOD finite bounds + aFarMask + keyed articulated far shader
+    // Far LOD finite bounds + aFarMask + keyed articulated far shader (with uCrowdCheer)
     expect(farMesh.geometry.boundingSphere).not.toBeNull();
     expect(Number.isFinite(farMesh.geometry.boundingSphere.radius) && farMesh.geometry.boundingSphere.radius > 0).toBe(true);
     expect(farMesh.geometry.attributes.aFarMask?.itemSize).toBe(1);
-    expect(farMesh.material.customProgramCacheKey?.()).toBe("ApexCrowdFarArticulated2026_v2");
+    expect(farMesh.material.customProgramCacheKey?.()).toBe("ApexCrowdFarArticulated2026_v3");
     uniqueMats.add(farMesh.material);
+    expect(Array.isArray(ambGroup.userData.grandstands)).toBe(true);
+    expect(ambGroup.userData.grandstands.length).toBeGreaterThanOrEqual(1);
+    expect(typeof ambGroup.userData.setCrowdCheer).toBe("function");
+    ambGroup.userData.setCrowdCheer(0.85);
+    ambGroup.userData.setCrowdCheer(0);
 
     // Guard zero material.needsUpdate mutations across ALL crowd materials during live updates
     let needsUpdateWrites = 0;

@@ -1,11 +1,9 @@
-// The asynchronous referee (docs/ARCHITECTURE.md). Pipeline per submission:
-//   verify signature → telemetry heuristics → wasm replay → KV leaderboard.
+// The asynchronous referee (docs/ARCHITECTURE.md, docs/SECURITY-AUDIT.md).
+// Pipeline per submission:
+//   Origin/rate-limit -> Ed25519 signature + v2 envelope -> session & behavioral proof ->
+//   single-use atomic burn -> 4-channel forensics + clone/hash dedup -> WASM replay ->
+//   HMAC-sealed, hash-chained Durable Object + KV standings (or secure deferred claim).
 
-// Bundled artifacts — wrangler rules: CompiledWasm for .wasm, Data for .bin.
-// CI copies the freshly built sim.wasm + weekly track here before deploy.
-// sim_wasm.bin is the same bytes as sim.wasm, imported as Data so we can SERVE
-// the canonical binary to clients — a self-built sim.wasm from a different
-// compiler version would hash-mismatch on replay.
 import SIM_WASM from "../assets/sim.wasm";
 import SIM_WASM_BYTES from "../assets/sim_wasm.bin";
 import TRACK_BIN from "../assets/track.bin";
@@ -13,7 +11,34 @@ import TRACK_BIN from "../assets/track.bin";
 import { verifyAndAnalyzeBehavior } from "./behavior";
 import { computeLapFingerprint, findReplayClone } from "./fingerprint";
 import { analyzeTelemetry, type HeuristicContext } from "./heuristics";
-import { recordLap, topEntries } from "./leaderboard";
+import {
+  bytesToHex,
+  canonicalClaimNameMessage,
+  canonicalSubmitEnvelopeV2,
+  CLAIM_NAME_DOMAIN_TAG,
+  computeIpSubnetHash,
+  computeLeaderboardDigest,
+  currentRotationInfo,
+  sanitizeDriverName,
+  sealLeaderboardEntry,
+  sha256Hex,
+  signClaimMac,
+  SUBMIT_V2_DOMAIN_TAG,
+  toB64Url,
+  verifyClaimMac,
+  verifyLeaderboardEntry,
+} from "./integrity";
+import {
+  checkAndRecordLogHashKV,
+  deleteUnclaimedKV,
+  getUnclaimedKV,
+  invalidateLeaderboardEventCache,
+  recordLap,
+  stageUnclaimedKV,
+  topEntries,
+  type LeaderboardEntry,
+} from "./leaderboard";
+import { createLedgerClient, RefereeLedger, type LedgerClient, type StagedUnclaimedRecord } from "./ledger";
 import {
   b64decode,
   b64encode,
@@ -30,22 +55,30 @@ import { replayLap } from "./replay";
 import {
   finalizeClaimedSession,
   issueSessionToken,
+  markSessionUsed,
   resolveSessionSecret,
   tryClaimSession,
   verifySessionToken,
 } from "./session";
-import { verifySignature } from "./verify";
+import { verifySignature, verifyTaggedSignature } from "./verify";
+
+export { RefereeLedger };
 
 export interface Env {
   LEADERBOARD: KVNamespace;
+  /** Strongly-consistent SQLite Durable Object backing atomic nonce burn,
+   *  rate limits, hash-chained standings, and deferred driver name claims. */
+  REFEREE_LEDGER?: DurableObjectNamespace;
   /** "edge" (default): replay at the edge, needs Workers Paid CPU budget.
-   *  "queue": free-plan mode — verify signature + heuristics here, park the
-   *  log in KV as pending:*, and let the GitHub Actions sweeper
-   *  (.github/workflows/validate-pending.yml) replay it within ~30 min. */
+   *  "queue": free-tier mode — verify signature + heuristics here, park the
+   *  log in KV as pending:*, and let the GitHub Actions sweeper replay it. */
   VALIDATE_MODE?: string;
-  /** Optional HMAC secret for stateless /api/session challenges (ADR-009).
-   *  If unset, a 256-bit key is provisioned once in KV and cached per isolate. */
+  /** Optional HMAC secret for stateless /api/session & leaderboard integrity seals.
+   *  If unset, a 256-bit key is provisioned atomically once in RefereeLedger/KV. */
   SESSION_SECRET?: string;
+  /** When "true" (enabled in production wrangler.toml), hard-rejects unauthenticated
+   *  submissions missing a live /api/session token or signed RuntimeBehaviorV1. */
+  REQUIRE_SESSION_PROOF?: string;
 }
 
 export interface RefereeAssets {
@@ -56,13 +89,37 @@ export interface RefereeAssets {
 
 const encoder = new TextEncoder();
 const MAX_DIAG_BYTES = 16 * 1024;
+const MAX_CLAIM_BYTES = 4 * 1024;
 const DIAG_RATE_LIMIT = 10;
 const DIAG_WINDOW_MS = 60_000;
+const SESSION_RATE_LIMIT = 30;
+const SESSION_WINDOW_MS = 60_000;
+const SUBMIT_IP_RATE_LIMIT = 12;
+const SUBMIT_PK_RATE_LIMIT = 6;
+const SUBMIT_WINDOW_MS = 60_000;
+const CLAIM_RATE_LIMIT = 10;
+const CLAIM_WINDOW_MS = 600_000;
+const CLAIM_TTL_MS = 7 * 24 * 3600 * 1000;
+const CLAIM_TTL_S = 7 * 24 * 3600;
+const CLAIM_TIMESTAMP_WINDOW_MS = 5 * 60 * 1000;
+const SESSION_USED_TTL_MS = (6 * 3600 + 300) * 1000;
+
+const SECURITY_HEADERS: Record<string, string> = {
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "DENY",
+  "referrer-policy": "strict-origin-when-cross-origin",
+  "strict-transport-security": "max-age=31536000; includeSubDomains",
+};
 
 const json = (obj: unknown, status = 200, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(obj), {
     status,
-    headers: { "content-type": "application/json", "access-control-allow-origin": "*", ...headers },
+    headers: {
+      "content-type": "application/json",
+      "access-control-allow-origin": "*",
+      ...SECURITY_HEADERS,
+      ...headers,
+    },
   });
 
 function toArrayBuffer(data: ArrayBuffer | Uint8Array): ArrayBuffer {
@@ -87,9 +144,6 @@ function safeClose(ws: WebSocket, code = 1000): void {
   }
 }
 
-/** Runtimes deliver WebSocket binary frames as ArrayBuffer, a view, or a Blob
- *  depending on spec vintage — normalize all three, and name the type if it's
- *  something else so the rejection detail is diagnosable. */
 async function toBuffer(data: unknown): Promise<ArrayBuffer> {
   if (data instanceof ArrayBuffer) return data;
   if (ArrayBuffer.isView(data)) {
@@ -97,6 +151,28 @@ async function toBuffer(data: unknown): Promise<ArrayBuffer> {
   }
   if (typeof Blob !== "undefined" && data instanceof Blob) return data.arrayBuffer();
   throw new Error(`unsupported binary frame type: ${Object.prototype.toString.call(data)}`);
+}
+
+function isAllowedWsOrigin(request: Request, reqUrl: URL): boolean {
+  const origin = request.headers.get("origin");
+  if (!origin) return true; // Native CLI / non-browser client
+  try {
+    const o = new URL(origin);
+    if (o.host === reqUrl.host) return true;
+    if (o.hostname === "localhost" || o.hostname === "127.0.0.1") return true;
+    if (o.hostname.endsWith(".workers.dev") && o.protocol === "https:") return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function clientIp(request: Request): string | null {
+  return (
+    request.headers.get("cf-connecting-ip") ??
+    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ??
+    null
+  );
 }
 
 export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env> {
@@ -112,16 +188,90 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
   const simHashHex = hex64(fnv1a64(simBytes));
 
   // A change of physics creates a new competition even on the same layout.
-  // Use a hyphen within the event key to preserve the KV rank field offsets.
   const eventKey = (track: string) => `${track}-${simHashHex}`;
 
-  // Per-isolate sliding window rate limiter for /api/diag writes.
-  const diagTimestamps: number[] = [];
+  // Per-isolate sliding-window fallback rate limiter (used when REFEREE_LEDGER DO is unbound).
+  const localBuckets = new Map<string, number[]>();
+  const localNonces = new Map<string, number>();
 
-  /** Serve a per-deploy binary artifact with ETag revalidation. The URLs are
-   *  mutable (same path, new bytes after a deploy), so no-cache + etag — the
-   *  browser revalidates every load and gets a body-less 304 unless the deploy
-   *  changed the artifact. Never max-age/immutable here. */
+  async function checkRateLimit(
+    ledger: LedgerClient | null,
+    bucket: string,
+    limit: number,
+    windowMs: number,
+  ): Promise<{ allowed: boolean; retryAfterMs: number }> {
+    const now = Date.now();
+    if (ledger) {
+      const r = await ledger.rateLimit(bucket, limit, windowMs, now);
+      return { allowed: r.allowed, retryAfterMs: r.retryAfterMs };
+    }
+    let arr = localBuckets.get(bucket);
+    if (!arr) {
+      if (localBuckets.size > 512) localBuckets.clear();
+      arr = [];
+      localBuckets.set(bucket, arr);
+    }
+    while (arr.length > 0 && now - arr[0] >= windowMs) arr.shift();
+    if (arr.length >= limit) {
+      return { allowed: false, retryAfterMs: Math.max(1000, arr[0] + windowMs - now) };
+    }
+    arr.push(now);
+    return { allowed: true, retryAfterMs: 0 };
+  }
+
+  async function consumeClaimNonce(
+    env: Env,
+    ledger: LedgerClient | null,
+    nonce: string,
+  ): Promise<boolean> {
+    const now = Date.now();
+    if (ledger) {
+      return ledger.consumeNonce(nonce, "claim", CLAIM_TIMESTAMP_WINDOW_MS * 2, now);
+    }
+    const prevExp = localNonces.get(nonce);
+    if (prevExp !== undefined && prevExp > now) return false;
+    const kvKey = `cnonce:${nonce}`;
+    const existing = await env.LEADERBOARD.get(kvKey);
+    if (existing !== null) {
+      localNonces.set(nonce, now + CLAIM_TIMESTAMP_WINDOW_MS * 2);
+      return false;
+    }
+    await env.LEADERBOARD.put(kvKey, "1", { expirationTtl: 600 });
+    if (localNonces.size > 1024) localNonces.clear();
+    localNonces.set(nonce, now + CLAIM_TIMESTAMP_WINDOW_MS * 2);
+    return true;
+  }
+
+  /** Fetch verified top standings from DO + KV, stripping any entry with an invalid MAC. */
+  async function loadVerifiedStandings(
+    env: Env,
+    ledger: LedgerClient | null,
+    masterSecret: Uint8Array,
+    evKey: string,
+    limit = 100,
+  ): Promise<{ entries: LeaderboardEntry[]; chainHead: string | null }> {
+    const kvEntries = await topEntries(env.LEADERBOARD, evKey, limit, {
+      secret: masterSecret,
+      allowUnsealedLegacy: true,
+    });
+    if (!ledger) {
+      return { entries: kvEntries, chainHead: null };
+    }
+    const { entries: doEntries, chainHead } = await ledger.topEntries(evKey, limit);
+    const merged = new Map<string, LeaderboardEntry>();
+    for (const e of kvEntries) {
+      merged.set(e.pubkey, e);
+    }
+    for (const e of doEntries) {
+      const check = await verifyLeaderboardEntry(masterSecret, evKey, e, { allowUnsealedLegacy: false });
+      if (!check.valid) continue;
+      const cur = merged.get(e.pubkey);
+      if (!cur || e.ticks <= cur.ticks) merged.set(e.pubkey, e);
+    }
+    const sorted = [...merged.values()].sort((a, b) => a.ticks - b.ticks).slice(0, limit);
+    return { entries: sorted, chainHead };
+  }
+
   const binaryWithEtag = (
     request: Request,
     body: BodyInit,
@@ -137,6 +287,7 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
       etag,
       "cache-control": "no-cache",
       "access-control-allow-origin": "*",
+      ...SECURITY_HEADERS,
     };
     const inm = request.headers.get("if-none-match");
     if (inm && inm.split(",").some((t) => t.trim().replace(/^W\//, "") === etag || t.trim() === "*")) {
@@ -145,7 +296,7 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
     return new Response(body, { headers });
   };
 
-  function handleSubmission(ws: WebSocket, env: Env, ctx: ExecutionContext): void {
+  function handleSubmission(ws: WebSocket, env: Env, ctx: ExecutionContext, ip: string | null): void {
     ws.accept();
     let header: SubmitHeader | null = null;
     let settled = false;
@@ -194,7 +345,7 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
               return;
             }
             try {
-              await processLog(ws, env, h, raw);
+              await processLog(ws, env, h, raw, ip);
             } catch (err) {
               safeSend(
                 ws,
@@ -224,6 +375,7 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
     env: Env,
     header: SubmitHeader,
     raw: ArrayBuffer,
+    ip: string | null,
   ): Promise<void> {
     const rawBytes = new Uint8Array(raw);
     const done = (msg: Record<string, unknown>) => {
@@ -274,7 +426,7 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
       });
     }
 
-    // 1. Signature ---------------------------------------------------------------
+    // 1. Ed25519 Signature over raw LAPLOG --------------------------------------
     let pubkey: Uint8Array;
     let sig: Uint8Array;
     try {
@@ -286,28 +438,37 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
     if (!(await verifySignature(pubkey, sig, rawBytes))) {
       return done({ type: "result", status: "rejected", reason: "bad_signature" });
     }
-    safeSend(ws, JSON.stringify({ type: "ack", stage: "verified" }));
+    const pubkeyHex = bytesToHex(pubkey);
+    const ledger = createLedgerClient(env.REFEREE_LEDGER);
+    const masterSecret = await resolveSessionSecret(env.LEADERBOARD, env.SESSION_SECRET, ledger);
+    const ipHash = ip ? await computeIpSubnetHash(masterSecret, ip) : undefined;
 
-    // 2. Multi-layer Anti-TAS gate (ADR-006 + ADR-009):
-    //    2A: Stateless session challenge + signed RuntimeBehaviorV1
-    //    2B: 4-channel input-stream forensics (steer, throttle, brake, flags)
-    //    2C: Cross-leaderboard 128-byte behavioral clone fingerprint
-    const pubkeyHex = [...pubkey].map((b) => b.toString(16).padStart(2, "0")).join("");
+    // Global per-pubkey submission rate limit (protects 30s WASM CPU budget from abuse).
+    if (ledger) {
+      const pkLimit = await checkRateLimit(ledger, `rl:submit:pk:${pubkeyHex.slice(0, 16)}`, SUBMIT_PK_RATE_LIMIT, SUBMIT_WINDOW_MS);
+      if (!pkLimit.allowed) {
+        return done({ type: "result", status: "rejected", reason: "rate_limited", detail: "too_many_submissions" });
+      }
+    }
+
+    const logSha256 = await sha256Hex(rawBytes);
+
+    // 2. Multi-layer Anti-TAS gate (ADR-006 + ADR-009 + Audit Hardening):
     const combinedFlags = new Set<string>();
     let expectedSid: string | undefined;
     let sessionElapsedMs: number | undefined;
     let heuristicContext: HeuristicContext | undefined;
 
     if (header.sessionToken !== undefined) {
-      const secret = await resolveSessionSecret(env.LEADERBOARD, env.SESSION_SECRET);
       const sv = await verifySessionToken(
-        secret,
+        masterSecret,
         header.sessionToken,
         trackHashHex,
         simHashHex,
         ticksToMs(Math.max(log.tickCount, log.claimedLapTicks)),
         Date.now(),
         env.LEADERBOARD,
+        { pubkeyPrefix: pubkeyHex.slice(0, 16), ipSubnetHash: ipHash },
       );
       if (sv.tampered) {
         return done({
@@ -319,8 +480,44 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
       }
       expectedSid = sv.payload?.sid;
       sessionElapsedMs = sv.elapsedMs;
+      // Completing a >= 5s lap faster than real wall-clock time is physically impossible -> hard reject!
+      if (sv.flags.includes("session_clock_impossible")) {
+        return done({
+          type: "result",
+          status: "rejected",
+          reason: "telemetry_tampered",
+          detail: "session_clock_impossible",
+        });
+      }
       for (const f of sv.flags) combinedFlags.add(f);
     }
+
+    // Optional v2 header envelope signature: cryptographically binds name, claimMode,
+    // sessionId, behaviorSha256, and logSha256 under the driver's Ed25519 key so no
+    // field in the submit header can be spoofed or altered in transit.
+    if (header.submitSig !== undefined) {
+      let envSigBytes: Uint8Array;
+      try {
+        envSigBytes = b64decode(header.submitSig, 64);
+      } catch {
+        return done({ type: "result", status: "rejected", reason: "bad_signature", detail: "submit_sig_malformed" });
+      }
+      const behaviorSha256 = header.behaviorJson ? await sha256Hex(header.behaviorJson) : "";
+      const envMsg = canonicalSubmitEnvelopeV2({
+        trackHashHex,
+        logSha256,
+        name: header.name,
+        claimMode: header.claimMode ?? "immediate",
+        sessionId: expectedSid ?? "",
+        behaviorSha256,
+      });
+      const envOk = await verifyTaggedSignature(pubkey, envSigBytes, SUBMIT_V2_DOMAIN_TAG, encoder.encode(envMsg));
+      if (!envOk) {
+        return done({ type: "result", status: "rejected", reason: "bad_signature", detail: "submit_envelope_invalid" });
+      }
+    }
+
+    safeSend(ws, JSON.stringify({ type: "ack", stage: "verified" }));
 
     const hasBehavior = header.behaviorJson !== undefined || header.behaviorSig !== undefined;
     if (hasBehavior) {
@@ -350,45 +547,97 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
           detail: bv.reason,
         });
       }
-      if (bv.parsed) heuristicContext = { inputMode: bv.parsed.inputMode };
-      for (const f of bv.flags) combinedFlags.add(f);
-    }
-
-    // Atomically claim and burn the single-use session token BEFORE heuristics/replay
-    // so concurrent WS bursts and failed-probe oracles can never reuse a session token.
-    if (expectedSid) {
-      const claimed = await tryClaimSession(env.LEADERBOARD, expectedSid);
-      if (!claimed) {
+      // Hard-reject cryptographic/browser-confirmed impossibilities (synthetic DOM events / mismatched behavior log).
+      if (bv.flags.includes("synthetic_dom_events")) {
         return done({
           type: "result",
           status: "rejected",
           reason: "telemetry_tampered",
-          detail: "session_token_reused",
+          detail: "synthetic_dom_events",
         });
       }
-      let burned = false;
-      try {
-        await finalizeClaimedSession(env.LEADERBOARD, expectedSid, pubkeyHex, true);
-        burned = true;
-      } finally {
-        if (!burned) {
-          await finalizeClaimedSession(env.LEADERBOARD, expectedSid, pubkeyHex, false);
+      if (bv.flags.includes("telemetry_log_mismatch")) {
+        return done({
+          type: "result",
+          status: "rejected",
+          reason: "telemetry_tampered",
+          detail: "telemetry_log_mismatch",
+        });
+      }
+      if (bv.parsed) heuristicContext = { inputMode: bv.parsed.inputMode };
+      for (const f of bv.flags) combinedFlags.add(f);
+    }
+
+    // In production (REQUIRE_SESSION_PROOF="true"), reject raw unauthenticated submissions
+    // lacking a live /api/session challenge or signed RuntimeBehaviorV1 envelope.
+    if ((!header.sessionToken || !hasBehavior) && env.REQUIRE_SESSION_PROOF === "true") {
+      return done({
+        type: "result",
+        status: "rejected",
+        reason: "telemetry_tampered",
+        detail: "session_proof_required",
+      });
+    }
+
+    // Atomically burn the single-use session token BEFORE heuristics/replay (DO linearizable + KV mirror).
+    if (expectedSid) {
+      if (ledger) {
+        const claimed = await ledger.consumeSession(expectedSid, pubkeyHex, SESSION_USED_TTL_MS);
+        if (!claimed) {
+          return done({
+            type: "result",
+            status: "rejected",
+            reason: "telemetry_tampered",
+            detail: "session_token_reused",
+          });
+        }
+        await markSessionUsed(env.LEADERBOARD, expectedSid, pubkeyHex).catch(() => {});
+      } else {
+        const claimed = await tryClaimSession(env.LEADERBOARD, expectedSid);
+        if (!claimed) {
+          return done({
+            type: "result",
+            status: "rejected",
+            reason: "telemetry_tampered",
+            detail: "session_token_reused",
+          });
+        }
+        let burned = false;
+        try {
+          await finalizeClaimedSession(env.LEADERBOARD, expectedSid, pubkeyHex, true);
+          burned = true;
+        } finally {
+          if (!burned) {
+            await finalizeClaimedSession(env.LEADERBOARD, expectedSid, pubkeyHex, false);
+          }
         }
       }
     }
 
     if (!header.sessionToken || !hasBehavior) {
-      // Backward-compatible advisory signal: legacy clients still pass if
-      // input-stream forensics are spotless; offline TAS scripts bypassing
-      // /api/session are hard-rejected on ANY single forensic flag.
       combinedFlags.add("no_session_proof");
+    }
+
+    const evKey = eventKey(trackHashHex);
+
+    // Exact bit-for-bit cross-driver LAPLOG deduplication (catches stolen logs even on straight test tracks).
+    const dupCheck = ledger
+      ? await ledger.checkLogHash(evKey, logSha256, pubkeyHex)
+      : await checkAndRecordLogHashKV(env.LEADERBOARD, evKey, logSha256, pubkeyHex);
+    if (dupCheck.duplicateOfOther) {
+      return done({
+        type: "result",
+        status: "rejected",
+        reason: "heuristics_failed",
+        detail: "replay_clone",
+      });
     }
 
     const verdict = analyzeTelemetry(log.steer, log.throttle, log.brake, log.flags, heuristicContext);
     for (const f of verdict.flags) combinedFlags.add(f);
 
     const fp = computeLapFingerprint(log.steer, log.throttle, log.brake);
-    const existingTop = await topEntries(env.LEADERBOARD, eventKey(trackHashHex), 100);
+    const { entries: existingTop } = await loadVerifiedStandings(env, ledger, masterSecret, evKey, 100);
     const cloneMatch = findReplayClone(fp, pubkeyHex, existingTop);
     if (cloneMatch?.severe) {
       return done({
@@ -425,8 +674,8 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
       await env.LEADERBOARD.put(
         key,
         JSON.stringify({
-          event: eventKey(trackHashHex),
-          name: header.name,
+          event: evKey,
+          name: header.name || "anon",
           pubkey: header.pubkey,
           sig: header.sig,
           logB64: b64,
@@ -435,34 +684,113 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
           trust,
           submittedAt: new Date().toISOString(),
         }),
-        { expirationTtl: 7 * 24 * 3600 },
+        { expirationTtl: CLAIM_TTL_S },
       );
       return done({ type: "result", status: "pending", lapTimeMs: ticksToMs(log.claimedLapTicks) });
     }
 
-    // 3+4. Headless replay through the same physics binary ------------------------
+    // 3+4. Headless replay through the exact canonical WASM physics binary -------
     const replay = replayLap(simModule, trackBytes, log, rawBytes);
     if (!replay.ok) {
       return done({ type: "result", status: "rejected", reason: "replay_mismatch", detail: replay.reason });
     }
     safeSend(ws, JSON.stringify({ type: "ack", stage: "replayed" }));
 
-    // 5. Leaderboard ---------------------------------------------------------------
-    const { improved, rank } = await recordLap(env.LEADERBOARD, eventKey(trackHashHex), {
+    const lapTicks = replay.lapTicks!;
+    const lapTimeMs = replay.lapTimeMs!;
+    const stateHashHex = hex64(replay.stateHash!);
+    const submittedAt = new Date().toISOString();
+
+    // 5A. Deferred driver name claim mode: stage verified lap securely without polluting standings with "anon"
+    if (header.claimMode === "deferred") {
+      const nowMs = Date.now();
+      const claimIdBytes = new Uint8Array(16);
+      crypto.getRandomValues(claimIdBytes);
+      const claimId = toB64Url(claimIdBytes);
+      const expiresAt = nowMs + CLAIM_TTL_MS;
+      const claimMac = await signClaimMac(masterSecret, {
+        eventKey: evKey,
+        claimId,
+        pubkey: pubkeyHex,
+        ticks: lapTicks,
+        stateHash: stateHashHex,
+        logSha256,
+        expiresAt,
+      });
+      const record: StagedUnclaimedRecord = {
+        eventKey: evKey,
+        pubkey: pubkeyHex,
+        claimId,
+        ticks: lapTicks,
+        ms: lapTimeMs,
+        stateHash: stateHashHex,
+        logSha256,
+        trust,
+        flags: allFlags,
+        fp,
+        submittedAt,
+        claimMac,
+        expiresAt,
+      };
+      const stagedRes = ledger
+        ? await ledger.stageUnclaimed(record, nowMs)
+        : await stageUnclaimedKV(env.LEADERBOARD, record, nowMs);
+      if (ledger && stagedRes.staged) {
+        await stageUnclaimedKV(env.LEADERBOARD, stagedRes.active, nowMs).catch(() => {});
+      }
+      if (stagedRes.staged) {
+        await env.LEADERBOARD.put(`unclaimed-log:${evKey}:${pubkeyHex}`, raw, {
+          expirationTtl: CLAIM_TTL_S,
+        });
+      }
+      const unclaimedMsg: Record<string, unknown> = {
+        type: "result",
+        status: "unclaimed",
+        lapTimeMs: stagedRes.active.ms,
+        projectedRank: stagedRes.projectedRank,
+        qualifies: stagedRes.qualifies,
+        claimId: stagedRes.active.claimId,
+        claimMac: stagedRes.active.claimMac,
+        claimExpiresAt: stagedRes.active.expiresAt,
+        eventKey: evKey,
+        trust,
+      };
+      if (allFlags.length > 0) unclaimedMsg.flags = allFlags;
+      return done(unclaimedMsg);
+    }
+
+    // 5B. Immediate named lap: HMAC-seal & commit atomically (DO hash chain + KV mirror)
+    const sealedEntry = await sealLeaderboardEntry(masterSecret, evKey, {
       pubkey: pubkeyHex,
       name: header.name,
-      ticks: replay.lapTicks!,
-      ms: replay.lapTimeMs!,
-      submittedAt: new Date().toISOString(),
+      ticks: lapTicks,
+      ms: lapTimeMs,
+      submittedAt,
       flags: allFlags,
       fp,
       trust,
+      stateHash: stateHashHex,
+      logSha256,
     });
 
-    // Replay viewer: persist the validated log so anyone can race this lap as a
-    // ghost. Input logs are public by design — they ARE the leaderboard entry.
+    let improved: boolean;
+    let rank: number;
+    if (ledger) {
+      const res = await ledger.recordLap(evKey, sealedEntry);
+      improved = res.improved;
+      rank = res.rank;
+      if (improved) {
+        await recordLap(env.LEADERBOARD, evKey, sealedEntry, masterSecret).catch(() => {});
+        invalidateLeaderboardEventCache(evKey);
+      }
+    } else {
+      const res = await recordLap(env.LEADERBOARD, evKey, sealedEntry, masterSecret);
+      improved = res.improved;
+      rank = res.rank;
+    }
+
     if (improved) {
-      await env.LEADERBOARD.put(`log:${eventKey(trackHashHex)}:${pubkeyHex.slice(0, 16)}`, raw, {
+      await env.LEADERBOARD.put(`log:${evKey}:${pubkeyHex.slice(0, 16)}`, raw, {
         expirationTtl: 30 * 24 * 3600,
       });
     }
@@ -470,29 +798,269 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
     const acceptedMsg: Record<string, unknown> = {
       type: "result",
       status: "accepted",
-      lapTimeMs: ticksToMs(replay.lapTicks!),
+      lapTimeMs: ticksToMs(lapTicks),
       rank,
       trust,
+      entryMac: sealedEntry.mac,
     };
     if (allFlags.length > 0) acceptedMsg.flags = allFlags;
     done(acceptedMsg);
+  }
+
+  async function handleClaimName(request: Request, env: Env): Promise<Response> {
+    if (request.method !== "POST") return json({ error: "POST only" }, 405);
+    const clHeader = request.headers.get("content-length");
+    if (clHeader !== null) {
+      const cl = Number(clHeader);
+      if (Number.isFinite(cl) && cl > MAX_CLAIM_BYTES) return json({ error: "too large" }, 413);
+    }
+    const rawBody = await request.text();
+    if (rawBody.length > MAX_CLAIM_BYTES || encoder.encode(rawBody).byteLength > MAX_CLAIM_BYTES) {
+      return json({ error: "too large" }, 413);
+    }
+    let body: Record<string, unknown>;
+    try {
+      const parsed = JSON.parse(rawBody);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return json({ error: "invalid json" }, 400);
+      }
+      body = parsed as Record<string, unknown>;
+    } catch {
+      return json({ error: "invalid json" }, 400);
+    }
+
+    const ledger = createLedgerClient(env.REFEREE_LEDGER);
+    const masterSecret = await resolveSessionSecret(env.LEADERBOARD, env.SESSION_SECRET, ledger);
+    const ip = clientIp(request);
+    const ipHash = ip ? await computeIpSubnetHash(masterSecret, ip) : "anon";
+
+    const ipRl = await checkRateLimit(ledger, `rl:claim:ip:${ipHash}`, CLAIM_RATE_LIMIT, CLAIM_WINDOW_MS);
+    if (!ipRl.allowed) {
+      return json(
+        { error: "rate_limited", retryAfterMs: ipRl.retryAfterMs },
+        429,
+        { "retry-after": String(Math.ceil(ipRl.retryAfterMs / 1000)) },
+      );
+    }
+
+    const activeEvKey = eventKey(trackHashHex);
+    const reqEventKey = typeof body.eventKey === "string" ? body.eventKey : activeEvKey;
+    if (reqEventKey !== activeEvKey) {
+      return json({ error: "event_mismatch", detail: "track_or_sim_rotated" }, 409);
+    }
+
+    const claimId = typeof body.claimId === "string" ? body.claimId : "";
+    const claimMac = typeof body.claimMac === "string" ? body.claimMac : "";
+    const pubkeyB64 = typeof body.pubkey === "string" ? body.pubkey : "";
+    const sigB64 = typeof body.sig === "string" ? body.sig : "";
+    const nonce = typeof body.nonce === "string" ? body.nonce : "";
+    const timestamp = typeof body.timestamp === "number" && Number.isFinite(body.timestamp) ? body.timestamp : NaN;
+
+    if (
+      claimId.length < 12 || claimId.length > 64 ||
+      claimMac.length < 32 || claimMac.length > 64 ||
+      nonce.length < 12 || nonce.length > 64 ||
+      !Number.isFinite(timestamp)
+    ) {
+      return json({ error: "malformed_claim_request" }, 400);
+    }
+
+    const cleanName = sanitizeDriverName(body.name, { fallbackAnon: false, rejectReserved: true });
+    if (cleanName.length === 0) {
+      return json({ error: "invalid_name", detail: "enter_a_driver_name" }, 400);
+    }
+
+    const nowMs = Date.now();
+    if (Math.abs(nowMs - timestamp) > CLAIM_TIMESTAMP_WINDOW_MS) {
+      return json({ error: "timestamp_expired" }, 400);
+    }
+
+    let pubkey: Uint8Array;
+    let sig: Uint8Array;
+    try {
+      pubkey = b64decode(pubkeyB64, 32);
+      sig = b64decode(sigB64, 64);
+    } catch {
+      return json({ error: "invalid_key_or_sig" }, 400);
+    }
+    const pubkeyHex = bytesToHex(pubkey);
+
+    const pkRl = await checkRateLimit(ledger, `rl:claim:pk:${pubkeyHex.slice(0, 16)}`, CLAIM_RATE_LIMIT, CLAIM_WINDOW_MS);
+    if (!pkRl.allowed) {
+      return json(
+        { error: "rate_limited", retryAfterMs: pkRl.retryAfterMs },
+        429,
+        { "retry-after": String(Math.ceil(pkRl.retryAfterMs / 1000)) },
+      );
+    }
+
+    // 1. Verify driver's Ed25519 signature proving possession of the EXACT keypair that drove the lap!
+    const msg = canonicalClaimNameMessage({
+      eventKey: reqEventKey,
+      claimId,
+      name: cleanName,
+      timestamp,
+      nonce,
+    });
+    const sigOk = await verifyTaggedSignature(pubkey, sig, CLAIM_NAME_DOMAIN_TAG, encoder.encode(msg));
+    if (!sigOk) {
+      return json({ error: "bad_signature" }, 403);
+    }
+
+    // 2. Burn single-use nonce atomically to block claim replay attacks.
+    const nonceFresh = await consumeClaimNonce(env, ledger, nonce);
+    if (!nonceFresh) {
+      return json({ error: "nonce_reused" }, 409);
+    }
+
+    // 3. Load server-authoritative staged unclaimed lap (NEVER trusts client time/ticks/rank!).
+    const stored = ledger
+      ? await ledger.getUnclaimed(activeEvKey, pubkeyHex, nowMs)
+      : await getUnclaimedKV(env.LEADERBOARD, activeEvKey, pubkeyHex, nowMs);
+    if (!stored) {
+      return json({ error: "no_unclaimed_lap" }, 404);
+    }
+    if (stored.claimId !== claimId) {
+      return json({ error: "claim_id_mismatch" }, 403);
+    }
+    if (stored.expiresAt <= nowMs) {
+      return json({ error: "claim_expired" }, 410);
+    }
+
+    // 4. Constant-time HMAC verification of server-issued claimMac over stored verified replay fields.
+    const macValid = await verifyClaimMac(
+      masterSecret,
+      {
+        eventKey: stored.eventKey,
+        claimId: stored.claimId,
+        pubkey: stored.pubkey,
+        ticks: stored.ticks,
+        stateHash: stored.stateHash,
+        logSha256: stored.logSha256,
+        expiresAt: stored.expiresAt,
+      },
+      claimMac,
+    );
+    if (!macValid) {
+      return json({ error: "invalid_claim_mac" }, 403);
+    }
+
+    // 5. Re-verify replay-clone check against latest standings before promoting.
+    const { entries: latestTop } = await loadVerifiedStandings(env, ledger, masterSecret, activeEvKey, 100);
+    if (stored.fp) {
+      const clone = findReplayClone(stored.fp, pubkeyHex, latestTop);
+      if (clone?.severe) {
+        if (!ledger) await deleteUnclaimedKV(env.LEADERBOARD, activeEvKey, pubkeyHex);
+        return json({ error: "replay_clone" }, 403);
+      }
+    }
+
+    // 6. Seal official named LeaderboardEntry using 100% server-verified fields & promote atomically!
+    const sealedEntry = await sealLeaderboardEntry(masterSecret, activeEvKey, {
+      pubkey: stored.pubkey,
+      name: cleanName,
+      ticks: stored.ticks,
+      ms: stored.ms,
+      submittedAt: stored.submittedAt,
+      flags: stored.flags,
+      fp: stored.fp,
+      trust: stored.trust,
+      stateHash: stored.stateHash,
+      logSha256: stored.logSha256,
+    });
+
+    let improved = false;
+    let rank = 1;
+    let chainHead: string | null = null;
+    if (ledger) {
+      const prom = await ledger.consumeUnclaimedAndPromote({
+        eventKey: activeEvKey,
+        pubkey: pubkeyHex,
+        claimId,
+        sealedEntry,
+        nowMs,
+      });
+      if (!prom.ok) {
+        return json({ error: prom.reason ?? "claim_failed" }, 409);
+      }
+      improved = !!prom.improved;
+      rank = prom.rank ?? 1;
+      chainHead = prom.chainHead ?? null;
+      await deleteUnclaimedKV(env.LEADERBOARD, activeEvKey, pubkeyHex).catch(() => {});
+      if (improved) {
+        await recordLap(env.LEADERBOARD, activeEvKey, sealedEntry, masterSecret).catch(() => {});
+        invalidateLeaderboardEventCache(activeEvKey);
+      }
+    } else {
+      await deleteUnclaimedKV(env.LEADERBOARD, activeEvKey, pubkeyHex);
+      const res = await recordLap(env.LEADERBOARD, activeEvKey, sealedEntry, masterSecret);
+      improved = res.improved;
+      rank = res.rank;
+    }
+
+    // Promote the verified replay log so other drivers can race this newly claimed ghost!
+    const stagedLogKey = `unclaimed-log:${activeEvKey}:${pubkeyHex}`;
+    if (improved) {
+      const stagedLog = await env.LEADERBOARD.get(stagedLogKey, "arrayBuffer");
+      if (stagedLog) {
+        await env.LEADERBOARD.put(`log:${activeEvKey}:${pubkeyHex.slice(0, 16)}`, stagedLog, {
+          expirationTtl: 30 * 24 * 3600,
+        });
+      }
+    }
+    await env.LEADERBOARD.delete(stagedLogKey).catch(() => {});
+
+    const { entries: afterEntries } = await loadVerifiedStandings(env, ledger, masterSecret, activeEvKey, 100);
+    const digest = await computeLeaderboardDigest(activeEvKey, afterEntries);
+
+    return json(
+      {
+        status: "claimed",
+        improved,
+        rank,
+        lapTimeMs: stored.ms,
+        name: cleanName,
+        trust: stored.trust,
+        entryMac: sealedEntry.mac,
+        digest,
+        chainHead,
+      },
+      200,
+      { "cache-control": "no-store", "x-leaderboard-root": digest },
+    );
   }
 
   return {
     async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
       const url = new URL(request.url);
 
+      if (request.method === "OPTIONS") {
+        return new Response(null, {
+          status: 204,
+          headers: {
+            "access-control-allow-origin": "*",
+            "access-control-allow-methods": "GET, POST, OPTIONS",
+            "access-control-allow-headers": "content-type",
+            ...SECURITY_HEADERS,
+          },
+        });
+      }
+
       switch (url.pathname) {
         case "/":
           return json({
             service: "sttr-referee",
-            rev: 7,
+            rev: 8,
             sim: simHashHex,
             track: trackHashHex,
+            event: eventKey(trackHashHex),
+            rotation: currentRotationInfo(),
             endpoints: [
               "/api/session",
               "/api/submit (ws)",
+              "/api/claim-name (post)",
               "/api/leaderboard",
+              "/api/integrity",
               "/api/track/current",
               "/api/sim/current",
               "/api/replay?track&player",
@@ -501,28 +1069,51 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
 
         case "/api/session": {
           if (request.method !== "GET") return json({ error: "GET only" }, 405);
-          const secret = await resolveSessionSecret(env.LEADERBOARD, env.SESSION_SECRET);
-          const { token, payload } = await issueSessionToken(secret, trackHashHex, simHashHex);
+          const ledger = createLedgerClient(env.REFEREE_LEDGER);
+          const secret = await resolveSessionSecret(env.LEADERBOARD, env.SESSION_SECRET, ledger);
+          const ip = clientIp(request);
+          const ipHash = ip ? await computeIpSubnetHash(secret, ip) : undefined;
+          if (ledger && ipHash) {
+            const rl = await checkRateLimit(ledger, `rl:session:${ipHash}`, SESSION_RATE_LIMIT, SESSION_WINDOW_MS);
+            if (!rl.allowed) {
+              return json({ error: "rate_limited" }, 429, { "retry-after": String(Math.ceil(rl.retryAfterMs / 1000)) });
+            }
+          }
+          const pkParam = url.searchParams.get("pk") ?? "";
+          const pubkeyPrefix = /^[0-9a-f]{16}$/i.test(pkParam) ? pkParam.toLowerCase() : undefined;
+          const { token, payload } = await issueSessionToken(secret, trackHashHex, simHashHex, Date.now(), {
+            pubkeyPrefix,
+            ipSubnetHash: ipHash,
+          });
           return json(
-            { token, sid: payload.sid, issuedAtMs: payload.iat, track: payload.track, sim: payload.sim },
+            {
+              token,
+              sid: payload.sid,
+              issuedAtMs: payload.iat,
+              track: payload.track,
+              sim: payload.sim,
+              event: eventKey(trackHashHex),
+              rotation: currentRotationInfo(),
+            },
             200,
             { "cache-control": "no-store" },
           );
         }
 
+        case "/api/claim-name":
+          return handleClaimName(request, env);
+
         case "/api/sim/current":
           return binaryWithEtag(request, simBuf, "application/wasm", "x-sim-hash", simHashHex);
 
         case "/api/diag": {
-          // Remote-debug drop box: the setup panel uploads device state here so
-          // input problems can be diagnosed without screenshot ping-pong.
           if (request.method !== "POST") return json({ error: "POST only" }, 405);
-          const now = Date.now();
-          while (diagTimestamps.length > 0 && now - diagTimestamps[0] >= DIAG_WINDOW_MS) {
-            diagTimestamps.shift();
-          }
-          if (diagTimestamps.length >= DIAG_RATE_LIMIT) {
-            return json({ error: "rate limited" }, 429);
+          const ledger = createLedgerClient(env.REFEREE_LEDGER);
+          const ip = clientIp(request);
+          let diagBucket = "rl:diag:local";
+          if (ledger && ip) {
+            const secret = await resolveSessionSecret(env.LEADERBOARD, env.SESSION_SECRET, ledger);
+            diagBucket = `rl:diag:${await computeIpSubnetHash(secret, ip)}`;
           }
           const clHeader = request.headers.get("content-length");
           if (clHeader !== null) {
@@ -540,7 +1131,11 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
           } catch {
             return json({ error: "invalid json" }, 400);
           }
-          diagTimestamps.push(now);
+          const rl = await checkRateLimit(ledger, diagBucket, DIAG_RATE_LIMIT, DIAG_WINDOW_MS);
+          if (!rl.allowed) {
+            return json({ error: "rate limited" }, 429);
+          }
+          const now = Date.now();
           const key = `diag:${new Date(now).toISOString()}:${crypto.randomUUID().slice(0, 8)}`;
           await env.LEADERBOARD.put(key, body, { expirationTtl: 7 * 24 * 3600 });
           return json({ key });
@@ -555,7 +1150,11 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
           const bytes = await env.LEADERBOARD.get(`log:${eventKey(t)}:${player}`, "arrayBuffer");
           if (!bytes) return json({ error: "no replay stored" }, 404);
           return new Response(bytes, {
-            headers: { "content-type": "application/octet-stream", "access-control-allow-origin": "*" },
+            headers: {
+              "content-type": "application/octet-stream",
+              "access-control-allow-origin": "*",
+              ...SECURITY_HEADERS,
+            },
           });
         }
 
@@ -565,10 +1164,59 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
         case "/api/leaderboard": {
           const track = url.searchParams.get("track") ?? trackHashHex;
           if (!/^[0-9a-f]{16}$/.test(track)) return json({ error: "bad track hash" }, 400);
+          const ledger = createLedgerClient(env.REFEREE_LEDGER);
+          const secret = await resolveSessionSecret(env.LEADERBOARD, env.SESSION_SECRET, ledger);
+          const evKey = eventKey(track);
+          const { entries, chainHead } = await loadVerifiedStandings(env, ledger, secret, evKey, 100);
+          const digest = await computeLeaderboardDigest(evKey, entries);
           return json(
-            { track, sim: simHashHex, entries: await topEntries(env.LEADERBOARD, eventKey(track)) },
+            {
+              track,
+              sim: simHashHex,
+              event: evKey,
+              rotation: currentRotationInfo(),
+              digest,
+              chainHead,
+              entries,
+            },
             200,
-            { "cache-control": "public, max-age=15, stale-while-revalidate=30" },
+            {
+              "cache-control": "public, max-age=15, stale-while-revalidate=30",
+              "x-leaderboard-root": digest,
+            },
+          );
+        }
+
+        case "/api/integrity": {
+          if (request.method !== "GET") return json({ error: "GET only" }, 405);
+          const track = url.searchParams.get("track") ?? trackHashHex;
+          if (!/^[0-9a-f]{16}$/.test(track)) return json({ error: "bad track hash" }, 400);
+          const ledger = createLedgerClient(env.REFEREE_LEDGER);
+          const secret = await resolveSessionSecret(env.LEADERBOARD, env.SESSION_SECRET, ledger);
+          const evKey = eventKey(track);
+          const { entries } = await loadVerifiedStandings(env, ledger, secret, evKey, 100);
+          const digest = await computeLeaderboardDigest(evKey, entries);
+          const sealedCount = entries.filter((e) => typeof e.mac === "string" && e.mac.length > 0).length;
+          const chain = ledger
+            ? await ledger.auditChain(evKey, 200)
+            : { count: 0, head: null, verified: true };
+          return json(
+            {
+              track,
+              sim: simHashHex,
+              event: evKey,
+              rotation: currentRotationInfo(),
+              entryCount: entries.length,
+              sealedCount,
+              digest,
+              chainHead: chain.head,
+              chainCount: chain.count,
+              chainVerified: chain.verified,
+              ledgerBacked: !!ledger,
+              sessionProofRequired: env.REQUIRE_SESSION_PROOF === "true",
+            },
+            200,
+            { "cache-control": "no-store", "x-leaderboard-root": digest },
           );
         }
 
@@ -576,8 +1224,21 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
           if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
             return json({ error: "expected websocket" }, 426);
           }
+          if (!isAllowedWsOrigin(request, url)) {
+            return json({ error: "forbidden origin" }, 403);
+          }
+          const ledger = createLedgerClient(env.REFEREE_LEDGER);
+          const ip = clientIp(request);
+          if (ledger && ip) {
+            const secret = await resolveSessionSecret(env.LEADERBOARD, env.SESSION_SECRET, ledger);
+            const ipHash = await computeIpSubnetHash(secret, ip);
+            const rl = await checkRateLimit(ledger, `rl:submit:ip:${ipHash}`, SUBMIT_IP_RATE_LIMIT, SUBMIT_WINDOW_MS);
+            if (!rl.allowed) {
+              return json({ error: "rate_limited" }, 429, { "retry-after": String(Math.ceil(rl.retryAfterMs / 1000)) });
+            }
+          }
           const pair = new WebSocketPair();
-          handleSubmission(pair[1], env, ctx);
+          handleSubmission(pair[1], env, ctx, ip);
           return new Response(null, { status: 101, webSocket: pair[0] });
         }
 

@@ -13,8 +13,20 @@ import { Sim, STATUS, DT_MS } from "./sim.js";
 import { parseTrack, buildTrackMeshes, buildReferenceLine, Minimap, fnv1a64 } from "./track.js";
 import { Input, quantize, RIM_LOCK_DEG } from "./input.js";
 import { RuntimeBehaviorCollector } from "./behavior.js";
-import { buildLapLog, LapInputs, submitLap, fetchLeaderboard, fetchReplay, SessionManager, fmtMs } from "./lap.js";
+import {
+  buildLapLog,
+  LapInputs,
+  submitLap,
+  claimDriverName,
+  sanitizeClientDriverName,
+  fetchLeaderboardPayload,
+  fetchLeaderboard,
+  fetchReplay,
+  SessionManager,
+  fmtMs,
+} from "./lap.js";
 import * as lapApi from "./lap.js";
+import { inferCircuitBiome } from "./world-colliders.js";
 import { EngineAudio } from "./audio.js";
 import { setupSound } from "./sound-setup.js";
 import { buildCar, buildWheel } from "./car.js";
@@ -93,12 +105,18 @@ try {
 }
 const trackHash = fnv1a64(track.bytes);
 const trackHashHex = trackHash.toString(16).padStart(16, "0");
-const gisSite = trackHash === 0x1af3d34e95b4c727n ? "eifel"
-  : trackHash === 0xa536a86bb2ea2e20n ? "moab" : "alpine";
+const gisSite = inferCircuitBiome(track, trackHash);
 const gisPromise = loadGisMountain(gisSite);
 
+let claimInFlight = false;
+let handleHeaderNameClaim = null;
 $("name").value = storageGet("sttr-name") ?? "";
-$("name").addEventListener("change", () => storageSet("sttr-name", $("name").value));
+$("name").addEventListener("change", () => {
+  const clean = sanitizeClientDriverName($("name").value);
+  if ($("name").value !== clean) $("name").value = clean;
+  storageSet("sttr-name", clean);
+  if (clean && typeof handleHeaderNameClaim === "function") handleHeaderNameClaim(clean);
+});
 $("name").addEventListener("keydown", (e) => { if (e.key === "Enter") e.target.blur(); });
 
 // ---------------------------------------------------------------- three.js
@@ -724,6 +742,8 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   $("countdown").style.fontSize = "";
 
   rolloverTicks = 0;
+  audio.stopCrowdCheer?.();
+  ambience.userData.setCrowdCheer?.(0);
   ghost = grid ? null : drill?.recording ?? sessionGhost ?? pace.best;
   rivalSectorTicks = ghost && ghost === sessionGhost ? ghostSectorDurations(ghost) : null;
   if (referenceLine) {
@@ -1719,7 +1739,12 @@ async function refreshBoard(fresh = false) {
     return;
   }
   try {
-    boardEntries = await fetchLeaderboard({ fresh }); // keep everything the API returns
+    const payload = await fetchLeaderboardPayload({ fresh });
+    boardEntries = Array.isArray(payload?.entries) ? payload.entries : []; // keep everything the API returns
+    if (Number.isFinite(payload?.rotation?.nextRotationMs)) {
+      serverNextRotationMs = payload.rotation.nextRotationMs;
+      updateResetLabel();
+    }
     if (myKeyHex === null) myKeyHex = await myPubkeyHex().catch(() => null);
     const myIdx = myKeyHex ? boardEntries.findIndex((e) => e.pubkey === myKeyHex) : -1;
     let rows;
@@ -1746,6 +1771,7 @@ async function refreshBoard(fresh = false) {
       ? { gold: Math.round(p1 * 1.02), silver: Math.round(p1 * 1.08), bronze: Math.round(p1 * 1.20) }
       : null;
     renderTarget();
+    syncUnclaimedUi();
   } catch {
     $("entries").innerHTML = `<li class="sub">leaderboard unavailable</li>`;
   }
@@ -1873,9 +1899,10 @@ function renderTarget() {
   targetEl.innerHTML = `<span class="lbl">TARGET · ${next[0]}</span> <span class="val">${fmtTenths(next[1])}</span>${gap}`;
 }
 
-// Weekly reset countdown under the board caption. One 60 s interval (created
-// once at boot, page-lifetime — no leaks) refreshes the label AND re-polls
-// the leaderboard.
+// 3-day procedural circuit rotation countdown under the board caption.
+// Synced from the Worker's exact 3-day UTC epoch (falls back to local clock math).
+const ROTATION_PERIOD_MS = 3 * 86_400_000;
+let serverNextRotationMs = null;
 const resetEl = document.createElement("div");
 resetEl.className = "reset";
 document.querySelector("#board .caps").insertAdjacentElement("afterend", resetEl);
@@ -1884,19 +1911,142 @@ sessionStatusEl.id = "sessionStatus";
 sessionStatusEl.className = "sessionStatus";
 resetEl.insertAdjacentElement("afterend", sessionStatusEl);
 renderSessionStatus();
-function nextMondayUtc(now = new Date()) {
-  const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
-  d.setUTCDate(d.getUTCDate() + ((8 - d.getUTCDay()) % 7 || 7));
-  return d;
+function nextRotationMs(nowMs = Date.now()) {
+  if (Number.isFinite(serverNextRotationMs) && serverNextRotationMs > nowMs) return serverNextRotationMs;
+  return (Math.floor(nowMs / ROTATION_PERIOD_MS) + 1) * ROTATION_PERIOD_MS;
 }
 function updateResetLabel() {
-  const left = Math.max(0, nextMondayUtc() - Date.now());
+  const left = Math.max(0, nextRotationMs() - Date.now());
   const dd = Math.floor(left / 86400000);
   const hh = Math.floor((left % 86400000) / 3600000);
   const mm = Math.floor((left % 3600000) / 60000);
-  resetEl.textContent = `resets in ${dd > 0 ? `${dd}d ${hh}h` : hh > 0 ? `${hh}h ${mm}m` : `${Math.max(mm, 1)}m`}`;
+  resetEl.textContent = `next procedural track in ${dd > 0 ? `${dd}d ${hh}h` : hh > 0 ? `${hh}h ${mm}m` : `${Math.max(mm, 1)}m`}`;
 }
+
+// Cryptographically verified unclaimed hot-lap staging (deferred driver name claim).
+const UNCLAIMED_KEY = `sttr-unclaimed-v1:${trackHashHex}`;
+function loadUnclaimedLap() {
+  if (practice) return null;
+  try {
+    const raw = storageGet(UNCLAIMED_KEY);
+    if (!raw) return null;
+    const obj = JSON.parse(raw);
+    if (!obj || typeof obj.claimId !== "string" || typeof obj.claimMac !== "string" || typeof obj.eventKey !== "string") return null;
+    if (!Number.isFinite(obj.expiresAt) || obj.expiresAt <= Date.now()) {
+      storageSet(UNCLAIMED_KEY, "");
+      return null;
+    }
+    return obj;
+  } catch {
+    return null;
+  }
+}
+function saveUnclaimedLap(obj) {
+  if (practice || !obj) return;
+  storageSet(UNCLAIMED_KEY, JSON.stringify(obj));
+}
+function clearUnclaimedLap() {
+  storageSet(UNCLAIMED_KEY, "");
+}
+function syncUnclaimedUi() {
+  const pending = loadUnclaimedLap();
+  const boardBox = $("boardClaimBox");
+  const menuBox = $("claimPrompt");
+  if (!pending) {
+    if (boardBox) boardBox.hidden = true;
+    if (menuBox) menuBox.hidden = true;
+    return;
+  }
+  const timeStr = Number.isFinite(pending.lapTimeMs) ? fmtMs(pending.lapTimeMs) : "";
+  const rankStr = Number.isFinite(pending.projectedRank) ? `projected #${pending.projectedRank}` : "qualifying";
+  if (boardBox) {
+    boardBox.hidden = false;
+    const msg = $("boardClaimMsg");
+    if (msg) msg.textContent = `Verified hot lap ${timeStr} (${rankStr}) — enter your driver name to post it to the standings:`;
+  }
+}
+async function performDeferredClaim(rawName, statusEl = null) {
+  if (practice || claimInFlight) return false;
+  const pending = loadUnclaimedLap();
+  if (!pending) return false;
+  const cleanName = sanitizeClientDriverName(rawName);
+  if (!cleanName || cleanName.toLowerCase() === "anon" || cleanName.toLowerCase() === "anonymous") {
+    if (statusEl) {
+      statusEl.textContent = "Enter a driver name (1–24 characters) to claim your standings spot.";
+      statusEl.className = "warn";
+    }
+    return false;
+  }
+  claimInFlight = true;
+  if ($("claimNameBtn")) $("claimNameBtn").disabled = true;
+  if ($("boardClaimBtn")) $("boardClaimBtn").disabled = true;
+  if (statusEl) {
+    statusEl.textContent = "Verifying signature & posting to standings…";
+    statusEl.className = "";
+  }
+  try {
+    const res = await claimDriverName({
+      eventKey: pending.eventKey,
+      claimId: pending.claimId,
+      claimMac: pending.claimMac,
+      name: cleanName,
+    });
+    clearUnclaimedLap();
+    $("name").value = res.name || cleanName;
+    storageSet("sttr-name", $("name").value);
+    if ($("claimPrompt")) $("claimPrompt").hidden = true;
+    if ($("boardClaimBox")) $("boardClaimBox").hidden = true;
+    const msg = `Posted to standings as ${res.name} · World rank #${res.rank}${res.trust === "verified" ? " · Verified" : ""}`;
+    if (statusEl) {
+      statusEl.textContent = msg;
+      statusEl.className = "ok";
+    } else {
+      setStatus(msg, "ok");
+    }
+    if (res.rank === 1) audio.triggerCrowdCheer?.("record", 1.15, 0);
+    else if (res.rank <= 3) audio.triggerCrowdCheer?.("beat_ghost", 0.95, 0);
+    await refreshBoard(true);
+    return true;
+  } catch (err) {
+    const code = err?.code || "";
+    if (code === "no_unclaimed_lap" || code === "claim_expired" || code === "event_mismatch" || code === "claim_id_mismatch") {
+      clearUnclaimedLap();
+      syncUnclaimedUi();
+    }
+    const errMsg = `Could not post time · ${err?.message || "claim failed"}`;
+    if (statusEl) {
+      statusEl.textContent = errMsg;
+      statusEl.className = "bad";
+    } else {
+      setStatus(errMsg, "bad");
+    }
+    return false;
+  } finally {
+    claimInFlight = false;
+    if ($("claimNameBtn")) $("claimNameBtn").disabled = false;
+    if ($("boardClaimBtn")) $("boardClaimBtn").disabled = false;
+  }
+}
+handleHeaderNameClaim = (cleanName) => {
+  if (loadUnclaimedLap()) performDeferredClaim(cleanName, $("menu")?.open ? $("response") : null);
+};
+$("claimNameBtn")?.addEventListener("click", () => performDeferredClaim($("claimNameInput")?.value ?? "", $("response")));
+$("claimNameInput")?.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    performDeferredClaim($("claimNameInput").value, $("response"));
+  }
+});
+$("boardClaimBtn")?.addEventListener("click", () => performDeferredClaim($("boardClaimName")?.value ?? "", null));
+$("boardClaimName")?.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    performDeferredClaim($("boardClaimName").value, null);
+  }
+});
+
 updateResetLabel();
+syncUnclaimedUi();
 updateOpt();
 refreshBoard();
 if (!practice) setInterval(() => { updateResetLabel(); refreshBoard(); sessionMgr.refresh(); }, 60_000);
@@ -1918,15 +2068,32 @@ async function onLapComplete() {
     return;
   }
   const lapId = runId;
-  const driver = $("name").value.trim() || "anon";
+  const cleanDriver = sanitizeClientDriverName($("name").value);
+  const deferredClaim = !practice && (!cleanDriver || cleanDriver.toLowerCase() === "anon" || cleanDriver.toLowerCase() === "anonymous");
+  const driver = deferredClaim ? "" : (cleanDriver || "anon");
   const log = lastLog = buildLapLog(track.bytes, ticks, sim.stateHash(), lapTicks);
   const activeSession = !practice ? sessionMgr.consume() : null;
   const submissionProof = !practice
-    ? { sessionToken: activeSession?.token, behavior: behavior.finalize(log, lapTicks, performance.now()) }
+    ? {
+        sessionToken: activeSession?.token,
+        sessionId: activeSession?.sid,
+        behavior: behavior.finalize(log, lapTicks, performance.now()),
+      }
     : null;
   lastMs = Math.round(lapTicks * DT_MS);
   const isPB = bestMs === null || lastMs < bestMs;
   if (isPB) bestMs = lastMs;
+  const beatRivalGhost = Boolean(sessionGhost && sessionGhost.lapTicks > 0 && lapTicks < sessionGhost.lapTicks);
+  const beatOwnGhost = Boolean(!sessionGhost && ghost && ghost.lapTicks > 0 && lapTicks < ghost.lapTicks);
+  let finishCheerKind = "finish";
+  if (beatRivalGhost) {
+    finishCheerKind = sessionGhostRank === 1 ? "record" : "beat_ghost";
+  } else if (beatOwnGhost) {
+    finishCheerKind = "beat_ghost";
+  } else if (isPB) {
+    finishCheerKind = "pb";
+  }
+  audio.triggerCrowdCheer?.(finishCheerKind, finishCheerKind === "record" ? 1.15 : finishCheerKind === "beat_ghost" ? 1.05 : 0.9, 0);
   const tier = earnedTier(lastMs);
   const prior = sectorBests;
   renderSectors(sectors);
@@ -1962,9 +2129,46 @@ async function onLapComplete() {
     refreshBoard();
     return;
   }
+  if ($("claimPrompt")) $("claimPrompt").hidden = true;
   try {
-    const result = await submitLap(log, driver, stage => report("Referee · " + stage), submissionProof);
-    if (result.status === "accepted") {
+    const result = await submitLap(
+      log,
+      driver,
+      stage => report("Referee · " + stage),
+      submissionProof,
+      { claimMode: deferredClaim ? "deferred" : "immediate" },
+    );
+    if (result.status === "unclaimed") {
+      if (result.claimId && result.claimMac && result.eventKey) {
+        saveUnclaimedLap({
+          eventKey: result.eventKey,
+          claimId: result.claimId,
+          claimMac: result.claimMac,
+          lapTimeMs: result.lapTimeMs ?? lastMs,
+          projectedRank: result.projectedRank,
+          expiresAt: result.claimExpiresAt ?? (Date.now() + 7 * 86_400_000),
+        });
+        syncUnclaimedUi();
+      }
+      const projRank = Number.isFinite(result.projectedRank) ? `#${result.projectedRank}` : "the standings";
+      report(
+        `Verified qualifying lap (projected ${projRank}${tier ? " · " + tier : ""}) — enter your driver name below to post it to the standings.`,
+        "ok",
+      );
+      const claimPrompt = $("claimPrompt");
+      if (claimPrompt && runId === lapId) {
+        claimPrompt.hidden = false;
+        const msg = $("claimPromptMsg");
+        if (msg) msg.textContent = `Enter your driver name to claim World rank ${projRank} with your verified ${fmtMs(result.lapTimeMs ?? lastMs)} lap:`;
+        const inp = $("claimNameInput");
+        if (inp) {
+          inp.value = "";
+          inp.focus();
+        }
+      }
+    } else if (result.status === "accepted") {
+      clearUnclaimedLap();
+      syncUnclaimedUi();
       let trustTag = "";
       let trustTitle = "";
       if (result.trust === "verified") {
@@ -1985,6 +2189,9 @@ async function onLapComplete() {
       }
       report(`Accepted · World rank #${result.rank}${tier ? " · " + tier : ""}${trustTag}`,
         result.trust === "flagged" ? "warn" : "ok", trustTitle);
+      if (result.rank === 1 && finishCheerKind !== "record") {
+        audio.triggerCrowdCheer?.("record", 1.15, 0);
+      }
     } else if (result.status === "pending") {
       report("Queued for validation. Check the standings in 30 minutes.", "warn");
     } else {
@@ -2005,6 +2212,9 @@ const _worldUp = new THREE.Vector3(0, 1, 0);
 const _chaseDir = new THREE.Vector3(0, 0, 1);
 const _carWakeFwd = new THREE.Vector3();
 const _wallProx = { left: 0, right: 0, overhead: 0 };
+const _crowdParams = {
+  excite: 0, applause: 0, proximity: 0.5, pan: 0, cockpit: 0, doppler: 1, silent: true,
+};
 const _carTireTemps = new Float32Array(4);
 let chaseRoll = 0, chasePitch = 0, chaseLonSpring = 0, chaseBuffetPhase = 0;
 let chaseCanopyPull = 0, chaseCanopyLift = 0;
@@ -2431,6 +2641,9 @@ function advance(dtMs, frameEndMs = Infinity) {
       const isPurple = rivalTicks > 0 && durations[si] < rivalTicks;
       const faster = isPurple || !(bestSect[si] > 0) || durations[si] < bestSect[si];
       showSectorBanner(si, durations[si], bestSect[si] ?? 0, curr.speed, rivalTicks);
+      if (!drill && !viewer && (isPurple || (ghost && bestSect[si] > 0 && durations[si] < bestSect[si] - 12))) {
+        audio.triggerCrowdCheer?.("sector", isPurple ? 0.92 : 0.62, 0);
+      }
       const [c1, c2] = faster ? [880, 1320] : [440, 330];
       audio.beep(c1, 90, "sine", 0.12);
       setTimeout(() => audio.beep(c2, 90, "sine", 0.12), 90);
@@ -3058,6 +3271,59 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     audio.setDamageState?.(idle ? 0 : scrapeInt, radDmg, engDmg, idle ? 0 : curr.speed, cameraMode === "cockpit" ? 1 : 0);
     audio.update(curr, lastThrottle, sim, dtMs, idle, lastOffTrack, lastBrake,
       cameraMode, lighting.wetness, camera.position, viewer ? sim.rate : 1, null, _wallProx);
+  }
+  // Live grandstand stadium crowd cheer: swells dynamically near grandstands when beating the
+  // ghost (especially on the sprint to the start/finish line) and erupts on finish-line triumphs.
+  {
+    const stands = ambience.userData.grandstands;
+    let bestProx = 0;
+    let bestPan = 0;
+    let mainProx = 0;
+    const camRightX = camera.matrixWorld.elements[0];
+    const camRightZ = camera.matrixWorld.elements[2];
+    const rLen = Math.hypot(camRightX, camRightZ) || 1;
+    const rx = camRightX / rLen, rz = camRightZ / rLen;
+    if (stands && stands.length) {
+      for (let i = 0; i < stands.length; i++) {
+        const st = stands[i];
+        const dx = st.x - car.position.x, dz = st.z - car.position.z;
+        const dist = Math.hypot(dx, dz);
+        const p = Math.max(0, Math.min(1, 1 - (dist - st.radius * 0.45) / (st.radius + 95)));
+        if (st.isMain && p > mainProx) mainProx = p;
+        if (p > bestProx) {
+          bestProx = p;
+          bestPan = dist > 0.5 ? Math.max(-1, Math.min(1, (dx * rx + dz * rz) / dist)) : 0;
+        }
+      }
+    }
+    const activeLap = started && !viewer && !drill && !frozen && !invalid && countdownMs <= 0 && curr.speed > 6;
+    const aheadSec = (activeLap && hasLiveDelta && liveDeltaSec < -0.04) ? -liveDeltaSec : 0;
+    const aheadNorm = Math.min(1, aheadSec / 1.15);
+    const rivalBonus = ghost === sessionGhost ? 1.25 : 1.0;
+    const prog = Number.isFinite(curr.lapProgress) ? curr.lapProgress : 0;
+    const finalSprint = prog > 0.76 ? Math.min(1, (prog - 0.76) / 0.22) : 0;
+    const speedNormC = Math.min(1, curr.speed / 55);
+    let liveExcite = 0;
+    let liveApplause = 0;
+    if (activeLap) {
+      // Subtle ambient crowd murmur when flashing past a packed grandstand at race pace
+      liveExcite = bestProx * 0.14 * speedNormC;
+      if (aheadNorm > 0) {
+        // Electric anticipatory roar when beating the ghost — especially surging down the final sector & main grandstand!
+        const stageGain = 0.24 + 0.50 * Math.max(bestProx, finalSprint * 0.85) + 0.26 * mainProx * finalSprint;
+        liveExcite += aheadNorm * stageGain * rivalBonus;
+        liveApplause = aheadNorm * (0.16 + 0.52 * Math.max(bestProx, finalSprint)) * rivalBonus;
+      }
+    }
+    _crowdParams.excite = Math.min(1.05, liveExcite);
+    _crowdParams.applause = Math.min(0.95, liveApplause);
+    _crowdParams.proximity = Math.max(bestProx, frozen && started ? 0.94 : 0.25);
+    _crowdParams.pan = bestPan;
+    _crowdParams.cockpit = started && !photo.active && cameraMode === "cockpit" ? 1 : 0;
+    _crowdParams.doppler = 1 + Math.max(-0.04, Math.min(0.04, bestProx * (curr.speed / 80) * 0.03));
+    _crowdParams.silent = !started || !!viewer || (audio.still && !frozen);
+    const crowdVisual = audio.updateCrowd?.(_crowdParams, dtSec) ?? 0;
+    ambience.userData.setCrowdCheer?.(crowdVisual);
   }
 
   // ---- HUD

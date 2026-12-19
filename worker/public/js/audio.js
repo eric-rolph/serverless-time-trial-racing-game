@@ -2,10 +2,11 @@
 // Local synthesis only. The audio clock never drives the simulation.
 import { Combustion } from "./combustion.js";
 import { BrakeSynth } from "./brakes.js";
+import { CrowdCheerSynth } from "./crowd-audio.js";
 import { driverWheelIndices } from "./telemetry.js";
 
 const MASTER = 0.78;
-export const MIX = Object.freeze({master: 0.8, exhaust: 0.9, intake: 0.84, gears: 0.68, tires: 0.92, road: 0.78});
+export const MIX = Object.freeze({master: 0.8, exhaust: 0.9, intake: 0.84, gears: 0.68, tires: 0.92, road: 0.78, crowd: 0.85});
 export const CRASH_MATERIAL = Object.freeze({
   RUBBER: 0,
   STEEL: 1,
@@ -145,6 +146,45 @@ function fallbackBrakes(ctx, destination) {
   src.connect(bp).connect(level).connect(destination);
   src.start();
   return { rate: src.playbackRate, cutoff: bp.frequency, level: level.gain };
+}
+
+// On origins without AudioWorklet, pre-render a seamless stereo grandstand roar + applause
+// bed from CrowdCheerSynth so fallback origins keep realistic crowd atmosphere.
+function fallbackCrowd(ctx, destination) {
+  const length = Math.round(ctx.sampleRate * 1.1);
+  const overlap = Math.round(ctx.sampleRate * 0.08);
+  const total = length + overlap;
+  const rawL = new Float32Array(total), rawR = new Float32Array(total);
+  const synth = new CrowdCheerSynth(ctx.sampleRate);
+  const warmN = Math.round(ctx.sampleRate * 0.25);
+  const warmL = new Float32Array(warmN), warmR = new Float32Array(warmN);
+  const p = { excite: [0.75], burst: [0.45], applause: [0.85], horn: [0], proximity: [0.9], pan: [0], cockpit: [0], doppler: [1] };
+  synth.render(warmL, warmR, p);
+  synth.render(rawL, rawR, p);
+  const buf = ctx.createBuffer(2, length, ctx.sampleRate);
+  const outL = buf.getChannelData(0);
+  const outR = buf.numberOfChannels > 1 ? buf.getChannelData(1) : null;
+  for (let i = 0; i < length; i++) {
+    if (i < overlap) {
+      const a = (i / overlap) * Math.PI * 0.5;
+      const gIn = Math.sin(a), gOut = Math.cos(a);
+      outL[i] = rawL[i + length] * gOut + rawL[i] * gIn;
+      if (outR) outR[i] = rawR[i + length] * gOut + rawR[i] * gIn;
+    } else {
+      outL[i] = rawL[i];
+      if (outR) outR[i] = rawR[i];
+    }
+  }
+  const src = ctx.createBufferSource();
+  src.buffer = buf;
+  src.loop = true;
+  const lp = filter(ctx, "lowpass", 4800, 0.72);
+  const pan = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
+  const level = gain(ctx, 0);
+  if (pan) src.connect(lp).connect(pan).connect(level).connect(destination);
+  else src.connect(lp).connect(level).connect(destination);
+  src.start();
+  return { cutoff: lp.frequency, pan: pan?.pan ?? null, level: level.gain };
 }
 
 function gain(ctx, level = 0) {
@@ -427,6 +467,13 @@ export class EngineAudio {
     this._misfirePhase = 0;
     this._misfireMul = 1;
     this._misfirePopAfter = 0;
+    this._crowdBurst = 0;
+    this._crowdBurstApplause = 0;
+    this._crowdBurstDecay = 0.45;
+    this._crowdHornTimer = 0;
+    this._crowdHornLevel = 0;
+    this._crowdBurstPan = 0;
+    this._crowdVisual = 0;
     this.resetMotion();
   }
 
@@ -602,6 +649,9 @@ export class EngineAudio {
     this.brakeBus.connect(ch.tires);
     this.brakeFallbackGate = gain(ctx, 0);
     this.brakeFallbackGate.connect(ch.tires);
+    this.crowdBus = gain(ctx, 1);
+    this.crowdGate = gain(ctx, 1);
+    this.crowdBus.connect(ch.crowd).connect(this.crowdGate).connect(this.master);
     const hasWorklet = !!(ctx.audioWorklet && typeof AudioWorkletNode !== "undefined");
     this.tiresFallbackGate = gain(ctx, hasWorklet ? 0 : 1);
     this.tiresFallbackGate.connect(ch.tires);
@@ -609,7 +659,7 @@ export class EngineAudio {
     this.roadFallbackGate.connect(ch.road);
     this.ready = this.connectEngine(
       pipe, runner, this.brakeBus, this.brakeFallbackGate,
-      ch.tires, ch.road, this.tiresFallbackGate, this.roadFallbackGate
+      ch.tires, ch.road, this.tiresFallbackGate, this.roadFallbackGate, this.crowdBus
     );
 
     // Keep the rev cut at audio rate even at low display frame rates.
@@ -1055,16 +1105,18 @@ export class EngineAudio {
     this.master.gain.linearRampToValueAtTime(this.muted ? 0 : MASTER, t + 0.35);
   }
 
-  async connectEngine(pipe, intake, brakeDest, brakeFallbackGate, tiresDest, roadDest, tiresFallbackGate, roadFallbackGate) {
+  async connectEngine(pipe, intake, brakeDest, brakeFallbackGate, tiresDest, roadDest, tiresFallbackGate, roadFallbackGate, crowdDest) {
     const ctx = this.ctx;
     let builtFallbackEngine = false;
     let connectedBrakes = false;
     let connectedTiresRoad = false;
+    let connectedCrowd = false;
     if (ctx.audioWorklet && typeof AudioWorkletNode !== "undefined") {
-      const [engRes, brkRes, trRes] = await Promise.allSettled([
+      const [engRes, brkRes, trRes, crRes] = await Promise.allSettled([
         ctx.audioWorklet.addModule(new URL("./combustion.js", import.meta.url)),
         ctx.audioWorklet.addModule(new URL("./brakes.js", import.meta.url)),
         ctx.audioWorklet.addModule(new URL("./tires-road.js", import.meta.url)),
+        ctx.audioWorklet.addModule(new URL("./crowd-audio.js", import.meta.url)),
       ]);
       if (ctx.state === "closed") return;
       if (engRes.status === "fulfilled") {
@@ -1115,6 +1167,18 @@ export class EngineAudio {
           /* fall through to legacy BiquadFilter tire/road fallback */
         }
       }
+      if (crRes.status === "fulfilled" && crowdDest) {
+        try {
+          const cNode = new AudioWorkletNode(ctx, "ar01-crowd", {
+            numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2],
+          });
+          cNode.connect(crowdDest);
+          this.crowdWorklet = cNode;
+          connectedCrowd = true;
+        } catch {
+          /* fall through to synthesized crowd loop */
+        }
+      }
     } else if (ctx.state !== "closed") {
       this.playbackRates = fallbackEngine(ctx, pipe, intake);
       builtFallbackEngine = true;
@@ -1131,6 +1195,11 @@ export class EngineAudio {
       this.brakeLoop = fallbackBrakes(ctx, brakeDest);
       target(brakeFallbackGate.gain, 0.28, ctx.currentTime, 0.02);
     }
+    if (!connectedCrowd && crowdDest && ctx.state !== "closed") {
+      await new Promise((r) => setTimeout(r, 0));
+      if (ctx.state === "closed") return;
+      this.crowdLoop = fallbackCrowd(ctx, crowdDest);
+    }
   }
 
   // Silence the car in a still frame, keeping the player's mute and mixer
@@ -1142,6 +1211,130 @@ export class EngineAudio {
     const t = this.ctx.currentTime;
     target(this.playback.gain, value ? 0 : 1, t, 0.012);
     if (this.impactGate) target(this.impactGate.gain, value ? 0 : 1, t, 0.012);
+    if (this.crowdGate) target(this.crowdGate.gain, value ? 0 : 1, t, 0.025);
+  }
+
+  /** Trigger a realistic stadium crowd cheer eruption (sector beat, PB, beat ghost, or P1 record). */
+  triggerCrowdCheer(kind = "beat_ghost", intensity = 1.0, pan = 0) {
+    const k = clamp(finite(intensity, 1.0), 0.1, 1.4);
+    const p = clamp(finite(pan, 0), -0.9, 0.9);
+    let burst = 0.55 * k;
+    let applause = 0.50 * k;
+    let decay = 0.55;
+    let horn = 0;
+    if (kind === "record") {
+      burst = Math.min(1.42, 1.32 * k);
+      applause = Math.min(1.18, 1.12 * k);
+      decay = 0.34;
+      horn = 0.95;
+    } else if (kind === "beat_ghost") {
+      burst = Math.min(1.35, 1.18 * k);
+      applause = Math.min(1.12, 1.04 * k);
+      decay = 0.39;
+      horn = 0.80;
+    } else if (kind === "pb") {
+      burst = Math.min(1.15, 0.92 * k);
+      applause = Math.min(1.0, 0.86 * k);
+      decay = 0.44;
+      horn = 0;
+    } else if (kind === "sector") {
+      burst = Math.min(0.85, 0.58 * k);
+      applause = Math.min(0.70, 0.44 * k);
+      decay = 0.95;
+      horn = 0;
+    } else {
+      burst = Math.min(0.75, 0.46 * k);
+      applause = Math.min(0.75, 0.54 * k);
+      decay = 0.62;
+      horn = 0;
+    }
+    this._crowdBurst = Math.max(this._crowdBurst, burst);
+    this._crowdBurstApplause = Math.max(this._crowdBurstApplause, applause);
+    this._crowdBurstDecay = Math.min(this._crowdBurstDecay, decay);
+    this._crowdBurstPan = p;
+    if (horn > 0) {
+      this._crowdHornTimer = 0.22;
+      this._crowdHornLevel = Math.max(this._crowdHornLevel, horn);
+    }
+    this._crowdVisual = Math.max(this._crowdVisual, clamp(burst * 1.08, 0, 1.45));
+  }
+
+  /** Smoothly clear active crowd celebration bursts (on restart, replay entry, or menu exit). */
+  stopCrowdCheer() {
+    this._crowdBurst = 0;
+    this._crowdBurstApplause = 0;
+    this._crowdBurstDecay = 0.45;
+    this._crowdHornTimer = 0;
+    this._crowdHornLevel = 0;
+    this._crowdVisual = 0;
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    if (this.crowdWorklet) {
+      const p = this.crowdWorklet.parameters;
+      setParam(p, "excite", 0, t, 0.04);
+      setParam(p, "burst", 0, t, 0.04);
+      setParam(p, "applause", 0, t, 0.04);
+      setParam(p, "horn", 0, t, 0.02);
+    }
+    if (this.crowdLoop) target(this.crowdLoop.level, 0, t, 0.04);
+  }
+
+  /** Per-frame zero-allocation stadium crowd audio & visual cheer energy update. */
+  updateCrowd(opts = null, dtSec = 0.016) {
+    const dt = clamp(finite(dtSec, 0.016), 0.001, 0.1);
+    if (this._crowdBurst > 0.001) {
+      this._crowdBurst *= Math.exp(-this._crowdBurstDecay * dt);
+      if (this._crowdBurst < 0.004) {
+        this._crowdBurst = 0;
+        this._crowdBurstDecay = 0.45;
+      }
+    }
+    if (this._crowdBurstApplause > 0.001) {
+      this._crowdBurstApplause *= Math.exp(-Math.max(0.28, this._crowdBurstDecay * 0.85) * dt);
+      if (this._crowdBurstApplause < 0.004) this._crowdBurstApplause = 0;
+    }
+    let hornNow = 0;
+    if (this._crowdHornTimer > 0) {
+      hornNow = this._crowdHornLevel;
+      this._crowdHornTimer -= dt;
+      if (this._crowdHornTimer <= 0) {
+        this._crowdHornTimer = 0;
+        this._crowdHornLevel = 0;
+      }
+    }
+
+    const active = !!opts && !opts.silent;
+    const excite = active ? clamp(finite(opts.excite, 0), 0, 1.15) : 0;
+    const applause = clamp((active ? finite(opts.applause, 0) : 0) + this._crowdBurstApplause, 0, 1.2);
+    const burst = clamp(this._crowdBurst, 0, 1.45);
+    const prox = clamp(finite(opts?.proximity, burst > 0.05 ? 0.92 : 0.5), 0, 1);
+    const pan = clamp(burst > 0.12 ? this._crowdBurstPan * 0.65 + finite(opts?.pan, 0) * 0.35 : finite(opts?.pan, 0), -1, 1);
+    const cockpit = clamp(finite(opts?.cockpit, 0), 0, 1);
+    const doppler = clamp(finite(opts?.doppler, 1), 0.88, 1.12);
+
+    const visualTarget = clamp(excite * 0.85 + burst * 1.12, 0, 1.45);
+    this._crowdVisual += (visualTarget - this._crowdVisual) * (1 - Math.exp(-(visualTarget > this._crowdVisual ? 8.5 : 2.6) * dt));
+
+    if (!this.ctx || !this.audible) return this._crowdVisual;
+    const t = this.ctx.currentTime;
+    if (this.crowdWorklet) {
+      const p = this.crowdWorklet.parameters;
+      setParam(p, "excite", excite, t, 0.08);
+      setParam(p, "burst", burst, t, 0.05);
+      setParam(p, "applause", applause, t, 0.07);
+      setParam(p, "horn", hornNow, t, 0.012);
+      setParam(p, "proximity", prox, t, 0.09);
+      setParam(p, "pan", pan, t, 0.08);
+      setParam(p, "cockpit", cockpit, t, 0.06);
+      setParam(p, "doppler", doppler, t, 0.06);
+    } else if (this.crowdLoop) {
+      const lvl = clamp((excite * 0.52 + burst * 0.78 + applause * 0.18) * (0.30 + 0.70 * prox) * (1 - 0.38 * cockpit), 0, 0.92);
+      const cut = (2400 + 3800 * prox) * (1 - 0.55 * cockpit);
+      target(this.crowdLoop.level, lvl, t, 0.07);
+      target(this.crowdLoop.cutoff, clampHz(cut, 350, 7500, nyquistCap(this.ctx)), t, 0.08);
+      if (this.crowdLoop.pan) target(this.crowdLoop.pan, pan * 0.55, t, 0.08);
+    }
+    return this._crowdVisual;
   }
 
   toggleMute() {

@@ -17,7 +17,9 @@ const MAX_LOG_BYTES = 1024 * 1024;
 const LOG_TTL_S = 2_592_000; // 30 days
 const FP_BINS = 64;
 const FP_LEN = FP_BINS * 2;
-const NAME_STRIP_RE = /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g;
+const NAME_STRIP_RE = /[\x00-\x1f\x7f-\x9f\u00ad\u034f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff<>"'`]/g;
+const EXCESS_COMBINING_RE = /(\p{M})\p{M}+/gu;
+const COMBINING_LEAD_RE = /^\p{M}+/u;
 const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 
 const encoder = new TextEncoder();
@@ -37,7 +39,16 @@ function pad8(ticks) {
 }
 
 function sanitizeName(raw) {
-  const clean = typeof raw === "string" ? raw.replace(NAME_STRIP_RE, "").trim().slice(0, 24).trim() : "";
+  if (typeof raw !== "string") return "anon";
+  let clean = raw
+    .normalize("NFKC")
+    .replace(NAME_STRIP_RE, "")
+    .replace(EXCESS_COMBINING_RE, "$1")
+    .replace(COMBINING_LEAD_RE, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const cp = [...clean];
+  if (cp.length > 24) clean = cp.slice(0, 24).join("").trim();
   return clean.length > 0 ? clean : "anon";
 }
 

@@ -2548,9 +2548,10 @@ function buildCrowdAccessoryGeos() {
   };
 }
 
-/** Attach true joint-pivoted articulated GPU crowd shader (natural gaze + elevPitch + passing wave + wardrobe/flag atlases). */
-function applyCrowdArticulatedShader(mat, windUniform, carPosUniform, cacheKey = "ApexCrowdArticulated2026_v3", options = null) {
+/** Attach true joint-pivoted articulated GPU crowd shader (natural gaze + elevPitch + passing wave + cheer swell + wardrobe/flag atlases). */
+function applyCrowdArticulatedShader(mat, windUniform, carPosUniform, cacheKey = "ApexCrowdArticulated2026_v4", options = null, cheerUniform = null) {
   const atlasMode = options?.atlasMode || null;
+  const uCheer = cheerUniform || { value: 0 };
   mat.customProgramCacheKey = () => cacheKey;
   mat.onBeforeCompile = (shader) => {
     applyWorldAtmosphere?.(shader, {
@@ -2563,6 +2564,7 @@ function applyCrowdArticulatedShader(mat, windUniform, carPosUniform, cacheKey =
     });
     shader.uniforms.uWindTime = windUniform;
     shader.uniforms.uCarPos = carPosUniform;
+    shader.uniforms.uCrowdCheer = uCheer;
 
     const extraVertDecl = atlasMode === "shirt"
       ? "\nvarying float vCrowdAO;"
@@ -2574,6 +2576,7 @@ function applyCrowdArticulatedShader(mat, windUniform, carPosUniform, cacheKey =
       .replace("#include <common>", `#include <common>
 uniform float uWindTime;
 uniform vec3 uCarPos;
+uniform float uCrowdCheer;
 attribute vec4 aAnim;
 attribute vec3 aPivot;
 attribute vec4 aCrowd;${extraVertDecl}
@@ -2614,12 +2617,13 @@ void apexEvalCrowd(in vec3 inPos, in vec3 inNrm, in mat4 instMat, out vec3 outPo
   float fwdProj = dot(toCarXZ, wFwdXZ);
   float rightProj = dot(toCarXZ, wRightXZ);
 
-  // Car-passing longitudinal travelling stadium wave (surges cleanly along grandstand as car passes!)
+  // Car-passing longitudinal travelling stadium wave + live ghost-beat / finish-line cheer swell!
   float carNear = 1.0 - smoothstep(10.0, 48.0, carDist);
   float baseBurst = smoothstep(0.30, 0.90, sin(uWindTime * (0.65 + cSeed * 0.25) + phaseOff * 6.28318 + instMat[3].x * 0.16));
   float waveArg = (rightProj - 1.5) / 13.0;
   float passWave = exp(-(waveArg * waveArg));
-  float cExcite = clamp(baseBurst * 0.45 + (0.35 + 0.75 * passWave) * carNear, 0.0, 1.35);
+  float cheerBoost = uCrowdCheer * (0.72 + 0.45 * carNear + 0.18 * sin(uWindTime * 2.8 + instMat[3].x * 0.19));
+  float cExcite = clamp(baseBurst * 0.45 + (0.35 + 0.75 * passWave) * carNear + cheerBoost, 0.0, 2.0);
 
   // Natural per-spectator gaze variation + true vertical track-elevation pitch (upper rows look DOWN!)
   float trackProx = (1.0 - smoothstep(42.0, 95.0, carDist)) * smoothstep(-0.25, 0.18, fwdProj / max(carDist, 0.25));
@@ -2877,13 +2881,14 @@ vFlagIsCloth = step(5.5, aAnim.w);
 }
 
 /** Build shared crowd textures, PBR materials, and sculpted geometry templates ONCE per circuit. */
-function createCrowdAssets(windUniform, carPosUniform) {
+function createCrowdAssets(windUniform, carPosUniform, crowdCheerUniform = null) {
   const fabric = createCrowdFabricTextures();
   const faceMap = createCrowdFaceTexture();
   const hairTex = createCrowdHairTextures();
   const flagMap = createCrowdFlagTexture();
   const uTime = windUniform || { value: 0 };
   const uCar = carPosUniform || { value: new THREE.Vector3(0, 0, 0) };
+  const uCheer = crowdCheerUniform || { value: 0 };
 
   const seatMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -2912,7 +2917,7 @@ function createCrowdAssets(windUniform, carPosUniform) {
     roughness: 1.0,
     metalness: 0.02,
     vertexColors: true,
-  }), uTime, uCar, "ApexCrowdShirtArticulated2026_v3", { atlasMode: "shirt" });
+  }), uTime, uCar, "ApexCrowdShirtArticulated2026_v4", { atlasMode: "shirt" }, uCheer);
 
   const pantsMat = applyCrowdArticulatedShader(new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -2921,7 +2926,7 @@ function createCrowdAssets(windUniform, carPosUniform) {
     roughness: 0.88,
     metalness: 0.02,
     vertexColors: true,
-  }), uTime, uCar, "ApexCrowdArticulated2026_v3");
+  }), uTime, uCar, "ApexCrowdArticulated2026_v4", null, uCheer);
 
   const skinMat = applyCrowdArticulatedShader(new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -2929,14 +2934,14 @@ function createCrowdAssets(windUniform, carPosUniform) {
     roughness: 0.72,
     metalness: 0.0,
     vertexColors: true,
-  }), uTime, uCar, "ApexCrowdArticulated2026_v3");
+  }), uTime, uCar, "ApexCrowdArticulated2026_v4", null, uCheer);
 
   const capMat = applyCrowdArticulatedShader(new THREE.MeshStandardMaterial({
     color: 0xffffff,
     roughness: 0.80,
     metalness: 0.02,
     vertexColors: true,
-  }), uTime, uCar, "ApexCrowdArticulated2026_v3");
+  }), uTime, uCar, "ApexCrowdArticulated2026_v4", null, uCheer);
 
   const hairMat = applyCrowdArticulatedShader(new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -2946,7 +2951,7 @@ function createCrowdAssets(windUniform, carPosUniform) {
     roughness: 0.62,
     metalness: 0.04,
     vertexColors: true,
-  }), uTime, uCar, "ApexCrowdHairArticulated2026_v3");
+  }), uTime, uCar, "ApexCrowdHairArticulated2026_v4", null, uCheer);
 
   const flagMat = applyCrowdArticulatedShader(new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -2955,14 +2960,14 @@ function createCrowdAssets(windUniform, carPosUniform) {
     metalness: 0.02,
     side: THREE.DoubleSide,
     vertexColors: true,
-  }), uTime, uCar, "ApexCrowdFlagArticulated2026_v3", { atlasMode: "flag" });
+  }), uTime, uCar, "ApexCrowdFlagArticulated2026_v4", { atlasMode: "flag" }, uCheer);
 
   const accessoryMat = applyCrowdArticulatedShader(new THREE.MeshStandardMaterial({
     color: 0xffffff,
     roughness: 0.24,
     metalness: 0.26,
     vertexColors: true,
-  }), uTime, uCar, "ApexCrowdArticulated2026_v3");
+  }), uTime, uCar, "ApexCrowdArticulated2026_v4", null, uCheer);
 
   const phoneScreenMat = applyCrowdArticulatedShader(new THREE.MeshStandardMaterial({
     color: 0x182536,
@@ -2971,7 +2976,7 @@ function createCrowdAssets(windUniform, carPosUniform) {
     roughness: 0.16,
     metalness: 0.08,
     vertexColors: true,
-  }), uTime, uCar, "ApexCrowdArticulated2026_v3");
+  }), uTime, uCar, "ApexCrowdArticulated2026_v4", null, uCheer);
 
   const farMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -2980,7 +2985,7 @@ function createCrowdAssets(windUniform, carPosUniform) {
     vertexColors: true,
     side: THREE.DoubleSide,
   });
-  farMat.customProgramCacheKey = () => "ApexCrowdFarArticulated2026_v2";
+  farMat.customProgramCacheKey = () => "ApexCrowdFarArticulated2026_v3";
   farMat.onBeforeCompile = (shader) => {
     applyWorldAtmosphere?.(shader, {
       cloudShadows: true,
@@ -2992,18 +2997,20 @@ function createCrowdAssets(windUniform, carPosUniform) {
     });
     shader.uniforms.uWindTime = uTime;
     shader.uniforms.uCarPos = uCar;
+    shader.uniforms.uCrowdCheer = uCheer;
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", `#include <common>
 uniform float uWindTime;
 uniform vec3 uCarPos;
+uniform float uCrowdCheer;
 attribute float aFarMask;`)
       .replace("#include <begin_vertex>", `#include <begin_vertex>
 vec3 farWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
 float fSeed = fract(sin(dot(floor(position.xz * 1.5), vec2(12.9898, 78.233))) * 43758.5453);
 float fCarNear = 1.0 - smoothstep(14.0, 62.0, length(farWPos.xz - uCarPos.xz));
-float fWave = max(0.0, sin(uWindTime * (3.2 + fSeed * 3.0) + fSeed * 40.0 + position.x * 0.22));
-transformed.y += fWave * (0.016 + 0.044 * fCarNear) * aFarMask;
-transformed.x += sin(uWindTime * (2.2 + fSeed * 2.0) + fSeed * 19.0) * (0.010 + 0.022 * fCarNear) * aFarMask;`);
+float fWave = max(0.0, sin(uWindTime * (3.2 + fSeed * 3.0 + uCrowdCheer * 2.4) + fSeed * 40.0 + position.x * 0.22));
+transformed.y += fWave * (0.016 + 0.044 * fCarNear + 0.068 * uCrowdCheer) * aFarMask;
+transformed.x += sin(uWindTime * (2.2 + fSeed * 2.0 + uCrowdCheer * 1.8) + fSeed * 19.0) * (0.010 + 0.022 * fCarNear + 0.032 * uCrowdCheer) * aFarMask;`);
   };
 
   return {
@@ -6364,6 +6371,8 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   group.userData.glowMaterials = glowMaterials;
   const windUniform = { value: 0 };
   const carPosUniform = { value: new THREE.Vector3(0, 0, 0) };
+  const crowdCheerUniform = { value: 0 };
+  const grandstands = [];
   const fenceRipple = {
     pos: { value: new THREE.Vector3(0, -9999, 0) },
     state: { value: new THREE.Vector4(0, 0, 16, 0) },
@@ -6683,11 +6692,12 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       });
 
       const boxGeo = new THREE.BoxGeometry(1, 1, 1);
-      const crowdAssets = createCrowdAssets(windUniform, carPosUniform);
+      const crowdAssets = createCrowdAssets(windUniform, carPosUniform, crowdCheerUniform);
 
       for (const sd of standDefs) {
         const base = v3(sd.base), th = v3(sd.th), sh = v3(sd.sh);
         const { out, L, tiers, isMain, skirtDepth } = sd;
+        grandstands.push({ x: base.x, y: base.y, z: base.z, radius: Math.max(24, L * 0.55 + 14), isMain: !!isMain });
         const { q } = buildingBasis(th, sh, out);
         const sg = new THREE.Group();
         sg.position.copy(base);
@@ -10876,6 +10886,10 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   };
 
   group.userData.worldColliders = worldColliders;
+  group.userData.grandstands = grandstands;
+  group.userData.setCrowdCheer = (level) => {
+    crowdCheerUniform.value = Math.max(0, Math.min(1.5, Number.isFinite(level) ? level : 0));
+  };
   group.userData.sampleGroundHeight = sampleGroundHeight;
   group.userData.snapScuffToBarrier = snapScuffToBarrier;
   group.userData.destructibleWorld = {

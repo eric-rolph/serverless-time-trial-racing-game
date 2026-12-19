@@ -3,7 +3,12 @@
 export const REJECTION_DETAIL_MAP = {
   no_session_proof: "Live session proof was missing (offline at lap start) — return to the grid to reconnect and drive a fresh lap.",
   session_expired: "Session expired — start a fresh lap from the grid to reconnect.",
-  session_event_mismatch: "Circuit updated — reload the page to load this week's track.",
+  session_event_mismatch: "Circuit updated — reload the page to load the current rotating track.",
+  session_pubkey_mismatch: "Session token did not match this driver key — start a fresh lap from the grid.",
+  session_proof_required: "Live session proof is required — return to the grid while online and drive a fresh lap.",
+  submit_envelope_invalid: "Submission header signature did not match — reload and try another lap.",
+  too_many_submissions: "Too many submissions in one minute — wait a moment before submitting again.",
+  session_ip_drift: "Network changed mid-session — keep a stable connection during competitive runs.",
   session_token_reused: "Session already used — start a fresh lap from the grid.",
   invalid_session_mac: "Session proof invalid — reload and drive a fresh lap.",
   behavior_log_hash_mismatch: "Telemetry did not match lap recording — reload and retry.",
@@ -65,7 +70,8 @@ export function formatRejection(reason, detail = "") {
     return withGhostNote(`Rejected · ${REJECTION_DETAIL_MAP.no_session_proof}`);
   }
   const reasonMap = {
-    track_mismatch: "Circuit updated — reload the page for this week's track.",
+    track_mismatch: "Circuit updated — reload the page for the current rotating track.",
+    rate_limited: "Too many submissions in a short time — wait a moment and try again.",
     replay_mismatch: "Physics version changed — reload the page to sync the simulator.",
     bad_signature: "Driver key signature failed — reload and try another lap.",
     telemetry_tampered: "Session or telemetry proof failed — reload and drive a fresh lap.",

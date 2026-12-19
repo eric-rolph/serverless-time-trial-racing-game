@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CRASH_MATERIAL, EngineAudio, MIX } from "../public/js/audio.js";
 import { BrakeSynth } from "../public/js/brakes.js";
 import { Combustion } from "../public/js/combustion.js";
+import { CrowdCheerSynth } from "../public/js/crowd-audio.js";
 import { TiresRoadSynth } from "../public/js/tires-road.js";
 
 // Silent Web Audio graph. Retain parameter targets and reject invalid automation
@@ -2012,4 +2013,75 @@ describe("BeamNG material-aware crash, part-detach, debris & continuous damage a
     expect(audio._blowoutAfter).toBe(0);
     expect(audio._fireCrackleAfter).toBe(0);
   });
+
+  it("synthesizes bit-exact, sample-rate-invariant realistic stadium crowd cheers with stereo applause, cockpit muffling, air-horn accent, and EngineAudio wiring", async () => {
+    const baseParams = (over = {}) => ({
+      excite: [0.65], burst: [0.95], applause: [0.85], horn: [0],
+      proximity: [0.92], pan: [0], cockpit: [0], doppler: [1], ...over,
+    });
+
+    // 1. Exact 0.0 silence at rest
+    const sRest = new CrowdCheerSynth(48000);
+    const rL = new Float32Array(4800), rR = new Float32Array(4800);
+    sRest.render(rL, rR, baseParams({ excite: [0], burst: [0], applause: [0], horn: [0] }));
+    expect(stats(rL, rR).peak).toBe(0);
+
+    // 2. Bit-exact across 128-sample quanta & sample-rate-invariant across 32-96 kHz
+    const rmsList = [];
+    for (const rate of [32000, 44100, 48000, 96000]) {
+      const n = Math.round(rate * 0.65);
+      const l1 = new Float32Array(n), r1 = new Float32Array(n);
+      const l2 = new Float32Array(n), r2 = new Float32Array(n);
+      const p = baseParams();
+      new CrowdCheerSynth(rate).render(l1, r1, p);
+      const blk = new CrowdCheerSynth(rate);
+      for (let i = 0; i < n; i += 128) {
+        const end = Math.min(n, i + 128);
+        blk.render(l2.subarray(i, end), r2.subarray(i, end), p);
+      }
+      expect(l2.every((x, i) => x === l1[i])).toBe(true);
+      expect(r2.every((x, i) => x === r1[i])).toBe(true);
+      const st = stats(l1.subarray(Math.round(rate * 0.15)), r1.subarray(Math.round(rate * 0.15)));
+      expect(st.bad).toBe(0);
+      expect(st.peak).toBeLessThan(0.92);
+      expect(st.rms).toBeGreaterThan(0.05);
+      expect(Math.abs(st.corr)).toBeLessThan(0.80); // genuinely wide stereo crowd
+      rmsList.push(st.rms);
+    }
+    expect(Math.max(...rmsList) / Math.min(...rmsList)).toBeLessThan(1.30);
+
+    // 3. Cockpit helmet muffling cuts >2.2 kHz bright open-air shimmer & attenuates level; NaN-safe recovery
+    const SR = 48000;
+    const n = Math.round(SR * 0.75);
+    const oL = new Float32Array(n), oR = new Float32Array(n);
+    const cL = new Float32Array(n), cR = new Float32Array(n);
+    new CrowdCheerSynth(SR).render(oL, oR, baseParams({ cockpit: [0], horn: [0.9] }));
+    new CrowdCheerSynth(SR).render(cL, cR, baseParams({ cockpit: [1], horn: [0.9] }));
+    expect(stats(cL, cR).rms).toBeLessThan(stats(oL, oR).rms * 0.78);
+    expect(hfRatio(cL, SR, 2200)).toBeLessThan(hfRatio(oL, SR, 2200) * 0.65);
+
+    const badSynth = new CrowdCheerSynth(NaN);
+    const bL = new Float32Array(512), bR = new Float32Array(512);
+    expect(() => badSynth.render(bL, bR, {
+      excite: [NaN], burst: [Infinity], applause: [-Infinity], horn: [NaN],
+      proximity: [Infinity], pan: [NaN], cockpit: [Infinity], doppler: [0],
+    })).not.toThrow();
+    expect(stats(bL, bR).bad).toBe(0);
+
+    // 4. EngineAudio triggerCrowdCheer / updateCrowd / stopCrowdCheer lifecycle
+    const { StrictContext } = makeStrictContext(48000, false);
+    vi.stubGlobal("AudioContext", StrictContext);
+    const audio = new EngineAudio();
+    audio.start();
+    await audio.ready;
+    expect(MIX.crowd).toBeGreaterThan(0);
+    expect(audio.channels.crowd).toBeDefined();
+    audio.triggerCrowdCheer("beat_ghost", 1.0, -0.35);
+    const vis = audio.updateCrowd({ excite: 0.6, applause: 0.5, proximity: 0.9, pan: -0.2, cockpit: 0, doppler: 1 }, 0.016);
+    expect(vis).toBeGreaterThan(0.5);
+    expect(audio._crowdBurst).toBeGreaterThan(0.8);
+    audio.stopCrowdCheer();
+    expect(audio._crowdBurst).toBe(0);
+    expect(audio._crowdVisual).toBe(0);
+  }, 30_000);
 });

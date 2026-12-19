@@ -1,0 +1,729 @@
+// Strongly-consistent SQLite-backed Cloudflare Durable Object (RefereeLedger).
+//
+// Provides single-writer linearizable ACID serialization at Cloudflare's edge,
+// eliminating cross-POP KV eventual-consistency races for:
+//   1. Singleton 256-bit HMAC master secret (zero cold-start split-brain)
+//   2. Atomic single-use /api/session nonce burn (blocks concurrent multi-POP replay)
+//   3. Atomic sliding-window rate limiting across all endpoints
+//   4. Exact-log SHA-256 deduplication across drivers
+//   5. Atomic hash-chained, HMAC-sealed leaderboard writes (zero PB TOCTOU races)
+//   6. Atomic single-use staging & promotion for deferred driver name claims
+//
+// Zero external imports — compatible with Cloudflare Workers runtime AND Node/Vitest.
+
+import { nextAuditChainHash, toB64Url, type SealableLeaderboardEntry } from "./integrity";
+
+const GENESIS_CHAIN_HASH = "0".repeat(64);
+const MAX_RATE_WINDOW_ROWS = 4096;
+
+export interface StagedUnclaimedRecord {
+  eventKey: string;
+  pubkey: string;
+  claimId: string;
+  ticks: number;
+  ms: number;
+  stateHash: string;
+  logSha256: string;
+  trust: "verified" | "legacy" | "flagged";
+  flags: string[];
+  fp?: string;
+  submittedAt: string;
+  claimMac: string;
+  expiresAt: number;
+}
+
+export interface LedgerClient {
+  getOrCreateSecret(): Promise<string>;
+  rateLimit(bucket: string, limit: number, windowMs: number, nowMs?: number): Promise<{ allowed: boolean; remaining: number; retryAfterMs: number }>;
+  consumeSession(sid: string, pubkey: string, ttlMs: number, nowMs?: number): Promise<boolean>;
+  consumeNonce(nonce: string, kind: string, ttlMs: number, nowMs?: number): Promise<boolean>;
+  checkLogHash(eventKey: string, logSha256: string, pubkey: string): Promise<{ duplicateOfOther: boolean; ownerPubkey?: string }>;
+  recordLap(eventKey: string, entry: SealableLeaderboardEntry & { mac: string }, nowMs?: number): Promise<{ improved: boolean; rank: number; chainHead: string }>;
+  stageUnclaimed(record: StagedUnclaimedRecord, nowMs?: number): Promise<{ staged: boolean; projectedRank: number; qualifies: boolean; active: StagedUnclaimedRecord }>;
+  getUnclaimed(eventKey: string, pubkey: string, nowMs?: number): Promise<StagedUnclaimedRecord | null>;
+  consumeUnclaimedAndPromote(args: {
+    eventKey: string;
+    pubkey: string;
+    claimId: string;
+    sealedEntry: SealableLeaderboardEntry & { mac: string };
+    nowMs?: number;
+  }): Promise<{ ok: boolean; reason?: string; improved?: boolean; rank?: number; chainHead?: string }>;
+  topEntries(eventKey: string, limit?: number): Promise<{ entries: SealableLeaderboardEntry[]; chainHead: string }>;
+  auditChain(eventKey: string, limit?: number): Promise<{ count: number; head: string; verified: boolean }>;
+}
+
+function jsonResp(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+/**
+ * Cloudflare SQLite Durable Object backing the global referee ledger.
+ * Exported from worker/src/index.ts and bound as env.REFEREE_LEDGER.
+ */
+export class RefereeLedger {
+  private readonly sql: SqlStorage;
+  private initialized = false;
+  private pruneCounter = 0;
+
+  constructor(private readonly state: DurableObjectState) {
+    this.sql = state.storage.sql;
+  }
+
+  private ensureSchema(): void {
+    if (this.initialized) return;
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS secrets (
+        k TEXT PRIMARY KEY,
+        v TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS consumed_sessions (
+        sid TEXT PRIMARY KEY,
+        pubkey TEXT NOT NULL,
+        expires_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS consumed_nonces (
+        nonce TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        expires_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS rate_limits (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        bucket TEXT NOT NULL,
+        ts INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_rate_limits_bucket_ts ON rate_limits(bucket, ts);
+      CREATE TABLE IF NOT EXISTS log_hashes (
+        event_key TEXT NOT NULL,
+        log_sha256 TEXT NOT NULL,
+        pubkey TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (event_key, log_sha256)
+      );
+      CREATE TABLE IF NOT EXISTS leaderboard_entries (
+        event_key TEXT NOT NULL,
+        pubkey TEXT NOT NULL,
+        ticks INTEGER NOT NULL,
+        ms INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        state_hash TEXT NOT NULL,
+        log_sha256 TEXT NOT NULL,
+        trust TEXT NOT NULL,
+        flags_json TEXT NOT NULL,
+        fp TEXT,
+        submitted_at TEXT NOT NULL,
+        mac TEXT NOT NULL,
+        PRIMARY KEY (event_key, pubkey)
+      );
+      CREATE INDEX IF NOT EXISTS idx_lb_event_ticks ON leaderboard_entries(event_key, ticks ASC);
+      CREATE TABLE IF NOT EXISTS unclaimed_laps (
+        event_key TEXT NOT NULL,
+        pubkey TEXT NOT NULL,
+        claim_id TEXT NOT NULL,
+        ticks INTEGER NOT NULL,
+        ms INTEGER NOT NULL,
+        state_hash TEXT NOT NULL,
+        log_sha256 TEXT NOT NULL,
+        trust TEXT NOT NULL,
+        flags_json TEXT NOT NULL,
+        fp TEXT,
+        submitted_at TEXT NOT NULL,
+        claim_mac TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        PRIMARY KEY (event_key, pubkey)
+      );
+      CREATE TABLE IF NOT EXISTS audit_chain (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_key TEXT NOT NULL,
+        action TEXT NOT NULL,
+        pubkey TEXT NOT NULL,
+        ticks INTEGER NOT NULL,
+        entry_mac TEXT NOT NULL,
+        prev_hash TEXT NOT NULL,
+        chain_hash TEXT NOT NULL,
+        ts INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_audit_event_seq ON audit_chain(event_key, seq DESC);
+    `);
+    this.initialized = true;
+  }
+
+  private maybePrune(nowMs: number): void {
+    this.pruneCounter++;
+    if ((this.pruneCounter & 31) !== 0) return;
+    this.sql.exec("DELETE FROM consumed_sessions WHERE expires_at <= ?", nowMs);
+    this.sql.exec("DELETE FROM consumed_nonces WHERE expires_at <= ?", nowMs);
+    this.sql.exec("DELETE FROM unclaimed_laps WHERE expires_at <= ?", nowMs);
+    this.sql.exec("DELETE FROM rate_limits WHERE ts <= ?", nowMs - 3_600_000);
+  }
+
+  private latestChainHash(eventKey: string): string {
+    const rows = this.sql
+      .exec<{ chain_hash: string }>(
+        "SELECT chain_hash FROM audit_chain WHERE event_key = ? ORDER BY seq DESC LIMIT 1",
+        eventKey,
+      )
+      .toArray();
+    return rows.length > 0 ? rows[0].chain_hash : GENESIS_CHAIN_HASH;
+  }
+
+  private computeRank(eventKey: string, ticks: number): number {
+    const rows = this.sql
+      .exec<{ cnt: number }>(
+        "SELECT COUNT(*) AS cnt FROM leaderboard_entries WHERE event_key = ? AND ticks < ?",
+        eventKey,
+        ticks,
+      )
+      .toArray();
+    return (rows[0]?.cnt ?? 0) + 1;
+  }
+
+  private rowToEntry(r: Record<string, SqlStorageValue>): SealableLeaderboardEntry {
+    let flags: string[] = [];
+    try {
+      const parsed = JSON.parse(String(r.flags_json ?? "[]"));
+      if (Array.isArray(parsed)) flags = parsed.filter((x): x is string => typeof x === "string");
+    } catch {
+      flags = [];
+    }
+    const out: SealableLeaderboardEntry = {
+      pubkey: String(r.pubkey),
+      name: String(r.name),
+      ticks: Number(r.ticks),
+      ms: Number(r.ms),
+      submittedAt: String(r.submitted_at),
+      flags,
+      trust: (String(r.trust) as "verified" | "legacy" | "flagged") || "verified",
+      stateHash: String(r.state_hash ?? ""),
+      logSha256: String(r.log_sha256 ?? ""),
+      mac: String(r.mac ?? ""),
+    };
+    if (typeof r.fp === "string" && r.fp.length > 0) out.fp = r.fp;
+    return out;
+  }
+
+  private rowToUnclaimed(r: Record<string, SqlStorageValue>): StagedUnclaimedRecord {
+    let flags: string[] = [];
+    try {
+      const parsed = JSON.parse(String(r.flags_json ?? "[]"));
+      if (Array.isArray(parsed)) flags = parsed.filter((x): x is string => typeof x === "string");
+    } catch {
+      flags = [];
+    }
+    return {
+      eventKey: String(r.event_key),
+      pubkey: String(r.pubkey),
+      claimId: String(r.claim_id),
+      ticks: Number(r.ticks),
+      ms: Number(r.ms),
+      stateHash: String(r.state_hash),
+      logSha256: String(r.log_sha256),
+      trust: (String(r.trust) as "verified" | "legacy" | "flagged") || "verified",
+      flags,
+      fp: typeof r.fp === "string" && r.fp.length > 0 ? r.fp : undefined,
+      submittedAt: String(r.submitted_at),
+      claimMac: String(r.claim_mac),
+      expiresAt: Number(r.expires_at),
+    };
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    this.ensureSchema();
+    const url = new URL(request.url);
+    if (request.method !== "POST") return jsonResp({ error: "POST only" }, 405);
+
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const nowMs = typeof body.nowMs === "number" && Number.isFinite(body.nowMs) ? body.nowMs : Date.now();
+    this.maybePrune(nowMs);
+
+    switch (url.pathname) {
+      case "/secret": {
+        const keyName = "master_hmac_v1";
+        const existing = this.sql.exec<{ v: string }>("SELECT v FROM secrets WHERE k = ?", keyName).toArray();
+        if (existing.length > 0) return jsonResp({ secretB64Url: existing[0].v });
+        const fresh = new Uint8Array(32);
+        crypto.getRandomValues(fresh);
+        const encoded = toB64Url(fresh);
+        this.sql.exec("INSERT OR IGNORE INTO secrets (k, v) VALUES (?, ?)", keyName, encoded);
+        const canonical = this.sql.exec<{ v: string }>("SELECT v FROM secrets WHERE k = ?", keyName).toArray();
+        return jsonResp({ secretB64Url: canonical[0]?.v ?? encoded });
+      }
+
+      case "/rate-limit": {
+        const bucket = String(body.bucket ?? "");
+        const limit = Math.max(1, Math.min(MAX_RATE_WINDOW_ROWS, Number(body.limit ?? 10)));
+        const windowMs = Math.max(1000, Number(body.windowMs ?? 60_000));
+        const cutoff = nowMs - windowMs;
+        this.sql.exec("DELETE FROM rate_limits WHERE bucket = ? AND ts <= ?", bucket, cutoff);
+        const rows = this.sql
+          .exec<{ ts: number }>(
+            "SELECT ts FROM rate_limits WHERE bucket = ? ORDER BY ts ASC",
+            bucket,
+          )
+          .toArray();
+        if (rows.length >= limit) {
+          const oldest = rows[0]?.ts ?? nowMs;
+          const retryAfterMs = Math.max(1000, oldest + windowMs - nowMs);
+          return jsonResp({ allowed: false, remaining: 0, retryAfterMs });
+        }
+        this.sql.exec("INSERT INTO rate_limits (bucket, ts) VALUES (?, ?)", bucket, nowMs);
+        return jsonResp({ allowed: true, remaining: Math.max(0, limit - rows.length - 1), retryAfterMs: 0 });
+      }
+
+      case "/consume-session": {
+        const sid = String(body.sid ?? "");
+        const pubkey = String(body.pubkey ?? "");
+        const ttlMs = Math.max(60_000, Number(body.ttlMs ?? 21_900_000));
+        if (!sid) return jsonResp({ claimed: false });
+        this.sql.exec("DELETE FROM consumed_sessions WHERE sid = ? AND expires_at <= ?", sid, nowMs);
+        const existing = this.sql
+          .exec<{ sid: string }>("SELECT sid FROM consumed_sessions WHERE sid = ?", sid)
+          .toArray();
+        if (existing.length > 0) return jsonResp({ claimed: false });
+        this.sql.exec(
+          "INSERT INTO consumed_sessions (sid, pubkey, expires_at) VALUES (?, ?, ?)",
+          sid,
+          pubkey,
+          nowMs + ttlMs,
+        );
+        return jsonResp({ claimed: true });
+      }
+
+      case "/consume-nonce": {
+        const nonce = String(body.nonce ?? "");
+        const kind = String(body.kind ?? "claim");
+        const ttlMs = Math.max(60_000, Number(body.ttlMs ?? 600_000));
+        if (!nonce) return jsonResp({ claimed: false });
+        this.sql.exec("DELETE FROM consumed_nonces WHERE nonce = ? AND expires_at <= ?", nonce, nowMs);
+        const existing = this.sql
+          .exec<{ nonce: string }>("SELECT nonce FROM consumed_nonces WHERE nonce = ?", nonce)
+          .toArray();
+        if (existing.length > 0) return jsonResp({ claimed: false });
+        this.sql.exec(
+          "INSERT INTO consumed_nonces (nonce, kind, expires_at) VALUES (?, ?, ?)",
+          nonce,
+          kind,
+          nowMs + ttlMs,
+        );
+        return jsonResp({ claimed: true });
+      }
+
+      case "/check-log-hash": {
+        const eventKey = String(body.eventKey ?? "");
+        const logSha256 = String(body.logSha256 ?? "");
+        const pubkey = String(body.pubkey ?? "");
+        const rows = this.sql
+          .exec<{ pubkey: string }>(
+            "SELECT pubkey FROM log_hashes WHERE event_key = ? AND log_sha256 = ?",
+            eventKey,
+            logSha256,
+          )
+          .toArray();
+        if (rows.length > 0 && rows[0].pubkey !== pubkey) {
+          return jsonResp({ duplicateOfOther: true, ownerPubkey: rows[0].pubkey });
+        }
+        return jsonResp({ duplicateOfOther: false });
+      }
+
+      case "/record-lap": {
+        const eventKey = String(body.eventKey ?? "");
+        const entry = body.entry as SealableLeaderboardEntry & { mac: string };
+        if (!eventKey || !entry || !Number.isFinite(entry.ticks) || entry.ticks <= 0 || !entry.mac) {
+          return jsonResp({ error: "invalid entry" }, 400);
+        }
+        const prev = this.sql
+          .exec<{ ticks: number }>(
+            "SELECT ticks FROM leaderboard_entries WHERE event_key = ? AND pubkey = ?",
+            eventKey,
+            entry.pubkey,
+          )
+          .toArray();
+        const prevTicks = prev.length > 0 ? prev[0].ticks : Infinity;
+        if (entry.ticks < prevTicks) {
+          const prevHash = this.latestChainHash(eventKey);
+          const chainHash = await nextAuditChainHash(
+            prevHash,
+            eventKey,
+            "record_lap",
+            entry.pubkey,
+            entry.ticks,
+            entry.mac,
+            nowMs,
+          );
+          this.sql.exec(
+            `INSERT INTO leaderboard_entries
+              (event_key, pubkey, ticks, ms, name, state_hash, log_sha256, trust, flags_json, fp, submitted_at, mac)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(event_key, pubkey) DO UPDATE SET
+              ticks = excluded.ticks,
+              ms = excluded.ms,
+              name = excluded.name,
+              state_hash = excluded.state_hash,
+              log_sha256 = excluded.log_sha256,
+              trust = excluded.trust,
+              flags_json = excluded.flags_json,
+              fp = excluded.fp,
+              submitted_at = excluded.submitted_at,
+              mac = excluded.mac
+             WHERE excluded.ticks < leaderboard_entries.ticks`,
+            eventKey,
+            entry.pubkey,
+            entry.ticks,
+            entry.ms,
+            entry.name,
+            entry.stateHash ?? "",
+            entry.logSha256 ?? "",
+            entry.trust ?? "verified",
+            JSON.stringify(entry.flags ?? []),
+            entry.fp ?? null,
+            entry.submittedAt,
+            entry.mac,
+          );
+          if (entry.logSha256) {
+            this.sql.exec(
+              "INSERT OR IGNORE INTO log_hashes (event_key, log_sha256, pubkey, created_at) VALUES (?, ?, ?, ?)",
+              eventKey,
+              entry.logSha256,
+              entry.pubkey,
+              nowMs,
+            );
+          }
+          this.sql.exec(
+            `INSERT INTO audit_chain (event_key, action, pubkey, ticks, entry_mac, prev_hash, chain_hash, ts)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            eventKey,
+            "record_lap",
+            entry.pubkey,
+            entry.ticks,
+            entry.mac,
+            prevHash,
+            chainHash,
+            nowMs,
+          );
+          const rank = this.computeRank(eventKey, entry.ticks);
+          return jsonResp({ improved: true, rank, chainHead: chainHash });
+        }
+        const rank = this.computeRank(eventKey, prevTicks);
+        return jsonResp({ improved: false, rank, chainHead: this.latestChainHash(eventKey) });
+      }
+
+      case "/stage-unclaimed": {
+        const rec = body.record as StagedUnclaimedRecord;
+        if (!rec || !rec.eventKey || !rec.pubkey || !rec.claimId || rec.ticks <= 0) {
+          return jsonResp({ error: "invalid unclaimed record" }, 400);
+        }
+        // Check published PB & existing staged unclaimed lap so we only keep the fastest verified lap!
+        const pubBest = this.sql
+          .exec<{ ticks: number }>(
+            "SELECT ticks FROM leaderboard_entries WHERE event_key = ? AND pubkey = ?",
+            rec.eventKey,
+            rec.pubkey,
+          )
+          .toArray();
+        const publishedTicks = pubBest.length > 0 ? pubBest[0].ticks : Infinity;
+
+        const existingRows = this.sql
+          .exec<Record<string, SqlStorageValue>>(
+            "SELECT * FROM unclaimed_laps WHERE event_key = ? AND pubkey = ? AND expires_at > ?",
+            rec.eventKey,
+            rec.pubkey,
+            nowMs,
+          )
+          .toArray();
+        const existing = existingRows.length > 0 ? this.rowToUnclaimed(existingRows[0]) : null;
+        const bestKnown = Math.min(publishedTicks, existing ? existing.ticks : Infinity);
+
+        let active = rec;
+        let staged = false;
+        if (rec.ticks < bestKnown) {
+          this.sql.exec(
+            `INSERT INTO unclaimed_laps
+              (event_key, pubkey, claim_id, ticks, ms, state_hash, log_sha256, trust, flags_json, fp, submitted_at, claim_mac, expires_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(event_key, pubkey) DO UPDATE SET
+              claim_id = excluded.claim_id,
+              ticks = excluded.ticks,
+              ms = excluded.ms,
+              state_hash = excluded.state_hash,
+              log_sha256 = excluded.log_sha256,
+              trust = excluded.trust,
+              flags_json = excluded.flags_json,
+              fp = excluded.fp,
+              submitted_at = excluded.submitted_at,
+              claim_mac = excluded.claim_mac,
+              expires_at = excluded.expires_at`,
+            rec.eventKey,
+            rec.pubkey,
+            rec.claimId,
+            rec.ticks,
+            rec.ms,
+            rec.stateHash,
+            rec.logSha256,
+            rec.trust,
+            JSON.stringify(rec.flags ?? []),
+            rec.fp ?? null,
+            rec.submittedAt,
+            rec.claimMac,
+            rec.expiresAt,
+          );
+          if (rec.logSha256) {
+            this.sql.exec(
+              "INSERT OR IGNORE INTO log_hashes (event_key, log_sha256, pubkey, created_at) VALUES (?, ?, ?, ?)",
+              rec.eventKey,
+              rec.logSha256,
+              rec.pubkey,
+              nowMs,
+            );
+          }
+          staged = true;
+        } else if (existing) {
+          active = existing;
+        }
+
+        const projectedRank = this.computeRank(rec.eventKey, active.ticks);
+        const qualifies = active.ticks < publishedTicks;
+        return jsonResp({ staged, projectedRank, qualifies, active });
+      }
+
+      case "/get-unclaimed": {
+        const eventKey = String(body.eventKey ?? "");
+        const pubkey = String(body.pubkey ?? "");
+        const rows = this.sql
+          .exec<Record<string, SqlStorageValue>>(
+            "SELECT * FROM unclaimed_laps WHERE event_key = ? AND pubkey = ? AND expires_at > ?",
+            eventKey,
+            pubkey,
+            nowMs,
+          )
+          .toArray();
+        return jsonResp({ record: rows.length > 0 ? this.rowToUnclaimed(rows[0]) : null });
+      }
+
+      case "/claim-name": {
+        const eventKey = String(body.eventKey ?? "");
+        const pubkey = String(body.pubkey ?? "");
+        const claimId = String(body.claimId ?? "");
+        const sealedEntry = body.sealedEntry as SealableLeaderboardEntry & { mac: string };
+        if (!eventKey || !pubkey || !claimId || !sealedEntry?.mac) {
+          return jsonResp({ ok: false, reason: "invalid_request" }, 400);
+        }
+        const rows = this.sql
+          .exec<Record<string, SqlStorageValue>>(
+            "SELECT * FROM unclaimed_laps WHERE event_key = ? AND pubkey = ? AND expires_at > ?",
+            eventKey,
+            pubkey,
+            nowMs,
+          )
+          .toArray();
+        if (rows.length === 0) {
+          return jsonResp({ ok: false, reason: "no_unclaimed_lap" });
+        }
+        const stored = this.rowToUnclaimed(rows[0]);
+        if (stored.claimId !== claimId) {
+          return jsonResp({ ok: false, reason: "claim_id_mismatch" });
+        }
+        // Strict server invariant: promoted ticks/hashes MUST equal stored verified lap!
+        if (
+          sealedEntry.ticks !== stored.ticks ||
+          sealedEntry.pubkey !== stored.pubkey ||
+          sealedEntry.stateHash !== stored.stateHash ||
+          sealedEntry.logSha256 !== stored.logSha256
+        ) {
+          return jsonResp({ ok: false, reason: "claim_invariant_violation" });
+        }
+
+        // Single-use delete of unclaimed staging row before promotion
+        this.sql.exec("DELETE FROM unclaimed_laps WHERE event_key = ? AND pubkey = ?", eventKey, pubkey);
+
+        const prev = this.sql
+          .exec<{ ticks: number }>(
+            "SELECT ticks FROM leaderboard_entries WHERE event_key = ? AND pubkey = ?",
+            eventKey,
+            pubkey,
+          )
+          .toArray();
+        const prevTicks = prev.length > 0 ? prev[0].ticks : Infinity;
+        let improved = false;
+        let chainHead = this.latestChainHash(eventKey);
+
+        if (sealedEntry.ticks < prevTicks) {
+          improved = true;
+          const prevHash = chainHead;
+          chainHead = await nextAuditChainHash(
+            prevHash,
+            eventKey,
+            "claim_name",
+            sealedEntry.pubkey,
+            sealedEntry.ticks,
+            sealedEntry.mac,
+            nowMs,
+          );
+          this.sql.exec(
+            `INSERT INTO leaderboard_entries
+              (event_key, pubkey, ticks, ms, name, state_hash, log_sha256, trust, flags_json, fp, submitted_at, mac)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(event_key, pubkey) DO UPDATE SET
+              ticks = excluded.ticks,
+              ms = excluded.ms,
+              name = excluded.name,
+              state_hash = excluded.state_hash,
+              log_sha256 = excluded.log_sha256,
+              trust = excluded.trust,
+              flags_json = excluded.flags_json,
+              fp = excluded.fp,
+              submitted_at = excluded.submitted_at,
+              mac = excluded.mac
+             WHERE excluded.ticks < leaderboard_entries.ticks`,
+            eventKey,
+            sealedEntry.pubkey,
+            sealedEntry.ticks,
+            sealedEntry.ms,
+            sealedEntry.name,
+            sealedEntry.stateHash ?? "",
+            sealedEntry.logSha256 ?? "",
+            sealedEntry.trust ?? "verified",
+            JSON.stringify(sealedEntry.flags ?? []),
+            sealedEntry.fp ?? null,
+            sealedEntry.submittedAt,
+            sealedEntry.mac,
+          );
+          this.sql.exec(
+            `INSERT INTO audit_chain (event_key, action, pubkey, ticks, entry_mac, prev_hash, chain_hash, ts)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            eventKey,
+            "claim_name",
+            sealedEntry.pubkey,
+            sealedEntry.ticks,
+            sealedEntry.mac,
+            prevHash,
+            chainHead,
+            nowMs,
+          );
+        }
+        const rank = this.computeRank(eventKey, Math.min(prevTicks, sealedEntry.ticks));
+        return jsonResp({ ok: true, improved, rank, chainHead });
+      }
+
+      case "/top": {
+        const eventKey = String(body.eventKey ?? "");
+        const limit = Math.max(1, Math.min(500, Number(body.limit ?? 100)));
+        const rows = this.sql
+          .exec<Record<string, SqlStorageValue>>(
+            "SELECT * FROM leaderboard_entries WHERE event_key = ? ORDER BY ticks ASC LIMIT ?",
+            eventKey,
+            limit,
+          )
+          .toArray();
+        return jsonResp({
+          entries: rows.map((r) => this.rowToEntry(r)),
+          chainHead: this.latestChainHash(eventKey),
+        });
+      }
+
+      case "/audit": {
+        const eventKey = String(body.eventKey ?? "");
+        const limit = Math.max(1, Math.min(500, Number(body.limit ?? 200)));
+        const rows = this.sql
+          .exec<{
+            action: string;
+            pubkey: string;
+            ticks: number;
+            entry_mac: string;
+            prev_hash: string;
+            chain_hash: string;
+            ts: number;
+          }>(
+            "SELECT action, pubkey, ticks, entry_mac, prev_hash, chain_hash, ts FROM audit_chain WHERE event_key = ? ORDER BY seq ASC LIMIT ?",
+            eventKey,
+            limit,
+          )
+          .toArray();
+        let expectedPrev = GENESIS_CHAIN_HASH;
+        let verified = true;
+        for (const r of rows) {
+          if (r.prev_hash !== expectedPrev) {
+            verified = false;
+            break;
+          }
+          const recomputed = await nextAuditChainHash(
+            r.prev_hash,
+            eventKey,
+            r.action,
+            r.pubkey,
+            r.ticks,
+            r.entry_mac,
+            r.ts,
+          );
+          if (recomputed !== r.chain_hash) {
+            verified = false;
+            break;
+          }
+          expectedPrev = r.chain_hash;
+        }
+        return jsonResp({ count: rows.length, head: expectedPrev, verified });
+      }
+
+      default:
+        return jsonResp({ error: "not found" }, 404);
+    }
+  }
+}
+
+/** Create a typed RPC client bound to the global RefereeLedger Durable Object singleton. */
+export function createLedgerClient(ns?: DurableObjectNamespace): LedgerClient | null {
+  if (!ns) return null;
+  const stub = ns.get(ns.idFromName("sttr-global-ledger-v1"));
+  const call = async <T>(path: string, payload: Record<string, unknown>): Promise<T> => {
+    const resp = await stub.fetch(`https://ledger.internal${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!resp.ok) {
+      throw new Error(`RefereeLedger ${path} failed: HTTP ${resp.status}`);
+    }
+    return resp.json() as Promise<T>;
+  };
+
+  return {
+    async getOrCreateSecret() {
+      const r = await call<{ secretB64Url: string }>("/secret", {});
+      return r.secretB64Url;
+    },
+    rateLimit(bucket, limit, windowMs, nowMs = Date.now()) {
+      return call("/rate-limit", { bucket, limit, windowMs, nowMs });
+    },
+    async consumeSession(sid, pubkey, ttlMs, nowMs = Date.now()) {
+      const r = await call<{ claimed: boolean }>("/consume-session", { sid, pubkey, ttlMs, nowMs });
+      return r.claimed;
+    },
+    async consumeNonce(nonce, kind, ttlMs, nowMs = Date.now()) {
+      const r = await call<{ claimed: boolean }>("/consume-nonce", { nonce, kind, ttlMs, nowMs });
+      return r.claimed;
+    },
+    checkLogHash(eventKey, logSha256, pubkey) {
+      return call("/check-log-hash", { eventKey, logSha256, pubkey });
+    },
+    recordLap(eventKey, entry, nowMs = Date.now()) {
+      return call("/record-lap", { eventKey, entry, nowMs });
+    },
+    stageUnclaimed(record, nowMs = Date.now()) {
+      return call("/stage-unclaimed", { record, nowMs });
+    },
+    async getUnclaimed(eventKey, pubkey, nowMs = Date.now()) {
+      const r = await call<{ record: StagedUnclaimedRecord | null }>("/get-unclaimed", { eventKey, pubkey, nowMs });
+      return r.record;
+    },
+    consumeUnclaimedAndPromote(args) {
+      return call("/claim-name", args);
+    },
+    topEntries(eventKey, limit = 100) {
+      return call("/top", { eventKey, limit });
+    },
+    auditChain(eventKey, limit = 200) {
+      return call("/audit", { eventKey, limit });
+    },
+  };
+}
