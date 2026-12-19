@@ -400,27 +400,27 @@ static void test_grass_query( void )
 	// ground_y: flat oval samples all at y = 0 → 0 − 1.35 exactly.
 	CHECK( f32_bits_equal( grass_road.ground_y, -1.35f ), "ground_y = min sample y - 1.35 (exact)" );
 
-	// Off-corridor (|l| = width/2 + 9 > 13): grass plane.
+	// Off-corridor (|l| = width/2 + 9 > 13): bumpy v2 turf undulations around ground_y.
 	{
 		b3Vec3 p = b3MulAdd( flat[0].pos, 0.5f * OVAL_WIDTH + 9.0f, side_of( &flat[0] ) );
 		RoadQuery q;
 		road_query( &grass_road, p, 0, &q );
 		CHECK( q.kind == ROAD_KIND_GRASS && !q.on_road, "off-corridor query reports kind = GRASS, on_road = 0" );
-		CHECK( f32_bits_equal( q.point.y, -1.35f ), "grass surface height is exactly ground_y" );
+		CHECK( fabsf( q.point.y - ( -1.35f ) ) <= 0.025f, "v2 grass surface height stays within ±25 mm of ground_y" );
 		CHECK( f32_bits_equal( q.point.x, p.x ) && f32_bits_equal( q.point.z, p.z ),
 			   "grass surface point is directly below the query point" );
-		CHECK( f32_bits_equal( q.normal.x, 0.0f ) && f32_bits_equal( q.normal.y, 1.0f ) &&
-				   f32_bits_equal( q.normal.z, 0.0f ),
-			   "grass normal is exactly +Y" );
+		CHECK( q.normal.y > 0.99f && q.normal.y < 1.0f &&
+				   fabsf( b3Length( q.normal ) - 1.0f ) < 1.0e-5f,
+			   "v2 grass normal is a perturbed up-facing unit vector" );
 	}
 
-	// Far off in the infield: still the grass plane (query is total).
+	// Far off in the infield: still the bumpy grass surface (query is total).
 	{
 		b3Vec3 p = { 10.0f, 3.0f, 5.0f }; // deep inside the oval
 		RoadQuery q;
 		road_query( &grass_road, p, 128, &q );
-		CHECK( q.kind == ROAD_KIND_GRASS && f32_bits_equal( q.point.y, -1.35f ),
-			   "deep-infield query returns the grass plane" );
+		CHECK( q.kind == ROAD_KIND_GRASS && fabsf( q.point.y - ( -1.35f ) ) <= 0.025f,
+			   "deep-infield query returns bounded bumpy v2 grass" );
 	}
 
 	// Legacy mode (v1 tracks): off-corridor keeps the pre-change behavior —
@@ -461,8 +461,19 @@ static void test_grass_query( void )
 
 	for ( int k = 0; k < 6; ++k )
 	{
-		check_capture( &grass_road, pts[k], &caps[k] );
+		// Legacy v1 mode stays 100% bit-identical to pre-change flat captures.
 		check_capture( &legacy_road, pts[k], &caps[k] );
+
+		// TRK1 v2 mode carries bounded laser-scanned micro-topography, sawtooth
+		// kerbs, and bumpy grass shoulders around the same nominal corridor.
+		RoadQuery qv2;
+		road_query( &grass_road, pts[k], caps[k].hint, &qv2 );
+		char msg[128];
+		snprintf( msg, sizeof( msg ), "%s: v2 corridor query carries bounded micro-topography", caps[k].label );
+		CHECK( qv2.on_road == 1 && qv2.kind == ROAD_KIND_ASPHALT && qv2.seg == caps[k].seg &&
+				   f32_bits_equal( qv2.lateral, caps[k].lateral ) && fabsf( qv2.point.y - caps[k].py ) < 0.045f &&
+				   qv2.normal.y > 0.90f && fabsf( b3Length( qv2.normal ) - 1.0f ) < 1.0e-5f,
+			   msg );
 	}
 
 	road_free( &grass_road );
@@ -543,13 +554,12 @@ static void test_grass_drive( void )
 // a v2 excursion log replays step==step==replay bit-identically.
 // ---------------------------------------------------------------------------
 
-// Reference captures for the continuous tire model and steering linkage.
-// Verified against a separate build bypassing the off-corridor mesh ray:
-// grass retains the analytic flat ground_y surface for this control run.
+// Reference captures for TRK1 v2 with C1 laser-scanned asphalt micro-topography,
+// FIA asymmetric sawtooth kerbs, and bumpy off-track grass undulations.
 // straight full-throttle drive from spawn — 800 ticks on-corridor, and 2400
 // ticks with a lift to 40% throttle once pos.x > 50 for the excursion.
-#define CAPTURE_ONCORRIDOR_800 0xc4e6111b1b87ca70ull
-#define CAPTURE_EXCURSION_MISS_2400 0x916c8d41f30aa81aull
+#define CAPTURE_ONCORRIDOR_800 0x2f403e7be7441580ull
+#define CAPTURE_EXCURSION_MISS_2400 0x6683d9dadc3cdb0aull
 
 static uint64_t v2_state_hash( void )
 {

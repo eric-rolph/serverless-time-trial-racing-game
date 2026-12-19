@@ -5,7 +5,7 @@ import { BrakeSynth } from "./brakes.js";
 import { driverWheelIndices } from "./telemetry.js";
 
 const MASTER = 0.78;
-export const MIX = Object.freeze({master: 0.8, exhaust: 0.9, intake: 0.84, gears: 0.68, tires: 0.83, road: 0.74});
+export const MIX = Object.freeze({master: 0.8, exhaust: 0.9, intake: 0.84, gears: 0.68, tires: 0.92, road: 0.78});
 export const CRASH_MATERIAL = Object.freeze({
   RUBBER: 0,
   STEEL: 1,
@@ -16,20 +16,20 @@ export const CRASH_MATERIAL = Object.freeze({
   PLASTIC: 6,
 });
 const IMPACT_PROFILES = Object.freeze([
-  // 0: RUBBER (tire stack) — damped 55–105 Hz rubber carcass thud + rebound, zero metallic ring
-  Object.freeze({ bodyStart: 102, bodyEnd: 56, bodyDur: 0.125, bodyGain: 0.54, bodyType: "triangle", crunch: 0.28, maxDur: 0.22 }),
-  // 1: STEEL (Armco / pole / gantry) — tight chassis crunch + violent FM nonlinear clangor
-  Object.freeze({ bodyStart: 128, bodyEnd: 62, bodyDur: 0.105, bodyGain: 0.56, bodyType: "triangle", crunch: 0.92, maxDur: 0.20 }),
-  // 2: CONCRETE (wall / building) — heavy hollow barrier wall boom + masonry grit
-  Object.freeze({ bodyStart: 136, bodyEnd: 58, bodyDur: 0.135, bodyGain: 0.66, bodyType: "triangle", crunch: 1.0, maxDur: 0.22 }),
-  // 3: WOOD (tree trunk) — short dull trunk thud (< 70 ms) + fibrous bark/timber splinters
-  Object.freeze({ bodyStart: 142, bodyEnd: 82, bodyDur: 0.064, bodyGain: 0.52, bodyType: "triangle", crunch: 0.72, maxDur: 0.17 }),
-  // 4: ROCK (Moab canyon boulder) — hard dry brittle granite fracture + stone-chip scatter
-  Object.freeze({ bodyStart: 138, bodyEnd: 64, bodyDur: 0.115, bodyGain: 0.62, bodyType: "triangle", crunch: 0.95, maxDur: 0.21 }),
+  // 0: RUBBER (tire stack) — deep weighted rubber carcass thud + pneumatic slap + rebound, zero metallic ring
+  Object.freeze({ bodyStart: 108, bodyEnd: 54, bodyDur: 0.065, bodyGain: 0.28, bodyType: "triangle", crunch: 0.42, maxDur: 0.48 }),
+  // 1: STEEL (Armco / pole / gantry) — heavy chassis crush + inharmonic Armco crumple/clang + decelerating rail shudders
+  Object.freeze({ bodyStart: 124, bodyEnd: 62, bodyDur: 0.062, bodyGain: 0.30, bodyType: "triangle", crunch: 0.96, maxDur: 0.78 }),
+  // 2: CONCRETE (wall / building) — massive dead dry masonry slam + shock crack + discrete falling rubble chunks
+  Object.freeze({ bodyStart: 132, bodyEnd: 58, bodyDur: 0.065, bodyGain: 0.32, bodyType: "triangle", crunch: 1.0, maxDur: 0.72 }),
+  // 3: WOOD (tree trunk) — hollow woody trunk thud + explosive hardwood timber-splinter cracks + light flutter canopy & twigs
+  Object.freeze({ bodyStart: 142, bodyEnd: 88, bodyDur: 0.058, bodyGain: 0.26, bodyType: "triangle", crunch: 0.82, maxDur: 0.62 }),
+  // 4: ROCK (Moab canyon boulder) — heavy chassis crush + brittle granite fracture + stone-chip scatter
+  Object.freeze({ bodyStart: 136, bodyEnd: 64, bodyDur: 0.062, bodyGain: 0.30, bodyType: "triangle", crunch: 0.96, maxDur: 0.52 }),
   // 5: FOAM (FIA brake board) — ultra-brief <= 68 ms dry polystyrene pop-crunch, zero sub-bass
   Object.freeze({ bodyStart: 185, bodyEnd: 135, bodyDur: 0.042, bodyGain: 0.22, bodyType: "triangle", crunch: 0.0, maxDur: 0.068 }),
   // 6: PLASTIC (FIA apex bollard) — short < 55 ms dead hollow polyurethane knock, zero boing
-  Object.freeze({ bodyStart: 192, bodyEnd: 148, bodyDur: 0.044, bodyGain: 0.28, bodyType: "triangle", crunch: 0.0, maxDur: 0.054 }),
+  Object.freeze({ bodyStart: 192, bodyEnd: 148, bodyDur: 0.044, bodyGain: 0.26, bodyType: "triangle", crunch: 0.0, maxDur: 0.054 }),
 ]);
 // Tightly damped inharmonic Armco plate modes (75–165 ms; driven through asymmetric metalClip + FM)
 const STEEL_MODES = Object.freeze([
@@ -43,6 +43,13 @@ const WHEEL_SHEAR_MODES = Object.freeze([
   Object.freeze([640, 0.086, 0.26]),
   Object.freeze([1480, 0.070, 0.21]),
   Object.freeze([2890, 0.054, 0.16]),
+]);
+// Hollow metallic wheel-rim & wishbone suspension clang modes on heavy steel/concrete impacts
+const WHEEL_RIM_MODES = Object.freeze([
+  Object.freeze([420,  0.132, 0.24]),
+  Object.freeze([785,  0.106, 0.21]),
+  Object.freeze([1310, 0.084, 0.17]),
+  Object.freeze([2190, 0.064, 0.13]),
 ]);
 const PEAK_ANGLE = 0.136;
 const PEAK_RATIO = 0.12;
@@ -240,6 +247,10 @@ function disconnectEventBus(bus) {
   if (bus.metalMix) bus.metalMix.disconnect();
   if (bus.metalL) bus.metalL.disconnect();
   if (bus.metalR) bus.metalR.disconnect();
+  if (bus.crushMix) bus.crushMix.disconnect();
+  if (bus.crushL) bus.crushL.disconnect();
+  if (bus.crushR) bus.crushR.disconnect();
+  if (bus.extraMod) bus.extraMod.disconnect();
   if (bus.slotArr && bus.slot >= 0 && bus.slotArr[bus.slot] === bus.slotEnd) {
     bus.slotArr[bus.slot] = 0;
   }
@@ -321,12 +332,12 @@ function shapedFmOsc(ctx, bus, dest, type, startHz, endHz, modRatio, modIndexHz,
   carrier.onended = () => releaseEventVoice(bus, carrier, env);
 }
 
-function shapedNoise(ctx, buffer, bus, hz, q, t, level, duration, offset, attack = 0.002) {
+function shapedNoise(ctx, buffer, bus, hz, q, t, level, duration, offset, attack = 0.002, destOverride = null, holdFrac = 0, holdLvl = 0.62) {
   const peak = clamp(finite(level, 0), 0, 1.5);
   if (!(peak > 0.0002)) return;
   const start = Math.max(0, finite(t, ctx.currentTime));
-  const dur = clamp(finite(duration, 0.06), 0.006, 1.0);
-  const atk = Math.min(clamp(finite(attack, 0.002), 0.001, 0.02), dur * 0.35);
+  const dur = clamp(finite(duration, 0.06), 0.006, 2.2);
+  const atk = Math.min(clamp(finite(attack, 0.002), 0.001, 0.12), dur * 0.35);
   const src = ctx.createBufferSource();
   src.buffer = buffer;
   src.loop = true;
@@ -334,6 +345,36 @@ function shapedNoise(ctx, buffer, bus, hz, q, t, level, duration, offset, attack
   const env = gain(ctx);
   setParamAt(env.gain, 0, start, 0, 2);
   rampLin(env.gain, peak, start + atk, 0.0002, 2);
+  if (holdFrac > 0.02 && dur > 0.025) {
+    const holdT = Math.min(start + dur * 0.75, Math.max(start + atk + 0.002, start + dur * clamp(holdFrac, 0.05, 0.55)));
+    rampLin(env.gain, peak * clamp(holdLvl, 0.15, 0.95), holdT, 0.0002, 2);
+  }
+  rampExp(env.gain, 0.0001, start + dur, 0.0001, 2);
+  src.connect(bp).connect(env).connect(destOverride || bus.dest);
+  bus.count++;
+  const safeOff = ((finite(offset, 0) % 1.8) + 1.8) % 1.8;
+  src.start(start, safeOff);
+  src.stop(start + dur + 0.004);
+  src.onended = () => releaseEventVoice(bus, src, env, bp);
+}
+
+function shapedFlutterNoise(ctx, buffer, bus, hz, q, t, level, duration, offset, attack = 0.035) {
+  const peak = clamp(finite(level, 0), 0, 1.5);
+  if (!(peak > 0.0002)) return;
+  const start = Math.max(0, finite(t, ctx.currentTime));
+  const dur = clamp(finite(duration, 0.5), 0.12, 1.5);
+  const atk = Math.min(clamp(finite(attack, 0.035), 0.002, 0.10), dur * 0.25);
+  const src = ctx.createBufferSource();
+  src.buffer = buffer;
+  src.loop = true;
+  const bp = filter(ctx, "bandpass", hz, q);
+  const env = gain(ctx);
+  setParamAt(env.gain, 0, start, 0, 2);
+  rampLin(env.gain, peak, start + atk, 0.0002, 2);
+  rampLin(env.gain, peak * 0.42, start + dur * 0.28, 0.0002, 2);
+  rampLin(env.gain, peak * 0.86, start + dur * 0.46, 0.0002, 2);
+  rampLin(env.gain, peak * 0.34, start + dur * 0.68, 0.0002, 2);
+  rampLin(env.gain, peak * 0.56, start + dur * 0.80, 0.0002, 2);
   rampExp(env.gain, 0.0001, start + dur, 0.0001, 2);
   src.connect(bp).connect(env).connect(bus.dest);
   bus.count++;
@@ -357,7 +398,9 @@ export class EngineAudio {
     this._cornerPreLocks = new Float32Array(4);
     this._cornerRolls = new Float32Array(4);
     this._cornerComps = new Float32Array(4);
+    this._cornerDComps = new Float32Array(4);
     this._cornerTemps = new Float32Array([80, 80, 80, 80]);
+    this._marbleLevel = 0;
     this.kerbThudAfter = new Float64Array(2);
     // Pre-allocated crash / detach / debris rate-limiting & voice-cap buffers (zero hot-loop allocs)
     this._impactSlots = new Float64Array(6);
@@ -366,8 +409,10 @@ export class EngineAudio {
     this._detachAfter = new Float64Array(2);
     this._debrisSlots = new Float64Array(4);
     this._debrisAfter = 0;
+    this._blowoutAfter = 0;
     this._sparkTickAfter = 0;
     this._steamSputterAfter = 0;
+    this._fireCrackleAfter = 0;
     this._noiseSalt = 0;
     this._damageScrape = 0;
     this._damageRadiator = 0;
@@ -375,8 +420,10 @@ export class EngineAudio {
     this._damageSpeed = 0;
     this._scrapeActive = false;
     this._steamActive = false;
+    this._fireActive = false;
     this._scrapeZeroPending = false;
     this._steamZeroPending = false;
+    this._fireZeroPending = false;
     this._misfirePhase = 0;
     this._misfireMul = 1;
     this._misfirePopAfter = 0;
@@ -406,8 +453,12 @@ export class EngineAudio {
     this._detachAfter.fill(0);
     this._debrisSlots.fill(0);
     this._debrisAfter = 0;
+    this._blowoutAfter = 0;
     this._sparkTickAfter = 0;
     this._steamSputterAfter = 0;
+    this._fireCrackleAfter = 0;
+    this._cornerDComps.fill(0);
+    this._marbleLevel = 0;
     this._misfirePhase = 0;
     this._misfireMul = 1;
     this._misfirePopAfter = 0;
@@ -431,14 +482,14 @@ export class EngineAudio {
     this.master = gain(ctx);
     const ch = this.channels = {};
     for (const key of Object.keys(MIX)) ch[key] = gain(ctx, this.mix[key]);
-    // Transparent safety ceiling above 0.88 guarantees |x| < 0.99 (zero clipped samples)
-    // while passing normal levels 1:1 with zero coloration.
+    // Transparent safety ceiling above 0.82 guarantees |x| < 0.92 (< 0.95 regression gate,
+    // zero clipped samples) while passing normal levels 1:1 with zero coloration.
     const masterLimit = ctx.createWaveShaper();
     masterLimit.curve = Float32Array.from({ length: 2049 }, (_, i) => {
       const x = i / 1024 - 1;
       const ax = Math.abs(x);
-      if (ax <= 0.88) return x;
-      return Math.sign(x) * (0.88 + 0.10 * Math.tanh((ax - 0.88) / 0.10));
+      if (ax <= 0.82) return x;
+      return Math.sign(x) * (0.82 + 0.10 * Math.tanh((ax - 0.82) / 0.10));
     });
     masterLimit.oversample = "2x";
     this.bus.connect(this.master).connect(ch.master).connect(masterLimit).connect(ctx.destination);
@@ -463,11 +514,11 @@ export class EngineAudio {
     this.impactGate = gain(ctx, 1);
     this.impactBus.connect(impactClip).connect(impactOut).connect(this.impactGate).connect(this.master);
 
-    // Pre-allocated shared harsh asymmetric sheet-metal WaveShaper(s) (zero per-impact allocations)
+    // Pre-allocated shared harsh asymmetric sheet-metal WaveShaper(s) (hot crumpled sheet-metal drive, zero per-impact allocs)
     const metalCurve = Float32Array.from({ length: 1025 }, (_, i) => {
       const x = i / 512 - 1;
-      const driven = x * 3.4 + 0.42 * x * x - 0.35 * x * x * x;
-      return clamp(Math.tanh(driven) - 0.14 * Math.sin(x * Math.PI * 1.5) * Math.abs(x), -1, 1);
+      const driven = x * 4.4 + 0.56 * x * x - 0.42 * x * x * x;
+      return clamp(Math.tanh(driven) - 0.18 * Math.sin(x * Math.PI * 1.75) * Math.abs(x), -1, 1);
     });
     const makeMetalShaper = (dest) => {
       const shaper = ctx.createWaveShaper();
@@ -491,6 +542,35 @@ export class EngineAudio {
     } else {
       this.metalClipL = null;
       this.metalClipR = null;
+    }
+
+    // Pre-allocated heavy warm low-end chassis-crush saturator (38–150 Hz deceleration slam, zero per-impact allocs)
+    const crushCurve = Float32Array.from({ length: 1025 }, (_, i) => {
+      const x = i / 512 - 1;
+      return clamp(Math.tanh(x * 2.5 + 0.24 * x * x), -1, 1);
+    });
+    const makeCrushShaper = (dest) => {
+      const shaper = ctx.createWaveShaper();
+      shaper.curve = crushCurve;
+      shaper.oversample = "2x";
+      const dcBlock = filter(ctx, "highpass", 26, 0.707);
+      const trim = gain(ctx, 0.66);
+      shaper.connect(dcBlock).connect(trim).connect(dest);
+      return shaper;
+    };
+    this.chassisClip = makeCrushShaper(this.impactBus);
+    if (ctx.createStereoPanner) {
+      const cpL = ctx.createStereoPanner();
+      cpL.pan.value = -0.68;
+      cpL.connect(this.impactBus);
+      const cpR = ctx.createStereoPanner();
+      cpR.pan.value = 0.68;
+      cpR.connect(this.impactBus);
+      this.chassisClipL = makeCrushShaper(cpL);
+      this.chassisClipR = makeCrushShaper(cpR);
+    } else {
+      this.chassisClipL = null;
+      this.chassisClipR = null;
     }
 
     this.engineDuck = gain(ctx, 1);
@@ -669,8 +749,8 @@ export class EngineAudio {
     this.scrapeBands = [scrapeLo, scrapeMid, scrapeHi];
 
     // 2. Pressurized Radiator Coolant Steam Hiss:
-    //    bright white noise -> 3200 Hz HPF + 5400 Hz Q=1.1 peaking shimmer -> subtle non-beating
-    //    pressure-valve micro-flutter LFO (1.15–2.0 Hz + 2.37x ratio, depth 0.12) -> impactBus
+    //    focused pressurized-nozzle hiss: white noise -> 3200 Hz HPF + 5400 Hz Q=1.1 peaking shimmer
+    //    -> 8200 Hz exterior / 6200 Hz cockpit Q=0.75 LPF (kills raw 24 kHz TV white noise!) -> valve micro-flutter
     const steamMaster = gain(ctx, 0);
     steamMaster.connect(this.impactBus);
     const steamAmGain = gain(ctx, 0.88);
@@ -692,13 +772,88 @@ export class EngineAudio {
     const steamHp = filter(ctx, "highpass", 3200, 0.85);
     const steamPeak = filter(ctx, "peaking", 5400, 1.1);
     steamPeak.gain.value = 2.2;
-    steamSrc.connect(steamHp).connect(steamPeak).connect(steamAmGain);
+    const steamLp = filter(ctx, "lowpass", 8200, 0.75);
+    steamSrc.connect(steamHp).connect(steamPeak).connect(steamLp).connect(steamAmGain);
     steamSrc.start(t, 1.13);
     this.steamGain = steamMaster.gain;
     this.steamFilter = steamHp;
     this.steamShimmer = steamPeak;
+    this.steamLp = steamLp;
     this.steamLfoFreq = steamLfo1.frequency;
     this.steamLfoFreq2 = steamLfo2.frequency;
+
+    // 3. Engine-Bay Fire: bold lapping turbulent flame-roar bed (85 / 195 / 380 Hz pinkBuf -> warm soft saturation
+    //    -> deeper 3-osc non-harmonic billow mod 1.6/3.7/6.8 Hz, depth 0.55 around 0.62)
+    //    + restrained crackle/hiss bed + crisp oil/wire combustion crackles — strictly 0 when engDmg <= 0.70
+    const fireMaster = gain(ctx, 0);
+    fireMaster.connect(this.impactBus);
+    const fireFlickerMod = gain(ctx, 0.62);
+    fireFlickerMod.connect(fireMaster);
+    const fireLfo1 = ctx.createOscillator();
+    fireLfo1.type = "sine";
+    fireLfo1.frequency.value = 1.6;
+    fireLfo1.start(t);
+    const fireLfo2 = ctx.createOscillator();
+    fireLfo2.type = "triangle";
+    fireLfo2.frequency.value = 3.7;
+    fireLfo2.start(t);
+    const fireLfo3 = ctx.createOscillator();
+    fireLfo3.type = "sine";
+    fireLfo3.frequency.value = 6.8;
+    fireLfo3.start(t);
+    fireLfo1.connect(gain(ctx, 0.25)).connect(fireFlickerMod.gain);
+    fireLfo2.connect(gain(ctx, 0.18)).connect(fireFlickerMod.gain);
+    fireLfo3.connect(gain(ctx, 0.12)).connect(fireFlickerMod.gain);
+
+    const fireSat = ctx.createWaveShaper();
+    fireSat.curve = Float32Array.from({ length: 1025 }, (_, i) => {
+      const x = i / 512 - 1;
+      return clamp(Math.tanh(x * 1.9 + 0.22 * x * x), -1, 1);
+    });
+    fireSat.oversample = "2x";
+    const fireDc = filter(ctx, "highpass", 32, 0.707);
+    fireSat.connect(fireDc).connect(fireFlickerMod);
+
+    const fireSubSrc = ctx.createBufferSource();
+    fireSubSrc.buffer = pinkBuf;
+    fireSubSrc.loop = true;
+    const fireSubBp = filter(ctx, "bandpass", 85, 0.85);
+    fireSubSrc.connect(fireSubBp).connect(gain(ctx, 2.45)).connect(fireSat);
+    fireSubSrc.start(t, 0.11);
+
+    const fireRoarSrc = ctx.createBufferSource();
+    fireRoarSrc.buffer = pinkBuf;
+    fireRoarSrc.loop = true;
+    const fireRoarBp = filter(ctx, "bandpass", 195, 0.88);
+    fireRoarSrc.connect(fireRoarBp).connect(gain(ctx, 2.15)).connect(fireSat);
+    fireRoarSrc.start(t, 0.73);
+
+    const fireWhooshSrc = ctx.createBufferSource();
+    fireWhooshSrc.buffer = pinkBuf;
+    fireWhooshSrc.loop = true;
+    const fireWhooshBp = filter(ctx, "bandpass", 380, 0.92);
+    fireWhooshSrc.connect(fireWhooshBp).connect(gain(ctx, 1.25)).connect(fireSat);
+    fireWhooshSrc.start(t, 1.37);
+
+    const fireCrackleSrc = ctx.createBufferSource();
+    fireCrackleSrc.buffer = crackleBuf;
+    fireCrackleSrc.loop = true;
+    const fireBp = filter(ctx, "bandpass", 1750, 1.05);
+    fireCrackleSrc.connect(fireBp).connect(gain(ctx, 1.30)).connect(fireMaster);
+    fireCrackleSrc.start(t, 0.43);
+    const fireHissSrc = ctx.createBufferSource();
+    fireHissSrc.buffer = crackleBuf;
+    fireHissSrc.loop = true;
+    const fireHp = filter(ctx, "highpass", 2850, 0.85);
+    fireHissSrc.connect(fireHp).connect(gain(ctx, 0.38)).connect(fireMaster);
+    fireHissSrc.start(t, 1.19);
+    this.fireGain = fireMaster.gain;
+    this.fireFilter = fireBp;
+    this.fireRoarFilter = fireRoarBp;
+    this.fireSubFilter = fireSubBp;
+    this.fireLfoFreq = fireLfo1.frequency;
+    this.fireLfoFreq2 = fireLfo2.frequency;
+    this.fireLfoFreq3 = fireLfo3.frequency;
 
     this.wind = noiseVoice(ctx, buffer, this.roadFallbackGate, 0, 560, 0.65);
     // Stereo open-cockpit helmet wind buffeting (> 130 km/h) with independent L/R turbulence LFOs
@@ -1069,6 +1224,7 @@ export class EngineAudio {
     if (!ctx.createStereoPanner) {
       return {
         dest: destination, panner: null, metalMix: null, metalL: null, metalR: null,
+        crushMix: null, crushL: null, crushR: null, extraMod: null,
         count: 0, slotArr, slot, slotEnd,
       };
     }
@@ -1077,6 +1233,7 @@ export class EngineAudio {
     panner.connect(destination);
     return {
       dest: panner, panner, metalMix: null, metalL: null, metalR: null,
+      crushMix: null, crushL: null, crushR: null, extraMod: null,
       count: 0, slotArr, slot, slotEnd,
     };
   }
@@ -1100,8 +1257,27 @@ export class EngineAudio {
     return mix;
   }
 
+  _makeCrushSend(bus, pan) {
+    const ctx = this.ctx;
+    const mix = gain(ctx, 1);
+    bus.crushMix = mix;
+    const p = clamp(finite(pan, 0), -0.85, 0.85);
+    if (this.chassisClipL && this.chassisClipR && Math.abs(p) >= 0.04) {
+      const norm = (p / 0.85 + 1) * 0.5;
+      const gL = gain(ctx, Math.cos(norm * Math.PI * 0.5));
+      const gR = gain(ctx, Math.sin(norm * Math.PI * 0.5));
+      mix.connect(gL).connect(this.chassisClipL);
+      mix.connect(gR).connect(this.chassisClipR);
+      bus.crushL = gL;
+      bus.crushR = gR;
+    } else {
+      mix.connect(this.chassisClip || bus.dest);
+    }
+    return mix;
+  }
+
   /**
-   * Material-aware multi-layer impact synthesis (100% backward compatible with `impact(severity)`).
+   * Material-aware multi-layer BeamNG vehicular crash synthesis (100% backward compatible with `impact(severity)`).
    * Material codes: 0=RUBBER, 1=STEEL, 2=CONCRETE, 3=WOOD, 4=ROCK, 5=FOAM, 6=PLASTIC.
    */
   impact(severity, material = 2, speed = 15, pan = 0) {
@@ -1119,121 +1295,218 @@ export class EngineAudio {
     this._impactMatAfter[mat] = t + 0.035;
 
     const spd = clamp(finite(speed, 15), 0, 130);
-    const speedScale = 0.74 + 0.40 * clamp(spd / 45, 0, 1);
-    const energy = Math.pow(sev, 0.78);
+    const spdNorm = clamp(spd / 45, 0, 1);
+    const speedScale = 0.74 + 0.40 * spdNorm;
+    const energy = Math.pow(sev, 0.76);
     const amp = energy * speedScale;
     const bus = this._makeEventBus(pan, this.impactBus, this._impactSlots, slot, t + prof.maxDur, 0.85);
     const salt = (this._noiseSalt = (this._noiseSalt + 1) & 1023);
     const detune = 0.97 + ((salt * 19) % 7) * 0.01; // ±3% organic pitch variation
 
-    // Layer 1 — Physical Saturated Low-Mid Chassis Crush Punch (55–140 Hz, zero 808 kick sweep)
-    const bodyMax = mat === 3 ? 0.068 : mat === 5 ? 0.050 : mat === 6 ? 0.048 : 0.145;
-    const bodyDur = clamp(prof.bodyDur * (0.88 + 0.18 * sev), 0.032, bodyMax);
+    // Layer 1 — Massive Broadband Saturated Chassis Crush Core (trimmed brief triangle body + heavy 42–220 Hz crushSend + 1 ms decel crack)
+    const bodyMax = mat === 3 ? 0.066 : mat === 5 ? 0.050 : mat === 6 ? 0.048 : 0.068;
+    const bodyDur = clamp(prof.bodyDur * (0.88 + 0.14 * sev), 0.032, bodyMax);
     const bodyStart = prof.bodyStart * (0.95 + 0.10 * clamp(spd / 60, 0, 1));
-    shapedOsc(ctx, bus, prof.bodyType, bodyStart, prof.bodyEnd, t, prof.bodyGain * amp, bodyDur, 0.0015);
+    shapedOsc(ctx, bus, prof.bodyType, bodyStart, prof.bodyEnd, t, prof.bodyGain * amp, bodyDur, 0.0012);
+    let crushSend = null;
     if (mat <= 4) {
-      // Broadband low-end structural frame thump (replaces sterile pure-sine sub sweep)
-      shapedNoise(ctx, this.pinkBuf, bus, 98 * detune, 1.05, t,
-        0.44 * amp, Math.min(bodyDur * 0.95, 0.115), this._nextOffset(), 0.0015);
+      crushSend = this._makeCrushSend(bus, pan);
+      // Deep felt 42–95 Hz vehicular frame deceleration slam (broadband pinkBuf into crushSend)
+      const subDur = clamp((mat === 2 ? 0.31 : mat === 3 ? 0.24 : 0.28) * (0.88 + 0.16 * sev), 0.18, 0.32);
+      shapedNoise(ctx, this.pinkBuf, bus, (mat === 2 ? 56 : 64) * detune, 0.85, t,
+        (mat === 2 ? 0.96 : 0.92) * amp, subDur, this._nextOffset(), 0.001, crushSend, 0.36, 0.66);
+      // Heavy 105–220 Hz monocoque/tub structural crunch boom (pinkBuf + crackleBuf into crushSend)
+      const midSlamDur = clamp(0.24 * (0.88 + 0.16 * sev), 0.16, 0.28);
+      shapedNoise(ctx, this.pinkBuf, bus, 142 * (2 - detune), 0.88, t,
+        0.84 * amp, midSlamDur, this._nextOffset(), 0.001, crushSend, 0.32, 0.60);
+      shapedNoise(ctx, this.crackleBuf, bus, 188 * detune, 0.92, t,
+        0.68 * amp, 0.095, this._nextOffset(), 0.001, crushSend, 0.26, 0.56);
+      // Razor-sharp 1 ms deceleration shock crack at t = 0
+      shapedNoise(ctx, this.crackleBuf, bus, 1180 * detune, 0.95, t,
+        0.58 * amp, 0.011, this._nextOffset(), 0.001, crushSend);
     }
 
-    // Layer 2 — Dry Carbon-Fiber Monocoque & Bodywork Crunch/Splinter (300–900 Hz + high snaps)
+    // Layer 2 — Cascading Multi-Stage Carbon-Fiber & Bodywork Shatter Crunch (0.0–0.42 s, 5–7 overlapping bursts)
     const crunchW = prof.crunch;
     if (crunchW > 0.01 && sev > 0.08) {
       const cAmp = crunchW * amp;
-      const dryDur = mat === 3 ? 0.036 : clamp(0.034 + 0.036 * sev, 0.030, 0.072);
-      shapedNoise(ctx, this.crackleBuf, bus, (540 + 260 * clamp(spd / 55, 0, 1)) * detune,
-        1.25, t, 0.44 * cAmp, dryDur, this._nextOffset(), 0.0012);
-      // Multi-burst staggered composite splinter snap when severity > 0.25
-      if (sev > 0.25 && crunchW > 0.25) {
-        const snapScale = clamp((sev - 0.25) / 0.75, 0.25, 1) * cAmp;
-        shapedNoise(ctx, this.crackleBuf, bus, 1740 * detune, 1.9, t + 0.010,
-          0.38 * snapScale, clamp(0.044 + 0.038 * sev, 0.038, 0.088), this._nextOffset(), 0.0012);
-        shapedNoise(ctx, this.crackleBuf, bus, 2640 * (2 - detune), 2.2, t + 0.028,
-          0.30 * snapScale, clamp(0.040 + 0.034 * sev, 0.036, 0.078), this._nextOffset(), 0.0012);
-        if (sev > 0.55) {
-          shapedNoise(ctx, this.crackleBuf, bus, 3360 * detune, 2.4, t + 0.054,
-            0.22 * snapScale, 0.056, this._nextOffset(), 0.0015);
+      // 7 staggered ragged composite-delamination & fiberglass/carbon shatter bursts (0, 14, 34, 65, 115, 195, 290 ms)
+      shapedNoise(ctx, this.crackleBuf, bus, (460 + 210 * spdNorm) * detune, 1.0, t,
+        0.66 * cAmp, clamp(0.125 + 0.048 * sev, 0.095, 0.175), this._nextOffset(), 0.0012, null, 0.32, 0.64);
+      shapedNoise(ctx, this.crackleBuf, bus, 1180 * (2 - detune), 1.30, t + 0.014,
+        0.60 * cAmp, clamp(0.135 + 0.050 * sev, 0.105, 0.185), this._nextOffset(), 0.0015, null, 0.32, 0.62);
+      if (sev > 0.16) {
+        const sScale = clamp((sev - 0.12) / 0.88, 0.32, 1) * cAmp;
+        shapedNoise(ctx, this.crackleBuf, bus, 2180 * detune, 1.45, t + 0.034,
+          0.56 * sScale, clamp(0.140 + 0.052 * sev, 0.110, 0.195), this._nextOffset(), 0.0015, null, 0.32, 0.60);
+        shapedNoise(ctx, this.crackleBuf, bus, 760 * (2 - detune), 1.15, t + 0.065,
+          0.54 * sScale, clamp(0.155 + 0.055 * sev, 0.120, 0.210), this._nextOffset(), 0.0018, null, 0.34, 0.60);
+        if (sev > 0.24 && crunchW > 0.25) {
+          shapedNoise(ctx, this.crackleBuf, bus, 3250 * detune, 1.60, t + 0.115,
+            0.50 * sScale, clamp(0.155 + 0.055 * sev, 0.120, 0.210), this._nextOffset(), 0.0018, null, 0.34, 0.58);
+          shapedNoise(ctx, this.crackleBuf, bus, 1540 * (2 - detune), 1.40, t + 0.195,
+            0.46 * sScale, clamp(0.165 + 0.055 * sev, 0.130, 0.220), this._nextOffset(), 0.002, null, 0.34, 0.56);
+          if (sev > 0.35) {
+            shapedNoise(ctx, this.crackleBuf, bus, 2720 * detune, 1.65, t + 0.290,
+              0.40 * sScale, clamp(0.160 + 0.050 * sev, 0.125, 0.210), this._nextOffset(), 0.002, null, 0.32, 0.54);
+          }
         }
+      }
+      // Dry Rifle-Crack Carbon-Fiber Composite Fracture (ultra-fast < 2 ms brittle delamination snaps, 1.4–4.8 kHz)
+      if (sev > 0.30 && crunchW > 0.25) {
+        const cfScale = clamp((sev - 0.30) / 0.70, 0.25, 1.0) * cAmp;
+        shapedNoise(ctx, this.crackleBuf, bus, 1560 * detune, 2.3, t,
+          0.58 * cfScale, 0.018, this._nextOffset(), 0.001);
+        shapedNoise(ctx, this.crackleBuf, bus, 2940 * (2 - detune), 2.8, t + 0.005,
+          0.52 * cfScale, 0.020, this._nextOffset(), 0.001);
+        shapedNoise(ctx, this.crackleBuf, bus, 4350 * detune, 3.2, t + 0.012,
+          0.42 * cfScale, 0.018, this._nextOffset(), 0.001);
+      }
+      // Polycarbonate Windscreen / Visor Crack Snap on severe solid impacts (STEEL/CONCRETE/WOOD/ROCK)
+      if (sev > 0.55 && mat >= 1 && mat <= 4) {
+        const glassAmp = clamp((sev - 0.55) / 0.45, 0.28, 1.0) * amp;
+        shapedNoise(ctx, this.crackleBuf, bus, 3850 * detune, 4.8, t + 0.003,
+          0.46 * glassAmp, 0.018, this._nextOffset(), 0.001);
+        shapedNoise(ctx, this.noiseBuf, bus, 5950 * (2 - detune), 5.6, t + 0.016,
+          0.32 * glassAmp, 0.016, this._nextOffset(), 0.001);
       }
     }
 
+    // Shared metalSend created lazily once if steel or heavy wheel-rim clang needs it
+    let metalSend = null;
+
     // Layer 3 — Material-Specific Acoustic Signature (0..6, instantly recognizable blind)
     switch (mat) {
-      case 0: // RUBBER (tire stack): 10 ms pneumatic carcass slap (360–920 Hz) + damped thud + t+0.055s rebound
+      case 0: // RUBBER (tire stack): pneumatic carcass slap (360–920 Hz) + deep weighted compression + t+0.055s rebound
         shapedNoise(ctx, this.noiseBuf, bus, 620 * detune, 1.1, t,
-          0.62 * amp, 0.011, this._nextOffset(), 0.001);
-        shapedNoise(ctx, this.pinkBuf, bus, 175 * detune, 1.5, t + 0.002,
-          0.48 * amp, 0.115, this._nextOffset(), 0.003);
-        shapedOsc(ctx, bus, "triangle", 88 * detune, 54, t + 0.055, 0.36 * amp, 0.095, 0.003);
-        shapedNoise(ctx, this.pinkBuf, bus, 220 * detune, 1.4, t + 0.055,
-          0.28 * amp, 0.068, this._nextOffset(), 0.003);
+          0.66 * amp, 0.014, this._nextOffset(), 0.001);
+        shapedNoise(ctx, this.pinkBuf, bus, 158 * detune, 1.35, t + 0.002,
+          0.62 * amp, 0.23, this._nextOffset(), 0.003, crushSend, 0.28, 0.62);
+        shapedOsc(ctx, bus, "triangle", 92 * detune, 52, t + 0.055, 0.28 * amp, 0.11, 0.003);
+        shapedNoise(ctx, this.pinkBuf, bus, 210 * detune, 1.3, t + 0.055,
+          0.42 * amp, 0.135, this._nextOffset(), 0.003, crushSend, 0.22, 0.55);
         break;
 
-      case 1: { // STEEL (Armco): corrugated sheet-metal slap + nonlinear FM clangor + staggered buckle creak
+      case 1: { // STEEL (Armco Guardrail): sheet-metal slap + hotter inharmonic FM crumple/clang + 4 decelerating guardrail shudders (0.06–0.75 s)
         // Broadband corrugated sheet-metal slap in the first 22 ms (550–1200 Hz + 2.2–4.0 kHz)
         shapedNoise(ctx, this.noiseBuf, bus, 860 * detune, 1.15, t,
-          0.64 * amp, 0.021, this._nextOffset(), 0.001);
+          0.68 * amp, 0.021, this._nextOffset(), 0.001);
         shapedNoise(ctx, this.crackleBuf, bus, 3050 * (2 - detune), 1.35, t,
-          0.56 * amp, 0.020, this._nextOffset(), 0.001);
-        // Nonlinear FM metallic modes driven through shared asymmetric metalClip (75–165 ms)
-        const metalSend = this._makeMetalSend(bus, pan);
+          0.60 * amp, 0.020, this._nextOffset(), 0.001);
+        // Primary nonlinear FM plate modes at t === t0 (4 plate modes + 1 FM mod = 5 oscs, 75–165 ms) driven hot into metalSend
+        metalSend = this._makeMetalSend(bus, pan);
         const leadMode = STEEL_MODES[0];
         const leadHz = leadMode[0] * detune;
         const leadDur = clamp(leadMode[1] * (0.88 + 0.14 * sev), 0.075, 0.165);
         const fmDur = clamp(0.036 + 0.018 * sev, 0.035, 0.055);
-        shapedFmOsc(ctx, bus, metalSend, "triangle", leadHz, leadHz * 0.94, 2.73,
-          leadHz * 2.5, fmDur, t, leadMode[2] * amp, leadDur, 0.0012);
+        shapedFmOsc(ctx, bus, metalSend, "sawtooth", leadHz, leadHz * 0.92, 2.73,
+          leadHz * 3.6, fmDur, t, leadMode[2] * 1.18 * amp, leadDur, 0.0012);
         for (let i = 1; i < STEEL_MODES.length; i++) {
           const mode = STEEL_MODES[i];
           const hz = mode[0] * (i & 1 ? (2 - detune) : detune);
           const dur = clamp(mode[1] * (0.88 + 0.14 * sev), 0.075, 0.165);
-          shapedOsc(ctx, bus, i === 1 ? "triangle" : "sine", hz, hz * 0.96, t,
-            mode[2] * amp, dur, 0.0012, metalSend);
+          shapedOsc(ctx, bus, i === 1 ? "sawtooth" : "triangle", hz, hz * 0.94, t,
+            mode[2] * 1.08 * amp, dur, 0.0012, metalSend);
         }
+        // Secondary Armco rail/post crumple modes driven with inharmonic FM (sheet-metal crumple/clang instead of clean chord!)
+        shapedFmOsc(ctx, bus, metalSend, "sawtooth", 216 * detune, 186 * detune, 2.39,
+          560, 0.072, t + 0.008, 0.44 * amp, clamp(0.28 + 0.12 * sev, 0.24, 0.40), 0.0015);
+        shapedFmOsc(ctx, bus, metalSend, "triangle", 522 * (2 - detune), 478 * (2 - detune), 2.61,
+          720, 0.058, t + 0.009, 0.34 * amp, clamp(0.22 + 0.10 * sev, 0.20, 0.34), 0.0015);
+        shapedFmOsc(ctx, bus, metalSend, "triangle", 895 * detune, 835 * detune, 3.17,
+          1080, 0.048, t + 0.010, 0.26 * amp, clamp(0.18 + 0.08 * sev, 0.16, 0.28), 0.0015);
         // Staggered secondary metal-buckle/creak transient at t + 0.018 s (±4 ms jitter)
         const buckleDelay = 0.014 + ((salt * 13) % 9) * 0.001;
-        shapedOsc(ctx, bus, "sawtooth", 440 * detune, 215 * detune, t + buckleDelay,
-          0.24 * amp, 0.052, 0.0015, metalSend);
+        shapedOsc(ctx, bus, "sawtooth", 420 * detune, 195 * detune, t + buckleDelay,
+          0.32 * amp, 0.15, 0.0015, metalSend);
         shapedNoise(ctx, this.crackleBuf, bus, 1680 * detune, 2.0, t + buckleDelay,
-          0.44 * amp, 0.062, this._nextOffset(), 0.0015);
+          0.52 * amp, 0.11, this._nextOffset(), 0.0015, metalSend, 0.24, 0.56);
+        // 4 staggered decelerating metallic Armco guardrail shudders across 0.06–0.75 s
+        const shudderTimes = [0.062, 0.168, 0.320, 0.525];
+        const shudderHz = [315, 740, 495, 860];
+        const shudderDurs = [0.105, 0.135, 0.165, 0.195];
+        for (let k = 0; k < 4; k++) {
+          const hS = ((((salt + k * 41) * 2654435761) >>> 0) / 4294967296);
+          const sTime = t + shudderTimes[k] + (hS - 0.5) * 0.022;
+          const sFreq = shudderHz[k] * (0.94 + hS * 0.12) * (k & 1 ? (2 - detune) : detune);
+          const sDec = Math.pow(0.76, k);
+          shapedNoise(ctx, this.crackleBuf, bus, sFreq, 2.4 + (k & 1) * 0.7, sTime,
+            0.72 * amp * sDec, shudderDurs[k], this._nextOffset(), 0.004, metalSend, 0.30, 0.54);
+        }
         break;
       }
 
-      case 2: // CONCRETE: heavy low-mid hollow barrier wall boom (85–210 Hz) + 1.2–2.8 kHz masonry grit + smack
-        shapedOsc(ctx, bus, "triangle", 195 * detune, 92 * detune, t, 0.44 * amp, 0.125, 0.002);
-        shapedNoise(ctx, this.pinkBuf, bus, 155 * detune, 1.35, t,
-          0.56 * amp, 0.135, this._nextOffset(), 0.002);
-        shapedNoise(ctx, this.noiseBuf, bus, 640 * detune, 1.2, t,
-          0.54 * amp, 0.024, this._nextOffset(), 0.001);
-        shapedNoise(ctx, this.crackleBuf, bus, 1950 * detune, 1.15, t + 0.005,
-          0.46 * amp, 0.090, this._nextOffset(), 0.002);
+      case 2: { // CONCRETE: dead dry solid masonry slam + sharp 0–14 ms masonry shock crack + 6 short discrete falling rubble/carbon chunks (0.06–0.68 s)
+        shapedOsc(ctx, bus, "triangle", 168 * detune, 84 * detune, t, 0.20 * amp, 0.066, 0.0015);
+        shapedNoise(ctx, this.pinkBuf, bus, 72 * detune, 1.0, t,
+          0.80 * amp, clamp(0.28 + 0.08 * sev, 0.24, 0.36), this._nextOffset(), 0.0015, crushSend, 0.36, 0.66);
+        shapedNoise(ctx, this.pinkBuf, bus, 146 * (2 - detune), 1.15, t,
+          0.66 * amp, 0.22, this._nextOffset(), 0.0015, crushSend, 0.30, 0.60);
+        // Sharp 0–14 ms dry masonry shock crack (750–2800 Hz)
+        shapedNoise(ctx, this.crackleBuf, bus, 1080 * detune, 1.10, t,
+          0.74 * amp, 0.013, this._nextOffset(), 0.001);
+        shapedNoise(ctx, this.noiseBuf, bus, 2240 * (2 - detune), 1.25, t + 0.001,
+          0.58 * amp, 0.014, this._nextOffset(), 0.001);
+        // 6 short discrete falling masonry rubble & carbon chunks (18–45 ms staggered across 0.06–0.68 s; zero smooth static bed!)
+        const rubbleT = [0.062, 0.115, 0.165, 0.248, 0.392, 0.585];
+        const rubbleHz = [1480, 2380, 960, 1920, 2680, 1320];
+        for (let k = 0; k < 6; k++) {
+          const hR = ((((salt + k * 67) * 2654435761) >>> 0) / 4294967296);
+          const hR2 = ((((salt + k * 89 + 13) * 1597334677) >>> 0) / 4294967296);
+          const rDelay = rubbleT[k] + (k < 3 ? (hR - 0.5) * 0.012 : (hR - 0.5) * 0.028);
+          const rDur = 0.019 + hR2 * 0.024; // 19–43 ms crisp discrete chunks
+          const rFreq = rubbleHz[k] * (0.90 + hR * 0.20) * (k & 1 ? (2 - detune) : detune);
+          const rDec = Math.pow(0.84, k);
+          shapedNoise(ctx, k % 3 === 0 ? this.noiseBuf : this.crackleBuf, bus, rFreq, 1.85 + hR2 * 1.15,
+            t + rDelay, 0.54 * amp * rDec, rDur, this._nextOffset(), 0.0012);
+        }
         break;
+      }
 
-      case 3: // WOOD (tree trunk): short low-Q dull trunk thud (< 70 ms) + staggered fibrous bark/timber cracks
-        shapedNoise(ctx, this.pinkBuf, bus, 165 * detune, 0.95, t,
-          0.58 * amp, 0.064, this._nextOffset(), 0.0015);
-        shapedNoise(ctx, this.crackleBuf, bus, 1620 * detune, 1.65, t,
-          0.54 * amp, 0.044, this._nextOffset(), 0.0012);
-        shapedNoise(ctx, this.crackleBuf, bus, 2550 * (2 - detune), 1.85, t + 0.014,
-          0.48 * amp, 0.052, this._nextOffset(), 0.0012);
-        shapedNoise(ctx, this.crackleBuf, bus, 3420 * detune, 2.0, t + 0.032,
-          0.38 * amp, 0.048, this._nextOffset(), 0.0015);
+      case 3: // WOOD (hardwood tree trunk): hollow woody trunk thud (95–165 Hz, 0.09 s) + 6 explosive hardwood timber-splinter cracks + light flutter leafy rustle & dry twig snaps
+        // Hollow woody trunk thud (95–165 Hz, 0.09 s) via pinkBuf into crushSend (zero extra studio-tom osc!)
+        shapedNoise(ctx, this.pinkBuf, bus, 132 * detune, 2.2, t,
+          0.92 * amp, 0.090, this._nextOffset(), 0.0012, crushSend, 0.24, 0.58);
+        // 6 staggered explosive hardwood timber-splinter cracks (340 / 580 / 940 / 1450 / 2100 / 1180 Hz, woody Q 3.2–4.8, 18–48 ms across 0–145 ms)
+        shapedNoise(ctx, this.crackleBuf, bus, 340 * detune, 3.2, t,
+          0.78 * amp, 0.046, this._nextOffset(), 0.001);
+        shapedNoise(ctx, this.crackleBuf, bus, 580 * (2 - detune), 3.6, t + 0.014,
+          0.76 * amp, 0.040, this._nextOffset(), 0.001);
+        shapedNoise(ctx, this.crackleBuf, bus, 940 * detune, 4.0, t + 0.032,
+          0.72 * amp, 0.034, this._nextOffset(), 0.001);
+        shapedNoise(ctx, this.crackleBuf, bus, 1450 * (2 - detune), 4.4, t + 0.062,
+          0.66 * amp, 0.028, this._nextOffset(), 0.001);
+        shapedNoise(ctx, this.crackleBuf, bus, 2100 * detune, 4.8, t + 0.098,
+          0.58 * amp, 0.024, this._nextOffset(), 0.001);
+        shapedNoise(ctx, this.crackleBuf, bus, 1180 * (2 - detune), 4.2, t + 0.138,
+          0.48 * amp, 0.020, this._nextOffset(), 0.001);
+        // Lighter -6 dB (0.28 / 0.24) flutter-modulated overhead leafy foliage rustle (2.4–5.0 kHz)
+        shapedFlutterNoise(ctx, this.noiseBuf, bus, 2650 * detune, 1.05, t + 0.048,
+          0.28 * amp, clamp(0.46 + 0.20 * sev, 0.42, 0.66), this._nextOffset(), 0.036);
+        shapedFlutterNoise(ctx, this.crackleBuf, bus, 4350 * (2 - detune), 1.15, t + 0.105,
+          0.24 * amp, clamp(0.50 + 0.20 * sev, 0.44, 0.70), this._nextOffset(), 0.042);
+        // 3 crisp dry overhead twig snaps (3.4–4.6 kHz, 10 ms)
+        shapedNoise(ctx, this.crackleBuf, bus, 3480 * detune, 3.8, t + 0.078,
+          0.44 * amp, 0.010, this._nextOffset(), 0.001);
+        shapedNoise(ctx, this.crackleBuf, bus, 4120 * (2 - detune), 4.2, t + 0.172,
+          0.38 * amp, 0.010, this._nextOffset(), 0.001);
+        shapedNoise(ctx, this.crackleBuf, bus, 4560 * detune, 4.0, t + 0.290,
+          0.30 * amp, 0.010, this._nextOffset(), 0.001);
         break;
 
       case 4: // ROCK (Moab Canyon): hard dry brittle granite crack (680–1450 Hz) + 2.4–5.4 kHz stone-chip scatter
-        shapedNoise(ctx, this.crackleBuf, bus, 1040 * detune, 1.5, t,
-          0.66 * amp, 0.032, this._nextOffset(), 0.001);
-        shapedNoise(ctx, this.noiseBuf, bus, 760 * (2 - detune), 1.7, t,
-          0.42 * amp, 0.024, this._nextOffset(), 0.001);
+        shapedNoise(ctx, this.crackleBuf, bus, 1040 * detune, 1.45, t,
+          0.74 * amp, 0.068, this._nextOffset(), 0.001, null, 0.20, 0.55);
+        shapedNoise(ctx, this.noiseBuf, bus, 760 * (2 - detune), 1.65, t,
+          0.52 * amp, 0.048, this._nextOffset(), 0.001);
         shapedNoise(ctx, this.crackleBuf, bus, 2780 * detune, 2.8, t + 0.022,
-          0.44 * amp, 0.028, this._nextOffset(), 0.001);
+          0.48 * amp, 0.042, this._nextOffset(), 0.001);
         shapedNoise(ctx, this.crackleBuf, bus, 3950 * (2 - detune), 3.1, t + 0.058,
-          0.36 * amp, 0.026, this._nextOffset(), 0.001);
+          0.40 * amp, 0.038, this._nextOffset(), 0.001);
         shapedNoise(ctx, this.crackleBuf, bus, 4880 * detune, 3.2, t + 0.108,
-          0.30 * amp, 0.024, this._nextOffset(), 0.001);
+          0.34 * amp, 0.034, this._nextOffset(), 0.001);
         shapedNoise(ctx, this.crackleBuf, bus, 3320 * (2 - detune), 2.9, t + 0.155,
-          0.24 * amp, 0.022, this._nextOffset(), 0.001);
+          0.28 * amp, 0.032, this._nextOffset(), 0.001);
         break;
 
       case 5: // FOAM (FIA brake board): crisp <= 68 ms dry polystyrene crunch-pop (900–2600 Hz), zero sub-bass
@@ -1249,6 +1522,146 @@ export class EngineAudio {
         shapedNoise(ctx, this.noiseBuf, bus, 1420 * (2 - detune), 2.1, t,
           0.34 * amp, 0.022, this._nextOffset(), 0.001);
         break;
+    }
+
+    // Layer 3b — Hollow Metallic Wheel-Rim & Suspension Clang (full on STEEL; -10 dB subdued on CONCRETE so masonry stays dead & dry!)
+    if (sev > 0.40 && (mat === 1 || mat === 2)) {
+      if (!metalSend) metalSend = this._makeMetalSend(bus, pan);
+      const rimAmp = clamp((sev - 0.40) / 0.60, 0.25, 1.0) * amp;
+      const rimScale = mat === 2 ? 0.30 : 1.12;
+      const rimStart = t + 0.005;
+      for (let i = 0; i < WHEEL_RIM_MODES.length; i++) {
+        const m = WHEEL_RIM_MODES[i];
+        const rHz = m[0] * (i & 1 ? (2 - detune) : detune);
+        const rDur = clamp(m[1] * (mat === 2 ? 0.72 : (1.15 + 0.25 * sev)), 0.055, 0.21);
+        shapedOsc(ctx, bus, i < 2 ? "triangle" : "sine", rHz, rHz * 0.96, rimStart,
+          m[2] * rimAmp * rimScale, rDur, 0.0012, metalSend);
+      }
+    }
+
+    // Layer 4 — Secondary Loose-Metal, Armco & Carbon-Debris Settling Rattles (staggered bounces across 0.24–0.92 s)
+    // Concrete already emits 6 discrete falling rubble chunks spanning 0.06–0.68 s (keeping total 0.18–0.95 s tail bursts cleanly balanced at 5).
+    if (sev > 0.35 && mat <= 4 && mat !== 2) {
+      const settleCount = 3 + (sev > 0.65 ? 1 : 0);
+      const settleAmp = clamp((sev - 0.35) / 0.65, 0.28, 1.0) * amp;
+      let delay = 0.24 + ((salt * 11) % 7) * 0.012;
+      for (let k = 0; k < settleCount; k++) {
+        const h1 = ((((salt + k * 53) * 2654435761) >>> 0) / 4294967296);
+        const h2 = ((((salt + k * 97 + 19) * 1597334677) >>> 0) / 4294967296);
+        const dec = Math.pow(0.78, k);
+        const sHz = (mat === 0 ? 460 + h1 * 900 : mat === 1 ? 520 + h1 * 1800 : 1650 + h1 * 3000) * detune;
+        const sDur = (mat === 1 ? 0.11 : 0.036) + h2 * 0.038;
+        // Alternate heavy steel settling clinks across pre-allocated L/R metal clips (zero panner allocs!)
+        const useMetalSide = mat === 1 && this.metalClipL && this.metalClipR;
+        const sDest = useMetalSide ? ((k & 1) ? this.metalClipR : this.metalClipL) : bus.dest;
+        shapedNoise(ctx, this.crackleBuf, bus, sHz, (mat === 1 ? 2.8 : 2.4) + h2 * 1.2, t + delay,
+          (mat === 1 ? 0.48 : 0.34) * settleAmp * dec, sDur, this._nextOffset(), 0.0012, sDest, mat === 1 ? 0.28 : 0, 0.55);
+        delay = Math.min(0.92, delay + 0.14 + h1 * 0.14);
+      }
+    }
+
+    if (bus.count === 0) disconnectEventBus(bus);
+  }
+
+  /**
+   * Pressurized tire-blowout synthesis: deep rubber-carcass rupture BANG (55–180 Hz heavy thump + sharp
+   * sidewall tear snap) followed by an organic continuous pneumatic vent (0.004–0.32 s explosive sweep
+   * 7.2 -> 1.9 kHz decaying over 0.95–1.35 s, ZERO periodic AM tremolo!) + 6–9 discrete decelerating
+   * shredded rubber-carcass wheel-arch slaps (115–380 Hz, 18–32 ms across t+0.11..1.35 s).
+   */
+  playTireBlowout(pan = 0, intensity = 1) {
+    const amp = clamp(finite(intensity, 1), 0, 1.5);
+    if (!this.audible || !(amp > 0.01)) return;
+    const ctx = this.ctx;
+    const t = ctx.currentTime;
+    if (t < this._blowoutAfter) return;
+    this._blowoutAfter = t + 0.12;
+
+    const nyq = nyquistCap(ctx);
+    const bus = this._makeEventBus(pan, this.impactBus, null, -1, 0, 0.85);
+    const crushSend = this._makeCrushSend(bus, pan);
+    const salt = (this._noiseSalt = (this._noiseSalt + 1) & 1023);
+    const detune = 0.96 + ((salt * 17) % 9) * 0.01;
+    const scale = clamp(amp, 0.15, 1.25);
+
+    // 1. Deep pressurized rubber-carcass rupture BANG (55–180 Hz heavy thump + sharp sidewall tear snap)
+    shapedOsc(ctx, bus, "triangle", 128 * detune, 48 * detune, t, 0.56 * scale, 0.125, 0.001);
+    shapedNoise(ctx, this.pinkBuf, bus, 74 * detune, 1.0, t, 0.86 * scale, 0.22, this._nextOffset(), 0.001, crushSend, 0.28, 0.62);
+    shapedNoise(ctx, this.pinkBuf, bus, 148 * (2 - detune), 1.1, t, 0.72 * scale, 0.16, this._nextOffset(), 0.001, crushSend, 0.24, 0.56);
+    shapedNoise(ctx, this.crackleBuf, bus, 480 * detune, 1.25, t, 0.58 * scale, 0.062, this._nextOffset(), 0.001, null, 0.20, 0.55);
+    shapedNoise(ctx, this.crackleBuf, bus, 1780 * detune, 1.55, t, 0.78 * scale, 0.038, this._nextOffset(), 0.001);
+    shapedNoise(ctx, this.crackleBuf, bus, 3450 * (2 - detune), 1.9, t + 0.002, 0.48 * scale, 0.024, this._nextOffset(), 0.001);
+
+    // 2. Organic continuous high-pressure pneumatic vent (routed directly to bus.dest — ZERO robotic AM chopping!)
+    //    Explosive initial vent 0.004–0.32 s sweeping 7.2 -> 1.9 kHz (Q 0.85 -> 1.5), decaying organically over 0.95–1.35 s
+    const hissStart = t + 0.004;
+    const hissDur = clamp(0.98 + 0.30 * clamp(amp, 0, 1), 0.95, 1.35);
+    const ventEnd = hissStart + 0.32;
+
+    const hissSrc = ctx.createBufferSource();
+    hissSrc.buffer = this.noiseBuf;
+    hissSrc.loop = true;
+    const hissStartHz = clampHz(7200 * detune, 2400, 7800, nyq);
+    const hissVentHz = clampHz(1900 * detune, 1100, 2600, nyq);
+    const hissTailHz = clampHz(1520 * detune, 900, 2200, nyq);
+    const hissBp = filter(ctx, "bandpass", hissStartHz, 0.85);
+    setParamAt(hissBp.frequency, hissStartHz, hissStart, 20, nyq);
+    rampExp(hissBp.frequency, hissVentHz, ventEnd, 20, nyq);
+    rampExp(hissBp.frequency, hissTailHz, hissStart + hissDur, 20, nyq);
+    setParamAt(hissBp.Q, 0.85, hissStart, 0.1, 20);
+    rampLin(hissBp.Q, 1.5, ventEnd, 0.1, 20);
+    const hissEnv = gain(ctx);
+    setParamAt(hissEnv.gain, 0, hissStart, 0, 2);
+    rampLin(hissEnv.gain, 0.50 * scale, hissStart + 0.005, 0.0002, 2);
+    rampLin(hissEnv.gain, 0.28 * scale, ventEnd, 0.0002, 2);
+    rampExp(hissEnv.gain, 0.0001, hissStart + hissDur, 0.0001, 2);
+    hissSrc.connect(hissBp).connect(hissEnv).connect(bus.dest);
+    bus.count++;
+    hissSrc.start(hissStart, this._nextOffset());
+    hissSrc.stop(hissStart + hissDur + 0.004);
+    hissSrc.onended = () => releaseEventVoice(bus, hissSrc, hissEnv, hissBp);
+
+    // Secondary lower-pressure pneumatic nozzle rush (swept 3.2 -> 1.35 kHz directly to bus.dest)
+    const jetSrc = ctx.createBufferSource();
+    jetSrc.buffer = this.pinkBuf;
+    jetSrc.loop = true;
+    const jetDur = hissDur * 0.90;
+    const jetBp = filter(ctx, "bandpass", clampHz(3200 * (2 - detune), 1200, 4200, nyq), 0.90);
+    setParamAt(jetBp.frequency, clampHz(3200 * (2 - detune), 1200, 4200, nyq), hissStart, 20, nyq);
+    rampExp(jetBp.frequency, clampHz(1350 * (2 - detune), 750, 2200, nyq), hissStart + jetDur, 20, nyq);
+    const jetEnv = gain(ctx);
+    setParamAt(jetEnv.gain, 0, hissStart, 0, 2);
+    rampLin(jetEnv.gain, 0.34 * scale, hissStart + 0.008, 0.0002, 2);
+    rampLin(jetEnv.gain, 0.17 * scale, ventEnd, 0.0002, 2);
+    rampExp(jetEnv.gain, 0.0001, hissStart + jetDur, 0.0001, 2);
+    jetSrc.connect(jetBp).connect(jetEnv).connect(bus.dest);
+    bus.count++;
+    jetSrc.start(hissStart, this._nextOffset());
+    jetSrc.stop(hissStart + jetDur + 0.004);
+    jetSrc.onended = () => releaseEventVoice(bus, jetSrc, jetEnv, jetBp);
+
+    // 3. Separate shredded rubber-carcass flaps: 8 discrete decelerating low-mid wheel-arch rubber slaps
+    //    (115–380 Hz, 18–32 ms pinkBuf + crackleBuf thwaps staggered t+0.11..1.35 s, widening 0.085 -> 0.19 s ±15% jitter)
+    let flapOffset = 0.11;
+    const flapCount = 8;
+    for (let k = 0; k < flapCount; k++) {
+      if (flapOffset > 1.34) break;
+      const frac = k / (flapCount - 1);
+      const h1 = ((((salt + k * 59 + 7) * 2654435761) >>> 0) / 4294967296);
+      const h2 = ((((salt + k * 83 + 29) * 1597334677) >>> 0) / 4294967296);
+      const flapDec = Math.pow(0.87, k);
+      const flapTime = t + flapOffset;
+      const bodyHz = clampHz((130 + h1 * 95) * (1 - 0.12 * frac) * detune, 115, 245, nyq);
+      const slapHz = clampHz((235 + h2 * 145) * (1 - 0.10 * frac) * (2 - detune), 195, 380, nyq);
+      const bodyDur = 0.022 + h2 * 0.010; // 22–32 ms
+      const slapDur = 0.018 + h1 * 0.012; // 18–30 ms
+      shapedNoise(ctx, this.pinkBuf, bus, bodyHz, 1.55 + h2 * 0.65, flapTime,
+        (0.36 + 0.10 * h2) * scale * flapDec, bodyDur, this._nextOffset(), 0.0015);
+      shapedNoise(ctx, this.crackleBuf, bus, slapHz, 1.65 + h1 * 0.75, flapTime + 0.001,
+        (0.30 + 0.10 * h1) * scale * flapDec, slapDur, this._nextOffset(), 0.001);
+      const baseGap = 0.085 + (0.19 - 0.085) * frac;
+      const jitter = 0.85 + h1 * 0.30; // ±15% organic jitter
+      flapOffset += baseGap * jitter;
     }
 
     if (bus.count === 0) disconnectEventBus(bus);
@@ -1332,27 +1745,31 @@ export class EngineAudio {
 
     const bus = this._makeEventBus(pan, this.impactBus, this._debrisSlots, slot, t + slotDur, 0.9);
     const salt = (this._noiseSalt = (this._noiseSalt + 1) & 1023);
-    const jitter = 0.88 + ((salt * 37) % 25) * 0.01;
+    const jitter = 0.75 + ((salt * 37) % 51) * 0.01; // ±25% organic pitch variation
 
     if (mat === 0) {
       // RUBBER (loose tire/wheel): punchy hollow vulcanized rubber bounce clack (22–48 ms)
-      shapedOsc(ctx, bus, "triangle", 128 * jitter, 72 * jitter, t, 0.56 * amp, 0.048, 0.0015);
+      shapedOsc(ctx, bus, "triangle", 128 * jitter, 72 * jitter, t, 0.48 * amp, 0.044, 0.0015);
       shapedNoise(ctx, this.pinkBuf, bus, 360 * jitter, 1.6, t, 0.42 * amp, 0.032, this._nextOffset(), 0.0015);
     } else if (mat === 5 || mat === 6) {
       // FOAM / PLASTIC (brake board / apex bollard): crisp hollow plastic/EPS tock (22–38 ms)
       const f0 = (mat === 5 ? 340 : 285) * jitter;
-      shapedOsc(ctx, bus, "triangle", f0, f0 * 0.76, t, 0.38 * amp, mat === 5 ? 0.026 : 0.036, 0.0012);
+      shapedOsc(ctx, bus, "triangle", f0, f0 * 0.76, t, 0.34 * amp, mat === 5 ? 0.026 : 0.034, 0.0012);
       shapedNoise(ctx, this.crackleBuf, bus, 1480 * jitter, 2.2, t, 0.42 * amp, 0.024, this._nextOffset(), 0.0012);
     } else if (mat === 3) {
       // WOOD: crisp dry hollow timber clack (28–38 ms)
-      shapedOsc(ctx, bus, "triangle", 235 * jitter, 175 * jitter, t, 0.42 * amp, 0.036, 0.0012);
+      shapedOsc(ctx, bus, "triangle", 235 * jitter, 175 * jitter, t, 0.36 * amp, 0.034, 0.0012);
       shapedNoise(ctx, this.crackleBuf, bus, 1180 * jitter, 2.1, t, 0.42 * amp, 0.028, this._nextOffset(), 0.0012);
     } else {
-      // CARBON / TITANIUM / STEEL / CONCRETE / ROCK: crisp high-presence plate clack (22–48 ms)
-      shapedNoise(ctx, this.crackleBuf, bus, 1920 * jitter, 1.9, t, 0.58 * amp, 0.032, this._nextOffset(), 0.001);
-      shapedOsc(ctx, bus, "triangle", 580 * jitter, 420 * jitter, t, 0.36 * amp, 0.034, 0.001);
+      // CARBON / TITANIUM / STEEL / CONCRETE / ROCK: crisp plate clack + asymmetric micro-skitter double-tap
+      shapedNoise(ctx, this.crackleBuf, bus, 1920 * jitter, 1.9, t, 0.56 * amp, 0.030, this._nextOffset(), 0.001);
+      shapedOsc(ctx, bus, "triangle", 580 * jitter, 420 * jitter, t, 0.16 * amp, 0.028, 0.001);
+      const tapDelay = 0.011 + ((salt * 19) % 13) * 0.001; // 11–23 ms asymmetric micro-skitter tap
+      const tapHz = (2550 + ((salt * 43) % 1500)) * jitter;
+      shapedNoise(ctx, this.crackleBuf, bus, tapHz, 2.5, t + tapDelay, 0.32 * amp, 0.020, this._nextOffset(), 0.001);
       if (amp > 0.25) {
-        shapedNoise(ctx, this.crackleBuf, bus, 3350 * jitter, 2.5, t + 0.015, 0.34 * amp, 0.028, this._nextOffset(), 0.001);
+        const tap2Delay = tapDelay + 0.012 + ((salt * 11) % 10) * 0.001;
+        shapedNoise(ctx, this.crackleBuf, bus, 3480 * jitter, 2.7, t + tap2Delay, 0.22 * amp, 0.015, this._nextOffset(), 0.001);
       }
     }
 
@@ -1386,6 +1803,12 @@ export class EngineAudio {
         setParamAt(this.steamGain, 0, t + 0.072, 0, 2);
         this._steamActive = false;
         this._steamZeroPending = true;
+      }
+      if (this.fireGain && this._fireActive) {
+        target(this.fireGain, 0, t, 0.012);
+        setParamAt(this.fireGain, 0, t + 0.072, 0, 2);
+        this._fireActive = false;
+        this._fireZeroPending = true;
       }
       return;
     }
@@ -1434,10 +1857,10 @@ export class EngineAudio {
         this._scrapeZeroPending = true;
       }
     }
-    // 2. Pressurized radiator coolant steam (strictly 0 when radiatorDamage <= 0.35)
+    // 2. Pressurized radiator coolant steam (focused band-limited nozzle hiss; strictly 0 when radiatorDamage <= 0.35)
     if (this.steamGain && this.steamFilter) {
       const radEnv = rad > 0.35 ? fade(rad, 0.35, 1.0) : 0;
-      const steamLevel = radEnv > 0 ? clamp(0.092 * radEnv * (cockpit ? 0.84 : 1), 0, 0.15) : 0;
+      const steamLevel = radEnv > 0 ? clamp(0.048 * radEnv * (cockpit ? 0.84 : 1), 0, 0.08) : 0;
       if (steamLevel > 0) {
         if (this._steamZeroPending) {
           if (this.steamGain.cancelAndHoldAtTime) this.steamGain.cancelAndHoldAtTime(t);
@@ -1451,29 +1874,94 @@ export class EngineAudio {
           const shimHz = clampHz((cockpit ? 4850 : 5400) + radEnv * 650, 4400, 6800, nyq);
           target(this.steamShimmer.frequency, shimHz, t, 0.08);
         }
+        if (this.steamLp) {
+          const lpHz = clampHz(cockpit ? 6200 : 8200, 3500, 9000, nyq);
+          target(this.steamLp.frequency, lpHz, t, 0.08);
+        }
         const valveHz = clamp(1.15 + radEnv * 0.75, 1.15, 2.0);
         if (this.steamLfoFreq) target(this.steamLfoFreq, valveHz, t, 0.08);
         if (this.steamLfoFreq2) target(this.steamLfoFreq2, clamp(valveHz * 2.37, 2.6, 4.9), t, 0.08);
         this._steamActive = true;
-        // Sparse wet boiling/sputter crackle bursts (1.6–4.2 kHz, throttled 90–220 ms)
-        if (radEnv > 0.25 && t >= this._steamSputterAfter) {
+        // Bold wet radiator boil-over sputter bursts (1.1–3.4 kHz, 0.32–0.44 peak, 65–160 ms cadence)
+        if (radEnv > 0.20 && t >= this._steamSputterAfter) {
           const salt = (this._noiseSalt = (this._noiseSalt + 1) & 1023);
           const h1 = ((salt * 2246822519) >>> 0) / 4294967296;
           const h2 = (((salt + 17) * 3266489917) >>> 0) / 4294967296;
-          const spHz = clampHz(1600 + h1 * 2600, 1600, 4200, nyq);
-          const spDur = 0.018 + h2 * 0.028;
+          const spHz = clampHz(1100 + h1 * 2300, 1100, 3400, nyq);
+          const spDur = 0.022 + h2 * 0.032;
           const spPan = (h2 * 2 - 1) * 0.32;
-          const spLvl = clamp(0.24 * radEnv * (0.65 + 0.55 * h1) * (cockpit ? 0.8 : 1), 0.05, 0.36);
+          const spLvl = clamp((0.32 + 0.12 * h1) * radEnv * (cockpit ? 0.85 : 1), 0.10, 0.44);
           const spBus = this._makeEventBus(spPan, this.impactBus, null, -1, 0, 0.85);
-          shapedNoise(this.ctx, this.crackleBuf, spBus, spHz, 2.3, t, spLvl, spDur, this._nextOffset(), 0.0015);
+          shapedNoise(this.ctx, this.crackleBuf, spBus, spHz, 2.0 + h2 * 0.8, t, spLvl, spDur, this._nextOffset(), 0.0015);
+          if (radEnv > 0.45 && h2 > 0.45) {
+            const sp2Hz = clampHz(1300 + h2 * 1800, 1100, 3400, nyq);
+            shapedNoise(this.ctx, this.crackleBuf, spBus, sp2Hz, 2.2, t + 0.018 + h1 * 0.024,
+              spLvl * 0.72, 0.016 + h1 * 0.020, this._nextOffset(), 0.0015);
+          }
           if (spBus.count === 0) disconnectEventBus(spBus);
-          this._steamSputterAfter = t + 0.090 + h1 * 0.130;
+          this._steamSputterAfter = t + 0.065 + h1 * 0.095;
         }
       } else if (this._steamActive) {
         target(this.steamGain, 0, t, 0.06);
         setParamAt(this.steamGain, 0, t + 0.36, 0, 2);
         this._steamActive = false;
         this._steamZeroPending = true;
+      }
+    }
+    // 3. Engine-Bay Fire: bold lapping turbulent flame roar (85/195/380 Hz) + punching oil/wire crackles & flame-lick pops
+    //    Strictly 0 when engDmg <= 0.70.
+    if (this.fireGain && this.fireFilter) {
+      const fireEnv = eng > 0.70 ? fade(eng, 0.70, 1.0) : 0;
+      const fireLevel = fireEnv > 0 ? clamp(0.34 * fireEnv * (cockpit ? 0.88 : 1), 0, 0.38) : 0;
+      if (fireLevel > 0) {
+        if (this._fireZeroPending) {
+          if (this.fireGain.cancelAndHoldAtTime) this.fireGain.cancelAndHoldAtTime(t);
+          else this.fireGain.cancelScheduledValues(t);
+          this._fireZeroPending = false;
+        }
+        target(this.fireGain, fireLevel, t, 0.06);
+        target(this.fireFilter.frequency, clampHz((cockpit ? 1520 : 1750) + fireEnv * 580, 1100, 2800, nyq), t, 0.08);
+        if (this.fireRoarFilter) {
+          target(this.fireRoarFilter.frequency, clampHz(180 + fireEnv * 45, 95, 250, nyq), t, 0.08);
+        }
+        if (this.fireSubFilter) {
+          target(this.fireSubFilter.frequency, clampHz(78 + fireEnv * 22, 65, 115, nyq), t, 0.08);
+        }
+        if (this.fireLfoFreq) target(this.fireLfoFreq, clamp(1.5 + fireEnv * 0.6, 1.2, 2.4), t, 0.08);
+        if (this.fireLfoFreq2) target(this.fireLfoFreq2, clamp(3.5 + fireEnv * 1.1, 3.0, 5.2), t, 0.08);
+        if (this.fireLfoFreq3) target(this.fireLfoFreq3, clamp(6.4 + fireEnv * 1.8, 5.5, 9.0), t, 0.08);
+        this._fireActive = true;
+        // Bold discrete oil/wire combustion crackles (1.8–4.8 kHz snaps) & mid-body flame-lick pops (650–1300 Hz), 28–78 ms cadence
+        if (fireEnv > 0.12 && t >= this._fireCrackleAfter) {
+          const salt = (this._noiseSalt = (this._noiseSalt + 1) & 1023);
+          const h1 = ((salt * 2654435761) >>> 0) / 4294967296;
+          const h2 = (((salt + 23) * 1597334677) >>> 0) / 4294967296;
+          const fHz = clampHz(1800 + h1 * 3000, 1800, 4800, nyq);
+          const fDur = 0.007 + h2 * 0.011;
+          const fPan = (h2 * 2 - 1) * 0.32;
+          const fLvl = clamp((0.62 + 0.23 * h1) * fireEnv * (cockpit ? 0.88 : 1), 0.18, 0.85);
+          const fBus = this._makeEventBus(fPan, this.impactBus, null, -1, 0, 0.85);
+          shapedNoise(this.ctx, this.crackleBuf, fBus, fHz, 2.0 + h2 * 1.3, t, fLvl, fDur, this._nextOffset(), 0.001);
+          // Mid-body 650–1300 Hz oil/fuel flame-lick flare pop
+          if (h2 > 0.32) {
+            const flareHz = clampHz(650 + h2 * 650, 650, 1300, nyq);
+            shapedNoise(this.ctx, this.pinkBuf, fBus, flareHz, 1.6 + h1 * 0.9, t + 0.002,
+              fLvl * 0.80, 0.015 + h1 * 0.018, this._nextOffset(), 0.0015);
+          }
+          // Clustered secondary rapid snap
+          if (fireEnv > 0.30 && h1 > 0.36) {
+            const f2Hz = clampHz(2200 + h2 * 2600, 1800, 4800, nyq);
+            shapedNoise(this.ctx, this.crackleBuf, fBus, f2Hz, 2.4 + h1 * 1.2, t + 0.010 + h2 * 0.018,
+              fLvl * 0.78, 0.006 + h1 * 0.009, this._nextOffset(), 0.001);
+          }
+          if (fBus.count === 0) disconnectEventBus(fBus);
+          this._fireCrackleAfter = t + 0.028 + h1 * 0.050;
+        }
+      } else if (this._fireActive) {
+        target(this.fireGain, 0, t, 0.06);
+        setParamAt(this.fireGain, 0, t + 0.36, 0, 2);
+        this._fireActive = false;
+        this._fireZeroPending = true;
       }
     }
   }
@@ -1799,7 +2287,9 @@ export class EngineAudio {
       this._cornerComps[corner] = comp;
       if (comp > maxComp) maxComp = comp;
       const load = cornerLoads[corner];
-      const compRate = this.wasDriving ? Math.abs(comp - this.prevComp[index]) * 1000 / dt : 0;
+      const rawDComp = this.wasDriving ? (comp - this.prevComp[index]) * 1000 / dt : 0;
+      const compRate = Math.abs(rawDComp);
+      this._cornerDComps[corner] = clamp(rawDComp, -5, 5);
       this.prevComp[index] = comp;
       const tooth = this.wasDriving ? fade(compRate, 0.22, 1.35) : 0;
       voice.rumble = this.wasDriving
@@ -1892,6 +2382,24 @@ export class EngineAudio {
       target(this.kerbFlutter[0].level, leftRumble > 0.08 ? kerbGate * leftRumble : 0, t, 0.012);
       target(this.kerbFlutter[1].level, rightRumble > 0.08 ? kerbGate * rightRumble : 0, t, 0.012);
     }
+    // Off-line rubber marble pickup & wheel-shedding envelope (from lateral offset, exit kerbs, off-track return, or high slip)
+    if (idle) {
+      this._marbleLevel = 0;
+    } else {
+      const latOff = Number.isFinite(state.latOffset)
+        ? Math.abs(state.latOffset)
+        : (Number.isFinite(state.trackOffset) ? Math.abs(state.trackOffset) : 0);
+      const offLinePickup = fade(latOff, 0.55, 0.92);
+      const exitKerbPickup = asymWeight * Math.max(leftRumble, rightRumble) * 0.65;
+      const slipPickup = fade(Math.max(frontPeak, rearPeak), 0.72, 1.45) * 0.48;
+      const targetMarble = offTrack
+        ? clamp(0.85 * moving, 0, 1)
+        : clamp(Math.max(offLinePickup, exitKerbPickup, slipPickup) * moving, 0, 1);
+      const decayTau = 2.4 - 0.85 * clamp(speedNorm, 0, 1);
+      const decayed = this._marbleLevel * Math.exp(-dtSec / Math.max(0.6, decayTau));
+      this._marbleLevel = clamp(Math.max(decayed, targetMarble), 0, 1);
+    }
+
     // Drive sample-accurate stereo physical tires & road surface AudioWorklet (ar01-tires-road)
     if (this.tiresRoadWorklet) {
       const tp = this.tiresRoadWorklet.parameters;
@@ -1929,6 +2437,11 @@ export class EngineAudio {
       setParam(tp, "camWind", camWind, t, 0.04);
       setParam(tp, "yaw", yawVal, t, 0.04);
       setParam(tp, "doppler", doppler, t, 0.02);
+      setParam(tp, "dCompFL", this._cornerDComps[0], t, 0.008);
+      setParam(tp, "dCompFR", this._cornerDComps[1], t, 0.008);
+      setParam(tp, "dCompRL", this._cornerDComps[2], t, 0.008);
+      setParam(tp, "dCompRR", this._cornerDComps[3], t, 0.008);
+      setParam(tp, "marble", this._marbleLevel, t, 0.04);
     }
     // Titanium skid-block floor-scrape synced with high-speed bottom-out sparks
     if (this.floorScrapeLo && this.floorScrapeHi) {

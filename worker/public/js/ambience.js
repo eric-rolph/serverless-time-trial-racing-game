@@ -3631,8 +3631,38 @@ function catchFenceTexture() {
   return tex;
 }
 
+/** Inject zero-alloc damped metallic vibration ripple along struck Armco rails & catch-fence mesh. */
+function applyFenceRippleShader(shader, fenceRipple, ampScale = 1.0) {
+  shader.uniforms.uFenceRipplePos = fenceRipple?.pos ?? { value: new THREE.Vector3(0, -9999, 0) };
+  shader.uniforms.uFenceRippleState = fenceRipple?.state ?? { value: new THREE.Vector4(0, 0, 16, 0) };
+  shader.vertexShader = shader.vertexShader
+    .replace(
+      "#include <common>",
+      "#include <common>\nuniform vec3 uFenceRipplePos;\nuniform vec4 uFenceRippleState;",
+    )
+    .replace(
+      "#include <begin_vertex>",
+      `#include <begin_vertex>
+      if ( uFenceRippleState.x > 0.0002 ) {
+        vec4 frLocal = vec4( transformed, 1.0 );
+        #ifdef USE_INSTANCING
+          frLocal = instanceMatrix * frLocal;
+        #endif
+        vec3 frWorld = ( modelMatrix * frLocal ).xyz;
+        float frDist = length( frWorld.xz - uFenceRipplePos.xz );
+        float frEnv = exp( -frDist / max( uFenceRippleState.z, 1.0 ) );
+        float frWave = sin( frDist * 1.35 - uFenceRippleState.y * 36.0 ) * 0.72
+                     + sin( frDist * 2.90 - uFenceRippleState.y * 58.0 ) * 0.28;
+        float frHeight = clamp( ( frWorld.y - uFenceRipplePos.y + 0.85 ) * 0.45, 0.20, 1.35 );
+        float frDisp = uFenceRippleState.x * ${ampScale.toFixed(2)} * frEnv * frWave * frHeight;
+        vec3 frDir = length( objectNormal ) > 0.01 ? normalize( objectNormal ) : vec3( 0.0, 0.0, 1.0 );
+        transformed += frDir * frDisp + vec3( 0.0, abs( frDisp ) * 0.20, 0.0 );
+      }`,
+    );
+}
+
 /** Shared metallic silver-steel diamond chain-link catch-fence material with fwidth-AA lattice. */
-function createCatchFenceMaterial(panelHeight = 2.56) {
+function createCatchFenceMaterial(panelHeight = 2.56, fenceRipple = null) {
   const cfTex = catchFenceTexture();
   const cfMat = new THREE.MeshStandardMaterial({
     color: 0xc4ceda,
@@ -3644,7 +3674,7 @@ function createCatchFenceMaterial(panelHeight = 2.56) {
     alphaToCoverage: true,
     side: THREE.DoubleSide,
   });
-  cfMat.customProgramCacheKey = () => "ApexCatchFenceMesh2026_v1";
+  cfMat.customProgramCacheKey = () => "ApexCatchFenceMesh2026_v2";
   cfMat.onBeforeCompile = (shader) => {
     shader.uniforms.uFenceHeight = { value: panelHeight };
     shader.vertexShader = shader.vertexShader
@@ -3661,6 +3691,7 @@ function createCatchFenceMaterial(panelHeight = 2.56) {
           vMapUv = vFenceUv * 0.25;
         #endif
       `);
+    applyFenceRippleShader(shader, fenceRipple, 1.45);
     shader.fragmentShader = shader.fragmentShader
       .replace("#include <common>", "#include <common>\nvarying vec2 vFenceUv;")
       .replace("#include <map_fragment>", `
@@ -4478,13 +4509,12 @@ function addSpatialInstances(group, source, size) {
 
 // Perimeter fencing is scenery beyond the shoulder. Keep the actual on-course
 // collision props separate. Every span rests on two measured terrain elevations,
-// with smooth tapered catch-fence transitions at open ends (zero abrupt vertical chops).
-function straightFencing(group, spans, steel, zinc, groundHit = null) {
+// with continuous vertex-indexed W-beam rails, catch-fence mesh & top rails
+// (smooth shared subdivided vertices so crash dents bend cleanly with ZERO
+// rectangular stair-step shearing gaps or detached leaning posts).
+function straightFencing(group, spans, steel, zinc, groundHit = null, fenceRipple = null) {
   if (!spans.length) return null;
-  const posts = [], railFrames = [], railSpans = [], fullMeshFrames = [], fullTopFrames = [];
-  const taperBays = [];
-  const terminals = [];
-  const up = new THREE.Vector3(0, 1, 0);
+  const posts = [], uprightMeta = [], railSpans = [], terminals = [];
   const MESH_BASE_Y = 1.08;
   const MESH_FULL_H = 2.24;
 
@@ -4511,37 +4541,56 @@ function straightFencing(group, spans, steel, zinc, groundHit = null) {
     const topY = MESH_BASE_Y + extraH + 0.06;
     const botY = -0.45;
     const h = topY - botY;
+    const midLocalY = (topY + botY) * 0.5;
     posts.push(
       new THREE.Matrix4()
         .makeScale(1, h, 1)
-        .setPosition(pt.x, pt.y + (topY + botY) * 0.5, pt.z),
+        .setPosition(pt.x, pt.y + midLocalY, pt.z),
     );
+    uprightMeta.push({ groundY: pt.y, midLocalY, height: h });
   };
+
+  // Continuous vertex-indexed geometry buffers for:
+  //   1. 3-course corrugated steel W-beam Perimeter rails
+  //   2. Continuous Perimeter top rails (tubular steel rail matching tapered ends)
+  //   3. Continuous subdivided Perimeter catch-fence mesh (4 vertical bands)
+  const rPos = [], rUv = [], rIdx = [], rLocalH = [];
+  const tRailPos = [], tRailUv = [], tRailIdx = [], tRailLocalH = [];
+  const cfPos = [], cfUv = [], cfIdx = [], cfLocalH = [];
+
+  const railCourseY = [0.26, 0.60, 0.94];
+  const railCourseH = 0.155;
+  const railCourseW = 0.105;
+  const railFace = [
+    [1.0, 0.30], [0.58, 1.0], [0.16, 0.38],
+    [-0.16, 0.38], [-0.58, 1.0], [-1.0, 0.30],
+  ];
+  const railLoop = [...railFace, ...railFace.slice().reverse().map(([y, z]) => [y, -z])];
+  const railStride = railLoop.length; // 12
+
+  const topHalfH = 0.0275;
+  const topHalfW = 0.030;
+  const topLoop = [[1, 1], [-1, 1], [-1, -1], [1, -1]];
+  const topStride = topLoop.length; // 4
+  const CF_V_STEPS = 4; // 5 vertical vertices per station for smooth bend coupling
 
   for (const run of runs) {
     const m = run.length;
+    const rawPts = [run[0][0]];
     const cumLen = new Float32Array(m + 1);
-    for (let k = 0; k < m; k++) cumLen[k + 1] = cumLen[k] + run[k][0].distanceTo(run[k][1]);
+    for (let k = 0; k < m; k++) {
+      const [a, b] = run[k];
+      railSpans.push([a, b]);
+      rawPts.push(b);
+      cumLen[k + 1] = cumLen[k] + a.distanceTo(b);
+    }
     const totalLen = cumLen[m];
     for (let k = 0; k < m; k++) {
       const [a, b] = run[k];
-      const edge = b.clone().sub(a);
-      const normal = edge.clone().cross(up).normalize();
-      const frameM = new THREE.Matrix4().makeBasis(edge, up, normal).setPosition(a);
-      railFrames.push(frameM);
-      railSpans.push([a, b]);
-
       const hA = postHeightFromMeters(Math.min(cumLen[k], totalLen - cumLen[k]));
       const hB = postHeightFromMeters(Math.min(cumLen[k + 1], totalLen - cumLen[k + 1]));
       pushPost(a, hA);
       if (k === m - 1) pushPost(b, hB);
-
-      if (hA >= MESH_FULL_H - 0.01 && hB >= MESH_FULL_H - 0.01) {
-        fullMeshFrames.push(frameM);
-        fullTopFrames.push(frameM);
-      } else if (hA > 0.01 || hB > 0.01) {
-        taperBays.push({ a, b, hA, hB, normal });
-      }
       if (k === 0) {
         const outDir = a.clone().sub(b).setY(0).normalize();
         terminals.push({ anchor: a, dir: outDir });
@@ -4551,40 +4600,161 @@ function straightFencing(group, spans, steel, zinc, groundHit = null) {
         terminals.push({ anchor: b, dir: outDir });
       }
     }
-  }
 
-  const batch = (name, geo, mat, matrices, castShadow = false) => {
-    if (!matrices.length) return null;
-    const mesh = new THREE.InstancedMesh(geo, mat, matrices.length);
-    mesh.name = name;
-    mesh.castShadow = castShadow;
-    mesh.receiveShadow = true;
-    matrices.forEach((m, i) => mesh.setMatrixAt(i, m));
-    mesh.instanceMatrix.needsUpdate = true;
-    mesh.computeBoundingSphere();
-    if (name === "Perimeter rails") return addSpatialInstances(group, mesh, 184);
-    group.add(mesh);
-    return mesh;
-  };
-  const uprightsMesh = batch("Perimeter uprights", new THREE.BoxGeometry(0.12, 1.0, 0.12), steel, posts, true);
+    // Subdivide bays to <= 1.5 m spacing so 3.0 m dent radius yields silky smooth curves
+    const stations = [];
+    for (let k = 0; k < m; k++) {
+      const a = rawPts[k], b = rawPts[k + 1];
+      const segLen = cumLen[k + 1] - cumLen[k];
+      const subCount = Math.max(1, Math.ceil(segLen / 1.5));
+      for (let s = 0; s < subCount; s++) {
+        const frac = s / subCount;
+        const pt = new THREE.Vector3().lerpVectors(a, b, frac);
+        const d = cumLen[k] + segLen * frac;
+        stations.push({
+          pt,
+          dist: d,
+          extraH: postHeightFromMeters(Math.min(d, totalLen - d)),
+        });
+      }
+    }
+    stations.push({
+      pt: rawPts[m].clone(),
+      dist: totalLen,
+      extraH: postHeightFromMeters(0),
+    });
 
-  // Three pressed-steel lower W-beam courses along the full run
-  const rails = [];
-  for (const y of [0.26, 0.60, 0.94]) {
-    for (const sign of [-1, 1]) {
-      const strip = new THREE.BoxGeometry(1.001, 0.193, 0.10);
-      strip.rotateX(-sign * 0.44);
-      strip.translate(0.5, y + sign * 0.086, 0);
-      rails.push(strip);
+    const sCount = stations.length;
+    if (sCount < 2) continue;
+
+    // Smoothed horizontal unit tangents at every station across bay joints
+    const sDirs = new Array(sCount);
+    for (let si = 0; si < sCount; si++) {
+      const pPrev = stations[si > 0 ? si - 1 : 0].pt;
+      const pNext = stations[si < sCount - 1 ? si + 1 : sCount - 1].pt;
+      const dx = pNext.x - pPrev.x, dz = pNext.z - pPrev.z;
+      const dLen = Math.hypot(dx, dz);
+      if (dLen > 1e-5) sDirs[si] = { x: dx / dLen, z: dz / dLen };
+      else sDirs[si] = si > 0 ? sDirs[si - 1] : { x: 1, z: 0 };
+    }
+
+    // 1. Continuous 3-course pressed-steel W-beam ribbon along this run
+    for (let ci = 0; ci < railCourseY.length; ci++) {
+      const cy0 = railCourseY[ci];
+      let prevRing = -1;
+      for (let si = 0; si < sCount; si++) {
+        const { pt, dist } = stations[si];
+        const dir = sDirs[si];
+        const base = rPos.length / 3;
+        const u = dist * 0.25;
+        for (let k = 0; k < railStride; k++) {
+          const [ly, lz] = railLoop[k];
+          const locH = cy0 + railCourseH * ly;
+          rPos.push(
+            pt.x - dir.z * lz * railCourseW,
+            pt.y + locH,
+            pt.z + dir.x * lz * railCourseW,
+          );
+          rUv.push(u, (1 + ly) * 0.5);
+          rLocalH.push(locH);
+          if (prevRing >= 0) {
+            const j = (k + 1) % railStride;
+            rIdx.push(prevRing + k, prevRing + j, base + k, prevRing + j, base + j, base + k);
+          }
+        }
+        prevRing = base;
+      }
+    }
+
+    // 2. Continuous tubular steel catch-fence top rail (smoothly following tapered ends)
+    {
+      let prevRing = -1;
+      for (let si = 0; si < sCount; si++) {
+        const st = stations[si];
+        const hasPrev = si > 0 && (stations[si - 1].extraH > 0.005 || st.extraH > 0.005);
+        const hasNext = si < sCount - 1 && (st.extraH > 0.005 || stations[si + 1].extraH > 0.005);
+        if (!hasPrev && !hasNext) {
+          prevRing = -1;
+          continue;
+        }
+        const dir = sDirs[si];
+        const base = tRailPos.length / 3;
+        const centerLocalH = MESH_BASE_Y + st.extraH + 0.01;
+        const u = st.dist * 0.25;
+        for (let k = 0; k < topStride; k++) {
+          const [ly, lz] = topLoop[k];
+          const locH = centerLocalH + topHalfH * ly;
+          tRailPos.push(
+            st.pt.x - dir.z * lz * topHalfW,
+            st.pt.y + locH,
+            st.pt.z + dir.x * lz * topHalfW,
+          );
+          tRailUv.push(u, (1 + ly) * 0.5);
+          tRailLocalH.push(locH);
+          if (prevRing >= 0 && hasPrev) {
+            const j = (k + 1) % topStride;
+            tRailIdx.push(prevRing + k, prevRing + j, base + k, prevRing + j, base + j, base + k);
+          }
+        }
+        prevRing = base;
+      }
+    }
+
+    // 3. Continuous diamond chain-link catch-fence mesh (interior full height + smooth tapers)
+    {
+      const rows = CF_V_STEPS + 1;
+      let prevCol = -1;
+      for (let si = 0; si < sCount; si++) {
+        const st = stations[si];
+        const hasPrev = si > 0 && (stations[si - 1].extraH > 0.005 || st.extraH > 0.005);
+        const hasNext = si < sCount - 1 && (st.extraH > 0.005 || stations[si + 1].extraH > 0.005);
+        if (!hasPrev && !hasNext) {
+          prevCol = -1;
+          continue;
+        }
+        const base = cfPos.length / 3;
+        // Match createCatchFenceMaterial non-instanced UV scale: vFenceUv.x = uv.x * 12.0 -> 3.2 cells/m
+        const u = st.dist * (3.2 / 12.0);
+        for (let r = 0; r < rows; r++) {
+          const frac = r / CF_V_STEPS;
+          const hAboveBase = st.extraH * frac;
+          const locH = MESH_BASE_Y + hAboveBase;
+          cfPos.push(st.pt.x, st.pt.y + locH, st.pt.z);
+          cfUv.push(u, hAboveBase / MESH_FULL_H);
+          cfLocalH.push(locH);
+        }
+        if (prevCol >= 0 && hasPrev) {
+          for (let r = 0; r < CF_V_STEPS; r++) {
+            const a0 = prevCol + r, a1 = prevCol + r + 1;
+            const b0 = base + r, b1 = base + r + 1;
+            cfIdx.push(a0, b0, b1, a0, b1, a1);
+          }
+        }
+        prevCol = base;
+      }
     }
   }
+
+  let uprightsMesh = null;
+  if (posts.length) {
+    uprightsMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.12, 1.0, 0.12), steel, posts.length);
+    uprightsMesh.name = "Perimeter uprights";
+    uprightsMesh.castShadow = true;
+    uprightsMesh.receiveShadow = true;
+    posts.forEach((m, i) => uprightsMesh.setMatrixAt(i, m));
+    uprightsMesh.instanceMatrix.needsUpdate = true;
+    uprightsMesh.computeBoundingSphere();
+    group.add(uprightsMesh);
+  }
+
   // A weathered finish prevents long, continuous specular flashes at sunset.
   const weathered = zinc.clone();
   weathered.roughness = 1.0;
   weathered.metalness = 0.44;
   weathered.envMapIntensity = 0.62;
-  weathered.customProgramCacheKey = () => "ApexPerimeterRail2026_v1";
+  weathered.customProgramCacheKey = () => "ApexPerimeterRail2026_v2";
   weathered.onBeforeCompile = (shader) => {
+    applyFenceRippleShader(shader, fenceRipple, 0.85);
     applyWorldAtmosphere?.(shader, {
       cloudShadows: true,
       dualCascade: true,
@@ -4594,86 +4764,56 @@ function straightFencing(group, spans, steel, zinc, groundHit = null) {
       farFadeEnd: 215.0,
     });
   };
-  const railsSpatial = batch("Perimeter rails", mergeSimpleGeos(rails), weathered, railFrames, true);
 
-  // Tubular catch-fence top rail for full-height interior bays
-  if (fullTopFrames.length) {
-    batch(
-      "Perimeter top rails",
-      new THREE.BoxGeometry(1, 0.055, 0.06).translate(0.5, MESH_BASE_Y + MESH_FULL_H + 0.01, 0),
-      weathered,
-      fullTopFrames,
-      false,
-    );
+  let railsMesh = null;
+  if (rPos.length && rIdx.length) {
+    const railsGeo = new THREE.BufferGeometry();
+    railsGeo.setAttribute("position", new THREE.Float32BufferAttribute(rPos, 3));
+    railsGeo.setAttribute("uv", new THREE.Float32BufferAttribute(rUv, 2));
+    railsGeo.setIndex(rIdx);
+    railsGeo.computeVertexNormals();
+    railsGeo.computeBoundingSphere();
+    railsMesh = new THREE.Mesh(railsGeo, weathered);
+    railsMesh.name = "Perimeter rails";
+    railsMesh.castShadow = true;
+    railsMesh.receiveShadow = true;
+    railsMesh.userData.perimDeform = { localH: new Float32Array(rLocalH), isRail: true };
+    group.add(railsMesh);
   }
 
-  // Crisp metallic diamond chain-link catch-fence mesh spanning full-height bays + tapered transitions
-  const cfMat = createCatchFenceMaterial(MESH_FULL_H);
-  if (fullMeshFrames.length) {
-    const meshGeo = new THREE.PlaneGeometry(1, MESH_FULL_H).translate(0.5, MESH_BASE_Y + MESH_FULL_H * 0.5, 0);
-    const cfMesh = new THREE.InstancedMesh(meshGeo, cfMat, fullMeshFrames.length);
+  let topRailMesh = null;
+  if (tRailPos.length && tRailIdx.length) {
+    const topGeo = new THREE.BufferGeometry();
+    topGeo.setAttribute("position", new THREE.Float32BufferAttribute(tRailPos, 3));
+    topGeo.setAttribute("uv", new THREE.Float32BufferAttribute(tRailUv, 2));
+    topGeo.setIndex(tRailIdx);
+    topGeo.computeVertexNormals();
+    topGeo.computeBoundingSphere();
+    topRailMesh = new THREE.Mesh(topGeo, weathered);
+    topRailMesh.name = "Perimeter top rails";
+    topRailMesh.castShadow = false;
+    topRailMesh.receiveShadow = true;
+    topRailMesh.userData.perimDeform = { localH: new Float32Array(tRailLocalH), isRail: false };
+    group.add(topRailMesh);
+  }
+
+  // Crisp metallic diamond chain-link catch-fence mesh spanning full-height + tapered runs continuously
+  const cfMat = createCatchFenceMaterial(MESH_FULL_H, fenceRipple);
+  let cfMesh = null;
+  if (cfPos.length && cfIdx.length) {
+    const cfGeo = new THREE.BufferGeometry();
+    cfGeo.setAttribute("position", new THREE.Float32BufferAttribute(cfPos, 3));
+    cfGeo.setAttribute("uv", new THREE.Float32BufferAttribute(cfUv, 2));
+    cfGeo.setIndex(cfIdx);
+    cfGeo.computeVertexNormals();
+    cfGeo.computeBoundingSphere();
+    cfMesh = new THREE.Mesh(cfGeo, cfMat);
     cfMesh.name = "Perimeter catch-fence mesh";
     cfMesh.castShadow = false;
     cfMesh.userData.skipShadowCast = true;
     cfMesh.receiveShadow = true;
-    fullMeshFrames.forEach((m, i) => cfMesh.setMatrixAt(i, m));
-    cfMesh.instanceMatrix.needsUpdate = true;
-    cfMesh.computeBoundingSphere();
+    cfMesh.userData.perimDeform = { localH: new Float32Array(cfLocalH), isRail: false };
     group.add(cfMesh);
-  }
-  if (taperBays.length) {
-    // Tapered trapezoid wire-mesh transition panels + sloped top-rail tubes down to rail top
-    const tpPos = [], tpUv = [], tpIdx = [];
-    const topGeos = [];
-    for (const tb of taperBays) {
-      const len = tb.a.distanceTo(tb.b);
-      if (len < 0.05) continue;
-      const base = tpPos.length / 3;
-      const yA0 = tb.a.y + MESH_BASE_Y;
-      const yA1 = tb.a.y + MESH_BASE_Y + tb.hA;
-      const yB0 = tb.b.y + MESH_BASE_Y;
-      const yB1 = tb.b.y + MESH_BASE_Y + tb.hB;
-      tpPos.push(
-        tb.a.x, yA0, tb.a.z,
-        tb.b.x, yB0, tb.b.z,
-        tb.b.x, yB1, tb.b.z,
-        tb.a.x, yA1, tb.a.z,
-      );
-      const uLen = len / 12.0;
-      tpUv.push(0, 0, uLen, 0, uLen, tb.hB / MESH_FULL_H, 0, tb.hA / MESH_FULL_H);
-      tpIdx.push(base, base + 1, base + 2, base, base + 2, base + 3);
-
-      const p0 = new THREE.Vector3(tb.a.x, yA1 + 0.01, tb.a.z);
-      const p1 = new THREE.Vector3(tb.b.x, yB1 + 0.01, tb.b.z);
-      const dir = p1.clone().sub(p0);
-      const dLen = dir.length();
-      if (dLen > 0.05) {
-        const tube = new THREE.BoxGeometry(0.055, dLen, 0.06);
-        tube.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(up, dir.divideScalar(dLen)));
-        tube.translate((p0.x + p1.x) * 0.5, (p0.y + p1.y) * 0.5, (p0.z + p1.z) * 0.5);
-        topGeos.push(tube);
-      }
-    }
-    if (tpPos.length) {
-      const tpGeo = new THREE.BufferGeometry();
-      tpGeo.setAttribute("position", new THREE.Float32BufferAttribute(tpPos, 3));
-      tpGeo.setAttribute("uv", new THREE.Float32BufferAttribute(tpUv, 2));
-      tpGeo.setIndex(tpIdx);
-      tpGeo.computeVertexNormals();
-      tpGeo.computeBoundingSphere();
-      const tpMesh = new THREE.Mesh(tpGeo, cfMat);
-      tpMesh.name = "Perimeter catch-fence tapers";
-      tpMesh.castShadow = false;
-      tpMesh.userData.skipShadowCast = true;
-      tpMesh.receiveShadow = true;
-      group.add(tpMesh);
-    }
-    if (topGeos.length) {
-      const topMesh = new THREE.Mesh(mergeSimpleGeos(topGeos), weathered);
-      topMesh.name = "Perimeter sloped top rails";
-      topMesh.receiveShadow = true;
-      group.add(topMesh);
-    }
   }
 
   // Smooth 3.2m downward-sloping galvanized W-beam Armco terminal ramps dipping cleanly
@@ -4755,8 +4895,10 @@ function straightFencing(group, spans, steel, zinc, groundHit = null) {
   }
   return {
     uprights: uprightsMesh,
-    railChunks: railsSpatial ? railsSpatial.chunks : [],
-    railMap: railsSpatial ? railsSpatial.map : [],
+    uprightMeta,
+    railsMesh,
+    topRailMesh,
+    catchFenceMesh: cfMesh,
     railSpans,
     termMesh,
     terminals: terminalSpecs,
@@ -6320,6 +6462,13 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   group.userData.glowMaterials = glowMaterials;
   const windUniform = { value: 0 };
   const carPosUniform = { value: new THREE.Vector3(0, 0, 0) };
+  const fenceRipple = {
+    pos: { value: new THREE.Vector3(0, -9999, 0) },
+    state: { value: new THREE.Vector4(0, 0, 16, 0) },
+  };
+  let fenceRippleAmp = 0;
+  let fenceRippleAge = 0;
+  let fenceRippleLastTime = -1;
   const n = track.S;
   const props = track.props && track.props.length ? track.props : null;
 
@@ -6348,6 +6497,24 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   const armcoDeformMeshes = [];
   const armcoDeformPosts = [];
   const armcoDeformRails = [];
+  const barrierSegments = [];
+  const pushBarrierSeg = (ax, ay, az, bx, by, bz, halfThick, kind, deformMesh = null) => {
+    const dx = bx - ax, dz = bz - az;
+    const len = Math.hypot(dx, dz);
+    if (len < 0.12) return;
+    const tx = dx / len, tz = dz / len;
+    barrierSegments.push({
+      ax, ay, az, bx, by, bz,
+      tx, tz,
+      nx: -tz, nz: tx,
+      len,
+      halfThick,
+      kind, // 1 = 3-course perimeter Armco, 2 = single-course guardrail Armco, 3 = concrete wall
+      deformMesh,
+      deformEntry: null,
+      visitToken: 0,
+    });
+  };
   let tireFasciaMesh = null;
   const tireWallRecords = [];
   const tiresByProp = new Map();
@@ -9644,8 +9811,9 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     envMapIntensity: 0.68,
     side: props ? THREE.FrontSide : THREE.DoubleSide,
   });
-  armcoMat.customProgramCacheKey = () => "ApexArmcoGalv2026_v1";
+  armcoMat.customProgramCacheKey = () => "ApexArmcoGalv2026_v2";
   armcoMat.onBeforeCompile = (shader) => {
+    applyFenceRippleShader(shader, fenceRipple, 0.85);
     applyWorldAtmosphere?.(shader, {
       cloudShadows: true,
       dualCascade: true,
@@ -9713,16 +9881,18 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       }
       flush();
     }
-    const sfRes = straightFencing(group, spans, postSteelMat, armcoMat, groundHit);
+    const sfRes = straightFencing(group, spans, postSteelMat, armcoMat, groundHit, fenceRipple);
     if (sfRes) {
+      if (sfRes.railsMesh) armcoDeformMeshes.push(sfRes.railsMesh);
+      if (sfRes.topRailMesh) armcoDeformMeshes.push(sfRes.topRailMesh);
+      if (sfRes.catchFenceMesh) armcoDeformMeshes.push(sfRes.catchFenceMesh);
       if (sfRes.termMesh) armcoDeformMeshes.push(sfRes.termMesh);
-      if (sfRes.uprights) armcoDeformPosts.push(sfRes.uprights);
-      if (sfRes.railChunks?.length) {
-        for (const chunk of sfRes.railChunks) armcoDeformRails.push({ mesh: chunk, spansByLocal: [] });
+      if (sfRes.uprights) {
+        sfRes.uprights.userData.perimPostMeta = sfRes.uprightMeta;
+        armcoDeformPosts.push(sfRes.uprights);
       }
-      const chunkMap = new Map(armcoDeformRails.map((r) => [r.mesh, r.spansByLocal]));
       // Merge contiguous nearly-collinear perimeter bays into clean <=16 m Armco collider boxes
-      // (keeps total worldColliders compact & broadphase fast while still tracking every individual visual bay).
+      // (keeps total worldColliders compact & broadphase fast while tracking every individual visual bay).
       let segStart = null, segEnd = null, segDirX = 0, segDirZ = 0, segLen = 0;
       const flushFenceCollider = () => {
         if (!segStart || !segEnd) return;
@@ -9747,11 +9917,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       };
       for (let si = 0; si < sfRes.railSpans.length; si++) {
         const [a, b] = sfRes.railSpans[si];
-        const mapped = sfRes.railMap[si];
-        if (mapped) {
-          const arr = chunkMap.get(mapped.mesh);
-          if (arr) arr[mapped.localIdx] = [a.x, a.z, b.x, b.z];
-        }
+        pushBarrierSeg(a.x, a.y, a.z, b.x, b.y, b.z, 0.105, 1, sfRes.railsMesh);
         const dx = b.x - a.x, dz = b.z - a.z;
         const lenXZ = Math.hypot(dx, dz);
         if (lenXZ < 0.15) continue;
@@ -9809,6 +9975,19 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         if (grRes.rail) armcoDeformMeshes.push(grRes.rail);
         if (grRes.supports) armcoDeformPosts.push(grRes.supports);
         if (grRes.reflectors) armcoDeformPosts.push(grRes.reflectors);
+        for (let ai = 0; ai < armco.length; ai++) {
+          const { pos, yaw, half } = armco[ai];
+          const alongZ = half[2] > half[0];
+          const angle = yaw - (alongZ ? Math.PI / 2 : 0);
+          const dx = Math.cos(angle), dz = -Math.sin(angle);
+          const halfLen = Math.max(half[0], half[2]);
+          const halfThick = Math.min(half[0], half[2]);
+          pushBarrierSeg(
+            pos[0] - dx * halfLen, pos[1], pos[2] - dz * halfLen,
+            pos[0] + dx * halfLen, pos[1], pos[2] + dz * halfLen,
+            halfThick, 2, grRes.rail,
+          );
+        }
         // Register low Armco terminal end-ramp colliders covering every 2.2 m turned-down guardrail end
         if (grRes.terminals?.length) {
           for (let ti = 0; ti < grRes.terminals.length; ti++) {
@@ -10049,7 +10228,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       }
       if (fencePanels.length) {
         const panelGeo = new THREE.PlaneGeometry(1, 2.56);
-        const cfMesh = new THREE.InstancedMesh(panelGeo, createCatchFenceMaterial(2.56), fencePanels.length);
+        const cfMesh = new THREE.InstancedMesh(panelGeo, createCatchFenceMaterial(2.56, fenceRipple), fencePanels.length);
         cfMesh.name = "Catch-fence wire mesh";
         cfMesh.castShadow = false;
         cfMesh.userData.skipShadowCast = true;
@@ -10706,11 +10885,45 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     flagModeUniform.value = clamped;
   };
 
+  // Expose damped visual Armco/catch-fence vibration ripple trigger (zero alloc, zero needsUpdate)
+  group.userData.triggerFenceRipple = (worldPos, severity = 1.0) => {
+    if (!worldPos) return;
+    const wx = Array.isArray(worldPos) ? worldPos[0] : worldPos.x;
+    const wy = Array.isArray(worldPos) ? worldPos[1] : worldPos.y;
+    const wz = Array.isArray(worldPos) ? worldPos[2] : worldPos.z;
+    if (!Number.isFinite(wx) || !Number.isFinite(wy) || !Number.isFinite(wz)) return;
+    const sev = THREE.MathUtils.clamp(Number(severity) || 0.7, 0.15, 2.0);
+    const targetAmp = Math.min(0.14, 0.024 + sev * 0.062);
+    const reach = 14.0 + sev * 5.0;
+    const dx = wx - fenceRipple.pos.value.x;
+    const dz = wz - fenceRipple.pos.value.z;
+    if (fenceRippleAge < 0.025 && dx * dx + dz * dz < 2.25) {
+      fenceRippleAmp = Math.max(fenceRippleAmp, targetAmp);
+    } else {
+      fenceRipple.pos.value.set(wx, wy, wz);
+      fenceRippleAmp = Math.max(fenceRippleAmp * 0.45, targetAmp);
+      fenceRippleAge = 0;
+    }
+    fenceRipple.state.value.set(fenceRippleAmp, fenceRippleAge, reach, 1.0);
+  };
+
   // ------------------------------------------- Dynamic Circuit Life Hook (zero per-frame allocations)
   group.userData.updateAmbience = (timeSec = 0, wetness = 0, carPos = null) => {
     const t = timeSec || 0;
     const w = wetness > 1 ? 1 : wetness < 0 ? 0 : (wetness || 0);
     windUniform.value = t;
+    const rDt = fenceRippleLastTime >= 0 ? Math.max(0, Math.min(0.05, t - fenceRippleLastTime)) : 0;
+    fenceRippleLastTime = t;
+    if (fenceRippleAmp > 0.0002) {
+      fenceRippleAge += rDt;
+      fenceRippleAmp *= Math.exp(-3.4 * rDt);
+      if (fenceRippleAmp <= 0.0002) {
+        fenceRippleAmp = 0;
+        fenceRippleAge = 0;
+      }
+      fenceRipple.state.value.x = fenceRippleAmp;
+      fenceRipple.state.value.y = fenceRippleAge;
+    }
     if (carPos) {
       const cxp = Array.isArray(carPos) ? carPos[0] : carPos.x;
       const cyp = Array.isArray(carPos) ? carPos[1] : carPos.y;
@@ -10842,10 +11055,38 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     }
   }
 
+  // Register precast track concrete walls (props type 2) & world concrete/v1-Armco linear barriers
+  // into barrierSegments so snapScuffToBarrier snaps scuffs strictly onto true lateral barrier faces.
+  const pushBoxBarrierSeg = (pos, yaw, half, kind) => {
+    const alongZ = half[2] > half[0];
+    const halfLen = alongZ ? half[2] : half[0];
+    const halfThick = alongZ ? half[0] : half[2];
+    if (halfLen < halfThick * 1.4 || halfLen < 0.25) return; // skip square pillars/columns
+    const angle = yaw - (alongZ ? Math.PI / 2 : 0);
+    const dx = Math.cos(angle), dz = -Math.sin(angle);
+    pushBarrierSeg(
+      pos[0] - dx * halfLen, pos[1], pos[2] - dz * halfLen,
+      pos[0] + dx * halfLen, pos[1], pos[2] + dz * halfLen,
+      halfThick, kind, null,
+    );
+  };
+  if (props) {
+    for (let i = 0; i < props.length; i++) {
+      const p = props[i];
+      if (p.type === 2) pushBoxBarrierSeg(p.pos, p.yaw, p.half, 3);
+    }
+  }
+  for (let i = 0; i < worldColliders.length; i++) {
+    const c = worldColliders[i];
+    if (c.kind === CK_CONCRETE) pushBoxBarrierSeg(c.pos, c.yaw, c.half, 3);
+    else if (!props && c.kind === CK_ARMCO) pushBoxBarrierSeg(c.pos, c.yaw, c.half, 2);
+  }
+
   // ------------------------------------------- Pre-Indexed O(1) Destructible World API (ZERO runtime allocs!)
   const DESTR_VERT_CELL = 4.0;
   const DESTR_INST_CELL = 6.0;
   const DESTR_TIRE_CELL = 5.0;
+  const DESTR_SEG_CELL = 8.0;
   const cellKey = (gx, gz) => (gx + 4096) * 8192 + (gz + 4096);
 
   const indexDeformMesh = (mesh) => {
@@ -10893,6 +11134,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     } else if (normAttr) {
       triVisitToken = new Int32Array((vCount / 3) | 0);
     }
+    const perim = mesh.userData?.perimDeform ?? null;
     return {
       mesh,
       origPos: Float32Array.from(arr),
@@ -10909,11 +11151,41 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       dirtyNormList: normAttr ? new Int32Array(vCount) : null,
       dirtyNormCount: 0,
       isDirty: false,
+      perimLocalH: perim ? perim.localH : null,
+      isPerimRail: Boolean(perim?.isRail),
+      vState: perim ? new Float32Array(vCount * 4) : null,
+      vCrimp: perim?.isRail ? new Float32Array(vCount * 2) : null,
     };
   };
 
   const armcoMeshIndices = armcoDeformMeshes.map(indexDeformMesh);
   const fasciaIndex = tireFasciaMesh ? indexDeformMesh(tireFasciaMesh) : null;
+  const deformEntryByMesh = new Map();
+  for (let i = 0; i < armcoMeshIndices.length; i++) {
+    deformEntryByMesh.set(armcoMeshIndices[i].mesh, armcoMeshIndices[i]);
+  }
+  const barrierSegGrid = new Map();
+  for (let si = 0; si < barrierSegments.length; si++) {
+    const seg = barrierSegments[si];
+    if (seg.deformMesh) seg.deformEntry = deformEntryByMesh.get(seg.deformMesh) ?? null;
+    const minX = Math.min(seg.ax, seg.bx) - 0.5;
+    const maxX = Math.max(seg.ax, seg.bx) + 0.5;
+    const minZ = Math.min(seg.az, seg.bz) - 0.5;
+    const maxZ = Math.max(seg.az, seg.bz) + 0.5;
+    const gx0 = Math.floor(minX / DESTR_SEG_CELL);
+    const gx1 = Math.floor(maxX / DESTR_SEG_CELL);
+    const gz0 = Math.floor(minZ / DESTR_SEG_CELL);
+    const gz1 = Math.floor(maxZ / DESTR_SEG_CELL);
+    for (let gz = gz0; gz <= gz1; gz++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const key = cellKey(gx, gz);
+        let bucket = barrierSegGrid.get(key);
+        if (!bucket) { bucket = []; barrierSegGrid.set(key, bucket); }
+        bucket.push(seg);
+      }
+    }
+  }
+
   let maxDeformVerts = 1;
   for (let i = 0; i < armcoMeshIndices.length; i++) {
     const c = armcoMeshIndices[i].dirtyFlag.length;
@@ -10939,6 +11211,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     const gIdx = instGroups.length;
     const origMat = Float32Array.from(mesh.instanceMatrix.array);
     const cnt = mesh.count;
+    const perimPostMeta = mesh.userData?.perimPostMeta ?? null;
     instGroups.push({
       mesh,
       origMat,
@@ -10947,6 +11220,9 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       dirtyCount: 0,
       isDirty: false,
       isRail: false,
+      isPerimPost: Boolean(perimPostMeta),
+      perimPostMeta,
+      postState: perimPostMeta ? new Float32Array(cnt * 4) : null,
       visitTokens: new Int32Array(cnt),
     });
     for (let i = 0; i < cnt; i++) {
@@ -10966,6 +11242,9 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       dirtyCount: 0,
       isDirty: false,
       isRail: true,
+      isPerimPost: false,
+      perimPostMeta: null,
+      postState: null,
       visitTokens: new Int32Array(cnt),
     });
     for (let i = 0; i < cnt; i++) {
@@ -10995,6 +11274,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   const _dQuat = new THREE.Quaternion();
   const _dTiltQ = new THREE.Quaternion();
   const _dAxis = new THREE.Vector3();
+  const _dUp = new THREE.Vector3(0, 1, 0);
   const _dScl = new THREE.Vector3();
   const _dZero = new THREE.Matrix4().makeScale(0, 0, 0);
   const _tireCands = [];
@@ -11003,6 +11283,129 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   const _touchedTireMeshes = [];
   let _instVisitToken = 1;
   let _tireVisitToken = 1;
+  let _segVisitToken = 1;
+
+  // Unified perimeter fence deformation parameters shared bit-for-bit across
+  // Perimeter rails, Perimeter top rails, Perimeter catch-fence mesh & Perimeter uprights
+  // so posts, mesh, top rail & W-beams stay 100% welded at every height with zero detachment!
+  const PERIM_DEFORM_RAD = 3.0;
+  const PERIM_MAX_BASE = 0.30;
+  const PERIM_MAX_TILT = 0.14;
+
+  const recomputeLocalNormals = (entry, movedCount) => {
+    const geo = entry.mesh.geometry;
+    const posAttr = geo.attributes.position;
+    const arr = posAttr.array;
+    posAttr.needsUpdate = true;
+    const normAttr = geo.attributes.normal;
+    if (normAttr && entry.origNorm) {
+      const nArr = normAttr.array;
+      const oNorm = entry.origNorm;
+      const tok = ++_localNormalToken;
+      const idxAttr = geo.index;
+      if (idxAttr && entry.vertTriOffset && entry.vertTriData) {
+        // Indexed geometry: accumulate & normalize exact area-weighted face normals ONLY for
+        // the touched triangles + 1-ring boundary vertices (< 0.15 ms vs 40 ms full-mesh rebuild!).
+        const idxArr = idxAttr.array;
+        const offsets = entry.vertTriOffset;
+        const triData = entry.vertTriData;
+        const triTok = entry.triVisitToken;
+        const nrmTok = entry.normVisitToken;
+        const dNormFlag = entry.dirtyNormFlag;
+        const dNormList = entry.dirtyNormList;
+        let normVertCount = 0;
+
+        for (let mi = 0; mi < movedCount; mi++) {
+          const vi = _localMovedVerts[mi];
+          const start = offsets[vi];
+          const end = offsets[vi + 1];
+          for (let p = start; p < end; p++) {
+            const tri = triData[p];
+            if (triTok[tri] === tok) continue;
+            triTok[tri] = tok;
+            const tb = tri * 3;
+            for (let c = 0; c < 3; c++) {
+              const u = idxArr[tb + c];
+              if (nrmTok[u] !== tok) {
+                nrmTok[u] = tok;
+                _localNormVerts[normVertCount++] = u;
+                if (!dNormFlag[u]) {
+                  dNormFlag[u] = 1;
+                  dNormList[entry.dirtyNormCount++] = u;
+                }
+              }
+            }
+          }
+        }
+
+        for (let ni = 0; ni < normVertCount; ni++) {
+          const u = _localNormVerts[ni];
+          const start = offsets[u];
+          const end = offsets[u + 1];
+          let sx = 0, sy = 0, sz = 0;
+          for (let p = start; p < end; p++) {
+            const tb = triData[p] * 3;
+            const ia = idxArr[tb] * 3;
+            const ib = idxArr[tb + 1] * 3;
+            const ic = idxArr[tb + 2] * 3;
+            const ax = arr[ia], ay = arr[ia + 1], az = arr[ia + 2];
+            const e1x = arr[ib] - ax, e1y = arr[ib + 1] - ay, e1z = arr[ib + 2] - az;
+            const e2x = arr[ic] - ax, e2y = arr[ic + 1] - ay, e2z = arr[ic + 2] - az;
+            sx += e1y * e2z - e1z * e2y;
+            sy += e1z * e2x - e1x * e2z;
+            sz += e1x * e2y - e1y * e2x;
+          }
+          const len = Math.hypot(sx, sy, sz);
+          const u3 = u * 3;
+          if (len > 1e-12) {
+            const inv = 1 / len;
+            nArr[u3] = sx * inv;
+            nArr[u3 + 1] = sy * inv;
+            nArr[u3 + 2] = sz * inv;
+          } else {
+            nArr[u3] = oNorm[u3];
+            nArr[u3 + 1] = oNorm[u3 + 1];
+            nArr[u3 + 2] = oNorm[u3 + 2];
+          }
+        }
+      } else if (entry.triVisitToken) {
+        // Non-indexed geometry: each vertex vi belongs exclusively to triangle (vi / 3) | 0
+        const triTok = entry.triVisitToken;
+        const dNormFlag = entry.dirtyNormFlag;
+        const dNormList = entry.dirtyNormList;
+        for (let mi = 0; mi < movedCount; mi++) {
+          const tri = (_localMovedVerts[mi] / 3) | 0;
+          if (triTok[tri] === tok) continue;
+          triTok[tri] = tok;
+          const v0 = tri * 3;
+          const ia = v0 * 3, ib = ia + 3, ic = ia + 6;
+          const ax = arr[ia], ay = arr[ia + 1], az = arr[ia + 2];
+          const e1x = arr[ib] - ax, e1y = arr[ib + 1] - ay, e1z = arr[ib + 2] - az;
+          const e2x = arr[ic] - ax, e2y = arr[ic + 1] - ay, e2z = arr[ic + 2] - az;
+          let sx = e1y * e2z - e1z * e2y;
+          let sy = e1z * e2x - e1x * e2z;
+          let sz = e1x * e2y - e1y * e2x;
+          const len = Math.hypot(sx, sy, sz);
+          if (len > 1e-12) {
+            const inv = 1 / len;
+            sx *= inv; sy *= inv; sz *= inv;
+            nArr[ia] = sx; nArr[ia + 1] = sy; nArr[ia + 2] = sz;
+            nArr[ib] = sx; nArr[ib + 1] = sy; nArr[ib + 2] = sz;
+            nArr[ic] = sx; nArr[ic + 1] = sy; nArr[ic + 2] = sz;
+          }
+          for (let c = 0; c < 3; c++) {
+            const u = v0 + c;
+            if (!dNormFlag[u]) {
+              dNormFlag[u] = 1;
+              dNormList[entry.dirtyNormCount++] = u;
+            }
+          }
+        }
+      }
+      normAttr.needsUpdate = true;
+    }
+    entry.isDirty = true;
+  };
 
   const deformMeshInward = (entry, wx, wy, wz, pushX, pushY, pushZ, radius, maxDent, maxTotalDent) => {
     if (!entry) return false;
@@ -11055,121 +11458,307 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       }
     }
     if (movedCount > 0) {
-      posAttr.needsUpdate = true;
-      const normAttr = geo.attributes.normal;
-      if (normAttr && entry.origNorm) {
-        const nArr = normAttr.array;
-        const oNorm = entry.origNorm;
-        const tok = ++_localNormalToken;
-        const idxAttr = geo.index;
-        if (idxAttr && entry.vertTriOffset && entry.vertTriData) {
-          // Indexed geometry: accumulate & normalize exact area-weighted face normals ONLY for
-          // the touched triangles + 1-ring boundary vertices (< 0.15 ms vs 40 ms full-mesh rebuild!).
-          const idxArr = idxAttr.array;
-          const offsets = entry.vertTriOffset;
-          const triData = entry.vertTriData;
-          const triTok = entry.triVisitToken;
-          const nrmTok = entry.normVisitToken;
-          const dNormFlag = entry.dirtyNormFlag;
-          const dNormList = entry.dirtyNormList;
-          let normVertCount = 0;
-
-          for (let mi = 0; mi < movedCount; mi++) {
-            const vi = _localMovedVerts[mi];
-            const start = offsets[vi];
-            const end = offsets[vi + 1];
-            for (let p = start; p < end; p++) {
-              const tri = triData[p];
-              if (triTok[tri] === tok) continue;
-              triTok[tri] = tok;
-              const tb = tri * 3;
-              for (let c = 0; c < 3; c++) {
-                const u = idxArr[tb + c];
-                if (nrmTok[u] !== tok) {
-                  nrmTok[u] = tok;
-                  _localNormVerts[normVertCount++] = u;
-                  if (!dNormFlag[u]) {
-                    dNormFlag[u] = 1;
-                    dNormList[entry.dirtyNormCount++] = u;
-                  }
-                }
-              }
-            }
-          }
-
-          for (let ni = 0; ni < normVertCount; ni++) {
-            const u = _localNormVerts[ni];
-            const start = offsets[u];
-            const end = offsets[u + 1];
-            let sx = 0, sy = 0, sz = 0;
-            for (let p = start; p < end; p++) {
-              const tb = triData[p] * 3;
-              const ia = idxArr[tb] * 3;
-              const ib = idxArr[tb + 1] * 3;
-              const ic = idxArr[tb + 2] * 3;
-              const ax = arr[ia], ay = arr[ia + 1], az = arr[ia + 2];
-              const e1x = arr[ib] - ax, e1y = arr[ib + 1] - ay, e1z = arr[ib + 2] - az;
-              const e2x = arr[ic] - ax, e2y = arr[ic + 1] - ay, e2z = arr[ic + 2] - az;
-              sx += e1y * e2z - e1z * e2y;
-              sy += e1z * e2x - e1x * e2z;
-              sz += e1x * e2y - e1y * e2x;
-            }
-            const len = Math.hypot(sx, sy, sz);
-            const u3 = u * 3;
-            if (len > 1e-12) {
-              const inv = 1 / len;
-              nArr[u3] = sx * inv;
-              nArr[u3 + 1] = sy * inv;
-              nArr[u3 + 2] = sz * inv;
-            } else {
-              nArr[u3] = oNorm[u3];
-              nArr[u3 + 1] = oNorm[u3 + 1];
-              nArr[u3 + 2] = oNorm[u3 + 2];
-            }
-          }
-        } else if (entry.triVisitToken) {
-          // Non-indexed geometry: each vertex vi belongs exclusively to triangle (vi / 3) | 0
-          const triTok = entry.triVisitToken;
-          const dNormFlag = entry.dirtyNormFlag;
-          const dNormList = entry.dirtyNormList;
-          for (let mi = 0; mi < movedCount; mi++) {
-            const tri = (_localMovedVerts[mi] / 3) | 0;
-            if (triTok[tri] === tok) continue;
-            triTok[tri] = tok;
-            const v0 = tri * 3;
-            const ia = v0 * 3, ib = ia + 3, ic = ia + 6;
-            const ax = arr[ia], ay = arr[ia + 1], az = arr[ia + 2];
-            const e1x = arr[ib] - ax, e1y = arr[ib + 1] - ay, e1z = arr[ib + 2] - az;
-            const e2x = arr[ic] - ax, e2y = arr[ic + 1] - ay, e2z = arr[ic + 2] - az;
-            let sx = e1y * e2z - e1z * e2y;
-            let sy = e1z * e2x - e1x * e2z;
-            let sz = e1x * e2y - e1y * e2x;
-            const len = Math.hypot(sx, sy, sz);
-            if (len > 1e-12) {
-              const inv = 1 / len;
-              sx *= inv; sy *= inv; sz *= inv;
-              nArr[ia] = sx; nArr[ia + 1] = sy; nArr[ia + 2] = sz;
-              nArr[ib] = sx; nArr[ib + 1] = sy; nArr[ib + 2] = sz;
-              nArr[ic] = sx; nArr[ic + 1] = sy; nArr[ic + 2] = sz;
-            }
-            for (let c = 0; c < 3; c++) {
-              const u = v0 + c;
-              if (!dNormFlag[u]) {
-                dNormFlag[u] = 1;
-                dNormList[entry.dirtyNormCount++] = u;
-              }
-            }
-          }
-        }
-        normAttr.needsUpdate = true;
-      }
-      entry.isDirty = true;
+      recomputeLocalNormals(entry, movedCount);
       return true;
     }
     return false;
   };
 
-  const deformArmco = (worldPos, worldNormal, severity = 1.0) => {
+  // Co-deform continuous Perimeter rails, Perimeter top rails & Perimeter catch-fence mesh
+  // using the EXACT same base shift + ground-pivot lean curve as Perimeter uprights!
+  const deformPerimeterMesh = (entry, wx, wz, pushX, pushZ, sev) => {
+    if (!entry || !entry.perimLocalH || !entry.vState) return false;
+    const geo = entry.mesh.geometry;
+    const arr = geo.attributes.position.array;
+    const orig = entry.origPos;
+    const locH = entry.perimLocalH;
+    const vState = entry.vState;
+    const vCrimp = entry.vCrimp;
+    const isRail = entry.isPerimRail;
+    const r2 = PERIM_DEFORM_RAD * PERIM_DEFORM_RAD;
+    const gx0 = Math.floor((wx - PERIM_DEFORM_RAD) / DESTR_VERT_CELL);
+    const gx1 = Math.floor((wx + PERIM_DEFORM_RAD) / DESTR_VERT_CELL);
+    const gz0 = Math.floor((wz - PERIM_DEFORM_RAD) / DESTR_VERT_CELL);
+    const gz1 = Math.floor((wz + PERIM_DEFORM_RAD) / DESTR_VERT_CELL);
+    let movedCount = 0;
+    for (let gz = gz0; gz <= gz1; gz++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const bucket = entry.grid.get(cellKey(gx, gz));
+        if (!bucket) continue;
+        for (let bi = 0; bi < bucket.length; bi++) {
+          const vi = bucket[bi];
+          const o = vi * 3;
+          // Evaluate radial falloff from undeformed XZ so rail, fence, top rail & post stay bit-for-bit coupled!
+          const dx = orig[o] - wx;
+          const dz = orig[o + 2] - wz;
+          const d2 = dx * dx + dz * dz;
+          if (d2 >= r2) continue;
+          const d = Math.sqrt(d2);
+          const t = 1 - d / PERIM_DEFORM_RAD;
+          const w = t * t * (3 - 2 * t);
+          if (w < 0.005) continue;
+
+          const baseStep = Math.min(0.28, (0.09 + sev * 0.14) * w);
+          const tiltStep = Math.min(0.11, (0.035 + sev * 0.055) * w);
+          const s4 = vi * 4;
+          let bx = vState[s4] + pushX * baseStep;
+          let bz = vState[s4 + 1] + pushZ * baseStep;
+          const bLen = Math.hypot(bx, bz);
+          if (bLen > PERIM_MAX_BASE) {
+            const sc = PERIM_MAX_BASE / bLen;
+            bx *= sc; bz *= sc;
+          }
+          let lx = vState[s4 + 2] + pushX * tiltStep;
+          let lz = vState[s4 + 3] + pushZ * tiltStep;
+          const lLen = Math.hypot(lx, lz);
+          if (lLen > PERIM_MAX_TILT) {
+            const sc = PERIM_MAX_TILT / lLen;
+            lx *= sc; lz *= sc;
+          }
+          vState[s4] = bx;
+          vState[s4 + 1] = bz;
+          vState[s4 + 2] = lx;
+          vState[s4 + 3] = lz;
+
+          const invA = 1 / Math.hypot(lx, 1.0, lz);
+          const ax = lx * invA;
+          const ay = invA;
+          const az = lz * invA;
+          const h = locH[vi];
+          let offX = bx + h * ax;
+          let offY = h * (ay - 1.0);
+          let offZ = bz + h * az;
+
+          if (isRail && vCrimp) {
+            // Subtle pressed-steel W-beam inward crease peaking at mid-rail height (tapers to 0 at fence junction)
+            const cW = Math.max(0, 1 - Math.abs(h - 0.56) / 0.54);
+            const crease = 0.88 + 0.12 * Math.cos(d * 5.8);
+            const crimpStep = Math.min(0.11, (0.035 + sev * 0.055) * w) * crease * cW;
+            const c2 = vi * 2;
+            let cx = vCrimp[c2] + pushX * crimpStep;
+            let cz = vCrimp[c2 + 1] + pushZ * crimpStep;
+            const cLen = Math.hypot(cx, cz);
+            if (cLen > 0.12) { cx *= 0.12 / cLen; cz *= 0.12 / cLen; }
+            vCrimp[c2] = cx;
+            vCrimp[c2 + 1] = cz;
+            offX += cx;
+            offZ += cz;
+            offY -= 0.035 * w * cW;
+            const totXZ = Math.hypot(offX, offZ);
+            if (totXZ > 0.42) {
+              const sc = 0.42 / totXZ;
+              offX *= sc; offZ *= sc;
+            }
+          }
+
+          arr[o] = orig[o] + offX;
+          arr[o + 1] = orig[o + 1] + offY;
+          arr[o + 2] = orig[o + 2] + offZ;
+          if (!entry.dirtyFlag[vi]) {
+            entry.dirtyFlag[vi] = 1;
+            entry.dirtyList[entry.dirtyCount++] = vi;
+          }
+          _localMovedVerts[movedCount++] = vi;
+        }
+      }
+    }
+    if (movedCount > 0) {
+      recomputeLocalNormals(entry, movedCount);
+      return true;
+    }
+    return false;
+  };
+
+  // Zero-alloc nearest barrier segment query (rejects internal Box3D end-cap ±tangent normals!)
+  let _nearSeg = null;
+  let _nearCx = 0, _nearCy = 0, _nearCz = 0;
+  const findNearestBarrierSeg = (wx, wz, maxDist = 2.6) => {
+    _nearSeg = null;
+    const rad = Math.max(3.5, maxDist + 1.0);
+    const gx0 = Math.floor((wx - rad) / DESTR_SEG_CELL);
+    const gx1 = Math.floor((wx + rad) / DESTR_SEG_CELL);
+    const gz0 = Math.floor((wz - rad) / DESTR_SEG_CELL);
+    const gz1 = Math.floor((wz + rad) / DESTR_SEG_CELL);
+    const tok = ++_segVisitToken;
+    let bestDist = maxDist;
+    for (let gz = gz0; gz <= gz1; gz++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const bucket = barrierSegGrid.get(cellKey(gx, gz));
+        if (!bucket) continue;
+        for (let bi = 0; bi < bucket.length; bi++) {
+          const seg = bucket[bi];
+          if (seg.visitToken === tok) continue;
+          seg.visitToken = tok;
+          const rx = wx - seg.ax, rz = wz - seg.az;
+          const proj = rx * seg.tx + rz * seg.tz;
+          const clamped = proj < 0 ? 0 : (proj > seg.len ? seg.len : proj);
+          const cx = seg.ax + seg.tx * clamped;
+          const cz = seg.az + seg.tz * clamped;
+          const lat = (wx - cx) * seg.nx + (wz - cz) * seg.nz;
+          const endGap = proj < 0 ? -proj : (proj > seg.len ? proj - seg.len : 0);
+          const latGap = Math.max(0, Math.abs(lat) - seg.halfThick);
+          const dist = Math.hypot(latGap, endGap);
+          if (dist < bestDist) {
+            bestDist = dist;
+            _nearSeg = seg;
+            _nearCx = cx;
+            _nearCy = seg.ay + (seg.by - seg.ay) * (seg.len > 1e-4 ? clamped / seg.len : 0.5);
+            _nearCz = cz;
+          }
+        }
+      }
+    }
+    return _nearSeg;
+  };
+
+  /**
+   * Snap an impact wall-scuff decal strictly onto the verified lateral face of the nearest
+   * perimeter Armco, guardrail, or concrete barrier — rejecting Box3D end-cap ±tangent normals,
+   * guaranteeing dot(outNorm, carPos - hitPos) > 0, and reading the live post-deformation
+   * barrier surface after deformArmco() has pushed the steel inward (ZERO allocations!).
+   * Returns barrier kind: 0=unmatched/rock, 1=3-course perimeter Armco, 2=guardrail, 3=concrete wall.
+   */
+  const snapScuffToBarrier = (worldPos, worldNormal, carPos, outPos, outNorm) => {
+    if (!worldPos || !outPos || !outNorm) return 0;
+    const wx = Array.isArray(worldPos) ? worldPos[0] : worldPos.x;
+    const wy = Array.isArray(worldPos) ? worldPos[1] : worldPos.y;
+    const wz = Array.isArray(worldPos) ? worldPos[2] : worldPos.z;
+    if (!Number.isFinite(wx) || !Number.isFinite(wy) || !Number.isFinite(wz)) return 0;
+
+    let inNx = worldNormal ? (Array.isArray(worldNormal) ? worldNormal[0] : worldNormal.x) : 0;
+    let inNy = worldNormal ? (Array.isArray(worldNormal) ? worldNormal[1] : worldNormal.y) : 0;
+    let inNz = worldNormal ? (Array.isArray(worldNormal) ? worldNormal[2] : worldNormal.z) : 1;
+    const inLen = Math.hypot(inNx, inNy, inNz);
+    if (inLen > 1e-5) { inNx /= inLen; inNy /= inLen; inNz /= inLen; }
+    else { inNx = 0; inNy = 0; inNz = 1; }
+
+    let hasCar = false;
+    let carX = wx + inNx, carY = wy + inNy, carZ = wz + inNz;
+    if (carPos) {
+      const cx = Array.isArray(carPos) ? carPos[0] : carPos.x;
+      const cy = Array.isArray(carPos) ? carPos[1] : carPos.y;
+      const cz = Array.isArray(carPos) ? carPos[2] : carPos.z;
+      if (Number.isFinite(cx) && Number.isFinite(cy) && Number.isFinite(cz)) {
+        hasCar = true;
+        carX = cx; carY = cy; carZ = cz;
+      }
+    }
+
+    const seg = findNearestBarrierSeg(wx, wz, 2.6);
+    if (!seg) {
+      outPos.set(wx, wy, wz);
+      let fnx = inNx, fny = inNy, fnz = inNz;
+      if (hasCar) {
+        const dotCar = fnx * (carX - wx) + fny * (carY - wy) + fnz * (carZ - wz);
+        if (dotCar < 0) { fnx = -fnx; fny = -fny; fnz = -fnz; }
+      }
+      outNorm.set(fnx, fny, fnz);
+      return 0;
+    }
+
+    // Reject internal Box3D end-cap ±tangent normals: always use the true lateral barrier face normal
+    const toCarX = carX - _nearCx;
+    const toCarZ = carZ - _nearCz;
+    const sideDot = hasCar
+      ? (toCarX * seg.nx + toCarZ * seg.nz)
+      : (inNx * seg.nx + inNz * seg.nz);
+    let sideSign = 1;
+    if (Math.abs(sideDot) > 1e-4) {
+      sideSign = sideDot >= 0 ? 1 : -1;
+    } else {
+      const hitSide = (wx - _nearCx) * seg.nx + (wz - _nearCz) * seg.nz;
+      sideSign = hitSide >= 0 ? 1 : -1;
+    }
+    const fnx = seg.nx * sideSign;
+    const fnz = seg.nz * sideSign;
+
+    let snappedLat = seg.halfThick;
+    let outNx = fnx;
+    let outNz = fnz;
+
+    const entry = seg.deformEntry;
+    if (entry) {
+      // Sample current post-deformation outer W-beam crest vertices facing the car!
+      const arr = entry.mesh.geometry.attributes.position.array;
+      const orig = entry.origPos;
+      const queryRad = 1.65;
+      const gx0 = Math.floor((_nearCx - queryRad) / DESTR_VERT_CELL);
+      const gx1 = Math.floor((_nearCx + queryRad) / DESTR_VERT_CELL);
+      const gz0 = Math.floor((_nearCz - queryRad) / DESTR_VERT_CELL);
+      const gz1 = Math.floor((_nearCz + queryRad) / DESTR_VERT_CELL);
+      const targetY = seg.kind === 1
+        ? THREE.MathUtils.clamp(wy, _nearCy + 0.34, _nearCy + 0.86)
+        : _nearCy;
+      const minRidgeLat = seg.halfThick * 0.50;
+      const maxRidgeLat = seg.halfThick * 1.55;
+      let sumLat = 0, sumW = 0;
+      let maxCrestLat = -Infinity;
+      let aheadLat = 0, aheadS = 0, aheadW = 0;
+      let behindLat = 0, behindS = 0, behindW = 0;
+
+      for (let gz = gz0; gz <= gz1; gz++) {
+        for (let gx = gx0; gx <= gx1; gx++) {
+          const bucket = entry.grid.get(cellKey(gx, gz));
+          if (!bucket) continue;
+          for (let bi = 0; bi < bucket.length; bi++) {
+            const vi = bucket[bi];
+            const o = vi * 3;
+            const ox = orig[o], oy = orig[o + 1], oz = orig[o + 2];
+            if (Math.abs(oy - targetY) > 0.58) continue;
+            const rx = ox - _nearCx, rz = oz - _nearCz;
+            const dAlong = rx * seg.tx + rz * seg.tz;
+            if (Math.abs(dAlong) > 1.55) continue;
+            const origLat = rx * fnx + rz * fnz;
+            if (origLat < minRidgeLat || origLat > maxRidgeLat) continue;
+
+            const curLat = (arr[o] - _nearCx) * fnx + (arr[o + 2] - _nearCz) * fnz;
+            if (Math.abs(dAlong) <= 0.72 && Math.abs(oy - targetY) <= 0.42 && curLat > maxCrestLat) {
+              maxCrestLat = curLat;
+            }
+            const w = 1 / (0.12 + dAlong * dAlong);
+            sumLat += curLat * w;
+            sumW += w;
+            if (dAlong > 0.18) {
+              aheadLat += curLat * w;
+              aheadS += dAlong * w;
+              aheadW += w;
+            } else if (dAlong < -0.18) {
+              behindLat += curLat * w;
+              behindS += dAlong * w;
+              behindW += w;
+            }
+          }
+        }
+      }
+      if (sumW > 1e-4) {
+        const avgLat = sumLat / sumW;
+        snappedLat = Number.isFinite(maxCrestLat) ? Math.max(avgLat, maxCrestLat) : avgLat;
+        if (aheadW > 1e-4 && behindW > 1e-4) {
+          const ds = (aheadS / aheadW) - (behindS / behindW);
+          if (ds > 0.25) {
+            const slope = THREE.MathUtils.clamp(
+              ((aheadLat / aheadW) - (behindLat / behindW)) / ds,
+              -0.32,
+              0.32,
+            );
+            const rxN = fnx - slope * seg.tx;
+            const rzN = fnz - slope * seg.tz;
+            const rLen = Math.hypot(rxN, rzN);
+            if (rLen > 1e-4) {
+              outNx = rxN / rLen;
+              outNz = rzN / rLen;
+            }
+          }
+        }
+      }
+    }
+
+    outPos.set(_nearCx + fnx * snappedLat, wy, _nearCz + fnz * snappedLat);
+    outNorm.set(outNx, 0, outNz);
+    return seg.kind;
+  };
+
+  const deformArmco = (worldPos, worldNormal, severity = 1.0, carPos = null) => {
     if (!worldPos) return false;
     const wx = Array.isArray(worldPos) ? worldPos[0] : worldPos.x;
     const wy = Array.isArray(worldPos) ? worldPos[1] : worldPos.y;
@@ -11181,6 +11770,28 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     const nLen = Math.hypot(nx, nz);
     if (nLen > 1e-4) { nx /= nLen; nz /= nLen; }
     else { nx = 0; nz = 1; }
+
+    // Reject internal Box3D end-cap ±tangent seam normals so rails bend cleanly INWARD, never lengthwise!
+    const nearSeg = findNearestBarrierSeg(wx, wz, 2.2);
+    if (nearSeg && (nearSeg.kind === 1 || nearSeg.kind === 2)) {
+      const tanAlign = Math.abs(nx * nearSeg.tx + nz * nearSeg.tz);
+      if (tanAlign > 0.85) {
+        let sideSign = 1;
+        if (carPos) {
+          const cx = Array.isArray(carPos) ? carPos[0] : carPos.x;
+          const cz = Array.isArray(carPos) ? carPos[2] : carPos.z;
+          if (Number.isFinite(cx) && Number.isFinite(cz)) {
+            sideSign = ((cx - _nearCx) * nearSeg.nx + (cz - _nearCz) * nearSeg.nz) >= 0 ? 1 : -1;
+          }
+        } else {
+          const hitDot = (wx - _nearCx) * nearSeg.nx + (wz - _nearCz) * nearSeg.nz;
+          if (Math.abs(hitDot) > 1e-4) sideSign = hitDot >= 0 ? 1 : -1;
+        }
+        nx = nearSeg.nx * sideSign;
+        nz = nearSeg.nz * sideSign;
+      }
+    }
+
     // Push inward along -worldNormal with slight downward steel crimp
     const pushX = -nx;
     const pushY = -0.07;
@@ -11191,14 +11802,20 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
 
     let anyChanged = false;
     for (let mi = 0; mi < armcoMeshIndices.length; mi++) {
-      if (deformMeshInward(armcoMeshIndices[mi], wx, wy, wz, pushX, pushY, pushZ, radius, maxDent, 0.42)) {
-        anyChanged = true;
+      const entry = armcoMeshIndices[mi];
+      if (entry.perimLocalH) {
+        if (deformPerimeterMesh(entry, wx, wz, pushX, pushZ, sev)) anyChanged = true;
+      } else {
+        if (deformMeshInward(entry, wx, wy, wz, pushX, pushY, pushZ, radius, maxDent, 0.42)) {
+          anyChanged = true;
+        }
       }
     }
 
-    // Bend nearby Armco steel I-posts, reflectors & perimeter straight-fencing rails
+    // Bend nearby Armco steel I-posts, reflectors & ground-pivoted Perimeter uprights
     const pRad = 3.2;
     const pRad2 = pRad * pRad;
+    const perimRad2 = PERIM_DEFORM_RAD * PERIM_DEFORM_RAD;
     const gx0 = Math.floor((wx - pRad) / DESTR_INST_CELL);
     const gx1 = Math.floor((wx + pRad) / DESTR_INST_CELL);
     const gz0 = Math.floor((wz - pRad) / DESTR_INST_CELL);
@@ -11223,36 +11840,85 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
           const ox = grp.origMat[off + 12], oy = grp.origMat[off + 13], oz = grp.origMat[off + 14];
           const dx = ox - wx, dz = oz - wz;
           const d2 = dx * dx + dz * dz;
-          const lim2 = grp.isRail ? 36.0 : pRad2;
-          if (d2 >= lim2) continue;
-          const d = Math.sqrt(d2);
-          const falloff = Math.max(0, 1 - d / (grp.isRail ? 6.0 : pRad));
-          const w = falloff * falloff * (3 - 2 * falloff);
-          if (w < 0.01) continue;
 
-          grp.mesh.getMatrixAt(instIdx, _dM4);
-          if (grp.isRail) {
-            const shift = Math.min(0.32, (0.10 + sev * 0.16) * w);
-            let tx = _dM4.elements[12] + pushX * shift - ox;
-            let tz = _dM4.elements[14] + pushZ * shift - oz;
-            const tLen = Math.hypot(tx, tz);
-            if (tLen > 0.34) { tx *= 0.34 / tLen; tz *= 0.34 / tLen; }
-            _dM4.elements[12] = ox + tx;
-            _dM4.elements[14] = oz + tz;
-            grp.mesh.setMatrixAt(instIdx, _dM4);
-          } else {
-            _dM4.decompose(_dPos, _dQuat, _dScl);
-            const tiltRad = Math.min(0.55, (0.14 + sev * 0.26) * w);
-            _dTiltQ.setFromAxisAngle(_dAxis, tiltRad);
-            _dQuat.premultiply(_dTiltQ).normalize();
-            const shift = Math.min(0.28, (0.08 + sev * 0.14) * w);
-            let tx = _dPos.x + pushX * shift - ox;
-            let tz = _dPos.z + pushZ * shift - oz;
-            const tLen = Math.hypot(tx, tz);
-            if (tLen > 0.32) { tx *= 0.32 / tLen; tz *= 0.32 / tLen; }
-            _dPos.set(ox + tx, oy - 0.05 * w, oz + tz);
+          if (grp.isPerimPost && grp.postState && grp.perimPostMeta) {
+            if (d2 >= perimRad2) continue;
+            const d = Math.sqrt(d2);
+            const t = 1 - d / PERIM_DEFORM_RAD;
+            const w = t * t * (3 - 2 * t);
+            if (w < 0.005) continue;
+
+            const baseStep = Math.min(0.28, (0.09 + sev * 0.14) * w);
+            const tiltStep = Math.min(0.11, (0.035 + sev * 0.055) * w);
+            const s4 = instIdx * 4;
+            let bx = grp.postState[s4] + pushX * baseStep;
+            let bz = grp.postState[s4 + 1] + pushZ * baseStep;
+            const bLen = Math.hypot(bx, bz);
+            if (bLen > PERIM_MAX_BASE) {
+              const sc = PERIM_MAX_BASE / bLen;
+              bx *= sc; bz *= sc;
+            }
+            let lx = grp.postState[s4 + 2] + pushX * tiltStep;
+            let lz = grp.postState[s4 + 3] + pushZ * tiltStep;
+            const lLen = Math.hypot(lx, lz);
+            if (lLen > PERIM_MAX_TILT) {
+              const sc = PERIM_MAX_TILT / lLen;
+              lx *= sc; lz *= sc;
+            }
+            grp.postState[s4] = bx;
+            grp.postState[s4 + 1] = bz;
+            grp.postState[s4 + 2] = lx;
+            grp.postState[s4 + 3] = lz;
+
+            // Exact ground-base pivot matching deformPerimeterMesh -> ZERO top-rail/fence detachment!
+            const meta = grp.perimPostMeta[instIdx];
+            const invA = 1 / Math.hypot(lx, 1.0, lz);
+            const ax = lx * invA, ay = invA, az = lz * invA;
+            _dPos.set(
+              ox + bx + meta.midLocalY * ax,
+              meta.groundY + meta.midLocalY * ay,
+              oz + bz + meta.midLocalY * az,
+            );
+            _dAxis.set(ax, ay, az);
+            _dQuat.setFromUnitVectors(_dUp, _dAxis);
+            _dScl.set(1, meta.height, 1);
             _dM4.compose(_dPos, _dQuat, _dScl);
             grp.mesh.setMatrixAt(instIdx, _dM4);
+          } else {
+            const lim2 = grp.isRail ? 36.0 : pRad2;
+            if (d2 >= lim2) continue;
+            const d = Math.sqrt(d2);
+            const falloff = Math.max(0, 1 - d / (grp.isRail ? 6.0 : pRad));
+            const w = falloff * falloff * (3 - 2 * falloff);
+            if (w < 0.01) continue;
+
+            grp.mesh.getMatrixAt(instIdx, _dM4);
+            if (grp.isRail) {
+              const shift = Math.min(0.32, (0.10 + sev * 0.16) * w);
+              let tx = _dM4.elements[12] + pushX * shift - ox;
+              let tz = _dM4.elements[14] + pushZ * shift - oz;
+              const tLen = Math.hypot(tx, tz);
+              if (tLen > 0.34) { tx *= 0.34 / tLen; tz *= 0.34 / tLen; }
+              _dM4.elements[12] = ox + tx;
+              _dM4.elements[14] = oz + tz;
+              grp.mesh.setMatrixAt(instIdx, _dM4);
+            } else {
+              _dM4.decompose(_dPos, _dQuat, _dScl);
+              _dAxis.set(pushZ, 0, -pushX);
+              if (_dAxis.lengthSq() < 1e-6) _dAxis.set(1, 0, 0);
+              else _dAxis.normalize();
+              const tiltRad = Math.min(0.28, (0.09 + sev * 0.14) * w);
+              _dTiltQ.setFromAxisAngle(_dAxis, tiltRad);
+              _dQuat.premultiply(_dTiltQ).normalize();
+              const shift = Math.min(0.28, (0.08 + sev * 0.14) * w);
+              let tx = _dPos.x + pushX * shift - ox;
+              let tz = _dPos.z + pushZ * shift - oz;
+              const tLen = Math.hypot(tx, tz);
+              if (tLen > 0.32) { tx *= 0.32 / tLen; tz *= 0.32 / tLen; }
+              _dPos.set(ox + tx, oy - 0.04 * w, oz + tz);
+              _dM4.compose(_dPos, _dQuat, _dScl);
+              grp.mesh.setMatrixAt(instIdx, _dM4);
+            }
           }
           if (!grp.dirtyFlag[instIdx]) {
             grp.dirtyFlag[instIdx] = 1;
@@ -11504,6 +12170,18 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       arr[o + 1] = orig[o + 1];
       arr[o + 2] = orig[o + 2];
       entry.dirtyFlag[vi] = 0;
+      if (entry.vState) {
+        const s4 = vi * 4;
+        entry.vState[s4] = 0;
+        entry.vState[s4 + 1] = 0;
+        entry.vState[s4 + 2] = 0;
+        entry.vState[s4 + 3] = 0;
+      }
+      if (entry.vCrimp) {
+        const c2 = vi * 2;
+        entry.vCrimp[c2] = 0;
+        entry.vCrimp[c2 + 1] = 0;
+      }
     }
     posAttr.needsUpdate = true;
     const normAttr = entry.mesh.geometry.attributes.normal;
@@ -11526,6 +12204,12 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   };
 
   const resetDestructibles = () => {
+    fenceRippleAmp = 0;
+    fenceRippleAge = 0;
+    fenceRippleLastTime = -1;
+    fenceRipple.pos.value.set(0, -9999, 0);
+    fenceRipple.state.value.set(0, 0, 16, 0);
+
     for (let mi = 0; mi < armcoMeshIndices.length; mi++) restoreDeformMesh(armcoMeshIndices[mi]);
     restoreDeformMesh(fasciaIndex);
 
@@ -11539,6 +12223,13 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         const off = idx * 16;
         for (let k = 0; k < 16; k++) dst[off + k] = src[off + k];
         grp.dirtyFlag[idx] = 0;
+        if (grp.postState) {
+          const s4 = idx * 4;
+          grp.postState[s4] = 0;
+          grp.postState[s4 + 1] = 0;
+          grp.postState[s4 + 2] = 0;
+          grp.postState[s4 + 3] = 0;
+        }
       }
       grp.mesh.instanceMatrix.needsUpdate = true;
       grp.dirtyCount = 0;
@@ -11613,8 +12304,10 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
 
   group.userData.worldColliders = worldColliders;
   group.userData.sampleGroundHeight = sampleGroundHeight;
+  group.userData.snapScuffToBarrier = snapScuffToBarrier;
   group.userData.destructibleWorld = {
     deformArmco,
+    snapScuffToBarrier,
     hitTireStack,
     breakObject,
     resetDestructibles,

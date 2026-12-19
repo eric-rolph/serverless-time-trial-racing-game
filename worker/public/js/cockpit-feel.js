@@ -54,11 +54,13 @@ export class CockpitFeel {
       rackKick: 0,
     };
     this.prevComp = new Float32Array(4);
+    this._headScale = 0.65;
     this.reset();
   }
 
   reset() {
     this.initialized = false;
+    this._headScale = 0.65;
     this.prevGear = null;
     this.prevRackNm = 0;
     this.prevComp.fill(0);
@@ -96,6 +98,51 @@ export class CockpitFeel {
     this.out.rackKick = 0;
   }
 
+  /** Zero-allocation high-G crash whiplash impulse in chassis-local coordinates
+   *  (+X left, +Y up, +Z forward; localDir = inward crush / chassis delta-V vector,
+   *  e.g. frontal wall strike -> (0, 0, -1); severity ~ 0..1.5). Tightly clamped so
+   *  helmet motion never clips outside the Halo or cockpit tub. */
+  triggerImpact(localDirX = 0, localDirY = 0, localDirZ = -1, severity = 0) {
+    const rawSev = finite(severity, 0);
+    if (rawSev <= 0.005) return;
+    const sev = clamp(rawSev, 0, 1.5);
+    let dx = finite(localDirX, 0);
+    let dy = finite(localDirY, 0);
+    let dz = finite(localDirZ, -1);
+    const len = Math.hypot(dx, dy, dz);
+    if (len > 1e-4) {
+      const inv = 1 / len;
+      dx *= inv;
+      dy *= inv;
+      dz *= inv;
+    } else {
+      dx = 0;
+      dy = 0;
+      dz = -1;
+    }
+    const amp = Math.pow(sev, 0.82);
+    const headScale = clamp(finite(this._headScale, 0.65), 0, 1);
+    // Head/neck inertia lags opposite chassis delta-V (scaled by headMotion / stableView
+    // while keeping steering-column rackKickVel at 100% tactile strength):
+    //   frontal hit (dz < 0) -> head whips forward (+lonVel) & nods down (-pitchShockVel)
+    //   left hit    (dx < 0) -> head whips left (+latVel) & rolls left (-rollShockVel -> +rollOffset)
+    //   bottom-out  (dy > 0) -> head compresses down (-heaveVel)
+    const latKick = -dx * 0.42 * amp * headScale;
+    const lonKick = -dz * 0.48 * amp * headScale;
+    const heaveKick = (-dy * 0.34 - Math.abs(dz) * 0.09 - Math.abs(dx) * 0.06) * amp * headScale;
+    const pitchKick = (dz * 1.45 - dy * 0.42) * amp * headScale;
+    const rollKick = dx * 1.35 * amp * headScale;
+    const rackSign = Math.abs(dx) > 0.12 ? Math.sign(dx) : (dz !== 0 ? -Math.sign(dz) : 1);
+    const rackImpulse = rackSign * (0.55 + 0.45 * Math.abs(dx)) * 4.4 * amp;
+
+    this.latVel = clamp(this.latVel + latKick, -0.62, 0.62);
+    this.lonVel = clamp(this.lonVel + lonKick, -0.68, 0.68);
+    this.heaveVel = clamp(this.heaveVel + heaveKick, -0.52, 0.52);
+    this.pitchShockVel = clamp(this.pitchShockVel + pitchKick, -2.2, 2.2);
+    this.rollShockVel = clamp(this.rollShockVel + rollKick, -2.0, 2.0);
+    this.rackKickVel = clamp(this.rackKickVel + rackImpulse, -5.5, 5.5);
+  }
+
   /** Advance one render frame.
    *  - horizonLock: 0..1 (0 = rigid chassis-locked GoPro, 0.65 = iRacing default, 1.0 = full horizon stabilization)
    *  - headMotion:  0..1 (0 = rigid helmet, 0.65 = iRacing default, 1.0 = vivid physical shocks)
@@ -120,6 +167,7 @@ export class CockpitFeel {
     const dt = clamp(finite(dtSec, 1 / 60), 0.001, 0.05);
     const hLock = clamp(finite(horizonLock, 0.65), 0, 1);
     const motion = clamp(finite(headMotion, 0.65), 0, 1);
+    this._headScale = stableView ? Math.min(motion, 0.12) : motion;
     // Stable view keeps crisp, subtle kerb/shift/suspension texture (~52%) without G-sway or apex panning
     const shockGain = idle ? 0 : motion * (stableView ? 0.52 : 1.0);
     const gGain = idle || stableView ? 0 : motion;
@@ -158,6 +206,7 @@ export class CockpitFeel {
     let heaveImp = 0;
     let rollImp = 0;
     let pitchImp = 0;
+    let rackBump = 0;
     let frontSlipAbs = 0;
     let frontLockEnv = 0;
     let rearLockEnv = 0;
@@ -189,31 +238,48 @@ export class CockpitFeel {
       const v2 = clamp(dc2 * invDt, -2.2, 2.2);
       const v3 = clamp(dc3 * invDt, -2.2, 2.2);
 
-      // Asymmetric single-side compression spike excites brief kerb-sawtooth high-frequency buzz
+      // Asymmetric single-side compression spike excites crisp 0.42 m FIA sawtooth kerb buzz
       const asymFront = v1 - v0;
       const asymRear = v3 - v2;
       const asymPeak = Math.max(Math.abs(asymFront), Math.abs(asymRear));
-      if (asymPeak > 0.32 && moving > 0.15) {
-        const hitEnv = clamp((asymPeak - 0.32) / 1.10, 0, 1);
+      if (asymPeak > 0.24 && moving > 0.15) {
+        const hitEnv = clamp((asymPeak - 0.24) / 0.95, 0, 1);
         if (hitEnv >= this.kerbBuzzEnv) {
           this.kerbBuzzEnv = hitEnv;
           this.kerbBuzzSide = Math.sign(Math.abs(asymFront) >= Math.abs(asymRear) ? asymFront : asymRear) || 1;
         }
       }
 
-      // Speed-sensitive suspension micro-texture deadzone: 0.035 m/s at low speed
-      // so idle/pit-lane stays dead calm, tightening smoothly to 0.022 m/s above
-      // 25 m/s so real road crown/undulations transmit taut formula-car stiffness
-      // purely from live physics compression jitter (zero synthetic waves).
-      const dz = 0.035 - 0.013 * clamp((spd - 10) / 15, 0, 1);
-      const tarmacGain = 1 + 0.16 * clamp((spd - 25) / 40, 0, 1);
+      // Speed-sensitive suspension micro-texture deadzone: 0.034 m/s at low speed
+      // so idle/pit-lane stays dead calm, tightening smoothly to 0.014 m/s above
+      // 25 m/s so laser-scanned road undulations, expansion joints, and braking-zone
+      // washboard transmit taut formula-car stiffness purely from live physics compression.
+      const dz = 0.034 - 0.020 * clamp((spd - 8) / 17, 0, 1);
+      const tarmacGain = 1 + 0.22 * clamp((spd - 22) / 38, 0, 1);
       const d0 = applyDeadzone(v0, dz);
       const d1 = applyDeadzone(v1, dz);
       const d2 = applyDeadzone(v2, dz);
       const d3 = applyDeadzone(v3, dz);
-      heaveImp = -(d0 + d1 + d2 + d3) * 0.25 * tarmacGain; // chassis compresses up -> head lags down
-      rollImp = ((d1 + d3) - (d0 + d2)) * 0.5; // left compression tilts head slightly right
-      pitchImp = ((d0 + d1) - (d2 + d3)) * 0.5 * tarmacGain; // front bump pitches chassis nose up
+
+      // Symmetric-axle seam & braking-washboard impulse extractor: cleanly accents
+      // transverse expansion joints (-4.5 mm) and threshold-braking washboard ripples
+      // without destabilizing horizon lock.
+      const frontAvg = 0.5 * (v0 + v1);
+      const rearAvg = 0.5 * (v2 + v3);
+      const frontSym = Math.abs(frontAvg) - 0.35 * Math.abs(asymFront);
+      const rearSym = Math.abs(rearAvg) - 0.35 * Math.abs(asymRear);
+      const seamKickF = (moving > 0.15 && frontSym > 0.14)
+        ? Math.sign(frontAvg) * clamp((frontSym - 0.14) * 0.42, 0, 0.36)
+        : 0;
+      const seamKickR = (moving > 0.15 && rearSym > 0.14)
+        ? Math.sign(rearAvg) * clamp((rearSym - 0.14) * 0.34, 0, 0.28)
+        : 0;
+
+      heaveImp = (-(d0 + d1 + d2 + d3) * 0.25 - (seamKickF + seamKickR) * 0.28) * tarmacGain;
+      rollImp = ((d1 + d3) - (d0 + d2)) * 0.52;
+      pitchImp = (((d0 + d1) - (d2 + d3)) * 0.5 + (seamKickF - seamKickR) * 0.42) * tarmacGain;
+      // Direct suspension-coupled visual steering-column kick from front asymmetric bumps & seams
+      rackBump = clamp(((d1 - d0) * 0.022 + seamKickF * 0.018) * moving * (0.4 + 0.6 * motion), -0.065, 0.065);
     }
 
     // Sequential dogbox shift impulse (crisp mechanical longitudinal surge + torque-cut pitch kick + driveline thud)
@@ -266,16 +332,17 @@ export class CockpitFeel {
     let buzzRack = 0;
     const lockPeak = Math.max(frontLockEnv, rearLockEnv * 0.72);
     if (!idle && (this.kerbBuzzEnv > 0.02 || lockPeak > 0.02) && (shockGain > 0 || motion > 0)) {
-      const buzzFreq = 86 + clamp(spd, 0, 80) * 0.58;
+      const buzzFreq = 74 + clamp(spd, 0, 75) * 0.68;
       this.buzzPhase = (this.buzzPhase + dt * buzzFreq) % (Math.PI * 200);
       const bp = this.buzzPhase;
-      const saw = Math.sin(bp) + 0.42 * Math.sin(bp * 1.85 + 0.5);
+      // Asymmetric sawtooth buzz harmonic matching 0.42 m FIA kerb teeth
+      const saw = Math.sin(bp) - 0.34 * Math.sin(bp * 2.0 + 0.3);
       const rimGain = 0.4 + 0.6 * motion;
       if (this.kerbBuzzEnv > 0.02) {
         const kb = this.kerbBuzzEnv * moving;
-        buzzHeave += saw * 0.32 * kb;
-        buzzRoll += saw * 0.24 * kb * this.kerbBuzzSide;
-        buzzRack += saw * 0.085 * kb * this.kerbBuzzSide * rimGain;
+        buzzHeave += saw * 0.34 * kb;
+        buzzRoll += saw * 0.26 * kb * this.kerbBuzzSide;
+        buzzRack += saw * 0.105 * kb * this.kerbBuzzSide * rimGain;
       }
       if (lockPeak > 0.02) {
         const lk = lockPeak * moving;
@@ -310,42 +377,42 @@ export class CockpitFeel {
         understeerRelease = unloadSign * clamp(rackDropRate * 0.0011 * understeerEnv * moving * (0.4 + 0.6 * motion), 0, 0.14);
       }
     }
-    const rackDrive = idle ? 0 : clamp(dRack * 0.00055 * moving * (0.4 + 0.6 * motion) + understeerRelease + buzzRack + aeroRack, -0.18, 0.18);
+    const rackDrive = idle ? 0 : clamp(dRack * 0.00055 * moving * (0.4 + 0.6 * motion) + understeerRelease + buzzRack + aeroRack + rackBump, -0.20, 0.20);
 
     for (let s = 0; s < steps; s++) {
       // Vertical heave (wn = 26 rad/s, zeta = 0.72 -> taut formula-car seat & HANS feel)
       const aHeave = -676 * this.heave - 37.4 * this.heaveVel + (heaveImp * 0.65 + gravelJolt + aeroHeave + buzzHeave) * shockGain * 22;
       this.heaveVel += aHeave * h;
-      this.heave += this.heaveVel * h;
+      this.heave = clamp(this.heave + this.heaveVel * h, -0.016, 0.016);
 
       // Roll micro-shock (wn = 22 rad/s, zeta = 0.78)
       const aRoll = -484 * this.rollShock - 34.3 * this.rollShockVel + (rollImp + aeroRoll + buzzRoll) * shockGain * 7.8;
       this.rollShockVel += aRoll * h;
-      this.rollShock += this.rollShockVel * h;
+      this.rollShock = clamp(this.rollShock + this.rollShockVel * h, -0.11, 0.11);
 
       // Pitch micro-shock (wn = 20 rad/s, zeta = 0.80)
       const aPitch = -400 * this.pitchShock - 32.0 * this.pitchShockVel - (pitchImp + aeroPitch + buzzPitch) * shockGain * 5.6;
       this.pitchShockVel += aPitch * h;
-      this.pitchShock += this.pitchShockVel * h;
+      this.pitchShock = clamp(this.pitchShock + this.pitchShockVel * h, -0.14, 0.14);
 
       // Gear-shift longitudinal impulse (wn = 26 rad/s, zeta = 0.68 -> crisp mechanical snap)
       const aShift = -676 * this.shiftZ - 35.4 * this.shiftZVel;
       this.shiftZVel += aShift * h;
-      this.shiftZ += this.shiftZVel * h;
+      this.shiftZ = clamp(this.shiftZ + this.shiftZVel * h, -0.026, 0.026);
 
       // Lateral & longitudinal G-inertia (wn = 11 rad/s, zeta = 0.88 -> smooth, zero nausea)
       const aLat = 121 * (targetLat - this.latPos) - 19.4 * this.latVel;
       this.latVel += aLat * h;
-      this.latPos += this.latVel * h;
+      this.latPos = clamp(this.latPos + this.latVel * h, -0.030, 0.030);
 
       const aLon = 121 * (targetLon - this.lonPos) - 19.4 * this.lonVel;
       this.lonVel += aLon * h;
-      this.lonPos += this.lonVel * h;
+      this.lonPos = clamp(this.lonPos + this.lonVel * h, -0.034, 0.034);
 
       // Steering-column visual micro-kick (wn = 42 rad/s, zeta = 0.65 -> crisp kerb chatter on rim)
       const aKick = -1764 * this.rackKick - 54.6 * this.rackKickVel + rackDrive * 290;
       this.rackKickVel += aKick * h;
-      this.rackKick += this.rackKickVel * h;
+      this.rackKick = clamp(this.rackKick + this.rackKickVel * h, -0.042, 0.042);
     }
 
     // Smooth, responsive speed-gated Look-to-Apex (natural foveal turn anticipation, max ±6.0°)

@@ -694,6 +694,7 @@ describe("AR-01 TiresRoadSynth physical DSP & EngineAudio wiring", () => {
       "speed", "slipFL", "slipFR", "slipRL", "slipRR", "loadFL", "loadFR", "loadRL", "loadRR",
       "lockFL", "lockFR", "lockRL", "lockRR", "preLockFL", "preLockFR", "tempF", "tempR",
       "kerbL", "kerbR", "bumpL", "bumpR", "offTrack", "wetness", "brake", "cockpit", "camWind", "yaw", "doppler",
+      "dCompFL", "dCompFR", "dCompRL", "dCompRR", "marble",
     ];
     class FakeWorkletNode {
       constructor(_, name, opts) {
@@ -954,6 +955,7 @@ describe("AR-01 TiresRoadSynth physical DSP & EngineAudio wiring", () => {
       kerbL: [0, 1, 0], kerbR: [0, 1, 0], bumpL: [0, 1, 0], bumpR: [0, 1, 0],
       offTrack: [0, 1, 0], wetness: [0, 1, 0], brake: [0, 1, 0], cockpit: [0, 1, 0],
       camWind: [0, 2, 1], yaw: [-1, 1, 0], doppler: [0.5, 1.8, 1],
+      dCompFL: [-6, 6, 0], dCompFR: [-6, 6, 0], dCompRL: [-6, 6, 0], dCompRR: [-6, 6, 0], marble: [0, 1, 0],
     };
     const brBounds = {
       brake: [0, 1, 0], speed: [0, 150, 0], rollL: [0, 1, 1], rollR: [0, 1, 1],
@@ -1585,18 +1587,24 @@ describe("BeamNG material-aware crash, part-detach, debris & continuous damage a
     audio.setDamageState(0.85, 0.0, 0.0, 120);
     expect(audio.scrapeRaspFreq.value).toBeCloseTo(260, 4);
 
-    // Stopped car (speed === 0) silences tarmac scrape while burst radiator (> 0.35) hisses with gentle non-beating valve micro-flutter + wet sputter!
+    // Stopped car (speed === 0) silences tarmac scrape while burst radiator (> 0.35) hisses with focused band-limited nozzle steam + wet boil sputter!
     const srcBeforeSteam = log.sources.length;
     audio.setDamageState(0.9, 0.85, 0.0, 0);
     expect(audio.scrapeGain.value).toBe(0);
-    expect(audio.steamGain.value).toBeGreaterThan(0.06);
-    expect(audio.steamGain.value).toBeLessThanOrEqual(0.15);
+    expect(audio.steamGain.value).toBeGreaterThan(0.03);
+    expect(audio.steamGain.value).toBeLessThanOrEqual(0.08);
     expect(audio.steamFilter.type).toBe("highpass");
     expect(audio.steamFilter.frequency.value).toBeGreaterThanOrEqual(2800);
     expect(audio.steamFilter.frequency.value).toBeLessThanOrEqual(4200);
     expect(audio.steamShimmer.type).toBe("peaking");
     expect(audio.steamShimmer.gain.value).toBeCloseTo(2.2, 4);
     expect(audio.steamShimmer.frequency.value).toBeGreaterThanOrEqual(4400);
+    expect(audio.steamLp.type).toBe("lowpass");
+    expect(audio.steamLp.frequency.value).toBeCloseTo(8200, 0);
+    expect(audio.steamLp.Q.value).toBeCloseTo(0.75, 4);
+    audio.setDamageState(0.0, 0.85, 0.0, 0, true);
+    expect(audio.steamLp.frequency.value).toBeCloseTo(6200, 0);
+    audio.setDamageState(0.9, 0.85, 0.0, 0, false);
     expect(audio.steamLfoFreq.value).toBeGreaterThanOrEqual(1.15);
     expect(audio.steamLfoFreq.value).toBeLessThanOrEqual(2.0);
     expect(audio.steamLfoFreq2.value).toBeGreaterThanOrEqual(2.6);
@@ -1643,8 +1651,8 @@ describe("BeamNG material-aware crash, part-detach, debris & continuous damage a
       minInd = Math.min(minInd, audio.induction.value);
     }
     expect(audio.scrapeGain.value).toBeGreaterThan(0.15);
-    expect(audio.steamGain.value).toBeGreaterThan(0.06);
-    expect(audio.steamGain.value).toBeLessThanOrEqual(0.15);
+    expect(audio.steamGain.value).toBeGreaterThan(0.03);
+    expect(audio.steamGain.value).toBeLessThanOrEqual(0.08);
     expect(minPipe).toBeLessThan(cleanPipe * 0.85);
     expect(minInd).toBeLessThan(cleanInd * 0.95);
 
@@ -1739,5 +1747,269 @@ describe("BeamNG material-aware crash, part-detach, debris & continuous damage a
     expect(audio.floorScrapeLo.frequency.value).toBeLessThanOrEqual(nyq);
     expect(audio.floorScrapeHi.frequency.value).toBeLessThanOrEqual(nyq);
     expect(audio.tires[0].lockTear.cutoff.value).toBeLessThanOrEqual(nyq);
+  });
+
+  it("synthesizes phase-coherent stick-slip tires (low hiss, axle split, breakaway pitch sag, lockup carcass hop), marbles, and dComp suspension conduction across 32–96 kHz", () => {
+    const SR = 48000;
+    const spectralMetrics = (buf, sr = SR) => {
+      const M = 1024;
+      const skip = Math.round(sr * 0.15);
+      const wins = 6;
+      const stride = Math.max(1, Math.floor((buf.length - skip - M) / wins));
+      const mag2 = new Float64Array(M / 2);
+      for (let w = 0; w < wins; w++) {
+        const s0 = skip + w * stride;
+        for (let k = 1; k < M / 2; k++) {
+          const ang = (2 * Math.PI * k) / M;
+          let re = 0, im = 0;
+          for (let n = 0; n < M; n++) {
+            const win = 0.5 - 0.5 * Math.cos((2 * Math.PI * n) / (M - 1));
+            const x = buf[s0 + n] * win;
+            re += x * Math.cos(ang * n);
+            im -= x * Math.sin(ang * n);
+          }
+          mag2[k] += (re * re + im * im) / wins;
+        }
+      }
+      let logSum = 0, linSum = 0, cnt = 0, peakBin = 1, peakP = 0, lowE = 0, totE = 0;
+      for (let k = 1; k < M / 2; k++) {
+        const p = mag2[k];
+        const f = (k * sr) / M;
+        totE += p;
+        if (f < 160) lowE += p;
+        if (f >= 400 && f <= 2600 && p > peakP) { peakP = p; peakBin = k; }
+        if (f >= 400 && f <= 3500) {
+          logSum += Math.log(p + 1e-18);
+          linSum += p;
+          cnt++;
+        }
+      }
+      return {
+        sfm: (linSum / cnt) > 1e-18 ? Math.exp(logSum / cnt) / (linSum / cnt) : 1,
+        peakHz: (peakBin * sr) / M,
+        lowRatio: totE > 1e-18 ? lowE / totE : 0,
+      };
+    };
+
+    const run = (over, sec = 0.75, sr = SR) => {
+      const n = Math.round(sr * sec);
+      const tL = new Float32Array(n), tR = new Float32Array(n), rL = new Float32Array(n), rR = new Float32Array(n);
+      new TiresRoadSynth(sr).render(tL, tR, rL, rR, tiresRoadParams(over));
+      return { tL, tR, rL, rR };
+    };
+
+    // 1. Straight-line cockpit asphalt stays warm & cavity-driven (low >2 kHz hiss ratio, zero waterfall static!)
+    const straight = run({ speed: [50], cockpit: [1], camWind: [0.78] });
+    expect(hfRatio(straight.rL, SR, 2000)).toBeLessThan(0.06);
+
+    // 2. Limit-grip raspy vulcanized stick-slip: authentic non-siren texture (0.22 <= SFM <= 0.48), front higher than rear, breakaway pitch sag!
+    const frontPeak = run({ speed: [35], slipFL: [1.02], slipFR: [1.02], cockpit: [1] });
+    const rearPeak = run({ speed: [35], slipRL: [1.02], slipRR: [1.02], cockpit: [1] });
+    const frontSlide = run({ speed: [35], slipFL: [1.45], slipFR: [1.45], cockpit: [1] });
+    const fmPeak = spectralMetrics(frontPeak.tL);
+    const rmPeak = spectralMetrics(rearPeak.tL);
+    const fmSlide = spectralMetrics(frontSlide.tL);
+    expect(fmPeak.sfm).toBeGreaterThanOrEqual(0.22);
+    expect(fmPeak.sfm).toBeLessThanOrEqual(0.48);
+    expect(rmPeak.sfm).toBeGreaterThanOrEqual(0.22);
+    expect(rmPeak.sfm).toBeLessThanOrEqual(0.48);
+    expect(fmPeak.peakHz).toBeGreaterThan(rmPeak.peakHz * 1.25);
+    expect(fmSlide.peakHz).toBeLessThan(fmPeak.peakHz);
+
+    // 3. Full lockup includes genuine hollow carcass flat-spot hop energy (< 160 Hz) alongside shear shriek
+    const lock = run({ speed: [34], slipFL: [2.2], slipFR: [2.2], lockFL: [1], lockFR: [1], cockpit: [1] });
+    const lockM = spectralMetrics(lock.tL);
+    expect(lockM.lowRatio).toBeGreaterThan(0.03);
+    expect(stats(lock.tL, lock.tR).peak).toBeLessThan(0.95);
+
+    // 4. Off-line rubber marble pings add crisp >1.8 kHz carbon-floor clicks when marble > 0.15 & speed > 18
+    const clean38 = run({ speed: [38], cockpit: [1], marble: [0] }, 0.85);
+    const marble38 = run({ speed: [38], cockpit: [1], marble: [0.9] }, 0.85);
+    const marbleSlow = run({ speed: [12], cockpit: [1], marble: [0.9] }, 0.5);
+    const cleanSlow = run({ speed: [12], cockpit: [1], marble: [0] }, 0.5);
+    expect(hfRatio(marble38.rL, SR, 1800)).toBeGreaterThan(hfRatio(clean38.rL, SR, 1800) * 1.8);
+    expect(Math.abs(hfRatio(marbleSlow.rL, SR, 1800) - hfRatio(cleanSlow.rL, SR, 1800))).toBeLessThan(0.02);
+
+    // 5. Real dCompFL..RR suspension impulse conduction: L/R stereo localization + SR invariance + NaN safety
+    const dCompRms = [];
+    for (const rate of [32000, 44100, 48000, 96000]) {
+      const n = Math.round(rate * 0.45);
+      const pulse = new Float32Array(n);
+      const pStart = Math.round(rate * 0.05), pLen = Math.round(rate * 0.025);
+      for (let i = 0; i < pLen; i++) pulse[pStart + i] = 3.2 * Math.sin((Math.PI * i) / pLen);
+      const tL = new Float32Array(n), tR = new Float32Array(n), rL = new Float32Array(n), rR = new Float32Array(n);
+      new TiresRoadSynth(rate).render(tL, tR, rL, rR, tiresRoadParams({ speed: [0], dCompFL: pulse, cockpit: [1] }));
+      const st = stats(rL, rR);
+      expect(st.bad).toBe(0);
+      expect(st.peak).toBeLessThan(0.95);
+      expect(st.rmsL).toBeGreaterThan(st.rmsR * 1.8);
+      expect(st.rmsL).toBeGreaterThan(0.015);
+      dCompRms.push(st.rmsL);
+    }
+    expect(Math.max(...dCompRms) / Math.min(...dCompRms)).toBeLessThan(1.18);
+
+    // NaN/Infinity on dComp & marble stays 100% finite
+    const badBuf = run({ speed: [30], dCompFL: [NaN], dCompFR: [Infinity], dCompRL: [-Infinity], dCompRR: [NaN], marble: [Infinity] }, 0.15);
+    expect(stats(badBuf.rL, badBuf.rR).bad).toBe(0);
+
+    // 6. BrakeSynth initial apply produces crisp 3–12 ms dry metallic-carbon pad contact clack
+    const brkN = Math.round(SR * 0.35);
+    const bL = new Float32Array(brkN), bR = new Float32Array(brkN);
+    new BrakeSynth(SR).render(bL, bR, brakeParams({ brake: [0.85], speed: [38], preLockL: [0], preLockR: [0], cockpit: [0] }));
+    const clackSlice = bL.subarray(0, Math.round(SR * 0.015));
+    const tailSlice = bL.subarray(Math.round(SR * 0.14), Math.round(SR * 0.32));
+    const clackSt = stats(clackSlice, clackSlice), tailSt = stats(tailSlice, tailSlice);
+    const clackHfRms = Math.sqrt(hfRatio(clackSlice, SR, 1800)) * clackSt.rms;
+    const tailHfRms = Math.sqrt(hfRatio(tailSlice, SR, 1800)) * tailSt.rms;
+    expect(clackHfRms).toBeGreaterThan(tailHfRms * 1.35);
+    expect(clackSt.peak).toBeGreaterThan(tailSt.rms * 2.5);
+    expect(stats(bL, bR).maxJump).toBeLessThan(0.65);
+  });
+
+  it("wires dCompFL..RR and marble to ar01-tires-road, plays pressurized tire blowouts, upgrades impact fracture/rim/rattle layers, and gates engine-fire crackle at engDmg > 0.70", async () => {
+    const { StrictContext, log } = makeStrictContext(48000, true);
+    class StrictWorkletNode {
+      constructor(_, name) {
+        this.name = name;
+        this.parameters = new Map();
+        const names = name === "ar01-four"
+          ? ["rpm", "load"]
+          : name === "ar01-brakes"
+            ? ["brake", "speed", "rollL", "rollR", "loadL", "loadR", "heatL", "heatR",
+               "preLockL", "preLockR", "wetness", "surface", "cockpit", "doppler"]
+            : ["speed", "slipFL", "slipFR", "slipRL", "slipRR", "loadFL", "loadFR", "loadRL", "loadRR",
+               "lockFL", "lockFR", "lockRL", "lockRR", "preLockFL", "preLockFR", "tempF", "tempR",
+               "kerbL", "kerbR", "bumpL", "bumpR", "offTrack", "wetness", "brake", "cockpit", "camWind",
+               "yaw", "doppler", "dCompFL", "dCompFR", "dCompRL", "dCompRR", "marble"];
+        for (const k of names) this.parameters.set(k, new StrictParam(-10, 15000, 0));
+      }
+      connect(dest) { return dest; }
+      disconnect() {}
+    }
+    vi.stubGlobal("AudioWorkletNode", StrictWorkletNode);
+    vi.stubGlobal("AudioContext", class extends StrictContext {
+      audioWorklet = { addModule: vi.fn(async () => {}) };
+    });
+
+    const audio = new EngineAudio();
+    const dCompRef = audio._cornerDComps;
+    audio.start();
+    await audio.ready;
+
+    // 1. Suspension compression velocity dCompFL..RR (clamped [-5, 5]) & marble wiring
+    const wState = {
+      tick: 100, speed: 42, quat: [0, 0, 0, 1], latOffset: 0.85,
+      wheels: [-0.84, 0.84, -0.84, 0.84].map(x => ({ pos: [x, 0, 0], compression: 0.05, slipAngle: 0, slipRatio: 0 })),
+    };
+    const wSim = { rpm: () => 6000, gear: () => 4, tireTemp: () => 85 };
+    audio.update(wState, 0.8, wSim, 16, false, false, 0, "cockpit");
+    wState.tick = 104;
+    wState.wheels[1].compression = 0.09; // driver FL sharp compression -> +2.5 m/s
+    wState.wheels[0].compression = 0.02; // driver FR sharp rebound -> -1.875 m/s
+    audio.update(wState, 0.8, wSim, 16, false, false, 0, "cockpit");
+    const tp = audio.tiresRoadWorklet.parameters;
+    expect(tp.get("dCompFL").value).toBeCloseTo(2.5, 2);
+    expect(tp.get("dCompFR").value).toBeCloseTo(-1.875, 2);
+    expect(tp.get("marble").value).toBeGreaterThan(0.5);
+    expect(audio._cornerDComps).toBe(dCompRef);
+
+    // Extreme compression spike clamps strictly within [-5, 5]
+    wState.tick = 108;
+    wState.wheels[1].compression = 0.45;
+    audio.update(wState, 0.8, wSim, 16, false, false, 0, "cockpit");
+    expect(tp.get("dCompFL").value).toBe(5);
+
+    // 2. Upgraded impact(): carbon fracture (<2 ms atk), windscreen crack, wheel-rim clang (420/785/1310/2190 Hz),
+    //    and 3–5 staggered settling rattles across 0.18–0.92 s with ZERO extra panners/shapers!
+    const snap = () => ({ oscs: log.oscs.length, sources: log.sources.length, filters: log.filters.length, panners: log.panners.length, shapers: log.shapers.length });
+    const bImp = snap();
+    audio.impact(0.90, CRASH_MATERIAL.CONCRETE, 45, -0.4);
+    const impOscs = log.oscs.slice(bImp.oscs);
+    const impSrcs = log.sources.slice(bImp.sources);
+    const impFilts = log.filters.slice(bImp.filters);
+    const t0 = impOscs[0].startedAt;
+    expect(log.panners.length - bImp.panners).toBe(1);
+    expect(log.shapers.length - bImp.shapers).toBe(0);
+    // Wheel-rim clang modes staggered at t0 + 0.005 s (420, 785, 1310, 2190 Hz ±3% detune)
+    const rimOscs = impOscs.filter(o => Math.abs((o.startedAt - t0) - 0.005) < 0.001);
+    expect(rimOscs).toHaveLength(4);
+    expect(rimOscs[0].frequency.events[0].v).toBeGreaterThan(395);
+    expect(rimOscs[0].frequency.events[0].v).toBeLessThan(445);
+    expect(rimOscs[3].frequency.events[0].v).toBeGreaterThan(2050);
+    expect(rimOscs[3].frequency.events[0].v).toBeLessThan(2320);
+    // Polycarbonate windscreen crack snap (> 3.4 kHz high-Q burst)
+    expect(impFilts.some(f => f.frequency.value > 3400 && f.Q.value >= 4.5)).toBe(true);
+    // 3–5 staggered settling rattles scheduled across 0.18–0.95 s
+    const rattles = impSrcs.filter(s => (s.startedAt - t0) >= 0.175 && (s.startedAt - t0) <= 0.96);
+    expect(rattles.length).toBeGreaterThanOrEqual(3);
+    expect(rattles.length).toBeLessThanOrEqual(5);
+
+    // 3. playTireBlowout(pan, intensity): deep 55–180 Hz rupture BANG + organic 0.95–1.35 s continuous pneumatic vent
+    //    (ZERO periodic AM flutter LFOs!) + 6–9 discrete decelerating rubber-carcass wheel-arch slaps (115–380 Hz) + cleanup
+    audio.ctx.currentTime += 1.0;
+    const bBlow = snap();
+    audio.playTireBlowout(-1.6, 1.0);
+    const blOscs = log.oscs.slice(bBlow.oscs);
+    const blSrcs = log.sources.slice(bBlow.sources);
+    const blFilts = log.filters.slice(bBlow.filters);
+    const blPans = log.panners.slice(bBlow.panners);
+    const blShapers = log.shapers.slice(bBlow.shapers);
+    expect(blPans).toHaveLength(1);
+    expect(blShapers).toHaveLength(0);
+    expect(blPans[0].pan.value).toBeCloseTo(-0.85, 5);
+    expect(blOscs).toHaveLength(1); // rupture thump ONLY — zero periodic AM chopping LFOs!
+    expect(blOscs[0].frequency.events[0].v).toBeGreaterThan(95);
+    expect(blOscs[0].frequency.events[1].v).toBeLessThan(60);
+    // Organic decaying swept pneumatic air-escape vent (0.95–1.35 s, sweeping 7.2 -> 1.9 kHz)
+    const hissSrc = blSrcs.find(s => ((s.stoppedAt - s.startedAt) - 0.004) >= 0.95 && ((s.stoppedAt - s.startedAt) - 0.004) <= 1.35);
+    expect(hissSrc).toBeDefined();
+    expect(blFilts.some(f => f.frequency.events.length >= 2 && f.frequency.events[0].v >= 6400 && f.frequency.events[1].v <= 2200)).toBe(true);
+    // 6–9 discrete decelerating low-mid wheel-arch rubber slaps staggered across t+0.11..1.35 s (18–32 ms each)
+    const blT0 = blOscs[0].startedAt;
+    const flapBodies = blSrcs.filter(s => {
+      const dt = s.startedAt - blT0;
+      const dur = (s.stoppedAt - s.startedAt) - 0.004;
+      return dt >= 0.105 && dt <= 1.36 && dur >= 0.017 && dur <= 0.034;
+    });
+    expect(flapBodies.length).toBeGreaterThanOrEqual(12); // >= 6 discrete pairs (pinkBuf body + crackleBuf slap)
+    expect(flapBodies.length).toBeLessThanOrEqual(18);
+    // Node cleanup via onended disconnects panner cleanly
+    expect(blPans[0].disconnected).toBe(false);
+    for (const o of blOscs) o.onended?.();
+    for (const s of blSrcs) s.onended?.();
+    expect(blPans[0].disconnected).toBe(true);
+
+    // Guarded when intensity <= 0, NaN, or muted
+    audio.ctx.currentTime += 0.5;
+    const bGuard = snap();
+    audio.playTireBlowout(0, 0);
+    audio.playTireBlowout(0, -1);
+    audio.toggleMute();
+    audio.playTireBlowout(0.5, 1.0);
+    expect(log.panners.length).toBe(bGuard.panners);
+    audio.toggleMute();
+    audio.ctx.currentTime += 0.5;
+    expect(() => audio.playTireBlowout(NaN, Infinity)).not.toThrow();
+
+    // 4. Engine-bay fire: bold lapping turbulent flame roar (85/195/380 Hz) + punching crackles gated on engDmg > 0.70
+    const fireSpy = vi.spyOn(audio.fireGain, "setTargetAtTime");
+    audio.setDamageState(0, 0, 0.70, 20, true);
+    expect(audio.fireGain.value).toBe(0);
+    expect(fireSpy).not.toHaveBeenCalled();
+
+    const srcBeforeFire = log.sources.length;
+    audio.setDamageState(0, 0, 0.92, 20, true);
+    expect(audio.fireGain.value).toBeGreaterThan(0.15);
+    expect(audio.fireGain.value).toBeLessThanOrEqual(0.40);
+    expect(audio.fireRoarFilter.frequency.value).toBeGreaterThanOrEqual(85);
+    expect(audio.fireRoarFilter.frequency.value).toBeLessThanOrEqual(280);
+    expect(log.sources.length).toBeGreaterThan(srcBeforeFire);
+
+    audio.resetMotion();
+    expect(audio.fireGain.value).toBe(0);
+    expect(audio._marbleLevel).toBe(0);
+    expect(audio._cornerDComps[0]).toBe(0);
+    expect(audio._blowoutAfter).toBe(0);
+    expect(audio._fireCrackleAfter).toBe(0);
   });
 });

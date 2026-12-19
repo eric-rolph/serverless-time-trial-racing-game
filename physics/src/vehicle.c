@@ -573,6 +573,32 @@ static float sClampMag( float x, float m )
 #define SIM_GRASS_DRAG_COEF 30.0f // N per (m/s) of in-plane patch velocity
 								  // (~600 N per wheel at 20 m/s, linear in speed)
 
+// Matches road.c sTurfUndulation so off-corridor v2 mesh raycasts (circuit
+// aprons/runoff) carry the same C1 ±21.5 mm turf/gravel undulations & normal
+// perturbation as the analytic off-corridor grass surface. Never called on v1.
+static void sTurfUndulation( float x, float z, float* out_h, float* out_dx, float* out_dz )
+{
+	static const float kx[4] = { 2.267249f, -1.009653f, 0.543112f, -0.808803f };
+	static const float kz[4] = { 1.308997f, 2.165209f, -0.747530f, -0.294380f };
+	static const float amp[4] = { 0.0055f, 0.0045f, 0.0065f, 0.0050f };
+	static const float ph[4] = { 0.37f, 1.91f, 4.13f, 2.67f };
+
+	float h = 0.0f;
+	float dx = 0.0f;
+	float dz = 0.0f;
+	for ( int m = 0; m < 4; ++m )
+	{
+		b3CosSin cs = b3ComputeCosSin( kx[m] * x + kz[m] * z + ph[m] );
+		h += amp[m] * cs.sine;
+		float d = amp[m] * cs.cosine;
+		dx += d * kx[m];
+		dz += d * kz[m];
+	}
+	*out_h = h;
+	*out_dx = dx;
+	*out_dz = dz;
+}
+
 // Off-corridor terrain raycast (docs/TERRAIN.md §2, v2 tracks only): one
 // straight-down world-space ray per off-corridor wheel per TICK against the
 // landscape mesh (SIM_CAT_MESH — prop boxes excluded, you cannot drive on a
@@ -1987,6 +2013,7 @@ typedef struct WheelTick
 	b3Vec3 origin; // hardpoint, world
 	int contact;
 	int grass;
+	float shoulder_grass; // [0..1] v2-only off-asphalt grass shoulder factor (0 on v1/asphalt/kerb)
 	float surface_scale;
 	float hit_dist;
 	float hit_dist_dot;
@@ -2118,6 +2145,7 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 		// body still collides with the mesh, only the WHEELS go analytic. ---
 		int have_contact = 0;
 		int grass = 0; // contact is the off-corridor grass plane (§6)
+		float shoulder_grass = 0.0f;
 		float hit_dist = 0.0f;
 		b3Vec3 contact_point = origin;
 		b3Vec3 contact_normal = up;
@@ -2173,9 +2201,24 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 					b3RayResult tray = b3World_CastRayClosest( world, ray_origin, ray_translation, meshRayFilter );
 					if ( tray.hit )
 					{
-						surf_point = tray.point;
-						surf_normal = tray.normal; // unit, up-facing (the mesh
-												   // raycast is back-face culled)
+						float h_turf, dtx, dtz;
+						sTurfUndulation( tray.point.x, tray.point.z, &h_turf, &dtx, &dtz );
+						surf_point = b3MulAdd( tray.point, h_turf, tray.normal );
+						surf_normal =
+							b3Normalize( ( b3Vec3 ){ tray.normal.x - dtx, tray.normal.y, tray.normal.z - dtz } );
+					}
+				}
+				else if ( road->grass_fallback )
+				{
+					// Beyond the 1.1 m kerb band onto the grass verge shoulder:
+					// progressive mild turf drag & natural traction fade (inert on v1,
+					// on asphalt, and across the entire FIA kerb width).
+					float turf_start = rq.half_width + ROAD_KERB_WIDTH + 0.25f;
+					float al = b3AbsFloat( rq.lateral );
+					if ( al > turf_start )
+					{
+						shoulder_grass = b3ClampFloat( ( al - turf_start ) / 1.65f, 0.0f, 1.0f );
+						c->surface_scale *= ( 1.0f - 0.22f * shoulder_grass );
 					}
 				}
 
@@ -2316,6 +2359,7 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 
 		c->contact = 1;
 		c->grass = grass;
+		c->shoulder_grass = shoulder_grass;
 		c->hit_dist = hit_dist;
 		c->hit_dist_dot = hit_dist_dot;
 		c->contact_point = contact_point;
@@ -2587,12 +2631,20 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 		b3Body_ApplyTorque( chassis, b3MulSV( c->aligning_sum * inv_n, c->normal ), true );
 
 		// Grass rolling drag (§6): linear in the in-plane patch velocity,
-		// ~600 N per wheel at 20 m/s — grass is drivable but slow. This
-		// branch is untaken on the corridor (completely inert on asphalt).
+		// ~600 N per wheel at 20 m/s — grass is drivable but slow. On v2 tracks,
+		// wheels well past the kerb on the grass shoulder also pick up gentle
+		// progressive turf drag. Both branches are untaken on asphalt/kerb & v1.
 		if ( c->grass )
 		{
 			b3Vec3 grass_drag = b3Add( b3MulSV( -SIM_GRASS_DRAG_COEF * c->v_long, c->wheel_fwd ),
 									   b3MulSV( -SIM_GRASS_DRAG_COEF * c->v_lat, c->wheel_side ) );
+			b3Body_ApplyForce( chassis, grass_drag, c->contact_point, true );
+		}
+		else if ( c->shoulder_grass > 0.0f )
+		{
+			float sh_drag = 0.35f * SIM_GRASS_DRAG_COEF * c->shoulder_grass;
+			b3Vec3 grass_drag = b3Add( b3MulSV( -sh_drag * c->v_long, c->wheel_fwd ),
+									   b3MulSV( -sh_drag * c->v_lat, c->wheel_side ) );
 			b3Body_ApplyForce( chassis, grass_drag, c->contact_point, true );
 		}
 

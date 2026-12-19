@@ -672,7 +672,7 @@ export class Crumple {
     const rawSev = Math.max(0, Math.min(2.0, (approachSpeed - 1.5) / 16.0)) * matStiff;
     if (rawSev <= 1e-4) return;
 
-    const radius = Math.max(0.55, Math.min(1.15, (0.55 + Math.min(rawSev, 1.5) * 0.40) * matRad));
+    const radius = Math.max(0.65, Math.min(1.20, (0.65 + Math.min(rawSev, 1.5) * 0.40) * matRad));
     const invRadius = 1 / radius;
     let touched = false;
 
@@ -689,8 +689,9 @@ export class Crumple {
       const falloff = u * u * (3 - 2 * u);
       const eff = falloff * nd.invMass;
 
-      // Latch permanent barrier-contact paint/carbon scrape strain (even on rigid survival cell!)
-      const scrapeStrain = Math.min(1.0, rawSev * falloff * 0.62);
+      // Latch permanent barrier-contact paint/carbon scrape strain (visible even on moderate 20-30% impacts!)
+      const scrapeFloor = Math.min(1.0, rawSev * 2.4) * 0.16;
+      const scrapeStrain = Math.min(1.0, (scrapeFloor + rawSev * 0.88) * falloff);
       if (scrapeStrain > nd.strain) nd.strain = scrapeStrain;
 
       // Immediate localized penetration + inward dynamic velocity impulse
@@ -774,6 +775,8 @@ export class Crumple {
       nd.vel.x += _d.x * vKick;
       nd.vel.y += _d.y * vKick;
       nd.vel.z += _d.z * vKick;
+      const broadStrain = Math.min(1.0, sev * w * 0.58);
+      if (broadStrain > nd.strain) nd.strain = broadStrain;
       this._clampNode(nd, cap);
     }
 

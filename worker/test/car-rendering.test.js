@@ -169,12 +169,27 @@ describe("AR-01 rendering batches", () => {
       fragmentShader: ShaderLib.standard.fragmentShader,
     };
     discMesh.material.onBeforeCompile(discShader);
+    expect(discShader.fragmentShader).toContain("clamp((uBrakeHeat - 0.38) / 0.62, 0.0, 1.0)");
+    expect(discShader.fragmentShader).toContain("padTrack");
+    expect(discShader.fragmentShader).toContain("holeMask");
     expect(discShader.fragmentShader).toContain("tHot");
     expect(discShader.fragmentShader).not.toContain("tWhite");
     wheel.userData.setBrakeGlow(0.09);
     expect(discMesh.material.emissiveIntensity).toBe(0);
+    wheel.userData.setBrakeGlow(0.38);
+    expect(discMesh.material.emissiveIntensity).toBe(0);
     wheel.userData.setBrakeGlow(1.0);
-    expect(discMesh.material.emissiveIntensity).toBeCloseTo(6.5, 4);
+    expect(discMesh.material.emissiveIntensity).toBeCloseTo(4.5, 4);
+
+    const alloyMesh = named(wheel, "machined flanges");
+    const alloyShader = {
+      uniforms: {},
+      vertexShader: ShaderLib.standard.vertexShader,
+      fragmentShader: ShaderLib.standard.fragmentShader,
+    };
+    alloyMesh.material.onBeforeCompile(alloyShader);
+    expect(alloyShader.fragmentShader).toContain("clamp((uBrakeHeat - 0.44) / 0.56, 0.0, 1.0)");
+    expect(alloyShader.fragmentShader).toContain("* 0.55 * alMask");
 
     // Zero-light additive rear wheel-well glow washes (avoids mid-drive PointLight shader recompiles!)
     const rrGlow = named(car, "RR brake glow");
@@ -187,6 +202,8 @@ describe("AR-01 rendering batches", () => {
     expect(car.children.some(c => c.isPointLight || c.isSpotLight)).toBe(false);
 
     car.userData.setCaliperGlow(2, 0.15);
+    expect(rrGlow.material.opacity).toBe(0);
+    car.userData.setCaliperGlow(2, 0.43);
     expect(rrGlow.material.opacity).toBe(0);
     car.userData.setCaliperGlow(2, 0.9);
     const dayOpacity = rrGlow.material.opacity;
@@ -397,7 +414,7 @@ describe("AR-01 rendering batches", () => {
     expect(uRearBounce.value).toBeGreaterThan(0.05);
     expect(uRearBounce.value).toBeLessThanOrEqual(0.11);
 
-    // Subtle satin carbon-titanium dorsal glove knuckle-guard pads mounted on steering rim & articulated shift fingers
+    // Conformal molded matte-carbon 3K dorsal glove guard pads mounted on steering rim (ZERO detached knuckle spheres!)
     const rim = named(car, "rim");
     const knuckleMeshes = [];
     rim.traverse((obj) => {
@@ -405,11 +422,18 @@ describe("AR-01 rendering batches", () => {
         knuckleMeshes.push(obj);
       }
     });
-    expect(knuckleMeshes.length).toBeGreaterThanOrEqual(3);
+    expect(knuckleMeshes.length).toBeGreaterThanOrEqual(1);
     for (const m of knuckleMeshes) {
-      expect(m.material.color.getHex()).toBe(0x4a525e);
-      expect(m.material.metalness).toBeCloseTo(0.34, 2);
-      expect(m.material.roughness).toBeCloseTo(0.44, 2);
+      expect(m.material.color.getHex()).toBe(0x343a44);
+      expect(m.material.metalness).toBeCloseTo(0.14, 2);
+      expect(m.material.roughness).toBeCloseTo(0.48, 2);
+      expect(m.material.customProgramCacheKey?.()).toContain("cockpit");
+    }
+    // Articulated index shift fingers carry clean sculpted Nomex glove meshes only (ZERO detached knuckle balls!)
+    for (const side of ["left", "right"]) {
+      const sf = named(car, side + " shift finger");
+      expect(sf).toBeTruthy();
+      expect(sf.children.length).toBe(1);
     }
   });
 
@@ -535,6 +559,97 @@ describe("AR-01 rendering batches", () => {
       }
       expect(brightAluPx).toBeGreaterThan(512 * 512 * 0.35);
       expect(darkChannelPx).toBeGreaterThan(512 * 512 * 0.20);
+
+      // Stealth matte charcoal Alcantara (#161920 -> #1e222b tonal flutes) with ONLY one single thin crimson seam (ZERO plaid/tartan grid!)
+      const alcMesh = named(car, "cockpit alcantara");
+      const alcImg = alcMesh.material.map.image._imageData;
+      expect(alcImg?.data?.length).toBe(256 * 256 * 4);
+      let seamRedPx = 0;
+      let strayRedPx = 0;
+      for (let y = 0; y < 256; y++) {
+        for (let x = 0; x < 256; x++) {
+          const i = (y * 256 + x) * 4;
+          const r = alcImg.data[i], g = alcImg.data[i + 1], b = alcImg.data[i + 2];
+          if (r > g + 40) {
+            if (x === 127 || x === 128) seamRedPx++;
+            else strayRedPx++;
+          } else {
+            expect(r).toBeLessThanOrEqual(36);
+            expect(b).toBeLessThanOrEqual(50);
+          }
+        }
+      }
+      expect(seamRedPx).toBeGreaterThan(150);
+      expect(seamRedPx).toBeLessThan(300);
+      expect(strayRedPx).toBe(0);
+
+      // Deep recessed object-space louvered/honeycomb sidepod radiator (zero bright tan golden-hour glare!)
+      const intakeRadMeshes = [];
+      car.traverse((obj) => {
+        if (obj.isMesh && obj !== intRad && obj.material?.customProgramCacheKey?.() === "apex_radiator_louver_2026") {
+          intakeRadMeshes.push(obj);
+        }
+      });
+      expect(intakeRadMeshes.length).toBeGreaterThan(0);
+      for (const rm of intakeRadMeshes) {
+        expect(rm.material.color.getHex()).toBe(0x161920);
+        expect(rm.material.roughness).toBeCloseTo(0.88, 3);
+        expect(rm.material.metalness).toBeCloseTo(0.14, 3);
+        expect(rm.material.envMapIntensity).toBeCloseTo(0.10, 3);
+        expect(rm.material.normalMap).toBeTruthy();
+        expect(rm.material.roughnessMap).toBeTruthy();
+        const radSh = { uniforms: {}, vertexShader: ShaderLib.standard.vertexShader, fragmentShader: ShaderLib.standard.fragmentShader };
+        rm.material.onBeforeCompile(radSh);
+        expect(radSh.fragmentShader).toContain("vec3(0.014, 0.017, 0.022)");
+        expect(radSh.fragmentShader).toContain("mix(0.06, 0.18, radFinMask)");
+      }
+
+      // Brushed-aluminum procedural canvas map + roughnessMap + normalMap on CNC billet pedals
+      for (const pedalName of ["brake pedal billet", "throttle pedal billet"]) {
+        const pm = named(car, pedalName);
+        expect(pm.material.map).toBeTruthy();
+        expect(pm.material.map.colorSpace).toBe("srgb");
+        expect(pm.material.roughnessMap).toBeTruthy();
+        expect(pm.material.normalMap).toBeTruthy();
+      }
+
+      // Bead-blasted anti-glare console faceplates (zero orange mirror wash!) + zero emissive rectangular border
+      for (const cm of [leftConsole, rightConsole]) {
+        expect(cm.material.metalness).toBeCloseTo(0.18, 3);
+        expect(cm.material.roughness).toBeCloseTo(0.78, 3);
+        expect(cm.material.envMapIntensity).toBeCloseTo(0.18, 3);
+        expect(cm.material.normalMap).toBeTruthy();
+        expect(cm.material.roughnessMap).toBeTruthy();
+      }
+
+      // Cockpit-only night OLED/dash bounce fill activates strictly when inCockpit && headLevel > 0.2 (zero material.needsUpdate!)
+      const alcVerBefore = alcMesh.material.version;
+      car.userData.setHeadlights(0);
+      car.userData.setCockpitView(true);
+      expect(alcMesh.material.emissiveIntensity).toBe(0);
+      car.userData.setHeadlights(1.0);
+      expect(alcMesh.material.emissiveIntensity).toBeGreaterThan(0.02);
+      expect(alcMesh.material.emissiveIntensity).toBeLessThan(0.06);
+      car.userData.setCockpitView(false);
+      expect(alcMesh.material.emissiveIntensity).toBe(0);
+      car.userData.setHeadlights(0);
+      expect(alcMesh.material.version).toBe(alcVerBefore);
+
+      // Caliper & brake-well thermal shaders gate onset cleanly at uBrakeHeat > 0.44 with restrained <= 0.65 bounce
+      const calFR = named(car, "caliper FR");
+      const ductFR = named(car, "brake duct FR");
+      expect(calFR.material.emissiveIntensity).toBe(0);
+      const calSh = { uniforms: {}, vertexShader: ShaderLib.physical.vertexShader, fragmentShader: ShaderLib.physical.fragmentShader };
+      calFR.material.onBeforeCompile(calSh);
+      expect(calSh.fragmentShader).toContain("clamp((uBrakeHeat - 0.44) / 0.56, 0.0, 1.0)");
+      expect(calSh.fragmentShader).toContain("* 0.65 * calMask");
+      expect(calSh.fragmentShader).not.toContain("* 2.2 *");
+
+      const ductSh = { uniforms: {}, vertexShader: ShaderLib.physical.vertexShader, fragmentShader: ShaderLib.physical.fragmentShader };
+      ductFR.material.onBeforeCompile(ductSh);
+      expect(ductSh.fragmentShader).toContain("clamp((uBrakeHeat - 0.44) / 0.56, 0.0, 1.0)");
+      expect(ductSh.fragmentShader).toContain("* 0.65 * wwMask");
+      expect(ductSh.fragmentShader).not.toContain("* 2.6 *");
     } finally {
       vi.unstubAllGlobals();
     }
@@ -599,41 +714,142 @@ describe("AR-01 rendering batches", () => {
       }
     }
 
-    // Dedicated dark autoclave fine-pitch 3K cockpitCarbonTrimMat (distinct from bright exterior haloCarbonMat!)
+    // Dedicated stealth dark autoclave physical 2 mm 3K cockpitCarbonTrimMat & matte anti-glare Halo + deep-AO tub
     const trimMesh = named(car, "cockpit carbon trim");
     const haloPost = named(car, "halo post");
+    const tubMesh = named(car, "cockpit carbon tub");
+    const alcantaraMesh = named(car, "cockpit alcantara");
+    const braidMesh = named(car, "cockpit braided lines");
     expect(trimMesh.material.isMeshPhysicalMaterial).toBe(true);
-    expect(trimMesh.material.color.getHex()).toBe(0x424a56);
-    expect(trimMesh.material.metalness).toBeCloseTo(0.20, 3);
-    expect(trimMesh.material.roughness).toBeCloseTo(0.48, 3);
-    expect(trimMesh.material.clearcoat).toBeCloseTo(0.60, 3);
-    expect(trimMesh.material.clearcoatRoughness).toBeCloseTo(0.14, 3);
-    expect(trimMesh.material.envMapIntensity).toBeCloseTo(0.88, 3);
+    expect(trimMesh.material.color.getHex()).toBe(0x303640);
+    expect(trimMesh.material.metalness).toBeCloseTo(0.12, 3);
+    expect(trimMesh.material.roughness).toBeCloseTo(0.52, 3);
+    expect(trimMesh.material.clearcoat).toBeCloseTo(0.22, 3);
+    expect(trimMesh.material.clearcoatRoughness).toBeCloseTo(0.26, 3);
+    expect(trimMesh.material.envMapIntensity).toBeCloseTo(0.26, 3);
+    expect(trimMesh.material.normalScale.x).toBeCloseTo(0.34, 3);
     expect(trimMesh.material.customProgramCacheKey?.()).toContain("cockpit");
-    if (haloPost) expect(trimMesh.material).not.toBe(haloPost.material);
+    expect(tubMesh.material.normalScale.x).toBeCloseTo(0.34, 3);
+    if (haloPost) {
+      expect(trimMesh.material).not.toBe(haloPost.material);
+      expect(haloPost.material.roughness).toBeCloseTo(0.42, 3);
+      expect(haloPost.material.metalness).toBeCloseTo(0.06, 3);
+      expect(haloPost.material.clearcoat).toBeCloseTo(0.08, 3);
+      expect(haloPost.material.envMapIntensity).toBeCloseTo(0.35, 3);
+      expect(haloPost.material.normalScale.x).toBeCloseTo(0.45, 3);
+      const haloShader = {
+        uniforms: {},
+        vertexShader: ShaderLib.physical.vertexShader,
+        fragmentShader: ShaderLib.physical.fragmentShader,
+      };
+      haloPost.material.onBeforeCompile(haloShader);
+      expect(haloShader.fragmentShader).toContain("22.0");
+      expect(haloShader.fragmentShader).toContain("smoothstep(0.55, 1.85, cFootprint)");
+      expect(haloShader.fragmentShader).toContain("cHaloUnder");
+    }
+    expect(tubMesh.material.envMapIntensity).toBeLessThanOrEqual(0.22);
+    expect(alcantaraMesh.material.roughness).toBeCloseTo(0.92, 3);
+    expect(alcantaraMesh.material.metalness).toBe(0);
+    expect(alcantaraMesh.material.envMapIntensity).toBeCloseTo(0.22, 3);
+    // Stealth dark stainless-gunmetal braided lines with footwell depth AO
+    expect(braidMesh.material.color.getHex()).toBe(0x565e6b);
+    expect(braidMesh.material.envMapIntensity).toBeCloseTo(0.30, 3);
+    expect(braidMesh.material.customProgramCacheKey?.()).toBe("apex_cockpit_braid_ao_2026");
+
     const cockpitCarbonShader = {
       uniforms: {},
       vertexShader: ShaderLib.physical.vertexShader,
       fragmentShader: ShaderLib.physical.fragmentShader,
     };
     trimMesh.material.onBeforeCompile(cockpitCarbonShader);
-    expect(cockpitCarbonShader.fragmentShader).toContain("52.0");
-    expect(cockpitCarbonShader.fragmentShader).toContain("vec3(0.018, 0.020, 0.025) + sampledDiffuseColor.rgb * 0.92");
+    expect(cockpitCarbonShader.fragmentShader).toContain("24.0");
+    expect(cockpitCarbonShader.fragmentShader).toContain("smoothstep(0.55, 1.85, cFootprint)");
+    expect(cockpitCarbonShader.fragmentShader).toContain("sampledDiffuseColor.rgb * 0.42");
+
+    const bulkheadShader = {
+      uniforms: {},
+      vertexShader: ShaderLib.standard.vertexShader,
+      fragmentShader: ShaderLib.standard.fragmentShader,
+    };
+    tubMesh.material.onBeforeCompile(bulkheadShader);
+    expect(bulkheadShader.fragmentShader).toContain("22.0");
+    expect(bulkheadShader.fragmentShader).toContain("sampledDiffuseColor.rgb * 0.40");
+
+    // P1-1: Console vertical carbon divider ribs stop cleanly below top header banner (ly <= +0.022 -> ZERO overlap!)
+    // P1-3: Heel-rest strips moved to dark rubber/carbon (zero bright silver zebra bars), slim carbon floor gussets,
+    //       and coiled umbilical parented to wheelRig so it hides cleanly when virtualWheel === false!
+    // P2-1: Nose pitot mast horizontal titanium Kiel cross-bar + twin micro-vanes at x = ±0.011, y = 0.417, z = 1.048.
+    const tiMesh = named(car, "cockpit titanium hardware");
+    const loomMesh = named(car, "cockpit wiring looms");
+    const umbilicalMesh = named(car, "wheel umbilical");
+    expect(umbilicalMesh?.isMesh).toBe(true);
+    expect(umbilicalMesh.parent).toBe(named(car, "virtual wheel"));
+    const tiPos = tiMesh.geometry.attributes.position;
+    let heelZebraTiVerts = 0;
+    let chunkyFloorCubeTiVerts = 0;
+    let pitotKielLeftVerts = 0;
+    let pitotKielRightVerts = 0;
+    for (let i = 0; i < tiPos.count; i++) {
+      const tx = tiPos.getX(i), ty = tiPos.getY(i), tz = tiPos.getZ(i);
+      if (Math.abs(tx) < 0.088 && ty > 0.200 && ty < 0.212 && tz > 0.516 && tz < 0.585) heelZebraTiVerts++;
+      if (Math.abs(tx) > 0.174 && Math.abs(tx) < 0.196 && ty > 0.204 && ty < 0.214 && ((tx > 0 && Math.abs(tz - 0.22) < 0.014) || Math.abs(tz - 0.39) < 0.014 || Math.abs(tz - 0.505) < 0.014)) {
+        chunkyFloorCubeTiVerts++;
+      }
+      if (ty > 0.413 && ty < 0.421 && tz > 1.043 && tz < 1.064) {
+        if (tx < -0.010) pitotKielLeftVerts++;
+        if (tx > 0.010) pitotKielRightVerts++;
+      }
+    }
+    expect(heelZebraTiVerts).toBe(0);
+    expect(chunkyFloorCubeTiVerts).toBe(0);
+    expect(pitotKielLeftVerts).toBeGreaterThan(8);
+    expect(pitotKielRightVerts).toBeGreaterThan(8);
+    const loomPos = loomMesh.geometry.attributes.position;
+    let heelRubberVerts = 0;
+    for (let i = 0; i < loomPos.count; i++) {
+      const lx = loomPos.getX(i), ly = loomPos.getY(i), lz = loomPos.getZ(i);
+      if (Math.abs(lx) < 0.100 && ly > 0.204 && ly < 0.211 && lz > 0.520 && lz < 0.590) heelRubberVerts++;
+    }
+    expect(heelRubberVerts).toBeGreaterThanOrEqual(96);
+    const trimPos = trimMesh.geometry.attributes.position;
+    for (const [orig, nDir, rDir] of [
+      [new Vector3(0.212, 0.332, 0.425), new Vector3(-0.90, 0.42, -0.10), new Vector3(-0.155, -0.02, 0.988)],
+      [new Vector3(-0.212, 0.332, 0.425), new Vector3(0.90, 0.42, -0.10), new Vector3(-0.155, 0.02, -0.988)],
+    ]) {
+      const zAx = nDir.clone().normalize();
+      const xAx = rDir.clone().addScaledVector(zAx, -rDir.dot(zAx)).normalize();
+      const yAx = new Vector3().crossVectors(zAx, xAx).normalize();
+      const delta = new Vector3();
+      let headerOverlapVerts = 0;
+      for (let i = 0; i < trimPos.count; i++) {
+        delta.set(trimPos.getX(i), trimPos.getY(i), trimPos.getZ(i)).sub(orig);
+        const lx = delta.dot(xAx), ly = delta.dot(yAx), lz = delta.dot(zAx);
+        if (Math.abs(lx) < 0.110 && ly > 0.024 && ly < 0.034 && lz > 0.001 && lz < 0.006) headerOverlapVerts++;
+      }
+      expect(headerOverlapVerts).toBe(0);
+    }
 
     // Inner dark carbon tub extends cleanly rearward past driver shoulders (z <= -0.235)
-    const tubMesh = named(car, "cockpit carbon tub");
     tubMesh.geometry.computeBoundingBox();
     expect(tubMesh.geometry.boundingBox.min.z).toBeLessThanOrEqual(-0.235);
 
-    // Grounded right coaming kill-switch with deep dark 3K carbon mounting plinth clear of aero screen
+    // Recessed FIA kill-switch seated flush in chamfered matte-carbon coaming pocket (zero protruding stalk!)
     const killSwitch = named(car, "kill switch");
     expect(killSwitch).toBeTruthy();
-    expect(killSwitch.position.x).toBeCloseTo(-0.304, 3);
-    expect(killSwitch.position.y).toBeCloseTo(0.404, 3);
-    expect(killSwitch.position.z).toBeCloseTo(0.435, 3);
+    expect(killSwitch.position.x).toBeCloseTo(-0.278, 3);
+    expect(killSwitch.position.y).toBeCloseTo(0.394, 3);
+    expect(killSwitch.position.z).toBeCloseTo(0.415, 3);
     expect(killSwitch.rotation.x).toBeCloseTo(0.06, 3);
-    expect(killSwitch.rotation.z).toBeCloseTo(-0.18, 3);
+    expect(killSwitch.rotation.z).toBeCloseTo(-0.32, 3);
     expect(killSwitch.children.some(c => c.isMesh && c.material === trimMesh.material)).toBe(true);
+
+    // Subdivided 36x10 polycarbonate aero screen with Fresnel opacity shader + bottom rubber trim seal
+    const aeroScreen = named(car, "aero screen");
+    const aeroTrim = named(car, "aero screen trim");
+    expect(aeroScreen?.isMesh).toBe(true);
+    expect(aeroTrim?.isMesh).toBe(true);
+    expect(aeroScreen.geometry.attributes.position.count).toBe(37 * 11);
+    expect(aeroScreen.material.customProgramCacheKey?.()).toBe("apex_aero_screen_fresnel_2026");
 
     // Complete seated driver (pelvis, thighs, knee pads) & grounded 6-point FIA camlock + upright harness pads
     const pelvis = named(car, "driver pelvis");
@@ -1172,11 +1388,18 @@ describe("AR-01 rendering batches", () => {
       expect(sh.fragmentShader).toContain("material.clearcoat *=");
 
       if (isPnt) {
+        expect(sh.fragmentShader).toContain("smoothstep(0.012, 0.45, vStrain)");
         expect(sh.fragmentShader).toContain("smoothstep(0.32, 0.43, dmgField)");
         expect(sh.fragmentShader).toContain("dmgPrimerRing");
         expect(sh.fragmentShader).toContain("dmgMetalScrape");
-        // On automotive paint, damage pass MUST execute strictly AFTER grazing flop & undercut AO!
+        // On automotive paint, aerospace panel seams + tightened top-deck Dzus rings inject cleanly, and damage pass runs AFTER undercut AO!
         if (sh.fragmentShader.includes("apexUndercutAO")) {
+          expect(sh.fragmentShader).toContain("apexPanelSeam");
+          expect(sh.fragmentShader).toContain("apexDzusRing");
+          expect(sh.fragmentShader).toContain("smoothstep(0.62, 0.85, apexObjN.y)");
+          expect(sh.fragmentShader).toContain("axPos - 0.115");
+          expect(sh.fragmentShader).toContain("smoothstep(0.0022, 0.0036, dDzus)");
+          expect(sh.fragmentShader).toContain("vec3(0.24, 0.27, 0.32)");
           expect(sh.fragmentShader.indexOf("dmgPrimerRing")).toBeGreaterThan(sh.fragmentShader.indexOf("apexUndercutAO"));
         }
       } else {
@@ -1481,6 +1704,40 @@ describe("AR-01 rendering batches", () => {
       expect(unoccludedCam, `${label} unoccluded exterior-camera vertices`).toBe(0);
     }
 
+    // Verify zero protruding Cockpit_Carbon_Rim forward horns & deeply recessed slanted radiator core on ar01_body.glb
+    let glbRimHorns = 0;
+    let glbRadMaxZ = -Infinity;
+    let hasObsUndercut = false;
+    let hasExhaustPatina = false;
+    for (const bm of glbCar.userData.bodyMeshes) {
+      const mats = Array.isArray(bm.material) ? bm.material : [bm.material];
+      const groups = bm.geometry.groups?.length
+        ? bm.geometry.groups
+        : [{ start: 0, count: bm.geometry.index ? bm.geometry.index.count : bm.geometry.attributes.position.count, materialIndex: 0 }];
+      const p = bm.geometry.attributes.position;
+      const gIdx = bm.geometry.index ? bm.geometry.index.array : null;
+      for (const grp of groups) {
+        const mt = mats[grp.materialIndex];
+        const key = mt?.customProgramCacheKey?.() || "";
+        if (key.includes("_obsidian")) {
+          const sh = { uniforms: {}, vertexShader: ShaderLib.physical.vertexShader, fragmentShader: ShaderLib.physical.fragmentShader };
+          mt.onBeforeCompile(sh);
+          if (sh.fragmentShader.includes("obsUndercut")) hasObsUndercut = true;
+        }
+        if (key === "apex_exhaust_ti_patina_2026") hasExhaustPatina = true;
+        for (let k = grp.start; k < grp.start + grp.count; k++) {
+          const vi = gIdx ? gIdx[k] : k;
+          const x = p.getX(vi), y = p.getY(vi), z = p.getZ(vi);
+          if (key.includes("_gloss") && Math.abs(x) > 0.18 && Math.abs(x) < 0.36 && y > 0.36 && y < 0.46 && z > 0.45 && z < 0.86) glbRimHorns++;
+          if (key === "apex_radiator_louver_2026" && z > 0) glbRadMaxZ = Math.max(glbRadMaxZ, z);
+        }
+      }
+    }
+    expect(glbRimHorns).toBe(0);
+    expect(glbRadMaxZ).toBeLessThanOrEqual(0.53);
+    expect(hasObsUndercut).toBe(true);
+    expect(hasExhaustPatina).toBe(true);
+
     // Verify bare-carbon floor/obsidian materials on ar01_body.glb carry _dmg_v2_raw with zero dmgPrimer
     const glbDmgMats = new Set();
     glbCar.traverse((obj) => {
@@ -1500,4 +1757,236 @@ describe("AR-01 rendering batches", () => {
       expect(sh.fragmentShader).not.toContain("dmgPrimer");
     }
   }, 30000);
+
+  it("delivers live animated pedals, dark streaky tire grime, delayed sidewall shutter blur, FIA center-lock clips, 6-piston calipers, moving tie-rods, tire squat/puncture wobble & speed^2 wing flex", () => {
+    const car = player();
+
+    // 1. Live animated CNC billet brake & throttle footwell pedals + splined column + front Halo titanium collar
+    const brakePedal = named(car, "brake pedal");
+    const throttlePedal = named(car, "throttle pedal");
+    const splinedCol = named(car, "splined column");
+    const frontHaloCollar = named(car, "halo front collar");
+    expect(brakePedal).toBeTruthy();
+    expect(throttlePedal).toBeTruthy();
+    expect(splinedCol?.isMesh).toBe(true);
+    expect(frontHaloCollar?.isMesh).toBe(true);
+    expect(frontHaloCollar.parent).toBe(named(car, "halo post"));
+
+    car.userData.updateTelemetry({ brake: 0, throttle: 0 });
+    expect(brakePedal.rotation.x).toBe(0);
+    expect(throttlePedal.rotation.x).toBe(0);
+    car.userData.updateTelemetry({ brake: 1, throttle: 0.75 });
+    expect(brakePedal.rotation.x).toBeCloseTo(0.24, 4);
+    expect(throttlePedal.rotation.x).toBeCloseTo(0.27, 4);
+    car.userData.updateTelemetry({ brake: 0, throttle: 0 });
+
+    // Contoured milled Tilton/AP billet pedals: brushed aluminum finish + darkened anodized backing webs (0x242932) + CNC billet grip teeth (0xc8d2de)
+    const darkAnodizedCol = new Color(0x242932);
+    const billetToothCol = new Color(0xc8d2de);
+    for (const pedalMesh of [named(car, "brake pedal billet"), named(car, "throttle pedal billet")]) {
+      expect(pedalMesh?.isMesh).toBe(true);
+      expect(pedalMesh.material.color.getHex()).toBe(0x8e96a2);
+      expect(pedalMesh.material.metalness).toBeCloseTo(0.85, 3);
+      expect(pedalMesh.material.roughness).toBeCloseTo(0.28, 3);
+      expect(pedalMesh.material.envMapIntensity).toBeCloseTo(0.85, 3);
+      const colAttr = pedalMesh.geometry.attributes.color;
+      let brightBilletVerts = 0;
+      let billetToothVerts = 0;
+      let darkWebVerts = 0;
+      let darkGripVerts = 0;
+      for (let i = 0; i < colAttr.count; i++) {
+        const r = colAttr.getX(i), g = colAttr.getY(i), b = colAttr.getZ(i);
+        const lum = (r + g + b) / 3;
+        if (lum > 0.90) brightBilletVerts++;
+        if (Math.hypot(r - billetToothCol.r, g - billetToothCol.g, b - billetToothCol.b) < 0.01) billetToothVerts++;
+        if (Math.hypot(r - darkAnodizedCol.r, g - darkAnodizedCol.g, b - darkAnodizedCol.b) < 0.01) darkWebVerts++;
+        if (lum < 0.05) darkGripVerts++;
+      }
+      expect(brightBilletVerts).toBeGreaterThan(20);
+      expect(billetToothVerts).toBeGreaterThan(40);
+      expect(darkWebVerts).toBeGreaterThan(20);
+      expect(darkGripVerts).toBeGreaterThan(20);
+    }
+
+    // 2. Tire dirt shader: non-periodic circumferential dark wet-loam fBm (ZERO diagonal corduroy sine waves!),
+    //    cooled clean slick tread + lower dry specularIntensity (0.09) keeping rubber carbon-black under warm sun,
+    //    and sidewall shutter blur stays exact 0 below 15 m/s (54 km/h) before smoothly ramping at 18..38 m/s
+    const wheel = buildWheel();
+    const [treadMat, sidewallMat] = named(wheel, "carcass").material;
+    expect(treadMat.specularIntensity).toBeCloseTo(0.09, 3);
+    expect(treadMat.envMapIntensity).toBeCloseTo(0.12, 3);
+    expect(treadMat.customProgramCacheKey()).toBe("apex_tread_spin_dirt_thermal_2026");
+    expect(sidewallMat.customProgramCacheKey()).toBe("apex_sidewall_shutter_2026_v3");
+    const treadSh = { uniforms: {}, vertexShader: ShaderLib.physical.vertexShader, fragmentShader: ShaderLib.physical.fragmentShader };
+    treadMat.onBeforeCompile(treadSh);
+    expect(treadSh.fragmentShader).toContain("trCircumFbm");
+    expect(treadSh.fragmentShader).toContain("trPeriodicNoise");
+    expect(treadSh.fragmentShader).toContain("trSample.rgb *= vec3(0.90, 0.96, 1.06)");
+    expect(treadSh.fragmentShader).toContain("vec3(0.032, 0.022, 0.013)");
+    expect(treadSh.fragmentShader).toContain("vec3(0.052, 0.035, 0.020)");
+    expect(treadSh.fragmentShader).toContain("vec3(0.018, 0.048, 0.012)");
+    expect(treadSh.fragmentShader).toContain("0.68");
+    expect(treadSh.fragmentShader).toContain("0.97");
+    expect(treadSh.fragmentShader).toContain("uTireTemp");
+    expect(treadSh.fragmentShader).not.toContain("sin(angX * 11.0");
+    expect(treadSh.fragmentShader).not.toContain("vec3(0.24, 0.18, 0.095)");
+    expect(treadSh.fragmentShader).not.toContain("material.specularIntensity");
+
+    const swSh = { uniforms: {}, vertexShader: ShaderLib.physical.vertexShader, fragmentShader: ShaderLib.physical.fragmentShader };
+    sidewallMat.onBeforeCompile(swSh);
+    expect(swSh.fragmentShader).toContain("for (int tap = 1; tap <= 8; tap++)");
+
+    // Slow speed (8 m/s = 29 km/h & 14.5 m/s = 52 km/h): ZERO sidewall shutter smear!
+    wheel.userData.flex(0.4, 1.0, 0, 0, 8.0, 1, 0.04627);
+    expect(swSh.uniforms.uSweep.value).toBe(0);
+    wheel.userData.flex(0.8, 1.0, 0, 0, 14.5, 1, 0.04627);
+    expect(swSh.uniforms.uSweep.value).toBe(0);
+    // High speed (38 m/s = 137 km/h): smooth radial rotational motion blur active
+    wheel.userData.flex(1.2, 1.0, 0, 0, 38.0, 1, 0.04627);
+    expect(swSh.uniforms.uSweep.value).toBeGreaterThan(0.75);
+
+    // 3. FIA Left-Red / Right-Blue center-lock retention clip + bright brushed iron/ceramic rotor + titanium-gold floating bobbins
+    const clipMesh = named(wheel, "centerlock clip");
+    const alloyMesh = named(wheel, "machined flanges");
+    const rotorMesh = named(wheel, "brake rotor");
+    expect(clipMesh?.isMesh).toBe(true);
+    expect(rotorMesh?.isMesh).toBe(true);
+    expect(rotorMesh.material.metalness).toBeCloseTo(0.68, 3);
+    expect(rotorMesh.material.roughness).toBeCloseTo(0.28, 3);
+    expect(rotorMesh.material.envMapIntensity).toBeCloseTo(1.55, 3);
+    expect(alloyMesh.material.metalness).toBeCloseTo(0.88, 3);
+    expect(alloyMesh.material.roughness).toBeCloseTo(0.26, 3);
+    // Verify bright anodized titanium-gold rotor-hat bobbins (0xc8a862) inside merged alloy vertex colors
+    const goldBobbinCol = new Color(0xc8a862);
+    const alloyCol = alloyMesh.geometry.attributes.color;
+    let hasGoldBobbins = false;
+    for (let i = 0; i < alloyCol.count; i++) {
+      if (Math.hypot(alloyCol.getX(i) - goldBobbinCol.r, alloyCol.getY(i) - goldBobbinCol.g, alloyCol.getZ(i) - goldBobbinCol.b) < 0.01) {
+        hasGoldBobbins = true;
+        break;
+      }
+    }
+    expect(hasGoldBobbins).toBe(true);
+    wheel.userData.flex(0.2, 1.0, 0, 0, 10, 1, 0.04627); // FL (+X left) -> Red
+    expect(clipMesh.material.color.getHex()).toBe(0xb81e1a);
+    expect(rotorMesh.position.x).toBeCloseTo(0.030, 4);
+    wheel.userData.flex(0.2, 1.0, 0, 0, 10, 0, 0.04627); // FR (-X right) -> Blue
+    expect(clipMesh.material.color.getHex()).toBe(0x1b56b0);
+    expect(rotorMesh.position.x).toBeCloseTo(-0.030, 4);
+
+    // 4. Lateral sidewall roll flex under high latG & deflated punctured-tire sag + rim wobble when severely damaged
+    wheel.userData.setLatG(2.8);
+    wheel.userData.flex(0.0, 1.0, 0, 0, 25, 0, 0.04627);
+    const latPos = Float32Array.from(named(wheel, "carcass").geometry.attributes.position.array);
+    wheel.userData.setLatG(0);
+    wheel.userData.flex(0.0, 1.0, 0, 0, 25, 0, 0.04627);
+    const neutralPos = Float32Array.from(named(wheel, "carcass").geometry.attributes.position.array);
+    expect(latPos.some((v, idx) => Math.abs(v - neutralPos[idx]) > 1e-4)).toBe(true);
+
+    wheel.userData.setWheelDamage(0.95);
+    wheel.userData.flex(0.5, 1.0, 0, 0, 15, 0, 0.04627);
+    expect(Math.abs(alloyMesh.rotation.z)).toBeGreaterThan(0.01);
+    wheel.userData.setWheelDamage(0);
+    wheel.userData.flex(0.5, 1.0, 0, 0, 15, 0, 0.04627);
+    expect(alloyMesh.rotation.z).toBe(0);
+
+    // 5. Sculpted CNC pocketed 6-piston monobloc calipers (0x5c6472, roughness 0.24) + copper-bronze pad backing (0x9e3824),
+    //    expanded crescent carbon brake ducts, widened 0.066 airfoil wishbones, stealth gunmetal front Halo collar,
+    //    44 CNC clevis rod-ends, live moving tie-rods & visible moderate-impact sidepod aStrain!
+    expect(frontHaloCollar.material.color.getHex()).toBe(0x444c58);
+    const gunmetalCol = new Color(0x5c6472);
+    const pistonCol = new Color(0xc4cdd8);
+    const bridgeAccentCol = new Color(0x7c1816);
+    const padBackingCol = new Color(0x9e3824);
+    for (const corner of ["FR", "FL", "RR", "RL"]) {
+      const cal = named(car, "caliper " + corner);
+      const duct = named(car, "brake duct " + corner);
+      expect(cal?.isMesh).toBe(true);
+      expect(duct?.isMesh).toBe(true);
+      expect(cal.material.emissiveIntensity).toBe(0);
+      expect(cal.material.roughness).toBeCloseTo(0.24, 3);
+      const cp = cal.geometry.attributes.position;
+      const cc = cal.geometry.attributes.color;
+      let maxCalR = 0;
+      let maxCalZ = -Infinity;
+      let hasGunmetal = false;
+      let hasPistonSilver = false;
+      let hasBridgeCrimson = false;
+      let hasPadBacking = false;
+      for (let i = 0; i < cp.count; i++) {
+        maxCalR = Math.max(maxCalR, Math.hypot(cp.getY(i), cp.getZ(i)));
+        maxCalZ = Math.max(maxCalZ, cp.getZ(i));
+        const r = cc.getX(i), g = cc.getY(i), b = cc.getZ(i);
+        if (Math.hypot(r - gunmetalCol.r, g - gunmetalCol.g, b - gunmetalCol.b) < 0.01) hasGunmetal = true;
+        if (Math.hypot(r - pistonCol.r, g - pistonCol.g, b - pistonCol.b) < 0.01) hasPistonSilver = true;
+        if (Math.hypot(r - bridgeAccentCol.r, g - bridgeAccentCol.g, b - bridgeAccentCol.b) < 0.01) hasBridgeCrimson = true;
+        if (Math.hypot(r - padBackingCol.r, g - padBackingCol.g, b - padBackingCol.b) < 0.01) hasPadBacking = true;
+      }
+      expect(maxCalR).toBeLessThan(0.1895);
+      expect(maxCalZ).toBeLessThan(-0.10); // jaws, bridge, pads & all 6 pistons sit unified on the same -Z rotor arc!
+      expect(hasGunmetal).toBe(true);
+      expect(hasPistonSilver).toBe(true);
+      expect(hasBridgeCrimson).toBe(true);
+      expect(hasPadBacking).toBe(true);
+    }
+
+    // Moderate 20-30% sidepod wall brush (6.5 m/s STEEL) writes unmistakable visible aStrain >= 0.18 across impacted sidepod!
+    const modShell = new Crumple(car);
+    modShell.applyPointImpact({ x: 0.68, y: 0.16, z: 0.05 }, { x: -1, y: 0, z: 0 }, 6.5, 1);
+    for (let k = 0; k < 4; k++) modShell.update(1 / 60);
+    const spLMesh = car.userData.detachableParts.sidepod_L.userData.bodyMeshes[0];
+    let spPeakStrain = 0;
+    const spArr = spLMesh.geometry.attributes.aStrain.array;
+    for (let i = 0; i < spArr.length; i++) if (spArr[i] > spPeakStrain) spPeakStrain = spArr[i];
+    expect(spPeakStrain).toBeGreaterThanOrEqual(0.18);
+    modShell.reset();
+
+    const wb = named(car, "wishbones");
+    wb.geometry.computeBoundingBox();
+    const wbSize = new Vector3();
+    wb.geometry.boundingBox.getSize(wbSize);
+    expect(wbSize.x).toBeGreaterThan(0.048); // broad aerodynamic airfoil chord
+    expect(wbSize.y).toBeLessThan(0.015);    // razor-thin airfoil thickness
+
+    const rodEnds = named(car, "rod ends");
+    const tieRods = named(car, "tie rods");
+    expect(rodEnds?.count).toBe(44);
+    expect(tieRods?.count).toBe(2);
+
+    const wheels = [
+      new Vector3(-0.84, 0.02, 1.30),
+      new Vector3(0.84, 0.02, 1.30),
+      new Vector3(-0.84, 0.03, -1.30),
+      new Vector3(0.84, 0.03, -1.30),
+    ];
+    car.userData.updateSuspension(wheels);
+    const trMat0 = new Matrix4();
+    const trMat1 = new Matrix4();
+    tieRods.getMatrixAt(0, trMat0);
+    const tipStraight = new Vector3(0, 0, 0.5).applyMatrix4(trMat0);
+    car.userData.updateTelemetry({ steerAngle: 0.35 });
+    tieRods.getMatrixAt(0, trMat1);
+    const tipSteered = new Vector3(0, 0, 0.5).applyMatrix4(trMat1);
+    expect(tipSteered.distanceTo(tipStraight)).toBeGreaterThan(0.03);
+
+    // 6. Subtle high-speed rear & front wing aero deflection proportional to speed^2
+    const rw = car.userData.detachableParts.rear_wing;
+    const fwL = car.userData.detachableParts.front_wing_L;
+    const fwR = car.userData.detachableParts.front_wing_R;
+    car.userData.updateTelemetry({ speed: 0, drs: false });
+    expect(rw.rotation.x).toBe(0);
+    expect(fwL.rotation.z).toBe(0);
+    expect(fwR.rotation.z).toBe(0);
+
+    car.userData.updateTelemetry({ speed: 78, drs: false, timeSec: 1.0 });
+    expect(rw.rotation.x).toBeCloseTo(-0.015, 4);
+    expect(fwL.rotation.z).toBeCloseTo(-0.015, 4);
+    expect(fwR.rotation.z).toBeCloseTo(0.015, 4);
+    // DRS opening relieves ~55% of rear-wing aero load deflection
+    const rwClosedFlex = Math.abs(rw.rotation.x);
+    for (let k = 0; k < 45; k++) {
+      car.userData.updateTelemetry({ speed: 78, drs: true, brake: 0, timeSec: 1.0 + (k + 1) / 60 });
+    }
+    expect(Math.abs(rw.rotation.x)).toBeLessThan(rwClosedFlex * 0.55);
+  });
 });
