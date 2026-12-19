@@ -1,18 +1,27 @@
-# The Automated Game Master: every Monday 00:00 UTC, generate a fresh procedural
-# track, compile it with the Box3D C17 kernel to wasm via Emscripten, and deploy
-# the referee Worker to Cloudflare's edge. The leaderboard rotates automatically
-# because KV keys are namespaced by track hash.
+# The Automated Game Master: every 3 days (exact 72-hour UTC epoch), generate a
+# fresh deterministic procedural v2 circuit, verify C1 terrain aprons, compile
+# the Box3D C17 kernel to wasm via Emscripten, pass the autopilot raceability
+# gate, and deploy the referee Worker globally to Cloudflare's edge.
+# Standings rotate automatically because Durable Object & KV keys are namespaced
+# by track + physics hash.
 
-name: Weekly Track Rotation
+name: Procedural Track Rotation (Every 3 Days)
 
 on:
   schedule:
-    - cron: "0 0 * * 1"
+    # Check daily at 00:00 UTC; the idempotent 3-day epoch check below ensures
+    # generation & deploy run cleanly once per exact 72-hour period without
+    # month-boundary cron drift.
+    - cron: "0 0 * * *"
   workflow_dispatch:
     inputs:
       seed:
-        description: "Track seed override (default: ISO year+week)"
+        description: "Track seed override (default: 910000 + floor(epoch_sec / 259200))"
         required: false
+      force:
+        description: "Force regenerate & deploy even if current 3-day seed already exists"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -30,70 +39,98 @@ jobs:
         with:
           submodules: recursive
 
-      # Cron seeds are salted +700000 so they can never collide with manually
-      # burned dev seeds (which are raw ISO year+week values, e.g. 202629).
-      # A manual workflow_dispatch seed override passes through unsalted.
-      - name: Compute weekly seed
+      # Exact 3-day UTC epoch (259,200 s) salted +910000 so seeds stay strictly
+      # monotonic and never collide with legacy weekly seeds (902629..902651) or
+      # manual dev seeds. Matches worker/src/integrity.ts currentRotationInfo().
+      - name: Compute 3-day rotation seed & check if rotation is due
         id: seed
         run: |
-          SEED="${{ github.event.inputs.seed }}"
-          [ -z "$SEED" ] && SEED=$(( $(date -u +%G%V) + 700000 ))
+          OVERRIDE="${{ github.event.inputs.seed }}"
+          FORCE="${{ github.event.inputs.force }}"
+          if [ -n "$OVERRIDE" ]; then
+            SEED="$OVERRIDE"
+            DIR="assets/tracks/rot-$SEED"
+            DUE="true"
+          else
+            EPOCH=$(( $(date -u +%s) / 259200 ))
+            SEED=$(( 910000 + EPOCH ))
+            DIR="assets/tracks/rot-$SEED"
+            if [ "$FORCE" = "true" ] || [ ! -f "$DIR/track.bin" ]; then
+              DUE="true"
+            else
+              DUE="false"
+            fi
+          fi
           echo "seed=$SEED" >> "$GITHUB_OUTPUT"
-          echo "Track seed: $SEED"
+          echo "dir=$DIR" >> "$GITHUB_OUTPUT"
+          echo "due=$DUE" >> "$GITHUB_OUTPUT"
+          echo "3-day track seed: $SEED (dir=$DIR, due=$DUE)"
+
+      - name: Skip — current 3-day procedural circuit already active
+        if: steps.seed.outputs.due != 'true'
+        run: echo "Track ${{ steps.seed.outputs.dir }}/track.bin already active for this 3-day epoch."
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: steps.seed.outputs.due == 'true'
         with:
           python-version: "3.12"
-      - run: pip install -r trackgen/requirements.txt
+      - if: steps.seed.outputs.due == 'true'
+        run: pip install -r trackgen/requirements.txt
 
-      # Seeded v2 procedural circuit composer: every weekly seed produces a
+      # Seeded v2 procedural circuit composer: every 3-day seed produces a
       # deterministic clothoid circuit with C1 cosine terrain aprons, collision
-      # props (tire barriers + Armco), elevation/grade gates, and verified
-      # apron/prop clearances via check_apron.py.
+      # props (tire barriers + Armco), elevation/grade gates, verified clearances
+      # via check_apron.py, and deterministic Alpine/Eifel/Moab biome rotation.
       - name: Generate track (v2 seeded circuit)
         id: gen
+        if: steps.seed.outputs.due == 'true'
         run: |
           BASE=${{ steps.seed.outputs.seed }}
-          echo "::group::Generating seeded v2 circuit for week seed $BASE"
-          python trackgen/generate_track.py --circuit seeded --seed "$BASE" \
-            --out-dir "assets/tracks/week-$BASE"
-          python trackgen/check_apron.py "assets/tracks/week-$BASE/track.json"
-          python trackgen/pack_track.py "assets/tracks/week-$BASE/track.json"
+          DIR=${{ steps.seed.outputs.dir }}
+          echo "::group::Generating seeded v2 circuit for 3-day seed $BASE"
+          python trackgen/generate_track.py --circuit seeded --seed "$BASE" --out-dir "$DIR"
+          python trackgen/check_apron.py "$DIR/track.json"
+          python trackgen/pack_track.py "$DIR/track.json"
           echo "::endgroup::"
           echo "seed=$BASE" >> "$GITHUB_OUTPUT"
-          echo "Generated seeded v2 circuit track for week seed $BASE"
+          echo "Generated seeded v2 circuit track for 3-day seed $BASE"
 
       - uses: emscripten-core/setup-emsdk@4528d102f7230f0e7b276855c01ea1159be0e984 # v16
+        if: steps.seed.outputs.due == 'true'
         with:
           version: 6.0.2
 
       - name: Build sim.wasm (Box3D C17 -> Emscripten, strict IEEE fp)
+        if: steps.seed.outputs.due == 'true'
         run: bash physics/build_wasm.sh
 
       - name: Wasm smoke test
+        if: steps.seed.outputs.due == 'true'
         run: node physics/tests/wasm_smoke.mjs
 
       - name: Stage worker assets
+        if: steps.seed.outputs.due == 'true'
         run: |
           mkdir -p worker/assets
           cp physics/out/sim.wasm worker/assets/sim.wasm
           cp physics/out/sim.wasm worker/assets/sim_wasm.bin
-          cp assets/tracks/week-${{ steps.gen.outputs.seed }}/track.bin worker/assets/track.bin
+          cp "${{ steps.seed.outputs.dir }}/track.bin" worker/assets/track.bin
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.seed.outputs.due == 'true'
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: worker/package-lock.json
-      - run: npm ci
+      - if: steps.seed.outputs.due == 'true'
+        run: npm ci
         working-directory: worker
 
-      # Raceability gate: the autopilot must complete a lap on the exact
-      # staged wasm + track pair before we deploy. A track that loads but
-      # cannot be lapped fails here, leaving last week's track live (correct).
-      # The lap time must also land in a sane 25-240 s band (the tool itself
-      # hard-caps the drive at 180 s, so the upper bound is belt-and-braces).
+      # Raceability gate: the autopilot must complete a lap on the exact staged
+      # wasm + track pair before we deploy. A track that cannot be lapped cleanly
+      # fails here, leaving the previous track live.
       - name: Raceability gate (autopilot lap on staged assets)
+        if: steps.seed.outputs.due == 'true'
         run: |
           set -o pipefail
           node tools/autopilot_lap.mjs \
@@ -113,15 +150,17 @@ jobs:
           echo "Raceability gate passed: autopilot lap ${LAP}s"
 
       - name: Deploy referee Worker globally
+        if: steps.seed.outputs.due == 'true'
         run: npx wrangler deploy
         working-directory: worker
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
 
       - name: Commit generated track for provenance
+        if: steps.seed.outputs.due == 'true'
         run: |
           git config user.name "game-master[bot]"
           git config user.email "game-master@users.noreply.github.com"
-          git add assets/tracks/
-          git diff --cached --quiet || git commit -m "Weekly track rotation: seed ${{ steps.gen.outputs.seed }}"
+          git add assets/tracks/ worker/assets/track.bin
+          git diff --cached --quiet || git commit -m "3-day procedural track rotation: seed ${{ steps.gen.outputs.seed }}"
           git push

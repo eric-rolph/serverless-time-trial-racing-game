@@ -5,6 +5,8 @@
 // the claimed lap duration, blocking instant offline solver uploads and
 // fast-forward speedhacks without introducing KV write latency.
 
+import type { LedgerClient } from "./ledger";
+
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const SESSION_TTL_MS = 6 * 3600 * 1000; // 6 hours max validity
@@ -42,6 +44,15 @@ export interface SessionTokenPayload {
   track: string;
   sim: string;
   iat: number; // server UTC epoch ms when issued
+  /** Optional 16-hex prefix of driver's Ed25519 pubkey binding the session to one keypair. */
+  pk?: string;
+  /** Optional 16-hex HMAC of client IP subnet (/24 or /48) binding the session to origin network. */
+  iph?: string;
+}
+
+export interface SessionBindOptions {
+  pubkeyPrefix?: string;
+  ipSubnetHash?: string;
 }
 
 export interface SessionVerification {
@@ -95,15 +106,29 @@ async function importHmacKey(secret: Uint8Array): Promise<CryptoKey> {
   return key;
 }
 
-/** Resolve (or lazily provision once) a 256-bit HMAC key for session tokens. */
+/** Resolve (or atomically provision once) a 256-bit HMAC key for session/integrity seals. */
 export async function resolveSessionSecret(
   kv?: KVNamespace,
   envSecret?: string,
+  ledger?: LedgerClient | null,
 ): Promise<Uint8Array> {
   if (envSecret && envSecret.length >= 16) {
     return encoder.encode(envSecret);
   }
   if (cachedKeyBytes) return cachedKeyBytes;
+  if (ledger) {
+    const b64 = await ledger.getOrCreateSecret();
+    const parsed = fromB64Url(b64);
+    if (parsed && parsed.length === 32) {
+      cachedKeyBytes = parsed;
+      // Keep KV mirrored if available so legacy helpers / diagnostics read the same key.
+      if (kv) {
+        const kvVal = await kv.get(KV_SECRET_KEY).catch(() => null);
+        if (!kvVal) await kv.put(KV_SECRET_KEY, b64).catch(() => {});
+      }
+      return parsed;
+    }
+  }
   if (kv) {
     const stored = await kv.get(KV_SECRET_KEY);
     if (stored) {
@@ -135,12 +160,13 @@ export function resetSessionSecretCache(): void {
   inFlightSids.clear();
 }
 
-/** Mint a stateless HMAC-SHA256 signed session challenge token. */
+/** Mint a stateless HMAC-SHA256 signed session challenge token (optionally bound to pubkey + IP subnet). */
 export async function issueSessionToken(
   secret: Uint8Array,
   track: string,
   sim: string,
   nowMs = Date.now(),
+  bind?: SessionBindOptions,
 ): Promise<{ token: string; payload: SessionTokenPayload }> {
   const sidBytes = new Uint8Array(12);
   crypto.getRandomValues(sidBytes);
@@ -151,6 +177,12 @@ export async function issueSessionToken(
     sim,
     iat: Math.floor(nowMs),
   };
+  if (bind?.pubkeyPrefix && /^[0-9a-f]{16}$/i.test(bind.pubkeyPrefix)) {
+    payload.pk = bind.pubkeyPrefix.toLowerCase();
+  }
+  if (bind?.ipSubnetHash && /^[0-9a-f]{16}$/i.test(bind.ipSubnetHash)) {
+    payload.iph = bind.ipSubnetHash.toLowerCase();
+  }
   const bodyB64 = toB64Url(encoder.encode(JSON.stringify(payload)));
   const key = await importHmacKey(secret);
   const mac = new Uint8Array(
@@ -159,7 +191,7 @@ export async function issueSessionToken(
   return { token: `${bodyB64}.${toB64Url(mac)}`, payload };
 }
 
-/** Verify token authenticity, event binding, TTL, and real wall-clock lower bound. */
+/** Verify token authenticity, event/pubkey/IP binding, TTL, and real wall-clock lower bound. */
 export async function verifySessionToken(
   secret: Uint8Array,
   token: string,
@@ -168,6 +200,7 @@ export async function verifySessionToken(
   lapTimeMs: number,
   nowMs = Date.now(),
   kv?: KVNamespace,
+  bind?: SessionBindOptions,
 ): Promise<SessionVerification> {
   if (!Number.isFinite(lapTimeMs) || lapTimeMs < 0) {
     return { ok: false, tampered: true, reason: "invalid_lap_time", flags: ["telemetry_tampered"] };
@@ -220,6 +253,9 @@ export async function verifySessionToken(
   if (payload.track !== expectedTrack || payload.sim !== expectedSim) {
     return { ok: false, tampered: true, reason: "session_event_mismatch", flags: ["telemetry_tampered"] };
   }
+  if (payload.pk && bind?.pubkeyPrefix && payload.pk.toLowerCase() !== bind.pubkeyPrefix.toLowerCase()) {
+    return { ok: false, tampered: true, reason: "session_pubkey_mismatch", payload, flags: ["telemetry_tampered"] };
+  }
 
   const elapsedMs = nowMs - payload.iat;
   if (elapsedMs < -5000 || elapsedMs > SESSION_TTL_MS) {
@@ -227,6 +263,9 @@ export async function verifySessionToken(
   }
 
   const flags: string[] = [];
+  if (payload.iph && bind?.ipSubnetHash && payload.iph.toLowerCase() !== bind.ipSubnetHash.toLowerCase()) {
+    flags.push("session_ip_drift");
+  }
   // Real-time wall-clock lower bound: cannot complete an 85s lap in 2s of real time!
   if (lapTimeMs >= 5000 && elapsedMs < lapTimeMs * MIN_WALL_RATIO) {
     flags.push("session_clock_impossible");

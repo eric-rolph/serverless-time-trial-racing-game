@@ -64,11 +64,44 @@ export function buildLapLog(trackBytes, ticks, finalHash, lapTicks) {
 }
 
 const b64 = (bytes) => btoa(String.fromCharCode(...bytes));
+const b64Url = (bytes) => b64(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 const enc = new TextEncoder();
+const UNSAFE_NAME_RE = /[\x00-\x1f\x7f-\x9f\u00ad\u034f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff<>"'`]/g;
+const EXCESS_COMBINING_RE = /(\p{M})\p{M}+/gu;
+const COMBINING_LEAD_RE = /^\p{M}+/u;
 
-/** Fetch a stateless HMAC-signed session challenge before a competitive run (ADR-009). */
+export function sanitizeClientDriverName(raw) {
+  if (typeof raw !== "string") return "";
+  let s = raw.normalize("NFKC").replace(UNSAFE_NAME_RE, "").replace(EXCESS_COMBINING_RE, "$1").replace(COMBINING_LEAD_RE, "");
+  s = s.replace(/\s+/g, " ").trim();
+  const cp = [...s];
+  if (cp.length > 24) s = cp.slice(0, 24).join("").trim();
+  return s;
+}
+
+async function sha256Hex(data) {
+  const bytes = typeof data === "string" ? enc.encode(data) : data;
+  const buf = await crypto.subtle.digest("SHA-256", bytes);
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function signTagged(priv, tagStr, payload) {
+  const tag = enc.encode(tagStr);
+  const body = typeof payload === "string" ? enc.encode(payload) : payload;
+  const msg = new Uint8Array(tag.length + body.length);
+  msg.set(tag, 0);
+  msg.set(body, tag.length);
+  return ed.signAsync(msg, priv);
+}
+
+/** Fetch a stateless HMAC-signed session challenge bound to this driver's pubkey prefix (ADR-009). */
 export async function fetchSession() {
-  const r = await fetch("/api/session", { cache: "no-store" });
+  let qs = "";
+  try {
+    const pkHex = await myPubkeyHex();
+    if (pkHex && pkHex.length >= 16) qs = `?pk=${pkHex.slice(0, 16)}`;
+  } catch {}
+  const r = await fetch(`/api/session${qs}`, { cache: "no-store" });
   if (!r.ok) throw new Error(`session: ${r.status}`);
   return r.json();
 }
@@ -180,26 +213,39 @@ export class SessionManager {
   }
 }
 
-export async function submitLap(log, name, onStage, proof = null) {
+export async function submitLap(log, name, onStage, proof = null, opts = null) {
   const { priv, pub } = await identity();
-  const tag = enc.encode("sttr-lap-v1");
-  const msg = new Uint8Array(tag.length + log.length);
-  msg.set(tag, 0);
-  msg.set(log, tag.length);
-  const sig = await ed.signAsync(msg, priv);
+  const sig = await signTagged(priv, "sttr-lap-v1", log);
+  const claimMode = opts?.claimMode === "deferred" ? "deferred" : "immediate";
+  const cleanName = sanitizeClientDriverName(name);
+  const wireName = claimMode === "deferred" ? cleanName : (cleanName || "anon");
 
-  const header = { type: "submit", pubkey: b64(pub), sig: b64(sig), name, logBytes: log.length };
+  const header = { type: "submit", pubkey: b64(pub), sig: b64(sig), name: wireName, logBytes: log.length };
+  if (claimMode === "deferred") header.claimMode = "deferred";
   if (proof?.sessionToken) header.sessionToken = proof.sessionToken;
+  let behaviorJson = "";
   if (proof?.behavior) {
-    const behaviorJson = JSON.stringify(proof.behavior);
-    const bTag = enc.encode("sttr-behavior-v1");
-    const bPayload = enc.encode(behaviorJson);
-    const bMsg = new Uint8Array(bTag.length + bPayload.length);
-    bMsg.set(bTag, 0);
-    bMsg.set(bPayload, bTag.length);
-    const bSig = await ed.signAsync(bMsg, priv);
+    behaviorJson = JSON.stringify(proof.behavior);
+    const bSig = await signTagged(priv, "sttr-behavior-v1", behaviorJson);
     header.behaviorJson = behaviorJson;
     header.behaviorSig = b64(bSig);
+  }
+  // Cryptographically sign header envelope (v2) binding name, claimMode, sessionId, behaviorSha256 & logSha256
+  if (log.byteLength >= 16 && typeof crypto?.subtle?.digest === "function") {
+    try {
+      const dv = new DataView(log.buffer, log.byteOffset, log.byteLength);
+      const trackHashHex = dv.getBigUint64(8, true).toString(16).padStart(16, "0");
+      const logSha256 = await sha256Hex(log);
+      const behaviorSha256 = behaviorJson ? await sha256Hex(behaviorJson) : "";
+      const sessionId = typeof proof?.sessionId === "string"
+        ? proof.sessionId
+        : typeof proof?.behavior?.sessionId === "string"
+          ? proof.behavior.sessionId
+          : "";
+      const envMsg = ["v2", trackHashHex, logSha256, wireName, claimMode, sessionId, behaviorSha256].join("|");
+      const envSig = await signTagged(priv, "sttr-submit-v2", envMsg);
+      header.submitSig = b64(envSig);
+    } catch {}
   }
 
   const payloadBuf = log.byteOffset === 0 && log.byteLength === log.buffer.byteLength
@@ -245,18 +291,59 @@ export async function submitLap(log, name, onStage, proof = null) {
   });
 }
 
+/** Cryptographically claim a server-verified unclaimed hot lap under a driver name (POST /api/claim-name). */
+export async function claimDriverName({ eventKey, claimId, claimMac, name }) {
+  const cleanName = sanitizeClientDriverName(name);
+  if (!cleanName || cleanName.toLowerCase() === "anon" || cleanName.toLowerCase() === "anonymous") {
+    throw new Error("Please enter a valid driver name.");
+  }
+  const { priv, pub } = await identity();
+  const timestamp = Date.now();
+  const nonceBytes = new Uint8Array(16);
+  crypto.getRandomValues(nonceBytes);
+  const nonce = b64Url(nonceBytes);
+  const msg = ["v1", eventKey, claimId, cleanName, String(timestamp), nonce].join("|");
+  const sig = await signTagged(priv, "sttr-claim-name-v1", msg);
+  const resp = await fetch("/api/claim-name", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      eventKey,
+      claimId,
+      claimMac,
+      pubkey: b64(pub),
+      name: cleanName,
+      timestamp,
+      nonce,
+      sig: b64(sig),
+    }),
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    const err = new Error(data?.detail || data?.error || `claim failed (${resp.status})`);
+    err.code = data?.error || String(resp.status);
+    err.status = resp.status;
+    throw err;
+  }
+  return data;
+}
+
 /** Lowercase hex of this client's 32-byte Ed25519 public key. */
 export async function myPubkeyHex() {
   const { pub } = await identity();
   return [...pub].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-export async function fetchLeaderboard({ fresh = false } = {}) {
+export async function fetchLeaderboardPayload({ fresh = false } = {}) {
   const r = fresh
     ? await fetch(`/api/leaderboard?_=${Date.now()}`, { cache: "no-store" })
     : await fetch("/api/leaderboard");
   if (!r.ok) throw new Error(`leaderboard: ${r.status}`);
-  return (await r.json()).entries;
+  return r.json();
+}
+
+export async function fetchLeaderboard({ fresh = false } = {}) {
+  return (await fetchLeaderboardPayload({ fresh })).entries;
 }
 
 /** Download a leaderboard lap's validated input log (LAPLOG bytes). */

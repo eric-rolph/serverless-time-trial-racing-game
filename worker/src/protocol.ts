@@ -1,10 +1,16 @@
 // Binding contracts from docs/CONTRACTS.md — LAPLOG v1 (§3), quantization (§2).
+import {
+  CLAIM_NAME_DOMAIN_TAG,
+  sanitizeDriverName,
+  SUBMIT_V2_DOMAIN_TAG,
+} from "./integrity";
 
 export const TICK_RATE = 400;
 export const MAX_TICKS = 72_000; // 3 minutes
 export const LAPLOG_MAGIC = 0x474c5453; // "STLG" read as u32 LE
 export const SIGNING_DOMAIN_TAG = "sttr-lap-v1";
 export const BEHAVIOR_DOMAIN_TAG = "sttr-behavior-v1";
+export { SUBMIT_V2_DOMAIN_TAG, CLAIM_NAME_DOMAIN_TAG };
 export const MAX_LOG_BYTES = 1024 * 1024;
 
 export interface LapLog {
@@ -106,6 +112,10 @@ export interface SubmitHeader {
   sig: string; // base64, 64 bytes
   name: string;
   logBytes: number;
+  /** "immediate" (default) posts directly; "deferred" stages verified unnamed lap for secure post-lap name claim. */
+  claimMode?: "immediate" | "deferred";
+  /** Optional Ed25519 signature over SUBMIT_V2_DOMAIN_TAG || canonicalSubmitEnvelopeV2 (authenticates name, mode, session, behavior, logSha256). */
+  submitSig?: string;
   /** Optional stateless HMAC session token from GET /api/session (ADR-009). */
   sessionToken?: string;
   /** Optional canonical JSON string of RuntimeBehaviorV1 signed by the driver key. */
@@ -116,7 +126,6 @@ export interface SubmitHeader {
 
 const MAX_HEADER_CHARS = 16_384;
 const B64_CHUNK_BYTES = 0x7ffe; // 32,766 — exact multiple of 3 so btoa() never emits mid-stream '=' padding
-const NAME_STRIP_RE = /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g;
 
 export function parseSubmitHeader(text: string): SubmitHeader {
   if (text.length > MAX_HEADER_CHARS) {
@@ -135,9 +144,15 @@ export function parseSubmitHeader(text: string): SubmitHeader {
   if (h.type !== "submit") throw new LogFormatError("expected type=submit");
   if (typeof h.pubkey !== "string" || typeof h.sig !== "string")
     throw new LogFormatError("missing pubkey/sig");
-  const cleanName =
-    typeof h.name === "string" ? h.name.replace(NAME_STRIP_RE, "").trim().slice(0, 24).trim() : "";
-  const name = cleanName.length > 0 ? cleanName : "anon";
+  let claimMode: "immediate" | "deferred" = "immediate";
+  if (h.claimMode !== undefined) {
+    if (h.claimMode !== "immediate" && h.claimMode !== "deferred") {
+      throw new LogFormatError("invalid claimMode");
+    }
+    claimMode = h.claimMode;
+  }
+  const cleanName = sanitizeDriverName(h.name, { fallbackAnon: false });
+  const name = claimMode === "deferred" ? cleanName : (cleanName.length > 0 ? cleanName : "anon");
   let logBytes = 0;
   if (h.logBytes !== undefined) {
     if (
@@ -154,8 +169,15 @@ export function parseSubmitHeader(text: string): SubmitHeader {
     logBytes = h.logBytes;
   }
   const out: SubmitHeader = { type: "submit", pubkey: h.pubkey, sig: h.sig, name, logBytes };
+  if (claimMode === "deferred") out.claimMode = "deferred";
+  if (h.submitSig !== undefined) {
+    if (typeof h.submitSig !== "string" || h.submitSig.length > 128) {
+      throw new LogFormatError("invalid submitSig");
+    }
+    out.submitSig = h.submitSig;
+  }
   if (h.sessionToken !== undefined) {
-    if (typeof h.sessionToken !== "string" || h.sessionToken.length > 512) {
+    if (typeof h.sessionToken !== "string" || h.sessionToken.length > 768) {
       throw new LogFormatError("invalid sessionToken");
     }
     out.sessionToken = h.sessionToken;

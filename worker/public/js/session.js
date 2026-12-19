@@ -66,7 +66,7 @@ export function describeTrack(track, hash, practice) {
     $("trackName").append(line);
   }
   document.title = parts.join(" ") + " | APEX Time Trial";
-  $("series").textContent = practice ? "Local practice" : "Weekly circuit";
+  $("series").textContent = practice ? "Local practice" : "3-day rotating circuit";
   $("distance").textContent = (guide.length / 1000).toFixed(3) + " km";
   $("turns").textContent = guide.turns.length + " turns";
   $("gates").textContent = (track.checkpoints.length + 1) + " sectors";

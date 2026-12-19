@@ -1,6 +1,10 @@
-// Stage 5 of the referee: global leaderboard in Cloudflare KV (CONTRACTS §7).
+// Stage 5 of the referee: global leaderboard in Cloudflare KV (CONTRACTS §7)
+// with cryptographic HMAC-SHA256 entry sealing & deferred claim staging.
 // Zero-padded tick counts in keys make KV's lexicographic list() return
 // ascending lap times without any secondary index.
+
+import { sealLeaderboardEntry, verifyLeaderboardEntry } from "./integrity";
+import type { StagedUnclaimedRecord } from "./ledger";
 
 export interface LeaderboardEntry {
   pubkey: string; // hex, 64 chars
@@ -13,6 +17,17 @@ export interface LeaderboardEntry {
   fp?: string;
   /** Verification tier: live session + signed behavior ("verified"), legacy ("legacy"), or flagged. */
   trust?: "verified" | "legacy" | "flagged";
+  /** Final 64-bit WASM physics state hash (16-hex) verified by referee replay. */
+  stateHash?: string;
+  /** SHA-256 hex digest of the exact LAPLOG bytes verified by referee replay. */
+  logSha256?: string;
+  /** Server-computed domain-separated HMAC-SHA256 attestation sealing every field. */
+  mac?: string;
+}
+
+export interface TopEntriesOptions {
+  secret?: Uint8Array;
+  allowUnsealedLegacy?: boolean;
 }
 
 const pad8 = (ticks: number) => ticks.toString(10).padStart(8, "0");
@@ -28,6 +43,12 @@ export function resetLeaderboardCache(): void {
   topCache.clear();
 }
 
+export function invalidateLeaderboardEventCache(eventKey: string): void {
+  topCache.delete(eventKey);
+  topCache.delete(`${eventKey}|v:compat`);
+  topCache.delete(`${eventKey}|v:strict`);
+}
+
 function isLeaderboardEntry(v: unknown): v is LeaderboardEntry {
   return (
     v !== null &&
@@ -41,41 +62,111 @@ export async function recordLap(
   kv: KVNamespace,
   eventKey: string,
   entry: LeaderboardEntry,
+  secret?: Uint8Array,
 ): Promise<{ improved: boolean; rank: number }> {
   if (!Number.isFinite(entry.ticks) || entry.ticks <= 0) {
     throw new Error("invalid lap ticks");
   }
-  const bestKey = `best:${eventKey}:${entry.pubkey}`;
+  const toStore: LeaderboardEntry =
+    secret && !entry.mac ? await sealLeaderboardEntry(secret, eventKey, entry) : entry;
+  const bestKey = `best:${eventKey}:${toStore.pubkey}`;
   const prevBest = await kv.get(bestKey);
   const parsed = prevBest === null ? Infinity : parseInt(prevBest, 10);
   const prevTicks = Number.isFinite(parsed) && parsed > 0 ? parsed : Infinity;
 
-  if (entry.ticks < prevTicks) {
-    const pubPrefix = entry.pubkey.slice(0, 16);
-    const lbKey = `lb:${eventKey}:${pad8(entry.ticks)}:${pubPrefix}`;
-    await kv.put(lbKey, JSON.stringify(entry), { metadata: entry });
+  if (toStore.ticks < prevTicks) {
+    const pubPrefix = toStore.pubkey.slice(0, 16);
+    const lbKey = `lb:${eventKey}:${pad8(toStore.ticks)}:${pubPrefix}`;
+    await kv.put(lbKey, JSON.stringify(toStore), { metadata: toStore });
 
     // Re-read bestKey before updating it so a concurrent faster PB is never clobbered.
     const latestRaw = await kv.get(bestKey);
     const latestParsed = latestRaw === null ? Infinity : parseInt(latestRaw, 10);
     const latestTicks = Number.isFinite(latestParsed) && latestParsed > 0 ? latestParsed : Infinity;
-    if (latestTicks < entry.ticks) {
+    if (latestTicks < toStore.ticks) {
       await kv.delete(lbKey).catch(() => {});
-      topCache.delete(eventKey);
+      invalidateLeaderboardEventCache(eventKey);
       return { improved: false, rank: await rankOf(kv, eventKey, latestTicks) };
     }
 
-    await kv.put(bestKey, String(entry.ticks));
-    if (Number.isFinite(prevTicks) && prevTicks !== entry.ticks) {
+    await kv.put(bestKey, String(toStore.ticks));
+    if (Number.isFinite(prevTicks) && prevTicks !== toStore.ticks) {
       await kv.delete(`lb:${eventKey}:${pad8(prevTicks)}:${pubPrefix}`);
     }
-    if (Number.isFinite(latestTicks) && latestTicks !== prevTicks && latestTicks !== entry.ticks) {
+    if (Number.isFinite(latestTicks) && latestTicks !== prevTicks && latestTicks !== toStore.ticks) {
       await kv.delete(`lb:${eventKey}:${pad8(latestTicks)}:${pubPrefix}`).catch(() => {});
     }
-    topCache.delete(eventKey);
-    return { improved: true, rank: await rankOf(kv, eventKey, entry.ticks) };
+    invalidateLeaderboardEventCache(eventKey);
+    return { improved: true, rank: await rankOf(kv, eventKey, toStore.ticks) };
   }
   return { improved: false, rank: await rankOf(kv, eventKey, prevTicks) };
+}
+
+/** Public helper for projected rank queries without mutating standings. */
+export async function projectedRankOf(kv: KVNamespace, eventKey: string, ticks: number): Promise<number> {
+  return rankOf(kv, eventKey, ticks);
+}
+
+/** KV fallback: stage a verified unnamed lap for deferred cryptographic claim (7-day TTL). */
+export async function stageUnclaimedKV(
+  kv: KVNamespace,
+  record: StagedUnclaimedRecord,
+  nowMs = Date.now(),
+): Promise<{ staged: boolean; projectedRank: number; qualifies: boolean; active: StagedUnclaimedRecord }> {
+  const bestKey = `best:${record.eventKey}:${record.pubkey}`;
+  const prevRaw = await kv.get(bestKey);
+  const parsedPrev = prevRaw === null ? Infinity : parseInt(prevRaw, 10);
+  const publishedTicks = Number.isFinite(parsedPrev) && parsedPrev > 0 ? parsedPrev : Infinity;
+
+  const unclaimedKey = `unclaimed:${record.eventKey}:${record.pubkey}`;
+  const existing = await kv.get<StagedUnclaimedRecord>(unclaimedKey, "json").catch(() => null);
+  const validExisting = existing && existing.expiresAt > nowMs ? existing : null;
+  const bestKnown = Math.min(publishedTicks, validExisting ? validExisting.ticks : Infinity);
+
+  let active = record;
+  let staged = false;
+  if (record.ticks < bestKnown) {
+    const ttlS = Math.max(60, Math.ceil((record.expiresAt - nowMs) / 1000));
+    await kv.put(unclaimedKey, JSON.stringify(record), { expirationTtl: ttlS });
+    staged = true;
+  } else if (validExisting) {
+    active = validExisting;
+  }
+  const projectedRank = await rankOf(kv, record.eventKey, active.ticks);
+  const qualifies = active.ticks < publishedTicks;
+  return { staged, projectedRank, qualifies, active };
+}
+
+export async function getUnclaimedKV(
+  kv: KVNamespace,
+  eventKey: string,
+  pubkey: string,
+  nowMs = Date.now(),
+): Promise<StagedUnclaimedRecord | null> {
+  const rec = await kv.get<StagedUnclaimedRecord>(`unclaimed:${eventKey}:${pubkey}`, "json").catch(() => null);
+  if (!rec || typeof rec.ticks !== "number" || rec.expiresAt <= nowMs) return null;
+  return rec;
+}
+
+export async function deleteUnclaimedKV(kv: KVNamespace, eventKey: string, pubkey: string): Promise<void> {
+  await kv.delete(`unclaimed:${eventKey}:${pubkey}`);
+}
+
+export async function checkAndRecordLogHashKV(
+  kv: KVNamespace,
+  eventKey: string,
+  logSha256: string,
+  pubkey: string,
+): Promise<{ duplicateOfOther: boolean; ownerPubkey?: string }> {
+  const key = `logsha:${eventKey}:${logSha256}`;
+  const existing = await kv.get(key);
+  if (existing && existing !== pubkey) {
+    return { duplicateOfOther: true, ownerPubkey: existing };
+  }
+  if (!existing) {
+    await kv.put(key, pubkey, { expirationTtl: 30 * 24 * 3600 });
+  }
+  return { duplicateOfOther: false };
 }
 
 async function rankOf(kv: KVNamespace, eventKey: string, ticks: number): Promise<number> {
@@ -117,10 +208,13 @@ export async function topEntries(
   kv: KVNamespace,
   eventKey: string,
   limit = 100,
+  opts?: TopEntriesOptions,
 ): Promise<LeaderboardEntry[]> {
   if (limit <= 0) return [];
   const now = Date.now();
-  const cached = topCache.get(eventKey);
+  const useVerify = !!opts?.secret;
+  const cacheKey = useVerify ? `${eventKey}|v:${opts?.allowUnsealedLegacy === false ? "strict" : "compat"}` : eventKey;
+  const cached = topCache.get(cacheKey);
   if (cached && cached.expiresAt > now && cached.limit >= limit) {
     return cached.entries.slice(0, limit);
   }
@@ -163,6 +257,12 @@ export async function topEntries(
 
     for (const item of resolved) {
       if (!item.entry) continue;
+      if (opts?.secret) {
+        const check = await verifyLeaderboardEntry(opts.secret, eventKey, item.entry, {
+          allowUnsealedLegacy: opts.allowUnsealedLegacy ?? true,
+        });
+        if (!check.valid) continue;
+      }
       const existing = entriesByPubkey.get(item.entry.pubkey);
       if (!existing) {
         entriesByPubkey.set(item.entry.pubkey, { keyName: item.keyName, entry: item.entry });
@@ -188,7 +288,7 @@ export async function topEntries(
     .map((v) => v.entry)
     .sort((a, b) => a.ticks - b.ticks);
   if (!truncatedLegacy && (!cached || cached.expiresAt <= now || limit >= cached.limit)) {
-    if (topCache.has(eventKey)) topCache.delete(eventKey);
+    if (topCache.has(cacheKey)) topCache.delete(cacheKey);
     if (topCache.size >= MAX_CACHE_ENTRIES) {
       for (const [key, rec] of topCache) {
         if (rec.expiresAt <= now) topCache.delete(key);
@@ -199,7 +299,7 @@ export async function topEntries(
         topCache.delete(oldest);
       }
     }
-    topCache.set(eventKey, { expiresAt: now + CACHE_TTL_MS, limit, entries });
+    topCache.set(cacheKey, { expiresAt: now + CACHE_TTL_MS, limit, entries });
   }
   return entries.slice(0, limit);
 }

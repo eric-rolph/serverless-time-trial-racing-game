@@ -41,6 +41,20 @@
   #damageDiagram .dmg-part.crit { fill: #ff3b2e; }
   #damageDiagram .dmg-part.off  { fill: rgba(255,59,46,0.12); stroke: #ff3b2e; stroke-dasharray: 2.5 2; stroke-width: 1.25; }
   #damageDiagram .dmg-lbl { font: 700 9px/1 "JetBrains Mono", monospace; letter-spacing: .06em; color: #f2f5fa; opacity: .88; }
+  /* Secure deferred driver name claim banner (debrief & standings) */
+  .claimBox {
+    margin: 10px 0 6px; padding: 10px 12px; border-radius: 8px;
+    background: rgba(34, 224, 208, 0.08); border: 1px solid rgba(34, 224, 208, 0.34);
+    display: flex; flex-direction: column; gap: 7px; font-size: 13px;
+  }
+  .claimBox[hidden] { display: none; }
+  .claimBox .claimRow { display: flex; gap: 8px; align-items: center; }
+  .claimBox input {
+    flex: 1; min-width: 0; padding: 7px 10px; border-radius: 6px;
+    background: rgba(9, 13, 21, 0.86); border: 1px solid rgba(255, 255, 255, 0.18);
+    color: #f4f7fc; font: 600 13px/1.2 "Titillium Web", sans-serif;
+  }
+  .claimBox button { white-space: nowrap; }
 </style>
 <link rel="stylesheet" href="session.css">
 </head>
@@ -84,7 +98,7 @@
     </div>
   </header>
   <section id="event">
-    <div class="eyeline"><svg class="icon"><use href="#flag"/></svg><span id="series">Weekly circuit</span>
+    <div class="eyeline"><svg class="icon"><use href="#flag"/></svg><span id="series">3-day rotating circuit</span>
       <button id="pickCircuit" hidden>Circuits <svg class="icon"><use href="#next"/></svg></button>
       <button id="watchGuide" hidden><svg viewBox="0 0 12 14" aria-hidden="true"><path fill="currentColor" d="M1 1v12l10-6z"/></svg>Guide lap</button>
     </div>
@@ -101,6 +115,13 @@
   <section id="board" hidden>
     <div class="sessionContext" id="recordContext" hidden></div>
     <h2 class="caps">Standings</h2>
+    <div id="boardClaimBox" class="claimBox" hidden>
+      <span id="boardClaimMsg">You have a verified hot lap waiting — enter your driver name to post it to the standings.</span>
+      <div class="claimRow">
+        <input type="text" id="boardClaimName" placeholder="Enter driver name" maxlength="24" autocomplete="off" aria-label="Driver name for standings">
+        <button id="boardClaimBtn" class="primary" type="button">Post time</button>
+      </div>
+    </div>
     <ol id="entries"><li class="sub">Loading times…</li></ol>
     <p id="ghostHelp">Select a driver to race their ghost.</p>
     <button id="studyCircuit" hidden>Watch guide lap <svg class="icon"><use href="#next"/></svg></button>
@@ -306,6 +327,13 @@
   <h2 id="verdict">Paused</h2>
   <div id="sessionClock"><span></span><time></time></div>
   <div id="result"></div>
+  <div id="claimPrompt" class="claimBox" hidden>
+    <span id="claimPromptMsg">Enter your driver name to post this verified hot lap to the standings:</span>
+    <div class="claimRow">
+      <input type="text" id="claimNameInput" placeholder="Driver name" maxlength="24" autocomplete="off" aria-label="Driver name to claim standings">
+      <button id="claimNameBtn" class="primary" type="button">Post to standings</button>
+    </div>
+  </div>
   <div class="actions">
     <button id="resume" class="primary">Resume</button><button id="again">Restart lap</button>
     <button id="advanceTurn" hidden>Next turn</button><button id="openTurns" hidden>Practice turns</button>
@@ -356,7 +384,7 @@
       <div class="row" id="cueSetting" hidden><label for="turnCues">Turn cues</label><input type="checkbox" id="turnCues" checked><span class="sub">Practice only · Distance to apex, target speed and braking prompt</span></div>
       <div class="row"><label for="drivingLine">Ghost line</label><input type="checkbox" id="drivingLine"><span class="sub">V · Follow the reference. Amber and red show braking.</span></div>
       <div class="row"><label for="showGhost">Ghost car</label><input type="checkbox" id="showGhost" checked><span class="sub">White pedal ticks compare inputs at the same distance.</span></div>
-      <div class="row"><label for="units">Speed</label><select id="units"><option value="km/h">km/h</option><option value="mph">mph</option></select><span class="sub" id="conditionNote">The weekly time trial uses a dry track.</span></div>
+      <div class="row"><label for="units">Speed</label><select id="units"><option value="km/h">km/h</option><option value="mph">mph</option></select><span class="sub" id="conditionNote">The 3-day rotating time trial uses a dry track.</span></div>
     </section>
     <section id="assistsPanel" role="tabpanel" aria-labelledby="assistsTab" hidden>
       <h3>Keyboard</h3>
@@ -400,6 +428,7 @@
       <div class="row"><label for="mixGears">Gearbox</label><input type="range" id="mixGears" min="0" max="100"><output for="mixGears"></output></div>
       <div class="row"><label for="mixTires">Tires &amp; brakes</label><input type="range" id="mixTires" min="0" max="100"><output for="mixTires"></output></div>
       <div class="row"><label for="mixRoad">Road &amp; wind</label><input type="range" id="mixRoad" min="0" max="100"><output for="mixRoad"></output></div>
+      <div class="row"><label for="mixCrowd">Crowd &amp; stadium</label><input type="range" id="mixCrowd" min="0" max="100"><output for="mixCrowd"></output></div>
       <p class="sub">Raise tires and brakes to hear slip sooner. Cockpit and chase cameras have different engine mixes.</p>
     </section>
     <section id="rigPanel" role="tabpanel" aria-labelledby="rigTab" hidden>

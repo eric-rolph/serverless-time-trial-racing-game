@@ -617,11 +617,15 @@ describe("worker referee end-to-end integration", () => {
     const lbResp = (await req("/api/leaderboard", env)).resp;
     expect(lbResp.status).toBe(200);
     expect(lbResp.headers.get("cache-control")).toContain("max-age=15");
-    expect((await lbResp.json()) as Record<string, unknown>).toEqual({
+    const lbBody = (await lbResp.json()) as Record<string, unknown>;
+    expect(lbBody).toMatchObject({
       track: trackHashHex,
       sim: simHashHex,
       entries: [],
     });
+    expect(typeof lbBody.digest).toBe("string");
+    expect((lbBody.digest as string)).toMatch(/^[0-9a-f]{64}$/);
+    expect((lbBody.rotation as Record<string, unknown>)?.periodDays).toBe(3);
     expect((await req("/api/leaderboard?track=not-a-hash", env)).resp.status).toBe(400);
 
     // GET /api/replay -> 400 bad id, 404 missing

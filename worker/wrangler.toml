@@ -10,6 +10,14 @@ kv_namespaces = [
   { binding = "LEADERBOARD", id = "427a0d7959b741f3bda621d63196711b" }
 ]
 
+[[durable_objects.bindings]]
+name = "REFEREE_LEDGER"
+class_name = "RefereeLedger"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RefereeLedger"]
+
 [[rules]]
 type = "CompiledWasm"
 globs = ["**/*.wasm"]
@@ -24,6 +32,9 @@ globs = ["**/*.bin"]
 #           sweeper validates them within ~30 minutes. Flip + redeploy to
 #           change cost/latency trade-off; no code changes needed.
 VALIDATE_MODE = "edge"
+# Production hard-requires a live /api/session challenge + signed RuntimeBehaviorV1
+# envelope on every submission (blocks unauthenticated offline TAS farms).
+REQUIRE_SESSION_PROOF = "true"
 
 [assets]
 directory = "public"
