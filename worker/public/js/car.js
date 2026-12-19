@@ -765,7 +765,7 @@ function getCockpitConsoleTextures() {
     plaqueMap.anisotropy = 8;
   }
 
-  // 4. STEALTH MATTE CHARCOAL ALCANTARA (#161920 -> #1e222b tonal flutes) + SINGLE LONGITUDINAL CRIMSON SEAM (#821c1c) (256×256)
+  // 4. STEALTH MATTE CHARCOAL ALCANTARA / FIA CONFOR-FOAM SUEDE (#181c24 -> #242934 tonal flutes, zero cartoon stripe) (256×256)
   let alcantaraMap = null;
   let alcantaraNormal = null;
   const aRes = makeCanvas(256, 256);
@@ -777,30 +777,30 @@ function getCockpitConsoleTextures() {
     const rng = mulberry32(0xa1ca7a4a);
     for (let y = 0; y < S; y++) {
       for (let x = 0; x < S; x++) {
-        // Subtle tonal dark-charcoal padded longitudinal flutes (#161920 -> #1e222b) + fine suede micro-nap (ZERO cross-grid!)
+        // Organic microfiber Alcantara / Nomex suede nap with subtle molded cushion panel channels
         const fluteU = (x % 64) / 64;
         const du = Math.min(fluteU, 1 - fluteU);
-        const groove = du < 0.055 ? (1 - du / 0.055) * 0.28 : 0;
+        const groove = du < 0.048 ? (1 - du / 0.048) * 0.24 : 0;
         const puff = Math.sin(fluteU * Math.PI);
-        const nap = (rng() - 0.5) * 0.12;
-        // Single restrained 2 px thin dark-crimson (#821c1c) longitudinal French needle-dash stitch along ONE crest seam (x = 127..128)
-        const isStitch = (x === 127 || x === 128) && ((y % 12) < 5);
-        const h = Math.max(0.05, Math.min(1, 0.54 + puff * 0.20 - groove + (isStitch ? 0.12 : 0) + nap));
+        const fineGrain = (rng() - 0.5) * 0.22;
+        const suedePatch = Math.sin(x * 0.075 + Math.cos(y * 0.06) * 2.2) * 0.08 + Math.cos(y * 0.09 - x * 0.04) * 0.06;
+        const isStitch = (x === 63 || x === 127 || x === 191) && ((y % 10) < 5);
+        const h = Math.max(0.05, Math.min(1, 0.54 + puff * 0.16 - groove + suedePatch + fineGrain * 0.55 + (isStitch ? 0.10 : 0)));
         heights[y * S + x] = h;
 
         const idx = (y * S + x) * 4;
         if (isStitch) {
-          // Restrained fine dark-crimson single longitudinal needle stitch (#821c1c)
-          d[idx] = 130;
-          d[idx + 1] = 28;
-          d[idx + 2] = 28;
+          // Subtle tonal graphite double-needle stitch catching soft raking sheen
+          d[idx] = 48;
+          d[idx + 1] = 52;
+          d[idx + 2] = 60;
           d[idx + 3] = 255;
         } else {
-          // Stealth matte charcoal Alcantara (#161920 = 22,25,32) rising smoothly on flutes to (#1e222b = 30,34,43)
-          const tFlute = Math.max(0, Math.min(1, puff * 0.92 - groove * 1.15 + nap * 0.45));
-          d[idx] = Math.max(16, Math.min(34, Math.round(22 + tFlute * 8)));
-          d[idx + 1] = Math.max(19, Math.min(38, Math.round(25 + tFlute * 9)));
-          d[idx + 2] = Math.max(25, Math.min(48, Math.round(32 + tFlute * 11)));
+          // Deep authentic charcoal FIA Alcantara/Confor-Foam suede (#151820 -> #1f242e, zero light-grey wash!)
+          const tFlute = Math.max(0, Math.min(1, puff * 0.68 + suedePatch * 1.3 - groove * 1.1 + fineGrain * 0.48));
+          d[idx] = Math.max(15, Math.min(38, Math.round(18 + tFlute * 11)));
+          d[idx + 1] = Math.max(17, Math.min(42, Math.round(20 + tFlute * 12)));
+          d[idx + 2] = Math.max(21, Math.min(48, Math.round(25 + tFlute * 14)));
           d[idx + 3] = 255;
         }
       }
@@ -809,14 +809,14 @@ function getCockpitConsoleTextures() {
     alcantaraMap = new THREE.CanvasTexture(aRes.cv);
     alcantaraMap.colorSpace = THREE.SRGBColorSpace;
     alcantaraMap.wrapS = alcantaraMap.wrapT = THREE.RepeatWrapping;
-    alcantaraMap.repeat.set(1, 2);
+    alcantaraMap.repeat.set(2, 2);
     alcantaraMap.anisotropy = 6;
 
-    alcantaraNormal = heightFieldToNormalTexture(heights, S, S, 2.0, true);
-    if (alcantaraNormal) alcantaraNormal.repeat.set(1, 2);
+    alcantaraNormal = heightFieldToNormalTexture(heights, S, S, 2.35, true);
+    if (alcantaraNormal) alcantaraNormal.repeat.set(2, 2);
   }
 
-  // 5. WOVEN STAINLESS-STEEL AEROQUIP HYDRAULIC OVERBRAID (128×128)
+  // 5. WOVEN STAINLESS-STEEL AEROQUIP HYDRAULIC OVERBRAID (128×128, crisp metallic wire contrast)
   let braidMap = null;
   let braidNormal = null;
   const bRes = makeCanvas(128, 128);
@@ -827,17 +827,19 @@ function getCockpitConsoleTextures() {
     const heights = new Float32Array(S * S);
     for (let y = 0; y < S; y++) {
       for (let x = 0; x < S; x++) {
-        const a = Math.sin(((x + y) / 16) * Math.PI * 2);
-        const b = Math.sin(((x - y) / 16) * Math.PI * 2);
-        const strand = Math.max(0, a) * 0.65 + Math.max(0, b) * 0.65;
-        const fine = 0.5 + 0.5 * Math.sin(((x + y) / 3.2) * Math.PI * 2);
-        const h = Math.max(0.08, Math.min(1, 0.28 + strand * 0.48 + fine * 0.14));
+        const a = Math.sin(((x + y) / 14) * Math.PI * 2);
+        const b = Math.sin(((x - y) / 14) * Math.PI * 2);
+        const over = ((Math.floor((x + y) / 7) + Math.floor((x - y + 256) / 7)) & 1) === 0;
+        const primary = over ? Math.max(0, a) : Math.max(0, b);
+        const secondary = over ? Math.max(0, b) * 0.45 : Math.max(0, a) * 0.45;
+        const wireStrands = 0.5 + 0.5 * Math.sin(((over ? x - y : x + y) / 2.2) * Math.PI * 2);
+        const h = Math.max(0.06, Math.min(1, 0.16 + primary * 0.62 + secondary * 0.14 + wireStrands * 0.12));
         heights[y * S + x] = h;
-        const v = Math.round(86 + h * 112);
+        const v = Math.round(96 + h * 144);
         const idx = (y * S + x) * 4;
-        d[idx] = Math.round(v * 0.96);
-        d[idx + 1] = v;
-        d[idx + 2] = Math.min(255, Math.round(v * 1.06));
+        d[idx] = Math.min(255, Math.round(v * 0.96));
+        d[idx + 1] = Math.min(255, v);
+        d[idx + 2] = Math.min(255, Math.round(v * 1.05));
         d[idx + 3] = 255;
       }
     }
@@ -845,11 +847,11 @@ function getCockpitConsoleTextures() {
     braidMap = new THREE.CanvasTexture(bRes.cv);
     braidMap.colorSpace = THREE.SRGBColorSpace;
     braidMap.wrapS = braidMap.wrapT = THREE.RepeatWrapping;
-    braidMap.repeat.set(16, 2);
+    braidMap.repeat.set(18, 2);
     braidMap.anisotropy = 6;
 
-    braidNormal = heightFieldToNormalTexture(heights, S, S, 2.8, true);
-    if (braidNormal) braidNormal.repeat.set(16, 2);
+    braidNormal = heightFieldToNormalTexture(heights, S, S, 3.2, true);
+    if (braidNormal) braidNormal.repeat.set(18, 2);
   }
 
   // 6. EMBROIDERED FIA APEX SHOULDER HARNESS PAD TOP PATCH (256×512 portrait -> upright on top face!)
@@ -991,6 +993,164 @@ function getCockpitConsoleTextures() {
     if (pedalBilletNormal) pedalBilletNormal.repeat.set(2, 2);
   }
 
+  // 9. COARSE SILICON-CARBIDE SCUFFED ANTI-SLIP HEEL-REST GRIP TAPE (256×256)
+  let gripTapeMap = null;
+  let gripTapeNormal = null;
+  const gtRes = makeCanvas(256, 256);
+  if (gtRes) {
+    const S = 256;
+    const img = gtRes.ctx.createImageData(S, S);
+    const d = img.data;
+    const gH = new Float32Array(S * S);
+    const rng = mulberry32(0x64197a9e);
+    for (let y = 0; y < S; y++) {
+      const v = y / S;
+      for (let x = 0; x < S; x++) {
+        const u = x / S;
+        // Two worn boot-heel scuff ovals (left brake foot & right throttle heel)
+        const dL = Math.hypot((u - 0.30) * 1.4, (v - 0.52) * 1.8);
+        const dR = Math.hypot((u - 0.72) * 1.4, (v - 0.50) * 1.8);
+        const scuff = Math.max(0, 1 - dL * 2.1) * 0.72 + Math.max(0, 1 - dR * 2.1) * 0.85;
+        const grit = rng();
+        const sparkle = grit > 0.94 ? 1.0 : 0.0;
+        const h = Math.max(0.04, Math.min(0.98, 0.25 + grit * 0.65 - scuff * 0.22));
+        gH[y * S + x] = h;
+        const base = 24 + grit * 26 + scuff * 32 + sparkle * 38;
+        const idx = (y * S + x) * 4;
+        d[idx] = Math.min(148, Math.round(base * 0.96));
+        d[idx + 1] = Math.min(152, Math.round(base * 0.98));
+        d[idx + 2] = Math.min(160, Math.round(base * 1.04));
+        d[idx + 3] = 255;
+      }
+    }
+    gtRes.ctx.putImageData(img, 0, 0);
+    gripTapeMap = new THREE.CanvasTexture(gtRes.cv);
+    gripTapeMap.colorSpace = THREE.SRGBColorSpace;
+    gripTapeMap.wrapS = gripTapeMap.wrapT = THREE.RepeatWrapping;
+    gripTapeMap.anisotropy = 6;
+
+    gripTapeNormal = heightFieldToNormalTexture(gH, S, S, 3.6, true);
+  }
+
+  // 10. WOVEN FIA CRIMSON HERRINGBONE TWILL 6-POINT HARNESS WEBBING (128×256)
+  let harnessWebbingMap = null;
+  let harnessWebbingNormal = null;
+  const hwRes = makeCanvas(128, 256);
+  if (hwRes) {
+    const W = 128, H = 256;
+    const img = hwRes.ctx.createImageData(W, H);
+    const d = img.data;
+    const hBuf = new Float32Array(W * H);
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const u = x / W;
+        const edge = Math.min(u, 1 - u);
+        const isSelvedge = edge < 0.065;
+        // Classic motorsport 5-rib herringbone twill weave
+        const panel = Math.floor(x / 24) & 1;
+        const dir = panel ? (x + y) : (x - y + 512);
+        const twill = 0.5 + 0.5 * Math.sin((dir / 5.5) * Math.PI * 2);
+        const rib = 0.5 + 0.5 * Math.sin((y / 3.2) * Math.PI * 2);
+        const h = Math.max(0.08, Math.min(0.96, 0.34 + twill * 0.36 + rib * 0.22 - (isSelvedge ? 0.14 : 0)));
+        hBuf[y * W + x] = h;
+        const idx = (y * W + x) * 4;
+        const shade = isSelvedge ? 0.58 : (0.72 + h * 0.42);
+        d[idx] = Math.min(255, Math.round(168 * shade));
+        d[idx + 1] = Math.min(255, Math.round(24 * shade));
+        d[idx + 2] = Math.min(255, Math.round(22 * shade));
+        d[idx + 3] = 255;
+      }
+    }
+    hwRes.ctx.putImageData(img, 0, 0);
+    harnessWebbingMap = new THREE.CanvasTexture(hwRes.cv);
+    harnessWebbingMap.colorSpace = THREE.SRGBColorSpace;
+    harnessWebbingMap.wrapS = harnessWebbingMap.wrapT = THREE.RepeatWrapping;
+    harnessWebbingMap.repeat.set(1, 4);
+    harnessWebbingMap.anisotropy = 6;
+
+    harnessWebbingNormal = heightFieldToNormalTexture(hBuf, W, H, 2.8, true);
+    if (harnessWebbingNormal) harnessWebbingNormal.repeat.set(1, 4);
+  }
+
+  // 10b. WOVEN WHITE FIA 8853-2016 HOMOLOGATION STRAP LABEL (128×256)
+  let harnessTagMap = null;
+  const htRes = makeCanvas(128, 256);
+  if (htRes) {
+    const { cv, ctx } = htRes;
+    ctx.fillStyle = "#e6e8ec";
+    ctx.fillRect(0, 0, 128, 256);
+    ctx.strokeStyle = "#1a1e26";
+    ctx.lineWidth = 4;
+    ctx.strokeRect(8, 8, 112, 240);
+    ctx.fillStyle = "#b01e1c";
+    ctx.fillRect(14, 14, 100, 38);
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "900 22px Arial,sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("FIA", 64, 41);
+    ctx.fillStyle = "#161a22";
+    ctx.font = "900 18px Arial,sans-serif";
+    ctx.fillText("8853-2016", 64, 82);
+    ctx.font = "800 13px Arial,sans-serif";
+    ctx.fillText("SH.027.25-T-6", 64, 112);
+    ctx.fillStyle = "#3a4250";
+    ctx.fillRect(20, 128, 88, 3);
+    ctx.font = "800 13px Arial,sans-serif";
+    ctx.fillText("NOT VALID", 64, 156);
+    ctx.fillText("AFTER 2030", 64, 176);
+    ctx.fillStyle = "#b01e1c";
+    ctx.font = "italic 900 20px Arial,sans-serif";
+    ctx.fillText("SABELT", 64, 224);
+    harnessTagMap = new THREE.CanvasTexture(cv);
+    harnessTagMap.colorSpace = THREE.SRGBColorSpace;
+    harnessTagMap.anisotropy = 4;
+  }
+
+  // 11. GOLDEN-AMBER KAPTON SPIRAL-LACED WIRE HARNESS WRAP (128×128)
+  let kaptonMap = null;
+  let kaptonNormal = null;
+  const kpRes = makeCanvas(128, 128);
+  if (kpRes) {
+    const S = 128;
+    const img = kpRes.ctx.createImageData(S, S);
+    const d = img.data;
+    const kH = new Float32Array(S * S);
+    for (let y = 0; y < S; y++) {
+      for (let x = 0; x < S; x++) {
+        // Overlapping diagonal Kapton amber polyimide tape bands + braided wire bundle ribs beneath
+        const band = ((x * 2 + y) % 32) / 32;
+        const lapEdge = band < 0.14 ? (band / 0.14) : 1.0;
+        const rib = 0.5 + 0.5 * Math.sin((y / 10) * Math.PI * 2);
+        const lace = Math.abs(((x * 2 - y + 256) % 48) - 24) < 2.2 ? 0.25 : 0;
+        const h = Math.max(0.08, Math.min(0.98, 0.34 + lapEdge * 0.36 + rib * 0.16 + lace));
+        kH[y * S + x] = h;
+        const idx = (y * S + x) * 4;
+        if (lace > 0) {
+          // Waxed cream Nomex lacing cord binding the burnt-amber Kapton bundle
+          d[idx] = 186;
+          d[idx + 1] = 172;
+          d[idx + 2] = 140;
+        } else {
+          // Authentic deep burnt-amber translucent polyimide Kapton tape (matches ref_02, never neon orange!)
+          const glow = 0.62 + h * 0.44;
+          d[idx] = Math.min(255, Math.round(146 * glow));
+          d[idx + 1] = Math.min(255, Math.round(84 * glow));
+          d[idx + 2] = Math.min(255, Math.round(14 * glow));
+        }
+        d[idx + 3] = 255;
+      }
+    }
+    kpRes.ctx.putImageData(img, 0, 0);
+    kaptonMap = new THREE.CanvasTexture(kpRes.cv);
+    kaptonMap.colorSpace = THREE.SRGBColorSpace;
+    kaptonMap.wrapS = kaptonMap.wrapT = THREE.RepeatWrapping;
+    kaptonMap.repeat.set(8, 2);
+    kaptonMap.anisotropy = 6;
+
+    kaptonNormal = heightFieldToNormalTexture(kH, S, S, 2.8, true);
+    if (kaptonNormal) kaptonNormal.repeat.set(8, 2);
+  }
+
   _cockpitTexCache = {
     leftMap,
     rightMap,
@@ -1007,6 +1167,13 @@ function getCockpitConsoleTextures() {
     braidMap,
     braidNormal,
     harnessPatchMap,
+    gripTapeMap,
+    gripTapeNormal,
+    harnessWebbingMap,
+    harnessWebbingNormal,
+    harnessTagMap,
+    kaptonMap,
+    kaptonNormal,
   };
   return _cockpitTexCache;
 }
@@ -4256,14 +4423,14 @@ function applyTriplanarCarbonShader(mat, tag = "carbon", brakeThermal = null, re
   const hasRearBounce = !!rearBounce;
   const hasNightFill = !!nightFill;
   mat.customProgramCacheKey = () =>
-    "apex_carbon_triplanar_2026_v5_" + tag + (hasThermal ? "_ww" : "") + (hasRearBounce ? "_rb" : "") + (hasNightFill ? "_nf" : "") + "_atmo";
+    "apex_carbon_triplanar_2026_v6_" + tag + (hasThermal ? "_ww" : "") + (hasRearBounce ? "_rb" : "") + (hasNightFill ? "_nf" : "") + "_atmo";
   const isSatin = tag === "satin";
   const isBulkhead = tag === "bulkhead";
   const isHalo = tag === "halo";
   const isCockpit = tag === "cockpit";
   const isGloss = tag === "gloss";
   const isObsidian = tag === "obsidian";
-  const isGlossy = isGloss || isObsidian || isHalo || isCockpit;
+  const isGlossy = isGloss || isObsidian || isHalo || isCockpit || isBulkhead;
   const weaveFreq = isHalo ? "22.0" : isCockpit ? "24.0" : isBulkhead ? "22.0" : "14.0";
   mat.onBeforeCompile = (shader) => {
     if (hasThermal) {
@@ -4344,20 +4511,24 @@ function applyTriplanarCarbonShader(mat, tag = "carbon", brakeThermal = null, re
                 : isObsidian
                   ? "sampledDiffuseColor.rgb = (vec3(0.016, 0.018, 0.022) + sampledDiffuseColor.rgb * 0.52) * mix(1.0, 0.24, obsUndercut);"
                   : isBulkhead
-                    ? `float bhY = smoothstep(0.18, 0.37, vCarbonPos.y);
-                       float bhZ = 1.0 - smoothstep(0.32, 0.66, vCarbonPos.z);
-                       float bhCorner = 1.0 - smoothstep(0.14, 0.25, abs(vCarbonPos.x)) * (1.0 - smoothstep(0.19, 0.28, vCarbonPos.y)) * 0.38;
-                       float bhAO = clamp(mix(0.32, 1.0, bhY) * mix(0.46, 1.0, bhZ) * bhCorner, 0.20, 1.0);
-                       sampledDiffuseColor.rgb = (vec3(0.007, 0.009, 0.013) + sampledDiffuseColor.rgb * 0.40) * vec3(0.92, 0.97, 1.06) * mix(0.55, 1.0, bhAO);`
+                    ? `float bhY = smoothstep(0.18, 0.38, vCarbonPos.y);
+                       float bhZ = 1.0 - smoothstep(0.38, 0.68, vCarbonPos.z);
+                       float bhCorner = 1.0 - smoothstep(0.16, 0.25, abs(vCarbonPos.x)) * (1.0 - smoothstep(0.19, 0.27, vCarbonPos.y)) * 0.26;
+                       float bhAO = clamp(mix(0.56, 1.0, bhY) * mix(0.62, 1.0, bhZ) * bhCorner, 0.40, 1.0);
+                       float bhPlyLap = 0.94 + 0.06 * sin(vCarbonPos.z * 11.0 + vCarbonPos.y * 6.5);
+                       float bhAniso = 0.88 + 0.26 * abs(dot(normalize(vViewPosition), vCarbonAxisZ));
+                       sampledDiffuseColor.rgb = (vec3(0.024, 0.027, 0.033) + sampledDiffuseColor.rgb * 0.72 * bhAniso) * bhPlyLap * mix(0.64, 1.0, bhAO);`
                     : isHalo
                       ? `float cHaloUnder = smoothstep(0.25, -0.55, cObjN.y);
+                         float cHaloAniso = 0.90 + 0.22 * abs(dot(normalize(vViewPosition), vCarbonAxisZ));
                          sampledDiffuseColor.rgb = mix(
-                           vec3(0.012, 0.014, 0.018) + sampledDiffuseColor.rgb * 0.48,
-                           vec3(0.008, 0.009, 0.012) + sampledDiffuseColor.rgb * 0.26,
+                           vec3(0.022, 0.025, 0.031) + sampledDiffuseColor.rgb * 0.68 * cHaloAniso,
+                           vec3(0.014, 0.016, 0.020) + sampledDiffuseColor.rgb * 0.42,
                            cHaloUnder
                          );`
                       : isCockpit
-                        ? "sampledDiffuseColor.rgb = (vec3(0.010, 0.013, 0.018) + sampledDiffuseColor.rgb * 0.42) * vec3(0.92, 0.97, 1.06);"
+                        ? `float ckAniso = 0.88 + 0.26 * abs(dot(normalize(vViewPosition), vCarbonAxisZ));
+                           sampledDiffuseColor.rgb = (vec3(0.026, 0.029, 0.035) + sampledDiffuseColor.rgb * 0.74 * ckAniso);`
                         : ""
           }
           diffuseColor *= sampledDiffuseColor;
@@ -4379,28 +4550,28 @@ function applyTriplanarCarbonShader(mat, tag = "carbon", brakeThermal = null, re
             #ifdef USE_ROUGHNESSMAP
               vec4 texelRoughness = apexSampleCarbonTri(roughnessMap, vCarbonPos, cTriW, cWeaveScale);
               float bhT = clamp((texelRoughness.g - 0.21) / 0.41, 0.0, 1.0);
-              roughnessFactor = mix(0.72, mix(0.62, 0.82, bhT), 0.35 + 0.65 * cWeaveAA);
+              roughnessFactor = mix(0.42, mix(0.30, 0.56, bhT), 0.35 + 0.65 * cWeaveAA);
             #else
-              roughnessFactor = 0.72;
+              roughnessFactor = 0.42;
             #endif`
             : isHalo
               ? `float roughnessFactor = roughness;
               #ifdef USE_ROUGHNESSMAP
                 vec4 texelRoughness = apexSampleCarbonTri(roughnessMap, vCarbonPos, cTriW, cWeaveScale);
                 float haloT = clamp((texelRoughness.g - 0.21) / 0.41, 0.0, 1.0);
-                roughnessFactor = mix(0.42, mix(0.36, 0.52, haloT), 0.35 + 0.65 * cWeaveAA);
+                roughnessFactor = mix(0.36, mix(0.26, 0.48, haloT), 0.35 + 0.65 * cWeaveAA);
               #else
-                roughnessFactor = 0.42;
+                roughnessFactor = 0.36;
               #endif
-              roughnessFactor = mix(roughnessFactor, 0.72, smoothstep(0.25, -0.55, cObjN.y) * 0.65);`
+              roughnessFactor = mix(roughnessFactor, 0.54, smoothstep(0.25, -0.55, cObjN.y) * 0.55);`
               : isCockpit
                 ? `float roughnessFactor = roughness;
                 #ifdef USE_ROUGHNESSMAP
                   vec4 texelRoughness = apexSampleCarbonTri(roughnessMap, vCarbonPos, cTriW, cWeaveScale);
                   float ckT = clamp((texelRoughness.g - 0.21) / 0.41, 0.0, 1.0);
-                  roughnessFactor = mix(0.46, mix(0.36, 0.56, ckT), 0.35 + 0.65 * cWeaveAA);
+                  roughnessFactor = mix(0.36, mix(0.26, 0.50, ckT), 0.35 + 0.65 * cWeaveAA);
                 #else
-                  roughnessFactor = 0.46;
+                  roughnessFactor = 0.36;
                 #endif`
                 : `float roughnessFactor = roughness;
                 #ifdef USE_ROUGHNESSMAP
@@ -4429,11 +4600,14 @@ function applyTriplanarCarbonShader(mat, tag = "carbon", brakeThermal = null, re
       shader.fragmentShader = shader.fragmentShader.replace(
         "#include <lights_fragment_end>",
         `#include <lights_fragment_end>
-        float bhEndY = smoothstep(0.18, 0.37, vCarbonPos.y);
-        float bhEndZ = 1.0 - smoothstep(0.32, 0.66, vCarbonPos.z);
-        float bhEndAO = clamp(mix(0.32, 1.0, bhEndY) * mix(0.46, 1.0, bhEndZ), 0.20, 1.0);
-        reflectedLight.indirectDiffuse *= bhEndAO;
-        reflectedLight.indirectSpecular *= bhEndAO * 0.26;`,
+        float bhEndY = smoothstep(0.18, 0.38, vCarbonPos.y);
+        float bhEndZ = 1.0 - smoothstep(0.38, 0.68, vCarbonPos.z);
+        float bhEndAO = clamp(mix(0.56, 1.0, bhEndY) * mix(0.62, 1.0, bhEndZ), 0.42, 1.0);
+        reflectedLight.indirectDiffuse *= mix(0.62, 1.0, bhEndAO);
+        reflectedLight.indirectSpecular *= mix(0.46, 0.90, bhEndAO);
+        #ifdef USE_CLEARCOAT
+          clearcoatSpecularIndirect *= mix(0.38, 0.85, bhEndAO);
+        #endif`,
       );
     }
     if (isGlossy) {
@@ -5807,41 +5981,41 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
   carbonGloss.userData.dryCcRough = 0.10;
   carbonGloss.userData.wetCcRough = 0.045;
 
-  // Stealth matte anti-glare 3K twill carbon for the FIA Halo bow & front pillar
+  // Satin-clearcoated autoclave 2×2 twill carbon for the FIA Halo bow & front pillar
   const haloCarbonMat = (!translucent && typeof THREE.MeshPhysicalMaterial === "function")
     ? applyTriplanarCarbonShader(new THREE.MeshPhysicalMaterial({
-        color: 0x343a44,
+        color: 0x424a56,
         map: carbonTex.map ?? null,
         normalMap: carbonTex.normalMap ?? null,
-        normalScale: new THREE.Vector2(0.45, 0.45),
+        normalScale: new THREE.Vector2(0.50, 0.50),
         roughnessMap: carbonTex.roughnessMap ?? null,
-        metalness: 0.06,
-        roughness: 0.42,
-        clearcoat: 0.08,
-        clearcoatRoughness: 0.38,
-        envMapIntensity: 0.35,
+        metalness: 0.14,
+        roughness: 0.36,
+        clearcoat: 0.48,
+        clearcoatRoughness: 0.22,
+        envMapIntensity: 0.62,
       }), "halo", null, null, cockpitNightFill)
-    : stdMat(CARBON_DARK, { metalness: 0.06, roughness: 0.42 });
-  haloCarbonMat.userData.dryCcRough = 0.38;
-  haloCarbonMat.userData.wetCcRough = 0.14;
+    : stdMat(CARBON_DARK, { metalness: 0.12, roughness: 0.38 });
+  haloCarbonMat.userData.dryCcRough = 0.22;
+  haloCarbonMat.userData.wetCcRough = 0.08;
 
-  // Dedicated rich dark autoclave physical-scale 3K twill carbon for cockpit interior trim (matches wheel!)
+  // Autoclave satin-gloss 2×2 twill carbon for cockpit coaming sill, bucket seat shell, ribs & console housings
   const cockpitCarbonTrimMat = (!translucent && typeof THREE.MeshPhysicalMaterial === "function")
     ? applyTriplanarCarbonShader(new THREE.MeshPhysicalMaterial({
-        color: 0x303640,
+        color: 0x464f5c,
         map: carbonTex.map ?? null,
         normalMap: carbonTex.normalMap ?? null,
-        normalScale: new THREE.Vector2(0.34, 0.34),
+        normalScale: new THREE.Vector2(0.48, 0.48),
         roughnessMap: carbonTex.roughnessMap ?? null,
-        metalness: 0.12,
-        roughness: 0.52,
-        clearcoat: 0.22,
-        clearcoatRoughness: 0.26,
-        envMapIntensity: 0.26,
+        metalness: 0.16,
+        roughness: 0.36,
+        clearcoat: 0.56,
+        clearcoatRoughness: 0.18,
+        envMapIntensity: 0.65,
       }), "cockpit", null, null, cockpitNightFill)
-    : stdMat(CARBON_DARK, { metalness: 0.12, roughness: 0.50 });
-  cockpitCarbonTrimMat.userData.dryCcRough = 0.26;
-  cockpitCarbonTrimMat.userData.wetCcRough = 0.12;
+    : stdMat(CARBON_DARK, { metalness: 0.14, roughness: 0.42 });
+  cockpitCarbonTrimMat.userData.dryCcRough = 0.18;
+  cockpitCarbonTrimMat.userData.wetCcRough = 0.08;
 
   // Dark autoclave structural woven carbon (wishbones, diffuser, Venturi floor, cockpit cowl)
   const carbonSatin = translucent
@@ -5856,18 +6030,21 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
         envMapIntensity: 0.38,
       }), "satin", null, rearTaillightBounce);
 
-  // Deep-AO autoclave matte 3K twill carbon for cockpit monocoque tub walls & floor (<= 0.22 envMap -> zero grass reflection!)
-  const bulkheadMat = translucent
-    ? stdMat(0x101319, { metalness: 0.06, roughness: 0.78 })
-    : applyTriplanarCarbonShader(stdMat(0x262a33, {
+  // Satin-clearcoated autoclave 2×2 twill carbon for cockpit monocoque tub walls, footwell & bulkhead
+  const bulkheadMat = (!translucent && typeof THREE.MeshPhysicalMaterial === "function")
+    ? applyTriplanarCarbonShader(new THREE.MeshPhysicalMaterial({
+        color: 0x404855,
         map: carbonTex.map ?? null,
         normalMap: carbonTex.normalMap ?? null,
-        normalScale: new THREE.Vector2(0.34, 0.34),
+        normalScale: new THREE.Vector2(0.48, 0.48),
         roughnessMap: carbonTex.roughnessMap ?? null,
-        metalness: 0.06,
-        roughness: 1.0,
-        envMapIntensity: 0.16,
-      }), "bulkhead", null, null, cockpitNightFill);
+        metalness: 0.14,
+        roughness: 0.42,
+        clearcoat: 0.48,
+        clearcoatRoughness: 0.22,
+        envMapIntensity: 0.56,
+      }), "bulkhead", null, null, cockpitNightFill)
+    : stdMat(0x282d36, { metalness: 0.12, roughness: 0.48 });
 
   const accentMat = stdMat(translucent ? colorHex : 0xf8f8f6, {
     roughness: .32, metalness: .12,
@@ -6041,17 +6218,21 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
       pr: [0.20, 0.195, -1.24],
     },
   ];
-  const lining = translucent
-    ? stdMat(0x14161c, { roughness: 0.90, metalness: 0 })
-    : applyCockpitLiningShader(stdMat(nomexTex.liningMap ? 0xffffff : 0x181b22, {
+  const lining = (!translucent && typeof THREE.MeshPhysicalMaterial === "function")
+    ? applyCockpitLiningShader(new THREE.MeshPhysicalMaterial({
+        color: nomexTex.liningMap ? 0xffffff : 0x1b1f27,
         map: nomexTex.liningMap ?? null,
-        roughness: 0.92,
+        roughness: 0.90,
         metalness: 0.0,
         normalMap: nomexTex.liningNormalMap ?? nomexTex.normalMap ?? null,
-        normalScale: new THREE.Vector2(0.36, 0.36),
+        normalScale: new THREE.Vector2(0.42, 0.42),
         roughnessMap: nomexTex.roughnessMap ?? null,
-        envMapIntensity: 0.14,
-      }));
+        sheen: 0.72,
+        sheenRoughness: 0.66,
+        sheenColor: new THREE.Color(0x6c7688),
+        envMapIntensity: 0.24,
+      }))
+    : stdMat(0x161920, { roughness: 0.90, metalness: 0 });
   const tcamMat = stdMat(translucent ? colorHex : 0xf2cf1d, { metalness: 0.16, roughness: 0.24 });
 
   // =========================================================================
@@ -6105,20 +6286,37 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
       geo.applyMatrix4(node.matrixWorld);
       const srcMatName = node.material?.name || "carbon";
       const isHaloPost = node.name.startsWith("halopost");
-      // Replace coarse 11-point faceted FIA_Halo_Bow & 5-point crest with silky Catmull-Rom aero hoop below,
-      // AND strip protruding Cockpit_Carbon_Rim forward gun-barrel horns jutting into the cockpit sightline!
+      // Replace coarse 11-point faceted FIA_Halo_Bow, leftover rear Halo legs/stump, boxy GLB mirror stalks/shrouds,
+      // AND protruding Cockpit_Carbon_Rim forward gun-barrel horns with sleek custom autoclave 2×2 carbon geometry!
       if (!isHaloPost && srcMatName === "carbon") {
         geo = stripTrianglesInRegion(
           geo,
           (x, y, z) => (y > 0.55 && z > -0.25 && z < 0.78)
-            || (Math.abs(x) > 0.18 && Math.abs(x) < 0.36 && y > 0.36 && y < 0.46 && z > 0.45 && z < 0.86),
+            || (Math.abs(x) > 0.16 && Math.abs(x) < 0.40 && y > 0.42 && y < 0.66 && z > -0.52 && z <= -0.20)
+            || (Math.abs(x) > 0.18 && Math.abs(x) < 0.36 && y > 0.36 && y < 0.46 && z > 0.45 && z < 0.86)
+            || (Math.abs(x) > 0.34 && y > 0.375 && z > 0.54 && z < 0.76),
         );
       } else if (srcMatName === "carbon_matte") {
         // Strip chunky matte-grey nose blister Cockpit_Carbon_Cowl (y > 0.20, z > 0.58) replaced by flush
         // machined autoclave-carbon damper-access vanity panel + Dzus fasteners below; preserves Venturi_Floor.
         geo = stripTrianglesInRegion(geo, (_x, y, z) => y > 0.20 && z > 0.58);
       } else if (srcMatName === "scarlet") {
-        geo = stripTrianglesInRegion(geo, (_x, y, z) => y > 0.68 && z > 0.30 && z < 0.78);
+        // Strip old Halo scarlet crest & boxy GLB red mirror pods (replaced by sculpted carbon/scarlet aero mirrors)
+        geo = stripTrianglesInRegion(
+          geo,
+          (x, y, z) => (y > 0.68 && z > 0.30 && z < 0.78)
+            || (Math.abs(x) > 0.42 && y > 0.38 && z > 0.55 && z < 0.76),
+        );
+        // Re-materialize any inward-facing cockpit-well monocoque triangles from scarlet -> autoclave 2×2 carbon
+        // so ZERO exterior red paint ever bleeds inside the cockpit tub!
+        if (geo) {
+          const splitTub = partitionTrianglesInRegion(
+            geo,
+            (x, y, z) => Math.abs(x) < 0.285 && y > 0.16 && y < 0.425 && z > -0.40 && z < 0.58,
+          );
+          geo = splitTub.kept;
+          if (splitTub.extracted) add(computeCreaseSplitNormals(splitTub.extracted, 38), bulkheadMat);
+        }
       } else if (srcMatName === "radiator") {
         // Strip flat protruding Sidepod_Radiator front cap (z > 0.0); replaced below by deeply recessed
         // backward-raked multi-fin heat exchanger behind dark carbon intake guide vanes (preserves airbox z < 0).
@@ -6163,21 +6361,20 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
       }
     });
 
-    // Silky 64-segment Catmull-Rom FIA Halo aero hoop with constant-curvature front brow
-    // (eliminates center V-pinch crease when center pillar is hidden in cockpit view)
+    // Silky 64-segment Catmull-Rom FIA Halo aero hoop terminating cleanly inside the rear billet titanium clevises
     const heroHaloPts = [
-      [-0.272, 0.492, -0.38], [-0.332, 0.605, -0.08], [-0.326, 0.692, 0.20],
+      [-0.276, 0.486, -0.365], [-0.332, 0.605, -0.08], [-0.326, 0.692, 0.20],
       [-0.228, 0.748, 0.460], [-0.132, 0.768, 0.588], [-0.062, 0.775, 0.638],
       [0.000, 0.777, 0.652],
       [0.062, 0.775, 0.638], [0.132, 0.768, 0.588], [0.228, 0.748, 0.460],
-      [0.326, 0.692, 0.20], [0.332, 0.605, -0.08], [0.272, 0.492, -0.38],
+      [0.326, 0.692, 0.20], [0.332, 0.605, -0.08], [0.276, 0.486, -0.365],
     ];
     const heroHaloRadii = [
-      [0.044, 0.028], [0.040, 0.025], [0.038, 0.023],
+      [0.042, 0.027], [0.040, 0.025], [0.038, 0.023],
       [0.0365, 0.0225], [0.037, 0.023], [0.0375, 0.0235],
       [0.0375, 0.0235],
       [0.0375, 0.0235], [0.037, 0.023], [0.0365, 0.0225],
-      [0.038, 0.023], [0.040, 0.025], [0.044, 0.028],
+      [0.038, 0.023], [0.040, 0.025], [0.042, 0.027],
     ];
     add(buildSmoothAeroTube(heroHaloPts, heroHaloRadii, translucent ? 28 : 64, translucent ? 12 : 24, true), haloCarbonMat);
     add(
@@ -6194,6 +6391,27 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
       ),
       paintSolid,
     );
+    // Aerodynamic underside carbon brow transition fairing + FIA driver-facing biometric/onboard micro-camera pod
+    if (!translucent) {
+      add(
+        buildLoftedSurface([
+          { z: 0.676, cx: 0, cy: 0.774, rx: 0.026, ryTop: 0.014, ryBot: 0.016, nTop: 2.6, nBot: 2.6 },
+          { z: 0.648, cx: 0, cy: 0.768, rx: 0.034, ryTop: 0.016, ryBot: 0.022, nTop: 2.6, nBot: 2.6 },
+          { z: 0.620, cx: 0, cy: 0.764, rx: 0.022, ryTop: 0.011, ryBot: 0.014, nTop: 2.6, nBot: 2.6 },
+        ], 14, true),
+        haloCarbonMat,
+      );
+      add(
+        new THREE.CylinderGeometry(0.0072, 0.0082, 0.008, 14).rotateX(Math.PI / 2),
+        titaniumMat,
+        0, 0.760, 0.618,
+      );
+      add(
+        new THREE.CylinderGeometry(0.0052, 0.0052, 0.004, 14).rotateX(Math.PI / 2),
+        mirrorGlass,
+        0, 0.760, 0.614,
+      );
+    }
 
     // Ensure pillar always exists even if GLB node naming shifts
     if (!pillar) {
@@ -6275,7 +6493,7 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
           const sx = tu * 2 - 1; // -1..+1
           const x = sx * halfW;
           const edgeFadeX = Math.min(1, (1 - Math.abs(sx)) / 0.12);
-          const lift = -0.0018 + 0.0042 * Math.min(edgeFadeX, edgeFadeZ);
+          const lift = 0.0012 + 0.0052 * Math.min(edgeFadeX, edgeFadeZ);
           vPos.push(x, noseCrownY(x, z) + lift, z);
           vUv.push(tu, tv);
         }
@@ -6315,19 +6533,67 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
       }
     }
 
-    // Live rearview mirror lenses + razor-thin aerodynamic carbon shroud stays & bezel lip
+    // Sculpted F1/F2 swept J-curved autoclave 2×2 carbon aerodynamic mirror stalks, tear-drop mirror pods & live rearview lenses
     for (const s of [-1, 1]) {
-      // Twin razor-thin swept aerodynamic carbon airfoil stays bridging Aero_Mirror_Shell up into Aero_Mirror_Shroud
-      const innerStay = buildExtrudedAero(
-        [[0.662, 0.460], [0.702, 0.460], [0.710, 0.501], [0.674, 0.501]],
-        0.0058, 0.0012, 2,
-      ).rotateY(-Math.PI / 2);
-      add(innerStay, obsidianMat, s * 0.472, 0, 0);
-      const outerStay = buildExtrudedAero(
-        [[0.654, 0.460], [0.694, 0.460], [0.702, 0.501], [0.664, 0.501]],
-        0.0058, 0.0012, 2,
-      ).rotateY(-Math.PI / 2);
-      add(outerStay, obsidianMat, s * 0.608, 0, 0);
+      // Swept organic J-curved carbon airfoil stalk emerging cleanly from outer monocoque cheek (|x| >= 0.362) into mirror pod
+      add(
+        buildSmoothAeroTube(
+          [
+            [s * 0.364, 0.386, 0.608],
+            [s * 0.422, 0.396, 0.624],
+            [s * 0.484, 0.410, 0.642],
+            [s * 0.530, 0.422, 0.654],
+          ],
+          [
+            [0.007, 0.019],
+            [0.006, 0.017],
+            [0.006, 0.016],
+            [0.007, 0.015],
+          ],
+          18,
+          12,
+          true,
+        ),
+        carbonGloss,
+      );
+      // Slim inboard horizontal carbon aero stabilizer vane connecting mirror foot shoulder (|x| >= 0.362) to inner mirror pod cheek
+      add(
+        buildSmoothAeroTube(
+          [
+            [s * 0.366, 0.424, 0.635],
+            [s * 0.416, 0.435, 0.644],
+            [s * 0.456, 0.443, 0.646],
+          ],
+          [
+            [0.0045, 0.015],
+            [0.0040, 0.014],
+            [0.0045, 0.013],
+          ],
+          12,
+          10,
+          true,
+        ),
+        carbonGloss,
+      );
+      // Sculpted streamlined tear-drop 2×2 twill carbon mirror housing pod wrapping cleanly around the live rearview lens
+      add(
+        buildLoftedSurface([
+          { z: 0.720, cx: s * 0.556, cy: 0.449, rx: 0.036, ryTop: 0.014, ryBot: 0.012, nTop: 2.4, nBot: 2.4 },
+          { z: 0.692, cx: s * 0.550, cy: 0.449, rx: 0.078, ryTop: 0.032, ryBot: 0.028, nTop: 2.8, nBot: 2.8 },
+          { z: 0.654, cx: s * 0.544, cy: 0.448, rx: 0.100, ryTop: 0.041, ryBot: 0.038, nTop: 3.2, nBot: 3.2 },
+          { z: 0.625, cx: s * 0.540, cy: 0.447, rx: 0.103, ryTop: 0.042, ryBot: 0.039, nTop: 3.4, nBot: 3.4 },
+        ], 24, { front: true, back: true }),
+        carbonGloss,
+      );
+      // Sleek forward-facing scarlet aero top-cap accent conforming to mirror crown (visible in chase & external cams)
+      add(
+        buildLoftedSurface([
+          { z: 0.716, cx: s * 0.556, cy: 0.454, rx: 0.034, ryTop: 0.012, ryBot: 0.002, nTop: 2.6, nBot: 2.6 },
+          { z: 0.682, cx: s * 0.548, cy: 0.464, rx: 0.074, ryTop: 0.021, ryBot: 0.004, nTop: 3.0, nBot: 3.0 },
+          { z: 0.640, cx: s * 0.542, cy: 0.471, rx: 0.088, ryTop: 0.020, ryBot: 0.004, nTop: 3.2, nBot: 3.2 },
+        ], 18, true),
+        paintSolid,
+      );
 
       const rim = new THREE.Shape();
       rim.moveTo(-0.091, 0);
@@ -6346,8 +6612,8 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
         uv.setXY(i, 0.5 + 0.242 * s - uv.getX(i) * 2.78, 0.50 + uv.getY(i) * 12.6);
       }
       lens.setAttribute("aMirrorUv", new THREE.BufferAttribute(mirrorLocal, 2));
-      add(lens.clone().scale(1.09, 1.11, 1), carbonGloss, s * 0.54, 0.447, 0.624);
-      const face = add(lens.translate(0, 0, -0.003), mirrorGlass, s * 0.54, 0.447, 0.624);
+      add(lens.clone().scale(1.07, 1.09, 1), cockpitCarbonTrimMat, s * 0.54, 0.447, 0.623);
+      const face = add(lens.translate(0, 0, -0.003), mirrorGlass, s * 0.54, 0.447, 0.623);
       face.name = "AR-01 / " + (s > 0 ? "left" : "right") + " mirror";
       mirrorFaces.push(face);
     }
@@ -6378,19 +6644,19 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
       // Recessed black footwell lower apron floor step
       add(new THREE.BoxGeometry(0.41, 0.016, 0.11), bulkheadMat, 0, 0.196, 0.596);
 
-      // Cylindrical autoclave-carbon steering-column bulkhead boot aligned to colShaft axis (pitch 0.78 rad)
-      const colBoot = new THREE.CylinderGeometry(0.027, 0.044, 0.072, 20);
-      add(colBoot, bulkheadMat, 0, 0.232, 0.628, Math.PI / 2 + 0.78, 0, 0);
+      // Compact machined carbon steering-column bulkhead bearing housing & CNC U-joint socket (zero giant flat saucer!)
+      const colBoot = new THREE.CylinderGeometry(0.022, 0.030, 0.052, 18);
+      add(colBoot, cockpitCarbonTrimMat, 0, 0.236, 0.630, Math.PI / 2 + 0.78, 0, 0);
 
-      // Machined titanium billet steering-column clamp ring, bulkhead flange & 4 hex socket bolts
-      add(new THREE.TorusGeometry(0.030, 0.0048, 10, 24), titaniumMat, 0, 0.252, 0.608, 0.78, 0, 0);
-      add(new THREE.TorusGeometry(0.045, 0.0038, 8, 24), titaniumMat, 0, 0.222, 0.640, 0.78, 0, 0);
-      for (const sx of [-0.054, 0.054]) {
-        for (const sy of [0.198, 0.264]) {
+      // Machined titanium billet steering-column clamp ring, bulkhead bearing flange & 4 hex socket bolts
+      add(new THREE.TorusGeometry(0.024, 0.0038, 10, 24), titaniumMat, 0, 0.252, 0.614, 0.78, 0, 0);
+      add(new THREE.TorusGeometry(0.032, 0.0034, 8, 24), titaniumMat, 0, 0.228, 0.638, 0.78, 0, 0);
+      for (const sx of [-0.036, 0.036]) {
+        for (const sy of [0.208, 0.256]) {
           add(
-            new THREE.CylinderGeometry(0.0042, 0.0042, 0.006, 6).rotateX(Math.PI / 2),
+            new THREE.CylinderGeometry(0.0038, 0.0038, 0.005, 6).rotateX(Math.PI / 2),
             titaniumMat,
-            sx, sy, 0.641,
+            sx, sy, 0.640,
           );
         }
       }
@@ -7716,7 +7982,7 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
     pillar.add(frontHaloCollar);
   }
 
-  // --- A. Curved Tinted Polycarbonate Aero Screen (36×10 smooth mesh + Fresnel opacity + bottom trim seal)
+  // --- A. Curved Optical-Grade Polycarbonate Aero Windscreen Lip (tightly contoured to forward cowl brow, inside mirrors!)
   let windscreenCrackMesh = null;
   {
     const segU = 36;
@@ -7726,20 +7992,24 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
     const uv = [];
     const idx = [];
     const trimPts = [];
+    const topLipPts = [];
     for (let iv = 0; iv <= segV; iv++) {
-      const v = iv / segV; // 0 = cowl base -> 1 = upper lip under Halo
+      const v = iv / segV; // 0 = cowl base -> 1 = upper beveled lip under Halo
       for (let iu = 0; iu <= segU; iu++) {
         const u = iu / segU; // 0..1 across -X..+X
-        const a = (u - 0.5) * Math.PI * 0.92; // -83°..+83° around nose front
-        const rX = 0.315 - v * 0.045;
-        const rZ = 0.42 + v * 0.11;
+        const a = (u - 0.5) * Math.PI * 0.68; // -61°..+61° tightly seated across forward cowl brow (never cuts past mirrors!)
+        const edgeTaper = Math.pow(Math.max(0.08, Math.cos((u - 0.5) * Math.PI * 0.96)), 0.58);
+        const rX = 0.262 - v * 0.032;
+        const rZ = 0.420 + v * 0.058 * edgeTaper;
         const x = Math.sin(a) * rX;
-        const z = 0.26 + Math.cos(a) * rZ;
-        const y = 0.412 + v * (0.058 + 0.028 * Math.cos(a));
+        const z = 0.262 + Math.cos(a) * rZ;
+        const yBase = 0.408 - Math.pow((u - 0.5) * 2, 2) * 0.014;
+        const y = yBase + v * (0.018 + 0.056 * edgeTaper);
         pos.push(x, y, z);
         if (iv === 0) trimPts.push(new THREE.Vector3(x, y - 0.001, z));
+        if (iv === segV) topLipPts.push(new THREE.Vector3(x, y, z));
         // Nested 0.002 m inside the curved polycarbonate aero screen for zero z-fighting
-        crackPos.push(Math.sin(a) * (rX - 0.002), y, 0.26 + Math.cos(a) * (rZ - 0.002));
+        crackPos.push(Math.sin(a) * (rX - 0.002), y, 0.262 + Math.cos(a) * (rZ - 0.002));
         uv.push(u, v);
       }
     }
@@ -7761,16 +8031,16 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
 
     const screenMat = (!translucent && typeof THREE.MeshPhysicalMaterial === "function")
       ? new THREE.MeshPhysicalMaterial({
-          color: 0x081622,
-          metalness: 0.08,
-          roughness: 0.05,
-          clearcoat: 0.85,
-          clearcoatRoughness: 0.04,
+          color: 0x0a1420,
+          metalness: 0.06,
+          roughness: 0.04,
+          clearcoat: 1.0,
+          clearcoatRoughness: 0.03,
           transparent: true,
-          opacity: 0.08,
+          opacity: 0.11,
           depthWrite: false,
           side: THREE.DoubleSide,
-          envMapIntensity: 0.75,
+          envMapIntensity: 1.10,
         })
       : new THREE.MeshStandardMaterial({
           color: 0x163854,
@@ -7780,15 +8050,15 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
           side: THREE.DoubleSide,
         });
     if (!translucent && screenMat.isMeshPhysicalMaterial) {
-      // Subtle Fresnel opacity: crystal-clear 0.08 at normal incidence, rising gently only at grazing angles!
-      screenMat.customProgramCacheKey = () => "apex_aero_screen_fresnel_2026";
+      // Crystal-clear optical polycarbonate: low incidence opacity + crisp Fresnel edge reflection
+      screenMat.customProgramCacheKey = () => "apex_aero_screen_fresnel_2026_v3";
       screenMat.onBeforeCompile = (shader) => {
         shader.fragmentShader = shader.fragmentShader.replace(
           "#include <color_fragment>",
           `#include <color_fragment>
           float scNdv = clamp(abs(dot(normalize(vNormal), normalize(vViewPosition))), 0.0, 1.0);
-          float scFres = pow(1.0 - scNdv, 3.0);
-          diffuseColor.a = mix(0.08, 0.24, scFres);`,
+          float scFres = pow(1.0 - scNdv, 2.8);
+          diffuseColor.a = mix(0.08, 0.30, scFres);`,
         );
       };
     }
@@ -7797,12 +8067,51 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
     group.add(screenMesh);
 
     if (!translucent) {
-      // Hairline dark carbon/rubber bottom trim seal along v = 0 anchoring aero screen cleanly to cowl
-      const screenTrimMat = stdMat(0x14171d, { roughness: 0.78, metalness: 0.08, envMapIntensity: 0.22 });
-      const screenTrimGeo = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(trimPts), 36, 0.0032, 8, false);
+      // Molded matte-black EPDM rubber base gasket seal anchoring polycarbonate windscreen flush to carbon cowl
+      const screenTrimMat = stdMat(0x13161c, { roughness: 0.84, metalness: 0.04, envMapIntensity: 0.22 });
+      const screenTrimGeo = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(trimPts), 36, 0.0040, 8, false);
       const screenTrimMesh = new THREE.Mesh(screenTrimGeo, screenTrimMat);
       screenTrimMesh.name = "AR-01 / aero screen trim";
       group.add(screenTrimMesh);
+
+      // Subtle refined refractive upper polycarbonate cut-edge catchlight lip (never a harsh thick white wire!)
+      const edgeHighlightMat = (typeof THREE.MeshPhysicalMaterial === "function")
+        ? new THREE.MeshPhysicalMaterial({
+            color: 0x8ea4b8,
+            metalness: 0.12,
+            roughness: 0.08,
+            clearcoat: 1.0,
+            clearcoatRoughness: 0.05,
+            transparent: true,
+            opacity: 0.24,
+            depthWrite: false,
+            envMapIntensity: 1.2,
+          })
+        : stdMat(0x889cb0, { roughness: 0.1, transparent: true, opacity: 0.24 });
+      const topLipMesh = new THREE.Mesh(
+        new THREE.TubeGeometry(new THREE.CatmullRomCurve3(topLipPts), 36, 0.0011, 6, false),
+        edgeHighlightMat,
+      );
+      topLipMesh.name = "AR-01 / aero screen edge";
+      group.add(topLipMesh);
+
+      // 5 machined stainless titanium button-head mounting bolts seated cleanly along the EPDM windscreen base flange
+      const wsBoltGeos = [];
+      for (const bu of [0.16, 0.33, 0.50, 0.67, 0.84]) {
+        const ba = (bu - 0.5) * Math.PI * 0.68;
+        const bx = Math.sin(ba) * 0.258;
+        const bz = 0.262 + Math.cos(ba) * 0.422;
+        const by = 0.411 - Math.pow((bu - 0.5) * 2, 2) * 0.014;
+        wsBoltGeos.push(
+          new THREE.CylinderGeometry(0.0036, 0.0042, 0.0028, 12)
+            .rotateX(Math.PI / 2 - 0.36)
+            .rotateY(ba)
+            .translate(bx, by, bz),
+        );
+      }
+      const wsBoltsMesh = new THREE.Mesh(buildMergedGeometry(wsBoltGeos), titaniumMat);
+      wsBoltsMesh.name = "AR-01 / aero screen bolts";
+      group.add(wsBoltsMesh);
 
       const crackGeo = new THREE.BufferGeometry();
       crackGeo.setAttribute("position", new THREE.Float32BufferAttribute(crackPos, 3));
@@ -7835,79 +8144,239 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
     windscreenCrackMesh.material.opacity = show ? (0.30 + lv * 0.65) : 0;
   };
 
-  // --- B. Sculpted Driver, HANS Collar & Racing Helmet with Iridescent Visor
-  // Automatically hidden when `cameraMode === "cockpit"` so camera never clips!
+  // --- B. Exposed Carbon Bucket Seat, 6-Point FIA Harness (ALWAYS VISIBLE),
+  //        Driver Legs (VISIBLE IN COCKPIT POV), and Helmet/HANS/Torso (hides in cockpit POV)
+  const cockpitSeatGroup = new THREE.Group();
+  cockpitSeatGroup.name = "AR-01 / cockpit seat";
+  const driverLegsGroup = new THREE.Group();
+  driverLegsGroup.name = "AR-01 / driver legs";
   const driverGroup = new THREE.Group();
   const helmetRig = new THREE.Group();
   helmetRig.name = "AR-01 / helmet";
   helmetRig.position.set(0,.526,-.144);
   {
-    // Race suit shoulders, chest, pelvis & reclined thighs tucked in carbon bucket seat
-    const suitMat = stdMat(0x1b202a, {
-      roughness: 0.86,
-      metalness: 0.04,
-      normalMap: nomexTex.normalMap ?? null,
-      normalScale: new THREE.Vector2(0.32, 0.32),
-      roughnessMap: nomexTex.roughnessMap ?? null,
-    });
+    // Deep charcoal FIA Nomex race suit with restrained microfiber velvet sheen (never chalky pale grey!)
+    const suitMat = (!translucent && typeof THREE.MeshPhysicalMaterial === "function")
+      ? new THREE.MeshPhysicalMaterial({
+          color: 0x151820,
+          roughness: 0.90,
+          metalness: 0.02,
+          normalMap: nomexTex.normalMap ?? null,
+          normalScale: new THREE.Vector2(0.48, 0.48),
+          roughnessMap: nomexTex.roughnessMap ?? null,
+          sheen: 0.28,
+          sheenRoughness: 0.78,
+          sheenColor: new THREE.Color(0x3a4150),
+          envMapIntensity: 0.22,
+        })
+      : stdMat(0x161920, { roughness: 0.88, metalness: 0.04 });
     const torso = new THREE.Mesh(
       buildLoftedSurface([
-        { z: 0.02, cy: 0.236, rx: 0.215, ryTop: 0.066, ryBot: 0.056 },
-        { z: -0.15, cy: 0.27, rx: 0.26, ryTop: 0.11, ryBot: 0.09 },
-        { z: -0.32, cy: 0.32, rx: 0.21, ryTop: 0.12, ryBot: 0.08 },
-      ], 14, true),
+        { z: 0.02, cy: 0.236, rx: 0.210, ryTop: 0.064, ryBot: 0.052 },
+        { z: -0.15, cy: 0.272, rx: 0.235, ryTop: 0.105, ryBot: 0.084 },
+        { z: -0.31, cy: 0.322, rx: 0.195, ryTop: 0.112, ryBot: 0.075 },
+      ], 16, true),
       suitMat,
     );
     const pelvis = new THREE.Mesh(
       buildLoftedSurface([
-        { z: 0.14, cy: 0.214, rx: 0.172, ryTop: 0.042, ryBot: 0.026, nTop: 2.6, nBot: 2.8 },
-        { z: 0.085, cy: 0.220, rx: 0.196, ryTop: 0.046, ryBot: 0.030, nTop: 2.6, nBot: 2.8 },
-        { z: 0.00, cy: 0.232, rx: 0.216, ryTop: 0.066, ryBot: 0.048, nTop: 2.6, nBot: 2.8 },
+        { z: 0.14, cy: 0.214, rx: 0.170, ryTop: 0.040, ryBot: 0.024, nTop: 2.6, nBot: 2.8 },
+        { z: 0.085, cy: 0.220, rx: 0.190, ryTop: 0.044, ryBot: 0.028, nTop: 2.6, nBot: 2.8 },
+        { z: 0.00, cy: 0.232, rx: 0.205, ryTop: 0.058, ryBot: 0.042, nTop: 2.6, nBot: 2.8 },
       ], 16, true),
       suitMat,
     );
     pelvis.name = "AR-01 / driver pelvis";
-    const kneePadMat = stdMat(0x282d38, {
-      roughness: 0.80,
-      metalness: 0.05,
-      normalMap: cockpitTex.alcantaraNormal ?? nomexTex.normalMap ?? null,
-      normalScale: new THREE.Vector2(0.42, 0.42),
-    });
+    const kneePadMat = (!translucent && typeof THREE.MeshPhysicalMaterial === "function")
+      ? new THREE.MeshPhysicalMaterial({
+          color: 0x1b2029,
+          roughness: 0.90,
+          metalness: 0.02,
+          normalMap: cockpitTex.alcantaraNormal ?? nomexTex.normalMap ?? null,
+          normalScale: new THREE.Vector2(0.55, 0.55),
+          sheen: 0.26,
+          sheenRoughness: 0.78,
+          sheenColor: new THREE.Color(0x3e4554),
+          envMapIntensity: 0.22,
+        })
+      : stdMat(0x1b2029, { roughness: 0.86, metalness: 0.04 });
     const thighGeos = [];
     const kneePadGeos = [];
+    const legPipingGeos = [];
     for (const s of [-1, 1]) {
-      // Sculpted reclined F1 driver thigh & upper shin tucked cleanly below steering column & clear of floor bottle
+      // Sculpted reclined F1 driver thighs tucked naturally below wheel & clear of forward footwell/pedals (z <= 0.44)
       thighGeos.push(
         buildLoftedSurface([
-          { z: 0.46, cx: s * 0.082, cy: 0.216, rx: 0.042, ryTop: 0.034, ryBot: 0.020, nTop: 2.2, nBot: 2.4 },
-          { z: 0.36, cx: s * 0.088, cy: 0.236, rx: 0.052, ryTop: 0.038, ryBot: 0.030, nTop: 2.2, nBot: 2.4 },
-          { z: 0.22, cx: s * 0.088, cy: 0.230, rx: 0.056, ryTop: 0.038, ryBot: 0.032, nTop: 2.3, nBot: 2.5 },
-          { z: 0.08, cx: s * 0.088, cy: 0.222, rx: 0.058, ryTop: 0.040, ryBot: 0.030, nTop: 2.4, nBot: 2.6 },
-          { z: 0.00, cx: s * 0.086, cy: 0.222, rx: 0.058, ryTop: 0.040, ryBot: 0.030, nTop: 2.4, nBot: 2.6 },
-        ], 14, true),
+          { z: 0.435, cx: s * 0.084, cy: 0.218, rx: 0.040, ryTop: 0.030, ryBot: 0.018, nTop: 2.2, nBot: 2.4 },
+          { z: 0.345, cx: s * 0.088, cy: 0.236, rx: 0.050, ryTop: 0.035, ryBot: 0.028, nTop: 2.2, nBot: 2.4 },
+          { z: 0.215, cx: s * 0.088, cy: 0.230, rx: 0.055, ryTop: 0.036, ryBot: 0.030, nTop: 2.3, nBot: 2.5 },
+          { z: 0.080, cx: s * 0.088, cy: 0.222, rx: 0.056, ryTop: 0.036, ryBot: 0.028, nTop: 2.4, nBot: 2.6 },
+          { z: 0.000, cx: s * 0.086, cy: 0.222, rx: 0.056, ryTop: 0.036, ryBot: 0.028, nTop: 2.4, nBot: 2.6 },
+        ], 16, true),
       );
       // Stitched Nomex knee reinforcement pad sitting flush atop each reclined knee
       kneePadGeos.push(
         buildLoftedSurface([
-          { z: 0.405, cx: s * 0.085, cy: 0.260, rx: 0.034, ryTop: 0.009, ryBot: 0.006, nTop: 2.6, nBot: 2.6 },
-          { z: 0.355, cx: s * 0.088, cy: 0.272, rx: 0.039, ryTop: 0.010, ryBot: 0.006, nTop: 2.6, nBot: 2.6 },
-          { z: 0.300, cx: s * 0.088, cy: 0.268, rx: 0.036, ryTop: 0.008, ryBot: 0.005, nTop: 2.6, nBot: 2.6 },
-        ], 10, true),
+          { z: 0.395, cx: s * 0.085, cy: 0.258, rx: 0.032, ryTop: 0.008, ryBot: 0.005, nTop: 2.6, nBot: 2.6 },
+          { z: 0.345, cx: s * 0.088, cy: 0.270, rx: 0.037, ryTop: 0.009, ryBot: 0.006, nTop: 2.6, nBot: 2.6 },
+          { z: 0.290, cx: s * 0.088, cy: 0.266, rx: 0.034, ryTop: 0.007, ryBot: 0.005, nTop: 2.6, nBot: 2.6 },
+        ], 12, true),
+      );
+      // Subtle tailored silver-white race-suit outer thigh seam piping
+      legPipingGeos.push(
+        new THREE.TubeGeometry(
+          new THREE.CatmullRomCurve3([
+            new THREE.Vector3(s * 0.136, 0.238, 0.04),
+            new THREE.Vector3(s * 0.140, 0.246, 0.21),
+            new THREE.Vector3(s * 0.134, 0.249, 0.34),
+            new THREE.Vector3(s * 0.120, 0.232, 0.42),
+          ]),
+          14,
+          0.0022,
+          6,
+          false,
+        ),
       );
     }
     const driverThighs = new THREE.Mesh(buildMergedGeometry(thighGeos), suitMat);
     driverThighs.name = "AR-01 / driver thighs";
     const driverKneePads = new THREE.Mesh(buildMergedGeometry(kneePadGeos), kneePadMat);
     driverKneePads.name = "AR-01 / driver knee pads";
-    driverGroup.add(torso, pelvis, driverThighs, driverKneePads);
+    const legPipingMat = stdMat(0x7c1c1a, { roughness: 0.82, metalness: 0.02 });
+    driverLegsGroup.add(pelvis, driverThighs, driverKneePads, new THREE.Mesh(buildMergedGeometry(legPipingGeos), legPipingMat));
+    driverGroup.add(torso);
 
-    // Flat anatomical carbon HANS neck-support collar yoke seated strictly beneath shoulder belts & pads
+    // Sculpted Exposed 2×2 Autoclave Carbon Monocoque Bucket Seat Shell + Charcoal Nomex Cushion Inserts (ALWAYS VISIBLE!)
+    {
+      const seatShellGeos = [];
+      // Backrest carbon shell arching seamlessly up behind shoulders & tapering cleanly into tub floor
+      const buildSeatBackShell = () => {
+        const zS = [-0.368, -0.325, -0.265, -0.185, -0.095, -0.005, 0.085, 0.155];
+        const yBot = [0.228, 0.208, 0.202, 0.201, 0.201, 0.202, 0.204, 0.208];
+        const yRim = [0.478, 0.464, 0.440, 0.402, 0.362, 0.312, 0.262, 0.226];
+        const xHalf = [0.215, 0.236, 0.242, 0.242, 0.240, 0.238, 0.232, 0.210];
+        const nu = 16;
+        const pos = [], uvs = [], idx = [];
+        const cols = nu + 1;
+        for (let iz = 0; iz < zS.length; iz++) {
+          const z = zS[iz];
+          const yb = yBot[iz], yr = yRim[iz], xh = xHalf[iz];
+          const tv = iz / (zS.length - 1);
+          for (let iu = 0; iu <= nu; iu++) {
+            const tu = iu / nu;
+            const sU = tu * 2 - 1; // -1..+1
+            const ax = Math.abs(sU);
+            // U-bucket cross section: flat bottom cradle curving smoothly up into lateral rib bolsters
+            const x = Math.sign(sU) * Math.pow(ax, 0.76) * xh;
+            const bucketRise = Math.pow(ax, 2.2);
+            const y = yb + (yr - yb) * bucketRise;
+            pos.push(x, y, z);
+            uvs.push(tu * 2.0, tv * 2.5);
+          }
+        }
+        for (let iz = 0; iz < zS.length - 1; iz++) {
+          for (let iu = 0; iu < nu; iu++) {
+            const a = iz * cols + iu;
+            const b = a + 1;
+            const c = (iz + 1) * cols + (iu + 1);
+            const d = (iz + 1) * cols + iu;
+            idx.push(a, c, b, a, d, c);
+          }
+        }
+        const g = new THREE.BufferGeometry();
+        g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+        g.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
+        g.setIndex(idx);
+        g.computeVertexNormals();
+        return g;
+      };
+      seatShellGeos.push(buildSeatBackShell());
+      // Molded 2×2 carbon seat upper perimeter rolled rim + twin shoulder harness pass-through bezel frames
+      seatShellGeos.push(
+        buildSmoothAeroTube(
+          [
+            [-0.218, 0.240, 0.140],
+            [-0.240, 0.312, 0.00],
+            [-0.244, 0.398, -0.18],
+            [-0.232, 0.460, -0.33],
+            [-0.145, 0.484, -0.368],
+            [0.000, 0.488, -0.372],
+            [0.145, 0.484, -0.368],
+            [0.232, 0.460, -0.33],
+            [0.244, 0.398, -0.18],
+            [0.240, 0.312, 0.00],
+            [0.218, 0.240, 0.140],
+          ],
+          [0.011, 0.014],
+          36,
+          10,
+          true,
+        ),
+      );
+      const seatShellMesh = new THREE.Mesh(buildMergedGeometry(seatShellGeos), cockpitCarbonTrimMat);
+      seatShellMesh.name = "AR-01 / carbon bucket seat";
+      cockpitSeatGroup.add(seatShellMesh);
+
+      // Deep matte charcoal Nomex/Alcantara multi-panel ergonomic seat insert pads nested inside the exposed carbon shell
+      const seatPadMat = (!translucent && typeof THREE.MeshPhysicalMaterial === "function")
+        ? new THREE.MeshPhysicalMaterial({
+            color: cockpitTex.alcantaraMap ? 0xd8dce4 : 0x161a22,
+            map: cockpitTex.alcantaraMap ?? null,
+            normalMap: cockpitTex.alcantaraNormal ?? nomexTex.liningNormalMap ?? null,
+            normalScale: new THREE.Vector2(0.62, 0.62),
+            roughness: 0.93,
+            metalness: 0.0,
+            sheen: 0.28,
+            sheenRoughness: 0.76,
+            sheenColor: new THREE.Color(0x3a404e),
+            envMapIntensity: 0.20,
+          })
+        : lining;
+      const seatPadGeos = [
+        // Upper shoulder backrest insert cushion
+        buildLoftedSurface([
+          { z: -0.220, cx: 0, cy: 0.345, rx: 0.148, ryTop: 0.014, ryBot: 0.012, nTop: 3.2, nBot: 3.2 },
+          { z: -0.338, cx: 0, cy: 0.415, rx: 0.142, ryTop: 0.016, ryBot: 0.014, nTop: 3.2, nBot: 3.2 },
+        ], 14, true),
+        // Lumbar & lower spine suede pad
+        buildLoftedSurface([
+          { z: -0.060, cx: 0, cy: 0.218, rx: 0.146, ryTop: 0.012, ryBot: 0.010, nTop: 3.2, nBot: 3.2 },
+          { z: -0.205, cx: 0, cy: 0.278, rx: 0.150, ryTop: 0.015, ryBot: 0.012, nTop: 3.2, nBot: 3.2 },
+        ], 14, true),
+        // Sculpted seat base cushion
+        buildLoftedSurface([
+          { z: 0.120, cx: 0, cy: 0.211, rx: 0.158, ryTop: 0.012, ryBot: 0.008, nTop: 3.4, nBot: 3.4 },
+          { z: -0.045, cx: 0, cy: 0.212, rx: 0.156, ryTop: 0.012, ryBot: 0.008, nTop: 3.4, nBot: 3.4 },
+        ], 14, true),
+      ];
+      for (const s of [-1, 1]) {
+        // Lateral rib suede cushion pad nested cleanly inside exposed carbon rib bolster
+        seatPadGeos.push(
+          buildLoftedSurface([
+            { z: -0.02, cx: s * 0.208, cy: 0.280, rx: 0.014, ryTop: 0.040, ryBot: 0.036, nTop: 2.8, nBot: 2.8 },
+            { z: -0.22, cx: s * 0.212, cy: 0.340, rx: 0.016, ryTop: 0.052, ryBot: 0.046, nTop: 2.8, nBot: 2.8 },
+          ], 12, true),
+        );
+        // Dark recessed harness pass-through slot surround in carbon seat back
+        cockpitSeatGroup.add(
+          new THREE.Mesh(
+            new THREE.BoxGeometry(0.068, 0.022, 0.016).rotateX(-0.32).translate(s * 0.118, 0.422, -0.325),
+            stdMat(0x0c0e13, { roughness: 0.85, metalness: 0.05 }),
+          ),
+        );
+      }
+      const seatPadsMesh = new THREE.Mesh(buildMergedGeometry(seatPadGeos), seatPadMat);
+      seatPadsMesh.name = "AR-01 / seat cushions";
+      cockpitSeatGroup.add(seatPadsMesh);
+    }
+
+    // Flat anatomical carbon HANS neck-support collar yoke seated strictly beneath contoured shoulder belts & pads
     const hansPts = [
-      [-0.11, 0.308, 0.00],
-      [-0.122, 0.366, -0.155],
-      [0.00, 0.422, -0.27],
-      [0.122, 0.366, -0.155],
-      [0.11, 0.308, 0.00],
+      [-0.106, 0.282, 0.00],
+      [-0.116, 0.326, -0.155],
+      [0.00, 0.394, -0.27],
+      [0.116, 0.326, -0.155],
+      [0.106, 0.282, 0.00],
     ];
     const hansRadii = [
       [0.020, 0.009],
@@ -7922,106 +8391,136 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
     );
     hansCollar.name = "AR-01 / hans collar";
     driverGroup.add(hansCollar);
-    const harnessBeltMat = stdMat(0x8e1917, {
-      roughness: 0.86,
-      metalness: 0.02,
-      normalMap: nomexTex.normalMap ?? null,
-      normalScale: new THREE.Vector2(0.36, 0.36),
-      envMapIntensity: 0.22,
-    });
-    const harnessSleeveMat = stdMat(0x181b22, {
-      roughness: 0.88,
-      metalness: 0.03,
-      normalMap: nomexTex.normalMap ?? null,
-      normalScale: new THREE.Vector2(0.32, 0.32),
-    });
+    // Woven crimson herringbone FIA 6-point harness webbing with realistic fabric velvet sheen
+    const harnessBeltMat = (!translucent && typeof THREE.MeshPhysicalMaterial === "function")
+      ? new THREE.MeshPhysicalMaterial({
+          color: cockpitTex.harnessWebbingMap ? 0xffffff : 0x9c1a18,
+          map: cockpitTex.harnessWebbingMap ?? null,
+          normalMap: cockpitTex.harnessWebbingNormal ?? nomexTex.normalMap ?? null,
+          normalScale: new THREE.Vector2(0.55, 0.55),
+          roughness: 0.82,
+          metalness: 0.02,
+          sheen: 0.58,
+          sheenRoughness: 0.54,
+          sheenColor: new THREE.Color(0xd85852),
+          envMapIntensity: 0.28,
+        })
+      : stdMat(0x8e1917, { roughness: 0.84, metalness: 0.02 });
+    const harnessSleeveMat = (!translucent && typeof THREE.MeshPhysicalMaterial === "function")
+      ? new THREE.MeshPhysicalMaterial({
+          color: 0x1a1e26,
+          roughness: 0.88,
+          metalness: 0.02,
+          normalMap: nomexTex.normalMap ?? null,
+          normalScale: new THREE.Vector2(0.36, 0.36),
+          sheen: 0.65,
+          sheenRoughness: 0.62,
+          sheenColor: new THREE.Color(0x6e7888),
+        })
+      : stdMat(0x181b22, { roughness: 0.88, metalness: 0.03 });
     const harnessPadMat = stdMat(cockpitTex.harnessPatchMap ? 0xffffff : 0x1b1e25, {
       map: cockpitTex.harnessPatchMap ?? null,
       roughness: 0.84,
       metalness: 0.03,
     });
-    const harnessGunmetalMat = stdMat(0x525a66, { metalness: 0.72, roughness: 0.38, envMapIntensity: 0.95 });
-    const harnessGoldMat = stdMat(0xd4a428, { metalness: 0.86, roughness: 0.24, envMapIntensity: 1.3 });
-    const harnessCrimsonMat = stdMat(0xd81f1a, { metalness: 0.72, roughness: 0.26, envMapIntensity: 1.25 });
+    const harnessTagMat = stdMat(cockpitTex.harnessTagMap ? 0xffffff : 0xe4e6ea, {
+      map: cockpitTex.harnessTagMap ?? null,
+      roughness: 0.82,
+      metalness: 0.0,
+    });
+    const harnessGunmetalMat = stdMat(0x9ca6b4, { metalness: 0.88, roughness: 0.22, envMapIntensity: 1.25 });
+    const harnessGoldMat = stdMat(0xd4a428, { metalness: 0.88, roughness: 0.22, envMapIntensity: 1.35 });
+    const harnessCrimsonMat = stdMat(0xd81f1a, { metalness: 0.74, roughness: 0.24, envMapIntensity: 1.25 });
     const harnessTiGeos = [];
     const harnessRedGeos = [];
     const harnessGoldGeos = [];
     const harnessCamlockTiGeos = [];
     const harnessCamlockRedGeos = [];
     for (const s of [-1, 1]) {
-      // Shoulder harness webbing gliding cleanly OVER HANS flanges straight into the seated camlock
+      // 6-point FIA crimson shoulder harness webbing contoured snugly along seat backrest straight into center camlock
       const belt = buildLoftedSurface([
-        { z: 0.086, cx: s * 0.024, cy: 0.269, rx: 0.018, ryTop: 0.005, ryBot: 0.005, nTop: 5 },
-        { z: 0.010, cx: s * 0.082, cy: 0.320, rx: 0.021, ryTop: 0.006, ryBot: 0.006, nTop: 5 },
-        { z: -0.071, cx: s * 0.110, cy: 0.371, rx: 0.023, ryTop: 0.006, ryBot: 0.006, nTop: 5 },
-        { z: -0.158, cx: s * 0.132, cy: 0.391, rx: 0.024, ryTop: 0.006, ryBot: 0.006, nTop: 5 },
-        { z: -0.226, cx: s * 0.145, cy: 0.378, rx: 0.025, ryTop: 0.008, ryBot: 0.007, nTop: 5 },
+        { z: 0.086, cx: s * 0.024, cy: 0.258, rx: 0.020, ryTop: 0.0042, ryBot: 0.0042, nTop: 5 },
+        { z: 0.005, cx: s * 0.082, cy: 0.296, rx: 0.023, ryTop: 0.0048, ryBot: 0.0048, nTop: 5 },
+        { z: -0.085, cx: s * 0.106, cy: 0.344, rx: 0.024, ryTop: 0.0048, ryBot: 0.0048, nTop: 5 },
+        { z: -0.190, cx: s * 0.118, cy: 0.388, rx: 0.025, ryTop: 0.0048, ryBot: 0.0048, nTop: 5 },
+        { z: -0.320, cx: s * 0.118, cy: 0.422, rx: 0.025, ryTop: 0.0052, ryBot: 0.0052, nTop: 5 },
       ], 12);
-      driverGroup.add(new THREE.Mesh(belt, harnessBeltMat));
+      cockpitSeatGroup.add(new THREE.Mesh(belt, harnessBeltMat));
 
       // Cushioned Nomex comfort shoulder harness sleeve + upright top-face embroidered APEX / FIA 8853 patch
-      const padBodyGeo = new THREE.BoxGeometry(0.052, 0.012, 0.108);
-      padBodyGeo.rotateX(0.42).rotateY(s * -0.14).translate(s * 0.108, 0.376, -0.068);
-      driverGroup.add(new THREE.Mesh(padBodyGeo, harnessSleeveMat));
+      const padBodyGeo = new THREE.BoxGeometry(0.054, 0.011, 0.104);
+      padBodyGeo.rotateX(0.44).rotateY(s * -0.10).translate(s * 0.106, 0.352, -0.088);
+      cockpitSeatGroup.add(new THREE.Mesh(padBodyGeo, harnessSleeveMat));
       if (!translucent) {
-        const padTopGeo = new THREE.PlaneGeometry(0.048, 0.104)
+        const padTopGeo = new THREE.PlaneGeometry(0.048, 0.098)
           .rotateX(-Math.PI / 2)
-          .translate(0, 0.0068, 0)
-          .rotateX(0.42)
-          .rotateY(s * -0.14)
-          .translate(s * 0.108, 0.376, -0.068);
+          .translate(0, 0.0062, 0)
+          .rotateX(0.44)
+          .rotateY(s * -0.10)
+          .translate(s * 0.106, 0.352, -0.088);
         const padPatchMesh = new THREE.Mesh(padTopGeo, harnessPadMat);
         padPatchMesh.name = "AR-01 / " + (s > 0 ? "left" : "right") + " harness pad";
-        driverGroup.add(padPatchMesh);
+        cockpitSeatGroup.add(padPatchMesh);
+
+        // Stitched white FIA 8853-2016 Sabelt homologation strap tag seated cleanly flat atop upper shoulder belt
+        const fiaTagGeo = new THREE.PlaneGeometry(0.036, 0.048)
+          .rotateX(-Math.PI / 2)
+          .translate(0, 0.0058, 0)
+          .rotateX(0.28)
+          .translate(s * 0.118, 0.398, -0.222);
+        cockpitSeatGroup.add(new THREE.Mesh(fiaTagGeo, harnessTagMat));
       }
 
-      // Low-profile satin gunmetal billet chest tensioner cheeks + roller + crimson pull-tab tail
+      // Forged brushed-silver aluminum quick-adjuster buckle cheeks + roller bar + crimson pull-tab loop
       harnessTiGeos.push(
-        new THREE.BoxGeometry(0.050, 0.008, 0.016).rotateX(0.56).translate(s * 0.086, 0.324, -0.002),
-        new THREE.CylinderGeometry(0.0034, 0.0034, 0.052, 10).rotateZ(Math.PI / 2).translate(s * 0.086, 0.326, 0.002),
+        new THREE.BoxGeometry(0.054, 0.0080, 0.022).rotateX(0.52).translate(s * 0.084, 0.302, -0.004),
+        new THREE.CylinderGeometry(0.0036, 0.0036, 0.056, 10).rotateZ(Math.PI / 2).translate(s * 0.084, 0.305, 0.000),
       );
       harnessRedGeos.push(
-        new THREE.BoxGeometry(0.020, 0.0045, 0.028).rotateX(0.58).translate(s * 0.080, 0.312, 0.018),
+        new THREE.BoxGeometry(0.022, 0.0042, 0.028).rotateX(0.54).translate(s * 0.078, 0.292, 0.014),
       );
       // Anodized gold HANS-to-belt shoulder tether clip
       harnessGoldGeos.push(
-        new THREE.BoxGeometry(0.024, 0.008, 0.014).rotateX(0.18).translate(s * 0.128, 0.394, -0.145),
+        new THREE.BoxGeometry(0.024, 0.0075, 0.014).rotateX(0.32).translate(s * 0.116, 0.382, -0.165),
       );
-      // True 44 mm × 10 mm flat FIA lap-belt webbing wrapping cleanly across pelvis/hips into seat bolsters
+      // True 48 mm × 8 mm flat FIA lap-belt webbing anchoring cleanly all the way into titanium tub side brackets
       const lapStrap = buildSmoothAeroTube([
-        [s * 0.024, 0.267, 0.085],
-        [s * 0.115, 0.267, 0.074],
-        [s * 0.184, 0.256, 0.056],
-        [s * 0.214, 0.226, 0.044],
-      ], [0.022, 0.005], 14, 10, true);
+        [s * 0.024, 0.256, 0.085],
+        [s * 0.118, 0.254, 0.074],
+        [s * 0.194, 0.244, 0.054],
+        [s * 0.236, 0.220, 0.044],
+      ], [0.024, 0.0042], 14, 10, true);
       const lapStrapMesh = new THREE.Mesh(lapStrap, harnessBeltMat);
       lapStrapMesh.name = "AR-01 / " + (s > 0 ? "left" : "right") + " lap strap";
-      driverGroup.add(lapStrapMesh);
+      cockpitSeatGroup.add(lapStrapMesh);
+      harnessTiGeos.push(
+        new THREE.BoxGeometry(0.010, 0.022, 0.032).translate(s * 0.238, 0.222, 0.044),
+      );
 
-      // Twin anti-submarine crotch straps exiting camlock cleanly across top of pelvis into floor anchors
+      // Twin anti-submarine crotch straps diving smoothly downward from camlock into recessed carbon floor slots
       const subStrap = buildLoftedSurface([
-        { z: 0.088, cx: s * 0.014, cy: 0.267, rx: 0.012, ryTop: 0.004, ryBot: 0.004, nTop: 4 },
-        { z: 0.128, cx: s * 0.019, cy: 0.262, rx: 0.013, ryTop: 0.004, ryBot: 0.004, nTop: 4 },
-        { z: 0.168, cx: s * 0.023, cy: 0.244, rx: 0.013, ryTop: 0.004, ryBot: 0.004, nTop: 4 },
-        { z: 0.205, cx: s * 0.025, cy: 0.212, rx: 0.014, ryTop: 0.004, ryBot: 0.004, nTop: 4 },
+        { z: 0.088, cx: s * 0.014, cy: 0.254, rx: 0.013, ryTop: 0.0038, ryBot: 0.0038, nTop: 4 },
+        { z: 0.115, cx: s * 0.018, cy: 0.238, rx: 0.013, ryTop: 0.0038, ryBot: 0.0038, nTop: 4 },
+        { z: 0.145, cx: s * 0.022, cy: 0.218, rx: 0.014, ryTop: 0.0038, ryBot: 0.0038, nTop: 4 },
+        { z: 0.168, cx: s * 0.024, cy: 0.204, rx: 0.014, ryTop: 0.0038, ryBot: 0.0038, nTop: 4 },
       ], 10);
       const subStrapMesh = new THREE.Mesh(subStrap, harnessBeltMat);
       subStrapMesh.name = "AR-01 / " + (s > 0 ? "left" : "right") + " sub strap";
-      driverGroup.add(subStrapMesh);
+      cockpitSeatGroup.add(subStrapMesh);
     }
     if (!translucent) {
-      // Grounded 6-point FIA CNC satin-gunmetal rotary camlock buckle + crimson release dial seated directly on pelvis
+      // Grounded 6-point FIA CNC machined silver/gunmetal rotary camlock buckle + anodized crimson release star
       harnessCamlockTiGeos.push(
-        new THREE.CylinderGeometry(0.026, 0.028, 0.013, 18).rotateX(0.42).translate(0, 0.268, 0.085),
-        new THREE.BoxGeometry(0.068, 0.007, 0.018).rotateX(0.42).translate(0, 0.266, 0.083),
+        new THREE.CylinderGeometry(0.028, 0.030, 0.014, 20).rotateX(0.42).translate(0, 0.258, 0.085),
+        new THREE.BoxGeometry(0.072, 0.0075, 0.019).rotateX(0.42).translate(0, 0.256, 0.083),
       );
       harnessCamlockRedGeos.push(
-        new THREE.CylinderGeometry(0.017, 0.019, 0.008, 16).rotateX(0.42).translate(0, 0.273, 0.088),
-        new THREE.BoxGeometry(0.038, 0.006, 0.008).rotateX(0.42).translate(0, 0.276, 0.090),
+        new THREE.CylinderGeometry(0.018, 0.020, 0.0085, 18).rotateX(0.42).translate(0, 0.264, 0.088),
+        new THREE.BoxGeometry(0.042, 0.006, 0.0085).rotateX(0.42).translate(0, 0.267, 0.090),
       );
       const camlockMesh = new THREE.Mesh(buildMergedGeometry(harnessCamlockTiGeos), harnessGunmetalMat);
       camlockMesh.name = "AR-01 / harness camlock";
-      driverGroup.add(
+      cockpitSeatGroup.add(
         camlockMesh,
         new THREE.Mesh(buildMergedGeometry(harnessCamlockRedGeos), harnessCrimsonMat),
         new THREE.Mesh(buildMergedGeometry(harnessTiGeos), harnessGunmetalMat),
@@ -8037,12 +8536,7 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
     const collar = new THREE.Mesh(new THREE.CylinderGeometry(.086,.11,.117,20),suitMat);
     collar.position.set(0,.405,-.148);
     driverGroup.add(collar);
-    const seat = new THREE.Mesh(buildLoftedSurface([
-      {z:-.214,cy:.383,rx:.236,ryTop:.053,ryBot:.145},
-      {z:-.301,cy:.392,rx:.255,ryTop:.103,ryBot:.16},
-      {z:-.359,cy:.419,rx:.257,ryTop:.094,ryBot:.17}
-    ],18),lining);
-    driverGroup.add(seat);
+    group.add(cockpitSeatGroup, driverLegsGroup);
 
     if (useHeroHelmet) {
       // High-detail Meshy PBR Aero Carbon/Crimson F1 Helmet with automotive clearcoat
@@ -8258,29 +8752,52 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
   };
 
   if (!translucent) {
-    // Stealth motorsport anodized & bead-blasted CNC billet cockpit hardware palette (zero Fisher-Price gloss!)
-    const cockpitTiMat = stdMat(0x949eae, { metalness: 0.88, roughness: 0.26, envMapIntensity: 0.72 });
-    const cockpitGoldMat = stdMat(0xb8964e, { metalness: 0.88, roughness: 0.24, envMapIntensity: 0.88 });
-    const cockpitRedMat = stdMat(0x841919, { metalness: 0.68, roughness: 0.34, envMapIntensity: 0.44 });
-    const cockpitBlueMat = stdMat(0x284364, { metalness: 0.74, roughness: 0.32, envMapIntensity: 0.46 });
-    const fiaYellowMat = stdMat(0xb6942a, { metalness: 0.12, roughness: 0.52, envMapIntensity: 0.34 });
-    const loomMat = stdMat(0x1b2028, {
-      roughness: 0.74,
-      metalness: 0.08,
+    // High-craft motorsport CNC anodized & bead-blasted billet cockpit hardware palette (matches ref_02 / ref_05!)
+    const cockpitTiMat = stdMat(0xbcc6d4, { metalness: 0.90, roughness: 0.20, envMapIntensity: 1.15 });
+    const cockpitGoldMat = stdMat(0xd6ac4c, { metalness: 0.88, roughness: 0.22, envMapIntensity: 1.20 });
+    const cockpitRedMat = stdMat(0xb81e1c, { metalness: 0.72, roughness: 0.26, envMapIntensity: 0.85 });
+    const cockpitBlueMat = stdMat(0x2462b8, { metalness: 0.76, roughness: 0.24, envMapIntensity: 0.90 });
+    const fiaYellowMat = stdMat(0xc8a42e, { metalness: 0.14, roughness: 0.48, envMapIntensity: 0.42 });
+    const loomMat = stdMat(0x1e232c, {
+      roughness: 0.68,
+      metalness: 0.10,
       normalMap: nomexTex.normalMap ?? null,
-      normalScale: new THREE.Vector2(0.32, 0.32),
-      envMapIntensity: 0.32,
+      normalScale: new THREE.Vector2(0.36, 0.36),
+      envMapIntensity: 0.36,
     });
-    // Stealth dark stainless-gunmetal Aeroquip braided hoses with subtle footwell depth AO attenuation
-    const braidMat = stdMat(0x565e6b, {
+    // Golden-amber polyimide Kapton spiral-laced wire harness wrap (matches ref_02 bulkhead loom!)
+    const kaptonLoomMat = (typeof THREE.MeshPhysicalMaterial === "function")
+      ? new THREE.MeshPhysicalMaterial({
+          color: cockpitTex.kaptonMap ? 0xffffff : 0xc47e1c,
+          map: cockpitTex.kaptonMap ?? null,
+          normalMap: cockpitTex.kaptonNormal ?? null,
+          normalScale: new THREE.Vector2(0.55, 0.55),
+          metalness: 0.22,
+          roughness: 0.38,
+          clearcoat: 0.40,
+          clearcoatRoughness: 0.24,
+          envMapIntensity: 0.72,
+        })
+      : stdMat(0xc47e1c, { roughness: 0.42, metalness: 0.22 });
+    // Coarse scuffed silicon-carbide anti-slip grip-tape heel-rest pad (matches ref_05!)
+    const gripTapeMat = stdMat(cockpitTex.gripTapeMap ? 0xffffff : 0x22262e, {
+      map: cockpitTex.gripTapeMap ?? null,
+      normalMap: cockpitTex.gripTapeNormal ?? null,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      roughness: 0.92,
+      metalness: 0.08,
+      envMapIntensity: 0.26,
+    });
+    // Gleaming woven stainless-steel Aeroquip braided hydraulic hoses with gentle non-crushing footwell depth AO
+    const braidMat = stdMat(0xa8b2c0, {
       map: cockpitTex.braidMap ?? null,
       normalMap: cockpitTex.braidNormal ?? null,
-      normalScale: new THREE.Vector2(0.68, 0.68),
-      metalness: 0.72,
-      roughness: 0.44,
-      envMapIntensity: 0.30,
+      normalScale: new THREE.Vector2(0.75, 0.75),
+      metalness: 0.88,
+      roughness: 0.28,
+      envMapIntensity: 1.05,
     });
-    braidMat.customProgramCacheKey = () => "apex_cockpit_braid_ao_2026";
+    braidMat.customProgramCacheKey = () => "apex_cockpit_braid_ao_2026_v2";
     braidMat.onBeforeCompile = (shader) => {
       shader.vertexShader =
         "varying vec3 vBraidPos;\n" +
@@ -8292,27 +8809,42 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
             "#include <color_fragment>",
             `#include <color_fragment>
             float brY = smoothstep(0.19, 0.34, vBraidPos.y);
-            float brZ = 1.0 - smoothstep(0.32, 0.65, vBraidPos.z);
-            float brAO = clamp(mix(0.36, 1.0, brY) * mix(0.46, 1.0, brZ), 0.22, 1.0);
-            diffuseColor.rgb *= mix(0.48, 1.0, brAO);`,
+            float brZ = 1.0 - smoothstep(0.36, 0.68, vBraidPos.z);
+            float brAO = clamp(mix(0.58, 1.0, brY) * mix(0.66, 1.0, brZ), 0.48, 1.0);
+            diffuseColor.rgb *= mix(0.68, 1.0, brAO);`,
           )
           .replace(
             "#include <lights_fragment_end>",
             `#include <lights_fragment_end>
             reflectedLight.indirectDiffuse *= brAO;
-            reflectedLight.indirectSpecular *= brAO * 0.35;`,
+            reflectedLight.indirectSpecular *= mix(0.58, 1.0, brAO);`,
           );
     };
-    const alcantaraMat = stdMat(cockpitTex.alcantaraMap ? 0xffffff : 0x161920, {
-      map: cockpitTex.alcantaraMap ?? null,
-      normalMap: cockpitTex.alcantaraNormal ?? nomexTex.liningNormalMap ?? null,
-      normalScale: new THREE.Vector2(0.55, 0.55),
-      roughness: 0.92,
-      metalness: 0.0,
-      emissive: new THREE.Color(0x5a7488),
-      emissiveIntensity: 0.0,
-      envMapIntensity: 0.22,
-    });
+    const alcantaraMat = (typeof THREE.MeshPhysicalMaterial === "function")
+      ? new THREE.MeshPhysicalMaterial({
+          color: cockpitTex.alcantaraMap ? 0xd8dce4 : 0x161a22,
+          map: cockpitTex.alcantaraMap ?? null,
+          normalMap: cockpitTex.alcantaraNormal ?? nomexTex.liningNormalMap ?? null,
+          normalScale: new THREE.Vector2(0.62, 0.62),
+          roughness: 0.93,
+          metalness: 0.0,
+          sheen: 0.28,
+          sheenRoughness: 0.76,
+          sheenColor: new THREE.Color(0x3a404e),
+          emissive: new THREE.Color(0x5a7488),
+          emissiveIntensity: 0.0,
+          envMapIntensity: 0.20,
+        })
+      : stdMat(cockpitTex.alcantaraMap ? 0xffffff : 0x161920, {
+          map: cockpitTex.alcantaraMap ?? null,
+          normalMap: cockpitTex.alcantaraNormal ?? nomexTex.liningNormalMap ?? null,
+          normalScale: new THREE.Vector2(0.55, 0.55),
+          roughness: 0.92,
+          metalness: 0.0,
+          emissive: new THREE.Color(0x5a7488),
+          emissiveIntensity: 0.0,
+          envMapIntensity: 0.22,
+        });
     cockpitNightMats.push({ mat: alcantaraMat, peak: 0.036 });
     const consoleGlowCyanMat = stdMat(0x10222a, {
       emissive: new THREE.Color(0x52c4d4),
@@ -8403,8 +8935,10 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
     const cockpitBlueGeos = [];      // Anodized blue B-BAL wheel, ENG MAP rotary, AN-6 fittings, balance clevis
     const cockpitYellowGeos = [];    // High-vis FIA headrest extraction loops, loom ID bands, safety collars
     const cockpitAlcantaraGeos = []; // Quilted Alcantara glare-shield brow, knee bolsters, seat-lip & headrest
-    const cockpitLoomGeos = [];      // Matte ribbed Raychem DR-25 wiring looms, anti-slip floor pads & umbilical cord
-    const cockpitBraidGeos = [];     // Woven stainless-steel Aeroquip hydraulic lines & fire-pull cable
+    const cockpitLoomGeos = [];      // Matte ribbed Raychem DR-25 wiring looms, boots & anti-slip pads
+    const cockpitKaptonGeos = [];    // Golden-amber Kapton spiral-laced MIL-SPEC side-wall wire harnesses (ref_02!)
+    const cockpitGripTapeGeos = [];  // Coarse scuffed silicon-carbide heel-rest grip-tape pad (ref_05!)
+    const cockpitBraidGeos = [];     // Gleaming woven stainless-steel Aeroquip hydraulic lines & fire-pull cable
     const cockpitCyanGlowGeos = [];  // Illuminated RADIO ring & micro-status cyan LEDs
     const cockpitAmberGlowGeos = []; // Illuminated DRINK ring & micro-status amber LEDs
 
@@ -8415,13 +8949,13 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
     const wallInnerX = (z) => (z <= 0.32 ? 0.246 : 0.246 - (z - 0.32) * 0.155);
 
     const buildContouredTubWall = (s) => {
-      const zStations = [-0.24, -0.16, -0.08, 0.0, 0.08, 0.16, 0.24, 0.32, 0.40, 0.48, 0.56, 0.636];
+      const zStations = [-0.38, -0.31, -0.24, -0.16, -0.08, 0.0, 0.08, 0.16, 0.24, 0.32, 0.40, 0.48, 0.56, 0.636];
       const nz = zStations.length - 1;
       const ny = 6;
       const z0 = zStations[0];
       const z1 = zStations[nz];
       const y0 = 0.198;
-      const y1 = 0.386;
+      const y1 = 0.418;
       const cols = ny + 1;
       const pos = [];
       const uvs = [];
@@ -8430,16 +8964,16 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
         const z = zStations[iz];
         const tz = (z - z0) / (z1 - z0);
         const xBase = wallInnerX(z);
-        // Gently rise upper rim aft of driver shoulder (z < 0) so inner tub seals completely into headrest pads
-        const yTop = z < 0 ? y1 + (-z / 0.24) * 0.028 : y1;
+        // Rise upper carbon tub edge smoothly aft toward headrest & Halo rear clevis so ZERO exterior red ever peeks in
+        const yTop = z < 0 ? y1 + (-z / 0.38) * 0.056 : y1;
         for (let iy = 0; iy <= ny; iy++) {
           const ty = iy / ny;
           const y = y0 + (yTop - y0) * ty;
-          // Reduced upper-wall flare tucking cleanly beneath the red coaming rim without encroaching on consoles
-          const upperFlare = ty > 0.68 ? Math.pow((ty - 0.68) / 0.32, 1.8) * 0.012 : 0;
+          // Crisp monocoque rim flare tucking cleanly under the beveled exposed carbon sill
+          const upperFlare = ty > 0.68 ? Math.pow((ty - 0.68) / 0.32, 1.7) * 0.016 : 0;
           const x = s * (xBase + upperFlare);
           pos.push(x, y, z);
-          uvs.push(tz * 3.6, ty * 1.4);
+          uvs.push(tz * 4.2, ty * 1.6);
         }
       }
       for (let iz = 0; iz < nz; iz++) {
@@ -8542,13 +9076,11 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
       // Contoured 3K autoclave carbon inner monocoque wall shell (eliminates blank grey sidewalls)
       cockpitWallGeos.push(buildContouredTubWall(s));
 
-      // Closed-cap longitudinal 3K carbon stiffening stringer ribs per side
-      // Mid rib splits cleanly at console housing edges (z = 0.300 & 0.550) -> ZERO stabbing through consoles!
+      // Sleek longitudinal 3K carbon stiffening stringers (cleanly clear of upper Deutsch/Kapton/Aeroquip hardware wall!)
       const longRibSpecs = [
-        [0.232, 0.0056, 0.04, 0.625, -0.001],
-        [0.296, 0.0054, 0.04, 0.300, -0.001],
-        [0.296, 0.0054, 0.550, 0.628, -0.001],
-        [0.382, 0.0064, 0.02, 0.630, 0.011],
+        [0.214, 0.0050, 0.04, 0.625, -0.001],
+        [0.296, 0.0052, 0.550, 0.628, -0.001],
+        [0.388, 0.0062, 0.02, 0.630, 0.011],
       ];
       for (const [ry, rr, rz0, rz1, xOff] of longRibSpecs) {
         const ribPts = [];
@@ -8606,60 +9138,109 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
         }
       }
 
-      // Quilted stitched stealth matte charcoal Alcantara knee/thigh bolster pad + upper inner coaming bolster
-      // Conceals bright exterior scarlet coaming inside driver's peripheral cockpit view with embossed FIA padding!
+      // Worn matte charcoal EVA/Nomex lower knee bolster pad cleanly below the exposed upper-wall wiring/plumbing (ref_02!)
       const kneePad = buildLoftedSurface([
-        { z: 0.41, cx: s * (wallInnerX(0.41) + 0.002), cy: 0.254, rx: 0.011, ryTop: 0.032, ryBot: 0.030, nTop: 2.8, nBot: 2.8 },
-        { z: 0.26, cx: s * (wallInnerX(0.26) + 0.001), cy: 0.258, rx: 0.012, ryTop: 0.035, ryBot: 0.033, nTop: 2.8, nBot: 2.8 },
-        { z: 0.08, cx: s * (wallInnerX(0.08) + 0.001), cy: 0.262, rx: 0.012, ryTop: 0.038, ryBot: 0.034, nTop: 2.8, nBot: 2.8 },
+        { z: 0.41, cx: s * (wallInnerX(0.41) + 0.001), cy: 0.236, rx: 0.010, ryTop: 0.026, ryBot: 0.024, nTop: 2.8, nBot: 2.8 },
+        { z: 0.26, cx: s * (wallInnerX(0.26) + 0.001), cy: 0.240, rx: 0.011, ryTop: 0.028, ryBot: 0.026, nTop: 2.8, nBot: 2.8 },
+        { z: 0.08, cx: s * (wallInnerX(0.08) + 0.001), cy: 0.244, rx: 0.011, ryTop: 0.030, ryBot: 0.026, nTop: 2.8, nBot: 2.8 },
       ], 12, true);
-      const upperCoamBolster = buildLoftedSurface([
-        { z: 0.605, cx: s * 0.264, cy: 0.394, rx: 0.036, ryTop: 0.018, ryBot: 0.020, nTop: 2.8, nBot: 2.8 },
-        { z: 0.44, cx: s * 0.282, cy: 0.405, rx: 0.042, ryTop: 0.020, ryBot: 0.024, nTop: 2.8, nBot: 2.8 },
-        { z: 0.24, cx: s * 0.292, cy: 0.416, rx: 0.043, ryTop: 0.022, ryBot: 0.025, nTop: 2.8, nBot: 2.8 },
-        { z: 0.04, cx: s * 0.294, cy: 0.425, rx: 0.043, ryTop: 0.024, ryBot: 0.025, nTop: 2.8, nBot: 2.8 },
-      ], 12, true);
-      cockpitAlcantaraGeos.push(kneePad, upperCoamBolster);
-      // Fine dark-crimson French contrast stitch seam tracing upper Alcantara bolster crest
+      cockpitAlcantaraGeos.push(kneePad);
+
+      // Crisp beveled exposed satin 2×2 twill autoclave carbon monocoque cockpit rim sill flowing seamlessly into front cowl brow
+      const carbonSill = buildLoftedSurface([
+        { z: 0.630, cx: s * 0.246, cy: 0.384, rx: 0.022, ryTop: 0.008, ryBot: 0.010, nTop: 3.6, nBot: 3.2 },
+        { z: 0.560, cx: s * 0.272, cy: 0.402, rx: 0.036, ryTop: 0.011, ryBot: 0.014, nTop: 4.5, nBot: 3.5 },
+        { z: 0.460, cx: s * 0.292, cy: 0.412, rx: 0.044, ryTop: 0.012, ryBot: 0.016, nTop: 4.5, nBot: 3.5 },
+        { z: 0.240, cx: s * 0.304, cy: 0.426, rx: 0.045, ryTop: 0.013, ryBot: 0.018, nTop: 4.5, nBot: 3.5 },
+        { z: 0.020, cx: s * 0.304, cy: 0.440, rx: 0.044, ryTop: 0.014, ryBot: 0.018, nTop: 4.5, nBot: 3.5 },
+        { z: -0.220, cx: s * 0.294, cy: 0.462, rx: 0.038, ryTop: 0.014, ryBot: 0.018, nTop: 4.5, nBot: 3.5 },
+        { z: -0.355, cx: s * 0.278, cy: 0.478, rx: 0.034, ryTop: 0.013, ryBot: 0.016, nTop: 4.5, nBot: 3.5 },
+      ], 16, true);
+      cockpitCarbonGeos.push(carbonSill);
+      // Countersunk stainless Torx monocoque sill fasteners tracing the carbon rim crest
+      for (const [tz, tx, ty] of [[0.56, 0.266, 0.414], [0.42, 0.288, 0.424], [0.24, 0.298, 0.438], [0.06, 0.298, 0.449], [-0.14, 0.290, 0.466]]) {
+        cockpitTiGeos.push(
+          new THREE.CylinderGeometry(0.0038, 0.0042, 0.0026, 8).rotateZ(-s * 0.16).translate(s * tx, ty, tz),
+        );
+      }
+
+      // High-visibility mid-upper side-wall MIL-SPEC Deutsch circular bulkhead connector + Raychem DR-25 boot
+      // + golden-amber Kapton spiral-laced wire harness + twin gleaming Aeroquip braided lines & red/blue 90° AN swivel fittings (ref_02!)
+      const sideDeutschFrame = makeCockpitFrame(
+        new THREE.Vector3(s * 0.244, 0.342, 0.175),
+        new THREE.Vector3(-s * 0.98, 0.18, 0),
+        new THREE.Vector3(0, 0, s),
+      );
+      cockpitTiGeos.push(
+        inFrame(new THREE.BoxGeometry(0.038, 0.038, 0.004).translate(0, 0, 0.002), sideDeutschFrame),
+        inFrame(new THREE.CylinderGeometry(0.0135, 0.0145, 0.016, 16).rotateX(Math.PI / 2).translate(0, 0, 0.010), sideDeutschFrame),
+        inFrame(new THREE.CylinderGeometry(0.0022, 0.0022, 0.004, 6).rotateX(Math.PI / 2).translate(-0.014, -0.014, 0.005), sideDeutschFrame),
+        inFrame(new THREE.CylinderGeometry(0.0022, 0.0022, 0.004, 6).rotateX(Math.PI / 2).translate(0.014, -0.014, 0.005), sideDeutschFrame),
+        inFrame(new THREE.CylinderGeometry(0.0022, 0.0022, 0.004, 6).rotateX(Math.PI / 2).translate(-0.014, 0.014, 0.005), sideDeutschFrame),
+        inFrame(new THREE.CylinderGeometry(0.0022, 0.0022, 0.004, 6).rotateX(Math.PI / 2).translate(0.014, 0.014, 0.005), sideDeutschFrame),
+      );
       cockpitRedGeos.push(
-        new THREE.TubeGeometry(new THREE.CatmullRomCurve3([
-          new THREE.Vector3(s * 0.238, 0.404, 0.59),
-          new THREE.Vector3(s * 0.254, 0.416, 0.40),
-          new THREE.Vector3(s * 0.262, 0.429, 0.20),
-          new THREE.Vector3(s * 0.262, 0.437, 0.06),
-        ]), 16, 0.0012, 5, false),
+        inFrame(new THREE.TorusGeometry(0.0145, 0.0024, 8, 18).translate(0, 0, 0.015), sideDeutschFrame),
+      );
+      cockpitLoomGeos.push(
+        // Matte black Raychem DR-25 90° molded boot exiting side-wall Deutsch connector forward toward console
+        inFrame(new THREE.CylinderGeometry(0.0092, 0.0126, 0.016, 14).rotateX(Math.PI / 2).translate(0, 0, 0.023), sideDeutschFrame),
+        inFrame(new THREE.CylinderGeometry(0.0085, 0.0092, 0.022, 12).rotateZ(Math.PI / 2).translate(s * 0.011, 0, 0.027), sideDeutschFrame),
+      );
+      // Slim golden-amber Kapton spiral-laced wire harness tucked tightly along upper carbon wall into console rear (ref_02!)
+      const kaptonCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(s * 0.236, 0.342, 0.192),
+        new THREE.Vector3(s * 0.240, 0.338, 0.235),
+        new THREE.Vector3(s * 0.238, 0.332, 0.285),
+        new THREE.Vector3(s * 0.230, 0.326, 0.315),
+      ]);
+      cockpitKaptonGeos.push(new THREE.TubeGeometry(kaptonCurve, 18, 0.0056, 8, false));
+
+      // Twin gleaming woven stainless-steel Aeroquip braided lines along mid-upper carbon wall with red/blue 90° AN swivel fittings (ref_02!)
+      const upperBraidA = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(s * 0.242, 0.304, 0.04),
+        new THREE.Vector3(s * 0.240, 0.305, 0.16),
+        new THREE.Vector3(s * 0.238, 0.304, 0.275),
+        new THREE.Vector3(s * 0.234, 0.296, 0.312),
+      ]);
+      const upperBraidB = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(s * 0.242, 0.284, 0.04),
+        new THREE.Vector3(s * 0.240, 0.285, 0.16),
+        new THREE.Vector3(s * 0.238, 0.284, 0.275),
+        new THREE.Vector3(s * 0.234, 0.276, 0.312),
+      ]);
+      cockpitBraidGeos.push(
+        new THREE.TubeGeometry(upperBraidA, 18, 0.0044, 8, false),
+        new THREE.TubeGeometry(upperBraidB, 18, 0.0040, 8, false),
+      );
+      // Red & blue anodized 90° AN-6 swivel hex fittings + machined aluminum P-clamps anchoring upper lines & Kapton loom
+      cockpitRedGeos.push(
+        new THREE.CylinderGeometry(0.0068, 0.0068, 0.012, 6).rotateX(Math.PI / 2).translate(s * 0.237, 0.304, 0.280),
+      );
+      cockpitBlueGeos.push(
+        new THREE.CylinderGeometry(0.0064, 0.0064, 0.012, 6).rotateX(Math.PI / 2).translate(s * 0.237, 0.284, 0.280),
+        new THREE.CylinderGeometry(0.0064, 0.0064, 0.010, 6).rotateX(Math.PI / 2).translate(s * 0.241, 0.304, 0.075),
+      );
+      cockpitRedGeos.push(
+        new THREE.CylinderGeometry(0.0062, 0.0062, 0.010, 6).rotateX(Math.PI / 2).translate(s * 0.241, 0.284, 0.075),
+      );
+      for (const pz of [0.11, 0.235]) {
+        const px = s * 0.239;
+        cockpitTiGeos.push(
+          new THREE.TorusGeometry(0.0056, 0.0014, 6, 12).translate(px, 0.304, pz),
+          new THREE.TorusGeometry(0.0052, 0.0014, 6, 12).translate(px, 0.284, pz),
+          new THREE.BoxGeometry(0.005, 0.036, 0.009).translate(px + s * 0.004, 0.294, pz),
+          new THREE.CylinderGeometry(0.0026, 0.0026, 0.004, 6).rotateZ(Math.PI / 2).translate(px - s * 0.0015, 0.294, pz),
+        );
+      }
+      // P-clamp holding Kapton amber wire harness onto carbon wall
+      cockpitTiGeos.push(
+        new THREE.TorusGeometry(0.0086, 0.0016, 6, 12).translate(s * 0.235, 0.336, 0.248),
+        new THREE.BoxGeometry(0.005, 0.018, 0.009).translate(s * 0.241, 0.344, 0.248),
+        new THREE.CylinderGeometry(0.0026, 0.0026, 0.004, 6).rotateZ(Math.PI / 2).translate(s * 0.236, 0.350, 0.248),
       );
 
-      // P0-2 & P1-1: Matte 3K carbon coaming lip rail terminating cleanly flush into Alcantara brow corner (z = 0.595, r = 0.0055)
-      // + subtle outboard carbon coaming wrap concealing bright exterior scarlet slivers from cockpit peripheral view!
-      cockpitCarbonGeos.push(
-        buildSmoothAeroTube(
-          [
-            [s * 0.270, 0.394, 0.595],
-            [s * 0.308, 0.418, 0.44],
-            [s * 0.324, 0.438, 0.16],
-            [s * 0.300, 0.470, -0.22],
-          ],
-          [0.0055, 0.0055],
-          20,
-          8,
-          true,
-        ),
-        buildSmoothAeroTube(
-          [
-            [s * 0.288, 0.398, 0.580],
-            [s * 0.322, 0.418, 0.38],
-            [s * 0.334, 0.436, 0.12],
-            [s * 0.312, 0.462, -0.18],
-          ],
-          [0.012, 0.0055],
-          16,
-          8,
-          true,
-        ),
-      );
-
-      // Mil-spec Raychem DR-25 ribbed wiring loom + tucked stealth dark braided hydraulic line + Adel P-clamps
+      // Lower tub corner Raychem DR-25 ribbed wiring loom + gleaming stainless braided hydraulic line + Adel P-clamps
       const loomPts = [
         new THREE.Vector3(s * 0.238, 0.250, 0.08),
         new THREE.Vector3(s * 0.237, 0.258, 0.30),
@@ -8670,7 +9251,6 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
       const loomCurve = new THREE.CatmullRomCurve3(loomPts);
       cockpitLoomGeos.push(new THREE.TubeGeometry(loomCurve, 24, 0.0064, 7, false));
 
-      // P1-2: Tightly tucked stealth gunmetal braided line along lower tub corner (y = 0.222..0.238, r = 0.0032)
       const braidPts = [
         new THREE.Vector3(s * 0.241, 0.222, 0.08),
         new THREE.Vector3(s * 0.240, 0.228, 0.30),
@@ -8679,7 +9259,7 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
         new THREE.Vector3(s * 0.160, 0.236, 0.634),
       ];
       const braidCurve = new THREE.CatmullRomCurve3(braidPts);
-      cockpitBraidGeos.push(new THREE.TubeGeometry(braidCurve, 24, 0.0032, 7, false));
+      cockpitBraidGeos.push(new THREE.TubeGeometry(braidCurve, 24, 0.0036, 7, false));
 
       // Yellow & crimson mil-spec heat-shrink identification bands along each Raychem loom
       for (const [bt, isRed] of [[0.24, false], [0.56, true], [0.80, false]]) {
@@ -8793,17 +9373,16 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
         );
       }
 
-      // Halo rear stepped CNC machined titanium structural mounting collar + flange + 4 recessed Torx bolts
+      // Flush-seated CNC billet titanium Halo rear structural mounting clevis collar & countersunk flange bolts (ref_03!)
       cockpitTiGeos.push(
-        new THREE.TorusGeometry(0.043, 0.0052, 8, 22)
-          .rotateX(0.45).rotateY(s * 0.18).translate(s * 0.278, 0.494, -0.365),
-        new THREE.CylinderGeometry(0.048, 0.052, 0.014, 20)
-          .rotateX(0.45).rotateY(s * 0.18).translate(s * 0.274, 0.486, -0.370),
+        new THREE.BoxGeometry(0.056, 0.018, 0.068).rotateX(0.32).rotateY(s * 0.14).translate(s * 0.274, 0.484, -0.366),
+        new THREE.CylinderGeometry(0.036, 0.040, 0.018, 20)
+          .rotateX(0.45).rotateY(s * 0.18).translate(s * 0.276, 0.488, -0.365),
       );
-      for (const [dx, dz] of [[0.030, -0.022], [0.030, 0.022], [-0.024, -0.022], [-0.024, 0.022]]) {
+      for (const [dx, dz] of [[0.022, -0.022], [0.022, 0.002], [0.022, 0.024]]) {
         cockpitTiGeos.push(
-          new THREE.CylinderGeometry(0.0044, 0.0044, 0.004, 6)
-            .rotateZ(s * 0.30).translate(s * (0.280 + dx), 0.496, -0.365 + dz),
+          new THREE.CylinderGeometry(0.0046, 0.0046, 0.0045, 6)
+            .rotateZ(s * 0.24).translate(s * (0.276 + dx), 0.494, -0.366 + dz),
         );
       }
     }
@@ -8865,15 +9444,22 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
           inFrame(new THREE.BoxGeometry(0.116, 0.0036, 0.0048).translate(-0.054, -0.011, 0.0024), frameMat),
         );
       }
+      // Precision anodized crimson inner CNC bezel trim framing each switch console (matches ref_02 motorsport switch pod!)
+      cockpitRedGeos.push(
+        inFrame(new THREE.BoxGeometry(CONSOLE_W + 0.008, 0.0034, 0.0062).translate(0, CONSOLE_H * 0.5 + 0.0012, 0.0046), frameMat),
+        inFrame(new THREE.BoxGeometry(CONSOLE_W + 0.008, 0.0034, 0.0062).translate(0, -CONSOLE_H * 0.5 - 0.0012, 0.0046), frameMat),
+        inFrame(new THREE.BoxGeometry(0.0034, CONSOLE_H + 0.004, 0.0062).translate(-CONSOLE_W * 0.5 - 0.0014, 0, 0.0046), frameMat),
+        inFrame(new THREE.BoxGeometry(0.0034, CONSOLE_H + 0.004, 0.0062).translate(CONSOLE_W * 0.5 + 0.0014, 0, 0.0046), frameMat),
+      );
       // 6 perimeter titanium hex mounting bolts
       for (const bx of [-CONSOLE_W * 0.47, 0, CONSOLE_W * 0.47]) {
         for (const by of [-CONSOLE_H * 0.44, CONSOLE_H * 0.44]) {
           cockpitTiGeos.push(
-            inFrame(new THREE.CylinderGeometry(0.0030, 0.0030, 0.0035, 6).rotateX(Math.PI / 2).translate(bx, by, 0.0028), frameMat),
+            inFrame(new THREE.CylinderGeometry(0.0034, 0.0034, 0.0040, 6).rotateX(Math.PI / 2).translate(bx, by, 0.0034), frameMat),
           );
         }
       }
-      // Bead-blasted anti-glare black anodized faceplate (low metalness/envMap -> ZERO orange mirror glare!)
+      // Bead-blasted anti-glare black anodized faceplate with warm amber dusk/night backlit legends (ref_06!)
       const faceGeo = inFrame(new THREE.PlaneGeometry(CONSOLE_W, CONSOLE_H).translate(0, 0, 0.0008), frameMat);
       const faceMat = stdMat(mapTex ? 0xffffff : 0x161a22, {
         map: mapTex ?? null,
@@ -8881,11 +9467,11 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
         normalScale: new THREE.Vector2(0.18, 0.18),
         roughnessMap: cockpitTex.consoleRoughness ?? null,
         emissiveMap: emissiveTex ?? null,
-        emissive: new THREE.Color(emissiveTex ? 0xffffff : 0x000000),
-        emissiveIntensity: emissiveTex ? 0.16 : 0,
+        emissive: new THREE.Color(emissiveTex ? 0xffb848 : 0x000000),
+        emissiveIntensity: emissiveTex ? 0.34 : 0,
         metalness: 0.18,
-        roughness: 0.78,
-        envMapIntensity: 0.18,
+        roughness: 0.74,
+        envMapIntensity: 0.24,
       });
       consoleFaceMats.push(faceMat);
       const faceMesh = new THREE.Mesh(faceGeo, faceMat);
@@ -9105,26 +9691,24 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
     browGeo.setAttribute("uv", new THREE.Float32BufferAttribute(browUvs, 2));
     browGeo.setIndex(browIdx);
     browGeo.computeVertexNormals();
-    cockpitAlcantaraGeos.push(browGeo);
+    // Sleek beveled exposed satin 2×2 twill autoclave carbon glare-shield cowl lip (replaces red-stitched puffy sausage!)
+    cockpitCarbonGeos.push(browGeo);
 
-    // Crimson French-stitch contrast seam bead + beveled 3K carbon inner trim bezel + 6 titanium Torx screws
-    const stitchPts = [];
+    // Precision chamfered carbon inner return bead + 6 countersunk stainless titanium Torx screws
     const trimPts = [];
     for (let k = 0; k <= 12; k++) {
       const sU = (k / 12) * 2 - 1;
       const dY = sU * sU * 0.044;
       const dZ = -sU * sU * 0.036;
-      stitchPts.push(new THREE.Vector3(sU * 0.242, 0.400 - dY, 0.618 + dZ));
       trimPts.push(new THREE.Vector3(sU * 0.236, 0.386 - dY, 0.614 + dZ));
     }
-    cockpitRedGeos.push(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(stitchPts), 22, 0.0017, 5, false));
-    cockpitCarbonGeos.push(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(trimPts), 22, 0.0042, 6, false));
+    cockpitCarbonGeos.push(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(trimPts), 22, 0.0044, 6, false));
     for (const su of [-0.82, -0.52, -0.26, 0.26, 0.52, 0.82]) {
       const sx = su * 0.240;
       const sy = 0.405 - su * su * 0.044;
       const sz = 0.630 - su * su * 0.036;
       cockpitTiGeos.push(
-        new THREE.CylinderGeometry(0.0030, 0.0030, 0.0032, 6)
+        new THREE.CylinderGeometry(0.0034, 0.0034, 0.0032, 6)
           .rotateX(0.32)
           .rotateZ(-su * 0.32)
           .translate(sx, sy, sz),
@@ -9254,46 +9838,28 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
     // 5. DEEP-AO SURVIVAL-CELL CARBON FLOOR, MOLDED BULKHEAD RIBS, BRAIDED BRAKE
     //    PLUMBING, MOUNTING BRACKETS & LIVE ANIMATED CNC BILLET PEDAL BOX
     // -------------------------------------------------------------------------
-    // Autoclave 3K carbon central survival-cell floor pan + molded longitudinal & transverse bulkhead ribs
+    // Smooth autoclave 2×2 twill carbon survival-cell floor pan + twin sleek outboard structural rails (matches ref_05, zero waffle grid!)
     cockpitWallGeos.push(
       new THREE.BoxGeometry(0.45, 0.006, 0.48).translate(0, 0.201, 0.315),
     );
-    for (const kx of [-0.135, -0.055, 0.055, 0.135]) {
+    for (const kx of [-0.168, 0.168]) {
       cockpitCarbonGeos.push(
-        new THREE.BoxGeometry(0.014, 0.014, 0.456).translate(kx, 0.205, 0.312),
-        new THREE.BoxGeometry(0.009, 0.004, 0.448).translate(kx, 0.213, 0.312),
+        new THREE.BoxGeometry(0.015, 0.012, 0.456).translate(kx, 0.2045, 0.312),
       );
-      if (Math.abs(kx) > 0.10) {
-        for (const kz of [0.14, 0.31, 0.48]) {
-          cockpitTiGeos.push(new THREE.CylinderGeometry(0.0028, 0.0028, 0.0032, 6).translate(kx, 0.2155, kz));
-        }
+      for (const kz of [0.16, 0.33, 0.48]) {
+        cockpitTiGeos.push(new THREE.CylinderGeometry(0.0028, 0.0028, 0.0030, 6).translate(kx, 0.2115, kz));
       }
     }
-    // Molded transverse monocoque floor bulkhead cross-ribs + slim chamfered dark-carbon gussets & micro titanium bolts
-    for (const rbz of [0.22, 0.39, 0.505]) {
-      cockpitWallGeos.push(
-        new THREE.BoxGeometry(0.43, 0.016, 0.015).translate(0, 0.206, rbz),
-      );
-      for (const s of [-1, 1]) {
-        cockpitCarbonGeos.push(
-          buildExtrudedAero(
-            [[-0.011, -0.0024], [0.011, -0.0024], [0.0075, 0.0024], [-0.0075, 0.0024]],
-            0.011,
-            0.0011,
-            1,
-          ).rotateY(Math.PI / 2).translate(s * 0.185, 0.2115, rbz),
-        );
-        cockpitTiGeos.push(
-          new THREE.CylinderGeometry(0.0024, 0.0024, 0.0024, 6).translate(s * 0.185, 0.2156, rbz),
-        );
-      }
-    }
-    // Braided steel hydraulic brake-line plumbing routing across footwell floor straight into brake master cylinders
+    // Single clean beveled forward heel-stop bulkhead step at z = 0.500 (zero mid-floor waffle crossbars!)
+    cockpitCarbonGeos.push(
+      new THREE.BoxGeometry(0.38, 0.009, 0.012).translate(0, 0.205, 0.502),
+    );
+    // Braided stainless hydraulic brake-line plumbing hugging the carbon floor corner tightly up into brake master cylinders (zero floating tubes!)
     for (const bxOff of [0.056, 0.080]) {
       const brkLine = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(0.180, 0.224, 0.44),
-        new THREE.Vector3(0.142, 0.214, 0.535),
-        new THREE.Vector3(bxOff, 0.226, 0.618),
+        new THREE.Vector3(0.204, 0.209, 0.520),
+        new THREE.Vector3(0.175, 0.209, 0.596),
+        new THREE.Vector3(bxOff, 0.214, 0.626),
         new THREE.Vector3(bxOff, 0.248, 0.634),
       ]);
       cockpitBraidGeos.push(new THREE.TubeGeometry(brkLine, 16, 0.0032, 6, false));
@@ -9352,20 +9918,16 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
       }
     }
 
-    // Ribbed 3K carbon footwell heel-rest plate + dark matte rubber anti-slip grip strips & 4 countersunk titanium corner bolts
-    cockpitCarbonGeos.push(
-      new THREE.BoxGeometry(0.22, 0.007, 0.076).translate(0, 0.203, 0.556),
-      new THREE.BoxGeometry(0.214, 0.0035, 0.006).translate(0, 0.2072, 0.519),
-      new THREE.BoxGeometry(0.214, 0.0035, 0.006).translate(0, 0.2072, 0.593),
+    // Scuffed coarse silicon-carbide anti-slip heel-rest grip-tape pad framed in machined aluminum + 4 countersunk Torx bolts (ref_05!)
+    cockpitTiGeos.push(
+      new THREE.BoxGeometry(0.228, 0.0055, 0.088).translate(0, 0.203, 0.550),
     );
-    for (let rk = 0; rk < 4; rk++) {
-      cockpitLoomGeos.push(
-        new THREE.BoxGeometry(0.195, 0.0038, 0.0055).translate(0, 0.2075, 0.528 + rk * 0.018),
-      );
-    }
-    for (const hx of [-0.096, 0.096]) {
-      for (const hz of [0.526, 0.586]) {
-        cockpitTiGeos.push(new THREE.CylinderGeometry(0.0032, 0.0032, 0.004, 6).translate(hx, 0.208, hz));
+    cockpitGripTapeGeos.push(
+      new THREE.BoxGeometry(0.214, 0.0042, 0.076).translate(0, 0.2062, 0.550),
+    );
+    for (const hx of [-0.098, 0.098]) {
+      for (const hz of [0.518, 0.582]) {
+        cockpitTiGeos.push(new THREE.CylinderGeometry(0.0042, 0.0042, 0.0045, 6).translate(hx, 0.2082, hz));
       }
     }
     // Floor-mounted CNC billet pedal-box pivot shaft bar, clevis pillow blocks & master-cylinder balance-bar rod
@@ -9405,15 +9967,15 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
       m.name = "AR-01 / " + name;
       return m;
     };
-    const pedalBilletMat = stdMat(0x8e96a2, {
+    const pedalBilletMat = stdMat(0xdce4ee, {
       vertexColors: true,
       map: cockpitTex.pedalBilletMap ?? null,
       normalMap: cockpitTex.pedalBilletNormal ?? null,
-      normalScale: new THREE.Vector2(0.24, 0.24),
+      normalScale: new THREE.Vector2(0.32, 0.32),
       roughnessMap: cockpitTex.pedalBilletRoughness ?? null,
-      metalness: 0.85,
-      roughness: 0.28,
-      envMapIntensity: 0.85,
+      metalness: 0.90,
+      roughness: 0.22,
+      envMapIntensity: 1.25,
     });
     // Normalize ExtrudeGeometry world-meter UVs to match brushed billet grain density on boxes
     const scalePedalUvs = (geo, mul = 14.0) => {
@@ -9610,6 +10172,8 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
     addCockpitBatch(cockpitYellowGeos, fiaYellowMat, "cockpit fia safety");
     addCockpitBatch(cockpitAlcantaraGeos, alcantaraMat, "cockpit alcantara");
     addCockpitBatch(cockpitLoomGeos, loomMat, "cockpit wiring looms");
+    addCockpitBatch(cockpitKaptonGeos, kaptonLoomMat, "cockpit kapton harness");
+    addCockpitBatch(cockpitGripTapeGeos, gripTapeMat, "cockpit heel grip tape");
     addCockpitBatch(cockpitBraidGeos, braidMat, "cockpit braided lines");
     addCockpitBatch(cockpitCyanGlowGeos, consoleGlowCyanMat, "cockpit cyan accents");
     addCockpitBatch(cockpitAmberGlowGeos, consoleGlowAmberMat, "cockpit amber accents");
@@ -9645,21 +10209,23 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
         const src = n.material;
         if (src && typeof THREE.MeshPhysicalMaterial === "function") {
           const wheelPhys = new THREE.MeshPhysicalMaterial({
-            color: 0xd0d4dc,
+            color: 0xd8dce4,
             map: src.map ?? null,
             normalMap: src.normalMap ?? null,
-            normalScale: new THREE.Vector2(0.95, 0.95),
+            normalScale: new THREE.Vector2(1.05, 1.05),
             roughnessMap: src.roughnessMap ?? null,
             metalnessMap: src.metalnessMap ?? null,
-            roughness: src.roughness ?? 0.42,
+            roughness: src.roughness ?? 0.40,
             metalness: src.metalness ?? 0.28,
-            clearcoat: 0.16,
-            clearcoatRoughness: 0.32,
-            envMapIntensity: 1.05,
+            clearcoat: 0.58,
+            clearcoatRoughness: 0.16,
+            sheen: 0.68,
+            sheenRoughness: 0.62,
+            sheenColor: new THREE.Color(0x768092),
+            envMapIntensity: 1.25,
           });
-          // Mask clearcoat strictly to smooth carbon faceplate so Alcantara suede grips get 0.0 clearcoat,
-          // and add subtle cockpit-only night OLED/dash bounce fill so 3K carbon & buttons stay legible at night!
-          wheelPhys.customProgramCacheKey = () => "apex_hero_wheel_suede_2026_v2";
+          // Smooth carbon faceplate gets crisp satin-gloss clearcoat & 0 sheen; Alcantara grips get 0 clearcoat & velvet sheen!
+          wheelPhys.customProgramCacheKey = () => "apex_hero_wheel_suede_2026_v3";
           wheelPhys.onBeforeCompile = (shader) => {
             shader.uniforms.uCockpitNightFill = cockpitNightFill;
             shader.fragmentShader =
@@ -9668,8 +10234,12 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
                 .replace(
                   "#include <lights_physical_fragment>",
                   `#include <lights_physical_fragment>
+                  float whSuedeMask = smoothstep(0.28, 0.54, roughnessFactor);
                   #ifdef USE_CLEARCOAT
-                    material.clearcoat *= 1.0 - smoothstep(0.25, 0.55, roughnessFactor);
+                    material.clearcoat *= (1.0 - whSuedeMask);
+                  #endif
+                  #ifdef USE_SHEEN
+                    material.sheenColor *= whSuedeMask;
                   #endif`,
                 )
                 .replace(
@@ -9687,6 +10257,84 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
       heroWheel.position.set(0, -0.008, 0.004);
       heroWheel.scale.setScalar(0.96);
       steerWheel.add(heroWheel);
+
+      // Precision true-scale dark-gunmetal CNC knurled rotary encoder crowns with crisp anodized accent rings (matches ref_04!)
+      if (!translucent) {
+        const whTiGeos = [];
+        const whDarkBezelGeos = [];
+        const whAnodizedSpecs = [
+          [0.0365, -0.0175, -0.0266, 0x9c1e1b, 0.35],  // Upper-left anodized crimson accent ring (matches Meshy red dial!)
+          [-0.0365, -0.0175, -0.0266, 0x1c78b4, -0.42], // Upper-right anodized cyan accent ring (matches Meshy cyan dial!)
+          [0.0260, -0.0565, -0.0266, 0x9aa4b2, 0.18],   // Lower-left brushed titanium accent ring (matches Meshy silver dial!)
+          [-0.0260, -0.0565, -0.0266, 0xc0983a, -0.25], // Lower-right champagne-gold accent ring (matches Meshy gold dial!)
+        ];
+        const whDialMat = stdMat(0xffffff, {
+          vertexColors: true,
+          metalness: 0.88,
+          roughness: 0.24,
+          envMapIntensity: 1.25,
+        });
+        const whDialEntries = [];
+        for (const [dx, dy, dz, hex, pAng] of whAnodizedSpecs) {
+          const r = 0.0086;
+          // Dark bead-blasted gunmetal CNC barrel + sleek metallic anodized accent collar ring (zero candy-colored caps!)
+          whDialEntries.push(
+            [new THREE.CylinderGeometry(r * 0.90, r * 0.98, 0.0062, 20).rotateX(Math.PI / 2).translate(dx, dy, dz), 0x262c36],
+            [new THREE.CylinderGeometry(r * 0.62, r * 0.64, 0.0068, 16).rotateX(Math.PI / 2).translate(dx, dy, dz - 0.0004), 0x161a22],
+            [new THREE.TorusGeometry(r * 1.04, 0.0014, 6, 20).translate(dx, dy, dz + 0.0016), hex],
+          );
+          // 16 fine precision radial CNC knurling ridges around the gunmetal crown
+          for (let fk = 0; fk < 16; fk++) {
+            const fa = (fk / 16) * Math.PI * 2;
+            whDialEntries.push([
+              new THREE.BoxGeometry(0.0010, 0.0010, 0.0052)
+                .rotateZ(fa)
+                .translate(dx + Math.cos(fa) * (r * 0.94), dy + Math.sin(fa) * (r * 0.94), dz - 0.0002),
+              0x4c5666,
+            ]);
+          }
+          // Crisp razor-thin silver machined index pointer bar across crown face
+          whTiGeos.push(
+            new THREE.BoxGeometry(0.0014, r * 1.02, 0.0014)
+              .rotateZ(pAng)
+              .translate(dx - Math.sin(pAng) * (r * 0.22), dy + Math.cos(pAng) * (r * 0.22), dz - 0.0038),
+          );
+        }
+        const mergedDials = buildMergedGeometry(whDialEntries.map(([g]) => g));
+        const dColBuf = new Float32Array(mergedDials.attributes.position.count * 3);
+        let dOff = 0;
+        for (const [g, hex] of whDialEntries) {
+          const c = new THREE.Color(hex);
+          for (let k = 0; k < g.attributes.position.count; k++, dOff += 3) c.toArray(dColBuf, dOff);
+        }
+        mergedDials.setAttribute("color", new THREE.BufferAttribute(dColBuf, 3));
+        const whDialsMesh = new THREE.Mesh(mergedDials, whDialMat);
+        whDialsMesh.name = "AR-01 / wheel rotary crowns";
+        steerWheel.add(whDialsMesh);
+
+        // Recessed chamfered OLED anti-glare bezel frame (0.091 × 0.047 at y = 0.037, z = -0.0176)
+        whDarkBezelGeos.push(
+          new THREE.BoxGeometry(0.097, 0.0032, 0.0042).translate(0, 0.037 + 0.0246, -0.0180),
+          new THREE.BoxGeometry(0.097, 0.0032, 0.0042).translate(0, 0.037 - 0.0246, -0.0180),
+          new THREE.BoxGeometry(0.0032, 0.052, 0.0042).translate(-0.0472, 0.037, -0.0180),
+          new THREE.BoxGeometry(0.0032, 0.052, 0.0042).translate(0.0472, 0.037, -0.0180),
+        );
+        // 8 recessed stainless titanium faceplate Torx screws around the wheel carbon faceplate
+        for (const [sx, sy, sz] of [
+          [-0.068, 0.056, -0.0186], [0.068, 0.056, -0.0186],
+          [-0.072, 0.012, -0.0186], [0.072, 0.012, -0.0186],
+          [-0.064, -0.046, -0.0188], [0.064, -0.046, -0.0188],
+          [-0.012, -0.072, -0.0188], [0.012, -0.072, -0.0188],
+        ]) {
+          whTiGeos.push(
+            new THREE.CylinderGeometry(0.0024, 0.0026, 0.0026, 6).rotateX(Math.PI / 2).translate(sx, sy, sz),
+          );
+        }
+        steerWheel.add(
+          new THREE.Mesh(buildMergedGeometry(whTiGeos), titaniumMat),
+          new THREE.Mesh(buildMergedGeometry(whDarkBezelGeos), cockpitCarbonTrimMat),
+        );
+      }
 
       // 4 Tire thermal/lock LEDs seated neatly inside the Meshy wheel's left/right LED pods
       for (let i = 0; i < 4; ++i) {
@@ -9997,56 +10645,91 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
   const wristLocalZ = gripZ - 0.045;
   const wrist = new THREE.Vector3(), reach = new THREE.Vector3(), pole = new THREE.Vector3();
   if (!translucent) {
-    // P0-6: Museum-grade multi-panel suede/Nomex FIA gloves & moire-free aramid sleeves (ZERO floating knuckle spheres!)
+    // Deep charcoal suede/Nomex FIA gloves & cloth-fold aramid sleeves with subtle realistic velvet sheen (never chalky pale!)
     const gloveTex = getGloveTextures();
-    const fabric = stdMat(gloveTex.map ? 0xffffff : 0x1e2128, {
-      map: gloveTex.map ?? null,
-      metalness: 0.0,
-      roughness: 0.88,
-      normalMap: gloveTex.normalMap ?? nomexTex.normalMap ?? null,
-      normalScale: new THREE.Vector2(0.40, 0.40),
-      roughnessMap: gloveTex.roughnessMap ?? nomexTex.roughnessMap ?? null,
-      emissive: new THREE.Color(0x5a7488),
-      emissiveIntensity: 0.0,
-      envMapIntensity: 0.22,
-    });
-    const palmLeather = stdMat(gloveTex.map ? 0xd2d6de : 0x14161b, {
-      map: gloveTex.map ?? null,
-      metalness: 0.02,
-      roughness: 0.90,
-      normalMap: gloveTex.normalMap ?? cockpitTex.alcantaraNormal ?? nomexTex.normalMap ?? null,
-      normalScale: new THREE.Vector2(0.32, 0.32),
-      roughnessMap: gloveTex.roughnessMap ?? nomexTex.roughnessMap ?? null,
-      emissive: new THREE.Color(0x5a7488),
-      emissiveIntensity: 0.0,
-      envMapIntensity: 0.18,
-    });
-    // Conformal molded matte-carbon FIA dorsal guard pad matching the steering wheel's physical 3K carbon weave
+    const fabric = (typeof THREE.MeshPhysicalMaterial === "function")
+      ? new THREE.MeshPhysicalMaterial({
+          color: gloveTex.map ? 0xe0e4ec : 0x181c24,
+          map: gloveTex.map ?? null,
+          metalness: 0.0,
+          roughness: 0.90,
+          normalMap: gloveTex.normalMap ?? nomexTex.normalMap ?? null,
+          normalScale: new THREE.Vector2(0.62, 0.62),
+          roughnessMap: gloveTex.roughnessMap ?? nomexTex.roughnessMap ?? null,
+          sheen: 0.34,
+          sheenRoughness: 0.72,
+          sheenColor: new THREE.Color(0x464e5e),
+          emissive: new THREE.Color(0x5a7488),
+          emissiveIntensity: 0.0,
+          envMapIntensity: 0.24,
+        })
+      : stdMat(gloveTex.map ? 0xffffff : 0x1e2128, {
+          map: gloveTex.map ?? null,
+          metalness: 0.0,
+          roughness: 0.88,
+          emissive: new THREE.Color(0x5a7488),
+          emissiveIntensity: 0.0,
+        });
+    const palmLeather = (typeof THREE.MeshPhysicalMaterial === "function")
+      ? new THREE.MeshPhysicalMaterial({
+          color: gloveTex.map ? 0xc2c8d2 : 0x14171e,
+          map: gloveTex.map ?? null,
+          metalness: 0.02,
+          roughness: 0.91,
+          normalMap: gloveTex.normalMap ?? cockpitTex.alcantaraNormal ?? nomexTex.normalMap ?? null,
+          normalScale: new THREE.Vector2(0.48, 0.48),
+          roughnessMap: gloveTex.roughnessMap ?? nomexTex.roughnessMap ?? null,
+          sheen: 0.26,
+          sheenRoughness: 0.76,
+          sheenColor: new THREE.Color(0x3a404e),
+          emissive: new THREE.Color(0x5a7488),
+          emissiveIntensity: 0.0,
+          envMapIntensity: 0.20,
+        })
+      : stdMat(gloveTex.map ? 0xd2d6de : 0x14161b, {
+          map: gloveTex.map ?? null,
+          metalness: 0.02,
+          roughness: 0.90,
+          emissive: new THREE.Color(0x5a7488),
+          emissiveIntensity: 0.0,
+        });
+    // Conformal molded autoclave 2×2 carbon FIA dorsal guard pad matching the steering wheel's physical carbon weave
     const knuckleAccent = (typeof THREE.MeshPhysicalMaterial === "function")
       ? applyTriplanarCarbonShader(new THREE.MeshPhysicalMaterial({
-          color: 0x343a44,
+          color: 0x424a56,
           map: carbonTex.map ?? null,
           normalMap: carbonTex.normalMap ?? null,
-          normalScale: new THREE.Vector2(0.48, 0.48),
+          normalScale: new THREE.Vector2(0.50, 0.50),
           roughnessMap: carbonTex.roughnessMap ?? null,
-          metalness: 0.14,
-          roughness: 0.48,
-          clearcoat: 0.20,
-          clearcoatRoughness: 0.28,
-          envMapIntensity: 0.36,
+          metalness: 0.16,
+          roughness: 0.36,
+          clearcoat: 0.48,
+          clearcoatRoughness: 0.20,
+          envMapIntensity: 0.60,
         }), "cockpit", null, null, cockpitNightFill)
       : stdMat(0x343a44, { roughness: 0.48, metalness: 0.14, envMapIntensity: 0.36 });
     knuckleAccent.userData.apexRole = "gloveKnuckleGuard";
-    const sleeveMat = stdMat(0x1e2128, {
-      metalness: 0.0,
-      roughness: 0.90,
-      normalMap: nomexTex.normalMap ?? null,
-      normalScale: new THREE.Vector2(0.30, 0.30),
-      roughnessMap: nomexTex.roughnessMap ?? null,
-      emissive: new THREE.Color(0x5a7488),
-      emissiveIntensity: 0.0,
-      envMapIntensity: 0.22,
-    });
+    const sleeveMat = (typeof THREE.MeshPhysicalMaterial === "function")
+      ? new THREE.MeshPhysicalMaterial({
+          color: 0x161a22,
+          metalness: 0.0,
+          roughness: 0.91,
+          normalMap: nomexTex.normalMap ?? null,
+          normalScale: new THREE.Vector2(0.58, 0.58),
+          roughnessMap: nomexTex.roughnessMap ?? null,
+          sheen: 0.30,
+          sheenRoughness: 0.76,
+          sheenColor: new THREE.Color(0x404858),
+          emissive: new THREE.Color(0x5a7488),
+          emissiveIntensity: 0.0,
+          envMapIntensity: 0.22,
+        })
+      : stdMat(0x1e2128, {
+          metalness: 0.0,
+          roughness: 0.90,
+          emissive: new THREE.Color(0x5a7488),
+          emissiveIntensity: 0.0,
+        });
     cockpitNightMats.push(
       { mat: fabric, peak: 0.038 },
       { mat: palmLeather, peak: 0.032 },
@@ -10083,103 +10766,141 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
         ctx.fillStyle = g;
         ctx.fillRect(0, cy, 512, ch);
       }
-      // Tailored dark-crimson FIA seam piping & subtle side panels (no bright painted rubber bands!)
+      // Tailored silver-white & dark-crimson FIA suit forearm seam piping (breaks up smooth tube read like ref_01!)
       for (const [x, w, col] of [
-        [48, 3, "#6c1717"], [53, 2, "#2e3440"],
-        [457, 2, "#2e3440"], [461, 3, "#6c1717"],
+        [44, 4, "#c8d0dc"], [50, 3, "#8e1c1c"], [55, 2, "#323846"],
+        [455, 2, "#323846"], [459, 3, "#8e1c1c"], [464, 4, "#c8d0dc"],
       ]) {
         ctx.fillStyle = col;
         ctx.fillRect(x, 0, w, 512);
       }
-      // Tailored dark matte elastic Nomex wrist cuff band + tonal charcoal double-stitched hem (no bright red ring!)
-      ctx.fillStyle = "#13161c";
-      ctx.fillRect(0, 0, 512, 72);
-      for (let rx = 0; rx < 512; rx += 10) {
-        ctx.fillStyle = "rgba(42,48,58,0.22)";
-        ctx.fillRect(rx, 0, 4, 72);
+      // Ribbed dark knit elastic Nomex wrist cuff band + stitched woven white FIA 8856-2018 wrist label patch (ref_04!)
+      ctx.fillStyle = "#14181f";
+      ctx.fillRect(0, 0, 512, 76);
+      for (let rx = 0; rx < 512; rx += 8) {
+        ctx.fillStyle = "rgba(56,64,78,0.34)";
+        ctx.fillRect(rx, 0, 3, 76);
       }
-      ctx.fillStyle = "#262c36";
-      ctx.fillRect(0, 69, 512, 3);
-      // Subtle elbow quilted reinforcement band
-      ctx.fillStyle = "#14171e";
-      ctx.fillRect(0, 410, 512, 34);
-      ctx.fillStyle = "#262c36";
-      ctx.fillRect(0, 408, 512, 3);
-      // Restrained embroidered FIA wordmark centered on dorsal forearm
-      ctx.font = "italic 900 20px Arial,sans-serif";
+      ctx.fillStyle = "#343b48";
+      ctx.fillRect(0, 73, 512, 3);
+      // Woven white FIA 8856-2018 homologation patch stitched near wrist cuff dorsal face
+      ctx.fillStyle = "#dce2ea";
+      ctx.fillRect(216, 94, 80, 44);
+      ctx.strokeStyle = "#8a1c1a";
+      ctx.lineWidth = 2.5;
+      ctx.strokeRect(219, 97, 74, 38);
+      ctx.fillStyle = "#181d26";
+      ctx.font = "900 13px Arial,sans-serif";
       ctx.textAlign = "center";
-      ctx.fillStyle = "#8c94a4";
+      ctx.save();
+      ctx.translate(256, 114);
+      ctx.scale(1, -1);
+      ctx.fillText("FIA 8856", 0, 3);
+      ctx.font = "800 9px Arial,sans-serif";
+      ctx.fillText("2018-NOMEX", 0, -9);
+      ctx.restore();
+      // Subtle elbow quilted reinforcement band
+      ctx.fillStyle = "#161a22";
+      ctx.fillRect(0, 410, 512, 34);
+      ctx.fillStyle = "#343b48";
+      ctx.fillRect(0, 408, 512, 3);
+      // Crisp embroidered FIA team wordmark centered on dorsal forearm
+      ctx.font = "italic 900 22px Arial,sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillStyle = "#b8c2d0";
       ctx.save();
       ctx.translate(256, 266);
-      ctx.scale(0.72, -0.74);
+      ctx.scale(0.76, -0.78);
       ctx.fillText("APEX · FIA", 0, 7);
       ctx.restore();
       // Fine double-needle tailored Nomex panel stitching
-      ctx.lineWidth = 1.2;
+      ctx.lineWidth = 1.4;
       ctx.setLineDash([5, 4]);
-      for (const x of [44, 60, 184, 328, 452, 468]) {
-        ctx.strokeStyle = "rgba(130,30,30,0.44)";
+      for (const x of [38, 62, 184, 328, 450, 474]) {
+        ctx.strokeStyle = "rgba(182,190,204,0.42)";
         ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 512); ctx.stroke();
       }
       ctx.setLineDash([]);
-      for (let k = 0; k < 14000; k++) {
-        ctx.fillStyle = rng() > 0.5 ? "rgba(0,0,0,.16)" : "rgba(255,255,255,.035)";
+      for (let k = 0; k < 16000; k++) {
+        ctx.fillStyle = rng() > 0.5 ? "rgba(0,0,0,.18)" : "rgba(255,255,255,.045)";
         ctx.fillRect(rng() * 512, rng() * 512, 1, 2);
       }
       const tex = new THREE.CanvasTexture(cv);
       tex.colorSpace = THREE.SRGBColorSpace;
-      tex.anisotropy = 4;
+      tex.anisotropy = 6;
       sleeveMat.color.setHex(0xffffff);
       sleeveMat.map = tex;
 
-      // P0-6: Moire-free ultra-fine aramid twill + realistic longitudinal elbow-crook & wrist-cuff drape folds
+      // Deep realistic aramid knit + crisp elbow-crook & wrist-cuff drape folds
       const sH = new Float32Array(256 * 256);
       const sRnd = mulberry32(0x51ee0e27);
       for (let y = 0; y < 256; y++) {
-        // Transverse wrist-cuff & elbow-crook fabric gather folds
         const cuffFold =
-          Math.exp(-Math.pow((y - 38) / 8, 2)) * 0.24 +
-          Math.exp(-Math.pow((y - 54) / 6, 2)) * 0.16;
+          Math.exp(-Math.pow((y - 36) / 7, 2)) * 0.34 +
+          Math.exp(-Math.pow((y - 54) / 6, 2)) * 0.24 +
+          Math.exp(-Math.pow((y - 74) / 5, 2)) * 0.16;
         const elbowFold =
-          Math.exp(-Math.pow((y - 194) / 9, 2)) * 0.24 +
-          Math.exp(-Math.pow((y - 216) / 7, 2)) * 0.18;
-        const cuffZone = y < 36 ? 1 : 0;
+          Math.exp(-Math.pow((y - 186) / 8, 2)) * 0.32 +
+          Math.exp(-Math.pow((y - 210) / 7, 2)) * 0.26 +
+          Math.exp(-Math.pow((y - 228) / 6, 2)) * 0.20;
+        const cuffZone = y < 38 ? 1 : 0;
         for (let x = 0; x < 256; x++) {
-          // Smooth longitudinal forearm drape creases (zero high-freq diamond fishnet moire!)
           const longDrape =
-            Math.sin((x / 256) * Math.PI * 6 + Math.sin((y / 256) * Math.PI * 2) * 0.65) * 0.10 +
-            Math.sin((x / 256) * Math.PI * 10 - (y / 256) * Math.PI * 2) * 0.05;
-          const cuffRib = cuffZone ? Math.sin((x / 256) * Math.PI * 32) * 0.12 : 0;
-          const fineAramid = (sRnd() - 0.5) * 0.05;
-          sH[y * 256 + x] = Math.max(0.05, Math.min(0.95, 0.52 + longDrape + cuffRib + fineAramid - cuffFold - elbowFold));
+            Math.sin((x / 256) * Math.PI * 6 + Math.sin((y / 256) * Math.PI * 2) * 0.75) * 0.14 +
+            Math.sin((x / 256) * Math.PI * 10 - (y / 256) * Math.PI * 2) * 0.08;
+          const cuffRib = cuffZone ? Math.sin((x / 256) * Math.PI * 36) * 0.18 : 0;
+          const fineAramid = (sRnd() - 0.5) * 0.07;
+          sH[y * 256 + x] = Math.max(0.04, Math.min(0.96, 0.52 + longDrape + cuffRib + fineAramid - cuffFold - elbowFold));
         }
       }
-      const sleeveNrm = heightFieldToNormalTexture(sH, 256, 256, 1.8, true);
+      const sleeveNrm = heightFieldToNormalTexture(sH, 256, 256, 2.6, true);
       if (sleeveNrm) {
         sleeveMat.normalMap = sleeveNrm;
-        sleeveMat.normalScale.set(0.30, 0.30);
+        sleeveMat.normalScale.set(0.48, 0.48);
       }
     }
-    // Sculpted anatomical FIA Nomex upper-arm & forearm sleeves with subtle elbow/cuff fabric drape ripples
+    // Sculpted anatomical FIA Nomex upper-arm & forearm sleeves with REAL 3D cloth gather folds (zero PVC-pipe look!)
     // Exact z = ±0.50 endpoints preserved for analytical 2-bone elbow join precision!
-    const upperSleeve = buildLoftedSurface([
+    const sculptSleeveCloth = (geo, seedPhase) => {
+      const p = geo.attributes.position;
+      for (let i = 0; i < p.count; i++) {
+        const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+        // Zero displacement at exact ±0.50 ends so elbow & wrist sockets seal seamlessly!
+        const endEnv = Math.sin(THREE.MathUtils.clamp((z + 0.5) * Math.PI, 0, Math.PI));
+        const ang = Math.atan2(y, x);
+        // Organic asymmetric transverse fabric gathers near cuff (+0.32) & elbow (-0.28) + diagonal drape ridges
+        const rRipple =
+          (Math.sin(z * 26.0 + ang * 2.0 + seedPhase) * 0.0022
+            + Math.cos(z * 42.0 - ang * 3.0 + seedPhase * 1.7) * 0.0014
+            + Math.sin(ang * 4.0 + z * 9.0) * 0.0012) * endEnv;
+        const rad = Math.hypot(x, y);
+        if (rad > 1e-4) {
+          const sc = (rad + rRipple) / rad;
+          p.setXY(i, x * sc, y * sc);
+        }
+      }
+      geo.computeVertexNormals();
+      return geo;
+    };
+    const upperSleeve = sculptSleeveCloth(buildLoftedSurface([
       { z: 0.50, cy: 0, rx: 0.036, ryTop: 0.037, ryBot: 0.036 },
-      { z: 0.34, cy: 0.001, rx: 0.042, ryTop: 0.044, ryBot: 0.040, nTop: 2.3, nBot: 2.4 },
-      { z: 0.16, cy: 0.002, rx: 0.045, ryTop: 0.048, ryBot: 0.044, nTop: 2.3, nBot: 2.4 },
-      { z: -0.04, cy: 0.001, rx: 0.049, ryTop: 0.050, ryBot: 0.046, nTop: 2.3, nBot: 2.4 },
-      { z: -0.28, cy: 0, rx: 0.052, ryTop: 0.053, ryBot: 0.049, nTop: 2.2, nBot: 2.3 },
+      { z: 0.34, cy: 0.001, rx: 0.043, ryTop: 0.045, ryBot: 0.041, nTop: 2.3, nBot: 2.4 },
+      { z: 0.16, cy: 0.002, rx: 0.046, ryTop: 0.049, ryBot: 0.045, nTop: 2.3, nBot: 2.4 },
+      { z: -0.04, cy: 0.001, rx: 0.050, ryTop: 0.051, ryBot: 0.047, nTop: 2.3, nBot: 2.4 },
+      { z: -0.28, cy: 0, rx: 0.053, ryTop: 0.054, ryBot: 0.050, nTop: 2.2, nBot: 2.3 },
       { z: -0.50, cy: 0, rx: 0.038, ryTop: 0.042, ryBot: 0.042 },
-    ], 18);
-    const sleeve = buildLoftedSurface([
+    ], 22), 0.6);
+    const sleeve = sculptSleeveCloth(buildLoftedSurface([
       { z: 0.50, cy: 0, rx: 0.0210, ryTop: 0.0225, ryBot: 0.0225 },
-      { z: 0.42, cy: 0.001, rx: 0.0246, ryTop: 0.0268, ryBot: 0.0262, nTop: 2.4, nBot: 2.4 },
-      { z: 0.34, cy: 0.001, rx: 0.0238, ryTop: 0.0260, ryBot: 0.0252, nTop: 2.4, nBot: 2.4 },
-      { z: 0.22, cy: 0.002, rx: 0.0282, ryTop: 0.0308, ryBot: 0.0282, nTop: 2.4, nBot: 2.5 },
-      { z: 0.04, cy: 0.003, rx: 0.0332, ryTop: 0.0365, ryBot: 0.0332, nTop: 2.4, nBot: 2.5 },
-      { z: -0.16, cy: 0.002, rx: 0.0365, ryTop: 0.0390, ryBot: 0.0358, nTop: 2.4, nBot: 2.5 },
-      { z: -0.34, cy: 0, rx: 0.0385, ryTop: 0.0392, ryBot: 0.0368, nTop: 2.3, nBot: 2.4 },
+      { z: 0.43, cy: 0.001, rx: 0.0252, ryTop: 0.0274, ryBot: 0.0266, nTop: 2.4, nBot: 2.4 },
+      { z: 0.35, cy: 0.001, rx: 0.0238, ryTop: 0.0258, ryBot: 0.0250, nTop: 2.4, nBot: 2.4 },
+      { z: 0.25, cy: 0.002, rx: 0.0294, ryTop: 0.0318, ryBot: 0.0292, nTop: 2.4, nBot: 2.5 },
+      { z: 0.14, cy: 0.002, rx: 0.0306, ryTop: 0.0332, ryBot: 0.0304, nTop: 2.4, nBot: 2.5 },
+      { z: 0.02, cy: 0.003, rx: 0.0342, ryTop: 0.0375, ryBot: 0.0342, nTop: 2.4, nBot: 2.5 },
+      { z: -0.14, cy: 0.002, rx: 0.0372, ryTop: 0.0398, ryBot: 0.0365, nTop: 2.4, nBot: 2.5 },
+      { z: -0.32, cy: 0, rx: 0.0392, ryTop: 0.0398, ryBot: 0.0374, nTop: 2.3, nBot: 2.4 },
       { z: -0.50, cy: 0, rx: 0.0365, ryTop: 0.0365, ryBot: 0.0360 },
-    ], 22);
+    ], 26), 1.9);
     // Helper to build a smoothly tapered curved anatomical digit/thumb tube
     const buildTaperedDigit = (curve, rStart, rEnd, tubularSegs = 12, radialSegs = 8) => {
       const geo = new THREE.TubeGeometry(curve, tubularSegs, 1, radialSegs, false);
@@ -10733,6 +11454,13 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
       syncRearBrakeLights();
       syncCockpitNightFill();
     }
+  };
+  let emptySeatShowcase = false;
+  /** Showcase mode for overhead open-cockpit seat inspection: hides seated driver body/legs while keeping bucket seat & 6-point harness visible. */
+  group.userData.setEmptySeatShowcase = (empty) => {
+    emptySeatShowcase = !!empty;
+    driverLegsGroup.visible = !emptySeatShowcase;
+    if (emptySeatShowcase) driverGroup.visible = false;
   };
   /** Zero-allocation detached-wheel hook (slot 0=FR, 1=FL, 2=RR, 3=RL).
    *  Mutates zero materials; suppresses/restores rear brake glow washes cleanly. */
@@ -11330,8 +12058,9 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
       }
     }
 
-    // Hide driver helmet & shoulders in cockpit view so camera never clips
-    driverGroup.visible = !cockpit;
+    // Hide driver helmet & shoulders in cockpit view so camera never clips; keep seat, harness & legs visible in cockpit!
+    driverGroup.visible = !cockpit && !emptySeatShowcase;
+    driverLegsGroup.visible = !emptySeatShowcase;
     // Telemetry-G + braking + suspension-jolt external driver helmet tilt
     const effLatG = Number.isFinite(latG)
       ? THREE.MathUtils.clamp(latG, -3.2, 3.2)
@@ -11586,14 +12315,14 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
       headlightBeamGroup.visible = v > 0.03;
       beamMat.opacity = Math.min(0.11, v * 0.085);
     }
-    // Night-stint console backlight & micro-status LED boost (0.16 day -> 0.65 night, zero allocations!)
+    // Dusk/Night-stint warm amber console backlight & micro-status LED boost (0.34 day/golden -> 0.98 night, zero allocations!)
     const nightFactor = Math.min(1, v);
     for (let i = 0; i < consoleFaceMats.length; i++) {
       const fm = consoleFaceMats[i];
-      if (fm.emissiveMap) fm.emissiveIntensity = 0.16 + nightFactor * 0.49;
+      if (fm.emissiveMap) fm.emissiveIntensity = 0.34 + nightFactor * 0.64;
     }
-    if (consoleGlowCyanMatRef) consoleGlowCyanMatRef.emissiveIntensity = 0.46 + nightFactor * 0.72;
-    if (consoleGlowAmberMatRef) consoleGlowAmberMatRef.emissiveIntensity = 0.46 + nightFactor * 0.72;
+    if (consoleGlowCyanMatRef) consoleGlowCyanMatRef.emissiveIntensity = 0.52 + nightFactor * 0.85;
+    if (consoleGlowAmberMatRef) consoleGlowAmberMatRef.emissiveIntensity = 0.55 + nightFactor * 0.95;
     syncRearBrakeLights();
     syncCockpitNightFill();
   };

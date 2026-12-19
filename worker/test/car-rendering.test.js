@@ -424,9 +424,9 @@ describe("AR-01 rendering batches", () => {
     });
     expect(knuckleMeshes.length).toBeGreaterThanOrEqual(1);
     for (const m of knuckleMeshes) {
-      expect(m.material.color.getHex()).toBe(0x343a44);
-      expect(m.material.metalness).toBeCloseTo(0.14, 2);
-      expect(m.material.roughness).toBeCloseTo(0.48, 2);
+      expect(m.material.color.getHex()).toBe(0x424a56);
+      expect(m.material.metalness).toBeCloseTo(0.16, 2);
+      expect(m.material.roughness).toBeCloseTo(0.36, 2);
       expect(m.material.customProgramCacheKey?.()).toContain("cockpit");
     }
     // Articulated index shift fingers carry clean sculpted Nomex glove meshes only (ZERO detached knuckle balls!)
@@ -507,21 +507,21 @@ describe("AR-01 rendering batches", () => {
         expect(mesh.material.map.colorSpace).toBe("srgb");
       }
 
-      // Verify backlit console emissiveMaps (0.16 day -> 0.65 night via setHeadlights)
+      // Verify warm-amber backlit console emissiveMaps (0.34 day/golden -> 0.98 night via setHeadlights)
       const leftConsole = named(car, "left console");
       const rightConsole = named(car, "right console");
       for (const cm of [leftConsole, rightConsole]) {
         expect(cm.material.emissiveMap).toBeTruthy();
         expect(cm.material.emissiveMap.colorSpace).toBe("srgb");
-        expect(cm.material.emissive.getHex()).toBe(0xffffff);
-        expect(cm.material.emissiveIntensity).toBeCloseTo(0.16, 3);
+        expect(cm.material.emissive.getHex()).toBe(0xffb848);
+        expect(cm.material.emissiveIntensity).toBeCloseTo(0.34, 3);
       }
       car.userData.setHeadlights(1.0);
-      expect(leftConsole.material.emissiveIntensity).toBeCloseTo(0.65, 3);
-      expect(rightConsole.material.emissiveIntensity).toBeCloseTo(0.65, 3);
+      expect(leftConsole.material.emissiveIntensity).toBeCloseTo(0.98, 3);
+      expect(rightConsole.material.emissiveIntensity).toBeCloseTo(0.98, 3);
       car.userData.setHeadlights(0);
-      expect(leftConsole.material.emissiveIntensity).toBeCloseTo(0.16, 3);
-      expect(rightConsole.material.emissiveIntensity).toBeCloseTo(0.16, 3);
+      expect(leftConsole.material.emissiveIntensity).toBeCloseTo(0.34, 3);
+      expect(rightConsole.material.emissiveIntensity).toBeCloseTo(0.34, 3);
 
       // Exact X_ASPECT = 0.66 polycarbonate windscreen crack texture, lifted starbursts & 2 diagonal stress fissures
       const crackOverlay = named(car, "windscreen cracks");
@@ -535,7 +535,7 @@ describe("AR-01 rendering batches", () => {
       ]);
       expect(crackOverlay.material.map.userData?.fissures).toBe(2);
       crackOverlay.geometry.computeBoundingBox();
-      expect(crackOverlay.geometry.boundingBox.min.y).toBeGreaterThanOrEqual(0.410);
+      expect(crackOverlay.geometry.boundingBox.min.y).toBeGreaterThanOrEqual(0.390);
 
       // Photorealistic brushed-aluminum louvered internal radiator core texture + normal map
       const intRad = named(car, "internal radiators");
@@ -560,27 +560,20 @@ describe("AR-01 rendering batches", () => {
       expect(brightAluPx).toBeGreaterThan(512 * 512 * 0.35);
       expect(darkChannelPx).toBeGreaterThan(512 * 512 * 0.20);
 
-      // Stealth matte charcoal Alcantara (#161920 -> #1e222b tonal flutes) with ONLY one single thin crimson seam (ZERO plaid/tartan grid!)
+      // Deep matte charcoal FIA Alcantara/Confor-Foam suede with subtle tonal graphite stitches (ZERO red plaid/stripes!)
       const alcMesh = named(car, "cockpit alcantara");
       const alcImg = alcMesh.material.map.image._imageData;
       expect(alcImg?.data?.length).toBe(256 * 256 * 4);
-      let seamRedPx = 0;
       let strayRedPx = 0;
       for (let y = 0; y < 256; y++) {
         for (let x = 0; x < 256; x++) {
           const i = (y * 256 + x) * 4;
           const r = alcImg.data[i], g = alcImg.data[i + 1], b = alcImg.data[i + 2];
-          if (r > g + 40) {
-            if (x === 127 || x === 128) seamRedPx++;
-            else strayRedPx++;
-          } else {
-            expect(r).toBeLessThanOrEqual(36);
-            expect(b).toBeLessThanOrEqual(50);
-          }
+          if (r > g + 40) strayRedPx++;
+          expect(r).toBeLessThanOrEqual(52);
+          expect(b).toBeLessThanOrEqual(64);
         }
       }
-      expect(seamRedPx).toBeGreaterThan(150);
-      expect(seamRedPx).toBeLessThan(300);
       expect(strayRedPx).toBe(0);
 
       // Deep recessed object-space louvered/honeycomb sidepod radiator (zero bright tan golden-hour glare!)
@@ -616,8 +609,8 @@ describe("AR-01 rendering batches", () => {
       // Bead-blasted anti-glare console faceplates (zero orange mirror wash!) + zero emissive rectangular border
       for (const cm of [leftConsole, rightConsole]) {
         expect(cm.material.metalness).toBeCloseTo(0.18, 3);
-        expect(cm.material.roughness).toBeCloseTo(0.78, 3);
-        expect(cm.material.envMapIntensity).toBeCloseTo(0.18, 3);
+        expect(cm.material.roughness).toBeCloseTo(0.74, 3);
+        expect(cm.material.envMapIntensity).toBeCloseTo(0.24, 3);
         expect(cm.material.normalMap).toBeTruthy();
         expect(cm.material.roughnessMap).toBeTruthy();
       }
@@ -665,8 +658,8 @@ describe("AR-01 rendering batches", () => {
     details.traverse((obj) => {
       if (obj.isMesh) detailMeshes.push(obj);
     });
-    expect(detailMeshes.length).toBeGreaterThanOrEqual(12);
-    expect(detailMeshes.length).toBeLessThanOrEqual(18);
+    expect(detailMeshes.length).toBeGreaterThanOrEqual(14);
+    expect(detailMeshes.length).toBeLessThanOrEqual(20);
 
     // Verify all required museum-grade cockpit sub-assemblies exist with finite vertices & normals
     const requiredParts = [
@@ -683,6 +676,8 @@ describe("AR-01 rendering batches", () => {
       "cockpit fia safety",
       "cockpit alcantara",
       "cockpit wiring looms",
+      "cockpit kapton harness",
+      "cockpit heel grip tape",
       "cockpit braided lines",
       "cockpit cyan accents",
       "cockpit amber accents",
@@ -714,29 +709,30 @@ describe("AR-01 rendering batches", () => {
       }
     }
 
-    // Dedicated stealth dark autoclave physical 2 mm 3K cockpitCarbonTrimMat & matte anti-glare Halo + deep-AO tub
+    // Dedicated satin-gloss autoclave 2×2 twill carbon cockpitCarbonTrimMat, Halo & monocoque tub + velvet Alcantara + gleaming Aeroquip braid
     const trimMesh = named(car, "cockpit carbon trim");
     const haloPost = named(car, "halo post");
     const tubMesh = named(car, "cockpit carbon tub");
     const alcantaraMesh = named(car, "cockpit alcantara");
     const braidMesh = named(car, "cockpit braided lines");
     expect(trimMesh.material.isMeshPhysicalMaterial).toBe(true);
-    expect(trimMesh.material.color.getHex()).toBe(0x303640);
-    expect(trimMesh.material.metalness).toBeCloseTo(0.12, 3);
-    expect(trimMesh.material.roughness).toBeCloseTo(0.52, 3);
-    expect(trimMesh.material.clearcoat).toBeCloseTo(0.22, 3);
-    expect(trimMesh.material.clearcoatRoughness).toBeCloseTo(0.26, 3);
-    expect(trimMesh.material.envMapIntensity).toBeCloseTo(0.26, 3);
-    expect(trimMesh.material.normalScale.x).toBeCloseTo(0.34, 3);
+    expect(trimMesh.material.color.getHex()).toBe(0x464f5c);
+    expect(trimMesh.material.metalness).toBeCloseTo(0.16, 3);
+    expect(trimMesh.material.roughness).toBeCloseTo(0.36, 3);
+    expect(trimMesh.material.clearcoat).toBeCloseTo(0.56, 3);
+    expect(trimMesh.material.clearcoatRoughness).toBeCloseTo(0.18, 3);
+    expect(trimMesh.material.envMapIntensity).toBeCloseTo(0.65, 3);
+    expect(trimMesh.material.normalScale.x).toBeCloseTo(0.48, 3);
     expect(trimMesh.material.customProgramCacheKey?.()).toContain("cockpit");
-    expect(tubMesh.material.normalScale.x).toBeCloseTo(0.34, 3);
+    expect(tubMesh.material.isMeshPhysicalMaterial).toBe(true);
+    expect(tubMesh.material.normalScale.x).toBeCloseTo(0.48, 3);
     if (haloPost) {
       expect(trimMesh.material).not.toBe(haloPost.material);
-      expect(haloPost.material.roughness).toBeCloseTo(0.42, 3);
-      expect(haloPost.material.metalness).toBeCloseTo(0.06, 3);
-      expect(haloPost.material.clearcoat).toBeCloseTo(0.08, 3);
-      expect(haloPost.material.envMapIntensity).toBeCloseTo(0.35, 3);
-      expect(haloPost.material.normalScale.x).toBeCloseTo(0.45, 3);
+      expect(haloPost.material.roughness).toBeCloseTo(0.36, 3);
+      expect(haloPost.material.metalness).toBeCloseTo(0.14, 3);
+      expect(haloPost.material.clearcoat).toBeCloseTo(0.48, 3);
+      expect(haloPost.material.envMapIntensity).toBeCloseTo(0.62, 3);
+      expect(haloPost.material.normalScale.x).toBeCloseTo(0.50, 3);
       const haloShader = {
         uniforms: {},
         vertexShader: ShaderLib.physical.vertexShader,
@@ -747,14 +743,14 @@ describe("AR-01 rendering batches", () => {
       expect(haloShader.fragmentShader).toContain("smoothstep(0.55, 1.85, cFootprint)");
       expect(haloShader.fragmentShader).toContain("cHaloUnder");
     }
-    expect(tubMesh.material.envMapIntensity).toBeLessThanOrEqual(0.22);
-    expect(alcantaraMesh.material.roughness).toBeCloseTo(0.92, 3);
+    expect(tubMesh.material.envMapIntensity).toBeCloseTo(0.56, 3);
+    expect(alcantaraMesh.material.roughness).toBeCloseTo(0.93, 3);
     expect(alcantaraMesh.material.metalness).toBe(0);
-    expect(alcantaraMesh.material.envMapIntensity).toBeCloseTo(0.22, 3);
-    // Stealth dark stainless-gunmetal braided lines with footwell depth AO
-    expect(braidMesh.material.color.getHex()).toBe(0x565e6b);
-    expect(braidMesh.material.envMapIntensity).toBeCloseTo(0.30, 3);
-    expect(braidMesh.material.customProgramCacheKey?.()).toBe("apex_cockpit_braid_ao_2026");
+    expect(alcantaraMesh.material.envMapIntensity).toBeCloseTo(0.20, 3);
+    // Gleaming woven stainless-steel Aeroquip braided lines with footwell depth AO
+    expect(braidMesh.material.color.getHex()).toBe(0xa8b2c0);
+    expect(braidMesh.material.envMapIntensity).toBeCloseTo(1.05, 3);
+    expect(braidMesh.material.customProgramCacheKey?.()).toBe("apex_cockpit_braid_ao_2026_v2");
 
     const cockpitCarbonShader = {
       uniforms: {},
@@ -764,16 +760,16 @@ describe("AR-01 rendering batches", () => {
     trimMesh.material.onBeforeCompile(cockpitCarbonShader);
     expect(cockpitCarbonShader.fragmentShader).toContain("24.0");
     expect(cockpitCarbonShader.fragmentShader).toContain("smoothstep(0.55, 1.85, cFootprint)");
-    expect(cockpitCarbonShader.fragmentShader).toContain("sampledDiffuseColor.rgb * 0.42");
+    expect(cockpitCarbonShader.fragmentShader).toContain("sampledDiffuseColor.rgb * 0.74");
 
     const bulkheadShader = {
       uniforms: {},
-      vertexShader: ShaderLib.standard.vertexShader,
-      fragmentShader: ShaderLib.standard.fragmentShader,
+      vertexShader: ShaderLib.physical.vertexShader,
+      fragmentShader: ShaderLib.physical.fragmentShader,
     };
     tubMesh.material.onBeforeCompile(bulkheadShader);
     expect(bulkheadShader.fragmentShader).toContain("22.0");
-    expect(bulkheadShader.fragmentShader).toContain("sampledDiffuseColor.rgb * 0.40");
+    expect(bulkheadShader.fragmentShader).toContain("sampledDiffuseColor.rgb * 0.72");
 
     // P1-1: Console vertical carbon divider ribs stop cleanly below top header banner (ly <= +0.022 -> ZERO overlap!)
     // P1-3: Heel-rest strips moved to dark rubber/carbon (zero bright silver zebra bars), slim carbon floor gussets,
@@ -804,13 +800,11 @@ describe("AR-01 rendering batches", () => {
     expect(chunkyFloorCubeTiVerts).toBe(0);
     expect(pitotKielLeftVerts).toBeGreaterThan(8);
     expect(pitotKielRightVerts).toBeGreaterThan(8);
-    const loomPos = loomMesh.geometry.attributes.position;
-    let heelRubberVerts = 0;
-    for (let i = 0; i < loomPos.count; i++) {
-      const lx = loomPos.getX(i), ly = loomPos.getY(i), lz = loomPos.getZ(i);
-      if (Math.abs(lx) < 0.100 && ly > 0.204 && ly < 0.211 && lz > 0.520 && lz < 0.590) heelRubberVerts++;
-    }
-    expect(heelRubberVerts).toBeGreaterThanOrEqual(96);
+    const gripTapeMesh = named(car, "cockpit heel grip tape");
+    expect(gripTapeMesh?.isMesh).toBe(true);
+    gripTapeMesh.geometry.computeBoundingBox();
+    expect(gripTapeMesh.geometry.boundingBox.min.z).toBeGreaterThan(0.50);
+    expect(gripTapeMesh.geometry.boundingBox.max.z).toBeLessThan(0.60);
     const trimPos = trimMesh.geometry.attributes.position;
     for (const [orig, nDir, rDir] of [
       [new Vector3(0.212, 0.332, 0.425), new Vector3(-0.90, 0.42, -0.10), new Vector3(-0.155, -0.02, 0.988)],
@@ -849,7 +843,7 @@ describe("AR-01 rendering batches", () => {
     expect(aeroScreen?.isMesh).toBe(true);
     expect(aeroTrim?.isMesh).toBe(true);
     expect(aeroScreen.geometry.attributes.position.count).toBe(37 * 11);
-    expect(aeroScreen.material.customProgramCacheKey?.()).toBe("apex_aero_screen_fresnel_2026");
+    expect(aeroScreen.material.customProgramCacheKey?.()).toBe("apex_aero_screen_fresnel_2026_v3");
 
     // Complete seated driver (pelvis, thighs, knee pads) & grounded 6-point FIA camlock + upright harness pads
     const pelvis = named(car, "driver pelvis");
@@ -868,7 +862,7 @@ describe("AR-01 rendering batches", () => {
       part.geometry.computeBoundingBox();
     }
     expect(thighs.geometry.boundingBox.max.z).toBeGreaterThan(0.36);
-    expect(camlock.geometry.boundingBox.min.y).toBeGreaterThan(0.245);
+    expect(camlock.geometry.boundingBox.min.y).toBeGreaterThan(0.235);
     expect(camlock.geometry.boundingBox.max.y).toBeLessThan(0.290);
     expect(camlock.geometry.boundingBox.min.z).toBeGreaterThan(0.050);
     expect(camlock.geometry.boundingBox.max.z).toBeLessThan(0.115);
@@ -884,10 +878,10 @@ describe("AR-01 rendering batches", () => {
       }
       expect(maxZ - minZ).toBeGreaterThan(0.040);
     }
-    // Anti-submarine straps connect directly out of camlock cleanly atop the pelvis
+    // Anti-submarine straps connect directly out of camlock and dive cleanly into carbon floor anchors
     for (const sub of [leftSub, rightSub]) {
       expect(sub.geometry.boundingBox.min.z).toBeLessThan(0.092);
-      expect(sub.geometry.boundingBox.max.y).toBeGreaterThan(0.268);
+      expect(sub.geometry.boundingBox.max.y).toBeGreaterThan(0.250);
     }
     // Harness pad top patches face upward/forward cleanly for upright APEX · FIA 8853 typography & sit strictly above HANS
     const hansPos = hansCollar.geometry.attributes.position;
@@ -961,16 +955,18 @@ describe("AR-01 rendering batches", () => {
       });
       expect(maxRimX).toBeLessThan(leftConsole.geometry.boundingBox.min.x);
     }
-    // Driver torso/pelvis/thighs/camlock hide automatically in cockpit eye view
-    expect(pelvis.parent.visible).toBe(false);
+    // Driver helmet/upper torso hide automatically in cockpit eye view; bucket seat, harness & legs remain visible!
+    const helmet = named(car, "helmet");
+    expect(helmet.parent.visible).toBe(false);
+    expect(pelvis.parent.visible).toBe(true);
+    expect(named(car, "cockpit seat").visible).toBe(true);
 
-    // Strict forward sightline clearance: Alcantara brow (z > 0.58) & marshal LED bar stay below cowl crest (y < 0.428)
-    const alcantara = named(car, "cockpit alcantara");
-    const alcPos = alcantara.geometry.attributes.position;
+    // Strict forward sightline clearance: beveled autoclave carbon brow (z = 0.56..0.72) & marshal LED bar stay below cowl crest (y < 0.425)
     let browMaxY = -Infinity;
-    for (let i = 0; i < alcPos.count; i++) {
-      if (alcPos.getZ(i) > 0.56 && Math.abs(alcPos.getX(i)) < 0.22) {
-        browMaxY = Math.max(browMaxY, alcPos.getY(i));
+    for (let i = 0; i < trimPos.count; i++) {
+      const tz = trimPos.getZ(i);
+      if (tz > 0.56 && tz < 0.72 && Math.abs(trimPos.getX(i)) < 0.22) {
+        browMaxY = Math.max(browMaxY, trimPos.getY(i));
       }
     }
     expect(browMaxY).toBeGreaterThan(0.38);
@@ -1785,10 +1781,10 @@ describe("AR-01 rendering batches", () => {
     const billetToothCol = new Color(0xc8d2de);
     for (const pedalMesh of [named(car, "brake pedal billet"), named(car, "throttle pedal billet")]) {
       expect(pedalMesh?.isMesh).toBe(true);
-      expect(pedalMesh.material.color.getHex()).toBe(0x8e96a2);
-      expect(pedalMesh.material.metalness).toBeCloseTo(0.85, 3);
-      expect(pedalMesh.material.roughness).toBeCloseTo(0.28, 3);
-      expect(pedalMesh.material.envMapIntensity).toBeCloseTo(0.85, 3);
+      expect(pedalMesh.material.color.getHex()).toBe(0xdce4ee);
+      expect(pedalMesh.material.metalness).toBeCloseTo(0.90, 3);
+      expect(pedalMesh.material.roughness).toBeCloseTo(0.22, 3);
+      expect(pedalMesh.material.envMapIntensity).toBeCloseTo(1.25, 3);
       const colAttr = pedalMesh.geometry.attributes.color;
       let brightBilletVerts = 0;
       let billetToothVerts = 0;

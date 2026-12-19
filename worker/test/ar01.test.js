@@ -43,6 +43,28 @@ describe("AR-01 Blender assembly", () => {
     expect(wheel.visible).toBe(true);
   });
 
+  it("keeps the carbon bucket seat and 6-point harness visible in cockpit mode while hiding helmet", () => {
+    const car = player();
+    const seat = part(car, "cockpit seat");
+    const legs = part(car, "driver legs");
+    const helmet = part(car, "helmet");
+    expect(seat).toBeTruthy();
+    expect(legs).toBeTruthy();
+    expect(part(car, "carbon bucket seat")).toBeTruthy();
+    expect(part(car, "cockpit kapton harness")).toBeTruthy();
+    expect(part(car, "cockpit heel grip tape")).toBeTruthy();
+    expect(part(car, "aero screen bolts")).toBeTruthy();
+    car.userData.updateTelemetry({ cameraMode: "cockpit" });
+    expect(seat.visible).toBe(true);
+    expect(legs.visible).toBe(true);
+    expect(helmet.parent.visible).toBe(false);
+    car.userData.setEmptySeatShowcase(true);
+    expect(seat.visible).toBe(true);
+    expect(legs.visible).toBe(false);
+    car.userData.setEmptySeatShowcase(false);
+    expect(legs.visible).toBe(true);
+  });
+
   it("controls the brake arrays and pulsed wet lamp separately", () => {
     const car = player();
     const brake = part(car, "brake").material;
