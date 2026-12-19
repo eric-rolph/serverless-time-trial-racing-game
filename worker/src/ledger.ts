@@ -50,6 +50,8 @@ export interface LedgerClient {
   }): Promise<{ ok: boolean; reason?: string; improved?: boolean; rank?: number; chainHead?: string }>;
   topEntries(eventKey: string, limit?: number): Promise<{ entries: SealableLeaderboardEntry[]; chainHead: string }>;
   auditChain(eventKey: string, limit?: number): Promise<{ count: number; head: string; verified: boolean }>;
+  reserveAiBudget(day: string, costNeurons: number, softCap: number): Promise<{ allowed: boolean; usedNeurons: number; calls: number }>;
+  getAiBudget(day: string): Promise<{ usedNeurons: number; calls: number }>;
 }
 
 function jsonResp(data: unknown, status = 200): Response {
@@ -118,6 +120,11 @@ export class RefereeLedger {
         PRIMARY KEY (event_key, pubkey)
       );
       CREATE INDEX IF NOT EXISTS idx_lb_event_ticks ON leaderboard_entries(event_key, ticks ASC);
+      CREATE TABLE IF NOT EXISTS ai_budget (
+        day TEXT PRIMARY KEY,
+        neurons INTEGER NOT NULL,
+        calls INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS unclaimed_laps (
         event_key TEXT NOT NULL,
         pubkey TEXT NOT NULL,
@@ -665,6 +672,40 @@ export class RefereeLedger {
         return jsonResp({ count: rows.length, head: expectedPrev, verified });
       }
 
+      case "/ai-budget-reserve": {
+        const day = String(body.day ?? "").slice(0, 16);
+        const cost = Math.max(0, Math.min(1000, Math.round(Number(body.costNeurons ?? 0))));
+        const softCap = Math.max(0, Math.min(100_000, Math.round(Number(body.softCap ?? 8000))));
+        const cur = this.sql
+          .exec<{ neurons: number; calls: number }>("SELECT neurons, calls FROM ai_budget WHERE day = ?", day)
+          .toArray();
+        const used = cur.length > 0 ? Number(cur[0].neurons) : 0;
+        const calls = cur.length > 0 ? Number(cur[0].calls) : 0;
+        if (used + cost > softCap) {
+          return jsonResp({ allowed: false, usedNeurons: used, calls });
+        }
+        const nextUsed = used + cost;
+        const nextCalls = calls + 1;
+        this.sql.exec(
+          "INSERT OR REPLACE INTO ai_budget(day, neurons, calls) VALUES (?, ?, ?)",
+          day,
+          nextUsed,
+          nextCalls,
+        );
+        return jsonResp({ allowed: true, usedNeurons: nextUsed, calls: nextCalls });
+      }
+
+      case "/ai-budget-status": {
+        const day = String(body.day ?? "").slice(0, 16);
+        const cur = this.sql
+          .exec<{ neurons: number; calls: number }>("SELECT neurons, calls FROM ai_budget WHERE day = ?", day)
+          .toArray();
+        return jsonResp({
+          usedNeurons: cur.length > 0 ? Number(cur[0].neurons) : 0,
+          calls: cur.length > 0 ? Number(cur[0].calls) : 0,
+        });
+      }
+
       default:
         return jsonResp({ error: "not found" }, 404);
     }
@@ -724,6 +765,12 @@ export function createLedgerClient(ns?: DurableObjectNamespace): LedgerClient | 
     },
     auditChain(eventKey, limit = 200) {
       return call("/audit", { eventKey, limit });
+    },
+    reserveAiBudget(day, costNeurons, softCap) {
+      return call("/ai-budget-reserve", { day, costNeurons, softCap });
+    },
+    getAiBudget(day) {
+      return call("/ai-budget-status", { day });
     },
   };
 }

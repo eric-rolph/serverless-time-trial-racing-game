@@ -15,6 +15,7 @@ export const COLLIDER_KIND = {
   FLEX_BOLLARD: 6,
   BREAKABLE_POST: 7,
   FLOODLIGHT_MAST: 8,
+  CAR: 9,
   TERRAIN: 0xFFFF,
 };
 
@@ -356,4 +357,22 @@ export class Sim {
 
   /** Returns 1 if registered collider `id` is currently broken, else 0. */
   colliderBroken(id) { return this.e.sim_collider_broken ? (this.e.sim_collider_broken(id >>> 0) >>> 0) : 0; }
+
+  /** ABI 1.7 (AI Race Mode): spawn cleanly in any standing grid slot. */
+  setGridPose(x, y, z, yaw) {
+    if (this.e.sim_set_grid_pose) this.e.sim_set_grid_pose(x, y, z, yaw);
+    else this.reset();
+  }
+
+  /** ABI 1.7 (AI Race Mode): apply 3D Box3D car-to-car impulse + tuned wheel-to-wheel damage. */
+  applyCarContact(wx, wy, wz, nx, ny, nz, approachSpeed, impulseMag, otherId = 0) {
+    if (this.e.sim_apply_car_contact) {
+      this.e.sim_apply_car_contact(wx, wy, wz, nx, ny, nz, approachSpeed, impulseMag, otherId >>> 0);
+    }
+  }
+
+  /** ABI 1.7 (AI Race Mode): slipstream drag [0.80..1.0] & dirty-air front downforce [0.82..1.0]. */
+  setDraftFactor(dragScale = 1.0, frontAeroScale = 1.0) {
+    if (this.e.sim_set_draft_factor) this.e.sim_set_draft_factor(dragScale, frontAeroScale);
+  }
 }

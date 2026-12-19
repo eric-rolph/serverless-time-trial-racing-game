@@ -11,7 +11,8 @@ import { gridState, gridCamera, contactPatch, photoCamera, broadcastPlan, filmPa
 import { PaceBook, deltaSeconds, referenceAt } from "./pace.js";
 import { Sim, STATUS, DT_MS } from "./sim.js";
 import { parseTrack, buildTrackMeshes, buildReferenceLine, Minimap, fnv1a64 } from "./track.js";
-import { Input, quantize, RIM_LOCK_DEG } from "./input.js";
+import { Input, quantize, RIM_LOCK_DEG, OPTIMAL_MANUAL_SHIFT_RPM } from "./input.js";
+import { AIRaceManager, DEFAULT_RACE_SETTINGS, fetchAIGrid } from "./ai-race.js";
 import { RuntimeBehaviorCollector } from "./behavior.js";
 import {
   buildLapLog,
@@ -451,6 +452,134 @@ const startGantryWrapEl = $("startGantryWrap");
 const startGantryEl = $("startGantry");
 if (startGantryEl) { startGantryEl.hidden = false; startGantryEl.classList.add("is-hidden"); }
 const gantryPods = startGantryEl ? [...startGantryEl.querySelectorAll(".gantryPod")] : [];
+const raceTowerEl = $("raceTower");
+const rtPosBigEl = $("rtPosBig");
+const rtLapEl = $("rtLap");
+const rtAiTagEl = $("rtAiTag");
+const rtListEl = $("rtList");
+const raceRadioEl = $("raceRadio");
+const rrTextEl = $("rrText");
+const launchRaceBtnEl = $("launchRaceBtn");
+let raceRadioTimer = 0;
+let lastTowerUpdateMs = 0;
+let lastTowerHtml = "";
+let qualifyingForRace = false;
+let lastQualifyingLapMs = null;
+let raceSettings = (() => {
+  try {
+    const saved = JSON.parse(storageGet("sttr-race-settings") || "null");
+    if (saved && typeof saved === "object") return { ...DEFAULT_RACE_SETTINGS, ...saved };
+  } catch {}
+  return { ...DEFAULT_RACE_SETTINGS };
+})();
+const saveRaceSettings = () => storageSet("sttr-race-settings", JSON.stringify(raceSettings));
+
+function showRaceRadio(text, source = "") {
+  if (!raceRadioEl || !rrTextEl || !text) return;
+  clearTimeout(raceRadioTimer);
+  rrTextEl.textContent = text;
+  const tagEl = raceRadioEl.querySelector(".rrTag");
+  if (tagEl) tagEl.textContent = source === "cloudflare-workers-ai" ? "CF AI ENGINEER" : "RACE ENGINEER";
+  raceRadioEl.hidden = false;
+  audio.beep(1040, 55, "sine", 0.08);
+  raceRadioTimer = setTimeout(() => { raceRadioEl.hidden = true; }, 6500);
+}
+
+const aiRace = new AIRaceManager(track, {
+  scene,
+  heroAssets,
+  sampleGroundHeight: ambience.userData.sampleGroundHeight,
+  onCarContact: (ev) => {
+    if (!ev?.worldPos) return;
+    const pos = new THREE.Vector3(ev.worldPos[0], ev.worldPos[1], ev.worldPos[2]);
+    const nrm = new THREE.Vector3(ev.normal[0], ev.normal[1], ev.normal[2]);
+    const sev = Math.min(1.4, Math.max(0.18, ev.approachSpeed / 16));
+    effects.emitImpactBurst?.(pos, nrm, ev.lightRub ? sev * 0.45 : sev, 1);
+  },
+  onRadio: (msg, src) => showRaceRadio(msg, src),
+  onLapProgress: (ev) => {
+    if (ev.type === "lap_complete") {
+      const lastLap = ev.nextLap >= aiRace.totalLaps;
+      $("lapLabel").textContent = `AI Race · Lap ${ev.nextLap}/${aiRace.totalLaps}`;
+      showOverlay(lastLap ? "FINAL LAP" : `LAP ${ev.nextLap} / ${aiRace.totalLaps}`, {
+        color: lastLap ? "var(--accent)" : "#ffffff",
+        fontSize: "52px",
+        hideAfterMs: 1450,
+      });
+      const myPos = aiRace.getStandings(sanitizeClientDriverName($("name").value) || "YOU").find((r) => r.isPlayer)?.pos ?? 4;
+      if (myPos <= 3) audio.triggerCrowdCheer?.("sector", myPos === 1 ? 0.95 : 0.72, 0);
+    } else if (ev.type === "race_finished") {
+      onAIRaceFinished(ev.standings);
+    }
+  },
+});
+
+function renderRaceTower(force = false) {
+  if (!raceTowerEl || !aiRace.active) {
+    if (raceTowerEl) raceTowerEl.hidden = true;
+    return;
+  }
+  const now = performance.now();
+  if (!force && now - lastTowerUpdateMs < 150) return;
+  lastTowerUpdateMs = now;
+  raceTowerEl.hidden = false;
+  const pName = sanitizeClientDriverName($("name").value) || "YOU";
+  const rows = aiRace.getStandings(pName);
+  const myRow = rows.find((r) => r.isPlayer) ?? rows[0];
+  if (rtPosBigEl) rtPosBigEl.textContent = `P${myRow.pos}`;
+  if (rtLapEl) rtLapEl.textContent = `LAP ${Math.min(aiRace.playerLap, aiRace.totalLaps)} / ${aiRace.totalLaps}`;
+  if (rtAiTagEl) {
+    const src = aiRace.gridMeta?.source;
+    rtAiTagEl.textContent = src === "cloudflare-workers-ai" ? "CF AI" : src === "cloudflare-kv-cache" ? "CF AI·C" : "AI";
+  }
+  if (rtListEl) {
+    let html = "";
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      const gap = i === 0 ? "LEAD" : `+${r.gapSec.toFixed(1)}s`;
+      html += `<li${r.isPlayer ? ' class="you"' : ""}><span class="rtP">${r.pos}</span><i class="rtBar" style="background:${r.hexCss}"></i><span class="rtCode">${sanitizeName(r.code)}</span><span class="rtGap">${gap}</span></li>`;
+    }
+    if (html !== lastTowerHtml) {
+      lastTowerHtml = html;
+      rtListEl.innerHTML = html;
+    }
+  }
+}
+
+function onAIRaceFinished(standings) {
+  frozen = true;
+  hideSectorBanner();
+  lastFlagMode = 3;
+  ambience.userData.setFlagMode?.(3);
+  ffb?.neutral();
+  const pName = sanitizeClientDriverName($("name").value) || "YOU";
+  const rows = standings ?? aiRace.getStandings(pName);
+  const myRow = rows.find((r) => r.isPlayer);
+  const myPos = myRow?.pos ?? 1;
+  const cheerKind = myPos === 1 ? "record" : myPos <= 3 ? "beat_ghost" : "finish";
+  audio.triggerCrowdCheer?.(cheerKind, myPos === 1 ? 1.2 : myPos <= 3 ? 1.0 : 0.78, 0);
+
+  const verdictText = myPos === 1 ? "RACE VICTORY · P1" : myPos <= 3 ? `PODIUM FINISH · P${myPos}` : `CHECKERED FLAG · P${myPos}`;
+  showMenu(verdictText, aiRace.gridMeta?.raceEngineerIntro || "AI Race complete.");
+  if (launchRaceBtnEl) launchRaceBtnEl.hidden = true;
+  $("again").textContent = "Race again";
+
+  const tbl = document.createElement("table");
+  tbl.className = "raceResultsTable";
+  let tbody = "";
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    const gapTxt = i === 0
+      ? (r.finishTimeMs ? fmtMs(r.finishTimeMs) : fmtMs(Math.round(aiRace.raceElapsedMs)))
+      : `+${r.gapSec.toFixed(2)}s`;
+    tbody += `<tr${r.isPlayer ? ' class="you"' : ""}><td>P${r.pos}</td><td><span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${r.hexCss};margin-right:6px"></span>${sanitizeName(r.name)}</td><td>${r.style === "human" ? (input.gearAuto ? "AUTO" : "MANUAL") : r.style.replace("_", " ")}</td><td style="text-align:right">${gapTxt}</td></tr>`;
+  }
+  tbl.innerHTML = tbody;
+  const summary = document.createElement("p");
+  summary.className = "sub";
+  summary.textContent = `Best race lap: ${aiRace.playerBestLapMs ? fmtMs(aiRace.playerBestLapMs) : "—"} · Contacts: ${aiRace.totalContacts} · AI: ${aiRace.gridMeta?.source ?? "local"}`;
+  $("result").append(tbl, summary);
+}
 const sectorBannerEl = $("sectorBanner"), sbBadgeEl = $("sbBadge"), sbStatusEl = $("sbStatus");
 const sbTrapEl = $("sbTrap"), sbTimeEl = $("sbTime"), sbDeltaEl = $("sbDelta");
 const flagDrsEl = $("flagDrs"), flagFineEl = $("flagFine"), flagTcEl = $("flagTc"), flagAbsEl = $("flagAbs");
@@ -618,7 +747,15 @@ function showOverlay(text, { color = "", fontSize = "", hideAfterMs = 0 } = {}) 
   if (hideAfterMs) countdownHideTimer = setTimeout(() => (el.style.display = "none"), hideAfterMs);
 }
 
-async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exercise = null } = {}) {
+async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exercise = null, keepAiRace = false } = {}) {
+  if (!keepAiRace) {
+    aiRace.deactivate();
+    sim.setDraftFactor?.(1.0, 1.0);
+    if (raceTowerEl) raceTowerEl.hidden = true;
+    if (raceRadioEl) raceRadioEl.hidden = true;
+    if (grid) qualifyingForRace = false;
+  }
+  if (launchRaceBtnEl) launchRaceBtnEl.hidden = true;
   ffb?.release();
   if (!grid) {
     ffb?.resetStats();
@@ -832,6 +969,26 @@ function syncOptions() {
   $("camTag").textContent = CAMERA_LABELS[cameraMode] ?? (cameraMode[0].toUpperCase() + cameraMode.slice(1));
   $("gearTag").textContent = input.gearAuto ? "Automatic" : "Manual";
   document.body.classList.toggle("gear-auto", input.gearAuto);
+  const rcGear = $("rcGearQuick");
+  if (rcGear) {
+    for (const b of rcGear.querySelectorAll("button")) {
+      b.setAttribute("aria-pressed", String(b.dataset.val === (input.gearAuto ? "auto" : "manual")));
+    }
+  }
+  const rcShiftHint = $("rcShiftHint");
+  if (rcShiftHint) {
+    rcShiftHint.textContent = input.gearAuto
+      ? "Automatic shifts safely at 6950 RPM. Switch to Manual (Q/E or paddles) for optimal 6680 RPM peak-torque shifts & stronger engine braking."
+      : "Manual active (Q/E or paddles): hit the cyan 6680 RPM tick for peak wheel torque & downshift early for stronger engine braking.";
+  }
+  const isAiTab = raceSettings.sessionMode === "ai_race";
+  document.body.classList.toggle("ai-race-mode", isAiTab && $("board").hidden);
+  if ($("raceConfig")) $("raceConfig").hidden = !isAiTab;
+  if ($("drive")) {
+    $("drive").childNodes[0].nodeValue = !isAiTab
+      ? "Drive"
+      : (raceSettings.raceFormat === "qualify_race" ? "Qualify & Race" : "Start Race");
+  }
   $("gridBest").textContent = bestMs == null ? "—" : fmtMs(bestMs);
   const hasRival = Boolean(sessionGhost && sessionGhostName);
   $("rivalLine").hidden = !hasRival;
@@ -849,7 +1006,91 @@ function boardView(visible) {
   $("board").hidden = !visible;
   $("event").hidden = visible;
   $("boardTab").setAttribute("aria-pressed", String(visible));
-  $("trialTab").setAttribute("aria-pressed", String(!visible));
+  const isAi = !visible && raceSettings.sessionMode === "ai_race";
+  $("trialTab").setAttribute("aria-pressed", String(!visible && !isAi));
+  $("raceTab")?.setAttribute("aria-pressed", String(isAi));
+  document.body.classList.toggle("ai-race-mode", isAi);
+}
+function selectSessionMode(mode) {
+  raceSettings.sessionMode = mode === "ai_race" ? "ai_race" : "trial";
+  saveRaceSettings();
+  boardView(false);
+  syncOptions();
+  if (raceSettings.sessionMode === "ai_race") refreshAiBudgetHint();
+}
+function syncRaceConfigUI() {
+  const setPills = (id, val) => {
+    const el = $(id);
+    if (!el) return;
+    for (const b of el.querySelectorAll("button")) {
+      b.setAttribute("aria-pressed", String(b.dataset.val === val));
+    }
+  };
+  setPills("rcFormat", raceSettings.raceFormat);
+  setPills("rcPlacement", raceSettings.placementMode);
+  setPills("rcSkill", raceSettings.skillMode);
+  setPills("rcAggression", raceSettings.aggressionPreset);
+  const slotRow = $("rcPlacementRow");
+  if (slotRow) slotRow.hidden = raceSettings.raceFormat === "qualify_race";
+  const slotSel = $("rcSlotSelect");
+  if (slotSel) {
+    slotSel.hidden = raceSettings.placementMode !== "choose";
+    const maxS = Number(raceSettings.gridSize) || 6;
+    for (const opt of slotSel.options) {
+      opt.hidden = Number(opt.value) > maxS;
+    }
+    if (raceSettings.chosenSlot > maxS) raceSettings.chosenSlot = maxS;
+    slotSel.value = String(raceSettings.chosenSlot);
+  }
+  if ($("rcGridSize")) $("rcGridSize").value = String(raceSettings.gridSize);
+  if ($("rcLaps")) $("rcLaps").value = String(raceSettings.laps);
+  syncOptions();
+}
+function refreshAiBudgetHint() {
+  const el = $("rcBudgetHint");
+  if (!el || typeof fetch !== "function") return;
+  fetch("/api/ai/status").then((r) => r.ok ? r.json() : null).then((st) => {
+    if (!st?.budget) return;
+    el.textContent = st.available
+      ? `CF Workers AI · ${st.budget.remainingSafeNeurons.toLocaleString()} free Neurons left today ($0)`
+      : `Adaptive local AI strategist · Free tier ready`;
+  }).catch(() => {});
+}
+async function startAIRace({ qualifyingLapMs = null } = {}) {
+  if (graphicsLost || config.open) return;
+  if (menu.open) menu.close();
+  audio.start();
+  setStatus("Preparing Cloudflare AI rival grid…");
+  const gridResp = await fetchAIGrid({
+    trackHash: trackHashHex,
+    trackName: $("trackName")?.textContent || "Apex Circuit",
+    circuitTurns: guide.turns.length,
+    circuitLengthM: Math.round(aiRace.geom.totalLen),
+    wet,
+    gridSize: raceSettings.gridSize,
+    skillMode: raceSettings.skillMode,
+    aggressionPreset: raceSettings.aggressionPreset,
+    playerProfile: {
+      bestLapMs: qualifyingLapMs ?? bestMs,
+      referenceLapMs: wet ? aiRace.geom.refWetMs : aiRace.geom.refDryMs,
+      preferredTransmission: input.gearAuto ? "auto" : "manual",
+    },
+  });
+  await resetRun({ countdownMs: 3200, grid: false, keepAiRace: true });
+  const setup = aiRace.setupRace(gridResp, raceSettings, { wet, qualifyingLapMs });
+  // Place player cleanly in their staggered FIA starting grid slot (ABI 1.7!)
+  sim.setGridPose?.(setup.playerPose.pos[0], setup.playerPose.pos[1], setup.playerPose.pos[2], setup.playerPose.yaw);
+  prev = curr = gridState(sim);
+  // Compile any newly allocated AI car materials right before Lights Out -> zero mid-drive WebGL hitches!
+  renderer.compile(scene, camera);
+  $("lapLabel").textContent = `AI Race · Lap 1/${aiRace.totalLaps}`;
+  $("again").textContent = "Restart race";
+  renderRaceTower(true);
+  showRaceRadio(
+    `Grid P${setup.playerGridPos}/${setup.totalCars} — ${gridResp.raceEngineerIntro || "Watch the lights!"}`,
+    gridResp.source,
+  );
+  setStatus(`Starting P${setup.playerGridPos} of ${setup.totalCars} — ${raceSettings.laps} laps`, "ok");
 }
 function cycleCamera() {
   cameraMode = CAMERA_SEATS[(CAMERA_SEATS.indexOf(cameraMode) + 1) % CAMERA_SEATS.length];
@@ -948,10 +1189,93 @@ function leaveTrack() {
 function startFirstRun() {
   if (graphicsLost || started || config.open || menu.open) return;
   audio.start();
+  if (raceSettings.sessionMode === "ai_race") {
+    if (raceSettings.raceFormat === "qualify_race") {
+      qualifyingForRace = true;
+      lastQualifyingLapMs = null;
+      safeReset({ countdownMs: 3000 });
+      setStatus("Qualifying lap — set your hot lap to earn your AI Race grid slot!", "ok");
+      return;
+    }
+    qualifyingForRace = false;
+    startAIRace().catch((e) => setStatus(`AI Race failed: ${e.message}`, "bad"));
+    return;
+  }
+  qualifyingForRace = false;
   safeReset({ countdownMs: 3000 });
 }
 $("boardTab").onclick = () => boardView(true);
-$("trialTab").onclick = () => boardView(false);
+$("trialTab").onclick = () => selectSessionMode("trial");
+$("raceTab")?.addEventListener("click", () => selectSessionMode("ai_race"));
+if ($("rcFormat")) {
+  $("rcFormat").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-val]");
+    if (!btn) return;
+    raceSettings.raceFormat = btn.dataset.val;
+    saveRaceSettings();
+    syncRaceConfigUI();
+  });
+}
+if ($("rcPlacement")) {
+  $("rcPlacement").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-val]");
+    if (!btn) return;
+    raceSettings.placementMode = btn.dataset.val;
+    saveRaceSettings();
+    syncRaceConfigUI();
+  });
+}
+if ($("rcSlotSelect")) {
+  $("rcSlotSelect").addEventListener("change", () => {
+    raceSettings.chosenSlot = Number($("rcSlotSelect").value) || 1;
+    saveRaceSettings();
+  });
+}
+if ($("rcSkill")) {
+  $("rcSkill").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-val]");
+    if (!btn) return;
+    raceSettings.skillMode = btn.dataset.val;
+    saveRaceSettings();
+    syncRaceConfigUI();
+  });
+}
+if ($("rcAggression")) {
+  $("rcAggression").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-val]");
+    if (!btn) return;
+    raceSettings.aggressionPreset = btn.dataset.val;
+    saveRaceSettings();
+    syncRaceConfigUI();
+  });
+}
+if ($("rcGridSize")) {
+  $("rcGridSize").addEventListener("change", () => {
+    raceSettings.gridSize = Number($("rcGridSize").value) || 6;
+    saveRaceSettings();
+    syncRaceConfigUI();
+  });
+}
+if ($("rcLaps")) {
+  $("rcLaps").addEventListener("change", () => {
+    raceSettings.laps = Number($("rcLaps").value) || 3;
+    saveRaceSettings();
+  });
+}
+if ($("rcGearQuick")) {
+  $("rcGearQuick").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-val]");
+    if (!btn) return;
+    input.setGearMode(btn.dataset.val === "auto");
+  });
+}
+if (launchRaceBtnEl) {
+  launchRaceBtnEl.addEventListener("click", () => {
+    qualifyingForRace = false;
+    startAIRace({ qualifyingLapMs: lastQualifyingLapMs }).catch((e) => setStatus(`AI Race failed: ${e.message}`, "bad"));
+  });
+}
+syncRaceConfigUI();
 function clearRivalGhost() {
   replayId++;
   sessionGhost = sessionGhostName = sessionGhostRank = sessionGhostPubkey = null;
@@ -1355,6 +1679,7 @@ async function startCorner(exercise) {
 
 function restartSession() {
   if (drill) startCorner(drill);
+  else if (aiRace.active) startAIRace({ qualifyingLapMs: lastQualifyingLapMs }).catch(() => safeReset());
   else safeReset();
 }
 
@@ -2101,7 +2426,12 @@ async function onLapComplete() {
   storageSet(SECT_KEY, JSON.stringify(sectorBests));
   updateOpt();
   syncOptions();
-  showMenu("Lap complete", practice ? "Saving practice lap…" : "Validating lap…");
+  showMenu(qualifyingForRace ? "Qualifying complete" : "Lap complete", practice ? "Saving practice lap…" : "Validating lap…");
+  if (qualifyingForRace && launchRaceBtnEl) {
+    lastQualifyingLapMs = lastMs;
+    launchRaceBtnEl.textContent = "Launch Race Grid";
+    launchRaceBtnEl.hidden = false;
+  }
   debrief(lastMs, isPB, sectors, prior);
   $("watchLast").hidden = false;
   $("result").append(lapGraph(lapTrace, ghost?.graph, sessionGhostName || "Previous best",
@@ -2420,10 +2750,12 @@ function detectImpact(prevS, currS) {
 
       cockpitFeel.triggerImpact?.(_impLocalNormal.x, _impLocalNormal.y, _impLocalNormal.z, isFrangible ? sev * 0.25 : sev);
 
-      if (!isFrangible || ev.approachSpeed > 8.0) {
+      if ((!isFrangible || ev.approachSpeed > 8.0) && !(ev.colliderKind === 9 && ev.approachSpeed < 4.6)) {
         crumple.applyPointImpact(ev.localPos, _impLocalNormal, isFrangible ? ev.approachSpeed * 0.18 : ev.approachSpeed, ev.material);
       }
-      destruction.handleImpact(ev, _impCarPos, _impCarQuat, _impLinVel, _impAngVel, _impAudioCb);
+      if (!(ev.colliderKind === 9 && ev.approachSpeed < 4.6)) {
+        destruction.handleImpact(ev, _impCarPos, _impCarQuat, _impLinVel, _impAngVel, _impAudioCb);
+      }
       if (ev.colliderKind === 1 || ev.colliderKind === 2 || ev.colliderKind === 4) {
         let barrierKind = 0;
         let scuffPos = _impWorldPos;
@@ -2552,6 +2884,7 @@ function advance(dtMs, frameEndMs = Infinity) {
     } else {
       cdEl.classList.add("go");
       cdEl.textContent = "LIGHTS OUT";
+      if (aiRace.active) aiRace.goGreen();
       audio.beep(880, 260, "sine", 0.16);
       ambience.userData.setStartLights?.(0, false);
       syncStartGantry(0, true, true);
@@ -2595,6 +2928,9 @@ function advance(dtMs, frameEndMs = Infinity) {
     if (!drill) behavior.recordTick(raw.source ?? "keyboard", raw.padTs ?? 0, q.steer);
     prev = curr;
     curr = sim.state();
+    if (aiRace.active) {
+      aiRace.stepPhysics(DT_MS / 1000, sim, curr, lastOffTrack);
+    }
     const rackNm = sim.ffbTorque();
     lastRackNm = rackNm;
     rackTrace.record(rackNm, curr.speed, q.steer);
@@ -2606,6 +2942,11 @@ function advance(dtMs, frameEndMs = Infinity) {
     telemetry.record(curr, ticks.length, q, sim, ffb, status & STATUS.LAP_COMPLETE);
     lapTrace.record(curr, q.brake / 65535, status & STATUS.LAP_COMPLETE);
     detectImpact(prev, curr); // cosmetic crash denting; no sim coupling
+
+    if (aiRace.active) {
+      if (aiRace.phase === "finished") break;
+      continue;
+    }
 
     if (drill) {
       // Consume every drill tick here, including finish crossings. Neither
@@ -3140,6 +3481,9 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   lighting.update(timeSec, camera, idle, !started || photo.active);
   ambience.userData.updateAmbience?.(timeSec, lighting.wetness, car.position);
   ambience.userData.focusVerge(camera);
+  const aiFrame = aiRace.active
+    ? aiRace.syncVisuals(dtSec, curr.pos, curr.quat, curr.linVel, timeSec, lighting.headlights ?? 0)
+    : null;
   _effectsParams.state = curr;
   _effectsParams.dtSec = dtSec;
   _effectsParams.brake = lastBrake;
@@ -3184,7 +3528,9 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   }
 
   const runningTicks = viewer ? sim.time : drill ? ticks.length : frozen ? sim.lapTimeTicks() || ticks.length : ticks.length;
-  const liveLapMs = Math.round((runningTicks * 1000) / 400);
+  const liveLapMs = aiRace.active
+    ? Math.max(0, Math.round(aiRace.raceElapsedMs - aiRace.playerLapStartMs))
+    : Math.round((runningTicks * 1000) / 400);
   const hasLiveDelta = !viewer && !idle && !!ghost && !frozen && countdownMs <= 0 && curr.lapProgress > 0.01;
   const liveDeltaSec = hasLiveDelta ? deltaSeconds(ghost, curr.lapProgress, ticks.length + (drill?.start ?? 0)) : null;
   const drsActive = started && (viewer || (!frozen && countdownMs <= 0)) && !wet && lighting.wetness <= 0.35 && !lastOffTrack && lastThrottle > 0.85 && lastBrake < 0.05 && curr.speed > 38 && Math.abs(lastSteer) < 0.12;
@@ -3271,6 +3617,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     audio.setDamageState?.(idle ? 0 : scrapeInt, radDmg, engDmg, idle ? 0 : curr.speed, cameraMode === "cockpit" ? 1 : 0);
     audio.update(curr, lastThrottle, sim, dtMs, idle, lastOffTrack, lastBrake,
       cameraMode, lighting.wetness, camera.position, viewer ? sim.rate : 1, null, _wallProx);
+    audio.updateRivals?.(aiFrame?.nearestAudio ?? null, cameraMode === "cockpit" ? 1 : 0);
   }
   // Live grandstand stadium crowd cheer: swells dynamically near grandstands when beating the
   // ghost (especially on the sprint to the start/finish line) and erupts on finish-line triumphs.
@@ -3308,6 +3655,13 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     if (activeLap) {
       // Subtle ambient crowd murmur when flashing past a packed grandstand at race pace
       liveExcite = bestProx * 0.14 * speedNormC;
+      if (aiRace.active) {
+        const myPos = aiRace.getStandings().find((r) => r.isPlayer)?.pos ?? 4;
+        const battleBoost = aiFrame?.nearestAudio?.length && aiFrame.nearestAudio[0].dist < 18 ? 0.36 : 0;
+        const podiumBoost = myPos <= 3 ? (4 - myPos) * 0.14 : 0;
+        liveExcite += (battleBoost + podiumBoost) * (0.45 + 0.55 * bestProx);
+        liveApplause += (battleBoost * 0.65 + podiumBoost * 0.5) * (0.35 + 0.65 * bestProx);
+      }
       if (aheadNorm > 0) {
         // Electric anticipatory roar when beating the ghost — especially surging down the final sector & main grandstand!
         const stageGain = 0.24 + 0.50 * Math.max(bestProx, finalSprint * 0.85) + 0.26 * mainProx * finalSprint;
@@ -3393,7 +3747,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _ghostMinimapPos[2] = ghostCar.position.z;
     ghostPos = _ghostMinimapPos;
   }
-  minimap.draw(_carMinimapPos, curr.checkpoints, ghostPos, Math.atan2(forward.z, forward.x));
+  minimap.draw(_carMinimapPos, curr.checkpoints, ghostPos, Math.atan2(forward.z, forward.x), aiFrame?.minimapDots ?? null);
+  if (aiRace.active) renderRaceTower();
   if (!viewer && !drill && !frozen) {
     const i = sectorTicks.length;
     const start = track.checkpoints[i - 1] ?? 0;
@@ -3421,9 +3776,12 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       _lastRpmClip = rpmClip;
       rpmFillEl.style.clipPath = `inset(0 ${(rpmClip * 0.01).toFixed(2)}% 0 0)`;
     }
+    const manualShiftCue = !viewer && !input.gearAuto;
+    const shiftCueRpm = manualShiftCue ? OPTIMAL_MANUAL_SHIFT_RPM : SHIFT_LIGHT_RPM;
+    rpmBarEl.classList.toggle("manual-opt", manualShiftCue);
     rpmBarEl.classList.toggle("high", rpmNow >= 5400 && rpmNow < 6400);
-    rpmBarEl.classList.toggle("redline", rpmNow >= 6400 && rpmNow < SHIFT_LIGHT_RPM);
-    rpmBarEl.classList.toggle("shift", rpmNow >= SHIFT_LIGHT_RPM);
+    rpmBarEl.classList.toggle("redline", rpmNow >= 6400 && rpmNow < shiftCueRpm);
+    rpmBarEl.classList.toggle("shift", rpmNow >= shiftCueRpm);
     const mode = viewer ? "REPLAY" : shiftModeLabel();
     if (shiftModeEl.textContent !== mode) shiftModeEl.textContent = mode;
   }
@@ -4245,6 +4603,8 @@ const sttrHandle = {
   crumple,
   destruction,
   ambience,
+  aiRace,
+  startAIRace,
 };
 if (allowDebugHooks) {
   Object.assign(sttrHandle, {

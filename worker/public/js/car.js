@@ -11598,22 +11598,39 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
     syncCockpitNightFill();
   };
 
-  // --- G. Static Wheels for Ghost Car (`withWheels = true`)
+  // --- G. Attached Wheels for Ghost & AI Rival Cars (`withWheels = true`)
+  const attachedWheelPivots = [];
+  const attachedWheelSpinners = [];
   if (withWheels) {
     // Static settle from vehicle.c, expressed in the lowered visual frame.
     const wheelCoords = [
-      [-0.84, 0.02627, 1.30],
-      [0.84, 0.02627, 1.30],
-      [-0.84, 0.03690, -1.30],
-      [0.84, 0.03690, -1.30],
+      [-0.84, 0.02627, 1.30], // 0 FR
+      [0.84, 0.02627, 1.30],  // 1 FL
+      [-0.84, 0.03690, -1.30], // 2 RR
+      [0.84, 0.03690, -1.30], // 3 RL
     ];
     group.userData.updateSuspension(wheelCoords.map(([x, y, z]) => ({ x, y, z })));
-    for (const [wx, wy, wz] of wheelCoords) {
+    for (let wi = 0; wi < 4; wi++) {
+      const [wx, wy, wz] = wheelCoords[wi];
+      const pivot = new THREE.Group();
+      pivot.position.set(wx, wy, wz);
       const w = buildWheel(opacity);
-      w.position.set(wx, wy, wz);
-      group.add(w);
+      pivot.add(w);
+      group.add(pivot);
+      attachedWheelPivots.push(pivot);
+      attachedWheelSpinners.push(w);
     }
   }
+  group.userData.attachedWheels = attachedWheelPivots;
+  /** Zero-allocation wheel steering & rolling update for AI rival cars. */
+  group.userData.setWheelPose = (steerRad = 0, spinRad = 0, brakeGlow = 0) => {
+    for (let i = 0; i < attachedWheelPivots.length; i++) {
+      attachedWheelPivots[i].rotation.y = i < 2 ? steerRad : 0;
+      attachedWheelSpinners[i].rotation.x = spinRad;
+      const flex = attachedWheelSpinners[i].userData?.flex;
+      if (flex?.setBrakeHeat) flex.setBrakeHeat(brakeGlow);
+    }
+  };
 
   if (!translucent) {
     batchRigidParts(steerWheel);

@@ -22,7 +22,8 @@ SAMPLE_SPACING_M = 2.5
 SHOULDER_WIDTH_M = 8.0
 SHOULDER_DROP_M = 1.2
 MAX_GRADE = 0.08  # 8% — keeps the racing line drivable
-MIN_WIDTH_M = 8.0
+MIN_WIDTH_M = 11.2
+GRID_STRAIGHT_WIDTH_M = 14.6  # FIA 2-wide staggered grid + 3-wide T1 launch room
 CHECKPOINT_FRACTIONS = (0.25, 0.5, 0.75)
 
 # Banking: corners lean into the turn, proportional to smoothed curvature.
@@ -218,11 +219,14 @@ def generate(seed: int) -> dict:
         if min(best_run, n) * SAMPLE_SPACING_M < 110.0:
             continue
 
-        # Width choreography: corners breathe wider (entry/line choice),
-        # straights stay lean; harmonics keep it organic.
-        width = 10.0 + loop_harmonics(rng, u, freqs=(2, 7), amps=(2.0, 1.0))
-        width = width + 4.0 * np.minimum(1.0, np.abs(kappa) / 0.03)
-        width = np.maximum(width, MIN_WIDTH_M)
+        # Width choreography: generous multi-car race widths (11.2–14.6 m) with
+        # a smooth FIA start/finish grid flare (>= 14.6 m) for standing starts.
+        width = 11.8 + loop_harmonics(rng, u, freqs=(2, 7), amps=(1.1, 0.5))
+        width = width + 2.6 * np.minimum(1.0, np.abs(kappa) / 0.03)
+        s_loop = np.arange(n) * SAMPLE_SPACING_M
+        d_sf = np.minimum(s_loop, n * SAMPLE_SPACING_M - s_loop)
+        grid_flare = 0.5 * (1.0 + np.cos(math.pi * np.clip((d_sf - 65.0) / 40.0, 0.0, 1.0)))
+        width = np.maximum(width, MIN_WIDTH_M + (GRID_STRAIGHT_WIDTH_M - MIN_WIDTH_M) * grid_flare)
 
         if self_intersects(pos, width):
             continue
@@ -769,9 +773,13 @@ def assemble_circuit(pos: np.ndarray, sections, seed: int) -> dict:
     kernel = np.ones(CURVATURE_SMOOTH_WINDOW) / CURVATURE_SMOOTH_WINDOW
     kappa = np.convolve(np.tile(kappa, 3), kernel, mode="same")[n:2 * n]
 
-    # Width choreography: corners breathe wider, straights stay lean.
-    width = 10.0 + 4.0 * np.minimum(1.0, np.abs(kappa) / 0.03)
-    width = np.maximum(width, MIN_WIDTH_M)
+    # Width choreography: FIA-grade multi-car racing width (11.8–14.6 m) +
+    # smooth start/finish grid straight flare (>= 14.6 m) for 2-wide standing starts.
+    width = 11.8 + 2.6 * np.minimum(1.0, np.abs(kappa) / 0.03)
+    s_loop = np.arange(n) * spacing
+    d_sf = np.minimum(s_loop, total_len_flat - s_loop)
+    grid_flare = 0.5 * (1.0 + np.cos(math.pi * np.clip((d_sf - 65.0) / 40.0, 0.0, 1.0)))
+    width = np.maximum(width, MIN_WIDTH_M + (GRID_STRAIGHT_WIDTH_M - MIN_WIDTH_M) * grid_flare)
 
     # Banking (identical formula to generate()).
     kappa_b = np.convolve(np.tile(kappa, 3), np.ones(25) / 25.0, mode="same")[n:2 * n]
