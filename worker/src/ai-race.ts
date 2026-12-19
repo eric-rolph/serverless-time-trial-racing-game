@@ -662,7 +662,7 @@ export async function generateAIGrid(
     req.playerProfile?.bestLapMs
       ? `Human best lap: ${(req.playerProfile.bestLapMs / 1000).toFixed(2)}s, gearbox: ${req.playerProfile.preferredTransmission ?? "auto"}.`
       : `Human telemetry: first session on this grid.`,
-    `Give each driver a realistic international name (not F1 copyrighted names), 3-letter code, distinct motorsport team name, realistic skillOffset in [-0.045, +0.045], aggression/optimism/smoothness/defensiveBias/draftingAffinity in [0.15, 0.95], racecraft style, and a crisp 1-sentence racecraft bio. Also include a 1-sentence trackBrief and 1-sentence raceEngineerIntro.`,
+    `Give each driver a realistic international name (no copyrighted F1 names), 3-letter code, motorsport team, skillOffset in [-0.045,0.045], aggression/optimism/smoothness/defensiveBias/draftingAffinity in [0.15,0.95], style, and a short 6-word bio. Keep trackBrief and raceEngineerIntro under 14 words each.`,
   ].join(" ");
 
   try {
@@ -676,7 +676,7 @@ export async function generateAIGrid(
         { role: "user", content: prompt },
       ],
       response_format: { type: "json_schema", json_schema: GRID_JSON_SCHEMA },
-      max_tokens: 580,
+      max_tokens: 1150,
       temperature: 0.65,
     });
 

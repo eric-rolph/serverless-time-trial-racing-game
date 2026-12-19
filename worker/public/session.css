@@ -331,8 +331,8 @@ body.ai-race-mode h1 { font-size: min(6.2vw, 8.6vh); margin: .8vh 0 1.2vh -.02em
 #rtList li.you .rtGap { color: #fff; }
 
 #raceRadio {
-  top: 76px; left: 50%; transform: translateX(-50%);
-  max-width: min(560px, 76vw); padding: 7px 14px; border-radius: 6px;
+  bottom: 22px; left: 50%; transform: translateX(-50%);
+  max-width: min(540px, 56vw); padding: 7px 14px; border-radius: 6px;
   background: linear-gradient(155deg, rgba(7,15,26,.92), rgba(12,24,40,.86));
   border: 1px solid rgba(89,225,214,.42); box-shadow: 0 10px 26px rgba(0,0,0,.52);
   backdrop-filter: blur(12px); display: flex; align-items: center; gap: 10px;

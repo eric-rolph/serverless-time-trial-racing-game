@@ -263,7 +263,7 @@ export function buildLocalFallbackGrid(req) {
 }
 
 /** Fetch AI rival grid from Cloudflare Workers AI (/api/ai/grid) with fast timeout & offline fallback. */
-export async function fetchAIGrid(req, timeoutMs = 2600) {
+export async function fetchAIGrid(req, timeoutMs = 4500) {
   if (typeof fetch !== "function") return buildLocalFallbackGrid(req);
   const ctrl = typeof AbortController === "function" ? new AbortController() : null;
   const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
@@ -328,8 +328,8 @@ function createRivalTagSprite(code, colorHex) {
     opacity: 0.88,
   });
   const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(1.75, 0.44, 1);
-  sprite.position.set(0, 1.55, 0);
+  sprite.scale.set(1.18, 0.30, 1);
+  sprite.position.set(0, 1.42, 0);
 
   const hexCss = "#" + (colorHex >>> 0).toString(16).padStart(6, "0");
   let lastLabel = "";
@@ -816,10 +816,11 @@ export class AIRaceManager {
       const dmgFactor = 1 - 0.24 * c.damage;
       targetV = Math.min(targetV * dmgFactor, speedCap);
 
-      // Authentic AR-01 top-end acceleration & braking envelope
+      // Authentic AR-01 top-end acceleration (including realistic 1st-gear launch clutch traction) & braking
       const vErr = targetV - c.v;
       const towBoost = 1 + 0.085 * slipstream;
-      const maxAccel = (this.wet ? 6.8 : 9.6) * (1 / (1 + 0.011 * c.v)) * dmgFactor * (0.86 + 0.16 * effSkill);
+      const launchTraction = 0.72 + 0.28 * clamp(c.v / 16, 0, 1);
+      const maxAccel = (this.wet ? 6.8 : 9.4) * launchTraction * (1 / (1 + 0.011 * c.v)) * dmgFactor * (0.86 + 0.16 * effSkill);
       const dragDecel = (0.42 / CAR_MASS) * (1 - 0.16 * slipstream) * c.v * c.v;
       const maxBrake = (this.wet ? 10.5 : 16.5) * (0.86 + 0.14 * prof.optimism);
 
@@ -1144,6 +1145,10 @@ export class AIRaceManager {
       const dx = c.pos[0] - playerPos[0];
       const dz = c.pos[2] - playerPos[2];
       const dist = Math.hypot(dx, dz);
+      const tagSprite = c.mesh?.userData?.tagSprite;
+      if (tagSprite?.material) {
+        tagSprite.material.opacity = dist < 4.5 ? 0.0 : dist < 9.0 ? ((dist - 4.5) / 4.5) * 0.85 : dist > 75 ? 0.0 : 0.85;
+      }
       if (dist < 48) {
         const inv = dist > 0.2 ? 1 / dist : 0;
         // Player left is +pR -> stereo pan right is -pR!
