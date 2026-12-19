@@ -3,6 +3,7 @@
 // outcome against the claim (docs/CONTRACTS.md §1, ADR-001).
 
 import { MAX_TICKS, type LapLog, ticksToMs } from "./protocol";
+import { buildWorldColliders, packWorldColliders } from "../public/js/world-colliders.js";
 
 // Status bits — CONTRACTS §1.3
 const LAP_COMPLETE = 0x2;
@@ -23,6 +24,7 @@ interface SimExports {
   sim_abi_version(): number;
   sim_alloc(len: number): number;
   sim_load_track(ptr: number, len: number): number;
+  sim_register_colliders?(ptr: number, count: number): number;
   sim_reset(): void;
   sim_replay(logPtr: number, tickCount: number): number;
   sim_state_hash_lo(): number;
@@ -53,9 +55,22 @@ interface CachedReplayInstance {
   sim: SimExports;
   trackPtr: number;
   logPtr: number;
+  colliderPtr: number;
+  colliderCount: number;
 }
 
 let cachedInstance: CachedReplayInstance | null = null;
+const packedColliderCache = new WeakMap<Uint8Array, { packed: Uint8Array; count: number }>();
+
+function getPackedColliders(trackBin: Uint8Array): { packed: Uint8Array; count: number } {
+  const hit = packedColliderCache.get(trackBin);
+  if (hit) return hit;
+  const colliders = buildWorldColliders(trackBin);
+  const packed = packWorldColliders(colliders);
+  const entry = { packed, count: colliders.length };
+  packedColliderCache.set(trackBin, entry);
+  return entry;
+}
 
 /** Drop cached warm Wasm replay instance (used in unit tests). */
 export function resetReplayCache(): void {
@@ -88,13 +103,31 @@ export function replayLap(
       const logPtr = sim.sim_alloc(8 * MAX_TICKS);
       if (!trackPtr || !logPtr) return { ok: false, reason: "sim_error" };
       new Uint8Array(sim.memory.buffer, trackPtr, trackBin.length).set(trackBin);
-      cachedInstance = { simModule, trackBin, sim, trackPtr, logPtr };
+
+      let colliderPtr = 0;
+      let colliderCount = 0;
+      if (sim.sim_register_colliders) {
+        const { packed, count } = getPackedColliders(trackBin);
+        if (count > 0 && packed.byteLength > 0) {
+          colliderPtr = sim.sim_alloc(packed.byteLength);
+          if (!colliderPtr) return { ok: false, reason: "sim_error" };
+          new Uint8Array(sim.memory.buffer, colliderPtr, packed.byteLength).set(packed);
+          colliderCount = count;
+        }
+      }
+      cachedInstance = { simModule, trackBin, sim, trackPtr, logPtr, colliderPtr, colliderCount };
     }
 
-    const { sim, trackPtr, logPtr } = cachedInstance;
+    const { sim, trackPtr, logPtr, colliderPtr, colliderCount } = cachedInstance;
     if (sim.sim_load_track(trackPtr, trackBin.length) !== 0) {
       cachedInstance = null;
       return { ok: false, reason: "track_load_failed", replayCpuMs: Date.now() - t0 };
+    }
+    if (colliderCount > 0 && sim.sim_register_colliders) {
+      if (sim.sim_register_colliders(colliderPtr, colliderCount) < 0) {
+        cachedInstance = null;
+        return { ok: false, reason: "sim_error", replayCpuMs: Date.now() - t0 };
+      }
     }
     sim.sim_reset();
 

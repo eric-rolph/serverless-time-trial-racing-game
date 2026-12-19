@@ -3,6 +3,7 @@
 import { ReplayTape } from "./replay.js";
 import { DistanceTrace } from "./trace.js";
 import { Sim, STATUS, TICK_RATE } from "./sim.js";
+import { buildWorldColliders } from "./world-colliders.js";
 
 export const WEEKLY_TICKS = 180 * TICK_RATE;
 export const PRACTICE_TICKS = 300 * TICK_RATE;
@@ -26,12 +27,14 @@ function decode(s, limit) {
   return bytes;
 }
 
-async function trace(track, wet, ticks, lapTicks, limit, finalHash, review) {
+async function trace(track, wet, ticks, lapTicks, limit, finalHash, review, worldColliders = null) {
   if (!Number.isInteger(lapTicks) || lapTicks < 1 || lapTicks > limit ||
       ticks.byteLength !== RECORD_BYTES * lapTicks) throw new Error("Invalid lap length");
 
   const sim = await Sim.instantiate(review?.module);
   sim.loadTrack(track, wet);
+  const colliders = Array.isArray(worldColliders) ? worldColliders : buildWorldColliders(track);
+  if (colliders.length) sim.registerColliders?.(colliders);
   const tape = review ? new ReplayTape(lapTicks, ticks) : null;
   tape?.capture(sim, 0, 0);
   const progress = new Float32Array(lapTicks);
@@ -74,7 +77,13 @@ export class PaceBook {
     this.limit = practice ? PRACTICE_TICKS : WEEKLY_TICKS;
     this.key = key;
     this.track = new Uint8Array(trackBuffer);
+    this._colliders = null;
     this.best = null;
+  }
+
+  _worldColliders() {
+    if (!this._colliders) this._colliders = buildWorldColliders(this.track);
+    return this._colliders;
   }
 
   get bestMs() {
@@ -89,14 +98,32 @@ export class PaceBook {
       // Rebuild that curve from the controls, ignoring the cached approximation.
       const ghost = stored.logB64 !== undefined
         ? await this.replay(decode(stored.logB64, this.limit), trackHash)
-        : await trace(this.track, this.wet, new DataView(decode(stored.ticksB64, this.limit).buffer), stored.lapTicks, this.limit);
+        : await trace(
+            this.track,
+            this.wet,
+            new DataView(decode(stored.ticksB64, this.limit).buffer),
+            stored.lapTicks,
+            this.limit,
+            undefined,
+            undefined,
+            this._worldColliders(),
+          );
       if (!this.best || ghost.lapTicks < this.best.lapTicks) this.best = ghost;
     } catch { /* Storage unavailable, corrupt, or recorded with incompatible physics. */ }
   }
 
   /** Parse LAPLOG v1 from fetchReplay (ArrayBuffer) or buildLapLog (Uint8Array). */
   async review(ghost, options = {}) {
-    return trace(this.track, this.wet, ghost.ticks, ghost.lapTicks, this.limit, ghost.finalHash, options);
+    return trace(
+      this.track,
+      this.wet,
+      ghost.ticks,
+      ghost.lapTicks,
+      this.limit,
+      ghost.finalHash,
+      options,
+      this._worldColliders(),
+    );
   }
 
   async replay(log, trackHash, review) {
@@ -113,7 +140,16 @@ export class PaceBook {
       throw new Error("Expected one complete standing-start lap");
     }
     const ticks = new DataView(bytes.buffer, bytes.byteOffset + 20, size);
-    return trace(this.track, this.wet, ticks, n, this.limit, view.getBigUint64(20 + size, true), review);
+    return trace(
+      this.track,
+      this.wet,
+      ticks,
+      n,
+      this.limit,
+      view.getBigUint64(20 + size, true),
+      review,
+      this._worldColliders(),
+    );
   }
 
   /** Keep the fastest valid reference in memory even when storage is full. */

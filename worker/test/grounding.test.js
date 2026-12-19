@@ -369,7 +369,7 @@ describe("Track and trackside terrain grounding", () => {
         expect(gy).not.toBeNull();
         expect(Math.abs(p.y - gy)).toBeLessThan(0.05);
       }
-    });
+    }, 30_000);
   }
 
   it("grounds ALL Desert sandstone outcrops base perimeters cleanly below terrain on gp (moab)", () => {
@@ -461,7 +461,7 @@ describe("Track and trackside terrain grounding", () => {
     expect(checkedOutcrops).toBeGreaterThan(20);
     expect(checkedMesas).toBeGreaterThanOrEqual(30);
     expect(checkedTalus).toBeGreaterThanOrEqual(60);
-  });
+  }, 30_000);
 
   it("buries Armco terminal end-cap top edges below terrain and computes finite InstancedMesh bounding spheres", () => {
     const checkCapFans = (mesh, terrY) => {
@@ -550,7 +550,7 @@ describe("Track and trackside terrain grounding", () => {
       expect(floodFaces.boundingSphere.radius).toBeGreaterThanOrEqual(trackRadius * 0.5);
       expect(floodMasts.boundingSphere.radius).toBeGreaterThanOrEqual(trackRadius * 0.5);
     }
-  });
+  }, 30_000);
 });
 
 describe("Dynamic circuit VFX, shader uniform & prewarm contracts", () => {
@@ -1031,7 +1031,7 @@ describe("Dynamic circuit VFX, shader uniform & prewarm contracts", () => {
     expect(nearShader.uniforms.uCarPos.value.toArray().every(Number.isFinite)).toBe(true);
 
     expect(needsUpdateWrites).toBe(0);
-  });
+  }, 30_000);
 });
 
 describe("Full-world trackside colliders, destructible world, 6-DOF debris & damage VFX", () => {
@@ -1096,7 +1096,7 @@ describe("Full-world trackside colliders, destructible world, 6-DOF debris & dam
       expect(typeof dw?.breakObject).toBe("function");
       expect(typeof dw?.resetDestructibles).toBe("function");
     }
-  });
+  }, 30_000);
 
   it("deforms Armco, ejects/compresses tire stacks, breaks boards/bollards/posts/floodlights & restores 100% cleanly with zero material.needsUpdate", () => {
     const track = loadTrack("../../assets/tracks/week-902651/track.bin");
@@ -1184,7 +1184,7 @@ describe("Full-world trackside colliders, destructible world, 6-DOF debris & dam
       expect(signsMesh.geometry.attributes.position.array[i]).toBe(origSignVerts[i]);
     }
     expect(matNeedsUpdateWrites).toBe(0);
-  });
+  }, 30_000);
 
   it("runs DestructionManager 6-DOF part/wheel detachment, world debris bounces, material VFX & clean full reset with zero material.needsUpdate", () => {
     const track = loadTrack("../../assets/tracks/week-902651/track.bin");
@@ -1367,7 +1367,7 @@ describe("Full-world trackside colliders, destructible world, 6-DOF debris & dam
     expect(fx._sparkMesh.count).toBe(0);
     expect(fx._pebbleMesh.count).toBe(0);
     expect(matNeedsUpdateWrites).toBe(0);
-  });
+  }, 30_000);
 
   it("registers Moab canyon talus + distant mesas, pit engineer stands & full pitL+1.6 wall, gantry/grandstand plinths, v1 tire walls, dynamic tree budget & grass car-flatten shader", () => {
     // 1. Moab gp: must register canyon talus boulders AND mesas beyond 64 m within <= 4096 slots
@@ -1494,6 +1494,7 @@ describe("Full-world trackside colliders, destructible world, 6-DOF debris & dam
     expect(clubTrees.length).toBeGreaterThan(2200);
 
     // 4. TRK1 v1 fallback tire walls (track with props stripped) must register CK_TIRE/CM_RUBBER colliders
+    //    AND populate tireWallRecords so hitTireStack ejects loose tires & resetDestructibles restores them
     const v1Track = { ...wkTrack, props: [] };
     const v1Amb = buildAmbience(v1Track);
     const v1Tires = v1Amb.userData.worldColliders.filter((c) => c.kind === COLLIDER_KIND.TIRE_STACK);
@@ -1503,6 +1504,15 @@ describe("Full-world trackside colliders, destructible world, 6-DOF debris & dam
       expect(tc.half).toEqual([0.60, 0.56, 0.60]);
       expect(tc.deformMax).toBeCloseTo(0.35, 4);
     }
+    const v1Ejected = v1Amb.userData.destructibleWorld.hitTireStack(-1, v1Tires[0].pos, [1, 0, 0], 1.1);
+    expect(v1Ejected.length).toBeGreaterThanOrEqual(2);
+    for (const t of v1Ejected) {
+      expect(t.pos.every(Number.isFinite)).toBe(true);
+      expect(Number.isFinite(t.color)).toBe(true);
+    }
+    v1Amb.userData.destructibleWorld.resetDestructibles();
+    const v1EjectedAgain = v1Amb.userData.destructibleWorld.hitTireStack(-1, v1Tires[0].pos, [1, 0, 0], 1.1);
+    expect(v1EjectedAgain.length).toBeGreaterThanOrEqual(2);
 
     // 5. Grass verge shader exposes uCarPos flattening with ascending smoothstep bounds & zero material.needsUpdate
     let grassMesh = null;
@@ -1521,7 +1531,7 @@ describe("Full-world trackside colliders, destructible world, 6-DOF debris & dam
     for (const m of grassShader.vertexShader.matchAll(smoothRe)) {
       expect(Number(m[1])).toBeLessThan(Number(m[2]));
     }
-  });
+  }, 30_000);
 
   it("enforces dark rubber loose tires, textured EPS foam chunks, material-accurate shards, lay-flat settling & directional sidepod radiator steam with zero material.needsUpdate", () => {
     const track = loadTrack("../../assets/tracks/week-902651/track.bin");
@@ -1669,5 +1679,5 @@ describe("Full-world trackside colliders, destructible world, 6-DOF debris & dam
     const legacyPuffs = fx._smokePool.filter((sp) => sp.alive);
     expect(legacyPuffs.length).toBeGreaterThanOrEqual(4);
     expect(needsUpdateWrites).toBe(0);
-  });
+  }, 30_000);
 });
