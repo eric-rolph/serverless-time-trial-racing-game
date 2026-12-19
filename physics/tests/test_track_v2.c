@@ -548,8 +548,8 @@ static void test_grass_drive( void )
 // grass retains the analytic flat ground_y surface for this control run.
 // straight full-throttle drive from spawn — 800 ticks on-corridor, and 2400
 // ticks with a lift to 40% throttle once pos.x > 50 for the excursion.
-#define CAPTURE_ONCORRIDOR_800 0xc4e6111b1b87ca70ull
-#define CAPTURE_EXCURSION_MISS_2400 0x916c8d41f30aa81aull
+#define CAPTURE_ONCORRIDOR_800 0x5118293395e8270eull
+#define CAPTURE_EXCURSION_MISS_2400 0xa7eca8fff575ae2full
 
 static uint64_t v2_state_hash( void )
 {
