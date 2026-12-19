@@ -3574,8 +3574,10 @@ async function prewarmScene() {
       }
     });
 
-    // 3. THIRD: compileAsync + BOTH mirror materials (mirrorGlass & mirrorFeed) +
+    // 3. THIRD: pre-bake all weather PMREM cubemaps & NoToneMapping probe shaders +
+    // compileAsync + BOTH mirror materials (mirrorGlass & mirrorFeed) +
     // planar wet-road reflection + BOTH postFx passes (cockpit: false & cockpit: true).
+    lighting.prewarmPresets?.(camera);
     car.userData.renderMirrors?.(renderer, scene, 0, false, 0);
     if (typeof renderer.compileAsync === "function") {
       await renderer.compileAsync(scene, camera);
