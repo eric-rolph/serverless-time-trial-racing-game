@@ -184,6 +184,146 @@ float sim_rpm( void );
 // world returns 1 (the spawn gear). Output-only. Added in ABI 1.4 (additive).
 int32_t sim_gear( void );
 
+// ---------------------------------------------------------------------------
+// ABI 1.6 (additive): Full-World Collidable & Destructible Registry, Impact
+// Event Ring Buffer, and 10-Zone / Per-Wheel Mechanical Damage Telemetry.
+// ---------------------------------------------------------------------------
+
+#define SIM_MAX_WORLD_COLLIDERS 4096u
+
+// World collider kinds
+#define SIM_COLLIDER_TIRE_STACK      0u
+#define SIM_COLLIDER_ARMCO_RAIL      1u
+#define SIM_COLLIDER_CONCRETE_WALL   2u
+#define SIM_COLLIDER_TREE_TRUNK      3u
+#define SIM_COLLIDER_BOULDER         4u
+#define SIM_COLLIDER_FOAM_BOARD      5u
+#define SIM_COLLIDER_FLEX_BOLLARD    6u
+#define SIM_COLLIDER_BREAKABLE_POST  7u
+#define SIM_COLLIDER_FLOODLIGHT_MAST 8u
+#define SIM_COLLIDER_TERRAIN         0xFFFFu
+
+// Collider surface materials
+#define SIM_MAT_RUBBER   0u
+#define SIM_MAT_STEEL    1u
+#define SIM_MAT_CONCRETE 2u
+#define SIM_MAT_WOOD     3u
+#define SIM_MAT_ROCK     4u
+#define SIM_MAT_FOAM     5u
+#define SIM_MAT_PLASTIC  6u
+
+// Packed 48-byte world collider descriptor passed to sim_register_colliders.
+typedef struct SimWorldCollider
+{
+	uint32_t id;        // offset 0
+	uint16_t kind;      // offset 4: 0..8 (SIM_COLLIDER_*)
+	uint16_t material;  // offset 6: 0..6 (SIM_MAT_*)
+	float pos[3];       // offset 8  world center (m)
+	float yaw;          // offset 20 radians about +Y
+	float half[3];      // offset 24 half-extents (m)
+	float mass;         // offset 36 kg
+	float break_speed;  // offset 40 m/s (0 = immovable or static deformable barrier)
+	float deform_max;   // offset 44 m
+} SimWorldCollider;
+
+_Static_assert( offsetof( SimWorldCollider, id ) == 0, "SimWorldCollider.id offset" );
+_Static_assert( offsetof( SimWorldCollider, kind ) == 4, "SimWorldCollider.kind offset" );
+_Static_assert( offsetof( SimWorldCollider, material ) == 6, "SimWorldCollider.material offset" );
+_Static_assert( offsetof( SimWorldCollider, pos ) == 8, "SimWorldCollider.pos offset" );
+_Static_assert( offsetof( SimWorldCollider, yaw ) == 20, "SimWorldCollider.yaw offset" );
+_Static_assert( offsetof( SimWorldCollider, half ) == 24, "SimWorldCollider.half offset" );
+_Static_assert( offsetof( SimWorldCollider, mass ) == 36, "SimWorldCollider.mass offset" );
+_Static_assert( offsetof( SimWorldCollider, break_speed ) == 40, "SimWorldCollider.break_speed offset" );
+_Static_assert( offsetof( SimWorldCollider, deform_max ) == 44, "SimWorldCollider.deform_max offset" );
+_Static_assert( sizeof( SimWorldCollider ) == 48, "SimWorldCollider must be 48 bytes" );
+
+// Per-tick impact event ring buffer (cleared at the start of every sim_step).
+#define SIM_MAX_IMPACTS      32u
+#define SIM_IMPACT_BROKEN    0x1u
+#define SIM_IMPACT_DEFORMED  0x2u
+#define SIM_IMPACT_WHEEL_OFF 0x4u
+#define SIM_IMPACT_PART_OFF  0x8u
+
+typedef struct SimImpactEvent
+{
+	float world_pos[3];     // offset 0
+	float local_pos[3];     // offset 12
+	float world_normal[3];  // offset 24 (points inward onto car)
+	float approach_speed;   // offset 36 (m/s)
+	float impulse;          // offset 40 (N*s estimate)
+	uint32_t collider_id;   // offset 44 (0xFFFFFFFF = terrain, 0x80000000|i = TRK1 prop i)
+	uint16_t collider_kind; // offset 48 (0..8, 0xFFFF = terrain)
+	uint16_t material;      // offset 50 (0..6)
+	uint32_t flags;         // offset 52 (SIM_IMPACT_*)
+} SimImpactEvent;
+
+_Static_assert( offsetof( SimImpactEvent, world_pos ) == 0, "SimImpactEvent.world_pos offset" );
+_Static_assert( offsetof( SimImpactEvent, local_pos ) == 12, "SimImpactEvent.local_pos offset" );
+_Static_assert( offsetof( SimImpactEvent, world_normal ) == 24, "SimImpactEvent.world_normal offset" );
+_Static_assert( offsetof( SimImpactEvent, approach_speed ) == 36, "SimImpactEvent.approach_speed offset" );
+_Static_assert( offsetof( SimImpactEvent, impulse ) == 40, "SimImpactEvent.impulse offset" );
+_Static_assert( offsetof( SimImpactEvent, collider_id ) == 44, "SimImpactEvent.collider_id offset" );
+_Static_assert( offsetof( SimImpactEvent, collider_kind ) == 48, "SimImpactEvent.collider_kind offset" );
+_Static_assert( offsetof( SimImpactEvent, material ) == 50, "SimImpactEvent.material offset" );
+_Static_assert( offsetof( SimImpactEvent, flags ) == 52, "SimImpactEvent.flags offset" );
+_Static_assert( sizeof( SimImpactEvent ) == 56, "SimImpactEvent must be 56 bytes" );
+
+// 10 structural damage zones
+#define SIM_ZONE_COUNT        10u
+#define SIM_ZONE_FRONT_CENTER 0u
+#define SIM_ZONE_FRONT_LEFT   1u
+#define SIM_ZONE_FRONT_RIGHT  2u
+#define SIM_ZONE_SIDE_LEFT    3u
+#define SIM_ZONE_SIDE_RIGHT   4u
+#define SIM_ZONE_REAR_LEFT    5u
+#define SIM_ZONE_REAR_RIGHT   6u
+#define SIM_ZONE_REAR_CENTER  7u
+#define SIM_ZONE_UNDERBODY    8u
+#define SIM_ZONE_ROOF_HALO    9u
+
+// Detachable part & sheared wheel bit flags (sim_part_flags)
+#define SIM_PART_FRONT_WING_L ( 1u << 0 )
+#define SIM_PART_FRONT_WING_R ( 1u << 1 )
+#define SIM_PART_NOSE_CONE    ( 1u << 2 )
+#define SIM_PART_REAR_WING    ( 1u << 3 )
+#define SIM_PART_SIDEPOD_L    ( 1u << 4 )
+#define SIM_PART_SIDEPOD_R    ( 1u << 5 )
+#define SIM_PART_MIRROR_L     ( 1u << 6 )
+#define SIM_PART_MIRROR_R     ( 1u << 7 )
+#define SIM_PART_ENGINE_COVER ( 1u << 8 )
+#define SIM_PART_DIFFUSER     ( 1u << 9 )
+#define SIM_PART_WHEEL_FR     ( 1u << 10 )
+#define SIM_PART_WHEEL_FL     ( 1u << 11 )
+#define SIM_PART_WHEEL_RR     ( 1u << 12 )
+#define SIM_PART_WHEEL_RL     ( 1u << 13 )
+
+// Register up to SIM_MAX_WORLD_COLLIDERS world colliders (48-byte records).
+// Replaces any previously registered world colliders. Returns registered count
+// (>= 0) on success or < 0 on error.
+int32_t sim_register_colliders( sim_ptr_t ptr, uint32_t count );
+
+// Impact events emitted during the most recent sim_step().
+uint32_t sim_impact_count( void );
+sim_ptr_t sim_impact_ptr( void );
+
+// Per-zone structural damage [0..1] for zone 0..9.
+float sim_zone_damage( uint32_t zone );
+
+// Bitmask of detached bodywork parts and sheared wheels (SIM_PART_*).
+uint32_t sim_part_flags( void );
+
+// Per-wheel mechanical damage telemetry (0=FR, 1=FL, 2=RR, 3=RL).
+float sim_wheel_damage( uint32_t wheel );
+float sim_wheel_toe( uint32_t wheel );
+float sim_wheel_camber( uint32_t wheel );
+
+// Engine/radiator damage [0..1] and metal-on-asphalt scrape intensity [0..1].
+float sim_engine_damage( void );
+float sim_scrape_intensity( void );
+
+// Returns 1 if the registered world collider with `id` is currently broken, else 0.
+uint32_t sim_collider_broken( uint32_t id );
+
 // Native-test helper (not a wasm export): direct state access.
 const SimStateV1* sim_state( void );
 

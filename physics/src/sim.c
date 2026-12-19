@@ -7,6 +7,7 @@
 
 #include "box3d/box3d.h"
 
+#include <math.h> // sqrtf only (IEEE-754 exact, bit-stable in wasm)
 #include <stdlib.h>
 #include <string.h>
 
@@ -37,6 +38,9 @@ typedef struct Track
 	float spawn_yaw;
 } Track;
 
+#define SIM_COL_HASH_SIZE 8192u
+#define SIM_COL_HASH_MASK ( SIM_COL_HASH_SIZE - 1u )
+
 typedef struct Sim
 {
 	b3WorldId world;
@@ -53,6 +57,25 @@ typedef struct Sim
 	uint32_t lap_invalid;	// sticky until next start-line crossing
 	uint32_t lap_time_ticks;
 	uint32_t last_status;
+
+	// ABI 1.6: TRK1 v2 prop metadata, registered world colliders, and
+	// per-tick impact event ring buffer.
+	SimColliderRuntime* track_props;
+	uint32_t track_prop_count;
+	uint16_t* track_tire_indices;
+	uint32_t track_tire_count;
+
+	SimColliderRuntime world_colliders[SIM_MAX_WORLD_COLLIDERS];
+	uint32_t world_collider_count;
+	uint16_t frangible_indices[SIM_MAX_WORLD_COLLIDERS];
+	uint32_t frangible_count;
+	uint16_t world_tire_indices[SIM_MAX_WORLD_COLLIDERS];
+	uint32_t world_tire_count;
+	uint32_t col_hash_keys[SIM_COL_HASH_SIZE];
+	uint16_t col_hash_vals[SIM_COL_HASH_SIZE]; // index + 1; 0 = empty
+
+	SimImpactEvent impacts[SIM_MAX_IMPACTS];
+	uint32_t impact_count;
 } Sim;
 
 static Sim g_sim; // zero-initialized: world_valid = 0, track_valid = 0
@@ -175,6 +198,110 @@ static void sFreeTrack( Track* t )
 	memset( t, 0, sizeof( *t ) );
 }
 
+static void sColliderMaterialProps( uint16_t kind, uint16_t material, float* out_friction, float* out_restitution )
+{
+	switch ( kind )
+	{
+		case SIM_COLLIDER_TIRE_STACK:
+			*out_friction = 0.95f;
+			*out_restitution = 0.04f;
+			return;
+		case SIM_COLLIDER_ARMCO_RAIL:
+			*out_friction = 0.42f;
+			*out_restitution = 0.08f;
+			return;
+		case SIM_COLLIDER_CONCRETE_WALL:
+			*out_friction = 0.78f;
+			*out_restitution = 0.05f;
+			return;
+		case SIM_COLLIDER_TREE_TRUNK:
+			*out_friction = 0.72f;
+			*out_restitution = 0.06f;
+			return;
+		case SIM_COLLIDER_BOULDER:
+			*out_friction = 0.80f;
+			*out_restitution = 0.06f;
+			return;
+		case SIM_COLLIDER_BREAKABLE_POST:
+			*out_friction = 0.55f;
+			*out_restitution = 0.07f;
+			return;
+		case SIM_COLLIDER_FLOODLIGHT_MAST:
+			*out_friction = 0.48f;
+			*out_restitution = 0.08f;
+			return;
+		default:
+			break;
+	}
+	switch ( material )
+	{
+		case SIM_MAT_RUBBER:
+			*out_friction = 0.95f;
+			*out_restitution = 0.04f;
+			return;
+		case SIM_MAT_STEEL:
+			*out_friction = 0.42f;
+			*out_restitution = 0.08f;
+			return;
+		case SIM_MAT_CONCRETE:
+			*out_friction = 0.78f;
+			*out_restitution = 0.05f;
+			return;
+		case SIM_MAT_WOOD:
+			*out_friction = 0.72f;
+			*out_restitution = 0.06f;
+			return;
+		case SIM_MAT_ROCK:
+			*out_friction = 0.80f;
+			*out_restitution = 0.06f;
+			return;
+		default:
+			*out_friction = 0.75f;
+			*out_restitution = 0.05f;
+			return;
+	}
+}
+
+static uint32_t sColHashSlot( uint32_t id )
+{
+	uint32_t h = id * 2654435761u;
+	return h & SIM_COL_HASH_MASK;
+}
+
+static void sColHashInsert( Sim* sim, uint32_t id, uint16_t index1 )
+{
+	uint32_t slot = sColHashSlot( id );
+	for ( uint32_t probe = 0; probe < SIM_COL_HASH_SIZE; ++probe )
+	{
+		uint32_t idx = ( slot + probe ) & SIM_COL_HASH_MASK;
+		if ( sim->col_hash_vals[idx] == 0u || sim->col_hash_keys[idx] == id )
+		{
+			sim->col_hash_keys[idx] = id;
+			sim->col_hash_vals[idx] = index1;
+			return;
+		}
+	}
+}
+
+static void sClearWorldColliders( Sim* sim )
+{
+	if ( sim->world_valid )
+	{
+		for ( uint32_t i = 0; i < sim->world_collider_count; ++i )
+		{
+			SimColliderRuntime* c = &sim->world_colliders[i];
+			if ( !c->is_frangible && b3Body_IsValid( c->body ) )
+			{
+				b3DestroyBody( c->body );
+			}
+		}
+	}
+	sim->world_collider_count = 0u;
+	sim->frangible_count = 0u;
+	sim->world_tire_count = 0u;
+	memset( sim->col_hash_vals, 0, sizeof( sim->col_hash_vals ) );
+}
+
 static void sTeardownWorld( void )
 {
 	if ( g_sim.world_valid )
@@ -183,6 +310,17 @@ static void sTeardownWorld( void )
 		b3DestroyWorld( g_sim.world );
 		g_sim.world_valid = 0;
 	}
+	free( g_sim.track_props );
+	g_sim.track_props = NULL;
+	g_sim.track_prop_count = 0u;
+	free( g_sim.track_tire_indices );
+	g_sim.track_tire_indices = NULL;
+	g_sim.track_tire_count = 0u;
+	g_sim.world_collider_count = 0u;
+	g_sim.frangible_count = 0u;
+	g_sim.world_tire_count = 0u;
+	memset( g_sim.col_hash_vals, 0, sizeof( g_sim.col_hash_vals ) );
+	g_sim.impact_count = 0u;
 	if ( g_sim.track_valid )
 	{
 		sFreeTrack( &g_sim.track );
@@ -446,15 +584,47 @@ int32_t sim_load_track( sim_ptr_t ptr, uint32_t len )
 	b3CreateMeshShape( ground, &groundShape, t->mesh, b3Vec3_one );
 
 	// --- TRK1 v2 props: one static Box3D box body per record (CONTRACTS §8).
-	// Filter mirrors the track mesh exactly (category SIM_CAT_TERRAIN, mask
-	// all), so chassis contacts generate hit events → crash damage exactly
-	// like terrain (the chassis shape carries enableHitEvents). Fixed creation
-	// order = deterministic world; the bodies are destroyed with the world in
-	// sTeardownWorld (b3DestroyWorld tears down its bodies and shapes). Props
-	// never move. Version 1 blobs create nothing here (prop_count == 0). ---
+	// Store per-prop SimColliderRuntime metadata attached via shape userData so
+	// chassis impacts identify exact collider_id (0x80000000|i), collider_kind,
+	// material, and apply material-calibrated friction/restitution. ---
+	if ( prop_count > 0 )
+	{
+		g_sim.track_props = (SimColliderRuntime*)calloc( prop_count, sizeof( SimColliderRuntime ) );
+		g_sim.track_tire_indices = (uint16_t*)malloc( sizeof( uint16_t ) * prop_count );
+		if ( g_sim.track_props == NULL || g_sim.track_tire_indices == NULL )
+		{
+			free( props );
+			sTeardownWorld();
+			return SIM_ERR_ALLOC;
+		}
+		g_sim.track_prop_count = prop_count;
+		g_sim.track_tire_count = 0u;
+	}
 	for ( uint32_t i = 0; i < prop_count; ++i )
 	{
 		const TrackProp* pr = &props[i];
+		SimColliderRuntime* e = &g_sim.track_props[i];
+
+		e->id = 0x80000000u | i;
+		e->kind = pr->type == 0 ? SIM_COLLIDER_TIRE_STACK
+								: ( pr->type == 1 ? SIM_COLLIDER_ARMCO_RAIL : SIM_COLLIDER_CONCRETE_WALL );
+		e->material = pr->type == 0 ? SIM_MAT_RUBBER : ( pr->type == 1 ? SIM_MAT_STEEL : SIM_MAT_CONCRETE );
+		e->pos = pr->pos;
+		e->yaw = pr->yaw;
+		{
+			b3CosSin csy = b3ComputeCosSin( pr->yaw );
+			e->cos_yaw = csy.cosine;
+			e->sin_yaw = csy.sine;
+		}
+		e->half = pr->half;
+		e->radius_xz = sqrtf( pr->half.x * pr->half.x + pr->half.z * pr->half.z );
+		e->mass = 0.0f;
+		e->break_speed = 0.0f;
+		e->deform_max = pr->type == 0 ? 0.35f : ( pr->type == 1 ? 0.20f : 0.0f );
+		e->broken = 0;
+		e->is_frangible = 0;
+		e->is_breakable = 0;
+		e->cushion_active = 0;
 
 		b3BodyDef propDef = b3DefaultBodyDef();
 		propDef.type = b3_staticBody;
@@ -469,14 +639,30 @@ int32_t sim_load_track( sim_ptr_t ptr, uint32_t len )
 		b3BodyId prop_body = b3CreateBody( g_sim.world, &propDef );
 
 		b3ShapeDef propShape = b3DefaultShapeDef();
-		propShape.baseMaterial.friction = 1.0f;
-		propShape.baseMaterial.restitution = 0.0f;
+		float fric, rest;
+		sColliderMaterialProps( e->kind, e->material, &fric, &rest );
+		propShape.baseMaterial.friction = fric;
+		propShape.baseMaterial.restitution = rest;
 		propShape.filter.categoryBits = SIM_CAT_TERRAIN;
 		propShape.filter.maskBits = ~0ull;
+		propShape.userData = (void*)e;
+
+		// For tire stacks, shrink the rigid inner Box3D core hull horizontally
+		// by 0.32 m (clamped >= 0.25 m) while retaining full outer `e->half`
+		// as a deterministic viscoelastic rubber cushion zone.
+		float hx_core = pr->half.x;
+		float hz_core = pr->half.z;
+		if ( e->kind == SIM_COLLIDER_TIRE_STACK )
+		{
+			hx_core = ( pr->half.x > 0.25f ) ? b3MaxFloat( 0.25f, pr->half.x - 0.32f ) : pr->half.x;
+			hz_core = ( pr->half.z > 0.25f ) ? b3MaxFloat( 0.25f, pr->half.z - 0.32f ) : pr->half.z;
+			g_sim.track_tire_indices[g_sim.track_tire_count++] = (uint16_t)i;
+		}
 
 		// b3CreateHullShape clones the hull data (same pattern as the chassis).
-		b3BoxHull box = b3MakeBoxHull( pr->half.x, pr->half.y, pr->half.z );
-		b3CreateHullShape( prop_body, &propShape, &box.base );
+		b3BoxHull box = b3MakeBoxHull( hx_core, pr->half.y, hz_core );
+		e->body = prop_body;
+		e->shape = b3CreateHullShape( prop_body, &propShape, &box.base );
 	}
 	free( props );
 	props = NULL;
@@ -672,6 +858,455 @@ static void sExportState( void )
 }
 
 // ---------------------------------------------------------------------------
+// Frangible OBB-vs-Chassis-OBB collision (FOAM_BOARD, FLEX_BOLLARD)
+// ---------------------------------------------------------------------------
+
+// Exact 15-axis 3D OBB-OBB SAT overlap test (pure deterministic scalar float).
+static int sObbOverlap( b3Vec3 cA, const b3Vec3 uA[3], const float eA[3], b3Vec3 cB, const b3Vec3 uB[3],
+						const float eB[3] )
+{
+	float R[3][3], AbsR[3][3];
+	for ( int i = 0; i < 3; ++i )
+	{
+		for ( int j = 0; j < 3; ++j )
+		{
+			R[i][j] = b3Dot( uA[i], uB[j] );
+			AbsR[i][j] = b3AbsFloat( R[i][j] ) + 1.0e-5f;
+		}
+	}
+
+	b3Vec3 d = b3Sub( cB, cA );
+	float t[3] = { b3Dot( d, uA[0] ), b3Dot( d, uA[1] ), b3Dot( d, uA[2] ) };
+
+	// Axes L = A0, A1, A2
+	for ( int i = 0; i < 3; ++i )
+	{
+		float ra = eA[i];
+		float rb = eB[0] * AbsR[i][0] + eB[1] * AbsR[i][1] + eB[2] * AbsR[i][2];
+		if ( b3AbsFloat( t[i] ) > ra + rb )
+		{
+			return 0;
+		}
+	}
+
+	// Axes L = B0, B1, B2
+	for ( int j = 0; j < 3; ++j )
+	{
+		float ra = eA[0] * AbsR[0][j] + eA[1] * AbsR[1][j] + eA[2] * AbsR[2][j];
+		float rb = eB[j];
+		if ( b3AbsFloat( t[0] * R[0][j] + t[1] * R[1][j] + t[2] * R[2][j] ) > ra + rb )
+		{
+			return 0;
+		}
+	}
+
+	// 9 edge cross-product axes Ai x Bj
+	// A0 x B0
+	if ( b3AbsFloat( t[2] * R[1][0] - t[1] * R[2][0] ) >
+		 ( eA[1] * AbsR[2][0] + eA[2] * AbsR[1][0] ) + ( eB[1] * AbsR[0][2] + eB[2] * AbsR[0][1] ) )
+		return 0;
+	// A0 x B1
+	if ( b3AbsFloat( t[2] * R[1][1] - t[1] * R[2][1] ) >
+		 ( eA[1] * AbsR[2][1] + eA[2] * AbsR[1][1] ) + ( eB[0] * AbsR[0][2] + eB[2] * AbsR[0][0] ) )
+		return 0;
+	// A0 x B2
+	if ( b3AbsFloat( t[2] * R[1][2] - t[1] * R[2][2] ) >
+		 ( eA[1] * AbsR[2][2] + eA[2] * AbsR[1][2] ) + ( eB[0] * AbsR[0][1] + eB[1] * AbsR[0][0] ) )
+		return 0;
+	// A1 x B0
+	if ( b3AbsFloat( t[0] * R[2][0] - t[2] * R[0][0] ) >
+		 ( eA[0] * AbsR[2][0] + eA[2] * AbsR[0][0] ) + ( eB[1] * AbsR[1][2] + eB[2] * AbsR[1][1] ) )
+		return 0;
+	// A1 x B1
+	if ( b3AbsFloat( t[0] * R[2][1] - t[2] * R[0][1] ) >
+		 ( eA[0] * AbsR[2][1] + eA[2] * AbsR[0][1] ) + ( eB[0] * AbsR[1][2] + eB[2] * AbsR[1][0] ) )
+		return 0;
+	// A1 x B2
+	if ( b3AbsFloat( t[0] * R[2][2] - t[2] * R[0][2] ) >
+		 ( eA[0] * AbsR[2][2] + eA[2] * AbsR[0][2] ) + ( eB[0] * AbsR[1][1] + eB[1] * AbsR[1][0] ) )
+		return 0;
+	// A2 x B0
+	if ( b3AbsFloat( t[1] * R[0][0] - t[0] * R[1][0] ) >
+		 ( eA[0] * AbsR[1][0] + eA[1] * AbsR[0][0] ) + ( eB[1] * AbsR[2][2] + eB[2] * AbsR[2][1] ) )
+		return 0;
+	// A2 x B1
+	if ( b3AbsFloat( t[1] * R[0][1] - t[0] * R[1][1] ) >
+		 ( eA[0] * AbsR[1][1] + eA[1] * AbsR[0][1] ) + ( eB[0] * AbsR[2][2] + eB[2] * AbsR[2][0] ) )
+		return 0;
+	// A2 x B2
+	if ( b3AbsFloat( t[1] * R[0][2] - t[0] * R[1][2] ) >
+		 ( eA[0] * AbsR[1][2] + eA[1] * AbsR[0][2] ) + ( eB[0] * AbsR[2][1] + eB[1] * AbsR[2][0] ) )
+		return 0;
+
+	return 1;
+}
+
+// Exact 15-axis 3D OBB-OBB SAT overlap test returning Minimum Translation
+// Vector (penetration depth + unit normal pointing from B into A). Pure
+// deterministic scalar float math.
+static int sObbOverlapMtv( b3Vec3 cA, const b3Vec3 uA[3], const float eA[3], b3Vec3 cB, const b3Vec3 uB[3],
+						   const float eB[3], float* out_pen, b3Vec3* out_normal )
+{
+	b3Vec3 d = b3Sub( cA, cB ); // points from tire stack B toward chassis A
+	float best_pen = 1.0e30f;
+	b3Vec3 best_axis = { 0.0f, 0.0f, 0.0f };
+
+	// 3 face axes of B (tested first so barrier face normals win ties)
+	for ( int j = 0; j < 3; ++j )
+	{
+		b3Vec3 axis = uB[j];
+		float ra = eA[0] * b3AbsFloat( b3Dot( uA[0], axis ) ) + eA[1] * b3AbsFloat( b3Dot( uA[1], axis ) ) +
+				   eA[2] * b3AbsFloat( b3Dot( uA[2], axis ) );
+		float rb = eB[j];
+		float proj = b3Dot( d, axis );
+		float overlap = ( ra + rb ) - b3AbsFloat( proj );
+		if ( overlap <= 0.0f )
+		{
+			return 0;
+		}
+		if ( overlap < best_pen )
+		{
+			best_pen = overlap;
+			best_axis = ( proj >= 0.0f ) ? axis : b3Neg( axis );
+		}
+	}
+
+	// 3 face axes of A (chassis faces)
+	for ( int i = 0; i < 3; ++i )
+	{
+		b3Vec3 axis = uA[i];
+		float ra = eA[i];
+		float rb = eB[0] * b3AbsFloat( b3Dot( uB[0], axis ) ) + eB[1] * b3AbsFloat( b3Dot( uB[1], axis ) ) +
+				   eB[2] * b3AbsFloat( b3Dot( uB[2], axis ) );
+		float proj = b3Dot( d, axis );
+		float overlap = ( ra + rb ) - b3AbsFloat( proj );
+		if ( overlap <= 0.0f )
+		{
+			return 0;
+		}
+		if ( overlap < best_pen )
+		{
+			best_pen = overlap;
+			best_axis = ( proj >= 0.0f ) ? axis : b3Neg( axis );
+		}
+	}
+
+	// 9 edge cross-product axes Ai x Bj
+	for ( int i = 0; i < 3; ++i )
+	{
+		for ( int j = 0; j < 3; ++j )
+		{
+			b3Vec3 L = b3Cross( uA[i], uB[j] );
+			float len2 = b3Dot( L, L );
+			if ( len2 <= 1.0e-6f )
+			{
+				continue;
+			}
+			b3Vec3 axis = b3MulSV( 1.0f / sqrtf( len2 ), L );
+			float ra = eA[0] * b3AbsFloat( b3Dot( uA[0], axis ) ) + eA[1] * b3AbsFloat( b3Dot( uA[1], axis ) ) +
+					   eA[2] * b3AbsFloat( b3Dot( uA[2], axis ) );
+			float rb = eB[0] * b3AbsFloat( b3Dot( uB[0], axis ) ) + eB[1] * b3AbsFloat( b3Dot( uB[1], axis ) ) +
+					   eB[2] * b3AbsFloat( b3Dot( uB[2], axis ) );
+			float proj = b3Dot( d, axis );
+			float overlap = ( ra + rb ) - b3AbsFloat( proj );
+			if ( overlap <= 0.0f )
+			{
+				return 0;
+			}
+			if ( overlap < best_pen * 0.98f )
+			{
+				best_pen = overlap;
+				best_axis = ( proj >= 0.0f ) ? axis : b3Neg( axis );
+			}
+		}
+	}
+
+	*out_pen = best_pen;
+	*out_normal = best_axis;
+	return 1;
+}
+
+static void sStepTireCushionObj( Sim* sim, SimColliderRuntime* obj, b3BodyId chassis, b3Vec3 cA, const b3Vec3 uA[3],
+								 const float eA[3], b3Vec3 local_com, float m_car )
+{
+	const float r_car = 2.60f;
+	float dx = obj->pos.x - cA.x;
+	float dz = obj->pos.z - cA.z;
+	float r_sum = r_car + obj->radius_xz;
+	if ( dx * dx + dz * dz >= r_sum * r_sum )
+	{
+		if ( obj->cushion_active )
+		{
+			obj->cushion_active = 0;
+		}
+		return;
+	}
+	float dy = obj->pos.y - cA.y;
+	if ( b3AbsFloat( dy ) >= 0.85f + obj->half.y )
+	{
+		if ( obj->cushion_active )
+		{
+			obj->cushion_active = 0;
+		}
+		return;
+	}
+
+	b3Vec3 uB[3] = {
+		{ obj->cos_yaw, 0.0f, -obj->sin_yaw },
+		{ 0.0f, 1.0f, 0.0f },
+		{ obj->sin_yaw, 0.0f, obj->cos_yaw },
+	};
+	const float eB[3] = { obj->half.x, obj->half.y, obj->half.z };
+	float pen = 0.0f;
+	b3Vec3 sep_normal = { 0.0f, 0.0f, 0.0f };
+	if ( !sObbOverlapMtv( cA, uA, eA, obj->pos, uB, eB, &pen, &sep_normal ) )
+	{
+		if ( obj->cushion_active )
+		{
+			obj->cushion_active = 0;
+		}
+		return;
+	}
+
+	// Closest point on outer tire-stack OBB to chassis center, clamped inside
+	// chassis bounds (vertical clamped near CoM to avoid pitch spikes).
+	b3Vec3 rel_ca = b3Sub( cA, obj->pos );
+	float bx = b3ClampFloat( b3Dot( rel_ca, uB[0] ), -obj->half.x, obj->half.x );
+	float by = b3ClampFloat( b3Dot( rel_ca, uB[1] ), -obj->half.y, obj->half.y );
+	float bz = b3ClampFloat( b3Dot( rel_ca, uB[2] ), -obj->half.z, obj->half.z );
+	b3Vec3 closest_on_b =
+		b3Add( obj->pos, b3Add( b3MulSV( bx, uB[0] ), b3Add( b3MulSV( by, uB[1] ), b3MulSV( bz, uB[2] ) ) ) );
+
+	b3Vec3 local_hit = b3Body_GetLocalPoint( chassis, closest_on_b );
+	local_hit.x = b3ClampFloat( local_hit.x, -0.95f, 0.95f );
+	local_hit.y = b3ClampFloat( local_hit.y, local_com.y - 0.15f, local_com.y + 0.15f );
+	local_hit.z = b3ClampFloat( local_hit.z, -2.20f, 2.20f );
+	b3Vec3 world_hit = b3Body_GetWorldPoint( chassis, local_hit );
+
+	b3Vec3 v_pt = b3Body_GetWorldPointVelocity( chassis, world_hit );
+	float approach_v = -b3Dot( v_pt, sep_normal ); // positive compressing into rubber
+	float pen_c = b3ClampFloat( pen, 0.0f, 0.45f );
+
+	// Progressive nonlinear rubber spring + one-sided viscous damper
+	// F_cushion = (k_tire * pen * (1 + 2.5*pen) + c_tire * max(0, approach_v)) * sep_normal
+	const float k_tire = 145000.0f;
+	const float c_tire = 9500.0f;
+	float f_spring = k_tire * pen_c * ( 1.0f + 2.5f * pen_c );
+	float f_damp = ( approach_v > 0.0f ) ? ( c_tire * approach_v ) : 0.0f;
+	float f_norm = b3ClampFloat( f_spring + f_damp, 0.0f, 340000.0f );
+	b3Vec3 f_vec = b3MulSV( f_norm, sep_normal );
+
+	// Sliding rubber wall friction along barrier face (capped for tick stability).
+	b3Vec3 v_tan = b3MulAdd( v_pt, -b3Dot( v_pt, sep_normal ), sep_normal );
+	float v_tan_len = b3Length( v_tan );
+	if ( v_tan_len > 0.05f && f_norm > 0.0f )
+	{
+		float ramp = b3MinFloat( 1.0f, v_tan_len / 0.5f );
+		float f_fric = 0.85f * f_norm * ramp;
+		float f_fric_cap = ( 0.25f * m_car * v_tan_len ) / SIM_DT;
+		if ( f_fric > f_fric_cap )
+		{
+			f_fric = f_fric_cap;
+		}
+		f_vec = b3MulAdd( f_vec, -f_fric / v_tan_len, v_tan );
+	}
+
+	if ( f_norm > 0.0f )
+	{
+		b3Body_ApplyForce( chassis, f_vec, world_hit, true );
+	}
+
+	// Emit a TIRE_STACK impact event (SIM_IMPACT_DEFORMED) on initial compression.
+	if ( !obj->cushion_active && approach_v >= 2.2f && sim->impact_count < SIM_MAX_IMPACTS )
+	{
+		SimImpactEvent* dst = &sim->impacts[sim->impact_count++];
+		dst->world_pos[0] = world_hit.x;
+		dst->world_pos[1] = world_hit.y;
+		dst->world_pos[2] = world_hit.z;
+		dst->local_pos[0] = local_hit.x;
+		dst->local_pos[1] = local_hit.y;
+		dst->local_pos[2] = local_hit.z;
+		dst->world_normal[0] = sep_normal.x;
+		dst->world_normal[1] = sep_normal.y;
+		dst->world_normal[2] = sep_normal.z;
+		dst->approach_speed = approach_v;
+		dst->impulse = f_norm * SIM_DT;
+		dst->collider_id = obj->id;
+		dst->collider_kind = obj->kind;
+		dst->material = obj->material;
+		dst->flags = SIM_IMPACT_DEFORMED;
+	}
+	obj->cushion_active = 1;
+}
+
+static void sStepTireCushions( Sim* sim )
+{
+	if ( sim->track_tire_count == 0u && sim->world_tire_count == 0u )
+	{
+		return;
+	}
+
+	b3BodyId chassis = sim->vehicle.chassis;
+	b3WorldTransform xf = b3Body_GetTransform( chassis );
+	b3Vec3 cA = xf.p;
+	b3Vec3 uA[3];
+	uA[0] = b3RotateVector( xf.q, ( b3Vec3 ){ 1.0f, 0.0f, 0.0f } );
+	uA[1] = b3RotateVector( xf.q, ( b3Vec3 ){ 0.0f, 1.0f, 0.0f } );
+	uA[2] = b3RotateVector( xf.q, ( b3Vec3 ){ 0.0f, 0.0f, 1.0f } );
+	const float eA[3] = { 0.95f, 0.55f, 2.20f };
+	b3Vec3 local_com = b3Body_GetLocalCenter( chassis );
+	float m_car = b3Body_GetMass( chassis );
+
+	for ( uint32_t ti = 0; ti < sim->track_tire_count; ++ti )
+	{
+		SimColliderRuntime* obj = &sim->track_props[sim->track_tire_indices[ti]];
+		sStepTireCushionObj( sim, obj, chassis, cA, uA, eA, local_com, m_car );
+	}
+	for ( uint32_t wi = 0; wi < sim->world_tire_count; ++wi )
+	{
+		SimColliderRuntime* obj = &sim->world_colliders[sim->world_tire_indices[wi]];
+		sStepTireCushionObj( sim, obj, chassis, cA, uA, eA, local_com, m_car );
+	}
+}
+
+static void sStepFrangibles( Sim* sim )
+{
+	if ( sim->frangible_count == 0u )
+	{
+		return;
+	}
+
+	b3BodyId chassis = sim->vehicle.chassis;
+	b3WorldTransform xf = b3Body_GetTransform( chassis );
+	b3Vec3 cA = xf.p;
+	b3Vec3 uA[3];
+	uA[0] = b3RotateVector( xf.q, ( b3Vec3 ){ 1.0f, 0.0f, 0.0f } );
+	uA[1] = b3RotateVector( xf.q, ( b3Vec3 ){ 0.0f, 1.0f, 0.0f } );
+	uA[2] = b3RotateVector( xf.q, ( b3Vec3 ){ 0.0f, 0.0f, 1.0f } );
+	const float eA[3] = { 0.95f, 0.50f, 2.35f };
+	const float r_car = 2.60f;
+	b3Vec3 local_com = b3Body_GetLocalCenter( chassis );
+	float m_car = b3Body_GetMass( chassis );
+
+	for ( uint32_t fi = 0; fi < sim->frangible_count; ++fi )
+	{
+		SimColliderRuntime* obj = &sim->world_colliders[sim->frangible_indices[fi]];
+		if ( obj->broken )
+		{
+			continue;
+		}
+
+		// Fast XZ broad-phase (4 flops) skips >99.9% of world frangibles.
+		float dx = obj->pos.x - cA.x;
+		float dz = obj->pos.z - cA.z;
+		float r_sum = r_car + obj->radius_xz;
+		if ( dx * dx + dz * dz >= r_sum * r_sum )
+		{
+			continue;
+		}
+		float dy = obj->pos.y - cA.y;
+		if ( b3AbsFloat( dy ) >= 0.85f + obj->half.y )
+		{
+			continue;
+		}
+
+		b3Vec3 uB[3] = {
+			{ obj->cos_yaw, 0.0f, -obj->sin_yaw },
+			{ 0.0f, 1.0f, 0.0f },
+			{ obj->sin_yaw, 0.0f, obj->cos_yaw },
+		};
+		const float eB[3] = { obj->half.x, obj->half.y, obj->half.z };
+		if ( !sObbOverlap( cA, uA, eA, obj->pos, uB, eB ) )
+		{
+			continue;
+		}
+
+		// Compute chassis-clamped hit point BEFORE applying any impulse so tall
+		// 1.54 m brake boards never inject spurious upward pitch torque!
+		b3Vec3 local = b3Body_GetLocalPoint( chassis, obj->pos );
+		local.x = b3ClampFloat( local.x, -0.95f, 0.95f );
+		local.y = b3ClampFloat( local.y, local_com.y - 0.10f, local_com.y + 0.10f );
+		local.z = b3ClampFloat( local.z, -2.20f, 2.20f );
+		b3Vec3 world_hit = b3Body_GetWorldPoint( chassis, local );
+
+		b3Vec3 v_rel = b3Body_GetWorldPointVelocity( chassis, world_hit );
+		float sp = b3Length( v_rel );
+
+		// Creeping contact (< 0.45 m/s): apply soft horizontal pushback spring
+		// instead of silently ghosting through or prematurely snapping.
+		if ( sp < 0.45f )
+		{
+			b3Vec3 sep = { cA.x - obj->pos.x, 0.0f, cA.z - obj->pos.z };
+			float sep_len = sqrtf( sep.x * sep.x + sep.z * sep.z );
+			if ( sep_len > 1.0e-4f )
+			{
+				sep.x /= sep_len;
+				sep.z /= sep_len;
+			}
+			else
+			{
+				sep.x = -uA[2].x;
+				sep.z = -uA[2].z;
+				float fl = sqrtf( sep.x * sep.x + sep.z * sep.z );
+				if ( fl > 1.0e-4f )
+				{
+					sep.x /= fl;
+					sep.z /= fl;
+				}
+				else
+				{
+					sep = ( b3Vec3 ){ 0.0f, 0.0f, -1.0f };
+				}
+			}
+			float f_push = ( obj->kind == SIM_COLLIDER_FOAM_BOARD ) ? 1200.0f : 1800.0f;
+			b3Vec3 J_push = b3MulSV( f_push * SIM_DT, sep );
+			b3Body_ApplyLinearImpulse( chassis, J_push, world_hit, true );
+			continue;
+		}
+
+		// Low-speed nudge (0.45 m/s <= sp < break_speed) folds/knocks the board
+		// or flex bollard down cleanly with gentle drag instead of ghosting.
+		int soft_nudge = ( obj->break_speed > 0.0f && sp < obj->break_speed );
+		float m_obj = obj->mass > 0.1f ? obj->mass : ( obj->kind == SIM_COLLIDER_FOAM_BOARD ? 4.0f : 6.0f );
+		float coef = soft_nudge ? ( obj->kind == SIM_COLLIDER_FOAM_BOARD ? 0.40f : 0.55f )
+								: ( obj->kind == SIM_COLLIDER_FOAM_BOARD ? 0.65f : 0.85f );
+		float j_mag = ( m_car * m_obj / ( m_car + m_obj ) ) * sp * coef;
+		b3Vec3 v_dir = b3MulSV( 1.0f / sp, v_rel );
+		if ( j_mag > 0.0f )
+		{
+			b3Vec3 J = b3MulSV( -j_mag, v_dir );
+			b3Body_ApplyLinearImpulse( chassis, J, world_hit, true );
+		}
+
+		obj->broken = 1;
+
+		uint32_t dmg_flags = 0u;
+		vehicle_apply_impact_ex( &sim->vehicle, sp, local, obj->kind, obj->material, &dmg_flags );
+
+		if ( sim->impact_count < SIM_MAX_IMPACTS )
+		{
+			b3Vec3 inward = b3Neg( v_dir );
+			SimImpactEvent* dst = &sim->impacts[sim->impact_count++];
+			dst->world_pos[0] = world_hit.x;
+			dst->world_pos[1] = world_hit.y;
+			dst->world_pos[2] = world_hit.z;
+			dst->local_pos[0] = local.x;
+			dst->local_pos[1] = local.y;
+			dst->local_pos[2] = local.z;
+			dst->world_normal[0] = inward.x;
+			dst->world_normal[1] = inward.y;
+			dst->world_normal[2] = inward.z;
+			dst->approach_speed = sp;
+			dst->impulse = j_mag;
+			dst->collider_id = obj->id;
+			dst->collider_kind = obj->kind;
+			dst->material = obj->material;
+			dst->flags = SIM_IMPACT_BROKEN | dmg_flags;
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
 
@@ -682,6 +1317,30 @@ void sim_reset( void )
 	{
 		return;
 	}
+
+	// Clear tire-stack cushion overlap state on all TRK1 v2 props.
+	for ( uint32_t i = 0; i < sim->track_prop_count; ++i )
+	{
+		sim->track_props[i].cushion_active = 0;
+	}
+
+	// Restore any broken registered world colliders (re-enabling disabled
+	// Box3D breakable bodies cleanly in deterministic registration order) and
+	// clear tire-stack cushion overlap state.
+	for ( uint32_t i = 0; i < sim->world_collider_count; ++i )
+	{
+		SimColliderRuntime* c = &sim->world_colliders[i];
+		c->cushion_active = 0;
+		if ( c->broken )
+		{
+			c->broken = 0;
+			if ( c->is_breakable && b3Body_IsValid( c->body ) )
+			{
+				b3Body_Enable( c->body );
+			}
+		}
+	}
+	sim->impact_count = 0u;
 
 	const Track* t = &sim->track;
 	const CenterlineSample* spawn = &t->samples[t->spawn_index];
@@ -706,6 +1365,8 @@ uint32_t sim_step( int32_t steer, uint32_t throttle, uint32_t brake, uint32_t fl
 		return SIM_STATUS_ERROR;
 	}
 
+	sim->impact_count = 0u;
+
 	// Quantized inputs → floats (CONTRACTS §2). The integers are canonical.
 	int32_t s = steer;
 	if ( s < -32767 )
@@ -723,14 +1384,22 @@ uint32_t sim_step( int32_t steer, uint32_t throttle, uint32_t brake, uint32_t fl
 	float throttle_f = (float)th / 65535.0f;
 	float brake_f = (float)br / 65535.0f;
 
+	b3Vec3 pre_vel = b3Body_GetLinearVelocity( sim->vehicle.chassis );
+	b3Vec3 pre_ang = b3Body_GetAngularVelocity( sim->vehicle.chassis );
+
 	vehicle_update( sim->world, &sim->vehicle, &sim->track.road, steer_f, throttle_f, brake_f, flags );
+	// Compliant viscoelastic tire-stack rubber cushion forces (0 flops when no
+	// tire stacks are overlapping the chassis).
+	sStepTireCushions( sim );
 	b3World_Step( sim->world, SIM_DT, 4 );
 
 	// Fold this step's chassis contact hit events into the deterministic crash
-	// damage (docs/SOFTBODY.md Phase 2). vehicle_update this tick used the
-	// PRIOR damage; the accumulation here feeds the NEXT tick (correct causality
-	// and fully deterministic — Box3D is single-threaded here).
-	vehicle_accumulate_damage( sim->world, &sim->vehicle );
+	// damage and impact event buffer (docs/SOFTBODY.md Phase 2 + ABI 1.6).
+	SimImpactSink sink = { sim->impacts, &sim->impact_count, SIM_MAX_IMPACTS };
+	vehicle_accumulate_damage_ex( sim->world, &sim->vehicle, pre_vel, pre_ang, &sink );
+
+	// Lightweight frangible world colliders (foam boards, flex bollards).
+	sStepFrangibles( sim );
 
 	sim->state.tick += 1;
 
@@ -876,6 +1545,219 @@ int32_t sim_gear( void )
 		return 1; // spawn gear
 	}
 	return (int32_t)g_sim.vehicle.gear;
+}
+
+// ---------------------------------------------------------------------------
+// ABI 1.6 (additive): World Collider Registry & Extended Damage Telemetry
+// ---------------------------------------------------------------------------
+
+int32_t sim_register_colliders( sim_ptr_t ptr, uint32_t count )
+{
+	Sim* sim = &g_sim;
+	if ( !sim->world_valid )
+	{
+		return SIM_ERR_BAD_GEOMETRY;
+	}
+	if ( count > SIM_MAX_WORLD_COLLIDERS )
+	{
+		return SIM_ERR_BAD_COUNTS;
+	}
+	if ( count > 0u && ptr == 0u )
+	{
+		return SIM_ERR_BAD_GEOMETRY;
+	}
+
+	sClearWorldColliders( sim );
+
+	const unsigned char* base = (const unsigned char*)(uintptr_t)ptr;
+	uint32_t reg = 0u;
+
+	for ( uint32_t i = 0; i < count; ++i )
+	{
+		SimWorldCollider rec;
+		memcpy( &rec, base + (size_t)i * sizeof( SimWorldCollider ), sizeof( SimWorldCollider ) );
+
+		// Sanity-check finite bounds (range comparisons reject NaN as well).
+		int ok = rec.half[0] > 0.02f && rec.half[0] <= 120.0f && rec.half[1] > 0.02f && rec.half[1] <= 120.0f &&
+				 rec.half[2] > 0.02f && rec.half[2] <= 120.0f && rec.pos[0] >= -1.0e6f && rec.pos[0] <= 1.0e6f &&
+				 rec.pos[1] >= -1.0e6f && rec.pos[1] <= 1.0e6f && rec.pos[2] >= -1.0e6f && rec.pos[2] <= 1.0e6f &&
+				 rec.yaw >= -1.0e4f && rec.yaw <= 1.0e4f && rec.mass >= 0.0f && rec.mass <= 1.0e7f &&
+				 rec.break_speed >= 0.0f && rec.break_speed <= 1.0e4f && rec.deform_max >= 0.0f &&
+				 rec.deform_max <= 10.0f;
+		if ( !ok )
+		{
+			continue;
+		}
+
+		SimColliderRuntime* e = &sim->world_colliders[reg];
+		memset( e, 0, sizeof( *e ) );
+		e->id = rec.id;
+		e->kind = rec.kind;
+		e->material = rec.material;
+		e->pos = ( b3Vec3 ){ rec.pos[0], rec.pos[1], rec.pos[2] };
+		e->yaw = rec.yaw;
+		{
+			b3CosSin csy = b3ComputeCosSin( rec.yaw );
+			e->cos_yaw = csy.cosine;
+			e->sin_yaw = csy.sine;
+		}
+		e->half = ( b3Vec3 ){ rec.half[0], rec.half[1], rec.half[2] };
+		e->radius_xz = sqrtf( rec.half[0] * rec.half[0] + rec.half[2] * rec.half[2] );
+		e->mass = rec.mass;
+		e->break_speed = rec.break_speed;
+		e->deform_max = rec.deform_max;
+		e->broken = 0;
+
+		uint8_t is_frangible =
+			( rec.kind == SIM_COLLIDER_FOAM_BOARD || rec.kind == SIM_COLLIDER_FLEX_BOLLARD ) ? 1u : 0u;
+		uint8_t is_breakable =
+			( rec.kind == SIM_COLLIDER_BREAKABLE_POST || rec.kind == SIM_COLLIDER_FLOODLIGHT_MAST ) ? 1u : 0u;
+		e->is_frangible = is_frangible;
+		e->is_breakable = is_breakable;
+
+		if ( is_breakable )
+		{
+			if ( e->break_speed <= 0.0f )
+			{
+				e->break_speed = ( rec.kind == SIM_COLLIDER_BREAKABLE_POST ) ? 9.0f : 26.0f;
+			}
+			if ( e->mass <= 0.0f )
+			{
+				e->mass = ( rec.kind == SIM_COLLIDER_BREAKABLE_POST ) ? 65.0f : 420.0f;
+			}
+		}
+
+		if ( is_frangible )
+		{
+			e->body = b3_nullBodyId;
+			e->shape = b3_nullShapeId;
+			sim->frangible_indices[sim->frangible_count++] = (uint16_t)reg;
+		}
+		else
+		{
+			b3BodyDef bdef = b3DefaultBodyDef();
+			bdef.type = b3_staticBody;
+			bdef.position = e->pos;
+			{
+				b3CosSin cs = b3ComputeCosSin( 0.5f * e->yaw );
+				bdef.rotation = ( b3Quat ){ { 0.0f, cs.sine, 0.0f }, cs.cosine };
+			}
+			bdef.name = "world_collider";
+			e->body = b3CreateBody( sim->world, &bdef );
+
+			b3ShapeDef sdef = b3DefaultShapeDef();
+			float fric, rest;
+			sColliderMaterialProps( e->kind, e->material, &fric, &rest );
+			sdef.baseMaterial.friction = fric;
+			sdef.baseMaterial.restitution = rest;
+			sdef.filter.categoryBits = SIM_CAT_TERRAIN;
+			sdef.filter.maskBits = ~0ull;
+			sdef.userData = (void*)e;
+
+			float hx_core = e->half.x;
+			float hz_core = e->half.z;
+			if ( e->kind == SIM_COLLIDER_TIRE_STACK )
+			{
+				hx_core = ( e->half.x > 0.25f ) ? b3MaxFloat( 0.25f, e->half.x - 0.32f ) : e->half.x;
+				hz_core = ( e->half.z > 0.25f ) ? b3MaxFloat( 0.25f, e->half.z - 0.32f ) : e->half.z;
+				sim->world_tire_indices[sim->world_tire_count++] = (uint16_t)reg;
+			}
+
+			b3BoxHull box = b3MakeBoxHull( hx_core, e->half.y, hz_core );
+			e->shape = b3CreateHullShape( e->body, &sdef, &box.base );
+		}
+
+		sColHashInsert( sim, e->id, (uint16_t)( reg + 1u ) );
+		reg++;
+	}
+
+	sim->world_collider_count = reg;
+	return (int32_t)reg;
+}
+
+uint32_t sim_impact_count( void )
+{
+	return g_sim.world_valid ? g_sim.impact_count : 0u;
+}
+
+sim_ptr_t sim_impact_ptr( void )
+{
+	return (sim_ptr_t)&g_sim.impacts[0];
+}
+
+float sim_zone_damage( uint32_t zone )
+{
+	if ( !g_sim.world_valid || zone >= SIM_ZONE_COUNT )
+	{
+		return 0.0f;
+	}
+	return g_sim.vehicle.zone_damage[zone];
+}
+
+uint32_t sim_part_flags( void )
+{
+	return g_sim.world_valid ? g_sim.vehicle.part_flags : 0u;
+}
+
+float sim_wheel_damage( uint32_t wheel )
+{
+	if ( !g_sim.world_valid || wheel >= SIM_WHEEL_COUNT )
+	{
+		return 0.0f;
+	}
+	return g_sim.vehicle.wheel_damage[wheel];
+}
+
+float sim_wheel_toe( uint32_t wheel )
+{
+	if ( !g_sim.world_valid || wheel >= SIM_WHEEL_COUNT )
+	{
+		return 0.0f;
+	}
+	return g_sim.vehicle.wheel_toe_bend[wheel];
+}
+
+float sim_wheel_camber( uint32_t wheel )
+{
+	if ( !g_sim.world_valid || wheel >= SIM_WHEEL_COUNT )
+	{
+		return 0.0f;
+	}
+	return g_sim.vehicle.wheel_camber_bend[wheel];
+}
+
+float sim_engine_damage( void )
+{
+	return g_sim.world_valid ? g_sim.vehicle.engine_damage : 0.0f;
+}
+
+float sim_scrape_intensity( void )
+{
+	return g_sim.world_valid ? g_sim.vehicle.scrape_intensity : 0.0f;
+}
+
+uint32_t sim_collider_broken( uint32_t id )
+{
+	const Sim* sim = &g_sim;
+	if ( !sim->world_valid || sim->world_collider_count == 0u )
+	{
+		return 0u;
+	}
+	uint32_t slot = sColHashSlot( id );
+	for ( uint32_t probe = 0; probe < SIM_COL_HASH_SIZE; ++probe )
+	{
+		uint32_t idx = ( slot + probe ) & SIM_COL_HASH_MASK;
+		uint16_t v1 = sim->col_hash_vals[idx];
+		if ( v1 == 0u )
+		{
+			return 0u;
+		}
+		if ( sim->col_hash_keys[idx] == id )
+		{
+			return (uint32_t)sim->world_colliders[v1 - 1u].broken;
+		}
+	}
+	return 0u;
 }
 
 const SimStateV1* sim_state( void )

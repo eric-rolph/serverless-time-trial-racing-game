@@ -94,8 +94,52 @@ typedef struct Vehicle
 	float damage_steer;		 // 0..1, max_steer reduction
 	float damage_toe_front;	 // signed rad, front-axle toe offset
 	float damage_toe_rear;	 // signed rad, rear-axle toe offset
+	// BeamNG-class 10-zone structural & per-wheel mechanical damage (ABI 1.6).
+	// All zeroed on create/reset; strictly inert when undamaged (bit-exact
+	// clean laps).
+	float zone_damage[SIM_ZONE_COUNT];
+	uint32_t part_flags;
+	float wheel_damage[SIM_WHEEL_COUNT];      // 0=FR, 1=FL, 2=RR, 3=RL
+	float wheel_toe_bend[SIM_WHEEL_COUNT];    // signed rad, [-0.24, +0.24]
+	float wheel_camber_bend[SIM_WHEEL_COUNT]; // signed rad, [-0.26, +0.26]
+	float wheel_puncture[SIM_WHEEL_COUNT];    // 0..1
+	float engine_damage;                      // 0..1
+	float crank_phase;                        // rad, only advanced when engine_damage > 0.55f
+	float scrape_intensity;                   // 0..1 per-tick metal-on-asphalt drag
 	int valid;
 } Vehicle;
+
+// Runtime collider record attached to Box3D static collider shapes (userData)
+// and stored for lightweight frangible OBB tests.
+typedef struct SimColliderRuntime
+{
+	uint32_t id;
+	uint16_t kind;
+	uint16_t material;
+	b3Vec3 pos;
+	float yaw;
+	float cos_yaw;
+	float sin_yaw;
+	b3Vec3 half;
+	float radius_xz;
+	float mass;
+	float break_speed;
+	float deform_max;
+	uint8_t broken;
+	uint8_t is_frangible;
+	uint8_t is_breakable;
+	uint8_t cushion_active;
+	b3BodyId body;
+	b3ShapeId shape;
+} SimColliderRuntime;
+
+// Transient per-tick impact output sink passed from sim_step to vehicle_accumulate_damage_ex.
+typedef struct SimImpactSink
+{
+	SimImpactEvent* events;
+	uint32_t* count;
+	uint32_t capacity;
+} SimImpactSink;
 
 // Create the chassis body and initialize wheel runtime. pos/yaw = spawn pose.
 void vehicle_create( b3WorldId world, Vehicle* v, b3Vec3 pos, float yaw );
@@ -137,6 +181,13 @@ void vehicle_export( const Vehicle* v, SimStateV1* state );
 // Exposed for tests/test_damage.c; NOT a wasm export.
 void vehicle_apply_impact( Vehicle* v, float approachSpeed, b3Vec3 localPoint );
 
+// Extended material- & zone-aware impact router (ABI 1.6). Routes approachSpeed
+// and chassis-local point into 10 structural zones, per-wheel damage/toe/camber/
+// puncture, engine damage, and part_flags. Optionally returns SIM_IMPACT_* flags
+// triggered by this hit in *out_flags. NOT a wasm export.
+void vehicle_apply_impact_ex( Vehicle* v, float approachSpeed, b3Vec3 localPoint, uint16_t colliderKind,
+							  uint16_t material, uint32_t* out_flags );
+
 // Read this step's contact hit events from `world`, keep only those touching
 // the chassis shape, and fold each into the damage scalars via
 // vehicle_apply_impact. Called from sim_step AFTER b3World_Step, so damage
@@ -144,11 +195,18 @@ void vehicle_apply_impact( Vehicle* v, float approachSpeed, b3Vec3 localPoint );
 // Box3D is single-threaded here). NOT a wasm export.
 void vehicle_accumulate_damage( b3WorldId world, Vehicle* v );
 
+// Extended contact-hit accumulator: handles material/collider lookup via shape
+// userData, heavy breakable snapping + momentum preservation, plastic crumple
+// absorption, 10-zone mechanical damage, and SimImpactEvent emission.
+void vehicle_accumulate_damage_ex( b3WorldId world, Vehicle* v, b3Vec3 pre_vel, b3Vec3 pre_ang_vel,
+								   SimImpactSink* sink );
+
 // Damage-scaled effect readouts at their vehicle_update use sites, exposed for
 // tests/test_damage.c monotonicity checks (NOT wasm exports):
-//   aero front downforce coefficient after damage_overall,
+//   aero front/rear downforce coefficients after damage + part detachment,
 //   max steering lock (rad) after damage_steer.
 float vehicle_effect_aero_front( const Vehicle* v );
+float vehicle_effect_aero_rear( const Vehicle* v );
 float vehicle_effect_max_steer( const Vehicle* v );
 
 // Brush contact-patch evaluation (docs/TIRE-MODEL.md §1) — the per-tire force

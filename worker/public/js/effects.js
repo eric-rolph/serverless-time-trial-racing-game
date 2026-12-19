@@ -18,13 +18,27 @@ import * as THREE from "../vendor/three.module.js";
 
 const MAX_SKIDS = 1100;
 const MAX_SMOKE = 720;
-const MAX_SPARKS = 160;
+const MAX_SPARKS = 260;
 const MAX_RAIN = 640;
-const MAX_PEBBLES = 180;
+const MAX_PEBBLES = 220;
 const VORTEX_SEGS = 28;
 const VORTEX_NODES = VORTEX_SEGS + 1;
 
 const PEBBLE_COLORS = [0xd4c3a3, 0xb89f78, 0x8e795c, 0x5c5247, 0xcab998, 0x766855];
+const RUBBER_CRUMB_COLORS = [0x1c1f24, 0x262a30, 0x14171c];
+const CONCRETE_CHIP_COLORS = [0xb6b2a8, 0x9c9890, 0xcac6bc];
+const ROCK_CHIP_COLORS = [0xb85636, 0x9e4226, 0xcc6e48];
+const WOOD_SPLINTER_COLORS = [0x6e4b2c, 0x8a603a, 0x4e7438, 0x563920];
+const FOAM_FLECK_COLORS = [0xf6f8fc, 0xeef1f6, 0xe2e6ee, 0xd8dce4];
+const PLASTIC_FLECK_COLORS = [0xff6818, 0xf6f8fa, 0xff8228];
+
+const MAT_RUBBER = 0;
+const MAT_STEEL = 1;
+const MAT_CONCRETE = 2;
+const MAT_WOOD = 3;
+const MAT_ROCK = 4;
+const MAT_FOAM = 5;
+const MAT_PLASTIC = 6;
 
 const WHEEL_RADIUS = 0.33;
 const SKID_HALF_W = 0.155;
@@ -430,7 +444,7 @@ export class RaceEffects {
     scene.add(this._smokeMesh);
 
     // --------------------------------------------------------- 3. HDR Titanium spark pool
-    const sparkGeo = new THREE.BoxGeometry(0.026, 0.026, 0.34);
+    const sparkGeo = new THREE.BoxGeometry(0.0085, 0.0085, 0.24);
     this._sparkColArr = new Float32Array(MAX_SPARKS * 4);
     this._sparkColAttr = new THREE.InstancedBufferAttribute(this._sparkColArr, 4);
     this._sparkColAttr.setUsage(THREE.DynamicDrawUsage);
@@ -644,6 +658,17 @@ export class RaceEffects {
     this._vortexSideA = new THREE.Vector3();
     this._vortexSideB = new THREE.Vector3();
     this._pebbleEuler = new THREE.Euler();
+    this._impPos = new THREE.Vector3();
+    this._impNrm = new THREE.Vector3();
+    this._impTanA = new THREE.Vector3();
+    this._impTanB = new THREE.Vector3();
+    this._dmgPos = new THREE.Vector3();
+    this._dmgVel = new THREE.Vector3();
+    this._dmgFwd = new THREE.Vector3();
+    this._dmgUp = new THREE.Vector3();
+    this._dmgRight = new THREE.Vector3();
+    this._dmgQ = new THREE.Quaternion();
+    this._scrapePos = new THREE.Vector3();
     this._prewarmM4 = new THREE.Matrix4().makeScale(0.025, 0.025, 0.025);
     this._prewarmM4.setPosition(4, 1.2, 0);
 
@@ -651,6 +676,12 @@ export class RaceEffects {
     this._pebbleAcc = [0, 0, 0, 0];
     this._diffuserAcc = 0;
     this._vortexPuffAcc = 0;
+    this._radSteamAcc = 0;
+    this._radSteamAccL = 0;
+    this._radSteamAccR = 0;
+    this._engSmokeAcc = 0;
+    this._scrapeSparkAcc = 0;
+    this._radSideToggle = 0;
     this._brakeHeat = [0, 0, 0, 0];
     this._tireDirt = [0, 0, 0, 0];
     this._prevComp = [0, 0, 0, 0];
@@ -684,6 +715,12 @@ export class RaceEffects {
     this._diffuserAcc = 0;
     this._vortexSampleAcc = 0;
     this._vortexPuffAcc = 0;
+    this._radSteamAcc = 0;
+    this._radSteamAccL = 0;
+    this._radSteamAccR = 0;
+    this._engSmokeAcc = 0;
+    this._scrapeSparkAcc = 0;
+    this._radSideToggle = 0;
     this._kerbSparkCd = 0;
     this._prevGear = -1;
     this._prevThrottle = 0;
@@ -892,7 +929,7 @@ export class RaceEffects {
     p.r1 = r1; p.g1 = g1; p.b1 = b1;
   }
 
-  _spawnPebble(pos, vel, groundY) {
+  _spawnPebble(pos, vel, groundY, hexOverride = -1, scaleMul = 1.0) {
     const p = this._pebblePool[this._pebbleCursor];
     this._pebbleCursor = (this._pebbleCursor + 1) % MAX_PEBBLES;
     p.alive = true;
@@ -907,11 +944,11 @@ export class RaceEffects {
     p.wx = (Math.random() - 0.5) * 24;
     p.wy = (Math.random() - 0.5) * 24;
     p.wz = (Math.random() - 0.5) * 24;
-    const base = 0.65 + Math.random() * 0.95;
+    const base = (0.65 + Math.random() * 0.95) * scaleMul;
     p.sx = base * (0.85 + Math.random() * 0.45);
     p.sy = base * (0.65 + Math.random() * 0.40);
     p.sz = base * (0.85 + Math.random() * 0.45);
-    p.hex = PEBBLE_COLORS[(Math.random() * PEBBLE_COLORS.length) | 0];
+    p.hex = hexOverride >= 0 ? hexOverride : PEBBLE_COLORS[(Math.random() * PEBBLE_COLORS.length) | 0];
   }
 
   /** Burst fiery HDR titanium sparks at a world-space crash site. */
@@ -941,6 +978,371 @@ export class RaceEffects {
         hot ? 5.2 : 4.2, hot ? 3.5 : 1.9, hot ? 1.35 : 0.35,
         3.0, 0.55, 0.06,
       );
+    }
+  }
+
+  /**
+   * Material-tailored destruction & impact burst reusing prewarmed spark, puff,
+   * and 3D fragment pools (ZERO runtime shader compiles, ZERO allocations!).
+   * material: 0=RUBBER, 1=STEEL, 2=CONCRETE, 3=WOOD, 4=ROCK, 5=FOAM, 6=PLASTIC.
+   */
+  emitMaterialImpact(worldPos, worldNormal = null, severity = 1.0, material = MAT_STEEL) {
+    if (!worldPos) return;
+    const px = Array.isArray(worldPos) ? worldPos[0] : worldPos.x;
+    const py = Array.isArray(worldPos) ? worldPos[1] : worldPos.y;
+    const pz = Array.isArray(worldPos) ? worldPos[2] : worldPos.z;
+    if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)) return;
+    this._impPos.set(px, py, pz);
+
+    if (worldNormal) {
+      const nx = Array.isArray(worldNormal) ? worldNormal[0] : worldNormal.x;
+      const ny = Array.isArray(worldNormal) ? worldNormal[1] : worldNormal.y;
+      const nz = Array.isArray(worldNormal) ? worldNormal[2] : worldNormal.z;
+      if (Number.isFinite(nx) && Number.isFinite(ny) && Number.isFinite(nz)) {
+        this._impNrm.set(nx, ny, nz);
+      } else {
+        this._impNrm.set(0, 1, 0);
+      }
+    } else {
+      this._impNrm.set(0, 1, 0);
+    }
+    if (this._impNrm.lengthSq() < 1e-6) this._impNrm.set(0, 1, 0);
+    else this._impNrm.normalize();
+
+    if (Math.abs(this._impNrm.y) < 0.92) {
+      this._impTanA.set(-this._impNrm.z, 0, this._impNrm.x).normalize();
+    } else {
+      this._impTanA.set(1, 0, 0);
+    }
+    this._impTanB.crossVectors(this._impNrm, this._impTanA).normalize();
+
+    const sev = Math.max(0.15, Math.min(2.0, Number(severity) || 0.7));
+    const groundY = py - 0.28;
+
+    // 1. Directional HDR Spark Showers (dominant on steel/concrete/rock, rare on rubber)
+    let sparkCount = 0;
+    if (material === MAT_STEEL) sparkCount = Math.min(56, Math.max(16, Math.round(sev * 36)));
+    else if (material === MAT_CONCRETE || material === MAT_ROCK) sparkCount = Math.min(34, Math.max(10, Math.round(sev * 22)));
+    else if (material === MAT_RUBBER && sev > 0.85) sparkCount = Math.min(6, Math.round(sev * 3));
+
+    for (let k = 0; k < sparkCount; k++) {
+      const ang = Math.random() * Math.PI * 2;
+      const fan = 0.35 + Math.random() * 1.15;
+      const spd = 4.2 + Math.random() * (11.5 * sev + 4.8);
+      const ca = Math.cos(ang) * fan;
+      const sa = Math.sin(ang) * fan;
+      this._spawnPos.set(
+        px + (Math.random() - 0.5) * 0.36,
+        py + 0.08 + Math.random() * 0.32,
+        pz + (Math.random() - 0.5) * 0.36,
+      );
+      this._spawnVel.set(
+        (this._impNrm.x * 0.65 + this._impTanA.x * ca + this._impTanB.x * sa) * spd,
+        Math.max(1.2, (this._impNrm.y * 0.5 + 0.45 + Math.random() * 0.75) * spd * 0.58),
+        (this._impNrm.z * 0.65 + this._impTanA.z * ca + this._impTanB.z * sa) * spd,
+      );
+      const whiteHot = Math.random() > 0.30;
+      this._spawnSpark(
+        this._spawnPos,
+        this._spawnVel,
+        0.22 + Math.random() * 0.46,
+        groundY,
+        whiteHot ? 5.8 : 4.4, whiteHot ? 3.9 : 2.0, whiteHot ? 1.55 : 0.35,
+        3.1, 0.55, 0.05,
+      );
+    }
+
+    // 2. Material-tailored Dust, Rubber Scuff, Bark/Leaf, or Polystyrene Foam Cloud Puffs
+    let puffCount = 0;
+    let puffHexA = 0xbcb8ae, puffHexB = 0xa6a298;
+    let puffAlpha = 0.44, puffSize0 = 0.24, puffSize1 = 1.45, puffLife = 0.72, puffVyAcc = 0.25;
+
+    if (material === MAT_STEEL) {
+      puffCount = Math.min(6, Math.max(2, Math.round(sev * 4)));
+      puffHexA = 0x626a74; puffHexB = 0x4a525c;
+      puffAlpha = 0.30; puffSize0 = 0.20; puffSize1 = 1.10; puffLife = 0.58; puffVyAcc = 0.55;
+    } else if (material === MAT_CONCRETE) {
+      puffCount = Math.min(14, Math.max(5, Math.round(sev * 9)));
+      puffHexA = 0xc6c2b8; puffHexB = 0xa8a49c;
+      puffAlpha = 0.46; puffSize0 = 0.26; puffSize1 = 1.75; puffLife = 0.88; puffVyAcc = -0.35;
+    } else if (material === MAT_ROCK) {
+      puffCount = Math.min(14, Math.max(5, Math.round(sev * 9)));
+      puffHexA = 0xc87048; puffHexB = 0xa65232;
+      puffAlpha = 0.48; puffSize0 = 0.26; puffSize1 = 1.80; puffLife = 0.90; puffVyAcc = -0.45;
+    } else if (material === MAT_RUBBER) {
+      puffCount = Math.min(14, Math.max(6, Math.round(sev * 9)));
+      puffHexA = 0x22262c; puffHexB = 0x363a42;
+      puffAlpha = 0.48; puffSize0 = 0.26; puffSize1 = 1.45; puffLife = 0.74; puffVyAcc = 0.12;
+    } else if (material === MAT_WOOD) {
+      puffCount = Math.min(16, Math.max(8, Math.round(sev * 11)));
+      puffHexA = 0x7c5a3c; puffHexB = 0x4e7438; // brown bark dust + green pine-needle/leaf scatter
+      puffAlpha = 0.46; puffSize0 = 0.24; puffSize1 = 1.55; puffLife = 0.84; puffVyAcc = -0.65;
+    } else if (material === MAT_FOAM) {
+      puffCount = Math.min(16, Math.max(7, Math.round(sev * 10)));
+      puffHexA = 0xf4f6fa; puffHexB = 0xdce2ea;
+      puffAlpha = 0.50; puffSize0 = 0.22; puffSize1 = 1.35; puffLife = 0.76; puffVyAcc = -0.15;
+    } else if (material === MAT_PLASTIC) {
+      puffCount = Math.min(12, Math.max(5, Math.round(sev * 8)));
+      puffHexA = 0xff6818; puffHexB = 0xf4f6f8;
+      puffAlpha = 0.44; puffSize0 = 0.18; puffSize1 = 1.05; puffLife = 0.62; puffVyAcc = -0.25;
+    }
+
+    for (let k = 0; k < puffCount; k++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 1.6 + Math.random() * (4.4 * sev + 1.8);
+      const ca = Math.cos(ang), sa = Math.sin(ang);
+      this._spawnPos.set(
+        px + (Math.random() - 0.5) * 0.55,
+        py + 0.10 + Math.random() * 0.45,
+        pz + (Math.random() - 0.5) * 0.55,
+      );
+      this._spawnVel.set(
+        (this._impNrm.x * 0.55 + this._impTanA.x * ca * 0.85 + this._impTanB.x * sa * 0.85) * spd,
+        1.1 + Math.random() * (2.8 * sev + 0.8),
+        (this._impNrm.z * 0.55 + this._impTanA.z * ca * 0.85 + this._impTanB.z * sa * 0.85) * spd,
+      );
+      const hex = (k & 1) ? puffHexB : puffHexA;
+      this._spawnSmoke(
+        this._spawnPos,
+        this._spawnVel,
+        puffSize0 * (0.85 + Math.random() * 0.35),
+        puffSize1 * (0.80 + Math.random() * 0.42),
+        puffLife * (0.75 + Math.random() * 0.45),
+        hex,
+        puffAlpha * Math.min(1.15, 0.65 + sev * 0.35),
+        1.95,
+        puffVyAcc,
+        1.0,
+      );
+    }
+
+    // 3. Tumbling 3D Material Crumbs / Splinters / Stone Chips / Foam Flecks via prewarmed pebble pool
+    let chipPalette = null;
+    let chipCount = 0;
+    let chipScale = 1.15;
+    if (material === MAT_RUBBER) { chipPalette = RUBBER_CRUMB_COLORS; chipCount = Math.min(14, Math.max(5, Math.round(sev * 9))); chipScale = 1.35; }
+    else if (material === MAT_CONCRETE) { chipPalette = CONCRETE_CHIP_COLORS; chipCount = Math.min(16, Math.max(6, Math.round(sev * 10))); chipScale = 1.45; }
+    else if (material === MAT_ROCK) { chipPalette = ROCK_CHIP_COLORS; chipCount = Math.min(16, Math.max(6, Math.round(sev * 10))); chipScale = 1.55; }
+    else if (material === MAT_WOOD) { chipPalette = WOOD_SPLINTER_COLORS; chipCount = Math.min(20, Math.max(8, Math.round(sev * 13))); chipScale = 1.65; }
+    else if (material === MAT_FOAM) { chipPalette = FOAM_FLECK_COLORS; chipCount = Math.min(20, Math.max(8, Math.round(sev * 12))); chipScale = 0.78; }
+    else if (material === MAT_PLASTIC) { chipPalette = PLASTIC_FLECK_COLORS; chipCount = Math.min(12, Math.max(5, Math.round(sev * 8))); chipScale = 0.60; }
+
+    if (chipPalette && chipCount > 0) {
+      for (let k = 0; k < chipCount; k++) {
+        const ang = Math.random() * Math.PI * 2;
+        const spd = 2.8 + Math.random() * (6.8 * sev + 3.0);
+        const ca = Math.cos(ang), sa = Math.sin(ang);
+        this._spawnPos.set(
+          px + (Math.random() - 0.5) * 0.45,
+          py + 0.12 + Math.random() * 0.40,
+          pz + (Math.random() - 0.5) * 0.45,
+        );
+        this._spawnVel.set(
+          (this._impNrm.x * 0.55 + this._impTanA.x * ca + this._impTanB.x * sa) * spd,
+          2.2 + Math.random() * (4.6 * sev + 1.5),
+          (this._impNrm.z * 0.55 + this._impTanA.z * ca + this._impTanB.z * sa) * spd,
+        );
+        const hex = chipPalette[(Math.random() * chipPalette.length) | 0];
+        this._spawnPebble(this._spawnPos, this._spawnVel, groundY, hex, chipScale);
+      }
+    }
+  }
+
+  /** Zero-alloc pressurized white radiator steam emitter at left (+1) or right (-1) sidepod core. */
+  _emitRadiatorSteam(sideSign, dmg, carSpd) {
+    const t = Math.min(1, Math.max(0, (dmg - 0.30) / 0.70));
+    this._spawnPos.set(
+      sideSign * 0.48 + (Math.random() - 0.5) * 0.04,
+      0.24 + Math.random() * 0.05,
+      -0.10 + (Math.random() - 0.5) * 0.14,
+    ).applyQuaternion(this._dmgQ).add(this._dmgPos);
+
+    const slipBack = 1.2 + Math.min(8.5, carSpd * 0.14);
+    const jetOut = sideSign * (1.15 + t * 1.15) + (Math.random() - 0.5) * 0.55;
+    this._spawnVel.set(
+      this._dmgVel.x * 0.25 - this._dmgFwd.x * slipBack + this._dmgRight.x * jetOut,
+      1.65 + t * 1.55 + Math.random() * 0.70,
+      this._dmgVel.z * 0.25 - this._dmgFwd.z * slipBack + this._dmgRight.z * jetOut,
+    );
+    this._spawnSmoke(
+      this._spawnPos,
+      this._spawnVel,
+      0.20 + t * 0.09,
+      1.05 + t * 0.60,
+      0.56 + Math.random() * 0.36,
+      Math.random() > 0.40 ? 0xf4f8fc : 0xe4edf6,
+      0.42 + t * 0.34,
+      1.65,
+      1.95, // pressurized hot rising steam buoyancy
+      1.0,
+    );
+  }
+
+  /**
+   * Continuous crash-damage plumes: directional radiator coolant steam from exposed sidepod cores,
+   * dark blue-grey engine oil smoke from rear cover, and continuous metallic tarmac
+   * scrape sparks when dragging a damaged floor or missing wheel corner (zero allocs).
+   */
+  updateDamagePlumes(
+    dtSec,
+    carPos,
+    carQuat,
+    carLinVel,
+    { radiatorDmg = 0, radDmgL = 0, radDmgR = 0, engineDmg = 0, scrapeIntensity = 0, scrapeWorldPos = null } = {},
+  ) {
+    const dt = Math.min(Math.max(dtSec || 0, 0), 0.05);
+    if (dt <= 0 || !carPos) return;
+
+    const cpx = Array.isArray(carPos) ? carPos[0] : carPos.x;
+    const cpy = Array.isArray(carPos) ? carPos[1] : carPos.y;
+    const cpz = Array.isArray(carPos) ? carPos[2] : carPos.z;
+    if (!Number.isFinite(cpx) || !Number.isFinite(cpy) || !Number.isFinite(cpz)) return;
+    this._dmgPos.set(cpx, cpy, cpz);
+
+    if (carQuat) {
+      const qx = Array.isArray(carQuat) ? carQuat[0] : carQuat.x;
+      const qy = Array.isArray(carQuat) ? carQuat[1] : carQuat.y;
+      const qz = Array.isArray(carQuat) ? carQuat[2] : carQuat.z;
+      const qw = Array.isArray(carQuat) ? carQuat[3] : carQuat.w;
+      if (Number.isFinite(qx) && Number.isFinite(qy) && Number.isFinite(qz) && Number.isFinite(qw)) {
+        this._dmgQ.set(qx, qy, qz, qw).normalize();
+      } else {
+        this._dmgQ.identity();
+      }
+    } else {
+      this._dmgQ.identity();
+    }
+
+    if (carLinVel) {
+      const vx = Array.isArray(carLinVel) ? carLinVel[0] : carLinVel.x;
+      const vy = Array.isArray(carLinVel) ? carLinVel[1] : carLinVel.y;
+      const vz = Array.isArray(carLinVel) ? carLinVel[2] : carLinVel.z;
+      this._dmgVel.set(Number.isFinite(vx) ? vx : 0, Number.isFinite(vy) ? vy : 0, Number.isFinite(vz) ? vz : 0);
+    } else {
+      this._dmgVel.set(0, 0, 0);
+    }
+
+    this._dmgFwd.set(0, 0, 1).applyQuaternion(this._dmgQ).normalize();
+    this._dmgUp.set(0, 1, 0).applyQuaternion(this._dmgQ).normalize();
+    this._dmgRight.set(1, 0, 0).applyQuaternion(this._dmgQ).normalize();
+    const carSpd = this._dmgVel.length();
+
+    // 1. Directional Pressurized Radiator Coolant Steam (sidepod radiator core at ±0.48, +0.24, -0.10)
+    if (radDmgL > 0.30 || radDmgR > 0.30) {
+      if (radDmgL > 0.30) {
+        const tL = Math.min(1, (radDmgL - 0.30) / 0.70);
+        const intervalL = 0.042 - tL * 0.028; // 0.042s -> 0.014s
+        this._radSteamAccL += dt;
+        if (this._radSteamAccL >= intervalL) {
+          this._radSteamAccL = 0;
+          this._emitRadiatorSteam(1, radDmgL, carSpd);
+        }
+      }
+      if (radDmgR > 0.30) {
+        const tR = Math.min(1, (radDmgR - 0.30) / 0.70);
+        const intervalR = 0.042 - tR * 0.028; // 0.042s -> 0.014s
+        this._radSteamAccR += dt;
+        if (this._radSteamAccR >= intervalR) {
+          this._radSteamAccR = 0;
+          this._emitRadiatorSteam(-1, radDmgR, carSpd);
+        }
+      }
+    } else if (radiatorDmg > 0.30) {
+      const t = Math.min(1, (radiatorDmg - 0.30) / 0.70);
+      const interval = 0.042 - t * 0.028; // 0.042s -> 0.014s
+      this._radSteamAcc += dt;
+      if (this._radSteamAcc >= interval) {
+        this._radSteamAcc = 0;
+        this._radSideToggle ^= 1;
+        this._emitRadiatorSteam(this._radSideToggle ? 1 : -1, radiatorDmg, carSpd);
+      }
+    }
+
+    // 2. Engine Oil Smoke (rear engine cover / exhaust outlet at 0, +0.34, -1.92)
+    if (engineDmg > 0.45) {
+      const t = Math.min(1, (engineDmg - 0.45) / 0.55);
+      const interval = 0.072 - t * 0.052; // 0.072s -> 0.020s
+      this._engSmokeAcc += dt;
+      if (this._engSmokeAcc >= interval) {
+        this._engSmokeAcc = 0;
+        this._spawnPos.set(
+          (Math.random() - 0.5) * 0.28,
+          0.32 + Math.random() * 0.12,
+          -1.88 - Math.random() * 0.24,
+        ).applyQuaternion(this._dmgQ).add(this._dmgPos);
+
+        const slipBack = 2.0 + Math.min(10.0, carSpd * 0.18);
+        this._spawnVel.set(
+          this._dmgVel.x * 0.22 - this._dmgFwd.x * slipBack + (Math.random() - 0.5) * 1.1,
+          0.85 + t * 0.85 + Math.random() * 0.55,
+          this._dmgVel.z * 0.22 - this._dmgFwd.z * slipBack + (Math.random() - 0.5) * 1.1,
+        );
+        const oilHex = Math.random() > 0.5 ? 0x3e4856 : (Math.random() > 0.5 ? 0x4c5868 : 0x2c3440);
+        this._spawnSmoke(
+          this._spawnPos,
+          this._spawnVel,
+          0.22 + t * 0.10,
+          1.25 + t * 0.65,
+          0.68 + Math.random() * 0.40,
+          oilHex,
+          0.28 + t * 0.30,
+          1.55,
+          0.92,
+          1.0,
+        );
+      }
+    }
+
+    // 3. Continuous Metallic Tarmac Scrape Sparks (dragged floor / wing / sheared wheel hub)
+    if (scrapeIntensity > 0.05) {
+      const s = Math.min(1.5, scrapeIntensity);
+      const interval = Math.max(0.008, 0.036 - s * 0.022);
+      this._scrapeSparkAcc += dt;
+      if (this._scrapeSparkAcc >= interval) {
+        this._scrapeSparkAcc = 0;
+        if (scrapeWorldPos) {
+          const sx = Array.isArray(scrapeWorldPos) ? scrapeWorldPos[0] : scrapeWorldPos.x;
+          const sy = Array.isArray(scrapeWorldPos) ? scrapeWorldPos[1] : scrapeWorldPos.y;
+          const sz = Array.isArray(scrapeWorldPos) ? scrapeWorldPos[2] : scrapeWorldPos.z;
+          if (Number.isFinite(sx) && Number.isFinite(sy) && Number.isFinite(sz)) {
+            this._scrapePos.set(sx, sy, sz);
+          } else {
+            this._scrapePos.set(0, -0.14, 0.2).applyQuaternion(this._dmgQ).add(this._dmgPos);
+          }
+        } else {
+          this._scrapePos.set(0, -0.14, 0.2).applyQuaternion(this._dmgQ).add(this._dmgPos);
+        }
+
+        // Spray direction opposite car travel velocity (or car -forward)
+        const dirX = carSpd > 1.0 ? -this._dmgVel.x / carSpd : -this._dmgFwd.x;
+        const dirZ = carSpd > 1.0 ? -this._dmgVel.z / carSpd : -this._dmgFwd.z;
+        const burst = s > 0.65 ? 3 : (s > 0.25 ? 2 : 1);
+        const groundY = this._scrapePos.y - 0.02;
+
+        for (let k = 0; k < burst; k++) {
+          const backSpd = 5.5 + carSpd * 0.36 + Math.random() * (4.5 * s + 3.0);
+          const latFan = (Math.random() - 0.5) * (2.6 + s * 2.2);
+          this._spawnPos.set(
+            this._scrapePos.x + (Math.random() - 0.5) * 0.16,
+            this._scrapePos.y + 0.03 + Math.random() * 0.08,
+            this._scrapePos.z + (Math.random() - 0.5) * 0.16,
+          );
+          this._spawnVel.set(
+            dirX * backSpd + this._dmgRight.x * latFan,
+            1.2 + Math.random() * (2.8 * s + 1.2),
+            dirZ * backSpd + this._dmgRight.z * latFan,
+          );
+          const bright = Math.random() > 0.28;
+          this._spawnSpark(
+            this._spawnPos,
+            this._spawnVel,
+            0.16 + Math.random() * 0.28,
+            groundY,
+            bright ? 5.6 : 4.5, bright ? 3.5 : 2.1, bright ? 1.15 : 0.30,
+            3.0, 0.50, 0.05,
+          );
+        }
+      }
     }
   }
 
@@ -1800,8 +2202,14 @@ export class RaceEffects {
       } else {
         this._q.identity();
       }
-      const thick = 1.0 - u * 0.65;
-      const stretch = thick * (0.75 + Math.min(3.4, vLen * 0.11));
+      // Prevent spark streaks passing right across the camera lens from blowing up into giant bars
+      let camFade = 1.0;
+      if (camera) {
+        const dCam = p.pos.distanceTo(camera.position);
+        if (dCam < 2.6) camFade = Math.min(1, Math.max(0, (dCam - 0.85) / 1.75));
+      }
+      const thick = (1.0 - u * 0.65) * (0.35 + 0.65 * camFade);
+      const stretch = thick * (0.65 + Math.min(1.65, vLen * 0.065));
       this._m4.compose(p.pos, this._q, this._s.set(thick, thick, stretch));
       this._sparkMesh.setMatrixAt(sparkCount, this._m4);
 
@@ -1809,7 +2217,7 @@ export class RaceEffects {
       KCOL[o] = p.r0 + (p.r1 - p.r0) * u;
       KCOL[o + 1] = p.g0 + (p.g1 - p.g0) * u;
       KCOL[o + 2] = p.b0 + (p.b1 - p.b0) * u;
-      KCOL[o + 3] = (1 - u) * (1 - 0.35 * u);
+      KCOL[o + 3] = (1 - u) * (1 - 0.35 * u) * camFade;
     }
     this._sparkMesh.count = sparkCount;
     this._sparkMesh.visible = sparkCount > 0;
