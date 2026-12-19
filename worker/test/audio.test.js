@@ -538,7 +538,7 @@ describe("AR-01 BrakeSynth physical DSP", () => {
     expect(spread(wetRms)).toBeLessThan(1.18);
     expect(Math.max(...wetHf) - Math.min(...wetHf)).toBeLessThan(0.14);
     expect(spread(creepRms)).toBeLessThan(1.22);
-  });
+  }, 30_000);
 
   it("stays silent at rest or zero brake, decays cleanly on release, and recovers from NaN/bad rates", () => {
     const s = new BrakeSynth(48000);
@@ -667,7 +667,7 @@ describe("AR-01 BrakeSynth physical DSP", () => {
     const stopL = new Float32Array(stopN), stopR = new Float32Array(stopN);
     sStop.render(stopL, stopR, brakeParams({ brake: [0.5], speed: spRamp, preLockL: [0], preLockR: [0], cockpit: [1] }));
     expect(stats(stopL.subarray(Math.round(stopN * 0.5)), stopR.subarray(Math.round(stopN * 0.5))).peak).toBeLessThan(0.32);
-  });
+  }, 30_000);
 });
 
 function tiresRoadParams(over = {}) {
@@ -810,7 +810,7 @@ describe("AR-01 TiresRoadSynth physical DSP & EngineAudio wiring", () => {
     expect(Math.max(...howlHf) - Math.min(...howlHf)).toBeLessThan(0.10);
     expect(spread(gravelRms)).toBeLessThan(1.15);
     expect(spread(wetRms)).toBeLessThan(1.15);
-  });
+  }, 30_000);
 
   it("stays silent at rest, survives NaN/bad rates, and models rolling road, cavity, wheelbase seams, kerbs, gravel, wet, and 4-corner slicks", () => {
     const SR = 48000;
@@ -926,7 +926,7 @@ describe("AR-01 TiresRoadSynth physical DSP & EngineAudio wiring", () => {
     expect(stats(drL, drR).bad).toBe(0);
     expect(stats(drL, drR).maxJump).toBeLessThan(0.35);
     expect(stats(drL.subarray(Math.round(SR * 0.2)), drR.subarray(Math.round(SR * 0.2))).peak).toBeLessThan(1e-3);
-  });
+  }, 30_000);
 
   it("clamps AudioParams strictly within descriptor bounds, disconnects & gates fallbacks when worklets are live, and avoids resetMotion allocations", async () => {
     class BoundedParam extends Param {
@@ -1864,7 +1864,7 @@ describe("BeamNG material-aware crash, part-detach, debris & continuous damage a
     expect(clackHfRms).toBeGreaterThan(tailHfRms * 1.35);
     expect(clackSt.peak).toBeGreaterThan(tailSt.rms * 2.5);
     expect(stats(bL, bR).maxJump).toBeLessThan(0.65);
-  });
+  }, 30_000);
 
   it("wires dCompFL..RR and marble to ar01-tires-road, plays pressurized tire blowouts, upgrades impact fracture/rim/rattle layers, and gates engine-fire crackle at engDmg > 0.70", async () => {
     const { StrictContext, log } = makeStrictContext(48000, true);

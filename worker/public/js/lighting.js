@@ -1117,6 +1117,15 @@ export class Lighting {
         }),
       );
       this._envScene.add(envSphere);
+      this._pmremBgKeep = new THREE.Mesh(
+        new THREE.BoxGeometry(1, 1, 1),
+        new THREE.MeshBasicMaterial({
+          name: "PMREM.Background",
+          side: THREE.BackSide,
+          depthWrite: false,
+          depthTest: false,
+        }),
+      );
     } catch {
       this._pmrem = null;
     }
@@ -1141,6 +1150,11 @@ export class Lighting {
         else obj.material?.dispose?.();
       });
       this._envScene = null;
+    }
+    if (this._pmremBgKeep) {
+      this._pmremBgKeep.geometry?.dispose?.();
+      this._pmremBgKeep.material?.dispose?.();
+      this._pmremBgKeep = null;
     }
     this._pmrem?.dispose();
     this._pmrem = null;
@@ -1182,6 +1196,118 @@ export class Lighting {
       this._envCache.set(envId, rt);
     }
     this.scene.environment = rt.texture;
+  }
+
+  /**
+   * Pre-bake all discrete weather PMREM cubemaps, pin PMREMGenerator's internal
+   * PMREM.Background shader so its refcount never drops to 0 (preventing runtime
+   * linkProgram/deleteProgram churn & ANGLE D3D11 glGetProgramiv races), and
+   * precompile PROBE_LAYER materials under NoToneMapping so live PaintProbe faces
+   * never link a shader mid-drive or on weather toggle.
+   */
+  prewarmPresets(cam) {
+    if (!this.renderer || typeof this.renderer.compile !== "function") return;
+    const prevA = this._A, prevB = this._B, prevU = this._u;
+    const prevActiveEnvId = this._activeEnvId;
+    const prevEnv = this.scene.environment;
+    const prevTone = this.renderer.toneMapping;
+    const prevRT = this.renderer.getRenderTarget?.() ?? null;
+    const prevFace = this.renderer.getActiveCubeFace?.() ?? 0;
+    const prevMip = this.renderer.getActiveMipmapLevel?.() ?? 0;
+    const prevTop = this.domeUniforms.topColor.value.clone();
+    const prevHorizon = this.domeUniforms.horizonColor.value.clone();
+    const prevBottom = this.domeUniforms.bottomColor.value.clone();
+    const prevFog = this.domeUniforms.fogColor.value.clone();
+    const prevGlow = this.domeUniforms.glowColor.value.clone();
+    const prevCloudTint = this.domeUniforms.cloudTint.value.clone();
+    const prevCloudShadow = this.domeUniforms.cloudShadow.value.clone();
+    const prevGlowAmt = this.domeUniforms.glowAmount.value;
+    const prevDisc = this.domeUniforms.discVis.value;
+    const prevCloudCov = this.domeUniforms.cloudCover.value;
+    const prevCirrus = this.domeUniforms.cirrusCover.value;
+    const prevStars = this.domeUniforms.starVis.value;
+    const prevPole = this.domeUniforms.poleVis.value;
+    const prevSunDir = this.domeUniforms.sunDir.value.clone();
+
+    const probeCam = new THREE.PerspectiveCamera(90, 1, 0.1, 2200);
+    probeCam.layers.set(PROBE_LAYER);
+    if (cam) probeCam.position.copy(cam.position);
+
+    try {
+      // 1. Pin PMREM.Background program & pre-bake all 5 static weather presets.
+      if (this._pmrem && this._envScene) {
+        const pinBgKeeper = () => {
+          const sampleRT = this._envCache.values().next().value ?? null;
+          if (!this._pmremBgKeep || !sampleRT) return false;
+          this.renderer.setRenderTarget(sampleRT);
+          if ("toneMapping" in this.renderer) this.renderer.toneMapping = THREE.NoToneMapping;
+          this.renderer.compile(this._pmremBgKeep, probeCam);
+          return true;
+        };
+        let pinned = pinBgKeeper();
+        const U = this.domeUniforms;
+        for (let i = 0; i < ORDER.length; i++) {
+          const key = ORDER[i];
+          if (!key || !COND[key] || this._envCache.has(i)) continue;
+          const C = COND[key];
+          this._A = this._B = C;
+          this._u = 0;
+          const el = C.el * DEG, azr = C.az * DEG;
+          U.topColor.value.set(C.skyTop);
+          U.horizonColor.value.set(C.skyHorizon);
+          U.bottomColor.value.set(C.skyBottom);
+          U.fogColor.value.set(C.fog);
+          U.glowColor.value.set(C.glowC);
+          U.cloudTint.value.set(C.cloudTint);
+          U.cloudShadow.value.set(C.cloudShadow);
+          U.glowAmount.value = C.haze;
+          U.discVis.value = C.disc;
+          U.cloudCover.value = C.cloudCover;
+          U.cirrusCover.value = C.cirrusCover;
+          U.starVis.value = C.stars;
+          U.poleVis.value = C.pole;
+          U.sunDir.value.set(
+            Math.cos(azr) * Math.cos(el),
+            Math.sin(el),
+            Math.sin(azr) * Math.cos(el),
+          ).normalize();
+          this._syncEnvMap(i, false);
+          if (!pinned) pinned = pinBgKeeper();
+        }
+      }
+
+      // 2. Precompile PROBE_LAYER materials under PaintProbe's NoToneMapping + Linear RT state.
+      const probeRT = this._probe?.liveCube ?? this._probe?.cube ?? this._envCache.values().next().value ?? null;
+      if (probeRT) {
+        this.renderer.setRenderTarget(probeRT, 0, 0);
+        if ("toneMapping" in this.renderer) this.renderer.toneMapping = THREE.NoToneMapping;
+        this.renderer.compile(this.scene, probeCam);
+      }
+    } catch {
+      // Non-fatal: headless/mock renderers without full WebGL targets skip safely.
+    } finally {
+      this._A = prevA;
+      this._B = prevB;
+      this._u = prevU;
+      this._activeEnvId = prevActiveEnvId;
+      this.scene.environment = prevEnv;
+      this.domeUniforms.topColor.value.copy(prevTop);
+      this.domeUniforms.horizonColor.value.copy(prevHorizon);
+      this.domeUniforms.bottomColor.value.copy(prevBottom);
+      this.domeUniforms.fogColor.value.copy(prevFog);
+      this.domeUniforms.glowColor.value.copy(prevGlow);
+      this.domeUniforms.cloudTint.value.copy(prevCloudTint);
+      this.domeUniforms.cloudShadow.value.copy(prevCloudShadow);
+      this.domeUniforms.glowAmount.value = prevGlowAmt;
+      this.domeUniforms.discVis.value = prevDisc;
+      this.domeUniforms.cloudCover.value = prevCloudCov;
+      this.domeUniforms.cirrusCover.value = prevCirrus;
+      this.domeUniforms.starVis.value = prevStars;
+      this.domeUniforms.poleVis.value = prevPole;
+      this.domeUniforms.sunDir.value.copy(prevSunDir);
+      if ("toneMapping" in this.renderer) this.renderer.toneMapping = prevTone;
+      this.renderer.setRenderTarget?.(prevRT, prevFace, prevMip);
+    }
   }
 
   _buildSky() {
