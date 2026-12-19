@@ -2698,4 +2698,45 @@ export class EngineAudio {
     }
     this.wasDriving = !idle;
   }
+
+  /**
+   * Realistic Formula pit-stop service sound: front/rear jack lift clunk, 4-corner high-RPM
+   * stereo pneumatic wheel-gun bursts ("BZZZT-BZZZT" off & on), pressurized air release hiss,
+   * and final heavy chassis jack drop thump right before release!
+   */
+  playPitService(durationSec = 3.2) {
+    if (!this.audible || !this.ctx || !this.impactBus) return;
+    const ctx = this.ctx;
+    const t = ctx.currentTime;
+    const dur = clamp(finite(durationSec, 3.2), 1.8, 5.0);
+
+    // 1. Pneumatic front/rear quick-jack lift clank (t + 0.05s)
+    const jackBus = this._makeEventBus(0, this.impactBus, null, -1, 0, 0.65);
+    shapedNoise(ctx, this.pinkBuf, jackBus, 145, 1.8, t + 0.05, 0.42, 0.095, this._nextOffset(), 0.002);
+    shapedNoise(ctx, this.crackleBuf, jackBus, 1420, 3.4, t + 0.06, 0.24, 0.045, this._nextOffset(), 0.001);
+
+    // 2. Four staggered stereo pneumatic wheel-gun nut-off & nut-on bursts (L/R stereo panning!)
+    const bursts = [
+      { off: 0.26, pan: -0.78, hz: 1920, len: 0.24 },
+      { off: 0.34, pan:  0.76, hz: 2060, len: 0.25 },
+      { off: 1.48, pan: -0.74, hz: 2180, len: 0.28 },
+      { off: 1.62, pan:  0.78, hz: 2020, len: 0.27 },
+    ];
+    for (const b of bursts) {
+      const wBus = this._makeEventBus(b.pan, this.impactBus, null, -1, 0, 0.58);
+      // High-RPM pneumatic air turbine whine + harmonic impact rattle
+      shapedOsc(ctx, wBus, "sawtooth", b.hz, b.hz * 1.18, t + b.off, 0.14, b.len, 0.012);
+      shapedOsc(ctx, wBus, "triangle", b.hz * 0.5, b.hz * 0.56, t + b.off, 0.12, b.len, 0.012);
+      shapedNoise(ctx, this.crackleBuf, wBus, b.hz * 1.45, 2.2, t + b.off, 0.22, b.len, this._nextOffset(), 0.008);
+      // Crisp compressed-air exhaust puff right as gun trigger releases
+      shapedNoise(ctx, this.noiseBuf, wBus, 3800, 1.1, t + b.off + b.len * 0.85, 0.14, 0.09, this._nextOffset(), 0.004);
+    }
+
+    // 3. Final chassis drop off the front/rear jacks (just before "GO! GO! GO!")
+    const dropT = t + Math.max(1.4, dur - 0.22);
+    const dropBus = this._makeEventBus(0, this.impactBus, null, -1, 0, 0.72);
+    shapedOsc(ctx, dropBus, "triangle", 112, 46, dropT, 0.34, 0.13, 0.002);
+    shapedNoise(ctx, this.pinkBuf, dropBus, 92, 1.3, dropT, 0.52, 0.14, this._nextOffset(), 0.002);
+    shapedNoise(ctx, this.crackleBuf, dropBus, 860, 2.6, dropT + 0.01, 0.20, 0.055, this._nextOffset(), 0.001);
+  }
 }

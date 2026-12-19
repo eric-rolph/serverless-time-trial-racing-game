@@ -366,12 +366,13 @@ function createRivalTagSprite(code, colorHex) {
  * FIA grid staging, slipstream tow, adaptive pace, live classification & 3D fleet.
  */
 export class AIRaceManager {
-  constructor(track, { scene = null, heroAssets = null, sampleGroundHeight = null, onCarContact = null, onRadio = null, onLapProgress = null } = {}) {
+  constructor(track, { scene = null, heroAssets = null, sampleGroundHeight = null, pitLane = null, onCarContact = null, onRadio = null, onLapProgress = null } = {}) {
     this.track = track;
     this.geom = buildTrackKinematics(track);
     this.scene = scene;
     this.heroAssets = heroAssets;
     this.sampleGroundHeight = sampleGroundHeight;
+    this.pitLane = pitLane || null;
     this.onCarContact = onCarContact;
     this.onRadio = onRadio;
     this.onLapProgress = onLapProgress;
@@ -551,6 +552,13 @@ export class AIRaceManager {
         plan,
         racePos: slot + 1,
         gapSec: 0,
+        pitPhase: "track", // "track" | "entering" | "pitting" | "exiting"
+        pitTimer: 0,
+        pitProg: 0,
+        pitBoxAlong: (() => {
+          const rivalBoxes = (this.pitLane?.boxes || []).filter((b) => !b.isPlayer);
+          return rivalBoxes.length ? rivalBoxes[this.cars.length % rivalBoxes.length].along : 0;
+        })(),
       };
       this.cars.push(carState);
       this._syncCarVisual(carState, 0.016, false);
@@ -694,6 +702,85 @@ export class AIRaceManager {
 
       // Smooth yaw recovery after light bumps
       c.slipYaw *= Math.exp(-6.5 * dt);
+
+      // 1b. Realistic AI Rival Pit Stops (heavily damaged rivals box for repairs at 80 km/h in multi-lap races!)
+      if (this.pitLane && this.pitLane.waypoints?.length >= 4) {
+        if (c.pitPhase === "track" && c.damage > 0.45 && c.lap < this.totalLaps) {
+          const entryS = this.geom.cumS[this.pitLane.entryTrackIdx % this.geom.S];
+          const dsToEntry = signedDeltaS(c.s, entryS, this.geom.totalLen);
+          if (dsToEntry >= -8 && dsToEntry <= 14) {
+            c.pitPhase = "entering";
+            c.pitProg = 0;
+            c.pitTimer = 0;
+            this.onRadio?.(`${prof.name} entering pit lane for damage repairs.`, "pit-control");
+          }
+        }
+        if (c.pitPhase !== "track") {
+          const wps = this.pitLane.waypoints;
+          const totalSegs = wps.length - 1;
+          const pitLimit = this.pitLane.speedLimitMps; // 80 km/h
+          if (c.pitPhase === "pitting") {
+            c.v = Math.max(0, c.v - 18 * dt);
+            c.throttle = 0;
+            c.brake = 0.85;
+            c.pitTimer -= dt;
+            if (c.pitTimer <= 0) {
+              c.damage = 0;
+              c.pitPhase = "exiting";
+            }
+          } else {
+            const targetPitV = c.pitPhase === "entering" ? pitLimit * 0.94 : pitLimit * 0.98;
+            c.v = clamp(c.v + clamp((targetPitV - c.v) * 4.5, -14, 9) * dt, 4, pitLimit);
+            c.throttle = c.v < targetPitV ? 0.45 : 0.15;
+            c.brake = c.v > targetPitV + 1.0 ? 0.55 : 0;
+            // Advance smoothly along pitLane.waypoints by meters traveled
+            let segIdx = Math.min(totalSegs - 1, Math.floor(c.pitProg));
+            const a = wps[segIdx], b = wps[segIdx + 1];
+            const segDist = Math.max(0.5, Math.hypot(b[0] - a[0], b[2] - a[2]));
+            const dsPit = c.v * dt;
+            c.pitProg += dsPit / segDist;
+            c.totalDist += dsPit;
+            if (c.pitPhase === "entering") {
+              const curP = wps[Math.min(totalSegs, Math.floor(c.pitProg))];
+              const alongPit = (curP[0] - this.pitLane.base[0]) * this.pitLane.th0[0] + (curP[2] - this.pitLane.base[2]) * this.pitLane.th0[2];
+              if (alongPit >= c.pitBoxAlong - 1.2) {
+                c.pitPhase = "pitting";
+                c.pitTimer = 3.0;
+              }
+            }
+            if (c.pitProg >= totalSegs) {
+              // Blend cleanly back onto racing track at pitLane.exitTrackIdx!
+              const exitIdx = this.pitLane.exitTrackIdx % this.geom.S;
+              c.pitPhase = "track";
+              c.s = this.geom.cumS[exitIdx];
+              c.lat = this.pitLane.sideOut * (this.track.width[exitIdx] * 0.5 - 1.6);
+              c.passedHalf = false;
+              if (!c.finished && c.lap < this.totalLaps) c.lap++;
+            }
+          }
+          if (c.pitPhase !== "track") {
+            const segIdx = Math.min(totalSegs - 1, Math.floor(c.pitProg));
+            const fSeg = clamp(c.pitProg - segIdx, 0, 1);
+            const a = wps[segIdx], b = wps[segIdx + 1];
+            const wx = a[0] + (b[0] - a[0]) * fSeg;
+            const wz = a[2] + (b[2] - a[2]) * fSeg;
+            const gy = this.sampleGroundHeight ? this.sampleGroundHeight(wx, wz) : (a[1] + (b[1] - a[1]) * fSeg);
+            const tx = b[0] - a[0], tz = b[2] - a[2];
+            const tLen = Math.hypot(tx, tz) || 1;
+            c.pos[0] = wx;
+            c.pos[1] = Number.isFinite(gy) ? gy : a[1];
+            c.pos[2] = wz;
+            c.yaw = Math.atan2(tx / tLen, tz / tLen);
+            c.vel[0] = (tx / tLen) * c.v;
+            c.vel[1] = 0;
+            c.vel[2] = (tz / tLen) * c.v;
+            c.spinRad = (c.spinRad + (c.v / WHEEL_RADIUS) * dt) % (Math.PI * 2);
+            c.gear = Math.max(1, Math.min(2, Math.round(c.v / 14) + 1));
+            c.rpm = clamp(1800 + c.v * 210, 1200, 6200);
+            continue;
+          }
+        }
+      }
 
       // 2. Ideal racing line + organic human micro-variation (consistency)
       c.noisePhase += dt * (0.28 + (1 - prof.smoothness) * 0.35);

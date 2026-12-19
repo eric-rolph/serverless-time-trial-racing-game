@@ -1167,7 +1167,7 @@ export function buildWorldLayout(trackOrBytes, hash = null) {
           isGround: false,
         });
       }
-      for (const wsLat of [-2.4, 1.4, 4.0]) {
+      for (const wsLat of [1.8, 4.2]) {
         const wx = base[0] + th0[0] * (pitL * 0.5 + 3.2) + sh0[0] * sideOut * wsLat;
         const wz = base[2] + th0[2] * (pitL * 0.5 + 3.2) + sh0[2] * sideOut * wsLat;
         if (!clearOfTrack(wx, wz, 5.2)) continue;
@@ -1235,6 +1235,160 @@ export function buildWorldLayout(trackOrBytes, hash = null) {
         base, sideOut, th0, sh0, pitL, pitDepth, towerX, towerZ, towerH, totalH, canopyY, rightAlong, fwdOut,
       };
     }
+  }
+
+  // Compute driveable iRacing-style Pit Lane geometry (entry spline, speed-limit zone, Box #27, exit spline)
+  // and reserve throat clearances in buildingFootprints so no masts/trees/signs block pit entry or exit.
+  let pitLane = null;
+  if (pitPlacement) {
+    const { base, sideOut, th0, pitL, fwdOut } = pitPlacement;
+    const laneZ = -2.65; // Working fast-lane center (between engineer stands z=-4.46 and garage front z=0)
+    const boxZ = -2.15;  // Pit-box stop pocket alongside garages (generous 1.21 m wall clearance)
+    const limitInAlong = -pitL * 0.5 + 0.5;
+    const limitOutAlong = pitL * 0.5 - 0.5;
+    const mouthInAlong = -pitL * 0.5 - 3.2;
+    const mouthOutAlong = pitL * 0.5 + 3.2;
+
+    const toWorldPit = (along, zOff) => {
+      const wx = base[0] + th0[0] * along + fwdOut[0] * zOff;
+      const wz = base[2] + th0[2] * along + fwdOut[2] * zOff;
+      return [wx, sampleGroundHeight(wx, wz), wz];
+    };
+
+    const walkTrackIdx = (dir, targetMeters) => {
+      let acc = 0;
+      let idx = 0;
+      const maxSteps = Math.min(34, Math.floor(n * 0.14));
+      for (let s = 0; s < maxSteps; s++) {
+        const nextIdx = (idx + dir + n) % n;
+        const a = track.center[idx], b = track.center[nextIdx];
+        acc += Math.hypot(b[0] - a[0], b[2] - a[2]);
+        idx = nextIdx;
+        if (acc >= targetMeters) break;
+      }
+      return idx;
+    };
+
+    const throatTargetM = pitL * 0.5 + 34.0;
+    const entryTrackIdx = walkTrackIdx(-1, throatTargetM);
+    const exitTrackIdx = walkTrackIdx(1, throatTargetM);
+    const fEntry = frame(entryTrackIdx);
+    const fExit = frame(exitTrackIdx);
+
+    // Anchor entry/exit throats right onto the track asphalt outer edge on sideOut
+    const entryEdgeOff = Math.max(2.2, track.width[entryTrackIdx] * 0.5 - 0.35);
+    const exitEdgeOff = Math.max(2.2, track.width[exitTrackIdx] * 0.5 - 0.35);
+    const entryStart = [
+      fEntry.c[0] + fEntry.side[0] * sideOut * entryEdgeOff,
+      fEntry.c[1],
+      fEntry.c[2] + fEntry.side[2] * sideOut * entryEdgeOff,
+    ];
+    const exitEnd = [
+      fExit.c[0] + fExit.side[0] * sideOut * exitEdgeOff,
+      fExit.c[1],
+      fExit.c[2] + fExit.side[2] * sideOut * exitEdgeOff,
+    ];
+    const mouthIn = toWorldPit(mouthInAlong, laneZ);
+    const mouthOut = toWorldPit(mouthOutAlong, laneZ);
+
+    const hermitePt = (p0, t0, p1, t1, u) => {
+      const u2 = u * u, u3 = u2 * u;
+      const h00 = 2 * u3 - 3 * u2 + 1;
+      const h10 = u3 - 2 * u2 + u;
+      const h01 = -2 * u3 + 3 * u2;
+      const h11 = u3 - u2;
+      const x = h00 * p0[0] + h10 * t0[0] + h01 * p1[0] + h11 * t1[0];
+      const z = h00 * p0[2] + h10 * t0[2] + h01 * p1[2] + h11 * t1[2];
+      const gy = sampleGroundHeight(x, z);
+      const yLin = p0[1] * (1 - u) + p1[1] * u;
+      // Blend smoothly to exact track edge elevation near u=0 or u=1
+      const y = gy * 0.85 + yLin * 0.15;
+      return [x, y, z];
+    };
+
+    const entrySpan = Math.max(12, Math.hypot(mouthIn[0] - entryStart[0], mouthIn[2] - entryStart[2]));
+    const exitSpan = Math.max(12, Math.hypot(exitEnd[0] - mouthOut[0], exitEnd[2] - mouthOut[2]));
+    const fETLen = Math.hypot(fEntry.t[0], fEntry.t[2]) || 1;
+    const fXTLen = Math.hypot(fExit.t[0], fExit.t[2]) || 1;
+    const entryT0 = [(fEntry.t[0] / fETLen) * entrySpan * 0.72, 0, (fEntry.t[2] / fETLen) * entrySpan * 0.72];
+    const entryT1 = [th0[0] * entrySpan * 0.72, 0, th0[2] * entrySpan * 0.72];
+    const exitT0 = [th0[0] * exitSpan * 0.72, 0, th0[2] * exitSpan * 0.72];
+    const exitT1 = [(fExit.t[0] / fXTLen) * exitSpan * 0.72, 0, (fExit.t[2] / fXTLen) * exitSpan * 0.72];
+
+    const entryPts = [];
+    const ENTRY_STEPS = 12;
+    for (let k = 0; k <= ENTRY_STEPS; k++) {
+      const u = k / ENTRY_STEPS;
+      const pt = hermitePt(entryStart, entryT0, mouthIn, entryT1, u);
+      if (k === 0) pt[1] = entryStart[1];
+      entryPts.push(pt);
+    }
+
+    const straightPts = [];
+    const STRAIGHT_STEPS = 12;
+    for (let k = 1; k < STRAIGHT_STEPS; k++) {
+      const u = k / STRAIGHT_STEPS;
+      straightPts.push(toWorldPit(mouthInAlong + (mouthOutAlong - mouthInAlong) * u, laneZ));
+    }
+
+    const exitPts = [];
+    const EXIT_STEPS = 12;
+    for (let k = 0; k <= EXIT_STEPS; k++) {
+      const u = k / EXIT_STEPS;
+      const pt = hermitePt(mouthOut, exitT0, exitEnd, exitT1, u);
+      if (k === EXIT_STEPS) pt[1] = exitEnd[1];
+      exitPts.push(pt);
+    }
+
+    // Reserve pit entry & exit throat clearance circles so masts/trees/signs never obstruct pit access
+    for (const pt of [entryPts[3], entryPts[6], entryPts[9], entryPts[11], exitPts[1], exitPts[3], exitPts[6], exitPts[9]]) {
+      buildingFootprints.push({ x: pt[0], z: pt[2], r: 5.6 });
+    }
+
+    // Team pit boxes spaced cleanly along garages (center box is Player Box #27 APEX)
+    const boxCount = Math.max(4, Math.min(8, Math.floor((pitL - 6.0) / 7.2)));
+    const playerBoxIdx = Math.floor(boxCount * 0.5);
+    const pitBoxes = [];
+    const boxSpan = Math.max(8, pitL - 10.0);
+    for (let b = 0; b < boxCount; b++) {
+      const frac = boxCount > 1 ? b / (boxCount - 1) - 0.5 : 0;
+      const along = frac * boxSpan;
+      const isPlayer = b === playerBoxIdx;
+      pitBoxes.push({
+        index: b,
+        number: isPlayer ? 27 : [4, 7, 11, 14, 22, 33, 44, 55][b % 8],
+        isPlayer,
+        along,
+        zOff: boxZ,
+        pos: toWorldPit(along, boxZ),
+      });
+    }
+    const playerBox = pitBoxes[playerBoxIdx];
+
+    pitLane = {
+      base: [base[0], base[1], base[2]],
+      th0: [th0[0], 0, th0[2]],
+      fwdOut: [fwdOut[0], 0, fwdOut[2]],
+      sideOut,
+      pitL,
+      laneZ,
+      boxZ,
+      laneHalfWidth: 2.35,
+      limitInAlong,
+      limitOutAlong,
+      mouthInAlong,
+      mouthOutAlong,
+      entryTrackIdx,
+      exitTrackIdx,
+      speedLimitKmh: 80,
+      speedLimitMps: 80 / 3.6,
+      playerBox,
+      boxes: pitBoxes,
+      entryPts,
+      exitPts,
+      waypoints: [...entryPts, ...straightPts, ...exitPts],
+      yaw: Math.atan2(th0[0], th0[2]),
+    };
   }
 
   // ------------------------------------------- 3. Floodlight masts
@@ -1394,6 +1548,254 @@ export function buildWorldLayout(trackOrBytes, hash = null) {
       mass: 45.0,
       breakSpeed: 7.0,
     });
+  }
+
+  // ------------------------------------------- 4b. Race-day trackside venues (Fan Zone Plaza, RV Campgrounds, Jumbotrons, Medical Bay)
+  // Placed before forest placement using its own deterministic PRNG so trees/boulders never change seed or clip into venues.
+  const raceDaySites = {
+    fanZones: [],
+    rvCamps: [],
+    jumbotrons: [],
+    medicalBay: null,
+  };
+  {
+    const rdRand = groveRandom((baseSeed ^ 0x51a7c0de) >>> 0);
+    const tryFlatSite = (px, pz, trackClr, bldgClr, propClr, slopeMin = APRON_COS) => {
+      if (!clearOfTrack(px, pz, trackClr)) return null;
+      if (!clearOfBuildings(px, pz, bldgClr)) return null;
+      if (!clearOfProps(px, pz, propClr)) return null;
+      const hit = groundHit(px, pz);
+      if (props && (!hit || Math.abs(hit.face.normal.y) < slopeMin)) return null;
+      const py = hit ? hit.point.y : sampleGroundHeight(px, pz);
+      if (!Number.isFinite(py)) return null;
+      return [px, py, pz];
+    };
+
+    // (a) Fan Zone Concession & Merch Plazas (flanking & behind Main Grandstand + corner stand support)
+    const mainStand = standDefs.find((sd) => sd.isMain) || standDefs[0] || null;
+    if (mainStand) {
+      const { base, th, sh, out, L, tiers } = mainStand;
+      const { rightAlong: stRight, fwdOut: stOut } = buildingBasis(th, sh, out);
+      const depth = tiers * 1.06;
+      const plazaCandidates = [
+        { dl: L * 0.5 + 15.5, dd: 4.5, kind: "primary", faceTrack: true },
+        { dl: -(L * 0.5 + 15.5), dd: 4.5, kind: "primary", faceTrack: true },
+        { dl: 0, dd: depth + 12.0, kind: "paddock", faceTrack: false },
+      ];
+      for (const cand of plazaCandidates) {
+        if (raceDaySites.fanZones.length >= 2) break;
+        const px = base[0] + stRight[0] * cand.dl + stOut[0] * cand.dd;
+        const pz = base[2] + stRight[2] * cand.dl + stOut[2] * cand.dd;
+        const p = tryFlatSite(px, pz, 11.2, 2.0, 2.5);
+        if (!p) continue;
+        // Verify 4 plaza corners stay off track & on walkable slope
+        let ok = true;
+        for (const [cxOff, czOff] of [[-8.5, -4.0], [8.5, -4.0], [-8.5, 5.5], [8.5, 5.5]]) {
+          const qx = px + stRight[0] * cxOff + stOut[0] * czOff;
+          const qz = pz + stRight[2] * cxOff + stOut[2] * czOff;
+          if (!clearOfTrack(qx, qz, 9.8) || !clearOfBuildings(qx, qz, 1.0)) {
+            ok = false;
+            break;
+          }
+        }
+        if (!ok) continue;
+        const yaw = Math.atan2(stOut[0], stOut[2]);
+        raceDaySites.fanZones.push({
+          pos: p,
+          right: [stRight[0], 0, stRight[2]],
+          fwdOut: [stOut[0], 0, stOut[2]],
+          yaw,
+          kind: raceDaySites.fanZones.length === 0 ? "primary" : "secondary",
+          hasBroadcastTruck: raceDaySites.fanZones.length === 0,
+          seed: Math.floor(rdRand() * 1e9),
+        });
+        buildingFootprints.push({ x: px, z: pz, r: 13.0 });
+        // Compact static colliders for main concession pavilion & food truck / broadcast van
+        addWorldCollider({
+          kind: CK_CONCRETE,
+          material: CM_STEEL,
+          pos: localToWorldBasis(stRight, stOut, p, -5.2, 1.65, 2.6),
+          yaw,
+          half: [3.2, 1.65, 1.5],
+        });
+        addWorldCollider({
+          kind: CK_CONCRETE,
+          material: CM_STEEL,
+          pos: localToWorldBasis(stRight, stOut, p, 5.2, 1.65, 2.6),
+          yaw,
+          half: [3.2, 1.65, 1.5],
+        });
+      }
+    }
+    // Fallback Fan Zone scanner for any circuit whose main grandstand sits near tight curves
+    if (raceDaySites.fanZones.length === 0) {
+      for (let k = 0; k < 12; k++) {
+        const idx = Math.floor((n * (0.04 + k * 0.08)) % n);
+        const f = frame(idx);
+        const out = -insideSign(idx);
+        const dist = track.width[idx] * 0.5 + 19.5;
+        const px = f.c[0] + f.side[0] * out * dist;
+        const pz = f.c[2] + f.side[2] * out * dist;
+        const p = tryFlatSite(px, pz, 12.5, 4.0, 3.0);
+        if (!p) continue;
+        const { rightAlong: stRight, fwdOut: stOut } = buildingBasis(f.t, f.side, out);
+        const yaw = Math.atan2(stOut[0], stOut[2]);
+        raceDaySites.fanZones.push({
+          pos: p,
+          right: [stRight[0], 0, stRight[2]],
+          fwdOut: [stOut[0], 0, stOut[2]],
+          yaw,
+          kind: "primary",
+          hasBroadcastTruck: true,
+          seed: Math.floor(rdRand() * 1e9),
+        });
+        buildingFootprints.push({ x: px, z: pz, r: 13.0 });
+        addWorldCollider({
+          kind: CK_CONCRETE,
+          material: CM_STEEL,
+          pos: localToWorldBasis(stRight, stOut, p, 0, 1.65, 2.4),
+          yaw,
+          half: [4.2, 1.65, 1.6],
+        });
+        break;
+      }
+    }
+
+    // (b) RV & Hillside Camping Areas (3-4 spectator campgrounds with motorhomes, trailers, awnings, decks, flags & BBQ)
+    const campFracs = [0.16, 0.34, 0.54, 0.72, 0.86, 0.24, 0.64];
+    for (const frac of campFracs) {
+      if (raceDaySites.rvCamps.length >= 4) break;
+      const baseIdx = Math.floor(frac * n) % n;
+      let camp = null;
+      for (const sgn of [-insideSign(baseIdx), insideSign(baseIdx)]) {
+        for (const extra of [20.0, 26.0, 32.0]) {
+          const f = frame(baseIdx);
+          const dist = track.width[baseIdx] * 0.5 + extra;
+          const ox = f.c[0] + f.side[0] * sgn * dist;
+          const oz = f.c[2] + f.side[2] * sgn * dist;
+          const origin = tryFlatSite(ox, oz, 14.5, 6.0, 3.5);
+          if (!origin) continue;
+          const toTrackX = f.c[0] - ox, toTrackZ = f.c[2] - oz;
+          const ttLen = Math.hypot(toTrackX, toTrackZ) || 1;
+          const toTrack = [toTrackX / ttLen, 0, toTrackZ / ttLen];
+          const campRight = [-toTrack[2], 0, toTrack[0]];
+          const campYaw = Math.atan2(toTrack[0], toTrack[2]);
+
+          const coaches = [];
+          const slots = [
+            { dx: -10.5, dz: -1.4, yawOff: 0.14, style: 0 },
+            { dx: -2.2, dz: -3.2, yawOff: -0.05, style: 1 },
+            { dx: 6.4, dz: -2.6, yawOff: 0.08, style: 2 },
+            { dx: 13.8, dz: 0.6, yawOff: -0.18, style: 3 },
+          ];
+          for (const sl of slots) {
+            const cxp = ox + campRight[0] * sl.dx - toTrack[0] * sl.dz;
+            const czp = oz + campRight[2] * sl.dx - toTrack[2] * sl.dz;
+            const cp = tryFlatSite(cxp, czp, 13.2, 2.2, 2.8);
+            if (!cp) continue;
+            const cyaw = campYaw + sl.yawOff + (rdRand() - 0.5) * 0.12;
+            const isClassA = (sl.style % 2 === 0);
+            coaches.push({
+              pos: cp,
+              yaw: cyaw,
+              isClassA,
+              hasRoofDeck: isClassA && coaches.length < 2,
+              hasTruck: !isClassA || rdRand() < 0.45,
+              paletteIdx: Math.floor(rdRand() * 6),
+              seed: Math.floor(rdRand() * 1e9),
+            });
+          }
+          if (coaches.length >= 2) {
+            camp = {
+              pos: origin,
+              yaw: campYaw,
+              toTrack,
+              right: campRight,
+              coaches,
+              seed: Math.floor(rdRand() * 1e9),
+            };
+            break;
+          }
+        }
+        if (camp) break;
+      }
+      if (camp) {
+        raceDaySites.rvCamps.push(camp);
+        buildingFootprints.push({ x: camp.pos[0], z: camp.pos[2], r: 16.5 });
+        for (const c of camp.coaches) {
+          buildingFootprints.push({ x: c.pos[0], z: c.pos[2], r: 5.5 });
+          addWorldCollider({
+            kind: CK_CONCRETE,
+            material: CM_STEEL,
+            pos: [c.pos[0], c.pos[1] + 1.65, c.pos[2]],
+            yaw: c.yaw,
+            half: [c.isClassA ? 4.35 : 3.45, 1.65, 1.32],
+          });
+        }
+      }
+    }
+
+    // (c) Giant Trackside LED Jumbotrons (1 near Main Straight/Pit Wall viewing corridor + 1 at top spectator corner)
+    const jumboCandidates = [];
+    if (pitPlacement) {
+      const { base, th0, fwdOut, pitL } = pitPlacement;
+      jumboCandidates.push({
+        px: base[0] + th0[0] * (pitL * 0.5 + 24.5) + fwdOut[0] * 5.8,
+        pz: base[2] + th0[2] * (pitL * 0.5 + 24.5) + fwdOut[2] * 5.8,
+        faceX: -fwdOut[0] - th0[0] * 0.45,
+        faceZ: -fwdOut[2] - th0[2] * 0.45,
+      });
+    }
+    for (const z of zones.slice(0, 4)) {
+      const f = frame(z.peakIdx);
+      const sgn = insideSign(z.peakIdx);
+      const dist = track.width[z.peakIdx] * 0.5 + 14.5;
+      jumboCandidates.push({
+        px: f.c[0] + f.side[0] * sgn * dist,
+        pz: f.c[2] + f.side[2] * sgn * dist,
+        faceX: -f.side[0] * sgn,
+        faceZ: -f.side[2] * sgn,
+      });
+    }
+    for (const jc of jumboCandidates) {
+      if (raceDaySites.jumbotrons.length >= 2) break;
+      const p = tryFlatSite(jc.px, jc.pz, 10.5, 2.2, 2.2);
+      if (!p) continue;
+      const fLen = Math.hypot(jc.faceX, jc.faceZ) || 1;
+      const yaw = Math.atan2(jc.faceX / fLen, jc.faceZ / fLen);
+      raceDaySites.jumbotrons.push({ pos: p, yaw, seed: Math.floor(rdRand() * 1e9) });
+      buildingFootprints.push({ x: p[0], z: p[2], r: 5.2 });
+      addWorldCollider({
+        kind: CK_CONCRETE,
+        material: CM_STEEL,
+        pos: [p[0], p[1] + 2.4, p[2]],
+        yaw,
+        half: [1.1, 2.4, 0.9],
+      });
+    }
+
+    // (d) FIA Safety / Medical Car & Ambulance Bay (safely parked beside Pit Exit, clear of blend lane)
+    if (pitPlacement) {
+      const { base, th0, fwdOut, pitL } = pitPlacement;
+      for (const alongOff of [pitL * 0.5 + 12.5, -(pitL * 0.5 + 14.5)]) {
+        for (const zOff of [4.8, 7.2]) {
+          const mx = base[0] + th0[0] * alongOff + fwdOut[0] * zOff;
+          const mz = base[2] + th0[2] * alongOff + fwdOut[2] * zOff;
+          const p = tryFlatSite(mx, mz, 10.5, 1.8, 2.0);
+          if (!p) continue;
+          const yaw = Math.atan2(th0[0], th0[2]);
+          raceDaySites.medicalBay = {
+            pos: p,
+            th0: [th0[0], 0, th0[2]],
+            fwdOut: [fwdOut[0], 0, fwdOut[2]],
+            yaw,
+          };
+          buildingFootprints.push({ x: p[0], z: p[2], r: 6.5 });
+          break;
+        }
+        if (raceDaySites.medicalBay) break;
+      }
+    }
   }
 
   // ------------------------------------------- 5. Trees & Moab boulders/mesas placement
@@ -1851,8 +2253,14 @@ export function buildWorldLayout(trackOrBytes, hash = null) {
         }
         run = [];
       };
+      const pitSkipIdx = pitLane ? Math.max(10, Math.ceil((pitPlacement.pitL * 0.5 + 42.0) / 2.5)) : 10;
       for (let i = 0; i < n; i += (Math.abs(kappa[i]) > 0.002 ? 1 : 2)) {
-        if (Math.abs(kappa[i]) > 0.013 || Math.min(i, n - i) < 10) {
+        const sfIdxDist = Math.min(i, n - i);
+        if (
+          Math.abs(kappa[i]) > 0.013 ||
+          sfIdxDist < 10 ||
+          (pitLane && sign === pitPlacement.sideOut && sfIdxDist < pitSkipIdx)
+        ) {
           flush();
           continue;
         }
@@ -2356,6 +2764,8 @@ export function buildWorldLayout(trackOrBytes, hash = null) {
     mainStraightLen,
     standDefs,
     pitPlacement,
+    pitLane,
+    raceDaySites,
     pitWindsockSite,
     mastSites,
     marshalSites,

@@ -39,6 +39,15 @@ export const WORLD_COLLIDER_STRIDE: number;
 export function fnv1a64(bytes: Uint8Array): bigint;
 export function parseTrackBytes(bufOrView: ArrayBuffer | ArrayBufferView): unknown | null;
 export function inferCircuitBiome(track: unknown, hash?: bigint | null): "eifel" | "moab" | "alpine";
-export function buildWorldLayout(trackOrBytes: unknown, hash?: bigint | null): { worldColliders: WorldCollider[] } | null;
+export function buildWorldLayout(
+  trackOrBytes: unknown,
+  hash?: bigint | null,
+): {
+  worldColliders: WorldCollider[];
+  pitLane?: any;
+  raceDaySites?: any;
+  sampleGroundHeight?: (x: number, z: number) => number;
+  [key: string]: any;
+} | null;
 export function buildWorldColliders(trackOrBytes: unknown, hash?: bigint | null): WorldCollider[];
 export function packWorldColliders(list: readonly WorldCollider[]): Uint8Array;

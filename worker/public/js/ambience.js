@@ -14,6 +14,7 @@
 //   • Raked gravel traps, layered pines, broadleaf trees and instanced driver reference boards.
 import * as THREE from "../vendor/three.module.js";
 import { applyWorldAtmosphere } from "./lighting.js";
+import { buildRaceDayWorld } from "./race-day-world.js";
 import {
   COLLIDER_KIND,
   buildWorldLayout,
@@ -516,10 +517,10 @@ function paddock(pg, bays, width, height, venue, lampMaterial) {
     g.fillStyle="#f5f5ea";g.fillRect(0,99,W,2);
     g.fillStyle="#aa3029";g.fillRect(0,101,W,11);
   });
-  const deck=new THREE.Mesh(new THREE.PlaneGeometry(width,7.7),
+  const deck=new THREE.Mesh(new THREE.PlaneGeometry(width,5.8),
     new THREE.MeshStandardMaterial({map:floor, roughness:.78}));
   deck.rotation.x=-Math.PI/2;
-  deck.position.set(0,.036,-2.2);
+  deck.position.set(0,.036,2.75);
   pg.add(deck);
 
   function crew(x,z,uniform,yaw) {
@@ -617,8 +618,8 @@ function paddock(pg, bays, width, height, venue, lampMaterial) {
     block(boomX, 3.24, -1.95, 0.16, 0.12, 3.35, graphite);
     block(boomX, 3.16, -3.48, 0.56, 0.11, 0.14, accent);
     for (const dropZ of [-1.75, -3.18]) {
-      beam(boomX, 3.20, dropZ, boomX, 1.72, dropZ, 0.020, 0xd8a21e);
-      block(boomX, 1.66, dropZ, 0.12, 0.18, 0.22, red);
+      beam(boomX, 3.20, dropZ, boomX, 2.52, dropZ, 0.020, 0xd8a21e);
+      block(boomX, 2.46, dropZ, 0.12, 0.16, 0.20, red);
     }
 
     if(i%2===0 || i===bays-1)crew(x+.3,-.46,accent,i%2===0?.68:-.85);
@@ -2625,7 +2626,7 @@ void apexEvalCrowd(in vec3 inPos, in vec3 inNrm, in mat4 instMat, out vec3 outPo
   float cheerBoost = uCrowdCheer * (0.72 + 0.45 * carNear + 0.18 * sin(uWindTime * 2.8 + instMat[3].x * 0.19));
   float cExcite = clamp(baseBurst * 0.45 + (0.35 + 0.75 * passWave) * carNear + cheerBoost, 0.0, 2.0);
 
-  // Natural per-spectator gaze variation + true vertical track-elevation pitch (upper rows look DOWN!)
+  // Natural per-spectator gaze variation + neighbor-chat idle turns + true vertical track-elevation pitch!
   float trackProx = (1.0 - smoothstep(42.0, 95.0, carDist)) * smoothstep(-0.25, 0.18, fwdProj / max(carDist, 0.25));
   float attn = (poseType > 1.5 && poseType < 2.5)
     ? (0.86 + 0.14 * cSeed)
@@ -2633,19 +2634,28 @@ void apexEvalCrowd(in vec3 inPos, in vec3 inNrm, in mat4 instMat, out vec3 outPo
   float gazeOff = (fract(cSeed * 13.7) - 0.5) * 0.22;
   float rawCarYaw = atan(-rightProj, max(fwdProj, 0.35));
   float clampedCarYaw = clamp(rawCarYaw + gazeOff, -0.64, 0.64);
+  float chatDir = fract(cSeed * 29.1) > 0.5 ? 1.0 : -1.0;
+  float chatWindow = smoothstep(0.58, 0.92, sin(uWindTime * (0.28 + cSeed * 0.22) + phaseOff * 23.1));
   float idleGaze = sin(uWindTime * (0.42 + cSeed * 0.35) + cSeed * 43.1) * 0.20
-                 + sin(uWindTime * 0.19 + phaseOff * 17.0) * 0.10;
+                 + sin(uWindTime * 0.19 + phaseOff * 17.0) * 0.10
+                 + chatDir * chatWindow * 0.34;
   float trackBlend = trackProx * attn;
+  float chatNod = chatWindow * (1.0 - smoothstep(0.20, 0.55, trackBlend))
+                * sin(uWindTime * (3.2 + cSeed * 1.4) + cSeed * 11.3) * 0.048;
   float totalYaw = clamp(mix(idleGaze, clampedCarYaw, trackBlend) + idleGaze * (1.0 - attn * 0.65) * trackProx * 0.45, -0.68, 0.68);
   float waistYawFrac = (poseType > 1.5 && poseType < 2.5) ? 0.28 : 0.15;
   float waistYaw = totalYaw * waistYawFrac;
   float headYaw = totalYaw - waistYaw;
   float elevPitch = clamp(atan(uCarPos.y - (wPos.y + 1.22), max(carDist, 2.5)), -0.34, 0.10);
   float headPitch = sin(uWindTime * (1.4 + cSeed * 0.8) + cSeed * 19.7) * 0.030
-                  + elevPitch * trackBlend - 0.028 * carNear;
+                  + elevPitch * trackBlend - 0.028 * carNear + chatNod;
 
   float t = uWindTime;
   float motionType = aAnim.w;
+
+  // Staggered organic seat-to-stand rising wave when race cars flash past or crowd cheers swell!
+  float riseTrigger = smoothstep(0.68, 1.48, cExcite + (fract(cSeed * 19.3) - 0.5) * 0.48);
+  float seatRise = (1.0 - step(0.5, isStanding)) * riseTrigger * (0.24 + 0.08 * fract(cSeed * 31.7));
 
   // Standing cheer bounce (quadratic pulse, zero NaN risk!)
   float hopRate = 4.2 + cSeed * 2.1;
@@ -2654,12 +2664,17 @@ void apexEvalCrowd(in vec3 inPos, in vec3 inNrm, in mat4 instMat, out vec3 outPo
   float hopAmp = (0.008 + 0.026 * cExcite) * (poseType > 2.5 ? 1.0 : 0.42);
   float standShiftX = sin(t * (1.2 + cSeed * 0.6) + phaseOff * 9.0) * 0.012;
 
-  // Lower-body mode (motionType < -0.5): seated legs stay firmly planted; standing legs knee-flex in sync!
+  // Lower-body mode (motionType < -0.5): seated legs rise smoothly from seat on pass/cheer waves; standing legs knee-flex!
   if (motionType < -0.5) {
     if (isStanding > 0.5) {
       float kneeFlex = smoothstep(0.08, 0.86, pos.y);
       pos.y += hopWave * hopAmp * kneeFlex;
       pos.x += standShiftX * kneeFlex;
+    } else if (seatRise > 0.001) {
+      float hipLift = smoothstep(0.18, 0.56, pos.y);
+      float kneePull = smoothstep(0.24, 0.52, pos.y);
+      pos.y += seatRise * hipLift;
+      pos.z += seatRise * 0.24 * kneePull;
     }
     outPos = pos;
     outNrm = nrm;
@@ -2698,11 +2713,11 @@ void apexEvalCrowd(in vec3 inPos, in vec3 inNrm, in mat4 instMat, out vec3 outPo
     float roll = 0.0;
 
     if (poseType < 0.5) {
-      // Pose 0: Seated attentive subtle arm readiness shift
+      // Pose 0: Seated attentive readiness + spontaneous cheering arm lift when rising out of seat
       float w = max(aAnim.x, aAnim.y);
       float sgn = aAnim.y > aAnim.x ? 1.0 : -1.0;
-      pitch = (-0.045 * carNear + sin(t * (1.3 + cSeed * 0.7) + cSeed * 23.0 + sgn) * 0.028) * w;
-      roll = sgn * sin(t * 0.9 + phaseOff * 7.0) * 0.018 * w;
+      pitch = (-0.045 * carNear - seatRise * 1.18 + sin(t * (1.3 + cSeed * 0.7) + cSeed * 23.0 + sgn) * 0.028) * w;
+      roll = sgn * (sin(t * 0.9 + phaseOff * 7.0) * 0.018 + seatRise * 0.36) * w;
     } else if (poseType < 1.5) {
       // Pose 1: Seated rhythmic clapping cleanly around elbow pivots (palms kiss without crossing!)
       float clapRate = 4.5 + cSeed * 2.0;
@@ -2790,6 +2805,9 @@ void apexEvalCrowd(in vec3 inPos, in vec3 inNrm, in mat4 instMat, out vec3 outPo
   if (isStanding > 0.5) {
     pos.y += hopWave * hopAmp;
     pos.x += standShiftX;
+  } else if (seatRise > 0.001) {
+    pos.y += seatRise;
+    pos.z -= seatRise * 0.14;
   }
 
   outPos = pos;
@@ -6912,11 +6930,17 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       const hospH = 3.6;
       const totalH = garageH + hospH;
 
-      // Ground-hugging concrete pit-apron foundation slab with overhang & slope contact AO
+      // Ground-hugging concrete garage foundation slab strictly under the garage building (z >= -0.15)
+      // so the driveable Pit Lane asphalt ribbon (z = -5.85 .. -0.15) stays flush with terrain with ZERO entry/exit step!
       const slab = new THREE.Mesh(makeAoBoxGeo(0.58, 0.92, 0.98, 0.70), archConcreteAoMat);
-      slab.scale.set(pitL + 2.5, 2.6, pitDepth + 7.2);
-      slab.position.set(0, -1.28, pitDepth * 0.5 - 2.65);
+      slab.scale.set(pitL + 2.5, 2.6, pitDepth + 0.6);
+      slab.position.set(0, -1.28, pitDepth * 0.5 + 0.15);
       pg.add(slab);
+      // Ground-hugging pit retaining wall footing directly under z = -6.08
+      const pitWallFoot = new THREE.Mesh(makeAoBoxGeo(0.58, 0.92, 0.98, 0.70), archConcreteAoMat);
+      pitWallFoot.scale.set(pitL + 1.8, 1.8, 0.62);
+      pitWallFoot.position.set(0, -0.88, -6.08);
+      pg.add(pitWallFoot);
 
       // Lower Garage Level: recessed dark interior + glowing warm overhead garage LED bays
       const garageBack = new THREE.Mesh(boxGeo, new THREE.MeshStandardMaterial({
@@ -8762,6 +8786,14 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
             cosY, sinY, hx, hz, boundR: Math.hypot(hx, hz),
           });
         }
+      }
+    }
+    // Keep verge grass tufts completely off the paved Pit Entry / Working Lane / Pit Exit asphalt ribbon!
+    if (layout.pitLane?.waypoints?.length) {
+      for (const wp of layout.pitLane.waypoints) {
+        grassExclusions.barriers.push({
+          cx: wp[0], cz: wp[2], isCircle: true, r: 4.2, boundR: 4.2,
+        });
       }
     }
 
@@ -10885,8 +10917,16 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     }
   };
 
+  const raceDayWorld = buildRaceDayWorld(layout, windUniform, carPosUniform, crowdCheerUniform);
+  if (raceDayWorld?.group) group.add(raceDayWorld.group);
+
   group.userData.worldColliders = worldColliders;
   group.userData.grandstands = grandstands;
+  group.userData.pitLane = layout.pitLane || null;
+  group.userData.raceDaySites = layout.raceDaySites || null;
+  group.userData.setPitBoxState = (active, servicing = false, released = false) => {
+    raceDayWorld?.setPitBoxState?.(active, servicing, released);
+  };
   group.userData.setCrowdCheer = (level) => {
     crowdCheerUniform.value = Math.max(0, Math.min(1.5, Number.isFinite(level) ? level : 0));
   };
@@ -10905,6 +10945,9 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     if (o.isInstancedMesh) {
       o.instanceMatrix.needsUpdate = true;
       o.computeBoundingSphere();
+      if (o.userData.boundingSpherePad && o.boundingSphere) {
+        o.boundingSphere.radius = Math.max(0.5, o.boundingSphere.radius + o.userData.boundingSpherePad);
+      }
     }
   });
 

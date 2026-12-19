@@ -1115,6 +1115,20 @@ body:is(.cleanView,.photographing,.loading) #frameMeter { display:none }
 @media(max-width:360px) { #stats #gates { display:none } }
 
 #turnMap > path:last-child { fill:var(--red); stroke:white; stroke-width:1 }
+
+/* iRacing-style Pit Lane Limiter & Box #27 Service HUD */
+#pitHud { position:fixed; top:76px; left:50%; transform:translateX(-50%); z-index:12; min-width:250px; padding:9px 16px; border-radius:8px; background:rgba(8,14,24,0.88); border:1px solid rgba(56,232,255,0.45); box-shadow:0 10px 26px rgba(0,0,0,0.42); backdrop-filter:blur(8px); pointer-events:none; text-align:center }
+#pitHud[hidden] { display:none }
+#pitHud .pitHead { display:flex; align-items:center; justify-content:center; gap:10px; font:700 12px/1 var(--mono); letter-spacing:.08em; text-transform:uppercase; color:#ffb830 }
+#pitHud #pitLimit { padding:2px 7px; border-radius:4px; background:rgba(255,168,28,0.18); border:1px solid rgba(255,168,28,0.55); color:#ffd26a }
+#pitHud.warn { border-color:#ff4337 }
+#pitHud.warn #pitLimit { background:rgba(255,67,55,0.28); border-color:#ff4337; color:#ffd6d2 }
+#pitHud.go { border-color:#28e070 }
+#pitHud.go .pitHead { color:#4cf08a }
+#pitHud.go #pitLimit { background:rgba(40,224,112,0.18); border-color:#28e070; color:#86ffb4 }
+#pitHud #pitMsg { margin-top:4px; font:700 16px/1.15 "Titillium Web",sans-serif; letter-spacing:.04em; color:#f4f8ff }
+#pitHud #pitBar { margin-top:7px; height:6px; border-radius:99px; background:rgba(255,255,255,0.12); overflow:hidden }
+#pitHud #pitBarFill { display:block; height:100%; width:0%; background:linear-gradient(90deg,#38e8ff,#28e070); transition:width 60ms linear }
 #countdown.launch { position:relative; top:auto; left:auto; transform:none; font-size:clamp(20px,3.6vh,34px); line-height:1; letter-spacing:.10em; background:rgba(7,12,22,.92); padding:6px 20px 7px; border-radius:999px; border:1px solid rgba(255,255,255,.16); border-bottom:2px solid var(--accent) }
 #countdown.launch.go { color:var(--delta-pb); border-color:rgba(52,224,130,.36); border-bottom-color:var(--delta-pb); text-shadow:0 0 18px rgba(52,224,130,.65) }
 @media(max-width:759px) {

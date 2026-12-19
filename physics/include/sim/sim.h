@@ -338,6 +338,8 @@ void sim_apply_car_contact( float world_x, float world_y, float world_z,
 							float normal_x, float normal_y, float normal_z,
 							float approach_speed, float impulse_mag, uint32_t other_id );
 void sim_set_draft_factor( float drag_scale, float front_aero_scale );
+void sim_pit_repair( void );
+void sim_set_pit_surface( uint32_t on_pit_asphalt );
 
 // Native-test helper (not a wasm export): direct state access.
 const SimStateV1* sim_state( void );
