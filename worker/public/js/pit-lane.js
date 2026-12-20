@@ -16,12 +16,14 @@ export class PitLaneManager {
     onServiceStart = null,
     onServiceComplete = null,
     onPitStateChange = null,
+    onPitSpeeding = null,
   } = {}) {
     this.pitLane = pitLane || null;
     this.serviceEnabled = Boolean(serviceEnabled);
     this.onServiceStart = onServiceStart;
     this.onServiceComplete = onServiceComplete;
     this.onPitStateChange = onPitStateChange;
+    this.onPitSpeeding = onPitSpeeding;
 
     // Preallocated 400 Hz hot-path scratch buffers (zero per-tick heap allocations)
     this._proj = { along: 0, zOff: -999, inPitZone: false, onPitAsphalt: false, approaching: false };
@@ -32,15 +34,21 @@ export class PitLaneManager {
       limiterActive: false,
       speedLimitKmh: this.pitLane?.speedLimitKmh ?? 80,
       speedingWarn: false,
+      speedingPenaltyCount: 0,
       along: 0,
       zOff: -999,
       boxDeltaAlong: 0,
       boxDeltaZ: 0,
       distToBox: Infinity,
       distToLimitIn: 0,
+      serviceDuration: PIT_SERVICE_DURATION_SEC,
       serviceRemaining: 0,
       serviceElapsed: 0,
       serviceProgress: 0,
+      stopPrecisionGrade: "",
+      unsafeReleaseHold: false,
+      unsafeHoldText: "",
+      boxRequested: false,
       serviceEnabled: this.serviceEnabled,
       pitVisits: 0,
       sideOut: this.pitLane?.sideOut ?? 1,
@@ -53,6 +61,16 @@ export class PitLaneManager {
     this.serviceEnabled = Boolean(enabled);
   }
 
+  setBoxRequested(requested = true) {
+    this.boxRequested = Boolean(requested);
+    return this.boxRequested;
+  }
+
+  toggleBoxRequest() {
+    this.boxRequested = !this.boxRequested;
+    return this.boxRequested;
+  }
+
   reset() {
     this.state = "track"; // "track" | "approaching" | "in_pit_lane" | "in_box" | "servicing" | "released"
     this.manualLimiter = false;
@@ -62,13 +80,22 @@ export class PitLaneManager {
     this.along = 0;
     this.zOff = -999;
     this.distToBox = Infinity;
+    this.serviceDuration = PIT_SERVICE_DURATION_SEC;
     this.serviceRemaining = 0;
     this.serviceProgress = 0;
+    this.stopPrecisionGrade = "";
     this.servicedThisVisit = false;
     this.speedingWarn = false;
+    this.speedingPenaltyCount = 0;
+    this.unsafeReleaseHold = false;
+    this.unsafeHoldElapsed = 0;
+    this.boxRequested = false;
     this.pitVisits = 0;
     this.lastSurfaceSent = -1;
     this._lastStateEmitted = "track";
+    this._prevInPitZone = false;
+    this._prevAlong = -Infinity;
+    this._speedingCheckedThisVisit = false;
   }
 
   get limiterActive() {
@@ -155,8 +182,13 @@ export class PitLaneManager {
     return raw;
   }
 
+  /** Alias for step() supporting optional fastLaneBlocked flag. */
+  update(dt, carState, sim = null, fastLaneBlocked = false) {
+    return this.step(dt, carState, sim, fastLaneBlocked);
+  }
+
   /** Advance pit-lane state machine at physics tick rate (400 Hz) or render step. */
-  step(dt, carState, sim = null) {
+  step(dt, carState, sim = null, fastLaneBlocked = false) {
     const pl = this.pitLane;
     if (!pl || !carState?.pos) return this.snapshot();
 
@@ -180,6 +212,22 @@ export class PitLaneManager {
 
     const speed = Number.isFinite(carState.speed) ? carState.speed : 0;
 
+    // Pit-entry speeding detection across limitInAlong (> speedLimitMps + 2.2 m/s, ~88 km/h) BEFORE autoLimiter engages
+    const crossedLimitIn = proj.inPitZone
+      && !this._speedingCheckedThisVisit
+      && (
+        (this._prevAlong < pl.limitInAlong && proj.along >= pl.limitInAlong)
+        || (!this._prevInPitZone && proj.along >= pl.limitInAlong && proj.along <= pl.limitInAlong + 12.0)
+      );
+    if (crossedLimitIn) {
+      this._speedingCheckedThisVisit = true;
+      if (this.serviceEnabled && speed > pl.speedLimitMps + 2.2) {
+        this.speedingPenaltyCount++;
+        this.speedingWarn = true;
+        this.onPitSpeeding?.(this.snapshot(), speed * 3.6);
+      }
+    }
+
     // Auto-engage pit speed limiter inside speed-limit zone (in AI Race / Practice), auto-release past Pit Out!
     if (this.serviceEnabled && proj.inPitZone) {
       this.autoLimiter = true;
@@ -192,17 +240,33 @@ export class PitLaneManager {
 
     this.speedingWarn = proj.inPitZone && speed > pl.speedLimitMps + 1.6;
 
+    const blocked = typeof fastLaneBlocked === "object" && fastLaneBlocked !== null
+      ? Boolean(fastLaneBlocked.fastLaneBlocked)
+      : Boolean(fastLaneBlocked);
+
     // Reset per-visit flag once driver cleanly exits the pit corridor
     if (!proj.inPitZone && !proj.onPitAsphalt) {
       this.servicedThisVisit = false;
       this.serviceRemaining = 0;
       this.serviceProgress = 0;
+      this.unsafeReleaseHold = false;
+      this.unsafeHoldElapsed = 0;
+      this._speedingCheckedThisVisit = false;
       this.state = "track";
     } else if (this.state === "servicing") {
-      this.serviceRemaining = Math.max(0, this.serviceRemaining - dt);
-      this.serviceProgress = clamp(1 - this.serviceRemaining / PIT_SERVICE_DURATION_SEC, 0, 1);
+      // Unsafe-release fast-lane traffic hold during final 0.30 s of service (max 1.8 s hold)
+      if (this.serviceRemaining <= 0.30 && blocked && this.unsafeHoldElapsed < 1.8) {
+        this.unsafeReleaseHold = true;
+        this.unsafeHoldElapsed = Math.min(1.8, this.unsafeHoldElapsed + dt);
+      } else {
+        this.unsafeReleaseHold = false;
+        this.serviceRemaining = Math.max(0, this.serviceRemaining - dt);
+      }
+      this.serviceProgress = clamp(1 - this.serviceRemaining / Math.max(0.1, this.serviceDuration), 0, 1);
       if (this.serviceRemaining <= 0) {
+        this.unsafeReleaseHold = false;
         this.servicedThisVisit = true;
+        this.boxRequested = false;
         this.pitVisits++;
         this.state = "released";
         if (this.serviceEnabled && sim?.pitRepair) {
@@ -216,9 +280,31 @@ export class PitLaneManager {
         this.state = "released";
       } else if (insideStopPocket) {
         if (this.serviceEnabled && speed < 1.35) {
+          const err = Math.hypot(dAlong, dZ);
+          const damage = Number.isFinite(sim?.damage?.(0))
+            ? sim.damage(0)
+            : (Number.isFinite(carState?.damage) ? carState.damage : 0);
+          const partFlags = Number.isFinite(sim?.partFlags?.())
+            ? sim.partFlags()
+            : (Number.isFinite(carState?.partFlags) ? carState.partFlags : 0);
+          const grade = err <= 0.55 ? "pinpoint" : err <= 1.6 ? "good" : "long";
+          const baseTireDur = grade === "pinpoint" ? 2.20 : grade === "good" ? 2.45 : 2.75;
+          let dur = baseTireDur;
+          if (damage >= 0.08 || partFlags !== 0) {
+            const repairFrac = clamp(
+              Math.max((damage - 0.08) / 0.42, partFlags !== 0 ? 0.65 : 0),
+              0.25,
+              1.0,
+            );
+            dur = Math.min(PIT_SERVICE_DURATION_SEC, baseTireDur + (PIT_SERVICE_DURATION_SEC - baseTireDur) * repairFrac);
+          }
           this.state = "servicing";
-          this.serviceRemaining = PIT_SERVICE_DURATION_SEC;
+          this.stopPrecisionGrade = grade;
+          this.serviceDuration = +dur.toFixed(2);
+          this.serviceRemaining = this.serviceDuration;
           this.serviceProgress = 0;
+          this.unsafeReleaseHold = false;
+          this.unsafeHoldElapsed = 0;
           this.onServiceStart?.(this.snapshot());
         } else {
           this.state = "in_box";
@@ -233,6 +319,9 @@ export class PitLaneManager {
     } else {
       this.state = "track";
     }
+
+    this._prevInPitZone = proj.inPitZone;
+    this._prevAlong = proj.along;
 
     if (this.state !== this._lastStateEmitted) {
       const prev = this._lastStateEmitted;
@@ -253,17 +342,23 @@ export class PitLaneManager {
     snap.limiterActive = this.limiterActive;
     snap.speedLimitKmh = pl?.speedLimitKmh ?? 80;
     snap.speedingWarn = this.speedingWarn;
+    snap.speedingPenaltyCount = this.speedingPenaltyCount;
     snap.along = this.along;
     snap.zOff = this.zOff;
     snap.boxDeltaAlong = box ? (box.along - this.along) : 0;
     snap.boxDeltaZ = box ? (box.zOff - this.zOff) : 0;
     snap.distToBox = this.distToBox;
     snap.distToLimitIn = pl ? Math.max(0, pl.limitInAlong - this.along) : 0;
+    snap.serviceDuration = this.serviceDuration;
     snap.serviceRemaining = this.serviceRemaining;
     snap.serviceElapsed = this.state === "servicing"
-      ? Math.max(0, PIT_SERVICE_DURATION_SEC - this.serviceRemaining)
-      : (this.servicedThisVisit ? PIT_SERVICE_DURATION_SEC : 0);
+      ? Math.max(0, this.serviceDuration - this.serviceRemaining)
+      : (this.servicedThisVisit ? this.serviceDuration : 0);
     snap.serviceProgress = this.serviceProgress;
+    snap.stopPrecisionGrade = this.stopPrecisionGrade;
+    snap.unsafeReleaseHold = this.unsafeReleaseHold;
+    snap.unsafeHoldText = this.unsafeReleaseHold ? "HOLD — TRAFFIC" : "";
+    snap.boxRequested = this.boxRequested;
     snap.serviceEnabled = this.serviceEnabled;
     snap.pitVisits = this.pitVisits;
     snap.sideOut = pl?.sideOut ?? 1;

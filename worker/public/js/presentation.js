@@ -100,11 +100,73 @@ export function photoCamera(camera, car, photo) {
 // zone view), Elevated Tracking Crane, and Spring-Damped Aerial Helicopter on long sweepers.
 // Every shot owns a contiguous interval along the course so seeking or reversing picks
 // the exact same camera station as continuous forward playback.
-export function broadcastPlan(track) {
+const ARCHETYPE_CAM_TAGS = {
+  pitwall: "PITWALL CAM",
+  kerbside: "KERB CAM",
+  telephoto: "TELEPHOTO",
+  crane: "TRACK CRANE",
+  helicopter: "HELI CAM",
+  tcam: "T-CAM",
+  rearwing: "REAR WING",
+};
+
+function resolveOfficialTurnNumber(anchor, first, end, S, turns) {
+  if (!Array.isArray(turns) || !turns.length || S <= 0) return 0;
+  const mid = Math.floor((first + end - 1) * 0.5);
+  const wrapDist = (a, b) => {
+    const d = Math.abs(a - b) % S;
+    return d > S * 0.5 ? S - d : d;
+  };
+  const inSpan = (st, lo, hi) => {
+    if (hi >= lo) {
+      if (hi < S) return st >= lo && st <= hi;
+      const tail = hi - S;
+      return st >= lo || (tail > 0 && st <= tail);
+    }
+    return st >= lo || st <= hi;
+  };
+  const apexOf = (t) => (
+    Number.isFinite(t.peakIdx) ? t.peakIdx
+      : Number.isFinite(t.apex) ? t.apex
+        : Math.round(((t.start ?? 0) + (t.end ?? 0)) * 0.5)
+  );
+  const numOf = (t, i) => (Number.isInteger(t.number) && t.number > 0 ? t.number : i + 1);
+
+  let bestNum = 0;
+  let bestDist = Infinity;
+  for (let i = 0; i < turns.length; i++) {
+    const t = turns[i];
+    if (!t || !Number.isFinite(t.start) || !Number.isFinite(t.end)) continue;
+    if (inSpan(anchor, t.start, t.end) || inSpan(mid, t.start, t.end)) {
+      const d = wrapDist(anchor, apexOf(t));
+      if (d < bestDist) {
+        bestDist = d;
+        bestNum = numOf(t, i);
+      }
+    }
+  }
+  if (bestNum > 0) return bestNum;
+
+  for (let i = 0; i < turns.length; i++) {
+    const t = turns[i];
+    if (!t) continue;
+    const ap = apexOf(t);
+    const d = Math.min(wrapDist(anchor, ap), wrapDist(mid, ap));
+    if (d <= 10 && d < bestDist) {
+      bestDist = d;
+      bestNum = numOf(t, i);
+    }
+  }
+  return bestNum;
+}
+
+export function broadcastPlan(track, guide = null) {
   const { center, tangent, width, up, S } = track;
   const positions = center.map(p=>new THREE.Vector3(...p));
   const shots = [], stations = new Uint16Array(S);
   const side = new THREE.Vector3(), normal = new THREE.Vector3(), ray = new THREE.Vector3();
+  const guideTurns = Array.isArray(guide?.turns) && guide.turns.length ? guide.turns : null;
+  let cornerCount = 0;
   for (let first = 0; first < S;) {
     let end = first, length = 0, bend = 0, signed = 0;
     do {
@@ -175,6 +237,25 @@ export function broadcastPlan(track) {
     }
     const tArr = tangent[anchor];
     const tLen = Math.hypot(tArr[0], tArr[1], tArr[2]) || 1;
+    const cornerIdx = guideTurns
+      ? (shot === 0 ? 0 : resolveOfficialTurnNumber(anchor, first, end, S, guideTurns))
+      : ((shot > 0 && bend >= 0.35) ? ++cornerCount : 0);
+    const cornerTag = shot === 0
+      ? "START / FINISH"
+      : (cornerIdx > 0 ? `TURN ${cornerIdx}` : (bend < 0.35 ? "STRAIGHT" : ""));
+    // Deterministic F1TV Broadcast Director onboard insert metadata (never alters trackside shot pos!)
+    let onboardInsert = null;
+    if (shot > 0 && bend >= 0.62 && (shot % 4 === 1 || bend >= 0.95)) {
+      onboardInsert = "tcam";
+    } else if (
+      shot > 1 &&
+      ((bend < 0.34 && length >= 56 && shot % 4 === 3) ||
+        (archetype === "telephoto" && bend >= 0.42 && shot % 5 === 2))
+    ) {
+      onboardInsert = "rearwing";
+    }
+    const camTag = ARCHETYPE_CAM_TAGS[archetype] || "TRACKSIDE";
+    const label = cornerTag ? `${camTag} · ${cornerTag}` : camTag;
     stations.fill(shot,first,end);
     shots.push({
       pos,
@@ -184,6 +265,14 @@ export function broadcastPlan(track) {
       lane,
       side: [side.x * lane, side.y * lane, side.z * lane],
       tangent: [tArr[0] / tLen, tArr[1] / tLen, tArr[2] / tLen],
+      bend,
+      signedBend: signed,
+      length,
+      cornerIdx,
+      cornerTag,
+      camTag,
+      label,
+      onboardInsert,
     });
     first = end;
   }
@@ -215,6 +304,11 @@ let _tvHasCosine = false;
 let _tvWakeAge = Infinity;
 let _tvWakeSign = 1;
 let _tvBrakeZoom = 0;
+let _tvLastInsertMode = "trackside";
+const _tvInsertOut = { mode: "trackside", camTag: "TRACKSIDE", cornerTag: "", label: "TRACKSIDE", didSwitch: false };
+const _tvOnboardPos = new THREE.Vector3();
+const _tvOnboardLook = new THREE.Vector3();
+const _tvOnboardUp = new THREE.Vector3();
 
 /** Reset Broadcast TV Camera Director inertia & cut hysteresis (e.g. on replay seek or camera switch). */
 export function resetBroadcastDirector() {
@@ -234,6 +328,92 @@ export function resetBroadcastDirector() {
   _tvWakeAge = Infinity;
   _tvWakeSign = 1;
   _tvBrakeZoom = 0;
+  _tvLastInsertMode = "trackside";
+}
+
+/**
+ * Deterministic F1TV Broadcast Director insert resolver (zero allocations).
+ * Returns `{ mode, camTag, cornerTag, label, didSwitch }` where `mode` is
+ * `"trackside"`, `"tcam"` (tight technical apexes), or `"rearwing"` (heavy braking / straights).
+ */
+export function selectBroadcastInsert(shot, telemetry = null, opts = null) {
+  const allowOnboard = opts ? opts.allowOnboard !== false : true;
+  const cornerTag = shot?.cornerTag || "";
+  let mode = "trackside";
+  if (allowOnboard && shot) {
+    if (shot.onboardInsert === "tcam" || shot.onboardInsert === "rearwing") {
+      mode = shot.onboardInsert;
+    } else if (
+      opts?.dynamicBrakingInsert &&
+      shot.archetype === "telephoto" &&
+      telemetry &&
+      Number(telemetry.brake) > 0.68 &&
+      Math.abs(Number(telemetry.speed) || 0) > 38
+    ) {
+      mode = "rearwing";
+    }
+  }
+  const camTag = mode === "trackside"
+    ? (shot?.camTag || ARCHETYPE_CAM_TAGS[shot?.archetype] || "TRACKSIDE")
+    : (ARCHETYPE_CAM_TAGS[mode] || mode.toUpperCase());
+  const didSwitch = mode !== _tvLastInsertMode;
+  _tvLastInsertMode = mode;
+  _tvInsertOut.mode = mode;
+  _tvInsertOut.camTag = camTag;
+  _tvInsertOut.cornerTag = cornerTag;
+  _tvInsertOut.label = cornerTag ? `${camTag} · ${cornerTag}` : camTag;
+  _tvInsertOut.didSwitch = didSwitch;
+  return _tvInsertOut;
+}
+
+/**
+ * Position camera cleanly for F1TV Broadcast Director onboard inserts (`"tcam"` or `"rearwing"`).
+ * Zero per-frame allocations; sets `camera.userData.tvArchetype`, `tvCamTag`, `tvCornerTag`, `tvLabel`
+ * and returns vertical FOV (degrees).
+ */
+export function applyBroadcastOnboardCamera(camera, car, mode = "tcam", telemetry = null, opts = null) {
+  const spd = (telemetry && Number.isFinite(telemetry.speed)) ? Math.abs(telemetry.speed) : 0;
+  const steer = (telemetry && Number.isFinite(telemetry.steer)) ? THREE.MathUtils.clamp(telemetry.steer, -1, 1) : 0;
+  const spdNorm = THREE.MathUtils.clamp(spd / 85, 0, 1);
+  const reverse = Boolean(opts?.reverse);
+
+  if (mode === "rearwing") {
+    if (reverse) {
+      // Rear-facing F1TV wing-endplate camera looking aft over rear wing at chasing rivals
+      _tvOnboardPos.set(0.0, 1.02, -1.68);
+      _tvOnboardLook.set(0.0, 0.72, -14.0);
+    } else {
+      // Classic F1TV rear-wing / engine-cover shoulder shot looking forward over halo & cockpit into braking zone
+      _tvOnboardPos.set(0.28, 1.02, -2.08);
+      _tvOnboardLook.set(steer * 0.45, 0.64, 16.0);
+    }
+  } else {
+    // Classic F1TV T-Cam roll-hoop pod onboard shot for tight technical apexes
+    _tvOnboardPos.set(0.0, 1.04, -0.32);
+    _tvOnboardLook.set(steer * 0.95, 0.56, 18.0);
+  }
+
+  _tvOnboardPos.applyQuaternion(car.quaternion).add(car.position);
+  _tvOnboardLook.applyQuaternion(car.quaternion).add(car.position);
+  _tvOnboardUp.set(0, 1, 0).applyQuaternion(car.quaternion).normalize();
+
+  camera.position.copy(_tvOnboardPos);
+  camera.up.copy(_tvOnboardUp);
+  camera.lookAt(_tvOnboardLook);
+
+  if (camera.userData) {
+    const camTag = ARCHETYPE_CAM_TAGS[mode] || "ONBOARD";
+    const cornerTag = opts?.cornerTag || opts?.shot?.cornerTag || "";
+    camera.userData.tvDidCut = Boolean(opts?.didCut);
+    camera.userData.tvArchetype = mode;
+    camera.userData.tvCamTag = camTag;
+    camera.userData.tvCornerTag = cornerTag;
+    camera.userData.tvLabel = cornerTag ? `${camTag} · ${cornerTag}` : camTag;
+  }
+
+  return mode === "rearwing"
+    ? (56.0 + 7.5 * spdNorm)
+    : (63.0 + 8.0 * spdNorm);
 }
 
 /**
@@ -343,8 +523,13 @@ export function filmPass(camera, car, shot, dtSec = null, rival = null, telemetr
   }
   camera.position.copy(_tvCamPos);
   if (camera.userData) {
+    const camTag = activeShot.camTag || ARCHETYPE_CAM_TAGS[archetype] || "TRACKSIDE";
+    const cornerTag = activeShot.cornerTag || "";
     camera.userData.tvDidCut = didCut;
     camera.userData.tvArchetype = archetype;
+    camera.userData.tvCamTag = camTag;
+    camera.userData.tvCornerTag = cornerTag;
+    camera.userData.tvLabel = cornerTag ? `${camTag} · ${cornerTag}` : camTag;
   }
 
   direction.subVectors(_tvCamPos, car.position);
@@ -613,6 +798,21 @@ export function createContactPatch(scene) {
     patchWetUniform.value = wet;
     const wetAtten = Math.max(0.22, 1.0 - wet * 0.55);
 
+    // Subtle golden-hour sun-angle directional contact shadow shift (±0.14 m away from WORLD_ATMO.uSunDir)
+    let sunOx = 0;
+    let sunOz = 0;
+    const sunDir = WORLD_ATMO?.uSunDir?.value;
+    const sunDisc = WORLD_ATMO?.uSunDisc?.value ?? 0;
+    if (sunDir && sunDisc > 0.02 && sunDir.y > 0.02) {
+      const sunAmt = Math.min(1, sunDisc) * (1.0 - THREE.MathUtils.smoothstep(sunDir.y, 0.14, 0.78));
+      const hLen = Math.hypot(sunDir.x, sunDir.z);
+      if (hLen > 1e-4 && sunAmt > 0.001) {
+        const shift = Math.min(0.14, 0.14 * sunAmt * (1.0 - wet * 0.55));
+        sunOx = -(sunDir.x / hLen) * shift;
+        sunOz = -(sunDir.z / hLen) * shift;
+      }
+    }
+
     if (Array.isArray(wheelsOrPose)) {
       const [fl, fr, rl, rr] = wheelsOrPose;
       x.subVectors(fr.position, fl.position).normalize();
@@ -627,6 +827,12 @@ export function createContactPatch(scene) {
       mesh.quaternion.setFromRotationMatrix(basis.makeBasis(x, y, z));
       mesh.position.copy(fl.position).add(fr.position).add(rl.position).add(rr.position)
         .multiplyScalar(.25).addScaledVector(y, (onGrid ? -.314 : -.308) - airborne);
+      if (sunOx !== 0 || sunOz !== 0) {
+        // Project sun offset onto local road plane (x, z) so contact shadow hugs slopes/banking cleanly
+        const localSunX = sunOx * x.x + sunOz * x.z;
+        const localSunZ = sunOx * z.x + sunOz * z.z;
+        mesh.position.addScaledVector(x, localSunX).addScaledVector(z, localSunZ);
+      }
       mat.opacity = opacity;
     } else if (wheelsOrPose) {
       if (wheelsOrPose.visible === false) {
@@ -642,7 +848,7 @@ export function createContactPatch(scene) {
       const px = typeof p.x === "number" ? p.x : p[0];
       const py = typeof p.y === "number" ? p.y : p[1];
       const pz = typeof p.z === "number" ? p.z : p[2];
-      mesh.position.set(px, py + 0.022, pz);
+      mesh.position.set(px + sunOx, py + 0.022, pz + sunOz);
       if (wheelsOrPose.quat) {
         const q = wheelsOrPose.quat;
         if (q.isQuaternion) mesh.quaternion.copy(q);

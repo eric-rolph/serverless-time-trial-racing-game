@@ -94,6 +94,7 @@ export class CockpitFeel {
     this.draftPhase = 0;
     this.scrapePhase = 0;
     this.wheelDmgPhase = 0;
+    this.flatSpotPhase = 0;
     this.misfirePhase = 0;
     this.kerbBuzzEnv = 0;
     this.kerbBuzzSide = 0;
@@ -168,6 +169,9 @@ export class CockpitFeel {
    *  - horizonLock: 0..1 (0 = rigid chassis-locked GoPro, 0.65 = iRacing default, 1.0 = full horizon stabilization)
    *  - headMotion:  0..1 (0 = rigid helmet, 0.65 = iRacing default, 1.0 = vivid physical shocks)
    *  - stableView:  boolean (when true, suppresses G-sway & look-to-apex while retaining gentle kerb/shift feel)
+   *  - flatSpotSev: optional 4-element array [FR, FL, RR, RL] (0..1) or scalar tire lockup flat-spot severity
+   *  - wheelSpin:   optional 4-element array [FR, FL, RR, RL] (rad) or scalar wheel spin angle for 1x/rev thump sync
+   *  - apexCurv:    optional signed upcoming track curvature (rad/m, +left / -right, i.e. -kappa from smoothedCurvature)
    */
   step({
     dtSec = 1 / 60,
@@ -191,6 +195,9 @@ export class CockpitFeel {
     scrapeIntensity = 0,
     wheelDamage = 0,
     engineDamage = 0,
+    flatSpotSev = null,
+    wheelSpin = null,
+    apexCurv = 0,
   } = {}) {
     const dt = clamp(finite(dtSec, 1 / 60), 0.001, 0.05);
     const hLock = clamp(finite(horizonLock, 0.65), 0, 1);
@@ -526,6 +533,44 @@ export class CockpitFeel {
       dmgRack += Math.sin(mp * 0.89) * 0.032 * engDmg * (0.4 + 0.6 * motion);
     }
 
+    // Tire lockup flat-spot once-per-revolution vertical thump & subtle steering-rim kick (0 when omitted/idle)
+    if (!idle && flatSpotSev && moving > 0.05 && (shockGain > 0 || motion > 0)) {
+      const wheelOmega = Math.min(138, spd / 0.33);
+      this.flatSpotPhase = (this.flatSpotPhase + dt * wheelOmega) % (Math.PI * 200);
+      const isArrSev = typeof flatSpotSev === "object" && flatSpotSev.length >= 4;
+      const isArrSpin = wheelSpin != null && typeof wheelSpin === "object" && wheelSpin.length >= 4;
+      const scalarSpin = (typeof wheelSpin === "number" && Number.isFinite(wheelSpin)) ? wheelSpin : null;
+      const rimGain = 0.4 + 0.6 * motion;
+      let fsHeave = 0;
+      let fsRoll = 0;
+      let fsPitch = 0;
+      let fsRack = 0;
+      for (let i = 0; i < 4; i++) {
+        const sev = isArrSev
+          ? clamp(finite(flatSpotSev[i]), 0, 1)
+          : (typeof flatSpotSev === "number" ? clamp(finite(flatSpotSev), 0, 1) : 0);
+        if (sev <= 0.01) continue;
+        const ang = isArrSpin
+          ? finite(wheelSpin[i])
+          : (scalarSpin !== null ? scalarSpin + i * 1.15 : this.flatSpotPhase + i * 1.15);
+        // Sharp once-per-revolution flat-spot road-contact strike (cos^6 peak at contact patch)
+        const c = 0.5 + 0.5 * Math.cos(ang);
+        const c2 = c * c;
+        const pulse = (c2 * c2 * c2) - 0.18;
+        const sideSign = (i & 1) ? 1 : -1; // 0=FR (-1), 1=FL (+1), 2=RR (-1), 3=RL (+1)
+        const isFront = i < 2;
+        const wAmp = sev * moving;
+        fsHeave += -pulse * (isFront ? 0.24 : 0.20) * wAmp;
+        fsRoll += pulse * sideSign * 0.14 * wAmp;
+        fsPitch += pulse * (isFront ? 0.14 : -0.10) * wAmp;
+        if (isFront) fsRack += pulse * sideSign * 0.088 * wAmp * rimGain;
+      }
+      dmgHeave += fsHeave;
+      dmgRoll += fsRoll;
+      dmgPitch += fsPitch;
+      dmgRack += fsRack;
+    }
+
     // 2nd-order critically/near-critically damped spring-mass neck integration
     // Substep if dt > 1/60 to guarantee unconditional stability on low-FPS frames
     const steps = dt > 0.022 ? 2 : 1;
@@ -613,8 +658,14 @@ export class CockpitFeel {
     const slipExitCue = counterBlend > 0
       ? (vSlip !== 0 ? vSlip * 0.16 : -clamp(rearSlipAvg, -0.35, 0.35) * 0.14) * counterBlend
       : 0;
+    // Predictive pre-turn-in Look-to-Apex (±3.5° = ±0.0611 rad) driven by upcoming signed curvature
+    // (+left / -right); strictly suppressed during countersteer or stableView (gGain === 0).
+    const rawApexCurv = finite(apexCurv, 0);
+    const predictiveApex = (counterBlend <= 0 && Math.abs(rawApexCurv) > 1e-4)
+      ? Math.tanh(rawApexCurv / 0.018) * 0.0611
+      : 0;
     const apexTarget = gGain > 0
-      ? clamp((effSteerTerm + effLatTerm + slipExitCue) * moving * gGain, -0.105, 0.105)
+      ? clamp((effSteerTerm + effLatTerm + slipExitCue + predictiveApex) * moving * gGain, -0.148, 0.148)
       : 0;
     const turningIn = (apexTarget * this.lookYaw < 0) || Math.abs(apexTarget) > Math.abs(this.lookYaw);
     const apexRate = turningIn ? 10.5 : 7.2;

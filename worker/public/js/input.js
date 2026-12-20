@@ -85,11 +85,16 @@ function steeringOptions() {
 }
 const EMPTY_PADS = Object.freeze([]);
 const KB_ASSIST_KEY = "sttr-kb-assist";
+const PAD_ASSIST_KEY = "sttr-pad-assist";
+export const LAUNCH_FINE_THROTTLE = 0.58; // lands cleanly inside the 4,200–5,600 RPM standing-start launch zone
 const DRIVE_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "KeyQ", "KeyE", "Space",
   "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "ShiftLeft", "ShiftRight"]);
 const GEARBOX_KEY = "sttr-shift-mode"; // "auto" | "manual" (absent = auto, the default; key shared with the HUD's fallback read)
 const DEFAULT_KB_ASSIST = {
   enabled: true, speedSteer: true, stability: true, traction: true, abs: true, response: 1, keyboardOnly: false,
+};
+const DEFAULT_PAD_ASSIST = {
+  enabled: true, traction: false, abs: false, stability: false,
 };
 
 function keyboardOptions(saved) {
@@ -98,6 +103,14 @@ function keyboardOptions(saved) {
     if (typeof saved?.[key] === "boolean") options[key] = saved[key];
   }
   options.response = finiteRange(saved?.response, 0.6, 1.5, 1);
+  return options;
+}
+
+function padOptions(saved) {
+  const options = { ...DEFAULT_PAD_ASSIST };
+  for (const key of ["enabled", "traction", "abs", "stability"]) {
+    if (typeof saved?.[key] === "boolean") options[key] = saved[key];
+  }
   return options;
 }
 
@@ -212,7 +225,7 @@ export class Input {
     this._liveOut = {
       speed: 0, steerAngle: 0, frontSlip: 0, rearSlip: 0,
       rearLon: 0, rearMinLon: 0, rearLock: 0, frontMinLon: 0, frontLock: 0,
-      frontGrip: 1, rearGrip: 1,
+      frontGrip: 1, rearGrip: 1, yawRate: 0,
     };
     this._liveDv = null;
     this._boundIds = [];
@@ -224,6 +237,13 @@ export class Input {
       this.kbAssist = keyboardOptions(JSON.parse(storageGet(KB_ASSIST_KEY)));
     } catch {
       this.kbAssist = { ...DEFAULT_KB_ASSIST };
+    }
+    // Opt-in handheld controller assists (TC / ABS / Counter-Steer Catch — all off by default
+    // so default gamepad behavior stays untouched until opted in; runs strictly pre-quantize()).
+    try {
+      this.padAssist = padOptions(JSON.parse(storageGet(PAD_ASSIST_KEY)));
+    } catch {
+      this.padAssist = { ...DEFAULT_PAD_ASSIST };
     }
     // Gearbox mode: AUTO by default; mapping a wheel shifter flips the
     // profile to MANUAL (DRIVETRAIN §6 — wheel users shift for themselves).
@@ -260,15 +280,40 @@ export class Input {
     this.kSteer = this.kThrottle = this.kBrake = this.kCounterEnv = 0;
     this.kTcEnv = this.kAbsEnv = 1;
     this.kFrontTrim = this.kYawTrim = 0;
+    this.kPrevYawRate = this.kYawAccFilt = 0;
     this.kPriorRear = this.kPriorFront = 0;
     this.kThrottleDemand = this.kBrakeDemand = 0;
     this.padSteer = 0;
     this.padSteerActive = false;
     this.padThrottle = 0;
     this.padBrake = 0;
+    this.padTcEnv = 1;
+    this.padAbsEnv = 1;
+    this.padCounterEnv = 0;
     this.autoPulseBits = this.autoPulseT = this.autoCooldown = 0;
     this.autoUpHoldT = 0;
     this.autoDownHoldT = 0;
+  }
+
+  /** True when either keyboard or controller TC is actively reducing throttle (< 0.94). */
+  get tcIntervening() {
+    return (this.kTcEnv < 0.94) || (this.padTcEnv < 0.94);
+  }
+
+  /** True when either keyboard or controller ABS is actively modulating brake (< 0.94). */
+  get absIntervening() {
+    return (this.kAbsEnv < 0.94) || (this.padAbsEnv < 0.94);
+  }
+
+  /** Fine-control throttle target for Shift+W: holds LAUNCH_FINE_THROTTLE (0.58)
+   *  on the standing-start grid so keyboard drivers hit the optimal 4,200–5,600 RPM
+   *  launch window, then blends smoothly to exact 0.50 once rolling (>= 3.5 m/s). */
+  getLaunchThrottleTarget(speedMps) {
+    const v = Math.max(0, finite(speedMps));
+    if (v <= 1.0) return LAUNCH_FINE_THROTTLE;
+    if (v >= 3.5) return 0.5;
+    const t = (v - 1.0) / 2.5;
+    return LAUNCH_FINE_THROTTLE + (0.5 - LAUNCH_FINE_THROTTLE) * (t * t * (3 - 2 * t));
   }
 
   releaseControls() {
@@ -852,6 +897,7 @@ export class Input {
       out.rearLock = computeAxleLock(sr2, sr3, useRearLoad ? l2 : finite(c.compression), useRearLoad ? l3 : finite(d.compression));
       out.frontMinLon = Math.min(sr0, sr1);
       out.frontLock = computeAxleLock(sr0, sr1, useFrontLoad ? l0 : finite(a.compression), useFrontLoad ? l1 : finite(b.compression));
+      out.yawRate = finite(simState.angVel?.[1]);
       return out;
     }
     if (!e?.memory || !e?.sim_state_ptr) {
@@ -864,6 +910,7 @@ export class Input {
       out.rearLock = 0;
       out.frontMinLon = 0;
       out.frontLock = 0;
+      out.yawRate = finite(simState?.angVel?.[1]);
       return out;
     }
     const ptr = e.sim_state_ptr();
@@ -884,6 +931,7 @@ export class Input {
     out.rearLock = computeAxleLock(sr2, sr3, useRearLoad ? l2 : wheel(2, 20), useRearLoad ? l3 : wheel(3, 20));
     out.frontMinLon = Math.min(sr0, sr1);
     out.frontLock = computeAxleLock(sr0, sr1, useFrontLoad ? l0 : wheel(0, 20), useFrontLoad ? l1 : wheel(1, 20));
+    out.yawRate = read(48);
     return out;
   }
 
@@ -921,13 +969,28 @@ export class Input {
     const frontGrip = finite(tel.frontGrip) || 1;
     const rearGrip = finite(tel.rearGrip) || 1;
     const minGrip = Math.min(frontGrip, rearGrip);
+    const yawRate = finite(tel.yawRate);
+    const rawYawAcc = dtSec > 1e-4 ? bounded((yawRate - this.kPrevYawRate) / dtSec, 8) : 0;
+    this.kPrevYawRate = yawRate;
+    this.kYawAccFilt += (rawYawAcc - this.kYawAccFilt) * Math.min(1, 24 * dtSec);
     if (enabled && stability && tel.speed > 5 && !hbHeld) {
       // The kernel exports signed radians. Positive rear slip corresponds to
       // the tail moving right, requiring right (negative) countersteer.
       const gripSlipScale = 0.65 + 0.35 * minGrip;
       const rearTrig = (wet ? 0.052 : 0.063) * gripSlipScale;
       const frontTrig = (wet ? 0.102 : 0.123) * (0.65 + 0.35 * frontGrip);
-      const counter = -Math.sign(tel.rearSlip) * Math.min(0.65, Math.max(0, Math.abs(tel.rearSlip) - rearTrig) * 2.55);
+      const v2 = tel.speed * tel.speed;
+      const maxLatA = (wet ? 7.9 + 0.0011 * v2 : 10.8 + 0.00165 * v2) * (0.55 + 0.45 * minGrip);
+      const maxSteadyYaw = maxLatA / Math.max(tel.speed, 6);
+      const slipCounter = -Math.sign(tel.rearSlip) * Math.min(0.65, Math.max(0, Math.abs(tel.rearSlip) - rearTrig) * 2.55);
+      // Yaw-rate & smoothed yaw-acceleration derivative damping into kCounterEnv
+      // arrests snap-oversteer tank-slappers without interfering with steady cornering.
+      const excessYaw = Math.sign(yawRate) * Math.max(0, Math.abs(yawRate) - maxSteadyYaw * 0.92);
+      const slideGate = Math.max(0, Math.min(1, (Math.abs(tel.rearSlip) - rearTrig * 0.65) / 0.06));
+      const yawVelDamp = (yawRate * tel.rearSlip > 0 ? -yawRate * slideGate * 0.14 : 0) - excessYaw * 0.22;
+      const yawAccGate = Math.max(slideGate, Math.min(1, Math.abs(excessYaw) / 0.25));
+      const yawAccDamp = -bounded(this.kYawAccFilt * 0.028 * yawAccGate, 0.16);
+      const counter = bounded(slipCounter + yawVelDamp + yawAccDamp, 0.65);
       this.kCounterEnv += (counter - this.kCounterEnv) * Math.min(1, 38 * dtSec);
       const trim = Math.max(0, Math.abs(tel.frontSlip) - frontTrig) * 2.8;
       this.kFrontTrim += (trim - this.kFrontTrim) * Math.min(1, 25 * dtSec);
@@ -936,22 +999,20 @@ export class Input {
       // In the bicycle model, delta - alphaFront + alphaRear = wheelbase / radius.
       // Unwind early when rotation rises too quickly for speed-dependent aero & thermal grip.
       const bend = tel.steerAngle - tel.frontSlip + tel.rearSlip;
-      const v2 = tel.speed * tel.speed;
-      const maxLatA = (wet ? 7.9 + 0.0011 * v2 : 10.8 + 0.00165 * v2) * (0.55 + 0.45 * minGrip);
       const limit = 2.6 * maxLatA / v2;
       const yawTrim = Math.sign(bend) * Math.max(0, Math.abs(bend) - limit) * 5;
       this.kYawTrim += (yawTrim - this.kYawTrim) * Math.min(1, 55 * dtSec);
       if (steer * this.kYawTrim > 0) steer -= bounded(this.kYawTrim, Math.abs(steer));
       steer = bounded(steer + this.kCounterEnv, 1);
     } else {
-      this.kCounterEnv = this.kFrontTrim = this.kYawTrim = 0;
+      this.kCounterEnv = this.kFrontTrim = this.kYawTrim = this.kYawAccFilt = 0;
     }
 
     // Brake wins a key overlap. Integrate the pedal at the requested rate
     // until measured wheel slip calls for a hold or release. This avoids the
     // old fixed ABS floor, which could keep wet tires locked indefinitely.
     const gas = thHeld && !brHeld;
-    const gasTarget = gas ? travel : 0;
+    const gasTarget = gas ? (fine ? this.getLaunchThrottleTarget(tel.speed) : 1) : 0;
     const brakeTarget = brHeld ? travel : 0;
     // Below 4% slip, let the pedals take up normally. Throttle watches the
     // highest-spin rear tire; braking uses quadratic load-weighted front slip
@@ -1008,8 +1069,14 @@ export class Input {
       }
     }
     this.kPriorFront = front;
-    this.kBrakeDemand = pedalStep(this.kBrakeDemand, brakeTarget, brakeRiseRate, 14, dtSec);
-    const nextBrake = pedalStep(this.kBrake, brakeTarget, brakeRiseRate, 14, dtSec);
+    // Soften keyboard brake release rate (14/s -> 7.5/s) while actively turning
+    // (|kSteer| > 0.25) so lifting off the brake into an apex produces smooth trail-braking.
+    const absKSteer = Math.abs(this.kSteer);
+    const brakeRelease = absKSteer > 0.25
+      ? (14 - 6.5 * Math.min(1, (absKSteer - 0.25) / 0.08))
+      : 14;
+    this.kBrakeDemand = pedalStep(this.kBrakeDemand, brakeTarget, brakeRiseRate, brakeRelease, dtSec);
+    const nextBrake = pedalStep(this.kBrake, brakeTarget, brakeRiseRate, brakeRelease, dtSec);
     let brakeVal = limitPedal(this.kBrake, nextBrake, brakeStep, 16, dtSec);
     if (absActive && effLock < 0.26) {
       const floor = Math.min(nextBrake, brakeTarget, this.kBrake + brakeRise * dtSec, wet ? 0.10 : 0.15);
@@ -1101,6 +1168,9 @@ export class Input {
               this.padSteer = 0;
               this.padThrottle = 0;
               this.padBrake = 0;
+              this.padTcEnv = 1;
+              this.padAbsEnv = 1;
+              this.padCounterEnv = 0;
               this.padSteerActive = false;
               if (rawSteer !== null) {
                 this.kSteer = 0;
@@ -1217,13 +1287,75 @@ export class Input {
           padBrake = pedalStep(this.padBrake, curvedBrake, 7.2, 16, dtSec);
         }
         const padHb = np.south;
+
+        // Opt-in smooth Controller Assists (TC, ABS, Counter-Steer Catch):
+        // strictly pre-quantize(), low-bandwidth (< 5 Hz continuous float envelopes,
+        // zero plateaus, zero synthetic dither) — 100% inert until opted in via setPadAssist().
+        const pa = this.padAssist;
+        const paOn = Boolean(pa?.enabled) && simState !== null && Boolean(tel);
+        if (paOn && (pa.stability || pa.traction || pa.abs)) {
+          const padWet = !!this.sim()?.wet;
+          const pFrontGrip = finite(tel.frontGrip) || 1;
+          const pRearGrip = finite(tel.rearGrip) || 1;
+          const pMinGrip = Math.min(pFrontGrip, pRearGrip);
+
+          if (pa.stability && padSpeed > 6 && !padHb) {
+            const pRearTrig = (padWet ? 0.068 : 0.082) * (0.65 + 0.35 * pMinGrip);
+            const pSlipCounter = -Math.sign(rearSlip) * Math.min(0.42, Math.max(0, absRear - pRearTrig) * 1.85);
+            const pYawRate = finite(tel.yawRate);
+            const pSlideGate = Math.max(0, Math.min(1, (absRear - pRearTrig * 0.75) / 0.06));
+            const pYawDamp = pYawRate * rearSlip > 0 ? -bounded(pYawRate * 0.08 * pSlideGate, 0.14) : 0;
+            const pTargetCounter = bounded(pSlipCounter + pYawDamp, 0.42);
+            this.padCounterEnv += (pTargetCounter - this.padCounterEnv) * Math.min(1, 26 * dtSec);
+            padSteer = bounded(padSteer + this.padCounterEnv, 1);
+          } else {
+            this.padCounterEnv += (0 - this.padCounterEnv) * Math.min(1, 20 * dtSec);
+            if (Math.abs(this.padCounterEnv) < 1e-4) this.padCounterEnv = 0;
+          }
+
+          if (pa.traction && padThrottle > 0.05 && !padHb) {
+            const pTcTarget = (padWet ? 0.085 : 0.12) * (0.65 + 0.35 * pRearGrip);
+            const exLon = Math.max(0, tel.rearLon - pTcTarget);
+            const exLat = padSpeed > 6 ? Math.max(0, absRear - (padWet ? 0.09 : 0.115)) : 0;
+            const tcGoal = Math.max(0.18, 1 - exLon * 4.5 - exLat * 3.8);
+            const tcRate = tcGoal < this.padTcEnv ? 22 : 8;
+            this.padTcEnv += (tcGoal - this.padTcEnv) * Math.min(1, tcRate * dtSec);
+            padThrottle *= this.padTcEnv;
+          } else {
+            this.padTcEnv += (1 - this.padTcEnv) * Math.min(1, 10 * dtSec);
+            if (this.padTcEnv > 0.999) this.padTcEnv = 1;
+          }
+
+          if (pa.abs && padBrake > 0.05 && padSpeed > 2.5) {
+            const pBaseTarget = (padWet ? 0.082 : 0.118) * (0.65 + 0.35 * pFrontGrip);
+            const pLatFrac = Math.min(1, Math.abs(tel.frontSlip) / 0.145);
+            const pTargetLock = pBaseTarget * Math.sqrt(Math.max(0.35, 1 - 0.42 * pLatFrac * pLatFrac));
+            const pEffLock = tel.rearLock > pTargetLock + 0.04
+              ? Math.max(tel.frontLock, tel.rearLock - 0.025)
+              : tel.frontLock;
+            const exLock = Math.max(0, pEffLock - pTargetLock);
+            const absGoal = Math.max(0.22, 1 - exLock * 5.2);
+            const absRate = absGoal < this.padAbsEnv ? 24 : 10;
+            this.padAbsEnv += (absGoal - this.padAbsEnv) * Math.min(1, absRate * dtSec);
+            padBrake *= this.padAbsEnv;
+          } else {
+            this.padAbsEnv += (1 - this.padAbsEnv) * Math.min(1, 12 * dtSec);
+            if (this.padAbsEnv > 0.999) this.padAbsEnv = 1;
+          }
+        } else {
+          this.padTcEnv = 1;
+          this.padAbsEnv = 1;
+          this.padCounterEnv = 0;
+        }
+
         const padActive = Math.abs(rawPadSteer) > 0.03 || rawPadThrottle > 0.03 || rawPadBrakeIn > 0.03 || padHb;
         if (padActive || (!kbMoving && !this.kbOwned)) {
           if (padActive) {
             this.kbOwned = false;
             this.kSteer = this.kThrottle = this.kBrake = 0;
             this.kThrottleDemand = this.kBrakeDemand = 0;
-            this.kCounterEnv = this.kFrontTrim = this.kYawTrim = 0;
+            this.kCounterEnv = this.kFrontTrim = this.kYawTrim = this.kYawAccFilt = 0;
+            this.kTcEnv = this.kAbsEnv = 1;
           }
           this.padSteer = padSteer;
           this.padThrottle = padThrottle;
@@ -1247,6 +1379,9 @@ export class Input {
       this.padSteer = 0;
       this.padThrottle = 0;
       this.padBrake = 0;
+      this.padTcEnv = 1;
+      this.padAbsEnv = 1;
+      this.padCounterEnv = 0;
       this.padSteerActive = false;
       const kb = this.sampleKeyboard(dtSec, simState);
       telRead = true;
@@ -1280,6 +1415,15 @@ export class Input {
     if (next.keyboardOnly !== this.kbAssist.keyboardOnly) this.releaseControls();
     this.kbAssist = next;
     storageSet(KB_ASSIST_KEY, JSON.stringify(this.kbAssist));
+  }
+
+  setPadAssist(patch) {
+    const next = padOptions({ ...this.padAssist, ...patch });
+    this.padAssist = next;
+    if (!next.enabled || !next.traction) this.padTcEnv = 1;
+    if (!next.enabled || !next.abs) this.padAbsEnv = 1;
+    if (!next.enabled || !next.stability) this.padCounterEnv = 0;
+    storageSet(PAD_ASSIST_KEY, JSON.stringify(this.padAssist));
   }
 
   clearCalibration() {

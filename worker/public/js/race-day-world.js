@@ -10,6 +10,8 @@ import * as THREE from "../vendor/three.module.js";
 import { applyWorldAtmosphere, WORLD_ATMO } from "./lighting.js";
 import { createJumbotronKit } from "./info-boards.js";
 
+const REFLECT_CAR_LAYER = 28;
+
 function makePrng(seed) {
   let s = (seed >>> 0) || 1;
   return () => (s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296;
@@ -113,6 +115,23 @@ function mergeSimpleGeos(geos) {
   out.setIndex(new THREE.BufferAttribute(idxOut, 1));
   out.computeBoundingSphere();
   return out;
+}
+
+/** Build a finite tapered cylinder strut between (x0,y0,z0) and (x1,y1,z1). */
+function makeStrutGeo(x0, y0, z0, x1, y1, z1, r = 0.04, segs = 7) {
+  const dx = x1 - x0, dy = y1 - y0, dz = z1 - z0;
+  const len = Math.max(1e-4, Math.hypot(dx, dy, dz));
+  const geo = new THREE.CylinderGeometry(r * 0.88, r, len, segs);
+  const up = new THREE.Vector3(0, 1, 0);
+  const dir = new THREE.Vector3(dx / len, dy / len, dz / len);
+  const q = new THREE.Quaternion().setFromUnitVectors(up, dir);
+  const m = new THREE.Matrix4().compose(
+    new THREE.Vector3((x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5),
+    q,
+    new THREE.Vector3(1, 1, 1)
+  );
+  geo.applyMatrix4(m);
+  return geo;
 }
 
 function tagWalkGeo(geo, partId, weightFn, kneeFn, pivot) {
@@ -507,12 +526,12 @@ function buildWalkingSpectators(layout, windUniform, carPosUniform, crowdCheerUn
   const walkMetaArr = new Float32Array(count * 4);
 
   const SHIRT_PAL = [
-    0xd42620, 0x1e56b8, 0xf2f4f7, 0x222730, 0xf0a61c, 0x169a58,
-    0xe6561a, 0x189ab4, 0x7c2d8a, 0xc8ccd4, 0x3b6e4c, 0xb82048,
+    0x8e2420, 0x223a5c, 0xd8dce0, 0x262b34, 0x9c7228, 0x2d543c,
+    0x8a4424, 0x2e586c, 0x484d58, 0xb8bec6, 0x3b4e3e, 0x6e2030,
   ];
-  const PANTS_PAL = [0x263242, 0x1e2228, 0x484d55, 0x6c5e4a, 0x2d3c52, 0x32302d];
-  const SKIN_PAL = [0xf2ccb4, 0xe4b292, 0xcf946e, 0xa86e4c, 0x7a4c32, 0xdba27e];
-  const CAP_PAL = [0x221e1b, 0x4a3424, 0x9c7444, 0xd42620, 0x1e56b8, 0xf2f4f7, 0x242830, 0xf0a61c];
+  const PANTS_PAL = [0x263242, 0x1e2228, 0x42474f, 0x5c5244, 0x2b384c, 0x302e2c];
+  const SKIN_PAL = [0xebc4ac, 0xdcaa8a, 0xc88d68, 0xa26948, 0x764830, 0xd49c78];
+  const CAP_PAL = [0x22201e, 0x463426, 0x866844, 0x8a2220, 0x203858, 0xdedcd6, 0x262a32, 0x4a525c];
 
   const dummy = new THREE.Object3D();
   const col = new THREE.Color();
@@ -694,6 +713,7 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
         cloudShadows: true,
         dualCascade: true,
         aerialPerspective: true,
+        wetSurface: true,
         cloudStrength: 0.72,
         farFadeStart: 145.0,
         farFadeEnd: 215.0,
@@ -926,6 +946,7 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
       cloudShadows: true,
       dualCascade: true,
       aerialPerspective: true,
+      wetSurface: true,
       cloudStrength: 0.72,
       farFadeStart: 145.0,
       farFadeEnd: 215.0,
@@ -1952,6 +1973,7 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
       jackGroup.add(new THREE.Mesh(mergeSimpleGeos(jDark), blanketMat));
       jackGroup.add(new THREE.Mesh(mergeSimpleGeos(jMetal), galvSteelMat));
       boxGroup.add(jackGroup);
+      group.userData.jackGroup = jackGroup;
     }
 
     // Pressurized 3-Cylinder Steel Nitrogen Bottle Cage tucked cleanly beside Box #27 (Ref Photo 2!)
@@ -2047,6 +2069,7 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
           cloudShadows: true,
           dualCascade: true,
           aerialPerspective: true,
+          wetSurface: true,
           cloudStrength: 0.60,
           farFadeStart: 145.0,
           farFadeEnd: 215.0,
@@ -2370,6 +2393,7 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
         const lens = new THREE.Mesh(lensGeo, lampMats[li]);
         lens.name = lampNames[li];
         lens.position.set(lampOffsets[li], barY, barZ - 0.078);
+        lens.layers.enable(REFLECT_CAR_LAYER);
         relGroup.add(lens);
       }
       boxGroup.add(relGroup);
@@ -2492,9 +2516,9 @@ function buildRVCampgrounds(layout, windUniform) {
     metalness: 0.84,
   });
 
-  // Striped extended fabric awning + aluminum poles on the track-facing side!
+  // Striped extended fabric awning + aluminum poles on the track-facing side (with subtle GPU cloth wind-ripple!)
   const awningParts = [];
-  const canopy = new THREE.BoxGeometry(2.45, 0.08, 5.2);
+  const canopy = new THREE.BoxGeometry(2.45, 0.06, 5.2, 6, 1, 10);
   canopy.rotateZ(0.18);
   canopy.translate(2.40, 2.52, -0.2);
   awningParts.push(canopy);
@@ -2506,11 +2530,31 @@ function buildRVCampgrounds(layout, windUniform) {
   const awningGeo = mergeSimpleGeos(awningParts);
   const awningTex = makeCanvasTexture(128, 128, (ctx, w, h) => {
     for (let s = 0; s < 8; s++) {
-      ctx.fillStyle = s % 2 === 0 ? "#f4f6f8" : "#2258a8";
+      ctx.fillStyle = s % 2 === 0 ? "#e6e8ec" : "#2b4a6e";
       ctx.fillRect(0, (s * h) / 8, w, h / 8 + 1);
     }
   });
   const awningMat = new THREE.MeshStandardMaterial({ map: awningTex, roughness: 0.84, side: THREE.DoubleSide });
+  awningMat.userData.hasAtmo = true;
+  awningMat.customProgramCacheKey = () => "ApexCampAwningWave2026_v1";
+  awningMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uWindTime = windUniform;
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "#include <common>\nuniform float uWindTime;")
+      .replace("#include <begin_vertex>", `#include <begin_vertex>
+float awMask = smoothstep(2.15, 2.38, position.y) * smoothstep(1.30, 3.45, position.x);
+float awPh = uWindTime * 4.2 + position.z * 1.45 + instanceMatrix[3].x * 0.19;
+transformed.y += sin(awPh) * 0.035 * awMask;`);
+    applyWorldAtmosphere?.(shader, {
+      cloudShadows: true,
+      dualCascade: true,
+      aerialPerspective: true,
+      wetSurface: true,
+      cloudStrength: 0.60,
+      farFadeStart: 145.0,
+      farFadeEnd: 215.0,
+    });
+  };
 
   // Warm dusk/night camp string light bulbs along the awning outer rim (emissive PBR, ZERO PointLight!)
   const bulbParts = [];
@@ -2649,16 +2693,79 @@ function buildRVCampgrounds(layout, windUniform) {
         deckParts.push(colorizeGeo(post, railCol));
       }
     }
-    // 2 cheering rooftop spectators standing on the viewing deck watching the track!
-    const specColors = [0xd42620, 0x1e56b8];
-    for (let s = 0; s < 2; s++) {
-      const sz = -1.1 + s * 1.85;
-      const body = new THREE.CylinderGeometry(0.18, 0.14, 1.15, 8);
-      body.translate(0.55, 3.76, sz);
-      deckParts.push(colorizeGeo(body, specColors[s]));
-      const hd = new THREE.SphereGeometry(0.13, 8, 6);
-      hd.translate(0.55, 4.48, sz);
-      deckParts.push(colorizeGeo(hd, 0xe8ba9c));
+    // 2 anatomically proportioned race-day spectators standing on the viewing deck watching the track (+X)
+    // (head, neck, tapered team jacket torso, shoulders/arms, trousers/shoes, peaked race cap — natural muted tones!)
+    const roofSpecProfiles = [
+      { x: 0.62, z: -1.05, jacket: 0x22334a, pants: 0x252b34, skin: 0xd9a888, cap: 0xdcdad2, raiseRight: false },
+      { x: 0.56, z: 0.78, jacket: 0x862220, pants: 0x2e333c, skin: 0xc48b68, cap: 0x222934, raiseRight: true },
+    ];
+    for (let s = 0; s < roofSpecProfiles.length; s++) {
+      const sp = roofSpecProfiles[s];
+      const by = 3.20; // top surface of deck floor
+      // Grounded shoes & slightly staggered natural legs (hip -> knee -> ankle)
+      for (const lz of [-0.095, 0.095]) {
+        const legStr = lz > 0 ? 0.03 : -0.02;
+        const shoe = new THREE.BoxGeometry(0.22, 0.068, 0.095);
+        shoe.translate(sp.x + 0.03 + legStr, by + 0.034, sp.z + lz);
+        deckParts.push(colorizeGeo(shoe, 0x1a1d22));
+        const calf = new THREE.CylinderGeometry(0.056, 0.044, 0.40, 8);
+        calf.translate(sp.x + legStr, by + 0.25, sp.z + lz);
+        deckParts.push(colorizeGeo(calf, sp.pants));
+        const thigh = new THREE.CylinderGeometry(0.072, 0.058, 0.42, 8);
+        thigh.translate(sp.x + legStr * 0.5, by + 0.64, sp.z + lz);
+        deckParts.push(colorizeGeo(thigh, sp.pants));
+      }
+      // Pelvis / belt band
+      const hips = new THREE.CylinderGeometry(0.142, 0.146, 0.15, 10);
+      hips.scale(0.76, 1.0, 1.08);
+      hips.translate(sp.x, by + 0.87, sp.z);
+      deckParts.push(colorizeGeo(hips, sp.pants));
+      // Tapered athletic torso / motorsport team jacket (broader shoulders tapering to waist)
+      const torso = new THREE.CylinderGeometry(0.185, 0.138, 0.50, 10);
+      torso.scale(0.68, 1.0, 1.12);
+      torso.translate(sp.x, by + 1.18, sp.z);
+      deckParts.push(colorizeGeo(torso, sp.jacket));
+      // Subtle jacket collar & shoulders
+      const collar = new THREE.CylinderGeometry(0.074, 0.092, 0.065, 8);
+      collar.translate(sp.x, by + 1.44, sp.z);
+      deckParts.push(colorizeGeo(collar, 0x1c222b));
+      for (const side of [-1, 1]) {
+        const shZ = sp.z + side * 0.21;
+        const sh = new THREE.SphereGeometry(0.062, 8, 6);
+        sh.translate(sp.x, by + 1.37, shZ);
+        deckParts.push(colorizeGeo(sh, sp.jacket));
+        if (sp.raiseRight && side > 0) {
+          // One arm casually raised waving/cheering toward track
+          deckParts.push(colorizeGeo(makeStrutGeo(sp.x, by + 1.36, shZ, sp.x + 0.16, by + 1.48, shZ + 0.08, 0.045, 7), sp.jacket));
+          deckParts.push(colorizeGeo(makeStrutGeo(sp.x + 0.16, by + 1.48, shZ + 0.08, sp.x + 0.24, by + 1.66, shZ + 0.04, 0.036, 7), sp.jacket));
+          const hand = new THREE.SphereGeometry(0.040, 7, 5);
+          hand.translate(sp.x + 0.25, by + 1.69, shZ + 0.04);
+          deckParts.push(colorizeGeo(hand, sp.skin));
+        } else {
+          // Relaxed upper arm + forearm resting forward toward deck safety rail (+X)
+          deckParts.push(colorizeGeo(makeStrutGeo(sp.x, by + 1.36, shZ, sp.x + 0.14, by + 1.12, shZ + side * 0.02, 0.046, 7), sp.jacket));
+          deckParts.push(colorizeGeo(makeStrutGeo(sp.x + 0.14, by + 1.12, shZ + side * 0.02, sp.x + 0.36, by + 0.90, shZ - side * 0.04, 0.036, 7), sp.jacket));
+          const hand = new THREE.SphereGeometry(0.038, 7, 5);
+          hand.translate(sp.x + 0.38, by + 0.88, shZ - side * 0.04);
+          deckParts.push(colorizeGeo(hand, sp.skin));
+        }
+      }
+      // Anatomical neck, sculpted oval head, and peaked race-day cap facing track (+X)
+      const neck = new THREE.CylinderGeometry(0.046, 0.052, 0.085, 8);
+      neck.translate(sp.x + 0.01, by + 1.49, sp.z);
+      deckParts.push(colorizeGeo(neck, sp.skin));
+      const hd = new THREE.SphereGeometry(0.102, 10, 8);
+      hd.scale(0.92, 1.08, 0.86);
+      hd.translate(sp.x + 0.02, by + 1.61, sp.z);
+      deckParts.push(colorizeGeo(hd, sp.skin));
+      const capCrown = new THREE.SphereGeometry(0.106, 10, 6, 0, Math.PI * 2, 0, Math.PI * 0.56);
+      capCrown.scale(0.96, 0.92, 0.90);
+      capCrown.translate(sp.x + 0.015, by + 1.635, sp.z);
+      deckParts.push(colorizeGeo(capCrown, sp.cap));
+      const capBrim = new THREE.BoxGeometry(0.11, 0.016, 0.13);
+      capBrim.rotateZ(-0.10);
+      capBrim.translate(sp.x + 0.105, by + 1.645, sp.z);
+      deckParts.push(colorizeGeo(capBrim, sp.cap));
     }
     const deckGeo = mergeSimpleGeos(deckParts);
     const deckMat = new THREE.MeshStandardMaterial({ roughness: 0.65, metalness: 0.18, vertexColors: true });
@@ -2739,7 +2846,7 @@ function buildRVCampgrounds(layout, windUniform) {
       }
     }
   });
-  const clothGeo = new THREE.PlaneGeometry(1.55, 0.92, 8, 3);
+  const clothGeo = new THREE.PlaneGeometry(1.55, 0.92, 14, 5);
   clothGeo.translate(0.78, 5.42, 0);
   const clothMat = new THREE.MeshStandardMaterial({ map: campFlagTex, roughness: 0.76, side: THREE.DoubleSide });
   clothMat.userData.hasAtmo = true;
@@ -2747,16 +2854,34 @@ function buildRVCampgrounds(layout, windUniform) {
   clothMat.onBeforeCompile = (shader) => {
     shader.uniforms.uWindTime = windUniform;
     shader.vertexShader = shader.vertexShader
-      .replace("#include <common>", "#include <common>\nuniform float uWindTime;")
+      .replace("#include <common>", "#include <common>\nuniform float uWindTime;\nvarying float vCampFlagFold;")
+      .replace("#include <beginnormal_vertex>", `#include <beginnormal_vertex>
+float cfU = clamp(position.x / 1.55, 0.0, 1.0);
+float cfV = clamp((position.y - 4.96) / 0.92, 0.0, 1.0);
+float cfSeed = instanceMatrix[3].x * 0.21 + instanceMatrix[3].z * 0.17;
+float cfPh = uWindTime * 6.8 - cfU * 6.4 + cfSeed;
+float cfPh2 = uWindTime * 11.4 - cfU * 11.8 + cfV * 2.4 + cfSeed * 1.6;
+float cfFlex = cfU * (0.35 + 0.65 * cfU);
+float cfDzDu = (-cos(cfPh) * 6.4 * 0.21 - cos(cfPh2) * 11.8 * 0.068) * cfFlex / 1.55;
+float cfDzDv = (cos(cfPh2) * 2.4 * 0.068) * cfFlex / 0.92;
+objectNormal = normalize(vec3(-cfDzDu, -cfDzDv, 1.0));`)
       .replace("#include <begin_vertex>", `#include <begin_vertex>
-float cU = clamp(position.x / 1.55, 0.0, 1.0);
-float ph = uWindTime * 6.4 - cU * 4.8 + instanceMatrix[3].x * 0.21 + instanceMatrix[3].z * 0.17;
-transformed.z += sin(ph) * 0.18 * cU + sin(ph * 1.9) * 0.06 * cU;
-transformed.y += cos(ph * 0.85) * 0.05 * cU;`);
+float cfW1 = sin(cfPh) * 0.21;
+float cfW2 = sin(cfPh2) * 0.068;
+float cfDisp = (cfW1 + cfW2) * cfFlex;
+vCampFlagFold = clamp(0.5 + cfDzDu * 0.45, 0.0, 1.0);
+transformed.z += cfDisp;
+transformed.y += cos(cfPh * 0.85) * 0.125 * cfFlex - 0.11 * cfFlex * cfU;
+transformed.x -= abs(cfDisp) * 0.16 * cfFlex;`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", "#include <common>\nvarying float vCampFlagFold;")
+      .replace("#include <color_fragment>", `#include <color_fragment>
+diffuseColor.rgb *= (0.62 + 0.50 * vCampFlagFold);`);
     applyWorldAtmosphere?.(shader, {
       cloudShadows: true,
       dualCascade: true,
       aerialPerspective: true,
+      wetSurface: true,
       cloudStrength: 0.60,
       farFadeStart: 145.0,
       farFadeEnd: 215.0,
@@ -2764,7 +2889,7 @@ transformed.y += cos(ph * 0.85) * 0.05 * cU;`);
   };
   const clothMesh = new THREE.InstancedMesh(clothGeo, clothMat, flagCoords.length);
   clothMesh.name = "RV camp flags";
-  const FLAG_COLS = [0xdc2824, 0x1e58b8, 0xf4a81e, 0x16a85a, 0xf2f5f8, 0xe85a1c];
+  const FLAG_COLS = [0xb62824, 0x224a84, 0xc88e24, 0x24784a, 0xe4e8ee, 0xb84c20];
   for (let i = 0; i < flagCoords.length; i++) {
     const f = flagCoords[i];
     dummy.position.set(f.x, f.y, f.z);
@@ -3504,6 +3629,7 @@ export function buildRaceDayWorld(layout, windUniform, carPosUniform, crowdCheer
         cloudShadows: true,
         dualCascade: true,
         aerialPerspective: true,
+        wetSurface: true,
         cloudStrength: 0.60,
         farFadeStart: 145.0,
         farFadeEnd: 215.0,
@@ -3521,6 +3647,9 @@ export function buildRaceDayWorld(layout, windUniform, carPosUniform, crowdCheer
 
   const lollipopArm = pitVisuals?.userData?.lollipopArm || null;
   const releaseLights = pitVisuals?.userData?.releaseLights || null;
+  const jackGroup = pitVisuals?.userData?.jackGroup || null;
+  const jackBaseY = jackGroup ? jackGroup.position.y : 0;
+  let jackTargetY = jackBaseY;
   let lollipopTargetRot = -0.45;
   let lollipopInitialized = false;
   let lastPitChoreoTime = null;
@@ -3533,18 +3662,27 @@ export function buildRaceDayWorld(layout, windUniform, carPosUniform, crowdCheer
 
     // Smooth target pose for lollipop arm: down at 0.08 rad during service, raised -1.18 rad on release ("GO!")
     lollipopTargetRot = released ? -1.18 : (servicing ? 0.08 : (active ? 0.0 : -0.45));
+    // Subtle quick-lift jack Y-lift synced cleanly to pitBoxUniform.w (prog: lift 0.08..0.22, hold, drop 0.76..0.88)
+    let jackLift = 0;
+    if (servicing && !released && prog > 0.08 && prog < 0.88) {
+      const up = THREE.MathUtils.smoothstep(prog, 0.08, 0.22);
+      const dn = 1.0 - THREE.MathUtils.smoothstep(prog, 0.76, 0.88);
+      jackLift = 0.068 * up * dn;
+    }
+    jackTargetY = jackBaseY + jackLift;
     if (lollipopArm && !lollipopInitialized) {
       lollipopArm.rotation.x = lollipopTargetRot;
+      if (jackGroup) jackGroup.position.y = jackTargetY;
       lollipopInitialized = true;
     }
 
     // Overhead 3-lamp F1 Pit Release Light Bar:
     //   0.00-0.74 servicing: RED (HOLD)
-    //   0.74-0.93 servicing: AMBER (1ST GEAR)
-    //   >= 0.93 or released: BRIGHT EMERALD GREEN (GO!)
+    //   0.74-0.995 servicing: AMBER (1ST GEAR READY)
+    //   >= 0.995 or explicit released: BRIGHT EMERALD GREEN (GO! — flips strictly at brake release)
     if (releaseLights) {
       const { redMat, amberMat, greenMat } = releaseLights;
-      if (released || (servicing && prog >= 0.93)) {
+      if (released || (servicing && prog >= 0.995)) {
         redMat.emissiveIntensity = 0.05;
         amberMat.emissiveIntensity = 0.05;
         greenMat.emissiveIntensity = 5.2;
@@ -3575,14 +3713,17 @@ export function buildRaceDayWorld(layout, windUniform, carPosUniform, crowdCheer
     }
     const rawDt = t - lastPitChoreoTime;
     lastPitChoreoTime = t;
-    if (!lollipopArm) return;
+    if (!lollipopArm && !jackGroup) return;
     if (rawDt < -0.25 || rawDt > 2.0) {
-      lollipopArm.rotation.x = lollipopTargetRot;
+      if (lollipopArm) lollipopArm.rotation.x = lollipopTargetRot;
+      if (jackGroup) jackGroup.position.y = jackTargetY;
       return;
     }
     if (rawDt <= 0) return;
     const dt = Math.min(0.1, rawDt);
-    lollipopArm.rotation.x += (lollipopTargetRot - lollipopArm.rotation.x) * (1 - Math.exp(-11.5 * dt));
+    const alpha = 1 - Math.exp(-11.5 * dt);
+    if (lollipopArm) lollipopArm.rotation.x += (lollipopTargetRot - lollipopArm.rotation.x) * alpha;
+    if (jackGroup) jackGroup.position.y += (jackTargetY - jackGroup.position.y) * alpha;
   };
   setPitBoxState(false, false, false, 0);
 

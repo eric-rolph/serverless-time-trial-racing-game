@@ -425,8 +425,12 @@ export class AIRaceManager {
     this.playerDraftAero = 1.0;
     this.playerDraftBest = 0;
     this.playerDraftPan = 0;
+    this.playerDrsEligible = false;
+    this.playerDrsOpen = false;
+    this.playerGapAheadSec = Infinity;
     this.playerCompound = "S";
     this.playerPitStops = 0;
+    this.playerOutLapTimer = 0;
     this.playerSectorStates = new Uint8Array(3);
     this.sessionSectorBestsMs = new Float64Array(3).fill(Infinity);
     this._pitCarsPerLap = new Int32Array(25);
@@ -469,6 +473,8 @@ export class AIRaceManager {
       feintTargetLat: 0,
       feintSwitchLat: 0,
       hasFeintTarget: false,
+      minGapAheadSec: Infinity,
+      lateBrakeLunge: false,
     };
     this._telBuf = {
       rpm: 1200,
@@ -501,6 +507,7 @@ export class AIRaceManager {
       brake: 0,
       draft: 0,
       pop: 0,
+      lockup: 0,
     }));
     this._minimapScratch = [];
     this._minimapPool = Array.from({ length: 8 }, () => ({ pos: null, hexCss: "#ffffff", code: "" }));
@@ -638,6 +645,10 @@ export class AIRaceManager {
     this.playerDraftAero = 1.0;
     this.playerDraftBest = 0;
     this.playerDraftPan = 0;
+    this.playerDrsEligible = false;
+    this.playerDrsOpen = false;
+    this.playerGapAheadSec = Infinity;
+    this.playerOutLapTimer = 0;
     this.gridClockSec = 0;
     this._standingsDirty = true;
     this._resetSpotter();
@@ -728,6 +739,7 @@ export class AIRaceManager {
     this._pitCarsPerLap.fill(0);
     this.playerCompound = this.wet ? "W" : "S";
     this.playerPitStops = 0;
+    this.playerOutLapTimer = 0;
     const sortedRivals = [...rivals].sort((a, b) => b.skill - a.skill);
     let rCursor = 0;
     for (let slot = 0; slot < totalCars; slot++) {
@@ -812,6 +824,7 @@ export class AIRaceManager {
         mistakeCooldown: 12 + ((slot * 7) % 9),
         lockupTimer: 0,
         lockupSide: 0,
+        lateBrakeTimer: 0,
         brakeZoneLocked: false,
         brakeZoneLockLat: pose.lat,
         noisePhase: (slot + 1) * 1.93,
@@ -825,7 +838,7 @@ export class AIRaceManager {
         sectorBestsMs: new Float64Array(3).fill(Infinity),
         sectorStates: new Uint8Array(3),
         compound,
-        tireTempC: 80,
+        tireTempC: this.wet ? 48 : 54,
         tireWear: 0,
         pitStops: 0,
         plannedPitLap,
@@ -883,6 +896,10 @@ export class AIRaceManager {
     this.playerDraftAero = 1.0;
     this.playerDraftBest = 0;
     this.playerDraftPan = 0;
+    this.playerDrsEligible = false;
+    this.playerDrsOpen = false;
+    this.playerGapAheadSec = Infinity;
+    this.playerOutLapTimer = 0;
     this.playerPrevSpeed = 0;
     this.playerAx = 0;
     this.playerVLat = 0;
@@ -964,6 +981,10 @@ export class AIRaceManager {
     this.raceElapsedMs = 0;
     this.playerLapStartMs = 0;
     this.playerDraftPan = 0;
+    this.playerDrsEligible = false;
+    this.playerDrsOpen = false;
+    this.playerGapAheadSec = Infinity;
+    this.playerOutLapTimer = 0;
     this.sessionSectorBestsMs.fill(Infinity);
     this.playerSectorStates.fill(0);
     this._pitCarsPerLap.fill(0);
@@ -983,6 +1004,7 @@ export class AIRaceManager {
       c.pressure = 0;
       c.lockupTimer = 0;
       c.lockupSide = 0;
+      c.lateBrakeTimer = 0;
       c.drs = false;
     }
     this._standingsDirty = true;
@@ -1052,10 +1074,43 @@ export class AIRaceManager {
     return state;
   }
 
-  /** Record a completed player pit service stop for the Live Timing Tower. */
-  recordPlayerPitStop() {
+  /** Record a completed player pit service stop, compound swap (`S`/`M`/`H`), and 12s OUT-lap badge. */
+  recordPlayerPitStop(compound = "M") {
     this.playerPitStops++;
+    if (this.wet) {
+      this.playerCompound = "W";
+    } else {
+      const c = typeof compound === "string" ? compound.toUpperCase() : "";
+      if (c === "S" || c === "M" || c === "H") {
+        this.playerCompound = c;
+      } else {
+        this.playerCompound = this.playerCompound === "S" ? "M" : "S";
+      }
+    }
+    this.playerOutLapTimer = 12.0;
     this._standingsDirty = true;
+  }
+
+  /** Inform AI race aero controller when player DRS flap is open so setDraftFactor combines tow + DRS cleanly. */
+  setPlayerDrs(open = false) {
+    this.playerDrsOpen = Boolean(open);
+  }
+
+  /** Zero-GC check whether any pitting AI car is approaching in the pit fast lane near Box #27 (for unsafe-release hold). */
+  isPitFastLaneBlocked(playerAlong = null, rangeM = 28.0) {
+    if (!this.active || !this.pitLane) return false;
+    const pl = this.pitLane;
+    const boxAlong = Number.isFinite(playerAlong) ? playerAlong : (pl.playerBox?.along ?? 0);
+    const base = pl.base;
+    const th0 = pl.th0;
+    for (let i = 0; i < this.cars.length; i++) {
+      const c = this.cars[i];
+      if (c.pitPhase !== "entering" && c.pitPhase !== "exiting") continue;
+      if (c.v < 2.2) continue;
+      const cAlong = (c.pos[0] - base[0]) * th0[0] + (c.pos[2] - base[2]) * th0[2];
+      if (cAlong >= boxAlong - rangeM && cAlong <= boxAlong + 7.5) return true;
+    }
+    return false;
   }
 
   /** Step all AI cars + car-to-car collision solver + slipstream at 400 Hz (dt = 0.0025 s).
@@ -1098,6 +1153,7 @@ export class AIRaceManager {
 
     if (this.phase === "racing") {
       this.raceElapsedMs += dt * 1000;
+      if (this.playerOutLapTimer > 0) this.playerOutLapTimer = Math.max(0, this.playerOutLapTimer - dt);
       this.playerTotalDist += dsPlayer;
       const frac = wrapS(pProj.s, this.geom.totalLen) / this.geom.totalLen;
       if (frac > 0.35 && frac < 0.72) this.playerPassedHalf = true;
@@ -1141,6 +1197,7 @@ export class AIRaceManager {
 
     let playerDraftBest = 0;
     let playerDraftPan = 0;
+    let playerMinGapAheadSec = Infinity;
     let spotLeft = false;
     let spotRight = false;
     let spotYellow = false;
@@ -1211,6 +1268,7 @@ export class AIRaceManager {
       if (c.blueFlagTimer > 0) c.blueFlagTimer = Math.max(0, c.blueFlagTimer - dt);
       if (c.mistakeCooldown > 0) c.mistakeCooldown = Math.max(0, c.mistakeCooldown - dt);
       if (c.lockupTimer > 0) c.lockupTimer = Math.max(0, c.lockupTimer - dt);
+      if (c.lateBrakeTimer > 0) c.lateBrakeTimer = Math.max(0, c.lateBrakeTimer - dt);
 
       let sample = sampleTrackAtS(this.track, this.geom, c.s, this._sampleBuf);
       let halfW = sample.width * 0.5;
@@ -1500,6 +1558,8 @@ export class AIRaceManager {
       obs.feintTargetLat = desiredLat;
       obs.feintSwitchLat = desiredLat;
       obs.hasFeintTarget = false;
+      obs.minGapAheadSec = Infinity;
+      obs.lateBrakeLunge = false;
 
       // Evaluate player as spatial obstacle (with predictive braking, pack lane clearance, blue flags & lateral drift tracking)
       this._evalObstacle(
@@ -1509,10 +1569,14 @@ export class AIRaceManager {
         inBrakingZone60m, pProj, pVLon, this.playerTotalDist, true,
       );
 
-      // Feed player's slipstream tow, wake pan & live proximity spotter from THIS on-track AI car
+      // Feed player's slipstream tow, wake pan, DRS 1.0s detection & live proximity spotter from THIS on-track AI car
       const dsPlayerToCar = signedDeltaS(pProj.s, c.s, totalLen);
       const dLatPlayerToCar = c.lat - pProj.lat; // + = AI car is to player's LEFT
       const absDLatP = Math.abs(dLatPlayerToCar);
+      if (dsPlayerToCar > 0.5 && dsPlayerToCar < 120.0) {
+        const gapP = this._timeGapSec(this.playerTotalDist + dsPlayerToCar, this.playerTotalDist);
+        if (gapP > 0 && gapP < playerMinGapAheadSec) playerMinGapAheadSec = gapP;
+      }
       if (dsPlayerToCar > 3.5 && dsPlayerToCar < 30.0 && c.v > 20) {
         if (absDLatP < 1.95) {
           const towP = (1 - (dsPlayerToCar - 3.5) / 26.5) * (1 - absDLatP / 1.95);
@@ -1609,12 +1673,21 @@ export class AIRaceManager {
         if (!obs.hasSqueeze && !obs.hasOvertake && c.blueFlagTimer <= 0) desiredLat = c.defendLat;
       }
 
-      // Pressure-induced inside-front lockup drift (briefly runs slightly wide, strictly respecting sideBlockedL/R & maxLat!)
+      if (obs.lateBrakeLunge) {
+        c.lateBrakeTimer = 0.65;
+      }
+
+      // Pressure & late-brake-lunge inside-front lockup drift (briefly runs slightly wide, strictly respecting sideBlockedL/R & maxLat!)
+      const warmRef = this.wet ? 70 : 78;
+      const coldLockRisk = c.tireTempC < warmRef ? clamp((warmRef - c.tireTempC) / 24, 0, 1) : 0;
+      const lungeActive = obs.lateBrakeLunge || c.lateBrakeTimer > 0;
+      const lungeLockDrive = lungeActive ? (0.28 + 0.55 * coldLockRisk + 0.40 * c.pressure) : 0;
+      const effLockDrive = Math.max(c.pressure > 0.52 ? c.pressure : 0, lungeLockDrive);
       if (
         c.lockupTimer <= 0
         && c.mistakeCooldown <= 0
-        && c.pressure > 0.52
-        && c.brake > 0.58
+        && effLockDrive > 0.26
+        && c.brake > 0.55
         && c.v > 24
         && Math.abs(peakUpcomingK) > 0.015
         && !lap1Pack
@@ -1622,7 +1695,7 @@ export class AIRaceManager {
         && !obs.sideBlockedL
         && !obs.sideBlockedR
       ) {
-        const lockChance = (0.18 + 0.42 * (1 - prof.consistency)) * c.pressure * dt * 2.4;
+        const lockChance = (0.18 + 0.42 * (1 - prof.consistency)) * effLockDrive * (1 + 0.45 * coldLockRisk) * dt * 2.4;
         if (Math.random() < lockChance) {
           c.lockupTimer = 0.40 + Math.random() * 0.20;
           c.lockupSide = peakUpcomingK > 0 ? -1 : 1; // inside-front wheel
@@ -1635,8 +1708,8 @@ export class AIRaceManager {
       }
 
       // FIA anti-moving-under-braking: lock lateral target inside 60 m of heavy braking zones
-      // (released immediately on corner turn-in, squeeze room preservation, yellow-flag evasion, or blue flag!)
-      if (inBrakingZone60m && absKNow <= 0.014 && !obs.localYellow && c.blueFlagTimer <= 0 && c.lockupTimer <= 0) {
+      // (released immediately on corner turn-in, pre-brake lunge entry, squeeze room preservation, yellow-flag evasion, or blue flag!)
+      if (inBrakingZone60m && absKNow <= 0.014 && !obs.localYellow && c.blueFlagTimer <= 0 && c.lockupTimer <= 0 && !(obs.lateBrakeLunge && c.brake < 0.22)) {
         if (!c.brakeZoneLocked) {
           c.brakeZoneLocked = true;
           c.brakeZoneLockLat = clamp(c.lat, -maxLat, maxLat);
@@ -1656,7 +1729,7 @@ export class AIRaceManager {
       const slipstream = obs.slipstream;
       const speedCap = obs.speedCap;
 
-      // Tire wear & cold out-lap thermal warmup model (66 C pit exit -> 88 C optimal over ~12-15 s under load)
+      // Tire wear & cold start/out-lap thermal warmup model (54 C grid / 66 C pit exit -> 88 C optimal over Sector 1-2)
       const wearRate = c.compound === "S" ? 0.000048 : c.compound === "H" ? 0.000022 : 0.000032;
       c.tireWear = clamp(c.tireWear + (c.v * dt) * wearRate * (1 + absKNow * 40), 0, 1);
       const targetTemp = this.wet ? 74 : 88;
@@ -1666,13 +1739,16 @@ export class AIRaceManager {
       }
       const compoundPace = c.compound === "S" ? 1.014 : c.compound === "H" ? 0.991 : 1.0;
       const wearPace = 1 - 0.055 * c.tireWear * c.tireWear;
-      const coldFactor = c.tireTempC < 78 ? (1 - 0.045 * clamp((78 - c.tireTempC) / 12, 0, 1)) : 1.0;
+      const coldDeficit = c.tireTempC < warmRef ? clamp((warmRef - c.tireTempC) / 24, 0, 1) : 0;
+      const coldFactor = 1 - 0.052 * coldDeficit;
 
-      // 4. Longitudinal AR-01 powertrain + braking + off-line grip/curvature penalty + slipstream + damage + yellow/blue lift
+      // 4. Longitudinal AR-01 powertrain + braking + real DRS aero + off-line grip/curvature penalty + slipstream + damage + yellow/blue lift
       const lookIdx = (sample.idx + Math.max(2, Math.round((4 + 0.25 * c.v) / this.geom.avgStep))) % S;
       let targetV = c.plan[lookIdx] * (0.94 + 0.14 * (effSkill - 0.85)) * compoundPace * wearPace * coldFactor;
       if (c.tactic === "push") targetV *= 1.018;
       else if (c.tactic === "conserve") targetV *= 0.965;
+      else if (c.tactic === "draft" && slipstream > 0.15) targetV *= 1.008;
+      if (lungeActive) targetV *= 1.025; // +2.5% decisive late-brake entry depth when lunging inside!
       // Realistic off-line lateral grip & curvature penalty (tighter inside radius / outer marbles / wet rubbered groove)
       const lineDev = Math.abs(c.lat - baseLine);
       const offLineFrac = clamp((lineDev - 0.65) / Math.max(2.0, maxLat), 0, 1);
@@ -1683,6 +1759,22 @@ export class AIRaceManager {
       if (c.blueFlagTimer > 0) targetV *= 0.90; // Blue-flag throttle lift until leader clears
       // Structural damage realistically slows the AI car (aero drag + mechanical loss)
       const dmgFactor = 1 - 0.24 * c.damage;
+
+      // Real DRS Aerodynamic Physics: compute BEFORE longitudinal speed integration!
+      // Enabled after 260 m in dry conditions when gap ahead < 1.0s or slipstream > 0.22 on straights.
+      c.drs = !this.wet
+        && c.pitPhase === "track"
+        && c.totalDist > 260
+        && c.v > 42
+        && absKNow < 0.0065
+        && (obs.minGapAheadSec < 1.0 || slipstream > 0.22)
+        && c.brake < 0.1
+        && !obs.localYellow
+        && c.blueFlagTimer <= 0;
+      const drsDragMul = c.drs ? 0.90 : 1.0;        // -10% aero drag
+      const drsTopSpeedMul = c.drs ? 1.032 : 1.0;   // +3.2% top-speed gain
+      if (c.drs) targetV *= drsTopSpeedMul;
+
       targetV = Math.min(targetV * dmgFactor, speedCap);
 
       // Authentic AR-01 top-end acceleration (including realistic 1st-gear launch clutch traction & per-race launchBite) & braking
@@ -1691,8 +1783,8 @@ export class AIRaceManager {
       const launchBiteBlend = 1 + (c.launchBite - 1) * (1 - clamp(c.v / 28, 0, 1));
       const launchTraction = (0.72 + 0.28 * clamp(c.v / 16, 0, 1)) * launchBiteBlend;
       const maxAccel = (this.wet ? 6.8 : 9.4) * launchTraction * (1 / (1 + 0.011 * c.v)) * dmgFactor * (0.86 + 0.16 * effSkill);
-      const dragDecel = (0.42 / CAR_MASS) * (1 - 0.16 * slipstream) * c.v * c.v;
-      const maxBrake = (this.wet ? 10.5 : 16.5) * (0.86 + 0.14 * prof.optimism) * (c.lockupTimer > 0 ? 0.86 : 1.0);
+      const dragDecel = (0.42 / CAR_MASS) * (1 - 0.16 * slipstream) * drsDragMul * c.v * c.v;
+      const maxBrake = (this.wet ? 10.5 : 16.5) * (0.86 + 0.14 * prof.optimism) * (1 - 0.06 * coldDeficit) * (c.lockupTimer > 0 ? 0.86 : 1.0);
 
       let ax = 0;
       if (vErr > 0.35) {
@@ -1710,15 +1802,10 @@ export class AIRaceManager {
         ax = (c.blueFlagTimer > 0 ? 0.17 : 0.2) * maxAccel - dragDecel;
       }
 
-      const maxTopSpeed = (this.wet ? 64 : 74) * (1 + 0.045 * slipstream) * dmgFactor;
+      const maxTopSpeed = (this.wet ? 64 : 74) * (1 + 0.045 * slipstream) * drsTopSpeedMul * dmgFactor;
       c.v = clamp(c.v + ax * dt, 0, maxTopSpeed);
       c.ax = ax;
       c.draftLevel = slipstream;
-      c.drs = c.pitPhase === "track"
-        && c.v > 45
-        && absKNow < 0.006
-        && slipstream > 0.28
-        && c.brake < 0.1;
 
       // 5. Lateral steering response (Smoothness governs fluid arc vs snappy darting)
       const latErr = c.targetLat - c.lat;
@@ -1783,9 +1870,14 @@ export class AIRaceManager {
       this._updateCarWorldPos(c, sample);
     }
 
-    // Update exposed player draft metric, wake pan & live spotter state / hold timers (zero GC!)
+    // Update exposed player draft metric, DRS eligibility, wake pan & live spotter state / hold timers (zero GC!)
     this.playerDraftBest = this.phase === "racing" ? playerDraftBest : 0;
     this.playerDraftPan = (this.phase === "racing" && playerDraftBest > 0.01) ? playerDraftPan : 0;
+    this.playerGapAheadSec = this.phase === "racing" ? playerMinGapAheadSec : Infinity;
+    this.playerDrsEligible = this.phase === "racing"
+      && !this.wet
+      && this.playerTotalDist > 260
+      && playerMinGapAheadSec < 1.0;
     const spot = this.spotterState;
     spot.carLeft = this.phase === "racing" && spotLeft;
     spot.carRight = this.phase === "racing" && spotRight;
@@ -1819,10 +1911,12 @@ export class AIRaceManager {
       if (!spot.threeWide) this._spotterAnnouncedThreeWide = false;
     }
 
-    // Apply aerodynamic slipstream / dirty air to the player car (ABI 1.7!)
+    // Apply aerodynamic slipstream / dirty air + optional DRS drag reduction to the player car (ABI 1.7!)
     if (this.phase === "racing" && playerSim?.setDraftFactor) {
-      const targetDrag = 1 - 0.14 * playerDraftBest;
-      const targetAero = 1 - 0.08 * playerDraftBest;
+      const drsMulDrag = (this.playerDrsOpen && this.playerDrsEligible) ? 0.90 : 1.0;
+      const drsMulAero = (this.playerDrsOpen && this.playerDrsEligible) ? 0.92 : 1.0;
+      const targetDrag = (1 - 0.14 * playerDraftBest) * drsMulDrag;
+      const targetAero = (1 - 0.08 * playerDraftBest) * drsMulAero;
       this.playerDraftDrag += (targetDrag - this.playerDraftDrag) * Math.min(1, 8 * dt);
       this.playerDraftAero += (targetAero - this.playerDraftAero) * Math.min(1, 8 * dt);
       playerSim.setDraftFactor(this.playerDraftDrag, this.playerDraftAero);
@@ -1872,6 +1966,12 @@ export class AIRaceManager {
     const dLat = otherLat - c.lat;                  // + = other car is to our LEFT
     const absDLat = Math.abs(dLat);
 
+    // Track closest on-track car ahead in seconds for real DRS 1.0s detection
+    if (ds > 0.5 && ds < 110.0 && !otherSpinning) {
+      const gapAhead = this._timeGapSec(c.totalDist + ds, c.totalDist);
+      if (gapAhead > 0 && gapAhead < obs.minGapAheadSec) obs.minGapAheadSec = gapAhead;
+    }
+
     // Slipstream tow detection (3.5 m .. 32 m ahead in narrow wake)
     if (ds > 3.5 && ds < 32.0 && absDLat < 1.85 && otherV > 22 && !otherSpinning) {
       const tow = (1 - (ds - 3.5) / 28.5) * (1 - absDLat / 1.85);
@@ -1897,8 +1997,9 @@ export class AIRaceManager {
       obs.closeCall = true;
     }
 
-    // Local Yellow Flag corridor (35 m lookahead for spun or very slow car ahead -> lift & steer wide!)
-    if (ds > 1.0 && ds < 38.0 && (otherSpinning || (otherV < 12 && (c.v > 16 || (ds < 18 && c.v > 3))))) {
+    // Local Yellow Flag corridor (speed-scaled 34..68 m lookahead for spun or very slow car ahead -> lift & steer wide!)
+    const yellowLook = clamp(28.0 + c.v * 0.72, 34.0, 68.0);
+    if (ds > 1.0 && ds < yellowLook && (otherSpinning || (otherV < 12 && (c.v > 16 || (ds < 18 && c.v > 3))))) {
       obs.localYellow = true;
       const leftRoom = maxLat - otherLat;
       const rightRoom = otherLat - (-maxLat);
@@ -1982,37 +2083,51 @@ export class AIRaceManager {
       const leftRoom = maxLat - otherLat;
       const rightRoom = otherLat - (-maxLat);
 
-      // GT Sophy "Vortex of Danger" & Corner-Commitment Law:
-      // Approaching braking zone/corner while behind (NOT axle-to-axle): forbid inside divebomb -> prepare over-under switchback!
+      // GT Sophy "Vortex of Danger" & Driver-Genome Late-Braking Commitment Law:
+      // Allow clean decisive inside lunges before turn-in for committed drivers with clear inside room;
+      // otherwise set up an over-under exit switchback!
       if (approachingCorner && !otherSpinning && otherV >= 12) {
         const insideSign = peakUpcomingK > 0 ? -1 : 1; // kappa > 0 right turn -> inside is -1 (driver RIGHT)!
         const outsideSign = -insideSign;
+        const insideRoom = insideSign > 0 ? leftRoom : rightRoom;
         const outsideRoom = outsideSign > 0 ? leftRoom : rightRoom;
         const timeToOverlap = closing > 0.5 ? (ds - 2.0) / closing : 99;
         const distAtOverlap = c.v * timeToOverlap;
-        const canCompleteBeforeBrake = closing > 3.5
-          && distAtOverlap < Math.max(0, peakUpcomingDist - 18)
-          && !lap1Pack
-          && effCaution <= 0.74
-          && (leftRoom >= minGapLat + 0.55 || rightRoom >= minGapLat + 0.55);
+        const lungeLat = clamp(otherLat + insideSign * (minGapLat + 0.35), -maxLat, maxLat);
+        const insideLaneClear = insideRoom >= minGapLat + 0.35
+          && (!pProj || this._isPassLaneClear(c, lungeLat, clamp(16 + Math.max(0, closing) * 1.2, 16, 36), pProj, playerV));
+        const canCompleteBeforeBrake = !lap1Pack
+          && c.damage < 0.25
+          && (effAgg >= 0.48 || c.profile.style === "late_braker" || c.profile.style === "charger")
+          && closing > 2.2
+          && distAtOverlap < Math.max(0, peakUpcomingDist - 10)
+          && insideLaneClear;
 
-        if (!canCompleteBeforeBrake) {
-          const switchbackLat = clamp(
-            otherLat + outsideSign * Math.min(1.4, Math.max(0, outsideRoom * 0.45)),
-            -maxLat,
-            maxLat,
-          );
-          const vortexMargin = 6.4 + effCaution * 3.2;
-          if (ds < vortexMargin + 8.0 && absDLat < 2.6) {
-            obs.speedCap = Math.min(obs.speedCap, otherV + Math.max(0, (ds - vortexMargin) * 0.40));
-          }
+        if (canCompleteBeforeBrake) {
+          obs.lateBrakeLunge = true;
           if (ds < obs.overtakePriority) {
             obs.overtakePriority = ds;
-            obs.overtakeLat = switchbackLat;
+            obs.overtakeLat = lungeLat;
             obs.hasOvertake = true;
           }
           return;
         }
+
+        const switchbackLat = clamp(
+          otherLat + outsideSign * Math.min(1.4, Math.max(0, outsideRoom * 0.45)),
+          -maxLat,
+          maxLat,
+        );
+        const vortexMargin = 6.4 + effCaution * 3.2;
+        if (ds < vortexMargin + 8.0 && absDLat < 2.6) {
+          obs.speedCap = Math.min(obs.speedCap, otherV + Math.max(0, (ds - vortexMargin) * 0.40));
+        }
+        if (ds < obs.overtakePriority) {
+          obs.overtakePriority = ds;
+          obs.overtakeLat = switchbackLat;
+          obs.hasOvertake = true;
+        }
+        return;
       }
 
       // Clean straightaway / pre-turn-in overtake when wide clear lane exists
@@ -2072,8 +2187,9 @@ export class AIRaceManager {
                 obs.feintSwitchLat = clamp(otherLat - c.feintSide * (minGapLat + 0.40), -maxLat, maxLat);
               }
             }
+            const effDraft = clamp(c.profile.draftingAffinity + (c.tactic === "draft" ? 0.15 : 0), 0.25, 1.0);
             const pullOutDist = clamp(
-              11.0 + c.profile.draftingAffinity * 6.5 + Math.max(0, closing) * 1.35 + (otherSpinning ? 14 : 0),
+              11.0 + effDraft * 6.5 + Math.max(0, closing) * 1.35 + (otherSpinning ? 14 : 0),
               11.0,
               34.0,
             );
@@ -2082,12 +2198,12 @@ export class AIRaceManager {
               if (ds < pullOutDist || alreadyCanHold || otherSpinning || otherV < 12) {
                 obs.overtakeLat = passLat;
                 obs.hasOvertake = true;
-              } else if (c.profile.draftingAffinity > 0.55 && !lap1Pack) {
+              } else if (effDraft > 0.55 && !lap1Pack) {
                 obs.overtakeLat = clamp(otherLat, -maxLat, maxLat); // tuck into slipstream cleanly
                 obs.hasOvertake = true;
               }
             }
-          } else if (c.profile.draftingAffinity > 0.45 && !lap1Pack && ds < obs.overtakePriority) {
+          } else if ((c.profile.draftingAffinity + (c.tactic === "draft" ? 0.15 : 0)) > 0.45 && !lap1Pack && ds < obs.overtakePriority) {
             // Both lanes blocked by multi-car pack ahead — hold clean tow and wait for daylight!
             obs.overtakePriority = ds;
             obs.overtakeLat = clamp(otherLat, -maxLat, maxLat);
@@ -2100,9 +2216,10 @@ export class AIRaceManager {
 
     // Disciplined speed-scaled single-move inside line defense (disabled on overlap, damage > 0.35, or blue flag!)
     const defTailRange = 14.0 + c.v * 0.28;
+    const defThresh = c.tactic === "defend" ? 0.36 : 0.50;
     if (
       ds < -5.2 && ds > -defTailRange
-      && effDef > 0.50
+      && effDef > defThresh
       && !c.defendUsedOnStraight
       && c.defendTimer <= 0
       && c.damage <= 0.35
@@ -2289,16 +2406,17 @@ export class AIRaceManager {
       : Math.max(0, this._timeGapSec(standings[0]?.totalDist ?? this.playerTotalDist, this.playerTotalDist));
     const refMs = this.wet ? this.geom.refWetMs : this.geom.refDryMs;
 
-    // Immediate smooth local adaptation (matches iRacing Adaptive AI)
+    // Pure pace-matched local adaptation anchored to playerPaceEma vs adaptiveBaseSkill
+    // (zero artificial gap rubber-banding, clamped <= 0.025/lap)
+    let localSkillDelta = 0;
     if (this.settings.skillMode === "adaptive") {
-      if (playerPos === 1 && p2GapSec > 1.2) {
-        this.adaptiveSkillOffset = clamp(this.adaptiveSkillOffset + Math.min(0.028, (p2GapSec - 0.8) * 0.008), -0.22, 0.16);
-      } else if (playerPos >= Math.ceil((this.cars.length + 1) * 0.6) && leaderGapSec > 2.2) {
-        this.adaptiveSkillOffset = clamp(this.adaptiveSkillOffset - Math.min(0.026, (leaderGapSec - 1.8) * 0.007), -0.22, 0.16);
-      }
+      const targetOffset = clamp(this.playerPaceEma - this.adaptiveBaseSkill, -0.22, 0.16);
+      localSkillDelta = clamp(targetOffset - this.adaptiveSkillOffset, -0.025, 0.025);
+      this.adaptiveSkillOffset = clamp(this.adaptiveSkillOffset + localSkillDelta, -0.22, 0.16);
     }
 
     // Async Cloudflare Workers AI tactical strategist & Race Engineer radio callout!
+    const lapContactsSnapshot = this.lapContacts;
     const payload = {
       lap: completedLap,
       totalLaps: this.totalLaps,
@@ -2311,7 +2429,7 @@ export class AIRaceManager {
       leaderGapSec: +leaderGapSec.toFixed(2),
       p2GapSec: +p2GapSec.toFixed(2),
       offTrackCount: Math.round(this.lapOffTracks),
-      contactCount: this.lapContacts,
+      contactCount: lapContactsSnapshot,
       wet: this.wet,
       rivals: this.cars.map((c) => ({
         id: c.profile.id,
@@ -2328,7 +2446,45 @@ export class AIRaceManager {
     this.lapContacts = 0;
 
     fetchAIAdapt(payload).then((res) => {
-      if (!res || !this.active) return;
+      if (!this.active) return;
+      if (!res) {
+        // Deterministic local fallback for offline/practice: assign active tactics + crisp post-lap radio
+        const lateRace = this.totalLaps > 1 && completedLap >= this.totalLaps - 1;
+        for (let i = 0; i < this.cars.length; i++) {
+          const car = this.cars[i];
+          const gapToPlayer = this._timeGapSec(car.totalDist, this.playerTotalDist);
+          if (car.damage > 0.35) {
+            car.tactic = "conserve";
+          } else if (gapToPlayer > 0 && gapToPlayer < 1.3) {
+            car.tactic = (car.profile.style === "defensive" || lateRace) ? "defend" : "push";
+          } else if (gapToPlayer < 0 && gapToPlayer > -1.4) {
+            car.tactic = (car.profile.style === "late_braker" || car.profile.style === "charger") ? "push" : "draft";
+          } else if (lateRace) {
+            car.tactic = "push";
+          } else {
+            car.tactic = "hold";
+          }
+        }
+        const lapsRem = Math.max(0, this.totalLaps - completedLap);
+        let fallbackRadio;
+        if (lapsRem === 1 && playerPos === 1) {
+          fallbackRadio = "Final lap — place it cleanly on entry and bring it home.";
+        } else if (lapsRem === 1 && playerPos <= 3) {
+          fallbackRadio = `P${playerPos} onto the final lap — get in the tow down the straight!`;
+        } else if (lapContactsSnapshot > 0) {
+          fallbackRadio = "Keep it clean wheel-to-wheel — protect the front wing on corner entry.";
+        } else if (localSkillDelta > 0.010) {
+          fallbackRadio = "Mega pace last lap — rivals are raising their corner speed to match.";
+        } else if (localSkillDelta < -0.010) {
+          fallbackRadio = "Smooth throttle on exits — pack pace is stabilizing for the midfield fight.";
+        } else if (playerPos === 1) {
+          fallbackRadio = `Leading by ${p2GapSec.toFixed(1)}s with ${lapsRem} to go — manage the fronts.`;
+        } else {
+          fallbackRadio = `P${playerPos}, ${leaderGapSec.toFixed(1)}s off the lead — hit your apexes and hunt the tow.`;
+        }
+        this.onRadio?.(fallbackRadio, "local-offline-fallback");
+        return;
+      }
       if (this.settings.skillMode === "adaptive" && Number.isFinite(res.targetSkillDelta)) {
         this.adaptiveSkillOffset = clamp(this.adaptiveSkillOffset + res.targetSkillDelta * 0.5, -0.22, 0.16);
       }
@@ -2432,6 +2588,7 @@ export class AIRaceManager {
         slot.brake = c.brake;
         slot.draft = c.draftLevel;
         slot.pop = c.overrunPop;
+        slot.lockup = c.lockupTimer > 0 ? clamp(c.lockupTimer / 0.45, 0, 1) : 0;
         nearest.push(slot);
       }
     }
@@ -2472,12 +2629,7 @@ export class AIRaceManager {
 
     const tNow = Number.isFinite(timeSec) ? timeSec : 0;
     const wetness = this.wet ? 1 : 0;
-    const drsFlag = c.pitPhase === "track"
-      && c.v > 45
-      && Math.abs(sample.kappa) < 0.006
-      && c.draftLevel > 0.28
-      && c.brake < 0.1;
-    c.drs = drsFlag;
+    const drsFlag = Boolean(c.drs);
 
     // Distance/Frustum Telemetry LOD: skip expensive cockpit IK, steering wheel & interior LEDs > 35 m away or behind camera!
     const nearFull = dist <= 35 && !behindCam;
@@ -2742,11 +2894,11 @@ export class AIRaceManager {
     pRow.gapSec = 0;
     pRow.gridSlot = this.playerGridSlot;
     pRow.inPit = false;
-    pRow.outLap = false;
+    pRow.outLap = this.playerOutLapTimer > 0 && this.playerPitStops > 0;
     pRow.pitStops = this.playerPitStops;
     pRow.compound = this.wet ? "W" : this.playerCompound;
     pRow.bestLapMs = this.playerBestLapMs;
-    pRow.drs = this.phase === "racing" && this.playerDraftBest > 0.28;
+    pRow.drs = this.phase === "racing" && (this.playerDrsOpen || this.playerDrsEligible || this.playerDraftBest > 0.28);
     pRow.sectorStates[0] = this.playerSectorStates[0];
     pRow.sectorStates[1] = this.playerSectorStates[1];
     pRow.sectorStates[2] = this.playerSectorStates[2];
@@ -2773,7 +2925,7 @@ export class AIRaceManager {
       row.gapSec = 0;
       row.gridSlot = c.gridSlot;
       row.inPit = c.pitPhase !== "track";
-      row.outLap = c.tireTempC < 78 && c.pitStops > 0;
+      row.outLap = c.tireTempC < (this.wet ? 70 : 78) && c.pitStops > 0;
       row.pitStops = c.pitStops;
       row.compound = c.compound;
       row.bestLapMs = Number.isFinite(c.bestLapMs) ? c.bestLapMs : null;

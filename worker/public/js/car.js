@@ -19,7 +19,16 @@ const SCARLET = 0xed3b31;
 const REFLECT_PROBE_LAYER = 29;
 const REFLECT_CAR_LAYER = 28;
 const _ZERO_UNIFORM = { value: 0.0 };
+const _ZERO_VEC4_UNIFORM = { value: new THREE.Vector4(0, 0, 0, 0) };
 const _BLACK_COLOR_UNIFORM = { value: new THREE.Color(0x000000) };
+const _ZERO_SCALE_MAT = new THREE.Matrix4().makeScale(0, 0, 0);
+const _TIRE_COMPOUND_COLORS = Object.freeze({
+  soft: Object.freeze([0.90, 0.09, 0.08]),
+  medium: Object.freeze([0.96, 0.72, 0.06]),
+  hard: Object.freeze([0.92, 0.94, 0.96]),
+  inter: Object.freeze([0.08, 0.76, 0.28]),
+  wet: Object.freeze([0.09, 0.44, 0.92]),
+});
 
 // tools/blender/ar01.py batches by material. Give each car its own writable
 // vertices and normals, since Crumple deforms the player independently.
@@ -61,19 +70,21 @@ const _carUp = new THREE.Vector3();
 const _shPos = new THREE.Vector3();
 const _tmpColor = new THREE.Color();
 
-// Zero-allocation live bridge feeding player tire temperatures, cornering latG &
-// wheel damage from car.updateTelemetry / updateSuspension into wheel.userData.flex.
+// Zero-allocation live bridge feeding player tire temperatures, cornering latG,
+// compound & wheel damage from car.updateTelemetry / updateSuspension into wheel.userData.flex.
 const _liveWheelBridge = {
   active: false,
   tireTemps: new Float32Array([75, 75, 75, 75]),
   wheelDamage: new Float32Array(4),
   latG: 0,
+  compound: null,
 };
 function resetLiveWheelBridge() {
   _liveWheelBridge.active = false;
   _liveWheelBridge.tireTemps.fill(75);
   _liveWheelBridge.wheelDamage.fill(0);
   _liveWheelBridge.latG = 0;
+  _liveWheelBridge.compound = null;
 }
 
 // ---------------------------------------------------------------------------
@@ -3743,20 +3754,34 @@ export function buildWheel(opacity = 1, rimAccentHex = null, isRear = false) {
   const blurAlpha = { value: 0 };
   const tireDirt = { value: 0 };
   const tireTemp = { value: 75 };
+  const flatSpot = { value: new THREE.Vector2(0, 0) };
+  const sidewallAccent = { value: new THREE.Vector4(0, 0, 0, 0) };
   const brakeHeat = { value: 0 };
   let explicitTemp = null;
   let explicitDmg = null;
   let explicitLatG = null;
+  let explicitCompound = null;
+  let lastAppliedCompound = null;
   let priorSpin, priorCamber, priorLoad = 0, priorLateral = 0, priorShear = 0, priorFlatAmt = 0;
 
-  // Circumferential spin-axis blur + vulcanized pebbled micro-grain & wear striations + non-periodic circumferential dark wet-loam fBm + thermal graining
+  const applyCompoundUniform = (comp) => {
+    const key = comp ? String(comp).toLowerCase() : null;
+    if (key === lastAppliedCompound) return;
+    lastAppliedCompound = key;
+    const rgb = key ? _TIRE_COMPOUND_COLORS[key] : null;
+    if (rgb) sidewallAccent.value.set(rgb[0], rgb[1], rgb[2], 1.0);
+    else sidewallAccent.value.set(0, 0, 0, 0);
+  };
+
+  // Circumferential spin-axis blur + vulcanized pebbled micro-grain & wear striations + non-periodic circumferential dark wet-loam fBm + thermal graining + rotating lockup flat-spot scuff + rubber shoulder Fresnel sheen
   treadMat.customProgramCacheKey = () => "apex_tread_spin_dirt_thermal_2026";
   treadMat.onBeforeCompile = (shader) => {
     shader.uniforms.uSpinBlur = spinBlur;
     shader.uniforms.uTireDirt = tireDirt;
     shader.uniforms.uTireTemp = tireTemp;
+    shader.uniforms.uFlatSpot = flatSpot;
     shader.fragmentShader =
-      "uniform float uSpinBlur;\nuniform float uTireDirt;\nuniform float uTireTemp;\n" +
+      "uniform float uSpinBlur;\nuniform float uTireDirt;\nuniform float uTireTemp;\nuniform vec2 uFlatSpot;\n" +
       shader.fragmentShader
         .replace(
           "#include <common>",
@@ -3788,6 +3813,8 @@ export function buildWheel(opacity = 1, rimAccentHex = null, isRear = false) {
         .replace(
           "#include <map_fragment>",
           `float trDirtMask = 0.0;
+          float trFlatMask = 0.0;
+          float trShoulderV = 0.0;
           #ifdef USE_MAP
             vec2 trDx = dFdx(vMapUv), trDy = dFdy(vMapUv);
             vec4 trSample = textureGrad(map, vMapUv, trDx, trDy);
@@ -3802,6 +3829,7 @@ export function buildWheel(opacity = 1, rimAccentHex = null, isRear = false) {
             float trLat = abs(vMapUv.y - 0.5) * 2.0;
             float trCenterBand = exp(-trLat * trLat * 2.2);
             float trShoulder = smoothstep(0.42, 0.96, trLat);
+            trShoulderV = trShoulder;
             float trWarm = smoothstep(60.0, 108.0, uTireTemp);
             float trGrain = smoothstep(115.0, 128.0, uTireTemp);
             float trUvFoot = max(length(trDx), length(trDy));
@@ -3820,6 +3848,18 @@ export function buildWheel(opacity = 1, rimAccentHex = null, isRear = false) {
             trSample.rgb = mix(trSample.rgb, trSample.rgb * 0.70 + vec3(0.012), trGrain * trPebble * 0.45);
             // Cool vulcanized slick rubber slightly so sunlit shoulders stay pure carbon-black under warm low sun
             trSample.rgb *= vec3(0.90, 0.96, 1.06);
+            // Rotating circumferential lockup flat-spot scuff patch (uFlatSpot = vec2(angleRad, severity 0..1))
+            if (uFlatSpot.y > 0.005) {
+              float fsTheta = vMapUv.x * 3.14159265;
+              float fsDiff = abs(atan(sin(fsTheta - uFlatSpot.x), cos(fsTheta - uFlatSpot.x)));
+              float fsPatch = (1.0 - smoothstep(0.09, 0.28, fsDiff)) * (1.0 - smoothstep(0.48, 0.86, trLat));
+              if (fsPatch > 0.002) {
+                float fsStreak = trCircumFbm(vMapUv.x * 0.5, vMapUv.y, 12.0, 42.0, vec2(3.1, 8.7));
+                trFlatMask = clamp(fsPatch * uFlatSpot.y * (0.68 + 0.48 * fsStreak), 0.0, 0.92);
+                vec3 fsScuffCol = vec3(0.052, 0.054, 0.060) * (0.74 + 0.52 * fsStreak);
+                trSample.rgb = mix(trSample.rgb, fsScuffCol, trFlatMask * 0.86);
+              }
+            }
             if (uTireDirt > 0.005) {
               // Non-periodic 3-octave circumferential value-noise fBm wrapped seamlessly over 1 tire revolution (vMapUv.x in [0..2])
               float trUWrap = vMapUv.x * 0.5;
@@ -3857,6 +3897,7 @@ export function buildWheel(opacity = 1, rimAccentHex = null, isRear = false) {
             roughnessFactor = mix(roughnessFactor, max(0.48, roughnessFactor - 0.14), trWarmR * (0.35 + 0.65 * trCenterR));
             roughnessFactor = mix(roughnessFactor, 0.92, trGrainR * (0.35 + 0.65 * trPebbleR) * 0.55);
           #endif
+          roughnessFactor = mix(roughnessFactor, 0.95, clamp(trFlatMask, 0.0, 0.90));
           roughnessFactor = mix(roughnessFactor, 0.97, clamp(trDirtMask, 0.0, 0.82));`,
         )
         .replace(
@@ -3865,6 +3906,22 @@ export function buildWheel(opacity = 1, rimAccentHex = null, isRear = false) {
           float trDirtSpecAtten = 1.0 - clamp(trDirtMask, 0.0, 0.82) * 0.80;
           material.specularColor *= trDirtSpecAtten;
           material.specularF90 *= trDirtSpecAtten;`,
+        )
+        .replace(
+          "#include <lights_fragment_end>",
+          `#include <lights_fragment_end>
+          // Subtle vulcanized rubber shoulder grazing Fresnel sheen so tires keep sculpted 3D curvature
+          // and never crush to pitch-black RGB(8,8,8) silhouette cutouts in Golden Hour / Night / Chase!
+          {
+            float trNdv = clamp(abs(dot(normalize(normal), normalize(vViewPosition))), 0.0, 1.0);
+            float trFres = pow(1.0 - trNdv, 2.05);
+            float trClean = 1.0 - clamp(trDirtMask, 0.0, 0.82) * 0.65;
+            float trCrown = smoothstep(-0.10, 0.80, normal.y);
+            vec3 trSkyLift = mix(vec3(0.022, 0.024, 0.030), uSkyHorizonColor * 0.16 + vec3(0.016, 0.018, 0.024), 0.62);
+            reflectedLight.indirectSpecular += trSkyLift * (trFres * (0.32 + 0.68 * trShoulderV) * trClean)
+              + uSkyHorizonColor * (0.045 * trCrown * trClean);
+            reflectedLight.indirectDiffuse += vec3(0.015, 0.016, 0.019) * (0.40 + 0.60 * max(trShoulderV, trCrown)) * trClean;
+          }`,
         )
         .replace(
           "#include <normal_fragment_maps>",
@@ -3878,20 +3935,26 @@ export function buildWheel(opacity = 1, rimAccentHex = null, isRear = false) {
     applyWorldAtmosphere?.(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: false, cloudStrength: 0.55 });
   };
 
-  // Smooth 17-tap Gaussian radial rotational motion blur above 15 m/s (razor-sharp below 54 km/h, zero zebra striping!)
+  // Smooth 17-tap Gaussian radial rotational motion blur above 15 m/s + vulcanized sidewall curvature sheen + compound stripe
   sidewallMat.customProgramCacheKey = () => "apex_sidewall_shutter_2026_v3";
   sidewallMat.onBeforeCompile = (shader) => {
     shader.uniforms.uSweep = shutter;
+    shader.uniforms.uSidewallAccent = sidewallAccent;
     shader.fragmentShader =
-      "uniform float uSweep;\n" +
+      "uniform float uSweep;\nuniform vec4 uSidewallAccent;\n" +
       shader.fragmentShader
         .replace(
           "#include <map_fragment>",
-          `#ifdef USE_MAP
+          `float swRadV = 0.75;
+          float swRimLipV = 0.0;
+          #ifdef USE_MAP
+            vec2 swP = vMapUv - 0.5;
+            swRadV = length(swP) * 2.0;
+            swRimLipV = 1.0 - smoothstep(0.0, 0.055, abs(swRadV - 0.60));
             vec4 rubber = texture2D(map, vMapUv);
             vec2 dx = dFdx(vMapUv), dy = dFdy(vMapUv);
             if (uSweep > 0.015) {
-              vec2 spoke = vMapUv - 0.5;
+              vec2 spoke = swP;
               vec2 dir = vec2(-spoke.y, spoke.x);
               vec2 bDx = dx * (1.0 + uSweep * 1.35);
               vec2 bDy = dy * (1.0 + uSweep * 1.35);
@@ -3908,6 +3971,17 @@ export function buildWheel(opacity = 1, rimAccentHex = null, isRear = false) {
               }
               rubber = acc / wSum;
             }
+            // Subtle molded sidewall contour curvature & rim-bead tonal separation
+            float swBelly = smoothstep(0.58, 0.78, swRadV) * (1.0 - smoothstep(0.84, 0.99, swRadV));
+            rubber.rgb += vec3(0.008, 0.0085, 0.010) * swBelly + vec3(0.012, 0.013, 0.016) * swRimLipV;
+            // Optional motorsport compound sidewall accent stripe (soft/medium/hard/inter/wet via uSidewallAccent)
+            if (uSidewallAccent.a > 0.005) {
+              float cRing = 1.0 - smoothstep(0.014, 0.025, abs(swRadV - 0.745));
+              float cAng = atan(swP.y, swP.x);
+              float cDash = mix(smoothstep(-0.32, 0.12, sin(cAng * 2.0)), 1.0, smoothstep(0.10, 0.45, uSweep));
+              float cMask = cRing * (0.28 + 0.72 * cDash) * uSidewallAccent.a;
+              rubber.rgb = mix(rubber.rgb, uSidewallAccent.rgb * 0.92, cMask * 0.88);
+            }
             diffuseColor *= rubber;
           #endif`,
         )
@@ -3917,6 +3991,19 @@ export function buildWheel(opacity = 1, rimAccentHex = null, isRear = false) {
           #ifdef USE_ROUGHNESSMAP
             roughnessFactor = mix(roughnessFactor, roughness * 0.76, smoothstep(0.15, 0.55, uSweep) * 0.65);
           #endif`,
+        )
+        .replace(
+          "#include <lights_fragment_end>",
+          `#include <lights_fragment_end>
+          // Subtle vulcanized sidewall Fresnel sheen & rim-lip specular separation (eliminates pitch-black tire cutouts)
+          {
+            float swNdv = clamp(abs(dot(normalize(normal), normalize(vViewPosition))), 0.0, 1.0);
+            float swFres = pow(1.0 - swNdv, 2.7);
+            float swCurve = smoothstep(0.57, 0.76, swRadV) * (1.0 - smoothstep(0.86, 1.02, swRadV));
+            vec3 swSkyLift = mix(vec3(0.020, 0.022, 0.028), uSkyHorizonColor * 0.125 + vec3(0.016, 0.018, 0.023), 0.62);
+            reflectedLight.indirectSpecular += swSkyLift * (swFres * (0.38 + 0.62 * swCurve) + swRimLipV * 0.32);
+            reflectedLight.indirectDiffuse += vec3(0.0075, 0.0082, 0.010) * (0.30 + 0.70 * swCurve);
+          }`,
         )
         .replace(
           "#include <normal_fragment_maps>",
@@ -4253,11 +4340,13 @@ export function buildWheel(opacity = 1, rimAccentHex = null, isRear = false) {
     const camber = side * ((front ? .02617994 : .01745329) + .6981317 * bump);
     holder.rotateX(-spin).rotateZ(camber).rotateX(spin);
 
-    // Sync live tire temperature, cornering latG & punctured-tire damage from player telemetry bridge
+    // Sync live tire temperature, cornering latG, compound & punctured-tire damage from player telemetry bridge
     const bridgeOk = _liveWheelBridge.active && !holder.userData.isDetachedWheel && slot >= 0 && slot < 4;
     const effTemp = explicitTemp !== null ? explicitTemp : (bridgeOk ? _liveWheelBridge.tireTemps[slot] : 75);
     const effDmg = explicitDmg !== null ? explicitDmg : (bridgeOk ? _liveWheelBridge.wheelDamage[slot] : 0);
     const effLatG = explicitLatG !== null ? explicitLatG : (bridgeOk ? _liveWheelBridge.latG : 0);
+    if (explicitCompound !== null) applyCompoundUniform(explicitCompound);
+    else if (bridgeOk && _liveWheelBridge.compound !== null) applyCompoundUniform(_liveWheelBridge.compound);
     tireTemp.value = effTemp;
 
     // Quasi-static carcass displacement from the kernel's 200 kN/m tire spring + lateral roll flex + punctured flat sag
@@ -4334,6 +4423,15 @@ export function buildWheel(opacity = 1, rimAccentHex = null, isRear = false) {
   };
   holder.userData.setLatG = (g) => {
     explicitLatG = Number.isFinite(g) ? g : null;
+  };
+  holder.userData.setFlatSpot = (angle = 0, severity = 0) => {
+    const a = Number.isFinite(angle) ? angle : 0;
+    const s = Number.isFinite(severity) ? THREE.MathUtils.clamp(severity, 0, 1) : 0;
+    flatSpot.value.set(a, s);
+  };
+  holder.userData.setCompound = (compound = null) => {
+    explicitCompound = compound ? String(compound).toLowerCase() : null;
+    applyCompoundUniform(explicitCompound);
   };
 
   return holder;
@@ -4418,6 +4516,7 @@ function createOledDisplay() {
   const tileTemps = new Int16Array(4);
   const tileCore = new Int16Array(4);
   const tileGrip = new Int16Array(4);
+  const tileFlat = new Int16Array(4);
   const brkCorners = new Int16Array(4);
 
   const formatLap = (ms) => {
@@ -4428,6 +4527,62 @@ function createOledDisplay() {
     const sec = totalSec % 60;
     const min = Math.floor(totalSec / 60);
     return `${min}:${sec < 10 ? "0" : ""}${sec}.${cs < 10 ? "0" : ""}${cs}`;
+  };
+
+  const formatGap = (g, prefixSign = "") => {
+    if (typeof g === "string" && g.length) return g;
+    if (!Number.isFinite(g)) return "--.--";
+    const v = Math.abs(g);
+    if (v >= 99.9) return `${prefixSign}99.9s`;
+    return `${prefixSign}${v.toFixed(2)}s`;
+  };
+
+  const dmgZoneVal = (zones, key, idxFallback = -1) => {
+    if (!zones) return 0;
+    if (Array.isArray(zones) || ArrayBuffer.isView(zones)) {
+      if (idxFallback >= 0 && idxFallback < zones.length) {
+        const v = zones[idxFallback];
+        return Number.isFinite(v) ? THREE.MathUtils.clamp(v, 0, 1.5) : 0;
+      }
+      return 0;
+    }
+    const raw = zones[key];
+    if (raw === true || raw === "detached") return 1.2;
+    return Number.isFinite(raw) ? THREE.MathUtils.clamp(raw, 0, 1.5) : 0;
+  };
+
+  const dmgColor = (v) => {
+    if (v >= 0.98) return "#36404d"; // detached
+    if (v >= 0.48) return "#ff2e20"; // red critical
+    if (v >= 0.14) return "#ffb624"; // amber damaged
+    return "#1ee886"; // green intact
+  };
+
+  const dmgStroke = (v) => {
+    if (v >= 0.98) return "#ff3628";
+    if (v >= 0.48) return "#ff786a";
+    if (v >= 0.14) return "#ffe078";
+    return "#6cf8b4";
+  };
+
+  const compBadgeMeta = (comp) => {
+    switch (comp) {
+      case "soft": return { lbl: "SOFT", bg: "#dc2420", fg: "#ffffff" };
+      case "medium": return { lbl: "MED", bg: "#f2c21a", fg: "#0b0e12" };
+      case "hard": return { lbl: "HARD", bg: "#e6ecf4", fg: "#0b0e12" };
+      case "inter": return { lbl: "INT", bg: "#1ec45a", fg: "#04120a" };
+      case "wet": return { lbl: "WET", bg: "#1d82e8", fg: "#ffffff" };
+      default: return null;
+    }
+  };
+
+  const ersModeMeta = (mode) => {
+    switch (mode) {
+      case "OTS": return { lbl: "OTS", bg: "#a442ff", fg: "#ffffff" };
+      case "DEP": return { lbl: "DEP", bg: "#18d4ff", fg: "#030b12" };
+      case "HARV": return { lbl: "HARV", bg: "#1ee886", fg: "#04120a" };
+      default: return { lbl: "BAL", bg: "#203448", fg: "#b8d4ec" };
+    }
   };
 
   const tireColor = (tempC) => {
@@ -4505,7 +4660,29 @@ function createOledDisplay() {
       tileGrip[1] = Math.round(THREE.MathUtils.clamp(Number.isFinite(gripArr[0]) ? gripArr[0] : 1, 0, 1) * 20) * 5;
       tileGrip[2] = Math.round(THREE.MathUtils.clamp(Number.isFinite(gripArr[3]) ? gripArr[3] : 1, 0, 1) * 20) * 5;
       tileGrip[3] = Math.round(THREE.MathUtils.clamp(Number.isFinite(gripArr[2]) ? gripArr[2] : 1, 0, 1) * 20) * 5;
+    } else {
+      tileGrip[0] = tileGrip[1] = tileGrip[2] = tileGrip[3] = 100;
     }
+    const flatArr = extra?.flatSpots;
+    if (flatArr && flatArr.length >= 4) {
+      tileFlat[0] = Math.round(THREE.MathUtils.clamp(Number.isFinite(flatArr[1]) ? flatArr[1] : 0, 0, 1) * 100);
+      tileFlat[1] = Math.round(THREE.MathUtils.clamp(Number.isFinite(flatArr[0]) ? flatArr[0] : 0, 0, 1) * 100);
+      tileFlat[2] = Math.round(THREE.MathUtils.clamp(Number.isFinite(flatArr[3]) ? flatArr[3] : 0, 0, 1) * 100);
+      tileFlat[3] = Math.round(THREE.MathUtils.clamp(Number.isFinite(flatArr[2]) ? flatArr[2] : 0, 0, 1) * 100);
+    } else {
+      tileFlat[0] = tileFlat[1] = tileFlat[2] = tileFlat[3] = 0;
+    }
+    const mfdPage = extra && (extra.mfdPage === 1 || extra.mfdPage === 2) ? extra.mfdPage : 0;
+    const ersSoc = extra && Number.isFinite(extra.ersSoc) ? THREE.MathUtils.clamp(extra.ersSoc, 0, 1) : 0.85;
+    const ersSocQ = Math.round(ersSoc * 50) * 2;
+    const ersMode = extra?.ersMode || (extra?.otsActive ? "OTS" : "BAL");
+    const racePos = extra?.racePos ?? null;
+    const gapAhead = extra?.raceGapAhead ?? null;
+    const gapBehind = extra?.raceGapBehind ?? null;
+    const hasRaceGaps = racePos != null || gapAhead != null || gapBehind != null;
+    const compKey = extra?.compound ? String(extra.compound).toLowerCase() : "";
+    const dmgZones = extra?.damageZones ?? null;
+
     const drsOn = Boolean(extra?.drs);
     const tcOn = Boolean(extra?.tcActive);
     const absOn = Boolean(extra?.absActive || (preLock && !lock));
@@ -4533,23 +4710,47 @@ function createOledDisplay() {
       brkTempC = extra && Number.isFinite(extra.brakeTempC)
         ? Math.round(THREE.MathUtils.clamp(extra.brakeTempC, 80, 1150))
         : Math.round(140 + THREE.MathUtils.clamp(brake, 0, 1) * 420);
+      brkCorners[0] = brkCorners[1] = brkCorners[2] = brkCorners[3] = Math.round(brkTempC / 10) * 10;
     }
     const brkTempQ = Math.round(brkTempC / 10) * 10;
     const brkKey = hasBrkCorners ? `${brkCorners[0]},${brkCorners[1]},${brkCorners[2]},${brkCorners[3]}` : String(brkTempQ);
     const gripKey = hasGrip ? `${tileGrip[0]},${tileGrip[1]},${tileGrip[2]},${tileGrip[3]}` : hasCore ? `${tileCore[0]},${tileCore[1]},${tileCore[2]},${tileCore[3]}` : "";
+    const flatKey = mfdPage === 1 ? `${tileFlat[0]},${tileFlat[1]},${tileFlat[2]},${tileFlat[3]}` : "";
+    const gapKey = hasRaceGaps
+      ? `${racePos ?? ""}|${typeof gapAhead === "number" ? Math.round(gapAhead * 100) : (gapAhead ?? "")}|${typeof gapBehind === "number" ? Math.round(gapBehind * 100) : (gapBehind ?? "")}`
+      : "";
+    let dmgKey = "";
+    if (mfdPage === 2 && dmgZones) {
+      const dFwL = Math.round(dmgZoneVal(dmgZones, "front_wing_L", 0) * 10);
+      const dFwR = Math.round(dmgZoneVal(dmgZones, "front_wing_R", 1) * 10);
+      const dNose = Math.round(dmgZoneVal(dmgZones, "nose_cone", 2) * 10);
+      const dSpL = Math.round(dmgZoneVal(dmgZones, "sidepod_L", 3) * 10);
+      const dSpR = Math.round(dmgZoneVal(dmgZones, "sidepod_R", 4) * 10);
+      const dRw = Math.round(dmgZoneVal(dmgZones, "rear_wing", 5) * 10);
+      const dEng = Math.round(dmgZoneVal(dmgZones, "engine_cover", 6) * 10);
+      const dDiff = Math.round(dmgZoneVal(dmgZones, "diffuser", 7) * 10);
+      const dW = `${Math.round(dmgZoneVal(dmgZones, "wheel_FL") * 10)},${Math.round(dmgZoneVal(dmgZones, "wheel_FR") * 10)},${Math.round(dmgZoneVal(dmgZones, "wheel_RL") * 10)},${Math.round(dmgZoneVal(dmgZones, "wheel_RR") * 10)}`;
+      dmgKey = `${dFwL},${dFwR},${dNose},${dSpL},${dSpR},${dRw},${dEng},${dDiff}|${dW}`;
+    }
 
     const deltaQ = delta === null ? "N" : Math.round(delta * 100);
     const lapQ = lapTimeMs === null ? -1 : Math.floor(lapTimeMs / 50);
-    const key = `${gearStr}|${indicated}|${unit}|${Math.round(rpmRound / 40)}|${stop}|${accel}|${flash}|${pitLim}|${pitWave}|${lchMode}|${lchOk}|${Math.round(cueRpm / 50)}|${lock}|${preLock}|${isWet}|${drsOn}|${tcOn}|${absOn}|${otsOn}|${otsLabel}|${bbalQ}|${brkKey}|${deltaQ}|${lapQ}|${tFL},${tFR},${tRL},${tRR}|${gripKey}`;
+    const key = `${mfdPage}|${gearStr}|${indicated}|${unit}|${Math.round(rpmRound / 40)}|${stop}|${accel}|${flash}|${pitLim}|${pitWave}|${lchMode}|${lchOk}|${Math.round(cueRpm / 50)}|${lock}|${preLock}|${isWet}|${drsOn}|${tcOn}|${absOn}|${otsOn}|${otsLabel}|${bbalQ}|${brkKey}|${deltaQ}|${lapQ}|${tFL},${tFR},${tRL},${tRR}|${gripKey}|${ersSocQ}|${ersMode}|${gapKey}|${compKey}|${flatKey}|${dmgKey}`;
     lastDrawTime = timeSec;
     if (key === lastKey) return;
     lastKey = key;
 
-    // Blit cached static bezel, frames, dividers & static labels in one fast pass
-    if (bgRes) ctx.drawImage(bgRes.cv, 0, 0);
-    else drawStaticBackdrop(ctx);
+    // 1. Base backdrop + Top 24-segment progressive RPM LED bar (shared across all 3 MFD pages)
+    if (mfdPage === 0) {
+      if (bgRes) ctx.drawImage(bgRes.cv, 0, 0);
+      else drawStaticBackdrop(ctx);
+    } else {
+      ctx.fillStyle = "#02060b";
+      ctx.fillRect(0, 0, 512, 256);
+      ctx.fillStyle = "#070e17";
+      ctx.fillRect(8, 6, 496, 20);
+    }
 
-    // 1. Top 24-segment progressive RPM LED bar unified with HUD & shiftCueRpm (or PIT 80 Amber/Cyan wave)
     const segs = 24;
     const litSegs = rpm < 1500 ? 0 : Math.max(1, Math.round(rpmFrac * segs));
     const segGap = 2;
@@ -4569,7 +4770,226 @@ function createOledDisplay() {
       ctx.fillRect(sx, 8, segW, 16);
     }
 
-    // 2. Center Hero Gear Well (x = 182..330, y = 30..192) + BBAL % / PIT 80 / LAUNCH / REV OK header strip
+    tileTemps[0] = tFL;
+    tileTemps[1] = tFR;
+    tileTemps[2] = tRL;
+    tileTemps[3] = tRR;
+
+    // =========================================================================
+    // MFD PAGE 1: TYRE + BRAKE THERMAL & GRIP MONITOR
+    // =========================================================================
+    if (mfdPage === 1) {
+      // Compact top telemetry header bar (Page badge | Gear & Speed | Compound badge)
+      ctx.fillStyle = "#08121d";
+      ctx.fillRect(10, 30, 492, 26);
+      ctx.strokeStyle = "#1a3046";
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(10.75, 30.75, 490.5, 24.5);
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = "#18d4ff";
+      ctx.font = "900 13px 'Segoe UI', Arial, sans-serif";
+      ctx.fillText("P2 · TYRE+BRK", 18, 43);
+      ctx.textAlign = "center";
+      ctx.fillStyle = "#f2f7fc";
+      ctx.font = "900 15px 'Segoe UI', Arial, sans-serif";
+      ctx.fillText(`G${gearStr}   ${indicated} ${unit.toUpperCase()}   BB ${bbalQ.toFixed(1)}%`, 256, 43, 250);
+      const cb = compBadgeMeta(compKey);
+      if (cb) {
+        ctx.fillStyle = cb.bg;
+        ctx.fillRect(436, 34, 60, 18);
+        ctx.fillStyle = cb.fg;
+        ctx.font = "900 12px 'Segoe UI', Arial, sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText(cb.lbl, 466, 43.5);
+      }
+
+      // 4 expanded corner cards (2×2 grid: FL, FR top; RL, RR bottom)
+      const tags = ["FL", "FR", "RL", "RR"];
+      for (let i = 0; i < 4; i++) {
+        const col = i & 1;
+        const row = i >> 1;
+        const cx = 10 + col * 249;
+        const cy = 62 + row * 94;
+        const cw = 243;
+        const ch = 88;
+        const surfC = tileTemps[i];
+        const coreC = hasCore ? tileCore[i] : Math.max(20, surfC - 4);
+        const gripPct = tileGrip[i];
+        const fsPct = tileFlat[i];
+        const rotC = brkCorners[i];
+        const pal = tireColor(surfC);
+
+        ctx.fillStyle = "#060e16";
+        ctx.fillRect(cx, cy, cw, ch);
+        ctx.strokeStyle = pal.border;
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(cx + 0.75, cy + 0.75, cw - 1.5, ch - 1.5);
+
+        // Corner tag + surface °C + core °C
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        ctx.fillStyle = pal.border;
+        ctx.font = "900 15px 'Segoe UI', Arial, sans-serif";
+        ctx.fillText(tags[i], cx + 8, cy + 16);
+        ctx.fillStyle = pal.fg;
+        ctx.font = "900 28px 'Segoe UI', Arial, sans-serif";
+        ctx.fillText(`${surfC}°`, cx + 38, cy + 20, 68);
+        ctx.fillStyle = "#88aac4";
+        ctx.font = "800 12px 'Segoe UI', Arial, sans-serif";
+        ctx.fillText(`CORE ${coreC}°C`, cx + 112, cy + 15, 122);
+
+        // Flat-spot % readout
+        ctx.fillStyle = fsPct >= 40 ? "#ff3828" : fsPct >= 15 ? "#ffb624" : "#6c8ea8";
+        ctx.font = "800 12px 'Segoe UI', Arial, sans-serif";
+        ctx.fillText(`FLAT ${fsPct}%`, cx + 112, cy + 32, 122);
+
+        // Grip % bar
+        ctx.fillStyle = "#7ba2bf";
+        ctx.font = "800 11px 'Segoe UI', Arial, sans-serif";
+        ctx.fillText("GRIP", cx + 8, cy + 51);
+        ctx.fillStyle = "#0b1622";
+        ctx.fillRect(cx + 44, cy + 46, 146, 10);
+        ctx.fillStyle = gripPct < 45 ? "#ff3828" : gripPct < 72 ? "#ffb824" : "#22e88c";
+        ctx.fillRect(cx + 44, cy + 46, Math.round(146 * (gripPct * 0.01)), 10);
+        ctx.textAlign = "right";
+        ctx.fillStyle = "#e6f2fb";
+        ctx.fillText(`${gripPct}%`, cx + cw - 8, cy + 51);
+
+        // Rotor °C bar
+        ctx.textAlign = "left";
+        ctx.fillStyle = "#ff8a80";
+        ctx.fillText("BRK", cx + 8, cy + 72);
+        const rFrac = THREE.MathUtils.clamp((rotC - 80) / 920, 0.04, 1);
+        ctx.fillStyle = "#190c10";
+        ctx.fillRect(cx + 44, cy + 67, 146, 10);
+        ctx.fillStyle = brakeDotColor(rotC);
+        ctx.fillRect(cx + 44, cy + 67, Math.round(146 * rFrac), 10);
+        ctx.textAlign = "right";
+        ctx.fillStyle = rotC >= 700 ? "#ff6838" : "#d8e6f4";
+        ctx.fillText(`${rotC}°`, cx + cw - 8, cy + 72);
+      }
+
+      tex.needsUpdate = true;
+      return;
+    }
+
+    // =========================================================================
+    // MFD PAGE 2: TOP-DOWN AR-01 CHASSIS & AERO DAMAGE SCHEMATIC
+    // =========================================================================
+    if (mfdPage === 2) {
+      ctx.fillStyle = "#08121d";
+      ctx.fillRect(10, 30, 492, 26);
+      ctx.strokeStyle = "#1a3046";
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(10.75, 30.75, 490.5, 24.5);
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = "#ffb624";
+      ctx.font = "900 13px 'Segoe UI', Arial, sans-serif";
+      ctx.fillText("P3 · DAMAGE", 18, 43);
+      ctx.textAlign = "center";
+      ctx.fillStyle = "#f2f7fc";
+      ctx.font = "900 15px 'Segoe UI', Arial, sans-serif";
+      ctx.fillText(`G${gearStr}   ${indicated} ${unit.toUpperCase()}`, 256, 43);
+
+      const dFwL = dmgZoneVal(dmgZones, "front_wing_L", 0);
+      const dFwR = dmgZoneVal(dmgZones, "front_wing_R", 1);
+      const dNose = dmgZoneVal(dmgZones, "nose_cone", 2);
+      const dSpL = dmgZoneVal(dmgZones, "sidepod_L", 3);
+      const dSpR = dmgZoneVal(dmgZones, "sidepod_R", 4);
+      const dRw = dmgZoneVal(dmgZones, "rear_wing", 5);
+      const dEng = dmgZoneVal(dmgZones, "engine_cover", 6);
+      const dDiff = dmgZoneVal(dmgZones, "diffuser", 7);
+      const dFl = dmgZoneVal(dmgZones, "floor", 8);
+      const dWFL = dmgZoneVal(dmgZones, "wheel_FL");
+      const dWFR = dmgZoneVal(dmgZones, "wheel_FR");
+      const dWRL = dmgZoneVal(dmgZones, "wheel_RL");
+      const dWRR = dmgZoneVal(dmgZones, "wheel_RR");
+
+      const maxDmg = Math.max(dFwL, dFwR, dNose, dSpL, dSpR, dRw, dEng, dDiff, dFl, dWFL, dWFR, dWRL, dWRR);
+      ctx.textAlign = "right";
+      ctx.fillStyle = maxDmg >= 0.48 ? "#ff3828" : maxDmg >= 0.14 ? "#ffb624" : "#1ee886";
+      ctx.font = "900 13px 'Segoe UI', Arial, sans-serif";
+      ctx.fillText(maxDmg >= 0.48 ? "BOX · DAMAGE" : maxDmg >= 0.14 ? "CAUTION" : "ALL OK", 494, 43);
+
+      // Center schematic box (x = 152..360, y = 62..246)
+      ctx.fillStyle = "#050b12";
+      ctx.fillRect(152, 62, 208, 184);
+      ctx.strokeStyle = "#162638";
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(152.75, 62.75, 206.5, 182.5);
+
+      const drawZoneRect = (x, y, w, h, val) => {
+        ctx.fillStyle = dmgColor(val);
+        ctx.fillRect(x, y, w, h);
+        ctx.strokeStyle = dmgStroke(val);
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+        if (val >= 0.98) {
+          ctx.beginPath();
+          ctx.moveTo(x + 2, y + 2); ctx.lineTo(x + w - 2, y + h - 2);
+          ctx.moveTo(x + w - 2, y + 2); ctx.lineTo(x + 2, y + h - 2);
+          ctx.stroke();
+        }
+      };
+
+      const cx = 256;
+      // Front wing L / R & Nose cone (top = front of AR-01)
+      drawZoneRect(cx - 56, 70, 44, 16, dFwL);
+      drawZoneRect(cx + 12, 70, 44, 16, dFwR);
+      drawZoneRect(cx - 12, 68, 24, 34, dNose);
+      // Front wheels FL / FR
+      drawZoneRect(cx - 64, 96, 18, 30, dWFL);
+      drawZoneRect(cx + 46, 96, 18, 30, dWFR);
+      // Survival cell & floor spine
+      drawZoneRect(cx - 18, 102, 36, 46, dFl);
+      // Sidepods L / R
+      drawZoneRect(cx - 46, 126, 26, 54, dSpL);
+      drawZoneRect(cx + 20, 126, 26, 54, dSpR);
+      // Engine cover
+      drawZoneRect(cx - 18, 148, 36, 54, dEng);
+      // Rear wheels RL / RR
+      drawZoneRect(cx - 66, 184, 22, 34, dWRL);
+      drawZoneRect(cx + 44, 184, 22, 34, dWRR);
+      // Diffuser & Rear wing
+      drawZoneRect(cx - 26, 204, 52, 16, dDiff);
+      drawZoneRect(cx - 54, 222, 108, 16, dRw);
+
+      // Left & right health summary cards
+      const aeroHealth = Math.round(100 * (1 - THREE.MathUtils.clamp((dFwL + dFwR + dRw + dDiff) * 0.25, 0, 1)));
+      const bodyHealth = Math.round(100 * (1 - THREE.MathUtils.clamp((dNose + dSpL + dSpR + dEng) * 0.25, 0, 1)));
+      const suspHealth = Math.round(100 * (1 - THREE.MathUtils.clamp(Math.max(dWFL, dWFR, dWRL, dWRR), 0, 1)));
+      const drawStatCard = (x, y, label, pct) => {
+        ctx.fillStyle = "#060d15";
+        ctx.fillRect(x, y, 134, 56);
+        ctx.strokeStyle = pct < 55 ? "#ff3828" : pct < 85 ? "#ffb624" : "#163042";
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(x + 0.75, y + 0.75, 132.5, 54.5);
+        ctx.textAlign = "left";
+        ctx.fillStyle = "#7ba2bf";
+        ctx.font = "800 12px 'Segoe UI', Arial, sans-serif";
+        ctx.fillText(label, x + 10, y + 16);
+        ctx.textAlign = "right";
+        ctx.fillStyle = pct < 55 ? "#ff4838" : pct < 85 ? "#ffc440" : "#1ee886";
+        ctx.font = "900 24px 'Segoe UI', Arial, sans-serif";
+        ctx.fillText(`${pct}%`, x + 124, y + 36);
+      };
+      drawStatCard(10, 62, "AERO", aeroHealth);
+      drawStatCard(10, 126, "BODY", bodyHealth);
+      drawStatCard(10, 190, "SUSP", suspHealth);
+      drawStatCard(368, 62, "F-WING", Math.round(100 * (1 - THREE.MathUtils.clamp(Math.max(dFwL, dFwR), 0, 1))));
+      drawStatCard(368, 126, "R-WING", Math.round(100 * (1 - THREE.MathUtils.clamp(dRw, 0, 1))));
+      drawStatCard(368, 190, "ENGINE", Math.round(100 * (1 - THREE.MathUtils.clamp(dEng, 0, 1))));
+
+      tex.needsUpdate = true;
+      return;
+    }
+
+    // =========================================================================
+    // MFD PAGE 0: RACE TELEMETRY (+ ERS SOC BAR & LIVE GAP AHD/BHD!)
+    // =========================================================================
+    // 2. Center Hero Gear Well (x = 182..330, y = 30..192) + BBAL % / PIT 80 / LAUNCH + ERS/MGU-K SOC bar
     ctx.fillStyle = pitLim ? "#2b1d05" : lchMode ? (lchOk ? "#07281a" : "#251a06") : flash ? "#083d4e" : "#071019";
     ctx.fillRect(182, 30, 148, 162);
     ctx.strokeStyle = pitLim ? "#ffb624" : lchMode ? (lchOk ? "#1cf07c" : "#ffb624") : flash ? "#19e8ff" : drsOn ? "#1cf07c" : otsOn ? "#38d8ff" : "#1f344b";
@@ -4610,8 +5030,37 @@ function createOledDisplay() {
     }
     ctx.textAlign = "center";
     ctx.fillStyle = pitLim ? "#ffd25a" : flash ? "#19e8ff" : "#ffffff";
-    ctx.font = "900 128px 'Segoe UI', Arial, sans-serif";
-    ctx.fillText(gearStr, 256, 124, 134);
+    ctx.font = "900 112px 'Segoe UI', Arial, sans-serif";
+    ctx.fillText(gearStr, 256, 112, 134);
+
+    // ERS/MGU-K SOC battery bar & DEP/HARV/OTS/BAL pill along bottom of gear well (y = 171..188)
+    {
+      const em = ersModeMeta(ersMode);
+      ctx.fillStyle = em.bg;
+      ctx.fillRect(187, 171, 40, 16);
+      ctx.fillStyle = em.fg;
+      ctx.font = "900 10px 'Segoe UI', Arial, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(em.lbl, 207, 179.5, 36);
+
+      // Battery track + segmented charge fill
+      ctx.fillStyle = "#0b1622";
+      ctx.fillRect(231, 172, 66, 14);
+      ctx.strokeStyle = "#22384e";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(231.5, 172.5, 65, 13);
+      const ersFillW = Math.round(62 * ersSoc);
+      ctx.fillStyle = ersMode === "OTS" ? "#c862ff"
+        : ersMode === "HARV" ? "#1ef08e"
+        : ersSoc < 0.16 ? "#ff3828"
+        : ersSoc < 0.35 ? "#ffb624" : "#18d4ff";
+      if (ersFillW > 0) ctx.fillRect(233, 174, ersFillW, 10);
+      ctx.textAlign = "right";
+      ctx.fillStyle = ersSoc < 0.16 ? "#ff6858" : "#c8e4f8";
+      ctx.font = "800 10px 'Segoe UI', Arial, sans-serif";
+      ctx.fillText(`${ersSocQ}%`, 326, 179.5, 28);
+    }
 
     // 3. Left Column Dynamic Digits: Speed + Live Lap Time & RPM
     ctx.fillStyle = "#7ba2bf";
@@ -4631,42 +5080,72 @@ function createOledDisplay() {
     ctx.font = "900 30px 'Segoe UI', Arial, sans-serif";
     ctx.fillText(formatLap(lapTimeMs), 92, 171, 152);
 
-    // 4. Right Column: Live Ghost Delta + Visual Best/Delta Progress Bar (top) + 4-Corner Numeric Tire °C Tiles (bottom)
-    const hasDelta = delta !== null;
-    const isPurple = hasDelta && delta <= -0.35;
-    const isFaster = hasDelta && delta <= 0;
-    const deltaCol = !hasDelta ? "#4e677e" : isPurple ? "#c974ff" : isFaster ? "#22f08e" : "#ffb627";
-    const deltaBg = !hasDelta ? "#060d15" : isPurple ? "#210e30" : isFaster ? "#07261a" : "#2b1c06";
-    ctx.fillStyle = deltaBg;
-    ctx.fillRect(338, 30, 164, 72);
-    ctx.strokeStyle = hasDelta ? deltaCol : "#162638";
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(338.75, 30.75, 162.5, 70.5);
-    ctx.fillStyle = "#7ba2bf";
-    ctx.font = "800 13px 'Segoe UI', Arial, sans-serif";
-    ctx.textAlign = "center";
-    ctx.fillText("BEST DELTA", 420, 42);
-    ctx.fillStyle = deltaCol;
-    ctx.font = "900 36px 'Segoe UI', Arial, sans-serif";
-    const deltaText = hasDelta ? `${delta >= 0 ? "+" : ""}${delta.toFixed(2)}` : "--.--";
-    ctx.fillText(deltaText, 420, 71, 152);
-    // Centered graphical best/delta bar (left = gaining time, right = losing time)
-    ctx.fillStyle = "#0a1420";
-    ctx.fillRect(348, 90, 144, 7);
-    if (hasDelta) {
-      const barMag = Math.min(70, Math.round((Math.abs(delta) / 1.5) * 70));
+    // 4. Right Column: Live Race Gaps (AI Race) OR Ghost Delta + Progress Bar (Time Trial)
+    if (hasRaceGaps) {
+      const posStr = typeof racePos === "number" ? `P${racePos}` : (racePos ? String(racePos) : "RACE");
+      ctx.fillStyle = "#071522";
+      ctx.fillRect(338, 30, 164, 72);
+      ctx.strokeStyle = "#1c628a";
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(338.75, 30.75, 162.5, 70.5);
+      ctx.fillStyle = "#5ad4ff";
+      ctx.font = "900 13px 'Segoe UI', Arial, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(`${posStr} · GAP AHD / BHD`, 420, 42, 154);
+
+      // Gap Ahead row
+      ctx.textAlign = "left";
+      ctx.fillStyle = "#7ba2bf";
+      ctx.font = "800 12px 'Segoe UI', Arial, sans-serif";
+      ctx.fillText("AHD", 346, 64);
+      ctx.textAlign = "right";
+      const isLeader = racePos === 1 && gapAhead == null;
+      ctx.fillStyle = isLeader ? "#c974ff" : "#ffb627";
+      ctx.font = "900 20px 'Segoe UI', Arial, sans-serif";
+      ctx.fillText(isLeader ? "LEADER" : formatGap(gapAhead, "-"), 494, 64, 112);
+
+      // Gap Behind row
+      ctx.textAlign = "left";
+      ctx.fillStyle = "#7ba2bf";
+      ctx.font = "800 12px 'Segoe UI', Arial, sans-serif";
+      ctx.fillText("BHD", 346, 88);
+      ctx.textAlign = "right";
+      ctx.fillStyle = gapBehind != null ? "#22f08e" : "#4e677e";
+      ctx.font = "900 20px 'Segoe UI', Arial, sans-serif";
+      ctx.fillText(formatGap(gapBehind, "+"), 494, 88, 112);
+    } else {
+      const hasDelta = delta !== null;
+      const isPurple = hasDelta && delta <= -0.35;
+      const isFaster = hasDelta && delta <= 0;
+      const deltaCol = !hasDelta ? "#4e677e" : isPurple ? "#c974ff" : isFaster ? "#22f08e" : "#ffb627";
+      const deltaBg = !hasDelta ? "#060d15" : isPurple ? "#210e30" : isFaster ? "#07261a" : "#2b1c06";
+      ctx.fillStyle = deltaBg;
+      ctx.fillRect(338, 30, 164, 72);
+      ctx.strokeStyle = hasDelta ? deltaCol : "#162638";
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(338.75, 30.75, 162.5, 70.5);
+      ctx.fillStyle = "#7ba2bf";
+      ctx.font = "800 13px 'Segoe UI', Arial, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("BEST DELTA", 420, 42);
       ctx.fillStyle = deltaCol;
-      if (delta <= 0) ctx.fillRect(420 - barMag, 90, barMag, 7);
-      else ctx.fillRect(420, 90, barMag, 7);
+      ctx.font = "900 36px 'Segoe UI', Arial, sans-serif";
+      const deltaText = hasDelta ? `${delta >= 0 ? "+" : ""}${delta.toFixed(2)}` : "--.--";
+      ctx.fillText(deltaText, 420, 71, 152);
+      // Centered graphical best/delta bar (left = gaining time, right = losing time)
+      ctx.fillStyle = "#0a1420";
+      ctx.fillRect(348, 90, 144, 7);
+      if (hasDelta) {
+        const barMag = Math.min(70, Math.round((Math.abs(delta) / 1.5) * 70));
+        ctx.fillStyle = deltaCol;
+        if (delta <= 0) ctx.fillRect(420 - barMag, 90, barMag, 7);
+        else ctx.fillRect(420, 90, barMag, 7);
+      }
+      ctx.fillStyle = "#d8e6f4";
+      ctx.fillRect(419, 89, 2, 9);
     }
-    ctx.fillStyle = "#d8e6f4";
-    ctx.fillRect(419, 89, 2, 9);
 
     // 2×2 Color-coded Tire °C tiles (FL | FR top row, RL | RR bottom row) + optional grip/core strip
-    tileTemps[0] = tFL;
-    tileTemps[1] = tFR;
-    tileTemps[2] = tRL;
-    tileTemps[3] = tRR;
     for (let i = 0; i < 4; i++) {
       const tile = OLED_TILE_LAYOUT[i];
       const val = tileTemps[i];
@@ -4866,6 +5345,7 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
     shader.uniforms.uFlopStrength = shared.uFlopStrength;
     shader.uniforms.uLiveryPosOffset = offsetUniform;
     shader.uniforms.uBeadFlow = shared.uBeadFlow ?? _ZERO_UNIFORM;
+    shader.uniforms.uRaceWear = shared.uRaceWear ?? _ZERO_VEC4_UNIFORM;
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -4903,6 +5383,7 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
         uniform float uFlopStrength;
         uniform vec3 uLiveryPosOffset;
         uniform float uBeadFlow;
+        uniform vec4 uRaceWear;
         uniform float uWetness;
         uniform float uHeadlightInt;
         uniform float uNearestPoleInt;
@@ -5043,7 +5524,27 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
         }
         diffuseColor.rgb *= (1.0 - apexPanelSeam * 0.84);
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.24, 0.27, 0.32), apexDzusRing * 0.72);
-        diffuseColor.rgb *= (1.0 - apexDzusHole * 0.78);`,
+        diffuseColor.rgb *= (1.0 - apexDzusHole * 0.78);
+        // Stint bodywork race wear: marbles (x), brake dust (y), mud splatter (z), exhaust soot (w) — exact no-op when vec4(0)!
+        float apexWearAmt = 0.0;
+        if (dot(uRaceWear, vec4(1.0)) > 0.001) {
+          float rwNoise = fract(sin(dot(floor(apexLivP.zy * 28.0 + apexLivP.xz * 19.0), vec2(127.1, 311.7))) * 43758.5453);
+          float rwFleck = smoothstep(0.55, 0.92, rwNoise);
+          float rwMarbZone = max(smoothstep(1.25, 1.95, apexLivP.z), smoothstep(0.32, 0.56, abs(apexLivP.x)) * (1.0 - smoothstep(0.18, 0.38, apexLivP.y)) * smoothstep(-0.35, 0.65, apexLivP.z));
+          float rwMarb = clamp(uRaceWear.x * rwMarbZone * (0.35 + 0.65 * rwFleck) * 0.72, 0.0, 0.78);
+          float rwBrkZone = smoothstep(0.34, 0.62, abs(apexLivP.x)) * (1.0 - smoothstep(0.16, 0.42, apexLivP.y))
+            * max(smoothstep(0.45, 1.10, apexLivP.z) * (1.0 - smoothstep(1.25, 1.55, apexLivP.z)), smoothstep(-1.75, -1.15, apexLivP.z) * (1.0 - smoothstep(-0.95, -0.55, apexLivP.z)));
+          float rwBrk = clamp(uRaceWear.y * rwBrkZone * (0.55 + 0.45 * rwNoise) * 0.76, 0.0, 0.80);
+          float rwMudZone = (1.0 - smoothstep(-0.08, 0.28, apexLivP.y)) * (0.45 + 0.55 * smoothstep(0.28, 0.62, abs(apexLivP.x)));
+          float rwMud = clamp(uRaceWear.z * rwMudZone * (0.40 + 0.60 * rwFleck) * 0.82, 0.0, 0.84);
+          float rwSootZone = (1.0 - smoothstep(0.10, 0.34, abs(apexLivP.x))) * smoothstep(0.10, 0.24, apexLivP.y) * (1.0 - smoothstep(0.38, 0.58, apexLivP.y)) * (1.0 - smoothstep(-2.06, -1.72, apexLivP.z));
+          float rwSoot = clamp(uRaceWear.w * rwSootZone * (0.65 + 0.35 * rwNoise) * 0.85, 0.0, 0.88);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.014, 0.015, 0.019), rwMarb);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.022, 0.017, 0.014), rwBrk);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.036, 0.025, 0.015), rwMud);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.008, 0.009, 0.012), rwSoot);
+          apexWearAmt = clamp(max(max(rwMarb, rwBrk), max(rwMud, rwSoot)), 0.0, 1.0);
+        }`,
       )
       .replace(
         "#include <roughnessmap_fragment>",
@@ -5060,7 +5561,8 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
           }
         }
         roughnessFactor = clamp(roughnessFactor - apexFlkSparkle * 0.055 * apexPaintMask, 0.06, 1.0);
-        roughnessFactor = mix(roughnessFactor, 0.88, apexPanelSeam * 0.85);`,
+        roughnessFactor = mix(roughnessFactor, 0.88, apexPanelSeam * 0.85);
+        roughnessFactor = mix(roughnessFactor, 0.90, apexWearAmt * 0.82);`,
       )
       .replace(
         "#include <metalnessmap_fragment>",
@@ -5144,9 +5646,9 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
             material.clearcoat *= apexCoatLvl;
             material.clearcoatRoughness = mix(apexSatinCcR, material.clearcoatRoughness, smoothstep(0.18, 0.92, apexCoatLvl));
           }
-          material.clearcoat *= (1.0 - apexPanelSeam * 0.90);
+          material.clearcoat *= (1.0 - apexPanelSeam * 0.90) * (1.0 - apexWearAmt * 0.72);
           material.clearcoatRoughness = min(1.0, sqrt(material.clearcoatRoughness * material.clearcoatRoughness + cAA * cAA));
-          material.clearcoatRoughness = mix(material.clearcoatRoughness, 0.88, apexPanelSeam * 0.85);
+          material.clearcoatRoughness = mix(material.clearcoatRoughness, 0.88, max(apexPanelSeam * 0.85, apexWearAmt * 0.70));
         #endif`,
       )
       .replace(
@@ -5217,7 +5719,7 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
  * compression, obsidian undercut cavity shadowing, cockpit night OLED bounce fill,
  * optional inboard brake-rotor thermal bounce, and world shadows.
  */
-function applyTriplanarCarbonShader(mat, tag = "carbon", brakeThermal = null, rearBounce = null, nightFill = null, beadFlow = null, shiftGlowCol = null) {
+function applyTriplanarCarbonShader(mat, tag = "carbon", brakeThermal = null, rearBounce = null, nightFill = null, beadFlow = null, shiftGlowCol = null, raceWear = null, haloGhost = null) {
   if (!mat) return mat;
   const hasThermal = !!brakeThermal;
   const hasRearBounce = !!rearBounce;
@@ -5234,6 +5736,10 @@ function applyTriplanarCarbonShader(mat, tag = "carbon", brakeThermal = null, re
   const weaveFreq = isHalo ? "22.0" : isCockpit ? "24.0" : isBulkhead ? "22.0" : "14.0";
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uBeadFlow = beadFlow ?? _ZERO_UNIFORM;
+    shader.uniforms.uRaceWear = raceWear ?? _ZERO_VEC4_UNIFORM;
+    if (isHalo) {
+      shader.uniforms.uHaloGhost = haloGhost ?? _ZERO_UNIFORM;
+    }
     if (hasThermal) {
       shader.uniforms.uBrakeHeat = brakeThermal.heatUniform;
       shader.uniforms.uSideSign = { value: brakeThermal.sideSign };
@@ -5274,7 +5780,9 @@ function applyTriplanarCarbonShader(mat, tag = "carbon", brakeThermal = null, re
         "#include <common>",
         `#include <common>
         uniform float uBeadFlow;
+        uniform vec4 uRaceWear;
         uniform float uHeadlightInt;
+        ${isHalo ? "uniform float uHaloGhost;" : ""}
         ${hasThermal ? "uniform float uBrakeHeat;\nuniform float uSideSign;" : ""}
         ${hasRearBounce ? "uniform float uRearBounce;" : ""}
         ${hasNightFill ? "uniform float uCockpitNightFill;\nuniform vec3 uShiftGlowCol;" : ""}
@@ -5316,6 +5824,15 @@ function applyTriplanarCarbonShader(mat, tag = "carbon", brakeThermal = null, re
         #ifdef USE_MAP
           vec4 sampledDiffuseColor = apexSampleCarbonTri(map, vCarbonPos, cTriW, cWeaveScale);
           ${
+            isHalo
+              ? `if (uHaloGhost > 0.01 && abs(vCarbonPos.x) < 0.095 && vCarbonPos.z > 0.22) {
+                   vec2 hCell = mod(floor(gl_FragCoord.xy), 4.0);
+                   float hDith = fract(sin(dot(hCell, vec2(12.9898, 78.233))) * 43758.5453);
+                   if (hDith < uHaloGhost) discard;
+                 }`
+              : ""
+          }
+          ${
             isSatin
               ? `float cSatTow = clamp((sampledDiffuseColor.r - 0.08) * 3.0, 0.0, 1.0);
                  float cSatDir = abs(dot(normalize(vViewPosition), normalize(vCarbonAxisZ + vCarbonAxisX * 0.65)));
@@ -5354,7 +5871,20 @@ function applyTriplanarCarbonShader(mat, tag = "carbon", brakeThermal = null, re
                         : ""
           }
           diffuseColor *= sampledDiffuseColor;
-        #endif`,
+        #endif
+        float cWearAmt = 0.0;
+        if (dot(uRaceWear, vec4(1.0)) > 0.001) {
+          float cwN = fract(sin(dot(floor(vCarbonPos.zy * 26.0 + vCarbonPos.xz * 18.0), vec2(127.1, 311.7))) * 43758.5453);
+          float cwMarb = clamp(uRaceWear.x * smoothstep(1.15, 1.95, vCarbonPos.z) * (0.35 + 0.65 * smoothstep(0.55, 0.90, cwN)) * 0.68, 0.0, 0.72);
+          float cwBrk = clamp(uRaceWear.y * smoothstep(0.32, 0.60, abs(vCarbonPos.x)) * (1.0 - smoothstep(0.18, 0.42, vCarbonPos.y)) * (0.50 + 0.50 * cwN) * 0.72, 0.0, 0.76);
+          float cwMud = clamp(uRaceWear.z * (1.0 - smoothstep(-0.08, 0.26, vCarbonPos.y)) * (0.40 + 0.60 * smoothstep(0.50, 0.88, cwN)) * 0.78, 0.0, 0.80);
+          float cwSoot = clamp(uRaceWear.w * (1.0 - smoothstep(0.12, 0.36, abs(vCarbonPos.x))) * (1.0 - smoothstep(-2.08, -1.70, vCarbonPos.z)) * (0.60 + 0.40 * cwN) * 0.82, 0.0, 0.84);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.014, 0.015, 0.018), cwMarb);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.022, 0.017, 0.014), cwBrk);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.036, 0.025, 0.015), cwMud);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.007, 0.008, 0.010), cwSoot);
+          cWearAmt = clamp(max(max(cwMarb, cwBrk), max(cwMud, cwSoot)), 0.0, 1.0);
+        }`,
       )
       .replace(
         "#include <roughnessmap_fragment>",
@@ -5527,6 +6057,8 @@ function applyTriplanarCarbonShader(mat, tag = "carbon", brakeThermal = null, re
           ${isObsidian ? "material.roughness = mix(material.roughness, 0.92, obsUndercut);" : ""}
           #ifdef USE_CLEARCOAT
             material.clearcoatRoughness = min(1.0, sqrt(material.clearcoatRoughness * material.clearcoatRoughness + cAA * cAA));
+            material.clearcoat *= (1.0 - cWearAmt * 0.70);
+            material.clearcoatRoughness = mix(material.clearcoatRoughness, 0.88, cWearAmt * 0.68);
             ${isObsidian ? "material.clearcoat *= (1.0 - obsUndercut * 0.92); material.clearcoatRoughness = mix(material.clearcoatRoughness, 0.86, obsUndercut);" : ""}
           #endif`,
         )
@@ -5698,35 +6230,37 @@ function applyExhaustPatinaShader(mat, exhaustGlowUniform = null) {
           float exhT = clamp((-vExhPos.z - 1.94) / 0.20, 0.0, 1.0);
           float exhWave = 0.04 * sin(atan(vExhPos.y - 0.215, abs(vExhPos.x) - 0.095) * 3.0 + vExhPos.z * 22.0);
           float tPat = clamp(exhT + exhWave, 0.0, 1.0);
-          vec3 tiRaw    = vec3(0.54, 0.56, 0.62);
-          vec3 tiStraw  = vec3(0.80, 0.63, 0.28);
-          vec3 tiViolet = vec3(0.42, 0.22, 0.58);
-          vec3 tiBlue   = vec3(0.18, 0.38, 0.78);
-          vec3 patCol = mix(tiRaw, tiStraw, smoothstep(0.05, 0.38, tPat));
+          // Authentic dark satin metallic heat-blued titanium/Inconel patina with carbon soot exit rim
+          vec3 tiRaw    = vec3(0.32, 0.34, 0.39);
+          vec3 tiStraw  = vec3(0.46, 0.36, 0.19);
+          vec3 tiViolet = vec3(0.24, 0.15, 0.36);
+          vec3 tiBlue   = vec3(0.12, 0.24, 0.48);
+          vec3 patCol = mix(tiRaw, tiStraw, smoothstep(0.06, 0.38, tPat));
           patCol = mix(patCol, tiViolet, smoothstep(0.38, 0.68, tPat));
-          patCol = mix(patCol, tiBlue, smoothstep(0.68, 0.96, tPat));
-          diffuseColor.rgb = mix(diffuseColor.rgb, patCol, exhTipMask * 0.92);
+          patCol = mix(patCol, tiBlue, smoothstep(0.68, 0.95, tPat));
+          float tipSoot = 1.0 - smoothstep(-2.142, -2.105, vExhPos.z);
+          patCol = mix(patCol, vec3(0.045, 0.046, 0.055), tipSoot * 0.58);
+          diffuseColor.rgb = mix(diffuseColor.rgb, patCol, exhTipMask * 0.94);
         }`,
       )
       .replace(
         "#include <roughnessmap_fragment>",
         `#include <roughnessmap_fragment>
         float exhRoughT = 1.0 - smoothstep(-2.14, -1.90, vExhPos.z);
-        roughnessFactor = mix(roughnessFactor, 0.17, exhRoughT * 0.35);`,
+        roughnessFactor = mix(roughnessFactor, 0.26, exhRoughT * 0.35);`,
       )
       .replace(
         "#include <emissivemap_fragment>",
         `#include <emissivemap_fragment>
-        if (uExhaustGlow > 0.005) {
-          // Live Inconel collector weld & tailpipe thermal incandescence (deep cherry -> molten amber)
-          float exhCore = smoothstep(-2.15, -2.01, vExhPos.z) * (1.0 - smoothstep(-1.76, -1.48, vExhPos.z));
-          float exhLip = (1.0 - smoothstep(-2.12, -2.06, vExhPos.z)) * smoothstep(-2.16, -2.125, vExhPos.z) * 0.52;
-          float exhWeld = 0.74 + 0.26 * sin(vExhPos.z * 36.0);
-          float exhHot = clamp(uExhaustGlow, 0.0, 1.5);
-          float exhBand = clamp(exhHot * (0.62 + 0.38 * exhCore), 0.0, 1.0);
-          vec3 exhCol = mix(vec3(0.76, 0.038, 0.003), vec3(1.0, 0.28, 0.025), smoothstep(0.14, 0.72, exhBand));
-          exhCol = mix(exhCol, vec3(1.0, 0.58, 0.14), smoothstep(0.72, 1.0, exhBand));
-          totalEmissiveRadiance += exhCol * (pow(exhHot, 1.35) * 3.8 * max(exhCore, exhLip) * exhWeld);
+        // Strictly dark heat-blued titanium below sustained WOT threshold (uExhaustGlow <= 0.52);
+        // subtle deep cherry-red inner collector glow ONLY under sustained high-load WOT!
+        float exhWarm = clamp((uExhaustGlow - 0.52) / 0.48, 0.0, 1.0);
+        if (exhWarm > 0.005) {
+          float exhCore = smoothstep(-2.14, -2.01, vExhPos.z) * (1.0 - smoothstep(-1.76, -1.48, vExhPos.z));
+          float exhLip = (1.0 - smoothstep(-2.12, -2.07, vExhPos.z)) * smoothstep(-2.155, -2.125, vExhPos.z) * 0.18;
+          float exhWeld = 0.78 + 0.22 * sin(vExhPos.z * 36.0);
+          vec3 exhCol = mix(vec3(0.54, 0.016, 0.002), vec3(0.92, 0.12, 0.008), smoothstep(0.10, 0.90, exhWarm));
+          totalEmissiveRadiance += exhCol * (pow(exhWarm, 1.75) * 1.40 * max(exhCore, exhLip) * exhWeld);
         }`,
       );
     applyWorldAtmosphere?.(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: false, cloudStrength: 0.55 });
@@ -6844,6 +7378,8 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   const hasCanvasLivery = Boolean(!translucent && teamPack.topMap && teamPack.sideMap);
   const beadFlow = { value: 0 };
   const exhaustGlow = { value: 0 };
+  const raceWearUniform = { value: new THREE.Vector4(0, 0, 0, 0) };
+  const haloGhostUniform = { value: 0 };
   const liveryUniforms = {
     uHasLivery: { value: hasCanvasLivery ? 1.0 : 0.0 },
     uLiveryTop: { value: teamPack.topMap ?? neutralFallbackTex },
@@ -6857,6 +7393,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     uFlopTint: { value: new THREE.Vector3(...activeTeam.flopTint) },
     uFlopStrength: { value: activeTeam.flopStrength },
     uBeadFlow: beadFlow,
+    uRaceWear: raceWearUniform,
   };
 
   // Hero Trading Paints-grade clearcoat metallic livery paint (object-space Top + Dual-Strip Side projection)
@@ -6910,7 +7447,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         clearcoat: 0.62,
         clearcoatRoughness: 0.09,
         envMapIntensity: 0.74,
-      }), "obsidian", null, null, null, beadFlow)
+      }), "obsidian", null, null, null, beadFlow, null, raceWearUniform)
     : stdMat(0x11151d, { metalness: 0.25, roughness: 0.40 });
   obsidianMat.userData.dryCcRough = 0.09;
   obsidianMat.userData.wetCcRough = 0.04;
@@ -6944,7 +7481,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         clearcoat: 0.58,
         clearcoatRoughness: 0.10,
         envMapIntensity: 0.72,
-      }), "gloss", null, rearTaillightBounce, null, beadFlow)
+      }), "gloss", null, rearTaillightBounce, null, beadFlow, null, raceWearUniform)
     : stdMat(CARBON_DARK, { metalness: 0.30, roughness: 0.42 });
   carbonGloss.userData.dryCcRough = 0.10;
   carbonGloss.userData.wetCcRough = 0.045;
@@ -6962,7 +7499,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         clearcoat: 0.48,
         clearcoatRoughness: 0.22,
         envMapIntensity: 0.62,
-      }), "halo", null, null, cockpitNightFill, beadFlow, shiftGlowCol)
+      }), "halo", null, null, cockpitNightFill, beadFlow, shiftGlowCol, raceWearUniform, haloGhostUniform)
     : stdMat(CARBON_DARK, { metalness: 0.12, roughness: 0.38 });
   haloCarbonMat.userData.dryCcRough = 0.22;
   haloCarbonMat.userData.wetCcRough = 0.08;
@@ -6996,7 +7533,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         metalness: 0.12,
         roughness: 1.0,
         envMapIntensity: 0.38,
-      }), "satin", null, rearTaillightBounce);
+      }), "satin", null, rearTaillightBounce, null, null, null, raceWearUniform);
 
   // Satin-clearcoated autoclave 2×2 twill carbon for cockpit monocoque tub walls, footwell & bulkhead
   const bulkheadMat = (!translucent && typeof THREE.MeshPhysicalMaterial === "function")
@@ -7092,20 +7629,21 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     };
   }
   const heatBlueMat = translucent
-    ? stdMat(0x77788b, { metalness: 0.92, roughness: 0.22, envMapIntensity: 1.4 })
-    : applyExhaustPatinaShader(stdMat(0x888c98, {
-        metalness: 0.92,
-        roughness: 0.22,
-        envMapIntensity: 1.45,
+    ? stdMat(0x525666, { metalness: 0.88, roughness: 0.28, envMapIntensity: 1.15 })
+    : applyExhaustPatinaShader(stdMat(0x565c68, {
+        metalness: 0.88,
+        roughness: 0.28,
+        envMapIntensity: 1.18,
       }), exhaustGlow);
   const anodizedGoldMat = translucent ? titaniumMat : stdMat(0xd4a428, { metalness: 0.88, roughness: 0.22, envMapIntensity: 1.4 });
   const anodizedRedMat = translucent ? titaniumMat : stdMat(0xdc1d18, { metalness: 0.72, roughness: 0.24, envMapIntensity: 1.35 });
   const anodizedBlueMat = translucent ? titaniumMat : stdMat(0x1e6ce0, { metalness: 0.78, roughness: 0.22, envMapIntensity: 1.38 });
-  const exhaustInnerMat = stdMat(0x0c0706, {
-    metalness: 0.35,
-    roughness: 0.72,
-    emissive: new THREE.Color(0xff420c),
-    emissiveIntensity: 0.05,
+  const exhaustInnerMat = stdMat(0x050406, {
+    metalness: 0.18,
+    roughness: 0.88,
+    envMapIntensity: 0.14,
+    emissive: new THREE.Color(0x000000),
+    emissiveIntensity: 0.0,
   });
   if (!translucent) {
     exhaustInnerMat.customProgramCacheKey = () => "apex_exhaust_inner_atmo_2026";
@@ -7589,7 +8127,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
           { z: 0.692, cx: s * 0.550, cy: 0.449, rx: 0.078, ryTop: 0.032, ryBot: 0.028, nTop: 2.8, nBot: 2.8 },
           { z: 0.654, cx: s * 0.544, cy: 0.448, rx: 0.100, ryTop: 0.041, ryBot: 0.038, nTop: 3.2, nBot: 3.2 },
           { z: 0.625, cx: s * 0.540, cy: 0.447, rx: 0.103, ryTop: 0.042, ryBot: 0.039, nTop: 3.4, nBot: 3.4 },
-        ], 24, { front: true, back: true }),
+        ], 24, { front: true, back: false }),
         carbonGloss,
       );
       // Sleek forward-facing scarlet aero top-cap accent conforming to mirror crown (visible in chase & external cams)
@@ -7619,6 +8157,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         uv.setXY(i, 0.5 + 0.242 * s - uv.getX(i) * 2.78, 0.50 + uv.getY(i) * 12.6);
       }
       lens.setAttribute("aMirrorUv", new THREE.BufferAttribute(mirrorLocal, 2));
+      // Open-back mirror pod (back: false) lets bezel (0.623) & live mirror lens (0.620) sit 100% unobstructed!
       add(lens.clone().scale(1.07, 1.09, 1), cockpitCarbonTrimMat, s * 0.54, 0.447, 0.623);
       const face = add(lens.translate(0, 0, -0.003), mirrorGlass, s * 0.54, 0.447, 0.623);
       face.name = "AR-01 / " + (s > 0 ? "left" : "right") + " mirror";
@@ -8289,6 +8828,8 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   const mirrorTimeUniform = { value: 0 };
   const mirrorSpeedUniform = { value: 0 };
   const mirrorNightUniform = { value: 0 };
+  const mirrorShakeUniform = { value: 0 };
+  const mirrorAlertUniform = { value: new THREE.Vector2(0, 0) };
   const _mirrorTaggedRoots = new WeakSet();
   let _lastMirrorSceneKids = -1;
   const rearAim = new THREE.Vector3();
@@ -8312,6 +8853,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       face.visible = !isBroken;
       if (isBroken) face.material = mirrorGlass;
     }
+    syncMirrorBsmTransforms();
   };
   group.userData.restoreContext = () => {
     if (mirrorFaces.length) {
@@ -8349,14 +8891,16 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         magFilter: THREE.LinearFilter,
         anisotropy: 4,
       });
-      rearView = new THREE.PerspectiveCamera(31, 1024 / 256, 0.15, 2400);
-      mirrorFeed = new THREE.MeshBasicMaterial({ color: 0xb2b8c0, map: rearTarget.texture });
+      rearView = new THREE.PerspectiveCamera(36, 1024 / 256, 0.15, 2400);
+      mirrorFeed = new THREE.MeshBasicMaterial({ color: 0xd4dae2, map: rearTarget.texture });
       mirrorFeed.customProgramCacheKey = () => "apex_mirror_feed_2026_v2";
       mirrorFeed.onBeforeCompile = (shader) => {
         shader.uniforms.uMirrorWet = mirrorWetUniform;
         shader.uniforms.uTime = mirrorTimeUniform;
         shader.uniforms.uSpeed = mirrorSpeedUniform;
         shader.uniforms.uMirrorNight = mirrorNightUniform;
+        shader.uniforms.uMirrorShake = mirrorShakeUniform;
+        shader.uniforms.uMirrorAlert = mirrorAlertUniform;
         shader.uniforms.uHeadlightInt = WORLD_ATMO.uHeadlightInt;
         shader.vertexShader =
           "attribute vec2 aMirrorUv;\nvarying vec2 vMirrorLocal;\nvarying vec3 vMirrorViewN;\nvarying vec3 vMirrorViewDir;\n" +
@@ -8368,7 +8912,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
             vMirrorViewDir = -mvPosition.xyz;`,
           );
         shader.fragmentShader =
-          "uniform float uMirrorWet;\nuniform float uTime;\nuniform float uSpeed;\nuniform float uMirrorNight;\nuniform float uHeadlightInt;\nvarying vec2 vMirrorLocal;\nvarying vec3 vMirrorViewN;\nvarying vec3 vMirrorViewDir;\n" +
+          "uniform float uMirrorWet;\nuniform float uTime;\nuniform float uSpeed;\nuniform float uMirrorNight;\nuniform float uMirrorShake;\nuniform vec2 uMirrorAlert;\nuniform float uHeadlightInt;\nvarying vec2 vMirrorLocal;\nvarying vec3 vMirrorViewN;\nvarying vec3 vMirrorViewDir;\n" +
           shader.fragmentShader.replace(
             "#include <map_fragment>",
             `#ifdef USE_MAP
@@ -8379,6 +8923,14 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
                 clamp(vMapUv.x + mSide * (mOuter * mOuter * 0.022), 0.002, 0.998),
                 clamp(vMapUv.y + vMirrorLocal.y * (mOuter * 0.014), 0.002, 0.998)
               );
+              // Subtle high-speed aero & kerb mirror housing micro-buzz
+              if (uMirrorShake > 0.0001) {
+                vec2 mBuzz = vec2(
+                  sin(uTime * 118.0 + mSide * 2.1) + 0.45 * cos(uTime * 187.0),
+                  cos(uTime * 141.0 - mSide * 1.7)
+                ) * uMirrorShake;
+                mUv = clamp(mUv + mBuzz, vec2(0.002), vec2(0.998));
+              }
               float mRing = 0.0;
               float mSpec = 0.0;
               if (uMirrorWet > 0.25) {
@@ -8435,6 +8987,15 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
               float mFres = pow(1.0 - mNdv, 3.2);
               sampledDiffuseColor.rgb *= mElectroTint * mVig;
               sampledDiffuseColor.rgb += vec3(0.11, 0.14, 0.18) * (mFres * (0.42 + 0.26 * uMirrorWet)) + vec3(0.85, 0.92, 1.0) * mSpec;
+              // Subtle inboard bezel LED proximity alert reflection onto mirror edge
+              float mProx = mSide > 0.0 ? uMirrorAlert.y : uMirrorAlert.x;
+              if (mProx > 0.05) {
+                float mInLip = smoothstep(0.60, 1.0, mSide * vMirrorLocal.x) * (1.0 - smoothstep(0.55, 1.05, abs(vMirrorLocal.y)));
+                vec3 mAlertCol = mProx > 0.55
+                  ? vec3(1.15, 0.08, 0.05) * (0.55 + 0.45 * step(-0.2, sin(uTime * 32.0)))
+                  : vec3(0.95, 0.58, 0.06);
+                sampledDiffuseColor.rgb += mAlertCol * (mInLip * (0.28 + 0.42 * mProx));
+              }
               diffuseColor *= sampledDiffuseColor;
             #endif`,
           );
@@ -8463,8 +9024,9 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     lastEnvironment = scene.environment;
     // Layer-culled fast-sky mirror pass drops draw cost ~70%, enabling silky ~60 Hz cockpit mirrors!
     nextMirror = now + (cadence > 0.032 ? 0.12 : cadence <= 0.021 ? 0.016 : 1 / 30);
-    rearView.position.set(0, 0.62, -2.36).applyQuaternion(group.quaternion).add(group.position);
-    rearAim.set(0, 0.55, -18).applyQuaternion(group.quaternion).add(group.position);
+    // Forward cockpit rear-quarter mirror origin eliminates side-by-side blind spot on same single 1024x256 pass!
+    rearView.position.set(0, 0.78, -0.95).applyQuaternion(group.quaternion).add(group.position);
+    rearAim.set(0, 0.56, -18).applyQuaternion(group.quaternion).add(group.position);
     rearView.lookAt(rearAim);
     if (scene.userData?.probeLayerReady) {
       // Ensure rival cars & detached wheels stay tagged on REFLECT_CAR_LAYER in both dry & wet sessions!
@@ -8521,6 +9083,18 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       } else {
         group.visible = false;
       }
+      // Hide player's own wheel holders (tagged userData.isPlayerWheel = true) during the mirror pass
+      // so rear tires never occlude the wide-angle rearview feed while rival AI wheels remain visible!
+      const sKids = scene.children;
+      if (sKids) {
+        for (let i = 0; i < sKids.length; i++) {
+          const ch = sKids[i];
+          if (ch && ch.visible && ch.userData?.isPlayerWheel) {
+            ch.visible = false;
+            _hiddenMirrorChildren.push(ch);
+          }
+        }
+      }
       if (sky) sky.position.copy(rearView.position);
       if (scene.userData) scene.userData.apexMirrorPass = true;
       scene.userData?.setFastSky?.(true);
@@ -8538,9 +9112,8 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       renderer.setRenderTarget(old);
       renderer.shadowMap.autoUpdate = auto;
       renderer.shadowMap.needsUpdate = pending;
-      if (hasAttachedLights) {
-        for (let i = 0; i < _hiddenMirrorChildren.length; i++) _hiddenMirrorChildren[i].visible = true;
-      } else {
+      for (let i = 0; i < _hiddenMirrorChildren.length; i++) _hiddenMirrorChildren[i].visible = true;
+      if (!hasAttachedLights) {
         group.visible = true;
       }
       _hiddenMirrorChildren.length = 0;
@@ -8958,13 +9531,27 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         intMetalGeos.push(pin);
       }
 
-      // Inboard carbon pushrod rocker bellcranks, twin front heave dampers & brake master-cylinder reservoirs
+      // Inboard carbon pushrod rocker bellcranks (promoted to live animated pivots tracking front heave!),
+      // twin front heave dampers & brake master-cylinder reservoirs
+      const frontBellcranksRef = [];
       for (const s of [-1, 1]) {
-        const bellcrank = buildExtrudedAero([
-          [s * 0.068, 0.128], [s * 0.142, 0.156], [s * 0.132, 0.118],
+        const bellPivotX = s * 0.112;
+        const bellPivotY = 0.134;
+        const bellcrankGeo = buildExtrudedAero([
+          [s * 0.068 - bellPivotX, 0.128 - bellPivotY],
+          [s * 0.142 - bellPivotX, 0.156 - bellPivotY],
+          [s * 0.132 - bellPivotX, 0.118 - bellPivotY],
         ], 0.010, 0.0015, 1);
-        bellcrank.translate(0, 0, 1.489);
-        intCarbonGeos.push(bellcrank);
+        if (carbonSatin?.userData?.hasBodyDamageShader && !bellcrankGeo.attributes.aStrain) {
+          const sa = new THREE.BufferAttribute(new Float32Array(bellcrankGeo.attributes.position.count), 1);
+          sa.setUsage(THREE.DynamicDrawUsage);
+          bellcrankGeo.setAttribute("aStrain", sa);
+        }
+        const bellMesh = new THREE.Mesh(bellcrankGeo, carbonSatin);
+        bellMesh.name = "AR-01 / front bellcrank " + (s < 0 ? "FR" : "FL");
+        bellMesh.position.set(bellPivotX, bellPivotY, 1.489);
+        internalGroup.add(bellMesh);
+        frontBellcranksRef.push(bellMesh);
 
         const damperBody = new THREE.CylinderGeometry(0.013, 0.013, 0.096, 10);
         damperBody.rotateZ(Math.PI / 2);
@@ -9057,6 +9644,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       addInternalBatch(intExhaustGeos, heatBlueMat, "internal exhaust");
       addInternalBatch(intCoolantGeos, anodizedRedMat, "internal coolant");
       group.add(internalGroup);
+      group.userData.frontBellcranks = frontBellcranksRef;
     }
 
     group.userData.detachableParts = detachableParts;
@@ -9070,6 +9658,134 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   // =========================================================================
   // DYNAMIC SUB-GROUPS (attached AFTER Crumple bake!)
   // =========================================================================
+
+  // 2 compact 3-LED blind-spot chevron bezels mounted inside inboard lips of Left/Right mirror housings
+  // (single shared InstancedMesh of 6 micro-LEDs + 2 subtle gunmetal micro-frames, computeBoundingSphere(), 0 PointLights!)
+  let mirrorBsmLeds = null;
+  let mirrorBsmFrames = null;
+  let lastMirrorProxKey = -1;
+  const _bsmBaseMats = [];
+  const _bsmFrameBaseMats = [];
+  const _bsmOutM4 = new THREE.Matrix4();
+  const _bsmZeroM4 = new THREE.Matrix4().makeScale(0, 0, 0);
+  const _bsmSyncState = new Float64Array([1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
+  function syncMirrorBsmTransforms() {
+    if (!mirrorBsmLeds) return;
+    const detParts = group.userData.detachableParts;
+    let dirty = false;
+    for (let si = 0; si < 2; si++) {
+      const mGrp = detParts ? (si === 0 ? detParts.mirror_R : detParts.mirror_L) : null;
+      const sideVis = !mirrorBroken[si] && (!mGrp || (mGrp.parent === group && mGrp.visible)) ? 1 : 0;
+      const rx = sideVis && mGrp ? mGrp.rotation.x : 0;
+      const ry = sideVis && mGrp ? mGrp.rotation.y : 0;
+      const rz = sideVis && mGrp ? mGrp.rotation.z : 0;
+      const px = sideVis && mGrp ? mGrp.position.x : 0;
+      const py = sideVis && mGrp ? mGrp.position.y : 0;
+      const pz = sideVis && mGrp ? mGrp.position.z : 0;
+      const o = si * 7;
+      if (
+        _bsmSyncState[o] === sideVis &&
+        _bsmSyncState[o + 1] === rx &&
+        _bsmSyncState[o + 2] === ry &&
+        _bsmSyncState[o + 3] === rz &&
+        _bsmSyncState[o + 4] === px &&
+        _bsmSyncState[o + 5] === py &&
+        _bsmSyncState[o + 6] === pz
+      ) {
+        continue;
+      }
+      _bsmSyncState[o] = sideVis;
+      _bsmSyncState[o + 1] = rx;
+      _bsmSyncState[o + 2] = ry;
+      _bsmSyncState[o + 3] = rz;
+      _bsmSyncState[o + 4] = px;
+      _bsmSyncState[o + 5] = py;
+      _bsmSyncState[o + 6] = pz;
+      dirty = true;
+      if (!sideVis) {
+        for (let li = 0; li < 3; li++) mirrorBsmLeds.setMatrixAt(si * 3 + li, _bsmZeroM4);
+        if (mirrorBsmFrames) mirrorBsmFrames.setMatrixAt(si, _bsmZeroM4);
+      } else if (mGrp && (rx !== 0 || ry !== 0 || rz !== 0 || px !== 0 || py !== 0 || pz !== 0)) {
+        mGrp.updateMatrix();
+        for (let li = 0; li < 3; li++) {
+          _bsmOutM4.multiplyMatrices(mGrp.matrix, _bsmBaseMats[si * 3 + li]);
+          mirrorBsmLeds.setMatrixAt(si * 3 + li, _bsmOutM4);
+        }
+        if (mirrorBsmFrames) {
+          _bsmOutM4.multiplyMatrices(mGrp.matrix, _bsmFrameBaseMats[si]);
+          mirrorBsmFrames.setMatrixAt(si, _bsmOutM4);
+        }
+      } else {
+        for (let li = 0; li < 3; li++) mirrorBsmLeds.setMatrixAt(si * 3 + li, _bsmBaseMats[si * 3 + li]);
+        if (mirrorBsmFrames) mirrorBsmFrames.setMatrixAt(si, _bsmFrameBaseMats[si]);
+      }
+    }
+    if (dirty) {
+      mirrorBsmLeds.instanceMatrix.needsUpdate = true;
+      if (mirrorBsmFrames) mirrorBsmFrames.instanceMatrix.needsUpdate = true;
+    }
+  }
+  if (!translucent) {
+    const bsmLens = stdMat(0x12161e, { roughness: 0.16, metalness: 0.12 });
+    bsmLens.customProgramCacheKey = () => "apex_mirror_bsm_led_2026";
+    bsmLens.onBeforeCompile = (shader) => {
+      shader.fragmentShader = shader.fragmentShader
+        .replace("#include <color_fragment>", "")
+        .replace("#include <emissivemap_fragment>", "totalEmissiveRadiance = vColor.rgb;");
+    };
+    const bsmGeo = new THREE.BoxGeometry(0.0042, 0.0072, 0.0032);
+    mirrorBsmLeds = new THREE.InstancedMesh(bsmGeo, bsmLens, 6);
+    mirrorBsmLeds.name = "AR-01 / mirror blindspot leds";
+    mirrorBsmLeds.castShadow = false;
+    mirrorBsmLeds.userData.skipShadowCast = true;
+    const bsmFrameMat = stdMat(0x28303c, { roughness: 0.42, metalness: 0.72, envMapIntensity: 0.65 });
+    const bsmFrameGeo = new THREE.BoxGeometry(0.015, 0.036, 0.0024);
+    mirrorBsmFrames = new THREE.InstancedMesh(bsmFrameGeo, bsmFrameMat, 2);
+    mirrorBsmFrames.name = "AR-01 / mirror blindspot frames";
+    mirrorBsmFrames.castShadow = false;
+    mirrorBsmFrames.userData.skipShadowCast = true;
+    const bsmMirrorM4 = new THREE.Matrix4();
+    const bsmLocalM4 = new THREE.Matrix4();
+    const bsmEuler = new THREE.Euler();
+    const bsmQuat = new THREE.Quaternion();
+    const bsmPos = new THREE.Vector3();
+    const bsmScale = new THREE.Vector3(1, 1, 1);
+    const bsmOffCol = new THREE.Color(0x040508);
+    // Slots 0..2 = right mirror (-X), slots 3..5 = left mirror (+X); chevron staggered inboard
+    for (let si = 0; si < 2; si++) {
+      const s = si === 0 ? -1 : 1;
+      if (useHeroBody) {
+        bsmPos.set(s * 0.54, 0.447, 0.623);
+        bsmQuat.identity();
+      } else {
+        bsmPos.set(s * 0.54, 0.447, 0.626);
+        bsmEuler.set(0.12, s * 0.29, 0);
+        bsmQuat.setFromEuler(bsmEuler);
+      }
+      bsmMirrorM4.compose(bsmPos, bsmQuat, bsmScale);
+      bsmLocalM4.makeTranslation(-s * 0.084, 0, -0.0040);
+      const frameBase = new THREE.Matrix4().multiplyMatrices(bsmMirrorM4, bsmLocalM4);
+      _bsmFrameBaseMats[si] = frameBase;
+      mirrorBsmFrames.setMatrixAt(si, frameBase);
+      for (let li = 0; li < 3; li++) {
+        const idx = si * 3 + li;
+        const dy = (li - 1) * 0.0115;
+        const lx = -s * (li === 1 ? 0.087 : 0.081);
+        bsmLocalM4.makeTranslation(lx, dy, -0.005);
+        const ledBase = new THREE.Matrix4().multiplyMatrices(bsmMirrorM4, bsmLocalM4);
+        _bsmBaseMats[idx] = ledBase;
+        mirrorBsmLeds.setMatrixAt(idx, ledBase);
+        mirrorBsmLeds.setColorAt(idx, bsmOffCol);
+      }
+    }
+    mirrorBsmLeds.instanceMatrix.needsUpdate = true;
+    if (mirrorBsmLeds.instanceColor) mirrorBsmLeds.instanceColor.needsUpdate = true;
+    mirrorBsmLeds.computeBoundingSphere();
+    mirrorBsmFrames.instanceMatrix.needsUpdate = true;
+    mirrorBsmFrames.computeBoundingSphere();
+    group.add(mirrorBsmFrames);
+    group.add(mirrorBsmLeds);
+  }
 
   // Precision CNC machined stealth gunmetal-titanium front Halo chassis mounting collar + 4 Torx bolts
   // Recessed flush into nose monocoque cowl; parented to `pillar` so it hides cleanly in cockpit eye view.
@@ -9476,6 +10192,52 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     const legPipingMat = stdMat(translucent ? colorHex : activeTeam.suitPipingHex, { roughness: 0.82, metalness: 0.02 });
     legPipingMatRef = legPipingMat;
     driverLegsGroup.add(pelvis, driverThighs, driverKneePads, new THREE.Mesh(buildMergedGeometry(legPipingGeos), legPipingMat));
+    // Sculpted FIA low-profile Nomex racing boots pitching live with brake (left +X) & throttle (right -X) pedals
+    // Parented to driverLegsGroup so they hide cleanly during setEmptySeatShowcase(true)!
+    if (!translucent) {
+      const bootMat = (typeof THREE.MeshPhysicalMaterial === "function")
+        ? new THREE.MeshPhysicalMaterial({
+            color: 0x171b23,
+            roughness: 0.88,
+            metalness: 0.03,
+            normalMap: cockpitTex.alcantaraNormal ?? nomexTex.normalMap ?? null,
+            normalScale: new THREE.Vector2(0.50, 0.50),
+            sheen: 0.30,
+            sheenRoughness: 0.76,
+            sheenColor: new THREE.Color(0x464f60),
+            envMapIntensity: 0.24,
+          })
+        : stdMat(0x171b23, { roughness: 0.88, metalness: 0.04 });
+      const soleMat = stdMat(0x111318, { roughness: 0.94, metalness: 0.02 });
+      const buildBootMesh = (sideTag) => {
+        const pivot = new THREE.Group();
+        pivot.name = "AR-01 / driver boot " + sideTag;
+        const upperGeo = buildLoftedSurface([
+          { z: -0.028, cy: 0.026, rx: 0.028, ryTop: 0.024, ryBot: 0.020, nTop: 2.6, nBot: 2.8 },
+          { z: 0.010, cy: 0.044, rx: 0.031, ryTop: 0.034, ryBot: 0.024, nTop: 2.6, nBot: 2.8 },
+          { z: 0.046, cy: 0.072, rx: 0.030, ryTop: 0.024, ryBot: 0.018, nTop: 2.4, nBot: 2.6 },
+          { z: 0.064, cy: 0.088, rx: 0.024, ryTop: 0.014, ryBot: 0.012, nTop: 2.2, nBot: 2.4 },
+        ], 12, true);
+        const soleGeo = new THREE.BoxGeometry(0.056, 0.010, 0.098);
+        soleGeo.rotateX(-0.62);
+        soleGeo.translate(0, 0.046, 0.026);
+        const cuffGeo = new THREE.CylinderGeometry(0.027, 0.029, 0.034, 10);
+        cuffGeo.rotateX(Math.PI * 0.44);
+        cuffGeo.translate(0, 0.022, -0.044);
+        pivot.add(
+          new THREE.Mesh(upperGeo, bootMat),
+          new THREE.Mesh(soleGeo, soleMat),
+          new THREE.Mesh(cuffGeo, legPipingMat),
+        );
+        return pivot;
+      };
+      const leftBoot = buildBootMesh("left");
+      leftBoot.position.set(0.068, 0.205, 0.518);
+      const rightBoot = buildBootMesh("right");
+      rightBoot.position.set(-0.068, 0.205, 0.518);
+      driverLegsGroup.add(leftBoot, rightBoot);
+      group.userData._bootPivots = { left: leftBoot, right: rightBoot };
+    }
     driverGroup.add(torso);
 
     // Sculpted Exposed 2×2 Autoclave Carbon Monocoque Bucket Seat Shell + Charcoal Nomex Cushion Inserts (ALWAYS VISIBLE!)
@@ -11653,6 +12415,30 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         whDialsMesh.name = "AR-01 / wheel rotary crowns";
         steerWheel.add(whDialsMesh);
 
+        // Live central MFD page-selector rotary encoder crown pivot (clicks visibly ±22.5° on mfdPage change!)
+        const mfdDialPivot = new THREE.Group();
+        mfdDialPivot.name = "AR-01 / mfd dial";
+        mfdDialPivot.position.set(0, -0.036, -0.0258);
+        const mfdDialEntries = [
+          [new THREE.CylinderGeometry(0.0076, 0.0084, 0.0064, 18).rotateX(Math.PI / 2), 0x242a34],
+          [new THREE.CylinderGeometry(0.0052, 0.0054, 0.0070, 14).rotateX(Math.PI / 2).translate(0, 0, -0.0004), 0x141820],
+          [new THREE.TorusGeometry(0.0088, 0.0013, 6, 18).translate(0, 0, 0.0015), 0x19d8e8],
+        ];
+        const mfdDialGeo = buildMergedGeometry(mfdDialEntries.map(([g]) => g));
+        const mfdColBuf = new Float32Array(mfdDialGeo.attributes.position.count * 3);
+        let mfdOff = 0;
+        for (const [g, hex] of mfdDialEntries) {
+          const c = new THREE.Color(hex);
+          for (let k = 0; k < g.attributes.position.count; k++, mfdOff += 3) c.toArray(mfdColBuf, mfdOff);
+        }
+        mfdDialGeo.setAttribute("color", new THREE.BufferAttribute(mfdColBuf, 3));
+        mfdDialPivot.add(
+          new THREE.Mesh(mfdDialGeo, whDialMat),
+          new THREE.Mesh(new THREE.BoxGeometry(0.0018, 0.0092, 0.0018).translate(0, 0.0022, -0.0038), titaniumMat),
+        );
+        steerWheel.add(mfdDialPivot);
+        group.userData.mfdDialPivot = mfdDialPivot;
+
         // Recessed chamfered OLED anti-glare bezel frame (0.091 × 0.047 at y = 0.037, z = -0.0176)
         whDarkBezelGeos.push(
           new THREE.BoxGeometry(0.097, 0.0032, 0.0042).translate(0, 0.037 + 0.0246, -0.0180),
@@ -11992,6 +12778,18 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     }
     steerWheel.add(new THREE.Mesh(buildMergedGeometry(collars), gripMat));
     steerWheel.add(new THREE.Mesh(buildMergedGeometry(fasteners), titaniumMat));
+    if (!translucent && !group.userData.mfdDialPivot) {
+      const mfdDialPivot = new THREE.Group();
+      mfdDialPivot.name = "AR-01 / mfd dial";
+      mfdDialPivot.position.set(0, -0.048, -0.022);
+      const mfdCrownMat = stdMat(0x28303c, { metalness: 0.78, roughness: 0.28 });
+      mfdDialPivot.add(
+        new THREE.Mesh(new THREE.CylinderGeometry(0.0085, 0.0092, 0.011, 16).rotateX(Math.PI / 2), mfdCrownMat),
+        new THREE.Mesh(new THREE.BoxGeometry(0.0020, 0.0096, 0.0020).translate(0, 0.0024, -0.0062), titaniumMat),
+      );
+      steerWheel.add(mfdDialPivot);
+      group.userData.mfdDialPivot = mfdDialPivot;
+    }
     if (!translucent) for (let i = 0; i < 4; ++i) {
       const mat = stdMat(0x18191d,{ emissive:0x1685ff });
       const led = new THREE.Mesh(new THREE.BoxGeometry(.005,.019,.006),mat);
@@ -12531,7 +13329,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   // Plus sculpted non-spinning carbon uprights, F1 aero brake ducts & 6-piston monobloc calipers
   const suspRigs = [];
   const caliperHeats = [{ value: 0 }, { value: 0 }, { value: 0 }, { value: 0 }];
-  let wishbones, pushrods, tieRods, rodEnds;
+  let wishbones, pushrods, tieRods, rodEnds, halfShafts, cvBoots;
   if (!translucent || !withWheels) {
     const suspGroup = new THREE.Group();
 
@@ -12614,6 +13412,23 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     // Tiny 1 cm wishbone rod ends are sub-texel in the directional shadow map (~20K tris/car saved; wishbones cast crisp shadow)
     rodEnds.castShadow = false;
     rodEnds.userData.skipShadowCast = true;
+
+    // 2 articulated carbon rear drive half-shafts + 4 corrugated matte-rubber CV boots (hidden when rear wheel detaches!)
+    if (!translucent) {
+      const halfShaftGeo = new THREE.CylinderGeometry(0.0145, 0.0145, 1.0, 10).rotateX(Math.PI / 2);
+      const cvBootGeo = buildMergedGeometry([
+        new THREE.CylinderGeometry(0.022, 0.032, 0.024, 12).rotateX(Math.PI / 2).translate(0, 0, -0.030),
+        new THREE.TorusGeometry(0.028, 0.0068, 8, 14).translate(0, 0, -0.015),
+        new THREE.TorusGeometry(0.024, 0.0062, 8, 14).translate(0, 0, 0.003),
+        new THREE.TorusGeometry(0.020, 0.0056, 8, 14).translate(0, 0, 0.020),
+        new THREE.CylinderGeometry(0.016, 0.020, 0.020, 10).rotateX(Math.PI / 2).translate(0, 0, 0.034),
+      ]);
+      const cvBootMat = stdMat(0x16191f, { roughness: 0.90, metalness: 0.04, envMapIntensity: 0.22 });
+      halfShafts = links("rear half shafts", halfShaftGeo, carbonSatin, 2);
+      cvBoots = links("rear cv boots", cvBootGeo, cvBootMat, 4);
+      cvBoots.castShadow = false;
+      cvBoots.userData.skipShadowCast = true;
+    }
 
     // P1-4: Sculpted CNC machined 6-piston Brembo/AP monobloc caliper with weight-saving pockets,
     // integrated monobloc bores, copper-bronze/crimson pad backing plate, twin titanium pad pins & banjo fitting!
@@ -13000,13 +13815,18 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     const glow = frontBrakeGlows[idx];
     if (!glow) return;
     const h = caliperHeats[idx].value;
-    const active = h > 0.44 && !inCockpit && !wheelDetached[idx];
-    const hEff = active ? (h - 0.44) / 0.56 : 0;
+    const heatActive = h > 0.44 && !wheelDetached[idx];
+    const outerActive = heatActive && !inCockpit;
+    const hEff = heatActive ? (h - 0.44) / 0.56 : 0;
     const nightScale = 0.78 + 0.22 * Math.min(1, headLevel);
-    const op = active ? Math.min(0.90, Math.pow(hEff, 1.12) * 0.90 * nightScale) : 0;
-    glow.material.opacity = op;
+    const op = heatActive ? Math.min(0.90, Math.pow(hEff, 1.12) * 0.90 * nightScale) : 0;
+    glow.material.opacity = outerActive ? op : 0;
     const innerGlow = frontBrakeInnerGlows[idx];
-    if (innerGlow) innerGlow.material.opacity = active ? Math.min(0.95, op * 1.10) : 0;
+    if (innerGlow) {
+      // Allow restrained warm-amber rotor firelight (0.36x) inside visible front wheels from cockpit POV,
+      // while keeping outer wheel-well wash & ALL rear brake glows strictly 0 in cockpit!
+      innerGlow.material.opacity = heatActive ? Math.min(0.95, op * 1.10) * (inCockpit ? 0.36 : 1.0) : 0;
+    }
   };
   const syncRearBrakeLight = (idx) => {
     const glow = rearBrakeGlows[idx];
@@ -13037,9 +13857,67 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       entry.mat.emissiveIntensity = fill * entry.peak;
     }
   };
+  let haloCockpitMode = "hidden"; // "hidden" | "ghosted" | "solid" (default "hidden" preserves onboard sightline!)
+  const syncHaloCockpitState = () => {
+    if (!pillar) return;
+    if (!inCockpit) {
+      pillar.visible = true;
+      haloGhostUniform.value = 0;
+    } else if (haloCockpitMode === "solid") {
+      pillar.visible = true;
+      haloGhostUniform.value = 0;
+    } else if (haloCockpitMode === "ghosted") {
+      pillar.visible = true;
+      haloGhostUniform.value = 0.68;
+    } else {
+      pillar.visible = false;
+      haloGhostUniform.value = 0;
+    }
+  };
+  /** Configure cockpit Halo center-post visibility: "hidden" (default) | "ghosted" | "solid". */
+  group.userData.setHaloCockpitMode = (mode = "hidden") => {
+    haloCockpitMode = (mode === "ghosted" || mode === "solid") ? mode : "hidden";
+    syncHaloCockpitState();
+  };
+  group.userData.getHaloCockpitMode = () => haloCockpitMode;
+  /** Zero-allocation stint bodywork race wear setter: vec4(marbles, brakeDust, mudSplatter, exhaustSoot) in 0..1. */
+  group.userData.setRaceWear = (marbles = 0, brakeDust = 0, mudSplatter = 0, exhaustSoot = 0) => {
+    if (marbles && typeof marbles === "object") {
+      if (Array.isArray(marbles) || ArrayBuffer.isView(marbles)) {
+        raceWearUniform.value.set(
+          THREE.MathUtils.clamp(Number.isFinite(marbles[0]) ? marbles[0] : 0, 0, 1),
+          THREE.MathUtils.clamp(Number.isFinite(marbles[1]) ? marbles[1] : 0, 0, 1),
+          THREE.MathUtils.clamp(Number.isFinite(marbles[2]) ? marbles[2] : 0, 0, 1),
+          THREE.MathUtils.clamp(Number.isFinite(marbles[3]) ? marbles[3] : 0, 0, 1),
+        );
+      } else if ("x" in marbles && "y" in marbles && "z" in marbles && "w" in marbles) {
+        raceWearUniform.value.set(
+          THREE.MathUtils.clamp(Number.isFinite(marbles.x) ? marbles.x : 0, 0, 1),
+          THREE.MathUtils.clamp(Number.isFinite(marbles.y) ? marbles.y : 0, 0, 1),
+          THREE.MathUtils.clamp(Number.isFinite(marbles.z) ? marbles.z : 0, 0, 1),
+          THREE.MathUtils.clamp(Number.isFinite(marbles.w) ? marbles.w : 0, 0, 1),
+        );
+      } else {
+        raceWearUniform.value.set(
+          THREE.MathUtils.clamp(Number.isFinite(marbles.marbles) ? marbles.marbles : 0, 0, 1),
+          THREE.MathUtils.clamp(Number.isFinite(marbles.brakeDust) ? marbles.brakeDust : 0, 0, 1),
+          THREE.MathUtils.clamp(Number.isFinite(marbles.mudSplatter) ? marbles.mudSplatter : 0, 0, 1),
+          THREE.MathUtils.clamp(Number.isFinite(marbles.exhaustSoot) ? marbles.exhaustSoot : 0, 0, 1),
+        );
+      }
+      return;
+    }
+    raceWearUniform.value.set(
+      THREE.MathUtils.clamp(Number.isFinite(marbles) ? marbles : 0, 0, 1),
+      THREE.MathUtils.clamp(Number.isFinite(brakeDust) ? brakeDust : 0, 0, 1),
+      THREE.MathUtils.clamp(Number.isFinite(mudSplatter) ? mudSplatter : 0, 0, 1),
+      THREE.MathUtils.clamp(Number.isFinite(exhaustSoot) ? exhaustSoot : 0, 0, 1),
+    );
+  };
   /** Track cockpit camera state and immediately suppress/restore rear brake wheel-well lights & night cockpit fill. */
   group.userData.setCockpitView = (cockpit) => {
     inCockpit = !!cockpit;
+    syncHaloCockpitState();
     if (!translucent) {
       syncRearBrakeLights();
       syncCockpitNightFill();
@@ -13064,6 +13942,18 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     if (rig) {
       rig.hubNode.visible = !isDet;
       if (!isDet && rig.brokenStub) rig.brokenStub.visible = false;
+    }
+    if (slot >= 2 && isDet) {
+      const hi = slot - 2;
+      if (halfShafts) {
+        halfShafts.setMatrixAt(hi, _ZERO_SCALE_MAT);
+        halfShafts.instanceMatrix.needsUpdate = true;
+      }
+      if (cvBoots) {
+        cvBoots.setMatrixAt(hi * 2, _ZERO_SCALE_MAT);
+        cvBoots.setMatrixAt(hi * 2 + 1, _ZERO_SCALE_MAT);
+        cvBoots.instanceMatrix.needsUpdate = true;
+      }
     }
     if (!translucent) {
       if (slot < 2) syncFrontBrakeLight(slot);
@@ -13156,9 +14046,6 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   // --- F2. Zero-light-cost additive asymmetric rear crimson tarmac-bounce wash under diffuser
   // Peaks beneath diffuser/endplate brake strips with inverse-square rearward decay (zero detached spotlight disc!).
   let rearGlowWash = null;
-  let contactShadowMesh = null;
-  let contactShadowMat = null;
-  let contactShadowOverride = null;
   if (!translucent) {
     const washMat = new THREE.MeshBasicMaterial({
       map: getRearBounceTexture(),
@@ -13178,43 +14065,9 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     rearGlowWash.renderOrder = 5;
     rearGlowWash.name = "AR-01 / rear tarmac glow";
     group.add(rearGlowWash);
-
-    // --- F3. Retired duplicate car-local contact shadow card (presentation.js wheel-plane-aligned createContactPatch is sole contact shadow!)
-    // Kept in scene graph with visible = false so mesh name & exterior area parity remain intact unless explicitly overridden.
-    contactShadowMat = new THREE.MeshBasicMaterial({
-      map: getUnderbodyContactShadowTexture(),
-      color: 0x04060b,
-      transparent: true,
-      opacity: 0.0,
-      depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -2,
-      polygonOffsetUnits: -2,
-    });
-    contactShadowMesh = new THREE.Mesh(new THREE.PlaneGeometry(2.90, 5.60), contactShadowMat);
-    contactShadowMesh.rotation.x = -Math.PI * 0.5;
-    contactShadowMesh.position.set(0, -0.286, 0.06);
-    contactShadowMesh.renderOrder = 2;
-    contactShadowMesh.visible = false;
-    contactShadowMesh.userData.skipReflection = true;
-    contactShadowMesh.name = "AR-01 / underbody shadow";
-    group.add(contactShadowMesh);
   }
-  const syncContactShadow = (_wetVal = 0) => {
-    if (!contactShadowMat || !contactShadowMesh) return;
-    if (contactShadowOverride !== null) {
-      contactShadowMat.opacity = contactShadowOverride;
-      contactShadowMesh.visible = contactShadowOverride > 0.001;
-      return;
-    }
-    contactShadowMat.opacity = 0;
-    contactShadowMesh.visible = false;
-  };
-  /** Optional override for underbody contact-AO shadow card opacity (pass null to restore weather-adaptive auto). */
-  group.userData.setContactShadowOpacity = (value) => {
-    contactShadowOverride = Number.isFinite(value) ? THREE.MathUtils.clamp(value, 0, 1) : null;
-    syncContactShadow(Math.max(0, lastWetness));
-  };
+  // Backwards-compatible no-op (presentation.js wheel-plane createContactPatch is the sole underbody shadow)
+  group.userData.setContactShadowOpacity = () => {};
 
   // =========================================================================
   // LIVE COSMETIC HOOKS (ZERO PER-FRAME ALLOCATIONS!)
@@ -13428,13 +14281,50 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         writeRodEnds(i * 8 + 6, r.lRx, r.lRy, r.lRz, jointX, loY, wz, false);
         writeRodEnds(32 + i * 2, r.prx, r.pry, r.prz, jointX, loY + 0.02, wz, false);
       }
-      if (i < 2) updateFrontTieRod(i, r.lastSteerY);
+      if (i < 2) {
+        updateFrontTieRod(i, r.lastSteerY);
+        const bc = group.userData.frontBellcranks?.[i];
+        if (bc) bc.rotation.z = -r.side * THREE.MathUtils.clamp(suspBump * 3.8, -0.32, 0.32);
+      } else if (halfShafts || cvBoots) {
+        // Articulated rear carbon half-shaft + inner/outer corrugated CV boots (hidden when rear wheel detached)
+        const hi = i - 2;
+        if (det) {
+          if (halfShafts) halfShafts.setMatrixAt(hi, _ZERO_SCALE_MAT);
+          if (cvBoots) {
+            cvBoots.setMatrixAt(hi * 2, _ZERO_SCALE_MAT);
+            cvBoots.setMatrixAt(hi * 2 + 1, _ZERO_SCALE_MAT);
+          }
+        } else {
+          const gbX = r.side * 0.118, gbY = 0.068, gbZ = -1.30;
+          const hubX = wx - r.side * 0.148, hubY = wy, hubZ = wz;
+          if (halfShafts) writeAeroRod(halfShafts, hi, gbX, gbY, gbZ, hubX, hubY, hubZ);
+          if (cvBoots) {
+            const dx = hubX - gbX, dy = hubY - gbY, dz = hubZ - gbZ;
+            const len = Math.hypot(dx, dy, dz);
+            if (len > 1e-4) {
+              _rodDir.set(dx / len, dy / len, dz / len);
+              rod.quaternion.setFromUnitVectors(_Z_AXIS, _rodDir);
+              rod.scale.set(1, 1, 1);
+              rod.position.set(gbX + dx * 0.14, gbY + dy * 0.14, gbZ + dz * 0.14);
+              rod.updateMatrix();
+              cvBoots.setMatrixAt(hi * 2, rod.matrix);
+              _rodDir.negate();
+              rod.quaternion.setFromUnitVectors(_Z_AXIS, _rodDir);
+              rod.position.set(gbX + dx * 0.86, gbY + dy * 0.86, gbZ + dz * 0.86);
+              rod.updateMatrix();
+              cvBoots.setMatrixAt(hi * 2 + 1, rod.matrix);
+            }
+          }
+        }
+      }
     }
     if (changed) {
       wishbones.instanceMatrix.needsUpdate = true;
       pushrods.instanceMatrix.needsUpdate = true;
       if (tieRods) tieRods.instanceMatrix.needsUpdate = true;
       if (rodEnds) rodEnds.instanceMatrix.needsUpdate = true;
+      if (halfShafts) halfShafts.instanceMatrix.needsUpdate = true;
+      if (cvBoots) cvBoots.instanceMatrix.needsUpdate = true;
     }
   };
 
@@ -13512,6 +14402,13 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   let prevShiftGear = null;
   let shiftPullSide = 0;
   let shiftPullTimer = 0;
+  // 3 damped wing-buffet 2nd-order oscillators (> 223 km/h aero flutter & kerb ringing) + MFD rotary dial state
+  let rwOsc = 0, rwOscVel = 0;
+  let fwOscL = 0, fwOscLVel = 0;
+  let fwOscR = 0, fwOscRVel = 0;
+  let wingBuffetEnv = 0;
+  let mfdDialRot = -Math.PI / 8; // Page 0 = -22.5°, Page 1 = 0°, Page 2 = +22.5°
+  let lastMfdPage = 0;
   let helmetPitch = 0.025;
   let helmetYaw = 0;
   let helmetRoll = 0;
@@ -13536,6 +14433,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   const _oledTireTemps = new Float32Array([22, 22, 22, 22]);
   const _oledTireCoreC = new Float32Array([22, 22, 22, 22]);
   const _oledTireGrip = new Float32Array([1, 1, 1, 1]);
+  const _oledFlatSpots = new Float32Array([0, 0, 0, 0]);
   const _oledBrakeCorners = new Float32Array([140, 140, 140, 140]);
   const _oledExtra = {
     delta: null,
@@ -13543,6 +14441,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     tireTemps: _oledTireTemps,
     tireCoreC: null,
     tireGrip: null,
+    flatSpots: null,
     drs: false,
     tcActive: false,
     absActive: false,
@@ -13555,6 +14454,14 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     pitLimiter: false,
     launchMode: false,
     launchOk: false,
+    mfdPage: 0,
+    ersSoc: 0.85,
+    ersMode: "BAL",
+    racePos: null,
+    raceGapAhead: null,
+    raceGapBehind: null,
+    damageZones: null,
+    compound: null,
   };
 
   /** Drive cockpit steering wheel, live OLED dash, 15 shift LEDs, active DRS, paddle shift, helmet tilt, rear lamps & exhaust. */
@@ -13580,6 +14487,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     tireTemps = null,
     tireCoreC = null,
     tireGrip = null,
+    flatSpots = null,
     drs,
     tcActive = false,
     absActive = false,
@@ -13596,6 +14504,17 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     pitLimiter = false,
     launchMode = false,
     launchOk = false,
+    racePos = null,
+    raceGapAhead = null,
+    raceGapBehind = null,
+    damageZones = null,
+    mfdPage = 0,
+    ersSoc = null,
+    ersMode = null,
+    proxLeft = 0,
+    proxRight = 0,
+    compound = null,
+    raceWear = null,
   } = {}) => {
     if (group.userData.staticReference) return;
     lastTelSpeed = Number.isFinite(speed) ? speed : 0;
@@ -13606,15 +14525,27 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     const cockpit = cameraMode === "cockpit";
     if (cockpit !== inCockpit) group.userData.setCockpitView(cockpit);
     if (scene?.userData) scene.userData.apexCockpit = cockpit;
-    // A single pinhole camera would mask the apex with the narrow centre
-    // post. A driver looking at the road sees around it with binocular vision.
-    pillar.visible = !cockpit;
+    // Apply cockpit Halo mode ("hidden" default preserves onboard sightline; "ghosted" / "solid" opt-in)
+    syncHaloCockpitState();
     wheelRig.visible = !cockpit || virtualWheel;
     // Positive left lock rotates counterclockwise from the driver's seat.
     // Drive the rim from the logged command plus subtle physics rack micro-kick
     // in cockpit view so kerb strikes & road texture read visually on the rim.
     const visualKick = cockpit && Number.isFinite(rackKick) ? rackKick : 0;
     steerWheel.rotation.z = -(rimAngle + visualKick);
+
+    // Central MFD page-selector rotary encoder clicks ±22.5° on mfdPage (0 | 1 | 2) change
+    const pageIdx = (mfdPage === 1 || mfdPage === 2) ? mfdPage : 0;
+    const mfdTarget = (pageIdx - 1) * (Math.PI / 8);
+    if (pageIdx !== lastMfdPage) lastMfdPage = pageIdx;
+    if (group.userData.mfdDialPivot) {
+      if (telDt > 1e-4 && rawDt <= 0.25) {
+        mfdDialRot += (mfdTarget - mfdDialRot) * (1 - Math.exp(-26 * telDt));
+      } else {
+        mfdDialRot = mfdTarget;
+      }
+      group.userData.mfdDialPivot.rotation.z = mfdDialRot;
+    }
 
     // 110 ms mechanical paddle-shift finger pull on gear change (right = upshift, left = downshift)
     if (prevShiftGear !== null && gear != null && gear !== prevShiftGear) {
@@ -13658,12 +14589,18 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       driverRig.update(_driverRigArg);
     }
 
-    // Live footwell CNC billet brake & throttle pedal articulation (zero allocations!)
+    // Live footwell CNC billet brake & throttle pedal + driver Nomex boot articulation (zero allocations!)
+    const brkClamped = THREE.MathUtils.clamp(brake, 0, 1);
+    const thrClamped = THREE.MathUtils.clamp(throttle, 0, 1);
     if (brakePedalPivot) {
-      brakePedalPivot.rotation.x = THREE.MathUtils.clamp(brake, 0, 1) * 0.24;
+      brakePedalPivot.rotation.x = brkClamped * 0.24;
     }
     if (throttlePedalPivot) {
-      throttlePedalPivot.rotation.x = THREE.MathUtils.clamp(throttle, 0, 1) * 0.36;
+      throttlePedalPivot.rotation.x = thrClamped * 0.36;
+    }
+    if (group.userData._bootPivots) {
+      group.userData._bootPivots.left.rotation.x = brkClamped * 0.22;
+      group.userData._bootPivots.right.rotation.x = thrClamped * 0.32;
     }
 
     // Steer front non-spinning brake calipers, aero ducts & moving steering tie-rods smoothly with front wheel lock
@@ -13696,28 +14633,98 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     drsFlapPivot.rotation.x = drsOpen > 0 ? -drsOpen * 0.58 : 0; // ~33° pitch up opening authentic F1 DRS slot gap
     syncDrsActuatorRod(drsFlapPivot.rotation.x);
 
-    // Subtle high-speed rear & front wing aero downforce deflection proportional to speed^2
-    // Strictly guarded by parent === group so detached flying wings are never touched!
+    // Subtle high-speed rear & front wing aero downforce deflection + 3 damped >223 km/h buffet/kerb oscillators
+    // + progressive mount droop & loose-part airflow flutter on damaged wings/mirrors (0.22..0.95 damage).
+    // Strictly guarded by parent === group so detached flying parts are never touched!
     const detParts = group.userData.detachableParts;
     if (detParts) {
       const aeroQ = THREE.MathUtils.clamp((speed * speed) / (78 * 78), 0, 1.35);
+      const isContinuousFrame = telDt > 1e-4 && rawDt <= 0.25;
+      if (isContinuousFrame) {
+        const hiSpdTarget = THREE.MathUtils.clamp((Math.abs(speed) - 62.0) / 22.0, 0, 1);
+        wingBuffetEnv += (hiSpdTarget - wingBuffetEnv) * (1 - Math.exp(-4.5 * telDt));
+        // Kerb shock excitation from 4-corner wheel compression deltas when available
+        let kerbFrontR = 0, kerbFrontL = 0, kerbRear = 0;
+        if (wheels && wheels.length === 4 && helmetCompInit) {
+          const invDt = 1 / Math.max(telDt, 0.008);
+          kerbFrontR = THREE.MathUtils.clamp(((wheels[0]?.compression ?? 0) - _prevHelmetComp[0]) * invDt, -2.0, 2.0);
+          kerbFrontL = THREE.MathUtils.clamp(((wheels[1]?.compression ?? 0) - _prevHelmetComp[1]) * invDt, -2.0, 2.0);
+          kerbRear = 0.5 * (
+            THREE.MathUtils.clamp(((wheels[2]?.compression ?? 0) - _prevHelmetComp[2]) * invDt, -2.0, 2.0) +
+            THREE.MathUtils.clamp(((wheels[3]?.compression ?? 0) - _prevHelmetComp[3]) * invDt, -2.0, 2.0)
+          );
+        }
+        const bDriveRW = wingBuffetEnv * (Math.sin(timeSec * 47.0) + 0.45 * Math.cos(timeSec * 73.0)) * 0.0011 + kerbRear * 0.0045;
+        const bDriveFL = wingBuffetEnv * (Math.sin(timeSec * 53.0 + 1.1) + 0.42 * Math.sin(timeSec * 81.0)) * 0.0014 + kerbFrontL * 0.0052;
+        const bDriveFR = wingBuffetEnv * (Math.cos(timeSec * 51.0 - 0.8) + 0.42 * Math.cos(timeSec * 79.0)) * 0.0014 + kerbFrontR * 0.0052;
+        const hOsc = Math.min(telDt, 0.025);
+        // 2nd-order damped structural modes (wn ~ 42..48 rad/s, zeta ~ 0.34 -> crisp tactile carbon ringing!)
+        rwOscVel += (-1764 * rwOsc - 28.5 * rwOscVel + bDriveRW * 1450) * hOsc;
+        rwOsc = THREE.MathUtils.clamp(rwOsc + rwOscVel * hOsc, -0.0012, 0.0012);
+        fwOscLVel += (-2116 * fwOscL - 31.0 * fwOscLVel + bDriveFL * 1650) * hOsc;
+        fwOscL = THREE.MathUtils.clamp(fwOscL + fwOscLVel * hOsc, -0.0018, 0.0018);
+        fwOscRVel += (-2116 * fwOscR - 31.0 * fwOscRVel + bDriveFR * 1650) * hOsc;
+        fwOscR = THREE.MathUtils.clamp(fwOscR + fwOscRVel * hOsc, -0.0018, 0.0018);
+      } else {
+        wingBuffetEnv = 0;
+        rwOsc = rwOscVel = fwOscL = fwOscLVel = fwOscR = fwOscRVel = 0;
+      }
+
+      const partDmg = (name) => {
+        if (!damageZones || typeof damageZones !== "object") return 0;
+        const v = damageZones[name];
+        return Number.isFinite(v) ? THREE.MathUtils.clamp(v, 0, 1) : 0;
+      };
+      const spdFlap = THREE.MathUtils.clamp(Math.abs(speed) / 48.0, 0.12, 1.4);
+
       const rwGroup = detParts.rear_wing;
       if (rwGroup && rwGroup.parent === group) {
-        const rwAng = aeroQ > 1e-6 ? -0.015 * aeroQ * (1 - drsOpen * 0.55) : 0;
+        const rwDmg = partDmg("rear_wing");
+        const rwLoose = rwDmg > 0.22 && rwDmg < 0.96 ? (rwDmg - 0.22) / 0.73 : 0;
+        const rwDroop = rwLoose > 0 ? -rwLoose * 0.075 : 0;
+        const rwFlap = rwLoose > 0 ? Math.sin(timeSec * (17.0 + rwLoose * 15.0)) * 0.042 * rwLoose * spdFlap : 0;
+        const rwAng = (aeroQ > 1e-6 ? -0.015 * aeroQ * (1 - drsOpen * 0.55) : 0) + rwOsc + rwDroop + rwFlap;
         rwGroup.rotation.x = rwAng;
+        rwGroup.rotation.z = rwOsc * 1.4 + (rwLoose > 0 ? (0.045 * rwLoose + Math.cos(timeSec * 23.0) * 0.032 * rwLoose * spdFlap) : 0);
         // Pivot cleanly around rear pylon root (z = -1.75, y = 0.25) so base stays locked to crash structure
         rwGroup.position.set(0, rwAng !== 0 ? (1.75 * Math.sin(rwAng) - 0.25 * (Math.cos(rwAng) - 1)) : 0, 0);
       }
       const fwL = detParts.front_wing_L;
       const fwR = detParts.front_wing_R;
-      const fwAng = aeroQ > 1e-6 ? 0.015 * aeroQ : 0;
+      const fwBaseAng = aeroQ > 1e-6 ? 0.015 * aeroQ : 0;
       if (fwL && fwL.parent === group) {
-        fwL.rotation.z = fwAng !== 0 ? -fwAng : 0;
-        fwL.position.set(0, fwAng !== 0 ? 0.26 * Math.sin(fwAng) : 0, 0);
+        const dL = partDmg("front_wing_L");
+        const lLoose = dL > 0.22 && dL < 0.96 ? (dL - 0.22) / 0.73 : 0;
+        const lDroop = lLoose > 0 ? lLoose * 0.085 + Math.sin(timeSec * (20.0 + lLoose * 14.0) + 0.6) * 0.048 * lLoose * spdFlap : 0;
+        const angL = fwBaseAng + fwOscL + lDroop;
+        fwL.rotation.z = angL !== 0 ? -angL : 0;
+        fwL.rotation.x = fwOscL * 1.2 + (lLoose > 0 ? Math.cos(timeSec * 25.0) * 0.035 * lLoose * spdFlap : 0);
+        fwL.position.set(0, angL !== 0 ? 0.26 * Math.sin(angL) : 0, 0);
       }
       if (fwR && fwR.parent === group) {
-        fwR.rotation.z = fwAng;
-        fwR.position.set(0, fwAng !== 0 ? 0.26 * Math.sin(fwAng) : 0, 0);
+        const dR = partDmg("front_wing_R");
+        const rLoose = dR > 0.22 && dR < 0.96 ? (dR - 0.22) / 0.73 : 0;
+        const rDroop = rLoose > 0 ? rLoose * 0.085 + Math.sin(timeSec * (21.0 + rLoose * 14.0) + 1.9) * 0.048 * rLoose * spdFlap : 0;
+        const angR = fwBaseAng + fwOscR + rDroop;
+        fwR.rotation.z = angR;
+        fwR.rotation.x = fwOscR * 1.2 + (rLoose > 0 ? Math.sin(timeSec * 27.0) * 0.035 * rLoose * spdFlap : 0);
+        fwR.position.set(0, angR !== 0 ? 0.26 * Math.sin(angR) : 0, 0);
+      }
+      // Pre-detachment loose-part flutter & droop on damaged left/right mirror housings
+      for (let mi = 0; mi < 2; mi++) {
+        const mKey = mi === 0 ? "mirror_R" : "mirror_L";
+        const mGrp = detParts[mKey];
+        if (!mGrp || mGrp.parent !== group) continue;
+        const mDmg = partDmg(mKey);
+        if (mDmg > 0.22 && mDmg < 0.96) {
+          const ml = (mDmg - 0.22) / 0.73;
+          const ms = mi === 0 ? -1 : 1;
+          mGrp.rotation.z = ms * (-ml * 0.11 + Math.sin(timeSec * (24.0 + ml * 18.0) + mi * 1.7) * 0.065 * ml * spdFlap);
+          mGrp.rotation.x = Math.cos(timeSec * (29.0 + ml * 12.0) + mi) * 0.045 * ml * spdFlap;
+        } else if (mGrp.rotation.z !== 0 || mGrp.rotation.x !== 0) {
+          mGrp.rotation.z = 0;
+          mGrp.rotation.x = 0;
+        }
       }
     }
 
@@ -13782,6 +14789,55 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
 
     mirrorTimeUniform.value = timeSec;
     mirrorSpeedUniform.value = Math.abs(lastTelSpeed);
+    const pR = THREE.MathUtils.clamp(Number.isFinite(proxRight) ? proxRight : 0, 0, 1);
+    const pL = THREE.MathUtils.clamp(Number.isFinite(proxLeft) ? proxLeft : 0, 0, 1);
+    mirrorAlertUniform.value.set(pR, pL);
+    const hiBuzz = THREE.MathUtils.clamp((Math.abs(lastTelSpeed) - 55.0) / 30.0, 0, 1);
+    mirrorShakeUniform.value = hiBuzz * hiBuzz * 0.0022 + (offTrack && Math.abs(lastTelSpeed) > 6 ? 0.0024 : 0);
+    if (mirrorBsmLeds) {
+      syncMirrorBsmTransforms();
+      const detR = detParts?.mirror_R;
+      const detL = detParts?.mirror_L;
+      const rGone = mirrorBroken[0] || (detR && (detR.parent !== group || !detR.visible));
+      const lGone = mirrorBroken[1] || (detL && (detL.parent !== group || !detL.visible));
+      const pBlink = Math.sin(timeSec * 32.0) > -0.25 ? 1 : 0;
+      const rState = rGone ? 0 : (pR > 0.55 ? (3 + pBlink) : pR > 0.05 ? (pR > 0.30 ? 2 : 1) : 0);
+      const lState = lGone ? 0 : (pL > 0.55 ? (3 + pBlink) : pL > 0.05 ? (pL > 0.30 ? 2 : 1) : 0);
+      const pKey = rState | (lState << 4);
+      if (pKey !== lastMirrorProxKey) {
+        lastMirrorProxKey = pKey;
+        const states = [rState, lState];
+        for (let si = 0; si < 2; si++) {
+          const st = states[si];
+          for (let li = 0; li < 3; li++) {
+            const idx = si * 3 + li;
+            if (st === 0) {
+              _tmpColor.setRGB(0.015, 0.018, 0.024);
+            } else if (st === 1) {
+              // Amber mild proximity: center + bottom pip lit
+              if (li === 1) _tmpColor.setRGB(2.4, 1.45, 0.08);
+              else _tmpColor.setRGB(0.45, 0.25, 0.02);
+            } else if (st === 2) {
+              // Amber close proximity: all 3 chevron pips lit
+              _tmpColor.setRGB(2.8, 1.65, 0.08);
+            } else {
+              // Urgent crimson overlap (> 0.55): pulsing high-intensity crimson chevron!
+              const amp = st === 4 ? 4.2 : 0.45;
+              _tmpColor.setRGB(amp, 0.06 * amp, 0.04 * amp);
+            }
+            mirrorBsmLeds.setColorAt(idx, _tmpColor);
+          }
+        }
+        if (mirrorBsmLeds.instanceColor) mirrorBsmLeds.instanceColor.needsUpdate = true;
+      }
+    }
+    if (raceWear !== null) group.userData.setRaceWear(raceWear);
+    if (compound !== null) {
+      if (deformable) _liveWheelBridge.compound = String(compound).toLowerCase();
+      for (let i = 0; i < attachedWheelSpinners.length; i++) {
+        attachedWheelSpinners[i].userData?.setCompound?.(compound);
+      }
+    }
     const wetClamped = THREE.MathUtils.clamp(wetness, 0, 1);
     if (wetness !== lastWetness) {
       lastWetness = wetness;
@@ -13809,7 +14865,6 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     } else if (rawDt < 0) {
       beadFlow.value = 0;
     }
-    syncContactShadow(wetClamped);
 
     if (cockpit) {
       // Volume cones render outside the car. Keep the projected light on
@@ -13979,6 +15034,20 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       _oledExtra.pitLimiter = pitLim;
       _oledExtra.launchMode = lchMode;
       _oledExtra.launchOk = lchOk;
+      _oledExtra.mfdPage = pageIdx;
+      _oledExtra.ersSoc = Number.isFinite(ersSoc) ? THREE.MathUtils.clamp(ersSoc, 0, 1) : 0.85;
+      _oledExtra.ersMode = ersMode ? String(ersMode).toUpperCase() : (otsActive ? "OTS" : "BAL");
+      _oledExtra.racePos = racePos;
+      _oledExtra.raceGapAhead = raceGapAhead;
+      _oledExtra.raceGapBehind = raceGapBehind;
+      _oledExtra.damageZones = damageZones;
+      _oledExtra.compound = compound;
+      if (flatSpots && typeof flatSpots.length === "number" && flatSpots.length >= 4) {
+        for (let i = 0; i < 4; i++) _oledFlatSpots[i] = Number.isFinite(flatSpots[i]) ? flatSpots[i] : 0;
+        _oledExtra.flatSpots = _oledFlatSpots;
+      } else {
+        _oledExtra.flatSpots = null;
+      }
       // Optional per-corner tire core temp & grip arrays (SimStateV1 order [FR, FL, RR, RL])
       if (tireCoreC && typeof tireCoreC.length === "number" && tireCoreC.length >= 4) {
         for (let i = 0; i < 4; i++) _oledTireCoreC[i] = Number.isFinite(tireCoreC[i]) ? tireCoreC[i] : _oledTireTemps[i];
@@ -14024,14 +15093,17 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       );
     }
 
-    // Rear brake arrays, night running lights, wet-weather rain strobe (staggered per-car phase), diffuser bounce & asymmetric tarmac wash
+    // Rear brake arrays, night running lights, 4 Hz FIA rain/pit/ERS-harvest strobe, diffuser bounce & asymmetric tarmac wash
     const runningBase = headLevel > 0.3 ? 0.95 : 0.095;
     const brakeGlow = runningBase + brake * 5.8;
     const strobePhase = Number.isFinite(rainLightPhase) ? rainLightPhase : defaultRainPhase;
-    const rainPulse = wetness > 0.35
-      ? (Math.sin(timeSec * 20 + strobePhase) > 0 ? 4.6 : Math.max(0.55, runningBase))
-      : 0.0;
-    brakeLightMat.emissiveIntensity = Math.max(brakeGlow, rainPulse * 0.72);
+    const ersHarvesting = typeof ersMode === "string" && ersMode.toUpperCase() === "HARV";
+    const strobeActive = wetness > 0.35 || pitLim || ersHarvesting;
+    // Authentic 4 Hz FIA rain / pit-limiter / MGU-K harvest cadence (sin(2*pi*4*t) = sin(8*pi*t); at t=0.075s sin=0.951 > 0!)
+    const strobeHigh = strobeActive && Math.sin(timeSec * Math.PI * 8 + strobePhase) > 0;
+    const rainPulse = strobeActive ? (strobeHigh ? 4.6 : Math.max(0.55, runningBase)) : 0.0;
+    const wetEndplatePulse = wetness > 0.35 ? rainPulse * 0.72 : 0.0;
+    brakeLightMat.emissiveIntensity = Math.max(brakeGlow, wetEndplatePulse);
     rainStrobeMat.emissiveIntensity = Math.max(brakeGlow, rainPulse);
     const wetAmt = THREE.MathUtils.clamp(wetness, 0, 1);
     const nightAmt = THREE.MathUtils.clamp(headLevel, 0, 1);
@@ -14053,28 +15125,39 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     const bounceNight = nightAmt > 0.3 ? 0.025 * nightAmt : 0;
     rearTaillightBounce.value = Math.min(0.11, Math.max(bounceBrake, bounceRain, bounceNight));
 
-    // Live 1st-order Inconel thermal exhaust integrator (high RPM + throttle + backfire -> incandescent cherry-amber!)
-    const hotLoad = THREE.MathUtils.clamp(throttle, 0, 1) * Math.max(0, (rpm - 4200) / 3400);
+    // Live 1st-order Inconel thermal exhaust integrator:
+    // Strictly dark satin heat-blued metal & hollow soot-lined bores at idle/low-load (exhaustThermal < 0.50),
+    // warming into subtle deep cherry-red inner core glow ONLY under sustained high-load WOT (> 0.52),
+    // plus brief crisp blue-orange overrun flame flashes!
+    const hotLoad = THREE.MathUtils.clamp((throttle - 0.55) / 0.45, 0, 1) * Math.max(0, (rpm - 5400) / 2200);
     const bf = backfire <= 0 ? 0 : backfire >= 1 ? 1 : backfire;
-    const exhTarget = Math.min(1.0, hotLoad * hotLoad * 1.15 + bf * 0.65);
+    const exhTarget = Math.min(1.0, hotLoad * hotLoad * 1.05);
     if (rawDt < 0) {
       exhaustThermal = exhTarget;
     } else if (telDt > 1e-4) {
-      const exhRate = exhTarget > exhaustThermal ? 0.58 : 0.22;
+      const exhRate = exhTarget > exhaustThermal ? 0.34 : 0.28;
       exhaustThermal += (exhTarget - exhaustThermal) * (1 - Math.exp(-exhRate * telDt));
     } else {
-      exhaustThermal = Math.max(exhaustThermal, exhTarget * 0.35);
+      exhaustThermal = Math.max(exhaustThermal, exhTarget * 0.25);
     }
-    const exhLevel = Math.min(1.35, exhaustThermal + bf * 0.55);
-    exhaustGlow.value = exhLevel;
-    const exhNightBoost = 1.0 + nightAmt * 0.55;
-    exhaustInnerMat.emissiveIntensity = (0.04 + exhaustThermal * exhaustThermal * 3.6 * exhNightBoost) + bf * 5.4;
-    _tmpColor.setRGB(
-      1.0,
-      0.20 + 0.34 * Math.min(1, exhLevel),
-      0.03 + 0.10 * Math.max(0, exhLevel - 0.5),
-    );
-    exhaustInnerMat.emissive.copy(_tmpColor);
+    exhaustGlow.value = Math.min(1.15, exhaustThermal + (bf > 0.08 ? bf * 0.32 : 0));
+    const exhNightBoost = 1.0 + nightAmt * 0.45;
+    const coreHeat = exhaustThermal > 0.52 ? (exhaustThermal - 0.52) / 0.48 : 0;
+    const coreGlow = coreHeat > 0 ? coreHeat * coreHeat * 1.65 * exhNightBoost : 0;
+    if (bf > 0.02) {
+      exhaustInnerMat.emissiveIntensity = coreGlow + bf * 3.8;
+      // Brief crisp blue-orange overrun flash inside the hollow pipe bore
+      _tmpColor.setRGB(0.95, 0.36 + 0.24 * bf, 0.14 + 0.56 * bf);
+      exhaustInnerMat.emissive.copy(_tmpColor);
+    } else if (coreGlow > 0.001) {
+      exhaustInnerMat.emissiveIntensity = coreGlow;
+      // Subtle deep cherry-red inner core glow under sustained WOT (never salmon-pink!)
+      _tmpColor.setRGB(0.84 + 0.16 * coreHeat, 0.024 + 0.088 * coreHeat, 0.002 + 0.006 * coreHeat);
+      exhaustInnerMat.emissive.copy(_tmpColor);
+    } else {
+      exhaustInnerMat.emissiveIntensity = 0.0;
+      exhaustInnerMat.emissive.setRGB(0, 0, 0);
+    }
 
     if (flameCones.length > 0) {
       const showFlame = bf > 0.015;
@@ -14122,7 +15205,6 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     if (consoleGlowAmberMatRef) consoleGlowAmberMatRef.emissiveIntensity = 0.55 + nightFactor * 0.95;
     syncRearBrakeLights();
     syncCockpitNightFill();
-    syncContactShadow(Math.max(0, lastWetness));
   };
 
   // --- G. Attached Wheels for Ghost & AI Rival Cars (`withWheels = true`)
@@ -14149,15 +15231,16 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     }
   }
   group.userData.attachedWheels = attachedWheelPivots;
-  /** Zero-allocation wheel steering, rolling, brake glow, grooved wet tires, spoke blur & camber update for AI rival cars. */
-  group.userData.setWheelPose = (steerRad = 0, spinRad = 0, brakeGlow = 0, wetness, speed) => {
+  /** Zero-allocation wheel steering, rolling, brake glow, grooved wet tires, spoke blur, camber & contact-patch load update for AI rival cars. */
+  group.userData.setWheelPose = (steerRad = 0, spinRad = 0, brakeGlow = 0, wetness, speed, loadRatio = 1.0) => {
     const effWet = wetness !== undefined ? wetness : Math.max(0, lastWetness);
     const effSpd = speed !== undefined ? speed : lastTelSpeed;
+    const effLoad = Number.isFinite(loadRatio) ? Math.max(0, loadRatio) : 1.0;
     for (let i = 0; i < attachedWheelPivots.length; i++) {
       attachedWheelPivots[i].rotation.y = i < 2 ? steerRad : 0;
       const w = attachedWheelSpinners[i];
       w.rotation.set(spinRad, 0, 0);
-      w.userData.flex?.(spinRad, 0, 0, 0, effSpd, i, i < 2 ? 0.04627 : 0.056898, effWet);
+      w.userData.flex?.(spinRad, effLoad, 0, 0, effSpd, i, i < 2 ? 0.04627 : 0.056898, effWet);
       const cornerGlow = i < 2 ? brakeGlow : brakeGlow * 0.84;
       w.userData.setBrakeGlow?.(cornerGlow);
       group.userData.setCaliperGlow?.(i, cornerGlow);

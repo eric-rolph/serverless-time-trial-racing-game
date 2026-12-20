@@ -264,6 +264,14 @@
       <span class="aflag" id="flagDrs">DRS</span><span class="aflag" id="flagFine">FINE</span><span class="aflag" id="flagTc">TC</span><span class="aflag" id="flagAbs">ABS</span><span class="aflag" id="flagStab">STAB</span><span class="aflag" id="flagLock">LOCK</span><span class="aflag" id="flagClip">CLIP</span>
       <span id="damage"></span>
     </div>
+    <svg id="hudArcSvg" viewBox="0 0 194 28" aria-hidden="true">
+      <path class="arcTrack" d="M 10 24 A 118 118 0 0 1 184 24" pathLength="100"/>
+      <path id="hudArcFill" class="arcFill" d="M 10 24 A 118 118 0 0 1 184 24" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/>
+      <path class="arcWingTrack" d="M 4 21 A 126 126 0 0 1 28 11" pathLength="100"/>
+      <path id="hudArcTow" class="arcTow" d="M 4 21 A 126 126 0 0 1 28 11" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/>
+      <path class="arcWingTrack" d="M 166 11 A 126 126 0 0 1 190 21" pathLength="100"/>
+      <path id="hudArcDrs" class="arcDrs" d="M 166 11 A 126 126 0 0 1 190 21" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/>
+    </svg>
     <div id="towBar" hidden aria-hidden="true"><span>TOW</span><i><b id="towFill"></b></i></div>
     <div id="rpmBar"><span id="rpmLaunchZone" aria-hidden="true"></span><span id="rpmFill"><i class="z-green"></i><i class="z-amber"></i><i class="z-red"></i><i class="z-cyan"></i></span><span id="rpmTick"></span></div>
     <div id="speedRow"><span id="gear"></span><span id="speed">0</span><span class="unit">km/h</span></div>
@@ -273,11 +281,15 @@
   </div>
   <canvas id="contactForces" class="hud" width="424" height="248" hidden aria-label="Tire force direction and utilization, surface temperatures and vertical loads"></canvas>
   <div id="tireTemps" class="hud">
-    <span class="chassis"></span>
-    <span class="wheel fl"><i class="brkGlow"></i><b class="tNum"></b></span>
-    <span class="wheel fr"><i class="brkGlow"></i><b class="tNum"></b></span>
-    <span class="wheel rl"><i class="brkGlow"></i><b class="tNum"></b></span>
-    <span class="wheel rr"><i class="brkGlow"></i><b class="tNum"></b></span>
+    <span class="chassis">
+      <i class="mDmg mFw" id="mDmgFw"></i>
+      <i class="mDmg mEng" id="mDmgEng"></i>
+      <i class="mDmg mRw" id="mDmgRw"></i>
+    </span>
+    <span class="wheel fl"><i class="tRing"></i><i class="brkGlow"></i><b class="tNum"></b><i class="tCore"></i></span>
+    <span class="wheel fr"><i class="tRing"></i><i class="brkGlow"></i><b class="tNum"></b><i class="tCore"></i></span>
+    <span class="wheel rl"><i class="tRing"></i><i class="brkGlow"></i><b class="tNum"></b><i class="tCore"></i></span>
+    <span class="wheel rr"><i class="tRing"></i><i class="brkGlow"></i><b class="tNum"></b><i class="tCore"></i></span>
     <span class="tComp dry" id="tireCompound">S</span>
   </div>
   <div id="damageDiagram" class="hud" hidden aria-label="Vehicle structural damage">
@@ -328,6 +340,11 @@
   </aside>
   <div id="proxRadar" class="hud" hidden aria-hidden="true">
     <canvas id="proxRadarCanvas" width="168" height="168"></canvas>
+  </div>
+  <div id="flankAlerts" class="hud" aria-hidden="true">
+    <span id="flankLeft" class="flankChevron left">◀</span>
+    <span id="flankRight" class="flankChevron right">▶</span>
+    <span id="flankRear" class="flankChevron rear">▼</span>
   </div>
   <div id="raceRadio" class="hud" hidden aria-live="polite">
     <span class="rrTag">ENG</span>
@@ -394,6 +411,7 @@
   <div id="reviewLabel">
     <span><i></i>Replay</span><b id="replayName"></b>
   </div>
+  <div id="tvCamPill" hidden aria-live="polite"><i class="tvLiveDot"></i><span id="tvCamText">TRACKSIDE</span></div>
   <div id="reviewActions">
     <button id="cleanReplay" title="Hide overlays (H). Tap the track to restore." aria-label="Hide replay overlays"><svg class="icon"><use href="#eye"/></svg></button>
     <button id="takePhoto" title="Photo mode (P)" aria-label="Photo mode"><svg class="icon"><use href="#lens"/></svg><span>Photo</span></button>
@@ -409,6 +427,7 @@
       <span id="playhead"></span><span id="duration"></span>
       <span class="spacer"></span>
       <button id="reviewTelemetry" aria-pressed="false" title="Toggle telemetry (T)">Telem</button>
+      <button id="reviewDirector" aria-pressed="true" title="Toggle F1TV Director onboard inserts vs Trackside only">Director</button>
       <select id="reviewRate" aria-label="Playback speed">
         <option value=".25">¼×</option><option value=".5">½×</option><option value="1" selected>1×</option><option value="2">2×</option>
       </select>
@@ -522,6 +541,12 @@
         <label class="chk"><input type="checkbox" id="kbTraction" checked> <span>Traction (TC)</span></label>
         <label class="chk"><input type="checkbox" id="kbAbs" checked> <span>Anti-Lock (ABS)</span></label>
       </div>
+      <h3>Controller aids <span class="sub">Optional gamepad traction, ABS &amp; stability assist</span></h3>
+      <div class="assist-grid">
+        <label class="chk"><input type="checkbox" id="padTraction"> <span>Controller TC</span></label>
+        <label class="chk"><input type="checkbox" id="padAbs"> <span>Controller ABS</span></label>
+        <label class="chk"><input type="checkbox" id="padStability"> <span>Controller Stability</span></label>
+      </div>
       <div class="row"><label>Gearbox</label>
         <label class="chk" style="width:auto"><input type="checkbox" id="autoGear" checked>
         <span>Automatic</span></label><span class="sub"><kbd>G</kbd> · <kbd>Q</kbd>/<kbd>E</kbd></span></div>
@@ -531,12 +556,15 @@
           <span><kbd>W</kbd>/<kbd>↑</kbd> Throttle</span>
           <span><kbd>S</kbd>/<kbd>↓</kbd> Brake</span>
           <span><kbd>A</kbd><kbd>D</kbd>/<kbd>←</kbd><kbd>→</kbd> Steer</span>
-          <span><kbd>Shift</kbd> Fine input</span>
+          <span><kbd>Shift</kbd> Fine / launch RPM</span>
           <span><kbd>Q</kbd>/<kbd>E</kbd> Shift</span>
           <span><kbd>G</kbd> Gearbox</span>
           <span><kbd>Space</kbd> Handbrake</span>
           <span><kbd>K</kbd> Pit limiter</span>
-          <span><kbd>C</kbd>/<kbd>1–5</kbd> Camera</span>
+          <span><kbd>P</kbd> Box / compound · Photo</span>
+          <span><kbd>N</kbd> Wheel MFD page</span>
+          <span><kbd>O</kbd> Visor tear-off</span>
+          <span><kbd>C</kbd>/<kbd>1–6</kbd> Camera</span>
           <span><kbd>[</kbd>/<kbd>]</kbd>/<kbd>B</kbd> Glance L/R/Back</span>
           <span><kbd>L</kbd> Lighting</span>
           <span><kbd>M</kbd> Mute</span>
@@ -545,7 +573,6 @@
           <span><kbd>F</kbd> Performance</span>
           <span><kbd>R</kbd> Restart</span>
           <span><kbd>Esc</kbd> Menu</span>
-          <span><kbd>P</kbd> Replay photo</span>
           <span><kbd>H</kbd> Hide replay HUD</span>
           <span id="padLegend" class="padSpan"><strong>Controller:</strong> L-Stick Steer · R-Stick Glance · RT/LT Pedals · LB/RB Shift · Y/△ Cam · X/□ Pit · B/○ Gearbox</span>
         </div>
@@ -559,6 +586,8 @@
       </div>
       <div class="row"><label class="chk"><input type="checkbox" id="soundOn" checked>Sound</label>
         <span class="sub"><kbd>M</kbd></span></div>
+      <div class="row" title="Spoken race engineer &amp; spotter cockpit radio (AI Race)"><label class="chk"><input type="checkbox" id="engineerVoice" checked>Engineer voice</label>
+        <span class="sub">Spoken cockpit radio</span></div>
       <div class="row"><label for="mixMaster">Master</label><input type="range" id="mixMaster" min="0" max="100"><output for="mixMaster"></output></div>
       <div class="mixTitle"><h3>Mixer</h3><button id="resetSound">Reset</button></div>
       <div class="row"><label for="mixExhaust">Exhaust</label><input type="range" id="mixExhaust" min="0" max="100"><output for="mixExhaust"></output></div>
@@ -615,9 +644,9 @@
     </section>
     <section id="feedbackPanel" role="tabpanel" aria-labelledby="feedbackTab" hidden>
       <p class="sub" id="keyFeedback" hidden>Disable Keyboard only in Driving to use wheel feedback.</p>
-      <h3>Force feedback <span class="sub">WebHID · Chrome / Edge</span></h3>
-      <div class="row"><button id="ffbConnect">Connect wheel</button><button id="ffbZero">Zero</button>
-        <span class="sub" id="ffbMsg">Direct rack torque</span></div>
+      <h3>Force feedback <span class="sub">WebHID Direct Drive · Fanatec · Moza · Simagic · Logitech · PID</span></h3>
+      <div class="row"><button id="ffbConnect">Connect DD wheel</button><button id="ffbZero">Zero</button>
+        <span class="sub" id="ffbMsg">Multi-vendor direct rack torque</span></div>
       <div class="row"><label for="ffbGain">Gain</label>
         <input type="range" id="ffbGain" min="0" max="1.5" step="0.05" value="0.3" style="flex:1"><output id="gainPct">30%</output></div>
       <div class="row" title="Raise if the F bar clips red frequently"><label for="ffbScale">Torque scale</label>
@@ -636,6 +665,10 @@
       <h3>Gamepad vibration</h3>
       <div class="row" title="Overall DualSense / Xbox rumble intensity"><label for="hapticsGain">Vibration</label>
         <input type="range" id="hapticsGain" min="0" max="100" step="5" value="100"><output id="hapticsGainVal">100%</output></div>
+      <div class="row" id="dualSenseRow" hidden title="PS5 DualSense adaptive L2/R2 hydraulic triggers &amp; RGB shift lightbar">
+        <button id="dualSenseConnect" type="button">Connect DualSense</button>
+        <span class="sub" id="dualSenseMsg">Adaptive L2/R2 triggers &amp; lightbar (WebHID)</span>
+      </div>
       <div id="rackInfo"><h3>Rack torque · 400 Hz</h3><button id="saveRack" disabled>Export CSV</button></div>
       <canvas id="rackTrace" width="1200" height="132" role="img" aria-label="Simulated rack torque. Positive above zero, negative below."></canvas>
       <div id="rackSummary" class="sub"></div>
