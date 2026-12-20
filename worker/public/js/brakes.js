@@ -1,38 +1,47 @@
 /**
- * AR-01 Carbon-Ceramic Motorsport Brake Synthesizer (AudioWorklet + Offline/Test DSP).
+ * AR-01 Physical Carbon-Ceramic Motorsport Brake Synthesizer
+ * (AudioWorkletProcessor `ar01-brakes` + Offline/Node Test DSP).
  *
- * Round 2 Physical Motorsport Tribo-Acoustic Engine:
- *   - ZERO airy white-noise/wind static wash! Real F1/GT3 carbon-ceramic brakes sound like
- *     SOLID, DENSE, SPINNING CARBON/METAL HARDWARE clamping violently under hydraulic force:
- *   1. Initial Hydraulic Pad-Bite Click & Upright Load Transfer:
- *      Crisp 4–10 ms dry sintered-carbon pad-to-rotor contact snap + tightly damped upright
- *      impulse (zero 808 sine kicks!).
- *   2. Slotted Carbon-Ceramic Rotor Growl & Solid Disc-Plate Comb Resonance:
- *      Real 355 mm J-hook slotted discs sweep 20 slots + 48 cooling vanes past the 6-piston
- *      monobloc caliper at wheel-speed-coupled frequencies (~50–740 Hz), sweeping organically
- *      downward as speed drops from 250 -> 40 km/h! A short physical disc-plate delay comb
- *      (~0.65–1.35 ms, soft damping) imparts unmistakable solid C/SiC metallic-ceramic density
- *      instead of open-air noise hiss.
- *   3. Glossy Multi-Partial Carbon-Ceramic Thermal Squeal:
- *      3 softly coupled inharmonic C/SiC disc flexural modes (~2.35 / 3.38 / 4.52 kHz, detuned
- *      L/R) with organic Ornstein-Uhlenbeck shimmer — blooming richly during trail braking
- *      and seated naturally inside the muscular friction growl under 95% straight-line stomps.
- *   4. Continuous Heavy Carbon-Ceramic Low-Speed Groan (< 6.5 m/s):
- *      Smooth continuous viscoelastic pad-on-rotor creak/groan (ZERO woodpecker tap-tap-tap
- *      or buzzing frog rattle!) gliding smoothly into a subtle dry caliper settle at 0 km/h.
- *   5. Wet Rotor Flash-Steam Sizzle & Hydro-Wipe:
- *      Crisp micro-droplet steam boil-off (4.2–8.2 kHz) synced to hot rotor slots that
- *      audibly evaporates over ~0.9–1.4 s into dry sintered carbon bite.
- *   6. Tactile Hydraulic ABS / Pre-Lock Solenoid Modulation:
- *      Punchy damped 12–16 Hz hydraulic clamping pulses + master-cylinder valve thrum with
- *      clean >12 dB stereo cutout when a front wheel locks (roll -> 0).
+ * SOTA Physical Tribo-Acoustic Architecture:
+ *   1. Hydraulic Pad-Bite Snap & Longitudinal Brake-Dive Load Transfer:
+ *      Crisp dry sintered-carbon pad-to-rotor contact transient + G-load-coupled
+ *      front-upright / chassis brake-dive compression weight (`decel`).
+ *   2. Phase-Locked Asymmetric J-Hook Slot-Pass Impulse Train + 4-Mode Caliper/Bell
+ *      Structural Resonator Bank + Dual C/SiC Ceramic Disc-Plate Waveguide Combs:
+ *      Replaces flat filtered sandpaper noise with real 20-slot J-hook & 48-vane
+ *      rotor mechanics sweeping organically downward in frequency & density as speed
+ *      drops from 260 -> 40 km/h, imparting unmistakable solid C/SiC hardware mass.
+ *   3. LuGre / Stribeck Dynamic Bristle Friction Coupled to 4 Flexural C/SiC Rotor
+ *      Nodal-Diameter Modes `(2,0), (3,0), (4,0), (5,0)`:
+ *      Unconditionally stable exponential LuGre bristle state `z` with Stribeck
+ *      velocity-weakening (`mu_s > mu_c`) drives self-limiting mode-coupled thermal
+ *      shimmer that stays crisp inside heavy binary stomps and blooms richly during
+ *      warm trail braking (biased left/right by live cornering `steer` load).
+ *   4. True Low-Speed LuGre Stick-Slip Creep Groan (< 7 m/s):
+ *      Physical Stribeck relaxation bursts exciting 3 caliper structural modes
+ *      (340 / 770 / 1510 Hz, zero sub-150 Hz hum) into a clean dry halt settle.
+ *   5. Wet Rotor Flash-Steam Boil-Off & Off-Track Mineral/Gravel Pad Grit:
+ *      Evaporative micro-droplet steam sizzle (4.2–8.2 kHz) drying into dry carbon
+ *      bite, plus intermittent dirt/gravel rotor-face debris scrape when `surface < 0.5`.
+ *   6. Dynamic Track-Interaction & Hydraulic ABS / Pre-Lock Modulation:
+ *      Live suspension compression velocity (`bumpL`/`bumpR`) modulates corner bite
+ *      over kerbs/bumps and excites floating-rotor bobbin clinks on harsh hits;
+ *      torsional pre-lock wheel-hop + hydraulic ABS solenoid pulses with >12 dB
+ *      stereo cutout when a corner locks (`roll -> 0`).
  *
- * Strictly zero per-sample heap allocations, 100% bit-exact across 128-sample render quanta,
+ * Strictly zero per-sample heap allocations, 100% bit-exact across 128-sample quanta,
  * sample-rate invariant across 32–96 kHz, denormal-safe, NaN-proof, and exact 0.0 at rest.
  */
 
 const TWO_PI = Math.PI * 2;
 const WHEEL_CIRC = TWO_PI * 0.33; // ~2.073 m race slick circumference
+
+// Subtle micro-asymmetry across the 20 J-hook rotor slots so slot-pass percussion
+// breathes organically like real machined carbon-ceramic discs (never sterile buzz).
+const SLOT_WEIGHTS = new Float32Array([
+  1.00, 0.88, 0.96, 1.07, 0.91, 0.98, 0.85, 1.04, 0.93, 1.02,
+  0.89, 1.06, 0.94, 0.87, 1.03, 0.95, 0.90, 1.05, 0.92, 0.97,
+]);
 
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
@@ -105,7 +114,7 @@ class SVF {
   }
   tune(freq, q) {
     const fc = clamp(freq, 18, this.nyq);
-    const Q = clamp(q, 0.35, 90);
+    const Q = clamp(q, 0.35, 95);
     const g = Math.tan(Math.PI * fc / this.sr);
     const k = 1 / Q;
     const a1 = 1 / (1 + g * (g + k));
@@ -161,11 +170,11 @@ class OUDrift {
 }
 
 /**
- * Short fractional-delay physical disc-plate resonator (0.5–1.8 ms) with 1-pole damping.
- * Imparts solid ceramic/metallic rotor density (killing airy "wind-like" friction noise!).
+ * Short fractional-delay physical C/SiC disc-plate resonator (0.5–1.6 ms) with
+ * frequency-dependent ceramic damping. Gives unmistakable solid disc mass.
  */
 class DiscResonator {
-  constructor(sampleRate, delayMs, fb = 0.34, dampHz = 2800) {
+  constructor(sampleRate, delayMs, fb = 0.34, dampHz = 3000) {
     this.sr = sampleRate;
     const maxN = Math.max(16, Math.ceil(sampleRate * 0.004) + 4);
     this.buf = new Float32Array(maxN);
@@ -175,9 +184,6 @@ class DiscResonator {
     this.lpA = expCoeff(1 / (TWO_PI * dampHz), sampleRate);
     this.lp = 0;
     this.delaySamples = clamp(delayMs * 0.001 * sampleRate, 2, maxN - 3);
-  }
-  setDelayMs(ms) {
-    this.delaySamples = clamp(ms * 0.001 * this.sr, 2, this.len - 3);
   }
   step(x) {
     const rPos = this.w - this.delaySamples;
@@ -209,23 +215,26 @@ class BrakeCorner {
     this.noise = new SRNoise(seedBase ^ 0x11, sampleRate);
     this.sizzleRng = new FastRng(seedBase ^ 0x29);
     this.grainRng = new FastRng(seedBase ^ 0x67);
+    this.gritRng = new FastRng(seedBase ^ 0x4b);
 
-    this.ouPitch = new OUDrift(seedBase ^ 0x89, 0.30, sampleRate);
+    this.ouPitch = new OUDrift(seedBase ^ 0x89, 0.28, sampleRate);
     this.ouMode0 = new OUDrift(seedBase ^ 0xa1, 0.22, sampleRate);
-    this.ouMode1 = new OUDrift(seedBase ^ 0xb7, 0.28, sampleRate);
-    this.ouMode2 = new OUDrift(seedBase ^ 0xcf, 0.25, sampleRate);
+    this.ouMode1 = new OUDrift(seedBase ^ 0xb7, 0.27, sampleRate);
+    this.ouMode2 = new OUDrift(seedBase ^ 0xcf, 0.24, sampleRate);
+    this.ouMode3 = new OUDrift(seedBase ^ 0xdf, 0.31, sampleRate);
     this.ouLoad = new OUDrift(seedBase ^ 0xe3, 0.14, sampleRate);
-    this.ouCreep = new OUDrift(seedBase ^ 0xf5, 0.09, sampleRate);
+    this.ouCreep = new OUDrift(seedBase ^ 0xf5, 0.085, sampleRate);
 
-    this.cBrakeAtk = expCoeff(0.007, sampleRate);
-    this.cBrakeRel = expCoeff(0.028, sampleRate);
+    this.cBrakeAtk = expCoeff(0.0065, sampleRate);
+    this.cBrakeRel = expCoeff(0.026, sampleRate);
     this.cRoll = expCoeff(0.011, sampleRate);
-    this.cSpeed = expCoeff(0.022, sampleRate);
+    this.cSpeed = expCoeff(0.020, sampleRate);
     this.cSlow = expCoeff(0.055, sampleRate);
-    this.cFilmDry = expCoeff(0.52, sampleRate);
-    this.cFilmWet = expCoeff(0.26, sampleRate);
-    this.cBowAtk = expCoeff(0.036, sampleRate);
-    this.cBowRel = expCoeff(0.016, sampleRate); // guarantees bowState < 1e-5 well within 250 ms release!
+    this.cBump = expCoeff(0.006, sampleRate);
+    this.cFilmDry = expCoeff(0.50, sampleRate);
+    this.cFilmWet = expCoeff(0.25, sampleRate);
+    this.cBowAtk = expCoeff(0.034, sampleRate);
+    this.cBowRel = expCoeff(0.015, sampleRate); // guarantees bowState < 1e-5 well within 250 ms release
 
     this.bSmooth = 0;
     this.bPrev = 0;
@@ -233,77 +242,103 @@ class BrakeCorner {
     this.speedSmooth = 0;
     this.heatSmooth = 0.25;
     this.preSmooth = 0;
+    this.bumpSmooth = 0;
+    this.decelSmooth = 0;
+    this.steerSmooth = 0;
     this.wetFilm = 0;
     this.bowState = 0;
 
-    // Physical wheel, 20 J-hook slots & 48 internal cooling vanes
+    // Physical wheel, 20 asymmetric J-hook slots & 48 cooling vanes
     this.wheelPhase = side < 0 ? 0.13 : 0.61;
     this.slotPhase = side < 0 ? 0.27 : 0.74;
+    this.slotIdx = side < 0 ? 0 : 7;
+    this.slotPulseEnv = 0;
+    this.slotPulseDec = Math.exp(-1 / (0.00055 * sampleRate)); // fixed 0.55 ms physical slot-edge release -> SR-invariant!
     this.vanePhase = side < 0 ? 0.41 : 0.89;
     this.absPhase = side < 0 ? 0.0 : 0.42;
     this.absPulseEnv = 0;
     this.absPulseDec = Math.exp(-1 / (0.015 * sampleRate));
 
-    // Layer 1: Initial hydraulic pad-bite snap & damped upright load impulse (ZERO sine kicks!)
-    this.biteEnv = 0;
-    this.biteDec = Math.exp(-1 / (0.0046 * sampleRate));
-    this.clunkEnv = 0;
-    this.clunkDec = Math.exp(-1 / (0.019 * sampleRate));
-    this.biteClickF = new SVF(sampleRate, 2680 * det, 1.45);
-    this.biteMidF = new SVF(sampleRate, 680 * det, 1.35);
-    this.biteClunkF = new SVF(sampleRate, 145 * det, 1.35);
+    // LuGre / Stribeck dynamic friction bristle state (unconditionally stable exponential step)
+    this.lugreZ = 0;
+    this.lugrePrevZ = 0;
+    this.creepStick = 0; // Low-speed Stribeck elastic windup -> snap-slip relaxation state
+    this.creepSlipEnv = 0;
+    this.creepSlipDec = Math.exp(-1 / (0.022 * sampleRate));
+    this.modalFb = 0;
 
-    // Layer 2: Solid slotted carbon-ceramic rotor friction body (tactile sintered carbon grind — ZERO jet turbine!)
-    this.discCombA = new DiscResonator(sampleRate, 1.18 * (side < 0 ? 1.02 : 0.98), 0.19, 2500);
-    this.discCombB = new DiscResonator(sampleRate, 0.74 * (side < 0 ? 0.97 : 1.03), 0.15, 2900);
+    // Layer 1: Initial hydraulic pad-bite snap, G-load brake-dive thump & floating-rotor kerb bobbin clink
+    this.biteEnv = 0;
+    this.biteDec = Math.exp(-1 / (0.0044 * sampleRate));
+    this.clunkEnv = 0;
+    this.clunkDec = Math.exp(-1 / (0.021 * sampleRate));
+    this.bobbinEnv = 0;
+    this.bobbinDec = Math.exp(-1 / (0.014 * sampleRate));
+    this.prevBumpAbs = 0;
+    this.biteClickF = new SVF(sampleRate, 2720 * det, 1.55);
+    this.biteMidF = new SVF(sampleRate, 690 * det, 1.45);
+    this.biteClunkF = new SVF(sampleRate, 132 * det, 1.45);
+    this.bobbinF1 = new SVF(sampleRate, 1940 * det, 9.5);
+    this.bobbinF2 = new SVF(sampleRate, 3420 * (side < 0 ? 1.02 : 0.98), 11.0);
+
+    // Layer 2: Solid J-Hook Slotted C/SiC Disc & 6-Piston Monobloc Caliper Modal Body
+    this.discCombA = new DiscResonator(sampleRate, 1.14 * (side < 0 ? 1.02 : 0.98), 0.34, 3050);
+    this.discCombB = new DiscResonator(sampleRate, 0.72 * (side < 0 ? 0.97 : 1.03), 0.28, 3600);
     this.grainPhase = 0;
     this.grainEnv = 0;
-    this.grainDec = Math.exp(-1 / (0.0028 * sampleRate));
-    this.slotBodyF = new SVF(sampleRate, 440 * det, 1.48);   // broad solid J-hook slot texture (zero turbine ring!)
-    this.vaneWhirF = new SVF(sampleRate, 880 * det, 1.40);   // damped cooling-vane & disc-bell mechanical body
-    this.padGritF = new SVF(sampleRate, 1380 * det, 1.25);   // dense sintered carbon-on-carbon abrasion grit
-    this.uprightLoF = new SVF(sampleRate, 180 * det, 1.25);  // caliper/upright clamping torque weight
-    this.fricPostLP = new SVF(sampleRate, 2850, 0.75);       // rolls off airy >3 kHz wind-like hiss!
+    this.grainDec = Math.exp(-1 / (0.0024 * sampleRate));
+    this.caliperModeA = new SVF(sampleRate, 310 * det, 2.6);  // 6-piston monobloc bridge & slot-pass body
+    this.bellModeB = new SVF(sampleRate, 720 * det, 2.4);     // Floating disc hat & cooling-vane modal ring
+    this.padShearC = new SVF(sampleRate, 1340 * det, 1.75);   // Dense sintered C/SiC shear abrasion
+    this.uprightModeD = new SVF(sampleRate, 168 * det, 1.45); // Upright braking torque & brake-dive weight
+    this.fricPostLP = new SVF(sampleRate, 3200, 0.75);
 
-    // Layer 3: Glossy multi-partial carbon-ceramic squeal (warm Brembo/Porsche C/SiC sweet spot)
+    // Layer 3: 4 C/SiC Flexural Nodal-Diameter Modes (2,0), (3,0), (4,0), (5,0)
+    // Driven by LuGre stick-slip force with self-limiting mode-coupling shimmer!
     this.baseModes = [
-      2380 * det,
-      3360 * (side < 0 ? 1.018 : 0.982),
-      4490 * (side < 0 ? 0.974 : 1.026),
+      2240 * det,
+      3280 * (side < 0 ? 1.018 : 0.982),
+      4460 * (side < 0 ? 0.974 : 1.026),
+      5920 * (side < 0 ? 1.012 : 0.988),
     ];
     this.modeF = [
-      new SVF(sampleRate, this.baseModes[0], 24),
-      new SVF(sampleRate, this.baseModes[1], 30),
-      new SVF(sampleRate, this.baseModes[2], 34),
+      new SVF(sampleRate, this.baseModes[0], 28),
+      new SVF(sampleRate, this.baseModes[1], 34),
+      new SVF(sampleRate, this.baseModes[2], 38),
+      new SVF(sampleRate, this.baseModes[3], 42),
     ];
     this.modePh = [
       side < 0 ? 0.11 : 2.34,
       side < 0 ? 1.72 : 4.18,
       side < 0 ? 3.55 : 0.89,
+      side < 0 ? 4.91 : 1.44,
     ];
-    this.squealPostLP = new SVF(sampleRate, 5600, 0.707);
+    this.squealPostLP = new SVF(sampleRate, 6400, 0.707);
 
-    // Layer 4: Continuous taut dry carbon-ceramic low-speed creak/groan (< 6.5 m/s) — ZERO engine purr, ZERO tap-tap!
-    this.groanPhase = side < 0 ? 0.14 : 0.58;
-    this.groanF1 = new SVF(sampleRate, 365 * det, 3.2);
-    this.groanF2 = new SVF(sampleRate, 790 * det, 2.8);
-    this.groanF3 = new SVF(sampleRate, 1560 * det, 2.0);
-    this.creepHP = new SVF(sampleRate, 210, 0.707);
+    // Layer 4: True Low-Speed LuGre Stick-Slip Creep Groan (< 7 m/s, zero sub-150 Hz hum)
+    this.groanF1 = new SVF(sampleRate, 355 * det, 3.4);
+    this.groanF2 = new SVF(sampleRate, 775 * det, 3.0);
+    this.groanF3 = new SVF(sampleRate, 1520 * det, 2.2);
+    this.creepHP = new SVF(sampleRate, 215, 0.707);
     this.prevSpeed = 0;
     this.settleEnv = 0;
     this.settleDec = Math.exp(-1 / (0.015 * sampleRate));
 
-    // Layer 5: Wet rotor flash-steam boil-off (crisp sizzle droplets)
+    // Layer 5: Wet Rotor Flash-Steam Boil-Off & Off-Track Gravel/Dirt Pad Grit
     this.steamPhase = 0;
     this.steamDropEnv = 0;
     this.steamDropDec = Math.exp(-1 / (0.0020 * sampleRate));
     this.steamSizzleF = new SVF(sampleRate, 5750 * det, 1.25);
     this.steamHissF = new SVF(sampleRate, 4650 * det, 0.95);
     this.wetWipeF = new SVF(sampleRate, 1380 * det, 1.15);
+    this.gritPhase = 0;
+    this.gritEnv = 0;
+    this.gritDec = Math.exp(-1 / (0.0026 * sampleRate));
+    this.gritF = new SVF(sampleRate, 2850 * det, 2.2);
 
-    // Layer 6: Punchy hydraulic ABS solenoid pulse & master-cylinder thrum
-    this.absBodyF = new SVF(sampleRate, 225 * det, 1.8);
-    this.absValveF = new SVF(sampleRate, 1280 * det, 1.9);
+    // Layer 6: Hydraulic ABS Solenoid & Pre-Lock Torsional Wheel-Hop
+    this.absBodyF = new SVF(sampleRate, 218 * det, 1.9);
+    this.absValveF = new SVF(sampleRate, 1320 * det, 2.1);
 
     this.dcPrevX = 0; this.dcPrevY = 0;
     this.dcR = Math.exp(-TWO_PI * 28 / sampleRate);
@@ -315,32 +350,40 @@ class BrakeCorner {
   flush() {
     this.noise.flush();
     this.ouPitch.flush(); this.ouMode0.flush(); this.ouMode1.flush();
-    this.ouMode2.flush(); this.ouLoad.flush(); this.ouCreep.flush();
+    this.ouMode2.flush(); this.ouMode3.flush(); this.ouLoad.flush(); this.ouCreep.flush();
     this.discCombA.flush(); this.discCombB.flush();
     this.biteClickF.flush(); this.biteMidF.flush(); this.biteClunkF.flush();
-    this.slotBodyF.flush(); this.vaneWhirF.flush(); this.padGritF.flush();
-    this.uprightLoF.flush(); this.fricPostLP.flush();
-    for (let i = 0; i < 3; i++) this.modeF[i].flush();
+    this.bobbinF1.flush(); this.bobbinF2.flush();
+    this.caliperModeA.flush(); this.bellModeB.flush(); this.padShearC.flush();
+    this.uprightModeD.flush(); this.fricPostLP.flush();
+    for (let i = 0; i < 4; i++) this.modeF[i].flush();
     this.squealPostLP.flush();
     this.groanF1.flush(); this.groanF2.flush(); this.groanF3.flush();
     this.creepHP.flush();
     this.steamSizzleF.flush(); this.steamHissF.flush(); this.wetWipeF.flush();
+    this.gritF.flush();
     this.absBodyF.flush(); this.absValveF.flush();
     if (this.biteEnv < 1e-12) this.biteEnv = 0;
     if (this.clunkEnv < 1e-12) this.clunkEnv = 0;
+    if (this.bobbinEnv < 1e-12) this.bobbinEnv = 0;
+    if (this.slotPulseEnv < 1e-12) this.slotPulseEnv = 0;
     if (this.grainEnv < 1e-12) this.grainEnv = 0;
+    if (this.gritEnv < 1e-12) this.gritEnv = 0;
     if (this.settleEnv < 1e-12) this.settleEnv = 0;
     if (this.steamDropEnv < 1e-12) this.steamDropEnv = 0;
     if (this.absPulseEnv < 1e-12) this.absPulseEnv = 0;
+    if (this.creepSlipEnv < 1e-12) this.creepSlipEnv = 0;
     if (this.bowState < 1e-12) this.bowState = 0;
+    if (Math.abs(this.lugreZ) < 1e-15) this.lugreZ = 0;
+    if (Math.abs(this.modalFb) < 1e-15) this.modalFb = 0;
     if (Math.abs(this.dcPrevY) < 1e-18) this.dcPrevY = 0;
   }
 
-  step(brake, speed, roll, load, heat, preLock, wet, surf, cock, dop) {
+  step(brake, speed, roll, load, heat, preLock, wet, surf, cock, dop, bump, decel, steer) {
     const active = brake > 0.003 && speed > 0.04;
     if (!active && this.bSmooth < 1e-5 && this.bowState < 1e-6 &&
-        this.biteEnv < 1e-6 && this.clunkEnv < 1e-6 && this.settleEnv < 1e-6 &&
-        this.absPulseEnv < 1e-6 && Math.abs(this.dcPrevY) < 1e-7) {
+        this.biteEnv < 1e-6 && this.clunkEnv < 1e-6 && this.bobbinEnv < 1e-6 &&
+        this.settleEnv < 1e-6 && this.absPulseEnv < 1e-6 && Math.abs(this.dcPrevY) < 1e-7) {
       if (wet > 0.02 && speed > 1) {
         const wetTgt = clamp(wet * (0.45 + 0.55 * fade(speed, 4, 30)), 0, 1);
         this.wetFilm += (wetTgt - this.wetFilm) * this.cFilmWet;
@@ -349,6 +392,9 @@ class BrakeCorner {
       }
       this.bPrev = brake;
       this.prevSpeed = speed;
+      this.prevBumpAbs = Math.abs(bump);
+      this.lugreZ *= 0.96;
+      this.modalFb = 0;
       return 0;
     }
 
@@ -358,14 +404,26 @@ class BrakeCorner {
     this.speedSmooth += (speed - this.speedSmooth) * this.cSpeed;
     this.heatSmooth += (heat - this.heatSmooth) * this.cSlow;
     this.preSmooth += (preLock - this.preSmooth) * this.cRoll;
+    this.bumpSmooth += (bump - this.bumpSmooth) * this.cBump;
+    this.decelSmooth += (decel - this.decelSmooth) * this.cSpeed;
+    this.steerSmooth += (steer - this.steerSmooth) * this.cSlow;
 
     const b = this.bSmooth;
     const sp = this.speedSmooth;
     const r = this.rollSmooth;
     const h = this.heatSmooth;
     const pre = this.preSmooth;
-    const ld = clamp(load, 0.08, 1.5);
+    const bmp = this.bumpSmooth;
+    const decG = this.decelSmooth;
+    const str = this.steerSmooth;
+
+    // Cornering & kerb/bump normal-load modulation:
+    // Positive steer loads outside corner; positive bump (compression) loads upright instantaneously!
+    const steerBias = clamp(1 + this.side * str * 0.24, 0.72, 1.28);
+    const bumpMod = clamp(1 + bmp * 0.16, 0.52, 1.48);
+    const ld = clamp(load * steerBias * bumpMod, 0.08, 1.85);
     const loadSqrt = Math.sqrt(ld);
+    const diveBoost = 1 + 0.22 * clamp(decG / 2.2, 0, 1.2);
 
     const rotorSp = sp * r;
     const movingGate = fade(rotorSp, 0.08, 0.75);
@@ -390,36 +448,55 @@ class BrakeCorner {
     const ou0 = this.ouMode0.step();
     const ou1 = this.ouMode1.step();
     const ou2 = this.ouMode2.step();
+    const ou3 = this.ouMode3.step();
     const ouL = clamp(this.ouLoad.step(), -1.2, 1.2);
     const ouC = clamp(this.ouCreep.step(), -1.2, 1.2);
 
-    // Physical wheel, 20 J-hook slots & 48 internal cooling vanes
+    // Physical wheel, 20 asymmetric J-hook slots & 48 internal cooling vanes
     const wheelHz = (rotorSp / WHEEL_CIRC) * dop;
     const slotHz = wheelHz * 20;
     const vaneHz = wheelHz * 48;
     this.wheelPhase += wheelHz * this.invSr;
     if (this.wheelPhase >= 1) this.wheelPhase -= Math.floor(this.wheelPhase);
     this.slotPhase += slotHz * this.invSr;
-    if (this.slotPhase >= 1) this.slotPhase -= Math.floor(this.slotPhase);
+    if (this.slotPhase >= 1) {
+      const steps = Math.floor(this.slotPhase);
+      this.slotPhase -= steps;
+      this.slotIdx = (this.slotIdx + steps) % 20;
+      const wSlot = SLOT_WEIGHTS[this.slotIdx] * (0.86 + 0.28 * this.grainRng.rand01());
+      this.slotPulseEnv = Math.max(this.slotPulseEnv, wSlot);
+    }
+    this.slotPulseEnv *= this.slotPulseDec;
+
     this.vanePhase += vaneHz * this.invSr;
     if (this.vanePhase >= 1) this.vanePhase -= Math.floor(this.vanePhase);
 
-    // Layer 1: Initial hydraulic pad-bite snap & upright load transfer
+    // Layer 1: Hydraulic pad-bite snap, G-load brake-dive thump & kerb floating-rotor bobbin clink
     const db = brake - this.bPrev;
     this.bPrev = brake;
     if (db > 0.04 && speed > 1.5 && roll > 0.15 && this.biteEnv < 0.25) {
       const stomp = clamp((db - 0.03) * 5.2, 0.25, 1.0) * fade(speed, 1.5, 16) * roll;
       this.biteEnv = Math.max(this.biteEnv, stomp);
-      this.clunkEnv = Math.max(this.clunkEnv, stomp * 0.85);
+      this.clunkEnv = Math.max(this.clunkEnv, stomp * (0.85 + 0.35 * clamp(decG / 2.5, 0, 1)));
     }
+    const bumpAbs = Math.abs(bump);
+    if (bumpAbs > 1.15 && bumpAbs > this.prevBumpAbs + 0.35 && b > 0.12 && rotorSp > 3.0) {
+      this.bobbinEnv = Math.max(this.bobbinEnv, clamp((bumpAbs - 1.0) * 0.45, 0.15, 0.95) * r);
+    }
+    this.prevBumpAbs = bumpAbs;
+
     let outBite = 0;
-    if (this.biteEnv > 1e-5 || this.clunkEnv > 1e-5) {
-      const clickSig = this.biteClickF.stepUnitBP(wn * this.biteEnv) * 2.25
-        + this.biteMidF.stepUnitBP((wn * 0.65 + pn * 0.35) * this.biteEnv) * 1.15;
-      const clunkSig = this.biteClunkF.stepUnitBP(pn * this.clunkEnv) * 0.78;
-      outBite = (clickSig + clunkSig * (0.45 + 0.55 * cock)) * loadSqrt;
+    if (this.biteEnv > 1e-5 || this.clunkEnv > 1e-5 || this.bobbinEnv > 1e-5) {
+      const clickSig = this.biteClickF.stepUnitBP(wn * this.biteEnv) * 2.20
+        + this.biteMidF.stepUnitBP((wn * 0.60 + pn * 0.40) * this.biteEnv) * 1.15;
+      const clunkSig = this.biteClunkF.stepUnitBP(pn * this.clunkEnv) * (0.82 + 0.32 * clamp(decG / 2.5, 0, 1));
+      const bobSig = this.bobbinEnv > 1e-5
+        ? (this.bobbinF1.stepUnitBP(wn * this.bobbinEnv) * 0.55 + this.bobbinF2.stepUnitBP(wn * this.bobbinEnv) * 0.38) * 0.55
+        : 0;
+      outBite = (clickSig + clunkSig * (0.48 + 0.52 * cock) + bobSig) * loadSqrt;
       this.biteEnv *= this.biteDec;
       this.clunkEnv *= this.clunkDec;
+      this.bobbinEnv *= this.bobbinDec;
     }
 
     // Periodic filter retune (~1.5 ms, exact across 32–96 kHz)
@@ -427,113 +504,156 @@ class BrakeCorner {
       this.tuneCtr = 0;
       const d = this.det * dop;
       const spNorm = clamp(rotorSp / 65, 0, 1.2);
-      // Track real slotted-rotor deceleration sweep broadly (solid carbon grind, ZERO jet turbine!)
-      this.slotBodyF.tune(clamp((175 + slotHz * 0.72 + 60 * b) * d, 165, 860), 1.48 + 0.22 * b);
-      // Cooling-vane & disc-bell mechanical body sweeps subtly alongside it
-      this.vaneWhirF.tune(clamp((460 + vaneHz * 0.36 + 110 * b) * d, 410, 1520), 1.38);
-      // Dense sintered carbon-on-carbon pad abrasion grit (800–2050 Hz tactile mechanical grind!)
-      this.padGritF.tune(clamp((920 + 780 * spNorm + 160 * h) * d, 820, 2080), 1.22);
-      this.uprightLoF.tune(clamp((138 + 64 * spNorm) * d, 120, 245), 1.22);
-      // Open-air chase keeps crisp exposed rotor/pad metallic sheen up to ~5.8 kHz; helmeted cockpit warms to ~2.4 kHz!
-      const fricTop = (4800 * Math.pow(2250 / 4800, cock)) + 1100 * spNorm * (1 - 0.5 * cock);
-      this.fricPostLP.tune(clamp(fricTop * dop, 2000, 6600), 0.75);
+      // 4-mode slotted C/SiC caliper & floating-bell structural resonances track deceleration speed!
+      this.caliperModeA.tune(clamp((215 + slotHz * 0.62 + 55 * b) * d, 195, 760), 2.35 + 0.45 * b);
+      this.bellModeB.tune(clamp((510 + vaneHz * 0.32 + 95 * b) * d, 460, 1480), 2.15 + 0.35 * b);
+      this.padShearC.tune(clamp((980 + 740 * spNorm + 170 * h) * d, 880, 2120), 1.65);
+      this.uprightModeD.tune(clamp((126 + 58 * spNorm + 18 * clamp(decG, 0, 2.5)) * d, 112, 235), 1.45);
+      // Open-air chase preserves crisp exposed metallic-ceramic sheen; helmeted cockpit warms cleanly
+      const fricTop = (5100 * Math.pow(2200 / 5100, cock)) + 1150 * spNorm * (1 - 0.52 * cock);
+      this.fricPostLP.tune(clamp(fricTop * dop, 1950, 6800), 0.75);
 
-      const driftMul = (1 + 0.015 * ouP) * dop * (1 - 0.05 * h + 0.03 * b);
-      this.modeF[0].tune(this.baseModes[0] * driftMul, 23 + 7 * b);
-      this.modeF[1].tune(this.baseModes[1] * driftMul * (1 + 0.008 * ou1), 27 + 7 * b);
-      this.modeF[2].tune(this.baseModes[2] * driftMul * (1 - 0.008 * ou2), 31 + 6 * b);
+      const driftMul = (1 + 0.014 * ouP) * dop * (1 - 0.048 * h + 0.028 * b + 0.008 * this.side * str);
+      this.modeF[0].tune(this.baseModes[0] * driftMul, 26 + 8 * b);
+      this.modeF[1].tune(this.baseModes[1] * driftMul * (1 + 0.007 * ou1), 31 + 8 * b);
+      this.modeF[2].tune(this.baseModes[2] * driftMul * (1 - 0.007 * ou2), 35 + 7 * b);
+      this.modeF[3].tune(this.baseModes[3] * driftMul * (1 + 0.006 * ou3), 39 + 6 * b);
 
-      // Low-speed taut dry carbon-pad creak/groan (340–1850 Hz — ZERO sub-150 Hz engine purr!)
-      const crSp = clamp(rotorSp / 6, 0, 1);
-      this.groanF1.tune((335 + 115 * crSp + 24 * ouC) * d, 3.1);
-      this.groanF2.tune((730 + 230 * crSp - 32 * ouC) * d, 2.7);
-      this.groanF3.tune((1440 + 360 * crSp) * d, 2.0);
+      // Low-speed taut dry carbon-pad stick-slip modes (zero sub-150 Hz hum!)
+      const crSp = clamp(rotorSp / 6.5, 0, 1);
+      this.groanF1.tune((330 + 118 * crSp + 24 * ouC) * d, 3.3);
+      this.groanF2.tune((735 + 235 * crSp - 32 * ouC) * d, 2.9);
+      this.groanF3.tune((1460 + 365 * crSp) * d, 2.1);
     }
 
-    // Layer 2: Solid Slotted Carbon-Ceramic Rotor Friction Grind (dense sintered bite, ZERO jet turbine!)
-    const wheelEcc = 1 + 0.11 * Math.sin(TWO_PI * this.wheelPhase);
-    // J-hook slot-pass + cooling-vane mechanical texture modulation (tactile, non-whistling!)
-    const slotWave = Math.sin(TWO_PI * this.slotPhase) + 0.30 * Math.sin(TWO_PI * 2 * this.slotPhase);
-    const vaneWave = Math.sin(TWO_PI * this.vanePhase);
-    const mechMod = 0.62 + 0.25 * slotWave + 0.12 * vaneWave;
+    // -----------------------------------------------------------------------
+    // Physical LuGre / Stribeck Dynamic Bristle Friction State
+    // dz/dt = v_rel - (|v_rel| / g(v_rel)) * z   (exact exponential step!)
+    // -----------------------------------------------------------------------
+    const vSlide = Math.max(0.04, rotorSp * 0.36);
+    const vRel = vSlide + this.modalFb * 0.42;
+    const vAbs = Math.abs(vRel);
+    // Carbon-ceramic thermal Stribeck curve: higher static-to-kinetic ratio in cold glaze & hot race windows
+    const thermalMu = 0.56 + 0.44 * Math.max(1 - fade(h, 0.14, 0.38), fade(h, 0.48, 0.80));
+    const muC = (0.36 + 0.14 * h) * (1 - 0.48 * film);
+    const muS = muC + (0.28 * thermalMu) * (1 - 0.78 * film);
+    const vStribeck = 2.6;
+    const gV = Math.max(0.08, muC + (muS - muC) * Math.exp(-((vAbs / vStribeck) ** 2)));
+    const sigma0 = 420;
+    const decayRate = clamp((sigma0 * vAbs) / gV, 1, 24000);
+    const eStep = Math.exp(-decayRate * this.invSr);
+    const zEq = (vRel / Math.max(0.02, vAbs)) * (gV / sigma0);
+    this.lugrePrevZ = this.lugreZ;
+    this.lugreZ = this.lugreZ * eStep + zEq * (1 - eStep);
+    const lugreDz = (this.lugreZ - this.lugrePrevZ) * this.sr;
+    const lugreForce = clamp(sigma0 * this.lugreZ + 0.35 * lugreDz / 420, -2.2, 2.2);
 
-    const grainRate = clamp(240 + rotorSp * 30 + b * 280, 80, 1750);
+    // -----------------------------------------------------------------------
+    // Layer 2: Phase-Locked Slotted J-Hook Rotor & Monobloc Caliper Modal Grind
+    // -----------------------------------------------------------------------
+    const wheelEcc = 1 + 0.10 * Math.sin(TWO_PI * this.wheelPhase);
+    const slotWave = Math.sin(TWO_PI * this.slotPhase) + 0.34 * Math.sin(TWO_PI * 2 * this.slotPhase);
+    const vaneWave = Math.sin(TWO_PI * this.vanePhase);
+
+    // Sintered C/SiC micro-asperity contact grain synced to sliding velocity
+    const grainRate = clamp(250 + rotorSp * 34 + b * 310, 85, 1950);
     this.grainPhase += grainRate * this.invSr;
     if (this.grainPhase >= 1) {
-      this.grainPhase -= 0.50 + 1.00 * this.grainRng.rand01();
-      this.grainEnv = Math.max(this.grainEnv, 0.42 + 0.58 * this.grainRng.rand01());
+      this.grainPhase -= 0.48 + 1.04 * this.grainRng.rand01();
+      this.grainEnv = Math.max(this.grainEnv, 0.44 + 0.56 * this.grainRng.rand01());
     }
     this.grainEnv *= this.grainDec;
 
-    const hiSpEnv = fade(rotorSp, 2.8, 22.0) * (0.45 + 0.55 * clamp(rotorSp / 56, 0, 1.25));
+    const hiSpEnv = fade(rotorSp, 2.6, 21.0) * (0.44 + 0.56 * clamp(rotorSp / 56, 0, 1.25));
     const dryFactor = 1 - 0.56 * film;
-    const pressCurve = Math.pow(b, 0.80) * (0.85 + 0.25 * h) * loadSqrt * wheelEcc;
-    const fricDrive = engage * hiSpEnv * pressCurve * dryFactor * (1 + 0.10 * ouL);
+    const pressCurve = Math.pow(b, 0.78) * (0.84 + 0.26 * h) * loadSqrt * diveBoost * wheelEcc;
+    const fricDrive = engage * hiSpEnv * pressCurve * dryFactor * (1 + 0.09 * ouL);
 
-    // Excite lightly-comb-hardened ceramic disc with dense sintered carbon abrasion & slot texture
-    const rawPad = (pn * 0.60 + wn * 0.40) * (0.44 + 0.56 * this.grainEnv) * mechMod
-      + slotWave * 0.032 * (0.55 + 0.45 * pn);
-    const hardDisc = this.discCombA.step(rawPad * 0.62) + this.discCombB.step(rawPad * 0.44);
-    const rotorGrowl = this.slotBodyF.stepUnitBP(hardDisc) * 0.68
-      + this.vaneWhirF.stepUnitBP(hardDisc * (0.80 + 0.20 * vaneWave)) * 0.54
-      + this.padGritF.stepUnitBP(hardDisc * 0.92 + rawPad * 0.35) * 0.86
-      + this.uprightLoF.stepUnitBP(pn * wheelEcc * (0.76 + 0.24 * slotWave)) * (0.42 + 0.22 * cock);
-    const outFriction = this.fricPostLP.stepLP(Math.tanh(rotorGrowl * 1.12)) * fricDrive * 1.24;
+    // Physical J-hook slot-pass shear percussion + LuGre sintered carbon asperities -> solid ceramic disc combs!
+    const slotPerc = (this.slotPulseEnv - 0.34) * (0.42 + 0.58 * (pn * 0.55 + wn * 0.45));
+    const padAsperity = (pn * 0.56 + wn * 0.44) * (0.38 + 0.62 * this.grainEnv)
+      * (0.58 + 0.26 * slotWave + 0.14 * vaneWave) * (0.72 + 0.28 * Math.abs(lugreForce));
+    const discIn = padAsperity * 0.74 + slotPerc * 0.52;
+    const hardDisc = this.discCombA.step(discIn * 0.58) + this.discCombB.step(discIn * 0.46);
 
-    // Layer 3: Glossy Carbon-Ceramic Thermal Squeal (warm, crystalline, organic shimmer!)
-    const trailPressWin = fade(b, 0.10, 0.28) * (1 - 0.68 * fade(b, 0.62, 0.96));
-    const trailSpWin = fade(rotorSp, 2.6, 9.0) * (1 - 0.52 * fade(rotorSp, 28, 60));
-    const thermalBias = 0.60 + 0.40 * Math.max(1 - fade(h, 0.15, 0.40), fade(h, 0.50, 0.80));
-    const squealTarget = engage * trailPressWin * trailSpWin * thermalBias * (1 - 0.82 * film) * loadSqrt;
+    const rotorModal = this.caliperModeA.stepUnitBP(hardDisc + slotPerc * 0.35) * 0.76
+      + this.bellModeB.stepUnitBP(hardDisc * (0.78 + 0.22 * vaneWave)) * 0.62
+      + this.padShearC.stepUnitBP(hardDisc * 0.88 + padAsperity * 0.32) * 0.78
+      + this.uprightModeD.stepUnitBP(pn * wheelEcc * (0.72 + 0.28 * this.slotPulseEnv)) * (0.40 + 0.24 * cock + 0.14 * clamp(decG / 2.2, 0, 1));
+    const outFriction = this.fricPostLP.stepLP(Math.tanh(rotorModal * 1.10)) * fricDrive * 1.22;
+
+    // -----------------------------------------------------------------------
+    // Layer 3: LuGre-Coupled 4-Mode Flexural C/SiC Thermal Squeal
+    // Stays musically present under heavy stomp, blooms brightly under warm trail!
+    // -----------------------------------------------------------------------
+    const trailPressWin = fade(b, 0.09, 0.26) * (1 - 0.58 * fade(b, 0.60, 0.96));
+    const trailSpWin = fade(rotorSp, 2.4, 8.8) * (1 - 0.44 * fade(rotorSp, 30, 62));
+    const squealTarget = engage * trailPressWin * trailSpWin * thermalMu * (1 - 0.82 * film) * loadSqrt;
     const cBow = squealTarget > this.bowState ? this.cBowAtk : this.cBowRel;
     this.bowState += (squealTarget - this.bowState) * cBow;
 
     let outSqueal = 0;
     if (this.bowState > 1e-4) {
       const bEnv = this.bowState;
-      const m0Amp = clamp(0.58 + 0.42 * Math.tanh(ou0 * 1.15), 0.12, 1.0);
-      const m1Amp = clamp(0.46 + 0.54 * Math.tanh(ou1 * 1.25), 0.08, 0.95);
-      const m2Amp = clamp(0.30 + 0.48 * Math.tanh(ou2 * 1.20), 0.04, 0.78);
+      const m0Amp = clamp(0.56 + 0.44 * Math.tanh(ou0 * 1.15), 0.14, 1.0);
+      const m1Amp = clamp(0.46 + 0.54 * Math.tanh(ou1 * 1.22), 0.10, 0.95);
+      const m2Amp = clamp(0.32 + 0.48 * Math.tanh(ou2 * 1.18), 0.06, 0.80);
+      const m3Amp = clamp(0.22 + 0.42 * Math.tanh(ou3 * 1.15), 0.04, 0.64);
 
-      const driftMul = (1 + 0.015 * ouP) * dop * (1 - 0.05 * h + 0.03 * b);
+      const driftMul = (1 + 0.014 * ouP) * dop * (1 - 0.048 * h + 0.028 * b + 0.008 * this.side * str);
       this.modePh[0] += this.baseModes[0] * driftMul * TWO_PI * this.invSr;
-      this.modePh[1] += this.baseModes[1] * driftMul * (1 + 0.008 * ou1) * TWO_PI * this.invSr;
-      this.modePh[2] += this.baseModes[2] * driftMul * (1 - 0.008 * ou2) * TWO_PI * this.invSr;
-      if (this.modePh[0] > TWO_PI) this.modePh[0] -= TWO_PI;
-      if (this.modePh[1] > TWO_PI) this.modePh[1] -= TWO_PI;
-      if (this.modePh[2] > TWO_PI) this.modePh[2] -= TWO_PI;
+      this.modePh[1] += this.baseModes[1] * driftMul * (1 + 0.007 * ou1) * TWO_PI * this.invSr;
+      this.modePh[2] += this.baseModes[2] * driftMul * (1 - 0.007 * ou2) * TWO_PI * this.invSr;
+      this.modePh[3] += this.baseModes[3] * driftMul * (1 + 0.006 * ou3) * TWO_PI * this.invSr;
+      for (let k = 0; k < 4; k++) {
+        if (this.modePh[k] > TWO_PI) this.modePh[k] -= TWO_PI;
+      }
 
-      const exc0 = wn * 0.54 + Math.sin(this.modePh[0]) * 0.055 * (0.75 + 0.25 * slotWave);
-      const exc1 = wn * 0.48 + Math.sin(this.modePh[1]) * 0.042 * (0.75 + 0.25 * slotWave);
-      const exc2 = wn * 0.40 + Math.sin(this.modePh[2]) * 0.026;
+      // Self-excited Stribeck coupling: LuGre friction + slot-edge micro-modulation excites flexural modes
+      const stickDrive = (0.65 + 0.35 * Math.abs(lugreForce)) * (0.78 + 0.22 * this.slotPulseEnv);
+      const exc0 = wn * 0.42 * stickDrive + Math.sin(this.modePh[0]) * 0.082 * stickDrive + this.modalFb * 0.045 * bEnv;
+      const exc1 = wn * 0.38 * stickDrive + Math.sin(this.modePh[1]) * 0.064 * stickDrive - this.modalFb * 0.032 * bEnv;
+      const exc2 = wn * 0.32 * stickDrive + Math.sin(this.modePh[2]) * 0.042 * stickDrive;
+      const exc3 = wn * 0.26 * stickDrive + Math.sin(this.modePh[3]) * 0.028 * stickDrive;
 
       const s0 = this.modeF[0].stepUnitBP(exc0) * m0Amp * 0.78;
-      const s1 = this.modeF[1].stepUnitBP(exc1) * m1Amp * 0.54;
-      const s2 = this.modeF[2].stepUnitBP(exc2) * m2Amp * 0.30;
-      outSqueal = this.squealPostLP.stepLP(Math.tanh((s0 + s1 + s2) * 1.32)) * bEnv * 0.62;
+      const s1 = this.modeF[1].stepUnitBP(exc1) * m1Amp * 0.56;
+      const s2 = this.modeF[2].stepUnitBP(exc2) * m2Amp * 0.34;
+      const s3 = this.modeF[3].stepUnitBP(exc3) * m3Amp * 0.20;
+      const sumModes = s0 + s1 + s2 + s3;
+      this.modalFb = Math.tanh(sumModes * 1.4) * bEnv;
+      outSqueal = this.squealPostLP.stepLP(Math.tanh(sumModes * 1.35)) * bEnv * 0.64;
+    } else {
+      this.modalFb *= 0.92;
     }
 
-    // Layer 4: Continuous Taut Dry Carbon-Ceramic Low-Speed Creak/Groan (< 6.8 m/s)
-    // Pure mid-band sintered-pad stick-slip tension — ZERO 75 Hz engine purr, ZERO tap-tap rattle!
-    const creepWin = fade(rotorSp, 0.14, 0.90) * (1 - fade(rotorSp, 3.6, 7.2)) * brakeGate;
+    // -----------------------------------------------------------------------
+    // Layer 4: True Low-Speed LuGre Stick-Slip Creep Groan (< 7.2 m/s)
+    // Elastic windup -> Stribeck release cycle through 3 caliper structural modes
+    // -----------------------------------------------------------------------
+    const creepWin = fade(rotorSp, 0.14, 0.88) * (1 - fade(rotorSp, 3.6, 7.2)) * brakeGate;
     let outCreep = 0;
     if (creepWin > 1e-4) {
-      // Slow organic viscoelastic pad-creak tension cycle (~6–19 Hz envelope swell, NO sub-150 Hz tone!)
-      const creakRate = clamp((6.5 + rotorSp * 2.6 + b * 4.0) * (1 + 0.15 * ouC) * dop, 4.5, 22);
-      this.groanPhase += creakRate * this.invSr;
-      if (this.groanPhase >= 1) this.groanPhase -= Math.floor(this.groanPhase);
-      const slipBreath = 0.46 + 0.54 * Math.tanh(ouC * 1.45 + 0.62 * Math.sin(TWO_PI * this.groanPhase));
-      const padTex = (pn * 0.44 + wn * 0.56) * (0.58 + 0.42 * this.grainEnv) * slipBreath;
-      const g1 = this.groanF1.stepUnitBP(padTex) * 0.70;
-      const g2 = this.groanF2.stepUnitBP(padTex) * 0.66;
-      const g3 = this.groanF3.stepUnitBP((wn * 0.62 + pn * 0.38) * slipBreath) * 0.38;
+      // Physical Stribeck stick-slip rate grows smoothly with sliding speed & clamp force
+      const slipRate = clamp((6.8 + rotorSp * 2.8 + b * 4.2) * (1 + 0.14 * ouC) * dop, 4.5, 24);
+      this.creepStick += slipRate * this.invSr;
+      if (this.creepStick >= 1) {
+        this.creepStick -= 0.78 + 0.44 * this.grainRng.rand01();
+        this.creepSlipEnv = Math.max(this.creepSlipEnv, 0.72 + 0.28 * b);
+      }
+      this.creepSlipEnv *= this.creepSlipDec;
+      const stickRelease = 0.42 + 0.58 * Math.tanh(this.creepSlipEnv * 1.35 + ouC * 0.85);
+      const padTex = (pn * 0.42 + wn * 0.58) * (0.56 + 0.44 * this.grainEnv) * stickRelease;
+      const g1 = this.groanF1.stepUnitBP(padTex) * 0.72;
+      const g2 = this.groanF2.stepUnitBP(padTex) * 0.68;
+      const g3 = this.groanF3.stepUnitBP((wn * 0.60 + pn * 0.40) * stickRelease) * 0.40;
       const creepRaw = this.creepHP.stepHP(g1 + g2 + g3);
-      outCreep = Math.tanh(creepRaw * 1.12) * creepWin * (0.48 + 0.52 * b) * loadSqrt * 0.72;
+      outCreep = Math.tanh(creepRaw * 1.14) * creepWin * (0.48 + 0.52 * b) * loadSqrt * 0.72;
     }
 
     // Subtle dry caliper settle right at final 0 km/h stop (NO loud synth spike!)
     if (this.prevSpeed > 0.35 && speed <= 0.35 && brake > 0.15 && r > 0.25) {
-      this.settleEnv = Math.max(this.settleEnv, clamp(brake * 0.50, 0.14, 0.46));
+      this.settleEnv = Math.max(this.settleEnv, clamp(brake * 0.48, 0.14, 0.44));
     }
     this.prevSpeed = speed;
     let outSettle = 0;
@@ -543,42 +663,59 @@ class BrakeCorner {
       this.settleEnv *= this.settleDec;
     }
 
-    // Layer 5: Wet Rotor Flash-Steam Boil-Off Sizzle (crisp evaporative droplets, NOT flat waterfall!)
+    // -----------------------------------------------------------------------
+    // Layer 5: Wet Rotor Flash-Steam Boil-Off & Off-Track Gravel/Dirt Pad Grit
+    // -----------------------------------------------------------------------
     let outWet = 0;
     if (film > 0.015 && engage > 0.01) {
       const steamInt = engage * film * (0.48 + 0.88 * h) * fade(rotorSp, 2.5, 22) * (0.45 + 0.55 * b);
-      const dropRate = clamp(140 + rotorSp * 18 + h * 280, 65, 980);
+      const dropRate = clamp(145 + rotorSp * 18 + h * 280, 65, 980);
       this.steamPhase += dropRate * this.invSr;
       if (this.steamPhase >= 1) {
         this.steamPhase -= 0.44 + 1.12 * this.sizzleRng.rand01();
         this.steamDropEnv = Math.max(this.steamDropEnv, 0.48 + 0.52 * this.sizzleRng.rand01());
       }
       this.steamDropEnv *= this.steamDropDec;
-      const sizzle = this.steamSizzleF.stepUnitBP(wn * this.steamDropEnv) * 0.92
-        + this.steamHissF.stepUnitBP(wn * (0.35 + 0.65 * Math.max(0, mechMod))) * 0.36;
-      const wipe = this.wetWipeF.stepUnitBP((pn * 0.55 + wn * 0.45) * Math.max(0.2, mechMod)) * 0.36;
-      outWet = (sizzle + wipe) * steamInt * 1.10;
+      const sizzle = this.steamSizzleF.stepUnitBP(wn * this.steamDropEnv) * 0.94
+        + this.steamHissF.stepUnitBP(wn * (0.34 + 0.66 * this.slotPulseEnv)) * 0.38;
+      const wipe = this.wetWipeF.stepUnitBP((pn * 0.54 + wn * 0.46) * (0.35 + 0.65 * this.slotPulseEnv)) * 0.36;
+      outWet = (sizzle + wipe) * steamInt * 1.12;
     }
 
-    // Layer 6: Punchy Hydraulic ABS Solenoid Pulse & Upright Modulation
+    let outGrit = 0;
+    const dirtAmt = clamp((0.65 - surf) / 0.45, 0, 1);
+    if (dirtAmt > 0.05 && movingGate > 0.05 && brakeGate > 0.05) {
+      const gritRate = clamp(18 + rotorSp * 2.4, 10, 120);
+      this.gritPhase += gritRate * this.invSr;
+      if (this.gritPhase >= 1) {
+        this.gritPhase -= 0.4 + 1.2 * this.gritRng.rand01();
+        this.gritEnv = Math.max(this.gritEnv, 0.45 + 0.55 * this.gritRng.rand01());
+      }
+      this.gritEnv *= this.gritDec;
+      outGrit = this.gritF.stepUnitBP(wn * this.gritEnv) * dirtAmt * brakeGate * movingGate * 0.42;
+    }
+
+    // -----------------------------------------------------------------------
+    // Layer 6: Hydraulic ABS Solenoid Pulse & Torsional Pre-Lock Wheel-Hop
+    // -----------------------------------------------------------------------
     let outAbs = 0;
     let absDuck = 1;
     if (pre > 0.06 && engage > 0.02) {
       const absGate = fade(pre, 0.06, 0.42) * fade(rotorSp, 3.5, 16) * b;
-      const absRate = 12.0 + 5.2 * pre;
+      const absRate = 12.2 + 5.6 * pre;
       this.absPhase += absRate * this.invSr;
       if (this.absPhase >= 1) {
         this.absPhase -= 1;
-        this.absPulseEnv = Math.max(this.absPulseEnv, 0.80 + 0.20 * pre);
+        this.absPulseEnv = Math.max(this.absPulseEnv, 0.82 + 0.18 * pre);
       }
       this.absPulseEnv *= this.absPulseDec;
       absDuck = 1 - 0.38 * absGate * this.absPulseEnv;
-      const thrum = this.absBodyF.stepUnitBP(pn * this.absPulseEnv) * 0.72
-        + this.absValveF.stepUnitBP(wn * this.absPulseEnv) * 0.48;
-      outAbs = thrum * absGate * (0.70 + 0.30 * cock) * 0.95;
+      const thrum = this.absBodyF.stepUnitBP(pn * this.absPulseEnv) * 0.74
+        + this.absValveF.stepUnitBP(wn * this.absPulseEnv) * 0.50;
+      outAbs = thrum * absGate * (0.70 + 0.30 * cock) * 0.98;
     }
 
-    const sum = outBite + outFriction * absDuck + outSqueal + outCreep + outSettle + outWet + outAbs;
+    const sum = outBite + outFriction * absDuck + outSqueal + outCreep + outSettle + outWet + outGrit + outAbs;
 
     const dcOut = sum - this.dcPrevX + this.dcR * this.dcPrevY;
     this.dcPrevX = sum;
@@ -627,6 +764,8 @@ export class BrakeSynth {
     const preLA = p?.preLockL, preRA = p?.preLockR;
     const wetA = p?.wetness, surfA = p?.surface;
     const cockA = p?.cockpit, dopA = p?.doppler;
+    const bumpLA = p?.bumpL, bumpRA = p?.bumpR;
+    const decelA = p?.decel, steerA = p?.steer;
 
     for (let i = 0; i < n; i++) {
       const b = clamp(finite(brakeA ? (brakeA.length === 1 ? brakeA[0] : brakeA[i]) : 0, 0), 0, 1);
@@ -643,6 +782,10 @@ export class BrakeSynth {
       const surf = clamp(finite(surfA ? (surfA.length === 1 ? surfA[0] : surfA[i]) : 1, 1), 0, 1);
       const cock = clamp(finite(cockA ? (cockA.length === 1 ? cockA[0] : cockA[i]) : 0, 0), 0, 1);
       const dop = clamp(finite(dopA ? (dopA.length === 1 ? dopA[0] : dopA[i]) : 1, 1), 0.5, 1.8);
+      const bmpL = clamp(finite(bumpLA ? (bumpLA.length === 1 ? bumpLA[0] : bumpLA[i]) : 0, 0), -5, 5);
+      const bmpR = clamp(finite(bumpRA ? (bumpRA.length === 1 ? bumpRA[0] : bumpRA[i]) : 0, 0), -5, 5);
+      const dec = clamp(finite(decelA ? (decelA.length === 1 ? decelA[0] : decelA[i]) : 0, 0), 0, 4);
+      const str = clamp(finite(steerA ? (steerA.length === 1 ? steerA[0] : steerA[i]) : 0, 0), -1, 1);
 
       if ((this.tuneCounter++ & this.tuneMask) === 0 &&
           (Math.abs(cock - this._cockpitPrev) > 0.01 || Math.abs(wet - this._wetPrev) > 0.01)) {
@@ -653,8 +796,8 @@ export class BrakeSynth {
         this.outR.tune(cut, 0.707);
       }
 
-      const rawL = this.left.step(b, sp, rL, lL, hL, pL, wet, surf, cock, dop);
-      const rawR = this.right.step(b, sp, rR, lR, hR, pR, wet, surf, cock, dop);
+      const rawL = this.left.step(b, sp, rL, lL, hL, pL, wet, surf, cock, dop, bmpL, dec, str);
+      const rawR = this.right.step(b, sp, rR, lR, hR, pR, wet, surf, cock, dop, bmpR, dec, str);
 
       const rearWarm = this.rearLP.stepLP((rawL + rawR) * 0.5) * 0.07;
       const mixL = rawL * 0.93 + rawR * 0.07 + rearWarm;
@@ -701,6 +844,10 @@ if (typeof registerProcessor === "function") {
         { name: "surface", defaultValue: 1, minValue: 0, maxValue: 1 },
         { name: "cockpit", defaultValue: 0, minValue: 0, maxValue: 1 },
         { name: "doppler", defaultValue: 1, minValue: 0.5, maxValue: 1.8 },
+        { name: "bumpL", defaultValue: 0, minValue: -5, maxValue: 5 },
+        { name: "bumpR", defaultValue: 0, minValue: -5, maxValue: 5 },
+        { name: "decel", defaultValue: 0, minValue: 0, maxValue: 4 },
+        { name: "steer", defaultValue: 0, minValue: -1, maxValue: 1 },
       ];
     }
 
