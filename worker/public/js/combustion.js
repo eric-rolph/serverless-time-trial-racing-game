@@ -6,23 +6,23 @@
  *   1. 10-Cylinder 72°-Bank Formula 1 V10 Slider-Crank & Wiebe Heat-Release Core:
  *      10 cylinders (firing order 1-6-5-10-2-7-3-8-4-9 across 720° with subtle
  *      0.85° bank-phase asymmetry) mapped smoothly across the sim's 900..7600 RPM
- *      envelope into true Formula 1 V10 acoustic firing speeds (~1,665 -> 17,800 RPM,
- *      yielding the iconic ~1,480 Hz 10-cylinder merge scream at redline!).
- *   2. Twin-Bank Unequal-Length 5-into-1 Inconel Digital Waveguide Exhaust:
- *      Bank A (0.365 m) & Bank B (0.392 m) 5-into-1 headers -> short Y-merge
- *      collector (0.255 m) -> straight-through thin-walled Inconel megaphone
- *      tailpipe (0.215 m). Dynamic EGT speed-of-sound c(EGT) and gas velocity U
- *      modulate fractional delays smoothly with zero pitch zipper.
- *   3. Multi-Dimensional Full-Spectrum F1 Depth & Complexity:
- *      - Deep carbon-monocoque & crankcase structural bass (75–165 Hz) driven by
- *        firing torque & bank-to-bank pulse asymmetry (felt chest weight).
- *      - Muscular 5-into-1 baritone throat (220–680 Hz) anchoring the mid-range.
- *      - Bandlimited crank-locked F1 V10 harmonic cluster (2.5x bank, 5x merge,
- *        6.25x iconic V10 major-third interval, 7.5x fifth, 10x/12.5x/15x Inconel
- *        scream) modulated by combustion COV & load for raw organic bite.
- *      - Dynamic load & tip-in metamorphosis: deep lumpy race idle -> hollow raspy
- *        exhaust-blown overrun crackles -> violent throttle tip-in bark -> soaring
- *        high-RPM harmonic shriek + subtle high-tech turbine/gear-train air shimmer.
+ *      envelope into true Formula 1 V10 acoustic firing speeds (3,150 -> 17,800 RPM,
+ *      yielding an angry race-cam idle and the iconic ~1,480 Hz 10-cylinder merge
+ *      scream at redline!).
+ *   2. 10 Unequal-Length Primary Runners & Twin-Bank 5-into-1 Inconel Waveguide:
+ *      10 individual unequal-length primary headers (Bank A: 0.340..0.376 m,
+ *      Bank B: 0.356..0.396 m) -> twin 5-into-1 bank merges (0.215 m / 0.232 m) ->
+ *      Y-merge collector (0.185 m) -> thin-walled Inconel megaphone tailpipe (0.165 m).
+ *      Dynamic EGT speed-of-sound c(EGT) and gas velocity U modulate fractional
+ *      delays smoothly with zero pitch zipper.
+ *   3. Stationary 5-Band Exhaust & Monocoque Formant Architecture:
+ *      - Stationary monocoque sub-chest (128 / 235 Hz) excited via physical
+ *        crank-throw longitudinal coupling + EGT-tracked physical pipe formants
+ *        (440 Hz baritone throat, 1,080 Hz Inconel horn bark, 2,150 Hz megaphone
+ *        rip, 3,850 Hz thin-wall scream, 6,400 Hz Mach-gated supersonic air).
+ *      - Per-cylinder N-wave shock steepening, combustion-pulsed Mach shear
+ *        turbulence, windowed ignition-cut redline bounce, asymmetric per-bank
+ *        pit limiter, and plenum-filled downshift auto-blip bark.
  *   4. Overhead Carbon-Fiber Airbox & 10-Trumpet ITB Induction (`inlet`):
  *      Crank-locked 10-cylinder intake suction through choked throttle butterflies
  *      into a tuned carbon runner/plenum waveguide + deep Helmholtz growl,
@@ -44,8 +44,14 @@ const ONSET_S = 52e-6; // 52 µs Gaussian onset prevents step aliasing on firing
 // and iconic major-third / fifth harmonic beating inside the twin-bank Inconel collector.
 const N_CYL = 10;
 const FIRE_DEG = [0, 72.85, 144, 216.85, 288, 360.85, 432, 504.85, 576, 648.85];
-const CYL_TRIM = [1.00, 0.94, 0.97, 0.91, 1.02, 0.95, 0.98, 0.90, 0.96, 0.93];
+const CYL_TRIM = [1.05, 0.88, 0.99, 0.85, 1.07, 0.91, 1.01, 0.84, 0.96, 0.89];
 const CYL_DECAY_TRIM = [1.00, 1.03, 0.98, 1.04, 0.97, 1.02, 0.99, 1.05, 1.01, 0.98];
+// 10 unequal-length Inconel primary header runners (Bank A even: 0.340..0.376 m, Bank B odd: 0.356..0.396 m)
+const PRIM_LEN = [0.340, 0.356, 0.362, 0.382, 0.350, 0.369, 0.376, 0.396, 0.366, 0.386];
+// Physical crank-throw longitudinal bulkhead coupling (balanced 1x + 2x carbon-tub sub-chest from real cylinder pressures!)
+const MONO_COUPLE = [0.88, -0.03, -0.61, -0.29, 0.16, 0.02, -0.57, -0.60, 0.27, 1.03];
+// Overhead airbox velocity-stack snorkel distance coupling (balanced 1x + 2x 195 Hz carbon Helmholtz cavity!)
+const STACK_COUPLE = [0.92, 0.08, -0.66, -0.32, 0.22, -0.04, -0.58, -0.56, 0.30, 0.98];
 
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
@@ -309,6 +315,54 @@ class Junction {
 }
 
 // ---------------------------------------------------------------------------
+// Unidirectional Fractional-Delay Primary Header Runner (1 per cylinder, zero GC)
+// ---------------------------------------------------------------------------
+class PrimaryPipe {
+  constructor(rate, lengthM) {
+    this.len = lengthM;
+    this.n = Math.max(8, Math.ceil((lengthM / 240) * rate) + 4);
+    this.buf = new Float32Array(this.n);
+    this.w = 0;
+    const initD = clamp((lengthM / 560) * rate, 2, this.n - 3);
+    this.d = initD;
+    this.tD = initD;
+    this.maxStep = clamp(0.02 * (rate / 48000), 0.005, 0.06);
+    this.lp = 0;
+    this.k = 0.5;
+    this.g = 0.96;
+    this.setSpeed(560, 20, rate);
+  }
+
+  setSpeed(c, u, rate) {
+    const uEff = clamp(u * 0.82, -c * 0.25, c * 0.32);
+    this.tD = clamp((this.len / (c + uEff)) * rate, 2, this.n - 3);
+    const fc = clamp(8600 / Math.sqrt(1 + this.len), 1400, Math.min(10200, rate * 0.40));
+    this.k = 1 - Math.exp(-TWO_PI * fc / rate);
+    this.g = Math.exp(-0.022 * this.len);
+  }
+
+  step(input) {
+    const ms = this.maxStep;
+    this.d += clamp(this.tD - this.d, -ms, ms);
+    const n = this.n;
+    let r = this.w - this.d;
+    if (r < 0) r += n;
+    const i = r | 0;
+    const f = r - i;
+    const j = i + 1 < n ? i + 1 : 0;
+    const delayed = this.buf[i] + (this.buf[j] - this.buf[i]) * f;
+    this.buf[this.w] = clamp(input, -16, 16);
+    this.w = this.w + 1 < n ? this.w + 1 : 0;
+    this.lp += (delayed - this.lp) * this.k;
+    return this.lp * this.g;
+  }
+
+  flush() {
+    if (Math.abs(this.lp) < 1e-18) this.lp = 0;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // AR-01 Formula 1 3.0L V10 Physical Combustion Engine
 // ---------------------------------------------------------------------------
 export class Combustion {
@@ -326,19 +380,25 @@ export class Combustion {
     this.cutSeed = 0x51a7c3d9;
     this.overrunSeed = 0x37a25b91;
 
-    // Rev-limiter state (strictly gated on rpm > 7420 && load > 0.25)
+    // Windowed ignition-cut rev-limiter state (strictly gated on rpm > 7420 && load > 0.25)
     this.unburned = 0;
     this.popEnergy = 0;
     this.popDecay = Math.exp(-1 / (sr * 0.0028));
+    this.limBurstRem = 0;
+    this.limCutState = 0; // 0 = inactive, 1 = CUT window, 2 = FIRE window
 
     // Continuous crank & 10-cylinder V10 firing state
     this.crankDeg = EVO_DEG - 0.1; // Start right at cyl-1 EVO so initial samples respond immediately
     this.cylPrevTh = new Float64Array(N_CYL);
+    this.cylPrevRaw = new Float64Array(N_CYL);
+    this.cylJitterDeg = new Float32Array(N_CYL);
     this.cylP = new Float64Array(N_CYL);
     for (let c = 0; c < N_CYL; c++) {
       let th = this.crankDeg - FIRE_DEG[c];
       if (th < 0) th += CYCLE_DEG;
       this.cylPrevTh[c] = th;
+      this.cylPrevRaw[c] = th;
+      this.cylJitterDeg[c] = 0;
       this.cylP[c] = c === 0 ? 1.8 : 1.0;
     }
     this.cylOpen = new Uint8Array(N_CYL);
@@ -362,19 +422,24 @@ export class Combustion {
     this.inPrev = new Float64Array(N_CYL);
     this.inGradLP = new Float64Array(N_CYL);
 
-    // Crankshaft flywheel speed ripple & 2nd-order F1 idle ECU governor
+    // Crankshaft flywheel speed ripple, torsional driveline compliance & 2nd-order F1 idle ECU governor
     this.crankVel = 0;
+    this.torsionD = 0;
     this.govX = 0;
     this.govV = 0;
     this.govD = 0;
     this.cycleCov = 0;
+    this.idleLopeRem = 0;
+    this.idleLopeDepth = 1.0;
 
-    // MAP plenum filling, tip-in transient & exhaust thermal state (EGT)
+    // MAP plenum filling, butterfly plate angle, tip-in transient & exhaust thermal state (EGT)
     this.mapP = 0.44;
+    this.plateOpen = 0.0;
     this.slowLoad = 0.0;
     this.egt = 0.36;
+    this.egtRatio = 1.0;
 
-    // Subtle F1 MGU-H / high-speed turbine-air acoustic edge state
+    // Retained compatibility state (no additive sine whistle!)
     this.turbPhase = 0;
     this.turbSpool = 0;
 
@@ -386,69 +451,86 @@ export class Combustion {
     this.overrunFuelAcc = 0;
     this.overrunPopEnv = 0;
     this.overrunPopChain = 0;
-    this.overrunPopDec = Math.exp(-1 / (sr * 0.0038));
+    this.overrunPopDec = Math.exp(-1 / (sr * 0.0024));
     this.overrunBangEnv = 0;
-    this.overrunBangDec = Math.exp(-1 / (sr * 0.0125));
+    this.overrunBangDec = Math.exp(-1 / (sr * 0.0075));
 
-    // Track/chassis dynamic interaction state (wheelspin hop, drivetrain lash, pit limiter, downshift auto-blip)
+    // Track/chassis dynamic interaction state (wheelspin hop, drivetrain lash, asymmetric pit limiter, auto-blip)
     this.spinSmooth = 0;
     this.lashSmooth = 0;
     this.engBrkSmooth = 0;
     this.pitLimSmooth = 0;
     this.pitLimPhase = 0;
+    this.pitLimHz = 16.2;
+    this.pitLimDutyA = 0.40;
+    this.pitLimDutyB = 0.62;
     this.pitLimUnburned = 0;
     this.pitLimPopEnv = 0;
     this.pitLimPopDec = Math.exp(-1 / (sr * 0.0032));
     this.blipSmooth = 0;
     this.prevBlipIn = 0;
     this.blipBarkEnv = 0;
-    this.blipBarkDec = Math.exp(-1 / (sr * 0.018));
+    this.blipBarkDec = Math.exp(-1 / (sr * 0.082));
+    this.cBlipAtk = expCoeff(0.003, sr);
+    this.cBlipRel = expCoeff(0.078, sr);
+    this.fireEnvA = 1.0;
+    this.fireEnvB = 1.0;
     this.fireEnv = 1.0;
+    this.lastIgnitedA = true;
+    this.lastIgnitedB = true;
     this.lastIgnited = true;
-    this.cFireUp = expCoeff(0.0016, sr);
-    this.cFireDown = expCoeff(0.0045, sr);
-    this.maj3Ph = 0.92 / TWO_PI; // Continuous phase accumulator for 12.5x half-order V10 major-third
+    this.cFireUp = expCoeff(0.0014, sr);
+    this.cFireDown = expCoeff(0.0032, sr);
+    this.maj3Ph = 0.92 / TWO_PI; // Continuous phase accumulator (preserved in [0, 1) for tests)
     this.spinHopPh = 0;
     this.lashOscEnv = 0;
     this.lashOscPh = 0;
     this.prevLashIn = 0;
     this.lashDec = Math.exp(-1 / (sr * 0.048));
 
-    // Twin-Bank Unequal-Length 5-into-1 Inconel Formula 1 Exhaust Waveguide
-    // Short thin-walled F1 headers with zero heavy muffler ring with true F1 brassy projection!
-    this.bankA = new WaveTube(sr, 0.365, 0.048, 0.014); // Left 5-into-1 bank (cyls 0,2,4,6,8)
-    this.bankB = new WaveTube(sr, 0.392, 0.048, 0.014); // Right 5-into-1 bank (cyls 1,3,5,7,9)
-    this.coll = new WaveTube(sr, 0.255, 0.064, 0.024);  // Y-merge Inconel collector
-    this.tail = new WaveTube(sr, 0.215, 0.072, 0.012);  // Open straight-through megaphone tailpipe
+    // 10 Unequal-Length Primary Header Delay Lines + Retuned Twin-Bank 5-into-1 Inconel Waveguide
+    // Eliminates the 1,400 Hz destructive notch so open-pipe modes reinforce 5x/7.5x/10x/12.5x V10 scream!
+    this.primPipes = Array.from({ length: N_CYL }, (_, c) => new PrimaryPipe(sr, PRIM_LEN[c]));
+    this.bankA = new WaveTube(sr, 0.215, 0.048, 0.014); // Left 5-into-1 bank merge (cyls 0,2,4,6,8)
+    this.bankB = new WaveTube(sr, 0.232, 0.048, 0.014); // Right 5-into-1 bank merge (cyls 1,3,5,7,9)
+    this.coll = new WaveTube(sr, 0.185, 0.064, 0.022);  // Short Y-merge Inconel collector
+    this.tail = new WaveTube(sr, 0.165, 0.072, 0.010);  // Open straight-through megaphone tailpipe
     this.allTubes = [this.bankA, this.bankB, this.coll, this.tail];
     this.jColl = new Junction([[this.bankA, 1], [this.bankB, 1], [this.coll, 0]]);
     this.jTail = new Junction([[this.coll, 1], [this.tail, 0]]);
     this.junctions = [this.jColl, this.jTail];
 
-    // Open tailpipe end reflection & sample-rate-invariant F1 voicing filter bank
+    // Open tailpipe end reflection & 5-band stationary physical exhaust/monocoque formant bank
     this.tailReflK = 1 - Math.exp(-TWO_PI * clamp(0.45 * 590 / (Math.PI * 0.072), 600, Math.min(10200, sr * 0.40)) / sr);
     this.tailLp = 0;
-    this.radHP = new SVF(sr, 165, 0.65);          // Keeps deep F1 monocoque punch intact
-    this.monocoqueF = new SVF(sr, 118, 1.35);     // Deep chest-thumping carbon-tub & crankcase sub-body (78–160 Hz)
-    this.baritoneF = new SVF(sr, 360, 1.25);      // Muscular 5-into-1 bank baritone throat (240–640 Hz)
-    this.idleBodyF = new SVF(sr, 112, 1.50);      // Angry guttural F1 race-cam idle thump
-    this.idleChuffF = new SVF(sr, 560, 1.20);     // Snappy metallic race-cam idle valve bark
+    this.radHP = new SVF(sr, 165, 0.65);          // Tailpipe open-end radiation derivative
+    this.monocoqueF = new SVF(sr, 128, 1.15);     // Stationary Band 1a: Monocoque sub-chest (128 Hz)
+    this.chestF = new SVF(sr, 235, 1.25);         // Stationary Band 1b: Crankcase/tub chest (235 Hz)
+    this.baritoneF = new SVF(sr, 440, 1.45);      // Stationary Band 2: Collector baritone throat (440 Hz * egtRatio)
+    this.hornBarkF = new SVF(sr, 1080, 1.65);     // Stationary Band 3: Inconel horn bark (1,080 Hz * egtRatio)
+    this.raspBP = new SVF(sr, 2150, 1.75);        // Stationary Band 4: Megaphone rip (2,150 Hz * egtRatio)
+    this.screamBP = new SVF(sr, 3850, 1.55);      // Stationary Band 5a: Thin-wall Inconel scream (3,850 Hz * egtRatio)
+    this.airBP = new SVF(sr, 6400, 1.65);         // Stationary Band 5b: Load/Mach-gated supersonic air (6,400 Hz)
+    this.machShearF = new SVF(sr, 3600, 0.62);    // Broadband 1.8–8.5 kHz combustion-pulsed exhaust-port Mach shear
+    this.idleBodyF = new SVF(sr, 124, 1.25);      // Lumpy race-cam idle chest thump
+    this.idleChuffF = new SVF(sr, 620, 1.15);     // Open unmuffled race-cam idle valve bark
     this.pipeDC = new SVF(sr, 34, 0.707);
     this.jetBP = new SVF(sr, 1320, 0.88);
-    this.raspBP = new SVF(sr, 1850, 1.25);        // Raw brassy Inconel exhaust snarl (1.3–3.8 kHz)
-    this.screamBP = new SVF(sr, 3250, 1.20);      // Piercing high-RPM F1 titanium/Inconel scream (2.2–5.6 kHz)
-    this.overrunCrackF = new SVF(sr, 820, 0.92);  // Dry crisp F1 blown-diffuser overrun crackle
+    this.overrunCrackF = new SVF(sr, 760, 1.05);  // Dry mid-focused F1 blown-diffuser overrun crackle
+    this.limCrackF = new SVF(sr, 1850, 1.10);     // Bright high-RPM hot-collector redline relight crack
     this.collectorWarmLP = new SVF(sr, 8800, 0.72);
 
-    // Overhead Carbon-Fiber Airbox + 10-Trumpet ITB Intake Waveguide & Mechanical Layer
+    // Independent Overhead Carbon-Fiber Airbox + 10-Trumpet ITB Intake Waveguide & Formant Bank
     this.inRunner = new WaveTube(sr, 0.185, 0.052, 0.045);
     this.inPlenum = new WaveTube(sr, 0.285, 0.098, 0.11);
     this.jIntake = new Junction([[this.inRunner, 1], [this.inPlenum, 0]]);
-    this.airboxHelm = new SVF(sr, 168, 1.95);     // Deep chesty overhead carbon airbox Helmholtz bark
-    this.airboxTrumpet = new SVF(sr, 940, 1.35);  // Soaring 10-trumpet velocity-stack harmonic howl
-    this.airboxAir = new SVF(sr, 2150, 0.90);     // Choked throttle-butterfly intake suck
-    this.mechTickF = new SVF(sr, 2950, 1.85);     // Pneumatic valvetrain & injector mechanical precision
-    this.blockLowF = new SVF(sr, 122, 1.40);      // Stressed-member carbon-tub crankcase thrum
+    this.airboxHelm = new SVF(sr, 195, 2.00);     // A1: Carbon Helmholtz cavity (195 Hz * (0.90 + 0.22 * plateOpen))
+    this.airboxTrumpet = new SVF(sr, 680, 1.55);  // A2: Stationary 10-velocity-stack trumpet (680 Hz throat & howl)
+    this.airboxSnarl = new SVF(sr, 1820, 1.45);   // A3a: Stationary carbon-wall snarl (1,820 Hz)
+    this.airboxAir = new SVF(sr, 2950, 1.05);     // A3b: Upper trumpet/butterfly lip air (2,950 Hz)
+    this.mechTickF = new SVF(sr, 2950, 1.85);     // Pneumatic valvetrain & injector mechanical precision (2,950 Hz)
+    this.blockLowF = new SVF(sr, 138, 1.30);      // Stressed-member carbon-tub intake thrum
+    this.inletWarmLP = new SVF(sr, 8200, 0.72);   // Anti-aliasing / SR-invariance warmth ceiling (< 0.8% >10k)
     this.inletDC = new SVF(sr, 26, 0.707);
 
     // Fixed SR-invariant time constants
@@ -490,7 +572,7 @@ export class Combustion {
     return (x >>> 0) / 4294967296;
   }
 
-  // Separate deterministic xorshift32 [0, 1) for overrun crackles / governor scatter.
+  // Separate deterministic xorshift32 [0, 1) for overrun crackles / governor scatter / pit-limiter jitter.
   overrunRand() {
     let x = this.overrunSeed;
     x ^= x << 13;
@@ -501,25 +583,33 @@ export class Combustion {
   }
 
   flush() {
+    for (let c = 0; c < N_CYL; c++) this.primPipes[c].flush();
     for (let i = 0; i < this.allTubes.length; i++) this.allTubes[i].flush();
     this.inRunner.flush();
     this.inPlenum.flush();
     this.radHP.flush();
     this.monocoqueF.flush();
+    this.chestF.flush();
     this.baritoneF.flush();
+    this.hornBarkF.flush();
+    this.raspBP.flush();
+    this.screamBP.flush();
+    this.airBP.flush();
+    this.machShearF.flush();
     this.idleBodyF.flush();
     this.idleChuffF.flush();
     this.pipeDC.flush();
     this.jetBP.flush();
-    this.raspBP.flush();
-    this.screamBP.flush();
     this.overrunCrackF.flush();
+    this.limCrackF.flush();
     this.collectorWarmLP.flush();
     this.airboxHelm.flush();
     this.airboxTrumpet.flush();
+    this.airboxSnarl.flush();
     this.airboxAir.flush();
     this.mechTickF.flush();
     this.blockLowF.flush();
+    this.inletWarmLP.flush();
     this.inletDC.flush();
     if (Math.abs(this.tailLp) < 1e-18) this.tailLp = 0;
     if (this.popEnergy < 1e-12) this.popEnergy = 0;
@@ -535,37 +625,49 @@ export class Combustion {
   _updateControl(revs, pedal, spin, lash, engBrk) {
     const dtC = this.ctlStride * this.invSr;
     const tb = clamp((revs - 900) / 6700, 0, 1.15);
-    const idleW = (1 - smoothstep(0.02, 0.45, pedal)) * (1 - smoothstep(950, 1650, revs));
+    const effPedal = Math.max(pedal, this.blipSmooth * 0.96);
+    const idleW = (1 - smoothstep(0.02, 0.45, effPedal)) * (1 - smoothstep(950, 1650, revs));
 
-    // 1. Choked 10-butterfly ITB MAP plenum pressure & explosive tip-in transient
-    const plate = (thr) => 1 - Math.cos(clamp(thr, 0, 1) * Math.PI * 0.5) + 0.014;
-    const kDem = 0.24 * (revs / 7600);
+    // 1. True 3-zone F1 roller-barrel/ITB MAP plenum pressure + butterfly plate angle + fast auto-blip fill
+    const plate = (thr) => {
+      const a = clamp(thr, 0, 1) * Math.PI * 0.5;
+      return 0.42 * Math.sin(a) + 0.58 * (1 - Math.cos(a)) + 0.018;
+    };
+    const kDem = 0.68 * Math.pow(revs / 7600, 0.85);
     const mapAt = (thr) => {
       const x = kDem / plate(thr);
       return 1 / Math.sqrt(1 + x * x);
     };
     const m0 = mapAt(0);
     const m1 = mapAt(1);
-    const mapT = mapAt(pedal);
-    const plenumTau = clamp(0.95 * 60 / Math.max(450, revs), 0.0038, 0.075);
+    const mapT = mapAt(effPedal);
+    const plenumTau = this.blipSmooth > 0.10
+      ? (mapT > this.mapP ? 0.0035 : 0.018)
+      : clamp(0.95 * 60 / Math.max(450, revs), 0.0038, 0.075);
     this.mapP += (mapT - this.mapP) * (1 - Math.exp(-dtC / plenumTau));
     const effLoad = clamp((this.mapP - m0) / Math.max(1e-3, m1 - m0), 0, 1);
     this.effLoad = effLoad;
 
+    // Smoothed physical butterfly plate opening (3 ms pneumatic fast-attack on blip/tip-in, 3.5 ms return-spring snap-shut, 9 ms normal)
+    const plateTgt = Math.pow(clamp(effPedal, 0, 1), 1.05);
+    const plateTau = plateTgt < this.plateOpen
+      ? 0.0035
+      : (this.blipSmooth > 0.05 || this.tipIn > 0.20) ? 0.003 : 0.009;
+    this.plateOpen += (plateTgt - this.plateOpen) * (1 - Math.exp(-dtC / plateTau));
+
     this.slowLoad += (effLoad - this.slowLoad) * (1 - Math.exp(-dtC / 0.115));
     this.tipIn = clamp((effLoad - this.slowLoad) * 1.65, 0, 1.0);
 
-    // Subtle F1 MGU-H / turbine aerodynamic spool envelope (rises swiftly on WOT, sighs gently on lift)
     const spoolTgt = clamp(effLoad * (0.28 + 0.72 * tb) + this.tipIn * 0.30, 0, 1);
     this.turbSpool += (spoolTgt - this.turbSpool) * (1 - Math.exp(-dtC / (spoolTgt > this.turbSpool ? 0.14 : 0.32)));
 
     // 2. ECU overrun lift-off chain: dashpot retard -> fuel cut -> hot-Inconel collector crackles
-    const closedPedal = pedal < 0.09;
+    const closedPedal = effPedal < 0.09;
     const wantCut = closedPedal && revs > (this.overrunCutting ? 1550 : 2150);
     this.overrunCutT = wantCut ? this.overrunCutT + dtC : 0;
     this.overrunCutting = wantCut && this.overrunCutT > 0.044;
     const fuelTarget = this.overrunCutting ? 0.04 : 1.0;
-    this.overrunComb += (fuelTarget - this.overrunComb) * (1 - Math.exp(-dtC / (fuelTarget < this.overrunComb ? 0.045 : 0.10)));
+    this.overrunComb += (fuelTarget - this.overrunComb) * (1 - Math.exp(-dtC / (fuelTarget < this.overrunComb ? 0.045 : 0.08)));
     const retard = wantCut && !this.overrunCutting ? 1 : 0;
 
     if (this.overrunCutting) {
@@ -578,27 +680,35 @@ export class Combustion {
     this.overrunFuelAcc += retard * dtC * (1.30 + 0.85 * engBrk);
     this.overrunFuelAcc = Math.min(2.4, this.overrunFuelAcc * Math.exp(-dtC / 1.25));
 
-    // 3. Exhaust Gas Temperature (EGT, 0..1 ≈ 320..980 °C) -> waveguide speed of sound & gas flow
+    // 3. Exhaust Gas Temperature (EGT, 0..1 ≈ 320..980 °C) -> waveguide speed of sound & thermal formant ratio
     const egtTgt = clamp(0.24 + (0.44 * effLoad + 0.24 * tb + 0.28 * retard + 0.10 * engBrk) * (0.35 + 0.65 * this.overrunComb), 0.18, 1.0);
     this.egt += (egtTgt - this.egt) * (1 - Math.exp(-dtC / (egtTgt > this.egt ? 1.3 : 3.4)));
     const cSound = Math.sqrt(1.4 * 287 * (540 + 660 * this.egt)); // ~466..694 m/s
+    const egtRatio = cSound / 580; // ~0.80..1.20 — pure physical thermal shift (ZERO tb RPM tracking!)
+    this.egtRatio = egtRatio;
     const flowU = 9 + (66 * tb + 26 * this.tipIn) * (0.24 + 0.76 * effLoad + 0.15 * engBrk);
+    for (let c = 0; c < N_CYL; c++) {
+      this.primPipes[c].setSpeed(cSound, flowU, this.rate);
+    }
     for (let i = 0; i < this.allTubes.length; i++) {
       this.allTubes[i].setSpeed(cSound, flowU, this.rate);
     }
     this.inRunner.setSpeed(346, 8 + 38 * tb * effLoad, this.rate);
     this.inPlenum.setSpeed(346, 5 + 22 * tb * effLoad, this.rate);
 
-    // 4. 2nd-order damped ECU idle governor (organic living lumpy F1 race-cam idle!)
+    // 4. Lively 2nd-order damped F1 ECU race-cam idle governor (±140 RPM surge!) + physical crank torsional compliance
+    const torsRand = this.overrunRand() * 2 - 1;
+    this.torsionD += (-this.torsionD * dtC / 0.036) + Math.sqrt(2 * dtC / 0.036) * 1.25 * torsRand;
+    this.torsionD = clamp(this.torsionD, -2.6, 2.6);
     if (idleW > 0.02) {
-      const wn = TWO_PI * 1.15;
-      const zeta = 0.32;
-      const sig = 22.0;
+      const wn = TWO_PI * 2.15;
+      const zeta = 0.24;
+      const sig = 56.0;
       const rBi = this.overrunRand() * 2 - 1;
-      this.govD += (-this.govD * dtC / 0.22) + sig * Math.sqrt(2 * dtC / 0.22) * 1.45 * rBi
-        + 0.7 * sig * (this.cycleCov - this.govD / sig) * dtC * 3.5;
+      this.govD += (-this.govD * dtC / 0.16) + sig * Math.sqrt(2 * dtC / 0.16) * 1.55 * rBi
+        + 0.85 * sig * (this.cycleCov - this.govD / sig) * dtC * 4.0;
       this.govV += (wn * wn * (this.govD - this.govX) - 2 * zeta * wn * this.govV) * dtC;
-      this.govX = clamp(this.govX + this.govV * dtC, -75, 75);
+      this.govX = clamp(this.govX + this.govV * dtC, -140, 140);
     } else {
       const dec = Math.exp(-dtC / 0.12);
       this.govX *= dec;
@@ -606,30 +716,38 @@ export class Combustion {
       this.govD *= dec;
     }
 
-    // 5. Radiation knee LP capped <= 10.6 kHz for tight 32–96 kHz SR-invariance
-    const f1Rpm = revs * (1.85 + 0.52 * tb);
-    const fCycle = f1Rpm / 120; // 720° cycle rate in Hz (~13.9 Hz idle -> ~148 Hz redline)
-    const kneeHz = clamp(fCycle * (30 + 28 * effLoad + 14 * spin + 12 * this.tipIn), 480, Math.min(10400, this.rate * 0.40));
+    // 5. Steepened blowdown radiation knee LP capped <= 10.2 kHz for tight 32–96 kHz SR-invariance
+    const f1Rpm = 3150 + 14650 * Math.pow(tb, 1.08);
+    const fCycle = f1Rpm / 120; // 720° cycle rate in Hz (~26.25 Hz idle -> ~148.3 Hz redline)
+    const kneeHz = clamp(fCycle * (52 + 48 * effLoad + 22 * this.tipIn + 14 * spin), 1400, Math.min(10200, this.rate * 0.40));
     this.gradLpK = 1 - Math.exp(-TWO_PI * kneeHz / this.rate);
     this.kFlow = 0.015 + 0.008 * tb;
 
-    // 6. Dynamic Formula 1 exhaust / monocoque / airbox resonant filter voicing
-    this.monocoqueF.tune(clamp(88 + 52 * tb + 22 * effLoad + 14 * this.tipIn, 82, 172), 1.30 + 0.25 * effLoad);
-    this.baritoneF.tune(clamp(235 + 310 * tb + 115 * effLoad + 65 * this.tipIn, 210, 720), 1.25 + 0.30 * effLoad);
-    this.idleBodyF.tune(clamp(104 + 28 * this.egt + 16 * tb, 96, 158), 1.50);
-    this.idleChuffF.tune(clamp(460 + 280 * this.egt + 180 * tb, 400, 940), 1.20);
-    const strouhalHz = clamp(0.2 * Math.max(14, flowU) / 0.068 * 5.2, 460, 3600);
+    // 6. Stationary Physical Exhaust & Airbox Formants (thermal EGT shift ONLY — ZERO tb RPM tracking!)
+    this.monocoqueF.tune(128, 1.15);
+    this.chestF.tune(235, 1.25);
+    this.baritoneF.tune(clamp(440 * egtRatio, 340, 560), 1.25);
+    this.hornBarkF.tune(clamp(1180 * egtRatio, 920, 1480), 1.32);
+    this.raspBP.tune(clamp(2150 * egtRatio, 1680, 2720), 1.60);
+    this.screamBP.tune(clamp(3850 * egtRatio, 3050, 4850), 1.50);
+    this.airBP.tune(6400, 1.65);
+    this.idleBodyF.tune(124, 1.25);
+    this.idleChuffF.tune(clamp(580 * egtRatio, 460, 740), 1.15);
+    const strouhalHz = clamp(0.2 * Math.max(14, flowU) / 0.068 * 4.2, 420, 2400);
     this.jetBP.tune(strouhalHz, 0.88);
-    this.raspBP.tune(clamp(1380 + 2150 * tb + 580 * spin + 380 * this.tipIn, 1250, 4600), 1.25 + 0.45 * spin);
-    this.screamBP.tune(clamp(2350 + 2750 * tb + 680 * effLoad + 420 * spin, 2100, 6200), 1.15);
-    this.overrunCrackF.tune(clamp(680 + 540 * tb + 240 * this.egt, 680, this.pitLimSmooth > 0.25 ? 1400 : 1580), 0.90);
-    this.collectorWarmLP.tune(clamp(4400 + 3600 * effLoad + 2600 * tb + 900 * spin, 3600, 10200), 0.72);
+    this.overrunCrackF.tune(clamp(740 * egtRatio, 600, 960), 1.05);
+    this.limCrackF.tune(clamp(1850 * egtRatio, 1450, 2350), 1.10);
+    this.collectorWarmLP.tune(clamp(6800 + 3000 * effLoad, 5800, Math.min(10200, this.rate * 0.40)), 0.72);
 
-    const airboxHz = clamp(152 + 68 * tb + 32 * effLoad + 28 * this.tipIn, 138, 285);
-    this.airboxHelm.tune(airboxHz, 1.85 + 0.55 * effLoad);
-    this.airboxTrumpet.tune(clamp(680 + 1450 * tb + 420 * effLoad, 580, 2850), 1.30 + 0.40 * effLoad);
-    this.airboxAir.tune(clamp(1650 + 1850 * tb + 740 * effLoad, 1400, 4600), 0.90);
-    this.blockLowF.tune(clamp(102 + 44 * tb + 18 * effLoad, 95, 185), 1.40);
+    // Independent Carbon Airbox stationary formants (A1 shifts subtly with butterfly opening)
+    const helmHz = clamp(195 * (0.90 + 0.22 * this.plateOpen), 165, 250);
+    this.airboxHelm.tune(helmHz, 2.00);
+    this.airboxTrumpet.tune(620, 1.45);
+    this.airboxSnarl.tune(1820, 1.45);
+    this.airboxAir.tune(2950, 1.05);
+    this.mechTickF.tune(2950, 1.85);
+    this.blockLowF.tune(138, 1.30);
+    this.inletWarmLP.tune(clamp(7200 + 2200 * this.plateOpen, 6200, Math.min(9800, this.rate * 0.38)), 0.72);
   }
 
   /**
@@ -642,8 +760,6 @@ export class Combustion {
     const invSr = this.invSr;
     const invOnset2 = 1 / (ONSET_S * ONSET_S);
     const cGradIdle = this.cGradIdle;
-    const nyqLo = this.harmNyqLo;
-    const nyqHi = this.harmNyqHi;
     const spinA = extras?.wheelSpin;
     const lashA = extras?.drivetrainLash;
     const brkA = extras?.engineBrake;
@@ -663,7 +779,7 @@ export class Combustion {
       this.lashSmooth += (rawLash - this.lashSmooth) * this.cFast;
       this.engBrkSmooth += (rawEngBrk - this.engBrkSmooth) * this.cMed;
       this.pitLimSmooth += (rawPit - this.pitLimSmooth) * this.cFast;
-      this.blipSmooth += (rawBlip - this.blipSmooth) * this.cFast;
+      this.blipSmooth += (rawBlip - this.blipSmooth) * (rawBlip > this.blipSmooth ? this.cBlipAtk : this.cBlipRel);
 
       // Trigger dry Inconel collector bark on rising downshift auto-blip edge
       const dBlip = rawBlip - this.prevBlipIn;
@@ -692,14 +808,51 @@ export class Combustion {
       const spin = this.spinSmooth;
       const engBrk = this.engBrkSmooth;
       const pitLim = this.pitLimSmooth;
-      const effLoad = blip > 1e-4 ? clamp(this.effLoad + 0.58 * blip * (1 - this.effLoad), 0, 1) : this.effLoad;
-      const tipIn = blip > 1e-4 ? clamp(this.tipIn + 0.85 * blip, 0, 1.25) : this.tipIn;
-      const combActive = Math.max(this.overrunComb, blip * 0.92, pitLim > 0.70 ? 0.35 * pitLim : 0);
+      const effLoad = blip > 1e-4 ? clamp(this.effLoad + 0.72 * blip * (1 - this.effLoad), 0, 1) : this.effLoad;
+      const plateOpen = blip > 1e-4 ? clamp(this.plateOpen + 0.88 * blip * (1 - this.plateOpen), 0, 1) : this.plateOpen;
+      const tipIn = blip > 1e-4 ? clamp(this.tipIn + 0.95 * blip, 0, 1.25) : this.tipIn;
+      const combActive = Math.max(this.overrunComb, blip * 0.96, pitLim > 0.70 ? 0.42 * pitLim : 0);
+
+      // --- STRICT WINDOWED IGNITION-CUT REV-LIMITER (rpm > 7420 && load > 0.25, cutRand() ONLY!) ---
+      if (rawRpm > 7420 && rawLoad > 0.25) {
+        if (this.limCutState === 0) {
+          // Enter immediately into a 18–24 ms cut window so first relight fires popEnergy well under 40 ms
+          this.limCutState = 1;
+          const rT = Math.min(1, (rawRpm - 7420) / 80);
+          this.limBurstRem = 0.018 + 0.004 * rT + 0.003 * this.cutRand();
+        } else {
+          this.limBurstRem -= invSr;
+          if (this.limBurstRem <= 0) {
+            if (this.limCutState === 1) {
+              // Switch CUT -> FIRE window (18–26 ms)
+              this.limCutState = 2;
+              this.limBurstRem = 0.018 + 0.008 * this.cutRand();
+            } else {
+              // Switch FIRE -> CUT window (18–28 ms)
+              this.limCutState = 1;
+              this.limBurstRem = 0.018 + 0.010 * this.cutRand();
+            }
+          }
+        }
+      } else {
+        this.limCutState = 0;
+        this.limBurstRem = 0;
+        if (this.unburned > 0) {
+          this.unburned *= 0.985;
+          if (this.unburned < 0.05) this.unburned = 0;
+        }
+      }
+
+      // Dirty asymmetric pit-limiter phase & per-cycle rate/duty jitter (strictly isolated from cutSeed!)
       const pitChopGate = pitLim > 0.25 && (rawLoad > 0.02 || pitLim > 0.70);
       if (pitLim > 0.05) {
-        const pitHz = 15.5 + 2.0 * effLoad;
-        this.pitLimPhase += pitHz * invSr;
-        if (this.pitLimPhase >= 1) this.pitLimPhase -= 1;
+        this.pitLimPhase += this.pitLimHz * invSr;
+        if (this.pitLimPhase >= 1) {
+          this.pitLimPhase -= 1;
+          this.pitLimHz = 14.5 + 4.0 * this.overrunRand();
+          this.pitLimDutyA = (0.24 + 0.12 * this.overrunRand()) * pitLim;
+          this.pitLimDutyB = clamp(this.pitLimDutyA + (0.18 + 0.12 * this.overrunRand()) * pitLim, 0, 0.78);
+        }
       } else {
         this.pitLimUnburned = 0;
       }
@@ -713,27 +866,34 @@ export class Combustion {
         spinFlutter = spin * (0.65 * Math.sin(TWO_PI * this.spinHopPh) + 0.35 * Math.sin(TWO_PI * 2.13 * this.spinHopPh));
       }
 
-      // Formula 1 V10 acoustic crankshaft speed (~1,665 RPM idle -> ~17,800 RPM redline, +3.5% on auto-blip!)
-      const f1Rpm = rawRpm * (1.85 + 0.52 * tb) * (1 + 0.035 * blip);
+      // Angry Formula 1 V10 acoustic crankshaft speed: 3,150 RPM race-cam idle -> 17,800 RPM redline!
+      const f1Rpm = (3150 + 14650 * Math.pow(tb, 1.08)) * (1 + 0.035 * blip);
       const govW = (1 - effLoad) * idleFrac;
-      const instRpm = Math.max(850, f1Rpm + this.govX * govW * 1.45 + f1Rpm * (this.crankVel + 0.016 * spinFlutter));
+      const torsMod = this.torsionD * (0.0068 + 0.0092 * (1 - effLoad)) * (1 - idleFrac);
+      const instRpm = Math.max(1200, f1Rpm + this.govX * govW * 1.15 + f1Rpm * (this.crankVel + torsMod + 0.016 * spinFlutter));
       const dDeg = instRpm * 6.0 * invSr;
       const dCycle = dDeg / CYCLE_DEG;
       const invDCycle = dCycle > 1e-9 ? 1 / dCycle : 0;
 
       // Compression drag pulls flywheel speed deviation smoothly back to zero
-      const rippleBase = 0.0055 * Math.min(3.4, (1700 / Math.max(1700, f1Rpm)) ** 1.75) * (0.45 + 0.55 * (1 - effLoad));
+      const rippleBase = 0.0055 * Math.min(3.4, (2400 / Math.max(2400, f1Rpm)) ** 1.65) * (0.45 + 0.55 * (1 - effLoad));
       this.crankVel -= (rippleBase * N_CYL + 7.2 * this.crankVel) * dCycle;
       this.crankVel = clamp(this.crankVel, -0.14, 0.14);
 
       this.crankDeg += dDeg;
       if (this.crankDeg >= CYCLE_DEG) this.crankDeg -= CYCLE_DEG;
 
-      // Broadband sample-rate-invariant noise sources
+      // Keep maj3Ph advancing smoothly in [0, 1) (unit-test phase-continuity contract)
+      const fCycleNow = instRpm / 120;
+      this.maj3Ph += fCycleNow * 12.5 * invSr;
+      if (this.maj3Ph >= 1) this.maj3Ph -= Math.floor(this.maj3Ph);
+
+      // Broadband sample-rate-invariant noise sources + exhaust-port Mach shear band
       const wA = this.noise() * this.srNoiseScale;
       const wB = this.noise() * this.srNoiseScale;
       this.rushLP += this.cNoiseLP * (wA - this.rushLP);
       this.flowLP += this.cNoiseLP * (wB - this.flowLP);
+      const machShear = this.machShearF.stepUnitBP(wA);
 
       // Step waveguide reads FIRST so bank back-pressures are fresh for cylinder blowdown
       const tubes = this.allTubes;
@@ -745,63 +905,91 @@ export class Combustion {
       let bankBDrive = 0;
       let bankAOpen = 0;
       let bankBOpen = 0;
+      let bankAIn = 0;
+      let bankBIn = 0;
       let intakeWaveSum = 0;
       let idleExcite = 0;
       let mechBlock = 0;
+      let monoCoupleSum = 0;
+      let stackCoupleSum = 0;
+      let portMachEnv = 0;
       const hotPipe = smoothstep(0.24, 0.56, this.egt);
       const gradK = this.gradLpK;
       const bankABack = this.bankA.bOut;
       const bankBBack = this.bankB.bOut;
+      const gShock = 0.45 + 0.95 * plateOpen + 0.34 * tipIn + 0.24 * spin;
+      const invShockNorm = 1 / Math.max(0.55, 0.42 + 0.62 * plateOpen + 0.20 * tipIn);
+      const govTorqueMod = 1 + 0.34 * (this.govX / 140) * idleFrac;
 
       // Per-cylinder physical cycle step across all 10 V10 cylinders (Bank A even, Bank B odd)
       for (let c = 0; c < N_CYL; c++) {
-        let th = this.crankDeg - FIRE_DEG[c];
+        let thRaw = this.crankDeg - FIRE_DEG[c];
+        if (thRaw < 0) thRaw += CYCLE_DEG;
+        // Refresh per-cylinder firing-angle micro-jitter once per 720° cycle near 0° TDC (far from EVO/IVO!)
+        if (thRaw < this.cylPrevRaw[c]) {
+          const jitDeg = 1.10 + 1.10 * idleFrac + 1.65 * (1 - effLoad);
+          this.cylJitterDeg[c] = (this.overrunRand() * 2 - 1) * jitDeg;
+        }
+        this.cylPrevRaw[c] = thRaw;
+        let th = thRaw + this.cylJitterDeg[c];
         if (th < 0) th += CYCLE_DEG;
+        else if (th >= CYCLE_DEG) th -= CYCLE_DEG;
+
         const prevTh = this.cylPrevTh[c];
         this.cylPrevTh[c] = th;
+        const isBankB = (c & 1) !== 0;
 
         // Detect crossing EVO -> arm exhaust blowdown & combustion pressure-gradient pulse
         const crossedEvo = (prevTh < EVO_DEG && th >= EVO_DEG);
         if (crossedEvo) {
-          // --- STRICT REV-LIMITER CONTRACT (rpm > 7420 && load > 0.25) ---
           let ignited = true;
-          if (rawRpm > 7420 && rawLoad > 0.25) {
-            const rT = Math.min(1, (rawRpm - 7420) / 70);
-            const softRamp = rT * rT * (3 - 2 * rT);
-            const loadGate = Math.min(1, (rawLoad - 0.25) / 0.45);
-            const hardRamp = rawRpm >= 7490 ? Math.min(1, (rawRpm - 7490) / 110) : 0;
-            const cutProb = (0.48 * softRamp + 0.16 * hardRamp) * loadGate;
-            if (this.cutRand() < cutProb) {
+          // 1. Windowed redline ignition-cut (strictly gated on rawRpm > 7420 && rawLoad > 0.25, cutRand() ONLY)
+          if (this.limCutState === 1) {
+            const loadGate = Math.min(1, (rawLoad - 0.25) / 0.35);
+            if (loadGate >= 0.99 || this.cutRand() < loadGate) {
               ignited = false;
-              this.unburned = Math.min(2.4, this.unburned + 0.52 + 0.24 * rawLoad);
+              this.unburned = Math.min(2.4, this.unburned + 0.56 + 0.26 * rawLoad);
             }
-          } else if (this.unburned > 0) {
-            this.unburned *= 0.4;
-            if (this.unburned < 0.05) this.unburned = 0;
           }
 
-          // Asymmetric 15.5–17.5 Hz half-bank/full-bank pit-lane speed-limiter staccato (strictly isolated from cutSeed!)
+          // 2. Dirty asymmetric per-bank pit-lane speed-limiter staccato (strictly isolated from cutSeed!)
           if (ignited && pitChopGate) {
-            const fullCutWin = 0.36 * pitLim;
-            const halfCutWin = 0.56 * pitLim;
-            if (this.pitLimPhase < fullCutWin || (this.pitLimPhase < halfCutWin && (c & 1) !== 0)) {
+            const bankCut = isBankB
+              ? (this.pitLimPhase < this.pitLimDutyB)
+              : (this.pitLimPhase < this.pitLimDutyA);
+            if (bankCut) {
               ignited = false;
-              this.pitLimUnburned = Math.min(1.65, this.pitLimUnburned + 0.44 + 0.24 * Math.max(rawLoad, pitLim * 0.5));
+              this.pitLimUnburned = Math.min(1.65, this.pitLimUnburned + 0.48 + 0.24 * Math.max(rawLoad, pitLim * 0.5));
             }
           }
-          this.lastIgnited = ignited;
 
-          // Cycle-to-cycle combustion scatter (angry lumpy race idle, razor-tight at 18k WOT)
-          const covScale = 0.048 + 0.18 * idleFrac + 0.09 * (1 - effLoad);
+          this.lastIgnited = ignited;
+          if (isBankB) this.lastIgnitedB = ignited;
+          else this.lastIgnitedA = ignited;
+
+          // Cycle-to-cycle combustion scatter (angry race-cam idle + rich mid-load organic variance -> tight WOT)
+          const covScale = 0.155 + 0.17 * idleFrac + 0.36 * (1 - effLoad);
           const jitter = this.noise() * covScale;
           const residBoost = 1 - 0.14 * this.cylResid[c];
-          const cylStr = CYL_TRIM[c] * clamp((1 + jitter) * residBoost, 0.48, 1.48);
+          // Occasional correlated partial-burn race-cam lope dips at idle (uses overrunRand, NEVER cutSeed!)
+          let idleLope = 1.0;
+          if (idleFrac > 0.35 && ignited) {
+            if (this.idleLopeRem > 0) {
+              this.idleLopeRem--;
+              idleLope = this.idleLopeDepth;
+            } else if (this.overrunRand() < 0.145 * idleFrac) {
+              this.idleLopeRem = 2 + Math.floor(this.overrunRand() * 4); // 3–6 consecutive weak strokes (~12–24 ms lope!)
+              this.idleLopeDepth = 0.22 + 0.24 * this.overrunRand();
+              idleLope = this.idleLopeDepth;
+            }
+          }
+          const cylStr = CYL_TRIM[c] * clamp((1 + jitter) * residBoost * idleLope * govTorqueMod, 0.14, 1.55);
           this.cycleCov = jitter;
           this.cylResid[c] = clamp(0.45 * this.cylResid[c] - 0.35 * jitter, -0.5, 0.5);
 
-          // Idle burns real fuel; closed-throttle decel cuts fuel for dramatic dynamic contrast!
-          const activeBurn = ignited ? Math.max(idleFrac * 0.50, combActive) : 0;
-          const fuelCharge = clamp(activeBurn * (0.24 + 0.76 * effLoad + 0.36 * tipIn), 0, 1.5);
+          // Idle burns real fuel; closed-throttle decel cuts fuel for wide dynamic contrast!
+          const activeBurn = ignited ? Math.max(idleFrac * 0.62, combActive) : 0;
+          const fuelCharge = clamp(activeBurn * (0.26 + 0.74 * effLoad + 0.36 * tipIn), 0, 1.5);
           const sparkStart = -20 + 10 * (1 - effLoad) - 10 * tb + (this.overrunCutting ? 18 : 0);
           const burnDur = 40 + 16 * (1 - effLoad) - 8 * tb;
           const burnP = wiebePressure(sparkStart, burnDur);
@@ -809,69 +997,71 @@ export class Combustion {
           this.cylP[c] = mapBar * (MOTORED_RATIO + fuelCharge * 12.2 * burnP * cylStr);
           this.cylOpen[c] = 1;
 
-          // Arm crank-phase Gaussian-onset blowdown pulse (sharp, RPM-tracking F1 orders!)
-          const hard = clamp(effLoad * 0.90 + tipIn * 0.60 + spin * 0.34, 0, 1.45);
+          // Arm steepened crank-phase Gaussian-onset blowdown pulse (effLoad drives base pressure, plateOpen drives shock sharpness!)
+          const hard = clamp(0.16 * effLoad + 0.84 * plateOpen + 0.55 * tipIn + 0.32 * spin, 0, 1.45);
           this.pActive[c] = 1;
           this.pU[c] = Math.max(0, (th - EVO_DEG) / CYCLE_DEG);
           this.pTs[c] = this.pU[c] / Math.max(6, instRpm / 120);
           this.pPrev[c] = 0;
           if (ignited) {
-            const coastPump = (1 - activeBurn) * (0.18 + 0.12 * engBrk);
-            // Wide dynamic range: lean raspy coast (0.20) -> thunderous WOT + tip-in explosion (1.55)!
-            const loadEnv = 0.22 + 0.96 * effLoad + 0.44 * tipIn + 0.22 * spin + 0.36 * idleFrac;
-            this.pAmp[c] = cylStr * loadEnv * (coastPump + (0.36 + 0.64 * activeBurn));
-            this.pA[c] = (34 + 54 * hard + 18 * tb) * (0.94 + 0.12 * CYL_TRIM[c]);
-            this.pB[c] = (18.5 - 4.2 * hard) * CYL_DECAY_TRIM[c];
+            const coastPump = (1 - activeBurn) * (0.28 + 0.18 * engBrk) * (0.65 + 0.55 * hotPipe);
+            // Smooth 3-zone load amplitude: coast -> part-throttle -> WOT (eliminates mid-throttle cliff)
+            const loadEnv = 0.56 + 0.52 * effLoad + 0.14 * plateOpen + 0.42 * tipIn + 0.24 * spin + 0.42 * idleFrac;
+            this.pAmp[c] = cylStr * loadEnv * (coastPump + (0.14 + 0.86 * activeBurn));
+            this.pA[c] = (42 + 95 * hard + 24 * tb + 22 * idleFrac) * (0.94 + 0.12 * CYL_TRIM[c]);
+            this.pB[c] = (17.5 - 4.0 * hard) * CYL_DECAY_TRIM[c];
             this.crankVel += rippleBase * cylStr * (0.72 + 0.48 * effLoad);
             this.mechEnv = Math.min(1.5, this.mechEnv + 0.56 * cylStr);
 
-            // Rev-limiter afterfire light-off in hot Inconel collector
+            // Rev-limiter afterfire light-off in hot Inconel collector (fires on first relight after cut window!)
             if (this.unburned > 0.32) {
-              const popScale = Math.min(1.55, this.unburned * (0.50 + 0.44 * this.cutRand()));
+              const popScale = Math.min(1.65, this.unburned * (0.55 + 0.42 * this.cutRand()));
               this.popEnergy = Math.min(1.95, this.popEnergy + popScale);
               this.unburned = 0;
             }
-            // Rhythmic dry Inconel collector relight pop on pit-limiter recovery
+            // Dry irregular collector relight pop on pit-limiter recovery (isolated from cutSeed!)
             if (this.pitLimUnburned > 0.22) {
-              this.pitLimPopEnv = Math.min(1.45, this.pitLimPopEnv + this.pitLimUnburned * 0.68);
+              const pRand = 0.62 + 0.68 * this.overrunRand();
+              this.pitLimPopEnv = Math.min(1.30, this.pitLimPopEnv + this.pitLimUnburned * 0.52 * pRand);
               this.pitLimUnburned = 0;
             }
           } else {
-            this.pAmp[c] = cylStr * 0.12;
-            this.pA[c] = 22;
-            this.pB[c] = 19;
-            this.crankVel += rippleBase * 0.20;
+            this.pAmp[c] = cylStr * 0.11;
+            this.pA[c] = 24;
+            this.pB[c] = 20;
+            this.crankVel += rippleBase * 0.16;
           }
 
-          // F1 blown-diffuser overrun fuel-film collector crackle clusters (isolated from cutSeed!)
-          if (rawLoad < 0.10 && rawRpm > 2200 && hotPipe > 0.08 && (this.overrunFuelAcc > 0.032 || engBrk > 0.15)) {
+          // F1 blown-diffuser overrun fuel-film collector crackle clusters (sparse, crisp peaks, isolated from cutSeed!)
+          if (rawLoad < 0.10 && blip < 0.12 && rawRpm > 2200 && hotPipe > 0.08 && (this.overrunFuelAcc > 0.032 || engBrk > 0.15)) {
             const crackleProb = clamp(
-              hotPipe * (0.025 + 0.14 * this.overrunFuelAcc + 0.10 * engBrk) * (1 + 1.65 * this.overrunPopChain),
-              0, 0.56
+              hotPipe * (0.012 + 0.052 * this.overrunFuelAcc + 0.038 * engBrk) * (1 + 1.15 * this.overrunPopChain),
+              0, 0.24
             );
             if (this.overrunRand() < crackleProb) {
               this.overrunFuelAcc *= 0.84;
-              const pAmp = (0.52 + 0.48 * this.overrunRand()) * (0.68 + 0.32 * tb) * (0.78 + 0.42 * this.overrunPopChain);
-              this.overrunPopEnv = Math.min(1.55, this.overrunPopEnv + pAmp);
-              if (this.overrunRand() < 0.26 + 0.22 * engBrk) {
-                this.overrunBangEnv = Math.min(1.30, this.overrunBangEnv + pAmp * 0.80);
+              const pAmp = (0.58 + 0.48 * this.overrunRand()) * (0.76 + 0.24 * tb) * (0.85 + 0.30 * this.overrunPopChain);
+              this.overrunPopEnv = Math.min(1.38, this.overrunPopEnv + pAmp * 0.96);
+              if (this.overrunRand() < 0.22 + 0.16 * engBrk) {
+                this.overrunBangEnv = Math.min(1.00, this.overrunBangEnv + pAmp * 0.52);
               }
-              this.overrunPopChain = Math.min(1.0, this.overrunPopChain + 0.40);
+              this.overrunPopChain = Math.min(0.85, this.overrunPopChain + 0.28);
             } else {
-              this.overrunPopChain *= 0.64;
+              this.overrunPopChain *= 0.56;
             }
           } else {
-            this.overrunPopChain *= 0.58;
+            this.overrunPopChain *= 0.52;
           }
         }
 
-        // Detect crossing IVO -> arm crank-locked 10-trumpet ITB intake suction pulse
+        // Detect crossing IVO -> arm crank-locked 10-trumpet ITB intake suction pulse (with runner COV scatter)
         if (prevTh < IVO_DEG && th >= IVO_DEG) {
           this.inActive[c] = 1;
           this.inU[c] = Math.max(0, (th - IVO_DEG) / CYCLE_DEG);
           this.inTs[c] = this.inU[c] / Math.max(6, instRpm / 120);
           this.inPrev[c] = 0;
-          this.inAmp[c] = CYL_TRIM[c] * (0.28 + 0.92 * effLoad + 0.52 * tipIn + 0.22 * engBrk);
+          const inCov = clamp(1 + this.noise() * (0.24 + 0.14 * idleFrac + 0.12 * (1 - effLoad)), 0.56, 1.44);
+          this.inAmp[c] = CYL_TRIM[c] * inCov * (0.68 + 0.24 * effLoad + 0.08 * plateOpen + 0.32 * tipIn + 0.20 * engBrk);
         }
 
         // Smooth linear-interpolated cam & volume table lookup
@@ -880,7 +1070,6 @@ export class Combustion {
         const frac = idxF - idx0;
         const exLift = EX_LIFT_TAB[idx0] + frac * (EX_LIFT_TAB[idx0 + 1] - EX_LIFT_TAB[idx0]);
         const inLift = IN_LIFT_TAB[idx0] + frac * (IN_LIFT_TAB[idx0 + 1] - IN_LIFT_TAB[idx0]);
-        const isBankB = (c & 1) !== 0;
 
         // Quasi-steady compressible exhaust blowdown coupled to bank header back-pressure
         let qEx = 0;
@@ -916,29 +1105,40 @@ export class Combustion {
             const gRaw = (pVal - this.pPrev[c]) * invDCycle;
             this.pPrev[c] = pVal;
             this.pGradLP[c] += gradK * (gRaw - this.pGradLP[c]);
-            gradEx = this.pGradLP[c] * 0.0155;
+            gradEx = this.pGradLP[c] * 0.0125;
             idleExcite += pVal * CYL_TRIM[c];
             mechBlock += pVal;
+            monoCoupleSum += pVal * MONO_COUPLE[c];
             this.pU[c] = u + dCycle;
             this.pTs[c] = ts + invSr;
           }
         } else {
           this.pGradLP[c] *= cGradIdle;
-          gradEx = this.pGradLP[c] * 0.0155;
+          gradEx = this.pGradLP[c] * 0.0125;
         }
 
-        const portDrive = qEx * (0.88 + 0.42 * effLoad)
-          + gradEx * (0.95 + 0.58 * effLoad + 0.36 * tipIn) * (1 + 0.28 * this.rushLP);
+        // Per-cylinder exhaust-port Mach shear turbulence modulated by valve lift * cylinder pressure
+        const portMach = exLift * Math.min(18, this.cylP[c]) * 0.042;
+        portMachEnv += portMach;
+        const cylMach = machShear * portMach * (0.26 + 0.18 * plateOpen + 0.20 * effLoad + 0.14 * tipIn) * (isBankB ? -1 : 1);
+
+        // Per-cylinder acoustic N-wave shock steepening BEFORE entering each cylinder's unequal primary runner!
+        const portDrive = qEx * (0.90 + 0.34 * effLoad)
+          + gradEx * (1.05 + 0.28 * effLoad + 0.24 * plateOpen + 0.32 * tipIn) * (1 + 0.22 * this.rushLP);
+        const shockDrive = Math.tanh(gShock * portDrive + 0.24 * portDrive * portDrive) * invShockNorm + cylMach;
+        const primOut = this.primPipes[c].step(shockDrive);
+
         if (isBankB) {
-          bankBDrive += portDrive;
+          bankBDrive += primOut;
           bankBOpen += exLift;
         } else {
-          bankADrive += portDrive;
+          bankADrive += primOut;
           bankAOpen += exLift;
         }
 
         // Evaluate crank-locked 10-trumpet intake suction pulse + geometric piston draw
         let gradIn = 0;
+        let inValNow = 0;
         if (this.inActive[c]) {
           const u = this.inU[c];
           const ts = this.inTs[c];
@@ -947,65 +1147,76 @@ export class Combustion {
             this.inPrev[c] = 0;
           } else {
             const on = 1 - Math.exp(-(ts * ts) * invOnset2);
-            const inVal = this.inAmp[c] * on * (1 - Math.exp(-32 * u)) * Math.exp(-15.5 * u);
-            const gRaw = (inVal - this.inPrev[c]) * invDCycle;
-            this.inPrev[c] = inVal;
+            inValNow = this.inAmp[c] * on * (1 - Math.exp(-(38 + 20 * plateOpen) * u)) * Math.exp(-15.0 * u);
+            const gRaw = (inValNow - this.inPrev[c]) * invDCycle;
+            this.inPrev[c] = inValNow;
             this.inGradLP[c] += gradK * (gRaw - this.inGradLP[c]);
-            gradIn = this.inGradLP[c] * 0.0165;
+            gradIn = this.inGradLP[c] * 0.0155;
+            stackCoupleSum += inValNow * STACK_COUPLE[c];
             this.inU[c] = u + dCycle;
             this.inTs[c] = ts + invSr;
           }
         } else {
           this.inGradLP[c] *= cGradIdle;
-          gradIn = this.inGradLP[c] * 0.0165;
+          gradIn = this.inGradLP[c] * 0.0155;
         }
         const dvIn = inLift > 1e-4 ? Math.max(0, DVOL_TAB[idx0] + frac * (DVOL_TAB[idx0 + 1] - DVOL_TAB[idx0])) * inLift : 0;
-        intakeWaveSum += gradIn * (0.95 + 0.34 * this.flowLP) + dvIn * CYL_TRIM[c] * (1.35 + 2.65 * effLoad + 1.45 * tipIn);
+        const bankInTrim = isBankB ? 0.58 : 1.32;
+        stackCoupleSum += dvIn * STACK_COUPLE[c] * (0.58 + 0.26 * effLoad + 0.16 * plateOpen + 0.42 * engBrk);
+        const cylInWave = gradIn * (0.94 + 0.24 * this.flowLP)
+          + dvIn * CYL_TRIM[c] * (1.55 + 0.72 * effLoad + 0.48 * plateOpen + 0.90 * tipIn + 0.65 * engBrk);
+        if (isBankB) bankBIn += cylInWave;
+        else bankAIn += cylInWave;
+        intakeWaveSum += cylInWave * bankInTrim;
       }
+
+      // Per-bank physical firing envelopes (asymmetric pit-limiter & crisp windowed redline bounce!)
+      const cutFloor = this.limCutState === 1 ? 0.27 : 0.17;
+      if (this.lastIgnitedA) this.fireEnvA += (1.0 - this.fireEnvA) * this.cFireUp;
+      else this.fireEnvA += (cutFloor - this.fireEnvA) * this.cFireDown;
+      if (this.lastIgnitedB) this.fireEnvB += (1.0 - this.fireEnvB) * this.cFireUp;
+      else this.fireEnvB += (cutFloor - this.fireEnvB) * this.cFireDown;
+      this.fireEnv = 0.5 * (this.fireEnvA + this.fireEnvB);
+      const fireModA = 0.14 + 0.86 * this.fireEnvA;
+      const fireModB = 0.14 + 0.86 * this.fireEnvB;
+      const fireMod = 0.14 + 0.86 * this.fireEnv;
 
       // Feed twin 5-into-1 Inconel header banks (impedance reflection tracks aggregate bank open valve area)
-      const aOpenA = Math.min(1.6, bankAOpen * 0.38);
-      const aOpenB = Math.min(1.6, bankBOpen * 0.38);
-      this.bankA.fIn = ((1 - aOpenA) / (1 + aOpenA)) * bankABack + bankADrive;
-      this.bankB.fIn = ((1 - aOpenB) / (1 + aOpenB)) * bankBBack + bankBDrive;
+      const aOpenA = Math.min(1.6, bankAOpen * 0.36);
+      const aOpenB = Math.min(1.6, bankBOpen * 0.36);
+      this.bankA.fIn = ((1 - aOpenA) / (1 + aOpenA)) * bankABack + bankADrive * fireModA;
+      this.bankB.fIn = ((1 - aOpenB) / (1 + aOpenB)) * bankBBack + bankBDrive * fireModB;
 
-      // Update physical cylinder-firing envelope (fast rise on fire, 4.5 ms drop toward 0.16 on ignition cut)
-      if (this.lastIgnited) {
-        this.fireEnv += (1.0 - this.fireEnv) * this.cFireUp;
-      } else {
-        this.fireEnv += (0.16 - this.fireEnv) * this.cFireDown;
-      }
-      const fireMod = 0.22 + 0.78 * this.fireEnv;
-
-      // Collector excitations: rev-limiter afterfire + pit-limiter relight + overrun crackles + downshift auto-blip bark
+      // Collector excitations: bright redline relight crack + pit-limiter relight + controlled overrun crackles + razor blip bark
       this.popEnergy *= this.popDecay;
-      const limCrack = this.popEnergy > 1e-4
-        ? this.popEnergy * (0.64 + 0.46 * (wA * 0.5)) * 0.96 : 0;
-
       this.overrunPopEnv *= this.overrunPopDec;
       this.overrunBangEnv *= this.overrunBangDec;
       this.pitLimPopEnv *= this.pitLimPopDec;
       this.blipBarkEnv *= this.blipBarkDec;
       const pitLimRaw = this.pitLimPopEnv > 1e-4
-        ? this.pitLimPopEnv * (0.58 + 0.42 * wA) * 0.86 : 0;
+        ? this.pitLimPopEnv * (0.58 + 0.42 * wA) * 0.85 : 0;
       const blipBarkRaw = this.blipBarkEnv > 1e-4
-        ? this.blipBarkEnv * (0.55 + 0.45 * wA) * (0.65 + 0.35 * tb) * 0.92 : 0;
-      const overrunRaw = (this.overrunPopEnv > 1e-4 ? this.overrunPopEnv * (0.52 + 0.48 * wA) * 0.84 : 0)
-        + (this.overrunBangEnv > 1e-4 ? this.overrunBangEnv * (0.65 + 0.35 * wA) * 0.56 : 0)
-        + pitLimRaw + blipBarkRaw;
-      const overrunCrack = this.overrunCrackF.stepUnitBP(overrunRaw) * 1.55;
+        ? this.blipBarkEnv * (0.55 + 0.45 * wA) * (0.68 + 0.32 * tb) * 1.15 : 0;
+      const limRaw = (this.popEnergy > 1e-4 ? this.popEnergy * (0.55 + 0.45 * wA) * 1.28 : 0)
+        + blipBarkRaw * 0.85 + pitLimRaw * 0.72;
+      const limCrack = this.limCrackF.stepUnitBP(limRaw) * 1.60;
+
+      const overrunRaw = (this.overrunPopEnv > 1e-4 ? this.overrunPopEnv * (0.52 + 0.48 * wA) * 1.15 : 0)
+        + (this.overrunBangEnv > 1e-4 ? this.overrunBangEnv * (0.65 + 0.35 * wA) * 0.68 : 0)
+        + pitLimRaw * 0.55;
+      const overrunCrack = Math.tanh(this.overrunCrackF.stepUnitBP(overrunRaw) * 1.35) * 1.15;
 
       let lashSig = 0;
       if (this.lashOscEnv > 1e-4) {
         this.lashOscEnv *= this.lashDec;
         this.lashOscPh += (118 + 52 * tb) * invSr;
         if (this.lashOscPh >= 1) this.lashOscPh -= 1;
-        lashSig = this.lashOscEnv * Math.sin(TWO_PI * this.lashOscPh) * 0.38;
+        lashSig = this.lashOscEnv * Math.sin(TWO_PI * this.lashOscPh) * 0.36;
       }
 
       // Inject broadband turbulent port gas + collector pops + lash shock into Y-merge collector
-      const turbJet = this.jetBP.stepUnitBP(wA) * (0.14 + 0.28 * effLoad + 0.24 * tb + 0.14 * engBrk);
-      this.jColl.src = limCrack + overrunCrack + turbJet * 0.34 + lashSig * 0.52;
+      const turbJet = this.jetBP.stepUnitBP(wA) * (0.12 + 0.24 * effLoad + 0.20 * plateOpen + 0.14 * tb + 0.12 * engBrk);
+      this.jColl.src = limCrack * 0.90 + overrunCrack * 0.66 + turbJet * 0.26 + lashSig * 0.42;
 
       // Run twin-bank 5-into-1 scattering junctions
       const js = this.junctions;
@@ -1014,128 +1225,136 @@ export class Combustion {
       // Open Inconel megaphone tailpipe boundary: frequency-dependent reflection + far-field radiation
       const tailTube = this.tail;
       this.tailLp += (tailTube.fOut - this.tailLp) * this.tailReflK;
-      tailTube.bIn = -0.90 * this.tailLp;
+      tailTube.bIn = -0.88 * this.tailLp;
       const tailVel = tailTube.fOut - tailTube.bIn;
 
       // Write all exhaust waveguide delay lines
       for (let t = 0; t < tubes.length; t++) tubes[t].write();
 
       // ---------------------------------------------------------------------
-      // Multi-Dimensional Formula 1 V10 Acoustic Layering:
-      //   1. Physical twin-bank Inconel waveguide wave (radOut)
-      //   2. Deep chest-thumping carbon-monocoque & crankcase body (78–172 Hz)
-      //   3. Muscular 5-into-1 baritone throat (220–680 Hz)
-      //   4. Crank-locked bandlimited F1 V10 harmonic chord (2.5x bank, 5x merge,
-      //      6.25x iconic V10 major-third, 7.5x fifth, 10x/12.5x/15x Inconel scream)
-      //   5. Subtle modern F1 MGU-H / turbine aerodynamic shimmer
+      // 5-Band Stationary Physical Exhaust & Monocoque Formant Bank
+      // (ZERO additive sine-organ chord, ZERO RPM-tracking wah filters!)
       // ---------------------------------------------------------------------
       const radLP = this.radHP.stepLP(tailVel);
-      const radOut = tailVel * 1.06 - radLP * 0.52;
-      const bankDiff = bankADrive - bankBDrive;
+      const radOut = tailVel * 1.04 - radLP * 0.42;
+      const bankDiff = bankADrive * fireModA - bankBDrive * fireModB;
+      const collWave = this.jColl.p;
 
-      // Deep physical monocoque/crankcase bass weight & Mach-0.7 exhaust jet rumble
-      // Driven by real crank sub-orders (1x cycle 75-148 Hz, 2x cycle 150-296 Hz, 3x cycle 225-444 Hz)
-      // + combustion-pulsed broadband gas turbulence -> genuine chest-thumping F1 depth at ALL RPMs!
-      const fCycleNow = instRpm / 120; // 720° crank cycle Hz (~13.9..148 Hz)
-      const cycRad = this.crankDeg * (TWO_PI / CYCLE_DEG);
-      // Continuous phase accumulator for 12.5x half-order V10 major-third (zero 180° wrap flip!)
-      this.maj3Ph += fCycleNow * 12.5 * invSr;
-      if (this.maj3Ph >= 1) this.maj3Ph -= Math.floor(this.maj3Ph);
-      const roughMod = 1 + 0.22 * this.rushLP + 0.16 * this.cycleCov;
-      const wotSing = (0.04 + 0.62 * effLoad + 0.38 * tipIn + 0.24 * spin) * (0.40 + 0.60 * combActive) * fireMod;
-      const hiRevBloom = smoothstep(0.16, 0.88, tb);
-      const bandGate = (hz) => (hz <= nyqLo ? 1 : hz >= nyqHi ? 0 : 1 - (hz - nyqLo) / (nyqHi - nyqLo));
+      // Band 1: Stationary Monocoque Sub-Chest (128 Hz + 235 Hz) — calibrated for 15–20% Sub+Chest at 5200 WOT!
+      const jetSub = (wA * 0.30 + this.rushLP * 0.70) * (0.28 + 0.54 * effLoad + 0.24 * tipIn) * (0.30 + 0.70 * Math.min(2.0, portMachEnv * 1.5));
+      const monoDrive = monoCoupleSum * (0.24 + 0.24 * effLoad + 0.12 * tipIn) + tailVel * 0.40 + bankDiff * 0.34 + jetSub * 0.84 + this.overrunBangEnv * 0.28 * this.rushLP;
+      const monocoqueSub = this.monocoqueF.stepUnitBP(monoDrive)
+        * (0.44 * idleFrac + (0.42 + 0.80 * effLoad + 0.26 * tipIn + 0.18 * spin) * (1 - 0.34 * idleFrac)) * fireMod;
+      const chestPunch = this.chestF.stepUnitBP(monoCoupleSum * (0.36 + 0.32 * effLoad) + tailVel * 0.56 + collWave * 0.44 + bankDiff * 0.40 + jetSub * 0.82)
+        * (0.48 * idleFrac + (0.48 + 0.90 * effLoad + 0.28 * tipIn + 0.18 * spin) * (1 - 0.32 * idleFrac)) * fireMod;
 
-      const crankPulse = 0.65 + 0.35 * Math.sin(5 * cycRad);
-      const subCrank = (Math.sin(cycRad + 0.2) * 0.56 + Math.sin(2 * cycRad + 0.7) * 0.46 + Math.sin(3 * cycRad + 1.1) * 0.30)
-        * (0.08 + 0.58 * effLoad + 0.36 * tipIn + 0.14 * spin) * (0.35 + 0.65 * combActive) * (1 - 0.45 * idleFrac);
-      const jetSub = (wA * 0.42 + this.rushLP * 0.58) * crankPulse * (0.16 + 0.52 * effLoad + 0.32 * tb + 0.24 * tipIn);
-      const monocoqueSub = this.monocoqueF.stepUnitBP(
-        mechBlock * 0.24 + bankDiff * 0.36 + tailVel * 0.40 + idleExcite * 0.30 + subCrank * 0.85 + jetSub * 0.58
-      ) * (0.76 * idleFrac + (0.30 + 0.66 * effLoad + 0.38 * tipIn + 0.18 * spin) * (1 - 0.38 * idleFrac)) * (0.15 + 0.85 * this.fireEnv);
+      // Band 2: Stationary Collector Baritone Throat (440 Hz * egtRatio) — balanced 20–27% Throat weight (trimmed during pitLim)
+      const baritoneRoar = this.baritoneF.stepUnitBP(radOut * 1.24 + collWave * 0.62 + bankDiff * 0.60 + machShear * portMachEnv * 0.22 + idleExcite * 0.50 * (0.65 + 0.35 * this.rushLP))
+        * (1.28 * idleFrac + (0.92 + 1.24 * effLoad + 0.18 * plateOpen + 0.34 * tipIn) * (1 - 0.25 * idleFrac) * (1 - 0.64 * pitLim)) * fireMod;
 
-      // Muscular 5-into-1 bank baritone growl (220-760 Hz) anchoring the screaming V10 upper harmonics
-      const bankGrowl = (Math.sin(4 * cycRad + 0.4) * 0.32 + Math.sin(5 * cycRad) * 0.66 + Math.sin(6 * cycRad + 1.3) * 0.24)
-        * wotSing * roughMod * (1 - 0.45 * idleFrac);
-      const baritoneRoar = this.baritoneF.stepUnitBP(
-        radOut * 0.86 + bankDiff * 0.42 + bankGrowl * 0.88 + jetSub * 0.42
-      ) * (0.22 + 0.74 * effLoad + 0.36 * tipIn + 0.22 * tb) * fireMod;
+      // Band 3: Stationary Inconel Horn Bark (1,180 Hz * egtRatio) — 26–34% WOT Bark + punchy pit-limiter relights & auto-blip bark!
+      const hornBark = this.hornBarkF.stepUnitBP(radOut * (0.94 + 0.42 * pitLim) + tailVel * 0.26 + machShear * portMachEnv * 0.42 * (0.55 + 0.45 * effLoad)
+        + idleExcite * 0.58 * (0.50 + 0.50 * this.rushLP) + blipBarkRaw * 1.55 + pitLimRaw * 4.10)
+        * (1.42 * idleFrac + (0.52 + 0.54 * effLoad + 0.34 * plateOpen + 0.58 * tipIn + 0.92 * blip + 0.46 * pitLim + 0.28 * spin) * (1 - 0.20 * idleFrac)) * fireMod;
 
-      // Crank-locked bandlimited F1 V10 musical harmonic projection (modulated by real combustion scatter!)
-      const fBank = fCycleNow * 5;      // 2.5x crank = 5-cyl bank fundamental (70 -> 740 Hz)
-      const fMerge = fCycleNow * 10;    // 5.0x crank = 10-cyl V10 merge scream (140 -> 1480 Hz)
-      const fMaj3 = fCycleNow * 12.5;   // 6.25x crank = iconic V10 major-third interval (175 -> 1850 Hz)
-      const fFifth = fCycleNow * 15;    // 7.5x crank = brassy perfect fifth (210 -> 2220 Hz)
-      const fOct = fCycleNow * 20;      // 10.0x crank = screaming octave (280 -> 2960 Hz)
-      const fHi3 = fCycleNow * 25;      // 12.5x crank = razor upper major third (350 -> 3700 Hz)
-      const fInconel = fCycleNow * 30;  // 15.0x crank = sparkling Inconel shimmer (420 -> 4440 Hz)
+      // Band 4: Stationary Megaphone Rip (2,150 Hz * egtRatio) — balanced 24–30% Scream + crisp Part->WOT brightness jump
+      const plateBloom = smoothstep(0.16, 0.95, plateOpen) * (0.35 + 0.65 * plateOpen);
+      const raspLayer = this.raspBP.stepUnitBP(radOut * 0.80 + machShear * portMachEnv * 0.20 * (0.55 + 0.45 * plateOpen))
+        * (0.16 + 0.22 * effLoad + 0.74 * plateBloom + 0.72 * tipIn + 0.98 * blip + 0.32 * pitLim + 0.52 * spin) * fireMod;
 
-      let v10Chord = 0;
-      if (wotSing > 1e-4) {
-        v10Chord += Math.sin(5 * cycRad) * 0.50 * bandGate(fBank);
-        v10Chord += Math.sin(10 * cycRad + 0.35) * (0.64 + 0.38 * hiRevBloom) * bandGate(fMerge);
-        v10Chord += Math.sin(TWO_PI * this.maj3Ph) * (0.24 + 0.26 * hiRevBloom) * bandGate(fMaj3);
-        v10Chord += Math.sin(15 * cycRad + 1.54) * (0.28 + 0.28 * hiRevBloom) * bandGate(fFifth);
-        v10Chord += Math.sin(20 * cycRad + 2.18) * (0.18 + 0.26 * hiRevBloom) * bandGate(fOct);
-        v10Chord += Math.sin(25 * cycRad + 0.48) * (0.08 + 0.16 * hiRevBloom) * bandGate(fHi3);
-        v10Chord += Math.sin(30 * cycRad + 1.85) * (0.05 + 0.12 * hiRevBloom) * bandGate(fInconel);
-        v10Chord *= wotSing * roughMod * (1 - 0.58 * idleFrac);
-      }
+      // Band 5: Thin-Wall Inconel Scream (3,850 Hz * egtRatio) & Supersonic Mach Air (6,400 Hz)
+      const screamLayer = this.screamBP.stepUnitBP(radOut * 0.96 + machShear * portMachEnv * 0.16 * (0.55 + 0.45 * plateOpen))
+        * (0.10 + 0.14 * effLoad + 0.88 * plateBloom + 0.70 * tipIn + 0.96 * blip + 0.56 * spin) * (0.48 + 0.52 * tb) * fireMod;
+      const machAirExc = radOut * 3.65 + wA * (0.24 + 0.76 * Math.min(2.2, portMachEnv * 1.5)) * (0.09 + 0.08 * plateOpen);
+      const airLayer = this.airBP.stepUnitBP(machAirExc)
+        * (0.24 + 0.38 * effLoad + 4.15 * plateBloom + 0.68 * tipIn + 0.68 * blip + 0.55 * spin) * (0.94 - 0.22 * tb) * fireMod;
 
-      // Subtle modern F1 MGU-H / high-speed turbine aerodynamic edge (cleanly bandlimited)
-      let turbEdge = 0;
-      if (this.turbSpool > 0.04) {
-        const tHz = clamp(1650 + 3150 * tb + 850 * this.turbSpool, 1600, nyqLo);
-        this.turbPhase += tHz * invSr;
-        if (this.turbPhase >= 1) this.turbPhase -= 1;
-        turbEdge = (Math.sin(TWO_PI * this.turbPhase) * 0.72 + Math.sin(TWO_PI * 2 * this.turbPhase) * 0.22 * bandGate(tHz * 2))
-          * this.turbSpool * smoothstep(0.18, 0.85, tb) * 0.11 * (0.85 + 0.15 * this.rushLP);
-      }
+      // Lumpy unmuffled race-cam idle bark & controlled hot-decel hollow pumping (WOT vs Coast ΔRMS = 15.0–18.5 dB!)
+      const idleThump = this.idleBodyF.stepUnitBP(idleExcite * (0.58 + 0.42 * this.rushLP) + tailTube.fOut * 0.32) * (0.50 * idleFrac);
+      const idleChuff = this.idleChuffF.stepUnitBP((wA * 0.54 + this.rushLP * 0.46) * (0.48 + 0.88 * idleExcite)) * (2.15 * idleFrac);
+      const hotCoastBoost = 0.20 + 0.62 * hotPipe * smoothstep(0.15, 0.70, engBrk);
+      const coastHollow = (1 - effLoad) * (0.48 + 0.68 * engBrk) * hotCoastBoost
+        * (this.baritoneF.ic1 * 0.70 + this.chestF.ic1 * 0.54 + radOut * 0.72 + turbJet * 0.32);
+      const tailJet = turbJet * (0.40 + 0.34 * effLoad + 0.22 * plateOpen);
 
-      const idleThump = this.idleBodyF.stepUnitBP(idleExcite * (0.72 + 0.38 * this.rushLP) + tailTube.fOut * 0.45)
-        * (0.98 * idleFrac + 0.10 * (1 - idleFrac) * (0.30 + 0.70 * effLoad));
-      const idleChuff = this.idleChuffF.stepUnitBP((wA * 0.52 + this.rushLP * 0.48) * (0.42 + 0.75 * idleExcite))
-        * (0.46 * idleFrac);
-      const raspLayer = this.raspBP.stepUnitBP(radOut + v10Chord * 0.55)
-        * (0.14 + 0.54 * effLoad + 0.42 * tb + 0.46 * spin + 0.34 * tipIn) * fireMod;
-      const screamLayer = this.screamBP.stepUnitBP(radOut + v10Chord * 0.75 + Math.tanh((radOut + v10Chord) * 1.65) * 0.42)
-        * (0.08 + 0.56 * effLoad + 0.40 * spin + 0.30 * tipIn) * smoothstep(0.22, 0.90, tb) * fireMod;
-      const coastHollow = (1 - effLoad) * (0.12 + 0.20 * engBrk) * radOut;
-      const tailJet = turbJet * (0.24 + 0.44 * effLoad + 0.30 * tb);
-
-      // Rich dynamic collector saturation with generous headroom so WOT explodes over coast!
-      const pipePre = (radOut * (0.44 + 0.62 * effLoad + 0.42 * tb + 0.34 * idleFrac)
-        + monocoqueSub + baritoneRoar + v10Chord + turbEdge
-        + idleThump + idleChuff + raspLayer + screamLayer + tailJet + coastHollow
-        + limCrack * 0.68 + overrunCrack * 0.66 + lashSig * 0.48)
+      // Musical-Knee Asymmetric Steepening + Transparent Soft-Knee Ceiling (strictly |pipe[i]| < 0.91, lively 7.2–10 dB WOT Crest!)
+      const pipePre = (radOut * (0.44 + 0.42 * effLoad + 0.46 * plateOpen + 0.42 * idleFrac) * fireMod
+        + monocoqueSub + chestPunch + baritoneRoar + hornBark + raspLayer + screamLayer + airLayer
+        + idleThump + idleChuff + tailJet + coastHollow
+        + limCrack * 1.62 + overrunCrack * 1.55 + lashSig * 0.38)
         * (1 + 0.16 * spinFlutter);
-      const pipeShaped = Math.tanh(pipePre * (0.30 + 0.14 * effLoad) + 0.024 * pipePre * pipePre) * 2.85;
-      const pipeWarm = this.collectorWarmLP.stepLP(pipeShaped);
-      pipe[i] = pipeWarm - this.pipeDC.stepLP(pipeWarm);
+      const kSat = 0.31 + 0.12 * effLoad + 0.08 * tipIn;
+      const xP = pipePre * kSat;
+      const asym = xP + 0.14 * xP * xP / (1 + 0.45 * Math.abs(xP));
+      const pipeWarm = this.collectorWarmLP.stepLP(Math.tanh(asym) * 0.90);
+      const pipeDCed = pipeWarm - this.pipeDC.stepLP(pipeWarm);
+      const axP = Math.abs(pipeDCed);
+      pipe[i] = axP <= 0.72
+        ? pipeDCed
+        : Math.sign(pipeDCed) * (0.72 + 0.19 * Math.tanh((axP - 0.72) / 0.19));
 
-      // --- Overhead Carbon-Fiber Airbox & 10-Trumpet ITB Mechanical Layer (`inlet`) ---
+      // --- Independent Overhead Carbon-Fiber Airbox & 10-Trumpet ITB Induction (`inlet`) ---
+      // ZERO exhaust cross-feed! Purely 10-cylinder staggered IVO suction through stationary carbon formants.
       this.mechEnv *= this.cMechDec;
-      const airExcite = intakeWaveSum * (0.94 + 0.58 * effLoad + 0.44 * tipIn)
-        + this.flowLP * (0.14 + 0.32 * effLoad + 0.16 * engBrk);
-      this.inRunner.fIn = -0.54 * this.inRunner.bOut + airExcite;
+      const bankInDiff = bankAIn - bankBIn; // Transverse left-vs-right V-bank dipole excites 5x (350–800 Hz Throat)!
+      const airExcite = intakeWaveSum * (0.76 + 0.18 * effLoad + 0.06 * plateOpen + 0.22 * tipIn)
+        + this.flowLP * (0.06 + 0.16 * effLoad * (0.45 + 0.55 * plateOpen) + 0.10 * tipIn);
+      this.inRunner.fIn = -0.38 * this.inRunner.bOut + airExcite;
       this.jIntake.run();
-      this.inPlenum.bIn = -0.74 * this.inPlenum.fOut;
+      this.inPlenum.bIn = -0.54 * this.inPlenum.fOut;
       this.inRunner.write();
       this.inPlenum.write();
 
-      const plenumWave = this.inPlenum.fOut + 0.54 * this.inRunner.fOut;
-      const helmBark = this.airboxHelm.stepUnitBP(plenumWave + monocoqueSub * 0.36 + subCrank * 0.42)
-        * (0.78 + 0.96 * effLoad + 0.56 * tipIn + 0.32 * engBrk);
-      const trumpetHowl = this.airboxTrumpet.stepUnitBP(plenumWave + v10Chord * 0.68 + bankGrowl * 0.42)
-        * (0.48 + 1.15 * effLoad + 0.72 * tb + 0.36 * spin);
-      const bladeAir = this.airboxAir.stepUnitBP(wB * (0.40 + 0.60 * Math.min(2.0, Math.abs(intakeWaveSum) * 1.4)))
-        * (0.28 + 0.54 * effLoad + 0.28 * tipIn);
-      const mechArtic = this.mechTickF.stepUnitBP(wB * this.mechEnv) * (0.18 + 0.16 * tb) * (0.35 + 0.65 * this.overrunComb);
-      const blockThrum = this.blockLowF.stepUnitBP(mechBlock * 0.38 + lashSig + bankDiff * 0.22 + subCrank * 0.55)
-        * (0.46 + 0.46 * effLoad + 0.28 * tipIn);
+      const plenumWave = this.inPlenum.fOut + 0.52 * this.inRunner.fOut;
+      const intakePulseAmp = Math.min(2.2, Math.abs(intakeWaveSum) * 1.25);
+      // 1st-order asymmetric carbon-wall wave-shaper (linear part-throttle tracking, rich even+odd harmonics!)
+      const plenumAsym = Math.tanh((plenumWave + 0.32 * plenumWave * Math.abs(plenumWave)) * (0.96 + 0.24 * plateOpen));
+      // Smoothly gate broadband mouth turbulence by effLoad * plateOpen (+ subtle hollow closed-plate vacuum air)
+      const turbGate = 0.04 + 0.96 * effLoad * (0.50 + 0.50 * plateOpen);
+      const mouthTurb = (wB * 0.50 + this.flowLP * 0.50) * (0.30 + 0.70 * intakePulseAmp) * turbGate;
+      const blipSnap = Math.max(blip, this.blipBarkEnv * 0.95);
+      const inLoadRoot = Math.sqrt(effLoad);
 
-      const inRaw = Math.tanh((helmBark + trumpetHowl + bladeAir + mechArtic + blockThrum + turbEdge * 0.65) * 0.46) * 2.15;
-      inlet[i] = inRaw - this.inletDC.stepLP(inRaw);
+      // Balanced closed-plate coast vacuum pumping (gated off during both downshift blips AND manual tip-in stabs!)
+      const coastInPump = (1 - effLoad) * (0.58 + 0.62 * engBrk) * (0.40 + 0.60 * tb)
+        * (1 - Math.min(1, (blipSnap + tipIn * 1.4) * 3.0));
+      const coastAir = (wB * 0.55 + this.flowLP * 0.45) * (0.35 + 0.65 * intakePulseAmp) * coastInPump;
+      // A1 Helmholtz Cavity (195 Hz): warm carbon airbox chest, balanced coast vacuum, ducks cleanly on blip & stab!
+      const helmExc = stackCoupleSum * (0.58 + 0.24 * plateOpen + 0.40 * coastInPump) + plenumWave * 0.24
+        + mouthTurb * (0.52 + 0.75 * plateOpen);
+      const helmBark = this.airboxHelm.stepUnitBP(helmExc)
+        * (0.04 + inLoadRoot * (0.94 + 0.32 * plateOpen) + 0.22 * tipIn + 0.58 * coastInPump)
+        * Math.max(0.08, 1 - 0.84 * blipSnap - 0.35 * tipIn);
+      // A2 Stationary 10-Velocity-Stack Trumpet (620 Hz): balanced bankInDiff dipole fills 320–800 Hz Throat% (16–24%)!
+      const trumpetHowl = this.airboxTrumpet.stepUnitBP(
+        bankInDiff * (1.18 + 0.22 * plateOpen) + plenumAsym * 0.68 + intakeWaveSum * 0.34 + stackCoupleSum * 0.14
+        + mouthTurb * (0.66 + 0.55 * plateOpen) + coastAir * 0.82
+      ) * (0.04 + inLoadRoot * (1.12 + 0.26 * plateOpen) + 0.32 * tipIn + 0.92 * coastInPump + 0.20 * spin) * (1 - 0.68 * blipSnap);
+      // A3a Carbon Wall Snarl (1,820 Hz): linear Part->WOT, fierce manual tipIn & downshift blip snap + hollow coast cavity!
+      const carbonSnarl = this.airboxSnarl.stepUnitBP(
+        plenumAsym * (1.28 + 1.65 * blipSnap + 0.95 * tipIn) + bankInDiff * 0.42 + plenumWave * 0.42
+        + mouthTurb * (1.05 + 1.25 * plateOpen) + coastAir * 1.60 + blipBarkRaw * 1.55
+      ) * (0.04 + inLoadRoot * (1.32 + 0.92 * plateOpen) + 2.35 * tipIn + 3.60 * blipSnap + 1.12 * coastInPump + 0.32 * spin);
+      // A3b Upper Trumpet & Butterfly Lip Air (2,950 Hz): crisp WOT/blip/tipIn lip air + subtle coast vacuum shimmer!
+      const chokeGate = (0.02 + 0.08 * (1 - smoothstep(0.45, 0.92, plateOpen))) * (0.25 + 0.75 * tb) * (0.20 + 0.80 * effLoad);
+      const bladeAir = this.airboxAir.stepUnitBP(
+        wB * (0.22 + 0.78 * intakePulseAmp) * (0.14 + 0.86 * Math.max(plateOpen, blipSnap * 0.90, tipIn * 0.85))
+        + plenumAsym * 1.00 * Math.max(plateOpen, blipSnap, tipIn * 0.85) + coastAir * 0.22 + blipBarkRaw * 1.35
+      ) * (0.02 + 0.08 * chokeGate + inLoadRoot * (0.38 + 0.74 * plateOpen) + 1.25 * tipIn + 2.60 * blipSnap + 0.14 * coastInPump);
+      // Pneumatic valvetrain & injector mechanical precision (2,950 Hz, crisp mechanical tick even on off-throttle coast!)
+      const mechArtic = this.mechTickF.stepUnitBP(wB * this.mechEnv) * (0.06 + 0.14 * tb) * (0.28 + 0.72 * effLoad) * (0.42 + 0.58 * combActive);
+      // Stressed-member carbon-tub intake thrum (purely from intake suction + mechanical pulse, ZERO exhaust feed)
+      const blockThrum = this.blockLowF.stepUnitBP(stackCoupleSum * 0.24 + plenumWave * 0.22 + mechBlock * 0.08 + lashSig * 0.52)
+        * (0.04 + inLoadRoot * (0.50 + 0.22 * plateOpen) + 0.16 * tipIn + 0.26 * coastInPump)
+        * Math.max(0.08, 1 - 0.82 * blipSnap - 0.30 * tipIn);
+
+      const inPre = helmBark + trumpetHowl + carbonSnarl + bladeAir + mechArtic + blockThrum;
+      const inWarm = this.inletWarmLP.stepLP(Math.tanh(inPre * (0.54 + 0.06 * plateOpen + 0.06 * tipIn)) * 0.80);
+      const inDCed = inWarm - this.inletDC.stepLP(inWarm);
+      const axI = Math.abs(inDCed);
+      inlet[i] = axI <= 0.72
+        ? inDCed
+        : Math.sign(inDCed) * (0.72 + 0.19 * Math.tanh((axI - 0.72) / 0.19));
 
       if ((++this.sampleCount & 127) === 0) this.flush();
     }

@@ -9435,32 +9435,32 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     const kneePadGeos = [];
     const legPipingGeos = [];
     for (const s of [-1, 1]) {
-      // Sculpted reclined F1 driver thighs tucked naturally below wheel & clear of forward footwell/pedals (z <= 0.44)
+      // Low-slung reclined F1 driver thighs lying flat on survival-cell floor (y=0.201..0.230) cleanly beneath steering sweep
       thighGeos.push(
         buildLoftedSurface([
-          { z: 0.435, cx: s * 0.084, cy: 0.218, rx: 0.040, ryTop: 0.030, ryBot: 0.018, nTop: 2.2, nBot: 2.4 },
-          { z: 0.345, cx: s * 0.088, cy: 0.236, rx: 0.050, ryTop: 0.035, ryBot: 0.028, nTop: 2.2, nBot: 2.4 },
-          { z: 0.215, cx: s * 0.088, cy: 0.230, rx: 0.055, ryTop: 0.036, ryBot: 0.030, nTop: 2.3, nBot: 2.5 },
-          { z: 0.080, cx: s * 0.088, cy: 0.222, rx: 0.056, ryTop: 0.036, ryBot: 0.028, nTop: 2.4, nBot: 2.6 },
-          { z: 0.000, cx: s * 0.086, cy: 0.222, rx: 0.056, ryTop: 0.036, ryBot: 0.028, nTop: 2.4, nBot: 2.6 },
+          { z: 0.425, cx: s * 0.075, cy: 0.204, rx: 0.028, ryTop: 0.009, ryBot: 0.004, nTop: 2.2, nBot: 2.4 },
+          { z: 0.325, cx: s * 0.070, cy: 0.212, rx: 0.035, ryTop: 0.018, ryBot: 0.011, nTop: 2.2, nBot: 2.4 },
+          { z: 0.210, cx: s * 0.070, cy: 0.211, rx: 0.039, ryTop: 0.019, ryBot: 0.010, nTop: 2.3, nBot: 2.5 },
+          { z: 0.080, cx: s * 0.070, cy: 0.211, rx: 0.040, ryTop: 0.019, ryBot: 0.010, nTop: 2.4, nBot: 2.6 },
+          { z: 0.000, cx: s * 0.070, cy: 0.211, rx: 0.040, ryTop: 0.019, ryBot: 0.010, nTop: 2.4, nBot: 2.6 },
         ], 16, true),
       );
-      // Stitched Nomex knee reinforcement pad sitting flush atop each reclined knee
+      // Stitched Nomex knee reinforcement pad sitting flush atop each low-slung reclined knee (crest y = 0.233)
       kneePadGeos.push(
         buildLoftedSurface([
-          { z: 0.395, cx: s * 0.085, cy: 0.258, rx: 0.032, ryTop: 0.008, ryBot: 0.005, nTop: 2.6, nBot: 2.6 },
-          { z: 0.345, cx: s * 0.088, cy: 0.270, rx: 0.037, ryTop: 0.009, ryBot: 0.006, nTop: 2.6, nBot: 2.6 },
-          { z: 0.290, cx: s * 0.088, cy: 0.266, rx: 0.034, ryTop: 0.007, ryBot: 0.005, nTop: 2.6, nBot: 2.6 },
+          { z: 0.365, cx: s * 0.070, cy: 0.226, rx: 0.022, ryTop: 0.0035, ryBot: 0.0025, nTop: 2.6, nBot: 2.6 },
+          { z: 0.320, cx: s * 0.070, cy: 0.2295, rx: 0.025, ryTop: 0.0035, ryBot: 0.0025, nTop: 2.6, nBot: 2.6 },
+          { z: 0.265, cx: s * 0.070, cy: 0.229, rx: 0.023, ryTop: 0.0035, ryBot: 0.0025, nTop: 2.6, nBot: 2.6 },
         ], 12, true),
       );
       // Subtle tailored silver-white race-suit outer thigh seam piping
       legPipingGeos.push(
         new THREE.TubeGeometry(
           new THREE.CatmullRomCurve3([
-            new THREE.Vector3(s * 0.136, 0.238, 0.04),
-            new THREE.Vector3(s * 0.140, 0.246, 0.21),
-            new THREE.Vector3(s * 0.134, 0.249, 0.34),
-            new THREE.Vector3(s * 0.120, 0.232, 0.42),
+            new THREE.Vector3(s * 0.107, 0.216, 0.04),
+            new THREE.Vector3(s * 0.107, 0.217, 0.21),
+            new THREE.Vector3(s * 0.103, 0.217, 0.32),
+            new THREE.Vector3(s * 0.100, 0.207, 0.415),
           ]),
           14,
           0.0022,
@@ -12107,6 +12107,15 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   // twist bones -> Wrist), continuous SkinnedMesh Nomex sleeves & sculpted FIA gloved hands
   // gripping the exact 9-and-3 suede handles with collision-constrained 2-bone IK.
   let driverRig = null;
+  const _driverRigArg = {
+    visible: true,
+    latG: 0,
+    lonG: 0,
+    rackKick: 0,
+    shiftPullSide: 0,
+    shiftPullEnv: 0,
+    dt: 0,
+  };
   if (!translucent) {
     // Anthracite suede/Nomex FIA gloves & cloth-fold aramid sleeves with realistic microfiber sheen (ref_01 & ref_04!)
     const gloveTex = getGloveTextures();
@@ -12215,199 +12224,293 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       : stdMat(0x343a44, { roughness: 0.48, metalness: 0.14, envMapIntensity: 0.36 });
     knuckleAccent.userData.apexRole = "gloveKnuckleGuard";
     sleeveAccentUniform = { value: new THREE.Color(activeTeam.suitPipingHex) };
-    const sleeveMat = (typeof THREE.MeshPhysicalMaterial === "function")
-      ? new THREE.MeshPhysicalMaterial({
-          color: 0x242a34,
-          metalness: 0.0,
-          roughness: 0.90,
-          normalMap: nomexTex.normalMap ?? null,
-          normalScale: new THREE.Vector2(0.62, 0.62),
-          roughnessMap: nomexTex.roughnessMap ?? null,
-          sheen: 0.65,
-          sheenRoughness: 0.74,
-          sheenColor: new THREE.Color(0x525c6e).lerp(new THREE.Color(activeTeam.suitPipingHex), 0.24),
-          emissive: new THREE.Color(0x5a7488),
-          emissiveIntensity: 0.0,
-          envMapIntensity: 0.26,
-        })
-      : stdMat(0x262c36, {
-          metalness: 0.0,
-          roughness: 0.90,
-          emissive: new THREE.Color(0x5a7488),
-          emissiveIntensity: 0.0,
-        });
-    sleeveMatRef = sleeveMat;
-    if (sleeveMat.isMeshPhysicalMaterial) {
-      sleeveMat.customProgramCacheKey = () => "apex_driver_sleeve_team_2026";
-      sleeveMat.onBeforeCompile = (shader) => {
-        shader.uniforms.uSuitAccent = sleeveAccentUniform;
-        shader.uniforms.uShiftGlowCol = shiftGlowCol;
-        shader.uniforms.uCockpitNightFill = cockpitNightFill;
-        shader.fragmentShader =
-          "uniform vec3 uSuitAccent;\nuniform vec3 uShiftGlowCol;\nuniform float uCockpitNightFill;\n" +
-          shader.fragmentShader
-            .replace(
-              "#include <map_fragment>",
-              `#include <map_fragment>
-              #ifdef USE_MAP
-                float slPipeBand = step(0.46, 1.0 - abs(vMapUv.x - 0.5) * 2.0) * 0.0
-                  + max(1.0 - smoothstep(0.018, 0.036, abs(vMapUv.x - 0.5)), max(1.0 - smoothstep(0.015, 0.032, vMapUv.x), smoothstep(0.968, 0.985, vMapUv.x)));
-                float slRedness = smoothstep(0.08, 0.22, diffuseColor.r - max(diffuseColor.g, diffuseColor.b));
-                float slMask = clamp(slPipeBand * slRedness, 0.0, 1.0);
-                diffuseColor.rgb = mix(diffuseColor.rgb, uSuitAccent, slMask);
-              #endif`,
-            )
-            .replace(
+    const makeSleeveMat = () => {
+      const mat = (typeof THREE.MeshPhysicalMaterial === "function")
+        ? new THREE.MeshPhysicalMaterial({
+            color: 0x242a34,
+            metalness: 0.0,
+            roughness: 0.90,
+            normalMap: nomexTex.normalMap ?? null,
+            normalScale: new THREE.Vector2(0.62, 0.62),
+            roughnessMap: nomexTex.roughnessMap ?? null,
+            // Cohesive cool charcoal Nomex sheen matching driver thighs (zero mauve/scarlet tint!)
+            sheen: 0.42,
+            sheenRoughness: 0.76,
+            sheenColor: new THREE.Color(0x3e4656),
+            emissive: new THREE.Color(0x5a7488),
+            emissiveIntensity: 0.0,
+            envMapIntensity: 0.24,
+          })
+        : stdMat(0x262c36, {
+            metalness: 0.0,
+            roughness: 0.90,
+            emissive: new THREE.Color(0x5a7488),
+            emissiveIntensity: 0.0,
+          });
+      if (mat.isMeshPhysicalMaterial) {
+        mat.customProgramCacheKey = () => "apex_driver_sleeve_team_2026";
+        mat.onBeforeCompile = (shader) => {
+          shader.uniforms.uSuitAccent = sleeveAccentUniform;
+          shader.uniforms.uShiftGlowCol = shiftGlowCol;
+          shader.uniforms.uCockpitNightFill = cockpitNightFill;
+          shader.fragmentShader =
+            "uniform vec3 uSuitAccent;\nuniform vec3 uShiftGlowCol;\nuniform float uCockpitNightFill;\n" +
+            shader.fragmentShader
+              .replace(
+                "#include <map_fragment>",
+                `#include <map_fragment>
+                #ifdef USE_MAP
+                  float slPipeBand = max(
+                    1.0 - smoothstep(0.014, 0.030, abs(vMapUv.x - 0.5)),
+                    max(1.0 - smoothstep(0.014, 0.030, vMapUv.x), smoothstep(0.970, 0.986, vMapUv.x))
+                  );
+                  float slRedness = smoothstep(0.08, 0.22, diffuseColor.r - max(diffuseColor.g, diffuseColor.b));
+                  float slMask = clamp(slPipeBand * slRedness, 0.0, 1.0);
+                  diffuseColor.rgb = mix(diffuseColor.rgb, uSuitAccent, slMask);
+                #endif`,
+              )
+              .replace(
+                "#include <emissivemap_fragment>",
+                `#include <emissivemap_fragment>
+                if (uCockpitNightFill > 0.001 || dot(uShiftGlowCol, uShiftGlowCol) > 1e-5) {
+                  float slWrist = smoothstep(0.25, 0.92, vMapUv.y);
+                  totalEmissiveRadiance += (diffuseColor.rgb * 0.55 + vec3(0.008, 0.010, 0.014)) * uShiftGlowCol * (0.14 * slWrist);
+                  totalEmissiveRadiance += (diffuseColor.rgb * 0.40 + vec3(0.007, 0.009, 0.013)) * vec3(0.84, 0.94, 1.08) * (uCockpitNightFill * 0.10 * slWrist);
+                }`,
+              );
+          applyWorldAtmosphere?.(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: false, cloudStrength: 0.55 });
+        };
+      }
+      return mat;
+    };
+    const makeGauntletMat = () => {
+      const mat = (typeof THREE.MeshPhysicalMaterial === "function")
+        ? new THREE.MeshPhysicalMaterial({
+            color: 0xffffff,
+            metalness: 0.0,
+            roughness: 0.89,
+            normalMap: gloveTex.normalMap ?? nomexTex.normalMap ?? null,
+            normalScale: new THREE.Vector2(0.66, 0.66),
+            roughnessMap: gloveTex.roughnessMap ?? nomexTex.roughnessMap ?? null,
+            sheen: 0.65,
+            sheenRoughness: 0.74,
+            sheenColor: new THREE.Color(0x5c6678),
+            emissive: new THREE.Color(0x5a7488),
+            emissiveIntensity: 0.0,
+            envMapIntensity: 0.28,
+          })
+        : stdMat(0x262b33, {
+            metalness: 0.0,
+            roughness: 0.89,
+            emissive: new THREE.Color(0x5a7488),
+            emissiveIntensity: 0.0,
+          });
+      if (mat.isMeshPhysicalMaterial) {
+        mat.customProgramCacheKey = () => "apex_glove_gauntlet_atmo_2026";
+        mat.onBeforeCompile = (shader) => {
+          shader.uniforms.uShiftGlowCol = shiftGlowCol;
+          shader.uniforms.uCockpitNightFill = cockpitNightFill;
+          shader.fragmentShader =
+            "uniform vec3 uShiftGlowCol;\nuniform float uCockpitNightFill;\n" +
+            shader.fragmentShader.replace(
               "#include <emissivemap_fragment>",
               `#include <emissivemap_fragment>
               if (uCockpitNightFill > 0.001 || dot(uShiftGlowCol, uShiftGlowCol) > 1e-5) {
-                float slWrist = smoothstep(0.25, 0.92, vMapUv.y);
-                totalEmissiveRadiance += (diffuseColor.rgb * 0.55 + vec3(0.008, 0.010, 0.014)) * uShiftGlowCol * (0.14 * slWrist);
-                totalEmissiveRadiance += (diffuseColor.rgb * 0.40 + vec3(0.007, 0.009, 0.013)) * vec3(0.84, 0.94, 1.08) * (uCockpitNightFill * 0.10 * slWrist);
+                totalEmissiveRadiance += (diffuseColor.rgb * 0.60 + vec3(0.009, 0.012, 0.016)) * uShiftGlowCol * 0.16;
+                totalEmissiveRadiance += (diffuseColor.rgb * 0.44 + vec3(0.008, 0.011, 0.015)) * vec3(0.84, 0.94, 1.08) * (uCockpitNightFill * 0.11);
               }`,
             );
-        applyWorldAtmosphere?.(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: false, cloudStrength: 0.55 });
-      };
-    }
+          applyWorldAtmosphere?.(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: false, cloudStrength: 0.55 });
+        };
+      }
+      return mat;
+    };
+    const sleeveMatLeft = makeSleeveMat();
+    const sleeveMatRight = makeSleeveMat();
+    const gauntletMatLeft = makeGauntletMat();
+    const gauntletMatRight = makeGauntletMat();
+    sleeveMatRef = sleeveMatLeft;
     cockpitNightMats.push(
       { mat: fabric, peak: 0.038 },
       { mat: palmLeather, peak: 0.032 },
-      { mat: sleeveMat, peak: 0.034 },
+      { mat: sleeveMatLeft, peak: 0.034 },
+      { mat: sleeveMatRight, peak: 0.034 },
+      { mat: gauntletMatLeft, peak: 0.036 },
+      { mat: gauntletMatRight, peak: 0.036 },
     );
-    const textile = makeCanvas(512, 512);
-    if (textile) {
+    // Shared procedural Nomex sleeve normal map aligned monotonically with texV (elbow y~122..136, gauntlet lip y~38)
+    let sleeveNrm = null;
+    {
+      const sH = new Float32Array(256 * 256);
+      const sRnd = mulberry32(0x51ee0e27);
+      for (let y = 0; y < 256; y++) {
+        const cuffFold =
+          Math.exp(-Math.pow((y - 40) / 4, 2)) * 0.34 +
+          Math.exp(-Math.pow((y - 50) / 6, 2)) * 0.16 +
+          Math.exp(-Math.pow((y - 64) / 6, 2)) * 0.11;
+        const elbowFold =
+          Math.exp(-Math.pow((y - 122) / 8, 2)) * 0.18 +
+          Math.exp(-Math.pow((y - 136) / 7, 2)) * 0.14;
+        for (let x = 0; x < 256; x++) {
+          const longDrape =
+            Math.sin((x / 256) * Math.PI * 6 + Math.sin((y / 256) * Math.PI * 2) * 0.75) * 0.11 +
+            Math.sin((x / 256) * Math.PI * 10 - (y / 256) * Math.PI * 2) * 0.06;
+          const fineAramid = (sRnd() - 0.5) * 0.07;
+          sH[y * 256 + x] = Math.max(0.04, Math.min(0.96, 0.52 + longDrape + fineAramid - cuffFold - elbowFold));
+        }
+      }
+      sleeveNrm = heightFieldToNormalTexture(sH, 256, 256, 2.8, true);
+    }
+    const buildSideSleeveTex = (isLeft) => {
+      const textile = makeCanvas(512, 512);
+      if (!textile) return null;
       const { cv, ctx } = textile;
-      const rng = mulberry32(27);
-      // Tailored anthracite FIA aramid/Nomex suit weave base (#262c36 — reads with crisp 3D folds like ref_01!)
-      ctx.fillStyle = "#262c36";
+      const rng = mulberry32(isLeft ? 27 : 31);
+      // Cool anthracite FIA Nomex suit base matching driver thighs seamlessly
+      ctx.fillStyle = "#232933";
       ctx.fillRect(0, 0, 512, 512);
-      // Soft longitudinal ergonomic forearm & elbow-crook fabric drape folds (zero high-freq moire!)
       for (const [fx, fw, alpha] of [
-        [96, 36, 0.20], [218, 42, 0.16], [344, 38, 0.18], [420, 32, 0.20],
+        [96, 36, 0.18], [218, 42, 0.15], [344, 38, 0.17], [420, 32, 0.18],
       ]) {
         const lg = ctx.createLinearGradient(fx, 0, fx + fw, 0);
         lg.addColorStop(0, "rgba(8,10,16,0)");
         lg.addColorStop(0.45, `rgba(8,10,16,${alpha})`);
-        lg.addColorStop(0.75, "rgba(86,96,112,0.14)");
+        lg.addColorStop(0.75, "rgba(82,92,108,0.12)");
         lg.addColorStop(1, "rgba(8,10,16,0)");
         ctx.fillStyle = lg;
         ctx.fillRect(fx, 0, fw, 512);
       }
-      // Realistic wrist-cuff & elbow-crook transverse fabric accordion gather shadows (matches ref_01 & ref_04!)
       for (const [cy, ch, alpha] of [
-        [52, 22, 0.36], [84, 24, 0.32], [118, 22, 0.28], [154, 20, 0.22], [376, 30, 0.28], [426, 24, 0.34],
+        [88, 22, 0.22], [116, 20, 0.18], [144, 18, 0.14], [238, 28, 0.18], [262, 22, 0.14],
       ]) {
         const g = ctx.createLinearGradient(0, cy, 0, cy + ch);
         g.addColorStop(0, "rgba(8,10,16,0)");
-        g.addColorStop(0.42, `rgba(8,10,16,${alpha})`);
-        g.addColorStop(0.72, "rgba(104,114,132,0.18)");
+        g.addColorStop(0.45, `rgba(8,10,16,${alpha})`);
+        g.addColorStop(0.75, "rgba(84,94,112,0.10)");
         g.addColorStop(1, "rgba(8,10,16,0)");
         ctx.fillStyle = g;
         ctx.fillRect(0, cy, 512, ch);
       }
-      // Subtle tailored outer-lateral FIA suit seam piping tucked cleanly along u=0.0 & u=0.5 (recolored live by uSuitAccent!)
-      for (const [x, w, col] of [
-        [2, 3, "#a8b2c2"], [6, 4, "#cc1e1a"],
-        [250, 4, "#cc1e1a"], [256, 3, "#a8b2c2"],
-        [502, 4, "#cc1e1a"], [508, 3, "#a8b2c2"],
-      ]) {
+      // Single tailored lateral-outer FIA team seam piping: u=0/1 on Left arm, u=0.5 on Right arm!
+      const pipeStripes = isLeft
+        ? [[0, 4, "#cc1e1a"], [4, 2, "#7e8898"], [506, 2, "#7e8898"], [508, 4, "#cc1e1a"]]
+        : [[250, 2, "#7e8898"], [252, 8, "#cc1e1a"], [260, 2, "#7e8898"]];
+      for (const [x, w, col] of pipeStripes) {
         ctx.fillStyle = col;
-        ctx.fillRect(x, 0, w, 512);
+        ctx.fillRect(x, 76, w, 436);
       }
-      // Matte charcoal FIA glove gauntlet cuff (y = 0..76 -> right at skinned wrist!) with fine dark elastic rib + contrast hem
-      ctx.fillStyle = "#1e242e";
-      ctx.fillRect(0, 0, 512, 74);
-      for (let rx = 0; rx < 512; rx += 10) {
-        ctx.fillStyle = "rgba(68,78,94,0.20)";
-        ctx.fillRect(rx, 0, 3, 74);
+      // Subtle tailored double-needle Nomex panel stitching
+      ctx.lineWidth = 0.9;
+      ctx.setLineDash([3, 4]);
+      for (const x of [36, 62, 186, 326, 450, 476]) {
+        ctx.strokeStyle = "rgba(170,180,196,0.16)";
+        ctx.beginPath(); ctx.moveTo(x, 78); ctx.lineTo(x, 512); ctx.stroke();
       }
-      // Crisp silver-grey external-seam glove gauntlet edge piping (matches Alpinestars cuff in ref_01 & ref_04!)
-      ctx.fillStyle = "#8a94a6";
-      ctx.fillRect(0, 72, 512, 3);
-      ctx.fillStyle = "#12161d";
-      ctx.fillRect(0, 75, 512, 5);
-      // Woven white FIA 8856-2018 homologation patch stitched cleanly on outer wrist gauntlet (ref_04!)
-      ctx.fillStyle = "#dce2ea";
-      ctx.fillRect(218, 20, 76, 38);
-      ctx.strokeStyle = "#8a1c1a";
-      ctx.lineWidth = 2.2;
-      ctx.strokeRect(221, 23, 70, 32);
-      ctx.fillStyle = "#181d26";
-      ctx.font = "900 12px Arial,sans-serif";
+      ctx.setLineDash([]);
+      // Upright left-to-right readable embroidered wordmark on symmetric dorsal-outer forearm:
+      // Left: u = 0.19 (x = 96), Right: u = 0.31 (x = 160) — ZERO backwards mirroring!
+      const badgeX = isLeft ? 96 : 160;
+      ctx.font = "italic 900 20px Arial,sans-serif";
       ctx.textAlign = "center";
+      ctx.fillStyle = "#b8c2d2";
       ctx.save();
-      ctx.translate(256, 40);
-      ctx.fillText("FIA 8856", 0, -2);
-      ctx.font = "800 8px Arial,sans-serif";
-      ctx.fillText("2018-NOMEX", 0, 10);
-      ctx.restore();
-      // Subtle elbow quilted reinforcement band
-      ctx.fillStyle = "#202630";
-      ctx.fillRect(0, 410, 512, 34);
-      ctx.fillStyle = "#485264";
-      ctx.fillRect(0, 408, 512, 3);
-      // Crisp embroidered FIA team wordmark centered on dorsal forearm
-      ctx.font = "italic 900 22px Arial,sans-serif";
-      ctx.textAlign = "center";
-      ctx.fillStyle = "#c4cedc";
-      ctx.save();
-      ctx.translate(256, 266);
+      ctx.translate(badgeX, 168);
       ctx.scale(0.76, 0.78);
       ctx.fillText("APEX · FIA", 0, 7);
       ctx.restore();
-      // Fine double-needle tailored Nomex panel stitching
-      ctx.lineWidth = 1.4;
-      ctx.setLineDash([5, 4]);
-      for (const x of [38, 62, 184, 328, 450, 474]) {
-        ctx.strokeStyle = "rgba(196,204,218,0.48)";
-        ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 512); ctx.stroke();
-      }
-      ctx.setLineDash([]);
+      // Crisp dark undercut contact shadow beneath the overlapping +2.4 mm FIA glove gauntlet lip
+      const lipAo = ctx.createLinearGradient(0, 75, 0, 92);
+      lipAo.addColorStop(0, "rgba(4,6,10,0.72)");
+      lipAo.addColorStop(0.45, "rgba(8,10,16,0.30)");
+      lipAo.addColorStop(1, "rgba(8,10,16,0)");
+      ctx.fillStyle = lipAo;
+      ctx.fillRect(0, 75, 512, 17);
       for (let k = 0; k < 16000; k++) {
-        ctx.fillStyle = rng() > 0.5 ? "rgba(0,0,0,.16)" : "rgba(255,255,255,.055)";
+        ctx.fillStyle = rng() > 0.5 ? "rgba(0,0,0,.16)" : "rgba(255,255,255,.050)";
         ctx.fillRect(rng() * 512, rng() * 512, 1, 2);
       }
       const tex = new THREE.CanvasTexture(cv);
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.anisotropy = 6;
-      sleeveMat.color.setHex(0xffffff);
-      sleeveMat.map = tex;
-
-      // Deep realistic aramid knit + crisp elbow-crook & wrist-cuff drape folds
-      const sH = new Float32Array(256 * 256);
-      const sRnd = mulberry32(0x51ee0e27);
-      for (let y = 0; y < 256; y++) {
-        const cuffFold =
-          Math.exp(-Math.pow((y - 36) / 7, 2)) * 0.34 +
-          Math.exp(-Math.pow((y - 54) / 6, 2)) * 0.24 +
-          Math.exp(-Math.pow((y - 74) / 5, 2)) * 0.16;
-        const elbowFold =
-          Math.exp(-Math.pow((y - 186) / 8, 2)) * 0.32 +
-          Math.exp(-Math.pow((y - 210) / 7, 2)) * 0.26 +
-          Math.exp(-Math.pow((y - 228) / 6, 2)) * 0.20;
-        const cuffZone = y < 38 ? 1 : 0;
-        for (let x = 0; x < 256; x++) {
-          const longDrape =
-            Math.sin((x / 256) * Math.PI * 6 + Math.sin((y / 256) * Math.PI * 2) * 0.75) * 0.14 +
-            Math.sin((x / 256) * Math.PI * 10 - (y / 256) * Math.PI * 2) * 0.08;
-          const cuffRib = cuffZone ? Math.sin((x / 256) * Math.PI * 36) * 0.18 : 0;
-          const fineAramid = (sRnd() - 0.5) * 0.07;
-          sH[y * 256 + x] = Math.max(0.04, Math.min(0.96, 0.52 + longDrape + cuffRib + fineAramid - cuffFold - elbowFold));
-        }
+      return tex;
+    };
+    const buildSideGauntletTex = (isLeft) => {
+      const gcv = makeCanvas(512, 512);
+      if (!gcv) return null;
+      const { cv, ctx } = gcv;
+      const rng = mulberry32(isLeft ? 91 : 97);
+      // Exact deep charcoal FIA glove base matching fabricMat (gloveTex * 0xe6eaf2 -> #252931) seamlessly!
+      ctx.fillStyle = "#252931";
+      ctx.fillRect(0, 0, 512, 512);
+      // Subtle dark elastic wrist ribbing across gauntlet zone (y = 0..86 -> texV 0.83..1.00)
+      for (let rx = 0; rx < 512; rx += 10) {
+        ctx.fillStyle = "rgba(14,17,22,0.22)";
+        ctx.fillRect(rx, 0, 3, 96);
+        ctx.fillStyle = "rgba(62,70,84,0.12)";
+        ctx.fillRect(rx + 4, 0, 2, 96);
       }
-      const sleeveNrm = heightFieldToNormalTexture(sH, 256, 256, 2.8, true);
-      if (sleeveNrm) {
-        sleeveMat.normalMap = sleeveNrm;
-        sleeveMat.normalScale.set(0.54, 0.54);
+      // Subtle tonal hem stitch right along gauntlet cuff lip (y = 74..82)
+      ctx.fillStyle = "#1b1f27";
+      ctx.fillRect(0, 78, 512, 6);
+      ctx.fillStyle = "#2e3440";
+      ctx.fillRect(0, 75, 512, 2);
+      // Upright left-to-right readable woven white FIA 8856-2018 homologation patch:
+      // Left: u = 0.19 (x = 96), Right: u = 0.31 (x = 160)
+      const badgeX = isLeft ? 96 : 160;
+      ctx.fillStyle = "#cfd6e0";
+      ctx.fillRect(badgeX - 34, 22, 68, 36);
+      ctx.strokeStyle = "#8a1c1a";
+      ctx.lineWidth = 2.0;
+      ctx.strokeRect(badgeX - 31, 25, 62, 30);
+      ctx.fillStyle = "#181d26";
+      ctx.font = "900 11px Arial,sans-serif";
+      ctx.textAlign = "center";
+      ctx.save();
+      ctx.translate(badgeX, 41);
+      ctx.fillText("FIA 8856", 0, -2);
+      ctx.font = "800 7.5px Arial,sans-serif";
+      ctx.fillText("2018-NOMEX", 0, 9);
+      ctx.restore();
+      for (let k = 0; k < 12000; k++) {
+        ctx.fillStyle = rng() > 0.5 ? "rgba(0,0,0,.15)" : "rgba(255,255,255,.045)";
+        ctx.fillRect(rng() * 512, rng() * 512, 1, 2);
       }
+      const tex = new THREE.CanvasTexture(cv);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = 6;
+      return tex;
+    };
+    const leftSlTex = buildSideSleeveTex(true);
+    const rightSlTex = buildSideSleeveTex(false);
+    if (leftSlTex) {
+      sleeveMatLeft.color.setHex(0xffffff);
+      sleeveMatLeft.map = leftSlTex;
     }
+    if (rightSlTex) {
+      sleeveMatRight.color.setHex(0xffffff);
+      sleeveMatRight.map = rightSlTex;
+    }
+    if (sleeveNrm) {
+      sleeveMatLeft.normalMap = sleeveNrm;
+      sleeveMatLeft.normalScale.set(0.54, 0.54);
+      sleeveMatRight.normalMap = sleeveNrm;
+      sleeveMatRight.normalScale.set(0.54, 0.54);
+    }
+    const leftGnTex = buildSideGauntletTex(true);
+    const rightGnTex = buildSideGauntletTex(false);
+    if (leftGnTex) gauntletMatLeft.map = leftGnTex;
+    if (rightGnTex) gauntletMatRight.map = rightGnTex;
 
     driverRig = createAnatomicalDriverRig({
       group,
       wheelRig,
       steerWheel,
       useHeroWheel,
-      sleeveMat,
+      sleeveMat: sleeveMatLeft,
+      sleeveMatLeft,
+      sleeveMatRight,
+      gauntletMatLeft,
+      gauntletMatRight,
       fabricMat: fabric,
       palmMat: palmLeather,
       knuckleMat: knuckleAccent,
@@ -12418,7 +12521,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     });
     for (const sf of driverRig.shiftFingers) shiftFingers.push(sf);
     if (driverRig.stitchMat) {
-      driverRig.stitchMat.color.setHex(0xa4aebf).lerp(_tmpColor.setHex(activeTeam.suitPipingHex), 0.35);
+      driverRig.stitchMat.color.setHex(0x646e7e).lerp(_tmpColor.setHex(activeTeam.suitPipingHex), 0.18);
     }
     driverRig.update({ visible: true });
     group.userData.driverRig = driverRig;
@@ -13541,7 +13644,18 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     }
 
     if (driverRig) {
-      driverRig.update({ visible: wheelRig.visible && !emptySeatShowcase });
+      _driverRigArg.visible = wheelRig.visible && !emptySeatShowcase;
+      _driverRigArg.latG = Number.isFinite(latG)
+        ? THREE.MathUtils.clamp(latG, -3.2, 3.2)
+        : THREE.MathUtils.clamp(steerAngle * speed * speed * 0.0028, -3.0, 3.0);
+      _driverRigArg.lonG = Number.isFinite(lonG)
+        ? THREE.MathUtils.clamp(lonG, -3.2, 3.2)
+        : (throttle * 0.7 - brake * 2.2) * Math.min(1, speed / 20);
+      _driverRigArg.rackKick = visualKick;
+      _driverRigArg.shiftPullSide = shiftPullSide;
+      _driverRigArg.shiftPullEnv = shiftPullEnv;
+      _driverRigArg.dt = telDt;
+      driverRig.update(_driverRigArg);
     }
 
     // Live footwell CNC billet brake & throttle pedal articulation (zero allocations!)
@@ -14098,11 +14212,8 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     tcamMat.color.setHex(next.tcamHex);
     if (legPipingMatRef) legPipingMatRef.color.setHex(next.suitPipingHex);
     if (sleeveAccentUniform) sleeveAccentUniform.value.setHex(next.suitPipingHex);
-    if (sleeveMatRef && sleeveMatRef.sheenColor) {
-      sleeveMatRef.sheenColor.setHex(0x525c6e).lerp(_tmpColor.setHex(next.suitPipingHex), 0.24);
-    }
     if (driverRig?.stitchMat?.color) {
-      driverRig.stitchMat.color.setHex(0xa4aebf).lerp(_tmpColor.setHex(next.suitPipingHex), 0.35);
+      driverRig.stitchMat.color.setHex(0x646e7e).lerp(_tmpColor.setHex(next.suitPipingHex), 0.18);
     }
     if (harnessAccentUniform) harnessAccentUniform.value.setHex(next.suitPipingHex);
     if (harnessCrimsonMatRef) harnessCrimsonMatRef.color.setHex(next.suitPipingHex);
