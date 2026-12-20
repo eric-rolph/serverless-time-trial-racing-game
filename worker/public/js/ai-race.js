@@ -18,6 +18,7 @@ import * as THREE from "../vendor/three.module.js";
 import { circuitGuide, smoothedCurvature } from "./track.js";
 import { speedPlan } from "./guide-lap.js";
 import { buildCar } from "./car.js";
+import { DEFAULT_TEAM_ID, getRivalTeamLiveries, resolveTeamLivery } from "./liveries.js";
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 const wrapS = (s, total) => ((s % total) + total) % total;
@@ -56,13 +57,13 @@ export const DEFAULT_RACE_SETTINGS = Object.freeze({
 });
 
 const FALLBACK_RIVALS = [
-  { id: "ai-1", name: "Lukas Brenner", code: "BRE", number: 11, team: "Bavaria Motorsport", colorHex: 0x1158b8, accentHex: 0x38d8ff, helmetHex: 0xf4f7fc, skill: 0.93, aggression: 0.42, optimism: 0.78, smoothness: 0.90, consistency: 0.92, defensiveBias: 0.48, draftingAffinity: 0.74, wetSkill: 0.95, style: "clean", bio: "Clinical apex precision and smooth exit traction." },
-  { id: "ai-2", name: "Mateo Alvarez", code: "ALV", number: 4, team: "Papaya Racing", colorHex: 0xf2711c, accentHex: 0x161b24, helmetHex: 0xffd230, skill: 0.91, aggression: 0.78, optimism: 0.88, smoothness: 0.68, consistency: 0.84, defensiveBias: 0.62, draftingAffinity: 0.86, wetSkill: 0.89, style: "late_braker", bio: "Deep threshold braker hunting inside gaps." },
-  { id: "ai-3", name: "Callum Fraser", code: "FRA", number: 18, team: "Emerald Works", colorHex: 0x0f7a52, accentHex: 0xc8f03a, helmetHex: 0x14b878, skill: 0.89, aggression: 0.64, optimism: 0.70, smoothness: 0.82, consistency: 0.88, defensiveBias: 0.90, draftingAffinity: 0.68, wetSkill: 0.90, style: "defensive", bio: "Single-move inside defender; rewards clean switchbacks." },
-  { id: "ai-4", name: "Kenji Sato", code: "SAT", number: 63, team: "Silver Arrowworks", colorHex: 0xc2ccd8, accentHex: 0x1de8d8, helmetHex: 0x141b26, skill: 0.87, aggression: 0.58, optimism: 0.80, smoothness: 0.84, consistency: 0.89, defensiveBias: 0.55, draftingAffinity: 0.92, wetSkill: 0.89, style: "opportunistic", bio: "Patient slipstream predator down long straights." },
-  { id: "ai-5", name: "Soren Lindqvist", code: "LIN", number: 77, team: "Nordic Sun GP", colorHex: 0xe6b41e, accentHex: 0x1a2232, helmetHex: 0x2674ff, skill: 0.85, aggression: 0.88, optimism: 0.91, smoothness: 0.56, consistency: 0.80, defensiveBias: 0.76, draftingAffinity: 0.82, wetSkill: 0.83, style: "charger", bio: "Relentless elbows-out charger on curbs and exits." },
-  { id: "ai-6", name: "Claire Moreau", code: "MOR", number: 31, team: "Azure Alpine", colorHex: 0x1c94c8, accentHex: 0xff4c98, helmetHex: 0xff5a7a, skill: 0.83, aggression: 0.34, optimism: 0.72, smoothness: 0.92, consistency: 0.93, defensiveBias: 0.42, draftingAffinity: 0.78, wetSkill: 0.88, style: "clean", bio: "Silky trail-braker with elite wet consistency." },
-  { id: "ai-7", name: "Marco Bellini", code: "BEL", number: 88, team: "Obsidian Veloce", colorHex: 0x5c36b8, accentHex: 0x4df2e6, helmetHex: 0xebedf4, skill: 0.81, aggression: 0.70, optimism: 0.84, smoothness: 0.74, consistency: 0.85, defensiveBias: 0.68, draftingAffinity: 0.88, wetSkill: 0.82, style: "opportunistic", bio: "Strikes immediately on missed apexes ahead." },
+  { id: "ai-1", teamId: "kronos", name: "Lukas Brenner", code: "BRE", number: 11, team: "Kronos Aeroworks", colorHex: 0xeef2f8, accentHex: 0x0e52c8, helmetHex: 0xf4f7fc, skill: 0.93, aggression: 0.42, optimism: 0.78, smoothness: 0.90, consistency: 0.92, defensiveBias: 0.48, draftingAffinity: 0.74, wetSkill: 0.95, style: "clean", bio: "Clinical apex precision and smooth exit traction." },
+  { id: "ai-2", teamId: "solara", name: "Mateo Alvarez", code: "ALV", number: 4, team: "Solara Papaya GP", colorHex: 0xf26a10, accentHex: 0x1ce4f2, helmetHex: 0xffd230, skill: 0.91, aggression: 0.78, optimism: 0.88, smoothness: 0.68, consistency: 0.84, defensiveBias: 0.62, draftingAffinity: 0.86, wetSkill: 0.89, style: "late_braker", bio: "Deep threshold braker hunting inside gaps." },
+  { id: "ai-3", teamId: "thornhill", name: "Callum Fraser", code: "FRA", number: 18, team: "Thornhill British Works", colorHex: 0x09583e, accentHex: 0xc9f227, helmetHex: 0x14b878, skill: 0.89, aggression: 0.64, optimism: 0.70, smoothness: 0.82, consistency: 0.88, defensiveBias: 0.90, draftingAffinity: 0.68, wetSkill: 0.90, style: "defensive", bio: "Single-move inside defender; rewards clean switchbacks." },
+  { id: "ai-4", teamId: "kurokawa", name: "Kenji Sato", code: "SAT", number: 63, team: "Kurokawa Racing", colorHex: 0xf4f5f8, accentHex: 0xdc1c26, helmetHex: 0xf4f5f8, skill: 0.87, aggression: 0.58, optimism: 0.80, smoothness: 0.84, consistency: 0.89, defensiveBias: 0.55, draftingAffinity: 0.92, wetSkill: 0.89, style: "opportunistic", bio: "Patient slipstream predator down long straights." },
+  { id: "ai-5", teamId: "nocturne", name: "Soren Lindqvist", code: "LIN", number: 77, team: "Nocturne Gold Special", colorHex: 0x0d1016, accentHex: 0xe4ba52, helmetHex: 0x161a24, skill: 0.85, aggression: 0.88, optimism: 0.91, smoothness: 0.56, consistency: 0.80, defensiveBias: 0.76, draftingAffinity: 0.82, wetSkill: 0.83, style: "charger", bio: "Relentless elbows-out charger on curbs and exits." },
+  { id: "ai-6", teamId: "marlin", name: "Claire Moreau", code: "MOR", number: 14, team: "Marlin Heritage", colorHex: 0x4eb8e8, accentHex: 0xf46e18, helmetHex: 0x4eb8e8, skill: 0.83, aggression: 0.34, optimism: 0.72, smoothness: 0.92, consistency: 0.93, defensiveBias: 0.42, draftingAffinity: 0.78, wetSkill: 0.88, style: "clean", bio: "Silky trail-braker with elite wet consistency." },
+  { id: "ai-7", teamId: "hyperion", name: "Marco Bellini", code: "BEL", number: 31, team: "Hyperion Brawnworks", colorHex: 0xcfd6e0, accentHex: 0xc8ff1a, helmetHex: 0xc8ff1a, skill: 0.81, aggression: 0.70, optimism: 0.84, smoothness: 0.74, consistency: 0.85, defensiveBias: 0.68, draftingAffinity: 0.88, wetSkill: 0.82, style: "opportunistic", bio: "Strikes immediately on missed apexes ahead." },
 ];
 
 /** Compute exact world pose & track coordinates for FIA staggered starting grid slot 0..7 (matches track.js). */
@@ -406,23 +407,26 @@ export class AIRaceManager {
 
     /** @type {Array<any>} */
     this.cars = [];
-    this._meshPool = new Map(); // colorHex -> prebuilt THREE.Group
+    this.playerTeam = resolveTeamLivery(DEFAULT_TEAM_ID);
+    this._meshPool = new Map(); // teamId -> prebuilt THREE.Group
     this._sampleBuf = { idx: 0, cx: 0, cy: 0, cz: 0, ux: 0, uy: 1, uz: 0, tx: 0, ty: 0, tz: 1, sx: 1, sy: 0, sz: 0, width: 12, kappa: 0, lineOff: 0 };
     this._nearestScratch = [];
     this._minimapScratch = [];
     this._standingsScratch = [];
   }
 
-  /** Pre-allocate 7 AI car meshes at boot/first race so mid-drive WebGL compiles stay strictly 0! */
+  /** Pre-allocate distinct fictional team AI car meshes so mid-drive WebGL compiles stay strictly 0! */
   ensureFleetPool(profiles = FALLBACK_RIVALS) {
     if (!this.scene) return;
     for (let i = 0; i < profiles.length; i++) {
       const p = profiles[i];
-      const key = p.colorHex;
+      const team = resolveTeamLivery(p.teamId ?? p);
+      const key = team.id;
       if (this._meshPool.has(key)) continue;
-      const mesh = buildCar(key, 1, true, false, this.heroAssets);
+      const mesh = buildCar(team, 1, true, false, this.heroAssets);
       mesh.visible = false;
-      const tag = createRivalTagSprite(p.code, key);
+      const badgeHex = team.id === "nocturne" ? team.accentHex : team.primaryHex;
+      const tag = createRivalTagSprite(p.code ?? team.code, badgeHex);
       if (tag) {
         mesh.add(tag);
         mesh.userData.tagSprite = tag;
@@ -445,12 +449,27 @@ export class AIRaceManager {
   }
 
   /** Prepare an AI grid (uses Cloudflare Workers AI response or fallback) and compute standing grid poses. */
-  setupRace(gridResponse, settings = {}, { wet = false, qualifyingLapMs = null } = {}) {
+  setupRace(gridResponse, settings = {}, { wet = false, qualifyingLapMs = null, playerTeamId = DEFAULT_TEAM_ID } = {}) {
     this.settings = { ...DEFAULT_RACE_SETTINGS, ...settings };
     this.wet = !!wet;
     this.totalLaps = Math.max(1, Math.min(20, Number(this.settings.laps) || 3));
+    this.playerTeam = resolveTeamLivery(playerTeamId);
     this.gridMeta = gridResponse ?? buildLocalFallbackGrid(this.settings);
-    const rivals = this.gridMeta.rivals ?? [];
+    const rawRivals = this.gridMeta.rivals ?? [];
+    // Guarantee every AI rival wears a unique fictional team livery distinct from the player's chosen team!
+    const distinctRivalTeams = getRivalTeamLiveries(this.playerTeam.id);
+    const rivals = rawRivals.map((r, idx) => {
+      const t = distinctRivalTeams[idx % distinctRivalTeams.length];
+      return {
+        ...r,
+        teamId: t.id,
+        team: t.name,
+        colorHex: t.primaryHex,
+        accentHex: t.accentHex,
+        helmetHex: t.helmetHex,
+        number: t.number,
+      };
+    });
     const totalCars = rivals.length + 1;
 
     // Determine player starting grid slot (0-indexed: 0 = P1 Pole)
@@ -495,7 +514,7 @@ export class AIRaceManager {
       const prof = sortedRivals[rCursor++];
       if (!prof) continue;
       const pose = computeGridSlot(this.track, slot, this.geom);
-      const mesh = this._meshPool.get(prof.colorHex) ?? null;
+      const mesh = this._meshPool.get(prof.teamId) ?? null;
       if (mesh) mesh.visible = true;
 
       // Per-driver speed plan tuned by Optimism (braking depth) + Skill + Wet Skill
@@ -506,10 +525,11 @@ export class AIRaceManager {
 
       // Initial negative progress offset behind start/finish line so start-line crossing opens Lap 1 cleanly
       const distBehindStart = signedDeltaS(pose.s, 0, this.geom.totalLen); // positive meters behind line
+      const towerHex = prof.teamId === "nocturne" ? prof.accentHex : prof.colorHex;
       const carState = {
         idx: this.cars.length,
         profile: prof,
-        hexCss: "#" + (prof.colorHex >>> 0).toString(16).padStart(6, "0"),
+        hexCss: "#" + (towerHex >>> 0).toString(16).padStart(6, "0"),
         mesh,
         gridSlot: slot,
         s: pose.s,
@@ -1288,13 +1308,15 @@ export class AIRaceManager {
   getStandings(playerName = "YOU") {
     const rows = this._standingsScratch;
     rows.length = 0;
+    const pTeam = this.playerTeam ?? resolveTeamLivery(DEFAULT_TEAM_ID);
+    const pHex = pTeam.id === "nocturne" ? pTeam.accentHex : pTeam.primaryHex;
     rows.push({
       id: "player",
       isPlayer: true,
       name: playerName || "YOU",
       code: (playerName || "YOU").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 3) || "YOU",
-      number: 27,
-      hexCss: "#ed3b31",
+      number: pTeam.number,
+      hexCss: "#" + (pHex >>> 0).toString(16).padStart(6, "0"),
       style: "human",
       lap: this.playerLap,
       totalDist: this.playerTotalDist,

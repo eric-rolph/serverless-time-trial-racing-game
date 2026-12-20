@@ -260,6 +260,36 @@ kbd { font: 600 12px "Titillium Web"; color:#dee7f5; padding:1px 5px; border:var
 #rpmTick { position:absolute; left:95%; width:2px; height:100%; background:#ffffffcc; z-index:1; transition:left .12s ease }
 #rpmBar.manual-opt #rpmTick { left:86.3%; background:#26f0ff; box-shadow:0 0 6px rgba(38,240,255,.85) }
 
+/* --- Team Livery Selector on Title Screen (#grid) --- */
+#liveryPicker {
+  margin: 8px 0 6px; padding: 8px 11px; width: min(460px, 42vw);
+  background: linear-gradient(155deg, rgba(8,13,22,.84), rgba(14,21,34,.74));
+  border: 1px solid rgba(255,255,255,.14); border-radius: 6px;
+  backdrop-filter: blur(10px) saturate(135%);
+  display: flex; flex-direction: column; gap: 6px;
+}
+.lvHead { display: flex; align-items: baseline; gap: 7px; flex-wrap: wrap; }
+.lvLbl { font: 700 10px/1 var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
+#liveryName { font: 700 13px/1.15 "Titillium Web", sans-serif; color: #f6f8fc; }
+.lvMeta { font: 600 10.5px/1.15 var(--mono); color: #9ab0c4; margin-left: auto; }
+.lvSwatches { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.lvSwatch {
+  position: relative; width: 44px; height: 24px; padding: 0; border-radius: 4px;
+  border: 1.5px solid rgba(255,255,255,.24); cursor: pointer; overflow: hidden;
+  display: inline-flex; align-items: center; justify-content: center;
+  transition: transform .12s ease, border-color .12s ease, box-shadow .12s ease;
+}
+.lvSwatch:hover { transform: translateY(-1px); border-color: rgba(255,255,255,.78); }
+.lvSwatch[aria-pressed="true"] {
+  border-color: #ffffff; transform: translateY(-1px);
+  box-shadow: 0 0 0 2px rgba(255,255,255,.28), 0 4px 12px rgba(0,0,0,.55);
+}
+.lvSwatch span {
+  font: 800 italic 11px/1 var(--mono); color: #ffffff;
+  text-shadow: 0 1px 3px rgba(0,0,0,.92), 0 0 2px rgba(0,0,0,.95);
+  letter-spacing: .02em; pointer-events: none;
+}
+
 /* --- AI Race Configurator on Title Screen (#grid) --- */
 #raceConfig {
   margin-top: 14px; padding: 12px 14px; width: min(500px, 44vw);
