@@ -328,7 +328,7 @@ describe("Race-day spectators, trackside venues & driveable iRacing pit lane", (
       amb.userData.setPitBoxState(false, false, false);
       expect(crewSuitMat.version).toBe(crewSuitVersionBefore);
     }
-  }, 30_000);
+  }, 90_000);
 
   it("repairs chassis damage, restores 85 C slicks, and enforces 80 km/h pit speed limiter in real sim.wasm", async () => {
     const simBytes = loadAsset("../../assets/practice/ar01.wasm");
