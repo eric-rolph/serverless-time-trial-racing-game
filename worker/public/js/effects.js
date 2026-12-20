@@ -18,15 +18,15 @@ import * as THREE from "../vendor/three.module.js";
 import { applyWorldAtmosphere, WORLD_ATMO } from "./lighting.js";
 
 const MAX_SKIDS = 1100;
-const MAX_SMOKE = 720;
-const MAX_SPARKS = 260;
+const MAX_SMOKE = 960;
+const MAX_SPARKS = 520;
 const MAX_RAIN = 640;
 const MAX_MOTES = 160;
-const MAX_PEBBLES = 220;
-const MAX_FIRE = 96;
+const MAX_PEBBLES = 340;
+const MAX_FIRE = 128;
 const MAX_WALL_SCUFFS = 48;
 const MAX_TURF_GOUGES = 96;
-const MAX_VISOR_SHRAPNEL = 28;
+const MAX_VISOR_SHRAPNEL = 44;
 const VORTEX_SEGS = 28;
 const VORTEX_NODES = VORTEX_SEGS + 1;
 
@@ -38,7 +38,7 @@ const WOOD_SPLINTER_COLORS = [0x6e4b2c, 0x8a603a, 0x4e7438, 0x563920];
 const CANOPY_LEAF_COLORS = [0x2c5220, 0x3f6b2c, 0x5c4026, 0x24421a, 0x6e4b2c];
 const FOAM_FLECK_COLORS = [0xf6f8fc, 0xeef1f6, 0xe2e6ee, 0xd8dce4];
 const PLASTIC_FLECK_COLORS = [0xff6818, 0xf6f8fa, 0xff8228];
-const VISOR_SHRAPNEL_COLORS = [0x16191f, 0x1f242c, 0x2a303a, 0xdc2820, 0xffaa38];
+const VISOR_SHRAPNEL_COLORS = [0x14171d, 0x1c2028, 0x242933, 0x333842, 0x454b56];
 
 const MAT_RUBBER = 0;
 const MAT_STEEL = 1;
@@ -1221,12 +1221,12 @@ export class RaceEffects {
     scene.add(this._turfGougeMesh);
 
     // --------------------------------------------------------- 2e. Cockpit Visor Micro-Shrapnel Pool
-    const visorGeo = new THREE.DodecahedronGeometry(0.0045, 0);
-    visorGeo.scale(1.45, 0.35, 1.10);
+    const visorGeo = new THREE.DodecahedronGeometry(0.0022, 0);
+    visorGeo.scale(1.85, 0.28, 0.92);
     const visorMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       transparent: true,
-      opacity: 0.88,
+      opacity: 0.72,
       depthWrite: false,
     });
     this._visorShrapnelMesh = new THREE.InstancedMesh(visorGeo, visorMat, MAX_VISOR_SHRAPNEL);
@@ -1884,7 +1884,7 @@ export class RaceEffects {
     p.b = this._cScratch.b;
   }
 
-  _spawnSpark(pos, vel, life, groundY, r0, g0, b0, r1, g1, b1, gravity = 15.5) {
+  _spawnSpark(pos, vel, life, groundY, r0, g0, b0, r1, g1, b1, gravity = 19.5) {
     const p = this._sparkPool[this._sparkCursor];
     this._sparkCursor = (this._sparkCursor + 1) % MAX_SPARKS;
     p.alive = true;
@@ -1921,7 +1921,7 @@ export class RaceEffects {
   _triggerCrashLight(x, y, z, severity = 1.0, hotColor = 0xffb85c) {
     if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return;
     const sev = Math.max(0.2, Math.min(2.0, Number(severity) || 0.7));
-    const peak = Math.min(9.0, Math.max(3.5, 3.5 + sev * 3.8));
+    const peak = Math.min(9.0, Math.max(3.5, 4.0 + sev * 4.2));
     const dur = Math.min(0.32, Math.max(0.18, 0.18 + sev * 0.085));
     const curFrac = this._crashLightDuration > 1e-4 ? this._crashLightTimer / this._crashLightDuration : 0;
     const curVal = this._crashLightIntensity * curFrac * curFrac;
@@ -1966,30 +1966,33 @@ export class RaceEffects {
     const pz = Array.isArray(worldPos) ? worldPos[2] : worldPos.z;
     if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)) return;
     const sev = Math.max(0.25, Math.min(2.0, severity));
-    const count = Math.min(54, Math.max(18, Math.round(sev * 34)));
+    const count = Math.min(86, Math.max(28, Math.round(sev * 54)));
     const groundY = py - 0.25;
-    this._triggerCrashLight(px, py + 0.22, pz, sev, 0xffc670);
+    this._triggerCrashLight(px, py + 0.24, pz, sev * 1.15, 0xffcc78);
     for (let k = 0; k < count; k++) {
       const ang = Math.random() * Math.PI * 2;
-      const spd = 4.5 + Math.random() * (11.0 * sev + 5.5);
+      const fast = (k % 3) === 0;
+      const spd = fast
+        ? (8.5 + Math.random() * (15.5 * sev + 6.5))
+        : (4.2 + Math.random() * (10.5 * sev + 4.5));
       this._spawnPos.set(
-        px + (Math.random() - 0.5) * 0.4,
-        py + 0.12 + Math.random() * 0.35,
-        pz + (Math.random() - 0.5) * 0.4,
+        px + (Math.random() - 0.5) * 0.44,
+        py + 0.12 + Math.random() * 0.38,
+        pz + (Math.random() - 0.5) * 0.44,
       );
       this._spawnVel.set(
         Math.cos(ang) * spd,
-        2.2 + Math.random() * (6.8 * sev),
+        2.4 + Math.random() * (7.6 * sev),
         Math.sin(ang) * spd,
       );
-      const hot = Math.random() > 0.32;
+      const hot = fast || Math.random() > 0.35;
       this._spawnSpark(
         this._spawnPos,
         this._spawnVel,
-        0.24 + Math.random() * 0.44,
+        fast ? (0.34 + Math.random() * 0.46) : (0.48 + Math.random() * 0.62),
         groundY,
-        hot ? 5.2 : 4.2, hot ? 3.5 : 1.9, hot ? 1.35 : 0.35,
-        3.0, 0.55, 0.06,
+        hot ? 7.6 : 5.4, hot ? 6.0 : 2.6, hot ? 3.4 : 0.42,
+        3.8, 0.72, 0.08,
       );
     }
   }
@@ -2284,7 +2287,7 @@ export class RaceEffects {
    */
   emitCockpitShrapnel(severity = 1.0) {
     const sev = Math.max(0.25, Math.min(2.0, Number(severity) || 0.7));
-    const count = Math.min(MAX_VISOR_SHRAPNEL, Math.max(8, Math.round(sev * 16)));
+    const count = Math.min(MAX_VISOR_SHRAPNEL, Math.max(12, Math.round(sev * 24)));
     for (let k = 0; k < count; k++) {
       const s = this._visorShrapnelPool[this._visorShrapnelCursor];
       this._visorShrapnelCursor = (this._visorShrapnelCursor + 1) % MAX_VISOR_SHRAPNEL;
@@ -2292,20 +2295,20 @@ export class RaceEffects {
       s.alive = true;
       s.age = 0;
       s.life = 0.14 + Math.random() * 0.14;
-      // Spawn near visor periphery so specks whip past without blocking forward sightline
-      s.lx = side * (0.06 + Math.random() * 0.18);
-      s.ly = -0.09 + Math.random() * 0.21;
-      s.lz = -0.22 - Math.random() * 0.22;
-      s.vx = -side * (0.65 + Math.random() * 1.45 * sev) + (Math.random() - 0.5) * 0.6;
-      s.vy = -0.25 - Math.random() * 0.95 * sev + (Math.random() - 0.35) * 0.5;
-      s.vz = 0.35 + Math.random() * 0.85;
+      // Spawn strictly in upper/outer visor periphery ahead of the cockpit rim (never over steering wheel/lap!)
+      s.lx = side * (0.14 + Math.random() * 0.24);
+      s.ly = 0.02 + Math.random() * 0.20;
+      s.lz = -0.44 - Math.random() * 0.36;
+      s.vx = -side * (0.55 + Math.random() * 1.25 * sev) + (Math.random() - 0.5) * 0.5;
+      s.vy = -0.22 - Math.random() * 0.75 * sev + (Math.random() - 0.35) * 0.35;
+      s.vz = 0.45 + Math.random() * 0.85;
       s.rx = Math.random() * 6.283;
       s.ry = Math.random() * 6.283;
       s.rz = Math.random() * 6.283;
       s.wx = (Math.random() - 0.5) * 32;
       s.wy = (Math.random() - 0.5) * 32;
       s.wz = (Math.random() - 0.5) * 32;
-      s.scale = 0.65 + Math.random() * 0.95;
+      s.scale = 0.42 + Math.random() * 0.56;
       s.hex = VISOR_SHRAPNEL_COLORS[(Math.random() * VISOR_SHRAPNEL_COLORS.length) | 0];
     }
   }
@@ -2349,71 +2352,109 @@ export class RaceEffects {
     const sev = Math.max(0.15, Math.min(2.0, Number(severity) || 0.7));
     const gy = Number.isFinite(groundY) ? groundY : (py - 0.28);
 
-    // 1. Directional HDR Tungsten & Amber Spark Showers + Crash PointLight Flash
+    // 1. Directional Two-Tier HDR Tungsten & Magnesium Spark Fountains + Ignition Flash + Crash PointLight
     let sparkCount = 0;
     const isSteel = material === MAT_STEEL;
+    const isSolidMasonry = material === MAT_CONCRETE || material === MAT_ROCK;
     if (isSteel) {
-      sparkCount = Math.min(48, Math.max(18, Math.round(sev * 34)));
-      this._triggerCrashLight(px + this._impNrm.x * 0.25, py + 0.22, pz + this._impNrm.z * 0.25, sev * 1.25, 0xffd28a);
-    } else if (material === MAT_CONCRETE || material === MAT_ROCK) {
-      sparkCount = Math.min(30, Math.max(10, Math.round(sev * 20)));
-      if (sev >= 0.40) {
-        this._triggerCrashLight(px + this._impNrm.x * 0.25, py + 0.22, pz + this._impNrm.z * 0.25, sev * 0.88, 0xffa040);
+      sparkCount = Math.min(112, Math.max(32, Math.round(sev * 72)));
+      this._triggerCrashLight(px + this._impNrm.x * 0.25, py + 0.24, pz + this._impNrm.z * 0.25, sev * 1.35, 0xffd896);
+    } else if (isSolidMasonry) {
+      sparkCount = Math.min(72, Math.max(20, Math.round(sev * 46)));
+      if (sev >= 0.35) {
+        this._triggerCrashLight(px + this._impNrm.x * 0.25, py + 0.24, pz + this._impNrm.z * 0.25, sev * 1.05, 0xffae4a);
       }
-    } else if (material === MAT_RUBBER && sev > 0.85) {
-      sparkCount = Math.min(6, Math.round(sev * 3));
+    } else if (material === MAT_RUBBER && sev > 0.45) {
+      sparkCount = Math.min(22, Math.max(8, Math.round(sev * 14)));
+      if (sev >= 0.75) {
+        this._triggerCrashLight(px + this._impNrm.x * 0.22, py + 0.20, pz + this._impNrm.z * 0.22, sev * 0.65, 0xff9a38);
+      }
     }
 
     for (let k = 0; k < sparkCount; k++) {
       const ang = Math.random() * Math.PI * 2;
-      const fan = isSteel ? (0.45 + Math.random() * 1.25) : (0.35 + Math.random() * 1.15);
+      const needle = (k % 3) === 0;
+      const fan = isSteel ? (needle ? 0.42 + Math.random() * 0.95 : 0.60 + Math.random() * 1.35)
+        : (0.40 + Math.random() * 1.25);
       const spd = isSteel
-        ? (6.0 + Math.random() * (13.0 * sev + 5.2))
-        : (4.2 + Math.random() * (11.0 * sev + 4.6));
+        ? (needle ? (6.8 + Math.random() * (10.5 * sev + 4.5)) : (3.6 + Math.random() * (8.2 * sev + 3.2)))
+        : (needle ? (5.4 + Math.random() * (9.0 * sev + 3.6)) : (3.0 + Math.random() * (6.8 * sev + 2.8)));
       const ca = Math.cos(ang) * fan;
       const sa = Math.sin(ang) * fan;
       this._spawnPos.set(
-        px + (Math.random() - 0.5) * 0.34,
-        py + 0.08 + Math.random() * 0.32,
-        pz + (Math.random() - 0.5) * 0.34,
+        px + (Math.random() - 0.5) * 0.38,
+        py + 0.06 + Math.random() * 0.30,
+        pz + (Math.random() - 0.5) * 0.38,
       );
+      // Realistic grounded parabolic F1 spark arcs (skip off tarmac instead of shooting into the sky!)
       this._spawnVel.set(
-        (this._impNrm.x * 0.70 + this._impTanA.x * ca + this._impTanB.x * sa) * spd,
-        Math.max(1.3, (this._impNrm.y * 0.5 + 0.44 + Math.random() * 0.82) * spd * 0.56),
-        (this._impNrm.z * 0.70 + this._impTanA.z * ca + this._impTanB.z * sa) * spd,
+        (this._impNrm.x * 0.72 + this._impTanA.x * ca + this._impTanB.x * sa) * spd,
+        Math.max(0.85, (this._impNrm.y * 0.35 + 0.24 + Math.random() * 0.56) * spd * (needle ? 0.42 : 0.48)),
+        (this._impNrm.z * 0.72 + this._impTanA.z * ca + this._impTanB.z * sa) * spd,
       );
-      const tungsten = Math.random() > 0.34;
+      const tungsten = needle && Math.random() > 0.35;
+      const life = needle ? (0.30 + Math.random() * 0.40) : (0.46 + Math.random() * 0.56);
       this._spawnSpark(
         this._spawnPos,
         this._spawnVel,
-        0.24 + Math.random() * 0.46,
+        life,
         gy,
-        isSteel ? (tungsten ? 7.5 : 6.4) : (tungsten ? 5.8 : 4.4),
-        isSteel ? (tungsten ? 6.6 : 2.8) : (tungsten ? 3.9 : 2.0),
-        isSteel ? (tungsten ? 4.4 : 0.42) : (tungsten ? 1.55 : 0.35),
-        isSteel ? 3.4 : 3.1,
-        isSteel ? 0.72 : 0.55,
-        isSteel ? 0.08 : 0.05,
+        isSteel ? (tungsten ? 6.4 : 5.4) : (tungsten ? 5.6 : 4.4),
+        isSteel ? (tungsten ? 4.8 : 2.3) : (tungsten ? 3.8 : 1.7),
+        isSteel ? (tungsten ? 2.2 : 0.28) : (tungsten ? 1.15 : 0.20),
+        isSteel ? 2.8 : 2.4,
+        isSteel ? 0.52 : 0.38,
+        isSteel ? 0.05 : 0.03,
       );
     }
 
-    // 2. Material-tailored Dust, Rubber Crumb, Tree Canopy/Bark, Masonry, or Polystyrene Foam Cloud
-    if (material === MAT_WOOD) {
-      // Tree-smash canopy pine-needle / leaf / bark cloud spawning from both trunk & upper crown
-      const leafPuffs = Math.min(18, Math.max(9, Math.round(sev * 12)));
-      for (let k = 0; k < leafPuffs; k++) {
-        const fromCanopy = k >= 4;
+    // Brief incandescent magnesium/titanium spark-ignition plasma flash on violent solid impacts
+    if ((isSteel || isSolidMasonry) && sev >= 0.72) {
+      const flashCount = Math.min(7, Math.max(3, Math.round(sev * 4)));
+      for (let k = 0; k < flashCount; k++) {
         const ang = Math.random() * Math.PI * 2;
-        const spd = (fromCanopy ? 1.8 : 2.6) + Math.random() * (4.2 * sev + 1.5);
+        const spd = 1.2 + Math.random() * (3.2 * sev);
         this._spawnPos.set(
-          px + (Math.random() - 0.5) * (fromCanopy ? 1.65 : 0.65),
-          py + (fromCanopy ? (1.05 + Math.random() * 1.95) : (0.15 + Math.random() * 0.55)),
-          pz + (Math.random() - 0.5) * (fromCanopy ? 1.65 : 0.65),
+          px + this._impNrm.x * 0.14 + (Math.random() - 0.5) * 0.34,
+          py + 0.12 + Math.random() * 0.28,
+          pz + this._impNrm.z * 0.14 + (Math.random() - 0.5) * 0.34,
         );
         this._spawnVel.set(
-          Math.cos(ang) * spd + this._impNrm.x * 1.4,
-          fromCanopy ? (0.4 + Math.random() * 1.8) : (1.5 + Math.random() * 2.6 * sev),
-          Math.sin(ang) * spd + this._impNrm.z * 1.4,
+          this._impNrm.x * (1.8 + Math.random() * 2.2) + Math.cos(ang) * spd * 0.5,
+          1.2 + Math.random() * 2.4,
+          this._impNrm.z * (1.8 + Math.random() * 2.2) + Math.sin(ang) * spd * 0.5,
+        );
+        this._spawnFire(
+          this._spawnPos,
+          this._spawnVel,
+          0.18 + Math.random() * 0.16,
+          0.62 + sev * 0.34 + Math.random() * 0.22,
+          0.12 + Math.random() * 0.10,
+          Math.min(0.92, 0.56 + sev * 0.24),
+          isSteel ? 7.4 : 6.2,
+          isSteel ? 4.4 : 2.8,
+          isSteel ? 1.45 : 0.55,
+        );
+      }
+    }
+
+    // 2. Material-tailored Shockwave Ring + Towering Volumetric Dust, Carbon-Powder, Rubber, Masonry, or Canopy Plumes
+    if (material === MAT_WOOD) {
+      // Tree-smash canopy pine-needle / leaf / bark cloud spawning from both trunk & upper crown
+      const leafPuffs = Math.min(26, Math.max(12, Math.round(sev * 18)));
+      for (let k = 0; k < leafPuffs; k++) {
+        const fromCanopy = k >= 6;
+        const ang = Math.random() * Math.PI * 2;
+        const spd = (fromCanopy ? 2.0 : 2.8) + Math.random() * (4.8 * sev + 1.8);
+        this._spawnPos.set(
+          px + (Math.random() - 0.5) * (fromCanopy ? 1.85 : 0.72),
+          py + (fromCanopy ? (1.05 + Math.random() * 2.15) : (0.15 + Math.random() * 0.58)),
+          pz + (Math.random() - 0.5) * (fromCanopy ? 1.85 : 0.72),
+        );
+        this._spawnVel.set(
+          Math.cos(ang) * spd + this._impNrm.x * 1.5,
+          fromCanopy ? (0.4 + Math.random() * 2.0) : (1.6 + Math.random() * 2.9 * sev),
+          Math.sin(ang) * spd + this._impNrm.z * 1.5,
         );
         const foliageHex = fromCanopy
           ? (Math.random() > 0.35 ? 0x2f5a24 : 0x416e2e)
@@ -2421,107 +2462,147 @@ export class RaceEffects {
         this._spawnSmoke(
           this._spawnPos,
           this._spawnVel,
-          fromCanopy ? 0.28 : 0.22,
-          fromCanopy ? (1.55 + Math.random() * 0.55) : 1.35,
-          0.95 + Math.random() * 0.55,
+          fromCanopy ? 0.32 : 0.24,
+          fromCanopy ? (1.85 + Math.random() * 0.65) : 1.65,
+          1.15 + Math.random() * 0.65,
           foliageHex,
-          0.44 + Math.min(0.18, sev * 0.12),
-          1.45,
-          -1.15,
+          0.48 + Math.min(0.20, sev * 0.14),
+          1.40,
+          -1.05,
           1.0,
         );
       }
       // Twigs, bark splinters & canopy leaves bouncing off true terrain groundY
-      const twigCount = Math.min(20, Math.max(10, Math.round(sev * 14)));
+      const twigCount = Math.min(32, Math.max(14, Math.round(sev * 22)));
       for (let k = 0; k < twigCount; k++) {
         const fromCanopy = (k & 1) === 0;
         const ang = Math.random() * Math.PI * 2;
-        const spd = 2.4 + Math.random() * (6.2 * sev + 2.4);
+        const spd = 2.6 + Math.random() * (6.8 * sev + 2.6);
         this._spawnPos.set(
-          px + (Math.random() - 0.5) * (fromCanopy ? 1.4 : 0.5),
-          py + (fromCanopy ? (1.1 + Math.random() * 1.8) : (0.2 + Math.random() * 0.5)),
-          pz + (Math.random() - 0.5) * (fromCanopy ? 1.4 : 0.5),
+          px + (Math.random() - 0.5) * (fromCanopy ? 1.5 : 0.55),
+          py + (fromCanopy ? (1.1 + Math.random() * 1.9) : (0.2 + Math.random() * 0.5)),
+          pz + (Math.random() - 0.5) * (fromCanopy ? 1.5 : 0.55),
         );
         this._spawnVel.set(
-          Math.cos(ang) * spd + this._impNrm.x * 2.0,
-          (fromCanopy ? 0.8 : 2.6) + Math.random() * (4.2 * sev),
-          Math.sin(ang) * spd + this._impNrm.z * 2.0,
+          Math.cos(ang) * spd + this._impNrm.x * 2.2,
+          (fromCanopy ? 0.8 : 2.8) + Math.random() * (4.6 * sev),
+          Math.sin(ang) * spd + this._impNrm.z * 2.2,
         );
         const palette = fromCanopy ? CANOPY_LEAF_COLORS : WOOD_SPLINTER_COLORS;
         const hex = palette[(Math.random() * palette.length) | 0];
-        this._spawnPebble(this._spawnPos, this._spawnVel, gy, hex, fromCanopy ? 1.35 : 1.75);
+        this._spawnPebble(this._spawnPos, this._spawnVel, gy, hex, fromCanopy ? 1.40 : 1.85);
       }
       return;
     }
 
+    // Pressurized radial ground-skimming shockwave ring of carbon-powder & tarmac dust on solid impacts
+    if ((isSteel || isSolidMasonry || material === MAT_RUBBER) && sev >= 0.30) {
+      const ringCount = Math.min(18, Math.max(8, Math.round(sev * 11)));
+      const ringHexA = material === MAT_ROCK ? 0xc8784e
+        : material === MAT_CONCRETE ? 0xc8c4ba
+          : material === MAT_RUBBER ? 0x262a32
+            : 0x3e444e;
+      const ringHexB = material === MAT_ROCK ? 0x9c5636
+        : material === MAT_CONCRETE ? 0x9e9a92
+          : 0x626872;
+      for (let k = 0; k < ringCount; k++) {
+        const ang = (k / ringCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.25;
+        const spd = 5.5 + Math.random() * (6.5 * sev + 2.8);
+        this._spawnPos.set(
+          px + Math.cos(ang) * 0.24,
+          gy + 0.14 + Math.random() * 0.16,
+          pz + Math.sin(ang) * 0.24,
+        );
+        this._spawnVel.set(
+          Math.cos(ang) * spd + this._impNrm.x * (2.2 * sev),
+          0.35 + Math.random() * 0.85,
+          Math.sin(ang) * spd + this._impNrm.z * (2.2 * sev),
+        );
+        this._spawnSmoke(
+          this._spawnPos,
+          this._spawnVel,
+          0.26 + Math.random() * 0.14,
+          1.75 + sev * 0.65 + Math.random() * 0.55,
+          0.75 + Math.random() * 0.55,
+          (k & 1) ? ringHexB : ringHexA,
+          0.42 + Math.min(0.22, sev * 0.15),
+          2.65,
+          0.18,
+          1.35, // fast radially elongated shock blast wisp!
+        );
+      }
+    }
+
     let puffCount = 0;
-    let puffHexA = 0xbcb8ae, puffHexB = 0xa6a298;
-    let puffAlpha = 0.44, puffSize0 = 0.24, puffSize1 = 1.45, puffLife = 0.72, puffVyAcc = 0.25, puffDrag = 1.85;
+    let puffHexA = 0xbcb8ae, puffHexB = 0xa6a298, puffHexC = 0x484e58;
+    let puffAlpha = 0.48, puffSize0 = 0.28, puffSize1 = 1.85, puffLife = 1.05, puffVyAcc = 0.28, puffDrag = 1.65;
 
     if (isSteel) {
-      puffCount = Math.min(6, Math.max(2, Math.round(sev * 4)));
-      puffHexA = 0x626a74; puffHexB = 0x4a525c;
-      puffAlpha = 0.30; puffSize0 = 0.20; puffSize1 = 1.10; puffLife = 0.58; puffVyAcc = 0.55; puffDrag = 1.95;
+      // Pulverized dark carbon-fiber powder + warm dusty tarmac & metallic crash vapor
+      puffCount = Math.min(28, Math.max(10, Math.round(sev * 18)));
+      puffHexA = 0x3a404a; puffHexB = 0x6c727c; puffHexC = 0x9a968c;
+      puffAlpha = 0.46; puffSize0 = 0.28; puffSize1 = 2.15 + sev * 0.72; puffLife = 1.28; puffVyAcc = 0.48; puffDrag = 1.62;
     } else if (material === MAT_CONCRETE) {
-      puffCount = Math.min(18, Math.max(8, Math.round(sev * 13)));
-      puffHexA = 0xd4d0c6; puffHexB = 0xb6b2a8;
-      puffAlpha = 0.48; puffSize0 = 0.32; puffSize1 = 2.25 + sev * 0.55; puffLife = 1.05; puffVyAcc = -0.42; puffDrag = 1.55;
+      puffCount = Math.min(38, Math.max(14, Math.round(sev * 25)));
+      puffHexA = 0xd6d2c8; puffHexB = 0xb4b0a6; puffHexC = 0x52565e;
+      puffAlpha = 0.56; puffSize0 = 0.36; puffSize1 = 2.65 + sev * 0.88; puffLife = 1.55; puffVyAcc = -0.28; puffDrag = 1.42;
     } else if (material === MAT_ROCK) {
-      puffCount = Math.min(18, Math.max(8, Math.round(sev * 13)));
-      puffHexA = 0xd47e52; puffHexB = 0xb05d38;
-      puffAlpha = 0.48; puffSize0 = 0.32; puffSize1 = 2.25 + sev * 0.55; puffLife = 1.05; puffVyAcc = -0.42; puffDrag = 1.55;
+      puffCount = Math.min(38, Math.max(14, Math.round(sev * 25)));
+      puffHexA = 0xd68054; puffHexB = 0xb25f3a; puffHexC = 0x8c4a2c;
+      puffAlpha = 0.56; puffSize0 = 0.36; puffSize1 = 2.65 + sev * 0.88; puffLife = 1.55; puffVyAcc = -0.28; puffDrag = 1.42;
     } else if (material === MAT_RUBBER) {
-      puffCount = Math.min(14, Math.max(6, Math.round(sev * 9)));
-      puffHexA = 0x191c22; puffHexB = 0x2c3038;
-      puffAlpha = 0.50; puffSize0 = 0.24; puffSize1 = 1.42 + sev * 0.30; puffLife = 0.76; puffVyAcc = 0.14; puffDrag = 1.85;
+      puffCount = Math.min(32, Math.max(12, Math.round(sev * 20)));
+      puffHexA = 0x1b1e24; puffHexB = 0x32363f; puffHexC = 0x525864;
+      puffAlpha = 0.56; puffSize0 = 0.28; puffSize1 = 2.05 + sev * 0.65; puffLife = 1.32; puffVyAcc = 0.24; puffDrag = 1.58;
     } else if (material === MAT_FOAM) {
-      puffCount = Math.min(16, Math.max(7, Math.round(sev * 10)));
-      puffHexA = 0xf4f6fa; puffHexB = 0xdce2ea;
-      puffAlpha = 0.50; puffSize0 = 0.22; puffSize1 = 1.35; puffLife = 0.76; puffVyAcc = -0.15; puffDrag = 1.95;
+      puffCount = Math.min(20, Math.max(8, Math.round(sev * 13)));
+      puffHexA = 0xf4f6fa; puffHexB = 0xdce2ea; puffHexC = 0xe8edf4;
+      puffAlpha = 0.52; puffSize0 = 0.24; puffSize1 = 1.50; puffLife = 0.86; puffVyAcc = -0.15; puffDrag = 1.90;
     } else if (material === MAT_PLASTIC) {
-      puffCount = Math.min(12, Math.max(5, Math.round(sev * 8)));
-      puffHexA = 0xff6818; puffHexB = 0xf4f6f8;
-      puffAlpha = 0.44; puffSize0 = 0.18; puffSize1 = 1.05; puffLife = 0.62; puffVyAcc = -0.25; puffDrag = 1.95;
+      puffCount = Math.min(14, Math.max(6, Math.round(sev * 9)));
+      puffHexA = 0xff6818; puffHexB = 0xf4f6f8; puffHexC = 0xe8d0c0;
+      puffAlpha = 0.46; puffSize0 = 0.20; puffSize1 = 1.18; puffLife = 0.68; puffVyAcc = -0.22; puffDrag = 1.90;
     }
 
     for (let k = 0; k < puffCount; k++) {
       const ang = Math.random() * Math.PI * 2;
-      const spd = 1.6 + Math.random() * (4.5 * sev + 1.8);
+      const spd = 1.8 + Math.random() * (5.2 * sev + 2.0);
       const ca = Math.cos(ang), sa = Math.sin(ang);
       this._spawnPos.set(
-        px + (Math.random() - 0.5) * 0.60,
-        py + 0.10 + Math.random() * 0.50,
-        pz + (Math.random() - 0.5) * 0.60,
+        px + (Math.random() - 0.5) * 0.72,
+        py + 0.10 + Math.random() * 0.58,
+        pz + (Math.random() - 0.5) * 0.72,
       );
       this._spawnVel.set(
-        (this._impNrm.x * 0.60 + this._impTanA.x * ca * 0.85 + this._impTanB.x * sa * 0.85) * spd,
-        1.15 + Math.random() * (2.85 * sev + 0.8),
-        (this._impNrm.z * 0.60 + this._impTanA.z * ca * 0.85 + this._impTanB.z * sa * 0.85) * spd,
+        (this._impNrm.x * 0.62 + this._impTanA.x * ca * 0.88 + this._impTanB.x * sa * 0.88) * spd,
+        1.25 + Math.random() * (3.45 * sev + 0.9),
+        (this._impNrm.z * 0.62 + this._impTanA.z * ca * 0.88 + this._impTanB.z * sa * 0.88) * spd,
       );
-      const hex = (k & 1) ? puffHexB : puffHexA;
+      const hex = (k % 3 === 0) ? puffHexC : ((k & 1) ? puffHexB : puffHexA);
       this._spawnSmoke(
         this._spawnPos,
         this._spawnVel,
-        puffSize0 * (0.85 + Math.random() * 0.35),
-        puffSize1 * (0.82 + Math.random() * 0.36),
-        puffLife * (0.78 + Math.random() * 0.44),
+        puffSize0 * (0.85 + Math.random() * 0.38),
+        puffSize1 * (0.82 + Math.random() * 0.42),
+        puffLife * (0.78 + Math.random() * 0.52),
         hex,
-        puffAlpha * Math.min(1.15, 0.72 + sev * 0.32),
+        puffAlpha * Math.min(1.18, 0.74 + sev * 0.32),
         puffDrag,
         puffVyAcc,
         1.0,
       );
     }
 
-    // 3. Tumbling 3D Material Crumbs / Stone Chips / Foam Flecks via prewarmed pebble pool
+    // 3. Tumbling 3D Material Crumbs / Stone Chips / Rubber & Carbon Chunks via prewarmed pebble pool
     let chipPalette = null;
     let chipCount = 0;
     let chipScale = 1.15;
-    if (material === MAT_RUBBER) { chipPalette = RUBBER_CRUMB_COLORS; chipCount = Math.min(16, Math.max(6, Math.round(sev * 10))); chipScale = 1.32; }
-    else if (material === MAT_CONCRETE) { chipPalette = CONCRETE_CHIP_COLORS; chipCount = Math.min(18, Math.max(7, Math.round(sev * 11))); chipScale = 1.65; }
-    else if (material === MAT_ROCK) { chipPalette = ROCK_CHIP_COLORS; chipCount = Math.min(18, Math.max(7, Math.round(sev * 11))); chipScale = 1.70; }
-    else if (material === MAT_FOAM) { chipPalette = FOAM_FLECK_COLORS; chipCount = Math.min(20, Math.max(8, Math.round(sev * 12))); chipScale = 0.78; }
-    else if (material === MAT_PLASTIC) { chipPalette = PLASTIC_FLECK_COLORS; chipCount = Math.min(12, Math.max(5, Math.round(sev * 8))); chipScale = 0.60; }
+    if (material === MAT_RUBBER) { chipPalette = RUBBER_CRUMB_COLORS; chipCount = Math.min(30, Math.max(10, Math.round(sev * 18))); chipScale = 1.42; }
+    else if (material === MAT_STEEL) { chipPalette = RUBBER_CRUMB_COLORS; chipCount = Math.min(20, Math.max(8, Math.round(sev * 13))); chipScale = 1.10; }
+    else if (material === MAT_CONCRETE) { chipPalette = CONCRETE_CHIP_COLORS; chipCount = Math.min(34, Math.max(12, Math.round(sev * 20))); chipScale = 1.72; }
+    else if (material === MAT_ROCK) { chipPalette = ROCK_CHIP_COLORS; chipCount = Math.min(34, Math.max(12, Math.round(sev * 20))); chipScale = 1.78; }
+    else if (material === MAT_FOAM) { chipPalette = FOAM_FLECK_COLORS; chipCount = Math.min(24, Math.max(9, Math.round(sev * 15))); chipScale = 0.82; }
+    else if (material === MAT_PLASTIC) { chipPalette = PLASTIC_FLECK_COLORS; chipCount = Math.min(16, Math.max(6, Math.round(sev * 10))); chipScale = 0.64; }
 
     if (chipPalette && chipCount > 0) {
       for (let k = 0; k < chipCount; k++) {
@@ -2541,6 +2622,84 @@ export class RaceEffects {
         const hex = chipPalette[(Math.random() * chipPalette.length) | 0];
         this._spawnPebble(this._spawnPos, this._spawnVel, gy, hex, chipScale);
       }
+    }
+  }
+
+  /**
+   * Localized structural-seam fracture burst when a wing, nose, sidepod, or wheel shears off
+   * (zero allocations, uses prewarmed smoke & spark pools).
+   */
+  emitPartDetachBurst(worldPos, normal = null, severity = 1.0, isWheel = false, groundY = null) {
+    if (!worldPos) return;
+    const px = Array.isArray(worldPos) ? worldPos[0] : worldPos.x;
+    const py = Array.isArray(worldPos) ? worldPos[1] : worldPos.y;
+    const pz = Array.isArray(worldPos) ? worldPos[2] : worldPos.z;
+    if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)) return;
+    const sev = Math.max(0.35, Math.min(2.0, Number(severity) || 1.0));
+    const gy = Number.isFinite(groundY) ? groundY : (py - 0.30);
+    const nx = normal ? (Array.isArray(normal) ? normal[0] : normal.x) : 0;
+    const ny = normal ? (Array.isArray(normal) ? normal[1] : normal.y) : 1;
+    const nz = normal ? (Array.isArray(normal) ? normal[2] : normal.z) : 0;
+
+    // 1. Carbon-fiber delamination dust / wheel-shear rubber smoke puff at fracture seam
+    const puffs = isWheel ? 16 : 10;
+    for (let k = 0; k < puffs; k++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 1.8 + Math.random() * (4.6 * sev);
+      this._spawnPos.set(
+        px + (Math.random() - 0.5) * 0.36,
+        py + (Math.random() - 0.3) * 0.28,
+        pz + (Math.random() - 0.5) * 0.36,
+      );
+      this._spawnVel.set(
+        nx * 2.0 + Math.cos(ang) * spd,
+        1.1 + ny * 1.4 + Math.random() * 2.4,
+        nz * 2.0 + Math.sin(ang) * spd,
+      );
+      const hex = isWheel
+        ? ((k % 3 === 0) ? 0x1b1f26 : (k & 1) ? 0x343a44 : 0x58606c)
+        : ((k & 1) ? 0x262b34 : 0x484f5c);
+      this._spawnSmoke(
+        this._spawnPos,
+        this._spawnVel,
+        0.22 + Math.random() * 0.14,
+        isWheel ? (1.85 + Math.random() * 0.75) : (1.35 + Math.random() * 0.55),
+        isWheel ? (1.05 + Math.random() * 0.65) : (0.78 + Math.random() * 0.48),
+        hex,
+        isWheel ? 0.54 : 0.44,
+        1.75,
+        0.32,
+        1.0,
+      );
+    }
+
+    // 2. Incandescent brake-rotor embers (wheel shear) or titanium fastener snap sparks (aero detach)
+    const sparks = isWheel ? 36 : 12;
+    if (isWheel) this._triggerCrashLight(px, py + 0.18, pz, sev * 1.10, 0xffaa42);
+    for (let k = 0; k < sparks; k++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = (isWheel ? 3.8 : 3.2) + Math.random() * (7.5 * sev);
+      this._spawnPos.set(
+        px + (Math.random() - 0.5) * 0.24,
+        py + (Math.random() - 0.2) * 0.22,
+        pz + (Math.random() - 0.5) * 0.24,
+      );
+      this._spawnVel.set(
+        nx * 2.2 + Math.cos(ang) * spd,
+        1.1 + Math.random() * (3.2 * sev),
+        nz * 2.2 + Math.sin(ang) * spd,
+      );
+      const hot = isWheel ? (k % 3 === 0) : (k % 2 === 0);
+      this._spawnSpark(
+        this._spawnPos,
+        this._spawnVel,
+        isWheel ? (0.38 + Math.random() * 0.52) : (0.22 + Math.random() * 0.32),
+        gy,
+        hot ? 6.2 : 5.0,
+        hot ? 4.2 : 1.9,
+        hot ? 1.5 : 0.18,
+        2.6, 0.42, 0.04,
+      );
     }
   }
 
@@ -2799,30 +2958,30 @@ export class RaceEffects {
         // Spray direction opposite car travel velocity (or car -forward)
         const dirX = carSpd > 1.0 ? -this._dmgVel.x / carSpd : -this._dmgFwd.x;
         const dirZ = carSpd > 1.0 ? -this._dmgVel.z / carSpd : -this._dmgFwd.z;
-        const burst = s > 0.65 ? 3 : (s > 0.25 ? 2 : 1);
+        const burst = s > 0.65 ? 5 : (s > 0.25 ? 3 : 2);
         const groundY = this._scrapePos.y - 0.02;
 
         for (let k = 0; k < burst; k++) {
-          const backSpd = 5.5 + carSpd * 0.36 + Math.random() * (4.5 * s + 3.0);
-          const latFan = (Math.random() - 0.5) * (2.6 + s * 2.2);
+          const backSpd = 6.2 + carSpd * 0.40 + Math.random() * (5.5 * s + 3.4);
+          const latFan = (Math.random() - 0.5) * (3.0 + s * 2.6);
           this._spawnPos.set(
-            this._scrapePos.x + (Math.random() - 0.5) * 0.16,
-            this._scrapePos.y + 0.03 + Math.random() * 0.08,
-            this._scrapePos.z + (Math.random() - 0.5) * 0.16,
+            this._scrapePos.x + (Math.random() - 0.5) * 0.18,
+            this._scrapePos.y + 0.03 + Math.random() * 0.09,
+            this._scrapePos.z + (Math.random() - 0.5) * 0.18,
           );
           this._spawnVel.set(
             dirX * backSpd + this._dmgRight.x * latFan,
-            1.2 + Math.random() * (2.8 * s + 1.2),
+            1.35 + Math.random() * (3.2 * s + 1.4),
             dirZ * backSpd + this._dmgRight.z * latFan,
           );
-          const bright = Math.random() > 0.28;
+          const bright = Math.random() > 0.25;
           this._spawnSpark(
             this._spawnPos,
             this._spawnVel,
-            0.16 + Math.random() * 0.28,
+            0.22 + Math.random() * 0.38,
             groundY,
-            bright ? 5.6 : 4.5, bright ? 3.5 : 2.1, bright ? 1.15 : 0.30,
-            3.0, 0.50, 0.05,
+            bright ? 7.2 : 5.4, bright ? 4.8 : 2.6, bright ? 1.85 : 0.36,
+            3.4, 0.62, 0.06,
           );
         }
       }
@@ -4152,13 +4311,16 @@ export class RaceEffects {
         continue;
       }
       p.vel.y -= p.gravity * dt;
+      const sparkDrag = Math.max(0, 1 - 1.35 * dt);
+      p.vel.x *= sparkDrag;
+      p.vel.z *= sparkDrag;
       p.pos.addScaledVector(p.vel, dt);
       // Elastic tarmac bounce with spark scatter friction
       if (p.pos.y < p.groundY && p.vel.y < 0) {
         p.pos.y = p.groundY;
-        p.vel.y = -p.vel.y * 0.42;
-        p.vel.x *= 0.78;
-        p.vel.z *= 0.78;
+        p.vel.y = -p.vel.y * 0.48;
+        p.vel.x *= 0.80;
+        p.vel.z *= 0.80;
       }
       const u = p.age / p.life;
       const vLen = p.vel.length();
@@ -4168,14 +4330,14 @@ export class RaceEffects {
       } else {
         this._q.identity();
       }
-      // Prevent spark streaks passing right across the camera lens from blowing up into giant bars
+      // Smoothly attenuate sparks passing near the lens so they stay razor-fine needles (never thick glowing poles!)
       let camFade = 1.0;
       if (camera) {
         const dCam = p.pos.distanceTo(camera.position);
-        if (dCam < 2.6) camFade = Math.min(1, Math.max(0, (dCam - 0.85) / 1.75));
+        if (dCam < 4.5) camFade = Math.min(1, Math.max(0, (dCam - 1.45) / 3.05));
       }
-      const thick = (1.0 - u * 0.65) * (0.35 + 0.65 * camFade);
-      const stretch = thick * (0.65 + Math.min(1.65, vLen * 0.065));
+      const thick = (0.52 - u * 0.36) * (0.25 + 0.75 * camFade);
+      const stretch = thick * (0.54 + Math.min(1.38, vLen * 0.048));
       this._m4.compose(p.pos, this._q, this._s.set(thick, thick, stretch));
       this._sparkMesh.setMatrixAt(sparkCount, this._m4);
 

@@ -247,6 +247,8 @@ class BrakeCorner {
     this.steerSmooth = 0;
     this.wetFilm = 0;
     this.bowState = 0;
+    this.mgukEnv = 0;
+    this.mgukPhase = side < 0 ? 0.13 : 0.61;
 
     // Physical wheel, 20 asymmetric J-hook slots & 48 cooling vanes
     this.wheelPhase = side < 0 ? 0.13 : 0.61;
@@ -290,8 +292,9 @@ class BrakeCorner {
     this.caliperModeA = new SVF(sampleRate, 310 * det, 2.6);  // 6-piston monobloc bridge & slot-pass body
     this.bellModeB = new SVF(sampleRate, 720 * det, 2.4);     // Floating disc hat & cooling-vane modal ring
     this.padShearC = new SVF(sampleRate, 1340 * det, 1.75);   // Dense sintered C/SiC shear abrasion
-    this.uprightModeD = new SVF(sampleRate, 168 * det, 1.45); // Upright braking torque & brake-dive weight
-    this.fricPostLP = new SVF(sampleRate, 3200, 0.75);
+    this.uprightModeD = new SVF(sampleRate, 162 * det, 1.40); // Deep 5G upright braking torque & brake-dive weight
+    this.ductAeroF = new SVF(sampleRate, 540 * det, 1.15);    // Rushing front carbon brake-duct cooling turbine sweep
+    this.fricPostLP = new SVF(sampleRate, 3600, 0.75);
 
     // Layer 3: 4 C/SiC Flexural Nodal-Diameter Modes (2,0), (3,0), (4,0), (5,0)
     // Driven by LuGre stick-slip force with self-limiting mode-coupling shimmer!
@@ -355,7 +358,7 @@ class BrakeCorner {
     this.biteClickF.flush(); this.biteMidF.flush(); this.biteClunkF.flush();
     this.bobbinF1.flush(); this.bobbinF2.flush();
     this.caliperModeA.flush(); this.bellModeB.flush(); this.padShearC.flush();
-    this.uprightModeD.flush(); this.fricPostLP.flush();
+    this.uprightModeD.flush(); this.ductAeroF.flush(); this.fricPostLP.flush();
     for (let i = 0; i < 4; i++) this.modeF[i].flush();
     this.squealPostLP.flush();
     this.groanF1.flush(); this.groanF2.flush(); this.groanF3.flush();
@@ -374,6 +377,7 @@ class BrakeCorner {
     if (this.absPulseEnv < 1e-12) this.absPulseEnv = 0;
     if (this.creepSlipEnv < 1e-12) this.creepSlipEnv = 0;
     if (this.bowState < 1e-12) this.bowState = 0;
+    if (this.mgukEnv < 1e-12) this.mgukEnv = 0;
     if (Math.abs(this.lugreZ) < 1e-15) this.lugreZ = 0;
     if (Math.abs(this.modalFb) < 1e-15) this.modalFb = 0;
     if (Math.abs(this.dcPrevY) < 1e-18) this.dcPrevY = 0;
@@ -381,7 +385,7 @@ class BrakeCorner {
 
   step(brake, speed, roll, load, heat, preLock, wet, surf, cock, dop, bump, decel, steer, absEn = 1) {
     const active = brake > 0.003 && speed > 0.04;
-    if (!active && this.bSmooth < 1e-5 && this.bowState < 1e-6 &&
+    if (!active && this.bSmooth < 1e-5 && this.bowState < 1e-6 && this.mgukEnv < 1e-6 &&
         this.biteEnv < 1e-6 && this.clunkEnv < 1e-6 && this.bobbinEnv < 1e-6 &&
         this.settleEnv < 1e-6 && this.absPulseEnv < 1e-6 && Math.abs(this.dcPrevY) < 1e-7) {
       if (wet > 0.02 && speed > 1) {
@@ -489,11 +493,11 @@ class BrakeCorner {
     if (this.biteEnv > 1e-5 || this.clunkEnv > 1e-5 || this.bobbinEnv > 1e-5) {
       const clickSig = this.biteClickF.stepUnitBP(wn * this.biteEnv) * 2.20
         + this.biteMidF.stepUnitBP((wn * 0.60 + pn * 0.40) * this.biteEnv) * 1.15;
-      const clunkSig = this.biteClunkF.stepUnitBP(pn * this.clunkEnv) * (0.82 + 0.32 * clamp(decG / 2.5, 0, 1));
+      const clunkSig = this.biteClunkF.stepUnitBP(pn * this.clunkEnv) * (1.05 + 0.42 * clamp(decG / 2.5, 0, 1));
       const bobSig = this.bobbinEnv > 1e-5
         ? (this.bobbinF1.stepUnitBP(wn * this.bobbinEnv) * 0.55 + this.bobbinF2.stepUnitBP(wn * this.bobbinEnv) * 0.38) * 0.55
         : 0;
-      outBite = (clickSig + clunkSig * (0.48 + 0.52 * cock) + bobSig) * loadSqrt;
+      outBite = (clickSig + clunkSig * (0.54 + 0.46 * cock) + bobSig) * loadSqrt;
       this.biteEnv *= this.biteDec;
       this.clunkEnv *= this.clunkDec;
       this.bobbinEnv *= this.bobbinDec;
@@ -507,11 +511,12 @@ class BrakeCorner {
       // 4-mode slotted C/SiC caliper & floating-bell structural resonances track deceleration speed!
       this.caliperModeA.tune(clamp((215 + slotHz * 0.62 + 55 * b) * d, 195, 760), 2.35 + 0.45 * b);
       this.bellModeB.tune(clamp((510 + vaneHz * 0.32 + 95 * b) * d, 460, 1480), 2.15 + 0.35 * b);
-      this.padShearC.tune(clamp((980 + 740 * spNorm + 170 * h) * d, 880, 2120), 1.65);
-      this.uprightModeD.tune(clamp((126 + 58 * spNorm + 18 * clamp(decG, 0, 2.5)) * d, 112, 235), 1.45);
-      // Open-air chase preserves crisp exposed metallic-ceramic sheen; helmeted cockpit warms cleanly
-      const fricTop = (5100 * Math.pow(2200 / 5100, cock)) + 1150 * spNorm * (1 - 0.52 * cock);
-      this.fricPostLP.tune(clamp(fricTop * dop, 1950, 6800), 0.75);
+      this.padShearC.tune(clamp((980 + 780 * spNorm + 190 * h) * d, 880, 2240), 1.65);
+      this.uprightModeD.tune(clamp((116 + 64 * spNorm + 20 * clamp(decG, 0, 2.5)) * d, 108, 228), 1.38);
+      this.ductAeroF.tune(clamp((205 + 680 * spNorm + 95 * b) * d, 195, 1180), 1.15);
+      // Open-air chase preserves crisp exposed metallic-ceramic sheen; helmeted cockpit breathes with rich F1 carbon detail
+      const fricTop = (5850 * Math.pow(2750 / 5850, cock)) + 1250 * spNorm * (1 - 0.46 * cock);
+      this.fricPostLP.tune(clamp(fricTop * dop, 2350, 7400), 0.75);
 
       const driftMul = (1 + 0.014 * ouP) * dop * (1 - 0.048 * h + 0.028 * b + 0.008 * this.side * str);
       this.modeF[0].tune(this.baseModes[0] * driftMul, 26 + 8 * b);
@@ -576,18 +581,23 @@ class BrakeCorner {
     const discIn = padAsperity * 0.74 + slotPerc * 0.52;
     const hardDisc = this.discCombA.step(discIn * 0.58) + this.discCombB.step(discIn * 0.46);
 
-    const rotorModal = this.caliperModeA.stepUnitBP(hardDisc + slotPerc * 0.35) * 0.76
-      + this.bellModeB.stepUnitBP(hardDisc * (0.78 + 0.22 * vaneWave)) * 0.62
-      + this.padShearC.stepUnitBP(hardDisc * 0.88 + padAsperity * 0.32) * 0.78
-      + this.uprightModeD.stepUnitBP(pn * wheelEcc * (0.72 + 0.28 * this.slotPulseEnv)) * (0.40 + 0.24 * cock + 0.14 * clamp(decG / 2.2, 0, 1));
-    const outFriction = this.fricPostLP.stepLP(Math.tanh(rotorModal * 1.10)) * fricDrive * 1.22;
+    const hiSpWeight = fade(rotorSp, 5.5, 18.0);
+    const ductRoar = this.ductAeroF.stepUnitBP((pn * 0.66 + wn * 0.34) * (0.68 + 0.22 * vaneWave + 0.16 * this.slotPulseEnv))
+      * (0.58 + 0.46 * clamp(rotorSp / 54, 0, 1.25)) * hiSpWeight;
+    const rotorModal = this.caliperModeA.stepUnitBP(hardDisc + slotPerc * 0.38) * 0.88
+      + this.bellModeB.stepUnitBP(hardDisc * (0.78 + 0.22 * vaneWave)) * 0.72
+      + this.padShearC.stepUnitBP(hardDisc * 0.90 + padAsperity * 0.36) * 0.84
+      + this.uprightModeD.stepUnitBP(pn * wheelEcc * (0.72 + 0.28 * this.slotPulseEnv))
+        * (0.76 + 0.30 * cock + 0.30 * clamp(decG / 2.0, 0, 1.25)) * (0.28 + 0.72 * hiSpWeight)
+      + ductRoar;
+    const outFriction = this.fricPostLP.stepLP(Math.tanh(rotorModal * 1.05)) * fricDrive * 1.42;
 
     // -----------------------------------------------------------------------
-    // Layer 3: LuGre-Coupled 4-Mode Flexural C/SiC Thermal Squeal
-    // Stays musically present under heavy stomp, blooms brightly under warm trail!
+    // Layer 3: LuGre-Coupled 4-Mode Flexural C/SiC Carbon-Carbon Howl & Squeal
+    // Alive under hard 5G stomps AND blooms crystalline & unmistakable under trail braking!
     // -----------------------------------------------------------------------
-    const trailPressWin = fade(b, 0.09, 0.26) * (1 - 0.58 * fade(b, 0.60, 0.96));
-    const trailSpWin = fade(rotorSp, 2.4, 8.8) * (1 - 0.44 * fade(rotorSp, 30, 62));
+    const trailPressWin = fade(b, 0.08, 0.24) * (1 - 0.38 * fade(b, 0.58, 0.96));
+    const trailSpWin = fade(rotorSp, 2.2, 8.2) * (1 - 0.30 * fade(rotorSp, 30, 64));
     const squealTarget = engage * trailPressWin * trailSpWin * thermalMu * (1 - 0.82 * film) * loadSqrt;
     const cBow = squealTarget > this.bowState ? this.cBowAtk : this.cBowRel;
     this.bowState += (squealTarget - this.bowState) * cBow;
@@ -595,10 +605,10 @@ class BrakeCorner {
     let outSqueal = 0;
     if (this.bowState > 1e-4) {
       const bEnv = this.bowState;
-      const m0Amp = clamp(0.56 + 0.44 * Math.tanh(ou0 * 1.15), 0.14, 1.0);
-      const m1Amp = clamp(0.46 + 0.54 * Math.tanh(ou1 * 1.22), 0.10, 0.95);
-      const m2Amp = clamp(0.32 + 0.48 * Math.tanh(ou2 * 1.18), 0.06, 0.80);
-      const m3Amp = clamp(0.22 + 0.42 * Math.tanh(ou3 * 1.15), 0.04, 0.64);
+      const m0Amp = clamp(0.58 + 0.42 * Math.tanh(ou0 * 1.15), 0.16, 1.0);
+      const m1Amp = clamp(0.48 + 0.52 * Math.tanh(ou1 * 1.22), 0.12, 0.96);
+      const m2Amp = clamp(0.36 + 0.46 * Math.tanh(ou2 * 1.18), 0.08, 0.82);
+      const m3Amp = clamp(0.24 + 0.42 * Math.tanh(ou3 * 1.15), 0.05, 0.66);
 
       const driftMul = (1 + 0.014 * ouP) * dop * (1 - 0.048 * h + 0.028 * b + 0.008 * this.side * str);
       this.modePh[0] += this.baseModes[0] * driftMul * TWO_PI * this.invSr;
@@ -610,21 +620,39 @@ class BrakeCorner {
       }
 
       // Self-excited Stribeck coupling: LuGre friction + slot-edge micro-modulation excites flexural modes
-      const stickDrive = (0.65 + 0.35 * Math.abs(lugreForce)) * (0.78 + 0.22 * this.slotPulseEnv);
-      const exc0 = wn * 0.42 * stickDrive + Math.sin(this.modePh[0]) * 0.082 * stickDrive + this.modalFb * 0.045 * bEnv;
-      const exc1 = wn * 0.38 * stickDrive + Math.sin(this.modePh[1]) * 0.064 * stickDrive - this.modalFb * 0.032 * bEnv;
-      const exc2 = wn * 0.32 * stickDrive + Math.sin(this.modePh[2]) * 0.042 * stickDrive;
-      const exc3 = wn * 0.26 * stickDrive + Math.sin(this.modePh[3]) * 0.028 * stickDrive;
+      const stickDrive = (0.66 + 0.34 * Math.abs(lugreForce)) * (0.78 + 0.22 * this.slotPulseEnv);
+      const exc0 = wn * 0.46 * stickDrive + Math.sin(this.modePh[0]) * 0.095 * stickDrive + this.modalFb * 0.046 * bEnv;
+      const exc1 = wn * 0.42 * stickDrive + Math.sin(this.modePh[1]) * 0.076 * stickDrive - this.modalFb * 0.034 * bEnv;
+      const exc2 = wn * 0.36 * stickDrive + Math.sin(this.modePh[2]) * 0.052 * stickDrive;
+      const exc3 = wn * 0.30 * stickDrive + Math.sin(this.modePh[3]) * 0.036 * stickDrive;
 
-      const s0 = this.modeF[0].stepUnitBP(exc0) * m0Amp * 0.78;
-      const s1 = this.modeF[1].stepUnitBP(exc1) * m1Amp * 0.56;
-      const s2 = this.modeF[2].stepUnitBP(exc2) * m2Amp * 0.34;
-      const s3 = this.modeF[3].stepUnitBP(exc3) * m3Amp * 0.20;
+      const s0 = this.modeF[0].stepUnitBP(exc0) * m0Amp * 0.88;
+      const s1 = this.modeF[1].stepUnitBP(exc1) * m1Amp * 0.66;
+      const s2 = this.modeF[2].stepUnitBP(exc2) * m2Amp * 0.42;
+      const s3 = this.modeF[3].stepUnitBP(exc3) * m3Amp * 0.25;
       const sumModes = s0 + s1 + s2 + s3;
       this.modalFb = Math.tanh(sumModes * 1.4) * bEnv;
-      outSqueal = this.squealPostLP.stepLP(Math.tanh(sumModes * 1.35)) * bEnv * 0.64;
+      outSqueal = this.squealPostLP.stepLP(Math.tanh(sumModes * 1.35)) * bEnv * 0.94;
     } else {
       this.modalFb *= 0.92;
+    }
+
+    // -----------------------------------------------------------------------
+    // Layer 3b: Modern Formula 1 MGU-K Kinetic Energy-Harvest Whine under Braking
+    // Active during heavy high-speed braking zones (backs off cleanly during light
+    // trail-braking so rear brake-by-wire stays pure & singing carbon discs shine!).
+    // -----------------------------------------------------------------------
+    const mgukTgt = engage * fade(rotorSp, 16.0, 30.0) * fade(b, 0.35, 0.68)
+      * (0.55 + 0.45 * clamp(decG / 2.2, 0.2, 1.25)) * (1 - 0.50 * film) * loadSqrt;
+    this.mgukEnv += (mgukTgt - this.mgukEnv) * (mgukTgt > this.mgukEnv ? this.cBowAtk : this.cBowRel);
+    let outMguk = 0;
+    if (this.mgukEnv > 1e-4) {
+      const mgukHz = clamp((480 + rotorSp * 22.0) * dop * this.det * (1 + 0.006 * ouP), 460, 2120);
+      this.mgukPhase += mgukHz * this.invSr;
+      if (this.mgukPhase >= 1) this.mgukPhase -= Math.floor(this.mgukPhase);
+      const ph = TWO_PI * this.mgukPhase;
+      outMguk = (Math.sin(ph) * 0.80 + Math.sin(2 * ph + 0.4) * 0.14)
+        * this.mgukEnv * (0.145 + 0.045 * cock) * (0.90 + 0.10 * ouL);
     }
 
     // -----------------------------------------------------------------------
@@ -711,15 +739,15 @@ class BrakeCorner {
         this.absPulseEnv = Math.max(this.absPulseEnv, 0.82 + 0.18 * pre);
       }
       this.absPulseEnv *= this.absPulseDec;
-      absDuck = 1 - 0.38 * absGate * this.absPulseEnv;
-      const thrum = this.absBodyF.stepUnitBP(pn * this.absPulseEnv) * 0.74
-        + this.absValveF.stepUnitBP(wn * this.absPulseEnv) * 0.50;
-      outAbs = thrum * absGate * (0.70 + 0.30 * cock) * 0.98;
+      absDuck = 1 - 0.30 * absGate * this.absPulseEnv;
+      const thrum = this.absBodyF.stepUnitBP(pn * this.absPulseEnv) * 0.78
+        + this.absValveF.stepUnitBP(wn * this.absPulseEnv) * 0.56;
+      outAbs = thrum * absGate * (0.72 + 0.30 * cock) * 1.18;
     } else if (this.absPulseEnv > 0) {
       this.absPulseEnv *= this.absPulseDec;
     }
 
-    const sum = outBite + outFriction * absDuck + outSqueal + outCreep + outSettle + outWet + outGrit + outAbs;
+    const sum = outBite + outFriction * absDuck + outSqueal + outMguk + outCreep + outSettle + outWet + outGrit + outAbs;
 
     const dcOut = sum - this.dcPrevX + this.dcR * this.dcPrevY;
     this.dcPrevX = sum;
@@ -744,12 +772,12 @@ export class BrakeSynth {
     this.rearSnatchEnv = 0;
     this.cRearLock = expCoeff(0.012, sr);
     this.rearSnatchDec = Math.exp(-1 / (0.018 * sr));
-    this.chaseHPL = new SVF(sr, 110, 0.707);
-    this.chaseHPR = new SVF(sr, 110, 0.707);
-    this.tubResL = new SVF(sr, 228, 1.35);
-    this.tubResR = new SVF(sr, 242, 1.35);
-    this.outL = new SVF(sr, 10800, 0.707);
-    this.outR = new SVF(sr, 10800, 0.707);
+    this.chaseHPL = new SVF(sr, 76, 0.707);
+    this.chaseHPR = new SVF(sr, 76, 0.707);
+    this.tubResL = new SVF(sr, 198, 1.32);
+    this.tubResR = new SVF(sr, 214, 1.32);
+    this.outL = new SVF(sr, 12200, 0.707);
+    this.outR = new SVF(sr, 12200, 0.707);
 
     this.tuneCounter = 0;
     this.tuneMask = 63;
@@ -811,7 +839,7 @@ export class BrakeSynth {
           (Math.abs(cock - this._cockpitPrev) > 0.01 || Math.abs(wet - this._wetPrev) > 0.01)) {
         this._cockpitPrev = cock;
         this._wetPrev = wet;
-        const cut = (11200 * Math.pow(3050 / 11200, cock)) * (1 + 0.95 * wet * cock);
+        const cut = (12200 * Math.pow(4050 / 12200, cock)) * (1 + 0.85 * wet * cock);
         this.outL.tune(cut, 0.707);
         this.outR.tune(cut, 0.707);
       }
@@ -848,14 +876,14 @@ export class BrakeSynth {
 
       const hpL = this.chaseHPL.stepHP(mixL);
       const hpR = this.chaseHPR.stepHP(mixR);
-      const tubL = this.tubResL.stepUnitBP(mixL) * 0.26;
-      const tubR = this.tubResR.stepUnitBP(mixR) * 0.26;
+      const tubL = this.tubResL.stepUnitBP(mixL) * 0.38;
+      const tubR = this.tubResR.stepUnitBP(mixR) * 0.38;
 
       const voicedL = (1 - cock) * hpL + cock * (mixL + tubL);
       const voicedR = (1 - cock) * hpR + cock * (mixR + tubR);
 
-      const yL = this.outL.stepLP(Math.tanh(voicedL * 0.88));
-      const yR = this.outR.stepLP(Math.tanh(voicedR * 0.88));
+      const yL = this.outL.stepLP(Math.tanh(voicedL * 0.86) * 0.94);
+      const yR = this.outR.stepLP(Math.tanh(voicedR * 0.86) * 0.94);
 
       if (mono) {
         outL[i] = 0.5 * (yL + yR);

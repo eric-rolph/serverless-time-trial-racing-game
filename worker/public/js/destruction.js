@@ -78,20 +78,20 @@ const MAX_LOOSE_TIRES = 24;
 const MAX_BOLLARDS = 12;
 const MAX_FOAM_CHUNKS = 48;
 const MAX_POSTS = 8;
-const MAX_SHARDS = 240;
-const MAX_ROCK_CHUNKS = 48;
+const MAX_SHARDS = 480;
+const MAX_ROCK_CHUNKS = 84;
 
 const GRAVITY = 9.81;
 const WHEEL_RADIUS = 0.33;
 const WHEEL_HALF_W = 0.155;
 
-// Authentic AR-01 bodywork splinter palette: high-contrast 2x2 carbon charcoal, team primary/accent clearcoat & titanium silver (zero cyan!)
+// Authentic AR-01 bodywork splinter palette: deep 2x2 carbon weave charcoal, team crimson clearcoat & satin titanium gunmetal (zero neon/yellow!)
 const CAR_SHARD_PALETTE = [
-  0x151920, 0x1e242d, 0x12161c, 0x222832,
-  0x171b22, 0x252b35, 0xb80d14, 0xd82022,
-  0xb80d14, 0x980a10, 0xdfb44c, 0x9aa6b4,
+  0x14181f, 0x1d232c, 0x11151b, 0x222832,
+  0x171b22, 0x262d38, 0xa80c12, 0xc2181c,
+  0x9a0b10, 0x860a0e, 0x464e5a, 0x626c7a,
 ];
-const STEEL_SHARD_PALETTE = [0x6c7684, 0x464e5a, 0xb80d14, 0x181c24, 0xdfb44c];
+const STEEL_SHARD_PALETTE = [0x5c6674, 0x3e4652, 0xa80c12, 0x181c24, 0x76808e];
 const CONCRETE_SHARD_PALETTE = [0x4c5056, 0x383c42, 0x181c24, 0xb80d14, 0x262a30];
 const WOOD_SHARD_PALETTE = [0x6e4b2c, 0x52361e, 0x8c643c, 0x486e32, 0x1b1f26];
 const TREE_CANOPY_PALETTE = [0x2e5422, 0x3f6b2c, 0x5c3e24, 0x6e4b2c, 0x24421a, 0x4b7434];
@@ -908,14 +908,15 @@ export class DestructionManager {
         (this._rand() - 0.5) * 26,
       );
       const sc = scaleMin + this._rand() * scSpan;
-      item.scale.set(sc * (0.75 + this._rand() * 0.55), sc * (0.70 + this._rand() * 0.30), sc * (0.65 + this._rand() * 0.50));
+      item.scale.set(sc * (0.75 + this._rand() * 0.58), sc * (0.70 + this._rand() * 0.30), sc * (0.65 + this._rand() * 0.55));
       item.hx = 0.088 * item.scale.x;
       item.hy = 0.005 * item.scale.y;
       item.hz = 0.054 * item.scale.z;
       item.restitution = 0.32;
       item.friction = 0.56;
-      item.airDrag = 0.65;
-      item.angDrag = 0.75;
+      // Thin carbon splinters flutter naturally in the crash wake while larger aero plates fly ballistically
+      item.airDrag = sc < 0.52 ? (0.88 + this._rand() * 0.42) : (0.50 + this._rand() * 0.22);
+      item.angDrag = 0.72;
       item.material = COLLIDER_MATERIAL.STEEL;
       item.dustOnBounce = false;
       item.hex = palette[(this._rand() * palette.length) | 0];
@@ -1276,7 +1277,7 @@ export class DestructionManager {
       }
     }
 
-    // Shattered carbon-fiber & material-tailored splinters on significant impacts
+    // Multi-scale shattered carbon-fiber & painted bodywork explosions on significant impacts
     if (impactSpeed >= 3.2 || severity >= 0.25) {
       const isSoftProp = material === COLLIDER_MATERIAL.FOAM || material === COLLIDER_MATERIAL.PLASTIC;
       let palette = this._carShardPalette;
@@ -1287,26 +1288,24 @@ export class DestructionManager {
       else if (material === COLLIDER_MATERIAL.STEEL) palette = this._steelShardPalette;
       else if (material === COLLIDER_MATERIAL.FOAM) palette = FOAM_SHARD_PALETTE;
       else if (material === COLLIDER_MATERIAL.PLASTIC) palette = PLASTIC_SHARD_PALETTE;
-      const shardCount = isSoftProp
-        ? Math.min(6, Math.max(4, Math.round(severity * 4)))
-        : Math.min(36, Math.max(8, Math.round(severity * 22)));
-      this._spawnShardBurst(
-        worldPos,
-        worldNormal,
-        this._vVel,
-        shardCount,
-        palette,
-        severity,
-        0.22,
-        isSoftProp ? 0.48 : 0.52,
-      );
+      if (isSoftProp) {
+        const shardCount = Math.min(6, Math.max(4, Math.round(severity * 4)));
+        this._spawnShardBurst(worldPos, worldNormal, this._vVel, shardCount, palette, severity, 0.22, 0.48);
+      } else {
+        // 1. Dense swirling storm of medium & micro razor carbon-fiber / barrier splinters
+        const fineCount = Math.min(64, Math.max(16, Math.round(severity * 42)));
+        this._spawnShardBurst(worldPos, worldNormal, this._vVel, fineCount, palette, severity, 0.20, 0.56);
+        // 2. Large jagged torn painted F1 bodywork / endplate / winglet composite plates
+        const plateCount = Math.min(14, Math.max(4, Math.round(severity * 9)));
+        this._spawnShardBurst(worldPos, worldNormal, this._vVel, plateCount, this._carShardPalette, severity * 0.90, 0.56, 0.98);
+      }
 
       // World-obstacle specialized 3D debris physics
       if (kind === COLLIDER_KIND.TREE_TRUNK) {
         this._spawnTreeCanopyBurst(worldPos, worldNormal, this._vVel, severity);
       } else if (kind === COLLIDER_KIND.CONCRETE_WALL || kind === COLLIDER_KIND.BOULDER) {
         const isRock = kind === COLLIDER_KIND.BOULDER || material === COLLIDER_MATERIAL.ROCK;
-        const chunkCount = Math.min(14, Math.max(5, Math.round(severity * 9)));
+        const chunkCount = Math.min(24, Math.max(8, Math.round(severity * 15)));
         this._spawnRockChunks(
           worldPos,
           worldNormal,
@@ -1405,9 +1404,12 @@ export class DestructionManager {
       if (b === 6) this.car?.userData?.setMirrorBroken?.("L", true);
       if (b === 7) this.car?.userData?.setMirrorBroken?.("R", true);
 
-      // Burst shattered 2x2 carbon-fiber & team-livery splinters right at the sheared mounting joint
+      // Burst multi-scale shattered 2x2 carbon-fiber plates, splinters & seam dust right at the sheared joint
       this._vNrm.copy(this._vKick).normalize();
-      this._spawnShardBurst(body.pos, this._vNrm, this._vVel, 10, this._carShardPalette, 0.85);
+      this._spawnShardBurst(body.pos, this._vNrm, this._vVel, 18, this._carShardPalette, 0.95, 0.22, 0.52);
+      this._spawnShardBurst(body.pos, this._vNrm, this._vVel, 6, this._carShardPalette, 0.85, 0.58, 0.95);
+      const seamGroundY = this.ambience?.userData?.sampleGroundHeight?.(body.pos.x, body.pos.z);
+      this.effects?.emitPartDetachBurst?.(body.pos, this._vNrm, 1.0, false, Number.isFinite(seamGroundY) ? seamGroundY : null);
       const pan = this._computePan(body.pos, slot.pivot.x, camera);
       audioCb?.onPartDetach?.(slot.name, pan);
     }
@@ -1458,8 +1460,10 @@ export class DestructionManager {
       this.car?.userData?.setWheelDetached?.(w, true);
       this._vNrm.set(outSign, 0.5, 0).applyQuaternion(this._qCar).normalize();
       const rawGroundY = this.ambience?.userData?.sampleGroundHeight?.(body.pos.x, body.pos.z);
-      this.effects?.emitMaterialImpact?.(body.pos, this._vNrm, 1.0, COLLIDER_MATERIAL.STEEL, Number.isFinite(rawGroundY) ? rawGroundY : null);
-      this._spawnShardBurst(body.pos, this._vNrm, this._vVel, 12, this._steelShardPalette, 0.9);
+      const wheelGroundY = Number.isFinite(rawGroundY) ? rawGroundY : null;
+      this.effects?.emitMaterialImpact?.(body.pos, this._vNrm, 1.15, COLLIDER_MATERIAL.STEEL, wheelGroundY);
+      this.effects?.emitPartDetachBurst?.(body.pos, this._vNrm, 1.35, true, wheelGroundY);
+      this._spawnShardBurst(body.pos, this._vNrm, this._vVel, 22, this._steelShardPalette, 1.05, 0.24, 0.65);
       const pan = this._computePan(body.pos, localDef[0], camera);
       audioCb?.onPartDetach?.(`wheel_${w}`, pan);
     }
