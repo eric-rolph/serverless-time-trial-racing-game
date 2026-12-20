@@ -1027,6 +1027,7 @@ export function createAnatomicalDriverRig({
     armsGroup,
     arms,
     shiftFingers,
+    stitchMat,
     update,
     wristLocal: { x: wristLocalX, y: wristLocalY, z: wristLocalZ },
   };

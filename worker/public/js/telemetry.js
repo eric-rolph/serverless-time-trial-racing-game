@@ -12,6 +12,8 @@ const TRACE_HZ = 100;
 const TRACE_LEN = TRACE_HZ * 4;
 const TRAIL_LEN = 45;
 const GRAVITY = 9.81;
+const ROW_STRIDE = 55;
+const INIT_ROW_CAP = 2560; // ~128 s at 20 Hz without reallocation
 const G_TRAIL_PALETTE = Array.from(
   { length: 64 },
   (_, i) => `rgba(34,224,208,${(0.55 * (i / 63)).toFixed(3)})`,
@@ -21,6 +23,69 @@ const TIRE_CHANNELS = [
   ["tireCore","core","_c",2], ["tireGrip","thermal_grip","",4], ["tireUtilization","utilization","",4],
 ];
 const WHEEL_NAMES = ["fl","fr","rl","rr"];
+const CSV_HEADER = [
+  "time_s", "lap_progress", "speed_kmh", "rpm", "gear",
+  "throttle", "brake", "steer", "lat_g", "lon_g", "ffb_nm",
+  "slip_fl_rad", "slip_fr_rad", "slip_rl_rad", "slip_rr_rad",
+  "temp_fl_c", "temp_fr_c", "temp_rl_c", "temp_rr_c",
+  "steer_wheel_deg", "ffb_command", "ffb_saturated",
+  "slip_ratio_fl", "slip_ratio_fr", "slip_ratio_rl", "slip_ratio_rr",
+  "surface", ...TIRE_CHANNELS.flatMap(([, quantity, unit]) =>
+    WHEEL_NAMES.map(name => quantity + "_" + name + unit)),
+  "compression_fl_mm", "compression_fr_mm", "compression_rl_mm", "compression_rr_mm",
+].join(",");
+
+function formatRow(buf, base) {
+  const row = new Array(ROW_STRIDE);
+  row[0] = (buf[base] / TICK_RATE).toFixed(4);
+  row[1] = buf[base + 1].toFixed(5);
+  row[2] = buf[base + 2].toFixed(2);
+  row[3] = buf[base + 3];
+  row[4] = buf[base + 4];
+  row[5] = buf[base + 5].toFixed(3);
+  row[6] = buf[base + 6].toFixed(3);
+  row[7] = buf[base + 7].toFixed(3);
+  row[8] = buf[base + 8].toFixed(3);
+  row[9] = buf[base + 9].toFixed(3);
+  row[10] = buf[base + 10].toFixed(2);
+  row[11] = buf[base + 11].toFixed(3);
+  row[12] = buf[base + 12].toFixed(3);
+  row[13] = buf[base + 13].toFixed(3);
+  row[14] = buf[base + 14].toFixed(3);
+  row[15] = buf[base + 15];
+  row[16] = buf[base + 16];
+  row[17] = buf[base + 17];
+  row[18] = buf[base + 18];
+  row[19] = buf[base + 19].toFixed(2);
+  const ffbCmd = buf[base + 20];
+  row[20] = Number.isFinite(ffbCmd) ? ffbCmd.toFixed(5) : "";
+  const ffbSat = buf[base + 21];
+  row[21] = Number.isFinite(ffbSat) ? ffbSat : "";
+  row[22] = buf[base + 22].toFixed(4);
+  row[23] = buf[base + 23].toFixed(4);
+  row[24] = buf[base + 24].toFixed(4);
+  row[25] = buf[base + 25].toFixed(4);
+  row[26] = buf[base + 26] ? "wet" : "dry";
+  for (let c = 0; c < TIRE_CHANNELS.length; c++) {
+    const dec = TIRE_CHANNELS[c][3];
+    const col0 = 27 + c * 4;
+    for (let k = 0; k < 4; k++) {
+      const v = buf[base + col0 + k];
+      row[col0 + k] = Number.isFinite(v) ? v.toFixed(dec) : "";
+    }
+  }
+  row[51] = buf[base + 51].toFixed(2);
+  row[52] = buf[base + 52].toFixed(2);
+  row[53] = buf[base + 53].toFixed(2);
+  row[54] = buf[base + 54].toFixed(2);
+  return row;
+}
+
+function formatTable(buf, count) {
+  const out = new Array(count);
+  for (let i = 0; i < count; i++) out[i] = formatRow(buf, i * ROW_STRIDE);
+  return out;
+}
 export const contactHeader = ["surface", ...TIRE_CHANNELS.flatMap(([, quantity, unit]) =>
   WHEEL_NAMES.map(name => quantity + "_" + name + unit))];
 export function contactChannels(sim, corners) {
@@ -139,14 +204,38 @@ export class TelemetryHUD {
     this.brake = 0;
     this.steer = 0;
 
-    // Lap CSV recorder (sampled at 20 Hz so a 90 s lap is ~1800 lightweight rows)
-    this.lapRows = [];
-    this.lastCompletedRows = [];
+    // Lap CSV recorder (flat numeric columns at 20 Hz; zero string/array allocs during driving;
+    // CSV strings formatted lazily ONLY on exportCSV() or lapRows getter inspection).
+    this._lapCap = INIT_ROW_CAP;
+    this._lapBuf = new Float64Array(this._lapCap * ROW_STRIDE);
+    this._lapCount = 0;
+    this._lapRowsCache = null;
+    this._doneCap = 0;
+    this._doneBuf = null;
+    this._doneCount = 0;
+    this._doneRowsCache = null;
     this.lastTick = 0;
     this.contactSource = null;
     this.contactFrame = -1;
     this.lockup = false;
     this.preLock = false;
+  }
+
+  get lapRowCount() { return this._lapCount; }
+  get completedRowCount() { return this._doneCount; }
+
+  get lapRows() {
+    if (!this._lapRowsCache) this._lapRowsCache = formatTable(this._lapBuf, this._lapCount);
+    return this._lapRowsCache;
+  }
+
+  get lastCompletedRows() {
+    if (!this._doneRowsCache) {
+      this._doneRowsCache = this._doneCount && this._doneBuf
+        ? formatTable(this._doneBuf, this._doneCount)
+        : [];
+    }
+    return this._doneRowsCache;
   }
 
   toggle() {
@@ -172,7 +261,8 @@ export class TelemetryHUD {
       this.prevVel[0] = this.prevVel[1] = this.prevVel[2] = 0;
       this.hasPrevVel = false;
     }
-    this.lapRows = [];
+    this._lapCount = 0;
+    this._lapRowsCache = null;
     this.throttle = this.brake = this.steer = 0;
     this.lastTick = 0;
     this.contactSource = null;
@@ -182,7 +272,15 @@ export class TelemetryHUD {
   }
 
   finishLap() {
-    if (this.lapRows.length) this.lastCompletedRows = this.lapRows.slice();
+    if (!this._lapCount) return;
+    const needed = this._lapCount * ROW_STRIDE;
+    if (!this._doneBuf || this._doneCap < this._lapCount) {
+      this._doneCap = Math.max(this._lapCount, INIT_ROW_CAP);
+      this._doneBuf = new Float64Array(this._doneCap * ROW_STRIDE);
+    }
+    this._doneBuf.set(this._lapBuf.subarray(0, needed), 0);
+    this._doneCount = this._lapCount;
+    this._doneRowsCache = null;
   }
 
   // Sample in the physics loop. The HUD gets a four-second history regardless
@@ -252,47 +350,69 @@ export class TelemetryHUD {
     this.gTrailHead = (this.gTrailHead + 1) % TRAIL_LEN;
     if (this.gTrailCount < TRAIL_LEN) this.gTrailCount++;
     if (tick % (TICK_RATE / 20) && !finished) return;
-    const ffbCommand = ffb?.command ?? null;
+    if (this._lapCount >= this._lapCap) {
+      const nextCap = this._lapCap * 2;
+      const nextBuf = new Float64Array(nextCap * ROW_STRIDE);
+      nextBuf.set(this._lapBuf, 0);
+      this._lapBuf = nextBuf;
+      this._lapCap = nextCap;
+    }
+    const base = this._lapCount * ROW_STRIDE;
+    const buf = this._lapBuf;
     const corners = driverWheelIndices(state);
-    const w = corners.map(i => state.wheels[i]);
-    this.lapRows.push([
-      (tick / TICK_RATE).toFixed(4),
-      (finished ? 1 : state.lapProgress).toFixed(5),
-      (state.speed * 3.6).toFixed(2),
-      Math.round(sim.rpm() ?? 0),
-      sim.gear() ?? 1,
-      throttle.toFixed(3),
-      brake.toFixed(3),
-      steer.toFixed(3),
-      this.latG.toFixed(3),
-      this.lonG.toFixed(3),
-      sim.ffbTorque().toFixed(2),
-      ...w.map(tire => tire.slipAngle.toFixed(3)),
-      ...corners.map(i => Math.round(sim.tireTemp(i) ?? 0)),
-      (steer * RIM_LOCK_DEG).toFixed(2),
-      ffbCommand === null ? "" : ffbCommand.toFixed(5),
-      ffbCommand === null ? "" : Number(ffb.saturated),
-      ...w.map(tire => tire.slipRatio.toFixed(4)),
-      ...contactChannels(sim, corners),
-      ...w.map(tire => (tire.compression * 1000).toFixed(2)),
-    ]);
+    const wheels = state.wheels;
+    const ffbCommand = ffb?.command ?? null;
+    buf[base] = tick;
+    buf[base + 1] = finished ? 1 : state.lapProgress;
+    buf[base + 2] = state.speed * 3.6;
+    buf[base + 3] = Math.round(sim.rpm() ?? 0);
+    buf[base + 4] = sim.gear() ?? 1;
+    buf[base + 5] = throttle;
+    buf[base + 6] = brake;
+    buf[base + 7] = steer;
+    buf[base + 8] = this.latG;
+    buf[base + 9] = this.lonG;
+    buf[base + 10] = sim.ffbTorque();
+    buf[base + 19] = steer * RIM_LOCK_DEG;
+    buf[base + 20] = ffbCommand === null ? NaN : ffbCommand;
+    buf[base + 21] = ffbCommand === null ? NaN : Number(ffb.saturated);
+    buf[base + 26] = sim.wet ? 1 : 0;
+    const fnLoad = sim.tireLoad;
+    const fnFx = sim.tireFx;
+    const fnFy = sim.tireFy;
+    const fnCore = sim.tireCore;
+    const fnGrip = sim.tireGrip;
+    const fnUtil = sim.tireUtilization;
+    for (let k = 0; k < 4; k++) {
+      const idx = corners[k];
+      const tire = wheels[idx];
+      buf[base + 11 + k] = tire.slipAngle;
+      buf[base + 15 + k] = Math.round(sim.tireTemp(idx) ?? 0);
+      buf[base + 22 + k] = tire.slipRatio;
+      buf[base + 27 + k] = fnLoad ? (fnLoad.call(sim, idx) ?? NaN) : NaN;
+      buf[base + 31 + k] = fnFx ? (fnFx.call(sim, idx) ?? NaN) : NaN;
+      buf[base + 35 + k] = fnFy ? (fnFy.call(sim, idx) ?? NaN) : NaN;
+      buf[base + 39 + k] = fnCore ? (fnCore.call(sim, idx) ?? NaN) : NaN;
+      buf[base + 43 + k] = fnGrip ? (fnGrip.call(sim, idx) ?? NaN) : NaN;
+      buf[base + 47 + k] = fnUtil ? (fnUtil.call(sim, idx) ?? NaN) : NaN;
+      buf[base + 51 + k] = tire.compression * 1000;
+    }
+    this._lapCount++;
+    this._lapRowsCache = null;
   }
 
   /** Export latest completed lap (or live lap so far) as a MoTeC-ready CSV file. */
   exportCSV(trackHashHex = "track") {
-    const rows = this.lastCompletedRows.length ? this.lastCompletedRows : this.lapRows;
-    if (!rows.length) return false;
-    const header = [
-      "time_s", "lap_progress", "speed_kmh", "rpm", "gear",
-      "throttle", "brake", "steer", "lat_g", "lon_g", "ffb_nm",
-      "slip_fl_rad", "slip_fr_rad", "slip_rl_rad", "slip_rr_rad",
-      "temp_fl_c", "temp_fr_c", "temp_rl_c", "temp_rr_c",
-      "steer_wheel_deg", "ffb_command", "ffb_saturated",
-      "slip_ratio_fl", "slip_ratio_fr", "slip_ratio_rl", "slip_ratio_rr",
-      ...contactHeader,
-      "compression_fl_mm", "compression_fr_mm", "compression_rl_mm", "compression_rr_mm",
-    ].join(",");
-    const csv = header + "\n" + rows.map((r) => r.join(",")).join("\n") + "\n";
+    const useDone = this._doneCount > 0 && this._doneBuf;
+    const buf = useDone ? this._doneBuf : this._lapBuf;
+    const count = useDone ? this._doneCount : this._lapCount;
+    if (!count) return false;
+    const lines = new Array(count + 1);
+    lines[0] = CSV_HEADER;
+    for (let i = 0; i < count; i++) {
+      lines[i + 1] = formatRow(buf, i * ROW_STRIDE).join(",");
+    }
+    const csv = lines.join("\n") + "\n";
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");

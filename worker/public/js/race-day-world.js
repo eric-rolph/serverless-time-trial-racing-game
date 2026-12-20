@@ -152,6 +152,7 @@ function colorizeGeo(geo, hex) {
 // =============================================================================
 
 function applyPedestrianWalkShader(mat, windUniform, carPosUniform, crowdCheerUniform, cacheKey) {
+  mat.userData.hasAtmo = true;
   mat.customProgramCacheKey = () => cacheKey;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uWindTime = windUniform;
@@ -160,6 +161,7 @@ function applyPedestrianWalkShader(mat, windUniform, carPosUniform, crowdCheerUn
 
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", `#include <common>
+varying vec3 vAtmoWorldPos;
 uniform float uWindTime;
 uniform vec3 uCarPos;
 uniform float uCrowdCheer;
@@ -302,7 +304,18 @@ vec3 apexPedPos = position;
       .replace("#include <begin_vertex>", `#include <begin_vertex>
 #ifdef USE_INSTANCING
   transformed = apexPedPos;
+  vAtmoWorldPos = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;
+#else
+  vAtmoWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
 #endif`);
+    applyWorldAtmosphere?.(shader, {
+      cloudShadows: true,
+      dualCascade: true,
+      aerialPerspective: true,
+      cloudStrength: 0.62,
+      farFadeStart: 145.0,
+      farFadeEnd: 215.0,
+    });
   };
   return mat;
 }
@@ -615,11 +628,47 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
     return c * c * c * (c * (c * 6 - 15) + 10);
   };
 
-  // Wire cloud shadows + dual-cascade shadows + aerial perspective onto pit asphalt
-  // so it matches the main circuit's sun/shadow tone seamlessly across all lighting moods.
+  // Wire cloud shadows + dual-cascade shadows + aerial perspective + realistic wetness sheen onto pit asphalt
+  // so it matches the main circuit's sun/shadow/wet tone seamlessly across all lighting moods.
   const wirePitAtmo = (mat, key) => {
+    mat.userData.hasAtmo = true;
     mat.customProgramCacheKey = () => key;
     mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uPitWetness = WORLD_ATMO.uWetness;
+      shader.vertexShader = shader.vertexShader
+        .replace("#include <common>", "#include <common>\nvarying vec3 vPitWorld;")
+        .replace("#include <begin_vertex>", "#include <begin_vertex>\nvPitWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;");
+      shader.fragmentShader = shader.fragmentShader
+        .replace("#include <common>", "#include <common>\nuniform float uPitWetness;\nvarying vec3 vPitWorld;")
+        .replace("#include <color_fragment>", `
+          #include <color_fragment>
+          vec2 pWp = vPitWorld.xz;
+          float pMacA = sin(pWp.x * 0.19 + pWp.y * 0.13) * cos(pWp.y * 0.17 - pWp.x * 0.11);
+          float pMacB = sin(pWp.x * 0.53 - pWp.y * 0.41 + pMacA * 1.4) * 0.5 + 0.5;
+          float pPuddle = smoothstep(0.32, 0.78, (pMacA * 0.5 + 0.5) * 0.65 + pMacB * 0.35);
+          float pWet = clamp(uPitWetness, 0.0, 1.0);
+          diffuseColor.rgb *= (0.94 + 0.12 * pMacB) * mix(1.0, 0.44 - 0.12 * pPuddle, pWet);
+        `)
+        .replace("#include <roughnessmap_fragment>", `
+          #include <roughnessmap_fragment>
+          {
+            float pWetR = clamp(uPitWetness, 0.0, 1.0);
+            float pMacR = sin(vPitWorld.x * 0.19 + vPitWorld.z * 0.13) * cos(vPitWorld.z * 0.17 - vPitWorld.x * 0.11);
+            float pPudR = smoothstep(0.30, 0.78, pMacR * 0.5 + 0.5);
+            roughnessFactor = mix(roughnessFactor, mix(0.32, 0.10, pPudR), pWetR);
+          }
+        `)
+        .replace("#include <lights_fragment_end>", `
+          #include <lights_fragment_end>
+          {
+            float pWetS = clamp(uPitWetness, 0.0, 1.0);
+            if (pWetS > 0.01) {
+              float pNdv = clamp(abs(dot(normal, normalize(vViewPosition))), 0.0, 1.0);
+              float pFres = pow(1.0 - pNdv, 3.6);
+              reflectedLight.indirectSpecular += mix(uSkyHorizonColor, uSkyTopColor, 0.25) * (pFres * pWetS * 0.36);
+            }
+          }
+        `);
       applyWorldAtmosphere?.(shader, {
         cloudShadows: true,
         dualCascade: true,
@@ -632,8 +681,71 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
     return mat;
   };
 
+  // Procedural 256×256 pit asphalt tangent normal & roughness maps (fine aggregate + concrete apron joints)
+  const makePitDetailMaps = (repeatY = 14) => {
+    const N = 256;
+    const hBuf = new Float32Array(N * N);
+    const prng = makePrng(0x2026b0a7);
+    for (let y = 0; y < N; y++) {
+      const jointY = (y & 63) === 0 ? -0.14 : 0;
+      for (let x = 0; x < N; x++) {
+        const u = x / N;
+        const isApron = u >= 0.60 && u <= 0.90;
+        const paver = Math.sin(u * Math.PI * 10) * 0.04;
+        const jointX = isApron && (x & 31) === 0 ? -0.10 : 0;
+        hBuf[y * N + x] = 0.5 + (prng() - 0.5) * (isApron ? 0.24 : 0.42) + paver + (isApron ? jointY + jointX : 0);
+      }
+    }
+    const normCv = document.createElement("canvas");
+    normCv.width = normCv.height = N;
+    const nCtx = normCv.getContext?.("2d");
+    const roughCv = document.createElement("canvas");
+    roughCv.width = roughCv.height = N;
+    const rCtx = roughCv.getContext?.("2d");
+    if (nCtx && rCtx) {
+      const nImg = nCtx.createImageData(N, N);
+      const rImg = rCtx.createImageData(N, N);
+      const nd = nImg.data, rd = rImg.data;
+      const mask = N - 1;
+      for (let y = 0; y < N; y++) {
+        const ym = ((y - 1) & mask) * N, y0 = y * N, yp = ((y + 1) & mask) * N;
+        for (let x = 0; x < N; x++) {
+          const xm = (x - 1) & mask, xp = (x + 1) & mask;
+          const gx = ((hBuf[ym + xp] + 2 * hBuf[y0 + xp] + hBuf[yp + xp]) - (hBuf[ym + xm] + 2 * hBuf[y0 + xm] + hBuf[yp + xm])) * 1.15;
+          const gy = ((hBuf[yp + xm] + 2 * hBuf[yp + x] + hBuf[yp + xp]) - (hBuf[ym + xm] + 2 * hBuf[ym + x] + hBuf[ym + xp])) * 1.15;
+          const invL = 1 / Math.hypot(-gx, gy, 1);
+          const o = (y0 + x) * 4;
+          nd[o] = Math.max(0, Math.min(255, Math.round((-gx * invL * 0.5 + 0.5) * 255)));
+          nd[o + 1] = Math.max(0, Math.min(255, Math.round((gy * invL * 0.5 + 0.5) * 255)));
+          nd[o + 2] = Math.max(0, Math.min(255, Math.round((invL * 0.5 + 0.5) * 255)));
+          nd[o + 3] = 255;
+
+          const u = x / N;
+          const rubberBand = (Math.abs(u - 0.225) < 0.055 || Math.abs(u - 0.395) < 0.055 || Math.abs(u - 0.72) < 0.07) ? -28 : 0;
+          const rb = Math.max(152, Math.min(246, Math.round(218 - (hBuf[y0 + x] - 0.5) * 48 + rubberBand)));
+          rd[o] = rd[o + 1] = rd[o + 2] = rb;
+          rd[o + 3] = 255;
+        }
+      }
+      nCtx.putImageData(nImg, 0, 0);
+      rCtx.putImageData(rImg, 0, 0);
+    }
+    const setup = (cv) => {
+      const t = new THREE.CanvasTexture(cv);
+      t.wrapS = t.wrapT = THREE.RepeatWrapping;
+      t.repeat.set(1, repeatY);
+      t.anisotropy = 8;
+      return t;
+    };
+    return { normalMap: setup(normCv), roughnessMap: setup(roughCv) };
+  };
+  const pitDetailMaps = makePitDetailMaps(14);
+  const throatDetailMaps = makePitDetailMaps(1);
+  throatDetailMaps.normalMap.wrapS = THREE.ClampToEdgeWrapping;
+  throatDetailMaps.roughnessMap.wrapS = THREE.ClampToEdgeWrapping;
+
   // 2a. Straight Working Pit Lane Asphalt Texture (dark tarmac matching circuit,
-  //     double-yellow divider, concrete pit-box apron, dark buried soil shoulder)
+  //     double-yellow divider, concrete pit-box apron, subtle rubbered pit-box marks, dark buried soil shoulder)
   const pitTex = makeCanvasTexture(256, 256, (ctx, w, h) => {
     ctx.fillStyle = "#25292f";
     ctx.fillRect(0, 0, w, h);
@@ -645,12 +757,18 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
       ctx.fillRect(x, y, 2, 2);
     }
     // Subtle dark fast-lane rubbered tire tracks
-    ctx.fillStyle = "rgba(14, 16, 20, 0.22)";
+    ctx.fillStyle = "rgba(14, 16, 20, 0.24)";
     ctx.fillRect(w * 0.17, 0, w * 0.11, h);
     ctx.fillRect(w * 0.34, 0, w * 0.11, h);
     // Subtle weathered concrete working-apron band on garage side (u = 0.62 .. 0.90)
     ctx.fillStyle = "rgba(165, 172, 180, 0.08)";
     ctx.fillRect(w * 0.62, 0, w * 0.28, h);
+    // Subtle dark vulcanized pit-box stop & launch rubber streaks inside working lane (u = 0.64 .. 0.85)
+    ctx.fillStyle = "rgba(12, 14, 18, 0.28)";
+    ctx.fillRect(w * 0.66, h * 0.08, w * 0.06, h * 0.56);
+    ctx.fillRect(w * 0.78, h * 0.08, w * 0.06, h * 0.56);
+    ctx.fillStyle = "rgba(16, 18, 22, 0.16)";
+    ctx.fillRect(w * 0.63, h * 0.64, w * 0.22, h * 0.20);
     // Crisp white pit fast-lane outer edge line (left u ~ 0.06)
     ctx.fillStyle = "rgba(232, 236, 240, 0.86)";
     ctx.fillRect(w * 0.055, 0, w * 0.024, h);
@@ -841,17 +959,23 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
 
   const straightMat = wirePitAtmo(new THREE.MeshStandardMaterial({
     map: pitTex,
-    roughness: 0.85,
+    normalMap: pitDetailMaps.normalMap,
+    normalScale: new THREE.Vector2(0.55, 0.55),
+    roughnessMap: pitDetailMaps.roughnessMap,
+    roughness: 0.86,
     metalness: 0.04,
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -2,
     side: THREE.DoubleSide,
-  }), "ApexPitStraight2026_v2");
+  }), "ApexPitStraight2026_v3");
 
   const throatMat = wirePitAtmo(new THREE.MeshStandardMaterial({
     map: throatTex,
-    roughness: 0.85,
+    normalMap: throatDetailMaps.normalMap,
+    normalScale: new THREE.Vector2(0.55, 0.55),
+    roughnessMap: throatDetailMaps.roughnessMap,
+    roughness: 0.86,
     metalness: 0.04,
     transparent: true,
     depthWrite: true,
@@ -859,7 +983,7 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -2,
     side: THREE.DoubleSide,
-  }), "ApexPitThroat2026_v2");
+  }), "ApexPitThroat2026_v3");
 
   // Exact straight working pit lane between mouthInAlong and mouthOutAlong
   const STRAIGHT_N = 16;
@@ -1641,6 +1765,7 @@ function buildRVCampgrounds(layout, windUniform) {
   const clothGeo = new THREE.PlaneGeometry(1.55, 0.92, 8, 3);
   clothGeo.translate(0.78, 5.42, 0);
   const clothMat = new THREE.MeshStandardMaterial({ map: campFlagTex, roughness: 0.76, side: THREE.DoubleSide });
+  clothMat.userData.hasAtmo = true;
   clothMat.customProgramCacheKey = () => "ApexCampFlagWave2026_v1";
   clothMat.onBeforeCompile = (shader) => {
     shader.uniforms.uWindTime = windUniform;
@@ -1651,6 +1776,14 @@ float cU = clamp(position.x / 1.55, 0.0, 1.0);
 float ph = uWindTime * 6.4 - cU * 4.8 + instanceMatrix[3].x * 0.21 + instanceMatrix[3].z * 0.17;
 transformed.z += sin(ph) * 0.18 * cU + sin(ph * 1.9) * 0.06 * cU;
 transformed.y += cos(ph * 0.85) * 0.05 * cU;`);
+    applyWorldAtmosphere?.(shader, {
+      cloudShadows: true,
+      dualCascade: true,
+      aerialPerspective: true,
+      cloudStrength: 0.60,
+      farFadeStart: 145.0,
+      farFadeEnd: 215.0,
+    });
   };
   const clothMesh = new THREE.InstancedMesh(clothGeo, clothMat, flagCoords.length);
   clothMesh.name = "RV camp flags";
@@ -2172,12 +2305,22 @@ function buildRaceDayOps(layout) {
       roughness: 0.28,
     });
 
+    const pl = layout.pitLane;
+    const outGantryX = pl ? (pl.base[0] + pl.th0[0] * (pl.limitOutAlong + 2.2) + pl.fwdOut[0] * -2.9) : null;
+    const outGantryZ = pl ? (pl.base[2] + pl.th0[2] * (pl.limitOutAlong + 2.2) + pl.fwdOut[2] * -2.9) : null;
+
     for (let i = 0; i < sites.jumbotrons.length; i++) {
       const jb = sites.jumbotrons[i];
       const g = new THREE.Group();
       g.name = "Trackside LED Jumbotron";
-      const gy = sampleH(jb.pos[0], jb.pos[2]);
-      g.position.set(jb.pos[0], gy, jb.pos[2]);
+      let jx = jb.pos[0], jz = jb.pos[2];
+      // Prevent pit-exit gantry ("PIT EXIT · END 80") and LED Telemetry Jumbotron from visually overlapping in cockpit view
+      if (pl && outGantryX !== null && Math.hypot(jx - outGantryX, jz - outGantryZ) < 38.0) {
+        jx += pl.fwdOut[0] * 3.8 + pl.th0[0] * 8.5;
+        jz += pl.fwdOut[2] * 3.8 + pl.th0[2] * 8.5;
+      }
+      const gy = sampleH(jx, jz);
+      g.position.set(jx, gy, jz);
       g.rotation.y = jb.yaw;
       // Twin deep-grounded support pylons
       for (const lx of [-2.4, 2.4]) {
@@ -2293,6 +2436,37 @@ export function buildRaceDayWorld(layout, windUniform, carPosUniform, crowdCheer
 
   const ops = buildRaceDayOps(layout);
   if (ops) root.add(ops);
+
+  // Wire dual-cascade shadows, cloud shadows & directional aerial perspective across all opaque
+  // race-day materials (pit buildings/gantries/crew, RVs, fan zone, jumbotrons, medical bay).
+  const wiredAtmoMats = new Set();
+  const wireOpaqueRaceDayMat = (m) => {
+    if (!m || wiredAtmoMats.has(m) || m.userData?.hasAtmo || m.transparent || !m.isMeshStandardMaterial) return;
+    wiredAtmoMats.add(m);
+    m.userData.hasAtmo = true;
+    const prevKey = typeof m.customProgramCacheKey === "function" ? m.customProgramCacheKey() : "";
+    const prevCompile = m.onBeforeCompile;
+    m.customProgramCacheKey = () => (prevKey ? `${prevKey}_atmo` : "ApexRaceDayAtmo2026_v1");
+    m.onBeforeCompile = function (shader, renderer) {
+      prevCompile?.call(this, shader, renderer);
+      applyWorldAtmosphere?.(shader, {
+        cloudShadows: true,
+        dualCascade: true,
+        aerialPerspective: true,
+        cloudStrength: 0.60,
+        farFadeStart: 145.0,
+        farFadeEnd: 215.0,
+      });
+    };
+  };
+  root.traverse((obj) => {
+    if (!obj.isMesh || !obj.material) return;
+    if (Array.isArray(obj.material)) {
+      for (let i = 0; i < obj.material.length; i++) wireOpaqueRaceDayMat(obj.material[i]);
+    } else {
+      wireOpaqueRaceDayMat(obj.material);
+    }
+  });
 
   const lollipopArm = pitVisuals?.userData?.lollipopArm || null;
   const setPitBoxState = (active, servicing = false, released = false) => {

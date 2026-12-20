@@ -379,7 +379,7 @@ class BrakeCorner {
     if (Math.abs(this.dcPrevY) < 1e-18) this.dcPrevY = 0;
   }
 
-  step(brake, speed, roll, load, heat, preLock, wet, surf, cock, dop, bump, decel, steer) {
+  step(brake, speed, roll, load, heat, preLock, wet, surf, cock, dop, bump, decel, steer, absEn = 1) {
     const active = brake > 0.003 && speed > 0.04;
     if (!active && this.bSmooth < 1e-5 && this.bowState < 1e-6 &&
         this.biteEnv < 1e-6 && this.clunkEnv < 1e-6 && this.bobbinEnv < 1e-6 &&
@@ -697,11 +697,13 @@ class BrakeCorner {
 
     // -----------------------------------------------------------------------
     // Layer 6: Hydraulic ABS Solenoid Pulse & Torsional Pre-Lock Wheel-Hop
+    // Strictly gated on absEnabled so ABS-OFF drivers hear pure mechanical
+    // brake/tire lockup without fake hydraulic ABS solenoid pulsing.
     // -----------------------------------------------------------------------
     let outAbs = 0;
     let absDuck = 1;
-    if (pre > 0.06 && engage > 0.02) {
-      const absGate = fade(pre, 0.06, 0.42) * fade(rotorSp, 3.5, 16) * b;
+    if (absEn > 0.05 && pre > 0.06 && engage > 0.02) {
+      const absGate = fade(pre, 0.06, 0.42) * fade(rotorSp, 3.5, 16) * b * absEn;
       const absRate = 12.2 + 5.6 * pre;
       this.absPhase += absRate * this.invSr;
       if (this.absPhase >= 1) {
@@ -713,6 +715,8 @@ class BrakeCorner {
       const thrum = this.absBodyF.stepUnitBP(pn * this.absPulseEnv) * 0.74
         + this.absValveF.stepUnitBP(wn * this.absPulseEnv) * 0.50;
       outAbs = thrum * absGate * (0.70 + 0.30 * cock) * 0.98;
+    } else if (this.absPulseEnv > 0) {
+      this.absPulseEnv *= this.absPulseDec;
     }
 
     const sum = outBite + outFriction * absDuck + outSqueal + outCreep + outSettle + outWet + outGrit + outAbs;
@@ -732,6 +736,14 @@ export class BrakeSynth {
     this.right = new BrakeCorner(sr, +1);
 
     this.rearLP = new SVF(sr, 480, 0.707);
+    this.rearNoise = new SRNoise(0x7c4b3915, sr);
+    this.rearBarkF = new SVF(sr, 680, 2.35);
+    this.rearGroanF = new SVF(sr, 178, 1.95);
+    this.rearLockS = 0;
+    this.rearLockPrev = 0;
+    this.rearSnatchEnv = 0;
+    this.cRearLock = expCoeff(0.012, sr);
+    this.rearSnatchDec = Math.exp(-1 / (0.018 * sr));
     this.chaseHPL = new SVF(sr, 110, 0.707);
     this.chaseHPR = new SVF(sr, 110, 0.707);
     this.tubResL = new SVF(sr, 228, 1.35);
@@ -749,6 +761,11 @@ export class BrakeSynth {
   flush() {
     this.left.flush(); this.right.flush();
     this.rearLP.flush();
+    this.rearNoise.flush();
+    this.rearBarkF.flush();
+    this.rearGroanF.flush();
+    if (this.rearSnatchEnv < 1e-12) this.rearSnatchEnv = 0;
+    if (this.rearLockS < 1e-12) this.rearLockS = 0;
     this.chaseHPL.flush(); this.chaseHPR.flush();
     this.tubResL.flush(); this.tubResR.flush();
     this.outL.flush(); this.outR.flush();
@@ -766,6 +783,7 @@ export class BrakeSynth {
     const cockA = p?.cockpit, dopA = p?.doppler;
     const bumpLA = p?.bumpL, bumpRA = p?.bumpR;
     const decelA = p?.decel, steerA = p?.steer;
+    const absEnA = p?.absEnabled, rearLkA = p?.rearLock;
 
     for (let i = 0; i < n; i++) {
       const b = clamp(finite(brakeA ? (brakeA.length === 1 ? brakeA[0] : brakeA[i]) : 0, 0), 0, 1);
@@ -786,6 +804,8 @@ export class BrakeSynth {
       const bmpR = clamp(finite(bumpRA ? (bumpRA.length === 1 ? bumpRA[0] : bumpRA[i]) : 0, 0), -5, 5);
       const dec = clamp(finite(decelA ? (decelA.length === 1 ? decelA[0] : decelA[i]) : 0, 0), 0, 4);
       const str = clamp(finite(steerA ? (steerA.length === 1 ? steerA[0] : steerA[i]) : 0, 0), -1, 1);
+      const absEn = clamp(finite(absEnA ? (absEnA.length === 1 ? absEnA[0] : absEnA[i]) : 1, 1), 0, 1);
+      const rearLk = clamp(finite(rearLkA ? (rearLkA.length === 1 ? rearLkA[0] : rearLkA[i]) : 0, 0), 0, 1);
 
       if ((this.tuneCounter++ & this.tuneMask) === 0 &&
           (Math.abs(cock - this._cockpitPrev) > 0.01 || Math.abs(wet - this._wetPrev) > 0.01)) {
@@ -796,10 +816,33 @@ export class BrakeSynth {
         this.outR.tune(cut, 0.707);
       }
 
-      const rawL = this.left.step(b, sp, rL, lL, hL, pL, wet, surf, cock, dop, bmpL, dec, str);
-      const rawR = this.right.step(b, sp, rR, lR, hR, pR, wet, surf, cock, dop, bmpR, dec, str);
+      const rawL = this.left.step(b, sp, rL, lL, hL, pL, wet, surf, cock, dop, bmpL, dec, str, absEn);
+      const rawR = this.right.step(b, sp, rR, lR, hR, pR, wet, surf, cock, dop, bmpR, dec, str, absEn);
 
-      const rearWarm = this.rearLP.stepLP((rawL + rawR) * 0.5) * 0.07;
+      // Distinct rear-axle brake lockup / handbrake caliper snatch & dry bark (exact 0 when rearLock === 0)
+      let rearBark = 0;
+      if (rearLk > 0.005 || this.rearLockS > 1e-4 || this.rearSnatchEnv > 1e-5) {
+        this.rearLockS += (rearLk - this.rearLockS) * this.cRearLock;
+        const dRear = rearLk - this.rearLockPrev;
+        this.rearLockPrev = rearLk;
+        const moveRear = fade(sp, 0.6, 8.0);
+        if (dRear > 0.08 && sp > 1.2) {
+          this.rearSnatchEnv = Math.max(this.rearSnatchEnv, clamp(dRear * 2.4, 0.2, 1.0) * moveRear);
+        }
+        this.rearSnatchEnv *= this.rearSnatchDec;
+        if (moveRear > 1e-4 || this.rearSnatchEnv > 1e-5) {
+          this.rearNoise.step();
+          const rnW = this.rearNoise.white;
+          const rnP = this.rearNoise.pink;
+          const barkSig = this.rearBarkF.stepUnitBP((rnW * 0.55 + rnP * 0.45) * (0.55 * this.rearLockS + 0.85 * this.rearSnatchEnv)) * 0.62;
+          const groanSig = this.rearGroanF.stepUnitBP(rnP * (0.72 * this.rearLockS + 0.50 * this.rearSnatchEnv)) * 0.54;
+          rearBark = Math.tanh((barkSig + groanSig) * 1.15) * moveRear * (0.42 + 0.28 * cock) * (0.65 + 0.35 * surf);
+        }
+      } else {
+        this.rearLockPrev = 0;
+      }
+
+      const rearWarm = this.rearLP.stepLP((rawL + rawR) * 0.5) * 0.07 + rearBark;
       const mixL = rawL * 0.93 + rawR * 0.07 + rearWarm;
       const mixR = rawR * 0.93 + rawL * 0.07 + rearWarm;
 
@@ -848,6 +891,8 @@ if (typeof registerProcessor === "function") {
         { name: "bumpR", defaultValue: 0, minValue: -5, maxValue: 5 },
         { name: "decel", defaultValue: 0, minValue: 0, maxValue: 4 },
         { name: "steer", defaultValue: 0, minValue: -1, maxValue: 1 },
+        { name: "absEnabled", defaultValue: 1, minValue: 0, maxValue: 1 },
+        { name: "rearLock", defaultValue: 0, minValue: 0, maxValue: 1 },
       ];
     }
 

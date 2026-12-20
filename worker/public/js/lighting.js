@@ -18,6 +18,7 @@ const COND = {
     fog: 0xdfb28a, fogNear: 145, fogFar: 1320,
     exposure: 1.05, bloomStrength: .34, bloomThreshold: 1.12,
     head: 0.0, glow: 0.68, pole: 0.0, atmoHaze: 0.36,
+    gradeLift: [-0.008, -0.004, 0.012], gradeGain: [1.055, 1.005, 0.945], gradeSat: 1.06,
   },
   midday: {
     el: 48, az: 61, sunColor: 0xfff4dc, sunInt: 4.90,
@@ -29,6 +30,7 @@ const COND = {
     fog: 0x9ebfd8, fogNear: 120, fogFar: 1180,
     exposure: .94, bloomStrength: .24, bloomThreshold: 1.22,
     head: 0.0, glow: 0.22, pole: 0.0, atmoHaze: 0.0,
+    gradeLift: [-0.004, -0.002, 0.004], gradeGain: [1.01, 1.005, 0.995], gradeSat: 1.03,
   },
   hazy: {
     el: 26.0, az: 34, sunColor: 0xffe4b8, sunInt: 4.10,
@@ -40,6 +42,7 @@ const COND = {
     fog: 0xe2d4be, fogNear: 56, fogFar: 620,
     exposure: 1.03, bloomStrength: 0.44, bloomThreshold: 1.00,
     head: 0.0, glow: 0.45, pole: 0.0, atmoHaze: 1.0,
+    gradeLift: [0.006, 0.004, 0.002], gradeGain: [1.045, 1.015, 0.955], gradeSat: 0.97,
   },
   overcast: {
     el: 50, az: 68, sunColor: 0xd8e1eb, sunInt: 0.72,
@@ -51,6 +54,7 @@ const COND = {
     fog: 0x96a2ae, fogNear: 88, fogFar: 930,
     exposure: 1.02, bloomStrength: 0.26, bloomThreshold: 1.08,
     head: 0.14, glow: 0.52, pole: 0.0, atmoHaze: 0.42,
+    gradeLift: [-0.006, -0.002, 0.008], gradeGain: [0.975, 0.995, 1.03], gradeSat: 0.94,
   },
   wet: {
     el: 44, az: 68, sunColor: 0xc6d5e6, sunInt: 0.42,
@@ -62,6 +66,7 @@ const COND = {
     fog: 0x687b90, fogNear: 56, fogFar: 840,
     exposure: 1.05, bloomStrength: 0.50, bloomThreshold: 0.94,
     head: 0.25, glow: 1.22, pole: 0.42, atmoHaze: 0.62,
+    gradeLift: [-0.010, -0.004, 0.014], gradeGain: [0.955, 0.99, 1.055], gradeSat: 0.98,
   },
   night: {
     el: 18, az: 245, sunColor: 0x86b0e4, sunInt: 0.16,
@@ -73,6 +78,7 @@ const COND = {
     fog: 0x040812, fogNear: 92, fogFar: 690,
     exposure: 1.04, bloomStrength: 0.60, bloomThreshold: 0.92,
     head: 1.0, glow: 1.85, pole: 1.0, atmoHaze: 0.06,
+    gradeLift: [-0.012, -0.006, 0.016], gradeGain: [1.03, 1.00, 0.97], gradeSat: 1.04,
   },
 };
 
@@ -360,6 +366,16 @@ export const WORLD_ATMO = {
   uSkyTopColor: { value: new THREE.Color(0x113d7d) },
   uAtmoGroundY: { value: 0.0 },
   uHazeBoost: { value: 0.36 },
+  uWetness: { value: 0.0 },
+  uGradeLift: { value: new THREE.Vector3(-0.008, -0.004, 0.012) },
+  uGradeGain: { value: new THREE.Vector3(1.055, 1.005, 0.945) },
+  uGradeSat: { value: 1.06 },
+  uHeadlightPos: { value: new THREE.Vector3(0, -999, 0) },
+  uHeadlightDir: { value: new THREE.Vector3(0, 0, 1) },
+  uHeadlightInt: { value: 0.0 },
+  uNearestPolePos: { value: new THREE.Vector3(0, -999, 0) },
+  uNearestPoleColor: { value: new THREE.Color(0xf4eee4) },
+  uNearestPoleInt: { value: 0.0 },
 };
 
 const DIR_SHADOW_RE =
@@ -446,10 +462,52 @@ float atmoCloudVis(vec3 wp, float strength) {
     shader.fragmentShader = shader.fragmentShader.replace("#include <common>", fragHeader);
   }
 
+  if (!shader.fragmentShader.includes("atmoVogelShadow") && shader.fragmentShader.includes("#include <shadowmap_pars_fragment>")) {
+    const vogelHelper = `#include <shadowmap_pars_fragment>
+#ifdef USE_SHADOWMAP
+float atmoVogelShadow( sampler2D shadowMap, vec2 shadowMapSize, float shadowIntensity, float shadowBias, float shadowRadius, vec4 shadowCoord ) {
+  vec3 sc = shadowCoord.xyz / max( shadowCoord.w, 1e-6 );
+  sc.z += shadowBias;
+  if ( sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0 || sc.z > 1.0 ) return 1.0;
+  vec2 texel = vec2( 1.0 ) / shadowMapSize;
+  float rot = fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) ) * 6.2831853;
+  float blockerSum = 0.0;
+  float blockerCnt = 0.0;
+  float searchR = max( 1.25, shadowRadius * 2.1 );
+  for ( int b = 0; b < 4; b++ ) {
+    float fb = ( float( b ) + 0.5 ) * 0.25;
+    float ang = float( b ) * 2.39996323 + rot;
+    vec2 ofs = vec2( cos( ang ), sin( ang ) ) * ( sqrt( fb ) * searchR ) * texel;
+    float d = unpackRGBAToDepth( textureLod( shadowMap, clamp( sc.xy + ofs, vec2( 0.001 ), vec2( 0.999 ) ), 0.0 ) );
+    if ( d < sc.z ) {
+      blockerSum += d;
+      blockerCnt += 1.0;
+    }
+  }
+  if ( blockerCnt < 0.5 ) return 1.0;
+  float avgBlocker = blockerSum / blockerCnt;
+  float dz = max( 0.0, sc.z - avgBlocker );
+  float penumbra = clamp( 0.72 + dz * 85.0 * shadowRadius, 0.72, 3.6 * shadowRadius );
+  float sum = 0.0;
+  for ( int k = 0; k < 8; k++ ) {
+    float fk = ( float( k ) + 0.5 ) * 0.125;
+    float ang = float( k ) * 2.39996323 + rot;
+    vec2 ofs = vec2( cos( ang ), sin( ang ) ) * ( sqrt( fk ) * penumbra ) * texel;
+    float d = unpackRGBAToDepth( textureLod( shadowMap, clamp( sc.xy + ofs, vec2( 0.001 ), vec2( 0.999 ) ), 0.0 ) );
+    sum += step( sc.z, d );
+  }
+  return mix( 1.0, sum * 0.125, shadowIntensity );
+}
+#endif
+`;
+    shader.fragmentShader = shader.fragmentShader.replace("#include <shadowmap_pars_fragment>", vogelHelper);
+  }
+
   if ((dualCascade || cloudShadows) && !shader.fragmentShader.includes("atmoC0Edge") && !shader.fragmentShader.includes("/*atmoDirLit*/")) {
     const fade0 = Number(farFadeStart).toFixed(1);
     const fade1 = Number(farFadeEnd).toFixed(1);
     const cStr = Number(cloudStrength).toFixed(3);
+    const nearShadowFn = shader.fragmentShader.includes("atmoVogelShadow") ? "atmoVogelShadow" : "getShadow";
 
     const cascade0Shadow = dualCascade
       ? `\t\t\t#if defined( USE_SHADOWMAP ) && ( 0 < NUM_DIR_LIGHT_SHADOWS )
@@ -459,7 +517,7 @@ float atmoCloudVis(vec3 wp, float strength) {
 \t\t\t\t\tfloat atmoC0Edge = max( max( abs( atmoSc0.x - 0.5 ), abs( atmoSc0.y - 0.5 ) ) * 2.0, ( atmoSc0.z < 0.0 || atmoSc0.z > 1.0 ) ? 1.0 : 0.0 );
 \t\t\t\t\tfloat atmoC0Blend = smoothstep( 0.76, 0.96, atmoC0Edge );
 \t\t\t\t\tfloat atmoSNear = atmoC0Blend < 0.999
-\t\t\t\t\t\t? getShadow( directionalShadowMap[ 0 ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowIntensity, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ 0 ] )
+\t\t\t\t\t\t? ${nearShadowFn}( directionalShadowMap[ 0 ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowIntensity, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ 0 ] )
 \t\t\t\t\t\t: 1.0;
 \t\t\t\t\tfloat atmoCShadow = mix( atmoSNear, 1.0, atmoC0Blend );
 \t\t\t\t\t#if NUM_DIR_LIGHT_SHADOWS > 1
@@ -481,7 +539,7 @@ float atmoCloudVis(vec3 wp, float strength) {
 \t\t\t#endif`
       : `\t\t\t#if defined( USE_SHADOWMAP ) && ( 0 < NUM_DIR_LIGHT_SHADOWS )
 \t\t\t\tdirectionalLightShadow = directionalLightShadows[ 0 ];
-\t\t\t\tdirectLight.color *= ( directLight.visible && receiveShadow ) ? getShadow( directionalShadowMap[ 0 ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowIntensity, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ 0 ] ) : 1.0;
+\t\t\t\tdirectLight.color *= ( directLight.visible && receiveShadow ) ? ${nearShadowFn}( directionalShadowMap[ 0 ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowIntensity, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ 0 ] ) : 1.0;
 \t\t\t#endif`;
 
     const cloudLine = cloudShadows
@@ -579,6 +637,7 @@ uniform float starVis;
 uniform float uTime;
 uniform float poleVis;
 uniform float hazeBoost;
+uniform float uFastSky;
 uniform vec3 sunDir;
 varying vec3 vDir;
 
@@ -600,7 +659,7 @@ float cloudDensity(vec3 p, float h, float threshold, vec3 wind) {
   if (baseRG.r < threshold - 0.17) return 0.0;
   // Multi-scale Worley billow detail erodes cloud tops & edges into sculptural cauliflower puffs
   float detail = fieldRG(sp * 3.15 + vec3(0.21, 0.62, 0.05) + wind * 0.45).g;
-  float edgeCurl = fieldRG(sp * 7.80 + vec3(0.61, 0.31, 0.17) - wind * 0.30).g;
+  float edgeCurl = uFastSky > 0.5 ? 0.5 : fieldRG(sp * 7.80 + vec3(0.61, 0.31, 0.17) - wind * 0.30).g;
   float erodeWeight = mix(0.16, 0.30, smoothstep(0.18, 0.88, h));
   float v = baseRG.r - (1.0 - detail) * erodeWeight + (edgeCurl - 0.5) * 0.095;
   return smoothstep(threshold, threshold + 0.175, v - 0.155 * (1.0 - heightProfile)) * heightProfile;
@@ -635,7 +694,8 @@ vec3 throughClouds(vec3 d, vec3 source, float sunCos, float solar) {
   float haze = 1.0 - smoothstep(.018, .255 + 0.07 * hazeBoost, d.y);
   // Never obscure the luminous disk without also reducing direct lighting.
   threshold += .17 * solar * smoothstep(.955,.999,sunCos);
-  float delta = (end - begin) / float(STEPS);
+  int maxSteps = (uFastSky > 0.5) ? min(STEPS, 7) : STEPS;
+  float delta = (end - begin) / float(maxSteps);
   // Interleave neighbouring rays to break up discrete layer contours.
   float first = .25 + .5 * fract(52.982 * fract(dot(gl_FragCoord.xy, vec2(.067111,.005837))));
   float transmittance = 1.0;
@@ -644,17 +704,17 @@ vec3 throughClouds(vec3 d, vec3 source, float sunCos, float solar) {
   float stepMul = 1.0;
   bool inCloud = false;
   for (int i = 0; i < STEPS; i++) {
-    if (t > end) break;
+    if (i >= maxSteps || t > end) break;
     float height = (t * (d.y + t * .5 / radius) - base) / thickness;
     vec3 p = t * d * scale + wind;
     float density = cloudDensity(p, height, threshold, wind);
     if (density < .001) {
       // Adaptive empty-space skipping: stride 1.85x through clear blue sky (faster & richer!)
       inCloud = false;
-      t += delta * 1.85;
+      t += delta * (uFastSky > 0.5 ? 1.25 : 1.85);
       continue;
     }
-    if (!inCloud && i > 0) {
+    if (!inCloud && i > 0 && uFastSky < 0.5) {
       // Step back half a stride on first cloud entry so crisp cumulus edges never slice
       t -= delta * 0.85;
       height = (t * (d.y + t * .5 / radius) - base) / thickness;
@@ -664,10 +724,10 @@ vec3 throughClouds(vec3 d, vec3 source, float sunCos, float solar) {
       if (density < .001) { t += delta; continue; }
     }
     inCloud = true;
-    // 3-sample directional light cone (near, mid, far) for sculpted self-shadowing & backlit rims
+    // 3-sample directional light cone in main view; fast 2-sample cone in reflections/PaintProbe
     float sNear = field(p + towardLight * .068);
     float sMid  = field(p + towardLight * .195);
-    float sFar  = field(p + towardLight * .410);
+    float sFar  = uFastSky > 0.5 ? sMid : field(p + towardLight * .410);
     float optical = max(.0, sNear - threshold) * 4.4 + max(.0, sMid - threshold) * 3.1 + max(.0, sFar - threshold) * 1.85;
     // Multi-scattering Beer-Lambert + Schneider powder effect (bright edges, soft volumetric undersides)
     float primaryLit = exp(-optical * (1.42 - .88 * clamp(height, 0.0, 1.0)));
@@ -764,40 +824,42 @@ void main() {
   if (starVis > 0.01 && d.y > 0.01) {
     float skyFade = smoothstep(0.01, 0.22, d.y);
 
-    // Subtle Milky Way galactic band tilted across the sky
-    vec3 mwAxis = normalize(vec3(0.42, 0.72, -0.55));
-    float mwLat = abs(dot(d, mwAxis));
-    float mwBand = exp(-mwLat * mwLat * 18.0);
-    vec2 mwUv = d.xz / (d.y + 0.45) * 2.4;
-    float mwDust = fbm4(mwUv + vec2(3.1, -1.7));
-    float mwRift = smoothstep(0.32, 0.68, fbm4(mwUv * 2.1 + vec2(-2.4, 5.2)));
-    skyCol += vec3(0.11, 0.16, 0.28) * (mwBand * mwDust * (0.45 + 0.55 * mwRift) * starVis * skyFade * 0.55);
+    if (uFastSky < 0.5) {
+      // Subtle Milky Way galactic band tilted across the sky
+      vec3 mwAxis = normalize(vec3(0.42, 0.72, -0.55));
+      float mwLat = abs(dot(d, mwAxis));
+      float mwBand = exp(-mwLat * mwLat * 18.0);
+      vec2 mwUv = d.xz / (d.y + 0.45) * 2.4;
+      float mwDust = fbm4(mwUv + vec2(3.1, -1.7));
+      float mwRift = smoothstep(0.32, 0.68, fbm4(mwUv * 2.1 + vec2(-2.4, 5.2)));
+      skyCol += vec3(0.11, 0.16, 0.28) * (mwBand * mwDust * (0.45 + 0.55 * mwRift) * starVis * skyFade * 0.55);
 
-    // Primary bright stars
-    vec2 sp1 = starUv * 220.0;
-    vec2 c1 = floor(sp1);
-    vec2 f1 = fract(sp1) - 0.5;
-    float h1 = hash21(c1);
-    if (h1 > 0.978) {
-      vec2 jit = vec2(hash21(c1 + 17.3) - 0.5, hash21(c1 + 41.9) - 0.5) * 0.42;
-      float dist = length(f1 - jit);
-      float mag = pow(max((h1 - 0.978) / 0.022, 1e-5), 2.4);
-      float star = starPoint(dist, 220.0 * starPx) * (0.20 + 1.65 * mag);
-      float tw = 0.74 + 0.26 * sin(uTime * (2.0 + h1 * 4.5) + h1 * 91.0);
-      vec3 sCol = mix(vec3(0.72, 0.85, 1.0), vec3(1.0, 0.90, 0.74), fract(h1 * 137.3));
-      skyCol += sCol * (star * tw * starVis * skyFade * 1.45);
-    }
+      // Primary bright stars
+      vec2 sp1 = starUv * 220.0;
+      vec2 c1 = floor(sp1);
+      vec2 f1 = fract(sp1) - 0.5;
+      float h1 = hash21(c1);
+      if (h1 > 0.978) {
+        vec2 jit = vec2(hash21(c1 + 17.3) - 0.5, hash21(c1 + 41.9) - 0.5) * 0.42;
+        float dist = length(f1 - jit);
+        float mag = pow(max((h1 - 0.978) / 0.022, 1e-5), 2.4);
+        float star = starPoint(dist, 220.0 * starPx) * (0.20 + 1.65 * mag);
+        float tw = 0.74 + 0.26 * sin(uTime * (2.0 + h1 * 4.5) + h1 * 91.0);
+        vec3 sCol = mix(vec3(0.72, 0.85, 1.0), vec3(1.0, 0.90, 0.74), fract(h1 * 137.3));
+        skyCol += sCol * (star * tw * starVis * skyFade * 1.45);
+      }
 
-    // Secondary fainter pinpoint stars
-    vec2 sp2 = starUv * 380.0 + vec2(31.4, -19.2);
-    vec2 c2 = floor(sp2);
-    vec2 f2 = fract(sp2) - 0.5;
-    float h2 = hash21(c2);
-    if (h2 > 0.972) {
-      vec2 jit = vec2(hash21(c2 + 9.7) - 0.5, hash21(c2 + 53.1) - 0.5) * 0.42;
-      float star2 = starPoint(length(f2-jit), 380.0 * starPx);
-      float tw2 = 0.80 + 0.20 * sin(uTime * 1.8 + h2 * 73.0);
-      skyCol += vec3(0.78, 0.86, 1.0) * (star2 * tw2 * starVis * skyFade * 0.34);
+      // Secondary fainter pinpoint stars
+      vec2 sp2 = starUv * 380.0 + vec2(31.4, -19.2);
+      vec2 c2 = floor(sp2);
+      vec2 f2 = fract(sp2) - 0.5;
+      float h2 = hash21(c2);
+      if (h2 > 0.972) {
+        vec2 jit = vec2(hash21(c2 + 9.7) - 0.5, hash21(c2 + 53.1) - 0.5) * 0.42;
+        float star2 = starPoint(length(f2-jit), 380.0 * starPx);
+        float tw2 = 0.80 + 0.20 * sin(uTime * 1.8 + h2 * 73.0);
+        skyCol += vec3(0.78, 0.86, 1.0) * (star2 * tw2 * starVis * skyFade * 0.34);
+      }
     }
 
     // Crisp HDR Moon disc & lunar aureole at night
@@ -868,6 +930,11 @@ const PROBE_EXCLUDED_PREFIXES = [
   "Catch fence",
   "Valley trunks",
   "RV BBQ smoke",
+  "RV ",
+  "Fan zone ",
+  "Trackside LED",
+  "FIA Medical",
+  "Pit lane",
   "Pit box 27 crew",
   "Pit entry bollard",
   "Trackside picnic",
@@ -884,8 +951,26 @@ function isProbeExcluded(obj) {
 }
 
 const PROBE_LAYER = 29;
+function enableProbeSubtree(object) {
+  if (isProbeExcluded(object)) return;
+  object.layers.enable(PROBE_LAYER);
+  const kids = object.children;
+  for (let i = 0; i < kids.length; i++) enableProbeSubtree(kids[i]);
+}
+function isProbeReceiverMat(m) {
+  if (!m) return false;
+  if (m.isMeshPhysicalMaterial) {
+    return m.clearcoat > 0 || m.metalness >= 0.35 || m.roughness <= 0.45;
+  }
+  if (m.isMeshStandardMaterial) {
+    return m.metalness >= 0.45 || Boolean(m.userData?.carbonAero);
+  }
+  return false;
+}
 class PaintProbe {
   constructor(scene, car, dome) {
+    this.scene = scene;
+    this.car = car;
     this.dome = dome;
     this.origin = new THREE.Vector3();
     this.liveOrigin = new THREE.Vector3();
@@ -904,30 +989,54 @@ class PaintProbe {
     this._lastLiveFaceT = -Infinity;
     this._pmremWasLive = false;
     this._appliedTex = null;
-    const enableTree = (object) => {
-      if (isProbeExcluded(object)) return;
-      object.layers.enable(PROBE_LAYER);
-      const kids = object.children;
-      for (let i = 0; i < kids.length; i++) enableTree(kids[i]);
-    };
+    this._lastSceneChildCount = -1;
+    this._scannedRoots = new WeakSet();
     dome.layers.enable(PROBE_LAYER);
     for (const child of scene.children) {
-      if (child.userData.updateSurface || child.userData.updateAmbience) enableTree(child);
+      if (child.userData.updateSurface || child.userData.updateAmbience) enableProbeSubtree(child);
     }
     scene.traverse(object => { if (object.isLight) object.layers.enable(PROBE_LAYER); });
+    scene.userData.probeLayerReady = true;
     this.coats = new Set();
-    car.traverse(object => {
+    this.collectReceivers(car);
+    this._scanSceneReceivers(scene);
+  }
+
+  collectReceivers(root) {
+    if (!root || this._scannedRoots.has(root)) return;
+    this._scannedRoots.add(root);
+    root.traverse((object) => {
       const mat = object.material;
       if (!mat) return;
       if (Array.isArray(mat)) {
         for (let i = 0; i < mat.length; i++) {
           const m = mat[i];
-          if (m?.isMeshPhysicalMaterial && m.clearcoat > 0 && !m.envMap) this.coats.add(m);
+          if (isProbeReceiverMat(m) && (!m.envMap || m.envMap === this._appliedTex)) {
+            this.coats.add(m);
+            if (this._appliedTex) m.envMap = this._appliedTex;
+          }
         }
-      } else if (mat.isMeshPhysicalMaterial && mat.clearcoat > 0 && !mat.envMap) {
+      } else if (isProbeReceiverMat(mat) && (!mat.envMap || mat.envMap === this._appliedTex)) {
         this.coats.add(mat);
+        if (this._appliedTex) mat.envMap = this._appliedTex;
       }
     });
+  }
+
+  _scanSceneReceivers(scene) {
+    if (!scene) return;
+    const kids = scene.children;
+    if (kids.length === this._lastSceneChildCount) return;
+    this._lastSceneChildCount = kids.length;
+    for (let i = 0; i < kids.length; i++) {
+      const ch = kids[i];
+      if (!ch || ch === this.car || ch === this.dome || ch.isLight || ch.isSprite) continue;
+      const ud = ch.userData;
+      if (!ud || ud.updateSurface || ud.updateAmbience || ud.skipProbe) continue;
+      if (ud.bodyMeshes || ud.updateTelemetry || ud.setHeadlights || ud.setBrakeGlow || ud.flex || ud.isAICar) {
+        this.collectReceivers(ch);
+      }
+    }
   }
 
   applyTexture(tex) {
@@ -952,6 +1061,7 @@ class PaintProbe {
   }
 
   capture(renderer, scene, sun, sunFar, pmrem, position, envId) {
+    this._scanSceneReceivers(scene);
     if (this.envId === envId && this.origin.distanceToSquared(position) < .01) return;
     this.camera.position.copy(position);
     this.camera.position.y += 1.45;
@@ -961,15 +1071,13 @@ class PaintProbe {
     const xr = renderer.xr.enabled, shadows = renderer.shadowMap;
     const auto = shadows.autoUpdate, pending = shadows.needsUpdate;
     const prevToneMapping = renderer.toneMapping;
-    const intensity = sun.shadow.intensity;
-    const farIntensity = sunFar ? sunFar.shadow.intensity : 0;
+    const fastSkyU = this.dome.material?.uniforms?.uFastSky;
+    const prevFastSky = fastSkyU ? fastSkyU.value : 0;
     try {
-      // A moving car can leave a stale shadow in the previous frame's map.
-      // Keep the key light, without baking that silhouette or issuing six
-      // shadow passes. The normal view still gets its own pending update.
+      // Reuse Cascade-0's existing shadow map (zero extra shadow passes) so glossy
+      // paint reflects live tree, gantry & building shadow bands across bodywork.
       shadows.autoUpdate = shadows.needsUpdate = false;
-      sun.shadow.intensity = 0;
-      if (sunFar) sunFar.shadow.intensity = 0;
+      if (fastSkyU) fastSkyU.value = 1.0;
       if ("toneMapping" in renderer) renderer.toneMapping = THREE.NoToneMapping;
       this.dome.position.copy(this.camera.position);
       this.camera.update(renderer, scene);
@@ -979,8 +1087,7 @@ class PaintProbe {
       this.envId = envId;
     } finally {
       this.dome.position.copy(this.savedDome);
-      sun.shadow.intensity = intensity;
-      if (sunFar) sunFar.shadow.intensity = farIntensity;
+      if (fastSkyU) fastSkyU.value = prevFastSky;
       shadows.autoUpdate = auto;
       shadows.needsUpdate = pending;
       if ("toneMapping" in renderer) renderer.toneMapping = prevToneMapping;
@@ -989,10 +1096,11 @@ class PaintProbe {
     }
   }
 
-  stepLive(renderer, scene, sun, sunFar, pmrem, position, envId, idle, timeSec = Infinity) {
+  stepLive(renderer, scene, sun, sunFar, pmrem, position, envId, idle, timeSec = Infinity, deferFilter = false) {
     if (!renderer || typeof renderer.render !== "function" || !pmrem) {
       return false;
     }
+    this._scanSceneReceivers(scene);
     if (this._liveEnvId !== envId) {
       this._liveEnvId = envId;
       this._liveFace = 0;
@@ -1001,6 +1109,11 @@ class PaintProbe {
       this.applyTexture(null);
     }
     if (idle && this._liveReady && this.liveOrigin.distanceToSquared(position) < 0.04) {
+      this.applyTexture(this.liveFiltered?.texture ?? null);
+      return true;
+    }
+    // Frame-phase stagger: avoid running PMREM convolution on the exact same frame as a Cascade-1 sunFar shadow update.
+    if (deferFilter && this._liveReady && this._liveFace === 5) {
       this.applyTexture(this.liveFiltered?.texture ?? null);
       return true;
     }
@@ -1035,12 +1148,12 @@ class PaintProbe {
     const prevToneMapping = renderer.toneMapping;
     const shadows = renderer.shadowMap;
     const auto = shadows.autoUpdate, pending = shadows.needsUpdate;
-    const intensity = sun.shadow.intensity;
-    const farIntensity = sunFar ? sunFar.shadow.intensity : 0;
+    const fastSkyU = this.dome.material?.uniforms?.uFastSky;
+    const prevFastSky = fastSkyU ? fastSkyU.value : 0;
     try {
+      // Keep Cascade-0 shadows live during PaintProbe (reuses existing shadow map, zero extra shadow pass)
       shadows.autoUpdate = shadows.needsUpdate = false;
-      sun.shadow.intensity = 0;
-      if (sunFar) sunFar.shadow.intensity = 0;
+      if (fastSkyU) fastSkyU.value = 1.0;
       if ("toneMapping" in renderer) renderer.toneMapping = THREE.NoToneMapping;
       renderer.xr.enabled = false;
       renderer.autoClear = true;
@@ -1063,8 +1176,7 @@ class PaintProbe {
       }
     } finally {
       this.dome.position.copy(this.savedDome);
-      sun.shadow.intensity = intensity;
-      if (sunFar) sunFar.shadow.intensity = farIntensity;
+      if (fastSkyU) fastSkyU.value = prevFastSky;
       shadows.autoUpdate = auto;
       shadows.needsUpdate = pending;
       if ("toneMapping" in renderer) renderer.toneMapping = prevToneMapping;
@@ -1173,10 +1285,14 @@ export class Lighting {
 
     this.override = null; // null = auto (local clock)
     this.wetness = 0;
+    this.headlights = 0;
     this.conditionKey = "golden";
     this.currentExposure = COND.golden.exposure;
     this.bloomStrength = COND.golden.bloomStrength;
     this.bloomThreshold = COND.golden.bloomThreshold;
+    this.gradeLift = new THREE.Vector3(...COND.golden.gradeLift);
+    this.gradeGain = new THREE.Vector3(...COND.golden.gradeGain);
+    this.gradeSat = COND.golden.gradeSat;
 
     this._t0 = performance.now();
     this._envCache = new Map();
@@ -1288,6 +1404,8 @@ export class Lighting {
     this._shadowCar = new THREE.Vector3();
     this._shadowPose = new THREE.Quaternion();
     this._shadowView = new THREE.Vector3();
+    this._headPos = new THREE.Vector3();
+    this._headDir = new THREE.Vector3();
     this._casterGroups = [];
     car.traverse(group => {
       if (group.isGroup) this._casterGroups.push({group, visible:group.visible});
@@ -1296,11 +1414,28 @@ export class Lighting {
     this._buildSky();
     if (track) this._buildPoles();
     this._applyShadowFlags();
+    this._tagProbeLayer();
 
     if (!(scene.background instanceof THREE.Color)) scene.background = new THREE.Color();
     this.update();
     // Bake only the first requested sky, after the saved preset is applied.
     this._initPMREM();
+  }
+
+  /** Enable PROBE_LAYER (29) on sky, lights, track & macro ambience so wet reflections and PaintProbe share one fast layer. */
+  _tagProbeLayer() {
+    if (this.dome) this.dome.layers.enable(PROBE_LAYER);
+    for (const child of this.scene.children) {
+      if (child.userData?.updateSurface || child.userData?.updateAmbience) enableProbeSubtree(child);
+    }
+    this.scene.traverse((object) => { if (object.isLight) object.layers.enable(PROBE_LAYER); });
+    this.scene.userData.probeLayerReady = true;
+  }
+
+  /** Register additional reflective car/wheel/AI-rival groups to receive live PaintProbe IBL. */
+  registerProbeReceivers(root) {
+    if (!root) return;
+    this._probe?.collectReceivers(root);
   }
 
   _initPMREM() {
@@ -1535,6 +1670,7 @@ export class Lighting {
       cirrusCover: { value: 0.58 },
       starVis: { value: 0.0 },
       hazeBoost: { value: 0.36 },
+      uFastSky: { value: 0.0 },
       uTime: { value: 0.0 },
       sunDir: { value: new THREE.Vector3(0, 0.25, 0.97) },
     };
@@ -1558,6 +1694,9 @@ export class Lighting {
     this.dome.frustumCulled = false;
     this.scene.add(this.dome);
     this.scene.userData.apexSky = this.dome;
+    this.scene.userData.setFastSky = (fast) => {
+      this.domeUniforms.uFastSky.value = fast ? 1.0 : 0.0;
+    };
 
     // Subtle soft atmospheric lens veil sprite (primary crisp HDR solar disc
     // lives inside DOME_FRAG so clouds naturally occlude it with silver lining).
@@ -1729,6 +1868,7 @@ export class Lighting {
     // prevents WebGL shader recompiles when cycling conditions); modulate intensity only.
     if (!this.halos.visible) {
       for (const lamp of this._poleLights) lamp.intensity = 0;
+      WORLD_ATMO.uNearestPoleInt.value = 0;
       return;
     }
 
@@ -1742,6 +1882,13 @@ export class Lighting {
       } else if (!third || source.distance < third.distance) {
         third = source;
       }
+    }
+    if (first) {
+      WORLD_ATMO.uNearestPolePos.value.copy(first.pos);
+      WORLD_ATMO.uNearestPoleColor.value.copy(first.color);
+      WORLD_ATMO.uNearestPoleInt.value = brightness * (1.0 - THREE.MathUtils.smoothstep(first.distance, 18, 48));
+    } else {
+      WORLD_ATMO.uNearestPoleInt.value = 0;
     }
     // Fade before swapping a light slot between adjacent roads at hairpins.
     for (let i = 0; i < this._poleLights.length; ++i) {
@@ -1812,7 +1959,7 @@ export class Lighting {
     shadow.autoUpdate = false;
   }
 
-  _syncPaintProbe(parked, envId, idle = false, timeSec = Infinity) {
+  _syncPaintProbe(parked, envId, idle = false, timeSec = Infinity, deferFilter = false) {
     if (!this._pmrem || this._probeFailed) {
       this._probe?.apply(false);
       return;
@@ -1835,7 +1982,7 @@ export class Lighting {
         return;
       }
       this._probe ??= new PaintProbe(this.scene, this.car, this.dome);
-      this._probe.stepLive(this.renderer, this.scene, this.sun, this.sunFar, this._pmrem, this.car.position, envId, idle, timeSec);
+      this._probe.stepLive(this.renderer, this.scene, this.sun, this.sunFar, this._pmrem, this.car.position, envId, idle, timeSec, deferFilter);
     } catch {
       // Keep the sky IBL if the GPU cannot allocate a half-float cubemap.
       this._probe?.dispose();
@@ -1942,6 +2089,10 @@ export class Lighting {
       Math.sin(azr) * Math.cos(el),
     ).normalize();
 
+    // Scale Cascade-0 normalBias smoothly with sun elevation so grazing sunset shadows stay crisp without Peter-Panning.
+    const sunElSin = Math.max(0.32, this._dir.y);
+    this.sun.shadow.normalBias = Math.min(0.038, (0.011 / sunElSin) * (parked ? 0.58 : 1.0));
+
     // ---- Stabilize the shadow map in light space.
     const p = this.car.position;
     if (Math.abs(this._dir.y) > 0.99) this._wUp.set(0, 0, 1);
@@ -2042,7 +2193,7 @@ export class Lighting {
     U.poleVis.value = pf;
     U.hazeBoost.value = hazeBoostVal;
 
-    // Sync shared world-space atmosphere & cloud shadow hub (zero allocations)
+    // Sync shared world-space atmosphere, mood CDL color grading & cloud shadow hub (zero allocations)
     WORLD_ATMO.uCloudCover.value = U.cloudCover.value;
     WORLD_ATMO.uCloudTime.value = t;
     WORLD_ATMO.uSunDir.value.copy(this._dir);
@@ -2053,6 +2204,23 @@ export class Lighting {
     WORLD_ATMO.uSkyTopColor.value.copy(U.topColor.value);
     WORLD_ATMO.uAtmoGroundY.value = this._groundY ?? 0;
     WORLD_ATMO.uHazeBoost.value = hazeBoostVal;
+    WORLD_ATMO.uWetness.value = this.wetness;
+    const aLift = A.gradeLift, bLift = B.gradeLift;
+    const aGain = A.gradeGain, bGain = B.gradeGain;
+    this.gradeLift.set(
+      aLift[0] + (bLift[0] - aLift[0]) * u,
+      aLift[1] + (bLift[1] - aLift[1]) * u,
+      aLift[2] + (bLift[2] - aLift[2]) * u,
+    );
+    this.gradeGain.set(
+      aGain[0] + (bGain[0] - aGain[0]) * u,
+      aGain[1] + (bGain[1] - aGain[1]) * u,
+      aGain[2] + (bGain[2] - aGain[2]) * u,
+    );
+    this.gradeSat = this._f("gradeSat");
+    WORLD_ATMO.uGradeLift.value.copy(this.gradeLift);
+    WORLD_ATMO.uGradeGain.value.copy(this.gradeGain);
+    WORLD_ATMO.uGradeSat.value = this.gradeSat;
 
     this._syncEnvMap(envId, isAuto);
 
@@ -2090,6 +2258,7 @@ export class Lighting {
     // Keep all 3 SpotLights permanently visible (constant NUM_SPOT_LIGHTS = zero
     // shader recompiles when toggling night/wet/day); modulate intensity only.
     const headLevel = this._f("head");
+    this.headlights = headLevel;
     this.car?.userData?.setHeadlights?.(headLevel);
     if (this.heads.length >= 3) {
       this.heads[0].intensity = headLevel * 95; // wide left low-beam
@@ -2098,6 +2267,12 @@ export class Lighting {
     } else {
       for (let i = 0; i < this.heads.length; i++) this.heads[i].intensity = headLevel * 95;
     }
+    // Publish analytic headlight beam origin & forward axis for physically lit rain & spray scatter
+    this._headDir.set(0, -0.025, 1).applyQuaternion(this.car.quaternion).normalize();
+    this._headPos.set(0, 0.50, 1.82).applyQuaternion(this.car.quaternion).add(p);
+    WORLD_ATMO.uHeadlightPos.value.copy(this._headPos);
+    WORLD_ATMO.uHeadlightDir.value.copy(this._headDir);
+    WORLD_ATMO.uHeadlightInt.value = headLevel;
 
     // ---- Emissive gantry / trackside glow materials
     const glowVal = this._f("glow");
@@ -2107,6 +2282,6 @@ export class Lighting {
     // The showroom and photo camera orbit a fixed subject. Neither moves
     // its shadow projection or changes the visible driver.
     this._scheduleShadows(idle, parked ? p : skyOrigin);
-    this._syncPaintProbe(idle && parked, envId, idle, t);
+    this._syncPaintProbe(idle && parked, envId, idle, t, farDirty);
   }
 }

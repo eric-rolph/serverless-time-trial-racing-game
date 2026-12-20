@@ -496,6 +496,8 @@ export class TiresRoadSynth {
     this.ouTurfR = new OUDrift(0x6666f6, 0.16, sr);
     this.ouPatchL = new OUDrift(0x777707, 0.32, sr);
     this.ouPatchR = new OUDrift(0x888818, 0.35, sr);
+    this.ouWakeL = new OUDrift(0x888829, 0.085, sr);
+    this.ouWakeR = new OUDrift(0x99993a, 0.105, sr);
 
     // Control smoothers
     this.cSpeed = expCoeff(0.025, sr);
@@ -512,6 +514,7 @@ export class TiresRoadSynth {
     this.windCamS = 1;
     this.yawS = 0;
     this.marbleS = 0;
+    this.draftS = 0;
 
     // 1. DRY ASPHALT ROLLING TEXTURE (warm broadband macro-aggregate + subtly damped carcass cavity
     //    + speed-scaled fine aggregate grain — ZERO hollow vacuum-cleaner Q=4.5 drone!)
@@ -622,6 +625,8 @@ export class TiresRoadSynth {
     this.windRushR = new SVF(sr, 505, 0.78);
     this.windAirL = new SVF(sr, 1420, 0.75);
     this.windAirR = new SVF(sr, 1520, 0.75);
+    this.wakeSubL = new SVF(sr, 64, 1.15);
+    this.wakeSubR = new SVF(sr, 70, 1.15);
 
     // Master output voicing filters (cockpit carbon-monocoque warmth vs open-air chase clarity)
     this.tireOutL = new SVF(sr, 9200, 0.707);
@@ -650,6 +655,7 @@ export class TiresRoadSynth {
     this.ouPuddleL.flush(); this.ouPuddleR.flush();
     this.ouTurfL.flush(); this.ouTurfR.flush();
     this.ouPatchL.flush(); this.ouPatchR.flush();
+    this.ouWakeL.flush(); this.ouWakeR.flush();
     this.asphMacroL.flush(); this.asphMacroR.flush();
     this.asphCavityL.flush(); this.asphCavityR.flush();
     this.asphGrainL.flush(); this.asphGrainR.flush();
@@ -674,6 +680,7 @@ export class TiresRoadSynth {
     this.windBuffetL.flush(); this.windBuffetR.flush();
     this.windRushL.flush(); this.windRushR.flush();
     this.windAirL.flush(); this.windAirR.flush();
+    this.wakeSubL.flush(); this.wakeSubR.flush();
     this.tireOutL.flush(); this.tireOutR.flush();
     this.roadOutL.flush(); this.roadOutR.flush();
     this.roadTubL.flush(); this.roadTubR.flush();
@@ -719,6 +726,7 @@ export class TiresRoadSynth {
     const cockA = p?.cockpit, camWA = p?.camWind, yawA = p?.yaw, dopA = p?.doppler;
     const dcFLA = p?.dCompFL, dcFRA = p?.dCompFR, dcRLA = p?.dCompRL, dcRRA = p?.dCompRR;
     const mblA = p?.marble;
+    const draftA = p?.draft;
 
     for (let i = 0; i < n; i++) {
       const speed = clamp(finite(get(speedA, i, 0), 0), 0, 150);
@@ -754,6 +762,7 @@ export class TiresRoadSynth {
       const dcRR = clamp(finite(get(dcRRA, i, 0), 0), -6, 6);
       const mblIn = clamp(finite(get(mblA, i, 0), 0), 0, 1);
       const brkIn = clamp(finite(get(brkA, i, 0), 0), 0, 1);
+      const draftIn = clamp(finite(get(draftA, i, 0), 0), 0, 1);
 
       // Smooth control parameters
       this.spS += (speed - this.spS) * this.cSpeed;
@@ -765,6 +774,7 @@ export class TiresRoadSynth {
       this.windCamS += (camWIn - this.windCamS) * this.cSlow;
       this.yawS += (yawIn - this.yawS) * this.cSlow;
       this.marbleS += (mblIn - this.marbleS) * this.cSlow;
+      this.draftS += (draftIn - this.draftS) * this.cSlow;
 
       const sp = this.spS;
       const wet = this.wetS;
@@ -775,6 +785,7 @@ export class TiresRoadSynth {
       const camW = this.windCamS;
       const yaw = this.yawS;
       const mbl = this.marbleS;
+      const draft = this.draftS;
 
       // Exact 0.0 idle fast-path when completely stationary, dry, and all impulses decayed
       const hasDComp = Math.abs(dcFL) > 0.02 || Math.abs(dcFR) > 0.02 || Math.abs(dcRL) > 0.02 || Math.abs(dcRR) > 0.02;
@@ -855,13 +866,21 @@ export class TiresRoadSynth {
         this.asphFineL.tune((880 + 780 * spNorm) * dop, 0.88);
         this.asphFineR.tune((930 + 810 * spNorm) * dop, 0.88);
 
-        // Aero wind frequencies sweep smoothly with airspeed (velvety low-mid rush, ZERO hairdryer!)
-        this.windBuffetL.tune(clamp(74 + 78 * spNorm, 65, 180), 0.92);
-        this.windBuffetR.tune(clamp(82 + 82 * spNorm, 70, 190), 0.92);
-        this.windRushL.tune(clamp(230 + 390 * spNorm, 210, 760), 0.80);
-        this.windRushR.tune(clamp(255 + 415 * spNorm, 230, 810), 0.80);
-        this.windAirL.tune(clamp(680 + 620 * spNorm, 600, 1480), 0.80);
-        this.windAirR.tune(clamp(720 + 650 * spNorm, 640, 1560), 0.80);
+        // Aero wind frequencies sweep smoothly with airspeed (velvety low-mid rush, ZERO hairdryer!);
+        // slipstream dirty-air tow (`draft`) shifts wind downward into heavier turbulent wake buffet.
+        const bufShift = 1 - 0.24 * draft;
+        const rushShift = 1 - 0.28 * draft;
+        const airShift = 1 - 0.22 * draft;
+        this.windBuffetL.tune(clamp((74 + 78 * spNorm) * bufShift, 52, 180), 0.92 + 0.18 * draft);
+        this.windBuffetR.tune(clamp((82 + 82 * spNorm) * bufShift, 56, 190), 0.92 + 0.18 * draft);
+        this.windRushL.tune(clamp((230 + 390 * spNorm) * rushShift, 165, 760), 0.80);
+        this.windRushR.tune(clamp((255 + 415 * spNorm) * rushShift, 180, 810), 0.80);
+        this.windAirL.tune(clamp((680 + 620 * spNorm) * airShift, 480, 1480), 0.80);
+        this.windAirR.tune(clamp((720 + 650 * spNorm) * airShift, 510, 1560), 0.80);
+        if (draft > 0.005) {
+          this.wakeSubL.tune(clamp(52 + 44 * spNorm, 48, 108), 1.15);
+          this.wakeSubR.tune(clamp(58 + 46 * spNorm, 52, 116), 1.15);
+        }
 
         // Wet water-sheet spray sweeps naturally with wheel-arch displacement velocity
         this.sprayBodyL.tune(clamp(300 + 440 * spNorm, 260, 880), 0.85);
@@ -930,7 +949,7 @@ export class TiresRoadSynth {
         this.seamDistM += dm;
         if (this.seamDistM >= this.nextSeamM && off < 0.35) {
           this.seamDistM -= this.nextSeamM;
-          this.nextSeamM = 14.5 + 11.0 * this.rngC.rand01();
+          this.nextSeamM = 38.5 + 7.0 * this.rngC.rand01(); // synced to road.c 42 m expansion-joint spacing (±3.5 m variance)
           const seamAmp = clamp(0.45 + 0.55 * spNorm, 0.35, 1.0) * (1 - off);
           this.frontSeamEnv = Math.max(this.frontSeamEnv, seamAmp);
           this.rearSeamQueue = WHEELBASE_M;
@@ -1190,24 +1209,34 @@ export class TiresRoadSynth {
       }
 
       // ---------------------------------------------------------------------
-      // 7. VELVETY AERODYNAMIC WIND & OPEN-COCKPIT HELMET BUFFETING (ZERO HAIRDRYER!)
+      // 7. VELVETY AERODYNAMIC WIND, OPEN-COCKPIT HELMET BUFFETING & SLIPSTREAM WAKE
       // ---------------------------------------------------------------------
       if (sp > 6 && camW > 0.01) {
         const aero = Math.pow(fade(sp, 6, 72), 1.85) * camW;
         const yawL = clamp(1 + yaw * 0.34, 0.55, 1.45);
         const yawR = clamp(1 - yaw * 0.34, 0.55, 1.45);
-        const eddyL = 0.74 + 0.26 * Math.tanh(ouWL * 1.2);
-        const eddyR = 0.74 + 0.26 * Math.tanh(ouWR * 1.2);
+        let eddyL = 0.74 + 0.26 * Math.tanh(ouWL * 1.2);
+        let eddyR = 0.74 + 0.26 * Math.tanh(ouWR * 1.2);
+        let wakeL = 0;
+        let wakeR = 0;
+        if (draft > 0.005) {
+          const wkl = clamp(this.ouWakeL.step(), -1.5, 1.5);
+          const wkr = clamp(this.ouWakeR.step(), -1.5, 1.5);
+          eddyL += 0.34 * draft * Math.tanh(wkl * 1.4);
+          eddyR += 0.34 * draft * Math.tanh(wkr * 1.4);
+          wakeL = this.wakeSubL.stepUnitBP(pL * (0.75 + 0.45 * Math.tanh(wkl * 1.3))) * draft * (0.38 + 0.14 * cock);
+          wakeR = this.wakeSubR.stepUnitBP(pR * (0.75 + 0.45 * Math.tanh(wkr * 1.3))) * draft * (0.38 + 0.14 * cock);
+        }
 
-        const bufL = this.windBuffetL.stepUnitBP(pL * eddyL) * (0.30 + 0.14 * cock);
-        const bufR = this.windBuffetR.stepUnitBP(pR * eddyR) * (0.30 + 0.14 * cock);
-        const rushL = this.windRushL.stepUnitBP((pL * 0.85 + wL * 0.15) * eddyL) * (0.14 - 0.04 * cock);
-        const rushR = this.windRushR.stepUnitBP((pR * 0.85 + wR * 0.15) * eddyR) * (0.14 - 0.04 * cock);
-        const airL = this.windAirL.stepUnitBP(pL * 0.72 + wL * 0.28) * 0.026 * (1 - 0.86 * cock);
-        const airR = this.windAirR.stepUnitBP(pR * 0.72 + wR * 0.28) * 0.026 * (1 - 0.86 * cock);
+        const bufL = this.windBuffetL.stepUnitBP(pL * eddyL) * (0.30 + 0.14 * cock) * (1 + 0.78 * draft);
+        const bufR = this.windBuffetR.stepUnitBP(pR * eddyR) * (0.30 + 0.14 * cock) * (1 + 0.78 * draft);
+        const rushL = this.windRushL.stepUnitBP((pL * 0.85 + wL * 0.15) * eddyL) * (0.14 - 0.04 * cock) * (1 - 0.24 * draft);
+        const rushR = this.windRushR.stepUnitBP((pR * 0.85 + wR * 0.15) * eddyR) * (0.14 - 0.04 * cock) * (1 - 0.24 * draft);
+        const airL = this.windAirL.stepUnitBP(pL * 0.72 + wL * 0.28) * 0.026 * (1 - 0.86 * cock) * (1 - 0.68 * draft);
+        const airR = this.windAirR.stepUnitBP(pR * 0.72 + wR * 0.28) * 0.026 * (1 - 0.86 * cock) * (1 - 0.68 * draft);
 
-        roadL += (bufL + rushL + airL) * aero * yawL;
-        roadR += (bufR + rushR + airR) * aero * yawR;
+        roadL += (bufL + rushL + airL + wakeL) * aero * yawL;
+        roadR += (bufR + rushR + airR + wakeR) * aero * yawR;
       }
 
       // Subtle carbon-monocoque chassis body warmth in cockpit + clean voicing & DC block
@@ -1279,6 +1308,7 @@ if (typeof registerProcessor === "function") {
         { name: "dCompRL", defaultValue: 0, minValue: -6, maxValue: 6 },
         { name: "dCompRR", defaultValue: 0, minValue: -6, maxValue: 6 },
         { name: "marble", defaultValue: 0, minValue: 0, maxValue: 1 },
+        { name: "draft", defaultValue: 0, minValue: 0, maxValue: 1 },
       ];
     }
 

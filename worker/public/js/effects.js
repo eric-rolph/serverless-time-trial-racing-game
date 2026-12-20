@@ -15,7 +15,7 @@
 //   • 3D atmospheric diagonal rain streaks (MAX_RAIN = 360) wrapping seamlessly
 //     around the camera when wetness > 0.45.
 import * as THREE from "../vendor/three.module.js";
-import { WORLD_ATMO } from "./lighting.js";
+import { applyWorldAtmosphere, WORLD_ATMO } from "./lighting.js";
 
 const MAX_SKIDS = 1100;
 const MAX_SMOKE = 720;
@@ -482,6 +482,14 @@ uniform vec3 uSunGlowColor;
 uniform vec3 uSkyHorizonColor;
 uniform vec3 uSkyTopColor;
 uniform vec3 uFogColor;
+uniform vec3 uRainLightPos;
+uniform float uRainLightInt;
+uniform vec3 uHeadlightPos;
+uniform vec3 uHeadlightDir;
+uniform float uHeadlightInt;
+uniform vec3 uNearestPolePos;
+uniform vec3 uNearestPoleColor;
+uniform float uNearestPoleInt;
 varying vec2 vUv;
 varying vec4 vColor;
 varying vec3 vWorldPos;
@@ -539,8 +547,39 @@ void main() {
   float dayAmt = smoothstep(-0.02, 0.18, sDir.y) * (0.35 + 0.65 * uSunDisc);
   vec3 skyFill = mix(uFogColor * 0.32, mix(uSkyHorizonColor, uSkyTopColor, 0.32), skyUp) * (0.38 + 0.44 * dayAmt);
   vec3 nightFloor = mix(uFogColor, uSkyHorizonColor, 0.4) * 0.26;
+
+  // Analytic rear FIA crimson rain-light + brake volumetric scatter, headlight beam forward-scatter & floodlights
+  vec3 localScatter = vec3(0.0);
+  if (uRainLightInt > 0.004) {
+    vec3 toRl = uRainLightPos - vWorldPos;
+    float rlD2 = dot(toRl, toRl);
+    float rlDist = sqrt(rlD2);
+    float rlAtt = (1.0 - smoothstep(1.8, 9.5, rlDist)) / (1.0 + rlD2 * 0.34);
+    float rlFwd = 0.50 + 0.50 * max(dot(-toCam, toRl / max(rlDist, 0.05)), 0.0);
+    localScatter += vec3(1.25, 0.06, 0.03) * (uRainLightInt * rlAtt * rlFwd * (0.42 + 0.58 * (1.0 - dens * 0.45)));
+  }
+  if (uHeadlightInt > 0.004) {
+    vec3 fromHl = vWorldPos - uHeadlightPos;
+    float hlDist = length(fromHl);
+    if (hlDist > 0.35 && hlDist < 48.0) {
+      vec3 hlDir = fromHl / hlDist;
+      float cone = smoothstep(0.76, 0.96, dot(hlDir, normalize(uHeadlightDir)));
+      float hlAtt = (1.0 - smoothstep(12.0, 48.0, hlDist)) / (1.0 + hlDist * hlDist * 0.012);
+      float hlFwd = 0.40 + 0.60 * pow(max(dot(toCam, -hlDir), 0.0), 2.0);
+      localScatter += vec3(0.96, 0.98, 1.06) * (uHeadlightInt * cone * hlAtt * hlFwd * 1.15);
+    }
+  }
+  if (uNearestPoleInt > 0.004) {
+    vec3 toPole = uNearestPolePos - vWorldPos;
+    float pD2 = dot(toPole, toPole);
+    float pDist = sqrt(pD2);
+    float pAtt = (1.0 - smoothstep(20.0, 68.0, pDist)) / (1.0 + pD2 * 0.0032);
+    localScatter += uNearestPoleColor * (uNearestPoleInt * pAtt * 0.52);
+  }
+
   vec3 litCol = vColor.rgb * (skyFill * (0.55 + 0.45 * cavity) + sunCol * wrapSun + nightFloor)
-              + uSunGlowColor * (hgRim * (0.45 + 0.55 * vColor.rgb));
+              + uSunGlowColor * (hgRim * (0.45 + 0.55 * vColor.rgb))
+              + localScatter * (0.38 + 0.62 * vColor.rgb);
 
   // Blend cleanly with aerial perspective distance fog
   float fogT = clamp(1.0 - exp(-max(vCamDist - 35.0, 0.0) * 0.0022), 0.0, 0.88);
@@ -635,33 +674,126 @@ void main() {
   #include <colorspace_fragment>
 }`;
 
-// Instanced atmospheric 3D rain streak shader (camera near-fade prevents near-plane flashes)
+// Instanced camera-relative GPU-wrapped atmospheric 3D rain streak shader
+// (zero CPU loop, zero per-frame matrix upload; physically lit by sky/sun + headlights + floodlights)
 const RAIN_VERT = /* glsl */ `
+attribute vec4 aRainSeed; // xyz=base offset, w=fallSpeed
+attribute vec4 aRainMeta; // x=len, y=windX, z=windZ, w=phase
+uniform float uRainWrapMode;
+uniform vec3 uRainCenter;
+uniform float uRainTime;
+uniform vec3 uRainRake;
+uniform float uRainStretch;
 varying vec2 vUv;
 varying float vCamDist;
+varying vec3 vWorldPos;
+varying float vPhase;
 void main() {
   vUv = uv;
-  vec4 mvPosition = vec4(position, 1.0);
-  #ifdef USE_INSTANCING
-    mvPosition = instanceMatrix * mvPosition;
-  #endif
-  mvPosition = modelViewMatrix * mvPosition;
+  vPhase = aRainMeta.w;
+  vec4 wp;
+  if (uRainWrapMode < 0.5) {
+    wp = vec4(position, 1.0);
+    #ifdef USE_INSTANCING
+      wp = instanceMatrix * wp;
+    #endif
+    wp = modelMatrix * wp;
+  } else {
+    vec3 span = vec3(22.0, 12.0, 22.0);
+    vec3 origin = uRainCenter - span * 0.5;
+    vec3 rawPos = vec3(
+      aRainSeed.x + aRainMeta.y * uRainTime,
+      aRainSeed.y - aRainSeed.w * uRainTime,
+      aRainSeed.z + aRainMeta.z * uRainTime
+    );
+    vec3 center = mod(rawPos - origin, span) + origin;
+    vec3 sDir = normalize(vec3(aRainMeta.y - uRainRake.x, -aRainSeed.w, aRainMeta.z - uRainRake.z));
+    vec3 toCam = cameraPosition - center;
+    vec3 side = cross(sDir, toCam);
+    float sideLen2 = dot(side, side);
+    side = sideLen2 > 1e-6 ? side * inversesqrt(sideLen2) : vec3(1.0, 0.0, 0.0);
+    float len = aRainMeta.x * uRainStretch;
+    vec3 worldV = center + side * position.x + sDir * (position.y * len);
+    wp = vec4(worldV, 1.0);
+  }
+  vWorldPos = wp.xyz;
+  vec4 mvPosition = viewMatrix * wp;
   vCamDist = -mvPosition.z;
   gl_Position = projectionMatrix * mvPosition;
 }`;
 
 const RAIN_FRAG = /* glsl */ `
 uniform float uOpacity;
+uniform vec3 uSunDir;
+uniform float uSunDisc;
+uniform vec3 uSunGlowColor;
+uniform vec3 uSkyHorizonColor;
+uniform vec3 uSkyTopColor;
+uniform vec3 uFogColor;
+uniform vec3 uHeadlightPos;
+uniform vec3 uHeadlightDir;
+uniform float uHeadlightInt;
+uniform vec3 uNearestPolePos;
+uniform vec3 uNearestPoleColor;
+uniform float uNearestPoleInt;
 varying vec2 vUv;
 varying float vCamDist;
+varying vec3 vWorldPos;
+varying float vPhase;
 void main() {
   float nearFade = smoothstep(1.8, 4.2, vCamDist);
   float farFade = 1.0 - smoothstep(12.0, 22.0, vCamDist);
   float across = pow(max(0.0, 1.0 - abs(vUv.x * 2.0 - 1.0)), 1.5);
   float along = min(1.0, pow(clamp(vUv.y, 0.0, 1.0), 1.6) * (1.0 - clamp(vUv.y, 0.0, 1.0)) * 5.4);
-  float alpha = across * along * uOpacity * nearFade * farFade;
+  float baseShape = across * along * nearFade * farFade;
+  if (baseShape * uOpacity < 0.002) discard;
+
+  // Physical sun + sky ambient shading (eliminates glowing baby-blue night rain!)
+  vec3 viewDir = normalize(vWorldPos - cameraPosition);
+  vec3 sDir = normalize(uSunDir);
+  float dayAmt = smoothstep(-0.04, 0.18, sDir.y);
+  vec3 skyAmb = mix(uFogColor, mix(uSkyHorizonColor, uSkyTopColor, 0.35), 0.55) * (0.18 + 0.66 * dayAmt);
+  float sunGlint = pow(max(dot(viewDir, sDir), 0.0), 3.0) * uSunDisc * dayAmt;
+  vec3 sunLit = uSunGlowColor * (0.14 * dayAmt * (0.35 + 0.65 * uSunDisc) + 0.68 * sunGlint);
+
+  // Analytic dual-beam car headlight cones: night rain streaks blaze dramatically inside headlight beams
+  float hlBoost = 0.0;
+  vec3 hlLit = vec3(0.0);
+  if (uHeadlightInt > 0.005) {
+    vec3 hlFwd = normalize(uHeadlightDir);
+    vec3 hlRight = normalize(cross(vec3(0.0, 1.0, 0.0), hlFwd) + vec3(1e-5, 0.0, 0.0));
+    vec3 dL = vWorldPos - (uHeadlightPos - hlRight * 0.58);
+    vec3 dR = vWorldPos - (uHeadlightPos + hlRight * 0.58);
+    float distL = length(dL);
+    float distR = length(dR);
+    float cL = smoothstep(0.84, 0.985, dot(dL / max(distL, 0.05), hlFwd))
+             * smoothstep(0.6, 2.2, distL) * (1.0 - smoothstep(14.0, 44.0, distL))
+             / (1.0 + distL * distL * 0.018);
+    float cR = smoothstep(0.84, 0.985, dot(dR / max(distR, 0.05), hlFwd))
+             * smoothstep(0.6, 2.2, distR) * (1.0 - smoothstep(14.0, 44.0, distR))
+             / (1.0 + distR * distR * 0.018);
+    float beam = clamp((cL + cR) * uHeadlightInt, 0.0, 2.2);
+    hlBoost = beam;
+    hlLit = vec3(1.16, 1.20, 1.30) * (beam * 1.50);
+  }
+
+  // Nearest trackside stadium floodlight scatter
+  float poleBoost = 0.0;
+  vec3 poleLit = vec3(0.0);
+  if (uNearestPoleInt > 0.005) {
+    vec3 toPole = uNearestPolePos - vWorldPos;
+    float pDist = length(toPole);
+    float pGlow = (1.0 - smoothstep(16.0, 56.0, pDist)) / (1.0 + pDist * pDist * 0.0045) * uNearestPoleInt;
+    poleBoost = pGlow;
+    poleLit = uNearestPoleColor * (pGlow * 0.95);
+  }
+
+  float nightFade = mix(0.24, 1.0, dayAmt);
+  float alpha = baseShape * uOpacity * clamp(nightFade + hlBoost * 1.38 + poleBoost * 0.78, 0.12, 1.65);
   if (alpha < 0.004) discard;
-  gl_FragColor = vec4(0.84, 0.91, 1.0, alpha);
+  float shimmer = 0.86 + 0.24 * fract(sin(vPhase * 91.7 + vUv.y * 13.0) * 43758.5453);
+  vec3 col = (skyAmb + sunLit + hlLit + poleLit) * shimmer;
+  gl_FragColor = vec4(col, min(alpha, 0.92));
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }`;
@@ -800,36 +932,78 @@ export class RaceEffects {
   constructor(scene) {
     this.scene = scene;
     this.backfireGlow = 0;
+    this.exhaustFlamePulse = 0;
+    this._exhaustHint = { u: 0.5, v: 0.5, heat: 0, visible: false };
+    this._exhaustProj = new THREE.Vector3();
+    this._rainLightPos = new THREE.Vector3();
+    this._lastCamPos = new THREE.Vector3();
+    this._lastCarPos = new THREE.Vector3();
+    this._hasLastPose = false;
 
-    // --------------------------------------------------------- 1. Feathered skidmark ribbons
+    // --------------------------------------------------------- 1. Feathered lit skidmark ribbons
     this._skidPos = new Float32Array(MAX_SKIDS * 6 * 3);
+    this._skidNrm = new Float32Array(MAX_SKIDS * 6 * 3);
+    for (let i = 1; i < this._skidNrm.length; i += 3) this._skidNrm[i] = 1;
     this._skidUv = new Float32Array(MAX_SKIDS * 6 * 2);
     this._skidCol = new Float32Array(MAX_SKIDS * 6 * 4);
     this._skidHead = 0;
 
     this._skidGeo = new THREE.BufferGeometry();
     this._skidGeo.setAttribute("position", new THREE.BufferAttribute(this._skidPos, 3));
+    this._skidGeo.setAttribute("normal", new THREE.BufferAttribute(this._skidNrm, 3));
     this._skidGeo.setAttribute("uv", new THREE.BufferAttribute(this._skidUv, 2));
     this._skidGeo.setAttribute("color", new THREE.BufferAttribute(this._skidCol, 4));
     this._skidGeo.attributes.position.setUsage(THREE.DynamicDrawUsage);
     this._skidGeo.attributes.uv.setUsage(THREE.DynamicDrawUsage);
     this._skidGeo.attributes.color.setUsage(THREE.DynamicDrawUsage);
 
-    this._skidMesh = new THREE.Mesh(
-      this._skidGeo,
-      new THREE.MeshBasicMaterial({
-        map: featheredSkidTexture(),
-        vertexColors: true,
-        transparent: true,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-        forceSinglePass: true,
-        polygonOffset: true,
-        polygonOffsetFactor: -2,
-        polygonOffsetUnits: -2,
-      }),
-    );
+    const skidMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: featheredSkidTexture(),
+      vertexColors: true,
+      transparent: true,
+      depthWrite: false,
+      roughness: 0.78,
+      metalness: 0.02,
+      envMapIntensity: 0.22,
+      side: THREE.DoubleSide,
+      forceSinglePass: true,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    skidMat.customProgramCacheKey = () => "ApexSkidLit2026_v2";
+    skidMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uSkidWetness = WORLD_ATMO.uWetness;
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          "#include <common>",
+          "#include <common>\nuniform float uSkidWetness;",
+        )
+        .replace(
+          "#include <roughnessmap_fragment>",
+          `#include <roughnessmap_fragment>
+          roughnessFactor = mix(roughnessFactor, 0.48, clamp(uSkidWetness, 0.0, 1.0));`,
+        )
+        .replace(
+          "#include <lights_fragment_end>",
+          `#include <lights_fragment_end>
+          {
+            vec3 skidV = normalize(vViewPosition);
+            float skidFres = pow(1.0 - max(dot(normalize(geometryNormal), skidV), 0.0), 4.5);
+            float skidWet = clamp(uSkidWetness, 0.0, 1.0);
+            float skidSheen = (0.018 + 0.036 * skidWet) * skidFres;
+            reflectedLight.indirectSpecular += vec3(0.32, 0.36, 0.42) * skidSheen;
+          }`,
+        );
+    };
+    applyWorldAtmosphere(skidMat, { cloudShadows: true, dualCascade: true, aerialPerspective: true });
+
+    this._skidMesh = new THREE.Mesh(this._skidGeo, skidMat);
     this._skidMesh.frustumCulled = false;
+    this._skidMesh.castShadow = false;
+    this._skidMesh.receiveShadow = true;
+    this._skidMesh.userData.skipShadowCast = true;
     this._skidMesh.renderOrder = 5;
     scene.add(this._skidMesh);
 
@@ -867,6 +1041,14 @@ export class RaceEffects {
         uSkyHorizonColor: WORLD_ATMO.uSkyHorizonColor,
         uSkyTopColor: WORLD_ATMO.uSkyTopColor,
         uFogColor: WORLD_ATMO.uFogColor,
+        uRainLightPos: { value: new THREE.Vector3() },
+        uRainLightInt: { value: 0.0 },
+        uHeadlightPos: WORLD_ATMO.uHeadlightPos,
+        uHeadlightDir: WORLD_ATMO.uHeadlightDir,
+        uHeadlightInt: WORLD_ATMO.uHeadlightInt,
+        uNearestPolePos: WORLD_ATMO.uNearestPolePos,
+        uNearestPoleColor: WORLD_ATMO.uNearestPoleColor,
+        uNearestPoleInt: WORLD_ATMO.uNearestPoleInt,
       },
       vertexShader: PUFF_VERT,
       fragmentShader: PUFF_FRAG,
@@ -874,6 +1056,7 @@ export class RaceEffects {
       depthWrite: false,
       side: THREE.DoubleSide,
     });
+    this._puffMat = puffMat;
     this._smokeMesh = new THREE.InstancedMesh(puffGeo, puffMat, MAX_SMOKE);
     this._smokeMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this._smokeMesh.frustumCulled = false;
@@ -1241,10 +1424,47 @@ export class RaceEffects {
     this._pebbleCursor = 0;
     scene.add(this._pebbleMesh);
 
-    // --------------------------------------------------------- 5. 3D Atmospheric Rain Streaks
+    // --------------------------------------------------------- 5. GPU-Wrapped Physically Lit 3D Atmospheric Rain Streaks
     const rainGeo = new THREE.PlaneGeometry(0.014, 0.88);
+    const rainRng = makeRng(0x2026cafe);
+    const rainSeedArr = new Float32Array(MAX_RAIN * 4);
+    const rainMetaArr = new Float32Array(MAX_RAIN * 4);
+    for (let i = 0; i < MAX_RAIN; i++) {
+      const o = i * 4;
+      rainSeedArr[o] = (rainRng() - 0.5) * RAIN_SPAN_X;
+      rainSeedArr[o + 1] = (rainRng() - 0.5) * RAIN_SPAN_Y;
+      rainSeedArr[o + 2] = (rainRng() - 0.5) * RAIN_SPAN_Z;
+      rainSeedArr[o + 3] = 19.5 + rainRng() * 8.5;
+      rainMetaArr[o] = 0.75 + rainRng() * 0.55;
+      rainMetaArr[o + 1] = 1.8 + (rainRng() - 0.5) * 0.8;
+      rainMetaArr[o + 2] = 0.9 + (rainRng() - 0.5) * 0.8;
+      rainMetaArr[o + 3] = rainRng();
+    }
+    rainGeo.setAttribute("aRainSeed", new THREE.InstancedBufferAttribute(rainSeedArr, 4));
+    rainGeo.setAttribute("aRainMeta", new THREE.InstancedBufferAttribute(rainMetaArr, 4));
+    rainGeo.computeBoundingSphere();
+
     this._rainMat = new THREE.ShaderMaterial({
-      uniforms: { uOpacity: { value: 0.0 } },
+      uniforms: {
+        uOpacity: { value: 0.0 },
+        uRainWrapMode: { value: 0.0 },
+        uRainCenter: { value: new THREE.Vector3() },
+        uRainTime: { value: 0.0 },
+        uRainRake: { value: new THREE.Vector3() },
+        uRainStretch: { value: 1.0 },
+        uSunDir: WORLD_ATMO.uSunDir,
+        uSunDisc: WORLD_ATMO.uSunDisc,
+        uSunGlowColor: WORLD_ATMO.uSunGlowColor,
+        uSkyHorizonColor: WORLD_ATMO.uSkyHorizonColor,
+        uSkyTopColor: WORLD_ATMO.uSkyTopColor,
+        uFogColor: WORLD_ATMO.uFogColor,
+        uHeadlightPos: WORLD_ATMO.uHeadlightPos,
+        uHeadlightDir: WORLD_ATMO.uHeadlightDir,
+        uHeadlightInt: WORLD_ATMO.uHeadlightInt,
+        uNearestPolePos: WORLD_ATMO.uNearestPolePos,
+        uNearestPoleColor: WORLD_ATMO.uNearestPoleColor,
+        uNearestPoleInt: WORLD_ATMO.uNearestPoleInt,
+      },
       vertexShader: RAIN_VERT,
       fragmentShader: RAIN_FRAG,
       transparent: true,
@@ -1252,22 +1472,31 @@ export class RaceEffects {
       side: THREE.DoubleSide,
     });
     this._rainMesh = new THREE.InstancedMesh(rainGeo, this._rainMat, MAX_RAIN);
-    this._rainMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this._rainMesh.instanceMatrix.setUsage(THREE.StaticDrawUsage);
     this._rainMesh.frustumCulled = false;
     this._rainMesh.visible = false;
     this._rainMesh.renderOrder = 9;
-
-    const rainRng = makeRng(0x2026cafe);
-    this._rainDrops = Array.from({ length: MAX_RAIN }, () => ({
-      x: (rainRng() - 0.5) * RAIN_SPAN_X,
-      y: (rainRng() - 0.5) * RAIN_SPAN_Y,
-      z: (rainRng() - 0.5) * RAIN_SPAN_Z,
-      speed: 19.5 + rainRng() * 8.5,
-      len: 0.75 + rainRng() * 0.55,
-      windX: 1.8 + (rainRng() - 0.5) * 0.8,
-      windZ: 0.9 + (rainRng() - 0.5) * 0.8,
-    }));
     scene.add(this._rainMesh);
+
+    // Pooled zero-GC AI rival VFX emitter slots (feeds up to 4 nearest AI rivals into existing pools)
+    this._rivalSlots = Array.from({ length: 4 }, () => ({
+      id: "",
+      sprayAcc: 0,
+      smokeAcc: 0,
+      sparkCd: 0,
+      prevGear: -1,
+      popCd: 0,
+    }));
+    this._rivalTop = [
+      { idx: -1, d2: Infinity },
+      { idx: -1, d2: Infinity },
+      { idx: -1, d2: Infinity },
+      { idx: -1, d2: Infinity },
+    ];
+    this._rvPos = new THREE.Vector3();
+    this._rvFwd = new THREE.Vector3();
+    this._rvRight = new THREE.Vector3();
+    this._rvVel = new THREE.Vector3();
 
     // --------------------------------------------------------- Scratch objects (ZERO GC in update)
     this._up = new THREE.Vector3();
@@ -1378,6 +1607,23 @@ export class RaceEffects {
     this._prevThrottle = 0;
     this._popCooldown = 0;
     this.backfireGlow = 0;
+    this.exhaustFlamePulse = 0;
+    this._exhaustHint.u = 0.5;
+    this._exhaustHint.v = 0.5;
+    this._exhaustHint.heat = 0;
+    this._exhaustHint.visible = false;
+    if (this._puffMat) this._puffMat.uniforms.uRainLightInt.value = 0;
+    if (this._rivalSlots) {
+      for (let i = 0; i < this._rivalSlots.length; i++) {
+        const rs = this._rivalSlots[i];
+        rs.id = "";
+        rs.sprayAcc = 0;
+        rs.smokeAcc = 0;
+        rs.sparkCd = 0;
+        rs.prevGear = -1;
+        rs.popCd = 0;
+      }
+    }
     this._flameOuterMat.uniforms.uIntensity.value = 0;
     this._flameInnerMat.uniforms.uIntensity.value = 0;
     this._flameGroup.visible = false;
@@ -1412,10 +1658,22 @@ export class RaceEffects {
     this._turfGougeMesh.count = 0;
     this._turfGougeMesh.visible = false;
     this._rainMat.uniforms.uOpacity.value = 0;
+    this._rainMat.uniforms.uRainWrapMode.value = 0;
     this._rainMesh.count = 0;
     this._rainMesh.visible = false;
     this._moteMat.uniforms.uMoteOpacity.value = 0;
     this._moteMesh.visible = false;
+    this._smokeMesh.instanceMatrix.clearUpdateRanges();
+    this._smokeColAttr.clearUpdateRanges();
+    this._smokeMetaAttr.clearUpdateRanges();
+    this._fireMesh.instanceMatrix.clearUpdateRanges();
+    this._fireColAttr.clearUpdateRanges();
+    this._sparkMesh.instanceMatrix.clearUpdateRanges();
+    this._sparkColAttr.clearUpdateRanges();
+    this._pebbleMesh.instanceMatrix.clearUpdateRanges();
+    this._pebbleMesh.instanceColor?.clearUpdateRanges();
+    this._visorShrapnelMesh.instanceMatrix.clearUpdateRanges();
+    this._visorShrapnelMesh.instanceColor?.clearUpdateRanges();
   }
 
   /**
@@ -1506,9 +1764,11 @@ export class RaceEffects {
       this._pebbleMesh.count = 1;
       this._pebbleMesh.visible = true;
 
-      // 3D falling rain streak instance 0
+      // 3D falling rain streak instance 0 (use instanceMatrix prewarm mode so matrix 0 renders at anchor)
       this._rainMesh.setMatrixAt(0, m);
+      this._rainMesh.instanceMatrix.clearUpdateRanges();
       this._rainMesh.instanceMatrix.needsUpdate = true;
+      this._rainMat.uniforms.uRainWrapMode.value = 0.0;
       this._rainMat.uniforms.uOpacity.value = 0.04;
       this._rainMesh.count = 1;
       this._rainMesh.visible = true;
@@ -2639,6 +2899,248 @@ export class RaceEffects {
     }
   }
 
+  /** Return zero-allocation screen-space UV + thermal intensity hint for exhaust/diffuser heat-haze. */
+  getExhaustScreenHint() {
+    return this._exhaustHint;
+  }
+
+  /**
+   * Feed up to 4 nearest AI rival snapshots into the existing pooled InstancedMesh
+   * smoke/spray & spark emitters (ZERO new draw calls, ZERO per-frame allocations):
+   *   • Towering backlit wet rooster-tail spray + crimson FIA rain-light mist
+   *   • Heavy dry lockup & spin tire smoke plumes
+   *   • High-speed floor-plank / kerb titanium sparks
+   *   • Downshift / overrun exhaust backfire ember bursts
+   */
+  updateRivals(dtSec, rivalSnapshots, wet = 0, timeSec = 0) {
+    if (!Array.isArray(rivalSnapshots) || rivalSnapshots.length === 0) return;
+    const dt = Math.min(Math.max(dtSec || 0, 0), 0.05);
+    if (dt <= 0) return;
+
+    const ref = this._hasLastPose ? this._lastCamPos : this._lastCarPos;
+    const refX = ref.x;
+    const refY = ref.y;
+    const refZ = ref.z;
+    const maxD2 = 120 * 120;
+    const top = this._rivalTop;
+    let topCount = 0;
+    for (let i = 0; i < 4; i++) {
+      top[i].idx = -1;
+      top[i].d2 = Infinity;
+    }
+
+    for (let i = 0; i < rivalSnapshots.length; i++) {
+      const r = rivalSnapshots[i];
+      if (!r || !r.pos) continue;
+      const px = Array.isArray(r.pos) ? r.pos[0] : r.pos.x;
+      const py = Array.isArray(r.pos) ? r.pos[1] : r.pos.y;
+      const pz = Array.isArray(r.pos) ? r.pos[2] : r.pos.z;
+      if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)) continue;
+      const dx = px - refX;
+      const dy = py - refY;
+      const dz = pz - refZ;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 > maxD2) continue;
+
+      if (topCount < 4) {
+        let ins = topCount++;
+        while (ins > 0 && d2 < top[ins - 1].d2) {
+          top[ins].idx = top[ins - 1].idx;
+          top[ins].d2 = top[ins - 1].d2;
+          ins--;
+        }
+        top[ins].idx = i;
+        top[ins].d2 = d2;
+      } else if (d2 < top[3].d2) {
+        let ins = 3;
+        while (ins > 0 && d2 < top[ins - 1].d2) {
+          top[ins].idx = top[ins - 1].idx;
+          top[ins].d2 = top[ins - 1].d2;
+          ins--;
+        }
+        top[ins].idx = i;
+        top[ins].d2 = d2;
+      }
+    }
+
+    const tNow = Number.isFinite(timeSec) && timeSec > 0 ? timeSec : this._fxTime;
+    const globalWet = Math.max(0, Math.min(1, Number(wet) || 0));
+
+    for (let k = 0; k < topCount; k++) {
+      const r = rivalSnapshots[top[k].idx];
+      const slot = this._rivalSlots[k];
+      const rid = r.id || "";
+      if (slot.id !== rid) {
+        slot.id = rid;
+        slot.sprayAcc = 0;
+        slot.smokeAcc = 0;
+        slot.sparkCd = 0;
+        slot.prevGear = typeof r.gear === "number" ? r.gear : -1;
+        slot.popCd = 0;
+      }
+      if (slot.sparkCd > 0) slot.sparkCd -= dt;
+      if (slot.popCd > 0) slot.popCd -= dt;
+
+      const px = Array.isArray(r.pos) ? r.pos[0] : r.pos.x;
+      const py = Array.isArray(r.pos) ? r.pos[1] : r.pos.y;
+      const pz = Array.isArray(r.pos) ? r.pos[2] : r.pos.z;
+      this._rvPos.set(px, py, pz);
+
+      if (r.quat) {
+        this._rvFwd.set(0, 0, 1).applyQuaternion(r.quat).normalize();
+        this._rvRight.set(1, 0, 0).applyQuaternion(r.quat).normalize();
+      } else {
+        const yaw = Number(r.yaw) || 0;
+        const sy = Math.sin(yaw);
+        const cy = Math.cos(yaw);
+        this._rvFwd.set(sy, 0, cy);
+        this._rvRight.set(cy, 0, -sy);
+      }
+
+      const spd = Number.isFinite(r.v) ? r.v : (Number.isFinite(r.speed) ? r.speed : 0);
+      const brakeVal = Math.max(0, Math.min(1, Number(r.brake) || 0));
+      const spinVal = Number(r.spinTimer) || 0;
+      const w = Math.max(globalWet, r.wet ? 0.85 : 0);
+      const distAtt = Math.max(0.24, 1.0 - Math.sqrt(top[k].d2) / 120.0);
+
+      // 1) Towering backlit wet rooster-tail water spray behind AI cars (+ crimson FIA rain-light mist!)
+      if (w > 0.22 && spd > 8.5) {
+        const spdN = Math.min(1.0, (spd - 8.5) / 44.0);
+        const rate = (18.0 + 34.0 * spdN) * w * Math.max(0.42, distAtt);
+        slot.sprayAcc = Math.min(slot.sprayAcc + rate * dt, 4.0);
+        const rainFlash = (Math.sin(tNow * 25.1327 + k * 1.9) > -0.15) || brakeVal > 0.25;
+        while (slot.sprayAcc >= 1.0) {
+          slot.sprayAcc -= 1.0;
+          const rnd = Math.random();
+          const isCenter = rnd < 0.38;
+          const sideSign = isCenter ? 0 : (rnd < 0.69 ? -1 : 1);
+          const lat = isCenter ? (Math.random() - 0.5) * 0.56 : sideSign * (0.68 + (Math.random() - 0.5) * 0.20);
+          const aft = isCenter ? (2.15 + Math.random() * 0.45) : (1.55 + Math.random() * 0.60);
+          const hgt = isCenter ? (0.48 + Math.random() * 0.46) : (0.24 + Math.random() * 0.34);
+          this._spawnPos.copy(this._rvPos)
+            .addScaledVector(this._rvFwd, -aft)
+            .addScaledVector(this._rvRight, lat);
+          this._spawnPos.y += hgt;
+
+          const backSpd = Math.min(13.0, 2.8 + spd * 0.16);
+          this._spawnVel.copy(this._rvFwd).multiplyScalar(-backSpd);
+          this._spawnVel.addScaledVector(this._rvRight, sideSign * (0.42 + spdN * 1.1) + (Math.random() - 0.5) * 1.35);
+          this._spawnVel.y = (isCenter ? 2.05 : 1.30) + spdN * 1.85 + Math.random() * 0.85;
+
+          const crimsonLit = isCenter && rainFlash && Math.random() < 0.55;
+          const colHex = crimsonLit
+            ? (brakeVal > 0.3 ? 0xde5c60 : 0xd27078)
+            : (Math.random() < 0.5 ? 0xe4eef8 : 0xd0deec);
+          this._spawnSmoke(
+            this._spawnPos,
+            this._spawnVel,
+            (isCenter ? 0.44 : 0.32) + Math.random() * 0.18,
+            (isCenter ? 2.05 : 1.48) + spdN * 1.25,
+            0.55 + Math.random() * 0.38,
+            colHex,
+            (crimsonLit ? 0.42 : 0.36 + 0.16 * spdN) * w * (0.72 + 0.28 * distAtt),
+            2.05,
+            isCenter ? 0.58 : 0.34,
+            isCenter ? 1.0 : (1.28 + Math.random() * 0.28),
+          );
+        }
+      }
+
+      // 2) AI heavy brake lockup & spin tire smoke plumes (dry/damp tarmac)
+      const lockup = w < 0.45 && ((brakeVal > 0.72 && spd > 18.0) || (spinVal > 0.05 && spd > 5.0));
+      if (lockup) {
+        const smokeRate = (spinVal > 0.05 ? 24.0 : 14.0) * distAtt;
+        slot.smokeAcc = Math.min(slot.smokeAcc + smokeRate * dt, 3.0);
+        while (slot.smokeAcc >= 1.0) {
+          slot.smokeAcc -= 1.0;
+          const sideSign = Math.random() < 0.5 ? -1 : 1;
+          const wheelZ = spinVal > 0.05 ? -1.35 : 1.38;
+          this._spawnPos.copy(this._rvPos)
+            .addScaledVector(this._rvFwd, wheelZ)
+            .addScaledVector(this._rvRight, sideSign * 0.78);
+          this._spawnPos.y += 0.14;
+          this._spawnVel.copy(this._rvFwd).multiplyScalar(-1.5 - Math.random() * 2.0);
+          this._spawnVel.addScaledVector(this._rvRight, sideSign * (0.4 + Math.random() * 0.9));
+          this._spawnVel.y = 0.75 + Math.random() * 0.85;
+          this._spawnSmoke(
+            this._spawnPos,
+            this._spawnVel,
+            0.22 + Math.random() * 0.10,
+            1.15 + Math.random() * 0.65,
+            0.65 + Math.random() * 0.45,
+            0xd4dae2,
+            0.34 * distAtt,
+            1.8,
+            0.65,
+            1.0,
+          );
+        }
+      }
+
+      // 3) AI high-speed floor-plank / kerb titanium sparks
+      const trackPhase = !r.pitPhase || r.pitPhase === "track";
+      if (trackPhase && spd > 42.0 && slot.sparkCd <= 0) {
+        const sparkChance = (spd > 52.0 || brakeVal > 0.45) ? 0.34 : 0.14;
+        if (Math.random() < sparkChance) {
+          const groundY = py + 0.02;
+          const count = 2 + ((Math.random() * 3) | 0);
+          for (let j = 0; j < count; j++) {
+            this._spawnPos.copy(this._rvPos)
+              .addScaledVector(this._rvFwd, -0.75 - Math.random() * 0.75)
+              .addScaledVector(this._rvRight, (Math.random() - 0.5) * 0.52);
+            this._spawnPos.y += 0.10;
+            const backSpd = 6.5 + spd * 0.20 + Math.random() * 4.5;
+            this._spawnVel.copy(this._rvFwd).multiplyScalar(-backSpd);
+            this._spawnVel.addScaledVector(this._rvRight, (Math.random() - 0.5) * 2.2);
+            this._spawnVel.y = 1.2 + Math.random() * 2.4;
+            this._spawnSpark(
+              this._spawnPos,
+              this._spawnVel,
+              0.16 + Math.random() * 0.24,
+              groundY,
+              5.4, 3.5, 1.35,
+              3.0, 0.58, 0.06,
+            );
+          }
+          slot.sparkCd = 0.22 + Math.random() * 0.35;
+        } else {
+          slot.sparkCd = 0.14;
+        }
+      }
+
+      // 4) AI downshift / overrun exhaust backfire ember bursts
+      const gearVal = typeof r.gear === "number" ? r.gear : -1;
+      const downshiftPop = slot.prevGear > 0 && gearVal > 0 && gearVal < slot.prevGear && spd > 14.0;
+      const overrunPop = (Number(r.overrunPop) || 0) > 0.15;
+      if ((downshiftPop || overrunPop) && slot.popCd <= 0) {
+        const groundY = py + 0.02;
+        const count = 6;
+        for (let j = 0; j < count; j++) {
+          const pipeX = (j & 1) ? 0.085 : -0.085;
+          this._spawnPos.copy(this._rvPos)
+            .addScaledVector(this._rvFwd, -2.18)
+            .addScaledVector(this._rvRight, pipeX);
+          this._spawnPos.y += 0.52;
+          const backSpd = 8.5 + Math.random() * 8.5;
+          this._spawnVel.copy(this._rvFwd).multiplyScalar(-backSpd);
+          this._spawnVel.addScaledVector(this._rvRight, (Math.random() - 0.5) * 1.8);
+          this._spawnVel.y = (Math.random() - 0.3) * 1.4;
+          const blueCore = j < 2;
+          this._spawnSpark(
+            this._spawnPos,
+            this._spawnVel,
+            0.08 + Math.random() * 0.13,
+            groundY,
+            blueCore ? 3.2 : 5.6, blueCore ? 5.2 : 2.5, blueCore ? 9.8 : 0.42,
+            2.5, 0.50, 0.05,
+          );
+        }
+        slot.popCd = 0.20;
+      }
+      if (gearVal > 0) slot.prevGear = gearVal;
+    }
+  }
+
   /**
    * Per-frame VFX update: skidmarks, volumetric smoke/gravel/spray,
    * brake-disc thermal glow, kerb/bottoming titanium sparks, exhaust backfire pops,
@@ -2670,6 +3172,24 @@ export class RaceEffects {
     this._up.set(0, 1, 0).applyQuaternion(carGroup.quaternion).normalize();
     this._fwd.set(0, 0, 1).applyQuaternion(carGroup.quaternion).normalize();
     this._right.set(1, 0, 0).applyQuaternion(carGroup.quaternion).normalize();
+    this._lastCarPos.copy(carGroup.position);
+    if (camera) {
+      this._lastCamPos.copy(camera.position);
+      this._hasLastPose = true;
+    }
+
+    // Sync rear FIA crimson rain-light + brake scatter point (strong in wet/night spray; very subtle in bright dry daylight
+    // so dry white rubber lockup vapor stays authentic silvery-white instead of glowing neon orange!)
+    this._rainLightPos.set(0, 0.52, -2.14)
+      .applyQuaternion(carGroup.quaternion)
+      .add(carGroup.position);
+    this._puffMat.uniforms.uRainLightPos.value.copy(this._rainLightPos);
+    const wetStrobe = wetness > 0.12
+      ? Math.min(1, (wetness - 0.12) / 0.35) * (Math.sin(this._fxTime * 25.1327) > 0 ? 0.92 : 0.32)
+      : 0;
+    const darkFactor = 1.0 - Math.max(0, Math.min(1, WORLD_ATMO.uSunDisc.value));
+    const brakeGlowInt = Math.max(0, Math.min(1, brake)) * Math.max(0.06, wetness * 0.62, darkFactor * 0.65);
+    this._puffMat.uniforms.uRainLightInt.value = Math.max(wetStrobe, brakeGlowInt);
 
     const speed = state.speed;
     const liveGear = (typeof gear === "number" && gear >= 0) ? gear : (sim?.gear?.() ?? 1);
@@ -2700,16 +3220,16 @@ export class RaceEffects {
     this._prevGear = liveGear;
     this._prevThrottle = throttle;
 
-    // ---- Update HDR 3D exhaust backfire flame jet + rear flash PointLight
+    // ---- Update HDR 3D exhaust backfire flame jet + rear flash PointLight + heat-haze screen hint
+    this._exhaustPos.set(0, 0.22, -2.18)
+      .applyQuaternion(carGroup.quaternion)
+      .add(carGroup.position);
     this.backfireGlow *= Math.exp(-17.5 * dt);
     if (this.backfireGlow < 0.012) {
       this.backfireGlow = 0;
       this._flameGroup.visible = false;
       this._flameLight.intensity = 0;
     } else if (!frozen) {
-      this._exhaustPos.set(0, 0.22, -2.18)
-        .applyQuaternion(carGroup.quaternion)
-        .add(carGroup.position);
       this._flameGroup.visible = true;
       this._flameGroup.position.copy(this._exhaustPos);
       this._flameGroup.quaternion.copy(carGroup.quaternion);
@@ -2728,6 +3248,37 @@ export class RaceEffects {
 
       this._flameLight.position.copy(this._exhaustPos).addScaledVector(this._fwd, -0.45);
       this._flameLight.intensity = 4.2 * this.backfireGlow * flicker;
+    }
+    this.exhaustFlamePulse = Math.max(0, Math.min(1, this.backfireGlow));
+    {
+      const rpmNorm = Math.max(0, Math.min(1, (liveRpm - 1800) / 6800));
+      const maxBrakeH = Math.max(this._brakeHeat[0], this._brakeHeat[1], this._brakeHeat[2], this._brakeHeat[3]);
+      const rawHeat = Math.min(
+        1.0,
+        (0.16 + 0.40 * rpmNorm + 0.28 * Math.max(0, throttle) + 0.65 * this.backfireGlow + 0.24 * maxBrakeH)
+          * (1.0 - Math.min(0.65, wetness * 0.65)),
+      );
+      let exVis = false;
+      if (camera) {
+        this._exhaustProj.copy(this._exhaustPos).project(camera);
+        const exDist = this._exhaustPos.distanceTo(camera.position);
+        const exU = this._exhaustProj.x * 0.5 + 0.5;
+        const exV = this._exhaustProj.y * 0.5 + 0.5;
+        if (
+          Number.isFinite(exU) && Number.isFinite(exV) &&
+          this._exhaustProj.z >= -1 && this._exhaustProj.z <= 1 &&
+          exDist > 1.35 && exDist < 24.0 &&
+          exU > 0.04 && exU < 0.96 && exV > 0.04 && exV < 0.96
+        ) {
+          this._exhaustHint.u = exU;
+          this._exhaustHint.v = exV;
+          this._exhaustHint.heat = rawHeat * (1.0 - Math.max(0, (exDist - 12.0) / 12.0));
+          exVis = this._exhaustHint.heat > 0.04;
+        }
+      }
+      this._exhaustHint.visible = exVis;
+      if (!exVis) this._exhaustHint.heat = 0;
+      if (this.scene?.userData) this.scene.userData.apexExhaustHint = this._exhaustHint;
     }
 
     // ---- Update permanent crash-spark flash & flickering engine-bay fire PointLight
@@ -3534,8 +4085,14 @@ export class RaceEffects {
     this._smokeMesh.count = smokeCount;
     this._smokeMesh.visible = smokeCount > 0;
     if (smokeCount) {
+      this._smokeMesh.instanceMatrix.clearUpdateRanges();
+      this._smokeMesh.instanceMatrix.addUpdateRange(0, smokeCount * 16);
       this._smokeMesh.instanceMatrix.needsUpdate = true;
+      this._smokeColAttr.clearUpdateRanges();
+      this._smokeColAttr.addUpdateRange(0, smokeCount * 4);
       this._smokeColAttr.needsUpdate = true;
+      this._smokeMetaAttr.clearUpdateRanges();
+      this._smokeMetaAttr.addUpdateRange(0, smokeCount * 4);
       this._smokeMetaAttr.needsUpdate = true;
     }
 
@@ -3575,7 +4132,11 @@ export class RaceEffects {
     this._fireMesh.count = fireCount;
     this._fireMesh.visible = fireCount > 0;
     if (fireCount) {
+      this._fireMesh.instanceMatrix.clearUpdateRanges();
+      this._fireMesh.instanceMatrix.addUpdateRange(0, fireCount * 16);
       this._fireMesh.instanceMatrix.needsUpdate = true;
+      this._fireColAttr.clearUpdateRanges();
+      this._fireColAttr.addUpdateRange(0, fireCount * 4);
       this._fireColAttr.needsUpdate = true;
     }
 
@@ -3627,7 +4188,11 @@ export class RaceEffects {
     this._sparkMesh.count = sparkCount;
     this._sparkMesh.visible = sparkCount > 0;
     if (sparkCount) {
+      this._sparkMesh.instanceMatrix.clearUpdateRanges();
+      this._sparkMesh.instanceMatrix.addUpdateRange(0, sparkCount * 16);
       this._sparkMesh.instanceMatrix.needsUpdate = true;
+      this._sparkColAttr.clearUpdateRanges();
+      this._sparkColAttr.addUpdateRange(0, sparkCount * 4);
       this._sparkColAttr.needsUpdate = true;
     }
 
@@ -3666,8 +4231,14 @@ export class RaceEffects {
     this._pebbleMesh.count = pebbleCount;
     this._pebbleMesh.visible = pebbleCount > 0;
     if (pebbleCount) {
+      this._pebbleMesh.instanceMatrix.clearUpdateRanges();
+      this._pebbleMesh.instanceMatrix.addUpdateRange(0, pebbleCount * 16);
       this._pebbleMesh.instanceMatrix.needsUpdate = true;
-      if (this._pebbleMesh.instanceColor) this._pebbleMesh.instanceColor.needsUpdate = true;
+      if (this._pebbleMesh.instanceColor) {
+        this._pebbleMesh.instanceColor.clearUpdateRanges();
+        this._pebbleMesh.instanceColor.addUpdateRange(0, pebbleCount * 3);
+        this._pebbleMesh.instanceColor.needsUpdate = true;
+      }
     }
 
     // ---- Advance cockpit visor micro-shrapnel specks (camera-space whip across near-plane, zero GC)
@@ -3703,61 +4274,42 @@ export class RaceEffects {
     this._visorShrapnelMesh.count = visorCount;
     this._visorShrapnelMesh.visible = visorCount > 0;
     if (visorCount) {
+      this._visorShrapnelMesh.instanceMatrix.clearUpdateRanges();
+      this._visorShrapnelMesh.instanceMatrix.addUpdateRange(0, visorCount * 16);
       this._visorShrapnelMesh.instanceMatrix.needsUpdate = true;
-      if (this._visorShrapnelMesh.instanceColor) this._visorShrapnelMesh.instanceColor.needsUpdate = true;
+      if (this._visorShrapnelMesh.instanceColor) {
+        this._visorShrapnelMesh.instanceColor.clearUpdateRanges();
+        this._visorShrapnelMesh.instanceColor.addUpdateRange(0, visorCount * 3);
+        this._visorShrapnelMesh.instanceColor.needsUpdate = true;
+      }
     }
 
-    // ---- 3D Atmospheric Rain Streaks (wrapping seamlessly around camera when wet)
-    const rainActive = wetness > 0.45;
+    // ---- 3D Atmospheric Rain Streaks (GPU camera-relative wrap: zero CPU loop, zero 40 KB/frame upload!)
+    const rainActive = wetness > 0.45 && Boolean(camera);
     this._rainMesh.visible = rainActive;
     if (rainActive) {
       const rainVis = Math.min(1, Math.max(0, (wetness - 0.45) / 0.50));
-      this._rainMat.uniforms.uOpacity.value = rainVis * 0.44;
       this._rainTime += frozen && !state.tick && sim?.playing == null ? frame : dt;
 
       // Center rain box slightly ahead of camera so visible density is maximized
       camera.getWorldDirection(this._camFwd);
       this._rainBoxCenter.copy(camera.position).addScaledVector(this._camFwd, 5.2);
 
-      const halfX = RAIN_SPAN_X * 0.5;
-      const halfY = RAIN_SPAN_Y * 0.5;
-      const halfZ = RAIN_SPAN_Z * 0.5;
-      const cx = this._rainBoxCenter.x;
-      const cy = this._rainBoxCenter.y;
-      const cz = this._rainBoxCenter.z;
       const vx = state.linVel ? state.linVel[0] : this._fwd.x * speed;
       const vz = state.linVel ? state.linVel[2] : this._fwd.z * speed;
-      const rakeX = vx * 0.78;
-      const rakeZ = vz * 0.78;
       const rakeStretch = 1.0 + Math.min(2.1, speed * 0.036);
 
-      for (let i = 0; i < MAX_RAIN; i++) {
-        const d = this._rainDrops[i];
-        // Seamless world-space modular wrapping around moving camera volume
-        const wx = d.x + d.windX * this._rainTime;
-        const wy = d.y - d.speed * this._rainTime;
-        const wz = d.z + d.windZ * this._rainTime;
-
-        let rx = ((wx - (cx - halfX)) % RAIN_SPAN_X + RAIN_SPAN_X) % RAIN_SPAN_X + (cx - halfX);
-        let ry = ((wy - (cy - halfY)) % RAIN_SPAN_Y + RAIN_SPAN_Y) % RAIN_SPAN_Y + (cy - halfY);
-        let rz = ((wz - (cz - halfZ)) % RAIN_SPAN_Z + RAIN_SPAN_Z) % RAIN_SPAN_Z + (cz - halfZ);
-
-        // Streak direction vector (falling diagonally with wind shear + velocity rake)
-        this._rainDir.set(d.windX - rakeX, -d.speed, d.windZ - rakeZ).normalize();
-        // Cylindrical billboard: face camera horizontally while preserving exact streak tilt
-        this._rainLook.set(camera.position.x - rx, camera.position.y - ry, camera.position.z - rz);
-        this._rainSide.crossVectors(this._rainDir, this._rainLook);
-        if (this._rainSide.lengthSq() < 1e-6) this._rainSide.set(1, 0, 0);
-        else this._rainSide.normalize();
-        this._rainLook.crossVectors(this._rainSide, this._rainDir).normalize();
-
-        this._rainPos.set(rx, ry, rz);
-        this._m4.makeBasis(this._rainSide, this._rainDir, this._rainLook);
-        this._m4.scale(this._s.set(1, d.len * rakeStretch, 1));
-        this._m4.setPosition(this._rainPos);
-        this._rainMesh.setMatrixAt(i, this._m4);
-      }
-      this._rainMesh.instanceMatrix.needsUpdate = true;
+      const rU = this._rainMat.uniforms;
+      rU.uOpacity.value = rainVis * 0.44;
+      rU.uRainWrapMode.value = 1.0;
+      rU.uRainCenter.value.copy(this._rainBoxCenter);
+      rU.uRainTime.value = this._rainTime;
+      rU.uRainRake.value.set(vx * 0.78, 0, vz * 0.78);
+      rU.uRainStretch.value = rakeStretch;
+      this._rainMesh.count = MAX_RAIN;
+    } else {
+      this._rainMat.uniforms.uOpacity.value = 0;
+      this._rainMesh.count = 0;
     }
 
     // ---- GPU-Wrapped Sunbeam Atmospheric Dust Motes / Pollen (Golden / Hazy / Midday dry air)

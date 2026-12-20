@@ -32,7 +32,20 @@ export class GamepadHaptics {
     this.shiftEnv = 0;
     this.kerbEnv = 0;
     this.absPhase = 0;
+    this.wakePhase = 0;
+    this.redlinePhase = 0;
     this._pendingImpact = false;
+    // Zero-allocation 400 Hz peak-hold subtick accumulator (drained once per display frame in update())
+    this._subPeakBumpL = 0;
+    this._subPeakBumpR = 0;
+    this._subPeakSlip = 0;
+    this._subShiftPulse = 0;
+    // Reusable playEffect parameter bags (zero per-frame heap allocs)
+    this._dualOpts = { startDelay: 0, duration: PULSE_MS, strongMagnitude: 0, weakMagnitude: 0 };
+    this._trigOpts = {
+      startDelay: 0, duration: PULSE_MS, strongMagnitude: 0, weakMagnitude: 0,
+      leftTrigger: 0, rightTrigger: 0,
+    };
   }
 
   _supportsTriggerRumble(act) {
@@ -41,6 +54,22 @@ export class GamepadHaptics {
       act.effects.includes("trigger-rumble") &&
       !(this._noTriggerRumble?.has(act))
     );
+  }
+
+  /**
+   * 400 Hz zero-allocation peak-hold accumulator called per physics subtick so high-speed
+   * FIA sawtooth kerbs (> 30 Hz), transient slip spikes, and shift impulses never alias
+   * at 60 Hz display rates. Drained automatically once per frame inside update().
+   */
+  accumulateSubtick(dCompL, dCompR, slipMax = 0, shiftPulse = 0) {
+    const bL = Number.isFinite(dCompL) ? Math.abs(dCompL) : 0;
+    const bR = Number.isFinite(dCompR) ? Math.abs(dCompR) : 0;
+    const sl = Number.isFinite(slipMax) ? Math.max(0, slipMax) : 0;
+    const sh = Number.isFinite(shiftPulse) ? Math.max(0, shiftPulse) : 0;
+    if (bL > this._subPeakBumpL) this._subPeakBumpL = bL;
+    if (bR > this._subPeakBumpR) this._subPeakBumpR = bR;
+    if (sl > this._subPeakSlip) this._subPeakSlip = sl;
+    if (sh > this._subShiftPulse) this._subShiftPulse = sh;
   }
 
   /** Trigger a short low-frequency actuator pulse on chassis impact (0..1.5). */
@@ -58,7 +87,13 @@ export class GamepadHaptics {
     this.shiftEnv = 0;
     this.kerbEnv = 0;
     this.absPhase = 0;
+    this.wakePhase = 0;
+    this.redlinePhase = 0;
     this._pendingImpact = false;
+    this._subPeakBumpL = 0;
+    this._subPeakBumpR = 0;
+    this._subPeakSlip = 0;
+    this._subShiftPulse = 0;
     this.activeStrong = 0;
     this.activeWeak = 0;
     this.activeLeftTrigger = 0;
@@ -99,10 +134,22 @@ export class GamepadHaptics {
     brake = undefined,
     throttle = undefined,
     absActive = false,
+    rpm = 0,
+    draftLevel = 0,
+    frontUndersteer = 0,
     idle = false,
     disabled = false,
     nowMs = performance.now(),
   } = {}) {
+    // Drain 400 Hz peak-hold subtick accumulator once per display frame
+    const subBump = Math.max(this._subPeakBumpL, this._subPeakBumpR);
+    const subSlip = this._subPeakSlip;
+    const subShift = this._subShiftPulse;
+    this._subPeakBumpL = 0;
+    this._subPeakBumpR = 0;
+    this._subPeakSlip = 0;
+    this._subShiftPulse = 0;
+
     if (disabled || idle || !state?.wheels || state.wheels.length < 4) {
       if (this.activePad || this.activeStrong > 0 || this.activeWeak > 0 ||
           this.activeLeftTrigger > 0 || this.activeRightTrigger > 0) this.stop();
@@ -151,10 +198,12 @@ export class GamepadHaptics {
     const lockKnee = wet ? 0.16 : 0.22;
     const spinOnset = wet ? 0.065 : 0.095;
     const spinFull = wet ? 0.24 : 0.35;
-    let peakBump = 0;
-    let peakSlip = 0;
+    let peakBump = subBump;
+    let peakSlip = subSlip;
     let peakLock = 0;
     let peakRearTraction = 0;
+    let frontLatPeak = 0;
+    let rearLatPeak = 0;
     for (let i = 0; i < 4; i++) {
       const w = wheels[i];
       const comp = finite(w.compression);
@@ -168,6 +217,11 @@ export class GamepadHaptics {
         const sr = finite(w.slipRatio);
         const slip = Math.hypot(lat, sr / PEAK_RATIO) * Math.min(1, load);
         if (slip > peakSlip) peakSlip = slip;
+        if (i < 2) {
+          if (lat > frontLatPeak) frontLatPeak = lat;
+        } else {
+          if (lat > rearLatPeak) rearLatPeak = lat;
+        }
         // Front brake threshold-bite & lockup shudder (wet-aware):
         // gentle pulse from threshold bite (-0.085 dry / -0.060 wet),
         // escalating sharply past incipient lock (-0.22 dry / -0.16 wet).
@@ -189,6 +243,10 @@ export class GamepadHaptics {
     }
 
     let shifted = false;
+    if (subShift > 0.01 && moving > 0.2) {
+      this.shiftEnv = Math.max(this.shiftEnv, clamp(subShift * 0.34, 0, 0.45));
+      shifted = true;
+    }
     if (gear != null && this.prevGear != null && gear !== this.prevGear && moving > 0.2) {
       this.shiftEnv = Math.max(this.shiftEnv, 0.34);
       shifted = true;
@@ -203,21 +261,40 @@ export class GamepadHaptics {
     const brakeActive = brake === undefined ? true : clamp(finite(brake)) > 0.05;
     const throttleEmphasis = throttle === undefined ? 1 : (clamp(finite(throttle)) > 0.15 ? 1 : 0.35);
 
+    // Slipstream dirty-air turbulent wake buffet on strong motor when tucked behind a rival at speed
+    const draft = clamp(finite(draftLevel));
+    let draftStrong = 0;
+    if (draft > 0.04 && speed > 24) {
+      this.wakePhase = (this.wakePhase + dt * (8.5 + 3.5 * draft) * Math.PI * 2) % (Math.PI * 2);
+      draftStrong = draft * fade(speed, 24, 62) * 0.11 * (0.68 + 0.32 * Math.sin(this.wakePhase));
+    }
+
     const kerbStrong = moving * fade(peakBump, 0.28, 1.55) * 0.56;
     this.kerbEnv = Math.max(this.kerbEnv * Math.exp(-dt / 0.040), kerbStrong);
     const gravelStrong = offTrack ? moving * clamp(speed / 30) * 0.24 : 0;
     const rearStrong = !useTriggers ? moving * peakRearTraction * 0.18 * throttleEmphasis : 0;
-    const strong = clamp(Math.max(this.impactEnv, this.shiftEnv, this.kerbEnv + gravelStrong + rearStrong), 0, 0.92);
+    const strong = clamp(Math.max(this.impactEnv, this.shiftEnv, this.kerbEnv + gravelStrong + rearStrong + draftStrong), 0, 0.92);
 
-    // 2. Pre-limit tire scrub + front brake threshold/lockup + gravel + dual-rumble rear wheelspin -> weak motor (high-freq)
+    // 2. Pre-limit tire scrub (with front-understeer washout dropoff) + front brake threshold/lockup
+    //    + gravel + dual-rumble rear wheelspin + subtle redline shift-point micro-buzz -> weak motor (high-freq)
     this.absPhase = (this.absPhase + dt * 18 * Math.PI * 2) % (Math.PI * 2);
     const absPulse = absActive ? (0.45 + 0.55 * Math.max(0, Math.sin(this.absPhase))) : 1;
     const effLock = brakeActive ? peakLock : 0;
-    const scrubWeak = moving * fade(peakSlip, 0.58, 1.25) * 0.38;
+    const derivedWashout = frontLatPeak > 1.25 && frontLatPeak > rearLatPeak + 0.25
+      ? fade(frontLatPeak, 1.25, 2.05)
+      : 0;
+    const understeerWashout = Math.max(clamp(finite(frontUndersteer)), derivedWashout);
+    const scrubWeak = moving * fade(peakSlip, 0.58, 1.25) * 0.38 * (1 - 0.42 * understeerWashout);
     const lockWeak = moving * effLock * 0.62 * (!useTriggers ? absPulse : 1);
     const gravelWeak = offTrack ? moving * clamp(speed / 28) * 0.30 : 0;
     const rearWeak = !useTriggers ? moving * peakRearTraction * 0.38 * throttleEmphasis : 0;
-    const weak = clamp(Math.max(lockWeak, scrubWeak + gravelWeak + rearWeak), 0, 0.88);
+    const rpmVal = finite(rpm, 0);
+    let redlineWeak = 0;
+    if (rpmVal > 6650 && moving > 0.2) {
+      this.redlinePhase = (this.redlinePhase + dt * 26 * Math.PI * 2) % (Math.PI * 2);
+      redlineWeak = moving * fade(rpmVal, 6650, 7450) * 0.13 * (0.72 + 0.28 * Math.sin(this.redlinePhase));
+    }
+    const weak = clamp(Math.max(lockWeak, scrubWeak + gravelWeak + rearWeak, redlineWeak), 0, 0.88);
 
     // 3. Impulse triggers (leftTrigger = front brake threshold/lockup with 18 Hz ABS pulse,
     //    rightTrigger = rear traction slip emphasized under throttle)
@@ -240,24 +317,20 @@ export class GamepadHaptics {
     this.activeRightTrigger = rightTrigger;
     this.lastSent = nowMs;
     if (useTriggers) {
+      const trigOpts = this._trigOpts;
+      trigOpts.strongMagnitude = strong;
+      trigOpts.weakMagnitude = weak;
+      trigOpts.leftTrigger = leftTrigger;
+      trigOpts.rightTrigger = rightTrigger;
       try {
-        Promise.resolve(act.playEffect("trigger-rumble", {
-          startDelay: 0,
-          duration: PULSE_MS,
-          strongMagnitude: strong,
-          weakMagnitude: weak,
-          leftTrigger,
-          rightTrigger,
-        })).catch(() => {
+        Promise.resolve(act.playEffect("trigger-rumble", trigOpts)).catch(() => {
           this._noTriggerRumble?.add(act);
           if (strong >= 0.015 || weak >= 0.015) {
             try {
-              Promise.resolve(act.playEffect("dual-rumble", {
-                startDelay: 0,
-                duration: PULSE_MS,
-                strongMagnitude: strong,
-                weakMagnitude: weak,
-              })).catch(() => {});
+              const fbOpts = this._dualOpts;
+              fbOpts.strongMagnitude = strong;
+              fbOpts.weakMagnitude = weak;
+              Promise.resolve(act.playEffect("dual-rumble", fbOpts)).catch(() => {});
             } catch {}
           }
         });
@@ -265,12 +338,10 @@ export class GamepadHaptics {
         this._noTriggerRumble?.add(act);
         if (strong >= 0.015 || weak >= 0.015) {
           try {
-            Promise.resolve(act.playEffect("dual-rumble", {
-              startDelay: 0,
-              duration: PULSE_MS,
-              strongMagnitude: strong,
-              weakMagnitude: weak,
-            })).catch(() => {});
+            const fbOpts = this._dualOpts;
+            fbOpts.strongMagnitude = strong;
+            fbOpts.weakMagnitude = weak;
+            Promise.resolve(act.playEffect("dual-rumble", fbOpts)).catch(() => {});
           } catch {}
         }
       }
@@ -284,13 +355,11 @@ export class GamepadHaptics {
       }
       return;
     }
+    const dualOpts = this._dualOpts;
+    dualOpts.strongMagnitude = strong;
+    dualOpts.weakMagnitude = weak;
     try {
-      Promise.resolve(act.playEffect("dual-rumble", {
-        startDelay: 0,
-        duration: PULSE_MS,
-        strongMagnitude: strong,
-        weakMagnitude: weak,
-      })).catch(() => {});
+      Promise.resolve(act.playEffect("dual-rumble", dualOpts)).catch(() => {});
     } catch {}
   }
 }

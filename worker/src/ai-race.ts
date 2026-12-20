@@ -34,7 +34,9 @@ export interface AIDriverProfile {
   accentHex: number;
   helmetHex: number;
   skill: number;            // 0.58..1.08 relative pace multiplier
-  aggression: number;       // 0.12..0.96 wheel-to-wheel spacing & lunge appetite
+  aggression: number;       // 0.14..0.82 wheel-to-wheel lunge appetite (calibrated for open-wheel realism)
+  caution: number;          // 0.55..0.96 iRacing Safety Rating / real-world self-preservation
+  awareness: number;        // 0.72..0.98 spatial & lead-car braking anticipation
   optimism: number;         // 0.20..0.96 braking marker & apex grip confidence (iRacing-style)
   smoothness: number;       // 0.25..0.96 steering precision vs snappy corrections
   consistency: number;      // 0.45..0.98 lap-to-lap pace variance floor
@@ -146,6 +148,8 @@ const LIVERY_PALETTE: ReadonlyArray<{
   number: number;
   style: RacecraftStyle;
   agg: number;
+  caution: number;
+  awareness: number;
   opt: number;
   sm: number;
   def: number;
@@ -161,12 +165,14 @@ const LIVERY_PALETTE: ReadonlyArray<{
     code: "BRE",
     number: 11,
     style: "clean",
-    agg: 0.42,
-    opt: 0.78,
-    sm: 0.90,
-    def: 0.48,
+    agg: 0.28,
+    caution: 0.94,
+    awareness: 0.96,
+    opt: 0.76,
+    sm: 0.91,
+    def: 0.42,
     draft: 0.74,
-    bio: "Clinical apex precision; leaves clean room side-by-side and maximizes exit traction.",
+    bio: "Clinical apex precision; leaves generous open-wheel room and protects equipment.",
   },
   {
     team: "Solara Papaya GP",
@@ -177,12 +183,14 @@ const LIVERY_PALETTE: ReadonlyArray<{
     code: "ALV",
     number: 4,
     style: "late_braker",
-    agg: 0.78,
-    opt: 0.88,
-    sm: 0.68,
-    def: 0.62,
+    agg: 0.56,
+    caution: 0.78,
+    awareness: 0.90,
+    opt: 0.85,
+    sm: 0.72,
+    def: 0.54,
     draft: 0.86,
-    bio: "Deep threshold braker who hunts inside gaps into heavy braking hairpins.",
+    bio: "Calculated threshold braker who sets up clean passes before turn-in.",
   },
   {
     team: "Thornhill British Works",
@@ -193,12 +201,14 @@ const LIVERY_PALETTE: ReadonlyArray<{
     code: "FRA",
     number: 18,
     style: "defensive",
-    agg: 0.64,
-    opt: 0.70,
-    sm: 0.82,
-    def: 0.90,
+    agg: 0.46,
+    caution: 0.86,
+    awareness: 0.93,
+    opt: 0.72,
+    sm: 0.84,
+    def: 0.82,
     draft: 0.68,
-    bio: "Master of single-move inside defense; hard to pass without setting up the switchback.",
+    bio: "Disciplined single-move inside defender; leaves a full car's width at apex.",
   },
   {
     team: "Kurokawa Racing",
@@ -209,12 +219,14 @@ const LIVERY_PALETTE: ReadonlyArray<{
     code: "SAT",
     number: 63,
     style: "opportunistic",
-    agg: 0.58,
-    opt: 0.80,
-    sm: 0.84,
-    def: 0.55,
+    agg: 0.42,
+    caution: 0.88,
+    awareness: 0.94,
+    opt: 0.78,
+    sm: 0.86,
+    def: 0.50,
     draft: 0.92,
-    bio: "Patient slipstream predator; sits in your tow and strikes cleanly down long straights.",
+    bio: "Patient slipstream tactician; builds tow and passes cleanly down long straights.",
   },
   {
     team: "Nocturne Gold Special",
@@ -225,12 +237,14 @@ const LIVERY_PALETTE: ReadonlyArray<{
     code: "LIN",
     number: 77,
     style: "charger",
-    agg: 0.88,
-    opt: 0.91,
-    sm: 0.56,
-    def: 0.76,
+    agg: 0.65,
+    caution: 0.72,
+    awareness: 0.86,
+    opt: 0.88,
+    sm: 0.64,
+    def: 0.64,
     draft: 0.82,
-    bio: "Relentless elbows-out charger; loves close wheel-to-wheel battles and aggressive curb use.",
+    bio: "Firm, committed racer who hunts exit switchbacks while respecting braking zones.",
   },
   {
     team: "Marlin Heritage",
@@ -241,12 +255,14 @@ const LIVERY_PALETTE: ReadonlyArray<{
     code: "MOR",
     number: 14,
     style: "clean",
-    agg: 0.34,
+    agg: 0.25,
+    caution: 0.95,
+    awareness: 0.97,
     opt: 0.72,
-    sm: 0.92,
-    def: 0.42,
+    sm: 0.93,
+    def: 0.38,
     draft: 0.78,
-    bio: "Silky-smooth trail braker with elite wet-weather consistency and low tire wear.",
+    bio: "Silky-smooth trail braker with A-license safety rating and elite wet control.",
   },
   {
     team: "Hyperion Brawnworks",
@@ -257,12 +273,14 @@ const LIVERY_PALETTE: ReadonlyArray<{
     code: "BEL",
     number: 31,
     style: "opportunistic",
-    agg: 0.70,
-    opt: 0.84,
-    sm: 0.74,
-    def: 0.68,
+    agg: 0.52,
+    caution: 0.82,
+    awareness: 0.91,
+    opt: 0.82,
+    sm: 0.78,
+    def: 0.58,
     draft: 0.88,
-    bio: "Capitalizes instantly on any missed apex or lockup ahead.",
+    bio: "Reads ahead cleanly and executes decisive over-under passes on missed apexes.",
   },
 ];
 
@@ -300,10 +318,22 @@ export function baseSkillForMode(req: AIGridRequest): number {
 }
 
 function aggressionScale(preset: AggressionPreset | undefined, raw: number): number {
-  if (preset === "clean") return clamp(raw * 0.58, 0.14, 0.50);
-  if (preset === "balanced") return clamp(0.28 + raw * 0.45, 0.28, 0.72);
-  if (preset === "aggressive") return clamp(0.55 + raw * 0.42, 0.55, 0.96);
-  return clamp(raw, 0.15, 0.95); // "realistic" mix keeps full authentic grid spread!
+  if (preset === "clean") return clamp(raw * 0.62, 0.14, 0.42);
+  if (preset === "balanced") return clamp(0.24 + raw * 0.48, 0.25, 0.65);
+  if (preset === "aggressive") return clamp(0.55 + raw * 0.36, 0.55, 0.82);
+  return clamp(raw, 0.18, 0.68); // "realistic" open-wheel spread (0.25..0.65 default!)
+}
+
+function cautionScale(
+  preset: AggressionPreset | undefined,
+  skillMode: SkillTier | undefined,
+  raw: number,
+): number {
+  const adaptiveBoost = (skillMode ?? "adaptive") === "adaptive" ? 0.04 : 0.0;
+  if (preset === "clean") return clamp(raw + 0.08, 0.82, 0.96);
+  if (preset === "aggressive") return clamp(raw - 0.14, 0.55, 0.84);
+  if (preset === "balanced") return clamp(raw + adaptiveBoost + 0.01, 0.74, 0.95);
+  return clamp(raw + adaptiveBoost, 0.76, 0.96); // "realistic" emphasizes clean self-preservation
 }
 
 function sanitizeCode(raw: unknown, fallbackName: string, used: Set<string>): string {
@@ -351,6 +381,8 @@ export function buildDeterministicGrid(
     const spread = (0.5 - rankFrac) * 0.085; // ±4.25% spread around baseSkill
     const skill = clamp(baseSkill + spread, 0.62, 1.08);
     const agg = aggressionScale(aggPreset, p.agg);
+    const caution = cautionScale(aggPreset, req.skillMode, p.caution);
+    const awareness = clamp(p.awareness + (skill - 0.85) * 0.18, 0.72, 0.98);
     const opt = clamp(p.opt * (0.88 + 0.14 * (skill - 0.7)), 0.25, 0.96);
     const wetSkill = clamp(skill + (p.sm - 0.72) * 0.14, 0.64, 1.06);
 
@@ -365,6 +397,8 @@ export function buildDeterministicGrid(
       helmetHex: p.helmetHex,
       skill: +skill.toFixed(3),
       aggression: +agg.toFixed(3),
+      caution: +caution.toFixed(3),
+      awareness: +awareness.toFixed(3),
       optimism: +opt.toFixed(3),
       smoothness: +p.sm.toFixed(3),
       consistency: +clamp(0.70 + p.sm * 0.24, 0.55, 0.97).toFixed(3),
@@ -412,7 +446,9 @@ export function buildDeterministicAdapt(
     }
   }
   const lateRace = req.totalLaps > 1 && req.lap >= req.totalLaps - 1;
-  const aggressionShift = req.contactCount >= 2 ? -0.04 : (lateRace ? 0.045 : 0.0);
+  const aggressionShift = req.contactCount >= 1
+    ? -clamp(req.contactCount * 0.035, 0.035, 0.08)
+    : (lateRace ? 0.025 : 0.0);
 
   const rivalAdjustments = (req.rivals ?? []).slice(0, 7).map((r) => {
     const closeAhead = r.gapToPlayerSec > 0 && r.gapToPlayerSec < 1.3;
@@ -426,18 +462,18 @@ export function buildDeterministicAdapt(
       aggressionDelta -= 0.08;
     } else if (closeAhead) {
       tactic = r.style === "defensive" || lateRace ? "defend" : "push";
-      defensiveDelta = 0.08;
+      defensiveDelta = 0.06;
     } else if (closeBehind) {
       tactic = r.style === "late_braker" || r.style === "charger" ? "push" : "draft";
-      aggressionDelta += 0.04;
+      aggressionDelta += req.contactCount >= 1 ? 0.0 : 0.02;
     } else if (lateRace) {
       tactic = "push";
-      skillDelta += 0.006;
+      skillDelta += 0.005;
     }
     return {
       id: String(r.id),
       skillDelta: +clamp(skillDelta, -0.04, 0.04).toFixed(4),
-      aggressionDelta: +clamp(aggressionDelta, -0.10, 0.10).toFixed(3),
+      aggressionDelta: +clamp(aggressionDelta, -0.10, 0.08).toFixed(3),
       defensiveDelta: +clamp(defensiveDelta, -0.10, 0.12).toFixed(3),
       tactic,
     };
@@ -445,17 +481,17 @@ export function buildDeterministicAdapt(
 
   let radioMessage: string;
   if (lateRace && req.playerPos === 1) {
-    radioMessage = "Final lap push — cover the inside into heavy braking, rivals are hunting your tow.";
+    radioMessage = "Final lap push — place the car cleanly on entry, rivals are building a tow.";
   } else if (lateRace && req.playerPos <= 3) {
     radioMessage = `P${req.playerPos} with ${Math.max(1, req.totalLaps - req.lap)} lap to go — tuck into the slipstream on the main straight!`;
   } else if (targetSkillDelta > 0.01) {
-    radioMessage = "Mega pace last lap — rivals are upping their braking commitment to match your rhythm.";
+    radioMessage = "Mega pace last lap — rivals are raising their corner speed to match your rhythm.";
   } else if (targetSkillDelta < -0.01) {
     radioMessage = "Stay smooth on corner exits — pack is stabilizing so you can hunt down the midfield.";
   } else if (req.contactCount > 0) {
-    radioMessage = "Keep it clean wheel-to-wheel; watch late-brakers diving inside at the hairpin.";
+    radioMessage = "Keep it clean wheel-to-wheel; the pack is backing off slightly to preserve cars.";
   } else {
-    radioMessage = `Lap ${req.lap}/${req.totalLaps} solid — brake late and clean on the apex to open a passing window.`;
+    radioMessage = `Lap ${req.lap}/${req.totalLaps} solid — hit clean apexes and set up an exit switchback.`;
   }
 
   return {
@@ -512,6 +548,8 @@ const GRID_JSON_SCHEMA = {
           team: { type: "string" },
           skillOffset: { type: "number" },
           aggression: { type: "number" },
+          caution: { type: "number" },
+          awareness: { type: "number" },
           optimism: { type: "number" },
           smoothness: { type: "number" },
           defensiveBias: { type: "number" },
@@ -625,9 +663,9 @@ export async function generateAIGrid(
   // Quantized KV cache key so standard presets reuse Workers AI rosters at 0 Neurons!
   const skillBand = Math.round(baseSkill * 25); // 4% buckets
   const cacheSig = await sha256Hex(
-    `grid-v1|${req.trackHash ?? "default"}|${rivalCount}|${req.skillMode ?? "adaptive"}|${skillBand}|${aggPreset}|${req.wet ? 1 : 0}`,
+    `grid-v2|${req.trackHash ?? "default"}|${rivalCount}|${req.skillMode ?? "adaptive"}|${skillBand}|${aggPreset}|${req.wet ? 1 : 0}`,
   );
-  const cacheKey = `ai_grid_v1:${cacheSig.slice(0, 24)}`;
+  const cacheKey = `ai_grid_v2:${cacheSig.slice(0, 24)}`;
 
   if (deps.kv) {
     try {
@@ -657,12 +695,12 @@ export async function generateAIGrid(
 
   const baseline = buildDeterministicGrid(req, reservation.budget);
   const prompt = [
-    `Create ${rivalCount} realistic open-wheel Formula AI rival drivers for a motorsport race on "${req.trackName ?? "Apex Circuit"}" (${Math.round(req.circuitLengthM ?? 3000)}m, ${req.circuitTurns ?? 12} turns, ${req.wet ? "WET" : "DRY"}).`,
+    `Create ${rivalCount} realistic, self-preserving open-wheel Formula AI rival drivers for a motorsport race on "${req.trackName ?? "Apex Circuit"}" (${Math.round(req.circuitLengthM ?? 3000)}m, ${req.circuitTurns ?? 12} turns, ${req.wet ? "WET" : "DRY"}).`,
     `Mode: ${req.skillMode ?? "adaptive"} (base pace ${baseSkill.toFixed(2)}), aggression setting: ${aggPreset}.`,
     req.playerProfile?.bestLapMs
       ? `Human best lap: ${(req.playerProfile.bestLapMs / 1000).toFixed(2)}s, gearbox: ${req.playerProfile.preferredTransmission ?? "auto"}.`
       : `Human telemetry: first session on this grid.`,
-    `Give each driver a realistic international name (no copyrighted F1 names), 3-letter code, motorsport team, skillOffset in [-0.045,0.045], aggression/optimism/smoothness/defensiveBias/draftingAffinity in [0.15,0.95], style, and a short 6-word bio. Keep trackBrief and raceEngineerIntro under 14 words each.`,
+    `Give each driver a realistic international name (no copyrighted F1 names), 3-letter code, motorsport team, skillOffset in [-0.045,0.045], realistic open-wheel aggression in [0.22,0.65], high self-preservation caution in [0.72,0.96], awareness in [0.78,0.98], optimism/smoothness/defensiveBias/draftingAffinity in [0.25,0.94], style, and a short 6-word bio emphasizing clean racecraft. Keep trackBrief and raceEngineerIntro under 14 words each.`,
   ].join(" ");
 
   try {
@@ -671,7 +709,7 @@ export async function generateAIGrid(
         {
           role: "system",
           content:
-            "You are an FIA motorsport race director designing realistic, varied AI racing rivals inspired by iRacing Adaptive AI. Output valid JSON strictly matching the schema.",
+            "You are an FIA motorsport race director designing realistic, self-preserving open-wheel AI drivers inspired by iRacing A-license Safety Rating and GT Sophy. Real open-wheel drivers prioritize survival, avoiding rear-end contact, never divebombing the vortex of danger, and leaving clean side-by-side daylight. Output valid JSON strictly matching the schema.",
         },
         { role: "user", content: prompt },
       ],
@@ -702,23 +740,28 @@ export async function generateAIGrid(
       const skillOffset = clamp(Number(cand.skillOffset), -0.048, 0.048);
       const skill = clamp(baseSkill + (Number.isFinite(Number(cand.skillOffset)) ? skillOffset : (base.skill - baseSkill)), 0.62, 1.08);
       const rawAgg = Number.isFinite(Number(cand.aggression)) ? Number(cand.aggression) : base.aggression;
+      const rawCaution = Number.isFinite(Number(cand.caution)) ? Number(cand.caution) : base.caution;
+      const rawAwareness = Number.isFinite(Number(cand.awareness)) ? Number(cand.awareness) : base.awareness;
       const rawOpt = Number.isFinite(Number(cand.optimism)) ? Number(cand.optimism) : base.optimism;
       const rawSm = Number.isFinite(Number(cand.smoothness)) ? Number(cand.smoothness) : base.smoothness;
       const rawDef = Number.isFinite(Number(cand.defensiveBias)) ? Number(cand.defensiveBias) : base.defensiveBias;
       const rawDraft = Number.isFinite(Number(cand.draftingAffinity)) ? Number(cand.draftingAffinity) : base.draftingAffinity;
 
       const sm = clamp(rawSm, 0.25, 0.96);
+      const boundedAgg = clamp(rawAgg, 0.16, 0.72);
       return {
         ...base,
         name: cleanName,
         code: sanitizeCode(cand.code, cleanName, usedCodes),
         team: cleanTeam,
         skill: +skill.toFixed(3),
-        aggression: +aggressionScale(aggPreset, clamp(rawAgg, 0.14, 0.96)).toFixed(3),
+        aggression: +aggressionScale(aggPreset, boundedAgg).toFixed(3),
+        caution: +cautionScale(aggPreset, req.skillMode, clamp(rawCaution, 0.55, 0.96)).toFixed(3),
+        awareness: +clamp(rawAwareness, 0.72, 0.98).toFixed(3),
         optimism: +clamp(rawOpt, 0.22, 0.96).toFixed(3),
         smoothness: +sm.toFixed(3),
         consistency: +clamp(0.68 + sm * 0.26, 0.52, 0.97).toFixed(3),
-        defensiveBias: +aggressionScale(aggPreset, clamp(rawDef, 0.12, 0.95)).toFixed(3),
+        defensiveBias: +aggressionScale(aggPreset, clamp(rawDef, 0.12, 0.88)).toFixed(3),
         draftingAffinity: +clamp(rawDraft, 0.25, 0.96).toFixed(3),
         wetSkill: +clamp(skill + (sm - 0.72) * 0.14, 0.64, 1.06).toFixed(3),
         style,
@@ -783,7 +826,7 @@ export async function adaptAIRace(
         {
           role: "system",
           content:
-            "You are an expert motorsport race engineer and adaptive AI strategist. Adjust rival tactics realistically without fake rubber-banding. Output strict JSON matching the schema.",
+            "You are an expert FIA motorsport race engineer and iRacing/GT-Sophy adaptive AI strategist. Prioritize clean wheel-to-wheel self-preservation, avoiding contact when contacts > 0, and adjusting rival pace realistically without fake rubber-banding. Output strict JSON matching the schema.",
         },
         { role: "user", content: prompt },
       ],
