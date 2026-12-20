@@ -2224,5 +2224,34 @@ describe("Full-world trackside colliders, destructible world, 6-DOF debris & dam
     expect(plank.sleeping).toBe(true);
     const plankNormal = new THREE.Vector3(0, 0, 1).applyQuaternion(plank.quat);
     expect(Math.abs(plankNormal.y)).toBeGreaterThan(0.95);
+
+    // 5. Upgraded F1 crash VFX pools: multi-scale carbon plates + splinters, shockwave dust ring, & part/wheel detach bursts
+    expect(fx._smokePool.length).toBeGreaterThanOrEqual(900);
+    expect(fx._sparkPool.length).toBeGreaterThanOrEqual(480);
+    expect(dm._shardPool.items.length).toBeGreaterThanOrEqual(400);
+
+    fx.reset();
+    dm.reset();
+    const hitPos = new THREE.Vector3(c0[0] + 2, groundY + 0.35, c0[2] + 3);
+    dm.handleImpact({
+      colliderId: 0,
+      kind: COLLIDER_KIND.ARMCO_RAIL,
+      material: COLLIDER_MATERIAL.STEEL,
+      pos: [hitPos.x, hitPos.y, hitPos.z],
+      normal: [0, 0.1, -1],
+      speed: 44,
+      severity: 1.6,
+    }, car.position, car.quaternion, [0, 0, 44], [0, 1.2, 0]);
+    const steelShards = dm._shardPool.items.filter((it) => it.active);
+    expect(steelShards.length).toBeGreaterThanOrEqual(50);
+    expect(steelShards.some((sh) => sh.scale.x > 0.55)).toBe(true);
+    expect(fx._sparkPool.filter((p) => p.alive).length).toBeGreaterThanOrEqual(60);
+    expect(fx._smokePool.filter((p) => p.alive).length).toBeGreaterThanOrEqual(24);
+
+    // Structural part & wheel shear detach burst emits glowing rotor sparks + carbon/rubber smoke with zero light add/remove
+    fx.reset();
+    fx.emitPartDetachBurst(hitPos, new THREE.Vector3(1, 0.4, 0), 1.3, true, groundY);
+    expect(fx._sparkPool.filter((p) => p.alive).length).toBeGreaterThanOrEqual(30);
+    expect(fx._smokePool.filter((p) => p.alive).length).toBeGreaterThanOrEqual(14);
   }, HEAVY_TEST_TIMEOUT_MS);
 });

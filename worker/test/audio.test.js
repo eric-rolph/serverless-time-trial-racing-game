@@ -2284,4 +2284,52 @@ describe("BeamNG material-aware crash, part-detach, debris & continuous damage a
     expect(live.brakeWorklet.parameters.get("decel").value).toBeGreaterThan(2.0);
     expect(Math.abs(live.brakeWorklet.parameters.get("steer").value)).toBeGreaterThan(0.2);
   }, 30_000);
+
+  it("synthesizes full-spectrum Formula 1 V10 acoustics, MGU-K brake harvest, shock impact ducking, and F1 V10 rival voicing", () => {
+    const SR = 48000;
+    // 1. F1 V10 Combustion delivers full chesty low-end + baritone mid + screaming core & wide WOT/coast dynamics
+    const v10Wot = new Combustion(SR);
+    const pWot = new Float32Array(SR), iWot = new Float32Array(SR);
+    v10Wot.render(pWot, iWot, [7350], [1.0]);
+    const v10Coast = new Combustion(SR);
+    const pCoast = new Float32Array(SR), iCoast = new Float32Array(SR);
+    v10Coast.render(pCoast, iCoast, [5400], [0.02], { engineBrake: [0.8] });
+
+    const steady = pWot.subarray(SR >> 1);
+    const subRatio = 1 - hfRatio(steady, SR, 220);
+    const midCoreRatio = hfRatio(steady, SR, 220) - hfRatio(steady, SR, 3500);
+    expect(subRatio).toBeGreaterThan(0.03);
+    expect(midCoreRatio).toBeGreaterThan(0.45);
+    const dynDb = 20 * Math.log10(stats(steady, steady).rms / Math.max(1e-6, stats(pCoast.subarray(SR >> 1), pCoast.subarray(SR >> 1)).rms));
+    expect(dynDb).toBeGreaterThan(14);
+
+    // 2. BrakeSynth heavy 260 km/h braking drives rich 5G load & MGU-K harvest energy and decays cleanly to zero on release
+    const brk = new BrakeSynth(SR);
+    const stL = new Float32Array(SR), stR = new Float32Array(SR);
+    brk.render(stL, stR, brakeParams({ brake: [0.96], speed: [72], decel: [3.2], heatL: [0.68], heatR: [0.68] }));
+    expect(brk.left.mgukEnv).toBeGreaterThan(0.5);
+    expect(stats(stL.subarray(SR >> 1), stR.subarray(SR >> 1)).rms).toBeGreaterThan(0.14);
+    const relL = new Float32Array(SR >> 1), relR = new Float32Array(SR >> 1);
+    brk.render(relL, relR, brakeParams({ brake: [0], speed: [72], decel: [0] }));
+    expect(brk.left.mgukEnv).toBeLessThan(1e-5);
+
+    // 3. Severe solid impacts duck engineDuck momentarily for crash authority; soft foam impacts leave engine untouched
+    const { StrictContext } = makeStrictContext(48000, true);
+    vi.stubGlobal("AudioContext", StrictContext);
+    const sound = new EngineAudio();
+    sound.start();
+    sound.engineDuck.gain.events.length = 0;
+    sound.impact(0.85, CRASH_MATERIAL.FOAM, 30, 0);
+    expect(sound.engineDuck.gain.events.length).toBe(0);
+    sound.impact(0.95, CRASH_MATERIAL.STEEL, 42, -0.3);
+    expect(sound.engineDuck.gain.events.some(e => e.v < 0.75)).toBe(true);
+    expect(sound.engineDuck.gain.events.at(-1).v).toBe(1);
+
+    // 4. AI Rival voices pitch into Formula 1 V10 multi-order harmonics (5x bank, 10x merge, 6.25x major-third)
+    sound.updateRivals([{ id: 1, dist: 12, rpm: 6000, throttle: 0.95, speed: 58, doppler: 1.0, pan: -0.2 }], 0);
+    const rv = sound.rivalVoices[0];
+    expect(rv.oscA.frequency.events.at(-1).v).toBeGreaterThan(450);
+    expect(rv.oscB.frequency.events.at(-1).v).toBeGreaterThan(900);
+    expect(rv.oscC.frequency.events.at(-1).v).toBeGreaterThan(580);
+  });
 });

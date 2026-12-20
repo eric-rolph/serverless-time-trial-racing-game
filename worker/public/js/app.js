@@ -787,6 +787,24 @@ const CAMERA_SEATS = ["chase", "cockpit", "tcam", "bumper", "tv"];
 const CAMERA_LABELS = { chase: "Chase", cockpit: "Cockpit", tcam: "T-Cam", bumper: "Bumper", tv: "Trackside" };
 let cameraMode = "chase";
 let snapCamera = true;
+// Zero-alloc damped 2nd-order chase-camera impact shake (strictly 0 when pristine/idle/reset)
+let chaseShakeX = 0, chaseShakeVx = 0;
+let chaseShakeY = 0, chaseShakeVy = 0;
+let chaseShakeRoll = 0, chaseShakeVr = 0;
+function triggerChaseShake(localX, localY, localZ, sev) {
+  const s = Math.max(0, Math.min(1.5, Number(sev) || 0));
+  if (s <= 0.08) return;
+  const amp = Math.pow(s, 0.85);
+  const dx = Number.isFinite(localX) ? localX : 0;
+  const dy = Number.isFinite(localY) ? localY : 0;
+  const dz = Number.isFinite(localZ) ? localZ : -1;
+  chaseShakeVx = Math.max(-2.4, Math.min(2.4, chaseShakeVx + (dx * 1.45 + (dz < 0 ? 0.45 : -0.45)) * amp));
+  chaseShakeVy = Math.max(-1.8, Math.min(1.8, chaseShakeVy + (0.65 - dy * 0.75 + Math.abs(dz) * 0.55) * amp));
+  chaseShakeVr = Math.max(-0.55, Math.min(0.55, chaseShakeVr + (dx * 0.34 + (dz < 0 ? 0.14 : -0.14)) * amp));
+}
+function resetChaseShake() {
+  chaseShakeX = chaseShakeVx = chaseShakeY = chaseShakeVy = chaseShakeRoll = chaseShakeVr = 0;
+}
 let ffb = null;
 let lastThrottle = 0;
 let lastBrake = 0;
@@ -1700,6 +1718,7 @@ const controls = reviewControls(track, guide, {
     if (!document.hidden) audio.start();
     audio.resetMotion();
     cockpitFeel.reset();
+    resetChaseShake();
     replayLatG = 0;
     replayLonG = 0;
     snapCamera = snapLens = true;
@@ -3211,7 +3230,9 @@ function detectImpact(prevS, currS) {
       if (_impLocalNormal.lengthSq() > 1e-6) _impLocalNormal.normalize();
       else _impLocalNormal.set(0, 0, -1);
 
-      cockpitFeel.triggerImpact?.(_impLocalNormal.x, _impLocalNormal.y, _impLocalNormal.z, isFrangible ? sev * 0.25 : sev);
+      const feelSev = isFrangible ? sev * 0.25 : sev;
+      cockpitFeel.triggerImpact?.(_impLocalNormal.x, _impLocalNormal.y, _impLocalNormal.z, feelSev);
+      triggerChaseShake(_impLocalNormal.x, _impLocalNormal.y, _impLocalNormal.z, feelSev);
 
       if ((!isFrangible || ev.approachSpeed > 8.0) && !(ev.colliderKind === 9 && ev.approachSpeed < 4.6)) {
         crumple.applyPointImpact(ev.localPos, _impLocalNormal, isFrangible ? ev.approachSpeed * 0.18 : ev.approachSpeed, ev.material);
@@ -3284,6 +3305,7 @@ function detectImpact(prevS, currS) {
       _dv.set(0, 0, front >= rear ? -1 : 1);
     }
     cockpitFeel.triggerImpact?.(_dv.x, _dv.y, _dv.z, severity);
+    triggerChaseShake(_dv.x, _dv.y, _dv.z, severity);
     crumple.applyImpact(_dv, severity);
     audio.impact(severity);
     haptics.impact(severity);
@@ -3298,6 +3320,7 @@ function detectImpact(prevS, currS) {
   if (dv < IMPACT_DV) return;
   const severity = Math.min(1.5, (dv - IMPACT_DV) / IMPACT_SEV_SCALE + 0.25);
   cockpitFeel.triggerImpact?.(_dv.x, _dv.y, _dv.z, severity);
+  triggerChaseShake(_dv.x, _dv.y, _dv.z, severity);
   crumple.applyImpact(_dv, severity);
   audio.impact(severity);
   haptics.impact(severity);
@@ -3964,10 +3987,27 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       chaseCanopyLift += (targetLift - chaseCanopyLift) * pullAlpha;
     }
 
+    // Critically damped 2nd-order chase impact shake (zero when pristine/idle/stable)
+    if (wasSnap || idle || stable) {
+      resetChaseShake();
+    } else if (
+      Math.abs(chaseShakeX) + Math.abs(chaseShakeVx) +
+      Math.abs(chaseShakeY) + Math.abs(chaseShakeVy) +
+      Math.abs(chaseShakeRoll) + Math.abs(chaseShakeVr) > 1e-5
+    ) {
+      const kSp = 210, cDamp = 22;
+      chaseShakeVx += (-kSp * chaseShakeX - cDamp * chaseShakeVx) * dtSec;
+      chaseShakeX = Math.max(-0.24, Math.min(0.24, chaseShakeX + chaseShakeVx * dtSec));
+      chaseShakeVy += (-kSp * chaseShakeY - cDamp * chaseShakeVy) * dtSec;
+      chaseShakeY = Math.max(-0.18, Math.min(0.18, chaseShakeY + chaseShakeVy * dtSec));
+      chaseShakeVr += (-240 * chaseShakeRoll - 24 * chaseShakeVr) * dtSec;
+      chaseShakeRoll = Math.max(-0.042, Math.min(0.042, chaseShakeRoll + chaseShakeVr * dtSec));
+    }
+
     const distBack = Math.max(minDist, baseDist - chaseCanopyPull);
     chaseOffset.copy(_chaseDir).multiplyScalar(-distBack)
-      .addScaledVector(_camSide, latOff)
-      .addScaledVector(_worldUp, baseLift + chaseCanopyLift);
+      .addScaledVector(_camSide, latOff + chaseShakeX)
+      .addScaledVector(_worldUp, baseLift + chaseCanopyLift + chaseShakeY);
     camera.position.copy(chaseOffset).add(car.position);
     const camGroundY = ambience.userData.sampleGroundHeight?.(camera.position.x, camera.position.z);
     if (Number.isFinite(camGroundY) && camera.position.y < camGroundY + 1.05) {
@@ -3975,11 +4015,12 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     }
     _camB.copy(car.position)
       .addScaledVector(_chaseDir, 1.35)
-      .addScaledVector(_camSide, -gLatShift * 0.62);
-    _camB.y += 0.98;
+      .addScaledVector(_camSide, -gLatShift * 0.62 + chaseShakeX * 0.35);
+    _camB.y += 0.98 + chaseShakeY * 0.35;
     camera.up.copy(_worldUp);
     camera.lookAt(_camB);
-    if (Math.abs(chaseRoll) > 1e-4) camera.rotateZ(chaseRoll);
+    const totalChaseRoll = chaseRoll + chaseShakeRoll;
+    if (Math.abs(totalChaseRoll) > 1e-4) camera.rotateZ(totalChaseRoll);
   } else if (cameraMode === "cockpit") {
     car.userData.placeCockpitEye(camera, gLatShift, gLonShift, Number(cockpitFovEl.value), feel, horizonLockVal);
     snapCamera = false;

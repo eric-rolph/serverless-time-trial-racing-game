@@ -322,9 +322,9 @@ function createAcousticSpaces(ctx, vehicleOut, impactOut, destBus) {
     [29.0, 0.30, 0.22], [43.5, 0.18, 0.28],
     [68.0, 0.14, 0.12], [94.0, 0.09, 0.11],
   ], 0.095, 3100, 0x9e3779b9);
-  const trackHp = filter(ctx, "highpass", 160, 0.707);
+  const trackHp = filter(ctx, "highpass", 150, 0.707);
   const trackSend = gain(ctx, 0.08);
-  const impactSend = gain(ctx, 0.14);
+  const impactSend = gain(ctx, 0.36);
   vehicleOut.connect(trackHp);
   impactOut.connect(impactSend).connect(trackHp);
   trackHp.connect(trackConv).connect(trackSend).connect(destBus);
@@ -697,7 +697,7 @@ export class EngineAudio {
       shaper.curve = metalCurve;
       shaper.oversample = "2x";
       const dcBlock = filter(ctx, "highpass", 45, 0.707);
-      const trim = gain(ctx, 0.56);
+      const trim = gain(ctx, 0.76);
       shaper.connect(dcBlock).connect(trim).connect(dest);
       return shaper;
     };
@@ -726,7 +726,7 @@ export class EngineAudio {
       shaper.curve = crushCurve;
       shaper.oversample = "2x";
       const dcBlock = filter(ctx, "highpass", 26, 0.707);
-      const trim = gain(ctx, 0.66);
+      const trim = gain(ctx, 0.88);
       shaper.connect(dcBlock).connect(trim).connect(dest);
       return shaper;
     };
@@ -746,36 +746,38 @@ export class EngineAudio {
     }
 
     this.engineDuck = gain(ctx, 1);
-    const pipe = filter(ctx, "highpass", 40, 0.7);
-    const body = filter(ctx, "peaking", 124, 0.95);
-    body.gain.value = 3.5;
-    const pipePresence = filter(ctx, "peaking", 680, 1.12);
-    pipePresence.gain.value = 2.0;
-    const drive = gain(ctx, 0.8);
+    const pipe = filter(ctx, "highpass", 34, 0.707);
+    const body = filter(ctx, "peaking", 112, 0.90);
+    body.gain.value = 5.2;
+    const pipePresence = filter(ctx, "peaking", 820, 1.05);
+    pipePresence.gain.value = 2.8;
+    const drive = gain(ctx, 0.85);
     const saturate = ctx.createWaveShaper();
     saturate.curve = Float32Array.from({ length: 2049 }, (_, i) => {
       const x = i / 1024 - 1;
-      return Math.tanh(1.72 * (x + 0.14 * x * x));
+      return Math.tanh(1.82 * (x + 0.16 * x * x));
     });
     saturate.oversample = "2x";
-    const cutoff = filter(ctx, "lowpass", 1500, 0.56);
-    const pipeLevel = gain(ctx, 0.15);
+    const cutoff = filter(ctx, "lowpass", 2200, 0.58);
+    const pipeLevel = gain(ctx, 0.19);
     pipe.connect(body).connect(pipePresence).connect(drive).connect(saturate)
       .connect(cutoff).connect(pipeLevel).connect(ch.exhaust).connect(this.engineDuck);
+    this.pipeBodyFreq = body.frequency;
+    this.pipeBodyGain = body.gain;
     this.pipePresenceFreq = pipePresence.frequency;
     this.pipePresenceGain = pipePresence.gain;
     this.drive = drive.gain;
     this.cutoff = cutoff.frequency;
     this.pipeLevel = pipeLevel.gain;
-    // Wideband ITB carbon airbox strip: preserves Combustion's 150 Hz Helmholtz bark,
-    // 820 Hz trumpet howl, 1850 Hz blade-air rush, and 2680 Hz valvetrain crispness.
+    // Wideband overhead F1 carbon-airbox strip: deep Helmholtz bark, 10-trumpet howl,
+    // choked butterfly intake suck, and pneumatic-valvetrain precision.
     const intakeIn = gain(ctx, 1);
-    const intakeHp = filter(ctx, "highpass", 55, 0.707);
+    const intakeHp = filter(ctx, "highpass", 48, 0.707);
     const airboxLow = filter(ctx, "peaking", 156, 0.92);
-    airboxLow.gain.value = 3.2;
-    const runner = filter(ctx, "peaking", 820, 0.72);
-    runner.gain.value = 2.8;
-    const intakeLp = filter(ctx, "lowpass", 5800, 0.68);
+    airboxLow.gain.value = 4.6;
+    const runner = filter(ctx, "peaking", 920, 0.74);
+    runner.gain.value = 4.2;
+    const intakeLp = filter(ctx, "lowpass", 7200, 0.68);
     const induction = gain(ctx);
     intakeIn.connect(intakeHp).connect(airboxLow).connect(runner).connect(intakeLp).connect(induction);
     induction.connect(ch.intake).connect(this.engineDuck);
@@ -785,7 +787,7 @@ export class EngineAudio {
     this.airboxLowFreq = airboxLow.frequency;
     this.revTarget = 900;
     this.loadTarget = 0;
-    this.brakeBus = gain(ctx, 1);
+    this.brakeBus = gain(ctx, 1.38);
     this.brakeBus.connect(ch.tires);
     this.brakeFallbackGate = gain(ctx, 0);
     this.brakeFallbackGate.connect(ch.tires);
@@ -811,24 +813,24 @@ export class EngineAudio {
       const oscC = ctx.createOscillator();
       const oscD = ctx.createOscillator();
       oscA.type = "sawtooth";
-      oscB.type = "triangle";
-      oscC.type = "sawtooth";
+      oscB.type = "sawtooth";
+      oscC.type = "triangle";
       oscD.type = "triangle";
-      oscA.frequency.value = 90 + rv * 5;
-      oscB.frequency.value = 180 + rv * 10;
-      oscC.frequency.value = 135 + rv * 7;
-      oscD.frequency.value = 45 + rv * 2.5;
-      const mixA = gain(ctx, 0.72);
-      const mixB = gain(ctx, 0.42);
-      const mixC = gain(ctx, 0.28);
-      const mixD = gain(ctx, 0.22);
+      oscA.frequency.value = 225 + rv * 12;
+      oscB.frequency.value = 450 + rv * 24;
+      oscC.frequency.value = 282 + rv * 15;
+      oscD.frequency.value = 112 + rv * 6;
+      const mixA = gain(ctx, 0.68);
+      const mixB = gain(ctx, 0.56);
+      const mixC = gain(ctx, 0.34);
+      const mixD = gain(ctx, 0.30);
       const shaper = ctx.createWaveShaper();
       shaper.curve = rivalClipCurve;
       shaper.oversample = "2x";
-      const body = filter(ctx, "peaking", 220 + rv * 12, 1.1);
-      body.gain.value = 5;
-      const bp = filter(ctx, "bandpass", 420, 0.92);
-      const lp = filter(ctx, "lowpass", 2100, 0.7);
+      const body = filter(ctx, "peaking", 190 + rv * 10, 1.0);
+      body.gain.value = 5.5;
+      const bp = filter(ctx, "bandpass", 920, 0.78);
+      const lp = filter(ctx, "lowpass", 4400, 0.70);
       const shiftDuck = gain(ctx, 1);
       const vol = gain(ctx, 0);
       const pan = typeof ctx.createStereoPanner === "function" ? ctx.createStereoPanner() : null;
@@ -938,15 +940,18 @@ export class EngineAudio {
     }
     const crackleBuf = this.crackleBuf = ctx.createBuffer(1, dmgLen, ctx.sampleRate);
     const crackle = crackleBuf.getChannelData(0);
-    let snap = 0, lp = 0, cs = 0x9e3779b9;
+    let snap = 0, micro = 0, lp = 0, cs = 0x9e3779b9;
     for (let i = 0; i < crackle.length; i++) {
       cs ^= cs << 13; cs ^= cs >>> 17; cs ^= cs << 5;
       const w = ((cs >>> 0) / 2147483648) - 1;
       const aw = Math.abs(w);
-      const impulse = aw > 0.86 ? Math.sign(w) * Math.pow((aw - 0.86) / 0.14, 1.6) * 0.95 : 0;
-      snap = snap * 0.72 + impulse;
-      lp = lp * 0.65 + w * 0.35;
-      crackle[i] = clamp(snap * 0.78 + lp * 0.24, -1, 1);
+      // Multi-scale brittle carbon-fiber laminate fracture snaps + ragged composite tearing
+      const impulse = aw > 0.79 ? Math.sign(w) * Math.pow((aw - 0.79) / 0.21, 1.45) * 1.05 : 0;
+      const shardTick = aw > 0.92 ? Math.sign(w) * 1.15 : 0;
+      snap = snap * 0.64 + impulse;
+      micro = micro * 0.34 + shardTick;
+      lp = lp * 0.60 + w * 0.40;
+      crackle[i] = clamp(snap * 0.66 + micro * 0.46 + lp * 0.28, -1, 1);
     }
 
     // Wire passing aerodynamic slipstream whoosh onto AI rival voices (uses pre-baked pinkBuf, 0 in Time Trial)
@@ -1578,13 +1583,15 @@ export class EngineAudio {
       // Real rival speed for passing air-whoosh (defaults to 0 so parked cars NEVER emit phantom whoosh!)
       const rSpeed = clamp(finite(r.speed, 0), 0, 120);
       const detune = 1 + (i - 1.5) * 0.008;
-      const fFund = clampHz((rpm / 60) * 2.0 * doppler * detune, 30, 440, nyq); // 4-cyl firing fundamental
-      target(v.oscA.frequency, fFund, t, 0.032);
-      target(v.oscB.frequency, clampHz(fFund * 2.01, 60, 920, nyq), t, 0.032);
-      if (v.oscC) target(v.oscC.frequency, clampHz(fFund * 1.498, 45, 720, nyq), t, 0.032);
-      if (v.oscD) target(v.oscD.frequency, clampHz(fFund * 0.502, 22, 240, nyq), t, 0.032);
-      target(v.bp.frequency, clampHz(fFund * (2.6 + load * 1.4), 180, 2600, nyq), t, 0.04);
-      target(v.lp.frequency, clampHz((1100 + 2500 * prox) * cockAtten, 450, 4000, nyq), t, 0.05);
+      // Screaming Formula 1 V10 multi-order harmonic quartet: 5-cyl bank, 10-cyl merge,
+      // iconic V10 major-third (5:4), and deep 2.5x sub-bank chest growl!
+      const fBank = clampHz((rpm / 60) * 5.0 * doppler * detune, 60, 760, nyq);
+      target(v.oscA.frequency, fBank, t, 0.028);
+      target(v.oscB.frequency, clampHz(fBank * 2.004, 120, 1560, nyq), t, 0.028);
+      if (v.oscC) target(v.oscC.frequency, clampHz(fBank * 1.252, 80, 980, nyq), t, 0.028);
+      if (v.oscD) target(v.oscD.frequency, clampHz(fBank * 0.498, 30, 380, nyq), t, 0.028);
+      target(v.bp.frequency, clampHz(fBank * (2.1 + load * 1.7), 320, 4400, nyq), t, 0.036);
+      target(v.lp.frequency, clampHz((1650 + 4800 * prox) * cockAtten, 650, 6800, nyq), t, 0.045);
       // Subtle rival sequential shift-cut ducking when rival changes gear (isolated from player engineDuck!)
       const rId = r.id ?? i;
       const rGear = Number.isFinite(r.gear) ? (r.gear | 0) : null;
@@ -1605,7 +1612,7 @@ export class EngineAudio {
       v.id = rId;
       v.prevGear = rGear;
       v.prevRpm = rpm;
-      target(v.vol.gain, prox * (0.048 + 0.064 * load) * cockAtten, t, 0.042);
+      target(v.vol.gain, prox * (0.062 + 0.082 * load) * cockAtten, t, 0.040);
       if (v.airGain && v.airFreq) {
         const whoosh = rSpeed > 0.5 ? prox * prox * fade(rSpeed, 14, 58) * 0.14 * cockAtten : 0;
         target(v.airGain, whoosh, t, 0.03);
@@ -1895,27 +1902,39 @@ export class EngineAudio {
     const salt = (this._noiseSalt = (this._noiseSalt + 1) & 1023);
     const detune = 0.97 + ((salt * 19) % 7) * 0.01; // ±3% organic pitch variation
 
-    // Layer 1 — Massive Broadband Saturated Chassis Crush Core (trimmed brief triangle body + heavy 42–220 Hz crushSend + 1 ms decel crack)
+    // Layer 1 — Massive Broadband Saturated Chassis Crush Core (trimmed brief triangle body + heavy 38–220 Hz crushSend + 1 ms decel crack)
     const bodyMax = mat === 3 ? 0.066 : mat === 5 ? 0.050 : mat === 6 ? 0.048 : 0.068;
     const bodyDur = clamp(prof.bodyDur * (0.88 + 0.14 * sev), 0.032, bodyMax);
     const bodyStart = prof.bodyStart * (0.95 + 0.10 * clamp(spd / 60, 0, 1));
     shapedOsc(ctx, bus, prof.bodyType, bodyStart, prof.bodyEnd, t, prof.bodyGain * amp, bodyDur, 0.0012);
+    // Momentary physical shock-wave duck on massive non-frangible hits so the crash slam dominates the soundstage!
+    if (mat <= 4 && sev > 0.48 && this.engineDuck) {
+      const duck = this.engineDuck.gain;
+      if (duck.cancelAndHoldAtTime) duck.cancelAndHoldAtTime(t);
+      else {
+        duck.cancelScheduledValues(t);
+        setParamAt(duck, duck.value, t, 0, 1);
+      }
+      const dip = clamp(1 - 0.42 * clamp((sev - 0.45) / 0.55, 0.25, 1), 0.52, 0.90);
+      rampLin(duck, dip, t + 0.004, 0, 1);
+      rampLin(duck, 1, t + 0.125, 0, 1);
+    }
     let crushSend = null;
     if (mat <= 4) {
       crushSend = this._makeCrushSend(bus, pan);
-      // Deep felt 42–95 Hz vehicular frame deceleration slam (broadband pinkBuf into crushSend)
-      const subDur = clamp((mat === 2 ? 0.31 : mat === 3 ? 0.24 : 0.28) * (0.88 + 0.16 * sev), 0.18, 0.32);
-      shapedNoise(ctx, this.pinkBuf, bus, (mat === 2 ? 56 : 64) * detune, 0.85, t,
-        (mat === 2 ? 0.96 : 0.92) * amp, subDur, this._nextOffset(), 0.001, crushSend, 0.36, 0.66);
-      // Heavy 105–220 Hz monocoque/tub structural crunch boom (pinkBuf + crackleBuf into crushSend)
-      const midSlamDur = clamp(0.24 * (0.88 + 0.16 * sev), 0.16, 0.28);
-      shapedNoise(ctx, this.pinkBuf, bus, 142 * (2 - detune), 0.88, t,
-        0.84 * amp, midSlamDur, this._nextOffset(), 0.001, crushSend, 0.32, 0.60);
-      shapedNoise(ctx, this.crackleBuf, bus, 188 * detune, 0.92, t,
-        0.68 * amp, 0.095, this._nextOffset(), 0.001, crushSend, 0.26, 0.56);
-      // Razor-sharp 1 ms deceleration shock crack at t = 0
-      shapedNoise(ctx, this.crackleBuf, bus, 1180 * detune, 0.95, t,
-        0.58 * amp, 0.011, this._nextOffset(), 0.001, crushSend);
+      // Deep felt 38–92 Hz vehicular frame & air-pressure deceleration slam (broadband pinkBuf into crushSend)
+      const subDur = clamp((mat === 2 ? 0.34 : mat === 3 ? 0.26 : 0.30) * (0.88 + 0.16 * sev), 0.20, 0.36);
+      shapedNoise(ctx, this.pinkBuf, bus, (mat === 2 ? 52 : 60) * detune, 0.80, t,
+        (mat === 2 ? 1.15 : 1.08) * amp, subDur, this._nextOffset(), 0.001, crushSend, 0.40, 0.70);
+      // Heavy 102–220 Hz carbon-monocoque survival-cell structural crunch boom
+      const midSlamDur = clamp(0.26 * (0.88 + 0.16 * sev), 0.18, 0.30);
+      shapedNoise(ctx, this.pinkBuf, bus, 136 * (2 - detune), 0.86, t,
+        0.98 * amp, midSlamDur, this._nextOffset(), 0.001, crushSend, 0.34, 0.64);
+      shapedNoise(ctx, this.crackleBuf, bus, 184 * detune, 0.90, t,
+        0.82 * amp, 0.11, this._nextOffset(), 0.001, crushSend, 0.28, 0.58);
+      // Razor-sharp 1 ms supersonic deceleration shock crack at t = 0
+      shapedNoise(ctx, this.crackleBuf, bus, 1240 * detune, 0.92, t,
+        0.78 * amp, 0.012, this._nextOffset(), 0.001, crushSend);
     }
 
     // Layer 2 — Cascading Multi-Stage Carbon-Fiber & Bodywork Shatter Crunch (0.0–0.42 s, 5–7 overlapping bursts)
@@ -1946,13 +1965,13 @@ export class EngineAudio {
       }
       // Dry Rifle-Crack Carbon-Fiber Composite Fracture (ultra-fast < 2 ms brittle delamination snaps, 1.4–4.8 kHz)
       if (sev > 0.30 && crunchW > 0.25) {
-        const cfScale = clamp((sev - 0.30) / 0.70, 0.25, 1.0) * cAmp;
-        shapedNoise(ctx, this.crackleBuf, bus, 1560 * detune, 2.3, t,
-          0.58 * cfScale, 0.018, this._nextOffset(), 0.001);
-        shapedNoise(ctx, this.crackleBuf, bus, 2940 * (2 - detune), 2.8, t + 0.005,
-          0.52 * cfScale, 0.020, this._nextOffset(), 0.001);
-        shapedNoise(ctx, this.crackleBuf, bus, 4350 * detune, 3.2, t + 0.012,
-          0.42 * cfScale, 0.018, this._nextOffset(), 0.001);
+        const cfScale = clamp((sev - 0.30) / 0.70, 0.28, 1.0) * cAmp;
+        shapedNoise(ctx, this.crackleBuf, bus, 1560 * detune, 2.2, t,
+          0.76 * cfScale, 0.019, this._nextOffset(), 0.001);
+        shapedNoise(ctx, this.crackleBuf, bus, 2940 * (2 - detune), 2.7, t + 0.005,
+          0.70 * cfScale, 0.022, this._nextOffset(), 0.001);
+        shapedNoise(ctx, this.crackleBuf, bus, 4350 * detune, 3.0, t + 0.012,
+          0.58 * cfScale, 0.020, this._nextOffset(), 0.001);
       }
       // Polycarbonate Windscreen / Visor Crack Snap on severe solid impacts (STEEL/CONCRETE/WOOD/ROCK)
       if (sev > 0.55 && mat >= 1 && mat <= 4) {
@@ -2282,26 +2301,26 @@ export class EngineAudio {
     const detune = 0.95 + ((salt * 17) % 11) * 0.01;
     const scale = isLarge ? 1.0 : 0.88;
 
-    // 1. Crisp 16 ms structural fracture SNAP
-    shapedNoise(ctx, this.crackleBuf, bus, (isWheel ? 2250 : 2420) * detune, 1.55, t,
-      0.62 * scale, 0.017, this._nextOffset(), 0.001);
-    shapedOsc(ctx, bus, "triangle", 390 * detune, 140, t, 0.34 * scale, 0.018, 0.001);
+    // 1. Crisp 18 ms structural carbon-fiber fracture SNAP
+    shapedNoise(ctx, this.crackleBuf, bus, (isWheel ? 2250 : 2420) * detune, 1.50, t,
+      0.78 * scale, 0.019, this._nextOffset(), 0.001);
+    shapedOsc(ctx, bus, "triangle", 390 * detune, 140, t, 0.42 * scale, 0.020, 0.001);
 
-    // 2. 115 ms tearing composite delamination rattle
-    shapedNoise(ctx, this.crackleBuf, bus, (isLarge ? 1180 : 1480) * detune, 1.45, t + 0.009,
-      0.46 * scale, 0.115, this._nextOffset(), 0.0015);
-    shapedNoise(ctx, this.pinkBuf, bus, 2950 * (2 - detune), 1.9, t + 0.032,
-      0.24 * scale, 0.082, this._nextOffset(), 0.0025);
+    // 2. 125 ms tearing composite delamination rattle
+    shapedNoise(ctx, this.crackleBuf, bus, (isLarge ? 1180 : 1480) * detune, 1.42, t + 0.009,
+      0.60 * scale, 0.125, this._nextOffset(), 0.0015);
+    shapedNoise(ctx, this.pinkBuf, bus, 2950 * (2 - detune), 1.85, t + 0.032,
+      0.34 * scale, 0.088, this._nextOffset(), 0.0025);
 
     // 3. Wheel detach: violent forged-titanium bolt snap (1.8–4.8 kHz) + brief FM shear screech (< 90 ms)
     //    + heavy hollow magnesium-wheel drop thump (95–155 Hz)
     if (isWheel) {
       // Heavy hollow magnesium-wheel / upright drop thump (95–155 Hz)
-      shapedOsc(ctx, bus, "triangle", 148 * detune, 96 * detune, t, 0.62, 0.115, 0.0015);
-      shapedNoise(ctx, this.pinkBuf, bus, 210 * detune, 1.6, t + 0.003, 0.42, 0.085, this._nextOffset(), 0.002);
+      shapedOsc(ctx, bus, "triangle", 148 * detune, 96 * detune, t, 0.74, 0.118, 0.0015);
+      shapedNoise(ctx, this.pinkBuf, bus, 210 * detune, 1.55, t + 0.003, 0.54, 0.092, this._nextOffset(), 0.002);
       // Violent forged-titanium bolt snap (1.8–4.8 kHz cracked transient)
-      shapedNoise(ctx, this.crackleBuf, bus, 2650 * detune, 1.35, t, 0.72, 0.022, this._nextOffset(), 0.001);
-      shapedNoise(ctx, this.noiseBuf, bus, 4150 * (2 - detune), 1.6, t + 0.002, 0.48, 0.018, this._nextOffset(), 0.001);
+      shapedNoise(ctx, this.crackleBuf, bus, 2650 * detune, 1.32, t, 0.88, 0.024, this._nextOffset(), 0.001);
+      shapedNoise(ctx, this.noiseBuf, bus, 4150 * (2 - detune), 1.55, t + 0.002, 0.62, 0.020, this._nextOffset(), 0.001);
       // Brief FM metallic shear screech (< 90 ms) driven through shared asymmetric metalClip
       const metalSend = this._makeMetalSend(bus, pan);
       const lead = WHEEL_SHEAR_MODES[0];
@@ -2354,14 +2373,14 @@ export class EngineAudio {
       shapedNoise(ctx, this.crackleBuf, bus, 1180 * jitter, 2.1, t, 0.42 * amp, 0.028, this._nextOffset(), 0.0012);
     } else {
       // CARBON / TITANIUM / STEEL / CONCRETE / ROCK: crisp plate clack + asymmetric micro-skitter double-tap
-      shapedNoise(ctx, this.crackleBuf, bus, 1920 * jitter, 1.9, t, 0.56 * amp, 0.030, this._nextOffset(), 0.001);
-      shapedOsc(ctx, bus, "triangle", 580 * jitter, 420 * jitter, t, 0.16 * amp, 0.028, 0.001);
+      shapedNoise(ctx, this.crackleBuf, bus, 1920 * jitter, 1.85, t, 0.68 * amp, 0.032, this._nextOffset(), 0.001);
+      shapedOsc(ctx, bus, "triangle", 580 * jitter, 420 * jitter, t, 0.20 * amp, 0.028, 0.001);
       const tapDelay = 0.011 + ((salt * 19) % 13) * 0.001; // 11–23 ms asymmetric micro-skitter tap
       const tapHz = (2550 + ((salt * 43) % 1500)) * jitter;
-      shapedNoise(ctx, this.crackleBuf, bus, tapHz, 2.5, t + tapDelay, 0.32 * amp, 0.020, this._nextOffset(), 0.001);
+      shapedNoise(ctx, this.crackleBuf, bus, tapHz, 2.4, t + tapDelay, 0.42 * amp, 0.022, this._nextOffset(), 0.001);
       if (amp > 0.25) {
         const tap2Delay = tapDelay + 0.012 + ((salt * 11) % 10) * 0.001;
-        shapedNoise(ctx, this.crackleBuf, bus, 3480 * jitter, 2.7, t + tap2Delay, 0.22 * amp, 0.015, this._nextOffset(), 0.001);
+        shapedNoise(ctx, this.crackleBuf, bus, 3480 * jitter, 2.6, t + tap2Delay, 0.30 * amp, 0.016, this._nextOffset(), 0.001);
       }
     }
 
@@ -2570,17 +2589,24 @@ export class EngineAudio {
       duck.cancelScheduledValues(t);
       setParamAt(duck, duck.value, t, 0, 1);
     }
-    rampLin(duck, isDownshift ? 0.48 : 0.18, t + 0.005, 0, 1);
-    rampLin(duck, 1, t + (isDownshift ? 0.034 : 0.056), 0, 1);
-    this.knock(136, isDownshift ? 0.34 : 0.47, 0.12, this.channels.gears);
-    this.burst(830, 0.48, 0.064, 0.9, 0, this.channels.gears);
-    this.burst(235, 0.82, 0.12, 1.3, 0.014, this.channels.gears);
-    if (isDownshift) this.burst(490, 0.45, 0.095, 0.85, 0.03, this.channels.gears);
+    rampLin(duck, isDownshift ? 0.54 : 0.14, t + 0.004, 0, 1);
+    rampLin(duck, 1, t + (isDownshift ? 0.028 : 0.044), 0, 1);
+    this.knock(124, isDownshift ? 0.38 : 0.54, 0.11, this.channels.gears);
+    this.burst(isDownshift ? 920 : 1140, isDownshift ? 0.54 : 0.58, 0.052, 0.95, 0, this.channels.gears);
+    this.burst(218, isDownshift ? 0.88 : 0.94, 0.11, 1.25, 0.011, this.channels.gears);
+    if (isDownshift) {
+      // Explosive Formula 1 auto-blip downshift exhaust bark ("BRAK!")
+      this.burst(540, 0.68, 0.088, 0.90, 0.020, this.channels.exhaust);
+      this.burst(1480, 0.42, 0.054, 1.15, 0.016, this.channels.exhaust);
+    } else {
+      // Sharp millisecond-crisp F1 seamless upshift ignition-cut exhaust crack
+      this.burst(780, 0.44, 0.048, 1.05, 0.006, this.channels.exhaust);
+    }
     // Crisp auto-blip decay so trailing-throttle overrun pops fire cleanly right after downshifts
-    this.popAfter = t + (isDownshift ? 0.075 : 0.14);
+    this.popAfter = t + (isDownshift ? 0.072 : 0.13);
     this.blipEnd = isDownshift ? t + 0.068 : 0;
-    this._shiftLash = isDownshift ? 0.78 : 0.92;
-    if (!isDownshift) this.lastPopIntensity = Math.max(this.lastPopIntensity, 0.35);
+    this._shiftLash = isDownshift ? 0.84 : 0.96;
+    if (!isDownshift) this.lastPopIntensity = Math.max(this.lastPopIntensity, 0.42);
   }
 
   /**
@@ -2705,7 +2731,7 @@ export class EngineAudio {
     target(this.distanceGain, Math.min(1, Math.sqrt(14 / distance)), t, 0.05);
     // Crisp quadratic auto-blip decay so overrun crackles unblock promptly on trailing throttle
     const blipRem = clamp((this.blipEnd - t) / 0.068);
-    const opening = Math.max(throttle, 0.72 * blipRem * blipRem);
+    const opening = Math.max(throttle, 0.82 * blipRem * blipRem);
     this.revTarget = clamp(rpm * pitch * playbackRate, 600, 11500);
     const prevLoadTgt = this.loadTarget;
     this.loadTarget = opening;
@@ -2740,17 +2766,21 @@ export class EngineAudio {
     }
     this._misfireMul = misfireMul;
     const nyq = nyquistCap(this.ctx);
-    target(this.drive, 0.65 + 0.52 * load + 0.14 * rev, t);
-    if (this.pipePresenceFreq && this.pipePresenceGain) {
-      target(this.pipePresenceFreq, clampHz(420 + 680 * rev + 340 * load, 300, 2200, nyq), t, 0.03);
-      target(this.pipePresenceGain, 0.4 + 3.8 * load + 1.2 * rev - 1.9 * overrun, t, 0.03);
+    target(this.drive, 0.72 + 0.62 * load + 0.22 * rev, t);
+    if (this.pipeBodyFreq && this.pipeBodyGain) {
+      target(this.pipeBodyFreq, clampHz(98 + 42 * rev + 18 * load, 75, 220, nyq), t, 0.03);
+      target(this.pipeBodyGain, 2.8 + 4.0 * load + 0.8 * rev - 1.6 * overrun, t, 0.03);
     }
-    target(this.cutoff, clamp((1080 + 2720 * load + 2200 * rev * (0.62 + 0.38 * load)) * (cockpit ? 0.62 : tcam ? 0.84 : 1), 40, nyq), t);
-    target(this.pipeLevel, (0.145 + 0.215 * load + 0.052 * rev - 0.048 * overrun) * (cockpit ? 0.72 : camera === "bumper" ? 0.56 : tcam ? 0.88 : 1) * misfireMul, t);
-    target(this.runner, clamp(720 + rev * 760, 40, nyq), t);
-    if (this.intakeCutoff) target(this.intakeCutoff, clampHz(cockpit ? 4600 : tcam ? 5400 : 6200, 800, 8000, nyq), t, 0.04);
-    if (this.airboxLowFreq) target(this.airboxLowFreq, clampHz(148 + rev * 76 + load * 24, 90, 420, nyq), t, 0.03);
-    target(this.induction, (cockpit ? 0.54 : tcam ? 0.50 : camera === "bumper" ? 0.48 : 0.30) * load * (0.43 + rev) * (0.65 + 0.35 * misfireMul), t);
+    if (this.pipePresenceFreq && this.pipePresenceGain) {
+      target(this.pipePresenceFreq, clampHz(560 + 1520 * rev + 580 * load, 380, 3200, nyq), t, 0.03);
+      target(this.pipePresenceGain, 1.2 + 4.8 * load + 1.6 * rev - 2.4 * overrun, t, 0.03);
+    }
+    target(this.cutoff, clamp((1620 + 3850 * load + 4150 * rev * (0.58 + 0.42 * load)) * (cockpit ? 0.72 : tcam ? 0.88 : 1), 40, nyq), t);
+    target(this.pipeLevel, (0.185 + 0.305 * load + 0.095 * rev - 0.062 * overrun) * (cockpit ? 0.80 : camera === "bumper" ? 0.60 : tcam ? 0.90 : 1) * misfireMul, t);
+    target(this.runner, clamp(780 + rev * 1350, 40, nyq), t);
+    if (this.intakeCutoff) target(this.intakeCutoff, clampHz(cockpit ? 6200 : tcam ? 7000 : 7800, 800, 9200, nyq), t, 0.04);
+    if (this.airboxLowFreq) target(this.airboxLowFreq, clampHz(152 + rev * 86 + load * 26, 90, 440, nyq), t, 0.03);
+    target(this.induction, (cockpit ? 0.68 : tcam ? 0.58 : camera === "bumper" ? 0.52 : 0.34) * load * (0.45 + rev) * (0.65 + 0.35 * misfireMul), t);
     // Keep limiter + depth === 1; sine-wave AM chop runs ONLY in fallback-loop mode
     // (live Combustion AudioWorklet owns cylinder-by-cylinder rev-limiter & pit-limiter cuts with zero double-chop).
     const pitCut = pitLim > 0.25 ? 0.46 * pitLim * fade(throttle, 0.05, 0.25) : 0;
