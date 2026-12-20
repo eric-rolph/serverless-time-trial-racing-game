@@ -8,6 +8,7 @@
 
 import * as THREE from "../vendor/three.module.js";
 import { applyWorldAtmosphere, WORLD_ATMO } from "./lighting.js";
+import { createJumbotronKit } from "./info-boards.js";
 
 function makePrng(seed) {
   let s = (seed >>> 0) || 1;
@@ -2440,105 +2441,29 @@ function buildFanZonePlaza(layout) {
 // 5. TRACKSIDE OPS: GIANT LED JUMBOTRONS + FIA SAFETY/MEDICAL CAR & AMBULANCE BAY
 // =============================================================================
 
-function buildRaceDayOps(layout) {
+function buildRaceDayOps(layout, track = null, venue = "APEX CIRCUIT") {
   const sites = layout.raceDaySites;
   if (!sites) return null;
   const group = new THREE.Group();
   group.name = "Race day ops";
   const sampleH = layout.sampleGroundHeight;
 
-  const steelMat = new THREE.MeshStandardMaterial({ color: 0x242a32, roughness: 0.44, metalness: 0.72 });
-
-  // 5a. Giant Trackside LED Broadcast Jumbotrons
+  // 5a. Giant Trackside LED Broadcast Jumbotrons (FIA Grade-1 hardware + outdoor SMD LED shader + live canvas)
+  let jumboKit = null;
   if (sites.jumbotrons?.length) {
-    const screenTex = makeCanvasTexture(512, 256, (ctx, w, h) => {
-      const g = ctx.createLinearGradient(0, 0, w, h);
-      g.addColorStop(0, "#0b1424");
-      g.addColorStop(1, "#16263c");
-      ctx.fillStyle = g;
-      ctx.fillRect(0, 0, w, h);
-      // Top broadcast live bar
-      ctx.fillStyle = "#e02620";
-      ctx.fillRect(0, 0, w, 36);
-      ctx.fillStyle = "#ffffff";
-      ctx.font = "900 22px system-ui, sans-serif";
-      ctx.textAlign = "left";
-      ctx.textBaseline = "middle";
-      ctx.fillText("● LIVE · APEX GRAND PRIX TELEMETRY", 18, 19);
-      // Left live timing tower
-      ctx.fillStyle = "rgba(8, 12, 20, 0.85)";
-      ctx.fillRect(14, 48, 168, 194);
-      const rows = [
-        ["1  APEX #27", "1:18.42", "#38e8ff"],
-        ["2  ROSSI #07", "+0.284", "#f2f4f8"],
-        ["3  KOWAL #14", "+0.612", "#f2f4f8"],
-        ["4  SATO  #22", "+1.045", "#f2f4f8"],
-        ["5  MULLER#33", "+1.490", "#f2f4f8"],
-      ];
-      ctx.font = "700 16px monospace";
-      rows.forEach(([drv, tm, c], idx) => {
-        ctx.fillStyle = c;
-        ctx.fillText(drv, 22, 74 + idx * 34);
-        ctx.fillText(tm, 122, 74 + idx * 34);
-      });
-      // Right speed-trap & sector telemetry graphic
-      ctx.fillStyle = "rgba(56, 232, 255, 0.14)";
-      ctx.fillRect(198, 48, 298, 194);
-      ctx.strokeStyle = "#38e8ff";
-      ctx.lineWidth = 3;
-      ctx.strokeRect(198, 48, 298, 194);
-      ctx.fillStyle = "#ffffff";
-      ctx.font = "900 54px system-ui, sans-serif";
-      ctx.textAlign = "center";
-      ctx.fillText("274 KM/H", 347, 126);
-      ctx.fillStyle = "#38e8ff";
-      ctx.font = "800 22px system-ui, sans-serif";
-      ctx.fillText("SPEED TRAP · SECTOR 1", 347, 178);
-      ctx.fillStyle = "#28e070";
-      ctx.font = "800 20px system-ui, sans-serif";
-      ctx.fillText("TRACK CLEAR · PIT OPEN", 347, 214);
-    });
-    const screenMat = new THREE.MeshStandardMaterial({
-      map: screenTex,
-      emissive: new THREE.Color(0xffffff),
-      emissiveMap: screenTex,
-      emissiveIntensity: 0.78,
-      roughness: 0.28,
-    });
-
-    const pl = layout.pitLane;
-    const outGantryX = pl ? (pl.base[0] + pl.th0[0] * (pl.limitOutAlong + 2.2) + pl.fwdOut[0] * -2.9) : null;
-    const outGantryZ = pl ? (pl.base[2] + pl.th0[2] * (pl.limitOutAlong + 2.2) + pl.fwdOut[2] * -2.9) : null;
+    jumboKit = createJumbotronKit(track, venue);
 
     for (let i = 0; i < sites.jumbotrons.length; i++) {
       const jb = sites.jumbotrons[i];
-      const g = new THREE.Group();
-      g.name = "Trackside LED Jumbotron";
-      let jx = jb.pos[0], jz = jb.pos[2];
-      // Prevent pit-exit gantry ("PIT EXIT · END 80") and LED Telemetry Jumbotron from visually overlapping in cockpit view
-      if (pl && outGantryX !== null && Math.hypot(jx - outGantryX, jz - outGantryZ) < 38.0) {
-        jx += pl.fwdOut[0] * 3.8 + pl.th0[0] * 8.5;
-        jz += pl.fwdOut[2] * 3.8 + pl.th0[2] * 8.5;
-      }
+      const g = jumboKit.createInstance();
+      const jx = jb.pos[0], jz = jb.pos[2];
       const gy = sampleH(jx, jz);
       g.position.set(jx, gy, jz);
       g.rotation.y = jb.yaw;
-      // Twin deep-grounded support pylons
-      for (const lx of [-2.4, 2.4]) {
-        const pylon = new THREE.Mesh(new THREE.BoxGeometry(0.48, 8.2, 0.56), steelMat);
-        pylon.position.set(lx, 2.6, 0);
-        pylon.castShadow = true;
-        g.add(pylon);
-      }
-      // Giant 10.6 m x 5.6 m LED cabinet
-      const cabinet = new THREE.Mesh(new THREE.BoxGeometry(10.6, 5.6, 0.75), [
-        steelMat, steelMat, steelMat, steelMat, screenMat, steelMat,
-      ]);
-      cabinet.position.set(0, 8.1, 0);
-      cabinet.castShadow = true;
-      g.add(cabinet);
       group.add(g);
     }
+    group.userData.updateJumbotrons = jumboKit.update;
+    group.userData.jumbotronBeaconMat = jumboKit.beaconMat;
   }
 
   // 5b. FIA Safety / Medical Car & Race Ambulance Bay near Pit Exit
@@ -2617,7 +2542,7 @@ function buildRaceDayOps(layout) {
 }
 
 /** Master Race-Day World Builder called from buildAmbience(). */
-export function buildRaceDayWorld(layout, windUniform, carPosUniform, crowdCheerUniform, track = null) {
+export function buildRaceDayWorld(layout, windUniform, carPosUniform, crowdCheerUniform, track = null, venue = "APEX CIRCUIT") {
   const root = new THREE.Group();
   root.name = "Race day world";
 
@@ -2635,7 +2560,7 @@ export function buildRaceDayWorld(layout, windUniform, carPosUniform, crowdCheer
   const fanZone = buildFanZonePlaza(layout);
   if (fanZone) root.add(fanZone);
 
-  const ops = buildRaceDayOps(layout);
+  const ops = buildRaceDayOps(layout, track, venue);
   if (ops) root.add(ops);
 
   // Wire dual-cascade shadows, cloud shadows & directional aerial perspective across all opaque
@@ -2687,5 +2612,7 @@ export function buildRaceDayWorld(layout, windUniform, carPosUniform, crowdCheer
     fanZone,
     ops,
     setPitBoxState,
+    updateJumbotrons: ops?.userData?.updateJumbotrons || null,
+    jumbotronBeaconMat: ops?.userData?.jumbotronBeaconMat || null,
   };
 }

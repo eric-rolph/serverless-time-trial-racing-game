@@ -161,6 +161,39 @@ await loading(2, "Building the paddock and landscape…");
 const [heroAssets, gisMountain] = await Promise.all([heroAssetsPromise, gisPromise]);
 const ambience = buildAmbience(track, trackHash, { ...heroAssets, gis: gisMountain });
 scene.add(ambience);
+const _infoBoardSectorBestsMs = [0, 0, 0];
+const _infoBoardSectorStates = [0, 0, 0];
+const _infoBoardCarPos = [0, 0, 0];
+const _infoBoardGhostPos = [0, 0, 0];
+let sessionSpeedTrapKmh = 0;
+let _infoBoardLastRawName = null;
+let _infoBoardCachedCode = "YOU";
+const _infoBoardState = {
+  mode: "grid",
+  venue: ambience.userData.venue || "APEX CIRCUIT",
+  lap: 1,
+  totalLaps: 1,
+  flagMode: 0,
+  wet: false,
+  weatherKey: "midday",
+  speedUnit: "km/h",
+  liveSpeedKmh: 0,
+  speedTrapKmh: 0,
+  bestMs: null,
+  lastMs: null,
+  optimalMs: null,
+  sectorBests: _infoBoardSectorBestsMs,
+  sectorStates: _infoBoardSectorStates,
+  standings: null,
+  boardEntries: null,
+  carPos: _infoBoardCarPos,
+  ghostPos: null,
+  aiDots: null,
+  playerCode: "YOU",
+  playerHexCss: "#e83428",
+  playerRank: null,
+  timeSec: 0,
+};
 // Register every visible trackside structure as a deterministic Box3D / frangible
 // collider inside sim.wasm (0 impact on clean-lap replay hashes; 100% real-world collisions!).
 if (ambience.userData.worldColliders?.length) {
@@ -1435,6 +1468,9 @@ function selectTeamLivery(teamId) {
     wheelMeshes[i].userData.setRimAccent?.(activeTeamLivery.rimLipHex);
   }
   syncLiveryPickerUI();
+  const teamHex = activeTeamLivery.id === "nocturne" ? activeTeamLivery.accentHex : activeTeamLivery.primaryHex;
+  _infoBoardState.playerHexCss = "#" + (teamHex >>> 0).toString(16).padStart(6, "0");
+  ambience?.userData?.updateInfoBoards?.(_infoBoardState, true);
   return activeTeamLivery;
 }
 
@@ -2284,6 +2320,8 @@ async function refreshBoard(fresh = false) {
       : null;
     renderTarget();
     syncUnclaimedUi();
+    _infoBoardState.boardEntries = boardEntries;
+    ambience?.userData?.updateInfoBoards?.(_infoBoardState, true);
   } catch {
     $("entries").innerHTML = `<li class="sub">leaderboard unavailable</li>`;
   }
@@ -4041,6 +4079,79 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       camera.position, _camRightVec, _camVel,
     )
     : null;
+  // Live trackside audience information boards (Giant Broadcast Jumbotrons + 3-Sided Pit Timing Tower)
+  if (ambience.userData.updateInfoBoards) {
+    const liveKmh = curr.speed * 3.6;
+    if (!idle && liveKmh > sessionSpeedTrapKmh) sessionSpeedTrapKmh = liveKmh;
+    const rawName = $("name")?.value ?? "";
+    if (rawName !== _infoBoardLastRawName) {
+      _infoBoardLastRawName = rawName;
+      const clean = sanitizeClientDriverName(rawName) || "YOU";
+      _infoBoardCachedCode = clean.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 3) || "YOU";
+    }
+    const pTeam = activeTeamLivery;
+    const pHex = pTeam ? (pTeam.id === "nocturne" ? pTeam.accentHex : pTeam.primaryHex) : 0xe83428;
+    const pHexCss = "#" + (pHex >>> 0).toString(16).padStart(6, "0");
+
+    _infoBoardState.mode = viewer ? "replay"
+      : !started ? "grid"
+        : aiRace.active ? "ai_race"
+          : qualifyingForRace ? "qualifying" : "trial";
+    _infoBoardState.lap = aiRace.active ? Math.min(aiRace.playerLap, aiRace.totalLaps) : 1;
+    _infoBoardState.totalLaps = aiRace.active ? aiRace.totalLaps : 1;
+    _infoBoardState.flagMode = flagMode;
+    _infoBoardState.wet = !!(sim.wet ?? wet) || lighting.wetness > 0.35;
+    _infoBoardState.weatherKey = lighting.override
+      ?? (lighting.wetness > 0.35 ? "wet" : (lighting.headlights ?? 0) > 0.5 ? "night" : "midday");
+    _infoBoardState.speedUnit = speedUnit.textContent === "mph" ? "mph" : "km/h";
+    _infoBoardState.liveSpeedKmh = liveKmh;
+    _infoBoardState.speedTrapKmh = sessionSpeedTrapKmh;
+    _infoBoardState.bestMs = bestMs;
+    _infoBoardState.lastMs = lastMs;
+
+    let optSum = 0;
+    let optFull = sectorCount > 0;
+    for (let si = 0; si < 3; si++) {
+      const sb = sectorBests[si];
+      _infoBoardSectorBestsMs[si] = sb ? Math.round(sb * DT_MS) : 0;
+      if (si < sectorCount) {
+        if (sb) optSum += sb;
+        else optFull = false;
+      }
+      const cls = sectorEls[si]?.className || "";
+      _infoBoardSectorStates[si] = cls.includes("purple") ? 4
+        : cls.includes("faster") ? 3
+          : (cls.includes("slower") || cls.includes("done")) ? 2
+            : cls.includes("current") ? 1 : 0;
+    }
+    _infoBoardState.optimalMs = optFull && optSum > 0 ? Math.round(optSum * DT_MS) : null;
+    _infoBoardState.standings = aiRace.active ? aiRace.getStandings(sanitizeClientDriverName(rawName) || "YOU") : null;
+    _infoBoardState.boardEntries = boardEntries;
+    _infoBoardCarPos[0] = car.position.x;
+    _infoBoardCarPos[1] = car.position.y;
+    _infoBoardCarPos[2] = car.position.z;
+    if (ghostCar.visible) {
+      _infoBoardGhostPos[0] = ghostCar.position.x;
+      _infoBoardGhostPos[1] = ghostCar.position.y;
+      _infoBoardGhostPos[2] = ghostCar.position.z;
+      _infoBoardState.ghostPos = _infoBoardGhostPos;
+    } else {
+      _infoBoardState.ghostPos = null;
+    }
+    _infoBoardState.aiDots = aiFrame?.minimapDots ?? null;
+    _infoBoardState.playerCode = _infoBoardCachedCode;
+    _infoBoardState.playerHexCss = pHexCss;
+    let pRank = null;
+    if (myKeyHex && boardEntries.length) {
+      for (let bi = 0; bi < boardEntries.length; bi++) {
+        if (boardEntries[bi].pubkey === myKeyHex) { pRank = bi + 1; break; }
+      }
+    }
+    _infoBoardState.playerRank = pRank;
+    _infoBoardState.timeSec = timeSec;
+    ambience.userData.updateInfoBoards(_infoBoardState, false);
+  }
+
   // Pooled AI rival ground contact shadows + zero-draw-call AI wet rooster-tails, smoke, sparks & flames
   if (aiRace.active && aiRace.cars.length) {
     const rivalSnaps = aiRace.getRivalVfxSnapshot?.();
@@ -5191,6 +5302,9 @@ const sttrHandle = {
   setLighting: (mode) => {
     lighting.override = mode;
     lighting.update(performance.now() * 0.001, camera);
+    _infoBoardState.weatherKey = mode || "midday";
+    _infoBoardState.wet = !!(sim.wet ?? wet) || lighting.wetness > 0.35;
+    ambience.userData.updateInfoBoards?.(_infoBoardState, true);
     syncOptions();
   },
   setCamera: (mode) => {

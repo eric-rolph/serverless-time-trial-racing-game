@@ -1757,20 +1757,41 @@ export function buildWorldLayout(trackOrBytes, hash = null) {
         faceZ: -f.side[2] * sgn,
       });
     }
+    const outGantryX = pitLane
+      ? (pitLane.base[0] + pitLane.th0[0] * (pitLane.limitOutAlong + 2.2) + pitLane.fwdOut[0] * -2.9)
+      : null;
+    const outGantryZ = pitLane
+      ? (pitLane.base[2] + pitLane.th0[2] * (pitLane.limitOutAlong + 2.2) + pitLane.fwdOut[2] * -2.9)
+      : null;
     for (const jc of jumboCandidates) {
       if (raceDaySites.jumbotrons.length >= 2) break;
       const p = tryFlatSite(jc.px, jc.pz, 10.5, 2.2, 2.2);
       if (!p) continue;
+      // Keep pit-exit Jumbotron cleanly clear of the "PIT EXIT · END 80" gantry in cockpit view
+      let jx = p[0], jz = p[2];
+      if (pitLane && outGantryX !== null && Math.hypot(jx - outGantryX, jz - outGantryZ) < 38.0) {
+        jx += pitLane.fwdOut[0] * 3.8 + pitLane.th0[0] * 8.5;
+        jz += pitLane.fwdOut[2] * 3.8 + pitLane.th0[2] * 8.5;
+      }
+      const jy = sampleGroundHeight(jx, jz);
+      const jp = [jx, jy, jz];
       const fLen = Math.hypot(jc.faceX, jc.faceZ) || 1;
-      const yaw = Math.atan2(jc.faceX / fLen, jc.faceZ / fLen);
-      raceDaySites.jumbotrons.push({ pos: p, yaw, seed: Math.floor(rdRand() * 1e9) });
-      buildingFootprints.push({ x: p[0], z: p[2], r: 5.2 });
+      const fx = jc.faceX / fLen, fz = jc.faceZ / fLen;
+      const rx = fz, rz = -fx;
+      const yaw = Math.atan2(fx, fz);
+      raceDaySites.jumbotrons.push({ pos: jp, yaw, seed: Math.floor(rdRand() * 1e9) });
+      // Reserve clear structural footprint + tree-free spectator viewing corridor in front of screen!
+      buildingFootprints.push({ x: jx, z: jz, r: 9.2 });
+      buildingFootprints.push({ x: jx + fx * 9.0, z: jz + fz * 9.0, r: 9.5 });
+      buildingFootprints.push({ x: jx + fx * 17.0, z: jz + fz * 17.0, r: 9.0 });
+      buildingFootprints.push({ x: jx + fx * 8.0 - rx * 5.0, z: jz + fz * 8.0 - rz * 5.0, r: 6.5 });
+      buildingFootprints.push({ x: jx + fx * 8.0 + rx * 5.0, z: jz + fz * 8.0 + rz * 5.0, r: 6.5 });
       addWorldCollider({
         kind: CK_CONCRETE,
         material: CM_STEEL,
-        pos: [p[0], p[1] + 2.4, p[2]],
+        pos: [jx, jy + 2.4, jz],
         yaw,
-        half: [1.1, 2.4, 0.9],
+        half: [4.6, 2.4, 1.3],
       });
     }
 

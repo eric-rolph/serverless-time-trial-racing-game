@@ -164,8 +164,91 @@ describe("Race-day spectators, trackside venues & driveable iRacing pit lane", (
       expect(amb.getObjectByName("RV camp flags")).toBeTruthy();
       expect(amb.getObjectByName("RV BBQ smoke")).toBeTruthy();
       expect(amb.getObjectByName("Fan zone plaza")).toBeTruthy();
-      expect(amb.getObjectByName("Trackside LED Jumbotron")).toBeTruthy();
+      const jumbotron = amb.getObjectByName("Trackside LED Jumbotron");
+      expect(jumbotron).toBeTruthy();
+      expect(jumbotron.getObjectByName("Jumbotron concrete footings")).toBeTruthy();
+      expect(jumbotron.getObjectByName("Jumbotron galvanized lattice truss")).toBeTruthy();
+      expect(jumbotron.getObjectByName("Jumbotron LED housing bezel")).toBeTruthy();
+      const jumboScreen = jumbotron.getObjectByName("Jumbotron SMD LED screen");
+      expect(jumboScreen).toBeTruthy();
+      expect(jumbotron.getObjectByName("Jumbotron rear modular cabinets")).toBeTruthy();
+      expect(jumbotron.getObjectByName("Jumbotron aviation beacons")).toBeTruthy();
       expect(amb.getObjectByName("FIA Medical & Safety Car bay")).toBeTruthy();
+
+      // Outdoor SMD LED shader (Jumbotron & Timing Tower) compiles cleanly with strict smoothstep(a < b)
+      expect(jumboScreen.material.customProgramCacheKey?.()).toBe("ApexOutdoorSmdLed2026_v1_jumbotron");
+      const ledShader = {
+        vertexShader: THREE.ShaderLib.standard.vertexShader,
+        fragmentShader: THREE.ShaderLib.standard.fragmentShader,
+        uniforms: {},
+      };
+      jumboScreen.material.onBeforeCompile(ledShader);
+      expect(ledShader.fragmentShader).toContain("uLedGrid");
+      expect(ledShader.fragmentShader).toContain("uCabGrid");
+      expect(ledShader.fragmentShader).toContain("uNitRange");
+      for (const m of ledShader.fragmentShader.matchAll(smoothRe)) {
+        expect(Number(m[1])).toBeLessThan(Number(m[2]));
+      }
+
+      // Live info-board telemetry updates run cleanly across AI Race, Time Trial, Wet & Night with ZERO material.needsUpdate
+      expect(typeof amb.userData.updateInfoBoards).toBe("function");
+      const ledVersionBefore = jumboScreen.material.version;
+      amb.userData.updateInfoBoards({
+        mode: "ai_race",
+        venue: amb.userData.venue,
+        lap: 2,
+        totalLaps: 3,
+        flagMode: 0,
+        wet: false,
+        weatherKey: "midday",
+        speedUnit: "km/h",
+        liveSpeedKmh: 285,
+        speedTrapKmh: 318,
+        bestMs: 78420,
+        lastMs: 79150,
+        optimalMs: 77900,
+        sectorBests: [24100, 28600, 25200],
+        sectorStates: [4, 3, 1],
+        standings: [
+          { pos: 1, code: "BRE", hexCss: "#e83428", gapSec: 0, isPlayer: false },
+          { pos: 2, code: "ERI", hexCss: "#2d8cf0", gapSec: 0.4, isPlayer: true },
+        ],
+        boardEntries: [],
+        carPos: [track.center[0][0], track.center[0][1], track.center[0][2]],
+        ghostPos: null,
+        aiDots: [{ pos: track.center[5], hexCss: "#e83428", code: "BRE" }],
+        playerCode: "ERI",
+        playerHexCss: "#2d8cf0",
+        playerRank: null,
+        timeSec: 12.5,
+      }, true);
+      amb.userData.updateInfoBoards({
+        mode: "trial",
+        venue: amb.userData.venue,
+        lap: 1,
+        totalLaps: 1,
+        flagMode: 1,
+        wet: true,
+        weatherKey: "wet",
+        speedUnit: "mph",
+        liveSpeedKmh: 240,
+        speedTrapKmh: 295,
+        bestMs: 82100,
+        lastMs: 82400,
+        optimalMs: 81500,
+        sectorBests: [25000, 30000, 26500],
+        sectorStates: [3, 2, 1],
+        standings: null,
+        boardEntries: [{ name: "ALEX", ms: 81200 }, { name: "ERI", ms: 82100 }],
+        carPos: [track.center[10][0], track.center[10][1], track.center[10][2]],
+        ghostPos: track.center[12],
+        aiDots: null,
+        playerCode: "ERI",
+        playerHexCss: "#e83428",
+        playerRank: 2,
+        timeSec: 14.0,
+      }, true);
+      expect(jumboScreen.material.version).toBe(ledVersionBefore);
 
       // Pit lollipop state transition works cleanly with zero material.needsUpdate
       amb.userData.setPitBoxState(true, true, false);
