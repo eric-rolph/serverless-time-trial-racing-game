@@ -9,6 +9,12 @@
 // interact with it once (press/turn it) — the setup panel says so.
 
 import { cancelButtonCapture, readReportBit, startButtonCapture } from "./hid-input.js";
+import {
+  createNormalizedPadState,
+  findHandheldPad,
+  padGlyphs,
+  readNormalizedPad,
+} from "./gamepad-profiles.js";
 
 const CAL_KEY = "sttr-input-cal-v2"; // v1 was single-device; ignored on load
 const STEER_KEY = "sttr-steer-settings";
@@ -186,6 +192,8 @@ export class Input {
       steer: 0, throttle: 0, brake: 0, handbrake: false,
       shiftUp: false, shiftDown: false, source: "keyboard", padTs: 0, device: "keyboard",
     };
+    this._normPad = createNormalizedPadState();
+    this._uiPad = createNormalizedPadState();
     this._kbOut = { steer: 0, throttle: 0, brake: 0, handbrake: false };
     this._liveOut = {
       speed: 0, steerAngle: 0, frontSlip: 0, rearSlip: 0,
@@ -241,6 +249,8 @@ export class Input {
     this.kThrottleDemand = this.kBrakeDemand = 0;
     this.padSteer = 0;
     this.padSteerActive = false;
+    this.padThrottle = 0;
+    this.padBrake = 0;
     this.autoPulseBits = this.autoPulseT = this.autoCooldown = 0;
     this.autoUpHoldT = 0;
     this.autoDownHoldT = 0;
@@ -305,14 +315,23 @@ export class Input {
   }
 
   _findStandardPad(pads) {
-    for (let i = 0; i < pads.length; i++) {
-      if (pads[i].mapping === "standard") return pads[i];
-    }
-    return null;
+    return findHandheldPad(pads);
   }
 
-  /** Held shift-button state across all sources: keyboard Q/E, standard-pad
-   *  LB(4)/RB(5), and mapped wheel-shifter HID bits. Momentary state only —
+  /** Active handheld gamepad (W3C standard or auto-normalized DirectInput/evdev). */
+  activeHandheldPad(pads = this.gamepads()) {
+    return this.kbAssist?.keyboardOnly ? null : findHandheldPad(pads);
+  }
+
+  /** Normalized UI/button snapshot for the active handheld gamepad (or null). */
+  readHandheldUI(pads = this.gamepads()) {
+    const pad = this.activeHandheldPad(pads);
+    if (!pad) return null;
+    return readNormalizedPad(pad, this._uiPad);
+  }
+
+  /** Held shift-button state across all sources: keyboard Q/E, handheld-pad
+   *  LB/RB (L1/R1), and mapped wheel-shifter HID bits. Momentary state only —
    *  edge detection is the kernel's job (DRIVETRAIN §1). */
   readShiftBits(pads) {
     let up = this.keys.has("KeyE");
@@ -320,8 +339,9 @@ export class Input {
     if (this.kbAssist?.keyboardOnly) return (up ? FLAG_SHIFT_UP : 0) | (down ? FLAG_SHIFT_DOWN : 0);
     const std = this._findStandardPad(pads);
     if (std) {
-      down ||= std.buttons[4]?.pressed ?? false;
-      up ||= std.buttons[5]?.pressed ?? false;
+      const np = readNormalizedPad(std, this._normPad);
+      down ||= np.lb;
+      up ||= np.rb;
     }
     if (!up && this.cal?.shiftUp) up = readReportBit(this.cal.shiftUp);
     if (!down && this.cal?.shiftDown) down = readReportBit(this.cal.shiftDown);
@@ -537,11 +557,18 @@ export class Input {
         for (let i = 0; i < boundIds.length; i++) {
           if (this.padById(boundIds[i], pads)) present++;
         }
-        return `rig: ${present}/${boundIds.length} bound device(s) present`;
+        if (present > 0) {
+          return `rig: ${present}/${boundIds.length} bound device(s) present`;
+        }
       }
       const std = this._findStandardPad(pads);
       if (std) {
-        return `${std.id.slice(0, 40)} (standard mapping) — A = handbrake, LB/RB = shift`;
+        const g = padGlyphs(std);
+        const mode = std.mapping === "standard" ? g.label : `${g.label} · auto-mapped`;
+        return `${std.id.slice(0, 38)} (${mode}) — ${g.gas}/${g.brake} Gas/Brake, ${g.handbrake} Handbrake, ${g.shiftDown}/${g.shiftUp} Shift`;
+      }
+      if (boundIds.length) {
+        return `rig: 0/${boundIds.length} bound device(s) present`;
       }
     }
     return !keyboardOnly && pads.length
@@ -929,6 +956,8 @@ export class Input {
     if (!Number.isFinite(this.kThrottle)) this.kThrottle = 0;
     if (!Number.isFinite(this.kBrake)) this.kBrake = 0;
     if (!Number.isFinite(this.padSteer)) this.padSteer = 0;
+    if (!Number.isFinite(this.padThrottle)) this.padThrottle = 0;
+    if (!Number.isFinite(this.padBrake)) this.padBrake = 0;
     const keyboardOnly = this.kbAssist?.keyboardOnly;
     const pads = keyboardOnly ? EMPTY_PADS : this.gamepads();
     this.kFine = false;
@@ -937,64 +966,83 @@ export class Input {
     const hasKbDrive = this._hasKbDrive();
     const kbMoving = hasKbDrive || Math.abs(this.kSteer) > 1e-4 || this.kThrottle > 1e-4 || this.kBrake > 1e-4;
     let sampled = false;
-    // Calibrated multi-device rig takes precedence — any bound AXIS channel
-    // activates it (unbound channels read 0 / fall back to keys; a lone
-    // shifter binding must not hijack a standard pad's axes). An idle rig
-    // never hijacks active or coasting keyboard driving.
+    // Calibrated multi-device rig takes precedence when at least one bound rig
+    // device is actually connected. An offline saved rig never blocks a plugged-in
+    // handheld controller, and an idle rig yields to active keyboard or pad driving.
     if (!keyboardOnly && this.cal) {
       const boundIds = this._getBoundIds();
       if (boundIds.length) {
         const rawSteer = this.readChannel("steer", true, pads);
         const rawThrottle = this.readChannel("throttle", false, pads);
         const rawBrake = this.readChannel("brake", false, pads);
-        const rigSteer = rawSteer !== null
-          ? shapeSteer(rawSteer, s.range ? Math.max(1, s.range / (2 * RIM_LOCK_DEG)) : s.sensitivity, s.invert)
-          : null;
-        const rigThrottle = rawThrottle;
-        const rigBrake = rawBrake;
-        const rigHb = (this.readChannel("handbrake", false, pads) ?? 0) > 0.5;
-        const rigActive = Math.abs(rigSteer ?? 0) > 0.03 || (rigThrottle ?? 0) > 0.03 || (rigBrake ?? 0) > 0.03 || rigHb;
-        if (rigActive || (!kbMoving && !this.kbOwned)) {
-          if (rigActive) {
-            this.kbOwned = false;
-            this.padSteer = 0;
-            this.padSteerActive = false;
-            if (rawSteer !== null) {
-              this.kSteer = 0;
-              this.kCounterEnv = this.kFrontTrim = this.kYawTrim = 0;
-            }
-            if (rawThrottle !== null) this.kThrottle = this.kThrottleDemand = 0;
-            if (rawBrake !== null) this.kBrake = this.kBrakeDemand = 0;
-          }
-          const kb = (rawSteer === null || rawThrottle === null || rawBrake === null)
-            ? this.sampleKeyboard(dtSec, simState)
+        const rawHb = this.readChannel("handbrake", false, pads);
+        const rigConnected =
+          rawSteer !== null || rawThrottle !== null || rawBrake !== null || rawHb !== null;
+        if (rigConnected) {
+          const rigSteer = rawSteer !== null
+            ? shapeSteer(rawSteer, s.range ? Math.max(1, s.range / (2 * RIM_LOCK_DEG)) : s.sensitivity, s.invert)
             : null;
-          let rigTs = 0;
-          for (let i = 0; i < boundIds.length; i++) {
-            const ts = finite(this.padById(boundIds[i], pads)?.timestamp);
-            if (ts > rigTs) rigTs = ts;
+          const rigThrottle = rawThrottle;
+          const rigBrake = rawBrake;
+          const rigHb = (rawHb ?? 0) > 0.5;
+          const rigActive = Math.abs(rigSteer ?? 0) > 0.03 || (rigThrottle ?? 0) > 0.03 || (rigBrake ?? 0) > 0.03 || rigHb;
+          // If the rig is idle, check whether a separate handheld gamepad is actively moving.
+          let separatePadActive = false;
+          if (!rigActive) {
+            const hp = this._findStandardPad(pads);
+            if (hp && !boundIds.includes(hp.id)) {
+              const np = readNormalizedPad(hp, this._normPad);
+              separatePadActive =
+                Math.abs(np.steerX) > 0.12 || np.throttle > 0.05 || np.brake > 0.05 || np.south;
+            }
           }
-          // Match rim degrees on high-rotation bases. Shorter ranges scale
-          // to full car lock, so tight turns remain accessible.
-          out.steer = rigSteer !== null ? rigSteer : kb.steer;
-          out.throttle = rigThrottle !== null ? rigThrottle : kb.throttle;
-          out.brake = rigBrake !== null ? rigBrake : kb.brake;
-          out.handbrake = rigHb || this.keys.has("Space");
-          out.source = rawSteer !== null || rawThrottle !== null || rawBrake !== null ? "analog" : "keyboard";
-          out.padTs = rigTs;
-          out.device = "rig";
-          sampled = true;
+          if (rigActive || (!kbMoving && !this.kbOwned && !separatePadActive)) {
+            if (rigActive) {
+              this.kbOwned = false;
+              this.padSteer = 0;
+              this.padThrottle = 0;
+              this.padBrake = 0;
+              this.padSteerActive = false;
+              if (rawSteer !== null) {
+                this.kSteer = 0;
+                this.kCounterEnv = this.kFrontTrim = this.kYawTrim = 0;
+              }
+              if (rawThrottle !== null) this.kThrottle = this.kThrottleDemand = 0;
+              if (rawBrake !== null) this.kBrake = this.kBrakeDemand = 0;
+            }
+            const kb = (rawSteer === null || rawThrottle === null || rawBrake === null)
+              ? this.sampleKeyboard(dtSec, simState)
+              : null;
+            let rigTs = 0;
+            for (let i = 0; i < boundIds.length; i++) {
+              const ts = finite(this.padById(boundIds[i], pads)?.timestamp);
+              if (ts > rigTs) rigTs = ts;
+            }
+            // Match rim degrees on high-rotation bases. Shorter ranges scale
+            // to full car lock, so tight turns remain accessible.
+            out.steer = rigSteer !== null ? rigSteer : kb.steer;
+            out.throttle = rigThrottle !== null ? rigThrottle : kb.throttle;
+            out.brake = rigBrake !== null ? rigBrake : kb.brake;
+            out.handbrake = rigHb || this.keys.has("Space");
+            out.source = rawSteer !== null || rawThrottle !== null || rawBrake !== null ? "analog" : "keyboard";
+            out.padTs = rigTs;
+            out.device = "rig";
+            sampled = true;
+          }
         }
       }
     }
-    // Zero-config controllers: prefer a standard-mapped pad among ALL devices.
-    // W3C Gamepad axes[0] reports left = -1, right = +1 → negate for kernel (+1 = LEFT).
+    // Zero-config handheld controllers: W3C "standard" pads (Xbox, PS5 DualSense,
+    // PS4 DualShock 4, Switch Pro, Steam Input) AND auto-normalized raw DirectInput /
+    // Linux evdev pads (Firefox DualSense, Logitech F310 D-mode, generic USB pads).
+    // W3C / DirectInput axes[0] reports left = -1, right = +1 → negate for kernel (+1 = LEFT).
     // An idle connected gamepad never hijacks active or coasting keyboard driving.
     if (!sampled) {
       const std = this._findStandardPad(pads);
       if (std) {
+        const np = readNormalizedPad(std, this._normPad);
         const d = s.deadZone > 0 ? s.deadZone : 0.08;
-        const ax = finite(std.axes[0]);
+        const ax = finite(np.steerX);
         const dz = Math.abs(ax) < d ? 0 : (ax - Math.sign(ax) * d) / (1 - d);
         const rawPad = -dz || 0;
         const tel = simState === null ? null : this.readLiveTelemetry(simState);
@@ -1026,11 +1074,24 @@ export class Input {
           padSteer = moveToward(this.padSteer, targetPadSteer, rate * dtSec);
           if (targetPadSteer === 0 && Math.abs(padSteer) < 0.002) padSteer = 0;
         }
-        const padThrottle = Math.max(0, Math.min(1, finite(std.buttons[7]?.value)));
-        const rawPadBrake = Math.max(0, Math.min(1, finite(std.buttons[6]?.value)));
-        const padBrake = s.brakeCurve > 1 ? Math.pow(rawPadBrake, s.brakeCurve) : rawPadBrake;
-        const padHb = !!(std.buttons[0]?.pressed);
-        const padActive = Math.abs(rawPadSteer) > 0.03 || padThrottle > 0.03 || padBrake > 0.03 || padHb;
+        // Trigger rest-drift suppression (< 1%) prevents worn triggers from dragging
+        // brakes down straights while keeping 0.50 linear inputs exact.
+        const rawPadThrottle = np.throttle < 0.01 ? 0 : np.throttle;
+        const rawPadBrakeIn = np.brake < 0.01 ? 0 : np.brake;
+        const brakeScaled = (s.brakeStart > 0 || s.brakeEnd < 1)
+          ? Math.max(0, Math.min(1, (rawPadBrakeIn - s.brakeStart) / (s.brakeEnd - s.brakeStart)))
+          : rawPadBrakeIn;
+        const curvedBrake = s.brakeCurve > 1 ? Math.pow(brakeScaled, s.brakeCurve) : brakeScaled;
+        // Digital-trigger controllers (Switch Pro ZL/ZR, budget DirectInput USB pads)
+        // smoothly modulate binary 0/1 triggers while driving so they don't snap-lock.
+        let padThrottle = rawPadThrottle;
+        let padBrake = curvedBrake;
+        if (np.digitalTriggers && simState !== null) {
+          padThrottle = pedalStep(this.padThrottle, rawPadThrottle, 4.2, 14, dtSec);
+          padBrake = pedalStep(this.padBrake, curvedBrake, 7.2, 16, dtSec);
+        }
+        const padHb = np.south;
+        const padActive = Math.abs(rawPadSteer) > 0.03 || rawPadThrottle > 0.03 || rawPadBrakeIn > 0.03 || padHb;
         if (padActive || (!kbMoving && !this.kbOwned)) {
           if (padActive) {
             this.kbOwned = false;
@@ -1039,6 +1100,8 @@ export class Input {
             this.kCounterEnv = this.kFrontTrim = this.kYawTrim = 0;
           }
           this.padSteer = padSteer;
+          this.padThrottle = padThrottle;
+          this.padBrake = padBrake;
           this.padSteerActive = true;
           out.steer = padSteer;
           out.throttle = padThrottle;
@@ -1055,6 +1118,8 @@ export class Input {
       // Keyboard: speed-sensitive progressive steering + optional TC/ABS/stability.
       if (hasKbDrive) this.kbOwned = true;
       this.padSteer = 0;
+      this.padThrottle = 0;
+      this.padBrake = 0;
       this.padSteerActive = false;
       const kb = this.sampleKeyboard(dtSec, simState);
       out.steer = kb.steer;

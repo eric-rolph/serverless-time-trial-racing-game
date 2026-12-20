@@ -454,7 +454,7 @@
     <button id="displayTab" role="tab" aria-controls="displayPanel" aria-selected="true" tabindex="0">Display</button>
     <button id="assistsTab" role="tab" aria-controls="assistsPanel" aria-selected="false" tabindex="-1">Driving</button>
     <button id="soundTab" role="tab" aria-controls="soundPanel" aria-selected="false" tabindex="-1">Sound</button>
-    <button id="rigTab" role="tab" aria-controls="rigPanel" aria-selected="false" tabindex="-1">Wheel &amp; pedals</button>
+    <button id="rigTab" role="tab" aria-controls="rigPanel" aria-selected="false" tabindex="-1">Controller &amp; wheel</button>
     <button id="feedbackTab" role="tab" aria-controls="feedbackPanel" aria-selected="false" tabindex="-1">Feedback</button>
   </div>
   <div id="setupBody">
@@ -504,7 +504,7 @@
         <kbd>T</kbd> Telemetry &nbsp; <kbd>V</kbd> Ghost line &nbsp; <kbd>K</kbd> Pit limiter &nbsp; <kbd>F</kbd> Performance &nbsp; <kbd>X</kbd> CSV<br>
         <kbd>R</kbd> Restart &nbsp; <kbd>Esc</kbd> Session menu &nbsp; <kbd>I</kbd> Setup<br>
         <strong>Replay:</strong> <kbd>Space</kbd> Play/Pause &nbsp; <kbd>←</kbd>/<kbd>→</kbd> Seek ±5 s &nbsp; <kbd>P</kbd> Photo &nbsp; <kbd>H</kbd> Hide overlays<br>
-        <strong>Controller:</strong> Stick Steer &nbsp; RT/LT Gas/Brake &nbsp; A Handbrake &nbsp; LB/RB Shift &nbsp; Y Camera &nbsp; View Restart &nbsp; Menu Pause</p>
+        <span id="padLegend"><strong>Controller (PS5 / Xbox / Generic):</strong> L-Stick Steer &nbsp; RT/R2 Gas &nbsp; LT/L2 Brake &nbsp; A/× Drive &amp; Handbrake &nbsp; LB/RB (L1/R1) Shift &nbsp; Y/△ Camera &nbsp; X/□ Pit Limiter &nbsp; B/○ Auto/Manual &nbsp; View/Create Restart &nbsp; Menu/Options Pause &nbsp; R-Stick Orbit</span></p>
     </section>
     <section id="soundPanel" role="tabpanel" aria-labelledby="soundTab" hidden>
       <div id="soundStage">
@@ -530,7 +530,7 @@
         <label for="steerSens" class="sub">Sensitivity</label>
         <input type="range" id="steerSens" min="0.4" max="2.6" step="0.05" value="1">
         <output id="steerSensVal" for="steerSens">1.0×</output></div>
-      <h3>Calibration <span class="sub">Move each wheel or pedal once to wake it.</span></h3>
+      <h3>Calibration <span class="sub">PS5, Xbox, Switch &amp; generic controllers work plug-and-play (press any button to wake). Use Detect below for sim wheels &amp; pedals.</span></h3>
       <div class="row" style="align-items:flex-start"><label>Devices</label>
         <span id="gpName" class="sub" style="flex:1">none detected</span></div>
       <div class="row"><label for="wheelRange">Wheel range</label>

@@ -45,6 +45,7 @@ import { RackTrace, TelemetryHUD, driverWheelIndices } from "./telemetry.js";
 import { FanatecFFB } from "./ffb.js";
 import { CockpitFeel } from "./cockpit-feel.js";
 import { GamepadHaptics } from "./haptics.js";
+import { isHandheldPad, padGlyphs } from "./gamepad-profiles.js";
 import { addHidDevices, autoReconnectHid, hidDiagnostics, hidDump, hidVirtualPads, registerHidDevice } from "./hid-input.js";
 
 const $ = (id) => document.getElementById(id);
@@ -2735,45 +2736,252 @@ const _postFxParams = {
   exposure: 1, capture: false, focusDistance: 10, aperture: 0,
   bloomStrength: 0.4, bloomThreshold: 1.05, speedNorm: 0, wetness: 0, timeSec: 0, cockpit: false,
 };
-let prevPadStart = false, prevPadView = false, prevPadY = false;
-function pollGamepadUI() {
-  if (config.open || input.kbAssist.keyboardOnly || graphicsLost || preparing || turnsDialog.open || $("circuits").open) {
-    prevPadStart = prevPadView = prevPadY = false;
+const _prevPad = {
+  south: false, east: false, west: false, north: false,
+  lb: false, rb: false, view: false, menu: false,
+  up: false, down: false, left: false, right: false,
+  stickDirX: 0, stickDirY: 0, stickRepeatAt: 0,
+};
+let lastPadFamily = null;
+function resetPrevPad() {
+  _prevPad.south = _prevPad.east = _prevPad.west = _prevPad.north = false;
+  _prevPad.lb = _prevPad.rb = _prevPad.view = _prevPad.menu = false;
+  _prevPad.up = _prevPad.down = _prevPad.left = _prevPad.right = false;
+  _prevPad.stickDirX = _prevPad.stickDirY = 0;
+}
+function syncPadLegend(pad) {
+  if (!pad) return;
+  const g = padGlyphs(pad);
+  if (g.family === lastPadFamily) return;
+  lastPadFamily = g.family;
+  const el = $("padLegend");
+  if (!el) return;
+  el.textContent = "";
+  const strong = document.createElement("strong");
+  strong.textContent = `${g.label} controller: `;
+  el.append(
+    strong,
+    `${g.steer} Steer · ${g.gas}/${g.brake} Gas/Brake · ${g.handbrake} Drive/Handbrake · ${g.shiftDown}/${g.shiftUp} Shift · ${g.camera} Camera · ${g.limiter} Pit Limiter · ${g.gearbox} Auto/Manual · ${g.restart} Restart · ${g.pause} Pause · R-Stick Orbit`,
+  );
+}
+addEventListener("gamepadconnected", (e) => {
+  const gp = e.gamepad;
+  if (!gp || input.kbAssist.keyboardOnly || !isHandheldPad(gp)) return;
+  syncPadLegend(gp);
+  const g = padGlyphs(gp);
+  const label = (gp.id || g.label).split("(")[0].trim().slice(0, 34);
+  setStatus(`${label} connected — ${g.gas}/${g.brake} Gas/Brake · ${g.confirm} Drive · ${g.camera} Camera · ${g.pause} Pause`, "ok");
+});
+addEventListener("gamepaddisconnected", (e) => {
+  haptics.stop();
+  const remaining = input.activeHandheldPad();
+  if (started && !frozen && !menu.open && !config.open && lastInputSource === "gamepad" && !remaining) {
+    showMenu("Paused", "Controller disconnected. Reconnect it or resume with keyboard.");
+  } else if (!remaining && e.gamepad && isHandheldPad(e.gamepad)) {
+    setStatus("Controller disconnected");
+  }
+});
+function cycleGridTab(dir) {
+  const tabs = ["trial", "ai_race", "board"];
+  const cur = !$("board").hidden ? 2 : raceSettings.sessionMode === "ai_race" ? 1 : 0;
+  const next = tabs[(cur + dir + tabs.length) % tabs.length];
+  if (next === "board") boardView(true);
+  else selectSessionMode(next);
+}
+function moveMenuFocus(dir) {
+  const btns = [...document.querySelectorAll("#menu .actions button")].filter((b) => !b.hidden && !b.disabled);
+  if (!btns.length) return;
+  const idx = btns.indexOf(document.activeElement);
+  const next = idx < 0 ? (dir > 0 ? 0 : btns.length - 1) : (idx + dir + btns.length) % btns.length;
+  btns[next].focus({ preventScroll: true });
+}
+function activateMenuButton() {
+  const btns = [...document.querySelectorAll("#menu .actions button")].filter((b) => !b.hidden && !b.disabled);
+  if (!btns.length) return;
+  const active = btns.includes(document.activeElement)
+    ? document.activeElement
+    : btns.find((b) => b.classList.contains("primary")) ?? btns[0];
+  active.click();
+}
+function cycleSetupTab(dir) {
+  const tabs = [...document.querySelectorAll('#settingsTabs [role="tab"]')];
+  if (!tabs.length) return;
+  const cur = Math.max(0, tabs.findIndex((t) => t.getAttribute("aria-selected") === "true"));
+  tabs[(cur + dir + tabs.length) % tabs.length].click();
+}
+function pollGamepadUI(dtMs = 16.67) {
+  if (input.kbAssist.keyboardOnly || graphicsLost || preparing) {
+    resetPrevPad();
     return;
   }
-  const pads = input.gamepads();
-  let std = null;
-  for (let i = 0; i < pads.length; i++) {
-    if (pads[i].mapping === "standard") { std = pads[i]; break; }
-  }
-  if (!std) {
-    prevPadStart = prevPadView = prevPadY = false;
+  const pad = input.activeHandheldPad();
+  if (!pad) {
+    resetPrevPad();
     return;
   }
-  const startDown = !!std.buttons[9]?.pressed;
-  const viewDown = !!std.buttons[8]?.pressed;
-  const yDown = !!std.buttons[3]?.pressed;
-  const startEdge = startDown && !prevPadStart;
-  const viewEdge = viewDown && !prevPadView;
-  const yEdge = yDown && !prevPadY;
-  prevPadStart = startDown;
-  prevPadView = viewDown;
-  prevPadY = yDown;
+  syncPadLegend(pad);
+  const np = input.readHandheldUI();
+  if (!np) {
+    resetPrevPad();
+    return;
+  }
+  const now = performance.now();
+  const southEdge = np.south && !_prevPad.south;
+  const eastEdge = np.east && !_prevPad.east;
+  const westEdge = np.west && !_prevPad.west;
+  const northEdge = np.north && !_prevPad.north;
+  const lbEdge = np.lb && !_prevPad.lb;
+  const rbEdge = np.rb && !_prevPad.rb;
+  const viewEdge = np.view && !_prevPad.view;
+  const menuEdge = np.menu && !_prevPad.menu;
+  const upEdge = np.dpadUp && !_prevPad.up;
+  const downEdge = np.dpadDown && !_prevPad.down;
+  const leftEdge = np.dpadLeft && !_prevPad.left;
+  const rightEdge = np.dpadRight && !_prevPad.right;
+  _prevPad.south = np.south;
+  _prevPad.east = np.east;
+  _prevPad.west = np.west;
+  _prevPad.north = np.north;
+  _prevPad.lb = np.lb;
+  _prevPad.rb = np.rb;
+  _prevPad.view = np.view;
+  _prevPad.menu = np.menu;
+  _prevPad.up = np.dpadUp;
+  _prevPad.down = np.dpadDown;
+  _prevPad.left = np.dpadLeft;
+  _prevPad.right = np.dpadRight;
 
-  if (startEdge) {
-    if (viewer) {
+  // Left-stick menu navigation with comfortable 220 ms repeat
+  const stickX = np.steerX < -0.58 ? -1 : np.steerX > 0.58 ? 1 : 0;
+  const stickY = np.steerY < -0.58 ? -1 : np.steerY > 0.58 ? 1 : 0;
+  let navX = (rightEdge ? 1 : 0) - (leftEdge ? 1 : 0);
+  let navY = (downEdge ? 1 : 0) - (upEdge ? 1 : 0);
+  if (menu.open || turnsDialog.open) {
+    if (stickX !== 0 && (stickX !== _prevPad.stickDirX || now >= _prevPad.stickRepeatAt)) {
+      navX ||= stickX;
+      _prevPad.stickRepeatAt = now + 220;
+    }
+    if (stickY !== 0 && (stickY !== _prevPad.stickDirY || now >= _prevPad.stickRepeatAt)) {
+      navY ||= stickY;
+      _prevPad.stickRepeatAt = now + 220;
+    }
+  }
+  _prevPad.stickDirX = stickX;
+  _prevPad.stickDirY = stickY;
+
+  const typing = !!document.activeElement?.closest?.("input[type='text'],textarea");
+
+  // 1. Setup modal open
+  if (config.open) {
+    if (lbEdge) cycleSetupTab(-1);
+    else if (rbEdge) cycleSetupTab(1);
+    else if (eastEdge || menuEdge) config.close();
+    return;
+  }
+
+  // 2. Corner Practice or Circuit Picker modal open
+  if (turnsDialog.open) {
+    if (eastEdge || menuEdge) turnsDialog.close();
+    else if (navX < 0) $("prevTurn")?.click();
+    else if (navX > 0) $("nextTurn")?.click();
+    else if (southEdge) $("driveTurn")?.click();
+    else if (westEdge) $("watchTurn")?.click();
+    return;
+  }
+  if ($("circuits").open) {
+    if (eastEdge || menuEdge) $("circuits").close();
+    return;
+  }
+
+  // 3. Replay / Photo mode
+  if (viewer) {
+    if (menuEdge || eastEdge) {
       if (photo.active) photo.close();
       else exitReplay(false);
-    } else if (menu.open) {
+    } else if (!photo.active) {
+      if (southEdge) $("playRecording")?.click();
+      else if (northEdge) $("reviewCamera")?.click();
+      else if (lbEdge || leftEdge) controls.key({ code: "ArrowLeft", target: document.body, preventDefault() {} });
+      else if (rbEdge || rightEdge) controls.key({ code: "ArrowRight", target: document.body, preventDefault() {} });
+    }
+    return;
+  }
+
+  // 4. Pause / Lap-Complete / Race-Finish menu
+  if (menu.open) {
+    if (typing) {
+      if (eastEdge || menuEdge) document.activeElement.blur();
+      return;
+    }
+    if (navX < 0 || navY < 0) moveMenuFocus(-1);
+    else if (navX > 0 || navY > 0) moveMenuFocus(1);
+    else if (southEdge) activateMenuButton();
+    else if (eastEdge || menuEdge) {
       if (frozen) leaveTrack();
       else menu.close();
-    } else if (started) {
-      showMenu();
+    } else if (viewEdge) {
+      restartSession();
     }
+    return;
+  }
+
+  // 5. Title screen / Starting Grid (full controller navigation + right-stick showroom orbit)
+  if (!started) {
+    if (typing) {
+      if (eastEdge || menuEdge) document.activeElement.blur();
+      return;
+    }
+    if (lbEdge) { cycleGridTab(-1); return; }
+    if (rbEdge) { cycleGridTab(1); return; }
+    if (!$("board").hidden) {
+      if (eastEdge || menuEdge) boardView(false);
+      return;
+    }
+    if (!gridBlocked()) {
+      const dtSec = Math.min(0.05, Math.max(0, dtMs / 1000));
+      if (Math.abs(np.rightX) > 0.12 || Math.abs(np.rightY) > 0.12) {
+        orbit.yaw -= np.rightX * 115 * dtSec;
+        orbit.pitch = Math.max(-10, Math.min(72, orbit.pitch + np.rightY * 55 * dtSec));
+      }
+      if (southEdge || menuEdge) {
+        startFirstRun();
+      } else if (leftEdge || rightEdge) {
+        const idx = TEAM_LIVERIES.findIndex((t) => t.id === activeTeamLivery.id);
+        const dir = rightEdge ? 1 : -1;
+        const next = TEAM_LIVERIES[(Math.max(0, idx) + dir + TEAM_LIVERIES.length) % TEAM_LIVERIES.length];
+        if (next) selectTeamLivery(next.id);
+      } else if (upEdge || downEdge) {
+        cycleLight();
+      } else if (northEdge) {
+        cycleCamera();
+      } else if (westEdge) {
+        input.setGearMode(!input.gearAuto);
+      } else if (viewEdge) {
+        showSetup();
+      }
+    }
+    return;
+  }
+
+  // 6. Live On-Track Driving shortcuts (steer/pedals/handbrake/shift run at 400 Hz in input.js)
+  if (menuEdge) {
+    showMenu();
   } else if (viewEdge) {
-    if (!viewer && (started || menu.open)) restartSession();
-  } else if (yEdge) {
-    if (!photo.active && !menu.open) cycleCamera();
+    restartSession();
+  } else if (northEdge) {
+    cycleCamera();
+  } else if (westEdge && !drill && ambience.userData.pitLane) {
+    const on = pitMgr.toggleManualLimiter();
+    setStatus(on ? "Pit speed limiter ON (80 km/h)" : "Pit speed limiter OFF");
+  } else if (eastEdge) {
+    input.setGearMode(!input.gearAuto);
+  } else if (leftEdge) {
+    toggleTelemetry();
+  } else if (rightEdge) {
+    $("drivingLine")?.click();
+    setStatus($("drivingLine")?.checked ? "Reference line on with a ghost" : "Reference line off");
+  } else if (upEdge) {
+    cycleLight();
   }
 }
 let snapLens = true;
@@ -3251,7 +3459,7 @@ function renderFrame(now) {
     ensureCanvasSize(); // heal a 0×0 boot buffer / DPR change (see resize)
     const dtMs = Math.max(0, Math.min(now - last, 250)); // monotonic + anti-spiral clamp
     if (now > last) last = now;
-    pollGamepadUI();
+    pollGamepadUI(dtMs);
     if (viewer) {
       const tape = viewer.recording.tape;
       tape.advance(dtMs);
