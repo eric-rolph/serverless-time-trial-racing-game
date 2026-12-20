@@ -17,7 +17,7 @@ const COND = {
     stars: 0.0, wetness: 0.0, envInt: .96,
     fog: 0xdfb28a, fogNear: 145, fogFar: 1320,
     exposure: 1.05, bloomStrength: .34, bloomThreshold: 1.12,
-    head: 0.0, glow: 0.68, pole: 0.0,
+    head: 0.0, glow: 0.68, pole: 0.0, atmoHaze: 0.36,
   },
   midday: {
     el: 48, az: 61, sunColor: 0xfff4dc, sunInt: 4.90,
@@ -28,7 +28,18 @@ const COND = {
     stars: 0.0, wetness: 0.0, envInt: .88,
     fog: 0x9ebfd8, fogNear: 120, fogFar: 1180,
     exposure: .94, bloomStrength: .24, bloomThreshold: 1.22,
-    head: 0.0, glow: 0.22, pole: 0.0,
+    head: 0.0, glow: 0.22, pole: 0.0, atmoHaze: 0.0,
+  },
+  hazy: {
+    el: 26.0, az: 34, sunColor: 0xffe4b8, sunInt: 4.10,
+    hemiSky: 0xd9dfee, hemiGround: 0x4e4a44, hemiInt: 0.94,
+    skyTop: 0x456b96, skyHorizon: 0xecdcc6, skyBottom: 0x5c574f,
+    glowC: 0xffe2ad, haze: 1.48, disc: 0.86,
+    cloudCover: 0.49, cirrusCover: 0.80, cloudTint: 0xfff1dd, cloudShadow: 0x868c9a,
+    stars: 0.0, wetness: 0.0, envInt: 0.94,
+    fog: 0xe2d4be, fogNear: 56, fogFar: 620,
+    exposure: 1.03, bloomStrength: 0.44, bloomThreshold: 1.00,
+    head: 0.0, glow: 0.45, pole: 0.0, atmoHaze: 1.0,
   },
   overcast: {
     el: 50, az: 68, sunColor: 0xd8e1eb, sunInt: 0.72,
@@ -39,7 +50,7 @@ const COND = {
     stars: 0.0, wetness: 0.0, envInt: 0.96,
     fog: 0x96a2ae, fogNear: 88, fogFar: 930,
     exposure: 1.02, bloomStrength: 0.26, bloomThreshold: 1.08,
-    head: 0.14, glow: 0.52, pole: 0.0,
+    head: 0.14, glow: 0.52, pole: 0.0, atmoHaze: 0.42,
   },
   wet: {
     el: 44, az: 68, sunColor: 0xc6d5e6, sunInt: 0.42,
@@ -50,7 +61,7 @@ const COND = {
     stars: 0.0, wetness: 1.0, envInt: 1.18,
     fog: 0x687b90, fogNear: 56, fogFar: 840,
     exposure: 1.05, bloomStrength: 0.50, bloomThreshold: 0.94,
-    head: 0.25, glow: 1.22, pole: 0.42,
+    head: 0.25, glow: 1.22, pole: 0.42, atmoHaze: 0.62,
   },
   night: {
     el: 18, az: 245, sunColor: 0x86b0e4, sunInt: 0.16,
@@ -61,7 +72,7 @@ const COND = {
     stars: 1.0, wetness: 0.0, envInt: 0.44,
     fog: 0x040812, fogNear: 92, fogFar: 690,
     exposure: 1.04, bloomStrength: 0.60, bloomThreshold: 0.92,
-    head: 1.0, glow: 1.85, pole: 1.0,
+    head: 1.0, glow: 1.85, pole: 1.0, atmoHaze: 0.06,
   },
 };
 
@@ -76,10 +87,11 @@ const AUTO = [
   [24.0, "night", 270],
 ];
 
-const ORDER = [null, "golden", "midday", "overcast", "wet", "night"];
+const ORDER = [null, "golden", "midday", "hazy", "overcast", "wet", "night"];
 const LABELS = {
   golden: "golden hour",
   midday: "midday",
+  hazy: "hazy",
   overcast: "overcast",
   wet: "wet",
   night: "night",
@@ -117,18 +129,21 @@ void main() {
   #endif
 }`;
 
-// A repeating, scalar 64³ cloud field shared by all conditions. Bake the
-// coarse octaves once. Hardware filtering interpolates between slices.
+// A repeating 64³ two-channel RG Perlin-Worley volumetric cloud field shared by
+// all weather moods. Channel R carries sculpted Perlin-Worley cumulus macro mass
+// (cauliflower domes with crisp billow silhouettes); channel G carries multi-scale
+// periodic inverted Worley cellular detail for volumetric edge erosion.
 function cloudField() {
   const n = 64;
-  const field = new Float32Array(n ** 3);
+  const perlin = new Float32Array(n ** 3);
   let seed = 0x4083;
-  for (const cells of [4, 8, 16, 32, 64]) {
+  const nextRand = () => {
+    seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  for (const cells of [4, 8, 16, 32]) {
     const lattice = new Float32Array(cells ** 3);
-    for (let i = 0; i < lattice.length; ++i) {
-      seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
-      lattice[i] = seed / 4294967296;
-    }
+    for (let i = 0; i < lattice.length; ++i) lattice[i] = nextRand();
     const lo = new Int32Array(n), hi = new Int32Array(n), blend = new Float32Array(n);
     for (let i = 0; i < n; ++i) {
       const at = cells * i / n;
@@ -136,7 +151,7 @@ function cloudField() {
       hi[i] = (lo[i] + 1) % cells;
       blend[i] = smoothstep(at - lo[i]);
     }
-    const weight = Math.pow(4 / cells, .88);
+    const weight = Math.pow(4 / cells, 0.88);
     let k = 0;
     for (let z = 0; z < n; ++z) for (let y = 0; y < n; ++y) {
       const a = (lo[z] * cells + lo[y]) * cells;
@@ -146,16 +161,116 @@ function cloudField() {
       const v = blend[y], w = blend[z];
       for (let x = 0; x < n; ++x) {
         const u = blend[x], l = lo[x], r = hi[x];
-        const z0 = (lattice[a+l]*(1-u) + lattice[a+r]*u)*(1-v)
-          + (lattice[b+l]*(1-u) + lattice[b+r]*u)*v;
-        const z1 = (lattice[c+l]*(1-u) + lattice[c+r]*u)*(1-v)
-          + (lattice[d+l]*(1-u) + lattice[d+r]*u)*v;
-        field[k++] += weight * (z0*(1-w) + z1*w);
+        const z0 = (lattice[a + l] * (1 - u) + lattice[a + r] * u) * (1 - v)
+          + (lattice[b + l] * (1 - u) + lattice[b + r] * u) * v;
+        const z1 = (lattice[c + l] * (1 - u) + lattice[c + r] * u) * (1 - v)
+          + (lattice[d + l] * (1 - u) + lattice[d + r] * u) * v;
+        perlin[k++] += weight * (z0 * (1 - w) + z1 * w);
       }
     }
   }
-  const texture = new THREE.Data3DTexture(Uint8Array.from(field, x => Math.round(122 * x)), n, n, n);
-  texture.format = THREE.RedFormat;
+
+  // Periodic 3D inverted Worley cellular field computed at 32³ (sub-10ms boot)
+  // and trilinearly upsampled cleanly into the 64³ hardware-filtered volume.
+  const nw = 32;
+  const makeWorley32 = (cells) => {
+    const c2 = cells * cells;
+    const pts = new Float32Array(cells * c2 * 3);
+    for (let i = 0; i < pts.length; ++i) pts[i] = nextRand();
+    const out = new Float32Array(nw ** 3);
+    const invNw = cells / nw;
+    let idx = 0;
+    for (let z = 0; z < nw; ++z) {
+      const pz = z * invNw;
+      const cz = Math.floor(pz);
+      for (let y = 0; y < nw; ++y) {
+        const py = y * invNw;
+        const cy = Math.floor(py);
+        for (let x = 0; x < nw; ++x) {
+          const px = x * invNw;
+          const cx = Math.floor(px);
+          let minD2 = 1e9;
+          for (let dz = -1; dz <= 1; ++dz) {
+            const nz = ((cz + dz) % cells + cells) % cells;
+            const oz = cz + dz;
+            const zBase = nz * c2;
+            for (let dy = -1; dy <= 1; ++dy) {
+              const ny = ((cy + dy) % cells + cells) % cells;
+              const oy = cy + dy;
+              const yBase = (zBase + ny * cells) * 3;
+              for (let dx = -1; dx <= 1; ++dx) {
+                const nx = ((cx + dx) % cells + cells) % cells;
+                const p3 = yBase + nx * 3;
+                const ddx = (cx + dx + pts[p3]) - px;
+                const ddy = (oy + pts[p3 + 1]) - py;
+                const ddz = (oz + pts[p3 + 2]) - pz;
+                const d2 = ddx * ddx + ddy * ddy + ddz * ddz;
+                if (d2 < minD2) minD2 = d2;
+              }
+            }
+          }
+          // Inverted Worley dome: 1.0 at puffed cell core, 0.0 at cellular cusp
+          const d = Math.min(1.0, Math.sqrt(minD2) * 0.92);
+          out[idx++] = 1.0 - d * d;
+        }
+      }
+    }
+    return out;
+  };
+
+  const w4 = makeWorley32(4);
+  const w8 = makeWorley32(8);
+  const w12 = makeWorley32(12);
+  const sample32 = (arr, x, y, z) => {
+    const fx = x * 0.5, fy = y * 0.5, fz = z * 0.5;
+    const x0 = Math.floor(fx) & 31, x1 = (x0 + 1) & 31;
+    const y0 = Math.floor(fy) & 31, y1 = (y0 + 1) & 31;
+    const z0 = Math.floor(fz) & 31, z1 = (z0 + 1) & 31;
+    const ux = fx - Math.floor(fx), uy = fy - Math.floor(fy), uz = fz - Math.floor(fz);
+    const a = (z0 * nw + y0) * nw, b = (z0 * nw + y1) * nw;
+    const c = (z1 * nw + y0) * nw, d = (z1 * nw + y1) * nw;
+    const v0 = (arr[a + x0] * (1 - ux) + arr[a + x1] * ux) * (1 - uy)
+      + (arr[b + x0] * (1 - ux) + arr[b + x1] * ux) * uy;
+    const v1 = (arr[c + x0] * (1 - ux) + arr[c + x1] * ux) * (1 - uy)
+      + (arr[d + x0] * (1 - ux) + arr[d + x1] * ux) * uy;
+    return v0 * (1 - uz) + v1 * uz;
+  };
+
+  const rawR = new Float32Array(n ** 3);
+  const rawG = new Float32Array(n ** 3);
+  let sumR = 0, sumR2 = 0, sumG = 0, sumG2 = 0;
+  let k = 0;
+  for (let z = 0; z < n; ++z) for (let y = 0; y < n; ++y) for (let x = 0; x < n; ++x) {
+    // Normalize Perlin sum (~0.0..2.0) into [0..1]
+    const pNorm = Math.min(1, Math.max(0, perlin[k] * 0.50));
+    const macroW = sample32(w4, x, y, z) * 0.64 + sample32(w8, x, y, z) * 0.36;
+    const detailW = sample32(w8, x, y, z) * 0.48 + sample32(w12, x, y, z) * 0.52;
+    // Schneider Perlin-Worley cumulus blend: puffs Perlin clouds into domed lobes
+    const rVal = pNorm * 0.62 + macroW * 0.38;
+    rawR[k] = rVal;
+    rawG[k] = detailW;
+    sumR += rVal; sumR2 += rVal * rVal;
+    sumG += detailW; sumG2 += detailW * detailW;
+    k++;
+  }
+  const invN = 1 / k;
+  const meanR = sumR * invN;
+  const stdR = Math.max(1e-4, Math.sqrt(Math.max(0, sumR2 * invN - meanR * meanR)));
+  const meanG = sumG * invN;
+  const stdG = Math.max(1e-4, Math.sqrt(Math.max(0, sumG2 * invN - meanG * meanG)));
+
+  const rg = new Uint8Array(k * 2);
+  for (let i = 0; i < k; ++i) {
+    // Calibrated mean=0.50, std=0.165 on R so every weather preset's cloudCover matches physically
+    const rCal = Math.min(1, Math.max(0, 0.50 + ((rawR[i] - meanR) / stdR) * 0.165));
+    // Full-contrast [0..1] Worley billow detail on G for sculptural edge erosion
+    const gCal = Math.min(1, Math.max(0, 0.50 + ((rawG[i] - meanG) / stdG) * 0.24));
+    rg[i * 2] = Math.round(rCal * 255);
+    rg[i * 2 + 1] = Math.round(gCal * 255);
+  }
+
+  const texture = new THREE.Data3DTexture(rg, n, n, n);
+  texture.format = THREE.RGFormat;
   texture.minFilter = texture.magFilter = THREE.LinearFilter;
   texture.wrapS = texture.wrapT = texture.wrapR = THREE.RepeatWrapping;
   texture.needsUpdate = true;
@@ -244,6 +359,7 @@ export const WORLD_ATMO = {
   uSkyHorizonColor: { value: new THREE.Color(0xffb878) },
   uSkyTopColor: { value: new THREE.Color(0x113d7d) },
   uAtmoGroundY: { value: 0.0 },
+  uHazeBoost: { value: 0.36 },
 };
 
 const DIR_SHADOW_RE =
@@ -310,6 +426,7 @@ uniform vec3 uFogColor;
 uniform vec3 uSkyHorizonColor;
 uniform vec3 uSkyTopColor;
 uniform float uAtmoGroundY;
+uniform float uHazeBoost;
 float atmoCloudVis(vec3 wp, float strength) {
   float cloudAct = smoothstep(0.06, 0.20, uSunDir.y) * smoothstep(0.05, 0.25, uSunDisc) * smoothstep(0.08, 0.36, uCloudCover);
   if (cloudAct <= 0.001) return 1.0;
@@ -416,12 +533,13 @@ ${cascade0Shadow}${cloudLine}
   vec3 atmoViewDir = atmoToFrag / max( atmoDist, 1e-4 );
   float atmoRelY = max( vAtmoWorldPos.y - uAtmoGroundY, 0.0 );
   // Layered alpine valley mist (low trough pooling) + wide Rayleigh mountain ridge separation
-  float atmoHeightDecay = exp( -atmoRelY * 0.0072 );
-  float atmoValleyDecay = exp( -atmoRelY * 0.024 );
+  float atmoHazeMul = 1.0 + uHazeBoost * 1.35;
+  float atmoHeightDecay = exp( -atmoRelY * ( 0.0072 - 0.0018 * uHazeBoost ) );
+  float atmoValleyDecay = exp( -atmoRelY * ( 0.024 - 0.007 * uHazeBoost ) );
   float atmoRange = max( atmoDist - atmoNearStart, 0.0 );
-  float atmoExpHaze = 1.0 - exp( -atmoRange * 0.00076 * atmoHeightDecay );
-  float atmoValleyHaze = ( 1.0 - exp( -max( atmoDist - atmoNearStart * 0.78, 0.0 ) * 0.00105 ) ) * atmoValleyDecay;
-  float atmoFog = clamp( max( fogFactor, max( atmoExpHaze * 0.68, atmoValleyHaze * 0.46 ) ), 0.0, 1.0 );
+  float atmoExpHaze = 1.0 - exp( -atmoRange * 0.00076 * atmoHazeMul * atmoHeightDecay );
+  float atmoValleyHaze = ( 1.0 - exp( -max( atmoDist - atmoNearStart * 0.72, 0.0 ) * 0.00108 * ( 1.0 + uHazeBoost * 1.45 ) ) ) * atmoValleyDecay;
+  float atmoFog = clamp( max( fogFactor, max( atmoExpHaze * ( 0.68 + 0.18 * uHazeBoost ), atmoValleyHaze * ( 0.46 + 0.28 * uHazeBoost ) ) ), 0.0, 1.0 );
   vec3 atmoSunN = normalize( uSunDir );
   float atmoSunAlign = max( dot( atmoViewDir, atmoSunN ), 0.0 );
   float atmoLowSun = uSunDisc * ( 1.0 - smoothstep( 0.16, 0.70, atmoSunN.y ) );
@@ -429,12 +547,12 @@ ${cascade0Shadow}${cloudLine}
   float atmoA2 = atmoSunAlign * atmoSunAlign;
   float atmoA4 = atmoA2 * atmoA2;
   float atmoA16 = atmoA4 * atmoA4 * atmoA4 * atmoA4;
-  float atmoMie = ( atmoA4 * sqrt( atmoSunAlign ) * 0.24 + atmoA16 * atmoA2 * 0.18 ) * uSunDisc * ( 0.75 + 0.55 * atmoLowSun );
+  float atmoMie = ( atmoA4 * sqrt( atmoSunAlign ) * 0.24 + atmoA16 * atmoA2 * 0.18 ) * uSunDisc * ( 0.75 + 0.55 * atmoLowSun ) * ( 1.0 + 0.65 * uHazeBoost );
   vec3 atmoRayleighCol = mix( fogColor, mix( uSkyHorizonColor, uSkyTopColor, 0.34 ), clamp( 0.24 * ( 1.0 - atmoSunAlign * 0.75 ) * ( 0.25 + 0.75 * uSunDisc ), 0.0, 0.32 ) );
-  vec3 atmoValleyTint = mix( atmoRayleighCol, mix( fogColor, uSkyHorizonColor, 0.42 ), clamp( atmoValleyHaze * 0.65, 0.0, 0.55 ) );
-  vec3 atmoHazeCol = mix( atmoValleyTint, uSunGlowColor, clamp( atmoMie * 1.55, 0.0, 0.62 ) );
+  vec3 atmoValleyTint = mix( atmoRayleighCol, mix( fogColor, uSkyHorizonColor, 0.48 ), clamp( atmoValleyHaze * ( 0.65 + 0.25 * uHazeBoost ), 0.0, 0.70 ) );
+  vec3 atmoHazeCol = mix( atmoValleyTint, uSunGlowColor, clamp( atmoMie * 1.55, 0.0, 0.66 ) );
   vec3 atmoOut = mix( gl_FragColor.rgb, atmoHazeCol, atmoFog );
-  atmoOut += uSunGlowColor * ( atmoMie * atmoFog * ( 0.44 + 0.24 * atmoLowSun ) );
+  atmoOut += uSunGlowColor * ( atmoMie * atmoFog * ( 0.44 + 0.24 * atmoLowSun + 0.22 * uHazeBoost ) );
   gl_FragColor.rgb = atmoOut;
 #endif`;
     shader.fragmentShader = shader.fragmentShader.replace("#include <fog_fragment>", aerialFog);
@@ -460,40 +578,61 @@ uniform float cirrusCover;
 uniform float starVis;
 uniform float uTime;
 uniform float poleVis;
+uniform float hazeBoost;
 uniform vec3 sunDir;
 varying vec3 vDir;
 
 float field(vec3 p) {
   return textureLod(cloudNoise, p, 0.).r;
 }
-float cloudDensity(vec3 p, float h, float threshold) {
-  float edge = 1.0 - smoothstep(0.16, 0.96, abs(h * 2.0 - 1.0));
-  float coarse = field(p);
-  if (coarse < threshold - .14) return 0.0;
-  float detail = field(p*3.63 + vec3(.21,.62,.05));
-  float edgeDetail = field(p*12.8 + vec3(.61,.31,.17));
-  float v = coarse + .23*(detail-.50) + .108*(edgeDetail-.5);
-  return smoothstep(threshold, threshold + .16, v - .145 * (1.0 - edge));
+vec2 fieldRG(vec3 p) {
+  return textureLod(cloudNoise, p, 0.).rg;
+}
+float cloudDensity(vec3 p, float h, float threshold, vec3 wind) {
+  // Cumulus vertical profile: crisp condensation floor, full billowing belly, softly rounded tops
+  float baseShape = smoothstep(0.0, 0.14, h);
+  float topShape = 1.0 - smoothstep(0.56, 1.0, h);
+  float heightProfile = baseShape * topShape;
+  if (heightProfile <= 0.001) return 0.0;
+  // Subtle upper-troposphere wind shear leans tall cumulus tops naturally downwind
+  vec3 sp = p + vec3(0.032, 0.0, 0.014) * (h * h);
+  vec2 baseRG = fieldRG(sp);
+  if (baseRG.r < threshold - 0.17) return 0.0;
+  // Multi-scale Worley billow detail erodes cloud tops & edges into sculptural cauliflower puffs
+  float detail = fieldRG(sp * 3.15 + vec3(0.21, 0.62, 0.05) + wind * 0.45).g;
+  float edgeCurl = fieldRG(sp * 7.80 + vec3(0.61, 0.31, 0.17) - wind * 0.30).g;
+  float erodeWeight = mix(0.16, 0.30, smoothstep(0.18, 0.88, h));
+  float v = baseRG.r - (1.0 - detail) * erodeWeight + (edgeCurl - 0.5) * 0.095;
+  return smoothstep(threshold, threshold + 0.175, v - 0.155 * (1.0 - heightProfile)) * heightProfile;
+}
+
+float hgPhase(float cosTheta, float g) {
+  float g2 = g * g;
+  float denom = max(1.0 + g2 - 2.0 * g * cosTheta, 0.05);
+  return (1.0 - g2) / (12.5663706 * denom * sqrt(denom));
 }
 
 vec3 throughClouds(vec3 d, vec3 source, float sunCos, float solar) {
   const float radius = 84.0;
   const float base = 1.0;
-  const float thickness = .295;
+  const float thickness = .335;
   float b = radius * max(d.y, 0.0);
   float begin = sqrt(b*b + base*(2.0*radius + base)) - b;
   float top = base + thickness;
   float end = sqrt(b*b + top*(2.0*radius + top)) - b;
-  float threshold = .634 - cloudCover * .365;
+  float threshold = .638 - cloudCover * .375;
   vec3 wind = vec3(uTime * .00068 + .407, .711, uTime * .00029 + .121);
-  vec3 scale = vec3(.216,.286,.216);
+  vec3 scale = vec3(.208,.268,.208);
   vec3 towardLight = sunDir * scale;
   float forward = pow(sunCos, 9.0);
   float s2 = sunCos * sunCos;
   float s4 = s2 * s2;
   float s8 = s4 * s4;
   float silverPeak = s8 * s8 * s8;
-  float haze = 1.0 - smoothstep(.018, .235, d.y);
+  // Dual-lobe Henyey-Greenstein phase: luminous forward silver-lining + crisp sunlit opposite puffs
+  float dualPhase = mix(hgPhase(sunCos, 0.64), hgPhase(sunCos, -0.22), 0.28);
+  float phaseLift = clamp(dualPhase * 2.4, 0.18, 2.8);
+  float haze = 1.0 - smoothstep(.018, .255 + 0.07 * hazeBoost, d.y);
   // Never obscure the luminous disk without also reducing direct lighting.
   threshold += .17 * solar * smoothstep(.955,.999,sunCos);
   float delta = (end - begin) / float(STEPS);
@@ -501,32 +640,55 @@ vec3 throughClouds(vec3 d, vec3 source, float sunCos, float solar) {
   float first = .25 + .5 * fract(52.982 * fract(dot(gl_FragCoord.xy, vec2(.067111,.005837))));
   float transmittance = 1.0;
   vec3 scatter = vec3(0.0);
+  float t = begin + first * delta;
+  float stepMul = 1.0;
+  bool inCloud = false;
   for (int i = 0; i < STEPS; i++) {
-    float t = begin + (float(i) + first) * delta;
+    if (t > end) break;
     float height = (t * (d.y + t * .5 / radius) - base) / thickness;
     vec3 p = t * d * scale + wind;
-    float density = cloudDensity(p, height, threshold);
-    if (density < .001) continue;
-    float local = field(p + towardLight * .091);
-    float far = field(p + towardLight * .274);
-    float optical = max(.0, local - threshold) * 5.3 + max(.0, far - threshold) * 2.9;
-    // Dual-lobe multi-scattering Beer-Lambert + crisp backlit silver-lining contrast
-    float primaryLit = exp(-optical * (1.36 - .94 * clamp(height, 0.0, 1.0)));
-    float multiLit = exp(-optical * 0.32) * 0.34;
+    float density = cloudDensity(p, height, threshold, wind);
+    if (density < .001) {
+      // Adaptive empty-space skipping: stride 1.85x through clear blue sky (faster & richer!)
+      inCloud = false;
+      t += delta * 1.85;
+      continue;
+    }
+    if (!inCloud && i > 0) {
+      // Step back half a stride on first cloud entry so crisp cumulus edges never slice
+      t -= delta * 0.85;
+      height = (t * (d.y + t * .5 / radius) - base) / thickness;
+      p = t * d * scale + wind;
+      density = cloudDensity(p, height, threshold, wind);
+      inCloud = true;
+      if (density < .001) { t += delta; continue; }
+    }
+    inCloud = true;
+    // 3-sample directional light cone (near, mid, far) for sculpted self-shadowing & backlit rims
+    float sNear = field(p + towardLight * .068);
+    float sMid  = field(p + towardLight * .195);
+    float sFar  = field(p + towardLight * .410);
+    float optical = max(.0, sNear - threshold) * 4.4 + max(.0, sMid - threshold) * 3.1 + max(.0, sFar - threshold) * 1.85;
+    // Multi-scattering Beer-Lambert + Schneider powder effect (bright edges, soft volumetric undersides)
+    float primaryLit = exp(-optical * (1.42 - .88 * clamp(height, 0.0, 1.0)));
+    float multiLit = exp(-optical * 0.34) * 0.38;
     float lit = max(primaryLit, multiLit);
-    float powder = .50 + .50 * (1.0 - exp(-density * 4.6));
-    vec3 indirect = cloudShadow * (.48 + .68 * height);
-    vec3 sunlit = cloudTint * lit * powder * (.56 + .86 * solar + 1.25 * forward * solar);
+    float powder = 0.42 + 0.58 * (1.0 - exp(-density * 5.2));
+    // Cool sky-bounce shadow underneath vs creamy warm sunlit cauliflower tops
+    vec3 shadowCol = mix(cloudShadow * 0.76, mix(cloudShadow, topColor * 0.65 + horizonColor * 0.35, 0.30), clamp(height, 0.0, 1.0));
+    vec3 indirect = shadowCol * (0.44 + 0.78 * clamp(height, 0.0, 1.0));
+    vec3 sunlit = cloudTint * lit * powder * (0.54 + 0.68 * solar * phaseLift + 0.76 * forward * solar);
     float edgeBand = smoothstep(0.03, 0.34, density) * (1.0 - smoothstep(0.32, 0.88, density));
-    vec3 rimCol = mix(glowColor, vec3(1.0, 0.94, 0.84), 0.35 * silverPeak);
-    vec3 rim = rimCol * solar * (0.45 * (1.0 - density) + edgeBand * 0.85) * (.58 + 2.35 * forward + 3.2 * silverPeak) * lit;
-    float absorb = 1.0 - exp(-density * delta * 11.8);
+    vec3 rimCol = mix(glowColor, vec3(1.0, 0.95, 0.86), 0.38 * silverPeak);
+    vec3 rim = rimCol * solar * (0.42 * (1.0 - density) + edgeBand * 0.92) * (.52 + 2.25 * forward + 3.1 * silverPeak) * lit;
+    float absorb = 1.0 - exp(-density * delta * 12.6 * stepMul);
     scatter += (indirect + sunlit + rim) * transmittance * absorb;
     transmittance *= 1.0 - absorb;
     if (transmittance < .012) break;
+    t += delta;
   }
   vec3 col = source * transmittance + scatter;
-  return mix(col, source, haze * .78 + .08);
+  return mix(col, source, clamp(haze * (.76 + .16 * hazeBoost) + .06, 0.0, 0.96));
 }
 
 float hash21(vec2 p) {
@@ -660,8 +822,8 @@ void main() {
   ceiling = smoothstep(.55,.94,cloudCover);
   #endif
   float cosPos2 = cosPos * cosPos;
-  vec3 horizonFog = mix(fogColor, glowColor, clamp(cosPos2 * cosPos2 * discVis * (0.16 + 0.22 * twilight), 0.0, 0.42));
-  skyCol = mix(horizonFog, skyCol, smoothstep(-.02,.15 + .115 * ceiling,d.y));
+  vec3 horizonFog = mix(fogColor, glowColor, clamp(cosPos2 * cosPos2 * discVis * (0.16 + 0.22 * twilight + 0.16 * hazeBoost), 0.0, 0.50));
+  skyCol = mix(horizonFog, skyCol, smoothstep(-.02, .15 + .115 * ceiling + .12 * hazeBoost, d.y));
 
   #ifdef BAKE_ENV
   // At paint and puddle level the lower hemisphere is road and the
@@ -693,6 +855,34 @@ void main() {
 // slides across clearcoat paint.
 // The capture layer excludes cars, wheels, particles and the ghost, avoiding
 // both self-reflections and sampling the texture being written.
+// Micro-detail trackside meshes excluded from 256² blurred PaintProbe clearcoat
+// reflections (sub-pixel noise in PMREM, saving ~80%+ probe tris & draw calls).
+const PROBE_EXCLUDED_PREFIXES = [
+  "Grass ",
+  "Undergrowth",
+  "Wildflower",
+  "Crowd ",
+  "Walking fans",
+  "Perimeter rails",
+  "Perimeter top rails",
+  "Catch fence",
+  "Valley trunks",
+  "RV BBQ smoke",
+  "Pit box 27 crew",
+  "Pit entry bollard",
+  "Trackside picnic",
+  "Portable restrooms",
+];
+function isProbeExcluded(obj) {
+  if (obj.userData?.skipProbe) return true;
+  const n = obj.name;
+  if (!n) return false;
+  for (let i = 0; i < PROBE_EXCLUDED_PREFIXES.length; i++) {
+    if (n.startsWith(PROBE_EXCLUDED_PREFIXES[i])) return true;
+  }
+  return false;
+}
+
 const PROBE_LAYER = 29;
 class PaintProbe {
   constructor(scene, car, dome) {
@@ -711,14 +901,20 @@ class PaintProbe {
     this._liveFace = 0;
     this._liveReady = false;
     this._liveEnvId = -1;
+    this._lastLiveFaceT = -Infinity;
     this._pmremWasLive = false;
     this._appliedTex = null;
-    const enable = object => object.layers.enable(PROBE_LAYER);
-    enable(dome);
+    const enableTree = (object) => {
+      if (isProbeExcluded(object)) return;
+      object.layers.enable(PROBE_LAYER);
+      const kids = object.children;
+      for (let i = 0; i < kids.length; i++) enableTree(kids[i]);
+    };
+    dome.layers.enable(PROBE_LAYER);
     for (const child of scene.children) {
-      if (child.userData.updateSurface || child.userData.updateAmbience) child.traverse(enable);
+      if (child.userData.updateSurface || child.userData.updateAmbience) enableTree(child);
     }
-    scene.traverse(object => { if (object.isLight) enable(object); });
+    scene.traverse(object => { if (object.isLight) object.layers.enable(PROBE_LAYER); });
     this.coats = new Set();
     car.traverse(object => {
       const mat = object.material;
@@ -749,6 +945,7 @@ class PaintProbe {
   resetLive() {
     this._liveFace = 0;
     this._liveReady = false;
+    this._lastLiveFaceT = -Infinity;
     if (!this.liveFiltered) {
       this.applyTexture(null);
     }
@@ -792,7 +989,7 @@ class PaintProbe {
     }
   }
 
-  stepLive(renderer, scene, sun, sunFar, pmrem, position, envId, idle) {
+  stepLive(renderer, scene, sun, sunFar, pmrem, position, envId, idle, timeSec = Infinity) {
     if (!renderer || typeof renderer.render !== "function" || !pmrem) {
       return false;
     }
@@ -800,12 +997,20 @@ class PaintProbe {
       this._liveEnvId = envId;
       this._liveFace = 0;
       this._liveReady = false;
+      this._lastLiveFaceT = -Infinity;
       this.applyTexture(null);
     }
     if (idle && this._liveReady && this.liveOrigin.distanceToSquared(position) < 0.04) {
       this.applyTexture(this.liveFiltered?.texture ?? null);
       return true;
     }
+    // Refresh-rate-independent ~36 Hz face pacing (~6 full cubemaps/sec): prevents
+    // 144/165 Hz displays from baking 27 cubemaps/sec while keeping clearcoat motion silky.
+    if (this._liveReady && Number.isFinite(timeSec) && Math.abs(timeSec - this._lastLiveFaceT) < 0.028) {
+      this.applyTexture(this.liveFiltered?.texture ?? null);
+      return true;
+    }
+    if (Number.isFinite(timeSec)) this._lastLiveFaceT = timeSec;
     if (!this.liveCube) {
       this.liveCube = new THREE.WebGLCubeRenderTarget(256, {
         type: THREE.HalfFloatType,
@@ -1227,6 +1432,7 @@ export class Lighting {
     const prevCirrus = this.domeUniforms.cirrusCover.value;
     const prevStars = this.domeUniforms.starVis.value;
     const prevPole = this.domeUniforms.poleVis.value;
+    const prevHazeBoost = this.domeUniforms.hazeBoost.value;
     const prevSunDir = this.domeUniforms.sunDir.value.clone();
 
     const probeCam = new THREE.PerspectiveCamera(90, 1, 0.1, 2200);
@@ -1266,6 +1472,7 @@ export class Lighting {
           U.cirrusCover.value = C.cirrusCover;
           U.starVis.value = C.stars;
           U.poleVis.value = C.pole;
+          U.hazeBoost.value = C.atmoHaze ?? 0;
           U.sunDir.value.set(
             Math.cos(azr) * Math.cos(el),
             Math.sin(el),
@@ -1304,6 +1511,7 @@ export class Lighting {
       this.domeUniforms.cirrusCover.value = prevCirrus;
       this.domeUniforms.starVis.value = prevStars;
       this.domeUniforms.poleVis.value = prevPole;
+      this.domeUniforms.hazeBoost.value = prevHazeBoost;
       this.domeUniforms.sunDir.value.copy(prevSunDir);
       if ("toneMapping" in this.renderer) this.renderer.toneMapping = prevTone;
       this.renderer.setRenderTarget?.(prevRT, prevFace, prevMip);
@@ -1326,12 +1534,13 @@ export class Lighting {
       cloudCover: { value: 0.46 },
       cirrusCover: { value: 0.58 },
       starVis: { value: 0.0 },
+      hazeBoost: { value: 0.36 },
       uTime: { value: 0.0 },
       sunDir: { value: new THREE.Vector3(0, 0.25, 0.97) },
     };
     const mat = new THREE.ShaderMaterial({
       uniforms: this.domeUniforms,
-      defines: { STEPS: 16 },
+      defines: { STEPS: 22 },
       vertexShader: DOME_VERT,
       fragmentShader: DOME_FRAG,
       side: THREE.BackSide,
@@ -1603,7 +1812,7 @@ export class Lighting {
     shadow.autoUpdate = false;
   }
 
-  _syncPaintProbe(parked, envId, idle = false) {
+  _syncPaintProbe(parked, envId, idle = false, timeSec = Infinity) {
     if (!this._pmrem || this._probeFailed) {
       this._probe?.apply(false);
       return;
@@ -1626,7 +1835,7 @@ export class Lighting {
         return;
       }
       this._probe ??= new PaintProbe(this.scene, this.car, this.dome);
-      this._probe.stepLive(this.renderer, this.scene, this.sun, this.sunFar, this._pmrem, this.car.position, envId, idle);
+      this._probe.stepLive(this.renderer, this.scene, this.sun, this.sunFar, this._pmrem, this.car.position, envId, idle, timeSec);
     } catch {
       // Keep the sky IBL if the GPU cannot allocate a half-float cubemap.
       this._probe?.dispose();
@@ -1829,7 +2038,9 @@ export class Lighting {
     // ---- Sky lighting for paint, polished metal and surface reflections
     const pf = this._f("pole");
     const disc = this._f("disc");
+    const hazeBoostVal = this._f("atmoHaze");
     U.poleVis.value = pf;
+    U.hazeBoost.value = hazeBoostVal;
 
     // Sync shared world-space atmosphere & cloud shadow hub (zero allocations)
     WORLD_ATMO.uCloudCover.value = U.cloudCover.value;
@@ -1841,6 +2052,7 @@ export class Lighting {
     WORLD_ATMO.uSkyHorizonColor.value.copy(U.horizonColor.value);
     WORLD_ATMO.uSkyTopColor.value.copy(U.topColor.value);
     WORLD_ATMO.uAtmoGroundY.value = this._groundY ?? 0;
+    WORLD_ATMO.uHazeBoost.value = hazeBoostVal;
 
     this._syncEnvMap(envId, isAuto);
 
@@ -1895,6 +2107,6 @@ export class Lighting {
     // The showroom and photo camera orbit a fixed subject. Neither moves
     // its shadow projection or changes the visible driver.
     this._scheduleShadows(idle, parked ? p : skyOrigin);
-    this._syncPaintProbe(idle && parked, envId, idle);
+    this._syncPaintProbe(idle && parked, envId, idle, t);
   }
 }

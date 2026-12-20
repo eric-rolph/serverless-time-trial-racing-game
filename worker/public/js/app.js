@@ -1056,7 +1056,7 @@ function safeReset(opts) {
 // Session controls. Only deliberate driving input launches a lap. Opening a
 // dialog freezes the accumulator without adding blank ticks to a recording.
 const menu = $("menu"), config = $("config");
-const lightNames = { golden: "Golden hour", midday: "Midday", overcast: "Overcast", wet: "Rain", night: "Night", auto: "Local time" };
+const lightNames = { golden: "Golden hour", midday: "Midday", hazy: "Hazy", overcast: "Overcast", wet: "Rain", night: "Night", auto: "Local time" };
 const turnsDialog = $("turnsDialog");
 const gridBlocked = () => turnsDialog.open || $("circuits").open || config.open || menu.open || !$("board").hidden || document.activeElement === $("name");
 let padReady = false;

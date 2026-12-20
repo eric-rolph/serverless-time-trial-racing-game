@@ -7,6 +7,7 @@
 // Zero PointLights, zero runtime material.needsUpdate, exact finite InstancedMesh boundingSpheres.
 
 import * as THREE from "../vendor/three.module.js";
+import { applyWorldAtmosphere, WORLD_ATMO } from "./lighting.js";
 
 function makePrng(seed) {
   let s = (seed >>> 0) || 1;
@@ -502,13 +503,15 @@ function buildWalkingSpectators(layout, windUniform, carPosUniform, crowdCheerUn
   const dummy = new THREE.Object3D();
   const col = new THREE.Color();
 
-  const makePedBatch = (name, geo, mat, colorPal, padR) => {
+  const makePedBatch = (name, geo, mat, colorPal, padR, castShadow = true) => {
     const g = geo.clone();
     g.setAttribute("aWalkHalf", new THREE.InstancedBufferAttribute(walkHalfArr, 4));
     g.setAttribute("aWalkMeta", new THREE.InstancedBufferAttribute(walkMetaArr, 4));
     const mesh = new THREE.InstancedMesh(g, mat, count);
     mesh.name = name;
-    mesh.castShadow = true;
+    mesh.castShadow = castShadow;
+    if (!castShadow) mesh.userData.skipShadowCast = true;
+    mesh.userData.skipProbe = true;
     mesh.receiveShadow = true;
     for (let i = 0; i < count; i++) {
       const r = routes[i];
@@ -564,10 +567,11 @@ function buildWalkingSpectators(layout, windUniform, carPosUniform, crowdCheerUn
   );
 
   const pad = maxHalfSpan + 2.2;
-  group.add(makePedBatch("Walking fans shirts", shirtGeo, shirtMat, SHIRT_PAL, pad));
-  group.add(makePedBatch("Walking fans pants", pantsGeo, pantsMat, PANTS_PAL, pad));
-  group.add(makePedBatch("Walking fans heads", skinGeo, skinMat, SKIN_PAL, pad));
-  group.add(makePedBatch("Walking fans headwear", capGeo, capMat, CAP_PAL, pad));
+  // Walking shirts cast grounded human shadows; pants/heads/caps opt out of directional shadow depth pass (~100K tris saved, zero silhouette loss)
+  group.add(makePedBatch("Walking fans shirts", shirtGeo, shirtMat, SHIRT_PAL, pad, true));
+  group.add(makePedBatch("Walking fans pants", pantsGeo, pantsMat, PANTS_PAL, pad, false));
+  group.add(makePedBatch("Walking fans heads", skinGeo, skinMat, SKIN_PAL, pad, false));
+  group.add(makePedBatch("Walking fans headwear", capGeo, capMat, CAP_PAL, pad, false));
   shirtGeo.dispose();
   pantsGeo.dispose();
   skinGeo.dispose();
@@ -581,7 +585,7 @@ function buildWalkingSpectators(layout, windUniform, carPosUniform, crowdCheerUn
 // 2. DRIVEABLE iRACING-STYLE PIT LANE VISUALS (Ribbon, Gantries, Box #27, Crew)
 // =============================================================================
 
-function buildPitLaneVisuals(layout, windUniform, pitBoxUniform) {
+function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
   const pitLane = layout.pitLane;
   const pitPlacement = layout.pitPlacement;
   if (!pitLane || !pitPlacement) return null;
@@ -589,106 +593,421 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform) {
   const group = new THREE.Group();
   group.name = "Pit lane driveable";
   const sampleH = layout.sampleGroundHeight;
-  const { base, th0, fwdOut, pitL, limitInAlong, limitOutAlong, boxes, playerBox } = pitLane;
+  const { base, th0, fwdOut, sideOut, pitL, limitInAlong, limitOutAlong, mouthInAlong, mouthOutAlong, boxes, playerBox } = pitLane;
 
-  // 2a. Smooth terrain-hugging Pit Lane Asphalt Ribbon + Buried Edge Skirts
+  // Multi-probe terrain ceiling catches coarse triangle ridges across hilly procedural tracks
+  // so green terrain never pokes through pit entry, working lane, or pit exit asphalt.
+  const terCeiling = (wx, wz) => {
+    const h0 = sampleH(wx, wz);
+    const h1 = sampleH(wx + 0.85, wz);
+    const h2 = sampleH(wx - 0.85, wz);
+    const h3 = sampleH(wx, wz + 0.85);
+    const h4 = sampleH(wx, wz - 0.85);
+    return Math.max(h0, h1, h2, h3, h4);
+  };
+
+  const smooth01 = (t) => {
+    const c = Math.max(0, Math.min(1, t));
+    return c * c * (3 - 2 * c);
+  };
+  const quintic01 = (t) => {
+    const c = Math.max(0, Math.min(1, t));
+    return c * c * c * (c * (c * 6 - 15) + 10);
+  };
+
+  // Wire cloud shadows + dual-cascade shadows + aerial perspective onto pit asphalt
+  // so it matches the main circuit's sun/shadow tone seamlessly across all lighting moods.
+  const wirePitAtmo = (mat, key) => {
+    mat.customProgramCacheKey = () => key;
+    mat.onBeforeCompile = (shader) => {
+      applyWorldAtmosphere?.(shader, {
+        cloudShadows: true,
+        dualCascade: true,
+        aerialPerspective: true,
+        cloudStrength: 0.72,
+        farFadeStart: 145.0,
+        farFadeEnd: 215.0,
+      });
+    };
+    return mat;
+  };
+
+  // 2a. Straight Working Pit Lane Asphalt Texture (dark tarmac matching circuit,
+  //     double-yellow divider, concrete pit-box apron, dark buried soil shoulder)
   const pitTex = makeCanvasTexture(256, 256, (ctx, w, h) => {
-    ctx.fillStyle = "#2b2f35";
+    ctx.fillStyle = "#25292f";
     ctx.fillRect(0, 0, w, h);
-    // Subtle asphalt aggregate grain + tire fast-lane groove
-    for (let i = 0; i < 3200; i++) {
+    for (let i = 0; i < 4200; i++) {
       const x = (i * 73) % w;
       const y = (i * 137) % h;
-      const v = 36 + ((i * 29) % 24);
-      ctx.fillStyle = `rgb(${v},${v + 2},${v + 5})`;
+      const v = 31 + ((i * 29) % 21);
+      ctx.fillStyle = `rgb(${v},${v + 2},${v + 4})`;
       ctx.fillRect(x, y, 2, 2);
     }
-    // Concrete working-apron subtle band on garage side (right u > 0.65)
-    ctx.fillStyle = "rgba(185, 190, 198, 0.16)";
-    ctx.fillRect(w * 0.64, 0, w * 0.36, h);
-    // Crisp white pit fast-lane outer edge line (left u ~ 0.08)
-    ctx.fillStyle = "rgba(244, 246, 248, 0.90)";
-    ctx.fillRect(w * 0.05, 0, w * 0.035, h);
-    // Double yellow fast/working lane divider (u ~ 0.56)
-    ctx.fillStyle = "rgba(238, 192, 34, 0.88)";
-    ctx.fillRect(w * 0.55, 0, w * 0.022, h);
-    ctx.fillRect(w * 0.585, 0, w * 0.022, h);
-    // Right garage apron crisp white curb line
-    ctx.fillStyle = "rgba(240, 244, 248, 0.85)";
-    ctx.fillRect(w * 0.93, 0, w * 0.028, h);
-  }, 1, 18);
+    // Subtle dark fast-lane rubbered tire tracks
+    ctx.fillStyle = "rgba(14, 16, 20, 0.22)";
+    ctx.fillRect(w * 0.17, 0, w * 0.11, h);
+    ctx.fillRect(w * 0.34, 0, w * 0.11, h);
+    // Subtle weathered concrete working-apron band on garage side (u = 0.62 .. 0.90)
+    ctx.fillStyle = "rgba(165, 172, 180, 0.08)";
+    ctx.fillRect(w * 0.62, 0, w * 0.28, h);
+    // Crisp white pit fast-lane outer edge line (left u ~ 0.06)
+    ctx.fillStyle = "rgba(232, 236, 240, 0.86)";
+    ctx.fillRect(w * 0.055, 0, w * 0.024, h);
+    // Double yellow fast/working lane divider (u ~ 0.55)
+    ctx.fillStyle = "rgba(232, 184, 34, 0.86)";
+    ctx.fillRect(w * 0.54, 0, w * 0.018, h);
+    ctx.fillRect(w * 0.57, 0, w * 0.018, h);
+    // Crisp white garage-side boundary inside flat surface (u ~ 0.89)
+    ctx.fillStyle = "rgba(232, 236, 240, 0.82)";
+    ctx.fillRect(w * 0.89, 0, w * 0.022, h);
+    // Dark asphalt/soil shoulder for buried skirts (u < 0.04 & u > 0.93) — zero glowing white ramps
+    ctx.fillStyle = "#1d2024";
+    ctx.fillRect(0, 0, w * 0.04, h);
+    ctx.fillRect(w * 0.93, 0, w * 0.07, h);
+  }, 1, 14);
 
-  const wps = pitLane.waypoints;
-  const nW = wps.length;
-  const positions = [];
-  const uvs = [];
-  const indices = [];
-  let accumLen = 0;
-  for (let i = 0; i < nW; i++) {
-    const p = wps[i];
-    const pPrev = wps[Math.max(0, i - 1)];
-    const pNext = wps[Math.min(nW - 1, i + 1)];
-    if (i > 0) accumLen += Math.hypot(p[0] - pPrev[0], p[2] - pPrev[2]);
-    let tx = pNext[0] - pPrev[0], tz = pNext[2] - pPrev[2];
-    const tLen = Math.hypot(tx, tz) || 1;
-    tx /= tLen; tz /= tLen;
-    // Outward normal aligned with fwdOut
-    let nx = -tz, nz = tx;
-    if (nx * fwdOut[0] + nz * fwdOut[2] < 0) { nx = -nx; nz = -nz; }
-
-    // Wider across straight working pit apron (-5.70 .. +0.15 around laneZ = -2.65 => left -3.05, right +2.80)
-    const along = (p[0] - base[0]) * th0[0] + (p[2] - base[2]) * th0[2];
-    const inStraight = Math.abs(along) <= pitL * 0.52;
-    const leftW = inStraight ? 3.05 : 2.85;
-    const rightW = inStraight ? 2.75 : 2.85;
-
-    // 4 cross-section vertices: [leftSkirt, leftEdge, rightEdge, rightSkirt]
-    const offsets = [
-      { d: -leftW - 0.55, yOff: -0.26, u: 0.0 },
-      { d: -leftW, yOff: 0.032, u: 0.04 },
-      { d: rightW, yOff: 0.032, u: 0.96 },
-      { d: rightW + 0.55, yOff: -0.26, u: 1.0 },
-    ];
-    for (const o of offsets) {
-      const vx = p[0] + nx * o.d;
-      const vz = p[2] + nz * o.d;
-      const gy = sampleH(vx, vz);
-      positions.push(vx, gy + o.yOff, vz);
-      uvs.push(o.u, accumLen * 0.09);
+  // Dedicated FIA Pit Entry/Exit Throat Asphalt Texture:
+  //   - Feathered transparent left seam (u = 0..0.06) melts seamlessly onto main track edge
+  //   - Clean dashed white FIA merge/diverge blend line (u ~ 0.09)
+  //   - Dark weathered racing tarmac with rubber groove (no yellow garage stripes on track!)
+  //   - Crisp narrow white outer boundary (u ~ 0.89) + dark soil shoulder skirt (u > 0.93)
+  const throatTex = makeCanvasTexture(256, 256, (ctx, w, h) => {
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = "#25292f";
+    ctx.fillRect(w * 0.03, 0, w * 0.97, h);
+    for (let i = 0; i < 4200; i++) {
+      const x = Math.floor(w * 0.03 + ((i * 73) % Math.floor(w * 0.97)));
+      const y = (i * 137) % h;
+      const v = 31 + ((i * 29) % 21);
+      ctx.fillStyle = `rgb(${v},${v + 2},${v + 4})`;
+      ctx.fillRect(x, y, 2, 2);
     }
-    if (i > 0) {
-      const b0 = (i - 1) * 4;
-      const b1 = i * 4;
-      for (let s = 0; s < 3; s++) {
-        indices.push(b0 + s, b1 + s, b1 + s + 1);
-        indices.push(b0 + s, b1 + s + 1, b0 + s + 1);
+    // Subtle center rubber groove along the throat racing path
+    ctx.fillStyle = "rgba(14, 16, 20, 0.20)";
+    ctx.fillRect(w * 0.42, 0, w * 0.16, h);
+    // Dashed FIA white pit-entry / pit-exit blend line along inner side
+    ctx.fillStyle = "rgba(234, 238, 242, 0.84)";
+    for (let d = 0; d < 4; d++) {
+      ctx.fillRect(w * 0.082, d * (h / 4) + h * 0.03, w * 0.022, h * 0.155);
+    }
+    // Crisp solid white outer pit throat curb line (strictly inside top deck)
+    ctx.fillStyle = "rgba(232, 236, 240, 0.82)";
+    ctx.fillRect(w * 0.89, 0, w * 0.022, h);
+    // Dark asphalt-earth shoulder for the buried outer skirt
+    ctx.fillStyle = "#1d2024";
+    ctx.fillRect(w * 0.925, 0, w * 0.075, h);
+    // Smooth alpha feather across the track-side contact seam (u = 0..0.065)
+    ctx.globalCompositeOperation = "destination-in";
+    const alphaGrad = ctx.createLinearGradient(0, 0, w, 0);
+    alphaGrad.addColorStop(0.0, "rgba(255,255,255,0.0)");
+    alphaGrad.addColorStop(0.055, "rgba(255,255,255,1.0)");
+    alphaGrad.addColorStop(1.0, "rgba(255,255,255,1.0)");
+    ctx.fillStyle = alphaGrad;
+    ctx.fillRect(0, 0, w, h);
+    ctx.globalCompositeOperation = "source-over";
+  }, 1, 1);
+  throatTex.wrapS = THREE.ClampToEdgeWrapping;
+  throatTex.wrapT = THREE.RepeatWrapping;
+
+  const pitWorld = (along, zOff) => {
+    const wx = base[0] + th0[0] * along + fwdOut[0] * zOff;
+    const wz = base[2] + th0[2] * along + fwdOut[2] * zOff;
+    return [wx, terCeiling(wx, wz) + 0.048, wz];
+  };
+
+  const Z_PIT_IN = -5.78;
+  const Z_PIT_OUT = 0.25;
+  const CROSS_FRACS = [0.0, 0.14, 0.30, 0.50, 0.70, 0.86, 1.0];
+
+  // Build an arbitrary 7-lane subdivided asphalt ribbon with buried outer skirts
+  const buildSubdividedRibbon = (stations, mat, name) => {
+    const nSt = stations.length;
+    const cols = CROSS_FRACS.length + 2; // [innerSkirt, 7 top lanes, outerSkirt]
+    const positions = [];
+    const uvs = [];
+    const indices = [];
+    let accumLen = 0;
+
+    for (let i = 0; i < nSt; i++) {
+      const st = stations[i];
+      if (i > 0) {
+        const prev = stations[i - 1];
+        const mx0 = 0.5 * (prev.inX + prev.outX);
+        const mz0 = 0.5 * (prev.inZ + prev.outZ);
+        const mx1 = 0.5 * (st.inX + st.outX);
+        const mz1 = 0.5 * (st.inZ + st.outZ);
+        accumLen += Math.hypot(mx1 - mx0, mz1 - mz0);
+      }
+      const dx = st.outX - st.inX;
+      const dz = st.outZ - st.inZ;
+      const wSpan = Math.hypot(dx, dz);
+      const ox = wSpan > 1e-4 ? dx / wSpan : fwdOut[0];
+      const oz = wSpan > 1e-4 ? dz / wSpan : fwdOut[2];
+      const vCoord = accumLen * 0.085;
+
+      // Crisp narrow buried asphalt lip on inner gore edge (0.08m tuck so zero wide dark ramp shows in grass!)
+      const inSkirtAmt = 1.0 - smooth01(st.flushTrack ?? 0);
+      const isX = st.inX - ox * (0.08 * inSkirtAmt);
+      const isZ = st.inZ - oz * (0.08 * inSkirtAmt);
+      const isY = inSkirtAmt > 0.02
+        ? sampleH(isX, isZ) - 0.22 * inSkirtAmt
+        : st.inY;
+      positions.push(isX, isY, isZ);
+      uvs.push(inSkirtAmt > 0.02 ? 0.96 : 0.0, vCoord);
+
+      // 7 cross-section paved deck vertices
+      const uLeft = 0.06 * (1.0 - (st.flushTrack ?? 0));
+      for (let c = 0; c < CROSS_FRACS.length; c++) {
+        const s = CROSS_FRACS[c];
+        const vx = st.inX + dx * s;
+        const vz = st.inZ + dz * s;
+        const linY = st.inY + (st.outY - st.inY) * s;
+        const seamPin = (st.flushTrack ?? 0) * (1.0 - smooth01(s / 0.24));
+        const tipPin = st.tipPin ?? 0;
+        const lock = Math.max(seamPin, tipPin);
+        const safeY = Math.max(linY, terCeiling(vx, vz) + 0.048);
+        const vy = safeY * (1.0 - lock) + (st.trackEdgeY + 0.007) * lock;
+        positions.push(vx, vy, vz);
+        uvs.push(uLeft + s * (0.93 - uLeft), vCoord);
+      }
+
+      // Crisp narrow buried outer lip (0.09m tuck tapering cleanly to 0 at throat tips — zero verge hairline!)
+      const outSkirtAmt = smooth01(wSpan / 1.8);
+      const osX = st.outX + ox * (0.09 * outSkirtAmt);
+      const osZ = st.outZ + oz * (0.09 * outSkirtAmt);
+      const osY = outSkirtAmt > 0.02
+        ? sampleH(osX, osZ) - 0.22 * outSkirtAmt
+        : st.trackEdgeY + 0.005;
+      positions.push(osX, osY, osZ);
+      uvs.push(0.99, vCoord);
+
+      if (i > 0) {
+        const b0 = (i - 1) * cols;
+        const b1 = i * cols;
+        for (let c = 0; c < cols - 1; c++) {
+          indices.push(b0 + c, b1 + c, b1 + c + 1);
+          indices.push(b0 + c, b1 + c + 1, b0 + c + 1);
+        }
       }
     }
-  }
-  const ribbonGeo = new THREE.BufferGeometry();
-  ribbonGeo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
-  ribbonGeo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
-  ribbonGeo.setIndex(indices);
-  ribbonGeo.computeVertexNormals();
-  const ribbonMat = new THREE.MeshStandardMaterial({
+
+    // Ensure consistent front-facing (+Y skyward) winding regardless of left/right procedural pit side
+    if (indices.length >= 3) {
+      let sumNy = 0;
+      for (let t = 0; t < indices.length; t += 3) {
+        const i0 = indices[t] * 3, i1 = indices[t + 1] * 3, i2 = indices[t + 2] * 3;
+        const ax = positions[i1] - positions[i0], az = positions[i1 + 2] - positions[i0 + 2];
+        const bx = positions[i2] - positions[i0], bz = positions[i2 + 2] - positions[i0 + 2];
+        sumNy += az * bx - ax * bz;
+      }
+      if (sumNy < 0) {
+        for (let t = 0; t < indices.length; t += 3) {
+          const tmp = indices[t + 1];
+          indices[t + 1] = indices[t + 2];
+          indices[t + 2] = tmp;
+        }
+      }
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    // Smooth skyward (+Y) deck normals across paved lanes (cols 1..cols-2) so straight pit lane
+    // and entry/exit throats meet with zero specular crease.
+    const nAttr = geo.getAttribute("normal");
+    if (nAttr) {
+      for (let i = 0; i < nSt; i++) {
+        for (let c = 1; c < cols - 1; c++) {
+          const vi = i * cols + c;
+          const nx = nAttr.getX(vi) * 0.25;
+          const ny = Math.max(0.94, nAttr.getY(vi));
+          const nz = nAttr.getZ(vi) * 0.25;
+          const inv = 1 / Math.hypot(nx, ny, nz);
+          nAttr.setXYZ(vi, nx * inv, ny * inv, nz * inv);
+        }
+      }
+      nAttr.needsUpdate = true;
+    }
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.name = name;
+    mesh.receiveShadow = true;
+    mesh.castShadow = false;
+    mesh.userData.skipShadowCast = true;
+    return mesh;
+  };
+
+  const straightMat = wirePitAtmo(new THREE.MeshStandardMaterial({
     map: pitTex,
-    roughness: 0.82,
-    metalness: 0.05,
+    roughness: 0.85,
+    metalness: 0.04,
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -2,
     side: THREE.DoubleSide,
-  });
-  const ribbonMesh = new THREE.Mesh(ribbonGeo, ribbonMat);
-  ribbonMesh.name = "Pit lane asphalt";
-  ribbonMesh.receiveShadow = true;
-  group.add(ribbonMesh);
+  }), "ApexPitStraight2026_v2");
+
+  const throatMat = wirePitAtmo(new THREE.MeshStandardMaterial({
+    map: throatTex,
+    roughness: 0.85,
+    metalness: 0.04,
+    transparent: true,
+    depthWrite: true,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -2,
+    side: THREE.DoubleSide,
+  }), "ApexPitThroat2026_v2");
+
+  // Exact straight working pit lane between mouthInAlong and mouthOutAlong
+  const STRAIGHT_N = 16;
+  const straightStations = [];
+  for (let i = 0; i <= STRAIGHT_N; i++) {
+    const a = mouthInAlong + (mouthOutAlong - mouthInAlong) * (i / STRAIGHT_N);
+    const pIn = pitWorld(a, Z_PIT_IN);
+    const pOut = pitWorld(a, Z_PIT_OUT);
+    straightStations.push({
+      inX: pIn[0], inY: pIn[1], inZ: pIn[2],
+      outX: pOut[0], outY: pOut[1], outZ: pOut[2],
+      trackEdgeY: pIn[1],
+      flushTrack: 0.0,
+      tipPin: 0.0,
+    });
+  }
+  const straightMesh = buildSubdividedRibbon(straightStations, straightMat, "Pit lane asphalt");
+  group.add(straightMesh);
+
+  // Continuous track-spline-locked Pit Entry & Pit Exit throat ribbons (zero grass wedge, zero protruding slab!)
+  if (track?.center?.length && track?.width?.length && track?.tangent?.length && track?.up?.length) {
+    const S = track.S;
+    const sampleTrackOuterEdge = (sFloat) => {
+      const sw = ((sFloat % S) + S) % S;
+      const i0 = Math.floor(sw) % S;
+      const i1 = (i0 + 1) % S;
+      const f = sw - Math.floor(sw);
+      const c0 = track.center[i0], c1 = track.center[i1];
+      const t0 = track.tangent[i0], t1 = track.tangent[i1];
+      const u0 = track.up[i0], u1 = track.up[i1];
+      const cx = c0[0] + (c1[0] - c0[0]) * f;
+      const cy = c0[1] + (c1[1] - c0[1]) * f;
+      const cz = c0[2] + (c1[2] - c0[2]) * f;
+      const tx = t0[0] + (t1[0] - t0[0]) * f;
+      const ty = t0[1] + (t1[1] - t0[1]) * f;
+      const tz = t0[2] + (t1[2] - t0[2]) * f;
+      const ux = u0[0] + (u1[0] - u0[0]) * f;
+      const uy = u0[1] + (u1[1] - u0[1]) * f;
+      const uz = u0[2] + (u1[2] - u0[2]) * f;
+      // side = up x tangent (matches world-colliders.js frame())
+      let sx = uy * tz - uz * ty;
+      let sz = ux * ty - uy * tx;
+      const sLen = Math.hypot(sx, sz) || 1;
+      sx = (sx / sLen) * sideOut;
+      sz = (sz / sLen) * sideOut;
+      const w = track.width[i0] + (track.width[i1] - track.width[i0]) * f;
+      // Tuck 0.16 m inside road outer rim so feathered seam meets the white edge line cleanly
+      const edgeOff = Math.max(1.8, w * 0.5 - 0.16);
+      return {
+        x: cx + sx * edgeOff,
+        y: cy - 0.019, // matches track.js roadH(0.98)
+        z: cz + sz * edgeOff,
+        ox: sx,
+        oz: sz,
+      };
+    };
+
+    const findStationForPoint = (wx, wz, seedIdx) => {
+      let bestI = ((seedIdx % S) + S) % S;
+      let bestD2 = Infinity;
+      for (let d = -48; d <= 48; d++) {
+        const idx = ((seedIdx + d) % S + S) % S;
+        const c = track.center[idx];
+        const d2 = (c[0] - wx) ** 2 + (c[2] - wz) ** 2;
+        if (d2 < bestD2) { bestD2 = d2; bestI = idx; }
+      }
+      const p0 = track.center[bestI];
+      const pNext = track.center[(bestI + 1) % S];
+      const vx = pNext[0] - p0[0], vz = pNext[2] - p0[2];
+      const vLen2 = vx * vx + vz * vz || 1;
+      const proj = Math.max(-0.5, Math.min(1.0, ((wx - p0[0]) * vx + (wz - p0[2]) * vz) / vLen2));
+      return ((bestI + proj) % S + S) % S;
+    };
+
+    const mIn = pitWorld(mouthInAlong, Z_PIT_IN);
+    const mInOut = pitWorld(mouthInAlong, Z_PIT_OUT);
+    const mOut = pitWorld(mouthOutAlong, Z_PIT_IN);
+    const mOutOut = pitWorld(mouthOutAlong, Z_PIT_OUT);
+
+    const mouthInS = findStationForPoint(mIn[0], mIn[2], 0);
+    const mouthOutS = findStationForPoint(mOut[0], mOut[2], 0);
+    const entryStartS = ((pitLane.entryTrackIdx % S) + S) % S;
+    const exitEndS = ((pitLane.exitTrackIdx % S) + S) % S;
+    const entrySpanS = ((mouthInS - entryStartS) % S + S) % S;
+    const exitSpanS = ((exitEndS - mouthOutS) % S + S) % S;
+
+    const THROAT_N = 28;
+    if (entrySpanS >= 2 && entrySpanS < S * 0.35) {
+      const e1 = sampleTrackOuterEdge(mouthInS);
+      const dInX = mIn[0] - e1.x, dInZ = mIn[2] - e1.z;
+      const dOutX = mInOut[0] - e1.x, dOutZ = mInOut[2] - e1.z;
+      const entryStations = [];
+      for (let k = 0; k <= THROAT_N; k++) {
+        const u = k / THROAT_N;
+        const eu = sampleTrackOuterEdge(entryStartS + entrySpanS * u);
+        // Outer edge flares smoothly with C2 zero-slope tangent from 0 width at u=0 to full pit mouth at u=1
+        const flare = quintic01(Math.min(1, u * 1.04));
+        // Inner edge hugs main track edge flush for u <= 0.54 (zero grass wedge!), then peels smoothly to pit-wall nose
+        const peel = u <= 0.54 ? 0.0 : smooth01((u - 0.54) / 0.46);
+        const inX = eu.x + dInX * peel;
+        const inZ = eu.z + dInZ * peel;
+        const outX = eu.x + dOutX * flare;
+        const outZ = eu.z + dOutZ * flare;
+        const inY = peel <= 0.001 ? eu.y + 0.007 : eu.y * (1 - peel) + mIn[1] * peel;
+        const outY = eu.y * (1 - flare) + mInOut[1] * flare;
+        entryStations.push({
+          inX, inY, inZ, outX, outY, outZ,
+          trackEdgeY: eu.y,
+          flushTrack: 1.0 - peel,
+          tipPin: 1.0 - smooth01(u / 0.14),
+        });
+      }
+      group.add(buildSubdividedRibbon(entryStations, throatMat, "Pit entry throat"));
+    }
+
+    if (exitSpanS >= 2 && exitSpanS < S * 0.35) {
+      const e0 = sampleTrackOuterEdge(mouthOutS);
+      const dInX = mOut[0] - e0.x, dInZ = mOut[2] - e0.z;
+      const dOutX = mOutOut[0] - e0.x, dOutZ = mOutOut[2] - e0.z;
+      const exitStations = [];
+      for (let k = 0; k <= THROAT_N; k++) {
+        const u = k / THROAT_N;
+        const eu = sampleTrackOuterEdge(mouthOutS + exitSpanS * u);
+        // Symmetric mirror: peels seamlessly from pit-wall exit nose onto main track edge, then tapers cleanly to 0 width!
+        const flare = quintic01(Math.min(1, (1.0 - u) * 1.04));
+        const peel = u >= 0.46 ? 0.0 : smooth01((0.46 - u) / 0.46);
+        const inX = eu.x + dInX * peel;
+        const inZ = eu.z + dInZ * peel;
+        const outX = eu.x + dOutX * flare;
+        const outZ = eu.z + dOutZ * flare;
+        const inY = peel <= 0.001 ? eu.y + 0.007 : eu.y * (1 - peel) + mOut[1] * peel;
+        const outY = eu.y * (1 - flare) + mOutOut[1] * flare;
+        exitStations.push({
+          inX, inY, inZ, outX, outY, outZ,
+          trackEdgeY: eu.y,
+          flushTrack: 1.0 - peel,
+          tipPin: 1.0 - smooth01((1.0 - u) / 0.14),
+        });
+      }
+      group.add(buildSubdividedRibbon(exitStations, throatMat, "Pit exit throat"));
+    }
+  }
 
   // Local pit helper (along = forward along th0, zOff = outward along fwdOut)
   const pitPos = (along, yOff, zOff) => {
     const wx = base[0] + th0[0] * along + fwdOut[0] * zOff;
     const wz = base[2] + th0[2] * along + fwdOut[2] * zOff;
-    return [wx, sampleH(wx, wz) + yOff, wz];
+    return [wx, terCeiling(wx, wz) + yOff, wz];
   };
   const pitYaw = Math.atan2(th0[0], th0[2]);
 
@@ -749,9 +1068,10 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform) {
   });
 
   for (const bx of boxes) {
-    const p = pitPos(bx.along, 0.052, bx.zOff);
+    const p = pitPos(bx.along, 0.060, bx.zOff);
     const pad = new THREE.Mesh(boxPlaneGeo, bx.isPlayer ? playerBoxMat : rivalBoxMat);
     pad.name = bx.isPlayer ? "Pit box 27 pad" : "Pit box pad";
+    pad.userData.skipShadowCast = true;
     pad.position.set(p[0], p[1], p[2]);
     pad.rotation.y = pitYaw;
     group.add(pad);
@@ -858,6 +1178,7 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform) {
     const bp = pitPos(playerBox.along, 0, playerBox.zOff);
     const boxGroup = new THREE.Group();
     boxGroup.name = "Pit box 27 crew";
+    boxGroup.userData.skipProbe = true;
     boxGroup.position.set(bp[0], bp[1], bp[2]);
     boxGroup.rotation.y = pitYaw;
 
@@ -1349,50 +1670,88 @@ transformed.y += cos(ph * 0.85) * 0.05 * cU;`);
   group.add(finalizeInstanced(flagPoleMesh, 0.5));
   group.add(finalizeInstanced(clothMesh, 1.2));
 
-  // 3e. GPU-Animated Soft Feathered BBQ Grill Smoke Wisps (alpha-feathered crossed puffs, zero faceted spheres!)
+  // 3e. GPU-Animated Organic Turbulent FBM BBQ Grill Smoke Wisps (sun-lit + curly dissolve!)
   const wispCount = smokeCoords.length * 4;
-  const puffA = new THREE.PlaneGeometry(0.95, 0.95);
-  const puffB = new THREE.PlaneGeometry(0.95, 0.95);
+  const puffA = new THREE.PlaneGeometry(1.05, 1.05);
+  const puffB = new THREE.PlaneGeometry(1.05, 1.05);
   puffB.rotateY(Math.PI * 0.5);
   const wispGeo = mergeSimpleGeos([puffA, puffB]);
   const wispPhase = new Float32Array(wispCount);
   const smokeTex = makeCanvasTexture(128, 128, (ctx, w, h) => {
-    ctx.clearRect(0, 0, w, h);
-    const rg = ctx.createRadialGradient(w * 0.5, h * 0.5, w * 0.04, w * 0.5, h * 0.5, w * 0.48);
-    rg.addColorStop(0.0, "rgba(242, 240, 234, 0.68)");
-    rg.addColorStop(0.42, "rgba(232, 230, 226, 0.34)");
-    rg.addColorStop(0.75, "rgba(224, 224, 220, 0.10)");
-    rg.addColorStop(1.0, "rgba(220, 220, 218, 0.0)");
-    ctx.fillStyle = rg;
-    ctx.fillRect(0, 0, w, h);
+    const img = ctx.createImageData(w, h);
+    const prng = makePrng(0x5b09c3a1);
+    const G = 16;
+    const grid = new Float32Array(G * G);
+    for (let i = 0; i < G * G; i++) grid[i] = prng();
+    const sGrid = (x, y) => {
+      const xi = Math.floor(x), yi = Math.floor(y);
+      const xf = x - xi, yf = y - yi;
+      const ux = xf * xf * (3 - 2 * xf), uy = yf * yf * (3 - 2 * yf);
+      const x0 = ((xi % G) + G) % G, x1 = (x0 + 1) % G;
+      const y0 = ((yi % G) + G) % G, y1 = (y0 + 1) % G;
+      return (grid[y0 * G + x0] * (1 - ux) + grid[y0 * G + x1] * ux) * (1 - uy) +
+             (grid[y1 * G + x0] * (1 - ux) + grid[y1 * G + x1] * ux) * uy;
+    };
+    const fbm = (x, y) => {
+      let v = 0, a = 0.5, f = 2.4;
+      for (let o = 0; o < 4; o++) { v += a * sGrid(x * f + o * 3.1, y * f - o * 1.9); f *= 2.02; a *= 0.5; }
+      return v;
+    };
+    for (let y = 0; y < h; y++) {
+      const ny = (y / (h - 1)) * 2 - 1;
+      for (let x = 0; x < w; x++) {
+        const nx = (x / (w - 1)) * 2 - 1;
+        const n1 = fbm(x / w, y / h);
+        const n2 = fbm(x / w + (n1 - 0.5) * 0.35, y / h - (n1 - 0.5) * 0.35);
+        const r = Math.hypot(nx + (n1 - 0.5) * 0.25, ny + (n2 - 0.5) * 0.25);
+        const env = Math.pow(Math.max(0, 1 - r), 1.85);
+        const density = Math.min(1, env * Math.max(0, (n2 - 0.24) * 1.65));
+        const lit = Math.round((0.76 + (0.5 - ny * 0.5) * 0.22) * 255);
+        const o = (y * w + x) * 4;
+        img.data[o] = Math.min(255, lit);
+        img.data[o + 1] = Math.min(255, lit);
+        img.data[o + 2] = Math.min(255, Math.round(lit * 1.03));
+        img.data[o + 3] = Math.round(density * 220);
+      }
+    }
+    ctx.putImageData(img, 0, 0);
   });
   const wispMat = new THREE.MeshBasicMaterial({
     map: smokeTex,
     transparent: true,
-    opacity: 0.38,
+    opacity: 0.34,
     depthWrite: false,
     side: THREE.DoubleSide,
   });
-  wispMat.customProgramCacheKey = () => "ApexBbqSmokeRise2026_v2";
+  wispMat.customProgramCacheKey = () => "ApexBbqSmokeRise2026_v3";
   wispMat.onBeforeCompile = (shader) => {
     shader.uniforms.uWindTime = windUniform;
+    shader.uniforms.uSunGlowColor = WORLD_ATMO.uSunGlowColor;
+    shader.uniforms.uSkyHorizonColor = WORLD_ATMO.uSkyHorizonColor;
     shader.vertexShader = shader.vertexShader
-      .replace("#include <common>", "#include <common>\nuniform float uWindTime;\nattribute float aSmokePhase;\nvarying float vSmokeFade;")
+      .replace("#include <common>", "#include <common>\nuniform float uWindTime;\nattribute float aSmokePhase;\nvarying float vSmokeFade;\nvarying float vSmokeLife;")
       .replace("#include <begin_vertex>", `#include <begin_vertex>
-float life = fract(uWindTime * 0.22 + aSmokePhase);
-float grow = (0.38 + life * 1.45) * (1.0 - smoothstep(0.72, 1.0, life));
-vSmokeFade = smoothstep(0.0, 0.16, life) * (1.0 - smoothstep(0.58, 1.0, life));
+float life = fract(uWindTime * 0.20 + aSmokePhase);
+float grow = (0.42 + life * 1.65) * (1.0 - smoothstep(0.75, 1.0, life));
+vSmokeLife = life;
+vSmokeFade = smoothstep(0.0, 0.14, life) * (1.0 - smoothstep(0.52, 1.0, life));
 transformed *= grow;
-transformed.y += life * 3.8;
-transformed.x += sin(life * 5.2 + aSmokePhase * 19.0) * 0.48 * life + life * 0.85;
-transformed.z += cos(life * 4.1 + aSmokePhase * 13.0) * 0.36 * life;`);
+transformed.y += life * 4.2;
+transformed.x += sin(life * 5.2 + aSmokePhase * 19.0) * 0.56 * life + life * 0.95;
+transformed.z += cos(life * 4.1 + aSmokePhase * 13.0) * 0.42 * life;`);
     shader.fragmentShader = shader.fragmentShader
-      .replace("#include <common>", "#include <common>\nvarying float vSmokeFade;")
-      .replace("#include <dithering_fragment>", "gl_FragColor.a *= vSmokeFade;\n#include <dithering_fragment>");
+      .replace("#include <common>", "#include <common>\nuniform vec3 uSunGlowColor;\nuniform vec3 uSkyHorizonColor;\nvarying float vSmokeFade;\nvarying float vSmokeLife;")
+      .replace("#include <dithering_fragment>", `
+float bbqErode = smoothstep(vSmokeLife * 0.55, vSmokeLife * 0.55 + 0.32, gl_FragColor.a);
+gl_FragColor.rgb *= mix(uSkyHorizonColor, uSunGlowColor, 0.35) * 0.85 + vec3(0.18);
+gl_FragColor.a *= vSmokeFade * (0.35 + 0.65 * bbqErode);
+#include <dithering_fragment>`);
   };
   wispGeo.setAttribute("aSmokePhase", new THREE.InstancedBufferAttribute(wispPhase, 1));
   const wispMesh = new THREE.InstancedMesh(wispGeo, wispMat, wispCount);
   wispMesh.name = "RV BBQ smoke";
+  wispMesh.userData.skipShadowCast = true;
+  wispMesh.userData.skipProbe = true;
   let wi = 0;
   for (let i = 0; i < smokeCoords.length; i++) {
     const sc = smokeCoords[i];
@@ -1914,7 +2273,7 @@ function buildRaceDayOps(layout) {
 }
 
 /** Master Race-Day World Builder called from buildAmbience(). */
-export function buildRaceDayWorld(layout, windUniform, carPosUniform, crowdCheerUniform) {
+export function buildRaceDayWorld(layout, windUniform, carPosUniform, crowdCheerUniform, track = null) {
   const root = new THREE.Group();
   root.name = "Race day world";
 
@@ -1923,7 +2282,7 @@ export function buildRaceDayWorld(layout, windUniform, carPosUniform, crowdCheer
   const pedestrians = buildWalkingSpectators(layout, windUniform, carPosUniform, crowdCheerUniform);
   root.add(pedestrians);
 
-  const pitVisuals = buildPitLaneVisuals(layout, windUniform, pitBoxUniform);
+  const pitVisuals = buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track);
   if (pitVisuals) root.add(pitVisuals);
 
   const rvCamps = buildRVCampgrounds(layout, windUniform);

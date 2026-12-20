@@ -15,11 +15,13 @@
 //   • 3D atmospheric diagonal rain streaks (MAX_RAIN = 360) wrapping seamlessly
 //     around the camera when wetness > 0.45.
 import * as THREE from "../vendor/three.module.js";
+import { WORLD_ATMO } from "./lighting.js";
 
 const MAX_SKIDS = 1100;
 const MAX_SMOKE = 720;
 const MAX_SPARKS = 260;
 const MAX_RAIN = 640;
+const MAX_MOTES = 160;
 const MAX_PEBBLES = 220;
 const MAX_FIRE = 96;
 const MAX_WALL_SCUFFS = 48;
@@ -300,37 +302,307 @@ function turfGougeTexture() {
   return t;
 }
 
-// Instanced volumetric puff shader (true per-instance RGB + Alpha fading,
-// smooth camera-proximity near-fade so spray/smoke never blinds chase cam)
+/** 512×512 4×4 (16-variant) linear RGBA Volumetric Smoke Atlas:
+ *   R,G = tangent-space sculpted billow normal (0..1 -> -1..+1)
+ *   B   = internal volumetric cavity AO / optical thickness
+ *   A   = turbulent multi-octave domain-warped wisps density
+ *  Pure typed-array DataTexture (fast boot, zero Canvas dependency, linear normals). */
+let _sharedSmokeAtlas = null;
+function volumetricSmokeAtlas() {
+  if (_sharedSmokeAtlas) return _sharedSmokeAtlas;
+  const COLS = 4;
+  const CELL = 128;
+  const SIZE = COLS * CELL; // 512
+  const data = new Uint8Array(SIZE * SIZE * 4);
+  const rnd = makeRng(0x27d4eb2d);
+
+  // Tileable 32x32 lattice for fast 4-octave curled FBM across all 16 tiles
+  const G = 32;
+  const grid = new Float32Array(G * G);
+  for (let i = 0; i < G * G; i++) grid[i] = rnd();
+  const sampleG = (x, y) => {
+    const xi = Math.floor(x), yi = Math.floor(y);
+    const xf = x - xi, yf = y - yi;
+    const ux = xf * xf * (3 - 2 * xf), uy = yf * yf * (3 - 2 * yf);
+    const x0 = ((xi % G) + G) % G, x1 = (x0 + 1) % G;
+    const y0 = ((yi % G) + G) % G, y1 = (y0 + 1) % G;
+    const a = grid[y0 * G + x0], b = grid[y0 * G + x1];
+    const c = grid[y1 * G + x0], d = grid[y1 * G + x1];
+    return (a + (b - a) * ux) * (1 - uy) + (c + (d - c) * ux) * uy;
+  };
+  const fbm = (x, y, ox, oy) => {
+    let v = 0, amp = 0.5, f = 2.6;
+    for (let o = 0; o < 4; o++) {
+      v += amp * sampleG(x * f + ox + o * 5.3, y * f + oy - o * 3.7);
+      f *= 2.03;
+      amp *= 0.5;
+    }
+    return v;
+  };
+
+  const hBuf = new Float32Array(CELL * CELL);
+  const dBuf = new Float32Array(CELL * CELL);
+
+  for (let tile = 0; tile < 16; tile++) {
+    const tx = tile & 3;
+    const ty = tile >> 2;
+    const ox = (tile * 7.31) % G;
+    const oy = (tile * 11.73) % G;
+    // Asymmetric 3-lobe puff centers break up identical circular sticker silhouettes
+    const l1x = (rnd() - 0.5) * 0.34, l1y = (rnd() - 0.5) * 0.34;
+    const l2x = (rnd() - 0.5) * 0.42, l2y = (rnd() - 0.5) * 0.42;
+    const l3x = (rnd() - 0.5) * 0.40, l3y = (rnd() - 0.5) * 0.40;
+
+    for (let y = 0; y < CELL; y++) {
+      const ny = (y / (CELL - 1)) * 2 - 1;
+      const v = y / CELL;
+      for (let x = 0; x < CELL; x++) {
+        const nx = (x / (CELL - 1)) * 2 - 1;
+        const u = x / CELL;
+        // Domain-warped curl billows for organic wispy filaments
+        const w1 = fbm(u, v, ox, oy) - 0.5;
+        const w2 = fbm(u + 0.41, v - 0.27, ox + 9.1, oy + 4.3) - 0.5;
+        const wx = u + w1 * 0.24;
+        const wy = v + w2 * 0.24;
+        const n = fbm(wx, wy, ox + 2.7, oy - 6.1);
+        const fine = sampleG(wx * 14.5 + ox, wy * 14.5 + oy);
+
+        // Multi-lobe organic envelope fading cleanly to 0 before tile border
+        const r0 = Math.hypot(nx, ny);
+        const r1 = Math.hypot((nx - l1x) * 1.15, (ny - l1y) * 1.15);
+        const r2 = Math.hypot((nx - l2x) * 1.32, (ny - l2y) * 1.32);
+        const r3 = Math.hypot((nx - l3x) * 1.28, (ny - l3y) * 1.28);
+        const core = Math.max(0, 1 - r0 * 1.04);
+        const lobes = Math.max(
+          Math.max(0, 1 - r1) * 0.88,
+          Math.max(0, 1 - r2) * 0.72,
+          Math.max(0, 1 - r3) * 0.68,
+        );
+        const borderGuard = Math.min(1, Math.max(0, (0.97 - r0) / 0.24));
+        const env = (0.42 * core + 0.58 * lobes) * borderGuard * borderGuard;
+
+        const billow = Math.min(1, Math.max(0, (n * 0.82 + fine * 0.18 - 0.24) / 0.56));
+        const smoothBillow = billow * billow * (3 - 2 * billow);
+        const dens = Math.min(1, Math.pow(env, 1.35) * (0.22 + 0.92 * smoothBillow));
+        dBuf[y * CELL + x] = dens;
+        hBuf[y * CELL + x] = dens * (0.62 + 0.38 * n);
+      }
+    }
+
+    for (let y = 0; y < CELL; y++) {
+      const ny = (y / (CELL - 1)) * 2 - 1;
+      const ym = Math.max(0, y - 1), yp = Math.min(CELL - 1, y + 1);
+      for (let x = 0; x < CELL; x++) {
+        const nx = (x / (CELL - 1)) * 2 - 1;
+        const xm = Math.max(0, x - 1), xp = Math.min(CELL - 1, x + 1);
+        const idx = y * CELL + x;
+        const gx = (hBuf[y * CELL + xp] - hBuf[y * CELL + xm]) * 8.6;
+        const gy = (hBuf[yp * CELL + x] - hBuf[ym * CELL + x]) * 8.6;
+        // Blend macro sphere-puff normal with crisp turbulent billow relief
+        let tnx = -gx + nx * 0.56;
+        let tny = gy - ny * 0.56; // +Y up in screen/tangent space
+        let tnz = 0.78;
+        const invL = 1 / Math.hypot(tnx, tny, tnz);
+        tnx *= invL; tny *= invL;
+
+        const dens = dBuf[idx];
+        // Sculpted cavity AO: billow crests bright, internal folds shadowed
+        const cavity = Math.min(1, Math.max(0.18, 0.28 + hBuf[idx] * 0.82));
+
+        const gxOut = tx * CELL + x;
+        const gyOut = ty * CELL + y;
+        const o = (gyOut * SIZE + gxOut) * 4;
+        data[o] = Math.round((tnx * 0.5 + 0.5) * 255);
+        data[o + 1] = Math.round((tny * 0.5 + 0.5) * 255);
+        data[o + 2] = Math.round(cavity * 255);
+        data[o + 3] = Math.round(dens * 255);
+      }
+    }
+  }
+
+  const tex = new THREE.DataTexture(data, SIZE, SIZE, THREE.RGBAFormat);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  _sharedSmokeAtlas = tex;
+  return tex;
+}
+
+// Instanced Volumetric-Lit Smoke Shader:
+//   - 4x4 16-variant normal + cavity AO + turbulent density atlas
+//   - 3D world-space normal reconstruction -> sun half-Lambert + Henyey-Greenstein
+//     backlit rim scattering + sky/ground hemisphere fill + cloud shadow modulation
+//   - Age-driven wispy curl erosion dissolve & soft ground-contact feathering
 const PUFF_VERT = /* glsl */ `
 attribute vec4 aInstColor;
+attribute vec4 aInstMeta; // x=tileIdx(0..15), y=lifeFrac(0..1), z=groundY, w=rotRad
 varying vec2 vUv;
 varying vec4 vColor;
+varying vec3 vWorldPos;
+varying vec3 vCamRight;
+varying vec3 vCamUp;
 varying float vCamDist;
+varying float vLife;
+varying float vGroundY;
+varying float vRot;
 void main() {
-  vUv = uv;
+  float tile = floor(clamp(aInstMeta.x, 0.0, 15.0) + 0.5);
+  float tx = mod(tile, 4.0);
+  float ty = floor(tile * 0.25);
+  vUv = (vec2(tx, ty) + (0.025 + uv * 0.95)) * 0.25;
   vColor = aInstColor;
-  vec4 mvPosition = vec4(position, 1.0);
+  vLife = aInstMeta.y;
+  vGroundY = aInstMeta.z;
+  vRot = aInstMeta.w;
+  vec4 wp = vec4(position, 1.0);
   #ifdef USE_INSTANCING
-    mvPosition = instanceMatrix * mvPosition;
+    wp = instanceMatrix * wp;
   #endif
-  mvPosition = modelViewMatrix * mvPosition;
+  wp = modelMatrix * wp;
+  vWorldPos = wp.xyz;
+  vCamRight = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
+  vCamUp    = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
+  vec4 mvPosition = viewMatrix * wp;
   vCamDist = -mvPosition.z;
   gl_Position = projectionMatrix * mvPosition;
 }`;
 
 const PUFF_FRAG = /* glsl */ `
 uniform sampler2D uMap;
+uniform sampler2D uCloudShadowMap;
+uniform float uCloudCover;
+uniform float uCloudTime;
+uniform vec3 uSunDir;
+uniform float uSunDisc;
+uniform vec3 uSunGlowColor;
+uniform vec3 uSkyHorizonColor;
+uniform vec3 uSkyTopColor;
+uniform vec3 uFogColor;
 varying vec2 vUv;
 varying vec4 vColor;
+varying vec3 vWorldPos;
+varying vec3 vCamRight;
+varying vec3 vCamUp;
 varying float vCamDist;
+varying float vLife;
+varying float vGroundY;
+varying float vRot;
+
 void main() {
-  float nearFade = smoothstep(0.7, 2.0, vCamDist);
+  float nearFade = smoothstep(0.75, 2.2, vCamDist);
   if (nearFade < 0.004) discard;
   vec4 tex = texture2D(uMap, vUv);
-  float a = tex.a * vColor.a * nearFade;
+
+  // Age-driven organic wispy erosion dissolve (puffs shred into filaments instead of fading circles)
+  float erode = smoothstep(0.16, 1.0, vLife) * 0.44;
+  float dens = smoothstep(erode, erode + 0.52, tex.a);
+  // Soft ground-contact feathering removes hard razor-line intersections with asphalt
+  float groundFade = smoothstep(-0.14, 0.20, vWorldPos.y - vGroundY);
+  float a = dens * vColor.a * nearFade * groundFade;
   if (a < 0.004) discard;
-  gl_FragColor = vec4(tex.rgb * vColor.rgb, a);
+
+  // Reconstruct 3D world-space puff normal from rotated tangent normal (RG)
+  vec2 tn = tex.rg * 2.0 - 1.0;
+  float cs = cos(vRot), sn = sin(vRot);
+  vec2 rn = vec2(tn.x * cs - tn.y * sn, tn.x * sn + tn.y * cs);
+  float nz = sqrt(max(0.08, 1.0 - dot(rn, rn)));
+  vec3 toCam = normalize(cameraPosition - vWorldPos);
+  vec3 N = normalize(vCamRight * rn.x + vCamUp * rn.y + toCam * nz);
+
+  // Physically-lit sun diffuse + cloud shadow + Henyey-Greenstein backlit silver/gold rim + sky fill
+  vec3 sDir = normalize(uSunDir);
+  float ndl = dot(N, sDir) * 0.5 + 0.5;
+  float cavity = tex.b;
+  float cloudVis = 1.0;
+  float cloudAct = smoothstep(0.06, 0.20, sDir.y) * smoothstep(0.05, 0.25, uSunDisc) * smoothstep(0.08, 0.36, uCloudCover);
+  if (cloudAct > 0.001) {
+    vec2 proj = vWorldPos.xz + sDir.xz * (320.0 / max(sDir.y, 0.24));
+    vec2 drift = vec2(uCloudTime * 0.0042, -uCloudTime * 0.0016);
+    float cd = texture2D(uCloudShadowMap, proj * 0.00294 + drift + vec2(0.16, 0.60)).r;
+    float cov = clamp(0.16 + uCloudCover * 0.44, 0.12, 0.55);
+    cloudVis = 1.0 - smoothstep(1.0 - cov - 0.065, 1.0 - cov + 0.065, cd) * 0.52 * cloudAct;
+  }
+  float sunVis = (0.18 + 0.82 * uSunDisc) * smoothstep(-0.04, 0.16, sDir.y) * cloudVis;
+  float wrapSun = pow(ndl, 1.25) * (0.48 + 0.52 * cavity);
+  vec3 sunCol = mix(vec3(0.95, 0.96, 1.0), uSunGlowColor, 0.58) * (1.28 * sunVis);
+
+  // Backlit forward-scattering Mie rim glow when looking toward the sun through wispy edges
+  float viewSun = max(dot(-toCam, sDir), 0.0);
+  float hgRim = pow(viewSun, 4.5) * (0.35 + 0.65 * (1.0 - dens * 0.65)) * uSunDisc * cloudVis * 0.85;
+
+  // Sky-to-ground ambient hemisphere fill (cool shaded undersides, sky-lit tops, dark night adaptation)
+  float skyUp = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
+  float dayAmt = smoothstep(-0.02, 0.18, sDir.y) * (0.35 + 0.65 * uSunDisc);
+  vec3 skyFill = mix(uFogColor * 0.32, mix(uSkyHorizonColor, uSkyTopColor, 0.32), skyUp) * (0.38 + 0.44 * dayAmt);
+  vec3 nightFloor = mix(uFogColor, uSkyHorizonColor, 0.4) * 0.26;
+  vec3 litCol = vColor.rgb * (skyFill * (0.55 + 0.45 * cavity) + sunCol * wrapSun + nightFloor)
+              + uSunGlowColor * (hgRim * (0.45 + 0.55 * vColor.rgb));
+
+  // Blend cleanly with aerial perspective distance fog
+  float fogT = clamp(1.0 - exp(-max(vCamDist - 35.0, 0.0) * 0.0022), 0.0, 0.88);
+  vec3 outCol = mix(litCol, uFogColor, fogT);
+  gl_FragColor = vec4(outCol, a);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}`;
+
+// GPU-wrapped Environmental Atmospheric Sunbeam Dust Motes / Drifting Meadow Pollen (zero CPU loop!)
+const MOTE_VERT = /* glsl */ `
+attribute vec4 aMoteSeed; // xyz=base offset in 30x10x30 box, w=phase/size
+uniform vec3 uCamPos;
+uniform float uTime;
+uniform float uMoteOpacity;
+varying vec2 vUv;
+varying float vAlpha;
+varying vec3 vWorldPos;
+void main() {
+  vUv = uv * 2.0 - 1.0;
+  vec3 span = vec3(30.0, 10.0, 30.0);
+  vec3 halfSpan = span * 0.5;
+  float ph = aMoteSeed.w;
+  vec3 drift = vec3(
+    uTime * (0.42 + 0.25 * fract(ph * 7.3)) + sin(uTime * 0.65 + ph * 19.0) * 0.55,
+    sin(uTime * 0.48 + ph * 31.0) * 0.38 + uTime * 0.05,
+    uTime * (0.18 - 0.20 * fract(ph * 11.1)) + cos(uTime * 0.54 + ph * 23.0) * 0.52
+  );
+  vec3 origin = uCamPos - halfSpan;
+  vec3 worldCenter = mod(aMoteSeed.xyz + drift - origin, span) + origin;
+  worldCenter.y = max(worldCenter.y, uCamPos.y - 3.5);
+  vWorldPos = worldCenter;
+
+  vec3 camRight = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
+  vec3 camUp    = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
+  float sz = 0.022 + 0.024 * fract(ph * 17.7);
+  vec3 wp = worldCenter + (camRight * position.x + camUp * position.y) * sz;
+  vec4 mv = viewMatrix * vec4(wp, 1.0);
+  float dist = -mv.z;
+  float twinkle = 0.58 + 0.42 * sin(uTime * (2.2 + 2.8 * fract(ph * 5.9)) + ph * 41.0);
+  float nearF = smoothstep(1.2, 3.8, dist);
+  float farF  = 1.0 - smoothstep(10.0, 16.5, dist);
+  vAlpha = uMoteOpacity * twinkle * nearF * farF;
+  gl_Position = projectionMatrix * mv;
+}`;
+
+const MOTE_FRAG = /* glsl */ `
+uniform vec3 uSunDir;
+uniform vec3 uSunGlowColor;
+uniform vec3 uSkyHorizonColor;
+varying vec2 vUv;
+varying float vAlpha;
+varying vec3 vWorldPos;
+void main() {
+  float r2 = dot(vUv, vUv);
+  if (r2 > 1.0 || vAlpha < 0.004) discard;
+  float bokeh = pow(1.0 - r2, 2.2);
+  vec3 viewDir = normalize(vWorldPos - cameraPosition);
+  float sunAlign = max(dot(viewDir, normalize(uSunDir)), 0.0);
+  float mieSpark = 0.55 + 1.45 * pow(sunAlign, 4.0);
+  vec3 col = mix(uSkyHorizonColor, uSunGlowColor, 0.65) * mieSpark;
+  gl_FragColor = vec4(col, bokeh * vAlpha * (0.45 + 0.55 * pow(sunAlign, 2.0)));
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }`;
@@ -570,16 +842,32 @@ export class RaceEffects {
     ];
     this._skidV = [0, 0, 0, 0];
 
-    // --------------------------------------------------------- 2. Volumetric puff particle pool
+    // --------------------------------------------------------- 2. Volumetric-lit 16-variant smoke pool
     const puffTex = volumetricPuffTexture();
+    const smokeAtlas = volumetricSmokeAtlas();
     const puffGeo = new THREE.PlaneGeometry(1, 1);
     this._smokeColArr = new Float32Array(MAX_SMOKE * 4);
     this._smokeColAttr = new THREE.InstancedBufferAttribute(this._smokeColArr, 4);
     this._smokeColAttr.setUsage(THREE.DynamicDrawUsage);
     puffGeo.setAttribute("aInstColor", this._smokeColAttr);
+    this._smokeMetaArr = new Float32Array(MAX_SMOKE * 4);
+    this._smokeMetaAttr = new THREE.InstancedBufferAttribute(this._smokeMetaArr, 4);
+    this._smokeMetaAttr.setUsage(THREE.DynamicDrawUsage);
+    puffGeo.setAttribute("aInstMeta", this._smokeMetaAttr);
 
     const puffMat = new THREE.ShaderMaterial({
-      uniforms: { uMap: { value: puffTex } },
+      uniforms: {
+        uMap: { value: smokeAtlas },
+        uCloudShadowMap: WORLD_ATMO.uCloudShadowMap,
+        uCloudCover: WORLD_ATMO.uCloudCover,
+        uCloudTime: WORLD_ATMO.uCloudTime,
+        uSunDir: WORLD_ATMO.uSunDir,
+        uSunDisc: WORLD_ATMO.uSunDisc,
+        uSunGlowColor: WORLD_ATMO.uSunGlowColor,
+        uSkyHorizonColor: WORLD_ATMO.uSkyHorizonColor,
+        uSkyTopColor: WORLD_ATMO.uSkyTopColor,
+        uFogColor: WORLD_ATMO.uFogColor,
+      },
       vertexShader: PUFF_VERT,
       fragmentShader: PUFF_FRAG,
       transparent: true,
@@ -608,9 +896,50 @@ export class RaceEffects {
       r: 0.85,
       g: 0.88,
       b: 0.92,
+      tile: 0,
+      groundY: 0,
+      curlPhase: 0,
     }));
     this._smokeCursor = 0;
     scene.add(this._smokeMesh);
+
+    // --------------------------------------------------------- 2a2. GPU Sunbeam Atmospheric Dust Motes
+    const moteGeo = new THREE.PlaneGeometry(1, 1);
+    const moteSeedArr = new Float32Array(MAX_MOTES * 4);
+    const moteRng = makeRng(0x6c8e9cf5);
+    for (let i = 0; i < MAX_MOTES; i++) {
+      moteSeedArr[i * 4] = moteRng() * 30.0;
+      moteSeedArr[i * 4 + 1] = moteRng() * 10.0;
+      moteSeedArr[i * 4 + 2] = moteRng() * 30.0;
+      moteSeedArr[i * 4 + 3] = moteRng();
+    }
+    moteGeo.setAttribute("aMoteSeed", new THREE.InstancedBufferAttribute(moteSeedArr, 4));
+    this._moteMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uCamPos: { value: new THREE.Vector3() },
+        uTime: { value: 0 },
+        uMoteOpacity: { value: 0 },
+        uSunDir: WORLD_ATMO.uSunDir,
+        uSunGlowColor: WORLD_ATMO.uSunGlowColor,
+        uSkyHorizonColor: WORLD_ATMO.uSkyHorizonColor,
+      },
+      vertexShader: MOTE_VERT,
+      fragmentShader: MOTE_FRAG,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this._moteMesh = new THREE.InstancedMesh(moteGeo, this._moteMat, MAX_MOTES);
+    this._moteMesh.name = "Atmospheric dust motes";
+    this._moteMesh.frustumCulled = false;
+    this._moteMesh.castShadow = false;
+    this._moteMesh.receiveShadow = false;
+    this._moteMesh.userData.skipShadowCast = true;
+    this._moteMesh.renderOrder = 7;
+    this._moteMesh.visible = false;
+    scene.add(this._moteMesh);
+    this._moteTime = 0;
 
     // --------------------------------------------------------- 2b. HDR Engine-Bay Fire Tongue Pool
     const fireGeo = new THREE.PlaneGeometry(1, 1);
@@ -1085,6 +1414,8 @@ export class RaceEffects {
     this._rainMat.uniforms.uOpacity.value = 0;
     this._rainMesh.count = 0;
     this._rainMesh.visible = false;
+    this._moteMat.uniforms.uMoteOpacity.value = 0;
+    this._moteMesh.visible = false;
   }
 
   /**
@@ -1129,8 +1460,15 @@ export class RaceEffects {
       this._smokeMesh.instanceMatrix.needsUpdate = true;
       this._smokeColArr[0] = 0.85; this._smokeColArr[1] = 0.88; this._smokeColArr[2] = 0.92; this._smokeColArr[3] = 0.05;
       this._smokeColAttr.needsUpdate = true;
+      this._smokeMetaArr[0] = 0; this._smokeMetaArr[1] = 0.2; this._smokeMetaArr[2] = ay - 0.5; this._smokeMetaArr[3] = 0;
+      this._smokeMetaAttr.needsUpdate = true;
       this._smokeMesh.count = 1;
       this._smokeMesh.visible = true;
+
+      // Atmospheric sunbeam dust motes prewarm
+      this._moteMat.uniforms.uCamPos.value.set(ax, ay, az);
+      this._moteMat.uniforms.uMoteOpacity.value = 0.02;
+      this._moteMesh.visible = true;
 
       // Titanium spark instance 0
       this._sparkMesh.setMatrixAt(0, m);
@@ -1277,6 +1615,9 @@ export class RaceEffects {
     p.drag = drag;
     p.vyAccel = vyAccel;
     p.peakAlpha = peakAlpha;
+    p.tile = (this._smokeCursor * 5 + Math.floor(Math.random() * 16)) & 15;
+    p.groundY = pos.y - Math.max(0.08, size0 * 0.42);
+    p.curlPhase = Math.random() * Math.PI * 2;
     this._cScratch.setHex(hexColor);
     p.r = this._cScratch.r;
     p.g = this._cScratch.g;
@@ -3123,6 +3464,7 @@ export class RaceEffects {
     // Expired particles never reach the renderer and empty pools cost no draws.
     let smokeCount = 0;
     const SCOL = this._smokeColArr;
+    const SMETA = this._smokeMetaArr;
     for (let i = 0; i < MAX_SMOKE; i++) {
       const p = this._smokePool[i];
       if (!p.alive) continue;
@@ -3132,13 +3474,18 @@ export class RaceEffects {
         continue;
       }
       const u = p.age / p.life;
+      // Gentle aerodynamic wake curl turbulence breaks up symmetric twin-blob look
+      const curlT = p.curlPhase + p.age * 3.4;
+      const wakeAmp = p.aspect > 1.2 ? 0.12 : 0.42 * (1.0 - 0.55 * u);
+      p.vel.x += Math.cos(curlT) * wakeAmp * dt;
+      p.vel.z += Math.sin(curlT * 1.17) * wakeAmp * dt;
       p.vel.y += p.vyAccel * dt;
       const damp = Math.max(0, 1 - p.drag * dt);
       p.vel.multiplyScalar(damp);
       p.pos.addScaledVector(p.vel, dt);
 
-      // Soft quadratic growth + smooth fade-in (0..0.14) and ease-out (0.14..1)
-      const grow = Math.sqrt(u);
+      // Soft non-linear expansion + smooth fade-in (0..0.12) and wispy ease-out (0.12..1)
+      const grow = Math.pow(u, 0.58);
       const sz = p.size0 + (p.size1 - p.size0) * grow;
       if (p.aspect > 1.2) {
         // Modestly elongated directional ejecta billboard (capped 1.25..1.65, relaxing toward 1.0 as mist billows)
@@ -3172,19 +3519,24 @@ export class RaceEffects {
       }
       this._smokeMesh.setMatrixAt(smokeCount, this._m4);
 
-      const fadeIn = Math.min(1, u / 0.14);
-      const fadeOut = Math.pow(1 - u, 1.35);
+      const fadeIn = Math.min(1, u / 0.12);
+      const fadeOut = Math.pow(1 - u, 1.28);
       const o = smokeCount++ * 4;
       SCOL[o] = p.r;
       SCOL[o + 1] = p.g;
       SCOL[o + 2] = p.b;
       SCOL[o + 3] = p.peakAlpha * fadeIn * fadeOut;
+      SMETA[o] = p.tile;
+      SMETA[o + 1] = u;
+      SMETA[o + 2] = p.groundY;
+      SMETA[o + 3] = p.rot;
     }
     this._smokeMesh.count = smokeCount;
     this._smokeMesh.visible = smokeCount > 0;
     if (smokeCount) {
       this._smokeMesh.instanceMatrix.needsUpdate = true;
       this._smokeColAttr.needsUpdate = true;
+      this._smokeMetaAttr.needsUpdate = true;
     }
 
     // ---- Advance HDR engine-bay fire tongues (zero GC, additive glow)
@@ -3406,6 +3758,20 @@ export class RaceEffects {
         this._rainMesh.setMatrixAt(i, this._m4);
       }
       this._rainMesh.instanceMatrix.needsUpdate = true;
+    }
+
+    // ---- GPU-Wrapped Sunbeam Atmospheric Dust Motes / Pollen (Golden / Hazy / Midday dry air)
+    const sunDisc = WORLD_ATMO.uSunDisc?.value ?? 0;
+    const hazeBoost = WORLD_ATMO.uHazeBoost?.value ?? 0;
+    const moteOp = (!rainActive && sunDisc > 0.25 && camera)
+      ? Math.min(0.42, sunDisc * (0.14 + 0.24 * hazeBoost))
+      : 0;
+    this._moteMesh.visible = moteOp > 0.01;
+    if (this._moteMesh.visible) {
+      this._moteTime += frozen && !state.tick && sim?.playing == null ? frame : dt;
+      this._moteMat.uniforms.uCamPos.value.copy(camera.position);
+      this._moteMat.uniforms.uTime.value = this._moteTime;
+      this._moteMat.uniforms.uMoteOpacity.value = moteOp;
     }
   }
 }
