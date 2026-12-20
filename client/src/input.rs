@@ -106,16 +106,24 @@ impl WheelConfig {
     fn read(&self, value: impl Fn(Binding) -> f32, pressed: impl Fn(Button) -> bool) -> RawInput {
         // gilrs horizontal axes are positive to the right. Keep custom
         // non-horizontal bindings in their original orientation.
-        let steer = value(self.steer).clamp(-1.0, 1.0);
+        let raw_steer = value(self.steer).clamp(-1.0, 1.0);
+        // Gate tiny resting thumbstick/trigger sensor drift without distorting active deflections.
+        let steer = if raw_steer.abs() < 0.025 { 0.0 } else { raw_steer };
         let steer = match self.steer {
             Binding::Axis(Axis::LeftStickX | Axis::RightStickX | Axis::DPadX) => -steer,
             _ => steer,
         };
+        let raw_throttle = value(self.throttle).clamp(0.0, 1.0);
+        let raw_brake = value(self.brake).clamp(0.0, 1.0);
+        let south_handbrake = self.handbrake == Button::East
+            && self.shift_up != Some(Button::South)
+            && self.shift_down != Some(Button::South)
+            && pressed(Button::South);
         RawInput {
             steer,
-            throttle: value(self.throttle).clamp(0.0, 1.0),
-            brake: value(self.brake).clamp(0.0, 1.0),
-            handbrake: pressed(self.handbrake),
+            throttle: if raw_throttle < 0.01 { 0.0 } else { raw_throttle },
+            brake: if raw_brake < 0.01 { 0.0 } else { raw_brake },
+            handbrake: pressed(self.handbrake) || south_handbrake,
             shift_up: self.shift_up.is_some_and(&pressed),
             shift_down: self.shift_down.is_some_and(pressed),
         }
@@ -164,9 +172,54 @@ impl WheelInput {
     }
 }
 
-fn read_binding(gamepad: &gilrs::Gamepad<'_>, b: Binding) -> f32 {
+#[derive(Default)]
+struct TriggerAxisTracker {
+    left_z_bipolar: bool,
+    right_z_bipolar: bool,
+}
+
+fn read_axis_trigger(raw: f32, bipolar: &mut bool) -> f32 {
+    if raw <= -0.5 {
+        *bipolar = true;
+    }
+    if *bipolar {
+        ((raw + 1.0) * 0.5).clamp(0.0, 1.0)
+    } else {
+        raw.clamp(0.0, 1.0)
+    }
+}
+
+fn read_binding(gamepad: &gilrs::Gamepad<'_>, b: Binding, tracker: &mut TriggerAxisTracker) -> f32 {
     match b {
+        Binding::Axis(Axis::LeftZ) => {
+            let v = gamepad.axis_data(Axis::LeftZ).map(|d| d.value()).unwrap_or(0.0);
+            read_axis_trigger(v, &mut tracker.left_z_bipolar)
+        }
+        Binding::Axis(Axis::RightZ) => {
+            let v = gamepad.axis_data(Axis::RightZ).map(|d| d.value()).unwrap_or(0.0);
+            read_axis_trigger(v, &mut tracker.right_z_bipolar)
+        }
         Binding::Axis(a) => gamepad.axis_data(a).map(|d| d.value()).unwrap_or(0.0),
+        Binding::Button(Button::RightTrigger2) => {
+            let bv = gamepad.button_data(Button::RightTrigger2).map(|d| d.value()).unwrap_or(0.0);
+            if bv > 0.01 {
+                bv
+            } else if let Some(ad) = gamepad.axis_data(Axis::RightZ) {
+                read_axis_trigger(ad.value(), &mut tracker.right_z_bipolar)
+            } else {
+                bv
+            }
+        }
+        Binding::Button(Button::LeftTrigger2) => {
+            let bv = gamepad.button_data(Button::LeftTrigger2).map(|d| d.value()).unwrap_or(0.0);
+            if bv > 0.01 {
+                bv
+            } else if let Some(ad) = gamepad.axis_data(Axis::LeftZ) {
+                read_axis_trigger(ad.value(), &mut tracker.left_z_bipolar)
+            } else {
+                bv
+            }
+        }
         Binding::Button(btn) => gamepad.button_data(btn).map(|d| d.value()).unwrap_or(0.0),
     }
 }
@@ -192,6 +245,7 @@ fn poll_loop(
     // Stick to one device for the session. A disconnected wheel must never
     // leave a held pedal in the sample or hand control to a different pad.
     let mut device = None;
+    let mut tracker = TriggerAxisTracker::default();
     while !stop.load(Ordering::Relaxed) {
         if paused.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(50));
@@ -206,7 +260,11 @@ fn poll_loop(
             device = gilrs.gamepads().next().map(|(id, _)| id);
         }
         let raw = device.and_then(|id| gilrs.connected_gamepad(id)).map(|pad| {
-            config.read(|binding| read_binding(&pad, binding), |button| pad.is_pressed(button))
+            let tr = std::cell::RefCell::new(&mut tracker);
+            config.read(
+                |binding| read_binding(&pad, binding, &mut tr.borrow_mut()),
+                |button| pad.is_pressed(button),
+            )
         });
         *latest.lock().unwrap() = raw;
 
@@ -876,5 +934,38 @@ mod tests {
         assert_eq!(parse_shift_button("West"), Ok(Button::West));
         assert!(parse_shift_button("LeftStickX").is_err());
         assert!(parse_shift_button("East").is_err());
+    }
+
+    #[test]
+    fn handheld_drift_gate_south_handbrake_and_bipolar_trigger_axes() {
+        let config = WheelConfig::default();
+        // Tiny resting thumbstick/trigger drift is gated to zero.
+        let drift = config.read(
+            |b| match b {
+                Binding::Axis(Axis::LeftStickX) => 0.018,
+                Binding::Button(Button::RightTrigger2) => 0.006,
+                Binding::Button(Button::LeftTrigger2) => 0.008,
+                _ => 0.0,
+            },
+            |_| false,
+        );
+        assert_eq!(drift, RawInput::default());
+
+        // South (A / Cross) triggers handbrake by default, unless rebound as a shift button.
+        let south_hb = config.read(|_| 0.0, |b| b == Button::South);
+        assert!(south_hb.handbrake);
+        let rebound = WheelConfig { shift_up: Some(Button::South), ..config };
+        let south_shift = rebound.read(|_| 0.0, |b| b == Button::South);
+        assert!(!south_shift.handbrake);
+        assert!(south_shift.shift_up);
+
+        // Untouched 0.0 axis stays 0.0 (no phantom 50% throttle); -1..+1 DirectInput axis normalizes 0..1.
+        let mut bipolar = false;
+        assert_eq!(read_axis_trigger(0.0, &mut bipolar), 0.0);
+        assert!(!bipolar);
+        assert_eq!(read_axis_trigger(-1.0, &mut bipolar), 0.0);
+        assert!(bipolar);
+        assert!((read_axis_trigger(0.0, &mut bipolar) - 0.5).abs() < 1e-6);
+        assert!((read_axis_trigger(1.0, &mut bipolar) - 1.0).abs() < 1e-6);
     }
 }

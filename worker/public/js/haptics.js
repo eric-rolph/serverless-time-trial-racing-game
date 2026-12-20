@@ -63,7 +63,9 @@ export class GamepadHaptics {
     this.activeWeak = 0;
     this.activeLeftTrigger = 0;
     this.activeRightTrigger = 0;
-    const act = this.activePad?.vibrationActuator;
+    const prevPad = this.activePad;
+    const act = prevPad?.vibrationActuator;
+    const legacyPulse = prevPad?.hapticActuators?.[0];
     this.activePad = null;
     if (act && typeof act.reset === "function") {
       try { Promise.resolve(act.reset()).catch(() => {}); } catch {}
@@ -81,6 +83,8 @@ export class GamepadHaptics {
           })).catch(() => {});
         }
       } catch {}
+    } else if (legacyPulse && typeof legacyPulse.pulse === "function") {
+      try { Promise.resolve(legacyPulse.pulse(0, 1)).catch(() => {}); } catch {}
     }
   }
 
@@ -105,17 +109,26 @@ export class GamepadHaptics {
       return;
     }
 
-    // Find the first connected standard gamepad with dual-rumble support
+    // Find the best connected handheld gamepad with rumble support:
+    // prefer W3C "standard" pads with vibrationActuator, then non-standard DirectInput/
+    // DualSense pads with vibrationActuator, then Firefox hapticActuators[].pulse.
     let pad = null;
+    let fallbackPad = null;
     if (pads) {
       for (let i = 0; i < pads.length; i++) {
         const g = pads[i];
-        if (g?.connected && g.mapping === "standard" && typeof g.vibrationActuator?.playEffect === "function") {
+        if (!g?.connected || String(g.id ?? "").startsWith("WebHID ")) continue;
+        const hasModern = typeof g.vibrationActuator?.playEffect === "function";
+        const hasLegacy = typeof g.hapticActuators?.[0]?.pulse === "function";
+        if (!hasModern && !hasLegacy) continue;
+        if (g.mapping === "standard" && hasModern) {
           pad = g;
           break;
         }
+        if (!fallbackPad) fallbackPad = g;
       }
     }
+    pad ??= fallbackPad;
     if (!pad) {
       if (this.activePad) this.stop();
       return;
@@ -260,6 +273,14 @@ export class GamepadHaptics {
             })).catch(() => {});
           } catch {}
         }
+      }
+      return;
+    }
+    if (!act || typeof act.playEffect !== "function") {
+      const legacyPulse = pad.hapticActuators?.[0];
+      if (legacyPulse && typeof legacyPulse.pulse === "function") {
+        const intensity = clamp(Math.max(strong, weak * 0.75), 0, 0.92);
+        try { Promise.resolve(legacyPulse.pulse(intensity, PULSE_MS)).catch(() => {}); } catch {}
       }
       return;
     }
