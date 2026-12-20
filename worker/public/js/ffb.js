@@ -17,6 +17,13 @@ const REPORT_MS = 8;
 const KEEPALIVE_MS = 50;
 const STALE_MS = 100;
 
+const INIT_REPORTS = Object.freeze([
+  new Uint8Array([0xf8, 0x09, 0x01, 0x06, 0xff, 0x01, 0x00]),
+  new Uint8Array([0xf8, 0x09, 0x01, 0x06, 0xff, 0x00, 0x00]),
+  new Uint8Array([0xf8, 0x09, 0x01, 0x06, 0xff, 0x04, 0x00]),
+]);
+const DISABLE_REPORT = new Uint8Array([(SLOT << 4) | 0x3, 0x00, 0x80, 0x80, 0x00, 0x00, 0x01]);
+
 // Same soft knee as client/src/ffb.rs. Preserve the linear response through
 // 85%, then approach full output without boosting any part of the signal.
 function softLimit(value) {
@@ -61,6 +68,17 @@ export class FanatecFFB {
     this.seconds = 0;
     this.watchdog = null;
     this.pending = 0;
+    // Pre-allocated 7-byte force report array + Uint8Array view (zero per-report GC allocations in writeForce/send)
+    this._reportArr = [(SLOT << 4) | 0x1, 0x08, 0x00, 0x80, 0x00, 0x00, 0x01];
+    this._reportBuf = new Uint8Array(this._reportArr);
+    // Optional read-only tactile micro-texture state (strictly inert unless setTactileHints is called with non-zero hints)
+    this._tactileKerb = 0;
+    this._tactileUndersteer = 0;
+    this._tactileSpeed = 0;
+    this._tactileActive = false;
+    this._kerbHpPrev = 0;
+    this._kerbHpOut = 0;
+    this._prevMeanNm = 0;
     this.resetStats();
     // Input-axis decoding for WebHID devices lives in hid-input.js — app.js
     // registers this device there on connect, so torque and steering input
@@ -70,7 +88,17 @@ export class FanatecFFB {
   async send(bytes) {
     ++this.pending;
     try {
-      await this.device.sendReport(this.reportId, new Uint8Array(bytes));
+      let payload;
+      if (bytes instanceof Uint8Array) {
+        payload = bytes;
+      } else if (bytes === this._reportArr && this._reportBuf) {
+        const u8 = this._reportBuf;
+        for (let i = 0; i < 7; i++) u8[i] = bytes[i];
+        payload = u8;
+      } else {
+        payload = new Uint8Array(bytes);
+      }
+      await this.device.sendReport(this.reportId, payload);
     } finally {
       --this.pending;
     }
@@ -84,9 +112,26 @@ export class FanatecFFB {
 
   async init() {
     // Unlock sequence per hid-fanatecff (three variants of the 0xf8 0x09 cmd).
-    for (const x of [0x01, 0x00, 0x04]) {
-      await this.send([0xf8, 0x09, 0x01, 0x06, 0xff, x, 0x00]);
+    for (let i = 0; i < INIT_REPORTS.length; i++) {
+      await this.send(INIT_REPORTS[i]);
     }
+  }
+
+  /**
+   * Optional read-only tactile micro-texture hints (zero-allocation):
+   *   - kerbDelta: signed L-R front suspension/kerb delta (high-passed so steady camber never pulls)
+   *   - frontUndersteer: [0, 1] high-slip front grip washout (smoothly lightens steady torque)
+   *   - speedMps: vehicle speed (m/s) for subtle high-speed straight-line center damping
+   * Strictly inert when omitted or all zero (preserves bit-exact raw rack-torque path).
+   */
+  setTactileHints(kerbDelta = 0, frontUndersteer = 0, speedMps = 0) {
+    const kd = Number.isFinite(kerbDelta) ? Math.max(-2, Math.min(2, kerbDelta)) : 0;
+    const us = Number.isFinite(frontUndersteer) ? Math.max(0, Math.min(1, frontUndersteer)) : 0;
+    const sp = Number.isFinite(speedMps) ? Math.max(0, Math.min(150, speedMps)) : 0;
+    this._tactileKerb = kd;
+    this._tactileUndersteer = us;
+    this._tactileSpeed = sp;
+    this._tactileActive = kd !== 0 || us > 0 || sp > 0;
   }
 
   /** Sample once per physics tick. No HID traffic in the normal hot path. */
@@ -125,16 +170,35 @@ export class FanatecFFB {
     const meanNm = this.impulse / seconds;
     this.impulse = this.seconds = 0;
 
+    let effNm = meanNm;
+    if (this._tactileActive) {
+      // 1. High-pass (~8 Hz) asymmetric kerb bump-steer pulse (zero steady pull)
+      const hpAlpha = Math.exp(-2 * Math.PI * 8 * seconds);
+      this._kerbHpOut = hpAlpha * (this._kerbHpOut + (this._tactileKerb - this._kerbHpPrev));
+      this._kerbHpPrev = this._tactileKerb;
+      const moveGate = this._tactileSpeed > 0 ? Math.min(1, this._tactileSpeed / 12) : 1;
+      const kerbNm = Math.max(-1.35, Math.min(1.35, this._kerbHpOut * 0.72 * moveGate));
+      // 2. Smooth high-slip front understeer lightness (up to 22% steady-torque dropoff)
+      const us = this._tactileUndersteer;
+      const usScale = 1 - 0.22 * us * us;
+      // 3. Subtle high-speed straight-line micro-chatter damping near center (> 35 m/s)
+      const hiSp = Math.max(0, Math.min(1, (this._tactileSpeed - 35) / 40));
+      const centerMask = Math.max(0, 1 - Math.abs(meanNm) / 4.0);
+      const dampNm = -Math.max(-0.6, Math.min(0.6, (meanNm - this._prevMeanNm) * 0.14 * hiSp * centerMask));
+      effNm = meanNm * usScale + kerbNm + dampNm;
+      this._prevMeanNm = meanNm;
+    }
+
     // Base sign −1: the kernel's rack-torque convention lands opposite the
     // Fanatec constant-force direction (user-verified on a CSL DD, matching
     // the rig steering-axis flip in input.js). `invert` stays a relative
     // flip for bases that differ.
-    const demand = (meanNm / this.maxNm) * this.gain * (this.invert ? 1 : -1);
+    const demand = (effNm / this.maxNm) * this.gain * (this.invert ? 1 : -1);
     if (!Number.isFinite(demand)) return this.neutral();
     const saturated = Math.abs(demand) >= 1;
     // Time-weight each interval before deadband suppression. Prolonged
     // clipping matters even when no change is required on the wire.
-    this.peakNm = Math.max(this.peakNm, Math.abs(meanNm));
+    this.peakNm = Math.max(this.peakNm, Math.abs(effNm));
     this.activeSec += seconds;
     if (saturated) this.saturatedSec += seconds;
     const u16 = NEUTRAL + Math.round(softLimit(demand) * 32767);
@@ -161,7 +225,10 @@ export class FanatecFFB {
     // event loop or failed USB transport. Never synthesize continuing force.
     clearTimeout(this.watchdog);
     this.watchdog = u16 === NEUTRAL ? null : setTimeout(() => this.neutral(), STALE_MS);
-    this.send([(SLOT << 4) | 0x1, 0x08, u16 & 0xff, (u16 >> 8) & 0xff, 0x00, 0x00, 0x01]).catch(() => {
+    const arr = this._reportArr ?? (this._reportArr = [(SLOT << 4) | 0x1, 0x08, 0, 0, 0x00, 0x00, 0x01]);
+    arr[2] = u16 & 0xff;
+    arr[3] = (u16 >> 8) & 0xff;
+    this.send(arr).catch(() => {
       // A rejected write must not leave us suppressing the next release.
       this.lastValue = null;
       if (u16 !== NEUTRAL) this.neutral();
@@ -172,6 +239,7 @@ export class FanatecFFB {
   // filter history, including any ticks waiting for the next transmit slot.
   release() {
     this.impulse = this.seconds = this.smoothed = 0;
+    this._kerbHpPrev = this._kerbHpOut = this._prevMeanNm = 0;
     if (this.lastValue !== NEUTRAL) this.neutral();
   }
 
@@ -180,6 +248,7 @@ export class FanatecFFB {
   neutral() {
     if (this.stopped) return;
     this.impulse = this.seconds = this.smoothed = 0;
+    this._kerbHpPrev = this._kerbHpOut = this._prevMeanNm = 0;
     this.writeForce(NEUTRAL, false, performance.now());
   }
 
@@ -189,7 +258,7 @@ export class FanatecFFB {
     this.neutral();
     this.stopped = true;
     try {
-      await this.send([(SLOT << 4) | 0x3, 0x00, 0x80, 0x80, 0x00, 0x00, 0x01]); // disable slot
+      await this.send(DISABLE_REPORT); // disable slot
     } catch {
       /* device already gone */
     }

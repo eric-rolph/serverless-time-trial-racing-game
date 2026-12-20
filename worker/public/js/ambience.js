@@ -13,7 +13,7 @@
 //     reflector chevrons, weathered precast concrete walls with catch-fence uprights) + v1 fallback;
 //   • Raked gravel traps, layered pines, broadleaf trees and instanced driver reference boards.
 import * as THREE from "../vendor/three.module.js";
-import { applyWorldAtmosphere } from "./lighting.js";
+import { applyWorldAtmosphere, WORLD_ATMO } from "./lighting.js";
 import { buildRaceDayWorld } from "./race-day-world.js";
 import {
   COLLIDER_KIND,
@@ -358,12 +358,12 @@ function buildingDetails(parent) {
       const mat = new THREE.MeshStandardMaterial({
         vertexColors: true, metalness: 0.14, roughness: 0.61,
       });
-      mat.customProgramCacheKey = () => "ApexBuildingDetail2026_v1";
+      mat.customProgramCacheKey = () => "ApexBuildingDetail2026_v2";
       mat.onBeforeCompile = (shader) => {
         applyWorldAtmosphere?.(shader, {
           cloudShadows: true,
           dualCascade: true,
-          aerialPerspective: false,
+          aerialPerspective: true,
           cloudStrength: 0.60,
           farFadeStart: 145.0,
           farFadeEnd: 215.0,
@@ -376,12 +376,27 @@ function buildingDetails(parent) {
   };
 }
 
+function wirePaddockAtmo(mat, key, cloudStrength = 0.60) {
+  mat.customProgramCacheKey = () => key;
+  mat.onBeforeCompile = (shader) => {
+    applyWorldAtmosphere?.(shader, {
+      cloudShadows: true,
+      dualCascade: true,
+      aerialPerspective: true,
+      cloudStrength,
+      farFadeStart: 145.0,
+      farFadeEnd: 215.0,
+    });
+  };
+  return mat;
+}
+
 function printedFascia(group, x,y,z,w,h,map, strength=.15) {
   const geo = new THREE.PlaneGeometry(w,h);
-  const mat = new THREE.MeshStandardMaterial({
+  const mat = wirePaddockAtmo(new THREE.MeshStandardMaterial({
     map, metalness:.08, roughness:.57, emissiveMap:map, emissive:0xffffff,
     emissiveIntensity:strength,
-  });
+  }), "ApexPaddockFascia2026_v1", 0.56);
   const sign = new THREE.Mesh(geo,mat);
   sign.rotation.y = Math.PI;
   sign.position.set(x,y,z);
@@ -490,15 +505,19 @@ function paddock(pg, bays, width, height, venue, lampMaterial) {
       g.fillStyle="#6d7a8b";g.fillRect(34+k*76,88,62,4);
     }
   });
-  const doorMat=new THREE.MeshStandardMaterial({map:shutterMap,roughness:.54,metalness:.44});
+  const doorMat = wirePaddockAtmo(
+    new THREE.MeshStandardMaterial({map:shutterMap,roughness:.54,metalness:.44}),
+    "ApexPaddockDoor2026_v1",
+    0.58,
+  );
   const whiteBar=new THREE.BoxGeometry(1,.065,.175);
-  const bayBounceMat = new THREE.MeshStandardMaterial({
+  const bayBounceMat = wirePaddockAtmo(new THREE.MeshStandardMaterial({
     color: 0x463d32,
     emissive: 0xffe8be,
     emissiveIntensity: 0.78,
     roughness: 0.42,
     metalness: 0.08,
-  });
+  }), "ApexPaddockBayBounce2026_v1", 0.50);
   const bayBounceGeo = new THREE.PlaneGeometry(1, 4.4);
   bayBounceGeo.rotateX(-Math.PI / 2);
   const floor=printPanel(1024,256,(g,W,H)=>{
@@ -518,7 +537,7 @@ function paddock(pg, bays, width, height, venue, lampMaterial) {
     g.fillStyle="#aa3029";g.fillRect(0,101,W,11);
   });
   const deck=new THREE.Mesh(new THREE.PlaneGeometry(width,5.8),
-    new THREE.MeshStandardMaterial({map:floor, roughness:.78}));
+    wirePaddockAtmo(new THREE.MeshStandardMaterial({map:floor, roughness:.78}), "ApexPaddockDeck2026_v1", 0.62));
   deck.rotation.x=-Math.PI/2;
   deck.position.set(0,.036,2.75);
   pg.add(deck);
@@ -5345,7 +5364,7 @@ function gisMountainRange(origin, radius, gis, profile, rockMaps) {
         #include <normal_fragment_maps>
         // Let the real 2048x512 30m GIS ridge/gully normals lead, enhanced with distance-damped coherent cliff ribs & forest canopy relief (zero high-freq carpet stipple!)
         float camDist = length(vViewPosition);
-        float distFade = smoothstep(2200.0, 420.0, camDist);
+        float distFade = 1.0 - smoothstep(420.0, 2200.0, camDist);
         float rockDetailAmp = mix(0.10, 0.34, gisSlope) * (1.0 - 0.72 * snowMask) * (0.45 + 0.55 * distFade);
         vec3 triRock = sampleTriNormAniso(uRockNorm, vMtnWorld, gisWorldN, vec3(0.0082, 0.0028, 0.0082)) * 0.72
                      + sampleTriNormAniso(uRockNorm, vMtnWorld, gisWorldN, vec3(0.0038)) * 0.28;
@@ -5376,7 +5395,7 @@ function gisMountainRange(origin, radius, gis, profile, rockMaps) {
     applyWorldAtmosphere?.(shader, {
       cloudShadows: true,
       dualCascade: false,
-      aerialPerspective: false,
+      aerialPerspective: true,
       cloudStrength: 0.74,
     });
   };
@@ -5715,35 +5734,88 @@ function plantedVerge(track, group, gravel, kappa, windUniform, biome = "alpine"
   };
   const mat = new THREE.MeshLambertMaterial({ side: THREE.DoubleSide, vertexColors: true });
   const uCar = carPosUniform || { value: new THREE.Vector3(0, 0, 0) };
-  mat.customProgramCacheKey = () => `ApexVergeGrass2026_v4_${biome}`;
+  mat.customProgramCacheKey = () => `ApexVergeGrass2026_v5_${biome}`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uWindTime = windUniform;
     shader.uniforms.uCarPos = uCar;
+    shader.uniforms.uGrassWetness = WORLD_ATMO.uWetness;
     shader.vertexShader = shader.vertexShader
-      .replace("#include <common>", "#include <common>\nuniform float uWindTime;\nuniform vec3 uCarPos;")
+      .replace("#include <common>", `#include <common>
+uniform float uWindTime;
+uniform vec3 uCarPos;
+varying float vBladeH;
+varying float vGrassFade;`)
       .replace("#include <begin_vertex>", `
         #include <begin_vertex>
+        // Height fraction encoded along normal.y: root=104/127 (~0.819), mid=117/127 (~0.921), tip=127/127 (1.0)
+        float bladeH = smoothstep(0.825, 0.992, normal.y);
+        vBladeH = bladeH;
+        // Smooth stochastic distance fade from 55m -> 95m (zero abrupt pop-out at 85m!)
+        vec2 tuftCell = floor(position.xz * 2.2);
+        float tuftHash = fract(sin(dot(tuftCell, vec2(127.1, 311.7))) * 43758.5453);
         float range = length(cameraPosition - position);
-        transformed.y -= smoothstep(47., 85., range) * 0.29;
-        // Gentle breeze rustle strictly on blade tips (roots anchored at normal.y = 114/127, tips at 127/127)
-        float tipMask = smoothstep(0.93, 0.985, normal.y);
-        // Flatten tall verge grass within ~2.1 m around resting/wrecked car chassis so blades never poke through Venturi floor
+        float fadeStart = 55.0 + tuftHash * 14.0;
+        float fadeEnd = 81.0 + tuftHash * 14.0;
+        float farDrop = smoothstep(fadeStart, fadeEnd, range);
+        vGrassFade = 1.0 - farDrop;
+        transformed.y -= farDrop * (0.04 + 0.22 * bladeH);
+        // Flatten verge grass cleanly within ~2.1 m around resting/wrecked car chassis
         float carActive = step(0.0001, dot(uCarPos, uCarPos));
         vec2 toCarXZ = position.xz - uCarPos.xz;
         float carDistXZ = length(toCarXZ);
         float carDistY = abs(position.y - uCarPos.y);
         float carCrush = carActive * (1.0 - smoothstep(1.85, 2.45, carDistXZ)) * (1.0 - smoothstep(1.2, 2.2, carDistY));
         vec2 pushDir = carDistXZ > 0.01 ? (toCarXZ / carDistXZ) : vec2(1.0, 0.0);
-        transformed.y -= carCrush * tipMask * 0.28;
-        transformed.xz += pushDir * (carCrush * tipMask * 0.14);
-        float sway = sin(uWindTime * 1.9 + position.x * 0.45 + position.z * 0.35) * 0.022 * (1.0 - carCrush);
-        transformed.x += sway * tipMask;
-        transformed.z += sway * 0.65 * tipMask;`);
-    // Two-sided blades share the same upward leaf normal. Without this the
-    // rear of every other blade is fully black under a clear sky.
-    shader.fragmentShader = shader.fragmentShader.replace("#include <normal_fragment_begin>", `
-      #include <normal_fragment_begin>
-      normal *= faceDirection;`);
+        float bendFlex = bladeH * bladeH;
+        transformed.y -= carCrush * bladeH * 0.22;
+        transformed.xz += pushDir * (carCrush * bladeH * 0.12);
+        // Rolling 2D wind-gust noise waves sweeping organically across roadside verge tufts
+        vec2 wp = position.xz;
+        float gustA = sin(wp.x * 0.14 + wp.y * 0.09 - uWindTime * 2.15);
+        float gustB = cos(wp.x * 0.27 - wp.y * 0.21 - uWindTime * 1.45 + gustA * 1.15);
+        float flutter = sin(uWindTime * 4.9 + wp.x * 1.35 + wp.y * 1.15) * 0.22;
+        float gustEnv = 0.56 + 0.44 * (gustA * 0.62 + gustB * 0.38);
+        float sway = (gustA * 0.022 + gustB * 0.014 + flutter * 0.008) * gustEnv * (1.0 - carCrush) * vGrassFade;
+        transformed.x += sway * bendFlex;
+        transformed.z += sway * 0.72 * bendFlex;
+        transformed.y -= abs(sway) * 0.28 * bendFlex;`);
+    // Two-sided curved blades + backlit SSS translucency + grazing dew/wet sheen (respects uWetness)
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", `#include <common>
+uniform float uGrassWetness;
+varying float vBladeH;
+varying float vGrassFade;`)
+      .replace("#include <color_fragment>", `
+        #include <color_fragment>
+        if (vGrassFade < 0.015) discard;
+        // Deepen rain-soaked grass albedo into rich dark emerald-olive (never chalky pale)
+        float gWet = clamp(uGrassWetness, 0.0, 1.0);
+        diffuseColor.rgb *= mix(vec3(1.0), vec3(0.56, 0.64, 0.58), gWet);`)
+      .replace("#include <normal_fragment_begin>", `
+        #include <normal_fragment_begin>
+        normal *= faceDirection;`)
+      .replace("#include <lights_fragment_end>", `
+        #include <lights_fragment_end>
+        {
+          vec3 gView = normalize(vViewPosition);
+          vec3 gSunW = normalize(uSunDir);
+          vec3 gSunV = normalize((viewMatrix * vec4(gSunW, 0.0)).xyz);
+          float gWet = clamp(uGrassWetness, 0.0, 1.0);
+          float gNdv = clamp(abs(dot(normal, gView)), 0.0, 1.0);
+          float gFres = pow(1.0 - gNdv, 3.0);
+          float gSunGate = smoothstep(-0.02, 0.16, gSunW.y) * (0.20 + 0.80 * uSunDisc);
+          float gSkyGate = smoothstep(0.0015, 0.014, dot(reflectedLight.indirectDiffuse, vec3(0.333)));
+          // Warm backlit chlorophyll subsurface translucency along thin upper grass tips
+          float gBack = pow(clamp(dot(gView, -gSunV), 0.0, 1.0), 3.4);
+          vec3 gSssTint = material.diffuseColor * vec3(1.18, 1.24, 0.56);
+          reflectedLight.directDiffuse += gSssTint * uSunGlowColor * (gBack * (0.24 + 0.56 * vBladeH) * gSunGate * 0.42);
+          // Grazing dew & wet-blade specular sheen (subtle morning dew when dry, natural restrained wet glint in rain)
+          vec3 gHalf = normalize(gSunV + gView);
+          float gSpec = pow(max(dot(normal, gHalf), 0.0), 26.0) * (0.04 + 0.14 * gWet) * gSunGate;
+          vec3 gDewCol = mix(uSkyHorizonColor, vec3(0.76, 0.84, 0.92), 0.25);
+          reflectedLight.directDiffuse += uSunGlowColor * (gSpec * (0.35 + 0.65 * vBladeH));
+          reflectedLight.indirectDiffuse += gDewCol * (gFres * (0.03 + 0.085 * gWet) * (0.30 + 0.70 * vBladeH) * gSkyGate);
+        }`);
     applyWorldAtmosphere?.(shader, {
       cloudShadows: true,
       dualCascade: true,
@@ -5759,12 +5831,13 @@ function plantedVerge(track, group, gravel, kappa, windUniform, biome = "alpine"
   const richCol = new THREE.Color(pal.richHex);
   const vergeCol = new THREE.Color(pal.vergeHex);
   const n = track.S;
-  const bladesPerClump = isMoab ? 12 : 9;
-  const tuftCount = isMoab ? 84 : 150;
+  // Curved 2-segment tapered grass blades (3 triangles = 9 vertices = 27 floats per blade)
+  const bladesPerClump = isMoab ? 7 : 6;
+  const tuftCount = isMoab ? 52 : 90;
   for (let first = 0; first < n; first += 32) {
     // Pre-size normalized typed streams per 32-station section (zero dynamic array churn).
     const secStations = Math.min(n, first + 32) - first;
-    const maxFloats = secStations * 2 * tuftCount * bladesPerClump * 9;
+    const maxFloats = secStations * 2 * tuftCount * bladesPerClump * 27;
     const xyz = new Float32Array(maxFloats);
     const rgb = new Uint8Array(maxFloats);
     const normals = new Int8Array(maxFloats);
@@ -5789,6 +5862,13 @@ function plantedVerge(track, group, gravel, kappa, windUniform, biome = "alpine"
       bp.z + bp.r >= secMinZ - secPad && bp.z - bp.r <= secMaxZ + secPad,
     );
 
+    const pushVert = (vx, vy, vz, cr, cg, cb, nx, ny, nz) => {
+      xyz[cursor] = vx; xyz[cursor + 1] = vy; xyz[cursor + 2] = vz;
+      rgb[cursor] = cr; rgb[cursor + 1] = cg; rgb[cursor + 2] = cb;
+      normals[cursor] = nx; normals[cursor + 1] = ny; normals[cursor + 2] = nz;
+      cursor += 3;
+    };
+
     for (let i = first; i < Math.min(n, first + 32); i++) for (const side of [0, 1]) {
       if (gravel.has(i * 2 + side) || gravel.has(((i + 1) % n) * 2 + side)) continue;
       const j = (i + 1) % n, edge = 1 + side, outer = side * 3;
@@ -5808,7 +5888,7 @@ function plantedVerge(track, group, gravel, kappa, windUniform, biome = "alpine"
       // and leave a crisp 0.72 m concrete/dirt verge shoulder on straights
       const clear = nearKerb ? 2.24 : 0.72;
       if (width <= clear + 0.45) continue;
-      const vigor = 0.84 + 0.22 * Math.sin(i * 0.43 + side * 3);
+      const vigor = 0.86 + 0.18 * Math.sin(i * 0.43 + side * 3);
       const availSpan = width - clear - 0.26;
       const nearSpan = Math.min(availSpan, nearKerb ? 3.6 : 4.1);
       for (let tuft = 0; tuft < tuftCount; tuft++) {
@@ -5818,9 +5898,9 @@ function plantedVerge(track, group, gravel, kappa, windUniform, biome = "alpine"
         const dOut = clear + edgeJitter + (rand() < 0.84 ? nearSpan * (rand() ** 2.1) : availSpan * (rand() ** 1.45));
         const v = Math.min(0.99, dOut / width);
         ground.lerpVectors(a, d, u).lerp(tip.lerpVectors(b, e, u), v);
-        // Never allow grass tufts or splayed blades to poke through barriers, tire walls, or FIA apex bollards
-        if (pointBlocked(ground.x, ground.z, secBarriers, secBollards, 0.34)) continue;
-        // Organic world-space clumping field across all biomes (patchy desert scrub on Moab, natural meadow tussocks on Alpine/Eifel)
+        // Never allow grass tufts or splayed curved blades to poke through barriers, tire walls, or FIA apex bollards
+        if (pointBlocked(ground.x, ground.z, secBarriers, secBollards, 0.36)) continue;
+        // Organic world-space clumping field across all biomes
         const clumpField = Math.sin(ground.x * 0.41 + Math.cos(ground.z * 0.33) * 1.35)
           * Math.cos(ground.z * 0.45 - Math.sin(ground.x * 0.27) * 1.15);
         if (isMoab) {
@@ -5828,74 +5908,92 @@ function plantedVerge(track, group, gravel, kappa, windUniform, biome = "alpine"
         } else if (clumpField < -0.38 && rand() < 0.72) {
           continue;
         }
-        const clumpBoost = 0.72 + 0.58 * (0.5 + 0.5 * clumpField);
-        const edgeTaper = nearKerb ? 1.0 : Math.min(1.0, Math.max(0.46, (dOut - clear) / 0.85));
-        const h = (isMoab ? (0.08 + rand() * 0.13) : (0.085 + rand() * 0.165)) * vigor * clumpBoost * edgeTaper;
-        const dry = rand() ** (isMoab ? 1.35 : 1.85);
-        const thatch = !isMoab && rand() < 0.20 ? (0.32 + 0.48 * rand()) : 0;
-        let r, g, blue;
+        const clumpBoost = 0.78 + 0.40 * (0.5 + 0.5 * clumpField);
+        const edgeTaper = nearKerb ? 1.0 : Math.min(1.0, Math.max(0.58, (dOut - clear) / 0.85));
+        // Natural shorter height range (0.11 - 0.24 m), zero giant spiky triangles!
+        const baseTuftH = Math.min(0.24, Math.max(0.11, (isMoab ? (0.11 + rand() * 0.09) : (0.12 + rand() * 0.10)) * vigor * clumpBoost * edgeTaper));
+        const dry = rand() ** (isMoab ? 1.35 : 1.75);
+        const thatch = !isMoab && rand() < 0.24 ? (0.28 + 0.44 * rand()) : 0;
+        let midR, midG, midB;
         if (isMoab) {
-          // Warm golden-ochre dry bunchgrass & silvery-olive desert sagebrush tussocks
-          const sage = rand() < 0.36;
+          // Warm golden-ochre dry bunchgrass & muted silvery-olive desert sagebrush
+          const sage = rand() < 0.38;
           if (sage) {
-            r = 0.29 + 0.09 * dry;
-            g = 0.31 + 0.06 * dry;
-            blue = 0.20 + 0.05 * dry;
+            midR = 0.25 + 0.08 * dry;
+            midG = 0.27 + 0.06 * dry;
+            midB = 0.18 + 0.04 * dry;
           } else {
-            r = 0.42 + 0.16 * dry;
-            g = 0.31 + 0.10 * dry;
-            blue = 0.14 + 0.05 * dry;
+            midR = 0.38 + 0.14 * dry;
+            midG = 0.28 + 0.08 * dry;
+            midB = 0.14 + 0.04 * dry;
           }
         } else if (isEifel) {
-          // Lush rich European clover-emerald with organic golden dry-thatch stalks
-          r = 0.15 + 0.18 * dry + 0.15 * thatch;
-          g = 0.25 + 0.09 * dry + 0.07 * thatch;
-          blue = 0.068 + 0.036 * dry - 0.012 * thatch;
+          // Desaturated realistic European olive-moss meadow with subtle straw thatch (zero neon lime!)
+          midR = 0.155 + 0.135 * dry + 0.12 * thatch;
+          midG = 0.215 + 0.065 * dry + 0.06 * thatch;
+          midB = 0.080 + 0.032 * dry - 0.01 * thatch;
         } else {
-          // Sunlit alpine meadow emerald-olive with clover & warm hay/thatch highlights
-          r = 0.18 + 0.19 * dry + 0.15 * thatch;
-          g = 0.27 + 0.08 * dry + 0.07 * thatch;
-          blue = 0.076 + 0.038 * dry - 0.012 * thatch;
+          // Natural deep alpine olive-sage turf with sun-warmed straw tips (zero neon lime!)
+          midR = 0.170 + 0.145 * dry + 0.12 * thatch;
+          midG = 0.228 + 0.068 * dry + 0.06 * thatch;
+          midB = 0.088 + 0.034 * dry - 0.01 * thatch;
         }
-        // Lock blade root vertex colors to rich biomePal turf (0.94 multiplier kills dark tick-marks!)
+        // 3-stop organic gradient: deep-soil root AO -> realistic olive mid-stem -> sun-warmed olive-straw tip
         const nearSoil = Math.max(0, 1 - dOut / 1.2);
-        const soilMix = isMoab ? nearSoil * 0.45 : nearSoil * 0.14;
-        const bgR = (richCol.r * (1 - soilMix) + vergeCol.r * soilMix) * 1.38;
-        const bgG = (richCol.g * (1 - soilMix) + vergeCol.g * soilMix) * 1.38;
-        const bgB = (richCol.b * (1 - soilMix) + vergeCol.b * soilMix) * 1.38;
-        const rootBlend = 0.48 + 0.18 * nearSoil;
-        const R = Math.min(255, Math.round(255 * (r * (1 - rootBlend) + bgR * rootBlend) * 0.94));
-        const G = Math.min(255, Math.round(255 * (g * (1 - rootBlend) + bgG * rootBlend) * 0.94));
-        const B = Math.min(255, Math.round(255 * (blue * (1 - rootBlend) + bgB * rootBlend) * 0.94));
-        const tR = Math.min(255, Math.round(255 * (r * (1 - nearSoil * 0.14) + bgR * (nearSoil * 0.14))));
-        const tG = Math.min(255, Math.round(255 * (g * (1 - nearSoil * 0.14) + bgG * (nearSoil * 0.14))));
-        const tB = Math.min(255, Math.round(255 * (blue * (1 - nearSoil * 0.14) + bgB * (nearSoil * 0.14))));
-        const spread = isMoab ? 0.36 : 0.44;
+        const soilMix = isMoab ? nearSoil * 0.45 : nearSoil * 0.18;
+        const bgR = richCol.r * (1 - soilMix) + vergeCol.r * soilMix;
+        const bgG = richCol.g * (1 - soilMix) + vergeCol.g * soilMix;
+        const bgB = richCol.b * (1 - soilMix) + vergeCol.b * soilMix;
+
+        const rR = Math.min(255, Math.round(255 * (bgR * 0.56 + 0.045)));
+        const rG = Math.min(255, Math.round(255 * (bgG * 0.56 + 0.048)));
+        const rB = Math.min(255, Math.round(255 * (bgB * 0.52 + 0.028)));
+
+        const mR = Math.min(255, Math.round(255 * (midR * 0.68 + bgR * 0.42)));
+        const mG = Math.min(255, Math.round(255 * (midG * 0.68 + bgG * 0.42)));
+        const mB = Math.min(255, Math.round(255 * (midB * 0.68 + bgB * 0.42)));
+
+        const tR = Math.min(255, Math.round(255 * Math.min(0.68, midR * 1.28 + 0.055)));
+        const tG = Math.min(255, Math.round(255 * Math.min(0.62, midG * 1.18 + 0.042)));
+        const tB = Math.min(255, Math.round(255 * Math.min(0.36, midB * 0.96 + 0.018)));
+
+        const spread = isMoab ? 0.28 : 0.32;
         for (let blade = 0; blade < bladesPerClump; blade++) {
-          const angle = 6.283 * rand(), w = (isMoab ? 0.018 : 0.022) + rand() * 0.020;
+          const angle = (blade / bladesPerClump) * 6.283 + (rand() - 0.5) * 0.95;
+          // Slender natural blade half-width (1.1..1.8 cm) — zero blocky triangles
+          const w = (isMoab ? 0.011 : 0.012) + rand() * 0.007;
           const ox = (rand() - 0.5) * spread, oz = (rand() - 0.5) * spread;
-          const x = ground.x + ox, z = ground.z + oz, y = ground.y - 0.025;
+          const x = ground.x + ox, z = ground.z + oz, y = ground.y - 0.018;
           const dx = w * Math.sin(angle), dz = w * Math.cos(angle);
-          const bh = h * (isMoab ? (0.40 + 0.62 * rand()) : (0.52 + 0.72 * rand()));
-          // Natural radial outward splay (±0.08 m) away from clump center
+          const bh = Math.min(0.24, Math.max(0.11, baseTuftH * (0.76 + 0.42 * rand())));
+
+          // Graceful outward parabolic arch radiating away from tuft core
           const oLen = Math.hypot(ox, oz) || 1;
-          const splayAmt = (isMoab ? 0.055 : 0.045) + rand() * (isMoab ? 0.050 : 0.035);
-          const splayX = (ox / oLen) * splayAmt + (rand() - 0.5) * 0.04;
-          const splayZ = (oz / oLen) * splayAmt + (rand() - 0.5) * 0.04;
-          xyz[cursor]     = x - dx; xyz[cursor + 1] = y;      xyz[cursor + 2] = z - dz;
-          xyz[cursor + 3] = x + dx; xyz[cursor + 4] = y;      xyz[cursor + 5] = z + dz;
-          xyz[cursor + 6] = x + splayX; xyz[cursor + 7] = y + bh; xyz[cursor + 8] = z + splayZ;
+          const bendAmt = bh * (0.38 + rand() * 0.34);
+          const bendX = (ox / oLen) * bendAmt + Math.cos(angle) * (0.015 + rand() * 0.022);
+          const bendZ = (oz / oLen) * bendAmt - Math.sin(angle) * (0.015 + rand() * 0.022);
 
-          rgb[cursor]     = R;  rgb[cursor + 1] = G;  rgb[cursor + 2] = B;
-          rgb[cursor + 3] = R;  rgb[cursor + 4] = G;  rgb[cursor + 5] = B;
-          rgb[cursor + 6] = tR; rgb[cursor + 7] = tG; rgb[cursor + 8] = tB;
+          // Segment 1 (root -> mid-stem, width tapers to 0.58x, gentle curve 0.34x bend)
+          const mx = x + bendX * 0.34, mz = z + bendZ * 0.34, my = y + bh * 0.56;
+          const mdx = dx * 0.58, mdz = dz * 0.58;
+          // Segment 2 (mid-stem -> gracefully drooping tapered tip at 0.95x bh)
+          const tx = x + bendX, tz = z + bendZ, ty = y + bh * 0.95;
 
-          const nx = Math.max(-127, Math.min(127, Math.round(1270 * dz)));
-          const nz = Math.max(-127, Math.min(127, Math.round(-1270 * dx)));
-          normals[cursor]     = nx; normals[cursor + 1] = 114; normals[cursor + 2] = nz;
-          normals[cursor + 3] = nx; normals[cursor + 4] = 114; normals[cursor + 5] = nz;
-          normals[cursor + 6] = nx; normals[cursor + 7] = 127; normals[cursor + 8] = nz;
-          cursor += 9;
+          const nx = Math.max(-127, Math.min(127, Math.round(1180 * dz)));
+          const nz = Math.max(-127, Math.min(127, Math.round(-1180 * dx)));
+
+          // Tri 1: baseL -> baseR -> midR
+          pushVert(x - dx, y, z - dz, rR, rG, rB, nx, 104, nz);
+          pushVert(x + dx, y, z + dz, rR, rG, rB, nx, 104, nz);
+          pushVert(mx + mdx, my, mz + mdz, mR, mG, mB, nx, 117, nz);
+          // Tri 2: baseL -> midR -> midL
+          pushVert(x - dx, y, z - dz, rR, rG, rB, nx, 104, nz);
+          pushVert(mx + mdx, my, mz + mdz, mR, mG, mB, nx, 117, nz);
+          pushVert(mx - mdx, my, mz - mdz, mR, mG, mB, nx, 117, nz);
+          // Tri 3: midL -> midR -> tip
+          pushVert(mx - mdx, my, mz - mdz, mR, mG, mB, nx, 117, nz);
+          pushVert(mx + mdx, my, mz + mdz, mR, mG, mB, nx, 117, nz);
+          pushVert(tx, ty, tz, tR, tG, tB, nx, 127, nz);
         }
       }
     }
@@ -5914,7 +6012,7 @@ function plantedVerge(track, group, gravel, kappa, windUniform, biome = "alpine"
   return (camera) => {
     for (const mesh of sections) {
       const ball = mesh.geometry.boundingSphere;
-      mesh.visible = ball.center.distanceToSquared(camera.position) < (ball.radius + 86) ** 2;
+      mesh.visible = ball.center.distanceToSquared(camera.position) < (ball.radius + 98) ** 2;
       mesh.castShadow = false;
     }
     for (const um of undergrowthMeshes) {
@@ -7289,7 +7387,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
             vec2 gUv = clamp((mUv - 0.075) / 0.85, 0.0, 0.9999);
             vec2 gCell = floor(gUv * 16.0);
             vec2 gLocal = fract(gUv * 16.0) - 0.5;
-            float diode = smoothstep(0.42, 0.20, length(gLocal));
+            float diode = 1.0 - smoothstep(0.20, 0.42, length(gLocal));
             float louver = 0.82 + 0.18 * smoothstep(-0.35, 0.15, gLocal.y);
             float gx = gCell.x;
             float gy = 15.0 - gCell.y; // top = 0, bottom = 15
@@ -7711,6 +7809,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     mat.customProgramCacheKey = () => cacheKey;
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uWindTime = windUniform;
+      shader.uniforms.uLeafWetness = WORLD_ATMO.uWetness;
       shader.vertexShader = shader.vertexShader
         .replace(
           "#include <common>",
@@ -7738,12 +7837,14 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       shader.fragmentShader = shader.fragmentShader
         .replace(
           "#include <common>",
-          `#include <common>${distanceFade ? "\nvarying float vUnderFade;" : ""}`,
+          `#include <common>\nuniform float uLeafWetness;${distanceFade ? "\nvarying float vUnderFade;" : ""}`,
         )
         .replace("#include <map_fragment>", `
           #include <map_fragment>
           diffuseColor.a = min(1., diffuseColor.a * (1. + .68 * smoothstep(47., 180., vViewPosition.z)));
           ${distanceFade ? "diffuseColor.a *= vUnderFade;" : ""}
+          // Rain-slicked wet foliage deepens chlorophyll saturation subtly
+          diffuseColor.rgb *= mix(vec3(1.0), vec3(0.76, 0.81, 0.78), clamp(uLeafWetness, 0.0, 1.0));
         `)
         .replace("#include <normal_fragment_begin>", `
           float faceDirection = gl_FrontFacing ? 1.0 : - 1.0;
@@ -7768,6 +7869,13 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
           // Gentle sky-bounce ambient floor gated by indirect sky irradiance (organic backlit foliage, zero night glow!)
           float fSkyFloor = smoothstep( 0.0015, 0.010, dot( reflectedLight.indirectDiffuse, vec3( 0.333 ) ) );
           reflectedLight.indirectDiffuse = max( reflectedLight.indirectDiffuse, material.diffuseColor * vec3( 0.11, 0.16, 0.14 ) * fSkyFloor );
+          // Subtle wet-cuticle sky grazing sheen on rain-soaked leaves & pine needles
+          float fWetSky = clamp( uLeafWetness, 0.0, 1.0 );
+          if ( fWetSky > 0.01 ) {
+            float fNdv = clamp( abs( dot( normal, normalize( vViewPosition ) ) ), 0.0, 1.0 );
+            float fWetRim = pow( 1.0 - fNdv, 3.1 ) * fWetSky * fSkyFloor;
+            reflectedLight.indirectDiffuse += mix( uSkyHorizonColor, vec3( 0.80, 0.88, 0.96 ), 0.40 ) * ( fWetRim * 0.22 );
+          }
         `);
 
       // Apply dual-cascade shadows, drifting cloud shadows & aerial perspective FIRST so directLight.color
@@ -7799,10 +7907,18 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
             float fWrapLift = max( 0.0, fHalf * fHalf - max( fNdl, 0.0 ) ) * 0.30;
             float fBack = pow( clamp( dot( geometryViewDir, -directLight.direction ), 0.0, 1.0 ), 3.0 );
             float fBackWrap = max( 0.0, -fNdl );
-            vec3 fSssTint = material.diffuseColor * vec3( 1.15, 1.25, 0.45 );
+            vec3 fSssTint = material.diffuseColor * vec3( 1.18, 1.28, 0.48 );
             // Shadow-gated & cloud-shadowed directLight.color -> warm golden backlit rim translucency
             reflectedLight.directDiffuse += material.diffuseColor * directLight.color * ( fWrapLift * RECIPROCAL_PI );
-            reflectedLight.directDiffuse += fSssTint * directLight.color * ( ( 0.045 + 0.16 * fBackWrap + 0.48 * fBack ) * RECIPROCAL_PI );
+            reflectedLight.directDiffuse += fSssTint * directLight.color * ( ( 0.055 + 0.18 * fBackWrap + 0.54 * fBack ) * RECIPROCAL_PI );
+            // Subtle wet-leaf cuticle specular glint (routed into directDiffuse since Lambert discards directSpecular)
+            float fWetDir = clamp( uLeafWetness, 0.0, 1.0 );
+            if ( fWetDir > 0.01 ) {
+              vec3 fHalfVec = normalize( directLight.direction + geometryViewDir );
+              float fNdh = max( dot( geometryNormal, fHalfVec ), 0.0 );
+              float fWetGlint = pow( fNdh, 26.0 ) * 0.24 * fWetDir * smoothstep( -0.08, 0.32, fNdl );
+              reflectedLight.directDiffuse += directLight.color * ( fWetGlint * RECIPROCAL_PI );
+            }
           }`;
           shader.fragmentShader =
             shader.fragmentShader.slice(0, hitIdx + needle.length) +
@@ -7813,8 +7929,8 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     };
     return mat;
   };
-  const leafMat = applyFoliageShader(new THREE.MeshLambertMaterial(foliageBaseOpts), "ApexFoliage2026_v3", false);
-  const undergrowthMat = applyFoliageShader(new THREE.MeshLambertMaterial(foliageBaseOpts), "ApexUndergrowth2026_v1", true);
+  const leafMat = applyFoliageShader(new THREE.MeshLambertMaterial(foliageBaseOpts), "ApexFoliage2026_v4", false);
+  const undergrowthMat = applyFoliageShader(new THREE.MeshLambertMaterial(foliageBaseOpts), "ApexUndergrowth2026_v2", true);
 
   // Separate fissured pine/beech bark PBR material (warm dark grey-brown, zero green foliage tint!)
   const barkMaps = barkPBRMaps();
@@ -8633,8 +8749,30 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         polygonOffsetUnits: -1,
         side: THREE.DoubleSide,
       });
-      gravelMat.customProgramCacheKey = () => "ApexGravelTrap2026_v1";
+      gravelMat.customProgramCacheKey = () => "ApexGravelTrap2026_v2";
       gravelMat.onBeforeCompile = (shader) => {
+        shader.uniforms.uGravelWetness = WORLD_ATMO.uWetness;
+        shader.vertexShader = shader.vertexShader
+          .replace("#include <common>", "#include <common>\nvarying vec3 vGravelWorld;")
+          .replace("#include <begin_vertex>", "#include <begin_vertex>\nvGravelWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;");
+        shader.fragmentShader = shader.fragmentShader
+          .replace("#include <common>", "#include <common>\nuniform float uGravelWetness;\nvarying vec3 vGravelWorld;")
+          .replace("#include <color_fragment>", `
+            #include <color_fragment>
+            // Rotated world-space macro pebble breakup (eliminates repetitive rake bands) + rain wetness darkening
+            vec2 gWp = vGravelWorld.xz;
+            vec3 gMacA = texture2D(map, mat2(0.041, -0.027, 0.027, 0.041) * gWp + vec2(0.17, 0.43)).rgb;
+            vec3 gMacB = texture2D(map, mat2(-0.115, 0.088, -0.088, -0.115) * gWp + vec2(0.61, 0.29)).rgb;
+            float gBreak = 0.84 + 0.24 * gMacA.r + 0.12 * (gMacB.g - 0.5);
+            float gWet = clamp(uGravelWetness, 0.0, 1.0);
+            float gWetPatch = smoothstep(0.32, 0.72, gMacA.g * 0.62 + gMacB.r * 0.38);
+            float gWetDark = mix(1.0, 0.54 - 0.10 * gWetPatch, gWet);
+            diffuseColor.rgb *= gBreak * gWetDark;
+          `)
+          .replace("#include <roughnessmap_fragment>", `
+            #include <roughnessmap_fragment>
+            roughnessFactor = mix(roughnessFactor, 0.48, clamp(uGravelWetness, 0.0, 1.0) * 0.72);
+          `);
         applyWorldAtmosphere?.(shader, {
           cloudShadows: true,
           dualCascade: true,

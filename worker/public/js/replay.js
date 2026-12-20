@@ -16,6 +16,17 @@ export class ReplayTape {
     const size = (Math.ceil(lapTicks / STRIDE) + 1) * BYTES;
     if (frames && frames.byteLength !== size) throw new Error("Invalid replay snapshot size");
     this.data = frames ?? new ArrayBuffer(size);
+    const isView = ArrayBuffer.isView(this.data);
+    const buf = isView ? this.data.buffer : this.data;
+    const byteOff = isView ? this.data.byteOffset : 0;
+    const byteLen = this.data.byteLength;
+    this._view = new DataView(buf, byteOff, byteLen);
+    this._bytes = new Uint8Array(buf, byteOff, byteLen);
+    this._frameScratch = new Uint8Array(SNAPSHOT);
+    this._frameView = new DataView(this._frameScratch.buffer);
+    this.info = new Float32Array(FIELDS);
+    this._wasmBuf = null;
+    this._wasmBytes = null;
     this.prev = Sim._blankState();
     this.curr = Sim._blankState();
     this.time = 0;
@@ -23,24 +34,54 @@ export class ReplayTape {
     this.playing = true;
   }
 
+  _readSnapshot(frameIdx, target) {
+    const base = frameIdx * BYTES;
+    const src = this._view;
+    const dst = this._frameView;
+    for (let o = 0; o < SNAPSHOT; o += 4) {
+      dst.setUint32(o, src.getUint32(base + o, false), false);
+    }
+    Sim.readFrame(dst, target);
+  }
+
   capture(sim, tick, status) {
     if (tick % STRIDE && tick !== this.lapTicks) return;
     const offset = Math.ceil(tick / STRIDE) * BYTES;
-    const raw = new Uint8Array(sim.e.memory.buffer, sim.e.sim_state_ptr(), SNAPSHOT);
-    new Uint8Array(this.data, offset, SNAPSHOT).set(raw);
-    const info = new Float32Array(this.data, offset + SNAPSHOT, FIELDS);
-    info[0] = sim.rpm(); info[1] = sim.gear();
-    info[2] = status & STATUS.OFF_TRACK;
-    info[3] = sim.ffbTorque();
-    for (let i = 0; i < 4; ++i) info[4+i] = sim.tireTemp(i);
-    info[8] = sim.damage(0); info[9] = sim.damage(1);
+    const memBuf = sim.e.memory.buffer;
+    if (this._wasmBuf !== memBuf) {
+      this._wasmBuf = memBuf;
+      this._wasmBytes = new Uint8Array(memBuf);
+    }
+    const ptr = sim.e.sim_state_ptr();
+    const dstBytes = this._bytes;
+    const srcBytes = this._wasmBytes;
+    for (let i = 0; i < SNAPSHOT; i++) dstBytes[offset + i] = srcBytes[ptr + i];
+    const dv = this._view;
+    const infoOff = offset + SNAPSHOT;
+    dv.setFloat32(infoOff, sim.rpm(), true);
+    dv.setFloat32(infoOff + 4, sim.gear(), true);
+    dv.setFloat32(infoOff + 8, status & STATUS.OFF_TRACK, true);
+    dv.setFloat32(infoOff + 12, sim.ffbTorque(), true);
+    for (let i = 0; i < 4; ++i) dv.setFloat32(infoOff + (4 + i) * 4, sim.tireTemp(i), true);
+    dv.setFloat32(infoOff + 32, sim.damage(0), true);
+    dv.setFloat32(infoOff + 36, sim.damage(1), true);
     for (let j = 0; j < METRICS.length; j++) {
-      for (let i = 0; i < 4; i++) info[10 + 4*j + i] = sim[METRICS[j]]?.(i) ?? NaN;
+      const fn = sim[METRICS[j]];
+      const rowBase = infoOff + (10 + 4 * j) * 4;
+      for (let i = 0; i < 4; i++) {
+        dv.setFloat32(rowBase + i * 4, fn ? (fn.call(sim, i) ?? NaN) : NaN, true);
+      }
     }
     // At reset the kernel hasn't written any hub positions yet.
     if (!tick) {
       const wheels = gridState(sim).wheels;
-      wheels.forEach(({pos}, i) => new Float32Array(this.data, 56 + i*32, 3).set(pos));
+      for (let i = 0; i < wheels.length; i++) {
+        const pos = wheels[i].pos;
+        const wOff = 56 + i * 32;
+        dv.setFloat32(wOff, pos[0], true);
+        dv.setFloat32(wOff + 4, pos[1], true);
+        dv.setFloat32(wOff + 8, pos[2], true);
+      }
     }
   }
 
@@ -49,7 +90,7 @@ export class ReplayTape {
   speedAt(tick) {
     const t = Math.max(0, Math.min(this.lapTicks, tick));
     const left = Math.floor(t / STRIDE);
-    const data = new DataView(this.data);
+    const data = this._view;
     const a = data.getFloat32(left * BYTES + 184, true);
     const delta = t - left * STRIDE;
     if (!delta) return a;
@@ -68,15 +109,18 @@ export class ReplayTape {
     const right = left + 1;
     const a = left * STRIDE, b = Math.min(this.lapTicks, right * STRIDE);
     this.alpha = (this.time - a) / (b - a);
-    Sim.readFrame(new DataView(this.data, left * BYTES, SNAPSHOT), this.prev);
-    Sim.readFrame(new DataView(this.data, right * BYTES, SNAPSHOT), this.curr);
+    this._readSnapshot(left, this.prev);
+    this._readSnapshot(right, this.curr);
     const at = this.alpha < .5 ? left : right;
-    this.info = new Float32Array(this.data, at * BYTES + SNAPSHOT, FIELDS);
+    const infoOff = at * BYTES + SNAPSHOT;
+    const dv = this._view;
+    const info = this.info;
+    for (let i = 0; i < FIELDS; i++) info[i] = dv.getFloat32(infoOff + i * 4, true);
     const o = Math.max(0, Math.ceil(this.time) - 1) * 8;
     this.steer = this.time ? this.ticks.getInt16(o, true) / 32767 : 0;
     this.throttle = this.time ? this.ticks.getUint16(o+2, true) / 65535 : 0;
     this.brake = this.time ? this.ticks.getUint16(o+4, true) / 65535 : 0;
-    this.offTrack = !!this.info[2];
+    this.offTrack = !!info[2];
   }
 
   rpm() { return this.info[0]; }

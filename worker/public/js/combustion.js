@@ -379,6 +379,11 @@ export class Combustion {
     this.spinSmooth = 0;
     this.lashSmooth = 0;
     this.engBrkSmooth = 0;
+    this.pitLimSmooth = 0;
+    this.pitLimPhase = 0;
+    this.pitLimUnburned = 0;
+    this.pitLimPopEnv = 0;
+    this.pitLimPopDec = Math.exp(-1 / (sr * 0.0032));
     this.spinHopPh = 0;
     this.lashOscEnv = 0;
     this.lashOscPh = 0;
@@ -501,6 +506,7 @@ export class Combustion {
     if (this.popEnergy < 1e-12) this.popEnergy = 0;
     if (this.overrunPopEnv < 1e-12) this.overrunPopEnv = 0;
     if (this.overrunBangEnv < 1e-12) this.overrunBangEnv = 0;
+    if (this.pitLimPopEnv < 1e-12) this.pitLimPopEnv = 0;
     if (this.lashOscEnv < 1e-12) this.lashOscEnv = 0;
     if (this.mechEnv < 1e-12) this.mechEnv = 0;
   }
@@ -529,12 +535,12 @@ export class Combustion {
     this.tipIn = clamp((effLoad - this.slowLoad) * 1.45, 0, 0.95);
 
     // 2. ECU overrun lift-off chain: dashpot retard -> fuel cut -> port-wall fuel film -> hot-collector crackles
-    const closedPedal = pedal < 0.06;
+    const closedPedal = pedal < 0.09;
     const wantCut = closedPedal && revs > (this.overrunCutting ? 1550 : 2150);
     this.overrunCutT = wantCut ? this.overrunCutT + dtC : 0;
-    this.overrunCutting = wantCut && this.overrunCutT > 0.085;
+    this.overrunCutting = wantCut && this.overrunCutT > 0.048;
     const fuelTarget = this.overrunCutting ? 0.05 : 1.0;
-    this.overrunComb += (fuelTarget - this.overrunComb) * (1 - Math.exp(-dtC / (fuelTarget < this.overrunComb ? 0.055 : 0.14)));
+    this.overrunComb += (fuelTarget - this.overrunComb) * (1 - Math.exp(-dtC / (fuelTarget < this.overrunComb ? 0.048 : 0.12)));
     const retard = wantCut && !this.overrunCutting ? 1 : 0;
 
     if (this.overrunCutting) {
@@ -542,7 +548,7 @@ export class Combustion {
       this.overrunFilm -= rel;
       this.overrunFuelAcc += rel * (1.55 + 0.75 * engBrk);
     } else {
-      this.overrunFilm += ((0.18 + 0.82 * effLoad) * this.overrunComb - this.overrunFilm) * (1 - Math.exp(-dtC / 1.35));
+      this.overrunFilm += ((0.18 + 0.82 * effLoad) * this.overrunComb - this.overrunFilm) * (1 - Math.exp(-dtC / 0.85));
     }
     this.overrunFuelAcc += retard * dtC * (1.25 + 0.85 * engBrk);
     this.overrunFuelAcc = Math.min(2.4, this.overrunFuelAcc * Math.exp(-dtC / 1.25));
@@ -609,6 +615,7 @@ export class Combustion {
     const spinA = extras?.wheelSpin;
     const lashA = extras?.drivetrainLash;
     const brkA = extras?.engineBrake;
+    const pitA = extras?.pitLimiter;
 
     for (let i = 0; i < n; i++) {
       const rawRpm = clamp(finite(rpm.length === 1 ? rpm[0] : rpm[i], 900), 500, 12000);
@@ -616,10 +623,12 @@ export class Combustion {
       const rawSpin = clamp(finite(spinA ? (spinA.length === 1 ? spinA[0] : spinA[i]) : 0, 0), 0, 1);
       const rawLash = clamp(finite(lashA ? (lashA.length === 1 ? lashA[0] : lashA[i]) : 0, 0), 0, 1);
       const rawEngBrk = clamp(finite(brkA ? (brkA.length === 1 ? brkA[0] : brkA[i]) : 0, 0), 0, 1);
+      const rawPit = clamp(finite(pitA ? (pitA.length === 1 ? pitA[0] : pitA[i]) : 0, 0), 0, 1);
 
       this.spinSmooth += (rawSpin - this.spinSmooth) * this.cMed;
       this.lashSmooth += (rawLash - this.lashSmooth) * this.cFast;
       this.engBrkSmooth += (rawEngBrk - this.engBrkSmooth) * this.cMed;
+      this.pitLimSmooth += (rawPit - this.pitLimSmooth) * this.cFast;
 
       // Trigger torsional drivetrain shudder on sharp lash/kerb-hop steps
       const dLash = rawLash - this.prevLashIn;
@@ -641,6 +650,14 @@ export class Combustion {
       const tipIn = this.tipIn;
       const spin = this.spinSmooth;
       const engBrk = this.engBrkSmooth;
+      const pitLim = this.pitLimSmooth;
+      if (pitLim > 0.05) {
+        const pitHz = 14.5 + 3.2 * effLoad;
+        this.pitLimPhase += pitHz * invSr;
+        if (this.pitLimPhase >= 1) this.pitLimPhase -= 1;
+      } else {
+        this.pitLimUnburned = 0;
+      }
 
       // Wheelspin axle-tramp micro-load modulation (18–34 Hz tire breakaway hop)
       let spinFlutter = 0;
@@ -711,6 +728,14 @@ export class Combustion {
             if (this.unburned < 0.05) this.unburned = 0;
           }
 
+          // Rhythmic 14–18 Hz pit-lane speed-limiter ignition cut (strictly isolated from rev-limiter cutSeed!)
+          if (ignited && pitLim > 0.25 && rawLoad > 0.08) {
+            if (this.pitLimPhase < 0.44 * pitLim) {
+              ignited = false;
+              this.pitLimUnburned = Math.min(1.4, this.pitLimUnburned + 0.44 + 0.24 * rawLoad);
+            }
+          }
+
           // Cycle-to-cycle combustion scatter (wider at idle / low load, tighter at high-RPM WOT)
           const covScale = 0.055 + 0.16 * idleFrac + 0.10 * (1 - effLoad);
           const jitter = this.noise() * covScale;
@@ -750,6 +775,11 @@ export class Combustion {
               this.popEnergy = Math.min(1.85, this.popEnergy + popScale);
               this.unburned = 0;
             }
+            // Rhythmic pit-limiter bark when unburned pit-cut charge lights off
+            if (this.pitLimUnburned > 0.30) {
+              this.pitLimPopEnv = Math.min(1.30, this.pitLimPopEnv + this.pitLimUnburned * 0.62);
+              this.pitLimUnburned = 0;
+            }
           } else {
             // Cold unignited compression pumping pulse keeps authentic 4-cyl cadence
             this.pAmp[c] = cylStr * 0.16;
@@ -759,7 +789,7 @@ export class Combustion {
           }
 
           // Overrun fuel-film collector crackle clusters ("brap-pap-pap") — isolated from rev limiter!
-          if (rawLoad < 0.08 && rawRpm > 2200 && hotPipe > 0.08 && (this.overrunFuelAcc > 0.04 || engBrk > 0.18)) {
+          if (rawLoad < 0.10 && rawRpm > 2200 && hotPipe > 0.08 && (this.overrunFuelAcc > 0.035 || engBrk > 0.16)) {
             const crackleProb = clamp(
               hotPipe * (0.05 + 0.25 * this.overrunFuelAcc + 0.18 * engBrk) * (1 + 1.85 * this.overrunPopChain),
               0, 0.74
@@ -881,6 +911,9 @@ export class Combustion {
 
       this.overrunPopEnv *= this.overrunPopDec;
       this.overrunBangEnv *= this.overrunBangDec;
+      this.pitLimPopEnv *= this.pitLimPopDec;
+      const pitLimCrack = this.pitLimPopEnv > 1e-4
+        ? this.pitLimPopEnv * (0.58 + 0.42 * wA) * 0.72 : 0;
       const overrunRaw = (this.overrunPopEnv > 1e-4 ? this.overrunPopEnv * (0.52 + 0.48 * wA) * 0.78 : 0)
         + (this.overrunBangEnv > 1e-4 ? this.overrunBangEnv * (0.65 + 0.35 * wA) * 0.52 : 0);
       const overrunCrack = this.overrunCrackF.stepUnitBP(overrunRaw) * 1.45;
@@ -895,7 +928,7 @@ export class Combustion {
 
       // Inject broadband turbulent port gas + collector pops + lash shock into physical 4-2-1 merge collector
       const turbJet = this.jetBP.stepUnitBP(wA) * (0.14 + 0.24 * effLoad + 0.20 * tb + 0.12 * engBrk);
-      this.jColl.src = limCrack + overrunCrack + turbJet * 0.36 + lashSig * 0.52;
+      this.jColl.src = limCrack + pitLimCrack + overrunCrack + turbJet * 0.36 + lashSig * 0.52;
 
       // Run 4-2-1 scattering junctions
       const js = this.junctions;
@@ -926,7 +959,7 @@ export class Combustion {
       // Gentle asymmetric exhaust-collector nonlinearity with generous dynamic crest headroom
       const pipePre = (radOut * (0.56 + 0.52 * effLoad + 0.36 * tb + 0.34 * idleFrac)
         + idleThump + idleChuff + raspLayer + screamLayer + tailJet + coastHollow
-        + limCrack * 0.64 + overrunCrack * 0.62 + lashSig * 0.46)
+        + limCrack * 0.64 + pitLimCrack * 0.56 + overrunCrack * 0.62 + lashSig * 0.46)
         * (1 + 0.12 * spinFlutter);
       const pipeShaped = Math.tanh(pipePre * (0.42 + 0.18 * effLoad) + 0.035 * pipePre * pipePre) * 2.25;
       const pipeWarm = this.collectorWarmLP.stepLP(pipeShaped);
@@ -967,6 +1000,7 @@ if (typeof registerProcessor === "function") {
         { name: "wheelSpin", defaultValue: 0, minValue: 0, maxValue: 1 },
         { name: "drivetrainLash", defaultValue: 0, minValue: 0, maxValue: 1 },
         { name: "engineBrake", defaultValue: 0, minValue: 0, maxValue: 1 },
+        { name: "pitLimiter", defaultValue: 0, minValue: 0, maxValue: 1 },
       ];
     }
     engine = new Combustion(sampleRate);

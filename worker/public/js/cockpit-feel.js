@@ -87,6 +87,8 @@ export class CockpitFeel {
     this.gravelPhase = 0;
     this.aeroPhase = 0;
     this.buzzPhase = 0;
+    this.enginePhase = 0;
+    this.draftPhase = 0;
     this.kerbBuzzEnv = 0;
     this.kerbBuzzSide = 0;
     this.out.headX = 0;
@@ -157,6 +159,9 @@ export class CockpitFeel {
     lonG = 0,
     steer = 0,
     gear = 1,
+    rpm = 0,
+    draftLevel = 0,
+    velSlip = 0,
     rackNm = 0,
     offTrack = false,
     idle = false,
@@ -208,6 +213,7 @@ export class CockpitFeel {
     let pitchImp = 0;
     let rackBump = 0;
     let frontSlipAbs = 0;
+    let rearSlipAvg = 0;
     let frontLockEnv = 0;
     let rearLockEnv = 0;
     const spd = Math.max(0, finite(speed));
@@ -221,6 +227,7 @@ export class CockpitFeel {
       const dc3 = finite(wheels[3]?.compression) - this.prevComp[3];
       for (let i = 0; i < 4; i++) this.prevComp[i] = finite(wheels[i]?.compression);
       frontSlipAbs = Math.abs(0.5 * (finite(wheels[0]?.slipAngle) + finite(wheels[1]?.slipAngle)));
+      rearSlipAvg = 0.5 * (finite(wheels[2]?.slipAngle) + finite(wheels[3]?.slipAngle));
 
       // Detect brake lockup on loaded wheels for crisp high-frequency wheel/chassis judder
       if (spd > 5) {
@@ -325,6 +332,52 @@ export class CockpitFeel {
       aeroRack = wB * 0.032 * aeroSq * (0.4 + 0.6 * motion);
     }
 
+    // Slipstream / dirty-air turbulent wake helmet buffet (when tucked behind an AI car, draftLevel 0..1)
+    let draftHeave = 0;
+    let draftRoll = 0;
+    let draftPitch = 0;
+    let draftRack = 0;
+    const draftAmt = clamp(finite(draftLevel), 0, 1);
+    const draftSpdGate = clamp((spd - 18.0) / 28.0, 0, 1);
+    if (!idle && draftAmt > 0.01 && draftSpdGate > 0 && (shockGain > 0 || motion > 0)) {
+      this.draftPhase = (this.draftPhase + dt * (26 + spd * 0.44)) % (Math.PI * 200);
+      const dp = this.draftPhase;
+      const wakeA = Math.sin(dp) + 0.58 * Math.sin(dp * 1.47 + 0.9) + 0.32 * Math.cos(dp * 2.23);
+      const wakeB = Math.cos(dp * 1.19 + 0.6) + 0.48 * Math.sin(dp * 1.83 - 0.5);
+      const dEnv = draftAmt * draftSpdGate;
+      draftHeave = wakeA * 0.36 * dEnv;
+      draftRoll = wakeB * 0.32 * dEnv;
+      draftPitch = wakeA * 0.20 * dEnv;
+      draftRack = wakeB * 0.036 * dEnv * (0.4 + 0.6 * motion);
+    }
+
+    // Engine-order RPM harmonic micro-vibration (900..7500 RPM):
+    //   • 2nd-order carbon-tub idle tremor (900..1800 RPM)
+    //   • High-RPM drivetrain buzz resonance (5200..7500 RPM)
+    // Strictly zero when idle/paused/frozen or headMotion === 0.
+    let engHeave = 0;
+    let engRoll = 0;
+    let engPitch = 0;
+    let engRack = 0;
+    const rpmVal = Math.max(0, finite(rpm));
+    if (!idle && rpmVal > 400 && shockGain > 0) {
+      const rpmNorm = clamp((rpmVal - 900) / 6600, 0, 1);
+      // Sub-Nyquist folded harmonic frequency (14..24 Hz at 60 FPS -> crisp tactile engine texture)
+      const engFreq = 86 + rpmNorm * 62;
+      this.enginePhase = (this.enginePhase + dt * engFreq) % (Math.PI * 200);
+      const ep = this.enginePhase;
+      const idleEnv = clamp((rpmVal - 400) / 450, 0, 1) * clamp(1 - (rpmVal - 950) / 1450, 0, 1);
+      const hiEnv = clamp((rpmVal - 5000) / 2500, 0, 1);
+      const midEnv = 0.14 * (1 - idleEnv) * (1 - hiEnv);
+      const engAmp = idleEnv * 0.15 + midEnv * 0.06 + hiEnv * hiEnv * 0.20;
+      const wave2nd = Math.sin(ep) + 0.35 * Math.sin(ep * 1.5 + 0.7);
+      const waveLat = Math.cos(ep * 0.75 + 0.4);
+      engHeave = wave2nd * engAmp;
+      engPitch = wave2nd * engAmp * 0.42;
+      engRoll = waveLat * (idleEnv * 0.12 + hiEnv * hiEnv * 0.10);
+      engRack = waveLat * (idleEnv * 0.012 + hiEnv * hiEnv * 0.018) * (0.4 + 0.6 * motion);
+    }
+
     // Crisp kerb-sawtooth & brake-lockup high-frequency steering-wheel/chassis buzz (~14–21 Hz, sub-Nyquist at 60 FPS)
     let buzzHeave = 0;
     let buzzRoll = 0;
@@ -377,21 +430,21 @@ export class CockpitFeel {
         understeerRelease = unloadSign * clamp(rackDropRate * 0.0011 * understeerEnv * moving * (0.4 + 0.6 * motion), 0, 0.14);
       }
     }
-    const rackDrive = idle ? 0 : clamp(dRack * 0.00055 * moving * (0.4 + 0.6 * motion) + understeerRelease + buzzRack + aeroRack + rackBump, -0.20, 0.20);
+    const rackDrive = idle ? 0 : clamp(dRack * 0.00055 * moving * (0.4 + 0.6 * motion) + understeerRelease + buzzRack + aeroRack + draftRack + engRack + rackBump, -0.20, 0.20);
 
     for (let s = 0; s < steps; s++) {
       // Vertical heave (wn = 26 rad/s, zeta = 0.72 -> taut formula-car seat & HANS feel)
-      const aHeave = -676 * this.heave - 37.4 * this.heaveVel + (heaveImp * 0.65 + gravelJolt + aeroHeave + buzzHeave) * shockGain * 22;
+      const aHeave = -676 * this.heave - 37.4 * this.heaveVel + (heaveImp * 0.65 + gravelJolt + aeroHeave + draftHeave + engHeave + buzzHeave) * shockGain * 22;
       this.heaveVel += aHeave * h;
       this.heave = clamp(this.heave + this.heaveVel * h, -0.016, 0.016);
 
       // Roll micro-shock (wn = 22 rad/s, zeta = 0.78)
-      const aRoll = -484 * this.rollShock - 34.3 * this.rollShockVel + (rollImp + aeroRoll + buzzRoll) * shockGain * 7.8;
+      const aRoll = -484 * this.rollShock - 34.3 * this.rollShockVel + (rollImp + aeroRoll + draftRoll + engRoll + buzzRoll) * shockGain * 7.8;
       this.rollShockVel += aRoll * h;
       this.rollShock = clamp(this.rollShock + this.rollShockVel * h, -0.11, 0.11);
 
       // Pitch micro-shock (wn = 20 rad/s, zeta = 0.80)
-      const aPitch = -400 * this.pitchShock - 32.0 * this.pitchShockVel - (pitchImp + aeroPitch + buzzPitch) * shockGain * 5.6;
+      const aPitch = -400 * this.pitchShock - 32.0 * this.pitchShockVel - (pitchImp + aeroPitch + draftPitch + engPitch + buzzPitch) * shockGain * 5.6;
       this.pitchShockVel += aPitch * h;
       this.pitchShock = clamp(this.pitchShock + this.pitchShockVel * h, -0.14, 0.14);
 
@@ -416,10 +469,26 @@ export class CockpitFeel {
     }
 
     // Smooth, responsive speed-gated Look-to-Apex (natural foveal turn anticipation, max ±6.0°)
+    // Countersteer conflict guard: when catching a rear oversteer slide (steer opposing latG or
+    // vehicle lateral velocity slip), damp the opposing steer cue and track corner/exit slip so
+    // the driver's gaze stays locked INTO the corner instead of snapping away from the apex!
     const st = clamp(finite(steer), -1, 1);
     const steerCue = Math.sign(st) * Math.pow(Math.abs(st), 0.90);
+    const vSlip = clamp(finite(velSlip), -0.45, 0.45);
+    const oppSteerLat = st * sLat < -0.06 ? clamp((-st * sLat - 0.06) / 0.45, 0, 1) : 0;
+    const oppSteerSlip = (Math.abs(vSlip) > 0.05 && st * vSlip < 0)
+      ? clamp((Math.abs(vSlip) - 0.05) / 0.18, 0, 1)
+      : (Math.abs(rearSlipAvg) > 0.09 && st * rearSlipAvg > 0)
+        ? clamp((Math.abs(rearSlipAvg) - 0.09) / 0.20, 0, 1)
+        : 0;
+    const counterBlend = clamp(Math.max(oppSteerLat, oppSteerSlip), 0, 1);
+    const effSteerTerm = steerCue * 0.074 * (1 - 0.80 * counterBlend);
+    const effLatTerm = clamp(sLat, -2.5, 2.5) * (0.019 + 0.022 * counterBlend);
+    const slipExitCue = counterBlend > 0
+      ? (vSlip !== 0 ? vSlip * 0.16 : -clamp(rearSlipAvg, -0.35, 0.35) * 0.14) * counterBlend
+      : 0;
     const apexTarget = gGain > 0
-      ? clamp((steerCue * 0.074 + clamp(sLat, -2.5, 2.5) * 0.019) * moving * gGain, -0.105, 0.105)
+      ? clamp((effSteerTerm + effLatTerm + slipExitCue) * moving * gGain, -0.105, 0.105)
       : 0;
     const turningIn = (apexTarget * this.lookYaw < 0) || Math.abs(apexTarget) > Math.abs(this.lookYaw);
     const apexRate = turningIn ? 10.5 : 7.2;

@@ -85,22 +85,30 @@ const GRAVITY = 9.81;
 const WHEEL_RADIUS = 0.33;
 const WHEEL_HALF_W = 0.155;
 
-// Authentic AR-01 bodywork splinter palette: raw carbon charcoal, scarlet clearcoat, titanium silver, 1-in-12 polycarbonate cyan
+// Authentic AR-01 bodywork splinter palette: high-contrast 2x2 carbon charcoal, team primary/accent clearcoat & titanium silver (zero cyan!)
 const CAR_SHARD_PALETTE = [
-  0x1b1f26, 0x252b34, 0x1b1f26, 0x252b34,
-  0xdc2820, 0xed3b31, 0xdc2820, 0xed3b31,
-  0x1f242c, 0x9aa6b4, 0x1b1f26, 0x28c8dc,
+  0x151920, 0x1e242d, 0x12161c, 0x222832,
+  0x171b22, 0x252b35, 0xb80d14, 0xd82022,
+  0xb80d14, 0x980a10, 0xdfb44c, 0x9aa6b4,
 ];
-const STEEL_SHARD_PALETTE = [0x8894a0, 0x5c6672, 0xdc2820, 0x1b1f26, 0xb8c2cc];
-const CONCRETE_SHARD_PALETTE = [0x9ea2a6, 0x808488, 0xc2c4c6, 0x1b1f26, 0xed3b31];
+const STEEL_SHARD_PALETTE = [0x6c7684, 0x464e5a, 0xb80d14, 0x181c24, 0xdfb44c];
+const CONCRETE_SHARD_PALETTE = [0x4c5056, 0x383c42, 0x181c24, 0xb80d14, 0x262a30];
 const WOOD_SHARD_PALETTE = [0x6e4b2c, 0x52361e, 0x8c643c, 0x486e32, 0x1b1f26];
 const TREE_CANOPY_PALETTE = [0x2e5422, 0x3f6b2c, 0x5c3e24, 0x6e4b2c, 0x24421a, 0x4b7434];
-const MASONRY_CHUNK_PALETTE = [0xb2b0a8, 0x98968e, 0xc8c6be, 0x82807a];
-const ROCK_CHUNK_PALETTE = [0xb45232, 0x9c4226, 0xc86c44, 0x7e3420];
-const ROCK_SHARD_PALETTE = [0xb45232, 0x9c4226, 0xc86c44, 0x7e3420, 0x1b1f26];
-const RUBBER_SHARD_PALETTE = [0x1c1f24, 0x282c32, 0x15181c, 0xdc2820];
+const MASONRY_CHUNK_PALETTE = [0x3a3d42, 0x4b4f56, 0x2d3036, 0x585c62];
+const ROCK_CHUNK_PALETTE = [0x7e3b24, 0x6a301c, 0x8e4a2e, 0x562616];
+const ROCK_SHARD_PALETTE = [0x7e3b24, 0x6a301c, 0x8e4a2e, 0x562616, 0x1b1f26];
+const RUBBER_SHARD_PALETTE = [0x181b20, 0x22262c, 0x121519, 0xb80d14];
 const FOAM_SHARD_PALETTE = [0xf2f4f8, 0xdce0e6, 0xdc2e26, 0x1a1e24];
 const PLASTIC_SHARD_PALETTE = [0xff6818, 0xf6f8fa, 0xe85010];
+
+function darkenHex(hex, factor = 0.78) {
+  const h = (hex >>> 0) & 0xffffff;
+  const r = Math.min(255, Math.max(0, Math.round(((h >> 16) & 0xff) * factor)));
+  const g = Math.min(255, Math.max(0, Math.round(((h >> 8) & 0xff) * factor)));
+  const b = Math.min(255, Math.max(0, Math.round((h & 0xff) * factor)));
+  return (r << 16) | (g << 8) | b;
+}
 
 const DEFAULT_MAT_BY_KIND = [
   COLLIDER_MATERIAL.RUBBER,   // 0 TIRE_STACK
@@ -292,41 +300,86 @@ function buildPostPanelGeo() {
   return out;
 }
 
-/** Angular fractured craggy masonry/boulder chunk geometry for concrete & rock impacts. */
+/** Cached procedural 64x64 2x2 twill carbon-fiber weave DataTexture for bodywork splinters (boot-once). */
+let _carbonShardTexCache = null;
+function carbonSplinterTexture() {
+  if (_carbonShardTexCache) return _carbonShardTexCache;
+  const N = 64;
+  const data = new Uint8Array(N * N * 4);
+  for (let y = 0; y < N; y++) {
+    for (let x = 0; x < N; x++) {
+      // 2x2 diagonal twill weave pattern (4-cell repeat of 4 px per tow)
+      const tx = (x >> 2) & 3;
+      const ty = (y >> 2) & 3;
+      const diag = (tx + ty) & 3;
+      const isWarp = diag < 2;
+      const u = (x & 3) / 3;
+      const v = (y & 3) / 3;
+      const crown = isWarp ? Math.sin(u * Math.PI) : Math.sin(v * Math.PI);
+      const base = isWarp ? 210 + crown * 42 : 166 + crown * 34;
+      const val = Math.min(255, Math.max(140, Math.round(base)));
+      const o = (y * N + x) * 4;
+      data[o] = val;
+      data[o + 1] = val;
+      data[o + 2] = Math.min(255, val + 3);
+      data[o + 3] = 255;
+    }
+  }
+  const tex = new THREE.DataTexture(data, N, N, THREE.RGBAFormat);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.needsUpdate = true;
+  _carbonShardTexCache = tex;
+  return tex;
+}
+
+/** Compact angular fractured asphalt/rubber/concrete rubble geometry for barrier & boulder impacts. */
 function buildRockChunkGeo() {
-  const geo = new THREE.DodecahedronGeometry(0.11, 0);
+  const geo = new THREE.DodecahedronGeometry(0.048, 0);
   const pos = geo.attributes.position;
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
-    const h = Math.sin(x * 37.3 + y * 51.7 + z * 29.1) * 43758.5453;
-    const jitter = 0.78 + (h - Math.floor(h)) * 0.44;
-    pos.setXYZ(i, x * jitter * 1.12, y * jitter * 0.86, z * jitter * 1.04);
+    const h = Math.sin(x * 73.1 + y * 97.3 + z * 53.9) * 43758.5453;
+    const jitter = 0.68 + (h - Math.floor(h)) * 0.52;
+    pos.setXYZ(i, x * jitter * 1.18, y * jitter * 0.58, z * jitter * 0.96);
   }
   geo.computeVertexNormals();
   return geo;
 }
 
-/** Razor-angled aerodynamic carbon/livery splinter prism for impact shard showers. */
+/** Razor-thin jagged aerodynamic 2x2 carbon/livery composite splinter prism with weave UVs. */
 function buildShardGeo() {
+  const t = 0.0038;
   const verts = new Float32Array([
-    // Top face (angled irregular quad split into 2 tris)
-    -0.09,  0.009, -0.05,   0.10,  0.009, -0.02,   0.04,  0.011,  0.07,
-    -0.09,  0.009, -0.05,   0.04,  0.011,  0.07,  -0.06,  0.008,  0.04,
+    // Top face (razor-angled jagged composite shard split into 2 tris)
+    -0.088,  t,       -0.036,   0.098,  t,       -0.012,   0.032,  t * 1.15,  0.056,
+    -0.088,  t,       -0.036,   0.032,  t * 1.15,  0.056, -0.054,  t * 0.9,   0.032,
     // Bottom face
-    -0.09, -0.009, -0.05,   0.04, -0.009,  0.07,   0.10, -0.009, -0.02,
-    -0.09, -0.009, -0.05,  -0.06, -0.008,  0.04,   0.04, -0.009,  0.07,
-    // Side walls
-    -0.09, -0.009, -0.05,   0.10, -0.009, -0.02,   0.10,  0.009, -0.02,
-    -0.09, -0.009, -0.05,   0.10,  0.009, -0.02,  -0.09,  0.009, -0.05,
-     0.10, -0.009, -0.02,   0.04, -0.009,  0.07,   0.04,  0.011,  0.07,
-     0.10, -0.009, -0.02,   0.04,  0.011,  0.07,   0.10,  0.009, -0.02,
-     0.04, -0.009,  0.07,  -0.06, -0.008,  0.04,  -0.06,  0.008,  0.04,
-     0.04, -0.009,  0.07,  -0.06,  0.008,  0.04,   0.04,  0.011,  0.07,
-    -0.06, -0.008,  0.04,  -0.09, -0.009, -0.05,  -0.09,  0.009, -0.05,
-    -0.06, -0.008,  0.04,  -0.09,  0.009, -0.05,  -0.06,  0.008,  0.04,
+    -0.088, -t,       -0.036,   0.032, -t,         0.056,  0.098, -t,        -0.012,
+    -0.088, -t,       -0.036,  -0.054, -t * 0.9,   0.032,  0.032, -t,         0.056,
+    // Side laminate edges
+    -0.088, -t,       -0.036,   0.098, -t,        -0.012,  0.098,  t,        -0.012,
+    -0.088, -t,       -0.036,   0.098,  t,        -0.012, -0.088,  t,        -0.036,
+     0.098, -t,       -0.012,   0.032, -t,         0.056,  0.032,  t * 1.15,  0.056,
+     0.098, -t,       -0.012,   0.032,  t * 1.15,  0.056,  0.098,  t,        -0.012,
+     0.032, -t,        0.056,  -0.054, -t * 0.9,   0.032, -0.054,  t * 0.9,   0.032,
+     0.032, -t,        0.056,  -0.054,  t * 0.9,   0.032,  0.032,  t * 1.15,  0.056,
+    -0.054, -t * 0.9,  0.032,  -0.088, -t,        -0.036, -0.088,  t,        -0.036,
+    -0.054, -t * 0.9,  0.032,  -0.088,  t,        -0.036, -0.054,  t * 0.9,   0.032,
   ]);
+  const vCount = verts.length / 3;
+  const uvs = new Float32Array(vCount * 2);
+  for (let i = 0; i < vCount; i++) {
+    uvs[i * 2] = (verts[i * 3] + 0.09) * 14.0;
+    uvs[i * 2 + 1] = (verts[i * 3 + 2] + 0.06) * 14.0;
+  }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.BufferAttribute(verts, 3));
+  geo.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
   geo.computeVertexNormals();
   return geo;
 }
@@ -426,8 +479,19 @@ export class DestructionManager {
 
     // ---- 1. Detached Car Part Wrappers (10 slots, bits 0..9)
     const fallbackBoxGeo = new THREE.BoxGeometry(1, 1, 1);
-    const fallbackRedMat = new THREE.MeshStandardMaterial({ color: 0xed3b31, roughness: 0.28, metalness: 0.22 });
+    const fallbackRedMat = new THREE.MeshStandardMaterial({ color: 0xb80d14, roughness: 0.28, metalness: 0.22 });
     const fallbackCarbonMat = new THREE.MeshStandardMaterial({ color: 0x1b1f26, roughness: 0.42, metalness: 0.28 });
+    this._fallbackRedMat = fallbackRedMat;
+
+    // Pre-allocated mutable team-livery debris shard palettes (updated in-place via setTeamPalette with zero GC!)
+    this._carShardPalette = CAR_SHARD_PALETTE.slice();
+    this._steelShardPalette = STEEL_SHARD_PALETTE.slice();
+    this._concreteShardPalette = CONCRETE_SHARD_PALETTE.slice();
+    this._rubberShardPalette = RUBBER_SHARD_PALETTE.slice();
+    const initLivery = car?.userData?.teamLivery;
+    if (initLivery && Number.isFinite(initLivery.primaryHex)) {
+      this.setTeamPalette(initLivery.primaryHex, initLivery.accentHex ?? initLivery.primaryHex);
+    }
 
     const detPartsMap = car?.userData?.detachableParts ?? null;
     const tmpBox = new THREE.Box3();
@@ -614,11 +678,12 @@ export class DestructionManager {
       () => makeBodyState(0.42, 1.30, 0.12, 0.24, 0.62, 0.28, 0.42, COLLIDER_MATERIAL.STEEL, false, true),
     );
 
-    // 3e. 240 Shattered carbon-fiber & scarlet-livery splinters
+    // 3e. 240 Shattered 2x2 carbon-fiber weave & team-livery bodywork splinters
     const shardMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      roughness: 0.46,
-      metalness: 0.18,
+      map: carbonSplinterTexture(),
+      roughness: 0.34,
+      metalness: 0.22,
     });
     this._shardPool = initPool(
       "Debris bodywork shards",
@@ -626,10 +691,10 @@ export class DestructionManager {
       shardMat,
       MAX_SHARDS,
       true,
-      () => makeBodyState(0.09, 0.012, 0.065, 0.32, 0.56, 0.65, 0.75, COLLIDER_MATERIAL.STEEL, false, false),
+      () => makeBodyState(0.088, 0.005, 0.054, 0.30, 0.58, 0.72, 0.80, COLLIDER_MATERIAL.STEEL, false, false),
     );
 
-    // 3f. 48 Heavy low-restitution broken concrete masonry & boulder rock chunks
+    // 3f. 48 Compact low-restitution dark asphalt/rubber/concrete & sandstone rubble chunks
     const rockChunkMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       roughness: 0.94,
@@ -641,7 +706,7 @@ export class DestructionManager {
       rockChunkMat,
       MAX_ROCK_CHUNKS,
       true,
-      () => makeBodyState(0.11, 0.092, 0.11, 0.16, 0.78, 0.18, 0.42, COLLIDER_MATERIAL.CONCRETE, false, false, true),
+      () => makeBodyState(0.052, 0.032, 0.052, 0.16, 0.80, 0.22, 0.48, COLLIDER_MATERIAL.CONCRETE, false, false, true),
     );
 
     this._allPools = [
@@ -680,6 +745,34 @@ export class DestructionManager {
     this._up = new THREE.Vector3(0, 1, 0);
     this._prewarmM4 = new THREE.Matrix4().makeScale(0.025, 0.025, 0.025);
     this._camera = null;
+  }
+
+  /** Update painted bodywork debris shard palettes live to match the active team livery (zero allocations, zero material.needsUpdate). */
+  setTeamPalette(primaryHex, accentHex = null) {
+    if (!Number.isFinite(primaryHex)) return;
+    const pri = (primaryHex >>> 0) & 0xffffff;
+    const priDark = darkenHex(pri, 0.76);
+    const acc = Number.isFinite(accentHex) ? ((accentHex >>> 0) & 0xffffff) : pri;
+    // 6 dark 2x2 carbon charcoal/obsidian + 4 team primary clearcoat + 1 team accent + 1 titanium silver
+    this._carShardPalette[0] = 0x151920;
+    this._carShardPalette[1] = 0x1e242d;
+    this._carShardPalette[2] = 0x12161c;
+    this._carShardPalette[3] = 0x222832;
+    this._carShardPalette[4] = 0x171b22;
+    this._carShardPalette[5] = 0x252b35;
+    this._carShardPalette[6] = pri;
+    this._carShardPalette[7] = pri;
+    this._carShardPalette[8] = priDark;
+    this._carShardPalette[9] = priDark;
+    this._carShardPalette[10] = acc;
+    this._carShardPalette[11] = 0x9aa6b4;
+
+    this._steelShardPalette[2] = pri;
+    this._steelShardPalette[4] = acc;
+    this._concreteShardPalette[3] = pri;
+    this._rubberShardPalette[3] = pri;
+
+    if (this._fallbackRedMat) this._fallbackRedMat.color.setHex(pri);
   }
 
   /** Zero-allocation stereo pan in [-0.85, 0.85] from camera right vector (or car-local lateral X fallback). */
@@ -815,10 +908,10 @@ export class DestructionManager {
         (this._rand() - 0.5) * 26,
       );
       const sc = scaleMin + this._rand() * scSpan;
-      item.scale.set(sc * (0.75 + this._rand() * 0.45), sc, sc * (0.75 + this._rand() * 0.45));
-      item.hx = 0.09 * item.scale.x;
-      item.hy = 0.012 * item.scale.y;
-      item.hz = 0.065 * item.scale.z;
+      item.scale.set(sc * (0.75 + this._rand() * 0.55), sc * (0.70 + this._rand() * 0.30), sc * (0.65 + this._rand() * 0.50));
+      item.hx = 0.088 * item.scale.x;
+      item.hy = 0.005 * item.scale.y;
+      item.hz = 0.054 * item.scale.z;
       item.restitution = 0.32;
       item.friction = 0.56;
       item.airDrag = 0.65;
@@ -936,20 +1029,20 @@ export class DestructionManager {
         worldPos.z + (this._rand() - 0.5) * 0.55,
       );
       item.vel.set(
-        baseVel.x * 0.22 + (n.x * 0.72 + this._vTanA.x * ca + this._vTanB.x * sa) * spd,
-        1.8 + this._rand() * (4.2 * sev + 1.2),
-        baseVel.z * 0.22 + (n.z * 0.72 + this._vTanA.z * ca + this._vTanB.z * sa) * spd,
+        baseVel.x * 0.22 + (n.x * 0.68 + this._vTanA.x * ca + this._vTanB.x * sa) * spd,
+        1.1 + this._rand() * (2.4 * sev + 0.8),
+        baseVel.z * 0.22 + (n.z * 0.68 + this._vTanA.z * ca + this._vTanB.z * sa) * spd,
       );
       item.quat.setFromAxisAngle(
         this._vAxis.set(this._rand() - 0.5, this._rand() - 0.5, this._rand() - 0.5).normalize(),
         this._rand() * Math.PI * 2,
       );
-      item.angVel.set((this._rand() - 0.5) * 16, (this._rand() - 0.5) * 16, (this._rand() - 0.5) * 16);
-      const sc = 0.65 + this._rand() * (0.75 + sev * 0.35);
-      item.scale.set(sc * (0.85 + this._rand() * 0.35), sc * (0.78 + this._rand() * 0.32), sc * (0.85 + this._rand() * 0.35));
-      item.hx = 0.11 * item.scale.x;
-      item.hy = 0.092 * item.scale.y;
-      item.hz = 0.11 * item.scale.z;
+      item.angVel.set((this._rand() - 0.5) * 18, (this._rand() - 0.5) * 18, (this._rand() - 0.5) * 18);
+      const sc = 0.52 + this._rand() * (0.48 + sev * 0.18);
+      item.scale.set(sc * (0.82 + this._rand() * 0.36), sc * (0.68 + this._rand() * 0.30), sc * (0.82 + this._rand() * 0.36));
+      item.hx = 0.052 * item.scale.x;
+      item.hy = 0.032 * item.scale.y;
+      item.hz = 0.052 * item.scale.z;
       item.restitution = 0.14 + this._rand() * 0.05; // heavy masonry/stone barely bounces
       item.friction = 0.78;
       item.airDrag = 0.18;
@@ -1176,7 +1269,7 @@ export class DestructionManager {
             ) {
               this._spawnPostTopple(brokenInfo, this._vVel);
             } else if (brokenInfo.type === "floodlight") {
-              this._spawnShardBurst(worldPos, worldNormal, this._vVel, 26, STEEL_SHARD_PALETTE, Math.max(1.2, severity));
+              this._spawnShardBurst(worldPos, worldNormal, this._vVel, 26, this._steelShardPalette, Math.max(1.2, severity));
             }
           }
         }
@@ -1186,12 +1279,12 @@ export class DestructionManager {
     // Shattered carbon-fiber & material-tailored splinters on significant impacts
     if (impactSpeed >= 3.2 || severity >= 0.25) {
       const isSoftProp = material === COLLIDER_MATERIAL.FOAM || material === COLLIDER_MATERIAL.PLASTIC;
-      let palette = CAR_SHARD_PALETTE;
+      let palette = this._carShardPalette;
       if (material === COLLIDER_MATERIAL.WOOD) palette = WOOD_SHARD_PALETTE;
       else if (material === COLLIDER_MATERIAL.ROCK) palette = ROCK_SHARD_PALETTE;
-      else if (material === COLLIDER_MATERIAL.CONCRETE) palette = CONCRETE_SHARD_PALETTE;
-      else if (material === COLLIDER_MATERIAL.RUBBER) palette = RUBBER_SHARD_PALETTE;
-      else if (material === COLLIDER_MATERIAL.STEEL) palette = STEEL_SHARD_PALETTE;
+      else if (material === COLLIDER_MATERIAL.CONCRETE) palette = this._concreteShardPalette;
+      else if (material === COLLIDER_MATERIAL.RUBBER) palette = this._rubberShardPalette;
+      else if (material === COLLIDER_MATERIAL.STEEL) palette = this._steelShardPalette;
       else if (material === COLLIDER_MATERIAL.FOAM) palette = FOAM_SHARD_PALETTE;
       else if (material === COLLIDER_MATERIAL.PLASTIC) palette = PLASTIC_SHARD_PALETTE;
       const shardCount = isSoftProp
@@ -1312,9 +1405,9 @@ export class DestructionManager {
       if (b === 6) this.car?.userData?.setMirrorBroken?.("L", true);
       if (b === 7) this.car?.userData?.setMirrorBroken?.("R", true);
 
-      // Burst shattered carbon-fiber splinters right at the sheared mounting joint
+      // Burst shattered 2x2 carbon-fiber & team-livery splinters right at the sheared mounting joint
       this._vNrm.copy(this._vKick).normalize();
-      this._spawnShardBurst(body.pos, this._vNrm, this._vVel, 10, CAR_SHARD_PALETTE, 0.85);
+      this._spawnShardBurst(body.pos, this._vNrm, this._vVel, 10, this._carShardPalette, 0.85);
       const pan = this._computePan(body.pos, slot.pivot.x, camera);
       audioCb?.onPartDetach?.(slot.name, pan);
     }
@@ -1366,7 +1459,7 @@ export class DestructionManager {
       this._vNrm.set(outSign, 0.5, 0).applyQuaternion(this._qCar).normalize();
       const rawGroundY = this.ambience?.userData?.sampleGroundHeight?.(body.pos.x, body.pos.z);
       this.effects?.emitMaterialImpact?.(body.pos, this._vNrm, 1.0, COLLIDER_MATERIAL.STEEL, Number.isFinite(rawGroundY) ? rawGroundY : null);
-      this._spawnShardBurst(body.pos, this._vNrm, this._vVel, 12, STEEL_SHARD_PALETTE, 0.9);
+      this._spawnShardBurst(body.pos, this._vNrm, this._vVel, 12, this._steelShardPalette, 0.9);
       const pan = this._computePan(body.pos, localDef[0], camera);
       audioCb?.onPartDetach?.(`wheel_${w}`, pan);
     }

@@ -1,4 +1,5 @@
 import * as THREE from "../vendor/three.module.js";
+import { WORLD_ATMO } from "./lighting.js";
 
 // The vehicle origin in the simulation is a chassis datum. The shell is built
 // relative to the floor. This offset never enters a state snapshot or a replay.
@@ -139,80 +140,240 @@ export function broadcastPlan(track) {
 }
 
 const direction = new THREE.Vector3(), forward = new THREE.Vector3();
-export function filmPass(camera, car, shot) {
-  camera.position.copy(shot.pos);
-  direction.subVectors(shot.pos, car.position);
-  const distance = Math.max(.01,direction.length());
-  forward.set(0,0,1).applyQuaternion(car.quaternion);
-  const cosine = direction.dot(forward)/distance;
-  const side = Math.sqrt(Math.max(0,1-cosine*cosine));
-  // Lead the car into open space, with a little room below the wheels.
-  target.copy(car.position).addScaledVector(forward,1.28*side);
-  target.y += .48;
-  camera.lookAt(target);
-  const portrait = Math.max(1,1.3/camera.aspect);
-  const shotHeight = (6.7 + 2.6*side + Math.min(3.2, distance*.047))*portrait;
-  return THREE.MathUtils.radToDeg(2*Math.atan(.5*shotHeight/distance));
+const _tvIdealTarget = new THREE.Vector3();
+const _tvSmoothedTarget = new THREE.Vector3();
+const _tvLastCarPos = new THREE.Vector3();
+let _tvActiveShot = null;
+let _tvPendingShot = null;
+let _tvPendingFrames = 0;
+let _tvLastCutMs = -Infinity;
+let _tvLastCallMs = -Infinity;
+let _tvHasTarget = false;
+
+/** Reset Broadcast TV Camera Director inertia & cut hysteresis (e.g. on replay seek or camera switch). */
+export function resetBroadcastDirector() {
+  _tvActiveShot = null;
+  _tvPendingShot = null;
+  _tvPendingFrames = 0;
+  _tvLastCutMs = -Infinity;
+  _tvLastCallMs = -Infinity;
+  _tvHasTarget = false;
+}
+
+export function filmPass(camera, car, shot, dtSec = null) {
+  const dynamic = typeof dtSec === "number" && Number.isFinite(dtSec) && dtSec > 0;
+  const nowMs = typeof performance !== "undefined" ? performance.now() : 0;
+  const elapsedMs = _tvLastCallMs > -Infinity ? Math.max(0, nowMs - _tvLastCallMs) : 16.67;
+  const dt = dynamic ? Math.min(0.1, dtSec) : 0;
+  _tvLastCallMs = nowMs;
+
+  // Detect instant camera switch / replay jump (>35 m jump or >450 ms gap since last TV frame),
+  // or stateless 3-arg calls (dtSec === null, e.g. deterministic coverage checks).
+  const jumped = !dynamic || !_tvHasTarget || elapsedMs > 450 ||
+    _tvLastCarPos.distanceToSquared(car.position) > 35 * 35;
+
+  let didCut = false;
+  if (jumped || !_tvActiveShot) {
+    _tvActiveShot = shot;
+    _tvPendingShot = null;
+    _tvPendingFrames = 0;
+    _tvLastCutMs = nowMs;
+    didCut = true;
+  } else if (shot !== _tvActiveShot) {
+    // Cut hysteresis: prevent rapid station-boundary chatter when car hovers/oscillates near a cut line,
+    // while cutting immediately once the car exits the active tripod's sweet spot (>96 m) or stays across >= 3 frames & >= 550 ms.
+    const curDistSq = _tvActiveShot.pos.distanceToSquared(car.position);
+    const holdElapsed = nowMs - _tvLastCutMs;
+    if (_tvPendingShot === shot) _tvPendingFrames++;
+    else { _tvPendingShot = shot; _tvPendingFrames = 1; }
+    if (curDistSq > 96 * 96 || (_tvPendingFrames >= 3 && holdElapsed >= 550)) {
+      _tvActiveShot = shot;
+      _tvPendingShot = null;
+      _tvPendingFrames = 0;
+      _tvLastCutMs = nowMs;
+      didCut = true;
+    }
+  } else {
+    _tvPendingShot = null;
+    _tvPendingFrames = 0;
+  }
+
+  const activeShot = _tvActiveShot || shot;
+  camera.position.copy(activeShot.pos);
+  direction.subVectors(activeShot.pos, car.position);
+  const distance = Math.max(.01, direction.length());
+  forward.set(0, 0, 1).applyQuaternion(car.quaternion);
+  const cosine = direction.dot(forward) / distance;
+  const side = Math.sqrt(Math.max(0, 1 - cosine * cosine));
+  // Lead the car smoothly into open space, slightly wider during high-speed lateral whip-pass
+  const approachBias = Math.max(0, cosine);
+  _tvIdealTarget.copy(car.position).addScaledVector(forward, (1.12 + 0.48 * approachBias) * side);
+  _tvIdealTarget.y += .48;
+
+  // Smooth camera-operator fluid-head pan inertia (snaps cleanly on fresh cut or stateless call)
+  if (!dynamic || didCut || !_tvHasTarget) {
+    _tvSmoothedTarget.copy(_tvIdealTarget);
+    _tvHasTarget = dynamic;
+  } else {
+    const closeWhip = 1.0 - THREE.MathUtils.smoothstep(distance, 8.0, 42.0);
+    const panRate = 8.8 + 11.5 * closeWhip;
+    const blend = 1.0 - Math.exp(-panRate * dt);
+    _tvSmoothedTarget.lerp(_tvIdealTarget, blend);
+  }
+  _tvLastCarPos.copy(car.position);
+  camera.lookAt(_tvSmoothedTarget);
+
+  // Non-linear telephoto-compress-to-whip-pan zoom curve:
+  // Tight long-lens F1 compression on approach (distance > 48m), opening swiftly into a dramatic
+  // passing speed rush as the car whips past the tripod, while guaranteeing the full car stays cleanly in frame
+  // across 16:9, ultrawide 32:9, and narrow mobile portrait (390x844) aspect ratios.
+  const portrait = Math.max(1, 1.3 / camera.aspect);
+  const teleCompress = THREE.MathUtils.smoothstep(distance, 24.0, 96.0);
+  const passRush = 1.0 - THREE.MathUtils.smoothstep(distance, 5.5, 24.0);
+  const baseHeight = 6.7 + 2.6 * side + (dynamic ? 2.4 * passRush * (0.45 + 0.55 * side) : 0);
+  const distTerm = Math.min(3.2, distance * 0.047);
+  const shotHeight = dynamic
+    ? Math.max(6.4 + 2.4 * side, baseHeight * (1.0 - 0.24 * teleCompress) + distTerm * 0.85) * portrait
+    : (baseHeight + distTerm) * portrait;
+  const rawFov = THREE.MathUtils.radToDeg(2 * Math.atan(0.5 * shotHeight / distance));
+  return dynamic ? THREE.MathUtils.clamp(rawFov, 12.5, 132.0) : rawFov;
+}
+
+let _sharedContactTex = null;
+let _sharedContactGeo = null;
+function getContactPatchAssets() {
+  if (!_sharedContactTex) {
+    const c = document.createElement("canvas");
+    c.width = 256; c.height = 512;
+    const ctx = c.getContext("2d");
+    function shadow(x, z, w, h, a, mid = 0.54) {
+      ctx.save();
+      ctx.translate(128 + x * 80, 256 - z * 96);
+      ctx.scale(w * 80, h * 96);
+      const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+      grad.addColorStop(0, `rgba(0,0,0,${a})`);
+      grad.addColorStop(mid, `rgba(0,0,0,${a * 0.78})`);
+      grad.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = grad;
+      ctx.fillRect(-1, -1, 2, 2);
+      ctx.restore();
+    }
+    // Ambient penumbra under wide carbon floor & sidepod undercut
+    shadow(0, -0.18, 1.14, 2.26, 0.58, 0.44);
+    // Tight core Venturi floor & monocoque keel occlusion
+    shadow(0, -0.12, 0.80, 1.86, 0.78, 0.60);
+    // Swept front wing & endplate drop shadow
+    shadow(0, 2.02, 1.04, 0.30, 0.62, 0.48);
+    // Rear diffuser exit occlusion
+    shadow(0, -1.82, 0.78, 0.48, 0.62, 0.50);
+    // Tight dark 4-tire ground contact footprints
+    for (const x of [-0.84, 0.84]) {
+      for (const z of [-1.30, 1.30]) {
+        shadow(x, z, 0.27, 0.36, 0.92, 0.52);
+        shadow(x, z, 0.17, 0.21, 0.98, 0.64);
+      }
+    }
+    _sharedContactTex = new THREE.CanvasTexture(c);
+    _sharedContactTex.anisotropy = 4;
+  }
+  if (!_sharedContactGeo) {
+    _sharedContactGeo = new THREE.PlaneGeometry(3.2, 512 / 96).rotateX(-Math.PI / 2);
+  }
+  return { tex: _sharedContactTex, geo: _sharedContactGeo };
+}
+
+/**
+ * Reusable sculpted multi-lobe contact shadow factory (shared texture/geometry, zero per-frame allocs).
+ * Works for both the hero car (4-wheel array) and pooled AI rivals (pose object `{ pos, yaw, quat, lift, visible }`).
+ * Excluded from PaintProbe (layer 0 only) and planar wet road reflections; smoothly attenuates with
+ * wet puddle mirror brightness (`1.0 - wetness * 0.55`) and airborne lift.
+ */
+export function createContactPatch(scene) {
+  const { tex, geo } = getContactPatchAssets();
+  const mat = new THREE.MeshBasicMaterial({
+    map: tex,
+    transparent: true,
+    opacity: 1.0,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -3,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.name = "Contact shadow patch";
+  mesh.renderOrder = 4;
+  mesh.castShadow = false;
+  mesh.receiveShadow = false;
+  mesh.layers.set(0); // Strictly main camera only — never captured by PROBE_LAYER (29) or reflections
+  mesh.userData.skipProbe = true;
+  mesh.userData.skipShadowCast = true;
+  mesh.userData.skipReflection = true;
+  scene.add(mesh);
+
+  const x = new THREE.Vector3(), y = new THREE.Vector3(), z = new THREE.Vector3(), basis = new THREE.Matrix4();
+  const euler = new THREE.Euler(0, 0, 0, "YXZ");
+
+  const update = (wheelsOrPose, onGrid = false, wetness = null, lift = 0) => {
+    const wet = (typeof wetness === "number" && Number.isFinite(wetness))
+      ? Math.max(0, Math.min(1, wetness))
+      : Math.max(0, Math.min(1, WORLD_ATMO?.uWetness?.value ?? 0));
+    const wetAtten = Math.max(0.22, 1.0 - wet * 0.55);
+
+    if (Array.isArray(wheelsOrPose)) {
+      const [fl, fr, rl, rr] = wheelsOrPose;
+      x.subVectors(fr.position, fl.position).normalize();
+      z.subVectors(fl.position, rl.position).normalize();
+      y.crossVectors(z, x).normalize();
+      const airborne = Math.max(0, Number.isFinite(lift) ? lift : 0);
+      const liftFade = Math.max(0, 1.0 - airborne / 1.15);
+      const opacity = wetAtten * liftFade * liftFade;
+      mesh.visible = y.y > .65 && opacity > 0.01;
+      if (!mesh.visible) return;
+      z.crossVectors(x, y).normalize();
+      mesh.quaternion.setFromRotationMatrix(basis.makeBasis(x, y, z));
+      mesh.position.copy(fl.position).add(fr.position).add(rl.position).add(rr.position)
+        .multiplyScalar(.25).addScaledVector(y, (onGrid ? -.314 : -.308) - airborne);
+      mat.opacity = opacity;
+    } else if (wheelsOrPose) {
+      if (wheelsOrPose.visible === false) {
+        mesh.visible = false;
+        return;
+      }
+      const p = wheelsOrPose.pos;
+      const airborne = Math.max(0, Number.isFinite(wheelsOrPose.lift) ? wheelsOrPose.lift : (Number.isFinite(lift) ? lift : 0));
+      const liftFade = Math.max(0, 1.0 - airborne / 1.15);
+      const opacity = wetAtten * liftFade * liftFade;
+      mesh.visible = Boolean(p) && opacity > 0.01;
+      if (!mesh.visible) return;
+      const px = typeof p.x === "number" ? p.x : p[0];
+      const py = typeof p.y === "number" ? p.y : p[1];
+      const pz = typeof p.z === "number" ? p.z : p[2];
+      mesh.position.set(px, py + 0.022, pz);
+      if (wheelsOrPose.quat) {
+        const q = wheelsOrPose.quat;
+        if (q.isQuaternion) mesh.quaternion.copy(q);
+        else mesh.quaternion.set(q[0], q[1], q[2], q[3]);
+      } else {
+        euler.set(0, wheelsOrPose.yaw || 0, 0);
+        mesh.quaternion.setFromEuler(euler);
+      }
+      mat.opacity = opacity;
+    } else {
+      mesh.visible = false;
+    }
+  };
+
+  update.mesh = mesh;
+  update.setVisible = (v) => { mesh.visible = Boolean(v); };
+  update.dispose = () => {
+    scene.remove(mesh);
+    mat.dispose();
+  };
+  return update;
 }
 
 // High-resolution sculpted multi-lobe contact patch anchors the Venturi floor,
 // four tires, front wing endplates and rear diffuser under all lighting conditions.
 export function contactPatch(scene) {
-  const c = document.createElement("canvas");
-  c.width = 256; c.height = 512;
-  const ctx = c.getContext("2d");
-  function shadow(x, z, w, h, a, mid = 0.54) {
-    ctx.save();
-    ctx.translate(128 + x * 80, 256 - z * 96);
-    ctx.scale(w * 80, h * 96);
-    const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
-    grad.addColorStop(0, `rgba(0,0,0,${a})`);
-    grad.addColorStop(mid, `rgba(0,0,0,${a * 0.78})`);
-    grad.addColorStop(1, "rgba(0,0,0,0)");
-    ctx.fillStyle = grad;
-    ctx.fillRect(-1, -1, 2, 2);
-    ctx.restore();
-  }
-  // Ambient penumbra under wide carbon floor & sidepod undercut
-  shadow(0, -0.18, 1.14, 2.26, 0.58, 0.44);
-  // Tight core Venturi floor & monocoque keel occlusion
-  shadow(0, -0.12, 0.80, 1.86, 0.78, 0.60);
-  // Swept front wing & endplate drop shadow
-  shadow(0, 2.02, 1.04, 0.30, 0.62, 0.48);
-  // Rear diffuser exit occlusion
-  shadow(0, -1.82, 0.78, 0.48, 0.62, 0.50);
-  // Tight dark 4-tire ground contact footprints
-  for (const x of [-0.84, 0.84]) {
-    for (const z of [-1.30, 1.30]) {
-      shadow(x, z, 0.27, 0.36, 0.92, 0.52);
-      shadow(x, z, 0.17, 0.21, 0.98, 0.64);
-    }
-  }
-  const tex = new THREE.CanvasTexture(c);
-  tex.anisotropy = 4;
-  const mesh = new THREE.Mesh(
-    new THREE.PlaneGeometry(3.2, 512 / 96).rotateX(-Math.PI / 2),
-    new THREE.MeshBasicMaterial({
-      map: tex,
-      transparent: true,
-      depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -2,
-      polygonOffsetUnits: -3,
-    }),
-  );
-  mesh.renderOrder = 4;
-  scene.add(mesh);
-  const x = new THREE.Vector3(), y = new THREE.Vector3(), z = new THREE.Vector3(), basis = new THREE.Matrix4();
-  return (wheels, onGrid) => {
-    const [fl,fr,rl,rr] = wheels;
-    x.subVectors(fr.position,fl.position).normalize();
-    z.subVectors(fl.position,rl.position).normalize();
-    y.crossVectors(z,x).normalize();
-    mesh.visible = y.y > .65;
-    z.crossVectors(x,y).normalize();
-    mesh.quaternion.setFromRotationMatrix(basis.makeBasis(x,y,z));
-    mesh.position.copy(fl.position).add(fr.position).add(rl.position).add(rr.position)
-      .multiplyScalar(.25).addScaledVector(y, onGrid ? -.314 : -.308);
-  };
+  return createContactPatch(scene);
 }
