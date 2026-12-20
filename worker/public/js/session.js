@@ -66,7 +66,7 @@ export function describeTrack(track, hash, practice) {
     $("trackName").append(line);
   }
   document.title = parts.join(" ") + " | APEX Time Trial";
-  $("series").textContent = practice ? "Local practice" : "3-day rotating circuit";
+  $("series").textContent = practice ? "Practice" : "3-day circuit";
   $("distance").textContent = (guide.length / 1000).toFixed(3) + " km";
   $("turns").textContent = guide.turns.length + " turns";
   $("gates").textContent = (track.checkpoints.length + 1) + " sectors";
@@ -272,7 +272,7 @@ export function turnSelector(track, guide, records, context, watch, drive) {
   $("dismissTurns").onclick = () => dialog.close();
   return (guideLap, index=selected) => {
     recording = guideLap;
-    $("turnNotice").textContent = "Orange shows braking. Practice times stay separate from laps.";
+    $("turnNotice").textContent = "Orange shows braking.";
     select(index);
     dialog.showModal();
     $("driveTurn").focus({preventScroll:true});

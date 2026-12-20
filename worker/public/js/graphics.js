@@ -30,8 +30,8 @@ export function graphicsControls(renderer, pipeline) {
     const canAdapt = Boolean(timer.ext && pipeline.enabled && $("postFx").checked);
     target.disabled = !canAdapt;
     $("frameHint").textContent = !canAdapt
-      ? "Fixed scale. Adaptive rendering requires HDR post effects and GPU timing."
-      : budget.target ? "Adjusts 3D detail under load. The HUD stays sharp." : "Always use the chosen render scale.";
+      ? "Requires post effects"
+      : budget.target ? "Dynamic scale" : "Fixed";
     visible = stats.checked;
     panel.hidden = !visible;
   }
