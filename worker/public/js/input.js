@@ -422,10 +422,10 @@ export class Input {
         const c = this.cal?.[ch];
         if (label) {
           label.textContent = c
-            ? `${c.id.replace("WebHID ", "").slice(0, 22)} — report ${c.reportId}, byte ${c.byte}, bit ${c.bit}`
-            : "not bound";
+            ? `${c.id.replace("WebHID ", "").slice(0, 22)} · r${c.reportId} b${c.byte}.${c.bit}`
+            : "Unbound";
         }
-        if (btn) btn.textContent = c ? "re-map" : "map";
+        if (btn) btn.textContent = c ? "Remap" : "Map";
       }
     };
     this.refreshShiftUI = refresh; // clearCalibration() re-renders through this

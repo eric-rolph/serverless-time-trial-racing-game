@@ -478,15 +478,15 @@ let raceSettings = (() => {
 })();
 const saveRaceSettings = () => storageSet("sttr-race-settings", JSON.stringify(raceSettings));
 
-function showRaceRadio(text, source = "") {
+function showRaceRadio(text, _source = "") {
   if (!raceRadioEl || !rrTextEl || !text) return;
   clearTimeout(raceRadioTimer);
   rrTextEl.textContent = text;
   const tagEl = raceRadioEl.querySelector(".rrTag");
-  if (tagEl) tagEl.textContent = source === "cloudflare-workers-ai" ? "CF AI ENGINEER" : "RACE ENGINEER";
+  if (tagEl) tagEl.textContent = "RADIO";
   raceRadioEl.hidden = false;
   audio.beep(1040, 55, "sine", 0.08);
-  raceRadioTimer = setTimeout(() => { raceRadioEl.hidden = true; }, 6500);
+  raceRadioTimer = setTimeout(() => { raceRadioEl.hidden = true; }, 5200);
 }
 
 const aiRace = new AIRaceManager(track, {
@@ -505,7 +505,7 @@ const aiRace = new AIRaceManager(track, {
   onLapProgress: (ev) => {
     if (ev.type === "lap_complete") {
       const lastLap = ev.nextLap >= aiRace.totalLaps;
-      $("lapLabel").textContent = `AI Race · Lap ${ev.nextLap}/${aiRace.totalLaps}`;
+      $("lapLabel").textContent = "Race";
       showOverlay(lastLap ? "FINAL LAP" : `LAP ${ev.nextLap} / ${aiRace.totalLaps}`, {
         color: lastLap ? "var(--accent)" : "#ffffff",
         fontSize: "52px",
@@ -532,7 +532,7 @@ const pitMgr = new PitLaneManager(ambience.userData.pitLane, {
   onServiceStart: () => {
     audio.playPitService?.(3.2);
     ambience.userData.setPitBoxState?.(true, true, false);
-    showRaceRadio("Box, box! Pit crew changing slicks & repairing bodywork — hold brakes!", "pit-crew");
+    showRaceRadio("Box, box — hold brakes for service.", "pit-crew");
   },
   onServiceComplete: () => {
     crumple.reset();
@@ -543,7 +543,7 @@ const pitMgr = new PitLaneManager(ambience.userData.pitLane, {
     audio.setDamageState?.(0, 0, 0, 0, 0);
     audio.triggerCrowdCheer?.("sector", 0.65, 0);
     ambience.userData.setPitBoxState?.(true, false, true);
-    showRaceRadio("Fresh 85°C slicks & full repairs complete — GO! GO! GO! Watch the 80 km/h pit exit line!", "pit-crew");
+    showRaceRadio("Fresh slicks fitted — go, go, go!", "pit-crew");
   },
   onPitStateChange: (state) => {
     if (state === "in_pit_lane" || state === "in_box") {
@@ -568,34 +568,34 @@ function renderPitHud(snap) {
   }
   let badge = "PIT LIMITER";
   let limitTxt = `${snap.speedLimitKmh} KM/H`;
-  let msg = "LIMITER ACTIVE (PRESS K TO RELEASE)";
+  let msg = "Press K to release";
   let cls = "";
   let barPct = -1;
 
   if (snap.state === "servicing") {
-    badge = "BOX #27 · SERVICING";
+    badge = "BOX #27";
     limitTxt = `${snap.serviceRemaining.toFixed(1)}s`;
-    msg = "FITTING FRESH SLICKS & REPAIRING CHASSIS";
+    msg = "Servicing";
     barPct = Math.round(snap.serviceProgress * 100);
   } else if (snap.state === "released") {
-    badge = "BOX COMPLETE · GO! GO! GO!";
-    limitTxt = snap.limiterActive ? `LIMIT ${snap.speedLimitKmh} KM/H` : "PIT EXIT";
-    msg = "MERGE CLEANLY AT PIT EXIT GANTRY";
+    badge = "CLEAR";
+    limitTxt = snap.limiterActive ? `${snap.speedLimitKmh} KM/H` : "PIT EXIT";
+    msg = "Go — watch pit exit";
     cls = "go";
   } else if (snap.state === "in_box") {
-    badge = "BOX #27 · APEX";
-    limitTxt = snap.serviceEnabled ? "STOP NOW" : "EXPLORE";
-    msg = snap.serviceEnabled ? "COME TO A STOP FOR TIRES & REPAIRS" : "PIT SERVICE ACTIVE IN AI RACE / PRACTICE";
+    badge = "BOX #27";
+    limitTxt = snap.serviceEnabled ? "STOP" : "OPEN";
+    msg = snap.serviceEnabled ? "Stop in box" : "Pit box";
   } else if (snap.state === "in_pit_lane") {
-    badge = snap.speedingWarn ? "SLOW DOWN · PIT LIMIT" : "PIT LANE";
-    limitTxt = snap.limiterActive ? `LIM ${snap.speedLimitKmh} KM/H` : `${snap.speedLimitKmh} KM/H`;
+    badge = snap.speedingWarn ? "SLOW DOWN" : "PIT LANE";
+    limitTxt = `${snap.speedLimitKmh} KM/H`;
     const dM = Math.round(snap.boxDeltaAlong);
-    msg = dM > 3 ? `BOX #27 IN ${dM} m` : (dM < -4 ? "PROCEED TO PIT EXIT" : "APPROACHING BOX #27");
+    msg = dM > 3 ? `Box in ${dM} m` : (dM < -4 ? "Pit exit" : "Approaching box");
     if (snap.speedingWarn) cls = "warn";
   } else if (snap.state === "approaching") {
     badge = "PIT ENTRY";
-    limitTxt = `LIMIT ${snap.speedLimitKmh} KM/H`;
-    msg = "KEEP INSIDE WHITE BLEND LINE";
+    limitTxt = `${snap.speedLimitKmh} KM/H`;
+    msg = "Keep inside blend line";
   }
 
   const key = `${badge}|${limitTxt}|${msg}|${cls}|${barPct}`;
@@ -628,8 +628,7 @@ function renderRaceTower(force = false) {
   if (rtPosBigEl) rtPosBigEl.textContent = `P${myRow.pos}`;
   if (rtLapEl) rtLapEl.textContent = `LAP ${Math.min(aiRace.playerLap, aiRace.totalLaps)} / ${aiRace.totalLaps}`;
   if (rtAiTagEl) {
-    const src = aiRace.gridMeta?.source;
-    rtAiTagEl.textContent = src === "cloudflare-workers-ai" ? "CF AI" : src === "cloudflare-kv-cache" ? "CF AI·C" : "AI";
+    rtAiTagEl.hidden = true;
   }
   if (rtListEl) {
     let html = "";
@@ -1080,11 +1079,7 @@ function syncOptions() {
     }
   }
   const rcShiftHint = $("rcShiftHint");
-  if (rcShiftHint) {
-    rcShiftHint.textContent = input.gearAuto
-      ? "Automatic shifts safely at 6950 RPM. Switch to Manual (Q/E or paddles) for optimal 6680 RPM peak-torque shifts & stronger engine braking."
-      : "Manual active (Q/E or paddles): hit the cyan 6680 RPM tick for peak wheel torque & downshift early for stronger engine braking.";
-  }
+  if (rcShiftHint) rcShiftHint.textContent = "";
   const isAiTab = raceSettings.sessionMode === "ai_race";
   document.body.classList.toggle("ai-race-mode", isAiTab && $("board").hidden);
   if ($("raceConfig")) $("raceConfig").hidden = !isAiTab;
@@ -1151,20 +1146,13 @@ function syncRaceConfigUI() {
   syncOptions();
 }
 function refreshAiBudgetHint() {
-  const el = $("rcBudgetHint");
-  if (!el || typeof fetch !== "function") return;
-  fetch("/api/ai/status").then((r) => r.ok ? r.json() : null).then((st) => {
-    if (!st?.budget) return;
-    el.textContent = st.available
-      ? `CF Workers AI · ${st.budget.remainingSafeNeurons.toLocaleString()} free Neurons left today ($0)`
-      : `Adaptive local AI strategist · Free tier ready`;
-  }).catch(() => {});
+  // Keep infrastructure quota telemetry off the racing UI; /api/ai/status still warms quietly if needed.
 }
 async function startAIRace({ qualifyingLapMs = null } = {}) {
   if (graphicsLost || config.open) return;
   if (menu.open) menu.close();
   audio.start();
-  setStatus("Preparing Cloudflare AI rival grid…");
+  setStatus("Forming grid…");
   const gridResp = await fetchAIGrid({
     trackHash: trackHashHex,
     trackName: $("trackName")?.textContent || "Apex Circuit",
@@ -1187,14 +1175,14 @@ async function startAIRace({ qualifyingLapMs = null } = {}) {
   prev = curr = gridState(sim);
   // Compile any newly allocated AI car materials right before Lights Out -> zero mid-drive WebGL hitches!
   renderer.compile(scene, camera);
-  $("lapLabel").textContent = `AI Race · Lap 1/${aiRace.totalLaps}`;
+  $("lapLabel").textContent = "Race";
   $("again").textContent = "Restart race";
   renderRaceTower(true);
   showRaceRadio(
-    `Grid P${setup.playerGridPos}/${setup.totalCars} — ${gridResp.raceEngineerIntro || "Watch the lights!"}`,
+    `Starting P${setup.playerGridPos} — ${gridResp.raceEngineerIntro || "watch the lights."}`,
     gridResp.source,
   );
-  setStatus(`Starting P${setup.playerGridPos} of ${setup.totalCars} — ${raceSettings.laps} laps`, "ok");
+  setStatus(`P${setup.playerGridPos} · ${raceSettings.laps} laps`, "ok");
 }
 function cycleCamera() {
   cameraMode = CAMERA_SEATS[(CAMERA_SEATS.indexOf(cameraMode) + 1) % CAMERA_SEATS.length];
@@ -1562,7 +1550,7 @@ if (practice && sim.e.sim_set_wetness) {
   };
   $("btnLight").disabled = wet;
   $("btnLight").title = wet ? "Rain stays on throughout wet practice" : "Cycle lighting (L)";
-  $("conditionNote").textContent = wet ? "Wet practice · Less grip on the line, paint and standing water." : "Change track surface on the grid. Dry and wet records are separate.";
+  $("conditionNote").textContent = wet ? "Wet surface" : "";
 }
 const guide = describeTrack(track, trackHash, practice);
 const sessionContext = [...$("trackName").children].map(node => node.textContent).join(" ") +
@@ -1921,9 +1909,9 @@ const range = $("wheelRange");
 range.value = String(input.steerSettings.range);
 function explainRange() {
   const deg = Number(range.value);
-  $("rangeHint").textContent = deg === 0 ? "Uses Sensitivity above. Choose your base’s actual rotation to match the AR-01."
-    : deg >= 2 * RIM_LOCK_DEG ? "1:1 up to 390° each way. Rotation beyond this has no effect."
-    : "Short range scaled to reach full AR-01 lock. Wheel sensitivity is automatic.";
+  $("rangeHint").textContent = deg === 0 ? "Uses steering gain"
+    : deg >= 2 * RIM_LOCK_DEG ? "1:1 to 390° lock"
+    : "Scaled to full lock";
 }
 explainRange();
 range.onchange = () => {
@@ -2203,8 +2191,8 @@ async function refreshBoard(fresh = false) {
     $("recordContext").textContent = sessionContext;
     $("studyCircuit").hidden = !!pace.best;
     $("ghostHelp").textContent = bestMs == null
-      ? "Finish a clean lap to save your first ghost on this surface."
-      : "Best sectors can come from different laps. Records stay in this browser.";
+      ? "Complete a clean lap to save a ghost."
+      : "Records are saved locally in this browser.";
     function addTime(label, ms) {
       const row = document.createElement("li");
       const value = document.createElement("b");
@@ -2443,7 +2431,7 @@ function syncUnclaimedUi() {
   if (boardBox) {
     boardBox.hidden = false;
     const msg = $("boardClaimMsg");
-    if (msg) msg.textContent = `Verified hot lap ${timeStr} (${rankStr}) — enter your driver name to post it to the standings:`;
+    if (msg) msg.textContent = `Lap ${timeStr} (${rankStr}) — enter name to post.`;
   }
 }
 async function performDeferredClaim(rawName, statusEl = null) {
@@ -2461,10 +2449,10 @@ async function performDeferredClaim(rawName, statusEl = null) {
   claimInFlight = true;
   if ($("claimNameBtn")) $("claimNameBtn").disabled = true;
   if ($("boardClaimBtn")) $("boardClaimBtn").disabled = true;
-  if (statusEl) {
-    statusEl.textContent = "Verifying signature & posting to standings…";
-    statusEl.className = "";
-  }
+    if (statusEl) {
+      statusEl.textContent = "Posting to standings…";
+      statusEl.className = "";
+    }
   try {
     const res = await claimDriverName({
       eventKey: pending.eventKey,
@@ -2645,7 +2633,7 @@ async function onLapComplete() {
       if (claimPrompt && runId === lapId) {
         claimPrompt.hidden = false;
         const msg = $("claimPromptMsg");
-        if (msg) msg.textContent = `Enter your driver name to claim World rank ${projRank} with your verified ${fmtMs(result.lapTimeMs ?? lastMs)} lap:`;
+        if (msg) msg.textContent = `Claim ${projRank} (${fmtMs(result.lapTimeMs ?? lastMs)}) — enter driver name.`;
         const inp = $("claimNameInput");
         if (inp) {
           inp.value = "";
@@ -4215,10 +4203,17 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   }
 
   // Crash damage (ABI 1.3 + 1.6 BeamNG all 10 zones + diffuser + detached parts).
-  // Quiet while pristine; reveals #damageDiagram SVG schematic past 1% (zero duplicate #damage badge).
+  // Progressive disclosure: stay hidden during pristine driving or trivial rubs (< 6% and no warn/crit/off zones).
   const dmg = sim.damage(0);
   if (dmg !== null) {
-    if (dmg > 0.01 || pfHud !== 0) {
+    const z0 = sim.zoneDamage?.(0) ?? dmg, z1 = sim.zoneDamage?.(1) ?? 0, z2 = sim.zoneDamage?.(2) ?? 0;
+    const z3 = sim.zoneDamage?.(3) ?? 0, z4 = sim.zoneDamage?.(4) ?? 0, z5 = sim.zoneDamage?.(5) ?? 0;
+    const z6 = sim.zoneDamage?.(6) ?? 0, z7 = sim.zoneDamage?.(7) ?? 0, z8 = sim.zoneDamage?.(8) ?? 0, z9 = sim.zoneDamage?.(9) ?? 0;
+    const w0 = sim.wheelDamage?.(0) ?? 0, w1 = sim.wheelDamage?.(1) ?? 0;
+    const w2 = sim.wheelDamage?.(2) ?? 0, w3 = sim.wheelDamage?.(3) ?? 0;
+    const eng = sim.engineDamage?.() ?? 0;
+    const maxZone = Math.max(z0, z1, z2, z3, z4, z5, z6, z7, z8, z9, w0, w1, w2, w3, eng);
+    if (dmg >= 0.06 || maxZone >= 0.25 || pfHud !== 0) {
       const pct = Math.round(dmg * 100);
       if (damageDiagramEl && dmgSvgEls) {
         if (damageEl.style.display !== "none") {
@@ -4226,13 +4221,6 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
           damageEl.textContent = "";
         }
         if (damageDiagramEl.hidden) damageDiagramEl.hidden = false;
-        const z0 = sim.zoneDamage?.(0) ?? dmg, z1 = sim.zoneDamage?.(1) ?? 0, z2 = sim.zoneDamage?.(2) ?? 0;
-        const z3 = sim.zoneDamage?.(3) ?? 0, z4 = sim.zoneDamage?.(4) ?? 0;
-        const z5 = sim.zoneDamage?.(5) ?? 0, z6 = sim.zoneDamage?.(6) ?? 0;
-        const z7 = sim.zoneDamage?.(7) ?? 0, z8 = sim.zoneDamage?.(8) ?? 0, z9 = sim.zoneDamage?.(9) ?? 0;
-        const w0 = sim.wheelDamage?.(0) ?? 0, w1 = sim.wheelDamage?.(1) ?? 0;
-        const w2 = sim.wheelDamage?.(2) ?? 0, w3 = sim.wheelDamage?.(3) ?? 0;
-        const eng = sim.engineDamage?.() ?? 0;
         const noseOff = (pfHud & 4) !== 0;
         const cFwl = dmgCode(z1, ((pfHud & 1) !== 0) || noseOff);
         const cFwr = dmgCode(z2, ((pfHud & 2) !== 0) || noseOff);
@@ -4380,10 +4368,10 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     const pads = input.gamepads();
     gpNameEl.textContent = pads.length
       ? pads.map((p) => p.id.split("(")[0].trim().slice(0, 34)).join("  ·  ") + `  —  ${input.describeDevice(pads)}`
-      : "none detected — wiggle each device once";
+      : "None detected — move wheel or press a button";
     const diag = hidDiagnostics();
-    if (diag) hidDiagEl.textContent = diag + " — move a control; its report count should climb";
-    bindingsEl.textContent = "bound → " + input.bindingSummary();
+    if (diag) hidDiagEl.textContent = diag;
+    bindingsEl.textContent = input.cal ? input.bindingSummary() : "Default bindings";
   }
 }
 

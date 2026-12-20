@@ -118,7 +118,7 @@ h1 span { display: block }
 .number { font-size: clamp(34px,3.1vw,54px); position:relative; line-height: 1; padding-right: 18px }
 .number::after { content:""; position:absolute; right: 0; top: 13%; height: 82%; width: 3px; background: var(--red); transform: skewX(-15deg) }
 #vehicle b { font-size: clamp(21px,1.6vw,32px); line-height: 1 }
-#vehicle small { display:block; color: #e2e6ee; font-weight:600; font-size:14px }
+#vehicle small { display:block; color: #b8c4d4; font-weight:600; font-size:12px; letter-spacing:.12em; margin-top:2px }
 .switch { margin-left: 12px; gap: 6px }
 .switch button { border: var(--rule); border-radius: 4px; width: 38px; height: 38px; background: #080e184d }
 .switch button:hover { background: #ffffff20 }
@@ -186,19 +186,19 @@ body:not(.racing) #status { bottom:calc(var(--dock) + 1vh) }
 /* Keep the road and the driver's sightline clear. */
 .hud { position:fixed; pointer-events:none; user-select:none; text-shadow:var(--halo) }
 #timing, #hud {
-  background:linear-gradient(155deg,rgba(8,13,22,.88) 0%,rgba(12,19,32,.76) 62%,rgba(7,11,19,.86) 100%);
-  padding:12px 16px; border-radius:6px;
-  border:1px solid rgba(255,255,255,.12);
-  border-top-color:rgba(255,255,255,.24);
-  box-shadow:0 12px 32px rgba(0,0,0,.52), inset 0 1px 0 rgba(255,255,255,.18), inset 0 -1px 0 rgba(255,255,255,.04);
-  backdrop-filter:blur(12px) saturate(145%);
+  background:linear-gradient(155deg,rgba(7,12,20,.76) 0%,rgba(11,17,28,.66) 62%,rgba(7,11,19,.74) 100%);
+  padding:11px 14px; border-radius:6px;
+  border:1px solid rgba(255,255,255,.09);
+  border-top-color:rgba(255,255,255,.18);
+  box-shadow:0 10px 28px rgba(0,0,0,.44), inset 0 1px 0 rgba(255,255,255,.12);
+  backdrop-filter:blur(12px) saturate(135%);
 }
-#timing { left:20px; top:20px; width:238px; border-left:3px solid var(--red); pointer-events:auto }
-.lapTop, #revRow { display:flex; justify-content:space-between; color:var(--muted); font-size:11px }
-#lapTime, #delta { font: 700 34px/1.2 var(--mono); letter-spacing:-.04em }
-#lapInfo { margin-top:8px; font-size:13px }
-#lapInfo .lbl { color:#c8d2df; text-transform:uppercase; font-size:10px; margin-right:3px }
-#lapInfo .val { font:600 12px var(--mono); margin-right:6px }
+#timing { left:20px; top:20px; width:218px; border-left:3px solid var(--red); pointer-events:auto }
+.lapTop, #revRow { display:flex; justify-content:space-between; color:#a5b4c8; font-size:10.5px; letter-spacing:.09em }
+#lapTime, #delta { font: 700 32px/1.18 var(--mono); letter-spacing:-.04em }
+#lapInfo { margin-top:6px; font-size:12px }
+#lapInfo .lbl { color:#9fb0c5; text-transform:uppercase; font-size:9.5px; letter-spacing:.08em; margin-right:4px }
+#lapInfo .val { font:600 11.5px var(--mono); margin-right:8px }
 #sectors { width:100% }
 #sectorNote:empty { display:none }
 #comparison { top:18px; left:50%; transform:translateX(-50%); text-align:center }
@@ -223,19 +223,20 @@ body:not(.racing) #status { bottom:calc(var(--dock) + 1vh) }
 #deltaBarFill.gaining { filter:brightness(1.22); box-shadow:0 0 12px rgba(52,224,130,.9) }
 #deltaBarFill.losing { filter:brightness(1.12); box-shadow:0 0 12px rgba(255,96,68,.85) }
 #deltaLabel { font-weight:700; font-size:13px; letter-spacing:.04em; color:var(--muted) }
-#quickBar { top:20px; right:20px; display:flex; gap:5px; pointer-events:auto }
+#quickBar { top:20px; right:20px; display:flex; gap:5px; pointer-events:auto; opacity:.58; transition:opacity .16s ease }
+#quickBar:hover, #quickBar:focus-within { opacity:1 }
 #quickBar button {
-  background:linear-gradient(160deg,rgba(9,15,26,.84),rgba(13,21,35,.72));
-  border:1px solid rgba(255,255,255,.14);
-  border-top-color:rgba(255,255,255,.26);
-  box-shadow:0 6px 18px rgba(0,0,0,.38), inset 0 1px 0 rgba(255,255,255,.14);
-  font-size:14px; padding:6px 12px; border-radius:5px;
-  backdrop-filter:blur(12px) saturate(140%);
+  background:rgba(8,13,22,.72);
+  border:1px solid rgba(255,255,255,.10);
+  border-top-color:rgba(255,255,255,.18);
+  box-shadow:0 6px 16px rgba(0,0,0,.32);
+  font-size:13px; padding:5px 10px; border-radius:5px;
+  backdrop-filter:blur(10px) saturate(130%);
   transition:background .15s ease, border-color .15s ease;
 }
-#quickBar button:hover { background:rgba(16,26,44,.94); border-color:rgba(255,255,255,.36) }
-kbd { font: 600 12px "Titillium Web"; color:#dee7f5; padding:1px 5px; border:var(--rule); border-radius:3px }
-#hud { bottom:20px; right:20px; width:228px; border-top:2px solid rgba(255,67,55,.84) }
+#quickBar button:hover { background:rgba(16,26,44,.92); border-color:rgba(255,255,255,.32) }
+kbd { font: 600 11px var(--mono); color:#cfd9e8; padding:1px 5px; border:1px solid rgba(255,255,255,.16); border-radius:3px }
+#hud { bottom:20px; right:20px; width:218px; border-top:2px solid rgba(255,67,55,.78) }
 #assistFlags { display:flex; position:absolute; top:-26px; right:0; gap:4px; font:700 12px var(--mono); color:var(--delta-off) }
 .aflag { display:none }
 .aflag.on, #damage:not(:empty) { display:block; padding:4px 8px; background:rgba(8,14,24,.88); border:1px solid rgba(255,255,255,.14); border-top-color:rgba(255,255,255,.24); border-radius:4px; backdrop-filter:blur(10px) }
@@ -260,132 +261,135 @@ kbd { font: 600 12px "Titillium Web"; color:#dee7f5; padding:1px 5px; border:var
 #rpmTick { position:absolute; left:95%; width:2px; height:100%; background:#ffffffcc; z-index:1; transition:left .12s ease }
 #rpmBar.manual-opt #rpmTick { left:86.3%; background:#26f0ff; box-shadow:0 0 6px rgba(38,240,255,.85) }
 
-/* --- Team Livery Selector on Title Screen (#grid) --- */
+/* --- Frameless Team Livery Swatch Strip on Title Screen (#grid) --- */
 #liveryPicker {
-  margin: 8px 0 6px; padding: 8px 11px; width: min(460px, 42vw);
-  background: linear-gradient(155deg, rgba(8,13,22,.84), rgba(14,21,34,.74));
-  border: 1px solid rgba(255,255,255,.14); border-radius: 6px;
-  backdrop-filter: blur(10px) saturate(135%);
-  display: flex; flex-direction: column; gap: 6px;
+  margin: 10px 0 8px; padding: 0; width: min(440px, 42vw);
+  display: flex; flex-direction: column; gap: 4px;
 }
+.lvHead[hidden] { display: none !important; }
 .lvHead { display: flex; align-items: baseline; gap: 7px; flex-wrap: wrap; }
 .lvLbl { font: 700 10px/1 var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
 #liveryName { font: 700 13px/1.15 "Titillium Web", sans-serif; color: #f6f8fc; }
 .lvMeta { font: 600 10.5px/1.15 var(--mono); color: #9ab0c4; margin-left: auto; }
 .lvSwatches { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .lvSwatch {
-  position: relative; width: 44px; height: 24px; padding: 0; border-radius: 4px;
-  border: 1.5px solid rgba(255,255,255,.24); cursor: pointer; overflow: hidden;
+  position: relative; width: 42px; height: 22px; padding: 0; border-radius: 3px;
+  border: 1.5px solid rgba(255,255,255,.22); cursor: pointer; overflow: hidden;
   display: inline-flex; align-items: center; justify-content: center;
-  transition: transform .12s ease, border-color .12s ease, box-shadow .12s ease;
+  opacity: .84;
+  transition: transform .12s ease, border-color .12s ease, box-shadow .12s ease, opacity .12s ease;
 }
-.lvSwatch:hover { transform: translateY(-1px); border-color: rgba(255,255,255,.78); }
+.lvSwatch:hover { opacity: 1; transform: translateY(-1px); border-color: rgba(255,255,255,.82); }
 .lvSwatch[aria-pressed="true"] {
-  border-color: #ffffff; transform: translateY(-1px);
-  box-shadow: 0 0 0 2px rgba(255,255,255,.28), 0 4px 12px rgba(0,0,0,.55);
+  opacity: 1; border-color: #ffffff; transform: translateY(-1px);
+  box-shadow: 0 0 0 2px rgba(255,255,255,.26), 0 4px 12px rgba(0,0,0,.55);
 }
 .lvSwatch span {
-  font: 800 italic 11px/1 var(--mono); color: #ffffff;
+  font: 800 italic 10.5px/1 var(--mono); color: #ffffff;
   text-shadow: 0 1px 3px rgba(0,0,0,.92), 0 0 2px rgba(0,0,0,.95);
   letter-spacing: .02em; pointer-events: none;
 }
 
-/* --- AI Race Configurator on Title Screen (#grid) --- */
+/* --- Streamlined Segmented AI Race Configurator on Title Screen (#grid) --- */
 #raceConfig {
-  margin-top: 14px; padding: 12px 14px; width: min(500px, 44vw);
-  background: linear-gradient(155deg, rgba(8,14,24,.90), rgba(13,21,36,.82));
-  border: 1px solid rgba(255,255,255,.15); border-left: 3px solid var(--red);
-  border-radius: 6px; backdrop-filter: blur(12px) saturate(140%);
-  box-shadow: 0 12px 30px rgba(0,0,0,.48);
-  display: flex; flex-direction: column; gap: 8px;
+  margin-top: 12px; padding: 12px 14px; width: min(440px, 42vw);
+  background: linear-gradient(155deg, rgba(8,13,22,.76), rgba(11,18,30,.68));
+  border: 1px solid rgba(255,255,255,.10); border-left: 2.5px solid var(--red);
+  border-radius: 6px; backdrop-filter: blur(12px) saturate(135%);
+  box-shadow: 0 10px 28px rgba(0,0,0,.40);
+  display: flex; flex-direction: column; gap: 7px;
 }
-#raceConfig[hidden] { display: none !important; }
+#raceConfig[hidden], .rcHead[hidden], .rcShiftHint[hidden] { display: none !important; }
 body.ai-race-mode #layout { display: none; }
-body.ai-race-mode h1 { font-size: min(6.2vw, 8.6vh); margin: .8vh 0 1.2vh -.02em; }
+body.ai-race-mode h1 { font-size: min(6.4vw, 8.8vh); margin: .8vh 0 1.2vh -.02em; }
 .rcHead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .rcBadge {
-  font: 700 10.5px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase;
-  color: var(--accent); background: rgba(89,225,214,.12); border: 1px solid rgba(89,225,214,.38);
-  padding: 3px 7px; border-radius: 3px;
+  font: 700 10px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase;
+  color: var(--accent); padding: 2px 6px; border-radius: 3px;
 }
 .rcMeta { font: 600 11px/1.2 var(--mono); color: var(--muted); }
-.rcRow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.rcRow { display: flex; align-items: center; gap: 10px; }
 .rcLbl {
-  width: 76px; flex-shrink: 0; font-size: 11px; font-weight: 700;
-  letter-spacing: .09em; text-transform: uppercase; color: var(--muted);
+  width: 58px; flex-shrink: 0; font-size: 12px; font-weight: 600;
+  color: #9eb0c6; letter-spacing: .01em;
 }
-.rcPills { display: flex; gap: 4px; flex-wrap: wrap; flex: 1; }
+.rcPills {
+  display: inline-flex; flex: 1; padding: 2px; gap: 2px;
+  background: rgba(5,9,16,.55); border: 1px solid rgba(255,255,255,.08);
+  border-radius: 5px;
+}
 .rcPills button {
-  padding: 4px 9px; font-size: 12px; font-weight: 600; border-radius: 4px;
-  background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.14); color: var(--muted);
+  flex: 1; padding: 5px 8px; font-size: 12.5px; font-weight: 600; border-radius: 3.5px;
+  background: transparent; border: none; color: #9eb0c6; white-space: nowrap;
+  transition: background .12s ease, color .12s ease;
 }
-.rcPills button:hover { background: rgba(255,255,255,.14); color: white; }
+.rcPills button:hover { background: rgba(255,255,255,.07); color: #eef3fa; }
 .rcPills button[aria-pressed="true"] {
-  background: rgba(244,59,49,.22); border-color: rgba(255,96,84,.85); color: #fff;
-  box-shadow: 0 0 10px rgba(244,59,49,.28);
+  background: rgba(240,56,46,.86); color: #fff;
+  box-shadow: 0 2px 8px rgba(240,56,46,.28);
 }
 #rcSlotSelect, .rcSel select {
-  background: #141d2d; border: 1px solid rgba(255,255,255,.22); border-radius: 4px;
-  padding: 4px 8px; font-size: 12px; font-weight: 600; color: #f5f8fc;
+  background: rgba(8,14,24,.82); border: 1px solid rgba(255,255,255,.14); border-radius: 4px;
+  padding: 4px 8px; font-size: 12.5px; font-weight: 600; color: #f5f8fc;
 }
-.rcCompact { justify-content: space-between; gap: 10px; }
-.rcSel { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--muted); font-weight: 700; text-transform: uppercase; letter-spacing: .06em; }
+.rcCompact { justify-content: flex-start; gap: 18px; padding-top: 3px; border-top: 1px solid rgba(255,255,255,.07); }
+.rcSel { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: #9eb0c6; font-weight: 600; }
 .rcShiftHint { margin: 2px 0 0; font-size: 11.5px; color: #9fc8d4; line-height: 1.3; }
 
 /* --- Live AI Race Broadcast Timing Tower & Radio Toast --- */
 #raceTower {
-  left: 20px; top: 196px; width: 222px; padding: 8px 10px;
-  background: linear-gradient(155deg, rgba(8,13,22,.88), rgba(12,19,32,.78));
-  border: 1px solid rgba(255,255,255,.12); border-left: 3px solid var(--accent);
-  border-radius: 6px; backdrop-filter: blur(12px) saturate(140%);
-  box-shadow: 0 10px 26px rgba(0,0,0,.46);
+  left: 20px; top: 184px; width: 218px; padding: 8px 11px;
+  background: linear-gradient(155deg, rgba(7,12,20,.76), rgba(11,17,28,.66));
+  border: 1px solid rgba(255,255,255,.09); border-left: 3px solid var(--accent);
+  border-radius: 6px; backdrop-filter: blur(12px) saturate(135%);
+  box-shadow: 0 10px 26px rgba(0,0,0,.42);
 }
-#raceTower[hidden] { display: none !important; }
+#raceTower[hidden], #rtAiTag[hidden] { display: none !important; }
 .rtHead {
   display: flex; align-items: baseline; justify-content: space-between; gap: 6px;
-  padding-bottom: 6px; margin-bottom: 5px; border-bottom: 1px solid rgba(255,255,255,.14);
+  padding-bottom: 5px; margin-bottom: 5px; border-bottom: 1px solid rgba(255,255,255,.10);
 }
 #rtPosBig { font: 800 italic 22px/1 Barlow, sans-serif; color: #fff; }
-#rtLap { font: 700 12px/1 var(--mono); color: var(--muted); letter-spacing: .04em; }
-#rtAiTag { font: 700 9.5px/1 var(--mono); color: var(--accent); padding: 2px 5px; border-radius: 3px; background: rgba(89,225,214,.14); border: 1px solid rgba(89,225,214,.35); }
-#rtList { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
+#rtLap { font: 700 11.5px/1 var(--mono); color: #b4c2d4; letter-spacing: .04em; }
+#rtAiTag { font: 700 9.5px/1 var(--mono); color: var(--accent); padding: 2px 5px; border-radius: 3px; }
+#rtList { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 #rtList li {
   display: flex; align-items: center; gap: 6px; padding: 3px 5px; border-radius: 3px;
   font: 600 12px/1.15 var(--mono); color: #dce4f0;
 }
-#rtList li.you { background: rgba(237,59,49,.22); color: #fff; box-shadow: inset 2px 0 0 #ff4638; }
-#rtList .rtP { width: 18px; color: #9fb0c5; font-weight: 700; }
-#rtList .rtBar { width: 3px; height: 13px; border-radius: 2px; flex-shrink: 0; }
+#rtList li.you { background: rgba(240,56,46,.22); color: #fff; box-shadow: inset 2px 0 0 #ff4638; }
+#rtList .rtP { width: 16px; color: #8c9db4; font-weight: 700; }
+#rtList .rtBar { width: 3px; height: 12px; border-radius: 2px; flex-shrink: 0; }
 #rtList .rtCode { font-family: "Titillium Web", sans-serif; font-weight: 700; letter-spacing: .04em; width: 34px; }
-#rtList .rtGap { margin-left: auto; font-size: 11px; color: var(--muted); }
+#rtList .rtGap { margin-left: auto; font-size: 11px; color: #9eb0c6; }
 #rtList li.you .rtGap { color: #fff; }
 
 #raceRadio {
   bottom: 22px; left: 50%; transform: translateX(-50%);
-  max-width: min(540px, 56vw); padding: 7px 14px; border-radius: 6px;
-  background: linear-gradient(155deg, rgba(7,15,26,.92), rgba(12,24,40,.86));
-  border: 1px solid rgba(89,225,214,.42); box-shadow: 0 10px 26px rgba(0,0,0,.52);
-  backdrop-filter: blur(12px); display: flex; align-items: center; gap: 10px;
-  font-size: 13px; color: #f2f7fc; z-index: 22;
+  max-width: min(460px, 52vw); padding: 6px 13px; border-radius: 5px;
+  background: rgba(7,12,22,.84);
+  border: 1px solid rgba(89,225,214,.32); box-shadow: 0 8px 24px rgba(0,0,0,.46);
+  backdrop-filter: blur(12px); display: flex; align-items: center; gap: 9px;
+  font-size: 12.5px; color: #eef4fc; z-index: 22;
 }
 #raceRadio[hidden] { display: none !important; }
 .rrTag {
-  font: 700 10px/1 var(--mono); letter-spacing: .09em; color: #06131c;
-  background: var(--accent); padding: 3px 6px; border-radius: 3px; flex-shrink: 0;
+  font: 700 9.5px/1 var(--mono); letter-spacing: .09em; color: #06131c;
+  background: var(--accent); padding: 3px 6px; border-radius: 2.5px; flex-shrink: 0;
 }
 .raceResultsTable { width: 100%; border-collapse: collapse; margin: 10px 0; font: 600 13px/1.4 var(--mono); }
 .raceResultsTable td { padding: 5px 6px; border-bottom: 1px solid rgba(255,255,255,.10); }
 .raceResultsTable tr.you td { color: var(--accent); font-weight: 700; background: rgba(89,225,214,.09); }
-#speedRow { display:flex; align-items:baseline; gap:9px; margin:4px 0 }
-#gear, #speed { font-size:58px; line-height:1.1 }
+#speedRow { display:flex; align-items:baseline; gap:9px; margin:4px 0 2px }
+#gear, #speed { font-size:56px; line-height:1.06 }
 #gear { color:var(--accent); margin-right:auto }
-.unit { color:var(--muted); font-size:14px; font-weight:700 }
-#revRow { margin-bottom:8px }
-.pedal { display:flex; align-items:center; justify-content:space-between; font-size:10px; color:#d4deee; letter-spacing:.05em }
-.pedal i { width:68%; height:6px; background:rgba(255,255,255,.15); border-radius:2px; position:relative; box-shadow:inset 0 1px 2px rgba(0,0,0,.55) }
+.unit { color:#9fb0c5; font-size:13px; font-weight:600 }
+#revRow { margin-bottom:7px }
+.pedal { display:flex; align-items:center; margin-top:4px }
+.pedal i { width:100%; height:5px; background:rgba(255,255,255,.12); border-radius:2px; position:relative; box-shadow:inset 0 1px 2px rgba(0,0,0,.5) }
 .pedal b { display:block; height:100%; border-radius:2px; background:var(--delta-pb); transform-origin:left }
-#braking { background:#ff4d42 }
-.pedal em { position:absolute; height:12px; top:-3px; width:2px; background:white; box-shadow:0 0 3px black }
+#braking { background:#ff463c }
+.pedal em { position:absolute; height:11px; top:-3px; width:2px; background:white; box-shadow:0 0 3px black }
 #telemetryCanvas { display:block; width:310px; height:112px; background:linear-gradient(155deg,rgba(8,13,22,.88),rgba(12,19,32,.76)); border:1px solid rgba(255,255,255,.12); border-top-color:rgba(255,255,255,.22); box-shadow:0 10px 28px rgba(0,0,0,.46), inset 0 1px 0 rgba(255,255,255,.14); border-radius:6px; padding:0 5px 4px; box-sizing:content-box; backdrop-filter:blur(12px) saturate(140%) }
 #telemetryWrap { bottom:222px; right:20px }
 #gear { font-size:55px }
@@ -657,8 +661,8 @@ body.ai-race-mode h1 { font-size: min(6.2vw, 8.6vh); margin: .8vh 0 1.2vh -.02em
   #speedRow .unit { font-size:12px }
   #revRow { display:none }
   #rpmBar { height:4px }
-  .pedal { margin:4px 0 0 47%; font-size:9px }
-  .pedal i { width:60% }
+  .pedal { margin:6px 0 0 47% }
+  .pedal i { width:100% }
   #telemetryWrap { top:190px; bottom:auto; translate:0; transform-origin:top right }
   #status { bottom:21vh }
 }
@@ -893,9 +897,9 @@ body.ai-race-mode h1 { font-size: min(6.2vw, 8.6vh); margin: .8vh 0 1.2vh -.02em
 .loading #status { z-index:21; top:calc(50% + min(8vw,60px)); background:transparent; width:max-content; max-width:90vw; color:#d1d9e7; font-weight:600; font-size:16px }
 #layout #courseBed { stroke:#090e1d; stroke-width:8 }
 #layout #course { stroke:#f4f8ff; stroke-width:4 }
-.orbitHint { display:flex; gap:8px; align-items:center; padding-right:8px; font-weight:600; color:#eef3fa; font-size:14px }
-.orbitHint svg { width:28px; height:20px; stroke:currentColor; fill:none; stroke-width:1.6 }
-#grid.rotating .orbitHint { color:var(--accent) }
+.orbitHint { display:flex; align-items:center; padding-right:4px; color:#c8d4e4; opacity:.46; transition:opacity .15s ease, color .15s ease }
+.orbitHint svg { width:24px; height:18px; stroke:currentColor; fill:none; stroke-width:1.6 }
+#grid.rotating .orbitHint { opacity:1; color:var(--accent) }
 @media(min-width:970px) and (min-height:560px) {
   #pickCircuit,#watchGuide,#watchBest { min-height:34px; font-size:clamp(12px,.87vw,16px); padding-inline:12px }
   #series { font-size:clamp(12px,.87vw,16px) }
@@ -950,14 +954,14 @@ body.ai-race-mode h1 { font-size: min(6.2vw, 8.6vh); margin: .8vh 0 1.2vh -.02em
 #rackInfo h3 { margin:0 }
 #rackTrace { display:block; width:100%; height:84px; background:#0a1320; border-radius:4px }
 #rackSummary { margin:6px 0; font-variant-numeric:tabular-nums }
-#setupBody .row { gap:14px; margin:0; padding:9px 0; border-bottom:1px solid #ffffff14; font-size:16px; font-weight:600 }
+#setupBody .row { gap:14px; margin:0; padding:10px 0; border-bottom:1px solid #ffffff10; font-size:15px; font-weight:600 }
 #setupBody .row:empty { display:none }
-#setupBody .row label:not(.chk) { width:116px }
-#setupBody .sub { line-height:1.35; font-size:14px; font-weight:400; text-transform:none; letter-spacing:normal; color:#bfccdc }
-#setupBody h3 .sub { display:block; margin:6px 0 13px }
+#setupBody .row label:not(.chk) { width:124px }
+#setupBody .sub { line-height:1.35; font-size:13px; font-weight:400; text-transform:none; letter-spacing:normal; color:#9eb0c6 }
+#setupBody h3 .sub { display:block; margin:4px 0 10px }
 #setupBody .chk { display:flex; align-items:center; gap:10px; cursor:pointer; font-size:15px; font-weight:600; color:#f5f8fc }
-#setupBody .assist-grid { gap:14px; margin:16px 0 }
-#setupBody output { font-size:14px; width:64px }
+#setupBody .assist-grid { gap:12px 18px; margin:12px 0 14px }
+#setupBody output { font-size:13.5px; width:58px }
 #setupBody meter { min-width:32px }
 #setupBody input[type=checkbox] { appearance:none; flex:none; width:36px; height:20px; margin:0; padding:2px; background:#364456; border:1px solid #52627a; border-radius:15px; cursor:pointer }
 #setupBody input[type=checkbox]::after { content:""; display:block; width:14px; height:14px; border-radius:50%; background:#becadb }
@@ -979,8 +983,19 @@ body.ai-race-mode h1 { font-size: min(6.2vw, 8.6vh); margin: .8vh 0 1.2vh -.02em
 #resetSound { padding:4px 10px; font-size:14px }
 #setupFooter { display:flex; justify-content:flex-end; border-top:var(--rule); padding:12px 26px; background:#0c1420 }
 #setupFooter button { background:#303f53; padding:7px 22px; font-size:16px }
-#keys { margin-top:6px; color:#cdd8e6; line-height:2.25 }
-#keys kbd { color:#fff; font:600 13px var(--mono); padding:2px 6px }
+#keys { margin-top:10px; color:#c8d5e6; font-size:13px; line-height:1.8 }
+#keys kbd { color:#fff; font:600 11.5px var(--mono); padding:1px 5px }
+.keyRef { margin-top:18px; border-top:1px solid rgba(255,255,255,.10); padding-top:12px }
+.keyRef summary {
+  cursor:pointer; list-style:none; display:flex; align-items:center; justify-content:space-between;
+  font:700 12px/1 "Titillium Web", sans-serif; text-transform:uppercase; letter-spacing:.12em;
+  color:var(--accent); padding:4px 0; user-select:none;
+}
+.keyRef summary::-webkit-details-marker { display:none }
+.keyRef summary::after { content:"›"; font-size:18px; line-height:1; color:var(--muted); transition:transform .15s ease }
+.keyRef[open] summary::after { transform:rotate(90deg) }
+.keyGrid { display:grid; grid-template-columns:repeat(3,1fr); gap:8px 14px }
+.keyGrid .padSpan { grid-column:1/-1; padding-top:6px; border-top:1px solid rgba(255,255,255,.08); color:#9eb0c6; font-size:12.5px }
 @media(max-width:700px),(max-height:590px) {
   #config .panelTitle { padding:8px 14px }
   #config .panelTitle h2 { font-size:30px }
