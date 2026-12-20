@@ -764,41 +764,72 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
   const pitDetailMaps = makePitDetailMaps(2);
   const throatDetailMaps = pitDetailMaps;
 
-  // 2a. Straight Working Pit Lane Asphalt Texture (100% opaque dark tarmac edge-to-edge;
-  //     double-yellow divider, concrete pit-box apron, subtle rubbered pit-box marks)
-  const pitTex = makeCanvasTexture(256, 256, (ctx, w, h) => {
-    ctx.fillStyle = "#25292f";
-    ctx.fillRect(0, 0, w, h);
-    for (let i = 0; i < 4600; i++) {
-      const x = (i * 73) % w;
-      const y = (i * 137) % h;
-      const v = 31 + ((i * 29) % 21);
-      ctx.fillStyle = `rgb(${v},${v + 2},${v + 4})`;
+  // 2a. Straight Working Pit Lane Texture (512x512, grounded in F1 Ref Photo 1!):
+  //     Dark smooth asphalt fast lane (u = 0.00..0.48) + crisp solid FIA white borders +
+  //     bright weathered brushed-concrete working apron (u = 0.50..1.00) with expansion joints & curved rubber burnout streaks!
+  const pitTex = makeCanvasTexture(512, 512, (ctx, w, h) => {
+    // Fast-lane dark weathered asphalt (left half u = 0.00 .. 0.49)
+    ctx.fillStyle = "#262a31";
+    ctx.fillRect(0, 0, w * 0.50, h);
+    // Light weathered brushed-concrete pit working apron (right half u = 0.50 .. 1.00, Ref Photo 1!)
+    const concGrad = ctx.createLinearGradient(w * 0.50, 0, w, 0);
+    concGrad.addColorStop(0.0, "#7c8188");
+    concGrad.addColorStop(0.18, "#8c9198");
+    concGrad.addColorStop(0.76, "#969ba2");
+    concGrad.addColorStop(1.0, "#838890");
+    ctx.fillStyle = concGrad;
+    ctx.fillRect(w * 0.50, 0, w * 0.50, h);
+
+    // Fine aggregate micro-grain across both asphalt and poured concrete
+    for (let i = 0; i < 9200; i++) {
+      const x = (i * 113) % w;
+      const y = (i * 197) % h;
+      if (x < w * 0.50) {
+        const v = 30 + ((i * 29) % 24);
+        ctx.fillStyle = `rgb(${v},${v + 2},${v + 5})`;
+      } else {
+        const v = 128 + ((i * 23) % 34);
+        ctx.fillStyle = `rgb(${v},${v + 1},${v + 2})`;
+      }
       ctx.fillRect(x, y, 2, 2);
     }
-    // Subtle dark fast-lane rubbered tire tracks
-    ctx.fillStyle = "rgba(14, 16, 20, 0.24)";
-    ctx.fillRect(w * 0.17, 0, w * 0.11, h);
-    ctx.fillRect(w * 0.34, 0, w * 0.11, h);
-    // Subtle weathered concrete working-apron band on garage side (u = 0.62 .. 0.90)
-    ctx.fillStyle = "rgba(165, 172, 180, 0.08)";
-    ctx.fillRect(w * 0.62, 0, w * 0.28, h);
-    // Subtle dark vulcanized pit-box stop & launch rubber streaks inside working lane (u = 0.64 .. 0.85)
+
+    // Subtle concrete slab expansion joints along working apron (Ref Photo 1!)
+    ctx.fillStyle = "rgba(42, 46, 52, 0.34)";
+    ctx.fillRect(w * 0.74, 0, 2, h);
+    for (let y = 0; y < h; y += 128) {
+      ctx.fillRect(w * 0.50, y, w * 0.50, 2);
+    }
+
+    // Dark fast-lane rubbered tire tracks
     ctx.fillStyle = "rgba(12, 14, 18, 0.28)";
-    ctx.fillRect(w * 0.66, h * 0.08, w * 0.06, h * 0.56);
-    ctx.fillRect(w * 0.78, h * 0.08, w * 0.06, h * 0.56);
-    ctx.fillStyle = "rgba(16, 18, 22, 0.16)";
-    ctx.fillRect(w * 0.63, h * 0.64, w * 0.22, h * 0.20);
-    // Crisp white pit fast-lane outer edge line (left u ~ 0.06)
-    ctx.fillStyle = "rgba(232, 236, 240, 0.86)";
-    ctx.fillRect(w * 0.055, 0, w * 0.024, h);
-    // Double yellow fast/working lane divider (u ~ 0.55)
-    ctx.fillStyle = "rgba(232, 184, 34, 0.86)";
-    ctx.fillRect(w * 0.54, 0, w * 0.018, h);
-    ctx.fillRect(w * 0.57, 0, w * 0.018, h);
-    // Crisp white garage-side boundary inside flat surface (u ~ 0.89)
-    ctx.fillStyle = "rgba(232, 236, 240, 0.82)";
-    ctx.fillRect(w * 0.89, 0, w * 0.022, h);
+    ctx.fillRect(w * 0.14, 0, w * 0.10, h);
+    ctx.fillRect(w * 0.30, 0, w * 0.10, h);
+
+    // Authentic curved dark vulcanized rubber pit-exit burnout & launch streaks curving from working apron into fast lane!
+    ctx.strokeStyle = "rgba(18, 20, 24, 0.26)";
+    ctx.lineCap = "round";
+    for (const yOff of [0, h * 0.5]) {
+      for (const tx of [w * 0.64, w * 0.75]) {
+        ctx.lineWidth = 14;
+        ctx.beginPath();
+        ctx.moveTo(tx, yOff + h * 0.44);
+        ctx.bezierCurveTo(tx - w * 0.04, yOff + h * 0.28, tx - w * 0.18, yOff + h * 0.16, tx - w * 0.36, yOff + h * 0.02);
+        ctx.stroke();
+      }
+    }
+
+    // Crisp FIA white fast-lane outer edge line (pit-wall side u ~ 0.055)
+    ctx.fillStyle = "rgba(238, 241, 245, 0.90)";
+    ctx.fillRect(w * 0.052, 0, w * 0.022, h);
+    // Crisp FIA solid white fast/working lane border + dark asphalt border band (Ref Photo 1!)
+    ctx.fillStyle = "rgba(32, 36, 42, 0.72)";
+    ctx.fillRect(w * 0.465, 0, w * 0.048, h);
+    ctx.fillStyle = "rgba(242, 245, 248, 0.92)";
+    ctx.fillRect(w * 0.482, 0, w * 0.022, h);
+    // Crisp thin white garage-apron safety margin line near threshold (u ~ 0.91)
+    ctx.fillStyle = "rgba(240, 243, 246, 0.86)";
+    ctx.fillRect(w * 0.908, 0, w * 0.014, h);
   }, 1, 1);
   pitTex.wrapS = THREE.ClampToEdgeWrapping;
   pitTex.wrapT = THREE.RepeatWrapping;
@@ -908,12 +939,12 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
   };
 
   const Z_PIT_IN = -5.78;
-  const Z_PIT_OUT = 0.25;
+  const Z_PIT_OUT = 0.55;
   const CROSS_FRACS = [0.0, 0.14, 0.30, 0.50, 0.70, 0.86, 1.0];
 
   // Build an arbitrary 7-lane subdivided asphalt ribbon with flush, zero-cliff weathered edge lips
   // (no vertical -0.22 m drop skirts -> zero dark shadow slit along curving pit entry/exit edges!)
-  const buildSubdividedRibbon = (stations, mat, name) => {
+  const buildSubdividedRibbon = (stations, mat, name, solidOuter = false) => {
     const nSt = stations.length;
     const cols = CROSS_FRACS.length + 2; // [innerFlushLip, 7 top lanes, outerFlushLip]
     const positions = [];
@@ -971,7 +1002,8 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
         const linY = st.inY + (st.outY - st.inY) * s;
         const seamPin = flush * (1.0 - smooth01(s / 0.24));
         const lock = Math.max(seamPin, tipPin);
-        const safeY = Math.max(linY, terCeiling(vx, vz) + 0.028);
+        const minClear = solidOuter ? 0.068 : 0.028;
+        const safeY = Math.max(linY, terCeiling(vx, vz) + minClear);
         const vy = safeY * (1.0 - lock) + (st.trackEdgeY + 0.007) * lock;
         positions.push(vx, vy, vz);
         uvs.push(0.03 + s * 0.91, vCoord);
@@ -980,13 +1012,15 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
         edgeAttrs.push(trackA, 0.0);
       }
 
-      // Col 8: Flush outer lip (0.12m flush bitumen crumble fading cleanly into outer gravel shoulder — zero cliff wall!)
-      const outLipAmt = smooth01(wSpan / 1.4);
-      const osX = st.outX + ox * (0.12 * outLipAmt);
-      const osZ = st.outZ + oz * (0.12 * outLipAmt);
-      const osY = outLipAmt > 0.02
-        ? Math.max(sampleH(osX, osZ) + 0.012, deckOutY - 0.014)
-        : st.trackEdgeY + 0.005;
+      // Col 8: Flush outer lip (0.12m flush bitumen crumble over grass, OR 100% opaque solid concrete tucked under pit garages!)
+      const outLipAmt = solidOuter ? 0.0 : smooth01(wSpan / 1.4);
+      const osX = st.outX + ox * (solidOuter ? 0.14 : 0.12 * outLipAmt);
+      const osZ = st.outZ + oz * (solidOuter ? 0.14 : 0.12 * outLipAmt);
+      const osY = solidOuter
+        ? Math.max(terCeiling(osX, osZ) + 0.072, deckOutY)
+        : (outLipAmt > 0.02
+          ? Math.max(sampleH(osX, osZ) + 0.012, deckOutY - 0.014)
+          : st.trackEdgeY + 0.005);
       positions.push(osX, osY, osZ);
       uvs.push(0.96, vCoord);
       edgeAttrs.push(1.0, outLipAmt);
@@ -1175,8 +1209,8 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
     side: THREE.DoubleSide,
   }), "ApexPitThroat2026_v5");
 
-  // Exact straight working pit lane between mouthInAlong and mouthOutAlong
-  const STRAIGHT_N = 16;
+  // Exact straight working pit lane between mouthInAlong and mouthOutAlong (dense 32 segments for zero grass poke!)
+  const STRAIGHT_N = 32;
   const straightStations = [];
   for (let i = 0; i <= STRAIGHT_N; i++) {
     const a = mouthInAlong + (mouthOutAlong - mouthInAlong) * (i / STRAIGHT_N);
@@ -1190,12 +1224,11 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
       tipPin: 0.0,
     });
   }
-  const straightMesh = buildSubdividedRibbon(straightStations, straightMat, "Pit lane asphalt");
+  const straightMesh = buildSubdividedRibbon(straightStations, straightMat, "Pit lane asphalt", true);
+  straightMesh.renderOrder = 1;
   group.add(straightMesh);
   const straightInVerge = buildVergeShoulder(straightStations, "inner", "Pit straight inner verge");
-  const straightOutVerge = buildVergeShoulder(straightStations, "outer", "Pit straight outer verge");
   if (straightInVerge) group.add(straightInVerge);
-  if (straightOutVerge) group.add(straightOutVerge);
 
   // Continuous track-spline-locked Pit Entry & Pit Exit throat ribbons (zero grass wedge, zero protruding slab!)
   if (track?.center?.length && track?.width?.length && track?.tangent?.length && track?.up?.length) {
@@ -1337,131 +1370,436 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
   };
   const pitYaw = Math.atan2(th0[0], th0[2]);
 
-  // 2b. Painted Pit Box Markings + Highlighted Box #27 APEX Stop Pad
-  const boxTexPlayer = makeCanvasTexture(256, 512, (ctx, w, h) => {
+  // 2b. Authentic FIA Painted Pit Box Markings + Curved Vulcanized Rubber Launch Skid Marks
+  const garageSideX = pitLane.sideOut;
+  const drawPitBoxCanvas = (ctx, w, h, isPlayer) => {
     ctx.clearRect(0, 0, w, h);
-    // Vivid cyan/white iRacing stop-box border
-    ctx.strokeStyle = "#38e8ff";
-    ctx.lineWidth = 16;
-    ctx.strokeRect(14, 14, w - 28, h - 28);
-    // Bold red/white front tire stop bar
-    ctx.fillStyle = "#ef3428";
-    ctx.fillRect(24, 34, w - 48, 28);
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(24, 66, w - 48, 12);
-    // Crisp "27" & "APEX PIT" stenciled inside box
-    ctx.fillStyle = "#ffffff";
-    ctx.font = "900 120px system-ui, sans-serif";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText("27", w * 0.5, h * 0.44);
-    ctx.fillStyle = "#38e8ff";
-    ctx.font = "800 42px system-ui, sans-serif";
-    ctx.fillText("APEX BOX", w * 0.5, h * 0.72);
-    ctx.fillStyle = "rgba(255,255,255,0.85)";
-    ctx.font = "700 28px system-ui, sans-serif";
-    ctx.fillText("STOP HERE", w * 0.5, h * 0.85);
-  });
-  const boxTexRival = makeCanvasTexture(256, 512, (ctx, w, h) => {
-    ctx.clearRect(0, 0, w, h);
-    ctx.strokeStyle = "rgba(244, 214, 72, 0.85)";
-    ctx.lineWidth = 12;
-    ctx.strokeRect(14, 14, w - 28, h - 28);
-    ctx.fillStyle = "rgba(255, 255, 255, 0.72)";
-    ctx.fillRect(26, 38, w - 52, 18);
-  });
+    // 180-deg transform so text & front stop-bars read right-side-up & un-mirrored along +Z pit travel!
+    ctx.save();
+    ctx.translate(w, h);
+    ctx.scale(-1, -1);
 
-  const boxPlaneGeo = new THREE.PlaneGeometry(2.35, 5.4);
+    // Fast-lane edge in drawn space: when garageSideX > 0, fast lane is local -X -> drawn right edge (x = w)
+    const fastOnRight = garageSideX > 0;
+    const fastEdgeX = fastOnRight ? w - 20 : 20;
+    const dirToFast = fastOnRight ? 1 : -1;
+
+    // Subtle dark vulcanized rubber burnout & pit-launch tire streaks arcing diagonally into fast lane (Ref Photo 1 & 2!)
+    const drawSkid = (sx, sy, ex, ey, widthPx, alpha) => {
+      const grad = ctx.createLinearGradient(sx, sy, ex, ey);
+      grad.addColorStop(0, `rgba(12,14,18,${alpha * 0.35})`);
+      grad.addColorStop(0.28, `rgba(10,12,16,${alpha})`);
+      grad.addColorStop(0.75, `rgba(14,16,20,${alpha * 0.72})`);
+      grad.addColorStop(1, "rgba(14,16,20,0)");
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = widthPx;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.quadraticCurveTo(sx + dirToFast * 28, (sy + ey) * 0.46, ex, ey);
+      ctx.stroke();
+    };
+    const lWheelX = w * 0.29;
+    const rWheelX = w * 0.71;
+    // Heavy rear-tire launch rubber arcs + faint front-tire scrub lines
+    drawSkid(lWheelX, h * 0.78, lWheelX + dirToFast * 128, h * 0.04, 46, isPlayer ? 0.42 : 0.34);
+    drawSkid(rWheelX, h * 0.78, rWheelX + dirToFast * 128, h * 0.04, 46, isPlayer ? 0.42 : 0.34);
+    drawSkid(lWheelX, h * 0.34, lWheelX + dirToFast * 96, h * 0.02, 32, 0.20);
+    drawSkid(rWheelX, h * 0.34, rWheelX + dirToFast * 96, h * 0.02, 32, 0.20);
+
+    // Clean FIA white dashed working-lane boundary along fast-lane side (Ref Photo 1 & Ref Photo 2!)
+    ctx.fillStyle = "rgba(238, 241, 244, 0.84)";
+    for (let dy = 24; dy < h - 24; dy += 116) {
+      ctx.fillRect(fastEdgeX - 8, dy, 16, 68);
+    }
+    // Crisp FIA corner L-ticks marking the pit-box stall envelope
+    const drawCornerL = (cx, cy, sx, sy, color) => {
+      ctx.fillStyle = color;
+      ctx.fillRect(cx, cy, sx * 76, sy * 14);
+      ctx.fillRect(cx, cy, sx * 14, sy * 76);
+    };
+    const cornerCol = isPlayer ? "rgba(244, 247, 250, 0.90)" : "rgba(232, 236, 240, 0.72)";
+    drawCornerL(34, 24, 1, 1, cornerCol);
+    drawCornerL(w - 34, 24, -1, 1, cornerCol);
+    drawCornerL(34, h - 24, 1, -1, cornerCol);
+    drawCornerL(w - 34, h - 24, -1, -1, cornerCol);
+
+    // Photorealistic FIA painted yellow T-stop front & rear wheel alignment marks (Ref Photo 1 & Ref Photo 2!)
+    const drawYellowT = (tx, ty, flipY = false) => {
+      ctx.fillStyle = "rgba(238, 194, 38, 0.90)";
+      // Horizontal wheel-stop crossbar
+      ctx.fillRect(tx - 64, ty - 9, 128, 18);
+      // Longitudinal tire-track stem
+      ctx.fillRect(tx - 9, flipY ? ty - 68 : ty, 18, 68);
+    };
+    drawYellowT(lWheelX, h * 0.22, false);
+    drawYellowT(rWheelX, h * 0.22, false);
+    drawYellowT(lWheelX, h * 0.76, true);
+    drawYellowT(rWheelX, h * 0.76, true);
+
+    if (isPlayer) {
+      // Crisp FIA Box #27 red/white front tire stop bar + clean high-visibility #27 APEX stencil
+      ctx.fillStyle = "rgba(224, 42, 34, 0.92)";
+      ctx.fillRect(54, h * 0.105, w - 108, 30);
+      ctx.fillStyle = "rgba(244, 247, 250, 0.92)";
+      ctx.fillRect(54, h * 0.138, w - 108, 12);
+      // Subtle crisp cyan/white FIA driver sighting bar right ahead of stop line (visible 150 m away without cartoon neon!)
+      ctx.fillStyle = "rgba(92, 224, 248, 0.82)";
+      ctx.fillRect(w * 0.22, h * 0.072, w * 0.56, 12);
+      // Bold stenciled "27" & "APEX" painted directly onto pit concrete
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = "rgba(244, 246, 248, 0.92)";
+      ctx.font = "italic 900 184px system-ui, sans-serif";
+      ctx.fillText("27", w * 0.5, h * 0.44);
+      ctx.fillStyle = "rgba(224, 42, 34, 0.92)";
+      ctx.fillRect(w * 0.20, h * 0.545, w * 0.60, 8);
+      ctx.fillStyle = "rgba(240, 244, 248, 0.88)";
+      ctx.font = "800 58px system-ui, sans-serif";
+      ctx.fillText("APEX PIT", w * 0.5, h * 0.605);
+      ctx.fillStyle = "rgba(238, 194, 38, 0.90)";
+      ctx.font = "800 34px system-ui, sans-serif";
+      ctx.fillText("BOX STOP", w * 0.5, h * 0.865);
+    } else {
+      // Crisp white FIA front tire stop bar on rival boxes
+      ctx.fillStyle = "rgba(236, 240, 244, 0.80)";
+      ctx.fillRect(68, h * 0.115, w - 136, 20);
+    }
+
+    // Subtle tarmac grain scuffing across paint so markings look authentically driven-over
+    ctx.globalCompositeOperation = "destination-out";
+    for (let k = 0; k < 420; k++) {
+      const gx = (k * 97) % w;
+      const gy = (k * 233) % h;
+      ctx.fillStyle = `rgba(0,0,0,${0.08 + ((k * 17) % 10) * 0.018})`;
+      ctx.fillRect(gx, gy, 3 + (k % 5), 2 + (k % 4));
+    }
+    ctx.restore();
+  };
+
+  const boxTexPlayer = makeCanvasTexture(512, 1024, (ctx, w, h) => drawPitBoxCanvas(ctx, w, h, true));
+  const boxTexRival = makeCanvasTexture(512, 1024, (ctx, w, h) => drawPitBoxCanvas(ctx, w, h, false));
+
+  const boxPlaneGeo = new THREE.PlaneGeometry(2.65, 5.8);
   boxPlaneGeo.rotateX(-Math.PI / 2);
   const playerBoxMat = new THREE.MeshStandardMaterial({
     map: boxTexPlayer,
     transparent: true,
-    roughness: 0.74,
+    depthWrite: false,
+    roughness: 0.78,
     metalness: 0.04,
-    emissive: new THREE.Color(0x0c3440),
-    emissiveIntensity: 0.45,
+    emissive: new THREE.Color(0x162228),
+    emissiveIntensity: 0.22,
     polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -4,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -6,
   });
   playerBoxMat.userData.allowTransparentAtmo = true;
   playerBoxMat.userData.pitBoxDecal = true;
   const rivalBoxMat = new THREE.MeshStandardMaterial({
     map: boxTexRival,
     transparent: true,
-    roughness: 0.82,
+    depthWrite: false,
+    roughness: 0.84,
     polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -4,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -6,
   });
   rivalBoxMat.userData.allowTransparentAtmo = true;
   rivalBoxMat.userData.pitBoxDecal = true;
 
   for (const bx of boxes) {
-    const p = pitPos(bx.along, 0.060, bx.zOff);
+    const p = pitPos(bx.along, 0.082, bx.zOff);
     const pad = new THREE.Mesh(boxPlaneGeo, bx.isPlayer ? playerBoxMat : rivalBoxMat);
     pad.name = bx.isPlayer ? "Pit box 27 pad" : "Pit box pad";
+    pad.renderOrder = 3;
     pad.userData.skipShadowCast = true;
     pad.position.set(p[0], p[1], p[2]);
     pad.rotation.y = pitYaw;
     group.add(pad);
   }
 
-  // 2c. Overhead Speed-Limit Gantries ("PIT IN · 80 KM/H" and "PIT EXIT · END 80") + Ground Stop Lines
-  const steelDark = new THREE.MeshStandardMaterial({ color: 0x2a2f38, roughness: 0.48, metalness: 0.68 });
-  const buildPitGantry = (along, signTitle, signSub, accentHex) => {
+  // 2c. FIA Galvanized Steel Space-Frame Lattice Portal Gantries + 5-Lamp LED Pit-Exit Traffic Light Tree
+  const steelDark = new THREE.MeshStandardMaterial({ color: 0x222730, roughness: 0.44, metalness: 0.72 });
+  const galvSteelMat = new THREE.MeshStandardMaterial({ color: 0xaeb6c0, roughness: 0.38, metalness: 0.78 });
+  const plinthConcMat = new THREE.MeshStandardMaterial({ color: 0x9c9d98, roughness: 0.88, metalness: 0.04 });
+  const upAxis = new THREE.Vector3(0, 1, 0);
+  const makeStrutGeo = (x0, y0, z0, x1, y1, z1, r, sides = 6) => {
+    const dx = x1 - x0, dy = y1 - y0, dz = z1 - z0;
+    const len = Math.hypot(dx, dy, dz);
+    const geo = new THREE.CylinderGeometry(r, r, Math.max(0.01, len), sides);
+    const dir = new THREE.Vector3(dx, dy, dz).normalize();
+    geo.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(upAxis, dir));
+    geo.translate((x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5);
+    return geo;
+  };
+  const makeBoxPart = (bw, bh, bd, x, y, z, rx = 0, ry = 0, rz = 0) => {
+    const geo = new THREE.BoxGeometry(bw, bh, bd);
+    if (rx) geo.rotateX(rx);
+    if (ry) geo.rotateY(ry);
+    if (rz) geo.rotateZ(rz);
+    geo.translate(x, y, z);
+    return geo;
+  };
+
+  const exitGreenLedMat = new THREE.MeshStandardMaterial({
+    color: 0x10441c,
+    emissive: new THREE.Color(0x22ff58),
+    emissiveIntensity: 2.8,
+    roughness: 0.16,
+    metalness: 0.08,
+  });
+  const exitRedLedMat = new THREE.MeshStandardMaterial({
+    color: 0x3a1010,
+    emissive: new THREE.Color(0x9a1c16),
+    emissiveIntensity: 0.72,
+    roughness: 0.18,
+    metalness: 0.08,
+  });
+  const exitBlueLedMat = new THREE.MeshStandardMaterial({
+    color: 0x0e2854,
+    emissive: new THREE.Color(0x1c94ff),
+    emissiveIntensity: 2.2,
+    roughness: 0.16,
+    metalness: 0.08,
+  });
+  const radarAmberLedMat = new THREE.MeshStandardMaterial({
+    color: 0x4a2a08,
+    emissive: new THREE.Color(0xff9c1c),
+    emissiveIntensity: 2.0,
+    roughness: 0.18,
+    metalness: 0.08,
+  });
+
+  const buildPitGantry = (along, signTitle, signSub, accentHex, isExit = false) => {
     const g = new THREE.Group();
     const pMid = pitPos(along, 0, -2.9);
     g.position.set(pMid[0], pMid[1], pMid[2]);
     g.rotation.y = pitYaw;
     const spanW = 5.95;
     const h = 4.35;
-    const legGeo = new THREE.BoxGeometry(0.24, h + 1.9, 0.24);
-    for (const sx of [-spanW * 0.5, spanW * 0.5]) {
-      const leg = new THREE.Mesh(legGeo, steelDark);
-      leg.position.set(sx, (h - 0.85) * 0.5, 0);
-      leg.castShadow = true;
-      g.add(leg);
-    }
-    // Mount overhead crossbeam cleanly ABOVE the illuminated signboard so lettering is 100% unobstructed!
-    const cross = new THREE.Mesh(new THREE.BoxGeometry(spanW + 0.32, 0.24, 0.26), steelDark);
-    cross.position.set(0, h + 0.44, 0);
-    g.add(cross);
-    for (const hx of [-1.6, 1.6]) {
-      const hanger = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.38, 0.10), steelDark);
-      hanger.position.set(hx, h + 0.22, 0);
-      g.add(hanger);
-    }
 
-    const signTex = makeCanvasTexture(512, 128, (ctx, w, h2) => {
-      ctx.fillStyle = "#0e131b";
+    // 1. Weathered concrete base plinths anchored cleanly below terrain (-0.95 .. +0.42 m)
+    const plinthGeos = [];
+    for (const sx of [-spanW * 0.5, spanW * 0.5]) {
+      plinthGeos.push(makeBoxPart(0.58, 1.38, 0.58, sx, -0.26, 0));
+      plinthGeos.push(makeBoxPart(0.64, 0.08, 0.64, sx, 0.42, 0));
+    }
+    const plinthMesh = new THREE.Mesh(mergeSimpleGeos(plinthGeos), plinthConcMat);
+    plinthMesh.castShadow = true;
+    plinthMesh.receiveShadow = true;
+    g.add(plinthMesh);
+
+    // 2. Galvanized steel 4-chord box-lattice portal legs + overhead space-frame bridge truss
+    const trussGeos = [];
+    const legHalf = 0.17;
+    const legBot = 0.46;
+    const legTop = h + 0.82;
+    const legBays = 6;
+    for (const sx of [-spanW * 0.5, spanW * 0.5]) {
+      // Base anchor flange plate
+      trussGeos.push(makeBoxPart(0.46, 0.05, 0.46, sx, legBot, 0));
+      // 4 vertical corner steel chords
+      for (const ox of [-legHalf, legHalf]) {
+        for (const oz of [-legHalf, legHalf]) {
+          trussGeos.push(makeStrutGeo(sx + ox, legBot, oz, sx + ox, legTop, oz, 0.028, 6));
+        }
+      }
+      // Horizontal rungs + alternating diagonal lattice X-bracing
+      for (let b = 0; b < legBays; b++) {
+        const y0 = legBot + (b / legBays) * (legTop - legBot);
+        const y1 = legBot + ((b + 1) / legBays) * (legTop - legBot);
+        const flip = b % 2 === 0;
+        for (const oz of [-legHalf, legHalf]) {
+          trussGeos.push(makeStrutGeo(sx - legHalf, y1, oz, sx + legHalf, y1, oz, 0.017, 5));
+          trussGeos.push(makeStrutGeo(
+            sx + (flip ? -legHalf : legHalf), y0, oz,
+            sx + (flip ? legHalf : -legHalf), y1, oz,
+            0.015, 5,
+          ));
+        }
+        for (const ox of [-legHalf, legHalf]) {
+          trussGeos.push(makeStrutGeo(sx + ox, y1, -legHalf, sx + ox, y1, legHalf, 0.017, 5));
+          trussGeos.push(makeStrutGeo(
+            sx + ox, y0, flip ? -legHalf : legHalf,
+            sx + ox, y1, flip ? legHalf : -legHalf,
+            0.015, 5,
+          ));
+        }
+      }
+    }
+    // Overhead space-frame lattice bridge truss (cleanly ABOVE signboard at y = h + 0.26 .. h + 0.82)
+    const trBot = h + 0.26;
+    const trTop = h + 0.82;
+    const trHalfZ = 0.18;
+    const trSpanHalf = spanW * 0.5 + 0.24;
+    for (const ty of [trBot, trTop]) {
+      for (const oz of [-trHalfZ, trHalfZ]) {
+        trussGeos.push(makeStrutGeo(-trSpanHalf, ty, oz, trSpanHalf, ty, oz, 0.028, 6));
+      }
+    }
+    const bridgeBays = 10;
+    for (let k = 0; k <= bridgeBays; k++) {
+      const bx = -trSpanHalf + (k / bridgeBays) * (trSpanHalf * 2);
+      for (const oz of [-trHalfZ, trHalfZ]) {
+        trussGeos.push(makeStrutGeo(bx, trBot, oz, bx, trTop, oz, 0.016, 5));
+      }
+      trussGeos.push(makeStrutGeo(bx, trBot, -trHalfZ, bx, trBot, trHalfZ, 0.016, 5));
+      trussGeos.push(makeStrutGeo(bx, trTop, -trHalfZ, bx, trTop, trHalfZ, 0.016, 5));
+      if (k < bridgeBays) {
+        const bxNext = -trSpanHalf + ((k + 1) / bridgeBays) * (trSpanHalf * 2);
+        const up = k % 2 === 0;
+        for (const oz of [-trHalfZ, trHalfZ]) {
+          trussGeos.push(makeStrutGeo(bx, up ? trBot : trTop, oz, bxNext, up ? trTop : trBot, oz, 0.015, 5));
+        }
+      }
+    }
+    // Signboard vertical steel hanger brackets
+    for (const hx of [-1.75, 1.75]) {
+      trussGeos.push(makeStrutGeo(hx, h + 0.26, 0, hx, h - 0.18, 0, 0.024, 6));
+    }
+    const trussMesh = new THREE.Mesh(mergeSimpleGeos(trussGeos), galvSteelMat);
+    trussMesh.name = isExit ? "Pit exit gantry lattice truss" : "Pit entry gantry lattice truss";
+    trussMesh.castShadow = true;
+    g.add(trussMesh);
+
+    // 3. High-Contrast Illuminated FIA SMD LED Matrix Speed-Limit Board (1024 x 256)
+    const signTex = makeCanvasTexture(1024, 256, (ctx, w, h2) => {
+      ctx.fillStyle = "#0b0f16";
       ctx.fillRect(0, 0, w, h2);
+      // Subtle SMD LED matrix pixel scanlines
+      ctx.fillStyle = "rgba(255,255,255,0.03)";
+      for (let py = 0; py < h2; py += 6) ctx.fillRect(0, py, w, 1);
+      // Top & bottom FIA illuminated header strips
       ctx.fillStyle = accentHex;
-      ctx.fillRect(0, 0, w, 12);
-      ctx.fillRect(0, h2 - 12, w, 12);
+      ctx.fillRect(0, 0, w, 16);
+      ctx.fillRect(0, h2 - 16, w, 16);
+      // Left FIA Speed-Limit Roundel (Amber "80" on entry / Green checkered End-Limit on exit)
+      const cx = 128, cy = h2 * 0.5;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 76, 0, Math.PI * 2);
+      ctx.fillStyle = "#121822";
+      ctx.fill();
+      ctx.lineWidth = 14;
+      ctx.strokeStyle = isExit ? "#28e070" : "#ff9d1c";
+      ctx.stroke();
+      if (isExit) {
+        ctx.strokeStyle = "#e8f2ec";
+        ctx.lineWidth = 12;
+        ctx.beginPath();
+        ctx.moveTo(cx - 46, cy + 46);
+        ctx.lineTo(cx + 46, cy - 46);
+        ctx.stroke();
+        ctx.fillStyle = "#28e070";
+        ctx.font = "900 44px system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("80", cx, cy);
+      } else {
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "900 76px system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("80", cx, cy + 2);
+      }
+      // Crisp LED Matrix lettering
       ctx.fillStyle = "#ffffff";
-      ctx.font = "900 42px system-ui, sans-serif";
+      ctx.font = "900 68px system-ui, sans-serif";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText(signTitle, w * 0.5, h2 * 0.40);
+      ctx.fillText(signTitle, w * 0.57, h2 * 0.39);
       ctx.fillStyle = accentHex;
-      ctx.font = "800 24px system-ui, sans-serif";
-      ctx.fillText(signSub, w * 0.5, h2 * 0.76);
+      ctx.font = "800 38px system-ui, sans-serif";
+      ctx.fillText(signSub, w * 0.57, h2 * 0.74);
     });
     const signMat = new THREE.MeshStandardMaterial({
       map: signTex,
       emissive: new THREE.Color(0xffffff),
       emissiveMap: signTex,
-      emissiveIntensity: 0.68,
-      roughness: 0.35,
+      emissiveIntensity: 0.76,
+      roughness: 0.32,
     });
-    const board = new THREE.Mesh(new THREE.BoxGeometry(4.5, 0.96, 0.16), [
+    const board = new THREE.Mesh(new THREE.BoxGeometry(4.56, 0.94, 0.18), [
       steelDark, steelDark, steelDark, steelDark, signMat, signMat,
     ]);
-    board.position.set(0, h - 0.18, 0);
+    board.position.set(0, h - 0.16, 0);
     g.add(board);
+    // Dark weather rain hood over LED board
+    const hood = new THREE.Mesh(new THREE.BoxGeometry(4.66, 0.06, 0.32), steelDark);
+    hood.position.set(0, h + 0.32, 0);
+    g.add(hood);
 
-    // Painted asphalt speed-limit line directly under gantry
+    // 4. Dedicated FIA Pit-Exit 5-Lamp LED Traffic Light Tree (Ref Photo 1!) OR Entry Speed-Trap Radar Pod
+    if (isExit) {
+      const lightHead = new THREE.Group();
+      lightHead.name = "Pit exit FIA traffic lights";
+      lightHead.position.set(0, 3.44, 0);
+      const bodyGeos = [
+        makeBoxPart(2.26, 0.44, 0.24, 0, 0, 0),
+        makeBoxPart(2.34, 0.04, 0.34, 0, 0.23, 0),
+        makeStrutGeo(-0.85, 0.22, 0, -0.85, 0.46, 0, 0.022, 6),
+        makeStrutGeo(0.85, 0.22, 0, 0.85, 0.46, 0, 0.022, 6),
+      ];
+      const greenGeos = [];
+      const redGeos = [];
+      const blueGeos = [];
+      const pushLens = (arr, lx, ly, lz, r) => {
+        const c = new THREE.CylinderGeometry(r, r, 0.024, 14);
+        c.rotateX(Math.PI * 0.5);
+        c.translate(lx, ly, lz);
+        arr.push(c);
+      };
+      // 5 horizontal twin-lens FIA traffic signal pods (upper GREEN pit-open + lower RED standby)
+      for (let i = 0; i < 5; i++) {
+        const lx = -0.88 + i * 0.38;
+        for (const zDir of [-1, 1]) {
+          // Hooded visor rings on both front (-Z oncoming!) and rear (+Z) faces
+          const upperVisor = new THREE.CylinderGeometry(0.088, 0.088, 0.09, 12, 1, true);
+          upperVisor.rotateX(Math.PI * 0.5);
+          upperVisor.translate(lx, 0.10, zDir * 0.155);
+          bodyGeos.push(upperVisor);
+          const lowerVisor = new THREE.CylinderGeometry(0.088, 0.088, 0.09, 12, 1, true);
+          lowerVisor.rotateX(Math.PI * 0.5);
+          lowerVisor.translate(lx, -0.10, zDir * 0.155);
+          bodyGeos.push(lowerVisor);
+          pushLens(greenGeos, lx, 0.10, zDir * 0.125, 0.072);
+          pushLens(redGeos, lx, -0.10, zDir * 0.125, 0.072);
+        }
+      }
+      // Track-side FIA BLUE merge-warning strobe lens at outer end of 5-lamp tree
+      const blueX = 0.94;
+      for (const zDir of [-1, 1]) {
+        const bv = new THREE.CylinderGeometry(0.095, 0.095, 0.09, 12, 1, true);
+        bv.rotateX(Math.PI * 0.5);
+        bv.translate(blueX, 0.0, zDir * 0.155);
+        bodyGeos.push(bv);
+        pushLens(blueGeos, blueX, 0.0, zDir * 0.125, 0.078);
+      }
+      lightHead.add(new THREE.Mesh(mergeSimpleGeos(bodyGeos), steelDark));
+      lightHead.add(new THREE.Mesh(mergeSimpleGeos(greenGeos), exitGreenLedMat));
+      lightHead.add(new THREE.Mesh(mergeSimpleGeos(redGeos), exitRedLedMat));
+      lightHead.add(new THREE.Mesh(mergeSimpleGeos(blueGeos), exitBlueLedMat));
+      g.add(lightHead);
+    } else {
+      // Pit Entry FIA Speed-Trap Radar & Optical Timing Camera Pods
+      const radarGroup = new THREE.Group();
+      radarGroup.name = "Pit entry speed radar";
+      const rBodyGeos = [];
+      const rLedGeos = [];
+      for (const rx of [-1.42, 1.42]) {
+        rBodyGeos.push(makeStrutGeo(rx, h - 0.62, 0, rx, h - 0.88, 0, 0.022, 6));
+        rBodyGeos.push(makeBoxPart(0.24, 0.18, 0.34, rx, h - 0.94, 0, 0.32, 0, 0));
+        const lens = new THREE.CylinderGeometry(0.048, 0.048, 0.04, 10);
+        lens.rotateX(Math.PI * 0.5 + 0.32);
+        lens.translate(rx, h - 0.98, -0.17);
+        rLedGeos.push(lens);
+      }
+      radarGroup.add(new THREE.Mesh(mergeSimpleGeos(rBodyGeos), steelDark));
+      radarGroup.add(new THREE.Mesh(mergeSimpleGeos(rLedGeos), radarAmberLedMat));
+      g.add(radarGroup);
+    }
+
+    // 5. Painted FIA speed-limit line + white optical timing loop strips on tarmac under gantry
     const lineMat = new THREE.MeshStandardMaterial({
       color: accentHex,
       roughness: 0.75,
@@ -1473,14 +1811,27 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
     line.rotation.x = -Math.PI / 2;
     line.position.set(0, 0.055, 0);
     g.add(line);
+    const whiteLoopMat = new THREE.MeshStandardMaterial({
+      color: 0xeaeef2,
+      roughness: 0.78,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -4,
+    });
+    for (const lz of [-0.36, 0.36]) {
+      const strip = new THREE.Mesh(new THREE.PlaneGeometry(5.4, 0.10), whiteLoopMat);
+      strip.rotation.x = -Math.PI / 2;
+      strip.position.set(0, 0.056, lz);
+      g.add(strip);
+    }
     return g;
   };
 
-  const inGantry = buildPitGantry(limitInAlong, "PIT IN · 80 KM/H", "SPEED LIMITER ON", "#ff9d1c");
+  const inGantry = buildPitGantry(limitInAlong, "PIT IN · 80 KM/H", "SPEED LIMITER ON", "#ff9d1c", false);
   inGantry.name = "Pit entry gantry";
   group.add(inGantry);
 
-  const outGantry = buildPitGantry(limitOutAlong + 2.2, "PIT EXIT · END 80", "MERGE CLEANLY", "#28e070");
+  const outGantry = buildPitGantry(limitOutAlong + 2.2, "PIT EXIT · END 80", "MERGE CLEANLY", "#28e070", true);
   outGantry.name = "Pit exit gantry";
   group.add(outGantry);
 
@@ -1503,7 +1854,7 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
   bollardGroup.add(bRing);
   group.add(bollardGroup);
 
-  // 2d. Box #27 Overhead Air-Hose Boom, Tire Carts & GPU-Animated Pit Crew + Lollipop Mechanic!
+  // 2d. Box #27 Flanking Quilted Electric Tire-Blanket Warmers, Quick-Lift Jack, N2 Cage & Sculpted GPU-Animated Pit Crew!
   if (playerBox) {
     const bp = pitPos(playerBox.along, 0, playerBox.zOff);
     const boxGroup = new THREE.Group();
@@ -1512,25 +1863,136 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
     boxGroup.position.set(bp[0], bp[1], bp[2]);
     boxGroup.rotation.y = pitYaw;
 
-    // Box #27 integrates cleanly beneath paddock()'s cantilevered overhead F1 pit booms!
-    const garageSideX = pitLane.sideOut;
+    // Materials for Box #27 apron equipment (strictly at x = garageSideX * 1.66..1.78 -> z_pg = -0.49..-0.37, 100% clear of driveable box!)
+    const blanketMat = new THREE.MeshStandardMaterial({ color: 0x1b1e24, roughness: 0.72, metalness: 0.12 });
+    const crimsonAnodMat = new THREE.MeshStandardMaterial({ color: 0xdc2620, roughness: 0.32, metalness: 0.55 });
+    const brassValMat = new THREE.MeshStandardMaterial({ color: 0xc8a23e, roughness: 0.34, metalness: 0.78 });
+    const cylinderTankMat = new THREE.MeshStandardMaterial({ color: 0x363d46, roughness: 0.44, metalness: 0.52 });
+    const tempScreenMat = new THREE.MeshStandardMaterial({
+      color: 0x102230,
+      emissive: new THREE.Color(0x56ccff),
+      emissiveIntensity: 1.85,
+      roughness: 0.18,
+    });
 
-    // Stacked spare slick tires neatly beside garage bay (clear of car path!)
-    const tireRubber = new THREE.MeshStandardMaterial({ color: 0x1e2024, roughness: 0.88 });
-    const tireRim = new THREE.MeshStandardMaterial({ color: 0xc8ccd4, roughness: 0.32, metalness: 0.72 });
+    // Flanking Quilted Electric Tire-Blanket Stacks on Wheeled Dollies (Ref Photo 2!)
+    const twDarkGeos = [];
+    const twRedGeos = [];
+    const twMetalGeos = [];
+    const twGlowGeos = [];
     for (const tz of [-2.35, 2.35]) {
-      for (let st = 0; st < 3; st++) {
-        const ty = 0.16 + st * 0.30;
-        const tire = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.28, 12), tireRubber);
-        tire.position.set(garageSideX * 1.48, ty, tz);
-        boxGroup.add(tire);
-        const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.29, 10), tireRim);
-        hub.position.set(garageSideX * 1.48, ty, tz);
-        boxGroup.add(hub);
+      const tx = garageSideX * 1.68;
+      // Low wheeled steel dolly + 4 casters
+      twMetalGeos.push(makeBoxPart(0.72, 0.055, 0.72, tx, 0.075, tz));
+      for (const cx of [-0.26, 0.26]) {
+        for (const cz of [-0.26, 0.26]) {
+          const wh = new THREE.CylinderGeometry(0.032, 0.032, 0.035, 8);
+          wh.rotateX(Math.PI * 0.5);
+          wh.translate(tx + cx, 0.032, tz + cz);
+          twDarkGeos.push(wh);
+        }
       }
+      // 3 stacked matte-black quilted thermal tire blankets + crimson bands + digital temperature boxes facing pit box
+      for (let st = 0; st < 3; st++) {
+        const ty = 0.255 + st * 0.305;
+        const body = new THREE.CylinderGeometry(0.338, 0.338, 0.285, 16);
+        body.translate(tx, ty, tz);
+        twDarkGeos.push(body);
+        const topRib = new THREE.TorusGeometry(0.336, 0.017, 6, 16);
+        topRib.rotateX(Math.PI * 0.5);
+        topRib.translate(tx, ty + 0.13, tz);
+        twDarkGeos.push(topRib);
+        const band = new THREE.CylinderGeometry(0.344, 0.344, 0.068, 16, 1, true);
+        band.translate(tx, ty, tz);
+        twRedGeos.push(band);
+        // Mounted silver/carbon digital temperature controller box facing -garageSideX (toward car in Box #27!)
+        const faceX = tx - garageSideX * 0.352;
+        twMetalGeos.push(makeBoxPart(0.044, 0.115, 0.135, faceX, ty, tz));
+        twGlowGeos.push(makeBoxPart(0.012, 0.044, 0.078, faceX - garageSideX * 0.026, ty + 0.01, tz));
+      }
+      // Coiled floor power umbilical ring tucked neatly beside dolly
+      const cord = new THREE.TorusGeometry(0.14, 0.014, 6, 14);
+      cord.rotateX(Math.PI * 0.5);
+      cord.translate(tx - garageSideX * 0.22, 0.052, tz + (tz > 0 ? -0.32 : 0.32));
+      twDarkGeos.push(cord);
+    }
+    const warmerGroup = new THREE.Group();
+    warmerGroup.name = "Pit box 27 tire warmers";
+    warmerGroup.add(new THREE.Mesh(mergeSimpleGeos(twDarkGeos), blanketMat));
+    warmerGroup.add(new THREE.Mesh(mergeSimpleGeos(twRedGeos), crimsonAnodMat));
+    warmerGroup.add(new THREE.Mesh(mergeSimpleGeos(twMetalGeos), galvSteelMat));
+    warmerGroup.add(new THREE.Mesh(mergeSimpleGeos(twGlowGeos), tempScreenMat));
+    boxGroup.add(warmerGroup);
+
+    // Upright Red Anodized Formula Quick-Lift Front Jack parked cleanly beside Box #27 (Ref Photo 2!)
+    {
+      const jx = garageSideX * 1.72;
+      const jz = 1.66;
+      const jackGroup = new THREE.Group();
+      jackGroup.name = "Pit box 27 quick-lift jack";
+      const jRed = [
+        makeBoxPart(0.12, 0.09, 0.34, jx, 0.095, jz),
+        (() => { const c = new THREE.CylinderGeometry(0.048, 0.054, 0.74, 10); c.translate(jx, 0.48, jz); return c; })(),
+      ];
+      const jDark = [
+        makeBoxPart(0.26, 0.028, 0.24, jx - garageSideX * 0.14, 0.048, jz),
+      ];
+      const jMetal = [
+        makeBoxPart(0.07, 0.06, 0.28, jx, 0.78, jz),
+        makeStrutGeo(jx, 1.05, jz - 0.17, jx, 1.05, jz + 0.17, 0.018, 6),
+      ];
+      for (const s of [-1, 1]) {
+        const w = new THREE.CylinderGeometry(0.082, 0.082, 0.052, 12);
+        w.rotateX(Math.PI * 0.5);
+        w.translate(jx + garageSideX * 0.03, 0.082, jz + s * 0.21);
+        jDark.push(w);
+        jMetal.push(makeStrutGeo(jx, 0.12, jz + s * 0.14, jx + garageSideX * 0.04, 1.05, jz + s * 0.14, 0.016, 6));
+      }
+      jackGroup.add(new THREE.Mesh(mergeSimpleGeos(jRed), crimsonAnodMat));
+      jackGroup.add(new THREE.Mesh(mergeSimpleGeos(jDark), blanketMat));
+      jackGroup.add(new THREE.Mesh(mergeSimpleGeos(jMetal), galvSteelMat));
+      boxGroup.add(jackGroup);
     }
 
-    // 4 Pit Crew Mechanics + Lollipop Board with subtle GPU vertex idle-breathing & ready-stance sway!
+    // Pressurized 3-Cylinder Steel Nitrogen Bottle Cage tucked cleanly beside Box #27 (Ref Photo 2!)
+    {
+      const nx = garageSideX * 1.78;
+      const nz = -1.66;
+      const n2Group = new THREE.Group();
+      n2Group.name = "Pit box 27 nitrogen cage";
+      const cMetal = [makeBoxPart(0.38, 0.05, 0.78, nx, 0.055, nz)];
+      const cTank = [];
+      const cBrass = [];
+      for (const ox of [-0.18, 0.18]) {
+        for (const oz of [-0.37, 0.37]) {
+          cMetal.push(makeStrutGeo(nx + ox, 0.06, nz + oz, nx + ox, 1.48, nz + oz, 0.018, 6));
+        }
+      }
+      for (const ry of [0.68, 1.48]) {
+        cMetal.push(makeStrutGeo(nx - 0.18, ry, nz - 0.37, nx - 0.18, ry, nz + 0.37, 0.015, 5));
+        cMetal.push(makeStrutGeo(nx + 0.18, ry, nz - 0.37, nx + 0.18, ry, nz + 0.37, 0.015, 5));
+        cMetal.push(makeStrutGeo(nx - 0.18, ry, nz - 0.37, nx + 0.18, ry, nz - 0.37, 0.015, 5));
+        cMetal.push(makeStrutGeo(nx - 0.18, ry, nz + 0.37, nx + 0.18, ry, nz + 0.37, 0.015, 5));
+      }
+      for (let k = -1; k <= 1; k++) {
+        const tz = nz + k * 0.225;
+        const cyl = new THREE.CylinderGeometry(0.098, 0.098, 1.14, 12);
+        cyl.translate(nx, 0.65, tz);
+        cTank.push(cyl);
+        const dome = new THREE.SphereGeometry(0.098, 10, 7, 0, Math.PI * 2, 0, Math.PI * 0.5);
+        dome.translate(nx, 1.22, tz);
+        cTank.push(dome);
+        const reg = new THREE.CylinderGeometry(0.026, 0.032, 0.11, 8);
+        reg.translate(nx, 1.35, tz);
+        cBrass.push(reg);
+      }
+      n2Group.add(new THREE.Mesh(mergeSimpleGeos(cMetal), galvSteelMat));
+      n2Group.add(new THREE.Mesh(mergeSimpleGeos(cTank), cylinderTankMat));
+      n2Group.add(new THREE.Mesh(mergeSimpleGeos(cBrass), brassValMat));
+      boxGroup.add(n2Group);
+    }
+
+    // 4 Sculpted F1 Pit Crew Mechanics (Wheel Gunners, Tire Carrier & Lollipop Controller) with GPU Idle/Alert Shader!
     // pitBoxUniform.value = Vector4(active, servicing, released, time)
     const pitGroundYUniform = { value: bp[1] };
     const applyPitCrewIdleShader = (mat, cacheKey) => {
@@ -1571,85 +2033,273 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
       return mat;
     };
     const crewSuitMat = applyPitCrewIdleShader(
-      new THREE.MeshStandardMaterial({ color: 0xd82420, roughness: 0.58, metalness: 0.08 }),
+      new THREE.MeshStandardMaterial({ color: 0xd82420, roughness: 0.54, metalness: 0.08 }),
       "ApexPitCrewSuit2026_v1",
     );
+    const crewTrimMat = applyPitCrewIdleShader(
+      new THREE.MeshStandardMaterial({ color: 0x1a1e26, roughness: 0.62, metalness: 0.14 }),
+      "ApexPitCrewTrim2026_v1",
+    );
+    const crewWhiteMat = applyPitCrewIdleShader(
+      new THREE.MeshStandardMaterial({ color: 0xf0f3f7, roughness: 0.46, metalness: 0.10 }),
+      "ApexPitCrewWhite2026_v1",
+    );
     const crewHelmetMat = applyPitCrewIdleShader(
-      new THREE.MeshStandardMaterial({ color: 0xf4f6f8, roughness: 0.22, metalness: 0.28 }),
+      new THREE.MeshStandardMaterial({ color: 0xf4f6f8, roughness: 0.18, metalness: 0.32 }),
       "ApexPitCrewHelmet2026_v1",
     );
     const crewVisorMat = applyPitCrewIdleShader(
-      new THREE.MeshStandardMaterial({ color: 0x141a24, roughness: 0.14, metalness: 0.82 }),
+      new THREE.MeshStandardMaterial({ color: 0x101824, roughness: 0.10, metalness: 0.88 }),
       "ApexPitCrewVisor2026_v1",
     );
+    const crewMetalMat = applyPitCrewIdleShader(
+      new THREE.MeshStandardMaterial({ color: 0xc2c8d2, roughness: 0.30, metalness: 0.80 }),
+      "ApexPitCrewMetal2026_v1",
+    );
 
-    const makeMechanic = (mx, mz, faceYaw, isLollipop = false) => {
+    const makeMechanic = (mx, mz, faceYaw, role = "gunner") => {
+      const isLollipop = role === "lollipop";
+      const isCarrier = role === "carrier";
       const m = new THREE.Group();
       m.position.set(mx, 0, mz);
       m.rotation.y = faceYaw;
-      for (const sx of [-0.10, 0.10]) {
-        const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.056, 0.84, 7), crewSuitMat);
-        leg.position.set(sx, 0.42, 0);
-        m.add(leg);
+
+      const suitGeos = [];
+      const trimGeos = [];
+      const whiteGeos = [];
+      const helmGeos = [];
+      const visorGeos = [];
+      const metalGeos = [];
+
+      // Athletic crouched pit-stop ready stance: flexed knees, tapered calves/thighs, sleek racing boots & carbon knee pads
+      for (const sx of [-1, 1]) {
+        const lx = sx * 0.13;
+        // Sleek low-profile fireproof racing boot
+        trimGeos.push(makeBoxPart(0.102, 0.075, 0.23, lx, 0.042, 0.045));
+        // Athletic flexed lower leg + subtle rounded carbon knee guard + angled upper thigh
+        suitGeos.push(makeStrutGeo(lx, 0.075, 0.0, lx, 0.46, 0.055, 0.056, 10));
+        const knee = new THREE.SphereGeometry(0.062, 10, 8);
+        knee.scale(0.92, 1.05, 0.85);
+        knee.translate(lx, 0.46, 0.072);
+        trimGeos.push(knee);
+        suitGeos.push(makeStrutGeo(lx, 0.47, 0.055, sx * 0.10, 0.84, -0.01, 0.074, 10));
       }
-      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.20, 0.15, 0.58, 9), crewSuitMat);
-      body.scale.set(1.12, 1.0, 0.72);
-      body.position.y = 1.12;
-      m.add(body);
-      for (const sx of [-0.24, 0.24]) {
-        const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.044, 0.46, 7), crewSuitMat);
-        arm.position.set(sx, 1.15, isLollipop && sx > 0 ? 0.14 : 0.10);
-        arm.rotation.x = isLollipop && sx > 0 ? -0.95 : -0.45;
-        m.add(arm);
+      // Sculpted pelvis, carbon racing belt & machined silver buckle
+      const pelvis = new THREE.CylinderGeometry(0.162, 0.168, 0.16, 12);
+      pelvis.scale(1.06, 1.0, 0.68);
+      pelvis.translate(0, 0.87, 0);
+      suitGeos.push(pelvis);
+      const belt = new THREE.CylinderGeometry(0.168, 0.168, 0.048, 12);
+      belt.scale(1.07, 1.0, 0.70);
+      belt.translate(0, 0.94, 0);
+      trimGeos.push(belt);
+      metalGeos.push(makeBoxPart(0.062, 0.048, 0.022, 0, 0.94, 0.118));
+
+      // Anatomical V-tapered Nomex race torso + sculpted dark-carbon shoulder yoke & thin angled racing piping (ZERO boxy Swiss cross!)
+      const torso = new THREE.CylinderGeometry(0.205, 0.158, 0.48, 14);
+      torso.scale(1.08, 1.0, 0.68);
+      torso.translate(0, 1.18, 0);
+      suitGeos.push(torso);
+      const yoke = new THREE.CylinderGeometry(0.215, 0.205, 0.12, 14);
+      yoke.scale(1.10, 1.0, 0.68);
+      yoke.translate(0, 1.38, 0);
+      trimGeos.push(yoke);
+      // Sleek thin angled white chest sponsor piping & subtle shoulder trim
+      const chestPipe = new THREE.CylinderGeometry(0.194, 0.188, 0.026, 14, 1, true);
+      chestPipe.scale(1.09, 1.0, 0.70);
+      chestPipe.translate(0, 1.29, 0);
+      whiteGeos.push(chestPipe);
+      const waistPipe = new THREE.CylinderGeometry(0.172, 0.168, 0.020, 14, 1, true);
+      waistPipe.scale(1.09, 1.0, 0.70);
+      waistPipe.translate(0, 1.02, 0);
+      whiteGeos.push(waistPipe);
+      // Protective neck / HANS collar ring
+      const collar = new THREE.TorusGeometry(0.100, 0.028, 8, 14);
+      collar.rotateX(Math.PI * 0.5);
+      collar.translate(0, 1.44, 0);
+      trimGeos.push(collar);
+
+      // Articulated bent upper arms + elbow joints + forearms + Nomex fireproof gloves tailored by role
+      for (const sx of [-1, 1]) {
+        const sh = new THREE.SphereGeometry(0.066, 10, 8);
+        sh.translate(sx * 0.235, 1.36, 0);
+        trimGeos.push(sh);
+        if (isLollipop && sx > 0) {
+          // Right arm raised forward gripping lollipop release pole
+          suitGeos.push(makeStrutGeo(0.235, 1.36, 0, 0.25, 1.23, 0.17, 0.050, 10));
+          trimGeos.push(makeStrutGeo(0.25, 1.23, 0.17, 0.22, 1.25, 0.34, 0.042, 10));
+          const glv = new THREE.SphereGeometry(0.048, 8, 7);
+          glv.translate(0.22, 1.25, 0.37);
+          trimGeos.push(glv);
+        } else if (isCarrier) {
+          // Both arms cradling mounted red-compound Formula slick tire in front of chest!
+          suitGeos.push(makeStrutGeo(sx * 0.235, 1.35, 0, sx * 0.30, 1.12, 0.16, 0.050, 10));
+          trimGeos.push(makeStrutGeo(sx * 0.30, 1.12, 0.16, sx * 0.23, 1.05, 0.36, 0.043, 10));
+          const glv = new THREE.SphereGeometry(0.050, 8, 7);
+          glv.translate(sx * 0.22, 1.05, 0.39);
+          trimGeos.push(glv);
+        } else if (role === "gunner") {
+          // Ready wheel-gunner stance gripping L-shaped Paoli pneumatic wheel gun
+          const fwdZ = sx > 0 ? 0.34 : 0.28;
+          const handX = sx > 0 ? 0.07 : -0.05;
+          suitGeos.push(makeStrutGeo(sx * 0.235, 1.35, 0, sx * 0.26, 1.09, 0.11, 0.050, 10));
+          trimGeos.push(makeStrutGeo(sx * 0.26, 1.09, 0.11, handX, 1.01, fwdZ, 0.042, 10));
+          const glv = new THREE.SphereGeometry(0.046, 8, 7);
+          glv.translate(handX, 1.01, fwdZ + 0.02);
+          trimGeos.push(glv);
+        } else {
+          // Lollipop mechanic's left stabilization arm
+          suitGeos.push(makeStrutGeo(-0.235, 1.35, 0, -0.26, 1.09, 0.08, 0.050, 10));
+          trimGeos.push(makeStrutGeo(-0.26, 1.09, 0.08, -0.21, 0.95, 0.18, 0.042, 10));
+          const glv = new THREE.SphereGeometry(0.046, 8, 7);
+          glv.translate(-0.21, 0.94, 0.20);
+          trimGeos.push(glv);
+        }
       }
-      const helm = new THREE.Mesh(new THREE.SphereGeometry(0.145, 10, 8), crewHelmetMat);
-      helm.position.y = 1.56;
-      m.add(helm);
-      const visor = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.08, 0.10), crewVisorMat);
-      visor.position.set(0, 1.56, 0.10);
-      m.add(visor);
+
+      // Smooth Aerodynamic Snell/Bell Full-Face F1 Pit Helmet (ZERO protruding chin bricks or blocky mohawks!)
+      const helmShell = new THREE.SphereGeometry(0.142, 16, 12);
+      helmShell.scale(0.94, 1.05, 1.12);
+      helmShell.translate(0, 1.585, 0.005);
+      helmGeos.push(helmShell);
+      // Smooth contoured lower chin spoiler integrated cleanly into helmet profile
+      const chin = new THREE.SphereGeometry(0.105, 12, 8);
+      chin.scale(1.06, 0.62, 1.12);
+      chin.translate(0, 1.505, 0.052);
+      helmGeos.push(chin);
+      // Flush curved panoramic dark iridium visor wrapping seamlessly around helmet face
+      const visor = new THREE.CylinderGeometry(0.139, 0.137, 0.070, 16, 1, true, -0.80, 1.60);
+      visor.translate(0, 1.59, 0.028);
+      visorGeos.push(visor);
+      // Sleek matte-carbon Peltor radio earcups + slim wire boom mic
+      for (const sx of [-1, 1]) {
+        const cup = new THREE.CylinderGeometry(0.046, 0.046, 0.032, 10);
+        cup.rotateZ(Math.PI * 0.5);
+        cup.translate(sx * 0.136, 1.57, -0.01);
+        trimGeos.push(cup);
+      }
+      metalGeos.push(makeStrutGeo(0.134, 1.54, 0.02, 0.045, 1.505, 0.155, 0.006, 6));
+
+      // Role-specific held F1 pit equipment (merged into animated crew shaders so tools sway in lockstep!)
+      if (role === "gunner") {
+        // Sculpted gunmetal/carbon Paoli pneumatic wheel gun + crimson rear cap + titanium drive socket
+        const barrel = new THREE.CylinderGeometry(0.044, 0.050, 0.23, 12);
+        barrel.rotateX(Math.PI * 0.5);
+        barrel.translate(0.02, 1.06, 0.37);
+        trimGeos.push(barrel);
+        const cap = new THREE.CylinderGeometry(0.047, 0.047, 0.04, 12);
+        cap.rotateX(Math.PI * 0.5);
+        cap.translate(0.02, 1.06, 0.25);
+        suitGeos.push(cap);
+        const anvil = new THREE.CylinderGeometry(0.026, 0.032, 0.11, 10);
+        anvil.rotateX(Math.PI * 0.5);
+        anvil.translate(0.02, 1.06, 0.53);
+        metalGeos.push(anvil);
+        trimGeos.push(makeBoxPart(0.042, 0.125, 0.055, 0.04, 0.98, 0.33, -0.22, 0, 0));
+      } else if (isCarrier) {
+        // Rounded toroidal Red-Compound Formula Slick Tire (authentic curved sidewall + forged alloy rim!)
+        const tire = new THREE.TorusGeometry(0.225, 0.098, 12, 22);
+        tire.scale(1.0, 1.0, 1.32);
+        tire.rotateY(Math.PI * 0.5);
+        tire.translate(0, 1.06, 0.42);
+        trimGeos.push(tire);
+        const rimHub = new THREE.CylinderGeometry(0.162, 0.162, 0.18, 14);
+        rimHub.rotateZ(Math.PI * 0.5);
+        rimHub.translate(0, 1.06, 0.42);
+        metalGeos.push(rimHub);
+        for (const sx of [-1, 1]) {
+          const ring = new THREE.TorusGeometry(0.242, 0.012, 6, 20);
+          ring.rotateY(Math.PI * 0.5);
+          ring.translate(sx * 0.122, 1.06, 0.42);
+          suitGeos.push(ring);
+        }
+      }
+
+      m.add(new THREE.Mesh(mergeSimpleGeos(suitGeos), crewSuitMat));
+      m.add(new THREE.Mesh(mergeSimpleGeos(trimGeos), crewTrimMat));
+      m.add(new THREE.Mesh(mergeSimpleGeos(whiteGeos), crewWhiteMat));
+      m.add(new THREE.Mesh(mergeSimpleGeos(helmGeos), crewHelmetMat));
+      m.add(new THREE.Mesh(mergeSimpleGeos(visorGeos), crewVisorMat));
+      m.add(new THREE.Mesh(mergeSimpleGeos(metalGeos), crewMetalMat));
+
       if (isLollipop) {
         const stickGroup = new THREE.Group();
         stickGroup.name = "Pit lollipop arm";
         stickGroup.userData.dynamicTransform = true;
         stickGroup.position.set(0.22, 1.25, 0.14);
-        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 1.75, 6), steelDark);
-        pole.position.set(0, 0.42, 0.58);
-        pole.rotation.x = 0.92;
-        stickGroup.add(pole);
-        const lolTex = makeCanvasTexture(128, 128, (ctx, w, h2) => {
-          ctx.fillStyle = "#121820";
+        // Carbon-fiber pole + aluminum paddle yoke struts
+        const poleGeos = [
+          makeStrutGeo(0, -0.10, 0.08, 0, 0.96, 1.12, 0.022, 8),
+          makeStrutGeo(0, 0.78, 0.94, -0.18, 1.04, 1.16, 0.014, 6),
+          makeStrutGeo(0, 0.78, 0.94, 0.18, 1.04, 1.16, 0.014, 6),
+        ];
+        stickGroup.add(new THREE.Mesh(mergeSimpleGeos(poleGeos), steelDark));
+
+        const lolStopTex = makeCanvasTexture(256, 256, (ctx, w, h2) => {
+          ctx.fillStyle = "#11161e";
           ctx.beginPath();
-          ctx.arc(w * 0.5, h2 * 0.5, w * 0.46, 0, Math.PI * 2);
+          ctx.arc(w * 0.5, h2 * 0.5, w * 0.47, 0, Math.PI * 2);
           ctx.fill();
-          ctx.strokeStyle = "#38e8ff";
-          ctx.lineWidth = 8;
+          ctx.strokeStyle = "#dc2620";
+          ctx.lineWidth = 18;
+          ctx.stroke();
+          ctx.strokeStyle = "#f2f5f8";
+          ctx.lineWidth = 5;
+          ctx.beginPath();
+          ctx.arc(w * 0.5, h2 * 0.5, w * 0.39, 0, Math.PI * 2);
           ctx.stroke();
           ctx.fillStyle = "#ffffff";
-          ctx.font = "900 44px system-ui, sans-serif";
+          ctx.font = "italic 900 84px system-ui, sans-serif";
           ctx.textAlign = "center";
           ctx.textBaseline = "middle";
           ctx.fillText("27", w * 0.5, h2 * 0.40);
-          ctx.fillStyle = "#ff4433";
-          ctx.font = "800 22px system-ui, sans-serif";
-          ctx.fillText("STOP", w * 0.5, h2 * 0.74);
+          ctx.fillStyle = "#ff362c";
+          ctx.font = "900 44px system-ui, sans-serif";
+          ctx.fillText("STOP", w * 0.5, h2 * 0.73);
         });
-        const sign = new THREE.Mesh(
-          new THREE.CircleGeometry(0.27, 20),
-          new THREE.MeshStandardMaterial({ map: lolTex, emissive: 0x24343c, emissiveIntensity: 0.48, roughness: 0.35, side: THREE.DoubleSide }),
+        const lolGoTex = makeCanvasTexture(256, 256, (ctx, w, h2) => {
+          ctx.fillStyle = "#0e2216";
+          ctx.beginPath();
+          ctx.arc(w * 0.5, h2 * 0.5, w * 0.47, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = "#22e068";
+          ctx.lineWidth = 18;
+          ctx.stroke();
+          ctx.fillStyle = "#ffffff";
+          ctx.font = "italic 900 88px system-ui, sans-serif";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText("GO!", w * 0.5, h2 * 0.50);
+        });
+        const paddleRim = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.285, 0.285, 0.032, 20).rotateX(Math.PI * 0.5),
+          steelDark,
         );
-        sign.position.set(0, 1.08, 1.18);
-        stickGroup.add(sign);
+        paddleRim.position.set(0, 1.08, 1.18);
+        stickGroup.add(paddleRim);
+        const signFront = new THREE.Mesh(
+          new THREE.CircleGeometry(0.275, 20),
+          new THREE.MeshStandardMaterial({ map: lolStopTex, emissive: 0x2a1414, emissiveIntensity: 0.42, roughness: 0.30 }),
+        );
+        signFront.position.set(0, 1.08, 1.198);
+        stickGroup.add(signFront);
+        const signBack = new THREE.Mesh(
+          new THREE.CircleGeometry(0.275, 20),
+          new THREE.MeshStandardMaterial({ map: lolGoTex, emissive: 0x103a20, emissiveIntensity: 0.50, roughness: 0.30 }),
+        );
+        signBack.rotation.y = Math.PI;
+        signBack.position.set(0, 1.08, 1.162);
+        stickGroup.add(signBack);
         m.add(stickGroup);
       }
       return m;
     };
 
-    // Stand mechanics neatly on garage apron edge (+garageSideX * 1.40) and front-box lollipop position (+2.95 m forward)
-    boxGroup.add(makeMechanic(garageSideX * 1.45, -1.15, -garageSideX * Math.PI * 0.5, false));
-    boxGroup.add(makeMechanic(garageSideX * 1.45, 0.95, -garageSideX * Math.PI * 0.5, false));
-    boxGroup.add(makeMechanic(garageSideX * 1.45, 0.0, -garageSideX * Math.PI * 0.5, false));
-    const lollipopMech = makeMechanic(garageSideX * 0.85, 2.95, Math.PI, true);
+    // Stand mechanics neatly on garage apron edge (+garageSideX * 1.50 -> z_pg = -0.65, clear of driveable box!) and front-box lollipop position (+2.95 m forward)
+    boxGroup.add(makeMechanic(garageSideX * 1.50, -1.15, -garageSideX * Math.PI * 0.5, "gunner"));
+    boxGroup.add(makeMechanic(garageSideX * 1.50, 0.95, -garageSideX * Math.PI * 0.5, "gunner"));
+    boxGroup.add(makeMechanic(garageSideX * 1.50, 0.0, -garageSideX * Math.PI * 0.5, "carrier"));
+    const lollipopMech = makeMechanic(garageSideX * 0.90, 2.95, Math.PI, "lollipop");
     boxGroup.add(lollipopMech);
 
     group.userData.lollipopArm = lollipopMech.getObjectByName("Pit lollipop arm");

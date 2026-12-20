@@ -3231,10 +3231,13 @@ const _audioExtras = {
   allowRevOnGrid: false,
   gridRpm: 950,
   drs: 0,
+  camVel: null,
+  camRight: null,
 };
 const _camPrevPos = new THREE.Vector3();
 const _camVel = new THREE.Vector3();
 const _camRightVec = new THREE.Vector3(1, 0, 0);
+const _tvMicRight = new THREE.Vector3(1, 0, 0);
 let _hasCamPrev = false;
 let gridLaunchRpm = 950;
 let lastHandbrake = false;
@@ -4637,11 +4640,37 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   }
   _camPrevPos.copy(camera.position);
   _hasCamPrev = true;
+  // In broadcast TV mode, anchor the stereo microphone right-axis to the fixed trackside tripod
+  // perpendicular to the track so passing cars sweep authentically Left -> Center -> Right even
+  // while the camera lens pans to track the player car (zero per-frame allocations).
+  if (cameraMode === "tv" && !photo.active && coverage.shots.length) {
+    const nShots = coverage.shots.length;
+    const stNow = Math.max(0, Math.min(track.S - 1, Math.floor((Number.isFinite(curr.lapProgress) ? curr.lapProgress : 0) * track.S)));
+    const baseIdx = coverage.stations[stNow];
+    let bestShot = coverage.shots[baseIdx];
+    let bestD2 = bestShot.pos.distanceToSquared(camera.position);
+    for (let k = -1; k <= 1; k += 2) {
+      const cand = coverage.shots[(baseIdx + k + nShots) % nShots];
+      const d2 = cand.pos.distanceToSquared(camera.position);
+      if (d2 < bestD2) { bestD2 = d2; bestShot = cand; }
+    }
+    const aFrac = bestShot.archetype === "telephoto" ? 0.86 : bestShot.archetype === "kerbside" ? 0.62 : 0.46;
+    const aIdx = Math.min(bestShot.end - 1, Math.floor(bestShot.first + (bestShot.end - bestShot.first) * aFrac)) % track.S;
+    const ctr = track.center[aIdx];
+    const lx = ctr[0] - bestShot.pos.x;
+    const lz = ctr[2] - bestShot.pos.z;
+    const lLen = Math.hypot(lx, lz);
+    if (lLen > 0.1) _tvMicRight.set(-lz / lLen, 0, lx / lLen);
+    else _tvMicRight.copy(_camRightVec);
+  } else {
+    _tvMicRight.copy(_camRightVec);
+  }
+  const audioCamRight = cameraMode === "tv" ? _tvMicRight : _camRightVec;
 
   const aiFrame = aiRace.active
     ? aiRace.syncVisuals(
       dtSec, curr.pos, curr.quat, curr.linVel, timeSec, lighting.headlights ?? 0,
-      camera.position, _camRightVec, _camVel, _camForwardVec,
+      camera.position, audioCamRight, _camVel, _camForwardVec,
     )
     : null;
   // Live trackside audience information boards (Giant Broadcast Jumbotrons + 3-Sided Pit Timing Tower)
@@ -4907,10 +4936,15 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _audioExtras.allowRevOnGrid = gridRevNow;
     _audioExtras.gridRpm = gridLaunchRpm;
     _audioExtras.drs = drsActive ? 1 : 0;
-    audio.setDamageState?.(idle ? 0 : scrapeInt, radDmg, engDmg, idle ? 0 : curr.speed, cameraMode === "cockpit" ? 1 : 0);
+    _audioExtras.camVel = _camVel;
+    _audioExtras.camRight = audioCamRight;
+    audio.setDamageState?.(
+      idle ? 0 : scrapeInt, radDmg, engDmg, idle ? 0 : curr.speed,
+      cameraMode === "cockpit" ? 1 : cameraMode === "tcam" ? 0.35 : 0
+    );
     audio.update(curr, lastThrottle, sim, dtMs, idle, visualOffTrack, lastBrake,
       cameraMode, lighting.wetness, camera.position, viewer ? sim.rate : 1, liveBrakeHeat, _wallProx, undefined, _audioExtras);
-    audio.updateRivals?.(aiFrame?.nearestAudio ?? null, cameraMode === "cockpit" ? 1 : 0);
+    audio.updateRivals?.(aiFrame?.nearestAudio ?? null, cameraMode);
   }
   // Live grandstand stadium crowd cheer: signed flyby Doppler, overtake/P1 cheers, and finish triumphs.
   {
