@@ -129,8 +129,8 @@ describe("Bespoke fictional racing teams & Trading Paints livery system", () => 
       expect(pack.topMap?.image?.height).toBe(2048);
       expect(pack.sideMap?.image?.width).toBe(2048);
       expect(pack.sideMap?.image?.height).toBe(1024);
-      expect(pack.topSpecMap?.image?.width).toBe(256);
-      expect(pack.sideSpecMap?.image?.width).toBe(512);
+      expect(pack.topSpecMap?.image?.width).toBe(512);
+      expect(pack.sideSpecMap?.image?.width).toBe(1024);
       expect(pack.helmetMap?.image?.width).toBe(768);
       expect(pack.topMap.colorSpace).toBe("srgb");
       expect(pack.topSpecMap.colorSpace).toBe("");

@@ -40,8 +40,15 @@ export class GamepadHaptics {
     this.redlinePhase = 0;
     this.wheelDmgPhase = 0;
     this.gridPhase = 0;
+    this.kerbSawPhase = 0;
+    this.pitLimPhase = 0;
     this.intensity = 1.0;
     this._pendingImpact = false;
+    this._pulseStrong = 0;
+    this._pulseWeak = 0;
+    this._pulseTimerSec = 0;
+    this._pulseDurationSec = 0;
+    this._pendingPulse = false;
     // Zero-allocation 400 Hz peak-hold subtick accumulator (drained once per display frame in update())
     this._subPeakBumpL = 0;
     this._subPeakBumpR = 0;
@@ -95,6 +102,20 @@ export class GamepadHaptics {
     this._pendingImpact = true;
   }
 
+  /** Trigger a zero-alloc timed discrete haptic pulse (lights-out thud, 5-light heartbeat, pit limiter click, wheel-gun/jack). */
+  triggerPulse(strong = 0, weak = 0, durationMs = 60) {
+    const s = clamp(finite(strong, 0), 0, 0.92);
+    const w = clamp(finite(weak, 0), 0, 0.88);
+    const dMs = clamp(finite(durationMs, 60), 8, 600);
+    if (s <= 0.005 && w <= 0.005) return;
+    const dSec = dMs * 0.001;
+    this._pulseStrong = Math.max(this._pulseStrong, s);
+    this._pulseWeak = Math.max(this._pulseWeak, w);
+    this._pulseTimerSec = Math.max(this._pulseTimerSec, dSec);
+    this._pulseDurationSec = Math.max(this._pulseDurationSec, dSec);
+    this._pendingPulse = true;
+  }
+
   /** Immediately silence any active rumble actuator and clear filter state. */
   stop() {
     this.hasPrev = false;
@@ -111,7 +132,14 @@ export class GamepadHaptics {
     this.redlinePhase = 0;
     this.wheelDmgPhase = 0;
     this.gridPhase = 0;
+    this.kerbSawPhase = 0;
+    this.pitLimPhase = 0;
     this._pendingImpact = false;
+    this._pulseStrong = 0;
+    this._pulseWeak = 0;
+    this._pulseTimerSec = 0;
+    this._pulseDurationSec = 0;
+    this._pendingPulse = false;
     this._subPeakBumpL = 0;
     this._subPeakBumpR = 0;
     this._subPeakSlip = 0;
@@ -161,6 +189,10 @@ export class GamepadHaptics {
     draftLevel = 0,
     frontUndersteer = 0,
     tireLoads = null,
+    tireUtil = null,
+    pitLimiter = false,
+    manualShift = true,
+    shiftCueRpm = undefined,
     scrapeIntensity = 0,
     wheelDamage = 0,
     bumpstop = 0,
@@ -171,7 +203,9 @@ export class GamepadHaptics {
     nowMs = performance.now(),
   } = {}) {
     // Drain 400 Hz peak-hold subtick accumulator once per display frame
-    const subBump = Math.max(this._subPeakBumpL, this._subPeakBumpR);
+    const subBumpL = this._subPeakBumpL;
+    const subBumpR = this._subPeakBumpR;
+    const subBump = Math.max(subBumpL, subBumpR);
     const subSlip = this._subPeakSlip;
     const subShift = this._subShiftPulse;
     const subBumpstop = this._subBumpstop;
@@ -184,7 +218,9 @@ export class GamepadHaptics {
     const userGain = intensity === undefined ? this.intensity : clamp(finite(intensity, 1), 0, 1);
     const gridRpmVal = Math.max(0, finite(gridRpm, 0));
     const allowGridRev = !disabled && gridRpmVal > 500;
-    if (disabled || userGain <= 0.001 || (idle && !allowGridRev) || !state?.wheels || state.wheels.length < 4) {
+    const hasActivePulse = !disabled && (this._pulseTimerSec > 0 || this._pendingPulse);
+    const hasWheels = Boolean(state?.wheels && state.wheels.length >= 4);
+    if (disabled || userGain <= 0.001 || (idle && !allowGridRev && !hasActivePulse) || (!hasWheels && !hasActivePulse)) {
       if (this.activePad || this.activeStrong > 0 || this.activeWeak > 0 ||
           this.activeLeftTrigger > 0 || this.activeRightTrigger > 0) this.stop();
       return;
@@ -216,11 +252,11 @@ export class GamepadHaptics {
     }
 
     const dt = clamp(finite(dtSec, 1 / 60), 0.002, 0.08);
-    const speed = Math.max(0, finite(state.speed));
+    const speed = Math.max(0, finite(state?.speed));
     const moving = fade(speed, 1.5, 9);
-    const wheels = state.wheels;
+    const wheels = hasWheels ? state.wheels : null;
 
-    if (!this.hasPrev) {
+    if (hasWheels && !this.hasPrev) {
       for (let i = 0; i < 4; i++) this.prevComp[i] = finite(wheels[i].compression);
       this.prevGear = gear;
       this.hasPrev = true;
@@ -233,6 +269,8 @@ export class GamepadHaptics {
     const spinOnset = wet ? 0.065 : 0.095;
     const spinFull = wet ? 0.24 : 0.35;
     let peakBump = subBump;
+    let peakBumpL = subBumpL;
+    let peakBumpR = subBumpR;
     let peakSlip = subSlip;
     let peakBite = 0;
     let peakHardLock = 0;
@@ -242,53 +280,76 @@ export class GamepadHaptics {
     let rearLatPeak = 0;
     let compBumpstop = 0;
     const hasExactLoads = tireLoads && tireLoads.length >= 4;
-    for (let i = 0; i < 4; i++) {
-      const w = wheels[i];
-      const comp = finite(w.compression);
-      const compRate = Math.abs(comp - this.prevComp[i]) / dt;
-      this.prevComp[i] = comp;
-      if (compRate > peakBump) peakBump = compRate;
-      if (comp > 0.215) {
-        const bs = clamp((comp - 0.215) / 0.035);
-        if (bs > compBumpstop) compBumpstop = bs;
-      }
+    if (hasWheels) {
+      for (let i = 0; i < 4; i++) {
+        const w = wheels[i];
+        const comp = finite(w.compression);
+        const compRate = Math.abs(comp - this.prevComp[i]) / dt;
+        this.prevComp[i] = comp;
+        if (compRate > peakBump) peakBump = compRate;
+        if (i === 1 || i === 3) {
+          if (compRate > peakBumpL) peakBumpL = compRate;
+        } else if (compRate > peakBumpR) {
+          peakBumpR = compRate;
+        }
+        if (comp > 0.215) {
+          const bs = clamp((comp - 0.215) / 0.035);
+          if (bs > compBumpstop) compBumpstop = bs;
+        }
 
-      const exactLoad = hasExactLoads ? tireLoads[i] : NaN;
-      const load = Number.isFinite(exactLoad)
-        ? clamp(exactLoad / (i < 2 ? 3000 : 3600), 0, 1.35)
-        : clamp(comp / (i < 2 ? 0.046 : 0.057), 0, 1.2);
-      if (load > 0.08) {
-        const lat = Math.abs(finite(w.slipAngle)) / PEAK_ANGLE;
-        const sr = finite(w.slipRatio);
-        const slip = Math.hypot(lat, sr / PEAK_RATIO) * Math.min(1, load);
-        if (slip > peakSlip) peakSlip = slip;
-        if (i < 2) {
-          if (lat > frontLatPeak) frontLatPeak = lat;
-        } else {
-          if (lat > rearLatPeak) rearLatPeak = lat;
-        }
-        // Front brake threshold-bite & lockup shudder (wet-aware):
-        // gentle pulse from threshold bite (-0.085 dry / -0.060 wet),
-        // escalating sharply past incipient lock (-0.22 dry / -0.16 wet).
-        if (i < 2 && sr < -biteOnset) {
-          const slipMag = -sr;
-          const loadScale = Math.min(1, load);
-          const bite = fade(slipMag, biteOnset, lockKnee) * 0.28 * loadScale;
-          const lock = fade(slipMag, lockKnee, 0.85) * 0.72 * loadScale;
-          const lk = bite + lock;
-          if (bite > peakBite) peakBite = bite;
-          if (lock > peakHardLock) peakHardLock = lock;
-          if (lk > peakLock) peakLock = lk;
-        }
-        // Rear traction wheelspin & oversteer slip -> right impulse trigger
-        if (i >= 2) {
-          const spin = sr > spinOnset ? fade(sr, spinOnset, spinFull) : 0;
-          const oversteer = lat > 0.85 ? fade(lat, 0.85, 1.45) * 0.55 : 0;
-          const rearSlip = Math.max(spin, oversteer) * Math.min(1, load);
-          if (rearSlip > peakRearTraction) peakRearTraction = rearSlip;
+        const exactLoad = hasExactLoads ? tireLoads[i] : NaN;
+        const load = Number.isFinite(exactLoad)
+          ? clamp(exactLoad / (i < 2 ? 3000 : 3600), 0, 1.35)
+          : clamp(comp / (i < 2 ? 0.046 : 0.057), 0, 1.2);
+        if (load > 0.08) {
+          const lat = Math.abs(finite(w.slipAngle)) / PEAK_ANGLE;
+          const sr = finite(w.slipRatio);
+          const slip = Math.hypot(lat, sr / PEAK_RATIO) * Math.min(1, load);
+          if (slip > peakSlip) peakSlip = slip;
+          if (i < 2) {
+            if (lat > frontLatPeak) frontLatPeak = lat;
+          } else {
+            if (lat > rearLatPeak) rearLatPeak = lat;
+          }
+          // Front brake threshold-bite & lockup shudder (wet-aware):
+          // gentle pulse from threshold bite (-0.085 dry / -0.060 wet),
+          // escalating sharply past incipient lock (-0.22 dry / -0.16 wet).
+          if (i < 2 && sr < -biteOnset) {
+            const slipMag = -sr;
+            const loadScale = Math.min(1, load);
+            const bite = fade(slipMag, biteOnset, lockKnee) * 0.28 * loadScale;
+            const lock = fade(slipMag, lockKnee, 0.85) * 0.72 * loadScale;
+            const lk = bite + lock;
+            if (bite > peakBite) peakBite = bite;
+            if (lock > peakHardLock) peakHardLock = lock;
+            if (lk > peakLock) peakLock = lk;
+          }
+          // Rear traction wheelspin & oversteer slip -> right impulse trigger
+          if (i >= 2) {
+            const spin = sr > spinOnset ? fade(sr, spinOnset, spinFull) : 0;
+            const oversteer = lat > 0.85 ? fade(lat, 0.85, 1.45) * 0.55 : 0;
+            const rearSlip = Math.max(spin, oversteer) * Math.min(1, load);
+            if (rearSlip > peakRearTraction) peakRearTraction = rearSlip;
+          }
         }
       }
     }
+
+    // Optional live per-tire grip utilization [0..1.4] for peak-grip cornering grain & pre-spin right-trigger tension
+    const hasTireUtil = Boolean(tireUtil && tireUtil.length >= 4);
+    let frontUtilMax = 0;
+    let rearUtilMax = 0;
+    if (hasTireUtil) {
+      const u0 = clamp(finite(tireUtil[0]), 0, 1.4);
+      const u1 = clamp(finite(tireUtil[1]), 0, 1.4);
+      const u2 = clamp(finite(tireUtil[2]), 0, 1.4);
+      const u3 = clamp(finite(tireUtil[3]), 0, 1.4);
+      frontUtilMax = Math.max(u0, u1);
+      rearUtilMax = Math.max(u2, u3);
+    }
+    const effRearTraction = hasTireUtil
+      ? Math.max(peakRearTraction, fade(rearUtilMax, 0.80, 0.98) * 0.34)
+      : peakRearTraction;
 
     let shifted = false;
     if (subShift > 0.01 && moving > 0.2) {
@@ -309,12 +370,30 @@ export class GamepadHaptics {
     this.impactEnv *= Math.exp(-dt / 0.11);
     this.shiftEnv *= Math.exp(-dt / 0.045);
     this.bumpstopEnv *= Math.exp(-dt / 0.055);
-    this.shiftPointEnv *= Math.exp(-dt / 0.035);
+    this.shiftPointEnv *= Math.exp(-dt / 0.028);
+
+    let pulseStrong = 0;
+    let pulseWeak = 0;
+    if (this._pulseTimerSec > 0) {
+      const env = this._pulseDurationSec > 1e-4
+        ? clamp(this._pulseTimerSec / this._pulseDurationSec, 0, 1)
+        : 1;
+      const shape = Math.sqrt(env);
+      pulseStrong = this._pulseStrong * shape;
+      pulseWeak = this._pulseWeak * shape;
+      this._pulseTimerSec = Math.max(0, this._pulseTimerSec - dt);
+      if (this._pulseTimerSec <= 0) {
+        this._pulseStrong = 0;
+        this._pulseWeak = 0;
+        this._pulseDurationSec = 0;
+      }
+    }
 
     const act = pad.vibrationActuator;
     const useTriggers = this._supportsTriggerRumble(act);
     const brakeActive = brake === undefined ? true : clamp(finite(brake)) > 0.05;
-    const throttleEmphasis = throttle === undefined ? 1 : (clamp(finite(throttle)) > 0.15 ? 1 : 0.35);
+    const throttleVal = throttle === undefined ? 0 : clamp(finite(throttle));
+    const throttleEmphasis = throttle === undefined ? 1 : (throttleVal > 0.15 ? 1 : 0.35);
 
     // Slipstream dirty-air turbulent wake buffet on strong motor when tucked behind a rival at speed
     const draft = clamp(finite(draftLevel));
@@ -371,15 +450,37 @@ export class GamepadHaptics {
       gridWeak = (0.03 + 0.24 * gridNorm) * (0.72 + 0.28 * Math.cos(this.gridPhase * 1.5));
     }
 
-    const kerbStrong = moving * fade(peakBump, 0.28, 1.55) * 0.56;
+    // Speed-locked 14..22 Hz sawtooth kerb tooth modulation when L-R suspension deltas are asymmetric
+    const kerbAsym = Math.abs(peakBumpL - peakBumpR);
+    let kerbMod = 1.0;
+    if (kerbAsym > 0.18 && moving > 0.1) {
+      const sawHz = 14 + clamp((speed - 12) / 50, 0, 1) * 8; // 14..22 Hz strictly sub-Nyquist
+      this.kerbSawPhase = (this.kerbSawPhase + dt * sawHz) % 1;
+      const tooth = 0.58 + 0.42 * (1 - this.kerbSawPhase);
+      kerbMod = 1 - fade(kerbAsym, 0.18, 0.55) * (1 - tooth);
+    }
+
+    // Subtle 13 Hz pit-limiter cylinder-cut flutter when riding the 80 km/h speed limit
+    let pitLimStrong = 0;
+    let pitLimWeak = 0;
+    if (pitLimiter && speed > 21 && throttleVal > 0.25) {
+      this.pitLimPhase = (this.pitLimPhase + dt * 13 * Math.PI * 2) % (Math.PI * 2);
+      const cut = Math.sin(this.pitLimPhase) >= 0 ? 1.0 : 0.18;
+      const limEnv = fade(speed, 21, 22.4) * clamp((throttleVal - 0.25) / 0.55);
+      pitLimStrong = 0.12 * limEnv * cut;
+      pitLimWeak = 0.18 * limEnv * cut;
+    }
+
+    const kerbStrong = moving * fade(peakBump, 0.28, 1.55) * 0.56 * kerbMod;
     this.kerbEnv = Math.max(this.kerbEnv * Math.exp(-dt / 0.040), kerbStrong);
     const gravelStrong = offTrack ? moving * clamp(speed / 30) * 0.24 : 0;
-    const rearStrong = !useTriggers ? moving * peakRearTraction * 0.18 * throttleEmphasis : 0;
+    const rearStrong = !useTriggers ? moving * effRearTraction * 0.18 * throttleEmphasis : 0;
     const strongRaw = clamp(Math.max(
       this.impactEnv,
       this.shiftEnv,
       this.bumpstopEnv,
-      this.kerbEnv + gravelStrong + rearStrong + draftStrong + lockStrong + scrapeStrong + wheelDmgStrong,
+      pulseStrong,
+      this.kerbEnv + gravelStrong + rearStrong + draftStrong + lockStrong + scrapeStrong + wheelDmgStrong + pitLimStrong,
       gridStrong,
     ), 0, 0.92);
 
@@ -393,35 +494,45 @@ export class GamepadHaptics {
       ? fade(frontLatPeak, 1.25, 2.05)
       : 0;
     const understeerWashout = Math.max(clamp(finite(frontUndersteer)), derivedWashout);
-    const scrubWeak = moving * fade(peakSlip, 0.58, 1.25) * 0.38 * (1 - 0.42 * understeerWashout);
+    const baseScrubWeak = moving * fade(peakSlip, 0.58, 1.25) * 0.38 * (1 - 0.42 * understeerWashout);
+    const utilGrainWeak = hasTireUtil
+      ? moving * fade(frontUtilMax, 0.78, 0.98) * 0.28 * (1 - 0.55 * understeerWashout)
+      : 0;
+    const scrubWeak = Math.max(baseScrubWeak, utilGrainWeak);
     const lockWeak = moving * effLock * 0.62 * (!useTriggers ? absPulse : 1);
     const gravelWeak = offTrack ? moving * clamp(speed / 28) * 0.30 : 0;
-    const rearWeak = !useTriggers ? moving * peakRearTraction * 0.38 * throttleEmphasis : 0;
+    const rearWeak = !useTriggers ? moving * effRearTraction * 0.38 * throttleEmphasis : 0;
     const rpmVal = finite(rpm, 0);
+    const allowShiftCue = manualShift !== false;
+    const cueRpm = Number.isFinite(shiftCueRpm) && shiftCueRpm > 1000 ? shiftCueRpm : 6680;
     let redlineWeak = 0;
-    if (rpmVal > 6650 && moving > 0.2) {
-      if (!this._aboveShiftRpm && rpmVal >= 6680) {
+    if (allowShiftCue && rpmVal > cueRpm - 30 && moving > 0.2) {
+      if (!this._aboveShiftRpm && rpmVal >= cueRpm) {
         this._aboveShiftRpm = true;
-        this.shiftPointEnv = 0.22; // crisp one-shot optimal shift-point tap
+        this.shiftPointEnv = 0.24; // crisp 28 ms one-shot optimal shift-point tap
       }
       // Sub-Nyquist 10 Hz gated shift-point pulse (replaces aliased 26 Hz sine)
       this.redlinePhase = (this.redlinePhase + dt * 10 * Math.PI * 2) % (Math.PI * 2);
       const gate = Math.sin(this.redlinePhase) >= 0 ? 1.0 : 0.32;
-      redlineWeak = Math.max(this.shiftPointEnv, moving * fade(rpmVal, 6650, 7450) * 0.16 * gate);
-    } else if (rpmVal < 6450) {
+      redlineWeak = Math.max(
+        this.shiftPointEnv,
+        moving * fade(rpmVal, cueRpm - 30, Math.max(cueRpm + 200, 7450)) * 0.16 * gate,
+      );
+    } else if (!allowShiftCue || rpmVal < cueRpm - 230) {
       this._aboveShiftRpm = false;
     }
     const weakRaw = clamp(Math.max(
       lockWeak,
-      scrubWeak + gravelWeak + rearWeak + scrapeWeak + wheelDmgWeak,
+      pulseWeak,
+      scrubWeak + gravelWeak + rearWeak + scrapeWeak + wheelDmgWeak + pitLimWeak,
       redlineWeak,
       gridWeak,
     ), 0, 0.88);
 
     // 3. Impulse triggers (leftTrigger = front brake threshold/lockup with 18 Hz ABS pulse,
-    //    rightTrigger = rear traction slip emphasized under throttle)
+    //    rightTrigger = rear traction slip + pre-spin utilization tension emphasized under throttle)
     const leftTriggerRaw = useTriggers ? clamp(moving * effLock * 0.90 * absPulse, 0, 0.92) : 0;
-    const rightTriggerRaw = useTriggers ? clamp(moving * peakRearTraction * 0.85 * throttleEmphasis, 0, 0.88) : 0;
+    const rightTriggerRaw = useTriggers ? clamp(moving * effRearTraction * 0.85 * throttleEmphasis, 0, 0.88) : 0;
 
     // Apply user master intensity scale [0..1]
     const strong = strongRaw * userGain;
@@ -429,9 +540,10 @@ export class GamepadHaptics {
     const leftTrigger = leftTriggerRaw * userGain;
     const rightTrigger = rightTriggerRaw * userGain;
 
-    const urgent = this._pendingImpact || shifted || effBumpstop > 0.45 || (strong - this.activeStrong > 0.22);
+    const urgent = this._pendingImpact || this._pendingPulse || shifted || effBumpstop > 0.45 || (strong - this.activeStrong > 0.22);
     if (!urgent && nowMs - this.lastSent < UPDATE_MS) return;
     this._pendingImpact = false;
+    this._pendingPulse = false;
     if (strong < 0.015 && weak < 0.015 && leftTrigger < 0.015 && rightTrigger < 0.015) {
       if (this.activeStrong > 0 || this.activeWeak > 0 ||
           this.activeLeftTrigger > 0 || this.activeRightTrigger > 0) this.stop();

@@ -390,7 +390,7 @@ export class Combustion {
     this.overrunBangEnv = 0;
     this.overrunBangDec = Math.exp(-1 / (sr * 0.0125));
 
-    // Track/chassis dynamic interaction state (wheelspin hop, drivetrain lash, pit limiter)
+    // Track/chassis dynamic interaction state (wheelspin hop, drivetrain lash, pit limiter, downshift auto-blip)
     this.spinSmooth = 0;
     this.lashSmooth = 0;
     this.engBrkSmooth = 0;
@@ -399,6 +399,15 @@ export class Combustion {
     this.pitLimUnburned = 0;
     this.pitLimPopEnv = 0;
     this.pitLimPopDec = Math.exp(-1 / (sr * 0.0032));
+    this.blipSmooth = 0;
+    this.prevBlipIn = 0;
+    this.blipBarkEnv = 0;
+    this.blipBarkDec = Math.exp(-1 / (sr * 0.018));
+    this.fireEnv = 1.0;
+    this.lastIgnited = true;
+    this.cFireUp = expCoeff(0.0016, sr);
+    this.cFireDown = expCoeff(0.0045, sr);
+    this.maj3Ph = 0.92 / TWO_PI; // Continuous phase accumulator for 12.5x half-order V10 major-third
     this.spinHopPh = 0;
     this.lashOscEnv = 0;
     this.lashOscPh = 0;
@@ -517,6 +526,7 @@ export class Combustion {
     if (this.overrunPopEnv < 1e-12) this.overrunPopEnv = 0;
     if (this.overrunBangEnv < 1e-12) this.overrunBangEnv = 0;
     if (this.pitLimPopEnv < 1e-12) this.pitLimPopEnv = 0;
+    if (this.blipBarkEnv < 1e-12) this.blipBarkEnv = 0;
     if (this.lashOscEnv < 1e-12) this.lashOscEnv = 0;
     if (this.mechEnv < 1e-12) this.mechEnv = 0;
     if (this.turbSpool < 1e-12) this.turbSpool = 0;
@@ -612,7 +622,7 @@ export class Combustion {
     this.jetBP.tune(strouhalHz, 0.88);
     this.raspBP.tune(clamp(1380 + 2150 * tb + 580 * spin + 380 * this.tipIn, 1250, 4600), 1.25 + 0.45 * spin);
     this.screamBP.tune(clamp(2350 + 2750 * tb + 680 * effLoad + 420 * spin, 2100, 6200), 1.15);
-    this.overrunCrackF.tune(clamp(680 + 540 * tb + 240 * this.egt, 520, 1580), 0.90);
+    this.overrunCrackF.tune(clamp(680 + 540 * tb + 240 * this.egt, 680, this.pitLimSmooth > 0.25 ? 1400 : 1580), 0.90);
     this.collectorWarmLP.tune(clamp(4400 + 3600 * effLoad + 2600 * tb + 900 * spin, 3600, 10200), 0.72);
 
     const airboxHz = clamp(152 + 68 * tb + 32 * effLoad + 28 * this.tipIn, 138, 285);
@@ -625,7 +635,7 @@ export class Combustion {
   /**
    * Render one audio block (zero allocations, bit-exact across any chunk size).
    * Backward-compatible 4-arg signature: render(pipe, inlet, rpm, load)
-   * Optional 5th `extras`: { wheelSpin, drivetrainLash, engineBrake, pitLimiter }
+   * Optional 5th `extras`: { wheelSpin, drivetrainLash, engineBrake, pitLimiter, shiftBlip }
    */
   render(pipe, inlet, rpm, load, extras = null) {
     const n = pipe.length;
@@ -638,6 +648,7 @@ export class Combustion {
     const lashA = extras?.drivetrainLash;
     const brkA = extras?.engineBrake;
     const pitA = extras?.pitLimiter;
+    const blipA = extras?.shiftBlip;
 
     for (let i = 0; i < n; i++) {
       const rawRpm = clamp(finite(rpm.length === 1 ? rpm[0] : rpm[i], 900), 500, 12000);
@@ -646,11 +657,20 @@ export class Combustion {
       const rawLash = clamp(finite(lashA ? (lashA.length === 1 ? lashA[0] : lashA[i]) : 0, 0), 0, 1);
       const rawEngBrk = clamp(finite(brkA ? (brkA.length === 1 ? brkA[0] : brkA[i]) : 0, 0), 0, 1);
       const rawPit = clamp(finite(pitA ? (pitA.length === 1 ? pitA[0] : pitA[i]) : 0, 0), 0, 1);
+      const rawBlip = clamp(finite(blipA ? (blipA.length === 1 ? blipA[0] : blipA[i]) : 0, 0), 0, 1);
 
       this.spinSmooth += (rawSpin - this.spinSmooth) * this.cMed;
       this.lashSmooth += (rawLash - this.lashSmooth) * this.cFast;
       this.engBrkSmooth += (rawEngBrk - this.engBrkSmooth) * this.cMed;
       this.pitLimSmooth += (rawPit - this.pitLimSmooth) * this.cFast;
+      this.blipSmooth += (rawBlip - this.blipSmooth) * this.cFast;
+
+      // Trigger dry Inconel collector bark on rising downshift auto-blip edge
+      const dBlip = rawBlip - this.prevBlipIn;
+      this.prevBlipIn = rawBlip;
+      if (dBlip > 0.18) {
+        this.blipBarkEnv = Math.min(1.25, Math.max(this.blipBarkEnv, dBlip * 1.15));
+      }
 
       // Trigger torsional drivetrain shudder on sharp lash/kerb-hop steps
       const dLash = rawLash - this.prevLashIn;
@@ -668,13 +688,16 @@ export class Combustion {
 
       const idleFrac = clamp(1 - (rawRpm - 900) / 850, 0, 1);
       const tb = clamp((rawRpm - 900) / 6700, 0, 1.15);
-      const effLoad = this.effLoad;
-      const tipIn = this.tipIn;
+      const blip = this.blipSmooth;
       const spin = this.spinSmooth;
       const engBrk = this.engBrkSmooth;
       const pitLim = this.pitLimSmooth;
+      const effLoad = blip > 1e-4 ? clamp(this.effLoad + 0.58 * blip * (1 - this.effLoad), 0, 1) : this.effLoad;
+      const tipIn = blip > 1e-4 ? clamp(this.tipIn + 0.85 * blip, 0, 1.25) : this.tipIn;
+      const combActive = Math.max(this.overrunComb, blip * 0.92, pitLim > 0.70 ? 0.35 * pitLim : 0);
+      const pitChopGate = pitLim > 0.25 && (rawLoad > 0.02 || pitLim > 0.70);
       if (pitLim > 0.05) {
-        const pitHz = 15.0 + 3.2 * effLoad;
+        const pitHz = 15.5 + 2.0 * effLoad;
         this.pitLimPhase += pitHz * invSr;
         if (this.pitLimPhase >= 1) this.pitLimPhase -= 1;
       } else {
@@ -690,8 +713,8 @@ export class Combustion {
         spinFlutter = spin * (0.65 * Math.sin(TWO_PI * this.spinHopPh) + 0.35 * Math.sin(TWO_PI * 2.13 * this.spinHopPh));
       }
 
-      // Formula 1 V10 acoustic crankshaft speed (~1,665 RPM idle -> ~17,800 RPM redline!)
-      const f1Rpm = rawRpm * (1.85 + 0.52 * tb);
+      // Formula 1 V10 acoustic crankshaft speed (~1,665 RPM idle -> ~17,800 RPM redline, +3.5% on auto-blip!)
+      const f1Rpm = rawRpm * (1.85 + 0.52 * tb) * (1 + 0.035 * blip);
       const govW = (1 - effLoad) * idleFrac;
       const instRpm = Math.max(850, f1Rpm + this.govX * govW * 1.45 + f1Rpm * (this.crankVel + 0.016 * spinFlutter));
       const dDeg = instRpm * 6.0 * invSr;
@@ -757,13 +780,16 @@ export class Combustion {
             if (this.unburned < 0.05) this.unburned = 0;
           }
 
-          // Rhythmic 15–18 Hz pit-lane speed-limiter ignition cut (strictly isolated from cutSeed!)
-          if (ignited && pitLim > 0.25 && rawLoad > 0.08) {
-            if (this.pitLimPhase < 0.44 * pitLim) {
+          // Asymmetric 15.5–17.5 Hz half-bank/full-bank pit-lane speed-limiter staccato (strictly isolated from cutSeed!)
+          if (ignited && pitChopGate) {
+            const fullCutWin = 0.36 * pitLim;
+            const halfCutWin = 0.56 * pitLim;
+            if (this.pitLimPhase < fullCutWin || (this.pitLimPhase < halfCutWin && (c & 1) !== 0)) {
               ignited = false;
-              this.pitLimUnburned = Math.min(1.5, this.pitLimUnburned + 0.42 + 0.22 * rawLoad);
+              this.pitLimUnburned = Math.min(1.65, this.pitLimUnburned + 0.44 + 0.24 * Math.max(rawLoad, pitLim * 0.5));
             }
           }
+          this.lastIgnited = ignited;
 
           // Cycle-to-cycle combustion scatter (angry lumpy race idle, razor-tight at 18k WOT)
           const covScale = 0.048 + 0.18 * idleFrac + 0.09 * (1 - effLoad);
@@ -774,7 +800,7 @@ export class Combustion {
           this.cylResid[c] = clamp(0.45 * this.cylResid[c] - 0.35 * jitter, -0.5, 0.5);
 
           // Idle burns real fuel; closed-throttle decel cuts fuel for dramatic dynamic contrast!
-          const activeBurn = ignited ? Math.max(idleFrac * 0.50, this.overrunComb) : 0;
+          const activeBurn = ignited ? Math.max(idleFrac * 0.50, combActive) : 0;
           const fuelCharge = clamp(activeBurn * (0.24 + 0.76 * effLoad + 0.36 * tipIn), 0, 1.5);
           const sparkStart = -20 + 10 * (1 - effLoad) - 10 * tb + (this.overrunCutting ? 18 : 0);
           const burnDur = 40 + 16 * (1 - effLoad) - 8 * tb;
@@ -805,9 +831,9 @@ export class Combustion {
               this.popEnergy = Math.min(1.95, this.popEnergy + popScale);
               this.unburned = 0;
             }
-            // Rhythmic pit-limiter bark
-            if (this.pitLimUnburned > 0.28) {
-              this.pitLimPopEnv = Math.min(1.35, this.pitLimPopEnv + this.pitLimUnburned * 0.60);
+            // Rhythmic dry Inconel collector relight pop on pit-limiter recovery
+            if (this.pitLimUnburned > 0.22) {
+              this.pitLimPopEnv = Math.min(1.45, this.pitLimPopEnv + this.pitLimUnburned * 0.68);
               this.pitLimUnburned = 0;
             }
           } else {
@@ -943,7 +969,15 @@ export class Combustion {
       this.bankA.fIn = ((1 - aOpenA) / (1 + aOpenA)) * bankABack + bankADrive;
       this.bankB.fIn = ((1 - aOpenB) / (1 + aOpenB)) * bankBBack + bankBDrive;
 
-      // Collector excitations: rev-limiter afterfire + overrun crackles + drivetrain lash bark
+      // Update physical cylinder-firing envelope (fast rise on fire, 4.5 ms drop toward 0.16 on ignition cut)
+      if (this.lastIgnited) {
+        this.fireEnv += (1.0 - this.fireEnv) * this.cFireUp;
+      } else {
+        this.fireEnv += (0.16 - this.fireEnv) * this.cFireDown;
+      }
+      const fireMod = 0.22 + 0.78 * this.fireEnv;
+
+      // Collector excitations: rev-limiter afterfire + pit-limiter relight + overrun crackles + downshift auto-blip bark
       this.popEnergy *= this.popDecay;
       const limCrack = this.popEnergy > 1e-4
         ? this.popEnergy * (0.64 + 0.46 * (wA * 0.5)) * 0.96 : 0;
@@ -951,10 +985,14 @@ export class Combustion {
       this.overrunPopEnv *= this.overrunPopDec;
       this.overrunBangEnv *= this.overrunBangDec;
       this.pitLimPopEnv *= this.pitLimPopDec;
-      const pitLimCrack = this.pitLimPopEnv > 1e-4
-        ? this.pitLimPopEnv * (0.58 + 0.42 * wA) * 0.74 : 0;
+      this.blipBarkEnv *= this.blipBarkDec;
+      const pitLimRaw = this.pitLimPopEnv > 1e-4
+        ? this.pitLimPopEnv * (0.58 + 0.42 * wA) * 0.86 : 0;
+      const blipBarkRaw = this.blipBarkEnv > 1e-4
+        ? this.blipBarkEnv * (0.55 + 0.45 * wA) * (0.65 + 0.35 * tb) * 0.92 : 0;
       const overrunRaw = (this.overrunPopEnv > 1e-4 ? this.overrunPopEnv * (0.52 + 0.48 * wA) * 0.84 : 0)
-        + (this.overrunBangEnv > 1e-4 ? this.overrunBangEnv * (0.65 + 0.35 * wA) * 0.56 : 0);
+        + (this.overrunBangEnv > 1e-4 ? this.overrunBangEnv * (0.65 + 0.35 * wA) * 0.56 : 0)
+        + pitLimRaw + blipBarkRaw;
       const overrunCrack = this.overrunCrackF.stepUnitBP(overrunRaw) * 1.55;
 
       let lashSig = 0;
@@ -967,7 +1005,7 @@ export class Combustion {
 
       // Inject broadband turbulent port gas + collector pops + lash shock into Y-merge collector
       const turbJet = this.jetBP.stepUnitBP(wA) * (0.14 + 0.28 * effLoad + 0.24 * tb + 0.14 * engBrk);
-      this.jColl.src = limCrack + pitLimCrack + overrunCrack + turbJet * 0.34 + lashSig * 0.52;
+      this.jColl.src = limCrack + overrunCrack + turbJet * 0.34 + lashSig * 0.52;
 
       // Run twin-bank 5-into-1 scattering junctions
       const js = this.junctions;
@@ -1000,25 +1038,28 @@ export class Combustion {
       // + combustion-pulsed broadband gas turbulence -> genuine chest-thumping F1 depth at ALL RPMs!
       const fCycleNow = instRpm / 120; // 720° crank cycle Hz (~13.9..148 Hz)
       const cycRad = this.crankDeg * (TWO_PI / CYCLE_DEG);
+      // Continuous phase accumulator for 12.5x half-order V10 major-third (zero 180° wrap flip!)
+      this.maj3Ph += fCycleNow * 12.5 * invSr;
+      if (this.maj3Ph >= 1) this.maj3Ph -= Math.floor(this.maj3Ph);
       const roughMod = 1 + 0.22 * this.rushLP + 0.16 * this.cycleCov;
-      const wotSing = (0.04 + 0.62 * effLoad + 0.38 * tipIn + 0.24 * spin) * (0.40 + 0.60 * this.overrunComb);
+      const wotSing = (0.04 + 0.62 * effLoad + 0.38 * tipIn + 0.24 * spin) * (0.40 + 0.60 * combActive) * fireMod;
       const hiRevBloom = smoothstep(0.16, 0.88, tb);
       const bandGate = (hz) => (hz <= nyqLo ? 1 : hz >= nyqHi ? 0 : 1 - (hz - nyqLo) / (nyqHi - nyqLo));
 
       const crankPulse = 0.65 + 0.35 * Math.sin(5 * cycRad);
       const subCrank = (Math.sin(cycRad + 0.2) * 0.56 + Math.sin(2 * cycRad + 0.7) * 0.46 + Math.sin(3 * cycRad + 1.1) * 0.30)
-        * (0.08 + 0.58 * effLoad + 0.36 * tipIn + 0.14 * spin) * (0.35 + 0.65 * this.overrunComb) * (1 - 0.45 * idleFrac);
+        * (0.08 + 0.58 * effLoad + 0.36 * tipIn + 0.14 * spin) * (0.35 + 0.65 * combActive) * (1 - 0.45 * idleFrac);
       const jetSub = (wA * 0.42 + this.rushLP * 0.58) * crankPulse * (0.16 + 0.52 * effLoad + 0.32 * tb + 0.24 * tipIn);
       const monocoqueSub = this.monocoqueF.stepUnitBP(
         mechBlock * 0.24 + bankDiff * 0.36 + tailVel * 0.40 + idleExcite * 0.30 + subCrank * 0.85 + jetSub * 0.58
-      ) * (0.76 * idleFrac + (0.30 + 0.66 * effLoad + 0.38 * tipIn + 0.18 * spin) * (1 - 0.38 * idleFrac));
+      ) * (0.76 * idleFrac + (0.30 + 0.66 * effLoad + 0.38 * tipIn + 0.18 * spin) * (1 - 0.38 * idleFrac)) * (0.15 + 0.85 * this.fireEnv);
 
       // Muscular 5-into-1 bank baritone growl (220-760 Hz) anchoring the screaming V10 upper harmonics
       const bankGrowl = (Math.sin(4 * cycRad + 0.4) * 0.32 + Math.sin(5 * cycRad) * 0.66 + Math.sin(6 * cycRad + 1.3) * 0.24)
         * wotSing * roughMod * (1 - 0.45 * idleFrac);
       const baritoneRoar = this.baritoneF.stepUnitBP(
         radOut * 0.86 + bankDiff * 0.42 + bankGrowl * 0.88 + jetSub * 0.42
-      ) * (0.22 + 0.74 * effLoad + 0.36 * tipIn + 0.22 * tb);
+      ) * (0.22 + 0.74 * effLoad + 0.36 * tipIn + 0.22 * tb) * fireMod;
 
       // Crank-locked bandlimited F1 V10 musical harmonic projection (modulated by real combustion scatter!)
       const fBank = fCycleNow * 5;      // 2.5x crank = 5-cyl bank fundamental (70 -> 740 Hz)
@@ -1033,7 +1074,7 @@ export class Combustion {
       if (wotSing > 1e-4) {
         v10Chord += Math.sin(5 * cycRad) * 0.50 * bandGate(fBank);
         v10Chord += Math.sin(10 * cycRad + 0.35) * (0.64 + 0.38 * hiRevBloom) * bandGate(fMerge);
-        v10Chord += Math.sin(12.5 * cycRad + 0.92) * (0.24 + 0.26 * hiRevBloom) * bandGate(fMaj3);
+        v10Chord += Math.sin(TWO_PI * this.maj3Ph) * (0.24 + 0.26 * hiRevBloom) * bandGate(fMaj3);
         v10Chord += Math.sin(15 * cycRad + 1.54) * (0.28 + 0.28 * hiRevBloom) * bandGate(fFifth);
         v10Chord += Math.sin(20 * cycRad + 2.18) * (0.18 + 0.26 * hiRevBloom) * bandGate(fOct);
         v10Chord += Math.sin(25 * cycRad + 0.48) * (0.08 + 0.16 * hiRevBloom) * bandGate(fHi3);
@@ -1056,9 +1097,9 @@ export class Combustion {
       const idleChuff = this.idleChuffF.stepUnitBP((wA * 0.52 + this.rushLP * 0.48) * (0.42 + 0.75 * idleExcite))
         * (0.46 * idleFrac);
       const raspLayer = this.raspBP.stepUnitBP(radOut + v10Chord * 0.55)
-        * (0.14 + 0.54 * effLoad + 0.42 * tb + 0.46 * spin + 0.34 * tipIn);
+        * (0.14 + 0.54 * effLoad + 0.42 * tb + 0.46 * spin + 0.34 * tipIn) * fireMod;
       const screamLayer = this.screamBP.stepUnitBP(radOut + v10Chord * 0.75 + Math.tanh((radOut + v10Chord) * 1.65) * 0.42)
-        * (0.08 + 0.56 * effLoad + 0.40 * spin + 0.30 * tipIn) * smoothstep(0.22, 0.90, tb);
+        * (0.08 + 0.56 * effLoad + 0.40 * spin + 0.30 * tipIn) * smoothstep(0.22, 0.90, tb) * fireMod;
       const coastHollow = (1 - effLoad) * (0.12 + 0.20 * engBrk) * radOut;
       const tailJet = turbJet * (0.24 + 0.44 * effLoad + 0.30 * tb);
 
@@ -1066,7 +1107,7 @@ export class Combustion {
       const pipePre = (radOut * (0.44 + 0.62 * effLoad + 0.42 * tb + 0.34 * idleFrac)
         + monocoqueSub + baritoneRoar + v10Chord + turbEdge
         + idleThump + idleChuff + raspLayer + screamLayer + tailJet + coastHollow
-        + limCrack * 0.68 + pitLimCrack * 0.58 + overrunCrack * 0.66 + lashSig * 0.48)
+        + limCrack * 0.68 + overrunCrack * 0.66 + lashSig * 0.48)
         * (1 + 0.16 * spinFlutter);
       const pipeShaped = Math.tanh(pipePre * (0.30 + 0.14 * effLoad) + 0.024 * pipePre * pipePre) * 2.85;
       const pipeWarm = this.collectorWarmLP.stepLP(pipeShaped);
@@ -1111,6 +1152,7 @@ if (typeof registerProcessor === "function") {
         { name: "drivetrainLash", defaultValue: 0, minValue: 0, maxValue: 1 },
         { name: "engineBrake", defaultValue: 0, minValue: 0, maxValue: 1 },
         { name: "pitLimiter", defaultValue: 0, minValue: 0, maxValue: 1 },
+        { name: "shiftBlip", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
       ];
     }
     engine = new Combustion(sampleRate);

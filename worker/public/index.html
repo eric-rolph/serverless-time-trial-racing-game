@@ -22,7 +22,9 @@
   @font-face { font-family: Barlow; font-weight: 800; font-style: italic; font-display: swap;
                src: url("vendor/fonts/barlow-condensed-latin-800-italic.woff2") format("woff2"); }
 
-  /* Per-wheel lockup proximity rings & sheared-wheel hollow dashed state on #tireTemps */
+  /* Per-wheel grip halo, lockup proximity rings & sheared-wheel hollow dashed state on #tireTemps */
+  #tireTemps .wheel.grip-peak { box-shadow: 0 0 0 1.5px #38e8ff, 0 0 8px rgba(56,232,255,.68); }
+  #tireTemps .wheel.slip-warn { box-shadow: 0 0 0 1.5px #ffb32c, 0 0 9px rgba(255,179,44,.82); }
   #tireTemps .wheel.prelock  { box-shadow: 0 0 0 1.5px #ffb32c, 0 0 8px rgba(255,179,44,.78); }
   #tireTemps .wheel.locked   { box-shadow: 0 0 0 2px #ff3b2e, 0 0 10px rgba(255,59,46,.95); }
   #tireTemps .wheel.detached { background: rgba(10, 14, 22, 0.55) !important; border: 1.5px dashed #ff3b2e; box-shadow: none; opacity: 0.52; }
@@ -125,33 +127,6 @@
         <span id="rcBudgetHint" class="rcMeta"></span>
       </div>
       <div class="rcRow">
-        <span class="rcLbl">Format</span>
-        <div class="rcPills" id="rcFormat" role="group" aria-label="Race format">
-          <button type="button" data-val="qualify_race">Qualify</button>
-          <button type="button" data-val="straight" aria-pressed="true">Race</button>
-        </div>
-      </div>
-      <div class="rcRow" id="rcPlacementRow">
-        <span class="rcLbl">Start</span>
-        <div class="rcPills" id="rcPlacement" role="group" aria-label="Grid placement">
-          <button type="button" data-val="random" aria-pressed="true">Random</button>
-          <button type="button" data-val="choose">Grid slot</button>
-        </div>
-      </div>
-      <div class="rcRow" id="rcSlotRow" hidden>
-        <span class="rcLbl">Slot</span>
-        <div class="rcPills rcSlots" id="rcSlotPills" role="group" aria-label="Starting grid position">
-          <button type="button" data-val="1">P1</button>
-          <button type="button" data-val="2">P2</button>
-          <button type="button" data-val="3">P3</button>
-          <button type="button" data-val="4" aria-pressed="true">P4</button>
-          <button type="button" data-val="5">P5</button>
-          <button type="button" data-val="6">P6</button>
-          <button type="button" data-val="7">P7</button>
-          <button type="button" data-val="8">P8</button>
-        </div>
-      </div>
-      <div class="rcRow">
         <span class="rcLbl">Skill</span>
         <div class="rcPills" id="rcSkill" role="group" aria-label="AI skill">
           <button type="button" data-val="adaptive" aria-pressed="true">Adaptive</button>
@@ -159,15 +134,6 @@
           <button type="button" data-val="club">Club</button>
           <button type="button" data-val="pro">Pro</button>
           <button type="button" data-val="alien">Alien</button>
-        </div>
-      </div>
-      <div class="rcRow">
-        <span class="rcLbl">Style</span>
-        <div class="rcPills" id="rcAggression" role="group" aria-label="AI aggression">
-          <button type="button" data-val="realistic" aria-pressed="true">Mixed</button>
-          <button type="button" data-val="clean">Clean</button>
-          <button type="button" data-val="balanced">Balanced</button>
-          <button type="button" data-val="aggressive">Hard</button>
         </div>
       </div>
       <div class="rcRow rcCompact">
@@ -192,6 +158,47 @@
           <button type="button" data-val="manual">Manual</button>
         </div>
       </div>
+      <div class="rcRow">
+        <span class="rcLbl">Format</span>
+        <div class="rcPills" id="rcFormat" role="group" aria-label="Race format">
+          <button type="button" data-val="qualify_race">Qualify</button>
+          <button type="button" data-val="straight" aria-pressed="true">Race</button>
+        </div>
+      </div>
+      <details class="rcMore" id="rcMore">
+        <summary>Race rules <span id="rcMoreSummary"></span></summary>
+        <div class="rcMoreBody">
+          <div class="rcRow" id="rcPlacementRow">
+            <span class="rcLbl">Start</span>
+            <div class="rcPills" id="rcPlacement" role="group" aria-label="Grid placement">
+              <button type="button" data-val="random" aria-pressed="true">Random</button>
+              <button type="button" data-val="choose">Grid slot</button>
+            </div>
+          </div>
+          <div class="rcRow" id="rcSlotRow" hidden>
+            <span class="rcLbl">Slot</span>
+            <div class="rcPills rcSlots" id="rcSlotPills" role="group" aria-label="Starting grid position">
+              <button type="button" data-val="1">P1</button>
+              <button type="button" data-val="2">P2</button>
+              <button type="button" data-val="3">P3</button>
+              <button type="button" data-val="4" aria-pressed="true">P4</button>
+              <button type="button" data-val="5">P5</button>
+              <button type="button" data-val="6">P6</button>
+              <button type="button" data-val="7">P7</button>
+              <button type="button" data-val="8">P8</button>
+            </div>
+          </div>
+          <div class="rcRow">
+            <span class="rcLbl">Style</span>
+            <div class="rcPills" id="rcAggression" role="group" aria-label="AI aggression">
+              <button type="button" data-val="realistic" aria-pressed="true">Mixed</button>
+              <button type="button" data-val="clean">Clean</button>
+              <button type="button" data-val="balanced">Balanced</button>
+              <button type="button" data-val="aggressive">Hard</button>
+            </div>
+          </div>
+        </div>
+      </details>
       <p id="rcShiftHint" class="rcShiftHint" hidden></p>
     </div>
   </section>
@@ -214,7 +221,7 @@
   <div id="vehicle">
     <span class="orbitHint" title="Drag car to orbit"><svg viewBox="0 0 28 20" aria-hidden="true"><path d="M10 4C-4 6-1 15 14 15s18-9 4-11M10 11l5 4-5 4"/></svg></span>
     <span class="number" id="carNumBadge">27</span><div><b id="carTeamBadge">Scuderia Valenza</b><small>AR-01</small></div>
-    <div class="switch"><button id="prev" aria-label="Previous car angle"><svg class="icon"><use href="#next"/></svg></button><button id="nextAngle" aria-label="Next car angle"><svg class="icon"><use href="#next"/></svg></button></div>
+    <div class="switch"><button id="prev" aria-label="Previous car angle"><svg class="icon"><use href="#next"/></svg></button><span class="camPips" id="camPips" aria-hidden="true"><i class="on"></i><i></i><i></i></span><button id="nextAngle" aria-label="Next car angle"><svg class="icon"><use href="#next"/></svg></button></div>
   </div>
   <footer>
     <div id="options">
@@ -254,11 +261,11 @@
   </div>
   <div id="hud" class="hud">
     <div id="assistFlags">
-      <span class="aflag" id="flagDrs">DRS</span><span class="aflag" id="flagFine">FINE</span><span class="aflag" id="flagTc">TC</span><span class="aflag" id="flagAbs">ABS</span><span class="aflag" id="flagStab">STAB</span><span class="aflag" id="flagLock">LOCK</span>
+      <span class="aflag" id="flagDrs">DRS</span><span class="aflag" id="flagFine">FINE</span><span class="aflag" id="flagTc">TC</span><span class="aflag" id="flagAbs">ABS</span><span class="aflag" id="flagStab">STAB</span><span class="aflag" id="flagLock">LOCK</span><span class="aflag" id="flagClip">CLIP</span>
       <span id="damage"></span>
     </div>
     <div id="towBar" hidden aria-hidden="true"><span>TOW</span><i><b id="towFill"></b></i></div>
-    <div id="rpmBar"><span id="rpmFill"><i class="z-green"></i><i class="z-amber"></i><i class="z-red"></i><i class="z-cyan"></i></span><span id="rpmTick"></span></div>
+    <div id="rpmBar"><span id="rpmLaunchZone" aria-hidden="true"></span><span id="rpmFill"><i class="z-green"></i><i class="z-amber"></i><i class="z-red"></i><i class="z-cyan"></i></span><span id="rpmTick"></span></div>
     <div id="speedRow"><span id="gear"></span><span id="speed">0</span><span class="unit">km/h</span></div>
     <div id="revRow"><span id="shiftMode"></span><span id="revs"></span></div>
     <div class="pedal" aria-label="Brake"><i class="pTrack"><b id="braking"></b><em id="refBrake"></em></i></div>
@@ -271,6 +278,7 @@
     <span class="wheel fr"><i class="brkGlow"></i><b class="tNum"></b></span>
     <span class="wheel rl"><i class="brkGlow"></i><b class="tNum"></b></span>
     <span class="wheel rr"><i class="brkGlow"></i><b class="tNum"></b></span>
+    <span class="tComp dry" id="tireCompound">S</span>
   </div>
   <div id="damageDiagram" class="hud" hidden aria-label="Vehicle structural damage">
     <svg viewBox="0 0 64 124" aria-hidden="true">
@@ -324,12 +332,20 @@
   <div id="raceRadio" class="hud" hidden aria-live="polite">
     <span class="rrTag">ENG</span>
     <span class="rrWave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+    <span id="rrDir" class="rrDir" hidden aria-hidden="true"></span>
     <span id="rrText"></span>
   </div>
   <div id="pitHud" class="hud" hidden aria-live="polite">
     <div class="pitHead"><span id="pitBadge">PIT LANE</span><span id="pitLimit">80 KM/H</span></div>
     <div id="pitMsg">BOX #27 · APEX</div>
+    <div id="pitAlign" hidden>
+      <span id="pitSteerCue">● ALIGNED</span>
+      <div id="pitDistTrack"><i id="pitDistMarker"></i><em class="pitBoxMark"></em></div>
+    </div>
     <div id="pitBar" hidden><i id="pitBarFill"></i></div>
+  </div>
+  <div id="launchPill" class="hud" hidden aria-live="polite">
+    <span id="lpRt"></span><span id="lpSplit"></span>
   </div>
 </div>
 <dialog id="turnsDialog" class="panel" aria-labelledby="turnHeading">
@@ -520,7 +536,7 @@
           <span><kbd>G</kbd> Gearbox</span>
           <span><kbd>Space</kbd> Handbrake</span>
           <span><kbd>K</kbd> Pit limiter</span>
-          <span><kbd>C</kbd> Camera</span>
+          <span><kbd>C</kbd>/<kbd>1–5</kbd> Camera</span>
           <span><kbd>[</kbd>/<kbd>]</kbd>/<kbd>B</kbd> Glance L/R/Back</span>
           <span><kbd>L</kbd> Lighting</span>
           <span><kbd>M</kbd> Mute</span>

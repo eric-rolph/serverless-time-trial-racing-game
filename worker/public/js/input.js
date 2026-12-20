@@ -203,7 +203,7 @@ export class Input {
     this._pads = [];
     this._framePadsReady = false;
     this._sampleOut = {
-      steer: 0, throttle: 0, brake: 0, handbrake: false,
+      steer: 0, rawSteer: 0, throttle: 0, brake: 0, handbrake: false,
       shiftUp: false, shiftDown: false, source: "keyboard", padTs: 0, device: "keyboard",
     };
     this._normPad = createNormalizedPadState();
@@ -912,7 +912,8 @@ export class Input {
       this.kSteer = moveToward(this.kSteer, 0, 9 * dtSec);
     } else {
       const returnRate = 5 + 3.2 * Math.max(0, Math.min(1, (tel.speed - 15) / 55));
-      const rate = !dir ? returnRate : 2.9 * response * (fine ? 0.55 : 1);
+      const microBoost = dir && Math.abs(this.kSteer) < 0.18 ? 1.28 : 1.0;
+      const rate = !dir ? returnRate : 2.9 * response * (fine ? 0.55 : 1) * microBoost;
       this.kSteer = moveToward(this.kSteer, dir * travel, rate * dtSec);
     }
     const u = this.kSteer;
@@ -1073,8 +1074,12 @@ export class Input {
         const rigConnected =
           rawSteer !== null || rawThrottle !== null || rawBrake !== null || rawHb !== null;
         if (rigConnected) {
-          const rigSteer = rawSteer !== null
-            ? shapeSteer(rawSteer, s.range ? Math.max(1, s.range / (2 * RIM_LOCK_DEG)) : s.sensitivity, s.invert)
+          const rigScale = s.range ? Math.max(1, s.range / (2 * RIM_LOCK_DEG)) : s.sensitivity;
+          const unclampedRigSteer = rawSteer !== null
+            ? rawSteer * rigScale * (s.invert ? -1 : 1)
+            : null;
+          const rigSteer = unclampedRigSteer !== null
+            ? Math.max(-1, Math.min(1, unclampedRigSteer))
             : null;
           const rigThrottle = rawThrottle;
           const rigBrake = rawBrake;
@@ -1115,6 +1120,7 @@ export class Input {
             // Match rim degrees on high-rotation bases. Shorter ranges scale
             // to full car lock, so tight turns remain accessible.
             out.steer = rigSteer !== null ? rigSteer : kb.steer;
+            out.rawSteer = unclampedRigSteer !== null ? unclampedRigSteer : out.steer;
             out.throttle = rigThrottle !== null ? rigThrottle : kb.throttle;
             out.brake = rigBrake !== null ? rigBrake : kb.brake;
             out.handbrake = rigHb || this.keys.has("Space");
@@ -1191,10 +1197,20 @@ export class Input {
         const brakeScaled = (s.brakeStart > 0 || s.brakeEnd < 1)
           ? Math.max(0, Math.min(1, (rawPadBrakeIn - s.brakeStart) / (s.brakeEnd - s.brakeStart)))
           : rawPadBrakeIn;
-        const curvedBrake = s.brakeCurve > 1 ? Math.pow(brakeScaled, s.brakeCurve) : brakeScaled;
+        // Progressive trail-braking curve & low-gear analog throttle shaping for handheld gamepads
+        // during live driving (preserves linear calibration meter when simState === null).
+        const drivingTrigger = simState !== null && (simState !== undefined || this.sim() !== null);
+        const padBrakeExp = s.brakeCurve > 1 ? s.brakeCurve : (drivingTrigger ? 1.48 : 1);
+        const curvedBrake = padBrakeExp > 1 ? Math.pow(brakeScaled, padBrakeExp) : brakeScaled;
         // Digital-trigger controllers (Switch Pro ZL/ZR, budget DirectInput USB pads)
         // smoothly modulate binary 0/1 triggers while driving so they don't snap-lock.
         let padThrottle = rawPadThrottle;
+        if (drivingTrigger && !np.digitalTriggers && rawPadThrottle > 0 && rawPadThrottle < 1) {
+          const padGear = this.simGear() ?? (Number.isFinite(simState?.gear) ? simState.gear : null);
+          if (padGear !== null && padGear >= 1 && padGear <= 2) {
+            padThrottle = 0.55 * rawPadThrottle + 0.45 * rawPadThrottle * rawPadThrottle;
+          }
+        }
         let padBrake = curvedBrake;
         if (np.digitalTriggers && simState !== null) {
           padThrottle = pedalStep(this.padThrottle, rawPadThrottle, 4.2, 14, dtSec);
@@ -1214,6 +1230,7 @@ export class Input {
           this.padBrake = padBrake;
           this.padSteerActive = true;
           out.steer = padSteer;
+          out.rawSteer = padSteer;
           out.throttle = padThrottle;
           out.brake = padBrake;
           out.handbrake = padHb;
@@ -1234,6 +1251,7 @@ export class Input {
       const kb = this.sampleKeyboard(dtSec, simState);
       telRead = true;
       out.steer = kb.steer;
+      out.rawSteer = kb.steer;
       out.throttle = kb.throttle;
       out.brake = kb.brake;
       out.handbrake = kb.handbrake;

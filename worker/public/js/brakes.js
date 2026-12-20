@@ -216,6 +216,7 @@ class BrakeCorner {
     this.sizzleRng = new FastRng(seedBase ^ 0x29);
     this.grainRng = new FastRng(seedBase ^ 0x67);
     this.gritRng = new FastRng(seedBase ^ 0x4b);
+    this.coolTickRng = new FastRng(seedBase ^ 0x5d);
 
     this.ouPitch = new OUDrift(seedBase ^ 0x89, 0.28, sampleRate);
     this.ouMode0 = new OUDrift(seedBase ^ 0xa1, 0.22, sampleRate);
@@ -239,6 +240,7 @@ class BrakeCorner {
     this.bSmooth = 0;
     this.bPrev = 0;
     this.rollSmooth = 1;
+    this.prevRoll = 1;
     this.speedSmooth = 0;
     this.heatSmooth = 0.25;
     this.preSmooth = 0;
@@ -249,6 +251,21 @@ class BrakeCorner {
     this.bowState = 0;
     this.mgukEnv = 0;
     this.mgukPhase = side < 0 ? 0.13 : 0.61;
+    this.wasHotBraking = false;
+    this.fadePh = side < 0 ? 0.17 : 0.63;
+    this.fadeChatterEnv = 0;
+    this.fadeChatterDec = Math.exp(-1 / (0.018 * sampleRate));
+    this.coolTickPh = side < 0 ? 0.21 : 0.68;
+    this.coolTickEnv = 0;
+    this.coolTickDec = Math.exp(-1 / (0.0022 * sampleRate));
+    this.coolTickF = new SVF(sampleRate, 3450 * det, 6.5);
+    this.seizeAtk = 0;
+    this.seizeEnv = 0;
+    this.seizeDec = Math.exp(-1 / (0.024 * sampleRate));
+    this.seizeRingEnv = 0;
+    this.seizeRingDec = Math.exp(-1 / (0.032 * sampleRate));
+    this.cSeizeAtk = expCoeff(0.0025, sampleRate);
+    this.seizeClunkF = new SVF(sampleRate, 188 * det, 2.2);
 
     // Physical wheel, 20 asymmetric J-hook slots & 48 cooling vanes
     this.wheelPhase = side < 0 ? 0.13 : 0.61;
@@ -366,6 +383,7 @@ class BrakeCorner {
     this.steamSizzleF.flush(); this.steamHissF.flush(); this.wetWipeF.flush();
     this.gritF.flush();
     this.absBodyF.flush(); this.absValveF.flush();
+    this.coolTickF.flush(); this.seizeClunkF.flush();
     if (this.biteEnv < 1e-12) this.biteEnv = 0;
     if (this.clunkEnv < 1e-12) this.clunkEnv = 0;
     if (this.bobbinEnv < 1e-12) this.bobbinEnv = 0;
@@ -376,6 +394,11 @@ class BrakeCorner {
     if (this.steamDropEnv < 1e-12) this.steamDropEnv = 0;
     if (this.absPulseEnv < 1e-12) this.absPulseEnv = 0;
     if (this.creepSlipEnv < 1e-12) this.creepSlipEnv = 0;
+    if (this.fadeChatterEnv < 1e-12) this.fadeChatterEnv = 0;
+    if (this.coolTickEnv < 1e-12) this.coolTickEnv = 0;
+    if (this.seizeAtk < 1e-12) this.seizeAtk = 0;
+    if (this.seizeEnv < 1e-12) this.seizeEnv = 0;
+    if (this.seizeRingEnv < 1e-12) this.seizeRingEnv = 0;
     if (this.bowState < 1e-12) this.bowState = 0;
     if (this.mgukEnv < 1e-12) this.mgukEnv = 0;
     if (Math.abs(this.lugreZ) < 1e-15) this.lugreZ = 0;
@@ -384,10 +407,16 @@ class BrakeCorner {
   }
 
   step(brake, speed, roll, load, heat, preLock, wet, surf, cock, dop, bump, decel, steer, absEn = 1) {
-    const active = brake > 0.003 && speed > 0.04;
+    if (speed <= 0.25 || heat < 0.68) {
+      this.wasHotBraking = false;
+    }
+    const coolTickActive = brake === 0 && heat > 0.72 && speed > 0.5 && this.wasHotBraking;
+    const active = (brake > 0.003 && speed > 0.04) || coolTickActive;
     if (!active && this.bSmooth < 1e-5 && this.bowState < 1e-6 && this.mgukEnv < 1e-6 &&
         this.biteEnv < 1e-6 && this.clunkEnv < 1e-6 && this.bobbinEnv < 1e-6 &&
-        this.settleEnv < 1e-6 && this.absPulseEnv < 1e-6 && Math.abs(this.dcPrevY) < 1e-7) {
+        this.settleEnv < 1e-6 && this.absPulseEnv < 1e-6 && this.coolTickEnv < 1e-6 &&
+        this.seizeEnv < 1e-6 && this.seizeAtk < 1e-6 && this.seizeRingEnv < 1e-6 &&
+        Math.abs(this.dcPrevY) < 1e-7) {
       if (wet > 0.02 && speed > 1) {
         const wetTgt = clamp(wet * (0.45 + 0.55 * fade(speed, 4, 30)), 0, 1);
         this.wetFilm += (wetTgt - this.wetFilm) * this.cFilmWet;
@@ -395,6 +424,7 @@ class BrakeCorner {
         this.wetFilm *= 0.9995;
       }
       this.bPrev = brake;
+      this.prevRoll = roll;
       this.prevSpeed = speed;
       this.prevBumpAbs = Math.abs(bump);
       this.lugreZ *= 0.96;
@@ -420,6 +450,17 @@ class BrakeCorner {
     const bmp = this.bumpSmooth;
     const decG = this.decelSmooth;
     const str = this.steerSmooth;
+
+    if (brake > 0.15 && h > 0.72 && sp > 3.0) {
+      this.wasHotBraking = true;
+    }
+    const dRoll = roll - this.prevRoll;
+    this.prevRoll = roll;
+    if (dRoll < -0.15 && b > 0.25 && sp > 8) {
+      const sev = clamp((-dRoll - 0.15) / 0.75, 0.25, 1.0) * fade(sp, 8, 28) * clamp(b, 0.25, 1.0);
+      this.seizeEnv = Math.max(this.seizeEnv, sev);
+      this.seizeRingEnv = Math.max(this.seizeRingEnv, sev * 0.72);
+    }
 
     // Cornering & kerb/bump normal-load modulation:
     // Positive steer loads outside corner; positive bump (compression) loads upright instantaneously!
@@ -569,10 +610,33 @@ class BrakeCorner {
     }
     this.grainEnv *= this.grainDec;
 
+    // Thermal spectral tilt across C/SiC disc heat (0..1):
+    //   Cold glaze (< 0.28): leaner low-mid bite, brighter upper crystalline modes (4.46/5.92 kHz)
+    //   Race hot (0.45..0.85): authoritative 2.24/3.28 kHz modes + dense sintered caliper/pad bite
+    //   Blistering hot (> 0.85): subtle thermal fade chatter + sparse dry cooling ticks on release
+    const coldGlaze = 1 - fade(h, 0.12, 0.34);
+    const raceHot = fade(h, 0.36, 0.52) * (1 - 0.32 * fade(h, 0.85, 0.98));
+    const blisterHot = fade(h, 0.82, 0.96);
+    const coldLean = 1 - 0.34 * coldGlaze;
+    const hotBite = 1 + 0.14 * raceHot;
+    let fadeChatterMod = 1;
+    if (blisterHot > 0.01 && engage > 0.02) {
+      const fRate = clamp(18 + 10 * blisterHot + 3.5 * ouL, 16, 30);
+      this.fadePh += fRate * this.invSr;
+      if (this.fadePh >= 1) {
+        this.fadePh -= 0.62 + 0.76 * this.grainRng.rand01();
+        this.fadeChatterEnv = 0.50 + 0.50 * this.grainRng.rand01();
+      }
+      this.fadeChatterEnv *= this.fadeChatterDec;
+      fadeChatterMod = 1 - blisterHot * (0.20 * this.fadeChatterEnv);
+    } else if (this.fadeChatterEnv > 1e-5) {
+      this.fadeChatterEnv *= this.fadeChatterDec;
+    }
+
     const hiSpEnv = fade(rotorSp, 2.6, 21.0) * (0.44 + 0.56 * clamp(rotorSp / 56, 0, 1.25));
     const dryFactor = 1 - 0.56 * film;
     const pressCurve = Math.pow(b, 0.78) * (0.84 + 0.26 * h) * loadSqrt * diveBoost * wheelEcc;
-    const fricDrive = engage * hiSpEnv * pressCurve * dryFactor * (1 + 0.09 * ouL);
+    const fricDrive = engage * hiSpEnv * pressCurve * dryFactor * fadeChatterMod * (1 + 0.09 * ouL);
 
     // Physical J-hook slot-pass shear percussion + LuGre sintered carbon asperities -> solid ceramic disc combs!
     const slotPerc = (this.slotPulseEnv - 0.34) * (0.42 + 0.58 * (pn * 0.55 + wn * 0.45));
@@ -584,11 +648,11 @@ class BrakeCorner {
     const hiSpWeight = fade(rotorSp, 5.5, 18.0);
     const ductRoar = this.ductAeroF.stepUnitBP((pn * 0.66 + wn * 0.34) * (0.68 + 0.22 * vaneWave + 0.16 * this.slotPulseEnv))
       * (0.58 + 0.46 * clamp(rotorSp / 54, 0, 1.25)) * hiSpWeight;
-    const rotorModal = this.caliperModeA.stepUnitBP(hardDisc + slotPerc * 0.38) * 0.88
+    const rotorModal = this.caliperModeA.stepUnitBP(hardDisc + slotPerc * 0.38) * 0.88 * coldLean * hotBite
       + this.bellModeB.stepUnitBP(hardDisc * (0.78 + 0.22 * vaneWave)) * 0.72
-      + this.padShearC.stepUnitBP(hardDisc * 0.90 + padAsperity * 0.36) * 0.84
+      + this.padShearC.stepUnitBP(hardDisc * 0.90 + padAsperity * 0.36) * 0.84 * coldLean * hotBite
       + this.uprightModeD.stepUnitBP(pn * wheelEcc * (0.72 + 0.28 * this.slotPulseEnv))
-        * (0.76 + 0.30 * cock + 0.30 * clamp(decG / 2.0, 0, 1.25)) * (0.28 + 0.72 * hiSpWeight)
+        * (0.76 + 0.30 * cock + 0.30 * clamp(decG / 2.0, 0, 1.25)) * (0.28 + 0.72 * hiSpWeight) * coldLean
       + ductRoar;
     const outFriction = this.fricPostLP.stepLP(Math.tanh(rotorModal * 1.05)) * fricDrive * 1.42;
 
@@ -603,12 +667,14 @@ class BrakeCorner {
     this.bowState += (squealTarget - this.bowState) * cBow;
 
     let outSqueal = 0;
+    const loModeW = (1 - 0.52 * coldGlaze) * (1 + 0.16 * raceHot);
+    const hiModeW = 1 + 1.85 * coldGlaze - 0.20 * blisterHot;
     if (this.bowState > 1e-4) {
       const bEnv = this.bowState;
-      const m0Amp = clamp(0.58 + 0.42 * Math.tanh(ou0 * 1.15), 0.16, 1.0);
-      const m1Amp = clamp(0.48 + 0.52 * Math.tanh(ou1 * 1.22), 0.12, 0.96);
-      const m2Amp = clamp(0.36 + 0.46 * Math.tanh(ou2 * 1.18), 0.08, 0.82);
-      const m3Amp = clamp(0.24 + 0.42 * Math.tanh(ou3 * 1.15), 0.05, 0.66);
+      const m0Amp = clamp(0.58 + 0.42 * Math.tanh(ou0 * 1.15), 0.16, 1.0) * loModeW;
+      const m1Amp = clamp(0.48 + 0.52 * Math.tanh(ou1 * 1.22), 0.12, 0.96) * loModeW;
+      const m2Amp = clamp(0.36 + 0.46 * Math.tanh(ou2 * 1.18), 0.08, 0.82) * hiModeW;
+      const m3Amp = clamp(0.24 + 0.42 * Math.tanh(ou3 * 1.15), 0.05, 0.66) * hiModeW;
 
       const driftMul = (1 + 0.014 * ouP) * dop * (1 - 0.048 * h + 0.028 * b + 0.008 * this.side * str);
       this.modePh[0] += this.baseModes[0] * driftMul * TWO_PI * this.invSr;
@@ -621,10 +687,13 @@ class BrakeCorner {
 
       // Self-excited Stribeck coupling: LuGre friction + slot-edge micro-modulation excites flexural modes
       const stickDrive = (0.66 + 0.34 * Math.abs(lugreForce)) * (0.78 + 0.22 * this.slotPulseEnv);
-      const exc0 = wn * 0.46 * stickDrive + Math.sin(this.modePh[0]) * 0.095 * stickDrive + this.modalFb * 0.046 * bEnv;
+      const coldCryst = 1 + 0.55 * coldGlaze;
+      const seizeRingAdd = this.seizeRingEnv > 1e-5
+        ? (wn * 0.36 + Math.sin(this.modePh[0]) * 0.18) * this.seizeRingEnv * 0.42 : 0;
+      const exc0 = wn * 0.46 * stickDrive + Math.sin(this.modePh[0]) * 0.095 * stickDrive + this.modalFb * 0.046 * bEnv + seizeRingAdd;
       const exc1 = wn * 0.42 * stickDrive + Math.sin(this.modePh[1]) * 0.076 * stickDrive - this.modalFb * 0.034 * bEnv;
-      const exc2 = wn * 0.36 * stickDrive + Math.sin(this.modePh[2]) * 0.052 * stickDrive;
-      const exc3 = wn * 0.30 * stickDrive + Math.sin(this.modePh[3]) * 0.036 * stickDrive;
+      const exc2 = (wn * 0.36 + Math.sin(this.modePh[2]) * 0.068) * stickDrive * coldCryst;
+      const exc3 = (wn * 0.30 + Math.sin(this.modePh[3]) * 0.052) * stickDrive * coldCryst;
 
       const s0 = this.modeF[0].stepUnitBP(exc0) * m0Amp * 0.88;
       const s1 = this.modeF[1].stepUnitBP(exc1) * m1Amp * 0.66;
@@ -632,9 +701,42 @@ class BrakeCorner {
       const s3 = this.modeF[3].stepUnitBP(exc3) * m3Amp * 0.25;
       const sumModes = s0 + s1 + s2 + s3;
       this.modalFb = Math.tanh(sumModes * 1.4) * bEnv;
-      outSqueal = this.squealPostLP.stepLP(Math.tanh(sumModes * 1.35)) * bEnv * 0.94;
+      outSqueal = this.squealPostLP.stepLP(Math.tanh(sumModes * 1.35)) * Math.max(bEnv, this.seizeRingEnv * 0.22) * 0.94;
     } else {
       this.modalFb *= 0.92;
+      if (this.seizeRingEnv > 1e-5) {
+        const driftMul = (1 + 0.014 * ouP) * dop * (1 - 0.048 * h + 0.028 * b);
+        this.modePh[0] += this.baseModes[0] * driftMul * TWO_PI * this.invSr;
+        if (this.modePh[0] > TWO_PI) this.modePh[0] -= TWO_PI;
+        const ringExc = (wn * 0.40 + Math.sin(this.modePh[0]) * 0.18) * this.seizeRingEnv;
+        outSqueal = this.squealPostLP.stepLP(Math.tanh(this.modeF[0].stepUnitBP(ringExc) * 0.85)) * 0.26 * loadSqrt;
+      }
+    }
+
+    // Smooth bounded caliper-arrest wheel-lock seizure clunk (2.5 ms attack -> maxJump << 0.65)
+    let outSeize = 0;
+    if (this.seizeEnv > 1e-5 || this.seizeAtk > 1e-5 || this.seizeRingEnv > 1e-5) {
+      this.seizeAtk += (this.seizeEnv - this.seizeAtk) * this.cSeizeAtk;
+      const clunk = this.seizeClunkF.stepUnitBP((pn * 0.72 + wn * 0.28) * this.seizeAtk) * 0.72;
+      outSeize = Math.tanh(clunk * 0.95) * 0.42 * loadSqrt;
+      this.seizeEnv *= this.seizeDec;
+      this.seizeRingEnv *= this.seizeRingDec;
+    }
+
+    // Sparse dry C/SiC thermal cooling ticks (2.9–4.2 kHz) strictly gated on hot post-braking release
+    let outCoolTick = 0;
+    if (coolTickActive) {
+      const tickRate = clamp(2.8 + 4.4 * fade(h, 0.72, 0.98) + 0.04 * sp, 2.2, 8.5);
+      this.coolTickPh += tickRate * this.invSr;
+      if (this.coolTickPh >= 1) {
+        this.coolTickPh -= 0.45 + 1.15 * this.coolTickRng.rand01();
+        this.coolTickEnv = Math.max(this.coolTickEnv, 0.55 + 0.45 * this.coolTickRng.rand01());
+        this.coolTickF.tune((2900 + 1300 * this.coolTickRng.rand01()) * dop, 6.2);
+      }
+    }
+    if (this.coolTickEnv > 1e-5) {
+      outCoolTick = this.coolTickF.stepUnitBP(wn * this.coolTickEnv) * 0.18 * (0.72 + 0.28 * (1 - cock));
+      this.coolTickEnv *= this.coolTickDec;
     }
 
     // -----------------------------------------------------------------------
@@ -747,7 +849,7 @@ class BrakeCorner {
       this.absPulseEnv *= this.absPulseDec;
     }
 
-    const sum = outBite + outFriction * absDuck + outSqueal + outMguk + outCreep + outSettle + outWet + outGrit + outAbs;
+    const sum = outBite + outFriction * absDuck + outSqueal + outSeize + outCoolTick + outMguk + outCreep + outSettle + outWet + outGrit + outAbs;
 
     const dcOut = sum - this.dcPrevX + this.dcR * this.dcPrevY;
     this.dcPrevX = sum;

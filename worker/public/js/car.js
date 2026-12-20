@@ -19,6 +19,7 @@ const SCARLET = 0xed3b31;
 const REFLECT_PROBE_LAYER = 29;
 const REFLECT_CAR_LAYER = 28;
 const _ZERO_UNIFORM = { value: 0.0 };
+const _BLACK_COLOR_UNIFORM = { value: new THREE.Color(0x000000) };
 
 // tools/blender/ar01.py batches by material. Give each car its own writable
 // vertices and normals, since Crumple deforms the player independently.
@@ -3874,6 +3875,7 @@ export function buildWheel(opacity = 1, rimAccentHex = null, isRear = false) {
             normal = normalize(tbn * mapN);
           #endif`,
         );
+    applyWorldAtmosphere?.(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: false, cloudStrength: 0.55 });
   };
 
   // Smooth 17-tap Gaussian radial rotational motion blur above 15 m/s (razor-sharp below 54 km/h, zero zebra striping!)
@@ -3924,6 +3926,7 @@ export function buildWheel(opacity = 1, rimAccentHex = null, isRear = false) {
             normal = normalize(tbn * mapN);
           #endif`,
         );
+    applyWorldAtmosphere?.(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: false, cloudStrength: 0.55 });
   };
 
   // Forged alloy barrel + satin dark gunmetal spokes + CNC titanium center-lock nut with rotor thermal bounce
@@ -3964,6 +3967,7 @@ export function buildWheel(opacity = 1, rimAccentHex = null, isRear = false) {
           totalEmissiveRadiance += alBarrelCol * (pow(alBarrelH, 1.50) * 1.15 * alBarrelBand * alBarrelAxial * (0.20 + 0.80 * alInRad));
         }`,
       );
+    applyWorldAtmosphere?.(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: false, cloudStrength: 0.55 });
   };
   const alloyMesh = new THREE.Mesh(geos.alloy, alloyMat);
   alloyMesh.name = "AR-01 / machined flanges";
@@ -4002,6 +4006,7 @@ export function buildWheel(opacity = 1, rimAccentHex = null, isRear = false) {
             totalEmissiveRadiance += spGlow * (pow(spHeat, 1.45) * 0.75 * spMask);
           }`,
         );
+    applyWorldAtmosphere?.(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: false, cloudStrength: 0.55 });
   };
   const spokesMesh = new THREE.Mesh(geos.spokes, spokesMat);
   spokesMesh.name = "AR-01 / forged spokes";
@@ -4169,6 +4174,7 @@ export function buildWheel(opacity = 1, rimAccentHex = null, isRear = false) {
             totalEmissiveRadiance = bbCol * (bbRad * padTrack * holeMask) + vec3(0.76, 0.045, 0.005) * (rimCoolBleed * holeMask);
           }`,
         );
+    applyWorldAtmosphere?.(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: false, cloudStrength: 0.55 });
   };
   const discMesh = new THREE.Mesh(geos.rotor, discMat);
   discMesh.name = "AR-01 / brake rotor";
@@ -4462,11 +4468,18 @@ function createOledDisplay() {
     const indicated = Math.round(Math.max(0, speedMs) * (unit === "mph" ? 2.236936 : 3.6));
     const rpmRound = Math.round(rpm);
     const gearStr = gear === 0 ? "R" : gear === "N" ? "N" : String(gear ?? 1);
-    const flash = rpm >= 7200 && Math.sin(timeSec * 38) > 0;
+    const cueRpm = (extra && typeof extra.shiftCueRpm === "number" && Number.isFinite(extra.shiftCueRpm) && extra.shiftCueRpm >= 3000)
+      ? extra.shiftCueRpm
+      : 7200;
+    const pitLim = Boolean(extra?.pitLimiter);
+    const lchMode = Boolean(extra?.launchMode);
+    const lchOk = Boolean(lchMode && extra?.launchOk);
+    const pitWave = pitLim ? (Math.floor(timeSec * 8) & 1) : 0;
+    const flash = !pitLim && rpm >= cueRpm && Math.sin(timeSec * 38) > 0;
     const isWet = Boolean(wet || wetness > .35);
     const accel = Math.round(THREE.MathUtils.clamp(throttle, 0, 1) * 144);
     const stop = Math.round(THREE.MathUtils.clamp(brake, 0, 1) * 144);
-    const rpmFrac = THREE.MathUtils.clamp((rpm - 1500) / 6000, 0, 1);
+    const rpmFrac = THREE.MathUtils.clamp((rpm - 1500) / Math.max(1500, cueRpm + 300 - 1500), 0, 1);
 
     const delta = extra && Number.isFinite(extra.delta) ? extra.delta : null;
     const lapTimeMs = extra && Number.isFinite(extra.lapTimeMs) ? extra.lapTimeMs : null;
@@ -4527,7 +4540,7 @@ function createOledDisplay() {
 
     const deltaQ = delta === null ? "N" : Math.round(delta * 100);
     const lapQ = lapTimeMs === null ? -1 : Math.floor(lapTimeMs / 50);
-    const key = `${gearStr}|${indicated}|${unit}|${Math.round(rpmRound / 40)}|${stop}|${accel}|${flash}|${lock}|${preLock}|${isWet}|${drsOn}|${tcOn}|${absOn}|${otsOn}|${otsLabel}|${bbalQ}|${brkKey}|${deltaQ}|${lapQ}|${tFL},${tFR},${tRL},${tRR}|${gripKey}`;
+    const key = `${gearStr}|${indicated}|${unit}|${Math.round(rpmRound / 40)}|${stop}|${accel}|${flash}|${pitLim}|${pitWave}|${lchMode}|${lchOk}|${Math.round(cueRpm / 50)}|${lock}|${preLock}|${isWet}|${drsOn}|${tcOn}|${absOn}|${otsOn}|${otsLabel}|${bbalQ}|${brkKey}|${deltaQ}|${lapQ}|${tFL},${tFR},${tRL},${tRR}|${gripKey}`;
     lastDrawTime = timeSec;
     if (key === lastKey) return;
     lastKey = key;
@@ -4536,46 +4549,67 @@ function createOledDisplay() {
     if (bgRes) ctx.drawImage(bgRes.cv, 0, 0);
     else drawStaticBackdrop(ctx);
 
-    // 1. Top 24-segment progressive RPM LED bar unified with HUD (1500–7500 RPM + >=7200 cyan flash)
+    // 1. Top 24-segment progressive RPM LED bar unified with HUD & shiftCueRpm (or PIT 80 Amber/Cyan wave)
     const segs = 24;
     const litSegs = rpm < 1500 ? 0 : Math.max(1, Math.round(rpmFrac * segs));
     const segGap = 2;
     const segW = (492 - segGap * (segs - 1)) / segs;
     for (let i = 0; i < segs; i++) {
       const sx = 10 + i * (segW + segGap);
-      const segRpm = 1500 + (i / (segs - 1)) * 6000;
-      if (flash) {
+      const segRpm = 1500 + (i / (segs - 1)) * Math.max(1500, cueRpm + 300 - 1500);
+      if (pitLim) {
+        ctx.fillStyle = ((i + pitWave) & 1) === 0 ? "#ffb624" : "#19e8ff";
+      } else if (flash) {
         ctx.fillStyle = "#19e8ff";
       } else if (i < litSegs) {
-        ctx.fillStyle = segRpm < 5400 ? "#18e882" : segRpm < 6400 ? "#ffcc24" : segRpm < 7200 ? "#ff2f22" : "#19e8ff";
+        ctx.fillStyle = segRpm < cueRpm * 0.75 ? "#18e882" : segRpm < cueRpm * 0.89 ? "#ffcc24" : segRpm < cueRpm ? "#ff2f22" : "#19e8ff";
       } else {
         ctx.fillStyle = "#0d1622";
       }
       ctx.fillRect(sx, 8, segW, 16);
     }
 
-    // 2. Center Hero Gear Well (x = 182..330, y = 30..192) + BBAL % & OTS/TOW header strip
-    ctx.fillStyle = flash ? "#083d4e" : "#071019";
+    // 2. Center Hero Gear Well (x = 182..330, y = 30..192) + BBAL % / PIT 80 / LAUNCH / REV OK header strip
+    ctx.fillStyle = pitLim ? "#2b1d05" : lchMode ? (lchOk ? "#07281a" : "#251a06") : flash ? "#083d4e" : "#071019";
     ctx.fillRect(182, 30, 148, 162);
-    ctx.strokeStyle = flash ? "#19e8ff" : drsOn ? "#1cf07c" : otsOn ? "#38d8ff" : "#1f344b";
+    ctx.strokeStyle = pitLim ? "#ffb624" : lchMode ? (lchOk ? "#1cf07c" : "#ffb624") : flash ? "#19e8ff" : drsOn ? "#1cf07c" : otsOn ? "#38d8ff" : "#1f344b";
     ctx.lineWidth = 2;
     ctx.strokeRect(182, 30, 148, 162);
-    ctx.fillStyle = flash ? "#9ef6ff" : "#6a8ea8";
-    ctx.font = "800 12px 'Segoe UI', Arial, sans-serif";
-    ctx.textAlign = "left";
-    ctx.textBaseline = "middle";
-    ctx.fillText(flash ? "SHIFT" : `BB ${bbalQ.toFixed(1)}%`, 190, 44, 78);
-    // Compact OTS / TOW slipstream indicator pill in top-right of gear well
-    ctx.fillStyle = otsOn ? (extra?.otsActive ? "#a442ff" : "#18d4ff") : "#0c1622";
-    ctx.fillRect(274, 35, 48, 17);
-    ctx.strokeStyle = otsOn ? "#b2f2ff" : "#1b2e42";
-    ctx.lineWidth = 1;
-    ctx.strokeRect(274.5, 35.5, 47, 16);
-    ctx.fillStyle = otsOn ? "#030b12" : "#445e76";
-    ctx.font = "900 11px 'Segoe UI', Arial, sans-serif";
+    if (pitLim) {
+      ctx.fillStyle = "#ffb624";
+      ctx.fillRect(188, 34, 136, 20);
+      ctx.fillStyle = "#080b10";
+      ctx.font = "900 14px 'Segoe UI', Arial, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("PIT 80", 256, 44.5, 130);
+    } else if (lchMode) {
+      ctx.fillStyle = lchOk ? "#1cf07c" : "#ffb624";
+      ctx.fillRect(188, 34, 136, 20);
+      ctx.fillStyle = "#050d08";
+      ctx.font = "900 14px 'Segoe UI', Arial, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(lchOk ? "REV OK" : "LAUNCH", 256, 44.5, 130);
+    } else {
+      ctx.fillStyle = flash ? "#9ef6ff" : "#6a8ea8";
+      ctx.font = "800 12px 'Segoe UI', Arial, sans-serif";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(flash ? "SHIFT" : `BB ${bbalQ.toFixed(1)}%`, 190, 44, 78);
+      // Compact OTS / TOW slipstream indicator pill in top-right of gear well
+      ctx.fillStyle = otsOn ? (extra?.otsActive ? "#a442ff" : "#18d4ff") : "#0c1622";
+      ctx.fillRect(274, 35, 48, 17);
+      ctx.strokeStyle = otsOn ? "#b2f2ff" : "#1b2e42";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(274.5, 35.5, 47, 16);
+      ctx.fillStyle = otsOn ? "#030b12" : "#445e76";
+      ctx.font = "900 11px 'Segoe UI', Arial, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(otsLabel, 298, 44, 44);
+    }
     ctx.textAlign = "center";
-    ctx.fillText(otsLabel, 298, 44, 44);
-    ctx.fillStyle = flash ? "#19e8ff" : "#ffffff";
+    ctx.fillStyle = pitLim ? "#ffd25a" : flash ? "#19e8ff" : "#ffffff";
     ctx.font = "900 128px 'Segoe UI', Arial, sans-serif";
     ctx.fillText(gearStr, 256, 124, 134);
 
@@ -4590,7 +4624,7 @@ function createOledDisplay() {
 
     ctx.font = "800 13px 'Segoe UI', Arial, sans-serif";
     ctx.textAlign = "right";
-    ctx.fillStyle = rpm >= 7200 ? "#19e8ff" : rpm >= 6400 ? "#ff6b57" : "#ffd67a";
+    ctx.fillStyle = rpm >= cueRpm ? "#19e8ff" : rpm >= cueRpm * 0.89 ? "#ff6b57" : "#ffd67a";
     ctx.fillText(`${rpmRound} RPM`, 166, 138, 108);
     ctx.textAlign = "center";
     ctx.fillStyle = "#e8f3fb";
@@ -4869,6 +4903,10 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
         uniform float uFlopStrength;
         uniform vec3 uLiveryPosOffset;
         uniform float uBeadFlow;
+        uniform float uWetness;
+        uniform float uHeadlightInt;
+        uniform float uNearestPoleInt;
+        uniform vec3 uNearestPoleColor;
         varying vec3 vApexLocalPos;
         varying vec3 vApexObjN;
         varying vec3 vApexAxisX;
@@ -4879,15 +4917,27 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
           p3 += dot(p3, p3.yxz + 33.33);
           return fract((p3.xxy + p3.yzz) * p3.zyx);
         }
+        // Discrete 2x2 Voronoi micro-facet metallic crystal flakes (constant flat normal per flake!)
         vec3 apexFlakeLayer(vec2 uv) {
-          vec2 i = floor(uv);
+          vec2 cell = floor(uv);
           vec2 f = fract(uv);
-          vec2 w = f * f * (3.0 - 2.0 * f);
-          vec3 a = apexFlakeHash3(i);
-          vec3 b = apexFlakeHash3(i + vec2(1.0, 0.0));
-          vec3 c = apexFlakeHash3(i + vec2(0.0, 1.0));
-          vec3 d = apexFlakeHash3(i + vec2(1.0, 1.0));
-          return mix(mix(a, b, w.x), mix(c, d, w.x), w.y);
+          float bestD2 = 8.0;
+          vec3 bestH = vec3(0.5);
+          for (int dy = 0; dy <= 1; dy++) {
+            for (int dx = 0; dx <= 1; dx++) {
+              vec2 nb = vec2(float(dx), float(dy));
+              vec2 c = cell + nb - 0.5;
+              vec3 h = apexFlakeHash3(c);
+              vec2 jit = (h.xy - 0.5) * 0.72;
+              vec2 diff = nb - 0.5 + jit - f;
+              float d2 = dot(diff, diff);
+              if (d2 < bestD2) {
+                bestD2 = d2;
+                bestH = h;
+              }
+            }
+          }
+          return bestH;
         }
         vec3 apexTriFlake(vec3 p, vec3 w, float freq) {
           return apexFlakeLayer(p.zy * freq) * w.x
@@ -4904,13 +4954,13 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
         apexTriW /= max(apexTriW.x + apexTriW.y + apexTriW.z, 1e-5);
         float apexPx = length(fwidth(apexLivP));
         float apexDistFade = 1.0 - smoothstep(5.5, 16.0, length(vViewPosition));
-        float apexFlkAA1 = (1.0 - smoothstep(0.0014, 0.0046, apexPx)) * apexDistFade;
-        float apexFlkAA2 = (1.0 - smoothstep(0.00045, 0.0018, apexPx)) * apexDistFade;
-        vec3 apexFlk1 = apexFlkAA1 > 0.005 ? apexTriFlake(apexLivP, apexTriW, 920.0) : vec3(0.5);
-        vec3 apexFlk2 = apexFlkAA2 > 0.005 ? apexTriFlake(apexLivP + vec3(1.37, 2.71, 0.53), apexTriW, 2200.0) : vec3(0.5);
-        vec2 apexFlkTilt = (apexFlk1.xy - 0.5) * (apexFlkAA1 * 0.65) + (apexFlk2.xy - 0.5) * (apexFlkAA2 * 0.55);
-        float apexFlkSparkle = smoothstep(0.60, 0.88, apexFlk1.z) * (apexFlkAA1 * 0.55)
-                             + smoothstep(0.62, 0.90, apexFlk2.z) * (apexFlkAA2 * 0.78);
+        float apexFlkAA1 = (1.0 - smoothstep(0.0018, 0.0054, apexPx)) * apexDistFade;
+        float apexFlkAA2 = (1.0 - smoothstep(0.0007, 0.0024, apexPx)) * apexDistFade;
+        vec3 apexFlk1 = apexFlkAA1 > 0.005 ? apexTriFlake(apexLivP, apexTriW, 340.0) : vec3(0.5);
+        vec3 apexFlk2 = apexFlkAA2 > 0.005 ? apexTriFlake(apexLivP + vec3(1.37, 2.71, 0.53), apexTriW, 780.0) : vec3(0.5);
+        vec2 apexFlkTilt = (apexFlk1.xy - 0.5) * (apexFlkAA1 * 0.72) + (apexFlk2.xy - 0.5) * (apexFlkAA2 * 0.58);
+        float apexFlkSparkle = smoothstep(0.56, 0.88, apexFlk1.z) * (apexFlkAA1 * 0.62)
+                             + smoothstep(0.60, 0.90, apexFlk2.z) * (apexFlkAA2 * 0.82);
         vec3 apexV = normalize(vViewPosition);
         float apexCarbFoot = max(max(fwidth(apexLivP.x), fwidth(apexLivP.y)), fwidth(apexLivP.z)) * 16.0;
         float apexCarbAA = (1.0 - smoothstep(0.45, 1.55, apexCarbFoot)) * apexDistFade;
@@ -5063,6 +5113,20 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
             vec3 bPertView = bPertObj.x * vApexAxisX + bPertObj.y * vApexAxisY + bPertObj.z * vApexAxisZ;
             clearcoatNormal = normalize(clearcoatNormal + bPertView * (clearcoatNormalScale.x * 1.45 * faceDirection));
           }
+        #endif
+        #ifdef USE_CLEARCOAT
+          // Analytic dry clearcoat lacquer orange-peel normal micro-ripple (freq ~42 rad/m, amp 0.0075, fading 3->11 m),
+          // blending smoothly into raindrop normals as uWetness rises.
+          float opDistFade = 1.0 - smoothstep(3.0, 11.0, length(vViewPosition));
+          float opDryMask = (1.0 - smoothstep(0.05, 0.65, clamp(uWetness, 0.0, 1.0))) * opDistFade * apexPaintMask;
+          if (opDryMask > 0.005) {
+            vec3 opP = apexLivP * 42.0;
+            float opGx = cos(opP.x + sin(opP.z * 0.73)) * cos(opP.y * 0.81) + 0.5 * cos(opP.x * 1.63 - opP.z * 1.17);
+            float opGy = cos(opP.y + sin(opP.x * 0.79)) * cos(opP.z * 0.85) + 0.5 * cos(opP.y * 1.57 + opP.x * 1.11);
+            float opGz = cos(opP.z + sin(opP.y * 0.77)) * cos(opP.x * 0.83) + 0.5 * cos(opP.z * 1.61 - opP.y * 1.13);
+            vec3 opView = opGx * vApexAxisX + opGy * vApexAxisY + opGz * vApexAxisZ;
+            clearcoatNormal = normalize(clearcoatNormal + opView * (0.0075 * opDryMask * faceDirection));
+          }
         #endif`,
       )
       .replace(
@@ -5113,6 +5177,24 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
             }
           }
         #endif
+        // Secondary overhead sky / night stadium floodlight micro-facet flake sparkle
+        if (apexFlkAA1 > 0.005 && apexPaintMask > 0.05) {
+          vec3 apexSkyKey = normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
+          float apexSkyNdl = dot(normal, apexSkyKey);
+          if (apexSkyNdl > 0.05) {
+            vec3 apexSkyH = normalize(apexSkyKey + apexV);
+            float apexSkyFlk = pow(max(dot(apexSkyH, apexFlakeN), 0.0), 34.0);
+            float apexSkyVis = smoothstep(0.05, 0.35, apexSkyNdl);
+            float apexCoatD = mix(0.24, 1.0, smoothstep(0.22, 0.82, apexLivSpec.b));
+            vec3 apexFlkSkyCol = mix(diffuseColor.rgb * 0.48 + uFlakeTint * 0.52, uFlakeTint, apexFlk1.z);
+            vec3 apexOverheadKey = mix(uSkyHorizonColor, uSkyTopColor, 0.35) * 0.24
+              + uNearestPoleColor * (uNearestPoleInt * 0.65)
+              + vec3(0.28, 0.30, 0.36) * (uHeadlightInt * 0.45);
+            vec3 apexSkyFlkAdd = apexFlkSkyCol * apexOverheadKey
+              * (apexSkyFlk * (0.20 + 0.80 * apexFlkSparkle) * apexSkyVis * apexPaintMask * apexCoatD * (1.0 - apexPanelSeam * 0.90));
+            reflectedLight.indirectSpecular += apexSkyFlkAdd;
+          }
+        }
         reflectedLight.directSpecular = reflectedLight.directSpecular / (1.0 + reflectedLight.directSpecular * 0.20);
         reflectedLight.directSpecular *= (1.0 - apexPanelSeam * 0.82);
         #ifdef USE_CLEARCOAT
@@ -5135,7 +5217,7 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
  * compression, obsidian undercut cavity shadowing, cockpit night OLED bounce fill,
  * optional inboard brake-rotor thermal bounce, and world shadows.
  */
-function applyTriplanarCarbonShader(mat, tag = "carbon", brakeThermal = null, rearBounce = null, nightFill = null, beadFlow = null) {
+function applyTriplanarCarbonShader(mat, tag = "carbon", brakeThermal = null, rearBounce = null, nightFill = null, beadFlow = null, shiftGlowCol = null) {
   if (!mat) return mat;
   const hasThermal = !!brakeThermal;
   const hasRearBounce = !!rearBounce;
@@ -5161,6 +5243,7 @@ function applyTriplanarCarbonShader(mat, tag = "carbon", brakeThermal = null, re
     }
     if (hasNightFill) {
       shader.uniforms.uCockpitNightFill = nightFill;
+      shader.uniforms.uShiftGlowCol = shiftGlowCol ?? _BLACK_COLOR_UNIFORM;
     }
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -5191,9 +5274,10 @@ function applyTriplanarCarbonShader(mat, tag = "carbon", brakeThermal = null, re
         "#include <common>",
         `#include <common>
         uniform float uBeadFlow;
+        uniform float uHeadlightInt;
         ${hasThermal ? "uniform float uBrakeHeat;\nuniform float uSideSign;" : ""}
         ${hasRearBounce ? "uniform float uRearBounce;" : ""}
-        ${hasNightFill ? "uniform float uCockpitNightFill;" : ""}
+        ${hasNightFill ? "uniform float uCockpitNightFill;\nuniform vec3 uShiftGlowCol;" : ""}
         varying vec3 vCarbonPos;
         varying vec3 vCarbonObjN;
         varying vec3 vCarbonAxisX;
@@ -5203,6 +5287,13 @@ function applyTriplanarCarbonShader(mat, tag = "carbon", brakeThermal = null, re
           return texture2D(tex, p.zy * scale) * w.x
                + texture2D(tex, p.xz * scale) * w.y
                + texture2D(tex, p.xy * scale) * w.z;
+        }
+        float apexAnisoGGX(vec3 H, vec3 N, vec3 Tf, vec3 Bf, float aT, float aB) {
+          float NdotH = max(dot(N, H), 0.0);
+          float TdotH = dot(Tf, H) / aT;
+          float BdotH = dot(Bf, H) / aB;
+          float d = TdotH * TdotH + BdotH * BdotH + NdotH * NdotH;
+          return 1.0 / max(3.14159265 * aT * aB * d * d, 1e-4);
         }`,
       )
       .replace(
@@ -5346,6 +5437,67 @@ function applyTriplanarCarbonShader(mat, tag = "carbon", brakeThermal = null, re
             clearcoatNormal = normalize(clearcoatNormal + cbPertView * (clearcoatNormalScale.x * 1.45 * faceDirection));
           }
         #endif`,
+      )
+      .replace(
+        "#include <lights_fragment_end>",
+        `#include <lights_fragment_end>
+        // True orthogonal warp/weft anisotropic 2x2 twill carbon GGX micro-filament specular lobe
+        // (alphaT = 0.14, alphaB = 0.46) evaluated underneath Three.js isotropic clearcoat!
+        {
+          float cAnisoDist = (1.0 - smoothstep(6.0, 14.0, length(vViewPosition))) * cWeaveAA;
+          if (cAnisoDist > 0.005) {
+            vec3 cAbsN = abs(cObjN);
+            vec2 cTwUv;
+            vec3 cRawT;
+            if (cAbsN.x >= cAbsN.y && cAbsN.x >= cAbsN.z) {
+              cTwUv = vCarbonPos.zy * cWeaveScale;
+              cRawT = vCarbonAxisZ;
+            } else if (cAbsN.y >= cAbsN.z) {
+              cTwUv = vCarbonPos.xz * cWeaveScale;
+              cRawT = vCarbonAxisX;
+            } else {
+              cTwUv = vCarbonPos.xy * cWeaveScale;
+              cRawT = vCarbonAxisX;
+            }
+            vec3 cTProj = cRawT - normal * dot(cRawT, normal);
+            float cTLen = length(cTProj);
+            vec3 cT = cTLen > 1e-4
+              ? (cTProj / cTLen)
+              : normalize(cross(normal, abs(normal.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
+            vec3 cB = normalize(cross(normal, cT));
+            vec2 cTwCell = vec2(floor(cTwUv.x * 64.0), floor(-cTwUv.y * 64.0));
+            float isWarp = step(mod(cTwCell.x + cTwCell.y, 4.0), 1.999);
+            vec3 cTf = isWarp > 0.5 ? cT : cB;
+            vec3 cBf = isWarp > 0.5 ? cB : -cT;
+            vec3 cView = normalize(vViewPosition);
+            float cNdv = max(dot(normal, cView), 0.05);
+            float cFres = 0.045 + 0.955 * pow(1.0 - cNdv, 4.0);
+            vec3 cSunV = normalize((viewMatrix * vec4(normalize(uSunDir), 0.0)).xyz);
+            float cSunNdl = max(dot(normal, cSunV), 0.0);
+            float cSunGate = clamp(
+              (reflectedLight.directDiffuse.r + reflectedLight.directDiffuse.g + reflectedLight.directDiffuse.b) * 3.0 +
+              (reflectedLight.directSpecular.r + reflectedLight.directSpecular.g + reflectedLight.directSpecular.b) * 1.6,
+              0.0, 1.0
+            );
+            if (cSunNdl > 0.01 && cSunGate > 0.005) {
+              vec3 cHs = normalize(cSunV + cView);
+              float cDs = apexAnisoGGX(cHs, normal, cTf, cBf, 0.14, 0.46);
+              float cVisS = 0.25 / max(cSunNdl + cNdv, 0.18);
+              vec3 cSunTint = mix(vec3(0.92, 0.96, 1.02), uSunGlowColor, 0.35);
+              reflectedLight.directSpecular += cSunTint * (cDs * cVisS * cFres * cSunNdl * cSunGate * cAnisoDist * 0.16);
+            }
+            vec3 cSkyV = normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
+            float cSkyNdl = max(dot(normal, cSkyV), 0.0);
+            float cIndGate = clamp(dot(reflectedLight.indirectDiffuse + reflectedLight.indirectSpecular, vec3(0.333)) * 2.4, 0.0, 1.0);
+            if (cSkyNdl > 0.02 && cIndGate > 0.005) {
+              vec3 cHk = normalize(cSkyV + cView);
+              float cDk = apexAnisoGGX(cHk, normal, cTf, cBf, 0.14, 0.46);
+              float cVisK = 0.25 / max(cSkyNdl + cNdv, 0.20);
+              vec3 cSkyCol = mix(uSkyHorizonColor, uSkyTopColor, 0.35) + vec3(0.20, 0.22, 0.28) * uHeadlightInt;
+              reflectedLight.indirectSpecular += cSkyCol * (cDk * cVisK * cFres * cSkyNdl * cIndGate * cAnisoDist * 0.11);
+            }
+          }
+        }`,
       );
     if (isBulkhead) {
       shader.fragmentShader = shader.fragmentShader.replace(
@@ -5393,8 +5545,13 @@ function applyTriplanarCarbonShader(mat, tag = "carbon", brakeThermal = null, re
       shader.fragmentShader = shader.fragmentShader.replace(
         "#include <emissivemap_fragment>",
         `#include <emissivemap_fragment>
-        if (uCockpitNightFill > 0.001) {
-          totalEmissiveRadiance += (diffuseColor.rgb * 0.68 + vec3(0.007, 0.0095, 0.0125)) * vec3(0.84, 0.94, 1.08) * (uCockpitNightFill * 0.50);
+        if (uCockpitNightFill > 0.001 || dot(uShiftGlowCol, uShiftGlowCol) > 1e-5) {
+          float ckPanelDist = length(vCarbonPos - vec3(0.0, 0.36, 0.50));
+          float ckPanelFalloff = exp(-ckPanelDist * ckPanelDist * 5.2);
+          vec3 ckOledSpill = (diffuseColor.rgb * 0.68 + vec3(0.007, 0.0095, 0.0125)) * vec3(0.84, 0.94, 1.08)
+            * (uCockpitNightFill * (0.42 + 0.38 * ckPanelFalloff));
+          vec3 ckShiftSpill = (diffuseColor.rgb * 0.72 + vec3(0.010, 0.012, 0.015)) * uShiftGlowCol * (0.20 * ckPanelFalloff);
+          totalEmissiveRadiance += ckOledSpill + ckShiftSpill;
         }`,
       );
     }
@@ -5572,6 +5729,7 @@ function applyExhaustPatinaShader(mat, exhaustGlowUniform = null) {
           totalEmissiveRadiance += exhCol * (pow(exhHot, 1.35) * 3.8 * max(exhCore, exhLip) * exhWeld);
         }`,
       );
+    applyWorldAtmosphere?.(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: false, cloudStrength: 0.55 });
   };
   return mat;
 }
@@ -5779,6 +5937,7 @@ function applyCockpitLiningShader(mat) {
         reflectedLight.indirectDiffuse *= lCockpitAO;
         reflectedLight.indirectSpecular *= lCockpitAO * 0.24;`,
       );
+    applyWorldAtmosphere?.(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: false, cloudStrength: 0.55 });
   };
   return mat;
 }
@@ -6732,9 +6891,10 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   drsFlapPaintSolid.userData.dryCcRough = 0.015;
   drsFlapPaintSolid.userData.wetCcRough = 0.010;
 
-  // Shared car-instance uniforms: rear taillight bounce + cockpit-only night OLED/dash bounce fill
+  // Shared car-instance uniforms: rear taillight bounce + cockpit-only night/wet OLED & shift-LED bounce fill
   const rearTaillightBounce = { value: 0 };
   const cockpitNightFill = { value: 0 };
+  const shiftGlowCol = { value: new THREE.Color(0x000000) };
   const cockpitNightMats = [];
 
   // Satin-gloss carbon-black livery contrast panels (sidepod undercut, nose spine, shark fin)
@@ -6802,7 +6962,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         clearcoat: 0.48,
         clearcoatRoughness: 0.22,
         envMapIntensity: 0.62,
-      }), "halo", null, null, cockpitNightFill, beadFlow)
+      }), "halo", null, null, cockpitNightFill, beadFlow, shiftGlowCol)
     : stdMat(CARBON_DARK, { metalness: 0.12, roughness: 0.38 });
   haloCarbonMat.userData.dryCcRough = 0.22;
   haloCarbonMat.userData.wetCcRough = 0.08;
@@ -6820,7 +6980,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         clearcoat: 0.56,
         clearcoatRoughness: 0.18,
         envMapIntensity: 0.65,
-      }), "cockpit", null, null, cockpitNightFill)
+      }), "cockpit", null, null, cockpitNightFill, null, shiftGlowCol)
     : stdMat(CARBON_DARK, { metalness: 0.14, roughness: 0.42 });
   cockpitCarbonTrimMat.userData.dryCcRough = 0.18;
   cockpitCarbonTrimMat.userData.wetCcRough = 0.08;
@@ -6851,7 +7011,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         clearcoat: 0.48,
         clearcoatRoughness: 0.22,
         envMapIntensity: 0.56,
-      }), "bulkhead", null, null, cockpitNightFill)
+      }), "bulkhead", null, null, cockpitNightFill, null, shiftGlowCol)
     : stdMat(0x282d36, { metalness: 0.12, roughness: 0.48 });
 
   const accentMat = stdMat(translucent ? colorHex : 0xf8f8f6, {
@@ -6925,6 +7085,12 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     roughness: 0.18,
     envMapIntensity: 1.4,
   });
+  if (!translucent) {
+    titaniumMat.customProgramCacheKey = () => "apex_titanium_atmo_2026";
+    titaniumMat.onBeforeCompile = (shader) => {
+      applyWorldAtmosphere?.(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: false, cloudStrength: 0.55 });
+    };
+  }
   const heatBlueMat = translucent
     ? stdMat(0x77788b, { metalness: 0.92, roughness: 0.22, envMapIntensity: 1.4 })
     : applyExhaustPatinaShader(stdMat(0x888c98, {
@@ -6941,6 +7107,12 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     emissive: new THREE.Color(0xff420c),
     emissiveIntensity: 0.05,
   });
+  if (!translucent) {
+    exhaustInnerMat.customProgramCacheKey = () => "apex_exhaust_inner_atmo_2026";
+    exhaustInnerMat.onBeforeCompile = (shader) => {
+      applyWorldAtmosphere?.(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: false, cloudStrength: 0.55 });
+    };
+  }
 
   const radiatorMat = translucent
     ? stdMat(0x10141c, { metalness: 0.14, roughness: 0.88, envMapIntensity: 0.10 })
@@ -8116,6 +8288,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   const mirrorWetUniform = { value: 0 };
   const mirrorTimeUniform = { value: 0 };
   const mirrorSpeedUniform = { value: 0 };
+  const mirrorNightUniform = { value: 0 };
   const _mirrorTaggedRoots = new WeakSet();
   let _lastMirrorSceneKids = -1;
   const rearAim = new THREE.Vector3();
@@ -8166,19 +8339,25 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       const useHalfFloat = !!(renderer.capabilities?.isWebGL2 &&
         (renderer.extensions?.has?.("EXT_color_buffer_half_float") ||
          renderer.extensions?.has?.("EXT_color_buffer_float")));
-      rearTarget = new THREE.WebGLRenderTarget(896, 192, {
+      rearTarget = new THREE.WebGLRenderTarget(1024, 256, {
         type: useHalfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType,
         colorSpace: THREE.LinearSRGBColorSpace,
         depthBuffer: true,
         stencilBuffer: false,
+        generateMipmaps: true,
+        minFilter: THREE.LinearMipmapLinearFilter,
+        magFilter: THREE.LinearFilter,
+        anisotropy: 4,
       });
-      rearView = new THREE.PerspectiveCamera(31, 896 / 192, 0.15, 2400);
+      rearView = new THREE.PerspectiveCamera(31, 1024 / 256, 0.15, 2400);
       mirrorFeed = new THREE.MeshBasicMaterial({ color: 0xb2b8c0, map: rearTarget.texture });
       mirrorFeed.customProgramCacheKey = () => "apex_mirror_feed_2026_v2";
       mirrorFeed.onBeforeCompile = (shader) => {
         shader.uniforms.uMirrorWet = mirrorWetUniform;
         shader.uniforms.uTime = mirrorTimeUniform;
         shader.uniforms.uSpeed = mirrorSpeedUniform;
+        shader.uniforms.uMirrorNight = mirrorNightUniform;
+        shader.uniforms.uHeadlightInt = WORLD_ATMO.uHeadlightInt;
         shader.vertexShader =
           "attribute vec2 aMirrorUv;\nvarying vec2 vMirrorLocal;\nvarying vec3 vMirrorViewN;\nvarying vec3 vMirrorViewDir;\n" +
           shader.vertexShader.replace(
@@ -8189,7 +8368,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
             vMirrorViewDir = -mvPosition.xyz;`,
           );
         shader.fragmentShader =
-          "uniform float uMirrorWet;\nuniform float uTime;\nuniform float uSpeed;\nvarying vec2 vMirrorLocal;\nvarying vec3 vMirrorViewN;\nvarying vec3 vMirrorViewDir;\n" +
+          "uniform float uMirrorWet;\nuniform float uTime;\nuniform float uSpeed;\nuniform float uMirrorNight;\nuniform float uHeadlightInt;\nvarying vec2 vMirrorLocal;\nvarying vec3 vMirrorViewN;\nvarying vec3 vMirrorViewDir;\n" +
           shader.fragmentShader.replace(
             "#include <map_fragment>",
             `#ifdef USE_MAP
@@ -8218,10 +8397,10 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
                   float rad = 0.11 + fract(h * 71.3) * 0.11;
                   float dist = length(d);
                   if (dist < rad) {
-                    float dome = smoothstep(rad, rad * 0.2, dist);
+                    float dome = 1.0 - smoothstep(rad * 0.2, rad, dist);
                     mUv = clamp(mUv - d * (0.036 * dome * wAmt), vec2(0.002), vec2(0.998));
                     mRing = smoothstep(rad * 0.70, rad, dist) * 0.20 * wAmt;
-                    mSpec = max(mSpec, smoothstep(rad * 0.55, 0.0, length(d - vec2(-rad * 0.26, rad * 0.28))) * 0.24 * wAmt);
+                    mSpec = max(mSpec, (1.0 - smoothstep(0.0, rad * 0.55, length(d - vec2(-rad * 0.26, rad * 0.28)))) * 0.24 * wAmt);
                   }
                 }
                 // Secondary smaller aerodynamic bead layer for tactile wet glass depth
@@ -8235,20 +8414,26 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
                   float rad2 = 0.09 + fract(h2 * 53.7) * 0.09;
                   float dist2 = length(d2);
                   if (dist2 < rad2) {
-                    float dome2 = smoothstep(rad2, rad2 * 0.2, dist2);
+                    float dome2 = 1.0 - smoothstep(rad2 * 0.2, rad2, dist2);
                     mUv = clamp(mUv - d2 * (0.022 * dome2 * wAmt), vec2(0.002), vec2(0.998));
-                    mSpec = max(mSpec, smoothstep(rad2 * 0.5, 0.0, length(d2 - vec2(-rad2 * 0.24, rad2 * 0.26))) * 0.16 * wAmt);
+                    mSpec = max(mSpec, (1.0 - smoothstep(0.0, rad2 * 0.5, length(d2 - vec2(-rad2 * 0.24, rad2 * 0.26)))) * 0.16 * wAmt);
                   }
                 }
               }
               vec4 sampledDiffuseColor = texture2D(map, mUv);
               if (mRing > 0.0) sampledDiffuseColor.rgb *= 1.0 - mRing;
+              // Electrochromic sapphire night headlight auto-dimming (compresses following high-beam glare!)
+              float mNight = clamp(max(uMirrorNight, uHeadlightInt), 0.0, 1.0);
+              float mLum = dot(sampledDiffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722));
+              float mDazzle = smoothstep(0.55, 2.20, mLum) * mNight;
+              vec3 mElectroTint = mix(vec3(0.96, 0.99, 1.03), vec3(0.62, 0.78, 1.04), mDazzle * 0.70 + mNight * 0.18);
+              sampledDiffuseColor.rgb /= (1.0 + max(0.0, mLum - 0.75) * mNight * 0.75);
               float mR2 = dot(vMirrorLocal, vMirrorLocal);
               float mVig = 1.0 - smoothstep(0.45, 1.35, mR2) * 0.34;
               // Crisp anti-glare sapphire automotive mirror tint, subtle Fresnel glass sheen & droplet catchlight
               float mNdv = clamp(abs(dot(normalize(vMirrorViewN), normalize(vMirrorViewDir))), 0.0, 1.0);
               float mFres = pow(1.0 - mNdv, 3.2);
-              sampledDiffuseColor.rgb *= vec3(0.96, 0.99, 1.03) * mVig;
+              sampledDiffuseColor.rgb *= mElectroTint * mVig;
               sampledDiffuseColor.rgb += vec3(0.11, 0.14, 0.18) * (mFres * (0.42 + 0.26 * uMirrorWet)) + vec3(0.85, 0.92, 1.0) * mSpec;
               diffuseColor *= sampledDiffuseColor;
             #endif`,
@@ -9022,8 +9207,12 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
             varying vec3 vScreenV;
             vec3 apexScreenRain(vec2 uv, float t, float spd) {
               float spdNorm = smoothstep(5.0, 48.0, spd);
-              // Layer 1: primary rain beads sliding upward (+v) under nose aero slipstream
-              vec2 g1 = vec2(uv.x * 28.0, uv.y * 6.5 - t * (0.22 + spdNorm * 2.15));
+              float slipStreak = 1.0 + smoothstep(10.0, 68.0, spd) * 3.4;
+              // Rotate droplets gently outward along curved nose-brow slipstream streamlines
+              float outBias = (uv.x - 0.5) * 0.52 * smoothstep(10.0, 68.0, spd);
+              vec2 flowUv = vec2(uv.x - outBias * uv.y * 0.22, uv.y);
+              // Layer 1: primary rain beads stretching upward/outward under high-speed aero slipstream
+              vec2 g1 = vec2(flowUv.x * 28.0, flowUv.y * (6.5 / mix(1.0, 2.1, smoothstep(10.0, 68.0, spd))) - t * (0.22 + spdNorm * 2.55));
               vec2 c1 = floor(g1);
               vec2 f1 = fract(g1) - 0.5;
               float h1 = fract(sin(dot(c1, vec2(127.1, 311.7))) * 43758.5453);
@@ -9032,28 +9221,28 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
               if (h1 > 0.48) {
                 vec2 j1 = (vec2(fract(h1 * 19.7), fract(h1 * 43.3)) - 0.5) * 0.34;
                 vec2 d1 = f1 - j1;
-                d1.y *= mix(1.0, 0.42, spdNorm);
+                d1.y /= slipStreak;
                 float r1 = 0.14 + fract(h1 * 71.9) * 0.12;
                 float l1 = length(d1);
                 if (l1 < r1) {
-                  float dome1 = smoothstep(r1, r1 * 0.18, l1);
+                  float dome1 = 1.0 - smoothstep(r1 * 0.18, r1, l1);
                   nOff += (d1 / max(r1, 1e-3)) * dome1 * 0.55;
                   mask = max(mask, dome1);
                 }
               }
-              // Layer 2: fast upward-streaking aero rain rivulets across the curved brow
-              vec2 g2 = vec2(uv.x * 46.0 + 3.1, uv.y * mix(10.5, 3.8, spdNorm) - t * (0.45 + spdNorm * 3.90));
+              // Layer 2: fast upward/outward-streaking aero rain rivulets across the curved brow
+              vec2 g2 = vec2(flowUv.x * 46.0 + 3.1, flowUv.y * (10.5 / mix(1.0, 3.1, smoothstep(10.0, 68.0, spd))) - t * (0.45 + spdNorm * 4.40));
               vec2 c2 = floor(g2);
               vec2 f2 = fract(g2) - 0.5;
               float h2 = fract(sin(dot(c2, vec2(269.5, 183.3))) * 43758.5453);
               if (h2 > 0.56) {
                 vec2 j2 = (vec2(fract(h2 * 31.3), fract(h2 * 67.1)) - 0.5) * 0.36;
                 vec2 d2 = f2 - j2;
-                d2.y *= mix(0.85, 0.28, spdNorm);
+                d2.y /= (slipStreak * 1.15);
                 float r2 = 0.11 + fract(h2 * 53.7) * 0.09;
                 float l2 = length(d2);
                 if (l2 < r2) {
-                  float dome2 = smoothstep(r2, r2 * 0.20, l2);
+                  float dome2 = 1.0 - smoothstep(r2 * 0.20, r2, l2);
                   nOff += (d2 / max(r2, 1e-3)) * dome2 * 0.38;
                   mask = max(mask, dome2 * 0.85);
                 }
@@ -9369,8 +9558,8 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
             normalScale: new THREE.Vector2(0.62, 0.62),
             roughness: 0.93,
             metalness: 0.0,
-            sheen: 0.28,
-            sheenRoughness: 0.76,
+            sheen: 0.65,
+            sheenRoughness: 0.74,
             sheenColor: new THREE.Color(0x3a404e),
             envMapIntensity: 0.20,
           })
@@ -9690,6 +9879,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
                   `#include <metalnessmap_fragment>
                   metalnessFactor = mix(metalnessFactor, 0.92, hVisorMask);`,
                 );
+            applyWorldAtmosphere?.(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: false, cloudStrength: 0.55 });
           };
           heroHelmetMats.push(phys);
           n.material = phys;
@@ -9732,6 +9922,12 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
           envMapIntensity: 1.4,
         })
       : stdMat(0xe8eef6, { metalness: 0.35, roughness: 0.22 });
+    if (!translucent) {
+      helmetMat.customProgramCacheKey = () => "apex_proc_helmet_atmo_2026";
+      helmetMat.onBeforeCompile = (shader) => {
+        applyWorldAtmosphere?.(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: false, cloudStrength: 0.55 });
+      };
+    }
     procHelmetMat = helmetMat;
     if (teamPack.helmetMap) {
       helmetMat.map = teamPack.helmetMap;
@@ -9969,8 +10165,8 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
           normalScale: new THREE.Vector2(0.62, 0.62),
           roughness: 0.93,
           metalness: 0.0,
-          sheen: 0.28,
-          sheenRoughness: 0.76,
+          sheen: 0.65,
+          sheenRoughness: 0.74,
           sheenColor: new THREE.Color(0x3a404e),
           emissive: new THREE.Color(0x5a7488),
           emissiveIntensity: 0.0,
@@ -9986,6 +10182,25 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
           emissiveIntensity: 0.0,
           envMapIntensity: 0.22,
         });
+    alcantaraMat.customProgramCacheKey = () => "apex_alcantara_cockpit_2026_v2";
+    alcantaraMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uShiftGlowCol = shiftGlowCol;
+      shader.vertexShader =
+        "varying vec3 vAlcPos;\n" +
+        shader.vertexShader.replace("#include <begin_vertex>", "#include <begin_vertex>\nvAlcPos = position;");
+      shader.fragmentShader =
+        "uniform vec3 uShiftGlowCol;\nvarying vec3 vAlcPos;\n" +
+        shader.fragmentShader.replace(
+          "#include <emissivemap_fragment>",
+          `#include <emissivemap_fragment>
+          if (dot(uShiftGlowCol, uShiftGlowCol) > 1e-5) {
+            float alcD = length(vAlcPos - vec3(0.0, 0.36, 0.50));
+            float alcFall = exp(-alcD * alcD * 4.8);
+            totalEmissiveRadiance += (diffuseColor.rgb * 0.60 + vec3(0.008, 0.010, 0.014)) * uShiftGlowCol * (0.16 * alcFall);
+          }`,
+        );
+      applyWorldAtmosphere?.(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: false, cloudStrength: 0.55 });
+    };
     cockpitNightMats.push({ mat: alcantaraMat, peak: 0.036 });
     const consoleGlowCyanMat = stdMat(0x10222a, {
       emissive: new THREE.Color(0x52c4d4),
@@ -11308,6 +11523,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   // 5 Green (1500–5400) -> 5 Amber (5400–6400) -> 5 Red (6400–7200); all 15 flash cyan at >= 7200 RPM
   const shiftColors = [0x1af064, 0xffc438, 0xff3624].map(c => new THREE.Color(c));
   const shiftFlashColor = new THREE.Color(0x19e8ff);
+  const shiftPitAmberColor = new THREE.Color(0xffb624);
   const shiftThresholds = [
     1500, 2280, 3060, 3840, 4620,
     5400, 5600, 5800, 6000, 6200,
@@ -11336,8 +11552,8 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
             metalness: src.metalness ?? 0.28,
             clearcoat: 0.58,
             clearcoatRoughness: 0.16,
-            sheen: 0.68,
-            sheenRoughness: 0.62,
+            sheen: 0.65,
+            sheenRoughness: 0.74,
             sheenColor: new THREE.Color(0x768092),
             envMapIntensity: 1.25,
           });
@@ -11345,8 +11561,12 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
           wheelPhys.customProgramCacheKey = () => "apex_hero_wheel_suede_2026_v3";
           wheelPhys.onBeforeCompile = (shader) => {
             shader.uniforms.uCockpitNightFill = cockpitNightFill;
+            shader.uniforms.uShiftGlowCol = shiftGlowCol;
+            shader.vertexShader =
+              "varying vec3 vWheelLocalPos;\n" +
+              shader.vertexShader.replace("#include <begin_vertex>", "#include <begin_vertex>\nvWheelLocalPos = position;");
             shader.fragmentShader =
-              "uniform float uCockpitNightFill;\n" +
+              "uniform float uCockpitNightFill;\nuniform vec3 uShiftGlowCol;\nvarying vec3 vWheelLocalPos;\n" +
               shader.fragmentShader
                 .replace(
                   "#include <lights_physical_fragment>",
@@ -11362,10 +11582,14 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
                 .replace(
                   "#include <emissivemap_fragment>",
                   `#include <emissivemap_fragment>
-                  if (uCockpitNightFill > 0.001) {
-                    totalEmissiveRadiance += (diffuseColor.rgb * 0.55 + vec3(0.010, 0.013, 0.017)) * vec3(0.84, 0.94, 1.08) * (uCockpitNightFill * 0.52);
+                  if (uCockpitNightFill > 0.001 || dot(uShiftGlowCol, uShiftGlowCol) > 1e-5) {
+                    float whD = length(vWheelLocalPos - vec3(0.0, 0.04, 0.02));
+                    float whFall = exp(-whD * whD * 22.0);
+                    totalEmissiveRadiance += (diffuseColor.rgb * 0.55 + vec3(0.010, 0.013, 0.017)) * vec3(0.84, 0.94, 1.08) * (uCockpitNightFill * (0.45 + 0.35 * whFall));
+                    totalEmissiveRadiance += (diffuseColor.rgb * 0.65 + vec3(0.012, 0.015, 0.018)) * uShiftGlowCol * (0.24 * whFall);
                   }`,
                 );
+            applyWorldAtmosphere?.(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: false, cloudStrength: 0.55 });
           };
           n.material = wheelPhys;
         }
@@ -11637,6 +11861,24 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         emissive: new THREE.Color(0x5a7488),
         emissiveIntensity: 0.0,
       });
+      plateMat.customProgramCacheKey = () => "apex_proc_wheel_plate_atmo_2026";
+      plateMat.onBeforeCompile = (shader) => {
+        shader.uniforms.uShiftGlowCol = shiftGlowCol;
+        shader.vertexShader =
+          "varying vec3 vPlatePos;\n" +
+          shader.vertexShader.replace("#include <begin_vertex>", "#include <begin_vertex>\nvPlatePos = position;");
+        shader.fragmentShader =
+          "uniform vec3 uShiftGlowCol;\nvarying vec3 vPlatePos;\n" +
+          shader.fragmentShader.replace(
+            "#include <emissivemap_fragment>",
+            `#include <emissivemap_fragment>
+            if (dot(uShiftGlowCol, uShiftGlowCol) > 1e-5) {
+              float plD = length(vPlatePos - vec3(0.0, 0.04, -0.018));
+              totalEmissiveRadiance += (diffuseColor.rgb * 0.60 + vec3(0.010, 0.012, 0.016)) * uShiftGlowCol * (0.22 * exp(-plD * plD * 22.0));
+            }`,
+          );
+        applyWorldAtmosphere?.(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: false, cloudStrength: 0.55 });
+      };
       cockpitNightMats.push({ mat: plateMat, peak: 0.040 });
       const { position, uv } = swPlateGeo.attributes;
       for (let k = 0; k < position.count; ++k) {
@@ -11646,7 +11888,40 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     steerWheel.add(new THREE.Mesh(swPlateGeo, plateMat));
 
     // Ergonomic sculpted left & right Alcantara/rubber hand grips + rear carbon shift paddles
-    const gripMat = stdMat(0x1b1e25, { roughness: 0.94, metalness: 0.04 });
+    const gripMat = (!translucent && typeof THREE.MeshPhysicalMaterial === "function")
+      ? new THREE.MeshPhysicalMaterial({
+          color: 0x1b1e25,
+          roughness: 0.94,
+          metalness: 0.04,
+          sheen: 0.65,
+          sheenRoughness: 0.74,
+          sheenColor: new THREE.Color(0x4a5262),
+          emissive: new THREE.Color(0x5a7488),
+          emissiveIntensity: 0.0,
+          envMapIntensity: 0.24,
+        })
+      : stdMat(0x1b1e25, { roughness: 0.94, metalness: 0.04 });
+    if (!translucent) {
+      gripMat.customProgramCacheKey = () => "apex_proc_wheel_grip_atmo_2026";
+      gripMat.onBeforeCompile = (shader) => {
+        shader.uniforms.uShiftGlowCol = shiftGlowCol;
+        shader.vertexShader =
+          "varying vec3 vGripPos;\n" +
+          shader.vertexShader.replace("#include <begin_vertex>", "#include <begin_vertex>\nvGripPos = position;");
+        shader.fragmentShader =
+          "uniform vec3 uShiftGlowCol;\nvarying vec3 vGripPos;\n" +
+          shader.fragmentShader.replace(
+            "#include <emissivemap_fragment>",
+            `#include <emissivemap_fragment>
+            if (dot(uShiftGlowCol, uShiftGlowCol) > 1e-5) {
+              float gpD = length(vGripPos - vec3(0.0, 0.04, -0.018));
+              totalEmissiveRadiance += (diffuseColor.rgb * 0.65 + vec3(0.008, 0.010, 0.014)) * uShiftGlowCol * (0.20 * exp(-gpD * gpD * 18.0));
+            }`,
+          );
+        applyWorldAtmosphere?.(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: false, cloudStrength: 0.55 });
+      };
+      cockpitNightMats.push({ mat: gripMat, peak: 0.032 });
+    }
     for (const s of [-1, 1]) {
       const gCurve = new THREE.CatmullRomCurve3([
         new THREE.Vector3(s * 0.132, 0.058, -0.003),
@@ -11844,8 +12119,8 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
           normalMap: gloveTex.normalMap ?? nomexTex.normalMap ?? null,
           normalScale: new THREE.Vector2(0.66, 0.66),
           roughnessMap: gloveTex.roughnessMap ?? nomexTex.roughnessMap ?? null,
-          sheen: 0.42,
-          sheenRoughness: 0.68,
+          sheen: 0.65,
+          sheenRoughness: 0.74,
           sheenColor: new THREE.Color(0x5c6678),
           emissive: new THREE.Color(0x5a7488),
           emissiveIntensity: 0.0,
@@ -11858,6 +12133,27 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
           emissive: new THREE.Color(0x5a7488),
           emissiveIntensity: 0.0,
         });
+    fabric.customProgramCacheKey = () => "apex_glove_fabric_atmo_2026";
+    fabric.onBeforeCompile = (shader) => {
+      shader.uniforms.uShiftGlowCol = shiftGlowCol;
+      shader.uniforms.uCockpitNightFill = cockpitNightFill;
+      shader.vertexShader =
+        "varying vec3 vGlovePos;\n" +
+        shader.vertexShader.replace("#include <begin_vertex>", "#include <begin_vertex>\nvGlovePos = position;");
+      shader.fragmentShader =
+        "uniform vec3 uShiftGlowCol;\nuniform float uCockpitNightFill;\nvarying vec3 vGlovePos;\n" +
+        shader.fragmentShader.replace(
+          "#include <emissivemap_fragment>",
+          `#include <emissivemap_fragment>
+          if (uCockpitNightFill > 0.001 || dot(uShiftGlowCol, uShiftGlowCol) > 1e-5) {
+            float gD = length(vGlovePos - vec3(0.0, 0.04, -0.02));
+            float gFall = exp(-gD * gD * 14.0);
+            totalEmissiveRadiance += (diffuseColor.rgb * 0.62 + vec3(0.009, 0.012, 0.016)) * uShiftGlowCol * (0.24 * gFall);
+            totalEmissiveRadiance += (diffuseColor.rgb * 0.45 + vec3(0.008, 0.011, 0.015)) * vec3(0.84, 0.94, 1.08) * (uCockpitNightFill * 0.14 * gFall);
+          }`,
+        );
+      applyWorldAtmosphere?.(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: false, cloudStrength: 0.55 });
+    };
     const palmLeather = (typeof THREE.MeshPhysicalMaterial === "function")
       ? new THREE.MeshPhysicalMaterial({
           color: gloveTex.map ? 0xcbd2dc : 0x1e232c,
@@ -11867,8 +12163,8 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
           normalMap: gloveTex.normalMap ?? cockpitTex.alcantaraNormal ?? nomexTex.normalMap ?? null,
           normalScale: new THREE.Vector2(0.52, 0.52),
           roughnessMap: gloveTex.roughnessMap ?? nomexTex.roughnessMap ?? null,
-          sheen: 0.34,
-          sheenRoughness: 0.72,
+          sheen: 0.65,
+          sheenRoughness: 0.74,
           sheenColor: new THREE.Color(0x4c5566),
           emissive: new THREE.Color(0x5a7488),
           emissiveIntensity: 0.0,
@@ -11881,6 +12177,27 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
           emissive: new THREE.Color(0x5a7488),
           emissiveIntensity: 0.0,
         });
+    palmLeather.customProgramCacheKey = () => "apex_glove_palm_atmo_2026";
+    palmLeather.onBeforeCompile = (shader) => {
+      shader.uniforms.uShiftGlowCol = shiftGlowCol;
+      shader.uniforms.uCockpitNightFill = cockpitNightFill;
+      shader.vertexShader =
+        "varying vec3 vPalmPos;\n" +
+        shader.vertexShader.replace("#include <begin_vertex>", "#include <begin_vertex>\nvPalmPos = position;");
+      shader.fragmentShader =
+        "uniform vec3 uShiftGlowCol;\nuniform float uCockpitNightFill;\nvarying vec3 vPalmPos;\n" +
+        shader.fragmentShader.replace(
+          "#include <emissivemap_fragment>",
+          `#include <emissivemap_fragment>
+          if (uCockpitNightFill > 0.001 || dot(uShiftGlowCol, uShiftGlowCol) > 1e-5) {
+            float pD = length(vPalmPos - vec3(0.0, 0.04, -0.02));
+            float pFall = exp(-pD * pD * 14.0);
+            totalEmissiveRadiance += (diffuseColor.rgb * 0.58 + vec3(0.008, 0.011, 0.015)) * uShiftGlowCol * (0.20 * pFall);
+            totalEmissiveRadiance += (diffuseColor.rgb * 0.42 + vec3(0.007, 0.010, 0.014)) * vec3(0.84, 0.94, 1.08) * (uCockpitNightFill * 0.12 * pFall);
+          }`,
+        );
+      applyWorldAtmosphere?.(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: false, cloudStrength: 0.55 });
+    };
     // Conformal molded autoclave 2×2 carbon FIA dorsal guard pad matching the steering wheel's physical carbon weave
     const knuckleAccent = (typeof THREE.MeshPhysicalMaterial === "function")
       ? applyTriplanarCarbonShader(new THREE.MeshPhysicalMaterial({
@@ -11894,7 +12211,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
           clearcoat: 0.48,
           clearcoatRoughness: 0.20,
           envMapIntensity: 0.60,
-        }), "cockpit", null, null, cockpitNightFill)
+        }), "cockpit", null, null, cockpitNightFill, null, shiftGlowCol)
       : stdMat(0x343a44, { roughness: 0.48, metalness: 0.14, envMapIntensity: 0.36 });
     knuckleAccent.userData.apexRole = "gloveKnuckleGuard";
     sleeveAccentUniform = { value: new THREE.Color(activeTeam.suitPipingHex) };
@@ -11906,8 +12223,8 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
           normalMap: nomexTex.normalMap ?? null,
           normalScale: new THREE.Vector2(0.62, 0.62),
           roughnessMap: nomexTex.roughnessMap ?? null,
-          sheen: 0.38,
-          sheenRoughness: 0.72,
+          sheen: 0.65,
+          sheenRoughness: 0.74,
           sheenColor: new THREE.Color(0x525c6e).lerp(new THREE.Color(activeTeam.suitPipingHex), 0.24),
           emissive: new THREE.Color(0x5a7488),
           emissiveIntensity: 0.0,
@@ -11924,19 +12241,32 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       sleeveMat.customProgramCacheKey = () => "apex_driver_sleeve_team_2026";
       sleeveMat.onBeforeCompile = (shader) => {
         shader.uniforms.uSuitAccent = sleeveAccentUniform;
+        shader.uniforms.uShiftGlowCol = shiftGlowCol;
+        shader.uniforms.uCockpitNightFill = cockpitNightFill;
         shader.fragmentShader =
-          "uniform vec3 uSuitAccent;\n" +
-          shader.fragmentShader.replace(
-            "#include <map_fragment>",
-            `#include <map_fragment>
-            #ifdef USE_MAP
-              float slPipeBand = step(0.46, 1.0 - abs(vMapUv.x - 0.5) * 2.0) * 0.0
-                + max(1.0 - smoothstep(0.018, 0.036, abs(vMapUv.x - 0.5)), max(1.0 - smoothstep(0.015, 0.032, vMapUv.x), smoothstep(0.968, 0.985, vMapUv.x)));
-              float slRedness = smoothstep(0.08, 0.22, diffuseColor.r - max(diffuseColor.g, diffuseColor.b));
-              float slMask = clamp(slPipeBand * slRedness, 0.0, 1.0);
-              diffuseColor.rgb = mix(diffuseColor.rgb, uSuitAccent, slMask);
-            #endif`,
-          );
+          "uniform vec3 uSuitAccent;\nuniform vec3 uShiftGlowCol;\nuniform float uCockpitNightFill;\n" +
+          shader.fragmentShader
+            .replace(
+              "#include <map_fragment>",
+              `#include <map_fragment>
+              #ifdef USE_MAP
+                float slPipeBand = step(0.46, 1.0 - abs(vMapUv.x - 0.5) * 2.0) * 0.0
+                  + max(1.0 - smoothstep(0.018, 0.036, abs(vMapUv.x - 0.5)), max(1.0 - smoothstep(0.015, 0.032, vMapUv.x), smoothstep(0.968, 0.985, vMapUv.x)));
+                float slRedness = smoothstep(0.08, 0.22, diffuseColor.r - max(diffuseColor.g, diffuseColor.b));
+                float slMask = clamp(slPipeBand * slRedness, 0.0, 1.0);
+                diffuseColor.rgb = mix(diffuseColor.rgb, uSuitAccent, slMask);
+              #endif`,
+            )
+            .replace(
+              "#include <emissivemap_fragment>",
+              `#include <emissivemap_fragment>
+              if (uCockpitNightFill > 0.001 || dot(uShiftGlowCol, uShiftGlowCol) > 1e-5) {
+                float slWrist = smoothstep(0.25, 0.92, vMapUv.y);
+                totalEmissiveRadiance += (diffuseColor.rgb * 0.55 + vec3(0.008, 0.010, 0.014)) * uShiftGlowCol * (0.14 * slWrist);
+                totalEmissiveRadiance += (diffuseColor.rgb * 0.40 + vec3(0.007, 0.009, 0.013)) * vec3(0.84, 0.94, 1.08) * (uCockpitNightFill * 0.10 * slWrist);
+              }`,
+            );
+        applyWorldAtmosphere?.(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: false, cloudStrength: 0.55 });
       };
     }
     cockpitNightMats.push(
@@ -12334,6 +12664,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
                 totalEmissiveRadiance += calBounce * (pow(calH, 1.45) * 0.65 * calMask);
               }`,
             );
+          applyWorldAtmosphere?.(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: false, cloudStrength: 0.55 });
         };
       }
       return m;
@@ -12590,10 +12921,14 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     for (let i = 0; i < frontBrakeGlows.length; i++) syncFrontBrakeLight(i);
     for (let i = 0; i < rearBrakeGlows.length; i++) syncRearBrakeLight(i);
   };
-  // P0-4: Zero-cost cockpit-only night OLED/dash bounce fill (active strictly when inCockpit && headLevel > 0.2!)
+  // Zero-cost cockpit-only night/wet OLED & instrument bounce fill (active strictly when inCockpit && (headLevel > 0.2 || wetness > 0.35)!)
   const syncCockpitNightFill = () => {
-    const fill = (inCockpit && headLevel > 0.2) ? Math.min(1, (headLevel - 0.2) / 0.8) : 0;
+    const wetVal = Math.max(0, lastWetness);
+    const nightFill = headLevel > 0.2 ? Math.min(1, (headLevel - 0.2) / 0.8) : 0;
+    const wetFill = wetVal > 0.35 ? Math.min(0.68, ((wetVal - 0.35) / 0.65) * 0.68) : 0;
+    const fill = inCockpit ? Math.max(nightFill, wetFill) : 0;
     cockpitNightFill.value = fill;
+    if (!inCockpit) shiftGlowCol.value.setRGB(0, 0, 0);
     for (let i = 0; i < cockpitNightMats.length; i++) {
       const entry = cockpitNightMats[i];
       entry.mat.emissiveIntensity = fill * entry.peak;
@@ -12741,13 +13076,13 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     rearGlowWash.name = "AR-01 / rear tarmac glow";
     group.add(rearGlowWash);
 
-    // --- F3. Soft procedural baked-AO underbody + 4-tire-patch contact shadow card (y ≈ +0.014 above tarmac plane)
-    // Grounds the hero car solidly onto asphalt across midday, overcast, wet, night & showroom lighting!
+    // --- F3. Retired duplicate car-local contact shadow card (presentation.js wheel-plane-aligned createContactPatch is sole contact shadow!)
+    // Kept in scene graph with visible = false so mesh name & exterior area parity remain intact unless explicitly overridden.
     contactShadowMat = new THREE.MeshBasicMaterial({
       map: getUnderbodyContactShadowTexture(),
       color: 0x04060b,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.0,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -2,
@@ -12757,22 +13092,20 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     contactShadowMesh.rotation.x = -Math.PI * 0.5;
     contactShadowMesh.position.set(0, -0.286, 0.06);
     contactShadowMesh.renderOrder = 2;
+    contactShadowMesh.visible = false;
     contactShadowMesh.userData.skipReflection = true;
     contactShadowMesh.name = "AR-01 / underbody shadow";
     group.add(contactShadowMesh);
   }
-  const syncContactShadow = (wetVal = 0) => {
-    if (!contactShadowMat) return;
+  const syncContactShadow = (_wetVal = 0) => {
+    if (!contactShadowMat || !contactShadowMesh) return;
     if (contactShadowOverride !== null) {
       contactShadowMat.opacity = contactShadowOverride;
+      contactShadowMesh.visible = contactShadowOverride > 0.001;
       return;
     }
-    const sunDisc = WORLD_ATMO?.uSunDisc?.value ?? 1.0;
-    const wetAmt = Math.max(wetVal, WORLD_ATMO?.uWetness?.value ?? 0);
-    const nightAmt = Math.min(1, headLevel);
-    // Gently attenuate under crisp midday direct sun shadows; full strength in overcast, wet, dusk, night & showroom
-    const diffuseMood = Math.max(1 - sunDisc * 0.85, wetAmt, nightAmt);
-    contactShadowMat.opacity = 0.56 + 0.34 * THREE.MathUtils.clamp(diffuseMood, 0, 1);
+    contactShadowMat.opacity = 0;
+    contactShadowMesh.visible = false;
   };
   /** Optional override for underbody contact-AO shadow card opacity (pass null to restore weather-adaptive auto). */
   group.userData.setContactShadowOpacity = (value) => {
@@ -13058,13 +13391,13 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       const totalYaw = (feel.lookYaw || 0) + gYaw;
       if (totalYaw) camera.rotateY(totalYaw);
       if (feel.pitchOffset) camera.rotateX(feel.pitchOffset * gCos);
-      const totalRoll = ((feel.rollOffset || 0) + gRoll) * gCos;
+      const totalRoll = ((feel.rollOffset || 0) - gRoll * hLock * 0.55) * gCos;
       if (totalRoll) camera.rotateZ(totalRoll);
     } else {
       camera.up.set(0, 1, 0);
       camera.lookAt(gaze);
       if (gYaw) camera.rotateY(gYaw);
-      if (gRoll) camera.rotateZ(gRoll * gCos);
+      if (gRoll) camera.rotateZ(-gRoll * 0.55 * gCos);
     }
   };
 
@@ -13115,6 +13448,10 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     otsActive: false,
     brakeTempC: 140,
     brakeTempCorners: null,
+    shiftCueRpm: 7200,
+    pitLimiter: false,
+    launchMode: false,
+    launchOk: false,
   };
 
   /** Drive cockpit steering wheel, live OLED dash, 15 shift LEDs, active DRS, paddle shift, helmet tilt, rear lamps & exhaust. */
@@ -13152,6 +13489,10 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     otsActive = false,
     brakeTempC = null,
     rainLightPhase = null,
+    shiftCueRpm = 7200,
+    pitLimiter = false,
+    launchMode = false,
+    launchOk = false,
   } = {}) => {
     if (group.userData.staticReference) return;
     lastTelSpeed = Number.isFinite(speed) ? speed : 0;
@@ -13345,6 +13686,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
           wetClamped,
         );
       }
+      syncCockpitNightFill();
     }
     // Integrate aerodynamic water-bead flow aft along nose, halo & sidepods (wraps cleanly on exact 64 m tile period)
     if (wetClamped > 0.01 && telDt > 0) {
@@ -13362,20 +13704,69 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     }
     renderMirrors(renderer, scene, timeSec, cockpit);
 
-    // A change in lit lamp count or the limiter flash is the only reason
-    // to upload new colours. The flash is brighter than a full progress bar.
-    const flash = rpm >= 7200 && Math.sin(timeSec * 38) > 0;
+    // A change in lit lamp count, pit-limiter wave, launch-ready pulse or limiter flash
+    // is the only reason to upload new colours. Unified cleanly with OLED shiftCueRpm!
+    const cueRpm = (typeof shiftCueRpm === "number" && Number.isFinite(shiftCueRpm) && shiftCueRpm >= 3000)
+      ? shiftCueRpm
+      : 7200;
+    const pitLim = Boolean(pitLimiter);
+    const lchMode = Boolean(launchMode);
+    const lchOk = Boolean(lchMode && launchOk);
+    const flash = !pitLim && rpm >= cueRpm && Math.sin(timeSec * 38) > 0;
     let lit = 0;
     while (lit < shiftThresholds.length && rpm >= shiftThresholds[lit]) lit++;
-    const mask = flash ? shiftBar.count + 1 : lit;
+    const pitWave = pitLim ? (Math.floor(timeSec * 8) & 1) : 0;
+    const mask = pitLim
+      ? (100 + pitWave)
+      : (lchOk && Math.sin(timeSec * 22) > 0)
+        ? 200
+        : (flash ? shiftBar.count + 1 : lit);
     if (mask !== lastShiftMask) {
       for (let k = 0; k < shiftBar.count; k++) {
-        const intensity = flash ? 4.2 : k < lit ? 2.6 : 0.05;
-        const baseCol = flash ? shiftFlashColor : shiftColors[Math.floor(k / 5)];
-        shiftBar.setColorAt(k, _tmpColor.copy(baseCol).multiplyScalar(intensity));
+        if (pitLim) {
+          const isAmber = ((k + pitWave) & 1) === 0;
+          const baseCol = isAmber ? shiftPitAmberColor : shiftFlashColor;
+          shiftBar.setColorAt(k, _tmpColor.copy(baseCol).multiplyScalar(3.2));
+        } else if (mask === 200) {
+          shiftBar.setColorAt(k, _tmpColor.copy(shiftColors[0]).multiplyScalar(3.4));
+        } else {
+          const intensity = flash ? 4.2 : k < lit ? 2.6 : 0.05;
+          const baseCol = flash ? shiftFlashColor : shiftColors[Math.floor(k / 5)];
+          shiftBar.setColorAt(k, _tmpColor.copy(baseCol).multiplyScalar(intensity));
+        }
       }
       shiftBar.instanceColor.needsUpdate = true;
       lastShiftMask = mask;
+    }
+
+    // Live cockpit instrument-panel & shift-LED ambient bounce color (0 PointLights, pure fragment analytic falloff!)
+    if (inCockpit) {
+      const spillGain = cockpitNightFill.value;
+      if (spillGain > 0.001) {
+        if (pitLim) {
+          if (pitWave === 0) shiftGlowCol.value.setRGB(0.95 * spillGain, 0.62 * spillGain, 0.14 * spillGain);
+          else shiftGlowCol.value.setRGB(0.14 * spillGain, 0.78 * spillGain, 0.96 * spillGain);
+        } else if (flash) {
+          shiftGlowCol.value.setRGB(0.14 * spillGain, 0.88 * spillGain, 1.0 * spillGain);
+        } else if (lchOk) {
+          shiftGlowCol.value.setRGB(0.14 * spillGain, 0.88 * spillGain, 0.44 * spillGain);
+        } else if (lit > 0) {
+          const ledFrac = lit / 15;
+          const ledBase = shiftColors[Math.min(2, Math.floor((lit - 1) / 5))];
+          const amp = (0.28 + 0.56 * ledFrac) * spillGain;
+          shiftGlowCol.value.setRGB(
+            (0.14 + ledBase.r * 0.86) * amp,
+            (0.22 + ledBase.g * 0.78) * amp,
+            (0.32 + ledBase.b * 0.68) * amp,
+          );
+        } else {
+          shiftGlowCol.value.setRGB(0.18 * spillGain, 0.28 * spillGain, 0.38 * spillGain);
+        }
+      } else {
+        shiftGlowCol.value.setRGB(0, 0, 0);
+      }
+    } else {
+      shiftGlowCol.value.setRGB(0, 0, 0);
     }
 
     // Read surface heat from the active WASM instance or the replay tape.
@@ -13420,19 +13811,20 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
 
     // Recessed FIA dash-brow Driver Warning / Marshal LED Light Strip (zero allocs, dirty-key gated)
     if (marshalBar) {
-      const mRed = locked || rpm >= 7050;
+      const mRed = locked || rpm >= cueRpm - 150;
       const mRedBlink = mRed && (!locked || Math.sin(timeSec * 36) > 0);
       const mYellow = Boolean(offTrack || yellowFlag || tcCue || absCue);
       const mGreen = drsLit;
       const mBlue = isWet && !mRed && !mYellow;
-      const mKey = (mRed ? 1 : 0) | (mRedBlink ? 2 : 0) | (mYellow ? 4 : 0) | (mGreen ? 8 : 0) | (mBlue ? 16 : 0);
+      const mCue = rpm >= cueRpm;
+      const mKey = (mRed ? 1 : 0) | (mRedBlink ? 2 : 0) | (mYellow ? 4 : 0) | (mGreen ? 8 : 0) | (mBlue ? 16 : 0) | (mCue ? 32 : 0);
       if (mKey !== lastMarshalKey) {
         for (let k = 0; k < marshalBar.count; k++) {
           const isOuter = k === 0 || k === 4;
           const isCenter = k >= 1 && k <= 3;
           let base = marshalColors.idle;
           let amp = 0.025;
-          if (mRed && mRedBlink && (isOuter || rpm >= 7200)) {
+          if (mRed && mRedBlink && (isOuter || mCue)) {
             base = marshalColors.alert;
             amp = locked ? 2.4 : 1.9;
           } else if (mYellow && isOuter) {
@@ -13469,6 +13861,10 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       _oledExtra.brakeBias = Number.isFinite(brakeBias) ? brakeBias : 57.5;
       _oledExtra.draftLevel = Number.isFinite(draftLevel) ? draftLevel : 0;
       _oledExtra.otsActive = Boolean(otsActive);
+      _oledExtra.shiftCueRpm = cueRpm;
+      _oledExtra.pitLimiter = pitLim;
+      _oledExtra.launchMode = lchMode;
+      _oledExtra.launchOk = lchOk;
       // Optional per-corner tire core temp & grip arrays (SimStateV1 order [FR, FL, RR, RL])
       if (tireCoreC && typeof tireCoreC.length === "number" && tireCoreC.length >= 4) {
         for (let i = 0; i < 4; i++) _oledTireCoreC[i] = Number.isFinite(tireCoreC[i]) ? tireCoreC[i] : _oledTireTemps[i];
@@ -13586,6 +13982,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   group.userData.setHeadlights = (intensity = 0) => {
     const v = Math.max(0, Math.min(1.5, intensity));
     headLevel = v;
+    mirrorNightUniform.value = Math.min(1, v);
     if (translucent) return;
     drlMat.emissiveIntensity = 1.05 + v * 3.2;
     projectorMat.emissiveIntensity = 0.35 + v * 4.8;

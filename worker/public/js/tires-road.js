@@ -206,10 +206,20 @@ class CornerTire {
     this.preS = 0;
     this.speedS = 0;
 
-    // Wheel-rotation tread roughness & pre-lock shudder phases
+    // Wheel-rotation tread roughness, flat-spot memory, breakaway squirm & unlock chirp state
     this.wheelPh = cornerIdx * 0.23;
     this.shudderPh = cornerIdx * 0.37;
     this.hopPh = cornerIdx * 0.19;
+    this.squirmPh = cornerIdx * 0.29;
+    this.squirmEnv = 0;
+    this.squirmDec = Math.exp(-1 / (0.032 * sampleRate));
+    this.flatSpot = 0;
+    this.flatThumpEnv = 0;
+    this.flatThumpDec = Math.exp(-1 / (0.014 * sampleRate));
+    this.prevLock = 0;
+    this.cPrevLockDec = Math.exp(-1 / (0.18 * sampleRate));
+    this.unlockChirpEnv = 0;
+    this.unlockChirpDec = Math.exp(-1 / (0.012 * sampleRate));
     this.grainPh = 0;
     this.grainEnv = 0;
     this.grainDec = Math.exp(-1 / (0.0026 * sampleRate));
@@ -238,6 +248,8 @@ class CornerTire {
     this.lockScreechB = new SVF(sampleRate, (isFront ? 1890 : 1360) * det, 5.4);
     this.lockRaspF = new SVF(sampleRate, (isFront ? 2950 : 2180) * det, 1.35);
     this.carcassHopF = new SVF(sampleRate, (isFront ? 104 : 92) * det, 2.2);
+    this.flatSpotF = new SVF(sampleRate, (isFront ? 96 : 82) * det, 2.0);
+    this.unlockChirpF = new SVF(sampleRate, (isFront ? 1380 : 980) * det, 4.6);
     this.hopEnv = 0;
     this.hopDec = Math.exp(-1 / (0.015 * sampleRate));
 
@@ -269,20 +281,48 @@ class CornerTire {
     this.lockScreechB.flush();
     this.lockRaspF.flush();
     this.carcassHopF.flush();
+    this.flatSpotF.flush();
+    this.unlockChirpF.flush();
     this.wetSlipF.flush();
     if (this.grainEnv < 1e-12) this.grainEnv = 0;
     if (this.hopEnv < 1e-12) this.hopEnv = 0;
+    if (this.squirmEnv < 1e-12) this.squirmEnv = 0;
+    if (this.flatThumpEnv < 1e-12) this.flatThumpEnv = 0;
+    if (this.unlockChirpEnv < 1e-12) this.unlockChirpEnv = 0;
+    if (this.prevLock < 1e-12) this.prevLock = 0;
     if (Math.abs(this.dcY) < 1e-18) this.dcY = 0;
   }
 
+  resetFlatSpot() {
+    this.flatSpot = 0;
+    this.flatThumpEnv = 0;
+    this.unlockChirpEnv = 0;
+    this.prevLock = 0;
+    this.flatSpotF.ic1eq = 0;
+    this.flatSpotF.ic2eq = 0;
+  }
+
   step(speed, slip, load, lock, preLock, temp, wet, offTrack, dop) {
-    // Exact 0.0 fast-path when tire is unloaded, stopped, or rolling without slip
-    const want = speed > 0.25 && load > 0.005 && (slip > 0.04 || lock > 0.02 || preLock > 0.04);
+    // Reset persistent flat-spot cleanly at standstill (< 0.05 m/s)
+    if (speed < 0.05) {
+      this.flatSpot = 0;
+      this.flatThumpEnv = 0;
+      this.unlockChirpEnv = 0;
+      this.prevLock = 0;
+      this.flatSpotF.ic1eq = 0;
+      this.flatSpotF.ic2eq = 0;
+    }
+    // Exact 0.0 fast-path when tire is unloaded, stopped, or rolling cleanly without slip/flat-spot
+    const hasFlatSpot = this.flatSpot > 0.02 && speed > 1.0 && load > 0.15;
+    const want = (speed > 0.25 && load > 0.005 && (slip > 0.04 || lock > 0.02 || preLock > 0.04))
+      || hasFlatSpot || this.flatThumpEnv > 1e-5 || this.unlockChirpEnv > 1e-5;
     if (!want && this.slipS < 1e-4 && this.lockS < 1e-4 && this.preS < 1e-4 &&
         this.hopEnv < 1e-5 && Math.abs(this.dcY) < 1e-7) {
       this.slipS = 0;
       this.lockS = 0;
       this.preS = 0;
+      this.dcX = 0;
+      this.dcY = 0;
       return 0;
     }
 
@@ -330,10 +370,31 @@ class CornerTire {
     const dryMul = 1 - 0.64 * wet;
     const spNorm = clamp(sp / 55, 0, 1.2);
 
-    // Wheel-rotation tread modulation & coarse-tarmac grain impulses
+    // Persistent per-corner flat-spot memory & sharp lockup-unlock re-spin chirp
+    if (lk > 0.45 && sp > 18) {
+      this.flatSpot = clamp(this.flatSpot + (lk - 0.45) * clamp((sp - 18) / 28, 0.25, 1.4) * 0.95 * this.invSr, 0, 1);
+    } else if (this.flatSpot > 0 && sp > 0.05) {
+      this.flatSpot = Math.max(0, this.flatSpot - (sp * this.invSr) / 900);
+    }
+    if (lk > 0.65) {
+      this.prevLock = Math.max(this.prevLock, lk);
+    } else if (this.prevLock > 0.65 && lk < 0.35 && sp > 12) {
+      this.unlockChirpEnv = Math.max(this.unlockChirpEnv, clamp(0.68 + 0.32 * spNorm, 0.55, 1.0));
+      this.prevLock = 0;
+    } else {
+      this.prevLock *= this.cPrevLockDec;
+    }
+
+    // Wheel-rotation tread modulation, flat-spot revolution thump & coarse-tarmac grain impulses
     const wheelHz = (sp * (1 - 0.85 * lk) / WHEEL_CIRC) * dop;
     this.wheelPh += wheelHz * this.invSr;
-    if (this.wheelPh >= 1) this.wheelPh -= Math.floor(this.wheelPh);
+    if (this.wheelPh >= 1) {
+      this.wheelPh -= Math.floor(this.wheelPh);
+      if (lk < 0.3 && ld > 0.15 && this.flatSpot > 0.02) {
+        const fsAmp = Math.sqrt(this.flatSpot) * (0.62 + 0.38 * spNorm);
+        this.flatThumpEnv = Math.max(this.flatThumpEnv, clamp(fsAmp, 0.08, 1.0));
+      }
+    }
     const treadPulse = 0.86 + 0.14 * Math.sin(TWO_PI * this.wheelPh);
 
     // Stochastic rubber-asperity micro-snaps (SR-invariant Poisson renewal)
@@ -349,15 +410,20 @@ class CornerTire {
     if (++this.tuneCtr >= this.tuneStride) {
       this.tuneCtr = 0;
       const d = this.det * dop;
-      // Authentic breakaway pitch sag: peaks right at optimal peak slip (~1.0),
-      // drops naturally ~16–20% as the tire breaks away past peak grip (slip 1.1 -> 1.75)!
-      const peakLift = 1 + 0.11 * fade(sl, 0.55, 1.04) - 0.20 * fade(sl, 1.08, 1.72);
+      // 3-zone viscoelastic slip shaping:
+      //   80–93% grip (sl 0.72..0.95): textured loading scrub
+      //   95–106% peak grip (sl 0.95..1.08): taut singing window (1.04x Q)
+      //   > 112% breakaway slide: broader Q (0.76x) + -20% pitch sag
+      const peakWin = fade(sl, 0.90, 0.98) * (1 - fade(sl, 1.06, 1.14));
+      const breakWin = fade(sl, 1.10, 1.52);
+      const zoneQ = (1 + 0.04 * peakWin) * (1 - 0.24 * breakWin);
+      const peakLift = 1 + 0.11 * fade(sl, 0.55, 1.02) - 0.22 * fade(sl, 1.10, 1.65);
       const loadShift = 0.94 + 0.10 * ld;
       const tempShift = 1.05 - 0.10 * tempNorm;
       const driftShift = 1 + 0.026 * ouP;
 
       const singHz = this.baseSingHz * peakLift * loadShift * tempShift * driftShift * (0.92 + 0.14 * spNorm) * dop;
-      const qScale = 1 - 0.42 * wet;
+      const qScale = (1 - 0.42 * wet) * zoneQ;
       this.singClusterA.tune(singHz * (0.952 + 0.014 * ouT), 6.6 * qScale);
       this.singClusterB.tune(singHz * 1.000, 7.8 * qScale);
       this.singClusterC.tune(singHz * (1.048 - 0.014 * ouG), 6.4 * qScale);
@@ -367,29 +433,47 @@ class CornerTire {
       this.scrubLoF.tune((this.isFront ? 520 : 320) * d * (0.88 + 0.22 * spNorm), 1.32);
       this.scrubHiF.tune((this.isFront ? 1320 : 810) * d * (0.86 + 0.28 * spNorm), 1.42);
 
-      // Lockup rubber shear screech pitches smoothly with slide speed
+      // Lockup rubber shear screech, flat-spot carcass thump & unlock chirp track slide speed
       const lkSp = 0.86 + 0.26 * spNorm + 0.03 * ouP;
-      this.lockScreechA.tune((this.isFront ? 1240 : 880) * d * lkSp, 5.8 * qScale);
-      this.lockScreechB.tune((this.isFront ? 1880 : 1350) * d * lkSp, 5.2 * qScale);
+      const qWet = 1 - 0.42 * wet;
+      this.lockScreechA.tune((this.isFront ? 1240 : 880) * d * lkSp, 5.8 * qWet);
+      this.lockScreechB.tune((this.isFront ? 1880 : 1350) * d * lkSp, 5.2 * qWet);
       this.lockRaspF.tune((this.isFront ? 2850 : 2120) * d * lkSp, 1.30);
       this.carcassHopF.tune((this.isFront ? 104 : 90) * d * (0.88 + 0.22 * spNorm), 2.15);
+      this.flatSpotF.tune((this.isFront ? 96 : 82) * d * (0.88 + 0.20 * spNorm), 2.0);
+      this.unlockChirpF.tune((this.isFront ? 1380 : 980) * d * (0.90 + 0.22 * spNorm), 4.6 * qWet);
     }
 
-    // --- STAGE 1: Tactile Pre-Limit & Loaded Rubber Scrub (crossfades naturally into Stage 2 limit singing!) ---
-    const scrubEnv = fade(sl, 0.14, 0.72) * (1 - 0.42 * fade(sl, 0.76, 1.15)) * (1 - 0.42 * lk) * (0.74 + 0.26 * spNorm);
+    // --- STAGE 1: Tactile Pre-Limit & Loaded Rubber Scrub (rises smoothly across 80–93% grip -> hands off cleanly to peak singing) ---
+    const loadScrubRise = 1 + 0.14 * fade(sl, 0.72, 0.88) * (1 - fade(sl, 0.88, 0.96));
+    const scrubEnv = fade(sl, 0.14, 0.72) * loadScrubRise * (1 - 0.52 * fade(sl, 0.80, 1.04)) * (1 - 0.42 * lk) * (0.74 + 0.26 * spNorm);
     const gritTex = (0.54 + 0.46 * this.grainEnv) * treadPulse * (1 + 0.16 * ouG);
     const scrubLo = this.scrubLoF.stepUnitBP((pn * 0.74 + wn * 0.26) * gritTex);
     const scrubHi = this.scrubHiF.stepUnitBP((wn * 0.62 + pn * 0.38) * gritTex);
     const outScrub = (scrubLo * (this.isFront ? 0.48 : 0.90) + scrubHi * (this.isFront ? 0.66 : 0.38))
       * scrubEnv * (0.48 + 0.52 * dryMul) * 1.54;
 
-    // --- STAGE 2: Multi-Patch Clustered Viscoelastic Limit-Grip Singing (ACC/iRacing scream!) ---
+    // --- STAGE 2: Multi-Patch Clustered Viscoelastic Limit-Grip Singing + >112% Breakaway Tread-Squirm Chatter ---
+    let squirmMod = 1;
+    if (sl > 1.12) {
+      const breakAmt = fade(sl, 1.12, 1.55);
+      const sqRate = clamp((10.5 + 7.5 * clamp(sl - 1.12, 0, 1.0)) * (0.90 + 0.20 * ouT), 10, 18);
+      this.squirmPh += sqRate * this.invSr;
+      if (this.squirmPh >= 1) {
+        this.squirmPh -= 0.65 + 0.70 * this.grainRng.rand01();
+        this.squirmEnv = 0.55 + 0.45 * this.grainRng.rand01();
+      }
+      this.squirmEnv *= this.squirmDec;
+      squirmMod = 1 + breakAmt * (0.36 * this.squirmEnv - 0.13);
+    } else if (this.squirmEnv > 1e-5) {
+      this.squirmEnv *= this.squirmDec;
+    }
     const singEnv = fade(sl, 0.62, 1.15) * (1 - 0.62 * lk) * (0.70 + 0.30 * spNorm) * dryMul;
     let outSing = 0;
     if (singEnv > 1e-4) {
       // Advance 2 heavily jittered micro-patch stick-slip oscillators around the rubber cluster
       // (adds living elastic rubber bite inside the 3-resonator cluster — NEVER clean synth tone!)
-      const peakLift = 1 + 0.11 * fade(sl, 0.55, 1.04) - 0.20 * fade(sl, 1.08, 1.72);
+      const peakLift = 1 + 0.11 * fade(sl, 0.55, 1.02) - 0.22 * fade(sl, 1.10, 1.65);
       const singHz = this.baseSingHz * peakLift * (0.92 + 0.14 * spNorm) * dop;
       this.patchPhA += singHz * (0.97 + 0.06 * ouP + 0.04 * pn) * this.invSr;
       this.patchPhB += singHz * (1.03 - 0.05 * ouT + 0.04 * wn) * this.invSr;
@@ -398,10 +482,11 @@ class CornerTire {
       const stickMicro = (Math.sin(TWO_PI * this.patchPhA) + Math.sin(TWO_PI * this.patchPhB)) * 0.11 * (0.65 + 0.35 * this.grainEnv);
 
       // Keep wideband noise strictly linear BEFORE narrowband resonators so output RMS is 100% SR-invariant (32-96 kHz)!
-      const frictionExc = (pn * 0.52 + wn * 0.48) * (0.62 + 0.58 * this.grainEnv) * 1.22 + stickMicro;
-      const cA = this.singClusterA.stepUnitBP(frictionExc) * 0.60;
-      const cB = this.singClusterB.stepUnitBP(frictionExc) * 0.74;
-      const cC = this.singClusterC.stepUnitBP(frictionExc) * 0.56;
+      const peakSingComp = 1 + 0.08 * fade(sl, 0.90, 0.98) * (1 - fade(sl, 1.06, 1.14));
+      const frictionExc = ((pn * 0.52 + wn * 0.48) * (0.62 + 0.58 * this.grainEnv) * 1.22 + stickMicro) * squirmMod;
+      const cA = this.singClusterA.stepUnitBP(frictionExc) * 0.60 * peakSingComp;
+      const cB = this.singClusterB.stepUnitBP(frictionExc) * 0.74 * peakSingComp;
+      const cC = this.singClusterC.stepUnitBP(frictionExc) * 0.56 * peakSingComp;
       const sh = this.singShoulder.stepUnitBP(frictionExc) * 0.34 * (0.75 + 0.25 * ouT);
       const grit = this.singGritF.stepUnitBP((wn * 0.68 + pn * 0.32) * gritTex) * 0.62;
       const breath = 0.84 + 0.16 * ouT;
@@ -448,6 +533,18 @@ class CornerTire {
       outLock = (dryTear * 1.62 + carcassHop * 1.48) * lkEnv;
     }
 
+    // --- Per-Revolution Persistent Flat-Spot Thump & Sharp Lockup-Unlock Re-Spin Chirp ---
+    let outFlatSpot = 0;
+    if (this.flatThumpEnv > 1e-5) {
+      outFlatSpot = this.flatSpotF.stepUnitBP((0.55 + 0.45 * pn) * this.flatThumpEnv) * 2.65 * (1 - lk);
+      this.flatThumpEnv *= this.flatThumpDec;
+    }
+    let outUnlockChirp = 0;
+    if (this.unlockChirpEnv > 1e-5) {
+      outUnlockChirp = this.unlockChirpF.stepUnitBP((wn * 0.65 + pn * 0.35) * this.unlockChirpEnv) * 1.20 * (0.40 + 0.60 * dryMul);
+      this.unlockChirpEnv *= this.unlockChirpDec;
+    }
+
     // --- Wet Hydro-Sliding Shear Sizzle ---
     let outWetSlip = 0;
     if (wet > 0.03 && (sl > 0.25 || lk > 0.05)) {
@@ -455,7 +552,7 @@ class CornerTire {
       outWetSlip = this.wetSlipF.stepUnitBP((wn * 0.75 + pn * 0.25) * (0.65 + 0.35 * this.grainEnv)) * wEnv * 0.26;
     }
 
-    const total = ((outScrub + outSing) * shudderMul + outLock + outWetSlip) * moveGate * loadGain;
+    const total = ((outScrub + outSing) * shudderMul + outLock + outFlatSpot + outUnlockChirp + outWetSlip) * moveGate * loadGain;
 
     const dcOut = total - this.dcX + this.dcR * this.dcY;
     this.dcX = total;
@@ -515,7 +612,13 @@ export class TiresRoadSynth {
     this.yawS = 0;
     this.marbleS = 0;
     this.draftS = 0;
+    this.draftPanS = 0;
     this.drsS = 0;
+    this.prevDrsIn = 0;
+    this.drsBurstEnv = 0;
+    this.drsBurstDec = Math.exp(-1 / (0.062 * sr));
+    this.vortexPhL = 0.11;
+    this.vortexPhR = 0.57;
 
     // 1. DRY ASPHALT ROLLING TEXTURE (warm broadband macro-aggregate + subtly damped carcass cavity
     //    + speed-scaled fine aggregate grain — ZERO hollow vacuum-cleaner Q=4.5 drone!)
@@ -558,19 +661,30 @@ export class TiresRoadSynth {
     this.prevDCompRL = 0;
     this.prevDCompRR = 0;
 
-    // 3. FIA SAWTOOTH KERBS (two-axle staggered hollow rubber-thwack impulse percussion — ZERO sine buzz!)
+    // 3. FIA SAWTOOTH KERBS (two-axle impulse-excited front/rear staggered resonance — ZERO sine buzz!)
     this.kerbDistLF = 0;
     this.kerbDistLR = 0.55; // rear axle staggered by wheelbase (2.75 / 0.42 = 6.548 -> natural half-tooth beat!)
     this.kerbDistRF = 0.18;
     this.kerbDistRR = 0.73;
-    this.kerbImpL = 0;
-    this.kerbImpR = 0;
-    this.kerbImpDec = Math.exp(-1 / (0.0068 * sr));
-    this.kerbDrumL = new SVF(sr, 78, 1.65);   // deeper loaded hollow pneumatic slick-carcass thwack
-    this.kerbDrumR = new SVF(sr, 84, 1.65);
-    this.kerbTubL = new SVF(sr, 250, 1.75);   // rigid carbon monocoque floorboard vibration
-    this.kerbTubR = new SVF(sr, 268, 1.75);
-    this.kerbRibL = new SVF(sr, 880, 1.05);   // dry rubber edge slapping concrete sawtooth rib
+    this.kerbImpLF = 0;
+    this.kerbImpLR = 0;
+    this.kerbImpRF = 0;
+    this.kerbImpRR = 0;
+    this.kerbSignLF = 1;
+    this.kerbSignLR = -1;
+    this.kerbSignRF = 1;
+    this.kerbSignRR = -1;
+    this.kerbImpDecF = Math.exp(-1 / (0.0056 * sr));
+    this.kerbImpDecR = Math.exp(-1 / (0.0082 * sr));
+    this.kerbFrontDrumL = new SVF(sr, 96, 1.75);   // crisp front slick-carcass / wishbone resonance (~98 Hz)
+    this.kerbFrontDrumR = new SVF(sr, 101, 1.75);
+    this.kerbFrontTubL = new SVF(sr, 308, 1.85);   // crisp front carbon bulkhead / upright hit (~315 Hz)
+    this.kerbFrontTubR = new SVF(sr, 324, 1.85);
+    this.kerbRearDrumL = new SVF(sr, 66, 1.65);    // deeper wide-slick rear floorboard carcass (~68 Hz)
+    this.kerbRearDrumR = new SVF(sr, 70, 1.65);
+    this.kerbRearTubL = new SVF(sr, 210, 1.75);    // deeper rear monocoque floorboard vibration (~215 Hz)
+    this.kerbRearTubR = new SVF(sr, 222, 1.75);
+    this.kerbRibL = new SVF(sr, 880, 1.05);        // dry rubber edge slapping concrete sawtooth rib
     this.kerbRibR = new SVF(sr, 940, 1.05);
 
     // 4. OFF-LINE RUBBER MARBLES (crisp dry 2–5 ms non-tonal carbon-panel taps — ZERO water-drip bloops!)
@@ -614,6 +728,10 @@ export class TiresRoadSynth {
     this.sprayBodyR = new SVF(sr, 520, 0.85);
     this.spraySheetL = new SVF(sr, 2350, 0.82);
     this.spraySheetR = new SVF(sr, 2550, 0.82);
+    this.hydroBowL = new SVF(sr, 520, 0.95);
+    this.hydroBowR = new SVF(sr, 560, 0.95);
+    this.hydroSprayL = new SVF(sr, 2950, 0.88);
+    this.hydroSprayR = new SVF(sr, 3150, 0.88);
     this.rainVisorL = new SVF(sr, 4300, 1.05);
     this.rainVisorR = new SVF(sr, 4750, 1.05);
     this.rainShellL = new SVF(sr, 1450, 1.00);
@@ -667,8 +785,10 @@ export class TiresRoadSynth {
     this.suspBodyL.flush(); this.suspBodyR.flush();
     this.suspTireL.flush(); this.suspTireR.flush();
     this.suspJointL.flush(); this.suspJointR.flush();
-    this.kerbDrumL.flush(); this.kerbDrumR.flush();
-    this.kerbTubL.flush(); this.kerbTubR.flush();
+    this.kerbFrontDrumL.flush(); this.kerbFrontDrumR.flush();
+    this.kerbFrontTubL.flush(); this.kerbFrontTubR.flush();
+    this.kerbRearDrumL.flush(); this.kerbRearDrumR.flush();
+    this.kerbRearTubL.flush(); this.kerbRearTubR.flush();
     this.kerbRibL.flush(); this.kerbRibR.flush();
     this.marbleHiL.flush(); this.marbleHiR.flush();
     this.marbleMidL.flush(); this.marbleMidR.flush();
@@ -678,6 +798,8 @@ export class TiresRoadSynth {
     this.stoneTickL.flush(); this.stoneTickR.flush();
     this.sprayBodyL.flush(); this.sprayBodyR.flush();
     this.spraySheetL.flush(); this.spraySheetR.flush();
+    this.hydroBowL.flush(); this.hydroBowR.flush();
+    this.hydroSprayL.flush(); this.hydroSprayR.flush();
     this.rainVisorL.flush(); this.rainVisorR.flush();
     this.rainShellL.flush(); this.rainShellR.flush();
     this.windBuffetL.flush(); this.windBuffetR.flush();
@@ -695,8 +817,11 @@ export class TiresRoadSynth {
     if (this.suspEnvR < 1e-12) this.suspEnvR = 0;
     if (this.suspTickL < 1e-12) this.suspTickL = 0;
     if (this.suspTickR < 1e-12) this.suspTickR = 0;
-    if (this.kerbImpL < 1e-12) this.kerbImpL = 0;
-    if (this.kerbImpR < 1e-12) this.kerbImpR = 0;
+    if (this.kerbImpLF < 1e-12) this.kerbImpLF = 0;
+    if (this.kerbImpLR < 1e-12) this.kerbImpLR = 0;
+    if (this.kerbImpRF < 1e-12) this.kerbImpRF = 0;
+    if (this.kerbImpRR < 1e-12) this.kerbImpRR = 0;
+    if (this.drsBurstEnv < 1e-12) this.drsBurstEnv = 0;
     if (this.marbleEnvL < 1e-12) this.marbleEnvL = 0;
     if (this.marbleEnvR < 1e-12) this.marbleEnvR = 0;
     if (this.gravelGrainEnvL < 1e-12) this.gravelGrainEnvL = 0;
@@ -709,6 +834,13 @@ export class TiresRoadSynth {
     if (Math.abs(this.dcTRy) < 1e-18) this.dcTRy = 0;
     if (Math.abs(this.dcRLy) < 1e-18) this.dcRLy = 0;
     if (Math.abs(this.dcRRy) < 1e-18) this.dcRRy = 0;
+  }
+
+  resetFlatSpots() {
+    this.fl.resetFlatSpot();
+    this.fr.resetFlatSpot();
+    this.rl.resetFlatSpot();
+    this.rr.resetFlatSpot();
   }
 
   render(tOutL, tOutR, rOutL, rOutR, p) {
@@ -731,6 +863,7 @@ export class TiresRoadSynth {
     const dcFLA = p?.dCompFL, dcFRA = p?.dCompFR, dcRLA = p?.dCompRL, dcRRA = p?.dCompRR;
     const mblA = p?.marble;
     const draftA = p?.draft;
+    const draftPanA = p?.draftPan;
     const drsA = p?.drs;
 
     for (let i = 0; i < n; i++) {
@@ -768,7 +901,14 @@ export class TiresRoadSynth {
       const mblIn = clamp(finite(get(mblA, i, 0), 0), 0, 1);
       const brkIn = clamp(finite(get(brkA, i, 0), 0), 0, 1);
       const draftIn = clamp(finite(get(draftA, i, 0), 0), 0, 1);
+      const draftPanIn = clamp(finite(get(draftPanA, i, 0), 0), -1, 1);
       const drsIn = clamp(finite(get(drsA, i, 0), 0), 0, 1);
+
+      // Rising DRS edge triggers smooth 180 ms laminar rear-wing aero pressure-release sweep
+      if (drsIn > 0.5 && this.prevDrsIn <= 0.5 && speed > 22) {
+        this.drsBurstEnv = 1.0;
+      }
+      this.prevDrsIn = drsIn;
 
       // Smooth control parameters
       this.spS += (speed - this.spS) * this.cSpeed;
@@ -781,6 +921,7 @@ export class TiresRoadSynth {
       this.yawS += (yawIn - this.yawS) * this.cSlow;
       this.marbleS += (mblIn - this.marbleS) * this.cSlow;
       this.draftS += (draftIn - this.draftS) * this.cSlow;
+      this.draftPanS += (draftPanIn - this.draftPanS) * this.cSlow;
       this.drsS += (drsIn - this.drsS) * this.cSlow;
 
       const sp = this.spS;
@@ -793,6 +934,7 @@ export class TiresRoadSynth {
       const yaw = this.yawS;
       const mbl = this.marbleS;
       const draft = this.draftS;
+      const draftPan = this.draftPanS;
       const drs = this.drsS;
 
       // Exact 0.0 idle fast-path when completely stationary, dry, and all impulses decayed
@@ -801,13 +943,17 @@ export class TiresRoadSynth {
         !hasDComp && bumpLIn < 0.01 && bumpRIn < 0.01 &&
         this.frontSeamEnv < 1e-6 && this.rearSeamEnv < 1e-6 &&
         this.suspEnvL < 1e-6 && this.suspEnvR < 1e-6 &&
-        this.kerbImpL < 1e-6 && this.kerbImpR < 1e-6 &&
+        this.kerbImpLF < 1e-6 && this.kerbImpLR < 1e-6 &&
+        this.kerbImpRF < 1e-6 && this.kerbImpRR < 1e-6 &&
+        this.drsBurstEnv < 1e-6 &&
         this.rainEnvL < 1e-6 && this.rainEnvR < 1e-6 &&
         this.marbleEnvL < 1e-6 && this.marbleEnvR < 1e-6 &&
         this.stoneEnvL < 1e-6 && this.stoneEnvR < 1e-6 &&
         Math.abs(this.dcRLy) < 1e-7 && Math.abs(this.dcRRy) < 1e-7 &&
         Math.abs(this.dcTLy) < 1e-7 && Math.abs(this.dcTRy) < 1e-7;
       if (idleRest) {
+        this.fl.resetFlatSpot(); this.fr.resetFlatSpot();
+        this.rl.resetFlatSpot(); this.rr.resetFlatSpot();
         tOutL[i] = 0; if (!monoT) tOutR[i] = 0;
         rOutL[i] = 0; if (!monoR) rOutR[i] = 0;
         if ((++this.sampleCount & 127) === 0) this.flush();
@@ -836,6 +982,9 @@ export class TiresRoadSynth {
         this.dcTRx = fTR; this.dcTRy = dTR;
         tL = Math.tanh(dTL * 0.94) * 0.92;
         tR = Math.tanh(dTR * 0.94) * 0.92;
+      } else {
+        this.dcTLx = 0; this.dcTLy = 0;
+        this.dcTRx = 0; this.dcTRy = 0;
       }
 
       // =====================================================================
@@ -889,16 +1038,33 @@ export class TiresRoadSynth {
           this.wakeSubL.tune(clamp(52 + 44 * spNorm, 48, 108), 1.15);
           this.wakeSubR.tune(clamp(58 + 46 * spNorm, 52, 116), 1.15);
         }
-        if (drs > 0.005) {
-          this.windDrsL.tune(clamp(520 + 460 * spNorm, 480, 1140), 0.86);
-          this.windDrsR.tune(clamp(565 + 490 * spNorm, 520, 1220), 0.86);
+        if (drs > 0.005 || this.drsBurstEnv > 1e-4) {
+          const drsSweep = 340 * this.drsBurstEnv;
+          this.windDrsL.tune(clamp(520 + 460 * spNorm + drsSweep, 480, 1480), 0.86);
+          this.windDrsR.tune(clamp(565 + 490 * spNorm + drsSweep, 520, 1560), 0.86);
         }
 
-        // Wet water-sheet spray sweeps naturally with wheel-arch displacement velocity
+        // Dynamic two-axle FIA sawtooth kerb resonances track vehicle speed & individual corner loads
+        const lFLn = clamp(lFL, 0.2, 1.5), lFRn = clamp(lFR, 0.2, 1.5);
+        const lRLn = clamp(lRL, 0.2, 1.5), lRRn = clamp(lRR, 0.2, 1.5);
+        this.kerbFrontDrumL.tune(clamp((90 + 18 * spNorm + 8 * lFLn) * dop, 76, 145), 1.75);
+        this.kerbFrontDrumR.tune(clamp((95 + 18 * spNorm + 8 * lFRn) * dop, 80, 152), 1.75);
+        this.kerbFrontTubL.tune(clamp((288 + 48 * spNorm + 22 * lFLn) * dop, 240, 440), 1.85);
+        this.kerbFrontTubR.tune(clamp((304 + 48 * spNorm + 22 * lFRn) * dop, 252, 460), 1.85);
+        this.kerbRearDrumL.tune(clamp((62 + 12 * spNorm + 6 * lRLn) * dop, 52, 102), 1.65);
+        this.kerbRearDrumR.tune(clamp((66 + 12 * spNorm + 6 * lRRn) * dop, 56, 108), 1.65);
+        this.kerbRearTubL.tune(clamp((196 + 34 * spNorm + 16 * lRLn) * dop, 165, 310), 1.75);
+        this.kerbRearTubR.tune(clamp((208 + 34 * spNorm + 16 * lRRn) * dop, 175, 328), 1.75);
+
+        // Wet water-sheet spray & hydroplane bow-wave sweep naturally with wheel-arch velocity
         this.sprayBodyL.tune(clamp(300 + 440 * spNorm, 260, 880), 0.85);
         this.sprayBodyR.tune(clamp(330 + 470 * spNorm, 280, 940), 0.85);
         this.spraySheetL.tune(clamp(1650 + 1650 * spNorm, 1400, 3800), 0.82);
         this.spraySheetR.tune(clamp(1780 + 1750 * spNorm, 1500, 4000), 0.82);
+        this.hydroBowL.tune(clamp(340 + 480 * spNorm, 340, 880), 0.95);
+        this.hydroBowR.tune(clamp(365 + 505 * spNorm, 340, 880), 0.95);
+        this.hydroSprayL.tune(clamp(2200 + 1750 * spNorm, 2200, 4200), 0.88);
+        this.hydroSprayR.tune(clamp(2340 + 1820 * spNorm, 2200, 4200), 0.88);
 
         // Output voicing: cockpit carbon-monocoque stays super warm (<4% >2 kHz dry hiss!),
         // chase stays muscular & silky (no surf hiss!), opening smoothly ONLY when active marbles (>18 m/s)/gravel/rain hit!
@@ -944,11 +1110,18 @@ export class TiresRoadSynth {
         const fnL = this.asphFineL.stepUnitBP(wL * 0.65 + pL * 0.35) * (1 - 0.72 * cock) * (1 - 0.45 * wet);
         const fnR = this.asphFineR.stepUnitBP(wR * 0.65 + pR * 0.35) * (1 - 0.72 * cock) * (1 - 0.45 * wet);
 
+        // Deep hydroplaning contact-patch float attenuates dry asphalt macro/grain up to -4.5 dB
+        const maxSlipRoad = Math.max(sFL, sFR, sRL, sRR);
+        const hydroFloat = (wet > 0.5 && sp > 32 && maxSlipRoad > 0.85)
+          ? fade(wet, 0.50, 0.92) * fade(sp, 32, 54) * fade(maxSlipRoad, 0.85, 1.35)
+          : 0;
+        const dryContactMul = 1 - 0.404 * hydroFloat;
+
         // Heavy braking transfers load & intensifies road rumble; carbon monocoque conducts rich low-end aggregate!
         const brkLoad = 1 + 0.14 * brkIn;
         const cockWarm = 1 + 1.08 * cock;
-        const aL = (macroL * 0.74 * cockWarm + cavL * 0.16 * (0.80 + 0.82 * cock) + grL * 0.270 + fnL * 0.036) * loadL * brkLoad;
-        const aR = (macroR * 0.74 * cockWarm + cavR * 0.16 * (0.80 + 0.82 * cock) + grR * 0.270 + fnR * 0.036) * loadR * brkLoad;
+        const aL = (macroL * 0.74 * cockWarm * dryContactMul + cavL * 0.16 * (0.80 + 0.82 * cock) + grL * 0.270 * dryContactMul + fnL * 0.036) * loadL * brkLoad;
+        const aR = (macroR * 0.74 * cockWarm * dryContactMul + cavR * 0.16 * (0.80 + 0.82 * cock) + grR * 0.270 * dryContactMul + fnR * 0.036) * loadR * brkLoad;
 
         const dryScale = speedPow * onTarmac;
         roadL += (aL * 0.80 + aR * 0.20) * dryScale;
@@ -1038,7 +1211,7 @@ export class TiresRoadSynth {
       }
 
       // ---------------------------------------------------------------------
-      // 3. FIA SAWTOOTH KERBS (HOLLOW RUBBER-THWACK PERCUSSION — ZERO SINE BUZZ!)
+      // 3. TWO-AXLE IMPULSE-EXCITED FIA SAWTOOTH KERBS (ZERO SINE BUZZ!)
       // ---------------------------------------------------------------------
       if (moving > 0.01 && (kerbL > 0.02 || kerbR > 0.02)) {
         const toothStep = (sp * dop / KERB_SPACING_M) * this.invRate;
@@ -1048,12 +1221,14 @@ export class TiresRoadSynth {
           if (this.kerbDistLF >= 1) {
             this.kerbDistLF -= 0.96 + 0.08 * this.rngL.rand01(); // ±4% natural jitter kills robotic buzz!
             const amp = kerbL * (0.68 + 0.32 * spNorm) * (0.88 + 0.24 * this.rngL.rand01());
-            this.kerbImpL = Math.max(this.kerbImpL, amp);
+            this.kerbImpLF = Math.max(this.kerbImpLF, amp);
+            this.kerbSignLF = -this.kerbSignLF;
           }
           if (this.kerbDistLR >= 1) {
             this.kerbDistLR -= 0.96 + 0.08 * this.rngL.rand01();
-            const amp = kerbL * (0.58 + 0.28 * spNorm) * (0.86 + 0.24 * this.rngL.rand01());
-            this.kerbImpL = Math.max(this.kerbImpL, amp);
+            const amp = kerbL * (0.60 + 0.30 * spNorm) * (0.86 + 0.24 * this.rngL.rand01());
+            this.kerbImpLR = Math.max(this.kerbImpLR, amp);
+            this.kerbSignLR = -this.kerbSignLR;
           }
         }
         if (kerbR > 0.02) {
@@ -1062,32 +1237,47 @@ export class TiresRoadSynth {
           if (this.kerbDistRF >= 1) {
             this.kerbDistRF -= 0.96 + 0.08 * this.rngR.rand01();
             const amp = kerbR * (0.68 + 0.32 * spNorm) * (0.88 + 0.24 * this.rngR.rand01());
-            this.kerbImpR = Math.max(this.kerbImpR, amp);
+            this.kerbImpRF = Math.max(this.kerbImpRF, amp);
+            this.kerbSignRF = -this.kerbSignRF;
           }
           if (this.kerbDistRR >= 1) {
             this.kerbDistRR -= 0.96 + 0.08 * this.rngR.rand01();
-            const amp = kerbR * (0.58 + 0.28 * spNorm) * (0.86 + 0.24 * this.rngR.rand01());
-            this.kerbImpR = Math.max(this.kerbImpR, amp);
+            const amp = kerbR * (0.60 + 0.30 * spNorm) * (0.86 + 0.24 * this.rngR.rand01());
+            this.kerbImpRR = Math.max(this.kerbImpRR, amp);
+            this.kerbSignRR = -this.kerbSignRR;
           }
         }
       }
 
-      if (this.kerbImpL > 1e-5 || this.kerbImpR > 1e-5) {
-        // Pure hollow pneumatic rubber thump (78/84 Hz, load-weighted by side load) + carbon floor rattle + crisp tread rib hit!
-        const kLoadL = 0.76 + 0.36 * Math.sqrt(clamp(0.5 * (lFL + lRL), 0.15, 1.5));
-        const kLoadR = 0.76 + 0.36 * Math.sqrt(clamp(0.5 * (lFR + lRR), 0.15, 1.5));
-        const kExcL = (pL * 0.68 + wL * 0.32) * this.kerbImpL;
-        const kExcR = (pR * 0.68 + wR * 0.32) * this.kerbImpR;
-        const kSigL = (this.kerbDrumL.stepUnitBP(kExcL) * 1.14
-          + this.kerbTubL.stepUnitBP(kExcL) * (0.64 + 0.30 * cock)
-          + this.kerbRibL.stepUnitBP(wL * this.kerbImpL) * 0.28) * 2.55 * kLoadL;
-        const kSigR = (this.kerbDrumR.stepUnitBP(kExcR) * 1.14
-          + this.kerbTubR.stepUnitBP(kExcR) * (0.64 + 0.30 * cock)
-          + this.kerbRibR.stepUnitBP(wR * this.kerbImpR) * 0.28) * 2.55 * kLoadR;
+      if (this.kerbImpLF > 1e-5 || this.kerbImpLR > 1e-5 || this.kerbImpRF > 1e-5 || this.kerbImpRR > 1e-5) {
+        // Signed damped displacement impulse excitation driving crisper front wishbone (~98/315 Hz)
+        // and deeper wide-slick rear floorboard (~68/215 Hz) resonances with > 2.5x L/R isolation
+        const kLoadLF = 0.72 + 0.38 * Math.sqrt(clamp(lFL, 0.15, 1.5));
+        const kLoadLR = 0.72 + 0.38 * Math.sqrt(clamp(lRL, 0.15, 1.5));
+        const kLoadRF = 0.72 + 0.38 * Math.sqrt(clamp(lFR, 0.15, 1.5));
+        const kLoadRR = 0.72 + 0.38 * Math.sqrt(clamp(lRR, 0.15, 1.5));
+        const kExcLF = this.kerbSignLF * this.kerbImpLF * (0.42 + 0.58 * pL);
+        const kExcLR = this.kerbSignLR * this.kerbImpLR * (0.42 + 0.58 * pL);
+        const kExcRF = this.kerbSignRF * this.kerbImpRF * (0.42 + 0.58 * pR);
+        const kExcRR = this.kerbSignRR * this.kerbImpRR * (0.42 + 0.58 * pR);
+        const kSigLF = (this.kerbFrontDrumL.stepUnitBP(kExcLF) * 0.96
+          + this.kerbFrontTubL.stepUnitBP(kExcLF) * (0.58 + 0.28 * cock)) * kLoadLF;
+        const kSigLR = (this.kerbRearDrumL.stepUnitBP(kExcLR) * 1.12
+          + this.kerbRearTubL.stepUnitBP(kExcLR) * (0.62 + 0.32 * cock)) * kLoadLR;
+        const kSigRF = (this.kerbFrontDrumR.stepUnitBP(kExcRF) * 0.96
+          + this.kerbFrontTubR.stepUnitBP(kExcRF) * (0.58 + 0.28 * cock)) * kLoadRF;
+        const kSigRR = (this.kerbRearDrumR.stepUnitBP(kExcRR) * 1.12
+          + this.kerbRearTubR.stepUnitBP(kExcRR) * (0.62 + 0.32 * cock)) * kLoadRR;
+        const kRibL = this.kerbRibL.stepUnitBP(wL * Math.max(this.kerbImpLF, this.kerbImpLR)) * 0.28;
+        const kRibR = this.kerbRibR.stepUnitBP(wR * Math.max(this.kerbImpRF, this.kerbImpRR)) * 0.28;
+        const kSigL = (kSigLF + kSigLR + kRibL) * 1.62;
+        const kSigR = (kSigRF + kSigRR + kRibR) * 1.62;
         roadL += kSigL * 0.94 + kSigR * 0.06;
         roadR += kSigR * 0.94 + kSigL * 0.06;
-        this.kerbImpL *= this.kerbImpDec;
-        this.kerbImpR *= this.kerbImpDec;
+        this.kerbImpLF *= this.kerbImpDecF;
+        this.kerbImpLR *= this.kerbImpDecR;
+        this.kerbImpRF *= this.kerbImpDecF;
+        this.kerbImpRR *= this.kerbImpDecR;
       }
 
       // ---------------------------------------------------------------------
@@ -1181,24 +1371,44 @@ export class TiresRoadSynth {
       }
 
       // ---------------------------------------------------------------------
-      // 6. WET TRACK WATER-SHEET HYDRO-SPRAY & CRISP VISOR RAINDROPS
+      // 6. WET TRACK WATER-SHEET HYDRO-SPRAY, HYDROPLANE BOW-WAVE & VISOR RAINDROPS
       // ---------------------------------------------------------------------
       if (wet > 0.015) {
-        // Tire rooster-tail water-sheet spray with spatial distance-coupled standing-water puddle swells!
+        // Tire rooster-tail water-sheet spray with standing-water puddle swells + draft firehose boost
         if (moving > 0.01) {
+          const draftSprayBoost = 1 + 0.85 * draft;
+          const draftSideL = 1 - 0.20 * draft * draftPan;
+          const draftSideR = 1 + 0.20 * draft * draftPan;
           const wetSp = Math.pow(clamp(sp / 44, 0.08, 1.35), 1.35) * moving * wet;
           const pudL = 0.78 + 0.16 * Math.sin(this.asphDistM * 0.52) + 0.10 * Math.sin(this.asphDistM * 1.27 + 0.9) + 0.14 * Math.tanh(ouPL);
           const pudR = 0.78 + 0.16 * Math.sin(this.asphDistM * 0.52 + 1.45) + 0.10 * Math.sin(this.asphDistM * 1.27 + 2.3) + 0.14 * Math.tanh(ouPR);
-          const spBodyL = this.sprayBodyL.stepUnitBP((pL * 0.65 + wL * 0.35) * pudL) * 0.34;
-          const spBodyR = this.sprayBodyR.stepUnitBP((pR * 0.65 + wR * 0.35) * pudR) * 0.34;
-          const spSheetL = this.spraySheetL.stepUnitBP((wL * 0.72 + pL * 0.28) * pudL) * (0.44 - 0.10 * cock);
-          const spSheetR = this.spraySheetR.stepUnitBP((wR * 0.72 + pR * 0.28) * pudR) * (0.44 - 0.10 * cock);
-          roadL += (spBodyL + spSheetL) * wetSp;
-          roadR += (spBodyR + spSheetR) * wetSp;
+          const spBodyL = this.sprayBodyL.stepUnitBP((pL * 0.65 + wL * 0.35) * pudL) * 0.34 * draftSprayBoost * draftSideL;
+          const spBodyR = this.sprayBodyR.stepUnitBP((pR * 0.65 + wR * 0.35) * pudR) * 0.34 * draftSprayBoost * draftSideR;
+          const spSheetL = this.spraySheetL.stepUnitBP((wL * 0.72 + pL * 0.28) * pudL) * (0.44 - 0.10 * cock) * draftSprayBoost * draftSideL;
+          const spSheetR = this.spraySheetR.stepUnitBP((wR * 0.72 + pR * 0.28) * pudR) * (0.44 - 0.10 * cock) * draftSprayBoost * draftSideR;
+
+          // Hydroplane bow-wave (340–880 Hz) + spray (2.2–4.2 kHz) coupled to wet * (sl*0.75 + lk*0.95) * pudSide
+          const slipL = Math.max(sFL, sRL);
+          const slipR = Math.max(sFR, sRR);
+          const lockL = Math.max(lkFL, lkRL);
+          const lockR = Math.max(lkFR, lkRR);
+          const hExcL = wet * clamp(slipL * 0.75 + lockL * 0.95, 0, 1.6) * pudL;
+          const hExcR = wet * clamp(slipR * 0.75 + lockR * 0.95, 0, 1.6) * pudR;
+          let hydroL = 0, hydroR = 0;
+          if (hExcL > 0.02 || hExcR > 0.02) {
+            const hSp = fade(sp, 6, 36) * (0.62 + 0.38 * spNorm);
+            hydroL = (this.hydroBowL.stepUnitBP((pL * 0.70 + wL * 0.30) * hExcL) * 0.42
+              + this.hydroSprayL.stepUnitBP((wL * 0.74 + pL * 0.26) * hExcL) * (0.36 - 0.08 * cock)) * hSp;
+            hydroR = (this.hydroBowR.stepUnitBP((pR * 0.70 + wR * 0.30) * hExcR) * 0.42
+              + this.hydroSprayR.stepUnitBP((wR * 0.74 + pR * 0.26) * hExcR) * (0.36 - 0.08 * cock)) * hSp;
+          }
+          roadL += (spBodyL + spSheetL) * wetSp + hydroL;
+          roadR += (spBodyR + spSheetR) * wetSp + hydroR;
         }
 
-        // Crisp 1.8 ms raindrop ticks hitting visor & carbon tub (ZERO water-drip bloops!)
-        const rainRate = clamp(wet * (16 + sp * 0.82), 4, 66);
+        // Crisp 1.8 ms raindrop ticks hitting visor & carbon tub (rooster-tail deluge surges in rival slipstream!)
+        const draftRainMul = 1 + 2.2 * draft * fade(sp, 20, 50);
+        const rainRate = clamp(wet * (16 + sp * 0.82) * draftRainMul, 4, 165);
         this.rainPhL += rainRate * this.invRate;
         this.rainPhR += rainRate * this.invRate;
         if (this.rainPhL >= 1) {
@@ -1223,8 +1433,9 @@ export class TiresRoadSynth {
       }
 
       // ---------------------------------------------------------------------
-      // 7. VELVETY AERODYNAMIC WIND, OPEN-COCKPIT HELMET BUFFETING & SLIPSTREAM WAKE
+      // 7. VELVETY AERODYNAMIC WIND, OPEN-COCKPIT HELMET BUFFETING, CLOSE-TOW VORTEX & DRS SWEEP
       // ---------------------------------------------------------------------
+      if (this.drsBurstEnv > 1e-5) this.drsBurstEnv *= this.drsBurstDec;
       if (sp > 6 && camW > 0.01) {
         const aero = Math.pow(fade(sp, 6, 72), 1.85) * camW;
         const yawL = clamp(1 + yaw * 0.34, 0.55, 1.45);
@@ -1233,30 +1444,51 @@ export class TiresRoadSynth {
         let eddyR = 0.74 + 0.26 * Math.tanh(ouWR * 1.2);
         let wakeL = 0;
         let wakeR = 0;
+        let vortexModL = 1;
+        let vortexModR = 1;
         if (draft > 0.005) {
           const wkl = clamp(this.ouWakeL.step(), -1.5, 1.5);
           const wkr = clamp(this.ouWakeR.step(), -1.5, 1.5);
           eddyL += 0.34 * draft * Math.tanh(wkl * 1.4);
           eddyR += 0.34 * draft * Math.tanh(wkr * 1.4);
-          wakeL = this.wakeSubL.stepUnitBP(pL * (0.75 + 0.45 * Math.tanh(wkl * 1.3))) * draft * (0.56 + 0.22 * cock);
-          wakeR = this.wakeSubR.stepUnitBP(pR * (0.75 + 0.45 * Math.tanh(wkr * 1.3))) * draft * (0.56 + 0.22 * cock);
+          const closeDraft = fade(draft, 0.55, 0.96);
+          const dpL = clamp(1 - 0.42 * draftPan, 0.55, 1.45);
+          const dpR = clamp(1 + 0.42 * draftPan, 0.55, 1.45);
+          if (closeDraft > 1e-4) {
+            const vHzL = clamp(14.5 + 10.5 * spNorm + 2.2 * ouWL, 14, 26);
+            const vHzR = clamp(15.3 + 10.8 * spNorm + 2.2 * ouWR, 14, 26);
+            this.vortexPhL += vHzL * this.invRate;
+            this.vortexPhR += vHzR * this.invRate;
+            if (this.vortexPhL >= 1) this.vortexPhL -= Math.floor(this.vortexPhL);
+            if (this.vortexPhR >= 1) this.vortexPhR -= Math.floor(this.vortexPhR);
+            const slapL = 0.5 + 0.5 * Math.sin(TWO_PI * this.vortexPhL + 0.45 * Math.sin(TWO_PI * this.vortexPhL));
+            const slapR = 0.5 + 0.5 * Math.sin(TWO_PI * this.vortexPhR + 0.45 * Math.sin(TWO_PI * this.vortexPhR));
+            vortexModL = (1 + closeDraft * (0.68 * slapL - 0.14)) * dpL;
+            vortexModR = (1 + closeDraft * (0.68 * slapR - 0.14)) * dpR;
+          } else {
+            vortexModL = 1 - 0.18 * draft * draftPan;
+            vortexModR = 1 + 0.18 * draft * draftPan;
+          }
+          wakeL = this.wakeSubL.stepUnitBP(pL * (0.75 + 0.45 * Math.tanh(wkl * 1.3))) * draft * (0.56 + 0.22 * cock) * vortexModL;
+          wakeR = this.wakeSubR.stepUnitBP(pR * (0.75 + 0.45 * Math.tanh(wkr * 1.3))) * draft * (0.56 + 0.22 * cock) * vortexModR;
         }
 
-        // Open DRS flap lightens rear-wing drag buffet while introducing velvety laminar slot-gap airflow > 36 m/s
+        // Open DRS flap lightens rear-wing drag buffet while introducing velvety laminar slot-gap airflow & 180 ms unload sweep
         const drsBufRelief = 1 - 0.28 * drs;
-        const bufL = this.windBuffetL.stepUnitBP(pL * eddyL) * (0.44 + 0.20 * cock) * (1 + 0.84 * draft) * drsBufRelief;
-        const bufR = this.windBuffetR.stepUnitBP(pR * eddyR) * (0.44 + 0.20 * cock) * (1 + 0.84 * draft) * drsBufRelief;
+        const bufL = this.windBuffetL.stepUnitBP(pL * eddyL) * (0.44 + 0.20 * cock) * (1 + 0.84 * draft) * vortexModL * drsBufRelief;
+        const bufR = this.windBuffetR.stepUnitBP(pR * eddyR) * (0.44 + 0.20 * cock) * (1 + 0.84 * draft) * vortexModR * drsBufRelief;
         const rushL = this.windRushL.stepUnitBP((pL * 0.85 + wL * 0.15) * eddyL) * (0.14 - 0.04 * cock) * (1 - 0.24 * draft);
         const rushR = this.windRushR.stepUnitBP((pR * 0.85 + wR * 0.15) * eddyR) * (0.14 - 0.04 * cock) * (1 - 0.24 * draft);
         const airL = this.windAirL.stepUnitBP(pL * 0.72 + wL * 0.28) * 0.026 * (1 - 0.86 * cock) * (1 - 0.68 * draft);
         const airR = this.windAirR.stepUnitBP(pR * 0.72 + wR * 0.28) * 0.026 * (1 - 0.86 * cock) * (1 - 0.68 * draft);
         let drsL = 0;
         let drsR = 0;
-        if (drs > 0.005 && sp > 36) {
-          const drsGate = drs * fade(sp, 36, 62);
-          const lamGain = drsGate * (0.15 - 0.04 * cock);
-          drsL = this.windDrsL.stepUnitBP((pL * 0.76 + wL * 0.24) * (0.88 + 0.12 * eddyL)) * lamGain;
-          drsR = this.windDrsR.stepUnitBP((pR * 0.76 + wR * 0.24) * (0.88 + 0.12 * eddyR)) * lamGain;
+        const drsSteadyGain = (drs > 0.005 && sp > 36) ? drs * fade(sp, 36, 62) * (0.15 - 0.04 * cock) : 0;
+        const drsBurstGain = (this.drsBurstEnv > 1e-4 && sp > 20) ? this.drsBurstEnv * fade(sp, 20, 48) * (0.28 - 0.06 * cock) : 0;
+        const drsTotalGain = drsSteadyGain + drsBurstGain;
+        if (drsTotalGain > 1e-5) {
+          drsL = this.windDrsL.stepUnitBP((pL * 0.76 + wL * 0.24) * (0.88 + 0.12 * eddyL)) * drsTotalGain;
+          drsR = this.windDrsR.stepUnitBP((pR * 0.76 + wR * 0.24) * (0.88 + 0.12 * eddyR)) * drsTotalGain;
         }
 
         roadL += (bufL + rushL + airL + wakeL + drsL) * aero * yawL;
@@ -1335,6 +1567,7 @@ if (typeof registerProcessor === "function") {
         { name: "dCompRR", defaultValue: 0, minValue: -6, maxValue: 6 },
         { name: "marble", defaultValue: 0, minValue: 0, maxValue: 1 },
         { name: "draft", defaultValue: 0, minValue: 0, maxValue: 1 },
+        { name: "draftPan", defaultValue: 0, minValue: -1, maxValue: 1 },
         { name: "drs", defaultValue: 0, minValue: 0, maxValue: 1 },
       ];
     }

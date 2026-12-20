@@ -6774,12 +6774,13 @@ varying float vGrassFade;`)
         float bendFlex = bladeH * bladeH;
         transformed.y -= carCrush * bladeH * 0.22;
         transformed.xz += pushDir * (carCrush * bladeH * 0.12);
-        // Rolling 2D wind-gust noise waves sweeping organically across roadside verge tufts
+        // Rolling 2D wind-gust noise waves + travelling macro wind-gust wave sweeping across roadside verge tufts
         vec2 wp = position.xz;
+        float travelWave = 0.55 + 0.45 * sin(wp.x * 0.042 + wp.y * 0.031 - uWindTime * 1.55);
         float gustA = sin(wp.x * 0.14 + wp.y * 0.09 - uWindTime * 2.15);
         float gustB = cos(wp.x * 0.27 - wp.y * 0.21 - uWindTime * 1.45 + gustA * 1.15);
         float flutter = sin(uWindTime * 4.9 + wp.x * 1.35 + wp.y * 1.15) * 0.22;
-        float gustEnv = 0.56 + 0.44 * (gustA * 0.62 + gustB * 0.38);
+        float gustEnv = (0.56 + 0.44 * (gustA * 0.62 + gustB * 0.38)) * travelWave;
         float sway = (gustA * 0.022 + gustB * 0.014 + flutter * 0.008) * gustEnv * (1.0 - carCrush) * vGrassFade;
         transformed.x += sway * bendFlex;
         transformed.z += sway * 0.72 * bendFlex;
@@ -6814,12 +6815,14 @@ varying float vGrassFade;`)
           float gBack = pow(clamp(dot(gView, -gSunV), 0.0, 1.0), 3.4);
           vec3 gSssTint = material.diffuseColor * vec3(1.18, 1.24, 0.56);
           reflectedLight.directDiffuse += gSssTint * uSunGlowColor * (gBack * (0.24 + 0.56 * vBladeH) * gSunGate * 0.42);
-          // Grazing dew & wet-blade specular sheen (subtle morning dew when dry, natural restrained wet glint in rain)
+          // Grazing dew & wet-blade cuticle specular sheen (roughness 0.78 dry -> 0.28 rain-slicked)
+          float gBladeRough = mix(0.78, 0.28, gWet);
+          float gBladeExp = mix(16.0, 56.0, 1.0 - (gBladeRough - 0.28) / 0.50);
           vec3 gHalf = normalize(gSunV + gView);
-          float gSpec = pow(max(dot(normal, gHalf), 0.0), 26.0) * (0.04 + 0.14 * gWet) * gSunGate;
+          float gSpec = pow(max(dot(normal, gHalf), 0.0), gBladeExp) * (0.04 + 0.24 * gWet) * gSunGate;
           vec3 gDewCol = mix(uSkyHorizonColor, vec3(0.76, 0.84, 0.92), 0.25);
           reflectedLight.directDiffuse += uSunGlowColor * (gSpec * (0.35 + 0.65 * vBladeH));
-          reflectedLight.indirectDiffuse += gDewCol * (gFres * (0.03 + 0.085 * gWet) * (0.30 + 0.70 * vBladeH) * gSkyGate);
+          reflectedLight.indirectDiffuse += gDewCol * (gFres * (0.03 + 0.16 * gWet) * (0.30 + 0.70 * vBladeH) * gSkyGate);
         }`);
     applyWorldAtmosphere?.(shader, {
       cloudShadows: true,
@@ -7748,7 +7751,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       applyWorldAtmosphere?.(shader, {
         cloudShadows: true,
         dualCascade: true,
-        aerialPerspective: false,
+        aerialPerspective: true,
         cloudStrength,
         farFadeStart: 145.0,
         farFadeEnd: 215.0,
@@ -8186,6 +8189,111 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         clearcoatRoughness: 0.08,
         envMapIntensity: 0.85,
       }), 1.45);
+      // 2.5D Tangent-Space Ray-Box Parallax Interior Mapping + Fresnel Outer Sky Reflection (zero extra polygons!)
+      hospGlassMat.customProgramCacheKey = () => "ApexHospGlassParallax2026_v1";
+      hospGlassMat.onBeforeCompile = (shader) => {
+        shader.vertexShader = shader.vertexShader
+          .replace(
+            "#include <common>",
+            "#include <common>\nvarying vec3 vGlassWorldPos;\nvarying vec3 vGlassWorldN;",
+          )
+          .replace(
+            "#include <begin_vertex>",
+            `#include <begin_vertex>
+            vGlassWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+            vGlassWorldN = normalize(mat3(modelMatrix) * objectNormal);`,
+          );
+        shader.fragmentShader = shader.fragmentShader
+          .replace(
+            "#include <common>",
+            "#include <common>\nvarying vec3 vGlassWorldPos;\nvarying vec3 vGlassWorldN;",
+          )
+          .replace(
+            "#include <map_fragment>",
+            `float gMullionMask = 0.0;
+            float gInteriorGlowBoost = 1.0;
+            vec2 gInteriorUv = vec2(0.5);
+            #ifdef USE_MAP
+              vec2 gSurfUv = vMapUv;
+              vec2 gBayCell = vec2(gSurfUv.x * 8.0, gSurfUv.y);
+              vec2 gBayIdx = floor(gBayCell);
+              vec2 gBayF = fract(gBayCell);
+              // Keep outer anodized curtain-wall mullions & horizontal spandrel transoms locked on front glass pane
+              float gVertMul = 1.0 - smoothstep(0.065, 0.105, gBayF.x);
+              float gHorizMul = max(
+                max(1.0 - smoothstep(0.055, 0.095, gBayF.y), smoothstep(0.915, 0.955, gBayF.y)),
+                1.0 - smoothstep(0.014, 0.032, abs(gBayF.y - 0.365))
+              );
+              gMullionMask = clamp(max(gVertMul, gHorizMul), 0.0, 1.0);
+
+              vec3 gN = normalize(vGlassWorldN);
+              vec3 gB = vec3(0.0, 1.0, 0.0);
+              vec3 gT = normalize(cross(gB, gN) + vec3(1e-5, 0.0, 0.0));
+              vec3 gDp1 = dFdx(vGlassWorldPos);
+              vec3 gDp2 = dFdy(vGlassWorldPos);
+              vec2 gDuv1 = dFdx(gSurfUv);
+              vec2 gDuv2 = dFdy(gSurfUv);
+              float gTSign = (dot(gT, gDp1) * gDuv1.x + dot(gT, gDp2) * gDuv2.x) >= 0.0 ? 1.0 : -1.0;
+              gT *= gTSign;
+
+              // Tangent-space ray-box interior mapping (room depth = 0.65)
+              vec3 gRayW = normalize(vGlassWorldPos - cameraPosition);
+              vec3 gRayT = vec3(dot(gRayW, gT), dot(gRayW, gB), min(dot(gRayW, gN), -0.08));
+              const float gDepth = 0.65;
+              float gTx = ((gRayT.x > 0.0 ? 1.0 : 0.0) - gBayF.x) / (abs(gRayT.x) > 1e-4 ? gRayT.x : 1e-4);
+              float gTy = ((gRayT.y > 0.0 ? 1.0 : 0.0) - gBayF.y) / (abs(gRayT.y) > 1e-4 ? gRayT.y : 1e-4);
+              float gTz = -gDepth / gRayT.z;
+              float gThit = min(min(max(gTx, 0.0), max(gTy, 0.0)), max(gTz, 0.0));
+              vec3 gHit = vec3(gBayF, 0.0) + gRayT * gThit;
+
+              float gRoomDepth = clamp(-gHit.z / gDepth, 0.0, 1.0);
+              float gHitCeil = step(0.985, gHit.y);
+              float gHitFloor = 1.0 - step(0.015, gHit.y);
+              float gHitSide = max(1.0 - step(0.015, gHit.x), step(0.985, gHit.x)) * (1.0 - max(gHitCeil, gHitFloor));
+
+              gInteriorUv = vec2((gBayIdx.x + clamp(gHit.x, 0.08, 0.94)) / 8.0, clamp(gHit.y, 0.10, 0.90));
+              vec4 gSurfCol = texture2D(map, gSurfUv);
+              vec4 gBackCol = texture2D(map, gInteriorUv);
+              // Recessed suite architecture: warm acoustic ceiling soffit, slate floor, divider partitions & deep lounge depth AO
+              vec3 gCeilCol = vec3(0.32, 0.26, 0.19) * (0.75 + 0.45 * (1.0 - smoothstep(0.18, 0.42, abs(gHit.x - 0.5))));
+              vec3 gFloorCol = vec3(0.035, 0.042, 0.055) * (0.65 + 0.35 * (1.0 - gRoomDepth));
+              vec3 gSideCol = mix(vec3(0.08, 0.09, 0.11), vec3(0.16, 0.13, 0.10), gHit.y) * (0.55 + 0.45 * (1.0 - gRoomDepth));
+              vec3 gRoomCol = gBackCol.rgb * (0.72 + 0.28 * (1.0 - gRoomDepth * 0.45));
+              gRoomCol = mix(gRoomCol, gSideCol, gHitSide * 0.82);
+              gRoomCol = mix(gRoomCol, gCeilCol, gHitCeil * 0.88);
+              gRoomCol = mix(gRoomCol, gFloorCol, gHitFloor * 0.90);
+              gInteriorGlowBoost = mix(1.0, 1.38, gHitCeil * (1.0 - smoothstep(0.16, 0.42, abs(gHit.x - 0.5))))
+                * mix(1.0, 0.42, gHitSide) * mix(1.0, 0.18, gHitFloor);
+
+              diffuseColor.rgb *= mix(gRoomCol, gSurfCol.rgb, gMullionMask);
+            #endif`,
+          )
+          .replace(
+            "#include <emissivemap_fragment>",
+            `#ifdef USE_EMISSIVEMAP
+              vec4 gEmBack = texture2D(emissiveMap, gInteriorUv);
+              totalEmissiveRadiance *= gEmBack.rgb * (1.0 - gMullionMask) * gInteriorGlowBoost;
+            #endif`,
+          )
+          .replace(
+            "#include <lights_fragment_end>",
+            `#include <lights_fragment_end>
+            {
+              float gNdv = clamp(abs(dot(normalize(normal), normalize(vViewPosition))), 0.0, 1.0);
+              float gOuterFres = pow(1.0 - gNdv, 3.8) * (1.0 - gMullionMask);
+              vec3 gSkyRefl = mix(uSkyHorizonColor, uSkyTopColor, 0.36);
+              reflectedLight.indirectSpecular += gSkyRefl * (gOuterFres * (0.32 + 0.28 * uSunDisc));
+            }`,
+          );
+        applyWorldAtmosphere?.(shader, {
+          cloudShadows: true,
+          dualCascade: true,
+          aerialPerspective: true,
+          cloudStrength: 0.60,
+          farFadeStart: 145.0,
+          farFadeEnd: 215.0,
+        });
+      };
 
       const hospCore = new THREE.Mesh(boxGeo, [
         archSteelMat, archSteelMat, darkRoofMat, archSteelMat, archSteelMat, hospGlassMat,
@@ -8366,6 +8474,99 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       masts.receiveShadow = true;
       const faces = new THREE.InstancedMesh(faceGeo, floodLedMat, mastSites.length);
       faces.name = "Circuit floodlights";
+
+      // Single-draw-call instanced volumetric night floodlight haze cones (0 PointLights, 0.00 alpha in daytime!)
+      const volConeGeo = new THREE.CylinderGeometry(1.15, 9.2, 22.0, 18, 1, true);
+      volConeGeo.translate(0, -11.0, 0);
+      const volTiltQ = new THREE.Quaternion().setFromUnitVectors(
+        new THREE.Vector3(0, -1, 0),
+        new THREE.Vector3(0, -0.68, 0.73).normalize(),
+      );
+      volConeGeo.applyQuaternion(volTiltQ);
+      volConeGeo.translate(0, 16.17, 2.98);
+      const nightLampStrengthUniform = WORLD_ATMO.uNightLampStrength
+        ?? (WORLD_ATMO.uNightLampStrength = { value: 0.0 });
+      const volConeMat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 1.0,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        side: THREE.FrontSide,
+        fog: false,
+      });
+      volConeMat.customProgramCacheKey = () => "ApexNightFloodVolCone2026_v1";
+      volConeMat.onBeforeCompile = (shader) => {
+        shader.uniforms.uNightLampStrength = nightLampStrengthUniform;
+        shader.uniforms.uWetness = WORLD_ATMO.uWetness;
+        shader.uniforms.uWindTime = windUniform;
+        shader.vertexShader = shader.vertexShader
+          .replace(
+            "#include <common>",
+            `#include <common>
+            varying vec3 vVolN;
+            varying vec3 vVolV;
+            varying vec3 vVolWorldPos;
+            varying float vVolH;
+            varying float vVolDist;`,
+          )
+          .replace(
+            "#include <project_vertex>",
+            `#include <project_vertex>
+            vec3 volObjN = normal;
+            #ifdef USE_INSTANCING
+              volObjN = mat3(instanceMatrix) * volObjN;
+              vVolWorldPos = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;
+            #else
+              vVolWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+            #endif
+            vVolN = normalize(mat3(modelViewMatrix) * volObjN);
+            vVolV = -mvPosition.xyz;
+            vVolH = uv.y;
+            vVolDist = -mvPosition.z;`,
+          );
+        shader.fragmentShader = shader.fragmentShader
+          .replace(
+            "#include <common>",
+            `#include <common>
+            uniform float uNightLampStrength;
+            uniform float uWetness;
+            uniform float uWindTime;
+            varying vec3 vVolN;
+            varying vec3 vVolV;
+            varying vec3 vVolWorldPos;
+            varying float vVolH;
+            varying float vVolDist;`,
+          )
+          .replace(
+            "#include <opaque_fragment>",
+            `float volLamp = clamp(uNightLampStrength, 0.0, 1.5);
+            if (volLamp <= 0.0005) {
+              diffuseColor.a = 0.0;
+            } else {
+              float volNdv = abs(dot(normalize(vVolN), normalize(vVolV)));
+              float volEdge = pow(max(0.0, volNdv), 2.2);
+              float volH = clamp(vVolH, 0.0, 1.0);
+              float volDecay = volH * volH * (1.0 - smoothstep(0.92, 1.0, volH));
+              float volMist = 0.76 + 0.24 * sin(vVolWorldPos.x * 0.19 + vVolWorldPos.z * 0.15 - uWindTime * 0.85)
+                * cos(vVolWorldPos.y * 0.34 - uWindTime * 0.48 + vVolWorldPos.x * 0.08);
+              float volFar = 1.0 - smoothstep(180.0, 560.0, vVolDist);
+              float volWetScale = 0.42 + 0.85 * clamp(uWetness, 0.0, 1.0);
+              diffuseColor.a *= volEdge * volDecay * volMist * volFar * volLamp * volWetScale * 0.095;
+            }
+            #include <opaque_fragment>`,
+          );
+      };
+      const volCones = new THREE.InstancedMesh(volConeGeo, volConeMat, mastSites.length);
+      volCones.name = "Night floodlight volumetric cones";
+      volCones.castShadow = false;
+      volCones.receiveShadow = false;
+      volCones.userData.skipProbe = true;
+      volCones.userData.skipShadowCast = true;
+      volCones.renderOrder = 6;
+      const volWarmCol = new THREE.Color(0xfff0d4);
+      const volCoolCol = new THREE.Color(0xdcebff);
+
       const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), one = new THREE.Vector3(1, 1, 1);
       const rightV = new THREE.Vector3();
       mastSites.forEach((st, k) => {
@@ -8376,6 +8577,8 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         m4.compose(pVec, q, one);
         masts.setMatrixAt(k, m4);
         faces.setMatrixAt(k, m4);
+        volCones.setMatrixAt(k, m4);
+        volCones.setColorAt(k, k % 2 ? volCoolCol : volWarmCol);
 
         const cid = st.colliderId;
         if (cid > 0) {
@@ -8384,6 +8587,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
             colliderId: cid,
             mastsMesh: masts,
             facesMesh: faces,
+            volConesMesh: volCones,
             index: k,
             pos: [st.p[0], st.p[1], st.p[2]],
             basePos: pVec.clone(),
@@ -8398,7 +8602,10 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       masts.computeBoundingSphere();
       faces.instanceMatrix.needsUpdate = true;
       faces.computeBoundingSphere();
-      group.add(masts, faces);
+      volCones.instanceMatrix.needsUpdate = true;
+      if (volCones.instanceColor) volCones.instanceColor.needsUpdate = true;
+      volCones.computeBoundingSphere();
+      group.add(masts, faces, volCones);
     }
   }
 
@@ -8888,8 +9095,10 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
           #include <begin_vertex>
           #ifdef USE_INSTANCING
             float crownMask = smoothstep(0.35, 5.6, position.y);
+            vec3 leafInstWp = (modelMatrix * vec4(instanceMatrix[3].xyz, 1.0)).xyz;
+            float travelWave = 0.55 + 0.45 * sin(leafInstWp.x * 0.042 + leafInstWp.z * 0.031 - uWindTime * 1.55);
             float phase = instanceMatrix[3][0] * 0.13 + instanceMatrix[3][2] * 0.17;
-            float gust = sin(uWindTime * 1.15 + phase) * 0.075 + sin(uWindTime * 2.6 + phase * 2.1 + position.y * 0.7) * 0.025;
+            float gust = (sin(uWindTime * 1.15 + phase) * 0.075 + sin(uWindTime * 2.6 + phase * 2.1 + position.y * 0.7) * 0.025) * travelWave;
             transformed.x += gust * crownMask;
             transformed.z += gust * 0.55 * crownMask;
             float boughHash = fract(sin(dot(floor(position * 1.35) + vec3(instanceMatrix[3][0] * 0.27, 0.0, instanceMatrix[3][2] * 0.27), vec3(127.1, 269.5, 311.7))) * 43758.5453);
@@ -8943,12 +9152,14 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
           // Gentle sky-bounce ambient floor gated by indirect sky irradiance (organic backlit foliage, zero night glow!)
           float fSkyFloor = smoothstep( 0.0015, 0.010, dot( reflectedLight.indirectDiffuse, vec3( 0.333 ) ) );
           reflectedLight.indirectDiffuse = max( reflectedLight.indirectDiffuse, material.diffuseColor * vec3( 0.11, 0.16, 0.14 ) * fSkyFloor );
-          // Subtle wet-cuticle sky grazing sheen on rain-soaked leaves & pine needles
+          // Wet-cuticle sky grazing Fresnel sheen (effective roughness 0.78 dry -> 0.28 rain-slicked leaves & needles)
           float fWetSky = clamp( uLeafWetness, 0.0, 1.0 );
           if ( fWetSky > 0.01 ) {
+            float fLeafRough = mix( 0.78, 0.28, fWetSky );
+            float fGloss = 1.0 - ( fLeafRough - 0.28 ) / 0.50;
             float fNdv = clamp( abs( dot( normal, normalize( vViewPosition ) ) ), 0.0, 1.0 );
-            float fWetRim = pow( 1.0 - fNdv, 3.1 ) * fWetSky * fSkyFloor;
-            reflectedLight.indirectDiffuse += mix( uSkyHorizonColor, vec3( 0.80, 0.88, 0.96 ), 0.40 ) * ( fWetRim * 0.22 );
+            float fWetRim = pow( 1.0 - fNdv, 2.8 ) * fWetSky * fSkyFloor;
+            reflectedLight.indirectDiffuse += mix( uSkyHorizonColor, vec3( 0.80, 0.88, 0.96 ), 0.40 ) * ( fWetRim * ( 0.20 + 0.24 * fGloss ) );
           }
         `);
 
@@ -8985,12 +9196,14 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
             // Shadow-gated & cloud-shadowed directLight.color -> warm golden backlit rim translucency
             reflectedLight.directDiffuse += material.diffuseColor * directLight.color * ( fWrapLift * RECIPROCAL_PI );
             reflectedLight.directDiffuse += fSssTint * directLight.color * ( ( 0.055 + 0.18 * fBackWrap + 0.54 * fBack ) * RECIPROCAL_PI );
-            // Subtle wet-leaf cuticle specular glint (routed into directDiffuse since Lambert discards directSpecular)
+            // Wet-leaf cuticle specular glint (roughness 0.78 -> 0.28 sharpens direct specular peak in rain)
             float fWetDir = clamp( uLeafWetness, 0.0, 1.0 );
             if ( fWetDir > 0.01 ) {
+              float fDirRough = mix( 0.78, 0.28, fWetDir );
+              float fDirExp = mix( 14.0, 56.0, 1.0 - ( fDirRough - 0.28 ) / 0.50 );
               vec3 fHalfVec = normalize( directLight.direction + geometryViewDir );
               float fNdh = max( dot( geometryNormal, fHalfVec ), 0.0 );
-              float fWetGlint = pow( fNdh, 26.0 ) * 0.24 * fWetDir * smoothstep( -0.08, 0.32, fNdl );
+              float fWetGlint = pow( fNdh, fDirExp ) * ( 0.24 + 0.28 * fWetDir ) * fWetDir * smoothstep( -0.08, 0.32, fNdl );
               reflectedLight.directDiffuse += directLight.color * ( fWetGlint * RECIPROCAL_PI );
             }
           }`;
@@ -9027,10 +9240,12 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       .replace("#include <begin_vertex>", `
         #include <begin_vertex>
         #ifdef USE_INSTANCING
-          // Cantilever trunk wind sway phase-locked 1:1 with leafMat macro gust so crowns never shear off trunks!
+          // Cantilever trunk wind sway phase-locked 1:1 with leafMat macro gust + travelling wave so crowns never shear off trunks!
           float trunkMask = smoothstep(0.35, 5.6, position.y);
+          vec3 trunkInstWp = (modelMatrix * vec4(instanceMatrix[3].xyz, 1.0)).xyz;
+          float trunkTravelWave = 0.55 + 0.45 * sin(trunkInstWp.x * 0.042 + trunkInstWp.z * 0.031 - uWindTime * 1.55);
           float tPhase = instanceMatrix[3][0] * 0.13 + instanceMatrix[3][2] * 0.17;
-          float tGust = sin(uWindTime * 1.15 + tPhase) * 0.075 + sin(uWindTime * 2.6 + tPhase * 2.1 + position.y * 0.7) * 0.012;
+          float tGust = (sin(uWindTime * 1.15 + tPhase) * 0.075 + sin(uWindTime * 2.6 + tPhase * 2.1 + position.y * 0.7) * 0.012) * trunkTravelWave;
           transformed.x += tGust * trunkMask;
           transformed.z += tGust * 0.55 * trunkMask;
         #endif
@@ -9675,7 +9890,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
           applyWorldAtmosphere?.(shader, {
             cloudShadows: true,
             dualCascade: true,
-            aerialPerspective: false,
+            aerialPerspective: true,
             cloudStrength: 0.62,
             farFadeStart: 145.0,
             farFadeEnd: 215.0,
@@ -10173,7 +10388,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         applyWorldAtmosphere?.(shader, {
           cloudShadows: true,
           dualCascade: true,
-          aerialPerspective: false,
+          aerialPerspective: true,
           cloudStrength: 0.62,
           farFadeStart: 145.0,
           farFadeEnd: 215.0,
@@ -10677,6 +10892,17 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   }
 
   // ------------------------------------------- Distant Living Sky Landmarks (TV Helicopter + 2 Hot-Air Balloons)
+  const wireSkyLandmarkAtmo = (mat, key) => {
+    mat.customProgramCacheKey = () => key;
+    mat.onBeforeCompile = (shader) => {
+      applyWorldAtmosphere?.(shader, {
+        cloudShadows: false,
+        dualCascade: false,
+        aerialPerspective: true,
+      });
+    };
+    return mat;
+  };
   const heliOrbitR = Math.max(125, maxR * 0.90);
   const heliAlt = maxCY + 62;
   const heliGroup = new THREE.Group();
@@ -10687,11 +10913,11 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   let heliRedStrobeMat = null;
   let heliWhiteStrobeMat = null;
   {
-    const heliBodyMat = new THREE.MeshStandardMaterial({ color: 0xeaf0f6, roughness: 0.28, metalness: 0.35 });
-    const heliTrimMat = new THREE.MeshStandardMaterial({ color: 0x16243a, roughness: 0.32, metalness: 0.45 });
-    const heliRedMat = new THREE.MeshStandardMaterial({ color: 0xd82420, roughness: 0.34, metalness: 0.25 });
-    const heliGlassMat = new THREE.MeshStandardMaterial({ color: 0x102030, roughness: 0.08, metalness: 0.85 });
-    const heliCarbonMat = new THREE.MeshStandardMaterial({ color: 0x181c22, roughness: 0.40, metalness: 0.35 });
+    const heliBodyMat = wireSkyLandmarkAtmo(new THREE.MeshStandardMaterial({ color: 0xeaf0f6, roughness: 0.28, metalness: 0.35 }), "ApexSkyLandmarkAtmo2026_v1");
+    const heliTrimMat = wireSkyLandmarkAtmo(new THREE.MeshStandardMaterial({ color: 0x16243a, roughness: 0.32, metalness: 0.45 }), "ApexSkyLandmarkAtmo2026_v1");
+    const heliRedMat = wireSkyLandmarkAtmo(new THREE.MeshStandardMaterial({ color: 0xd82420, roughness: 0.34, metalness: 0.25 }), "ApexSkyLandmarkAtmo2026_v1");
+    const heliGlassMat = wireSkyLandmarkAtmo(new THREE.MeshStandardMaterial({ color: 0x102030, roughness: 0.08, metalness: 0.85 }), "ApexSkyLandmarkAtmo2026_v1");
+    const heliCarbonMat = wireSkyLandmarkAtmo(new THREE.MeshStandardMaterial({ color: 0x181c22, roughness: 0.40, metalness: 0.35 }), "ApexSkyLandmarkAtmo2026_v1");
 
     const fuselage = new THREE.Mesh(new THREE.SphereGeometry(1.0, 12, 10).scale(1.05, 0.92, 2.55), heliBodyMat);
     const cabin = new THREE.Mesh(new THREE.SphereGeometry(0.95, 10, 8).scale(0.98, 0.78, 1.35).translate(0, 0.14, 1.05), heliGlassMat);
@@ -10765,8 +10991,8 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       lathePts.push(new THREE.Vector2(Math.max(0.05, r), y));
     }
     const envGeo = new THREE.LatheGeometry(lathePts, 18);
-    const basketMat = new THREE.MeshStandardMaterial({ color: 0x7c5634, roughness: 0.92, metalness: 0.0 });
-    const ropeMat = new THREE.MeshStandardMaterial({ color: 0x3a3e44, roughness: 0.75 });
+    const basketMat = wireSkyLandmarkAtmo(new THREE.MeshStandardMaterial({ color: 0x7c5634, roughness: 0.92, metalness: 0.0 }), "ApexSkyLandmarkAtmo2026_v1");
+    const ropeMat = wireSkyLandmarkAtmo(new THREE.MeshStandardMaterial({ color: 0x3a3e44, roughness: 0.75 }), "ApexSkyLandmarkAtmo2026_v1");
     const palettes = [
       ["#d42c24", "#f4efe4", "#1b3a66", "#f4efe4", "#e49b22"],
       ["#18889a", "#f4f0e6", "#ea6c24", "#f4f0e6", "#e8b824"],
@@ -10775,11 +11001,11 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       const bg = new THREE.Group();
       bg.name = `Hot-air balloon ${bi + 1}`;
       bg.userData.dynamicTransform = true;
-      const envMat = new THREE.MeshStandardMaterial({
+      const envMat = wireSkyLandmarkAtmo(new THREE.MeshStandardMaterial({
         map: balloonEnvelopeTexture(palettes[bi]),
         roughness: 0.72,
         metalness: 0.02,
-      });
+      }), "ApexBalloonEnvAtmo2026_v1");
       const env = new THREE.Mesh(envGeo, envMat);
       env.position.y = 3.2;
       const basket = new THREE.Mesh(new THREE.BoxGeometry(1.75, 1.35, 1.75), basketMat);
@@ -10926,6 +11152,9 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       const hb = 0.74 + 0.26 * Math.sin(t * 2.2 + i);
       timingPulseMats[i].emissive.setRGB(0.95 * hb, 0.041 * hb, 0.018 * hb);
     }
+
+    // Smooth damped Box #27 pit-stop lollipop release swing
+    raceDayWorld?.updatePitChoreography?.(t);
   };
 
   // Register precast track concrete walls (props type 2) & world concrete/v1-Armco linear barriers
@@ -12018,6 +12247,12 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       handle.facesMesh.setMatrixAt(handle.index, _dM4);
       handle.mastsMesh.instanceMatrix.needsUpdate = true;
       handle.facesMesh.instanceMatrix.needsUpdate = true;
+      if (handle.volConesMesh) {
+        _dScl.set(0, 0, 0);
+        _dM4.compose(_dPos, _dQuat, _dScl);
+        handle.volConesMesh.setMatrixAt(handle.index, _dM4);
+        handle.volConesMesh.instanceMatrix.needsUpdate = true;
+      }
       return {
         type: "floodlight",
         pos: handle.pos,
@@ -12164,9 +12399,15 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
           const off = h.index * 16;
           const mDst = h.mastsMesh.instanceMatrix.array;
           const fDst = h.facesMesh.instanceMatrix.array;
-          for (let k = 0; k < 16; k++) { mDst[off + k] = h.origMat[k]; fDst[off + k] = h.origMat[k]; }
+          const vDst = h.volConesMesh ? h.volConesMesh.instanceMatrix.array : null;
+          for (let k = 0; k < 16; k++) {
+            mDst[off + k] = h.origMat[k];
+            fDst[off + k] = h.origMat[k];
+            if (vDst) vDst[off + k] = h.origMat[k];
+          }
           h.mastsMesh.instanceMatrix.needsUpdate = true;
           h.facesMesh.instanceMatrix.needsUpdate = true;
+          if (h.volConesMesh) h.volConesMesh.instanceMatrix.needsUpdate = true;
         }
       }
       if (signsDirtyMesh) signsDirtyMesh.geometry.attributes.position.needsUpdate = true;
@@ -12186,8 +12427,8 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   group.userData.pitLane = layout.pitLane || null;
   group.userData.raceDaySites = layout.raceDaySites || null;
   group.userData.venue = venue;
-  group.userData.setPitBoxState = (active, servicing = false, released = false) => {
-    raceDayWorld?.setPitBoxState?.(active, servicing, released);
+  group.userData.setPitBoxState = (active, servicing = false, released = false, serviceProgress = undefined) => {
+    raceDayWorld?.setPitBoxState?.(active, servicing, released, serviceProgress);
   };
   group.userData.updateInfoBoards = (state, force = false) => {
     const jUpdated = raceDayWorld?.updateJumbotrons?.(state, force) || false;
