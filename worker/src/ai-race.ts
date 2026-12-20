@@ -435,14 +435,13 @@ export function buildDeterministicAdapt(
   const isAdaptive = req.skillMode === "adaptive";
   let targetSkillDelta = 0;
   if (isAdaptive && req.playerLapMs > 12_000 && req.referenceLapMs > 12_000) {
-    // Compare player's real pace vs current AI pack benchmark without fake rubber-banding
-    const leaderGap = clamp(req.leaderGapSec, -20, 20);
-    if (req.playerPos === 1 && leaderGap < -1.4) {
-      // Player pulling away cleanly -> nudge pack skill up smoothly for next lap
-      targetSkillDelta = clamp((-leaderGap - 1.0) * 0.0085, 0.005, 0.036);
-    } else if (req.playerPos >= Math.ceil(req.totalCars * 0.65) && leaderGap > 2.4) {
-      // Player struggling off pace -> ease pack slightly so midfield battles stay tight
-      targetSkillDelta = -clamp((leaderGap - 2.0) * 0.0075, 0.005, 0.034);
+    // Pure pace matching: anchor adaptive shift to player's real lap pace vs currentSkillBase
+    // (zero artificial gap rubber-banding, smooth <= 0.025/lap)
+    const lapPaceSkill = clamp(req.referenceLapMs / req.playerLapMs, 0.62, 1.12);
+    const currentBase = clamp(req.currentSkillBase, 0.60, 1.10);
+    const paceErr = lapPaceSkill - currentBase;
+    if (Math.abs(paceErr) > 0.012) {
+      targetSkillDelta = clamp(paceErr * 0.45, -0.025, 0.025);
     }
   }
   const lateRace = req.totalLaps > 1 && req.lap >= req.totalLaps - 1;

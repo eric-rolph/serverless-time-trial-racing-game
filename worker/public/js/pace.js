@@ -55,7 +55,12 @@ async function trace(track, wet, ticks, lapTicks, limit, finalHash, review, worl
     // distance, including when the reference spins and retraces some tarmac.
     const state = sim.state();
     tape?.capture(sim, i+1, status);
-    graph.record(state, ticks.getUint16(o + 4, true) / 65535, finished);
+    graph.record(
+      state,
+      ticks.getUint16(o + 4, true) / 65535,
+      finished,
+      ticks.getUint16(o + 2, true) / 65535,
+    );
     furthest = finished ? 1 : Math.max(furthest, state.lapProgress);
     progress[i] = furthest;
     if ((i & 511) === 511 && performance.now() - sliceStart >= 12) {

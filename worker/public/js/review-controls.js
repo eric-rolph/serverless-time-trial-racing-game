@@ -1,27 +1,254 @@
 import { fmtMs } from "./lap.js";
 import { TICK_RATE } from "./sim.js";
 import { cornerSplits } from "./replay.js";
+import { stationMetres } from "./corner-practice.js";
 
 const $ = id => document.getElementById(id);
 const clock = tick => fmtMs(Math.round(tick * 1000 / TICK_RATE));
 
-export function opportunities(graph, reference, guide, jump) {
-  const rows = cornerSplits(graph, reference, guide)
-    .filter(row => row.delta > .05).sort((a,b) => b.delta - a.delta).slice(0, 3);
-  if (!rows.length) return;
+function findBrakeOnsetBin(brakeArr, lo, hi) {
+  if (!brakeArr || lo > hi) return -1;
+  let i = lo;
+  // If brake is still trailing off from a prior chicane at window start, wait for release first.
+  if (brakeArr[i] >= 0.14) {
+    while (i <= hi && brakeArr[i] >= 0.08) i++;
+    if (i > hi) return lo; // continuous braking into apex
+  }
+  for (; i <= hi; i++) {
+    const b = brakeArr[i];
+    if (b >= 0.22 || (b >= 0.14 && i < hi && brakeArr[i + 1] >= 0.14)) return i;
+  }
+  return -1;
+}
+
+/**
+ * Compute full Corner-by-Corner Telemetry Breakdown (T1..TN):
+ *   - Δtime (s, negative = gained, positive = lost)
+ *   - Apex minimum speed & Δspeed (km/h or mph)
+ *   - Braking point Δm (negative = early, positive = late)
+ */
+export function computeCornerBreakdown(graph, reference, guide, unit = "km/h") {
+  if (!graph?.speed || !graph?.tick || !guide?.turns?.length || !guide?.distance?.length) return [];
+  const ref = reference?.tick ? reference : null;
+  const splits = cornerSplits(graph, ref, guide);
+  const BINS = graph.speed.length - 1;
+  const count = guide.distance.length - 1;
+  const totalM = Math.max(1, guide.distance[count] ?? 1);
+  const ratio = unit === "mph" ? 2.236936 : 3.6;
+  const turns = guide.turns;
+  const leadBins = Math.max(6, Math.round((BINS * Math.min(220, totalM * 0.12)) / totalM));
+
+  let segStart = 0;
+  return splits.map((split, i) => {
+    const turn = turns[i];
+    const next = turns[i + 1];
+    const apexIdx = turn.peakIdx;
+    const segEnd = next ? Math.round((BINS * (apexIdx + next.peakIdx)) / (2 * count)) : BINS;
+    const apexBin = Math.max(segStart, Math.min(segEnd, Math.round((BINS * apexIdx) / count)));
+    const turnStartBin = Math.max(segStart, Math.min(segEnd, Math.round((BINS * turn.start) / count)));
+    const turnEndBin = Math.max(turnStartBin, Math.min(segEnd, Math.round((BINS * turn.end) / count)));
+
+    // 1. Apex min speed window around corner body
+    const winLo = Math.max(segStart, Math.min(turnStartBin, apexBin) - 3);
+    const winHi = Math.min(segEnd, Math.max(turnEndBin, apexBin) + 3);
+    let minSpd = Infinity;
+    let refMinSpd = Infinity;
+    for (let b = winLo; b <= winHi; b++) {
+      const s = graph.speed[b];
+      if (s < minSpd) minSpd = s;
+      if (reference?.speed) {
+        const rs = reference.speed[b];
+        if (rs < refMinSpd) refMinSpd = rs;
+      }
+    }
+    if (!Number.isFinite(minSpd)) minSpd = graph.speed[apexBin] ?? 0;
+    const apexSpeed = Math.round(minSpd * ratio);
+    const refApexSpeed = reference?.speed && Number.isFinite(refMinSpd) ? Math.round(refMinSpd * ratio) : null;
+    const apexSpeedDelta = refApexSpeed !== null ? Math.round((minSpd - refMinSpd) * ratio) : null;
+
+    // 2. Braking point detection in corner approach (bounded inside current segment)
+    const appLo = Math.max(segStart, turnStartBin - leadBins);
+    const appHi = Math.min(segEnd, Math.max(apexBin, turnStartBin + 4));
+    const pBrkBin = findBrakeOnsetBin(graph.brake, appLo, appHi);
+    const rBrkBin = reference?.brake ? findBrakeOnsetBin(reference.brake, appLo, appHi) : -1;
+    let brakeDeltaM = null;
+    let brakeLabel = reference?.brake ? "Flat" : "—";
+    if (pBrkBin >= 0 && rBrkBin >= 0) {
+      const pM = stationMetres(guide, pBrkBin / BINS);
+      const rM = stationMetres(guide, rBrkBin / BINS);
+      brakeDeltaM = Math.round(pM - rM);
+      if (brakeDeltaM === 0) brakeLabel = "Brk ±0m";
+      else if (brakeDeltaM < 0) brakeLabel = `Brk ${brakeDeltaM}m early`;
+      else brakeLabel = `Brk +${brakeDeltaM}m late`;
+    } else if (pBrkBin >= 0 && reference?.brake) {
+      brakeLabel = "Braked";
+    } else if (rBrkBin >= 0) {
+      brakeLabel = "No brk";
+    }
+
+    segStart = segEnd;
+    return {
+      index: i,
+      number: split.number,
+      direction: split.direction,
+      time: split.time,
+      delta: split.delta,
+      tick: split.tick,
+      apexSpeed,
+      refApexSpeed,
+      apexSpeedDelta,
+      brakeDeltaM,
+      brakeLabel,
+      unit,
+    };
+  });
+}
+
+export function opportunities(graph, reference, guide, jump, options = null) {
+  const practice = typeof options === "function" ? options : (options?.practice ?? null);
+  const unit =
+    (typeof options === "object" && options?.unit) ||
+    (typeof document !== "undefined" && $("speedUnit")?.textContent === "mph" ? "mph" : "km/h");
+  const rows = computeCornerBreakdown(graph, reference, guide, unit);
+  if (!rows.length) return null;
+
+  const topLosses = rows
+    .filter((r) => Number.isFinite(r.delta) && r.delta > 0.05)
+    .sort((a, b) => b.delta - a.delta);
+  const topLossSet = new Set(topLosses.slice(0, 3).map((r) => r.number));
+
   const group = document.createElement("div");
   group.className = "opportunities";
+  group.style.cssText =
+    "grid-column:1 / -1;display:flex;flex-direction:column;align-items:stretch;gap:6px;margin-top:10px";
+
+  const header = document.createElement("div");
+  header.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap";
   const title = document.createElement("span");
-  title.textContent = "Time lost by turn";
-  group.append(title);
-  for (const row of rows) {
-    const button = document.createElement("button");
-    button.textContent = `T${row.number}  +${row.delta.toFixed(2)} s`;
-    button.title = "Watch the approach to turn " + row.number;
-    button.onclick = () => jump(row.tick);
-    group.append(button);
+  title.textContent = "Corner-by-corner breakdown";
+  title.style.cssText = "margin-right:auto;font:700 13px 'Titillium Web',sans-serif;letter-spacing:.03em;color:#e4ecf7";
+  header.append(title);
+  if (topLosses.length) {
+    const worst = topLosses[0];
+    const badge = document.createElement("span");
+    badge.textContent = `Biggest loss: T${worst.number} +${worst.delta.toFixed(2)} s`;
+    badge.style.cssText =
+      "margin:0;font:600 11.5px var(--mono,monospace);color:#ff947d;background:rgba(255,89,79,.14);padding:2px 7px;border-radius:3px";
+    header.append(badge);
   }
-  $("result").append(group);
+  group.append(header);
+
+  const wrap = document.createElement("div");
+  wrap.style.cssText =
+    "max-height:210px;overflow-y:auto;border:1px solid rgba(255,255,255,.10);border-radius:4px;background:rgba(7,11,21,.55)";
+  const table = document.createElement("table");
+  table.className = "cornerBreakdown";
+  table.style.cssText = "width:100%;border-collapse:collapse;font:600 11.5px/1.35 var(--mono,monospace)";
+
+  const hasRef = Boolean(reference?.tick);
+  const thead = document.createElement("thead");
+  const headRow = document.createElement("tr");
+  for (const [label, align] of [
+    ["Turn", "left"],
+    [hasRef ? "ΔTime" : "Time", "right"],
+    ["Apex", "right"],
+    ["Braking", "left"],
+    ["", "right"],
+  ]) {
+    const th = document.createElement("th");
+    th.textContent = label;
+    th.style.cssText =
+      `text-align:${align};padding:5px 7px;font:700 9.5px/1 var(--mono,monospace);letter-spacing:.06em;` +
+      "text-transform:uppercase;color:#8c9db4;border-bottom:1px solid rgba(255,255,255,.12)";
+    headRow.append(th);
+  }
+  thead.append(headRow);
+  table.append(thead);
+
+  const tbody = document.createElement("tbody");
+  for (const row of rows) {
+    const tr = document.createElement("tr");
+    const isLoss = topLossSet.has(row.number);
+    tr.style.cssText =
+      "border-bottom:1px solid rgba(255,255,255,.06);" +
+      (isLoss ? "background:rgba(255,89,79,.08);" : "");
+
+    // Turn number & direction arrow
+    const tdTurn = document.createElement("td");
+    tdTurn.textContent = `T${row.number} ${row.direction === "Right" ? "↱" : "↰"}`;
+    tdTurn.style.cssText = "padding:4px 7px;color:#e6eef9;white-space:nowrap";
+
+    // Δtime (green gained / red lost)
+    const tdDelta = document.createElement("td");
+    const d = row.delta;
+    if (Number.isFinite(d)) {
+      tdDelta.textContent = `${d > 0 ? "+" : ""}${d.toFixed(2)} s`;
+      const dColor = d < -0.005 ? "#37d67a" : d > 0.005 ? "#ff6e54" : "#9aa8bd";
+      tdDelta.style.cssText = `padding:4px 7px;text-align:right;white-space:nowrap;color:${dColor}`;
+    } else {
+      tdDelta.textContent = Number.isFinite(row.time) ? `${row.time.toFixed(2)} s` : "—";
+      tdDelta.style.cssText = "padding:4px 7px;text-align:right;white-space:nowrap;color:#9aa8bd";
+    }
+
+    // Apex min speed & Δkm/h
+    const tdApex = document.createElement("td");
+    tdApex.style.cssText = "padding:4px 7px;text-align:right;white-space:nowrap;color:#cbd6e7";
+    if (row.apexSpeedDelta !== null) {
+      const sign = row.apexSpeedDelta > 0 ? "+" : "";
+      const sColor = row.apexSpeedDelta > 0 ? "#37d67a" : row.apexSpeedDelta < 0 ? "#ff8c73" : "#8c9db4";
+      tdApex.textContent = `${row.apexSpeed} ${unit} `;
+      const dSpan = document.createElement("span");
+      dSpan.textContent = `(${sign}${row.apexSpeedDelta})`;
+      dSpan.style.cssText = `margin:0;color:${sColor}`;
+      tdApex.append(dSpan);
+    } else {
+      tdApex.textContent = `${row.apexSpeed} ${unit}`;
+    }
+
+    // Braking point Δm (early / late)
+    const tdBrk = document.createElement("td");
+    tdBrk.textContent = row.brakeLabel;
+    const bColor =
+      row.brakeDeltaM === null
+        ? "#7f91a8"
+        : row.brakeDeltaM < -2
+          ? "#ffbe87"
+          : row.brakeDeltaM > 2
+            ? "#7be5d9"
+            : "#b4c3d6";
+    tdBrk.style.cssText = `padding:4px 7px;white-space:nowrap;color:${bColor}`;
+
+    // 1-click Watch T# and optional Practice T# buttons
+    const tdAct = document.createElement("td");
+    tdAct.style.cssText = "padding:3px 6px;text-align:right;white-space:nowrap";
+    const watchBtn = document.createElement("button");
+    watchBtn.type = "button";
+    watchBtn.textContent = `Watch T${row.number}`;
+    watchBtn.title = `Watch the approach to turn ${row.number}`;
+    watchBtn.style.cssText = "padding:3px 7px;font:600 11px var(--mono,monospace);margin-left:4px";
+    watchBtn.onclick = () => jump(row.tick, row.index);
+    tdAct.append(watchBtn);
+
+    if (typeof practice === "function") {
+      const pracBtn = document.createElement("button");
+      pracBtn.type = "button";
+      pracBtn.textContent = `Practice T${row.number}`;
+      pracBtn.title = `Practice corner ${row.number}`;
+      pracBtn.style.cssText =
+        "padding:3px 7px;font:600 11px var(--mono,monospace);margin-left:4px;color:#59e1d6";
+      pracBtn.onclick = () => practice(row.index);
+      tdAct.append(pracBtn);
+    }
+
+    tr.append(tdTurn, tdDelta, tdApex, tdBrk, tdAct);
+    tbody.append(tr);
+  }
+
+  table.append(tbody);
+  wrap.append(table);
+  group.append(wrap);
+  $("result")?.append(group);
+  return group;
 }
 
 export function reviewControls(track, guide, { seek, toggle: onToggle, camera, telemetry: onTelemetry, race, close }) {

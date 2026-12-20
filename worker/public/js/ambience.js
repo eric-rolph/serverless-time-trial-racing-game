@@ -32,6 +32,7 @@ import {
 } from "./track.js";
 
 const v3 = (a) => new THREE.Vector3(a[0], a[1], a[2]);
+const REFLECT_CAR_LAYER = 28;
 
 /** Merge an array of BufferGeometries (positions + normals, and UVs/colors if present on all). */
 function mergeSimpleGeos(geos) {
@@ -120,6 +121,7 @@ function applyArchConcreteShader(mat, cacheKey) {
       cloudShadows: true,
       dualCascade: true,
       aerialPerspective: true,
+      wetSurface: true,
       cloudStrength: 0.62,
       farFadeStart: 145.0,
       farFadeEnd: 215.0,
@@ -128,9 +130,10 @@ function applyArchConcreteShader(mat, cacheKey) {
   return mat;
 }
 
-/** Register an emissive material with glowMaterials and record its base daytime intensity. */
-function registerGlow(glowMaterials, mat, baseEmissive) {
+/** Register an emissive material with glowMaterials and record its base daytime intensity & optional daytime floor. */
+function registerGlow(glowMaterials, mat, baseEmissive, dayEmissiveFloor = 0) {
   mat.userData.baseEmissive = baseEmissive;
+  mat.userData.dayEmissiveFloor = dayEmissiveFloor;
   mat.emissiveIntensity = baseEmissive;
   glowMaterials.push(mat);
   return mat;
@@ -377,13 +380,14 @@ function buildingDetails(parent) {
   };
 }
 
-function wirePaddockAtmo(mat, key, cloudStrength = 0.60) {
+function wirePaddockAtmo(mat, key, cloudStrength = 0.60, wetSurface = true) {
   mat.customProgramCacheKey = () => key;
   mat.onBeforeCompile = (shader) => {
     applyWorldAtmosphere?.(shader, {
       cloudShadows: true,
       dualCascade: true,
       aerialPerspective: true,
+      wetSurface,
       cloudStrength,
       farFadeStart: 145.0,
       farFadeEnd: 215.0,
@@ -653,7 +657,7 @@ function pitDrainGrateTexture() {
 
 // Recessed team bays have a real floor, service partitions and equipment.
 // Only the rear cabinetry and the lintel numbers share printed atlases.
-function paddock(pg, bays, width, height, venue, lampMaterial, glowMaterials = null, playerBoxLocalX = null, pitWallTopY = 1.15, wallSideLift = 0) {
+function paddock(pg, bays, width, height, venue, lampMaterial, glowMaterials = null, playerBoxLocalX = null, pitWallTopY = 1.15, wallSideLift = 0, windUniform = null) {
   const w = width / bays;
   const detail = buildingDetails(pg);
   const { block, beam, add } = detail;
@@ -928,11 +932,12 @@ function paddock(pg, bays, width, height, venue, lampMaterial, glowMaterials = n
     emissiveIntensity: 2.35,
     roughness: 0.18,
     metalness: 0.05,
-  }), "ApexPaddockSoffitLed2026_v1", 0.35);
-  if (glowMaterials) registerGlow(glowMaterials, soffitLedMat, 2.35);
+  }), "ApexPaddockSoffitLed2026_v1", 0.35, false);
+  if (glowMaterials) registerGlow(glowMaterials, soffitLedMat, 2.35, 0.55);
 
   const telemetryTex = pitTelemetryWallTexture();
-  const telemetryScreenMat = wirePaddockAtmo(new THREE.MeshStandardMaterial({
+  const telemetryTimeU = windUniform || { value: 0 };
+  const telemetryScreenMat = new THREE.MeshStandardMaterial({
     map: telemetryTex,
     emissiveMap: telemetryTex,
     emissive: 0xffffff,
@@ -940,8 +945,52 @@ function paddock(pg, bays, width, height, venue, lampMaterial, glowMaterials = n
     roughness: 0.16,
     metalness: 0.12,
     envMapIntensity: 0.9,
-  }), "ApexPitTelemetryScreen2026_v1", 0.35);
-  if (glowMaterials) registerGlow(glowMaterials, telemetryScreenMat, 1.35);
+  });
+  telemetryScreenMat.customProgramCacheKey = () => "ApexPitTelemetryScreen2026_v2";
+  telemetryScreenMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uWindTime = telemetryTimeU;
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", "#include <common>\nuniform float uWindTime;")
+      .replace(
+        "#include <emissivemap_fragment>",
+        `#include <emissivemap_fragment>
+        #ifdef USE_EMISSIVEMAP
+        {
+          // Zero-CPU live scrolling ECU dual-channel oscilloscope + blinking sector LEDs!
+          vec2 tUv = vEmissiveMapUv;
+          float tScope = step(0.08, tUv.x) * step(tUv.x, 0.92) * step(0.18, tUv.y) * step(tUv.y, 0.72);
+          float sx = tUv.x * 16.0 - uWindTime * 3.8;
+          float ch1 = 0.50 + 0.14 * sin(sx) * cos(sx * 0.43 + 0.7) + 0.04 * sin(sx * 2.9);
+          float ch2 = 0.34 + 0.09 * sin(sx * 0.78 + 1.9) * sin(sx * 0.31);
+          float line1 = (1.0 - smoothstep(0.008, 0.022, abs(tUv.y - ch1))) * tScope;
+          float line2 = (1.0 - smoothstep(0.008, 0.022, abs(tUv.y - ch2))) * tScope;
+          // Moving scan cursor bar across oscilloscope
+          float scanX = fract(uWindTime * 0.32);
+          float scanGlow = (1.0 - smoothstep(0.0, 0.035, abs(tUv.x - scanX))) * tScope * 0.35;
+          // 3 blinking motorsport sector telemetry status LEDs along top bezel
+          float ledRow = step(0.78, tUv.y) * step(tUv.y, 0.89);
+          float led1 = ledRow * (1.0 - smoothstep(0.014, 0.024, length(tUv - vec2(0.16, 0.835)))) * (0.35 + 0.65 * step(0.0, sin(uWindTime * 5.2)));
+          float led2 = ledRow * (1.0 - smoothstep(0.014, 0.024, length(tUv - vec2(0.24, 0.835)))) * (0.35 + 0.65 * step(0.0, sin(uWindTime * 5.2 + 2.1)));
+          float led3 = ledRow * (1.0 - smoothstep(0.014, 0.024, length(tUv - vec2(0.32, 0.835)))) * (0.35 + 0.65 * step(0.0, sin(uWindTime * 7.8 + 4.2)));
+          totalEmissiveRadiance += vec3(0.14, 0.96, 1.0) * (line1 * 0.95 + scanGlow)
+            + vec3(0.16, 1.0, 0.46) * (line2 * 0.85)
+            + vec3(0.78, 0.28, 1.0) * (led1 * 1.45)
+            + vec3(0.14, 1.0, 0.48) * (led2 * 1.45)
+            + vec3(1.0, 0.68, 0.12) * (led3 * 1.45);
+        }
+        #endif`,
+      );
+    applyWorldAtmosphere?.(shader, {
+      cloudShadows: true,
+      dualCascade: true,
+      aerialPerspective: true,
+      wetSurface: false,
+      cloudStrength: 0.35,
+      farFadeStart: 145.0,
+      farFadeEnd: 215.0,
+    });
+  };
+  if (glowMaterials) registerGlow(glowMaterials, telemetryScreenMat, 1.35, 0.55);
 
   const ledGreenMat = wirePaddockAtmo(new THREE.MeshStandardMaterial({
     color: 0x0f461d,
@@ -949,8 +998,8 @@ function paddock(pg, bays, width, height, venue, lampMaterial, glowMaterials = n
     emissiveIntensity: 2.65,
     roughness: 0.15,
     metalness: 0.08,
-  }), "ApexPitReleaseGreen2026_v1", 0.30);
-  if (glowMaterials) registerGlow(glowMaterials, ledGreenMat, 2.65);
+  }), "ApexPitReleaseGreen2026_v1", 0.30, false);
+  if (glowMaterials) registerGlow(glowMaterials, ledGreenMat, 2.65, 0.55);
 
   const ledRedMat = wirePaddockAtmo(new THREE.MeshStandardMaterial({
     color: 0x461010,
@@ -958,8 +1007,8 @@ function paddock(pg, bays, width, height, venue, lampMaterial, glowMaterials = n
     emissiveIntensity: 1.85,
     roughness: 0.15,
     metalness: 0.08,
-  }), "ApexPitReleaseRed2026_v1", 0.30);
-  if (glowMaterials) registerGlow(glowMaterials, ledRedMat, 1.85);
+  }), "ApexPitReleaseRed2026_v1", 0.30, false);
+  if (glowMaterials) registerGlow(glowMaterials, ledRedMat, 1.85, 0.55);
 
   const tempBoxGlowMat = wirePaddockAtmo(new THREE.MeshStandardMaterial({
     color: 0x102230,
@@ -967,8 +1016,8 @@ function paddock(pg, bays, width, height, venue, lampMaterial, glowMaterials = n
     emissiveIntensity: 1.75,
     roughness: 0.18,
     metalness: 0.10,
-  }), "ApexPitTempBox2026_v1", 0.35);
-  if (glowMaterials) registerGlow(glowMaterials, tempBoxGlowMat, 1.75);
+  }), "ApexPitTempBox2026_v1", 0.35, false);
+  if (glowMaterials) registerGlow(glowMaterials, tempBoxGlowMat, 1.75, 0.55);
 
   const bayBounceMat = wirePaddockAtmo(new THREE.MeshStandardMaterial({
     color: 0xbec6cf,
@@ -1695,33 +1744,39 @@ function paddock(pg, bays, width, height, venue, lampMaterial, glowMaterials = n
   }
 
   // Merge shared emissive screen, LED diffuser, release light & temp-display meshes (1 draw call each!)
+  // Enable REFLECT_CAR_LAYER (28) so glowing pit bays cast vivid live streaks onto the hero car's clearcoat!
   if (telemetryQuads.length) {
     const m = new THREE.Mesh(mergeSimpleGeos(telemetryQuads), telemetryScreenMat);
     m.name = "Pit telemetry command screens";
+    m.layers.enable(REFLECT_CAR_LAYER);
     pg.add(m);
     for (const g of telemetryQuads) g.dispose();
   }
   if (soffitQuads.length) {
     const m = new THREE.Mesh(mergeSimpleGeos(soffitQuads), soffitLedMat);
     m.name = "Pit overhead LED diffusers";
+    m.layers.enable(REFLECT_CAR_LAYER);
     pg.add(m);
     for (const g of soffitQuads) g.dispose();
   }
   if (greenLensGeos.length) {
     const m = new THREE.Mesh(mergeSimpleGeos(greenLensGeos), ledGreenMat);
     m.name = "Pit gantry release lights green";
+    m.layers.enable(REFLECT_CAR_LAYER);
     pg.add(m);
     for (const g of greenLensGeos) g.dispose();
   }
   if (redLensGeos.length) {
     const m = new THREE.Mesh(mergeSimpleGeos(redLensGeos), ledRedMat);
     m.name = "Pit gantry release lights red";
+    m.layers.enable(REFLECT_CAR_LAYER);
     pg.add(m);
     for (const g of redLensGeos) g.dispose();
   }
   if (tempDisplayGeos.length) {
     const m = new THREE.Mesh(mergeSimpleGeos(tempDisplayGeos), tempBoxGlowMat);
     m.name = "Pit tire warmer displays";
+    m.layers.enable(REFLECT_CAR_LAYER);
     pg.add(m);
     for (const g of tempDisplayGeos) g.dispose();
   }
@@ -6359,6 +6414,7 @@ function gisMountainRange(origin, radius, gis, profile, rockMaps) {
         float mtnRunoff = smoothstep(0.42, 0.72, couloir * 0.60 + cliffFlute * 0.40);
         float mtnCliffWetAmt = mtnWetCliff * (0.45 + 0.55 * mtnRunoff) * mtnWet;
         diffuseColor.rgb = col * aoFactor * shadowTint * (1.0 - 0.24 * mtnCliffWetAmt);
+        diffuseColor.rgb *= mix(vec3(1.0), vec3(0.45, 0.54, 0.70), clamp(uNightLampStrength, 0.0, 1.0));
       `)
       .replace("#include <roughnessmap_fragment>", `
         #include <roughnessmap_fragment>
@@ -7745,13 +7801,14 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   }
 
   // Shared architectural PBR materials (weathered poured concrete + Sobel normal + world atmosphere)
-  const wireAtmo = (mat, key, cloudStrength = 0.60) => {
+  const wireAtmo = (mat, key, cloudStrength = 0.60, wetSurface = false) => {
     mat.customProgramCacheKey = () => key;
     mat.onBeforeCompile = (shader) => {
       applyWorldAtmosphere?.(shader, {
         cloudShadows: true,
         dualCascade: true,
         aerialPerspective: true,
+        wetSurface,
         cloudStrength,
         farFadeStart: 145.0,
         farFadeEnd: 215.0,
@@ -7793,7 +7850,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   const sponsorTex = sponsorBannerTexture(venue);
   const sponsorMat = wireAtmo(new THREE.MeshStandardMaterial({
     map: sponsorTex, roughness: 0.62, metalness: 0.04, side: THREE.DoubleSide,
-  }), "ApexSponsor2026_v1");
+  }), "ApexSponsor2026_v1", 0.60, true);
 
   // ------------------------------------------- Modern Stadium Grandstands + Sponsor Boards
   const flagSites = layout.flagSites;
@@ -7808,7 +7865,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         emissiveIntensity: 0.72,
         roughness: 0.25,
         metalness: 0.1,
-      }), 0.72);
+      }), 0.72, 0.20);
       const glassRailMat = new THREE.MeshPhysicalMaterial({
         color: 0x8bb6d8,
         roughness: 0.12,
@@ -8097,7 +8154,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         emissive: 0xfff2d8,
         emissiveIntensity: 2.35,
         roughness: 0.22,
-      }), 2.35);
+      }), 2.35, 0.55);
 
       const bayCount = Math.max(4, Math.min(8, Math.round(pitL / 7.5)));
       const bayW = pitL / bayCount;
@@ -8118,7 +8175,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       const playerBoxLocalX = layout.pitLane?.playerBox
         ? rightAlong.dot(th0) * layout.pitLane.playerBox.along
         : null;
-      paddock(pg, bayCount, pitL, garageH, venue, garageLedMat, glowMaterials, playerBoxLocalX, pitWallTopY, wallSideLift);
+      paddock(pg, bayCount, pitL, garageH, venue, garageLedMat, glowMaterials, playerBoxLocalX, pitWallTopY, wallSideLift, windUniform);
 
       // Cantilevered brushed-aluminum & charcoal mezzanine fascia deck + crimson racing accent (Ref Photo 1!)
       const mezDeck = new THREE.Mesh(boxGeo, archSteelMat);
@@ -8188,7 +8245,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         clearcoat: 1.0,
         clearcoatRoughness: 0.08,
         envMapIntensity: 0.85,
-      }), 1.45);
+      }), 1.45, 0.55);
       // 2.5D Tangent-Space Ray-Box Parallax Interior Mapping + Fresnel Outer Sky Reflection (zero extra polygons!)
       hospGlassMat.customProgramCacheKey = () => "ApexHospGlassParallax2026_v1";
       hospGlassMat.onBeforeCompile = (shader) => {
@@ -8300,6 +8357,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       ]);
       hospCore.scale.set(pitL - 0.4, hospH, pitDepth - 1.2);
       hospCore.position.set(0, garageH + 0.62 + hospH * 0.5, pitDepth * 0.5 + 0.4);
+      hospCore.layers.enable(REFLECT_CAR_LAYER);
       pg.add(hospCore);
 
       // 3D VIP hospitality glass curtain-wall mullions + warm interior lounge glow panels
@@ -8309,7 +8367,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         emissiveIntensity: 1.45,
         roughness: 0.28,
         metalness: 0.05,
-      }), 1.45);
+      }), 1.45, 0.55);
       const mullionCount = Math.max(8, Math.round(pitL / 2.6));
       const hospCenterY = garageH + 0.62 + hospH * 0.5;
       const hospFrontZ = pitDepth * 0.5 + 0.4 - (pitDepth - 1.2) * 0.5;
@@ -8343,6 +8401,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       ]);
       rcBox.scale.set(9.2, 2.95, 3.2);
       rcBox.position.set(0, garageH + 2.35, -1.15);
+      rcBox.layers.enable(REFLECT_CAR_LAYER);
       pg.add(rcBox);
       // Race-control vertical glass fins + warm interior desk console glow
       for (let rm = -2; rm <= 2; rm++) {
@@ -8376,10 +8435,11 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         emissive: 0xee3121,
         emissiveIntensity: 0.88,
         roughness: 0.25,
-      }), 0.88);
+      }), 0.88, 0.20);
       const canopyLed = new THREE.Mesh(boxGeo, canopyAccentMat);
       canopyLed.scale.set(canopyLen + 0.04, 0.12, 0.12);
       canopyLed.position.set(canopyCx, canopyY - 0.04, -3.835);
+      canopyLed.layers.enable(REFLECT_CAR_LAYER);
       pg.add(canopyLed);
 
       // Low pit-wall sponsor barrier in front of garage apron (set safely back from road)
@@ -8412,7 +8472,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         emissiveIntensity: 1.85,
         roughness: 0.18,
         metalness: 0.12,
-      }), 1.85);
+      }), 1.85, 0.20);
       timingPulseMats.push(towerBeaconMat);
 
       addPitTimingTowerToGroup(pg, {
@@ -8475,98 +8535,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       const faces = new THREE.InstancedMesh(faceGeo, floodLedMat, mastSites.length);
       faces.name = "Circuit floodlights";
 
-      // Single-draw-call instanced volumetric night floodlight haze cones (0 PointLights, 0.00 alpha in daytime!)
-      const volConeGeo = new THREE.CylinderGeometry(1.15, 9.2, 22.0, 18, 1, true);
-      volConeGeo.translate(0, -11.0, 0);
-      const volTiltQ = new THREE.Quaternion().setFromUnitVectors(
-        new THREE.Vector3(0, -1, 0),
-        new THREE.Vector3(0, -0.68, 0.73).normalize(),
-      );
-      volConeGeo.applyQuaternion(volTiltQ);
-      volConeGeo.translate(0, 16.17, 2.98);
-      const nightLampStrengthUniform = WORLD_ATMO.uNightLampStrength
-        ?? (WORLD_ATMO.uNightLampStrength = { value: 0.0 });
-      const volConeMat = new THREE.MeshBasicMaterial({
-        color: 0xffffff,
-        transparent: true,
-        opacity: 1.0,
-        depthWrite: false,
-        blending: THREE.AdditiveBlending,
-        side: THREE.FrontSide,
-        fog: false,
-      });
-      volConeMat.customProgramCacheKey = () => "ApexNightFloodVolCone2026_v1";
-      volConeMat.onBeforeCompile = (shader) => {
-        shader.uniforms.uNightLampStrength = nightLampStrengthUniform;
-        shader.uniforms.uWetness = WORLD_ATMO.uWetness;
-        shader.uniforms.uWindTime = windUniform;
-        shader.vertexShader = shader.vertexShader
-          .replace(
-            "#include <common>",
-            `#include <common>
-            varying vec3 vVolN;
-            varying vec3 vVolV;
-            varying vec3 vVolWorldPos;
-            varying float vVolH;
-            varying float vVolDist;`,
-          )
-          .replace(
-            "#include <project_vertex>",
-            `#include <project_vertex>
-            vec3 volObjN = normal;
-            #ifdef USE_INSTANCING
-              volObjN = mat3(instanceMatrix) * volObjN;
-              vVolWorldPos = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;
-            #else
-              vVolWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
-            #endif
-            vVolN = normalize(mat3(modelViewMatrix) * volObjN);
-            vVolV = -mvPosition.xyz;
-            vVolH = uv.y;
-            vVolDist = -mvPosition.z;`,
-          );
-        shader.fragmentShader = shader.fragmentShader
-          .replace(
-            "#include <common>",
-            `#include <common>
-            uniform float uNightLampStrength;
-            uniform float uWetness;
-            uniform float uWindTime;
-            varying vec3 vVolN;
-            varying vec3 vVolV;
-            varying vec3 vVolWorldPos;
-            varying float vVolH;
-            varying float vVolDist;`,
-          )
-          .replace(
-            "#include <opaque_fragment>",
-            `float volLamp = clamp(uNightLampStrength, 0.0, 1.5);
-            if (volLamp <= 0.0005) {
-              diffuseColor.a = 0.0;
-            } else {
-              float volNdv = abs(dot(normalize(vVolN), normalize(vVolV)));
-              float volEdge = pow(max(0.0, volNdv), 2.2);
-              float volH = clamp(vVolH, 0.0, 1.0);
-              float volDecay = volH * volH * (1.0 - smoothstep(0.92, 1.0, volH));
-              float volMist = 0.76 + 0.24 * sin(vVolWorldPos.x * 0.19 + vVolWorldPos.z * 0.15 - uWindTime * 0.85)
-                * cos(vVolWorldPos.y * 0.34 - uWindTime * 0.48 + vVolWorldPos.x * 0.08);
-              float volFar = 1.0 - smoothstep(180.0, 560.0, vVolDist);
-              float volWetScale = 0.42 + 0.85 * clamp(uWetness, 0.0, 1.0);
-              diffuseColor.a *= volEdge * volDecay * volMist * volFar * volLamp * volWetScale * 0.095;
-            }
-            #include <opaque_fragment>`,
-          );
-      };
-      const volCones = new THREE.InstancedMesh(volConeGeo, volConeMat, mastSites.length);
-      volCones.name = "Night floodlight volumetric cones";
-      volCones.castShadow = false;
-      volCones.receiveShadow = false;
-      volCones.userData.skipProbe = true;
-      volCones.userData.skipShadowCast = true;
-      volCones.renderOrder = 6;
-      const volWarmCol = new THREE.Color(0xfff0d4);
-      const volCoolCol = new THREE.Color(0xdcebff);
-
+      // Duplicate ambience volumetric cones retired (lighting.js "Floodlight cones" is sole cone batch -> saves GPU fill-rate!)
       const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), one = new THREE.Vector3(1, 1, 1);
       const rightV = new THREE.Vector3();
       mastSites.forEach((st, k) => {
@@ -8577,8 +8546,6 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         m4.compose(pVec, q, one);
         masts.setMatrixAt(k, m4);
         faces.setMatrixAt(k, m4);
-        volCones.setMatrixAt(k, m4);
-        volCones.setColorAt(k, k % 2 ? volCoolCol : volWarmCol);
 
         const cid = st.colliderId;
         if (cid > 0) {
@@ -8587,7 +8554,6 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
             colliderId: cid,
             mastsMesh: masts,
             facesMesh: faces,
-            volConesMesh: volCones,
             index: k,
             pos: [st.p[0], st.p[1], st.p[2]],
             basePos: pVec.clone(),
@@ -8602,10 +8568,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       masts.computeBoundingSphere();
       faces.instanceMatrix.needsUpdate = true;
       faces.computeBoundingSphere();
-      volCones.instanceMatrix.needsUpdate = true;
-      if (volCones.instanceColor) volCones.instanceColor.needsUpdate = true;
-      volCones.computeBoundingSphere();
-      group.add(masts, faces, volCones);
+      group.add(masts, faces);
     }
   }
 
@@ -8749,7 +8712,281 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     posts.computeBoundingSphere();
     screens.instanceMatrix.needsUpdate = true;
     screens.computeBoundingSphere();
-    group.add(posts,screens);
+    group.add(posts, screens);
+
+    // Single-draw-call Instanced Animated Hi-Vis FIA Human Flag Marshals stationed beside every Digi-Flag Post
+    // (strictly grounded behind barriers, fluttering cloth flags synced live to uFlagMode & uWindTime, 0 PointLights!)
+    if (marshalSites.length > 0) {
+      const mParts = [];
+      const pushMPart = (geo, hex, roleCode, flagUVMode = false) => {
+        const g = geo.index ? geo.toNonIndexed() : geo;
+        if (!g.attributes.normal) g.computeVertexNormals();
+        const cnt = g.attributes.position.count;
+        const c = new THREE.Color(hex);
+        const colArr = new Float32Array(cnt * 3);
+        const roleArr = new Float32Array(cnt * 4);
+        const uvAttr = g.attributes.uv;
+        for (let i = 0; i < cnt; i++) {
+          colArr[i * 3] = c.r;
+          colArr[i * 3 + 1] = c.g;
+          colArr[i * 3 + 2] = c.b;
+          roleArr[i * 4] = roleCode;
+          roleArr[i * 4 + 1] = g.attributes.position.getY(i);
+          roleArr[i * 4 + 2] = flagUVMode && uvAttr ? uvAttr.getX(i) : 0;
+          roleArr[i * 4 + 3] = flagUVMode && uvAttr ? uvAttr.getY(i) : 0;
+        }
+        g.setAttribute("color", new THREE.BufferAttribute(colArr, 3));
+        g.setAttribute("aMarshalRole", new THREE.BufferAttribute(roleArr, 4));
+        mParts.push(g);
+        if (g !== geo) geo.dispose();
+      };
+      const mkLimb = (ax, ay, az, bx, by, bz, r, segs = 7) => {
+        const dx = bx - ax, dy = by - ay, dz = bz - az;
+        const len = Math.max(0.01, Math.hypot(dx, dy, dz));
+        const g = new THREE.CylinderGeometry(r * 0.88, r, len, segs);
+        const dir = new THREE.Vector3(dx / len, dy / len, dz / len);
+        const qL = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+        g.applyQuaternion(qL);
+        g.translate((ax + bx) * 0.5, (ay + by) * 0.5, (az + bz) * 0.5);
+        return g;
+      };
+      // Facing -Z (toward oncoming track cars): +X is marshal's left, -X is marshal's right (waving arm!)
+      // 0: Legs, boots & lower dark waterproof FIA marshal overalls (role = 0)
+      for (const lx of [-0.105, 0.105]) {
+        const boot = new THREE.BoxGeometry(0.10, 0.08, 0.22).translate(lx, 0.04, -0.02);
+        pushMPart(boot, 0x181b22, 0);
+        const calf = new THREE.CylinderGeometry(0.060, 0.048, 0.42, 8).translate(lx, 0.28, 0);
+        pushMPart(calf, 0x1d222b, 0);
+        const thigh = new THREE.CylinderGeometry(0.076, 0.062, 0.44, 8).translate(lx, 0.68, 0);
+        pushMPart(thigh, 0x1d222b, 0);
+      }
+      const hips = new THREE.CylinderGeometry(0.150, 0.155, 0.16, 10);
+      hips.scale(1.06, 1.0, 0.76);
+      hips.translate(0, 0.92, 0);
+      pushMPart(hips, 0x1d222b, 0);
+
+      // 1: Hi-Vis FIA Proban Orange-Amber Marshal Jacket + silver reflective safety bands + helmet/head (role = 1)
+      const torso = new THREE.CylinderGeometry(0.192, 0.148, 0.50, 10);
+      torso.scale(1.08, 1.0, 0.72);
+      torso.translate(0, 1.24, 0);
+      pushMPart(torso, 0xe85a12, 1);
+      // Crisp horizontal & shoulder retro-reflective silver FIA safety bands
+      const reflBand = new THREE.CylinderGeometry(0.175, 0.166, 0.068, 10);
+      reflBand.scale(1.10, 1.0, 0.75);
+      reflBand.translate(0, 1.14, 0);
+      pushMPart(reflBand, 0xd8dfe8, 1);
+      const reflUpper = new THREE.CylinderGeometry(0.194, 0.188, 0.056, 10);
+      reflUpper.scale(1.10, 1.0, 0.75);
+      reflUpper.translate(0, 1.34, 0);
+      pushMPart(reflUpper, 0xd8dfe8, 1);
+      // Left resting/radio arm (+X side)
+      pushMPart(new THREE.SphereGeometry(0.064, 8, 6).translate(0.22, 1.42, 0), 0xe85a12, 1);
+      pushMPart(mkLimb(0.22, 1.41, 0, 0.25, 1.15, -0.05, 0.048), 0xe85a12, 1);
+      pushMPart(mkLimb(0.25, 1.15, -0.05, 0.20, 0.94, -0.14, 0.040), 0x1c2028, 1);
+      pushMPart(new THREE.SphereGeometry(0.042, 7, 5).translate(0.20, 0.92, -0.15), 0x1c2028, 1);
+      // Neck, sculpted face & white FIA marshal open-face safety helmet + Peltor radio earcups
+      pushMPart(new THREE.CylinderGeometry(0.048, 0.054, 0.09, 8).translate(0, 1.53, 0), 0xd8a888, 1);
+      const head = new THREE.SphereGeometry(0.105, 10, 8);
+      head.scale(0.88, 1.06, 0.95);
+      head.translate(0, 1.65, -0.01);
+      pushMPart(head, 0xd8a888, 1);
+      const helm = new THREE.SphereGeometry(0.122, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.62);
+      helm.translate(0, 1.67, 0.005);
+      pushMPart(helm, 0xf2f4f8, 1);
+      for (const sx of [-1, 1]) {
+        const cup = new THREE.CylinderGeometry(0.040, 0.040, 0.030, 8).rotateZ(Math.PI * 0.5).translate(sx * 0.118, 1.65, 0);
+        pushMPart(cup, 0x1a1e24, 1);
+      }
+
+      // 2: Right Waving Arm + Dark Carbon FIA Flagstaff (pivots live around right shoulder (-0.22, 1.42, 0), role = 2)
+      pushMPart(new THREE.SphereGeometry(0.064, 8, 6).translate(-0.22, 1.42, 0), 0xe85a12, 2);
+      pushMPart(mkLimb(-0.22, 1.42, 0, -0.34, 1.60, -0.16, 0.048), 0xe85a12, 2);
+      pushMPart(mkLimb(-0.34, 1.60, -0.16, -0.38, 1.82, -0.26, 0.040), 0xe85a12, 2);
+      pushMPart(new THREE.SphereGeometry(0.044, 7, 5).translate(-0.38, 1.84, -0.27), 0x1c2028, 2);
+      const staff = new THREE.CylinderGeometry(0.012, 0.015, 1.24, 7).translate(-0.38, 2.34, -0.27);
+      pushMPart(staff, 0x1c2028, 2);
+
+      // 3: Subdivided 10×5 Waving FIA Cloth Flag pinned to top of staff (x = -0.38..-1.10, y = 2.40..2.94, role = 3)
+      const mFlagGeo = new THREE.PlaneGeometry(0.74, 0.54, 10, 5);
+      mFlagGeo.translate(-0.38 - 0.37, 2.66, -0.27); // hoist at x = -0.38 (uv.x = 1 -> hoist, uv.x = 0 -> fly)
+      // Flip U so u=0 is hoist (pinned at staff) and u=1 is free-flying tail!
+      const mfUv = mFlagGeo.attributes.uv;
+      for (let i = 0; i < mfUv.count; i++) mfUv.setX(i, 1.0 - mfUv.getX(i));
+      pushMPart(mFlagGeo, 0xffffff, 3, true);
+
+      // Merge all parts preserving position, normal, uv, color & aMarshalRole
+      let mVerts = 0;
+      for (const g of mParts) mVerts += g.attributes.position.count;
+      const mPos = new Float32Array(mVerts * 3);
+      const mNrm = new Float32Array(mVerts * 3);
+      const mUv = new Float32Array(mVerts * 2);
+      const mCol = new Float32Array(mVerts * 3);
+      const mRole = new Float32Array(mVerts * 4);
+      let mOff = 0;
+      for (const g of mParts) {
+        const cnt = g.attributes.position.count;
+        mPos.set(g.attributes.position.array, mOff * 3);
+        mNrm.set(g.attributes.normal.array, mOff * 3);
+        if (g.attributes.uv) mUv.set(g.attributes.uv.array, mOff * 2);
+        mCol.set(g.attributes.color.array, mOff * 3);
+        mRole.set(g.attributes.aMarshalRole.array, mOff * 4);
+        mOff += cnt;
+        g.dispose();
+      }
+      const humanMarshalGeo = new THREE.BufferGeometry();
+      humanMarshalGeo.setAttribute("position", new THREE.BufferAttribute(mPos, 3));
+      humanMarshalGeo.setAttribute("normal", new THREE.BufferAttribute(mNrm, 3));
+      humanMarshalGeo.setAttribute("uv", new THREE.BufferAttribute(mUv, 2));
+      humanMarshalGeo.setAttribute("color", new THREE.BufferAttribute(mCol, 3));
+      humanMarshalGeo.setAttribute("aMarshalRole", new THREE.BufferAttribute(mRole, 4));
+      humanMarshalGeo.computeBoundingSphere();
+
+      const humanMarshalMat = new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: 0.72,
+        metalness: 0.05,
+        side: THREE.DoubleSide,
+      });
+      humanMarshalMat.customProgramCacheKey = () => "ApexFiaHumanMarshal2026_v1";
+      humanMarshalMat.onBeforeCompile = (shader) => {
+        shader.uniforms.uWindTime = windUniform;
+        shader.uniforms.uFlagMode = flagModeUniform;
+        shader.vertexShader = shader.vertexShader
+          .replace(
+            "#include <common>",
+            `#include <common>
+            attribute vec4 aMarshalRole;
+            uniform float uWindTime;
+            uniform float uFlagMode;
+            varying float vMarshalIsCloth;
+            varying vec2 vMFlagUv;
+            varying float vMFlagFold;`,
+          )
+          .replace(
+            "#include <beginnormal_vertex>",
+            `#include <beginnormal_vertex>
+            float mRole = aMarshalRole.x;
+            float mSeed = 0.0;
+            #ifdef USE_INSTANCING
+              mSeed = instanceMatrix[3][0] * 0.19 + instanceMatrix[3][2] * 0.23;
+            #endif
+            // Wave energy ramps cleanly by FIA flag mode (0=green calm, 1=wet brisk, 2=yellow double-wave, 3=checkered vigorous)
+            float mWaveFreq = uFlagMode > 2.5 ? 7.8 : (uFlagMode > 1.5 ? 6.8 : (uFlagMode > 0.5 ? 4.8 : 3.2));
+            float mWaveAmp  = uFlagMode > 2.5 ? 0.52 : (uFlagMode > 1.5 ? 0.48 : (uFlagMode > 0.5 ? 0.32 : 0.18));
+            float mArmAng = sin(uWindTime * mWaveFreq + mSeed) * mWaveAmp;
+            float mClothFold = 0.5;
+            if (mRole > 2.5) {
+              float fu = aMarshalRole.z;
+              float fv = aMarshalRole.w;
+              float fFlex = fu * (0.35 + 0.65 * fu);
+              float fp1 = uWindTime * (7.2 + mWaveFreq * 0.4) - fu * 6.8 + mSeed;
+              float fp2 = uWindTime * 12.4 - fu * 12.2 + fv * 2.5 + mSeed * 1.4;
+              float fDzDu = (-cos(fp1) * 6.8 * 0.14 - cos(fp2) * 12.2 * 0.045) * fFlex / 0.74;
+              float fDzDv = (cos(fp2) * 2.5 * 0.045) * fFlex / 0.54;
+              objectNormal = normalize(vec3(fDzDu, -fDzDv, 1.0));
+              mClothFold = clamp(0.5 + fDzDu * 0.42, 0.0, 1.0);
+            }
+            if (mRole > 1.5) {
+              float ca = cos(mArmAng), sa = sin(mArmAng);
+              objectNormal = vec3(objectNormal.x * ca - objectNormal.y * sa, objectNormal.x * sa + objectNormal.y * ca, objectNormal.z);
+            }`,
+          )
+          .replace(
+            "#include <begin_vertex>",
+            `#include <begin_vertex>
+            vMarshalIsCloth = step(2.5, mRole);
+            vMFlagUv = aMarshalRole.zw;
+            vMFlagFold = mClothFold;
+            if (mRole > 2.5) {
+              float fu = aMarshalRole.z;
+              float fv = aMarshalRole.w;
+              float fFlex = fu * (0.35 + 0.65 * fu);
+              float fp1 = uWindTime * (7.2 + mWaveFreq * 0.4) - fu * 6.8 + mSeed;
+              float fp2 = uWindTime * 12.4 - fu * 12.2 + fv * 2.5 + mSeed * 1.4;
+              float disp = (sin(fp1) * 0.14 + sin(fp2) * 0.045) * fFlex;
+              transformed.z += disp;
+              transformed.y += cos(fp1 * 0.9) * 0.085 * fFlex - 0.065 * fFlex * fu;
+              transformed.x += abs(disp) * 0.14 * fFlex;
+            }
+            if (mRole > 1.5) {
+              // Pivot waving right arm + staff + flag around right shoulder (-0.22, 1.42, 0.0)
+              vec3 piv = vec3(-0.22, 1.42, 0.0);
+              vec3 rel = transformed - piv;
+              float ca = cos(mArmAng), sa = sin(mArmAng);
+              float yawW = sin(uWindTime * (mWaveFreq * 0.5) + mSeed * 1.7) * (mWaveAmp * 0.35);
+              float cy = cos(yawW), sy = sin(yawW);
+              vec3 r1 = vec3(rel.x * ca - rel.y * sa, rel.x * sa + rel.y * ca, rel.z);
+              transformed = piv + vec3(r1.x * cy + r1.z * sy, r1.y, -r1.x * sy + r1.z * cy);
+            } else if (mRole > 0.5) {
+              transformed.y += sin(uWindTime * 1.8 + mSeed) * 0.012;
+            }`,
+          );
+        shader.fragmentShader = shader.fragmentShader
+          .replace(
+            "#include <common>",
+            `#include <common>
+            uniform float uFlagMode;
+            varying float vMarshalIsCloth;
+            varying vec2 vMFlagUv;
+            varying float vMFlagFold;`,
+          )
+          .replace(
+            "#include <color_fragment>",
+            `#include <color_fragment>
+            if (vMarshalIsCloth > 0.5) {
+              vec3 fCol;
+              if (uFlagMode < 0.5) {
+                // FIA Green clear-track flag
+                fCol = vec3(0.05, 0.54, 0.18);
+              } else if (uFlagMode < 1.5) {
+                // FIA Wet / Slippery Surface yellow-and-red vertical stripes
+                float st = mod(floor(vMFlagUv.x * 6.0), 2.0);
+                fCol = mix(vec3(0.92, 0.68, 0.04), vec3(0.78, 0.08, 0.05), st);
+              } else if (uFlagMode < 2.5) {
+                // FIA Caution Yellow flag
+                fCol = vec3(0.96, 0.76, 0.04);
+              } else {
+                // FIA Checkered Finish flag (6x4 crisp checks)
+                float chk = mod(floor(vMFlagUv.x * 6.0) + floor(vMFlagUv.y * 4.0), 2.0);
+                fCol = mix(vec3(0.04, 0.045, 0.055), vec3(0.92, 0.94, 0.96), chk);
+              }
+              diffuseColor.rgb = fCol * (0.64 + 0.48 * vMFlagFold);
+            }`,
+          );
+        applyWorldAtmosphere?.(shader, {
+          cloudShadows: true,
+          dualCascade: true,
+          aerialPerspective: true,
+          wetSurface: true,
+          cloudStrength: 0.60,
+          farFadeStart: 145.0,
+          farFadeEnd: 215.0,
+        });
+      };
+
+      const humanMarshals = new THREE.InstancedMesh(humanMarshalGeo, humanMarshalMat, marshalSites.length);
+      humanMarshals.name = "FIA human flag marshals";
+      humanMarshals.castShadow = true;
+      humanMarshals.receiveShadow = true;
+      humanMarshals.userData.skipProbe = true;
+      const hmPos = new THREE.Vector3();
+      const hmXf = new THREE.Matrix4();
+      marshalSites.forEach((site, idx) => {
+        const p = v3(site.p);
+        const ahead = v3(site.ahead);
+        const across = v3(site.across);
+        // Position marshal strictly grounded behind barrier clearly beside the Digi-Flag post (+1.35 m across, +1.15 m ahead)
+        hmPos.copy(p).addScaledVector(across, 1.35).addScaledVector(ahead, 1.15);
+        const gy = typeof sampleGroundHeight === "function" ? sampleGroundHeight(hmPos.x, hmPos.z) : p.y;
+        if (Number.isFinite(gy)) hmPos.y = gy - 0.02;
+        hmXf.makeBasis(across, upY, ahead).setPosition(hmPos);
+        humanMarshals.setMatrixAt(idx, hmXf);
+      });
+      humanMarshals.instanceMatrix.needsUpdate = true;
+      humanMarshals.computeBoundingSphere();
+      if (humanMarshals.boundingSphere) humanMarshals.boundingSphere.radius += 2.0;
+      group.add(humanMarshals);
+    }
   }
 
   // ------------------------------------------- Animated GPU-Vertex-Wave Flags, Pennants & Pit-Lane Windsock
@@ -8762,7 +8999,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     poleMesh.userData.skipShadowCast = true;
     poleMesh.receiveShadow = true;
 
-    const flagGeo = new THREE.PlaneGeometry(1.42, 0.78, 10, 4);
+    const flagGeo = new THREE.PlaneGeometry(1.42, 0.78, 14, 6);
     flagGeo.translate(0.71, 0, 0); // hoist pinned cleanly at x = 0
     const flagMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
@@ -8775,37 +9012,52 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     flagMat.onBeforeCompile = (shader) => {
       shader.uniforms.uWindTime = windUniform;
       shader.vertexShader = shader.vertexShader
-        .replace("#include <common>", "#include <common>\nuniform float uWindTime;\nvarying vec2 vFlagUv;\nvarying float vFlagWave;")
+        .replace("#include <common>", "#include <common>\nuniform float uWindTime;\nvarying vec2 vFlagUv;\nvarying float vFlagWave;\nvarying float vFlagSlope;")
+        .replace("#include <beginnormal_vertex>", `
+          #include <beginnormal_vertex>
+          float fPhaseN = 0.0;
+          #ifdef USE_INSTANCING
+            fPhaseN = instanceMatrix[3][0] * 0.17 + instanceMatrix[3][2] * 0.23;
+          #endif
+          float fFlexN = smoothstep(0.0, 0.95, uv.x);
+          float fFlexSq = fFlexN * fFlexN;
+          float dw1 = cos(uv.x * 7.8 - uWindTime * 6.8 + fPhaseN) * 7.8;
+          float dw2 = cos(uv.x * 14.2 - uWindTime * 11.4 + uv.y * 2.6 + fPhaseN * 1.7) * 14.2 * 0.36;
+          float dFlutDu = (dw1 + dw2) * 0.18 * fFlexSq / 1.42;
+          float dFlutDv = cos(uv.x * 14.2 - uWindTime * 11.4 + uv.y * 2.6 + fPhaseN * 1.7) * 2.6 * 0.36 * 0.18 * fFlexSq / 0.78;
+          objectNormal = normalize(vec3(-dFlutDu, -dFlutDv, 1.0));
+        `)
         .replace("#include <begin_vertex>", `
           #include <begin_vertex>
           vFlagUv = uv;
-          float fPhase = 0.0;
-          #ifdef USE_INSTANCING
-            fPhase = instanceMatrix[3][0] * 0.17 + instanceMatrix[3][2] * 0.23;
-          #endif
-          float fFlex = smoothstep(0.0, 0.95, uv.x);
-          float w1 = sin(uv.x * 7.8 - uWindTime * 6.8 + fPhase);
-          float w2 = sin(uv.x * 14.2 - uWindTime * 11.4 + uv.y * 2.6 + fPhase * 1.7) * 0.36;
-          float flutter = (w1 + w2) * 0.15 * fFlex * fFlex;
-          vFlagWave = w1 * fFlex;
+          float w1 = sin(uv.x * 7.8 - uWindTime * 6.8 + fPhaseN);
+          float w2 = sin(uv.x * 14.2 - uWindTime * 11.4 + uv.y * 2.6 + fPhaseN * 1.7) * 0.36;
+          float flutter = (w1 + w2) * 0.18 * fFlexSq;
+          vFlagWave = w1 * fFlexN;
+          vFlagSlope = clamp(0.5 + dFlutDu * 0.38, 0.0, 1.0);
           transformed.z += flutter;
-          transformed.y += cos(uv.x * 6.4 - uWindTime * 6.8 + fPhase) * 0.048 * fFlex;
-          transformed.x -= abs(flutter) * 0.16 * fFlex;
+          transformed.y += (cos(uv.x * 7.8 - uWindTime * 6.8 + fPhaseN) * 0.115 + cos(uv.x * 14.2 - uWindTime * 11.4 + fPhaseN * 1.7) * 0.035) * fFlexSq - 0.11 * fFlexSq;
+          transformed.x -= abs(flutter) * 0.16 * fFlexN;
         `);
       shader.fragmentShader = shader.fragmentShader
-        .replace("#include <common>", "#include <common>\nvarying vec2 vFlagUv;\nvarying float vFlagWave;")
+        .replace("#include <common>", "#include <common>\nvarying vec2 vFlagUv;\nvarying float vFlagWave;\nvarying float vFlagSlope;")
+        .replace("#include <color_fragment>", `
+          #include <color_fragment>
+          diffuseColor.rgb *= (0.62 + 0.50 * vFlagSlope);
+        `)
         .replace("#include <lights_fragment_end>", `
           #include <lights_fragment_end>
           // Sunlit cloth sheen & translucent fabric fold glow
           float clothRim = pow(1.0 - abs(dot(normalize(vViewPosition), normal)), 2.2);
           float clothCrest = 0.5 + 0.5 * vFlagWave;
           float flagSun = clamp(dot(reflectedLight.directDiffuse, vec3(0.333)) * 2.4, 0.0, 1.0);
-          reflectedLight.directDiffuse += material.diffuseColor * vec3(1.12, 1.04, 0.88) * (clothRim * 0.28 + clothCrest * 0.10) * flagSun;
+          reflectedLight.directDiffuse += material.diffuseColor * vec3(1.12, 1.04, 0.88) * (clothRim * 0.28 + clothCrest * 0.12) * flagSun;
         `);
       applyWorldAtmosphere?.(shader, {
         cloudShadows: true,
         dualCascade: true,
         aerialPerspective: true,
+        wetSurface: true,
         cloudStrength: 0.55,
         farFadeStart: 155.0,
         farFadeEnd: 225.0,
@@ -9254,6 +9506,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       cloudShadows: true,
       dualCascade: true,
       aerialPerspective: true,
+      wetSurface: true,
       cloudStrength: 0.65,
       farFadeStart: 145.0,
       farFadeEnd: 215.0,
@@ -9534,6 +9787,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       cloudShadows: true,
       dualCascade: true,
       aerialPerspective: true,
+      wetSurface: true,
       cloudStrength: 0.62,
       farFadeStart: 145.0,
       farFadeEnd: 215.0,
@@ -10292,6 +10546,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       cloudShadows: true,
       dualCascade: true,
       aerialPerspective: true,
+      wetSurface: true,
       cloudStrength: 0.62,
       farFadeStart: 145.0,
       farFadeEnd: 215.0,
@@ -10306,7 +10561,10 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       ? straightFencing(group, null, postSteelMat, armcoMat, groundHit, layout.perimeterLayout, fenceRipple)
       : null;
     if (sfRes) {
-      if (sfRes.railsMesh) armcoDeformMeshes.push(sfRes.railsMesh);
+      if (sfRes.railsMesh) {
+        sfRes.railsMesh.layers.enable(REFLECT_CAR_LAYER);
+        armcoDeformMeshes.push(sfRes.railsMesh);
+      }
       if (sfRes.topRailMesh) armcoDeformMeshes.push(sfRes.topRailMesh);
       if (sfRes.catchFenceMesh) armcoDeformMeshes.push(sfRes.catchFenceMesh);
       if (sfRes.termMesh) armcoDeformMeshes.push(sfRes.termMesh);
@@ -10324,7 +10582,10 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     if (armco.length) {
       const grRes = buildGuardrails(group, armco, postSteelMat, armcoMat, groundHit, layout.guardrailLayout);
       if (grRes) {
-        if (grRes.rail) armcoDeformMeshes.push(grRes.rail);
+        if (grRes.rail) {
+          grRes.rail.layers.enable(REFLECT_CAR_LAYER);
+          armcoDeformMeshes.push(grRes.rail);
+        }
         if (grRes.supports) armcoDeformPosts.push(grRes.supports);
         if (grRes.reflectors) armcoDeformPosts.push(grRes.reflectors);
         for (let ai = 0; ai < armco.length; ai++) {
@@ -10389,6 +10650,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
           cloudShadows: true,
           dualCascade: true,
           aerialPerspective: true,
+          wetSurface: true,
           cloudStrength: 0.62,
           farFadeStart: 145.0,
           farFadeEnd: 215.0,
@@ -10532,6 +10794,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       railMesh.name = "Armco";
       railMesh.castShadow = true;
       railMesh.receiveShadow = true;
+      railMesh.layers.enable(REFLECT_CAR_LAYER);
       const postGeo = new THREE.BoxGeometry(0.14, 0.95, 0.10);
       postGeo.translate(0, 0.32, 0);
       const postMesh = new THREE.InstancedMesh(postGeo, postSteelMat, use.length);
@@ -10660,7 +10923,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       emissiveIntensity: 0.65,
       roughness: 0.34,
       metalness: 0.14,
-    }), 0.65);
+    }), 0.65, 0.20);
     const bannerW = 2 * postX + 1.2;
     const bannerBox = new THREE.Mesh(
       // Both faces must sit outside the truss chords and X-bracing.
@@ -10676,7 +10939,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       emissive: 0xfff2d2,
       emissiveIntensity: 0.78,
       roughness: 0.26,
-    }), 0.78);
+    }), 0.78, 0.20);
     const strip = new THREE.Mesh(new THREE.BoxGeometry(2 * postX - 0.8, 0.10, 0.24), stripMat);
     strip.position.set(0, bridgeY - 0.49, 0);
     gantry.add(strip);
@@ -11101,8 +11364,8 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       }
     }
     groundWetUniform.value = w;
-    groundMat.roughness = 0.95 - 0.18 * w;
-    groundMat.envMapIntensity = 0.40 + 0.32 * w;
+    groundMat.roughness = 0.95 - 0.40 * w;
+    groundMat.envMapIntensity = 0.42 + 0.65 * w;
 
     // Live shader-driven FIA Digi-Flag panels (zero material.needsUpdate / zero texture swaps!)
     if (explicitFlagMode === null) {
@@ -12418,7 +12681,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   const raceDayWorld = buildRaceDayWorld(layout, windUniform, carPosUniform, crowdCheerUniform, track, venue);
   if (raceDayWorld?.group) group.add(raceDayWorld.group);
   if (raceDayWorld?.jumbotronBeaconMat) {
-    registerGlow(glowMaterials, raceDayWorld.jumbotronBeaconMat, 1.85);
+    registerGlow(glowMaterials, raceDayWorld.jumbotronBeaconMat, 1.85, 0.20);
     timingPulseMats.push(raceDayWorld.jumbotronBeaconMat);
   }
 

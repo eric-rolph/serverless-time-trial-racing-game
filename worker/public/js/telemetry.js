@@ -11,6 +11,9 @@ import { TICK_RATE } from "./sim.js";
 const TRACE_HZ = 100;
 const TRACE_LEN = TRACE_HZ * 4;
 const TRAIL_LEN = 45;
+const TAPE_STRIDE = TICK_RATE / TRACE_HZ; // 4 physics ticks per 100 Hz sample
+const TAPE_RECORD_BYTES = 8;
+const TAPE_SNAPSHOT_BYTES = 200 + 34 * 4; // matches ReplayTape BYTES (SimStateV1 + 34 info floats)
 const GRAVITY = 9.81;
 const STATIC_WEIGHT_N = 13243; // AR-01 nominal 1350 kg static weight (N)
 const MAX_SUSP_TRAVEL_M = 0.25;
@@ -228,6 +231,8 @@ export class TelemetryHUD {
     this.contactSource = null;
     this.contactFrame = -1;
     this._lastDrawMs = -Infinity;
+    this._lastSyncTape = null;
+    this._lastSyncTick = -1;
     this.lockup = false;
     this.preLock = false;
   }
@@ -280,6 +285,8 @@ export class TelemetryHUD {
     this.contactSource = null;
     this.contactFrame = -1;
     this._lastDrawMs = -Infinity;
+    this._lastSyncTape = null;
+    this._lastSyncTick = -1;
     this.lockup = false;
     this.preLock = false;
   }
@@ -412,6 +419,192 @@ export class TelemetryHUD {
     }
     this._lapCount++;
     this._lapRowsCache = null;
+  }
+
+  /**
+   * Scrub-exact 100 Hz replay telemetry sync (zero heap allocations).
+   * Directly populates the 400-sample (4s @ 100 Hz) rolling throttle/brake/steer
+   * trace backward from `tape.ticks` around `Math.floor(tape.time)` and reconstructs
+   * the spike-free G-force friction circle + breadcrumb trail from `tape._view`
+   * snapshots. Works identically at 0.25x, 0.5x, 1x, 2x, paused, single-frame step,
+   * and arbitrary forward/backward timeline scrubbing.
+   */
+  syncFromTape(tape, wet = false) {
+    if (!tape || !tape.ticks) {
+      this.head = this.count = 0;
+      this.gTrailHead = this.gTrailCount = 0;
+      this.throttle = this.brake = this.steer = 0;
+      this.latG = this.lonG = this.peakG = 0;
+      this.lockup = this.preLock = false;
+      this.hasPrevVel = false;
+      this._lastSyncTape = null;
+      this._lastSyncTick = -1;
+      return false;
+    }
+
+    const lapTicks = Math.max(0, Number.isFinite(tape.lapTicks) ? Math.floor(tape.lapTicks) : 0);
+    const rawTime = Number.isFinite(tape.time) ? Math.floor(tape.time) : 0;
+    const curTick = Math.max(0, Math.min(lapTicks, rawTime));
+    if (tape === this._lastSyncTape && curTick === this._lastSyncTick) return false;
+
+    this._lastSyncTape = tape;
+    this._lastSyncTick = curTick;
+    this._lastDrawMs = -Infinity;
+    this.hasPrevVel = false;
+    this.lastTick = curTick;
+
+    const ticks = tape.ticks;
+    const maxRec = Math.floor(ticks.byteLength / TAPE_RECORD_BYTES) - 1;
+    if (curTick <= 0 || maxRec < 0) {
+      this.head = this.count = 0;
+      this.gTrailHead = this.gTrailCount = 0;
+      this.throttle = this.brake = this.steer = 0;
+      this.latG = this.lonG = this.peakG = 0;
+      this.lockup = this.preLock = false;
+      return true;
+    }
+
+    // 1. Populate exact 100 Hz rolling 4s pedal & steering trace backward from curTick
+    const samples = Math.min(TRACE_LEN, Math.floor((curTick - 1) / TAPE_STRIDE) + 1);
+    const startTick = curTick - (samples - 1) * TAPE_STRIDE;
+    const tThr = this.traceThrottle;
+    const tBrk = this.traceBrake;
+    const tStr = this.traceSteer;
+    for (let i = 0; i < samples; i++) {
+      const tick = startTick + i * TAPE_STRIDE;
+      const rec = Math.min(maxRec, Math.max(0, tick - 1));
+      const o = rec * TAPE_RECORD_BYTES;
+      tStr[i] = ticks.getInt16(o, true) / 32767;
+      tThr[i] = ticks.getUint16(o + 2, true) / 65535;
+      tBrk[i] = ticks.getUint16(o + 4, true) / 65535;
+    }
+    this.count = samples;
+    this.head = samples % TRACE_LEN;
+    this.steer = tStr[samples - 1];
+    this.throttle = tThr[samples - 1];
+    this.brake = tBrk[samples - 1];
+
+    // 2. Lockup / pre-lock readout from current replay frame
+    let lockup = false;
+    let preLock = false;
+    const curr = tape.curr;
+    const isWet = Boolean(wet || tape.wet);
+    if (this.brake > 0 && curr?.wheels?.length >= 4 && curr.speed * 3.6 >= 10) {
+      const lockThresh = isWet ? -0.35 : -0.45;
+      const preThresh = isWet ? -0.11 : -0.16;
+      const wheels = curr.wheels;
+      for (let i = 0; i < 4; i++) {
+        const w = wheels[i];
+        if (!(w.compression > 0.008)) continue;
+        if (w.slipRatio <= lockThresh) {
+          lockup = true;
+          preLock = true;
+          break;
+        }
+        if (w.slipRatio <= preThresh) preLock = true;
+      }
+    }
+    this.lockup = lockup;
+    this.preLock = preLock;
+
+    // 3. Spike-free G-force & 45-sample breadcrumb trail directly from 100 Hz snapshots
+    const dv = tape._view;
+    const totalFrames = Math.ceil(lapTicks / TAPE_STRIDE) + 1;
+    const hasSnapshots =
+      dv instanceof DataView &&
+      totalFrames >= 2 &&
+      dv.byteLength >= totalFrames * TAPE_SNAPSHOT_BYTES;
+
+    if (hasSnapshots) {
+      const curFrame = Math.min(totalFrames - 1, Math.max(0, Math.floor(curTick / TAPE_STRIDE)));
+      if (curFrame >= 1) {
+        const warmStart = Math.max(1, curFrame - (TRAIL_LEN + 12));
+        const trailStart = Math.max(1, curFrame - TRAIL_LEN + 1);
+        const gLatArr = this.gTrailLat;
+        const gLonArr = this.gTrailLon;
+        let smLat = 0;
+        let smLon = 0;
+        let hasSm = false;
+        let trailIdx = 0;
+        let peakG = 0;
+        for (let f = warmStart; f <= curFrame; f++) {
+          const pBase = (f - 1) * TAPE_SNAPSHOT_BYTES;
+          const cBase = f * TAPE_SNAPSHOT_BYTES;
+          const tPrev = dv.getUint32(pBase, true);
+          const tCurr = dv.getUint32(cBase, true);
+          const dt = (tCurr - tPrev) / TICK_RATE;
+          if (dt > 0) {
+            const ax = (dv.getFloat32(cBase + 32, true) - dv.getFloat32(pBase + 32, true)) / dt;
+            const ay = (dv.getFloat32(cBase + 36, true) - dv.getFloat32(pBase + 36, true)) / dt;
+            const az = (dv.getFloat32(cBase + 40, true) - dv.getFloat32(pBase + 40, true)) / dt;
+            const ix = -dv.getFloat32(cBase + 16, true);
+            const iy = -dv.getFloat32(cBase + 20, true);
+            const iz = -dv.getFloat32(cBase + 24, true);
+            const iw = dv.getFloat32(cBase + 28, true);
+            const tx = 2 * (iy * az - iz * ay);
+            const ty = 2 * (iz * ax - ix * az);
+            const tz = 2 * (ix * ay - iy * ax);
+            const lx = ax + iw * tx + (iy * tz - iz * ty);
+            const lz = az + iw * tz + (ix * ty - iy * tx);
+            const rawLat = Math.max(-3.5, Math.min(3.5, lx / GRAVITY));
+            const rawLon = Math.max(-3.5, Math.min(3.5, lz / GRAVITY));
+            if (Number.isFinite(rawLat) && Number.isFinite(rawLon)) {
+              if (!hasSm) {
+                smLat = rawLat;
+                smLon = rawLon;
+                hasSm = true;
+              } else {
+                const alpha = 1 - Math.exp(-12 * dt);
+                smLat += (rawLat - smLat) * alpha;
+                smLon += (rawLon - smLon) * alpha;
+              }
+            }
+          }
+          if (f >= trailStart) {
+            gLatArr[trailIdx] = smLat;
+            gLonArr[trailIdx] = smLon;
+            trailIdx++;
+            const gMag = Math.hypot(smLat, smLon);
+            if (gMag > peakG) peakG = gMag;
+          }
+        }
+        this.latG = smLat;
+        this.lonG = smLon;
+        this.peakG = peakG;
+        this.gTrailCount = trailIdx;
+        this.gTrailHead = trailIdx % TRAIL_LEN;
+      } else {
+        this.latG = this.lonG = this.peakG = 0;
+        this.gTrailCount = this.gTrailHead = 0;
+      }
+    } else if (tape.prev?.linVel && curr?.linVel && curr?.quat && curr.tick > tape.prev.tick) {
+      // Fallback for lightweight tapes without raw snapshot DataView
+      const dt = (curr.tick - tape.prev.tick) / TICK_RATE;
+      const ax = (curr.linVel[0] - tape.prev.linVel[0]) / dt;
+      const ay = (curr.linVel[1] - tape.prev.linVel[1]) / dt;
+      const az = (curr.linVel[2] - tape.prev.linVel[2]) / dt;
+      const q = curr.quat;
+      const ix = -q[0], iy = -q[1], iz = -q[2], iw = q[3];
+      const tx = 2 * (iy * az - iz * ay);
+      const ty = 2 * (iz * ax - ix * az);
+      const tz = 2 * (ix * ay - iy * ax);
+      const lx = ax + iw * tx + (iy * tz - iz * ty);
+      const lz = az + iw * tz + (ix * ty - iy * tx);
+      const lat = Math.max(-3.5, Math.min(3.5, lx / GRAVITY));
+      const lon = Math.max(-3.5, Math.min(3.5, lz / GRAVITY));
+      this.latG = Number.isFinite(lat) ? lat : 0;
+      this.lonG = Number.isFinite(lon) ? lon : 0;
+      this.peakG = Math.hypot(this.latG, this.lonG);
+      this.gTrailLat[0] = this.latG;
+      this.gTrailLon[0] = this.lonG;
+      this.gTrailCount = 1;
+      this.gTrailHead = 1;
+    } else {
+      this.latG = this.lonG = this.peakG = 0;
+      this.gTrailCount = this.gTrailHead = 0;
+    }
+
+    return true;
   }
 
   /** Export latest completed lap (or live lap so far) as a MoTeC-ready CSV file. */

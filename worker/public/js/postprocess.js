@@ -43,11 +43,17 @@ float karisWeight(vec3 c) {
 
 void main() {
   vec2 o = uTexelSize;
-  vec3 c0 = softPrefilter(texture2D(uTex, vUv).rgb, uThreshold, uKnee);
-  vec3 c1 = softPrefilter(texture2D(uTex, vUv + vec2(-o.x, -o.y)).rgb, uThreshold, uKnee);
-  vec3 c2 = softPrefilter(texture2D(uTex, vUv + vec2( o.x, -o.y)).rgb, uThreshold, uKnee);
-  vec3 c3 = softPrefilter(texture2D(uTex, vUv + vec2(-o.x,  o.y)).rgb, uThreshold, uKnee);
-  vec3 c4 = softPrefilter(texture2D(uTex, vUv + vec2( o.x,  o.y)).rgb, uThreshold, uKnee);
+  vec3 s0 = texture2D(uTex, vUv).rgb;
+  vec3 s1 = texture2D(uTex, vUv + vec2(-o.x, -o.y)).rgb;
+  vec3 s2 = texture2D(uTex, vUv + vec2( o.x, -o.y)).rgb;
+  vec3 s3 = texture2D(uTex, vUv + vec2(-o.x,  o.y)).rgb;
+  vec3 s4 = texture2D(uTex, vUv + vec2( o.x,  o.y)).rgb;
+
+  vec3 c0 = softPrefilter(s0, uThreshold, uKnee);
+  vec3 c1 = softPrefilter(s1, uThreshold, uKnee);
+  vec3 c2 = softPrefilter(s2, uThreshold, uKnee);
+  vec3 c3 = softPrefilter(s3, uThreshold, uKnee);
+  vec3 c4 = softPrefilter(s4, uThreshold, uKnee);
 
   float w0 = 0.500 * karisWeight(c0);
   float w1 = 0.125 * karisWeight(c1);
@@ -57,11 +63,19 @@ void main() {
 
   vec3 sum = c0 * w0 + c1 * w1 + c2 * w2 + c3 * w3 + c4 * w4;
   float wSum = max(w0 + w1 + w2 + w3 + w4, 1e-5);
-  gl_FragColor = vec4(sum / wSum, 1.0);
+
+  // Pack pre-filtered log2 scene luminance into HalfFloat alpha for flicker-free mip5 auto-exposure
+  const vec3 lw = vec3(0.2126, 0.7152, 0.0722);
+  float logLum = 0.500 * log2(clamp(dot(max(s0, vec3(0.0)), lw), 0.015, 8.0))
+               + 0.125 * log2(clamp(dot(max(s1, vec3(0.0)), lw), 0.015, 8.0))
+               + 0.125 * log2(clamp(dot(max(s2, vec3(0.0)), lw), 0.015, 8.0))
+               + 0.125 * log2(clamp(dot(max(s3, vec3(0.0)), lw), 0.015, 8.0))
+               + 0.125 * log2(clamp(dot(max(s4, vec3(0.0)), lw), 0.015, 8.0));
+  gl_FragColor = vec4(sum / wSum, logLum);
 }`;
 
 // Downsample pass: 5-tap Dual Kawase filter (13-pixel effective footprint via
-// bilinear filtering across half-pixel boundaries).
+// bilinear filtering across half-pixel boundaries), propagating log2 luminance in .a.
 const KAWASE_DOWN_FRAG = /* glsl */ `
 uniform sampler2D uTex;
 uniform vec2 uTexelSize;
@@ -69,12 +83,12 @@ varying vec2 vUv;
 
 void main() {
   vec2 o = uTexelSize;
-  vec3 sum = texture2D(uTex, vUv).rgb * 0.5;
-  sum += texture2D(uTex, vUv + vec2(-o.x, -o.y)).rgb * 0.125;
-  sum += texture2D(uTex, vUv + vec2( o.x, -o.y)).rgb * 0.125;
-  sum += texture2D(uTex, vUv + vec2(-o.x,  o.y)).rgb * 0.125;
-  sum += texture2D(uTex, vUv + vec2( o.x,  o.y)).rgb * 0.125;
-  gl_FragColor = vec4(max(sum, vec3(0.0)), 1.0);
+  vec4 sum = texture2D(uTex, vUv) * 0.5;
+  sum += texture2D(uTex, vUv + vec2(-o.x, -o.y)) * 0.125;
+  sum += texture2D(uTex, vUv + vec2( o.x, -o.y)) * 0.125;
+  sum += texture2D(uTex, vUv + vec2(-o.x,  o.y)) * 0.125;
+  sum += texture2D(uTex, vUv + vec2( o.x,  o.y)) * 0.125;
+  gl_FragColor = vec4(max(sum.rgb, vec3(0.0)), sum.a);
 }`;
 
 // Upsample pass: 9-tap tent filter (1-2-1 / 2-4-2 / 1-2-1) additively merged
@@ -251,12 +265,12 @@ void main() {
     }
     float rangeFade = 1.0 - smoothstep(22.0, 42.0, z);
     float faceFade = smoothstep(0.04, 0.20, ndl);
-    contactShadow = 1.0 - 0.45 * maxOcc * rangeFade * faceFade * uSunContactStrength;
+    contactShadow = 1.0 - 0.68 * maxOcc * rangeFade * faceFade * uSunContactStrength;
   }
 
   // Pack view-space normal orientation key into alpha for normal-slope bilateral blur edge-stopping
   float nKey = clamp(0.5 + 0.34 * n.y + 0.16 * n.x, 0.0, 1.0);
-  gl_FragColor = vec4(clamp(ao, 0.0, 1.0), min(z, 1000.0), clamp(contactShadow, 0.55, 1.0), nKey);
+  gl_FragColor = vec4(clamp(ao, 0.0, 1.0), min(z, 1000.0), clamp(contactShadow, 0.32, 1.0), nKey);
 }`;
 
 // Pass B & C (Separable 5-Tap Depth- & Normal-Slope-Aware Bilateral Blur): removes half-res
@@ -373,12 +387,13 @@ void main() {
   gl_FragColor = vec4(warmTint * (shaft * fgLift * fgHaloGuard * 0.42), linCenterZ);
 }`;
 
-// Zero-Stall 1×1 GPU Log-Luminance Auto-Exposure (16 center-weighted taps from _mip5 + scene)
+// Zero-Stall 1×1 GPU Log-Luminance Auto-Exposure (16 center-weighted taps from pre-filtered _mip5.a)
 const AUTO_EXPOSURE_FRAG = /* glsl */ `
 uniform sampler2D uScene;
 uniform sampler2D uMip5;
 uniform sampler2D uPrevExp;
 uniform float uAdaptRate;
+uniform float uAdaptRateDark;
 uniform float uBypass;
 varying vec2 vUv;
 
@@ -387,7 +402,6 @@ void main() {
     gl_FragColor = vec4(1.0, 0.26, 1.0, 1.0);
     return;
   }
-  const vec3 LW = vec3(0.2126, 0.7152, 0.0722);
   float logSum = 0.0;
   float wSum = 0.0;
   for (int y = 0; y < 4; ++y) {
@@ -397,17 +411,16 @@ void main() {
       vec2 suv = vec2(u, v);
       vec2 d = suv - vec2(0.5, 0.46);
       float w = exp(-dot(d, d) * 4.2);
-      vec3 sc = max(textureLod(uScene, suv, 0.0).rgb, vec3(0.0));
-      vec3 bl = max(textureLod(uMip5, suv, 0.0).rgb, vec3(0.0));
-      float lum = dot(sc + bl * 0.45, LW);
-      logSum += w * log2(clamp(lum, 0.015, 6.0));
+      float logL = clamp(textureLod(uMip5, suv, 0.0).a, -6.1, 3.1);
+      logSum += w * logL;
       wSum += w;
     }
   }
   float avgLum = exp2(logSum / max(wSum, 1e-4));
-  float targetMul = clamp(pow(0.26 / max(avgLum, 0.02), 0.32), 0.86, 1.20);
-  float prevMul = clamp(textureLod(uPrevExp, vec2(0.5), 0.0).r, 0.86, 1.20);
-  float adapted = clamp(mix(prevMul, targetMul, clamp(uAdaptRate, 0.0, 1.0)), 0.86, 1.20);
+  float targetMul = clamp(pow(0.26 / max(avgLum, 0.02), 0.36), 0.76, 1.36);
+  float prevMul = clamp(textureLod(uPrevExp, vec2(0.5), 0.0).r, 0.76, 1.36);
+  float rate = targetMul < prevMul ? clamp(uAdaptRate, 0.0, 1.0) : clamp(uAdaptRateDark, 0.0, 1.0);
+  float adapted = clamp(mix(prevMul, targetMul, rate), 0.76, 1.36);
   gl_FragColor = vec4(adapted, avgLum, targetMul, 1.0);
 }`;
 
@@ -439,12 +452,16 @@ uniform float uFocusDistance;
 uniform sampler2D uBloom;
 uniform sampler2D uBloomWide;
 uniform sampler2D uBloomGhost;
+uniform sampler2D uLensDirt;
 uniform sampler2D uAutoExposure;
 uniform sampler2D uShafts;
 uniform float uShaftStrength;
 uniform vec2 uSunUv;
 uniform vec3 uSunColor;
 uniform float uVisorSun;
+uniform float uVisorSpray;
+uniform float uVisorGrime;
+uniform float uTearOffProgress;
 uniform float uHeatShimmer;
 uniform vec4 uExhaustUvDepth; // xy = screen UV, z = viewDist (m), w = strength (0..1)
 uniform vec4 uHeatPlume0;     // xy = screen UV, z = linDepth (m), w = intensity (0..1)
@@ -645,18 +662,41 @@ void main() {
     sampleUv += centered * (r2 * curveAmt);
   }
   // Wet-weather crystal-clear refractive polycarbonate visor beads, lateral-G tilted trails
-  // & radial aero streaks (cockpit camera), plus subtle peripheral edge-of-lens droplets in
-  // chase/TV cameras when wet (central apex sightline and car stay 100% crisp).
+  // & radial aero streaks (cockpit camera), plus dynamic rooster-tail visor spray, stint grime
+  // & interactive left-to-right refractive tear-off film peel wipe.
   float dropSpec = 0.0;
   float dropEdge = 0.0;
   float dropCaustic = 0.0;
   float dropInside = 0.0;
+  float visorWiped = 0.0;
+  float tearEdgeSpec = 0.0;
+  float visorSprayMist = 0.0;
+  float visorGrimeDark = 0.0;
+  float visorGrimeHaze = 0.0;
+  if (uCockpit > 0.5 && uTearOffProgress > 0.001 && uTearOffProgress < 0.999) {
+    float tearX = mix(-0.12, 1.12, clamp(uTearOffProgress, 0.0, 1.0));
+    float tearBow = -0.065 * centered.y * centered.y + 0.024 * centered.y;
+    float peelFront = tearX + tearBow;
+    visorWiped = 1.0 - smoothstep(peelFront - 0.04, peelFront + 0.008, vUv.x);
+    float dPeel = vUv.x - peelFront;
+    float peelBand = exp(-pow(dPeel / 0.022, 2.0));
+    if (peelBand > 0.004) {
+      // Crisp refractive polycarbonate tear-off peel ridge + specular film edge glint
+      sampleUv.x += dPeel * 0.42 * peelBand;
+      sampleUv.y += centered.y * 0.018 * peelBand;
+      tearEdgeSpec = peelBand * (0.55 + 0.45 * smoothstep(-0.35, 0.45, centered.y));
+    }
+  }
+  float effVisorSpray = clamp(uVisorSpray, 0.0, 1.0) * (1.0 - visorWiped);
+  float effVisorGrime = clamp(uVisorGrime, 0.0, 1.0) * (1.0 - visorWiped);
+  float effVisorWet = max(uWetness, effVisorSpray * 0.85);
   float latShear = clamp(uLatG, -2.5, 2.5) * 0.22;
-  if (uCockpit > 0.5 && uWetness > 0.25 && r2 > 0.11) {
-    float dropRim = smoothstep(0.11, 0.38, r2) * smoothstep(0.25, 0.75, uWetness);
-    float visorWin = smoothstep(0.18, 0.44, vUv.y + abs(centered.x) * 0.22);
+  if (uCockpit > 0.5 && effVisorWet > 0.25 && r2 > 0.08) {
+    float dropRim = smoothstep(0.08, 0.32, r2) * smoothstep(0.25, 0.75, effVisorWet) * (1.0 - visorWiped * 0.78);
+    float visorWin = smoothstep(0.20, 0.42, vUv.y + abs(centered.x) * 0.38);
     float wheelClear = smoothstep(0.14, 0.26, abs(centered.x)) + smoothstep(0.30, 0.44, vUv.y);
-    dropRim *= visorWin * min(1.0, wheelClear);
+    float haloFade = 1.0 - 0.38 * smoothstep(0.84, 0.97, vUv.y);
+    dropRim *= visorWin * min(1.0, wheelClear) * haloFade;
     if (dropRim > 0.01) {
       float spd = clamp(uSpeedNorm, 0.0, 1.0);
       float aeroBlend = smoothstep(0.08, 0.72, spd);
@@ -667,7 +707,7 @@ void main() {
         vec2 aspectUv = vec2(vUv.x * 1.77 - vUv.y * latShear * 0.45, vUv.y);
         float spdBoost = 0.65 + 0.55 * spd;
         for (int dl = 0; dl < 2; dl++) {
-          float scale = dl == 0 ? 7.0 : 11.5;
+          float scale = dl == 0 ? 12.5 : 20.0;
           float colId = floor(aspectUv.x * scale);
           float colHash = fract(sin(colId * 91.7 + float(dl) * 37.3) * 43758.5453);
           float fallSpd = (0.045 + 0.075 * colHash) * spdBoost;
@@ -681,7 +721,7 @@ void main() {
             vec2 j = vec2((fract(h * 19.3) - 0.5) * 0.34, (fract(h * 47.7) - 0.5) * 0.22 - (life - 0.5) * 0.16);
             vec2 d = f - j;
             d.y *= 0.80;
-            float rad = (0.105 + fract(h * 71.1) * 0.10) * (0.55 + 0.45 * fade);
+            float rad = (0.085 + fract(h * 71.1) * 0.085) * (0.55 + 0.45 * fade);
             float dist = length(d);
             if (dist < rad) {
               vec2 dDir = normalize(d + vec2(1e-4));
@@ -792,6 +832,45 @@ void main() {
       }
     }
   }
+  // Continuous rooster-tail peripheral mist / spray beads (cockpit only, smoothly active from 0.01..1.0)
+  if (uCockpit > 0.5 && effVisorSpray > 0.01 && r2 > 0.08) {
+    float sWin = smoothstep(0.18, 0.44, vUv.y + abs(centered.x) * 0.22);
+    float sWheel = min(1.0, smoothstep(0.14, 0.26, abs(centered.x)) + smoothstep(0.30, 0.44, vUv.y));
+    float sprayRim = smoothstep(0.08, 0.42, r2) * sWin * sWheel;
+    float spN1 = sin(vUv.x * 38.0 + uTime * 3.8 + sin(vUv.y * 24.0 - uTime * 2.6)) * 0.5 + 0.5;
+    float spN2 = cos(vUv.y * 54.0 - uTime * 5.2 + vUv.x * 19.0) * 0.5 + 0.5;
+    visorSprayMist = sprayRim * effVisorSpray * (0.45 + 0.55 * spN1 * spN2);
+    sampleUv += vec2(spN1 - 0.5, spN2 - 0.5) * (0.0045 * visorSprayMist);
+    dropInside = max(dropInside, visorSprayMist * 0.38);
+  }
+  // Subtle stint rubber-marble micro-specks & polycarbonate sun smudge (cockpit only, wiped clean by tear-off)
+  if (uCockpit > 0.5 && effVisorGrime > 0.005) {
+    float gWin = smoothstep(0.18, 0.42, vUv.y + abs(centered.x) * 0.20);
+    float gWheel = min(1.0, smoothstep(0.14, 0.26, abs(centered.x)) + smoothstep(0.30, 0.44, vUv.y));
+    float gZone = gWin * gWheel * (0.30 + 0.70 * smoothstep(0.06, 0.44, r2));
+    vec2 gGridA = vec2(vUv.x * 1.77, vUv.y) * 18.0;
+    vec2 gCellA = floor(gGridA);
+    vec2 gFracA = fract(gGridA) - 0.5;
+    float gHashA = fract(sin(dot(gCellA, vec2(127.1, 311.7))) * 43758.5453);
+    float speckA = 0.0;
+    if (gHashA > 0.72) {
+      vec2 gOff = (vec2(fract(gHashA * 17.3), fract(gHashA * 41.9)) - 0.5) * 0.55;
+      float gRad = 0.045 + fract(gHashA * 73.1) * 0.065;
+      speckA = (1.0 - smoothstep(gRad * 0.35, gRad, length(gFracA - gOff))) * smoothstep(0.72, 0.96, gHashA);
+    }
+    vec2 gGridB = vec2(vUv.x * 1.77, vUv.y) * 44.0 + vec2(9.2, 4.7);
+    vec2 gCellB = floor(gGridB);
+    vec2 gFracB = fract(gGridB) - 0.5;
+    float gHashB = fract(sin(dot(gCellB, vec2(269.5, 183.3))) * 43758.5453);
+    float speckB = 0.0;
+    if (gHashB > 0.80) {
+      vec2 gOffB = (vec2(fract(gHashB * 29.1), fract(gHashB * 61.7)) - 0.5) * 0.50;
+      float gRadB = 0.055 + fract(gHashB * 89.3) * 0.070;
+      speckB = (1.0 - smoothstep(gRadB * 0.30, gRadB, length(gFracB - gOffB))) * smoothstep(0.80, 0.98, gHashB);
+    }
+    visorGrimeDark = clamp((speckA * 0.75 + speckB * 0.52) * gZone * effVisorGrime, 0.0, 0.22);
+    visorGrimeHaze = gZone * effVisorGrime;
+  }
   // Subtle sun-baked far-tarmac thermal heat-haze mirage on dry hazy/sunny days
   // (decoupled from uLens.y so TV broadcast lenses keep heat shimmer; zero blur on car or markers)
   if (uHeatShimmer > 0.01 && uWetness < 0.20 && vUv.y < 0.56) {
@@ -894,17 +973,23 @@ void main() {
         textureLod(uScene, clamp(baseUv + vec2( bPx.x,  bPx.y), vec2(0.001), vec2(0.999)), 0.0).rgb
       );
       vec3 dropGlow = textureLod(uBloom, baseUv, 0.0).rgb;
-      float lensMix = min(dropInside * 0.62, 0.62);
+      float lensMix = min(dropInside * 0.28, 0.28);
       sceneCol = mix(sceneCol, blurRef * 1.06 + dropGlow * 0.28, lensMix);
     }
     float localLuma = dot(sceneCol, vec3(0.2126, 0.7152, 0.0722));
-    float localVis = mix(0.32, 1.0, smoothstep(0.24, 0.58, vUv.y)) * (0.28 + 0.72 * smoothstep(0.02, 0.35, localLuma));
-    if (dropEdge > 0.001) sceneCol *= 1.0 - min(dropEdge, 0.22);
+    float localVis = mix(0.52, 1.0, smoothstep(0.18, 0.58, vUv.y)) * (0.48 + 0.52 * smoothstep(0.02, 0.35, localLuma));
+    if (dropEdge > 0.001) sceneCol *= 1.0 - min(dropEdge, 0.11);
     if (dropCaustic > 0.001) sceneCol *= 1.0 + min(dropCaustic, 0.28);
     if (dropSpec > 0.001) {
       vec3 rimTint = mix(vec3(0.84, 0.92, 1.0), max(uSunColor, vec3(0.6)), 0.20);
       sceneCol += rimTint * min(dropSpec, 0.82) * localVis;
     }
+  }
+  if (visorGrimeDark > 0.001) {
+    sceneCol *= (1.0 - visorGrimeDark);
+  }
+  if (visorSprayMist > 0.002) {
+    sceneCol = mix(sceneCol, sceneCol * 0.92 + vec3(0.11, 0.13, 0.16), min(visorSprayMist * 0.26, 0.26));
   }
   // Half-res bilateral contact AO + screen-space sun micro-contact shadow with
   // physical luminance protection: shaded crevices & tire patches stay grounded
@@ -913,9 +998,9 @@ void main() {
   float contactAO = aoSample.r;
   float contactShadow = aoSample.b;
   float luma = dot(sceneCol, vec3(0.2126, 0.7152, 0.0722));
-  float aoProtect = 1.0 - smoothstep(0.32, 1.35, luma) * 0.86;
+  float aoProtect = 1.0 - smoothstep(0.68, 2.50, luma) * 0.68;
   float csProtect = 1.0 - smoothstep(1.4, 3.4, luma);
-  float finalAO = mix(1.0, contactAO, aoProtect) * mix(1.0, contactShadow, 0.38 * csProtect);
+  float finalAO = mix(1.0, contactAO, aoProtect) * mix(1.0, contactShadow, 0.70 * csProtect);
   vec3 aoAlb = clamp(max(sceneCol, vec3(0.0)) / (1.0 + max(sceneCol, vec3(0.0))), vec3(0.02), vec3(0.95));
   vec3 aoColor = multiBounceAO(finalAO, aoAlb);
   float dofAmt = 0.0;
@@ -974,9 +1059,9 @@ void main() {
             // Sample tap's OWN local AO (never center pixel's dark finalAO -> zero motion-blur AO ghosting!)
             vec3 tapAoS = textureLod(uAO, tapUv, 0.0).rgb;
             float tapLuma = dot(tapCol, vec3(0.2126, 0.7152, 0.0722));
-            float tapAoProt = 1.0 - smoothstep(0.32, 1.35, tapLuma) * 0.86;
+            float tapAoProt = 1.0 - smoothstep(0.68, 2.50, tapLuma) * 0.68;
             float tapCsProt = 1.0 - smoothstep(1.4, 3.4, tapLuma);
-            float tapAO = mix(1.0, tapAoS.r, tapAoProt) * mix(1.0, tapAoS.b, 0.38 * tapCsProt);
+            float tapAO = mix(1.0, tapAoS.r, tapAoProt) * mix(1.0, tapAoS.b, 0.70 * tapCsProt);
             vec3 tapAlb = clamp(max(tapCol, vec3(0.0)) / (1.0 + max(tapCol, vec3(0.0))), vec3(0.02), vec3(0.95));
             mbAccum += tapCol * multiBounceAO(tapAO, tapAlb) * tapBg;
             mbWeight += tapBg;
@@ -1062,7 +1147,12 @@ void main() {
     }
   }
 
-  // Subtle sun-facing peripheral polycarbonate helmet visor micro-glint (cockpit only)
+  // Pre-baked procedural 256² optical lens-dirt / bokeh flare modulated by bloomWide + shafts
+  vec3 lensDirtTex = texture2D(uLensDirt, vUv).rgb;
+  vec3 lensDirtEnergy = bloomWide + shafts * 0.45;
+  vec3 lensDirt = min(lensDirtTex * lensDirtEnergy * (0.28 + 0.34 * clamp(uBloomStrength, 0.0, 1.0)), vec3(0.45));
+
+  // Subtle sun-facing peripheral polycarbonate helmet visor micro-glint + grime smudge + tear-off film crease
   vec3 visorGlintCol = vec3(0.0);
   if (uCockpit > 0.5 && uVisorSun > 0.001 && uLens.y <= 0.0) {
     float visorRim = smoothstep(0.14, 0.72, r2);
@@ -1075,12 +1165,18 @@ void main() {
     float visorGlint = visorRim * uVisorSun * (0.042 * (0.35 + 0.65 * sunProx) + 0.095 * microSpark * (0.25 + 0.75 * sunProx));
     vec3 visorTint = mix(uSunColor, vec3(1.0, 0.86, 0.68), 0.35) * (1.0 + 0.14 * vec3(centered.x, -centered.y * 0.5, -centered.x));
     visorGlintCol = max(visorTint, vec3(0.0)) * visorGlint;
+    if (visorGrimeHaze > 0.005) {
+      visorGlintCol += max(visorTint, vec3(0.0)) * lensDirtTex * (visorGrimeHaze * uVisorSun * (0.12 + 0.24 * sunProx));
+    }
+  }
+  if (tearEdgeSpec > 0.002) {
+    visorGlintCol += mix(vec3(0.86, 0.92, 1.0), max(uSunColor, vec3(0.7)), 0.25) * (tearEdgeSpec * 0.36);
   }
 
-  vec3 hdr = max(sceneCol + bloomMerged * bloomAmt + anamorphic + lensGhost + shafts + visorGlintCol, vec3(0.0));
+  vec3 hdr = max(sceneCol + bloomMerged * bloomAmt + anamorphic + lensGhost + shafts + lensDirt + visorGlintCol, vec3(0.0));
 
   // Exposure (artist target × zero-stall 1×1 GPU auto-exposure) and AgX tone mapping
-  float autoExp = clamp(textureLod(uAutoExposure, vec2(0.5), 0.0).r, 0.86, 1.20);
+  float autoExp = clamp(textureLod(uAutoExposure, vec2(0.5), 0.0).r, 0.76, 1.36);
   hdr *= uExposure * autoExp;
   vec3 col = agxFilmicPunchy(hdr);
 
@@ -1126,6 +1222,108 @@ function buildFullscreenTriangleGeo() {
     new THREE.BufferAttribute(new Float32Array([0, 0, 2, 0, 0, 2]), 2),
   );
   return geo;
+}
+
+/** Pre-bake a deterministic 256×256 procedural optical lens-dirt / bokeh DataTexture once at init (0 runtime allocs). */
+function buildLensDirtTexture() {
+  const N = 256;
+  const buf = new Float32Array(N * N * 3);
+  let seed = 0x2026a1b7;
+  const rnd = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  // Soft organic optical bokeh discs & delicate coating smudge blooms (biased gently toward periphery)
+  const discCount = 52;
+  for (let i = 0; i < discCount; i++) {
+    let cx = rnd();
+    let cy = rnd();
+    const dxC = cx - 0.5;
+    const dyC = cy - 0.5;
+    // Keep dead-center apex sightline cleaner than lens edges
+    if (dxC * dxC + dyC * dyC < 0.025 && rnd() < 0.72) {
+      cx = dxC >= 0 ? Math.min(0.95, cx + 0.22) : Math.max(0.05, cx - 0.22);
+    }
+    const rad = (0.022 + rnd() * 0.085) * N;
+    const invR = 1 / Math.max(rad, 1);
+    const amp = 0.08 + rnd() * 0.26;
+    const ringBias = 0.35 + rnd() * 0.45;
+    const tintR = 0.94 + rnd() * 0.14;
+    const tintG = 0.95 + rnd() * 0.10;
+    const tintB = 0.94 + rnd() * 0.14;
+    const px = cx * N;
+    const py = cy * N;
+    const x0 = Math.max(0, Math.floor(px - rad - 1));
+    const x1 = Math.min(N - 1, Math.ceil(px + rad + 1));
+    const y0 = Math.max(0, Math.floor(py - rad - 1));
+    const y1 = Math.min(N - 1, Math.ceil(py + rad + 1));
+    for (let y = y0; y <= y1; y++) {
+      const dy = (y - py) * invR;
+      const row = y * N;
+      for (let x = x0; x <= x1; x++) {
+        const dx = (x - px) * invR;
+        const r = Math.hypot(dx, dy);
+        if (r >= 1.0) continue;
+        const soft = (1.0 - r * r) * (1.0 - r * r);
+        const rim = Math.exp(-Math.pow((r - 0.76) / 0.18, 2.0)) * ringBias;
+        const val = amp * (soft * 0.72 + rim * 0.38);
+        const o = (row + x) * 3;
+        buf[o] += val * tintR;
+        buf[o + 1] += val * tintG;
+        buf[o + 2] += val * tintB;
+      }
+    }
+  }
+  // Fine micro-dust pinpoints across glass surface
+  for (let i = 0; i < 160; i++) {
+    const px = rnd() * N;
+    const py = rnd() * N;
+    const rad = 1.2 + rnd() * 2.4;
+    const amp = 0.10 + rnd() * 0.22;
+    const x0 = Math.max(0, Math.floor(px - rad));
+    const x1 = Math.min(N - 1, Math.ceil(px + rad));
+    const y0 = Math.max(0, Math.floor(py - rad));
+    const y1 = Math.min(N - 1, Math.ceil(py + rad));
+    for (let y = y0; y <= y1; y++) {
+      const dy = (y - py) / rad;
+      const row = y * N;
+      for (let x = x0; x <= x1; x++) {
+        const dx = (x - px) / rad;
+        const r2 = dx * dx + dy * dy;
+        if (r2 >= 1.0) continue;
+        const val = amp * (1.0 - r2);
+        const o = (row + x) * 3;
+        buf[o] += val;
+        buf[o + 1] += val * 0.99;
+        buf[o + 2] += val * 0.97;
+      }
+    }
+  }
+  const rgba = new Uint8Array(N * N * 4);
+  for (let y = 0; y < N; y++) {
+    const ny = (y / (N - 1)) * 2 - 1;
+    const row = y * N;
+    for (let x = 0; x < N; x++) {
+      const nx = (x / (N - 1)) * 2 - 1;
+      const edgeW = 0.42 + 0.58 * Math.min(1, Math.hypot(nx, ny));
+      const i = row + x;
+      const o3 = i * 3;
+      const o4 = i * 4;
+      rgba[o4] = Math.min(255, Math.round(Math.min(1.0, buf[o3] * edgeW + 0.03) * 255));
+      rgba[o4 + 1] = Math.min(255, Math.round(Math.min(1.0, buf[o3 + 1] * edgeW + 0.03) * 255));
+      rgba[o4 + 2] = Math.min(255, Math.round(Math.min(1.0, buf[o3 + 2] * edgeW + 0.03) * 255));
+      rgba[o4 + 3] = 255;
+    }
+  }
+  const tex = new THREE.DataTexture(rgba, N, N, THREE.RGBAFormat);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 /** Probe WebGL2 RGBA16F renderability (and optional MSAA) cleanly without leaking GL state. */
@@ -1232,6 +1430,10 @@ export class PostProcessPipeline {
     this._expCurrRT = null;
     this._expInitialized = false;
     this._stillPhase = 0.0;
+    this._visorSpray = 0.0;
+    this._visorGrime = 0.0;
+    this._tearOffProgress = 0.0;
+    this._lensDirtTex = null;
 
     // 3D camera-velocity & sun-projection scratch state (zero per-frame allocations)
     this._prevViewProj = new THREE.Matrix4();
@@ -1346,7 +1548,8 @@ export class PostProcessPipeline {
         uScene: { value: null },
         uMip5: { value: null },
         uPrevExp: { value: null },
-        uAdaptRate: { value: 0.04 },
+        uAdaptRate: { value: 0.05 },
+        uAdaptRateDark: { value: 0.018 },
         uBypass: { value: 1.0 },
       },
       vertexShader: FULLSCREEN_VERT,
@@ -1355,6 +1558,8 @@ export class PostProcessPipeline {
       depthWrite: false,
       toneMapped: false,
     });
+
+    this._lensDirtTex = buildLensDirtTexture();
 
     this._compMat = new THREE.ShaderMaterial({
       uniforms: {
@@ -1369,12 +1574,16 @@ export class PostProcessPipeline {
         uBloom: { value: null },
         uBloomWide: { value: null },
         uBloomGhost: { value: null },
+        uLensDirt: { value: this._lensDirtTex },
         uAutoExposure: { value: null },
         uShafts: { value: null },
         uShaftStrength: { value: 0.0 },
         uSunUv: { value: new THREE.Vector2(0.5, 0.5) },
         uSunColor: { value: new THREE.Color(0xffbe6c) },
         uVisorSun: { value: 0.0 },
+        uVisorSpray: { value: 0.0 },
+        uVisorGrime: { value: 0.0 },
+        uTearOffProgress: { value: 0.0 },
         uHeatShimmer: { value: 0.0 },
         uExhaustUvDepth: { value: new THREE.Vector4(0.5, 0.5, 6.0, 0.0) },
         uHeatPlume0: { value: new THREE.Vector4(0, 0, 0, 0) },
@@ -1566,6 +1775,18 @@ export class PostProcessPipeline {
     this._manualCarScreenSet = true;
   }
 
+  /** Set dynamic cockpit helmet visor spray (0..1), stint grime (0..1) & interactive tear-off peel progress (0..1). */
+  setVisorState(spray = 0, grime = 0, tearOff = 0) {
+    this._visorSpray = Number.isFinite(spray) ? Math.max(0, Math.min(1, spray)) : 0;
+    this._visorGrime = Number.isFinite(grime) ? Math.max(0, Math.min(1, grime)) : 0;
+    this._tearOffProgress = Number.isFinite(tearOff) ? Math.max(0, Math.min(1, tearOff)) : 0;
+    if (this._compMat) {
+      this._compMat.uniforms.uVisorSpray.value = this._visorSpray;
+      this._compMat.uniforms.uVisorGrime.value = this._visorGrime;
+      this._compMat.uniforms.uTearOffProgress.value = this._tearOffProgress;
+    }
+  }
+
   /** Zero-allocation helper to populate uHeatPlume0/1 uniforms cleanly. */
   _setHeatPlume(dst, src, isStill) {
     if (!isStill && src) {
@@ -1679,6 +1900,9 @@ export class PostProcessPipeline {
     gradeLift,
     gradeGain,
     gradeSat,
+    visorSpray,
+    visorGrime,
+    tearOffProgress,
   }, composite = this._compMat) {
     const renderer = this.renderer;
 
@@ -1889,7 +2113,8 @@ export class PostProcessPipeline {
       const expDt = (typeof dtSec === "number" && Number.isFinite(dtSec) && dtSec > 0)
         ? Math.min(dtSec, 0.05)
         : 0.01667;
-      eU.uAdaptRate.value = 1.0 - Math.exp(-expDt * 1.8);
+      eU.uAdaptRate.value = 1.0 - Math.exp(-expDt * 3.2);
+      eU.uAdaptRateDark.value = 1.0 - Math.exp(-expDt * 1.1);
       eU.uBypass.value = expBypass ? 1.0 : 0.0;
       this._runFullscreenPass(this._expMat, this._expCurrRT);
       const swapExp = this._expPrevRT;
@@ -1912,6 +2137,9 @@ export class PostProcessPipeline {
       cU.uSunUv.value.set(sunU, sunV);
       cU.uSunColor.value.copy(sunColor);
       cU.uVisorSun.value = visorSun;
+      cU.uVisorSpray.value = isStill ? 0.0 : (Number.isFinite(visorSpray) ? Math.max(0, Math.min(1, visorSpray)) : this._visorSpray);
+      cU.uVisorGrime.value = isStill ? 0.0 : (Number.isFinite(visorGrime) ? Math.max(0, Math.min(1, visorGrime)) : this._visorGrime);
+      cU.uTearOffProgress.value = isStill ? 0.0 : (Number.isFinite(tearOffProgress) ? Math.max(0, Math.min(1, tearOffProgress)) : this._tearOffProgress);
       cU.uHeatShimmer.value = heatShimmer;
       cU.uShutterScale.value = shutterScale;
       this._setHeatPlume(cU.uHeatPlume0.value, heatPlume0, isStill);
@@ -2019,6 +2247,7 @@ export class PostProcessPipeline {
 
   dispose() {
     this._disposeTargets();
+    this._lensDirtTex?.dispose();
     this._fsGeo?.dispose();
     this._aoMat?.dispose();
     this._aoBlurMat?.dispose();
@@ -2030,6 +2259,7 @@ export class PostProcessPipeline {
     this._compMat?.dispose();
     this._stillMat?.dispose();
     this._resolveMat?.dispose();
+    this._lensDirtTex = null;
     this._fsGeo = this._aoMat = this._aoBlurMat = this._shaftMat = this._expMat = this._brightMat = this._downMat = this._upMat = this._compMat = this._stillMat = this._resolveMat = null;
     this._fsMesh = null;
   }

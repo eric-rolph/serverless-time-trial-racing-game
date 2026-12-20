@@ -71,7 +71,7 @@ const COND = {
   night: {
     el: 18, az: 245, sunColor: 0x9bc4f6, sunInt: 0.16,
     hemiSky: 0x243e6c, hemiGround: 0x0b1220, hemiInt: 0.24,
-    skyTop: 0x020610, skyHorizon: 0x1d3358, skyBottom: 0x162034,
+    skyTop: 0x020610, skyHorizon: 0x0f1e38, skyBottom: 0x162034,
     glowC: 0x5c84c2, haze: 0.16, disc: 0.0,
     cloudCover: 0.26, cirrusCover: 0.30, cloudTint: 0x324b74, cloudShadow: 0x0a1324,
     stars: 1.0, wetness: 0.0, envInt: 0.44,
@@ -409,15 +409,20 @@ export function applyWorldAtmosphere(shader, {
   dualCascade = true,
   aerialPerspective = false,
   circuitLight = true,
+  circuitLightScale = 1.0,
   cloudStrength = 0.76,
   farFadeStart = 145.0,
   farFadeEnd = 215.0,
+  wetSurface = false,
+  wetDarken = 0.42,
+  wetRoughMin = 0.20,
+  wetSplashH = 1.4,
 } = {}) {
   if (!shader) return;
   shader.uniforms = shader.uniforms || {};
   Object.assign(shader.uniforms, WORLD_ATMO);
 
-  const needWorldPos = cloudShadows || aerialPerspective || circuitLight;
+  const needWorldPos = cloudShadows || aerialPerspective || circuitLight || wetSurface;
   if (needWorldPos && typeof shader.vertexShader === "string") {
     if (!shader.vertexShader.includes("varying vec3 vAtmoWorldPos;")) {
       shader.vertexShader = shader.vertexShader.replace(
@@ -442,6 +447,37 @@ export function applyWorldAtmosphere(shader, {
         shader.vertexShader = shader.vertexShader.replace(
           "#include <project_vertex>",
           `${wpAssign}#include <project_vertex>`,
+        );
+      }
+    }
+  }
+
+  if (wetSurface && typeof shader.vertexShader === "string") {
+    if (!shader.vertexShader.includes("varying vec3 vAtmoWorldNormal;")) {
+      shader.vertexShader = shader.vertexShader.replace(
+        "#include <common>",
+        "#include <common>\nvarying vec3 vAtmoWorldNormal;\nvarying float vAtmoSplashY;\n",
+      );
+    }
+    if (!shader.vertexShader.includes("vAtmoWorldNormal =")) {
+      const wnAssign = `
+#ifdef USE_INSTANCING
+  vAtmoWorldNormal = normalize( mat3( modelMatrix ) * mat3( instanceMatrix ) * objectNormal );
+  vAtmoSplashY = ( modelMatrix * instanceMatrix * vec4( transformed, 1.0 ) ).y - ( modelMatrix * instanceMatrix * vec4( 0.0, 0.0, 0.0, 1.0 ) ).y;
+#else
+  vAtmoWorldNormal = normalize( mat3( modelMatrix ) * objectNormal );
+  vAtmoSplashY = -999.0;
+#endif
+`;
+      if (shader.vertexShader.includes("#include <begin_vertex>")) {
+        shader.vertexShader = shader.vertexShader.replace(
+          "#include <begin_vertex>",
+          `#include <begin_vertex>${wnAssign}`,
+        );
+      } else if (shader.vertexShader.includes("#include <project_vertex>")) {
+        shader.vertexShader = shader.vertexShader.replace(
+          "#include <project_vertex>",
+          `${wnAssign}#include <project_vertex>`,
         );
       }
     }
@@ -482,6 +518,56 @@ float atmoCloudVis(vec3 wp, float strength) {
 }
 `;
     shader.fragmentShader = shader.fragmentShader.replace("#include <common>", fragHeader);
+  }
+
+  if (wetSurface) {
+    if (!shader.fragmentShader.includes("varying vec3 vAtmoWorldNormal;")) {
+      const extraWetUniform = !shader.fragmentShader.includes("uniform float uWetness;") ? "uniform float uWetness;\n" : "";
+      const extraHlUniform = !shader.fragmentShader.includes("uniform vec3 uHeadlightPos;") ? "uniform vec3 uHeadlightPos;\n" : "";
+      shader.fragmentShader = shader.fragmentShader.replace(
+        "#include <common>",
+        `#include <common>\n${extraWetUniform}${extraHlUniform}varying vec3 vAtmoWorldNormal;\nvarying float vAtmoSplashY;\n`,
+      );
+    }
+    const darkenLit = Math.max(0, Math.min(0.85, Number(wetDarken) || 0.42)).toFixed(3);
+    const roughMinLit = Math.max(0.05, Math.min(0.95, Number(wetRoughMin) || 0.20)).toFixed(3);
+    const splashLit = Math.max(0.30, Number(wetSplashH) || 1.4).toFixed(3);
+    if (shader.fragmentShader.includes("#include <color_fragment>") && !shader.fragmentShader.includes("atmoWetMask")) {
+      const wetColorBlock = `#include <color_fragment>
+float atmoWetMask = 0.0;
+if ( uWetness > 0.005 ) {
+  float atmoWetW = clamp( uWetness, 0.0, 1.0 );
+  vec3 atmoWN = normalize( vAtmoWorldNormal );
+  float atmoUpRain = smoothstep( 0.15, 0.78, atmoWN.y );
+  float atmoWallMask = 1.0 - abs( atmoWN.y );
+  float atmoStreakCoord = ( vAtmoWorldPos.x + vAtmoWorldPos.z ) * 3.8 + sin( vAtmoWorldPos.x * 1.1 - vAtmoWorldPos.z * 0.9 ) * 1.6;
+  float atmoStreak = smoothstep( 0.25, 0.85, 0.5 + 0.5 * sin( atmoStreakCoord ) * cos( atmoStreakCoord * 0.57 + vAtmoWorldPos.y * 0.22 ) );
+  float atmoRunoff = atmoWallMask * ( 0.32 + 0.58 * atmoStreak );
+  float atmoLocalH = vAtmoSplashY > -500.0 ? vAtmoSplashY : ( vAtmoWorldPos.y - uAtmoGroundY );
+  float atmoInstSplash = smoothstep( -0.25, 0.05, atmoLocalH ) * ( 1.0 - smoothstep( 0.15, ${splashLit}, atmoLocalH ) );
+  float atmoCarSplash = 0.0;
+  if ( uHeadlightPos.y > -500.0 ) {
+    float atmoCarDist = length( vAtmoWorldPos.xz - uHeadlightPos.xz );
+    float atmoRoadH = vAtmoWorldPos.y - ( uHeadlightPos.y - 0.50 );
+    atmoCarSplash = smoothstep( -0.35, 0.05, atmoRoadH )
+      * ( 1.0 - smoothstep( 0.15, ${splashLit}, atmoRoadH ) )
+      * ( 1.0 - smoothstep( 65.0, 130.0, atmoCarDist ) );
+  }
+  float atmoSplashZone = max( atmoInstSplash, atmoCarSplash ) * atmoWallMask;
+  atmoWetMask = clamp( max( atmoUpRain * 0.95, max( atmoRunoff * 0.72, atmoSplashZone * 0.92 ) ), 0.0, 1.0 ) * atmoWetW;
+  diffuseColor.rgb *= ( 1.0 - atmoWetMask * ${darkenLit} );
+  diffuseColor.rgb *= mix( vec3( 1.0 ), vec3( 0.93, 0.96, 1.02 ), atmoWetMask * 0.35 );
+}`;
+      shader.fragmentShader = shader.fragmentShader.replace("#include <color_fragment>", wetColorBlock);
+    }
+    if (shader.fragmentShader.includes("#include <roughnessmap_fragment>") && !shader.fragmentShader.includes("atmoWetRough")) {
+      const wetRoughBlock = `#include <roughnessmap_fragment>
+if ( atmoWetMask > 0.002 ) {
+  float atmoWetRough = min( roughnessFactor, mix( roughnessFactor, ${roughMinLit}, atmoWetMask ) );
+  roughnessFactor = atmoWetRough;
+}`;
+      shader.fragmentShader = shader.fragmentShader.replace("#include <roughnessmap_fragment>", wetRoughBlock);
+    }
   }
 
   if (!shader.fragmentShader.includes("atmoVogelShadow") && shader.fragmentShader.includes("#include <shadowmap_pars_fragment>")) {
@@ -629,11 +715,13 @@ ${cascade0Shadow}${cloudLine}
   }
 
   if (circuitLight && shader.fragmentShader.includes("#include <lights_fragment_end>") && !shader.fragmentShader.includes("atmoClIrr")) {
+    const clScale = Math.max(0, Number.isFinite(Number(circuitLightScale)) ? Number(circuitLightScale) : 1.0);
+    const clScaleExpr = clScale === 1 ? "" : ` * ${clScale.toFixed(3)}`;
     const circuitLightBlock = `#include <lights_fragment_end>
 if ( uNightLampStrength > 0.004 && uCircuitBounds.z > 0.0 ) {
   vec2 atmoClUv = ( vAtmoWorldPos.xz - uCircuitBounds.xy ) * uCircuitBounds.zw;
   if ( atmoClUv.x > 0.002 && atmoClUv.x < 0.998 && atmoClUv.y > 0.002 && atmoClUv.y < 0.998 ) {
-    vec3 atmoClIrr = texture2D( uCircuitLightMap, atmoClUv ).rgb * ( 8.0 * uNightLampStrength );
+    vec3 atmoClIrr = texture2D( uCircuitLightMap, atmoClUv ).rgb * ( 8.0 * uNightLampStrength${clScaleExpr} );
     #ifdef APEX_HAS_POLE_VTX
       atmoClIrr *= 0.22;
     #else
@@ -2054,6 +2142,7 @@ export class Lighting {
     });
     const halos = new THREE.InstancedMesh(new THREE.PlaneGeometry(16,16), mat, faces.count);
     halos.name = "Floodlight glow";
+    halos.layers.enable(REFLECT_CAR_LAYER);
 
     // Single InstancedMesh of downward Gaussian volumetric stadium floodlight beams with
     // soft atmospheric scatter. Permanently visible = true so boot prewarm compiles once
@@ -2128,6 +2217,9 @@ export class Lighting {
       floodCones.setMatrixAt(i, coneM);
       floodCones.setColorAt(i, color);
     }
+    halos.instanceMatrix.needsUpdate = true;
+    if (halos.instanceColor) halos.instanceColor.needsUpdate = true;
+    halos.computeBoundingSphere();
     floodCones.instanceMatrix.needsUpdate = true;
     if (floodCones.instanceColor) floodCones.instanceColor.needsUpdate = true;
     floodCones.computeBoundingSphere();
@@ -2601,9 +2693,14 @@ export class Lighting {
     WORLD_ATMO.uHeadlightDir.value.copy(this._headDir);
     WORLD_ATMO.uHeadlightInt.value = headLevel;
 
-    // ---- Emissive gantry / trackside glow materials
+    // ---- Emissive gantry / trackside glow materials (preserve per-material baseEmissive hierarchy)
     const glowVal = this._f("glow");
-    for (let i = 0; i < this.glow.length; i++) this.glow[i].emissiveIntensity = glowVal;
+    for (let i = 0; i < this.glow.length; i++) {
+      const m = this.glow[i];
+      const base = m.userData?.baseEmissive ?? 1.0;
+      const dayFloor = m.userData?.dayEmissiveFloor ?? 0.35;
+      m.emissiveIntensity = base * Math.max(dayFloor, glowVal);
+    }
 
     this._lightPoles(p, pf);
     // The showroom and photo camera orbit a fixed subject. Neither moves

@@ -13,6 +13,8 @@
 import * as THREE from "../vendor/three.module.js";
 import { applyWorldAtmosphere } from "./lighting.js";
 
+const REFLECT_CAR_LAYER = 28;
+
 // ---------------------------------------------------------------------------
 // Shared Canvas2D Helpers (safe in browser + headless Vitest canvas mocks)
 // ---------------------------------------------------------------------------
@@ -1196,23 +1198,27 @@ export function createJumbotronKit(track, venue = "APEX CIRCUIT") {
     bezelMesh.name = "Jumbotron LED housing bezel";
     bezelMesh.castShadow = true;
     bezelMesh.receiveShadow = true;
+    bezelMesh.layers.enable(REFLECT_CAR_LAYER);
     g.add(bezelMesh);
 
     const screenMesh = new THREE.Mesh(screenGeo, controller.screenMat);
     screenMesh.name = "Jumbotron SMD LED screen";
     screenMesh.castShadow = false;
     screenMesh.receiveShadow = false;
+    screenMesh.layers.enable(REFLECT_CAR_LAYER);
     g.add(screenMesh);
 
     const rearMesh = new THREE.Mesh(rearGeo, rearCabMat);
     rearMesh.name = "Jumbotron rear modular cabinets";
     rearMesh.castShadow = false;
     rearMesh.receiveShadow = true;
+    rearMesh.layers.enable(REFLECT_CAR_LAYER);
     g.add(rearMesh);
 
     const beaconMesh = new THREE.Mesh(beaconGeo, beaconMat);
     beaconMesh.name = "Jumbotron aviation beacons";
     beaconMesh.castShadow = false;
+    beaconMesh.layers.enable(REFLECT_CAR_LAYER);
     g.add(beaconMesh);
 
     return g;
@@ -1670,41 +1676,49 @@ export function addPitTimingTowerToGroup(pg, {
   }
 
   // 6. Prominent Twin Red Aviation Obstruction Beacon Domes (visible from track level!) + Whip Antenna
+  // Pre-merge twin beacon domes into 1 mesh so batchArchitecture(pg) preserves REFLECT_CAR_LAYER (28)
   const beaconBaseGeo = new THREE.CylinderGeometry(0.14, 0.17, 0.18, 10);
-  const beaconDomeGeo = new THREE.CylinderGeometry(0.115, 0.14, 0.34, 12);
+  const beaconDomeGeos = [];
   for (const bx of [-1.06, 1.06]) {
     const bBase = new THREE.Mesh(beaconBaseGeo, archSteelMat);
     bBase.position.set(towerX + bx, crownY + crownH * 0.5 + 0.09, towerZ - 0.36);
     pg.add(bBase);
 
-    const bDome = new THREE.Mesh(beaconDomeGeo, beaconMat);
-    bDome.position.set(towerX + bx, crownY + crownH * 0.5 + 0.33, towerZ - 0.36);
-    pg.add(bDome);
+    const dGeo = new THREE.CylinderGeometry(0.115, 0.14, 0.34, 12);
+    dGeo.translate(towerX + bx, crownY + crownH * 0.5 + 0.33, towerZ - 0.36);
+    beaconDomeGeos.push(dGeo);
   }
+  const beaconMesh = new THREE.Mesh(mergeBufferGeos(beaconDomeGeos), beaconMat);
+  beaconMesh.name = "Timing tower aviation beacons";
+  beaconMesh.layers.enable(REFLECT_CAR_LAYER);
+  pg.add(beaconMesh);
   const whip = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.032, 2.65, 8), archSteelLightMat);
   whip.position.set(towerX + 0.56, crownY + crownH * 0.5 + 1.30, towerZ - 0.18);
   pg.add(whip);
 
   // 7. 3-Sided Recessed Outdoor SMD LED Scoring Screens (front wide + wider left & right approach faces)
+  // Pre-merged into a single mesh so batchArchitecture(pg) keeps REFLECT_CAR_LAYER (28) for wet reflections
   const screenH = Math.min(12.2, coreH - 1.20);
   const screenY = coreCy + 0.10;
 
   const frontGeo = new THREE.PlaneGeometry(2.06, screenH);
-  const screenFront = new THREE.Mesh(frontGeo, screenMat);
-  screenFront.position.set(towerX, screenY, towerZ - 0.935);
-  screenFront.rotation.y = Math.PI; // face track (-Z)
-  pg.add(screenFront);
+  frontGeo.rotateY(Math.PI); // face track (-Z)
+  frontGeo.translate(towerX, screenY, towerZ - 0.935);
 
-  const sideGeo = new THREE.PlaneGeometry(1.36, screenH);
-  const screenLeft = new THREE.Mesh(sideGeo, screenMat);
-  screenLeft.position.set(towerX - 1.265, screenY, towerZ);
-  screenLeft.rotation.y = -Math.PI / 2;
-  pg.add(screenLeft);
+  const leftGeo = new THREE.PlaneGeometry(1.36, screenH);
+  leftGeo.rotateY(-Math.PI / 2);
+  leftGeo.translate(towerX - 1.265, screenY, towerZ);
 
-  const screenRight = new THREE.Mesh(sideGeo, screenMat);
-  screenRight.position.set(towerX + 1.265, screenY, towerZ);
-  screenRight.rotation.y = Math.PI / 2;
-  pg.add(screenRight);
+  const rightGeo = new THREE.PlaneGeometry(1.36, screenH);
+  rightGeo.rotateY(Math.PI / 2);
+  rightGeo.translate(towerX + 1.265, screenY, towerZ);
+
+  const towerScreenMesh = new THREE.Mesh(mergeBufferGeos([frontGeo, leftGeo, rightGeo]), screenMat);
+  towerScreenMesh.name = "Timing tower SMD LED screens";
+  towerScreenMesh.castShadow = false;
+  towerScreenMesh.receiveShadow = false;
+  towerScreenMesh.layers.enable(REFLECT_CAR_LAYER);
+  pg.add(towerScreenMesh);
 
   // Subtle recessed matte-black louver side-flanges framing front & side LED bays cleanly between corner pillars
   for (const sx of [-1.07, 1.07]) {

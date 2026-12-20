@@ -1,8 +1,10 @@
-// Physics-derived Dual-Rumble & Impulse Trigger Gamepad Haptics (Xbox / DualSense / standard pads).
+// Physics-derived Dual-Rumble, Impulse Trigger & PS5 DualSense WebHID Haptics.
 // Translates live 4-corner suspension shock velocity, front tire lockup / brake
-// threshold (leftTrigger), rear traction slip / oversteer (rightTrigger), gear-shift
-// thud, and chassis impacts into clean rate-limited actuator rumble. Read-only on
-// simulation state; silently falls back to dual-rumble or no-ops when unsupported.
+// threshold (leftTrigger / L2 adaptive resistance + ABS kickback), rear traction
+// slip / oversteer (rightTrigger / R2 traction tension), live driving engine-order
+// thrum, asymmetric L/R kerb pulses, gear-shift thud, chassis impacts, and DualSense
+// RGB lightbar telemetry into clean rate-limited actuator output. Read-only on
+// simulation state; silently falls back or no-ops when unsupported.
 
 const clamp = (v, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v));
 const finite = (v, fallback = 0) => (Number.isFinite(v) ? v : fallback);
@@ -15,6 +17,60 @@ const UPDATE_MS = 16;
 const PULSE_MS = 44;
 const PEAK_ANGLE = 0.136;
 const PEAK_RATIO = 0.12;
+
+// Sony DualSense (054c:0ce6) & DualSense Edge (054c:0df2) WebHID constants
+const SONY_VID = 0x054c;
+const DUALSENSE_PID = 0x0ce6;
+const DUALSENSE_EDGE_PID = 0x0df2;
+const DS_USB_REPORT_ID = 0x02;
+const DS_USB_LEN = 47;
+const DS_BT_REPORT_ID = 0x31;
+const DS_BT_LEN = 77;
+const DS_UPDATE_MS = 20;
+const DS_KEEPALIVE_MS = 250;
+
+export const DUALSENSE_FILTERS = Object.freeze([
+  { vendorId: SONY_VID, productId: DUALSENSE_PID },
+  { vendorId: SONY_VID, productId: DUALSENSE_EDGE_PID },
+]);
+
+// Pre-computed IEEE 802.3 CRC-32 lookup table for DualSense Bluetooth reports (zero runtime allocs)
+const CRC32_TABLE = new Uint32Array(256);
+for (let i = 0; i < 256; i++) {
+  let c = i;
+  for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+  CRC32_TABLE[i] = c >>> 0;
+}
+
+function dualSenseBtCrc32(buf, len) {
+  // Seeded with Bluetooth HID output transaction header 0xA2 + report ID 0x31
+  let crc = 0xffffffff;
+  crc = CRC32_TABLE[(crc ^ 0xa2) & 0xff] ^ (crc >>> 8);
+  crc = CRC32_TABLE[(crc ^ DS_BT_REPORT_ID) & 0xff] ^ (crc >>> 8);
+  for (let i = 0; i < len; i++) {
+    crc = CRC32_TABLE[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function detectDualSenseTransport(device) {
+  const cols = device?.collections;
+  if (Array.isArray(cols)) {
+    let hasUsb = false;
+    let hasBt = false;
+    for (let i = 0; i < cols.length; i++) {
+      const reps = cols[i]?.outputReports;
+      if (!Array.isArray(reps)) continue;
+      for (let r = 0; r < reps.length; r++) {
+        const id = reps[r]?.reportId;
+        if (id === DS_USB_REPORT_ID) hasUsb = true;
+        else if (id === DS_BT_REPORT_ID) hasBt = true;
+      }
+    }
+    if (hasBt && !hasUsb) return "bluetooth";
+  }
+  return "usb";
+}
 
 export class GamepadHaptics {
   constructor() {
@@ -40,6 +96,7 @@ export class GamepadHaptics {
     this.redlinePhase = 0;
     this.wheelDmgPhase = 0;
     this.gridPhase = 0;
+    this.enginePhase = 0;
     this.kerbSawPhase = 0;
     this.pitLimPhase = 0;
     this.intensity = 1.0;
@@ -132,6 +189,7 @@ export class GamepadHaptics {
     this.redlinePhase = 0;
     this.wheelDmgPhase = 0;
     this.gridPhase = 0;
+    this.enginePhase = 0;
     this.kerbSawPhase = 0;
     this.pitLimPhase = 0;
     this._pendingImpact = false;
@@ -450,6 +508,19 @@ export class GamepadHaptics {
       gridWeak = (0.03 + 0.24 * gridNorm) * (0.72 + 0.28 * Math.cos(this.gridPhase * 1.5));
     }
 
+    // Subtle live driving RPM engine-order thrum (weighted smoothly by throttle load, sub-Nyquist 9..20 Hz)
+    const rpmVal = finite(rpm, 0);
+    let engStrong = 0;
+    let engWeak = 0;
+    if (!idle && rpmVal > 1400 && moving > 0.1 && throttleVal > 0.08) {
+      const rpmNorm = clamp((rpmVal - 1400) / 6200, 0, 1);
+      const engHz = 9 + rpmNorm * 11;
+      this.enginePhase = (this.enginePhase + dt * engHz * Math.PI * 2) % (Math.PI * 2);
+      const loadW = clamp((throttleVal - 0.08) / 0.92, 0, 1) * (0.35 + 0.65 * rpmNorm);
+      engStrong = moving * loadW * 0.055 * (0.72 + 0.28 * Math.sin(this.enginePhase));
+      engWeak = moving * loadW * 0.045 * (0.70 + 0.30 * Math.cos(this.enginePhase * 1.35));
+    }
+
     // Speed-locked 14..22 Hz sawtooth kerb tooth modulation when L-R suspension deltas are asymmetric
     const kerbAsym = Math.abs(peakBumpL - peakBumpR);
     let kerbMod = 1.0;
@@ -480,7 +551,7 @@ export class GamepadHaptics {
       this.shiftEnv,
       this.bumpstopEnv,
       pulseStrong,
-      this.kerbEnv + gravelStrong + rearStrong + draftStrong + lockStrong + scrapeStrong + wheelDmgStrong + pitLimStrong,
+      this.kerbEnv + gravelStrong + rearStrong + draftStrong + lockStrong + scrapeStrong + wheelDmgStrong + pitLimStrong + engStrong,
       gridStrong,
     ), 0, 0.92);
 
@@ -490,6 +561,9 @@ export class GamepadHaptics {
     this.absPhase = (this.absPhase + dt * 18 * Math.PI * 2) % (Math.PI * 2);
     const absPulse = absActive ? (0.45 + 0.55 * Math.max(0, Math.sin(this.absPhase))) : 1;
     const effLock = brakeActive ? peakLock : 0;
+    // Ensure ABS hydraulic kick activates cleanly whenever absActive is asserted (keyboard OR gamepad)
+    // even when ABS has already prevented deep slip past lockKnee.
+    const effLockAbs = absActive && brakeActive ? Math.max(effLock, 0.26) : effLock;
     const derivedWashout = frontLatPeak > 1.25 && frontLatPeak > rearLatPeak + 0.25
       ? fade(frontLatPeak, 1.25, 2.05)
       : 0;
@@ -499,10 +573,9 @@ export class GamepadHaptics {
       ? moving * fade(frontUtilMax, 0.78, 0.98) * 0.28 * (1 - 0.55 * understeerWashout)
       : 0;
     const scrubWeak = Math.max(baseScrubWeak, utilGrainWeak);
-    const lockWeak = moving * effLock * 0.62 * (!useTriggers ? absPulse : 1);
+    const lockWeak = moving * effLockAbs * 0.62 * absPulse;
     const gravelWeak = offTrack ? moving * clamp(speed / 28) * 0.30 : 0;
     const rearWeak = !useTriggers ? moving * effRearTraction * 0.38 * throttleEmphasis : 0;
-    const rpmVal = finite(rpm, 0);
     const allowShiftCue = manualShift !== false;
     const cueRpm = Number.isFinite(shiftCueRpm) && shiftCueRpm > 1000 ? shiftCueRpm : 6680;
     let redlineWeak = 0;
@@ -524,15 +597,26 @@ export class GamepadHaptics {
     const weakRaw = clamp(Math.max(
       lockWeak,
       pulseWeak,
-      scrubWeak + gravelWeak + rearWeak + scrapeWeak + wheelDmgWeak + pitLimWeak,
+      scrubWeak + gravelWeak + rearWeak + scrapeWeak + wheelDmgWeak + pitLimWeak + engWeak,
       redlineWeak,
       gridWeak,
     ), 0, 0.88);
 
-    // 3. Impulse triggers (leftTrigger = front brake threshold/lockup with 18 Hz ABS pulse,
-    //    rightTrigger = rear traction slip + pre-spin utilization tension emphasized under throttle)
-    const leftTriggerRaw = useTriggers ? clamp(moving * effLock * 0.90 * absPulse, 0, 0.92) : 0;
-    const rightTriggerRaw = useTriggers ? clamp(moving * effRearTraction * 0.85 * throttleEmphasis, 0, 0.88) : 0;
+    // 3. Impulse triggers:
+    //    - leftTrigger  = front brake threshold/lockup with 18 Hz ABS pulse + left-side kerb routing
+    //    - rightTrigger = rear traction slip + pre-spin utilization tension + right-side kerb routing
+    const kerbTrigL = (useTriggers && peakBumpL > peakBumpR + 0.14)
+      ? moving * fade(peakBumpL - peakBumpR * 0.45, 0.28, 1.55) * 0.34 * kerbMod
+      : 0;
+    const kerbTrigR = (useTriggers && peakBumpR > peakBumpL + 0.14)
+      ? moving * fade(peakBumpR - peakBumpL * 0.45, 0.28, 1.55) * 0.34 * kerbMod
+      : 0;
+    const leftTriggerRaw = useTriggers
+      ? clamp(Math.max(moving * effLockAbs * 0.90 * absPulse, kerbTrigL), 0, 0.92)
+      : 0;
+    const rightTriggerRaw = useTriggers
+      ? clamp(Math.max(moving * effRearTraction * 0.85 * throttleEmphasis, kerbTrigR), 0, 0.88)
+      : 0;
 
     // Apply user master intensity scale [0..1]
     const strong = strongRaw * userGain;
@@ -601,5 +685,293 @@ export class GamepadHaptics {
     try {
       Promise.resolve(act.playEffect("dual-rumble", dualOpts)).catch(() => {});
     } catch {}
+  }
+}
+
+/**
+ * Opt-in zero-GC PS5 DualSense / DualSense Edge WebHID Adaptive Trigger & Lightbar controller.
+ * Supports USB (report 0x02, 47 bytes) and Bluetooth (report 0x31, 77 bytes + IEEE CRC-32).
+ * Strictly browser-guarded so Node/Vitest environments never fail.
+ */
+export class DualSenseHaptics {
+  static supported() {
+    return typeof navigator !== "undefined" && "hid" in navigator;
+  }
+
+  /** Must be called from a user gesture (button click). */
+  static async connect() {
+    if (!DualSenseHaptics.supported()) throw new Error("WebHID unsupported");
+    const devices = await navigator.hid.requestDevice({ filters: DUALSENSE_FILTERS });
+    if (!devices.length) throw new Error("no DualSense selected");
+    const device = devices[0];
+    if (!device.opened) await device.open();
+    return new DualSenseHaptics(device);
+  }
+
+  constructor(device = null) {
+    this.device = null;
+    this.transport = "usb";
+    this.reportId = DS_USB_REPORT_ID;
+    this.intensity = 1.0;
+    this.pending = 0;
+    this.lastSent = -Infinity;
+    this._btSeq = 0;
+    this._phase = 0;
+    this._hasSent = false;
+    // Pre-allocated zero-GC report buffers
+    this._usbBuf = new Uint8Array(DS_USB_LEN);
+    this._btBuf = new Uint8Array(DS_BT_LEN);
+    this._prevBuf = new Uint8Array(DS_USB_LEN);
+    this.lightbarRgb = new Uint8Array(3);
+    this.leftTriggerMode = 0;
+    this.rightTriggerMode = 0;
+    if (device) this.attach(device);
+  }
+
+  get connected() {
+    return Boolean(this.device && (this.device.opened !== false));
+  }
+
+  attach(device) {
+    this.device = device ?? null;
+    this.transport = detectDualSenseTransport(device);
+    this.reportId = this.transport === "bluetooth" ? DS_BT_REPORT_ID : DS_USB_REPORT_ID;
+    this.lastSent = -Infinity;
+    this._hasSent = false;
+  }
+
+  setIntensity(value) {
+    this.intensity = clamp(finite(value, 1), 0, 1);
+    if (this.intensity <= 0.001 && this.connected) this.stop();
+  }
+
+  _sendCurrent(nowMs, force = false) {
+    if (!this.connected || typeof this.device?.sendReport !== "function") return false;
+    if (this.pending > 0 && !force) return false;
+    const usb = this._usbBuf;
+    const prev = this._prevBuf;
+    let changed = force || !this._hasSent;
+    if (!changed) {
+      for (let i = 0; i < DS_USB_LEN; i++) {
+        if (usb[i] !== prev[i]) { changed = true; break; }
+      }
+    }
+    if (!force && !changed && nowMs - this.lastSent < DS_KEEPALIVE_MS) return false;
+    if (!force && nowMs - this.lastSent < DS_UPDATE_MS) return false;
+
+    prev.set(usb);
+    this.lastSent = nowMs;
+    this._hasSent = true;
+    ++this.pending;
+
+    let payload;
+    let repId;
+    if (this.transport === "bluetooth") {
+      const bt = this._btBuf;
+      bt.fill(0);
+      bt[0] = (this._btSeq & 0x0f) << 4;
+      bt[1] = 0x10; // DS_OUTPUT_TAG
+      this._btSeq = (this._btSeq + 1) & 0x0f;
+      bt.set(usb, 2);
+      const crc = dualSenseBtCrc32(bt, 73);
+      bt[73] = crc & 0xff;
+      bt[74] = (crc >>> 8) & 0xff;
+      bt[75] = (crc >>> 16) & 0xff;
+      bt[76] = (crc >>> 24) & 0xff;
+      payload = bt;
+      repId = DS_BT_REPORT_ID;
+    } else {
+      payload = usb;
+      repId = DS_USB_REPORT_ID;
+    }
+    try {
+      Promise.resolve(this.device.sendReport(repId, payload))
+        .catch(() => { this._hasSent = false; })
+        .finally(() => { --this.pending; });
+    } catch {
+      --this.pending;
+      this._hasSent = false;
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * Update DualSense L2/R2 adaptive triggers & RGB lightbar (zero-GC).
+   *   - L2: progressive hydraulic brake resistance + ABS / lockup vibration kickback
+   *   - R2: rear-tire traction tension (rearUtil > 0.82) + wheelspin / TC vibration kickback
+   *   - LED Lightbar: Yellow Flag amber > DRS cyan > Pit Limiter blue > Launch emerald > RPM shift ramp
+   */
+  update({
+    brake = 0,
+    throttle = 0,
+    speed = 0,
+    rpm = 0,
+    shiftCueRpm = 6680,
+    frontLock = 0,
+    rearUtil = 0,
+    rearSpin = 0,
+    absActive = false,
+    tcActive = false,
+    drs = false,
+    yellowFlag = false,
+    flagMode = 0,
+    pitLimiter = false,
+    launchMode = false,
+    launchOk = false,
+    gridRpm = 0,
+    intensity = undefined,
+    dtSec = 1 / 60,
+    idle = false,
+    disabled = false,
+    nowMs = typeof performance !== "undefined" ? performance.now() : 0,
+  } = {}) {
+    if (!this.connected) return;
+    const gain = intensity === undefined ? this.intensity : clamp(finite(intensity, 1), 0, 1);
+    if (disabled || gain <= 0.001) {
+      if (this.leftTriggerMode !== 0 || this.rightTriggerMode !== 0) this.stop();
+      return;
+    }
+
+    const dt = clamp(finite(dtSec, 1 / 60), 0.002, 0.08);
+    this._phase = (this._phase + dt * Math.PI * 2) % (Math.PI * 20);
+    const usb = this._usbBuf;
+    usb.fill(0);
+    // Valid flag 0: 0x04 (R2 trigger) | 0x08 (L2 trigger) — preserves native Gamepad API rumble
+    usb[0] = 0x0c;
+    // Valid flag 1: 0x04 (RGB lightbar control)
+    usb[1] = 0x04;
+
+    const spd = Math.max(0, finite(speed, 0));
+    const moving = fade(spd, 1.5, 10);
+    const brk = clamp(finite(brake, 0));
+    const thr = clamp(finite(throttle, 0));
+    const fLock = clamp(finite(frontLock, 0));
+    const rUtil = clamp(finite(rearUtil, 0), 0, 1.4);
+    const rSpin = clamp(finite(rearSpin, 0), 0, 1.5);
+
+    // 1. L2 Adaptive Trigger (bytes 21..31): hydraulic brake resistance + ABS/lockup kickback
+    let lMode = 0x00;
+    if (!idle && moving > 0.05) {
+      if ((absActive && brk > 0.06) || (fLock > 0.18 && brk > 0.08)) {
+        // Mode 0x06: hydraulic vibration / kickback pulse
+        lMode = 0x06;
+        const ampNorm = absActive ? clamp(0.62 + 0.35 * brk, 0, 1) : clamp(0.42 + 0.55 * fLock, 0, 1);
+        const hz = absActive ? Math.round(18 + 4 * brk) : Math.round(12 + 4 * fLock);
+        usb[21] = lMode;
+        usb[22] = 0x18; // start travel (~10%)
+        usb[23] = Math.round(ampNorm * 235 * gain);
+        usb[24] = hz;
+      } else {
+        // Mode 0x01: progressive hydraulic pedal stiffness scaling with speed & pressure
+        lMode = 0x01;
+        const stiffness = clamp((0.24 + 0.32 * fade(spd, 8, 65) + 0.34 * brk) * gain, 0.10, 0.92);
+        usb[21] = lMode;
+        usb[22] = 0x20; // crisp initial free-play (~12.5%) before hydraulic bite
+        usb[23] = Math.round(stiffness * 225);
+      }
+    }
+    this.leftTriggerMode = lMode;
+
+    // 2. R2 Adaptive Trigger (bytes 10..20): rear-tire traction limit (rearUtil > 0.82) & wheelspin
+    let rMode = 0x00;
+    if (!idle && moving > 0.05) {
+      if ((tcActive && thr > 0.08) || rSpin >= 0.16) {
+        // Mode 0x06: rear wheelspin / TC flutter kickback
+        rMode = 0x06;
+        const ampNorm = tcActive ? clamp(0.55 + 0.35 * thr, 0, 1) : clamp(0.45 + 0.55 * fade(rSpin, 0.16, 0.45), 0, 1);
+        const hz = tcActive ? 19 : Math.round(14 + 8 * fade(rSpin, 0.16, 0.45));
+        usb[10] = rMode;
+        usb[11] = 0x30;
+        usb[12] = Math.round(ampNorm * 215 * gain);
+        usb[13] = hz;
+      } else if (rUtil > 0.82) {
+        // Mode 0x01: progressive rear traction resistance as tire approaches breakaway
+        rMode = 0x01;
+        const tension = fade(rUtil, 0.82, 1.06) * gain;
+        usb[10] = rMode;
+        usb[11] = 0x42; // engages past quarter-throttle so light modulation stays effortless
+        usb[12] = Math.round(clamp(0.18 + tension * 0.72, 0, 0.90) * 210);
+      }
+    }
+    this.rightTriggerMode = rMode;
+
+    // 3. DualSense RGB Lightbar (bytes 44..46): Yellow Flag > DRS > Pit Limiter > Launch > RPM shift zone
+    let r = 16, g = 68, b = 148;
+    const isYellow = Boolean(yellowFlag) || flagMode === 1;
+    const effRpm = gridRpm > 500 ? finite(gridRpm, 0) : finite(rpm, 0);
+    const cue = Number.isFinite(shiftCueRpm) && shiftCueRpm > 1000 ? shiftCueRpm : 6680;
+    if (isYellow) {
+      const pulse = 0.45 + 0.55 * Math.max(0, Math.sin(this._phase * 3.5));
+      r = Math.round(255 * pulse);
+      g = Math.round(168 * pulse);
+      b = 0;
+    } else if (!idle && drs) {
+      r = 0; g = 235; b = 255;
+    } else if (!idle && pitLimiter) {
+      const pulse = 0.55 + 0.45 * Math.sin(this._phase * 5.0);
+      r = Math.round(35 * pulse);
+      g = Math.round(140 * pulse);
+      b = 255;
+    } else if (launchMode && launchOk) {
+      r = 24; g = 255; b = 92;
+    } else if (!idle || gridRpm > 500) {
+      const low = cue * 0.70;
+      if (effRpm >= cue) {
+        // High-visibility 10 Hz shift flash (red/white)
+        const flash = Math.sin(this._phase * 10.0) >= 0;
+        r = 255;
+        g = flash ? 240 : 24;
+        b = flash ? 240 : 18;
+      } else if (effRpm > low) {
+        const t = clamp((effRpm - low) / (cue - low), 0, 1);
+        if (t < 0.5) {
+          const u = t * 2;
+          r = Math.round(30 + 225 * u);
+          g = Math.round(220 - 30 * u);
+          b = Math.round(60 * (1 - u));
+        } else {
+          const u = (t - 0.5) * 2;
+          r = 255;
+          g = Math.round(190 * (1 - u) + 28 * u);
+          b = Math.round(18 * u);
+        }
+      }
+    }
+    usb[44] = r;
+    usb[45] = g;
+    usb[46] = b;
+    this.lightbarRgb[0] = r;
+    this.lightbarRgb[1] = g;
+    this.lightbarRgb[2] = b;
+
+    this._sendCurrent(nowMs, false);
+  }
+
+  /** Immediately release L2/R2 adaptive resistance and return lightbar to calm standby blue. */
+  stop() {
+    this.leftTriggerMode = 0;
+    this.rightTriggerMode = 0;
+    const usb = this._usbBuf;
+    usb.fill(0);
+    usb[0] = 0x0c; // R2 + L2 off (mode 0x00)
+    usb[1] = 0x04; // lightbar update
+    usb[44] = 16;
+    usb[45] = 68;
+    usb[46] = 148;
+    this.lightbarRgb[0] = 16;
+    this.lightbarRgb[1] = 68;
+    this.lightbarRgb[2] = 148;
+    this._sendCurrent(typeof performance !== "undefined" ? performance.now() : 0, true);
+  }
+
+  async disconnect() {
+    if (!this.device) return;
+    this.stop();
+    const dev = this.device;
+    this.device = null;
+    try {
+      await dev.close();
+    } catch { /* already disconnected */ }
   }
 }

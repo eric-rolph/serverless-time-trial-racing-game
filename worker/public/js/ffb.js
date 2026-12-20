@@ -1,21 +1,46 @@
 // EXPERIMENTAL browser force feedback via WebHID (Chrome/Edge only).
 //
-// Speaks the Fanatec wheel-base protocol documented by the hid-fanatecff Linux
-// driver (github.com/gotzl/hid-fanatecff): 7-byte output reports; constant
-// force = [slot<<4|0x1, 0x08, lo, hi, 0, 0, 0x01] with the magnitude as
-// unsigned-16 centered at 0x8000; init unlocks forces with three 0xf8 0x09
-// commands. Torque source is the physics kernel's sim_ffb_torque() — the same
-// rack-torque model desktop sims feed to DirectInput (docs/FFB.md).
+// Decoupled 400 Hz FFB DSP core + pluggable WebHID transports:
+//   1. Fanatec (vid 0x0eb7) — hid-fanatecff 7-byte slot protocol (CSL DD, DD1/DD2, CSW)
+//   2. Standard USB HID PID Constant-Force (usagePage 0x0F) — Simucube, Moza,
+//      Simagic, VRS, Asetek, Cammus, OpenFFBoard, Thrustmaster/Logitech PID
+//   3. Logitech Classic / HID++ Constant-Force (vid 0x046d) — G29, G920, G923, G Pro
+//
+// Torque source is the physics kernel's sim_ffb_torque() — the same rack-torque
+// model desktop sims feed to DirectInput (docs/FFB.md).
 //
 // Firmware support varies. A sent command is not confirmation of the physical
 // wheel's output. Keep a way to disable the base independently of the page.
 
 const FANATEC_VID = 0x0eb7;
+const LOGITECH_VID = 0x046d;
+const PID_USAGE_PAGE = 0x000f;
 const SLOT = 1;
 const NEUTRAL = 0x8000;
 const REPORT_MS = 8;
 const KEEPALIVE_MS = 50;
 const STALE_MS = 100;
+const WHEEL_RADIUS_M = 0.33;
+
+// USB HID PID 1.0 Usage IDs (Usage Page 0x000F)
+const PID_U_SET_EFFECT = 0x000f0021;
+const PID_U_EFFECT_BLOCK_IDX = 0x000f0022;
+const PID_U_EFFECT_TYPE = 0x000f0025;
+const PID_U_MAGNITUDE = 0x000f0070;
+const PID_U_SET_CONST_FORCE = 0x000f0073;
+const PID_U_EFFECT_OP = 0x000f0077;
+const PID_U_EFFECT_OP_FIELD = 0x000f0078;
+const PID_U_DEVICE_GAIN_REP = 0x000f007d;
+const PID_U_DEVICE_GAIN = 0x000f007e;
+const PID_U_BLOCK_LOAD = 0x000f0089;
+const PID_U_DEVICE_CONTROL = 0x000f0096;
+const PID_U_CREATE_EFFECT = 0x000f00ab;
+
+export const FFB_FILTERS = Object.freeze([
+  { vendorId: FANATEC_VID },
+  { usagePage: PID_USAGE_PAGE },
+  { vendorId: LOGITECH_VID },
+]);
 
 const INIT_REPORTS = Object.freeze([
   new Uint8Array([0xf8, 0x09, 0x01, 0x06, 0xff, 0x01, 0x00]),
@@ -23,6 +48,161 @@ const INIT_REPORTS = Object.freeze([
   new Uint8Array([0xf8, 0x09, 0x01, 0x06, 0xff, 0x04, 0x00]),
 ]);
 const DISABLE_REPORT = new Uint8Array([(SLOT << 4) | 0x3, 0x00, 0x80, 0x80, 0x00, 0x00, 0x01]);
+
+// Logitech classic 7-byte wheel protocol (hid-lg4ff: G29, G920, G923, G27, DFGT)
+const LG_AUTOCENTER_OFF = new Uint8Array([0xf5, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+const LG_STOP_ALL = new Uint8Array([0xf3, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+
+function hasUsagePage(collections, targetPage) {
+  if (!Array.isArray(collections)) return false;
+  for (let i = 0; i < collections.length; i++) {
+    const c = collections[i];
+    if (!c) continue;
+    if (c.usagePage === targetPage) return true;
+    if (c.children?.length && hasUsagePage(c.children, targetPage)) return true;
+  }
+  return false;
+}
+
+function collectHidReports(collections, outReports, featReports) {
+  if (!Array.isArray(collections)) return;
+  for (let i = 0; i < collections.length; i++) {
+    const c = collections[i];
+    if (!c) continue;
+    const colUsage = c.usagePage != null && c.usage != null
+      ? ((c.usagePage << 16) | c.usage) >>> 0
+      : 0;
+    if (Array.isArray(c.outputReports)) {
+      for (let r = 0; r < c.outputReports.length; r++) {
+        outReports.push({ report: c.outputReports[r], colUsage, usagePage: c.usagePage });
+      }
+    }
+    if (Array.isArray(c.featureReports)) {
+      for (let r = 0; r < c.featureReports.length; r++) {
+        featReports.push({ report: c.featureReports[r], colUsage, usagePage: c.usagePage });
+      }
+    }
+    if (c.children?.length) collectHidReports(c.children, outReports, featReports);
+  }
+}
+
+function reportByteLength(report, fallback) {
+  const items = report?.items;
+  if (!Array.isArray(items) || !items.length) return fallback;
+  let bits = 0;
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    bits += (it.reportSize || 0) * (it.reportCount || 0);
+  }
+  const bytes = Math.ceil(bits / 8);
+  return bytes > 0 ? bytes : fallback;
+}
+
+function reportHasUsage(entry, usageFull) {
+  if (entry.colUsage === usageFull) return true;
+  const items = entry.report?.items;
+  if (!Array.isArray(items)) return false;
+  for (let i = 0; i < items.length; i++) {
+    const us = items[i]?.usages;
+    if (Array.isArray(us) && us.includes(usageFull)) return true;
+  }
+  return false;
+}
+
+function findItemLayout(report, usageFull) {
+  const items = report?.items;
+  if (!Array.isArray(items)) return null;
+  let bitOff = 0;
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    const size = it.reportSize || 0;
+    const count = it.reportCount || 0;
+    if (Array.isArray(it.usages) && it.usages.includes(usageFull)) {
+      return {
+        byteOffset: Math.floor(bitOff / 8),
+        bitSize: size,
+        logicalMinimum: Number.isFinite(it.logicalMinimum) ? it.logicalMinimum : -10000,
+        logicalMaximum: Number.isFinite(it.logicalMaximum) ? it.logicalMaximum : 10000,
+      };
+    }
+    bitOff += size * count;
+  }
+  return null;
+}
+
+/** Detect the optimal FFB wire protocol for a WebHID device descriptor. */
+export function detectFFBProtocol(device) {
+  if (!device) return "fanatec";
+  if (device.vendorId === FANATEC_VID) return "fanatec";
+  if (hasUsagePage(device.collections, PID_USAGE_PAGE)) return "pid";
+  if (device.vendorId === LOGITECH_VID) return "logitech";
+  return "fanatec";
+}
+
+function buildPidDescriptor(device, fallbackReportId) {
+  const outReports = [];
+  const featReports = [];
+  collectHidReports(device?.collections, outReports, featReports);
+
+  const pidOut = outReports.filter((e) => e.usagePage === PID_USAGE_PAGE);
+  const searchOut = pidOut.length ? pidOut : outReports;
+
+  const constEntry =
+    searchOut.find((e) => reportHasUsage(e, PID_U_SET_CONST_FORCE) || reportHasUsage(e, PID_U_MAGNITUDE)) ??
+    searchOut.find((e) => e.report?.reportId === 0x05) ??
+    searchOut[0] ??
+    null;
+  const setEffectEntry =
+    searchOut.find((e) => reportHasUsage(e, PID_U_SET_EFFECT) || reportHasUsage(e, PID_U_EFFECT_TYPE)) ??
+    searchOut.find((e) => e.report?.reportId === 0x01 && e !== constEntry) ??
+    null;
+  const opEntry =
+    searchOut.find((e) => reportHasUsage(e, PID_U_EFFECT_OP) || reportHasUsage(e, PID_U_EFFECT_OP_FIELD)) ??
+    searchOut.find((e) => e.report?.reportId === 0x0a && e !== constEntry) ??
+    null;
+  const ctrlEntry =
+    searchOut.find((e) => reportHasUsage(e, PID_U_DEVICE_CONTROL)) ??
+    searchOut.find((e) => e.report?.reportId === 0x0c && e !== constEntry) ??
+    null;
+  const gainEntry =
+    searchOut.find((e) => reportHasUsage(e, PID_U_DEVICE_GAIN_REP) || reportHasUsage(e, PID_U_DEVICE_GAIN)) ??
+    searchOut.find((e) => e.report?.reportId === 0x0d && e !== constEntry) ??
+    null;
+
+  const createFeat = featReports.find((e) => reportHasUsage(e, PID_U_CREATE_EFFECT)) ?? null;
+  const loadFeat = featReports.find((e) => reportHasUsage(e, PID_U_BLOCK_LOAD)) ?? null;
+
+  const magLayout = constEntry ? findItemLayout(constEntry.report, PID_U_MAGNITUDE) : null;
+  const idxLayout = constEntry ? findItemLayout(constEntry.report, PID_U_EFFECT_BLOCK_IDX) : null;
+  const constBytes = Math.max(3, reportByteLength(constEntry?.report, 3));
+  const magByteOffset = magLayout ? Math.min(constBytes - (magLayout.bitSize <= 8 ? 1 : 2), magLayout.byteOffset) : 1;
+  const magBitSize = magLayout?.bitSize <= 8 ? 8 : 16;
+  const magMin = magLayout ? magLayout.logicalMinimum : -10000;
+  const magMax = magLayout ? magLayout.logicalMaximum : 10000;
+
+  return {
+    effectIndex: 1,
+    constForceReportId: constEntry?.report?.reportId ?? fallbackReportId ?? 0x05,
+    constBytes,
+    idxByteOffset: idxLayout ? Math.min(constBytes - 1, idxLayout.byteOffset) : 0,
+    magByteOffset,
+    magBitSize,
+    magMin,
+    magMax,
+    constBuf: new Uint8Array(constBytes),
+    setEffectReportId: setEffectEntry?.report?.reportId ?? null,
+    setEffectBytes: setEffectEntry ? Math.max(10, reportByteLength(setEffectEntry.report, 15)) : 15,
+    opReportId: opEntry?.report?.reportId ?? null,
+    opBytes: opEntry ? Math.max(3, reportByteLength(opEntry.report, 3)) : 3,
+    ctrlReportId: ctrlEntry?.report?.reportId ?? null,
+    ctrlBytes: ctrlEntry ? Math.max(1, reportByteLength(ctrlEntry.report, 1)) : 1,
+    gainReportId: gainEntry?.report?.reportId ?? null,
+    gainBytes: gainEntry ? Math.max(1, reportByteLength(gainEntry.report, 1)) : 1,
+    createFeatId: createFeat?.report?.reportId ?? null,
+    createFeatBytes: createFeat ? Math.max(1, reportByteLength(createFeat.report, 1)) : 1,
+    loadFeatId: loadFeat?.report?.reportId ?? null,
+  };
+}
 
 // Same soft knee as client/src/ffb.rs. Preserve the linear response through
 // 85%, then approach full output without boosting any part of the signal.
@@ -37,18 +217,35 @@ function smoothstep(x, lo, hi) {
   return t * t * (3 - 2 * t);
 }
 
+// Zero-mean periodic once-per-revolution flat-spot impulse:
+// ((1 + cos(phase))/2)^3 has exact integral 5/16 (0.3125) over [0, 2pi], so
+// subtracting 0.3125 guarantees zero DC steering bias at every wheel speed!
+function wheelThumpWave(phase) {
+  const u = 0.5 + 0.5 * Math.cos(phase);
+  return u * u * u - 0.3125;
+}
+
 export class FanatecFFB {
   static supported() {
-    return "hid" in navigator;
+    return typeof navigator !== "undefined" && "hid" in navigator;
+  }
+
+  static detectProtocol(device) {
+    return detectFFBProtocol(device);
   }
 
   /** Must be called from a user gesture (button click). */
   static async connect() {
-    const devices = await navigator.hid.requestDevice({ filters: [{ vendorId: FANATEC_VID }] });
+    const devices = await navigator.hid.requestDevice({ filters: FFB_FILTERS });
     if (!devices.length) throw new Error("no device selected");
-    // Prefer an interface that exposes output reports.
+    // Prefer an interface that exposes USB HID PID or standard output reports.
     const device =
-      devices.find((d) => d.collections.some((c) => c.outputReports?.length)) ?? devices[0];
+      devices.find((d) =>
+        hasUsagePage(d.collections, PID_USAGE_PAGE) &&
+        d.collections?.some((c) => c.outputReports?.length),
+      ) ??
+      devices.find((d) => d.collections?.some((c) => c.outputReports?.length)) ??
+      devices[0];
     if (!device.opened) await device.open();
     const ffb = new FanatecFFB(device);
     await ffb.init();
@@ -57,7 +254,14 @@ export class FanatecFFB {
 
   constructor(device) {
     this.device = device;
-    this.reportId = device.collections.flatMap((c) => c.outputReports ?? [])[0]?.reportId ?? 0;
+    const allOut = device.collections?.flatMap((c) => c.outputReports ?? []) ?? [];
+    this.reportId = allOut[0]?.reportId ?? 0;
+    this.protocol = detectFFBProtocol(device);
+    this.vendorLabel =
+      this.protocol === "pid" ? "USB HID PID" :
+      this.protocol === "logitech" ? "Logitech" : "Fanatec";
+    this._pid = this.protocol === "pid" ? buildPidDescriptor(device, this.reportId) : null;
+    if (this._pid) this.reportId = this._pid.constForceReportId;
     this.lastSent = -Infinity;
     this.lastValue = null;
     this.stopped = false;
@@ -80,9 +284,10 @@ export class FanatecFFB {
     this.seconds = 0;
     this.watchdog = null;
     this.pending = 0;
-    // Pre-allocated 7-byte force report array + Uint8Array view (zero per-report GC allocations in writeForce/send)
+    // Pre-allocated transport report buffers (zero per-report GC allocations in writeForce/send)
     this._reportArr = [(SLOT << 4) | 0x1, 0x08, 0x00, 0x80, 0x00, 0x00, 0x01];
     this._reportBuf = new Uint8Array(this._reportArr);
+    this._lgReportBuf = new Uint8Array([0x11, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00]);
     // Optional read-only 400 Hz tactile & dynamics state (strictly inert unless setTactileHints / sample hints are supplied)
     this._tactileKerb = 0;
     this._tactileUndersteer = 0;
@@ -92,6 +297,16 @@ export class FanatecFFB {
     this._tactileYawRate = 0;
     this._tactileLock = 0;
     this._tactileFrontUtil = 0;
+    this._tactileSuspBump = 0;
+    this._tactileWheelSpeed = 0;
+    this._wheelDmg = new Float32Array(4);
+    this._flatSpot = new Float32Array(4);
+    this._wheelPhase = new Float32Array([0, 1.7, 0.85]); // FR, FL, Rear phase offsets
+    this._hasWheelImperfection = false;
+    this._prevSuspBump = 0;
+    this._suspBumpJolt = 0;
+    this._suspBumpDir = 1;
+    this._suspBumpPhase = 0;
     this._tactileActive = false;
     this._tactileImpulse = 0;
     this._usImpulse = 0;
@@ -111,7 +326,7 @@ export class FanatecFFB {
     // share one open HID connection.
   }
 
-  async send(bytes) {
+  async send(bytes, reportId = this.reportId) {
     ++this.pending;
     try {
       let payload;
@@ -124,7 +339,7 @@ export class FanatecFFB {
       } else {
         payload = new Uint8Array(bytes);
       }
-      await this.device.sendReport(this.reportId, payload);
+      await this.device.sendReport(reportId, payload);
     } finally {
       --this.pending;
     }
@@ -137,10 +352,92 @@ export class FanatecFFB {
   }
 
   async init() {
+    if (this.protocol === "pid" && this._pid) {
+      const p = this._pid;
+      try {
+        if (p.ctrlReportId != null) {
+          const resetBuf = new Uint8Array(p.ctrlBytes);
+          resetBuf[0] = 0x04; // PID Device Control: Device Reset
+          await this.send(resetBuf, p.ctrlReportId);
+          resetBuf[0] = 0x01; // PID Device Control: Enable Actuators
+          await this.send(resetBuf, p.ctrlReportId);
+        }
+      } catch { /* optional control report */ }
+      try {
+        if (p.gainReportId != null) {
+          const gainBuf = new Uint8Array(p.gainBytes);
+          gainBuf[0] = 0xff;
+          if (gainBuf.length >= 2) gainBuf[1] = 0xff;
+          await this.send(gainBuf, p.gainReportId);
+        }
+      } catch { /* optional device gain */ }
+      try {
+        if (p.createFeatId != null && typeof this.device.sendFeatureReport === "function") {
+          const createBuf = new Uint8Array(p.createFeatBytes);
+          createBuf[0] = 0x01; // Constant Force effect type
+          await this.device.sendFeatureReport(p.createFeatId, createBuf);
+          if (p.loadFeatId != null && typeof this.device.receiveFeatureReport === "function") {
+            const loadView = await this.device.receiveFeatureReport(p.loadFeatId);
+            if (loadView && loadView.byteLength >= 1) {
+              const allocated = loadView.getUint8(0);
+              if (allocated >= 1 && allocated <= 40) p.effectIndex = allocated;
+            }
+          }
+        }
+      } catch { /* firmware uses implicit slot 1 */ }
+      try {
+        if (p.setEffectReportId != null) {
+          const effBuf = new Uint8Array(p.setEffectBytes);
+          effBuf[0] = p.effectIndex;
+          effBuf[1] = 0x01; // Constant Force
+          effBuf[2] = 0xff; // Infinite duration lo
+          effBuf[3] = 0xff; // Infinite duration hi
+          if (effBuf.length > 8) effBuf[8] = 0xff; // Gain = 100%
+          if (effBuf.length > 9) effBuf[9] = 0xff; // Trigger button = none
+          if (effBuf.length > 10) effBuf[10] = 0x04; // Direction Enable / Axis X
+          await this.send(effBuf, p.setEffectReportId);
+        }
+      } catch { /* optional set-effect */ }
+      try {
+        if (p.opReportId != null) {
+          const opBuf = new Uint8Array(p.opBytes);
+          opBuf[0] = p.effectIndex;
+          opBuf[1] = 0x01; // Op Effect Start
+          opBuf[2] = 0x01; // Loop count = 1
+          await this.send(opBuf, p.opReportId);
+        }
+      } catch { /* optional effect start */ }
+      this._packPidConstForce(0);
+      await this.send(p.constBuf, p.constForceReportId);
+      return;
+    }
+    if (this.protocol === "logitech") {
+      // Disable Logitech hardware autocenter spring & clear active force slots
+      await this.send(LG_AUTOCENTER_OFF);
+      await this.send(LG_STOP_ALL);
+      return;
+    }
     // Unlock sequence per hid-fanatecff (three variants of the 0xf8 0x09 cmd).
     for (let i = 0; i < INIT_REPORTS.length; i++) {
       await this.send(INIT_REPORTS[i]);
     }
+  }
+
+  _packPidConstForce(cmd) {
+    const p = this._pid;
+    const buf = p.constBuf;
+    buf.fill(0);
+    buf[p.idxByteOffset] = p.effectIndex & 0xff;
+    const clamped = Math.max(-1, Math.min(1, cmd));
+    const scale = clamped >= 0 ? p.magMax : -p.magMin;
+    const raw = Math.max(p.magMin, Math.min(p.magMax, Math.round(clamped * scale)));
+    if (p.magBitSize === 8) {
+      buf[p.magByteOffset] = raw & 0xff;
+    } else {
+      buf[p.magByteOffset] = raw & 0xff;
+      buf[p.magByteOffset + 1] = (raw >> 8) & 0xff;
+    }
+    return buf;
   }
 
   /**
@@ -154,6 +451,10 @@ export class FanatecFFB {
    *   - rawSteer: optional unclamped rim steer (|rawSteer| > 1.0 engages progressive soft-lock bumpstop)
    *   - frontUtil: optional [0, 1.4] front tire grip utilization (26..38 Hz peak-grip scrub texture)
    *   - shiftDir: optional -1 | 0 | +1 sequential dogbox shift direction (18 ms tactile shift kick <= 0.65 Nm)
+   *   - wheelDamage: optional 4-element array [FR, FL, RR, RL] or scalar [0, 1] for wheel-phase damage thump
+   *   - flatSpotSev: optional 4-element array [FR, FL, RR, RL] or scalar [0, 1] for wheel-phase flat-spot thump
+   *   - bumpstop: optional [0, 1] suspension bottoming / packer jolt intensity
+   *   - wheelSpeed: optional wheel angular speed rad/s (defaults to speedMps / 0.33)
    * Strictly inert when omitted or all zero (preserves bit-exact raw rack-torque path).
    */
   setTactileHints(
@@ -166,6 +467,10 @@ export class FanatecFFB {
     rawSteer = undefined,
     frontUtil = 0,
     shiftDir = 0,
+    wheelDamage = null,
+    flatSpotSev = null,
+    bumpstop = 0,
+    wheelSpeed = 0,
   ) {
     const kd = Number.isFinite(kerbDelta) ? Math.max(-2, Math.min(2, kerbDelta)) : 0;
     const us = Number.isFinite(frontUndersteer) ? Math.max(0, Math.min(1, frontUndersteer)) : 0;
@@ -176,6 +481,8 @@ export class FanatecFFB {
     const rs = Number.isFinite(rawSteer) ? Math.max(-2.5, Math.min(2.5, rawSteer)) : null;
     const fu = Number.isFinite(frontUtil) ? Math.max(0, Math.min(1.4, frontUtil)) : 0;
     const sd = Number.isFinite(shiftDir) ? (shiftDir > 0 ? 1 : shiftDir < 0 ? -1 : 0) : 0;
+    const bs = Number.isFinite(bumpstop) ? Math.max(0, Math.min(1, bumpstop)) : 0;
+    const ws = Number.isFinite(wheelSpeed) && wheelSpeed > 0 ? Math.min(450, wheelSpeed) : (sp / WHEEL_RADIUS_M);
     this._tactileKerb = kd;
     this._tactileUndersteer = us;
     this._tactileSpeed = sp;
@@ -184,14 +491,52 @@ export class FanatecFFB {
     this._tactileLock = lk;
     this._tactileRawSteer = rs;
     this._tactileFrontUtil = fu;
+    this._tactileSuspBump = bs;
+    this._tactileWheelSpeed = ws;
+
+    let maxImp = 0;
+    const wdArr = this._wheelDmg;
+    if (typeof wheelDamage === "number") {
+      const v = Number.isFinite(wheelDamage) ? Math.max(0, Math.min(1, wheelDamage)) : 0;
+      wdArr[0] = wdArr[1] = wdArr[2] = wdArr[3] = v;
+      if (v > maxImp) maxImp = v;
+    } else if (wheelDamage && wheelDamage.length >= 4) {
+      for (let i = 0; i < 4; i++) {
+        const v = Number.isFinite(wheelDamage[i]) ? Math.max(0, Math.min(1, wheelDamage[i])) : 0;
+        wdArr[i] = v;
+        if (v > maxImp) maxImp = v;
+      }
+    } else if (wdArr) {
+      wdArr[0] = wdArr[1] = wdArr[2] = wdArr[3] = 0;
+    }
+
+    const fsArr = this._flatSpot;
+    if (typeof flatSpotSev === "number") {
+      const v = Number.isFinite(flatSpotSev) ? Math.max(0, Math.min(1, flatSpotSev)) : 0;
+      fsArr[0] = fsArr[1] = fsArr[2] = fsArr[3] = v;
+      if (v > maxImp) maxImp = v;
+    } else if (flatSpotSev && flatSpotSev.length >= 4) {
+      for (let i = 0; i < 4; i++) {
+        const v = Number.isFinite(flatSpotSev[i]) ? Math.max(0, Math.min(1, flatSpotSev[i])) : 0;
+        fsArr[i] = v;
+        if (v > maxImp) maxImp = v;
+      }
+    } else if (fsArr) {
+      fsArr[0] = fsArr[1] = fsArr[2] = fsArr[3] = 0;
+    }
+    this._hasWheelImperfection = maxImp > 0.01;
+
     if (sd !== 0) {
       this._shiftKickNm = sd > 0 ? 0.58 : -0.48;
     }
-    this._tactileActive = kd !== 0 || us > 0 || sp > 0 || st !== null || yr !== 0 || lk > 0 || rs !== null || fu > 0 || Math.abs(this._shiftKickNm) > 1e-4;
+    this._tactileActive =
+      kd !== 0 || us > 0 || sp > 0 || st !== null || yr !== 0 || lk > 0 ||
+      rs !== null || fu > 0 || bs > 0 || this._hasWheelImperfection ||
+      Math.abs(this._shiftKickNm) > 1e-4 || this._suspBumpJolt > 1e-3;
   }
 
   /** Sample once per physics tick (400 Hz). No HID traffic in the normal hot path.
-   *  Optional 3rd arg `hints` accepts `{ kerbDelta, frontUndersteer, speedMps, steer, yawRate, frontLock, rawSteer, frontUtil, shiftDir }`. */
+   *  Optional 3rd arg `hints` accepts `{ kerbDelta, frontUndersteer, speedMps, steer, yawRate, frontLock, rawSteer, frontUtil, shiftDir, wheelDamage, flatSpotSev, bumpstop, wheelSpeed }`. */
   sample(torqueNm, dtSec, hints = null) {
     if (this.stopped) return;
     // Never let NaN reach bitwise packing: it becomes 0x0000 (full negative
@@ -213,6 +558,10 @@ export class FanatecFFB {
         hints.rawSteer,
         hints.frontUtil ?? 0,
         hints.shiftDir ?? 0,
+        hints.wheelDamage ?? null,
+        hints.flatSpotSev ?? null,
+        hints.bumpstop ?? 0,
+        hints.wheelSpeed ?? 0,
       );
     }
     // Keep the original 120 Hz pole, now evaluated on the simulation clock.
@@ -225,19 +574,21 @@ export class FanatecFFB {
     this.seconds += dtSec;
 
     // True 400 Hz integration of tactile kerb impulse, lockup shudder, steering-velocity
-    // damping, SoP yaw-rate gyro, and progressive soft-lock endstop (zero display-rate aliasing).
+    // damping, SoP yaw-rate gyro, progressive soft-lock endstop, wheel-phase flat-spot/
+    // damage thump, and damped suspension bumpstop jolt (zero display-rate aliasing).
     if (this._tactileActive) {
       const spd = this._tactileSpeed;
       const moveGate = spd > 0 ? Math.min(1, spd / 12) : 1;
       const hiSp = Math.max(0, Math.min(1, (spd - 25) / 50));
 
-      // 1. 400 Hz high-pass (~8 Hz) asymmetric kerb bump-steer pulse (zero steady camber pull)
+      // 1. 400 Hz high-pass (~8 Hz) asymmetric front kerb bump-steer punch
+      //    (0.14 -> 0.32 equivalent authority, safely capped at 2.6 Nm inside slew/torque clamps)
       const hpAlpha = Math.exp(-2 * Math.PI * 8 * dtClamped);
       this._kerbHpOut = hpAlpha * (this._kerbHpOut + (this._tactileKerb - this._kerbHpPrev));
       this._kerbHpPrev = this._tactileKerb;
-      const kerbNm = Math.max(-1.45, Math.min(1.45, this._kerbHpOut * 0.78 * moveGate));
+      const kerbNm = Math.max(-2.6, Math.min(2.6, this._kerbHpOut * 1.78 * moveGate));
 
-      // 2. 400 Hz front brake lockup / flatspot shudder (signed zero-mean sine)
+      // 2. 400 Hz front brake lockup shudder (signed zero-mean sine)
       let lockNm = 0;
       if (this._tactileLock > 0.02 && spd > 5) {
         const lockHz = 16 + Math.min(10, spd * 0.14);
@@ -306,13 +657,65 @@ export class FanatecFFB {
         if (Math.abs(this._shiftKickNm) < 1e-4) this._shiftKickNm = 0;
       }
 
-      this._tactileImpulse += (kerbNm + lockNm + gyroNm + dampNm + bumpstopNm + scrubNm + shiftNm) * dtSec;
+      // 8. Wheel-rotation-locked flat-spot & wheel-damage rhythmic thump (zero-mean)
+      let flatSpotNm = 0;
+      const omega = this._tactileWheelSpeed;
+      if (this._hasWheelImperfection && omega > 1.5 && spd > 1.5) {
+        const stBias = st !== null ? st * 0.04 : 0;
+        const ph = this._wheelPhase;
+        const tau = Math.PI * 2;
+        ph[0] = (ph[0] + omega * (1 + stBias) * dtClamped) % tau; // FR (slot 0)
+        ph[1] = (ph[1] + omega * (1 - stBias) * dtClamped) % tau; // FL (slot 1)
+        ph[2] = (ph[2] + omega * dtClamped) % tau;                // Rear avg
+        const wd = this._wheelDmg;
+        const fs = this._flatSpot;
+        const sevFR = Math.max(fs[0], wd[0] * 0.85);
+        const sevFL = Math.max(fs[1], wd[1] * 0.85);
+        const sevRear = Math.max(fs[2], fs[3], wd[2] * 0.5, wd[3] * 0.5);
+        const rollGate = Math.min(1, spd / 10);
+        const thumpFR = sevFR > 0.01 ? wheelThumpWave(ph[0]) * sevFR : 0;
+        const thumpFL = sevFL > 0.01 ? wheelThumpWave(ph[1]) * sevFL : 0;
+        const thumpR = sevRear > 0.01 ? wheelThumpWave(ph[2]) * sevRear : 0;
+        flatSpotNm = Math.max(-2.2, Math.min(2.2, ((thumpFR - thumpFL) * 2.15 + thumpR * 0.45) * rollGate));
+      }
+
+      // 9. Sharp damped suspension bumpstop / bottoming jolt (32 ms rebound ring)
+      let suspBumpNm = 0;
+      const bs = this._tactileSuspBump;
+      const dBs = bs - this._prevSuspBump;
+      this._prevSuspBump = bs;
+      if (dBs > 0.015 && spd > 3) {
+        const dir = Math.abs(this._tactileKerb) > 0.04
+          ? Math.sign(this._tactileKerb)
+          : (st !== null && Math.abs(st) > 0.05 ? Math.sign(st) : 1);
+        const kick = Math.min(1, dBs * 3.4 + bs * 0.6);
+        if (kick > this._suspBumpJolt) {
+          this._suspBumpJolt = kick;
+          this._suspBumpDir = dir;
+          this._suspBumpPhase = 0;
+        }
+      }
+      if (this._suspBumpJolt > 1e-3 || (bs > 0.15 && spd > 3)) {
+        this._suspBumpPhase = (this._suspBumpPhase + dtClamped * 2 * Math.PI * 28) % (Math.PI * 2);
+        const joltRing = this._suspBumpDir * Math.cos(this._suspBumpPhase) * this._suspBumpJolt * 2.1;
+        const packerBuzz = bs > 0.15 ? Math.sin(this._suspBumpPhase * 1.25) * (bs - 0.15) * 0.65 : 0;
+        suspBumpNm = Math.max(-2.2, Math.min(2.2, (joltRing + packerBuzz) * moveGate));
+        this._suspBumpJolt *= Math.exp(-dtClamped / 0.032);
+        if (this._suspBumpJolt < 1e-3) this._suspBumpJolt = 0;
+      }
+
+      this._tactileImpulse += (kerbNm + lockNm + gyroNm + dampNm + bumpstopNm + scrubNm + shiftNm + flatSpotNm + suspBumpNm) * dtSec;
       this._usImpulse += this._tactileUndersteer * dtSec;
     }
 
     if (!Number.isFinite(this.impulse) || !Number.isFinite(this.smoothed / this.maxNm * this.gain)) {
       this.release();
     }
+  }
+
+  /** Alias for 400 Hz per-tick DSP step. */
+  step(torqueNm, dtSec, hints = null) {
+    this.sample(torqueNm, dtSec, hints);
   }
 
   /** One output opportunity per frame, including samples from skipped frames. */
@@ -410,26 +813,54 @@ export class FanatecFFB {
     // event loop or failed USB transport. Never synthesize continuing force.
     clearTimeout(this.watchdog);
     this.watchdog = u16 === NEUTRAL ? null : setTimeout(() => this.neutral(), STALE_MS);
-    const arr = this._reportArr ?? (this._reportArr = [(SLOT << 4) | 0x1, 0x08, 0, 0, 0x00, 0x00, 0x01]);
-    arr[2] = u16 & 0xff;
-    arr[3] = (u16 >> 8) & 0xff;
-    this.send(arr).catch(() => {
+
+    let promise;
+    if (this.protocol === "pid" && this._pid) {
+      const buf = this._packPidConstForce(u16 === NEUTRAL ? 0 : this.command);
+      promise = this.send(buf, this._pid.constForceReportId);
+    } else if (this.protocol === "logitech") {
+      const lg = this._lgReportBuf ?? (this._lgReportBuf = new Uint8Array([0x11, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00]));
+      lg[0] = 0x11;
+      lg[1] = 0x00;
+      lg[2] = u16 === NEUTRAL ? 0x80 : Math.max(0, Math.min(255, Math.round(0x80 + this.command * 127)));
+      promise = this.send(lg);
+    } else {
+      const arr = this._reportArr ?? (this._reportArr = [(SLOT << 4) | 0x1, 0x08, 0, 0, 0x00, 0x00, 0x01]);
+      arr[2] = u16 & 0xff;
+      arr[3] = (u16 >> 8) & 0xff;
+      promise = this.send(arr);
+    }
+    promise.catch(() => {
       // A rejected write must not leave us suppressing the next release.
       this.lastValue = null;
       if (u16 !== NEUTRAL) this.neutral();
     });
   }
 
-  // Inactive frames, invalid input and standstill must discard the entire
-  // filter history, including any ticks waiting for the next transmit slot.
-  release() {
+  _clearFilterHistory() {
     this.impulse = this.seconds = this.smoothed = 0;
     this._tactileImpulse = this._usImpulse = 0;
     this._kerbHpPrev = this._kerbHpOut = this._prevMeanNm = 0;
     this._lockPhase = this._steerVel = this._prevOutNm = 0;
     this._scrubPhase = this._shiftKickNm = this._tactileFrontUtil = 0;
+    this._tactileSuspBump = this._prevSuspBump = this._suspBumpJolt = this._suspBumpPhase = 0;
+    this._tactileWheelSpeed = 0;
+    this._hasWheelImperfection = false;
+    if (this._wheelDmg) this._wheelDmg.fill(0);
+    if (this._flatSpot) this._flatSpot.fill(0);
+    if (this._wheelPhase) {
+      this._wheelPhase[0] = 0;
+      this._wheelPhase[1] = 1.7;
+      this._wheelPhase[2] = 0.85;
+    }
     this._prevSteer = null;
     this._hasPrevOut = false;
+  }
+
+  // Inactive frames, invalid input and standstill must discard the entire
+  // filter history, including any ticks waiting for the next transmit slot.
+  release() {
+    this._clearFilterHistory();
     if (this.lastValue !== NEUTRAL) this.neutral();
   }
 
@@ -437,13 +868,7 @@ export class FanatecFFB {
   // receive another animation frame on which to release the wheel.
   neutral() {
     if (this.stopped) return;
-    this.impulse = this.seconds = this.smoothed = 0;
-    this._tactileImpulse = this._usImpulse = 0;
-    this._kerbHpPrev = this._kerbHpOut = this._prevMeanNm = 0;
-    this._lockPhase = this._steerVel = this._prevOutNm = 0;
-    this._scrubPhase = this._shiftKickNm = this._tactileFrontUtil = 0;
-    this._prevSteer = null;
-    this._hasPrevOut = false;
+    this._clearFilterHistory();
     this.writeForce(NEUTRAL, false, performance.now());
   }
 
@@ -453,7 +878,24 @@ export class FanatecFFB {
     this.neutral();
     this.stopped = true;
     try {
-      await this.send(DISABLE_REPORT); // disable slot
+      if (this.protocol === "pid" && this._pid) {
+        const p = this._pid;
+        if (p.opReportId != null) {
+          const stopOp = new Uint8Array(p.opBytes);
+          stopOp[0] = p.effectIndex;
+          stopOp[1] = 0x03; // Op Effect Stop
+          await this.send(stopOp, p.opReportId);
+        }
+        if (p.ctrlReportId != null) {
+          const dis = new Uint8Array(p.ctrlBytes);
+          dis[0] = 0x02; // Disable Actuators
+          await this.send(dis, p.ctrlReportId);
+        }
+      } else if (this.protocol === "logitech") {
+        await this.send(LG_STOP_ALL);
+      } else {
+        await this.send(DISABLE_REPORT); // disable slot
+      }
     } catch {
       /* device already gone */
     }
