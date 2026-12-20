@@ -21,6 +21,7 @@
 const TWO_PI = Math.PI * 2;
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 const safeNum = (v, fb = 0) => (Number.isFinite(v) ? v : fb);
+const expCoeff = (tauSec, sr) => 1 - Math.exp(-1 / Math.max(1, tauSec * sr));
 
 function paramAt(arr, i, fb) {
   if (!arr || arr.length === 0) return fb;
@@ -94,7 +95,11 @@ export class CrowdCheerSynth {
     this.rngR = 0x9e3779b9 >>> 0;
     this.rngE = 0x243f6a88 >>> 0;
 
-    // Paul Kellet 3-pole pink-noise state per channel (warm vocal breath foundation)
+    // Sample-rate-invariant continuous-time 3-pole pink-noise state per channel (32-96 kHz)
+    this.srScale = Math.sqrt(sr / 48000);
+    this.pinkA0 = expCoeff(1 / (TWO_PI * 24), sr);
+    this.pinkA1 = expCoeff(1 / (TWO_PI * 240), sr);
+    this.pinkA2 = expCoeff(1 / (TWO_PI * 2400), sr);
     this.pL0 = 0; this.pL1 = 0; this.pL2 = 0;
     this.pR0 = 0; this.pR1 = 0; this.pR2 = 0;
 
@@ -162,6 +167,10 @@ export class CrowdCheerSynth {
     this.tap1 = Math.max(8, Math.round(sr * 0.023));
     this.tap2 = Math.max(16, Math.round(sr * 0.047));
     this.tap3 = Math.max(24, Math.round(sr * 0.079));
+    // Warm ~2.6 kHz 1-pole air-absorption LP damping inside stadium canopy feedback loop
+    this.canopyLpA = expCoeff(1 / (TWO_PI * 2600), sr);
+    this.canopyLpL = 0;
+    this.canopyLpR = 0;
 
     // Smoothed control states
     this.smExcite = 0;
@@ -173,7 +182,8 @@ export class CrowdCheerSynth {
     this.smDoppler = 1;
     this.ctrlCounter = 0;
 
-    // DC blocker states
+    // SR-invariant 1-pole DC blocker (fc = 18 Hz across 32-96 kHz)
+    this.dcR = Math.exp(-TWO_PI * 18 / sr);
     this.dcXL = 0; this.dcYL = 0;
     this.dcXR = 0; this.dcYR = 0;
 
@@ -202,17 +212,17 @@ export class CrowdCheerSynth {
   }
 
   _pinkL(w) {
-    this.pL0 = 0.99765 * this.pL0 + w * 0.099046;
-    this.pL1 = 0.96300 * this.pL1 + w * 0.2965164;
-    this.pL2 = 0.57000 * this.pL2 + w * 1.0526913;
-    return (this.pL0 + this.pL1 + this.pL2 + w * 0.1848) * 0.24;
+    this.pL0 += (w - this.pL0) * this.pinkA0;
+    this.pL1 += (w - this.pL1) * this.pinkA1;
+    this.pL2 += (w - this.pL2) * this.pinkA2;
+    return this.pL0 * 6.5 + this.pL1 * 2.1 + this.pL2 * 0.72 + w * 0.045;
   }
 
   _pinkR(w) {
-    this.pR0 = 0.99765 * this.pR0 + w * 0.099046;
-    this.pR1 = 0.96300 * this.pR1 + w * 0.2965164;
-    this.pR2 = 0.57000 * this.pR2 + w * 1.0526913;
-    return (this.pR0 + this.pR1 + this.pR2 + w * 0.1848) * 0.24;
+    this.pR0 += (w - this.pR0) * this.pinkA0;
+    this.pR1 += (w - this.pR1) * this.pinkA1;
+    this.pR2 += (w - this.pR2) * this.pinkA2;
+    return this.pR0 * 6.5 + this.pR1 * 2.1 + this.pR2 * 0.72 + w * 0.045;
   }
 
   _updateFilters(energy, cockpit, doppler, prox) {
@@ -366,9 +376,9 @@ export class CrowdCheerSynth {
         this._updateFilters(energy, this.smCockpit, this.smDoppler, this.smProx);
       }
 
-      // 1. Decorrelated stereo breath noise + deeply FM-smeared 12-voice human vocal chorus
-      const wL = this._randL();
-      const wR = this._randR();
+      // 1. Decorrelated SR-invariant stereo breath noise + deeply FM-smeared 12-voice human vocal chorus
+      const wL = this._randL() * this.srScale;
+      const wR = this._randR() * this.srScale;
       const pinkL = this._pinkL(wL);
       const pinkR = this._pinkR(wR);
 
@@ -558,17 +568,19 @@ export class CrowdCheerSynth {
       const dryL = roarL * panGainL;
       const dryR = roarR * panGainR;
 
-      // 7. Open-air stadium canopy reflections (cross-coupled stereo slapback)
+      // 7. Open-air stadium canopy reflections (cross-coupled stereo slapback with ~2.6 kHz warm air damping)
       const r1 = (this.delW - tap1 + delLen) % delLen;
       const r2 = (this.delW - tap2 + delLen) % delLen;
       const r3 = (this.delW - tap3 + delLen) % delLen;
       const wetL = delBufR[r1] * 0.22 + delBufL[r2] * 0.16 + delBufR[r3] * 0.11;
       const wetR = delBufL[r1] * 0.22 + delBufR[r2] * 0.16 + delBufL[r3] * 0.11;
-      delBufL[this.delW] = dryL + wetL * 0.26;
-      delBufR[this.delW] = dryR + wetR * 0.26;
+      this.canopyLpL += (wetL - this.canopyLpL) * this.canopyLpA;
+      this.canopyLpR += (wetR - this.canopyLpR) * this.canopyLpA;
+      delBufL[this.delW] = dryL + this.canopyLpL * 0.28;
+      delBufR[this.delW] = dryR + this.canopyLpR * 0.28;
       this.delW = (this.delW + 1) % delLen;
 
-      // 8. Distance attenuation + cockpit helmet occlusion + warm soft saturation
+      // 8. Distance attenuation + cockpit helmet occlusion + warm ~+2.5 dB presence lift inside soft ceiling (< 0.92)
       const distGain = 0.28 + 0.72 * this.smProx;
       const cockGain = 1 - 0.36 * this.smCockpit;
       const scale = distGain * cockGain;
@@ -576,14 +588,14 @@ export class CrowdCheerSynth {
       const sL = this.airLpL.tick((dryL * 0.82 + wetL * 0.52) * scale);
       const sR = this.airLpR.tick((dryR * 0.82 + wetR * 0.52) * scale);
 
-      // Gentle 1-pole DC blocker (fc ~ 18 Hz) + transparent saturation ceiling
-      const dcL = sL - this.dcXL + 0.9975 * this.dcYL;
+      // SR-invariant 1-pole DC blocker (fc = 18 Hz) + transparent saturation ceiling (strictly < 0.88 < 0.92)
+      const dcL = sL - this.dcXL + this.dcR * this.dcYL;
       this.dcXL = sL; this.dcYL = dcL;
-      const dcR = sR - this.dcXR + 0.9975 * this.dcYR;
+      const dcR = sR - this.dcXR + this.dcR * this.dcYR;
       this.dcXR = sR; this.dcYR = dcR;
 
-      const finL = Math.tanh(dcL * 1.12) * 0.82;
-      const finR = Math.tanh(dcR * 1.12) * 0.82;
+      const finL = Math.tanh(dcL * 1.46) * 0.88;
+      const finR = Math.tanh(dcR * 1.46) * 0.88;
 
       const absMax = Math.max(Math.abs(finL), Math.abs(finR));
       if (absMax > blockPeak) blockPeak = absMax;
@@ -604,6 +616,8 @@ export class CrowdCheerSynth {
         this.quietSamples = 0;
         this.delBufL.fill(0);
         this.delBufR.fill(0);
+        this.canopyLpL = 0;
+        this.canopyLpR = 0;
       }
     } else {
       this.quietSamples = 0;

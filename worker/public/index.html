@@ -30,8 +30,8 @@
   /* Compact auto-hiding BeamNG structural damage schematic (hidden when pristine) */
   #damageDiagram {
     position: fixed; right: 250px; bottom: 20px; width: 76px; padding: 6px 6px 5px;
-    background: rgba(8, 13, 22, 0.74); border: 1px solid rgba(255,255,255,0.10);
-    border-radius: 7px; backdrop-filter: blur(10px); pointer-events: none; z-index: 14;
+    background: rgba(8, 13, 22, 0.88); border: 1px solid rgba(255,255,255,0.10);
+    border-radius: 7px; pointer-events: none; z-index: 14;
     display: flex; flex-direction: column; align-items: center; gap: 2px;
   }
   #damageDiagram[hidden] { display: none; }
@@ -137,16 +137,19 @@
           <button type="button" data-val="random" aria-pressed="true">Random</button>
           <button type="button" data-val="choose">Grid slot</button>
         </div>
-        <select id="rcSlotSelect" aria-label="Starting grid position" hidden>
-          <option value="1">P1</option>
-          <option value="2">P2</option>
-          <option value="3">P3</option>
-          <option value="4" selected>P4</option>
-          <option value="5">P5</option>
-          <option value="6">P6</option>
-          <option value="7">P7</option>
-          <option value="8">P8</option>
-        </select>
+      </div>
+      <div class="rcRow" id="rcSlotRow" hidden>
+        <span class="rcLbl">Slot</span>
+        <div class="rcPills rcSlots" id="rcSlotPills" role="group" aria-label="Starting grid position">
+          <button type="button" data-val="1">P1</button>
+          <button type="button" data-val="2">P2</button>
+          <button type="button" data-val="3">P3</button>
+          <button type="button" data-val="4" aria-pressed="true">P4</button>
+          <button type="button" data-val="5">P5</button>
+          <button type="button" data-val="6">P6</button>
+          <button type="button" data-val="7">P7</button>
+          <button type="button" data-val="8">P8</button>
+        </div>
       </div>
       <div class="rcRow">
         <span class="rcLbl">Skill</span>
@@ -168,20 +171,22 @@
         </div>
       </div>
       <div class="rcRow rcCompact">
-        <label class="rcSel"><span>Grid</span>
-          <select id="rcGridSize" aria-label="Grid size">
-            <option value="4">4 cars</option>
-            <option value="6" selected>6 cars</option>
-            <option value="8">8 cars</option>
-          </select>
-        </label>
-        <label class="rcSel"><span>Laps</span>
-          <select id="rcLaps" aria-label="Race laps">
-            <option value="3" selected>3</option>
-            <option value="5">5</option>
-            <option value="10">10</option>
-          </select>
-        </label>
+        <div class="rcInline">
+          <span class="rcLbl">Grid</span>
+          <div class="rcPills" id="rcGridSize" role="group" aria-label="Grid size">
+            <button type="button" data-val="4">4</button>
+            <button type="button" data-val="6" aria-pressed="true">6</button>
+            <button type="button" data-val="8">8</button>
+          </div>
+        </div>
+        <div class="rcInline">
+          <span class="rcLbl">Laps</span>
+          <div class="rcPills" id="rcLaps" role="group" aria-label="Race laps">
+            <button type="button" data-val="3" aria-pressed="true">3</button>
+            <button type="button" data-val="5">5</button>
+            <button type="button" data-val="10">10</button>
+          </div>
+        </div>
         <div class="rcPills" id="rcGearQuick" role="group" aria-label="Transmission mode" hidden>
           <button type="button" data-val="auto" aria-pressed="true">Auto</button>
           <button type="button" data-val="manual">Manual</button>
@@ -240,7 +245,7 @@
   <div id="comparison" class="hud">
     <div id="deltaRow"><div id="delta"></div><span id="deltaTrend" aria-hidden="true"></span></div>
     <div id="deltaBar"><span id="deltaBarFill"></span></div>
-    <div id="deltaLabel"></div>
+    <div id="deltaMeta"><span id="deltaLabel"></span><span id="deltaPred"></span></div>
   </div>
   <div id="quickBar" class="hud">
     <button id="raceCam" aria-label="Cycle camera"><svg class="icon"><use href="#lens"/></svg></button>
@@ -252,6 +257,7 @@
       <span class="aflag" id="flagDrs">DRS</span><span class="aflag" id="flagFine">FINE</span><span class="aflag" id="flagTc">TC</span><span class="aflag" id="flagAbs">ABS</span><span class="aflag" id="flagStab">STAB</span><span class="aflag" id="flagLock">LOCK</span>
       <span id="damage"></span>
     </div>
+    <div id="towBar" hidden aria-hidden="true"><span>TOW</span><i><b id="towFill"></b></i></div>
     <div id="rpmBar"><span id="rpmFill"><i class="z-green"></i><i class="z-amber"></i><i class="z-red"></i><i class="z-cyan"></i></span><span id="rpmTick"></span></div>
     <div id="speedRow"><span id="gear"></span><span id="speed">0</span><span class="unit">km/h</span></div>
     <div id="revRow"><span id="shiftMode"></span><span id="revs"></span></div>
@@ -261,8 +267,10 @@
   <canvas id="contactForces" class="hud" width="424" height="248" hidden aria-label="Tire force direction and utilization, surface temperatures and vertical loads"></canvas>
   <div id="tireTemps" class="hud">
     <span class="chassis"></span>
-    <span class="wheel fl"></span><span class="wheel fr"></span>
-    <span class="wheel rl"></span><span class="wheel rr"></span>
+    <span class="wheel fl"><i class="brkGlow"></i><b class="tNum"></b></span>
+    <span class="wheel fr"><i class="brkGlow"></i><b class="tNum"></b></span>
+    <span class="wheel rl"><i class="brkGlow"></i><b class="tNum"></b></span>
+    <span class="wheel rr"><i class="brkGlow"></i><b class="tNum"></b></span>
   </div>
   <div id="damageDiagram" class="hud" hidden aria-label="Vehicle structural damage">
     <svg viewBox="0 0 64 124" aria-hidden="true">
@@ -307,11 +315,15 @@
     </div>
   </div>
   <aside id="raceTower" class="hud" hidden aria-label="Live race standings">
-    <div class="rtHead"><span id="rtPosBig">P1</span><span id="rtLap">LAP 1 / 3</span><span id="rtAiTag" hidden></span></div>
+    <div class="rtHead"><span id="rtPosBig">P1</span><span id="rtLap">LAP 1 / 3</span><button id="rtGapMode" type="button" title="Toggle Interval / Leader gap">INT</button><span id="rtAiTag" hidden></span></div>
     <ol id="rtList"></ol>
   </aside>
+  <div id="proxRadar" class="hud" hidden aria-hidden="true">
+    <canvas id="proxRadarCanvas" width="168" height="168"></canvas>
+  </div>
   <div id="raceRadio" class="hud" hidden aria-live="polite">
-    <span class="rrTag">RADIO</span>
+    <span class="rrTag">ENG</span>
+    <span class="rrWave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
     <span id="rrText"></span>
   </div>
   <div id="pitHud" class="hud" hidden aria-live="polite">
@@ -376,8 +388,11 @@
   <div id="transport">
     <div class="transportRow">
       <button id="playRecording" aria-label="Pause replay" title="Play or pause (Space)"><svg viewBox="0 0 16 16"><path id="playGlyph" fill="currentColor"/></svg></button>
+      <button id="stepBack" class="stepBtn" aria-label="Previous frame" title="Step back 1 frame (,)">‹</button>
+      <button id="stepFwd" class="stepBtn" aria-label="Next frame" title="Step forward 1 frame (.)">›</button>
       <span id="playhead"></span><span id="duration"></span>
       <span class="spacer"></span>
+      <button id="reviewTelemetry" aria-pressed="false" title="Toggle telemetry (T)">Telem</button>
       <select id="reviewRate" aria-label="Playback speed">
         <option value=".25">¼×</option><option value=".5">½×</option><option value="1" selected>1×</option><option value="2">2×</option>
       </select>
@@ -506,6 +521,7 @@
           <span><kbd>Space</kbd> Handbrake</span>
           <span><kbd>K</kbd> Pit limiter</span>
           <span><kbd>C</kbd> Camera</span>
+          <span><kbd>[</kbd>/<kbd>]</kbd>/<kbd>B</kbd> Glance L/R/Back</span>
           <span><kbd>L</kbd> Lighting</span>
           <span><kbd>M</kbd> Mute</span>
           <span><kbd>T</kbd> Telemetry</span>
@@ -515,7 +531,7 @@
           <span><kbd>Esc</kbd> Menu</span>
           <span><kbd>P</kbd> Replay photo</span>
           <span><kbd>H</kbd> Hide replay HUD</span>
-          <span id="padLegend" class="padSpan"><strong>Controller:</strong> L-Stick Steer · RT/LT Pedals · LB/RB Shift · Y/△ Cam · X/□ Pit · B/○ Gearbox</span>
+          <span id="padLegend" class="padSpan"><strong>Controller:</strong> L-Stick Steer · R-Stick Glance · RT/LT Pedals · LB/RB Shift · Y/△ Cam · X/□ Pit · B/○ Gearbox</span>
         </div>
       </details>
     </section>
@@ -595,6 +611,15 @@
         <label for="ffbClip" style="width:auto">Clip</label><output id="ffbClip">—</output></div>
       <div class="row"><label for="ffbInvert">Invert</label><input type="checkbox" id="ffbInvert">
         <label for="mFfb" style="width:auto">Output</label><meter id="mFfb" min="-1" max="1" value="0" style="flex:1"></meter></div>
+      <div class="row" title="Smooth center deadband boost for belt/gear wheels (0% for direct drive)"><label for="ffbMinForce">Min force</label>
+        <input type="range" id="ffbMinForce" min="0" max="20" step="1" value="0"><output id="ffbMinForceVal">0%</output></div>
+      <div class="row" title="Steering-velocity viscous damping (400 Hz)"><label for="ffbDamping">Damping</label>
+        <input type="range" id="ffbDamping" min="0" max="200" step="5" value="100"><output id="ffbDampingVal">100%</output></div>
+      <div class="row" title="Seat-of-Pants yaw-rate countersteer gyro"><label for="ffbGyro">SoP gyro</label>
+        <input type="range" id="ffbGyro" min="0" max="200" step="5" value="100"><output id="ffbGyroVal">100%</output></div>
+      <h3>Gamepad vibration</h3>
+      <div class="row" title="Overall DualSense / Xbox rumble intensity"><label for="hapticsGain">Vibration</label>
+        <input type="range" id="hapticsGain" min="0" max="100" step="5" value="100"><output id="hapticsGainVal">100%</output></div>
       <div id="rackInfo"><h3>Rack torque · 400 Hz</h3><button id="saveRack" disabled>Export CSV</button></div>
       <canvas id="rackTrace" width="1200" height="132" role="img" aria-label="Simulated rack torque. Positive above zero, negative below."></canvas>
       <div id="rackSummary" class="sub"></div>

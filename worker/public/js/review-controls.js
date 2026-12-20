@@ -24,7 +24,7 @@ export function opportunities(graph, reference, guide, jump) {
   $("result").append(group);
 }
 
-export function reviewControls(track, guide, { seek, toggle: onToggle, camera, race, close }) {
+export function reviewControls(track, guide, { seek, toggle: onToggle, camera, telemetry: onTelemetry, race, close }) {
   let current, pinnedTurn = -1;
   const seekBar = $("replaySeek");
   const jump = (ticks, turn = -1) => {
@@ -33,6 +33,13 @@ export function reviewControls(track, guide, { seek, toggle: onToggle, camera, r
     current.advance(0);
     seek();
     reflect();
+  };
+  const stepFrame = (dir) => {
+    if (!current) return;
+    current.playing = false;
+    onToggle?.(false);
+    // ~1 display frame at 60 Hz = 7 physics ticks (400 Hz / 60 Hz ≈ 6.67)
+    jump(Math.max(0, Math.min(current.lapTicks, Math.round(current.time) + dir * 7)));
   };
   const toggle = () => {
     if (current.time >= current.lapTicks) jump(0);
@@ -65,6 +72,9 @@ export function reviewControls(track, guide, { seek, toggle: onToggle, camera, r
     if (seatLabel.textContent !== seat) seatLabel.textContent = seat;
   }
   $("playRecording").onclick = toggle;
+  if ($("stepBack")) $("stepBack").onclick = () => stepFrame(-1);
+  if ($("stepFwd")) $("stepFwd").onclick = () => stepFrame(1);
+  if ($("reviewTelemetry")) $("reviewTelemetry").onclick = () => onTelemetry?.();
   $("leaveReview").onclick = close;
   $("raceRecording").onclick = race;
   $("reviewCamera").onclick = camera;
@@ -80,6 +90,8 @@ export function reviewControls(track, guide, { seek, toggle: onToggle, camera, r
       if (e.code === "Escape") { e.preventDefault(); close(); }
       if (e.target.closest?.("select")) return;
       if (e.code === "Space") { e.preventDefault(); toggle(); }
+      if (e.code === "Comma") { e.preventDefault(); stepFrame(-1); }
+      if (e.code === "Period") { e.preventDefault(); stepFrame(1); }
       if (e.code === "ArrowLeft" || e.code === "ArrowRight") {
         e.preventDefault();
         jump(current.time + TICK_RATE * (e.code === "ArrowLeft" ? -5 : 5));

@@ -26,19 +26,25 @@
   #sectorNote.faster { color: var(--delta-pb); }
   #sectorNote.slower { color: var(--delta-off); }
 
-  /* --- tire temps glyph --- */
-  #tireTemps { left: 20px; bottom: 230px; width: 48px; height: 72px; display: none;
-               background: linear-gradient(135deg, rgba(7,12,21,.90), rgba(11,19,32,.78));
-               border: 1px solid rgba(255,255,255,.11); border-top-color: rgba(255,255,255,.22); border-radius: 5px;
-               box-shadow: 0 8px 22px rgba(0,0,0,.44), inset 0 1px 0 rgba(255,255,255,.08);
-               backdrop-filter: blur(12px) saturate(135%); }
-  #tireTemps .chassis { position: absolute; left: 15px; top: 9px; width: 16px; height: 52px;
-                        border: 1px solid rgba(233,237,244,.34);
-                        border-radius: 8px 8px 5px 5px / 12px 12px 6px 6px; }
-  #tireTemps .wheel { position: absolute; width: 9px; height: 15px; border-radius: 3px;
-                      background: #566; box-shadow: 0 1px 4px rgba(0,0,0,.7); }
-  #tireTemps .fl { left: 6px; top: 13px; }  #tireTemps .fr { right: 6px; top: 13px; }
-  #tireTemps .rl { left: 6px; bottom: 11px; } #tireTemps .rr { right: 6px; bottom: 11px; }
+  /* --- tire temps glyph (numeric °C + inner brake rotor heat glow) --- */
+  #tireTemps { left: 20px; bottom: 230px; width: 72px; height: 86px; display: none;
+               background: linear-gradient(145deg, rgba(7,12,21,.90), rgba(11,18,30,.86));
+               border: 1px solid rgba(255,255,255,.12); border-top-color: rgba(255,255,255,.22); border-radius: 5px;
+               box-shadow: 0 8px 20px rgba(0,0,0,.44), inset 0 1px 0 rgba(255,255,255,.08); }
+  #tireTemps .chassis { position: absolute; left: 26px; top: 10px; width: 18px; height: 64px;
+                        border: 1px solid rgba(233,237,244,.32);
+                        border-radius: 9px 9px 5px 5px / 14px 14px 6px 6px; }
+  #tireTemps .wheel { position: absolute; width: 17px; height: 22px; border-radius: 3px;
+                      background: #566; box-shadow: 0 1px 4px rgba(0,0,0,.72);
+                      display: flex; align-items: center; justify-content: center; }
+  #tireTemps .wheel .tNum { font: 700 8.5px/1 var(--mono); color: #050a12; text-shadow: none; letter-spacing: -.04em; pointer-events: none; }
+  #tireTemps .wheel.detached .tNum { color: #ff6e66; }
+  #tireTemps .wheel .brkGlow { position: absolute; top: 3px; bottom: 3px; width: 3px; border-radius: 2px;
+                               background: #ff6a18; opacity: 0; box-shadow: 0 0 6px #ff5a14; transition: opacity 90ms linear; }
+  #tireTemps .fl .brkGlow, #tireTemps .rl .brkGlow { right: -4px; }
+  #tireTemps .fr .brkGlow, #tireTemps .rr .brkGlow { left: -4px; }
+  #tireTemps .fl { left: 5px; top: 12px; }  #tireTemps .fr { right: 5px; top: 12px; }
+  #tireTemps .rl { left: 5px; bottom: 11px; } #tireTemps .rr { right: 5px; bottom: 11px; }
 
   #countdown { position: fixed; top: 38%; left: 50%; transform: translate(-50%,-50%);
                font-family: var(--mono); font-size: 112px; font-weight: 700; color: #f6f9ff;
@@ -186,12 +192,11 @@ body:not(.racing) #status { bottom:calc(var(--dock) + 1vh) }
 /* Keep the road and the driver's sightline clear. */
 .hud { position:fixed; pointer-events:none; user-select:none; text-shadow:var(--halo) }
 #timing, #hud {
-  background:linear-gradient(155deg,rgba(7,12,20,.76) 0%,rgba(11,17,28,.66) 62%,rgba(7,11,19,.74) 100%);
+  background:linear-gradient(155deg,rgba(7,12,20,.88) 0%,rgba(11,17,28,.82) 62%,rgba(7,11,19,.88) 100%);
   padding:11px 14px; border-radius:6px;
-  border:1px solid rgba(255,255,255,.09);
+  border:1px solid rgba(255,255,255,.10);
   border-top-color:rgba(255,255,255,.18);
-  box-shadow:0 10px 28px rgba(0,0,0,.44), inset 0 1px 0 rgba(255,255,255,.12);
-  backdrop-filter:blur(12px) saturate(135%);
+  box-shadow:0 10px 26px rgba(0,0,0,.44), inset 0 1px 0 rgba(255,255,255,.12);
 }
 #timing { left:20px; top:20px; width:218px; border-left:3px solid var(--red); pointer-events:auto }
 .lapTop, #revRow { display:flex; justify-content:space-between; color:#a5b4c8; font-size:10.5px; letter-spacing:.09em }
@@ -203,12 +208,11 @@ body:not(.racing) #status { bottom:calc(var(--dock) + 1vh) }
 #sectorNote:empty { display:none }
 #comparison { top:18px; left:50%; transform:translateX(-50%); text-align:center }
 #comparison:has(#delta:not(:empty)), #comparison:has(#deltaLabel:not(:empty)) {
-  padding:8px 30px 10px; min-width:248px; border-radius:6px;
-  background:linear-gradient(155deg,rgba(8,13,22,.86) 0%,rgba(12,19,32,.74) 100%);
+  padding:7px 26px 9px; min-width:248px; border-radius:6px;
+  background:linear-gradient(155deg,rgba(8,13,22,.90) 0%,rgba(12,19,32,.84) 100%);
   border:1px solid rgba(255,255,255,.12);
   border-top-color:rgba(255,255,255,.24);
-  box-shadow:0 10px 28px rgba(0,0,0,.48), inset 0 1px 0 rgba(255,255,255,.18);
-  backdrop-filter:blur(12px) saturate(145%);
+  box-shadow:0 10px 26px rgba(0,0,0,.46), inset 0 1px 0 rgba(255,255,255,.16);
 }
 #deltaRow { position:relative; display:inline-flex; align-items:center; justify-content:center }
 #deltaTrend { position:absolute; left:calc(100% + 7px); font:700 16px/1 var(--mono); width:14px; text-align:center; opacity:0; transition:opacity .12s ease, transform .14s ease }
@@ -222,31 +226,42 @@ body:not(.racing) #status { bottom:calc(var(--dock) + 1vh) }
 #deltaBarFill { position:absolute; left:0; top:0; width:100%; height:100%; transform-origin:left center; will-change:transform; transition:box-shadow .14s ease, filter .14s ease }
 #deltaBarFill.gaining { filter:brightness(1.22); box-shadow:0 0 12px rgba(52,224,130,.9) }
 #deltaBarFill.losing { filter:brightness(1.12); box-shadow:0 0 12px rgba(255,96,68,.85) }
-#deltaLabel { font-weight:700; font-size:13px; letter-spacing:.04em; color:var(--muted) }
-#quickBar { top:20px; right:20px; display:flex; gap:5px; pointer-events:auto; opacity:.58; transition:opacity .16s ease }
+#deltaMeta { display:flex; align-items:baseline; justify-content:center; gap:10px; }
+#deltaLabel { font-weight:700; font-size:12.5px; letter-spacing:.04em; color:var(--muted) }
+#deltaPred { font:700 11.5px var(--mono); color:var(--accent); letter-spacing:.02em }
+#deltaPred:empty { display:none }
+#quickBar { top:20px; right:20px; display:flex; gap:5px; pointer-events:auto; opacity:.62; transition:opacity .16s ease }
 #quickBar:hover, #quickBar:focus-within { opacity:1 }
 #quickBar button {
-  background:rgba(8,13,22,.72);
-  border:1px solid rgba(255,255,255,.10);
+  background:rgba(8,13,22,.84);
+  border:1px solid rgba(255,255,255,.11);
   border-top-color:rgba(255,255,255,.18);
   box-shadow:0 6px 16px rgba(0,0,0,.32);
   font-size:13px; padding:5px 10px; border-radius:5px;
-  backdrop-filter:blur(10px) saturate(130%);
   transition:background .15s ease, border-color .15s ease;
 }
-#quickBar button:hover { background:rgba(16,26,44,.92); border-color:rgba(255,255,255,.32) }
+#quickBar button:hover { background:rgba(16,26,44,.94); border-color:rgba(255,255,255,.32) }
 kbd { font: 600 11px var(--mono); color:#cfd9e8; padding:1px 5px; border:1px solid rgba(255,255,255,.16); border-radius:3px }
 #hud { bottom:20px; right:20px; width:218px; border-top:2px solid rgba(255,67,55,.78) }
+#towBar { display:flex; align-items:center; gap:6px; margin-bottom:5px; }
+#towBar[hidden] { display:none }
+#towBar span { font:700 9.5px/1 var(--mono); letter-spacing:.1em; color:var(--accent); }
+#towBar i { flex:1; height:3.5px; border-radius:2px; background:rgba(89,225,214,.16); overflow:hidden; display:block; }
+#towBar b { display:block; height:100%; width:100%; background:linear-gradient(90deg,#38d8ff,#59ffe4); transform-origin:left center; transform:scaleX(0); box-shadow:0 0 8px rgba(89,225,214,.8); }
 #assistFlags { display:flex; position:absolute; top:-26px; right:0; gap:4px; font:700 12px var(--mono); color:var(--delta-off) }
 .aflag { display:none }
-.aflag.on, #damage:not(:empty) { display:block; padding:4px 8px; background:rgba(8,14,24,.88); border:1px solid rgba(255,255,255,.14); border-top-color:rgba(255,255,255,.24); border-radius:4px; backdrop-filter:blur(10px) }
+.aflag.on, #damage:not(:empty) { display:block; padding:4px 8px; background:rgba(8,14,24,.90); border:1px solid rgba(255,255,255,.14); border-top-color:rgba(255,255,255,.24); border-radius:4px }
 #flagDrs { color:#34e082; border-color:rgba(52,224,130,.55); box-shadow:0 0 10px rgba(52,224,130,.40) }
 #flagLock { color:#ff6e54; border-color:rgba(255,110,84,.55); box-shadow:0 0 10px rgba(255,70,54,.45) }
 @keyframes rpmShiftFlash {
   0%, 100% { filter:brightness(1.32) drop-shadow(0 0 11px rgba(38,240,255,.95)); opacity:1 }
   50%      { filter:brightness(0.80) drop-shadow(0 0 3px rgba(38,240,255,.35)); opacity:.72 }
 }
-#rpmBar { height:9px; background:rgba(255,255,255,.14); position:relative; overflow:hidden; border-radius:2px; mask:repeating-linear-gradient(90deg,black 0 8px,transparent 8px 10px); filter:drop-shadow(0 0 6px rgba(45,242,130,.24)) }
+/* 15 discrete quantized F1 shift LEDs (190px inner track -> 15 cells of 12.66px) */
+#rpmBar { height:10px; background:rgba(255,255,255,.15); position:relative; overflow:hidden; border-radius:2px;
+          -webkit-mask:repeating-linear-gradient(90deg,black 0 calc(100%/15 - 2.4px),transparent calc(100%/15 - 2.4px) calc(100%/15));
+          mask:repeating-linear-gradient(90deg,black 0 calc(100%/15 - 2.4px),transparent calc(100%/15 - 2.4px) calc(100%/15));
+          filter:drop-shadow(0 0 6px rgba(45,242,130,.24)) }
 #rpmFill { position:absolute; left:0; top:0; width:100%; height:100%; display:flex; will-change:clip-path; clip-path:inset(0 100% 0 0) }
 #rpmFill i { display:block; height:100% }
 #rpmFill .z-green { flex:0 0 64%; background:#2df282 }
@@ -300,8 +315,8 @@ kbd { font: 600 11px var(--mono); color:#cfd9e8; padding:1px 5px; border:1px sol
   display: flex; flex-direction: column; gap: 7px;
 }
 #raceConfig[hidden], .rcHead[hidden], .rcShiftHint[hidden] { display: none !important; }
-body.ai-race-mode #layout { display: none; }
-body.ai-race-mode h1 { font-size: min(6.4vw, 8.8vh); margin: .8vh 0 1.2vh -.02em; }
+body.ai-race-mode #layout { width: min(11vw, 13vh); margin: 0.6vh 0 0.8vh; opacity: .78; }
+body.ai-race-mode h1 { font-size: min(5.8vw, 8.0vh); margin: .6vh 0 1.0vh -.02em; }
 .rcHead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .rcBadge {
   font: 700 10px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase;
@@ -309,90 +324,143 @@ body.ai-race-mode h1 { font-size: min(6.4vw, 8.8vh); margin: .8vh 0 1.2vh -.02em
 }
 .rcMeta { font: 600 11px/1.2 var(--mono); color: var(--muted); }
 .rcRow { display: flex; align-items: center; gap: 10px; }
+.rcRow[hidden] { display: none !important; }
 .rcLbl {
-  width: 58px; flex-shrink: 0; font-size: 12px; font-weight: 600;
+  width: 50px; flex-shrink: 0; font-size: 12px; font-weight: 600;
   color: #9eb0c6; letter-spacing: .01em;
 }
 .rcPills {
   display: inline-flex; flex: 1; padding: 2px; gap: 2px;
-  background: rgba(5,9,16,.55); border: 1px solid rgba(255,255,255,.08);
+  background: rgba(5,9,16,.62); border: 1px solid rgba(255,255,255,.09);
   border-radius: 5px;
 }
 .rcPills button {
-  flex: 1; padding: 5px 8px; font-size: 12.5px; font-weight: 600; border-radius: 3.5px;
+  flex: 1; padding: 5px 7px; font-size: 12px; font-weight: 600; border-radius: 3.5px;
   background: transparent; border: none; color: #9eb0c6; white-space: nowrap;
   transition: background .12s ease, color .12s ease;
 }
-.rcPills button:hover { background: rgba(255,255,255,.07); color: #eef3fa; }
+.rcPills button[hidden] { display: none !important; }
+.rcPills.rcSlots button { padding: 4px 4px; font: 700 11px/1.15 var(--mono); }
+.rcPills button:hover { background: rgba(255,255,255,.08); color: #eef3fa; }
 .rcPills button[aria-pressed="true"] {
-  background: rgba(240,56,46,.86); color: #fff;
-  box-shadow: 0 2px 8px rgba(240,56,46,.28);
+  background: rgba(240,56,46,.88); color: #fff;
+  box-shadow: 0 2px 8px rgba(240,56,46,.30);
 }
-#rcSlotSelect, .rcSel select {
-  background: rgba(8,14,24,.82); border: 1px solid rgba(255,255,255,.14); border-radius: 4px;
-  padding: 4px 8px; font-size: 12.5px; font-weight: 600; color: #f5f8fc;
-}
-.rcCompact { justify-content: flex-start; gap: 18px; padding-top: 3px; border-top: 1px solid rgba(255,255,255,.07); }
-.rcSel { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: #9eb0c6; font-weight: 600; }
+.rcCompact { justify-content: space-between; gap: 14px; padding-top: 5px; border-top: 1px solid rgba(255,255,255,.08); }
+.rcInline { display: inline-flex; align-items: center; gap: 8px; flex: 1; }
+.rcInline .rcLbl { width: auto; }
 .rcShiftHint { margin: 2px 0 0; font-size: 11.5px; color: #9fc8d4; line-height: 1.3; }
 
-/* --- Live AI Race Broadcast Timing Tower & Radio Toast --- */
+/* --- Live AI Race Broadcast Timing Tower, Proximity Radar & Pit-Wall Radio --- */
 #raceTower {
-  left: 20px; top: 184px; width: 218px; padding: 8px 11px;
-  background: linear-gradient(155deg, rgba(7,12,20,.76), rgba(11,17,28,.66));
-  border: 1px solid rgba(255,255,255,.09); border-left: 3px solid var(--accent);
-  border-radius: 6px; backdrop-filter: blur(12px) saturate(135%);
-  box-shadow: 0 10px 26px rgba(0,0,0,.42);
+  left: 20px; top: var(--timing-bottom, 184px); width: 224px; padding: 8px 10px;
+  background: linear-gradient(155deg, rgba(7,12,20,.88), rgba(11,17,28,.82));
+  border: 1px solid rgba(255,255,255,.10); border-left: 3px solid var(--accent);
+  border-radius: 6px; box-shadow: 0 10px 26px rgba(0,0,0,.44);
+  pointer-events: auto;
 }
 #raceTower[hidden], #rtAiTag[hidden] { display: none !important; }
 .rtHead {
-  display: flex; align-items: baseline; justify-content: space-between; gap: 6px;
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
   padding-bottom: 5px; margin-bottom: 5px; border-bottom: 1px solid rgba(255,255,255,.10);
 }
 #rtPosBig { font: 800 italic 22px/1 Barlow, sans-serif; color: #fff; }
-#rtLap { font: 700 11.5px/1 var(--mono); color: #b4c2d4; letter-spacing: .04em; }
+#rtLap { font: 700 11px/1 var(--mono); color: #b4c2d4; letter-spacing: .04em; }
+#rtGapMode {
+  padding: 2px 6px; font: 700 9.5px/1.1 var(--mono); letter-spacing: .08em;
+  color: var(--accent); background: rgba(89,225,214,.12); border: 1px solid rgba(89,225,214,.32);
+  border-radius: 3px;
+}
+#rtGapMode:hover { background: rgba(89,225,214,.24); color: #fff; }
 #rtAiTag { font: 700 9.5px/1 var(--mono); color: var(--accent); padding: 2px 5px; border-radius: 3px; }
 #rtList { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 #rtList li {
-  display: flex; align-items: center; gap: 6px; padding: 3px 5px; border-radius: 3px;
-  font: 600 12px/1.15 var(--mono); color: #dce4f0;
+  display: flex; align-items: center; gap: 5px; padding: 3px 5px; border-radius: 3px;
+  font: 600 11.5px/1.15 var(--mono); color: #dce4f0;
+  will-change: transform; transition: transform 240ms cubic-bezier(.2,.8,.2,1), background-color 180ms ease;
 }
-#rtList li.you { background: rgba(240,56,46,.22); color: #fff; box-shadow: inset 2px 0 0 #ff4638; }
-#rtList .rtP { width: 16px; color: #8c9db4; font-weight: 700; }
+#rtList li.you { background: rgba(240,56,46,.24); color: #fff; box-shadow: inset 2px 0 0 #ff4638; }
+#rtList .rtP { width: 15px; color: #8c9db4; font-weight: 700; text-align: right; }
 #rtList .rtBar { width: 3px; height: 12px; border-radius: 2px; flex-shrink: 0; }
-#rtList .rtCode { font-family: "Titillium Web", sans-serif; font-weight: 700; letter-spacing: .04em; width: 34px; }
+#rtList .rtCode { font-family: "Titillium Web", sans-serif; font-weight: 700; letter-spacing: .04em; width: 32px; }
+#rtList .rtDelta { font-size: 9.5px; width: 22px; text-align: center; opacity: .9; }
+#rtList .rtDelta.up { color: var(--delta-pb); }
+#rtList .rtDelta.dn { color: #ff6e54; }
+#rtList .rtBadge { font: 700 8.5px/1 var(--mono); padding: 1px 3.5px; border-radius: 2px; letter-spacing: .04em; }
+#rtList .rtBadge.fl { background: rgba(192,132,255,.24); color: var(--delta-session); border: 1px solid rgba(192,132,255,.45); }
+#rtList .rtBadge.pit { background: rgba(255,208,56,.22); color: var(--delta-off); border: 1px solid rgba(255,208,56,.42); }
 #rtList .rtGap { margin-left: auto; font-size: 11px; color: #9eb0c6; }
 #rtList li.you .rtGap { color: #fff; }
 
+/* GT7 / ACC Auto-Fading Wheel-to-Wheel Proximity Radar (bottom-right beside #hud — zero hero-car overlap) */
+#proxRadar {
+  bottom: 20px; right: 250px; left: auto;
+  width: 112px; height: 112px; pointer-events: none; z-index: 16;
+  opacity: 0; transition: opacity 180ms ease;
+}
+#race:has(#proxRadar.active) #damageDiagram { right: 374px; }
+#proxRadar.active { opacity: 1; }
+#proxRadar[hidden] { display: none !important; }
+#proxRadarCanvas { width: 112px; height: 112px; display: block; filter: drop-shadow(0 4px 14px rgba(0,0,0,.62)); }
+
+@keyframes rrEq {
+  0%, 100% { transform: scaleY(.28); }
+  50% { transform: scaleY(1); }
+}
 #raceRadio {
-  bottom: 22px; left: 50%; transform: translateX(-50%);
-  max-width: min(460px, 52vw); padding: 6px 13px; border-radius: 5px;
-  background: rgba(7,12,22,.84);
-  border: 1px solid rgba(89,225,214,.32); box-shadow: 0 8px 24px rgba(0,0,0,.46);
-  backdrop-filter: blur(12px); display: flex; align-items: center; gap: 9px;
+  bottom: 20px; left: 50%; transform: translateX(-50%);
+  max-width: min(460px, 56vw); padding: 7px 14px; border-radius: 5px;
+  background: rgba(7,12,22,.90);
+  border: 1px solid rgba(89,225,214,.36); border-left: 3px solid var(--accent);
+  box-shadow: 0 8px 24px rgba(0,0,0,.48);
+  display: flex; align-items: center; gap: 9px;
   font-size: 12.5px; color: #eef4fc; z-index: 22;
 }
+#raceRadio.spotter { border-color: rgba(255,188,52,.48); border-left-color: #ffb830; }
+#raceRadio.spotter .rrTag { background: #ffb830; color: #191002; }
+#raceRadio.spotter .rrWave i { background: #ffb830; }
 #raceRadio[hidden] { display: none !important; }
 .rrTag {
   font: 700 9.5px/1 var(--mono); letter-spacing: .09em; color: #06131c;
   background: var(--accent); padding: 3px 6px; border-radius: 2.5px; flex-shrink: 0;
 }
-.raceResultsTable { width: 100%; border-collapse: collapse; margin: 10px 0; font: 600 13px/1.4 var(--mono); }
-.raceResultsTable td { padding: 5px 6px; border-bottom: 1px solid rgba(255,255,255,.10); }
+.rrWave { display: inline-flex; align-items: center; gap: 2px; height: 14px; flex-shrink: 0; }
+.rrWave i { display: block; width: 2px; height: 12px; border-radius: 1px; background: var(--accent); animation: rrEq .55s ease-in-out infinite; }
+.rrWave i:nth-child(2) { animation-delay: -.12s; height: 14px; }
+.rrWave i:nth-child(3) { animation-delay: -.26s; height: 10px; }
+.rrWave i:nth-child(4) { animation-delay: -.38s; height: 13px; }
+.rrWave i:nth-child(5) { animation-delay: -.19s; height: 9px; }
+
+/* F1 Broadcast Race Classification Podium Board */
+.podiumCards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 10px 0 12px; }
+.podiumCard {
+  padding: 9px 10px; border-radius: 5px; background: rgba(10,16,28,.86);
+  border: 1px solid rgba(255,255,255,.10); border-top: 3px solid var(--accent);
+  display: flex; flex-direction: column; gap: 2px;
+}
+.podiumCard.p1 { border-top-color: #ffd038; background: linear-gradient(160deg, rgba(255,208,56,.14), rgba(10,16,28,.90)); }
+.podiumCard.p2 { border-top-color: #cfd8e6; }
+.podiumCard.p3 { border-top-color: #e09152; }
+.podiumCard.you { box-shadow: 0 0 0 1px rgba(89,225,214,.45); }
+.podiumCard .pcPos { font: 800 italic 18px/1 Barlow, sans-serif; color: #fff; }
+.podiumCard .pcName { font: 700 13px/1.2 "Titillium Web", sans-serif; color: #f5f8fc; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.podiumCard .pcGap { font: 600 11px/1.1 var(--mono); color: #9eb0c6; }
+.raceResultsTable { width: 100%; border-collapse: collapse; margin: 8px 0; font: 600 12.5px/1.38 var(--mono); }
+.raceResultsTable th { text-align: left; font: 700 10px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: #8c9db4; padding: 4px 6px 6px; border-bottom: 1px solid rgba(255,255,255,.16); }
+.raceResultsTable td { padding: 5px 6px; border-bottom: 1px solid rgba(255,255,255,.09); }
 .raceResultsTable tr.you td { color: var(--accent); font-weight: 700; background: rgba(89,225,214,.09); }
-#speedRow { display:flex; align-items:baseline; gap:9px; margin:4px 0 2px }
-#gear, #speed { font-size:56px; line-height:1.06 }
-#gear { color:var(--accent); margin-right:auto }
-.unit { color:#9fb0c5; font-size:13px; font-weight:600 }
-#revRow { margin-bottom:7px }
+#speedRow { display:flex; align-items:baseline; gap:8px; margin:3px 0 1px }
+#gear { font-size:62px; line-height:.96; color:var(--accent); margin-right:auto }
+#speed { font-size:38px; line-height:1.06 }
+.unit { color:#9fb0c5; font-size:12px; font-weight:600 }
+#revRow { margin-bottom:6px }
 .pedal { display:flex; align-items:center; margin-top:4px }
 .pedal i { width:100%; height:5px; background:rgba(255,255,255,.12); border-radius:2px; position:relative; box-shadow:inset 0 1px 2px rgba(0,0,0,.5) }
 .pedal b { display:block; height:100%; border-radius:2px; background:var(--delta-pb); transform-origin:left }
 #braking { background:#ff463c }
 .pedal em { position:absolute; height:11px; top:-3px; width:2px; background:white; box-shadow:0 0 3px black }
-#telemetryCanvas { display:block; width:310px; height:112px; background:linear-gradient(155deg,rgba(8,13,22,.88),rgba(12,19,32,.76)); border:1px solid rgba(255,255,255,.12); border-top-color:rgba(255,255,255,.22); box-shadow:0 10px 28px rgba(0,0,0,.46), inset 0 1px 0 rgba(255,255,255,.14); border-radius:6px; padding:0 5px 4px; box-sizing:content-box; backdrop-filter:blur(12px) saturate(140%) }
+#telemetryCanvas { display:block; width:310px; height:112px; background:linear-gradient(155deg,rgba(8,13,22,.90),rgba(12,19,32,.84)); border:1px solid rgba(255,255,255,.12); border-top-color:rgba(255,255,255,.22); box-shadow:0 10px 26px rgba(0,0,0,.46), inset 0 1px 0 rgba(255,255,255,.12); border-radius:6px; padding:0 5px 4px; box-sizing:content-box }
 #telemetryWrap { bottom:222px; right:20px }
-#gear { font-size:55px }
 #sectors .sector.current { background:linear-gradient(90deg,var(--accent) var(--sectorPct),#ffffff25 var(--sectorPct)) }
 
 /* 5-Pod FIA Red Start Lights Gantry HUD */
@@ -444,17 +512,17 @@ body.ai-race-mode h1 { font-size: min(6.4vw, 8.8vh); margin: .8vh 0 1.2vh -.02em
   top:22px; left:50%;
   display:flex; align-items:stretch; min-width:254px;
   border-radius:6px; overflow:hidden;
-  background:linear-gradient(155deg,rgba(8,13,22,.92) 0%,rgba(13,20,34,.84) 100%);
+  background:linear-gradient(155deg,rgba(8,13,22,.92) 0%,rgba(13,20,34,.88) 100%);
   border:1px solid rgba(255,255,255,.16);
   border-top-color:rgba(255,255,255,.30);
-  box-shadow:0 14px 36px rgba(0,0,0,.58), inset 0 1px 0 rgba(255,255,255,.18);
-  backdrop-filter:blur(12px) saturate(145%);
+  box-shadow:0 14px 34px rgba(0,0,0,.56), inset 0 1px 0 rgba(255,255,255,.16);
   transform:translate(-50%,-10px) scale(.97);
   opacity:0;
   transition:transform .22s cubic-bezier(.16,1,.3,1), opacity .22s ease;
-  z-index:3;
+  z-index:13;
 }
-#sectorBanner.below-comparison { top:124px }
+#sectorBanner.below-comparison { top:112px }
+#sectorBanner.below-pit { top:154px }
 #sectorBanner.show { transform:translate(-50%,0) scale(1); opacity:1 }
 #sbBadge {
   display:flex; align-items:center; justify-content:center;
@@ -744,13 +812,17 @@ body.ai-race-mode h1 { font-size: min(6.4vw, 8.8vh); margin: .8vh 0 1.2vh -.02em
 #preparing { width:min(360px,90vw); text-align:center }
 #preparing h2 { font-size:32px }
 #replayProgress { width:100%; height:10px; margin:18px 0; accent-color:var(--accent) }
-.reviewing :is(#timing,#touch,#telemetryWrap,#comparison,#quickBar,#startGantryWrap,#countdown,#startGantry,#sectorBanner,#damage,#damageDiagram,#tireTemps) { display:none!important }
+.reviewing :is(#timing,#touch,#comparison,#quickBar,#startGantryWrap,#countdown,#startGantry,#sectorBanner,#damage,#damageDiagram,#tireTemps,#raceTower,#proxRadar) { display:none!important }
+.reviewing:not(.show-telem) #telemetryWrap { display:none!important }
+.reviewing.show-telem #telemetryWrap { bottom:222px; right:20px; z-index:4 }
 .reviewing #status { bottom:116px }
 #review { position:fixed; inset:0; pointer-events:none; color:#fff; --rim:20px }
 #reviewLabel,#reviewActions,#transport,.transportRow { display:flex; align-items:center }
 #reviewLabel,#reviewActions,#transport { position:absolute; border-radius:4px }
 #reviewLabel,#reviewActions { top:var(--rim); gap:9px }
-#reviewLabel,#reviewActions button,#transport { background:rgba(8,14,25,.86); border:1px solid rgba(255,255,255,.11); box-shadow:0 8px 26px rgba(3,7,13,.42); backdrop-filter:blur(12px) saturate(130%) }
+#reviewLabel,#reviewActions button,#transport { background:rgba(8,14,25,.90); border:1px solid rgba(255,255,255,.12); box-shadow:0 8px 24px rgba(3,7,13,.44) }
+#transport .stepBtn { padding:6px 8px; min-width:28px; font-size:17px; line-height:1 }
+#reviewTelemetry[aria-pressed="true"] { background:rgba(89,225,214,.22); color:var(--accent); box-shadow:inset 0 0 0 1px rgba(89,225,214,.45) }
 #reviewLabel { left:var(--rim); padding:10px 16px; font-weight:700 }
 #reviewLabel span { text-transform:uppercase; letter-spacing:.14em; font-size:12px; display:flex; align-items:center; gap:9px }
 #reviewLabel i { background:#ff4b3e; width:8px; height:8px; border-radius:50% }
@@ -1162,7 +1234,8 @@ body:is(.cleanView,.photographing,.loading) #frameMeter { display:none }
 #turnMap > path:last-child { fill:var(--red); stroke:white; stroke-width:1 }
 
 /* iRacing-style Pit Lane Limiter & Box #27 Service HUD */
-#pitHud { position:fixed; top:76px; left:50%; transform:translateX(-50%); z-index:12; min-width:250px; padding:9px 16px; border-radius:8px; background:rgba(8,14,24,0.88); border:1px solid rgba(56,232,255,0.45); box-shadow:0 10px 26px rgba(0,0,0,0.42); backdrop-filter:blur(8px); pointer-events:none; text-align:center }
+#pitHud { position:fixed; top:20px; left:50%; transform:translateX(-50%); z-index:12; min-width:248px; padding:8px 16px; border-radius:7px; background:rgba(8,14,24,0.92); border:1px solid rgba(56,232,255,0.45); box-shadow:0 10px 26px rgba(0,0,0,0.44); pointer-events:none; text-align:center }
+#pitHud.below-comparison { top:112px }
 #pitHud[hidden] { display:none }
 #pitHud .pitHead { display:flex; align-items:center; justify-content:center; gap:10px; font:700 12px/1 var(--mono); letter-spacing:.08em; text-transform:uppercase; color:#ffb830 }
 #pitHud #pitLimit { padding:2px 7px; border-radius:4px; background:rgba(255,168,28,0.18); border:1px solid rgba(255,168,28,0.55); color:#ffd26a }

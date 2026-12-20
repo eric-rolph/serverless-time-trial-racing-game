@@ -798,16 +798,22 @@ void main() {
   #include <colorspace_fragment>
 }`;
 
-// Dual-layer HDR Mach-diamond exhaust backfire plasma jet shader (blooms explosively in PostProcessPipeline)
+// Dual-layer HDR Mach-diamond exhaust backfire plasma jet shader with soft Fresnel silhouette
+// edge feathering (volumetric from every angle, zero rigid cone edges, blooms vividly in PostProcessPipeline)
 const FLAME_VERT = /* glsl */ `
 uniform float uLength;
 varying float vNozzle;
 varying float vAngle;
+varying vec3 vNormalView;
+varying vec3 vViewPos;
 void main() {
   // Nozzle sits at local z = 0; flame tip extends to z = -uLength
   vNozzle = clamp(1.0 + position.z / max(uLength, 0.01), 0.0, 1.0);
   vAngle = atan(position.y, position.x);
-  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  vNormalView = normalize(normalMatrix * normal);
+  vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+  vViewPos = -mvPos.xyz;
+  gl_Position = projectionMatrix * mvPos;
 }`;
 
 const FLAME_FRAG = /* glsl */ `
@@ -817,7 +823,12 @@ uniform float uTime;
 uniform float uMachCore;
 varying float vNozzle;
 varying float vAngle;
+varying vec3 vNormalView;
+varying vec3 vViewPos;
 void main() {
+  vec3 viewDir = normalize(vViewPos);
+  // Volumetric Fresnel edge fade: eliminates hard cone silhouettes from side, rear & 3/4 angles
+  float fresnelEdge = pow(clamp(abs(dot(normalize(vNormalView), viewDir)), 0.0, 1.0), 1.6);
   float tipFade = smoothstep(0.0, 0.72, vNozzle);
   float baseHot = smoothstep(0.32, 1.0, vNozzle);
   float along = 1.0 - vNozzle;
@@ -826,17 +837,24 @@ void main() {
   vec3 tint = uColor;
   if (uMachCore > 0.5) {
     // Crisp supersonic standing Mach shock-diamonds inside electric blue-violet core (never solid white)
-    float shock = pow(0.5 + 0.5 * cos(along * 25.0 - uTime * 38.0), 3.4);
+    float diamondWave = 0.5 + 0.5 * cos(along * 28.0 - uTime * 42.0);
+    float shock = pow(diamondWave, 4.2);
+    float subShock = pow(0.5 + 0.5 * cos(along * 56.0 - uTime * 74.0 + 0.8), 3.0) * 0.35;
+    float diamondEnv = smoothstep(0.06, 0.42, vNozzle) * (1.0 - smoothstep(0.86, 1.0, vNozzle) * 0.35);
+    float machDiamonds = (shock + subShock) * diamondEnv;
     float throat = smoothstep(0.68, 0.98, vNozzle);
-    tint = mix(uColor, vec3(3.4, 5.4, 10.2), clamp(shock * 0.55 + throat * 0.32, 0.0, 1.0));
-    colBoost = 0.58 + 0.92 * shock * smoothstep(0.08, 0.58, vNozzle) + 0.36 * baseHot;
-    alphaMod = 0.48 + 0.42 * shock;
+    tint = mix(uColor, vec3(3.8, 5.8, 10.8), clamp(machDiamonds * 0.65 + throat * 0.35, 0.0, 1.0));
+    colBoost = 0.62 + 1.18 * machDiamonds + 0.38 * baseHot;
+    alphaMod = (0.48 + 0.48 * machDiamonds) * (0.28 + 0.72 * fresnelEdge);
   } else {
-    // Translucent fiery amber-orange plasma sheath wrapping the shock core
-    float turb = 0.74 + 0.26 * sin(along * 18.0 - uTime * 52.0 + vAngle * 2.0);
-    tint = mix(uColor * vec3(1.0, 0.68, 0.35), uColor, baseHot);
-    colBoost = (0.46 + 0.70 * baseHot) * turb;
-    alphaMod = (0.52 + 0.30 * turb) * (0.45 + 0.55 * tipFade);
+    // Volumetric turbulent fiery amber-orange plasma sheath wrapping the Mach shock core
+    float turb = 0.72 + 0.28 * sin(along * 18.0 - uTime * 52.0 + vAngle * 2.0)
+               + 0.12 * cos(along * 31.0 - uTime * 68.0 - vAngle * 3.0);
+    float sheathShock = pow(0.5 + 0.5 * cos(along * 26.0 - uTime * 40.0), 3.0) * 0.24 * smoothstep(0.15, 0.65, vNozzle);
+    float safeTurb = max(turb, 0.45);
+    tint = mix(uColor * vec3(1.0, 0.64, 0.30), uColor * vec3(1.12, 1.05, 0.95), clamp(baseHot + sheathShock, 0.0, 1.0));
+    colBoost = (0.50 + 0.78 * baseHot + sheathShock) * safeTurb;
+    alphaMod = (0.54 + 0.32 * safeTurb) * (0.42 + 0.58 * tipFade) * fresnelEdge;
   }
   float a = tipFade * alphaMod * uIntensity;
   if (a < 0.01) discard;
@@ -933,8 +951,10 @@ export class RaceEffects {
     this.scene = scene;
     this.backfireGlow = 0;
     this.exhaustFlamePulse = 0;
-    this._exhaustHint = { u: 0.5, v: 0.5, heat: 0, visible: false };
+    this._exhaustHint = { u: 0.5, v: 0.5, depth: 6.0, viewDist: 6.0, heat: 0, visible: false };
     this._exhaustProj = new THREE.Vector3();
+    this._carScreenHint = { u: 0.5, v: 0.34, depth: 6.0, visible: false };
+    this._carProj = new THREE.Vector3();
     this._rainLightPos = new THREE.Vector3();
     this._lastCamPos = new THREE.Vector3();
     this._lastCarPos = new THREE.Vector3();
@@ -1610,8 +1630,14 @@ export class RaceEffects {
     this.exhaustFlamePulse = 0;
     this._exhaustHint.u = 0.5;
     this._exhaustHint.v = 0.5;
+    this._exhaustHint.depth = 6.0;
+    this._exhaustHint.viewDist = 6.0;
     this._exhaustHint.heat = 0;
     this._exhaustHint.visible = false;
+    this._carScreenHint.u = 0.5;
+    this._carScreenHint.v = 0.34;
+    this._carScreenHint.depth = 6.0;
+    this._carScreenHint.visible = false;
     if (this._puffMat) this._puffMat.uniforms.uRainLightInt.value = 0;
     if (this._rivalSlots) {
       for (let i = 0; i < this._rivalSlots.length; i++) {
@@ -3058,9 +3084,14 @@ export class RaceEffects {
     }
   }
 
-  /** Return zero-allocation screen-space UV + thermal intensity hint for exhaust/diffuser heat-haze. */
+  /** Return zero-allocation screen-space UV + viewDist + thermal intensity hint for exhaust/diffuser heat-haze. */
   getExhaustScreenHint() {
     return this._exhaustHint;
+  }
+
+  /** Return live 4-wheel normalized brake thermal glow array [FL, FR, RL, RR] (0..1, zero alloc). */
+  getBrakeHeat() {
+    return this._brakeHeat;
   }
 
   /**
@@ -3070,16 +3101,31 @@ export class RaceEffects {
    *   • Heavy dry lockup & spin tire smoke plumes
    *   • High-speed floor-plank / kerb titanium sparks
    *   • Downshift / overrun exhaust backfire ember bursts
+   * Optional camPos (THREE.Vector3 | THREE.Camera | [x,y,z]) eliminates 1-frame stale distance culling on TV cuts.
    */
-  updateRivals(dtSec, rivalSnapshots, wet = 0, timeSec = 0) {
+  updateRivals(dtSec, rivalSnapshots, wet = 0, timeSec = 0, camPos = null) {
     if (!Array.isArray(rivalSnapshots) || rivalSnapshots.length === 0) return;
     const dt = Math.min(Math.max(dtSec || 0, 0), 0.05);
     if (dt <= 0) return;
 
-    const ref = this._hasLastPose ? this._lastCamPos : this._lastCarPos;
-    const refX = ref.x;
-    const refY = ref.y;
-    const refZ = ref.z;
+    let refX, refY, refZ;
+    if (camPos) {
+      const cp = camPos.isCamera ? camPos.position : camPos;
+      const cx = Array.isArray(cp) ? cp[0] : cp.x;
+      const cy = Array.isArray(cp) ? cp[1] : cp.y;
+      const cz = Array.isArray(cp) ? cp[2] : cp.z;
+      if (Number.isFinite(cx) && Number.isFinite(cy) && Number.isFinite(cz)) {
+        refX = cx;
+        refY = cy;
+        refZ = cz;
+      }
+    }
+    if (refX === undefined) {
+      const ref = this._hasLastPose ? this._lastCamPos : this._lastCarPos;
+      refX = ref.x;
+      refY = ref.y;
+      refZ = ref.z;
+    }
     const maxD2 = 120 * 120;
     const top = this._rivalTop;
     let topCount = 0;
@@ -3426,18 +3472,43 @@ export class RaceEffects {
         if (
           Number.isFinite(exU) && Number.isFinite(exV) &&
           this._exhaustProj.z >= -1 && this._exhaustProj.z <= 1 &&
-          exDist > 1.35 && exDist < 24.0 &&
+          exDist > 1.35 && exDist < 42.0 &&
           exU > 0.04 && exU < 0.96 && exV > 0.04 && exV < 0.96
         ) {
           this._exhaustHint.u = exU;
           this._exhaustHint.v = exV;
-          this._exhaustHint.heat = rawHeat * (1.0 - Math.max(0, (exDist - 12.0) / 12.0));
+          this._exhaustHint.depth = exDist;
+          this._exhaustHint.viewDist = exDist;
+          this._exhaustHint.heat = rawHeat * (1.0 - Math.max(0, (exDist - 14.0) / 28.0));
           exVis = this._exhaustHint.heat > 0.04;
         }
+        // Publish live screen-space car chassis projection for dynamic TV/chase motion-blur protection
+        this._carProj.copy(carGroup.position).addScaledVector(this._up, 0.45);
+        const carDist = this._carProj.distanceTo(camera.position);
+        this._carProj.project(camera);
+        const carU = this._carProj.x * 0.5 + 0.5;
+        const carV = this._carProj.y * 0.5 + 0.5;
+        if (
+          Number.isFinite(carU) && Number.isFinite(carV) &&
+          this._carProj.z >= -1 && this._carProj.z <= 1 &&
+          carDist > 0.5
+        ) {
+          this._carScreenHint.u = carU;
+          this._carScreenHint.v = carV;
+          this._carScreenHint.depth = carDist;
+          this._carScreenHint.visible = true;
+        } else {
+          this._carScreenHint.visible = false;
+        }
+      } else {
+        this._carScreenHint.visible = false;
       }
       this._exhaustHint.visible = exVis;
       if (!exVis) this._exhaustHint.heat = 0;
-      if (this.scene?.userData) this.scene.userData.apexExhaustHint = this._exhaustHint;
+      if (this.scene?.userData) {
+        this.scene.userData.apexExhaustHint = this._exhaustHint;
+        this.scene.userData.apexCarScreenHint = this._carScreenHint;
+      }
     }
 
     // ---- Update permanent crash-spark flash & flickering engine-bay fire PointLight

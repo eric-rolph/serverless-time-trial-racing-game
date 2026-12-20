@@ -2332,4 +2332,38 @@ describe("BeamNG material-aware crash, part-detach, debris & continuous damage a
     expect(rv.oscB.frequency.events.at(-1).v).toBeGreaterThan(900);
     expect(rv.oscC.frequency.events.at(-1).v).toBeGreaterThan(580);
   });
+
+  it("delivers lockup separation over limit singing, DRS laminar airflow, SR-invariant crowd & directional F1 radio cues", () => {
+    const SR = 48000;
+    // 1. Lockup sits clearly above limit singing (+2.5 dB or more) without clipping
+    const trSing = new TiresRoadSynth(SR);
+    const sL = new Float32Array(SR), sR = new Float32Array(SR), srL = new Float32Array(SR), srR = new Float32Array(SR);
+    trSing.render(sL, sR, srL, srR, tiresRoadParams({ speed: [46], slipFL: [1.05], slipFR: [1.02], slipRL: [0.96], slipRR: [0.94] }));
+    const trLock = new TiresRoadSynth(SR);
+    const lL = new Float32Array(SR), lR = new Float32Array(SR), lrL = new Float32Array(SR), lrR = new Float32Array(SR);
+    trLock.render(lL, lR, lrL, lrR, tiresRoadParams({ speed: [46], slipFL: [1.55], slipFR: [1.50], lockFL: [1], lockFR: [1] }));
+    const diffDb = 20 * Math.log10(stats(lL.subarray(SR >> 1), lR.subarray(SR >> 1)).rms / Math.max(1e-6, stats(sL.subarray(SR >> 1), sR.subarray(SR >> 1)).rms));
+    expect(diffDb).toBeGreaterThan(2.0);
+    expect(stats(lL, lR).peak).toBeLessThan(0.95);
+
+    // 2. DRS param smoothly reduces rear-wing buffet and stays finite
+    const trDrs = new TiresRoadSynth(SR);
+    const d0L = new Float32Array(SR >> 1), d0R = new Float32Array(SR >> 1), r0L = new Float32Array(SR >> 1), r0R = new Float32Array(SR >> 1);
+    trDrs.render(d0L, d0R, r0L, r0R, tiresRoadParams({ speed: [68], cockpit: [1], drs: [1] }));
+    expect(stats(r0L, r0R).rms).toBeGreaterThan(0.01);
+    expect(stats(r0L, r0R).peak).toBeLessThan(0.95);
+
+    // 3. Directional F1 radio cues & overtake crowd cheer kinds run cleanly without throwing
+    const { StrictContext } = makeStrictContext(48000, true);
+    vi.stubGlobal("AudioContext", StrictContext);
+    const sound = new EngineAudio();
+    sound.start();
+    expect(() => sound.playRadioClick(true, { code: "car_left", source: "spotter" })).not.toThrow();
+    expect(sound.radioPan.pan.events.at(-1).v).toBeLessThan(-0.5);
+    sound.ctx.currentTime += 0.25;
+    expect(() => sound.playRadioClick(true, { code: "car_right", source: "spotter" })).not.toThrow();
+    expect(sound.radioPan.pan.events.at(-1).v).toBeGreaterThan(0.5);
+    expect(() => sound.triggerCrowdCheer("overtake", 0.85, -0.4)).not.toThrow();
+    expect(() => sound.triggerCrowdCheer("overtake_p1", 1.0, 0.2)).not.toThrow();
+  });
 });

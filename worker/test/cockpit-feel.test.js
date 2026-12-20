@@ -404,4 +404,41 @@ describe("iRacing Brake Force Factor (brakeCurve) & pre-limit tire audio", () =>
     // Front bite frequency stays distinctly higher than rear bite frequency
     expect(audio.tires[0].bite.frequency.value).toBeGreaterThan(audio.tires[2].bite.frequency.value + 350);
   });
+
+  it("fixes countersteer look-to-apex sign, exposes banking gradeRoll, and reacts to 400 Hz damage/scrape cues", () => {
+    const cf = new CockpitFeel();
+    // Right-hand corner (latG < 0 -> -X toward right apex, velSlip > 0 tail sliding left) with left countersteer (steer > 0):
+    // driver must keep gazing INTO the right corner / velocity vector (negative lookYaw), NOT snap left!
+    const qLevel = { x: 0, y: 0, z: 0, w: 1 };
+    const wheels = flatWheels(0.05);
+    wheels[2].slipAngle = -0.22;
+    wheels[3].slipAngle = -0.22;
+    let out;
+    for (let i = 0; i < 40; i++) {
+      out = cf.step({
+        dtSec: 0.016, quat: qLevel, wheels, speed: 42, latG: -1.4, lonG: 0,
+        steer: 0.35, gear: 3, rackNm: 6, velSlip: 0.18,
+      });
+    }
+    expect(out.lookYaw).toBeLessThan(0);
+
+    // Banked chassis exposes finite gradeRoll and resets cleanly to 0
+    const s = Math.sin(0.07), c = Math.cos(0.07);
+    const qBank = { x: 0, y: 0, z: s, w: c };
+    for (let i = 0; i < 60; i++) {
+      out = cf.step({ dtSec: 0.016, quat: qBank, wheels, speed: 35, latG: 0, lonG: 0, steer: 0, gear: 3 });
+    }
+    expect(Math.abs(out.gradeRoll)).toBeGreaterThan(0.05);
+    cf.reset();
+    expect(cf.out.gradeRoll).toBe(0);
+
+    // 400 Hz scrape & bumpstop shock inject finite cockpit head & rack cues
+    const shockOut = cf.step({
+      dtSec: 0.016, quat: qLevel, wheels, speed: 48, latG: 0, lonG: 0, steer: 0, gear: 4,
+      subtickShock: { maxVel: 2.2, bumpstop: 0.85, asymVel: 1.5 },
+      scrapeIntensity: 0.7, wheelDamage: [0.6, 0, 0, 0], engineDamage: 0.5,
+    });
+    expect(Number.isFinite(shockOut.headY)).toBe(true);
+    expect(Math.abs(shockOut.rackKick)).toBeGreaterThan(0.001);
+  });
 });

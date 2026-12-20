@@ -1384,6 +1384,8 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -4,
   });
+  playerBoxMat.userData.allowTransparentAtmo = true;
+  playerBoxMat.userData.pitBoxDecal = true;
   const rivalBoxMat = new THREE.MeshStandardMaterial({
     map: boxTexRival,
     transparent: true,
@@ -1392,6 +1394,8 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -4,
   });
+  rivalBoxMat.userData.allowTransparentAtmo = true;
+  rivalBoxMat.userData.pitBoxDecal = true;
 
   for (const bx of boxes) {
     const p = pitPos(bx.along, 0.060, bx.zOff);
@@ -1526,11 +1530,58 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
       }
     }
 
-    // 4 Pit Crew Mechanics + Lollipop Board animated purely via shader uniform pitBoxUniform!
+    // 4 Pit Crew Mechanics + Lollipop Board with subtle GPU vertex idle-breathing & ready-stance sway!
     // pitBoxUniform.value = Vector4(active, servicing, released, time)
-    const crewSuitMat = new THREE.MeshStandardMaterial({ color: 0xd82420, roughness: 0.58, metalness: 0.08 });
-    const crewHelmetMat = new THREE.MeshStandardMaterial({ color: 0xf4f6f8, roughness: 0.22, metalness: 0.28 });
-    const crewVisorMat = new THREE.MeshStandardMaterial({ color: 0x141a24, roughness: 0.14, metalness: 0.82 });
+    const pitGroundYUniform = { value: bp[1] };
+    const applyPitCrewIdleShader = (mat, cacheKey) => {
+      mat.userData.hasAtmo = true;
+      mat.customProgramCacheKey = () => cacheKey;
+      mat.onBeforeCompile = (shader) => {
+        shader.uniforms.uWindTime = windUniform;
+        shader.uniforms.uPitBox = pitBoxUniform;
+        shader.uniforms.uPitGroundY = pitGroundYUniform;
+        shader.vertexShader = shader.vertexShader
+          .replace(
+            "#include <common>",
+            "#include <common>\nuniform float uWindTime;\nuniform vec4 uPitBox;\nuniform float uPitGroundY;",
+          )
+          .replace(
+            "#include <project_vertex>",
+            `#include <project_vertex>
+            vec3 pitCrewWp = (modelMatrix * vec4(transformed, 1.0)).xyz;
+            vec3 pitCrewOrg = (modelMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+            float pitCrewH = smoothstep(0.55, 1.62, pitCrewWp.y - uPitGroundY);
+            float pitCrewPh = pitCrewOrg.x * 0.37 + pitCrewOrg.z * 0.29;
+            float pitCrewAlert = 1.0 + 0.55 * max(uPitBox.x, uPitBox.y);
+            float pitBreath = sin(uWindTime * (2.10 * pitCrewAlert) + pitCrewPh) * 0.013 * pitCrewH;
+            float pitShift = sin(uWindTime * (0.95 * pitCrewAlert) + pitCrewPh * 1.6) * 0.022 * pitCrewH * pitCrewH;
+            vec3 pitDeltaW = vec3(pitShift, pitBreath, pitShift * 0.45);
+            mvPosition.xyz += (viewMatrix * vec4(pitDeltaW, 0.0)).xyz;
+            gl_Position = projectionMatrix * mvPosition;`,
+          );
+        applyWorldAtmosphere?.(shader, {
+          cloudShadows: true,
+          dualCascade: true,
+          aerialPerspective: true,
+          cloudStrength: 0.60,
+          farFadeStart: 145.0,
+          farFadeEnd: 215.0,
+        });
+      };
+      return mat;
+    };
+    const crewSuitMat = applyPitCrewIdleShader(
+      new THREE.MeshStandardMaterial({ color: 0xd82420, roughness: 0.58, metalness: 0.08 }),
+      "ApexPitCrewSuit2026_v1",
+    );
+    const crewHelmetMat = applyPitCrewIdleShader(
+      new THREE.MeshStandardMaterial({ color: 0xf4f6f8, roughness: 0.22, metalness: 0.28 }),
+      "ApexPitCrewHelmet2026_v1",
+    );
+    const crewVisorMat = applyPitCrewIdleShader(
+      new THREE.MeshStandardMaterial({ color: 0x141a24, roughness: 0.14, metalness: 0.82 }),
+      "ApexPitCrewVisor2026_v1",
+    );
 
     const makeMechanic = (mx, mz, faceYaw, isLollipop = false) => {
       const m = new THREE.Group();
@@ -2483,33 +2534,114 @@ function buildRaceDayOps(layout, track = null, venue = "APEX CIRCUIT") {
     pad.position.set(0, -0.30, 0);
     medGroup.add(pad);
 
-    // 1. FIA Safety Car (metallic silver coupe + crimson stripes + amber/green lightbar)
+    // Shared motorsport vehicle materials (grounded cleanly on pad top y = +0.05, zero PointLights!)
+    const padTopY = 0.05;
+    const tireRubberMat = new THREE.MeshStandardMaterial({ color: 0x181a1e, roughness: 0.88, metalness: 0.04 });
+    const alloyRimMat = new THREE.MeshStandardMaterial({ color: 0xcfd6e0, roughness: 0.24, metalness: 0.88 });
+    const carbonTrimMat = new THREE.MeshStandardMaterial({ color: 0x1c2028, roughness: 0.44, metalness: 0.32 });
+    const tintedGlassMat = new THREE.MeshStandardMaterial({ color: 0x101824, roughness: 0.10, metalness: 0.88 });
+    const headLedMat = new THREE.MeshStandardMaterial({ color: 0xf4f9ff, emissive: 0xd8eeff, emissiveIntensity: 1.65, roughness: 0.15 });
+    const tailLedMat = new THREE.MeshStandardMaterial({ color: 0xd81818, emissive: 0xff1e18, emissiveIntensity: 1.75, roughness: 0.18 });
+    const addWheelSet = (parent, xOff, zFront, zRear, rTire, wTire, rRim) => {
+      const tireGeo = new THREE.CylinderGeometry(rTire, rTire, wTire, 14);
+      tireGeo.rotateZ(Math.PI * 0.5);
+      const rimGeo = new THREE.CylinderGeometry(rRim, rRim, wTire + 0.018, 10);
+      rimGeo.rotateZ(Math.PI * 0.5);
+      for (const sx of [-1, 1]) {
+        for (const wz of [zFront, zRear]) {
+          const tire = new THREE.Mesh(tireGeo, tireRubberMat);
+          tire.position.set(sx * xOff, rTire, wz);
+          tire.castShadow = true;
+          parent.add(tire);
+          const rim = new THREE.Mesh(rimGeo, alloyRimMat);
+          rim.position.set(sx * xOff, rTire, wz);
+          parent.add(rim);
+        }
+      }
+    };
+
+    // 1. FIA Safety Car (metallic silver GT coupe, 4 alloy wheels, slanted glass, hood, rear wing & FIA LED lightbar)
     const sc = new THREE.Group();
-    sc.position.set(-1.6, 0, 1.4);
-    const scBody = new THREE.Mesh(
-      new THREE.BoxGeometry(1.92, 0.76, 4.65),
-      new THREE.MeshStandardMaterial({ color: 0xd0d6de, roughness: 0.24, metalness: 0.78 }),
-    );
-    scBody.position.y = 0.66;
+    sc.name = "FIA Safety Car";
+    sc.position.set(-1.6, padTopY, 1.4);
+    addWheelSet(sc, 0.88, 1.38, -1.36, 0.34, 0.26, 0.22);
+    const scPaintMat = new THREE.MeshStandardMaterial({ color: 0xd4dae2, roughness: 0.22, metalness: 0.80 });
+    const scAccentMat = new THREE.MeshStandardMaterial({ color: 0xd82020, roughness: 0.34, metalness: 0.24 });
+    // Carbon front splitter, side skirts & rear diffuser
+    const scSplitter = new THREE.Mesh(new THREE.BoxGeometry(1.94, 0.12, 4.62), carbonTrimMat);
+    scSplitter.position.set(0, 0.24, 0.0);
+    sc.add(scSplitter);
+    // Main sculpted lower GT chassis
+    const scBody = new THREE.Mesh(new THREE.BoxGeometry(1.90, 0.54, 4.56), scPaintMat);
+    scBody.position.set(0, 0.56, 0.0);
     scBody.castShadow = true;
     sc.add(scBody);
-    const scCab = new THREE.Mesh(
-      new THREE.BoxGeometry(1.64, 0.54, 2.05),
-      new THREE.MeshStandardMaterial({ color: 0x1a222c, roughness: 0.16, metalness: 0.82 }),
-    );
-    scCab.position.set(0, 1.24, -0.2);
-    sc.add(scCab);
-    const scBar = new THREE.Mesh(
-      new THREE.BoxGeometry(1.18, 0.14, 0.26),
-      new THREE.MeshStandardMaterial({ color: 0xffa818, emissive: 0xff9200, emissiveIntensity: 1.8, roughness: 0.2 }),
-    );
-    scBar.position.set(0, 1.58, -0.15);
-    sc.add(scBar);
+    // Sculpted sloping front hood & nose deck
+    const scHood = new THREE.Mesh(new THREE.BoxGeometry(1.76, 0.16, 1.52), scPaintMat);
+    scHood.position.set(0, 0.82, 1.42);
+    scHood.rotation.x = 0.085;
+    sc.add(scHood);
+    // Crimson FIA side livery stripes
+    for (const sx of [-0.955, 0.955]) {
+      const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.12, 3.65), scAccentMat);
+      stripe.position.set(sx, 0.56, -0.05);
+      sc.add(stripe);
+    }
+    // Sculpted GT roof + slanted tinted front windshield + slanted fastback rear glass + side windows
+    const scRoof = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.10, 1.42), scPaintMat);
+    scRoof.position.set(0, 1.32, -0.26);
+    scRoof.castShadow = true;
+    sc.add(scRoof);
+    const scCabCore = new THREE.Mesh(new THREE.BoxGeometry(1.52, 0.44, 1.56), tintedGlassMat);
+    scCabCore.position.set(0, 1.06, -0.26);
+    sc.add(scCabCore);
+    const scWindshield = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.58, 0.08), tintedGlassMat);
+    scWindshield.position.set(0, 1.06, 0.68);
+    scWindshield.rotation.x = -0.62;
+    sc.add(scWindshield);
+    const scRearGlass = new THREE.Mesh(new THREE.BoxGeometry(1.44, 0.56, 0.08), tintedGlassMat);
+    scRearGlass.position.set(0, 1.06, -1.20);
+    scRearGlass.rotation.x = 0.68;
+    sc.add(scRearGlass);
+    // Low-drag rear GT wing on twin swan-neck pylons
+    const scWing = new THREE.Mesh(new THREE.BoxGeometry(1.76, 0.06, 0.28), carbonTrimMat);
+    scWing.position.set(0, 1.08, -2.06);
+    sc.add(scWing);
+    for (const px of [-0.52, 0.52]) {
+      const pylon = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.26, 0.16), carbonTrimMat);
+      pylon.position.set(px, 0.94, -2.02);
+      sc.add(pylon);
+    }
+    // Headlight & taillight clusters
+    for (const lx of [-0.66, 0.66]) {
+      const hl = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.11, 0.06), headLedMat);
+      hl.position.set(lx, 0.64, 2.28);
+      sc.add(hl);
+      const tl = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.10, 0.06), tailLedMat);
+      tl.position.set(lx, 0.68, -2.28);
+      sc.add(tl);
+    }
+    // Aerodynamic FIA roof LED lightbar (dark central bridge + glowing amber/green LED banks)
+    const scBarBase = new THREE.Mesh(new THREE.BoxGeometry(1.24, 0.07, 0.24), carbonTrimMat);
+    scBarBase.position.set(0, 1.40, -0.22);
+    sc.add(scBarBase);
+    const scAmberMat = new THREE.MeshStandardMaterial({ color: 0xffb018, emissive: 0xff9400, emissiveIntensity: 2.1, roughness: 0.16 });
+    const scGreenMat = new THREE.MeshStandardMaterial({ color: 0x24e870, emissive: 0x18e060, emissiveIntensity: 2.0, roughness: 0.16 });
+    for (const bx of [-0.42, 0.42]) {
+      const pod = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.11, 0.22), scAmberMat);
+      pod.position.set(bx, 1.47, -0.22);
+      sc.add(pod);
+    }
+    const scMidLed = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.11, 0.22), scGreenMat);
+    scMidLed.position.set(0, 1.47, -0.22);
+    sc.add(scMidLed);
     medGroup.add(sc);
 
-    // 2. Trackside Medical Ambulance ("MEDICAL · RESCUE 1")
+    // 2. Trackside Medical Ambulance ("MEDICAL · RESCUE 1", 4 heavy wheels, sculpted cab/hood, slanted glass & LED bar)
     const amb = new THREE.Group();
-    amb.position.set(1.75, 0, -0.8);
+    amb.name = "Trackside Medical Ambulance";
+    amb.position.set(1.75, padTopY, -0.8);
+    addWheelSet(amb, 0.98, 1.72, -1.62, 0.40, 0.28, 0.24);
     const ambTex = makeCanvasTexture(256, 128, (ctx, w, h) => {
       ctx.fillStyle = "#f4f6fa";
       ctx.fillRect(0, 0, w, h);
@@ -2520,19 +2652,71 @@ function buildRaceDayOps(layout, track = null, venue = "APEX CIRCUIT") {
       ctx.fillRect(w * 0.45, h * 0.14, w * 0.10, h * 0.34);
       ctx.fillRect(w * 0.38, h * 0.25, w * 0.24, h * 0.12);
     });
+    const ambWhiteMat = new THREE.MeshStandardMaterial({ color: 0xf2f5fa, roughness: 0.36, metalness: 0.12 });
+    // Dark chassis frame & front/rear rescue bumpers
+    const ambFrame = new THREE.Mesh(new THREE.BoxGeometry(2.08, 0.28, 5.42), carbonTrimMat);
+    ambFrame.position.set(0, 0.42, 0.0);
+    amb.add(ambFrame);
+    // High-roof rear medical bay box (exact livery & rear bounds)
     const ambBox = new THREE.Mesh(
-      new THREE.BoxGeometry(2.15, 2.25, 5.4),
+      new THREE.BoxGeometry(2.14, 1.94, 3.68),
       new THREE.MeshStandardMaterial({ map: ambTex, roughness: 0.38, metalness: 0.10 }),
     );
-    ambBox.position.y = 1.45;
+    ambBox.position.set(0, 1.50, -0.84);
     ambBox.castShadow = true;
     amb.add(ambBox);
-    const ambBar = new THREE.Mesh(
-      new THREE.BoxGeometry(1.45, 0.18, 0.28),
-      new THREE.MeshStandardMaterial({ color: 0xff2820, emissive: 0xff1c14, emissiveIntensity: 1.9, roughness: 0.2 }),
-    );
-    ambBar.position.set(0, 2.66, 2.15);
-    amb.add(ambBar);
+    // Sculpted forward cab lower body + sloped front hood + dark grille
+    const ambCabLow = new THREE.Mesh(new THREE.BoxGeometry(2.02, 0.86, 1.62), ambWhiteMat);
+    ambCabLow.position.set(0, 0.94, 1.80);
+    ambCabLow.castShadow = true;
+    amb.add(ambCabLow);
+    const ambHood = new THREE.Mesh(new THREE.BoxGeometry(1.94, 0.18, 0.86), ambWhiteMat);
+    ambHood.position.set(0, 1.34, 2.22);
+    ambHood.rotation.x = 0.22;
+    amb.add(ambHood);
+    const ambGrille = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.38, 0.08), carbonTrimMat);
+    ambGrille.position.set(0, 0.92, 2.62);
+    amb.add(ambGrille);
+    // Slanted tinted cab windshield, side cab glass & sculpted cab roof fairing
+    const ambCabTop = new THREE.Mesh(new THREE.BoxGeometry(1.92, 0.68, 0.92), ambWhiteMat);
+    ambCabTop.position.set(0, 1.74, 1.46);
+    amb.add(ambCabTop);
+    const ambWindshield = new THREE.Mesh(new THREE.BoxGeometry(1.82, 0.72, 0.08), tintedGlassMat);
+    ambWindshield.position.set(0, 1.72, 1.96);
+    ambWindshield.rotation.x = -0.34;
+    amb.add(ambWindshield);
+    for (const sx of [-0.97, 0.97]) {
+      const sideWin = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.56, 0.74), tintedGlassMat);
+      sideWin.position.set(sx, 1.74, 1.50);
+      amb.add(sideWin);
+    }
+    const ambFairing = new THREE.Mesh(new THREE.BoxGeometry(1.98, 0.34, 0.78), ambWhiteMat);
+    ambFairing.position.set(0, 2.24, 1.38);
+    ambFairing.rotation.x = 0.24;
+    amb.add(ambFairing);
+    // Glowing headlights & rear crimson taillights
+    for (const lx of [-0.74, 0.74]) {
+      const hl = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.18, 0.06), headLedMat);
+      hl.position.set(lx, 0.96, 2.62);
+      amb.add(hl);
+      const tl = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.42, 0.06), tailLedMat);
+      tl.position.set(lx * 1.12, 0.98, -2.69);
+      amb.add(tl);
+    }
+    // Glowing FIA Emergency LED lightbar atop cab brow (red/white/red banks)
+    const ambBarMount = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.08, 0.28), carbonTrimMat);
+    ambBarMount.position.set(0, 2.48, 1.48);
+    amb.add(ambBarMount);
+    const ambRedLedMat = new THREE.MeshStandardMaterial({ color: 0xff2820, emissive: 0xff1c14, emissiveIntensity: 2.2, roughness: 0.16 });
+    const ambWhtLedMat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xdcf0ff, emissiveIntensity: 2.0, roughness: 0.16 });
+    for (const bx of [-0.50, 0.50]) {
+      const led = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.14, 0.24), ambRedLedMat);
+      led.position.set(bx, 2.57, 1.48);
+      amb.add(led);
+    }
+    const ambMidLed = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.14, 0.24), ambWhtLedMat);
+    ambMidLed.position.set(0, 2.57, 1.48);
+    amb.add(ambMidLed);
     medGroup.add(amb);
 
     group.add(medGroup);
@@ -2564,17 +2748,34 @@ export function buildRaceDayWorld(layout, windUniform, carPosUniform, crowdCheer
   if (ops) root.add(ops);
 
   // Wire dual-cascade shadows, cloud shadows & directional aerial perspective across all opaque
-  // race-day materials (pit buildings/gantries/crew, RVs, fan zone, jumbotrons, medical bay).
+  // race-day materials AND transparent pit-box tarmac decals (so Box #27 reacts to cloud shadows & rain!).
   const wiredAtmoMats = new Set();
   const wireOpaqueRaceDayMat = (m) => {
-    if (!m || wiredAtmoMats.has(m) || m.userData?.hasAtmo || m.transparent || !m.isMeshStandardMaterial) return;
+    if (!m || wiredAtmoMats.has(m) || m.userData?.hasAtmo || (m.transparent && !m.userData?.allowTransparentAtmo) || !m.isMeshStandardMaterial) return;
     wiredAtmoMats.add(m);
     m.userData.hasAtmo = true;
+    const isPitDecal = Boolean(m.userData?.pitBoxDecal);
     const prevKey = typeof m.customProgramCacheKey === "function" ? m.customProgramCacheKey() : "";
     const prevCompile = m.onBeforeCompile;
-    m.customProgramCacheKey = () => (prevKey ? `${prevKey}_atmo` : "ApexRaceDayAtmo2026_v1");
+    m.customProgramCacheKey = () => (prevKey ? `${prevKey}_atmo` : (isPitDecal ? "ApexRaceDayPitDecalAtmo2026_v1" : "ApexRaceDayAtmo2026_v1"));
     m.onBeforeCompile = function (shader, renderer) {
       prevCompile?.call(this, shader, renderer);
+      if (isPitDecal) {
+        shader.uniforms.uPitDecalWet = WORLD_ATMO.uWetness;
+        shader.fragmentShader = shader.fragmentShader
+          .replace("#include <common>", "#include <common>\nuniform float uPitDecalWet;")
+          .replace(
+            "#include <color_fragment>",
+            `#include <color_fragment>
+            float pitW = clamp(uPitDecalWet, 0.0, 1.0);
+            diffuseColor.rgb *= mix(1.0, 0.64, pitW);`,
+          )
+          .replace(
+            "#include <roughnessmap_fragment>",
+            `#include <roughnessmap_fragment>
+            roughnessFactor = mix(roughnessFactor, 0.16, clamp(uPitDecalWet, 0.0, 1.0));`,
+          );
+      }
       applyWorldAtmosphere?.(shader, {
         cloudShadows: true,
         dualCascade: true,

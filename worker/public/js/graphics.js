@@ -15,23 +15,29 @@ export function graphicsControls(renderer, pipeline) {
   const budget = new FrameBudget(Number(target.value));
   let live = false, visible = false, gpu = 0, frames = 0, start = 0, nextQuery = 0;
   const times = new Float32Array(240);
-  let last = 0, count = 0;
+  let last = 0, rafLast = 0, count = 0;
 
   function reset() {
     timer.clear();
     budget.reset(Number(target.value));
     pipeline.scale = 1;
     live = false;
-    gpu = frames = start = last = count = nextQuery = 0;
+    gpu = frames = start = last = rafLast = count = nextQuery = 0;
   }
 
   function refresh() {
     reset();
-    const canAdapt = Boolean(timer.ext && pipeline.enabled && $("postFx").checked);
+    const postReady = Boolean(pipeline.enabled && $("postFx").checked);
+    const hasGpuTimer = Boolean(timer.ext);
+    const canAdapt = postReady;
     target.disabled = !canAdapt;
-    $("frameHint").textContent = !canAdapt
-      ? "Requires post effects"
-      : budget.target ? "Dynamic scale" : "Fixed";
+    $("frameHint").textContent = !postReady
+      ? "Enable Post-FX for dynamic scale"
+      : !budget.target
+        ? "Fixed"
+        : hasGpuTimer
+          ? "Dynamic scale"
+          : "Dynamic scale (frame pacing)";
     visible = stats.checked;
     panel.hidden = !visible;
   }
@@ -59,15 +65,28 @@ export function graphicsControls(renderer, pipeline) {
     }
     const adaptive = live && !target.disabled && budget.target && pipeline.enabled;
     if (!adaptive && !visible) return;
-    if (now >= nextQuery) {
-      const ms = timer.poll();
-      if (ms != null && ms>0) {
-        gpu = gpu ? gpu*.78 + ms*.22 : ms;
-        if (adaptive) budget.sample(ms);
+    if (timer.ext) {
+      if (now >= nextQuery) {
+        const ms = timer.poll();
+        if (ms != null && ms > 0) {
+          gpu = gpu ? gpu * .78 + ms * .22 : ms;
+          if (adaptive) budget.sample(ms);
+        }
+        pipeline.scale = adaptive ? budget.scale : 1;
+        timer.begin();
+        nextQuery = now + 48;
       }
-      pipeline.scale = adaptive ? budget.scale : 1;
-      timer.begin();
-      nextQuery = now + 48;
+    } else if (adaptive) {
+      // Cross-browser smooth rAF frame-time governor fallback (skip hidden tabs)
+      const hidden = typeof document !== "undefined" && document.hidden;
+      if (!hidden && rafLast && now > rafLast) {
+        budget.sampleFrame(now - rafLast);
+      }
+      rafLast = hidden ? 0 : now;
+      pipeline.scale = budget.scale;
+    } else {
+      rafLast = 0;
+      pipeline.scale = 1;
     }
     if (visible) {
       if (!start) start = now;

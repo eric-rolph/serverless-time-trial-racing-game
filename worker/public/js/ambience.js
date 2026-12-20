@@ -119,7 +119,7 @@ function applyArchConcreteShader(mat, cacheKey) {
     applyWorldAtmosphere?.(shader, {
       cloudShadows: true,
       dualCascade: true,
-      aerialPerspective: false,
+      aerialPerspective: true,
       cloudStrength: 0.62,
       farFadeStart: 145.0,
       farFadeEnd: 215.0,
@@ -2578,7 +2578,7 @@ function applyCrowdArticulatedShader(mat, windUniform, carPosUniform, cacheKey =
     applyWorldAtmosphere?.(shader, {
       cloudShadows: true,
       dualCascade: true,
-      aerialPerspective: false,
+      aerialPerspective: true,
       cloudStrength: 0.62,
       farFadeStart: 145.0,
       farFadeEnd: 215.0,
@@ -2939,7 +2939,7 @@ function createCrowdAssets(windUniform, carPosUniform, crowdCheerUniform = null)
     applyWorldAtmosphere?.(shader, {
       cloudShadows: true,
       dualCascade: true,
-      aerialPerspective: false,
+      aerialPerspective: true,
       cloudStrength: 0.62,
       farFadeStart: 145.0,
       farFadeEnd: 215.0,
@@ -3028,7 +3028,7 @@ function createCrowdAssets(windUniform, carPosUniform, crowdCheerUniform = null)
     applyWorldAtmosphere?.(shader, {
       cloudShadows: true,
       dualCascade: true,
-      aerialPerspective: false,
+      aerialPerspective: true,
       cloudStrength: 0.62,
       farFadeStart: 145.0,
       farFadeEnd: 215.0,
@@ -3748,9 +3748,9 @@ function balloonEnvelopeTexture(palette) {
   });
 }
 
-/** 256×256 procedural raked FIA gravel-trap pebble albedo + Sobel normal map. */
+/** 512×512 procedural raked FIA gravel-trap pebble albedo + Sobel normal + wet-reactive roughness map. */
 function gravelTrapPBRMaps() {
-  const N = 256;
+  const N = 512;
   const mask = N - 1;
   const height = new Float32Array(N * N);
   const cMap = document.createElement("canvas");
@@ -3758,52 +3758,76 @@ function gravelTrapPBRMaps() {
   const gMap = cMap.getContext("2d");
   const img = gMap.createImageData(N, N);
   const d = img.data;
+
+  const cRough = document.createElement("canvas");
+  cRough.width = cRough.height = N;
+  const gRough = cRough.getContext("2d");
+  const imgRough = gRough.createImageData(N, N);
+  const dRough = imgRough.data;
+
   let s = 0x6c8e9a31;
   const rnd = () => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0), s / 4294967296);
 
-  // Base longitudinal FIA raked gravel trap grooves (parallel to V across gravel width)
+  // Base longitudinal FIA raked gravel trap ribs (12 subtle asymmetric parallel furrows per tile)
+  const rakeProfile = new Float32Array(N);
   for (let y = 0; y < N; y++) {
-    // 10 crisp parallel rake furrows across each tile
-    const rake = Math.sin((y / N) * Math.PI * 20) * 0.10;
+    const phi = (y / N) * Math.PI * 24;
+    const rib = Math.sin(phi) * 0.11 + Math.sin(phi * 2.0 + 0.35) * 0.028;
+    rakeProfile[y] = rib;
+    const row = y * N;
     for (let x = 0; x < N; x++) {
-      height[y * N + x] = 0.45 + rake + (rnd() - 0.5) * 0.22;
+      height[row + x] = 0.44 + rib + (rnd() - 0.5) * 0.20;
     }
   }
-  // Scatter thousands of rounded river-stone gravel pebbles into heightfield
+  // Scatter multi-scale rounded river-stone gravel pebbles into 512² heightfield
   const stoneTint = new Float32Array(N * N);
-  for (let k = 0; k < 4600; k++) {
+  const pebbleCrown = new Float32Array(N * N);
+  for (let k = 0; k < 11800; k++) {
     const cx = (rnd() * N) | 0;
     const cy = (rnd() * N) | 0;
-    const r = 1 + ((rnd() * 2.4) | 0);
-    const hVal = 0.26 + rnd() * 0.24;
-    const tint = (rnd() - 0.5) * 0.55;
+    const r = 1 + ((rnd() * 3.1) | 0);
+    const hVal = 0.24 + rnd() * 0.26;
+    const tint = (rnd() - 0.5) * 0.58;
+    const rInv = 1 / ((r + 0.45) * (r + 0.45));
     for (let dy = -r; dy <= r; dy++) {
       const py = ((cy + dy) & mask) * N;
       for (let dx = -r; dx <= r; dx++) {
-        const d2 = (dx * dx + dy * dy) / ((r + 0.4) * (r + 0.4));
+        const d2 = (dx * dx + dy * dy) * rInv;
         if (d2 > 1) continue;
+        const dome = 1 - d2;
         const idx = py + ((cx + dx) & mask);
-        height[idx] += hVal * (1 - d2);
+        height[idx] += hVal * dome;
         stoneTint[idx] = tint;
+        if (dome > pebbleCrown[idx]) pebbleCrown[idx] = dome;
       }
     }
   }
   for (let y = 0; y < N; y++) {
-    const rakeShade = 1 + Math.sin((y / N) * Math.PI * 20) * 0.045;
+    const rib = rakeProfile[y];
+    const rakeShade = 1 + rib * 0.48;
+    const row = y * N;
     for (let x = 0; x < N; x++) {
-      const idx = y * N + x;
+      const idx = row + x;
       const h = height[idx];
       const t = stoneTint[idx];
+      const crown = pebbleCrown[idx];
       const lum = (138 + (h - 0.5) * 58 + t * 44) * rakeShade;
       const o = idx * 4;
-      d[o]     = Math.max(40, Math.min(230, Math.round(lum * 1.07)));
-      d[o + 1] = Math.max(38, Math.min(220, Math.round(lum * 0.99)));
-      d[o + 2] = Math.max(32, Math.min(205, Math.round(lum * 0.82)));
+      d[o]     = Math.max(40, Math.min(232, Math.round(lum * 1.07)));
+      d[o + 1] = Math.max(38, Math.min(222, Math.round(lum * 0.99)));
+      d[o + 2] = Math.max(32, Math.min(206, Math.round(lum * 0.82)));
       d[o + 3] = 255;
+
+      // Roughness map: rounded river-stone crowns ~0.81, gritty raked trough pockets ~0.97
+      const rVal = 0.965 - crown * 0.145 - Math.max(0, rib) * 0.08 + (rnd() - 0.5) * 0.03;
+      const rByte = Math.max(188, Math.min(252, Math.round(rVal * 255)));
+      dRough[o] = dRough[o + 1] = dRough[o + 2] = rByte;
+      dRough[o + 3] = 255;
     }
   }
   gMap.putImageData(img, 0, 0);
-  const cNorm = sobelNormalCanvas(height, N, N, 1.45);
+  gRough.putImageData(imgRough, 0, 0);
+  const cNorm = sobelNormalCanvas(height, N, N, 1.55);
   const setup = (canvas, srgb) => {
     const t = new THREE.CanvasTexture(canvas);
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
@@ -3811,7 +3835,11 @@ function gravelTrapPBRMaps() {
     if (srgb) t.colorSpace = THREE.SRGBColorSpace;
     return t;
   };
-  return { map: setup(cMap, true), normalMap: setup(cNorm, false) };
+  return {
+    map: setup(cMap, true),
+    normalMap: setup(cNorm, false),
+    roughnessMap: setup(cRough, false),
+  };
 }
 
 /** 512×256 weathered precast FIA concrete pit/straight wall albedo + normal map. */
@@ -4689,7 +4717,7 @@ function straightFencing(group, spans, steel, zinc, groundHit = null, precompute
     applyWorldAtmosphere?.(shader, {
       cloudShadows: true,
       dualCascade: true,
-      aerialPerspective: false,
+      aerialPerspective: true,
       cloudStrength: 0.62,
       farFadeStart: 145.0,
       farFadeEnd: 215.0,
@@ -5111,7 +5139,7 @@ function gisMountainRange(origin, radius, gis, profile, rockMaps) {
     color: 0xffffff,
     roughness: 0.96,
     metalness: 0.0,
-    envMapIntensity: 0.14,
+    envMapIntensity: 0.32,
     blendSrcAlpha: THREE.OneFactor,
   });
   mat.customProgramCacheKey = () => `apex_gis_mountain_2026_v7_${site}`;
@@ -5160,6 +5188,7 @@ function gisMountainRange(origin, radius, gis, profile, rockMaps) {
       uniform float uSnowLine;
       uniform float uBiome;
       uniform float cloudWeight;
+      uniform float uWetness;
       varying vec2 vGisUv;
       varying vec3 vMtnWorld;
       varying vec2 vPolarDir;
@@ -5297,7 +5326,16 @@ function gisMountainRange(origin, radius, gis, profile, rockMaps) {
         // Rich alpine shadow contrast via real GIS sky-view AO (cool blue-violet valley depth vs crisp sunlit ridges)
         float aoFactor = mix(0.30, 1.08, gisAo);
         vec3 shadowTint = mix(vec3(0.68, 0.79, 0.98), vec3(1.0), smoothstep(0.28, 0.85, gisAo));
-        diffuseColor.rgb = col * aoFactor * shadowTint;
+        float mtnWet = clamp(uWetness, 0.0, 1.0);
+        float mtnWetCliff = smoothstep(0.18, 0.56, gisSlope) * (1.0 - forestMask * 0.85) * (1.0 - snowMask * 0.90);
+        float mtnRunoff = smoothstep(0.42, 0.72, couloir * 0.60 + cliffFlute * 0.40);
+        float mtnCliffWetAmt = mtnWetCliff * (0.45 + 0.55 * mtnRunoff) * mtnWet;
+        diffuseColor.rgb = col * aoFactor * shadowTint * (1.0 - 0.24 * mtnCliffWetAmt);
+      `)
+      .replace("#include <roughnessmap_fragment>", `
+        #include <roughnessmap_fragment>
+        // Wet-weather glistening slate/limestone/sandstone cliffs & couloir runoff (forests & snow stay matte)
+        roughnessFactor = mix(roughnessFactor, 0.36, mtnCliffWetAmt);
       `)
       .replace("#include <normal_fragment_maps>", `
         #include <normal_fragment_maps>
@@ -5508,7 +5546,7 @@ function mountainRange(origin, radius, profile, seed, layer, rockMaps) {
     applyWorldAtmosphere?.(shader, {
       cloudShadows: true,
       dualCascade: false,
-      aerialPerspective: false,
+      aerialPerspective: true,
       cloudStrength: 0.56,
     });
   };
@@ -7735,7 +7773,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       shader.vertexShader = shader.vertexShader
         .replace(
           "#include <common>",
-          `#include <common>\nuniform float uWindTime;${distanceFade ? "\nvarying float vUnderFade;" : ""}`,
+          `#include <common>\nuniform float uWindTime;\nvarying float vBoughVar;${distanceFade ? "\nvarying float vUnderFade;" : ""}`,
         )
         .replace("#include <begin_vertex>", `
           #include <begin_vertex>
@@ -7745,6 +7783,8 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
             float gust = sin(uWindTime * 1.15 + phase) * 0.075 + sin(uWindTime * 2.6 + phase * 2.1 + position.y * 0.7) * 0.025;
             transformed.x += gust * crownMask;
             transformed.z += gust * 0.55 * crownMask;
+            float boughHash = fract(sin(dot(floor(position * 1.35) + vec3(instanceMatrix[3][0] * 0.27, 0.0, instanceMatrix[3][2] * 0.27), vec3(127.1, 269.5, 311.7))) * 43758.5453);
+            vBoughVar = boughHash * 2.0 - 1.0;
             ${distanceFade ? `
             vec3 uWorldCenter = (modelMatrix * vec4(instanceMatrix[3].xyz, 1.0)).xyz;
             float uDist = length(cameraPosition - uWorldCenter);
@@ -7753,18 +7793,21 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
             transformed.y -= (1.0 - vUnderFade) * 0.22;
             ` : ""}
           #else
+            vBoughVar = 0.0;
             ${distanceFade ? "vUnderFade = 1.0;" : ""}
           #endif
         `);
       shader.fragmentShader = shader.fragmentShader
         .replace(
           "#include <common>",
-          `#include <common>\nuniform float uLeafWetness;${distanceFade ? "\nvarying float vUnderFade;" : ""}`,
+          `#include <common>\nuniform float uLeafWetness;\nvarying float vBoughVar;${distanceFade ? "\nvarying float vUnderFade;" : ""}`,
         )
         .replace("#include <map_fragment>", `
           #include <map_fragment>
           diffuseColor.a = min(1., diffuseColor.a * (1. + .68 * smoothstep(47., 180., vViewPosition.z)));
           ${distanceFade ? "diffuseColor.a *= vUnderFade;" : ""}
+          // Subtle per-bough chlorophyll hue variation (+/-8%: warm sunlit shoots vs cool shaded spruce)
+          diffuseColor.rgb *= vec3(1.0 + vBoughVar * 0.075, 1.0 + vBoughVar * 0.040, 1.0 - vBoughVar * 0.080);
           // Rain-slicked wet foliage deepens chlorophyll saturation subtly
           diffuseColor.rgb *= mix(vec3(1.0), vec3(0.76, 0.81, 0.78), clamp(uLeafWetness, 0.0, 1.0));
         `)
@@ -7869,6 +7912,20 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   });
   barkMat.customProgramCacheKey = () => "ApexBark2026_v1";
   barkMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uWindTime = windUniform;
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "#include <common>\nuniform float uWindTime;")
+      .replace("#include <begin_vertex>", `
+        #include <begin_vertex>
+        #ifdef USE_INSTANCING
+          // Cantilever trunk wind sway phase-locked 1:1 with leafMat macro gust so crowns never shear off trunks!
+          float trunkMask = smoothstep(0.35, 5.6, position.y);
+          float tPhase = instanceMatrix[3][0] * 0.13 + instanceMatrix[3][2] * 0.17;
+          float tGust = sin(uWindTime * 1.15 + tPhase) * 0.075 + sin(uWindTime * 2.6 + tPhase * 2.1 + position.y * 0.7) * 0.012;
+          transformed.x += tGust * trunkMask;
+          transformed.z += tGust * 0.55 * trunkMask;
+        #endif
+      `);
     applyWorldAtmosphere?.(shader, {
       cloudShadows: true,
       dualCascade: true,
@@ -8152,7 +8209,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     applyWorldAtmosphere?.(shader, {
       cloudShadows: true,
       dualCascade: true,
-      aerialPerspective: false,
+      aerialPerspective: true,
       cloudStrength: 0.62,
       farFadeStart: 145.0,
       farFadeEnd: 215.0,
@@ -8661,11 +8718,12 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       const gravelMat = new THREE.MeshStandardMaterial({
         map: gMaps.map,
         normalMap: gMaps.normalMap,
-        normalScale: new THREE.Vector2(0.48, 0.48),
+        normalScale: new THREE.Vector2(0.62, 0.62),
+        roughnessMap: gMaps.roughnessMap,
         vertexColors: true,
-        roughness: 0.96,
+        roughness: 0.95,
         metalness: 0.0,
-        envMapIntensity: 0.35,
+        envMapIntensity: 0.42,
         polygonOffset: true,
         polygonOffsetFactor: -1,
         polygonOffsetUnits: -1,
@@ -8693,7 +8751,17 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
           `)
           .replace("#include <roughnessmap_fragment>", `
             #include <roughnessmap_fragment>
-            roughnessFactor = mix(roughnessFactor, 0.48, clamp(uGravelWetness, 0.0, 1.0) * 0.72);
+            // Wet-reactive gravel roughness: rain-slicked pebble crowns & damp raked furrows glisten naturally
+            float gWetR = clamp(uGravelWetness, 0.0, 1.0);
+            if (gWetR > 0.01) {
+              #ifdef USE_ROUGHNESSMAP
+                float gCrownGloss = 1.0 - smoothstep(0.78, 0.96, texelRoughness.g);
+              #else
+                float gCrownGloss = 0.4;
+              #endif
+              float gWetRough = mix(0.46, 0.26, clamp(gWetPatch * 0.62 + gCrownGloss * 0.38, 0.0, 1.0));
+              roughnessFactor = mix(roughnessFactor, gWetRough, gWetR * 0.85);
+            }
           `);
         applyWorldAtmosphere?.(shader, {
           cloudShadows: true,
@@ -8899,7 +8967,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     applyWorldAtmosphere?.(shader, {
       cloudShadows: true,
       dualCascade: true,
-      aerialPerspective: false,
+      aerialPerspective: true,
       cloudStrength: 0.62,
       farFadeStart: 145.0,
       farFadeEnd: 215.0,

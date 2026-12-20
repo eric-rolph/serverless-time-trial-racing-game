@@ -304,4 +304,22 @@ describe("Cloudflare Workers AI Race Director, Free-Tier Guard, Multi-Car Physic
     expect(man.dist).toBeLessThan(auto.dist + 18.0);
     expect(man.speedKmh).toBeGreaterThan(auto.speedKmh);
   });
+
+  it("supports P1 adaptive catch-up, micro-sector cumTime gaps, cold grid brakes & crisp F1 grid radio", () => {
+    const track = parseTrack(trackBytes.buffer.slice(trackBytes.byteOffset, trackBytes.byteOffset + trackBytes.byteLength));
+    const mgr = new AIRaceManager(track);
+    expect(mgr.geom.cumDryTime.length).toBeGreaterThan(100);
+    expect(mgr.geom.cumWetTime.length).toBe(mgr.geom.cumDryTime.length);
+    const setup = mgr.setupRace(null, { gridSize: 6, laps: 3, placementMode: "choose", chosenSlot: 1, skillMode: "adaptive", aggressionPreset: "realistic" });
+    expect(setup.playerGridPos).toBe(1);
+    // Cold standing grid starts with zero brake rotor glow and unique staggered rain light phases
+    expect(mgr.cars.every((c: { brakeGlow: number }) => c.brakeGlow === 0)).toBe(true);
+    const phases = new Set(mgr.cars.map((c: { rainLightPhase: number }) => c.rainLightPhase.toFixed(3)));
+    expect(phases.size).toBe(mgr.cars.length);
+    // Concise F1 Race Engineer standing-grid radio callout
+    const callout = mgr.getGridRadioCallout(1);
+    expect(callout.length).toBeGreaterThan(10);
+    expect(callout.length).toBeLessThan(95);
+    expect(callout.toLowerCase()).not.toContain("converges naturally");
+  });
 });
