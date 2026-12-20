@@ -963,6 +963,7 @@ describe("AR-01 TiresRoadSynth physical DSP & EngineAudio wiring", () => {
       loadL: [0, 1.5, 1], loadR: [0, 1.5, 1], heatL: [0, 1, 0.25], heatR: [0, 1, 0.25],
       preLockL: [0, 1, 0], preLockR: [0, 1, 0], wetness: [0, 1, 0], surface: [0, 1, 1],
       cockpit: [0, 1, 0], doppler: [0.5, 1.8, 1],
+      bumpL: [-5, 5, 0], bumpR: [-5, 5, 0], decel: [0, 4, 0], steer: [-1, 1, 0],
     };
 
     class BoundedWorkletNode {
@@ -970,7 +971,7 @@ describe("AR-01 TiresRoadSynth physical DSP & EngineAudio wiring", () => {
         this.name = name;
         this.parameters = new Map();
         const spec = name === "ar01-four"
-          ? { rpm: [600, 12000, 900], load: [0, 1, 0] }
+          ? { rpm: [600, 11500, 900], load: [0, 1, 0], wheelSpin: [0, 1, 0], drivetrainLash: [0, 1, 0], engineBrake: [0, 1, 0] }
           : name === "ar01-brakes" ? brBounds : trBounds;
         for (const [k, [mn, mx, df]] of Object.entries(spec)) {
           this.parameters.set(k, new BoundedParam(mn, mx, df));
@@ -2166,4 +2167,121 @@ describe("BeamNG material-aware crash, part-detach, debris & continuous damage a
     expect(live.rivalVoices[0].vol.gain.value).toBe(0);
     expect(live.rivalVoices[0].airGain.value).toBe(0);
   });
+
+  it("models physical 4-2-1 waveguide Combustion EGT, MAP tip-in, overrun crackles, and track-coupled engine/brake dynamics", async () => {
+    const SR = 48000;
+
+    // 1. Sample-rate invariance across 32-96 kHz for physical Combustion waveguide
+    const pipeRms = [];
+    for (const rate of [32000, 44100, 48000, 96000]) {
+      const len = Math.round(rate * 0.45);
+      const p = new Float32Array(len), inl = new Float32Array(len);
+      new Combustion(rate).render(p, inl, [5800], [0.85]);
+      let s = 0;
+      for (let i = 0; i < len; i++) s += p[i] * p[i];
+      pipeRms.push(Math.sqrt(s / len));
+    }
+    expect(Math.max(...pipeRms) / Math.min(...pipeRms)).toBeLessThan(1.12);
+
+    // 2. Dynamic MAP tip-in punch, EGT warming, and isolated overrun crackles (rev-limiter state untouched!)
+    const dyn = new Combustion(SR);
+    const startCutSeed = dyn.cutSeed;
+    const preP = new Float32Array(SR * 0.5), preI = new Float32Array(SR * 0.5);
+    dyn.render(preP, preI, [3600], [0.02]);
+    const egtCold = dyn.egt;
+    const wotP = new Float32Array(SR * 0.8), wotI = new Float32Array(SR * 0.8);
+    dyn.render(wotP, wotI, [6600], [1.0]);
+    const egtHot = dyn.egt;
+    expect(egtHot).toBeGreaterThan(egtCold + 0.12);
+    const preRms = stats(preP, preP).rms;
+    const wotRms = stats(wotP, wotP).rms;
+    expect(wotRms).toBeGreaterThan(preRms * 2.5);
+
+    // Lift off from hot WOT under engine braking -> overrun pops crackle while rev-limiter stays strictly untouched
+    const ovP = new Float32Array(SR * 0.8), ovI = new Float32Array(SR * 0.8);
+    dyn.render(ovP, ovI, [5600], [0.0], { engineBrake: [0.95] });
+    expect(stats(ovP, ovP).peak).toBeGreaterThan(0.35);
+    expect(dyn.cutSeed).toBe(startCutSeed);
+    expect(dyn.unburned).toBe(0);
+    expect(dyn.popEnergy).toBe(0);
+
+    // 3. Track-coupled wheelSpin raises WOT harmonic bite & energy
+    const pGrip = new Float32Array(SR * 0.5), iGrip = new Float32Array(SR * 0.5);
+    const pSpin = new Float32Array(SR * 0.5), iSpin = new Float32Array(SR * 0.5);
+    new Combustion(SR).render(pGrip, iGrip, [6800], [1.0], { wheelSpin: [0] });
+    new Combustion(SR).render(pSpin, iSpin, [6800], [1.0], { wheelSpin: [0.95] });
+    expect(stats(pSpin, pSpin).rms).toBeGreaterThan(stats(pGrip, pGrip).rms * 1.06);
+
+    // 4. Track-coupled BrakeSynth: asymmetric kerb bump, cornering steer shift, and off-track gravel grit
+    const kL = new Float32Array(SR * 0.5), kR = new Float32Array(SR * 0.5);
+    new BrakeSynth(SR).render(kL, kR, brakeParams({ brake: [0.85], speed: [40], bumpL: [3.2], bumpR: [-0.2], decel: [2.0] }));
+    const kSt = stats(kL.subarray(SR * 0.1), kR.subarray(SR * 0.1));
+    expect(kSt.rmsL).toBeGreaterThan(kSt.rmsR * 1.15);
+
+    const sL = new Float32Array(SR * 0.5), sR = new Float32Array(SR * 0.5);
+    new BrakeSynth(SR).render(sL, sR, brakeParams({ brake: [0.48], speed: [22], steer: [0.85], preLockL: [0], preLockR: [0] }));
+    const sSt = stats(sL.subarray(SR * 0.1), sR.subarray(SR * 0.1));
+    expect(sSt.rmsR).toBeGreaterThan(sSt.rmsL * 1.10);
+
+    const gTarmL = new Float32Array(SR * 0.5), gTarmR = new Float32Array(SR * 0.5);
+    const gDirtL = new Float32Array(SR * 0.5), gDirtR = new Float32Array(SR * 0.5);
+    new BrakeSynth(SR).render(gTarmL, gTarmR, brakeParams({ brake: [0.75], speed: [32], surface: [1] }));
+    new BrakeSynth(SR).render(gDirtL, gDirtR, brakeParams({ brake: [0.75], speed: [32], surface: [0.2] }));
+    expect(hfRatio(gDirtL.subarray(SR * 0.1), SR, 2400)).toBeGreaterThan(hfRatio(gTarmL.subarray(SR * 0.1), SR, 2400));
+
+    // 5. Live EngineAudio wiring drives wheelSpin/drivetrainLash/engineBrake & bumpL/bumpR/decel/steer
+    class TrackWorkletNode {
+      constructor(_, name) {
+        this.name = name;
+        this.parameters = new Map();
+        const names = name === "ar01-four"
+          ? ["rpm", "load", "wheelSpin", "drivetrainLash", "engineBrake"]
+          : name === "ar01-brakes"
+            ? ["brake", "speed", "rollL", "rollR", "loadL", "loadR", "heatL", "heatR",
+               "preLockL", "preLockR", "wetness", "surface", "cockpit", "doppler",
+               "bumpL", "bumpR", "decel", "steer"]
+            : ["speed"];
+        for (const k of names) this.parameters.set(k, new Param());
+      }
+      connect(dest) { return dest; }
+      disconnect() {}
+    }
+    vi.stubGlobal("AudioWorkletNode", TrackWorkletNode);
+    vi.stubGlobal("AudioContext", class extends SilentContext {
+      audioWorklet = { addModule: vi.fn(async () => {}) };
+    });
+
+    const live = new EngineAudio();
+    live.start();
+    await live.ready;
+    // Frame 1: cruising fast at 52 m/s, then Frame 2: rear wheelspin under WOT + left kerb hit
+    const f1 = {
+      tick: 500, speed: 52, quat: [0, 0, 0, 1],
+      wheels: [-.84, .84, -.84, .84].map(x => ({ pos: [x, 0, 0], compression: 0.04, slipAngle: 0, slipRatio: 0 })),
+    };
+    live.update(f1, 0.9, sim, 16);
+    const f2 = {
+      tick: 501, speed: 52.5, quat: [0, 0, 0, 1],
+      wheels: [
+        { pos: [-.84, 0, 0], compression: 0.04, slipAngle: 0.08, slipRatio: 0 },     // FR
+        { pos: [ .84, 0, 0], compression: 0.09, slipAngle: 0.08, slipRatio: 0 },     // FL kerb compression!
+        { pos: [-.84, 0, 0], compression: 0.04, slipAngle: 0, slipRatio: 0.34 },     // RR wheelspin!
+        { pos: [ .84, 0, 0], compression: 0.08, slipAngle: 0, slipRatio: 0.32 },     // RL kerb + wheelspin!
+      ],
+    };
+    live.update(f2, 1.0, sim, 16);
+    expect(live.engine.parameters.get("wheelSpin").value).toBeGreaterThan(0.7);
+    expect(live.engine.parameters.get("drivetrainLash").value).toBeGreaterThan(0.4);
+    expect(live.brakeWorklet.parameters.get("bumpL").value).toBeGreaterThan(2.0);
+
+    // Frame 3: heavy straight-line braking (52.5 -> 52.0 m/s in 16 ms = ~3.18 G decel!) at closed throttle
+    const f3 = {
+      tick: 502, speed: 52.0, quat: [0, 0, 0, 1],
+      wheels: [-.84, .84, -.84, .84].map(x => ({ pos: [x, 0, 0], compression: 0.06, slipAngle: 0.09, slipRatio: -0.08 })),
+    };
+    live.update(f3, 0.0, sim, 16, false, false, 0.95);
+    expect(live.engine.parameters.get("engineBrake").value).toBeGreaterThan(0.8);
+    expect(live.brakeWorklet.parameters.get("decel").value).toBeGreaterThan(2.0);
+    expect(Math.abs(live.brakeWorklet.parameters.get("steer").value)).toBeGreaterThan(0.2);
+  }, 30_000);
 });

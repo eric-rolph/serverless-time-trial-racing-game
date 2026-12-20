@@ -85,15 +85,30 @@ function fade(x, low, high) {
 function fallbackEngine(ctx, pipe, intake) {
   const length = Math.round(ctx.sampleRate * 0.8);
   const overlap = Math.round(ctx.sampleRate * 0.04);
-  const a = new Float32Array(length + overlap), b = new Float32Array(a.length);
-  new Combustion(ctx.sampleRate).render(a, b, [3600], [0.64]);
+  const total = length + overlap;
+  const a = new Float32Array(total), b = new Float32Array(total);
+  const rpmMod = new Float32Array(total);
+  const loadMod = new Float32Array(total);
+  for (let i = 0; i < total; i++) {
+    const ph = (i / length) * Math.PI * 2;
+    rpmMod[i] = 3600 + 28 * Math.sin(ph);
+    loadMod[i] = 0.50 + 0.06 * Math.sin(ph * 2);
+  }
+  new Combustion(ctx.sampleRate).render(a, b, rpmMod, loadMod);
+  // Normalize pre-rendered fallback loop RMS so coast vs braking balance matches worklet mode
+  let sumA = 0;
+  for (let i = 0; i < length; i++) sumA += a[i] * a[i];
+  const rmsA = Math.sqrt(sumA / Math.max(1, length));
+  const scaleA = rmsA > 0.05 ? clamp(0.18 / rmsA, 0.32, 1.25) : 1;
   return [pipe, intake].map((out, index) => {
     const samples = index === 0 ? a : b;
+    const gainNorm = index === 0 ? scaleA : 1;
     const src = ctx.createBufferSource();
     const buf = ctx.createBuffer(1, length, ctx.sampleRate);
     const data = buf.getChannelData(0);
     for (let i = 0; i < length; i++) {
-      data[i] = i < overlap ? samples[i + length] + (samples[i] - samples[i + length]) * i / overlap : samples[i];
+      const s = i < overlap ? samples[i + length] + (samples[i] - samples[i + length]) * i / overlap : samples[i];
+      data[i] = s * gainNorm;
     }
     src.buffer = buf;
     src.loop = true;
@@ -553,6 +568,10 @@ export class EngineAudio {
     this._crowdHornLevel = 0;
     this._crowdBurstPan = 0;
     this._crowdVisual = 0;
+    this._prevSpeed = 0;
+    this._decelG = 0;
+    this._shiftLash = 0;
+    this._prevOpening = 0;
     this.resetMotion();
   }
 
@@ -588,6 +607,10 @@ export class EngineAudio {
     this._misfirePhase = 0;
     this._misfireMul = 1;
     this._misfirePopAfter = 0;
+    this._prevSpeed = 0;
+    this._decelG = 0;
+    this._shiftLash = 0;
+    this._prevOpening = 0;
     this.setDamageState(0, 0, 0, 0, false);
     this.updateRivals(null);
     if (this.ctx && this.wallAir) {
@@ -709,28 +732,39 @@ export class EngineAudio {
     }
 
     this.engineDuck = gain(ctx, 1);
-    const pipe = filter(ctx, "highpass", 46, 0.7);
-    const body = filter(ctx, "peaking", 118, 0.94);
-    body.gain.value = 4;
+    const pipe = filter(ctx, "highpass", 40, 0.7);
+    const body = filter(ctx, "peaking", 124, 0.95);
+    body.gain.value = 3.5;
+    const pipePresence = filter(ctx, "peaking", 680, 1.12);
+    pipePresence.gain.value = 2.0;
     const drive = gain(ctx, 0.8);
     const saturate = ctx.createWaveShaper();
     saturate.curve = Float32Array.from({ length: 2049 }, (_, i) => {
       const x = i / 1024 - 1;
-      return Math.tanh(1.85 * (x + 0.15 * x * x));
+      return Math.tanh(1.72 * (x + 0.14 * x * x));
     });
     saturate.oversample = "2x";
-    const cutoff = filter(ctx, "lowpass", 900, 0.4);
+    const cutoff = filter(ctx, "lowpass", 1500, 0.56);
     const pipeLevel = gain(ctx, 0.15);
-    pipe.connect(body).connect(drive).connect(saturate)
+    pipe.connect(body).connect(pipePresence).connect(drive).connect(saturate)
       .connect(cutoff).connect(pipeLevel).connect(ch.exhaust).connect(this.engineDuck);
+    this.pipePresenceFreq = pipePresence.frequency;
+    this.pipePresenceGain = pipePresence.gain;
     this.drive = drive.gain;
     this.cutoff = cutoff.frequency;
     this.pipeLevel = pipeLevel.gain;
-    const runner = filter(ctx, "bandpass", 760, 0.95);
+    // Dual-band ITB carbon airbox strip: parallel Helmholtz chest bark (150–230 Hz) + ITB trumpet howl (620–1350 Hz)
+    const intakeIn = gain(ctx, 1);
+    const runner = filter(ctx, "bandpass", 760, 0.92);
+    const airboxLow = filter(ctx, "bandpass", 156, 1.45);
+    const airboxLowGain = gain(ctx, 0.58);
     const induction = gain(ctx);
-    runner.connect(induction).connect(ch.intake).connect(this.engineDuck);
+    intakeIn.connect(runner).connect(induction);
+    intakeIn.connect(airboxLow).connect(airboxLowGain).connect(induction);
+    induction.connect(ch.intake).connect(this.engineDuck);
     this.induction = induction.gain;
     this.runner = runner.frequency;
+    this.airboxLowFreq = airboxLow.frequency;
     this.revTarget = 900;
     this.loadTarget = 0;
     this.brakeBus = gain(ctx, 1);
@@ -786,7 +820,7 @@ export class EngineAudio {
     this.roadFallbackGate = gain(ctx, hasWorklet ? 0 : 1);
     this.roadFallbackGate.connect(ch.road);
     this.ready = this.connectEngine(
-      pipe, runner, this.brakeBus, this.brakeFallbackGate,
+      pipe, intakeIn, this.brakeBus, this.brakeFallbackGate,
       ch.tires, ch.road, this.tiresFallbackGate, this.roadFallbackGate, this.crowdBus
     );
 
@@ -2397,6 +2431,7 @@ export class EngineAudio {
     if (isDownshift) this.burst(490, 0.45, 0.095, 0.85, 0.03, this.channels.gears);
     this.popAfter = t + 0.15;
     this.blipEnd = isDownshift ? t + 0.108 : 0;
+    this._shiftLash = isDownshift ? 0.78 : 0.92;
   }
 
   /** Observe the current frame. The audio clock is independent of sim ticks. */
@@ -2454,9 +2489,11 @@ export class EngineAudio {
       this.liftArmed = false;
     }
     // Subtle stochastic hot-header overrun crackles during heavy off-throttle braking
+    // (tempered when live ar01-four waveguide worklet synthesizes internal collector crackles)
     if (!idle && brake > 0.28 && throttle < 0.08 && rpm > 3600 && speed > 14 &&
         t >= this.brakePopAfter && t >= this.popAfter && playbackRate <= 1.5) {
-      const burble = (0.14 + 0.16 * rev) * clamp(brake, 0.3, 1);
+      const workletTrim = this.engine ? 0.55 : 1.0;
+      const burble = (0.14 + 0.16 * rev) * clamp(brake, 0.3, 1) * workletTrim;
       this.burst(285 + (state.tick % 9) * 18, burble, 0.068, 1.35, 0, this.channels.exhaust);
       if (rpm > 5200 && (state.tick & 1)) {
         this.burst(620 + (state.tick % 7) * 24, burble * 0.52, 0.048, 0.95, 0.055, this.channels.exhaust);
@@ -2509,11 +2546,16 @@ export class EngineAudio {
     }
     this._misfireMul = misfireMul;
     const nyq = nyquistCap(this.ctx);
-    target(this.drive, 0.63 + 0.53 * load + 0.1 * rev, t);
-    target(this.cutoff, clamp((1000 + 1750 * load + 1720 * rev) * (cockpit ? 0.53 : tcam ? 0.80 : 1), 40, nyq), t);
-    target(this.pipeLevel, (0.115 + 0.165 * load + 0.04 * rev - 0.04 * overrun) * (cockpit ? 0.74 : camera === "bumper" ? 0.56 : tcam ? 0.90 : 1) * misfireMul, t);
-    target(this.runner, clamp(610 + rev * 530, 40, nyq), t);
-    target(this.induction, (cockpit ? 0.53 : tcam ? 0.50 : camera === "bumper" ? 0.48 : 0.30) * load * (0.43 + rev) * (0.65 + 0.35 * misfireMul), t);
+    target(this.drive, 0.65 + 0.52 * load + 0.14 * rev, t);
+    if (this.pipePresenceFreq && this.pipePresenceGain) {
+      target(this.pipePresenceFreq, clampHz(420 + 680 * rev + 340 * load, 300, 2200, nyq), t, 0.03);
+      target(this.pipePresenceGain, 0.4 + 3.8 * load + 1.2 * rev - 1.9 * overrun, t, 0.03);
+    }
+    target(this.cutoff, clamp((1080 + 2720 * load + 2200 * rev * (0.62 + 0.38 * load)) * (cockpit ? 0.62 : tcam ? 0.84 : 1), 40, nyq), t);
+    target(this.pipeLevel, (0.115 + 0.165 * load + 0.04 * rev - 0.04 * overrun) * (cockpit ? 0.72 : camera === "bumper" ? 0.56 : tcam ? 0.88 : 1) * misfireMul, t);
+    target(this.runner, clamp(620 + rev * 620, 40, nyq), t);
+    if (this.airboxLowFreq) target(this.airboxLowFreq, clampHz(148 + rev * 76 + load * 24, 90, 420, nyq), t, 0.03);
+    target(this.induction, (cockpit ? 0.54 : tcam ? 0.50 : camera === "bumper" ? 0.48 : 0.30) * load * (0.43 + rev) * (0.65 + 0.35 * misfireMul), t);
     // Keep limiter + depth === 1; sine-wave AM chop runs ONLY in fallback-loop mode
     // (live Combustion AudioWorklet owns cylinder-by-cylinder ignition cuts with zero double-chop).
     const cut = this.engine ? 0 : 0.43 * fade(rpm, 7420, 7500) * fade(throttle, 0.25, 0.75);
@@ -2688,7 +2730,7 @@ export class EngineAudio {
       if (this.brakeLoop) {
         target(this.brakeLoop.rate, clamp((0.86 + speed / 220) * pitch * playbackRate, 0.72, 1.32), t, 0.02);
         target(this.brakeLoop.cutoff, clampHz(cockpit ? 3600 : 11200, 40, 11200, nyq), t, 0.03);
-        target(this.brakeLoop.level, 0.95 * brakeMoving * Math.pow(brake, 0.78) * brakeSurface, t, 0.015);
+        target(this.brakeLoop.level, 1.15 * brakeMoving * Math.pow(brake, 0.78) * brakeSurface, t, 0.015);
       }
       // Telemetry-coupled fallback brake voices (skipped when ar01-brakes worklet is live!)
       const frontHeat = 0.5 * (this.brakeHeat[0] + this.brakeHeat[1]);
@@ -2806,6 +2848,50 @@ export class EngineAudio {
     const asymWeight = fade(compAsym, 0.008, 0.032);
     const leftRumble = Math.max(this.tires[0].rumble, this.tires[2].rumble);
     const rightRumble = Math.max(this.tires[1].rumble, this.tires[3].rumble);
+
+    // Dynamic track <-> engine & track <-> brake telemetry coupling (zero-latency same-frame!)
+    if (this.wasDriving && !idle && dtSec > 0.001) {
+      const rawDecel = clamp((this._prevSpeed - speed) / (dtSec * 9.81), 0, 4);
+      this._decelG = rawDecel * (brake > 0.05 ? 1 : 0.25);
+    } else {
+      this._decelG = 0;
+    }
+    this._prevSpeed = speed;
+    this._shiftLash *= Math.exp(-dtSec / 0.055);
+    if (this._shiftLash < 0.005) this._shiftLash = 0;
+
+    if (this.engine) {
+      const ep = this.engine.parameters;
+      const idxRL = order?.[2] ?? 2;
+      const idxRR = order?.[3] ?? 3;
+      const posSpin = Math.max(0, finite(state.wheels[idxRL]?.slipRatio), finite(state.wheels[idxRR]?.slipRatio));
+      const wheelSpin = idle ? 0 : clamp(fade(posSpin, 0.06, 0.36) * fade(opening, 0.15, 0.55), 0, 1);
+      const rearBumpShock = this.wasDriving
+        ? fade(Math.max(Math.abs(this._cornerDComps[2]), Math.abs(this._cornerDComps[3])), 0.75, 2.8) * fade(speed, 8, 25)
+        : 0;
+      const tipStepLash = this.wasDriving
+        ? fade(Math.abs(opening - this._prevOpening), 0.35, 0.85) * fade(rpm, 1800, 4200) * 0.7
+        : 0;
+      const drivetrainLash = idle ? 0 : clamp(Math.max(this._shiftLash, rearBumpShock, tipStepLash), 0, 1);
+      const engineBrake = idle ? 0 : clamp((1 - load) * fade(rpm, 2400, 5800) * (0.35 + 0.65 * clamp(brake + this._decelG * 0.25, 0, 1)), 0, 1);
+      setParam(ep, "wheelSpin", wheelSpin, t, 0.015);
+      setParam(ep, "drivetrainLash", drivetrainLash, t, 0.010);
+      setParam(ep, "engineBrake", engineBrake, t, 0.020);
+    }
+    this._prevOpening = opening;
+
+    if (this.brakeWorklet) {
+      const bp = this.brakeWorklet.parameters;
+      const fIdxL = order?.[0] ?? 0;
+      const fIdxR = order?.[1] ?? 1;
+      const frontSlipAng = 0.5 * (finite(state.wheels[fIdxL]?.slipAngle) + finite(state.wheels[fIdxR]?.slipAngle));
+      const loadDiff = cornerLoads[1] - cornerLoads[0];
+      const steerNorm = idle ? 0 : clamp(frontSlipAng * 4.2 + loadDiff * 0.85, -1, 1);
+      setParam(bp, "bumpL", this._cornerDComps[0], t, 0.008);
+      setParam(bp, "bumpR", this._cornerDComps[1], t, 0.008);
+      setParam(bp, "decel", this._decelG, t, 0.016);
+      setParam(bp, "steer", steerNorm, t, 0.025);
+    }
     if (!this.tiresRoadWorklet && this.kerbToothFreq && this.kerbFlutter) {
       target(this.kerbToothFreq, clamp(speed / 0.34, 14, 145), t, 0.02);
       const kerbGate = moving * fade(speed, 7, 20) * (offTrack ? 0.2 : 1) * (cockpit ? 0.14 : 0.09) * asymWeight;
