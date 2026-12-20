@@ -4,6 +4,7 @@
 import * as THREE from "../vendor/three.module.js";
 import { rearAero } from "./ar01-mesh.js";
 import { applyWorldAtmosphere } from "./lighting.js";
+import { createAnatomicalDriverRig } from "./driver-rig.js";
 
 const CARBON_DARK = 0x13161c;
 const CYAN_HEX = 0x19e8d8;
@@ -358,17 +359,17 @@ function getGloveTextures() {
 
       const idx = (y * S + x) * 4;
       if (isStitch) {
-        // Restrained external dark-crimson FIA French double-needle seam thread
-        ad[idx] = 128;
-        ad[idx + 1] = 28;
-        ad[idx + 2] = 28;
+        // Crisp FIA external French double-needle silver-grey seam thread (matches ref_01 & ref_04!)
+        ad[idx] = 154;
+        ad[idx + 1] = 162;
+        ad[idx + 2] = 176;
         ad[idx + 3] = 255;
       } else {
-        const base = (isGripPanel ? 20 : 28) + (h - 0.5) * 10 - perf * 12;
-        const lum = Math.max(11, Math.min(44, Math.round(base)));
+        const base = (isGripPanel ? 32 : 44) + (h - 0.5) * 14 - perf * 14;
+        const lum = Math.max(18, Math.min(68, Math.round(base)));
         ad[idx] = Math.round(lum * 0.94);
         ad[idx + 1] = Math.round(lum * 0.99);
-        ad[idx + 2] = Math.min(255, Math.round(lum * 1.12));
+        ad[idx + 2] = Math.min(255, Math.round(lum * 1.09));
         ad[idx + 3] = 255;
       }
 
@@ -8743,6 +8744,10 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
   let consoleGlowAmberMatRef = null;
   let brakePedalPivot = null;
   let throttlePedalPivot = null;
+  let leftConsoleFrame = null;
+  let rightConsoleFrame = null;
+  const CONSOLE_W = 0.238;
+  const CONSOLE_H = 0.072;
   const marshalColors = {
     idle: new THREE.Color(0x0b1016),
     drs: new THREE.Color(0x18f068),
@@ -9393,19 +9398,18 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
     );
 
     // -------------------------------------------------------------------------
-    // 2. LEFT & RIGHT MOTORSPORT SIDE-CONSOLE SWITCH PANELS (100% PROUD & BACKLIT!)
-    //    Canted ~25° toward driver eye, strictly proud of inner tub wall, >=30mm clear of wheel & gloves.
+    // 2. LEFT & RIGHT MOTORSPORT SIDE-CONSOLE SWITCH PANELS (FLUSH-TUCKED & BACKLIT!)
+    //    Canted flush along inner carbon tub wall, strictly proud of wallInnerX(z)
+    //    and clearing BOTH wheel rim AND driver forearms across full +/-135 deg lock.
     // -------------------------------------------------------------------------
-    const CONSOLE_W = 0.238;
-    const CONSOLE_H = 0.072;
-    const leftConsoleFrame = makeCockpitFrame(
-      new THREE.Vector3(0.212, 0.332, 0.425),
-      new THREE.Vector3(-0.90, 0.42, -0.10),
+    leftConsoleFrame = makeCockpitFrame(
+      new THREE.Vector3(0.213, 0.335, 0.426),
+      new THREE.Vector3(-0.92, 0.37, -0.10),
       new THREE.Vector3(-0.155, -0.02, 0.988),
     );
-    const rightConsoleFrame = makeCockpitFrame(
-      new THREE.Vector3(-0.212, 0.332, 0.425),
-      new THREE.Vector3(0.90, 0.42, -0.10),
+    rightConsoleFrame = makeCockpitFrame(
+      new THREE.Vector3(-0.213, 0.335, 0.426),
+      new THREE.Vector3(0.92, 0.37, -0.10),
       new THREE.Vector3(-0.155, 0.02, -0.988),
     );
 
@@ -10633,37 +10637,30 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
   wheelRig.add(steerWheel);
   group.add(wheelRig);
 
-  // The gauntlets ride squarely on the 9-and-3 ergonomic handles. Connect the
-  // tapered Nomex sleeves through articulated wrist & elbow joints in chassis
-  // space, independently of the helmet hidden in the cockpit camera.
-  const arms = [];
-  const gripX = useHeroWheel ? 0.140 : 0.146;
-  const gripY = useHeroWheel ? -0.026 : -0.015;
-  const gripZ = useHeroWheel ? 0.001 : -0.004;
-  const wristLocalX = gripX + 0.008;
-  const wristLocalY = gripY - 0.022;
-  const wristLocalZ = gripZ - 0.045;
-  const wrist = new THREE.Vector3(), reach = new THREE.Vector3(), pole = new THREE.Vector3();
+  // Real anatomical human upper-limb skeleton (Clavicle -> Humerus -> Forearm + 2 pronation
+  // twist bones -> Wrist), continuous SkinnedMesh Nomex sleeves & sculpted FIA gloved hands
+  // gripping the exact 9-and-3 suede handles with collision-constrained 2-bone IK.
+  let driverRig = null;
   if (!translucent) {
-    // Deep charcoal suede/Nomex FIA gloves & cloth-fold aramid sleeves with subtle realistic velvet sheen (never chalky pale!)
+    // Anthracite suede/Nomex FIA gloves & cloth-fold aramid sleeves with realistic microfiber sheen (ref_01 & ref_04!)
     const gloveTex = getGloveTextures();
     const fabric = (typeof THREE.MeshPhysicalMaterial === "function")
       ? new THREE.MeshPhysicalMaterial({
-          color: gloveTex.map ? 0xe0e4ec : 0x181c24,
+          color: gloveTex.map ? 0xe6eaf2 : 0x262c36,
           map: gloveTex.map ?? null,
           metalness: 0.0,
-          roughness: 0.90,
+          roughness: 0.89,
           normalMap: gloveTex.normalMap ?? nomexTex.normalMap ?? null,
-          normalScale: new THREE.Vector2(0.62, 0.62),
+          normalScale: new THREE.Vector2(0.66, 0.66),
           roughnessMap: gloveTex.roughnessMap ?? nomexTex.roughnessMap ?? null,
-          sheen: 0.34,
-          sheenRoughness: 0.72,
-          sheenColor: new THREE.Color(0x464e5e),
+          sheen: 0.42,
+          sheenRoughness: 0.68,
+          sheenColor: new THREE.Color(0x5c6678),
           emissive: new THREE.Color(0x5a7488),
           emissiveIntensity: 0.0,
-          envMapIntensity: 0.24,
+          envMapIntensity: 0.28,
         })
-      : stdMat(gloveTex.map ? 0xffffff : 0x1e2128, {
+      : stdMat(gloveTex.map ? 0xffffff : 0x282e38, {
           map: gloveTex.map ?? null,
           metalness: 0.0,
           roughness: 0.88,
@@ -10672,21 +10669,21 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
         });
     const palmLeather = (typeof THREE.MeshPhysicalMaterial === "function")
       ? new THREE.MeshPhysicalMaterial({
-          color: gloveTex.map ? 0xc2c8d2 : 0x14171e,
+          color: gloveTex.map ? 0xcbd2dc : 0x1e232c,
           map: gloveTex.map ?? null,
           metalness: 0.02,
-          roughness: 0.91,
+          roughness: 0.90,
           normalMap: gloveTex.normalMap ?? cockpitTex.alcantaraNormal ?? nomexTex.normalMap ?? null,
-          normalScale: new THREE.Vector2(0.48, 0.48),
+          normalScale: new THREE.Vector2(0.52, 0.52),
           roughnessMap: gloveTex.roughnessMap ?? nomexTex.roughnessMap ?? null,
-          sheen: 0.26,
-          sheenRoughness: 0.76,
-          sheenColor: new THREE.Color(0x3a404e),
+          sheen: 0.34,
+          sheenRoughness: 0.72,
+          sheenColor: new THREE.Color(0x4c5566),
           emissive: new THREE.Color(0x5a7488),
           emissiveIntensity: 0.0,
-          envMapIntensity: 0.20,
+          envMapIntensity: 0.24,
         })
-      : stdMat(gloveTex.map ? 0xd2d6de : 0x14161b, {
+      : stdMat(gloveTex.map ? 0xd2d6de : 0x1c2028, {
           map: gloveTex.map ?? null,
           metalness: 0.02,
           roughness: 0.90,
@@ -10711,20 +10708,20 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
     knuckleAccent.userData.apexRole = "gloveKnuckleGuard";
     const sleeveMat = (typeof THREE.MeshPhysicalMaterial === "function")
       ? new THREE.MeshPhysicalMaterial({
-          color: 0x161a22,
+          color: 0x242a34,
           metalness: 0.0,
-          roughness: 0.91,
+          roughness: 0.90,
           normalMap: nomexTex.normalMap ?? null,
-          normalScale: new THREE.Vector2(0.58, 0.58),
+          normalScale: new THREE.Vector2(0.62, 0.62),
           roughnessMap: nomexTex.roughnessMap ?? null,
-          sheen: 0.30,
-          sheenRoughness: 0.76,
-          sheenColor: new THREE.Color(0x404858),
+          sheen: 0.38,
+          sheenRoughness: 0.72,
+          sheenColor: new THREE.Color(0x525c6e),
           emissive: new THREE.Color(0x5a7488),
           emissiveIntensity: 0.0,
-          envMapIntensity: 0.22,
+          envMapIntensity: 0.26,
         })
-      : stdMat(0x1e2128, {
+      : stdMat(0x262c36, {
           metalness: 0.0,
           roughness: 0.90,
           emissive: new THREE.Color(0x5a7488),
@@ -10739,90 +10736,93 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
     if (textile) {
       const { cv, ctx } = textile;
       const rng = mulberry32(27);
-      // Deep stealth matte charcoal aramid/Nomex weave base (#181b22)
-      ctx.fillStyle = "#181b22";
+      // Tailored anthracite FIA aramid/Nomex suit weave base (#262c36 — reads with crisp 3D folds like ref_01!)
+      ctx.fillStyle = "#262c36";
       ctx.fillRect(0, 0, 512, 512);
       // Soft longitudinal ergonomic forearm & elbow-crook fabric drape folds (zero high-freq moire!)
       for (const [fx, fw, alpha] of [
-        [96, 36, 0.18], [218, 42, 0.14], [344, 38, 0.16], [420, 32, 0.18],
+        [96, 36, 0.20], [218, 42, 0.16], [344, 38, 0.18], [420, 32, 0.20],
       ]) {
         const lg = ctx.createLinearGradient(fx, 0, fx + fw, 0);
-        lg.addColorStop(0, "rgba(6,8,12,0)");
-        lg.addColorStop(0.45, `rgba(6,8,12,${alpha})`);
-        lg.addColorStop(0.75, "rgba(52,58,70,0.09)");
-        lg.addColorStop(1, "rgba(6,8,12,0)");
+        lg.addColorStop(0, "rgba(8,10,16,0)");
+        lg.addColorStop(0.45, `rgba(8,10,16,${alpha})`);
+        lg.addColorStop(0.75, "rgba(86,96,112,0.14)");
+        lg.addColorStop(1, "rgba(8,10,16,0)");
         ctx.fillStyle = lg;
         ctx.fillRect(fx, 0, fw, 512);
       }
-      // Subtle ergonomic wrist-cuff & elbow-crook transverse gather shadows
+      // Realistic wrist-cuff & elbow-crook transverse fabric accordion gather shadows (matches ref_01 & ref_04!)
       for (const [cy, ch, alpha] of [
-        [68, 28, 0.30], [108, 20, 0.18], [376, 30, 0.26], [426, 24, 0.32],
+        [52, 22, 0.36], [84, 24, 0.32], [118, 22, 0.28], [154, 20, 0.22], [376, 30, 0.28], [426, 24, 0.34],
       ]) {
         const g = ctx.createLinearGradient(0, cy, 0, cy + ch);
-        g.addColorStop(0, "rgba(6,8,12,0)");
-        g.addColorStop(0.45, `rgba(6,8,12,${alpha})`);
-        g.addColorStop(0.72, "rgba(54,60,72,0.10)");
-        g.addColorStop(1, "rgba(6,8,12,0)");
+        g.addColorStop(0, "rgba(8,10,16,0)");
+        g.addColorStop(0.42, `rgba(8,10,16,${alpha})`);
+        g.addColorStop(0.72, "rgba(104,114,132,0.18)");
+        g.addColorStop(1, "rgba(8,10,16,0)");
         ctx.fillStyle = g;
         ctx.fillRect(0, cy, 512, ch);
       }
-      // Tailored silver-white & dark-crimson FIA suit forearm seam piping (breaks up smooth tube read like ref_01!)
+      // Subtle tailored outer-lateral FIA suit seam piping tucked cleanly along u=0.0 & u=0.5 (never ruling top centerline!)
       for (const [x, w, col] of [
-        [44, 4, "#c8d0dc"], [50, 3, "#8e1c1c"], [55, 2, "#323846"],
-        [455, 2, "#323846"], [459, 3, "#8e1c1c"], [464, 4, "#c8d0dc"],
+        [2, 3, "#a8b2c2"], [7, 2, "#7e1c1c"],
+        [252, 2, "#7e1c1c"], [256, 3, "#a8b2c2"],
+        [505, 2, "#7e1c1c"], [508, 3, "#a8b2c2"],
       ]) {
         ctx.fillStyle = col;
         ctx.fillRect(x, 0, w, 512);
       }
-      // Ribbed dark knit elastic Nomex wrist cuff band + stitched woven white FIA 8856-2018 wrist label patch (ref_04!)
-      ctx.fillStyle = "#14181f";
-      ctx.fillRect(0, 0, 512, 76);
-      for (let rx = 0; rx < 512; rx += 8) {
-        ctx.fillStyle = "rgba(56,64,78,0.34)";
-        ctx.fillRect(rx, 0, 3, 76);
+      // Matte charcoal FIA glove gauntlet cuff (y = 0..76 -> right at skinned wrist!) with fine dark elastic rib + contrast hem
+      ctx.fillStyle = "#1e242e";
+      ctx.fillRect(0, 0, 512, 74);
+      for (let rx = 0; rx < 512; rx += 10) {
+        ctx.fillStyle = "rgba(68,78,94,0.20)";
+        ctx.fillRect(rx, 0, 3, 74);
       }
-      ctx.fillStyle = "#343b48";
-      ctx.fillRect(0, 73, 512, 3);
-      // Woven white FIA 8856-2018 homologation patch stitched near wrist cuff dorsal face
+      // Crisp silver-grey external-seam glove gauntlet edge piping (matches Alpinestars cuff in ref_01 & ref_04!)
+      ctx.fillStyle = "#8a94a6";
+      ctx.fillRect(0, 72, 512, 3);
+      ctx.fillStyle = "#12161d";
+      ctx.fillRect(0, 75, 512, 5);
+      // Woven white FIA 8856-2018 homologation patch stitched cleanly on outer wrist gauntlet (ref_04!)
       ctx.fillStyle = "#dce2ea";
-      ctx.fillRect(216, 94, 80, 44);
+      ctx.fillRect(218, 20, 76, 38);
       ctx.strokeStyle = "#8a1c1a";
-      ctx.lineWidth = 2.5;
-      ctx.strokeRect(219, 97, 74, 38);
+      ctx.lineWidth = 2.2;
+      ctx.strokeRect(221, 23, 70, 32);
       ctx.fillStyle = "#181d26";
-      ctx.font = "900 13px Arial,sans-serif";
+      ctx.font = "900 12px Arial,sans-serif";
       ctx.textAlign = "center";
       ctx.save();
-      ctx.translate(256, 114);
-      ctx.scale(1, -1);
-      ctx.fillText("FIA 8856", 0, 3);
-      ctx.font = "800 9px Arial,sans-serif";
-      ctx.fillText("2018-NOMEX", 0, -9);
+      ctx.translate(256, 40);
+      ctx.fillText("FIA 8856", 0, -2);
+      ctx.font = "800 8px Arial,sans-serif";
+      ctx.fillText("2018-NOMEX", 0, 10);
       ctx.restore();
       // Subtle elbow quilted reinforcement band
-      ctx.fillStyle = "#161a22";
+      ctx.fillStyle = "#202630";
       ctx.fillRect(0, 410, 512, 34);
-      ctx.fillStyle = "#343b48";
+      ctx.fillStyle = "#485264";
       ctx.fillRect(0, 408, 512, 3);
       // Crisp embroidered FIA team wordmark centered on dorsal forearm
       ctx.font = "italic 900 22px Arial,sans-serif";
       ctx.textAlign = "center";
-      ctx.fillStyle = "#b8c2d0";
+      ctx.fillStyle = "#c4cedc";
       ctx.save();
       ctx.translate(256, 266);
-      ctx.scale(0.76, -0.78);
+      ctx.scale(0.76, 0.78);
       ctx.fillText("APEX · FIA", 0, 7);
       ctx.restore();
       // Fine double-needle tailored Nomex panel stitching
       ctx.lineWidth = 1.4;
       ctx.setLineDash([5, 4]);
       for (const x of [38, 62, 184, 328, 450, 474]) {
-        ctx.strokeStyle = "rgba(182,190,204,0.42)";
+        ctx.strokeStyle = "rgba(196,204,218,0.48)";
         ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 512); ctx.stroke();
       }
       ctx.setLineDash([]);
       for (let k = 0; k < 16000; k++) {
-        ctx.fillStyle = rng() > 0.5 ? "rgba(0,0,0,.18)" : "rgba(255,255,255,.045)";
+        ctx.fillStyle = rng() > 0.5 ? "rgba(0,0,0,.16)" : "rgba(255,255,255,.055)";
         ctx.fillRect(rng() * 512, rng() * 512, 1, 2);
       }
       const tex = new THREE.CanvasTexture(cv);
@@ -10853,179 +10853,30 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
           sH[y * 256 + x] = Math.max(0.04, Math.min(0.96, 0.52 + longDrape + cuffRib + fineAramid - cuffFold - elbowFold));
         }
       }
-      const sleeveNrm = heightFieldToNormalTexture(sH, 256, 256, 2.6, true);
+      const sleeveNrm = heightFieldToNormalTexture(sH, 256, 256, 2.8, true);
       if (sleeveNrm) {
         sleeveMat.normalMap = sleeveNrm;
-        sleeveMat.normalScale.set(0.48, 0.48);
+        sleeveMat.normalScale.set(0.54, 0.54);
       }
     }
-    // Sculpted anatomical FIA Nomex upper-arm & forearm sleeves with REAL 3D cloth gather folds (zero PVC-pipe look!)
-    // Exact z = ±0.50 endpoints preserved for analytical 2-bone elbow join precision!
-    const sculptSleeveCloth = (geo, seedPhase) => {
-      const p = geo.attributes.position;
-      for (let i = 0; i < p.count; i++) {
-        const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
-        // Zero displacement at exact ±0.50 ends so elbow & wrist sockets seal seamlessly!
-        const endEnv = Math.sin(THREE.MathUtils.clamp((z + 0.5) * Math.PI, 0, Math.PI));
-        const ang = Math.atan2(y, x);
-        // Organic asymmetric transverse fabric gathers near cuff (+0.32) & elbow (-0.28) + diagonal drape ridges
-        const rRipple =
-          (Math.sin(z * 26.0 + ang * 2.0 + seedPhase) * 0.0022
-            + Math.cos(z * 42.0 - ang * 3.0 + seedPhase * 1.7) * 0.0014
-            + Math.sin(ang * 4.0 + z * 9.0) * 0.0012) * endEnv;
-        const rad = Math.hypot(x, y);
-        if (rad > 1e-4) {
-          const sc = (rad + rRipple) / rad;
-          p.setXY(i, x * sc, y * sc);
-        }
-      }
-      geo.computeVertexNormals();
-      return geo;
-    };
-    const upperSleeve = sculptSleeveCloth(buildLoftedSurface([
-      { z: 0.50, cy: 0, rx: 0.036, ryTop: 0.037, ryBot: 0.036 },
-      { z: 0.34, cy: 0.001, rx: 0.043, ryTop: 0.045, ryBot: 0.041, nTop: 2.3, nBot: 2.4 },
-      { z: 0.16, cy: 0.002, rx: 0.046, ryTop: 0.049, ryBot: 0.045, nTop: 2.3, nBot: 2.4 },
-      { z: -0.04, cy: 0.001, rx: 0.050, ryTop: 0.051, ryBot: 0.047, nTop: 2.3, nBot: 2.4 },
-      { z: -0.28, cy: 0, rx: 0.053, ryTop: 0.054, ryBot: 0.050, nTop: 2.2, nBot: 2.3 },
-      { z: -0.50, cy: 0, rx: 0.038, ryTop: 0.042, ryBot: 0.042 },
-    ], 22), 0.6);
-    const sleeve = sculptSleeveCloth(buildLoftedSurface([
-      { z: 0.50, cy: 0, rx: 0.0210, ryTop: 0.0225, ryBot: 0.0225 },
-      { z: 0.43, cy: 0.001, rx: 0.0252, ryTop: 0.0274, ryBot: 0.0266, nTop: 2.4, nBot: 2.4 },
-      { z: 0.35, cy: 0.001, rx: 0.0238, ryTop: 0.0258, ryBot: 0.0250, nTop: 2.4, nBot: 2.4 },
-      { z: 0.25, cy: 0.002, rx: 0.0294, ryTop: 0.0318, ryBot: 0.0292, nTop: 2.4, nBot: 2.5 },
-      { z: 0.14, cy: 0.002, rx: 0.0306, ryTop: 0.0332, ryBot: 0.0304, nTop: 2.4, nBot: 2.5 },
-      { z: 0.02, cy: 0.003, rx: 0.0342, ryTop: 0.0375, ryBot: 0.0342, nTop: 2.4, nBot: 2.5 },
-      { z: -0.14, cy: 0.002, rx: 0.0372, ryTop: 0.0398, ryBot: 0.0365, nTop: 2.4, nBot: 2.5 },
-      { z: -0.32, cy: 0, rx: 0.0392, ryTop: 0.0398, ryBot: 0.0374, nTop: 2.3, nBot: 2.4 },
-      { z: -0.50, cy: 0, rx: 0.0365, ryTop: 0.0365, ryBot: 0.0360 },
-    ], 26), 1.9);
-    // Helper to build a smoothly tapered curved anatomical digit/thumb tube
-    const buildTaperedDigit = (curve, rStart, rEnd, tubularSegs = 12, radialSegs = 8) => {
-      const geo = new THREE.TubeGeometry(curve, tubularSegs, 1, radialSegs, false);
-      const pos = geo.attributes.position;
-      const ringSize = radialSegs + 1;
-      const center = new THREE.Vector3();
-      const v = new THREE.Vector3();
-      for (let ti = 0; ti <= tubularSegs; ti++) {
-        const t = ti / tubularSegs;
-        curve.getPointAt(t, center);
-        const r = rStart + (rEnd - rStart) * t;
-        for (let ri = 0; ri < ringSize; ri++) {
-          const idx = ti * ringSize + ri;
-          v.fromBufferAttribute(pos, idx).sub(center).multiplyScalar(r).add(center);
-          pos.setXYZ(idx, v.x, v.y, v.z);
-        }
-      }
-      geo.computeVertexNormals();
-      return geo;
-    };
 
-    for (const s of [-1, 1]) {
-      const arm = new THREE.Mesh(sleeve, sleeveMat);
-      const upper = new THREE.Mesh(upperSleeve, sleeveMat);
-      const elbow = new THREE.Mesh(new THREE.SphereGeometry(0.037, 14, 10), fabric);
-      const wristJoint = new THREE.Mesh(new THREE.SphereGeometry(0.0225, 14, 10), palmLeather);
-      const side = s === 1 ? "left" : "right";
-      arm.name = "AR-01 / " + side + " forearm";
-      upper.name = "AR-01 / " + side + " upper arm";
-      elbow.name = "AR-01 / " + side + " elbow";
-      wristJoint.name = "AR-01 / " + side + " wrist";
-      driverGroup.add(upper);
-      group.add(arm, wristJoint, elbow);
-      arms.push({ arm, upper, elbow, wristJoint, s, shoulder: new THREE.Vector3(s * 0.228, 0.255, -0.135) });
-
-      // Contoured dorsal metacarpal palm wrapping cleanly along the outer flank of the 9-and-3 handle
-      const hand = buildLoftedSurface([
-        { z: gripZ + 0.011, cx: s * (gripX + 0.013), cy: gripY + 0.002, rx: 0.0115, ryTop: 0.035, ryBot: 0.034, nTop: 2.2, nBot: 2.4 },
-        { z: gripZ - 0.006, cx: s * (gripX + 0.017), cy: gripY - 0.003, rx: 0.0155, ryTop: 0.036, ryBot: 0.034, nTop: 2.2, nBot: 2.4 },
-        { z: gripZ - 0.024, cx: s * (gripX + 0.018), cy: gripY - 0.010, rx: 0.0185, ryTop: 0.031, ryBot: 0.029, nTop: 2.2, nBot: 2.4 },
-        { z: wristLocalZ + 0.006, cx: s * (wristLocalX - 0.001), cy: wristLocalY + 0.003, rx: 0.0215, ryTop: 0.0255, ryBot: 0.0250 },
-        { z: wristLocalZ - 0.010, cx: s * (wristLocalX + 0.001), cy: wristLocalY - 0.002, rx: 0.0235, ryTop: 0.0265, ryBot: 0.0260 },
-      ], 16);
-
-      // Inner palm leather grip wrap hugging the driver-facing surface of the handle (eliminates air gap)
-      const palmWrapCurve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(s * (gripX + 0.014), gripY - 0.002, gripZ - 0.018),
-        new THREE.Vector3(s * (gripX + 0.002), gripY - 0.002, gripZ - 0.021),
-        new THREE.Vector3(s * (gripX - 0.010), gripY - 0.004, gripZ - 0.016),
-      ]);
-      const palmWrap = buildTaperedDigit(palmWrapCurve, 0.012, 0.009, 8, 8);
-      palmWrap.scale(1, 2.35, 1);
-
-      // Soft thenar muscle mound connecting palm heel to the opposable thumb base
-      const thenar = new THREE.SphereGeometry(1, 12, 8);
-      thenar.scale(0.015, 0.018, 0.020)
-        .rotateZ(s * 0.25)
-        .translate(s * (gripX + 0.006), gripY - 0.010, gripZ - 0.026);
-
-      // Anatomical opposable thumb emerging from thenar pad and resting squarely in the ergonomic thumb ledge
-      const thumbCurve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(s * (gripX + 0.007), gripY - 0.010, gripZ - 0.030),
-        new THREE.Vector3(s * (gripX - 0.001), gripY + 0.010, gripZ - 0.024),
-        new THREE.Vector3(s * (gripX - 0.016), gripY + 0.025, gripZ - 0.021),
-        new THREE.Vector3(s * (gripX - 0.032), gripY + 0.029, gripZ - 0.019),
-      ]);
-      const thumb = buildTaperedDigit(thumbCurve, 0.0120, 0.0082, 12, 10);
-      const thumbTip = new THREE.SphereGeometry(0.0082, 10, 8)
-        .translate(s * (gripX - 0.032), gripY + 0.029, gripZ - 0.019);
-
-      // Four individually sculpted curled fingers wrapping smoothly around the front (+Z) & inside of the handle
-      // (P0-6: ZERO detached floating grey knuckle spheres or clipping external stitch tubes!)
-      const fingerSpecs = [
-        [0.026, 0.0088, 0.0071, 0.016, 0.024],  // index (poised near rear shift paddle)
-        [0.008, 0.0092, 0.0074, 0.018, 0.025],  // middle
-        [-0.010, 0.0086, 0.0070, 0.017, 0.024], // ring
-        [-0.027, 0.0076, 0.0061, 0.014, 0.021], // little
-      ];
-      const fingerMeshes = [];
-      for (let i = 0; i < fingerSpecs.length; ++i) {
-        const [dy, rBase, rTip, reachIn, zFwd] = fingerSpecs[i];
-        const fy = gripY + dy;
-        const fCurve = new THREE.CatmullRomCurve3([
-          new THREE.Vector3(s * (gripX + 0.015), fy, gripZ - 0.003),
-          new THREE.Vector3(s * (gripX + 0.015), fy, gripZ + zFwd * 0.62),
-          new THREE.Vector3(s * (gripX + 0.004), fy - 0.002, gripZ + zFwd),
-          new THREE.Vector3(s * (gripX - reachIn * 0.65), fy - 0.003, gripZ + zFwd * 0.72),
-          new THREE.Vector3(s * (gripX - reachIn), fy - 0.002, gripZ + 0.004),
-        ]);
-        const fTube = buildTaperedDigit(fCurve, rBase, rTip, 14, 10);
-        const fTip = new THREE.SphereGeometry(rTip, 10, 8)
-          .translate(s * (gripX - reachIn), fy - 0.002, gripZ + 0.004);
-
-        if (i === 0) {
-          // Articulate index finger cleanly around MCP knuckle for 110ms paddle-shift pull!
-          const kx = s * (gripX + 0.015), ky = fy, kz = gripZ - 0.003;
-          const idxPivot = new THREE.Group();
-          idxPivot.name = "AR-01 / " + side + " shift finger";
-          idxPivot.position.set(kx, ky, kz);
-          const idxGeo = buildMergedGeometry([fTube, fTip]);
-          idxGeo.translate(-kx, -ky, -kz);
-          idxPivot.add(new THREE.Mesh(idxGeo, fabric));
-          steerWheel.add(idxPivot);
-          shiftFingers.push({ side: s, pivot: idxPivot });
-        } else {
-          fingerMeshes.push(fTube, fTip);
-        }
-      }
-
-      // Tailored matte suede/Nomex gauntlet cuff + subtle conformal molded 3K matte-carbon dorsal guard pad
-      // (ZERO harsh red rubber-band wrist rings, ZERO floating spheres!)
-      const wristCuff = buildLoftedSurface([
-        { z: wristLocalZ + 0.007, cx: s * (wristLocalX - 0.001), cy: wristLocalY + 0.003, rx: 0.0226, ryTop: 0.0266, ryBot: 0.0260 },
-        { z: wristLocalZ - 0.008, cx: s * (wristLocalX + 0.001), cy: wristLocalY - 0.002, rx: 0.0244, ryTop: 0.0274, ryBot: 0.0270 },
-      ], 20, false);
-      const dorsalGuardPlate = buildLoftedSurface([
-        { z: gripZ - 0.006, cx: s * (gripX + 0.0215), cy: gripY + 0.001, rx: 0.0066, ryTop: 0.025, ryBot: 0.024, nTop: 2.8, nBot: 2.8 },
-        { z: gripZ - 0.016, cx: s * (gripX + 0.0242), cy: gripY - 0.003, rx: 0.0068, ryTop: 0.023, ryBot: 0.022, nTop: 2.8, nBot: 2.8 },
-        { z: gripZ - 0.026, cx: s * (gripX + 0.0220), cy: gripY - 0.007, rx: 0.0056, ryTop: 0.017, ryBot: 0.016, nTop: 2.6, nBot: 2.6 },
-      ], 14, true);
-
-      steerWheel.add(new THREE.Mesh(buildMergedGeometry([hand, thumb, thumbTip, ...fingerMeshes]), fabric));
-      steerWheel.add(new THREE.Mesh(buildMergedGeometry([palmWrap, thenar, wristCuff]), palmLeather));
-      steerWheel.add(new THREE.Mesh(dorsalGuardPlate, knuckleAccent));
-    }
+    driverRig = createAnatomicalDriverRig({
+      group,
+      wheelRig,
+      steerWheel,
+      useHeroWheel,
+      sleeveMat,
+      fabricMat: fabric,
+      palmMat: palmLeather,
+      knuckleMat: knuckleAccent,
+      leftConsoleFrame,
+      rightConsoleFrame,
+      consoleW: CONSOLE_W,
+      consoleH: CONSOLE_H,
+    });
+    for (const sf of driverRig.shiftFingers) shiftFingers.push(sf);
+    driverRig.update({ visible: true });
+    group.userData.driverRig = driverRig;
   }
 
   // --- D. Articulated Double-Wishbone (True V-Triangles!) + Pushrod + Tie-Rod Carbon Suspension
@@ -11461,6 +11312,7 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
     emptySeatShowcase = !!empty;
     driverLegsGroup.visible = !emptySeatShowcase;
     if (emptySeatShowcase) driverGroup.visible = false;
+    if (driverRig) driverRig.armsGroup.visible = wheelRig.visible && !emptySeatShowcase;
   };
   /** Zero-allocation detached-wheel hook (slot 0=FR, 1=FL, 2=RR, 3=RL).
    *  Mutates zero materials; suppresses/restores rear brake glow washes cleanly. */
@@ -11946,54 +11798,8 @@ export function buildCar(colorHex = SCARLET, opacity = 1, withWheels = false, de
       f.pivot.rotation.y = -f.side * active * 0.28;
     }
 
-    for (let i = 0; i < arms.length; ++i) {
-      const { arm, upper, elbow, wristJoint, s, shoulder } = arms[i];
-      arm.visible = wheelRig.visible;
-      wristJoint.visible = wheelRig.visible;
-      elbow.visible = wheelRig.visible;
-      if (!arm.visible) continue;
-      wrist.set(s * wristLocalX, wristLocalY, wristLocalZ)
-        .multiplyScalar(wheelRig.scale.x)
-        .applyQuaternion(steerWheel.quaternion)
-        .applyQuaternion(wheelRig.quaternion)
-        .add(wheelRig.position);
-      wristJoint.position.copy(wrist);
-
-      // Dynamic anatomical shoulder protraction when turning past ~45 deg so
-      // the reaching arm stays naturally bent instead of snapping stiff.
-      const crossPull = THREE.MathUtils.clamp((wrist.y - 0.34) * 2.2 - s * wrist.x * 1.4, -0.35, 1.0);
-      _shPos.copy(shoulder);
-      _shPos.z += crossPull * 0.036;
-      _shPos.x -= s * Math.max(0, crossPull) * 0.022;
-      _shPos.y += Math.max(0, crossPull) * 0.014;
-
-      // Solve the elbow via analytical 2-bone IK with a lower, natural outward race-driver
-      // elbow pole inside the tub so forearms converge organically onto the grips.
-      reach.subVectors(wrist, _shPos);
-      const d = Math.max(1e-4, reach.length());
-      reach.divideScalar(d);
-      const a = 0.365, b = 0.324;
-      const clampedD = Math.min(d, a + b - 1e-4);
-      const along = (a * a - b * b + clampedD * clampedD) / (2 * clampedD);
-      const h = Math.sqrt(Math.max(0, a * a - along * along));
-      pole.set(s * 1.06, wrist.y < 0.27 ? -0.58 : -0.74, -0.26);
-      pole.addScaledVector(reach, -pole.dot(reach));
-      if (pole.lengthSq() < 1e-5) pole.set(0, -1, 0);
-      pole.normalize();
-      const e = elbow.position.copy(_shPos).addScaledVector(reach, along).addScaledVector(pole, h);
-      e.y = Math.max(wrist.y < 0.27 ? 0.205 : 0.184, e.y);
-      e.x = THREE.MathUtils.clamp(e.x, -0.312, 0.312);
-
-      // Align forearm dorsal +Y with natural radioulnar pronation/supination from the
-      // rotated steering grip blended with the anatomical cockpit vertical axis.
-      _handUp.set(s * 0.34, 0.94, 0)
-        .applyQuaternion(steerWheel.quaternion)
-        .applyQuaternion(wheelRig.quaternion);
-      _carUp.set(s * 0.24, 0.97, 0);
-      _handUp.multiplyScalar(0.68).addScaledVector(_carUp, 0.32);
-
-      orientLimb(upper, _shPos.x, _shPos.y, _shPos.z, e.x, e.y, e.z, _carUp, pole);
-      orientLimb(arm, e.x, e.y, e.z, wrist.x, wrist.y, wrist.z, _handUp, _carUp);
+    if (driverRig) {
+      driverRig.update({ visible: wheelRig.visible && !emptySeatShowcase });
     }
 
     // Live footwell CNC billet brake & throttle pedal articulation (zero allocations!)
