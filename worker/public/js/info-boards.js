@@ -482,12 +482,12 @@ export function createJumbotronBoardController(track, venue = "APEX CIRCUIT") {
       sessionText = "TIME TRIAL";
       subText = state?.bestMs ? `PB ${fmtLapShort(state.bestMs)}` : "LIVE";
     }
-    ctx.fillText(sessionText, 194, 39);
+    ctx.fillText(sessionText, 194, 39, 196);
     ctx.fillStyle = "#566378";
-    ctx.fillRect(392, 18, 2, 38);
+    ctx.fillRect(406, 18, 2, 38);
     ctx.fillStyle = "#cfd8e6";
     ctx.font = "700 28px Arial, system-ui, sans-serif";
-    ctx.fillText(subText, 408, 39, 178);
+    ctx.fillText(subText, 422, 39, 176);
 
     // Right Slanted FIA Track Status Banner (matching reference diagonal cut!)
     let statusBg = "#1eb852";
@@ -569,7 +569,8 @@ export function createJumbotronBoardController(track, venue = "APEX CIRCUIT") {
         }
       } else if (Array.isArray(boardEntries) && boardEntries.length > 0) {
         const p1Ms = boardEntries[0]?.ms || 0;
-        if (i < Math.min(7, boardEntries.length)) {
+        const shownEntries = Math.min(7, boardEntries.length);
+        if (i < shownEntries) {
           const e = boardEntries[i];
           posStr = String(i + 1);
           codeStr = toThreeLetterCode(e.name);
@@ -579,16 +580,35 @@ export function createJumbotronBoardController(track, venue = "APEX CIRCUIT") {
           isHighlight = Boolean(state?.playerRank && state.playerRank === i + 1);
           if (isHighlight && state?.playerHexCss) barCol = state.playerHexCss;
         } else if (i === 7) {
-          posStr = state?.playerRank ? String(state.playerRank) : "YOU";
+          posStr = state?.playerRank ? String(state.playerRank) : "--";
           barCol = state?.playerHexCss || "#e83428";
           codeStr = toThreeLetterCode(state?.playerCode || "YOU");
           valStr = state?.bestMs ? fmtLapShort(state.bestMs) : "LIVE";
           isHighlight = true;
         } else {
-          isDim = true;
-          barCol = "#2a3342";
-          codeStr = "";
-          valStr = "";
+          // Fill sparse fresh-circuit leaderboard rows with crisp live session telemetry
+          const sBests = state?.sectorBests || [];
+          const telemetryFill = [
+            ["•", "#22d462", "BEST", state?.bestMs ? fmtLapShort(state.bestMs) : "--:--.--"],
+            ["•", "#2d8cf0", "LAST", state?.lastMs ? fmtLapShort(state.lastMs) : "--:--.--"],
+            ["•", "#c84bff", "OPT", state?.optimalMs ? fmtLapShort(state.optimalMs) : "--:--.--"],
+            ["S1", "#22c55e", "SEC 1", sBests[0] ? fmtLapShort(sBests[0]) : "--.--"],
+            ["S2", "#22c55e", "SEC 2", sBests[1] ? fmtLapShort(sBests[1]) : "--.--"],
+            ["S3", "#22c55e", "SEC 3", sBests[2] ? fmtLapShort(sBests[2]) : "--.--"],
+          ];
+          const fillIdx = i - shownEntries;
+          if (fillIdx < telemetryFill.length) {
+            const f = telemetryFill[fillIdx];
+            posStr = f[0];
+            barCol = f[1];
+            codeStr = f[2];
+            valStr = f[3];
+          } else {
+            isDim = true;
+            barCol = "#2a3342";
+            codeStr = "";
+            valStr = "";
+          }
         }
       } else {
         // Local Practice / Clean Session Telemetry Rows (never fabricated fake driver names!)
@@ -1340,7 +1360,8 @@ export function createTimingTowerController(track, guide, venue = "APEX CIRCUIT"
           barCol = "#232a36";
         }
       } else if (Array.isArray(boardEntries) && boardEntries.length > 0) {
-        if (i < Math.min(7, boardEntries.length)) {
+        const shownEntries = Math.min(7, boardEntries.length);
+        if (i < shownEntries) {
           const e = boardEntries[i];
           leftPos = String(i + 1);
           mainText = toThreeLetterCode(e.name);
@@ -1356,11 +1377,32 @@ export function createTimingTowerController(track, guide, venue = "APEX CIRCUIT"
           leftPos = "TRAP";
           mainText = `${dispSpeed}`;
           barCol = "#38c8ff";
-        } else {
+        } else if (i === 9) {
           isMetric = true;
           leftPos = "SURF";
           mainText = wet ? "WET" : "DRY";
           barCol = wet ? "#38dcff" : "#5ac2ff";
+        } else {
+          const sBests = state?.sectorBests || [];
+          const fill = [
+            ["LAST", state?.lastMs ? fmtLapShort(state.lastMs) : "--:--", "#2d8cf0"],
+            ["OPT", state?.optimalMs ? fmtLapShort(state.optimalMs) : "--:--", "#c84bff"],
+            ["S1", sBests[0] ? fmtLapShort(sBests[0]) : "--.--", "#22c55e"],
+            ["S2", sBests[1] ? fmtLapShort(sBests[1]) : "--.--", "#22c55e"],
+            ["S3", sBests[2] ? fmtLapShort(sBests[2]) : "--.--", "#22c55e"],
+            ["TEMP", `${trackTempCForState(state?.weatherKey, wet)}°C`, "#e6a817"],
+          ];
+          const f = fill[i - shownEntries];
+          if (f) {
+            isMetric = true;
+            leftPos = f[0];
+            mainText = f[1];
+            barCol = f[2];
+          } else {
+            leftPos = "";
+            mainText = "";
+            barCol = "#232a36";
+          }
         }
       } else {
         // Local Practice / Time Trial Tower
