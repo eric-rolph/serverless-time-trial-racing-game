@@ -519,13 +519,15 @@ function getBaseSpec(team) {
   }
 }
 
-/** Helper: paint both albedo & spec polygons cleanly (spec scaled to 0.25x resolution). */
+const SPEC_SCALE = 0.5;
+
+/** Helper: paint both albedo & spec polygons cleanly (spec scaled to 0.5x resolution: 512×1024 top, 1024×512 side). */
 function fillSpecRect(sCtx, x, y, w, h, metal, rough, coat, carb = 0) {
   if (!sCtx) return;
   sCtx.save();
   sCtx.globalCompositeOperation = "copy";
   sCtx.fillStyle = specRgba(metal, rough, coat, carb);
-  sCtx.fillRect(x * 0.25, y * 0.25, w * 0.25, h * 0.25);
+  sCtx.fillRect(x * SPEC_SCALE, y * SPEC_SCALE, w * SPEC_SCALE, h * SPEC_SCALE);
   sCtx.restore();
 }
 
@@ -534,12 +536,12 @@ function strokeSpecPoly(sCtx, pts, width, metal, rough, coat, carb = 0) {
   sCtx.save();
   sCtx.globalCompositeOperation = "source-over";
   sCtx.strokeStyle = specRgba(metal, rough, coat, carb);
-  sCtx.lineWidth = Math.max(1.5, width * 0.28);
+  sCtx.lineWidth = Math.max(1.5, width * 0.54);
   sCtx.lineJoin = "round";
   sCtx.lineCap = "round";
   sCtx.beginPath();
-  sCtx.moveTo(pts[0][0] * 0.25, pts[0][1] * 0.25);
-  for (let i = 1; i < pts.length; i++) sCtx.lineTo(pts[i][0] * 0.25, pts[i][1] * 0.25);
+  sCtx.moveTo(pts[0][0] * SPEC_SCALE, pts[0][1] * SPEC_SCALE);
+  for (let i = 1; i < pts.length; i++) sCtx.lineTo(pts[i][0] * SPEC_SCALE, pts[i][1] * SPEC_SCALE);
   sCtx.stroke();
   sCtx.restore();
 }
@@ -768,8 +770,8 @@ function fillSpecPoly(sCtx, pts, metal, rough, coat, carb = 0) {
   sCtx.globalCompositeOperation = "source-over";
   // Clear alpha channel in target region then write exact RGBA spec values
   sCtx.beginPath();
-  sCtx.moveTo(pts[0][0] * 0.25, pts[0][1] * 0.25);
-  for (let i = 1; i < pts.length; i++) sCtx.lineTo(pts[i][0] * 0.25, pts[i][1] * 0.25);
+  sCtx.moveTo(pts[0][0] * SPEC_SCALE, pts[0][1] * SPEC_SCALE);
+  for (let i = 1; i < pts.length; i++) sCtx.lineTo(pts[i][0] * SPEC_SCALE, pts[i][1] * SPEC_SCALE);
   sCtx.closePath();
   sCtx.clip();
   sCtx.globalCompositeOperation = "copy";
@@ -801,7 +803,7 @@ function fillPoly(ctx, pts, color) {
   ctx.restore();
 }
 
-/** Paint Top-Down plan-view livery artwork (`1024×2048`) + spec finish map (`256×512`). */
+/** Paint Top-Down plan-view livery artwork (`1024×2048`) + spec finish map (`512×1024`). */
 function paintTopLivery(ctx, sCtx, team) {
   const W = TOP_W;
   const H = TOP_H;
@@ -1419,8 +1421,8 @@ export function getTeamLiveryTextures(teamInput) {
 
   const topRes = makeCanvas(TOP_W, TOP_H);
   const sideRes = makeCanvas(SIDE_W, SIDE_H);
-  const topSpecRes = makeCanvas(TOP_W / 4, TOP_H / 4);
-  const sideSpecRes = makeCanvas(SIDE_W / 4, SIDE_H / 4);
+  const topSpecRes = makeCanvas(TOP_W / 2, TOP_H / 2);
+  const sideSpecRes = makeCanvas(SIDE_W / 2, SIDE_H / 2);
 
   if (!topRes || !sideRes || !topSpecRes || !sideSpecRes) {
     const empty = { team, topMap: null, sideMap: null, topSpecMap: null, sideSpecMap: null, helmetMap: null };
@@ -1443,10 +1445,12 @@ export function getTeamLiveryTextures(teamInput) {
   paintSideBackground(sideRes.ctx, null, team, 0);
   sideRes.ctx.restore();
 
+  const sideSpecW = SIDE_W / 2;
+  const sideSpecHalfH = SIDE_H / 4;
   sideSpecRes.ctx.save();
-  sideSpecRes.ctx.translate(SIDE_W / 4, 128);
+  sideSpecRes.ctx.translate(sideSpecW, sideSpecHalfH);
   sideSpecRes.ctx.scale(-1, 1);
-  sideSpecRes.ctx.drawImage(sideSpecRes.cv, 0, 0, SIDE_W / 4, 128, 0, 0, SIDE_W / 4, 128);
+  sideSpecRes.ctx.drawImage(sideSpecRes.cv, 0, 0, sideSpecW, sideSpecHalfH, 0, 0, sideSpecW, sideSpecHalfH);
   sideSpecRes.ctx.restore();
 
   paintSideDecals(sideRes.ctx, sideSpecRes.ctx, team, 512, true);

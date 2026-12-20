@@ -1992,9 +1992,16 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
       boxGroup.add(n2Group);
     }
 
-    // 4 Sculpted F1 Pit Crew Mechanics (Wheel Gunners, Tire Carrier & Lollipop Controller) with GPU Idle/Alert Shader!
-    // pitBoxUniform.value = Vector4(active, servicing, released, time)
+    // 4 Sculpted F1 Pit Crew Mechanics (Wheel Gunners, Tire Carrier & Lollipop Controller) with GPU Idle/Alert/Lunge Shader!
+    // pitBoxUniform.value = Vector4(active, servicing, released, serviceProgress 0..1)
     const pitGroundYUniform = { value: bp[1] };
+    const pitBoxOriginUniform = { value: new THREE.Vector3(bp[0], bp[1], bp[2]) };
+    const pitInwardUniform = {
+      value: new THREE.Vector3(-garageSideX, 0, 0).applyAxisAngle(new THREE.Vector3(0, 1, 0), pitYaw).normalize(),
+    };
+    const pitFwdUniform = {
+      value: new THREE.Vector3(0, 0, 1).applyAxisAngle(new THREE.Vector3(0, 1, 0), pitYaw).normalize(),
+    };
     const applyPitCrewIdleShader = (mat, cacheKey) => {
       mat.userData.hasAtmo = true;
       mat.customProgramCacheKey = () => cacheKey;
@@ -2002,22 +2009,37 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
         shader.uniforms.uWindTime = windUniform;
         shader.uniforms.uPitBox = pitBoxUniform;
         shader.uniforms.uPitGroundY = pitGroundYUniform;
+        shader.uniforms.uPitBoxOrigin = pitBoxOriginUniform;
+        shader.uniforms.uPitInward = pitInwardUniform;
+        shader.uniforms.uPitFwd = pitFwdUniform;
         shader.vertexShader = shader.vertexShader
           .replace(
             "#include <common>",
-            "#include <common>\nuniform float uWindTime;\nuniform vec4 uPitBox;\nuniform float uPitGroundY;",
+            "#include <common>\nuniform float uWindTime;\nuniform vec4 uPitBox;\nuniform float uPitGroundY;\nuniform vec3 uPitBoxOrigin;\nuniform vec3 uPitInward;\nuniform vec3 uPitFwd;",
           )
           .replace(
             "#include <project_vertex>",
             `#include <project_vertex>
             vec3 pitCrewWp = (modelMatrix * vec4(transformed, 1.0)).xyz;
             vec3 pitCrewOrg = (modelMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
-            float pitCrewH = smoothstep(0.55, 1.62, pitCrewWp.y - uPitGroundY);
+            float pitRelY = pitCrewWp.y - uPitGroundY;
+            float pitCrewH = smoothstep(0.55, 1.62, pitRelY);
             float pitCrewPh = pitCrewOrg.x * 0.37 + pitCrewOrg.z * 0.29;
             float pitCrewAlert = 1.0 + 0.55 * max(uPitBox.x, uPitBox.y);
             float pitBreath = sin(uWindTime * (2.10 * pitCrewAlert) + pitCrewPh) * 0.013 * pitCrewH;
             float pitShift = sin(uWindTime * (0.95 * pitCrewAlert) + pitCrewPh * 1.6) * 0.022 * pitCrewH * pitCrewH;
-            vec3 pitDeltaW = vec3(pitShift, pitBreath, pitShift * 0.45);
+            // Live apron crew inward lunge toward Box #27 car (-garageSideX 0.68 m), athletic crouch (-0.18 m),
+            // and pneumatic wheel-gun vibration driven smoothly by servicing (uPitBox.y) & progress (uPitBox.w)
+            float pitAlong = dot(pitCrewOrg - uPitBoxOrigin, uPitFwd);
+            float pitApronMask = 1.0 - smoothstep(1.65, 2.35, pitAlong);
+            float pitProg = clamp(uPitBox.w, 0.0, 1.0);
+            float pitLungeEnv = uPitBox.y * smoothstep(0.02, 0.12, pitProg) * (1.0 - smoothstep(0.84, 0.94, pitProg));
+            float pitKneeH = smoothstep(0.12, 0.78, pitRelY);
+            float pitUpperH = smoothstep(0.65, 1.45, pitRelY);
+            float pitGunVib = sin(uWindTime * 46.0 + pitCrewPh * 7.3) * 0.009 * pitLungeEnv * pitUpperH * pitApronMask;
+            vec3 pitLungeW = uPitInward * (0.68 * pitLungeEnv * pitApronMask + pitGunVib);
+            float pitCrouchY = -0.18 * pitLungeEnv * pitKneeH * pitApronMask;
+            vec3 pitDeltaW = vec3(pitShift, pitBreath + pitCrouchY, pitShift * 0.45) + pitLungeW;
             mvPosition.xyz += (viewMatrix * vec4(pitDeltaW, 0.0)).xyz;
             gl_Position = projectionMatrix * mvPosition;`,
           );
@@ -2301,6 +2323,58 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
     boxGroup.add(makeMechanic(garageSideX * 1.50, 0.0, -garageSideX * Math.PI * 0.5, "carrier"));
     const lollipopMech = makeMechanic(garageSideX * 0.90, 2.95, Math.PI, "lollipop");
     boxGroup.add(lollipopMech);
+
+    // Compact hooded 3-lamp Overhead F1 Pit Release Light Bar at y = 2.38 m right over the front of Box #27
+    // (100% clear of the 1.12 m car & visible directly through the Halo; cantilevered from garage apron side!)
+    {
+      const relGroup = new THREE.Group();
+      relGroup.name = "Pit box 27 release lights";
+      const barY = 2.38;
+      const barZ = 1.92;
+      const postX = garageSideX * 1.74;
+      // Slim garage-side vertical stanchion + horizontal cantilever boom + hooded 3-pod traffic light bar
+      const housingGeos = [
+        makeBoxPart(0.068, 2.52, 0.068, postX, 1.26, barZ),
+        makeBoxPart(Math.abs(postX) + 0.16, 0.060, 0.062, postX * 0.5, barY + 0.11, barZ),
+        makeStrutGeo(postX, 2.02, barZ, postX * 0.52, barY + 0.09, barZ, 0.018, 6),
+        // Matte-carbon anodized 3-pod lamp housing bezel centered cleanly over car nose (x = 0)
+        makeBoxPart(0.76, 0.19, 0.15, 0, barY, barZ),
+      ];
+      const lampOffsets = [-0.23, 0.0, 0.23];
+      for (let li = 0; li < lampOffsets.length; li++) {
+        const lx = lampOffsets[li];
+        // Recessed cylindrical anti-glare sun-visor hood around each lamp facing -Z (toward stopped driver)
+        const hood = new THREE.CylinderGeometry(0.072, 0.074, 0.11, 16, 1, true);
+        hood.rotateX(Math.PI * 0.5);
+        hood.translate(lx, barY, barZ - 0.105);
+        housingGeos.push(hood);
+      }
+      relGroup.add(new THREE.Mesh(mergeSimpleGeos(housingGeos), steelDark));
+
+      const makeReleaseLampMat = (baseHex, emHex) =>
+        new THREE.MeshStandardMaterial({
+          color: baseHex,
+          emissive: new THREE.Color(emHex),
+          emissiveIntensity: 0.05,
+          roughness: 0.18,
+          metalness: 0.10,
+        });
+      const redLampMat = makeReleaseLampMat(0x280606, 0xff2218);
+      const amberLampMat = makeReleaseLampMat(0x2c1b04, 0xffb41a);
+      const greenLampMat = makeReleaseLampMat(0x062814, 0x18f472);
+      const lensGeo = new THREE.CircleGeometry(0.062, 18);
+      lensGeo.rotateY(Math.PI); // face -Z directly into driver cockpit & Halo sightline
+      const lampMats = [redLampMat, amberLampMat, greenLampMat];
+      const lampNames = ["Pit release red lamp", "Pit release amber lamp", "Pit release green lamp"];
+      for (let li = 0; li < 3; li++) {
+        const lens = new THREE.Mesh(lensGeo, lampMats[li]);
+        lens.name = lampNames[li];
+        lens.position.set(lampOffsets[li], barY, barZ - 0.078);
+        relGroup.add(lens);
+      }
+      boxGroup.add(relGroup);
+      group.userData.releaseLights = { redMat: redLampMat, amberMat: amberLampMat, greenMat: greenLampMat };
+    }
 
     group.userData.lollipopArm = lollipopMech.getObjectByName("Pit lollipop arm");
     group.add(boxGroup);
@@ -3446,14 +3520,71 @@ export function buildRaceDayWorld(layout, windUniform, carPosUniform, crowdCheer
   });
 
   const lollipopArm = pitVisuals?.userData?.lollipopArm || null;
-  const setPitBoxState = (active, servicing = false, released = false) => {
-    pitBoxUniform.value.set(active ? 1 : 0, servicing ? 1 : 0, released ? 1 : 0, windUniform.value || 0);
-    if (lollipopArm) {
-      // Smooth instant pose: down at 0 rad when stopping, raised +1.18 rad when releasing ("GO! GO! GO!")
-      lollipopArm.rotation.x = released ? -1.18 : (servicing ? 0.08 : (active ? 0.0 : -0.45));
+  const releaseLights = pitVisuals?.userData?.releaseLights || null;
+  let lollipopTargetRot = -0.45;
+  let lollipopInitialized = false;
+  let lastPitChoreoTime = null;
+
+  const setPitBoxState = (active, servicing = false, released = false, serviceProgress = undefined) => {
+    const prog = (typeof serviceProgress === "number" && Number.isFinite(serviceProgress))
+      ? THREE.MathUtils.clamp(serviceProgress, 0, 1)
+      : (released ? 1.0 : (servicing ? 0.5 : 0.0));
+    pitBoxUniform.value.set(active ? 1 : 0, servicing ? 1 : 0, released ? 1 : 0, prog);
+
+    // Smooth target pose for lollipop arm: down at 0.08 rad during service, raised -1.18 rad on release ("GO!")
+    lollipopTargetRot = released ? -1.18 : (servicing ? 0.08 : (active ? 0.0 : -0.45));
+    if (lollipopArm && !lollipopInitialized) {
+      lollipopArm.rotation.x = lollipopTargetRot;
+      lollipopInitialized = true;
+    }
+
+    // Overhead 3-lamp F1 Pit Release Light Bar:
+    //   0.00-0.74 servicing: RED (HOLD)
+    //   0.74-0.93 servicing: AMBER (1ST GEAR)
+    //   >= 0.93 or released: BRIGHT EMERALD GREEN (GO!)
+    if (releaseLights) {
+      const { redMat, amberMat, greenMat } = releaseLights;
+      if (released || (servicing && prog >= 0.93)) {
+        redMat.emissiveIntensity = 0.05;
+        amberMat.emissiveIntensity = 0.05;
+        greenMat.emissiveIntensity = 5.2;
+      } else if (servicing && prog >= 0.74) {
+        redMat.emissiveIntensity = 0.05;
+        amberMat.emissiveIntensity = 4.2;
+        greenMat.emissiveIntensity = 0.05;
+      } else if (servicing) {
+        redMat.emissiveIntensity = 4.2;
+        amberMat.emissiveIntensity = 0.05;
+        greenMat.emissiveIntensity = 0.05;
+      } else if (active) {
+        redMat.emissiveIntensity = 1.45;
+        amberMat.emissiveIntensity = 0.05;
+        greenMat.emissiveIntensity = 0.05;
+      } else {
+        redMat.emissiveIntensity = 0.06;
+        amberMat.emissiveIntensity = 0.04;
+        greenMat.emissiveIntensity = 0.04;
+      }
     }
   };
-  setPitBoxState(false, false, false);
+  const updatePitChoreography = (timeSec = 0) => {
+    const t = Number.isFinite(timeSec) ? timeSec : 0;
+    if (lastPitChoreoTime === null) {
+      lastPitChoreoTime = t;
+      return;
+    }
+    const rawDt = t - lastPitChoreoTime;
+    lastPitChoreoTime = t;
+    if (!lollipopArm) return;
+    if (rawDt < -0.25 || rawDt > 2.0) {
+      lollipopArm.rotation.x = lollipopTargetRot;
+      return;
+    }
+    if (rawDt <= 0) return;
+    const dt = Math.min(0.1, rawDt);
+    lollipopArm.rotation.x += (lollipopTargetRot - lollipopArm.rotation.x) * (1 - Math.exp(-11.5 * dt));
+  };
+  setPitBoxState(false, false, false, 0);
 
   return {
     group: root,
@@ -3463,6 +3594,7 @@ export function buildRaceDayWorld(layout, windUniform, carPosUniform, crowdCheer
     fanZone,
     ops,
     setPitBoxState,
+    updatePitChoreography,
     updateJumbotrons: ops?.userData?.updateJumbotrons || null,
     jumbotronBeaconMat: ops?.userData?.jumbotronBeaconMat || null,
   };

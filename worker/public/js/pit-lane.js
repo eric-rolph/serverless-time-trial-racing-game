@@ -23,6 +23,29 @@ export class PitLaneManager {
     this.onServiceComplete = onServiceComplete;
     this.onPitStateChange = onPitStateChange;
 
+    // Preallocated 400 Hz hot-path scratch buffers (zero per-tick heap allocations)
+    this._proj = { along: 0, zOff: -999, inPitZone: false, onPitAsphalt: false, approaching: false };
+    this._snap = {
+      state: "track",
+      inPitZone: false,
+      onPitAsphalt: false,
+      limiterActive: false,
+      speedLimitKmh: this.pitLane?.speedLimitKmh ?? 80,
+      speedingWarn: false,
+      along: 0,
+      zOff: -999,
+      boxDeltaAlong: 0,
+      boxDeltaZ: 0,
+      distToBox: Infinity,
+      distToLimitIn: 0,
+      serviceRemaining: 0,
+      serviceElapsed: 0,
+      serviceProgress: 0,
+      serviceEnabled: this.serviceEnabled,
+      pitVisits: 0,
+      sideOut: this.pitLane?.sideOut ?? 1,
+    };
+
     this.reset();
   }
 
@@ -57,10 +80,18 @@ export class PitLaneManager {
     return this.manualLimiter;
   }
 
-  /** Project world XZ into pit-lane local coordinates (along = +th0, zOff = +fwdOut). */
+  /** Project world XZ into pit-lane local coordinates (along = +th0, zOff = +fwdOut). Zero-alloc. */
   project(pos) {
+    const out = this._proj;
     const pl = this.pitLane;
-    if (!pl || !pos) return { along: 0, zOff: -999, inPitZone: false, onPitAsphalt: false, approaching: false };
+    if (!pl || !pos) {
+      out.along = 0;
+      out.zOff = -999;
+      out.inPitZone = false;
+      out.onPitAsphalt = false;
+      out.approaching = false;
+      return out;
+    }
     const dx = pos[0] - pl.base[0];
     const dz = pos[2] - pl.base[2];
     const along = dx * pl.th0[0] + dz * pl.th0[2];
@@ -92,7 +123,12 @@ export class PitLaneManager {
       along >= pl.limitInAlong - 28.0
     );
 
-    return { along, zOff, inPitZone, onPitAsphalt, approaching };
+    out.along = along;
+    out.zOff = zOff;
+    out.inPitZone = inPitZone;
+    out.onPitAsphalt = onPitAsphalt;
+    out.approaching = approaching;
+    return out;
   }
 
   /**
@@ -210,21 +246,27 @@ export class PitLaneManager {
   snapshot() {
     const pl = this.pitLane;
     const box = pl?.playerBox;
-    return {
-      state: this.state,
-      inPitZone: this.inPitZone,
-      onPitAsphalt: this.onPitAsphalt,
-      limiterActive: this.limiterActive,
-      speedLimitKmh: pl?.speedLimitKmh ?? 80,
-      speedingWarn: this.speedingWarn,
-      along: this.along,
-      zOff: this.zOff,
-      boxDeltaAlong: box ? (box.along - this.along) : 0,
-      distToBox: this.distToBox,
-      serviceRemaining: this.serviceRemaining,
-      serviceProgress: this.serviceProgress,
-      serviceEnabled: this.serviceEnabled,
-      pitVisits: this.pitVisits,
-    };
+    const snap = this._snap;
+    snap.state = this.state;
+    snap.inPitZone = this.inPitZone;
+    snap.onPitAsphalt = this.onPitAsphalt;
+    snap.limiterActive = this.limiterActive;
+    snap.speedLimitKmh = pl?.speedLimitKmh ?? 80;
+    snap.speedingWarn = this.speedingWarn;
+    snap.along = this.along;
+    snap.zOff = this.zOff;
+    snap.boxDeltaAlong = box ? (box.along - this.along) : 0;
+    snap.boxDeltaZ = box ? (box.zOff - this.zOff) : 0;
+    snap.distToBox = this.distToBox;
+    snap.distToLimitIn = pl ? Math.max(0, pl.limitInAlong - this.along) : 0;
+    snap.serviceRemaining = this.serviceRemaining;
+    snap.serviceElapsed = this.state === "servicing"
+      ? Math.max(0, PIT_SERVICE_DURATION_SEC - this.serviceRemaining)
+      : (this.servicedThisVisit ? PIT_SERVICE_DURATION_SEC : 0);
+    snap.serviceProgress = this.serviceProgress;
+    snap.serviceEnabled = this.serviceEnabled;
+    snap.pitVisits = this.pitVisits;
+    snap.sideOut = pl?.sideOut ?? 1;
+    return snap;
   }
 }

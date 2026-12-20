@@ -1785,16 +1785,16 @@ vec3 spView = normalize( vViewPosition );
 vec3 spHalf = normalize( directionalLights[ 0 ].direction + spView );
 float spGrazing = pow( 1.0 - clamp( dot( nonPerturbedNormal, spView ), 0.0, 1.0 ), 2.2 );
 float spSunVis = clamp( dot( reflectedLight.directDiffuse, vec3( 0.333 ) ) * 4.5, 0.0, 1.0 );
-// Grazing-angle silica/basalt mineral micro-facet glint on dry bare aggregate (suppressed when wet or rubbered)
-float spDryMask = ( 1.0 - smoothstep( 0.05, 0.48, apexEffWet ) ) * ( 1.0 - apexPuddle * 0.90 ) * ( 1.0 - apexGrooveFactor * 0.72 );
+// Grazing-angle fwidth-anti-aliased basalt/quartz aggregate stone micro-glint on dry sunlit asphalt
+float spDryMask = ( 1.0 - smoothstep( 0.05, 0.48, apexEffWet ) ) * ( 1.0 - apexPuddle * 0.90 ) * ( 1.0 - apexGrooveFactor * 0.65 );
 if ( apexSparkle > 0.008 && spDryMask > 0.01 ) {
-  vec3 spFacetA = normalize( normal + vec3( apexFacetTapA.r - 0.5, apexFacetTapA.g - 0.5, 0.0 ) * 0.56 );
+  float spAggAA = ( 1.0 - smoothstep( 0.014, 0.075, apexWorldPx ) ) * ( 1.0 - smoothstep( 6.0, 44.0, apexViewDist ) );
+  vec3 spStoneN = normalize( normal + vec3( ( apexFacetTapA.r - 0.5 ) * 0.62 + ( apexFacetTapB.b - 0.5 ) * 0.28, ( apexFacetTapA.g - 0.5 ) * 0.62 - ( apexFacetTapB.a - 0.5 ) * 0.28, 0.0 ) );
   vec3 spFacetB = normalize( normal + vec3( apexMicroB.r - 0.5, apexMicroB.g - 0.5, 0.0 ) * 0.42 );
-  float spSilica = pow( max( dot( spFacetA, spHalf ), 0.0 ), 96.0 ) * apexSilicaFacet;
-  float spBasalt = pow( max( dot( spFacetB, spHalf ), 0.0 ), 42.0 ) * apexBasaltFacet;
-  float spGrazingBoost = 0.25 + 1.85 * spGrazing;
-  vec3 spTint = mix( vec3( 1.12, 0.98, 0.76 ), vec3( 1.24, 1.08, 0.86 ), clamp( apexSilicaFacet, 0.0, 1.0 ) );
-  reflectedLight.directSpecular += directionalLights[ 0 ].color * spTint * ( ( spSilica * 0.88 + spBasalt * 0.36 ) * spGrazingBoost * spDryMask * spSunVis );
+  float spStoneGlint = pow( max( dot( spHalf, spStoneN ), 0.0 ), 88.0 ) * spGrazing * spAggAA * ( 0.45 + 0.55 * apexSilicaFacet );
+  float spBasalt = pow( max( dot( spFacetB, spHalf ), 0.0 ), 42.0 ) * apexBasaltFacet * ( 0.25 + 1.45 * spGrazing );
+  vec3 spTint = mix( vec3( 1.12, 0.98, 0.78 ), vec3( 1.26, 1.10, 0.88 ), clamp( apexSilicaFacet, 0.0, 1.0 ) );
+  reflectedLight.directSpecular += directionalLights[ 0 ].color * spTint * ( ( spStoneGlint * 1.15 + spBasalt * 0.34 ) * spDryMask * spSunVis );
 }
 // Grazing golden-hour rubbered racing-groove satin sheen (contrasts smoothly against rough off-line tarmac)
 if ( apexEffWet < 0.45 && apexGrooveFactor > 0.08 ) {
@@ -1878,6 +1878,10 @@ const REFLECT_CAR_LAYER = 28;
 
 function roadReflection(track, group, ribbonMesh, mirror, vp, strength, mirrorPlane) {
   let target, previous = -Infinity;
+  // 1×1 black dummy texture swapped into uRoadMirror during reflection capture so wet road
+  // markings (edge/start/grid/sector strips) never form a WebGL2 framebuffer feedback loop.
+  const dummyMirror = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1, THREE.RGBAFormat);
+  dummyMirror.needsUpdate = true;
   let lastSceneChildCount = -1;
   const taggedCarRoots = new WeakSet();
   const eye = new THREE.PerspectiveCamera();
@@ -1964,9 +1968,18 @@ function roadReflection(track, group, ribbonMesh, mirror, vp, strength, mirrorPl
     delta.copy(camera.position).sub(center);
     if (delta.dot(n) < .06 || delta.lengthSq() > 260 * 260) return;
     strength.value = wetness;
-    mirrorPlane.value.set(n.x, n.y, n.z, -n.dot(center));
 
-    // Always keep mirrored view-projection matrix continuously updated per frame
+    // Throttle expensive reflection render pass to <= 60 Hz (saves ~105 passes/sec at 165 FPS!)
+    // while immediately refreshing on boot (!target), force = true, time rewind, or TV camera cuts.
+    // CRITICAL: Keep uMirrorVP & uMirrorPlane locked to the exact captured texture until the next
+    // capture pass so intermediate 120-165 FPS frames never slide/jitter wet puddle reflections!
+    const camMovedSq = target && eye.userData.source ? camera.position.distanceToSquared(eye.userData.source) : Infinity;
+    const camTurned = target ? Math.abs(camera.quaternion.dot(sourceQuat)) < 0.996 : true;
+    const minInterval = wetness <= 0.12 ? (1 / 30) : (1 / 60);
+    const elapsed = t - previous;
+    if (!force && target && elapsed >= 0 && elapsed < minInterval && camMovedSq < 4.0 && !camTurned) return;
+
+    mirrorPlane.value.set(n.x, n.y, n.z, -n.dot(center));
     eye.position.copy(delta.reflect(n)).add(center);
     dir.set(0,0,-1).applyQuaternion(camera.quaternion).reflect(n);
     eye.up.set(0,1,0).applyQuaternion(camera.quaternion).reflect(n);
@@ -1975,20 +1988,12 @@ function roadReflection(track, group, ribbonMesh, mirror, vp, strength, mirrorPl
     eye.projectionMatrix.copy(camera.projectionMatrix);
     vp.value.multiplyMatrices(eye.projectionMatrix,eye.matrixWorldInverse);
 
-    // Throttle expensive reflection render pass to <= 60 Hz (saves ~105 passes/sec at 165 FPS!)
-    // while immediately refreshing on boot (!target), force = true, time rewind, or TV camera cuts.
-    const camMovedSq = target && eye.userData.source ? camera.position.distanceToSquared(eye.userData.source) : Infinity;
-    const camTurned = target ? Math.abs(camera.quaternion.dot(sourceQuat)) < 0.996 : true;
-    const minInterval = wetness <= 0.12 ? (1 / 30) : (1 / 60);
-    const elapsed = t - previous;
-    if (!force && target && elapsed >= 0 && elapsed < minInterval && camMovedSq < 4.0 && !camTurned) return;
-
     if (!target) {
       const isWebGL2 = Boolean(renderer.capabilities?.isWebGL2);
       const useHalfFloat = Boolean(isWebGL2 &&
         (renderer.extensions?.has?.("EXT_color_buffer_half_float") ||
          renderer.extensions?.has?.("EXT_color_buffer_float")));
-      target = new THREE.WebGLRenderTarget(isWebGL2 ? 640 : 512, isWebGL2 ? 360 : 256, {
+      target = new THREE.WebGLRenderTarget(isWebGL2 ? 800 : 512, isWebGL2 ? 450 : 256, {
         type: useHalfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType,
         colorSpace: THREE.LinearSRGBColorSpace,
         minFilter: THREE.LinearMipmapLinearFilter,
@@ -2032,17 +2037,23 @@ function roadReflection(track, group, ribbonMesh, mirror, vp, strength, mirrorPl
     // Hide ONLY ribbonMesh (not the whole trackGroup) so red/white FIA apex kerbs reflect vividly in wet puddles!
     const ribbonVis = ribbonMesh ? ribbonMesh.visible : true;
     const groupVis = group.visible;
+    const prevMirrorTex = mirror.value;
+    const prevMirrorStr = strength.value;
     try {
       renderer.shadowMap.autoUpdate = renderer.shadowMap.needsUpdate = false;
       renderer.autoClear = true;
       if ("toneMapping" in renderer) renderer.toneMapping = THREE.NoToneMapping;
       scene?.userData?.setFastSky?.(true);
+      mirror.value = dummyMirror;
+      strength.value = 0;
       if (ribbonMesh) ribbonMesh.visible = false;
       else group.visible = false;
       renderer.setRenderTarget(target);
       renderer.clear();
       renderer.render(scene, eye);
     } finally {
+      mirror.value = prevMirrorTex || target.texture;
+      strength.value = prevMirrorStr;
       if (ribbonMesh) ribbonMesh.visible = ribbonVis;
       else group.visible = groupVis;
       scene?.userData?.setFastSky?.(false);
@@ -2264,8 +2275,17 @@ export function buildTrackMeshes(track) {
     const uAlong = repeats * (distance[station] / distance[n]);
     const sArc = microSync.sCum[station];
     const bVal = brake[i];
+    // Curvature-derivative braking pad density boost right ahead of tight corners
+    const kHere = Math.abs(kappa[i]);
+    let maxDk = 0;
+    for (let la = 2; la <= 12; la++) {
+      const dk = Math.abs(kappa[(i + la) % n]) - kHere;
+      if (dk > maxDk) maxDk = dk;
+    }
+    const brakePad = Math.max(0, Math.min(1, (maxDk - 0.006) / 0.020)) * Math.max(0.28, bVal);
+    const effBrake = Math.min(1, bVal + brakePad * 0.42);
     const wbVal = microSync.washboard[i];
-    const grooveW = 1.45 * (1 + 0.42 * bVal);
+    const grooveW = 1.45 * (1 + 0.42 * effBrake);
     for (let r = 0; r < R; r++) {
       const f = ROWS[r];
       const lat = f * half;
@@ -2280,8 +2300,8 @@ export function buildTrackMeshes(track) {
         0.62 * Math.exp(-Math.pow((dLine - 0.78) / (grooveW * 0.56), 2)) +
         0.62 * Math.exp(-Math.pow((dLine + 0.78) / (grooveW * 0.56), 2)) +
         0.46 * Math.exp(-Math.pow(dLine / grooveW, 2));
-      const rub = Math.min(1, wheelTrack * (0.70 + 0.52 * bVal));
-      const brk = Math.min(1, bVal * Math.exp(-Math.pow(dLine / (grooveW * 1.18), 2)));
+      const rub = Math.min(1, wheelTrack * (0.70 + 0.56 * effBrake));
+      const brk = Math.min(1, effBrake * Math.exp(-Math.pow(dLine / (grooveW * 1.18), 2)));
 
       // Off-line marbles accumulate near outer margins away from the racing line
       const nearEdge = Math.max(0, Math.min(1, (Math.abs(f) - 0.50) / 0.40));
@@ -2443,7 +2463,93 @@ export function buildTrackMeshes(track) {
     stripIdxNeg.push(2 * i, 2 * i + 1, 2 * j, 2 * j, 2 * i + 1, 2 * j + 1);
   }
 
-  // ---- Weathered 20 cm FIA white track-limit edge lines (physically lit, world-space wear)
+  // Helper: unify standing rain puddles & planar wet reflections across all painted road markings
+  // (edge lines, start/finish checkers, grid boxes, timing loops) using shared asphaltUniforms.
+  const applyWetRoadMarkingShader = (shader, edgeBias = 0.02) => {
+    shader.uniforms.uWetness = asphaltUniforms.uWetness;
+    shader.uniforms.uTime = asphaltUniforms.uTime;
+    shader.uniforms.uPuddleMap = asphaltUniforms.uPuddleMap;
+    shader.uniforms.uRoadMirror = asphaltUniforms.uRoadMirror;
+    shader.uniforms.uMirrorVP = asphaltUniforms.uMirrorVP;
+    shader.uniforms.uMirrorPlane = asphaltUniforms.uMirrorPlane;
+    shader.uniforms.uMirrorStrength = asphaltUniforms.uMirrorStrength;
+    const biasLit = Number(edgeBias).toFixed(3);
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "#include <common>\nvarying vec3 vMarkWorld;")
+      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvMarkWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;");
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+uniform float uWetness;
+uniform float uTime;
+uniform sampler2D uPuddleMap;
+uniform sampler2D uRoadMirror;
+uniform mat4 uMirrorVP;
+uniform vec4 uMirrorPlane;
+uniform float uMirrorStrength;
+varying vec3 vMarkWorld;`,
+      )
+      .replace(
+        "#include <color_fragment>",
+        `#include <color_fragment>
+        float mPuddle = 0.0;
+        if (uWetness > 0.005) {
+          vec2 mWp = vMarkWorld.xz;
+          vec4 mMed  = texture2D(uPuddleMap, mWp * 0.043 + vec2(0.37, 0.61));
+          vec4 mFine = texture2D(uPuddleMap, mWp * 0.19 - vec2(0.19, 0.43));
+          vec4 mPudB = texture2D(uPuddleMap, mWp * 0.088 - vec2(0.31, 0.13));
+          float mBasinRaw = mMed.r * 0.50 + mPudB.r * 0.36 + mFine.b * 0.14;
+          float mBasin = clamp((mBasinRaw - 0.36) / 0.30, 0.0, 1.0);
+          mPuddle = smoothstep(0.44, 0.86, mBasin + ${biasLit}) * uWetness;
+          diffuseColor.rgb *= mix(1.0, 0.64, mPuddle);
+          diffuseColor.rgb *= mix(vec3(1.0), vec3(0.89, 0.94, 1.03), uWetness * 0.35);
+        }`,
+      )
+      .replace(
+        "#include <roughnessmap_fragment>",
+        `#include <roughnessmap_fragment>
+        if (uWetness > 0.005) {
+          roughnessFactor = mix(roughnessFactor, 0.06, mPuddle);
+        }`,
+      )
+      .replace(
+        "#include <opaque_fragment>",
+        `if (uWetness > 0.01) {
+          float mViewDist = length(vViewPosition);
+          float mNdv = clamp(abs(dot(normalize(vViewPosition), normalize(normal))), 0.0, 1.0);
+          float mFres = 0.04 + 0.96 * pow(1.0 - mNdv, 3.8);
+          float mReflW = clamp((0.06 * uWetness + 0.94 * mPuddle) * (0.28 + 0.58 * mFres), 0.0, 0.84);
+          vec3 mSpec = reflectedLight.directSpecular + reflectedLight.indirectSpecular;
+          vec3 mReflCol = mSpec / (vec3(1.0) + mSpec * 0.18);
+          if (uMirrorStrength > 0.01 && mReflW > 0.005) {
+            vec4 mClip = uMirrorVP * vec4(vMarkWorld, 1.0);
+            vec2 mUvR = 0.5 + 0.5 * mClip.xy / max(0.001, mClip.w);
+            vec2 mRim = min(mUvR, 1.0 - mUvR);
+            float mValid = smoothstep(0.0, 0.06, min(mRim.x, mRim.y)) * step(0.01, mClip.w);
+            float mFar = 1.0 - smoothstep(68.0, 195.0, mViewDist);
+            float mPDist = abs(dot(vMarkWorld, uMirrorPlane.xyz) + uMirrorPlane.w);
+            float mPFade = 1.0 - smoothstep(0.40, 6.2, mPDist);
+            float mCov = clamp(uMirrorStrength * mValid * mFar * mPFade * mPFade, 0.0, 1.0);
+            if (mCov > 0.004) {
+              vec2 mRip = vec2(
+                sin(vMarkWorld.x * 3.4 + vMarkWorld.z * 1.7 + uTime * 2.6),
+                cos(vMarkWorld.z * 3.1 - vMarkWorld.x * 1.4 + uTime * 2.2)
+              ) * (0.004 * mPuddle);
+              vec2 mTap = clamp(mUvR + mRip, vec2(0.002), vec2(0.998));
+              float mLod = clamp((1.0 - mPuddle) * 2.4 + smoothstep(22.0, 120.0, mViewDist) * 0.85, 0.15, 4.0);
+              vec3 mPlanar = textureLod(uRoadMirror, mTap, mLod).rgb;
+              mPlanar = (mPlanar / (vec3(1.0) + mPlanar * 0.16)) * 0.88;
+              mReflCol = mix(mReflCol, min(mPlanar, vec3(3.2)), mCov);
+            }
+          }
+          outgoingLight = mix(outgoingLight, mReflCol, mReflW);
+        }
+        #include <opaque_fragment>`,
+      );
+  };
+
+  // ---- Weathered 20 cm FIA white track-limit edge lines (physically lit, world-space wear + unified wet puddles)
   const paintTex = roadPaintTexture();
   const edgeMat = new THREE.MeshStandardMaterial({
     color: 0xe8edf3,
@@ -2485,6 +2591,7 @@ export function buildTrackMeshes(track) {
       farFadeStart: 155.0,
       farFadeEnd: 220.0,
     });
+    applyWetRoadMarkingShader(shader, 0.10);
   };
   for (const sign of [-1, 1]) {
     const ep = new Float32Array((n + 1) * 2 * 3);
@@ -3107,6 +3214,7 @@ export function buildTrackMeshes(track) {
         farFadeStart: 145.0,
         farFadeEnd: 215.0,
       });
+      applyWetRoadMarkingShader(shader, 0.02);
     };
     const startMesh = new THREE.Mesh(startGeo, startMat);
     startMesh.position.copy(c0);
@@ -3139,6 +3247,7 @@ export function buildTrackMeshes(track) {
         farFadeStart: 145.0,
         farFadeEnd: 215.0,
       });
+      applyWetRoadMarkingShader(shader, 0.02);
     };
     const gridGeo = new THREE.PlaneGeometry(2.55, 3.1);
     gridGeo.rotateX(-Math.PI / 2);
@@ -3187,6 +3296,7 @@ export function buildTrackMeshes(track) {
         farFadeStart: 145.0,
         farFadeEnd: 215.0,
       });
+      applyWetRoadMarkingShader(shader, 0.02);
     };
     for (const cp of track.checkpoints) {
       const c = v3(track.center[cp]), u = v3(track.up[cp]).normalize(), t = v3(track.tangent[cp]).normalize();

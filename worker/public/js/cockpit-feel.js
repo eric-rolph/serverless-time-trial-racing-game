@@ -53,6 +53,8 @@ export class CockpitFeel {
       lookYaw: 0,
       rackKick: 0,
       gradeRoll: 0,
+      shiftFovKick: 0,
+      kerbRollShock: 0,
     };
     this.prevComp = new Float32Array(4);
     this._headScale = 0.65;
@@ -95,6 +97,7 @@ export class CockpitFeel {
     this.misfirePhase = 0;
     this.kerbBuzzEnv = 0;
     this.kerbBuzzSide = 0;
+    this.shiftFovKick = 0;
     this.out.headX = 0;
     this.out.headY = 0;
     this.out.headZ = 0;
@@ -103,6 +106,8 @@ export class CockpitFeel {
     this.out.lookYaw = 0;
     this.out.rackKick = 0;
     this.out.gradeRoll = 0;
+    this.out.shiftFovKick = 0;
+    this.out.kerbRollShock = 0;
   }
 
   /** Zero-allocation high-G crash whiplash impulse in chassis-local coordinates
@@ -148,6 +153,15 @@ export class CockpitFeel {
     this.pitchShockVel = clamp(this.pitchShockVel + pitchKick, -2.2, 2.2);
     this.rollShockVel = clamp(this.rollShockVel + rollKick, -2.0, 2.0);
     this.rackKickVel = clamp(this.rackKickVel + rackImpulse, -5.5, 5.5);
+  }
+
+  /** Zero-allocation Lights-Out standing launch squat & snap-release FOV kick (quality ~ 0..1.5). */
+  triggerLaunch(quality = 1) {
+    const q = clamp(finite(quality, 1), 0, 1.5);
+    if (q <= 0.001) return;
+    this.pitchShockVel = clamp(this.pitchShockVel + 0.16 * q, -2.2, 2.2);
+    this.shiftZVel = clamp(this.shiftZVel - 0.55 * q, -1.6, 1.6);
+    this.shiftFovKick = clamp(this.shiftFovKick + 3.8 * q, -4.5, 5.8);
   }
 
   /** Advance one render frame.
@@ -333,6 +347,10 @@ export class CockpitFeel {
       }
     }
 
+    // Decay transient shift/launch FOV kick cleanly before applying any new shift impulse
+    this.shiftFovKick *= Math.exp(-11.5 * dt);
+    if (Math.abs(this.shiftFovKick) < 1e-4) this.shiftFovKick = 0;
+
     // Sequential dogbox shift impulse (crisp mechanical longitudinal surge + torque-cut pitch kick + driveline thud)
     if (!idle && gear != null && this.prevGear != null && gear !== this.prevGear && moving > 0.2) {
       const shiftEnergy = 0.82 + 0.32 * clamp(spd / 55, 0, 1);
@@ -341,11 +359,13 @@ export class CockpitFeel {
         this.shiftZVel -= 0.44 * shockGain * shiftEnergy;
         this.pitchShockVel += 0.24 * shockGain * shiftEnergy;
         this.heaveVel -= 0.045 * shockGain * shiftEnergy;
+        this.shiftFovKick = clamp(this.shiftFovKick + 1.65 * shockGain * shiftEnergy, -4.5, 5.8);
       } else if (gear > 0 && gear < this.prevGear) {
         // Downshift: rev-match + engine-braking drag pitches driver forward
         this.shiftZVel += 0.32 * shockGain * shiftEnergy;
         this.pitchShockVel -= 0.24 * shockGain * shiftEnergy;
         this.heaveVel -= 0.032 * shockGain * shiftEnergy;
+        this.shiftFovKick = clamp(this.shiftFovKick - 1.10 * shockGain * shiftEnergy, -4.5, 5.8);
       }
     }
     this.prevGear = gear;
@@ -612,6 +632,8 @@ export class CockpitFeel {
     this.out.lookYaw = this.lookYaw;
     this.out.rackKick = clamp(this.rackKick, -0.038, 0.038);
     this.out.gradeRoll = this.gradeRoll;
+    this.out.shiftFovKick = this.shiftFovKick;
+    this.out.kerbRollShock = this.rollShock;
     return this.out;
   }
 }

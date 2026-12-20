@@ -76,8 +76,56 @@ export function describeTrack(track, hash, practice) {
   $("layout").style.aspectRatio = "255/164";
   $("course").setAttribute("d", path(points) + "Z");
   $("courseBed").setAttribute("d", path(points) + "Z");
-  $("firstSector").setAttribute("d", path(points.slice(0, track.checkpoints[0] + 1)));
-  for (const i of [0, ...track.checkpoints]) {
+  const cps = track.checkpoints ?? [];
+  const layoutSvg = $("layout");
+  const markersEl = $("markers");
+  $("firstSector").setAttribute("d", path(points.slice(0, (cps[0] ?? 0) + 1)));
+  if (cps.length >= 1 && layoutSvg && markersEl) {
+    const ensureSectorPath = (id, stroke, opacity, pts) => {
+      let el = $(id);
+      if (!el) {
+        el = document.createElementNS(svgNS, "path");
+        el.id = id;
+        layoutSvg.insertBefore(el, markersEl);
+      }
+      el.setAttribute("d", path(pts));
+      el.style.fill = "none";
+      el.style.stroke = stroke;
+      el.style.strokeOpacity = opacity;
+    };
+    if (cps.length >= 2) {
+      ensureSectorPath("secondSector", "#59e1d6", "0.86", points.slice(cps[0], cps[1] + 1));
+      ensureSectorPath("thirdSector", "#ffd038", "0.82", [...points.slice(cps[1]), points[0]]);
+    } else {
+      ensureSectorPath("secondSector", "#59e1d6", "0.86", [...points.slice(cps[0]), points[0]]);
+    }
+  }
+  if (markersEl && points.length) {
+    let beacon = $("sfBeacon");
+    if (!beacon) {
+      beacon = document.createElementNS(svgNS, "circle");
+      beacon.id = "sfBeacon";
+      beacon.setAttribute("fill", "none");
+      beacon.setAttribute("stroke", "#ff443b");
+      beacon.setAttribute("stroke-width", "1.8");
+      const animR = document.createElementNS(svgNS, "animate");
+      animR.setAttribute("attributeName", "r");
+      animR.setAttribute("values", "6;14");
+      animR.setAttribute("dur", "2.1s");
+      animR.setAttribute("repeatCount", "indefinite");
+      const animOp = document.createElementNS(svgNS, "animate");
+      animOp.setAttribute("attributeName", "opacity");
+      animOp.setAttribute("values", "0.85;0");
+      animOp.setAttribute("dur", "2.1s");
+      animOp.setAttribute("repeatCount", "indefinite");
+      beacon.append(animR, animOp);
+      markersEl.append(beacon);
+    }
+    beacon.setAttribute("cx", points[0][0]);
+    beacon.setAttribute("cy", points[0][1]);
+    beacon.setAttribute("r", "6");
+  }
+  for (const i of [0, ...cps]) {
     const marker = document.createElementNS(svgNS, "circle");
     marker.setAttribute("cx", points[i][0]);
     marker.setAttribute("cy", points[i][1]);
@@ -85,7 +133,7 @@ export function describeTrack(track, hash, practice) {
     marker.setAttribute("stroke-width", 2);
     marker.setAttribute("stroke", "#131927");
     marker.setAttribute("fill", i === 0 ? "#ff443b" : "#fff");
-    $("markers").append(marker);
+    markersEl.append(marker);
   }
   // Direction is taken from the actual centreline, including the winding
   // of a generated weekly layout. Leave the timing line visible.
@@ -302,11 +350,90 @@ export function cornerDebrief(exercise, unit) {
 
 // Race debrief. Compare to the sector record *before* the current lap and
 // use textContent for all server-provided strings.
-export function debrief(lapMs, record, sectors, prior) {
+// Optional args:
+//   - rivalSectorTicks: Array<number> of session/rival best ticks per sector -> Session-Best purple (#c084ff)
+//   - meta: { vsPbMs?, vsRivalMs?, rivalLabel?, optimalMs?, topSpeedKmh?, topSpeedMps?, unit?, medal?, sectorStates?, sessionBestSectors? }
+export function debrief(lapMs, record, sectors, prior, rivalSectorTicks = null, meta = null) {
   $("verdict").textContent = record ? "Personal best" : "Lap complete";
   const time = document.createElement("strong");
   time.textContent = fmtMs(lapMs);
   $("result").replaceChildren(time);
+
+  if (meta && typeof meta === "object") {
+    const kpiItems = [];
+    const fmtDeltaSec = (ms) => {
+      const s = ms / 1000;
+      return (s > 0 ? "+" : "") + s.toFixed(3) + "s";
+    };
+    if (Number.isFinite(meta.vsPbMs)) {
+      kpiItems.push({
+        label: "vs PB",
+        value: fmtDeltaSec(meta.vsPbMs),
+        color: meta.vsPbMs <= 0 ? "#34e082" : "#ffd038",
+      });
+    } else if (Number.isFinite(meta.vsRivalMs)) {
+      kpiItems.push({
+        label: meta.rivalLabel ? "vs " + String(meta.rivalLabel).slice(0, 10) : "vs Rival",
+        value: fmtDeltaSec(meta.vsRivalMs),
+        color: meta.vsRivalMs <= 0 ? "#c084ff" : "#ffd038",
+      });
+    }
+    if (Number.isFinite(meta.optimalMs) && meta.optimalMs > 0) {
+      kpiItems.push({ label: "Optimal", value: fmtMs(Math.round(meta.optimalMs)), color: "#c084ff" });
+    }
+    const unit = meta.unit === "mph" ? "mph" : "km/h";
+    const rawTop = Number.isFinite(meta.topSpeedKmh)
+      ? (unit === "mph" ? Math.round(meta.topSpeedKmh * 0.621371) : Math.round(meta.topSpeedKmh))
+      : (Number.isFinite(meta.topSpeedMps) ? speedIn(meta.topSpeedMps, unit) : null);
+    if (rawTop !== null && rawTop > 0) {
+      kpiItems.push({ label: "Top", value: rawTop + " " + unit, color: "#f5f8fc" });
+    }
+    if (meta.medal) {
+      const mStr = String(meta.medal).toUpperCase().slice(0, 12);
+      const medalColor = mStr === "PLATINUM" ? "#59e1d6"
+        : mStr === "GOLD" ? "#ffd038"
+          : mStr === "SILVER" ? "#cfd9e6"
+            : "#e29a68";
+      kpiItems.push({ label: "Tier", value: mStr, color: medalColor, isMedal: true });
+    }
+    if (kpiItems.length) {
+      const strip = document.createElement("div");
+      strip.className = "debriefKpi";
+      strip.style.display = "flex";
+      strip.style.flexWrap = "wrap";
+      strip.style.gap = "8px 14px";
+      strip.style.margin = "8px 0 6px";
+      strip.style.padding = "7px 10px";
+      strip.style.borderRadius = "6px";
+      strip.style.background = "rgba(255,255,255,0.045)";
+      strip.style.border = "1px solid rgba(255,255,255,0.11)";
+      strip.style.fontFamily = "var(--mono)";
+      strip.style.fontSize = "11.5px";
+      for (const item of kpiItems) {
+        const cell = document.createElement("div");
+        cell.className = item.isMedal ? "kpiCell medal" : "kpiCell";
+        cell.style.display = "flex";
+        cell.style.flexDirection = "column";
+        cell.style.gap = "2px";
+        const lbl = document.createElement("span");
+        lbl.className = "kpiLbl";
+        lbl.textContent = item.label;
+        lbl.style.fontSize = "9.5px";
+        lbl.style.textTransform = "uppercase";
+        lbl.style.letterSpacing = "0.08em";
+        lbl.style.color = "#98a6b8";
+        const val = document.createElement("b");
+        val.className = "kpiVal";
+        val.textContent = item.value;
+        val.style.color = item.color;
+        val.style.fontWeight = "700";
+        cell.append(lbl, val);
+        strip.append(cell);
+      }
+      $("result").append(strip);
+    }
+  }
+
   const subtitle = document.createElement("div");
   subtitle.className = "caption";
   subtitle.textContent = "Sector times and gaps to your previous sector bests";
@@ -316,11 +443,27 @@ export function debrief(lapMs, record, sectors, prior) {
     row.className = "split";
     const name = document.createElement("span"), value = document.createElement("span");
     const diff = document.createElement("b");
-    name.textContent = "Sector " + (i+1);
+    name.textContent = "Sector " + (i + 1);
     value.textContent = fmtMs(Math.round(ticks * 2.5));
-    const gap = (ticks - prior[i]) / 400;
-    diff.textContent = prior[i] ? (gap > 0 ? "+" : "") + gap.toFixed(3) : "—";
-    diff.classList.toggle("faster", !prior[i] || gap <= 0);
+    const priorTicks = prior?.[i] ?? 0;
+    const gap = (ticks - priorTicks) / 400;
+    diff.textContent = priorTicks ? (gap > 0 ? "+" : "") + gap.toFixed(3) : "—";
+    const rivalTicks = Array.isArray(rivalSectorTicks) ? rivalSectorTicks[i] : 0;
+    const isPurple = Boolean(
+      meta?.sectorStates?.[i] === 3
+      || meta?.sessionBestSectors?.[i]
+      || (rivalTicks > 0 && ticks > 0 && ticks <= rivalTicks && (!priorTicks || ticks <= priorTicks)),
+    );
+    const isFaster = !priorTicks || gap <= 0;
+    diff.classList.toggle("faster", isFaster);
+    if (isPurple) {
+      row.classList.add("purple");
+      diff.classList.add("purple");
+      value.style.color = "#c084ff";
+      diff.style.color = "#c084ff";
+      row.style.borderLeft = "2px solid #c084ff";
+      row.style.paddingLeft = "8px";
+    }
     row.append(name, value, diff);
     $("result").append(row);
   });

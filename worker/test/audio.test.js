@@ -2595,4 +2595,355 @@ describe("BeamNG material-aware crash, part-detach, debris & continuous damage a
     })).not.toThrow();
     expect(() => mono.resetMotion()).not.toThrow();
   });
+
+  it("keeps Combustion maj3Ph phase-continuous across 720° wraps, carves pit-limiter fireEnv staccato without touching cutSeed, and flares waveguide shiftBlip", () => {
+    const SR = 48000;
+
+    // 1. Continuous maj3Ph phase accumulator (zero 180° wrap jump across 720° crank cycles)
+    const eng = new Combustion(SR);
+    const n = Math.round(SR * 0.25);
+    const p1 = new Float32Array(n), i1 = new Float32Array(n);
+    const pBlk = new Float32Array(n), iBlk = new Float32Array(n);
+    const engBlk = new Combustion(SR);
+    let wraps = 0;
+    let maxWrapJump = 0;
+    let prevDeg = eng.crankDeg;
+    let prevSample = 0;
+    for (let off = 0; off < n; off += 128) {
+      const end = Math.min(n, off + 128);
+      engBlk.render(pBlk.subarray(off, end), iBlk.subarray(off, end), [6800], [1.0]);
+    }
+    for (let k = 0; k < n; k++) {
+      const sP = p1.subarray(k, k + 1), sI = i1.subarray(k, k + 1);
+      eng.render(sP, sI, [6800], [1.0]);
+      if (eng.crankDeg < prevDeg) {
+        wraps++;
+        maxWrapJump = Math.max(maxWrapJump, Math.abs(sP[0] - prevSample));
+      }
+      prevDeg = eng.crankDeg;
+      prevSample = sP[0];
+    }
+    expect(wraps).toBeGreaterThan(15);
+    expect(maxWrapJump).toBeLessThan(0.65);
+    expect(eng.maj3Ph).toBeGreaterThanOrEqual(0);
+    expect(eng.maj3Ph).toBeLessThan(1);
+    expect(pBlk.every((x, idx) => x === p1[idx])).toBe(true);
+
+    // 2. Pit-limiter fireEnv staccato (15.5–17.5 Hz asymmetric cuts) with strict rev-limiter cutSeed isolation
+    const pit = new Combustion(SR);
+    const startCutSeed = pit.cutSeed;
+    let minFire = 1, maxFire = 0;
+    const pitLen = Math.round(SR * 0.35);
+    const pitPipe = new Float32Array(pitLen), pitIn = new Float32Array(pitLen);
+    for (let off = 0; off < pitLen; off += 128) {
+      const end = Math.min(pitLen, off + 128);
+      pit.render(pitPipe.subarray(off, end), pitIn.subarray(off, end), [4200], [0.65], { pitLimiter: [1.0] });
+      if (off > SR * 0.05) {
+        minFire = Math.min(minFire, pit.fireEnv);
+        maxFire = Math.max(maxFire, pit.fireEnv);
+      }
+    }
+    expect(minFire).toBeLessThan(0.35);
+    expect(maxFire).toBeGreaterThan(0.85);
+    expect(pit.cutSeed).toBe(startCutSeed);
+    expect(pit.unburned).toBe(0);
+    expect(pit.popEnergy).toBe(0);
+
+    // Pit limiter high-gate (pitLim > 0.70) still chops even at zero throttle pedal
+    const pitCoast = new Combustion(SR);
+    let minCoastFire = 1;
+    const tmpP = new Float32Array(128), tmpI = new Float32Array(128);
+    for (let k = 0; k < 120; k++) {
+      pitCoast.render(tmpP, tmpI, [3800], [0.0], { pitLimiter: [0.95] });
+      minCoastFire = Math.min(minCoastFire, pitCoast.fireEnv);
+    }
+    expect(minCoastFire).toBeLessThan(0.40);
+    expect(pitCoast.cutSeed).toBe(startCutSeed);
+
+    // 3. Waveguide downshift auto-blip (shiftBlip param) flares exhaust bark & rev energy without touching cutSeed
+    const cNoBlip = new Combustion(SR);
+    const cBlip = new Combustion(SR);
+    const warmN = Math.round(SR * 0.12);
+    cNoBlip.render(new Float32Array(warmN), new Float32Array(warmN), [5000], [0.0]);
+    cBlip.render(new Float32Array(warmN), new Float32Array(warmN), [5000], [0.0]);
+    const bLen = Math.round(SR * 0.08);
+    const nbP = new Float32Array(bLen), nbI = new Float32Array(bLen);
+    const blP = new Float32Array(bLen), blI = new Float32Array(bLen);
+    cNoBlip.render(nbP, nbI, [5000], [0.0]);
+    cBlip.render(blP, blI, [5000], [0.0], { shiftBlip: [1.0] });
+    expect(stats(blP, blP).rms).toBeGreaterThan(stats(nbP, nbP).rms * 1.5);
+    expect(cBlip.cutSeed).toBe(startCutSeed);
+    expect(cBlip.unburned).toBe(0);
+    expect(cBlip.popEnergy).toBe(0);
+  });
+
+  it("models TiresRoadSynth persistent flat-spots, lockup unlock chirp, wet hydroplane, close-tow vortex/firehose, DRS sweep & two-axle kerbs", () => {
+    const SR = 48000;
+
+    // 1. Persistent flat-spot memory accumulates during lockup, fires revolution thump after unlock, decays over distance, resets at standstill
+    const fs = new TiresRoadSynth(SR);
+    const lockN = Math.round(SR * 0.6);
+    const tL = new Float32Array(lockN), tR = new Float32Array(lockN);
+    const rL = new Float32Array(lockN), rR = new Float32Array(lockN);
+    fs.render(tL, tR, rL, rR, tiresRoadParams({ speed: [36], slipFL: [2.0], lockFL: [1.0] }));
+    const peakFlat = fs.fl.flatSpot;
+    expect(peakFlat).toBeGreaterThan(0.15);
+    expect(fs.fr.flatSpot).toBe(0);
+
+    // Sharp unlock fires re-spin rubber-bite chirp and sustains revolution flat-spot thump on straight rolling
+    const relN = Math.round(SR * 0.6);
+    const uTL = new Float32Array(relN), uTR = new Float32Array(relN);
+    const uRL = new Float32Array(relN), uRR = new Float32Array(relN);
+    fs.render(uTL, uTR, uRL, uRR, tiresRoadParams({ speed: [36], slipFL: [0], lockFL: [0] }));
+    const chirpSt = stats(uTL.subarray(0, Math.round(SR * 0.08)), uTR.subarray(0, Math.round(SR * 0.08)));
+    expect(chirpSt.peak).toBeGreaterThan(0.03);
+    const rollSt = stats(uTL.subarray(Math.round(SR * 0.12)), uTR.subarray(Math.round(SR * 0.12)));
+    expect(rollSt.rmsL).toBeGreaterThan(0.008);
+    expect(rollSt.rmsL).toBeGreaterThan(rollSt.rmsR * 2.5);
+    expect(fs.fl.flatSpot).toBeLessThan(peakFlat);
+
+    // Standstill resets flatSpot cleanly to 0 -> resuming straight roll produces exact 0.0 tire output
+    const stopN = Math.round(SR * 0.35);
+    fs.render(new Float32Array(stopN), new Float32Array(stopN), new Float32Array(stopN), new Float32Array(stopN),
+      tiresRoadParams({ speed: [0] }));
+    expect(fs.fl.flatSpot).toBe(0);
+    const cleanTL = new Float32Array(Math.round(SR * 0.2)), cleanTR = new Float32Array(Math.round(SR * 0.2));
+    fs.render(cleanTL, cleanTR, new Float32Array(cleanTL.length), new Float32Array(cleanTL.length),
+      tiresRoadParams({ speed: [36], slipFL: [0], lockFL: [0] }));
+    expect(stats(cleanTL, cleanTR).peak).toBe(0);
+
+    // 2. Wet hydroplane bow-wave & close-tow draftPan + wet rooster-tail firehose + DRS 180 ms sweep
+    const n = Math.round(SR * 0.6);
+    const runTR = (over) => {
+      const a = new Float32Array(n), b = new Float32Array(n), c = new Float32Array(n), d = new Float32Array(n);
+      const s = new TiresRoadSynth(SR);
+      s.render(a, b, c, d, tiresRoadParams(over));
+      return { tL: a, tR: b, rL: c, rR: d, s };
+    };
+    const wetStraight = runTR({ speed: [46], wetness: [0.9] });
+    const wetHydro = runTR({ speed: [46], wetness: [0.9], slipFL: [1.35], slipFR: [1.35] });
+    expect(stats(wetHydro.rL, wetHydro.rR).rms).toBeGreaterThan(stats(wetStraight.rL, wetStraight.rR).rms * 1.15);
+    expect(stats(wetHydro.rL, wetHydro.rR).peak).toBeLessThan(0.95);
+
+    const draftLeft = runTR({ speed: [62], draft: [0.92], draftPan: [-0.9], cockpit: [1] });
+    const stDL = stats(draftLeft.rL.subarray(SR >> 2), draftLeft.rR.subarray(SR >> 2));
+    expect(stDL.rmsL).toBeGreaterThan(stDL.rmsR * 1.12);
+
+    const wetClean = runTR({ speed: [52], wetness: [0.85], draft: [0] });
+    const wetDraft = runTR({ speed: [52], wetness: [0.85], draft: [0.92] });
+    expect(stats(wetDraft.rL, wetDraft.rR).rms).toBeGreaterThan(stats(wetClean.rL, wetClean.rR).rms * 1.35);
+
+    const drsSynth = new TiresRoadSynth(SR);
+    const d1 = new Float32Array(Math.round(SR * 0.05)), d2 = new Float32Array(Math.round(SR * 0.22));
+    drsSynth.render(d1, new Float32Array(d1.length), new Float32Array(d1.length), new Float32Array(d1.length),
+      tiresRoadParams({ speed: [55], drs: [0] }));
+    drsSynth.render(new Float32Array(128), new Float32Array(128), new Float32Array(128), new Float32Array(128),
+      tiresRoadParams({ speed: [55], drs: [1] }));
+    expect(drsSynth.drsBurstEnv).toBeGreaterThan(0.8);
+    drsSynth.render(d2, new Float32Array(d2.length), new Float32Array(d2.length), new Float32Array(d2.length),
+      tiresRoadParams({ speed: [55], drs: [1] }));
+    expect(drsSynth.drsBurstEnv).toBeLessThan(0.12);
+
+    // 3. Two-axle kerb impulses fire separately for front & rear while keeping L/R isolation > 2.5x
+    const kSynth = new TiresRoadSynth(SR);
+    const kl = new Float32Array(n), kr = new Float32Array(n);
+    let sawLF = false, sawLR = false;
+    for (let off = 0; off < n; off += 128) {
+      const end = Math.min(n, off + 128);
+      kSynth.render(new Float32Array(end - off), new Float32Array(end - off), kl.subarray(off, end), kr.subarray(off, end),
+        tiresRoadParams({ speed: [35], kerbL: [0.9] }));
+      if (kSynth.kerbImpLF > 0.2) sawLF = true;
+      if (kSynth.kerbImpLR > 0.2) sawLR = true;
+    }
+    expect(sawLF).toBe(true);
+    expect(sawLR).toBe(true);
+    const kSt = stats(kl, kr);
+    expect(kSt.rmsL).toBeGreaterThan(kSt.rmsR * 2.5);
+  });
+
+  it("models BrakeSynth C/SiC thermal spectral tilt, hot post-braking cooling ticks gated on wasHotBraking, and bounded lockup seizure clunk", () => {
+    const SR = 48000;
+    const n = Math.round(SR * 0.7);
+
+    // 1. Cold glaze (< 0.28) tilts brighter into upper crystalline modes vs warm race-hot (0.45..0.85) low-mid bite
+    const cL = new Float32Array(n), cR = new Float32Array(n);
+    const hL = new Float32Array(n), hR = new Float32Array(n);
+    new BrakeSynth(SR).render(cL, cR, brakeParams({ brake: [0.45], speed: [22], heatL: [0.14], heatR: [0.14], preLockL: [0], preLockR: [0] }));
+    new BrakeSynth(SR).render(hL, hR, brakeParams({ brake: [0.45], speed: [22], heatL: [0.65], heatR: [0.65], preLockL: [0], preLockR: [0] }));
+    expect(hfRatio(cL.subarray(SR >> 2), SR, 3500)).toBeGreaterThan(hfRatio(hL.subarray(SR >> 2), SR, 3500) * 1.15);
+
+    // 2. Sparse dry cooling ticks strictly gated on wasHotBraking (fresh brake === 0 stays exact 0.0!)
+    const freshHot = new BrakeSynth(SR);
+    const fL = new Float32Array(SR >> 1), fR = new Float32Array(SR >> 1);
+    freshHot.render(fL, fR, brakeParams({ brake: [0], speed: [35], heatL: [0.92], heatR: [0.92] }));
+    expect(stats(fL, fR).peak).toBe(0);
+
+    // After blistering hot braking, releasing brake produces sparse cooling ticks while bowState & mgukEnv decay < 1e-5
+    const blister = new BrakeSynth(SR);
+    blister.render(new Float32Array(SR >> 1), new Float32Array(SR >> 1),
+      brakeParams({ brake: [0.88], speed: [45], heatL: [0.92], heatR: [0.92], decel: [2.5] }));
+    const coolL = new Float32Array(SR), coolR = new Float32Array(SR);
+    blister.render(coolL, coolR, brakeParams({ brake: [0], speed: [35], heatL: [0.92], heatR: [0.92], decel: [0] }));
+    expect(blister.left.bowState).toBeLessThan(1e-5);
+    expect(blister.left.mgukEnv).toBeLessThan(1e-5);
+    expect(stats(coolL.subarray(Math.round(SR * 0.35)), coolR.subarray(Math.round(SR * 0.35))).peak).toBeGreaterThan(0.004);
+    expect(stats(coolL, coolR).maxJump).toBeLessThan(0.65);
+
+    // 3. Sharp wheel-lock step excites bounded caliper-arrest seizure clunk with maxJump < 0.65
+    const seize = new BrakeSynth(SR);
+    const sL1 = new Float32Array(4800), sR1 = new Float32Array(4800);
+    const sL2 = new Float32Array(4800), sR2 = new Float32Array(4800);
+    seize.render(sL1, sR1, brakeParams({ brake: [0.85], speed: [42], rollL: [0.95], rollR: [0.95] }));
+    seize.render(sL2.subarray(0, 64), sR2.subarray(0, 64), brakeParams({ brake: [0.85], speed: [42], rollL: [0.0], rollR: [0.95] }));
+    expect(seize.left.seizeEnv).toBeGreaterThan(0.1);
+    seize.render(sL2.subarray(64), sR2.subarray(64), brakeParams({ brake: [0.85], speed: [42], rollL: [0.0], rollR: [0.95] }));
+    expect(stats(sL2, sR2).maxJump).toBeLessThan(0.65);
+    expect(stats(sL2, sR2).peak).toBeLessThan(0.95);
+  });
+
+  it("delivers 6-voice grit rivals, FIA start lights, telemetry chimes, RF radio, unified shiftCueRpm, grid pit-wall reflections & 4-corner Paoli pit stop", async () => {
+    const { StrictContext, log } = makeStrictContext(48000, true);
+    class FullWorkletNode {
+      constructor(_, name) {
+        this.name = name;
+        this.parameters = new Map();
+        const names = name === "ar01-four"
+          ? ["rpm", "load", "wheelSpin", "drivetrainLash", "engineBrake", "pitLimiter", "shiftBlip"]
+          : name === "ar01-brakes"
+            ? ["brake", "speed", "rollL", "rollR", "loadL", "loadR", "heatL", "heatR",
+               "preLockL", "preLockR", "wetness", "surface", "cockpit", "doppler", "bumpL", "bumpR", "decel", "steer"]
+            : ["speed", "slipFL", "slipFR", "slipRL", "slipRR", "loadFL", "loadFR", "loadRL", "loadRR",
+               "lockFL", "lockFR", "lockRL", "lockRR", "preLockFL", "preLockFR", "tempF", "tempR",
+               "kerbL", "kerbR", "bumpL", "bumpR", "offTrack", "wetness", "brake", "cockpit", "camWind",
+               "yaw", "doppler", "dCompFL", "dCompFR", "dCompRL", "dCompRR", "marble", "draft", "draftPan", "drs"];
+        for (const k of names) this.parameters.set(k, new StrictParam(-10, 15000, 0));
+      }
+      connect(dest) { return dest; }
+      disconnect() {}
+    }
+    vi.stubGlobal("AudioWorkletNode", FullWorkletNode);
+    vi.stubGlobal("AudioContext", class extends StrictContext {
+      audioWorklet = { addModule: vi.fn(async () => {}) };
+    });
+
+    const audio = new EngineAudio();
+    audio.start();
+    await audio.ready;
+    const shapersAtStart = log.shapers.length;
+
+    // 1. 6-voice AI rivals with grit injection, stable r.id detune across slots, zero-alloc r.pop & pack-roar chorus (>= 3 within 35 m)
+    expect(audio.rivalVoices).toHaveLength(6);
+    expect(audio.packRoar).toHaveLength(2);
+    expect(audio.radioComp).toBeDefined();
+    expect(audio.radioHp.frequency.value).toBe(300);
+    expect(audio.radioLp.frequency.value).toBe(3100);
+
+    const nodesBeforeRivals = { oscs: log.oscs.length, sources: log.sources.length, shapers: log.shapers.length };
+    const r42 = { id: 42, dist: 14, rpm: 6200, throttle: 0.92, doppler: 1.0, pan: -0.4, speed: 54, pop: 0.85 };
+    audio.updateRivals([r42], "chase");
+    const hzSlot0 = audio.rivalVoices[0].oscA.frequency.value;
+    expect(audio.rivalVoices[0].gritGain.value).toBeGreaterThan(0.30);
+    expect(audio.rivalVoices[0].popEnv.events.some(e => e.v > 0.05)).toBe(true);
+    expect(audio.packRoar[0].gain.value).toBe(0); // only 1 rival -> pack roar stays 0
+
+    // Move rival id=42 to slot 2 inside a 4-car pack within 35 m -> exact same pitch, pack roar engages, ZERO node allocs!
+    audio.ctx.currentTime += 0.25;
+    audio.updateRivals([
+      { id: 10, dist: 10, rpm: 6100, throttle: 0.85, doppler: 1.0, pan: -0.6, speed: 54 },
+      { id: 11, dist: 12, rpm: 6300, throttle: 0.90, doppler: 1.0, pan: 0.5, speed: 55 },
+      r42,
+      { id: 12, dist: 24, rpm: 6000, throttle: 0.80, doppler: 1.0, pan: 0.2, speed: 53 },
+    ], "chase");
+    expect(audio.rivalVoices[2].oscA.frequency.value).toBeCloseTo(hzSlot0, 5);
+    expect(audio.packRoar[0].gain.value).toBeGreaterThan(0.01);
+    expect(audio.packRoar[1].gain.value).toBeGreaterThan(0.01);
+    expect(log.oscs.length).toBe(nodesBeforeRivals.oscs);
+    expect(log.sources.length).toBe(nodesBeforeRivals.sources);
+    expect(log.shapers.length).toBe(shapersAtStart);
+    audio.updateRivals(null, "chase");
+    expect(audio.packRoar[0].gain.value).toBe(0);
+
+    // 2. FIA 5-Red-Light Broadcast Tones + Lights-Out crowd roar & Sample-Accurate Telemetry Chimes (zero allocs, zero setTimeout!)
+    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+    const preCueOscs = log.oscs.length;
+    audio.playStartLight(1, false);
+    const pod1Peak = Math.max(...audio.cueOsc1Env.events.map(e => e.v));
+    expect(audio.cueOsc1Freq.value).toBeCloseTo(494, 1);
+    expect(audio.cueOsc2Freq.value).toBeCloseTo(988, 1);
+    audio.cueOsc1Env.events.length = 0;
+    audio.playStartLight(5, false);
+    const pod5Peak = Math.max(...audio.cueOsc1Env.events.map(e => e.v));
+    expect(pod5Peak).toBeGreaterThan(pod1Peak);
+    audio.playStartLight(5, true);
+    expect(audio.cueOsc1Freq.value).toBeCloseTo(988, 1);
+    expect(audio.cueOsc2Freq.value).toBeCloseTo(1480, 1);
+    expect(audio._crowdBurst).toBeGreaterThan(0.9);
+
+    for (const kind of ["purple", "green", "slow", "invalid", "drs_open", "drs_close", "pit_limiter"]) {
+      audio.ctx.currentTime += 0.35;
+      audio.cueOsc1Env.events.length = 0;
+      audio.playTelemetryChime(kind);
+      expect(audio.cueOsc1Env.events.some(e => e.v > 0.05)).toBe(true);
+    }
+    expect(log.oscs.length).toBe(preCueOscs);
+    expect(setTimeoutSpy).not.toHaveBeenCalled();
+
+    // 3. Waveguide shiftBlip on downshift, grid pit-wall reflections, unified shiftCueRpm / manualShift over-rev & DRS double-chirp
+    audio.shiftCut(true);
+    const sbEvents = audio.engine.parameters.get("shiftBlip").events;
+    expect(sbEvents.some(e => e.v === 1)).toBe(true);
+    expect(sbEvents.at(-1).v).toBe(0);
+
+    const dState = {
+      tick: 800, speed: 55, quat: [0, 0, 0, 1],
+      wheels: [-.84, .84, -.84, .84].map(x => ({ pos: [x, 0, 0], compression: 0.05, slipAngle: 0, slipRatio: 0 })),
+    };
+    // Grid rev keeps pit-wall reflections alive when allowRevOnGrid is true
+    audio.update(dState, 0.85, { rpm: () => 5200, gear: () => 1, tireTemp: () => 80 }, 16, true, false, 0, "chase", 0, null, 1, null,
+      { left: 0.9, right: 0.9, overhead: 0.8 }, null, { allowRevOnGrid: true });
+    if (audio.wallRefl?.slapTaps) {
+      expect(audio.wallRefl.slapTaps[0].gain.value).toBeGreaterThan(0.25);
+    }
+
+    // Unified shiftCueRpm + manualShift over-rev warning in chase camera + draftPan wiring
+    audio.shiftPipEnv.events.length = 0;
+    audio.update(dState, 0.9, { rpm: () => 6650, gear: () => 3, tireTemp: () => 85 }, 16, false, false, 0, "chase", 0, null, 1, null, 0, null,
+      { shiftCueRpm: 6500, manualShift: true, draftLevel: 0.8, draftPan: -0.65 });
+    expect(audio.shiftPipEnv.events.some(e => Math.abs(e.v - 0.055) < 1e-4)).toBe(true);
+    expect(audio.tiresRoadWorklet.parameters.get("draftPan").value).toBeCloseTo(-0.65, 3);
+
+    audio.ctx.currentTime += 0.30;
+    audio.shiftPipFreq.events.length = 0;
+    audio.shiftPipEnv.events.length = 0;
+    audio.update(dState, 0.95, { rpm: () => 7410, gear: () => 3, tireTemp: () => 85 }, 16, false, false, 0, "chase", 0, null, 1, null, 0, null,
+      { shiftCueRpm: 6500, manualShift: true });
+    expect(audio.shiftPipFreq.value).toBeCloseTo(2950, 1);
+
+    // Rising DRS in cockpit fires 2180 -> 2760 Hz in-ear double-chirp via shiftPip
+    audio.ctx.currentTime += 0.30;
+    audio.update(dState, 0.9, { rpm: () => 6000, gear: () => 4, tireTemp: () => 85 }, 16, false, false, 0, "cockpit", 0, null, 1, null, 0, null, { drs: 0 });
+    audio.shiftPipFreq.events.length = 0;
+    audio.ctx.currentTime += 0.20;
+    audio.update(dState, 0.9, { rpm: () => 6000, gear: () => 4, tireTemp: () => 85 }, 16, false, false, 0, "cockpit", 0, null, 1, null, 0, null, { drs: 1 });
+    expect(audio.shiftPipFreq.events.some(e => Math.abs(e.v - 2180) < 5)).toBe(true);
+    expect(audio.shiftPipFreq.events.some(e => Math.abs(e.v - 2760) < 5)).toBe(true);
+
+    // 4. Full durationSec-scaled 4-corner Paoli twin-hammer pneumatic pit stop (zero WaveShaper allocs!)
+    const prePit = { oscs: log.oscs.length, sources: log.sources.length, panners: log.panners.length, shapers: log.shapers.length };
+    audio.playPitService(2.4);
+    const pitOscs = log.oscs.slice(prePit.oscs);
+    const pitSrcs = log.sources.slice(prePit.sources);
+    const pitPans = log.panners.slice(prePit.panners);
+    expect(log.shapers.length).toBe(prePit.shapers);
+    expect(pitPans.length).toBeGreaterThanOrEqual(12); // 2 jacks + 4 nut-off + 4 hub seats + 4 nut-on + chassis drop
+    // 55 Hz twin-hammer AM oscillators present
+    expect(pitOscs.filter(o => o.frequency.events[0]?.v >= 50 && o.frequency.events[0]?.v <= 62).length).toBe(8);
+    // Nut-on bursts drop in pitch for 1200 Nm torque lock (endHz < startHz on turbine oscs)
+    const torqueLockOscs = pitOscs.filter(o => o.type === "sawtooth" && o.frequency.events.length >= 3 && o.frequency.events.at(-1).v < o.frequency.events[0].v * 0.7);
+    expect(torqueLockOscs).toHaveLength(4);
+    // Clean onended teardown disconnects every event panner
+    for (const o of pitOscs) o.onended?.();
+    for (const s of pitSrcs) s.onended?.();
+    expect(pitPans.every(p => p.disconnected)).toBe(true);
+  });
 });

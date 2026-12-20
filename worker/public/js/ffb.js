@@ -32,6 +32,11 @@ function softLimit(value) {
   return Math.sign(value) * (0.85 + 0.15 * Math.tanh((a - 0.85) / 0.15));
 }
 
+function smoothstep(x, lo, hi) {
+  const t = Math.max(0, Math.min(1, (x - lo) / (hi - lo)));
+  return t * t * (3 - 2 * t);
+}
+
 export class FanatecFFB {
   static supported() {
     return "hid" in navigator;
@@ -86,12 +91,15 @@ export class FanatecFFB {
     this._tactileRawSteer = null;
     this._tactileYawRate = 0;
     this._tactileLock = 0;
+    this._tactileFrontUtil = 0;
     this._tactileActive = false;
     this._tactileImpulse = 0;
     this._usImpulse = 0;
     this._kerbHpPrev = 0;
     this._kerbHpOut = 0;
     this._lockPhase = 0;
+    this._scrubPhase = 0;
+    this._shiftKickNm = 0;
     this._prevSteer = null;
     this._steerVel = 0;
     this._prevMeanNm = 0;
@@ -144,6 +152,8 @@ export class FanatecFFB {
    *   - yawRate: optional chassis angVelY (rad/s) for Seat-of-Pants yaw-rate gyro self-aligning feel
    *   - frontLock: optional [0, 1] front brake lockup shudder intensity (400 Hz signed integration)
    *   - rawSteer: optional unclamped rim steer (|rawSteer| > 1.0 engages progressive soft-lock bumpstop)
+   *   - frontUtil: optional [0, 1.4] front tire grip utilization (26..38 Hz peak-grip scrub texture)
+   *   - shiftDir: optional -1 | 0 | +1 sequential dogbox shift direction (18 ms tactile shift kick <= 0.65 Nm)
    * Strictly inert when omitted or all zero (preserves bit-exact raw rack-torque path).
    */
   setTactileHints(
@@ -154,6 +164,8 @@ export class FanatecFFB {
     yawRate = 0,
     frontLock = 0,
     rawSteer = undefined,
+    frontUtil = 0,
+    shiftDir = 0,
   ) {
     const kd = Number.isFinite(kerbDelta) ? Math.max(-2, Math.min(2, kerbDelta)) : 0;
     const us = Number.isFinite(frontUndersteer) ? Math.max(0, Math.min(1, frontUndersteer)) : 0;
@@ -162,6 +174,8 @@ export class FanatecFFB {
     const yr = Number.isFinite(yawRate) ? Math.max(-8, Math.min(8, yawRate)) : 0;
     const lk = Number.isFinite(frontLock) ? Math.max(0, Math.min(1, frontLock)) : 0;
     const rs = Number.isFinite(rawSteer) ? Math.max(-2.5, Math.min(2.5, rawSteer)) : null;
+    const fu = Number.isFinite(frontUtil) ? Math.max(0, Math.min(1.4, frontUtil)) : 0;
+    const sd = Number.isFinite(shiftDir) ? (shiftDir > 0 ? 1 : shiftDir < 0 ? -1 : 0) : 0;
     this._tactileKerb = kd;
     this._tactileUndersteer = us;
     this._tactileSpeed = sp;
@@ -169,11 +183,15 @@ export class FanatecFFB {
     this._tactileYawRate = yr;
     this._tactileLock = lk;
     this._tactileRawSteer = rs;
-    this._tactileActive = kd !== 0 || us > 0 || sp > 0 || st !== null || yr !== 0 || lk > 0 || rs !== null;
+    this._tactileFrontUtil = fu;
+    if (sd !== 0) {
+      this._shiftKickNm = sd > 0 ? 0.58 : -0.48;
+    }
+    this._tactileActive = kd !== 0 || us > 0 || sp > 0 || st !== null || yr !== 0 || lk > 0 || rs !== null || fu > 0 || Math.abs(this._shiftKickNm) > 1e-4;
   }
 
   /** Sample once per physics tick (400 Hz). No HID traffic in the normal hot path.
-   *  Optional 3rd arg `hints` accepts `{ kerbDelta, frontUndersteer, speedMps, steer, yawRate, frontLock, rawSteer }`. */
+   *  Optional 3rd arg `hints` accepts `{ kerbDelta, frontUndersteer, speedMps, steer, yawRate, frontLock, rawSteer, frontUtil, shiftDir }`. */
   sample(torqueNm, dtSec, hints = null) {
     if (this.stopped) return;
     // Never let NaN reach bitwise packing: it becomes 0x0000 (full negative
@@ -193,6 +211,8 @@ export class FanatecFFB {
         hints.yawRate ?? 0,
         hints.frontLock ?? 0,
         hints.rawSteer,
+        hints.frontUtil ?? 0,
+        hints.shiftDir ?? 0,
       );
     }
     // Keep the original 120 Hz pole, now evaluated on the simulation clock.
@@ -266,7 +286,27 @@ export class FanatecFFB {
         }
       }
 
-      this._tactileImpulse += (kerbNm + lockNm + gyroNm + dampNm + bumpstopNm) * dtSec;
+      // 6. 400 Hz peak-grip front-tire scrub texture (26..38 Hz; lightens before understeer washout)
+      let scrubNm = 0;
+      if (this._tactileFrontUtil > 0.82 && moveGate > 0.05) {
+        const scrubHz = 26 + Math.min(12, spd * 0.16);
+        this._scrubPhase = (this._scrubPhase + dtClamped * 2 * Math.PI * scrubHz) % (Math.PI * 2);
+        scrubNm = Math.sin(this._scrubPhase)
+          * 0.42
+          * smoothstep(this._tactileFrontUtil, 0.82, 0.98)
+          * (1 - 0.55 * this._tactileUndersteer)
+          * moveGate;
+      }
+
+      // 7. Crisp 18 ms sequential dogbox shift impulse (strictly <= 0.65 Nm)
+      let shiftNm = 0;
+      if (Math.abs(this._shiftKickNm) > 1e-4) {
+        shiftNm = Math.max(-0.65, Math.min(0.65, this._shiftKickNm));
+        this._shiftKickNm *= Math.exp(-dtClamped / 0.018);
+        if (Math.abs(this._shiftKickNm) < 1e-4) this._shiftKickNm = 0;
+      }
+
+      this._tactileImpulse += (kerbNm + lockNm + gyroNm + dampNm + bumpstopNm + scrubNm + shiftNm) * dtSec;
       this._usImpulse += this._tactileUndersteer * dtSec;
     }
 
@@ -387,6 +427,7 @@ export class FanatecFFB {
     this._tactileImpulse = this._usImpulse = 0;
     this._kerbHpPrev = this._kerbHpOut = this._prevMeanNm = 0;
     this._lockPhase = this._steerVel = this._prevOutNm = 0;
+    this._scrubPhase = this._shiftKickNm = this._tactileFrontUtil = 0;
     this._prevSteer = null;
     this._hasPrevOut = false;
     if (this.lastValue !== NEUTRAL) this.neutral();
@@ -400,6 +441,7 @@ export class FanatecFFB {
     this._tactileImpulse = this._usImpulse = 0;
     this._kerbHpPrev = this._kerbHpOut = this._prevMeanNm = 0;
     this._lockPhase = this._steerVel = this._prevOutNm = 0;
+    this._scrubPhase = this._shiftKickNm = this._tactileFrontUtil = 0;
     this._prevSteer = null;
     this._hasPrevOut = false;
     this.writeForce(NEUTRAL, false, performance.now());
