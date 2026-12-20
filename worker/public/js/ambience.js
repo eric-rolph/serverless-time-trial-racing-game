@@ -427,306 +427,1334 @@ function batchArchitecture(parent) {
 }
 
 
+/** Shared 1024x512 high-res 2x2 F1 live telemetry wall texture (pit-wall command stands, garage workstations & Race Control). */
+function pitTelemetryWallTexture() {
+  return printPanel(1024, 512, (g, W, H) => {
+    g.fillStyle = "#080b10";
+    g.fillRect(0, 0, W, H);
+    const pad = 12;
+    const sw = (W - pad * 3) * 0.5;
+    const sh = (H - pad * 3) * 0.5;
+    const drawFrame = (x, y, title, accent) => {
+      g.fillStyle = "#0e141d";
+      g.fillRect(x, y, sw, sh);
+      g.strokeStyle = "#26303d";
+      g.lineWidth = 2;
+      g.strokeRect(x + 1, y + 1, sw - 2, sh - 2);
+      g.fillStyle = "#151d29";
+      g.fillRect(x + 2, y + 2, sw - 4, 24);
+      g.fillStyle = accent;
+      g.fillRect(x + 2, y + 2, 5, 24);
+      g.fillStyle = "#d8e4f2";
+      g.font = "bold 12px monospace";
+      g.textAlign = "left";
+      g.textBaseline = "middle";
+      g.fillText(title, x + 14, y + 14);
+    };
+
+    // Q0 Top-Left: Live FIA Timing Tower & Mini-Sector Grid
+    const x0 = pad, y0 = pad;
+    drawFrame(x0, y0, "LIVE TIMING  ·  LAP 14 / 30  ·  TRACK 34°C", "#e12c24");
+    const drivers = [
+      ["01", "VER", "#2658d8", "1:18.412", "S", [2, 2, 1]],
+      ["02", "APX", "#e12c24", "+0.084", "S", [2, 1, 2]],
+      ["03", "VAL", "#d4a628", "+0.219", "M", [1, 1, 0]],
+      ["04", "KRN", "#38b4d8", "+0.445", "S", [1, 0, 1]],
+      ["05", "SOL", "#ee7624", "+0.618", "M", [0, 1, 1]],
+      ["06", "THN", "#229668", "+0.892", "H", [1, 0, 0]],
+      ["07", "VTX", "#4488ee", "+1.104", "M", [0, 0, 1]],
+      ["08", "NOC", "#9b4ad4", "+1.388", "H", [0, 1, 0]],
+    ];
+    for (let r = 0; r < drivers.length; r++) {
+      const ry = y0 + 32 + r * 24;
+      const [pos, code, col, gap, comp, secs] = drivers[r];
+      g.fillStyle = r === 1 ? "rgba(225,44,36,0.22)" : (r % 2 ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.08)");
+      g.fillRect(x0 + 6, ry, sw - 12, 21);
+      g.fillStyle = col;
+      g.fillRect(x0 + 8, ry + 3, 4, 15);
+      g.fillStyle = "#e8eef5";
+      g.font = "bold 12px monospace";
+      g.fillText(pos + " " + code, x0 + 18, ry + 11);
+      g.fillStyle = r === 0 ? "#c858ff" : "#b8c7d8";
+      g.fillText(gap, x0 + 96, ry + 11);
+      // Tire compound pill
+      g.fillStyle = comp === "S" ? "#e12c24" : comp === "M" ? "#f2c622" : "#e8edf2";
+      g.beginPath();
+      g.arc(x0 + 186, ry + 11, 7, 0, Math.PI * 2);
+      g.fill();
+      g.fillStyle = "#0c1016";
+      g.font = "bold 10px sans-serif";
+      g.fillText(comp, x0 + 182.5, ry + 11.5);
+      // Mini-sector purple/green/yellow blocks
+      for (let s = 0; s < 12; s++) {
+        const st = secs[Math.floor(s / 4)];
+        g.fillStyle = st === 2 ? "#b844ff" : st === 1 ? "#24e064" : "#e8be24";
+        g.fillRect(x0 + 210 + s * 22, ry + 5, 18, 11);
+      }
+    }
+
+    // Q1 Top-Right: Circuit GPS Track Map + Live Onboard Inset
+    const x1 = pad * 2 + sw, y1 = pad;
+    drawFrame(x1, y1, "CIRCUIT GPS TRACKER  ·  CAR #27 TELEMETRY", "#2ad4ff");
+    g.strokeStyle = "rgba(92,124,158,0.22)";
+    g.lineWidth = 1;
+    for (let gx = x1 + 24; gx < x1 + sw - 12; gx += 32) {
+      g.beginPath(); g.moveTo(gx, y1 + 30); g.lineTo(gx, y1 + sh - 10); g.stroke();
+    }
+    for (let gy = y1 + 44; gy < y1 + sh - 10; gy += 32) {
+      g.beginPath(); g.moveTo(x1 + 10, gy); g.lineTo(x1 + sw - 10, gy); g.stroke();
+    }
+    // Stylized GP circuit loop in 3 sector colors
+    const drawLoop = (stroke, width, dash = []) => {
+      g.save();
+      g.strokeStyle = stroke;
+      g.lineWidth = width;
+      g.setLineDash(dash);
+      g.beginPath();
+      g.moveTo(x1 + 52, y1 + 178);
+      g.lineTo(x1 + 195, y1 + 178);
+      g.bezierCurveTo(x1 + 265, y1 + 178, x1 + 275, y1 + 118, x1 + 225, y1 + 102);
+      g.bezierCurveTo(x1 + 188, y1 + 92, x1 + 195, y1 + 58, x1 + 252, y1 + 56);
+      g.bezierCurveTo(x1 + 305, y1 + 54, x1 + 318, y1 + 112, x1 + 274, y1 + 132);
+      g.bezierCurveTo(x1 + 215, y1 + 148, x1 + 140, y1 + 66, x1 + 78, y1 + 70);
+      g.bezierCurveTo(x1 + 24, y1 + 74, x1 + 20, y1 + 178, x1 + 52, y1 + 178);
+      g.stroke();
+      g.restore();
+    };
+    drawLoop("rgba(42,212,255,0.25)", 11);
+    drawLoop("#28e070", 4);
+    drawLoop("#e8be24", 4, [60, 120]);
+    // Live GPS transponder dots
+    const dots = [[x1 + 142, y1 + 178, "#ff3628", "27"], [x1 + 256, y1 + 68, "#3898ff", "1"], [x1 + 96, y1 + 76, "#f2c622", "14"]];
+    for (const [dx, dy, dc, lbl] of dots) {
+      g.fillStyle = dc;
+      g.beginPath(); g.arc(dx, dy, 7, 0, Math.PI * 2); g.fill();
+      g.fillStyle = "#ffffff";
+      g.font = "bold 10px monospace";
+      g.fillText(lbl, dx + 10, dy + 3);
+    }
+    // Live Pit/Onboard Camera Inset (bottom-right of Q1)
+    const cx = x1 + sw - 166, cy = y1 + sh - 96;
+    const camSky = g.createLinearGradient(0, cy, 0, cy + 84);
+    camSky.addColorStop(0, "#4e76a6");
+    camSky.addColorStop(0.45, "#8aa6be");
+    camSky.addColorStop(0.46, "#2c3138");
+    camSky.addColorStop(1, "#181b20");
+    g.fillStyle = camSky;
+    g.fillRect(cx, cy, 154, 84);
+    g.fillStyle = "#e12c24";
+    g.fillRect(cx + 6, cy + 6, 8, 8);
+    g.fillStyle = "#ffffff";
+    g.font = "bold 10px monospace";
+    g.fillText("LIVE ONBOARD #27", cx + 18, cy + 10);
+    g.strokeStyle = "#48586c";
+    g.lineWidth = 1.5;
+    g.strokeRect(cx, cy, 154, 84);
+
+    // Q2 Bottom-Left: Real-Time Throttle / Brake / Speed / ERS Oscilloscope
+    const x2 = pad, y2 = pad * 2 + sh;
+    drawFrame(x2, y2, "CAR #27 TRACE  ·  THR / BRK / SPEED / ERS", "#24e064");
+    g.strokeStyle = "rgba(100,130,165,0.18)";
+    g.lineWidth = 1;
+    for (let k = 1; k < 5; k++) {
+      const gy = y2 + 28 + k * 40;
+      g.beginPath(); g.moveTo(x2 + 12, gy); g.lineTo(x2 + sw - 12, gy); g.stroke();
+    }
+    const drawWave = (color, baseY, amp, freq, phase, square = false) => {
+      g.strokeStyle = color;
+      g.lineWidth = 2.4;
+      g.beginPath();
+      for (let i = 0; i <= 60; i++) {
+        const t = i / 60;
+        const px = x2 + 14 + t * (sw - 28);
+        let v = Math.sin(t * Math.PI * freq + phase) * 0.65 + Math.cos(t * Math.PI * freq * 2.1 - phase) * 0.35;
+        if (square) v = v > 0.1 ? 0.95 : -0.85;
+        const py = baseY - v * amp;
+        if (i === 0) g.moveTo(px, py); else g.lineTo(px, py);
+      }
+      g.stroke();
+    };
+    drawWave("#24e064", y2 + 84, 34, 3.2, 0.4, true);
+    drawWave("#ff382c", y2 + 150, 28, 3.2, 3.5, true);
+    drawWave("#32d4ff", y2 + 116, 46, 2.4, 0.8, false);
+    drawWave("#f4c828", y2 + 196, 18, 5.5, 1.2, false);
+    g.fillStyle = "#24e064"; g.font = "bold 11px monospace"; g.fillText("THR 98%", x2 + 16, y2 + 42);
+    g.fillStyle = "#ff382c"; g.fillText("BRK 0 BAR", x2 + 94, y2 + 42);
+    g.fillStyle = "#32d4ff"; g.fillText("314 KM/H", x2 + 186, y2 + 42);
+    g.fillStyle = "#f4c828"; g.fillText("ERS 84%", x2 + 276, y2 + 42);
+
+    // Q3 Bottom-Right: Tire Carcass Thermal Matrix & Aero / Pit Strategy
+    const x3 = pad * 2 + sw, y3 = pad * 2 + sh;
+    drawFrame(x3, y3, "TYRE THERMALS  ·  AERO & PIT WINDOW", "#f4a226");
+    const tyres = [
+      ["FL", "94°C", x3 + 28, y3 + 44, "#e86820"],
+      ["FR", "97°C", x3 + 128, y3 + 44, "#ee4224"],
+      ["RL", "91°C", x3 + 28, y3 + 132, "#d89222"],
+      ["RR", "93°C", x3 + 128, y3 + 132, "#e47220"],
+    ];
+    for (const [id, temp, tx, ty, tc] of tyres) {
+      g.fillStyle = "#161f2b";
+      g.fillRect(tx, ty, 78, 72);
+      const tg = g.createLinearGradient(tx, ty, tx + 78, ty);
+      tg.addColorStop(0, "#24c864");
+      tg.addColorStop(0.5, tc);
+      tg.addColorStop(1, "#ff3820");
+      g.fillStyle = tg;
+      g.fillRect(tx + 8, ty + 24, 62, 38);
+      g.fillStyle = "#eef4fa";
+      g.font = "bold 12px monospace";
+      g.fillText(id + " " + temp, tx + 8, ty + 14);
+    }
+    // Right-side stint & pit strategy bars
+    const bx = x3 + 234;
+    g.fillStyle = "#b8cadc"; g.font = "bold 11px monospace";
+    g.fillText("STINT WEAR   74%", bx, y3 + 52);
+    g.fillStyle = "#1e2a38"; g.fillRect(bx, y3 + 62, 224, 14);
+    g.fillStyle = "#24e064"; g.fillRect(bx, y3 + 62, 166, 14);
+    g.fillText("PIT WINDOW   L16 - L20", bx, y3 + 100);
+    g.fillStyle = "#1e2a38"; g.fillRect(bx, y3 + 110, 224, 14);
+    g.fillStyle = "#e12c24"; g.fillRect(bx, y3 + 110, 96, 14);
+    g.fillStyle = "#f2c622"; g.fillRect(bx + 98, y3 + 110, 126, 14);
+    g.fillStyle = "#32d4ff"; g.fillText("BOX #27 READY · 2.4s EST", bx, y3 + 158);
+    g.fillStyle = "#22e068"; g.fillRect(bx, y3 + 174, 224, 24);
+    g.fillStyle = "#08120c"; g.font = "900 13px sans-serif";
+    g.fillText("PIT LANE OPEN  ·  GREEN", bx + 24, y3 + 186);
+  });
+}
+
+/** Procedural recessed cast-iron slotted pit-lane drainage trench grating texture. */
+function pitDrainGrateTexture() {
+  const tex = printPanel(256, 64, (g, W, H) => {
+    g.fillStyle = "#2c3138";
+    g.fillRect(0, 0, W, H);
+    // Outer steel curb flanges
+    g.fillStyle = "#626a74";
+    g.fillRect(0, 0, W, 7);
+    g.fillRect(0, H - 7, W, 7);
+    g.fillStyle = "#171a1f";
+    g.fillRect(0, 7, W, 2);
+    g.fillRect(0, H - 9, W, 2);
+    // Repeating crisp transverse cast-iron drainage slots
+    for (let x = 4; x < W; x += 12) {
+      g.fillStyle = "#090b0e";
+      g.fillRect(x, 11, 6, 18);
+      g.fillRect(x, 35, 6, 18);
+      g.fillStyle = "#525a64";
+      g.fillRect(x + 6, 10, 2, H - 20);
+    }
+    // Center structural spine bar
+    g.fillStyle = "#48505a";
+    g.fillRect(0, 29, W, 6);
+  });
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  return tex;
+}
+
 // Recessed team bays have a real floor, service partitions and equipment.
 // Only the rear cabinetry and the lintel numbers share printed atlases.
-function paddock(pg, bays, width, height, venue, lampMaterial) {
+function paddock(pg, bays, width, height, venue, lampMaterial, glowMaterials = null, playerBoxLocalX = null, pitWallTopY = 1.15, wallSideLift = 0) {
   const w = width / bays;
   const detail = buildingDetails(pg);
-  const {block, beam, add} = detail;
-  const silver=0xa1a6ab, white=0xe0e3df, rubber=0x181a1e, graphite=0x323943, red=0xd42822;
-  const teams=[0xc03124,0xd4d7d6,0x294161,0x962921,0xe16f25,0x282d34,0xb72222,0x26594d];
-  const closed = i => bays >= 6 ? (i === 3 || i === bays - 1) : (i === bays - 1);
-  const headers = printPanel(512*bays,72,(g,W,H)=>{
-    g.fillStyle="#20262e";
-    g.fillRect(0,0,W,H);
-    for (let i=0; i<bays; ++i) {
-      g.save();
-      g.translate(i*512,0);
-      g.fillStyle="#0e1115";
-      g.fillRect(0,0,512,5);
-      g.fillRect(501,0,11,72);
-      g.fillStyle="#e13528";
-      g.beginPath();
-      g.moveTo(0,4);g.lineTo(134,4);g.lineTo(108,H);g.lineTo(0,H);g.fill();
-      g.fillStyle="#fff";
-      g.font="italic 900 57px Arial, sans-serif";
-      g.fillText(String(i+1).padStart(2,"0"),14,58,83);
-      g.fillStyle="#d6dbde";
-      g.font="bold 18px Arial, sans-serif";
-      g.fillText(i===0?"A P E X   /   2 7":venue,148,42,302);
-      g.fillStyle="#58616a";
-      for(let j=0;j<5;j++) g.fillRect(448+j*7,19,3,32);
-      g.restore();
+  const { block, beam, add } = detail;
+  const silver = 0xb8bec8, chrome = 0xd6dce4, white = 0xe8ecf0, rubber = 0x1a1d22;
+  const carbon = 0x2d333d, graphite = 0x3b4350, teamJacket = 0x2e3848, red = 0xdc2620, brass = 0xc8a23e;
+  const concrete = 0x9b9d99, concreteCap = 0xc8c9c4, galvSteel = 0xb0b8c2;
+
+  const teamRoster = [
+    { num: "27", name: "APEX RACING", hex: 0xdc2620, css: "#dc2620", sub: "#f4f6f9" },
+    { num: "14", name: "SCUDERIA VALENZA", hex: 0xc22420, css: "#c22420", sub: "#f0c832" },
+    { num: "07", name: "KRONOS RACING", hex: 0x245698, css: "#245698", sub: "#d8e0e8" },
+    { num: "44", name: "SOLARA GP", hex: 0xe66e1e, css: "#e66e1e", sub: "#1b2028" },
+    { num: "11", name: "THORNHILL", hex: 0x1c6e58, css: "#1c6e58", sub: "#b8e63a" },
+    { num: "23", name: "VORTEX MOTORSPORT", hex: 0x2676c2, css: "#2676c2", sub: "#38d8f0" },
+    { num: "03", name: "NOCTURNE GP", hex: 0x742c92, css: "#742c92", sub: "#d6dce4" },
+    { num: "88", name: "ALPINE RUN", hex: 0xc42c3e, css: "#c42c3e", sub: "#eef2f6" },
+  ];
+
+  // Align active #27 APEX garage bay directly behind Player Box #27 (and NEVER close it!)
+  const apexBay = playerBoxLocalX !== null
+    ? Math.max(0, Math.min(bays - 1, Math.floor((width * 0.5 - playerBoxLocalX) / w)))
+    : 0;
+  const bayTeam = (i) => {
+    if (i === apexBay) return teamRoster[0];
+    const slot = i < apexBay ? i + 1 : i;
+    return teamRoster[1 + ((slot - 1) % (teamRoster.length - 1))];
+  };
+  const closed = (i) => {
+    if (i === apexBay) return false;
+    if (bays >= 6) {
+      const c1 = (apexBay + 2) % bays;
+      const c2 = bays - 1 !== apexBay ? bays - 1 : 0;
+      return i === c1 || i === c2;
     }
-  });
-  printedFascia(pg,0,height-.37,-.238,width,.76,headers,.28);
-  const interior = printPanel(448*bays,208,(g,W,H)=>{
-    for (let i=0;i<bays;i++) {
-      g.save();
-      g.translate(448*i,0);
-      const accent="#"+teams[i%teams.length].toString(16).padStart(6,"0");
-      const gradient=g.createLinearGradient(0,0,0,H);
-      gradient.addColorStop(0,"#505c6a");
-      gradient.addColorStop(.21,"#dfe9f0");
-      gradient.addColorStop(.6,"#bcc8d2");
-      gradient.addColorStop(1,"#303a44");
-      g.fillStyle=gradient;g.fillRect(0,0,448,H);
-      g.fillStyle=accent;g.fillRect(0,96,448,14);
-      g.fillStyle="#242a31";
-      for(let x=5;x<440;x+=53) g.fillRect(x,0,1,H);
-      for(const x of [18,303]){
-        g.fillRect(x,63,126,57);
-        g.fillRect(x-6,139,138,69);
-        for(let n=0;n<11;n++){
-          g.fillStyle=["#bfeed5","#8bb4dc","#f0d894"][(n+i)%3];
-          g.fillRect(x+7,71+n*4,12,1);
-          g.fillRect(x+49,71+n*4,14+n*4,1);
-        }
-        g.fillStyle=accent;g.fillRect(x-6,139,138,7);
-        for(let n=0;n<5;n++){g.fillStyle="#87949d";g.fillRect(x,149+n*11,124,2)}
-        g.fillStyle="#242a31";
+    return i === (apexBay === bays - 1 ? 0 : bays - 1);
+  };
+
+  // Shared emissive & special pit-complex geometry accumulators (batched to 1 draw call per material!)
+  const telemetryQuads = [];
+  const soffitQuads = [];
+  const greenLensGeos = [];
+  const redLensGeos = [];
+  const tempDisplayGeos = [];
+  const catchFenceGeos = [];
+  const pushBoxTo = (arr, x, y, z, bw, bh, bd, rotX = 0, rotY = 0) => {
+    const g = new THREE.BoxGeometry(bw, bh, bd);
+    if (rotX) g.rotateX(rotX);
+    if (rotY) g.rotateY(rotY);
+    g.translate(x, y, z);
+    arr.push(g);
+  };
+  const pushPlaneTo = (arr, x, y, z, pw, ph, rotX = 0, rotY = 0, u0 = 0, u1 = 1, v0 = 0, v1 = 1) => {
+    const g = new THREE.PlaneGeometry(pw, ph);
+    if (u0 !== 0 || u1 !== 1 || v0 !== 0 || v1 !== 1) {
+      const uv = g.attributes.uv;
+      for (let k = 0; k < uv.count; k++) {
+        uv.setXY(k, u0 + uv.getX(k) * (u1 - u0), v0 + uv.getY(k) * (v1 - v0));
       }
-      g.fillStyle="#323f4b";g.fillRect(188,74,72,134);
-      g.fillStyle="#121a22";g.fillRect(196,83,56,54);
-      g.fillStyle="#e8eef0";g.fillRect(245,149,13,3);
-      g.fillStyle="#defbff";g.fillRect(176,48,97,6);
+    }
+    if (rotX) g.rotateX(rotX);
+    if (rotY) g.rotateY(rotY);
+    g.translate(x, y, z);
+    arr.push(g);
+  };
+  const pushDiscTo = (arr, x, y, z, r, rotX = 0, rotY = 0) => {
+    const g = new THREE.CylinderGeometry(r, r, 0.025, 14);
+    g.rotateX(Math.PI * 0.5);
+    if (rotX) g.rotateX(rotX);
+    if (rotY) g.rotateY(rotY);
+    g.translate(x, y, z);
+    arr.push(g);
+  };
+
+  // 1. High-Res Multi-Team F1 Garage Header Fascia (512*bays x 96) matching Ref Photo 2
+  const headers = printPanel(512 * bays, 96, (g, W, H) => {
+    g.fillStyle = "#161a20";
+    g.fillRect(0, 0, W, H);
+    for (let i = 0; i < bays; ++i) {
+      const tm = bayTeam(i);
+      const isApex = i === apexBay;
+      g.save();
+      g.translate(i * 512, 0);
+      // Carbon base with subtle diagonal 3K weave grain
+      g.fillStyle = "#181d24";
+      g.fillRect(0, 0, 512, H);
+      g.fillStyle = "rgba(255,255,255,0.028)";
+      for (let s = -H; s < 512; s += 10) {
+        g.beginPath();
+        g.moveTo(s, H); g.lineTo(s + H * 0.5, 0); g.lineTo(s + H * 0.5 + 3, 0); g.lineTo(s + 3, H);
+        g.fill();
+      }
+      // Top & bottom brushed aluminum trim bars + bay joint
+      g.fillStyle = "#0b0e12";
+      g.fillRect(0, 0, 512, 6);
+      g.fillRect(0, H - 5, 512, 5);
+      g.fillRect(502, 0, 10, H);
+      g.fillStyle = "#8a929c";
+      g.fillRect(0, 6, 502, 2);
+
+      if (isApex) {
+        // Iconic Ref Photo 2 Box #27 bold crimson/white/carbon diagonal racing header!
+        g.fillStyle = "#dc241e";
+        g.beginPath();
+        g.moveTo(96, 8); g.lineTo(426, 8); g.lineTo(392, H - 5); g.lineTo(62, H - 5);
+        g.fill();
+        // Twin crisp white speed slashes framing left & right #27 numbers
+        g.fillStyle = "#f4f6fa";
+        g.beginPath();
+        g.moveTo(74, 8); g.lineTo(94, 8); g.lineTo(60, H - 5); g.lineTo(40, H - 5);
+        g.fill();
+        g.beginPath();
+        g.moveTo(352, 8); g.lineTo(380, 8); g.lineTo(346, H - 5); g.lineTo(318, H - 5);
+        g.fill();
+        // Bold italic #27 on BOTH left and right flanks + central APEX RACING wordmark
+        g.font = "italic 900 58px Arial, sans-serif";
+        g.textAlign = "left";
+        g.textBaseline = "alphabetic";
+        g.lineWidth = 5;
+        g.strokeStyle = "#ffffff";
+        g.fillStyle = "#dc241e";
+        g.strokeText("27", 72, 71, 86);
+        g.fillText("27", 72, 71, 86);
+        g.strokeText("27", 330, 71, 86);
+        g.fillText("27", 330, 71, 86);
+        g.fillStyle = "#ffffff";
+        g.font = "italic 900 32px Arial, sans-serif";
+        g.textAlign = "center";
+        g.fillText("A P E X", 242, 48, 150);
+        g.fillStyle = "#f2d2d0";
+        g.font = "bold 14px Arial, sans-serif";
+        g.fillText("GP RACING  ·  " + venue, 242, 72, 156);
+      } else {
+        // Authentic multi-team diagonal racing slash + bold car number + team name
+        g.fillStyle = tm.css;
+        g.beginPath();
+        g.moveTo(0, 8); g.lineTo(148, 8); g.lineTo(114, H - 5); g.lineTo(0, H - 5);
+        g.fill();
+        g.fillStyle = tm.sub;
+        g.beginPath();
+        g.moveTo(154, 8); g.lineTo(170, 8); g.lineTo(136, H - 5); g.lineTo(120, H - 5);
+        g.fill();
+        g.fillStyle = "#ffffff";
+        g.font = "italic 900 62px Arial, sans-serif";
+        g.textAlign = "left";
+        g.textBaseline = "alphabetic";
+        g.fillText(tm.num, 16, 72, 96);
+        g.fillStyle = "#e8edf2";
+        g.font = "bold 24px Arial, sans-serif";
+        g.fillText(tm.name, 178, 52, 248);
+        g.fillStyle = "#929ca8";
+        g.font = "bold 13px Arial, sans-serif";
+        g.fillText(venue + "  ·  GARAGE " + String(i + 1).padStart(2, "0"), 178, 76, 248);
+      }
+      // Brushed aluminum ventilation louvers along right margin
+      g.fillStyle = "#626b75";
+      for (let j = 0; j < 6; j++) g.fillRect(444 + j * 8, 22, 4, 48);
+      g.fillStyle = "#262c34";
+      for (let j = 0; j < 6; j++) g.fillRect(444 + j * 8, 22, 1.5, 48);
       g.restore();
     }
   });
-  printedFascia(pg,0,1.78,5.29,width,3.6,interior,.84);
-  const shutterMap = printPanel(512,256,(g,w,h)=>{
-    for (let k=0;k<32;k++) {
-      g.fillStyle=k===25?"#b42f27":"#636971";
-      g.fillRect(0,k*8,w,8);
-      g.fillStyle="#333b43";g.fillRect(0,k*8,w,1);
-      g.fillStyle="#8a9097";g.fillRect(0,k*8+1,w,1);
+  printedFascia(pg, 0, height - 0.39, -0.238, width, 0.80, headers, 0.34);
+
+  // 2. High-Res Modular Gloss-Carbon Garage Interior Rear Wall (512*bays x 256) matching Ref Photo 2
+  const interior = printPanel(512 * bays, 256, (g, W, H) => {
+    for (let i = 0; i < bays; i++) {
+      const tm = bayTeam(i);
+      g.save();
+      g.translate(512 * i, 0);
+      // Gloss-carbon modular wall panels with subtle top light-raft wash
+      const wallG = g.createLinearGradient(0, 0, 0, H);
+      wallG.addColorStop(0, "#2d343e");
+      wallG.addColorStop(0.16, "#1b2028");
+      wallG.addColorStop(0.75, "#151920");
+      wallG.addColorStop(1, "#0f1218");
+      g.fillStyle = wallG;
+      g.fillRect(0, 0, 512, H);
+
+      // Subtle vertical carbon modular panel seams + brushed stainless trims
+      for (let px = 4; px < 512; px += 64) {
+        g.fillStyle = "#0a0d11";
+        g.fillRect(px, 0, 2, H);
+        g.fillStyle = "rgba(255,255,255,0.05)";
+        g.fillRect(px + 2, 0, 1, H);
+      }
+      // Signature team-color horizontal racing stripe + crisp white pinstripe
+      g.fillStyle = tm.css;
+      g.fillRect(0, 108, 512, 14);
+      g.fillStyle = "rgba(255,255,255,0.72)";
+      g.fillRect(0, 106, 512, 2);
+
+      // Recessed glowing overhead & vertical LED cove strips
+      g.fillStyle = "#f0f7ff";
+      g.fillRect(36, 12, 168, 7);
+      g.fillRect(308, 12, 168, 7);
+      g.fillStyle = "rgba(220,242,255,0.85)";
+      g.fillRect(194, 40, 4, 152);
+      g.fillRect(314, 40, 4, 152);
+
+      // Left & right glowing multi-screen wall telemetry monitors + stainless rolling tool cabinetry
+      for (const mx of [22, 336]) {
+        // Wall telemetry monitor bezel + glowing data lines
+        g.fillStyle = "#090c11";
+        g.fillRect(mx, 44, 154, 56);
+        g.strokeStyle = "#3a4450";
+        g.lineWidth = 2;
+        g.strokeRect(mx + 1, 45, 152, 54);
+        for (let r = 0; r < 7; r++) {
+          g.fillStyle = ["#34e070", "#38c8ff", "#f2c622", "#c858ff"][(r + i) % 4];
+          g.fillRect(mx + 8, 52 + r * 6, 18 + ((r * 13 + i * 7) % 34), 3);
+          g.fillStyle = "#9ab4cc";
+          g.fillRect(mx + 74, 52 + r * 6, 36 + ((r * 17) % 32), 2);
+        }
+        // Brushed stainless steel modular roller cabinets beneath stripe
+        const cabG = g.createLinearGradient(mx, 142, mx + 154, 248);
+        cabG.addColorStop(0, "#6c747e");
+        cabG.addColorStop(0.5, "#8e96a0");
+        cabG.addColorStop(1, "#555d66");
+        g.fillStyle = cabG;
+        g.fillRect(mx - 4, 142, 162, 108);
+        g.fillStyle = tm.css;
+        g.fillRect(mx - 4, 142, 162, 8);
+        for (let dr = 0; dr < 6; dr++) {
+          g.fillStyle = "#2b313a";
+          g.fillRect(mx, 154 + dr * 15, 154, 2);
+          g.fillStyle = "#dce2e8";
+          g.fillRect(mx + 14, 159 + dr * 15, 126, 3);
+        }
+      }
+
+      // Central rear paddock access double-door + illuminated team bay header plate
+      g.fillStyle = "#202730";
+      g.fillRect(204, 48, 104, 208);
+      g.fillStyle = "#0e131a";
+      g.fillRect(212, 58, 88, 66);
+      g.fillStyle = tm.css;
+      g.fillRect(212, 128, 88, 6);
+      g.fillStyle = "#d8e0e8";
+      g.fillRect(284, 156, 14, 4);
+      g.fillStyle = "#e6eef6";
+      g.font = "italic 900 22px Arial, sans-serif";
+      g.textAlign = "center";
+      g.fillText("#" + tm.num, 256, 38);
+      g.restore();
     }
-    for(let k=0;k<6;k++){
-      g.fillStyle="#232931";g.fillRect(32+k*76,85,66,28);
-      g.fillStyle="#6d7a8b";g.fillRect(34+k*76,88,62,4);
+  });
+  printedFascia(pg, 0, 1.80, 5.29, width, 3.64, interior, 0.92);
+
+  // Corrugated steel roller shutters for closed bays (with crimson base safety stripe)
+  const shutterMap = printPanel(512, 256, (g, sw, sh) => {
+    for (let k = 0; k < 32; k++) {
+      g.fillStyle = k === 26 ? "#c42c24" : "#6c737c";
+      g.fillRect(0, k * 8, sw, 8);
+      g.fillStyle = "#343b44"; g.fillRect(0, k * 8, sw, 1);
+      g.fillStyle = "#969da6"; g.fillRect(0, k * 8 + 1, sw, 1);
+    }
+    for (let k = 0; k < 6; k++) {
+      g.fillStyle = "#1d232b"; g.fillRect(32 + k * 76, 86, 66, 26);
+      g.fillStyle = "#6e7e92"; g.fillRect(34 + k * 76, 89, 62, 4);
     }
   });
   const doorMat = wirePaddockAtmo(
-    new THREE.MeshStandardMaterial({map:shutterMap,roughness:.54,metalness:.44}),
+    new THREE.MeshStandardMaterial({ map: shutterMap, roughness: 0.48, metalness: 0.52 }),
     "ApexPaddockDoor2026_v1",
     0.58,
   );
-  const whiteBar=new THREE.BoxGeometry(1,.065,.175);
-  const bayBounceMat = wirePaddockAtmo(new THREE.MeshStandardMaterial({
-    color: 0x463d32,
-    emissive: 0xffe8be,
-    emissiveIntensity: 0.78,
-    roughness: 0.42,
+
+  // Shared emissive & special materials (ZERO PointLights!)
+  const soffitLedMat = wirePaddockAtmo(new THREE.MeshStandardMaterial({
+    color: 0xdce6f0,
+    emissive: 0xf4f8ff,
+    emissiveIntensity: 2.35,
+    roughness: 0.18,
+    metalness: 0.05,
+  }), "ApexPaddockSoffitLed2026_v1", 0.35);
+  if (glowMaterials) registerGlow(glowMaterials, soffitLedMat, 2.35);
+
+  const telemetryTex = pitTelemetryWallTexture();
+  const telemetryScreenMat = wirePaddockAtmo(new THREE.MeshStandardMaterial({
+    map: telemetryTex,
+    emissiveMap: telemetryTex,
+    emissive: 0xffffff,
+    emissiveIntensity: 1.35,
+    roughness: 0.16,
+    metalness: 0.12,
+    envMapIntensity: 0.9,
+  }), "ApexPitTelemetryScreen2026_v1", 0.35);
+  if (glowMaterials) registerGlow(glowMaterials, telemetryScreenMat, 1.35);
+
+  const ledGreenMat = wirePaddockAtmo(new THREE.MeshStandardMaterial({
+    color: 0x0f461d,
+    emissive: 0x22ff58,
+    emissiveIntensity: 2.65,
+    roughness: 0.15,
     metalness: 0.08,
-  }), "ApexPaddockBayBounce2026_v1", 0.50);
-  const bayBounceGeo = new THREE.PlaneGeometry(1, 4.4);
+  }), "ApexPitReleaseGreen2026_v1", 0.30);
+  if (glowMaterials) registerGlow(glowMaterials, ledGreenMat, 2.65);
+
+  const ledRedMat = wirePaddockAtmo(new THREE.MeshStandardMaterial({
+    color: 0x461010,
+    emissive: 0xff261c,
+    emissiveIntensity: 1.85,
+    roughness: 0.15,
+    metalness: 0.08,
+  }), "ApexPitReleaseRed2026_v1", 0.30);
+  if (glowMaterials) registerGlow(glowMaterials, ledRedMat, 1.85);
+
+  const tempBoxGlowMat = wirePaddockAtmo(new THREE.MeshStandardMaterial({
+    color: 0x102230,
+    emissive: 0x56ccff,
+    emissiveIntensity: 1.75,
+    roughness: 0.18,
+    metalness: 0.10,
+  }), "ApexPitTempBox2026_v1", 0.35);
+  if (glowMaterials) registerGlow(glowMaterials, tempBoxGlowMat, 1.75);
+
+  const bayBounceMat = wirePaddockAtmo(new THREE.MeshStandardMaterial({
+    color: 0xbec6cf,
+    emissive: 0xedf4ff,
+    emissiveIntensity: 0.42,
+    roughness: 0.22,
+    metalness: 0.14,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -2,
+  }), "ApexPaddockBayBounce2026_v1", 0.45);
+  const bayBounceGeo = new THREE.PlaneGeometry(1, 3.6);
   bayBounceGeo.rotateX(-Math.PI / 2);
-  const floor=printPanel(1024,256,(g,W,H)=>{
-    const pavement=g.createLinearGradient(0,0,0,H);
-    pavement.addColorStop(0,"#646669");pavement.addColorStop(.5,"#98999b");pavement.addColorStop(1,"#39414b");
-    g.fillStyle=pavement;g.fillRect(0,0,W,H);
-    for(let i=0;i<36;i++){
-      g.fillStyle="rgba(5,13,19,.035)";
-      g.fillRect(0,40+i*5,W,1+i%6);
+
+  // 3. High-Res Glossy Light-Grey Reflective Epoxy Garage Floor (1024 x 512) matching Ref Photo 2
+  const floor = printPanel(1024, 512, (g, W, H) => {
+    const epoxy = g.createLinearGradient(0, 0, 0, H);
+    epoxy.addColorStop(0.0, "#969ca4");
+    epoxy.addColorStop(0.06, "#b4bac2");
+    epoxy.addColorStop(0.45, "#c6ccd4");
+    epoxy.addColorStop(0.84, "#adb4bd");
+    epoxy.addColorStop(1.0, "#7c848e");
+    g.fillStyle = epoxy;
+    g.fillRect(0, 0, W, H);
+    // Subtle tiled epoxy expansion seams
+    g.fillStyle = "rgba(42,48,56,0.20)";
+    for (let x = 0; x < W; x += 64) g.fillRect(x, 0, 1.5, H);
+    for (let y = 0; y < H; y += 64) g.fillRect(0, y, W, 1.5);
+    // Subtle per-bay overhead light-raft specular bloom & faint twin tire roll-in tracks
+    const bayPx = W / Math.max(1, bays);
+    for (let b = 0; b < bays; b++) {
+      const cx = (b + 0.5) * bayPx;
+      const specG = g.createRadialGradient(cx, H * 0.44, 12, cx, H * 0.44, bayPx * 0.48);
+      specG.addColorStop(0, "rgba(255,255,255,0.22)");
+      specG.addColorStop(1, "rgba(255,255,255,0)");
+      g.fillStyle = specG;
+      g.fillRect(b * bayPx, 36, bayPx, H - 72);
+      // Faint dark vulcanized tire roll-in tracks inside garage bay
+      g.fillStyle = "rgba(24,28,34,0.12)";
+      g.fillRect(cx - bayPx * 0.22, 34, bayPx * 0.08, H * 0.72);
+      g.fillRect(cx + bayPx * 0.14, 34, bayPx * 0.08, H * 0.72);
+      // Subtle yellow safety equipment-zone corner borders
+      g.fillStyle = "rgba(228,192,48,0.52)";
+      g.fillRect(b * bayPx + 6, 48, 3, H - 120);
+      g.fillRect((b + 1) * bayPx - 9, 48, 3, H - 120);
     }
-    for(let x=0;x<W;x+=128){
-      g.fillStyle="#31363a";g.fillRect(x,0,1,H);
-      g.fillStyle="#f5f5ea";g.fillRect(x+5,142,118,3);g.fillRect(x+6,142,2,100);
-    }
-    g.fillStyle="#cec693";g.fillRect(0,23,W,4);
-    g.fillStyle="#f5f5ea";g.fillRect(0,99,W,2);
-    g.fillStyle="#aa3029";g.fillRect(0,101,W,11);
+    // Crisp crimson garage threshold line at front mouth (z ~ 0.05) flanked by white borders (Ref Photo 2!)
+    g.fillStyle = "#f2f4f8";
+    g.fillRect(0, 15, W, 3);
+    g.fillStyle = "#cf2822";
+    g.fillRect(0, 18, W, 16);
+    g.fillStyle = "#f2f4f8";
+    g.fillRect(0, 34, W, 3);
   });
-  const deck=new THREE.Mesh(new THREE.PlaneGeometry(width,5.8),
-    wirePaddockAtmo(new THREE.MeshStandardMaterial({map:floor, roughness:.78}), "ApexPaddockDeck2026_v1", 0.62));
-  deck.rotation.x=-Math.PI/2;
-  deck.position.set(0,.036,2.75);
+  const deck = new THREE.Mesh(
+    new THREE.PlaneGeometry(width, 5.8),
+    wirePaddockAtmo(new THREE.MeshStandardMaterial({
+      map: floor,
+      roughness: 0.24,
+      metalness: 0.12,
+      envMapIntensity: 1.15,
+    }), "ApexPaddockDeck2026_v2", 0.52),
+  );
+  deck.name = "Pit garage epoxy floor";
+  deck.rotation.x = -Math.PI / 2;
+  deck.position.set(0, 0.036, 2.75);
   pg.add(deck);
 
-  function crew(x,z,uniform,yaw) {
-    const sin=Math.sin(yaw),cos=Math.cos(yaw);
-    const loc=(h,v,d)=>[x+h*cos+d*sin,v,z-h*sin+d*cos];
-    const skin=0xac7860;
-    for (const s of [-1,1]) {
-      beam(...loc(s*.105,.87,0),...loc(s*.15,.13,s*.085),.087,graphite,7);
-      block(...loc(s*.15,.085,s*.085-.046),.15,.12,.28,rubber,0,yaw);
-      beam(...loc(s*.205,1.37,0),...loc(s*.247,1.05,.032),.078,uniform);
-      beam(...loc(s*.247,1.05,.032),...loc(s*.174,1.00,-.24),.062,graphite);
-      add(new THREE.IcosahedronGeometry(.079),skin,...loc(s*.174,1.0,-.26));
+  // Upgraded sculpted motorsport garage engineer / pit-wall crew helper (helmets OR comm headsets!)
+  function crew(x, z, uniform, yaw, opts = {}) {
+    const { helmeted = false, seated = false, yBase = 0 } = opts;
+    const sin = Math.sin(yaw), cos = Math.cos(yaw);
+    const loc = (h, v, d) => [x + h * cos + d * sin, v + yBase, z - h * sin + d * cos];
+    const skin = 0xc48e72;
+    const yDrop = seated ? -0.28 : 0.0;
+    for (const s of [-1, 1]) {
+      if (seated) {
+        beam(...loc(s * 0.10, 0.62, 0.02), ...loc(s * 0.11, 0.54, -0.28), 0.068, carbon, 7);
+        beam(...loc(s * 0.11, 0.54, -0.28), ...loc(s * 0.12, 0.14, -0.24), 0.056, carbon, 7);
+        block(...loc(s * 0.12, 0.08, -0.30), 0.12, 0.10, 0.24, rubber, 0, yaw);
+      } else {
+        beam(...loc(s * 0.10, 0.88, 0), ...loc(s * 0.125, 0.48, s * 0.03), 0.074, carbon, 7);
+        beam(...loc(s * 0.125, 0.48, s * 0.03), ...loc(s * 0.135, 0.11, s * 0.05), 0.060, carbon, 7);
+        block(...loc(s * 0.135, 0.075, s * 0.05 - 0.04), 0.13, 0.11, 0.26, rubber, 0, yaw);
+      }
+      // Upper arm + bent forearm + fireproof dark glove
+      beam(...loc(s * 0.21, 1.38 + yDrop, 0), ...loc(s * 0.24, 1.10 + yDrop, -0.05), 0.062, uniform, 7);
+      beam(...loc(s * 0.24, 1.10 + yDrop, -0.05), ...loc(s * 0.16, 1.06 + yDrop, -0.28), 0.050, uniform, 7);
+      add(new THREE.SphereGeometry(0.052, 7, 6), rubber, ...loc(s * 0.155, 1.05 + yDrop, -0.31));
     }
-    add(new THREE.CylinderGeometry(.25,.195,.59,8).scale(1,1,.68).rotateY(yaw),uniform,x,1.142,z);
-    block(...loc(0,1.268,-.146),.355,.053,.027,white,0,yaw);
-    add(new THREE.SphereGeometry(.145,8,6).scale(.91,1.21,1),skin,x,1.61,z);
-    add(new THREE.CylinderGeometry(.126,.155,.10,8),graphite,x,1.749,z);
-    block(...loc(0,1.7,-.093),.214,.03,.235,graphite,0,yaw);
+    // Athletic torso + broad shoulders + crisp team racing stripe
+    add(new THREE.CylinderGeometry(0.22, 0.175, 0.56, 9).scale(1.04, 1, 0.66).rotateY(yaw), uniform, x, 1.16 + yDrop + yBase, z);
+    add(new THREE.CylinderGeometry(0.24, 0.21, 0.14, 9).scale(1.06, 1, 0.66).rotateY(yaw), carbon, x, 1.38 + yDrop + yBase, z);
+    block(...loc(0, 1.24 + yDrop, -0.142), 0.34, 0.052, 0.025, white, 0, yaw);
+    block(...loc(0, 1.18 + yDrop, -0.140), 0.34, 0.036, 0.024, red, 0, yaw);
+    // Neck + head + either smooth full-face F1 pit helmet OR over-ear race communication headset + boom mic
+    add(new THREE.CylinderGeometry(0.058, 0.064, 0.10, 8), skin, x, 1.48 + yDrop + yBase, z);
+    if (helmeted) {
+      add(new THREE.SphereGeometry(0.144, 14, 10).scale(0.94, 1.06, 1.10).rotateY(yaw), white, x, 1.62 + yDrop + yBase, z);
+      // Flush curved dark iridium wrap-around visor (zero boxy brick protrusion!)
+      add(new THREE.CylinderGeometry(0.142, 0.140, 0.072, 12, 1, true, Math.PI - 0.78, 1.56).rotateY(yaw), 0x101824, ...loc(0, 1.62 + yDrop, -0.015));
+      for (const s of [-1, 1]) {
+        add(new THREE.CylinderGeometry(0.044, 0.044, 0.032, 8).rotateZ(Math.PI * 0.5).rotateY(yaw), carbon, ...loc(s * 0.135, 1.60 + yDrop, 0));
+      }
+    } else {
+      add(new THREE.SphereGeometry(0.122, 10, 8).scale(0.92, 1.12, 1.0).rotateY(yaw), skin, x, 1.61 + yDrop + yBase, z);
+      add(new THREE.SphereGeometry(0.125, 10, 7, 0, Math.PI * 2, 0, Math.PI * 0.54).rotateY(yaw), 0x302924, x, 1.63 + yDrop + yBase, z);
+      // Team over-ear radio headset (twin earcups + silver headband + boom mic)
+      for (const s of [-1, 1]) {
+        add(new THREE.CylinderGeometry(0.050, 0.050, 0.042, 8).rotateZ(Math.PI * 0.5).rotateY(yaw), graphite, ...loc(s * 0.124, 1.61 + yDrop, 0));
+        add(new THREE.CylinderGeometry(0.034, 0.034, 0.048, 8).rotateZ(Math.PI * 0.5).rotateY(yaw), red, ...loc(s * 0.129, 1.61 + yDrop, 0));
+      }
+      add(new THREE.TorusGeometry(0.132, 0.013, 6, 12, Math.PI).rotateY(yaw), silver, x, 1.62 + yDrop + yBase, z);
+      beam(...loc(0.12, 1.59 + yDrop, -0.02), ...loc(0.03, 1.55 + yDrop, -0.14), 0.008, silver, 5);
+    }
   }
 
-  for(let i=0;i<bays;i++){
-    const x=width*.5-(i+.5)*w;
-    const accent=teams[i%teams.length];
-    const r=x+w*.5;
-    block(r,1.95,2.75,.17,3.90,5.5,graphite);
-    block(r-.112,1.91,2.8,.062,3.74,5.48,0xa2acb6);
-    block(r,1.39,-.058,.29,2.78,.19,silver);
-    block(r,.55,-.16,.33,.78,.055,red);
-    block(x,height-.37,-.076,w,.79,.3,graphite);
-    block(x,3.36,.04,w-.22,.092,.44,silver);
-    block(x,3.27,2.79,.087,.117,5.14,graphite);
-    if(closed(i)){
-      const shutter=new THREE.Mesh(new THREE.PlaneGeometry(w-.39,3.41),doorMat);
-      shutter.position.set(x,1.73,.176);shutter.rotation.y=Math.PI;
+  // Helper: Stacked 3-High Slicks in Quilted Electric Tire-Blanket Warmers + Digital Temp Boxes + Floor Power Cord
+  const addTireWarmerStack = (tx, tz, bandColor) => {
+    // Low wheeled dolly base + 4 swivel casters
+    block(tx, 0.075, tz, 0.72, 0.055, 0.72, graphite);
+    for (const cx of [-0.26, 0.26]) {
+      for (const cz of [-0.26, 0.26]) {
+        add(new THREE.CylinderGeometry(0.032, 0.032, 0.036, 8).rotateZ(Math.PI * 0.5), rubber, tx + cx, 0.032, tz + cz);
+      }
+    }
+    // 3 stacked quilted thermal tire blankets + crimson/team straps + digital temperature boxes
+    for (let j = 0; j < 3; j++) {
+      const ty = 0.255 + j * 0.308;
+      add(new THREE.CylinderGeometry(0.342, 0.342, 0.285, 16), 0x1b1e24, tx, ty, tz);
+      // Quilted blanket top/bottom rolled piping ribs
+      add(new THREE.TorusGeometry(0.340, 0.018, 6, 16).rotateX(Math.PI * 0.5), 0x262b33, tx, ty + 0.13, tz);
+      add(new THREE.TorusGeometry(0.340, 0.018, 6, 16).rotateX(Math.PI * 0.5), 0x262b33, tx, ty - 0.13, tz);
+      // Bold red/team horizontal Velcro compression band
+      add(new THREE.CylinderGeometry(0.348, 0.348, 0.068, 16, 1, true), bandColor, tx, ty, tz);
+      // Mounted digital temperature controller box on pit-facing (-Z) face
+      block(tx, ty, tz - 0.352, 0.135, 0.115, 0.044, silver);
+      block(tx, ty, tz - 0.370, 0.105, 0.082, 0.018, carbon);
+      pushBoxTo(tempDisplayGeos, tx, ty + 0.01, tz - 0.382, 0.078, 0.042, 0.008);
+    }
+    // Coiled black floor power umbilical loops tucked tightly beside dolly
+    add(new THREE.TorusGeometry(0.14, 0.014, 6, 14).rotateX(Math.PI * 0.5), rubber, tx + 0.24, 0.050, tz - 0.30);
+    beam(tx + 0.24, 0.052, tz - 0.22, tx + 0.34, 0.052, tz + 0.22, 0.014, rubber, 6);
+  };
+
+  // Helper: Upright Red Anodized Formula Quick-Lift Front Jack (Ref Photo 2!)
+  const addQuickLiftJack = (jx, jz) => {
+    // Low carbon nose-cradle scoop + rear rolling wheels
+    block(jx, 0.048, jz - 0.12, 0.24, 0.028, 0.26, carbon);
+    block(jx, 0.095, jz + 0.04, 0.34, 0.09, 0.12, red);
+    for (const s of [-1, 1]) {
+      add(new THREE.CylinderGeometry(0.082, 0.082, 0.052, 12).rotateZ(Math.PI * 0.5), rubber, jx + s * 0.21, 0.082, jz + 0.05);
+      add(new THREE.CylinderGeometry(0.044, 0.044, 0.056, 10).rotateZ(Math.PI * 0.5), silver, jx + s * 0.21, 0.082, jz + 0.05);
+      // Twin upright brushed-aluminum handle rails
+      beam(jx + s * 0.14, 0.12, jz + 0.04, jx + s * 0.14, 1.05, jz + 0.08, 0.016, chrome, 6);
+    }
+    // Central anodized red hydraulic lift cylinder + top T-handle crossbar
+    add(new THREE.CylinderGeometry(0.048, 0.054, 0.74, 10), red, jx, 0.48, jz + 0.05);
+    block(jx, 0.78, jz + 0.06, 0.28, 0.06, 0.07, silver);
+    beam(jx - 0.17, 1.05, jz + 0.08, jx + 0.17, 1.05, jz + 0.08, 0.018, chrome, 6);
+  };
+
+  // Helper: 3-Cylinder Galvanized Pressurized Nitrogen Bottle Cage (Ref Photo 2!)
+  const addNitrogenCage = (nx, nz) => {
+    const cw = 0.78, ch = 1.48, cd = 0.38;
+    // Steel floor plate + corner stanchions + safety retention rails
+    block(nx, 0.055, nz, cw, 0.05, cd, galvSteel);
+    for (const sx of [-cw * 0.48, cw * 0.48]) {
+      for (const sz of [-cd * 0.46, cd * 0.46]) {
+        beam(nx + sx, 0.06, nz + sz, nx + sx, ch, nz + sz, 0.018, galvSteel, 6);
+      }
+    }
+    for (const ry of [0.68, ch]) {
+      beam(nx - cw * 0.48, ry, nz - cd * 0.46, nx + cw * 0.48, ry, nz - cd * 0.46, 0.015, galvSteel, 6);
+      beam(nx - cw * 0.48, ry, nz + cd * 0.46, nx + cw * 0.48, ry, nz + cd * 0.46, 0.015, galvSteel, 6);
+      beam(nx - cw * 0.48, ry, nz - cd * 0.46, nx - cw * 0.48, ry, nz + cd * 0.46, 0.015, galvSteel, 6);
+      beam(nx + cw * 0.48, ry, nz - cd * 0.46, nx + cw * 0.48, ry, nz + cd * 0.46, 0.015, galvSteel, 6);
+    }
+    // 3 tall dark-grey pressurized N2 cylinders with spherical shoulders & brass regulators
+    for (let c = -1; c <= 1; c++) {
+      const cx = nx + c * 0.225;
+      add(new THREE.CylinderGeometry(0.098, 0.098, 1.14, 12), 0x363d46, cx, 0.65, nz);
+      add(new THREE.SphereGeometry(0.098, 10, 7, 0, Math.PI * 2, 0, Math.PI * 0.5), 0x454e59, cx, 1.22, nz);
+      add(new THREE.CylinderGeometry(0.026, 0.032, 0.11, 8), brass, cx, 1.35, nz);
+      add(new THREE.CylinderGeometry(0.036, 0.036, 0.022, 8).rotateX(Math.PI * 0.5), silver, cx + 0.04, 1.37, nz - 0.03);
+    }
+  };
+
+  // Helper: Rolling Black Aluminum-Trimmed Road Flight Case (Ref Photo 1 & Ref Photo 2!)
+  const addFlightCase = (fx, fz, fw = 0.86, fh = 0.72, fd = 0.56, accentCol = red, yOff = 0) => {
+    block(fx, yOff + 0.08 + fh * 0.5, fz, fw, fh, fd, carbon);
+    // Bright aluminum corner edge extrusions & butterfly latches
+    for (const sx of [-1, 1]) {
+      block(fx + sx * fw * 0.5, yOff + 0.08 + fh * 0.5, fz - fd * 0.5, 0.032, fh + 0.02, 0.032, chrome);
+      block(fx + sx * fw * 0.5, yOff + 0.08 + fh * 0.5, fz + fd * 0.5, 0.032, fh + 0.02, 0.032, chrome);
+      block(fx + sx * fw * 0.24, yOff + 0.08 + fh * 0.76, fz - fd * 0.51, 0.085, 0.075, 0.02, silver);
+      for (const sz of [-1, 1]) {
+        add(new THREE.CylinderGeometry(0.036, 0.036, 0.03, 8).rotateZ(Math.PI * 0.5), rubber, fx + sx * (fw * 0.38), yOff + 0.038, fz + sz * (fd * 0.36));
+      }
+    }
+    block(fx, yOff + 0.08 + fh, fz, fw + 0.02, 0.028, fd + 0.02, silver);
+    block(fx, yOff + 0.08 + fh * 0.76, fz - fd * 0.505, fw, 0.026, 0.012, accentCol);
+  };
+
+  // Helper: Wheeled Spare Carbon AR-01 Front-Wing Trolley inside garage mouth (Ref Photo 2!)
+  const addFrontWingTrolley = (wx, wz, accentCol) => {
+    // Tubular steel wheeled trolley frame + push handle
+    for (const s of [-1, 1]) {
+      beam(wx + s * 0.42, 0.10, wz - 0.32, wx + s * 0.42, 0.10, wz + 0.34, 0.018, chrome, 6);
+      beam(wx + s * 0.28, 0.10, wz + 0.24, wx + s * 0.28, 0.96, wz + 0.28, 0.018, chrome, 6);
+      beam(wx + s * 0.36, 0.10, wz - 0.18, wx + s * 0.36, 0.34, wz - 0.10, 0.016, graphite, 6);
+      for (const cz of [-0.28, 0.30]) {
+        add(new THREE.CylinderGeometry(0.044, 0.044, 0.03, 8).rotateZ(Math.PI * 0.5), rubber, wx + s * 0.42, 0.046, wz + cz);
+      }
+    }
+    beam(wx - 0.42, 0.10, wz - 0.30, wx + 0.42, 0.10, wz - 0.30, 0.018, chrome, 6);
+    beam(wx - 0.42, 0.10, wz + 0.32, wx + 0.42, 0.10, wz + 0.32, 0.018, chrome, 6);
+    beam(wx - 0.28, 0.96, wz + 0.28, wx + 0.28, 0.96, wz + 0.28, 0.018, chrome, 6);
+
+    // Sculpted 3D Formula Spare Front Wing resting in cradle (width ~1.72 m!)
+    // Center mainplane & swept outer carbon wing halves
+    block(wx, 0.36, wz - 0.14, 0.56, 0.032, 0.40, carbon);
+    for (const s of [-1, 1]) {
+      // Swept lower carbon mainplane
+      block(wx + s * 0.54, 0.37, wz - 0.04, 0.62, 0.030, 0.36, carbon, 0.04, -s * 0.16);
+      // Stacked upper dual carbon aero flaps
+      block(wx + s * 0.50, 0.435, wz + 0.06, 0.58, 0.024, 0.24, 0x242a34, 0.24, -s * 0.16);
+      block(wx + s * 0.48, 0.495, wz + 0.14, 0.52, 0.020, 0.16, carbon, 0.36, -s * 0.16);
+      // Team-color leading pinstripe along flap edge
+      block(wx + s * 0.50, 0.498, wz + 0.15, 0.52, 0.012, 0.03, accentCol, 0.36, -s * 0.16);
+      // Tall curved sculpted carbon & team-color endplate + outer diveplane
+      block(wx + s * 0.86, 0.49, wz + 0.04, 0.032, 0.28, 0.48, carbon);
+      block(wx + s * 0.875, 0.52, wz + 0.06, 0.016, 0.21, 0.42, accentCol);
+      block(wx + s * 0.90, 0.44, wz + 0.02, 0.055, 0.016, 0.26, carbon, 0.18, 0);
+    }
+    // Sculpted tapered nose cone stub & twin vertical aero pylons (Ref Photo 2!)
+    for (const s of [-1, 1]) {
+      block(wx + s * 0.08, 0.44, wz - 0.06, 0.024, 0.15, 0.24, carbon);
+    }
+    block(wx, 0.56, wz + 0.05, 0.18, 0.11, 0.72, accentCol, -0.34, 0);
+    block(wx, 0.62, wz + 0.10, 0.12, 0.03, 0.62, white, -0.34, 0);
+    block(wx, 0.45, wz - 0.28, 0.15, 0.06, 0.18, carbon, -0.14, 0);
+  };
+
+  for (let i = 0; i < bays; i++) {
+    const x = width * 0.5 - (i + 0.5) * w;
+    const tm = bayTeam(i);
+    const accent = tm.hex;
+    const isApex = i === apexBay;
+    const r = x + w * 0.5;
+    const innerHalf = Math.max(2.2, w * 0.5 - 0.36);
+
+    // Concrete bay dividing wall + protective front steel bumper & fire extinguisher
+    block(r, 1.95, 2.75, 0.17, 3.90, 5.5, graphite);
+    block(r - 0.112, 1.91, 2.8, 0.062, 3.74, 5.48, carbon);
+    block(r, 1.39, -0.058, 0.29, 2.78, 0.19, silver);
+    block(r, 0.55, -0.16, 0.33, 0.78, 0.055, red);
+    block(x, height - 0.39, -0.076, w, 0.80, 0.30, carbon);
+    block(x, 3.36, 0.04, w - 0.22, 0.092, 0.44, silver);
+
+    // Linear recessed exterior overhang soffit LED light strips (Ref Photo 1!)
+    for (const sxOff of [-w * 0.22, w * 0.22]) {
+      block(x + sxOff, 4.19, -1.15, w * 0.26, 0.045, 0.16, graphite);
+      pushBoxTo(soffitQuads, x + sxOff, 4.16, -1.15, w * 0.24, 0.025, 0.11);
+    }
+
+    if (closed(i)) {
+      const shutter = new THREE.Mesh(new THREE.PlaneGeometry(w - 0.39, 3.41), doorMat);
+      shutter.position.set(x, 1.73, 0.176);
+      shutter.rotation.y = Math.PI;
       pg.add(shutter);
       continue;
     }
-    for(const z of [.36,2.42,4.6]){
-      const fixture=new THREE.Mesh(whiteBar,lampMaterial);
-      fixture.position.set(x,3.17,z);fixture.scale.x=w*.69;
-      pg.add(fixture);
-      block(x,3.29,z,w*.71,.14,.22,graphite);
-    }
-    // Warm garage overhead-LED floor bounce pad inside each open service stall
-    const bouncePad = new THREE.Mesh(bayBounceGeo, bayBounceMat);
-    bouncePad.position.set(x, 0.044, 2.35);
-    bouncePad.scale.x = w - 0.55;
-    pg.add(bouncePad);
-    // Tool chests with recessed handles, hose rails and stacks of slicks.
-    const tx=x+(i%2?1:-1)*w*.285;
-    const sx=2*x-tx;
-    block(tx,.725,1.2,1.42,1.08,.78,graphite);
-    block(tx,1.31,1.2,1.48,.11,.83,silver);
-    for(let j=0;j<6;j++){
-      block(tx,.29+j*.164,.79,1.34,.15,.048,j<4?graphite:accent);
-      block(tx,.344+j*.164,.75,1.17,.022,.036,silver);
-    }
-    for(const side of [-1,1]){
-      add(new THREE.CylinderGeometry(.103,.103,.11,10).rotateX(Math.PI/2),rubber,tx+side*.57,.14,.90);
-      beam(tx+side*.56,1.1,1.47,tx+side*.56,2.0,1.47,.029,graphite);
-    }
-    block(tx,1.79,1.40,1.08,.57,.10,rubber);
-    block(tx,1.83,1.338,1,.40,.03,0x243e54);
-    for(let j=0;j<4;j++) {
-      const tyre=new THREE.CylinderGeometry(.335,.335,.283,14);
-      add(tyre,rubber,sx,.221+j*.307,.95);
-      add(new THREE.CylinderGeometry(.338,.338,.031,14,1,true),0x45454a,sx,.19+j*.307,.95);
-    }
-    block(sx,.077,.95,.765,.077,.765,graphite);
-    block(x,2.97,2.5,.18,.18,4.7,accent);
 
-    // 2-tier tubular steel spare slick tire rack along rear pit stall wall with FIA compound stripes
-    const rackX = sx;
-    const rackZ = 3.25;
-    for (const endZ of [-0.95, 0.95]) {
-      beam(rackX - 0.34, 0.04, rackZ + endZ, rackX - 0.34, 1.82, rackZ + endZ, 0.032, silver);
-      beam(rackX + 0.34, 0.04, rackZ + endZ, rackX + 0.34, 1.82, rackZ + endZ, 0.032, silver);
+    // Gloss-carbon interior modular side partition walls with crimson/team horizontal stripe (Ref Photo 2!)
+    for (const side of [-1, 1]) {
+      const wx = x + side * (innerHalf - 0.04);
+      block(wx, 1.55, 2.72, 0.08, 3.04, 4.95, carbon);
+      block(wx - side * 0.046, 1.62, 2.72, 0.015, 0.11, 4.92, accent);
+      block(wx - side * 0.046, 2.98, 2.72, 0.015, 0.05, 4.92, accent);
     }
-    for (const tierY of [0.36, 1.18]) {
-      beam(rackX - 0.24, tierY, rackZ - 0.96, rackX - 0.24, tierY, rackZ + 0.96, 0.026, graphite);
-      beam(rackX + 0.24, tierY, rackZ - 0.96, rackX + 0.24, tierY, rackZ + 0.96, 0.026, graphite);
+    // Red emergency pit fire extinguisher tucked inside column edge
+    add(new THREE.CylinderGeometry(0.072, 0.072, 0.48, 10), red, x + (innerHalf - 0.14), 0.28, 0.32);
+    add(new THREE.CylinderGeometry(0.028, 0.036, 0.09, 8), carbon, x + (innerHalf - 0.14), 0.56, 0.32);
+
+    // Suspended Backlit Overhead White LED Ceiling Light-Raft (Ref Photo 2!)
+    const raftW = Math.min(w * 0.66, 4.6);
+    const raftD = 2.65;
+    const raftZ = 2.35;
+    const raftY = 3.22;
+    block(x, raftY, raftZ - raftD * 0.5, raftW, 0.14, 0.12, carbon);
+    block(x, raftY, raftZ + raftD * 0.5, raftW, 0.14, 0.12, carbon);
+    block(x - raftW * 0.5, raftY, raftZ, 0.12, 0.14, raftD, carbon);
+    block(x + raftW * 0.5, raftY, raftZ, 0.12, 0.14, raftD, carbon);
+    block(x, raftY, raftZ, raftW - 0.16, 0.09, 0.07, graphite);
+    block(x, raftY, raftZ, 0.07, 0.09, raftD - 0.16, graphite);
+    for (const hsx of [-raftW * 0.42, raftW * 0.42]) {
+      for (const hsz of [-raftD * 0.40, raftD * 0.40]) {
+        beam(x + hsx, raftY + 0.07, raftZ + hsz, x + hsx, 3.92, raftZ + hsz, 0.016, chrome, 6);
+      }
+    }
+    // 2x2 glowing backlit white ceiling light-raft diffuser panels
+    for (const lx of [-raftW * 0.24, raftW * 0.24]) {
+      for (const lz of [-raftD * 0.24, raftD * 0.24]) {
+        pushBoxTo(soffitQuads, x + lx, raftY - 0.03, raftZ + lz, raftW * 0.44, 0.04, raftD * 0.42);
+      }
+    }
+    // Additional front & rear linear garage ceiling tube fixtures
+    for (const lz of [0.42, 4.58]) {
+      pushBoxTo(soffitQuads, x, 3.24, lz, w * 0.56, 0.045, 0.13);
+      block(x, 3.31, lz, w * 0.58, 0.08, 0.17, graphite);
+    }
+
+    // Subtle light-raft specular floor bounce pad on glossy epoxy deck
+    const bouncePad = new THREE.Mesh(bayBounceGeo, bayBounceMat);
+    bouncePad.position.set(x, 0.042, 2.35);
+    bouncePad.scale.x = raftW * 0.92;
+    pg.add(bouncePad);
+
+    // Dual-Monitor Glowing Engineering Workstation inside rear bay (z = 3.45, Ref Photo 2!)
+    const wsX = x + (i % 2 ? -0.35 : 0.35);
+    const wsZ = 3.48;
+    block(wsX, 0.54, wsZ, 1.72, 1.00, 0.74, carbon);
+    block(wsX, 1.07, wsZ, 1.78, 0.06, 0.80, silver);
+    for (let dr = 0; dr < 4; dr++) {
+      block(wsX - 0.44, 0.22 + dr * 0.19, wsZ - 0.38, 0.72, 0.16, 0.03, silver);
+      block(wsX - 0.44, 0.25 + dr * 0.19, wsZ - 0.40, 0.56, 0.02, 0.02, graphite);
+    }
+    // Twin angled glowing telemetry monitors facing -Z (visible through open garage mouth!)
+    for (const ms of [-0.42, 0.42]) {
+      beam(wsX + ms, 1.10, wsZ + 0.14, wsX + ms, 1.54, wsZ + 0.12, 0.022, silver, 6);
+      block(wsX + ms, 1.56, wsZ + 0.08, 0.76, 0.46, 0.05, carbon, 0, ms > 0 ? -0.10 : 0.10);
+      pushPlaneTo(
+        telemetryQuads,
+        wsX + ms, 1.56, wsZ + 0.046,
+        0.70, 0.40,
+        0, Math.PI + (ms > 0 ? -0.10 : 0.10),
+        ms < 0 ? 0.0 : 0.5, ms < 0 ? 0.5 : 1.0,
+        0.0, 1.0,
+      );
+    }
+
+    // Rolling aluminum-trimmed road flight cases tucked along garage side walls (Ref Photo 1 & 2)
+    const sideSign = isApex ? 1 : (i % 2 ? 1 : -1);
+    addFlightCase(x - sideSign * (innerHalf - 0.52), 1.98, 0.84, 0.70, 0.54, accent);
+    addFlightCase(x - sideSign * (innerHalf - 0.48), 2.72, 0.76, 0.56, 0.48, accent);
+
+    // 2-tier tubular steel spare slick tire rack along rear side wall (z = 3.55, Ref Photo 1!)
+    const rackX = x + sideSign * (innerHalf - 0.44);
+    const rackZ = 3.55;
+    for (const endZ of [-0.88, 0.88]) {
+      beam(rackX - 0.30, 0.04, rackZ + endZ, rackX - 0.30, 1.76, rackZ + endZ, 0.028, silver, 6);
+      beam(rackX + 0.30, 0.04, rackZ + endZ, rackX + 0.30, 1.76, rackZ + endZ, 0.028, silver, 6);
+    }
+    for (const tierY of [0.36, 1.16]) {
+      beam(rackX - 0.22, tierY, rackZ - 0.90, rackX - 0.22, tierY, rackZ + 0.90, 0.024, graphite, 6);
+      beam(rackX + 0.22, tierY, rackZ - 0.90, rackX + 0.22, tierY, rackZ + 0.90, 0.024, graphite, 6);
       const compColor = tierY < 0.8 ? (i % 2 === 0 ? 0xe42622 : 0xf2c822) : 0xe8ecf0;
       for (let t = 0; t < 4; t++) {
-        const tz = rackZ - 0.63 + t * 0.42;
-        add(new THREE.CylinderGeometry(0.32, 0.32, 0.28, 12).rotateX(Math.PI / 2), rubber, rackX, tierY + 0.26, tz);
-        add(new THREE.CylinderGeometry(0.324, 0.324, 0.04, 12, 1, true).rotateX(Math.PI / 2), compColor, rackX, tierY + 0.26, tz);
+        const tz = rackZ - 0.58 + t * 0.39;
+        add(new THREE.CylinderGeometry(0.31, 0.31, 0.27, 12).rotateX(Math.PI * 0.5), rubber, rackX, tierY + 0.25, tz);
+        add(new THREE.CylinderGeometry(0.315, 0.315, 0.042, 12, 1, true).rotateX(Math.PI * 0.5), compColor, rackX, tierY + 0.25, tz);
       }
     }
 
-    // Overhead F1 pit-box swing-arm air-jack boom + coiled pneumatic wheel-gun drops
-    const boomX = x + (i % 2 ? -0.35 : 0.35);
-    block(boomX, 3.32, -0.05, 0.22, 0.42, 0.24, graphite);
-    beam(boomX, 3.42, -0.05, boomX, 3.28, -3.55, 0.055, silver);
-    beam(boomX, 3.74, -0.05, boomX, 3.30, -2.55, 0.032, accent);
-    block(boomX, 3.24, -1.95, 0.16, 0.12, 3.35, graphite);
-    block(boomX, 3.16, -3.48, 0.56, 0.11, 0.14, accent);
-    for (const dropZ of [-1.75, -3.18]) {
-      beam(boomX, 3.20, dropZ, boomX, 2.52, dropZ, 0.020, 0xd8a21e);
-      block(boomX, 2.46, dropZ, 0.12, 0.16, 0.20, red);
+    // Garage mouth equipment — STRICTLY z >= -0.58 (huge clearance behind driveable pit lane z = -0.85 .. -4.45!)
+    // On active #27 APEX bay, keep mouth framing clean (zero double-stacking with race-day-world Box #27 warmers/jack/N2!)
+    // and showcase the spare carbon AR-01 front-wing trolley prominently in the open garage bay!
+    if (isApex) {
+      addNitrogenCage(x + sideSign * (innerHalf - 0.44), 1.65);
+      addFlightCase(x - sideSign * (innerHalf - 0.54), 1.18, 0.86, 0.72, 0.56, red);
+    } else {
+      addNitrogenCage(x + sideSign * (innerHalf - 0.44), 0.16);
+      addTireWarmerStack(x + sideSign * (innerHalf - 1.16), -0.22, accent);
+      addQuickLiftJack(x + sideSign * (innerHalf - 1.70), -0.22);
     }
 
-    if(i%2===0 || i===bays-1)crew(x+.3,-.46,accent,i%2===0?.68:-.85);
-    if(i%3===0)crew(x+1.2,-.43,graphite,-.78);
+    // Wheeled Spare Carbon AR-01 Front-Wing Trolley inside bay mouth (z = +1.25 on #27, +1.15 on alternating bays, Ref Photo 2!)
+    if (isApex || i % 2 === 0) {
+      addFrontWingTrolley(x + (isApex ? 0.0 : -sideSign * 0.22), isApex ? 1.25 : 1.15, accent);
+    }
+
+    // 4. Upgraded Overhead 3K Carbon Swing-Arm Gantry Booms (ALL parts strictly y >= 2.30 m!)
+    // Stow booms on extreme pit-entry/pit-exit corner bays (i === 0 or i === bays - 1) so the overhead
+    // PIT IN / PIT EXIT speed boards & 5-lamp FIA traffic light tree stay 100% unobstructed down the entire lane!
+    const isEndBay = i === 0 || i === bays - 1;
+    if (!isEndBay) {
+      const boomX = x + (isApex ? 0.0 : (i % 2 ? -0.35 : 0.35));
+      const boomEndZ = -3.48;
+      // Swivel mast & column mount collar
+      block(boomX, 3.44, -0.06, 0.28, 0.54, 0.28, carbon);
+      add(new THREE.CylinderGeometry(0.115, 0.125, 0.48, 10), chrome, boomX, 3.44, -0.14);
+      // Thick cylindrical 3K carbon-fiber boom tube extending cleanly above pit box
+      beam(boomX, 3.46, -0.08, boomX, 3.32, boomEndZ, 0.085, carbon, 10);
+      // Machined silver billet aluminum clamp rings along carbon boom (Ref Photo 2!)
+      const clampZs = [-0.82, -1.68, -2.54, -3.36];
+      const boomSpan = Math.abs(boomEndZ) - 0.08;
+      for (const cz of clampZs) {
+        const cy = 3.46 + (3.32 - 3.46) * ((-cz - 0.08) / boomSpan);
+        add(new THREE.CylinderGeometry(0.098, 0.098, 0.115, 10).rotateX(Math.PI * 0.5), chrome, boomX, cy, cz);
+      }
+      // Taut steel diagonal tension tie-rod from high column bracket down to boom clamp collar
+      beam(boomX, 3.94, -0.06, boomX, 3.38, -2.54, 0.022, silver, 6);
+      block(boomX, 3.94, -0.06, 0.18, 0.18, 0.18, silver);
+
+      // Angled Hanging Dual-Lens FIA Pit-Release LED Traffic Light Pod (y = 2.68 m, bottom 2.56 m >= 2.25 m, Ref Photo 2!)
+      const podZ = -2.48;
+      const podY = 2.68;
+      beam(boomX, 3.36, podZ + 0.18, boomX, podY + 0.10, podZ, 0.024, chrome, 6);
+      block(boomX, podY, podZ, 0.44, 0.21, 0.18, carbon);
+      // Cylindrical sun-hood visors & glowing circular GREEN / RED lenses facing BOTH along pit lane (+/-X) and outward
+      for (const faceDir of [-1, 1]) {
+        const fx = boomX + faceDir * 0.001;
+        for (const side of [-1, 1]) {
+          const lx = fx + side * 0.11;
+          // Twin dark circular lens bezels on front/back faces (+/-Z) & glowing lenses facing oncoming drivers
+          add(new THREE.CylinderGeometry(0.082, 0.082, 0.06, 12, 1, true).rotateX(Math.PI * 0.5), graphite, lx, podY, podZ + faceDir * 0.10);
+          if (side < 0) pushDiscTo(greenLensGeos, lx, podY, podZ + faceDir * 0.092, 0.068);
+          else pushDiscTo(redLensGeos, lx, podY, podZ + faceDir * 0.092, 0.068);
+        }
+      }
+      // Also add bright driver-facing (+/-X along pit travel!) dual GREEN/RED circular lenses on pod endcaps!
+      for (const endDir of [-1, 1]) {
+        add(new THREE.CylinderGeometry(0.072, 0.072, 0.05, 12, 1, true).rotateZ(Math.PI * 0.5), graphite, boomX + endDir * 0.23, podY, podZ - 0.03);
+        pushDiscTo(greenLensGeos, boomX + endDir * 0.225, podY, podZ - 0.03, 0.056, 0, Math.PI * 0.5);
+        pushDiscTo(redLensGeos, boomX + endDir * 0.225, podY, podZ + 0.04, 0.046, 0, Math.PI * 0.5);
+      }
+
+      // Coiled spiral pneumatic umbilical hoses & sculpted L-shaped pistol-grip wheel guns (y >= 2.34 m!)
+      for (const dropZ of [-1.68, -3.32]) {
+        const topY = dropZ < -2.5 ? 3.30 : 3.36;
+        // Spiral coiled hose segments (ringed dark/yellow pneumatic coil, Ref Photo 2!)
+        for (let k = 0; k < 6; k++) {
+          const hy = topY - 0.11 - k * 0.125;
+          add(new THREE.TorusGeometry(0.046, 0.013, 6, 10).rotateX(Math.PI * 0.5), k % 2 ? 0x2a303a : 0xd8a822, boomX, hy, dropZ);
+        }
+        beam(boomX, topY, dropZ, boomX, 2.48, dropZ, 0.016, rubber, 6);
+        // Sculpted L-shaped pneumatic wheel gun hanging neatly at y = 2.40 m (bottom >= 2.31 m!)
+        add(new THREE.CylinderGeometry(0.044, 0.048, 0.22, 10).rotateX(Math.PI * 0.5), graphite, boomX, 2.45, dropZ);
+        add(new THREE.CylinderGeometry(0.046, 0.046, 0.04, 10).rotateX(Math.PI * 0.5), red, boomX, 2.45, dropZ + 0.11);
+        add(new THREE.CylinderGeometry(0.026, 0.030, 0.08, 8).rotateX(Math.PI * 0.5), chrome, boomX, 2.45, dropZ - 0.14);
+        block(boomX, 2.37, dropZ + 0.04, 0.045, 0.12, 0.06, carbon, 0.22, 0);
+      }
+    }
+
+    // Garage engineers inside bay (at glowing workstation, realistic team jacket!) & helmeted mechanics on non-Box-27 bays
+    crew(wsX + 0.18, wsZ - 0.82, teamJacket, Math.PI, { helmeted: false, seated: false });
+    if (!isApex && (i % 2 === 0 || i === bays - 1)) {
+      crew(x + 0.35, -0.44, accent, i % 2 === 0 ? 0.58 : -0.78, { helmeted: true });
+    }
   }
 
-  // A continuous service road with an actual concrete retaining wall.
-  block(0,.535,-6.08,width+1.6,1.10,.41,0x9b9a94);
-  block(0,1.12,-6.08,width+1.62,.10,.48,0xc5c5be);
-  block(0,5.03,-1.08,width+.88,.19,3.7,graphite);
-  block(0,5.18,-2.96,width+.92,.14,.11,red);
-  for(let j=0;j<=bays*3;j++){
-    const x=width/2-j*width/(bays*3);
-    block(x,6.63,.952,.095,3.54,.145,silver);
-    for(const z of [-1.35,1.22,4.77,8.03,11.5]) block(x,8.833,z,.054,.058,3.58,0x464b52);
-    if(Math.abs(x)<4.8)continue;
-    block(x,5.67,-2.82,.059,1.12,.067,silver);
+  // 5. Concrete FIA Pit Retaining Wall (Jersey Profile + Expansion Seams) & Recessed Pit-Lane Drainage Trench Grate
+  const wallH = Math.max(1.15, pitWallTopY);
+  block(0, 0.18, -6.08, width + 1.6, 0.36, 0.56, 0x868883);
+  block(0, wallH * 0.5, -6.08, width + 1.6, wallH, 0.40, concrete);
+  block(0, wallH + 0.04, -6.08, width + 1.64, 0.11, 0.48, concreteCap);
+  for (let ex = -width * 0.5; ex <= width * 0.5; ex += 4.0) {
+    block(ex, wallH * 0.5, -5.875, 0.028, wallH, 0.018, 0x4e5258);
   }
-  for(const y of [5.43,5.77,6.18]) beam(-width/2,y,-2.82,width/2,y,-2.82,.042,silver);
-  for(const sign of [-1,1]){
-    const x=sign*(width/2-6.6);
-    for(let j=0;j<3;++j){
-      const xx=x+(j-1)*2.1;
-      block(xx,9.24,8.4,1.79,.86,3.22,0x929699);
-      for(let k=0;k<6;++k)block(xx,8.95+.104*k,6.76,1.63,.037,.07,graphite);
-      add(new THREE.CylinderGeometry(.58,.58,.089,12),graphite,xx,9.69,8.40);
+
+  // Flush recessed cast-iron slotted pit-lane drainage trench grate along z = -4.42 (Ref Photo 1!)
+  // Raised cleanly by wallSideLift so it stays 100% crisp & visible on sloped pit embankments!
+  const drainY = wallSideLift * 0.78 + 0.085;
+  const drainTex = pitDrainGrateTexture();
+  drainTex.repeat.set(Math.max(8, Math.round(width * 0.85)), 1);
+  const drainGeo = new THREE.PlaneGeometry(width + 1.2, 0.26);
+  drainGeo.rotateX(-Math.PI / 2);
+  const drainMat = wirePaddockAtmo(new THREE.MeshStandardMaterial({
+    map: drainTex,
+    roughness: 0.58,
+    metalness: 0.66,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -5,
+  }), "ApexPitDrainGrate2026_v1", 0.58);
+  const drainMesh = new THREE.Mesh(drainGeo, drainMat);
+  drainMesh.name = "Pit lane drainage grate";
+  drainMesh.position.set(0, drainY, -4.42);
+  pg.add(drainMesh);
+
+  // 6. FIA Galvanized Steel Safety Debris Catch-Fence atop concrete pit wall (z = -6.12, Ref Photo 1!)
+  const standXs = [width * 0.31, -width * 0.185];
+  const fenceStart = -(width * 0.5 + 0.72);
+  const fenceEnd = width * 0.5 + 0.72;
+  const fenceSpan = fenceEnd - fenceStart;
+  const postCount = Math.max(8, Math.round(fenceSpan / 3.2));
+  const postStep = fenceSpan / postCount;
+  const fenceZ = -6.12;
+  const fenceBotY = wallH + 0.06;
+  const fenceTopY = fenceBotY + 2.28;
+  const winTopY = fenceBotY + 1.18;
+  const overhangLen = 0.68;
+  const overhangAng = (25 * Math.PI) / 180;
+  const ohDz = -Math.sin(overhangAng) * overhangLen;
+  const ohDy = Math.cos(overhangAng) * overhangLen;
+  const ohMidZ = fenceZ + ohDz * 0.5;
+  const ohMidY = fenceTopY + ohDy * 0.5;
+
+  for (let p = 0; p <= postCount; p++) {
+    const px = fenceStart + p * postStep;
+    // Galvanized vertical steel I-post + mounting flange on concrete coping
+    block(px, fenceBotY + 0.03, fenceZ, 0.14, 0.05, 0.18, galvSteel);
+    block(px, (fenceBotY + fenceTopY) * 0.5, fenceZ, 0.072, fenceTopY - fenceBotY, 0.095, galvSteel);
+    // 25-degree inward angled top debris overhang arm (leaning toward track -Z, Ref Photo 1!)
+    beam(px, fenceTopY, fenceZ, px, fenceTopY + ohDy, fenceZ + ohDz, 0.036, galvSteel, 6);
+  }
+  // Horizontal galvanized steel tension cables & top tie rail along catch-fence
+  for (const cy of [fenceBotY + 0.58, fenceBotY + 1.38, fenceTopY]) {
+    beam(fenceStart, cy, fenceZ, fenceEnd, cy, fenceZ, 0.016, galvSteel, 6);
+  }
+  beam(fenceStart, fenceTopY + ohDy, fenceZ + ohDz, fenceEnd, fenceTopY + ohDy, fenceZ + ohDz, 0.024, galvSteel, 6);
+
+  // Build wire-mesh fence panels with clean FIA pit-signalling / sightline windows behind each engineer stand!
+  const addFencePanel = (xA, xB, yA, yB, zPos, tiltX = 0) => {
+    const segW = xB - xA;
+    const segH = yB - yA;
+    if (segW <= 0.15 || segH <= 0.15) return;
+    const g = new THREE.PlaneGeometry(segW, segH);
+    const uv = g.attributes.uv;
+    for (let k = 0; k < uv.count; k++) {
+      uv.setXY(k, uv.getX(k) * segW * 1.15, uv.getY(k) * segH * 1.15);
+    }
+    if (tiltX) g.rotateX(tiltX);
+    g.translate((xA + xB) * 0.5, (yA + yB) * 0.5, zPos);
+    catchFenceGeos.push(g);
+  };
+  // Continuous angled top overhang wire mesh along full wall (tilted -25 deg toward track -Z matching steel arms!)
+  addFencePanel(fenceStart, fenceEnd, fenceTopY, fenceTopY + overhangLen, ohMidZ, -overhangAng);
+  // Adjust overhang panel center Y so it meets fenceTopY cleanly
+  if (catchFenceGeos.length) {
+    const ohGeo = catchFenceGeos[catchFenceGeos.length - 1];
+    ohGeo.translate(0, ohMidY - (fenceTopY + overhangLen * 0.5), 0);
+  }
+  // Split main vertical wire mesh around clean 1.45 m sightline windows at each engineer command stand
+  const openings = standXs
+    .map((sx) => [Math.max(fenceStart + 0.5, sx - 0.72), Math.min(fenceEnd - 0.5, sx + 0.72)])
+    .sort((a, b) => a[0] - b[0]);
+  let curX = fenceStart;
+  for (const [ox0, ox1] of openings) {
+    if (ox0 > curX) addFencePanel(curX, ox0, fenceBotY, fenceTopY, fenceZ);
+    // Above the pit-signalling opening keep overhead debris mesh continuous!
+    addFencePanel(ox0, ox1, winTopY, fenceTopY, fenceZ);
+    // Steel reinforcement frame around pit-signalling opening
+    beam(ox0, fenceBotY, fenceZ, ox0, winTopY, fenceZ, 0.024, galvSteel, 6);
+    beam(ox1, fenceBotY, fenceZ, ox1, winTopY, fenceZ, 0.024, galvSteel, 6);
+    beam(ox0, winTopY, fenceZ, ox1, winTopY, fenceZ, 0.024, galvSteel, 6);
+    curX = ox1;
+  }
+  if (curX < fenceEnd) addFencePanel(curX, fenceEnd, fenceBotY, fenceTopY, fenceZ);
+
+  if (catchFenceGeos.length) {
+    const cfTex = catchFenceTexture();
+    const pitCatchFenceMat = wirePaddockAtmo(new THREE.MeshStandardMaterial({
+      color: 0xc8d2de,
+      map: cfTex,
+      metalness: 0.78,
+      roughness: 0.34,
+      envMapIntensity: 1.15,
+      alphaTest: 0.34,
+      alphaToCoverage: true,
+      side: THREE.DoubleSide,
+    }), "ApexPitCatchFence2026_v1", 0.58);
+    const cfMesh = new THREE.Mesh(mergeSimpleGeos(catchFenceGeos), pitCatchFenceMat);
+    cfMesh.name = "Pit wall FIA catch fence";
+    pg.add(cfMesh);
+    for (const g of catchFenceGeos) g.dispose();
+  }
+
+  // 7. Galvanized Tubular Steel Pedestrian Safety Railings along pit-wall walkway (z = -4.68, Ref Photo 1!)
+  // Seated cleanly on a flush concrete pit-wall curb lifted by wallSideLift so full 90 cm railing & base plates show!
+  const railZ = -4.68;
+  const railBaseY = wallSideLift * 0.88 + 0.04;
+  // Low concrete pit-wall service sidewalk curb under railings & command stands (z = -4.60 .. -5.92)
+  block(0, railBaseY * 0.5 - 0.08, -5.26, width + 1.2, railBaseY + 0.20, 1.34, 0x767a80);
+  const standExclusions = standXs
+    .map((sx) => [sx - 2.52, sx + 2.52])
+    .sort((a, b) => a[0] - b[0]);
+  const railSpans = [];
+  let rxCursor = -(width * 0.5 + 0.35);
+  const rxEnd = width * 0.5 + 0.35;
+  for (const [ex0, ex1] of standExclusions) {
+    if (ex0 - rxCursor > 1.0) railSpans.push([rxCursor, ex0]);
+    rxCursor = Math.max(rxCursor, ex1);
+  }
+  if (rxEnd - rxCursor > 1.0) railSpans.push([rxCursor, rxEnd]);
+  for (const [ra, rb] of railSpans) {
+    const rLen = rb - ra;
+    const segs = Math.max(1, Math.round(rLen / 2.2));
+    for (let s = 0; s <= segs; s++) {
+      const px = ra + (s / segs) * rLen;
+      block(px, railBaseY + 0.025, railZ, 0.14, 0.03, 0.14, galvSteel);
+      beam(px, railBaseY + 0.03, railZ, px, railBaseY + 0.90, railZ, 0.024, galvSteel, 8);
+    }
+    beam(ra, railBaseY + 0.90, railZ, rb, railBaseY + 0.90, railZ, 0.026, galvSteel, 8);
+    beam(ra, railBaseY + 0.48, railZ, rb, railBaseY + 0.48, railZ, 0.020, galvSteel, 8);
+  }
+
+  // 8. Upper Mezzanine Balcony Framing, HVAC Rooftop Units & Race Control Header
+  block(0, 5.03, -1.08, width + 0.88, 0.19, 3.7, graphite);
+  block(0, 5.18, -2.96, width + 0.92, 0.14, 0.11, red);
+  for (let j = 0; j <= bays * 3; j++) {
+    const x = width / 2 - j * width / (bays * 3);
+    block(x, 6.63, 0.952, 0.095, 3.54, 0.145, silver);
+    for (const z of [-1.35, 1.22, 4.77, 8.03, 11.5]) block(x, 8.833, z, 0.054, 0.058, 3.58, 0x464b52);
+    if (Math.abs(x) < 4.75) continue;
+    // Sleek stainless glazing spider clamps & slim balcony stanchions for frameless VIP glass balustrade
+    block(x, 5.63, -2.84, 0.044, 1.10, 0.048, chrome);
+  }
+  // Sleek stainless steel VIP balcony top handrail (broken cleanly at Race Control overhang)
+  beam(-width * 0.5, 6.20, -2.84, -4.75, 6.20, -2.84, 0.032, chrome, 8);
+  beam(4.75, 6.20, -2.84, width * 0.5, 6.20, -2.84, 0.032, chrome, 8);
+  // Roof HVAC louver units
+  for (const sign of [-1, 1]) {
+    const x = sign * (width / 2 - 6.6);
+    for (let j = 0; j < 3; ++j) {
+      const xx = x + (j - 1) * 2.1;
+      block(xx, 9.24, 8.4, 1.79, 0.86, 3.22, 0x929699);
+      for (let k = 0; k < 6; ++k) block(xx, 8.95 + 0.104 * k, 6.76, 1.63, 0.037, 0.07, graphite);
+      add(new THREE.CylinderGeometry(0.58, 0.58, 0.089, 12), graphite, xx, 9.69, 8.40);
     }
   }
-  block(0,7.99,-2.88,9.42,.67,.35,graphite);
-  printedFascia(pg,0,8.00,-3.07,9.31,.61,printPanel(1024,68,(g,w,h)=>{
-    g.fillStyle="#161d26";g.fillRect(0,0,w,h);
-    wordmark(g,44,31,63,true);
-    g.fillStyle="#e6e9ef";g.font="bold 41px sans-serif";g.fillText("R A C E   C O N T R O L",334,48);
-  }),.31);
-  // Engineer desks grouped into two bays. The desk faces the garage, under
-  // a shallow inclined shade with an uninterrupted view to the circuit.
-  for(const x of [width*.31,-width*.185]) {
-    const z=-5.34;
-    block(x,1.08,z,4.45,.135,1.19,graphite);
-    block(x,2.47,z,4.79,.11,1.74,graphite,.085);
-    block(x,2.54,z-.858,4.81,.165,.08,red);
-    block(x,2.414,z-.86,4.77,.052,.07,silver);
-    for(let i=0;i<4;i++){
-      const xx=x-1.59+i*1.06;
-      block(xx,1.53,z-.25,.953,.66,.102,graphite,-.17);
-      block(xx,1.49,z-.34,.77,.44,.05,rubber,-.17);
-      block(xx,1.29,z-.396,.34,.036,.04,silver);
-      block(xx,1.4,z-.11,.044,.62,.052,silver);
+  // Rooftop FIA Broadcast Satellite Uplink Dish & Microwave Telemetry Masts
+  {
+    const dishX = 0.0, dishY = 8.98, dishZ = 6.8;
+    add(new THREE.CylinderGeometry(0.14, 0.24, 0.95, 10), silver, dishX, dishY + 0.45, dishZ);
+    const dishGeo = new THREE.SphereGeometry(1.15, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.34);
+    dishGeo.rotateX(Math.PI * 0.72);
+    add(dishGeo, white, dishX, dishY + 1.48, dishZ - 0.15);
+    beam(dishX, dishY + 1.05, dishZ, dishX, dishY + 1.42, dishZ - 0.88, 0.025, graphite, 6);
+    add(new THREE.CylinderGeometry(0.08, 0.06, 0.16, 8).rotateX(Math.PI * 0.5), red, dishX, dishY + 1.42, dishZ - 0.90);
+    for (const mx of [-3.4, 3.4]) {
+      beam(mx, dishY, dishZ - 1.2, mx, dishY + 3.2, dishZ - 1.2, 0.042, galvSteel, 8);
+      add(new THREE.CylinderGeometry(0.28, 0.28, 0.18, 12).rotateX(Math.PI * 0.5), white, mx, dishY + 2.65, dishZ - 1.42);
+      add(new THREE.CylinderGeometry(0.16, 0.16, 0.12, 10), red, mx, dishY + 3.24, dishZ - 1.2);
     }
-    for(const side of [-1,1]){
-      beam(x+2.17*side,.27,z-.54,x+2.17*side,2.49,z-.54,.057,silver);
-      beam(x+2.17*side,.27,z+.54,x+2.17*side,2.39,z+.54,.057,silver);
-      block(x+2.153*side,1.845,z-.035,.078,1.22,1.22,graphite);
-      block(x+2.156*side,2.16,z-.03,.085,.12,1.23,red);
-    }
-    crew(x-.68,z+.98,graphite,.24);
-    crew(x+1.03,z+.99,red,-.28);
   }
+
+  block(0, 7.99, -2.88, 9.42, 0.67, 0.35, carbon);
+  printedFascia(pg, 0, 8.00, -3.07, 9.31, 0.61, printPanel(1024, 68, (g, rw, rh) => {
+    g.fillStyle = "#121720"; g.fillRect(0, 0, rw, rh);
+    g.fillStyle = "#dc2620"; g.fillRect(0, rh - 5, rw, 5);
+    wordmark(g, 44, 31, 63, true);
+    g.fillStyle = "#eef2f7"; g.font = "bold 41px sans-serif"; g.fillText("R A C E   C O N T R O L", 334, 48);
+  }), 0.34);
+  // Glowing Race Director multi-screen telemetry wall framed cleanly between the center Race Control glass mullions!
+  pushPlaneTo(telemetryQuads, 0, 6.36, -2.775, 4.25, 1.18, 0, Math.PI, 0, 1, 0, 1);
+
+  // 9. Upgraded Gloss-Carbon 4-Screen FIA Pit-Wall Telemetry Command Stands (Ref Photo 1 & Ref Photo 2!)
+  // Elevated cleanly above the sloped pit embankment so chrome chair bases, footrests & carbon plinth sit 100% proud!
+  const standLift = wallSideLift * 0.96 + 0.14;
+  for (const x of standXs) {
+    const z = -5.34;
+    const y0 = standLift;
+    // Heavy carbon base plinth with brushed-aluminum front kickplate (z = -6.08 .. -4.58, strictly clear of -4.45!)
+    block(x, y0 + 0.10, z, 4.62, 0.18, 1.50, carbon);
+    block(x, y0 + 0.19, z + 0.74, 4.64, 0.04, 0.045, chrome);
+    // Gloss-carbon back shell & cantilevered aerodynamic rain canopy with crimson racing trim
+    block(x, y0 + 1.34, z - 0.68, 4.56, 2.34, 0.14, carbon);
+    block(x, y0 + 2.48, z + 0.04, 4.78, 0.13, 1.72, carbon, -0.075);
+    block(x, y0 + 2.44, z + 0.88, 4.82, 0.11, 0.08, red);
+    block(x, y0 + 2.55, z - 0.78, 4.80, 0.13, 0.08, red);
+    // Recessed under-canopy white LED task-light strip
+    pushBoxTo(soffitQuads, x, y0 + 2.40, z + 0.16, 3.90, 0.035, 0.09);
+    // Sculpted side carbon & angled upper windscreen hoods
+    for (const side of [-1, 1]) {
+      const sx = x + 2.24 * side;
+      block(sx, y0 + 1.32, z - 0.10, 0.10, 2.34, 1.34, carbon);
+      block(sx + side * 0.055, y0 + 2.16, z - 0.10, 0.018, 0.10, 1.36, red);
+      beam(sx, y0 + 0.16, z + 0.62, sx, y0 + 2.40, z + 0.66, 0.034, chrome, 6);
+      // Twin rooftop black telemetry whip antennas + compact GPS dome puck
+      beam(x + side * 1.65, y0 + 2.54, z - 0.25, x + side * 1.65, y0 + 3.48, z - 0.25, 0.012, rubber, 5);
+      add(new THREE.CylinderGeometry(0.08, 0.10, 0.06, 10), white, x + side * 1.25, y0 + 2.58, z - 0.25);
+    }
+
+    // Dual-Row 4-Screen Glowing F1 Live Telemetry Wall (facing +Z toward pit lane & garages!)
+    for (let col = 0; col < 2; col++) {
+      const mx = x + (col === 0 ? -1.04 : 1.04);
+      // Upper telemetry monitor (tilted slightly downward for seated engineers)
+      block(mx, y0 + 1.98, z - 0.50, 1.94, 0.56, 0.06, 0x0e1117, 0.10, 0);
+      pushPlaneTo(telemetryQuads, mx, y0 + 1.98, z - 0.462, 1.84, 0.48, 0.10, 0, col * 0.5, (col + 1) * 0.5, 0.5, 1.0);
+      // Lower telemetry monitor (ergonomically angled upward)
+      block(mx, y0 + 1.39, z - 0.48, 1.94, 0.54, 0.06, 0x0e1117, -0.06, 0);
+      pushPlaneTo(telemetryQuads, mx, y0 + 1.39, z - 0.442, 1.84, 0.46, -0.06, 0, col * 0.5, (col + 1) * 0.5, 0.0, 0.5);
+    }
+
+    // Backlit carbon switch & intercom console desk
+    block(x, y0 + 1.00, z - 0.14, 4.38, 0.11, 0.64, carbon);
+    block(x, y0 + 1.06, z - 0.26, 4.10, 0.025, 0.24, graphite);
+    for (let sw = -3; sw <= 3; sw++) {
+      pushBoxTo(tempDisplayGeos, x + sw * 0.52, y0 + 1.08, z - 0.28, 0.16, 0.014, 0.055);
+    }
+
+    // Hanging over-ear team pit headsets on left & right console pillars (Ref Photo 2!)
+    for (const side of [-1, 1]) {
+      const hx = x + side * 2.02;
+      const hy = y0 + 1.48;
+      const hz = z - 0.02;
+      add(new THREE.TorusGeometry(0.088, 0.014, 6, 12, Math.PI).rotateY(Math.PI * 0.5), carbon, hx, hy + 0.06, hz);
+      for (const ez of [-0.08, 0.08]) {
+        add(new THREE.CylinderGeometry(0.052, 0.052, 0.044, 8).rotateX(Math.PI * 0.5), graphite, hx, hy, hz + ez);
+        add(new THREE.CylinderGeometry(0.036, 0.036, 0.048, 8).rotateX(Math.PI * 0.5), red, hx, hy, hz + ez);
+      }
+      beam(hx, hy - 0.02, hz - 0.07, hx - side * 0.10, hy - 0.08, hz + 0.06, 0.007, silver, 5);
+    }
+
+    // 3 Swivel Black Carbon Race Stools on chrome pedestals & footrest rings inside shelter (z = -4.92!)
+    for (const sxOff of [-1.30, 0.0, 1.30]) {
+      const sx = x + sxOff;
+      const sz = z + 0.42;
+      add(new THREE.CylinderGeometry(0.22, 0.24, 0.03, 12), chrome, sx, y0 + 0.19, sz);
+      add(new THREE.CylinderGeometry(0.032, 0.032, 0.56, 8), chrome, sx, y0 + 0.47, sz);
+      add(new THREE.TorusGeometry(0.16, 0.012, 6, 12).rotateX(Math.PI * 0.5), chrome, sx, y0 + 0.36, sz);
+      block(sx, y0 + 0.76, sz, 0.44, 0.065, 0.38, carbon);
+      block(sx, y0 + 0.90, sz + 0.16, 0.42, 0.22, 0.06, carbon, 0.12, 0);
+    }
+
+    // Two headset-wearing race engineers perched inside the command stand facing the 4-screen telemetry wall!
+    crew(x - 1.30, z + 0.42, teamJacket, 0.12, { helmeted: false, seated: true, yBase: y0 });
+    crew(x + 1.30, z + 0.42, red, -0.14, { helmeted: false, seated: true, yBase: y0 });
+
+    // Telemetry road flight case tucked cleanly beside command stand (z = -5.28, outside -4.45!)
+    addFlightCase(x + 2.74, z + 0.06, 0.72, 0.64, 0.56, red, y0);
+  }
+
+  // Merge shared emissive screen, LED diffuser, release light & temp-display meshes (1 draw call each!)
+  if (telemetryQuads.length) {
+    const m = new THREE.Mesh(mergeSimpleGeos(telemetryQuads), telemetryScreenMat);
+    m.name = "Pit telemetry command screens";
+    pg.add(m);
+    for (const g of telemetryQuads) g.dispose();
+  }
+  if (soffitQuads.length) {
+    const m = new THREE.Mesh(mergeSimpleGeos(soffitQuads), soffitLedMat);
+    m.name = "Pit overhead LED diffusers";
+    pg.add(m);
+    for (const g of soffitQuads) g.dispose();
+  }
+  if (greenLensGeos.length) {
+    const m = new THREE.Mesh(mergeSimpleGeos(greenLensGeos), ledGreenMat);
+    m.name = "Pit gantry release lights green";
+    pg.add(m);
+    for (const g of greenLensGeos) g.dispose();
+  }
+  if (redLensGeos.length) {
+    const m = new THREE.Mesh(mergeSimpleGeos(redLensGeos), ledRedMat);
+    m.name = "Pit gantry release lights red";
+    pg.add(m);
+    for (const g of redLensGeos) g.dispose();
+  }
+  if (tempDisplayGeos.length) {
+    const m = new THREE.Mesh(mergeSimpleGeos(tempDisplayGeos), tempBoxGlowMat);
+    m.name = "Pit tire warmer displays";
+    pg.add(m);
+    for (const g of tempDisplayGeos) g.dispose();
+  }
+
   // On approach a driver sees the end elevation first. Metal rainscreen
   // joints, vents and loading doors break up the service side of the block.
-  const endSign = printPanel(720,150,(g,w,h)=>{
-    g.fillStyle="#141922";g.fillRect(0,0,w,h);
-    wordmark(g,57,70,124,true);
-    g.fillStyle="#eee";g.font="bold 39px Arial,sans-serif";
-    g.fillText("PIT",498,63);g.fillText("LANE",498,107);
-    g.fillStyle="#d62d26";g.fillRect(w-25,0,25,h);
+  const endSign = printPanel(720, 150, (g, ew, eh) => {
+    g.fillStyle = "#141922"; g.fillRect(0, 0, ew, eh);
+    wordmark(g, 57, 70, 124, true);
+    g.fillStyle = "#eee"; g.font = "bold 39px Arial,sans-serif";
+    g.fillText("PIT", 498, 63); g.fillText("LANE", 498, 107);
+    g.fillStyle = "#d62d26"; g.fillRect(ew - 25, 0, 25, eh);
   });
-  for (const side of [-1,1]) {
-    const x=side*width*.5;
-    block(x,2.08,6.17,.24,4.16,12.37,graphite);
-    block(x,6.50,4.64,.18,3.25,14.98,0x4e5661);
-    block(x+.16*side,7.988,4.62,.15,.145,15.08,red);
-    for(let j=0;j<11;++j){
-      block(x+.097*side,6.34,-2.84+j*1.48,.074,2.99,.09,silver);
+  for (const side of [-1, 1]) {
+    const x = side * width * 0.5;
+    block(x, 2.08, 6.17, 0.24, 4.16, 12.37, graphite);
+    block(x, 6.50, 4.64, 0.18, 3.25, 14.98, 0x4e5661);
+    block(x + 0.16 * side, 7.988, 4.62, 0.15, 0.145, 15.08, red);
+    for (let j = 0; j < 11; ++j) {
+      block(x + 0.097 * side, 6.34, -2.84 + j * 1.48, 0.074, 2.99, 0.09, silver);
     }
-    for(let j=0;j<13;j++)block(x+.147*side,5.2+j*.194,8.58,.13,.067,6.66,0x202833);
-    const end=printedFascia(pg,x+.144*side,6.434,1.02,7.58,1.58,endSign,.36);
-    end.rotation.y=side*Math.PI/2;
-    for(const z of [2.13,7.1]){
-      block(x+.126*side,1.63,z,.108,3.24,3.79,0x6d7377);
-      block(x+.203*side,3.27,z,.354,.32,4.07,0x262d32);
-      for(let i=0;i<14;i++)block(x+.182*side,.18+i*.211,z,.063,.021,3.72,0x333b44);
-      for(let i=0;i<4;i++)block(x+.189*side,1.69,z+(.88*i-1.32),.074,.34,.748,rubber);
+    for (let j = 0; j < 13; j++) block(x + 0.147 * side, 5.2 + j * 0.194, 8.58, 0.13, 0.067, 6.66, 0x202833);
+    const end = printedFascia(pg, x + 0.144 * side, 6.434, 1.02, 7.58, 1.58, endSign, 0.36);
+    end.rotation.y = side * Math.PI / 2;
+    for (const z of [2.13, 7.1]) {
+      block(x + 0.126 * side, 1.63, z, 0.108, 3.24, 3.79, 0x6d7377);
+      block(x + 0.203 * side, 3.27, z, 0.354, 0.32, 4.07, 0x262d32);
+      for (let i = 0; i < 14; i++) block(x + 0.182 * side, 0.18 + i * 0.211, z, 0.063, 0.021, 3.72, 0x333b44);
+      for (let i = 0; i < 4; i++) block(x + 0.189 * side, 1.69, z + (0.88 * i - 1.32), 0.074, 0.34, 0.748, rubber);
     }
-    block(x+.16*side,1.25,10.65,.12,2.45,1.48,silver);
-    block(x+.24*side,1.69,10.65,.10,.88,1.10,0x28323c);
-    block(x+.32*side,2.72,10.65,.52,.12,1.6,white);
+    block(x + 0.16 * side, 1.25, 10.65, 0.12, 2.45, 1.48, silver);
+    block(x + 0.24 * side, 1.69, 10.65, 0.10, 0.88, 1.10, 0x28323c);
+    block(x + 0.32 * side, 2.72, 10.65, 0.52, 0.12, 1.6, white);
   }
   detail.build("Service apron, shop equipment and team personnel");
 }
@@ -7003,11 +8031,37 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       const th0 = v3(pitPlacement.th0);
       const sh0 = v3(pitPlacement.sh0);
       const { sideOut, pitL, pitDepth, towerX, towerZ, towerH } = pitPlacement;
-      const { q } = buildingBasis(th0, sh0, sideOut);
+      const { rightAlong, fwdOut, q } = buildingBasis(th0, sh0, sideOut);
+
+      // Seat the entire pit garage building FLUSH with the actual pit-lane working apron terrain elevation
+      // (eliminates any ~0.9 m concrete loading-dock step between garages, Box #27 crew & pit asphalt while
+      //  keeping worldColliders 100% untouched!)
+      // Seat the entire pit garage building cleanly flush with the uphill pit-lane working apron elevation
+      // (samples -35%, 0%, +35% along straight so sloping circuits NEVER let uphill grass poke through garage floors!)
+      const sampleApron = (alongFrac, zOff) => {
+        const ax = base.x + th0.x * (pitL * alongFrac) + fwdOut.x * zOff;
+        const az = base.z + th0.z * (pitL * alongFrac) + fwdOut.z * zOff;
+        return typeof layout.sampleGroundHeight === "function"
+          ? layout.sampleGroundHeight(ax, az)
+          : base.y;
+      };
+      const sampledPitY = Math.max(
+        sampleApron(-0.35, -0.35),
+        sampleApron(0.0, -0.35),
+        sampleApron(0.35, -0.35),
+      );
+      const sampledWallY = Math.max(
+        sampleApron(-0.30, -5.2),
+        sampleApron(0.0, -5.2),
+        sampleApron(0.30, -5.2),
+      );
+      const pitGroundY = Number.isFinite(sampledPitY) ? Math.min(base.y, sampledPitY + 0.02) : base.y;
+      const wallSideLift = Number.isFinite(sampledWallY) ? Math.max(0, Math.min(0.85, sampledWallY - pitGroundY)) : 0;
+      const pitWallTopY = Math.max(1.15, (base.y - pitGroundY) + 1.02);
 
       const pg = new THREE.Group();
       pg.name = "Team garages and race control";
-      pg.position.copy(base);
+      pg.position.set(base.x, pitGroundY, base.z);
       pg.quaternion.copy(q);
 
       const boxGeo = new THREE.BoxGeometry(1, 1, 1);
@@ -7044,22 +8098,77 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
 
       const bayCount = Math.max(4, Math.min(8, Math.round(pitL / 7.5)));
       const bayW = pitL / bayCount;
+      const colAoGeo = makeAoBoxGeo(0.76, 1.0, 1.0, 0.88);
       for (let b = 0; b <= bayCount; b++) {
         const bx = -pitL * 0.5 + b * bayW;
-        // Heavy architectural charcoal steel bay column
-        const col = new THREE.Mesh(boxGeo, archSteelMat);
+        // Heavy architectural precast concrete garage bay column (Ref Photo 1 & Ref Photo 2!)
+        const col = new THREE.Mesh(colAoGeo, archConcreteAoMat);
         col.scale.set(0.62, garageH + 0.2, 1.8);
         col.position.set(bx, garageH * 0.5, 0.9);
         pg.add(col);
-
+        // Dark anodized steel lower column guard skirt
+        const colGuard = new THREE.Mesh(boxGeo, archSteelMat);
+        colGuard.scale.set(0.66, 0.72, 1.84);
+        colGuard.position.set(bx, 0.36, 0.9);
+        pg.add(colGuard);
       }
-      paddock(pg, bayCount, pitL, garageH, venue, garageLedMat);
+      const playerBoxLocalX = layout.pitLane?.playerBox
+        ? rightAlong.dot(th0) * layout.pitLane.playerBox.along
+        : null;
+      paddock(pg, bayCount, pitL, garageH, venue, garageLedMat, glowMaterials, playerBoxLocalX, pitWallTopY, wallSideLift);
 
-      // First-floor mezzanine fascia deck + sponsor strip along pit lane
+      // Cantilevered brushed-aluminum & charcoal mezzanine fascia deck + crimson racing accent (Ref Photo 1!)
       const mezDeck = new THREE.Mesh(boxGeo, archSteelMat);
       mezDeck.scale.set(pitL + 1.2, 0.62, pitDepth + 0.8);
       mezDeck.position.set(0, garageH + 0.31, pitDepth * 0.5);
       pg.add(mezDeck);
+
+      const pitAlumFasciaMat = wireAtmo(new THREE.MeshStandardMaterial({
+        color: 0xd0d6de,
+        roughness: 0.32,
+        metalness: 0.68,
+        envMapIntensity: 1.20,
+      }), "ApexPitAlumFascia2026_v1");
+      const mezFascia = new THREE.Mesh(boxGeo, pitAlumFasciaMat);
+      mezFascia.scale.set(pitL + 1.12, 0.68, 0.22);
+      mezFascia.position.set(0, garageH + 0.62, -2.86);
+      pg.add(mezFascia);
+
+      // Cantilevered concrete overhang soffit above garage mouths (houses linear recessed soffit LEDs!)
+      const mezSoffit = new THREE.Mesh(makeAoBoxGeo(0.72, 0.94, 0.96, 0.82), archConcreteAoMat);
+      mezSoffit.scale.set(pitL + 1.1, 0.26, 2.95);
+      mezSoffit.position.set(0, garageH + 0.14, -1.42);
+      pg.add(mezSoffit);
+
+      // Frameless Tinted Glass VIP Hospitality Balcony Balustrades along 2nd floor (z = -2.84, Ref Photo 1!)
+      const vipGlassMat = new THREE.MeshPhysicalMaterial({
+        color: 0x7496b4,
+        transparent: true,
+        opacity: 0.34,
+        roughness: 0.08,
+        metalness: 0.20,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.06,
+        envMapIntensity: 1.25,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      vipGlassMat.userData.allowTransparentAtmo = true;
+      const vipGlassGeos = [];
+      const vipHalfGap = 4.75;
+      if (pitL * 0.5 - vipHalfGap > 1.0) {
+        for (const s of [-1, 1]) {
+          const segLen = pitL * 0.5 - vipHalfGap;
+          const cx = s * (vipHalfGap + segLen * 0.5);
+          const g = new THREE.PlaneGeometry(segLen, 1.08);
+          g.translate(cx, 5.64, -2.84);
+          vipGlassGeos.push(g);
+        }
+        const vipBalustrade = new THREE.Mesh(mergeSimpleGeos(vipGlassGeos), vipGlassMat);
+        vipBalustrade.name = "VIP glass balcony balustrade";
+        pg.add(vipBalustrade);
+        for (const g of vipGlassGeos) g.dispose();
+      }
 
       // Upper Hospitality / Race Control Floor: dark reflective glass curtain wall
       const pitGlass = pitGlassTexture();
@@ -7171,7 +8280,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       const pwRep = Math.max(1, Math.round(pitL / 20));
       for (let u = 0; u < pwUv.count; u++) pwUv.setX(u, pwUv.getX(u) * pwRep);
       const pwBoard = new THREE.Mesh(pwGeo, sponsorMat);
-      pwBoard.position.set(0, 0.58, -6.299);
+      pwBoard.position.set(0, pitWallTopY - 0.54, -6.299);
       pwBoard.rotation.y = Math.PI;
       pg.add(pwBoard);
 

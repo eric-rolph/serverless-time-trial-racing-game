@@ -2035,11 +2035,11 @@ export class AIRaceManager {
         tagSprite.material.opacity = dist < 4.5 ? 0.0 : dist < 9.0 ? ((dist - 4.5) / 4.5) * 0.85 : dist > 75 ? 0.0 : 0.85;
       }
 
-      if (dist < 65 && nearestCount < this._nearestPool.length) {
+      if (dist < 120 && nearestCount < this._nearestPool.length) {
         const inv = dist > 0.2 ? 1 / dist : 0;
         const pan = clamp((dx * rX + dy * rY + dz * rZ) * inv, -0.95, 0.95);
         const relClosing = ((lvx - c.vel[0]) * dx + (lvy - c.vel[1]) * dy + (lvz - c.vel[2]) * dz) * inv;
-        const doppler = clamp(1 + relClosing / 340, 0.82, 1.22);
+        const doppler = clamp(343 / (343 - clamp(relClosing, -95, 95)), 0.72, 1.32);
         const slot = this._nearestPool[nearestCount++];
         slot.id = c.profile.id;
         slot.dist = dist;

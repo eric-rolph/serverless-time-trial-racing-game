@@ -2366,4 +2366,233 @@ describe("BeamNG material-aware crash, part-detach, debris & continuous damage a
     expect(() => sound.triggerCrowdCheer("overtake", 0.85, -0.4)).not.toThrow();
     expect(() => sound.triggerCrowdCheer("overtake_p1", 1.0, 0.2)).not.toThrow();
   });
+
+  it("delivers distinct 5-camera acoustic profiles, relative-velocity TV Doppler + air absorption + L-C-R flyby pan + valley reverb + shock-whoosh, and camera-adaptive AI rivals", async () => {
+    const { StrictContext, log } = makeStrictContext(48000, true);
+    class ConvStrictContext extends StrictContext {
+      createConvolver() {
+        const n = { buffer: null, normalize: true, connect: d => d, disconnect() {} };
+        return n;
+      }
+    }
+    vi.stubGlobal("AudioContext", ConvStrictContext);
+    const live = new EngineAudio();
+    live.start();
+    await live.ready;
+
+    // 1. Pre-allocated camera voicing, distance air-absorption, panner & TV flyby shock-whoosh graph
+    expect(live.distanceFilter).toBeDefined();
+    expect(live.cameraBodyEq).toBeDefined();
+    expect(live.cameraAirShelf).toBeDefined();
+    expect(live.vehiclePan).toBeDefined();
+    expect(live.tvWhoosh?.level).toBeDefined();
+    expect(live.tvWhoosh?.freq).toBeDefined();
+    expect(reaches(log.edges, live.distanceFilter, live.cameraBodyEq)).toBe(true);
+    expect(reaches(log.edges, live.cameraBodyEq, live.cameraAirShelf)).toBe(true);
+    expect(reaches(log.edges, live.cameraAirShelf, live.vehiclePan)).toBe(true);
+    expect(reaches(log.edges, live.vehiclePan, live.playback)).toBe(true);
+
+    // 2. All 5 cameras produce distinct, physically accurate EQ, exhaust/intake/gearbox/brake & space profiles
+    const driveState = {
+      tick: 600,
+      speed: 62,
+      pos: [0, 0, 0],
+      linVel: [62, 0, 0],
+      quat: [0, 0, 0, 1],
+      wheels: [-.84, .84, -.84, .84].map(x => ({
+        pos: [x, 0, 0], compression: 0.05, slipAngle: 0, slipRatio: 0,
+      })),
+    };
+    const driveSim = { rpm: () => 6000, gear: () => 4, tireTemp: () => 85 };
+    const snapCam = (cam, eye = null, extras = null) => {
+      live.update(driveState, 0.9, driveSim, 16, false, false, 0, cam, 0, eye, 1, null, 0, null, extras);
+      return {
+        bodyDb: live.cameraBodyEq.gain.value,
+        shelfDb: live.cameraAirShelf.gain.value,
+        cutoff: live.cutoff.value,
+        pipeLevel: live.pipeLevel.value,
+        pipeBodyGain: live.pipeBodyGain.value,
+        pipePresGain: live.pipePresenceGain.value,
+        drive: live.drive.value,
+        induction: live.induction.value,
+        gearLevel: live.gearLevel.value,
+        brakeBus: live.brakeBus.gain.value,
+        cockGain: live.spaces.cockGain.value,
+        trackGain: live.spaces.trackGain.value,
+        wind: live.wind.level.value,
+        distLp: live.distanceFilter.frequency.value,
+        pan: live.vehiclePan.pan.value,
+        whoosh: live.tvWhoosh.level.value,
+      };
+    };
+
+    const cock = snapCam("cockpit");
+    const tcam = snapCam("tcam");
+    const bump = snapCam("bumper");
+    const chase = snapCam("chase");
+
+    // Cockpit: warm resonant carbon tub (+4.6 dB), helmet HF damping (-5.2 dB), darkest exhaust, loudest intake & gearbox
+    expect(cock.bodyDb).toBeGreaterThan(4.0);
+    expect(cock.shelfDb).toBeLessThan(-4.5);
+    expect(cock.cutoff).toBeLessThan(bump.cutoff);
+    expect(cock.induction).toBeGreaterThan(tcam.induction);
+    expect(cock.gearLevel).toBeGreaterThan(tcam.gearLevel);
+    expect(cock.cockGain).toBeGreaterThan(tcam.cockGain * 2);
+    expect(cock.trackGain).toBeLessThan(tcam.trackGain);
+
+    // Bumper: recessed rear exhaust behind bodywork, crisp front airflow & strongest front carbon brake presence
+    expect(bump.bodyDb).toBeLessThan(-1.5);
+    expect(bump.shelfDb).toBeGreaterThan(2.0);
+    expect(bump.pipeLevel).toBeLessThan(cock.pipeLevel);
+    expect(bump.brakeBus).toBeGreaterThan(1.55);
+    expect(bump.wind).toBeGreaterThan(chase.wind);
+
+    // Chase: wide-open tailpipe blast directly behind exhaust cone
+    expect(chase.pipeLevel).toBeGreaterThan(tcam.pipeLevel);
+    expect(chase.cutoff).toBeGreaterThan(tcam.cutoff);
+    expect(chase.drive).toBeGreaterThan(cock.drive);
+    expect(chase.pipePresGain).toBeGreaterThan(cock.pipePresGain + 4.5);
+    expect(chase.shelfDb).toBeGreaterThan(tcam.shelfDb);
+    expect(chase.induction).toBeLessThan(bump.induction);
+    expect(chase.gearLevel).toBeLessThan(bump.gearLevel);
+
+    // Non-TV cameras leave distance air-absorption transparent, stereo pan centered, and TV shock-whoosh silent
+    const nyq48 = 48000 * 0.45;
+    for (const c of [cock, tcam, bump, chase]) {
+      expect(c.distLp).toBeCloseTo(nyq48, 1);
+      expect(c.pan).toBe(0);
+      expect(c.whoosh).toBe(0);
+    }
+
+    // 3. Broadcast TV: relative-velocity Doppler, formant shift, approaching vs receding directivity,
+    //    exponential air-absorption LPF, inverse-distance rolloff, L->C->R stereo pan, valley reverb & shock-whoosh
+    const tvEye = { x: 0, y: 2, z: 6 };
+    const tvRight = { x: 1, y: 0, z: 0 };
+    const zeroVel = { x: 0, y: 0, z: 0 };
+    const tvPass = (carX, camVel = zeroVel) => {
+      driveState.pos = [carX, 0, 0];
+      driveState.linVel = [55, 0, 0];
+      driveState.speed = 55;
+      live.update(driveState, 0.9, driveSim, 16, false, false, 0, "tv", 0, tvEye, 1, null, 0, null, {
+        camVel,
+        camRight: tvRight,
+      });
+      return {
+        rev: live.revTarget,
+        distGain: live.distanceGain.value,
+        distLp: live.distanceFilter.frequency.value,
+        pan: live.vehiclePan.pan.value,
+        whoosh: live.tvWhoosh.level.value,
+        whooshHz: live.tvWhoosh.freq.value,
+        trackGain: live.spaces.trackGain.value,
+        cockGain: live.spaces.cockGain.value,
+        pipeLevel: live.pipeLevel.value,
+        pipeBodyGain: live.pipeBodyGain.value,
+        induction: live.induction.value,
+        pipeBodyFreq: live.pipeBodyFreq.value,
+        pipePresFreq: live.pipePresenceFreq.value,
+        runner: live.runner.value,
+        airboxLow: live.airboxLowFreq.value,
+        cutoff: live.cutoff.value,
+        intakeCutoff: live.intakeCutoff.value,
+      };
+    };
+
+    const farApp = tvPass(-100);
+    const midApp = tvPass(-35);
+    const centerPass = tvPass(0);
+    const midRec = tvPass(35);
+    const farRec = tvPass(100);
+    // Relative-velocity Doppler: a camera matching the car's velocity yields zero Doppler shift!
+    const matchedVel = tvPass(-35, { x: 55, y: 0, z: 0 });
+    expect(matchedVel.rev).toBeCloseTo(6000, 1);
+
+    // Approaching vs Receding Doppler across RPM + all engine/exhaust/intake formants
+    expect(midApp.rev).toBeGreaterThan(6800);
+    expect(midRec.rev).toBeLessThan(5300);
+    expect(midApp.pipeBodyFreq).toBeGreaterThan(midRec.pipeBodyFreq * 1.2);
+    expect(midApp.pipePresFreq).toBeGreaterThan(midRec.pipePresFreq * 1.2);
+    expect(midApp.runner).toBeGreaterThan(midRec.runner * 1.2);
+    expect(midApp.airboxLow).toBeGreaterThan(midRec.airboxLow * 1.2);
+    expect(midApp.cutoff).toBeGreaterThan(midRec.cutoff * 1.2);
+    expect(midApp.intakeCutoff).toBeGreaterThan(midRec.intakeCutoff * 1.15);
+
+    // Approaching nose-first (more intake) -> Receding tailpipes-first (louder, meatier exhaust)
+    expect(midRec.pipeLevel).toBeGreaterThan(midApp.pipeLevel * 1.2);
+    expect(midRec.pipeBodyGain).toBeGreaterThan(midApp.pipeBodyGain + 1.4);
+    expect(midRec.induction).toBeLessThan(midApp.induction * 0.72);
+
+    // Exponential air-absorption LPF & inverse-distance rolloff & distance valley reverb
+    expect(centerPass.distLp).toBeGreaterThan(14000);
+    expect(farApp.distLp).toBeLessThan(2600);
+    expect(centerPass.distGain).toBeGreaterThan(0.9);
+    expect(farApp.distGain).toBeLessThan(0.16);
+    expect(farRec.trackGain).toBeGreaterThan(0.55);
+    expect(centerPass.trackGain).toBeLessThan(0.24);
+    expect(centerPass.cockGain).toBeLessThan(0.01);
+
+    // Left -> Center -> Right broadcast stereo flyby panning
+    expect(midApp.pan).toBeLessThan(-0.75);
+    expect(Math.abs(centerPass.pan)).toBeLessThan(0.05);
+    expect(midRec.pan).toBeGreaterThan(0.75);
+
+    // Close-pass aerodynamic shock-whoosh peaks near the tripod and falls to 0 far away
+    expect(centerPass.whoosh).toBeGreaterThan(0.08);
+    expect(centerPass.whooshHz).toBeGreaterThan(400);
+    expect(farApp.whoosh).toBe(0);
+
+    // Resetting motion or switching back to chase cleanly restores filter, gain, pan & whoosh
+    live.resetMotion();
+    expect(live.tvWhoosh.level.value).toBe(0);
+    expect(live.vehiclePan.pan.value).toBe(0);
+    const backChase = snapCam("chase");
+    expect(backChase.distLp).toBeCloseTo(nyq48, 1);
+    expect(live.distanceGain.value).toBe(1);
+    expect(backChase.pan).toBe(0);
+    expect(backChase.whoosh).toBe(0);
+    expect(live.revTarget).toBe(6000);
+
+    // 4. Camera-adaptive AI Rivals: cockpit muffling vs chase vs extended 100 m broadcast TV air-absorption
+    const nearRival = [{ id: 7, dist: 14, rpm: 6400, throttle: 0.95, doppler: 1.08, pan: -0.35, speed: 58 }];
+    live.updateRivals(nearRival, "cockpit");
+    const rvCockVol = live.rivalVoices[0].vol.gain.value;
+    const rvCockLp = live.rivalVoices[0].lp.frequency.value;
+    live.updateRivals(nearRival, "tcam");
+    const rvTcamVol = live.rivalVoices[0].vol.gain.value;
+    const rvTcamLp = live.rivalVoices[0].lp.frequency.value;
+    live.updateRivals(nearRival, "chase");
+    const rvChaseVol = live.rivalVoices[0].vol.gain.value;
+    const rvChaseLp = live.rivalVoices[0].lp.frequency.value;
+    expect(rvCockVol).toBeLessThan(rvTcamVol);
+    expect(rvTcamVol).toBeLessThan(rvChaseVol);
+    expect(rvCockLp).toBeLessThan(rvTcamLp);
+    expect(rvTcamLp).toBeLessThan(rvChaseLp);
+
+    const farRival = [{ id: 7, dist: 95, rpm: 6800, throttle: 0.95, doppler: 1.15, pan: -0.7, speed: 65 }];
+    live.updateRivals(farRival, "chase");
+    expect(live.rivalVoices[0].vol.gain.value).toBe(0);
+    live.updateRivals(farRival, "tv");
+    const rvTvFarVol = live.rivalVoices[0].vol.gain.value;
+    const rvTvFarLp = live.rivalVoices[0].lp.frequency.value;
+    expect(rvTvFarVol).toBeGreaterThan(0.02);
+    expect(rvTvFarLp).toBeLessThan(2800);
+
+    const closeTvRival = [{ id: 7, dist: 6, rpm: 6800, throttle: 0.95, doppler: 1.28, pan: 0.0, speed: 65 }];
+    live.updateRivals(closeTvRival, "tv");
+    expect(live.rivalVoices[0].lp.frequency.value).toBeGreaterThan(6000);
+    expect(live.rivalVoices[0].vol.gain.value).toBeGreaterThan(rvTvFarVol * 4);
+    expect(live.rivalVoices[0].oscA.frequency.value).toBeGreaterThan(680);
+
+    // 5. Graceful fallback on mono AudioContext without createStereoPanner
+    const { StrictContext: MonoCtx } = makeStrictContext(48000, false);
+    vi.stubGlobal("AudioContext", MonoCtx);
+    const mono = new EngineAudio();
+    mono.start();
+    expect(mono.vehiclePan).toBeNull();
+    expect(() => mono.update(driveState, 0.9, driveSim, 16, false, false, 0, "tv", 0, tvEye, 1, null, 0, null, {
+      camVel: zeroVel,
+      camRight: tvRight,
+    })).not.toThrow();
+    expect(() => mono.resetMotion()).not.toThrow();
+  });
 });

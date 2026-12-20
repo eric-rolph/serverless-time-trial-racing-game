@@ -160,6 +160,78 @@ describe("Race-day spectators, trackside venues & driveable iRacing pit lane", (
       expect(amb.getObjectByName("Pit entry gantry")).toBeTruthy();
       expect(amb.getObjectByName("Pit exit gantry")).toBeTruthy();
       expect(amb.getObjectByName("Pit box 27 pad")).toBeTruthy();
+
+      // Hyper-realistic F1 pit complex, FIA catch-fence, telemetry command stands, gantry traffic lights & Box #27 crew/equipment
+      const pitBuilding = amb.getObjectByName("Team garages and race control");
+      expect(pitBuilding).toBeTruthy();
+      const pitDetailMesh = pitBuilding.getObjectByName("Service apron, shop equipment and team personnel");
+      expect(pitDetailMesh?.isMesh).toBe(true);
+      expect(pitDetailMesh.geometry.attributes.position.count).toBeGreaterThan(2500);
+      // Mathematically verify 100% CLEAR DRIVEABLE PIT CORRIDOR (z in (-4.35, -0.95), y in (0.08, 2.24 m)):
+      // ZERO ground props, booms, hanging light pods, wheel guns, or command stands may intrude into car headroom!
+      const detPos = pitDetailMesh.geometry.attributes.position;
+      for (let vi = 0; vi < detPos.count; vi++) {
+        const py = detPos.getY(vi);
+        const pz = detPos.getZ(vi);
+        expect(Number.isFinite(py) && Number.isFinite(pz)).toBe(true);
+        const inDriveCorridor = pz > -4.35 && pz < -0.95 && py > 0.08 && py < 2.24;
+        expect(inDriveCorridor).toBe(false);
+      }
+
+      const epoxyFloor = pitBuilding.getObjectByName("Pit garage epoxy floor");
+      expect(epoxyFloor?.isMesh).toBe(true);
+      expect(epoxyFloor.material.roughness).toBeLessThan(0.35);
+
+      const pitCatchFence = pitBuilding.getObjectByName("Pit wall FIA catch fence");
+      expect(pitCatchFence?.isMesh).toBe(true);
+      expect(pitCatchFence.material.alphaTest).toBeGreaterThan(0.2);
+      expect(pitCatchFence.geometry.attributes.position.count).toBeGreaterThan(24);
+
+      expect(pitBuilding.getObjectByName("Pit lane drainage grate")?.isMesh).toBe(true);
+      expect(pitBuilding.getObjectByName("Pit telemetry command screens")?.isMesh).toBe(true);
+      expect(pitBuilding.getObjectByName("Pit overhead LED diffusers")?.isMesh).toBe(true);
+      expect(pitBuilding.getObjectByName("Pit gantry release lights green")?.isMesh).toBe(true);
+      expect(pitBuilding.getObjectByName("Pit gantry release lights red")?.isMesh).toBe(true);
+      expect(pitBuilding.getObjectByName("Pit tire warmer displays")?.isMesh).toBe(true);
+      expect(pitBuilding.getObjectByName("VIP glass balcony balustrade")?.isMesh).toBe(true);
+
+      const entryGantry = amb.getObjectByName("Pit entry gantry");
+      expect(entryGantry.getObjectByName("Pit entry gantry lattice truss")?.isMesh).toBe(true);
+      expect(entryGantry.getObjectByName("Pit entry speed radar")).toBeTruthy();
+
+      const exitGantry = amb.getObjectByName("Pit exit gantry");
+      expect(exitGantry.getObjectByName("Pit exit gantry lattice truss")?.isMesh).toBe(true);
+      const exitLights = exitGantry.getObjectByName("Pit exit FIA traffic lights");
+      expect(exitLights).toBeTruthy();
+      expect(exitLights.children.length).toBeGreaterThanOrEqual(4);
+
+      const box27Crew = amb.getObjectByName("Pit box 27 crew");
+      expect(box27Crew).toBeTruthy();
+      expect(box27Crew.getObjectByName("Pit box 27 tire warmers")).toBeTruthy();
+      expect(box27Crew.getObjectByName("Pit box 27 quick-lift jack")).toBeTruthy();
+      expect(box27Crew.getObjectByName("Pit box 27 nitrogen cage")).toBeTruthy();
+      expect(box27Crew.getObjectByName("Pit lollipop arm")).toBeTruthy();
+
+      // Verify Box #27 GPU-animated pit crew shader compiles with strict smoothstep(a < b) & zero material.needsUpdate
+      let crewSuitMat: any = null;
+      box27Crew.traverse((o: any) => {
+        if (o.isMesh && o.material?.customProgramCacheKey?.() === "ApexPitCrewSuit2026_v1") {
+          crewSuitMat = o.material;
+        }
+      });
+      expect(crewSuitMat).toBeTruthy();
+      const crewShader = {
+        vertexShader: THREE.ShaderLib.standard.vertexShader,
+        fragmentShader: THREE.ShaderLib.standard.fragmentShader,
+        uniforms: {},
+      };
+      crewSuitMat.onBeforeCompile(crewShader);
+      expect(crewShader.vertexShader).toContain("uPitBox");
+      for (const m of crewShader.vertexShader.matchAll(smoothRe)) {
+        expect(Number(m[1])).toBeLessThan(Number(m[2]));
+      }
+      const crewSuitVersionBefore = crewSuitMat.version;
+
       expect(amb.getObjectByName("RV motorhomes")).toBeTruthy();
       expect(amb.getObjectByName("RV camp flags")).toBeTruthy();
       expect(amb.getObjectByName("RV BBQ smoke")).toBeTruthy();
@@ -254,6 +326,7 @@ describe("Race-day spectators, trackside venues & driveable iRacing pit lane", (
       amb.userData.setPitBoxState(true, true, false);
       amb.userData.setPitBoxState(true, false, true);
       amb.userData.setPitBoxState(false, false, false);
+      expect(crewSuitMat.version).toBe(crewSuitVersionBefore);
     }
   }, 30_000);
 
