@@ -110,23 +110,24 @@ describe("AR-01 cockpit", () => {
 });
 
 describe("AR-01 driver and ghost", () => {
-  it("joins both sleeves at the articulated elbow throughout steering travel", () => {
+  it("joins both skinned arms continuously through the 5-bone human skeleton throughout steering travel", () => {
     const car = buildCar();
+    const rig = car.userData.driverRig;
+    expect(rig?.arms).toHaveLength(2);
+    const wp = new Vector3();
     for (const rimAngle of [-6.8, -Math.PI, -Math.PI/2, 0, Math.PI/2, Math.PI, 6.8]) {
       car.userData.updateTelemetry({ cameraMode:"chase", rimAngle, steerAngle:rimAngle/13 });
       car.updateMatrixWorld(true);
-      for (const side of ["left","right"]) {
-        const upper = part(car,side+" upper arm"), lower = part(car,side+" forearm");
-        const elbow = part(car,side+" elbow").getWorldPosition(new Vector3());
-        expect(upper.localToWorld(new Vector3(0,0,.5)).distanceTo(elbow)).toBeLessThan(1e-5);
-        expect(lower.localToWorld(new Vector3(0,0,-.5)).distanceTo(elbow)).toBeLessThan(1e-5);
+      for (const a of rig.arms) {
+        expect(a.skinnedArm.isSkinnedMesh).toBe(true);
+        expect(a.bFore.getWorldPosition(wp).distanceTo(a.elbowPos)).toBeLessThan(1e-4);
+        expect(a.bWrist.getWorldPosition(wp).distanceTo(a.wristPos)).toBeLessThan(2e-2);
       }
       expect(Math.sign(part(car,"helmet").rotation.y)).toBe(Math.sign(rimAngle));
     }
     car.userData.updateTelemetry({ cameraMode:"cockpit", virtualWheel:false });
     expect(part(car,"helmet").parent.visible).toBe(false);
-    expect(part(car,"left forearm").visible).toBe(false);
-    expect(part(car,"right forearm").visible).toBe(false);
+    expect(rig.armsGroup.visible).toBe(false);
   });
 
   it("uses a single shared ghost silhouette with depth first and translucent paint second", () => {

@@ -807,8 +807,8 @@ describe("AR-01 rendering batches", () => {
     expect(gripTapeMesh.geometry.boundingBox.max.z).toBeLessThan(0.60);
     const trimPos = trimMesh.geometry.attributes.position;
     for (const [orig, nDir, rDir] of [
-      [new Vector3(0.212, 0.332, 0.425), new Vector3(-0.90, 0.42, -0.10), new Vector3(-0.155, -0.02, 0.988)],
-      [new Vector3(-0.212, 0.332, 0.425), new Vector3(0.90, 0.42, -0.10), new Vector3(-0.155, 0.02, -0.988)],
+      [new Vector3(0.213, 0.335, 0.426), new Vector3(-0.92, 0.37, -0.10), new Vector3(-0.155, -0.02, 0.988)],
+      [new Vector3(-0.213, 0.335, 0.426), new Vector3(0.92, 0.37, -0.10), new Vector3(-0.155, 0.02, -0.988)],
     ]) {
       const zAx = nDir.clone().normalize();
       const xAx = rDir.clone().addScaledVector(zAx, -rDir.dot(zAx)).normalize();
@@ -954,6 +954,46 @@ describe("AR-01 rendering batches", () => {
         }
       });
       expect(maxRimX).toBeLessThan(leftConsole.geometry.boundingBox.min.x);
+    }
+
+    // Strict anatomical human skeleton & ZERO arm-vs-console / arm-vs-tub-wall collision across full ±135° lock!
+    const driverRig = car.userData.driverRig;
+    expect(driverRig).toBeTruthy();
+    expect(driverRig.arms).toHaveLength(2);
+    for (const a of driverRig.arms) {
+      expect(a.skinnedArm.isSkinnedMesh).toBe(true);
+      expect(a.skeleton.bones).toHaveLength(5);
+      expect(a.skinnedArm.frustumCulled).toBe(false);
+    }
+    const consoleMinX = leftConsole.geometry.boundingBox.min.x;
+    for (const rimAngle of [-2.36, -1.57, -1.05, -0.78, 0, 0.78, 1.05, 1.57, 2.36]) {
+      car.userData.updateTelemetry({ cameraMode: "cockpit", rimAngle, steerAngle: rimAngle / 13 });
+      car.updateMatrixWorld(true);
+      for (const a of driverRig.arms) {
+        a.skeleton.update();
+        const uLen = a.shoulderPos.distanceTo(a.elbowPos);
+        const fLen = a.elbowPos.distanceTo(a.wristPos);
+        const dSW = a.shoulderPos.distanceTo(a.wristPos);
+        const cosE = Math.max(-1, Math.min(1, (uLen * uLen + fLen * fLen - dSW * dSW) / (2 * uLen * fLen)));
+        const elbowDeg = (Math.acos(cosE) * 180) / Math.PI;
+        expect(elbowDeg).toBeGreaterThanOrEqual(110);
+        expect(elbowDeg).toBeLessThanOrEqual(172);
+
+        const mesh = a.skinnedArm;
+        const p = mesh.geometry.attributes.position;
+        for (let i = 0; i < p.count; i++) {
+          pt.fromBufferAttribute(p, i);
+          mesh.applyBoneTransform(i, pt);
+          pt.applyMatrix4(mesh.matrixWorld);
+          expect(Number.isFinite(pt.x) && Number.isFinite(pt.y) && Number.isFinite(pt.z)).toBe(true);
+          const ax = Math.abs(pt.x);
+          const wx = pt.z <= 0.32 ? 0.246 : 0.246 - (pt.z - 0.32) * 0.155;
+          expect(ax).toBeLessThan(wx - 0.002);
+          if (pt.z >= 0.305 && pt.z <= 0.555 && pt.y >= 0.295 && pt.y <= 0.380) {
+            expect(ax).toBeLessThan(consoleMinX - 0.005);
+          }
+        }
+      }
     }
     // Driver helmet/upper torso hide automatically in cockpit eye view; bucket seat, harness & legs remain visible!
     const helmet = named(car, "helmet");
