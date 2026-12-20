@@ -110,6 +110,14 @@
       <path id="courseBed"/><path id="course"/><path id="firstSector"/><g id="markers"></g>
       <polygon id="runDirection" points="-5,-6 6,0 -5,6 -2,0" fill="#fff" stroke="#e62f24" stroke-width="1.4" stroke-linejoin="round"/>
     </svg>
+    <div id="liveryPicker" aria-label="Team livery">
+      <div class="lvHead">
+        <span class="lvLbl">Team</span>
+        <b id="liveryName">Scuderia Valenza #27</b>
+        <span id="liveryTagline" class="lvMeta">Liquid Rosso Corsa · Gold</span>
+      </div>
+      <div id="liverySwatches" class="lvSwatches" role="group" aria-label="Choose racing team livery"></div>
+    </div>
     <div id="pbLine"><svg class="icon"><use href="#clock"/></svg>Personal best <b id="gridBest">—</b><button id="watchBest" hidden>Watch</button></div>
     <div id="rivalLine" hidden>Ghost <b id="rivalName"></b><button id="clearRival" aria-label="Switch back to personal best ghost">Clear</button></div>
     <div id="raceConfig" hidden aria-label="AI Race configuration">
@@ -201,7 +209,7 @@
   </section>
   <div id="vehicle">
     <span class="orbitHint"><svg viewBox="0 0 28 20" aria-hidden="true"><path d="M10 4C-4 6-1 15 14 15s18-9 4-11M10 11l5 4-5 4"/></svg>Drag to orbit</span>
-    <span class="number">27</span><div><b>Apex AR-01</b><small>Formula single-seater</small></div>
+    <span class="number" id="carNumBadge">27</span><div><b id="carTeamBadge">Scuderia Valenza</b><small>AR-01 · Formula single-seater</small></div>
     <div class="switch"><button id="prev" aria-label="Previous car angle"><svg class="icon"><use href="#next"/></svg></button><button id="nextAngle" aria-label="Next car angle"><svg class="icon"><use href="#next"/></svg></button></div>
   </div>
   <footer>

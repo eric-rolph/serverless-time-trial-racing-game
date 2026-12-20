@@ -31,6 +31,7 @@ import { inferCircuitBiome } from "./world-colliders.js";
 import { EngineAudio } from "./audio.js";
 import { setupSound } from "./sound-setup.js";
 import { buildCar, buildWheel } from "./car.js";
+import { DEFAULT_TEAM_ID, resolveTeamLivery, TEAM_LIVERIES } from "./liveries.js";
 import { loadHeroAssets, loadGisMountain } from "./assets.js";
 import { Crumple } from "./crumple.js";
 import { DestructionManager } from "./destruction.js";
@@ -166,7 +167,8 @@ if (ambience.userData.worldColliders?.length) {
 }
 
 await loading(3, "Preparing the AR-01…");
-const car = buildCar(0xed3b31, 1, false, true, heroAssets); // deformable body for crash denting
+let activeTeamLivery = resolveTeamLivery(storageGet("sttr-team-livery") || DEFAULT_TEAM_ID);
+const car = buildCar(activeTeamLivery, 1, false, true, heroAssets); // deformable body for crash denting
 scene.add(car);
 // Cosmetic crash deformation (SOFTBODY.md Phase 1). Only the player car owns a
 // Crumple; the ghost keeps its own pristine geometries and gets none.
@@ -248,7 +250,7 @@ const wallProximity = (() => {
 
 const wheelMeshes = [];
 for (let i = 0; i < 4; i++) {
-  const holder = buildWheel(); // racing slick + rim, posed from physics below
+  const holder = buildWheel(1, activeTeamLivery.rimLipHex); // racing slick + rim, posed from physics below
   scene.add(holder);
   wheelMeshes.push(holder);
 }
@@ -1178,7 +1180,7 @@ async function startAIRace({ qualifyingLapMs = null } = {}) {
     },
   });
   await resetRun({ countdownMs: 3200, grid: false, keepAiRace: true });
-  const setup = aiRace.setupRace(gridResp, raceSettings, { wet, qualifyingLapMs });
+  const setup = aiRace.setupRace(gridResp, raceSettings, { wet, qualifyingLapMs, playerTeamId: activeTeamLivery.id });
   // Place player cleanly in their staggered FIA starting grid slot (ABI 1.7!)
   sim.setGridPose?.(setup.playerPose.pos[0], setup.playerPose.pos[1], setup.playerPose.pos[2], setup.playerPose.yaw);
   prev = curr = gridState(sim);
@@ -1377,6 +1379,53 @@ if (launchRaceBtnEl) {
   });
 }
 syncRaceConfigUI();
+
+function syncLiveryPickerUI() {
+  const nameEl = $("liveryName");
+  const tagEl = $("liveryTagline");
+  if (nameEl) nameEl.textContent = `${activeTeamLivery.name} #${activeTeamLivery.number}`;
+  if (tagEl) tagEl.textContent = activeTeamLivery.shortName;
+  if ($("carNumBadge")) $("carNumBadge").textContent = String(activeTeamLivery.number);
+  if ($("carTeamBadge")) $("carTeamBadge").textContent = activeTeamLivery.name;
+  const wrap = $("liverySwatches");
+  if (wrap) {
+    for (const btn of wrap.querySelectorAll("button[data-team]")) {
+      btn.setAttribute("aria-pressed", String(btn.dataset.team === activeTeamLivery.id));
+    }
+  }
+}
+
+function selectTeamLivery(teamId) {
+  activeTeamLivery = resolveTeamLivery(teamId);
+  storageSet("sttr-team-livery", activeTeamLivery.id);
+  car.userData.setLivery?.(activeTeamLivery.id);
+  for (let i = 0; i < wheelMeshes.length; i++) {
+    wheelMeshes[i].userData.setRimAccent?.(activeTeamLivery.rimLipHex);
+  }
+  syncLiveryPickerUI();
+  return activeTeamLivery;
+}
+
+if ($("liverySwatches")) {
+  const wrap = $("liverySwatches");
+  wrap.innerHTML = "";
+  for (const t of TEAM_LIVERIES) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "lvSwatch";
+    btn.dataset.team = t.id;
+    btn.title = `${t.name} #${t.number} — ${t.tagline}`;
+    btn.setAttribute("aria-label", `${t.name} #${t.number}`);
+    btn.style.background = t.swatch;
+    btn.innerHTML = `<span>#${t.number}</span>`;
+    btn.addEventListener("click", () => {
+      selectTeamLivery(t.id);
+      btn.blur();
+    });
+    wrap.appendChild(btn);
+  }
+  syncLiveryPickerUI();
+}
 function clearRivalGhost() {
   replayId++;
   sessionGhost = sessionGhostName = sessionGhostRank = sessionGhostPubkey = null;
@@ -4707,6 +4756,8 @@ const sttrHandle = {
       syncOptions();
     }
   },
+  setLivery: (teamId) => selectTeamLivery(teamId),
+  teamLiveries: TEAM_LIVERIES,
   setPostFx: (v) => { postFxEnabled = !!v; },
   setTelemetryVisible: (v) => { telemetry.visible = !v; telemetry.toggle(); },
   scene,
