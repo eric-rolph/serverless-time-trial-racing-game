@@ -138,8 +138,25 @@ describe("Race-day spectators, trackside venues & driveable iRacing pit lane", (
       expect(crowdShader.vertexShader).toContain("seatRise");
       expect(crowdShader.vertexShader).toContain("chatWindow");
 
-      // Race-day trackside venues & pit lane visuals present
+      // Race-day trackside venues & pit lane visuals present (including seamless spline-locked throats!)
       expect(amb.getObjectByName("Pit lane asphalt")).toBeTruthy();
+      const entryThroat = amb.getObjectByName("Pit entry throat");
+      const exitThroat = amb.getObjectByName("Pit exit throat");
+      expect(entryThroat).toBeTruthy();
+      expect(exitThroat).toBeTruthy();
+      for (const throat of [amb.getObjectByName("Pit lane asphalt"), entryThroat, exitThroat]) {
+        const pos = throat.geometry.getAttribute("position");
+        const nrm = throat.geometry.getAttribute("normal");
+        expect(pos.count).toBeGreaterThan(100);
+        let avgNy = 0;
+        for (let k = 0; k < pos.count; k++) {
+          expect(Number.isFinite(pos.getX(k))).toBe(true);
+          expect(Number.isFinite(pos.getY(k))).toBe(true);
+          expect(Number.isFinite(pos.getZ(k))).toBe(true);
+          avgNy += nrm.getY(k);
+        }
+        expect(avgNy / pos.count).toBeGreaterThan(0.5);
+      }
       expect(amb.getObjectByName("Pit entry gantry")).toBeTruthy();
       expect(amb.getObjectByName("Pit exit gantry")).toBeTruthy();
       expect(amb.getObjectByName("Pit box 27 pad")).toBeTruthy();

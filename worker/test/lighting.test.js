@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as THREE from "../public/vendor/three.module.js";
-import { Lighting, applyWorldAtmosphere } from "../public/js/lighting.js";
+import { Lighting, applyWorldAtmosphere, WORLD_ATMO } from "../public/js/lighting.js";
 import { PostProcessPipeline } from "../public/js/postprocess.js";
 
 // Keep this independent of GPU support on CI. Use real three.js transforms
@@ -45,7 +45,7 @@ describe("circuit lighting", () => {
     const camera = new THREE.PerspectiveCamera();
     camera.position.set(45, 78, -210);
     car.position.set(9, 0, 21);
-    for (const preset of ["golden", "midday", "overcast", "wet", "night"]) {
+    for (const preset of ["golden", "midday", "hazy", "overcast", "wet", "night"]) {
       lighting.cycle();
       lighting.update(17, camera);
       expect(lighting.conditionKey).toBe(preset);
@@ -776,5 +776,76 @@ describe("circuit lighting", () => {
     expect(liveDispose).not.toHaveBeenCalled();
     expect(lighting._probe.liveFiltered).toBe(liveRT);
     expect(paint.envMap).toBe(liveRT.texture);
+  });
+
+  it("provides hazy alpine atmosphere, RG Perlin-Worley volumetric clouds, and PaintProbe micro-detail filtering & pacing", () => {
+    const { scene, car, lighting } = rig();
+    const camera = new THREE.PerspectiveCamera();
+
+    // 1. RGFormat Perlin-Worley 64^3 volumetric cloud noise
+    expect(WORLD_ATMO.uCloudNoise.value.format).toBe(THREE.RGFormat);
+    expect(WORLD_ATMO.uCloudNoise.value.image.width).toBe(64);
+
+    // 2. Dedicated hazy weather mood activates layered valley mist & sky hazeBoost
+    lighting.override = "hazy";
+    lighting.update(1, camera);
+    expect(lighting.conditionKey).toBe("hazy");
+    expect(WORLD_ATMO.uHazeBoost.value).toBeCloseTo(1.0);
+    expect(lighting.domeUniforms.hazeBoost.value).toBeCloseTo(1.0);
+    expect(scene.fog.near).toBeLessThan(70);
+    expect(scene.fog.far).toBeLessThan(700);
+    expect(lighting.dome.material.fragmentShader).toContain("fieldRG");
+
+    // 3. PaintProbe excludes micro-detail meshes from PROBE_LAYER and paces faces on high-Hz displays
+    const paint = new THREE.MeshPhysicalMaterial({ clearcoat: 1 });
+    car.add(new THREE.Mesh(new THREE.BoxGeometry(), paint));
+    const amb = new THREE.Group();
+    amb.userData.updateAmbience = () => {};
+    const grandstand = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial());
+    grandstand.name = "Main grandstand";
+    const crowd = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial());
+    crowd.name = "Crowd torso pose 0";
+    const rails = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial());
+    rails.name = "Perimeter rails";
+    const flagged = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial());
+    flagged.userData.skipProbe = true;
+    amb.add(grandstand, crowd, rails, flagged);
+    scene.add(amb);
+
+    const pmrem = {
+      fromCubemap: vi.fn((_tex, prev) => prev || new THREE.WebGLRenderTarget(8, 8)),
+      fromScene: vi.fn(() => new THREE.WebGLRenderTarget(8, 8)),
+      dispose: vi.fn(),
+    };
+    lighting._pmrem = pmrem;
+    const renderSpy = vi.fn();
+    lighting.renderer = {
+      toneMapping: THREE.ACESFilmicToneMapping,
+      autoClear: true,
+      coordinateSystem: THREE.WebGLCoordinateSystem,
+      shadowMap: { autoUpdate: true, needsUpdate: true },
+      xr: { enabled: false },
+      getRenderTarget: () => null,
+      getActiveCubeFace: () => 0,
+      getActiveMipmapLevel: () => 0,
+      setRenderTarget: vi.fn(),
+      render: renderSpy,
+      extensions: { has: () => false },
+    };
+
+    // First 6 frames (unready) bake immediately to populate live cubemap
+    for (let f = 0; f < 6; f++) lighting.update(10 + f * 0.006, camera, false, false);
+    expect(renderSpy).toHaveBeenCalledTimes(6);
+    expect(grandstand.layers.isEnabled(29)).toBe(true);
+    expect(crowd.layers.isEnabled(29)).toBe(false);
+    expect(rails.layers.isEnabled(29)).toBe(false);
+    expect(flagged.layers.isEnabled(29)).toBe(false);
+
+    // Once ready, a 165 Hz frame only 6 ms later skips probe rendering until >= 28 ms elapses
+    renderSpy.mockClear();
+    lighting.update(10.036, camera, false, false);
+    expect(renderSpy).not.toHaveBeenCalled();
+    lighting.update(10.065, camera, false, false);
+    expect(renderSpy).toHaveBeenCalledTimes(1);
   });
 });

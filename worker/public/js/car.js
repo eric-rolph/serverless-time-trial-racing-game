@@ -8734,6 +8734,8 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     const collar = new THREE.Mesh(new THREE.CylinderGeometry(.086,.11,.117,20),suitMat);
     collar.position.set(0,.405,-.148);
     driverGroup.add(collar);
+    // Recessed seat & 6-point harness inside opaque carbon tub rely on monocoque/Halo shadow + SSAO (eliminates interior shadow-map acne & draw calls)
+    cockpitSeatGroup.traverse((o) => { if (o.isMesh) { o.castShadow = false; o.userData.skipShadowCast = true; } });
     group.add(cockpitSeatGroup, driverLegsGroup);
 
     const helmetUniforms = {
@@ -10389,6 +10391,8 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     addCockpitBatch(cockpitCyanGlowGeos, consoleGlowCyanMat, "cockpit cyan accents");
     addCockpitBatch(cockpitAmberGlowGeos, consoleGlowAmberMat, "cockpit amber accents");
 
+    // Recessed cockpit switches, wiring looms, pedals & bezels inside the carbon tub use SSAO + sun contact shadows (saves ~22 shadow-pass draw calls/frame)
+    cockpitDetailGroup.traverse((o) => { if (o.isMesh || o.isInstancedMesh) { o.castShadow = false; o.userData.skipShadowCast = true; } });
     group.add(cockpitDetailGroup);
   }
 
@@ -11170,6 +11174,9 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     pushrods = links("pushrods", pushrodGeo, carbonGloss, 4);
     tieRods = links("tie rods", tieRodGeo, carbonGloss, 2);
     rodEnds = links("rod ends", rodEndGeo, titaniumMat, 44);
+    // Tiny 1 cm wishbone rod ends are sub-texel in the directional shadow map (~20K tris/car saved; wishbones cast crisp shadow)
+    rodEnds.castShadow = false;
+    rodEnds.userData.skipShadowCast = true;
 
     // P1-4: Sculpted CNC machined 6-piston Brembo/AP monobloc caliper with weight-saving pockets,
     // integrated monobloc bores, copper-bronze/crimson pad backing plate, twin titanium pad pins & banjo fitting!

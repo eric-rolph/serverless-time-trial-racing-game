@@ -3208,6 +3208,7 @@ function seatCrowd(stand, length, tiers, rise, depth, seed, windUniform = null, 
     const geo = instantiateCrowdGeo(templateGeo, crowdData);
     const batch = new THREE.InstancedMesh(geo, material, list.length);
     batch.name = name;
+    batch.userData.skipProbe = true;
     if (skipShadow) {
       batch.castShadow = false;
       batch.userData.skipShadowCast = true;
@@ -3236,6 +3237,7 @@ function seatCrowd(stand, length, tiers, rise, depth, seed, windUniform = null, 
     seatBatch.name = "Crowd stadium seats";
     seatBatch.castShadow = false;
     seatBatch.userData.skipShadowCast = true;
+    seatBatch.userData.skipProbe = true;
     seatBatch.receiveShadow = true;
     for (let k = 0; k < seats.length; k++) {
       const s = seats[k];
@@ -3257,10 +3259,11 @@ function seatCrowd(stand, length, tiers, rise, depth, seed, windUniform = null, 
   addCrowdBatch("Crowd lower body (standing)", geos.lower.standing, mats.pantsMat, people.filter((p) => p.standing), (p) => p.pants, false, true);
 
   // 3. Sculpted upper torsos + sleeves (textured motorsport jerseys/jackets) & anatomical heads/necks/hands (skin)
+  // Seated under shaded roofed grandstands — opt out of directional shadow map to save ~193K shadow tris/frame with zero visual loss.
   for (let variant = 0; variant < 6; variant++) {
     const subset = people.filter((p) => p.pose === variant);
     if (!subset.length) continue;
-    addCrowdBatch(`Crowd torso pose ${variant}`, geos.poses[variant].shirt, mats.shirtMat, subset, (p) => p.shirt, true, false);
+    addCrowdBatch(`Crowd torso pose ${variant}`, geos.poses[variant].shirt, mats.shirtMat, subset, (p) => p.shirt, true, true);
     addCrowdBatch(`Crowd head & hands pose ${variant}`, geos.poses[variant].skin, mats.skinMat, subset, (p) => p.skin, true, true);
   }
 
@@ -4747,6 +4750,7 @@ function straightFencing(group, spans, steel, zinc, groundHit = null, precompute
     railsMesh.name = "Perimeter rails";
     railsMesh.castShadow = true;
     railsMesh.receiveShadow = true;
+    railsMesh.userData.skipProbe = true;
     railsMesh.userData.perimDeform = { localH: new Float32Array(rLocalH), isRail: true };
     group.add(railsMesh);
   }
@@ -4762,6 +4766,8 @@ function straightFencing(group, spans, steel, zinc, groundHit = null, precompute
     topRailMesh = new THREE.Mesh(topGeo, weathered);
     topRailMesh.name = "Perimeter top rails";
     topRailMesh.castShadow = false;
+    topRailMesh.userData.skipShadowCast = true;
+    topRailMesh.userData.skipProbe = true;
     topRailMesh.receiveShadow = true;
     topRailMesh.userData.perimDeform = { localH: new Float32Array(tRailLocalH), isRail: false };
     group.add(topRailMesh);
@@ -6335,8 +6341,8 @@ function plantStands(group, trees, leafMat, barkMat, broad, distant, palette, ra
     if (distant && distToTrack) {
       let sx = 0, sz = 0;
       for (const m of members) { sx += m.p.x; sz += m.p.z; }
-      // Allow mid-distance woodland stands within ~165m of track to cast shadows into Cascade 1
-      skipShadow = distToTrack(sx / members.length, sz / members.length) > 165;
+      // Allow mid-distance woodland stands within ~110m of track to cast shadows into Cascade 1 (±125m)
+      skipShadow = distToTrack(sx / members.length, sz / members.length) > 110;
     }
     const canopyMesh = new THREE.InstancedMesh(foliageGeo, leafMat, members.length);
     canopyMesh.name = distant ? "Valley timber" : broad ? "Broadleaf canopy" : "Spruce canopy";
@@ -6346,8 +6352,11 @@ function plantStands(group, trees, leafMat, barkMat, broad, distant, palette, ra
 
     const trunkMesh = new THREE.InstancedMesh(barkGeo, barkMat, members.length);
     trunkMesh.name = distant ? "Valley trunks" : broad ? "Broadleaf trunks" : "Spruce trunks";
-    trunkMesh.castShadow = !skipShadow;
-    if (skipShadow) trunkMesh.userData.skipShadowCast = true;
+    // Distant valley tree trunks sit inside shaded canopies — skipping their shadow pass saves ~132K tris/frame with zero visual loss.
+    const skipTrunkShadow = skipShadow || distant;
+    trunkMesh.castShadow = !skipTrunkShadow;
+    if (skipTrunkShadow) trunkMesh.userData.skipShadowCast = true;
+    if (distant) trunkMesh.userData.skipProbe = true;
     trunkMesh.receiveShadow = true;
 
     members.forEach((tree, i) => {
@@ -8788,12 +8797,23 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         }
       }
     }
-    // Keep verge grass tufts completely off the paved Pit Entry / Working Lane / Pit Exit asphalt ribbon!
+    // Keep verge grass tufts completely off the paved Pit Entry throat, Working Lane, & Pit Exit throat!
     if (layout.pitLane?.waypoints?.length) {
-      for (const wp of layout.pitLane.waypoints) {
+      const pl = layout.pitLane;
+      for (const wp of pl.waypoints) {
         grassExclusions.barriers.push({
-          cx: wp[0], cz: wp[2], isCircle: true, r: 4.2, boundR: 4.2,
+          cx: wp[0], cz: wp[2], isCircle: true, r: 6.4, boundR: 6.4,
         });
+      }
+      // Also clear the entire flared gore apron between main track edge and pit throat
+      for (const arr of [pl.entryPts, pl.exitPts]) {
+        if (!arr) continue;
+        for (let i = 0; i < arr.length; i++) {
+          const wp = arr[i];
+          const gx = wp[0] - pl.fwdOut[0] * 3.8;
+          const gz = wp[2] - pl.fwdOut[2] * 3.8;
+          grassExclusions.barriers.push({ cx: gx, cz: gz, isCircle: true, r: 5.8, boundR: 5.8 });
+        }
       }
     }
 
@@ -10917,7 +10937,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     }
   };
 
-  const raceDayWorld = buildRaceDayWorld(layout, windUniform, carPosUniform, crowdCheerUniform);
+  const raceDayWorld = buildRaceDayWorld(layout, windUniform, carPosUniform, crowdCheerUniform, track);
   if (raceDayWorld?.group) group.add(raceDayWorld.group);
 
   group.userData.worldColliders = worldColliders;

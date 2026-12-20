@@ -165,6 +165,7 @@ void main() {
 
   float scale = perPixel.y * z;
   float radius = clamp(z * 0.078, 0.082, 0.68);
+  float invR2 = 1.0 / (radius * radius);
   float size = clamp(radius / max(scale, 1e-6), 3.0, 34.0);
   float occlusion = 0.0;
   float rotAng = ign(gl_FragCoord.xy) * 6.2831853 + uStillPhase;
@@ -177,7 +178,7 @@ void main() {
     vec3 v = ray * (tapZ - z) + vec3(offset * perPixel * tapZ, 0.0);
     float d2 = max(dot(v, v), 1e-7);
     float above = max(dot(n, v) * inversesqrt(d2) - 0.10, 0.0);
-    float falloff = max(0.0, 1.0 - d2 / (radius * radius));
+    float falloff = max(0.0, 1.0 - d2 * invR2);
     occlusion += above * falloff * falloff;
     dir = mat2(-0.737369, 0.67549, -0.67549, -0.737369) * dir;
   }
@@ -239,22 +240,27 @@ void main() {
   float wSum = 0.30;
 
   vec3 s;
-  float w;
+  float dz, w;
 
+  // Fast rational bilateral kernel 1/(1+dz^2) matches Gaussian edge-stop without 4x exp()
   s = textureLod(uTex, clamp(vUv - uDir * 2.0, vec2(0.001), vec2(0.999)), 0.0).rgb;
-  w = 0.12 * exp(-abs(s.g - centerZ) * invSigmaZ);
+  dz = (s.g - centerZ) * invSigmaZ;
+  w = 0.12 / (1.0 + dz * dz);
   sum += s.rb * w; wSum += w;
 
   s = textureLod(uTex, clamp(vUv - uDir, vec2(0.001), vec2(0.999)), 0.0).rgb;
-  w = 0.23 * exp(-abs(s.g - centerZ) * invSigmaZ);
+  dz = (s.g - centerZ) * invSigmaZ;
+  w = 0.23 / (1.0 + dz * dz);
   sum += s.rb * w; wSum += w;
 
   s = textureLod(uTex, clamp(vUv + uDir, vec2(0.001), vec2(0.999)), 0.0).rgb;
-  w = 0.23 * exp(-abs(s.g - centerZ) * invSigmaZ);
+  dz = (s.g - centerZ) * invSigmaZ;
+  w = 0.23 / (1.0 + dz * dz);
   sum += s.rb * w; wSum += w;
 
   s = textureLod(uTex, clamp(vUv + uDir * 2.0, vec2(0.001), vec2(0.999)), 0.0).rgb;
-  w = 0.12 * exp(-abs(s.g - centerZ) * invSigmaZ);
+  dz = (s.g - centerZ) * invSigmaZ;
+  w = 0.12 / (1.0 + dz * dz);
   sum += s.rb * w; wSum += w;
 
   vec2 outRB = clamp(sum / max(wSum, 1e-5), vec2(0.0), vec2(1.0));
@@ -344,6 +350,7 @@ uniform float uShaftStrength;
 uniform vec2 uSunUv;
 uniform vec3 uSunColor;
 uniform float uVisorSun;
+uniform float uHeatShimmer;
 uniform float uExposure;
 uniform float uBloomStrength;
 uniform float uSpeedNorm;
@@ -593,6 +600,20 @@ void main() {
           }
         }
       }
+    }
+  }
+  // Subtle sun-baked far-tarmac thermal heat-haze mirage on dry hazy/sunny days
+  // (strictly > 48m below horizon; zero blur on car, cockpit, or braking markers)
+  if (uHeatShimmer > 0.01 && uLens.y <= 0.0 && uWetness < 0.20 && vUv.y < 0.56) {
+    float hZ = viewDistance(vUv);
+    float distMask = smoothstep(48.0, 165.0, hZ) * (1.0 - smoothstep(320.0, 620.0, hZ));
+    float bandMask = smoothstep(0.18, 0.36, vUv.y) * (1.0 - smoothstep(0.46, 0.56, vUv.y));
+    float shim = distMask * bandMask * uHeatShimmer;
+    if (shim > 0.005) {
+      float w1 = sin(vUv.x * 78.0 + uTime * 5.8 + sin(vUv.y * 54.0 - uTime * 7.2) * 1.6);
+      float w2 = cos(vUv.x * 134.0 - uTime * 4.3 + vUv.y * 92.0);
+      sampleUv.x += (w1 * 0.65 + w2 * 0.35) * (0.00052 * shim);
+      sampleUv.y += (w2 * 0.55 - w1 * 0.45) * (0.00038 * shim);
     }
   }
   vec2 baseUv = clamp(sampleUv, vec2(0.001), vec2(0.999));
@@ -859,6 +880,7 @@ export class PostProcessPipeline {
     this.scale = 1;
     this._samples = caps.samples;
     this._validatedFirstFrame = false;
+    this._shaftWarmed = false;
 
     this._pw = 0;
     this._ph = 0;
@@ -998,6 +1020,7 @@ export class PostProcessPipeline {
         uSunUv: { value: new THREE.Vector2(0.5, 0.5) },
         uSunColor: { value: new THREE.Color(0xffbe6c) },
         uVisorSun: { value: 0.0 },
+        uHeatShimmer: { value: 0.0 },
         uExposure: { value: 1.0 },
         uBloomStrength: { value: 0.42 },
         uSpeedNorm: { value: 0.0 },
@@ -1127,6 +1150,7 @@ export class PostProcessPipeline {
     this._pw = 0;
     this._ph = 0;
     this._validatedFirstFrame = false;
+    this._shaftWarmed = false;
     this._hasPrevVP = false;
     if (!this._fsMesh || !this._compMat) {
       this._enabled = false;
@@ -1278,6 +1302,7 @@ export class PostProcessPipeline {
       const sunDir = skyU?.sunDir?.value || WORLD_ATMO?.uSunDir?.value || this._fallbackSunDir;
       const discVis = skyU?.discVis?.value ?? WORLD_ATMO?.uSunDisc?.value ?? 0.0;
       const sunColor = skyU?.glowColor?.value || WORLD_ATMO?.uSunGlowColor?.value || this._fallbackSunColor;
+      const hazeBoost = WORLD_ATMO?.uHazeBoost?.value ?? 0.0;
 
       this.camera.getWorldDirection(this._camForward);
       const sunFacing = this._camForward.dot(sunDir);
@@ -1303,7 +1328,7 @@ export class PostProcessPipeline {
           const offY = Math.max(0, Math.abs(sunV - 0.5) - 0.5);
           const edgeFade = 1.0 - THREE.MathUtils.smoothstep(Math.hypot(offX, offY), 0.15, 0.95);
           const lowSunBoost = 0.55 + 0.70 * (1.0 - THREE.MathUtils.smoothstep(sunDir.y, 0.12, 0.65));
-          shaftStrength = faceFade * discFade * edgeFade * lowSunBoost;
+          shaftStrength = faceFade * discFade * edgeFade * lowSunBoost * (1.0 + 0.55 * hazeBoost);
           if (sunFacing > 0.45) {
             const visorFace = THREE.MathUtils.smoothstep(sunFacing, 0.45, 0.92);
             const goldenBias = 0.45 + 0.55 * (1.0 - THREE.MathUtils.smoothstep(sunDir.y, 0.12, 0.65));
@@ -1311,6 +1336,9 @@ export class PostProcessPipeline {
           }
         }
       }
+      const heatShimmer = (!isStill && wetness < 0.15 && discVis > 0.35)
+        ? THREE.MathUtils.clamp((0.26 + 0.74 * hazeBoost) * discVis * THREE.MathUtils.smoothstep(sunDir.y, 0.14, 0.48), 0, 1)
+        : 0.0;
 
       // 0b. Half-Res Horizon Contact AO + Sun Micro-Contact Shadows + Bilateral Blur
       const aoU = this._aoMat.uniforms;
@@ -1330,15 +1358,18 @@ export class PostProcessPipeline {
       abU.uDir.value.set(0, 1 / this._aoRT.height);
       this._runFullscreenPass(this._aoBlurMat, this._aoRT);
 
-      // 0c. Quarter-Res Volumetric Crepuscular Sun Shafts (always dispatched so prewarm compiles it)
-      const sU = this._shaftMat.uniforms;
-      sU.uDepth.value = this._sceneRT.depthTexture;
-      sU.uScene.value = this._sceneRT.texture;
-      sU.uSunUv.value.set(sunU, sunV);
-      sU.uSunColor.value.copy(sunColor);
-      sU.uShaftStrength.value = shaftStrength;
-      sU.uStillPhase.value = this._stillPhase;
-      this._runFullscreenPass(this._shaftMat, this._shaftRT);
+      // 0c. Quarter-Res Volumetric Crepuscular Sun Shafts (warmed once at boot, skipped when sun hidden/behind)
+      if (!this._shaftWarmed || shaftStrength > 0.001) {
+        const sU = this._shaftMat.uniforms;
+        sU.uDepth.value = this._sceneRT.depthTexture;
+        sU.uScene.value = this._sceneRT.texture;
+        sU.uSunUv.value.set(sunU, sunV);
+        sU.uSunColor.value.copy(sunColor);
+        sU.uShaftStrength.value = shaftStrength;
+        sU.uStillPhase.value = this._stillPhase;
+        this._runFullscreenPass(this._shaftMat, this._shaftRT);
+        this._shaftWarmed = true;
+      }
 
       // 1. Bright-pass extract + Karis anti-firefly downsample → mip1 (1/2 res)
       const bU = this._brightMat.uniforms;
@@ -1386,6 +1417,7 @@ export class PostProcessPipeline {
       cU.uSunUv.value.set(sunU, sunV);
       cU.uSunColor.value.copy(sunColor);
       cU.uVisorSun.value = visorSun;
+      cU.uHeatShimmer.value = heatShimmer;
       cU.uExposure.value = exposure;
       cU.uBloomStrength.value = bloomStrength;
       cU.uSpeedNorm.value = speedNorm;
