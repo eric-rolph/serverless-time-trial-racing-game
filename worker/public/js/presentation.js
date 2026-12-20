@@ -94,9 +94,11 @@ export function photoCamera(camera, car, photo) {
   return THREE.MathUtils.radToDeg(2*Math.atan(sensor/(2*photo.focal)));
 }
 
-// Place tripods by distance and heading change. Every shot owns an interval
-// along the course, including both halves of a hairpin. Seeking or reversing
-// therefore picks the same view as continuous forward playback.
+// Place tripods by distance and heading change with varied FOM Broadcast TV Director
+// archetypes: Kerbside Ground-Hog (low 0.45 m apex cam), Long-Lens Telephoto (compressed
+// 16-24° braking zone view), and Elevated Tracking Crane/Heli on fast sweepers.
+// Every shot owns a contiguous interval along the course so seeking or reversing picks
+// the exact same camera station as continuous forward playback.
 export function broadcastPlan(track) {
   const { center, tangent, width, up, S } = track;
   const positions = center.map(p=>new THREE.Vector3(...p));
@@ -114,14 +116,38 @@ export function broadcastPlan(track) {
     } while (end < S && (length < 34 || (length < 84 && bend < .78)));
     if (S-end < 7) end = S;
     const shot = shots.length;
-    const fraction = [.82,.28,.66,.88,.48,.72][shot%6];
+    // Pick FOM broadcast camera archetype from corner geometry & visual variety
+    let archetype;
+    if (bend >= 0.44 && (shot % 3 === 0 || (bend >= 0.72 && shot % 3 !== 2))) {
+      archetype = "kerbside";
+    } else if (bend < 0.36 && (shot % 3 === 2 || length >= 66)) {
+      archetype = "crane";
+    } else if (shot % 3 === 1 || bend >= 0.26) {
+      archetype = "telephoto";
+    } else {
+      archetype = shot % 2 === 0 ? "kerbside" : "crane";
+    }
+    const fraction = archetype === "telephoto"
+      ? 0.86
+      : archetype === "kerbside"
+        ? 0.62
+        : 0.46;
     const anchor = Math.min(end-1,Math.floor(first+(end-first)*fraction));
     const lane = Math.abs(signed) < .06 ? (shot%2 ? -1 : 1) : Math.sign(signed);
     normal.fromArray(up[anchor]);
     side.fromArray(tangent[anchor]).cross(normal).normalize();
-    const pos = positions[anchor].clone().addScaledVector(side, lane*(width[anchor]/2 + 1.12));
-    const height = [1.62,3.9,1.3,2.05,5.9,2.35][shot%6];
-    pos.addScaledVector(normal,height);
+    const standoff = archetype === "crane"
+      ? width[anchor] / 2 + 2.15
+      : archetype === "telephoto"
+        ? width[anchor] / 2 + 1.45
+        : width[anchor] / 2 + 1.18;
+    const pos = positions[anchor].clone().addScaledVector(side, lane * standoff);
+    const height = archetype === "kerbside"
+      ? 0.45
+      : archetype === "telephoto"
+        ? (shot % 2 ? 1.75 : 2.15)
+        : (bend < 0.22 ? 8.2 : 6.4);
+    pos.addScaledVector(normal, height);
     // Raise the lens when a crest would hide the far end of the shot.
     for (const edge of [first,end-1]) {
       const span = Math.abs(edge-anchor);
@@ -132,8 +158,16 @@ export function broadcastPlan(track) {
         if (clearance < .26) pos.y += (.26-clearance)/(1-u);
       }
     }
+    const tArr = tangent[anchor];
+    const tLen = Math.hypot(tArr[0], tArr[1], tArr[2]) || 1;
     stations.fill(shot,first,end);
-    shots.push({ pos, first, end });
+    shots.push({
+      pos,
+      first,
+      end,
+      archetype,
+      tangent: [tArr[0] / tLen, tArr[1] / tLen, tArr[2] / tLen],
+    });
     first = end;
   }
   return {shots, stations};
@@ -143,6 +177,8 @@ const direction = new THREE.Vector3(), forward = new THREE.Vector3();
 const _tvIdealTarget = new THREE.Vector3();
 const _tvSmoothedTarget = new THREE.Vector3();
 const _tvLastCarPos = new THREE.Vector3();
+const _tvCamPos = new THREE.Vector3();
+const _tvRivalPos = new THREE.Vector3();
 let _tvActiveShot = null;
 let _tvPendingShot = null;
 let _tvPendingFrames = 0;
@@ -160,7 +196,15 @@ export function resetBroadcastDirector() {
   _tvHasTarget = false;
 }
 
-export function filmPass(camera, car, shot, dtSec = null) {
+/**
+ * Position & zoom the FOM broadcast TV camera for `shot`.
+ * Returns vertical FOV (degrees) for full backward compatibility, and sets
+ * `camera.userData.tvDidCut` (`true`/`false`) + `camera.userData.tvArchetype`
+ * so `app.js` can snap FOV crisply on station cuts.
+ * Optional 5th arg `rival` (Vector3, `[x,y,z]`, `{ pos }`, or array of rivals)
+ * activates wheel-to-wheel midpoint framing when battling within 18 m.
+ */
+export function filmPass(camera, car, shot, dtSec = null, rival = null) {
   const dynamic = typeof dtSec === "number" && Number.isFinite(dtSec) && dtSec > 0;
   const nowMs = typeof performance !== "undefined" ? performance.now() : 0;
   const elapsedMs = _tvLastCallMs > -Infinity ? Math.max(0, nowMs - _tvLastCallMs) : 16.67;
@@ -199,16 +243,69 @@ export function filmPass(camera, car, shot, dtSec = null) {
   }
 
   const activeShot = _tvActiveShot || shot;
-  camera.position.copy(activeShot.pos);
-  direction.subVectors(activeShot.pos, car.position);
+  const archetype = activeShot.archetype || "telephoto";
+  _tvCamPos.copy(activeShot.pos);
+  // Subtle FOM elevated tracking crane/heli dolly drift along track tangent during dynamic playback
+  if (dynamic && archetype === "crane" && activeShot.tangent) {
+    const t = activeShot.tangent;
+    const along = (car.position.x - activeShot.pos.x) * t[0]
+      + (car.position.y - activeShot.pos.y) * t[1]
+      + (car.position.z - activeShot.pos.z) * t[2];
+    const dolly = THREE.MathUtils.clamp(along * 0.09, -2.2, 2.2);
+    _tvCamPos.x += t[0] * dolly;
+    _tvCamPos.y += t[1] * dolly;
+    _tvCamPos.z += t[2] * dolly;
+  }
+  camera.position.copy(_tvCamPos);
+  if (camera.userData) {
+    camera.userData.tvDidCut = didCut;
+    camera.userData.tvArchetype = archetype;
+  }
+
+  direction.subVectors(_tvCamPos, car.position);
   const distance = Math.max(.01, direction.length());
   forward.set(0, 0, 1).applyQuaternion(car.quaternion);
   const cosine = direction.dot(forward) / distance;
   const side = Math.sqrt(Math.max(0, 1 - cosine * cosine));
-  // Lead the car smoothly into open space, slightly wider during high-speed lateral whip-pass
+  // Lead the car smoothly into open space, tailored by camera archetype
   const approachBias = Math.max(0, cosine);
-  _tvIdealTarget.copy(car.position).addScaledVector(forward, (1.12 + 0.48 * approachBias) * side);
-  _tvIdealTarget.y += .48;
+  const leadScale = archetype === "kerbside" ? 0.85 : archetype === "telephoto" ? 1.0 : 1.18;
+  _tvIdealTarget.copy(car.position).addScaledVector(forward, (1.05 + 0.42 * approachBias) * side * leadScale);
+  _tvIdealTarget.y += archetype === "kerbside" ? 0.42 : 0.48;
+
+  // Optional wheel-to-wheel rival midpoint framing when battling within 18 m (zero allocs!)
+  let battleExtraHeight = 0;
+  if (dynamic && rival) {
+    let bestD2 = 18 * 18;
+    let found = false;
+    const checkRival = (r) => {
+      if (!r) return;
+      const p = r.pos ?? r.position ?? r;
+      const rx = typeof p.x === "number" ? p.x : p[0];
+      const ry = typeof p.y === "number" ? p.y : p[1];
+      const rz = typeof p.z === "number" ? p.z : p[2];
+      if (!Number.isFinite(rx) || !Number.isFinite(ry) || !Number.isFinite(rz)) return;
+      const dx = rx - car.position.x, dy = ry - car.position.y, dz = rz - car.position.z;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 > 0.25 && d2 < bestD2) {
+        bestD2 = d2;
+        _tvRivalPos.set(rx, ry + 0.45, rz);
+        found = true;
+      }
+    };
+    if (Array.isArray(rival)) {
+      if (typeof rival[0] === "number") checkRival(rival);
+      else for (let i = 0; i < rival.length; i++) checkRival(rival[i]);
+    } else {
+      checkRival(rival);
+    }
+    if (found) {
+      const rivalDist = Math.sqrt(bestD2);
+      const battleW = (1.0 - THREE.MathUtils.smoothstep(rivalDist, 5.0, 18.0)) * 0.42;
+      _tvIdealTarget.lerp(_tvRivalPos, battleW);
+      battleExtraHeight = rivalDist * 0.34 * battleW;
+    }
+  }
 
   // Smooth camera-operator fluid-head pan inertia (snaps cleanly on fresh cut or stateless call)
   if (!dynamic || didCut || !_tvHasTarget) {
@@ -216,27 +313,46 @@ export function filmPass(camera, car, shot, dtSec = null) {
     _tvHasTarget = dynamic;
   } else {
     const closeWhip = 1.0 - THREE.MathUtils.smoothstep(distance, 8.0, 42.0);
-    const panRate = 8.8 + 11.5 * closeWhip;
+    const panRate = (archetype === "kerbside" ? 11.2 : archetype === "crane" ? 7.6 : 9.0) + 11.5 * closeWhip;
     const blend = 1.0 - Math.exp(-panRate * dt);
     _tvSmoothedTarget.lerp(_tvIdealTarget, blend);
   }
   _tvLastCarPos.copy(car.position);
   camera.lookAt(_tvSmoothedTarget);
 
-  // Non-linear telephoto-compress-to-whip-pan zoom curve:
-  // Tight long-lens F1 compression on approach (distance > 48m), opening swiftly into a dramatic
-  // passing speed rush as the car whips past the tripod, while guaranteeing the full car stays cleanly in frame
-  // across 16:9, ultrawide 32:9, and narrow mobile portrait (390x844) aspect ratios.
+  // Archetype-tuned FOM broadcast lens zoom curve:
+  //   - Telephoto: tight 16-24° compressed braking-zone approach, opening cleanly <= 44° on pass
+  //   - Kerbside: low 0.45 m ground-hog apex framing, dramatic <= 58° whip-pass (zero 132° fisheye!)
+  //   - Crane: elevated sweeping lens 18-48° across fast sweepers
   const portrait = Math.max(1, 1.3 / camera.aspect);
-  const teleCompress = THREE.MathUtils.smoothstep(distance, 24.0, 96.0);
-  const passRush = 1.0 - THREE.MathUtils.smoothstep(distance, 5.5, 24.0);
-  const baseHeight = 6.7 + 2.6 * side + (dynamic ? 2.4 * passRush * (0.45 + 0.55 * side) : 0);
-  const distTerm = Math.min(3.2, distance * 0.047);
-  const shotHeight = dynamic
-    ? Math.max(6.4 + 2.4 * side, baseHeight * (1.0 - 0.24 * teleCompress) + distTerm * 0.85) * portrait
-    : (baseHeight + distTerm) * portrait;
+  if (!dynamic) {
+    const baseHeight = 6.7 + 2.6 * side;
+    const distTerm = Math.min(3.2, distance * 0.047);
+    const shotHeight = (baseHeight + distTerm) * portrait;
+    return THREE.MathUtils.radToDeg(2 * Math.atan(0.5 * shotHeight / distance));
+  }
+  const teleCompress = THREE.MathUtils.smoothstep(distance, 22.0, 88.0);
+  const passRush = 1.0 - THREE.MathUtils.smoothstep(distance, 5.5, 22.0);
+  let baseHeight;
+  let fovLo = 16.0;
+  let fovHi = 58.0;
+  if (archetype === "telephoto") {
+    baseHeight = 5.2 + 2.0 * side + 1.4 * passRush * (0.4 + 0.6 * side);
+    fovLo = 16.0;
+    fovHi = 44.0;
+  } else if (archetype === "crane") {
+    baseHeight = 6.2 + 2.2 * side + 1.2 * passRush;
+    fovLo = 18.0;
+    fovHi = 48.0;
+  } else {
+    baseHeight = 6.4 + 2.4 * side + 1.9 * passRush * (0.45 + 0.55 * side);
+    fovLo = 20.0;
+    fovHi = 58.0;
+  }
+  const distTerm = Math.min(2.8, distance * 0.042);
+  const shotHeight = (Math.max(5.0 + 1.8 * side, baseHeight * (1.0 - 0.28 * teleCompress) + distTerm * 0.78) + battleExtraHeight) * portrait;
   const rawFov = THREE.MathUtils.radToDeg(2 * Math.atan(0.5 * shotHeight / distance));
-  return dynamic ? THREE.MathUtils.clamp(rawFov, 12.5, 132.0) : rawFov;
+  return THREE.MathUtils.clamp(rawFov, fovLo, fovHi);
 }
 
 let _sharedContactTex = null;

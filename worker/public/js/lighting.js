@@ -10,7 +10,7 @@ const DEG = Math.PI / 180;
 const COND = {
   golden: {
     el: 14.5, az: 18, sunColor: 0xffc380, sunInt: 5.05,
-    hemiSky: 0x9ec0ff, hemiGround: 0x3e3748, hemiInt: 0.64,
+    hemiSky: 0x9ec0ff, hemiGround: 0x484054, hemiInt: 0.72,
     skyTop: 0x113d7d, skyHorizon: 0xffb878, skyBottom: 0x4a3d44,
     glowC: 0xffbe6c, haze: .78, disc: 1.0,
     cloudCover: .43, cirrusCover: .67, cloudTint: 0xffcc98, cloudShadow: 0x5c5870,
@@ -18,7 +18,7 @@ const COND = {
     fog: 0xdfb28a, fogNear: 145, fogFar: 1320,
     exposure: 1.05, bloomStrength: .34, bloomThreshold: 1.12,
     head: 0.0, glow: 0.68, pole: 0.0, atmoHaze: 0.36,
-    gradeLift: [-0.008, -0.004, 0.012], gradeGain: [1.055, 1.005, 0.945], gradeSat: 1.06,
+    gradeLift: [-0.004, -0.001, 0.012], gradeGain: [1.055, 1.005, 0.945], gradeSat: 1.06,
   },
   midday: {
     el: 48, az: 61, sunColor: 0xfff4dc, sunInt: 4.90,
@@ -69,16 +69,16 @@ const COND = {
     gradeLift: [-0.010, -0.004, 0.014], gradeGain: [0.955, 0.99, 1.055], gradeSat: 0.98,
   },
   night: {
-    el: 18, az: 245, sunColor: 0x86b0e4, sunInt: 0.16,
-    hemiSky: 0x1a2e52, hemiGround: 0x0b1220, hemiInt: 0.24,
-    skyTop: 0x020610, skyHorizon: 0x162744, skyBottom: 0x101726,
-    glowC: 0x4b70aa, haze: 0.14, disc: 0.0,
-    cloudCover: 0.26, cirrusCover: 0.30, cloudTint: 0x283d60, cloudShadow: 0x080f1d,
+    el: 18, az: 245, sunColor: 0x9bc4f6, sunInt: 0.16,
+    hemiSky: 0x243e6c, hemiGround: 0x0b1220, hemiInt: 0.24,
+    skyTop: 0x020610, skyHorizon: 0x1d3358, skyBottom: 0x162034,
+    glowC: 0x5c84c2, haze: 0.16, disc: 0.0,
+    cloudCover: 0.26, cirrusCover: 0.30, cloudTint: 0x324b74, cloudShadow: 0x0a1324,
     stars: 1.0, wetness: 0.0, envInt: 0.44,
     fog: 0x040812, fogNear: 92, fogFar: 690,
     exposure: 1.04, bloomStrength: 0.60, bloomThreshold: 0.92,
     head: 1.0, glow: 1.85, pole: 1.0, atmoHaze: 0.06,
-    gradeLift: [-0.012, -0.006, 0.016], gradeGain: [1.03, 1.00, 0.97], gradeSat: 1.04,
+    gradeLift: [-0.002, 0.001, 0.018], gradeGain: [1.03, 1.00, 0.97], gradeSat: 1.04,
   },
 };
 
@@ -892,16 +892,21 @@ void main() {
   // horizon is broken up by crisp alpine treeline silhouettes and bright sky reflection bands.
   float az = atan(d.z,d.x + .000001);
   float line = .018 + .18 * field(d * 1.28) + .082 * (field(d * 6.4) - .5);
-  vec3 ground = mix(bottomColor * .48, fogColor * .15, smoothstep(-.22,.04,d.y));
+  float nightLampVis = poleVis * starVis;
+  vec3 ground = mix(bottomColor * (.48 + .20 * nightLampVis), fogColor * .18, smoothstep(-.22,.04,d.y));
   skyCol = mix(ground, skyCol, smoothstep(line - .012,line + .012,d.y));
   // Crisp solar specular highlight lobe for automotive clearcoat & visor glint.
   skyCol += glowColor * discVis * pow(cosPos, 520.0) * 42.0;
-  float nightLampVis = poleVis * starVis;
   if (nightLampVis > 0.01) {
     float lamps = pow(max(.5 + .5 * cos(az * 7.0), 0.0), 64.0);
     float ring = (d.y - .30) * 20.0;
     vec3 lampColor = mix(vec3(.98,.92,.84), vec3(.84,.92,1.), .5 + .5 * cos(az * 3.0));
-    skyCol += lampColor * (lamps * exp(-ring*ring) * nightLampVis * 11.0);
+    skyCol += lampColor * (lamps * exp(-ring*ring) * nightLampVis * 13.5);
+    // Overhead 5000K FIA stadium floodlight canopy wash (neutral-warm RGB so crimson/red & carbon bodywork stays sculpted at night)
+    float domeWash = smoothstep(0.02, 0.70, d.y);
+    skyCol += vec3(0.56, 0.60, 0.74) * (domeWash * nightLampVis * 0.88);
+    // Grazing floodlight rim fill band along the horizon for rear-wing & diffuser silhouette separation
+    skyCol += vec3(0.42, 0.44, 0.56) * (exp(-ring * ring * 0.14) * nightLampVis * 0.72);
   }
   #endif
   gl_FragColor = vec4(max(skyCol,vec3(0.0)),1.0);
@@ -1096,7 +1101,7 @@ class PaintProbe {
     }
   }
 
-  stepLive(renderer, scene, sun, sunFar, pmrem, position, envId, idle, timeSec = Infinity, deferFilter = false) {
+  stepLive(renderer, scene, sun, sunFar, pmrem, position, envId, idle, timeSec = Infinity, deferFilter = false, paceInterval = 0.028) {
     if (!renderer || typeof renderer.render !== "function" || !pmrem) {
       return false;
     }
@@ -1106,7 +1111,13 @@ class PaintProbe {
       this._liveFace = 0;
       this._liveReady = false;
       this._lastLiveFaceT = -Infinity;
-      this.applyTexture(null);
+      // Double-buffered swap: keep previous filtered PaintProbe envMap bound while updating
+      // faces 0..5 into liveCube so AUTO clock ticks & weather switches never flash black/sky!
+      if (this.liveFiltered) {
+        this.applyTexture(this.liveFiltered.texture);
+      } else {
+        this.applyTexture(null);
+      }
     }
     if (idle && this._liveReady && this.liveOrigin.distanceToSquared(position) < 0.04) {
       this.applyTexture(this.liveFiltered?.texture ?? null);
@@ -1117,9 +1128,9 @@ class PaintProbe {
       this.applyTexture(this.liveFiltered?.texture ?? null);
       return true;
     }
-    // Refresh-rate-independent ~36 Hz face pacing (~6 full cubemaps/sec): prevents
+    // Refresh-rate-independent face pacing (default ~36 Hz, scaled by quality tier): prevents
     // 144/165 Hz displays from baking 27 cubemaps/sec while keeping clearcoat motion silky.
-    if (this._liveReady && Number.isFinite(timeSec) && Math.abs(timeSec - this._lastLiveFaceT) < 0.028) {
+    if (this._liveReady && Number.isFinite(timeSec) && Math.abs(timeSec - this._lastLiveFaceT) < paceInterval) {
       this.applyTexture(this.liveFiltered?.texture ?? null);
       return true;
     }
@@ -1184,9 +1195,9 @@ class PaintProbe {
       renderer.xr.enabled = xr;
       renderer.setRenderTarget(target, prevFace, prevMip);
     }
-    if (this._liveReady) {
+    if (this._liveReady || this.liveFiltered) {
       this.applyTexture(this.liveFiltered?.texture ?? null);
-    } else if (!this.liveFiltered) {
+    } else {
       this.applyTexture(null);
     }
     return this._liveReady;
@@ -1398,7 +1409,11 @@ export class Lighting {
     this._farShadowDir = new THREE.Vector3();
     this._lastFarParked = null;
     this._lastFarCond = null;
+    this._lastFarUpdateT = -Infinity;
     this._farInitialized = false;
+    this._qualityTier = 0;
+    this._externalFastSky = false;
+    this._inCtor = true;
     this._wasParked = false;
     this._shadowDir = new THREE.Vector3();
     this._shadowCar = new THREE.Vector3();
@@ -1418,8 +1433,31 @@ export class Lighting {
 
     if (!(scene.background instanceof THREE.Color)) scene.background = new THREE.Color();
     this.update();
+    this._inCtor = false;
     // Bake only the first requested sky, after the saved preset is applied.
     this._initPMREM();
+  }
+
+  /**
+   * Optional FrameBudget quality tier selector (zero shader recompiles, zero allocations):
+   *   0 = ultra (full 22-step clouds, 36 Hz PaintProbe, 8m Cascade-1)
+   *   1 = high/fastSky (7-step clouds, ~22 Hz PaintProbe, 12m Cascade-1)
+   *   2 = performance (7-step clouds, ~12 Hz PaintProbe, 16m Cascade-1, tighter shadow radius)
+   */
+  setQualityTier(tier = 0) {
+    const t = tier >= 2 ? 2 : tier >= 1 ? 1 : 0;
+    this._qualityTier = t;
+    if (this.domeUniforms?.uFastSky) {
+      this.domeUniforms.uFastSky.value = (this._externalFastSky || t >= 1) ? 1.0 : 0.0;
+    }
+    if (this.sun?.shadow) {
+      this.sun.shadow.radius = t >= 2 ? 1.2 : 1.6;
+    }
+    return t;
+  }
+
+  get qualityTier() {
+    return this._qualityTier;
   }
 
   /** Enable PROBE_LAYER (29) on sky, lights, track & macro ambience so wet reflections and PaintProbe share one fast layer. */
@@ -1530,12 +1568,14 @@ export class Lighting {
       return;
     }
     if (isAuto) {
-      this._autoEnvRT?.dispose();
+      const prevAuto = this._autoEnvRT;
       this._autoEnvRT = rt;
+      this.scene.environment = rt.texture;
+      prevAuto?.dispose();
     } else {
       this._envCache.set(envId, rt);
+      this.scene.environment = rt.texture;
     }
-    this.scene.environment = rt.texture;
   }
 
   /**
@@ -1695,7 +1735,8 @@ export class Lighting {
     this.scene.add(this.dome);
     this.scene.userData.apexSky = this.dome;
     this.scene.userData.setFastSky = (fast) => {
-      this.domeUniforms.uFastSky.value = fast ? 1.0 : 0.0;
+      this._externalFastSky = Boolean(fast);
+      this.domeUniforms.uFastSky.value = (this._externalFastSky || this._qualityTier >= 1) ? 1.0 : 0.0;
     };
 
     // Subtle soft atmospheric lens veil sprite (primary crisp HDR solar disc
@@ -1982,7 +2023,8 @@ export class Lighting {
         return;
       }
       this._probe ??= new PaintProbe(this.scene, this.car, this.dome);
-      this._probe.stepLive(this.renderer, this.scene, this.sun, this.sunFar, this._pmrem, this.car.position, envId, idle, timeSec, deferFilter);
+      const paceInterval = this._qualityTier >= 2 ? 0.083 : (this._qualityTier === 1 ? 0.045 : 0.028);
+      this._probe.stepLive(this.renderer, this.scene, this.sun, this.sunFar, this._pmrem, this.car.position, envId, idle, timeSec, deferFilter, paceInterval);
     } catch {
       // Keep the sky IBL if the GPU cannot allocate a half-float cubemap.
       this._probe?.dispose();
@@ -2089,9 +2131,12 @@ export class Lighting {
       Math.sin(azr) * Math.cos(el),
     ).normalize();
 
-    // Scale Cascade-0 normalBias smoothly with sun elevation so grazing sunset shadows stay crisp without Peter-Panning.
+    // Scale Cascade-0 & Cascade-1 normalBias smoothly with sun elevation so grazing sunset shadows stay crisp without Peter-Panning.
     const sunElSin = Math.max(0.32, this._dir.y);
     this.sun.shadow.normalBias = Math.min(0.038, (0.011 / sunElSin) * (parked ? 0.58 : 1.0));
+    if (!this._inCtor) {
+      this.sunFar.shadow.normalBias = Math.min(0.06, 0.020 / Math.max(0.25, this._dir.y));
+    }
 
     // ---- Stabilize the shadow map in light space.
     const p = this.car.position;
@@ -2147,11 +2192,20 @@ export class Lighting {
 
     const farShadow = this.sunFar.shadow;
     farShadow.autoUpdate = false;
-    const farDirty = !farShadow.map || !this._farInitialized ||
-      this._farSnapPos.distanceToSquared(this._lastFarSnap) >= 64.0 ||
+    const discNow = this._f("disc");
+    const farShiftSq = this._farSnapPos.distanceToSquared(this._lastFarSnap);
+    // Weather-aware shadow gating: when directional sun disc is invisible (overcast/wet/night),
+    // throttle Cascade 1 (sunFar) cadence cleanly to 32m / <= 4 Hz to save GPU ms with zero visual loss.
+    const farDistThreshSq = discNow < 0.02
+      ? 1024.0
+      : (this._qualityTier >= 2 ? 256.0 : (this._qualityTier === 1 ? 144.0 : 64.0));
+    const farTimeReady = discNow >= 0.02 || !Number.isFinite(this._lastFarUpdateT) ||
+      t < this._lastFarUpdateT || (t - this._lastFarUpdateT) >= 0.25;
+    const farStateChanged = !farShadow.map || !this._farInitialized ||
       !this._farShadowDir.equals(this._dir) ||
       parked !== this._lastFarParked ||
       this.conditionKey !== this._lastFarCond;
+    const farDirty = farStateChanged || (farShiftSq >= farDistThreshSq && farTimeReady);
     if (farDirty) {
       this.sunFar.target.position.copy(this._farSnapPos);
       this.sunFar.target.updateMatrixWorld();
@@ -2161,6 +2215,7 @@ export class Lighting {
       this._farShadowDir.copy(this._dir);
       this._lastFarParked = parked;
       this._lastFarCond = this.conditionKey;
+      this._lastFarUpdateT = t;
       this._farInitialized = true;
       farShadow.needsUpdate = true;
     }
@@ -2244,12 +2299,33 @@ export class Lighting {
     }
 
     // ---- Subtle additive atmospheric sun halo veil (primary HDR disc is in DOME_FRAG)
+    // Attenuate gently when dense cumulus/overcast clouds pass across the sun direction so
+    // additive solar sprites never burn artificially through thick storm clouds.
     this.sunDisc.visible = this.sunHalo.visible = disc > 0.01;
     if (this.sunDisc.visible) {
       this.sunDisc.position.copy(skyOrigin).addScaledVector(this._dir, SUN_DIST);
       this.sunHalo.position.copy(this.sunDisc.position);
-      this.sunDisc.material.opacity = disc * 0.22;
-      this.sunHalo.material.opacity = disc * 0.48;
+      const cloudCov = U.cloudCover.value;
+      let cloudOcc = THREE.MathUtils.smoothstep(cloudCov, 0.48, 0.88) * 0.72;
+      const cImg = WORLD_ATMO.uCloudShadowMap?.value?.image;
+      if (cImg?.data && cImg.width > 0 && cImg.height > 0 && cloudCov > 0.12) {
+        const sunProjScale = 320.0 / Math.max(this._dir.y, 0.24);
+        const px = skyOrigin.x + this._dir.x * sunProjScale;
+        const pz = skyOrigin.z + this._dir.z * sunProjScale;
+        const uRaw = px * 0.00294 + t * 0.0042 + 0.16;
+        const vRaw = pz * 0.00294 - t * 0.0016 + 0.60;
+        const uFrac = uRaw - Math.floor(uRaw);
+        const vFrac = vRaw - Math.floor(vRaw);
+        const ix = Math.min(cImg.width - 1, Math.floor(uFrac * cImg.width));
+        const iy = Math.min(cImg.height - 1, Math.floor(vFrac * cImg.height));
+        const cSample = cImg.data[(iy * cImg.width + ix) * 4] / 255.0;
+        const covThresh = Math.min(0.55, Math.max(0.12, 0.16 + cloudCov * 0.44));
+        const localShade = THREE.MathUtils.smoothstep(cSample, 1.0 - covThresh - 0.065, 1.0 - covThresh + 0.065);
+        cloudOcc = Math.max(cloudOcc, localShade * THREE.MathUtils.smoothstep(cloudCov, 0.18, 0.55) * 0.62);
+      }
+      const sunCloudVis = Math.max(0.14, 1.0 - cloudOcc);
+      this.sunDisc.material.opacity = disc * 0.22 * sunCloudVis;
+      this.sunHalo.material.opacity = disc * 0.48 * sunCloudVis;
       this.sunDisc.material.color.copy(this._mix("glowC")).lerp(this._c2.set(0xffffff), 0.55);
       this.sunHalo.material.color.copy(this.sunDisc.material.color);
     }

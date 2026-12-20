@@ -52,6 +52,7 @@ export class CockpitFeel {
       rollOffset: 0,
       lookYaw: 0,
       rackKick: 0,
+      gradeRoll: 0,
     };
     this.prevComp = new Float32Array(4);
     this._headScale = 0.65;
@@ -89,6 +90,9 @@ export class CockpitFeel {
     this.buzzPhase = 0;
     this.enginePhase = 0;
     this.draftPhase = 0;
+    this.scrapePhase = 0;
+    this.wheelDmgPhase = 0;
+    this.misfirePhase = 0;
     this.kerbBuzzEnv = 0;
     this.kerbBuzzSide = 0;
     this.out.headX = 0;
@@ -98,6 +102,7 @@ export class CockpitFeel {
     this.out.rollOffset = 0;
     this.out.lookYaw = 0;
     this.out.rackKick = 0;
+    this.out.gradeRoll = 0;
   }
 
   /** Zero-allocation high-G crash whiplash impulse in chassis-local coordinates
@@ -168,6 +173,10 @@ export class CockpitFeel {
     horizonLock = 0.65,
     headMotion = 0.65,
     stableView = false,
+    subtickShock = 0,
+    scrapeIntensity = 0,
+    wheelDamage = 0,
+    engineDamage = 0,
   } = {}) {
     const dt = clamp(finite(dtSec, 1 / 60), 0.001, 0.05);
     const hLock = clamp(finite(horizonLock, 0.65), 0, 1);
@@ -289,6 +298,41 @@ export class CockpitFeel {
       rackBump = clamp(((d1 - d0) * 0.022 + seamKickF * 0.018) * moving * (0.4 + 0.6 * motion), -0.065, 0.065);
     }
 
+    // Optional 400 Hz accumulated peak corner compression velocity & bumpstop hit:
+    // preserves sharp kerb/bottom-out impulses that happen between 60 Hz display frames.
+    if (!idle && subtickShock) {
+      let subMaxVel = 0;
+      let subBumpstop = 0;
+      let subAsym = 0;
+      if (typeof subtickShock === "number") {
+        subMaxVel = Math.max(0, finite(subtickShock));
+        if (subMaxVel > 1.8) subBumpstop = clamp((subMaxVel - 1.8) / 1.4, 0, 1);
+      } else if (typeof subtickShock === "object") {
+        subMaxVel = Math.max(0, finite(subtickShock.maxVel));
+        subBumpstop = clamp(finite(subtickShock.bumpstop), 0, 1);
+        subAsym = clamp(finite(subtickShock.asymVel), -2.5, 2.5);
+      }
+      if (moving > 0.15) {
+        if (subMaxVel > 0.24) {
+          const extraVel = Math.max(0, Math.min(2.2, subMaxVel) - Math.abs(heaveImp));
+          if (extraVel > 0.05) heaveImp -= extraVel * 0.42;
+        }
+        if (Math.abs(subAsym) > 0.24) {
+          const hitEnv = clamp((Math.abs(subAsym) - 0.24) / 0.95, 0, 1);
+          if (hitEnv >= this.kerbBuzzEnv) {
+            this.kerbBuzzEnv = hitEnv;
+            this.kerbBuzzSide = Math.sign(subAsym) || 1;
+          }
+          rackBump = clamp(rackBump + subAsym * 0.016 * moving * (0.4 + 0.6 * motion), -0.065, 0.065);
+        }
+        if (subBumpstop > 0.02) {
+          heaveImp -= subBumpstop * 0.85 * moving;
+          pitchImp -= subBumpstop * 0.30 * moving;
+          rackBump = clamp(rackBump + (this.kerbBuzzSide || 1) * subBumpstop * 0.024 * (0.4 + 0.6 * motion), -0.065, 0.065);
+        }
+      }
+    }
+
     // Sequential dogbox shift impulse (crisp mechanical longitudinal surge + torque-cut pitch kick + driveline thud)
     if (!idle && gear != null && this.prevGear != null && gear !== this.prevGear && moving > 0.2) {
       const shiftEnergy = 0.82 + 0.32 * clamp(spd / 55, 0, 1);
@@ -405,6 +449,63 @@ export class CockpitFeel {
       }
     }
 
+    // Floor-plank / chassis scrape chatter, punctured/bent-wheel cyclic rotation throb,
+    // and engine-misfire carbon-tub shudder (all strictly zero when omitted or idle).
+    let dmgHeave = 0;
+    let dmgRoll = 0;
+    let dmgPitch = 0;
+    let dmgRack = 0;
+    const scrapeAmt = clamp(finite(scrapeIntensity), 0, 1);
+    if (!idle && scrapeAmt > 0.01 && (shockGain > 0 || motion > 0)) {
+      this.scrapePhase = (this.scrapePhase + dt * (112 + clamp(spd, 0, 85) * 0.65)) % (Math.PI * 200);
+      const sp = this.scrapePhase;
+      const sWave = Math.sin(sp) + 0.52 * Math.sin(sp * 1.73 + 0.8) - 0.31 * Math.cos(sp * 2.31);
+      const sLatWave = Math.cos(sp * 1.41 + 0.5);
+      const sEnv = scrapeAmt * (0.35 + 0.65 * moving);
+      dmgHeave += sWave * 0.38 * sEnv;
+      dmgRoll += sLatWave * 0.24 * sEnv;
+      dmgPitch += sWave * 0.20 * sEnv;
+      dmgRack += sLatWave * 0.095 * sEnv * (0.4 + 0.6 * motion);
+    }
+    let wDmgMax = 0;
+    let wDmgAsym = 0;
+    if (wheelDamage) {
+      if (typeof wheelDamage === "number") {
+        wDmgMax = clamp(finite(wheelDamage), 0, 1);
+      } else if (wheelDamage.length >= 4) {
+        const d0 = clamp(finite(wheelDamage[0]), 0, 1);
+        const d1 = clamp(finite(wheelDamage[1]), 0, 1);
+        const d2 = clamp(finite(wheelDamage[2]), 0, 1);
+        const d3 = clamp(finite(wheelDamage[3]), 0, 1);
+        wDmgMax = Math.max(d0, d1, d2, d3);
+        wDmgAsym = clamp((d1 + d3) - (d0 + d2), -1, 1);
+      }
+    }
+    if (!idle && wDmgMax > 0.02 && moving > 0.05 && (shockGain > 0 || motion > 0)) {
+      // Wheel-rotation cyclic throb (tire radius ~0.33 m, clamped below 60 FPS Nyquist)
+      const wheelOmega = Math.min(138, spd / 0.33);
+      this.wheelDmgPhase = (this.wheelDmgPhase + dt * wheelOmega) % (Math.PI * 200);
+      const wp = this.wheelDmgPhase;
+      const throb = Math.sin(wp) + 0.42 * Math.sin(wp * 2.0 + 0.6);
+      const wEnv = wDmgMax * moving;
+      dmgHeave += throb * 0.44 * wEnv;
+      dmgRoll += throb * (0.18 + 0.24 * Math.abs(wDmgAsym)) * (wDmgAsym !== 0 ? Math.sign(wDmgAsym) : 1) * wEnv;
+      dmgRack += Math.sin(wp + 0.4) * 0.105 * wEnv * (0.4 + 0.6 * motion);
+    }
+    const engDmg = clamp(finite(engineDamage), 0, 1);
+    if (!idle && engDmg > 0.02 && rpmVal > 300 && shockGain > 0) {
+      const misFreq = 38 + clamp((rpmVal - 800) / 6500, 0, 1) * 58;
+      this.misfirePhase = (this.misfirePhase + dt * misFreq) % (Math.PI * 200);
+      const mp = this.misfirePhase;
+      // Lumpy irregular cylinder-cut beat
+      const gate = Math.max(0, Math.sin(mp * 0.37 + 1.2));
+      const misWave = Math.sin(mp) * (0.35 + 0.65 * gate);
+      dmgHeave += misWave * 0.32 * engDmg;
+      dmgPitch += misWave * 0.28 * engDmg;
+      dmgRoll += Math.cos(mp * 0.71) * 0.16 * engDmg;
+      dmgRack += Math.sin(mp * 0.89) * 0.032 * engDmg * (0.4 + 0.6 * motion);
+    }
+
     // 2nd-order critically/near-critically damped spring-mass neck integration
     // Substep if dt > 1/60 to guarantee unconditional stability on low-FPS frames
     const steps = dt > 0.022 ? 2 : 1;
@@ -430,21 +531,21 @@ export class CockpitFeel {
         understeerRelease = unloadSign * clamp(rackDropRate * 0.0011 * understeerEnv * moving * (0.4 + 0.6 * motion), 0, 0.14);
       }
     }
-    const rackDrive = idle ? 0 : clamp(dRack * 0.00055 * moving * (0.4 + 0.6 * motion) + understeerRelease + buzzRack + aeroRack + draftRack + engRack + rackBump, -0.20, 0.20);
+    const rackDrive = idle ? 0 : clamp(dRack * 0.00055 * moving * (0.4 + 0.6 * motion) + understeerRelease + buzzRack + aeroRack + draftRack + engRack + dmgRack + rackBump, -0.20, 0.20);
 
     for (let s = 0; s < steps; s++) {
       // Vertical heave (wn = 26 rad/s, zeta = 0.72 -> taut formula-car seat & HANS feel)
-      const aHeave = -676 * this.heave - 37.4 * this.heaveVel + (heaveImp * 0.65 + gravelJolt + aeroHeave + draftHeave + engHeave + buzzHeave) * shockGain * 22;
+      const aHeave = -676 * this.heave - 37.4 * this.heaveVel + (heaveImp * 0.65 + gravelJolt + aeroHeave + draftHeave + engHeave + buzzHeave + dmgHeave) * shockGain * 22;
       this.heaveVel += aHeave * h;
       this.heave = clamp(this.heave + this.heaveVel * h, -0.016, 0.016);
 
       // Roll micro-shock (wn = 22 rad/s, zeta = 0.78)
-      const aRoll = -484 * this.rollShock - 34.3 * this.rollShockVel + (rollImp + aeroRoll + draftRoll + engRoll + buzzRoll) * shockGain * 7.8;
+      const aRoll = -484 * this.rollShock - 34.3 * this.rollShockVel + (rollImp + aeroRoll + draftRoll + engRoll + buzzRoll + dmgRoll) * shockGain * 7.8;
       this.rollShockVel += aRoll * h;
       this.rollShock = clamp(this.rollShock + this.rollShockVel * h, -0.11, 0.11);
 
       // Pitch micro-shock (wn = 20 rad/s, zeta = 0.80)
-      const aPitch = -400 * this.pitchShock - 32.0 * this.pitchShockVel - (pitchImp + aeroPitch + draftPitch + engPitch + buzzPitch) * shockGain * 5.6;
+      const aPitch = -400 * this.pitchShock - 32.0 * this.pitchShockVel - (pitchImp + aeroPitch + draftPitch + engPitch + buzzPitch + dmgPitch) * shockGain * 5.6;
       this.pitchShockVel += aPitch * h;
       this.pitchShock = clamp(this.pitchShock + this.pitchShockVel * h, -0.14, 0.14);
 
@@ -469,18 +570,23 @@ export class CockpitFeel {
     }
 
     // Smooth, responsive speed-gated Look-to-Apex (natural foveal turn anticipation, max ±6.0°)
-    // Countersteer conflict guard: when catching a rear oversteer slide (steer opposing latG or
-    // vehicle lateral velocity slip), damp the opposing steer cue and track corner/exit slip so
-    // the driver's gaze stays locked INTO the corner instead of snapping away from the apex!
+    // Countersteer conflict guard (verified against chassis +X left / +Z forward / +Y yaw):
+    //   In a LEFT corner (+latG) with tail stepping out RIGHT:
+    //     • velocity points right of nose -> velSlip = atan2(vLat, vFwd) < 0
+    //     • kernel rear slip_angle = atan2(-v_lat, denom) > 0
+    //     • driver countersteers RIGHT -> steer < 0
+    //   Therefore countersteer satisfies st * sLat < 0, st * vSlip > 0, and st * rearSlipAvg < 0!
     const st = clamp(finite(steer), -1, 1);
     const steerCue = Math.sign(st) * Math.pow(Math.abs(st), 0.90);
     const vSlip = clamp(finite(velSlip), -0.45, 0.45);
     const oppSteerLat = st * sLat < -0.06 ? clamp((-st * sLat - 0.06) / 0.45, 0, 1) : 0;
-    const oppSteerSlip = (Math.abs(vSlip) > 0.05 && st * vSlip < 0)
+    const oppSteerVel = (Math.abs(vSlip) > 0.05 && st * vSlip > 0)
       ? clamp((Math.abs(vSlip) - 0.05) / 0.18, 0, 1)
-      : (Math.abs(rearSlipAvg) > 0.09 && st * rearSlipAvg > 0)
-        ? clamp((Math.abs(rearSlipAvg) - 0.09) / 0.20, 0, 1)
-        : 0;
+      : 0;
+    const oppSteerRear = (Math.abs(rearSlipAvg) > 0.09 && st * rearSlipAvg < 0)
+      ? clamp((Math.abs(rearSlipAvg) - 0.09) / 0.20, 0, 1)
+      : 0;
+    const oppSteerSlip = Math.max(oppSteerVel, oppSteerRear);
     const counterBlend = clamp(Math.max(oppSteerLat, oppSteerSlip), 0, 1);
     const effSteerTerm = steerCue * 0.074 * (1 - 0.80 * counterBlend);
     const effLatTerm = clamp(sLat, -2.5, 2.5) * (0.019 + 0.022 * counterBlend);
@@ -505,6 +611,7 @@ export class CockpitFeel {
     this.out.rollOffset = clamp(-this.rollShock + gRollLean, -0.12, 0.12);
     this.out.lookYaw = this.lookYaw;
     this.out.rackKick = clamp(this.rackKick, -0.038, 0.038);
+    this.out.gradeRoll = this.gradeRoll;
     return this.out;
   }
 }

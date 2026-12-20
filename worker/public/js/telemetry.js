@@ -12,12 +12,22 @@ const TRACE_HZ = 100;
 const TRACE_LEN = TRACE_HZ * 4;
 const TRAIL_LEN = 45;
 const GRAVITY = 9.81;
+const STATIC_WEIGHT_N = 13243; // AR-01 nominal 1350 kg static weight (N)
+const MAX_SUSP_TRAVEL_M = 0.25;
+const DRAW_MIN_MS = 16; // 60 Hz cap for 2D Skia telemetry redraws
+const G_METER_MAX = 3.0; // 3.0 G full scale (1G / 2G / 3G rings)
 const ROW_STRIDE = 55;
 const INIT_ROW_CAP = 2560; // ~128 s at 20 Hz without reallocation
-const G_TRAIL_PALETTE = Array.from(
-  { length: 64 },
-  (_, i) => `rgba(34,224,208,${(0.55 * (i / 63)).toFixed(3)})`,
-);
+// 4 batched alpha buckets for zero-allocation G-force breadcrumb trail (4 strokes vs 44)
+const G_TRAIL_BUCKETS = Object.freeze([
+  "rgba(34,224,208,0.12)",
+  "rgba(34,224,208,0.26)",
+  "rgba(34,224,208,0.44)",
+  "rgba(34,224,208,0.68)",
+]);
+function tempColor(t) {
+  return t > 115 ? "#ff9563" : t < 60 ? "#81caff" : "#90eab5";
+}
 const TIRE_CHANNELS = [
   ["tireLoad", "load", "_n", 1], ["tireFx","fx","_n",1], ["tireFy","fy","_n",1],
   ["tireCore","core","_c",2], ["tireGrip","thermal_grip","",4], ["tireUtilization","utilization","",4],
@@ -217,6 +227,7 @@ export class TelemetryHUD {
     this.lastTick = 0;
     this.contactSource = null;
     this.contactFrame = -1;
+    this._lastDrawMs = -Infinity;
     this.lockup = false;
     this.preLock = false;
   }
@@ -240,6 +251,7 @@ export class TelemetryHUD {
 
   toggle() {
     this.visible = !this.visible;
+    if (this.visible) this._lastDrawMs = -Infinity;
     if (this.canvas) this.canvas.style.display = this.visible ? "block" : "none";
     return this.visible;
   }
@@ -267,6 +279,7 @@ export class TelemetryHUD {
     this.lastTick = 0;
     this.contactSource = null;
     this.contactFrame = -1;
+    this._lastDrawMs = -Infinity;
     this.lockup = false;
     this.preLock = false;
   }
@@ -427,6 +440,8 @@ export class TelemetryHUD {
 
   // Each dot is a force vector. Rotate lateral force into the driver's view
   // (+Fy is left) and express the radius as a fraction of available grip.
+  // Also displays Surface vs. Core temps, thermal grip %, suspension travel /
+  // bumpstop micro-bars, and live aero downforce + F/R balance readout.
   drawTires(canvas, state, sim, wet) {
     if (innerHeight <= 605 || innerWidth <= 805) return;
     const tick = Math.floor(state.tick / 8);
@@ -434,48 +449,131 @@ export class TelemetryHUD {
     this.contactFrame = tick;
     this.contactSource = sim;
     const c = canvas.getContext("2d", { willReadFrequently: true });
-    c.setTransform(2,0,0,2,0,0);
-    c.clearRect(0,0,212,124);
+    c.setTransform(2, 0, 0, 2, 0, 0);
+    c.clearRect(0, 0, 212, 124);
     c.textAlign = "left";
-    c.font = '700 11px "Titillium Web",sans-serif';
+    c.font = '700 10px "Titillium Web",sans-serif';
     c.fillStyle = "#f4f7ff";
-    c.fillText("TIRE FORCES",12,18);
+    c.fillText("TIRE FORCES", 8, 13);
     c.textAlign = "right";
     c.fillStyle = wet ? "#70dafa" : "#b2bdce";
-    c.fillText(wet ? "WET" : "DRY",200,18);
+    c.fillText(wet ? "WET" : "DRY", 204, 13);
+
     const hubs = driverWheelIndices(state);
-    for (let n=0; n<4; n++) {
-      const i = hubs[n], x = 30 + n%2*99, y = 48 + (n>>1)*47;
-      const load = sim.tireLoad(i), t = sim.tireTemp(i);
-      const u = Math.max(0, Math.min(1, sim.tireUtilization(i)));
-      const fx = sim.tireFx(i), fy = sim.tireFy(i);
-      const scale = 16*u/Math.max(1e-5,Math.hypot(fx,fy));
-      const px = x - fy*scale, py = y - fx*scale;
-      const color = u >= .98 ? "#ff604e" : u > .83 ? "#ffc15a" : "#62eddb";
+    const wheels = state.wheels;
+    const r = 14;
+    let totalLoad = 0;
+    let frontLoad = 0;
+    for (let n = 0; n < 4; n++) {
+      const i = hubs[n];
+      const ox = n % 2 === 0 ? 6 : 109;
+      const x = ox + 21;
+      const y = 41 + (n >> 1) * 44;
+      const load = sim.tireLoad(i) ?? 0;
+      const tSurf = sim.tireTemp(i) ?? 0;
+      const tCore = sim.tireCore?.(i);
+      const tGrip = sim.tireGrip?.(i);
+      const u = Math.max(0, Math.min(1, sim.tireUtilization(i) ?? 0));
+      const fx = sim.tireFx(i) ?? 0;
+      const fy = sim.tireFy(i) ?? 0;
+      totalLoad += load;
+      if (n < 2) frontLoad += load;
+
+      // 1. Suspension travel / bumpstop vertical micro-bar (compression / 0.25 m)
+      const comp = wheels?.[i]?.compression ?? 0;
+      const trav = Math.max(0, Math.min(1, comp / MAX_SUSP_TRAVEL_M));
+      const barH = r * 2;
+      const barTop = y - r;
+      c.fillStyle = "rgba(233,237,244,0.14)";
+      c.fillRect(ox, barTop, 4, barH);
+      const fillH = trav * barH;
+      c.fillStyle = trav >= 0.90 ? "#ff4b42" : trav >= 0.78 ? "#ffc15a" : "#58c7e8";
+      c.fillRect(ox, barTop + barH - fillH, 4, fillH);
+      // 90% bumpstop threshold tick
+      c.fillStyle = "rgba(255,96,78,0.65)";
+      c.fillRect(ox, barTop + barH * 0.10, 4, 1);
+
+      // 2. Tire friction circle & force vector
+      const scale = (r * u) / Math.max(1e-5, Math.hypot(fx, fy));
+      const px = x - fy * scale;
+      const py = y - fx * scale;
+      const color = u >= 0.98 ? "#ff604e" : u > 0.83 ? "#ffc15a" : "#62eddb";
       c.beginPath();
-      c.arc(x,y,16,0,2*Math.PI);
+      c.arc(x, y, r, 0, 2 * Math.PI);
       c.strokeStyle = "#7b8b9d";
       c.lineWidth = 1;
       c.stroke();
       c.beginPath();
-      c.moveTo(x-16,y); c.lineTo(x+16,y); c.moveTo(x,y-16); c.lineTo(x,y+16);
+      c.moveTo(x - r, y); c.lineTo(x + r, y);
+      c.moveTo(x, y - r); c.lineTo(x, y + r);
       c.strokeStyle = "#435163";
       c.stroke();
-      c.beginPath(); c.moveTo(x,y); c.lineTo(px,py);
-      c.lineWidth = 1.6; c.strokeStyle = color; c.stroke();
-      c.beginPath(); c.arc(px,py,2.8,0,Math.PI*2);
+      c.beginPath(); c.moveTo(x, y); c.lineTo(px, py);
+      c.lineWidth = 1.5; c.strokeStyle = color; c.stroke();
+      c.beginPath(); c.arc(px, py, 2.5, 0, Math.PI * 2);
       c.fillStyle = load > 0 ? color : "#647181"; c.fill();
+
+      // 3. Compact right-side readout: Surface °C + Grip %, Core °C + S/C bar, Load kN
+      const tx = ox + 39;
       c.textAlign = "left";
-      c.font = '700 11px "Titillium Web",sans-serif';
+      c.font = '700 9.5px "Titillium Web",sans-serif';
       c.fillStyle = "#bbc6d9";
-      c.fillText(WHEEL_NAMES[n].toUpperCase(),x+23,y-3);
-      c.font = '700 12px "JetBrains Mono",monospace';
-      c.fillStyle = t > 115 ? "#ff9563" : t < 60 ? "#81caff" : "#90eab5";
-      c.fillText(Math.round(t)+"°",x+42,y-3);
+      c.fillText(WHEEL_NAMES[n].toUpperCase(), tx, y - 6);
+      c.font = '700 10px "JetBrains Mono",monospace';
+      c.fillStyle = tempColor(tSurf);
+      c.fillText(Math.round(tSurf) + "°", tx + 14, y - 6);
+      if (Number.isFinite(tGrip) && tGrip > 0) {
+        const gPct = Math.round(tGrip * 100);
+        c.font = '600 8.5px "JetBrains Mono",monospace';
+        c.fillStyle = gPct >= 98 ? "#90eab5" : gPct >= 93 ? "#ffc15a" : "#81caff";
+        c.fillText(gPct + "%", tx + 39, y - 6);
+      }
+
+      // Surface vs. Core temperature indicator (core °C + dual stacked heat bars)
+      const hasCore = Number.isFinite(tCore);
+      c.font = '600 8.5px "JetBrains Mono",monospace';
+      c.fillStyle = "#8a98ad";
+      c.fillText("C", tx, y + 4);
+      c.fillStyle = hasCore ? tempColor(tCore) : "#8a98ad";
+      c.fillText(hasCore ? Math.round(tCore) + "°" : "—", tx + 7, y + 4);
+      // Dual 22 px thermal strip: top = Surface (20..130°C), bottom = Core (20..130°C)
+      const stripX = tx + 34;
+      const stripW = 24;
+      const surfNorm = Math.max(0, Math.min(1, (tSurf - 20) / 110));
+      const coreNorm = hasCore ? Math.max(0, Math.min(1, (tCore - 20) / 110)) : surfNorm;
+      c.fillStyle = "rgba(233,237,244,0.12)";
+      c.fillRect(stripX, y - 2, stripW, 2.5);
+      c.fillRect(stripX, y + 1.5, stripW, 2.5);
+      c.fillStyle = tempColor(tSurf);
+      c.fillRect(stripX, y - 2, stripW * surfNorm, 2.5);
+      c.fillStyle = hasCore ? tempColor(tCore) : "#62eddb";
+      c.fillRect(stripX, y + 1.5, stripW * coreNorm, 2.5);
+
+      // Vertical load in kN
       c.fillStyle = "#f6f8fc";
-      c.font = '10px "JetBrains Mono",monospace';
-      c.fillText(state.tick ? (load / 1000).toFixed(2)+" kN" : "— kN",x+23,y+11);
+      c.font = '9px "JetBrains Mono",monospace';
+      c.fillText(state.tick ? (load / 1000).toFixed(2) + " kN" : "— kN", tx, y + 14);
     }
+
+    // 4. Compact live Aero Downforce (+X.X kN) & F/R Balance footer
+    c.fillStyle = "rgba(233,237,244,0.12)";
+    c.fillRect(8, 106, 196, 1);
+    c.font = '600 9px "JetBrains Mono",monospace';
+    c.textAlign = "left";
+    const aeroN = state.tick ? Math.max(0, totalLoad - STATIC_WEIGHT_N) : 0;
+    const aeroKn = aeroN / 1000;
+    c.fillStyle = aeroKn > 0.25 ? "#62eddb" : "#9aa8bd";
+    c.fillText(state.tick ? `DF +${aeroKn.toFixed(1)} kN` : "DF — kN", 8, 118);
+    c.textAlign = "right";
+    if (state.tick && totalLoad > 500) {
+      const fPct = Math.max(0, Math.min(100, Math.round((frontLoad / totalLoad) * 100)));
+      c.fillStyle = "#dbe4f0";
+      c.fillText(`BAL ${fPct}/${100 - fPct} F/R`, 204, 118);
+    } else {
+      c.fillStyle = "#9aa8bd";
+      c.fillText("BAL —", 204, 118);
+    }
+    c.textAlign = "left";
   }
 
   _drawSeries(ctx, arr, color, gx, gy, gw, gh, yOffset, yScale, lw = 1.6) {
@@ -504,8 +602,11 @@ export class TelemetryHUD {
     ctx.fillRect(x, gy + gh - h, barW, h);
   }
 
-  draw(ffb) {
+  draw(ffb, nowMs = undefined) {
     if (!this.visible || !this.ctx) return;
+    const now = Number.isFinite(nowMs) ? nowMs : (typeof performance !== "undefined" ? performance.now() : 0);
+    if (now - this._lastDrawMs < DRAW_MIN_MS) return;
+    this._lastDrawMs = now;
     const ctx = this.ctx;
     ctx.clearRect(0, 0, this.w, this.h);
 
@@ -541,11 +642,18 @@ export class TelemetryHUD {
     const bx = 176;
     const barW = 7;
     if (this.preLock && !this.lockup) {
-      ctx.save();
-      ctx.shadowColor = "#ffb32c";
-      ctx.shadowBlur = 7;
+      // Fast dual-stroke amber highlight (replaces slow software ctx.shadowBlur)
+      const bh = Math.max(0, Math.min(1, this.brake)) * gh;
+      if (bh > 0.5) {
+        ctx.fillStyle = "rgba(255,179,44,0.28)";
+        ctx.fillRect(bx - 2, gy + gh - bh - 1, barW + 4, bh + 2);
+      }
       this._drawBar(ctx, bx, gy, barW, gh, this.brake, "#ffb32c");
-      ctx.restore();
+      if (bh > 0.5) {
+        ctx.strokeStyle = "rgba(255,216,120,0.82)";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(bx - 0.5, gy + gh - bh - 0.5, barW + 1, bh + 1);
+      }
     } else {
       this._drawBar(ctx, bx, gy, barW, gh, this.brake, this.lockup ? "#ff2e22" : "#ff4b42");
     }
@@ -567,48 +675,71 @@ export class TelemetryHUD {
     ctx.fillText("T", bx + 12, gy + gh + 13);
     ctx.fillText(ffb ? "F" : "–", bx + 23, gy + gh + 13);
 
-    // ---- 3. 2D G-Force Friction Circle (right 92 px) -----------------------
+    // ---- 3. 3.0 G Dynamic 2D Friction Circle (right 92 px) -----------------
     const cx = 258, cy = 53, rad = 38;
+    const gScale = rad / G_METER_MAX;
+    const gClamp = G_METER_MAX + 0.05;
+
+    // Dark outer halo + 3G / 2G / 1G rings + crosshairs
     ctx.strokeStyle = "rgba(5,9,15,0.6)";
     ctx.lineWidth = 3;
     ctx.beginPath(); ctx.arc(cx, cy, rad, 0, Math.PI * 2); ctx.stroke();
 
-    ctx.strokeStyle = "rgba(233,237,244,0.22)";
+    ctx.strokeStyle = "rgba(233,237,244,0.24)";
     ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.arc(cx, cy, rad, 0, Math.PI * 2); ctx.stroke(); // 1.5 G outer ring
+    ctx.beginPath(); ctx.arc(cx, cy, rad, 0, Math.PI * 2); ctx.stroke(); // 3.0 G outer ring
+    ctx.strokeStyle = "rgba(233,237,244,0.14)";
+    ctx.beginPath();
+    ctx.arc(cx, cy, rad * (2 / G_METER_MAX), 0, Math.PI * 2); // 2.0 G ring
+    ctx.moveTo(cx + rad * (1 / G_METER_MAX), cy);
+    ctx.arc(cx, cy, rad * (1 / G_METER_MAX), 0, Math.PI * 2); // 1.0 G ring
+    ctx.stroke();
     ctx.strokeStyle = "rgba(233,237,244,0.12)";
-    ctx.beginPath(); ctx.arc(cx, cy, rad * (1 / 1.5), 0, Math.PI * 2); ctx.stroke(); // 1.0 G ring
     ctx.beginPath();
     ctx.moveTo(cx - rad, cy); ctx.lineTo(cx + rad, cy);
     ctx.moveTo(cx, cy - rad); ctx.lineTo(cx, cy + rad);
     ctx.stroke();
 
-    const gScale = rad / 1.5;
+    // Subtle 1G / 2G / 3G ring markers (cleanly spaced, zero overlap)
+    ctx.font = '600 7.5px "JetBrains Mono", monospace';
+    ctx.fillStyle = "rgba(219,228,240,0.48)";
+    ctx.textAlign = "left";
+    ctx.fillText("1", cx + 2.5, cy - rad * (1 / G_METER_MAX) + 2);
+    ctx.fillText("2", cx + 2.5, cy - rad * (2 / G_METER_MAX) + 2);
+    ctx.fillText("3G", cx + rad * 0.68, cy - rad * 0.76);
 
-    // Breadcrumb trail (ring buffer, oldest -> newest, zero allocations)
-    if (this.gTrailCount > 1) {
-      let idx0 = (this.gTrailHead - this.gTrailCount + TRAIL_LEN) % TRAIL_LEN;
-      let x0 = cx + Math.max(-1.6, Math.min(1.6, this.gTrailLat[idx0])) * gScale;
-      let y0 = cy - Math.max(-1.6, Math.min(1.6, this.gTrailLon[idx0])) * gScale;
+    // Batched breadcrumb trail: 4 alpha buckets (4 strokes instead of 44, zero allocations)
+    const count = this.gTrailCount;
+    if (count > 1) {
+      const segs = count - 1;
+      const nBuckets = G_TRAIL_BUCKETS.length;
       ctx.lineWidth = 1.6;
-      for (let i = 1; i < this.gTrailCount; i++) {
-        const idx = (this.gTrailHead - this.gTrailCount + i + TRAIL_LEN) % TRAIL_LEN;
-        const x1 = cx + Math.max(-1.6, Math.min(1.6, this.gTrailLat[idx])) * gScale;
-        const y1 = cy - Math.max(-1.6, Math.min(1.6, this.gTrailLon[idx])) * gScale;
-        ctx.strokeStyle = G_TRAIL_PALETTE[Math.min(63, Math.round((i * 63) / this.gTrailCount))];
-        ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
-        x0 = x1;
-        y0 = y1;
+      for (let b = 0; b < nBuckets; b++) {
+        const s0 = Math.floor((b * segs) / nBuckets);
+        const s1 = Math.floor(((b + 1) * segs) / nBuckets);
+        if (s1 <= s0) continue;
+        ctx.strokeStyle = G_TRAIL_BUCKETS[b];
+        ctx.beginPath();
+        for (let i = s0; i <= s1; i++) {
+          const idx = (this.gTrailHead - count + i + TRAIL_LEN) % TRAIL_LEN;
+          const px = cx + Math.max(-gClamp, Math.min(gClamp, this.gTrailLat[idx])) * gScale;
+          const py = cy - Math.max(-gClamp, Math.min(gClamp, this.gTrailLon[idx])) * gScale;
+          if (i === s0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
       }
     }
 
-    // Live G dot
-    const gxDot = cx + Math.max(-1.6, Math.min(1.6, this.latG)) * gScale;
-    const gyDot = cy - Math.max(-1.6, Math.min(1.6, this.lonG)) * gScale;
+    // Live G dot (fast dual-layer glow, zero shadowBlur)
+    const gxDot = cx + Math.max(-gClamp, Math.min(gClamp, this.latG)) * gScale;
+    const gyDot = cy - Math.max(-gClamp, Math.min(gClamp, this.lonG)) * gScale;
+    ctx.fillStyle = "rgba(34,224,208,0.28)";
+    ctx.beginPath(); ctx.arc(gxDot, gyDot, 5.8, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = "#ffffff";
     ctx.strokeStyle = "#22e0d0";
     ctx.lineWidth = 1.5;
-    ctx.beginPath(); ctx.arc(gxDot, gyDot, 3.6, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.arc(gxDot, gyDot, 3.4, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
 
     // Numeric G readout
     ctx.font = '600 10px "JetBrains Mono", monospace';

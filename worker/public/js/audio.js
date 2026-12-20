@@ -241,7 +241,7 @@ function reflections(ctx, from, to) {
   const wallBody = filter(ctx, "bandpass", 1800, 0.9);
   from.connect(wallBody);
   const slapTaps = [];
-  for (const [sec, pan, maxLevel] of [[.0048, -0.88, 0.34], [.0056, 0.88, 0.34]]) {
+  for (const [sec, pan, maxLevel] of [[.0048, -0.88, 0.56], [.0056, 0.88, 0.56]]) {
     const delay = ctx.createDelay(.02);
     delay.delayTime.value = sec;
     const g = gain(ctx, 0);
@@ -250,7 +250,7 @@ function reflections(ctx, from, to) {
     wallBody.connect(delay).connect(g).connect(side).connect(to);
     slapTaps.push({ delay: delay.delayTime, gain: g.gain, baseSec: sec, maxLevel, pan });
   }
-  return { bodyFreq: body.frequency, bodyQ: body.Q, taps, slapTaps };
+  return { bodyFreq: body.frequency, bodyQ: body.Q, wallBodyFreq: wallBody.frequency, taps, slapTaps };
 }
 
 /**
@@ -580,6 +580,11 @@ export class EngineAudio {
     this._exhaustPopAfter = 0;
     this._gridRpm = 900;
     this._radioClickAfter = 0;
+    this._prevDrsOpen = false;
+    this._drsClickAfter = 0;
+    this._shiftPipArmed = true;
+    this._shiftPipAfter = 0;
+    this._shiftPipGear = null;
     this.resetMotion();
   }
 
@@ -625,6 +630,11 @@ export class EngineAudio {
     this._decelG = 0;
     this._shiftLash = 0;
     this._prevOpening = 0;
+    this._prevDrsOpen = false;
+    this._drsClickAfter = 0;
+    this._shiftPipArmed = true;
+    this._shiftPipAfter = 0;
+    this._shiftPipGear = null;
     this.setDamageState(0, 0, 0, 0, false);
     if (!keepRivals) this.updateRivals(null);
     if (this.ctx && this.wallAir) {
@@ -886,7 +896,7 @@ export class EngineAudio {
     gearShaper.oversample = "2x";
     const gearBody = filter(ctx, "bandpass", 2200, 1.45);
     const gearCasePeak = filter(ctx, "peaking", 1420, 2.2);
-    gearCasePeak.gain.value = 3.2;
+    gearCasePeak.gain.value = 4.6;
     this.gearCaseFreq = gearCasePeak.frequency;
     const gearLevel = gain(ctx);
     gearShaper.connect(gearBody).connect(gearCasePeak).connect(gearLevel).connect(ch.gears);
@@ -970,25 +980,41 @@ export class EngineAudio {
       v.airFreq = airBp.frequency;
     }
 
-    // Pre-allocated zero-GC Cockpit Radio PTT Squelch strip (1.8 kHz band-limited squelch + cockpit static transient)
+    // Pre-allocated zero-GC In-Ear Directional Cockpit Radio & Helmet Upshift Pip strip
+    // Routed via guarded StereoPannerNode + radioGate directly to master (bypasses vehicle compressor,
+    // cleanly silenced by toggleMute / mix.master / setStill).
     {
+      this.radioGate = gain(ctx, 1);
+      this.radioGate.connect(this.master);
+      this.radioPan = typeof ctx.createStereoPanner === "function" ? ctx.createStereoPanner() : null;
+      const radioDest = this.radioPan ? (this.radioPan.connect(this.radioGate), this.radioPan) : this.radioGate;
       const radioNoiseSrc = ctx.createBufferSource();
       radioNoiseSrc.buffer = buffer;
       radioNoiseSrc.loop = true;
       const radioBp = filter(ctx, "bandpass", 1820, 2.4);
       const radioNoiseEnv = gain(ctx, 0);
-      radioNoiseSrc.connect(radioBp).connect(radioNoiseEnv).connect(this.bus);
+      radioNoiseSrc.connect(radioBp).connect(radioNoiseEnv).connect(radioDest);
       radioNoiseSrc.start(t, 0.67);
       const radioOsc = ctx.createOscillator();
       radioOsc.type = "sine";
       radioOsc.frequency.value = 1780;
       const radioToneEnv = gain(ctx, 0);
-      radioOsc.connect(radioToneEnv).connect(this.bus);
+      radioOsc.connect(radioToneEnv).connect(radioDest);
       radioOsc.start(t);
       this.radioNoiseEnv = radioNoiseEnv.gain;
       this.radioNoiseFreq = radioBp.frequency;
       this.radioToneFreq = radioOsc.frequency;
       this.radioToneEnv = radioToneEnv.gain;
+
+      // Zero-alloc pre-allocated F1 cockpit/T-cam helmet upshift tone oscillator
+      const shiftPipOsc = ctx.createOscillator();
+      shiftPipOsc.type = "sine";
+      shiftPipOsc.frequency.value = 2520;
+      const shiftPipEnv = gain(ctx, 0);
+      shiftPipOsc.connect(shiftPipEnv).connect(this.radioGate);
+      shiftPipOsc.start(t);
+      this.shiftPipFreq = shiftPipOsc.frequency;
+      this.shiftPipEnv = shiftPipEnv.gain;
     }
 
     // High-speed pit-wall / barrier / start-gantry stereo aerodynamic pressure whoosh (uses pinkBuf)
@@ -1205,9 +1231,9 @@ export class EngineAudio {
     });
     this.roadGrain = noiseVoice(ctx, buffer, this.roadFallbackGate, 0.19, 215, 0.85);
     this.gravel = noiseVoice(ctx, buffer, this.roadFallbackGate, 0.25, 320, 0.85);
-    // Titanium skid-block floor-scrape resonant dual-band metallic hiss on high-speed bottom-out
-    this.floorScrapeLo = noiseVoice(ctx, buffer, ch.road, 1.92, 2600, 3.4);
-    this.floorScrapeHi = noiseVoice(ctx, buffer, ch.road, 2.37, 4750, 2.6);
+    // Titanium skid-block floor & kerb-spark crackle dual-band metallic hiss (strictly routed to ch.road)
+    this.floorScrapeLo = noiseVoice(ctx, crackleBuf, ch.road, 0.42, 2600, 3.0);
+    this.floorScrapeHi = noiseVoice(ctx, crackleBuf, ch.road, 1.17, 4750, 2.4);
     // Telemetry-synced fallback brake bands (gated to 0 whenever ar01-brakes AudioWorklet is live)
     this.brakes = noiseVoice(ctx, buffer, this.brakeFallbackGate, 0.44, 3720, 14);
     this.brakePad = noiseVoice(ctx, buffer, this.brakeFallbackGate, 0.58, 1280, 1.35);
@@ -1491,6 +1517,7 @@ export class EngineAudio {
     target(this.playback.gain, value ? 0 : 1, t, 0.012);
     if (this.impactGate) target(this.impactGate.gain, value ? 0 : 1, t, 0.012);
     if (this.crowdGate) target(this.crowdGate.gain, value ? 0 : 1, t, 0.025);
+    if (this.radioGate) target(this.radioGate.gain, value ? 0 : 1, t, 0.015);
   }
 
   /** Trigger a realistic stadium crowd cheer eruption (sector beat, PB, beat ghost, or P1 record). */
@@ -1511,6 +1538,16 @@ export class EngineAudio {
       applause = Math.min(1.12, 1.04 * k);
       decay = 0.39;
       horn = 0.80;
+    } else if (kind === "overtake_p1") {
+      burst = Math.min(1.32, 1.15 * k);
+      applause = Math.min(1.10, 1.02 * k);
+      decay = 0.42;
+      horn = 0.72;
+    } else if (kind === "overtake") {
+      burst = Math.min(1.02, 0.78 * k);
+      applause = Math.min(0.92, 0.72 * k);
+      decay = 0.56;
+      horn = 0;
     } else if (kind === "pb") {
       burst = Math.min(1.15, 0.92 * k);
       applause = Math.min(1.0, 0.86 * k);
@@ -1576,10 +1613,11 @@ export class EngineAudio {
         continue;
       }
       const distFactor = clamp(1 - r.dist / 56, 0, 1);
-      const prox = distFactor * distFactor;
+      const prox = Math.pow(distFactor, 1.55);
       const doppler = clamp(finite(r.doppler, 1), 0.78, 1.26);
       const rpm = clamp(finite(r.rpm, 3200), 900, 8200);
       const load = clamp(finite(r.throttle, 0.5), 0.08, 1);
+      const rBrake = clamp(finite(r.brake, 0), 0, 1);
       // Real rival speed for passing air-whoosh (defaults to 0 so parked cars NEVER emit phantom whoosh!)
       const rSpeed = clamp(finite(r.speed, 0), 0, 120);
       const detune = 1 + (i - 1.5) * 0.008;
@@ -1612,22 +1650,29 @@ export class EngineAudio {
       v.id = rId;
       v.prevGear = rGear;
       v.prevRpm = rpm;
-      target(v.vol.gain, prox * (0.062 + 0.082 * load) * cockAtten, t, 0.040);
+      target(v.vol.gain, prox * (0.115 + 0.145 * load) * cockAtten, t, 0.040);
       if (v.airGain && v.airFreq) {
-        const whoosh = rSpeed > 0.5 ? prox * prox * fade(rSpeed, 14, 58) * 0.14 * cockAtten : 0;
+        const dopBoost = 0.42 + 0.58 * clamp(Math.abs(doppler - 1) / 0.14, 0, 1);
+        const brakeAir = rBrake > 0.55 ? fade(rBrake, 0.55, 0.95) * fade(rSpeed, 14, 48) * 0.085 : 0;
+        const whoosh = rSpeed > 0.5
+          ? (prox * prox * fade(rSpeed, 14, 58) * 0.34 * dopBoost + prox * brakeAir) * cockAtten
+          : 0;
+        const brakeShift = rBrake > 0.55 ? 1 + 0.42 * fade(rBrake, 0.55, 0.95) : 1;
         target(v.airGain, whoosh, t, 0.03);
-        target(v.airFreq, clampHz((320 + rSpeed * 9.5) * doppler, 240, 1650, nyq), t, 0.03);
+        target(v.airFreq, clampHz((320 + rSpeed * 9.5) * doppler * brakeShift, 240, 2200, nyq), t, 0.03);
       }
       if (v.pan) target(v.pan.pan, clamp(finite(r.pan, 0), -0.92, 0.92), t, 0.038);
     }
   }
 
   /**
-   * Authentic Cockpit Radio PTT Squelch transient for live Race Engineer / Spotter callouts.
-   * Strictly zero-allocation (drives pre-allocated 1.8 kHz band-limited radio strip) and safe
-   * when muted or unstarted.
+   * Authentic In-Ear Cockpit Radio PTT Squelch & Directional Spotter / Engineer audio cues.
+   * Strictly zero-allocation (drives pre-allocated radio strip routed directly to master) and safe
+   * when muted, unstarted, or on mono AudioContexts without StereoPannerNode.
+   * Optional 2nd arg `opts`: cue string (`"car_left"|"car_right"|"three_wide"|"yellow_ahead"|
+   * `"clear_left"|"clear_right"|"engineer"|"pit-crew"|"final_lap"`) or `{ code, source, pan }`.
    */
-  playRadioClick(opening = true) {
+  playRadioClick(opening = true, opts = null) {
     if (!this.audible || !this.ctx || !this.radioNoiseEnv || !this.radioToneEnv) return;
     const t = this.ctx.currentTime;
     if (t < this._radioClickAfter) return;
@@ -1637,30 +1682,107 @@ export class EngineAudio {
     const tEnv = this.radioToneEnv;
     const nFreq = this.radioNoiseFreq;
     const tFreq = this.radioToneFreq;
+    const code = typeof opts === "string"
+      ? opts
+      : (typeof opts?.code === "string" && opts.code) ? opts.code : (typeof opts?.source === "string" ? opts.source : "");
+    let panVal = 0;
+    if (opts && typeof opts === "object" && Number.isFinite(opts.pan)) {
+      panVal = clamp(opts.pan, -0.9, 0.9);
+    } else if (code === "car_left" || code === "clear_left") {
+      panVal = -0.82;
+    } else if (code === "car_right" || code === "clear_right") {
+      panVal = 0.82;
+    }
+    if (this.radioPan) setParamAt(this.radioPan.pan, panVal, t, -1, 1);
+
     nEnv.cancelScheduledValues(t);
     tEnv.cancelScheduledValues(t);
     tFreq.cancelScheduledValues(t);
-    if (opening) {
-      setParamAt(nFreq, clampHz(1840, 400, 3200, nyq), t, 20, nyq);
-      setParamAt(nEnv, 0, t, 0, 1);
-      rampLin(nEnv, 0.065, t + 0.003, 0, 1);
-      rampLin(nEnv, 0.028, t + 0.026, 0, 1);
-      rampLin(nEnv, 0, t + 0.046, 0, 1);
-      setParamAt(tFreq, clampHz(1740, 400, 3200, nyq), t, 20, nyq);
-      rampExp(tFreq, clampHz(1920, 400, 3200, nyq), t + 0.020, 20, nyq);
-      setParamAt(tEnv, 0, t, 0, 1);
-      rampLin(tEnv, 0.048, t + 0.002, 0, 1);
-      rampLin(tEnv, 0, t + 0.024, 0, 1);
-    } else {
+    if (!opening) {
       setParamAt(nFreq, clampHz(1620, 400, 3200, nyq), t, 20, nyq);
       setParamAt(nEnv, 0, t, 0, 1);
-      rampLin(nEnv, 0.052, t + 0.002, 0, 1);
-      rampLin(nEnv, 0, t + 0.032, 0, 1);
+      rampLin(nEnv, 0.11, t + 0.002, 0, 1);
+      rampLin(nEnv, 0, t + 0.036, 0, 1);
       setParamAt(tFreq, clampHz(1480, 400, 3200, nyq), t, 20, nyq);
-      rampExp(tFreq, clampHz(1220, 400, 3200, nyq), t + 0.018, 20, nyq);
+      rampExp(tFreq, clampHz(1180, 400, 3200, nyq), t + 0.020, 20, nyq);
       setParamAt(tEnv, 0, t, 0, 1);
-      rampLin(tEnv, 0.036, t + 0.002, 0, 1);
-      rampLin(tEnv, 0, t + 0.020, 0, 1);
+      rampLin(tEnv, 0.072, t + 0.002, 0, 1);
+      rampLin(tEnv, 0, t + 0.022, 0, 1);
+      return;
+    }
+
+    if (code === "car_left" || code === "car_right") {
+      // Directional L/R in-ear radar double-pip
+      setParamAt(nFreq, clampHz(1920, 400, 3200, nyq), t, 20, nyq);
+      setParamAt(nEnv, 0, t, 0, 1);
+      rampLin(nEnv, 0.135, t + 0.003, 0, 1);
+      rampLin(nEnv, 0.045, t + 0.028, 0, 1);
+      rampLin(nEnv, 0, t + 0.052, 0, 1);
+      const pipHz = clampHz(1580, 400, 3200, nyq);
+      setParamAt(tFreq, pipHz, t, 20, nyq);
+      setParamAt(tEnv, 0, t, 0, 1);
+      rampLin(tEnv, 0.145, t + 0.002, 0, 1);
+      rampLin(tEnv, 0, t + 0.032, 0, 1);
+      setParamAt(tEnv, 0, t + 0.048, 0, 1);
+      rampLin(tEnv, 0.145, t + 0.050, 0, 1);
+      rampLin(tEnv, 0, t + 0.082, 0, 1);
+    } else if (code === "three_wide" || code === "yellow_ahead") {
+      // Urgent centered triple-pulse alert
+      setParamAt(nFreq, clampHz(2120, 400, 3400, nyq), t, 20, nyq);
+      setParamAt(nEnv, 0, t, 0, 1);
+      rampLin(nEnv, 0.15, t + 0.003, 0, 1);
+      rampLin(nEnv, 0.05, t + 0.032, 0, 1);
+      rampLin(nEnv, 0, t + 0.058, 0, 1);
+      const alertHz = clampHz(code === "yellow_ahead" ? 2240 : 2060, 400, 3600, nyq);
+      setParamAt(tFreq, alertHz, t, 20, nyq);
+      setParamAt(tEnv, 0, t, 0, 1);
+      for (let k = 0; k < 3; k++) {
+        const s0 = t + k * 0.048;
+        setParamAt(tEnv, 0, s0, 0, 1);
+        rampLin(tEnv, 0.16, s0 + 0.002, 0, 1);
+        rampLin(tEnv, 0, s0 + 0.030, 0, 1);
+      }
+    } else if (code === "clear_left" || code === "clear_right") {
+      // Clean directional rising confirmation pip
+      setParamAt(nFreq, clampHz(1760, 400, 3200, nyq), t, 20, nyq);
+      setParamAt(nEnv, 0, t, 0, 1);
+      rampLin(nEnv, 0.095, t + 0.002, 0, 1);
+      rampLin(nEnv, 0, t + 0.032, 0, 1);
+      setParamAt(tFreq, clampHz(1180, 400, 3200, nyq), t, 20, nyq);
+      rampExp(tFreq, clampHz(1480, 400, 3200, nyq), t + 0.034, 20, nyq);
+      setParamAt(tEnv, 0, t, 0, 1);
+      rampLin(tEnv, 0.115, t + 0.002, 0, 1);
+      rampLin(tEnv, 0, t + 0.038, 0, 1);
+    } else if (
+      code === "engineer" || code === "pit-crew" || code === "pit-control" || code === "final_lap"
+      || code === "cloudflare-workers-ai" || code === "deterministic-fallback" || code === "local-offline-fallback"
+    ) {
+      // Authentic F1 pit-wall two-tone "BEEP-BEEP"
+      setParamAt(nFreq, clampHz(1880, 400, 3200, nyq), t, 20, nyq);
+      setParamAt(nEnv, 0, t, 0, 1);
+      rampLin(nEnv, 0.14, t + 0.003, 0, 1);
+      rampLin(nEnv, 0.048, t + 0.030, 0, 1);
+      rampLin(nEnv, 0, t + 0.056, 0, 1);
+      setParamAt(tFreq, clampHz(1680, 400, 3400, nyq), t, 20, nyq);
+      setParamAt(tEnv, 0, t, 0, 1);
+      rampLin(tEnv, 0.145, t + 0.002, 0, 1);
+      rampLin(tEnv, 0, t + 0.040, 0, 1);
+      setParamAt(tFreq, clampHz(2080, 400, 3600, nyq), t + 0.054, 20, nyq);
+      setParamAt(tEnv, 0, t + 0.054, 0, 1);
+      rampLin(tEnv, 0.145, t + 0.056, 0, 1);
+      rampLin(tEnv, 0, t + 0.100, 0, 1);
+    } else {
+      // Default boosted opening PTT squelch click
+      setParamAt(nFreq, clampHz(1840, 400, 3200, nyq), t, 20, nyq);
+      setParamAt(nEnv, 0, t, 0, 1);
+      rampLin(nEnv, 0.135, t + 0.003, 0, 1);
+      rampLin(nEnv, 0.052, t + 0.028, 0, 1);
+      rampLin(nEnv, 0, t + 0.050, 0, 1);
+      setParamAt(tFreq, clampHz(1740, 400, 3200, nyq), t, 20, nyq);
+      rampExp(tFreq, clampHz(1960, 400, 3200, nyq), t + 0.022, 20, nyq);
+      setParamAt(tEnv, 0, t, 0, 1);
+      rampLin(tEnv, 0.105, t + 0.002, 0, 1);
+      rampLin(tEnv, 0, t + 0.026, 0, 1);
     }
   }
 
@@ -2791,16 +2913,22 @@ export class EngineAudio {
 
     // Dynamic trackside wall / pit-wall / start-gantry metallic slap-echo reflections,
     // high-speed barrier aerodynamic air-whoosh, and pre-baked cockpit/trackside IR convolution.
-    let proxL = 0, proxR = 0, proxTop = 0;
+    let proxL = 0, proxR = 0, proxTop = 0, proxTopDop = 1;
     if (typeof wallProx === "number") {
       proxL = proxR = clamp(finite(wallProx));
     } else if (wallProx && typeof wallProx === "object") {
       proxL = clamp(finite(wallProx.left));
       proxR = clamp(finite(wallProx.right));
       proxTop = clamp(finite(wallProx.overhead));
+      if (Number.isFinite(wallProx.overheadDoppler)) {
+        proxTopDop = clamp(wallProx.overheadDoppler, 0.72, 1.35);
+      }
     }
     if (this.wallRefl) {
       const wallGainScale = (idle || camera === "tv") ? 0 : (cockpit ? 0.68 : 1);
+      if (this.wallRefl.wallBodyFreq) {
+        target(this.wallRefl.wallBodyFreq, clampHz((1280 + 1450 * rev) * (proxTop > 0.05 ? proxTopDop : 1), 600, 3800, nyq), t, 0.035);
+      }
       const taps = this.wallRefl.taps;
       for (let i = 0; i < taps.length; i++) {
         const tap = taps[i];
@@ -2821,12 +2949,12 @@ export class EngineAudio {
       }
     }
     if (this.wallAir) {
-      const wSp = idle || camera === "tv" ? 0 : Math.pow(fade(speed, 16, 68), 1.65) * (cockpit ? 0.13 : 0.17);
-      const wHz = clampHz(340 + speed * 11.5, 280, 1450, nyq);
+      const wSp = idle || camera === "tv" ? 0 : Math.pow(fade(speed, 16, 68), 1.65) * (cockpit ? 0.28 : 0.36);
+      const wHz = clampHz((340 + speed * 11.5) * (proxTop > 0.05 ? proxTopDop : 1), 260, 1850, nyq);
       target(this.wallAir[0].level, wSp * clamp(proxL + 0.65 * proxTop, 0, 1), t, 0.03);
       target(this.wallAir[1].level, wSp * clamp(proxR + 0.65 * proxTop, 0, 1), t, 0.03);
       target(this.wallAir[0].freq, wHz, t, 0.04);
-      target(this.wallAir[1].freq, clampHz(wHz * 1.04, 280, 1450, nyq), t, 0.04);
+      target(this.wallAir[1].freq, clampHz(wHz * 1.04, 260, 1850, nyq), t, 0.04);
     }
     if (this.spaces) {
       const wallMax = Math.max(proxL, proxR, proxTop);
@@ -2864,11 +2992,46 @@ export class EngineAudio {
     if (this.gearCaseFreq && gIdx >= 0) {
       target(this.gearCaseFreq, clampHz(GEAR_CASE_HZ[gIdx] + 180 * load, 900, 2600, nyq), t, 0.04);
     }
-    if (this.gear2Level) target(this.gear2Level, 0.22 + 0.14 * load + 0.26 * overrun, t, 0.03);
-    target(this.gearLevel, moving * (0.024 + 0.032 * load + 0.040 * overrun)
-      * (cockpit ? 1.05 : tcam ? 0.78 : 0.58), t);
+    if (this.gear2Level) target(this.gear2Level, 0.24 + 0.16 * load + 0.38 * overrun, t, 0.03);
+    target(this.gearLevel, moving * (0.038 + 0.048 * load + 0.062 * overrun)
+      * (cockpit ? 1.10 : tcam ? 0.82 : 0.62), t);
+
+    // Zero-alloc F1 cockpit / T-cam in-ear helmet upshift tone crossing optimal shift RPM
+    if (this.shiftPipEnv && this.shiftPipFreq && (cockpit || tcam) && !idle && !allowRevOnGrid && playbackRate <= 1.5) {
+      if (rpm < 6920 || (gear != null && gear !== this._shiftPipGear)) {
+        this._shiftPipArmed = true;
+      }
+      if (this._shiftPipArmed && rpm >= 7180 && throttle > 0.6 && gear >= 1 && gear < 6 && t >= this._shiftPipAfter) {
+        const pipEnv = this.shiftPipEnv;
+        pipEnv.cancelScheduledValues(t);
+        setParamAt(this.shiftPipFreq, clampHz(2520, 800, 4000, nyq), t, 20, nyq);
+        setParamAt(pipEnv, 0, t, 0, 1);
+        rampLin(pipEnv, cockpit ? 0.095 : 0.072, t + 0.002, 0, 1);
+        rampLin(pipEnv, 0, t + 0.044, 0, 1);
+        this._shiftPipArmed = false;
+        this._shiftPipAfter = t + 0.24;
+      }
+      this._shiftPipGear = gear;
+    }
+
     const wet = clamp(finite(wetness));
     const draft = idle ? 0 : clamp(finite(extras?.draftLevel, 0), 0, 1);
+    const drsVal = idle ? 0 : clamp(extras?.drs ? Number(extras.drs) : 0, 0, 1);
+    const drsOpenNow = drsVal > 0.5;
+    if (this.wasDriving && !idle && playbackRate <= 1.5 && drsOpenNow !== this._prevDrsOpen && t >= this._drsClickAfter) {
+      this._drsClickAfter = t + 0.14;
+      const clickGain = cockpit ? 0.16 : tcam ? 0.13 : 0.095;
+      if (drsOpenNow) {
+        // Rising hydraulic carbon-flap actuation click
+        this.burst(clampHz(1950, 400, 4500, nyq), clickGain, 0.022, 2.2, 0, this.channels.road);
+        this.burst(clampHz(3450, 400, 5500, nyq), clickGain * 0.78, 0.018, 2.6, 0.014, this.channels.road);
+      } else {
+        // Falling carbon-flap snap shut
+        this.burst(clampHz(2900, 400, 5000, nyq), clickGain * 0.85, 0.018, 2.4, 0, this.channels.road);
+        this.burst(clampHz(1220, 300, 3500, nyq), clickGain * 1.05, 0.028, 1.9, 0.012, this.channels.road);
+      }
+    }
+    this._prevDrsOpen = drsOpenNow;
     if (!this.tiresRoadWorklet) {
       const draftFreqMul = 1 - 0.24 * draft;
       const monoWindTrim = 1 - 0.30 * fade(speed, 36, 74);
@@ -3006,6 +3169,7 @@ export class EngineAudio {
     const understeerBias = fade(frontPeak - rearPeak, 0.08, 0.45);
     const oversteerBias = fade(rearPeak - frontPeak, 0.08, 0.45);
     let maxComp = 0;
+    let maxPosDComp = 0;
     for (let corner = 0; corner < 4; corner++) {
       const index = order?.[corner] ?? corner;
       const wheel = state.wheels[index];
@@ -3016,6 +3180,7 @@ export class EngineAudio {
       if (comp > maxComp) maxComp = comp;
       const load = cornerLoads[corner];
       const rawDComp = this.wasDriving ? (comp - this.prevComp[index]) * 1000 / dt : 0;
+      if (rawDComp > maxPosDComp) maxPosDComp = rawDComp;
       const compRate = Math.abs(rawDComp);
       this._cornerDComps[corner] = clamp(rawDComp, -5, 5);
       this.prevComp[index] = comp;
@@ -3095,12 +3260,13 @@ export class EngineAudio {
       }
     }
     // Speed-coupled stereo kerb rumble-strip tooth flutter (0.34 m FIA tooth pitch)
-    // Weighted by left/right wheel compression asymmetry so symmetrical tarmac crests
-    // trigger voice.bump without fake kerb buzz.
-    const compAsym = Math.abs((this._cornerComps[0] + this._cornerComps[2]) - (this._cornerComps[1] + this._cornerComps[3]));
-    const asymWeight = fade(compAsym, 0.008, 0.032);
+    // Combine static L/R compression asymmetry with dynamic L/R rumble asymmetry so inside-apex
+    // kerb strikes under cornering body roll still trigger cleanly while symmetrical 4-wheel crests stay 0!
     const leftRumble = Math.max(this.tires[0].rumble, this.tires[2].rumble);
     const rightRumble = Math.max(this.tires[1].rumble, this.tires[3].rumble);
+    const compAsym = Math.abs((this._cornerComps[0] + this._cornerComps[2]) - (this._cornerComps[1] + this._cornerComps[3]));
+    const rumbleAsym = fade(Math.abs(leftRumble - rightRumble), 0.12, 0.42);
+    const asymWeight = Math.max(fade(compAsym, 0.008, 0.032), rumbleAsym);
 
     // Dynamic track <-> engine & track <-> brake telemetry coupling (zero-latency same-frame!)
     if (this.wasDriving && !idle && dtSec > 0.001) {
@@ -3222,14 +3388,19 @@ export class EngineAudio {
       setParam(tp, "dCompRR", this._cornerDComps[3], t, 0.008);
       setParam(tp, "marble", this._marbleLevel, t, 0.04);
       setParam(tp, "draft", draft, t, 0.05);
+      setParam(tp, "drs", drsVal, t, 0.04);
     }
-    // Titanium skid-block floor-scrape synced with high-speed bottom-out sparks
+    // Titanium skid-block floor-scrape & kerb-launch spark crackle synced 1:1 with bottoming & kerb impacts (ch.road)
     if (this.floorScrapeLo && this.floorScrapeHi) {
-      const scrapeEnv = !idle && !offTrack ? fade(maxComp, 0.098, 0.130) * fade(speed, 40, 60) : 0;
+      const bottomEnv = !idle && !offTrack ? fade(maxComp, 0.098, 0.130) * fade(speed, 40, 60) : 0;
+      const kerbSparkEnv = (!idle && !offTrack && speed > 26 && maxPosDComp > 0.72 && maxComp > 0.035)
+        ? fade(maxPosDComp, 0.72, 2.2) * fade(speed, 26, 48) * fade(maxComp, 0.035, 0.082)
+        : 0;
+      const scrapeEnv = Math.max(bottomEnv, kerbSparkEnv);
       target(this.floorScrapeLo.frequency, clampHz(2450 + speed * 14, 2400, 4200, nyq), t, 0.014);
-      target(this.floorScrapeLo.level, 0.095 * scrapeEnv * (cockpit ? 0.85 : 1), t, 0.012);
+      target(this.floorScrapeLo.level, 0.26 * scrapeEnv * (cockpit ? 0.88 : 1), t, 0.012);
       target(this.floorScrapeHi.frequency, clampHz(4300 + speed * 22, 4200, 7400, nyq), t, 0.014);
-      target(this.floorScrapeHi.level, 0.068 * scrapeEnv * (cockpit ? 0.72 : 1), t, 0.012);
+      target(this.floorScrapeHi.level, 0.20 * scrapeEnv * (cockpit ? 0.76 : 1), t, 0.012);
     }
     this.wasDriving = !idle;
   }

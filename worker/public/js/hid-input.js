@@ -82,28 +82,59 @@ export async function registerHidDevice(device, { allowMock = false } = {}) {
     const cached = sources.get(device);
     // Re-registering a base after a disconnect must never resurrect a held
     // throttle or shift paddle before the first fresh input report.
-    cached.axes = [];
+    cached._axesFilled.fill(null);
+    cached.axes = cached._axesEmpty;
     cached.axesByReport.clear();
     cached.reports.clear();
+    for (const meta of cached._reportMeta.values()) meta.values.fill(null);
     cached.lastReportTs = 0;
+    if (device.productName !== cached._productName) {
+      cached._productName = device.productName;
+      cached.padId = padIdFor(device);
+    }
+    cached.pad.id = cached.padId;
     cached.pad.axes = cached.axes;
     cached.pad.connected = device.opened;
     cached.pad.timestamp = 0;
     return cached;
   }
-  const axes = [];
+  const fields = buildAxisMap(device);
+  // Pre-sort report IDs and pre-allocate fixed axis/report tables ONCE at
+  // registration so 1000 Hz oninputreport mutates in-place with 0 B/s GC.
+  const sortedReportIds = [...fields.keys()].sort((a, b) => a - b);
+  const reportMeta = new Map(); // reportId -> { fields, offset, values }
+  let totalAxes = 0;
+  for (let i = 0; i < sortedReportIds.length; i++) {
+    const rid = sortedReportIds[i];
+    const fs = fields.get(rid);
+    reportMeta.set(rid, {
+      fields: fs,
+      offset: totalAxes,
+      values: new Array(fs.length).fill(null),
+    });
+    totalAxes += fs.length;
+  }
+  const axesEmpty = [];
+  const axesFilled = new Array(totalAxes).fill(null);
+  const padId = padIdFor(device);
   const src = {
-    axes,
+    axes: axesEmpty,
+    _axesEmpty: axesEmpty,
+    _axesFilled: axesFilled,
+    _reportMeta: reportMeta,
+    _rawBufPool: new Map(), // reportId -> reusable Uint8Array mutated in-place
+    _productName: device.productName,
+    padId,
     axesByReport: new Map(),
-    reports: new Map(), // reportId -> latest raw payload bytes (Uint8Array copy)
+    reports: new Map(), // reportId -> latest raw payload bytes (reusable Uint8Array)
     reportsSeen: 0,
     lastReportTs: 0,
-    fields: buildAxisMap(device),
+    fields,
     lastRaw: "",
     pad: {
-      id: padIdFor(device),
+      id: padId,
       index: 100,
-      axes,
+      axes: axesEmpty,
       buttons: [],
       mapping: "",
       connected: device.opened,
@@ -114,34 +145,56 @@ export async function registerHidDevice(device, { allowMock = false } = {}) {
   device.addEventListener("inputreport", (e) => {
     if (e.isTrusted === false) return;
     src.reportsSeen++;
-    src.lastReportTs = Number.isFinite(e.timeStamp) && e.timeStamp > 0 ? e.timeStamp : performance.now();
-    // Latest raw payload is kept per report id: shifter-button bindings read
-    // single bits out of here every tick, and the capture flow watches these
-    // same merged bytes for a rising bit.
-    const bytes = new Uint8Array(e.data.buffer, e.data.byteOffset, e.data.byteLength).slice();
-    src.reports.set(e.reportId, bytes);
-    if (buttonCapture) captureTick(device, e.reportId, bytes);
-    const fields = src.fields.get(e.reportId);
-    if (!fields) {
-      // Unknown report id — keep a hex peek so the layout can be diagnosed.
-      src.lastRaw = `r${e.reportId}:` + [...bytes.subarray(0, 12)].map((b) => b.toString(16).padStart(2, "0")).join("");
+    const ts = Number.isFinite(e.timeStamp) && e.timeStamp > 0 ? e.timeStamp : performance.now();
+    src.lastReportTs = ts;
+    src.pad.timestamp = ts;
+    // Latest raw payload is copied into a preallocated per-report Uint8Array
+    // (0 allocations per 1000 Hz report) for shifter-button reads and capture.
+    const data = e.data;
+    const rid = e.reportId;
+    const len = data.byteLength;
+    let bytes = src._rawBufPool.get(rid);
+    if (!bytes || bytes.length !== len) {
+      bytes = new Uint8Array(len);
+      src._rawBufPool.set(rid, bytes);
+    }
+    for (let i = 0; i < len; i++) bytes[i] = data.getUint8(i);
+    if (src.reports.get(rid) !== bytes) src.reports.set(rid, bytes);
+    if (buttonCapture) captureTick(device, rid, bytes);
+    const meta = src._reportMeta.get(rid);
+    if (!meta) {
+      // Unknown report id — keep a hex peek for undiagnosed descriptors without
+      // spamming string allocations at 1000 Hz on known wheel bases.
+      if (!src.fields.size && (!src.lastRaw || src.reportsSeen <= 4)) {
+        const peekLen = Math.min(12, len);
+        let hex = `r${rid}:`;
+        for (let i = 0; i < peekLen; i++) {
+          const b = bytes[i];
+          hex += (b < 16 ? "0" : "") + b.toString(16);
+        }
+        src.lastRaw = hex;
+      }
       return;
     }
-    // Devices interleave several report types (buttons in one, axes split
-    // across others) — merge per-report values into one stable array instead
-    // of letting the latest report overwrite everything.
-    src.axesByReport.set(
-      e.reportId,
-      fields.map((f) => {
-        const raw = readBits(e.data, f.bit, f.size, f.min < 0);
-        const span = f.max - f.min;
-        return span > 0 ? ((raw - f.min) / span) * 2 - 1 : 0;
-      }),
-    );
-    // Reserve stable indices even when reports arrive out of order or
-    // a pedal only sends on change. Unknown axes must not act as presses.
-    src.axes = [...src.fields.keys()].sort((a, b) => a - b)
-      .flatMap(id => src.axesByReport.get(id) ?? Array(src.fields.get(id).length).fill(null));
+    // Mutate pre-allocated merged axis array in-place (stable indices across
+    // out-of-order / on-change reports, live sub-millisecond reads in 400 Hz sim).
+    const fs = meta.fields;
+    const offset = meta.offset;
+    const vals = meta.values;
+    const outAxes = src._axesFilled;
+    if (src.axes !== outAxes) {
+      src.axes = outAxes;
+      src.pad.axes = outAxes;
+    }
+    for (let i = 0; i < fs.length; i++) {
+      const f = fs[i];
+      const raw = readBits(data, f.bit, f.size, f.min < 0);
+      const span = f.max - f.min;
+      const val = span > 0 ? ((raw - f.min) / span) * 2 - 1 : 0;
+      outAxes[offset + i] = val;
+      vals[i] = val;
+    }
+    if (src.axesByReport.get(rid) !== vals) src.axesByReport.set(rid, vals);
   });
   return src;
 }
@@ -167,7 +220,9 @@ export function startButtonCapture(onBound) {
   // button press itself and the press would vanish into the baseline.
   for (const [device, src] of sources) {
     if (!device.opened) continue;
-    for (const [rid, bytes] of src.reports) buttonCapture.baselines.set(`${padIdFor(device)}\x00${rid}`, bytes);
+    for (const [rid, bytes] of src.reports) {
+      buttonCapture.baselines.set(`${src.padId}\x00${rid}`, bytes.slice());
+    }
   }
   return true;
 }
@@ -185,7 +240,7 @@ function captureTick(device, reportId, bytes) {
   const key = `${padIdFor(device)}\x00${reportId}`;
   const base = cap.baselines.get(key);
   if (!base) {
-    cap.baselines.set(key, bytes); // first sight of this report — baseline it
+    cap.baselines.set(key, bytes.slice()); // first sight of this report — snapshot baseline
     return;
   }
   const elapsed = performance.now() - cap.t0;
@@ -214,7 +269,12 @@ function captureTick(device, reportId, bytes) {
 export function readReportBit(binding) {
   if (!binding) return false;
   for (const [device, src] of sources) {
-    if (!device.opened || padIdFor(device) !== binding.id) continue;
+    if (!device.opened) continue;
+    if (device.productName !== src._productName) {
+      src._productName = device.productName;
+      src.padId = padIdFor(device);
+    }
+    if (src.padId !== binding.id) continue;
     const bytes = src.reports.get(binding.reportId);
     return bytes && binding.byte < bytes.length ? ((bytes[binding.byte] >> binding.bit) & 1) === 1 : false;
   }
@@ -244,8 +304,12 @@ export function hidVirtualPads() {
   let i = 0;
   _virtualPads.length = 0;
   for (const [device, src] of sources) {
+    if (device.productName !== src._productName) {
+      src._productName = device.productName;
+      src.padId = padIdFor(device);
+    }
     const pad = src.pad;
-    pad.id = padIdFor(device);
+    pad.id = src.padId;
     pad.index = 100 + i++;
     pad.axes = src.axes;
     pad.connected = device.opened;

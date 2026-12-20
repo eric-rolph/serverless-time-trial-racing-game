@@ -131,10 +131,14 @@ export function buildTrackKinematics(track) {
   const { lineOff } = circuitGuide(track);
   const baseDrySpeeds = speedPlan(track, 10.6, 11.4);
   const baseWetSpeeds = speedPlan(track, 7.6, 8.2);
-  // Reference benchmark lap time at 1.00 skill (seconds)
+  // Precompute micro-sector cumulative reference time tables along the track (seconds)
+  const cumDryTime = new Float64Array(S);
+  const cumWetTime = new Float64Array(S);
   let refDrySec = 0;
   let refWetSec = 0;
   for (let i = 0; i < S; i++) {
+    cumDryTime[i] = refDrySec;
+    cumWetTime[i] = refWetSec;
     refDrySec += segLen[i] / Math.max(10, baseDrySpeeds[i]);
     refWetSec += segLen[i] / Math.max(8, baseWetSpeeds[i]);
   }
@@ -151,6 +155,11 @@ export function buildTrackKinematics(track) {
     lineOff,
     baseDrySpeeds,
     baseWetSpeeds,
+    cumTime: cumDryTime,
+    cumDryTime,
+    cumWetTime,
+    refDrySec,
+    refWetSec,
     refDryMs: Math.round(refDrySec * 1000),
     refWetMs: Math.round(refWetSec * 1000),
   };
@@ -264,10 +273,10 @@ export function buildLocalFallbackGrid(req) {
   return {
     source: "local-offline-fallback",
     model: "apex-local-strategist",
-    trackBrief: "Multi-car AI grid active — use slipstream tow down straights and leave clean daylight into braking zones.",
+    trackBrief: "Clean air off the line is critical. Use the slipstream down the main straight and protect the inside into Turn 1.",
     raceEngineerIntro: mode === "adaptive"
-      ? "Adaptive AI active: rival pace converges naturally to your speed with clean self-preserving racecraft."
-      : `${mode.toUpperCase()} AI grid locked and ready for lights out.`,
+      ? "Radio check. Grid is set — watch the lights, clean launch into Turn 1."
+      : `Radio check. ${mode.toUpperCase()} field on the grid — eyes on the lights, clean getaway.`,
     rivals,
   };
 }
@@ -515,6 +524,9 @@ export class AIRaceManager {
       pitPhase: "track",
       wet: false,
       overrunPop: 0,
+      damage: 0,
+      steerRad: 0,
+      rainLightPhase: 0,
     }));
     this._vfxOut = [];
     this.spotterState = {
@@ -736,7 +748,11 @@ export class AIRaceManager {
         defensiveBonus: 0,
         defendTimer: 0,
         defendLat: 0,
+        defendUsedOnStraight: false,
+        brakeZoneLocked: false,
+        brakeZoneLockLat: pose.lat,
         noisePhase: (slot + 1) * 1.93,
+        rainLightPhase: ((slot * 1.37 + 0.43) % (Math.PI * 2)) / 20,
         lap: 1,
         totalDist: -Math.max(0, distBehindStart),
         prevS: pose.s,
@@ -751,9 +767,18 @@ export class AIRaceManager {
         pitPhase: "track", // "track" | "entering" | "pitting" | "exiting"
         pitTimer: 0,
         pitProg: 0,
-        pitBoxAlong: (() => {
+        pitEntryStartPos: [pose.pos[0], pose.groundY, pose.pos[2]],
+        pitEntryBlendLen: 12,
+        pitEntryDist: 0,
+        pitCrossedSF: false,
+        pitPrevAlong: -999,
+        _lodVisKey: -1,
+        _lodNextTelT: 0,
+        _lodFrame: slot & 1,
+        ...(() => {
           const rivalBoxes = (this.pitLane?.boxes || []).filter((b) => !b.isPlayer);
-          return rivalBoxes.length ? rivalBoxes[this.cars.length % rivalBoxes.length].along : 0;
+          const box = rivalBoxes.length ? rivalBoxes[this.cars.length % rivalBoxes.length] : null;
+          return { pitBox: box, pitBoxAlong: box ? box.along : 0 };
         })(),
       };
       this.cars.push(carState);
@@ -796,6 +821,63 @@ export class AIRaceManager {
       totalCars,
       rivals: sortedRivals,
     };
+  }
+
+  /** Authentic F1 Race Engineer standing-grid radio briefing for the player's starting slot. */
+  getGridRadioCallout(gridPos = this.playerGridSlot + 1) {
+    const p = Math.max(1, Math.round(gridPos || 1));
+    if (p === 1) return "Pole position. Hold the clutch bite and defend the inside into Turn 1.";
+    if (p <= 3) return `P${p} on the grid. Watch the lights — clean launch into Turn 1.`;
+    return `P${p} on the grid. Keep your nose clean into Turn 1 and pick them off.`;
+  }
+
+  /** Zero-GC micro-sector cumulative reference time lookup along the track (seconds). */
+  _distToRefTimeSec(totalDist) {
+    const geom = this.geom;
+    const totalLen = geom.totalLen;
+    const S = geom.S;
+    const cumTime = this.wet ? geom.cumWetTime : geom.cumDryTime;
+    const lapSec = this.wet ? geom.refWetSec : geom.refDrySec;
+    const laps = Math.floor(totalDist / totalLen);
+    const sInLap = totalDist - laps * totalLen;
+    let idx = Math.floor(sInLap / geom.avgStep) % S;
+    if (idx < 0) idx += S;
+    for (let k = 0; k < 10; k++) {
+      const lo = geom.cumS[idx];
+      const hi = lo + geom.segLen[idx];
+      if (sInLap >= lo && sInLap <= hi) break;
+      if (sInLap < lo) idx = (idx - 1 + S) % S;
+      else idx = (idx + 1) % S;
+    }
+    const f = clamp((sInLap - geom.cumS[idx]) / geom.segLen[idx], 0, 1);
+    const t0 = cumTime[idx];
+    const t1 = idx + 1 < S ? cumTime[idx + 1] : lapSec;
+    return laps * lapSec + t0 + (t1 - t0) * f;
+  }
+
+  /** Compute accurate micro-sector time gap in seconds between two race distances (positive = aheadDist leads). */
+  _timeGapSec(aheadDist, behindDist) {
+    return this._distToRefTimeSec(aheadDist) - this._distToRefTimeSec(behindDist);
+  }
+
+  /** Check longitudinal clearance ahead in target passing lane across ALL other cars (multi-car pack awareness). */
+  _isPassLaneClear(c, targetLat, checkAheadM, pProj, playerV) {
+    const totalLen = this.geom.totalLen;
+    // Check player car
+    const dsP = signedDeltaS(c.s, pProj.s, totalLen);
+    if (dsP > -3.2 && dsP < checkAheadM && Math.abs(pProj.lat - targetLat) < 2.25 && playerV < c.v + 3.0) {
+      return false;
+    }
+    // Check all other on-track AI cars
+    for (let j = 0; j < this.cars.length; j++) {
+      const o = this.cars[j];
+      if (o === c || o.pitPhase !== "track") continue;
+      const dsO = signedDeltaS(c.s, o.s, totalLen);
+      if (dsO > -3.2 && dsO < checkAheadM && Math.abs(o.lat - targetLat) < 2.25 && o.v < c.v + 3.0) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /** Release standing start brakes on FIA Lights Out! */
@@ -907,7 +989,7 @@ export class AIRaceManager {
         c.rpm = 3400 + 1750 * blip;
         c.throttle = 0.18 + 0.42 * blip;
         c.brake = 1;
-        c.brakeGlow = 0.12;
+        c.brakeGlow = 0;
         c.ax = 0;
         continue;
       }
@@ -924,9 +1006,9 @@ export class AIRaceManager {
       if (c.incidentCaution > 0) c.incidentCaution = Math.max(0, c.incidentCaution - (0.25 / 14) * dt);
       if (c.overrunPop > 0) c.overrunPop = Math.max(0, c.overrunPop - dt * 5.8);
 
-      const sample = sampleTrackAtS(this.track, this.geom, c.s, this._sampleBuf);
-      const halfW = sample.width * 0.5;
-      const maxLat = Math.max(2.0, halfW - 1.15);
+      let sample = sampleTrackAtS(this.track, this.geom, c.s, this._sampleBuf);
+      let halfW = sample.width * 0.5;
+      let maxLat = Math.max(2.0, halfW - 1.15);
       const prof = c.profile;
       const effAgg = clamp(prof.aggression + c.aggressionBonus, 0.12, 0.92);
       const effDef = clamp(prof.defensiveBias + c.defensiveBonus, 0.10, 0.95);
@@ -965,7 +1047,7 @@ export class AIRaceManager {
       // Smooth yaw recovery after light bumps
       c.slipYaw *= Math.exp(-6.5 * dt);
 
-      // 1b. Realistic AI Rival Pit Stops (heavily damaged rivals box for repairs at 80 km/h in multi-lap races!)
+      // 1b. Realistic AI Rival Pit Stops (smooth Hermite entry into angled numbered pit stalls + S/F-gated laps!)
       if (this.pitLane && this.pitLane.waypoints?.length >= 4) {
         if (c.pitPhase === "track" && c.damage > 0.45 && c.lap < this.totalLaps) {
           const entryS = this.geom.cumS[this.pitLane.entryTrackIdx % S];
@@ -974,18 +1056,32 @@ export class AIRaceManager {
             c.pitPhase = "entering";
             c.pitProg = 0;
             c.pitTimer = 0;
-            this.onRadio?.(`${prof.name} entering pit lane for damage repairs.`, "pit-control");
+            c.pitEntryStartPos[0] = c.pos[0];
+            c.pitEntryStartPos[1] = c.pos[1];
+            c.pitEntryStartPos[2] = c.pos[2];
+            const wp0 = this.pitLane.waypoints[0];
+            const latJump = Math.hypot(wp0[0] - c.pos[0], wp0[2] - c.pos[2]);
+            c.pitEntryBlendLen = clamp(latJump * 2.2 + 8.0, 8.0, 22.0);
+            c.pitEntryDist = 0;
+            c.pitCrossedSF = false;
+            c.pitPrevAlong = (c.pos[0] - this.pitLane.base[0]) * this.pitLane.th0[0] + (c.pos[2] - this.pitLane.base[2]) * this.pitLane.th0[2];
+            this.onRadio?.(`${prof.code} is boxing for repairs — pit lane traffic ahead.`, "pit-control");
           }
         }
         if (c.pitPhase !== "track") {
           const wps = this.pitLane.waypoints;
           const totalSegs = wps.length - 1;
           const pitLimit = this.pitLane.speedLimitMps; // 80 km/h
+          const th0 = this.pitLane.th0;
+          const fwdOut = this.pitLane.fwdOut;
+          const base = this.pitLane.base;
+          const stallZOff = (c.pitBox?.zOff ?? this.pitLane.boxZ) - this.pitLane.laneZ;
           if (c.pitPhase === "pitting") {
             c.v = Math.max(0, c.v - 18 * dt);
             c.ax = c.v > 0.1 ? -18 : 0;
             c.throttle = 0;
             c.brake = 0.85;
+            c.brakeGlow = Math.max(0, c.brakeGlow - dt * 0.45);
             c.pitTimer -= dt;
             if (c.pitTimer <= 0) {
               c.damage = 0;
@@ -999,46 +1095,105 @@ export class AIRaceManager {
             c.throttle = c.v < targetPitV ? 0.45 : 0.15;
             c.brake = c.v > targetPitV + 1.0 ? 0.55 : 0;
             // Advance smoothly along pitLane.waypoints by meters traveled
-            let segIdx = Math.min(totalSegs - 1, Math.floor(c.pitProg));
+            const segIdx = Math.min(totalSegs - 1, Math.floor(c.pitProg));
             const a = wps[segIdx], b = wps[segIdx + 1];
             const segDist = Math.max(0.5, Math.hypot(b[0] - a[0], b[2] - a[2]));
             const dsPit = c.v * dt;
             c.pitProg += dsPit / segDist;
+            c.pitEntryDist += dsPit;
             c.totalDist += dsPit;
-            if (c.pitPhase === "entering") {
-              const curP = wps[Math.min(totalSegs, Math.floor(c.pitProg))];
-              const alongPit = (curP[0] - this.pitLane.base[0]) * this.pitLane.th0[0] + (curP[2] - this.pitLane.base[2]) * this.pitLane.th0[2];
-              if (alongPit >= c.pitBoxAlong - 1.2) {
-                c.pitPhase = "pitting";
-                c.pitTimer = 3.0;
+            const curIdx = Math.min(totalSegs - 1, Math.floor(c.pitProg));
+            const curF = clamp(c.pitProg - curIdx, 0, 1);
+            const cA = wps[curIdx], cB = wps[curIdx + 1];
+            const rawWx = cA[0] + (cB[0] - cA[0]) * curF;
+            const rawWz = cA[2] + (cB[2] - cA[2]) * curF;
+            const alongPit = (rawWx - base[0]) * th0[0] + (rawWz - base[2]) * th0[2];
+            // Gate lap counter strictly on actual Start/Finish line crossing (along = 0)!
+            if (c.pitPrevAlong < 0 && alongPit >= 0) {
+              c.pitCrossedSF = true;
+              if (c.passedHalf) {
+                c.passedHalf = false;
+                if (!c.finished && c.lap >= this.totalLaps) {
+                  c.finished = true;
+                  c.finishTimeMs = Math.round(this.raceElapsedMs);
+                } else if (!c.finished) {
+                  c.lap++;
+                }
               }
             }
+            c.pitPrevAlong = alongPit;
+            if (c.pitPhase === "entering" && alongPit >= c.pitBoxAlong - 0.6) {
+              c.pitPhase = "pitting";
+              c.pitTimer = 3.0;
+            }
             if (c.pitProg >= totalSegs) {
-              // Blend cleanly back onto racing track at pitLane.exitTrackIdx!
+              // Blend cleanly back onto racing track at exact pitLane.exitTrackIdx throat edge (zero step jump!)
               const exitIdx = this.pitLane.exitTrackIdx % S;
               c.pitPhase = "track";
               c.s = this.geom.cumS[exitIdx];
-              c.lat = this.pitLane.sideOut * (this.track.width[exitIdx] * 0.5 - 1.6);
-              c.passedHalf = false;
-              if (!c.finished && c.lap < this.totalLaps) c.lap++;
+              c.lat = this.pitLane.sideOut * Math.max(2.2, this.track.width[exitIdx] * 0.5 - 0.35);
+              c.vLat = 0;
+              sample = sampleTrackAtS(this.track, this.geom, c.s, this._sampleBuf);
+              halfW = sample.width * 0.5;
+              maxLat = Math.max(2.0, halfW - 1.15);
+              if (!c.pitCrossedSF && c.passedHalf) {
+                c.passedHalf = false;
+                if (!c.finished && c.lap >= this.totalLaps) {
+                  c.finished = true;
+                  c.finishTimeMs = Math.round(this.raceElapsedMs);
+                } else if (!c.finished) {
+                  c.lap++;
+                }
+              }
             }
           }
           if (c.pitPhase !== "track") {
             const segIdx = Math.min(totalSegs - 1, Math.floor(c.pitProg));
             const fSeg = clamp(c.pitProg - segIdx, 0, 1);
             const a = wps[segIdx], b = wps[segIdx + 1];
-            const wx = a[0] + (b[0] - a[0]) * fSeg;
-            const wz = a[2] + (b[2] - a[2]) * fSeg;
-            const gy = this.sampleGroundHeight ? this.sampleGroundHeight(wx, wz) : (a[1] + (b[1] - a[1]) * fSeg);
+            let wx = a[0] + (b[0] - a[0]) * fSeg;
+            let wz = a[2] + (b[2] - a[2]) * fSeg;
             const tx = b[0] - a[0], tz = b[2] - a[2];
             const tLen = Math.hypot(tx, tz) || 1;
+            const dirX = tx / tLen, dirZ = tz / tLen;
+            // Smooth Hermite lateral entry blend eliminates sideways teleport when leaving racing line
+            if (c.pitPhase === "entering" && c.pitEntryDist < c.pitEntryBlendLen) {
+              const u = clamp(c.pitEntryDist / c.pitEntryBlendLen, 0, 1);
+              const h = u * u * (3 - 2 * u);
+              const startOffX = c.pitEntryStartPos[0] - wps[0][0];
+              const startOffZ = c.pitEntryStartPos[2] - wps[0][2];
+              wx += startOffX * (1 - h);
+              wz += startOffZ * (1 - h);
+            }
+            // Smooth pull-in / pull-out into angled numbered pit stall pocket
+            const alongNow = (wx - base[0]) * th0[0] + (wz - base[2]) * th0[2];
+            let stallBlend = 0;
+            let stallAngle = 0;
+            if (c.pitPhase === "pitting") {
+              stallBlend = 1;
+              stallAngle = 0.05 * this.pitLane.sideOut;
+            } else if (c.pitPhase === "entering" && alongNow > c.pitBoxAlong - 9.5) {
+              const u = clamp((alongNow - (c.pitBoxAlong - 9.5)) / 9.5, 0, 1);
+              stallBlend = u * u * (3 - 2 * u);
+              stallAngle = -0.14 * Math.sin(u * Math.PI) * this.pitLane.sideOut;
+            } else if (c.pitPhase === "exiting" && alongNow < c.pitBoxAlong + 8.5) {
+              const u = clamp((alongNow - c.pitBoxAlong) / 8.5, 0, 1);
+              stallBlend = 1 - u * u * (3 - 2 * u);
+              stallAngle = 0.14 * Math.sin(u * Math.PI) * this.pitLane.sideOut;
+            }
+            if (stallBlend > 0.001) {
+              wx += fwdOut[0] * stallZOff * stallBlend;
+              wz += fwdOut[2] * stallZOff * stallBlend;
+            }
+            const gy = this.sampleGroundHeight ? this.sampleGroundHeight(wx, wz) : (a[1] + (b[1] - a[1]) * fSeg);
             c.pos[0] = wx;
             c.pos[1] = Number.isFinite(gy) ? gy : a[1];
             c.pos[2] = wz;
-            c.yaw = Math.atan2(tx / tLen, tz / tLen);
-            c.vel[0] = (tx / tLen) * c.v;
+            c.yaw = Math.atan2(dirX, dirZ) + stallAngle;
+            c.steerRad = clamp(stallAngle * 1.8, -0.45, 0.45);
+            c.vel[0] = dirX * c.v;
             c.vel[1] = 0;
-            c.vel[2] = (tz / tLen) * c.v;
+            c.vel[2] = dirZ * c.v;
             c.spinRad = (c.spinRad + (c.v / WHEEL_RADIUS) * dt) % (Math.PI * 2);
             c.gear = Math.max(1, Math.min(2, Math.round(c.v / 14) + 1));
             c.rpm = clamp(1800 + c.v * 210, 1200, 6200);
@@ -1047,10 +1202,25 @@ export class AIRaceManager {
         }
       }
 
-      // 2. Ideal racing line + organic human micro-variation (consistency)
+      // 2. Ideal racing line (wet shifts outward off slick rubbered groove!) + organic human micro-variation
       c.noisePhase += dt * (0.28 + (1 - prof.smoothness) * 0.35);
       const microVar = (1 - prof.consistency) * 0.55 * Math.sin(c.noisePhase) + (1 - prof.smoothness) * 0.22 * Math.sin(c.noisePhase * 2.7);
-      let desiredLat = clamp((this.wet ? 0.30 : 0.62) * sample.lineOff + microVar, -maxLat, maxLat);
+      const absKNow = Math.abs(sample.kappa);
+      let baseLine;
+      if (this.wet) {
+        const outsideSign = sample.kappa > 0.004 ? 1 : (sample.kappa < -0.004 ? -1 : 0);
+        const wetCornerBlend = clamp((absKNow - 0.004) / 0.018, 0, 1);
+        const wetShift = outsideSign * wetCornerBlend * Math.min(2.1, maxLat * 0.42);
+        baseLine = 0.22 * sample.lineOff + wetShift;
+      } else {
+        baseLine = 0.62 * sample.lineOff;
+      }
+      let desiredLat = clamp(baseLine + microVar, -maxLat, maxLat);
+
+      // Reset FIA single-defensive-move allowance once the car enters a corner
+      if (absKNow > 0.015) {
+        c.defendUsedOnStraight = false;
+      }
 
       // 3. SOTA iRacing + GT Sophy self-preserving multi-car racecraft awareness (zero GC!)
       const lap1Pack = c.lap === 1 && c.totalDist < 700;
@@ -1061,7 +1231,7 @@ export class AIRaceManager {
       const awareness = c.awareness;
       const minGapLat = 2.48 + (1 - effAgg) * 0.52 + (effCaution - 0.5) * 0.35 + (this.wet ? 0.22 : 0);
 
-      // Multi-point upcoming curvature scan (~25-65 m ahead scaled by speed) for Vortex of Danger law
+      // Multi-point upcoming curvature scan (~25-65 m ahead scaled by speed) for Vortex of Danger & 60 m braking lock
       const lookMin = 8;
       const lookMax = Math.min(34, Math.max(18, Math.round((24 + 0.68 * c.v) / this.geom.avgStep)));
       let peakUpcomingK = 0;
@@ -1074,6 +1244,10 @@ export class AIRaceManager {
         }
       }
       const approachingCorner = Math.abs(peakUpcomingK) > 0.011;
+      const brakeLookIdx = (sample.idx + Math.min(30, Math.max(8, Math.round(58 / this.geom.avgStep)))) % S;
+      const inBrakingZone60m = (approachingCorner && peakUpcomingDist <= 60)
+        || ((c.plan[sample.idx] - c.plan[brakeLookIdx]) > 8.5 && c.v > 24)
+        || (c.brake > 0.28 && c.v > 22);
 
       const obs = this._obsScratch;
       obs.speedCap = Infinity;
@@ -1090,11 +1264,12 @@ export class AIRaceManager {
       obs.defendTrigger = false;
       obs.defendInsideSign = 0;
 
-      // Evaluate player as spatial obstacle (with predictive braking & lateral drift tracking)
+      // Evaluate player as spatial obstacle (with predictive braking, pack lane clearance & lateral drift tracking)
       this._evalObstacle(
         c, sample, maxLat, effAgg, effDef, effCaution, awareness, minGapLat,
         peakUpcomingK, peakUpcomingDist, approachingCorner, lap1Pack,
         pProj.s, pProj.lat, pVLon, this.playerVLat, this.playerAx, false,
+        inBrakingZone60m, pProj, pVLon,
       );
 
       // Feed player's slipstream tow & live proximity spotter from THIS on-track AI car
@@ -1129,6 +1304,7 @@ export class AIRaceManager {
           c, sample, maxLat, effAgg, effDef, effCaution, awareness, minGapLat,
           peakUpcomingK, peakUpcomingDist, approachingCorner, lap1Pack,
           o.s, o.lat, o.v, o.vLat, o.ax, o.spinTimer > 0,
+          inBrakingZone60m, pProj, pVLon,
         );
       }
 
@@ -1138,16 +1314,32 @@ export class AIRaceManager {
 
       if (obs.hasOvertake) {
         desiredLat = obs.overtakeLat;
-      } else if (obs.defendTrigger && c.defendTimer <= 0 && !lap1Pack && c.brake < 0.15) {
-        // Leave at least a full open-wheel car's width on the outside when defending!
+      } else if (obs.defendTrigger && !c.defendUsedOnStraight && c.defendTimer <= 0 && !lap1Pack && !inBrakingZone60m && c.brake < 0.15) {
+        // Strict FIA single defensive move per straight — always leave a full car's width outside!
         c.defendLat = clamp(obs.defendInsideSign * Math.max(0, maxLat - 2.65), -maxLat, maxLat);
-        c.defendTimer = 2.2;
+        c.defendTimer = 2.6;
+        c.defendUsedOnStraight = true;
       }
 
       if (c.defendTimer > 0) {
         c.defendTimer = Math.max(0, c.defendTimer - dt);
         if (!obs.hasSqueeze && !obs.hasOvertake) desiredLat = c.defendLat;
       }
+
+      // FIA anti-moving-under-braking: lock lateral target inside 60 m of heavy braking zones
+      // (released immediately on corner turn-in, squeeze room preservation, or yellow-flag evasion!)
+      if (inBrakingZone60m && absKNow <= 0.014 && !obs.localYellow) {
+        if (!c.brakeZoneLocked) {
+          c.brakeZoneLocked = true;
+          c.brakeZoneLockLat = clamp(c.lat, -maxLat, maxLat);
+        }
+        if (!obs.hasSqueeze) {
+          desiredLat = c.brakeZoneLockLat;
+        }
+      } else {
+        c.brakeZoneLocked = false;
+      }
+
       if (obs.hasSqueeze) desiredLat = obs.squeezeLat;
       if (obs.sideBlockedL && desiredLat > c.lat) desiredLat = c.lat;
       if (obs.sideBlockedR && desiredLat < c.lat) desiredLat = c.lat;
@@ -1156,11 +1348,17 @@ export class AIRaceManager {
       const slipstream = obs.slipstream;
       const speedCap = obs.speedCap;
 
-      // 4. Longitudinal AR-01 powertrain + braking + aerodynamic slipstream + damage + local yellow lift
+      // 4. Longitudinal AR-01 powertrain + braking + off-line grip/curvature penalty + slipstream + damage + yellow lift
       const lookIdx = (sample.idx + Math.max(2, Math.round((4 + 0.25 * c.v) / this.geom.avgStep))) % S;
       let targetV = c.plan[lookIdx] * (0.94 + 0.14 * (effSkill - 0.85));
       if (c.tactic === "push") targetV *= 1.018;
       else if (c.tactic === "conserve") targetV *= 0.965;
+      // Realistic off-line lateral grip & curvature penalty (tighter inside radius / outer marbles / wet rubbered groove)
+      const lineDev = Math.abs(c.lat - baseLine);
+      const offLineFrac = clamp((lineDev - 0.65) / Math.max(2.0, maxLat), 0, 1);
+      const curveFactor = clamp((absKNow - 0.004) / 0.022, 0, 1);
+      const offLinePenalty = offLineFrac * (0.022 + 0.082 * curveFactor) * (this.wet ? 1.25 : 1.0);
+      targetV *= (1 - offLinePenalty);
       if (obs.localYellow) targetV *= 0.82; // 18% local yellow speed lift around incidents!
       // Structural damage realistically slows the AI car (aero drag + mechanical loss)
       const dmgFactor = 1 - 0.24 * c.damage;
@@ -1212,11 +1410,13 @@ export class AIRaceManager {
       // Outward body roll: right turn (kappa > 0) leans top of car toward +X (LEFT) -> negative roll around +Z!
       const targetRoll = clamp(-(c.v * yawRate) * 0.0028 + aLat * 0.0016, -0.055, 0.055);
       c.roll += (targetRoll - c.roll) * Math.min(1, 10 * dt);
-      c.brakeGlow = c.brake > 0.2 && c.v > 14
-        ? Math.min(1, c.brakeGlow + dt * c.brake * 1.8)
-        : Math.max(0, c.brakeGlow - dt * 0.7);
+      // Kinetic carbon-ceramic disc thermal model (heating ~ brake * v^2, convective airflow + rain cooling)
+      const vNormSq = clamp((c.v * c.v) / (60 * 60), 0, 1.45);
+      const heatRate = (c.brake > 0.15 && c.v > 10) ? c.brake * vNormSq * 3.4 : 0;
+      const coolRate = (0.28 + c.v * 0.011 + (this.wet ? 0.32 : 0)) * c.brakeGlow;
+      c.brakeGlow = clamp(c.brakeGlow + (heatRate - coolRate) * dt, 0, 1);
 
-      // Authentic 6-speed sequential RPM tracking + downshift/lift overrun exhaust crackle
+      // Authentic 6-speed sequential RPM tracking + downshift, high-RPM upshift ignition-cut & lift exhaust pops
       const wheelOmega = c.v / WHEEL_RADIUS;
       let g = c.gear;
       while (g < 6 && wheelOmega * GEAR_RATIOS[g] * 9.5493 > 6850) g++;
@@ -1225,6 +1425,8 @@ export class AIRaceManager {
       c.rpm = clamp(Math.max(1150, wheelOmega * GEAR_RATIOS[g] * 9.5493), 900, 7500);
       if (c.gear < c.prevGear && c.rpm > 4400) {
         c.overrunPop = Math.max(c.overrunPop, 0.95);
+      } else if (c.gear > c.prevGear && c.throttle > 0.72 && c.v > 18) {
+        c.overrunPop = Math.max(c.overrunPop, 0.58);
       } else if (c.prevThrottle > 0.65 && c.throttle < 0.15 && c.rpm > 5200) {
         c.overrunPop = Math.max(c.overrunPop, 0.65);
       }
@@ -1324,6 +1526,9 @@ export class AIRaceManager {
     otherVLat,
     otherAx,
     otherSpinning,
+    inBrakingZone60m = false,
+    pProj = null,
+    playerV = 0,
   ) {
     const obs = this._obsScratch;
     const ds = signedDeltaS(c.s, otherS, this.geom.totalLen); // + = other car is AHEAD
@@ -1466,8 +1671,15 @@ export class AIRaceManager {
         if (absDLat < passEngageLat) {
           const upcomingK = this.geom.kappa[(sample.idx + 12) % this.geom.S];
           const needWidth = minGapLat + 0.55;
-          const canPassLeft = leftRoom >= needWidth;
-          const canPassRight = rightRoom >= needWidth;
+          const rawPassLeft = leftRoom >= needWidth;
+          const rawPassRight = rightRoom >= needWidth;
+          const laneCheckM = clamp(18 + Math.max(0, closing) * 1.4, 18, 42);
+          const candLeftLat = clamp(otherLat + (minGapLat + 0.40), -maxLat, maxLat);
+          const candRightLat = clamp(otherLat - (minGapLat + 0.40), -maxLat, maxLat);
+          const canPassLeft = rawPassLeft && (otherSpinning || otherV < 12 || !pProj
+            || this._isPassLaneClear(c, candLeftLat, laneCheckM, pProj, playerV));
+          const canPassRight = rawPassRight && (otherSpinning || otherV < 12 || !pProj
+            || this._isPassLaneClear(c, candRightLat, laneCheckM, pProj, playerV));
           // Inside of left turn (upcomingK < 0) is LEFT (+1); inside of right turn (upcomingK > 0) is RIGHT (-1)!
           const preferLeft = upcomingK < -0.008
             ? canPassLeft
@@ -1484,7 +1696,11 @@ export class AIRaceManager {
                 ? 1
                 : (canPassRight ? -1 : (canPassLeft ? 1 : (leftRoom >= rightRoom ? 1 : -1)));
             const passLat = clamp(otherLat + passSign * (minGapLat + 0.40), -maxLat, maxLat);
-            const pullOutDist = 12.5 + c.profile.draftingAffinity * 7.5 + (otherSpinning ? 14 : 0);
+            const pullOutDist = clamp(
+              11.0 + c.profile.draftingAffinity * 6.5 + Math.max(0, closing) * 1.35 + (otherSpinning ? 14 : 0),
+              11.0,
+              34.0,
+            );
             if (ds < obs.overtakePriority) {
               obs.overtakePriority = ds;
               if (ds < pullOutDist || alreadyCanHold || otherSpinning || otherV < 12) {
@@ -1495,6 +1711,11 @@ export class AIRaceManager {
                 obs.hasOvertake = true;
               }
             }
+          } else if (c.profile.draftingAffinity > 0.45 && !lap1Pack && ds < obs.overtakePriority) {
+            // Both lanes blocked by multi-car pack ahead — hold clean tow and wait for daylight!
+            obs.overtakePriority = ds;
+            obs.overtakeLat = clamp(otherLat, -maxLat, maxLat);
+            obs.hasOvertake = true;
           }
         }
       }
@@ -1502,7 +1723,16 @@ export class AIRaceManager {
     }
 
     // Disciplined single-move inside line defense when rival is attacking closely from behind on straight!
-    if (ds < -4.5 && ds > -14.5 && effDef > 0.50 && c.defendTimer <= 0 && !lap1Pack && Math.abs(sample.kappa) < 0.012 && c.brake < 0.15) {
+    if (
+      ds < -4.5 && ds > -14.5
+      && effDef > 0.50
+      && !c.defendUsedOnStraight
+      && c.defendTimer <= 0
+      && !lap1Pack
+      && !inBrakingZone60m
+      && Math.abs(sample.kappa) < 0.012
+      && c.brake < 0.15
+    ) {
       const upcomingK = this.geom.kappa[(sample.idx + 18) % this.geom.S];
       if (Math.abs(upcomingK) > 0.012 && (otherV - c.v) > 0.8) {
         // Inside of right turn (upcomingK > 0) is -1 (driver RIGHT); inside of left turn (upcomingK < 0) is +1 (driver LEFT)!
@@ -1667,15 +1897,22 @@ export class AIRaceManager {
     this.lastAdaptLap = completedLap;
     const standings = this.getStandings();
     const playerRow = standings.find((r) => r.isPlayer);
-    const leaderDist = standings[0]?.totalDist ?? this.playerTotalDist;
     const playerPos = playerRow?.pos ?? 1;
-    const leaderGapSec = (leaderDist - this.playerTotalDist) / 42;
+    // When player leads P1, measure lead ahead of P2 (negative leaderGapSec = player ahead of P2)
+    // so adaptive P1 catch-up & Workers AI strategist actually engage!
+    const p2Row = standings[1] ?? null;
+    const p2GapSec = playerPos === 1 && p2Row
+      ? Math.max(0, this._timeGapSec(this.playerTotalDist, p2Row.totalDist))
+      : 0;
+    const leaderGapSec = playerPos === 1
+      ? -p2GapSec
+      : Math.max(0, this._timeGapSec(standings[0]?.totalDist ?? this.playerTotalDist, this.playerTotalDist));
     const refMs = this.wet ? this.geom.refWetMs : this.geom.refDryMs;
 
     // Immediate smooth local adaptation (matches iRacing Adaptive AI)
     if (this.settings.skillMode === "adaptive") {
-      if (playerPos === 1 && leaderGapSec < -1.2) {
-        this.adaptiveSkillOffset = clamp(this.adaptiveSkillOffset + Math.min(0.028, (-leaderGapSec - 0.8) * 0.008), -0.22, 0.16);
+      if (playerPos === 1 && p2GapSec > 1.2) {
+        this.adaptiveSkillOffset = clamp(this.adaptiveSkillOffset + Math.min(0.028, (p2GapSec - 0.8) * 0.008), -0.22, 0.16);
       } else if (playerPos >= Math.ceil((this.cars.length + 1) * 0.6) && leaderGapSec > 2.2) {
         this.adaptiveSkillOffset = clamp(this.adaptiveSkillOffset - Math.min(0.026, (leaderGapSec - 1.8) * 0.007), -0.22, 0.16);
       }
@@ -1692,6 +1929,7 @@ export class AIRaceManager {
       playerLapMs,
       referenceLapMs: refMs,
       leaderGapSec: +leaderGapSec.toFixed(2),
+      p2GapSec: +p2GapSec.toFixed(2),
       offTrackCount: Math.round(this.lapOffTracks),
       contactCount: this.lapContacts,
       wet: this.wet,
@@ -1699,7 +1937,7 @@ export class AIRaceManager {
         id: c.profile.id,
         code: c.profile.code,
         pos: c.racePos,
-        gapToPlayerSec: +((c.totalDist - this.playerTotalDist) / 42).toFixed(2),
+        gapToPlayerSec: +this._timeGapSec(c.totalDist, this.playerTotalDist).toFixed(2),
         skill: c.profile.skill,
         aggression: c.profile.aggression,
         style: c.profile.style,
@@ -1731,11 +1969,11 @@ export class AIRaceManager {
   }
 
   /**
-   * Sync all AI car 3D transforms, wheel rotation, telemetry lights, and return audio/minimap snapshots.
-   * Zero per-frame heap allocations; supports optional active-camera position/right/velocity for accurate
-   * chase/T-cam/TV-camera spatial audio panning & Doppler!
+   * Sync all AI car 3D transforms, wheel rotation, distance/frustum-LOD telemetry lights, and return audio/minimap snapshots.
+   * Zero per-frame heap allocations; supports optional active-camera position/right/velocity/forward for accurate
+   * chase/T-cam/TV-camera spatial audio panning, Doppler & frustum telemetry LOD!
    */
-  syncVisuals(dtSec, playerPos, playerQuat, playerVel, timeSec, headlightIntensity = 0, camPos = null, camRight = null, camVel = null) {
+  syncVisuals(dtSec, playerPos, playerQuat, playerVel, timeSec, headlightIntensity = 0, camPos = null, camRight = null, camVel = null, camForward = null) {
     if (!this.active) return this._syncInactiveOut;
 
     // Cached zero-GC standings refresh also updates c.racePos & c.gapSec directly on every AI car
@@ -1749,6 +1987,10 @@ export class AIRaceManager {
     const lvx = camVel ? (camVel.x !== undefined ? camVel.x : camVel[0]) : playerVel[0];
     const lvy = camVel ? (camVel.y !== undefined ? camVel.y : camVel[1]) : (playerVel[1] ?? 0);
     const lvz = camVel ? (camVel.z !== undefined ? camVel.z : camVel[2]) : playerVel[2];
+    const hasCamFwd = Boolean(camForward);
+    const fX = hasCamFwd ? (camForward.x !== undefined ? camForward.x : camForward[0]) : 0;
+    const fY = hasCamFwd ? (camForward.y !== undefined ? camForward.y : camForward[1]) : 0;
+    const fZ = hasCamFwd ? (camForward.z !== undefined ? camForward.z : camForward[2]) : 0;
 
     let rX, rY, rZ;
     if (camRight) {
@@ -1772,7 +2014,13 @@ export class AIRaceManager {
 
     for (let i = 0; i < this.cars.length; i++) {
       const c = this.cars[i];
-      this._syncCarVisual(c, dtSec, timeSec, headlightIntensity);
+      const dx = c.pos[0] - lx;
+      const dy = useCam3D ? (c.pos[1] - ly) : 0;
+      const dz = c.pos[2] - lz;
+      const dist = useCam3D ? Math.hypot(dx, dy, dz) : Math.hypot(dx, dz);
+      const behindCam = hasCamFwd && dist > 16 && ((dx * fX + dy * fY + dz * fZ) / dist) < -0.25;
+
+      this._syncCarVisual(c, dtSec, timeSec, headlightIntensity, dist, behindCam);
 
       const dot = this._minimapPool[i];
       if (dot) {
@@ -1781,11 +2029,6 @@ export class AIRaceManager {
         dot.code = c.profile.code;
         dots.push(dot);
       }
-
-      const dx = c.pos[0] - lx;
-      const dy = useCam3D ? (c.pos[1] - ly) : 0;
-      const dz = c.pos[2] - lz;
-      const dist = useCam3D ? Math.hypot(dx, dy, dz) : Math.hypot(dx, dz);
 
       const tagSprite = c.mesh?.userData?.tagSprite;
       if (tagSprite?.material) {
@@ -1821,7 +2064,7 @@ export class AIRaceManager {
     return this._syncOut;
   }
 
-  _syncCarVisual(c, dtSec, timeSec = 0, headlightIntensity = 0) {
+  _syncCarVisual(c, dtSec, timeSec = 0, headlightIntensity = 0, dist = 0, behindCam = false) {
     const mesh = c.mesh;
     if (!mesh) return;
     const sample = sampleTrackAtS(this.track, this.geom, c.s, this._sampleBuf);
@@ -1846,33 +2089,59 @@ export class AIRaceManager {
     mesh.quaternion.copy(_qBase).multiply(_qTilt);
     mesh.position.set(c.pos[0], c.pos[1] + 0.30, c.pos[2]);
 
+    const tNow = Number.isFinite(timeSec) ? timeSec : 0;
     const wetness = this.wet ? 1 : 0;
     const drsFlag = c.pitPhase === "track"
       && c.v > 45
       && Math.abs(sample.kappa) < 0.006
       && c.draftLevel > 0.28
       && c.brake < 0.1;
-    const tel = this._telBuf;
-    tel.rpm = c.rpm;
-    tel.gear = c.gear;
-    tel.speed = c.v;
-    tel.speedKmh = c.v * 3.6;
-    tel.throttle = c.throttle;
-    tel.brake = c.brake;
-    tel.steerAngle = c.steerRad;
-    tel.rimAngle = c.steerRad * 2.4;
-    tel.steer = clamp(c.steerRad / 0.52, -1, 1);
-    tel.wetness = wetness;
-    tel.drsOpen = drsFlag ? 1 : 0;
-    tel.drs = drsFlag;
-    tel.backfire = c.overrunPop;
-    tel.latG = c.pitPhase === "track" ? clamp(-(c.v * c.v * sample.kappa) / 9.81, -3.2, 3.2) : 0;
-    tel.lonG = clamp(c.ax / 9.81, -3.2, 3.2);
-    tel.timeSec = Number.isFinite(timeSec) ? timeSec : 0;
 
-    mesh.userData.setWheelPose?.(c.steerRad, c.spinRad, c.brakeGlow, wetness, c.v);
-    mesh.userData.updateTelemetry?.(tel);
-    mesh.userData.setHeadlights?.(headlightIntensity);
+    // Distance/Frustum Telemetry LOD: skip expensive cockpit IK, steering wheel & interior LEDs > 35 m away or behind camera!
+    const nearFull = dist <= 35 && !behindCam;
+    if (behindCam && dist > 18) {
+      mesh.userData.tagSprite?.userData?.redraw?.(c.racePos, c.profile.code);
+      return;
+    }
+
+    const lodFrame = (c._lodFrame = (c._lodFrame + 1) & 3);
+    if (nearFull || dist <= 60 || (lodFrame & 1) === 0) {
+      mesh.userData.setWheelPose?.(c.steerRad, c.spinRad, c.brakeGlow, wetness, c.v);
+    }
+
+    const visKey = (c.brake > 0.2 ? 1 : 0)
+      | (drsFlag ? 2 : 0)
+      | (c.overrunPop > 0.08 ? 4 : 0)
+      | (wetness > 0.35 ? 8 : 0)
+      | (headlightIntensity > 0.3 ? 16 : 0);
+    const needFarExteriorSync = !nearFull && dist <= 115 && (
+      visKey !== c._lodVisKey
+      || (wetness > 0.35 && dist <= 95 && tNow >= c._lodNextTelT)
+      || (c.overrunPop > 0.08 && tNow >= c._lodNextTelT)
+    );
+    if (nearFull || needFarExteriorSync) {
+      c._lodVisKey = visKey;
+      c._lodNextTelT = tNow + 0.125;
+      const tel = this._telBuf;
+      tel.rpm = c.rpm;
+      tel.gear = c.gear;
+      tel.speed = c.v;
+      tel.speedKmh = c.v * 3.6;
+      tel.throttle = c.throttle;
+      tel.brake = c.brake;
+      tel.steerAngle = nearFull ? c.steerRad : 0;
+      tel.rimAngle = nearFull ? c.steerRad * 2.4 : 0;
+      tel.steer = nearFull ? clamp(c.steerRad / 0.52, -1, 1) : 0;
+      tel.wetness = wetness;
+      tel.drsOpen = drsFlag ? 1 : 0;
+      tel.drs = drsFlag;
+      tel.backfire = c.overrunPop;
+      tel.latG = (nearFull && c.pitPhase === "track") ? clamp(-(c.v * c.v * sample.kappa) / 9.81, -3.2, 3.2) : 0;
+      tel.lonG = nearFull ? clamp(c.ax / 9.81, -3.2, 3.2) : 0;
+      tel.timeSec = tNow + c.rainLightPhase;
+      mesh.userData.updateTelemetry?.(tel);
+      mesh.userData.setHeadlights?.(headlightIntensity);
+    }
     mesh.userData.tagSprite?.userData?.redraw?.(c.racePos, c.profile.code);
   }
 
@@ -1894,7 +2163,7 @@ export class AIRaceManager {
       this._spotterFinalLapPending = false;
       this._spotterFinalLapSent = true;
       code = "final_lap";
-      msg = "Final lap — push now";
+      msg = "Final lap. Push now — bring it home.";
       priority = 3;
     } else if (
       spot.threeWide
@@ -1909,7 +2178,7 @@ export class AIRaceManager {
       this._spotterHadRight = true;
       this._spotterLastThreeWide = t;
       code = "three_wide";
-      msg = "Three wide — stay steady";
+      msg = "Three wide! Hold your line, stay calm.";
       priority = 3;
     } else if (
       spot.yellowAhead
@@ -1919,7 +2188,7 @@ export class AIRaceManager {
     ) {
       this._spotterLastYellow = t;
       code = "yellow_ahead";
-      msg = "Yellow ahead — car slow";
+      msg = "Yellow flag ahead — slow car on circuit.";
       priority = 3;
     } else if (
       this._spotterHadLeft
@@ -1929,7 +2198,7 @@ export class AIRaceManager {
     ) {
       this._spotterHadLeft = false;
       code = "clear_left";
-      msg = "Clear left";
+      msg = "Clear left.";
       priority = 2;
     } else if (
       this._spotterHadRight
@@ -1939,7 +2208,7 @@ export class AIRaceManager {
     ) {
       this._spotterHadRight = false;
       code = "clear_right";
-      msg = "Clear right";
+      msg = "Clear right.";
       priority = 2;
     } else if (
       spot.carLeft
@@ -1952,7 +2221,7 @@ export class AIRaceManager {
       this._spotterHadLeft = true;
       this._spotterLastLeft = t;
       code = "car_left";
-      msg = "Car left — hold your line";
+      msg = "Car left — hold your line.";
       priority = 2;
     } else if (
       spot.carRight
@@ -1965,7 +2234,7 @@ export class AIRaceManager {
       this._spotterHadRight = true;
       this._spotterLastRight = t;
       code = "car_right";
-      msg = "Car right — give room";
+      msg = "Car right — leave him space.";
       priority = 2;
     } else if (
       spot.slipstreamTow
@@ -1977,7 +2246,7 @@ export class AIRaceManager {
     ) {
       this._spotterLastDraft = t;
       code = "slipstream";
-      msg = "Slipstream tow ahead";
+      msg = "In the tow — look for the exit run.";
       priority = 1;
     }
 
@@ -2024,6 +2293,9 @@ export class AIRaceManager {
       slot.pitPhase = c.pitPhase;
       slot.wet = this.wet;
       slot.overrunPop = c.overrunPop;
+      slot.damage = c.damage;
+      slot.steerRad = c.steerRad;
+      slot.rainLightPhase = c.rainLightPhase;
       out[i] = slot;
     }
     return out;
@@ -2113,7 +2385,7 @@ export class AIRaceManager {
       } else if (r.finished && leader.finished) {
         r.gapSec = Math.max(0, ((r.finishTimeMs ?? 0) - (leader.finishTimeMs ?? 0)) / 1000);
       } else {
-        r.gapSec = Math.max(0, (leader.totalDist - r.totalDist) / 42);
+        r.gapSec = Math.max(0, this._timeGapSec(leader.totalDist, r.totalDist));
       }
       if (!r.isPlayer) {
         const car = this._carById.get(r.id);

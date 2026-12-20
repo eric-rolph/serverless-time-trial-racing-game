@@ -1,5 +1,7 @@
-// Adjust only the 3D buffer. A discrete ladder limits allocations, and
-// sustained headroom is required before increasing the workload again.
+// Adjust only the 3D buffer. A discrete ladder limits allocations, responds
+// asymmetrically fast to heavy GPU spikes, and requires sustained headroom
+// before stepping resolution back up. Supports both WebGL2 GPU timer queries
+// and a VSync-safe rAF frame-time governor fallback when timer queries are absent.
 const scales = [1, .92, .84, .76, .68, .6];
 export class FrameBudget {
   constructor(target = 60) {
@@ -10,27 +12,71 @@ export class FrameBudget {
     this.target = target;
     this.step = 0;
     this.filtered = 0;
+    this.rafFiltered = 0;
     this.over = this.under = this.settle = 0;
   }
 
   get scale() { return scales[this.step]; }
 
-  // Feed asynchronous GPU times, never rAF intervals. A frame limited by
-  // display refresh, JS, input or a background tab must not blur the road.
+  // Feed asynchronous GPU times from EXT_disjoint_timer_query_webgl2.
+  // Fast asymmetric downscale: drops 2 steps immediately when sustained load exceeds
+  // 1.35x budget, keeps the EMA warm across transitions, and uses a shorter settle
+  // window on drop (2) than on upward recovery (5).
   sample(ms) {
     if (!this.target || !Number.isFinite(ms) || ms <= 0 || ms > 200) return;
     if (this.settle > 0) { this.settle--; return; }
     const budget = 1000 / this.target;
-    const cost = Math.min(ms, budget*2);
-    this.filtered = this.filtered ? .75*this.filtered + .25*cost : cost;
-    this.over = this.filtered > budget*.94 ? this.over+1 : 0;
-    this.under = this.filtered < budget*.65 ? this.under+1 : 0;
-    const direction = this.over >= 5 ? 1 : this.under >= 24 ? -1 : 0;
-    const next = this.step + direction;
-    if (!direction || next < 0 || next >= scales.length) return;
+    const cost = Math.min(ms, budget * 2);
+    this.filtered = this.filtered ? 0.75 * this.filtered + 0.25 * cost : cost;
+    this.over = this.filtered > budget * 0.94 ? this.over + 1 : 0;
+    this.under = this.filtered < budget * 0.65 ? this.under + 1 : 0;
+    let delta = 0;
+    if (this.over >= 5) {
+      delta = this.filtered > budget * 1.35 ? 2 : 1;
+    } else if (this.under >= 24) {
+      delta = -1;
+    }
+    if (!delta) return;
+    const prev = this.step;
+    const next = Math.max(0, Math.min(scales.length - 1, prev + delta));
+    if (next === prev) return;
     this.step = next;
-    this.settle = 4;
-    this.filtered = this.over = this.under = 0;
+    this.settle = delta > 0 ? 2 : 5;
+    // Keep EMA warm (scaled proportionally to the new resolution step) so sustained
+    // load or sustained headroom doesn't waste frames cold-starting from 0.
+    this.filtered *= scales[next] / scales[prev];
+    this.over = this.under = 0;
+  }
+
+  // Smooth VSync-safe rAF frame-time governor fallback when WebGL2 GPU timer queries
+  // are unavailable (Safari, Firefox, certain ANGLE/integrated drivers).
+  // Uses >1.14x budget threshold so healthy VSync-locked displays (1.00x) stay crisp at 1.0x!
+  sampleFrame(dtMs) {
+    if (!this.target || !Number.isFinite(dtMs) || dtMs <= 1 || dtMs > 150) return;
+    if (this.settle > 0) { this.settle--; return; }
+    const budget = 1000 / this.target;
+    const cost = Math.min(dtMs, budget * 2.5);
+    this.rafFiltered = this.rafFiltered ? 0.82 * this.rafFiltered + 0.18 * cost : cost;
+    this.filtered = this.rafFiltered;
+    this.over = this.rafFiltered > budget * 1.14 ? this.over + 1 : 0;
+    this.under = this.rafFiltered <= budget * 1.04 ? this.under + 1 : 0;
+    let delta = 0;
+    if (this.rafFiltered > budget * 1.48 && this.over >= 4) {
+      delta = 2;
+    } else if (this.over >= 12) {
+      delta = 1;
+    } else if (this.under >= 150) {
+      delta = -1;
+    }
+    if (!delta) return;
+    const prev = this.step;
+    const next = Math.max(0, Math.min(scales.length - 1, prev + delta));
+    if (next === prev) return;
+    this.step = next;
+    this.settle = delta > 0 ? (delta >= 2 ? 14 : 20) : 36;
+    this.rafFiltered *= Math.sqrt(scales[next] / scales[prev]);
+    this.filtered = this.rafFiltered;
+    this.over = this.under = 0;
   }
 }
 

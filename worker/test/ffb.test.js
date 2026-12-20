@@ -253,4 +253,40 @@ describe("WebHID force output", async () => {
     expect([ffb.command, ffb.saturated]).toEqual([0, false]);
     expect(device.close).toHaveBeenCalledOnce();
   });
+
+  it("integrates 400 Hz tactile gyro, steering-velocity damping, progressive soft-lock, minForce & slew cap", async () => {
+    const { ffb, advance } = rig();
+    ffb.gain = 0.8;
+    ffb.maxNm = 20;
+    ffb.minForce = 0.08;
+    ffb.dampingGain = 1.0;
+    ffb.gyroGain = 1.0;
+
+    // 1. Positive yaw-rate gyro adds +effNm (negative Fanatec HID command per CSL DD polarity)
+    ffb.sample(0, 0.0025, { kerbDelta: 0, frontUndersteer: 0, speedMps: 45, steer: 0, yawRate: 1.2, frontLock: 0, rawSteer: 0 });
+    await advance(10);
+    ffb.flush();
+    expect(ffb.command).toBeLessThan(-0.05);
+
+    // 2. Soft-lock bumpstop opposes left over-rotation past rawSteer > 1.0 (+effNm restoring -> negative HID command)
+    ffb.release();
+    for (let i = 0; i < 8; i++) {
+      ffb.sample(0, 0.0025, { kerbDelta: 0, frontUndersteer: 0, speedMps: 30, steer: 1.0, yawRate: 0, frontLock: 0, rawSteer: 1.18 });
+    }
+    await advance(10);
+    ffb.flush();
+    expect(ffb.command).toBeLessThan(-0.1);
+
+    // 3. Impact slew limiter prevents sudden 1-tick wrist-breaking torque jump
+    ffb.release();
+    ffb.minForce = 0;
+    ffb.sample(0, 0.0025, { kerbDelta: 0.01, frontUndersteer: 0, speedMps: 40, steer: 0, yawRate: 0, frontLock: 0, rawSteer: 0 });
+    await advance(10);
+    ffb.flush();
+    const before = ffb.command;
+    ffb.sample(120, 0.0025, { kerbDelta: 0.5, frontUndersteer: 0, speedMps: 40, steer: 0, yawRate: 0, frontLock: 0, rawSteer: 0 });
+    await advance(10);
+    ffb.flush();
+    expect(Math.abs(ffb.command - before)).toBeLessThan(0.5);
+  });
 });
