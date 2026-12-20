@@ -805,10 +805,10 @@ export class EngineAudio {
     });
     saturate.oversample = "2x";
     const postSatDC = filter(ctx, "highpass", 28, 0.707);
-    const body = filter(ctx, "peaking", 168, 0.90);
+    const body = filter(ctx, "peaking", 148, 0.82);
     body.gain.value = 1.6;
-    const pipePresence = filter(ctx, "peaking", 1450, 1.05);
-    pipePresence.gain.value = 2.0;
+    const pipePresence = filter(ctx, "peaking", 1050, 0.72);
+    pipePresence.gain.value = 1.8;
     const cutoff = filter(ctx, "lowpass", 2600, 0.58);
     const pipeLevel = gain(ctx, 0.15);
     pipe.connect(drive).connect(saturate).connect(postSatDC)
@@ -822,15 +822,14 @@ export class EngineAudio {
     this.drive = drive.gain;
     this.cutoff = cutoff.frequency;
     this.pipeLevel = pipeLevel.gain;
-    // Wideband overhead F1 carbon-airbox strip: deep Helmholtz bark, 10-trumpet howl,
-    // choked butterfly intake suck, and pneumatic-valvetrain precision.
+    // Wideband pressurized overhead F1 carbon-snorkel airbox strip (`inlet`, Output 1)
     const intakeIn = gain(ctx, 1);
     const intakeHp = filter(ctx, "highpass", 48, 0.707);
-    const airboxLow = filter(ctx, "peaking", 195, 0.92);
-    airboxLow.gain.value = 3.8;
-    const runner = filter(ctx, "peaking", 960, 0.78);
-    runner.gain.value = 3.8;
-    const intakeLp = filter(ctx, "lowpass", 7200, 0.68);
+    const airboxLow = filter(ctx, "peaking", 142, 0.88);
+    airboxLow.gain.value = 1.2;
+    const runner = filter(ctx, "peaking", 560, 0.78);
+    runner.gain.value = 2.6;
+    const intakeLp = filter(ctx, "lowpass", 7600, 0.68);
     const induction = gain(ctx);
     intakeIn.connect(intakeHp).connect(airboxLow).connect(runner).connect(intakeLp).connect(induction);
     induction.connect(ch.intake).connect(this.engineDuck);
@@ -838,6 +837,22 @@ export class EngineAudio {
     this.runner = runner.frequency;
     this.intakeCutoff = intakeLp.frequency;
     this.airboxLowFreq = airboxLow.frequency;
+    // Always-alive 2024–2026 F1 Power Unit auxiliary strip (`aux`, Output 2):
+    // turbocharger compressor blade-pass whistle & surge flutter, 350 kW MGU-K deploy/regen SiC
+    // inverter whine, 500-bar piezo direct-injection ticks & pneumatic nitrogen valvetrain chatter.
+    // Bypasses `this.induction` so subtle idle, lift-off & braking layers stay alive at throttle = 0.
+    const auxIn = gain(ctx, 1);
+    const auxHp = filter(ctx, "highpass", 95, 0.707);
+    const auxPeak = filter(ctx, "peaking", 3500, 0.82);
+    auxPeak.gain.value = 1.2;
+    const auxLp = filter(ctx, "lowpass", 10200, 0.70);
+    const auxLevel = gain(ctx, 0.32);
+    auxIn.connect(auxHp).connect(auxPeak).connect(auxLp).connect(auxLevel).connect(ch.intake);
+    this.auxPeakFreq = auxPeak.frequency;
+    this.auxPeakGain = auxPeak.gain;
+    this.auxCutoff = auxLp.frequency;
+    this.auxLevel = auxLevel.gain;
+    this._lastCam = "chase";
     this.revTarget = 900;
     this.loadTarget = 0;
     this.brakeBus = gain(ctx, 1.38);
@@ -912,7 +927,7 @@ export class EngineAudio {
     this.roadFallbackGate.connect(ch.road);
     this.ready = this.connectEngine(
       pipe, intakeIn, this.brakeBus, this.brakeFallbackGate,
-      ch.tires, ch.road, this.tiresFallbackGate, this.roadFallbackGate, this.crowdBus
+      ch.tires, ch.road, this.tiresFallbackGate, this.roadFallbackGate, this.crowdBus, auxIn
     );
 
     // Keep the rev cut at audio rate even at low display frame rates.
@@ -950,7 +965,7 @@ export class EngineAudio {
     gearShaper.oversample = "2x";
     const gearBody = filter(ctx, "bandpass", 1520, 1.25);
     const gearCasePeak = filter(ctx, "peaking", 2850, 2.3);
-    gearCasePeak.gain.value = 4.6;
+    gearCasePeak.gain.value = 1.8;
     this.gearCaseFreq = gearCasePeak.frequency;
     const gearLevel = gain(ctx);
     gearAmMod.connect(gearShaper).connect(gearBody).connect(gearCasePeak).connect(gearLevel).connect(ch.gears);
@@ -1033,7 +1048,7 @@ export class EngineAudio {
     gearGritSrc.buffer = crackleBuf;
     gearGritSrc.loop = true;
     const gearGritBp = filter(ctx, "bandpass", 3200, 1.4);
-    const gearGritGain = gain(ctx, 0.075);
+    const gearGritGain = gain(ctx, 0.13);
     gearGritSrc.connect(gearGritBp).connect(gearGritGain).connect(gearAmMod);
     gearGritSrc.start(t, 0.17);
 
@@ -1595,7 +1610,7 @@ export class EngineAudio {
     this.master.gain.linearRampToValueAtTime(this.muted ? 0 : MASTER, t + 0.35);
   }
 
-  async connectEngine(pipe, intake, brakeDest, brakeFallbackGate, tiresDest, roadDest, tiresFallbackGate, roadFallbackGate, crowdDest) {
+  async connectEngine(pipe, intake, brakeDest, brakeFallbackGate, tiresDest, roadDest, tiresFallbackGate, roadFallbackGate, crowdDest, auxDest = null) {
     const ctx = this.ctx;
     let builtFallbackEngine = false;
     let connectedBrakes = false;
@@ -1612,11 +1627,12 @@ export class EngineAudio {
       if (engRes.status === "fulfilled") {
         try {
           const src = new AudioWorkletNode(ctx, "ar01-four", {
-            numberOfInputs: 0, numberOfOutputs: 2, outputChannelCount: [1, 1],
+            numberOfInputs: 0, numberOfOutputs: 3, outputChannelCount: [1, 1, 1],
             parameterData: {rpm: this.revTarget, load: this.loadTarget},
           });
           src.connect(pipe, 0);
           src.connect(intake, 1);
+          if (auxDest) src.connect(auxDest, 2);
           this.engine = src;
         } catch {
           this.playbackRates = fallbackEngine(ctx, pipe, intake);
@@ -1845,17 +1861,19 @@ export class EngineAudio {
         packRpmSum += rpm;
         packProxSum += prox;
       }
-      // Stable r.id hash personality detune (keeps each rival car's exact voice across slot reorders!)
+      // Stable r.id hash personality detune & 5 real 2024–2026 F1 PU manufacturer archetypes
+      // (Ferrari deep gritty, Mercedes surgical high-end, Honda singing upper-mid, RBPT-Ford industrial, Audi deep thump)
       const idHash = hashRivalId(r.id, i);
       const detune = 1 + (((idHash % 41) - 20) * 0.0009);
-      // Screaming Formula 1 V10 multi-order harmonic quartet: 5-cyl bank, 10-cyl merge,
-      // iconic V10 major-third (5:4), and deep 2.5x sub-bank chest growl!
-      const fBank = clampHz((rpm / 60) * 5.0 * doppler * detune, 60, 920, nyq);
+      const tbR = clamp((rpm - 900) / 6700, 0, 1.15);
+      const f1RpmR = 4050 + 9650 * Math.pow(tbR, 0.96);
+      const fBank = clampHz((f1RpmR / 60) * 3.0 * doppler * detune, 110, 960, nyq);
+      const mfgBp = [920, 1380, 1240, 1080, 840][idHash % 5];
       target(v.oscA.frequency, fBank, t, 0.028);
-      target(v.oscB.frequency, clampHz(fBank * 2.004, 120, 1860, nyq), t, 0.028);
-      if (v.oscC) target(v.oscC.frequency, clampHz(fBank * 1.252, 80, 1160, nyq), t, 0.028);
-      if (v.oscD) target(v.oscD.frequency, clampHz(fBank * 0.498, 30, 460, nyq), t, 0.028);
-      target(v.bp.frequency, clampHz((1150 + (idHash % 7) * 95 + 320 * load) * doppler, 320, 4800, nyq), t, 0.036);
+      target(v.oscB.frequency, clampHz(fBank * 2.003, 220, 1920, nyq), t, 0.028);
+      if (v.oscC) target(v.oscC.frequency, clampHz(fBank * 1.502, 160, 1440, nyq), t, 0.028);
+      if (v.oscD) target(v.oscD.frequency, clampHz(fBank * 0.498, 55, 480, nyq), t, 0.028);
+      target(v.bp.frequency, clampHz((mfgBp + 280 * load) * doppler, 320, 4600, nyq), t, 0.036);
       const lpHz = isTv
         ? clampHz((15500 * Math.exp(-Math.max(0, r.dist - 6) / 38) + 900) * lpMul, 750, 7400, nyq)
         : clampHz((1650 + 4800 * prox) * lpMul, 650, 7200, nyq);
@@ -3098,8 +3116,8 @@ export class EngineAudio {
     }
   }
 
-  // sim.gear() changes at engagement, after the physics cut. Punctuate
-  // engagement with a short torque dip and two dog-ring knocks.
+  // 2024–2026 F1 8-speed Seamless-Shift Gearbox (SSG): millisecond torque-overlap upshift
+  // micro-crack, crisp carbon-fiber paddle switch double-click, and compressed rev-matched downshift bark.
   shiftCut(isDownshift = false) {
     if (!this.audible) return;
     const t = this.ctx.currentTime;
@@ -3110,36 +3128,50 @@ export class EngineAudio {
       duck.cancelScheduledValues(t);
       setParamAt(duck, duck.value, t, 0, 1);
     }
-    rampLin(duck, isDownshift ? 0.54 : 0.14, t + 0.004, 0, 1);
-    rampLin(duck, 1, t + (isDownshift ? 0.028 : 0.044), 0, 1);
-    this.knock(142, isDownshift ? 0.36 : 0.50, 0.044, this.channels.gears);
-    this.burst(isDownshift ? 1180 : 1440, isDownshift ? 0.52 : 0.58, 0.026, 1.55, 0, this.channels.gears);
-    this.burst(285, isDownshift ? 0.72 : 0.78, 0.046, 1.65, 0.009, this.channels.gears);
-    this.burst(2750, 0.36, 0.016, 2.4, 0.002, this.channels.gears);
+    const cam = this._lastCam || "chase";
+    const paddleMul = cam === "cockpit" ? 1.0 : cam === "tcam" ? 0.72 : cam === "bumper" ? 0.35 : 0.18;
+    // Millisecond torque-overlap dip (14 ms seamless upshift, 18 ms rev-matched downshift)
+    rampLin(duck, isDownshift ? 0.70 : 0.62, t + 0.002, 0, 1);
+    rampLin(duck, 1, t + (isDownshift ? 0.018 : 0.014), 0, 1);
+    // Dry carbon-fiber magnetic paddle switch double-click (razor-crisp tactile "tck!" in Cockpit & T-Cam!)
+    this.burst(isDownshift ? 4050 : 4250, 0.78 * paddleMul, 0.012, 3.8, 0, this.channels.gears);
+    this.burst(isDownshift ? 6500 : 6800, 0.52 * paddleMul, 0.012, 3.0, 0.0022, this.channels.gears);
+    this.burst(2100, 0.42 * paddleMul, 0.012, 2.8, 0.001, this.channels.gears);
+    // Compact pneumatic barrel actuator thump & millisecond seamless spline zip
+    this.knock(185, isDownshift ? 0.18 : 0.16, 0.024, this.channels.gears);
+    this.burst(isDownshift ? 1320 : 1650, isDownshift ? 0.34 : 0.38, 0.016, 1.85, 0.001, this.channels.gears);
+    this.burst(2850, 0.22, 0.014, 2.4, 0.002, this.channels.gears);
     const exhaustCrackDest = this.exhaustFormantIn || this.channels.exhaust;
     if (isDownshift) {
-      // Pulse waveguide shiftBlip AudioParam (1.0 for 55 ms) when live Combustion worklet is connected
+      // Pulse waveguide shiftBlip AudioParam (1.0 for 46 ms, ramp to 0 at 74 ms) for tight V6 rev-match bark
       const sb = this.engine?.parameters?.get?.("shiftBlip");
       if (sb) {
         if (sb.cancelAndHoldAtTime) sb.cancelAndHoldAtTime(t);
         else sb.cancelScheduledValues(t);
         setParamAt(sb, 1.0, t, 0, 1);
-        setParamAt(sb, 1.0, t + 0.055, 0, 1);
-        rampLin(sb, 0.0, t + 0.085, 0, 1);
+        setParamAt(sb, 1.0, t + 0.046, 0, 1);
+        rampLin(sb, 0.0, t + 0.074, 0, 1);
       }
-      // Crisp Formula 1 auto-blip downshift bark (trimmed heavily when live waveguide auto-blip fills the plenum)
-      const blipTrim = this.engine ? 0.28 : 1.0;
-      this.burst(540, 0.68 * blipTrim, 0.048, 1.10, 0.016, exhaustCrackDest);
-      this.burst(1480, 0.42 * blipTrim, 0.034, 1.25, 0.012, exhaustCrackDest);
+      const blipTrim = this.engine ? 0.26 : 1.0;
+      this.burst(520, 0.56 * blipTrim, 0.042, 1.10, 0.012, exhaustCrackDest);
+      this.burst(1380, 0.36 * blipTrim, 0.030, 1.25, 0.009, exhaustCrackDest);
     } else {
-      // Sharp millisecond-crisp F1 seamless upshift ignition-relight exhaust crack (at t + 24 ms as engineDuck recovers!)
-      this.burst(780, 1.25, 0.036, 1.25, 0.024, exhaustCrackDest);
+      // Pulse waveguide upshift AudioParam (1.0 for 18 ms, ramp to 0 at 38 ms) for seamless ignition-overlap & wastegate chirp
+      const up = this.engine?.parameters?.get?.("upshift");
+      if (up) {
+        if (up.cancelAndHoldAtTime) up.cancelAndHoldAtTime(t);
+        else up.cancelScheduledValues(t);
+        setParamAt(up, 1.0, t, 0, 1);
+        setParamAt(up, 1.0, t + 0.018, 0, 1);
+        rampLin(up, 0.0, t + 0.038, 0, 1);
+      }
+      // Razor-crisp millisecond seamless upshift exhaust micro-crack
+      this.burst(920, 0.78, 0.024, 1.25, 0.008, exhaustCrackDest);
     }
-    // Crisp auto-blip decay so trailing-throttle overrun pops fire cleanly right after downshifts
-    this.popAfter = t + (isDownshift ? 0.072 : 0.13);
-    this.blipEnd = isDownshift ? t + 0.068 : 0;
-    this._shiftLash = isDownshift ? 0.84 : 0.96;
-    if (!isDownshift) this.lastPopIntensity = Math.max(this.lastPopIntensity, 0.42);
+    this.popAfter = t + (isDownshift ? 0.068 : 0.11);
+    this.blipEnd = isDownshift ? t + 0.064 : 0;
+    this._shiftLash = isDownshift ? 0.72 : 0.80;
+    if (!isDownshift) this.lastPopIntensity = Math.max(this.lastPopIntensity, 0.38);
   }
 
   /**
@@ -3172,6 +3204,7 @@ export class EngineAudio {
       this.brakeHeat[2] = this.brakeHeat[3] = 0.14;
     }
     this.prevTick = state.tick;
+    this._lastCam = camera;
     const cockpit = camera === "cockpit";
     const tcam = camera === "tcam";
     const bumper = camera === "bumper";
@@ -3300,14 +3333,14 @@ export class EngineAudio {
       target(this.vehiclePan.pan, tv ? tvPan : 0, t, 0.03);
     }
     if (this.cameraBodyEq) {
-      const camBodyHz = cockpit ? 165 : tcam ? 215 : bumper ? 155 : tv ? 145 : 122;
-      const camBodyDb = cockpit ? 4.6 : tcam ? 1.2 : bumper ? -2.2 : tv ? (1.6 * tvRecede - 1.2 * distNorm) : 2.4;
+      const camBodyHz = cockpit ? 105 : tcam ? 125 : bumper ? 145 : tv ? 135 : 118;
+      const camBodyDb = cockpit ? 4.3 : tcam ? 0.6 : bumper ? -2.2 : tv ? (1.6 * tvRecede - 1.2 * distNorm) : 2.0;
       target(this.cameraBodyEq.frequency, clampHz(camBodyHz, 80, 400, nyq), t, 0.04);
       target(this.cameraBodyEq.gain, clamp(camBodyDb, -12, 12), t, 0.04);
     }
     if (this.cameraAirShelf) {
-      const camShelfHz = cockpit ? 3100 : tcam ? 3600 : bumper ? 3800 : tv ? 3600 : 4200;
-      const camShelfDb = cockpit ? -5.2 : tcam ? 1.4 : bumper ? 2.4 : tv ? (1.8 * (1 - distNorm)) : 3.0;
+      const camShelfHz = cockpit ? 5400 : tcam ? 3800 : bumper ? 3800 : tv ? 3600 : 4200;
+      const camShelfDb = cockpit ? -4.7 : tcam ? 1.6 : bumper ? 2.4 : tv ? (2.2 * (1 - distNorm) + 0.8 * tvRecede) : 3.4;
       target(this.cameraAirShelf.frequency, clampHz(camShelfHz, 1200, 6000, nyq), t, 0.04);
       target(this.cameraAirShelf.gain, clamp(camShelfDb, -12, 12), t, 0.04);
     }
@@ -3359,27 +3392,38 @@ export class EngineAudio {
     }
     this._misfireMul = misfireMul;
     const camDriveOff = cockpit ? -0.08 : bumper ? -0.06 : (!tcam && !tv) ? 0.12 : 0;
-    const camBodyGainOff = cockpit ? 0.4 : tcam ? 0.1 : bumper ? -1.2 : tv ? (1.8 * tvRecede) : 1.5;
-    const camPresGainOff = cockpit ? -3.0 : tcam ? 0.4 : bumper ? -1.6 : tv ? 0 : 2.0;
-    const camCutoffMul = cockpit ? 0.50 : tcam ? 0.82 : bumper ? 0.62 : tv ? clamp(pitch, 0.78, 1.28) : 1.14;
+    const camBodyGainOff = cockpit ? 0.2 : tcam ? 0.0 : bumper ? -1.2 : tv ? (1.8 * tvRecede) : 1.5;
+    const camPresGainOff = cockpit ? -3.0 : tcam ? 0.4 : bumper ? -1.6 : tv ? (2.6 * tvRecede) : 2.4;
+    const camCutoffMul = cockpit ? 0.56 : tcam ? 0.88 : bumper ? 0.66 : tv ? clamp(pitch, 0.78, 1.28) : 1.24;
     const camPipeMul = cockpit ? 0.58 : tcam ? 0.86 : bumper ? 0.50 : tv ? (0.94 + 0.28 * tvRecede) : 1.14;
-    const camIndBase = cockpit ? 0.94 : tcam ? 0.72 : bumper ? 0.48 : tv ? (0.46 - 0.18 * tvRecede) : 0.24;
-    const camIntakeHz = cockpit ? 5800 : tcam ? 7400 : bumper ? 6800 : tv ? (7600 * clamp(pitch, 0.80, 1.24)) : 7800;
-    target(this.drive, Math.max(0.2, 0.42 + 0.34 * load + 0.12 * rev + camDriveOff), t);
+    const camIndBase = cockpit ? 0.90 : tcam ? 0.72 : bumper ? 0.48 : tv ? (0.46 - 0.18 * tvRecede) : 0.24;
+    const camIntakeHz = cockpit ? 6400 : tcam ? 7800 : bumper ? 7000 : tv ? (7800 * clamp(pitch, 0.80, 1.24)) : 8000;
+    const idleBoost = 1 - fade(rpm, 1020, 1720);
+    target(this.drive, Math.max(0.2, 0.42 + 0.34 * load + 0.12 * rev + 0.22 * overrun + 0.12 * idleBoost + camDriveOff), t);
     if (this.pipeBodyFreq && this.pipeBodyGain) {
-      target(this.pipeBodyFreq, clampHz((168 + 20 * load) * pitch, 55, 360, nyq), t, 0.03);
-      target(this.pipeBodyGain, 1.0 + 2.6 * load - 1.4 * overrun + camBodyGainOff, t, 0.03);
+      target(this.pipeBodyFreq, clampHz((148 + 16 * load + 58 * overrun) * pitch, 55, 360, nyq), t, 0.03);
+      target(this.pipeBodyGain, 1.6 + 2.0 * load + 3.8 * overrun + camBodyGainOff, t, 0.03);
     }
     if (this.pipePresenceFreq && this.pipePresenceGain) {
-      target(this.pipePresenceFreq, clampHz((1450 + 260 * load) * pitch, 280, 4400, nyq), t, 0.03);
-      target(this.pipePresenceGain, 1.0 + 2.8 * load + 1.0 * rev - 2.0 * overrun + camPresGainOff, t, 0.03);
+      target(this.pipePresenceFreq, clampHz((1050 + 180 * load) * pitch, 280, 4400, nyq), t, 0.03);
+      target(this.pipePresenceGain, 1.0 + 2.4 * load + 0.9 * rev - 0.4 * overrun + camPresGainOff, t, 0.03);
     }
-    target(this.cutoff, clamp((2250 + 3850 * load + 4150 * rev * (0.58 + 0.42 * load)) * camCutoffMul, 40, nyq), t);
-    target(this.pipeLevel, (0.128 + 0.215 * load + 0.058 * rev - 0.042 * overrun) * camPipeMul * misfireMul, t);
-    target(this.runner, clamp((960 + 220 * load) * pitch, 40, nyq), t);
+    target(this.cutoff, clamp((2450 + 3850 * load + 4150 * rev * (0.58 + 0.42 * load)) * camCutoffMul, 40, nyq), t);
+    target(this.pipeLevel, (0.145 + 0.205 * load + 0.056 * rev + 0.115 * overrun + 0.068 * idleBoost) * camPipeMul * misfireMul, t);
+    target(this.runner, clamp((560 + 140 * load) * pitch, 40, nyq), t);
     if (this.intakeCutoff) target(this.intakeCutoff, clampHz(camIntakeHz, 800, 9600, nyq), t, 0.04);
-    if (this.airboxLowFreq) target(this.airboxLowFreq, clampHz((195 + 24 * load) * pitch, 65, 580, nyq), t, 0.03);
+    if (this.airboxLowFreq) target(this.airboxLowFreq, clampHz((142 + 18 * load) * pitch, 65, 580, nyq), t, 0.03);
     target(this.induction, camIndBase * load * (0.45 + rev) * (0.65 + 0.35 * misfireMul), t);
+    // Camera-voiced Output 2 (`aux`): calibrated cleanly relative to `pipe` with crisp Cockpit DI/MGU-K, singing T-Cam turbo & TV approach!
+    if (this.auxLevel) {
+      const camAuxMul = cockpit ? 0.44 : tcam ? 0.38 : bumper ? 0.28 : tv ? (0.44 - 0.22 * tvRecede) : 0.26;
+      const camAuxPeak = cockpit ? 1.0 : tcam ? 2.0 : bumper ? 0.8 : tv ? (2.0 * (1 - tvRecede)) : 0.6;
+      const camAuxLp = cockpit ? 8400 : tcam ? 10200 : bumper ? 9400 : tv ? (10200 * clamp(pitch, 0.78, 1.26)) : 9800;
+      target(this.auxLevel, camAuxMul * (0.75 + 0.25 * misfireMul), t, 0.03);
+      if (this.auxPeakFreq) target(this.auxPeakFreq, clampHz(3500 * pitch, 1400, 5800, nyq), t, 0.04);
+      if (this.auxPeakGain) target(this.auxPeakGain, clamp(camAuxPeak, -6, 6), t, 0.04);
+      if (this.auxCutoff) target(this.auxCutoff, clampHz(camAuxLp, 1800, 11000, nyq), t, 0.04);
+    }
     // Keep limiter + depth === 1; sine-wave AM chop runs ONLY in fallback-loop mode
     // (live Combustion AudioWorklet owns cylinder-by-cylinder rev-limiter & pit-limiter cuts with zero double-chop).
     const pitCut = pitLim > 0.25 ? 0.46 * pitLim * fade(throttle, 0.05, 0.25) : 0;
@@ -3467,15 +3511,15 @@ export class EngineAudio {
     if (this.gearShaftFreq) target(this.gearShaftFreq, clampHz((rpm / 60) * pitch * playbackRate, 12, 220, nyq), t, 0.025);
     if (this.gearBodyFreq) {
       target(this.gearBodyFreq, clampHz(gIdx >= 0 ? GEAR_CASE_HZ[gIdx] : 1520, 900, 2600, nyq), t, 0.035);
-      target(this.gearBodyQ, 1.25 + 1.20 * overrun, t, 0.04);
+      target(this.gearBodyQ, 0.95 + 0.35 * overrun, t, 0.04);
     }
     if (this.gearCaseFreq) {
       target(this.gearCaseFreq, clampHz(2850, 900, 3800, nyq), t, 0.04);
     }
-    if (this.gear2Level) target(this.gear2Level, 0.24 + 0.16 * load + 0.38 * overrun, t, 0.03);
-    if (this.gear3Level) target(this.gear3Level, 0.06 + 0.10 * load + 0.36 * overrun, t, 0.03);
+    if (this.gear2Level) target(this.gear2Level, 0.18 + 0.12 * load + 0.14 * overrun, t, 0.03);
+    if (this.gear3Level) target(this.gear3Level, 0.05 + 0.08 * load + 0.10 * overrun, t, 0.03);
     const camGearMul = cockpit ? 1.55 : tcam ? 1.08 : bumper ? 0.56 : tv ? 0.50 : 0.48;
-    target(this.gearLevel, moving * (0.038 + 0.048 * load + 0.062 * overrun) * camGearMul, t);
+    target(this.gearLevel, moving * (0.012 + 0.018 * load + 0.008 * overrun) * camGearMul, t);
 
     // Unified shiftCueRpm (default 7180) & manual-shift over-rev 2950 Hz double-chirp warning
     const shiftCueRpm = clamp(finite(extras?.shiftCueRpm, 7180), 4000, 8200);
@@ -3819,6 +3863,12 @@ export class EngineAudio {
       setParam(ep, "drivetrainLash", drivetrainLash, t, 0.010);
       setParam(ep, "engineBrake", engineBrake, t, 0.020);
       setParam(ep, "pitLimiter", pitLim, t, 0.008);
+      setParam(ep, "brake", idle ? 0 : brake, t, 0.015);
+      setParam(ep, "speed", speed, t, 0.020);
+      setParam(ep, "gear", clamp(finite(gear, 1), 0, 8), t, 0.010);
+      setParam(ep, "doppler", clamp(pitch, 0.55, 1.65), t, 0.020);
+      setParam(ep, "camMode", cockpit ? 2 : tcam ? 1 : bumper ? 3 : tv ? 4 : 0, t, 0.030);
+      setParam(ep, "tvRecede", tvRecede, t, 0.025);
     }
     this._prevOpening = opening;
 
