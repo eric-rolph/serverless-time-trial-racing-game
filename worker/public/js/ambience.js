@@ -15,6 +15,7 @@
 import * as THREE from "../vendor/three.module.js";
 import { applyWorldAtmosphere, WORLD_ATMO } from "./lighting.js";
 import { buildRaceDayWorld } from "./race-day-world.js";
+import { createTimingTowerController, addPitTimingTowerToGroup } from "./info-boards.js";
 import {
   COLLIDER_KIND,
   buildWorldLayout,
@@ -3515,68 +3516,6 @@ function pitGlassTexture() {
   return { map, emissiveMap };
 }
 
-/** Show the actual configuration of this week's circuit on the pit tower. */
-function timingTowerTexture(track, guide) {
-  const W = 256, H = 1280;
-  const c = document.createElement("canvas");
-  c.width = W; c.height = H;
-  const g = c.getContext("2d");
-  g.fillStyle = "#101722";
-  g.fillRect(0, 0, W, H);
-  g.fillStyle = "#ed3b31";
-  g.fillRect(0, 0, W, 140);
-  g.fillStyle = "#fff";
-  g.font = "italic 900 76px sans-serif";
-  g.textAlign = "center";
-  g.textBaseline = "middle";
-  g.fillText("APEX", W / 2, 74);
-
-  // Keep the front screen's aspect ratio close to the texture so this outline
-  // reads like the driver's map. Mark the start, not a simulated field of cars.
-  const xs = track.center.map(p => p[0]), zs = track.center.map(p => p[2]);
-  const left = Math.min(...xs), top = Math.min(...zs);
-  const width = Math.max(...xs) - left, height = Math.max(...zs) - top;
-  const scale = 210 / Math.max(1, width, height);
-  const x = i => W / 2 + (xs[i] - left - width / 2) * scale;
-  const y = i => 316 + (zs[i] - top - height / 2) * scale;
-  g.strokeStyle = "#e4ecf8";
-  g.lineWidth = 7;
-  g.lineJoin = "round";
-  g.beginPath();
-  g.moveTo(x(0), y(0));
-  for (let i = 1; i < track.S; i++) g.lineTo(x(i), y(i));
-  g.closePath();
-  g.stroke();
-  g.fillStyle = "#ed3b31";
-  g.fillRect(x(0) - 10, y(0) - 10, 20, 20);
-
-  const rows = [
-    ["LAP  KM", (guide.length / 1000).toFixed(3)],
-    ["TURNS", guide.turns.length],
-    ["SECTORS", track.checkpoints.length + 1],
-  ];
-  rows.forEach(([label, value], i) => {
-    const top = 495 + i * 264;
-    g.fillStyle = "#202b39";
-    g.fillRect(8, top, W - 16, 244);
-    g.fillStyle = "#3ce4d0";
-    g.font = "bold 40px sans-serif";
-    g.fillText(label, W / 2, top + 52, W - 28);
-    g.fillStyle = "#fff";
-    g.font = "900 114px sans-serif";
-    g.fillText(String(value), W / 2, top + 159, W - 30);
-  });
-
-  // Subtle LED matrix grid
-  g.fillStyle = "rgba(0,0,0,0.24)";
-  for (let y = 0; y < H; y += 4) g.fillRect(0, y, W, 1);
-
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
-  return tex;
-}
-
 /** 256×256 procedural stadium floodlight LED diode array texture. */
 function floodlightArrayTexture() {
   const W = 256, H = 128;
@@ -7018,6 +6957,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
 
   // ------------------------------------------- Pit complex and timing tower
   const timingPulseMats = [];
+  let timingTowerController = null;
   {
     const pitPlacement = layout.pitPlacement;
     if (pitPlacement) {
@@ -7161,11 +7101,19 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       rcSoffitGlow.position.set(0, garageH + 3.64, -2.74);
       pg.add(rcSoffitGlow);
 
-      // Sweeping cantilevered aerodynamic roof canopy with a thin red LED architectural edge
+      // Sweeping cantilevered aerodynamic roof canopy (trimmed flush at the vertical timing pylon end!)
       const canopyY = totalH + 0.82;
+      let canopyMinX = -(pitL * 0.5 + 2.2);
+      let canopyMaxX = +(pitL * 0.5 + 2.2);
+      if (towerZ < pitDepth + 0.5) {
+        if (towerX > 0) canopyMaxX = Math.min(canopyMaxX, Math.min(pitL * 0.5 + 0.15, towerX - 2.65));
+        else canopyMinX = Math.max(canopyMinX, Math.max(-(pitL * 0.5 + 0.15), towerX + 2.65));
+      }
+      const canopyLen = Math.max(pitL - 0.2, canopyMaxX - canopyMinX);
+      const canopyCx = (canopyMinX + canopyMaxX) * 0.5;
       const canopy = new THREE.Mesh(boxGeo, darkRoofMat);
-      canopy.scale.set(pitL + 4.4, 0.36, pitDepth + 4.8);
-      canopy.position.set(0, canopyY, pitDepth * 0.5 - 1.4);
+      canopy.scale.set(canopyLen, 0.36, pitDepth + 4.8);
+      canopy.position.set(canopyCx, canopyY, pitDepth * 0.5 - 1.4);
       pg.add(canopy);
 
       const canopyAccentMat = registerGlow(glowMaterials, new THREE.MeshStandardMaterial({
@@ -7175,8 +7123,8 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         roughness: 0.25,
       }), 0.88);
       const canopyLed = new THREE.Mesh(boxGeo, canopyAccentMat);
-      canopyLed.scale.set(pitL + 4.44, 0.12, 0.12);
-      canopyLed.position.set(0, canopyY - 0.04, -3.835);
+      canopyLed.scale.set(canopyLen + 0.04, 0.12, 0.12);
+      canopyLed.position.set(canopyCx, canopyY - 0.04, -3.835);
       pg.add(canopyLed);
 
       // Low pit-wall sponsor barrier in front of garage apron (set safely back from road)
@@ -7189,68 +7137,42 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       pwBoard.rotation.y = Math.PI;
       pg.add(pwBoard);
 
-      // ---- Vertical timing pylon next to the pit complex (track-clearance verified)
-      const towerBase = new THREE.Mesh(makeAoBoxGeo(0.60, 0.96, 0.96, 0.86), archConcreteAoMat);
-      towerBase.scale.set(3.2, 2.8, 2.8);
-      towerBase.position.set(towerX, 0.2, towerZ);
-      pg.add(towerBase);
+      // ---- Vertical FIA Grade-1 3-sided timing / scoring pylon (track-clearance verified)
+      timingTowerController = createTimingTowerController(track, guide, venue);
+      const towerAluminumMat = wireAtmo(new THREE.MeshStandardMaterial({
+        color: 0xc4cbd4,
+        roughness: 0.32,
+        metalness: 0.84,
+        envMapIntensity: 1.25,
+      }), "ApexTowerAluminum2026_v1");
+      const towerCrownMat = wireAtmo(new THREE.MeshStandardMaterial({
+        color: 0x222832,
+        roughness: 0.34,
+        metalness: 0.72,
+        envMapIntensity: 1.15,
+      }), "ApexTowerCrown2026_v1");
+      const towerBeaconMat = registerGlow(glowMaterials, new THREE.MeshStandardMaterial({
+        color: 0x420808,
+        emissive: 0xff2218,
+        emissiveIntensity: 1.85,
+        roughness: 0.18,
+        metalness: 0.12,
+      }), 1.85);
+      timingPulseMats.push(towerBeaconMat);
 
-      const towerBody = new THREE.Mesh(boxGeo, archSteelMat);
-      towerBody.scale.set(2.45, towerH, 1.45);
-      towerBody.position.set(towerX, towerH * 0.5 + 0.5, towerZ);
-      pg.add(towerBody);
-
-      // Tapered architectural rooftop antenna fin + red beacon crown
-      const towerCap = new THREE.Mesh(boxGeo, archSteelLightMat);
-      towerCap.scale.set(2.65, 0.42, 1.65);
-      towerCap.position.set(towerX, towerH + 0.65, towerZ);
-      pg.add(towerCap);
-
-      const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.10, 3.6, 8), archSteelLightMat);
-      spire.position.set(towerX, towerH + 2.55, towerZ);
-      pg.add(spire);
-
-      // 3-sided luminous circuit information screens (visible from all approaches)
-      const ttTex = timingTowerTexture(track, guide);
-      const ttMat = registerGlow(glowMaterials, new THREE.MeshStandardMaterial({
-        map: ttTex,
-        emissiveMap: ttTex,
-        emissive: 0xffffff,
-        emissiveIntensity: 0.78,
-        roughness: 0.28,
-        metalness: 0.1,
-      }), 0.78);
-      const screenGeo = new THREE.PlaneGeometry(2.15, 11.4);
-      const screenFront = new THREE.Mesh(screenGeo, ttMat);
-      screenFront.position.set(towerX, 9.6, towerZ - 0.74);
-      screenFront.rotation.y = Math.PI; // face track (-Z)
-      pg.add(screenFront);
-
-      const screenSideGeo = new THREE.PlaneGeometry(1.24, 11.4);
-      const screenLeft = new THREE.Mesh(screenSideGeo, ttMat);
-      screenLeft.position.set(towerX - 1.24, 9.6, towerZ);
-      screenLeft.rotation.y = -Math.PI / 2;
-      pg.add(screenLeft);
-
-      const screenRight = new THREE.Mesh(screenSideGeo, ttMat);
-      screenRight.position.set(towerX + 1.24, 9.6, towerZ);
-      screenRight.rotation.y = Math.PI / 2;
-      pg.add(screenRight);
-
-      // Pulsing telemetry LED strips framing the timing tower edges
-      const ttPulseMat = registerGlow(glowMaterials, new THREE.MeshStandardMaterial({
-        color: 0x0a1c20,
-        emissive: 0xe53426,
-        emissiveIntensity: 0.95,
-        roughness: 0.2,
-      }), 0.95);
-      timingPulseMats.push(ttPulseMat);
-      for (const sx of [-1.24, 1.24]) {
-        const edgeLed = new THREE.Mesh(boxGeo, ttPulseMat);
-        edgeLed.scale.set(0.08, towerH - 1.6, 0.12);
-        edgeLed.position.set(towerX + sx, towerH * 0.5 + 0.6, towerZ - 0.73);
-        pg.add(edgeLed);
-      }
+      addPitTimingTowerToGroup(pg, {
+        towerX,
+        towerZ,
+        towerH,
+        archConcreteAoMat,
+        archSteelMat,
+        archSteelLightMat,
+        towerAluminumMat,
+        crownMat: towerCrownMat,
+        beaconMat: towerBeaconMat,
+        screenMat: timingTowerController.screenMat,
+        makeAoBoxGeo,
+      });
 
       batchArchitecture(pg);
       group.add(pg);
@@ -11075,15 +10997,26 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     }
   };
 
-  const raceDayWorld = buildRaceDayWorld(layout, windUniform, carPosUniform, crowdCheerUniform, track);
+  const raceDayWorld = buildRaceDayWorld(layout, windUniform, carPosUniform, crowdCheerUniform, track, venue);
   if (raceDayWorld?.group) group.add(raceDayWorld.group);
+  if (raceDayWorld?.jumbotronBeaconMat) {
+    registerGlow(glowMaterials, raceDayWorld.jumbotronBeaconMat, 1.85);
+    timingPulseMats.push(raceDayWorld.jumbotronBeaconMat);
+  }
 
   group.userData.worldColliders = worldColliders;
   group.userData.grandstands = grandstands;
   group.userData.pitLane = layout.pitLane || null;
   group.userData.raceDaySites = layout.raceDaySites || null;
+  group.userData.venue = venue;
   group.userData.setPitBoxState = (active, servicing = false, released = false) => {
     raceDayWorld?.setPitBoxState?.(active, servicing, released);
+  };
+  group.userData.updateInfoBoards = (state, force = false) => {
+    const jUpdated = raceDayWorld?.updateJumbotrons?.(state, force) || false;
+    // Stagger Timing Tower upload onto a different frame unless forced (zero frame spike!)
+    const tUpdated = (!jUpdated || force) ? (timingTowerController?.update?.(state, force) || false) : false;
+    return jUpdated || tUpdated;
   };
   group.userData.setCrowdCheer = (level) => {
     crowdCheerUniform.value = Math.max(0, Math.min(1.5, Number.isFinite(level) ? level : 0));
