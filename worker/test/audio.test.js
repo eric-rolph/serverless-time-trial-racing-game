@@ -2084,4 +2084,86 @@ describe("BeamNG material-aware crash, part-detach, debris & continuous damage a
     expect(audio._crowdBurst).toBe(0);
     expect(audio._crowdVisual).toBe(0);
   }, 30_000);
+
+  it("wires pre-baked acoustic spaces (cockpit + trackside IR), stereo pit-wall aero whoosh, circuit breeze, and 3-osc AI rival Doppler pass-by", async () => {
+    const { StrictContext } = makeStrictContext(48000, true);
+
+    // 1. Graceful fallback when createConvolver is absent
+    vi.stubGlobal("AudioContext", StrictContext);
+    const noConv = new EngineAudio();
+    noConv.start();
+    await noConv.ready;
+    expect(noConv.spaces).toBeNull();
+
+    // 2. Full acoustic spaces wired when createConvolver is available
+    const convNodes = [];
+    class ConvContext extends StrictContext {
+      createConvolver() {
+        const n = {
+          buffer: null,
+          normalize: true,
+          connect(dest) { return dest; },
+          disconnect() {},
+        };
+        convNodes.push(n);
+        return n;
+      }
+    }
+    vi.stubGlobal("AudioContext", ConvContext);
+    const live = new EngineAudio();
+    live.start();
+    await live.ready;
+    expect(convNodes.length).toBe(2);
+    expect(convNodes[0].buffer.getChannelData(0).length).toBeGreaterThan(1000);
+    expect(convNodes[0].buffer.getChannelData(1).length).toBeGreaterThan(1000);
+    expect(convNodes[1].buffer.getChannelData(0).length).toBeGreaterThan(4000);
+    expect(convNodes[1].buffer.getChannelData(1).length).toBeGreaterThan(4000);
+    expect(live.spaces?.cockGain).toBeDefined();
+    expect(live.spaces?.trackGain).toBeDefined();
+
+    // 3. Acoustic space balance tracks cockpit vs chase & pit-wall proximity, plus stereo wallAir whoosh & calm circuitAir
+    const highSpeed = {
+      ...state,
+      speed: 55,
+      rpm: 6800,
+      gear: 4,
+      throttle: 1,
+      brake: 0,
+      wheels: state.wheels.map(w => ({ ...w, slipAngle: 0, slipRatio: 0, compression: 0.04 })),
+    };
+    const wallLeft = { left: 0.9, right: 0, overhead: 0 };
+    live.update(highSpeed, 0, sim, 16, false, false, 0, "cockpit", 0, null, 1, null, wallLeft);
+    const cockSendInCockpit = live.spaces.cockGain.value;
+    const trackSendWall = live.spaces.trackGain.value;
+    expect(cockSendInCockpit).toBeGreaterThan(0.10);
+    expect(live.wallAir).toHaveLength(2);
+    expect(live.wallAir[0].level.value).toBeGreaterThan(0.05);
+    expect(live.wallAir[1].level.value).toBe(0);
+    expect(live.circuitAir.level.value).toBe(0);
+
+    live.update(highSpeed, 0, sim, 16, false, false, 0, "chase", 0, null, 1, null, { left: 0, right: 0, overhead: 0 });
+    expect(live.spaces.cockGain.value).toBeLessThan(cockSendInCockpit * 0.25);
+    expect(live.spaces.trackGain.value).toBeGreaterThan(trackSendWall * 0.8);
+
+    // Calm grid idle engages gentle open-air circuit breeze; resetMotion zeros wallAir & circuitAir
+    const gridIdle = { ...highSpeed, speed: 0, rpm: 1400, gear: 1, throttle: 0 };
+    live.update(gridIdle, 0, sim, 16, false, false, 0, "chase", 0, null, 1, null, { left: 0, right: 0, overhead: 0 });
+    expect(live.circuitAir.level.value).toBeGreaterThan(0.003);
+    live.resetMotion();
+    expect(live.wallAir[0].level.value).toBe(0);
+    expect(live.wallAir[1].level.value).toBe(0);
+    expect(live.circuitAir.level.value).toBe(0);
+
+    // 4. Upgraded 3-oscillator AI rival exhaust + Doppler aerodynamic passing whoosh
+    expect(live.rivalVoices.length).toBeGreaterThanOrEqual(2);
+    expect(live.rivalVoices[0].oscC).toBeDefined();
+    expect(live.rivalVoices[0].airGain).toBeDefined();
+    live.updateRivals([{ dist: 6, rpm: 6400, throttle: 0.95, doppler: 1.14, pan: -0.45, speed: 58 }], 0);
+    expect(live.rivalVoices[0].vol.gain.value).toBeGreaterThan(0.05);
+    expect(live.rivalVoices[0].airGain.value).toBeGreaterThan(0.05);
+    expect(live.rivalVoices[0].oscC.frequency.value).toBeGreaterThan(250);
+    live.updateRivals(null, 0);
+    expect(live.rivalVoices[0].vol.gain.value).toBe(0);
+    expect(live.rivalVoices[0].airGain.value).toBe(0);
+  });
 });

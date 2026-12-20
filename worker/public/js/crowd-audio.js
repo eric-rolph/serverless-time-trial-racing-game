@@ -226,21 +226,22 @@ export class CrowdCheerSynth {
     const f3 = (2550 + 750 * Math.min(1.1, e)) * dp;
 
     // Slight L/R formant offset (~3-4%) widens stereo chorus across the grandstand span
-    this.formL[0].setBandpass(f0 * 0.985, 1.75, sr);
-    this.formL[1].setBandpass(f1 * 1.022, 2.45, sr);
-    this.formL[2].setBandpass(f2 * 0.974, 2.75, sr);
-    this.formL[3].setBandpass(f3 * 1.028, 1.95, sr);
+    // Natural vocal-tract Q values shape genuine human cheering vowels (/a/-/o/-/e/) without vocoder ring
+    this.formL[0].setBandpass(f0 * 0.985, 2.15, sr);
+    this.formL[1].setBandpass(f1 * 1.022, 3.05, sr);
+    this.formL[2].setBandpass(f2 * 0.974, 3.20, sr);
+    this.formL[3].setBandpass(f3 * 1.028, 2.35, sr);
 
-    this.formR[0].setBandpass(f0 * 1.018, 1.75, sr);
-    this.formR[1].setBandpass(f1 * 0.976, 2.45, sr);
-    this.formR[2].setBandpass(f2 * 1.026, 2.75, sr);
-    this.formR[3].setBandpass(f3 * 0.970, 1.95, sr);
+    this.formR[0].setBandpass(f0 * 1.018, 2.15, sr);
+    this.formR[1].setBandpass(f1 * 0.976, 3.05, sr);
+    this.formR[2].setBandpass(f2 * 1.026, 3.20, sr);
+    this.formR[3].setBandpass(f3 * 0.970, 2.35, sr);
 
     this.stompFlt.setBandpass(88 + 16 * Math.min(1, e), 1.35, sr);
 
     // Distance air absorption + helmet/carbon-tub cockpit muffling (closed F1 helmet rolls off >1.6 kHz)
-    const openCut = 2400 + 4600 * clamp(prox * 0.65 + e * 0.45, 0, 1);
-    const cut = clamp(openCut * (1 - 0.74 * cockpit) - 220 * cockpit, 980, 7200);
+    const openCut = 2150 + 3850 * clamp(prox * 0.65 + e * 0.45, 0, 1);
+    const cut = clamp(openCut * (1 - 0.74 * cockpit) - 220 * cockpit, 960, 6200);
     this.airLpL.setLowpass(cut, 0.72, sr);
     this.airLpR.setLowpass(cut * 0.985, 0.72, sr);
     this.hornLp.setLowpass((1850 + 750 * prox) * (1 - 0.56 * cockpit), 0.9, sr);
@@ -252,16 +253,16 @@ export class CrowdCheerSynth {
     const r1 = this._randU();
     const r2 = this._randU();
     const r3 = this._randU();
-    const hz = 1050 + r1 * 1950;
-    const q = 1.65 + r2 * 1.35;
+    const hz = 1120 + r1 * 2150;
+    const q = 1.15 + r2 * 0.85;
     this.clapFlt[idx].setBandpass(hz, q, this.sr);
     this.clapFlt[idx].reset();
-    // Soft diffused grandstand applause impulse: 16-34 ms decay + palm-bounce micro-echo
-    const decaySec = 0.016 + r3 * 0.018;
+    // Crisp dry palm-slap applause burst: 9-18 ms decay + palm-bounce micro-echo
+    const decaySec = 0.0085 + r3 * 0.0095;
     this.clapDecay[idx] = Math.exp(-this.dt / decaySec);
-    this.clapEnv[idx] = 0.28 + 0.44 * r2;
-    this.clapEcho[idx] = this.clapEnv[idx] * (0.34 + 0.24 * r1);
-    this.clapDelay[idx] = Math.max(4, Math.round(this.sr * (0.0035 + r3 * 0.004)));
+    this.clapEnv[idx] = 0.36 + 0.52 * r2;
+    this.clapEcho[idx] = this.clapEnv[idx] * (0.38 + 0.24 * r1);
+    this.clapDelay[idx] = Math.max(4, Math.round(this.sr * (0.0028 + r3 * 0.0036)));
     const p = clamp(panBias * 0.55 + (this._randU() * 2 - 1) * 0.72, -0.95, 0.95);
     const a = (p + 1) * 0.25 * Math.PI;
     this.clapPanL[idx] = Math.cos(a);
@@ -377,15 +378,19 @@ export class CrowdCheerSynth {
         const dp = this.smDoppler;
         const pitchLift = 1 + 0.10 * Math.min(1, energy);
         for (let v = 0; v < VOICE_BASE_HZ.length; v++) {
-          // Wide band-limited random FM (±34%) completely dissolves any pitched buzz into a massive human choir
+          // Wide band-limited random FM (±52%) dissolves individual strands into a natural stadium crowd
           const noise = (v & 1) === 0 ? wL : wR;
-          this.vJit[v] += (noise * 0.36 - this.vJit[v]) * jitCoeff;
+          this.vJit[v] += (noise * 0.56 - this.vJit[v]) * jitCoeff;
           const hz = VOICE_BASE_HZ[v] * dp * pitchLift * (1 + this.vJit[v]);
           let ph = this.vPhase[v] + hz * dt;
           if (ph >= 1) ph -= 1;
           if (ph < 0) ph += 1;
           this.vPhase[v] = ph;
-          const glottal = (Math.sin(TWO_PI * ph) * 0.65 + Math.sin(TWO_PI * ph * 2.02) * 0.35) * 0.135;
+          const glottal = (
+            Math.sin(TWO_PI * ph) * 0.68
+            + Math.sin(TWO_PI * ph * 2.005) * 0.26
+            + Math.sin(TWO_PI * ph * 3.01) * 0.08
+          ) * 0.125;
           if ((v & 1) === 0) {
             vocalL += glottal;
             vocalR += glottal * 0.28;
@@ -396,9 +401,9 @@ export class CrowdCheerSynth {
         }
       }
 
-      // Rich vocal roar bed: pink breath + smeared human vocal-chord chorus
-      const exciteL = (pinkL * 1.05 + vocalL * 0.72) * energy;
-      const exciteR = (pinkR * 1.05 + vocalR * 0.72) * energy;
+      // Rich vocal roar bed: smooth human vocal-chord chorus supported by warm breath (no ocean surf, no buzz!)
+      const exciteL = (pinkL * 0.68 + vocalL * 1.10) * energy;
+      const exciteR = (pinkR * 0.68 + vocalR * 1.10) * energy;
 
       // Slow living crowd-wave swell LFOs (grandstand sections rising & breathing independently)
       this.lfoL0 = (this.lfoL0 + 0.37 * dt) % 1;
@@ -477,7 +482,7 @@ export class CrowdCheerSynth {
           this.clapEnv[c] = 0;
         }
       }
-      const clapGain = 0.24 + 0.42 * Math.min(1, clapDrive);
+      const clapGain = 0.38 + 0.56 * Math.min(1, clapDrive);
       roarL += clapL * clapGain;
       roarR += clapR * clapGain;
 
@@ -512,7 +517,7 @@ export class CrowdCheerSynth {
         if (ph >= 1) ph -= 1;
         this.soloPhase[k] = ph;
         const raw = (Math.sin(TWO_PI * ph) * 0.45 + Math.sin(TWO_PI * ph * 2) * 0.20 + ((k & 1) === 0 ? wL : wR) * 0.55) * shape * sEnv;
-        const filt = this.soloFlt[k].tick(raw) * 0.16;
+        const filt = this.soloFlt[k].tick(raw) * 0.26;
         soloL += filt * this.soloPanL[k];
         soloR += filt * this.soloPanR[k];
       }

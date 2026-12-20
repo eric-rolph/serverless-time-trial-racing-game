@@ -234,6 +234,85 @@ function reflections(ctx, from, to) {
   return { bodyFreq: body.frequency, bodyQ: body.Q, taps, slapTaps };
 }
 
+/**
+ * Pre-bake procedural stereo Impulse Responses ONCE at audio boot (zero mid-drive allocs):
+ *   - Cockpit Carbon-Monocoque IR (~72 ms): tight dry carbon-tub & helmet early reflections.
+ *   - Open-Air Trackside Circuit IR (~310 ms): asphalt/barrier/grandstand open-air acoustic space.
+ * Gracefully returns null on minimal unit-test mock AudioContexts without createConvolver.
+ */
+function createAcousticSpaces(ctx, vehicleOut, impactOut, destBus) {
+  if (typeof ctx.createConvolver !== "function") return null;
+  const sr = clamp(finite(ctx.sampleRate, 48000), 8000, 192000);
+
+  const bakeIR = (durSec, earlyMs, decaySec, dampHz, seedInit) => {
+    const len = Math.max(256, Math.round(sr * durSec));
+    const buf = ctx.createBuffer(2, len, sr);
+    let s = seedInit >>> 0;
+    const rand = () => {
+      s ^= (s << 13) >>> 0; s ^= s >>> 17; s ^= (s << 5) >>> 0;
+      return ((s >>> 0) / 2147483648) - 1;
+    };
+    const lpA = 1 - Math.exp(-2 * Math.PI * dampHz / sr);
+    const hpA = 1 - Math.exp(-2 * Math.PI * 110 / sr);
+    for (let ch = 0; ch < 2; ch++) {
+      const data = buf.getChannelData(ch);
+      let lp = 0, hp = 0;
+      // Diffuse tail with smooth air-absorption rolloff
+      for (let i = 0; i < len; i++) {
+        const tSec = i / sr;
+        const env = Math.exp(-tSec / decaySec) * Math.min(1, tSec / 0.004);
+        const w = rand() * env;
+        lp += (w - lp) * lpA;
+        hp += (lp - hp) * hpA;
+        data[i] = (lp - hp) * 0.28;
+      }
+      // Distinct physical early reflection taps (asymmetric L/R for realistic stereo width!)
+      for (let k = 0; k < earlyMs.length; k++) {
+        const [ms, ampL, ampR] = earlyMs[k];
+        const idx = Math.min(len - 2, Math.max(1, Math.round((ms * 0.001) * sr)));
+        const amp = ch === 0 ? ampL : ampR;
+        data[idx] += amp;
+        data[idx + 1] += amp * 0.45;
+      }
+      // Normalize peak cleanly
+      let peak = 1e-5;
+      for (let i = 0; i < len; i++) peak = Math.max(peak, Math.abs(data[i]));
+      const norm = 0.62 / peak;
+      for (let i = 0; i < len; i++) data[i] *= norm;
+    }
+    return buf;
+  };
+
+  // 1. Carbon-monocoque cockpit early reflection cabinet (~72 ms)
+  const cockConv = ctx.createConvolver();
+  cockConv.normalize = false;
+  cockConv.buffer = bakeIR(0.072, [
+    [2.6, 0.55, 0.22], [3.8, 0.20, 0.52],
+    [7.4, 0.36, 0.18], [9.1, 0.16, 0.34],
+    [15.2, 0.22, 0.14], [19.8, 0.12, 0.20],
+  ], 0.024, 2400, 0x51a7c3d1);
+  const cockHp = filter(ctx, "highpass", 130, 0.707);
+  const cockSend = gain(ctx, 0);
+  vehicleOut.connect(cockHp).connect(cockConv).connect(cockSend).connect(destBus);
+
+  // 2. Open-air circuit trackside & barrier acoustic reflection space (~310 ms)
+  const trackConv = ctx.createConvolver();
+  trackConv.normalize = false;
+  trackConv.buffer = bakeIR(0.310, [
+    [11.5, 0.52, 0.18], [16.2, 0.16, 0.48],
+    [29.0, 0.30, 0.22], [43.5, 0.18, 0.28],
+    [68.0, 0.14, 0.12], [94.0, 0.09, 0.11],
+  ], 0.095, 3100, 0x9e3779b9);
+  const trackHp = filter(ctx, "highpass", 160, 0.707);
+  const trackSend = gain(ctx, 0.08);
+  const impactSend = gain(ctx, 0.14);
+  vehicleOut.connect(trackHp);
+  impactOut.connect(impactSend).connect(trackHp);
+  trackHp.connect(trackConv).connect(trackSend).connect(destBus);
+
+  return { cockGain: cockSend.gain, trackGain: trackSend.gain };
+}
+
 // Give each contact patch a different offset in the same noise buffer.
 // Duplicating a mono noise source at either pan position would collapse to mono.
 function noiseVoice(ctx, buffer, destination, offset, hz, q) {
@@ -511,6 +590,14 @@ export class EngineAudio {
     this._misfirePopAfter = 0;
     this.setDamageState(0, 0, 0, 0, false);
     this.updateRivals(null);
+    if (this.ctx && this.wallAir) {
+      const t = this.ctx.currentTime;
+      target(this.wallAir[0].level, 0, t, 0.03);
+      target(this.wallAir[1].level, 0, t, 0.03);
+    }
+    if (this.ctx && this.circuitAir) {
+      target(this.circuitAir.level, 0, this.ctx.currentTime, 0.04);
+    }
   }
 
   /** Created lazily on a user gesture. The session owns suspend/resume. */
@@ -654,28 +741,44 @@ export class EngineAudio {
     this.crowdGate = gain(ctx, 1);
     this.crowdBus.connect(ch.crowd).connect(this.crowdGate).connect(this.master);
 
-    // 2-voice spatialized AI rival proximity engine synth (0 gain in Time Trial!).
+    // 2-voice spatialized AI rival multi-harmonic race-engine + Doppler passing air-whoosh (0 gain in Time Trial!).
+    const rivalClipCurve = Float32Array.from({ length: 1025 }, (_, i) => {
+      const x = i / 512 - 1;
+      return Math.tanh(2.4 * (x + 0.24 * x * x - 0.08 * x * x * x));
+    });
     this.rivalVoices = [];
     for (let rv = 0; rv < 2; rv++) {
       const oscA = ctx.createOscillator();
       const oscB = ctx.createOscillator();
+      const oscC = ctx.createOscillator();
       oscA.type = "sawtooth";
       oscB.type = "triangle";
+      oscC.type = "sawtooth";
       oscA.frequency.value = 90 + rv * 7;
       oscB.frequency.value = 180 + rv * 14;
-      const mixB = gain(ctx, 0.45);
-      const bp = filter(ctx, "bandpass", 420, 1.15);
-      const lp = filter(ctx, "lowpass", 1800, 0.7);
+      oscC.frequency.value = 135 + rv * 10;
+      const mixA = gain(ctx, 0.72);
+      const mixB = gain(ctx, 0.42);
+      const mixC = gain(ctx, 0.26);
+      const shaper = ctx.createWaveShaper();
+      shaper.curve = rivalClipCurve;
+      shaper.oversample = "2x";
+      const body = filter(ctx, "peaking", 220, 1.1);
+      body.gain.value = 5;
+      const bp = filter(ctx, "bandpass", 420, 0.95);
+      const lp = filter(ctx, "lowpass", 1900, 0.7);
       const vol = gain(ctx, 0);
       const pan = typeof ctx.createStereoPanner === "function" ? ctx.createStereoPanner() : null;
-      oscA.connect(bp);
-      oscB.connect(mixB).connect(bp);
-      bp.connect(lp).connect(vol);
+      oscA.connect(mixA).connect(shaper);
+      oscB.connect(mixB).connect(shaper);
+      oscC.connect(mixC).connect(shaper);
+      shaper.connect(body).connect(bp).connect(lp).connect(vol);
       if (pan) vol.connect(pan).connect(ch.exhaust).connect(this.playback);
       else vol.connect(ch.exhaust).connect(this.playback);
       oscA.start(t);
       oscB.start(t);
-      this.rivalVoices.push({ oscA, oscB, bp, lp, vol, pan });
+      oscC.start(t);
+      this.rivalVoices.push({ oscA, oscB, oscC, bp, lp, vol, pan, airGain: null, airFreq: null });
     }
     const hasWorklet = !!(ctx.audioWorklet && typeof AudioWorkletNode !== "undefined");
     this.tiresFallbackGate = gain(ctx, hasWorklet ? 0 : 1);
@@ -699,34 +802,43 @@ export class EngineAudio {
     this.depth = depth.gain;
 
     this.wallRefl = reflections(ctx, limiter, vehicle);
+    this.spaces = createAcousticSpaces(ctx, this.playback, impactOut, this.bus);
 
-    // Multi-harmonic straight-cut sequential gearbox whine (1x + 2x tooth mesh
-    // + 0.5x diff pinion) through a resonant aluminum-casing bandpass (1.6-4.0 kHz)
-    // with distinct drive vs overrun coast whine timbre.
+    // Multi-harmonic straight-cut sequential dogbox whine (1x + 2x tooth mesh
+    // + 0.5x diff pinion) through asymmetric mechanical tooth-mesh shaping &
+    // resonant aluminum-casing bandpass (1.6-4.0 kHz) with drive vs coast timbre.
+    const gearShaper = ctx.createWaveShaper();
+    gearShaper.curve = Float32Array.from({ length: 1025 }, (_, i) => {
+      const x = i / 512 - 1;
+      return Math.tanh(1.65 * (x + 0.22 * x * x));
+    });
+    gearShaper.oversample = "2x";
     const gearBody = filter(ctx, "bandpass", 2200, 1.45);
+    const gearCasePeak = filter(ctx, "peaking", 1420, 2.2);
+    gearCasePeak.gain.value = 3.2;
     const gearLevel = gain(ctx);
-    gearBody.connect(gearLevel).connect(ch.gears);
+    gearShaper.connect(gearBody).connect(gearCasePeak).connect(gearLevel).connect(ch.gears);
 
     const gear1 = ctx.createOscillator();
     gear1.type = "triangle";
     gear1.frequency.value = 260;
     gear1.start(t);
     const gear1Gain = gain(ctx, 0.85);
-    gear1.connect(gear1Gain).connect(gearBody);
+    gear1.connect(gear1Gain).connect(gearShaper);
 
     const gear2 = ctx.createOscillator();
     gear2.type = "sine";
     gear2.frequency.value = 520;
     gear2.start(t);
     const gear2Gain = gain(ctx, 0.24);
-    gear2.connect(gear2Gain).connect(gearBody);
+    gear2.connect(gear2Gain).connect(gearShaper);
 
     const gearPinion = ctx.createOscillator();
     gearPinion.type = "triangle";
     gearPinion.frequency.value = 130;
     gearPinion.start(t);
     const gearPinionGain = gain(ctx, 0.36);
-    gearPinion.connect(gearPinionGain).connect(gearBody);
+    gearPinion.connect(gearPinionGain).connect(gearShaper);
 
     this.gearPitch = gear1.frequency;
     this.gear2Pitch = gear2.frequency;
@@ -765,6 +877,52 @@ export class EngineAudio {
       snap = snap * 0.72 + impulse;
       lp = lp * 0.65 + w * 0.35;
       crackle[i] = clamp(snap * 0.78 + lp * 0.24, -1, 1);
+    }
+
+    // Wire passing aerodynamic slipstream whoosh onto AI rival voices (uses pre-baked pinkBuf, 0 in Time Trial)
+    for (let rv = 0; rv < this.rivalVoices.length; rv++) {
+      const v = this.rivalVoices[rv];
+      const airSrc = ctx.createBufferSource();
+      airSrc.buffer = pinkBuf;
+      airSrc.loop = true;
+      const airBp = filter(ctx, "bandpass", 480, 0.85);
+      const airG = gain(ctx, 0);
+      airSrc.connect(airBp).connect(airG);
+      if (v.pan) airG.connect(v.pan);
+      else airG.connect(ch.road);
+      airSrc.start(t, rv * 0.73);
+      v.airGain = airG.gain;
+      v.airFreq = airBp.frequency;
+    }
+
+    // High-speed pit-wall / barrier / start-gantry stereo aerodynamic pressure whoosh (uses pinkBuf)
+    this.wallAir = null;
+    if (typeof ctx.createStereoPanner === "function") {
+      const makeWallWhoosh = (panVal, offSec) => {
+        const src = ctx.createBufferSource();
+        src.buffer = pinkBuf;
+        src.loop = true;
+        const bp = filter(ctx, "bandpass", 520, 0.85);
+        const g = gain(ctx, 0);
+        const p = ctx.createStereoPanner();
+        p.pan.value = panVal;
+        src.connect(bp).connect(g).connect(p).connect(ch.road);
+        src.start(t, offSec);
+        return { level: g.gain, freq: bp.frequency };
+      };
+      this.wallAir = [makeWallWhoosh(-0.86, 0.19), makeWallWhoosh(0.86, 1.07)];
+    }
+
+    // Subtle open-air circuit atmosphere breeze bed (gentle outdoor breath on grid / pit lane; 0 at speed or muted)
+    {
+      const ambSrc = ctx.createBufferSource();
+      ambSrc.buffer = pinkBuf;
+      ambSrc.loop = true;
+      const ambBp = filter(ctx, "bandpass", 320, 0.62);
+      const ambG = gain(ctx, 0);
+      ambSrc.connect(ambBp).connect(ambG).connect(ch.road);
+      ambSrc.start(t, 0.43);
+      this.circuitAir = { level: ambG.gain, freq: ambBp.frequency };
     }
 
     // Persistent continuous damage channels routed to dedicated impactBus (muted at gain 0 during clean laps):
@@ -1314,6 +1472,7 @@ export class EngineAudio {
       const r = nearest && i < nearest.length ? nearest[i] : null;
       if (!r || !Number.isFinite(r.dist) || r.dist > 48) {
         target(v.vol.gain, 0, t, 0.06);
+        if (v.airGain) target(v.airGain, 0, t, 0.06);
         continue;
       }
       const distFactor = clamp(1 - r.dist / 48, 0, 1);
@@ -1321,12 +1480,19 @@ export class EngineAudio {
       const doppler = clamp(finite(r.doppler, 1), 0.80, 1.24);
       const rpm = clamp(finite(r.rpm, 3200), 900, 7600);
       const load = clamp(finite(r.throttle, 0.5), 0.1, 1);
+      const rSpeed = clamp(finite(r.speed, 35), 0, 120);
       const fFund = clamp((rpm / 60) * 2.0 * doppler, 32, 420); // 4-cyl firing fundamental
       target(v.oscA.frequency, fFund, t, 0.035);
       target(v.oscB.frequency, fFund * 2.01, t, 0.035);
+      if (v.oscC) target(v.oscC.frequency, fFund * 1.498, t, 0.035);
       target(v.bp.frequency, clamp(fFund * (2.6 + load * 1.4), 180, 2400), t, 0.04);
       target(v.lp.frequency, clamp((1100 + 2400 * prox) * cockAtten, 450, 3800), t, 0.05);
-      target(v.vol.gain, prox * (0.042 + 0.058 * load) * cockAtten, t, 0.045);
+      target(v.vol.gain, prox * (0.048 + 0.064 * load) * cockAtten, t, 0.045);
+      if (v.airGain && v.airFreq) {
+        const whoosh = prox * prox * fade(rSpeed, 14, 58) * 0.14 * cockAtten;
+        target(v.airGain, whoosh, t, 0.03);
+        target(v.airFreq, clamp((320 + rSpeed * 9.5) * doppler, 240, 1650), t, 0.03);
+      }
       if (v.pan) target(v.pan.pan, clamp(finite(r.pan, 0), -0.92, 0.92), t, 0.04);
     }
   }
@@ -2354,17 +2520,17 @@ export class EngineAudio {
     target(this.limiter, 1 - cut, t, 0.007);
     target(this.depth, cut, t, 0.007);
 
-    // Dynamic trackside wall / pit-wall / start-gantry metallic slap-echo reflections:
-    // Fixed delay times eliminate pitch-bending warble; gains crossfade smoothly with proximity.
+    // Dynamic trackside wall / pit-wall / start-gantry metallic slap-echo reflections,
+    // high-speed barrier aerodynamic air-whoosh, and pre-baked cockpit/trackside IR convolution.
+    let proxL = 0, proxR = 0, proxTop = 0;
+    if (typeof wallProx === "number") {
+      proxL = proxR = clamp(finite(wallProx));
+    } else if (wallProx && typeof wallProx === "object") {
+      proxL = clamp(finite(wallProx.left));
+      proxR = clamp(finite(wallProx.right));
+      proxTop = clamp(finite(wallProx.overhead));
+    }
     if (this.wallRefl) {
-      let proxL = 0, proxR = 0, proxTop = 0;
-      if (typeof wallProx === "number") {
-        proxL = proxR = clamp(finite(wallProx));
-      } else if (wallProx && typeof wallProx === "object") {
-        proxL = clamp(finite(wallProx.left));
-        proxR = clamp(finite(wallProx.right));
-        proxTop = clamp(finite(wallProx.overhead));
-      }
       const wallGainScale = (idle || camera === "tv") ? 0 : (cockpit ? 0.68 : 1);
       const taps = this.wallRefl.taps;
       for (let i = 0; i < taps.length; i++) {
@@ -2384,6 +2550,28 @@ export class EngineAudio {
           target(tap.gain, tap.maxLevel * prox, t, 0.04);
         }
       }
+    }
+    if (this.wallAir) {
+      const wSp = idle || camera === "tv" ? 0 : Math.pow(fade(speed, 16, 68), 1.65) * (cockpit ? 0.13 : 0.17);
+      const wHz = clampHz(340 + speed * 11.5, 280, 1450, nyq);
+      target(this.wallAir[0].level, wSp * clamp(proxL + 0.65 * proxTop, 0, 1), t, 0.03);
+      target(this.wallAir[1].level, wSp * clamp(proxR + 0.65 * proxTop, 0, 1), t, 0.03);
+      target(this.wallAir[0].freq, wHz, t, 0.04);
+      target(this.wallAir[1].freq, clampHz(wHz * 1.04, 280, 1450, nyq), t, 0.04);
+    }
+    if (this.spaces) {
+      const wallMax = Math.max(proxL, proxR, proxTop);
+      const cockSend = cockpit ? 0.16 : tcam ? 0.07 : 0.015;
+      const trackSend = (cockpit ? 0.055 : 0.105) * (1 + 0.55 * wallMax);
+      target(this.spaces.cockGain, cockSend, t, 0.06);
+      target(this.spaces.trackGain, trackSend, t, 0.06);
+    }
+    if (this.circuitAir) {
+      // Whisper-quiet outdoor raceway breeze on grid / pit lane; ducks cleanly at racing speed
+      const calm = 1 - fade(speed, 6, 26);
+      const ambLvl = (cockpit ? 0.004 : 0.008) * calm;
+      target(this.circuitAir.level, ambLvl, t, 0.18);
+      target(this.circuitAir.freq, clampHz(260 + 80 * Math.sin(t * 0.45), 180, 420, nyq), t, 0.25);
     }
 
     const shaftHz = speed / (2 * Math.PI * 0.33);
