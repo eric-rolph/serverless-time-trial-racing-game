@@ -628,26 +628,36 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
     return c * c * c * (c * (c * 6 - 15) + 10);
   };
 
-  // Wire cloud shadows + dual-cascade shadows + aerial perspective + realistic wetness sheen onto pit asphalt
-  // so it matches the main circuit's sun/shadow/wet tone seamlessly across all lighting moods.
+  const isMoab = layout.biome === "moab";
+
+  // Wire cloud shadows + dual-cascade shadows + aerial perspective + realistic wetness sheen +
+  // organic vertex-driven edge alpha onto pit asphalt so straight lane & throats melt invisibly
+  // into both the main circuit asphalt AND the terrain-hugging gravel/earth verge shoulder.
   const wirePitAtmo = (mat, key) => {
     mat.userData.hasAtmo = true;
     mat.customProgramCacheKey = () => key;
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uPitWetness = WORLD_ATMO.uWetness;
       shader.vertexShader = shader.vertexShader
-        .replace("#include <common>", "#include <common>\nvarying vec3 vPitWorld;")
-        .replace("#include <begin_vertex>", "#include <begin_vertex>\nvPitWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;");
+        .replace("#include <common>", "#include <common>\nattribute vec2 aPitEdge;\nvarying vec3 vPitWorld;\nvarying vec2 vPitEdge;")
+        .replace("#include <begin_vertex>", "#include <begin_vertex>\nvPitWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvPitEdge = aPitEdge;");
       shader.fragmentShader = shader.fragmentShader
-        .replace("#include <common>", "#include <common>\nuniform float uPitWetness;\nvarying vec3 vPitWorld;")
+        .replace("#include <common>", "#include <common>\nuniform float uPitWetness;\nvarying vec3 vPitWorld;\nvarying vec2 vPitEdge;")
         .replace("#include <color_fragment>", `
           #include <color_fragment>
           vec2 pWp = vPitWorld.xz;
           float pMacA = sin(pWp.x * 0.19 + pWp.y * 0.13) * cos(pWp.y * 0.17 - pWp.x * 0.11);
           float pMacB = sin(pWp.x * 0.53 - pWp.y * 0.41 + pMacA * 1.4) * 0.5 + 0.5;
+          float pFine = sin(pWp.x * 4.7 + pWp.y * 3.9) * cos(pWp.y * 5.3 - pWp.x * 4.1) * 0.5 + 0.5;
           float pPuddle = smoothstep(0.32, 0.78, (pMacA * 0.5 + 0.5) * 0.65 + pMacB * 0.35);
           float pWet = clamp(uPitWetness, 0.0, 1.0);
           diffuseColor.rgb *= (0.94 + 0.12 * pMacB) * mix(1.0, 0.44 - 0.12 * pPuddle, pWet);
+          // Organic crumbled bitumen edge fade where asphalt borders grass (vPitEdge.y > 0) or merges onto track (vPitEdge.x < 1)
+          float pTrackA = clamp(vPitEdge.x, 0.0, 1.0);
+          float pGrassLip = clamp(vPitEdge.y, 0.0, 1.0);
+          float pBitumenBreak = 1.0 - smoothstep(0.18, 0.96, pGrassLip + (pFine - 0.5) * 0.28 + (pMacB - 0.5) * 0.14);
+          diffuseColor.a *= pTrackA * pBitumenBreak;
+          if (diffuseColor.a < 0.025) discard;
         `)
         .replace("#include <roughnessmap_fragment>", `
           #include <roughnessmap_fragment>
@@ -656,6 +666,16 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
             float pMacR = sin(vPitWorld.x * 0.19 + vPitWorld.z * 0.13) * cos(vPitWorld.z * 0.17 - vPitWorld.x * 0.11);
             float pPudR = smoothstep(0.30, 0.78, pMacR * 0.5 + 0.5);
             roughnessFactor = mix(roughnessFactor, mix(0.32, 0.10, pPudR), pWetR);
+          }
+        `)
+        .replace("#include <normal_fragment_maps>", `
+          #include <normal_fragment_maps>
+          {
+            float pWetN = clamp(uPitWetness, 0.0, 1.0);
+            if (pWetN > 0.01) {
+              vec3 upView = normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
+              normal = normalize(mix(normal, upView, pWetN * 0.72));
+            }
           }
         `)
         .replace("#include <lights_fragment_end>", `
@@ -681,19 +701,18 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
     return mat;
   };
 
-  // Procedural 256×256 pit asphalt tangent normal & roughness maps (fine aggregate + concrete apron joints)
-  const makePitDetailMaps = (repeatY = 14) => {
-    const N = 256;
+  // Procedural 512×512 fine-aggregate pit asphalt tangent normal & roughness maps (matching main circuit tarmac grain)
+  const makePitDetailMaps = (repeatY = 2) => {
+    const N = 512;
     const hBuf = new Float32Array(N * N);
     const prng = makePrng(0x2026b0a7);
     for (let y = 0; y < N; y++) {
-      const jointY = (y & 63) === 0 ? -0.14 : 0;
+      const jointY = (y & 127) === 0 ? -0.05 : 0;
       for (let x = 0; x < N; x++) {
         const u = x / N;
         const isApron = u >= 0.60 && u <= 0.90;
-        const paver = Math.sin(u * Math.PI * 10) * 0.04;
-        const jointX = isApron && (x & 31) === 0 ? -0.10 : 0;
-        hBuf[y * N + x] = 0.5 + (prng() - 0.5) * (isApron ? 0.24 : 0.42) + paver + (isApron ? jointY + jointX : 0);
+        const jointX = isApron && (x & 63) === 0 ? -0.04 : 0;
+        hBuf[y * N + x] = 0.5 + (prng() - 0.5) * (isApron ? 0.12 : 0.20) + (isApron ? jointY + jointX : 0);
       }
     }
     const normCv = document.createElement("canvas");
@@ -711,8 +730,8 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
         const ym = ((y - 1) & mask) * N, y0 = y * N, yp = ((y + 1) & mask) * N;
         for (let x = 0; x < N; x++) {
           const xm = (x - 1) & mask, xp = (x + 1) & mask;
-          const gx = ((hBuf[ym + xp] + 2 * hBuf[y0 + xp] + hBuf[yp + xp]) - (hBuf[ym + xm] + 2 * hBuf[y0 + xm] + hBuf[yp + xm])) * 1.15;
-          const gy = ((hBuf[yp + xm] + 2 * hBuf[yp + x] + hBuf[yp + xp]) - (hBuf[ym + xm] + 2 * hBuf[ym + x] + hBuf[ym + xp])) * 1.15;
+          const gx = ((hBuf[ym + xp] + 2 * hBuf[y0 + xp] + hBuf[yp + xp]) - (hBuf[ym + xm] + 2 * hBuf[y0 + xm] + hBuf[yp + xm])) * 0.42;
+          const gy = ((hBuf[yp + xm] + 2 * hBuf[yp + x] + hBuf[yp + xp]) - (hBuf[ym + xm] + 2 * hBuf[ym + x] + hBuf[ym + xp])) * 0.42;
           const invL = 1 / Math.hypot(-gx, gy, 1);
           const o = (y0 + x) * 4;
           nd[o] = Math.max(0, Math.min(255, Math.round((-gx * invL * 0.5 + 0.5) * 255)));
@@ -721,8 +740,8 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
           nd[o + 3] = 255;
 
           const u = x / N;
-          const rubberBand = (Math.abs(u - 0.225) < 0.055 || Math.abs(u - 0.395) < 0.055 || Math.abs(u - 0.72) < 0.07) ? -28 : 0;
-          const rb = Math.max(152, Math.min(246, Math.round(218 - (hBuf[y0 + x] - 0.5) * 48 + rubberBand)));
+          const rubberBand = (Math.abs(u - 0.225) < 0.055 || Math.abs(u - 0.395) < 0.055 || Math.abs(u - 0.72) < 0.07) ? -24 : 0;
+          const rb = Math.max(156, Math.min(242, Math.round(216 - (hBuf[y0 + x] - 0.5) * 38 + rubberBand)));
           rd[o] = rd[o + 1] = rd[o + 2] = rb;
           rd[o + 3] = 255;
         }
@@ -732,24 +751,24 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
     }
     const setup = (cv) => {
       const t = new THREE.CanvasTexture(cv);
-      t.wrapS = t.wrapT = THREE.RepeatWrapping;
+      t.wrapS = THREE.ClampToEdgeWrapping;
+      t.wrapT = THREE.RepeatWrapping;
       t.repeat.set(1, repeatY);
       t.anisotropy = 8;
       return t;
     };
     return { normalMap: setup(normCv), roughnessMap: setup(roughCv) };
   };
-  const pitDetailMaps = makePitDetailMaps(14);
-  const throatDetailMaps = makePitDetailMaps(1);
-  throatDetailMaps.normalMap.wrapS = THREE.ClampToEdgeWrapping;
-  throatDetailMaps.roughnessMap.wrapS = THREE.ClampToEdgeWrapping;
+  // Share identical fine world-meter detail scale across straight lane & entry/exit throats (zero seam at mouths!)
+  const pitDetailMaps = makePitDetailMaps(2);
+  const throatDetailMaps = pitDetailMaps;
 
-  // 2a. Straight Working Pit Lane Asphalt Texture (dark tarmac matching circuit,
-  //     double-yellow divider, concrete pit-box apron, subtle rubbered pit-box marks, dark buried soil shoulder)
+  // 2a. Straight Working Pit Lane Asphalt Texture (100% opaque dark tarmac edge-to-edge;
+  //     double-yellow divider, concrete pit-box apron, subtle rubbered pit-box marks)
   const pitTex = makeCanvasTexture(256, 256, (ctx, w, h) => {
     ctx.fillStyle = "#25292f";
     ctx.fillRect(0, 0, w, h);
-    for (let i = 0; i < 4200; i++) {
+    for (let i = 0; i < 4600; i++) {
       const x = (i * 73) % w;
       const y = (i * 137) % h;
       const v = 31 + ((i * 29) % 21);
@@ -779,23 +798,19 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
     // Crisp white garage-side boundary inside flat surface (u ~ 0.89)
     ctx.fillStyle = "rgba(232, 236, 240, 0.82)";
     ctx.fillRect(w * 0.89, 0, w * 0.022, h);
-    // Dark asphalt/soil shoulder for buried skirts (u < 0.04 & u > 0.93) — zero glowing white ramps
-    ctx.fillStyle = "#1d2024";
-    ctx.fillRect(0, 0, w * 0.04, h);
-    ctx.fillRect(w * 0.93, 0, w * 0.07, h);
-  }, 1, 14);
+  }, 1, 1);
+  pitTex.wrapS = THREE.ClampToEdgeWrapping;
+  pitTex.wrapT = THREE.RepeatWrapping;
 
   // Dedicated FIA Pit Entry/Exit Throat Asphalt Texture:
-  //   - Feathered transparent left seam (u = 0..0.06) melts seamlessly onto main track edge
+  //   - 100% opaque weathered racing tarmac edge-to-edge (vertex aPitEdge controls exact track-merge vs grass-verge feathering!)
   //   - Clean dashed white FIA merge/diverge blend line (u ~ 0.09)
-  //   - Dark weathered racing tarmac with rubber groove (no yellow garage stripes on track!)
-  //   - Crisp narrow white outer boundary (u ~ 0.89) + dark soil shoulder skirt (u > 0.93)
+  //   - Crisp narrow white outer boundary (u ~ 0.89)
   const throatTex = makeCanvasTexture(256, 256, (ctx, w, h) => {
-    ctx.clearRect(0, 0, w, h);
     ctx.fillStyle = "#25292f";
-    ctx.fillRect(w * 0.03, 0, w * 0.97, h);
-    for (let i = 0; i < 4200; i++) {
-      const x = Math.floor(w * 0.03 + ((i * 73) % Math.floor(w * 0.97)));
+    ctx.fillRect(0, 0, w, h);
+    for (let i = 0; i < 4600; i++) {
+      const x = (i * 73) % w;
       const y = (i * 137) % h;
       const v = 31 + ((i * 29) % 21);
       ctx.fillStyle = `rgb(${v},${v + 2},${v + 4})`;
@@ -812,38 +827,97 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
     // Crisp solid white outer pit throat curb line (strictly inside top deck)
     ctx.fillStyle = "rgba(232, 236, 240, 0.82)";
     ctx.fillRect(w * 0.89, 0, w * 0.022, h);
-    // Dark asphalt-earth shoulder for the buried outer skirt
-    ctx.fillStyle = "#1d2024";
-    ctx.fillRect(w * 0.925, 0, w * 0.075, h);
-    // Smooth alpha feather across the track-side contact seam (u = 0..0.065)
-    ctx.globalCompositeOperation = "destination-in";
-    const alphaGrad = ctx.createLinearGradient(0, 0, w, 0);
-    alphaGrad.addColorStop(0.0, "rgba(255,255,255,0.0)");
-    alphaGrad.addColorStop(0.055, "rgba(255,255,255,1.0)");
-    alphaGrad.addColorStop(1.0, "rgba(255,255,255,1.0)");
-    ctx.fillStyle = alphaGrad;
-    ctx.fillRect(0, 0, w, h);
-    ctx.globalCompositeOperation = "source-over";
   }, 1, 1);
   throatTex.wrapS = THREE.ClampToEdgeWrapping;
   throatTex.wrapT = THREE.RepeatWrapping;
 
+  // Terrain-hugging biome-aware weathered concrete-dust & compacted gravel/earth shoulder apron material
+  // (eliminates any vertical black drop-skirt or hard polygon edge where pit asphalt meets grass/desert)
+  const vergeMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.92,
+    metalness: 0.02,
+    transparent: true,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -4,
+    side: THREE.DoubleSide,
+  });
+  vergeMat.userData.hasAtmo = true;
+  vergeMat.customProgramCacheKey = () => `ApexPitVergeShoulder2026_v1_${isMoab ? "moab" : "alpine"}`;
+  vergeMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uVergeWetness = WORLD_ATMO.uWetness;
+    shader.uniforms.uVergeMoab = { value: isMoab ? 1.0 : 0.0 };
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "#include <common>\nattribute vec2 aVergeProfile;\nvarying vec3 vVergeWorld;\nvarying vec2 vVergeProfile;")
+      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvVergeWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvVergeProfile = aVergeProfile;");
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", "#include <common>\nuniform float uVergeWetness;\nuniform float uVergeMoab;\nvarying vec3 vVergeWorld;\nvarying vec2 vVergeProfile;")
+      .replace("#include <color_fragment>", `
+        #include <color_fragment>
+        vec2 vw = vVergeWorld.xz;
+        float nLo = sin(vw.x * 0.31 + vw.y * 0.27) * cos(vw.y * 0.23 - vw.x * 0.19) * 0.5 + 0.5;
+        float nMd = sin(vw.x * 1.45 - vw.y * 1.28 + nLo * 2.1) * cos(vw.y * 1.62 + vw.x * 1.13) * 0.5 + 0.5;
+        float nHi = sin(vw.x * 7.8 + vw.y * 6.4) * cos(vw.y * 8.3 - vw.x * 7.1) * 0.5 + 0.5;
+        float nGrit = nMd * 0.55 + nHi * 0.45;
+        // vVergeProfile.x: 0.0 = dust on asphalt edge, 0.28 = bitumen/concrete rim, 0.60 = gravel shoulder, 1.0 = grass blend tip
+        // vVergeProfile.y: station visibility weight (0..1)
+        float t = clamp(vVergeProfile.x, 0.0, 1.0);
+        float wgt = clamp(vVergeProfile.y, 0.0, 1.0);
+        // Inner creep onto asphalt edge (soft dusty shoulder) -> peak gravel/soil at rim -> organic noisy dissolve into grass
+        float aIn = smoothstep(0.0, 0.26, t + (nMd - 0.5) * 0.12);
+        float aOut = 1.0 - smoothstep(0.36, 0.96, t + (nLo - 0.5) * 0.22 + (nHi - 0.5) * 0.16);
+        float alpha = aIn * aOut * wgt * (0.78 + 0.22 * nGrit);
+        if (alpha < 0.02) discard;
+        // Biome-matched transition colors: weathered grey-brown concrete dust -> compacted earth/gravel -> root-soil edge
+        vec3 alpDust = vec3(0.24, 0.24, 0.23) * (0.80 + 0.36 * nGrit);
+        vec3 alpSoil = vec3(0.18, 0.165, 0.125) * (0.76 + 0.42 * nGrit);
+        vec3 alpMoss = vec3(0.13, 0.175, 0.095) * (0.82 + 0.34 * nMd);
+        vec3 moabDust = vec3(0.36, 0.23, 0.15) * (0.82 + 0.34 * nGrit);
+        vec3 moabSoil = vec3(0.34, 0.185, 0.105) * (0.78 + 0.40 * nGrit);
+        vec3 moabEdge = vec3(0.30, 0.165, 0.092) * (0.82 + 0.34 * nMd);
+        vec3 dustCol = mix(alpDust, moabDust, uVergeMoab);
+        vec3 soilCol = mix(alpSoil, moabSoil, uVergeMoab);
+        vec3 edgeCol = mix(alpMoss, moabEdge, uVergeMoab);
+        vec3 col = mix(dustCol, soilCol, smoothstep(0.18, 0.54, t));
+        col = mix(col, edgeCol, smoothstep(0.56, 0.92, t));
+        float wetV = clamp(uVergeWetness, 0.0, 1.0);
+        col *= mix(1.0, 0.52, wetV);
+        diffuseColor = vec4(col, alpha);
+      `)
+      .replace("#include <roughnessmap_fragment>", `
+        #include <roughnessmap_fragment>
+        roughnessFactor = mix(0.92, 0.52, clamp(uVergeWetness, 0.0, 1.0));
+      `);
+    applyWorldAtmosphere?.(shader, {
+      cloudShadows: true,
+      dualCascade: true,
+      aerialPerspective: true,
+      cloudStrength: 0.72,
+      farFadeStart: 145.0,
+      farFadeEnd: 215.0,
+    });
+  };
+
   const pitWorld = (along, zOff) => {
     const wx = base[0] + th0[0] * along + fwdOut[0] * zOff;
     const wz = base[2] + th0[2] * along + fwdOut[2] * zOff;
-    return [wx, terCeiling(wx, wz) + 0.048, wz];
+    return [wx, terCeiling(wx, wz) + 0.028, wz];
   };
 
   const Z_PIT_IN = -5.78;
   const Z_PIT_OUT = 0.25;
   const CROSS_FRACS = [0.0, 0.14, 0.30, 0.50, 0.70, 0.86, 1.0];
 
-  // Build an arbitrary 7-lane subdivided asphalt ribbon with buried outer skirts
+  // Build an arbitrary 7-lane subdivided asphalt ribbon with flush, zero-cliff weathered edge lips
+  // (no vertical -0.22 m drop skirts -> zero dark shadow slit along curving pit entry/exit edges!)
   const buildSubdividedRibbon = (stations, mat, name) => {
     const nSt = stations.length;
-    const cols = CROSS_FRACS.length + 2; // [innerSkirt, 7 top lanes, outerSkirt]
+    const cols = CROSS_FRACS.length + 2; // [innerFlushLip, 7 top lanes, outerFlushLip]
     const positions = [];
     const uvs = [];
+    const edgeAttrs = []; // vec2(trackAlpha, grassLipFade)
     const indices = [];
     let accumLen = 0;
 
@@ -864,41 +938,57 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
       const oz = wSpan > 1e-4 ? dz / wSpan : fwdOut[2];
       const vCoord = accumLen * 0.085;
 
-      // Crisp narrow buried asphalt lip on inner gore edge (0.08m tuck so zero wide dark ramp shows in grass!)
-      const inSkirtAmt = 1.0 - smooth01(st.flushTrack ?? 0);
-      const isX = st.inX - ox * (0.08 * inSkirtAmt);
-      const isZ = st.inZ - oz * (0.08 * inSkirtAmt);
-      const isY = inSkirtAmt > 0.02
-        ? sampleH(isX, isZ) - 0.22 * inSkirtAmt
-        : st.inY;
-      positions.push(isX, isY, isZ);
-      uvs.push(inSkirtAmt > 0.02 ? 0.96 : 0.0, vCoord);
+      // Exact split between track-merge seam (only when physically flush with main track!) vs grass gore border
+      const flush = st.flushTrack ?? 0;
+      const onTrack = smooth01((flush - 0.86) / 0.14);
+      const onGrassIn = 1.0 - onTrack;
+      const tipPin = st.tipPin ?? 0;
 
-      // 7 cross-section paved deck vertices
-      const uLeft = 0.06 * (1.0 - (st.flushTrack ?? 0));
+      // Compute inner & outer paved deck elevations first so edge lips sit strictly flush (never a cliff!)
+      const deckInSafeY = Math.max(st.inY, terCeiling(st.inX, st.inZ) + 0.028);
+      const deckInLock = Math.max(flush, tipPin);
+      const deckInY = deckInSafeY * (1.0 - deckInLock) + (st.trackEdgeY + 0.007) * deckInLock;
+
+      const deckOutSafeY = Math.max(st.outY, terCeiling(st.outX, st.outZ) + 0.028);
+      const deckOutY = deckOutSafeY * (1.0 - tipPin) + (st.trackEdgeY + 0.007) * tipPin;
+
+      // Col 0: Flush inner lip (C1-continuous blend from 0.12m bitumen crumble over grass -> 0.18m alpha=0 feather onto main track!)
+      const lipInDist = 0.12 * onGrassIn + 0.18 * onTrack;
+      const isX = st.inX - ox * lipInDist;
+      const isZ = st.inZ - oz * lipInDist;
+      const grassLipY = Math.max(sampleH(isX, isZ) + 0.012, deckInY - 0.014);
+      const isY = grassLipY * onGrassIn + (st.trackEdgeY + 0.005) * onTrack;
+      positions.push(isX, isY, isZ);
+      uvs.push(0.01, vCoord);
+      edgeAttrs.push(1.0 - onTrack, onGrassIn);
+
+      // Cols 1..7: 7 cross-section paved deck vertices (100% opaque right to the rim over grass!)
       for (let c = 0; c < CROSS_FRACS.length; c++) {
         const s = CROSS_FRACS[c];
         const vx = st.inX + dx * s;
         const vz = st.inZ + dz * s;
         const linY = st.inY + (st.outY - st.inY) * s;
-        const seamPin = (st.flushTrack ?? 0) * (1.0 - smooth01(s / 0.24));
-        const tipPin = st.tipPin ?? 0;
+        const seamPin = flush * (1.0 - smooth01(s / 0.24));
         const lock = Math.max(seamPin, tipPin);
-        const safeY = Math.max(linY, terCeiling(vx, vz) + 0.048);
+        const safeY = Math.max(linY, terCeiling(vx, vz) + 0.028);
         const vy = safeY * (1.0 - lock) + (st.trackEdgeY + 0.007) * lock;
         positions.push(vx, vy, vz);
-        uvs.push(uLeft + s * (0.93 - uLeft), vCoord);
+        uvs.push(0.03 + s * 0.91, vCoord);
+        // Smoothly feather col 1 only as the inner edge physically overlaps main track asphalt
+        const trackA = c === 0 ? (1.0 - 0.38 * onTrack) : 1.0;
+        edgeAttrs.push(trackA, 0.0);
       }
 
-      // Crisp narrow buried outer lip (0.09m tuck tapering cleanly to 0 at throat tips — zero verge hairline!)
-      const outSkirtAmt = smooth01(wSpan / 1.8);
-      const osX = st.outX + ox * (0.09 * outSkirtAmt);
-      const osZ = st.outZ + oz * (0.09 * outSkirtAmt);
-      const osY = outSkirtAmt > 0.02
-        ? sampleH(osX, osZ) - 0.22 * outSkirtAmt
+      // Col 8: Flush outer lip (0.12m flush bitumen crumble fading cleanly into outer gravel shoulder — zero cliff wall!)
+      const outLipAmt = smooth01(wSpan / 1.4);
+      const osX = st.outX + ox * (0.12 * outLipAmt);
+      const osZ = st.outZ + oz * (0.12 * outLipAmt);
+      const osY = outLipAmt > 0.02
+        ? Math.max(sampleH(osX, osZ) + 0.012, deckOutY - 0.014)
         : st.trackEdgeY + 0.005;
       positions.push(osX, osY, osZ);
-      uvs.push(0.99, vCoord);
+      uvs.push(0.96, vCoord);
+      edgeAttrs.push(1.0, outLipAmt);
 
       if (i > 0) {
         const b0 = (i - 1) * cols;
@@ -931,18 +1021,18 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
     geo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
+    geo.setAttribute("aPitEdge", new THREE.Float32BufferAttribute(edgeAttrs, 2));
     geo.setIndex(indices);
     geo.computeVertexNormals();
-    // Smooth skyward (+Y) deck normals across paved lanes (cols 1..cols-2) so straight pit lane
-    // and entry/exit throats meet with zero specular crease.
+    // Smooth skyward (+Y) normals across EVERY column including edge lips so zero dark bevel seams appear!
     const nAttr = geo.getAttribute("normal");
     if (nAttr) {
       for (let i = 0; i < nSt; i++) {
-        for (let c = 1; c < cols - 1; c++) {
+        for (let c = 0; c < cols; c++) {
           const vi = i * cols + c;
-          const nx = nAttr.getX(vi) * 0.25;
-          const ny = Math.max(0.94, nAttr.getY(vi));
-          const nz = nAttr.getZ(vi) * 0.25;
+          const nx = nAttr.getX(vi) * 0.20;
+          const ny = Math.max(0.96, nAttr.getY(vi));
+          const nz = nAttr.getZ(vi) * 0.20;
           const inv = 1 / Math.hypot(nx, ny, nz);
           nAttr.setXYZ(vi, nx * inv, ny * inv, nz * inv);
         }
@@ -957,33 +1047,132 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
     return mesh;
   };
 
+  // Build flush terrain-hugging weathered dirt/gravel verge apron strips along grass-bordered pit edges
+  const buildVergeShoulder = (stations, side, name) => {
+    const nSt = stations.length;
+    if (nSt < 2) return null;
+    // 4-column profile: [-0.16m dusty asphalt overlap, 0.0m bitumen rim, +0.34m compacted gravel, +0.92m grass blend tip]
+    const OFFSETS = [-0.16, 0.0, 0.34, 0.92];
+    const PROFILES = [0.0, 0.28, 0.62, 1.0];
+    const cols = OFFSETS.length;
+    const positions = [];
+    const normals = [];
+    const profiles = [];
+    const indices = [];
+
+    for (let i = 0; i < nSt; i++) {
+      const st = stations[i];
+      const dx = st.outX - st.inX;
+      const dz = st.outZ - st.inZ;
+      const wSpan = Math.hypot(dx, dz);
+      const ox = wSpan > 1e-4 ? dx / wSpan : fwdOut[0];
+      const oz = wSpan > 1e-4 ? dz / wSpan : fwdOut[2];
+
+      const isInner = side === "inner";
+      const dirX = isInner ? -ox : ox;
+      const dirZ = isInner ? -oz : oz;
+      const baseX = isInner ? st.inX : st.outX;
+      const baseZ = isInner ? st.inZ : st.outZ;
+      const baseDeckY = isInner
+        ? Math.max(st.inY, terCeiling(st.inX, st.inZ) + 0.028)
+        : Math.max(st.outY, terCeiling(st.outX, st.outZ) + 0.028);
+
+      const flush = st.flushTrack ?? 0;
+      const wgt = isInner
+        ? (1.0 - smooth01((flush - 0.74) / 0.24)) * smooth01(wSpan / 1.1)
+        : smooth01(wSpan / 1.3);
+
+      for (let c = 0; c < cols; c++) {
+        const dist = OFFSETS[c] * (c === 0 ? Math.min(1.0, wSpan * 0.25) : Math.max(0.15, wgt));
+        const vx = baseX + dirX * dist;
+        const vz = baseZ + dirZ * dist;
+        const hTer = sampleH(vx, vz);
+        let vy;
+        if (c === 0) {
+          vy = baseDeckY + 0.005;
+        } else if (c === 1) {
+          vy = Math.max(hTer + 0.016, baseDeckY - 0.002);
+        } else if (c === 2) {
+          vy = Math.max(hTer + 0.014, baseDeckY * 0.35 + (hTer + 0.014) * 0.65);
+        } else {
+          vy = hTer + 0.008;
+        }
+        positions.push(vx, vy, vz);
+        normals.push(0, 1, 0);
+        profiles.push(PROFILES[c], wgt);
+      }
+
+      if (i > 0) {
+        const b0 = (i - 1) * cols;
+        const b1 = i * cols;
+        for (let c = 0; c < cols - 1; c++) {
+          indices.push(b0 + c, b1 + c, b1 + c + 1);
+          indices.push(b0 + c, b1 + c + 1, b0 + c + 1);
+        }
+      }
+    }
+
+    // Ensure +Y front-facing winding
+    if (indices.length >= 3) {
+      let sumNy = 0;
+      for (let t = 0; t < indices.length; t += 3) {
+        const i0 = indices[t] * 3, i1 = indices[t + 1] * 3, i2 = indices[t + 2] * 3;
+        const ax = positions[i1] - positions[i0], az = positions[i1 + 2] - positions[i0 + 2];
+        const bx = positions[i2] - positions[i0], bz = positions[i2 + 2] - positions[i0 + 2];
+        sumNy += az * bx - ax * bz;
+      }
+      if (sumNy < 0) {
+        for (let t = 0; t < indices.length; t += 3) {
+          const tmp = indices[t + 1];
+          indices[t + 1] = indices[t + 2];
+          indices[t + 2] = tmp;
+        }
+      }
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
+    geo.setAttribute("aVergeProfile", new THREE.Float32BufferAttribute(profiles, 2));
+    geo.setIndex(indices);
+    const mesh = new THREE.Mesh(geo, vergeMat);
+    mesh.name = name;
+    mesh.receiveShadow = true;
+    mesh.castShadow = false;
+    mesh.renderOrder = 2;
+    mesh.userData.skipShadowCast = true;
+    return mesh;
+  };
+
   const straightMat = wirePitAtmo(new THREE.MeshStandardMaterial({
     map: pitTex,
     normalMap: pitDetailMaps.normalMap,
-    normalScale: new THREE.Vector2(0.55, 0.55),
+    normalScale: new THREE.Vector2(0.16, 0.16),
     roughnessMap: pitDetailMaps.roughnessMap,
     roughness: 0.86,
     metalness: 0.04,
+    transparent: true,
+    depthWrite: true,
     polygonOffset: true,
-    polygonOffsetFactor: -1,
-    polygonOffsetUnits: -2,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -3,
     side: THREE.DoubleSide,
-  }), "ApexPitStraight2026_v3");
+  }), "ApexPitStraight2026_v5");
 
   const throatMat = wirePitAtmo(new THREE.MeshStandardMaterial({
     map: throatTex,
     normalMap: throatDetailMaps.normalMap,
-    normalScale: new THREE.Vector2(0.55, 0.55),
+    normalScale: new THREE.Vector2(0.16, 0.16),
     roughnessMap: throatDetailMaps.roughnessMap,
     roughness: 0.86,
     metalness: 0.04,
     transparent: true,
     depthWrite: true,
     polygonOffset: true,
-    polygonOffsetFactor: -1,
-    polygonOffsetUnits: -2,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -3,
     side: THREE.DoubleSide,
-  }), "ApexPitThroat2026_v3");
+  }), "ApexPitThroat2026_v5");
 
   // Exact straight working pit lane between mouthInAlong and mouthOutAlong
   const STRAIGHT_N = 16;
@@ -1002,6 +1191,10 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
   }
   const straightMesh = buildSubdividedRibbon(straightStations, straightMat, "Pit lane asphalt");
   group.add(straightMesh);
+  const straightInVerge = buildVergeShoulder(straightStations, "inner", "Pit straight inner verge");
+  const straightOutVerge = buildVergeShoulder(straightStations, "outer", "Pit straight outer verge");
+  if (straightInVerge) group.add(straightInVerge);
+  if (straightOutVerge) group.add(straightOutVerge);
 
   // Continuous track-spline-locked Pit Entry & Pit Exit throat ribbons (zero grass wedge, zero protruding slab!)
   if (track?.center?.length && track?.width?.length && track?.tangent?.length && track?.up?.length) {
@@ -1097,6 +1290,10 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
         });
       }
       group.add(buildSubdividedRibbon(entryStations, throatMat, "Pit entry throat"));
+      const entryInVerge = buildVergeShoulder(entryStations, "inner", "Pit entry inner verge");
+      const entryOutVerge = buildVergeShoulder(entryStations, "outer", "Pit entry outer verge");
+      if (entryInVerge) group.add(entryInVerge);
+      if (entryOutVerge) group.add(entryOutVerge);
     }
 
     if (exitSpanS >= 2 && exitSpanS < S * 0.35) {
@@ -1124,6 +1321,10 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
         });
       }
       group.add(buildSubdividedRibbon(exitStations, throatMat, "Pit exit throat"));
+      const exitInVerge = buildVergeShoulder(exitStations, "inner", "Pit exit inner verge");
+      const exitOutVerge = buildVergeShoulder(exitStations, "outer", "Pit exit outer verge");
+      if (exitInVerge) group.add(exitInVerge);
+      if (exitOutVerge) group.add(exitOutVerge);
     }
   }
 
