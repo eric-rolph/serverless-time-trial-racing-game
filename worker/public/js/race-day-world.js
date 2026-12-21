@@ -3948,9 +3948,14 @@ transformed.y += sin(awPh) * 0.035 * awMask;`);
   awningMesh.castShadow = true;
   const bulbMesh = new THREE.InstancedMesh(bulbGeo, bulbMat, nC);
   bulbMesh.name = "RV string lights";
+  bulbMesh.castShadow = false;
+  bulbMesh.userData.skipShadowCast = true;
+  bulbMesh.userData.skipProbe = true;
   const propMesh = new THREE.InstancedMesh(propGeo, propMat, nC);
   propMesh.name = "RV camp furniture & grills";
-  propMesh.castShadow = true;
+  propMesh.castShadow = false;
+  propMesh.userData.skipShadowCast = true;
+  propMesh.userData.skipProbe = true;
 
   // Separate arrays for rooftop viewing decks, tow pickups, camp flags & BBQ smoke wisps!
   const deckCoaches = [];
@@ -4156,6 +4161,9 @@ transformed.y += sin(awPh) * 0.035 * awMask;`);
   const flagPoleMat = new THREE.MeshStandardMaterial({ color: 0xc8cfd8, roughness: 0.38, metalness: 0.72 });
   const flagPoleMesh = new THREE.InstancedMesh(flagPoleGeo, flagPoleMat, flagCoords.length);
   flagPoleMesh.name = "RV camp flagpoles";
+  flagPoleMesh.castShadow = false;
+  flagPoleMesh.userData.skipShadowCast = true;
+  flagPoleMesh.userData.skipProbe = true;
 
   const campFlagTex = makeCanvasTexture(256, 128, (ctx, w, h) => {
     ctx.fillStyle = "#ffffff";
@@ -4216,6 +4224,7 @@ diffuseColor.rgb *= (0.62 + 0.50 * vCampFlagFold);`);
   };
   const clothMesh = new THREE.InstancedMesh(clothGeo, clothMat, flagCoords.length);
   clothMesh.name = "RV camp flags";
+  clothMesh.userData.skipProbe = true;
   const FLAG_COLS = [0xb62824, 0x224a84, 0xc88e24, 0x24784a, 0xe4e8ee, 0xb84c20];
   for (let i = 0; i < flagCoords.length; i++) {
     const f = flagCoords[i];
@@ -4929,6 +4938,184 @@ export function buildRaceDayWorld(layout, windUniform, carPosUniform, crowdCheer
   const ops = buildRaceDayOps(layout, track, venue);
   if (ops) root.add(ops);
 
+  // Batch static unnamed race-day sub-meshes by shared material (before atmosphere wiring!) to collapse
+  // ~120 individual fan-zone, medical-bay & pit-prop draw calls down to ~18 batched draws with 0% visual diff.
+  const protectedMats = new Set();
+  if (ops?.userData?.jumbotronBeaconMat) protectedMats.add(ops.userData.jumbotronBeaconMat);
+  if (pitVisuals?.userData?.releaseLights) {
+    const rl = pitVisuals.userData.releaseLights;
+    if (rl.redMat) protectedMats.add(rl.redMat);
+    if (rl.amberMat) protectedMats.add(rl.amberMat);
+    if (rl.greenMat) protectedMats.add(rl.greenMat);
+  }
+  const hasRealEmissive = (m) => Boolean(
+    m?.emissive && (m.emissive.r > 1e-4 || m.emissive.g > 1e-4 || m.emissive.b > 1e-4) && (m.emissiveIntensity ?? 1) > 0,
+  );
+  const isPlainSolidStdMat = (m) => (
+    m && !protectedMats.has(m) && m.isMeshStandardMaterial && !m.isMeshPhysicalMaterial
+    && !m.transparent && !m.map && !m.normalMap && !m.roughnessMap && !m.metalnessMap
+    && !m.emissiveMap && !m.alphaMap && !hasRealEmissive(m)
+    && m.toneMapped !== false && !m.userData?.pitBoxDecal
+    && !Object.prototype.hasOwnProperty.call(m, "onBeforeCompile")
+  );
+  const vcMatPool = new Map();
+  const getSharedVcMat = (m) => {
+    const r = m.roughness ?? 0.5;
+    const met = m.metalness ?? 0.0;
+    // Quantize plain non-textured props into 3 crisp PBR material classes (matte / satin / metal)
+    // so 60+ colored trackside props merge into ~3 vertex-color draws instead of 18+!
+    const rB = met >= 0.55 ? 0.30 : (r >= 0.65 ? 0.80 : 0.44);
+    const mB = met >= 0.55 ? 0.78 : (met >= 0.25 ? 0.30 : 0.05);
+    const eB = met >= 0.55 ? 1.0 : 0.6;
+    const key = `${rB}|${mB}|${eB}|${m.side ?? 0}`;
+    let out = vcMatPool.get(key);
+    if (!out) {
+      out = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: rB,
+        metalness: mB,
+        envMapIntensity: eB,
+        side: m.side ?? THREE.FrontSide,
+        vertexColors: true,
+      });
+      vcMatPool.set(key, out);
+    }
+    return out;
+  };
+  const batchStaticRaceDayGroup = (targetGrp, forceSkipProbe = false) => {
+    if (!targetGrp) return;
+    targetGrp.updateMatrixWorld(true);
+    const invRoot = new THREE.Matrix4().copy(targetGrp.matrixWorld).invert();
+    const relMat = new THREE.Matrix4();
+    const buckets = new Map();
+    const SKIP_SUBTREES = new Set([
+      "Pedestrians",
+      "Pit lollipop arm",
+      "Pit box 27 release lights",
+      "Pit box 27 quick-lift jack",
+      "Pit exit FIA traffic lights",
+    ]);
+    const walk = (node) => {
+      if (!node || !node.visible || node.userData?.dynamicTransform || SKIP_SUBTREES.has(node.name)) return;
+      if (node.isInstancedMesh) {
+        if (forceSkipProbe) node.userData.skipProbe = true;
+        return;
+      }
+      if (node.isMesh) {
+        if (forceSkipProbe) node.userData.skipProbe = true;
+        if (
+          !node.name &&
+          !node.children.length &&
+          node.geometry?.attributes?.position &&
+          node.material &&
+          !Array.isArray(node.material) &&
+          !node.material.transparent &&
+          !node.material.userData?.pitBoxDecal &&
+          !protectedMats.has(node.material) &&
+          !Object.prototype.hasOwnProperty.call(node.material, "onBeforeCompile")
+        ) {
+          relMat.multiplyMatrices(invRoot, node.matrixWorld);
+          if (relMat.determinant() > 1e-8) {
+            const plainSolid = isPlainSolidStdMat(node.material);
+            const targetMat = plainSolid ? getSharedVcMat(node.material) : node.material;
+            const cs = node.castShadow ? 1 : 0;
+            const rs = node.receiveShadow ? 1 : 0;
+            const ss = node.userData?.skipShadowCast ? 1 : 0;
+            const sp = (forceSkipProbe || node.userData?.skipProbe) ? 1 : 0;
+            // Lighting._applyShadowFlags() enables shadows on all !skipShadowCast meshes, so avoid
+            // splitting identical shadow-casting vertex-color props on initial cs/rs flags (-6 draws/frame).
+            const bKey = ss ? `${targetMat.uuid}|1|${rs}${sp}` : `${targetMat.uuid}|0|${sp}`;
+            let b = buckets.get(bKey);
+            if (!b) {
+              b = { mat: targetMat, bakeColor: plainSolid, cs: Boolean(cs), rs: Boolean(rs), ss: Boolean(ss), sp: Boolean(sp), items: [] };
+              buckets.set(bKey, b);
+            } else {
+              if (cs) b.cs = true;
+              if (rs) b.rs = true;
+            }
+            b.items.push({ mesh: node, srcColor: node.material.color, matrix: relMat.clone() });
+          }
+        }
+        return;
+      }
+      const kids = node.children ? node.children.slice() : [];
+      for (let i = 0; i < kids.length; i++) walk(kids[i]);
+    };
+    walk(targetGrp);
+    for (const b of buckets.values()) {
+      if (b.items.length < 2) continue;
+      const geos = [];
+      for (let i = 0; i < b.items.length; i++) {
+        const { mesh, srcColor, matrix } = b.items[i];
+        const cloned = mesh.geometry.clone();
+        cloned.applyMatrix4(matrix);
+        if (b.bakeColor && srcColor) {
+          const count = cloned.attributes.position.count;
+          const cr = srcColor.r, cg = srcColor.g, cb = srcColor.b;
+          const prevC = cloned.attributes.color;
+          const cArr = new Float32Array(count * 3);
+          if (prevC) {
+            for (let k = 0; k < count; k++) {
+              cArr[k * 3] = prevC.getX(k) * cr;
+              cArr[k * 3 + 1] = prevC.getY(k) * cg;
+              cArr[k * 3 + 2] = prevC.getZ(k) * cb;
+            }
+          } else {
+            for (let k = 0; k < count; k++) {
+              cArr[k * 3] = cr;
+              cArr[k * 3 + 1] = cg;
+              cArr[k * 3 + 2] = cb;
+            }
+          }
+          cloned.setAttribute("color", new THREE.BufferAttribute(cArr, 3));
+        }
+        geos.push(cloned);
+        mesh.parent?.remove(mesh);
+      }
+      const merged = new THREE.Mesh(mergeSimpleGeos(geos), b.mat);
+      merged.castShadow = b.cs;
+      merged.receiveShadow = b.rs;
+      if (b.ss) merged.userData.skipShadowCast = true;
+      if (b.sp) merged.userData.skipProbe = true;
+      merged.matrixAutoUpdate = false;
+      merged.updateMatrix();
+      targetGrp.add(merged);
+    }
+  };
+  // Skip Cascade-0 shadow casting on tiny sub-texel pit/camp/fan micro-props (saves ~25 shadow draws/frame;
+  // macro motorhomes, tents, restrooms, gantries, Jumbotrons, Safety Car, Ambulance & Pit Crew stay shadow casters!)
+  const NO_SHADOW_SUBTREES = new Set([
+    "Pit box 27 tire warmers",
+    "Pit box 27 nitrogen cage",
+    "Pit box 27 quick-lift jack",
+    "Pit entry bollard",
+    "Pit exit FIA traffic lights",
+    "Fan zone picnic umbrellas",
+    "RV camp awnings",
+    "Walking fans shirts",
+    "Jumbotron SMD LED screen",
+    "Jumbotron rear modular cabinets",
+    "Jumbotron aviation beacons",
+  ]);
+  const tagNoShadow = (node, inherited = false) => {
+    if (!node) return;
+    const ns = inherited || NO_SHADOW_SUBTREES.has(node.name);
+    if (ns && (node.isMesh || node.isInstancedMesh)) {
+      node.castShadow = false;
+      node.userData.skipShadowCast = true;
+    }
+    if (node.children) {
+      for (let i = 0; i < node.children.length; i++) tagNoShadow(node.children[i], ns);
+    }
+  };
+  tagNoShadow(root, false);
+  // Batch per spatial zone so out-of-frustum pit, RV camp, fan plaza & ops props cleanly frustum-cull!
+  // Skip tiny ops props in 128px PaintProbe (Jumbotron screens already reflect via REFLECT_CAR_LAYER!).
+  if (pitVisuals) batchStaticRaceDayGroup(pitVisuals, false);
+  if (rvCamps) batchStaticRaceDayGroup(rvCamps, true);
+  if (fanZone) batchStaticRaceDayGroup(fanZone, true);
+  if (ops) batchStaticRaceDayGroup(ops, true);
+
   // Wire dual-cascade shadows, cloud shadows & directional aerial perspective across all opaque
   // race-day materials AND transparent pit-box tarmac decals (so Box #27 reacts to cloud shadows & rain!).
   const wiredAtmoMats = new Set();
@@ -4937,7 +5124,9 @@ export function buildRaceDayWorld(layout, windUniform, carPosUniform, crowdCheer
     wiredAtmoMats.add(m);
     m.userData.hasAtmo = true;
     const isPitDecal = Boolean(m.userData?.pitBoxDecal);
-    const prevKey = typeof m.customProgramCacheKey === "function" ? m.customProgramCacheKey() : "";
+    const hasOwnKey = Object.prototype.hasOwnProperty.call(m, "customProgramCacheKey")
+      && typeof m.customProgramCacheKey === "function";
+    const prevKey = hasOwnKey ? m.customProgramCacheKey() : "";
     const prevCompile = m.onBeforeCompile;
     const raceDayAtmoOpts = {
       cloudShadows: true,

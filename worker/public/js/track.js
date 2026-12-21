@@ -2015,7 +2015,7 @@ const REFLECT_PROBE_LAYER = 29;
 const REFLECT_CAR_LAYER = 28;
 
 function roadReflection(track, group, ribbonMesh, mirror, vp, strength, mirrorPlane) {
-  let target, previous = -Infinity;
+  let target, previous = -Infinity, prevCallT = 0, wetCadence = 0.016, wetDeferred = 0;
   // 1×1 black dummy texture swapped into uRoadMirror during reflection capture so wet road
   // markings (edge/start/grid/sector strips) never form a WebGL2 framebuffer feedback loop.
   const dummyMirror = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1, THREE.RGBAFormat);
@@ -2112,10 +2112,21 @@ function roadReflection(track, group, ribbonMesh, mirror, vp, strength, mirrorPl
     // CRITICAL: Keep uMirrorVP & uMirrorPlane locked to the exact captured texture until the next
     // capture pass so intermediate 120-165 FPS frames never slide/jitter wet puddle reflections!
     const camMovedSq = target && eye.userData.source ? camera.position.distanceToSquared(eye.userData.source) : Infinity;
-    const camTurned = target ? Math.abs(camera.quaternion.dot(sourceQuat)) < 0.996 : true;
-    const minInterval = wetness <= 0.12 ? (1 / 30) : (1 / 60);
+    const callDt = t - prevCallT;
+    prevCallT = t;
+    if (callDt > 0 && callDt < 0.12) wetCadence += 0.08 * (callDt - wetCadence);
+    // Only bypass wet reflection pacing on true camera cuts/teleports (>= 5m jump or >= 20° snap),
+    // never on normal smooth cornering! 45 Hz on 120-165 Hz workstations, silky 30 Hz on 60 Hz Haswell/GTX-1080,
+    // staggered 1 frame behind PaintProbe.stepLive (max 1 deferred tick so wet reflections NEVER starve!).
+    const camCut = target ? (camMovedSq >= 25.0 || Math.abs(camera.quaternion.dot(sourceQuat)) < 0.94) : true;
+    const minInterval = (wetness <= 0.12 || wetCadence > 0.012) ? (1 / 30) : (1 / 45);
     const elapsed = t - previous;
-    if (!force && target && elapsed >= 0 && elapsed < minInterval && camMovedSq < 4.0 && !camTurned) return;
+    if (!force && target && elapsed >= 0 && elapsed < minInterval && !camCut) return;
+    if (!force && !camCut && target && scene?.userData?._probeSteppedAt === t && wetDeferred < 1) {
+      wetDeferred++;
+      return;
+    }
+    wetDeferred = 0;
 
     mirrorPlane.value.set(n.x, n.y, n.z, -n.dot(center));
     eye.position.copy(delta.reflect(n)).add(center);
@@ -2131,7 +2142,7 @@ function roadReflection(track, group, ribbonMesh, mirror, vp, strength, mirrorPl
       const useHalfFloat = Boolean(isWebGL2 &&
         (renderer.extensions?.has?.("EXT_color_buffer_half_float") ||
          renderer.extensions?.has?.("EXT_color_buffer_float")));
-      target = new THREE.WebGLRenderTarget(isWebGL2 ? 800 : 512, isWebGL2 ? 450 : 256, {
+      target = new THREE.WebGLRenderTarget(isWebGL2 ? 512 : 384, isWebGL2 ? 288 : 216, {
         type: useHalfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType,
         colorSpace: THREE.LinearSRGBColorSpace,
         minFilter: THREE.LinearMipmapLinearFilter,
@@ -2177,10 +2188,12 @@ function roadReflection(track, group, ribbonMesh, mirror, vp, strength, mirrorPl
     const groupVis = group.visible;
     const prevMirrorTex = mirror.value;
     const prevMirrorStr = strength.value;
+    const prevFastShadow = WORLD_ATMO?.uFastShadow ? WORLD_ATMO.uFastShadow.value : 0.0;
     try {
       renderer.shadowMap.autoUpdate = renderer.shadowMap.needsUpdate = false;
       renderer.autoClear = true;
       if ("toneMapping" in renderer) renderer.toneMapping = THREE.NoToneMapping;
+      if (WORLD_ATMO?.uFastShadow) WORLD_ATMO.uFastShadow.value = 1.0;
       scene?.userData?.setFastSky?.(true);
       mirror.value = dummyMirror;
       strength.value = 0;
@@ -2190,6 +2203,7 @@ function roadReflection(track, group, ribbonMesh, mirror, vp, strength, mirrorPl
       renderer.clear();
       renderer.render(scene, eye);
     } finally {
+      if (WORLD_ATMO?.uFastShadow) WORLD_ATMO.uFastShadow.value = prevFastShadow;
       mirror.value = prevMirrorTex || target.texture;
       strength.value = prevMirrorStr;
       if (ribbonMesh) ribbonMesh.visible = ribbonVis;
@@ -3632,21 +3646,29 @@ varying vec3 vMarkWorld;`,
     const gridGeo = new THREE.PlaneGeometry(2.55, 3.1);
     gridGeo.rotateX(-Math.PI / 2);
     gridGeo.rotateY(Math.PI); // aligns front stop bar (+top of canvas) to +Z travel direction
+    const gridBatch = new THREE.InstancedMesh(gridGeo, gridMat, 8);
+    const gridPos = new THREE.Vector3();
+    const gridScale = new THREE.Vector3(1, 1, 1);
+    const gridM4 = new THREE.Matrix4();
     for (let slot = 0; slot < 8; slot++) {
       const idxBack = (n - 3 - slot * 3 + n * 4) % n;
       const cs = v3(track.center[idxBack]), us = v3(track.up[idxBack]).normalize(), ts = v3(track.tangent[idxBack]).normalize();
       const ss = new THREE.Vector3().crossVectors(us, ts).normalize();
       const qs = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(ss, us, ts));
       const lat = (slot % 2 === 0 ? -1 : 1) * Math.min(2.35, track.width[idxBack] * 0.23);
-      const gm = new THREE.Mesh(gridGeo, gridMat);
-      gm.position.copy(cs)
+      gridPos.copy(cs)
         .addScaledVector(ss, lat)
         .addScaledVector(us, roadH(lat / (track.width[idxBack] * 0.5)) + 0.011);
-      gm.quaternion.copy(qs);
-      gm.renderOrder = 4;
-      gm.receiveShadow = true;
-      group.add(gm);
+      gridM4.compose(gridPos, qs, gridScale);
+      gridBatch.setMatrixAt(slot, gridM4);
     }
+    gridBatch.instanceMatrix.needsUpdate = true;
+    gridBatch.computeBoundingSphere();
+    gridBatch.renderOrder = 4;
+    gridBatch.receiveShadow = true;
+    gridBatch.castShadow = false;
+    gridBatch.userData.skipShadowCast = true;
+    group.add(gridBatch);
   }
 
   // ---- Realistic Dark Inlaid FIA Timing-Loop Tarmac Strips at Checkpoints (zero neon cyan glow)

@@ -400,6 +400,7 @@ export const WORLD_ATMO = {
   uNearestPoleInt: { value: 0.0 },
   uHeroShadowWeight: { value: 1.0 },
   uLocalShade: { value: 0.0 },
+  uFastShadow: { value: 0.0 },
 };
 
 const DIR_SHADOW_RE =
@@ -534,6 +535,7 @@ uniform vec3 uSkyTopColor;
 uniform float uAtmoGroundY;
 uniform float uHazeBoost;
 uniform float uHeroShadowWeight;
+uniform float uFastShadow;
 float atmoCloudVis(vec3 wp, float strength) {
   float cloudAct = smoothstep(0.06, 0.20, uSunDir.y) * smoothstep(0.05, 0.25, uSunDisc) * smoothstep(0.08, 0.36, uCloudCover);
   if (cloudAct <= 0.001) return 1.0;
@@ -606,32 +608,25 @@ if ( atmoWetMask > 0.002 ) {
   if (!shader.fragmentShader.includes("atmoVogelShadow") && shader.fragmentShader.includes("#include <shadowmap_pars_fragment>")) {
     const vogelHelper = `#include <shadowmap_pars_fragment>
 #ifdef USE_SHADOWMAP
-float bilinearShadowTap( sampler2D shadowMap, vec2 shadowMapSize, vec2 texel, vec2 uv, float compare ) {
-  vec2 clamped = clamp( uv, texel * 1.5, vec2( 1.0 ) - texel * 1.5 );
-  vec2 texPos = clamped * shadowMapSize - 0.5;
-  vec2 f = fract( texPos );
-  vec2 base = ( floor( texPos ) + 0.5 ) * texel;
-  float s00 = step( compare, unpackRGBAToDepth( textureLod( shadowMap, base, 0.0 ) ) );
-  float s10 = step( compare, unpackRGBAToDepth( textureLod( shadowMap, base + vec2( texel.x, 0.0 ), 0.0 ) ) );
-  float s01 = step( compare, unpackRGBAToDepth( textureLod( shadowMap, base + vec2( 0.0, texel.y ), 0.0 ) ) );
-  float s11 = step( compare, unpackRGBAToDepth( textureLod( shadowMap, base + texel, 0.0 ) ) );
-  return mix( mix( s00, s10, f.x ), mix( s01, s11, f.x ), f.y );
-}
 float atmoVogelShadow( sampler2D shadowMap, vec2 shadowMapSize, float shadowIntensity, float shadowBias, float shadowRadius, vec4 shadowCoord ) {
   vec3 sc = shadowCoord.xyz / max( shadowCoord.w, 1e-6 );
   float slopeBias = clamp( max( abs( dFdx( sc.z ) ), abs( dFdy( sc.z ) ) ) * 0.35, 0.0, 0.00028 );
   sc.z += shadowBias - slopeBias;
   if ( sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0 || sc.z > 1.0 ) return 1.0;
   vec2 texel = vec2( 1.0 ) / shadowMapSize;
+  if ( uFastShadow > 0.5 ) {
+    float s0 = step( sc.z, unpackRGBAToDepth( textureLod( shadowMap, clamp( sc.xy, texel, vec2( 1.0 ) - texel ), 0.0 ) ) );
+    return mix( 1.0, s0, shadowIntensity );
+  }
   float rot = fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) ) * 6.2831853;
   float blockerSum = 0.0;
   float blockerCnt = 0.0;
-  float searchR = max( 1.35, shadowRadius * 2.2 );
-  for ( int b = 0; b < 6; b++ ) {
-    float fb = ( float( b ) + 0.5 ) * 0.16666667;
+  float searchR = max( 1.35, shadowRadius * 2.1 );
+  for ( int b = 0; b < 4; b++ ) {
+    float fb = ( float( b ) + 0.5 ) * 0.25;
     float ang = float( b ) * 2.39996323 + rot;
     vec2 ofs = vec2( cos( ang ), sin( ang ) ) * ( sqrt( fb ) * searchR ) * texel;
-    float d = unpackRGBAToDepth( textureLod( shadowMap, clamp( sc.xy + ofs, vec2( 0.001 ), vec2( 0.999 ) ), 0.0 ) );
+    float d = unpackRGBAToDepth( textureLod( shadowMap, clamp( sc.xy + ofs, texel, vec2( 1.0 ) - texel ), 0.0 ) );
     if ( d < sc.z ) {
       blockerSum += d;
       blockerCnt += 1.0;
@@ -640,13 +635,13 @@ float atmoVogelShadow( sampler2D shadowMap, vec2 shadowMapSize, float shadowInte
   if ( blockerCnt < 0.5 ) return 1.0;
   float avgBlocker = blockerSum / blockerCnt;
   float dz = max( 0.0, sc.z - avgBlocker );
-  float penumbra = clamp( 0.68 + dz * 82.0 * shadowRadius, 0.68, 3.4 * shadowRadius );
+  float penumbra = clamp( 0.80 + dz * 82.0 * shadowRadius, 0.80, 3.4 * shadowRadius );
   float sum = 0.0;
   for ( int k = 0; k < 8; k++ ) {
     float fk = ( float( k ) + 0.5 ) * 0.125;
-    float ang = float( k ) * 2.39996323 + rot;
+    float ang = float( k ) * 2.39996323 + rot + 0.39;
     vec2 ofs = vec2( cos( ang ), sin( ang ) ) * ( sqrt( fk ) * penumbra ) * texel;
-    sum += bilinearShadowTap( shadowMap, shadowMapSize, texel, sc.xy + ofs, sc.z );
+    sum += step( sc.z, unpackRGBAToDepth( textureLod( shadowMap, clamp( sc.xy + ofs, texel, vec2( 1.0 ) - texel ), 0.0 ) ) );
   }
   return mix( 1.0, sum * 0.125, shadowIntensity );
 }
@@ -656,14 +651,18 @@ float atmoVogelShadowFar( sampler2D shadowMap, vec2 shadowMapSize, float shadowI
   sc.z += shadowBias - slopeBias;
   if ( sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0 || sc.z > 1.0 ) return 1.0;
   vec2 texel = vec2( 1.0 ) / shadowMapSize;
+  if ( uFastShadow > 0.5 ) {
+    float s0 = step( sc.z, unpackRGBAToDepth( textureLod( shadowMap, clamp( sc.xy, texel, vec2( 1.0 ) - texel ), 0.0 ) ) );
+    return mix( 1.0, s0, shadowIntensity );
+  }
   float rot = fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) ) * 6.2831853;
-  float rad = max( 0.85, shadowRadius * 1.25 );
+  float rad = max( 0.95, shadowRadius * 1.35 );
   float sum = 0.0;
   for ( int k = 0; k < 4; k++ ) {
     float fk = ( float( k ) + 0.5 ) * 0.25;
     float ang = float( k ) * 2.39996323 + rot;
     vec2 ofs = vec2( cos( ang ), sin( ang ) ) * ( sqrt( fk ) * rad ) * texel;
-    sum += bilinearShadowTap( shadowMap, shadowMapSize, texel, sc.xy + ofs, sc.z );
+    sum += step( sc.z, unpackRGBAToDepth( textureLod( shadowMap, clamp( sc.xy + ofs, texel, vec2( 1.0 ) - texel ), 0.0 ) ) );
   }
   return mix( 1.0, sum * 0.25, shadowIntensity );
 }
@@ -1224,6 +1223,10 @@ const PROBE_EXCLUDED_PREFIXES = [
   "Walking fans",
   "Perimeter rails",
   "Perimeter top rails",
+  "Perimeter catch-fence",
+  "Perimeter uprights",
+  "Circuit floodlight masts",
+  "Circuit marker supports",
   "Catch fence",
   "Valley trunks",
   "RV BBQ smoke",
@@ -1285,12 +1288,14 @@ class PaintProbe {
     this._liveReady = false;
     this._liveEnvId = -1;
     this._lastLiveFaceT = -Infinity;
+    this._probeSkipNext = false;
     this._pmremWasLive = false;
     this._appliedTex = null;
     this._lastSceneChildCount = -1;
     this._scannedRoots = new WeakSet();
     this._selfWheels = [];
     this._selfWheelVis = [];
+    this._hiddenCarChildren = [];
     dome.layers.enable(PROBE_LAYER);
     for (const child of scene.children) {
       if (child.userData.updateSurface || child.userData.updateAmbience) enableProbeSubtree(child);
@@ -1377,10 +1382,12 @@ class PaintProbe {
     const prevFastSky = fastSkyU ? fastSkyU.value : 0;
     const probeBoostU = this.dome.material?.uniforms?.uProbeEnvBoost;
     const prevProbeBoost = probeBoostU ? probeBoostU.value : 0;
+    const prevFastShadow = WORLD_ATMO.uFastShadow.value;
     try {
       // Reuse Cascade-0's existing shadow map (zero extra shadow passes) so glossy
       // paint reflects live tree, gantry & building shadow bands across bodywork.
       shadows.autoUpdate = shadows.needsUpdate = false;
+      WORLD_ATMO.uFastShadow.value = 1.0;
       if (fastSkyU) fastSkyU.value = 1.0;
       if (probeBoostU) probeBoostU.value = 1.0;
       if ("toneMapping" in renderer) renderer.toneMapping = THREE.NoToneMapping;
@@ -1391,6 +1398,7 @@ class PaintProbe {
       this.origin.copy(position);
       this.envId = envId;
     } finally {
+      WORLD_ATMO.uFastShadow.value = prevFastShadow;
       this.dome.position.copy(this.savedDome);
       if (fastSkyU) fastSkyU.value = prevFastSky;
       if (probeBoostU) probeBoostU.value = prevProbeBoost;
@@ -1429,21 +1437,29 @@ class PaintProbe {
       this.applyTexture(this.liveFiltered?.texture ?? null);
       return true;
     }
+    // Guarantee PaintProbe never renders on two consecutive live frames (< 250ms apart) once warm:
+    // lets Wing Mirrors & Wet Planar Reflections take alternating frames with ZERO collisions & ZERO starvation!
+    if (this._liveReady && this._probeSkipNext && Number.isFinite(timeSec) && Math.abs(timeSec - this._lastLiveFaceT) < 0.25) {
+      this._probeSkipNext = false;
+      this.applyTexture(this.liveFiltered?.texture ?? null);
+      return true;
+    }
     // Refresh-rate-independent face pacing (default ~36 Hz, scaled by quality tier): prevents
     // 144/165 Hz displays from baking 27 cubemaps/sec while keeping clearcoat motion silky.
     if (this._liveReady && Number.isFinite(timeSec) && Math.abs(timeSec - this._lastLiveFaceT) < paceInterval) {
       this.applyTexture(this.liveFiltered?.texture ?? null);
       return true;
     }
+    this._probeSkipNext = true;
     if (Number.isFinite(timeSec)) this._lastLiveFaceT = timeSec;
     if (!this.liveCube) {
-      this.liveCube = new THREE.WebGLCubeRenderTarget(256, {
+      this.liveCube = new THREE.WebGLCubeRenderTarget(128, {
         type: THREE.HalfFloatType,
         generateMipmaps: false,
         minFilter: THREE.LinearFilter,
         magFilter: THREE.LinearFilter,
       });
-      this.liveCamera = new THREE.CubeCamera(0.1, 2200, this.liveCube);
+      this.liveCamera = new THREE.CubeCamera(0.1, 2000, this.liveCube);
       this.liveCamera.layers.set(PROBE_LAYER);
       this.liveCamera.layers.enable(REFLECT_CAR_LAYER);
       this.livePmrem = pmrem;
@@ -1468,14 +1484,42 @@ class PaintProbe {
     const prevCarVis = this.car ? this.car.visible : false;
     const wheelCount = this._selfWheels.length;
     for (let wi = 0; wi < wheelCount; wi++) this._selfWheelVis[wi] = this._selfWheels[wi].visible;
+    this._hiddenCarChildren.length = 0;
+    let carHasAttachedLights = false;
+    if (this.car && this.car.children) {
+      const ck = this.car.children;
+      for (let ci = 0; ci < ck.length; ci++) {
+        if (ck[ci].isLight || ck[ci].userData?.isLightTarget) {
+          carHasAttachedLights = true;
+          break;
+        }
+      }
+    }
+    const prevFastShadow = WORLD_ATMO.uFastShadow.value;
     try {
       // Keep Cascade-0 shadows live during PaintProbe (reuses existing shadow map, zero extra shadow pass)
       // Enable REFLECT_CAR_LAYER (28) while hiding player car/wheels so close AI rivals cast live
       // livery & brake-light reflections onto the player's glossy sidepods with zero self-reflection.
+      // CRITICAL: when headlight SpotLights are attached to this.car, hide ONLY non-light visual children
+      // so NUM_SPOT_LIGHTS stays invariant across Main Scene & PaintProbe (eliminates ~150+ duplicate shader compiles!).
       shadows.autoUpdate = shadows.needsUpdate = false;
+      WORLD_ATMO.uFastShadow.value = 1.0;
       if (fastSkyU) fastSkyU.value = 1.0;
       if (probeBoostU) probeBoostU.value = 1.0;
-      if (this.car) this.car.visible = false;
+      if (this.car) {
+        if (carHasAttachedLights) {
+          const ck = this.car.children;
+          for (let ci = 0; ci < ck.length; ci++) {
+            const ch = ck[ci];
+            if (ch.visible && !ch.isLight && !ch.userData?.isLightTarget) {
+              ch.visible = false;
+              this._hiddenCarChildren.push(ch);
+            }
+          }
+        } else {
+          this.car.visible = false;
+        }
+      }
       for (let wi = 0; wi < wheelCount; wi++) this._selfWheels[wi].visible = false;
       this.liveCamera.layers.enable(REFLECT_CAR_LAYER);
       if ("toneMapping" in renderer) renderer.toneMapping = THREE.NoToneMapping;
@@ -1490,6 +1534,7 @@ class PaintProbe {
       const faceCam = this.liveCamera.children[this._liveFace];
       renderer.setRenderTarget(this.liveCube, this._liveFace, 0);
       renderer.render(scene, faceCam);
+      if (scene.userData && Number.isFinite(timeSec)) scene.userData._probeSteppedAt = timeSec;
       this._liveFace++;
       if (this._liveFace >= 6) {
         this._liveFace = 0;
@@ -1499,8 +1544,16 @@ class PaintProbe {
         this._liveReady = true;
       }
     } finally {
+      WORLD_ATMO.uFastShadow.value = prevFastShadow;
       this.dome.position.copy(this.savedDome);
-      if (this.car) this.car.visible = prevCarVis;
+      if (carHasAttachedLights) {
+        for (let ci = 0; ci < this._hiddenCarChildren.length; ci++) {
+          this._hiddenCarChildren[ci].visible = true;
+        }
+        this._hiddenCarChildren.length = 0;
+      } else if (this.car) {
+        this.car.visible = prevCarVis;
+      }
       for (let wi = 0; wi < wheelCount; wi++) this._selfWheels[wi].visible = this._selfWheelVis[wi];
       if (fastSkyU) fastSkyU.value = prevFastSky;
       if (probeBoostU) probeBoostU.value = prevProbeBoost;

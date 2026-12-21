@@ -3228,8 +3228,13 @@ async function startAIRace({ qualifyingLapMs = null } = {}) {
   sim.setGridPose?.(setup.playerPose.pos[0], setup.playerPose.pos[1], setup.playerPose.pos[2], setup.playerPose.yaw);
   prev = curr = gridState(sim);
   // Register AI car meshes into live PaintProbe before compile -> rich reflections & zero mid-drive WebGL hitches!
+  // Compile with postFx._sceneRT + NoToneMapping (never bare ACESFilmic srgb compile which doubles shader count!)
   for (const m of aiRace._meshPool.values()) lighting.registerProbeReceivers?.(m);
-  renderer.compile(scene, camera);
+  if (postFxEnabled && postFx.enabled && typeof postFx.compileSceneAsync === "function") {
+    await postFx.compileSceneAsync(scene, camera);
+  } else {
+    renderer.compile(scene, camera);
+  }
   $("lapLabel").textContent = "Race";
   $("again").textContent = "Restart race";
   prevAiPlayerPos = setup.playerGridPos;
@@ -5656,6 +5661,7 @@ const _heatProj = new THREE.Vector3();
 const _camForwardVec = new THREE.Vector3(0, 0, -1);
 const _replayDummyQ = { steer: 0, throttle: 0, brake: 0, flags: 0 };
 let _lastQualityTier = 0;
+let _lastQualityTierChangeAt = -Infinity;
 let _lastSubBumpstop = 0;
 let raceLapStartTicks = 0;
 let chaseRoll = 0, chasePitch = 0, chaseLonSpring = 0, chaseBuffetPhase = 0;
@@ -8355,10 +8361,25 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     lastCrackLevel = crackTarget;
     car.userData.setWindscreenCrack?.(crackTarget);
   }
-  // Map FrameBudget dynamic scale to Lighting & PostProcess quality tier (0=ultra, 1=fastSky, 2=perf)
-  const nextQTier = !postFxEnabled ? 0 : postFx.scale <= 0.72 ? 2 : postFx.scale <= 0.85 ? 1 : 0;
+  // Map FrameBudget dynamic scale to Lighting & PostProcess quality tier (0=ultra, 1=fastSky+2xMSAA, 2=perf)
+  // with hysteresis + 5.5s promotion cooldown so GTX-1080-class GPUs never oscillate Tier 0 <-> Tier 1 FBOs!
+  let nextQTier = _lastQualityTier;
+  if (!postFxEnabled) {
+    nextQTier = 0;
+  } else {
+    const s = postFx.scale;
+    if (s <= 0.72) nextQTier = 2;
+    else if (s <= 0.84) nextQTier = Math.max(_lastQualityTier, 1);
+    const elapsedTier = timeSec - _lastQualityTierChangeAt;
+    const canPromote = elapsedTier < 0 || elapsedTier >= 5.5;
+    if (canPromote) {
+      if (_lastQualityTier >= 2 && s >= 0.82) nextQTier = 1;
+      if (_lastQualityTier === 1 && s >= 0.98) nextQTier = 0;
+    }
+  }
   if (nextQTier !== _lastQualityTier) {
     _lastQualityTier = nextQTier;
+    _lastQualityTierChangeAt = timeSec;
     lighting.setQualityTier?.(nextQTier);
     postFx.setQualityTier?.(nextQTier);
   }
@@ -8848,9 +8869,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _carTelParams.raceWear = _raceWear;
     _carTelParams.virtualMirror = wantVirtualMirrorNow;
     car.userData.updateTelemetry(_carTelParams);
-  }
-  // Ensure dedicated 512x128 virtualMirrorTexture stays fresh in ALL seats (including cockpit & helmet!)
-  if (virtualMirrorOn && started && !photo.active && !viewer && !raceReplayViewer && hudMode !== "broadcast") {
+  } else if (virtualMirrorOn && started && !photo.active && !viewer && !raceReplayViewer && hudMode !== "broadcast") {
+    // Ensure dedicated 512x128 virtualMirrorTexture stays fresh when updateTelemetry is unavailable
     car.userData.renderMirrors?.(renderer, scene, timeSec, isCockpitLike(cameraMode), true);
   }
   car.userData.setRaceWear?.(_raceWear);
