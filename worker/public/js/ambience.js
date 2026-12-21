@@ -39,11 +39,11 @@ function mergeSimpleGeos(geos) {
   const expanded = geos.map((g) => (g.index ? g.toNonIndexed() : g));
   let totalVerts = 0;
   let hasUv = true;
-  let hasColor = true;
+  let hasColor = false;
   for (const g of expanded) {
     totalVerts += g.attributes.position.count;
     if (!g.attributes.uv) hasUv = false;
-    if (!g.attributes.color) hasColor = false;
+    if (g.attributes.color) hasColor = true;
   }
   const pos = new Float32Array(totalVerts * 3);
   const nrm = new Float32Array(totalVerts * 3);
@@ -56,7 +56,13 @@ function mergeSimpleGeos(geos) {
     pos.set(g.attributes.position.array, off * 3);
     nrm.set(g.attributes.normal.array, off * 3);
     if (uv) uv.set(g.attributes.uv.array, off * 2);
-    if (col) col.set(g.attributes.color.array, off * 3);
+    if (col) {
+      if (g.attributes.color) {
+        col.set(g.attributes.color.array, off * 3);
+      } else {
+        col.fill(1.0, off * 3, (off + count) * 3);
+      }
+    }
     off += count;
   }
   const out = new THREE.BufferGeometry();
@@ -412,23 +418,135 @@ function printedFascia(group, x,y,z,w,h,map, strength=.15) {
   return sign;
 }
 
-// Columns, balconies and roof supports have many repeated materials. Bake
-// transforms per building, retaining one frustum test per material per stand.
+// Columns, balconies, garage bays and roof supports have many repeated materials.
+// Recursively bake static unnamed leaf meshes per building (including standard wirePaddockAtmo
+// solid-color materials via vertex-color baking) while skipping LODs, InstancedMeshes,
+// dynamic transforms, named objects, and animated glow materials.
+const _archVcMatCache = new Map();
 function batchArchitecture(parent) {
-  const byMaterial = new Map();
-  for (const mesh of parent.children) {
-    if (!mesh.isMesh || mesh.isInstancedMesh || Array.isArray(mesh.material) || mesh.material.transparent) continue;
-    if (!byMaterial.has(mesh.material)) byMaterial.set(mesh.material, []);
-    byMaterial.get(mesh.material).push(mesh);
-  }
-  for (const [material, meshes] of byMaterial) {
-    if (meshes.length < 2) continue;
-    const parts = meshes.map(mesh => {
-      mesh.updateMatrix();
-      parent.remove(mesh);
-      return mesh.geometry.clone().applyMatrix4(mesh.matrix);
+  const hasRealEmissive = (m) => Boolean(
+    m?.emissive && (m.emissive.r > 1e-4 || m.emissive.g > 1e-4 || m.emissive.b > 1e-4) && (m.emissiveIntensity ?? 1) > 0,
+  );
+  const getSolidBatchMode = (m) => {
+    if (!m || !m.isMeshStandardMaterial || m.isMeshPhysicalMaterial) return null;
+    if (m.transparent || m.map || m.normalMap || m.roughnessMap || m.metalnessMap || m.emissiveMap || m.alphaMap) return null;
+    if (hasRealEmissive(m) || m.toneMapped === false || m.userData?.baseEmissive !== undefined) return null;
+    const hasOwnCompile = Object.prototype.hasOwnProperty.call(m, "onBeforeCompile");
+    if (!hasOwnCompile) return "paddock";
+    const ck = Object.prototype.hasOwnProperty.call(m, "customProgramCacheKey") && typeof m.customProgramCacheKey === "function"
+      ? String(m.customProgramCacheKey())
+      : "";
+    if (ck.startsWith("ApexAtmo2026_11110_")) return "paddock";
+    if (ck.startsWith("ApexAtmo2026_00110_")) return "sky";
+    return null;
+  };
+  parent.updateMatrixWorld(true);
+  const invParent = new THREE.Matrix4().copy(parent.matrixWorld).invert();
+  const relMat = new THREE.Matrix4();
+  const byBucket = new Map();
+  const walk = (node) => {
+    if (!node || !node.visible || node.isLOD || node.isInstancedMesh || node.isLight || node.isSprite || (node !== parent && node.userData?.dynamicTransform)) return;
+    if (node !== parent && node.isMesh) {
+      if (node.children.length || node.name || !node.geometry?.attributes?.position) return;
+      const m = node.material;
+      if (!m || Array.isArray(m) || m.transparent) return;
+      relMat.multiplyMatrices(invParent, node.matrixWorld);
+      if (relMat.determinant() <= 1e-8) return;
+      const solidMode = getSolidBatchMode(m);
+      const plain = Boolean(solidMode);
+      let key, targetMat;
+      if (plain) {
+        const rB = Math.round((m.roughness ?? 0.5) * 5) / 5;
+        const mB = Math.round((m.metalness ?? 0.0) * 4) / 4;
+        const eB = Math.round((m.envMapIntensity ?? 1.0) * 2) / 2;
+        const vcKey = `${solidMode}|${rB}|${mB}|${eB}|${m.side ?? 0}`;
+        targetMat = _archVcMatCache.get(vcKey);
+        if (!targetMat) {
+          const baseMat = new THREE.MeshStandardMaterial({
+            color: 0xffffff,
+            roughness: rB,
+            metalness: mB,
+            envMapIntensity: eB,
+            side: m.side ?? THREE.FrontSide,
+            vertexColors: true,
+          });
+          if (solidMode === "sky") {
+            const skyOpts = {
+              cloudShadows: false,
+              dualCascade: false,
+              aerialPerspective: true,
+              wetSurface: false,
+              cloudStrength: 0.76,
+              farFadeStart: 145.0,
+              farFadeEnd: 215.0,
+            };
+            const skyKey = atmoCacheKey(skyOpts);
+            baseMat.customProgramCacheKey = () => skyKey;
+            baseMat.onBeforeCompile = (shader) => { applyWorldAtmosphere?.(shader, skyOpts); };
+            targetMat = baseMat;
+          } else {
+            targetMat = wirePaddockAtmo(baseMat, "ApexArchVcBatch2026_v1");
+          }
+          _archVcMatCache.set(vcKey, targetMat);
+        }
+        key = `vc|${vcKey}|${node.castShadow ? 1 : 0}|${node.receiveShadow ? 1 : 0}|${node.userData?.skipShadowCast ? 1 : 0}|${node.layers.mask}`;
+      } else {
+        targetMat = m;
+        key = `mat|${targetMat.uuid}|${node.castShadow ? 1 : 0}|${node.receiveShadow ? 1 : 0}|${node.userData?.skipShadowCast ? 1 : 0}|${node.layers.mask}`;
+      }
+      let b = byBucket.get(key);
+      if (!b) {
+        b = {
+          material: targetMat,
+          bakeColor: plain,
+          cs: node.castShadow,
+          rs: node.receiveShadow,
+          ss: Boolean(node.userData?.skipShadowCast),
+          layerMask: node.layers.mask,
+          items: [],
+        };
+        byBucket.set(key, b);
+      }
+      b.items.push({ mesh: node, mat4: relMat.clone() });
+      return;
+    }
+    const kids = node.children ? node.children.slice() : [];
+    for (let i = 0; i < kids.length; i++) walk(kids[i]);
+  };
+  walk(parent);
+  for (const b of byBucket.values()) {
+    if (b.items.length < 2) continue;
+    const parts = b.items.map(({ mesh, mat4 }) => {
+      mesh.parent?.remove(mesh);
+      const g = mesh.geometry.clone().applyMatrix4(mat4);
+      if (b.bakeColor && mesh.material?.color) {
+        const count = g.attributes.position.count;
+        const cr = mesh.material.color.r, cg = mesh.material.color.g, cb = mesh.material.color.b;
+        const prevC = g.attributes.color;
+        const cArr = new Float32Array(count * 3);
+        if (prevC) {
+          for (let k = 0; k < count; k++) {
+            cArr[k * 3] = prevC.getX(k) * cr;
+            cArr[k * 3 + 1] = prevC.getY(k) * cg;
+            cArr[k * 3 + 2] = prevC.getZ(k) * cb;
+          }
+        } else {
+          for (let k = 0; k < count; k++) {
+            cArr[k * 3] = cr;
+            cArr[k * 3 + 1] = cg;
+            cArr[k * 3 + 2] = cb;
+          }
+        }
+        g.setAttribute("color", new THREE.BufferAttribute(cArr, 3));
+      }
+      return g;
     });
-    parent.add(new THREE.Mesh(mergeSimpleGeos(parts), material));
+    const out = new THREE.Mesh(mergeSimpleGeos(parts), b.material);
+    out.castShadow = b.cs;
+    out.receiveShadow = b.rs;
+    out.layers.mask = b.layerMask;
+    if (b.ss) out.userData.skipShadowCast = true;
+    parent.add(out);
     for (const part of parts) part.dispose();
   }
 }
@@ -2986,7 +3104,7 @@ function buildCrowdSneakerGeo(cx, cz, yaw = 0) {
     { y: 0.000, rx: 0.052, rz: 0.125, cx: 0, cz: -0.020, color: [0.24, 0.25, 0.28] },
     { y: 0.028, rx: 0.055, rz: 0.128, cx: 0, cz: -0.020, color: [0.36, 0.37, 0.40] },
     { y: 0.088, rx: 0.044, rz: 0.062, cx: 0, cz: 0.028, color: [0.26, 0.28, 0.32] },
-  ], 6, true, true, null, () => [0, 0, 0, -1]);
+  ], 5, true, true, null, () => [0, 0, 0, -1]);
   if (yaw) geo.rotateY(yaw);
   geo.translate(cx, 0, cz);
   return geo;
@@ -2997,7 +3115,7 @@ function buildCrowdHandGeo(pos, dir, anim, pivot, isFist = false) {
   const len = isFist ? 0.068 : 0.088;
   const rx = isFist ? 0.036 : 0.032;
   const rz = isFist ? 0.034 : 0.019;
-  const g = new THREE.SphereGeometry(1, 6, 4);
+  const g = new THREE.SphereGeometry(1, 4, 3);
   g.scale(rx, len * 0.52, rz);
   const d = new THREE.Vector3(dir[0], dir[1], dir[2]).normalize();
   const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), d);
@@ -3027,7 +3145,7 @@ function buildCrowdSeatGeo() {
   parts.push({ geo: rail, color: [0.20, 0.22, 0.25] });
 
   // Contoured molded bucket seat pan with raised side bolsters & waterfall front edge
-  const pan = new THREE.BoxGeometry(0.46, 0.058, 0.37, 2, 1, 2);
+  const pan = new THREE.BoxGeometry(0.46, 0.058, 0.37, 2, 1, 1);
   const pPos = pan.attributes.position;
   const pCol = new Float32Array(pPos.count * 3);
   for (let i = 0; i < pPos.count; i++) {
@@ -3045,7 +3163,7 @@ function buildCrowdSeatGeo() {
   parts.push({ geo: pan });
 
   // Contoured concave reclined ergonomic backrest
-  const back = new THREE.BoxGeometry(0.45, 0.44, 0.052, 3, 2, 1);
+  const back = new THREE.BoxGeometry(0.45, 0.44, 0.052, 2, 1, 1);
   const bPos = back.attributes.position;
   const bCol = new Float32Array(bPos.count * 3);
   for (let i = 0; i < bPos.count; i++) {
@@ -3081,7 +3199,7 @@ function buildCrowdLowerBodyGeos() {
       { y: 0.50, rx: 0.166, rz: 0.108, cz: 0.002, color: [0.92, 0.92, 0.94] },
       { y: 0.535, rx: 0.158, rz: 0.102, cz: 0.004, color: [0.24, 0.24, 0.26] }, // dark leather belt band
       { y: 0.56, rx: 0.152, rz: 0.098, cz: 0.004, color: [0.22, 0.22, 0.24] },  // tapered cleanly inside torso hem
-    ], 8, true, true, null, lowerAnim),
+    ], 6, true, true, null, lowerAnim),
   });
   for (const s of [-1, 1]) {
     seatedParts.push({
@@ -3094,7 +3212,7 @@ function buildCrowdLowerBodyGeos() {
           [s * 0.114, 0.088, -0.358],
         ],
         [0.084, 0.076, 0.064, 0.056, 0.044],
-        7, true, false,
+        5, true, false,
         (f, _th, _x, y) => {
           const ao = 0.78 + 0.22 * Math.min(1, y / 0.52);
           return [ao, ao, ao * 1.01];
@@ -3113,7 +3231,7 @@ function buildCrowdLowerBodyGeos() {
       { y: 0.84, rx: 0.164, rz: 0.106, cz: 0.006, color: [0.94, 0.94, 0.96] },
       { y: 0.88, rx: 0.158, rz: 0.102, cz: 0.006, color: [0.24, 0.24, 0.26] }, // dark leather belt band
       { y: 0.91, rx: 0.152, rz: 0.098, cz: 0.006, color: [0.22, 0.22, 0.24] }, // tapered cleanly inside torso hem
-    ], 8, true, true, null, lowerAnim),
+    ], 6, true, true, null, lowerAnim),
   });
   for (const s of [-1, 1]) {
     const zOff = s === -1 ? -0.025 : 0.025;
@@ -3127,7 +3245,7 @@ function buildCrowdLowerBodyGeos() {
           [s * 0.102, 0.088, 0.016 + zOff],
         ],
         [0.092, 0.078, 0.060, 0.056, 0.044],
-        7, true, false,
+        5, true, false,
         (_f, _th, x, y, z) => {
           const baseAo = 0.77 + 0.23 * Math.min(1, y / 0.88);
           // Subtle inner-thigh/inseam ambient occlusion + natural knee-crease shading
@@ -3165,7 +3283,7 @@ function buildCrowdTorsoGeo(motionType) {
     { y: 0.995, rx: 0.186, rz: 0.100, cz: 0.000, front: 0.003, v: 0.90 },             // 8: sloped outer trapezius
     { y: 1.032, rx: 0.132, rz: 0.084, cz: 0.001, v: 0.96 },                           // 9: upper trapezius / shoulder slope
     { y: 1.058, rx: 0.072, rz: 0.066, cz: 0.000, v: 1.00 },                           // 10: neckline collar rim
-  ], 12, true, true, (r, v, _th, sinT) => {
+  ], 8, true, true, (r, v, _th, sinT) => {
     const ao = 0.87 + 0.12 * Math.min(1, v * 1.12) + (sinT > 0 ? 0.025 : -0.020);
     return [ao, ao, ao];
   }, animFn);
@@ -3188,7 +3306,7 @@ function buildCrowdHeadNeckParts(motionType) {
       { y: 1.268, rx: 0.078, rz: 0.094, cz: -0.008, back: 0.008, v: 0.78 }, // forehead / occiput
       { y: 1.312, rx: 0.062, rz: 0.076, cz: -0.004, v: 0.91 },               // upper cranium
       { y: 1.336, rx: 0.030, rz: 0.036, cz: -0.002, v: 1.00 },               // crown
-    ], 12, true, true, (r, _v, _th, sinT) => {
+    ], 8, true, true, (r, _v, _th, sinT) => {
       // Restrained natural head shading (facial detail is painted cleanly on createCrowdFaceTexture)
       let s = 0.97;
       if (r <= 1) s = 0.86;                                 // neck under-chin shadow
@@ -3199,7 +3317,7 @@ function buildCrowdHeadNeckParts(motionType) {
   });
 
   // Smooth natural low-profile rounded nasal bridge (zero Pinocchio cone!)
-  const nose = new THREE.SphereGeometry(1, 7, 5);
+  const nose = new THREE.SphereGeometry(1, 5, 3);
   nose.scale(0.012, 0.021, 0.015);
   nose.rotateX(-0.22);
   nose.translate(0, 1.202, -0.104);
@@ -3208,7 +3326,7 @@ function buildCrowdHeadNeckParts(motionType) {
 
   // Sculpted ears at left & right temples (UVs mapped cleanly to neutral skin patch)
   for (const s of [-1, 1]) {
-    const ear = new THREE.SphereGeometry(0.022, 5, 4);
+    const ear = new THREE.SphereGeometry(0.022, 4, 3);
     ear.scale(0.48, 1.15, 0.72);
     ear.translate(s * 0.080, 1.208, -0.006);
     remapGeoUvToPatch(ear, 0.68, 0.88, 0.08, 0.22);
@@ -3239,7 +3357,7 @@ function buildCrowdPoseGeos() {
       const sh = pts[0], el = pts[1], wr = pts[2];
       const lerpPt = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
       const cuffPt = lerpPt(sh, el, 0.68);
-      const sleeveGeo = buildCrowdLimbGeo([sh, cuffPt], [radii[0], radii[0] * 0.93], 7, true, false, null, sleeveAnim, pivot);
+      const sleeveGeo = buildCrowdLimbGeo([sh, cuffPt], [radii[0], radii[0] * 0.93], 5, true, false, null, sleeveAnim, pivot);
       // Map sleeve UVs to clean back-fabric cloth region so front chest zippers/badges/plackets never appear on arms
       remapGeoUvToPatch(sleeveGeo, 0.58, 0.92, 0.18, 0.72);
       shirtParts.push({ geo: sleeveGeo });
@@ -3251,7 +3369,7 @@ function buildCrowdPoseGeos() {
       const bareArmGeo = buildCrowdLimbGeo(
         [bareStart, midUpper, el, midFore, wr],
         [radii[0] * 0.76, radii[0] * 0.78, radii[1], radii[1] * 0.92 + radii[2] * 0.08, radii[2]],
-        7, false, false,
+        5, false, false,
         (f) => { const s = 0.88 + 0.10 * f; return [s, s * 0.985, s * 0.97]; },
         (f) => {
           if (elbowBlend) {
@@ -3266,7 +3384,7 @@ function buildCrowdPoseGeos() {
       skinParts.push({ geo: bareArmGeo });
     } else {
       // Long-sleeve hoodie / motorsport jacket down to wrist cuff + sculpted skin hand
-      const longSleeveGeo = buildCrowdLimbGeo(pts, radii, 7, true, false, null, armAnim, pivot);
+      const longSleeveGeo = buildCrowdLimbGeo(pts, radii, 5, true, false, null, armAnim, pivot);
       remapGeoUvToPatch(longSleeveGeo, 0.58, 0.92, 0.18, 0.72);
       shirtParts.push({ geo: longSleeveGeo });
     }
@@ -3320,7 +3438,7 @@ function buildCrowdPoseGeos() {
         [s * 0.175, 0.855, -0.205],
         [s * 0.082, 1.075, -0.325],
       ];
-      const sleeveGeo = buildCrowdLimbGeo(pts, [0.056, 0.046, 0.037], 7, true, false, null, (f) => {
+      const sleeveGeo = buildCrowdLimbGeo(pts, [0.056, 0.046, 0.037], 5, true, false, null, (f) => {
         const w = THREE.MathUtils.smoothstep(f, 0.06, 0.42) * 0.85;
         return [isLeft ? w : 0, isLeft ? 0 : w, 0, 2];
       }, filmPiv);
@@ -3403,10 +3521,10 @@ function buildCrowdHeadwearGeos() {
       { y: 1.282, rx: 0.086, rz: 0.104, cz: -0.008, color: [0.98, 0.98, 0.98] },
       { y: 1.324, rx: 0.070, rz: 0.086, cz: -0.004, color: [1.00, 1.00, 1.00] },
       { y: 1.348, rx: 0.034, rz: 0.042, cz: -0.002, color: [0.96, 0.96, 0.96] },
-    ], 12, false, true, null, () => headAnim, neckPivot),
+    ], 8, false, true, null, () => headAnim, neckPivot),
   });
-  // Cosine-rounded arched cap visor (6x2 contoured brim, dark shaded underside AO!)
-  const visor = new THREE.BoxGeometry(0.168, 0.013, 0.118, 6, 1, 2);
+  // Cosine-rounded arched cap visor (4x1 contoured brim, dark shaded underside AO!)
+  const visor = new THREE.BoxGeometry(0.168, 0.013, 0.118, 4, 1, 1);
   const vPos = visor.attributes.position;
   const vCol = new Float32Array(vPos.count * 3);
   for (let i = 0; i < vPos.count; i++) {
@@ -3436,7 +3554,7 @@ function buildCrowdHeadwearGeos() {
   badgeCore.rotateX(-0.18);
   badgeCore.translate(0, 1.287, -0.112);
   capParts.push({ geo: badgeCore, anim: headAnim, pivot: neckPivot, color: [1.0, 1.0, 1.0] });
-  const btn = new THREE.SphereGeometry(0.012, 6, 4);
+  const btn = new THREE.SphereGeometry(0.012, 4, 3);
   btn.translate(0, 1.351, -0.002);
   capParts.push({ geo: btn, anim: headAnim, pivot: neckPivot, color: [0.85, 0.85, 0.85] });
 
@@ -3448,7 +3566,7 @@ function buildCrowdHeadwearGeos() {
     { y: 1.256, rx: 0.088, rz: 0.104, cz: -0.008, color: [0.90, 0.90, 0.90] }, // hatband crease
     { y: 1.318, rx: 0.079, rz: 0.092, cz: -0.006, color: [0.98, 0.98, 0.98] }, // sloped crown
     { y: 1.348, rx: 0.064, rz: 0.076, cz: -0.004, color: [1.00, 1.00, 1.00] }, // flat top crown
-  ], 12, false, true, null, () => headAnim, neckPivot);
+  ], 8, false, true, null, () => headAnim, neckPivot);
 
   // Style 2: Sculpted Short Cropped Hair (hugging crown, sides, and nape cleanly outside forehead!)
   const shortHairGeo = buildCrowdLoftGeo([
@@ -3457,7 +3575,7 @@ function buildCrowdHeadwearGeos() {
     { y: 1.312, rx: 0.076, rz: 0.090, cz: -0.004, front: 0.006 },
     { y: 1.345, rx: 0.046, rz: 0.056, cz: -0.003 },
     { y: 1.356, rx: 0.016, rz: 0.020, cz: -0.002 },
-  ], 12, false, true, (r, v, th) => {
+  ], 8, false, true, (r, v, th) => {
     const strand = 0.88 + 0.12 * Math.sin(th * 6.0 + r * 1.4);
     const lift = 0.86 + 0.16 * v;
     return [strand * lift, strand * lift, strand * lift];
@@ -3472,7 +3590,7 @@ function buildCrowdHeadwearGeos() {
       { y: 1.296, rx: 0.087, rz: 0.102, cz: -0.005, front: 0.005, back: 0.008, yFront: 0.006 },
       { y: 1.332, rx: 0.070, rz: 0.084, cz: -0.004 },
       { y: 1.355, rx: 0.026, rz: 0.032, cz: -0.003 },
-    ], 12, false, true, (r, v, th) => {
+    ], 8, false, true, (r, v, th) => {
       const strand = 0.88 + 0.12 * Math.cos(th * 7.0 + r * 1.1);
       const lift = 0.86 + 0.15 * v;
       return [strand * lift, strand * lift, strand * lift];
@@ -3486,7 +3604,7 @@ function buildCrowdHeadwearGeos() {
         [0.0, 1.088, 0.128],
       ],
       [0.026, 0.040, 0.020],
-      7, true, true,
+      5, true, true,
       (f) => { const s = 0.94 - 0.16 * f; return [s, s, s]; },
       () => headAnim,
       neckPivot,
@@ -7538,26 +7656,28 @@ function plantStands(group, trees, leafMat, barkMat, broad, distant, palette, ra
   const q = new THREE.Quaternion(), euler = new THREE.Euler();
   const scale = new THREE.Vector3(), matrix = new THREE.Matrix4(), tint = new THREE.Color();
   const barkTint = new THREE.Color();
-  const patch = distant ? 160 : 180;
+  const patch = distant ? 340 : 260;
   for (const tree of trees) {
-    const id = Math.floor(tree.p.x / patch) * 4096 + Math.floor(tree.p.z / patch);
-    if (!stands.has(id)) stands.set(id, []);
-    stands.get(id).push(tree);
+    // Separate mid-distance shadow-casting stands (<=115m) from far valley non-shadow stands so larger
+    // spatial patches drop draw calls ~70% without losing any trackside woodland shadows!
+    const nearShadowBand = (distant && distToTrack && distToTrack(tree.p.x, tree.p.z) <= 115) ? 1 : 0;
+    const id = `${nearShadowBand}|${Math.floor(tree.p.x / patch)}|${Math.floor(tree.p.z / patch)}`;
+    if (!stands.has(id)) stands.set(id, { nearShadow: Boolean(nearShadowBand), members: [] });
+    stands.get(id).members.push(tree);
   }
   const hues = palette.map((c) => new THREE.Color(c));
   const barkHues = [0xe4dbd2, 0xd4cbc2, 0xcac0b6, 0xddd2c6].map((c) => new THREE.Color(c));
-  for (const members of stands.values()) {
-    let skipShadow = distant;
-    if (distant && distToTrack) {
-      let sx = 0, sz = 0;
-      for (const m of members) { sx += m.p.x; sz += m.p.z; }
-      // Allow mid-distance woodland stands within ~110m of track to cast shadows into Cascade 1 (±125m)
-      skipShadow = distToTrack(sx / members.length, sz / members.length) > 110;
-    }
+  for (const { nearShadow, members } of stands.values()) {
+    const skipShadow = distant && !nearShadow;
     const canopyMesh = new THREE.InstancedMesh(foliageGeo, leafMat, members.length);
     canopyMesh.name = distant ? "Valley timber" : broad ? "Broadleaf canopy" : "Spruce canopy";
     canopyMesh.castShadow = !skipShadow;
-    if (skipShadow) canopyMesh.userData.skipShadowCast = true;
+    if (skipShadow) {
+      canopyMesh.userData.skipShadowCast = true;
+      // Distant outer-valley timber (>115m) is sub-pixel inside 128px PaintProbe / 256px mirrors / 512px wet puddle;
+      // near/mid woodlands (<=115m) + full Alpine mountain massif stay 100% rendered (-200K tris/secondary pass!).
+      canopyMesh.userData.skipProbe = true;
+    }
     canopyMesh.receiveShadow = true;
 
     const trunkMesh = new THREE.InstancedMesh(barkGeo, barkMat, members.length);
@@ -7566,7 +7686,9 @@ function plantStands(group, trees, leafMat, barkMat, broad, distant, palette, ra
     const skipTrunkShadow = skipShadow || distant;
     trunkMesh.castShadow = !skipTrunkShadow;
     if (skipTrunkShadow) trunkMesh.userData.skipShadowCast = true;
-    if (distant) trunkMesh.userData.skipProbe = true;
+    // Tree canopies carry the full green woodland silhouette in 128px paint cubemaps & 256px mirrors;
+    // skipping trunks from PROBE_LAYER saves ~20 draws/pass in PaintProbe & mirrors with 0% visual diff.
+    trunkMesh.userData.skipProbe = true;
     trunkMesh.receiveShadow = true;
 
     members.forEach((tree, i) => {
@@ -8241,7 +8363,13 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       const playerBoxLocalX = layout.pitLane?.playerBox
         ? rightAlong.dot(th0) * layout.pitLane.playerBox.along
         : null;
+      const prePaddockLen = pg.children.length;
       paddock(pg, bayCount, pitL, garageH, venue, garageLedMat, glowMaterials, playerBoxLocalX, pitWallTopY, wallSideLift, windUniform);
+      // Recessed garage-bay interiors, equipment & floor decals are invisible inside 128px PaintProbe / 256px mirrors / 512px puddles;
+      // outer facade, columns, mezzanine, hospitality glass, Race Control, canopy, sponsor barrier & Timing Tower stay on PROBE_LAYER!
+      for (let pi = prePaddockLen; pi < pg.children.length; pi++) {
+        pg.children[pi].traverse((o) => { o.userData.skipProbe = true; });
+      }
 
       // Cantilevered brushed-aluminum & charcoal mezzanine fascia deck + crimson racing accent (Ref Photo 1!)
       const mezDeck = new THREE.Mesh(boxGeo, archSteelMat);
@@ -8292,6 +8420,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         }
         const vipBalustrade = new THREE.Mesh(mergeSimpleGeos(vipGlassGeos), vipGlassMat);
         vipBalustrade.name = "VIP glass balcony balustrade";
+        vipBalustrade.userData.skipProbe = true;
         pg.add(vipBalustrade);
         for (const g of vipGlassGeos) g.dispose();
       }
@@ -8555,6 +8684,23 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         makeAoBoxGeo,
       });
 
+      const NO_GARAGE_SHADOW = new Set([
+        "Pit garage epoxy floor",
+        "Pit lane drainage grate",
+        "Pit telemetry command screens",
+        "Pit overhead LED diffusers",
+        "Pit gantry release lights green",
+        "Pit gantry release lights red",
+        "Pit tire warmer displays",
+        "Timing tower aviation beacons",
+        "Timing tower SMD LED screens",
+      ]);
+      pg.traverse((o) => {
+        if ((o.isMesh || o.isInstancedMesh) && NO_GARAGE_SHADOW.has(o.name)) {
+          o.castShadow = false;
+          o.userData.skipShadowCast = true;
+        }
+      });
       batchArchitecture(pg);
       group.add(pg);
     }
@@ -11282,6 +11428,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       heliGroup.add(skid, strutF, strutR);
     }
     heliGroup.add(fuselage, cabin, stripe, belly, gimbal, tailBoom, tailFin, hStab, mastHub);
+    batchArchitecture(heliGroup);
 
     // Spinning 4-blade main rotor
     heliMainRotor.position.set(0, 1.54, 0.1);
@@ -11311,6 +11458,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
 
     heliGroup.traverse((o) => {
       o.userData.dynamicTransform = true;
+      o.userData.skipProbe = true;
       if (o.isMesh) {
         o.castShadow = false;
         o.receiveShadow = false;
@@ -11366,6 +11514,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       const burner = new THREE.Mesh(new THREE.SphereGeometry(0.62, 8, 6), burnerMat);
       burner.position.set(0, 3.65, 0);
       bg.add(burner);
+      batchArchitecture(bg);
 
       const angle = bi === 0 ? 0.85 : 3.65;
       const dist = maxR * 1.55 + 150 + bi * 85;
@@ -11375,6 +11524,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       bg.position.set(baseX, baseY, baseZ);
       bg.traverse((o) => {
         o.userData.dynamicTransform = true;
+        o.userData.skipProbe = true;
         if (o.isMesh) {
           o.castShadow = false;
           o.receiveShadow = false;

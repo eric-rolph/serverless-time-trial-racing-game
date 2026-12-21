@@ -796,8 +796,9 @@ export class AIRaceManager {
       const team = resolveTeamLivery(p.teamId ?? p);
       const key = team.id;
       if (this._meshPool.has(key)) continue;
-      const mesh = buildCar(team, 1, true, false, this.heroAssets);
+      const mesh = buildCar(team, 1, true, false, this.heroAssets, { rival: true });
       mesh.visible = false;
+      mesh.userData.isAICar = true;
       const badgeHex = team.id === "nocturne" ? team.accentHex : team.primaryHex;
       const tag = createRivalTagSprite(p.code ?? team.code, badgeHex);
       if (tag) {
@@ -3416,6 +3417,7 @@ export class AIRaceManager {
       tel.backfire = c.overrunPop;
       tel.latG = (nearFull && c.pitPhase === "track") ? clamp(-(c.v * c.v * sample.kappa) / 9.81, -3.2, 3.2) : 0;
       tel.lonG = nearFull ? clamp(c.ax / 9.81, -3.2, 3.2) : 0;
+      tel.cameraMode = "chase";
       tel.timeSec = tNow + c.rainLightPhase;
       mesh.userData.updateTelemetry?.(tel);
       mesh.userData.setHeadlights?.(headlightIntensity);

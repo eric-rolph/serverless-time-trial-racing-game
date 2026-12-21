@@ -2116,7 +2116,9 @@ export class PostProcessPipeline {
     const caps = probeHalfFloatSupport(renderer);
     this._enabled = caps.hdr;
     this.scale = 1;
+    this._maxSamples = caps.samples;
     this._samples = caps.samples;
+    this._desiredSamples = caps.samples;
     this._validatedFirstFrame = false;
     this._shaftWarmed = false;
     this._ssrWarmed = false;
@@ -2484,9 +2486,11 @@ export class PostProcessPipeline {
     }
     const pw = Math.max(1, Math.floor(rawW * scale));
     const ph = Math.max(1, Math.floor(rawH * scale));
-    if (pw === this._pw && ph === this._ph && this._sceneRT) return;
+    const samplesChanged = this._desiredSamples !== this._samples;
+    if (pw === this._pw && ph === this._ph && !samplesChanged && this._sceneRT) return;
 
     if (!this._sceneRT) {
+      this._samples = this._desiredSamples;
       this._allocTargets(pw, ph);
       return;
     }
@@ -2502,9 +2506,17 @@ export class PostProcessPipeline {
     const w5 = Math.max(1, w4 >> 1);
     const h5 = Math.max(1, h4 >> 1);
 
-    // Only revalidate FBO status on initial allocation or after context restore;
-    // avoids synchronous gl.checkFramebufferStatus() pipeline flushes during adaptive scaling.
-    this._sceneRT.setSize(pw, ph);
+    // Only revalidate FBO status on initial allocation, MSAA sample-count change, or after context restore;
+    // avoids synchronous gl.checkFramebufferStatus() pipeline flushes during normal adaptive resolution scaling.
+    if (samplesChanged) {
+      this._samples = this._desiredSamples;
+      this._sceneRT.depthTexture?.dispose();
+      this._sceneRT.dispose();
+      this._sceneRT = this._makeRT(pw, ph, { depth: true, samples: this._samples });
+      this._validatedFirstFrame = false;
+    } else {
+      this._sceneRT.setSize(pw, ph);
+    }
     this._aoRT.setSize(w1, h1);
     this._aoBlurRT.setSize(w1, h1);
     this._ssrRT.setSize(w1, h1);
@@ -2627,10 +2639,17 @@ export class PostProcessPipeline {
   setQualityTier(tier = 0) {
     if (tier === null || tier === undefined) {
       this._qualityTier = null;
+      this._desiredSamples = this._maxSamples;
       return null;
     }
     const t = tier >= 2 ? 2 : tier >= 1 ? 1 : 0;
     this._qualityTier = t;
+    // Adaptive MSAA bandwidth guard for Pascal/GTX-1080-class GPUs: keep full 4x MSAA at Tier 0
+    // (native quality), defer stepping to crisp 2x MSAA (+ FXAA) to setSize()/_render() so _sceneRT
+    // is recreated at most ONCE at the final scaled dimensions and safely re-validated!
+    this._desiredSamples = t >= 1
+      ? (this._maxSamples >= 4 ? 2 : this._maxSamples)
+      : this._maxSamples;
     return t;
   }
 
@@ -2698,7 +2717,9 @@ export class PostProcessPipeline {
     }
     const caps = probeHalfFloatSupport(this.renderer);
     this._enabled = caps.hdr;
+    this._maxSamples = caps.samples;
     this._samples = caps.samples;
+    this._desiredSamples = caps.samples;
     if (!this._enabled) {
       this.dispose();
     }
@@ -2811,7 +2832,7 @@ export class PostProcessPipeline {
     const scale = Number.isFinite(this.scale) && this.scale > 0 ? this.scale : 1;
     const width = Math.max(1, Math.floor(dbW * scale));
     const height = Math.max(1, Math.floor(dbH * scale));
-    if (width !== this._pw || height !== this._ph || !this._sceneRT) {
+    if (width !== this._pw || height !== this._ph || this._desiredSamples !== this._samples || !this._sceneRT) {
       this.setSize(dbW, dbH, 1);
     }
 
@@ -2831,7 +2852,9 @@ export class PostProcessPipeline {
         const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
         if (status !== gl.FRAMEBUFFER_COMPLETE) {
           if (this._samples > 0) {
+            this._maxSamples = 0;
             this._samples = 0;
+            this._desiredSamples = 0;
             this._allocTargets(this._pw, this._ph);
             renderer.setRenderTarget(this._sceneRT);
             if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
@@ -2959,7 +2982,7 @@ export class PostProcessPipeline {
       aoU.uDepth.value = this._sceneRT.depthTexture;
       aoU.uProjection.value = this.camera.projectionMatrix;
       aoU.uProjectionInverse.value = this.camera.projectionMatrixInverse;
-      aoU.uSunContactStrength.value = contactStr;
+      aoU.uSunContactStrength.value = activeQTier >= 2 ? 0 : contactStr;
       aoU.uStillPhase.value = this._stillPhase;
       this._runFullscreenPass(this._aoMat, this._aoRT);
 
@@ -3242,7 +3265,9 @@ export class PostProcessPipeline {
       // Graceful downgrade: if MSAA threw at runtime, retry once without MSAA next frame;
       // otherwise fall back permanently to direct rendering.
       if (this._samples > 0) {
+        this._maxSamples = 0;
         this._samples = 0;
+        this._desiredSamples = 0;
         this._validatedFirstFrame = false;
         this._disposeTargets();
       } else {
