@@ -17,6 +17,13 @@ import {
   type AIGridRequest,
   type WorkersAIBinding,
 } from "./ai-race";
+import {
+  getEngineerTtsStatus,
+  normalizeEmotion,
+  normalizeRole,
+  sanitizeEngineerText,
+  synthesizeEngineerVoice,
+} from "./engineer-tts";
 import { computeLapFingerprint, findReplayClone } from "./fingerprint";
 import { analyzeTelemetry, type HeuristicContext } from "./heuristics";
 import {
@@ -89,6 +96,14 @@ export interface Env {
   REQUIRE_SESSION_PROOF?: string;
   /** Native Cloudflare Workers AI binding (free-tier guarded in RefereeLedger). */
   AI?: WorkersAIBinding;
+  /** Optional paid SOTA emotional voice API keys (checked in order: ElevenLabs -> Gemini -> OpenAI -> CF Aura-2). */
+  ELEVENLABS_API_KEY?: string;
+  ELEVENLABS_VOICE_ID?: string;
+  ELEVENLABS_MODEL_ID?: string;
+  GEMINI_API_KEY?: string;
+  GEMINI_TTS_VOICE?: string;
+  OPENAI_API_KEY?: string;
+  OPENAI_TTS_VOICE?: string;
 }
 
 export interface RefereeAssets {
@@ -1202,6 +1217,101 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
           const ledger = createLedgerClient(env.REFEREE_LEDGER);
           const st = await getAiSystemStatus(env.AI, ledger);
           return json(st, 200, { "cache-control": "no-store" });
+        }
+
+        case "/api/engineer/status": {
+          if (request.method !== "GET") return json({ error: "GET only" }, 405);
+          return json(getEngineerTtsStatus(env), 200, { "cache-control": "no-store" });
+        }
+
+        case "/api/engineer/speak": {
+          if (request.method === "OPTIONS") {
+            return new Response(null, {
+              status: 204,
+              headers: {
+                "access-control-allow-origin": "*",
+                "access-control-allow-methods": "POST, OPTIONS",
+                "access-control-allow-headers": "content-type",
+                ...SECURITY_HEADERS,
+              },
+            });
+          }
+          if (request.method !== "POST") return json({ error: "POST only" }, 405);
+          const cl = Number(request.headers.get("content-length") ?? "0");
+          if (Number.isFinite(cl) && cl > 1024) return json({ error: "payload_too_large" }, 413);
+          const rawBody = await request.text();
+          if (rawBody.length > 1024) return json({ error: "payload_too_large" }, 413);
+          let payload: { text?: unknown; emotion?: unknown; role?: unknown };
+          try {
+            payload = JSON.parse(rawBody) as { text?: unknown; emotion?: unknown; role?: unknown };
+          } catch {
+            return json({ error: "invalid_json" }, 400);
+          }
+          const text = sanitizeEngineerText(payload?.text);
+          if (!text) return json({ error: "empty_text" }, 400);
+          const emotion = normalizeEmotion(payload?.emotion);
+          const role = normalizeRole(payload?.role);
+          const status = getEngineerTtsStatus(env);
+          if (!status.available) {
+            return json({ error: "tts_unavailable", provider: "browser-fallback" }, 503);
+          }
+
+          // Edge cache by SHA-256(provider + voice hints + emotion + role + text) to slash repeat TTS cost & latency
+          const voiceHint = status.activeProvider === "elevenlabs"
+            ? `${env.ELEVENLABS_VOICE_ID ?? ""}:${env.ELEVENLABS_MODEL_ID ?? ""}`
+            : status.activeProvider === "gemini-tts"
+              ? `${env.GEMINI_TTS_VOICE ?? ""}`
+              : status.activeProvider === "openai-tts"
+                ? `${env.OPENAI_TTS_VOICE ?? ""}`
+                : "aura2";
+          const cacheHash = await sha256Hex(
+            encoder.encode(`v1:${status.activeProvider}:${voiceHint}:${role}:${emotion}:${text}`),
+          );
+          const cacheReq = new Request(`https://engineer-tts.internal/cache/${cacheHash}`);
+          const edgeCache = (typeof caches !== "undefined" && (caches as unknown as { default?: Cache }).default) || null;
+          if (edgeCache) {
+            try {
+              const cached = await edgeCache.match(cacheReq);
+              if (cached) {
+                const hitHeaders = new Headers(cached.headers);
+                hitHeaders.set("x-tts-cache", "hit");
+                hitHeaders.set("access-control-allow-origin", "*");
+                return new Response(cached.body, { status: 200, headers: hitHeaders });
+              }
+            } catch { /* ignore local test Cache API quirks */ }
+          }
+
+          const ledger = createLedgerClient(env.REFEREE_LEDGER);
+          const ip = clientIp(request);
+          if (ledger && ip) {
+            const secret = await resolveSessionSecret(env.LEADERBOARD, env.SESSION_SECRET, ledger);
+            const ipHash = await computeIpSubnetHash(secret, ip);
+            const rl = await checkRateLimit(ledger, `rl:tts:ip:${ipHash}`, 30, 60_000);
+            if (!rl.allowed) {
+              return json({ error: "rate_limited" }, 429, { "retry-after": String(Math.ceil(rl.retryAfterMs / 1000)) });
+            }
+          }
+
+          const synthesized = await synthesizeEngineerVoice({ text, emotion, role }, env);
+          if (!synthesized) {
+            return json({ error: "tts_synthesis_failed" }, 502);
+          }
+          const respHeaders: Record<string, string> = {
+            "content-type": synthesized.contentType,
+            "cache-control": "public, max-age=86400",
+            "x-tts-provider": synthesized.provider,
+            "x-tts-voice": synthesized.voice,
+            "x-tts-cache": "miss",
+            "access-control-allow-origin": "*",
+            ...SECURITY_HEADERS,
+          };
+          const outRes = new Response(synthesized.audio.slice().buffer, { status: 200, headers: respHeaders });
+          if (edgeCache) {
+            try {
+              ctx.waitUntil(edgeCache.put(cacheReq, outRes.clone()));
+            } catch { /* ignore */ }
+          }
+          return outRes;
         }
 
         case "/api/ai/grid": {

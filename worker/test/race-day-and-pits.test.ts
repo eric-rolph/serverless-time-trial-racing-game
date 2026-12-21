@@ -129,7 +129,7 @@ describe("Race-day spectators, trackside venues & driveable iRacing pit lane", (
       // Upgraded in-stand spectators include organic seat-to-stand rising wave & neighbor chat
       const specLod = amb.getObjectByName("Spectators");
       const nearTorso = specLod.levels[0].object.children.find((c: any) => c.name?.startsWith("Crowd torso pose"));
-      const crowdShader = {
+      const crowdShader: { vertexShader: string; fragmentShader: string; uniforms: Record<string, any> } = {
         vertexShader: THREE.ShaderLib.standard.vertexShader,
         fragmentShader: THREE.ShaderLib.standard.fragmentShader,
         uniforms: {},
@@ -137,6 +137,29 @@ describe("Race-day spectators, trackside venues & driveable iRacing pit lane", (
       nearTorso.material.onBeforeCompile(crowdShader);
       expect(crowdShader.vertexShader).toContain("seatRise");
       expect(crowdShader.vertexShader).toContain("chatWindow");
+      expect(crowdShader.vertexShader).toContain("uCrowdFlagPhase");
+      expect(crowdShader.vertexShader).toContain("flagAction");
+      expect(crowdShader.uniforms.uCrowdFlagPhase).toBeDefined();
+      expect(crowdShader.uniforms.uFlagMode).toBeDefined();
+      for (const m of crowdShader.vertexShader.matchAll(smoothRe)) {
+        expect(Number(m[1])).toBeLessThan(Number(m[2]));
+      }
+      // Verify CPU-integrated phase advances monotonically slower on yellow caution vs checkered celebration
+      const phaseU = crowdShader.uniforms.uCrowdFlagPhase;
+      amb.userData.updateAmbience(10.0, 0, [0, 0, 0]);
+      amb.userData.setFlagMode(2); // yellow caution
+      amb.userData.setCrowdCheer(0.1);
+      const p0 = phaseU.value;
+      amb.userData.updateAmbience(10.04, 0, [0, 0, 0]);
+      const dYellow = phaseU.value - p0;
+      amb.userData.setFlagMode(3); // checkered celebration
+      amb.userData.setCrowdCheer(1.0);
+      const p1 = phaseU.value;
+      amb.userData.updateAmbience(10.08, 0, [0, 0, 0]);
+      const dCheckered = phaseU.value - p1;
+      expect(dYellow).toBeGreaterThan(0);
+      expect(dCheckered).toBeGreaterThan(dYellow * 2.5);
+      amb.userData.setFlagMode(0);
 
       // Race-day trackside venues & pit lane visuals present (including seamless spline-locked throats!)
       expect(amb.getObjectByName("Pit lane asphalt")).toBeTruthy();

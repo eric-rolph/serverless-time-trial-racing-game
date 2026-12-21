@@ -71,6 +71,7 @@ try {
       return {peak, levels};
     }, {hz, fallback});
     const {peak,levels:s} = result;
+    console.log(hz, fallback ? "local loops" : "worklet", "locked/coast side ratio", (s.locked.side / Math.max(1e-9, s.coast.side)).toFixed(2));
     assert.ok(Number.isFinite(peak) && peak < .95);
     assert.ok(s.loaded.left > 1.4 * s.coast.left && s.idle.left > .001);
     assert.ok(s.braking.left > s.coast.left * 1.15 && s.braking.side > s.coast.side * 1.4);
@@ -126,7 +127,8 @@ try {
   await page.keyboard.down("w");
   await page.waitForFunction(() => window.__sttr.info().ticks > 120);
   assert.ok(await page.isVisible("#flagFine"));
-  assert.ok(await page.evaluate(() => window.__sttr.input.kThrottle <= .5));
+  // Shift+W fine control holds LAUNCH_FINE_THROTTLE (0.58) on the grid, blending to 0.50 once rolling.
+  assert.ok(await page.evaluate(() => window.__sttr.input.kThrottle <= .6));
   await page.keyboard.up("Shift");
   await page.waitForFunction(() => window.__sttr.input.kThrottle > .6);
   await page.keyboard.up("w");

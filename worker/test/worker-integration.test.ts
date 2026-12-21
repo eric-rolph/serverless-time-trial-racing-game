@@ -1028,7 +1028,8 @@ describe("worker referee end-to-end integration", () => {
     // Restore original sanity
     kvStore.set(bestKey, { value: savedBest });
     void sig4;
-  });
+    // Replays several laps through the WASM referee (~4.3 s on CI); give it headroom over the 5 s default.
+  }, 20_000);
 
   it("handles malformed WS frames, control-char name sanitization, bounds, and mid-flight disconnects safely", async () => {
     const mockKv = createMockKV();

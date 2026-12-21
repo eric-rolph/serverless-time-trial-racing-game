@@ -228,30 +228,30 @@ class CornerTire {
     this.tearEnv = 0;
     this.tearDec = Math.exp(-1 / ((isFront ? 0.0062 : 0.0086) * sampleRate)); // heavier low-mid chunking on 405 mm rear slicks
 
-    // Stage 1: Loaded broadband rubber-on-aggregate scrub + taut vulcanized carcass body (ZERO airy wind!)
-    const fScrubLo = (isFront ? 480 : 305) * det;
-    const fScrubHi = (isFront ? 1340 : 820) * det;
+    // Stage 1: Warm, tactile loaded rubber-on-aggregate scrub + deep vulcanized carcass body (ZERO vacuum hiss!)
+    const fScrubLo = (isFront ? 360 : 235) * det;
+    const fScrubHi = (isFront ? 960 : 590) * det;
     this.scrubLoF = new SVF(sampleRate, fScrubLo, 1.55);
     this.scrubHiF = new SVF(sampleRate, fScrubHi, 1.55);
-    this.carcassBodyF = new SVF(sampleRate, (isFront ? 335 : 265) * det, isFront ? 2.35 : 1.85);
+    this.carcassBodyF = new SVF(sampleRate, (isFront ? 290 : 225) * det, isFront ? 2.15 : 1.75);
 
-    // Stage 2: Broad Staggered Viscoelastic Slick Rubber Stick-Slip (asymmetric micro-snaps — ZERO hollow wind pipe!)
-    this.baseSingHz = (isFront ? 990 : 605) * det;
-    this.singClusterA = new SVF(sampleRate, this.baseSingHz * 0.82, 2.2);
-    this.singClusterB = new SVF(sampleRate, this.baseSingHz * 1.00, 2.8);
-    this.singClusterC = new SVF(sampleRate, this.baseSingHz * 1.24, 2.1);
-    this.singShoulder = new SVF(sampleRate, this.baseSingHz * 1.68, 2.2);
-    this.singGritF = new SVF(sampleRate, (isFront ? 1540 : 1920) * det, isFront ? 2.05 : 1.15);
+    // Stage 2: Warm, Chewy Viscoelastic Pirelli Slick Rubber Limit Bite (non-fatiguing low-mid focus!)
+    this.baseSingHz = (isFront ? 840 : 520) * det;
+    this.singClusterA = new SVF(sampleRate, this.baseSingHz * 0.82, 2.3);
+    this.singClusterB = new SVF(sampleRate, this.baseSingHz * 1.00, 3.0);
+    this.singClusterC = new SVF(sampleRate, this.baseSingHz * 1.24, 2.2);
+    this.singShoulder = new SVF(sampleRate, this.baseSingHz * 1.62, 2.0);
+    this.singGritF = new SVF(sampleRate, (isFront ? 1240 : 960) * det, isFront ? 1.85 : 1.25);
     this.patchPhA = cornerIdx * 0.17;
     this.patchPhB = cornerIdx * 0.43 + 0.31;
 
-    // Stage 3: Full lockup violent Pirelli rubber shredding + unipolar physical flat-spot carcass thump
-    this.lockScreechA = new SVF(sampleRate, (isFront ? 1140 : 790) * det, 2.4);
-    this.lockScreechB = new SVF(sampleRate, (isFront ? 1840 : 1300) * det, 2.2);
-    this.lockRaspF = new SVF(sampleRate, (isFront ? 2780 : 2040) * det, 1.35);
-    this.carcassHopF = new SVF(sampleRate, (isFront ? 98 : 84) * det, 1.85);
-    this.flatSpotF = new SVF(sampleRate, (isFront ? 96 : 82) * det, 2.0);
-    this.unlockChirpF = new SVF(sampleRate, (isFront ? 1380 : 980) * det, 4.6);
+    // Stage 3: Full lockup heavy tearing Pirelli rubber scrub + visceral carcass flat-spot thump (ZERO 3.5 kHz screech!)
+    this.lockScreechA = new SVF(sampleRate, (isFront ? 780 : 540) * det, 2.5);
+    this.lockScreechB = new SVF(sampleRate, (isFront ? 1260 : 880) * det, 2.2);
+    this.lockRaspF = new SVF(sampleRate, (isFront ? 1820 : 1380) * det, 1.35);
+    this.carcassHopF = new SVF(sampleRate, (isFront ? 96 : 82) * det, 1.85);
+    this.flatSpotF = new SVF(sampleRate, (isFront ? 94 : 80) * det, 2.0);
+    this.unlockChirpF = new SVF(sampleRate, (isFront ? 1180 : 840) * det, 4.2);
     this.hopEnv = 0;
     this.hopDec = Math.exp(-1 / (0.012 * sampleRate));
 
@@ -437,36 +437,36 @@ class CornerTire {
       const driftShift = 1 + 0.026 * ouP;
 
       const singHz = this.baseSingHz * peakLift * loadShift * tempShift * driftShift * (0.92 + 0.14 * spNorm) * dop;
-      const qScale = (1 - 0.40 * wet) * zoneQ;
-      this.singClusterA.tune(singHz * (0.82 + 0.015 * ouT), 2.2 * qScale);
-      this.singClusterB.tune(singHz * 1.00, 2.8 * qScale);
-      this.singClusterC.tune(singHz * (1.24 - 0.015 * ouG), 2.1 * qScale);
-      this.singShoulder.tune(singHz * (1.68 + 0.03 * ouT), 2.2 * qScale);
-      this.singGritF.tune((this.isFront ? 1540 : 1920) * d * (0.86 + 0.24 * spNorm), this.isFront ? 2.05 : 1.15);
+      const qScale = (1 - 0.38 * wet) * zoneQ;
+      this.singClusterA.tune(singHz * (0.82 + 0.015 * ouT), 2.3 * qScale);
+      this.singClusterB.tune(singHz * 1.00, 3.0 * qScale);
+      this.singClusterC.tune(singHz * (1.24 - 0.015 * ouG), 2.2 * qScale);
+      this.singShoulder.tune(singHz * (1.62 + 0.03 * ouT), 2.0 * qScale);
+      this.singGritF.tune((this.isFront ? 1240 : 960) * d * (0.86 + 0.22 * spNorm), this.isFront ? 1.85 : 1.25);
 
-      this.scrubLoF.tune((this.isFront ? 480 : 305) * d * (0.86 + 0.28 * spNorm), 1.55);
-      this.scrubHiF.tune((this.isFront ? 1340 : 820) * d * (0.86 + 0.28 * spNorm), 1.55);
-      this.carcassBodyF.tune((this.isFront ? 335 : 265) * d * (0.86 + 0.22 * spNorm) * (1 - 0.12 * breakWin), this.isFront ? 2.35 : 1.85);
+      this.scrubLoF.tune((this.isFront ? 360 : 235) * d * (0.86 + 0.24 * spNorm), 1.55);
+      this.scrubHiF.tune((this.isFront ? 960 : 590) * d * (0.86 + 0.24 * spNorm), 1.55);
+      this.carcassBodyF.tune((this.isFront ? 290 : 225) * d * (0.86 + 0.20 * spNorm) * (1 - 0.12 * breakWin), this.isFront ? 2.15 : 1.75);
 
-      // Lockup violent Pirelli rubber shred, unipolar flat-spot carcass thump & unlock chirp track slide speed
-      const lkSp = 0.86 + 0.26 * spNorm + 0.03 * ouP;
+      // Heavy rubbery lockup scrub, carcass flat-spot thump & crisp unlock chirp (ZERO piercing 3.5 kHz screech!)
+      const lkSp = 0.86 + 0.22 * spNorm + 0.03 * ouP;
       const qWet = 1 - 0.40 * wet;
-      this.lockScreechA.tune((this.isFront ? 1140 : 790) * d * lkSp, 2.4 * qWet);
-      this.lockScreechB.tune((this.isFront ? 1840 : 1300) * d * lkSp, 2.2 * qWet);
-      this.lockRaspF.tune((this.isFront ? 2780 : 2040) * d * lkSp, 1.35);
-      this.carcassHopF.tune((this.isFront ? 98 : 84) * d * (0.88 + 0.22 * spNorm), 1.85);
-      this.flatSpotF.tune((this.isFront ? 96 : 82) * d * (0.88 + 0.20 * spNorm), 2.0);
-      this.unlockChirpF.tune((this.isFront ? 1380 : 980) * d * (0.90 + 0.22 * spNorm), 4.6 * qWet);
+      this.lockScreechA.tune((this.isFront ? 780 : 540) * d * lkSp, 2.5 * qWet);
+      this.lockScreechB.tune((this.isFront ? 1260 : 880) * d * lkSp, 2.2 * qWet);
+      this.lockRaspF.tune((this.isFront ? 1820 : 1380) * d * lkSp, 1.35);
+      this.carcassHopF.tune((this.isFront ? 96 : 82) * d * (0.88 + 0.20 * spNorm), 1.85);
+      this.flatSpotF.tune((this.isFront ? 94 : 80) * d * (0.88 + 0.20 * spNorm), 2.0);
+      this.unlockChirpF.tune((this.isFront ? 1180 : 840) * d * (0.90 + 0.20 * spNorm), 4.2 * qWet);
     }
 
-    // --- STAGE 1: Tactile Pre-Limit & Loaded Fibrous Rubber Scrub (80–93% grip -> hands off cleanly to peak bite) ---
+    // --- STAGE 1: Tactile Pre-Limit & Loaded Warm Rubber Scrub (pink-dominant -> ZERO vacuum hiss!) ---
     const loadScrubRise = 1 + 0.16 * fade(sl, 0.72, 0.88) * (1 - fade(sl, 0.88, 0.96));
     const scrubEnv = fade(sl, 0.14, 0.72) * loadScrubRise * (1 - 0.50 * fade(sl, 0.80, 1.04)) * (1 - 0.42 * lk) * (0.74 + 0.26 * spNorm);
-    const choppyTex = (0.18 + 0.82 * this.grainEnv) * (0.42 + 0.58 * this.tearEnv) * treadPulse * (1 + 0.14 * ouG);
-    const scrubLo = this.scrubLoF.stepUnitBP((pn * 0.72 + wn * 0.28) * choppyTex);
-    const scrubHi = this.scrubHiF.stepUnitBP((wn * 0.64 + pn * 0.36) * choppyTex);
-    const outScrub = (scrubLo * (this.isFront ? 0.95 : 1.52) + scrubHi * (this.isFront ? 0.82 : 0.42))
-      * scrubEnv * (0.48 + 0.52 * dryMul) * 3.10;
+    const choppyTex = (0.24 + 0.76 * this.grainEnv) * (0.46 + 0.54 * this.tearEnv) * treadPulse * (1 + 0.12 * ouG);
+    const scrubLo = this.scrubLoF.stepUnitBP((pn * 0.86 + wn * 0.14) * choppyTex);
+    const scrubHi = this.scrubHiF.stepUnitBP((pn * 0.76 + wn * 0.24) * choppyTex);
+    const outScrub = (scrubLo * (this.isFront ? 1.12 : 1.54) + scrubHi * (this.isFront ? 0.74 : 0.34))
+      * scrubEnv * (0.48 + 0.52 * dryMul) * 2.95;
 
     // --- STAGE 2: Tacky Fibrous Viscoelastic Limit-Grip Bite + >112% Breakaway Tread-Squirm Tear ---
     let squirmMod = 1;
@@ -501,22 +501,22 @@ class CornerTire {
 
       // Keep wideband noise strictly linear BEFORE band-limiting SVFs so RMS & spectrum are 100% SR-invariant (32–96 kHz)!
       const peakSingComp = 1 + 0.14 * fade(sl, 0.90, 0.98) * (1 - fade(sl, 1.06, 1.14));
-      const fibChop = (0.20 + 0.80 * this.grainEnv) * (0.40 + 0.60 * this.tearEnv);
-      const frictionExc = ((pn * 0.48 + wn * 0.52) * fibChop * 2.02 + stickMicro) * squirmMod;
-      const cA = this.singClusterA.stepUnitBP(frictionExc) * 0.68 * peakSingComp;
-      const cB = this.singClusterB.stepUnitBP(frictionExc) * 1.12 * peakSingComp;
-      const cC = this.singClusterC.stepUnitBP(frictionExc) * 0.60 * peakSingComp;
-      const sh = this.singShoulder.stepUnitBP(frictionExc) * (this.isFront ? 0.24 : 0.48) * (0.75 + 0.25 * ouT);
-      const grit = this.singGritF.stepUnitBP((wn * 0.68 + pn * 0.32) * choppyTex) * (this.isFront ? 0.62 : 1.72);
+      const fibChop = (0.26 + 0.74 * this.grainEnv) * (0.44 + 0.56 * this.tearEnv);
+      const frictionExc = ((pn * 0.76 + wn * 0.24) * fibChop * 1.65 + stickMicro * 0.82) * squirmMod;
+      const cA = this.singClusterA.stepUnitBP(frictionExc) * 0.74 * peakSingComp;
+      const cB = this.singClusterB.stepUnitBP(frictionExc) * 1.18 * peakSingComp;
+      const cC = this.singClusterC.stepUnitBP(frictionExc) * 0.58 * peakSingComp;
+      const sh = this.singShoulder.stepUnitBP(frictionExc) * (this.isFront ? 0.24 : 0.45) * (0.75 + 0.25 * ouT);
+      const grit = this.singGritF.stepUnitBP((pn * 0.64 + wn * 0.36) * choppyTex) * (this.isFront ? 0.54 : 0.94);
       const bodyTex = this.isFront
-        ? (pn * 0.78 + wn * 0.22) * (0.52 + 0.48 * this.tearEnv) * treadPulse * squirmMod
-        : (pn * 0.74 + wn * 0.26) * choppyTex * squirmMod;
+        ? (pn * 0.84 + wn * 0.16) * (0.56 + 0.44 * this.tearEnv) * treadPulse * squirmMod
+        : (pn * 0.82 + wn * 0.18) * choppyTex * squirmMod;
       const bodyRaw = this.carcassBodyF.stepUnitBP(bodyTex);
-      const body = bodyRaw * (this.isFront ? 0.72 : 1.02);
+      const body = bodyRaw * (this.isFront ? 0.82 : 1.15);
       const breath = 0.84 + 0.16 * ouT;
       const singSum = cA + cB + cC + sh + grit + body;
-      const frontBodyLift = this.isFront ? bodyRaw * 3.75 : 0;
-      outSing = (Math.tanh((singSum + 0.16 * singSum * singSum) * 0.86) + frontBodyLift) * singEnv * breath * 1.40;
+      const frontBodyLift = this.isFront ? bodyRaw * 2.15 : 0;
+      outSing = (Math.tanh((singSum + 0.12 * singSum * singSum) * 0.84) + frontBodyLift) * singEnv * breath * 1.08;
     }
 
     // --- STAGE 3A: Pre-Lock Threshold Shudder (15–21 Hz cyclic tread-grab warning) ---
@@ -543,28 +543,28 @@ class CornerTire {
       this.hopEnv *= this.hopDec;
       const carcassHop = this.carcassHopF.stepUnitBP(this.hopEnv * (0.35 + 0.65 * pn) + pn * 0.20) * 3.15;
 
-      // Ragged, fibrous locked-rubber tearing shear (asymmetric tear pulses + violent high-mid rasp — ZERO 86 Hz buzz!)
-      const lkHz = (this.isFront ? 1140 : 790) * (0.86 + 0.26 * spNorm) * dop;
-      this.patchPhA += lkHz * (0.97 + 0.09 * pn + 0.05 * ouP) * this.invSr;
-      this.patchPhB += lkHz * 1.58 * (1.02 - 0.08 * pn + 0.04 * ouT) * this.invSr;
+      // Warm, heavy tearing locked-slick rubber scrub + visceral flat-spot carcass thump (ZERO ear-piercing 3.5 kHz screech!)
+      const lkHz = (this.isFront ? 780 : 540) * (0.86 + 0.22 * spNorm) * dop;
+      this.patchPhA += lkHz * (0.97 + 0.08 * pn + 0.04 * ouP) * this.invSr;
+      this.patchPhB += lkHz * 1.54 * (1.02 - 0.07 * pn + 0.04 * ouT) * this.invSr;
       if (this.patchPhA >= 1) this.patchPhA -= Math.floor(this.patchPhA);
       if (this.patchPhB >= 1) this.patchPhB -= Math.floor(this.patchPhB);
       const lSawA = this.patchPhA * 2 - 1;
       const lSawB = this.patchPhB * 2 - 1;
-      const lTearA = Math.tanh(lSawA * 2.4) - 0.5 * lSawA;
-      const lTearB = Math.tanh(lSawB * 2.4) - 0.5 * lSawB;
-      const lockChop = (0.28 + 0.72 * this.grainEnv) * (0.44 + 0.56 * this.tearEnv);
-      const lkBite = (lTearA * 0.38 + lTearB * 0.26) * (0.38 + 0.62 * this.tearEnv) * (0.42 + 0.58 * this.grainEnv);
+      const lTearA = Math.tanh(lSawA * 1.85) - 0.45 * lSawA;
+      const lTearB = Math.tanh(lSawB * 1.85) - 0.45 * lSawB;
+      const lockChop = (0.34 + 0.66 * this.grainEnv) * (0.48 + 0.52 * this.tearEnv);
+      const lkBite = (lTearA * 0.34 + lTearB * 0.20) * (0.42 + 0.58 * this.tearEnv) * (0.46 + 0.54 * this.grainEnv);
 
       // Linear pre-filter excitation guarantees SR-invariant locked-wheel tear across 32–96 kHz
-      const shearExc = (wn * 0.54 + pn * 0.46) * lockChop * 2.05 + lkBite;
-      const scA = this.lockScreechA.stepUnitBP(shearExc) * 1.16;
-      const scB = this.lockScreechB.stepUnitBP(shearExc) * 0.98;
-      const rasp = this.lockRaspF.stepUnitBP(wn * lockChop * 1.32) * 1.48;
-      const lkBody = this.carcassBodyF.stepUnitBP((pn * 0.72 + wn * 0.28) * lockChop * 1.48) * (this.isFront ? 0.74 : 1.15);
+      const shearExc = (pn * 0.76 + wn * 0.24) * lockChop * 1.85 + lkBite;
+      const scA = this.lockScreechA.stepUnitBP(shearExc) * 1.30;
+      const scB = this.lockScreechB.stepUnitBP(shearExc) * 0.72;
+      const rasp = this.lockRaspF.stepUnitBP((pn * 0.64 + wn * 0.36) * lockChop * 0.92) * 0.46;
+      const lkBody = this.carcassBodyF.stepUnitBP((pn * 0.84 + wn * 0.16) * lockChop * 1.72) * (this.isFront ? 1.15 : 1.40);
       const lockRaw = scA + scB + rasp + lkBody;
-      const dryTear = Math.tanh((lockRaw + 0.18 * lockRaw * lockRaw) * 0.92) * (0.42 + 0.58 * dryMul);
-      outLock = (dryTear * 2.28 + carcassHop * 1.60) * lkEnv;
+      const dryTear = Math.tanh((lockRaw + 0.12 * lockRaw * lockRaw) * 0.88) * (0.44 + 0.56 * dryMul);
+      outLock = (dryTear * 1.85 + carcassHop * 1.85) * lkEnv;
     }
 
     // --- Per-Revolution Persistent Flat-Spot Thump & Sharp Lockup-Unlock Re-Spin Chirp ---
@@ -1145,7 +1145,7 @@ export class TiresRoadSynth {
         const roadCut = (5600 * Math.pow(1280 / 5600, cock)) * (1 + 3.2 * hiDetail * cock + 0.55 * hiDetail * (1 - cock));
         this.roadOutL.tune(clamp(roadCut, 1180, 11500), 0.707);
         this.roadOutR.tune(clamp(roadCut, 1180, 11500), 0.707);
-        const tireCut = 9600 * Math.pow(5400 / 9600, cock);
+        const tireCut = 4800 * Math.pow(4150 / 4800, cock);
         this.tireOutL.tune(tireCut, 0.707);
         this.tireOutR.tune(tireCut, 0.707);
       }

@@ -2946,4 +2946,64 @@ describe("BeamNG material-aware crash, part-detach, debris & continuous damage a
     for (const s of pitSrcs) s.onended?.();
     expect(pitPans.every(p => p.disconnected)).toBe(true);
   });
+
+  it("evolves F1 engine & gearbox acoustics across Neutral -> 1st -> 6th with N->1st clunk and non-irritating brake/tire ceilings", () => {
+    const SR = 48000;
+    const renderBlock = (eng, sec, opts) => {
+      const n = Math.round(SR * sec);
+      const p = new Float32Array(n), i = new Float32Array(n), a = new Float32Array(n);
+      const rpm = new Float32Array([opts.rpm]);
+      const load = new Float32Array([opts.load]);
+      const extras = {
+        speed: new Float32Array([opts.speed]),
+        gear: new Float32Array([opts.gear]),
+      };
+      for (let off = 0; off < n; off += 128) {
+        const len = Math.min(128, n - off);
+        eng.render(p.subarray(off, off + len), i.subarray(off, off + len), rpm, load, extras, a.subarray(off, off + len));
+      }
+      return { p, i, a };
+    };
+
+    // 1. Neutral unloaded free-rev keeps gearMeshHz === 0 and boost lower than loaded 5th gear
+    const engN = new Combustion(SR);
+    renderBlock(engN, 0.45, { rpm: 5600, load: 0.9, speed: 0, gear: 0 });
+    expect(engN.gearMeshHz).toBe(0);
+    const boostNeutral = engN.boostBar;
+
+    // 2. Neutral -> 1st engagement fires discrete dog-ring clunk & clutch bite
+    const engClunk = new Combustion(SR);
+    renderBlock(engClunk, 0.20, { rpm: 2200, load: 0.1, speed: 0, gear: 0 });
+    expect(engClunk.gearClunkEnv).toBeLessThan(0.05);
+    const p1 = new Float32Array(128), i1 = new Float32Array(128), a1 = new Float32Array(128);
+    engClunk.render(p1, i1, new Float32Array([2600]), new Float32Array([0.5]), { speed: new Float32Array([2]), gear: new Float32Array([1]) }, a1);
+    expect(engClunk.gearClunkEnv).toBeGreaterThan(0.35);
+    expect(engClunk.clutchBiteEnv).toBeGreaterThan(0.5);
+
+    // 3. Progressive gear-mesh pitch climbs cleanly 1st -> 6th while staying strictly <= 2500 Hz (zero 3.5+ kHz whistle!)
+    const meshByGear = [];
+    let boostG5 = 0;
+    for (let g = 1; g <= 6; g++) {
+      const eng = new Combustion(SR);
+      renderBlock(eng, 0.40, { rpm: 6400, load: 0.96, speed: 12 + g * 10, gear: g });
+      meshByGear.push(eng.gearMeshHz);
+      if (g === 5) boostG5 = eng.boostBar;
+    }
+    for (let k = 1; k < meshByGear.length; k++) {
+      expect(meshByGear[k]).toBeGreaterThan(meshByGear[k - 1] * 1.05);
+    }
+    expect(meshByGear[5]).toBeLessThanOrEqual(2500);
+    expect(boostG5).toBeGreaterThan(boostNeutral * 2.0);
+
+    // 4. Heavy braking & full tire lockup stay warm and non-irritating (low > 3.2 kHz harshness ratio)
+    const bs = new BrakeSynth(SR);
+    const bL = new Float32Array(SR), bR = new Float32Array(SR);
+    bs.render(bL, bR, brakeParams({ brake: [0.95], speed: [55], cockpit: [1] }));
+    expect(hfRatio(bL.subarray(SR / 4), SR, 3200)).toBeLessThan(0.05);
+
+    const ts = new TiresRoadSynth(SR);
+    const tL = new Float32Array(SR), tR = new Float32Array(SR), rL = new Float32Array(SR), rR = new Float32Array(SR);
+    ts.render(tL, tR, rL, rR, tiresRoadParams({ speed: [38], slipFL: [2.1], slipFR: [2.1], lockFL: [1], lockFR: [1], cockpit: [1] }));
+    expect(hfRatio(tL.subarray(SR / 4), SR, 3200)).toBeLessThan(0.14);
+  });
 });

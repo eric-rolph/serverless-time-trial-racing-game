@@ -480,17 +480,17 @@ export function buildDeterministicAdapt(
 
   let radioMessage: string;
   if (lateRace && req.playerPos === 1) {
-    radioMessage = "Final lap push — place the car cleanly on entry, rivals are building a tow.";
+    radioMessage = "Last lap now — keep it tidy on entry, don't give them a tow down the straight. Bring it home!";
   } else if (lateRace && req.playerPos <= 3) {
-    radioMessage = `P${req.playerPos} with ${Math.max(1, req.totalLaps - req.lap)} lap to go — tuck into the slipstream on the main straight!`;
+    radioMessage = `You're P${req.playerPos} with ${Math.max(1, req.totalLaps - req.lap)} to go — get a mega exit onto the main straight and use the slipstream.`;
   } else if (targetSkillDelta > 0.01) {
-    radioMessage = "Mega pace last lap — rivals are raising their corner speed to match your rhythm.";
+    radioMessage = "Cracking pace on that last lap — the guys around you are pushing harder now, so stay sharp.";
   } else if (targetSkillDelta < -0.01) {
-    radioMessage = "Stay smooth on corner exits — pack is stabilizing so you can hunt down the midfield.";
+    radioMessage = "Nice and smooth on the exits — the pack's settling down, you can reel them back in here.";
   } else if (req.contactCount > 0) {
-    radioMessage = "Keep it clean wheel-to-wheel; the pack is backing off slightly to preserve cars.";
+    radioMessage = "Let's keep it clean wheel-to-wheel — the pack's giving a bit more room, look after the front wing.";
   } else {
-    radioMessage = `Lap ${req.lap}/${req.totalLaps} solid — hit clean apexes and set up an exit switchback.`;
+    radioMessage = `Good lap ${req.lap} of ${req.totalLaps} — focus on your slow-corner exits and set up the pass down the straight.`;
   }
 
   return {
@@ -816,7 +816,7 @@ export async function adaptAIRace(
     `Lap ${req.lap}/${req.totalLaps} completed (${req.wet ? "WET" : "DRY"}, mode=${req.skillMode}).`,
     `Player P${req.playerPos}/${req.totalCars}, lap=${(req.playerLapMs / 1000).toFixed(2)}s (ref ${(req.referenceLapMs / 1000).toFixed(2)}s), gapToLeader=${req.leaderGapSec.toFixed(2)}s, offTracks=${req.offTrackCount}, contacts=${req.contactCount}.`,
     `Rivals: ${compactRivals}.`,
-    `Recommend smooth rubber-band-free targetSkillDelta in [-0.036, 0.036] (0 if not adaptive), aggressionShift in [-0.08, 0.08], a punchy 1-sentence FIA race engineer radioMessage to the human driver, and per-rival tactics.`,
+    `Recommend smooth rubber-band-free targetSkillDelta in [-0.036, 0.036] (0 if not adaptive), aggressionShift in [-0.08, 0.08], a natural conversational 1-sentence British F1 race engineer radioMessage (warm, helpful, human — never stiff or robotic), and per-rival tactics.`,
   ].join(" ");
 
   try {

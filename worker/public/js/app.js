@@ -1020,6 +1020,7 @@ function hideRaceRadio() {
 }
 
 function showRaceRadio(text, source = "", opts = null) {
+  if (!engineerOn && !opts?.forceShow) return;
   if (!raceRadioEl || !rrTextEl || !text) return;
   const now = performance.now();
   const code = opts?.code || "";
@@ -1076,10 +1077,14 @@ function showRaceRadio(text, source = "", opts = null) {
   }, holdMs);
 }
 
-let engineerVoiceOn = storageGet("sttr-engineer-voice") !== "false";
+// Race Engineer (both spoken voice and visual pit-wall radio banner) is OFF by default
+// until explicitly enabled by the player in Settings -> Sound -> Race engineer.
+let engineerOn = storageGet("sttr-engineer-enabled") === "true";
 const engineer = new RaceEngineerDirector({
-  voiceEnabled: engineerVoiceOn,
+  enabled: engineerOn,
+  voiceEnabled: engineerOn,
   onRadio: (msg, src, ev) => {
+    if (!engineerOn) return;
     const didSpeak = (engineer.voiceEnabled && !audio.muted && !viewer)
       ? engineer.speakCue(msg, ev.priority, ev)
       : false;
@@ -1099,11 +1104,19 @@ engineer.onBoxToggle = (confirmed) => {
   syncPitMfdUI();
 };
 if ($("engineerVoice")) {
-  $("engineerVoice").checked = engineerVoiceOn;
+  $("engineerVoice").checked = engineerOn;
   $("engineerVoice").addEventListener("change", () => {
-    engineerVoiceOn = $("engineerVoice").checked;
-    storageSet("sttr-engineer-voice", String(engineerVoiceOn));
-    engineer.setVoiceEnabled(engineerVoiceOn);
+    engineerOn = $("engineerVoice").checked;
+    storageSet("sttr-engineer-enabled", String(engineerOn));
+    engineer.setEnabled(engineerOn);
+    engineer.setVoiceEnabled(engineerOn);
+    if (!engineerOn) {
+      hideRaceRadio();
+    } else {
+      audio.start?.();
+      audio.ctx?.resume?.();
+      engineer.notifyEnabled?.(performance.now() * 0.001);
+    }
   });
 }
 
@@ -3249,8 +3262,8 @@ async function startAIRace({ qualifyingLapMs = null } = {}) {
   syncTimingBottom?.();
   renderRaceTower(true);
   const gridCallout = aiRace.getGridRadioCallout?.(setup.playerGridPos)
-    || `P${setup.playerGridPos} on the grid — watch the lights.`;
-  showRaceRadio(gridCallout, "engineer", { code: "engineer", priority: 2 });
+    || `Alright, starting P${setup.playerGridPos} on the grid — keep your eye on the lights and get a clean launch.`;
+  engineer.emitExternal?.(gridCallout, "engineer", ENGINEER_PRIORITY.STRATEGY, performance.now() * 0.001, { emotion: "focused" });
   setStatus(`P${setup.playerGridPos} · ${raceSettings.laps} laps`, "ok");
 }
 function selectCamera(seat) {
@@ -3647,20 +3660,20 @@ function handleBoxRequestPress() {
     }
     _lastBoxKeyMs = nowP;
     const cWord = isDry ? (BOX_COMP_NAMES[_playerTargetCompound] || "Mediums") : "Wets";
-    const msg = `Copy, box this lap for fresh ${cWord} — Box 27 standing by.`;
-    showRaceRadio(msg, "engineer", { code: "pit_request", priority: 2 });
+    const msg = `Copy, box this lap — boys are ready in Box 27 with fresh ${cWord}.`;
+    engineer.emitExternal?.(msg, "engineer", ENGINEER_PRIORITY.PIT, nowP * 0.001, { code: "pit_request", emotion: "focused" });
     setStatus(`Box this lap · ${cWord}`);
   } else if (isDry && (nowP - _lastBoxKeyMs) < 3500) {
     _playerTargetCompound = _playerTargetCompound === "S" ? "M" : _playerTargetCompound === "M" ? "H" : "S";
     _lastBoxKeyMs = nowP;
     const cWord = BOX_COMP_NAMES[_playerTargetCompound];
-    const msg = `Copy, switching to fresh ${cWord} — Box 27 standing by.`;
-    showRaceRadio(msg, "engineer", { code: "pit_request", priority: 2 });
+    const msg = `Copy that, switching the blankets over to fresh ${cWord}.`;
+    engineer.emitExternal?.(msg, "engineer", ENGINEER_PRIORITY.PIT, nowP * 0.001, { code: "pit_request", emotion: "focused" });
     setStatus(`Box target · ${cWord}`);
   } else {
     pitMgr.toggleBoxRequest();
     _lastBoxKeyMs = 0;
-    showRaceRadio("Copy, stay out — cancelling box request.", "engineer", { code: "pit_cancel", priority: 2 });
+    engineer.emitExternal?.("Copy, stay out — cancelling the pit stop.", "engineer", ENGINEER_PRIORITY.PIT, nowP * 0.001, { code: "pit_cancel", emotion: "reassuring" });
     setStatus("Box request cancelled — stay out");
   }
   return true;
@@ -9163,8 +9176,9 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
         liveApplause += aheadNorm * (0.16 + 0.52 * Math.max(bestProx, finalSprint)) * rivalBonus;
       }
     }
-    _crowdParams.excite = Math.min(1.05, liveExcite);
-    _crowdParams.applause = Math.min(0.95, liveApplause);
+    const cautionCalm = visualOffTrack || (isLiveAiRace() && (aiRace.vsc?.active || aiRace.spotterState?.yellowAhead));
+    _crowdParams.excite = cautionCalm ? Math.min(0.12, liveExcite * 0.2) : Math.min(1.05, liveExcite);
+    _crowdParams.applause = cautionCalm ? Math.min(0.08, liveApplause * 0.15) : Math.min(0.95, liveApplause);
     _crowdParams.proximity = Math.max(bestProx, frozen && started ? 0.94 : 0.25);
     _crowdParams.pan = bestPan;
     _crowdParams.cockpit = started && !photo.active && isCockpitLike(cameraMode) ? 1 : 0;
@@ -9172,7 +9186,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _crowdParams.doppler = 1 + Math.max(-0.08, Math.min(0.08, (bestApproachV / 343) * (0.35 + 0.65 * bestProx)));
     _crowdParams.silent = !started || !!viewer || (audio.still && !frozen);
     const crowdVisual = audio.updateCrowd?.(_crowdParams, dtSec) ?? 0;
-    ambience.userData.setCrowdCheer?.(crowdVisual);
+    ambience.userData.setCrowdCheer?.(cautionCalm ? crowdVisual * 0.18 : crowdVisual);
   }
 
   // ---- HUD
