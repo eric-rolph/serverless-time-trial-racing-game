@@ -466,6 +466,7 @@ uniform float uHeatShimmer;
 uniform vec4 uExhaustUvDepth; // xy = screen UV, z = viewDist (m), w = strength (0..1)
 uniform vec4 uHeatPlume0;     // xy = screen UV, z = linDepth (m), w = intensity (0..1)
 uniform vec4 uHeatPlume1;     // xy = screen UV, z = linDepth (m), w = intensity (0..1)
+uniform float uHeatPlume1Shear; // 0..1 slipstream shear for rival plume (<0 falls back to player shear)
 uniform vec3 uCarScreenUv;    // xy = live car screen UV, z = car viewDist (m)
 uniform float uShutterScale;
 uniform float uLatG;
@@ -593,30 +594,43 @@ vec3 multiBounceAO(float visibility, vec3 albedo) {
   return clamp(max(vec3(visibility), ((visibility * a + b) * visibility + c) * visibility), vec3(0.0), vec3(1.0));
 }
 
-// Upward-tapering convective exhaust heat-shimmer plume with animated 2-octave curl noise (±2.0 px),
-// strictly depth-gated (rawLinDepth > plumeDepth - 0.12) so only background seen THROUGH the jet shimmers.
-vec2 applyHeatPlume(vec4 plume, vec2 uv, float rawLinDepth, vec2 invRes, float t) {
+// Compact, physically anchored twin-nozzle convective exhaust heat-shimmer plume with crisp
+// 2-octave upward-advecting air turbulence (~1.4-2.4 px idle/low-speed, ~0.6-1.1 px sheared
+// at 250 km/h), strictly capped below rear-wing mainplane & depth-gated against foreground chassis.
+vec2 applyHeatPlume(vec4 plume, vec2 uv, float rawLinDepth, vec2 invRes, float t, float speedShear) {
   if (plume.w <= 0.005 || plume.z <= 0.25) return vec2(0.0);
-  float depthGate = smoothstep(plume.z - 0.12, plume.z + 0.22, rawLinDepth);
+  float depthGate = smoothstep(plume.z - 0.04, plume.z + 0.22, rawLinDepth);
   if (depthGate <= 0.002) return vec2(0.0);
-  float pScale = clamp(6.0 / max(plume.z, 1.5), 0.25, 2.2);
+  float tanHalfFov = abs(uProjectionInverse[1][1]);
+  float fovScale = tanHalfFov > 0.05 ? clamp(0.5317 / tanHalfFov, 0.45, 3.5) : 1.0;
+  float pScale = clamp((6.0 / max(plume.z, 1.5)) * fovScale, 0.18, 2.0);
+  float shear = clamp(speedShear, 0.0, 1.0);
   vec2 d = uv - plume.xy;
-  float hNorm = (d.y + 0.012 * pScale) / (0.145 * pScale);
+  float hSpan = mix(0.062, 0.032, shear) * pScale;
+  float hNorm = (d.y + 0.006 * pScale) / max(hSpan, 1e-4);
   if (hNorm <= 0.0 || hNorm >= 1.0) return vec2(0.0);
-  float halfW = (0.044 * (1.0 - 0.52 * hNorm) + 0.012 * sin(hNorm * 3.14159265)) * pScale;
+  float baseHalfW = mix(0.022, 0.015, shear) * pScale;
+  float swellW = mix(0.0045, 0.0022, shear) * pScale;
+  float halfW = baseHalfW * (1.0 - 0.42 * hNorm) + swellW * sin(hNorm * 3.14159265);
   float latNorm = abs(d.x) / max(halfW, 1e-4);
   if (latNorm >= 1.0) return vec2(0.0);
-  float env = smoothstep(0.0, 0.14, hNorm) * (1.0 - smoothstep(0.55, 1.0, hNorm))
-            * (1.0 - smoothstep(0.25, 1.0, latNorm * latNorm));
-  float mask = env * depthGate * clamp(plume.w, 0.0, 1.0);
+  float lobeU = (abs(d.x) - 0.0085 * pScale) / max(0.010 * pScale, 1e-4);
+  float twinLobe = exp(-(lobeU * lobeU)) * (1.0 - smoothstep(0.55, 1.0, latNorm * latNorm));
+  float latShape = mix(twinLobe, 1.0 - smoothstep(0.25, 1.0, latNorm * latNorm), smoothstep(0.18, 0.58, hNorm));
+  float env = smoothstep(0.0, 0.16, hNorm) * (1.0 - smoothstep(0.50, 1.0, hNorm)) * latShape;
+  float plumeInten = sqrt(clamp(plume.w, 0.0, 1.0)) * smoothstep(0.005, 0.06, plume.w);
+  float mask = env * depthGate * plumeInten;
   if (mask <= 0.002) return vec2(0.0);
-  vec2 q = vec2(d.x / max(halfW, 1e-4), hNorm * 3.2 - t * 5.6);
-  float n1x = cos(q.y * 5.2 + sin(q.x * 3.8 + t * 4.1) * 1.3);
-  float n1y = sin(q.x * 4.6 - cos(q.y * 4.4 - t * 6.3) * 1.2);
-  float n2x = cos(q.y * 11.4 - q.x * 6.2 - t * 11.8);
-  float n2y = sin(q.x * 10.6 + q.y * 7.8 - t * 9.4);
-  vec2 curl = vec2(n1x * 0.65 + n2x * 0.35, n1y * 0.60 + n2y * 0.40);
-  return curl * (invRes * 2.0 * mask);
+  vec2 q = vec2(d.x / max(halfW, 1e-4), hNorm * 3.6);
+  float adv = t * (6.5 + 9.0 * shear);
+  float phase1 = q.y * 7.5 - adv;
+  float phase2 = q.y * 15.2 - adv * 1.75;
+  float n1x = cos(phase1 + sin(q.x * 5.2 + t * 4.8) * 1.15);
+  float n1y = sin(q.x * 5.6 - cos(phase1 * 0.92 - t * 3.4) * 1.10);
+  float n2x = cos(phase2 - q.x * 8.4 - t * 6.2);
+  float n2y = sin(q.x * 11.8 + phase2 * 0.85);
+  vec2 curl = vec2(n1x * 0.62 + n2x * 0.38, n1y * 0.58 + n2y * 0.42);
+  return curl * (invRes * mix(2.65, 1.25, shear) * mask);
 }
 
 // Hero car & cockpit foreground protection mask for 3D velocity motion blur:
@@ -871,50 +885,57 @@ void main() {
     visorGrimeDark = clamp((speckA * 0.75 + speckB * 0.52) * gZone * effVisorGrime, 0.0, 0.22);
     visorGrimeHaze = gZone * effVisorGrime;
   }
-  // Subtle sun-baked far-tarmac thermal heat-haze mirage on dry hazy/sunny days
-  // (decoupled from uLens.y so TV broadcast lenses keep heat shimmer; zero blur on car or markers)
-  if (uHeatShimmer > 0.01 && uWetness < 0.20 && vUv.y < 0.56) {
+  // Ultra-subtle sun-baked far-tarmac thermal heat-haze mirage strictly on far horizon (> 68 m)
+  // (decoupled from uLens.y so TV broadcast lenses keep heat shimmer; zero wobble on near tarmac or car)
+  if (uHeatShimmer > 0.01 && uWetness < 0.20 && vUv.y < 0.55) {
     float hZ = viewDistance(vUv);
-    float distMask = smoothstep(48.0, 165.0, hZ) * (1.0 - smoothstep(320.0, 620.0, hZ));
-    float bandMask = smoothstep(0.18, 0.36, vUv.y) * (1.0 - smoothstep(0.46, 0.56, vUv.y));
+    float distMask = smoothstep(68.0, 185.0, hZ) * (1.0 - smoothstep(320.0, 620.0, hZ));
+    float bandMask = smoothstep(0.24, 0.38, vUv.y) * (1.0 - smoothstep(0.46, 0.55, vUv.y));
     float shim = distMask * bandMask * uHeatShimmer;
     if (shim > 0.005) {
-      float w1 = sin(vUv.x * 78.0 + uTime * 5.8 + sin(vUv.y * 54.0 - uTime * 7.2) * 1.6);
-      float w2 = cos(vUv.x * 134.0 - uTime * 4.3 + vUv.y * 92.0);
-      sampleUv.x += (w1 * 0.65 + w2 * 0.35) * (0.00052 * shim);
-      sampleUv.y += (w2 * 0.55 - w1 * 0.45) * (0.00038 * shim);
+      float w1 = sin(vUv.x * 86.0 + uTime * 5.8 + sin(vUv.y * 58.0 - uTime * 7.2) * 1.4);
+      float w2 = cos(vUv.x * 142.0 - uTime * 4.3 + vUv.y * 96.0);
+      sampleUv.x += (w1 * 0.65 + w2 * 0.35) * (0.00034 * shim);
+      sampleUv.y += (w2 * 0.55 - w1 * 0.45) * (0.00024 * shim);
     }
   }
-  // Depth-occluded, perspective-scaled convective exhaust / diffuser heat-haze plume
-  // (decoupled from uLens.y so TV cameras keep shimmering exhaust; rejects foreground bodywork!)
-  if (uExhaustUvDepth.w > 0.01) {
+  // Fallback legacy exhaust heat-haze plume (strictly gated off when uHeatPlume0 is active to prevent double-stacking)
+  if (uExhaustUvDepth.w > 0.01 && uHeatPlume0.w <= 0.005) {
     float exDepth = max(uExhaustUvDepth.z, 1.5);
-    float exScale = 6.0 / exDepth;
+    float exTanHalfFov = abs(uProjectionInverse[1][1]);
+    float exFovScale = exTanHalfFov > 0.05 ? clamp(0.5317 / exTanHalfFov, 0.45, 3.5) : 1.0;
+    float exScale = clamp((6.0 / exDepth) * exFovScale, 0.18, 2.0);
+    float exShear = smoothstep(0.06, 0.62, max(uSpeedNorm, 0.0));
     vec2 exDelta = vUv - uExhaustUvDepth.xy;
-    vec2 plumeCoord = vec2(exDelta.x * (11.5 / exScale), (exDelta.y - 0.022 * exScale) * (8.2 / exScale));
+    float exRx = mix(0.032, 0.022, exShear) * exScale;
+    float exRy = mix(0.044, 0.024, exShear) * exScale;
+    vec2 plumeCoord = vec2(exDelta.x / max(exRx, 1e-4), (exDelta.y - mix(0.024, 0.014, exShear) * exScale) / max(exRy, 1e-4));
     float plumeR2 = dot(plumeCoord, plumeCoord);
     if (plumeR2 < 1.0) {
       float exLinDepth = viewDistance(vUv);
-      float exDepthOcc = smoothstep(exDepth - 0.12, exDepth + 0.25, exLinDepth);
+      float exDepthOcc = smoothstep(exDepth - 0.05, exDepth + 0.28, exLinDepth);
       if (exDepthOcc > 0.005) {
         float plumeMask = (1.0 - smoothstep(0.08, 1.0, plumeR2))
-          * smoothstep(-0.045 * exScale, 0.018 * exScale, exDelta.y)
+          * smoothstep(-0.010 * exScale, 0.008 * exScale, exDelta.y)
           * uExhaustUvDepth.w * exDepthOcc;
         float invSc = 1.0 / max(exScale, 0.2);
-        float wA = sin(exDelta.y * invSc * 190.0 - uTime * 26.0 + sin(exDelta.x * invSc * 140.0 + uTime * 9.5) * 1.4);
-        float wB = cos(exDelta.x * invSc * 220.0 + exDelta.y * invSc * 130.0 - uTime * 19.0);
-        float amp = clamp(0.0022 * exScale, 0.00045, 0.0032);
+        float adv = uTime * (10.5 + 13.5 * exShear);
+        float wA = sin(exDelta.y * invSc * 260.0 - adv + sin(exDelta.x * invSc * 185.0 + uTime * 7.5) * 1.2);
+        float wB = cos(exDelta.x * invSc * 280.0 + exDelta.y * invSc * 175.0 - adv * 1.25);
+        float amp = clamp(0.00075 * exScale, 0.00020, 0.00105) * mix(1.0, 0.42, exShear);
         sampleUv.x += (wA * 0.60 + wB * 0.40) * (amp * plumeMask);
         sampleUv.y += (wB * 0.55 - wA * 0.45) * (amp * 0.72 * plumeMask);
       }
     }
   }
-  // Screen-space twin exhaust heat-shimmer plumes (animated 2-octave curl noise ±2.0 px, depth-gated)
+  // Screen-space twin exhaust heat-shimmer plumes (tight convective/slipstream-sheared 2-octave curl, depth-gated)
   if (uHeatPlume0.w > 0.005 || uHeatPlume1.w > 0.005) {
     float plumeLinDepth = viewDistance(vUv);
     vec2 invSceneRes = 1.0 / vec2(textureSize(uScene, 0));
-    sampleUv += applyHeatPlume(uHeatPlume0, vUv, plumeLinDepth, invSceneRes, uTime);
-    sampleUv += applyHeatPlume(uHeatPlume1, vUv, plumeLinDepth, invSceneRes, uTime);
+    float playerShear = smoothstep(0.06, 0.62, max(uSpeedNorm, 0.0));
+    float rivalShear = uHeatPlume1Shear >= 0.0 ? clamp(uHeatPlume1Shear, 0.0, 1.0) : playerShear;
+    sampleUv += applyHeatPlume(uHeatPlume0, vUv, plumeLinDepth, invSceneRes, uTime, playerShear);
+    sampleUv += applyHeatPlume(uHeatPlume1, vUv, plumeLinDepth, invSceneRes, uTime, rivalShear);
   }
   vec2 baseUv = clamp(sampleUv, vec2(0.001), vec2(0.999));
   vec3 sceneCol = texture2D(uScene, baseUv).rgb;
@@ -1588,6 +1609,7 @@ export class PostProcessPipeline {
         uExhaustUvDepth: { value: new THREE.Vector4(0.5, 0.5, 6.0, 0.0) },
         uHeatPlume0: { value: new THREE.Vector4(0, 0, 0, 0) },
         uHeatPlume1: { value: new THREE.Vector4(0, 0, 0, 0) },
+        uHeatPlume1Shear: { value: -1.0 },
         uCarScreenUv: { value: new THREE.Vector3(0.5, 0.34, 6.0) },
         uShutterScale: { value: 1.0 },
         uLatG: { value: 0.0 },
@@ -1892,6 +1914,7 @@ export class PostProcessPipeline {
     cameraCut = false,
     heatPlume0 = null,
     heatPlume1 = null,
+    heatPlume1Shear = -1,
     latG,
     exhaustUv,
     exhaustDepth,
@@ -2144,6 +2167,7 @@ export class PostProcessPipeline {
       cU.uShutterScale.value = shutterScale;
       this._setHeatPlume(cU.uHeatPlume0.value, heatPlume0, isStill);
       this._setHeatPlume(cU.uHeatPlume1.value, heatPlume1, isStill);
+      cU.uHeatPlume1Shear.value = Number.isFinite(heatPlume1Shear) ? Math.max(-1, Math.min(1, heatPlume1Shear)) : -1;
       const exHint = this.scene?.userData?.apexExhaustHint;
       const exU = cU.uExhaustUvDepth.value;
       const defaultDist = focusDistance > 0.5 ? focusDistance : 6.0;

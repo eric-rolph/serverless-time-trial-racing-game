@@ -1666,6 +1666,7 @@ let drill = null;
 let started = false; // live grid until Drive / Enter / throttle
 let countdownHideTimer = 0; // pending auto-hide for the #countdown overlay
 let countdownLitN = 0; // last FIA start-gantry pod count beeped (0 = none yet this run)
+let gantryFadedForLap = false; // simulation-time guard so start gantry & LIGHTS OUT always fade cleanly
 // Camera seats (APEX "pick your seat"): C cycles chase → cockpit → tcam → bumper → TV → rear wing.
 const CAMERA_SEATS = ["chase", "cockpit", "tcam", "bumper", "tv", "rearwing"];
 const CAMERA_LABELS = { chase: "Chase", cockpit: "Cockpit", tcam: "T-Cam", bumper: "Bumper", tv: "Trackside", rearwing: "Rear Wing" };
@@ -1741,6 +1742,24 @@ function syncStartGantry(litCount, isGo = false, visible = false) {
   }
 }
 
+function fadeStartGantryForLap() {
+  if (gantryFadedForLap) return;
+  gantryFadedForLap = true;
+  clearTimeout(countdownHideTimer);
+  countdownHideTimer = 0;
+  const cdEl = $("countdown");
+  // Only hide when the launch gantry / LIGHTS OUT pill is active — never clobber
+  // mid-lap showOverlay() banners (FINAL LAP, LAP INVALID, PB, CHECKERED).
+  const launchVisible = Boolean(
+    cdEl?.classList.contains("launch")
+    || (startGantryEl && !startGantryEl.classList.contains("is-hidden"))
+  );
+  if (!launchVisible) return;
+  // Pure GPU-compositor transform hide ONLY — never strip .launch/.go or
+  // toggle #startGantry children mid-fade (keeps zero Skia rasterization at T=700ms).
+  if (startGantryWrapEl) startGantryWrapEl.classList.add("faded");
+}
+
 function hideSectorBanner() {
   clearTimeout(sectorBannerTimer);
   clearTimeout(sectorBannerHideTimer);
@@ -1799,6 +1818,7 @@ function showSectorBanner(sectorIdx, durationTicks, bestTicks, trapSpeedMps, riv
 function showOverlay(text, { color = "", fontSize = "", hideAfterMs = 0 } = {}) {
   const el = $("countdown");
   clearTimeout(countdownHideTimer);
+  gantryFadedForLap = true;
   syncStartGantry(0, false, false);
   startGantryWrapEl?.classList.remove("faded");
   el.classList.remove("launch", "go");
@@ -1922,6 +1942,7 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   input.resetSmoothing();
   lastThrottle = 0;
   clearTimeout(countdownHideTimer);
+  gantryFadedForLap = false;
   startGantryWrapEl?.classList.remove("faded");
   $("countdown").classList.remove("launch", "go", "checkered", "pb-banner", "record-banner");
   $("countdown").style.display = "none";
@@ -4257,7 +4278,7 @@ const _crowdParams = {
 const _carTireTemps = new Float32Array(4);
 const _carTireCoreC = new Float32Array(4);
 const _carTireGrip = new Float32Array(4);
-const _carBrakeTempC = new Float32Array(4);
+const _carBrakeTempC = new Float32Array(4).fill(140);
 const _subtickLoads = new Float32Array(4);
 const _wheelDmgArr = new Float32Array(4);
 const _feelShock = { maxVel: 0, bumpstop: 0, asymVel: 0 };
@@ -4314,6 +4335,7 @@ const _dsParams = {
 const _effectsParams = {
   state: null, carGroup: car, wheelMeshes, camera, dtSec: 0,
   brake: 0, throttle: 0, gear: 1, offTrack: false, wetness: 0, sim: null, frozen: true,
+  latOffset: 0, trackHalfWidth: 6.0, rpm: 900, flatSpots: _flatSpotSev,
 };
 const _carTelParams = {
   renderer, scene, sim: null, wheels: null, wheelSteer: _wheelSteer,
@@ -4333,7 +4355,7 @@ const _carTelParams = {
 const _postFxParams = {
   exposure: 1, capture: false, focusDistance: 10, aperture: 0,
   bloomStrength: 0.4, bloomThreshold: 1.05, speedNorm: 0, wetness: 0, timeSec: 0, cockpit: false,
-  latG: 0, dtSec: 0.016, cameraCut: false, heatPlume0: _heatPlume0, heatPlume1: _heatPlume1,
+  latG: 0, dtSec: 0.016, cameraCut: false, heatPlume0: _heatPlume0, heatPlume1: _heatPlume1, heatPlume1Shear: -1,
 };
 const _audioExtras = {
   tireUtil: _audioTireUtil,
@@ -4987,11 +5009,11 @@ function advance(dtMs, frameEndMs = Infinity) {
       syncStartGantry(0, true, true);
       goLightUntil = performance.now() + 1400;
       setStatus("");
+      gantryFadedForLap = false;
       clearTimeout(countdownHideTimer);
       countdownHideTimer = setTimeout(() => {
-        // Pure GPU-compositor opacity fade ONLY — never strip .launch/.go or
-        // toggle #startGantry children mid-fade (keeps zero Skia rasterization at T=700ms).
-        if (startGantryWrapEl) startGantryWrapEl.classList.add("faded");
+        // Wall-clock fallback (paired with deterministic sim-time guard in advance()/drawFrame()).
+        fadeStartGantryForLap();
       }, 700);
     }
     return;
@@ -5340,6 +5362,10 @@ function advance(dtMs, frameEndMs = Infinity) {
   }
   const stepped = ticks.length - ticksBefore;
   if (!drill && stepped > 0) behavior.recordFrame(dtMs, stepped);
+  if (!gantryFadedForLap && countdownMs <= 0) {
+    const simElapsedMs = (drill ? ticks.length : Math.max(ticks.length, curr?.lapTicks || 0)) * DT_MS;
+    if (simElapsedMs >= 700 || (curr?.lapTime >= 0.70)) fadeStartGantryForLap();
+  }
 }
 
 function poseGroup(group, prevS, currS, alpha) {
@@ -5590,6 +5616,10 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   if (goLightUntil && now > goLightUntil && countdownMs <= 0) {
     goLightUntil = 0;
     ambience.userData.setStartLights?.(0, false);
+  }
+  if (!gantryFadedForLap && started && (viewer || countdownMs <= 0)) {
+    const simElapsedMs = (viewer ? (sim.time || 0) : (drill ? ticks.length : Math.max(ticks.length, curr?.lapTicks || 0))) * DT_MS;
+    if (simElapsedMs >= 700 || (curr?.lapTime >= 0.70)) fadeStartGantryForLap();
   }
 
   const rpmNow = gridRevNow ? gridLaunchRpm : sim.rpm();
@@ -6430,6 +6460,35 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   if (lighting.wetness > 0.20) {
     trackGroup.userData.setGrooveDry?.(wetGrooveDry);
   }
+  // O(1) track lateral groove offset, half-width & trackside wall / gantry acoustic proximity (zero alloc,
+  // hoisted before effects.update & raceWear so off-line marble/clag kick-up & audio share live zero-lag state)
+  let trackLatOffNow = 0;
+  let trackHalfWNow = 6.0;
+  {
+    const prog = Number.isFinite(curr.lapProgress) ? curr.lapProgress : 0;
+    const stIdx = ((Math.floor(prog * track.S) % track.S) + track.S) % track.S;
+    const ctr = track.center[stIdx];
+    const latOff = (car.position.x - ctr[0]) * wallProximity.sideX[stIdx] +
+      (car.position.z - ctr[2]) * wallProximity.sideZ[stIdx];
+    trackLatOffNow = latOff;
+    trackHalfWNow = Math.max(3.5, (track.width?.[stIdx] ?? 12) * 0.5);
+    const dl = wallProximity.leftDist[stIdx];
+    const dr = wallProximity.rightDist[stIdx];
+    const rawL = dl < 90 ? Math.max(0, Math.min(1, 1 - (Math.max(0.5, dl - latOff) - 1.5) / 8.5)) : 0;
+    const rawR = dr < 90 ? Math.max(0, Math.min(1, 1 - (Math.max(0.5, dr + latOff) - 1.5) / 8.5)) : 0;
+    const tang = track.tangent[stIdx];
+    const sameDir = (_carWakeFwd.x * tang[0] + _carWakeFwd.z * tang[2]) >= 0;
+    _wallProx.left = sameDir ? rawL : rawR;
+    _wallProx.right = sameDir ? rawR : rawL;
+    const gdx = wallProximity.gantryX - car.position.x;
+    const gdz = wallProximity.gantryZ - car.position.z;
+    const dGantry = Math.hypot(gdx, gdz);
+    _wallProx.overhead = Math.max(0, Math.min(1, 1 - (dGantry - 2.0) / 14.0));
+    const gApproach = dGantry > 0.5 && curr.linVel
+      ? (curr.linVel[0] * gdx + curr.linVel[2] * gdz) / dGantry
+      : 0;
+    _wallProx.overheadDoppler = 1 + Math.max(-0.22, Math.min(0.22, gApproach / 343));
+  }
   _effectsParams.state = curr;
   _effectsParams.dtSec = dtSec;
   _effectsParams.brake = lastBrake;
@@ -6439,6 +6498,10 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   _effectsParams.wetness = lighting.wetness;
   _effectsParams.sim = sim;
   _effectsParams.frozen = idle;
+  _effectsParams.latOffset = trackLatOffNow;
+  _effectsParams.trackHalfWidth = trackHalfWNow;
+  _effectsParams.rpm = rpmNow ?? 900;
+  _effectsParams.flatSpots = _flatSpotSev;
   effects.update(_effectsParams);
   if (!viewer && (radDmg > 0.30 || engDmg > 0.40 || overallDmgNow >= 0.90 || scrapeInt > 0.04)) {
     _carLinVelVec.set(curr.linVel[0], curr.linVel[1], curr.linVel[2]);
@@ -6539,7 +6602,10 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     }
     // Stint bodywork wear accumulator [marbles, brakeDust, mudSplatter, exhaustSoot] (starts 0 on boot/reset/pit)
     if (curr.speed > 5) {
-      _raceWear[0] = Math.min(0.85, _raceWear[0] + (0.00018 + (visualOffTrack ? 0.008 : 0)) * curr.speed * dtSec * 0.03);
+      const offLineFrac = !visualOffTrack
+        ? Math.max(0, Math.min(1, (Math.abs(trackLatOffNow) / trackHalfWNow - 0.52) / 0.38))
+        : 0;
+      _raceWear[0] = Math.min(0.85, _raceWear[0] + (0.00018 + (visualOffTrack ? 0.008 : offLineFrac * 0.0032)) * curr.speed * dtSec * 0.03);
       _raceWear[1] = Math.min(0.90, _raceWear[1] + lastBrake * Math.min(1, curr.speed / 45) * 0.018 * dtSec);
       const mudRate = visualOffTrack ? 0.14 : (lighting.wetness > 0.25 ? lighting.wetness * (0.012 + 0.035 * draftLevelNow) : 0);
       _raceWear[2] = Math.min(0.90, _raceWear[2] + mudRate * dtSec);
@@ -6712,24 +6778,30 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   if (postFxEnabled) {
     // Sync camera world/inverse matrices before projecting exhaust plumes so shimmer never lags 1 frame
     camera.updateMatrixWorld();
-    // Zero-alloc exhaust thermal plume projection (player into _heatPlume0, closest ahead rival into _heatPlume1)
+    // Zero-alloc exhaust thermal plume projection anchored at true twin tailpipes (0, 0.22, -2.18)
+    // with exponential aerodynamic slipstream dissipation & wet cooling (player -> _heatPlume0, ahead rival -> _heatPlume1)
+    const wetCoolExh = 1.0 - Math.min(0.70, (lighting.wetness || 0) * 0.70);
     if (started && !photo.active && (cameraMode === "cockpit" || cameraMode === "bumper")) {
       _heatPlume0.set(0, 0, 0, 0);
     } else {
-      car.localToWorld(_heatWorld.set(0, 0.56, -2.28));
+      car.localToWorld(_heatWorld.set(0, 0.22, -2.18));
       _heatProj.copy(_heatWorld).applyMatrix4(camera.matrixWorldInverse);
       const linZ0 = -_heatProj.z;
       _heatProj.copy(_heatWorld).project(camera);
       if (linZ0 > 0.4 && _heatProj.z > -1 && _heatProj.z < 1 && Math.abs(_heatProj.x) <= 1.25 && Math.abs(_heatProj.y) <= 1.25) {
+        const speedMs = Math.max(0, curr.speed || 0);
         const rpmF0 = Math.max(0, Math.min(1.15, (rpmNow ?? 900) / 7500));
-        const spdAtten0 = 1 - 0.55 * Math.max(0, Math.min(1, curr.speed / 65));
-        const inten0 = Math.max(0, Math.min(1, (0.35 + 0.65 * rpmF0) * spdAtten0 + backfireNow * 0.6));
+        // Standing/low-speed convective column shears smoothly while staying subtly visible at 250 km/h
+        const spdAtten0 = Math.exp(-speedMs / 32.0) * 0.72 + 0.26;
+        const distAtten0 = linZ0 > 40 ? Math.max(0, 1 - (linZ0 - 40) / 35) : 1.0;
+        const inten0 = Math.max(0, Math.min(1.0, ((0.22 + 0.56 * rpmF0) * spdAtten0 + backfireNow * 0.42) * wetCoolExh * distAtten0));
         _heatPlume0.set(_heatProj.x * 0.5 + 0.5, _heatProj.y * 0.5 + 0.5, linZ0, inten0);
       } else {
         _heatPlume0.set(0, 0, 0, 0);
       }
     }
     _heatPlume1.set(0, 0, 0, 0);
+    let rivalShear1 = -1;
     if (aiRace.active && aiRace.cars.length) {
       let bestDistSq = 35 * 35;
       let bestRival = null;
@@ -6747,14 +6819,16 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
         bestRival = rc;
       }
       if (bestRival?.mesh) {
-        bestRival.mesh.localToWorld(_heatWorld.set(0, 0.56, -2.28));
+        bestRival.mesh.localToWorld(_heatWorld.set(0, 0.22, -2.18));
         _heatProj.copy(_heatWorld).applyMatrix4(camera.matrixWorldInverse);
         const linZ1 = -_heatProj.z;
         _heatProj.copy(_heatWorld).project(camera);
         if (linZ1 > 0.5 && linZ1 <= 36 && _heatProj.z > -1 && _heatProj.z < 1 && Math.abs(_heatProj.x) <= 1.2 && Math.abs(_heatProj.y) <= 1.2) {
+          const rivalSpeedMs = Math.max(0, bestRival.v || 0);
           const rpmF1 = Math.max(0, Math.min(1.15, (bestRival.rpm || 1200) / 7500));
-          const spdAtten1 = 1 - 0.55 * Math.max(0, Math.min(1, (bestRival.v || 0) / 65));
-          const inten1 = Math.max(0, Math.min(1, (0.35 + 0.65 * rpmF1) * spdAtten1 + (bestRival.overrunPop || 0) * 0.6));
+          const spdAtten1 = Math.exp(-rivalSpeedMs / 32.0) * 0.72 + 0.26;
+          const inten1 = Math.max(0, Math.min(1.0, ((0.22 + 0.56 * rpmF1) * spdAtten1 + (bestRival.overrunPop || 0) * 0.42) * wetCoolExh));
+          rivalShear1 = Math.max(0, Math.min(1, (rivalSpeedMs - 4.5) / 46.0));
           _heatPlume1.set(_heatProj.x * 0.5 + 0.5, _heatProj.y * 0.5 + 0.5, linZ1, inten1);
         }
       }
@@ -6776,6 +6850,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _postFxParams.cameraCut = Boolean(wasSnapFrame || camera.userData.tvDidCut || glanceSnapped);
     _postFxParams.heatPlume0 = _heatPlume0;
     _postFxParams.heatPlume1 = _heatPlume1;
+    _postFxParams.heatPlume1Shear = rivalShear1;
     postFx.render(_postFxParams);
   } else {
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -6784,35 +6859,6 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   }
 
   photo.finishFrame();
-
-  // O(1) trackside wall / pit-wall / start-gantry acoustic reflection proximity (zero alloc)
-  let trackLatOffNow = 0;
-  let trackHalfWNow = 6.0;
-  {
-    const prog = Number.isFinite(curr.lapProgress) ? curr.lapProgress : 0;
-    const stIdx = ((Math.floor(prog * track.S) % track.S) + track.S) % track.S;
-    const ctr = track.center[stIdx];
-    const latOff = (car.position.x - ctr[0]) * wallProximity.sideX[stIdx] +
-      (car.position.z - ctr[2]) * wallProximity.sideZ[stIdx];
-    trackLatOffNow = latOff;
-    trackHalfWNow = Math.max(3.5, (track.width?.[stIdx] ?? 12) * 0.5);
-    const dl = wallProximity.leftDist[stIdx];
-    const dr = wallProximity.rightDist[stIdx];
-    const rawL = dl < 90 ? Math.max(0, Math.min(1, 1 - (Math.max(0.5, dl - latOff) - 1.5) / 8.5)) : 0;
-    const rawR = dr < 90 ? Math.max(0, Math.min(1, 1 - (Math.max(0.5, dr + latOff) - 1.5) / 8.5)) : 0;
-    const tang = track.tangent[stIdx];
-    const sameDir = (_carWakeFwd.x * tang[0] + _carWakeFwd.z * tang[2]) >= 0;
-    _wallProx.left = sameDir ? rawL : rawR;
-    _wallProx.right = sameDir ? rawR : rawL;
-    const gdx = wallProximity.gantryX - car.position.x;
-    const gdz = wallProximity.gantryZ - car.position.z;
-    const dGantry = Math.hypot(gdx, gdz);
-    _wallProx.overhead = Math.max(0, Math.min(1, 1 - (dGantry - 2.0) / 14.0));
-    const gApproach = dGantry > 0.5 && curr.linVel
-      ? (curr.linVel[0] * gdx + curr.linVel[2] * gdz) / dGantry
-      : 0;
-    _wallProx.overheadDoppler = 1 + Math.max(-0.22, Math.min(0.22, gApproach / 343));
-  }
 
   // Audio follows the current frame with full physics-coupled tires, brakes, marbles, DRS, slipstream & pit-limiter.
   audio.setStill(!started || (!!viewer && !sim.playing));

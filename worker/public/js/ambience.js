@@ -1571,18 +1571,55 @@ function paddock(pg, bays, width, height, venue, lampMaterial, glowMaterials = n
 
   if (catchFenceGeos.length) {
     const cfTex = catchFenceTexture();
-    const pitCatchFenceMat = wirePaddockAtmo(new THREE.MeshStandardMaterial({
-      color: 0xc8d2de,
+    const pitCatchFenceMat = new THREE.MeshStandardMaterial({
+      color: 0xd0d9e4,
       map: cfTex,
-      metalness: 0.78,
-      roughness: 0.34,
-      envMapIntensity: 1.15,
-      alphaTest: 0.34,
-      alphaToCoverage: true,
+      metalness: 0.62,
+      roughness: 0.36,
+      envMapIntensity: 1.10,
+      alphaTest: 0.25,
+      alphaToCoverage: false,
+      transparent: true,
+      depthWrite: false,
       side: THREE.DoubleSide,
-    }), "ApexPitCatchFence2026_v1", 0.58);
+    });
+    pitCatchFenceMat.userData.allowTransparentAtmo = true;
+    pitCatchFenceMat.customProgramCacheKey = () => "ApexPitCatchFence2026_v2";
+    pitCatchFenceMat.onBeforeCompile = (shader) => {
+      shader.fragmentShader = shader.fragmentShader
+        .replace("#include <map_fragment>", `
+          #include <map_fragment>
+          #ifdef USE_MAP
+            vec2 pcfFw = max(fwidth(vMapUv), vec2(0.002));
+            float pcfNyquist = smoothstep(0.08, 0.28, max(pcfFw.x, pcfFw.y));
+            float pcfSharpen = max(fwidth(diffuseColor.a), 0.06);
+            float pcfCrisp = clamp((diffuseColor.a - 0.32) / pcfSharpen + 0.50, 0.0, 1.0);
+            // Smoothly replace sub-pixel aliasing at range with band-limited wire coverage
+            diffuseColor.a = mix(pcfCrisp, 0.34, pcfNyquist);
+          #endif
+        `)
+        .replace("#include <alphatest_fragment>", `
+          #include <alphatest_fragment>
+          {
+            float pcfDist = length(vViewPosition);
+            float pcfFarFade = 1.0 - smoothstep(35.0, 125.0, pcfDist);
+            diffuseColor.a *= mix(0.88, 0.26, smoothstep(35.0, 90.0, pcfDist)) * pcfFarFade;
+          }
+        `);
+      applyWorldAtmosphere?.(shader, {
+        cloudShadows: true,
+        dualCascade: true,
+        aerialPerspective: true,
+        wetSurface: true,
+        cloudStrength: 0.58,
+        farFadeStart: 145.0,
+        farFadeEnd: 215.0,
+      });
+    };
     const cfMesh = new THREE.Mesh(mergeSimpleGeos(catchFenceGeos), pitCatchFenceMat);
     cfMesh.name = "Pit wall FIA catch fence";
+    cfMesh.castShadow = false;
+    cfMesh.userData.skipShadowCast = true;
     pg.add(cfMesh);
     for (const g of catchFenceGeos) g.dispose();
   }
@@ -4697,7 +4734,7 @@ function catchFenceTexture() {
   const tex = new THREE.CanvasTexture(c);
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
+  tex.anisotropy = 16;
   return tex;
 }
 
@@ -4731,20 +4768,23 @@ function applyFenceRippleShader(shader, fenceRipple, ampScale = 1.0) {
     );
 }
 
-/** Shared metallic silver-steel diamond chain-link catch-fence material with fwidth-AA lattice. */
+/** Shared metallic silver-steel diamond chain-link catch-fence material with band-limited AA & clean range fade. */
 function createCatchFenceMaterial(panelHeight = 2.56, fenceRipple = null) {
   const cfTex = catchFenceTexture();
   const cfMat = new THREE.MeshStandardMaterial({
-    color: 0xc4ceda,
+    color: 0xd0d9e4,
     map: cfTex,
-    metalness: 0.80,
-    roughness: 0.34,
-    envMapIntensity: 1.15,
-    alphaTest: 0.34,
-    alphaToCoverage: true,
+    metalness: 0.62,
+    roughness: 0.36,
+    envMapIntensity: 1.10,
+    alphaTest: 0.02,
+    alphaToCoverage: false,
+    transparent: true,
+    depthWrite: false,
     side: THREE.DoubleSide,
   });
-  cfMat.customProgramCacheKey = () => "ApexCatchFenceMesh2026_v2";
+  cfMat.userData.allowTransparentAtmo = true;
+  cfMat.customProgramCacheKey = () => "ApexCatchFenceMesh2026_v3";
   cfMat.onBeforeCompile = (shader) => {
     shader.uniforms.uFenceHeight = { value: panelHeight };
     shader.vertexShader = shader.vertexShader
@@ -4766,15 +4806,22 @@ function createCatchFenceMaterial(panelHeight = 2.56, fenceRipple = null) {
       .replace("#include <common>", "#include <common>\nvarying vec2 vFenceUv;")
       .replace("#include <map_fragment>", `
         #include <map_fragment>
-        // Analytic fwidth-AA diamond chain-link wire weave so mesh stays crisp at all ranges
+        // Band-limited analytic fwidth-AA diamond chain-link weave (zero A2C black-pepper moire at distance!)
         vec2 fw = max(fwidth(vFenceUv), vec2(0.004));
+        float cfCellPx = max(fw.x, fw.y);
         float fDiag1 = abs(fract(vFenceUv.x + vFenceUv.y) - 0.5);
         float fDiag2 = abs(fract(vFenceUv.x - vFenceUv.y) - 0.5);
         float fDist = min(fDiag1, fDiag2);
-        float aaWidth = clamp(max(fw.x, fw.y) * 1.15, 0.015, 0.14);
+        float aaWidth = clamp(cfCellPx * 1.15, 0.015, 0.16);
         float wireMask = 1.0 - smoothstep(0.055, 0.055 + aaWidth, fDist);
-        float farFade = 1.0 - smoothstep(95.0, 210.0, length(vViewPosition));
-        diffuseColor.a = max(diffuseColor.a * 0.85, wireMask) * farFade;
+        float cfDist = length(vViewPosition);
+        // Smoothly cross-fade high-frequency lattice into band-limited translucent metallic haze beyond 35 m
+        float cfNyquist = smoothstep(0.09, 0.34, cfCellPx);
+        float cfNearAlpha = max(diffuseColor.a * 0.85, wireMask);
+        float cfBandAlpha = mix(cfNearAlpha, 0.22, cfNyquist);
+        float cfFarFade = 1.0 - smoothstep(35.0, 130.0, cfDist);
+        float cfDistAtten = mix(1.0, 0.32, smoothstep(35.0, 88.0, cfDist));
+        diffuseColor.a = cfBandAlpha * cfDistAtten * cfFarFade;
       `);
     applyWorldAtmosphere?.(shader, {
       cloudShadows: true,
@@ -9329,8 +9376,8 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     map: usePhotoFoliage ? heroAssets.foliageAtlas : woodlandAtlas(),
     normalMap: usePhotoFoliage ? (heroAssets.foliageNormal ?? null) : null,
     normalScale: new THREE.Vector2(0.82, 0.82),
-    alphaTest: usePhotoFoliage ? 0.34 : 0.31,
-    alphaToCoverage: true,
+    alphaTest: 0.45,
+    alphaToCoverage: false,
     side: THREE.DoubleSide,
   };
   const applyFoliageShader = (mat, cacheKey, distanceFade = false) => {
@@ -9374,8 +9421,19 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         )
         .replace("#include <map_fragment>", `
           #include <map_fragment>
-          diffuseColor.a = min(1., diffuseColor.a * (1. + .68 * smoothstep(47., 180., vViewPosition.z)));
-          ${distanceFade ? "diffuseColor.a *= vUnderFade;" : ""}
+          #ifdef USE_MAP
+            // fwidth-sharpened mip alpha coverage preservation (eliminates 2x2 A2C black-pepper stippling & dark fringe halos)
+            vec2 leafUvFw = fwidth(vMapUv);
+            float leafMipScale = 1.0 + clamp(max(leafUvFw.x, leafUvFw.y) * 22.0, 0.0, 0.48)
+              + 0.56 * smoothstep(42.0, 175.0, vViewPosition.z);
+            float leafCov = min(1.0, diffuseColor.a * leafMipScale);
+            ${distanceFade ? "leafCov *= vUnderFade;" : ""}
+            float leafSharpen = max(fwidth(leafCov), 0.04);
+            diffuseColor.a = clamp((leafCov - 0.45) / leafSharpen + 0.45, 0.0, 1.0);
+          #else
+            diffuseColor.a = min(1.0, diffuseColor.a * (1.0 + 0.56 * smoothstep(42.0, 175.0, vViewPosition.z)));
+            ${distanceFade ? "diffuseColor.a *= vUnderFade;" : ""}
+          #endif
           // Subtle per-bough chlorophyll hue variation (+/-8%: warm sunlit shoots vs cool shaded spruce)
           diffuseColor.rgb *= vec3(1.0 + vBoughVar * 0.075, 1.0 + vBoughVar * 0.040, 1.0 - vBoughVar * 0.080);
           // Rain-slicked wet foliage deepens chlorophyll saturation subtly
