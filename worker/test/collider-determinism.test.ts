@@ -120,12 +120,13 @@ async function synthesizeColliderHitLap(simModule: WebAssembly.Module, trackByte
     const [x, y, z, w] = s.quat;
     const side = dx * (1 - 2 * (y * y + z * z)) + dz * 2 * (x * z - y * w);
     const forward = dx * 2 * (x * z + y * w) + dz * (1 - 2 * (x * x + y * y));
-    const aim = Math.atan2(side, Math.max(1, forward)) / (Math.PI / 6);
-    steer += Math.max(-0.025, Math.min(0.025, aim - steer));
+    const aim = Math.max(-1, Math.min(1, Math.atan2(side, Math.max(1, forward)) / (Math.PI / 6)));
+    steer = Math.max(-1, Math.min(1, steer + Math.max(-0.025, Math.min(0.025, aim - steer))));
 
     const v = hitBoard ? 22 : speeds[(station + 2) % track.S];
     const error = v - s.speed;
-    const gas = Math.max(0, Math.min(0.95, 0.15 + 0.25 * error));
+    const steerScale = Math.max(0.25, 1 - 1.1 * Math.abs(steer));
+    const gas = Math.max(0, Math.min(0.85, 0.15 + 0.25 * error)) * steerScale;
     const pressure = Math.max(0, Math.min(0.55, -0.22 * error));
     throttle += (gas - throttle) * 0.05;
     brake += (pressure - brake) * 0.06;

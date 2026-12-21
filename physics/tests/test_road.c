@@ -554,6 +554,81 @@ int main( void )
 					   "v2 off-track grass normals tilt realistically across undulations" );
 			}
 
+			// 5h. 5-point finite contact-patch envelopment over v2 FIA sawtooth kerb ([C2])
+			{
+				b3Vec3 side = side_of( &flat[64] );
+				b3Vec3 up = { 0.0f, 1.0f, 0.0f };
+				float raw_min = 1.0e9f, raw_max = -1.0e9f;
+				float env_min = 1.0e9f, env_max = -1.0e9f;
+				float raw_max_tilt = 0.0f, env_max_tilt = 0.0f;
+				uint32_t hint = 64;
+				for ( int k = 0; k <= 120; ++k )
+				{
+					b3Vec3 p = b3MulAdd( flat[64].pos, 0.02f * (float)k, flat[64].tangent );
+					p = b3MulAdd( p, 0.5f * OVAL_WIDTH + 0.50f, side );
+					RoadQuery q;
+					road_query( &road_v2, p, hint, &q );
+					hint = q.seg;
+					b3Vec3 ep, en;
+					float emu, ewd;
+					road_envelop_5pt( &road_v2, p, up, flat[64].tangent, side, &q, 30.0f, 0.0f, &ep, &en, &emu, &ewd );
+					if ( q.point.y < raw_min ) raw_min = q.point.y;
+					if ( q.point.y > raw_max ) raw_max = q.point.y;
+					if ( ep.y < env_min ) env_min = ep.y;
+					if ( ep.y > env_max ) env_max = ep.y;
+					float rt = angle_deg( q.normal, up );
+					float et = angle_deg( en, up );
+					if ( rt > raw_max_tilt ) raw_max_tilt = rt;
+					if ( et > env_max_tilt ) env_max_tilt = et;
+				}
+				float raw_pp = raw_max - raw_min;
+				float env_pp = env_max - env_min;
+				printf( "5pt kerb envelopment: raw p2p=%.2f mm (tilt %.2f deg) -> env p2p=%.2f mm (tilt %.2f deg)\n",
+						(double)( raw_pp * 1000.0f ), (double)raw_max_tilt, (double)( env_pp * 1000.0f ),
+						(double)env_max_tilt );
+				CHECK( env_pp < raw_pp * 0.90f && env_pp > 0.005f,
+					   "5-point finite contact patch attenuates sawtooth kerb sharpness while preserving feel" );
+				CHECK( env_max_tilt < raw_max_tilt * 0.92f,
+					   "5-point envelopment smooths peak kerb normal tilt" );
+			}
+
+			// 5i. Dry surface grip variation & standing-water puddle depth ([C2])
+			{
+				RoadQuery qg = { .half_width = 5.0f, .lateral = 0.0f, .line = 0.0f, .kind = ROAD_KIND_ASPHALT };
+				RoadQuery qc = { .half_width = 5.0f, .lateral = 2.1f, .line = 0.0f, .kind = ROAD_KIND_ASPHALT };
+				RoadQuery qm = { .half_width = 5.0f, .lateral = 3.8f, .line = 0.0f, .kind = ROAD_KIND_ASPHALT };
+				RoadQuery qp = { .half_width = 5.0f, .lateral = 4.88f, .line = 0.0f, .kind = ROAD_KIND_ASPHALT };
+				RoadQuery qk = { .half_width = 5.0f, .lateral = 5.45f, .line = 0.0f, .kind = ROAD_KIND_ASPHALT, .kerb = 1 };
+				float mu_g = road_dry_grip( &qg );
+				float mu_c = road_dry_grip( &qc );
+				float mu_m = road_dry_grip( &qm );
+				float mu_p = road_dry_grip( &qp );
+				float mu_k = road_dry_grip( &qk );
+				printf( "dry grip: groove=%.4f clean=%.4f marbles=%.4f paint=%.4f kerb=%.4f\n", (double)mu_g,
+						(double)mu_c, (double)mu_m, (double)mu_p, (double)mu_k );
+				CHECK( fabsf( mu_g - 1.015f ) < 1e-4f, "dry rubbered-in groove yields 1.015x grip" );
+				CHECK( fabsf( mu_c - 1.000f ) < 1e-4f, "dry clean tarmac yields 1.000x grip" );
+				CHECK( fabsf( mu_m - 0.965f ) < 1e-4f, "dry outer marbles yield 0.965x grip" );
+				CHECK( fabsf( mu_p - 0.935f ) < 1e-4f && fabsf( mu_k - 0.935f ) < 1e-4f,
+					   "dry white paint & FIA kerb yield 0.935x grip" );
+
+				float max_pool = 0.0f, dry_pool = 0.0f;
+				for ( uint32_t i = 0; i < OVAL_S; i += 4 )
+				{
+					b3Vec3 side = side_of( &flat[i] );
+					b3Vec3 p = b3MulAdd( flat[i].pos, 0.42f * OVAL_WIDTH, side );
+					RoadQuery q;
+					road_query( &road_v2, p, i, &q );
+					float wd_dry = road_water_depth( &q, 0.0f );
+					float wd_wet = road_water_depth( &q, 1.0f );
+					if ( wd_dry > dry_pool ) dry_pool = wd_dry;
+					if ( wd_wet > max_pool ) max_pool = wd_wet;
+				}
+				printf( "standing water depth: dry max=%.3f, wet basin peak=%.3f\n", (double)dry_pool, (double)max_pool );
+				CHECK( dry_pool == 0.0f, "standing water depth is identically 0 when dry" );
+				CHECK( max_pool > 0.25f && max_pool <= 1.0f, "wet off-center basins carry bounded puddle depth (0, 1]" );
+			}
+
 			road_free( &road_v2 );
 		}
 	}

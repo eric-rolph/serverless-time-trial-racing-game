@@ -48,8 +48,14 @@ typedef struct WheelRuntime
 	// Tire thermal state (docs/TIRE-MODEL.md §2). Separate getters expose
 	// both values outside SimStateV1. Temperature feeds the hashed forces
 	// through grip. Both reset to ambient (25 C).
-	float t_surf; // tread surface temperature (deg C)
-	float t_core; // carcass core temperature (deg C)
+	float t_surf;  // tread surface temperature (deg C)
+	float t_core;  // carcass core temperature (deg C)
+	float t_brake; // brake rotor/pad temperature (deg C; 25 C reset, 250 C pit)
+	// Previous 1600 Hz substep patch forces for geometric roll-center jacking
+	// and anti-dive/anti-squat link transfer (zeroed on reset/airborne).
+	float fx_prev;
+	float fy_prev;
+	float fz_prev;
 	// Incremental analytic-road hint (docs/ROAD-SURFACE.md §1): last segment
 	// index for the ±6 window search. Bootstrapped by a full deterministic
 	// scan on the first query after create/reset (road_hint_valid == 0).
@@ -81,9 +87,11 @@ typedef struct Vehicle
 	int shift_ticks;	// 400 Hz ticks remaining in the shift in progress (0 = engaged)
 	int shift_target;	// gear engaged when shift_ticks reaches 0
 	int shift_is_down;	// downshift: rev-match snap + driveline shock on engage
-	int shock_ticks;	// driveline-shock ticks remaining after a downshift engage
-	float shock_torque; // axle-level retarding torque magnitude (Nm) during shock
-	uint32_t prev_flags; // previous tick's input flags (edge detection, bits 1/2)
+	int shock_ticks;	  // driveline-shock ticks remaining after a downshift engage
+	float shock_torque;	  // axle-level retarding torque magnitude (Nm) during shock
+	float throttle_plenum; // first-order intake plenum lag state [0..1]
+	float brake_pressure;  // hydraulic brake line pressure state [0..1]
+	uint32_t prev_flags;  // previous tick's input flags (edge detection, bits 1/2)
 	// Deterministic per-region crash damage (docs/SOFTBODY.md Phase 2).
 	// Accrued from chassis hit events above SIM_DAMAGE_THRESHOLD; feeds back
 	// into vehicle_update (aero / steering / toe), so it IS part of the hashed
@@ -244,14 +252,22 @@ void vehicle_brush_patch( float sigma_x, float sigma_y, float fz, float t_surf, 
 void vehicle_brush_patch_mu( float sigma_x, float sigma_y, float fz, float t_surf, float mu_scale, float* out_fx,
 							 float* out_fy, float* out_trail );
 
+// Full contact-patch evaluation including core-coupled bristle stiffness,
+// sliding-velocity Stribeck weakening (v_slip), and road-relative camber
+// contact-patch falloff (gamma). NOT a wasm export.
+void vehicle_brush_patch_ex( float sigma_x, float sigma_y, float fz, float t_surf, float t_core, float mu_scale,
+							 float v_slip, float gamma, float* out_fx, float* out_fy, float* out_trail );
+
 // Two-node tire thermal step (docs/TIRE-MODEL.md §2 + ROAD-SURFACE.md §2):
 // friction power into the surface, speed-scaled convection, surface↔core
 // exchange, plus track conduction while in contact. Advances w->t_surf and
 // w->t_core by dt. Exposed (like vehicle_brush_patch) for tests/test_road.c's
 // lockup flash-heat gate; NOT a wasm export.
+float vehicle_tire_grip_eff( float t_surf, float t_core );
 float vehicle_tire_grip( float t_surf );
 float vehicle_slip_power( float fx, float fy, float tread_minus_ground, float v_lat );
 void vehicle_tire_thermal( WheelRuntime* w, float power, float speed, int in_contact, float dt );
+float vehicle_brake_pad_bite( float t_brake );
 
 // One 1600 Hz sub-step of the per-corner quarter-car (docs/SUSPENSION.md §1):
 // tire vertical spring vs suspension spring/damper acting on the 22 kg
@@ -305,6 +321,14 @@ void vehicle_wheel_kinematics( int wheel, float compression, float* out_camber, 
 // relative to the road contact normal, + = wheel top leaning LEFT (+side).
 // Exposed for tests/test_suspension.c sweeps; NOT a wasm export.
 float vehicle_camber_thrust_sigma( float gamma );
+
+// Steer-induced conventional camber change from caster (7 deg) + KPI (9 deg).
+// Returns rad (negative = top leaning inward toward car centerline); 0 on rear.
+float vehicle_steer_camber( int wheel, float delta );
+
+// Ground-effect ride-height/pitch/rake/yaw/roll aero map (NOT a wasm export).
+void vehicle_aero_coeffs( float dh_f, float dh_r, float sin2_beta, float sin2_roll, float cl_f_base, float cl_r_base,
+						  float* out_cl_f, float* out_cl_r, float* out_drag_c );
 
 // Composite mass properties from the docs/SUSPENSION.md §4 mass layout:
 // mass = SPRUNG mass (total minus 4 unsprung corners — vertical loads reach

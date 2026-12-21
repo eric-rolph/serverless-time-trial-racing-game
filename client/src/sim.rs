@@ -162,6 +162,10 @@ pub struct Sim {
     f_ffb_torque: Option<TypedFunc<(), f32>>,
     /// Engaged gear, available with the sequential gearbox (ABI 1.4).
     f_gear: Option<TypedFunc<(), i32>>,
+    /// Optional ABI 1.5 tire grip utilization [0..1+] per wheel (for 400 Hz FFB).
+    f_tire_utilization: Option<TypedFunc<u32, f32>>,
+    /// Optional ABI 1.7 per-wheel structural damage [0..1] (for FFB wheel thump).
+    f_wheel_damage: Option<TypedFunc<u32, f32>>,
     /// Optional ABI 1.6 world-collider registry.
     f_register_colliders: Option<TypedFunc<(u32, u32), i32>>,
 }
@@ -232,6 +236,12 @@ impl Sim {
             f_lap_time_ticks: func!("sim_lap_time_ticks"),
             f_ffb_torque,
             f_gear: instance.get_typed_func(&mut store, "sim_gear").ok(),
+            f_tire_utilization: instance
+                .get_typed_func::<u32, f32>(&mut store, "sim_tire_utilization")
+                .ok(),
+            f_wheel_damage: instance
+                .get_typed_func::<u32, f32>(&mut store, "sim_wheel_damage")
+                .ok(),
             f_register_colliders: instance
                 .get_typed_func(&mut store, "sim_register_colliders")
                 .ok(),
@@ -361,6 +371,20 @@ impl Sim {
 
     pub fn gear(&mut self) -> Option<i32> {
         self.f_gear.as_ref()?.call(&mut self.store, ()).ok()
+    }
+
+    pub fn tire_utilization(&mut self, wheel: u32) -> f32 {
+        match &self.f_tire_utilization {
+            Some(f) => f.call(&mut self.store, wheel).unwrap_or(0.0),
+            None => 0.0,
+        }
+    }
+
+    pub fn wheel_damage(&mut self, wheel: u32) -> f32 {
+        match &self.f_wheel_damage {
+            Some(f) => f.call(&mut self.store, wheel).unwrap_or(0.0),
+            None => 0.0,
+        }
     }
 
     fn read_state_hash(&mut self) -> Result<u64> {

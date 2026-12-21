@@ -229,26 +229,34 @@ static void test_shift_edges_and_timing( void )
 	drive( 40, 20000, 0, 0 );
 	gear_before = sim_gear();
 	CHECK( gear_before == 3, "in 3rd before the downshift" );
+	float rpm_at_request = sim_rpm();
 	sim_step( pursuit_steer( s ), 0, 0, SIM_FLAG_SHIFT_DOWN ); // request tick
 	int down_ticks = 0;
+	float rpm_mid = 0.0f;
 	float rpm_before_engage = 0.0f;
 	while ( sim_gear() == gear_before && down_ticks < 100 )
 	{
 		rpm_before_engage = sim_rpm();
+		if ( down_ticks == 20 )
+		{
+			rpm_mid = rpm_before_engage; // before final 24-tick blip window
+		}
 		sim_step( pursuit_steer( s ), 0, 0, 0 );
 		down_ticks++;
 	}
 	float rpm_after_engage = sim_rpm();
-	printf( "downshift engage: gear %d -> %d after %d ticks, rpm %.0f -> %.0f (blip snap)\n", gear_before, sim_gear(),
-			down_ticks, (double)rpm_before_engage, (double)rpm_after_engage );
+	printf( "downshift engage: gear %d -> %d after %d ticks, rpm req=%.0f mid=%.0f pre=%.0f post=%.0f (dynamic blip)\n",
+			gear_before, sim_gear(), down_ticks, (double)rpm_at_request, (double)rpm_mid, (double)rpm_before_engage,
+			(double)rpm_after_engage );
 	CHECK( sim_gear() == gear_before - 1, "downshift engages the next gear down" );
 	CHECK( down_ticks == 48, "downshift delay lasts exactly 48 ticks (120 ms)" );
 	// Wheel-matched prediction in the NEW gear: v/r * ratio (rpm), vs the
-	// snapped engine speed one tick after engagement.
+	// dynamically blipped engine speed at engagement.
 	float rpm_matched = s->speed / WHEEL_RADIUS * vehicle_gear_ratio( sim_gear() ) * 9.5492966f;
-	printf( "wheel-matched rpm %.0f, snapped rpm %.0f\n", (double)rpm_matched, (double)rpm_after_engage );
-	CHECK( rpm_after_engage > rpm_before_engage + 100.0f, "engage snaps the engine UP (auto-blip illusion)" );
-	CHECK( fabsf( rpm_after_engage - rpm_matched ) < 0.05f * rpm_matched, "snap lands on the wheel-matched rpm (5%)" );
+	printf( "wheel-matched rpm %.0f, engaged rpm %.0f\n", (double)rpm_matched, (double)rpm_after_engage );
+	CHECK( rpm_before_engage > rpm_mid + 300.0f && rpm_after_engage > rpm_at_request + 100.0f,
+		   "dynamic 24-tick auto-blip raises engine speed smoothly before engagement" );
+	CHECK( fabsf( rpm_after_engage - rpm_matched ) < 0.05f * rpm_matched, "blip lands on the wheel-matched rpm (5%)" );
 }
 
 // --- 4. rev limiter ---------------------------------------------------------
@@ -334,26 +342,34 @@ static void test_lsd_and_eb_units( void )
 	CHECK( tl < tr, "LSD moves torque from the faster to the slower wheel" );
 	CHECK( fabsf( ( tl + tr ) - 2000.0f ) < 0.01f, "LSD conserves the axle torque" );
 
-	// Clamp at 40% of |t_axle|.
+	// Salisbury clutch-pack LSD ([R2-3]): preload = 38 Nm + asymmetric power (40%)
+	// vs coast (22%) ramps through smooth hyperbolic transition (omega_v = 2.4 rad/s).
 	vehicle_lsd_split( 2000.0f, 200.0f, 100.0f, &tl, &tr );
-	CHECK( fabsf( tl - ( 1000.0f - 800.0f ) ) < 0.01f && fabsf( tr - 1800.0f ) < 0.01f,
-		   "LSD transfer clamps at 40%% of the transmitted torque" );
+	float exp_pwr = ( 38.0f + 0.40f * 2000.0f ) * 100.0f / sqrtf( 100.0f * 100.0f + 2.4f * 2.4f );
+	CHECK( fabsf( tl - ( 1000.0f - exp_pwr ) ) < 0.1f && fabsf( tr - ( 1000.0f + exp_pwr ) ) < 0.1f,
+		   "Salisbury LSD power ramp transfers preload + 40%% of |t_axle|" );
 
-	// Coast (negative axle torque): same coupling, faster wheel dragged harder.
-	vehicle_lsd_split( -300.0f, 50.0f, 40.0f, &tl, &tr );
-	printf( "LSD coast split (dw=10): L=%.0f R=%.0f\n", (double)tl, (double)tr );
-	CHECK( tl < tr, "LSD acts on coast too (engine braking splits through the coupling)" );
-	CHECK( fabsf( ( tl + tr ) + 300.0f ) < 0.01f, "coast split conserves the axle torque" );
+	// Coast (negative axle torque): lower coast ramp (22%) than power ramp (40%).
+	vehicle_lsd_split( -2000.0f, 200.0f, 100.0f, &tl, &tr );
+	float exp_cst = ( 38.0f + 0.22f * 2000.0f ) * 100.0f / sqrtf( 100.0f * 100.0f + 2.4f * 2.4f );
+	printf( "LSD coast split (t=-2000, dw=100): L=%.1f R=%.1f (exp transfer=%.1f vs power=%.1f)\n", (double)tl,
+			(double)tr, (double)exp_cst, (double)exp_pwr );
+	CHECK( fabsf( tl - ( -1000.0f - exp_cst ) ) < 0.1f && fabsf( tr - ( -1000.0f + exp_cst ) ) < 0.1f,
+		   "Salisbury LSD coast ramp transfers preload + 22%% of |t_axle| (asymmetric < power)" );
+	CHECK( exp_cst < exp_pwr * 0.7f, "coast lock transfer is strictly weaker than power lock" );
+	CHECK( fabsf( ( tl + tr ) + 2000.0f ) < 0.01f, "coast split conserves the axle torque" );
 
-	// No transmitted torque (shift cut): clamp collapses, diff open.
+	// Zero transmitted torque (off-throttle / shift cut): preload still transfers ~38 Nm.
 	vehicle_lsd_split( 0.0f, 80.0f, 20.0f, &tl, &tr );
-	CHECK( tl == 0.0f && tr == 0.0f, "zero transmitted torque = open diff (shift cut)" );
+	float exp_pre = 38.0f * 60.0f / sqrtf( 60.0f * 60.0f + 2.4f * 2.4f );
+	CHECK( fabsf( tl + exp_pre ) < 0.1f && fabsf( tr - exp_pre ) < 0.1f,
+		   "zero transmitted torque still carries Salisbury clutch-pack preload (~38 Nm)" );
 
 	// Symmetric wheels: pure 50/50.
 	vehicle_lsd_split( 1000.0f, 70.0f, 70.0f, &tl, &tr );
 	CHECK( tl == 500.0f && tr == 500.0f, "no speed difference = pure 50/50 split" );
 
-	// Engine-brake curve endpoints and fade (docs/DRIVETRAIN.md §2).
+	// Engine-brake curve endpoints and fade ([C5]: -22 Nm idle to -82 Nm redline).
 	float idle_w = IDLE_RPM / 9.5492966f;
 	float eb_idle = vehicle_engine_brake_torque( idle_w, 0.0f );
 	float eb_red = vehicle_engine_brake_torque( LIMITER_W, 0.0f );
@@ -361,9 +377,9 @@ static void test_lsd_and_eb_units( void )
 	float eb_off = vehicle_engine_brake_torque( LIMITER_W, 0.12f );
 	printf( "engine braking: idle %.1f Nm, redline %.1f Nm, half-fade %.1f Nm, 12%% throttle %.1f Nm\n",
 			(double)eb_idle, (double)eb_red, (double)eb_half, (double)eb_off );
-	CHECK( fabsf( eb_idle + 20.0f ) < 0.5f, "engine braking -20 Nm at idle" );
-	CHECK( fabsf( eb_red + 60.0f ) < 0.5f, "engine braking -60 Nm at redline" );
-	CHECK( fabsf( eb_half + 30.0f ) < 0.5f, "engine braking fades linearly (half at 5%% throttle)" );
+	CHECK( fabsf( eb_idle + 22.0f ) < 0.5f, "engine braking -22 Nm at idle" );
+	CHECK( fabsf( eb_red + 82.0f ) < 0.5f, "engine braking -82 Nm at redline" );
+	CHECK( fabsf( eb_half + 41.0f ) < 0.5f, "engine braking fades linearly (half at 5%% throttle)" );
 	CHECK( eb_off == 0.0f, "engine braking gone by 10%% throttle" );
 }
 

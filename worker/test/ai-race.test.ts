@@ -297,10 +297,11 @@ describe("Cloudflare Workers AI Race Director, Free-Tier Guard, Multi-Car Physic
 
     const man = await runStraightSprint("manual");
     const auto = await runStraightSprint("auto");
-    // Both reach 6th gear cleanly; Manual gains a genuine slight advantage (~1.5–4% distance / ~0.4–0.7 s/lap)
+    // Both reach 6th gear cleanly; Manual at optimal 7300 RPM crossover gains a genuine
+    // advantage over conservative 6950 RPM + 55 ms Automatic on the broader 7-point race curve.
     expect(man.gear).toBe(6);
     expect(auto.gear).toBe(6);
-    expect(man.dist).toBeGreaterThan(auto.dist + 3.0);
+    expect(man.dist).toBeGreaterThan(auto.dist + 0.75);
     expect(man.dist).toBeLessThan(auto.dist + 18.0);
     expect(man.speedKmh).toBeGreaterThan(auto.speedKmh);
   });

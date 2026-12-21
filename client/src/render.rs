@@ -29,7 +29,7 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
 
 use crate::behavior::RuntimeBehaviorCollector;
-use crate::ffb::{Ffb, FfbConfig};
+use crate::ffb::{Ffb, FfbConfig, FfbTelemetry};
 use crate::game_loop::{interpolate, GameLoop};
 use crate::input::{Control, SelectedInput};
 use crate::laplog::LapLog;
@@ -2244,11 +2244,48 @@ impl RaceApp {
 
             let active = self.lap_result.is_none();
             let mut output = self.ffb.as_mut().filter(|f| f.connected() && active);
-            let fr = self.game.frame(&mut self.ctx.sim, &self.ctx.input, |sim, state| {
-                if let Some(ffb) = &mut output {
-                    ffb.sample(sim.ffb_torque(), state.speed);
-                }
-            })?;
+            let fr = self.game.frame_with_rec(
+                &mut self.ctx.sim,
+                &self.ctx.input,
+                |sim, state, rec| {
+                    if let Some(ffb) = &mut output {
+                        let w = &state.wheels;
+                        let front_util =
+                            0.5 * (sim.tire_utilization(0) + sim.tire_utilization(1));
+                        let steer_norm = f32::from(rec.steer) / 32767.0;
+                        ffb.sample_telemetry(FfbTelemetry {
+                            torque_nm: sim.ffb_torque(),
+                            speed_mps: state.speed,
+                            steer_norm,
+                            raw_steer: steer_norm,
+                            yaw_rate: state.ang_vel[1],
+                            brake_norm: f32::from(rec.brake) / 65535.0,
+                            susp_comp: [
+                                w[0].susp_compression,
+                                w[1].susp_compression,
+                                w[2].susp_compression,
+                                w[3].susp_compression,
+                            ],
+                            slip_angle: [
+                                w[0].slip_angle,
+                                w[1].slip_angle,
+                                w[2].slip_angle,
+                                w[3].slip_angle,
+                            ],
+                            front_slip_ratio: [w[0].slip_ratio, w[1].slip_ratio],
+                            front_util,
+                            gear: sim.gear().unwrap_or(0),
+                            wheel_damage: [
+                                sim.wheel_damage(0),
+                                sim.wheel_damage(1),
+                                sim.wheel_damage(2),
+                                sim.wheel_damage(3),
+                            ],
+                            flat_spot: [0.0; 4],
+                        });
+                    }
+                },
+            )?;
 
             self.session.try_attach(self.game.log.len());
 

@@ -176,13 +176,14 @@ const FLAG_SHIFT_DOWN = 4;
 // 7800 refuse line) is skipped instead of spamming refused requests.
 const GEAR_RATIOS = [9.8, 9.8, 7.9, 6.06, 4.77, 3.75, 2.95];
 // iRacing-authentic auto-shifter calibration:
-//   Peak wheel-torque crossover on the AR-01 is ~6680 RPM (power drops past 6500).
-//   Automatic shifts slightly conservatively at 6950 RPM with a 55 ms ECU
-//   confirmation window and safe coast/brake downshift margins — smooth, fast,
-//   and forgiving, while skilled Manual drivers earn a genuine ~0.4–0.7 s/lap
-//   edge from optimal 6680 RPM crossover upshifts, stronger high-RPM engine
-//   braking, short-shifting in wet/exit traction, and holding gears through chutes.
-export const OPTIMAL_MANUAL_SHIFT_RPM = 6680;
+//   Peak wheel-torque crossover on the AR-01 7-point race engine curve is ~7300 RPM
+//   (broad plateau from 6600 to 7350 RPM before soft-cut). Automatic shifts
+//   conservatively at 6950 RPM with a 55 ms ECU confirmation window and safe
+//   coast/brake downshift margins — smooth, fast, and forgiving, while skilled
+//   Manual drivers earn a genuine edge from optimal 7300 RPM crossover upshifts,
+//   stronger high-RPM engine braking, short-shifting in wet/exit traction, and
+//   holding gears through chutes.
+export const OPTIMAL_MANUAL_SHIFT_RPM = 7300;
 const AUTO_UP_RPM = 6950;
 const AUTO_UP_DELAY_S = 0.055; // realistic ECU shift-confirmation latency (~55 ms)
 const AUTO_DOWN_RPM = 3650;
@@ -412,7 +413,7 @@ export class Input {
    *  Pure input-side sugar — the pulses land in the same quantized log as a
    *  human press, so replays are identical by construction. Hysteresis =
    *  wide up/down gap + a cooldown longer than any shift in progress. */
-  autoShiftBits(dtSec, brake = this.kBrake, rearLon = 0) {
+  autoShiftBits(dtSec, brake = this.kBrake, rearLon = 0, speed = 0) {
     this.autoCooldown = Math.max(0, this.autoCooldown - dtSec);
     if (this.autoPulseT > 0) {
       this.autoPulseT -= dtSec;
@@ -432,11 +433,17 @@ export class Input {
     // Inhibit premature upshift while rear wheels are actively spinning (> 16% slip)
     const rearSpinning = Number.isFinite(rearLon) && rearLon > 0.16;
     const wantUp = gear < 6 && rpm >= AUTO_UP_RPM && !rearSpinning;
+    // Guard against trail-braking wheel-slip fooling the downshift matcher into a
+    // mechanical over-rev: floor the matched RPM check with vehicle ground speed.
+    const groundRpm = Number.isFinite(speed) && speed > 1.0
+      ? (speed / 0.34) * GEAR_RATIOS[gear] * 9.5492966
+      : 0;
+    const downCheckRpm = Math.max(rpm, groundRpm);
     const wantDown =
       !wantUp &&
       gear > 1 &&
-      rpm <= downRpm &&
-      (rpm * GEAR_RATIOS[gear - 1]) / GEAR_RATIOS[gear] <= AUTO_MATCH_LIMIT_RPM;
+      downCheckRpm <= downRpm &&
+      (downCheckRpm * GEAR_RATIOS[gear - 1]) / GEAR_RATIOS[gear] <= AUTO_MATCH_LIMIT_RPM;
 
     if (wantUp) {
       this.autoUpHoldT = (this.autoUpHoldT || 0) + dtSec;
@@ -980,7 +987,7 @@ export class Input {
       const rearTrig = (wet ? 0.052 : 0.063) * gripSlipScale;
       const frontTrig = (wet ? 0.102 : 0.123) * (0.65 + 0.35 * frontGrip);
       const v2 = tel.speed * tel.speed;
-      const maxLatA = (wet ? 7.9 + 0.0011 * v2 : 10.8 + 0.00165 * v2) * (0.55 + 0.45 * minGrip);
+      const maxLatA = (wet ? 7.9 + 0.0011 * v2 : 13.4 + 0.00175 * v2) * (0.65 + 0.35 * minGrip);
       const maxSteadyYaw = maxLatA / Math.max(tel.speed, 6);
       const slipCounter = -Math.sign(tel.rearSlip) * Math.min(0.65, Math.max(0, Math.abs(tel.rearSlip) - rearTrig) * 2.55);
       // Yaw-rate & smoothed yaw-acceleration derivative damping into kCounterEnv
@@ -1018,40 +1025,47 @@ export class Input {
     // highest-spin rear tire; braking uses quadratic load-weighted front slip
     // plus friction-circle & rear-lock stability modulation so trail-braking
     // maintains threshold pressure instead of collapsing on an unloaded inside tire.
-    const rear = Math.max(0, tel.rearLon - 0.04);
+    const rear = Math.max(0, tel.rearLon);
+    const dRear = Math.max(0, rear - this.kPriorRear);
     let gasStep = 3.6 * dtSec;
+    let tcRelease = 12;
     if (enabled && traction && gas && !hbHeld) {
-      const tcTarget = (wet ? 0.08 : 0.115) * (0.65 + 0.35 * rearGrip);
+      const tcTarget = (wet ? 0.060 : 0.080) * (0.65 + 0.35 * rearGrip);
       const error = tcTarget - tel.rearLon;
-      gasStep = Math.min(gasStep, error * 45 * dtSec - 2 * (rear - this.kPriorRear));
+      gasStep = Math.min(gasStep, error * 65 * dtSec - 13.0 * dRear);
       if (tel.speed > 5) gasStep = Math.min(gasStep, (0.095 - Math.abs(tel.rearSlip)) * 75 * dtSec);
+      if (error < 0 || dRear > 0.004) tcRelease = 48;
     }
     this.kPriorRear = rear;
     this.kThrottleDemand = pedalStep(this.kThrottleDemand, gasTarget, 3.6, 12, dtSec);
     const nextGas = pedalStep(this.kThrottle, gasTarget, 3.6, 12, dtSec);
-    this.kThrottle = limitPedal(this.kThrottle, nextGas, gasStep, 12, dtSec);
+    this.kThrottle = limitPedal(this.kThrottle, nextGas, gasStep, tcRelease, dtSec);
     this.kTcEnv = gas && this.kThrottleDemand ? this.kThrottle / this.kThrottleDemand : 1;
 
     const brakeRise = 11.5;
-    const baseTarget = (wet ? 0.079 : 0.113) * (0.65 + 0.35 * frontGrip);
+    const baseTarget = (wet ? 0.070 : 0.095) * (0.65 + 0.35 * frontGrip);
     const latFrac = Math.min(1, Math.abs(tel.frontSlip) / 0.145);
-    const targetLock = baseTarget * Math.sqrt(Math.max(0.32, 1 - 0.45 * latFrac * latFrac));
+    const targetLock = baseTarget * Math.sqrt(Math.max(0.32, 1 - 0.52 * latFrac * latFrac));
     const rearLock = tel.rearLock;
     let effLock = tel.frontLock;
-    if (rearLock > targetLock + 0.035) {
-      effLock = Math.max(effLock, rearLock - 0.025);
+    // Catch rear braking/engine-braking slip right at the tire peak so rears
+    // stay on the rising side of the Stribeck curve instead of diving to -24%.
+    if (rearLock > targetLock + 0.012) {
+      effLock = Math.max(effLock, rearLock - 0.012);
     }
-    const front = Math.max(0, effLock - (wet ? 0.042 : 0.055));
+    const front = Math.max(0, effLock - (wet ? 0.015 : 0.018));
     const dFront = bounded(front - this.kPriorFront, 0.075);
     const absActive = enabled && abs && brHeld && tel.speed > 2.5;
     let brakeRiseRate = brakeRise;
     let brakeStep = brakeRise * dtSec;
+    let absRelease = 16;
     if (absActive) {
       const err = targetLock - effLock;
       if (err >= 0) {
-        brakeStep = Math.min(brakeRise * dtSec, (3.4 + err * 105) * dtSec - 1.25 * Math.max(0, dFront));
+        brakeStep = Math.min(brakeRise * dtSec, (3.2 + err * 95) * dtSec - 5.5 * Math.max(0, dFront));
       } else {
-        brakeStep = Math.max(-14.5 * dtSec, err * 65 * dtSec - 1.25 * dFront);
+        brakeStep = Math.max(-14.5 * dtSec, err * 65 * dtSec - 2.8 * dFront);
+        absRelease = 16;
       }
     } else if (brHeld && tel.speed > 2.5) {
       // Two-stage progressive pedal for ABS OFF: crisp initial bite up to the
@@ -1077,7 +1091,7 @@ export class Input {
       : 14;
     this.kBrakeDemand = pedalStep(this.kBrakeDemand, brakeTarget, brakeRiseRate, brakeRelease, dtSec);
     const nextBrake = pedalStep(this.kBrake, brakeTarget, brakeRiseRate, brakeRelease, dtSec);
-    let brakeVal = limitPedal(this.kBrake, nextBrake, brakeStep, 16, dtSec);
+    let brakeVal = limitPedal(this.kBrake, nextBrake, brakeStep, absRelease, dtSec);
     if (absActive && effLock < 0.26) {
       const floor = Math.min(nextBrake, brakeTarget, this.kBrake + brakeRise * dtSec, wet ? 0.10 : 0.15);
       brakeVal = Math.max(brakeVal, floor);
@@ -1396,10 +1410,12 @@ export class Input {
     }
     // Shift bits are path-independent and evaluated AFTER active brake is sampled
     // so auto-gearbox braking downshifts work identically on wheel, pad, and keyboard.
-    const autoRearLon = simState === null
-      ? 0
-      : (telRead ? this._liveOut.rearLon : this.readLiveTelemetry(simState).rearLon);
-    const shiftBits = this.readShiftBits(pads) | this.autoShiftBits(dtSec, out.brake, autoRearLon);
+    const autoTel = simState === null
+      ? null
+      : (telRead ? this._liveOut : this.readLiveTelemetry(simState));
+    const autoRearLon = autoTel ? autoTel.rearLon : 0;
+    const autoSpeed = autoTel ? autoTel.speed : 0;
+    const shiftBits = this.readShiftBits(pads) | this.autoShiftBits(dtSec, out.brake, autoRearLon, autoSpeed);
     out.shiftUp = (shiftBits & FLAG_SHIFT_UP) !== 0;
     out.shiftDown = (shiftBits & FLAG_SHIFT_DOWN) !== 0;
     return out;

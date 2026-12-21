@@ -15,21 +15,24 @@ static int failures;
 static void reference_patch( double sx, double sy, double load, double surface, double* fx, double* fy, double* trail )
 {
 	const int count = 2048;
-	double a = 0.075 * sqrt( load / 3500 );
+	double a = 0.077 * sqrt( load / 3500 );
 	double dx = 2 * a / count;
-	double mu = 1.325 * surface * fmin( 1.15, fmax( 0.70, 1 - 0.19 * ( load / 3500 - 1 ) ) );
-	double x_shear = sx * 1.14;
-	double y_shear = sy * 1.42 / ( 1 + 0.42 * load / 3500 );
+	double mu = 1.304 * surface * fmin( 1.15, fmax( 0.70, 1 - 0.138 * ( load / 3500 - 1 ) ) );
+	double x_shear = sx * 1.18;
+	double y_shear = sy * 1.65 / ( 1 + 0.65 * load / 3500 );
 	double shear = hypot( x_shear, y_shear );
+	double sxh = x_shear / shear;
+	double sxh2 = sxh * sxh;
+	mu *= ( 1.0 + 0.055 * sxh2 * sxh2 );
 	double force = 0, moment = 0;
 	for ( int i = 0; i < count; ++i )
 	{
 		double x = dx * ( i + 0.5 ), r = x / a - 1;
 		double limit = mu * ( 3 * load / ( 4 * a ) ) * ( 1 - r * r );
-		double f = 6.55e6 * shear * x;
+		double f = 6.20e6 * shear * x;
 		if ( f > limit )
 		{
-			f = limit * ( 0.72 + 0.28 / ( 1 + 1.9 * ( f / limit - 1 ) ) );
+			f = limit * ( 0.77 + 0.23 / ( 1 + 2.25 * ( f / limit - 1 ) ) );
 		}
 		force += dx * f;
 		moment += dx * f * ( x - a );
@@ -85,7 +88,7 @@ static void test_shear( void )
 			float slip = 0.02f;
 			WheelRuntime w = { 0 };
 			const float sub_dt = SIM_DT / 4;
-			const float cx = 2.0f * 6.55e6f * 1.14f * 0.075f * 0.075f * ( (float)load / 3500.0f );
+			const float cx = 2.0f * 6.20e6f * 1.18f * 0.077f * 0.077f * ( (float)load / 3500.0f );
 			const float rate = cx * 0.33f * 0.33f / 1.2f;
 			const float tau_x = 0.16f * vx / ( vx * vx + 0.16f * rate );
 			const float alpha_x = sub_dt / ( tau_x + sub_dt );
@@ -177,7 +180,7 @@ static void test_lock_release( void )
 		CHECK( sim_tire_fx( 0 ) < -500.0f );
 		CHECK( sim_tire_load( 0 ) > sim_tire_load( 2 ) );
 		CHECK( sim_tire_utilization( 0 ) > 0.6f && sim_tire_utilization( 0 ) <= 1.0f );
-		CHECK( sim_tire_grip( 0 ) == vehicle_tire_grip( sim_tire_temp( 0 ) ) );
+		CHECK( sim_tire_grip( 0 ) == vehicle_tire_grip_eff( sim_tire_temp( 0 ), sim_tire_core( 0 ) ) );
 		float peak = 0;
 		int settle = 0;
 		for ( int i = 0; i < 200; ++i )
@@ -254,6 +257,72 @@ static void test_wet_replay( void )
 	CHECK( state_hash() != wet );
 }
 
+// Automated 80 km/h (22.22 m/s) modulated threshold vs 100%-locked braking
+// comparison ([C6]): threshold braking must beat full lockup by >= 3.5 m dry
+// and >= 4.0 m wet without locking the front wheels.
+static float stop_80kmh( float wetness, int modulated )
+{
+	sim_set_wetness( wetness );
+	reach_speed( 22.2222f );
+	const SimStateV1* s = sim_state();
+	float x0 = s->pos[0], z0 = s->pos[2];
+	float b_nom = wetness > 0.5f ? 0.50f : 0.82f;
+	float prev_sr = 0.0f;
+	int lock_ticks = 0;
+	for ( int j = 0; j < 4000 && s->speed * 3.6f > 1.0f; ++j )
+	{
+		float brake = 1.0f;
+		if ( modulated )
+		{
+			float sr_f = fminf( s->wheels[0].slip_ratio, s->wheels[1].slip_ratio );
+			float sr_r = fminf( s->wheels[2].slip_ratio, s->wheels[3].slip_ratio );
+			float sr_min = fminf( sr_f, sr_r );
+			float dsr = sr_min - prev_sr;
+			prev_sr = sr_min;
+			if ( s->speed * 3.6f > 6.0f )
+			{
+				// Smooth proportional-lead threshold braking regulator holding
+				// peak slip (~-11.5% wet / -13.0% dry) without locking any wheel.
+				float target = wetness > 0.5f ? -0.115f : -0.130f;
+				float kp = wetness > 0.5f ? 2.5f : 3.0f;
+				float ki = wetness > 0.5f ? 0.012f : 0.015f;
+				float err = ( sr_min + 3.0f * dsr ) - target;
+				b_nom = fmaxf( 0.30f, fminf( 0.95f, b_nom + err * ki ) );
+				brake = fmaxf( 0.25f, fminf( 1.0f, b_nom + err * kp ) );
+			}
+			else
+			{
+				brake = b_nom;
+			}
+		}
+		sim_step( 0, 0, (uint32_t)( brake * 65535.0f + 0.5f ), 0 );
+		if ( s->speed * 3.6f >= 10.0f && fminf( s->wheels[0].slip_ratio, s->wheels[1].slip_ratio ) <= -0.95f )
+		{
+			lock_ticks++;
+		}
+	}
+	CHECK( s->speed * 3.6f <= 1.0f );
+	if ( modulated )
+	{
+		CHECK( lock_ticks == 0 );
+	}
+	return hypotf( s->pos[0] - x0, s->pos[2] - z0 );
+}
+
+static void test_lockup_penalty( void )
+{
+	float dry_lock = stop_80kmh( 0.0f, 0 );
+	float dry_thr = stop_80kmh( 0.0f, 1 );
+	float wet_lock = stop_80kmh( 1.0f, 0 );
+	float wet_thr = stop_80kmh( 1.0f, 1 );
+	printf( "80 km/h lockup penalty: dry %.2f vs %.2f m (adv +%.2f m); wet %.2f vs %.2f m (adv +%.2f m)\n",
+			(double)dry_lock, (double)dry_thr, (double)( dry_lock - dry_thr ), (double)wet_lock, (double)wet_thr,
+			(double)( wet_lock - wet_thr ) );
+	CHECK( dry_lock - dry_thr >= 3.5f );
+	CHECK( wet_lock - wet_thr >= 4.5f );
+	sim_set_wetness( 0.0f );
+}
+
 int main( void )
 {
 	test_shear();
@@ -268,6 +337,7 @@ int main( void )
 	}
 	CHECK( sim_tire_load( 4 ) == 0 && sim_tire_utilization( UINT32_MAX ) == 0 );
 	test_lock_release();
+	test_lockup_penalty();
 	float dry = stop( 0 ), damp = stop( 0.5f ), wet = stop( 1 );
 	printf( "20 m/s stopping distances: dry %.2f, damp %.2f, wet %.2f m\n", dry, damp, wet );
 	CHECK( wet > damp && damp > dry && wet > 1.1f * dry );

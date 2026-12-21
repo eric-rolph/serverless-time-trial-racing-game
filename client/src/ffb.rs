@@ -39,17 +39,17 @@ pub struct FfbConfig {
     pub gain: f32,
     /// Deadzone-crossing floor as a fraction of full force.
     pub min_force: f32,
-    /// Reserved: parsed but not yet applied by the client.
+    /// Steering-velocity damping gain (0..1; 0.10 nominal matches browser DSP).
     pub damping: f32,
-    /// Reserved: parsed but not yet applied by the client.
+    /// Smooth Coulomb steering-column friction gain (0..1).
     pub friction: f32,
     /// 1-pole low-pass cutoff (Hz) on rack torque.
     pub smoothing_hz: f32,
     /// Fade steering torque between 0.8 and 4 m/s.
     pub standstill_reduction: bool,
-    /// Reserved: parsed but not yet applied by the client.
+    /// High-pass asymmetric front kerb bump-steer vibration gain (0..2; 0.5 nominal).
     pub kerb_vibration_gain: f32,
-    /// Reserved: the pneumatic-trail collapse lives in the kernel.
+    /// Front high-slip understeer lightness attenuation gain (0..2; 1.0 nominal).
     pub understeer_drop: f32,
     /// Flip force direction if the wheel pulls the wrong way.
     pub invert: bool,
@@ -106,7 +106,7 @@ gain = 0.85
 # lifted to at least this. Direct drives want ~0; belt/gear rigs need more.
 min_force = 0.02
 
-# Reserved (parsed, not applied yet): damper / friction layers.
+# Steering-velocity damping and smooth Coulomb column friction layers.
 damping = 0.10
 friction = 0.03
 
@@ -115,7 +115,7 @@ smoothing_hz = 120
 
 # Fade steering effort at low speeds.
 standstill_reduction = true
-# Reserved (parsed, not applied yet).
+# 400 Hz tactile DSP: asymmetric front kerb bump-steer & front understeer drop.
 kerb_vibration_gain = 0.5
 understeer_drop = 1.0
 
@@ -293,7 +293,10 @@ fn torque_to_magnitude(torque_nm: f32, cfg: &FfbConfig) -> i32 {
     if a < MIN_FORCE_NOISE_EPS {
         return 0;
     }
-    let shaped = (cfg.min_force + a * (1.0 - cfg.min_force)).clamp(0.0, 1.0);
+    // Smooth center ramp into min_force over |n| in [0, 0.015] (parity with ffb.js:850-856)
+    // to eliminate step-discontinuity center clunk while lifting small deadzone torque.
+    let ramp = (a / 0.015).min(1.0);
+    let shaped = (cfg.min_force * ramp + a * (1.0 - cfg.min_force)).clamp(0.0, 1.0);
     (n.signum() * shaped * DI_MAX_MAGNITUDE).round() as i32
 }
 
@@ -301,14 +304,89 @@ fn torque_to_magnitude(torque_nm: f32, cfg: &FfbConfig) -> i32 {
 // Controller (owned by the race app; one per window)
 // ---------------------------------------------------------------------------
 
+/// Wrist-safe crash/impact torque slew ceiling (Nm/s); never slows unloading
+/// back toward zero. Matches `worker/public/js/ffb.js`.
+const IMPACT_SLEW_NM_PER_SEC: f32 = 380.0;
+
+/// Per-tick 400 Hz physics telemetry fed into the native FFB DSP pipeline.
+/// Strictly read-only on sim state — mirrors the browser WebHID tactile hints.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FfbTelemetry {
+    /// Raw kernel steering rack torque (Nm) from `sim_ffb_torque()`.
+    pub torque_nm: f32,
+    /// Vehicle speed (m/s).
+    pub speed_mps: f32,
+    /// Normalized steering input in [-1, 1] (+ = left).
+    pub steer_norm: f32,
+    /// Unclamped rim steering position (values with `|raw_steer| > 1.0` engage the
+    /// progressive soft-lock bumpstop spring + one-way endstop damper). Falls back
+    /// to `steer_norm` when `0.0`.
+    pub raw_steer: f32,
+    /// Chassis yaw angular velocity `ang_vel[1]` (rad/s, + = yawing left).
+    pub yaw_rate: f32,
+    /// Normalized brake input in [0, 1].
+    pub brake_norm: f32,
+    /// Suspension compression (m) for [FR, FL, RR, RL].
+    pub susp_comp: [f32; 4],
+    /// Wheel slip angles (rad) for [FR, FL, RR, RL].
+    pub slip_angle: [f32; 4],
+    /// Front wheel slip ratios for [FR, FL].
+    pub front_slip_ratio: [f32; 2],
+    /// Mean front tire grip utilization in [0, 1.4].
+    pub front_util: f32,
+    /// Currently engaged gear from `sim_gear()` (0 if unavailable).
+    pub gear: i32,
+    /// Per-wheel structural damage [0..1] for [FR, FL, RR, RL] from `sim_wheel_damage()`.
+    pub wheel_damage: [f32; 4],
+    /// Optional explicit tire flat-spot severity [0..1] for [FR, FL, RR, RL].
+    /// Combined via `max()` with automatic front lockup flat-spot tracking.
+    pub flat_spot: [f32; 4],
+}
+
+fn smoothstep(x: f32, lo: f32, hi: f32) -> f32 {
+    let t = ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Zero-mean periodic once-per-revolution flat-spot impulse (parity with ffb.js:223-226):
+/// `((1 + cos(phase))/2)^3` has exact integral `5/16` (`0.3125`) over `[0, 2*pi]`,
+/// guaranteeing zero DC steering bias at every wheel speed.
+fn wheel_thump_wave(phase: f32) -> f32 {
+    let u = 0.5 + 0.5 * phase.cos();
+    u * u * u - 0.3125
+}
+
 /// Uniform 400 Hz sampling makes the arithmetic mean a time-weighted mean.
 /// Keep pending ticks across skipped frames, never across a release.
 #[derive(Default)]
 struct RackWindow {
     filter: LowPass,
     sum: f64,
+    tactile_sum: f64,
+    us_sum: f64,
     count: u32,
     release: bool,
+    tactile_active: bool,
+    // 400 Hz DSP state (parity with worker/public/js/ffb.js)
+    prev_steer: Option<f32>,
+    steer_vel: f32,
+    prev_comp: Option<[f32; 4]>,
+    kerb_delta: f32,
+    kerb_hp_prev: f32,
+    kerb_hp_out: f32,
+    understeer: f32,
+    lock_phase: f32,
+    scrub_phase: f32,
+    prev_gear: Option<i32>,
+    shift_kick_nm: f32,
+    prev_bumpstop: f32,
+    bump_jolt: f32,
+    bump_dir: f32,
+    bump_phase: f32,
+    wheel_phase: [f32; 3],
+    auto_flat_spot: [f32; 4],
+    prev_out_nm: f32,
+    has_prev_out: bool,
 }
 
 impl RackWindow {
@@ -330,6 +408,289 @@ impl RackWindow {
         self.count += 1;
     }
 
+    fn sample_telemetry(&mut self, tel: FfbTelemetry, cfg: &FfbConfig) {
+        if self.release {
+            return;
+        }
+        let fade = standstill_scale(tel.speed_mps, cfg.standstill_reduction);
+        if !tel.torque_nm.is_finite() || !tel.speed_mps.is_finite() || fade == 0.0 {
+            self.release = true;
+            return;
+        }
+        let dt = crate::game_loop::DT as f32;
+        let nm = self.filter.step(tel.torque_nm * fade, cfg.smoothing_hz, dt);
+        if !nm.is_finite() {
+            self.release = true;
+            return;
+        }
+
+        self.tactile_active = true;
+        let spd = tel.speed_mps.abs().clamp(0.0, 150.0);
+        let move_gate = (spd / 12.0).min(1.0);
+        let hi_sp = ((spd - 25.0) / 50.0).clamp(0.0, 1.0);
+        let steer = if tel.steer_norm.is_finite() {
+            tel.steer_norm.clamp(-2.5, 2.5)
+        } else {
+            0.0
+        };
+        let yaw_rate = if tel.yaw_rate.is_finite() {
+            tel.yaw_rate.clamp(-8.0, 8.0)
+        } else {
+            0.0
+        };
+        let brake = if tel.brake_norm.is_finite() {
+            tel.brake_norm.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let front_util = if tel.front_util.is_finite() {
+            tel.front_util.clamp(0.0, 1.4)
+        } else {
+            0.0
+        };
+
+        // 1. 400 Hz 8 Hz HPF asymmetric front kerb bump-steer (FL - FR).
+        let (d_fl, d_fr) = if let Some(prev) = self.prev_comp {
+            (
+                (tel.susp_comp[1] - prev[1]) / dt,
+                (tel.susp_comp[0] - prev[0]) / dt,
+            )
+        } else {
+            (0.0, 0.0)
+        };
+        self.prev_comp = Some(tel.susp_comp);
+        let k_diff = ((d_fl - d_fr) * 0.14).clamp(-1.0, 1.0);
+        self.kerb_delta += (k_diff - self.kerb_delta) * 0.25;
+        let kerb_in = self.kerb_delta * fade;
+        let hp_alpha = (-std::f32::consts::TAU * 8.0 * dt).exp();
+        self.kerb_hp_out = hp_alpha * (self.kerb_hp_out + (kerb_in - self.kerb_hp_prev));
+        self.kerb_hp_prev = kerb_in;
+        let kerb_nm = (self.kerb_hp_out * 3.56 * cfg.kerb_vibration_gain * move_gate).clamp(-2.6, 2.6);
+
+        // 2. 400 Hz front brake lockup shudder (16..26 Hz zero-mean sine).
+        let sr_fr = if tel.front_slip_ratio[0].is_finite() { tel.front_slip_ratio[0] } else { 0.0 };
+        let sr_fl = if tel.front_slip_ratio[1].is_finite() { tel.front_slip_ratio[1] } else { 0.0 };
+        let front_min_sr = sr_fr.min(sr_fl);
+        let front_lock = if brake > 0.20 && spd > 6.0 {
+            ((-front_min_sr - 0.13) / 0.24).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let mut lock_nm = 0.0f32;
+        if front_lock > 0.02 && spd > 5.0 {
+            let lock_hz = 16.0 + (spd * 0.14).min(10.0);
+            self.lock_phase = (self.lock_phase + dt * std::f32::consts::TAU * lock_hz) % std::f32::consts::TAU;
+            lock_nm = self.lock_phase.sin() * 0.78 * front_lock * move_gate;
+        }
+
+        // 3. 400 Hz Seat-of-Pants (SoP) yaw-rate gyro (+angVelY -> +Nm countersteer lead).
+        let gyro_nm = (yaw_rate * (0.45 + 0.55 * hi_sp) * move_gate * 1.15).clamp(-2.8, 2.8);
+
+        // 4. Steering-velocity damping (`cfg.damping`) + smooth Coulomb friction (`cfg.friction`).
+        if let Some(prev_s) = self.prev_steer {
+            let raw_vel = ((steer - prev_s) / dt).clamp(-18.0, 18.0);
+            let vel_alpha = 1.0 - (-std::f32::consts::TAU * 35.0 * dt).exp();
+            self.steer_vel += (raw_vel - self.steer_vel) * vel_alpha;
+        }
+        self.prev_steer = Some(steer);
+        let damp_nm = if cfg.damping > 0.0 {
+            let damp_coeff = (1.8 + 4.2 * hi_sp) * cfg.damping;
+            (self.steer_vel * damp_coeff).clamp(-2.4, 2.4)
+        } else {
+            0.0
+        };
+        let fric_nm = if cfg.friction > 0.0 {
+            (cfg.friction * 16.0 * (self.steer_vel / 0.15).tanh()).clamp(-2.0, 2.0)
+        } else {
+            0.0
+        };
+
+        // 4b. Progressive soft-lock endstop spring + one-way damper past |raw_steer| > 1.0
+        // (parity with worker/public/js/ffb.js:682-695).
+        let raw_st = if tel.raw_steer.is_finite() && tel.raw_steer != 0.0 {
+            tel.raw_steer
+        } else {
+            steer
+        };
+        let mut soft_lock_nm = 0.0f32;
+        let abs_raw = raw_st.abs();
+        if abs_raw > 1.0 {
+            let ex = abs_raw - 1.0;
+            let sign = raw_st.signum();
+            let spring_nm = sign * (cfg.max_torque_nm * 1.15).min(ex * 38.0 + ex * ex * 110.0);
+            let into_stop_vel = (sign * self.steer_vel).max(0.0);
+            let stop_damp_nm = sign * (into_stop_vel * 0.85).min(4.0);
+            soft_lock_nm = spring_nm + stop_damp_nm;
+        }
+
+        // 5. Lateral-gated front understeer washout (straight braking never washes out feel).
+        let f_slip_lat = 0.5 * (tel.slip_angle[0].abs() + tel.slip_angle[1].abs());
+        let r_slip_lat = 0.5 * (tel.slip_angle[2].abs() + tel.slip_angle[3].abs());
+        let f_slip_lon = 0.5 * (sr_fr.abs() + sr_fl.abs());
+        let lat_gate = ((f_slip_lat - 0.025) / 0.075).clamp(0.0, 1.0)
+            * (f_slip_lat / f_slip_lat.hypot(f_slip_lon * 0.85).max(0.02));
+        let u_raw = ((f_slip_lat - r_slip_lat - 0.035) * 6.5).max((front_util - 0.94) * 5.0);
+        let u_target = if spd > 8.0 {
+            (u_raw * lat_gate).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.understeer += (u_target - self.understeer) * 0.12;
+        let us_now = self.understeer * fade;
+
+        // 6. 400 Hz peak-grip front tire scrub texture (26..38 Hz).
+        let mut scrub_nm = 0.0f32;
+        if front_util > 0.82 && move_gate > 0.05 {
+            let scrub_hz = 26.0 + (spd * 0.16).min(12.0);
+            self.scrub_phase = (self.scrub_phase + dt * std::f32::consts::TAU * scrub_hz) % std::f32::consts::TAU;
+            scrub_nm = self.scrub_phase.sin()
+                * 0.42
+                * smoothstep(front_util, 0.82, 0.98)
+                * (1.0 - 0.55 * us_now)
+                * move_gate;
+        }
+
+        // 7. Crisp 18 ms sequential dogbox shift kick (strictly <= 0.65 Nm).
+        if tel.gear != 0 {
+            if let Some(pg) = self.prev_gear {
+                if tel.gear != pg {
+                    self.shift_kick_nm = if tel.gear > pg { 0.58 } else { -0.48 };
+                }
+            }
+            self.prev_gear = Some(tel.gear);
+        }
+        let mut shift_nm = 0.0f32;
+        if self.shift_kick_nm.abs() > 1e-4 {
+            shift_nm = self.shift_kick_nm.clamp(-0.65, 0.65);
+            self.shift_kick_nm *= (-dt / 0.018).exp();
+            if self.shift_kick_nm.abs() < 1e-4 {
+                self.shift_kick_nm = 0.0;
+            }
+        }
+
+        // 8. Sharp damped suspension bumpstop / bottoming jolt (0.115..0.145 m race travel).
+        let max_comp = tel.susp_comp[0]
+            .max(tel.susp_comp[1])
+            .max(tel.susp_comp[2])
+            .max(tel.susp_comp[3]);
+        let bs = if max_comp > 0.115 {
+            ((max_comp - 0.115) / 0.030).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let d_bs = bs - self.prev_bumpstop;
+        self.prev_bumpstop = bs;
+        if d_bs > 0.015 && spd > 3.0 {
+            let dir = if kerb_in.abs() > 0.04 {
+                kerb_in.signum()
+            } else if steer.abs() > 0.05 {
+                steer.signum()
+            } else {
+                1.0
+            };
+            let kick = (d_bs * 3.4 + bs * 0.6).min(1.0);
+            if kick > self.bump_jolt {
+                self.bump_jolt = kick;
+                self.bump_dir = dir;
+                self.bump_phase = 0.0;
+            }
+        }
+        let mut susp_bump_nm = 0.0f32;
+        if self.bump_jolt > 1e-3 || (bs > 0.15 && spd > 3.0) {
+            self.bump_phase = (self.bump_phase + dt * std::f32::consts::TAU * 28.0) % std::f32::consts::TAU;
+            let jolt_ring = self.bump_dir * self.bump_phase.cos() * self.bump_jolt * 2.1;
+            let packer_buzz = if bs > 0.15 {
+                (self.bump_phase * 1.25).sin() * (bs - 0.15) * 0.65
+            } else {
+                0.0
+            };
+            susp_bump_nm = ((jolt_ring + packer_buzz) * move_gate).clamp(-2.2, 2.2);
+            self.bump_jolt *= (-dt / 0.032).exp();
+            if self.bump_jolt < 1e-3 {
+                self.bump_jolt = 0.0;
+            }
+        }
+
+        // 8b. Wheel-rotation-locked flat-spot & wheel-damage rhythmic thump (zero-mean;
+        // parity with worker/public/js/ffb.js:717-737). Tracks lockup flat-spots automatically
+        // and honors explicit `tel.flat_spot` / `tel.wheel_damage`.
+        if brake > 0.25 && spd > 10.0 {
+            for (i, sr) in [sr_fr, sr_fl].iter().enumerate() {
+                if *sr < -0.55 {
+                    let sev = ((-*sr - 0.55) / 0.45).clamp(0.0, 1.0);
+                    let spd_fac = (spd / 30.0).min(1.5);
+                    self.auto_flat_spot[i] =
+                        (self.auto_flat_spot[i] + 0.08 * dt * sev * spd_fac).min(1.0);
+                }
+            }
+        }
+        let mut flat_spot_nm = 0.0f32;
+        let wd = [
+            if tel.wheel_damage[0].is_finite() { tel.wheel_damage[0].clamp(0.0, 1.0) } else { 0.0 },
+            if tel.wheel_damage[1].is_finite() { tel.wheel_damage[1].clamp(0.0, 1.0) } else { 0.0 },
+            if tel.wheel_damage[2].is_finite() { tel.wheel_damage[2].clamp(0.0, 1.0) } else { 0.0 },
+            if tel.wheel_damage[3].is_finite() { tel.wheel_damage[3].clamp(0.0, 1.0) } else { 0.0 },
+        ];
+        let fs = [
+            (if tel.flat_spot[0].is_finite() { tel.flat_spot[0].clamp(0.0, 1.0) } else { 0.0 })
+                .max(self.auto_flat_spot[0]),
+            (if tel.flat_spot[1].is_finite() { tel.flat_spot[1].clamp(0.0, 1.0) } else { 0.0 })
+                .max(self.auto_flat_spot[1]),
+            (if tel.flat_spot[2].is_finite() { tel.flat_spot[2].clamp(0.0, 1.0) } else { 0.0 })
+                .max(self.auto_flat_spot[2]),
+            (if tel.flat_spot[3].is_finite() { tel.flat_spot[3].clamp(0.0, 1.0) } else { 0.0 })
+                .max(self.auto_flat_spot[3]),
+        ];
+        let sev_fr = fs[0].max(wd[0] * 0.85);
+        let sev_fl = fs[1].max(wd[1] * 0.85);
+        let sev_rear = fs[2].max(fs[3]).max(wd[2] * 0.5).max(wd[3] * 0.5);
+        let wheel_omega = spd / 0.33;
+        if (sev_fr > 0.01 || sev_fl > 0.01 || sev_rear > 0.01) && wheel_omega > 1.5 && spd > 1.5 {
+            let st_bias = steer.clamp(-1.0, 1.0) * 0.04;
+            let tau = std::f32::consts::TAU;
+            self.wheel_phase[0] = (self.wheel_phase[0] + wheel_omega * (1.0 + st_bias) * dt) % tau;
+            self.wheel_phase[1] = (self.wheel_phase[1] + wheel_omega * (1.0 - st_bias) * dt) % tau;
+            self.wheel_phase[2] = (self.wheel_phase[2] + wheel_omega * dt) % tau;
+            let roll_gate = (spd / 10.0).min(1.0);
+            let thump_fr = if sev_fr > 0.01 {
+                wheel_thump_wave(self.wheel_phase[0]) * sev_fr
+            } else {
+                0.0
+            };
+            let thump_fl = if sev_fl > 0.01 {
+                wheel_thump_wave(self.wheel_phase[1]) * sev_fl
+            } else {
+                0.0
+            };
+            let thump_r = if sev_rear > 0.01 {
+                wheel_thump_wave(self.wheel_phase[2]) * sev_rear
+            } else {
+                0.0
+            };
+            flat_spot_nm =
+                (((thump_fr - thump_fl) * 2.15 + thump_r * 0.45) * roll_gate).clamp(-2.2, 2.2);
+        }
+
+        let tactile_nm = kerb_nm
+            + lock_nm
+            + gyro_nm
+            + damp_nm
+            + fric_nm
+            + soft_lock_nm
+            + scrub_nm
+            + shift_nm
+            + susp_bump_nm
+            + flat_spot_nm;
+        if !tactile_nm.is_finite() {
+            self.release = true;
+            return;
+        }
+        self.sum += f64::from(nm);
+        self.tactile_sum += f64::from(tactile_nm);
+        self.us_sum += f64::from(us_now);
+        self.count += 1;
+    }
+
     fn command(&mut self, cfg: &FfbConfig, limiter: &mut RateLimiter, now: Instant) -> Option<i32> {
         if self.release {
             *self = Self::default();
@@ -338,10 +699,38 @@ impl RackWindow {
         if self.count == 0 || !limiter.ready(now) {
             return None;
         }
-        let mean = (self.sum / f64::from(self.count)) as f32;
+        let count_f = f64::from(self.count);
+        let mean_nm = (self.sum / count_f) as f32;
+        let mean_tactile = (self.tactile_sum / count_f) as f32;
+        let mean_us = (self.us_sum / count_f) as f32;
+        let interval_sec = (count_f * crate::game_loop::DT) as f32;
         self.sum = 0.0;
+        self.tactile_sum = 0.0;
+        self.us_sum = 0.0;
         self.count = 0;
-        Some(torque_to_magnitude(mean, cfg))
+
+        let mut eff_nm = mean_nm;
+        if self.tactile_active {
+            // Smooth high-slip front understeer lightness drop (up to 22% at default gain 1.0).
+            let us_drop = (0.22 * cfg.understeer_drop * mean_us * mean_us).clamp(0.0, 0.45);
+            eff_nm = mean_nm * (1.0 - us_drop) + mean_tactile;
+
+            // Wrist-safe 380 Nm/s torque slew limiter (never slows unloading back toward zero).
+            if self.has_prev_out {
+                let prev = self.prev_out_nm;
+                let delta = eff_nm - prev;
+                let toward_zero = eff_nm.abs() < prev.abs() && eff_nm * prev >= 0.0;
+                if !toward_zero {
+                    let max_step = IMPACT_SLEW_NM_PER_SEC * interval_sec.max(crate::game_loop::DT as f32);
+                    if delta.abs() > max_step {
+                        eff_nm = prev + delta.signum() * max_step;
+                    }
+                }
+            }
+            self.prev_out_nm = eff_nm;
+            self.has_prev_out = true;
+        }
+        Some(torque_to_magnitude(eff_nm, cfg))
     }
 }
 
@@ -402,8 +791,14 @@ impl Ffb {
         self.device.is_some()
     }
 
+    #[allow(dead_code)]
     pub fn sample(&mut self, torque_nm: f32, speed: f32) {
         self.rack.sample(torque_nm, speed, &self.cfg);
+    }
+
+    /// Sample full 400 Hz physics telemetry through the native FFB DSP pipeline.
+    pub fn sample_telemetry(&mut self, tel: FfbTelemetry) {
+        self.rack.sample_telemetry(tel, &self.cfg);
     }
 
     pub fn release(&mut self) {
@@ -905,10 +1300,15 @@ update_hz            = 400
 
     #[test]
     fn min_force_floor_lifts_small_signals() {
-        // 0.01 Nm -> n ~= 0.0010625: above noise eps, so floored near 2%.
-        let m = torque_to_magnitude(0.01, &cfg());
-        assert!(m >= 200, "floor not applied: {m}");
-        // but numeric dust below the noise eps stays exactly zero
+        // Smooth center ramp below |n| = 0.015 (eliminates step discontinuity):
+        // 0.01 Nm -> a ~= 0.0010625, ramp = a / 0.015 ~= 0.07083 -> shaped ~= 0.00246 -> ~25.
+        let m_tiny = torque_to_magnitude(0.01, &cfg());
+        let m_mid = torque_to_magnitude(0.07, &cfg());
+        let m_full = torque_to_magnitude(0.15, &cfg()); // a = 0.0159375 >= 0.015 -> full 2% floor
+        assert!(m_tiny > 10 && m_tiny < 80, "smooth center ramp expected below 0.015: {m_tiny}");
+        assert!(m_mid > m_tiny && m_full > m_mid, "monotonic ramp-in: {m_tiny} < {m_mid} < {m_full}");
+        assert!(m_full >= 350, "full min_force floor at |n| >= 0.015: {m_full}");
+        // numeric dust below the noise eps stays exactly zero
         assert_eq!(torque_to_magnitude(1e-6, &cfg()), 0);
         // min_force = 0 keeps pure proportional mapping
         let mut c = cfg();
@@ -967,5 +1367,340 @@ update_hz            = 400
         assert!(rl.ready(t0 + Duration::from_millis(10)));
         assert!(!rl.ready(t0 + Duration::from_millis(19)));
         assert!(rl.ready(t0 + Duration::from_millis(25)));
+    }
+
+    // -- 400 Hz telemetry DSP parity ([C7]) ----------------------------------
+
+    fn base_tel() -> FfbTelemetry {
+        FfbTelemetry {
+            speed_mps: 30.0,
+            susp_comp: [0.042, 0.042, 0.046, 0.046],
+            gear: 3,
+            ..FfbTelemetry::default()
+        }
+    }
+
+    #[test]
+    fn telemetry_damping_and_friction_oppose_steering_velocity() {
+        let now = Instant::now();
+        // Zero damping & friction yields zero force during a steer ramp with 0 rack Nm.
+        let c_zero = FfbConfig {
+            gain: 1.0,
+            min_force: 0.0,
+            damping: 0.0,
+            friction: 0.0,
+            ..FfbConfig::default()
+        };
+        let mut r_zero = RackWindow::default();
+        let mut lim = RateLimiter::new(Duration::ZERO);
+        for k in 0..20 {
+            let mut tel = base_tel();
+            tel.steer_norm = (k as f32) * 0.005;
+            r_zero.sample_telemetry(tel, &c_zero);
+        }
+        assert_eq!(r_zero.command(&c_zero, &mut lim, now), Some(0));
+
+        // Nonzero damping adds positive opposing Nm when turning left (+steer_vel).
+        let c_damp = FfbConfig { damping: 0.35, friction: 0.0, ..c_zero.clone() };
+        let mut r_damp = RackWindow::default();
+        let mut lim_d = RateLimiter::new(Duration::ZERO);
+        for k in 0..20 {
+            let mut tel = base_tel();
+            tel.steer_norm = (k as f32) * 0.005;
+            r_damp.sample_telemetry(tel, &c_damp);
+        }
+        let mag_damp = r_damp.command(&c_damp, &mut lim_d, now).unwrap();
+        assert!(mag_damp > 300, "damping should oppose +steer_vel, got {mag_damp}");
+
+        // Nonzero Coulomb friction also opposes steering motion independently of damping.
+        let c_fric = FfbConfig { damping: 0.0, friction: 0.08, ..c_zero };
+        let mut r_fric = RackWindow::default();
+        let mut lim_f = RateLimiter::new(Duration::ZERO);
+        for k in 0..20 {
+            let mut tel = base_tel();
+            tel.steer_norm = (k as f32) * 0.005;
+            r_fric.sample_telemetry(tel, &c_fric);
+        }
+        let mag_fric = r_fric.command(&c_fric, &mut lim_f, now).unwrap();
+        assert!(mag_fric > 200, "friction should oppose +steer_vel, got {mag_fric}");
+    }
+
+    #[test]
+    fn telemetry_kerb_hpf_fires_on_asymmetric_impulse_and_decays_to_zero() {
+        let now = Instant::now();
+        let c = FfbConfig {
+            gain: 1.0,
+            min_force: 0.0,
+            damping: 0.0,
+            friction: 0.0,
+            kerb_vibration_gain: 0.8,
+            ..FfbConfig::default()
+        };
+        let mut rack = RackWindow::default();
+        let mut lim = RateLimiter::new(Duration::ZERO);
+        // Prime steady baseline
+        rack.sample_telemetry(base_tel(), &c);
+        let _ = rack.command(&c, &mut lim, now);
+        // Asymmetric FL kerb hit (+20 mm on FL, 0 on FR)
+        let mut hit = base_tel();
+        hit.susp_comp[1] = 0.062;
+        rack.sample_telemetry(hit, &c);
+        let impulse = rack.command(&c, &mut lim, now).unwrap();
+        assert!(impulse.abs() > 150, "asymmetric kerb hit must kick rack, got {impulse}");
+        // Hold constant compression for 200 ticks (0.5 s): 8 Hz HPF must decay DC offset to ~0
+        for _ in 0..200 {
+            rack.sample_telemetry(hit, &c);
+            let _ = rack.command(&c, &mut lim, now);
+        }
+        rack.sample_telemetry(hit, &c);
+        let settled = rack.command(&c, &mut lim, now).unwrap();
+        assert!(settled.abs() < 5, "steady kerb offset must decay via HPF, got {settled}");
+    }
+
+    #[test]
+    fn telemetry_understeer_drop_lightens_cornering_and_ignores_straight_braking() {
+        let now = Instant::now();
+        let c_on = FfbConfig {
+            gain: 1.0,
+            min_force: 0.0,
+            damping: 0.0,
+            friction: 0.0,
+            understeer_drop: 1.0,
+            ..FfbConfig::default()
+        };
+        let c_off = FfbConfig { understeer_drop: 0.0, ..c_on.clone() };
+        let mut r_on = RackWindow::default();
+        let mut r_off = RackWindow::default();
+        let mut lim1 = RateLimiter::new(Duration::ZERO);
+        let mut lim2 = RateLimiter::new(Duration::ZERO);
+
+        let mut tel = base_tel();
+        tel.torque_nm = 10.0;
+        tel.slip_angle = [0.22, 0.22, 0.05, 0.05]; // heavy front understeer
+        tel.front_util = 1.0;
+        for _ in 0..60 {
+            r_on.sample_telemetry(tel, &c_on);
+            r_off.sample_telemetry(tel, &c_off);
+            let _ = r_on.command(&c_on, &mut lim1, now);
+            let _ = r_off.command(&c_off, &mut lim2, now);
+        }
+        r_on.sample_telemetry(tel, &c_on);
+        r_off.sample_telemetry(tel, &c_off);
+        let m_on = r_on.command(&c_on, &mut lim1, now).unwrap();
+        let m_off = r_off.command(&c_off, &mut lim2, now).unwrap();
+        assert!(
+            m_on < m_off - 800,
+            "understeer_drop=1.0 must lighten steady torque ({m_on} vs {m_off})"
+        );
+
+        // Straight-line hard braking (slip_angle == 0) must NOT wash out torque.
+        let mut r_brk = RackWindow::default();
+        let mut lim3 = RateLimiter::new(Duration::ZERO);
+        let mut brk = base_tel();
+        brk.torque_nm = 10.0;
+        brk.brake_norm = 0.9;
+        brk.front_slip_ratio = [-0.15, -0.15];
+        brk.front_util = 1.0;
+        for _ in 0..60 {
+            r_brk.sample_telemetry(brk, &c_on);
+            let _ = r_brk.command(&c_on, &mut lim3, now);
+        }
+        r_brk.sample_telemetry(brk, &c_on);
+        let m_brk = r_brk.command(&c_on, &mut lim3, now).unwrap();
+        assert!((m_brk - m_off).abs() < 300, "straight braking must not trigger understeer washout ({m_brk} vs {m_off})");
+    }
+
+    #[test]
+    fn telemetry_sop_gyro_lockup_shift_bumpstop_and_slew_limiter() {
+        let now = Instant::now();
+        let c = FfbConfig {
+            gain: 1.0,
+            min_force: 0.0,
+            damping: 0.0,
+            friction: 0.0,
+            kerb_vibration_gain: 0.0,
+            understeer_drop: 0.0,
+            ..FfbConfig::default()
+        };
+
+        // SoP yaw-rate gyro: +yaw_rate adds +Nm countersteer lead.
+        let mut r_gyro = RackWindow::default();
+        let mut lim = RateLimiter::new(Duration::ZERO);
+        let mut tg = base_tel();
+        tg.yaw_rate = 1.5;
+        r_gyro.sample_telemetry(tg, &c);
+        let m_gyro = r_gyro.command(&c, &mut lim, now).unwrap();
+        assert!(m_gyro > 300, "SoP gyro must lead countersteer, got {m_gyro}");
+
+        // Front brake lockup shudder oscillates with zero mean (both + and - peaks).
+        let mut r_lk = RackWindow::default();
+        let mut lim_lk = RateLimiter::new(Duration::ZERO);
+        let mut tlk = base_tel();
+        tlk.brake_norm = 1.0;
+        tlk.front_slip_ratio = [-0.95, -0.95];
+        let mut lo = 0i32;
+        let mut hi = 0i32;
+        for _ in 0..80 {
+            r_lk.sample_telemetry(tlk, &c);
+            let m = r_lk.command(&c, &mut lim_lk, now).unwrap();
+            lo = lo.min(m);
+            hi = hi.max(m);
+        }
+        assert!(hi > 200 && lo < -200, "lockup shudder must oscillate symmetrically: [{lo}, {hi}]");
+
+        // Sequential shift kick on gear change (<= 0.65 Nm, decays over 18 ms).
+        let mut r_sh = RackWindow::default();
+        let mut lim_sh = RateLimiter::new(Duration::ZERO);
+        let mut tsh = base_tel();
+        tsh.gear = 2;
+        r_sh.sample_telemetry(tsh, &c);
+        assert_eq!(r_sh.command(&c, &mut lim_sh, now), Some(0));
+        tsh.gear = 3;
+        r_sh.sample_telemetry(tsh, &c);
+        let m_sh = r_sh.command(&c, &mut lim_sh, now).unwrap();
+        assert!(m_sh > 200 && m_sh <= 400, "upshift kick expected ~0.58 Nm (~322 mag), got {m_sh}");
+
+        // Suspension bumpstop jolt past 0.115 m compression.
+        let mut r_bs = RackWindow::default();
+        let mut lim_bs = RateLimiter::new(Duration::ZERO);
+        let mut tbs = base_tel();
+        r_bs.sample_telemetry(tbs, &c);
+        let _ = r_bs.command(&c, &mut lim_bs, now);
+        tbs.susp_comp[0] = 0.135;
+        r_bs.sample_telemetry(tbs, &c);
+        let m_bs = r_bs.command(&c, &mut lim_bs, now).unwrap();
+        assert!(m_bs.abs() > 300, "bumpstop compression past 0.115 m must jolt rack, got {m_bs}");
+
+        // Wrist-safe 380 Nm/s slew limiter caps sudden upward crash spikes but NEVER slows unloading toward zero.
+        let mut r_sl = RackWindow::default();
+        let mut lim_sl = RateLimiter::new(Duration::ZERO);
+        let mut t0 = base_tel();
+        t0.torque_nm = 0.0;
+        r_sl.sample_telemetry(t0, &c);
+        let _ = r_sl.command(&c, &mut lim_sl, now);
+        // Huge 18 Nm 1-tick crash spike: limited to 380 * 0.0025 = 0.95 Nm (~528 mag)!
+        let mut tspike = base_tel();
+        tspike.torque_nm = 18.0;
+        let c_fast = FfbConfig { smoothing_hz: 1000.0, ..c };
+        r_sl.sample_telemetry(tspike, &c_fast);
+        let m_spike = r_sl.command(&c_fast, &mut lim_sl, now).unwrap();
+        assert!(m_spike <= 600, "slew limiter must cap 1-tick crash spike, got {m_spike}");
+        // Unloading back to 0.0 Nm from steady high torque must NOT be slowed down.
+        for _ in 0..40 {
+            r_sl.sample_telemetry(tspike, &c_fast);
+            let _ = r_sl.command(&c_fast, &mut lim_sl, now);
+        }
+        let mut tdrop = base_tel();
+        tdrop.torque_nm = 0.0;
+        r_sl.sample_telemetry(tdrop, &c_fast);
+        let m_drop = r_sl.command(&c_fast, &mut lim_sl, now).unwrap();
+        assert!(m_drop < 1000, "unloading toward zero must never be slew-limited, got {m_drop}");
+    }
+
+    #[test]
+    fn telemetry_soft_lock_endstop_opposes_over_rotation_only() {
+        let now = Instant::now();
+        let c = FfbConfig {
+            gain: 1.0,
+            min_force: 0.0,
+            damping: 0.0,
+            friction: 0.0,
+            kerb_vibration_gain: 0.0,
+            understeer_drop: 0.0,
+            ..FfbConfig::default()
+        };
+
+        // Strictly inactive inside |raw_steer| <= 1.0.
+        let mut r_in = RackWindow::default();
+        let mut lim = RateLimiter::new(Duration::ZERO);
+        let mut t = base_tel();
+        t.steer_norm = 1.0;
+        t.raw_steer = 1.0;
+        r_in.sample_telemetry(t, &c);
+        assert_eq!(r_in.command(&c, &mut lim, now), Some(0));
+
+        // Strongly opposes over-rotation past +1.0 and symmetrically past -1.0.
+        let mut r_pos = RackWindow::default();
+        let mut lim_pos = RateLimiter::new(Duration::ZERO);
+        let mut tp = base_tel();
+        tp.steer_norm = 1.0;
+        tp.raw_steer = 1.15;
+        // Run enough ticks for slew limiter to settle on full endstop spring force.
+        let mut m_pos = 0;
+        for _ in 0..16 {
+            r_pos.sample_telemetry(tp, &c);
+            m_pos = r_pos.command(&c, &mut lim_pos, now).unwrap();
+        }
+        assert!(m_pos > 3500, "positive over-rotation must produce strong +Nm endstop, got {m_pos}");
+
+        let mut r_neg = RackWindow::default();
+        let mut lim_neg = RateLimiter::new(Duration::ZERO);
+        let mut tn = base_tel();
+        tn.steer_norm = -1.0;
+        tn.raw_steer = -1.15;
+        let mut m_neg = 0;
+        for _ in 0..16 {
+            r_neg.sample_telemetry(tn, &c);
+            m_neg = r_neg.command(&c, &mut lim_neg, now).unwrap();
+        }
+        assert_eq!(m_neg, -m_pos, "soft-lock endstop must be odd-symmetric: {m_pos} vs {m_neg}");
+    }
+
+    #[test]
+    fn telemetry_wheel_phase_flat_spot_and_damage_thump_is_zero_mean() {
+        let now = Instant::now();
+        let c = FfbConfig {
+            gain: 1.0,
+            min_force: 0.0,
+            damping: 0.0,
+            friction: 0.0,
+            kerb_vibration_gain: 0.0,
+            understeer_drop: 0.0,
+            ..FfbConfig::default()
+        };
+
+        // Pick speed so one wheel revolution = exact integer tick count (N = 40 ticks -> 0.10 s):
+        // omega = 2*pi / 0.10 = 62.83185 rad/s -> speed = omega * 0.33 = 20.73451 m/s.
+        let speed_exact = (std::f32::consts::TAU / 0.10) * 0.33;
+
+        // Asymmetric FR wheel damage -> rhythmic zero-mean thump over 10 exact revolutions.
+        let mut r_fr = RackWindow::default();
+        let mut lim_fr = RateLimiter::new(Duration::ZERO);
+        let mut t_fr = base_tel();
+        t_fr.speed_mps = speed_exact;
+        t_fr.wheel_damage = [0.8, 0.0, 0.0, 0.0];
+        let mut sum_fr = 0i64;
+        let mut hi_fr = 0i32;
+        let mut lo_fr = 0i32;
+        for _ in 0..400 {
+            r_fr.sample_telemetry(t_fr, &c);
+            let m = r_fr.command(&c, &mut lim_fr, now).unwrap();
+            sum_fr += i64::from(m);
+            hi_fr = hi_fr.max(m);
+            lo_fr = lo_fr.min(m);
+        }
+        let mean_fr = (sum_fr as f32) / 400.0;
+        assert!(hi_fr > 400 && lo_fr < -150, "FR wheel damage must thump rhythmically: [{lo_fr}, {hi_fr}]");
+        assert!(mean_fr.abs() < 25.0, "wheel thump must be zero-mean across revolutions, got {mean_fr}");
+
+        // Asymmetric FL flat-spot has opposite polarity to FR!
+        let mut r_fl = RackWindow::default();
+        let mut lim_fl = RateLimiter::new(Duration::ZERO);
+        let mut t_fl = base_tel();
+        t_fl.speed_mps = speed_exact;
+        t_fl.flat_spot = [0.0, 0.8, 0.0, 0.0];
+        let mut hi_fl = 0i32;
+        let mut lo_fl = 0i32;
+        let mut sum_fl = 0i64;
+        for _ in 0..400 {
+            r_fl.sample_telemetry(t_fl, &c);
+            let m = r_fl.command(&c, &mut lim_fl, now).unwrap();
+            sum_fl += i64::from(m);
+            hi_fl = hi_fl.max(m);
+            lo_fl = lo_fl.min(m);
+        }
+        let mean_fl = (sum_fl as f32) / 400.0;
+        assert!(lo_fl < -400 && hi_fl > 150, "FL flat-spot must thump with opposite polarity: [{lo_fl}, {hi_fl}]");
+        assert!(mean_fl.abs() < 25.0, "FL flat-spot thump must be zero-mean, got {mean_fl}");
     }
 }
