@@ -127,18 +127,57 @@ export class RackTrace {
     this.rack = new Float32Array(limit);
     this.speed = new Float32Array(limit);
     this.steer = new Int16Array(limit);
+    // 0..25.6 Nm histogram in 0.1 Nm bins (256 buckets) for 1-click iRacing Auto-FFB
+    this.hist = new Uint32Array(256);
+    this.histSamples = 0;
     this.clear();
   }
 
-  clear() { this.length = this.peak = 0; }
+  clear() {
+    this.length = this.peak = 0;
+    this.hist.fill(0);
+    this.histSamples = 0;
+  }
 
-  record(nm, speed, steer) {
-    if (this.length >= this.rack.length) return;
-    const i = this.length++;
-    this.rack[i] = nm;
-    this.speed[i] = speed;
-    this.steer[i] = steer;
-    this.peak = Math.max(this.peak, Math.abs(nm));
+  record(nm, speed, steer, crashing = false) {
+    const absNm = Math.abs(nm);
+    if (this.length < this.rack.length) {
+      const i = this.length++;
+      this.rack[i] = nm;
+      this.speed[i] = speed;
+      this.steer[i] = steer;
+      this.peak = Math.max(this.peak, absNm);
+    }
+    // Accumulate clean-driving |rackNm| distribution (speed > 15 m/s, not crashing)
+    if (!crashing && Number.isFinite(absNm) && Number.isFinite(speed) && speed > 15) {
+      const bin = Math.min(255, Math.floor(absNm * 10));
+      this.hist[bin]++;
+      this.histSamples++;
+    }
+  }
+
+  /**
+   * 1-click iRacing-style Auto-FFB calibration:
+   * returns clamp(P98(|rackNm|) / 0.92, 4.5, 24.0), or null if fewer than 400 clean samples.
+   */
+  computeAutoFfbMaxNm() {
+    const n = this.histSamples;
+    if (n < 400) return null;
+    const target = Math.ceil(n * 0.98);
+    const hist = this.hist;
+    let cum = 0;
+    let p98Nm = 25.55;
+    for (let bin = 0; bin < 256; bin++) {
+      const c = hist[bin];
+      if (!c) continue;
+      cum += c;
+      if (cum >= target) {
+        p98Nm = (bin + 0.5) * 0.1;
+        break;
+      }
+    }
+    const maxNm = p98Nm / 0.92;
+    return Math.max(4.5, Math.min(24.0, maxNm));
   }
 
   // Plot min and max in each column. Sampling a single point per pixel
@@ -200,8 +239,19 @@ export class TelemetryHUD {
     this.traceThrottle = new Float32Array(TRACE_LEN);
     this.traceBrake = new Float32Array(TRACE_LEN);
     this.traceSteer = new Float32Array(TRACE_LEN);
+    // Pre-allocated Ghost/PB reference pedal overlay ring buffers (NaN = unavailable)
+    this.traceRefBrake = new Float32Array(TRACE_LEN);
+    this.traceRefThrottle = new Float32Array(TRACE_LEN);
+    this.traceRefBrake.fill(NaN);
+    this.traceRefThrottle.fill(NaN);
+    this.hasRefTrace = false;
+    this._pendingRefBrake = NaN;
+    this._pendingRefThrottle = NaN;
     this.head = 0;
     this.count = 0;
+    // Smoothed Understeer (-1) / Sweet Spot (0) / Oversteer (+1) slip-balance telemetry
+    this.slipBalance = 0;
+    this.slipDelta = 0; // slipFront - slipRear (rad; >0 = understeer, <0 = oversteer)
 
     this.gTrailLat = new Float32Array(TRAIL_LEN);
     this.gTrailLon = new Float32Array(TRAIL_LEN);
@@ -264,6 +314,13 @@ export class TelemetryHUD {
   resetLap(state) {
     this.head = 0;
     this.count = 0;
+    this.traceRefBrake.fill(NaN);
+    this.traceRefThrottle.fill(NaN);
+    this.hasRefTrace = false;
+    this._pendingRefBrake = NaN;
+    this._pendingRefThrottle = NaN;
+    this.slipBalance = 0;
+    this.slipDelta = 0;
     this.gTrailHead = 0;
     this.gTrailCount = 0;
     this.latG = 0;
@@ -303,9 +360,20 @@ export class TelemetryHUD {
     this._doneRowsCache = null;
   }
 
+  /** Optional zero-alloc setter for live ghost/PB reference pedal values (0..1 or null). */
+  setReferencePedals(refBrake = null, refThrottle = null) {
+    this._pendingRefBrake = refBrake !== null && Number.isFinite(refBrake)
+      ? Math.max(0, Math.min(1, refBrake))
+      : NaN;
+    this._pendingRefThrottle = refThrottle !== null && Number.isFinite(refThrottle)
+      ? Math.max(0, Math.min(1, refThrottle))
+      : NaN;
+  }
+
   // Sample in the physics loop. The HUD gets a four-second history regardless
   // of screen refresh. Export every twentieth tick plus the exact finish.
-  record(state, tick, q, sim, ffb, finished) {
+  // Optional 7th/8th args accept `(refBrake, refThrottle)` (0..1 or null) OR a `{ brake, throttle }` ref object.
+  record(state, tick, q, sim, ffb, finished, refBrake = undefined, refThrottle = undefined) {
     if (tick % (TICK_RATE / TRACE_HZ) && !finished) return;
     const dt = (tick - this.lastTick) / TICK_RATE;
     this.lastTick = tick;
@@ -314,8 +382,8 @@ export class TelemetryHUD {
     const steer = this.steer = q.steer / 32767;
     let lockup = false;
     let preLock = false;
+    const wheels = state.wheels;
     if (brake > 0 && state.speed * 3.6 >= 10) {
-      const wheels = state.wheels;
       const lockThresh = sim?.wet ? -0.35 : -0.45;
       const preThresh = sim?.wet ? -0.11 : -0.16;
       for (let i = 0; i < 4; i++) {
@@ -331,6 +399,39 @@ export class TelemetryHUD {
     }
     this.lockup = lockup;
     this.preLock = preLock;
+
+    // Front vs. Rear slip-angle balance (negative = Understeer, positive = Oversteer)
+    if (wheels?.length >= 4 && state.speed > 6) {
+      let fSum = 0, fCnt = 0, rSum = 0, rCnt = 0;
+      for (let i = 0; i < 2; i++) {
+        const w = wheels[i];
+        if (w && w.compression > 0.005 && Number.isFinite(w.slipAngle)) {
+          fSum += Math.abs(w.slipAngle);
+          fCnt++;
+        }
+      }
+      for (let i = 2; i < 4; i++) {
+        const w = wheels[i];
+        if (w && w.compression > 0.005 && Number.isFinite(w.slipAngle)) {
+          rSum += Math.abs(w.slipAngle);
+          rCnt++;
+        }
+      }
+      const slipFront = fCnt > 0 ? fSum / fCnt : 0;
+      const slipRear = rCnt > 0 ? rSum / rCnt : 0;
+      const rawDelta = slipFront - slipRear; // >0 understeer, <0 oversteer
+      this.slipDelta = rawDelta;
+      const totalSlip = slipFront + slipRear;
+      const gate = Math.max(0, Math.min(1, (totalSlip - 0.014) / 0.024)) * Math.min(1, (state.speed - 6) / 10);
+      const targetBal = Math.max(-1, Math.min(1, (-rawDelta / 0.095) * gate));
+      const balAlpha = dt > 0 ? (1 - Math.exp(-14 * Math.min(dt, 0.1))) : 0.25;
+      this.slipBalance += (targetBal - this.slipBalance) * balAlpha;
+    } else {
+      this.slipDelta = 0;
+      const decayAlpha = dt > 0 ? (1 - Math.exp(-10 * Math.min(dt, 0.1))) : 0.2;
+      this.slipBalance *= (1 - decayAlpha);
+      if (Math.abs(this.slipBalance) < 1e-4) this.slipBalance = 0;
+    }
 
     // World velocity delta rotated into car-local axes via inverse chassis quat
     const v = state.linVel;
@@ -360,9 +461,31 @@ export class TelemetryHUD {
     this.prevVel[2] = v[2];
     this.hasPrevVel = true;
 
+    let rBrk = NaN;
+    let rThr = NaN;
+    if (refBrake !== undefined) {
+      if (refBrake !== null && typeof refBrake === "object") {
+        const b = refBrake.brake ?? refBrake.refBrake;
+        const t = refBrake.throttle ?? refBrake.refThrottle;
+        if (b !== null && Number.isFinite(b)) rBrk = Math.max(0, Math.min(1, b));
+        if (t !== null && Number.isFinite(t)) rThr = Math.max(0, Math.min(1, t));
+      } else {
+        if (refBrake !== null && Number.isFinite(refBrake)) rBrk = Math.max(0, Math.min(1, refBrake));
+        if (refThrottle !== undefined && refThrottle !== null && Number.isFinite(refThrottle)) {
+          rThr = Math.max(0, Math.min(1, refThrottle));
+        }
+      }
+    } else {
+      rBrk = this._pendingRefBrake;
+      rThr = this._pendingRefThrottle;
+    }
+
     this.traceThrottle[this.head] = throttle;
     this.traceBrake[this.head] = brake;
     this.traceSteer[this.head] = steer;
+    this.traceRefBrake[this.head] = rBrk;
+    this.traceRefThrottle[this.head] = rThr;
+    if (Number.isFinite(rBrk) || Number.isFinite(rThr)) this.hasRefTrace = true;
     this.head = (this.head + 1) % TRACE_LEN;
     if (this.count < TRACE_LEN) this.count++;
     this.gTrailLat[this.gTrailHead] = this.latG;
@@ -380,7 +503,6 @@ export class TelemetryHUD {
     const base = this._lapCount * ROW_STRIDE;
     const buf = this._lapBuf;
     const corners = driverWheelIndices(state);
-    const wheels = state.wheels;
     const ffbCommand = ffb?.command ?? null;
     buf[base] = tick;
     buf[base + 1] = finished ? 1 : state.lapProgress;
@@ -432,6 +554,11 @@ export class TelemetryHUD {
   syncFromTape(tape, wet = false) {
     if (!tape || !tape.ticks) {
       this.head = this.count = 0;
+      this.traceRefBrake.fill(NaN);
+      this.traceRefThrottle.fill(NaN);
+      this.hasRefTrace = false;
+      this.slipBalance = 0;
+      this.slipDelta = 0;
       this.gTrailHead = this.gTrailCount = 0;
       this.throttle = this.brake = this.steer = 0;
       this.latG = this.lonG = this.peakG = 0;
@@ -470,6 +597,8 @@ export class TelemetryHUD {
     const tThr = this.traceThrottle;
     const tBrk = this.traceBrake;
     const tStr = this.traceSteer;
+    const tRefB = this.traceRefBrake;
+    const tRefT = this.traceRefThrottle;
     for (let i = 0; i < samples; i++) {
       const tick = startTick + i * TAPE_STRIDE;
       const rec = Math.min(maxRec, Math.max(0, tick - 1));
@@ -477,14 +606,17 @@ export class TelemetryHUD {
       tStr[i] = ticks.getInt16(o, true) / 32767;
       tThr[i] = ticks.getUint16(o + 2, true) / 65535;
       tBrk[i] = ticks.getUint16(o + 4, true) / 65535;
+      tRefB[i] = NaN;
+      tRefT[i] = NaN;
     }
+    this.hasRefTrace = false;
     this.count = samples;
     this.head = samples % TRACE_LEN;
     this.steer = tStr[samples - 1];
     this.throttle = tThr[samples - 1];
     this.brake = tBrk[samples - 1];
 
-    // 2. Lockup / pre-lock readout from current replay frame
+    // 2. Lockup / pre-lock & slip-balance readout from current replay frame
     let lockup = false;
     let preLock = false;
     const curr = tape.curr;
@@ -506,6 +638,17 @@ export class TelemetryHUD {
     }
     this.lockup = lockup;
     this.preLock = preLock;
+    if (curr?.wheels?.length >= 4 && curr.speed > 6) {
+      const w = curr.wheels;
+      const sf = 0.5 * (Math.abs(w[0].slipAngle || 0) + Math.abs(w[1].slipAngle || 0));
+      const sr = 0.5 * (Math.abs(w[2].slipAngle || 0) + Math.abs(w[3].slipAngle || 0));
+      this.slipDelta = sf - sr;
+      const gate = Math.max(0, Math.min(1, (sf + sr - 0.014) / 0.024));
+      this.slipBalance = Math.max(-1, Math.min(1, (-(sf - sr) / 0.095) * gate));
+    } else {
+      this.slipDelta = 0;
+      this.slipBalance = 0;
+    }
 
     // 3. Spike-free G-force & 45-sample breadcrumb trail directly from 100 Hz snapshots
     const dv = tape._view;
@@ -769,6 +912,38 @@ export class TelemetryHUD {
     c.textAlign = "left";
   }
 
+  _drawRefSeries(ctx, arr, color, gx, gy, gw, gh, yOffset, yScale, lw = 1.3) {
+    if (this.count < 2) return;
+    ctx.save();
+    ctx.setLineDash?.([4, 3]);
+    ctx.beginPath();
+    let inSeg = false;
+    let anySeg = false;
+    for (let i = 0; i < this.count; i++) {
+      const idx = (this.head - this.count + i + TRACE_LEN) % TRACE_LEN;
+      const v = arr[idx];
+      if (!Number.isFinite(v)) {
+        inSeg = false;
+        continue;
+      }
+      const x = gx + (i / (TRACE_LEN - 1)) * gw;
+      const y = gy + gh * (yOffset - v * yScale);
+      if (!inSeg) {
+        ctx.moveTo(x, y);
+        inSeg = true;
+      } else {
+        ctx.lineTo(x, y);
+        anySeg = true;
+      }
+    }
+    if (anySeg) {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = lw;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
   _drawSeries(ctx, arr, color, gx, gy, gw, gh, yOffset, yScale, lw = 1.6) {
     if (this.count < 2) return;
     ctx.beginPath();
@@ -805,6 +980,47 @@ export class TelemetryHUD {
 
     // ---- 1. Rolling 4s Pedal & Steering Trace (left 168 px) ----------------
     const gx = 6, gy = 14, gw = 158, gh = 78;
+
+    // ---- 1a. Compact Understeer / Oversteer Slip-Balance Bar (top header y=2..10) ----
+    const bal = Math.max(-1, Math.min(1, this.slipBalance || 0));
+    const absBal = Math.abs(bal);
+    const sbX = gx + 15;
+    const sbW = gw - 30;
+    const sbY = 4;
+    const sbH = 4;
+    const sbMid = sbX + sbW * 0.5;
+    ctx.font = '700 8px "JetBrains Mono", monospace';
+    ctx.textAlign = "left";
+    ctx.fillStyle = bal < -0.18 ? (bal < -0.58 ? "#ff594f" : "#ffb32c") : "rgba(219,228,240,0.48)";
+    ctx.fillText("US", gx, 9);
+    ctx.textAlign = "right";
+    ctx.fillStyle = bal > 0.18 ? (bal > 0.58 ? "#c084fc" : "#22e0d0") : "rgba(219,228,240,0.48)";
+    ctx.fillText("OS", gx + gw, 9);
+    ctx.textAlign = "left";
+    // Track trough & neutral emerald sweet-spot window (±16% around center)
+    ctx.fillStyle = "rgba(233,237,244,0.14)";
+    ctx.fillRect(sbX, sbY, sbW, sbH);
+    const sweetHalf = sbW * 0.08;
+    ctx.fillStyle = "rgba(55,214,122,0.22)";
+    ctx.fillRect(sbMid - sweetHalf, sbY, sweetHalf * 2, sbH);
+    ctx.fillStyle = "rgba(233,237,244,0.45)";
+    ctx.fillRect(sbMid - 0.5, sbY - 1, 1, sbH + 2);
+    // Live slip-balance fill & marker needle
+    const fillPx = bal * (sbW * 0.5);
+    const balColor = absBal <= 0.16
+      ? "#37d67a"
+      : bal < 0
+        ? (bal < -0.58 ? "#ff594f" : "#ffb32c")
+        : (bal > 0.58 ? "#c084fc" : "#22e0d0");
+    if (Math.abs(fillPx) >= 0.6) {
+      ctx.fillStyle = balColor;
+      if (fillPx < 0) ctx.fillRect(sbMid + fillPx, sbY, -fillPx, sbH);
+      else ctx.fillRect(sbMid, sbY, fillPx, sbH);
+    }
+    const needleX = sbMid + fillPx;
+    ctx.fillStyle = "#f4f8ff";
+    ctx.fillRect(needleX - 1, sbY - 1.5, 2, sbH + 3);
+
     // Subtle baseline & midline hairlines (unboxed)
     ctx.strokeStyle = "rgba(233,237,244,0.14)";
     ctx.lineWidth = 1;
@@ -813,6 +1029,12 @@ export class TelemetryHUD {
     ctx.moveTo(gx, gy + gh * 0.5); ctx.lineTo(gx + gw, gy + gh * 0.5);
     ctx.moveTo(gx, gy); ctx.lineTo(gx + gw, gy);
     ctx.stroke();
+
+    // Ghost/PB translucent dashed reference brake & throttle curves directly behind live trace
+    if (this.hasRefTrace) {
+      this._drawRefSeries(ctx, this.traceRefThrottle, "rgba(82,232,146,0.44)", gx, gy, gw, gh, 1, 0.96, 1.3);
+      this._drawRefSeries(ctx, this.traceRefBrake, "rgba(255,118,108,0.50)", gx, gy, gw, gh, 1, 0.96, 1.35);
+    }
 
     // Steering centered on midline, throttle & brake 0..1 bottom→top
     this._drawSeries(ctx, this.traceSteer, "rgba(34,224,208,0.85)", gx, gy, gw, gh, 0.5, 0.45, 1.3);
@@ -830,6 +1052,13 @@ export class TelemetryHUD {
     ctx.fillStyle = "#dbe4f0";
     ctx.fillText("STR", gx + 76, gy + gh + 14);
     ctx.fillStyle = "#22e0d0"; ctx.fillRect(gx + 98, gy + gh + 8, 8, 3);
+    if (this.hasRefTrace) {
+      ctx.fillStyle = "rgba(219,228,240,0.72)";
+      ctx.fillText("REF", gx + 114, gy + gh + 14);
+      ctx.fillStyle = "rgba(255,118,108,0.75)";
+      ctx.fillRect(gx + 136, gy + gh + 8, 4, 2);
+      ctx.fillRect(gx + 142, gy + gh + 8, 4, 2);
+    }
 
     // ---- 2. Live Vertical Pedal + FFB Command Bars ------------
     const bx = 176;
@@ -853,6 +1082,10 @@ export class TelemetryHUD {
     this._drawBar(ctx, bx + 11, gy, barW, gh, this.throttle, "#37d67a");
     // No wheel attached means no command. Never mark raw rack torque as clipping.
     this._drawBar(ctx, bx + 22, gy, barW, gh, Math.abs(ffb?.command ?? 0), "#22e0d0", ffb?.saturated);
+    if (ffb && ffb.lastClipFrac > 0.04) {
+      ctx.fillStyle = ffb.lastClipFrac > 0.18 ? "#ff3b2e" : "#ffb32c";
+      ctx.fillRect(bx + 22, gy - 2, barW, 2);
+    }
     if (this.lockup) {
       ctx.fillStyle = "#ff4b42";
       ctx.font = '700 10px "JetBrains Mono", monospace';

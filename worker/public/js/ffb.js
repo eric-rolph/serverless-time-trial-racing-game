@@ -284,6 +284,14 @@ export class FanatecFFB {
     this.seconds = 0;
     this.watchdog = null;
     this.pending = 0;
+    // Live FFB headroom & clipping telemetry (smoothed 0..1)
+    this.lastClipFrac = 0;
+    this.lastLoadFrac = 0;
+    // Decoupled 125–200 Hz WebHID pump state (zero allocations; auto-cleaned on disconnect/stop)
+    this._pumpTimer = null;
+    this._pumpIntervalMs = REPORT_MS;
+    this._reportMs = REPORT_MS;
+    this._onHidDisconnect = null;
     // Pre-allocated transport report buffers (zero per-report GC allocations in writeForce/send)
     this._reportArr = [(SLOT << 4) | 0x1, 0x08, 0x00, 0x80, 0x00, 0x00, 0x01];
     this._reportBuf = new Uint8Array(this._reportArr);
@@ -349,6 +357,55 @@ export class FanatecFFB {
     this.peakNm = 0;
     this.activeSec = 0;
     this.saturatedSec = 0;
+    this.lastClipFrac = 0;
+    this.lastLoadFrac = 0;
+  }
+
+  get highRatePumpActive() {
+    return this._pumpTimer !== null;
+  }
+
+  /**
+   * Decoupled 125–200 Hz WebHID flush pump so 60 Hz displays still deliver true
+   * high-rate wheel torque instead of 60 Hz rAF throttling. Auto-cleans on stop
+   * or HID device disconnect.
+   */
+  startHighRatePump(intervalMs = 5) {
+    this.stopHighRatePump();
+    if (this.stopped || !this.device || typeof setInterval !== "function") return false;
+    const ms = Number.isFinite(intervalMs) ? Math.max(4, Math.min(20, Math.round(intervalMs))) : 5;
+    this._pumpIntervalMs = ms;
+    this._reportMs = Math.max(4, Math.min(REPORT_MS, ms));
+    if (typeof navigator !== "undefined" && navigator.hid?.addEventListener) {
+      this._onHidDisconnect = (ev) => {
+        if (!ev || ev.device === this.device) {
+          this.stopHighRatePump();
+        }
+      };
+      navigator.hid.addEventListener("disconnect", this._onHidDisconnect);
+    }
+    this._pumpTimer = setInterval(() => {
+      if (this.stopped || !this.device || this.device.opened === false) {
+        this.stopHighRatePump();
+        return;
+      }
+      if (!this.pending && this.seconds > 0) {
+        this.flush();
+      }
+    }, ms);
+    return true;
+  }
+
+  stopHighRatePump() {
+    if (this._pumpTimer !== null) {
+      clearInterval(this._pumpTimer);
+      this._pumpTimer = null;
+    }
+    this._reportMs = REPORT_MS;
+    if (this._onHidDisconnect && typeof navigator !== "undefined" && navigator.hid?.removeEventListener) {
+      navigator.hid.removeEventListener("disconnect", this._onHidDisconnect);
+    }
+    this._onHidDisconnect = null;
   }
 
   async init() {
@@ -726,7 +783,8 @@ export class FanatecFFB {
     if (this.seconds > STALE_MS / 1000 + 1e-9) return this.release();
     // Do not queue additional force behind a slow write. Release reports
     // bypass this gate, including if the transport itself has stalled.
-    if (this.pending || now - this.lastSent < REPORT_MS) return;
+    const minReportMs = this._reportMs ?? REPORT_MS;
+    if (this.pending || now - this.lastSent < minReportMs) return;
     const seconds = this.seconds;
     const meanNm = this.impulse / seconds;
     const meanTactileNm = this._tactileImpulse / seconds;
@@ -758,7 +816,7 @@ export class FanatecFFB {
         const delta = effNm - prev;
         const towardZero = Math.abs(effNm) < Math.abs(prev) && effNm * prev >= 0;
         if (!towardZero) {
-          const maxStep = slew * Math.max(seconds, REPORT_MS * 0.001);
+          const maxStep = slew * Math.max(seconds, minReportMs * 0.001);
           if (Math.abs(delta) > maxStep) {
             effNm = prev + Math.sign(delta) * maxStep;
           }
@@ -774,12 +832,19 @@ export class FanatecFFB {
     // flip for bases that differ.
     const demand = (effNm / this.maxNm) * this.gain * (this.invert ? 1 : -1);
     if (!Number.isFinite(demand)) return this.neutral();
-    const saturated = Math.abs(demand) >= 1;
+    const absDemand = Math.abs(demand);
+    const saturated = absDemand >= 1;
     // Time-weight each interval before deadband suppression. Prolonged
     // clipping matters even when no change is required on the wire.
     this.peakNm = Math.max(this.peakNm, Math.abs(effNm));
     this.activeSec += seconds;
     if (saturated) this.saturatedSec += seconds;
+    const clipAlpha = 1 - Math.exp(-seconds / 0.35);
+    const loadAlpha = 1 - Math.exp(-seconds / 0.08);
+    const prevClip = Number.isFinite(this.lastClipFrac) ? this.lastClipFrac : 0;
+    const prevLoad = Number.isFinite(this.lastLoadFrac) ? this.lastLoadFrac : 0;
+    this.lastClipFrac = prevClip + ((saturated ? 1 : 0) - prevClip) * clipAlpha;
+    this.lastLoadFrac = prevLoad + (Math.min(1, absDemand) - prevLoad) * loadAlpha;
     let shaped = softLimit(demand);
     const mf = Number.isFinite(this.minForce) ? Math.max(0, Math.min(0.25, this.minForce)) : 0;
     if (mf > 0) {
@@ -869,11 +934,13 @@ export class FanatecFFB {
   neutral() {
     if (this.stopped) return;
     this._clearFilterHistory();
+    this.lastLoadFrac = 0;
     this.writeForce(NEUTRAL, false, performance.now());
   }
 
   async stop() {
     if (this.stopped) return;
+    this.stopHighRatePump();
     // Render frames can still arrive while the disable report is pending.
     this.neutral();
     this.stopped = true;

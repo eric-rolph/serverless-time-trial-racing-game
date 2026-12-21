@@ -57,6 +57,213 @@
     color: #f4f7fc; font: 600 13px/1.2 "Titillium Web", sans-serif;
   }
   .claimBox button { white-space: nowrap; }
+
+  /* Fix baseline HUD overlap: hide redundant mini 4-tire widget whenever TIRE FORCES telemetry panel is open */
+  body.show-telem #tireTemps,
+  body.tel-open #tireTemps { display: none !important; }
+
+  /* 3-Mode HUD Cycle (U): Full | Diegetic (Cockpit/Helmet) | Broadcast (TV) */
+  body[data-hud-mode="diegetic"][data-cam="cockpit"] #hud,
+  body[data-hud-mode="diegetic"][data-cam="cockpit"] #tireTemps,
+  body[data-hud-mode="diegetic"][data-cam="helmet"] #hud,
+  body[data-hud-mode="diegetic"][data-cam="helmet"] #tireTemps { display: none !important; }
+  body[data-cam="helmet"] #tireTemps { left: 48px; }
+
+  body[data-hud-mode="broadcast"] :is(#hud, #tireTemps, #contactForces, #telemetryWrap, #quickBar, #virtualMirror, #proxRadar, #flankAlerts, #damageDiagram, #pitMfd, #cornerCue, #launchPill, #relativeBox, #comparison, #startGantryWrap, #countdown) {
+    display: none !important;
+  }
+  body[data-hud-mode="broadcast"] #status:not(:has(.bad)) { display: none !important; }
+  body[data-hud-mode="broadcast"] #tvCamPill:not([hidden]) { display: inline-flex; }
+  body.pit-servicing :is(#startGantryWrap, #countdown) { display: none !important; }
+
+  /* Live & Replay Broadcast TV Camera Bug (mounted directly in <body> so live Broadcast mode shows cleanly) */
+  body #tvCamPill {
+    position: fixed; top: 66px; left: 20px; z-index: 16; pointer-events: none;
+  }
+  body.racing:not(.reviewing) #tvCamPill {
+    top: 20px; left: 258px; right: auto;
+  }
+  body[data-hud-mode="broadcast"].racing:not(.reviewing) #tvCamPill {
+    top: 20px; left: auto; right: 20px;
+  }
+  body:is(.loading, .cleanView, .photographing) #tvCamPill,
+  body:not(.racing):not(.reviewing) #tvCamPill { display: none !important; }
+
+  /* Sleek top-center Virtual Center Mirror bezel (GPU viewport-blitted virtualMirrorTexture inside) */
+  #virtualMirror {
+    position: fixed; top: 10px; left: 50%; transform: translateX(-50%);
+    width: 320px; height: 64px; z-index: 11; pointer-events: none;
+    border-radius: 6px; border: 1.5px solid rgba(220, 232, 248, 0.28);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.52), inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+    background: transparent; overflow: hidden;
+  }
+  #virtualMirror[hidden] { display: none !important; }
+  #virtualMirror .vmLbl {
+    position: absolute; top: 2px; left: 50%; transform: translateX(-50%);
+    padding: 1px 6px; border-radius: 3px;
+    background: rgba(7, 12, 22, 0.56);
+    font: 700 7.5px/1.1 "JetBrains Mono", monospace; letter-spacing: .14em;
+    color: rgba(240, 246, 255, 0.72); text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+  }
+  #virtualMirror .vmEdge {
+    position: absolute; top: 0; bottom: 0; width: 4px; opacity: 0; transition: opacity 90ms linear;
+  }
+  #virtualMirror .vmEdge.left { left: 0; }
+  #virtualMirror .vmEdge.right { right: 0; }
+  #virtualMirror .vmEdge.amber { opacity: 0.9; background: #ffb830; box-shadow: 0 0 10px #ffb830; }
+  #virtualMirror .vmEdge.crit  { opacity: 1.0; background: #ff3b2e; box-shadow: 0 0 12px #ff3b2e; }
+  body.vmirror-on #comparison { top: 82px; }
+  body.vmirror-on #pitHud { top: 84px; }
+  body.vmirror-on #pitHud.below-comparison { top: 158px; }
+  body.vmirror-on #launchPill { top: 88px; }
+  body.vmirror-on #launchPill.below-comparison { top: 126px; }
+  body.vmirror-on #launchPill.below-banner { top: 184px; }
+  body:has(#pitHud:not([hidden])) #launchPill,
+  body:has(#vscBanner:not([hidden])) #launchPill { display: none !important; }
+
+  /* Virtual Safety Car (VSC) top-center delta banner */
+  #vscBanner {
+    position: fixed; top: 14px; left: 50%; transform: translateX(-50%);
+    z-index: 13; display: flex; align-items: center; gap: 10px;
+    padding: 6px 14px; border-radius: 6px; pointer-events: none;
+    background: rgba(18, 14, 4, 0.92); border: 1.5px solid #ffd028;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55), 0 0 18px rgba(255, 208, 40, 0.25);
+    font: 700 12px/1 "JetBrains Mono", monospace; letter-spacing: .06em; color: #ffe270;
+  }
+  #vscBanner[hidden] { display: none !important; }
+  #vscBanner.ending { border-color: #34e082; color: #7dffb6; animation: vscPulse .5s ease-in-out infinite alternate; }
+  #vscBanner.over { border-color: #ff4337; }
+  #vscBanner .vscTag { padding: 2px 6px; border-radius: 3px; background: #ffd028; color: #151002; font-weight: 800; }
+  #vscBanner.ending .vscTag { background: #34e082; color: #04190d; }
+  #vscBanner .vscDelta { font-size: 13px; color: #4cf08a; min-width: 66px; text-align: right; }
+  #vscBanner.over .vscDelta { color: #ff564a; }
+  #vscBanner .vscLimit { color: rgba(244, 248, 255, 0.82); font-size: 11px; }
+  @keyframes vscPulse { from { opacity: 0.78; } to { opacity: 1; } }
+  body.vmirror-on #vscBanner { top: 82px; }
+  body.vsc-active #comparison { top: 58px; }
+  body.vmirror-on.vsc-active #comparison { top: 124px; }
+
+  /* ERS badge beside DRS in #assistFlags */
+  #flagErs { color: #7fd4ff; border-color: rgba(127, 212, 255, 0.35); }
+  #flagErs[hidden] { display: none !important; }
+  #flagErs.ers-ots { color: #e29cff; background: rgba(190, 82, 255, 0.22); border-color: #c862ff; opacity: 1; }
+  #flagErs.ers-harv { color: #5dffb2; background: rgba(30, 232, 134, 0.18); border-color: #1ee886; opacity: 1; }
+  #flagErs.ers-bal { color: #8ad8ff; background: rgba(56, 180, 255, 0.14); border-color: rgba(56, 180, 255, 0.45); opacity: 0.92; }
+
+  /* Clickable TV Focus target highlight on #raceTower */
+  #raceTower li { cursor: pointer; }
+  #raceTower li.tv-focus { outline: 1px solid #38e8ff; background: rgba(56, 232, 255, 0.14); border-radius: 3px; }
+
+  /* iRacing-Style Live Relative Box (F2, docked top-right below #quickBar) */
+  #relativeBox {
+    position: fixed; top: 66px; right: 20px; width: 236px; z-index: 10;
+    padding: 6px 8px; border-radius: 6px; pointer-events: none;
+    background: rgba(8, 13, 22, 0.86); border: 1px solid rgba(255, 255, 255, 0.12);
+    border-right: 2.5px solid #38e8ff; box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42);
+    font: 600 11px/1.25 "JetBrains Mono", monospace;
+  }
+  #relativeBox[hidden] { display: none !important; }
+  #relativeBox .relHead {
+    display: flex; justify-content: space-between; align-items: center;
+    padding-bottom: 4px; margin-bottom: 4px; border-bottom: 1px solid rgba(255, 255, 255, 0.10);
+    font: 700 9.5px/1 "JetBrains Mono", monospace; letter-spacing: .1em; color: #8ea4c2;
+  }
+  #relativeBox .relHint { color: #556985; }
+  #relList { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+  #relList li {
+    display: grid; grid-template-columns: 24px 4px 42px 1fr 20px; align-items: center; gap: 5px;
+    padding: 2px 4px; border-radius: 3px; color: #e8effa;
+  }
+  #relList li[hidden] { display: none; }
+  #relList li.you { background: rgba(56, 232, 255, 0.16); color: #ffffff; font-weight: 700; }
+  #relList li.lapped { color: #67e8f9; }
+  #relList li.lapping { color: #ff6b63; }
+  #relList li.inpit { color: #ffbe46; opacity: 0.9; }
+  #relList .rlPos { color: #90a4be; text-align: right; }
+  #relList li.you .rlPos { color: #38e8ff; }
+  #relList .rlBar { display: block; width: 3px; height: 11px; border-radius: 2px; }
+  #relList .rlCode { letter-spacing: .04em; overflow: hidden; text-overflow: ellipsis; }
+  #relList .rlGap { text-align: right; font-variant-numeric: tabular-nums; }
+  #relList .rlComp {
+    text-align: center; font-size: 9.5px; font-weight: 800; border-radius: 50%;
+    width: 16px; height: 16px; line-height: 14px; border: 1.5px solid #ff4337; color: #ff7a72;
+  }
+  #relList .rlComp.M { border-color: #ffd038; color: #ffe06b; }
+  #relList .rlComp.H { border-color: #eef3fa; color: #ffffff; }
+  #relList .rlComp.W { border-color: #38b6ff; color: #74d1ff; }
+
+  /* Compact Pit Strategy & Quick-Radio MFD Drawer (P key in AI Race / Practice) */
+  #pitMfd {
+    position: fixed; top: 66px; right: 20px; width: 256px; z-index: 12;
+    padding: 7px 10px; border-radius: 7px; pointer-events: auto;
+    background: rgba(8, 14, 24, 0.94); border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.56);
+    font: 600 11.5px/1.2 "Titillium Web", sans-serif; color: #eef4fc;
+  }
+  #pitMfd[hidden] { display: none !important; }
+  body.rel-open #pitMfd { top: 244px; }
+  body.show-telem.rel-open #pitMfd { top: 66px; right: 268px; }
+  #pitMfd .pmHead {
+    display: flex; align-items: center; justify-content: space-between;
+    margin-bottom: 5px; padding-bottom: 4px; border-bottom: 1px solid rgba(255, 255, 255, 0.10);
+    font: 700 10.5px/1 "JetBrains Mono", monospace; letter-spacing: .08em; color: #59e1d6;
+  }
+  #pitMfd .pmHead button {
+    background: transparent; border: 0; color: #8ea4c2; cursor: pointer;
+    font: 700 14px/1 sans-serif; padding: 0 2px;
+  }
+  #pitMfd .pmRow {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    margin-bottom: 4px;
+  }
+  #pitMfd .pmLbl { color: #9cb0c9; font-size: 11px; }
+  #pitMfd .pmPills { display: flex; gap: 4px; }
+  #pitMfd .pmPills button {
+    padding: 2.5px 7px; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.16);
+    background: rgba(255, 255, 255, 0.05); color: #cbd8ea; cursor: pointer;
+    font: 700 10px/1.1 "JetBrains Mono", monospace;
+  }
+  #pitMfd .pmPills button[aria-pressed="true"] {
+    background: rgba(56, 232, 255, 0.22); border-color: #38e8ff; color: #ffffff;
+  }
+  #pitMfd .pmPills button[data-comp="S"][aria-pressed="true"] { background: rgba(255, 67, 55, 0.28); border-color: #ff4337; }
+  #pitMfd .pmPills button[data-comp="M"][aria-pressed="true"] { background: rgba(255, 208, 56, 0.24); border-color: #ffd038; color: #fff2b2; }
+  #pitMfd .pmPills button[data-comp="H"][aria-pressed="true"] { background: rgba(238, 243, 250, 0.22); border-color: #eef3fa; }
+  #pitMfd .pmBoxBtn {
+    width: 100%; padding: 4px 8px; margin-bottom: 5px; border-radius: 4px; cursor: pointer;
+    border: 1px solid rgba(255, 184, 48, 0.45); background: rgba(255, 184, 48, 0.14);
+    color: #ffd675; font: 700 10.5px/1.1 "JetBrains Mono", monospace; letter-spacing: .06em;
+  }
+  #pitMfd .pmBoxBtn[aria-pressed="true"] {
+    background: rgba(40, 224, 112, 0.22); border-color: #28e070; color: #8dffb8;
+  }
+  #pitMfd .pmRejoin {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    white-space: nowrap; overflow: hidden;
+    margin: 3px 0 5px; padding: 4px 6px; border-radius: 4px;
+    background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.10);
+    font: 600 9.5px/1.2 "JetBrains Mono", monospace; color: #d8e4f5;
+  }
+  #pitMfd .pmRadioRow {
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; padding-top: 5px;
+    border-top: 1px solid rgba(255, 255, 255, 0.10);
+  }
+  #pitMfd .pmRadioRow button {
+    padding: 4px 2px; border-radius: 4px; border: 1px solid rgba(89, 225, 214, 0.30);
+    background: rgba(89, 225, 214, 0.10); color: #8cf3ea; cursor: pointer;
+    font: 700 9.5px/1 "JetBrains Mono", monospace; letter-spacing: .04em;
+  }
+  #pitMfd .pmRadioRow button:hover { background: rgba(89, 225, 214, 0.24); color: #ffffff; }
+
+  /* True-FOV 2-field calculator & seat ergonomics compact controls in Setup -> Display */
+  .fovCalcRow { gap: 6px; flex-wrap: wrap; }
+  .fovCalcRow input[type="number"] {
+    width: 58px; padding: 3px 6px; border-radius: 4px;
+    background: rgba(9, 13, 21, 0.86); border: 1px solid rgba(255, 255, 255, 0.18);
+    color: #f4f7fc; font: 600 12px/1.2 "JetBrains Mono", monospace;
+  }
+  .fovCalcRow .fovUnit { font-size: 11px; color: #8fa2bc; }
+  .reviewing :is(#virtualMirror, #vscBanner, #relativeBox, #pitMfd) { display: none !important; }
 </style>
 <link rel="stylesheet" href="session.css">
 </head>
@@ -261,7 +468,7 @@
   </div>
   <div id="hud" class="hud">
     <div id="assistFlags">
-      <span class="aflag" id="flagDrs">DRS</span><span class="aflag" id="flagFine">FINE</span><span class="aflag" id="flagTc">TC</span><span class="aflag" id="flagAbs">ABS</span><span class="aflag" id="flagStab">STAB</span><span class="aflag" id="flagLock">LOCK</span><span class="aflag" id="flagClip">CLIP</span>
+      <span class="aflag" id="flagDrs">DRS</span><span class="aflag" id="flagErs" hidden>ERS</span><span class="aflag" id="flagFine">FINE</span><span class="aflag" id="flagTc">TC</span><span class="aflag" id="flagAbs">ABS</span><span class="aflag" id="flagStab">STAB</span><span class="aflag" id="flagLock">LOCK</span><span class="aflag" id="flagClip">CLIP</span>
       <span id="damage"></span>
     </div>
     <svg id="hudArcSvg" viewBox="0 0 194 28" aria-hidden="true">
@@ -364,6 +571,53 @@
   <div id="launchPill" class="hud" hidden aria-live="polite">
     <span id="lpRt"></span><span id="lpSplit"></span>
   </div>
+  <div id="virtualMirror" class="hud" hidden aria-hidden="true">
+    <span id="vmEdgeL" class="vmEdge left"></span>
+    <span class="vmLbl">MIRROR</span>
+    <span id="vmEdgeR" class="vmEdge right"></span>
+  </div>
+  <div id="vscBanner" class="hud" hidden aria-live="polite">
+    <span class="vscTag" id="vscTag">VIRTUAL SAFETY CAR</span>
+    <span id="vscDelta" class="vscDelta">+0.00s</span>
+    <span id="vscLimit" class="vscLimit">140 KM/H</span>
+  </div>
+  <aside id="relativeBox" class="hud" hidden aria-label="Live track relative">
+    <div class="relHead"><span>RELATIVE</span><span class="relHint">F2</span></div>
+    <ol id="relList"></ol>
+  </aside>
+  <aside id="pitMfd" class="hud" hidden aria-label="Pit strategy and radio MFD">
+    <div class="pmHead"><span>PIT STRATEGY · MFD</span><button id="pitMfdClose" type="button" aria-label="Close pit strategy">×</button></div>
+    <button id="pmBoxBtn" class="pmBoxBtn" type="button" aria-pressed="false">BOX THIS LAP</button>
+    <div class="pmRow">
+      <span class="pmLbl">Next Tyre</span>
+      <div class="pmPills" id="pmCompPills" role="group" aria-label="Next compound">
+        <button type="button" data-comp="S" aria-pressed="false">S</button>
+        <button type="button" data-comp="M" aria-pressed="true">M</button>
+        <button type="button" data-comp="H" aria-pressed="false">H</button>
+      </div>
+    </div>
+    <div class="pmRow">
+      <span class="pmLbl">Front Wing</span>
+      <div class="pmPills" id="pmWingPills" role="group" aria-label="Front wing repair">
+        <button type="button" data-wing="1" aria-pressed="true">AUTO (OK)</button>
+        <button type="button" data-wing="0" aria-pressed="false">SKIP</button>
+      </div>
+    </div>
+    <div class="pmRow">
+      <span class="pmLbl">Limiter</span>
+      <div class="pmPills" id="pmLimPills" role="group" aria-label="Pit limiter mode">
+        <button type="button" data-lim="auto" aria-pressed="true">AUTO</button>
+        <button type="button" data-lim="manual" aria-pressed="false">PRO MANUAL</button>
+      </div>
+    </div>
+    <div id="pmRejoin" class="pmRejoin"><span id="pmRejoinLoss">LOSS —</span><span id="pmRejoinPos">REJOIN —</span></div>
+    <div class="pmRadioRow" id="pmRadioPills" role="group" aria-label="Quick radio engineer queries">
+      <button type="button" data-topic="gap" title="Ask gaps (F3)">GAP</button>
+      <button type="button" data-topic="pit" title="Ask pit window">PIT</button>
+      <button type="button" data-topic="tires" title="Ask tire status">TIRES</button>
+      <button type="button" data-topic="box" title="Confirm box this lap">BOX</button>
+    </div>
+  </aside>
 </div>
 <dialog id="turnsDialog" class="panel" aria-labelledby="turnHeading">
   <div class="panelTitle"><h2 id="turnHeading">Corner practice</h2>
@@ -407,11 +661,11 @@
   <progress id="replayProgress" max="1" value="0"></progress>
   <button id="cancelReplay">Cancel</button>
 </dialog>
+<div id="tvCamPill" hidden aria-live="polite"><i class="tvLiveDot"></i><span id="tvCamText">TRACKSIDE</span></div>
 <section id="review" aria-label="Lap replay" hidden>
   <div id="reviewLabel">
     <span><i></i>Replay</span><b id="replayName"></b>
   </div>
-  <div id="tvCamPill" hidden aria-live="polite"><i class="tvLiveDot"></i><span id="tvCamText">TRACKSIDE</span></div>
   <div id="reviewActions">
     <button id="cleanReplay" title="Hide overlays (H). Tap the track to restore." aria-label="Hide replay overlays"><svg class="icon"><use href="#eye"/></svg></button>
     <button id="takePhoto" title="Photo mode (P)" aria-label="Photo mode"><svg class="icon"><use href="#lens"/></svg><span>Photo</span></button>
@@ -426,7 +680,9 @@
       <button id="stepFwd" class="stepBtn" aria-label="Next frame" title="Step forward 1 frame (.)">›</button>
       <span id="playhead"></span><span id="duration"></span>
       <span class="spacer"></span>
+      <button id="reviewGhost" aria-pressed="false" hidden title="Toggle PB / Rival ghost car (G)">Ghost</button>
       <button id="reviewTelemetry" aria-pressed="false" title="Toggle telemetry (T)">Telem</button>
+      <button id="reviewFocus" hidden title="Cycle focus car (Tab)">Auto Cam</button>
       <button id="reviewDirector" aria-pressed="true" title="Toggle F1TV Director onboard inserts vs Trackside only">Director</button>
       <select id="reviewRate" aria-label="Playback speed">
         <option value=".25">¼×</option><option value=".5">½×</option><option value="1" selected>1×</option><option value="2">2×</option>
@@ -479,7 +735,7 @@
     <button id="launchRaceBtn" class="primary" hidden>Launch Race Grid</button>
     <button id="resume" class="primary">Resume</button><button id="again">Restart lap</button>
     <button id="advanceTurn" hidden>Next turn</button><button id="openTurns" hidden>Practice turns</button>
-      <button id="returnGrid">Leave track</button><button id="watchLast" hidden>Watch lap</button><button id="export">Export CSV</button>
+      <button id="returnGrid">Leave track</button><button id="watchLast" hidden>Watch lap</button><button id="watchRaceReplay" hidden>Race Replay</button><button id="export">Export CSV</button>
   </div>
   <p id="response" role="status"></p>
 </dialog>
@@ -514,16 +770,43 @@
         <span id="frameHint" class="sub"></span>
       </div>
       <div class="row" title="Show live FPS, GPU frame time, and resolution"><label for="engineStats">Performance</label><input type="checkbox" id="engineStats"><span class="sub"><kbd>F</kbd></span></div>
-      <div class="row"><label for="cockpitFov">Vertical FOV</label><input type="range" id="cockpitFov" min="40" max="85" step="1" value="62"><output id="fovText">62°</output></div>
+      <div class="row"><label for="cockpitFov">Vertical FOV</label><input type="range" id="cockpitFov" min="34" max="85" step="1" value="62"><output id="fovText">62°</output></div>
+      <div class="row fovCalcRow" title="Compute mathematically exact vertical FOV from screen diagonal and eye distance">
+        <label for="fovDiagIn">True FOV</label>
+        <input id="fovDiagIn" type="number" min="13" max="85" step="0.5" value="27" aria-label="Screen diagonal inches"><span class="fovUnit">in</span>
+        <input id="fovDistCm" type="number" min="30" max="250" step="1" value="65" aria-label="Eye distance cm"><span class="fovUnit">cm</span>
+        <output id="fovCalcOut">34°</output>
+        <button id="fovCalcBtn" type="button">Apply</button>
+      </div>
+      <div class="row" title="Cockpit &amp; Helmet Halo center-pillar visibility"><label for="haloMode">Cockpit halo</label>
+        <select id="haloMode">
+          <option value="hidden" selected>Hidden (Clear)</option>
+          <option value="ghosted">Ghosted (35%)</option>
+          <option value="solid">Solid FIA</option>
+        </select>
+        <span class="sub"><kbd>H</kbd></span>
+      </div>
+      <div class="row" title="Live seat height adjustment (Alt+↑/↓)"><label for="seatY">Seat height</label><input id="seatY" type="range" min="-55" max="65" step="5" value="0"><output id="seatYVal">0 mm</output></div>
+      <div class="row" title="Live seat fore/aft adjustment (Alt+←/→)"><label for="seatZ">Seat fore/aft</label><input id="seatZ" type="range" min="-95" max="95" step="5" value="0"><output id="seatZVal">0 mm</output></div>
+      <div class="row" title="Live seat view pitch adjustment (Alt+[/])"><label for="seatPitch">Seat pitch</label><input id="seatPitch" type="range" min="-5.7" max="5.7" step="0.5" value="0"><output id="seatPitchVal">0.0°</output><button id="resetSeatErgo" type="button">Reset</button></div>
       <div class="row" title="Stabilizes the horizon over kerbs, bumps, and brake dive"><label for="horizonLock">Horizon lock</label><input type="range" id="horizonLock" min="0" max="100" step="5" value="65"><output id="horizonText">65%</output></div>
       <div class="row" title="Suspension shocks, shift kick, and look-to-apex"><label for="headMotion">Head motion</label><input type="range" id="headMotion" min="0" max="100" step="5" value="65"><output id="headMotionText">65%</output></div>
       <div class="row" title="Show steering wheel and driver hands in cockpit view"><label for="virtualWheel">Virtual wheel</label><input type="checkbox" id="virtualWheel" checked></div>
       <div class="row" title="Lock field of view and reduce cockpit head motion"><label for="cameraLock">Stable view</label><input type="checkbox" id="cameraLock"></div>
       <div class="row" title="HDR bloom, contact shadows, and lens effects"><label for="postFx">Post effects</label><input type="checkbox" id="postFx" checked></div>
       <h3>HUD</h3>
+      <div class="row" title="Cycle HUD layout: Full, Diegetic (Cockpit OLED focus), or Broadcast TV"><label for="hudMode">HUD layout</label>
+        <select id="hudMode">
+          <option value="full" selected>Full</option>
+          <option value="diegetic">Diegetic (Cockpit)</option>
+          <option value="broadcast">Broadcast (TV)</option>
+        </select>
+        <span class="sub"><kbd>U</kbd></span>
+      </div>
+      <div class="row" title="Sleek top-center rear-view mirror strip"><label for="virtualMirrorToggle">Virtual mirror</label><input type="checkbox" id="virtualMirrorToggle"><span class="sub"><kbd>V</kbd></span></div>
       <div class="row" title="Tire force vector map, pedal traces, and G-meter"><label for="showTelemetry">Telemetry</label><input type="checkbox" id="showTelemetry"><span class="sub"><kbd>T</kbd></span></div>
       <div class="row" id="cueSetting" hidden title="Practice distance, target speed, and braking cues"><label for="turnCues">Turn cues</label><input type="checkbox" id="turnCues" checked><span class="sub">Practice</span></div>
-      <div class="row" title="Reference line colored by braking zone"><label for="drivingLine">Ghost line</label><input type="checkbox" id="drivingLine"><span class="sub"><kbd>V</kbd></span></div>
+      <div class="row" title="Reference line colored by braking zone"><label for="drivingLine">Ghost line</label><input type="checkbox" id="drivingLine"><span class="sub"><kbd>Shift+V</kbd></span></div>
       <div class="row" title="Show reference ghost car and pedal comparison ticks"><label for="showGhost">Ghost car</label><input type="checkbox" id="showGhost" checked></div>
       <div class="row"><label for="units">Units</label><select id="units"><option value="km/h">km/h</option><option value="mph">mph</option></select><span class="sub" id="conditionNote"></span></div>
     </section>
@@ -561,19 +844,25 @@
           <span><kbd>G</kbd> Gearbox</span>
           <span><kbd>Space</kbd> Handbrake</span>
           <span><kbd>K</kbd> Pit limiter</span>
-          <span><kbd>P</kbd> Box / compound · Photo</span>
+          <span><kbd>P</kbd> Pit MFD · Photo</span>
+          <span><kbd>X</kbd> ERS mode (Race) / CSV</span>
           <span><kbd>N</kbd> Wheel MFD page</span>
           <span><kbd>O</kbd> Visor tear-off</span>
-          <span><kbd>C</kbd>/<kbd>1–6</kbd> Camera</span>
+          <span><kbd>C</kbd>/<kbd>1–7</kbd> Camera (+Helmet)</span>
+          <span><kbd>H</kbd> Halo mode / Replay HUD</span>
+          <span><kbd>U</kbd> HUD layout</span>
+          <span><kbd>V</kbd> Virtual mirror (<kbd>Shift+V</kbd> Line)</span>
+          <span><kbd>F2</kbd> Relative box</span>
+          <span><kbd>F3</kbd> Race Engineer query</span>
+          <span><kbd>Tab</kbd> Focus car (TV/Replay)</span>
+          <span><kbd>Alt+↑↓←→</kbd>/<kbd>[]</kbd> Seat ergo</span>
           <span><kbd>[</kbd>/<kbd>]</kbd>/<kbd>B</kbd> Glance L/R/Back</span>
           <span><kbd>L</kbd> Lighting</span>
           <span><kbd>M</kbd> Mute</span>
           <span><kbd>T</kbd> Telemetry</span>
-          <span><kbd>V</kbd> Ghost line</span>
           <span><kbd>F</kbd> Performance</span>
           <span><kbd>R</kbd> Restart</span>
           <span><kbd>Esc</kbd> Menu</span>
-          <span><kbd>H</kbd> Hide replay HUD</span>
           <span id="padLegend" class="padSpan"><strong>Controller:</strong> L-Stick Steer · R-Stick Glance · RT/LT Pedals · LB/RB Shift · Y/△ Cam · X/□ Pit · B/○ Gearbox</span>
         </div>
       </details>
@@ -650,7 +939,7 @@
       <div class="row"><label for="ffbGain">Gain</label>
         <input type="range" id="ffbGain" min="0" max="1.5" step="0.05" value="0.3" style="flex:1"><output id="gainPct">30%</output></div>
       <div class="row" title="Raise if the F bar clips red frequently"><label for="ffbScale">Torque scale</label>
-        <input type="range" id="ffbScale" min="18" max="50" step="1" value="18" aria-describedby="scaleHelp"><output id="scaleNm">18 N·m</output></div>
+        <input type="range" id="ffbScale" min="5" max="50" step="0.5" value="18" aria-describedby="scaleHelp"><output id="scaleNm">18 N·m</output><button id="ffbAutoBtn" type="button" title="1-click Auto-FFB from 98th-percentile clean driving torque">Auto-FFB</button></div>
       <div class="row sub" id="scaleHelp" hidden></div>
       <div class="row"><label for="ffbPeak">Run peak</label><output id="ffbPeak">—</output>
         <label for="ffbClip" style="width:auto">Clip</label><output id="ffbClip">—</output></div>
