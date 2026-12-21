@@ -7097,10 +7097,20 @@ function partitionTrianglesInRegion(geo, pred) {
     const i0 = srcIdx ? srcIdx[t * 3] : t * 3;
     const i1 = srcIdx ? srcIdx[t * 3 + 1] : t * 3 + 1;
     const i2 = srcIdx ? srcIdx[t * 3 + 2] : t * 3 + 2;
-    const cx = (posArr[i0 * 3] + posArr[i1 * 3] + posArr[i2 * 3]) / 3;
-    const cy = (posArr[i0 * 3 + 1] + posArr[i1 * 3 + 1] + posArr[i2 * 3 + 1]) / 3;
-    const cz = (posArr[i0 * 3 + 2] + posArr[i1 * 3 + 2] + posArr[i2 * 3 + 2]) / 3;
-    if (pred(cx, cy, cz)) extTris.push(i0, i1, i2);
+    const x0 = posArr[i0 * 3], y0 = posArr[i0 * 3 + 1], z0 = posArr[i0 * 3 + 2];
+    const x1 = posArr[i1 * 3], y1 = posArr[i1 * 3 + 1], z1 = posArr[i1 * 3 + 2];
+    const x2 = posArr[i2 * 3], y2 = posArr[i2 * 3 + 1], z2 = posArr[i2 * 3 + 2];
+    const cx = (x0 + x1 + x2) / 3;
+    const cy = (y0 + y1 + y2) / 3;
+    const cz = (z0 + z1 + z2) / 3;
+    const e1x = x1 - x0, e1y = y1 - y0, e1z = z1 - z0;
+    const e2x = x2 - x0, e2y = y2 - y0, e2z = z2 - z0;
+    let nx = e1y * e2z - e1z * e2y;
+    let ny = e1z * e2x - e1x * e2z;
+    let nz = e1x * e2y - e1y * e2x;
+    const nLen = Math.hypot(nx, ny, nz);
+    if (nLen > 1e-9) { nx /= nLen; ny /= nLen; nz /= nLen; }
+    if (pred(cx, cy, cz, nx, ny, nz)) extTris.push(i0, i1, i2);
     else keptTris.push(i0, i1, i2);
   }
   if (extTris.length === 0) return { kept: geo, extracted: null };
@@ -7310,6 +7320,421 @@ function splitRearWingDrsFlap(geo) {
   const flap = compact(flapTris);
   geo.dispose();
   return { rest, flap };
+}
+
+/**
+ * Build an authentic FIA Formula 1 asymmetric NACA-airfoil carbon aero-shroud Halo bow
+ * with rounded wind-facing leading edge, sharp-tapered aerodynamic trailing tail, subtle
+ * cockpit underside undercut camber, and integrated rear-quarter top vortex gurney lip.
+ * Outward local normal = normalize(tangent × +Y) points outward/forward all along the hoop.
+ */
+function buildHaloAirfoilBow(ctrlPts, ctrlProfiles, steps = 72, segs = 28, closedEnds = true) {
+  const curve = new THREE.CatmullRomCurve3(
+    ctrlPts.map(([x, y, z]) => new THREE.Vector3(x, y, z)),
+    false,
+    "centripetal",
+  );
+  const cols = segs + 1;
+  const positions = [];
+  const uvs = [];
+  const indices = [];
+  const p = new THREE.Vector3();
+  const t = new THREE.Vector3();
+  const upRef = new THREE.Vector3(0, 1, 0);
+  const outward = new THREE.Vector3();
+  const up = new THREE.Vector3();
+  const lastP = ctrlProfiles.length - 1;
+
+  for (let i = 0; i <= steps; i++) {
+    const v = i / steps;
+    curve.getPoint(v, p);
+    curve.getTangent(v, t).normalize();
+    if (Math.abs(t.y) < 0.94) upRef.set(0, 1, 0);
+    else upRef.set(0, 0, 1);
+    outward.crossVectors(t, upRef).normalize();
+    up.crossVectors(outward, t).normalize();
+
+    const f = v * lastP;
+    const i0 = Math.min(lastP, Math.floor(f));
+    const i1 = Math.min(lastP, i0 + 1);
+    const frac = f - i0;
+    const sf = frac * frac * (3 - 2 * frac);
+    const p0 = ctrlProfiles[i0];
+    const p1 = ctrlProfiles[i1];
+    const rxLead  = p0[0] + (p1[0] - p0[0]) * sf;
+    const rxTrail = p0[1] + (p1[1] - p0[1]) * sf;
+    const ryTop   = p0[2] + (p1[2] - p0[2]) * sf;
+    const ryBot   = p0[3] + (p1[3] - p0[3]) * sf;
+    const gurney  = (p0[4] ?? 0) + ((p1[4] ?? 0) - (p0[4] ?? 0)) * sf;
+    const apexMask = Math.exp(-Math.pow((v - 0.5) / 0.14, 2));
+
+    for (let k = 0; k <= segs; k++) {
+      const u = k / segs;
+      const ang = u * Math.PI * 2;
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      let sx, sy;
+      if (ca >= 0) {
+        // Sleek aerodynamic NACA leading edge (wind-facing outer/front prow)
+        sx = Math.pow(ca, 0.80) * rxLead;
+        const ry = sa >= 0 ? ryTop : ryBot;
+        sy = Math.sign(sa) * Math.pow(Math.abs(sa), 0.86) * ry;
+        // Subtle crisp upper-outer F1 aero gurney/boomerang flow-conditioner lip along rear quarters
+        if (gurney > 0.0001 && sa > 0.15 && ca > 0.05) {
+          const ridge = Math.exp(-Math.pow((ang - 0.92) / 0.24, 2));
+          sx += gurney * ridge * 0.55;
+          sy += gurney * ridge * 0.92;
+        }
+        // Subtle forward-apex crown crease catching clean studio/golden-hour highlight
+        if (apexMask > 0.05 && sa > 0.3) {
+          const crest = Math.exp(-Math.pow((ang - 1.32) / 0.26, 2));
+          sy += 0.0024 * apexMask * crest;
+        }
+      } else {
+        // Streamlined NACA teardrop trailing taper (cockpit-facing inner edge)
+        const absCa = -ca;
+        sx = -Math.pow(absCa, 0.88) * rxTrail;
+        const ry = sa >= 0 ? ryTop : ryBot;
+        const tailTaper = 1.0 - 0.44 * Math.pow(absCa, 1.35);
+        const undercut = sa < 0 ? 0.0022 * Math.sin(absCa * Math.PI) : 0;
+        sy = Math.sign(sa) * Math.pow(Math.abs(sa), 0.92) * ry * tailTaper + undercut;
+      }
+      positions.push(
+        p.x + outward.x * sx + up.x * sy,
+        p.y + outward.y * sx + up.y * sy,
+        p.z + outward.z * sx + up.z * sy,
+      );
+      uvs.push(u, v * 5.0);
+    }
+  }
+
+  for (let i = 0; i < steps; i++) {
+    const r0 = i * cols;
+    const r1 = (i + 1) * cols;
+    for (let k = 0; k < segs; k++) {
+      const a = r0 + k, b = r0 + k + 1, c = r1 + k + 1, d = r1 + k;
+      indices.push(a, d, c, a, c, b);
+    }
+  }
+
+  if (closedEnds) {
+    curve.getPoint(0, p);
+    const cStart = positions.length / 3;
+    positions.push(p.x, p.y, p.z);
+    uvs.push(0.5, 0);
+    for (let k = 0; k < segs; k++) indices.push(cStart, k, k + 1);
+    curve.getPoint(1, p);
+    const cEnd = positions.length / 3;
+    const base = steps * cols;
+    positions.push(p.x, p.y, p.z);
+    uvs.push(0.5, 5.0);
+    for (let k = 0; k < segs; k++) indices.push(cEnd, base + k + 1, base + k);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  // Weld circumferential seam normals (k=0 & k=segs) for silky continuous autoclave carbon reflections
+  const nAttr = geo.attributes.normal;
+  for (let i = 0; i <= steps; i++) {
+    const a = i * cols;
+    const b = a + segs;
+    const nx = nAttr.getX(a) + nAttr.getX(b);
+    const ny = nAttr.getY(a) + nAttr.getY(b);
+    const nz = nAttr.getZ(a) + nAttr.getZ(b);
+    const len = Math.hypot(nx, ny, nz) || 1;
+    nAttr.setXYZ(a, nx / len, ny / len, nz / len);
+    nAttr.setXYZ(b, nx / len, ny / len, nz / len);
+  }
+  return { geo, curve };
+}
+
+/**
+ * Build a precision CNC-machined flush gunmetal-titanium coaxial socket bezel wrapping the
+ * EXACT asymmetric NACA airfoil profile of `buildHaloAirfoilBow` along `curve` around `vCenter`,
+ * guaranteeing 0.00 mm radial gap all 360° around the Halo leg where it enters the survival cell.
+ */
+function buildHaloRearBezelGeo(curve, vCenter, profile, halfSpanV = 0.007, radialPad = 0.0018, segs = 28) {
+  const cols = segs + 1;
+  const positions = [];
+  const uvs = [];
+  const indices = [];
+  const p = new THREE.Vector3();
+  const t = new THREE.Vector3();
+  const upRef = new THREE.Vector3(0, 1, 0);
+  const outward = new THREE.Vector3();
+  const up = new THREE.Vector3();
+  const [rxLead0, rxTrail0, ryTop0, ryBot0] = profile;
+  // 4 longitudinal bevel rings: buried base -> chamfered shoulder -> chamfered lip -> tight inner lip
+  const ringSpecs = [
+    { dv: -halfSpanV * 1.15, pad: radialPad * 1.15 },
+    { dv: -halfSpanV * 0.45, pad: radialPad * 1.05 },
+    { dv:  halfSpanV * 0.55, pad: radialPad * 0.90 },
+    { dv:  halfSpanV * 1.00, pad: radialPad * 0.25 },
+  ];
+  for (let ir = 0; ir < ringSpecs.length; ir++) {
+    const v = THREE.MathUtils.clamp(vCenter + ringSpecs[ir].dv, 0.002, 0.998);
+    const pad = ringSpecs[ir].pad;
+    curve.getPoint(v, p);
+    curve.getTangent(v, t).normalize();
+    if (Math.abs(t.y) < 0.94) upRef.set(0, 1, 0);
+    else upRef.set(0, 0, 1);
+    outward.crossVectors(t, upRef).normalize();
+    up.crossVectors(outward, t).normalize();
+
+    const rxLead  = rxLead0 + pad;
+    const rxTrail = rxTrail0 + pad;
+    const ryTop   = ryTop0 + pad;
+    const ryBot   = ryBot0 + pad;
+    const tv = ir / (ringSpecs.length - 1);
+    for (let k = 0; k <= segs; k++) {
+      const u = k / segs;
+      const ang = u * Math.PI * 2;
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      let sx, sy;
+      if (ca >= 0) {
+        sx = Math.pow(ca, 0.80) * rxLead;
+        const ry = sa >= 0 ? ryTop : ryBot;
+        sy = Math.sign(sa) * Math.pow(Math.abs(sa), 0.86) * ry;
+      } else {
+        const absCa = -ca;
+        sx = -Math.pow(absCa, 0.88) * rxTrail;
+        const ry = sa >= 0 ? ryTop : ryBot;
+        const tailTaper = 1.0 - 0.44 * Math.pow(absCa, 1.35);
+        const undercut = sa < 0 ? 0.0022 * Math.sin(absCa * Math.PI) : 0;
+        sy = Math.sign(sa) * Math.pow(Math.abs(sa), 0.92) * ry * tailTaper + undercut;
+      }
+      positions.push(
+        p.x + outward.x * sx + up.x * sy,
+        p.y + outward.y * sx + up.y * sy,
+        p.z + outward.z * sx + up.z * sy,
+      );
+      uvs.push(u, tv);
+    }
+  }
+  for (let ir = 0; ir < ringSpecs.length - 1; ir++) {
+    const r0 = ir * cols;
+    const r1 = (ir + 1) * cols;
+    for (let k = 0; k < segs; k++) {
+      const a = r0 + k, b = r0 + k + 1, c = r1 + k + 1, d = r1 + k;
+      indices.push(a, d, c, a, c, b);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  const nAttr = geo.attributes.normal;
+  for (let ir = 0; ir < ringSpecs.length; ir++) {
+    const a = ir * cols;
+    const b = a + segs;
+    const nx = nAttr.getX(a) + nAttr.getX(b);
+    const ny = nAttr.getY(a) + nAttr.getY(b);
+    const nz = nAttr.getZ(a) + nAttr.getZ(b);
+    const len = Math.hypot(nx, ny, nz) || 1;
+    nAttr.setXYZ(a, nx / len, ny / len, nz / len);
+    nAttr.setXYZ(b, nx / len, ny / len, nz / len);
+  }
+  return geo;
+}
+
+/**
+ * Build a hyper-realistic FIA Formula 1 NACA-0018 swept teardrop-airfoil front Halo center pillar
+ * with deep monocoque root penetration (zero base air gap!), subtle flared base transition boot,
+ * razor-thin frontal sightline width, and organic concave Y-junction flare blending tangentially
+ * into both arms of the upper Halo bow.
+ */
+function buildHaloFrontPillarGeo(ctrlPts, ctrlProfiles, steps = 32, segs = 26) {
+  const curve = new THREE.CatmullRomCurve3(
+    ctrlPts.map(([x, y, z]) => new THREE.Vector3(x, y, z)),
+    false,
+    "centripetal",
+  );
+  const cols = segs + 1;
+  const positions = [];
+  const uvs = [];
+  const indices = [];
+  const p = new THREE.Vector3();
+  const t = new THREE.Vector3();
+  const fwd = new THREE.Vector3();
+  const lat = new THREE.Vector3(1, 0, 0);
+  const lastP = ctrlProfiles.length - 1;
+
+  for (let i = 0; i <= steps; i++) {
+    const v = i / steps; // 0 = deep monocoque root -> 1 = upper Y-junction embedded in Halo bow
+    curve.getPoint(v, p);
+    curve.getTangent(v, t).normalize(); // points roughly up (+Y) and aft (-Z)
+    // Forward normal perpendicular to pillar axis in YZ plane (points +Z / +Y)
+    fwd.crossVectors(lat, t).normalize();
+    if (fwd.z < 0) fwd.negate();
+
+    const f = v * lastP;
+    const i0 = Math.min(lastP, Math.floor(f));
+    const i1 = Math.min(lastP, i0 + 1);
+    const frac = f - i0;
+    const sf = frac * frac * (3 - 2 * frac);
+    const p0 = ctrlProfiles[i0];
+    const p1 = ctrlProfiles[i1];
+    const halfW  = p0[0] + (p1[0] - p0[0]) * sf; // lateral X half-width
+    const rLead  = p0[1] + (p1[1] - p0[1]) * sf; // forward (+Z) leading radius
+    const rTrail = p0[2] + (p1[2] - p0[2]) * sf; // aft (-Z) trailing teardrop tail
+    const yArch  = (p0[3] ?? 0) + ((p1[3] ?? 0) - (p0[3] ?? 0)) * sf; // lateral Y-saddle wrap sweep
+
+    for (let k = 0; k <= segs; k++) {
+      const u = k / segs;
+      const ang = u * Math.PI * 2;
+      const ca = Math.cos(ang); // +1 = forward leading edge, -1 = aft trailing edge
+      const sa = Math.sin(ang); // ±1 = lateral ±X cheeks
+      let sz, sx;
+      if (ca >= 0) {
+        // Rounded NACA-0018 aerodynamic leading nose
+        sz = Math.pow(ca, 0.82) * rLead;
+        sx = Math.sign(sa) * Math.pow(Math.abs(sa), 0.88) * halfW;
+      } else {
+        // Crisp tapered teardrop trailing edge facing the cockpit (minimal optical bulk!)
+        const absCa = -ca;
+        sz = -Math.pow(absCa, 0.90) * rTrail;
+        const tailPinch = 1.0 - 0.56 * Math.pow(absCa, 1.28);
+        sx = Math.sign(sa) * Math.pow(Math.abs(sa), 0.92) * halfW * tailPinch;
+      }
+      // At top Y-junction (yArch > 0), sweep lateral flanks cleanly along the curved Halo bow radius
+      // (dx -> dz = -x² * 2.8) so the compact concave fillet terminates smoothly inside the bow underside
+      // with ZERO protruding corner sliver!
+      const absX = Math.abs(sx);
+      const bowFollowZ = yArch > 0 ? -(absX * absX) * (2.8 * Math.min(1, yArch / 0.036)) : 0;
+      const bowFollowY = yArch > 0 ? -(absX * absX) * (0.45 * Math.min(1, yArch / 0.036)) : 0;
+      positions.push(
+        p.x + sx,
+        p.y + fwd.y * sz + bowFollowY,
+        p.z + fwd.z * sz + bowFollowZ,
+      );
+      uvs.push(u, v * 2.4);
+    }
+  }
+
+  // Outward CCW winding: (a->b) along +lat (+X), (a->d) along +t (up/aft) => (b-a)x(d-a) = +fwd (OUTWARD!)
+  for (let i = 0; i < steps; i++) {
+    const r0 = i * cols;
+    const r1 = (i + 1) * cols;
+    for (let k = 0; k < segs; k++) {
+      const a = r0 + k, b = r0 + k + 1, c = r1 + k + 1, d = r1 + k;
+      indices.push(a, b, c, a, c, d);
+    }
+  }
+  // Close both root & crown caps with outward normals
+  curve.getPoint(0, p);
+  const cBot = positions.length / 3;
+  positions.push(p.x, p.y, p.z);
+  uvs.push(0.5, 0);
+  for (let k = 0; k < segs; k++) indices.push(cBot, k, k + 1);
+  curve.getPoint(1, p);
+  const cTop = positions.length / 3;
+  const base = steps * cols;
+  positions.push(p.x, p.y, p.z);
+  uvs.push(0.5, 2.4);
+  for (let k = 0; k < segs; k++) indices.push(cTop, base + k + 1, base + k);
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  const nAttr = geo.attributes.normal;
+  for (let i = 0; i <= steps; i++) {
+    const a = i * cols;
+    const b = a + segs;
+    const nx = nAttr.getX(a) + nAttr.getX(b);
+    const ny = nAttr.getY(a) + nAttr.getY(b);
+    const nz = nAttr.getZ(a) + nAttr.getZ(b);
+    const len = Math.hypot(nx, ny, nz) || 1;
+    nAttr.setXYZ(a, nx / len, ny / len, nz / len);
+    nAttr.setXYZ(b, nx / len, ny / len, nz / len);
+  }
+  return geo;
+}
+
+/**
+ * Build a precision CNC-milled teardrop-profile ring/plinth (used for flush front & rear
+ * titanium FIA Halo clevis flanges and monocoque sockets — zero blocky mismatched cylinders!).
+ */
+function buildTeardropPlinthGeo(halfW, rLead, rTrail, height, topScale = 0.88, segs = 28, shearZ = 0) {
+  const cols = segs + 1;
+  const positions = [];
+  const uvs = [];
+  const indices = [];
+  const rings = [
+    { y: -height * 0.5, sc: 1.06 },
+    { y: 0.0, sc: 1.00 },
+    { y: height * 0.36, sc: topScale },
+    { y: height * 0.5, sc: topScale * 0.90 },
+  ];
+  for (let ir = 0; ir < rings.length; ir++) {
+    const { y, sc } = rings[ir];
+    const zShift = y * shearZ;
+    const v = ir / (rings.length - 1);
+    for (let k = 0; k <= segs; k++) {
+      const u = k / segs;
+      const ang = u * Math.PI * 2;
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      let sx, sz;
+      if (ca >= 0) {
+        sz = Math.pow(ca, 0.84) * rLead * sc;
+        sx = Math.sign(sa) * Math.pow(Math.abs(sa), 0.88) * halfW * sc;
+      } else {
+        const absCa = -ca;
+        sz = -Math.pow(absCa, 0.90) * rTrail * sc;
+        sx = Math.sign(sa) * Math.pow(Math.abs(sa), 0.90) * halfW * sc * (1.0 - 0.44 * Math.pow(absCa, 1.3));
+      }
+      positions.push(sx, y, sz + zShift);
+      uvs.push(u, v);
+    }
+  }
+  // Outward CCW winding: (a->b) goes +Z -> +X (tangent +X), (a->d) goes +Y => (+X)x(+Y) = +Z (OUTWARD!)
+  for (let ir = 0; ir < rings.length - 1; ir++) {
+    const r0 = ir * cols;
+    const r1 = (ir + 1) * cols;
+    for (let k = 0; k < segs; k++) {
+      const a = r0 + k, b = r0 + k + 1, c = r1 + k + 1, d = r1 + k;
+      indices.push(a, b, c, a, c, d);
+    }
+  }
+  // Top deck cap (+Y normal: as k goes +Z -> +X, (k - cTop) x (k+1 - cTop) = (+Z) x (+X) = +Y!)
+  const topBase = (rings.length - 1) * cols;
+  const cTop = positions.length / 3;
+  const yTop = rings[rings.length - 1].y;
+  positions.push(0, yTop, yTop * shearZ);
+  uvs.push(0.5, 1);
+  for (let k = 0; k < segs; k++) indices.push(cTop, topBase + k, topBase + k + 1);
+  // Bottom cap (-Y normal)
+  const cBot = positions.length / 3;
+  const yBot = rings[0].y;
+  positions.push(0, yBot, yBot * shearZ);
+  uvs.push(0.5, 0);
+  for (let k = 0; k < segs; k++) indices.push(cBot, k + 1, k);
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  // Weld circumferential seam normals cleanly
+  const nAttr = geo.attributes.normal;
+  for (let ir = 0; ir < rings.length; ir++) {
+    const a = ir * cols;
+    const b = a + segs;
+    const nx = nAttr.getX(a) + nAttr.getX(b);
+    const ny = nAttr.getY(a) + nAttr.getY(b);
+    const nz = nAttr.getZ(a) + nAttr.getZ(b);
+    const len = Math.hypot(nx, ny, nz) || 1;
+    nAttr.setXYZ(a, nx / len, ny / len, nz / len);
+    nAttr.setXYZ(b, nx / len, ny / len, nz / len);
+  }
+  return geo;
 }
 
 /**
@@ -7586,12 +8011,12 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         roughnessMap: carbonTex.roughnessMap ?? null,
         metalness: 0.14,
         roughness: 0.36,
-        clearcoat: 0.35,
-        clearcoatRoughness: 0.28,
+        clearcoat: 0.48,
+        clearcoatRoughness: 0.22,
         envMapIntensity: 0.62,
       }), "halo", null, null, cockpitNightFill, beadFlow, shiftGlowCol, raceWearUniform, null)
     : stdMat(CARBON_DARK, { metalness: 0.12, roughness: 0.38 });
-  haloCarbonMat.userData.dryCcRough = 0.28;
+  haloCarbonMat.userData.dryCcRough = 0.22;
   haloCarbonMat.userData.wetCcRough = 0.08;
 
   const haloPostMat = (!translucent && typeof THREE.MeshPhysicalMaterial === "function")
@@ -7932,14 +8357,17 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       geo.applyMatrix4(node.matrixWorld);
       const srcMatName = node.material?.name || "carbon";
       const isHaloPost = node.name.startsWith("halopost");
+      // Strip the coarse 98-vertex GLB halopost completely — replaced below by our custom swept NACA-0018
+      // teardrop carbon blade with deep monocoque root, sculpted Y-junction flare, and flush titanium V-clevis!
+      if (isHaloPost) return;
       // Replace coarse 11-point faceted FIA_Halo_Bow, leftover rear Halo legs/stump, boxy GLB mirror stalks/shrouds,
       // AND protruding Cockpit_Carbon_Rim forward gun-barrel horns with sleek custom autoclave 2×2 carbon geometry!
-      if (!isHaloPost && srcMatName === "carbon") {
+      if (srcMatName === "carbon") {
         geo = stripTrianglesInRegion(
           geo,
           (x, y, z) => (y > 0.55 && z > -0.25 && z < 0.78)
             || (Math.abs(x) > 0.16 && Math.abs(x) < 0.40 && y > 0.42 && y < 0.66 && z > -0.52 && z <= -0.20)
-            || (Math.abs(x) > 0.18 && Math.abs(x) < 0.36 && y > 0.36 && y < 0.46 && z > 0.45 && z < 0.86)
+            || (Math.abs(x) > 0.18 && Math.abs(x) < 0.36 && y > 0.36 && y < 0.56 && z > -0.52 && z < 0.86)
             || (Math.abs(x) > 0.34 && y > 0.375 && z > 0.54 && z < 0.76),
         );
       } else if (srcMatName === "carbon_matte") {
@@ -7953,12 +8381,13 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
           (x, y, z) => (y > 0.68 && z > 0.30 && z < 0.78)
             || (Math.abs(x) > 0.42 && y > 0.38 && z > 0.55 && z < 0.76),
         );
-        // Re-materialize any inward-facing cockpit-well monocoque triangles from scarlet -> autoclave 2×2 carbon
-        // so ZERO exterior red paint ever bleeds inside the cockpit tub!
+        // Re-materialize strictly INWARD-facing cockpit-well monocoque triangles from scarlet -> autoclave 2×2 carbon
+        // (normal check `nx * x < 0.02` + `z > -0.28` guarantees ZERO outer red engine-cover triangles ever turn black!)
         if (geo) {
           const splitTub = partitionTrianglesInRegion(
             geo,
-            (x, y, z) => Math.abs(x) < 0.285 && y > 0.16 && y < 0.425 && z > -0.40 && z < 0.58,
+            (x, y, z, nx) => Math.abs(x) < 0.285 && y > 0.16 && y < 0.425 && z > -0.28 && z < 0.58
+              && (Math.abs(x) < 0.10 || nx * x < 0.02),
           );
           geo = splitTub.kept;
           if (splitTub.extracted) add(computeCreaseSplitNormals(splitTub.extracted, 38), bulkheadMat);
@@ -7968,15 +8397,13 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         // backward-raked multi-fin heat exchanger behind dark carbon intake guide vanes (preserves airbox z < 0).
         geo = stripTrianglesInRegion(geo, (_x, _y, z) => z > 0.0);
       } else if (srcMatName === "cyan") {
-        // Strip forward protruding cockpit coaming rim pins (z > 0.45) completely so zero tubes jut into sightline!
-        geo = stripTrianglesInRegion(geo, (x, y, z) => Math.abs(x) < 0.38 && y > 0.35 && z > 0.45 && z < 0.85);
-        // Re-color dorsal shark-fin, aft cockpit coaming rim pins, protruding Sidepod_Cyan_Flash, bright cyan
-        // front-wing endplate lips & floor-edge cyan rails to stealth autoclave 3K carbon!
+        // Strip ALL legacy GLB cockpit coaming rim pins (z = -0.48..0.85, incl. aft |x|=0.319 spear poking 10 cm past roll hoop!)
+        geo = stripTrianglesInRegion(geo, (x, y, z) => Math.abs(x) < 0.38 && y > 0.35 && z > -0.48 && z < 0.85);
+        // Re-color dorsal shark-fin, protruding Sidepod_Cyan_Flash, bright cyan front-wing endplate lips & floor-edge cyan rails to stealth carbon!
         if (geo) {
           const split = partitionTrianglesInRegion(
             geo,
             (x, y, z) => (Math.abs(x) < 0.06 && y > 0.34 && z < -0.45 && z > -1.92)
-              || (Math.abs(x) < 0.38 && y > 0.35 && z > -0.45 && z <= 0.45)
               || (Math.abs(x) > 0.32 && y > 0.0 && y < 0.16 && z > -1.40 && z < 0.50)
               || (Math.abs(x) > 0.85 && z > 1.75)
               || (Math.abs(x) > 0.58 && y < -0.08 && z > -0.92 && z < 0.60),
@@ -8008,71 +8435,155 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       }
       if (!geo) return;
       geo = computeCreaseSplitNormals(geo, 38);
-      const mat = isHaloPost ? haloPostMat : (heroMatMap[srcMatName] || carbonGloss);
-      const m = add(geo, mat);
-      if (isHaloPost) {
-        m.name = "AR-01 / halo post";
-        pillar = m;
-      }
+      const mat = heroMatMap[srcMatName] || carbonGloss;
+      add(geo, mat);
     });
 
-    // Silky 64-segment Catmull-Rom FIA Halo aero hoop terminating cleanly inside the rear billet titanium clevises
+    // Hyper-realistic 2025/2026 FIA Formula 1 Asymmetric NACA-Airfoil Carbon-Shrouded Halo Assembly:
+    //   1. Authentic Ferrari SF-25 / Red Bull RB21 / McLaren MCL39 side-profile silhouette:
+    //      low predatory front apex (y = 0.716, z = 0.650) RISING smoothly aft over the driver's helmet crown
+    //      (0.716 -> 0.729 -> 0.733 peak at z = 0.085), then sweeping cleanly in a G2 collinear diagonal rear leg
+    //      straight into the solid red roll-hoop shoulder cheek at |x| = 0.208, y = 0.530, z = -0.358
+    //      (measured red skin at (y=0.530, z=-0.358) is |x| = 0.207!) and anchored 68 mm deep inside the core!
+    //   2. Sleek ~44° concave-swept NACA-0018 teardrop front center pillar plunging 4.2 cm INSIDE the nose monocoque
+    //      with slim 28 mm × 56 mm lower shaft cleanly enclosed by the scarfed CNC titanium V-clevis collar!
+    //   3. Sculpted carbon rear aero mounting blister pods blended flush onto the scarlet roll-hoop shoulder
+    //      + visible exact-airfoil coaxial dark-gunmetal titanium socket bezels + flush countersunk Torx fasteners!
     const heroHaloPts = [
-      [-0.276, 0.486, -0.365], [-0.332, 0.605, -0.08], [-0.326, 0.692, 0.20],
-      [-0.228, 0.748, 0.460], [-0.132, 0.768, 0.588], [-0.062, 0.775, 0.638],
-      [0.000, 0.777, 0.652],
-      [0.062, 0.775, 0.638], [0.132, 0.768, 0.588], [0.228, 0.748, 0.460],
-      [0.326, 0.692, 0.20], [0.332, 0.605, -0.08], [0.276, 0.486, -0.365],
+      [-0.156, 0.468, -0.440],
+      [-0.196, 0.528, -0.362],
+      [-0.248, 0.628, -0.242],
+      [-0.296, 0.710, -0.092],
+      [-0.316, 0.733,  0.085],
+      [-0.268, 0.729,  0.345],
+      [-0.148, 0.721,  0.562],
+      [-0.062, 0.717,  0.634],
+      [ 0.000, 0.716,  0.650],
+      [ 0.062, 0.717,  0.634],
+      [ 0.148, 0.721,  0.562],
+      [ 0.268, 0.729,  0.345],
+      [ 0.316, 0.733,  0.085],
+      [ 0.296, 0.710, -0.092],
+      [ 0.248, 0.628, -0.242],
+      [ 0.196, 0.528, -0.362],
+      [ 0.156, 0.468, -0.440],
     ];
-    const heroHaloRadii = [
-      [0.042, 0.027], [0.040, 0.025], [0.038, 0.023],
-      [0.0365, 0.0225], [0.037, 0.023], [0.0375, 0.0235],
-      [0.0375, 0.0235],
-      [0.0375, 0.0235], [0.037, 0.023], [0.0365, 0.0225],
-      [0.038, 0.023], [0.040, 0.025], [0.042, 0.027],
+    // [rxLead, rxTrail, ryTop, ryBot, gurneyLip] — sleek ~76 mm wide × 34 mm flattened F1 NACA carbon aero fairing!
+    const heroHaloProfiles = [
+      [0.023, 0.034, 0.0170, 0.0145, 0.000],
+      [0.025, 0.039, 0.0180, 0.0155, 0.000],
+      [0.027, 0.044, 0.0185, 0.0155, 0.0040],
+      [0.028, 0.046, 0.0185, 0.0155, 0.0070],
+      [0.029, 0.047, 0.0185, 0.0155, 0.0075],
+      [0.028, 0.044, 0.0185, 0.0155, 0.0025],
+      [0.027, 0.040, 0.0185, 0.0160, 0.000],
+      [0.028, 0.038, 0.0190, 0.0170, 0.000],
+      [0.029, 0.039, 0.0195, 0.0180, 0.000],
+      [0.028, 0.038, 0.0190, 0.0170, 0.000],
+      [0.027, 0.040, 0.0185, 0.0160, 0.000],
+      [0.028, 0.044, 0.0185, 0.0155, 0.0025],
+      [0.029, 0.047, 0.0185, 0.0155, 0.0075],
+      [0.028, 0.046, 0.0185, 0.0155, 0.0070],
+      [0.027, 0.044, 0.0185, 0.0155, 0.0040],
+      [0.025, 0.039, 0.0180, 0.0155, 0.000],
+      [0.023, 0.034, 0.0170, 0.0145, 0.000],
     ];
-    add(buildSmoothAeroTube(heroHaloPts, heroHaloRadii, translucent ? 28 : 64, translucent ? 12 : 24, true), haloCarbonMat);
-    add(
-      buildSmoothAeroTube(
-        [
-          [-0.24, 0.745, 0.43], [-0.132, 0.781, 0.592], [-0.062, 0.790, 0.642],
-          [0.0, 0.793, 0.656],
-          [0.062, 0.790, 0.642], [0.132, 0.781, 0.592], [0.24, 0.745, 0.43],
-        ],
-        [0.015, 0.008],
-        translucent ? 16 : 36,
-        translucent ? 8 : 14,
-        true,
-      ),
-      paintSolid,
+    const heroBowBuilt = buildHaloAirfoilBow(
+      heroHaloPts,
+      heroHaloProfiles,
+      translucent ? 32 : 88,
+      translucent ? 14 : 28,
+      true,
     );
-    // Aerodynamic underside carbon brow transition fairing + FIA driver-facing biometric/onboard micro-camera pod
+    add(heroBowBuilt.geo, haloCarbonMat);
+
+    // Sleek ~44° concave-swept NACA-0018 teardrop front Halo center pillar:
+    //   • Passes directly through measured GLB nose skin at (0, 0.3655, 0.960) with exact tangent (0, 0.096, -0.081)
+    //   • Slim 28 mm × 56 mm lower shaft cleanly enclosed inside scarfed CNC titanium V-clevis (ZERO carbon poke-through!)
+    //   • Concave aft-curving upper sweep into the front bow crown + tight concave inner Y-fillet (ZERO corner sliver!)
+    const heroPillarPts = [
+      [0.0, 0.324, 0.995],
+      [0.0, 0.3655, 0.960],
+      [0.0, 0.420, 0.914],
+      [0.0, 0.506, 0.846],
+      [0.0, 0.594, 0.777],
+      [0.0, 0.658, 0.720],
+      [0.0, 0.696, 0.680],
+      [0.0, 0.715, 0.650],
+    ];
+    // [halfW, rLead, rTrail, yArchSweep]
+    const heroPillarProfiles = [
+      [0.0140, 0.024, 0.032, 0.000],
+      [0.0140, 0.024, 0.032, 0.000],
+      [0.0135, 0.024, 0.032, 0.000],
+      [0.0130, 0.025, 0.033, 0.000],
+      [0.0130, 0.025, 0.033, 0.000],
+      [0.0145, 0.024, 0.031, 0.006],
+      [0.0220, 0.020, 0.026, 0.020],
+      [0.0360, 0.017, 0.022, 0.036],
+    ];
+    pillar = add(
+      buildHaloFrontPillarGeo(heroPillarPts, heroPillarProfiles, translucent ? 16 : 40, translucent ? 12 : 28),
+      haloPostMat,
+    );
+    pillar.name = "AR-01 / halo post";
+
+    // Recessed FIA driver-facing biometric & onboard micro-camera tucked flush beneath the y=0.716 Y-arch
+    // + sculpted carbon rear aero mounting blister pods blended flush onto the scarlet roll-hoop cheek
+    // + visible exact-airfoil coaxial dark-gunmetal titanium socket bezels & flush Torx fasteners!
     if (!translucent) {
       add(
         buildLoftedSurface([
-          { z: 0.676, cx: 0, cy: 0.774, rx: 0.026, ryTop: 0.014, ryBot: 0.016, nTop: 2.6, nBot: 2.6 },
-          { z: 0.648, cx: 0, cy: 0.768, rx: 0.034, ryTop: 0.016, ryBot: 0.022, nTop: 2.6, nBot: 2.6 },
-          { z: 0.620, cx: 0, cy: 0.764, rx: 0.022, ryTop: 0.011, ryBot: 0.014, nTop: 2.6, nBot: 2.6 },
+          { z: 0.638, cx: 0, cy: 0.703, rx: 0.013, ryTop: 0.008, ryBot: 0.009, nTop: 2.6, nBot: 2.6 },
+          { z: 0.618, cx: 0, cy: 0.700, rx: 0.012, ryTop: 0.008, ryBot: 0.009, nTop: 2.6, nBot: 2.6 },
+          { z: 0.607, cx: 0, cy: 0.699, rx: 0.008, ryTop: 0.006, ryBot: 0.007, nTop: 2.4, nBot: 2.4 },
         ], 14, true),
         haloCarbonMat,
       );
       add(
-        new THREE.CylinderGeometry(0.0072, 0.0082, 0.008, 14).rotateX(Math.PI / 2),
+        new THREE.CylinderGeometry(0.0062, 0.0070, 0.008, 16).rotateX(Math.PI / 2),
         titaniumMat,
-        0, 0.760, 0.618,
+        0, 0.699, 0.607,
       );
       add(
-        new THREE.CylinderGeometry(0.0052, 0.0052, 0.004, 14).rotateX(Math.PI / 2),
+        new THREE.CylinderGeometry(0.0044, 0.0044, 0.004, 16).rotateX(Math.PI / 2),
         mirrorGlass,
-        0, 0.760, 0.614,
+        0, 0.699, 0.603,
       );
-    }
 
-    // Ensure pillar always exists even if GLB node naming shifts
-    if (!pillar) {
-      pillar = new THREE.Group();
-      pillar.name = "AR-01 / halo post";
-      group.add(pillar);
+      // Sleek cheek-conforming carbon rear Halo mounting pad tilted parallel to the measured scarlet roll-hoop slope
+      // (dx_red/dy = -0.523 matched by skewX = -s * 0.022 -> ZERO upper fin, ZERO hanging forward lobe!)
+      // + exact-airfoil coaxial dark-gunmetal CNC titanium socket bezel seated behind the z=-0.340 panel seam (vEntry=0.056)
+      const rearBezelMat = stdMat(0x464e5a, {
+        metalness: 0.84,
+        roughness: 0.28,
+        envMapIntensity: 0.86,
+      });
+      const rearBezelGeos = [];
+      for (const [s, vEntry] of [[-1, 0.056], [1, 0.944]]) {
+        const rearShroudGeo = buildLoftedSurface([
+          { z: -0.356, cx: s * 0.189, cy: 0.524, rx: 0.022, ryTop: 0.019, ryBot: 0.018, nTop: 2.0, nBot: 2.0, skewX: -s * 0.019 },
+          { z: -0.382, cx: s * 0.190, cy: 0.517, rx: 0.027, ryTop: 0.022, ryBot: 0.021, nTop: 2.2, nBot: 2.2, skewX: -s * 0.022 },
+          { z: -0.416, cx: s * 0.184, cy: 0.510, rx: 0.024, ryTop: 0.018, ryBot: 0.017, nTop: 2.0, nBot: 2.0, skewX: -s * 0.018 },
+          { z: -0.455, cx: s * 0.172, cy: 0.504, rx: 0.012, ryTop: 0.010, ryBot: 0.010, nTop: 2.0, nBot: 2.0, skewX: -s * 0.010 },
+        ], 24, true);
+        add(rearShroudGeo, haloCarbonMat);
+
+        // Exact-airfoil coaxial dark-gunmetal CNC titanium socket bezel (+1.8 mm precision collar seated squarely on solid roll-hoop shoulder!)
+        rearBezelGeos.push(
+          buildHaloRearBezelGeo(heroBowBuilt.curve, vEntry, heroHaloProfiles[1], 0.0075, 0.0018, 32),
+        );
+        // 2 flush countersunk Grade-5 titanium Torx screws seated squarely on the exposed sloped carbon cheek (0% red paint overlap!)
+        for (const [fx, fy, fz] of [[0.2148, 0.521, -0.378], [0.2170, 0.511, -0.388]]) {
+          rearBezelGeos.push(
+            new THREE.CylinderGeometry(0.0022, 0.0024, 0.0022, 6)
+              .rotateZ(Math.PI / 2 + s * 0.46)
+              .rotateY(-s * 0.14)
+              .translate(s * fx, fy, fz),
+          );
+        }
+      }
+      add(buildMergedGeometry(rearBezelGeos), rearBezelMat);
     }
     // Attach Blender-baked 2025 F1 rolled-tip DRS rear wing (splits upper DRS flap cleanly for articulation)
     mountRearAero();
@@ -8110,45 +8621,48 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       add(throat, exhaustInnerMat, s * 0.092, 0.215, -2.091);
       add(new THREE.CircleGeometry(0.028, 24).rotateY(Math.PI), lining, s * 0.092, 0.215, -2.045);
     }
-    // Flush contoured autoclave-carbon nose damper-access vanity panel + 6 machined titanium Dzus fasteners
-    // Hugs Nose_Monocoque top curvature seamlessly (+2.2 mm flush step, zero bulky blister!)
+    // Flush contoured autoclave-carbon nose damper-access vanity panel + 4 machined titanium Dzus fasteners
+    // Calibrated to exact measured ar01_body.glb Nose_Monocoque stations (0.660..1.039) & tucked cleanly
+    // UNDERNEATH the front Halo titanium V-clevis flange (zero wavy edge, zero pinched red gap!)
     {
+      const noseKnots = [
+        [0.660, 0.4080], [0.733, 0.4042], [0.784, 0.4000],
+        [0.840, 0.3920], [0.900, 0.3797], [0.966, 0.3641], [1.039, 0.3455],
+      ];
       const noseCrownY = (x, z) => {
-        // Exact interpolation of Nose_Monocoque stations z = 1.12 -> 0.84 -> 0.66
-        let cy, rx, ry, nt, dip;
-        if (z >= 0.84) {
-          const t = THREE.MathUtils.clamp((1.12 - z) / (1.12 - 0.84), 0, 1);
-          cy = 0.146 + (0.182 - 0.146) * t;
-          rx = 0.276 + (0.318 - 0.276) * t;
-          ry = 0.184 + (0.214 - 0.184) * t;
-          nt = 3.4 + (3.6 - 3.4) * t;
-          dip = 0.006 + (0.004 - 0.006) * t;
-        } else {
-          const t = THREE.MathUtils.clamp((0.84 - z) / (0.84 - 0.66), 0, 1);
-          cy = 0.182 + (0.192 - 0.182) * t;
-          rx = 0.318 + (0.338 - 0.318) * t;
-          ry = 0.214 + (0.218 - 0.214) * t;
-          nt = 3.6;
-          dip = 0.004 + (0.002 - 0.004) * t;
+        let yc = noseKnots[noseKnots.length - 1][1];
+        if (z <= noseKnots[0][0]) yc = noseKnots[0][1];
+        else {
+          for (let i = 0; i < noseKnots.length - 1; i++) {
+            const [za, ya] = noseKnots[i];
+            const [zb, yb] = noseKnots[i + 1];
+            if (z <= zb) {
+              yc = ya + ((z - za) / (zb - za)) * (yb - ya);
+              break;
+            }
+          }
         }
-        const u = Math.min(0.92, Math.abs(x) / Math.max(0.05, rx));
-        return cy + ry * Math.pow(Math.max(0, 1 - Math.pow(u, nt)), 1 / nt)
-          - dip * (1 - Math.min(1, (u / 0.85) ** 2));
+        const crownDrop = 0.0115 * Math.pow(Math.min(1.15, Math.abs(x) / 0.20), 3.4);
+        return yc - crownDrop;
       };
-      const nu = 16, nv = 8;
+      const nu = 28, nv = 24;
       const vPos = [], vUv = [], vIdx = [];
-      const z0 = 0.668, z1 = 1.035;
+      // Flow sleekly from cockpit cowl (z=0.668) straight UNDER the front titanium Halo flange (z=0.882..1.012)!
+      const z0 = 0.668, z1 = 0.946;
       for (let iv = 0; iv <= nv; iv++) {
         const tv = iv / nv;
         const z = z0 + (z1 - z0) * tv;
-        const halfW = 0.168 - tv * 0.062;
-        const edgeFadeZ = Math.min(1, Math.min(tv / 0.12, (1 - tv) / 0.12));
+        // Single C2-smooth monotonic taper tucking cleanly into the titanium V-clevis footprint (zero corner kink!)
+        const halfW = 0.162 - 0.072 * tv - 0.064 * Math.pow(tv, 3.0);
+        const edgeFadeZ = Math.min(1, Math.min(tv / 0.08, (1 - tv) / 0.10));
         for (let iu = 0; iu <= nu; iu++) {
           const tu = iu / nu;
-          const sx = tu * 2 - 1; // -1..+1
+          const sx = tu * 2 - 1;
           const x = sx * halfW;
           const edgeFadeX = Math.min(1, (1 - Math.abs(sx)) / 0.12);
-          const lift = 0.0012 + 0.0052 * Math.min(edgeFadeX, edgeFadeZ);
+          // Crisp +4.2 mm uniform proud carbon plate tapering gently to -1.4 mm buried edge (zero polygonal sawtooth!)
+          const bevel = Math.min(edgeFadeX, edgeFadeZ);
+          const lift = -0.0014 + 0.0056 * bevel;
           vPos.push(x, noseCrownY(x, z) + lift, z);
           vUv.push(tu, tv);
         }
@@ -8170,16 +8684,16 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       vanityGeo.computeVertexNormals();
       add(vanityGeo, carbonGloss);
 
-      // 6 flush machined titanium Dzus quarter-turn fasteners along damper-access panel perimeter
+      // 4 flush machined titanium Dzus quarter-turn fasteners along damper-access panel perimeter
       if (!translucent) {
         const dzusGeos = [];
-        for (const [dz, dx] of [[0.72, 0.138], [0.85, 0.118], [0.98, 0.095]]) {
+        for (const [dz, dx] of [[0.715, 0.130], [0.822, 0.104]]) {
           for (const s of [-1, 1]) {
-            const dy = noseCrownY(s * dx, dz) + 0.0028;
+            const dy = noseCrownY(s * dx, dz) + 0.0044;
             dzusGeos.push(
               new THREE.CylinderGeometry(0.0046, 0.0052, 0.0026, 10)
-                .rotateX(0.22)
-                .rotateZ(-s * 0.14)
+                .rotateX(0.18)
+                .rotateZ(-s * 0.12)
                 .translate(s * dx, dy, dz),
             );
           }
@@ -8788,37 +9302,104 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   mountRearAero();
 
   // =========================================================================
-  // 6. CURVED TEARDROP TITANIUM-CARBON HALO & AERODYNAMIC WING MIRRORS
+  // 6. HYPER-REALISTIC NACA-AIRFOIL FIA HALO & AERODYNAMIC WING MIRRORS
   // =========================================================================
-  const haloCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(-0.275, 0.475, -0.36),
-    new THREE.Vector3(-0.345, 0.726, 0.16),
-    new THREE.Vector3(-0.215, 0.806, 0.62),
-    new THREE.Vector3(0.000, 0.838, 0.80),
-    new THREE.Vector3(0.215, 0.806, 0.62),
-    new THREE.Vector3(0.345, 0.726, 0.16),
-    new THREE.Vector3(0.275, 0.475, -0.36),
-  ]);
-  add(new THREE.TubeGeometry(haloCurve, translucent ? 22 : 36, 0.029, 10, false), haloCarbonMat);
+  const fbHaloPts = [
+    [-0.156, 0.466, -0.440],
+    [-0.196, 0.526, -0.362],
+    [-0.248, 0.628, -0.242],
+    [-0.296, 0.710, -0.092],
+    [-0.316, 0.735,  0.085],
+    [-0.268, 0.732,  0.345],
+    [-0.148, 0.726,  0.568],
+    [-0.062, 0.722,  0.640],
+    [ 0.000, 0.721,  0.658],
+    [ 0.062, 0.722,  0.640],
+    [ 0.148, 0.726,  0.568],
+    [ 0.268, 0.732,  0.345],
+    [ 0.316, 0.735,  0.085],
+    [ 0.296, 0.710, -0.092],
+    [ 0.248, 0.628, -0.242],
+    [ 0.196, 0.526, -0.362],
+    [ 0.156, 0.466, -0.440],
+  ];
+  const fbHaloProfiles = [
+    [0.023, 0.034, 0.0170, 0.0145, 0.000],
+    [0.025, 0.039, 0.0180, 0.0155, 0.000],
+    [0.027, 0.044, 0.0185, 0.0155, 0.0040],
+    [0.028, 0.046, 0.0185, 0.0155, 0.0070],
+    [0.029, 0.047, 0.0185, 0.0155, 0.0075],
+    [0.028, 0.044, 0.0185, 0.0155, 0.0025],
+    [0.027, 0.040, 0.0185, 0.0160, 0.000],
+    [0.028, 0.038, 0.0190, 0.0170, 0.000],
+    [0.029, 0.039, 0.0195, 0.0180, 0.000],
+    [0.028, 0.038, 0.0190, 0.0170, 0.000],
+    [0.027, 0.040, 0.0185, 0.0160, 0.000],
+    [0.028, 0.044, 0.0185, 0.0155, 0.0025],
+    [0.029, 0.047, 0.0185, 0.0155, 0.0075],
+    [0.028, 0.046, 0.0185, 0.0155, 0.0070],
+    [0.027, 0.044, 0.0185, 0.0155, 0.0040],
+    [0.025, 0.039, 0.0180, 0.0155, 0.000],
+    [0.023, 0.034, 0.0170, 0.0145, 0.000],
+  ];
+  const fbBowBuilt = buildHaloAirfoilBow(
+    fbHaloPts,
+    fbHaloProfiles,
+    translucent ? 28 : 68,
+    translucent ? 12 : 24,
+    true,
+  );
+  add(fbBowBuilt.geo, haloCarbonMat);
 
-  // Central front aerodynamic teardrop Halo pillar (only scale X around x=0 so Y/Z stay locked to Halo apex!)
-  const pillarCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(0, 0.838, 0.80),
-    new THREE.Vector3(0, 0.585, 0.885),
-    new THREE.Vector3(0, 0.345, 0.94),
-  ]);
-  const pillarGeo = new THREE.TubeGeometry(pillarCurve, 12, 0.024, 8, false);
-  pillarGeo.scale(0.65, 1.0, 1.0);
-  pillar = add(pillarGeo, haloPostMat);
+  // Swept NACA-0018 aerodynamic teardrop front Halo pillar rooted deep into procedural nose monocoque
+  pillar = add(
+    buildHaloFrontPillarGeo(
+      [
+        [0.0, 0.305, 0.990],
+        [0.0, 0.346, 0.955],
+        [0.0, 0.405, 0.908],
+        [0.0, 0.500, 0.840],
+        [0.0, 0.594, 0.774],
+        [0.0, 0.662, 0.718],
+        [0.0, 0.701, 0.682],
+        [0.0, 0.720, 0.658],
+      ],
+      [
+        [0.0140, 0.024, 0.032, 0.000],
+        [0.0140, 0.024, 0.032, 0.000],
+        [0.0135, 0.024, 0.032, 0.000],
+        [0.0130, 0.025, 0.033, 0.000],
+        [0.0130, 0.025, 0.033, 0.000],
+        [0.0145, 0.024, 0.031, 0.006],
+        [0.0220, 0.020, 0.026, 0.020],
+        [0.0360, 0.017, 0.022, 0.036],
+      ],
+      translucent ? 14 : 34,
+      translucent ? 10 : 24,
+    ),
+    haloPostMat,
+  );
   pillar.name = "AR-01 / halo post";
 
-  // Subtle ceramic Halo crest aero trim
-  const haloAccent = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(-0.18, 0.831, 0.64),
-    new THREE.Vector3(0.00, 0.865, 0.805),
-    new THREE.Vector3(0.18, 0.831, 0.64),
-  ]);
-  add(new THREE.TubeGeometry(haloAccent, 20, .005, 8, false), flash);
+  if (!translucent) {
+    const fbRearBezelMat = stdMat(0x3e4550, { metalness: 0.80, roughness: 0.32, envMapIntensity: 0.78 });
+    const fbRearBezelGeos = [];
+    for (const [s, vEntry] of [[-1, 0.056], [1, 0.944]]) {
+      add(
+        buildLoftedSurface([
+          { z: -0.356, cx: s * 0.189, cy: 0.522, rx: 0.022, ryTop: 0.019, ryBot: 0.018, nTop: 2.0, nBot: 2.0, skewX: -s * 0.019 },
+          { z: -0.382, cx: s * 0.190, cy: 0.515, rx: 0.027, ryTop: 0.022, ryBot: 0.021, nTop: 2.2, nBot: 2.2, skewX: -s * 0.022 },
+          { z: -0.416, cx: s * 0.184, cy: 0.508, rx: 0.024, ryTop: 0.018, ryBot: 0.017, nTop: 2.0, nBot: 2.0, skewX: -s * 0.018 },
+          { z: -0.455, cx: s * 0.172, cy: 0.502, rx: 0.012, ryTop: 0.010, ryBot: 0.010, nTop: 2.0, nBot: 2.0, skewX: -s * 0.010 },
+        ], 18, true),
+        haloCarbonMat,
+      );
+      fbRearBezelGeos.push(
+        buildHaloRearBezelGeo(fbBowBuilt.curve, vEntry, fbHaloProfiles[1], 0.0075, 0.0018, 24),
+      );
+    }
+    add(buildMergedGeometry(fbRearBezelGeos), fbRearBezelMat);
+  }
 
   // Both mirror lenses use complementary fields of one rear camera.
   // At the apex, the left lens shows the driver's left (car space +X).
@@ -10090,32 +10671,63 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     group.add(mirrorBsmLeds);
   }
 
-  // Precision CNC machined stealth gunmetal-titanium front Halo chassis mounting collar + 4 Torx bolts
-  // Recessed flush into nose monocoque cowl; parented to `pillar` so it hides cleanly in cockpit eye view.
+  // Precision CNC-milled Grade-5 Titanium Front Halo V-Clevis Plinth + Nose-Parallel Scarfed Coaxial Collar + Raised Shear-Pin Ears + 6 Torx Bolts
+  // Exact measured ar01_body.glb nose skin (y=0.3655 at z=0.960, pitch=+0.241 rad / 13.8°):
+  //   • Low-profile CNC teardrop base flange (+3.5 mm proud deck, 10.5 mm buried skirt -> zero daylight leak, zero lip!)
+  //   • Scarf-sheared coaxial CNC V-clevis collar (shearZ = -1.387 parallel to swept NACA-0018 blade, rising a crisp uniform
+  //     +18 mm parallel to the nose deck all 360° around the blade -> ZERO floating cuff, ZERO exposed carbon triangle!)
+  //   • Twin raised billet titanium shear-pin clevis ears + 6 flush countersunk nose-aligned perimeter Torx bolts!
+  // Parented to `pillar` so it hides/ghosts cleanly with the center pillar in cockpit view.
   if (!translucent && pillar) {
-    const frontCollarZ = useHeroBody ? 0.955 : 0.935;
-    const frontCollarY = useHeroBody ? 0.384 : 0.346;
+    const frontCollarZ = useHeroBody ? 0.960 : 0.955;
+    const frontCollarY = useHeroBody ? 0.3655 : 0.346;
+    const nosePitch = useHeroBody ? 0.241 : 0.235;
+    const collarShearZ = -1.387; // exact pillar sweep slope in nose-local coordinates (dzL / dyL)
+    const noseLocalToWorld = (geo) => geo.rotateX(nosePitch).translate(0, frontCollarY, frontCollarZ);
     const fHaloGeos = [
-      new THREE.CylinderGeometry(0.025, 0.032, 0.010, 16)
-        .scale(0.76, 1.0, 1.22)
-        .rotateX(0.36)
-        .translate(0, frontCollarY, frontCollarZ),
-      new THREE.TorusGeometry(0.027, 0.0024, 8, 20)
-        .scale(0.76, 1.20, 1.0)
-        .rotateX(Math.PI / 2 + 0.36)
-        .translate(0, frontCollarY + 0.003, frontCollarZ - 0.002),
+      // 1. Crisp low-profile CNC teardrop base mounting flange (deck +5.5 mm proud at center -> +4.2 mm at outer bolts, skirt sunk 9.5 mm inside nose!)
+      noseLocalToWorld(
+        buildTeardropPlinthGeo(0.036, 0.058, 0.078, 0.015, 0.95, 32, 0)
+          .translate(0, -0.0010, -0.004),
+      ),
+      // 2. Scarf-sheared Grade-5 titanium V-clevis collar COAXIAL with swept NACA-0018 shaft from -14 mm buried root to +22 mm proud chamfered lip!
+      noseLocalToWorld(
+        buildTeardropPlinthGeo(0.0188, 0.0490, 0.0650, 0.036, 0.96, 32, collarShearZ)
+          .translate(0, 0.004, 0.004 * collarShearZ),
+      ),
     ];
-    for (const [bx, bz] of [[-0.016, -0.021], [0.016, -0.021], [-0.014, 0.021], [0.014, 0.021]]) {
+    // 3. Twin lateral billet titanium shear-pin clevis ears seated cleanly on the coaxial collar flanks (+14.5 mm proud, >= 10 mm clear of flange bolts!)
+    for (const s of [-1, 1]) {
       fHaloGeos.push(
-        new THREE.CylinderGeometry(0.0028, 0.0028, 0.0032, 6)
-          .rotateX(0.36)
-          .translate(bx, frontCollarY + 0.0028 - bz * 0.35, frontCollarZ + bz),
+        noseLocalToWorld(
+          new THREE.CylinderGeometry(0.0054, 0.0064, 0.0080, 16)
+            .rotateZ(Math.PI / 2)
+            .translate(s * 0.0185, 0.0145, -0.022),
+        ),
+        noseLocalToWorld(
+          new THREE.CylinderGeometry(0.0032, 0.0032, 0.0030, 6)
+            .rotateZ(Math.PI / 2)
+            .translate(s * 0.0228, 0.0145, -0.022),
+        ),
+      );
+    }
+    // 4. 6 flush countersunk Grade-5 titanium Torx perimeter flange bolts centered squarely on solid flat chamfered base deck (zero rim overhang!)
+    for (const [bx, bz] of [
+      [-0.0135,  0.038], [ 0.0135,  0.038],
+      [-0.0245, -0.006], [ 0.0245, -0.006],
+      [-0.0160, -0.046], [ 0.0160, -0.046],
+    ]) {
+      fHaloGeos.push(
+        noseLocalToWorld(
+          new THREE.CylinderGeometry(0.0025, 0.0029, 0.0022, 6)
+            .translate(bx, 0.0066, bz),
+        ),
       );
     }
     const haloCollarMat = stdMat(0x444c58, {
       metalness: 0.84,
-      roughness: 0.34,
-      envMapIntensity: 0.72,
+      roughness: 0.30,
+      envMapIntensity: 0.78,
     });
     const frontHaloCollar = new THREE.Mesh(buildMergedGeometry(fHaloGeos), haloCollarMat);
     frontHaloCollar.name = "AR-01 / halo front collar";
@@ -10581,12 +11193,12 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     // Sculpted Exposed 2×2 Autoclave Carbon Monocoque Bucket Seat Shell + Charcoal Nomex Cushion Inserts (ALWAYS VISIBLE!)
     {
       const seatShellGeos = [];
-      // Backrest carbon shell arching seamlessly up behind shoulders & tapering cleanly into tub floor
+      // Backrest carbon shell arching seamlessly up behind shoulders & staying strictly inside narrowing rear survival cell!
       const buildSeatBackShell = () => {
-        const zS = [-0.368, -0.325, -0.265, -0.185, -0.095, -0.005, 0.085, 0.155];
+        const zS = [-0.352, -0.312, -0.255, -0.185, -0.095, -0.005, 0.085, 0.155];
         const yBot = [0.228, 0.208, 0.202, 0.201, 0.201, 0.202, 0.204, 0.208];
-        const yRim = [0.478, 0.464, 0.440, 0.402, 0.362, 0.312, 0.262, 0.226];
-        const xHalf = [0.215, 0.236, 0.242, 0.242, 0.240, 0.238, 0.232, 0.210];
+        const yRim = [0.470, 0.456, 0.436, 0.402, 0.362, 0.312, 0.262, 0.226];
+        const xHalf = [0.168, 0.188, 0.216, 0.234, 0.238, 0.238, 0.232, 0.210];
         const nu = 16;
         const pos = [], uvs = [], idx = [];
         const cols = nu + 1;
@@ -10623,23 +11235,23 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         return g;
       };
       seatShellGeos.push(buildSeatBackShell());
-      // Molded 2×2 carbon seat upper perimeter rolled rim + twin shoulder harness pass-through bezel frames
+      // Molded 2×2 carbon seat upper perimeter rolled rim (strictly tucked inside rear survival-cell contour!)
       seatShellGeos.push(
         buildSmoothAeroTube(
           [
             [-0.218, 0.240, 0.140],
-            [-0.240, 0.312, 0.00],
-            [-0.244, 0.398, -0.18],
-            [-0.232, 0.460, -0.33],
-            [-0.145, 0.484, -0.368],
-            [0.000, 0.488, -0.372],
-            [0.145, 0.484, -0.368],
-            [0.232, 0.460, -0.33],
-            [0.244, 0.398, -0.18],
-            [0.240, 0.312, 0.00],
+            [-0.238, 0.312, 0.00],
+            [-0.226, 0.398, -0.18],
+            [-0.184, 0.454, -0.312],
+            [-0.132, 0.474, -0.348],
+            [0.000, 0.478, -0.354],
+            [0.132, 0.474, -0.348],
+            [0.184, 0.454, -0.312],
+            [0.226, 0.398, -0.18],
+            [0.238, 0.312, 0.00],
             [0.218, 0.240, 0.140],
           ],
-          [0.011, 0.014],
+          [0.010, 0.013],
           36,
           10,
           true,
@@ -11401,8 +12013,13 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     const cockpitDetailGroup = new THREE.Group();
     cockpitDetailGroup.name = "AR-01 / cockpit details";
 
-    // Widened inner tub wall taper curve staying strictly outside proud side consoles & inside outer coaming shell
-    const wallInnerX = (z) => (z <= 0.32 ? 0.246 : 0.246 - (z - 0.32) * 0.155);
+    // Widened inner tub wall taper curve staying strictly outside proud side consoles & inside outer monocoque shell
+    // (tapers cleanly aft of z = -0.18 so ZERO inner carbon ever pokes through the narrowing rear red engine cover!)
+    const wallInnerX = (z) => {
+      if (z > 0.32) return 0.246 - (z - 0.32) * 0.155;
+      if (z < -0.18) return Math.max(0.194, 0.246 - (-0.18 - z) * 0.26);
+      return 0.246;
+    };
 
     const buildContouredTubWall = (s) => {
       // Compound-curved autoclave Formula survival-cell inner sidewall:
@@ -11617,15 +12234,17 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       ], 12, true);
       cockpitAlcantaraGeos.push(kneePad);
 
-      // Crisp beveled exposed satin 2×2 twill autoclave carbon monocoque cockpit rim sill flowing seamlessly into front cowl brow
+      // Crisp beveled exposed satin 2×2 twill autoclave carbon monocoque cockpit rim sill flowing seamlessly
+      // into the front cowl brow AND tapering cleanly inward inside the red survival cell aft (zero overhang past z=-0.34 seam!)
       const carbonSill = buildLoftedSurface([
         { z: 0.630, cx: s * 0.246, cy: 0.384, rx: 0.022, ryTop: 0.008, ryBot: 0.010, nTop: 3.6, nBot: 3.2 },
         { z: 0.560, cx: s * 0.272, cy: 0.402, rx: 0.036, ryTop: 0.011, ryBot: 0.014, nTop: 4.5, nBot: 3.5 },
         { z: 0.460, cx: s * 0.292, cy: 0.412, rx: 0.044, ryTop: 0.012, ryBot: 0.016, nTop: 4.5, nBot: 3.5 },
         { z: 0.240, cx: s * 0.304, cy: 0.426, rx: 0.045, ryTop: 0.013, ryBot: 0.018, nTop: 4.5, nBot: 3.5 },
         { z: 0.020, cx: s * 0.304, cy: 0.440, rx: 0.044, ryTop: 0.014, ryBot: 0.018, nTop: 4.5, nBot: 3.5 },
-        { z: -0.220, cx: s * 0.294, cy: 0.462, rx: 0.038, ryTop: 0.014, ryBot: 0.018, nTop: 4.5, nBot: 3.5 },
-        { z: -0.355, cx: s * 0.278, cy: 0.478, rx: 0.034, ryTop: 0.013, ryBot: 0.016, nTop: 4.5, nBot: 3.5 },
+        { z: -0.200, cx: s * 0.278, cy: 0.456, rx: 0.026, ryTop: 0.011, ryBot: 0.015, nTop: 4.2, nBot: 3.5 },
+        { z: -0.305, cx: s * 0.214, cy: 0.470, rx: 0.012, ryTop: 0.009, ryBot: 0.011, nTop: 3.4, nBot: 3.2 },
+        { z: -0.350, cx: s * 0.168, cy: 0.476, rx: 0.004, ryTop: 0.005, ryBot: 0.007, nTop: 2.8, nBot: 2.8 },
       ], 16, true);
       cockpitCarbonGeos.push(carbonSill);
       // Countersunk stainless Torx monocoque sill fasteners tracing the carbon rim crest
@@ -11748,23 +12367,23 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       ], 14, true);
       const midTemple = buildLoftedSurface([
         { z: 0.07, cx: s * 0.266, cy: 0.448, rx: 0.037, ryTop: 0.042, ryBot: 0.038, nTop: 2.4, nBot: 2.6 },
-        { z: -0.08, cx: s * 0.260, cy: 0.464, rx: 0.040, ryTop: 0.056, ryBot: 0.046, nTop: 2.4, nBot: 2.6 },
-        { z: -0.25, cx: s * 0.250, cy: 0.474, rx: 0.038, ryTop: 0.058, ryBot: 0.048, nTop: 2.4, nBot: 2.6 },
+        { z: -0.08, cx: s * 0.258, cy: 0.464, rx: 0.038, ryTop: 0.054, ryBot: 0.044, nTop: 2.4, nBot: 2.6 },
+        { z: -0.24, cx: s * 0.232, cy: 0.472, rx: 0.032, ryTop: 0.052, ryBot: 0.044, nTop: 2.4, nBot: 2.6 },
       ], 14, true);
       const rearShoulderPad = buildLoftedSurface([
-        { z: -0.265, cx: s * 0.244, cy: 0.462, rx: 0.034, ryTop: 0.052, ryBot: 0.046, nTop: 2.6, nBot: 2.6 },
-        { z: -0.365, cx: s * 0.214, cy: 0.468, rx: 0.034, ryTop: 0.050, ryBot: 0.042, nTop: 2.6, nBot: 2.6 },
+        { z: -0.250, cx: s * 0.214, cy: 0.466, rx: 0.026, ryTop: 0.046, ryBot: 0.040, nTop: 2.6, nBot: 2.6 },
+        { z: -0.335, cx: s * 0.168, cy: 0.468, rx: 0.020, ryTop: 0.042, ryBot: 0.036, nTop: 2.6, nBot: 2.6 },
       ], 14, true);
       cockpitAlcantaraGeos.push(rimBolsterFwd, midTemple, rearShoulderPad);
-      // Carbon outer carrier lip framing the removable FIA cockpit surround bolster
+      // Carbon outer carrier lip framing the removable FIA cockpit surround bolster (tucks cleanly inside survival cell aft)
       const hrTrimCurve = new THREE.CatmullRomCurve3([
         new THREE.Vector3(s * 0.298, 0.422, 0.34),
         new THREE.Vector3(s * 0.296, 0.442, 0.08),
-        new THREE.Vector3(s * 0.292, 0.472, -0.10),
-        new THREE.Vector3(s * 0.276, 0.496, -0.28),
-        new THREE.Vector3(s * 0.230, 0.508, -0.37),
+        new THREE.Vector3(s * 0.284, 0.466, -0.10),
+        new THREE.Vector3(s * 0.234, 0.478, -0.26),
+        new THREE.Vector3(s * 0.172, 0.482, -0.335),
       ]);
-      cockpitCarbonGeos.push(new THREE.TubeGeometry(hrTrimCurve, 20, 0.0068, 7, false));
+      cockpitCarbonGeos.push(new THREE.TubeGeometry(hrTrimCurve, 20, 0.0062, 7, false));
 
       // High-visibility FIA yellow/crimson emergency headrest extraction PULL webbing loop + titanium D-ring
       const pullLoopCurve = new THREE.CatmullRomCurve3([
@@ -11798,23 +12417,13 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         );
       }
 
-      // Flush-seated CNC billet titanium Halo rear structural mounting clevis collar & countersunk flange bolts (ref_03!)
-      cockpitTiGeos.push(
-        new THREE.BoxGeometry(0.056, 0.018, 0.068).rotateX(0.32).rotateY(s * 0.14).translate(s * 0.274, 0.484, -0.366),
-        new THREE.CylinderGeometry(0.036, 0.040, 0.018, 20)
-          .rotateX(0.45).rotateY(s * 0.18).translate(s * 0.276, 0.488, -0.365),
-      );
-      for (const [dx, dz] of [[0.022, -0.022], [0.022, 0.002], [0.022, 0.024]]) {
-        cockpitTiGeos.push(
-          new THREE.CylinderGeometry(0.0046, 0.0046, 0.0045, 6)
-            .rotateZ(s * 0.24).translate(s * (0.276 + dx), 0.494, -0.366 + dz),
-        );
-      }
+      // Rear Halo structural clevis socket bezel & flush Torx fasteners are built coaxially directly
+      // on `heroBowBuilt.curve` / `fbBowBuilt.curve` above for 0.00 mm airfoil gap & zero shiny overhang!
     }
 
-    // Rear occipital FIA Confor-Foam headrest cushion arching behind driver helmet (z = -0.37)
+    // Rear occipital FIA Confor-Foam headrest cushion arching cleanly inside survival cell behind helmet (z = -0.345)
     cockpitAlcantaraGeos.push(
-      new THREE.BoxGeometry(0.36, 0.088, 0.046).rotateX(-0.18).translate(0, 0.462, -0.362),
+      new THREE.BoxGeometry(0.30, 0.086, 0.042).rotateX(-0.18).translate(0, 0.462, -0.345),
     );
 
     // -------------------------------------------------------------------------
