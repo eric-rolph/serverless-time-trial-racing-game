@@ -46,6 +46,143 @@ const _qTilt = new THREE.Quaternion();
 const _eTilt = new THREE.Euler(0, 0, 0, "YXZ");
 const _projDefault = { idx: 0, s: 0, lat: 0 };
 
+function isSInDrsZone(s, zone, totalLen) {
+  const ws = wrapS(s, totalLen);
+  if (zone.startS <= zone.endS) {
+    return ws >= zone.startS && ws <= zone.endS;
+  }
+  return ws >= zone.startS || ws <= zone.endS;
+}
+
+/**
+ * Pure deterministic circuit DRS zone detector (zero randomness).
+ * Scans track curvature to select the 1–2 longest clean straights (|κ| < 0.0045, >= 180 m),
+ * merging start/finish wrap-around straights and falling back cleanly to the longest straight
+ * on compact circuits. Returns `[{ id, detectS, startS, endS, length }]`.
+ */
+export function computeCircuitDrsZones(track, precompGeom = null) {
+  if (!track || !track.S || track.S < 4) return [];
+  const S = track.S;
+  let cumS = precompGeom?.cumS;
+  let segLen = precompGeom?.segLen;
+  let totalLen = precompGeom?.totalLen;
+  let kappa = precompGeom?.kappa;
+
+  if (!cumS || !segLen || !Number.isFinite(totalLen) || !kappa) {
+    cumS = new Float64Array(S);
+    segLen = new Float64Array(S);
+    totalLen = 0;
+    for (let i = 0; i < S; i++) {
+      cumS[i] = totalLen;
+      const a = track.center[i];
+      const b = track.center[(i + 1) % S];
+      const d = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+      segLen[i] = d > 1e-4 ? d : 2.5;
+      totalLen += segLen[i];
+    }
+    kappa = smoothedCurvature(track, 7);
+  }
+
+  const collectRuns = (maxKappa) => {
+    const runs = [];
+    let i = 0;
+    while (i < S) {
+      if (Math.abs(kappa[i]) < maxKappa) {
+        const startIdx = i;
+        let lenM = 0;
+        while (i < S && Math.abs(kappa[i]) < maxKappa) {
+          lenM += segLen[i];
+          i++;
+        }
+        runs.push({ startIdx, endIdx: i - 1, startS: cumS[startIdx], rawLen: lenM });
+      } else {
+        i++;
+      }
+    }
+    // Merge wrap-around straight crossing S-1 -> 0
+    if (runs.length >= 2 && runs[0].startIdx === 0 && runs[runs.length - 1].endIdx === S - 1) {
+      const tail = runs.pop();
+      runs[0] = {
+        startIdx: tail.startIdx,
+        endIdx: runs[0].endIdx,
+        startS: tail.startS,
+        rawLen: tail.rawLen + runs[0].rawLen,
+      };
+    }
+    return runs;
+  };
+
+  const primaryRuns = collectRuns(0.0045);
+  let selected = [];
+
+  // Primary FIA-style selection: up to 2 longest clean straights >= 180 m
+  const eligible = primaryRuns
+    .filter((r) => r.rawLen >= 180)
+    .sort((a, b) => (b.rawLen - a.rawLen) || (a.startS - b.startS));
+
+  const minMidSep = Math.max(90, totalLen * 0.08);
+  for (let i = 0; i < eligible.length && selected.length < 2; i++) {
+    const cand = eligible[i];
+    const candMid = wrapS(cand.startS + cand.rawLen * 0.5, totalLen);
+    let tooClose = false;
+    for (let j = 0; j < selected.length; j++) {
+      const selMid = wrapS(selected[j].startS + selected[j].rawLen * 0.5, totalLen);
+      if (Math.abs(signedDeltaS(candMid, selMid, totalLen)) < minMidSep) {
+        tooClose = true;
+        break;
+      }
+    }
+    if (!tooClose) selected.push(cand);
+  }
+
+  // Clean fallback on compact circuits: pick the single longest clean straight
+  if (selected.length === 0) {
+    let fallbackPool = primaryRuns.filter((r) => r.rawLen >= 35);
+    if (fallbackPool.length === 0) {
+      fallbackPool = collectRuns(0.010).filter((r) => r.rawLen >= 25);
+    }
+    if (fallbackPool.length > 0) {
+      fallbackPool.sort((a, b) => (b.rawLen - a.rawLen) || (a.startS - b.startS));
+      selected.push(fallbackPool[0]);
+    } else {
+      // Ultimate deterministic fallback for constant-curvature synthetic loops
+      let minK = Infinity;
+      let bestIdx = 0;
+      for (let i = 0; i < S; i++) {
+        const ak = Math.abs(kappa[i]);
+        if (ak < minK) { minK = ak; bestIdx = i; }
+      }
+      const span = Math.max(40, Math.min(200, totalLen * 0.15));
+      selected.push({ startIdx: bestIdx, endIdx: bestIdx, startS: cumS[bestIdx], rawLen: span });
+    }
+  }
+
+  // Trim realistic activation entry/braking margins and sort deterministically by startS
+  const detectLead = Math.min(140, Math.max(55, totalLen * 0.04));
+  const zones = selected.map((r) => {
+    const clampedRaw = Math.min(r.rawLen, totalLen * 0.85);
+    const entryTrim = Math.min(20, clampedRaw * 0.10);
+    const exitTrim = Math.min(25, clampedRaw * 0.12);
+    const zoneLen = Math.max(25, clampedRaw - entryTrim - exitTrim);
+    const startS = wrapS(r.startS + entryTrim, totalLen);
+    const endS = wrapS(r.startS + entryTrim + zoneLen, totalLen);
+    const detectS = wrapS(startS - detectLead, totalLen);
+    return {
+      id: 1,
+      detectS: +detectS.toFixed(1),
+      startS: +startS.toFixed(1),
+      endS: +endS.toFixed(1),
+      length: +zoneLen.toFixed(1),
+    };
+  });
+
+  zones.sort((a, b) => a.startS - b.startS);
+  for (let i = 0; i < zones.length; i++) {
+    zones[i].id = i + 1;
+  }
+  return zones;
+}
+
 export const DEFAULT_RACE_SETTINGS = Object.freeze({
   sessionMode: "trial",       // "trial" | "ai_race"
   raceFormat: "straight",     // "qualify_race" | "straight"
@@ -142,7 +279,7 @@ export function buildTrackKinematics(track) {
     refDrySec += segLen[i] / Math.max(10, baseDrySpeeds[i]);
     refWetSec += segLen[i] / Math.max(8, baseWetSpeeds[i]);
   }
-  return {
+  const geom = {
     S,
     totalLen: total,
     avgStep: total / S,
@@ -162,7 +299,10 @@ export function buildTrackKinematics(track) {
     refWetSec,
     refDryMs: Math.round(refDrySec * 1000),
     refWetMs: Math.round(refWetSec * 1000),
+    drsZones: [],
   };
+  geom.drsZones = computeCircuitDrsZones(track, geom);
+  return geom;
 }
 
 function sampleTrackAtS(track, geom, sRaw, out) {
@@ -388,6 +528,7 @@ export class AIRaceManager {
   constructor(track, { scene = null, heroAssets = null, sampleGroundHeight = null, pitLane = null, onCarContact = null, onRadio = null, onLapProgress = null } = {}) {
     this.track = track;
     this.geom = buildTrackKinematics(track);
+    this.drsZones = this.geom.drsZones;
     this.scene = scene;
     this.heroAssets = heroAssets;
     this.sampleGroundHeight = sampleGroundHeight;
@@ -425,12 +566,39 @@ export class AIRaceManager {
     this.playerDraftAero = 1.0;
     this.playerDraftBest = 0;
     this.playerDraftPan = 0;
+    this.playerDirtyAirBest = 0;
     this.playerDrsEligible = false;
+    this.playerDrsZoneId = 0;
     this.playerDrsOpen = false;
     this.playerGapAheadSec = Infinity;
     this.playerCompound = "S";
     this.playerPitStops = 0;
     this.playerOutLapTimer = 0;
+    this._lastPlayerPitLap = 0;
+    this._lastPlayerPitMs = -Infinity;
+    this._qualiClockSec = 0;
+    // Virtual Safety Car (VSC) live phase state (zero-GC mutable object)
+    this.vsc = {
+      active: false,
+      remainingSec: 0,
+      targetSpeedMps: 0,
+      ending: false,
+    };
+    this._vscCooldownSec = 0;
+    this._vscEndingAnnounced = false;
+    this._incidentTimes = new Float64Array(8);
+    this._incidentCars = new Int16Array(8);
+    this._incidentHead = 0;
+    this._incidentCount = 0;
+    this._playerAeroCtx = {
+      inSlipstream: false,
+      slipstreamAmt: 0,
+      inDirtyAir: false,
+      dirtyAirAmt: 0,
+      drsEligible: false,
+      drsZoneId: 0,
+      aheadGapSec: Infinity,
+    };
     this.playerSectorStates = new Uint8Array(3);
     this.sessionSectorBestsMs = new Float64Array(3).fill(Infinity);
     this._pitCarsPerLap = new Int32Array(25);
@@ -455,6 +623,7 @@ export class AIRaceManager {
     this._obsScratch = {
       speedCap: Infinity,
       slipstream: 0,
+      dirtyAir: 0,
       sideBlockedL: false,
       sideBlockedR: false,
       squeezeLat: 0,
@@ -572,6 +741,7 @@ export class AIRaceManager {
       yellowAhead: false,
       blueFlagAhead: false,
       slipstreamTow: false,
+      vscActive: false,
       nearestLeftDist: Infinity,
       nearestRightDist: Infinity,
       activeCode: null,
@@ -590,6 +760,7 @@ export class AIRaceManager {
     s.yellowAhead = false;
     s.blueFlagAhead = false;
     s.slipstreamTow = false;
+    s.vscActive = false;
     s.nearestLeftDist = Infinity;
     s.nearestRightDist = Infinity;
     s.activeCode = null;
@@ -607,6 +778,7 @@ export class AIRaceManager {
     this._spotterAnnouncedThreeWide = false;
     this._spotterFinalLapPending = false;
     this._spotterFinalLapSent = false;
+    this._spotterVscPending = false;
     this._spotterLastAnyTime = -999;
     this._spotterLastThreeWide = -999;
     this._spotterLastLeft = -999;
@@ -645,10 +817,16 @@ export class AIRaceManager {
     this.playerDraftAero = 1.0;
     this.playerDraftBest = 0;
     this.playerDraftPan = 0;
+    this.playerDirtyAirBest = 0;
     this.playerDrsEligible = false;
+    this.playerDrsZoneId = 0;
     this.playerDrsOpen = false;
     this.playerGapAheadSec = Infinity;
     this.playerOutLapTimer = 0;
+    this._lastPlayerPitLap = 0;
+    this._lastPlayerPitMs = -Infinity;
+    this._qualiClockSec = 0;
+    this._resetVsc();
     this.gridClockSec = 0;
     this._standingsDirty = true;
     this._resetSpotter();
@@ -798,6 +976,7 @@ export class AIRaceManager {
         brakeGlow: 0,
         overrunPop: 0,
         draftLevel: 0,
+        dirtyAirLevel: 0,
         drs: false,
         damage: 0,
         baseCaution: prof.caution,
@@ -842,7 +1021,18 @@ export class AIRaceManager {
         tireWear: 0,
         pitStops: 0,
         plannedPitLap,
+        reactiveCoverLap: 0,
+        _lastCloseToPlayerMs: -Infinity,
         pitReason: "",
+        // Pre-allocated qualifying tower schedule slots (used in qualify_race)
+        qStartOffsetSec: 0,
+        qBankerLapMs: Infinity,
+        qHotLapMs: Infinity,
+        qStage: 0,
+        qBankerMarks: new Float64Array(3),
+        qHotMarks: new Float64Array(3),
+        qBankerSectors: new Float64Array(3),
+        qHotSectors: new Float64Array(3),
         totalDist: -Math.max(0, distBehindStart),
         prevS: pose.s,
         passedHalf: false,
@@ -896,10 +1086,16 @@ export class AIRaceManager {
     this.playerDraftAero = 1.0;
     this.playerDraftBest = 0;
     this.playerDraftPan = 0;
+    this.playerDirtyAirBest = 0;
     this.playerDrsEligible = false;
+    this.playerDrsZoneId = 0;
     this.playerDrsOpen = false;
     this.playerGapAheadSec = Infinity;
     this.playerOutLapTimer = 0;
+    this._lastPlayerPitLap = 0;
+    this._lastPlayerPitMs = -Infinity;
+    this._qualiClockSec = 0;
+    this._resetVsc();
     this.playerPrevSpeed = 0;
     this.playerAx = 0;
     this.playerVLat = 0;
@@ -949,9 +1145,30 @@ export class AIRaceManager {
     return laps * lapSec + t0 + (t1 - t0) * f;
   }
 
+  /** Current total reference lap time in seconds (dry or wet micro-sector table). */
+  get refLapSec() {
+    return this.wet ? this.geom.refWetSec : this.geom.refDrySec;
+  }
+
   /** Compute accurate micro-sector time gap in seconds between two race distances (positive = aheadDist leads). */
   _timeGapSec(aheadDist, behindDist) {
     return this._distToRefTimeSec(aheadDist) - this._distToRefTimeSec(behindDist);
+  }
+
+  /**
+   * Zero-GC micro-sector relative track gap in seconds wrapped into [-refLapSec * 0.5, +refLapSec * 0.5].
+   * Positive = car is ahead of player on track; negative = car is behind player.
+   * Ensures Timing Tower, Battle Pill, and Relative Box (F2) agree 100% on every gap!
+   */
+  getRelativeTimeSec(carS, playerS = this.playerTotalDist) {
+    const lapSec = this.refLapSec;
+    if (!(lapSec > 0) || !Number.isFinite(carS) || !Number.isFinite(playerS)) return 0;
+    let dt = this._distToRefTimeSec(carS) - this._distToRefTimeSec(playerS);
+    const half = lapSec * 0.5;
+    if (dt > half || dt < -half) {
+      dt = ((((dt + half) % lapSec) + lapSec) % lapSec) - half;
+    }
+    return dt;
   }
 
   /** Check longitudinal clearance ahead in target passing lane across ALL other cars (multi-car pack awareness). */
@@ -981,10 +1198,15 @@ export class AIRaceManager {
     this.raceElapsedMs = 0;
     this.playerLapStartMs = 0;
     this.playerDraftPan = 0;
+    this.playerDirtyAirBest = 0;
     this.playerDrsEligible = false;
+    this.playerDrsZoneId = 0;
     this.playerDrsOpen = false;
     this.playerGapAheadSec = Infinity;
     this.playerOutLapTimer = 0;
+    this._lastPlayerPitLap = 0;
+    this._lastPlayerPitMs = -Infinity;
+    this._resetVsc();
     this.sessionSectorBestsMs.fill(Infinity);
     this.playerSectorStates.fill(0);
     this._pitCarsPerLap.fill(0);
@@ -1006,9 +1228,381 @@ export class AIRaceManager {
       c.lockupSide = 0;
       c.lateBrakeTimer = 0;
       c.drs = false;
+      c.dirtyAirLevel = 0;
+      c.reactiveCoverLap = 0;
+      c._lastCloseToPlayerMs = -Infinity;
     }
     this._standingsDirty = true;
     this._resetSpotter();
+  }
+
+  _resetVsc() {
+    this.vsc.active = false;
+    this.vsc.remainingSec = 0;
+    this.vsc.targetSpeedMps = 0;
+    this.vsc.ending = false;
+    this._vscCooldownSec = 0;
+    this._vscEndingAnnounced = false;
+    this._incidentTimes.fill(-999);
+    this._incidentCars.fill(-99);
+    this._incidentHead = 0;
+    this._incidentCount = 0;
+  }
+
+  /** Zero-GC lookup of the active official circuit DRS zone containing station `s` (or null). */
+  _findActiveDrsZone(s) {
+    const zones = this.drsZones;
+    if (!zones || !zones.length) return null;
+    const totalLen = this.geom.totalLen;
+    for (let i = 0; i < zones.length; i++) {
+      if (isSInDrsZone(s, zones[i], totalLen)) return zones[i];
+    }
+    return null;
+  }
+
+  /** Dynamically update track wet/dry state during live weather crossover (triggers reactive AI wet/slick stops!). */
+  setWet(wet) {
+    this.wet = Boolean(wet);
+    this._standingsDirty = true;
+  }
+
+  /** Trigger a Virtual Safety Car (VSC) period (15–18 s default) capping AI pace to ~62% and opening a cheap pit window. */
+  triggerVsc(durationSec = 16.5) {
+    if (!this.active || this.phase !== "racing") return false;
+    const dur = clamp(Number.isFinite(durationSec) ? durationSec : 16.5, 5.0, 25.0);
+    const refSec = this.wet ? this.geom.refWetSec : this.geom.refDrySec;
+    const avgRaceV = this.geom.totalLen / Math.max(10, refSec);
+    this.vsc.active = true;
+    this.vsc.remainingSec = dur;
+    this.vsc.targetSpeedMps = Math.max(20, avgRaceV * 0.62);
+    this.vsc.ending = dur <= 3.5;
+    this._vscEndingAnnounced = false;
+    this._spotterVscPending = true;
+    this.spotterState.vscActive = true;
+    this.onRadio?.("Virtual Safety Car deployed — slow to VSC delta. Cheap pit window open!", "race-control");
+    return true;
+  }
+
+  /** Record a heavy incident on `carKey` (-1 = player, 0..7 = AI index); triggers VSC if >=2 distinct cars crash within 2.5 s. */
+  _recordHeavyIncident(carKey, timeSec) {
+    if (this.phase !== "racing" || this.raceElapsedMs < 1500) return;
+    const times = this._incidentTimes;
+    const cars = this._incidentCars;
+    const h = this._incidentHead;
+    times[h] = timeSec;
+    cars[h] = carKey;
+    this._incidentHead = (h + 1) & 7;
+    if (this._incidentCount < 8) this._incidentCount++;
+
+    if (this.vsc.active || this._vscCooldownSec > 0) return;
+    let distinct = 0;
+    for (let i = 0; i < this._incidentCount; i++) {
+      if (timeSec - times[i] > 2.5) continue;
+      const cid = cars[i];
+      let seenBefore = false;
+      for (let j = 0; j < i; j++) {
+        if (timeSec - times[j] <= 2.5 && cars[j] === cid) {
+          seenBefore = true;
+          break;
+        }
+      }
+      if (!seenBefore) distinct++;
+      if (distinct >= 2) break;
+    }
+    if (distinct >= 2) {
+      const dur = 15.0 + ((this.totalContacts * 7 + (h * 3)) % 4) * 0.9; // 15.0..17.7 s
+      this.triggerVsc(dur);
+    }
+  }
+
+  /**
+   * Zero-allocation live player aero context for AI Race mode.
+   * Returns `{ inSlipstream, slipstreamAmt, inDirtyAir, dirtyAirAmt, drsEligible, drsZoneId, aheadGapSec }`.
+   */
+  getPlayerAeroContext(playerS = null, playerSpeed = null, curvature = null) {
+    const out = this._playerAeroCtx;
+    if (!this.active || this.phase !== "racing") {
+      out.inSlipstream = false;
+      out.slipstreamAmt = 0;
+      out.inDirtyAir = false;
+      out.dirtyAirAmt = 0;
+      out.drsEligible = false;
+      out.drsZoneId = 0;
+      out.aheadGapSec = Infinity;
+      return out;
+    }
+
+    const totalLen = this.geom.totalLen;
+    const hasExplicitS = Number.isFinite(playerS);
+    const pS = hasExplicitS ? wrapS(playerS, totalLen) : wrapS(this.playerTotalDist, totalLen);
+    const pSpd = Number.isFinite(playerSpeed) ? playerSpeed : this.playerPrevSpeed;
+    const absK = Number.isFinite(curvature)
+      ? Math.abs(curvature)
+      : Math.abs(sampleTrackAtS(this.track, this.geom, pS, this._sampleBuf).kappa);
+
+    let minGapSec = Infinity;
+    let bestSlip = 0;
+    let bestDirty = 0;
+    const pLat = this._projBuf.lat;
+    const baseDist = this.playerTotalDist;
+
+    for (let i = 0; i < this.cars.length; i++) {
+      const c = this.cars[i];
+      if (c.pitPhase !== "track" || c.spinTimer > 0) continue;
+      const ds = signedDeltaS(pS, c.s, totalLen);
+      if (ds <= 0.5 || ds > 120.0) continue;
+      const gap = this._timeGapSec(baseDist + ds, baseDist);
+      if (gap > 0 && gap < minGapSec) minGapSec = gap;
+      const absDLat = Math.abs(c.lat - pLat);
+      if (ds > 3.5 && ds < 30.0 && c.v > 20 && absDLat < 1.95) {
+        const tow = (1 - (ds - 3.5) / 26.5) * (1 - absDLat / 1.95);
+        if (tow > bestSlip) bestSlip = tow;
+      }
+      if (gap > 0 && gap < 1.2 && pSpd > 30 && absK > 0.004 && c.v > 22 && absDLat < 3.6) {
+        const gapFac = clamp((1.2 - gap) / 0.95, 0, 1);
+        const latFac = clamp(1 - absDLat / 3.6, 0.25, 1);
+        const spdFac = clamp((pSpd - 30) / 22, 0.25, 1);
+        const kFac = clamp((absK - 0.004) / 0.012, 0.30, 1);
+        const da = gapFac * latFac * spdFac * kFac;
+        if (da > bestDirty) bestDirty = da;
+      }
+    }
+
+    const slipAmt = clamp(hasExplicitS ? bestSlip : Math.max(bestSlip, this.playerDraftBest), 0, 1);
+    const dirtyAmt = clamp(hasExplicitS ? bestDirty : Math.max(bestDirty, this.playerDirtyAirBest), 0, 1);
+    const drsZone = this._findActiveDrsZone(pS);
+    const drsZoneId = drsZone ? drsZone.id : 0;
+    const drsEligible = !this.wet
+      && !this.vsc.active
+      && this.playerTotalDist > 260
+      && drsZoneId > 0
+      && minGapSec < 1.0;
+
+    out.inSlipstream = slipAmt > 0.05 && pSpd > 20;
+    out.slipstreamAmt = out.inSlipstream ? slipAmt : 0;
+    out.inDirtyAir = dirtyAmt > 0.04;
+    out.dirtyAirAmt = out.inDirtyAir ? dirtyAmt : 0;
+    out.drsEligible = drsEligible;
+    out.drsZoneId = drsZoneId;
+    out.aheadGapSec = minGapSec;
+    return out;
+  }
+
+  /**
+   * Prepare live rival qualifying tower schedule for `qualify_race` (keeps 3D rival meshes hidden
+   * so player drives solo on track while `#raceTower` populates live rival sectors & flying laps!).
+   */
+  startQualifying(gridResponse = null, settings = {}, { wet = false, playerTeamId = DEFAULT_TEAM_ID } = {}) {
+    this.settings = { ...DEFAULT_RACE_SETTINGS, ...settings, raceFormat: "qualify_race" };
+    this.wet = !!wet;
+    this.playerTeam = resolveTeamLivery(playerTeamId);
+    this.gridMeta = gridResponse ?? buildLocalFallbackGrid(this.settings);
+    const rawRivals = this.gridMeta.rivals ?? [];
+    const distinctRivalTeams = getRivalTeamLiveries(this.playerTeam.id);
+    const refSec = this.wet ? this.geom.refWetSec : this.geom.refDrySec;
+    const refMs = refSec * 1000;
+    const totalLen = this.geom.totalLen;
+    const s0Frac = clamp(this._sectorS0 / Math.max(1, totalLen), 0.22, 0.44);
+    const s1Frac = clamp((this._sectorS1 - this._sectorS0) / Math.max(1, totalLen), 0.22, 0.44);
+    const s2Frac = Math.max(0.16, 1 - s0Frac - s1Frac);
+
+    for (const mesh of this._meshPool.values()) mesh.visible = false;
+    this.cars = [];
+    this._carById.clear();
+    this.sessionSectorBestsMs.fill(Infinity);
+    this.playerSectorStates.fill(0);
+    this.playerBestLapMs = null;
+    this.playerFinishTimeMs = null;
+    this.playerLap = 1;
+    this.playerProgress = 0;
+    this.playerTotalDist = 0;
+    this.playerCompound = this.wet ? "W" : "S";
+    this.playerPitStops = 0;
+    this.playerOutLapTimer = 0;
+    this._qualiClockSec = 0;
+    this._resetVsc();
+
+    const sortedRivals = rawRivals.map((r, idx) => {
+      const t = distinctRivalTeams[idx % distinctRivalTeams.length];
+      return {
+        ...r,
+        teamId: t.id,
+        team: t.name,
+        colorHex: t.primaryHex,
+        accentHex: t.accentHex,
+        helmetHex: t.helmetHex,
+        number: t.number,
+      };
+    }).sort((a, b) => b.skill - a.skill);
+
+    for (let i = 0; i < sortedRivals.length; i++) {
+      const prof = sortedRivals[i];
+      const effSkill = clamp(this.wet ? (prof.wetSkill ?? prof.skill) : prof.skill, 0.62, 1.12);
+      const hotMs = Math.round(refMs / effSkill);
+      const bankerDelta = 1.012 + ((i * 7 + 3) % 5) * 0.0025;
+      const bankerMs = Math.round(hotMs * bankerDelta);
+      const towerHex = prof.teamId === "nocturne" ? prof.accentHex : prof.colorHex;
+      const startOff = 0.6 + i * 1.45;
+      // Scale virtual banker & hot lap schedule inside ~0.95 of a single qualifying lap so #raceTower fills live!
+      const bSpanSec = refSec * (0.44 + ((i * 5) % 4) * 0.025);
+      const hSpanSec = refSec * (0.42 + ((i * 3) % 4) * 0.02);
+      const bMarks = new Float64Array([
+        startOff + bSpanSec * s0Frac,
+        startOff + bSpanSec * (s0Frac + s1Frac),
+        startOff + bSpanSec,
+      ]);
+      const hBase = startOff + bSpanSec + 1.4;
+      const hMarks = new Float64Array([
+        hBase + hSpanSec * s0Frac,
+        hBase + hSpanSec * (s0Frac + s1Frac),
+        hBase + hSpanSec,
+      ]);
+      const sBias = (((i * 11) % 7) - 3) * 0.006;
+      const bS0 = Math.round(bankerMs * (s0Frac + sBias));
+      const bS1 = Math.round(bankerMs * (s1Frac - sBias * 0.5));
+      const bS2 = Math.max(1600, bankerMs - bS0 - bS1);
+      const hS0 = Math.round(hotMs * (s0Frac + sBias * 0.6));
+      const hS1 = Math.round(hotMs * (s1Frac - sBias * 0.4));
+      const hS2 = Math.max(1600, hotMs - hS0 - hS1);
+
+      const carState = {
+        idx: i,
+        id: prof.id,
+        code: prof.code,
+        profile: prof,
+        hexCss: "#" + (towerHex >>> 0).toString(16).padStart(6, "0"),
+        mesh: null,
+        gridSlot: i,
+        s: 0,
+        lat: 0,
+        v: 0,
+        vLat: 0,
+        ax: 0,
+        yaw: 0,
+        steerRad: 0,
+        spinRad: 0,
+        gear: 1,
+        rpm: 1200,
+        throttle: 0,
+        brake: 0,
+        brakeGlow: 0,
+        overrunPop: 0,
+        draftLevel: 0,
+        dirtyAirLevel: 0,
+        drs: false,
+        damage: 0,
+        spinTimer: 0,
+        tactic: "push",
+        lap: 1,
+        lastLapMs: null,
+        bestLapMs: Infinity,
+        sectorCheckIdx: 0,
+        sectorStartMs: 0,
+        sectorBestsMs: new Float64Array(3).fill(Infinity),
+        sectorStates: new Uint8Array(3),
+        compound: this.wet ? "W" : "S",
+        tireTempC: 86,
+        tireWear: 0,
+        pitStops: 0,
+        plannedPitLap: 0,
+        reactiveCoverLap: 0,
+        _lastCloseToPlayerMs: -Infinity,
+        pitReason: "",
+        totalDist: 0,
+        finished: false,
+        finishTimeMs: null,
+        pos: [0, 0, 0],
+        vel: [0, 0, 0],
+        racePos: i + 1,
+        gapSec: 0,
+        pitPhase: "track",
+        lockupTimer: 0,
+        lockupSide: 0,
+        rainLightPhase: 0,
+        qStartOffsetSec: startOff,
+        qBankerLapMs: bankerMs,
+        qHotLapMs: hotMs,
+        qStage: 0,
+        qBankerMarks: bMarks,
+        qHotMarks: hMarks,
+        qBankerSectors: new Float64Array([bS0, bS1, bS2]),
+        qHotSectors: new Float64Array([hS0, hS1, hS2]),
+      };
+      this.cars.push(carState);
+      this._carById.set(prof.id, carState);
+    }
+
+    this.active = true;
+    this.phase = "qualifying";
+    this._standingsDirty = true;
+    return this.getStandings();
+  }
+
+  /**
+   * Zero-GC live Qualifying Tower simulation tick during `qualify_race`.
+   * Progressively populates rival sector colors (yellow/green/purple) and flying lap times
+   * so `#raceTower` comes alive during qualifying instead of sitting static!
+   */
+  stepQualifyingTower(dtSec, lapProgress = 0, playerBestMs = null) {
+    if (!this.cars.length || this.phase !== "qualifying") {
+      this.startQualifying(this.gridMeta, this.settings, { wet: this.wet, playerTeamId: this.playerTeam?.id ?? DEFAULT_TEAM_ID });
+    }
+    const dt = Number.isFinite(dtSec) && dtSec > 0 ? dtSec : 0;
+    this._qualiClockSec += dt;
+    const prog = clamp(Number.isFinite(lapProgress) ? lapProgress : 0, 0, 1);
+    this.playerProgress = prog;
+    if (Number.isFinite(playerBestMs) && playerBestMs > 0) {
+      if (this.playerBestLapMs === null || playerBestMs < this.playerBestLapMs) {
+        this.playerBestLapMs = Math.round(playerBestMs);
+        this._standingsDirty = true;
+      }
+    }
+
+    const refSec = this.wet ? this.geom.refWetSec : this.geom.refDrySec;
+    const effTime = Math.max(this._qualiClockSec, prog * (refSec * 1.04));
+    let changed = false;
+
+    const applySector = (c, sIdx, durMs) => {
+      if (sIdx === 0) {
+        c.sectorStates[1] = 0;
+        c.sectorStates[2] = 0;
+      }
+      if (durMs < this.sessionSectorBestsMs[sIdx]) {
+        this.sessionSectorBestsMs[sIdx] = durMs;
+        if (durMs < c.sectorBestsMs[sIdx]) c.sectorBestsMs[sIdx] = durMs;
+        c.sectorStates[sIdx] = 3; // purple
+      } else if (durMs < c.sectorBestsMs[sIdx]) {
+        c.sectorBestsMs[sIdx] = durMs;
+        c.sectorStates[sIdx] = 2; // green
+      } else {
+        c.sectorStates[sIdx] = 1; // yellow
+      }
+    };
+
+    for (let i = 0; i < this.cars.length; i++) {
+      const c = this.cars[i];
+      if (c.qStage >= 6) continue;
+      // Stages 0..2 = banker lap S1/S2/S3; Stages 3..5 = flying hot lap S1/S2/S3
+      while (c.qStage < 6) {
+        const isHot = c.qStage >= 3;
+        const sIdx = isHot ? (c.qStage - 3) : c.qStage;
+        const markT = isHot ? c.qHotMarks[sIdx] : c.qBankerMarks[sIdx];
+        if (effTime < markT) break;
+        const secMs = isHot ? c.qHotSectors[sIdx] : c.qBankerSectors[sIdx];
+        applySector(c, sIdx, secMs);
+        if (sIdx === 2) {
+          const lapMs = isHot ? c.qHotLapMs : c.qBankerLapMs;
+          c.lastLapMs = lapMs;
+          if (lapMs < c.bestLapMs) c.bestLapMs = lapMs;
+          c.lap = isHot ? 2 : 1;
+        }
+        c.qStage++;
+        changed = true;
+      }
+    }
+
+    if (changed) this._standingsDirty = true;
+    return this.getStandings();
   }
 
   /** Zero-GC per-sector timing classifier (1=yellow, 2=green PB, 3=purple session best). */
@@ -1074,9 +1668,12 @@ export class AIRaceManager {
     return state;
   }
 
-  /** Record a completed player pit service stop, compound swap (`S`/`M`/`H`), and 12s OUT-lap badge. */
+  /** Record a completed player pit service stop, compound swap (`S`/`M`/`H`), 12s OUT-lap badge,
+   *  and alert the Reactive AI Pit Wall to cover undercuts on the next lap when within 2.6 s past lap 2. */
   recordPlayerPitStop(compound = "M") {
     this.playerPitStops++;
+    this._lastPlayerPitLap = this.playerLap;
+    this._lastPlayerPitMs = this.raceElapsedMs;
     if (this.wet) {
       this.playerCompound = "W";
     } else {
@@ -1088,6 +1685,23 @@ export class AIRaceManager {
       }
     }
     this.playerOutLapTimer = 12.0;
+
+    // Reactive AI Pit Wall: rivals within 2.6 s past lap 2 box on the next lap to cover the player's undercut!
+    if (this.phase === "racing" && this.playerLap >= 2 && this.playerLap < this.totalLaps) {
+      for (let i = 0; i < this.cars.length; i++) {
+        const car = this.cars[i];
+        if (car.pitPhase !== "track" || car.finished || car.lap >= this.totalLaps) continue;
+        if (car.pitStops >= this.playerPitStops) continue;
+        const curGap = Math.abs(this._timeGapSec(car.totalDist, this.playerTotalDist));
+        const wasCloseBeforePit = (this.raceElapsedMs - car._lastCloseToPlayerMs) <= 22_000;
+        if (curGap <= 2.6 || wasCloseBeforePit) {
+          const coverLap = Math.min(this.totalLaps - 1, Math.max(car.lap, this.playerLap + 1));
+          if (coverLap >= 2 && coverLap < this.totalLaps) {
+            car.reactiveCoverLap = coverLap;
+          }
+        }
+      }
+    }
     this._standingsDirty = true;
   }
 
@@ -1182,7 +1796,7 @@ export class AIRaceManager {
       this.playerProgress = frac;
 
       // Real-time rubber-band-free Adaptive Pace Smoothing (tracks player's real speed vs track reference curve)
-      if (this.settings.skillMode === "adaptive" && this.raceElapsedMs > 8000) {
+      if (this.settings.skillMode === "adaptive" && this.raceElapsedMs > 8000 && !this.vsc.active) {
         const refV = this.wet ? this.geom.baseWetSpeeds[pProj.idx] : this.geom.baseDrySpeeds[pProj.idx];
         if (pSpeed > 12 && !isOffTrack && refV > 12) {
           const instSkill = clamp(pSpeed / refV, 0.62, 1.14);
@@ -1193,11 +1807,33 @@ export class AIRaceManager {
         const deltaOff = clamp(targetOffset - this.adaptiveSkillOffset, -maxStep, maxStep);
         this.adaptiveSkillOffset = clamp(this.adaptiveSkillOffset + deltaOff, -0.22, 0.16);
       }
+
+      // Advance Virtual Safety Car (VSC) countdown & ending warnings
+      if (this._vscCooldownSec > 0) this._vscCooldownSec = Math.max(0, this._vscCooldownSec - dt);
+      if (this.vsc.active) {
+        this.vsc.remainingSec = Math.max(0, this.vsc.remainingSec - dt);
+        const localBaseV = this.wet ? this.geom.baseWetSpeeds[pProj.idx] : this.geom.baseDrySpeeds[pProj.idx];
+        this.vsc.targetSpeedMps = Math.max(20, localBaseV * 0.62);
+        this.vsc.ending = this.vsc.remainingSec > 0 && this.vsc.remainingSec <= 3.5;
+        if (this.vsc.ending && !this._vscEndingAnnounced) {
+          this._vscEndingAnnounced = true;
+          this.onRadio?.("VSC ending — prepare for green flag!", "race-control");
+        }
+        if (this.vsc.remainingSec <= 0) {
+          this.vsc.active = false;
+          this.vsc.ending = false;
+          this.vsc.targetSpeedMps = 0;
+          this._vscCooldownSec = 35.0;
+          this.onRadio?.("Green flag, VSC ended — push now!", "race-control");
+        }
+      }
     }
 
     let playerDraftBest = 0;
     let playerDraftPan = 0;
+    let playerDirtyAirBest = 0;
     let playerMinGapAheadSec = Infinity;
+    const absPlayerK = Math.abs(this.geom.kappa[pProj.idx]);
     let spotLeft = false;
     let spotRight = false;
     let spotYellow = false;
@@ -1311,24 +1947,64 @@ export class AIRaceManager {
       // Smooth yaw recovery after light bumps
       c.slipYaw *= Math.exp(-6.5 * dt);
 
-      // 1b. Realistic AI Rival Pit Stops (damage > 0.45 unconditionally top priority + strategic 5+/10-lap undercut stops!)
+      // 1b. Reactive AI Pit Wall: heavy front-wing damage (> 0.30), rain crossover, undercut cover, VSC cheap stop, or planned stint stop
+      if (this.phase === "racing") {
+        const gapToPlayerAbs = Math.abs(this._timeGapSec(c.totalDist, this.playerTotalDist));
+        if (gapToPlayerAbs <= 2.6 && c.pitPhase === "track") {
+          c._lastCloseToPlayerMs = this.raceElapsedMs;
+          // If player already pitted on a previous lap and we're still within undercut range past lap 2, cover next pass!
+          if (
+            this._lastPlayerPitLap >= 2
+            && c.lap >= 2
+            && c.lap < this.totalLaps
+            && c.pitStops < this.playerPitStops
+            && c.reactiveCoverLap === 0
+            && (this.raceElapsedMs - this._lastPlayerPitMs) <= 45_000
+          ) {
+            c.reactiveCoverLap = Math.min(this.totalLaps - 1, Math.max(c.lap, this._lastPlayerPitLap + 1));
+          }
+        }
+      }
       if (this.pitLane && this.pitLane.waypoints?.length >= 4) {
         if (c.pitPhase === "track" && c.lap < this.totalLaps) {
-          const wantDamagePit = c.damage > 0.45;
+          const wantDamagePit = c.damage > 0.30;
+          const wantWeatherPit = !wantDamagePit && ((this.wet && c.compound !== "W") || (!this.wet && c.compound === "W"));
           const lapSlot = clamp(c.lap, 0, this._pitCarsPerLap.length - 1);
+          const wantCoverPit = !wantDamagePit
+            && !wantWeatherPit
+            && c.reactiveCoverLap > 0
+            && c.lap >= c.reactiveCoverLap
+            && c.pitStops < Math.max(1, this.playerPitStops)
+            && this._pitCarsPerLap[lapSlot] < 3;
+          const wantVscPit = !wantDamagePit
+            && !wantWeatherPit
+            && !wantCoverPit
+            && this.vsc.active
+            && c.plannedPitLap > 0
+            && c.pitStops === 0
+            && c.lap >= 2
+            && c.lap >= c.plannedPitLap - 1
+            && this._pitCarsPerLap[lapSlot] < 2;
           const wantStrategicPit = !wantDamagePit
+            && !wantWeatherPit
+            && !wantCoverPit
+            && !wantVscPit
             && c.plannedPitLap > 0
             && c.pitStops === 0
             && c.lap >= c.plannedPitLap
             && this._pitCarsPerLap[lapSlot] < 2;
-          if (wantDamagePit || wantStrategicPit) {
+          if (wantDamagePit || wantWeatherPit || wantCoverPit || wantVscPit || wantStrategicPit) {
             const entryS = this.geom.cumS[this.pitLane.entryTrackIdx % S];
             const dsToEntry = signedDeltaS(c.s, entryS, totalLen);
             if (dsToEntry >= -8 && dsToEntry <= 14) {
               c.pitPhase = "entering";
               c.pitProg = 0;
               c.pitTimer = 0;
-              c.pitReason = wantDamagePit ? "damage" : "strategy";
+              c.pitReason = wantDamagePit ? "damage"
+                : wantWeatherPit ? "weather"
+                  : wantCoverPit ? "cover"
+                    : wantVscPit ? "vsc"
+                      : "strategy";
               c.drs = false;
               c.pitEntryStartPos[0] = c.pos[0];
               c.pitEntryStartPos[1] = c.pos[1];
@@ -1340,7 +2016,16 @@ export class AIRaceManager {
               c.pitCrossedSF = false;
               c.pitPrevAlong = (c.pos[0] - this.pitLane.base[0]) * this.pitLane.th0[0] + (c.pos[2] - this.pitLane.base[2]) * this.pitLane.th0[2];
               if (wantDamagePit) {
-                this.onRadio?.(`${prof.code} is boxing for repairs — pit lane traffic ahead.`, "pit-control");
+                this.onRadio?.(`${prof.code} is boxing for front-wing repairs — pit lane traffic ahead.`, "pit-control");
+              } else if (wantWeatherPit) {
+                this._pitCarsPerLap[lapSlot]++;
+                this.onRadio?.(`${prof.code} is boxing for ${this.wet ? "Wets" : "Slicks"} — weather crossover!`, "pit-control");
+              } else if (wantCoverPit) {
+                this._pitCarsPerLap[lapSlot]++;
+                this.onRadio?.(`${prof.code} is boxing to cover your undercut!`, "pit-control");
+              } else if (wantVscPit) {
+                this._pitCarsPerLap[lapSlot]++;
+                this.onRadio?.(`${prof.code} dives into the pits under VSC for a cheap stop!`, "pit-control");
               } else {
                 this._pitCarsPerLap[lapSlot]++;
                 const gapToPlayer = Math.abs(this._timeGapSec(c.totalDist, this.playerTotalDist));
@@ -1373,7 +2058,12 @@ export class AIRaceManager {
               c.tireWear = 0;
               c.tireTempC = 66;
               c.plannedPitLap = 0;
-              if (!this.wet) {
+              c.reactiveCoverLap = 0;
+              if (this.wet) {
+                c.compound = "W";
+              } else if (c.compound === "W") {
+                c.compound = "M";
+              } else {
                 c.compound = c.compound === "S" ? "M" : "S";
               }
               c.pitPhase = "exiting";
@@ -1540,6 +2230,7 @@ export class AIRaceManager {
       const obs = this._obsScratch;
       obs.speedCap = Infinity;
       obs.slipstream = 0;
+      obs.dirtyAir = 0;
       obs.sideBlockedL = false;
       obs.sideBlockedR = false;
       obs.squeezeLat = desiredLat;
@@ -1576,6 +2267,15 @@ export class AIRaceManager {
       if (dsPlayerToCar > 0.5 && dsPlayerToCar < 120.0) {
         const gapP = this._timeGapSec(this.playerTotalDist + dsPlayerToCar, this.playerTotalDist);
         if (gapP > 0 && gapP < playerMinGapAheadSec) playerMinGapAheadSec = gapP;
+        // Symmetric dirty-air cornering wake for player (< 1.2 s ahead, speed > 30 m/s, |κ| > 0.004)
+        if (gapP > 0 && gapP < 1.2 && pSpeed > 30 && absPlayerK > 0.004 && c.v > 22 && absDLatP < 3.6) {
+          const gapFacP = clamp((1.2 - gapP) / 0.95, 0, 1);
+          const latFacP = clamp(1 - absDLatP / 3.6, 0.25, 1);
+          const spdFacP = clamp((pSpeed - 30) / 22, 0.25, 1);
+          const kFacP = clamp((absPlayerK - 0.004) / 0.012, 0.30, 1);
+          const daP = gapFacP * latFacP * spdFacP * kFacP;
+          if (daP > playerDirtyAirBest) playerDirtyAirBest = daP;
+        }
       }
       if (dsPlayerToCar > 3.5 && dsPlayerToCar < 30.0 && c.v > 20) {
         if (absDLatP < 1.95) {
@@ -1643,15 +2343,16 @@ export class AIRaceManager {
 
       if (c.blueFlagTimer > 0) {
         desiredLat = clamp(c.blueFlagYieldSide * Math.max(1.8, maxLat - 0.55), -maxLat, maxLat);
-      } else if (c.feintTimer > 0 && obs.hasFeintTarget && !obs.hasSqueeze && !inBrakingZone60m) {
+      } else if (!this.vsc.active && c.feintTimer > 0 && obs.hasFeintTarget && !obs.hasSqueeze && !inBrakingZone60m) {
         // Drafting feint: briefly show a nose 0.85 m outside before switching decisively inside!
         desiredLat = obs.feintTargetLat;
-      } else if (c.feintTimer <= 0 && c.feintCooldown > 11.5 && obs.hasFeintTarget && !obs.hasSqueeze && !inBrakingZone60m) {
+      } else if (!this.vsc.active && c.feintTimer <= 0 && c.feintCooldown > 11.5 && obs.hasFeintTarget && !obs.hasSqueeze && !inBrakingZone60m) {
         desiredLat = obs.feintSwitchLat;
-      } else if (obs.hasOvertake) {
+      } else if (!this.vsc.active && obs.hasOvertake) {
         desiredLat = obs.overtakeLat;
       } else if (
-        obs.defendTrigger
+        !this.vsc.active
+        && obs.defendTrigger
         && !c.defendUsedOnStraight
         && c.defendTimer <= 0
         && !lap1Pack
@@ -1729,9 +2430,21 @@ export class AIRaceManager {
       const slipstream = obs.slipstream;
       const speedCap = obs.speedCap;
 
+      // Symmetric Dirty-Air Cornering Wake: < 1.2 s behind in medium/high-speed corners (v > 30 m/s, |κ| > 0.004)
+      // incurs physical 6–10% cornering latG grip loss (v_corner ~ sqrt(1 - latGLoss))!
+      let dirtyAirLatGLoss = 0;
+      if (obs.dirtyAir > 0.01 && c.v > 30 && absKNow > 0.004) {
+        const spdRamp = clamp((c.v - 30) / 22, 0.25, 1);
+        const kRamp = clamp((absKNow - 0.004) / 0.012, 0.30, 1);
+        dirtyAirLatGLoss = (0.06 + 0.04 * obs.dirtyAir) * spdRamp * kRamp;
+        c.dirtyAirLevel = obs.dirtyAir * spdRamp * kRamp;
+      } else {
+        c.dirtyAirLevel = 0;
+      }
+
       // Tire wear & cold start/out-lap thermal warmup model (54 C grid / 66 C pit exit -> 88 C optimal over Sector 1-2)
       const wearRate = c.compound === "S" ? 0.000048 : c.compound === "H" ? 0.000022 : 0.000032;
-      c.tireWear = clamp(c.tireWear + (c.v * dt) * wearRate * (1 + absKNow * 40), 0, 1);
+      c.tireWear = clamp(c.tireWear + (c.v * dt) * wearRate * (1 + absKNow * 40) * (1 + 0.16 * c.dirtyAirLevel), 0, 1);
       const targetTemp = this.wet ? 74 : 88;
       if (c.tireTempC < targetTemp && c.v > 4) {
         const loadWork = clamp(c.v / 55, 0, 1) * (0.65 + 0.55 * clamp(absKNow * 45 + c.brake, 0, 1.4));
@@ -1742,13 +2455,16 @@ export class AIRaceManager {
       const coldDeficit = c.tireTempC < warmRef ? clamp((warmRef - c.tireTempC) / 24, 0, 1) : 0;
       const coldFactor = 1 - 0.052 * coldDeficit;
 
-      // 4. Longitudinal AR-01 powertrain + braking + real DRS aero + off-line grip/curvature penalty + slipstream + damage + yellow/blue lift
+      // 4. Longitudinal AR-01 powertrain + braking + official DRS zones + dirty air + VSC delta + off-line grip/curvature penalty
       const lookIdx = (sample.idx + Math.max(2, Math.round((4 + 0.25 * c.v) / this.geom.avgStep))) % S;
       let targetV = c.plan[lookIdx] * (0.94 + 0.14 * (effSkill - 0.85)) * compoundPace * wearPace * coldFactor;
+      if (dirtyAirLatGLoss > 0) {
+        targetV *= Math.sqrt(Math.max(0.86, 1 - dirtyAirLatGLoss));
+      }
       if (c.tactic === "push") targetV *= 1.018;
       else if (c.tactic === "conserve") targetV *= 0.965;
       else if (c.tactic === "draft" && slipstream > 0.15) targetV *= 1.008;
-      if (lungeActive) targetV *= 1.025; // +2.5% decisive late-brake entry depth when lunging inside!
+      if (lungeActive && !this.vsc.active) targetV *= 1.025; // +2.5% decisive late-brake entry depth when lunging inside!
       // Realistic off-line lateral grip & curvature penalty (tighter inside radius / outer marbles / wet rubbered groove)
       const lineDev = Math.abs(c.lat - baseLine);
       const offLineFrac = clamp((lineDev - 0.65) / Math.max(2.0, maxLat), 0, 1);
@@ -1757,13 +2473,16 @@ export class AIRaceManager {
       targetV *= (1 - offLinePenalty);
       if (obs.localYellow) targetV *= 0.82; // 18% local yellow speed lift around incidents!
       if (c.blueFlagTimer > 0) targetV *= 0.90; // Blue-flag throttle lift until leader clears
+      // Virtual Safety Car (VSC) delta: cap AI pace cleanly to ~62% race pace!
+      if (this.vsc.active) {
+        targetV *= 0.62;
+      }
       // Structural damage realistically slows the AI car (aero drag + mechanical loss)
       const dmgFactor = 1 - 0.24 * c.damage;
 
-      // Real DRS Aerodynamic Physics: compute BEFORE longitudinal speed integration!
-      // Enabled after 260 m in dry conditions when gap ahead < 1.0s or slipstream > 0.22 on straights.
-      c.drs = !this.wet
-        && c.pitPhase === "track"
+      // Official Circuit DRS Zones Aerodynamic Physics: compute BEFORE longitudinal speed integration!
+      const drsZone = (!this.wet && !this.vsc.active && c.pitPhase === "track") ? this._findActiveDrsZone(c.s) : null;
+      c.drs = drsZone !== null
         && c.totalDist > 260
         && c.v > 42
         && absKNow < 0.0065
@@ -1870,13 +2589,20 @@ export class AIRaceManager {
       this._updateCarWorldPos(c, sample);
     }
 
-    // Update exposed player draft metric, DRS eligibility, wake pan & live spotter state / hold timers (zero GC!)
+    // Update exposed player draft metric, dirty-air wake, official DRS zone eligibility, wake pan & live spotter state (zero GC!)
+    const playerDrsZone = (this.phase === "racing" && !this.wet && !this.vsc.active)
+      ? this._findActiveDrsZone(pProj.s)
+      : null;
     this.playerDraftBest = this.phase === "racing" ? playerDraftBest : 0;
     this.playerDraftPan = (this.phase === "racing" && playerDraftBest > 0.01) ? playerDraftPan : 0;
+    this.playerDirtyAirBest = this.phase === "racing" ? playerDirtyAirBest : 0;
     this.playerGapAheadSec = this.phase === "racing" ? playerMinGapAheadSec : Infinity;
+    this.playerDrsZoneId = playerDrsZone ? playerDrsZone.id : 0;
     this.playerDrsEligible = this.phase === "racing"
       && !this.wet
+      && !this.vsc.active
       && this.playerTotalDist > 260
+      && this.playerDrsZoneId > 0
       && playerMinGapAheadSec < 1.0;
     const spot = this.spotterState;
     spot.carLeft = this.phase === "racing" && spotLeft;
@@ -1885,6 +2611,7 @@ export class AIRaceManager {
     spot.yellowAhead = this.phase === "racing" && spotYellow;
     spot.blueFlagAhead = this.phase === "racing" && spotBlueFlag;
     spot.slipstreamTow = this.phase === "racing" && playerDraftBest > 0.35 && pSpeed > 32;
+    spot.vscActive = this.phase === "racing" && this.vsc.active;
     spot.nearestLeftDist = spot.carLeft ? nearLeftDist : Infinity;
     spot.nearestRightDist = spot.carRight ? nearRightDist : Infinity;
     if (this.phase === "racing") {
@@ -1911,12 +2638,13 @@ export class AIRaceManager {
       if (!spot.threeWide) this._spotterAnnouncedThreeWide = false;
     }
 
-    // Apply aerodynamic slipstream / dirty air + optional DRS drag reduction to the player car (ABI 1.7!)
+    // Apply aerodynamic slipstream / symmetric dirty-air front downforce wake + official DRS drag reduction to player car (ABI 1.7!)
     if (this.phase === "racing" && playerSim?.setDraftFactor) {
       const drsMulDrag = (this.playerDrsOpen && this.playerDrsEligible) ? 0.90 : 1.0;
       const drsMulAero = (this.playerDrsOpen && this.playerDrsEligible) ? 0.92 : 1.0;
-      const targetDrag = (1 - 0.14 * playerDraftBest) * drsMulDrag;
-      const targetAero = (1 - 0.08 * playerDraftBest) * drsMulAero;
+      const targetDrag = clamp((1 - 0.14 * playerDraftBest) * drsMulDrag, 0.80, 1.0);
+      const dirtyAeroPenalty = playerDirtyAirBest > 0.01 ? (0.06 + 0.04 * playerDirtyAirBest) : 0;
+      const targetAero = clamp((1 - 0.06 * playerDraftBest - dirtyAeroPenalty) * drsMulAero, 0.82, 1.0);
       this.playerDraftDrag += (targetDrag - this.playerDraftDrag) * Math.min(1, 8 * dt);
       this.playerDraftAero += (targetAero - this.playerDraftAero) * Math.min(1, 8 * dt);
       playerSim.setDraftFactor(this.playerDraftDrag, this.playerDraftAero);
@@ -1966,10 +2694,16 @@ export class AIRaceManager {
     const dLat = otherLat - c.lat;                  // + = other car is to our LEFT
     const absDLat = Math.abs(dLat);
 
-    // Track closest on-track car ahead in seconds for real DRS 1.0s detection
+    // Track closest on-track car ahead in seconds for official DRS 1.0s detection & symmetric dirty-air wake (< 1.2s)
     if (ds > 0.5 && ds < 110.0 && !otherSpinning) {
       const gapAhead = this._timeGapSec(c.totalDist + ds, c.totalDist);
       if (gapAhead > 0 && gapAhead < obs.minGapAheadSec) obs.minGapAheadSec = gapAhead;
+      if (ds > 3.0 && gapAhead > 0 && gapAhead < 1.2 && absDLat < 3.4 && otherV > 22) {
+        const gapFac = clamp((1.2 - gapAhead) / 0.95, 0, 1);
+        const latFac = clamp(1 - absDLat / 3.4, 0.25, 1);
+        const da = gapFac * latFac;
+        if (da > obs.dirtyAir) obs.dirtyAir = da;
+      }
     }
 
     // Slipstream tow detection (3.5 m .. 32 m ahead in narrow wake)
@@ -2332,9 +3066,14 @@ export class AIRaceManager {
         const dmgAdd = clamp((effApproach - 4.6) * 0.042, 0.03, 0.42);
         c.damage = clamp(c.damage + dmgAdd, 0, 1);
         c.slipYaw = clamp(c.slipYaw + (dLatAi >= 0 ? 0.14 : -0.14) * clamp(effApproach / 8, 0.4, 1.5), -0.65, 0.65);
+        const nowSec = this.raceElapsedMs * 0.001;
         if (effApproach >= 9.6) {
           c.spinTimer = clamp(0.9 + (effApproach - 9.6) * 0.14, 0.9, 2.4);
           c.spinVelYaw = (dLatAi >= 0 ? 1 : -1) * clamp(2.8 + effApproach * 0.18, 2.5, 5.4);
+          this._recordHeavyIncident(i, nowSec);
+          this._recordHeavyIncident(-1, nowSec);
+        } else if (dmgAdd >= 0.12) {
+          this._recordHeavyIncident(i, nowSec);
         }
       } else {
         c.slipYaw = clamp(c.slipYaw + (dLatAi >= 0 ? 0.04 : -0.04), -0.16, 0.16);
@@ -2383,6 +3122,11 @@ export class AIRaceManager {
           b.v = avgV * 0.95;
           a.damage = clamp(a.damage + 0.06, 0, 1);
           b.damage = clamp(b.damage + 0.06, 0, 1);
+          if (relV > 8.5 || a.damage > 0.25 || b.damage > 0.25) {
+            const nowSec = this.raceElapsedMs * 0.001;
+            this._recordHeavyIncident(i, nowSec);
+            this._recordHeavyIncident(j, nowSec);
+          }
         }
       }
     }
@@ -2693,7 +3437,12 @@ export class AIRaceManager {
     let msg = "";
     let priority = 0;
 
-    if (this._spotterFinalLapPending && !this._spotterFinalLapSent) {
+    if (this._spotterVscPending) {
+      this._spotterVscPending = false;
+      code = "vsc_deployed";
+      msg = "Virtual Safety Car deployed — match VSC delta!";
+      priority = 3;
+    } else if (this._spotterFinalLapPending && !this._spotterFinalLapSent) {
       this._spotterFinalLapPending = false;
       this._spotterFinalLapSent = true;
       code = "final_lap";
@@ -2936,11 +3685,24 @@ export class AIRaceManager {
       rows.push(row);
     }
 
-    rows.sort((a, b) => {
-      if (a.finished && b.finished) return (a.finishTimeMs ?? 0) - (b.finishTimeMs ?? 0);
-      if (a.finished !== b.finished) return a.finished ? -1 : 1;
-      return b.totalDist - a.totalDist;
-    });
+    if (this.phase === "qualifying") {
+      rows.sort((a, b) => {
+        const aHas = Number.isFinite(a.bestLapMs) && a.bestLapMs > 0;
+        const bHas = Number.isFinite(b.bestLapMs) && b.bestLapMs > 0;
+        if (aHas && bHas) return a.bestLapMs - b.bestLapMs;
+        if (aHas !== bHas) return aHas ? -1 : 1;
+        const aSec = (a.sectorStates[0] > 0 ? 1 : 0) + (a.sectorStates[1] > 0 ? 1 : 0) + (a.sectorStates[2] > 0 ? 1 : 0);
+        const bSec = (b.sectorStates[0] > 0 ? 1 : 0) + (b.sectorStates[1] > 0 ? 1 : 0) + (b.sectorStates[2] > 0 ? 1 : 0);
+        if (aSec !== bSec) return bSec - aSec;
+        return a.gridSlot - b.gridSlot;
+      });
+    } else {
+      rows.sort((a, b) => {
+        if (a.finished && b.finished) return (a.finishTimeMs ?? 0) - (b.finishTimeMs ?? 0);
+        if (a.finished !== b.finished) return a.finished ? -1 : 1;
+        return b.totalDist - a.totalDist;
+      });
+    }
 
     const leader = rows[0];
     for (let i = 0; i < rows.length; i++) {
@@ -2948,6 +3710,11 @@ export class AIRaceManager {
       r.pos = i + 1;
       if (i === 0) {
         r.gapSec = 0;
+      } else if (this.phase === "qualifying") {
+        const lMs = leader.bestLapMs;
+        r.gapSec = (Number.isFinite(r.bestLapMs) && r.bestLapMs > 0 && Number.isFinite(lMs) && lMs > 0)
+          ? Math.max(0, (r.bestLapMs - lMs) / 1000)
+          : 0;
       } else if (r.finished && leader.finished) {
         r.gapSec = Math.max(0, ((r.finishTimeMs ?? 0) - (leader.finishTimeMs ?? 0)) / 1000);
       } else {

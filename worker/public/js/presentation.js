@@ -20,10 +20,12 @@ export function gridState(sim) {
 
 // A longer lens keeps the nose and the rear axle in proportion. The orbit
 // runs in chassis coordinates so it also works on tracks facing north.
+// GT7-grade low-3/4 hero showroom angles showcase the front wing, metallic
+// clearcoat, carbon FIA Halo, forged 10-spoke rims and rear wing cleanly.
 const portraits = [
-  [-35,  8.6 ],
-  [148, 10.4 ],
-  [-89,  5.6 ],
+  [-37,  6.2 ],
+  [146,  8.2 ],
+  [-88,  4.8 ],
 ];
 const target = new THREE.Vector3();
 
@@ -58,9 +60,9 @@ function frameShowroom(camera,car,range,narrow) {
   }
   const aspect = innerWidth / innerHeight;
   const width = narrow ? Math.max(5.65,(right-left)/.89,(top-bottom)*aspect/.34)
-    : Math.max(7.62,aspect*3.6,(right-left)/.61,(top-bottom)*aspect/.54);
-  const cx = (narrow ? .5 : .641) - (right+left)*.5/width;
-  const cy = (narrow ? .554 : .468) + (top+bottom)*.5*aspect/width;
+    : Math.max(7.05,aspect*3.45,(right-left)/.625,(top-bottom)*aspect/.545);
+  const cx = (narrow ? .5 : .644) - (right+left)*.5/width;
+  const cy = (narrow ? .554 : .474) + (top+bottom)*.5*aspect/width;
   camera.fov = THREE.MathUtils.radToDeg(2*Math.atan(width/(2*aspect*range)));
   camera.setViewOffset(innerWidth,innerHeight,(.5-cx)*innerWidth,(.5-cy)*innerHeight,innerWidth,innerHeight);
   return camera.fov;
@@ -71,8 +73,8 @@ export function gridCamera(camera, car, angle, orbit = null) {
   const [az, el] = portraits[angle % portraits.length];
   const yaw = THREE.MathUtils.degToRad(az + (orbit?.yaw || 0));
   const pitch = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(el + (orbit?.pitch || 0),3.6,66));
-  const range = orbitRadius(8.45,yaw,pitch), r = range * Math.cos(pitch);
-  target.set(0,.34,Math.cos(yaw)*.19).applyQuaternion(car.quaternion).add(car.position);
+  const range = orbitRadius(8.85,yaw,pitch), r = range * Math.cos(pitch);
+  target.set(0,.31,Math.cos(yaw)*.19).applyQuaternion(car.quaternion).add(car.position);
   camera.position.set(r*Math.sin(yaw), range*Math.sin(pitch), r*Math.cos(yaw))
     .applyQuaternion(car.quaternion).add(target);
   camera.lookAt(target);
@@ -179,20 +181,30 @@ export function broadcastPlan(track, guide = null) {
     } while (end < S && (length < 34 || (length < 84 && bend < .78)));
     if (S-end < 7) end = S;
     const shot = shots.length;
-    // Pick FOM broadcast camera archetype from corner geometry & visual variety
+    // Pick FOM broadcast camera archetype from corner geometry & visual variety.
+    // Prefer low trackside telephoto on the main/front straight (shot 1+) and fast straights
+    // for dramatic 200mm lens compression with foreground barrier/kerb depth & distant floodlights.
     let archetype;
     if (shot === 0 && bend < 0.48) {
       archetype = "pitwall";
-    } else if (shot > 0 && length >= 72 && bend < 0.42) {
-      archetype = "helicopter";
+    } else if (shot === 1 && bend < 0.48) {
+      archetype = "telephoto";
+    } else if (bend < 0.42 && length >= 56) {
+      if (shot >= 5 && shot % 7 === 0 && bend >= 0.12) {
+        archetype = "helicopter";
+      } else if (shot >= 4 && shot % 5 === 4 && bend >= 0.10) {
+        archetype = "crane";
+      } else {
+        archetype = "telephoto";
+      }
     } else if (bend >= 0.44 && (shot % 3 === 0 || (bend >= 0.72 && shot % 3 !== 2))) {
       archetype = "kerbside";
-    } else if (bend < 0.36 && (shot % 3 === 2 || length >= 66)) {
-      archetype = "crane";
     } else if (shot % 3 === 1 || bend >= 0.26) {
       archetype = "telephoto";
+    } else if (bend < 0.36 && shot >= 4 && shot % 4 === 2) {
+      archetype = "crane";
     } else {
-      archetype = shot % 2 === 0 ? "kerbside" : "crane";
+      archetype = shot % 2 === 0 ? "kerbside" : "telephoto";
     }
     const fraction = archetype === "telephoto"
       ? 0.86
@@ -209,11 +221,13 @@ export function broadcastPlan(track, guide = null) {
     side.fromArray(tangent[anchor]).cross(normal).normalize();
     const standoff = archetype === "helicopter"
       ? width[anchor] / 2 + 18.5
-      : archetype === "crane"
-        ? width[anchor] / 2 + 2.15
-        : (archetype === "telephoto" || archetype === "pitwall")
-          ? width[anchor] / 2 + 1.45
-          : width[anchor] / 2 + 1.18;
+      : archetype === "telephoto"
+        ? width[anchor] / 2 + 2.2
+        : archetype === "crane"
+          ? width[anchor] / 2 + 2.15
+          : archetype === "pitwall"
+            ? width[anchor] / 2 + 1.45
+            : width[anchor] / 2 + 1.18;
     const pos = positions[anchor].clone().addScaledVector(side, lane * standoff);
     const height = archetype === "kerbside"
       ? 0.45
@@ -222,7 +236,7 @@ export function broadcastPlan(track, guide = null) {
         : archetype === "helicopter"
           ? 14.5
           : archetype === "telephoto"
-            ? (shot % 2 ? 1.75 : 2.15)
+            ? (shot % 2 ? 1.45 : 1.85)
             : (bend < 0.22 ? 8.2 : 6.4);
     pos.addScaledVector(normal, height);
     // Raise the lens when a crest would hide the far end of the shot.
@@ -303,12 +317,67 @@ let _tvPrevCosine = 0;
 let _tvHasCosine = false;
 let _tvWakeAge = Infinity;
 let _tvWakeSign = 1;
+let _tvWakeAmp = 1.0;
+let _tvWakeDur = 0.18;
 let _tvBrakeZoom = 0;
 let _tvLastInsertMode = "trackside";
 const _tvInsertOut = { mode: "trackside", camTag: "TRACKSIDE", cornerTag: "", label: "TRACKSIDE", didSwitch: false };
 const _tvOnboardPos = new THREE.Vector3();
 const _tvOnboardLook = new THREE.Vector3();
 const _tvOnboardUp = new THREE.Vector3();
+
+// Zero-allocation Event-Scored FOM Broadcast Auto-Director scratch buffers (up to 16 cars)
+const _TV_MAX_CARS = 16;
+const _tvFocusS = new Float64Array(_TV_MAX_CARS);
+const _tvFocusPosX = new Float64Array(_TV_MAX_CARS);
+const _tvFocusPosZ = new Float64Array(_TV_MAX_CARS);
+const _tvFocusHasPos = new Uint8Array(_TV_MAX_CARS);
+const _tvFocusInPit = new Uint8Array(_TV_MAX_CARS);
+const _tvFocusScore = new Float64Array(_TV_MAX_CARS);
+const _tvFocusReason = new Array(_TV_MAX_CARS).fill("player");
+let _tvFocusLastStation = null;
+const _tvFocusOut = {
+  focusIdx: -1,
+  holdTimerSec: 0,
+  score: 0,
+  bestIdx: -1,
+  bestScore: 0,
+  reason: "player",
+  didSwitch: false,
+};
+
+/**
+ * Populate physically coupled FOM Broadcast lens optical metadata on `camera.userData`
+ * (zero allocations):
+ *   - `tvArchetype`: `"telephoto" | "kerbside" | "pitwall" | "crane" | "helicopter" | "onboard"`
+ *   - `tvDofAperture`: focal-length-scaled aperture for `postprocess.js` bokeh DoF
+ *   - `tvChroma`: telephoto/kerbside lateral chromatic dispersion scalar
+ */
+function applyTvOpticalMeta(camera, archetype, fov) {
+  if (!camera || !camera.userData) return;
+  const effFov = Number.isFinite(fov) ? fov : (Number.isFinite(camera.fov) ? camera.fov : 35);
+  const arch = archetype || "telephoto";
+  camera.userData.tvArchetype = arch;
+  if (arch === "telephoto") {
+    camera.userData.tvDofAperture = Math.min(11.5, 9.5 * (22 / Math.max(14, effFov)));
+    camera.userData.tvChroma = 0.55;
+  } else if (arch === "kerbside") {
+    camera.userData.tvDofAperture = 6.8;
+    camera.userData.tvChroma = 0.35;
+  } else if (arch === "pitwall") {
+    camera.userData.tvDofAperture = 1.8;
+    camera.userData.tvChroma = 0.0;
+  } else if (arch === "crane") {
+    camera.userData.tvDofAperture = 0.7;
+    camera.userData.tvChroma = 0.0;
+  } else if (arch === "helicopter") {
+    camera.userData.tvDofAperture = 0.4;
+    camera.userData.tvChroma = 0.0;
+  } else {
+    camera.userData.tvDofAperture = 0.0;
+    camera.userData.tvChroma = 0.0;
+  }
+}
 
 /** Reset Broadcast TV Camera Director inertia & cut hysteresis (e.g. on replay seek or camera switch). */
 export function resetBroadcastDirector() {
@@ -327,8 +396,230 @@ export function resetBroadcastDirector() {
   _tvHasCosine = false;
   _tvWakeAge = Infinity;
   _tvWakeSign = 1;
+  _tvWakeAmp = 1.0;
+  _tvWakeDur = 0.18;
   _tvBrakeZoom = 0;
   _tvLastInsertMode = "trackside";
+  _tvFocusLastStation = null;
+}
+
+/**
+ * Event-Scored FOM Broadcast Auto-Director (zero per-frame allocations).
+ * Scores wheel-to-wheel battles (`|Δs| < 18 m`), active Box #27 pit service,
+ * and high-G lockups / spins / off-track incidents across player (`focusIdx = -1`)
+ * and rivals (`focusIdx = 0..rivalSnaps.length - 1`).
+ * Switches focus ONLY on clean station boundaries with a 6.0 s minimum hold
+ * hysteresis, while immediately honoring manual user selection (`opts.manualFocusIdx`).
+ *
+ * @returns {{ focusIdx: number, holdTimerSec: number, score: number, bestIdx: number, bestScore: number, reason: string, didSwitch: boolean }}
+ */
+export function selectBroadcastFocusCar(
+  playerSnap,
+  rivalSnaps = null,
+  currentFocusIdx = -1,
+  holdTimerSec = 0,
+  dtSec = 0,
+  opts = null,
+) {
+  const nRivals = Array.isArray(rivalSnaps) ? Math.min(_TV_MAX_CARS - 1, rivalSnaps.length) : 0;
+  const dt = Number.isFinite(dtSec) && dtSec > 0 ? Math.min(0.25, dtSec) : 0;
+  const prevHold = Number.isFinite(holdTimerSec) && holdTimerSec > 0 ? holdTimerSec : 0;
+  const nextHold = prevHold + dt;
+  const curValid = currentFocusIdx === -1 || (Number.isInteger(currentFocusIdx) && currentFocusIdx >= 0 && currentFocusIdx < nRivals);
+  const curIdx = curValid ? currentFocusIdx : -1;
+
+  // Immediate manual user override (always honored with zero hysteresis delay!)
+  const manualIdx = opts && Number.isInteger(opts.manualFocusIdx) ? opts.manualFocusIdx : null;
+  if (manualIdx !== null && (manualIdx === -1 || (manualIdx >= 0 && manualIdx < nRivals))) {
+    const didSwitch = manualIdx !== curIdx;
+    _tvFocusOut.focusIdx = manualIdx;
+    _tvFocusOut.holdTimerSec = didSwitch ? 0 : nextHold;
+    _tvFocusOut.score = 100;
+    _tvFocusOut.bestIdx = manualIdx;
+    _tvFocusOut.bestScore = 100;
+    _tvFocusOut.reason = "manual";
+    _tvFocusOut.didSwitch = didSwitch;
+    return _tvFocusOut;
+  }
+
+  const totalCars = 1 + nRivals;
+  const trackLen = (opts && Number.isFinite(opts.trackLength) && opts.trackLength > 0)
+    ? opts.trackLength
+    : (playerSnap && Number.isFinite(playerSnap.trackLength) && playerSnap.trackLength > 0 ? playerSnap.trackLength : 0);
+
+  // Pass 1: Extract longitudinal distance `s`, world XZ fallback, pit state & solo incident/pit/lockup score
+  for (let slot = 0; slot < totalCars; slot++) {
+    const snap = slot === 0 ? playerSnap : rivalSnaps[slot - 1];
+    _tvFocusS[slot] = NaN;
+    _tvFocusHasPos[slot] = 0;
+    _tvFocusInPit[slot] = 0;
+    _tvFocusScore[slot] = 0;
+    _tvFocusReason[slot] = slot === 0 ? "player" : "battle";
+    if (!snap) continue;
+
+    if (Number.isFinite(snap.s)) {
+      _tvFocusS[slot] = snap.s;
+    } else if (Number.isFinite(snap.lapProgress) && trackLen > 0) {
+      _tvFocusS[slot] = snap.lapProgress * trackLen;
+    }
+    const p = snap.pos ?? snap.position;
+    if (p) {
+      const px = typeof p.x === "number" ? p.x : p[0];
+      const pz = typeof p.z === "number" ? p.z : p[2];
+      if (Number.isFinite(px) && Number.isFinite(pz)) {
+        _tvFocusPosX[slot] = px;
+        _tvFocusPosZ[slot] = pz;
+        _tvFocusHasPos[slot] = 1;
+      }
+    }
+
+    let score = slot === 0 ? 12.0 : 0.0;
+    let reason = slot === 0 ? "player" : "battle";
+    let peakEvent = 0;
+
+    // Active Box #27 pit service & pit-lane stops
+    const pitState = snap.pitState ?? snap.pitPhase ?? "";
+    const isServicing = pitState === "servicing" || pitState === "pitting" || Boolean(snap.isServicing);
+    const isInPitLane = isServicing || pitState === "in_box" || pitState === "in_pit_lane"
+      || pitState === "entering" || pitState === "exiting" || pitState === "released" || Boolean(snap.inPit);
+    if (isInPitLane) _tvFocusInPit[slot] = 1;
+    if (isServicing) {
+      const pitPts = slot === 0 ? 92.0 : 68.0;
+      score += pitPts;
+      if (pitPts > peakEvent) { peakEvent = pitPts; reason = "pit_service"; }
+    } else if (isInPitLane) {
+      const lanePts = slot === 0 ? 48.0 : 28.0;
+      score += lanePts;
+      if (lanePts > peakEvent) { peakEvent = lanePts; reason = "pit_service"; }
+    }
+
+    // Spins / crashes / off-track incidents
+    const spd = Number.isFinite(snap.speed) ? Math.abs(snap.speed) : (Number.isFinite(snap.v) ? Math.abs(snap.v) : 0);
+    const spinning = (Number.isFinite(snap.spinTimer) && snap.spinTimer > 0.05)
+      || (Number.isFinite(snap.spinVelYaw) && Math.abs(snap.spinVelYaw) > 0.85)
+      || (Number.isFinite(snap.slipYaw) && Math.abs(snap.slipYaw) > 0.38)
+      || Boolean(snap.spinning)
+      || Boolean(snap.incident);
+    if (spinning) {
+      score += 88.0;
+      if (88.0 > peakEvent) { peakEvent = 88.0; reason = "incident"; }
+    } else if (snap.offTrack && spd > 12.0) {
+      score += 52.0;
+      if (52.0 > peakEvent) { peakEvent = 52.0; reason = "incident"; }
+    }
+
+    // High-G braking lockups & extreme cornering load
+    const lockAmt = Math.max(
+      Number.isFinite(snap.lockupIntensity) ? snap.lockupIntensity : 0,
+      Number.isFinite(snap.lockup) ? snap.lockup : 0,
+      (Number.isFinite(snap.lockupTimer) && snap.lockupTimer > 0) ? Math.min(1, snap.lockupTimer / 0.45) : 0,
+      snap.locked ? 0.85 : 0,
+    );
+    const absLonG = Number.isFinite(snap.lonG) ? Math.abs(snap.lonG) : 0;
+    const absLatG = Number.isFinite(snap.latG) ? Math.abs(snap.latG) : 0;
+    const brk = Number.isFinite(snap.brake) ? snap.brake : 0;
+    let lockPts = 0;
+    if (lockAmt > 0.25) {
+      lockPts = 44.0 + 22.0 * Math.min(1, lockAmt);
+    } else if ((absLonG > 2.4 && brk > 0.6) || absLatG > 2.6) {
+      lockPts = 36.0 + 10.0 * Math.min(1, Math.max(absLonG - 2.4, absLatG - 2.6));
+    }
+    if (lockPts > 0) {
+      score += lockPts;
+      if (lockPts > peakEvent) { peakEvent = lockPts; reason = "lockup"; }
+    }
+
+    _tvFocusScore[slot] = score;
+    _tvFocusReason[slot] = reason;
+  }
+
+  // Pass 2: Pairwise wheel-to-wheel battle scoring (|Δs| < 18 m)
+  for (let a = 0; a < totalCars; a++) {
+    if (_tvFocusInPit[a]) continue;
+    const sa = _tvFocusS[a];
+    const hasSa = Number.isFinite(sa);
+    const snapA = a === 0 ? playerSnap : rivalSnaps[a - 1];
+    if (!snapA) continue;
+    let battleTotal = 0;
+    for (let b = 0; b < totalCars; b++) {
+      if (a === b || _tvFocusInPit[b]) continue;
+      let dist = Infinity;
+      const sb = _tvFocusS[b];
+      if (hasSa && Number.isFinite(sb)) {
+        dist = Math.abs(sa - sb);
+        if (trackLen > 0) {
+          dist = dist % trackLen;
+          if (dist > trackLen * 0.5) dist = trackLen - dist;
+        }
+      } else if (_tvFocusHasPos[a] && _tvFocusHasPos[b]) {
+        dist = Math.hypot(_tvFocusPosX[a] - _tvFocusPosX[b], _tvFocusPosZ[a] - _tvFocusPosZ[b]);
+      }
+      if (dist < 18.0) {
+        const prox = 1.0 - dist / 18.0;
+        let pts = 34.0 + 38.0 * prox;
+        const posA = snapA.racePos ?? snapA.positionIdx;
+        if (Number.isFinite(posA) && posA <= 3) pts += 14.0;
+        if (a === 0 || b === 0) pts += 10.0;
+        battleTotal += pts;
+      }
+    }
+    if (battleTotal > 0) {
+      const prevScore = _tvFocusScore[a];
+      _tvFocusScore[a] = prevScore + battleTotal;
+      if (battleTotal > prevScore - (a === 0 ? 12.0 : 0.0)) {
+        _tvFocusReason[a] = "battle";
+      }
+    }
+  }
+
+  // Pick highest-scoring car
+  let bestSlot = 0;
+  let bestScore = _tvFocusScore[0];
+  for (let slot = 1; slot < totalCars; slot++) {
+    if (_tvFocusScore[slot] > bestScore) {
+      bestScore = _tvFocusScore[slot];
+      bestSlot = slot;
+    }
+  }
+  const bestIdx = bestSlot - 1;
+  const curSlot = curIdx + 1;
+  const curScore = _tvFocusScore[curSlot];
+
+  // Clean station-boundary gating & 6.0 s minimum hold hysteresis
+  const minHold = (opts && Number.isFinite(opts.minHoldSec)) ? opts.minHoldSec : 6.0;
+  const scoreMargin = (opts && Number.isFinite(opts.scoreMargin)) ? opts.scoreMargin : 14.0;
+  const curSnap = curIdx === -1 ? playerSnap : rivalSnaps[curIdx];
+  const curStation = curSnap && Number.isFinite(curSnap.station) ? curSnap.station : null;
+  let onBoundary = true;
+  if (opts != null && typeof opts.atStationBoundary === "boolean") {
+    onBoundary = opts.atStationBoundary;
+  } else if (curStation !== null) {
+    onBoundary = _tvFocusLastStation === null || curStation !== _tvFocusLastStation;
+  }
+  if (curStation !== null) _tvFocusLastStation = curStation;
+
+  let chosenIdx = curIdx;
+  let didSwitch = false;
+  if (!curValid) {
+    chosenIdx = bestIdx;
+    didSwitch = true;
+  } else if (bestIdx !== curIdx && bestScore >= curScore + scoreMargin && nextHold >= minHold) {
+    const urgentCut = bestScore >= 85.0 && nextHold >= minHold;
+    if (onBoundary || urgentCut) {
+      chosenIdx = bestIdx;
+      didSwitch = true;
+    }
+  }
+
+  const chosenSlot = chosenIdx + 1;
+  _tvFocusOut.focusIdx = chosenIdx;
+  _tvFocusOut.holdTimerSec = didSwitch ? 0 : nextHold;
+  _tvFocusOut.score = _tvFocusScore[chosenSlot];
+  _tvFocusOut.bestIdx = bestIdx;
+  _tvFocusOut.bestScore = bestScore;
+  _tvFocusOut.reason = _tvFocusReason[chosenSlot];
+  _tvFocusOut.didSwitch = didSwitch;
+  return _tvFocusOut;
 }
 
 /**
@@ -401,19 +692,22 @@ export function applyBroadcastOnboardCamera(camera, car, mode = "tcam", telemetr
   camera.up.copy(_tvOnboardUp);
   camera.lookAt(_tvOnboardLook);
 
+  const outFov = mode === "rearwing"
+    ? (56.0 + 7.5 * spdNorm)
+    : (63.0 + 8.0 * spdNorm);
+
   if (camera.userData) {
     const camTag = ARCHETYPE_CAM_TAGS[mode] || "ONBOARD";
     const cornerTag = opts?.cornerTag || opts?.shot?.cornerTag || "";
     camera.userData.tvDidCut = Boolean(opts?.didCut);
-    camera.userData.tvArchetype = mode;
+    camera.userData.tvOnboardMode = mode;
     camera.userData.tvCamTag = camTag;
     camera.userData.tvCornerTag = cornerTag;
     camera.userData.tvLabel = cornerTag ? `${camTag} · ${cornerTag}` : camTag;
+    applyTvOpticalMeta(camera, "onboard", outFov);
   }
 
-  return mode === "rearwing"
-    ? (56.0 + 7.5 * spdNorm)
-    : (63.0 + 8.0 * spdNorm);
+  return outFov;
 }
 
 /**
@@ -471,6 +765,8 @@ export function filmPass(camera, car, shot, dtSec = null, rival = null, telemetr
     _tvHeliDutch = 0;
     _tvHasCosine = false;
     _tvWakeAge = Infinity;
+    _tvWakeAmp = 1.0;
+    _tvWakeDur = 0.18;
     _tvBrakeZoom = 0;
   }
 
@@ -617,16 +913,31 @@ export function filmPass(camera, car, shot, dtSec = null, rival = null, telemetr
       if (Math.abs(_tvHeliDutch) > 1e-5) camera.rotateZ(_tvHeliDutch);
     }
 
-    // Kerbside closest-approach whip-pass 180 ms damped tripod wake-rattle (+-0.008 rad)
-    if (archetype === "kerbside") {
+    // Closest-approach whip-pass damped aerodynamic tripod wake-rattle on BOTH kerbside & pitwall (> 160 km/h)
+    if (archetype === "kerbside" || archetype === "pitwall") {
       const crossedZero = _tvHasCosine && ((_tvPrevCosine > 0 && cosine <= 0) || (_tvPrevCosine < 0 && cosine >= 0));
-      if (crossedZero && distance < 7.8 && telSpeed > 32.0) {
+      if (archetype === "kerbside") {
+        if (crossedZero && distance < 7.8 && telSpeed > 32.0) {
+          _tvWakeAge = 0;
+          _tvWakeSign = activeShot.lane || 1;
+          _tvWakeDur = 0.18;
+          _tvWakeAmp = THREE.MathUtils.clamp((telSpeed - 32.0) / 38.0, 0.75, 1.30);
+        }
+      } else if (crossedZero && distance < 10.5 && telSpeed > 44.44) {
+        // Pitwall straight flyby aerodynamic wake-rattle (> 160 km/h = 44.44 m/s)
         _tvWakeAge = 0;
         _tvWakeSign = activeShot.lane || 1;
+        _tvWakeDur = 0.21;
+        const speedBoost = THREE.MathUtils.clamp((telSpeed - 44.44) / 36.0, 0.45, 1.25);
+        const distFalloff = 1.0 - THREE.MathUtils.smoothstep(distance, 4.5, 10.5) * 0.45;
+        _tvWakeAmp = 0.85 * speedBoost * distFalloff;
       }
-      if (_tvWakeAge < 0.18) {
+      if (_tvWakeAge < _tvWakeDur) {
         _tvWakeAge += dt;
-        const env = Math.exp(-_tvWakeAge / 0.055) * (1.0 - THREE.MathUtils.smoothstep(_tvWakeAge, 0.12, 0.18));
+        const tau = _tvWakeDur * 0.305;
+        const env = Math.exp(-_tvWakeAge / tau)
+          * (1.0 - THREE.MathUtils.smoothstep(_tvWakeAge, _tvWakeDur * 0.66, _tvWakeDur))
+          * _tvWakeAmp;
         camera.rotateX(Math.cos(_tvWakeAge * 61.0) * 0.0068 * env);
         camera.rotateZ(Math.sin(_tvWakeAge * 78.0) * 0.008 * env * _tvWakeSign);
       }
@@ -646,7 +957,9 @@ export function filmPass(camera, car, shot, dtSec = null, rival = null, telemetr
     const baseHeight = 6.7 + 2.6 * side;
     const distTerm = Math.min(3.2, distance * 0.047);
     const shotHeight = (baseHeight + distTerm) * portrait;
-    return THREE.MathUtils.radToDeg(2 * Math.atan(0.5 * shotHeight / distance));
+    const staticFov = THREE.MathUtils.radToDeg(2 * Math.atan(0.5 * shotHeight / distance));
+    applyTvOpticalMeta(camera, archetype, staticFov);
+    return staticFov;
   }
   const teleCompress = THREE.MathUtils.smoothstep(distance, 22.0, 88.0);
   const passRush = 1.0 - THREE.MathUtils.smoothstep(distance, 5.5, 22.0);
@@ -658,9 +971,9 @@ export function filmPass(camera, car, shot, dtSec = null, rival = null, telemetr
     fovLo = 15.0;
     fovHi = 38.0;
   } else if (archetype === "telephoto") {
-    baseHeight = 5.2 + 2.0 * side + 1.4 * passRush * (0.4 + 0.6 * side);
-    fovLo = 16.0;
-    fovHi = 44.0;
+    baseHeight = 4.4 + 1.8 * side + 1.3 * passRush * (0.4 + 0.6 * side);
+    fovLo = 15.0;
+    fovHi = 30.0;
   } else if (archetype === "helicopter") {
     baseHeight = 7.4 + 2.0 * side;
     fovLo = 22.0;
@@ -682,17 +995,20 @@ export function filmPass(camera, car, shot, dtSec = null, rival = null, telemetr
     const zoomRate = targetCrash > _tvBrakeZoom ? 9.5 : 4.2;
     _tvBrakeZoom += (targetCrash - _tvBrakeZoom) * (1.0 - Math.exp(-zoomRate * dt));
     if (_tvBrakeZoom > 0.005) {
-      const crashLo = archetype === "pitwall" ? 13.0 : 13.5;
+      const crashLo = 13.0;
       fovLo = THREE.MathUtils.lerp(fovLo, crashLo, Math.min(1, _tvBrakeZoom / 0.24));
     }
   } else {
     _tvBrakeZoom = 0;
   }
   const distTerm = Math.min(2.8, distance * 0.042);
-  const rawShotH = Math.max(5.0 + 1.8 * side, baseHeight * (1.0 - 0.28 * teleCompress) + distTerm * 0.78);
+  const minShotH = archetype === "telephoto" ? (4.2 + 1.5 * side) : (5.0 + 1.8 * side);
+  const rawShotH = Math.max(minShotH, baseHeight * (1.0 - 0.28 * teleCompress) + distTerm * 0.78);
   const shotHeight = (rawShotH * (1.0 - _tvBrakeZoom) + battleExtraHeight) * portrait;
   const rawFov = THREE.MathUtils.radToDeg(2 * Math.atan(0.5 * shotHeight / distance));
-  return THREE.MathUtils.clamp(rawFov, fovLo, fovHi);
+  const outFov = THREE.MathUtils.clamp(rawFov, fovLo, fovHi);
+  applyTvOpticalMeta(camera, archetype, outFov);
+  return outFov;
 }
 
 let _sharedContactTex = null;

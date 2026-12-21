@@ -13,7 +13,7 @@
 //     reflector chevrons, weathered precast concrete walls with catch-fence uprights) + v1 fallback;
 //   • Raked gravel traps, layered pines, broadleaf trees and instanced driver reference boards.
 import * as THREE from "../vendor/three.module.js";
-import { applyWorldAtmosphere, WORLD_ATMO } from "./lighting.js";
+import { applyWorldAtmosphere, atmoCacheKey, WORLD_ATMO } from "./lighting.js";
 import { buildRaceDayWorld } from "./race-day-world.js";
 import { createTimingTowerController, addPitTimingTowerToGroup } from "./info-boards.js";
 import {
@@ -93,8 +93,8 @@ function makeAoBoxGeo(aoBot = 0.66, aoTop = 1.0, aoFront = 1.0, aoBack = 0.88) {
 }
 
 /** Apply building-local isotropic UV projection + world atmosphere to architectural concrete materials. */
-function applyArchConcreteShader(mat, cacheKey) {
-  mat.customProgramCacheKey = () => cacheKey;
+function applyArchConcreteShader(mat, _cacheKey) {
+  mat.customProgramCacheKey = () => "ApexArchConcrete2026_v1";
   mat.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader.replace(
       "#include <begin_vertex>",
@@ -362,16 +362,17 @@ function buildingDetails(parent) {
       const mat = new THREE.MeshStandardMaterial({
         vertexColors: true, metalness: 0.14, roughness: 0.61,
       });
-      mat.customProgramCacheKey = () => "ApexBuildingDetail2026_v2";
+      const bldAtmoOpts = {
+        cloudShadows: true,
+        dualCascade: true,
+        aerialPerspective: true,
+        cloudStrength: 0.60,
+        farFadeStart: 145.0,
+        farFadeEnd: 215.0,
+      };
+      mat.customProgramCacheKey = () => atmoCacheKey(bldAtmoOpts);
       mat.onBeforeCompile = (shader) => {
-        applyWorldAtmosphere?.(shader, {
-          cloudShadows: true,
-          dualCascade: true,
-          aerialPerspective: true,
-          cloudStrength: 0.60,
-          farFadeStart: 145.0,
-          farFadeEnd: 215.0,
-        });
+        applyWorldAtmosphere?.(shader, bldAtmoOpts);
       };
       const mesh = new THREE.Mesh(geo, mat);
       mesh.name = name;
@@ -380,18 +381,20 @@ function buildingDetails(parent) {
   };
 }
 
-function wirePaddockAtmo(mat, key, cloudStrength = 0.60, wetSurface = true) {
-  mat.customProgramCacheKey = () => key;
+function wirePaddockAtmo(mat, _key, cloudStrength = 0.60, wetSurface = true) {
+  const opts = {
+    cloudShadows: true,
+    dualCascade: true,
+    aerialPerspective: true,
+    wetSurface,
+    cloudStrength,
+    farFadeStart: 145.0,
+    farFadeEnd: 215.0,
+  };
+  const sharedKey = atmoCacheKey(opts);
+  mat.customProgramCacheKey = () => sharedKey;
   mat.onBeforeCompile = (shader) => {
-    applyWorldAtmosphere?.(shader, {
-      cloudShadows: true,
-      dualCascade: true,
-      aerialPerspective: true,
-      wetSurface,
-      cloudStrength,
-      farFadeStart: 145.0,
-      farFadeEnd: 215.0,
-    });
+    applyWorldAtmosphere?.(shader, opts);
   };
   return mat;
 }
@@ -992,23 +995,25 @@ function paddock(pg, bays, width, height, venue, lampMaterial, glowMaterials = n
   };
   if (glowMaterials) registerGlow(glowMaterials, telemetryScreenMat, 1.35, 0.55);
 
+  // Static non-player pit-gantry release pods: NEVER light simultaneous GREEN + RED!
+  // Keep green lenses unlit dark-tinted standby glass (0.0 emissive, excluded from glowMaterials)
+  // and red lenses subtle standby dim-red (0.35) only.
   const ledGreenMat = wirePaddockAtmo(new THREE.MeshStandardMaterial({
-    color: 0x0f461d,
-    emissive: 0x22ff58,
-    emissiveIntensity: 2.65,
-    roughness: 0.15,
-    metalness: 0.08,
-  }), "ApexPitReleaseGreen2026_v1", 0.30, false);
-  if (glowMaterials) registerGlow(glowMaterials, ledGreenMat, 2.65, 0.55);
+    color: 0x0c1e12,
+    emissive: 0x06140a,
+    emissiveIntensity: 0.0,
+    roughness: 0.18,
+    metalness: 0.12,
+  }), "ApexPitReleaseGreen2026_v2", 0.30, false);
 
   const ledRedMat = wirePaddockAtmo(new THREE.MeshStandardMaterial({
-    color: 0x461010,
-    emissive: 0xff261c,
-    emissiveIntensity: 1.85,
-    roughness: 0.15,
-    metalness: 0.08,
-  }), "ApexPitReleaseRed2026_v1", 0.30, false);
-  if (glowMaterials) registerGlow(glowMaterials, ledRedMat, 1.85, 0.55);
+    color: 0x260c0c,
+    emissive: 0xd82218,
+    emissiveIntensity: 0.35,
+    roughness: 0.18,
+    metalness: 0.10,
+  }), "ApexPitReleaseRed2026_v2", 0.30, false);
+  if (glowMaterials) registerGlow(glowMaterials, ledRedMat, 0.35, 0.25);
 
   const tempBoxGlowMat = wirePaddockAtmo(new THREE.MeshStandardMaterial({
     color: 0x102230,
@@ -1402,10 +1407,14 @@ function paddock(pg, bays, width, height, venue, lampMaterial, glowMaterials = n
 
     // 4. Upgraded Overhead 3K Carbon Swing-Arm Gantry Booms (ALL parts strictly y >= 2.30 m!)
     // Stow booms on extreme pit-entry/pit-exit corner bays (i === 0 or i === bays - 1) so the overhead
-    // PIT IN / PIT EXIT speed boards & 5-lamp FIA traffic light tree stay 100% unobstructed down the entire lane!
+    // PIT IN / PIT EXIT speed boards & 5-lamp FIA traffic light tree stay 100% unobstructed, AND skip
+    // legacy overhead boom/lamp/reel props across Box #27's player bay span so Box #27's bespoke animated
+    // 10-person gantry, braided hoses & mutually-exclusive FIA lamps in race-day-world.js have ZERO duplicates!
     const isEndBay = i === 0 || i === bays - 1;
-    if (!isEndBay) {
-      const boomX = x + (isApex ? 0.0 : (i % 2 ? -0.35 : 0.35));
+    const inPlayerBaySpan = isApex
+      || (bays > 4 && playerBoxLocalX !== null && Math.abs(x - playerBoxLocalX) < Math.max(4.6, w * 0.65));
+    if (!isEndBay && !inPlayerBaySpan) {
+      const boomX = x + (i % 2 ? -0.35 : 0.35);
       const boomEndZ = -3.48;
       // Swivel mast & column mount collar
       block(boomX, 3.44, -0.06, 0.28, 0.54, 0.28, carbon);
@@ -1423,43 +1432,35 @@ function paddock(pg, bays, width, height, venue, lampMaterial, glowMaterials = n
       beam(boomX, 3.94, -0.06, boomX, 3.38, -2.54, 0.022, silver, 6);
       block(boomX, 3.94, -0.06, 0.18, 0.18, 0.18, silver);
 
-      // Angled Hanging Dual-Lens FIA Pit-Release LED Traffic Light Pod (y = 2.68 m, bottom 2.56 m >= 2.25 m, Ref Photo 2!)
+      // Angled Hanging Dual-Lens FIA Pit-Release LED Traffic Light Pod (y = 2.68 m, bottom 2.56 m >= 2.25 m)
+      // Standby state on non-player bays: unlit dark-tinted green lens + subtle dim-red standby lens only!
       const podZ = -2.48;
       const podY = 2.68;
       beam(boomX, 3.36, podZ + 0.18, boomX, podY + 0.10, podZ, 0.024, chrome, 6);
       block(boomX, podY, podZ, 0.44, 0.21, 0.18, carbon);
-      // Cylindrical sun-hood visors & glowing circular GREEN / RED lenses facing BOTH along pit lane (+/-X) and outward
       for (const faceDir of [-1, 1]) {
         const fx = boomX + faceDir * 0.001;
         for (const side of [-1, 1]) {
           const lx = fx + side * 0.11;
-          // Twin dark circular lens bezels on front/back faces (+/-Z) & glowing lenses facing oncoming drivers
           add(new THREE.CylinderGeometry(0.082, 0.082, 0.06, 12, 1, true).rotateX(Math.PI * 0.5), graphite, lx, podY, podZ + faceDir * 0.10);
           if (side < 0) pushDiscTo(greenLensGeos, lx, podY, podZ + faceDir * 0.092, 0.068);
           else pushDiscTo(redLensGeos, lx, podY, podZ + faceDir * 0.092, 0.068);
         }
       }
-      // Also add bright driver-facing (+/-X along pit travel!) dual GREEN/RED circular lenses on pod endcaps!
       for (const endDir of [-1, 1]) {
         add(new THREE.CylinderGeometry(0.072, 0.072, 0.05, 12, 1, true).rotateZ(Math.PI * 0.5), graphite, boomX + endDir * 0.23, podY, podZ - 0.03);
         pushDiscTo(greenLensGeos, boomX + endDir * 0.225, podY, podZ - 0.03, 0.056, 0, Math.PI * 0.5);
         pushDiscTo(redLensGeos, boomX + endDir * 0.225, podY, podZ + 0.04, 0.046, 0, Math.PI * 0.5);
       }
 
-      // Coiled spiral pneumatic umbilical hoses & sculpted L-shaped pistol-grip wheel guns (y >= 2.34 m!)
+      // Sleek matte-charcoal overhead pneumatic hose retractor reels bolted cleanly to carbon crossbeam (y >= 2.88 m!)
       for (const dropZ of [-1.68, -3.32]) {
         const topY = dropZ < -2.5 ? 3.30 : 3.36;
-        // Spiral coiled hose segments (ringed dark/yellow pneumatic coil, Ref Photo 2!)
-        for (let k = 0; k < 6; k++) {
-          const hy = topY - 0.11 - k * 0.125;
-          add(new THREE.TorusGeometry(0.046, 0.013, 6, 10).rotateX(Math.PI * 0.5), k % 2 ? 0x2a303a : 0xd8a822, boomX, hy, dropZ);
-        }
-        beam(boomX, topY, dropZ, boomX, 2.48, dropZ, 0.016, rubber, 6);
-        // Sculpted L-shaped pneumatic wheel gun hanging neatly at y = 2.40 m (bottom >= 2.31 m!)
-        add(new THREE.CylinderGeometry(0.044, 0.048, 0.22, 10).rotateX(Math.PI * 0.5), graphite, boomX, 2.45, dropZ);
-        add(new THREE.CylinderGeometry(0.046, 0.046, 0.04, 10).rotateX(Math.PI * 0.5), red, boomX, 2.45, dropZ + 0.11);
-        add(new THREE.CylinderGeometry(0.026, 0.030, 0.08, 8).rotateX(Math.PI * 0.5), chrome, boomX, 2.45, dropZ - 0.14);
-        block(boomX, 2.37, dropZ + 0.04, 0.045, 0.12, 0.06, carbon, 0.22, 0);
+        block(boomX, topY - 0.075, dropZ, 0.08, 0.14, 0.12, carbon);
+        add(new THREE.CylinderGeometry(0.115, 0.115, 0.08, 14).rotateZ(Math.PI * 0.5), 0x252a33, boomX, topY - 0.16, dropZ);
+        add(new THREE.CylinderGeometry(0.046, 0.046, 0.092, 10).rotateZ(Math.PI * 0.5), silver, boomX, topY - 0.16, dropZ);
+        add(new THREE.CylinderGeometry(0.024, 0.020, 0.12, 8), rubber, boomX, topY - 0.28, dropZ);
+        add(new THREE.CylinderGeometry(0.022, 0.018, 0.06, 8), chrome, boomX, topY - 0.36, dropZ);
       }
     }
 
@@ -7848,18 +7849,20 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   }
 
   // Shared architectural PBR materials (weathered poured concrete + Sobel normal + world atmosphere)
-  const wireAtmo = (mat, key, cloudStrength = 0.60, wetSurface = false) => {
-    mat.customProgramCacheKey = () => key;
+  const wireAtmo = (mat, _key, cloudStrength = 0.60, wetSurface = false) => {
+    const opts = {
+      cloudShadows: true,
+      dualCascade: true,
+      aerialPerspective: true,
+      wetSurface,
+      cloudStrength,
+      farFadeStart: 145.0,
+      farFadeEnd: 215.0,
+    };
+    const sharedKey = atmoCacheKey(opts);
+    mat.customProgramCacheKey = () => sharedKey;
     mat.onBeforeCompile = (shader) => {
-      applyWorldAtmosphere?.(shader, {
-        cloudShadows: true,
-        dualCascade: true,
-        aerialPerspective: true,
-        wetSurface,
-        cloudStrength,
-        farFadeStart: 145.0,
-        farFadeEnd: 215.0,
-      });
+      applyWorldAtmosphere?.(shader, opts);
     };
     return mat;
   };
@@ -7890,8 +7893,18 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     envMapIntensity: 0.48,
   }), "ApexArchConcreteAo2026_v1");
   const darkRoofMat = wireAtmo(new THREE.MeshStandardMaterial({
-    color: 0x151a22, roughness: 0.42, metalness: 0.55, envMapIntensity: 1.1,
-  }), "ApexDarkRoof2026_v1");
+    color: 0x1b2029, roughness: 0.46, metalness: 0.42, envMapIntensity: 1.05,
+  }), "ApexDarkRoof2026_v2");
+  // Acoustic slate-charcoal grandstand canopy underside soffit with subtle warm dusk bounce
+  // so shaded canopy overhangs retain atmospheric depth instead of crushing to #08090c.
+  const grandstandSoffitMat = registerGlow(glowMaterials, wireAtmo(new THREE.MeshStandardMaterial({
+    color: 0x1b2029,
+    emissive: 0x2e251c,
+    emissiveIntensity: 0.18,
+    roughness: 0.62,
+    metalness: 0.16,
+    envMapIntensity: 0.85,
+  }), "ApexGrandstandSoffit2026_v1"), 0.24, 0.18);
   const venue = club ? "FALCON PARK" : ridge ? "COPPER RIDGE"
     : circuit === 0x5cfd08055b56a1e8n ? "SUMMIT CREST" : "TIME TRIAL";
   const sponsorTex = sponsorBannerTexture(venue);
@@ -7960,9 +7973,9 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
           sg.add(step);
         }
 
-        // Solid back concourse wall (darkest tucked under rear canopy soffit) + architectural side wing-walls
+        // Solid back concourse wall (gentle canopy-recess AO preserving warm slate depth) + architectural side wing-walls
         const backH = topTierY + 2.3;
-        const backWall = new THREE.Mesh(makeAoBoxGeo(0.76, 0.52, 0.84, 0.96), archConcreteAoMat);
+        const backWall = new THREE.Mesh(makeAoBoxGeo(0.76, 0.62, 0.86, 0.96), archConcreteAoMat);
         backWall.scale.set(L + 0.4, backH, 0.55);
         backWall.position.set(0, backH * 0.5, depth + 0.3);
         sg.add(backWall);
@@ -8011,6 +8024,12 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         const roofDeck = new THREE.Mesh(boxGeo, darkRoofMat);
         roofDeck.scale.set(L + 1.8, 0.24, roofDepth);
         roofGroup.add(roofDeck);
+
+        // Acoustic underside soffit liner catching subtle warm stadium/dusk bounce
+        const roofSoffit = new THREE.Mesh(boxGeo, grandstandSoffitMat);
+        roofSoffit.scale.set(L + 1.6, 0.04, roofDepth - 0.12);
+        roofSoffit.position.set(0, -0.135, 0);
+        roofGroup.add(roofSoffit);
 
         // Sleek bright fascia lip + recessed under-roof stadium LED light bar
         const fascia = new THREE.Mesh(boxGeo, archSteelLightMat);
@@ -9376,7 +9395,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     map: usePhotoFoliage ? heroAssets.foliageAtlas : woodlandAtlas(),
     normalMap: usePhotoFoliage ? (heroAssets.foliageNormal ?? null) : null,
     normalScale: new THREE.Vector2(0.82, 0.82),
-    alphaTest: 0.45,
+    alphaTest: 0.48,
     alphaToCoverage: false,
     side: THREE.DoubleSide,
   };
@@ -9422,16 +9441,18 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         .replace("#include <map_fragment>", `
           #include <map_fragment>
           #ifdef USE_MAP
-            // fwidth-sharpened mip alpha coverage preservation (eliminates 2x2 A2C black-pepper stippling & dark fringe halos)
+            // Core-gated mip alpha coverage preservation (retains lush boughs at range while suppressing
+            // wispy fringe noise so night pine silhouettes against floodlight glow never speckle into 1px dots)
             vec2 leafUvFw = fwidth(vMapUv);
-            float leafMipScale = 1.0 + clamp(max(leafUvFw.x, leafUvFw.y) * 22.0, 0.0, 0.48)
-              + 0.56 * smoothstep(42.0, 175.0, vViewPosition.z);
-            float leafCov = min(1.0, diffuseColor.a * leafMipScale);
+            float leafMip = clamp(max(leafUvFw.x, leafUvFw.y) * 14.0, 0.0, 0.34);
+            float leafDistCov = 0.34 * smoothstep(55.0, 185.0, length(vViewPosition));
+            float leafCore = smoothstep(0.22, 0.46, diffuseColor.a);
+            float leafCov = min(1.0, diffuseColor.a * (1.0 + (leafMip + leafDistCov) * leafCore));
             ${distanceFade ? "leafCov *= vUnderFade;" : ""}
-            float leafSharpen = max(fwidth(leafCov), 0.04);
-            diffuseColor.a = clamp((leafCov - 0.45) / leafSharpen + 0.45, 0.0, 1.0);
+            float leafSharpen = max(fwidth(leafCov), 0.08);
+            diffuseColor.a = clamp((leafCov - 0.48) / leafSharpen + 0.48, 0.0, 1.0);
           #else
-            diffuseColor.a = min(1.0, diffuseColor.a * (1.0 + 0.56 * smoothstep(42.0, 175.0, vViewPosition.z)));
+            diffuseColor.a = min(1.0, diffuseColor.a * (1.0 + 0.34 * smoothstep(55.0, 185.0, length(vViewPosition))));
             ${distanceFade ? "diffuseColor.a *= vUnderFade;" : ""}
           #endif
           // Subtle per-bough chlorophyll hue variation (+/-8%: warm sunlit shoots vs cool shaded spruce)
@@ -11213,14 +11234,16 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   }
 
   // ------------------------------------------- Distant Living Sky Landmarks (TV Helicopter + 2 Hot-Air Balloons)
-  const wireSkyLandmarkAtmo = (mat, key) => {
-    mat.customProgramCacheKey = () => key;
+  const wireSkyLandmarkAtmo = (mat, _key) => {
+    const opts = {
+      cloudShadows: false,
+      dualCascade: false,
+      aerialPerspective: true,
+    };
+    const sharedKey = atmoCacheKey(opts);
+    mat.customProgramCacheKey = () => sharedKey;
     mat.onBeforeCompile = (shader) => {
-      applyWorldAtmosphere?.(shader, {
-        cloudShadows: false,
-        dualCascade: false,
-        aerialPerspective: true,
-      });
+      applyWorldAtmosphere?.(shader, opts);
     };
     return mat;
   };

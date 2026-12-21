@@ -161,3 +161,335 @@ export function cornerSplits(graph, reference, guide) {
     return split;
   });
 }
+
+// ---- Zero-GC 30 Hz Multi-Car AI Race Replay Ring Buffer --------------------
+// Fixed ~2.07 MB Float32Array (3600 frames × 9 cars × 16 floats = 120 s @ 30 Hz).
+// Strictly separate from LAPLOG v1 Time Trial verification replays.
+const RACE_MAX_FRAMES = 3600;
+const RACE_MAX_CARS = 9;
+const RACE_CAR_STRIDE = 16;
+const RACE_SAMPLE_HZ = 30;
+const RACE_SAMPLE_DT = 1 / RACE_SAMPLE_HZ;
+const TWO_PI = Math.PI * 2;
+
+function compoundToIdx(c) {
+  if (typeof c === "number" && Number.isFinite(c)) return c;
+  if (c === "S" || c === "soft") return 0;
+  if (c === "M" || c === "medium") return 1;
+  if (c === "H" || c === "hard") return 2;
+  if (c === "W" || c === "wet") return 3;
+  return 0;
+}
+
+function writeRaceCarSlot(buf, o, snap, isPlayer) {
+  if (!snap) {
+    for (let k = 0; k < RACE_CAR_STRIDE; k++) buf[o + k] = 0;
+    buf[o + 6] = 1;
+    return;
+  }
+  const pos = snap.pos;
+  if (pos) {
+    buf[o + 0] = pos.x !== undefined ? pos.x : (pos[0] ?? 0);
+    buf[o + 1] = pos.y !== undefined ? pos.y : (pos[1] ?? 0);
+    buf[o + 2] = pos.z !== undefined ? pos.z : (pos[2] ?? 0);
+  } else {
+    buf[o + 0] = snap.x ?? 0;
+    buf[o + 1] = snap.y ?? 0;
+    buf[o + 2] = snap.z ?? 0;
+  }
+  const q = snap.quat ?? snap.quaternion;
+  if (q) {
+    buf[o + 3] = q.x !== undefined ? q.x : (q[0] ?? 0);
+    buf[o + 4] = q.y !== undefined ? q.y : (q[1] ?? 0);
+    buf[o + 5] = q.z !== undefined ? q.z : (q[2] ?? 0);
+    buf[o + 6] = q.w !== undefined ? q.w : (q[3] ?? 1);
+  } else if (Number.isFinite(snap.qw) || Number.isFinite(snap.qx)) {
+    buf[o + 3] = snap.qx ?? 0;
+    buf[o + 4] = snap.qy ?? 0;
+    buf[o + 5] = snap.qz ?? 0;
+    buf[o + 6] = snap.qw ?? 1;
+  } else if (Number.isFinite(snap.yaw)) {
+    const half = snap.yaw * 0.5;
+    buf[o + 3] = 0;
+    buf[o + 4] = Math.sin(half);
+    buf[o + 5] = 0;
+    buf[o + 6] = Math.cos(half);
+  } else {
+    buf[o + 3] = 0;
+    buf[o + 4] = 0;
+    buf[o + 5] = 0;
+    buf[o + 6] = 1;
+  }
+  buf[o + 7] = Number.isFinite(snap.speed) ? snap.speed : (Number.isFinite(snap.v) ? snap.v : 0);
+  buf[o + 8] = Number.isFinite(snap.steer) ? snap.steer : (Number.isFinite(snap.steerRad) ? snap.steerRad : 0);
+  buf[o + 9] = Number.isFinite(snap.rpm) ? snap.rpm : 0;
+  buf[o + 10] = Number.isFinite(snap.gear) ? snap.gear : 1;
+  buf[o + 11] = snap.drs ? 1 : (Number.isFinite(snap.drsOpen) ? snap.drsOpen : 0);
+  buf[o + 12] = Number.isFinite(snap.damage) ? snap.damage : 0;
+  buf[o + 13] = Number.isFinite(snap.wSpin) ? snap.wSpin : (Number.isFinite(snap.spinRad) ? snap.spinRad : 0);
+  buf[o + 14] = compoundToIdx(snap.compoundIdx !== undefined ? snap.compoundIdx : snap.compound);
+  if (Number.isFinite(snap.flags)) {
+    buf[o + 15] = snap.flags;
+  } else {
+    let f = isPlayer ? 32 : 0;
+    if (snap.inPit || (snap.pitPhase && snap.pitPhase !== "track")) f |= 1;
+    if ((snap.brake ?? 0) > 0.2) f |= 2;
+    if (snap.lockup || (snap.lockupTimer ?? 0) > 0) f |= 4;
+    if ((snap.spinTimer ?? 0) > 0) f |= 8;
+    if ((snap.overrunPop ?? 0) > 0.08) f |= 16;
+    buf[o + 15] = f;
+  }
+}
+
+export class RaceReplayRecorder {
+  static MAX_FRAMES = RACE_MAX_FRAMES;
+  static MAX_CARS = RACE_MAX_CARS;
+  static STRIDE = RACE_CAR_STRIDE;
+  static SAMPLE_HZ = RACE_SAMPLE_HZ;
+
+  static createSamplePool(count = RACE_MAX_CARS) {
+    const n = Math.max(1, Math.min(RACE_MAX_CARS, count | 0));
+    const pool = new Array(n);
+    for (let i = 0; i < n; i++) {
+      pool[i] = {
+        pos: [0, 0, 0],
+        quat: [0, 0, 0, 1],
+        x: 0,
+        y: 0,
+        z: 0,
+        qx: 0,
+        qy: 0,
+        qz: 0,
+        qw: 1,
+        speed: 0,
+        steer: 0,
+        rpm: 0,
+        gear: 1,
+        drs: 0,
+        damage: 0,
+        wSpin: 0,
+        compoundIdx: 0,
+        flags: 0,
+      };
+    }
+    return pool;
+  }
+
+  constructor() {
+    this.maxFrames = RACE_MAX_FRAMES;
+    this.maxCars = RACE_MAX_CARS;
+    this.stride = RACE_CAR_STRIDE;
+    this._frameFloats = RACE_MAX_CARS * RACE_CAR_STRIDE;
+    this._buf = new Float32Array(RACE_MAX_FRAMES * this._frameFloats);
+    this._times = new Float64Array(RACE_MAX_FRAMES);
+    this._counts = new Uint8Array(RACE_MAX_FRAMES);
+    this._writeIdx = 0;
+    this._frameCount = 0;
+    this._lastSampleTime = -Infinity;
+  }
+
+  reset() {
+    this._writeIdx = 0;
+    this._frameCount = 0;
+    this._lastSampleTime = -Infinity;
+    this._times.fill(0);
+    this._counts.fill(0);
+  }
+
+  /** Record one multi-car frame at 30 Hz (zero heap allocations). Returns true when captured. */
+  recordFrame(simTimeSec, playerSnap, rivalSnaps = null) {
+    if (!Number.isFinite(simTimeSec)) return false;
+    if (this._frameCount > 0) {
+      if (simTimeSec < this._lastSampleTime - 0.5) {
+        this.reset();
+      } else if (simTimeSec - this._lastSampleTime < RACE_SAMPLE_DT - 1e-4) {
+        return false;
+      }
+    }
+
+    const slot = this._writeIdx;
+    const frameBase = slot * this._frameFloats;
+    const buf = this._buf;
+    let carIdx = 0;
+
+    if (playerSnap) {
+      writeRaceCarSlot(buf, frameBase, playerSnap, true);
+      carIdx = 1;
+    }
+    if (rivalSnaps && rivalSnaps.length) {
+      const limit = Math.min(rivalSnaps.length, RACE_MAX_CARS - carIdx);
+      for (let i = 0; i < limit; i++) {
+        writeRaceCarSlot(buf, frameBase + carIdx * RACE_CAR_STRIDE, rivalSnaps[i], false);
+        carIdx++;
+      }
+    }
+
+    this._times[slot] = simTimeSec;
+    this._counts[slot] = carIdx;
+    this._writeIdx = (slot + 1) % RACE_MAX_FRAMES;
+    if (this._frameCount < RACE_MAX_FRAMES) this._frameCount++;
+    this._lastSampleTime = simTimeSec;
+    return true;
+  }
+
+  getFrameCount() {
+    return this._frameCount;
+  }
+
+  getStartTime() {
+    if (!this._frameCount) return 0;
+    const oldest = this._frameCount < RACE_MAX_FRAMES ? 0 : this._writeIdx;
+    return this._times[oldest];
+  }
+
+  getEndTime() {
+    if (!this._frameCount) return 0;
+    const newest = (this._writeIdx - 1 + RACE_MAX_FRAMES) % RACE_MAX_FRAMES;
+    return this._times[newest];
+  }
+
+  getDuration() {
+    if (this._frameCount < 2) return 0;
+    return Math.max(0, this.getEndTime() - this.getStartTime());
+  }
+
+  /**
+   * Zero-alloc interpolated multi-car replay sampler at `timeSec`.
+   * Performs linear position interpolation + shortest-hemisphere normalized quaternion nlerp.
+   * Accepts either a pre-allocated array of car sample objects OR a flat Float32Array.
+   * Returns number of cars written into `outCars`.
+   */
+  sampleAt(timeSec, outCars) {
+    const n = this._frameCount;
+    if (!n || !outCars) return 0;
+    const oldest = n < RACE_MAX_FRAMES ? 0 : this._writeIdx;
+    const times = this._times;
+    const tStart = times[oldest];
+    const newest = (oldest + n - 1) % RACE_MAX_FRAMES;
+    const tEnd = times[newest];
+    const t = Number.isFinite(timeSec) ? Math.max(tStart, Math.min(tEnd, timeSec)) : tStart;
+
+    let lo = 0;
+    let hi = n - 1;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >>> 1;
+      const midSlot = (oldest + mid) % RACE_MAX_FRAMES;
+      if (times[midSlot] <= t) lo = mid;
+      else hi = mid;
+    }
+
+    const slotA = (oldest + lo) % RACE_MAX_FRAMES;
+    const slotB = (oldest + hi) % RACE_MAX_FRAMES;
+    const tA = times[slotA];
+    const tB = times[slotB];
+    const dt = tB - tA;
+    const alpha = dt > 1e-6 ? Math.max(0, Math.min(1, (t - tA) / dt)) : 0;
+
+    const countA = this._counts[slotA];
+    const countB = this._counts[slotB];
+    const carCount = Math.min(countA, countB);
+    const buf = this._buf;
+    const baseA = slotA * this._frameFloats;
+    const baseB = slotB * this._frameFloats;
+    const isFlat = outCars instanceof Float32Array;
+    const maxWrite = isFlat
+      ? Math.min(carCount, Math.floor(outCars.length / RACE_CAR_STRIDE))
+      : carCount;
+
+    for (let c = 0; c < maxWrite; c++) {
+      const oA = baseA + c * RACE_CAR_STRIDE;
+      const oB = baseB + c * RACE_CAR_STRIDE;
+
+      const x = buf[oA + 0] + (buf[oB + 0] - buf[oA + 0]) * alpha;
+      const y = buf[oA + 1] + (buf[oB + 1] - buf[oA + 1]) * alpha;
+      const z = buf[oA + 2] + (buf[oB + 2] - buf[oA + 2]) * alpha;
+
+      // Shortest-hemisphere normalized quaternion interpolation (nlerp)
+      const q0x = buf[oA + 3], q0y = buf[oA + 4], q0z = buf[oA + 5], q0w = buf[oA + 6];
+      const q1x = buf[oB + 3], q1y = buf[oB + 4], q1z = buf[oB + 5], q1w = buf[oB + 6];
+      const dot = q0x * q1x + q0y * q1y + q0z * q1z + q0w * q1w;
+      const s1 = dot < 0 ? -1 : 1;
+      let qx = q0x + (q1x * s1 - q0x) * alpha;
+      let qy = q0y + (q1y * s1 - q0y) * alpha;
+      let qz = q0z + (q1z * s1 - q0z) * alpha;
+      let qw = q0w + (q1w * s1 - q0w) * alpha;
+      const qLen = Math.hypot(qx, qy, qz, qw);
+      if (qLen > 1e-6) {
+        const inv = 1 / qLen;
+        qx *= inv;
+        qy *= inv;
+        qz *= inv;
+        qw *= inv;
+      } else {
+        qx = 0; qy = 0; qz = 0; qw = 1;
+      }
+
+      const speed = buf[oA + 7] + (buf[oB + 7] - buf[oA + 7]) * alpha;
+      const steer = buf[oA + 8] + (buf[oB + 8] - buf[oA + 8]) * alpha;
+      const rpm = buf[oA + 9] + (buf[oB + 9] - buf[oA + 9]) * alpha;
+      const gear = alpha < 0.5 ? buf[oA + 10] : buf[oB + 10];
+      const drs = alpha < 0.5 ? buf[oA + 11] : buf[oB + 11];
+      const damage = buf[oA + 12] + (buf[oB + 12] - buf[oA + 12]) * alpha;
+      let dSpin = buf[oB + 13] - buf[oA + 13];
+      if (dSpin > Math.PI) dSpin -= TWO_PI;
+      else if (dSpin < -Math.PI) dSpin += TWO_PI;
+      const wSpin = ((buf[oA + 13] + dSpin * alpha) % TWO_PI + TWO_PI) % TWO_PI;
+      const compoundIdx = alpha < 0.5 ? buf[oA + 14] : buf[oB + 14];
+      const flags = alpha < 0.5 ? buf[oA + 15] : buf[oB + 15];
+
+      if (isFlat) {
+        const dst = c * RACE_CAR_STRIDE;
+        outCars[dst + 0] = x;
+        outCars[dst + 1] = y;
+        outCars[dst + 2] = z;
+        outCars[dst + 3] = qx;
+        outCars[dst + 4] = qy;
+        outCars[dst + 5] = qz;
+        outCars[dst + 6] = qw;
+        outCars[dst + 7] = speed;
+        outCars[dst + 8] = steer;
+        outCars[dst + 9] = rpm;
+        outCars[dst + 10] = gear;
+        outCars[dst + 11] = drs;
+        outCars[dst + 12] = damage;
+        outCars[dst + 13] = wSpin;
+        outCars[dst + 14] = compoundIdx;
+        outCars[dst + 15] = flags;
+      } else {
+        let dst = outCars[c];
+        if (!dst) {
+          dst = { pos: [0, 0, 0], quat: [0, 0, 0, 1] };
+          outCars[c] = dst;
+        }
+        if (dst.pos) {
+          dst.pos[0] = x;
+          dst.pos[1] = y;
+          dst.pos[2] = z;
+        }
+        if (dst.quat) {
+          dst.quat[0] = qx;
+          dst.quat[1] = qy;
+          dst.quat[2] = qz;
+          dst.quat[3] = qw;
+        }
+        dst.x = x;
+        dst.y = y;
+        dst.z = z;
+        dst.qx = qx;
+        dst.qy = qy;
+        dst.qz = qz;
+        dst.qw = qw;
+        dst.speed = speed;
+        dst.steer = steer;
+        dst.rpm = rpm;
+        dst.gear = gear;
+        dst.drs = drs;
+        dst.damage = damage;
+        dst.wSpin = wSpin;
+        dst.compoundIdx = compoundIdx;
+        dst.flags = flags;
+      }
+    }
+    return maxWrite;
+  }
+}

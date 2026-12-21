@@ -69,16 +69,16 @@ const COND = {
     gradeLift: [-0.010, -0.004, 0.014], gradeGain: [0.955, 0.99, 1.055], gradeSat: 0.98,
   },
   night: {
-    el: 18, az: 245, sunColor: 0x9bc4f6, sunInt: 0.16,
-    hemiSky: 0x243e6c, hemiGround: 0x0b1220, hemiInt: 0.24,
-    skyTop: 0x020610, skyHorizon: 0x0f1e38, skyBottom: 0x162034,
-    glowC: 0x5c84c2, haze: 0.16, disc: 0.0,
-    cloudCover: 0.26, cirrusCover: 0.30, cloudTint: 0x324b74, cloudShadow: 0x0a1324,
+    el: 18, az: 245, sunColor: 0x8bb6ef, sunInt: 0.16,
+    hemiSky: 0x16294a, hemiGround: 0x0b1220, hemiInt: 0.24,
+    skyTop: 0x01040b, skyHorizon: 0x0a1428, skyBottom: 0x090e1a,
+    glowC: 0x486ea8, haze: 0.14, disc: 0.0,
+    cloudCover: 0.24, cirrusCover: 0.28, cloudTint: 0x223656, cloudShadow: 0x060c18,
     stars: 1.0, wetness: 0.0, envInt: 0.44,
-    fog: 0x040812, fogNear: 92, fogFar: 690,
-    exposure: 1.04, bloomStrength: 0.48, bloomThreshold: 1.02,
-    head: 1.0, glow: 1.85, pole: 1.0, atmoHaze: 0.06,
-    gradeLift: [-0.002, 0.001, 0.018], gradeGain: [1.03, 1.00, 0.97], gradeSat: 1.04,
+    fog: 0x040812, fogNear: 78, fogFar: 620,
+    exposure: 0.78, bloomStrength: 0.56, bloomThreshold: 0.90,
+    head: 1.0, glow: 2.15, pole: 1.0, atmoHaze: 0.05,
+    gradeLift: [-0.008, -0.006, -0.001], gradeGain: [1.04, 1.00, 0.98], gradeSat: 1.06,
   },
 };
 
@@ -105,11 +105,15 @@ const LABELS = {
 
 const DOME_R = 1400;
 const SUN_DIST = 1320;
-const SHADOW_HALF = 30;
+const SHADOW_HALF = 24;
+const SHADOW_HALF_COCKPIT = 11;
 const SHADOW_HALF_PARKED = 7;
 const SHADOW_RES = 2048;
 const SHADOW_FAR_HALF = 125;
 const SHADOW_FAR_RES = 2048;
+const SHADOW_HERO_HALF = 3.6;
+const SHADOW_HERO_RES = 1024;
+export const HERO_SHADOW_LAYER = 27;
 
 /** Soft radial gradient canvas texture for volumetric lamp / solar halation. */
 function radialTex(stops) {
@@ -373,6 +377,7 @@ export const WORLD_ATMO = {
   uCircuitLightMap: { value: getFallbackCircuitLightMap() },
   uCircuitBounds: { value: new THREE.Vector4(0, 0, 0, 0) },
   uNightLampStrength: { value: 0.0 },
+  uNightDarken: { value: 0.0 },
   uCloudCover: { value: 0.43 },
   uCloudTime: { value: 0.0 },
   uSunDir: { value: new THREE.Vector3(0.95, 0.25, 0.20).normalize() },
@@ -393,10 +398,36 @@ export const WORLD_ATMO = {
   uNearestPolePos: { value: new THREE.Vector3(0, -999, 0) },
   uNearestPoleColor: { value: new THREE.Color(0xf4eee4) },
   uNearestPoleInt: { value: 0.0 },
+  uHeroShadowWeight: { value: 1.0 },
+  uLocalShade: { value: 0.0 },
 };
 
 const DIR_SHADOW_RE =
   /[ \t]*#if\s+defined\(\s*USE_SHADOWMAP\s*\)\s*&&\s*\(\s*UNROLLED_LOOP_INDEX\s*<\s*NUM_DIR_LIGHT_SHADOWS\s*\)[\s\S]*?directionalShadowMap\s*\[\s*i\s*\][\s\S]*?#endif/;
+const SPOT_INFO_RE =
+  /getSpotLightInfo\(\s*spotLight\s*,\s*geometryPosition\s*,\s*directLight\s*\)\s*;/;
+
+/**
+ * Deterministic program cache key for materials whose `onBeforeCompile` ONLY calls
+ * `applyWorldAtmosphere(shader, opts)` — prevents duplicate FXC shader compilations
+ * across scene builders that share identical atmosphere GLSL.
+ */
+export function atmoCacheKey({
+  cloudShadows = true,
+  dualCascade = true,
+  aerialPerspective = false,
+  circuitLight = true,
+  circuitLightScale = 1.0,
+  cloudStrength = 0.76,
+  farFadeStart = 145.0,
+  farFadeEnd = 215.0,
+  wetSurface = false,
+  wetDarken = 0.42,
+  wetRoughMin = 0.20,
+  wetSplashH = 1.4,
+} = {}) {
+  return `ApexAtmo2026_${cloudShadows ? 1 : 0}${dualCascade ? 1 : 0}${aerialPerspective ? 1 : 0}${circuitLight ? 1 : 0}${wetSurface ? 1 : 0}_${Number(cloudStrength).toFixed(3)}_${Number(farFadeStart).toFixed(1)}_${Number(farFadeEnd).toFixed(1)}_${Number(circuitLightScale).toFixed(3)}_${wetSurface ? `${Number(wetDarken).toFixed(2)}_${Number(wetRoughMin).toFixed(2)}_${Number(wetSplashH).toFixed(2)}` : "0"}`;
+}
 
 /**
  * Inject shared world-space dynamic cloud shadows, dual-cascade 180m directional
@@ -491,6 +522,7 @@ ${needWorldPos && !shader.fragmentShader.includes("varying vec3 vAtmoWorldPos;")
 uniform sampler2D uCircuitLightMap;
 uniform vec4 uCircuitBounds;
 uniform float uNightLampStrength;
+uniform float uNightDarken;
 uniform float uCloudCover;
 uniform float uCloudTime;
 uniform vec3 uSunDir;
@@ -501,6 +533,7 @@ uniform vec3 uSkyHorizonColor;
 uniform vec3 uSkyTopColor;
 uniform float uAtmoGroundY;
 uniform float uHazeBoost;
+uniform float uHeroShadowWeight;
 float atmoCloudVis(vec3 wp, float strength) {
   float cloudAct = smoothstep(0.06, 0.20, uSunDir.y) * smoothstep(0.05, 0.25, uSunDisc) * smoothstep(0.08, 0.36, uCloudCover);
   if (cloudAct <= 0.001) return 1.0;
@@ -653,9 +686,25 @@ float atmoVogelShadowFar( sampler2D shadowMap, vec2 shadowMapSize, float shadowI
 \t\t\t\t\tvec3 atmoSc0 = vDirectionalShadowCoord[ 0 ].xyz / max( vDirectionalShadowCoord[ 0 ].w, 1e-6 );
 \t\t\t\t\tfloat atmoC0Edge = max( max( abs( atmoSc0.x - 0.5 ), abs( atmoSc0.y - 0.5 ) ) * 2.0, ( atmoSc0.z < 0.0 || atmoSc0.z > 1.0 ) ? 1.0 : 0.0 );
 \t\t\t\t\tfloat atmoC0Blend = smoothstep( 0.68, 0.98, atmoC0Edge );
-\t\t\t\t\tfloat atmoSNear = atmoC0Blend < 0.999
+\t\t\t\t\tfloat atmoHeroBlend = 0.0;
+\t\t\t\t\tfloat atmoSHero = 1.0;
+\t\t\t\t\t#if NUM_DIR_LIGHT_SHADOWS > 2
+\t\t\t\t\t\tif ( uHeroShadowWeight > 0.005 ) {
+\t\t\t\t\t\t\tDirectionalLightShadow atmoHeroSh = directionalLightShadows[ 2 ];
+\t\t\t\t\t\t\tvec3 atmoScH = vDirectionalShadowCoord[ 2 ].xyz / max( vDirectionalShadowCoord[ 2 ].w, 1e-6 );
+\t\t\t\t\t\t\tfloat atmoCHEdge = max( max( abs( atmoScH.x - 0.5 ), abs( atmoScH.y - 0.5 ) ) * 2.0, ( atmoScH.z < 0.0 || atmoScH.z > 1.0 ) ? 1.0 : 0.0 );
+\t\t\t\t\t\t\tatmoHeroBlend = ( 1.0 - smoothstep( 0.72, 0.96, atmoCHEdge ) ) * uHeroShadowWeight;
+\t\t\t\t\t\t\tif ( atmoHeroBlend > 0.001 ) {
+\t\t\t\t\t\t\t\tatmoSHero = ${nearShadowFn}( directionalShadowMap[ 2 ], atmoHeroSh.shadowMapSize, atmoHeroSh.shadowIntensity, atmoHeroSh.shadowBias, atmoHeroSh.shadowRadius, vDirectionalShadowCoord[ 2 ] );
+\t\t\t\t\t\t\t}
+\t\t\t\t\t\t}
+\t\t\t\t\t#endif
+\t\t\t\t\tfloat atmoSNear = ( atmoC0Blend < 0.999 && atmoHeroBlend < 0.999 )
 \t\t\t\t\t\t? ${nearShadowFn}( directionalShadowMap[ 0 ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowIntensity, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ 0 ] )
 \t\t\t\t\t\t: 1.0;
+\t\t\t\t\tif ( atmoHeroBlend > 0.001 ) {
+\t\t\t\t\t\tatmoSNear = mix( atmoSNear, atmoSHero, atmoHeroBlend );
+\t\t\t\t\t}
 \t\t\t\t\tfloat atmoCShadow = mix( atmoSNear, 1.0, atmoC0Blend );
 \t\t\t\t\t#if NUM_DIR_LIGHT_SHADOWS > 1
 \t\t\t\t\t\tif ( atmoC0Blend > 0.001 ) {
@@ -686,7 +735,10 @@ float atmoVogelShadowFar( sampler2D shadowMap, vec2 shadowMapSize, float shadowI
     const patchedDirBlock = `\t\t/*atmoDirLit*/
 \t\t#if UNROLLED_LOOP_INDEX == 0
 ${cascade0Shadow}${cloudLine}
+\t\t\tdirectLight.color *= mix( 1.0, 0.36, uNightDarken );
 \t\t#elif UNROLLED_LOOP_INDEX == 1
+\t\t\tdirectLight.color = vec3( 0.0 );
+\t\t#elif UNROLLED_LOOP_INDEX == 2
 \t\t\tdirectLight.color = vec3( 0.0 );
 \t\t#else
 \t\t\t#if defined( USE_SHADOWMAP ) && ( UNROLLED_LOOP_INDEX < NUM_DIR_LIGHT_SHADOWS )
@@ -697,21 +749,45 @@ ${cascade0Shadow}${cloudLine}
 \t\t\t#endif
 \t\t#endif`;
 
+    const patchedSpotInfo = `getSpotLightInfo( spotLight, geometryPosition, directLight );
+\t\tif ( uNightDarken > 0.001 && directLight.visible ) {
+\t\t\tfloat atmoSpotCos = dot( directLight.direction, spotLight.direction );
+\t\t\tfloat atmoSpotEdge = max( spotLight.coneCos + 1e-4, mix( spotLight.coneCos, 1.0, 0.55 ) );
+\t\t\tfloat atmoSpotSharp = smoothstep( spotLight.coneCos, atmoSpotEdge, atmoSpotCos );
+\t\t\tfloat atmoSpotFocus = mix( 1.0, 0.35 + 0.85 * atmoSpotSharp, uNightDarken );
+\t\t\tdirectLight.color *= mix( 1.0, 2.75, uNightDarken ) * atmoSpotFocus;
+\t\t}`;
+
     if (shader.fragmentShader.includes("#include <lights_fragment_begin>")) {
-      const expanded = THREE.ShaderChunk.lights_fragment_begin.replace(
-        DIR_SHADOW_RE,
-        () => patchedDirBlock,
-      );
+      const expanded = THREE.ShaderChunk.lights_fragment_begin
+        .replace(SPOT_INFO_RE, () => patchedSpotInfo)
+        .replace(DIR_SHADOW_RE, () => patchedDirBlock);
       shader.fragmentShader = shader.fragmentShader.replace(
         "#include <lights_fragment_begin>",
         () => expanded,
       );
     } else if (DIR_SHADOW_RE.test(shader.fragmentShader)) {
+      if (SPOT_INFO_RE.test(shader.fragmentShader) && !shader.fragmentShader.includes("atmoSpotFocus")) {
+        shader.fragmentShader = shader.fragmentShader.replace(
+          SPOT_INFO_RE,
+          () => patchedSpotInfo,
+        );
+      }
       shader.fragmentShader = shader.fragmentShader.replace(
         DIR_SHADOW_RE,
         () => patchedDirBlock,
       );
     }
+  }
+
+  if (shader.fragmentShader.includes("#include <lights_fragment_end>") && !shader.fragmentShader.includes("atmoNightInd")) {
+    const nightIndirectBlock = `#include <lights_fragment_end>
+/*atmoNightInd*/
+if ( uNightDarken > 0.001 ) {
+  reflectedLight.indirectDiffuse *= mix( 1.0, 0.30, uNightDarken );
+  reflectedLight.indirectSpecular *= mix( 1.0, 0.42, uNightDarken );
+}`;
+    shader.fragmentShader = shader.fragmentShader.replace("#include <lights_fragment_end>", nightIndirectBlock);
   }
 
   if (circuitLight && shader.fragmentShader.includes("#include <lights_fragment_end>") && !shader.fragmentShader.includes("atmoClIrr")) {
@@ -723,9 +799,9 @@ if ( uNightLampStrength > 0.004 && uCircuitBounds.z > 0.0 ) {
   if ( atmoClUv.x > 0.002 && atmoClUv.x < 0.998 && atmoClUv.y > 0.002 && atmoClUv.y < 0.998 ) {
     vec3 atmoClIrr = texture2D( uCircuitLightMap, atmoClUv ).rgb * ( 8.0 * uNightLampStrength${clScaleExpr} );
     #ifdef APEX_HAS_POLE_VTX
-      atmoClIrr *= 0.22;
+      atmoClIrr *= 0.12;
     #else
-      atmoClIrr *= 0.62;
+      atmoClIrr *= 0.58;
     #endif
     vec3 atmoViewUp = normalize( ( viewMatrix * vec4( 0.0, 1.0, 0.0, 0.0 ) ).xyz );
     float atmoClUp = 0.32 + 0.68 * clamp( dot( geometryNormal, atmoViewUp ) * 0.5 + 0.5, 0.0, 1.0 );
@@ -1100,11 +1176,11 @@ void main() {
     float ring = (d.y - .30) * 20.0;
     vec3 lampColor = mix(vec3(.98,.92,.84), vec3(.84,.92,1.), .5 + .5 * cos(az * 3.0));
     skyCol += lampColor * (lamps * exp(-ring*ring) * nightLampVis * 13.5);
-    // Overhead 5000K FIA stadium floodlight canopy wash (neutral-warm RGB so crimson/red & carbon bodywork stays sculpted at night)
+    // Subtle overhead 5000K FIA stadium canopy fill (preserves dramatic night shadow contrast)
     float domeWash = smoothstep(0.02, 0.70, d.y);
-    skyCol += vec3(0.56, 0.60, 0.74) * (domeWash * nightLampVis * 0.88);
-    // Grazing floodlight rim fill band along the horizon for rear-wing & diffuser silhouette separation
-    skyCol += vec3(0.42, 0.44, 0.56) * (exp(-ring * ring * 0.14) * nightLampVis * 0.72);
+    skyCol += vec3(0.56, 0.60, 0.74) * (domeWash * nightLampVis * 0.22);
+    // Crisp grazing floodlight rim fill band along the horizon for rear-wing & diffuser silhouette separation
+    skyCol += vec3(0.42, 0.44, 0.56) * (exp(-ring * ring * 0.14) * nightLampVis * 0.22);
   }
   #else
   if (uProbeEnvBoost > 0.01) {
@@ -1120,8 +1196,8 @@ void main() {
       vec3 lampColor = mix(vec3(.98,.92,.84), vec3(.84,.92,1.), .5 + .5 * cos(az * 3.0));
       skyCol += lampColor * (lamps * exp(-ring*ring) * nightLampVis * 13.5 * probeW);
       float domeWash = smoothstep(0.02, 0.70, d.y);
-      skyCol += vec3(0.56, 0.60, 0.74) * (domeWash * nightLampVis * 0.88 * probeW);
-      skyCol += vec3(0.42, 0.44, 0.56) * (exp(-ring * ring * 0.14) * nightLampVis * 0.72 * probeW);
+      skyCol += vec3(0.56, 0.60, 0.74) * (domeWash * nightLampVis * 0.22 * probeW);
+      skyCol += vec3(0.42, 0.44, 0.56) * (exp(-ring * ring * 0.14) * nightLampVis * 0.22 * probeW);
     }
   }
   #endif
@@ -1479,7 +1555,7 @@ function bakeCircuitLightMap(sources) {
   const invSpanX = 1.0 / spanX;
   const invSpanZ = 1.0 / spanZ;
   const accum = new Float32Array(N * N * 3);
-  const maxR = 38.0;
+  const maxR = 26.0;
   const maxR2 = maxR * maxR;
   const dy = -14.0;
   const dy2 = dy * dy;
@@ -1509,9 +1585,9 @@ function bakeCircuitLightMap(sources) {
         if (d2 >= maxR2) continue;
         const inv = 1.0 / Math.sqrt(d2);
         const ndot = (dx * nx + dy * ny + dz * nz) * inv;
-        const beam = THREE.MathUtils.smoothstep(ndot, 0.34, 0.92) * 0.86 + 0.14 * Math.exp(-h2 / 150.0);
+        const beam = THREE.MathUtils.smoothstep(ndot, 0.56, 0.96) * 0.92 + 0.08 * Math.exp(-h2 / 85.0);
         const falloff = 1.0 - d2 / maxR2;
-        const spill = beam * (-dy * inv) * falloff * falloff * 2100.0 / (110.0 + d2);
+        const spill = beam * (-dy * inv) * falloff * falloff * 3050.0 / (95.0 + d2);
         const o = (row + ix) * 3;
         accum[o] += cr * spill;
         accum[o + 1] += cg * spill;
@@ -1559,25 +1635,25 @@ function bakeCircuitLight(scene, trackMats, sources, strength) {
       for (const source of sources) {
         ray.subVectors(point, source.pos);
         const d2 = ray.lengthSq();
-        if (ray.y >= 0 || d2 >= 34*34) continue;
+        if (ray.y >= 0 || d2 >= 28*28) continue;
         const inv = 1 / Math.sqrt(d2);
-        const beam = THREE.MathUtils.smoothstep(ray.dot(source.normal)*inv, 0.46, 0.94);
-        const falloff = 1 - d2/(34*34);
-        const spill = beam * (-ray.y * inv) * falloff*falloff * 2100 / (110 + d2);
+        const beam = THREE.MathUtils.smoothstep(ray.dot(source.normal)*inv, 0.56, 0.96);
+        const falloff = 1 - d2/(28*28);
+        const spill = beam * (-ray.y * inv) * falloff*falloff * 2850 / (100 + d2);
         r += source.color.r * spill;
         g += source.color.g * spill;
         b += source.color.b * spill;
       }
-      rgb[i*3] = Math.min(255, Math.round(12*r));
-      rgb[i*3+1] = Math.min(255, Math.round(12*g));
-      rgb[i*3+2] = Math.min(255, Math.round(12*b));
+      rgb[i*3] = Math.min(255, Math.round(32*r));
+      rgb[i*3+1] = Math.min(255, Math.round(32*g));
+      rgb[i*3+2] = Math.min(255, Math.round(32*b));
     }
     geometry.setAttribute("apexPoleRGB", new THREE.BufferAttribute(rgb, 3, true));
   });
 
   for (const mat of receivers) {
     const compile = mat.onBeforeCompile, key = mat.customProgramCacheKey();
-    const diffScale = mat && mat === grassMat ? " * 0.22" : "";
+    const diffScale = mat && mat === grassMat ? " * 0.11" : "";
     const specLift = mat === asphaltMat
       ? "\nfloat pNdv = clamp(abs(dot(normalize(vViewPosition), normal)), 0.0, 1.0);\nreflectedLight.directSpecular += vApexPole * (0.025 + 0.075 * pow(1.0 - pNdv, 3.0)) * (1.15 - roughnessFactor) * (0.75 + 0.50 * clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0));"
       : "";
@@ -1591,7 +1667,7 @@ function bakeCircuitLight(scene, trackMats, sources, strength) {
           varying vec3 vApexPole;
           uniform float apexLampStrength;`)
         .replace("#include <begin_vertex>", `#include <begin_vertex>
-          vApexPole = apexPoleRGB * (apexLampStrength * (255.0 / 12.0));`);
+          vApexPole = apexPoleRGB * (apexLampStrength * (255.0 / 32.0));`);
       shader.fragmentShader = shader.fragmentShader
         .replace("#include <common>", "#include <common>\n#define APEX_HAS_POLE_VTX 1\nvarying vec3 vApexPole;")
         .replace("#include <lights_fragment_end>", `#include <lights_fragment_end>
@@ -1697,28 +1773,42 @@ export class Lighting {
     this.sunFar.shadow.autoUpdate = false;
     this.sunFar.shadow.needsUpdate = true;
 
-    scene.add(this.hemi, this.sun, this.sun.target, this.sunFar, this.sunFar.target);
+    // Keep NUM_DIR_LIGHT_SHADOWS === 2 (zero 3rd-cascade HLSL bloat across ~90 PBR shaders at boot!):
+    // Hero cockpit/parked precision is delivered by dynamically tightening Cascade 0 (2048² = 0.68..1.07 cm/texel)
+    // while Cascade 1 (sunFar ±125m) seamlessly covers mid-to-far range.
+    this.sunHero = null;
+
+    scene.add(
+      this.hemi,
+      this.sun, this.sun.target,
+      this.sunFar, this.sunFar.target,
+    );
 
     // ---- Upgraded dual wide + focused long-throw motorsport LED headlights
     this.heads = [];
-    // Wide low-beam flood pair (soft full penumbra blends cleanly across the tarmac)
+    // Wide low-beam flood pair (shader-sharpened night LED beam cutoff via uNightDarken)
     for (const x of [-0.38, 0.38]) {
-      const s = new THREE.SpotLight(0xfff5e4, 0, 145, 1.05, 1.0, 1.75);
+      const s = new THREE.SpotLight(0xfff5e4, 0, 160, 1.05, 1.0, 1.70);
       s.position.set(x, 0.46, 1.75);
-      s.target.position.set(x * 4.8, -0.55, 44);
+      s.target.position.set(x * 4.2, -0.45, 42);
       car.add(s);
       s.target.userData.isLightTarget = true;
       car.add(s.target);
       this.heads.push(s);
     }
-    // Focused long-throw high-beam center spot (cuts cleanly down long straights)
-    const highBeam = new THREE.SpotLight(0xeef7ff, 0, 260, 0.52, 1.0, 1.55);
+    // Focused long-throw high-beam center spot (cuts cleanly down long straights;
+    // keep castShadow=false so NUM_SPOT_LIGHT_SHADOWS stays 0 across all ~90 PBR shaders for fast D3D11 boot & 120+ FPS!)
+    const highBeam = new THREE.SpotLight(0xeef7ff, 0, 260, 0.52, 1.0, 1.50);
     highBeam.position.set(0, 0.52, 1.88);
-    highBeam.target.position.set(0, -0.20, 92);
+    highBeam.target.position.set(0, -0.35, 84);
+    highBeam.castShadow = false;
     highBeam.target.userData.isLightTarget = true;
     car.add(highBeam);
     car.add(highBeam.target);
     this.heads.push(highBeam);
+
+    // Tag hero car subtree onto HERO_SHADOW_LAYER (27) without altering default layer 0
+    car.traverse((o) => { o.layers.enable(HERO_SHADOW_LAYER); });
 
     // Scratch math objects (zero per-frame allocations)
     this._c1 = new THREE.Color();
@@ -1738,6 +1828,13 @@ export class Lighting {
     this._lastFarCond = null;
     this._lastFarUpdateT = -Infinity;
     this._farInitialized = false;
+    this._heroSnapPos = new THREE.Vector3();
+    this._heroShadowDir = new THREE.Vector3();
+    this._heroInitialized = false;
+    this._headShadowActive = false;
+    this._localShade = 0.0;
+    this._lastShadeT = NaN;
+    this.localShade = 0.0;
     this._qualityTier = 0;
     this._externalFastSky = false;
     this._inCtor = true;
@@ -1871,6 +1968,18 @@ export class Lighting {
     this.sunFar.shadow.map = null;
     this._farInitialized = false;
     this.sunFar.shadow.needsUpdate = true;
+    if (this.sunHero?.shadow) {
+      this.sunHero.shadow.map?.dispose();
+      this.sunHero.shadow.map = null;
+      this._heroInitialized = false;
+      this.sunHero.shadow.needsUpdate = true;
+    }
+    if (this.heads?.[2]?.shadow) {
+      this.heads[2].shadow.map?.dispose();
+      this.heads[2].shadow.map = null;
+      this._headShadowActive = false;
+      this.heads[2].shadow.needsUpdate = true;
+    }
     if (WORLD_ATMO.uCloudNoise.value) WORLD_ATMO.uCloudNoise.value.needsUpdate = true;
     if (WORLD_ATMO.uCloudShadowMap.value) WORLD_ATMO.uCloudShadowMap.value.needsUpdate = true;
     if (this._circuitLightMap) this._circuitLightMap.needsUpdate = true;
@@ -1913,6 +2022,121 @@ export class Lighting {
    * precompile PROBE_LAYER materials under NoToneMapping so live PaintProbe faces
    * never link a shader mid-drive or on weather toggle.
    */
+  /**
+   * Async variant of prewarmPresets() that compiles PROBE_LAYER materials in parallel
+   * via WebGLRenderer.compileAsync (KHR_parallel_shader_compile) during boot.
+   */
+  async prewarmPresetsAsync(cam) {
+    if (!this.renderer || typeof this.renderer.compile !== "function") return;
+    const prevA = this._A, prevB = this._B, prevU = this._u;
+    const prevActiveEnvId = this._activeEnvId;
+    const prevEnv = this.scene.environment;
+    const prevTone = this.renderer.toneMapping;
+    const prevRT = this.renderer.getRenderTarget?.() ?? null;
+    const prevFace = this.renderer.getActiveCubeFace?.() ?? 0;
+    const prevMip = this.renderer.getActiveMipmapLevel?.() ?? 0;
+    const prevTop = this.domeUniforms.topColor.value.clone();
+    const prevHorizon = this.domeUniforms.horizonColor.value.clone();
+    const prevBottom = this.domeUniforms.bottomColor.value.clone();
+    const prevFog = this.domeUniforms.fogColor.value.clone();
+    const prevGlow = this.domeUniforms.glowColor.value.clone();
+    const prevCloudTint = this.domeUniforms.cloudTint.value.clone();
+    const prevCloudShadow = this.domeUniforms.cloudShadow.value.clone();
+    const prevGlowAmt = this.domeUniforms.glowAmount.value;
+    const prevDisc = this.domeUniforms.discVis.value;
+    const prevCloudCov = this.domeUniforms.cloudCover.value;
+    const prevCirrus = this.domeUniforms.cirrusCover.value;
+    const prevStars = this.domeUniforms.starVis.value;
+    const prevPole = this.domeUniforms.poleVis.value;
+    const prevHazeBoost = this.domeUniforms.hazeBoost.value;
+    const prevSunDir = this.domeUniforms.sunDir.value.clone();
+
+    const probeCam = new THREE.PerspectiveCamera(90, 1, 0.1, 2200);
+    probeCam.layers.set(PROBE_LAYER);
+    probeCam.layers.enable(REFLECT_CAR_LAYER);
+    if (cam) probeCam.position.copy(cam.position);
+
+    try {
+      if (this._pmrem && this._envScene) {
+        const pinBgKeeper = () => {
+          const sampleRT = this._envCache.values().next().value ?? null;
+          if (!this._pmremBgKeep || !sampleRT) return false;
+          this.renderer.setRenderTarget(sampleRT);
+          if ("toneMapping" in this.renderer) this.renderer.toneMapping = THREE.NoToneMapping;
+          this.renderer.compile(this._pmremBgKeep, probeCam);
+          return true;
+        };
+        let pinned = pinBgKeeper();
+        const U = this.domeUniforms;
+        for (let i = 0; i < ORDER.length; i++) {
+          const key = ORDER[i];
+          if (!key || !COND[key] || this._envCache.has(i)) continue;
+          const C = COND[key];
+          this._A = this._B = C;
+          this._u = 0;
+          const el = C.el * DEG, azr = C.az * DEG;
+          U.topColor.value.set(C.skyTop);
+          U.horizonColor.value.set(C.skyHorizon);
+          U.bottomColor.value.set(C.skyBottom);
+          U.fogColor.value.set(C.fog);
+          U.glowColor.value.set(C.glowC);
+          U.cloudTint.value.set(C.cloudTint);
+          U.cloudShadow.value.set(C.cloudShadow);
+          U.glowAmount.value = C.haze;
+          U.discVis.value = C.disc;
+          U.cloudCover.value = C.cloudCover;
+          U.cirrusCover.value = C.cirrusCover;
+          U.starVis.value = C.stars;
+          U.poleVis.value = C.pole;
+          U.hazeBoost.value = C.atmoHaze ?? 0;
+          U.sunDir.value.set(
+            Math.cos(azr) * Math.cos(el),
+            Math.sin(el),
+            Math.sin(azr) * Math.cos(el),
+          ).normalize();
+          this._syncEnvMap(i, false);
+          if (!pinned) pinned = pinBgKeeper();
+        }
+      }
+
+      const probeRT = this._probe?.liveCube ?? this._probe?.cube ?? this._envCache.values().next().value ?? null;
+      if (probeRT) {
+        this.renderer.setRenderTarget(probeRT, 0, 0);
+        if ("toneMapping" in this.renderer) this.renderer.toneMapping = THREE.NoToneMapping;
+        if (typeof this.renderer.compileAsync === "function") {
+          await this.renderer.compileAsync(this.scene, probeCam);
+        } else {
+          this.renderer.compile(this.scene, probeCam);
+        }
+      }
+    } catch {
+      // Non-fatal: headless/mock renderers without full WebGL targets skip safely.
+    } finally {
+      this._A = prevA;
+      this._B = prevB;
+      this._u = prevU;
+      this._activeEnvId = prevActiveEnvId;
+      this.scene.environment = prevEnv;
+      this.domeUniforms.topColor.value.copy(prevTop);
+      this.domeUniforms.horizonColor.value.copy(prevHorizon);
+      this.domeUniforms.bottomColor.value.copy(prevBottom);
+      this.domeUniforms.fogColor.value.copy(prevFog);
+      this.domeUniforms.glowColor.value.copy(prevGlow);
+      this.domeUniforms.cloudTint.value.copy(prevCloudTint);
+      this.domeUniforms.cloudShadow.value.copy(prevCloudShadow);
+      this.domeUniforms.glowAmount.value = prevGlowAmt;
+      this.domeUniforms.discVis.value = prevDisc;
+      this.domeUniforms.cloudCover.value = prevCloudCov;
+      this.domeUniforms.cirrusCover.value = prevCirrus;
+      this.domeUniforms.starVis.value = prevStars;
+      this.domeUniforms.poleVis.value = prevPole;
+      this.domeUniforms.hazeBoost.value = prevHazeBoost;
+      this.domeUniforms.sunDir.value.copy(prevSunDir);
+      if ("toneMapping" in this.renderer) this.renderer.toneMapping = prevTone;
+      this.renderer.setRenderTarget?.(prevRT, prevFace, prevMip);
+    }
+  }
+
   prewarmPresets(cam) {
     if (!this.renderer || typeof this.renderer.compile !== "function") return;
     const prevA = this._A, prevB = this._B, prevU = this._u;
@@ -2278,7 +2502,7 @@ export class Lighting {
       lamp.position.copy(source.pos);
       lamp.color.copy(source.color);
       const d = source.distance;
-      const range = 1 - THREE.MathUtils.smoothstep(d, 16, 36);
+      const range = 1 - THREE.MathUtils.smoothstep(d, 14, 30);
       const swap = third ? THREE.MathUtils.smoothstep(third.distance - d, 0, 12) : 1;
       lamp.intensity = 175 * brightness * (1.0 - 0.35 * this.wetness) * range * swap;
     }
@@ -2472,11 +2696,18 @@ export class Lighting {
       Math.sin(azr) * Math.cos(el),
     ).normalize();
 
-    // Scale Cascade-0 & Cascade-1 normalBias smoothly with sun elevation so grazing sunset shadows stay crisp without Peter-Panning.
+    // Scale Cascade-0, Cascade-1 & Cascade-2 (Hero) normalBias smoothly with sun elevation so grazing sunset shadows stay crisp without Peter-Panning.
     const sunElSin = Math.max(0.32, this._dir.y);
-    this.sun.shadow.normalBias = Math.min(0.038, (0.011 / sunElSin) * (parked ? 0.58 : 1.0));
+    const isCockpitView = Boolean(this.scene?.userData?.apexCockpit) ||
+      (cam ? cam.position.distanceToSquared(this.car.position) < 6.25 : false);
+    this.sun.shadow.normalBias = Math.min(0.038, (0.011 / sunElSin) * (parked ? 0.58 : (isCockpitView ? 0.45 : 0.85)));
     if (!this._inCtor) {
       this.sunFar.shadow.normalBias = Math.min(0.06, 0.020 / Math.max(0.25, this._dir.y));
+    }
+    if (this.sunHero?.shadow) {
+      this.sunHero.shadow.normalBias = isCockpitView
+        ? 0.0025
+        : Math.min(0.006, 0.0025 / Math.max(0.45, this._dir.y));
     }
 
     // ---- Stabilize the shadow map in light space.
@@ -2486,8 +2717,8 @@ export class Lighting {
     this._lRight.crossVectors(this._wUp, this._dir).normalize();
     this._lUp.crossVectors(this._dir, this._lRight).normalize();
 
-    // Tighten shadow frustum dynamically for razor-sharp Showroom & Photo Mode detail (0.68 cm/texel!)
-    const targetHalf = parked ? SHADOW_HALF_PARKED : SHADOW_HALF;
+    // Tighten Cascade 0 dynamically for razor-sharp Showroom (0.68 cm/texel) & Cockpit/Helmet (1.07 cm/texel) shadows!
+    const targetHalf = parked ? SHADOW_HALF_PARKED : (isCockpitView ? SHADOW_HALF_COCKPIT : SHADOW_HALF);
     if (targetHalf !== this._shadowHalf) {
       this._shadowHalf = targetHalf;
       const sc = this.sun.shadow.camera;
@@ -2499,9 +2730,9 @@ export class Lighting {
     }
     const shadowTexel = (this._shadowHalf * 2) / this._shadowRes;
 
-    // Prioritize the upcoming braking zone while driving; center tightly on the car when parked.
+    // Prioritize the upcoming braking zone while driving; center tightly on the car when parked or in cockpit/helmet.
     if (parked) this._focus.copy(p);
-    else this._focus.set(0, 0, 16).applyQuaternion(this.car.quaternion).add(p);
+    else this._focus.set(0, 0, isCockpitView ? 5 : 13).applyQuaternion(this.car.quaternion).add(p);
     const projX = this._focus.dot(this._lRight);
     const projY = this._focus.dot(this._lUp);
     const projZ = this._focus.dot(this._dir);
@@ -2561,6 +2792,26 @@ export class Lighting {
       farShadow.needsUpdate = true;
     }
 
+    // ---- Cascade 2 (Hero Micro-Cascade ±3.6m, 0.70 cm/texel): texel-snapped directly to car.position
+    const heroActive = this.sun.intensity > 0.25 && (isCockpitView || this._qualityTier < 2);
+    WORLD_ATMO.uHeroShadowWeight.value = heroActive ? 1.0 : 0.0;
+    if (this.sunHero?.shadow) {
+      const heroTexel = (SHADOW_HERO_HALF * 2) / SHADOW_HERO_RES;
+      const hProjX = p.dot(this._lRight);
+      const hProjY = p.dot(this._lUp);
+      const hProjZ = p.dot(this._dir);
+      const hSnapX = Math.round(hProjX / heroTexel) * heroTexel;
+      const hSnapY = Math.round(hProjY / heroTexel) * heroTexel;
+      this._heroSnapPos
+        .copy(this._lRight).multiplyScalar(hSnapX)
+        .addScaledVector(this._lUp, hSnapY)
+        .addScaledVector(this._dir, hProjZ);
+      this.sunHero.target.position.copy(this._heroSnapPos);
+      this.sunHero.target.updateMatrixWorld();
+      this.sunHero.position.copy(this._heroSnapPos).addScaledVector(this._dir, 95);
+      this.sunHero.updateMatrixWorld();
+    }
+
     // ---- Sky dome, cloud layers, stars and solar or lunar disc
     // Anchor sky dome to active camera (falls back to car) so far TV tripods never clip it
     const skyOrigin = cam ? cam.position : p;
@@ -2603,6 +2854,7 @@ export class Lighting {
     WORLD_ATMO.uHazeBoost.value = hazeBoostVal;
     WORLD_ATMO.uWetness.value = this.wetness;
     WORLD_ATMO.uNightLampStrength.value = pf;
+    WORLD_ATMO.uNightDarken.value = Math.max(0, Math.min(1, U.starVis.value));
     const aLift = A.gradeLift, bLift = B.gradeLift;
     const aGain = A.gradeGain, bGain = B.gradeGain;
     this.gradeLift.set(
@@ -2673,6 +2925,53 @@ export class Lighting {
       this.sunHalo.material.color.copy(this.sunDisc.material.color);
     }
 
+    // Smooth zero-alloc overhead shade / cloud-shadow darkness at car.position (0..1)
+    // for cockpit-aware dynamic eye-adaptation in postprocess.js.
+    {
+      const cloudCovCar = U.cloudCover.value;
+      const cloudActCar =
+        THREE.MathUtils.smoothstep(this._dir.y, 0.06, 0.20) *
+        THREE.MathUtils.smoothstep(disc, 0.05, 0.25) *
+        THREE.MathUtils.smoothstep(cloudCovCar, 0.08, 0.36);
+      let rawShade = 0.0;
+      const cImgCar = WORLD_ATMO.uCloudShadowMap?.value?.image;
+      if (cImgCar?.data && cImgCar.width > 0 && cImgCar.height > 0 && cloudActCar > 0.001) {
+        const cw = cImgCar.width;
+        const ch = cImgCar.height;
+        const sunProjCar = 320.0 / Math.max(this._dir.y, 0.24);
+        const pxCar = p.x + this._dir.x * sunProjCar;
+        const pzCar = p.z + this._dir.z * sunProjCar;
+        const uRawCar = pxCar * 0.00294 + t * 0.0042 + 0.16;
+        const vRawCar = pzCar * 0.00294 - t * 0.0016 + 0.60;
+        const uF = (uRawCar - Math.floor(uRawCar)) * cw - 0.5;
+        const vF = (vRawCar - Math.floor(vRawCar)) * ch - 0.5;
+        const ix0 = ((Math.floor(uF) % cw) + cw) % cw;
+        const iy0 = ((Math.floor(vF) % ch) + ch) % ch;
+        const ix1 = (ix0 + 1) % cw;
+        const iy1 = (iy0 + 1) % ch;
+        const fx = uF - Math.floor(uF);
+        const fy = vF - Math.floor(vF);
+        const d00 = cImgCar.data[(iy0 * cw + ix0) * 4];
+        const d10 = cImgCar.data[(iy0 * cw + ix1) * 4];
+        const d01 = cImgCar.data[(iy1 * cw + ix0) * 4];
+        const d11 = cImgCar.data[(iy1 * cw + ix1) * 4];
+        const cBi = ((d00 + (d10 - d00) * fx) * (1 - fy) + (d01 + (d11 - d01) * fx) * fy) * (1 / 255);
+        const covThreshCar = Math.min(0.55, Math.max(0.12, 0.16 + cloudCovCar * 0.44));
+        rawShade = THREE.MathUtils.smoothstep(cBi, 1.0 - covThreshCar - 0.065, 1.0 - covThreshCar + 0.065) * cloudActCar * 0.78;
+      }
+      const canopyShade = Number(this.scene?.userData?.apexCanopyShade) || 0;
+      const targetShade = Math.max(0, Math.min(1, Math.max(rawShade, canopyShade)));
+      const shadeDt = Number.isFinite(this._lastShadeT) ? (t - this._lastShadeT) : NaN;
+      this._lastShadeT = t;
+      if (Number.isFinite(shadeDt) && shadeDt > 0 && shadeDt < 0.5) {
+        this._localShade += (targetShade - this._localShade) * (1.0 - Math.exp(-shadeDt * 6.0));
+      } else {
+        this._localShade = targetShade;
+      }
+      this.localShade = this._localShade;
+      WORLD_ATMO.uLocalShade.value = this._localShade;
+    }
+
     // ---- Car headlights (dual wide + focused high-beam) & car.js headlight hook
     // Keep all 3 SpotLights permanently visible (constant NUM_SPOT_LIGHTS = zero
     // shader recompiles when toggling night/wet/day); modulate intensity only.
@@ -2680,14 +2979,14 @@ export class Lighting {
     this.headlights = headLevel;
     this.car?.userData?.setHeadlights?.(headLevel);
     if (this.heads.length >= 3) {
-      this.heads[0].intensity = headLevel * 95; // wide left low-beam
-      this.heads[1].intensity = headLevel * 95; // wide right low-beam
-      this.heads[2].intensity = headLevel * 195; // focused center high-beam
+      this.heads[0].intensity = headLevel * 95; // wide left low-beam (boosted & sharpened in shader at night)
+      this.heads[1].intensity = headLevel * 95; // wide right low-beam (boosted & sharpened in shader at night)
+      this.heads[2].intensity = headLevel * 195; // focused shadow-casting center high-beam
     } else {
       for (let i = 0; i < this.heads.length; i++) this.heads[i].intensity = headLevel * 95;
     }
     // Publish analytic headlight beam origin & forward axis for physically lit rain & spray scatter
-    this._headDir.set(0, -0.025, 1).applyQuaternion(this.car.quaternion).normalize();
+    this._headDir.set(0, -0.032, 1).applyQuaternion(this.car.quaternion).normalize();
     this._headPos.set(0, 0.50, 1.82).applyQuaternion(this.car.quaternion).add(p);
     WORLD_ATMO.uHeadlightPos.value.copy(this._headPos);
     WORLD_ATMO.uHeadlightDir.value.copy(this._headDir);
@@ -2706,6 +3005,42 @@ export class Lighting {
     // The showroom and photo camera orbit a fixed subject. Neither moves
     // its shadow projection or changes the visible driver.
     this._scheduleShadows(idle, parked ? p : skyOrigin);
+
+    // Schedule Cascade-2 (sunHero) & center high-beam SpotLight shadow updates (0 ms daytime / idle cost)
+    const heroShadow = this.sunHero?.shadow;
+    if (heroShadow) {
+      heroShadow.autoUpdate = false;
+      if (!heroShadow.map || !this._heroInitialized) {
+        heroShadow.needsUpdate = true;
+        this._heroShadowDir.copy(this._dir);
+        this._heroInitialized = true;
+      } else if (heroActive) {
+        if (!idle || isCockpitView || this.sun.shadow.needsUpdate || !this._heroShadowDir.equals(this._dir)) {
+          heroShadow.needsUpdate = true;
+          this._heroShadowDir.copy(this._dir);
+        }
+      }
+    }
+    const hbShadow = this.heads[2]?.shadow;
+    if (hbShadow) {
+      hbShadow.autoUpdate = false;
+      if (!hbShadow.map) {
+        hbShadow.needsUpdate = true;
+        this._headShadowActive = headLevel > 0.15;
+      } else if (headLevel > 0.15) {
+        if (!idle || this.sun.shadow.needsUpdate || !this._headShadowActive) {
+          hbShadow.needsUpdate = true;
+        }
+        this._headShadowActive = true;
+      } else {
+        this._headShadowActive = false;
+      }
+      if (hbShadow.needsUpdate) {
+        this.heads[2].updateMatrixWorld();
+        this.heads[2].target.updateMatrixWorld();
+      }
+    }
+
     this._syncPaintProbe(idle && parked, envId, idle, t, farDirty);
   }
 }

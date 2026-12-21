@@ -8,24 +8,201 @@
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
-export const PIT_SERVICE_DURATION_SEC = 3.2;
+export const PIT_WING_SWAP_SEC = 2.4;
+export const PIT_SERVICE_DURATION_SEC = 5.6;
+const PIT_TIRE_BASE_MAX_SEC = 3.2;
+
+/** Single source-of-truth threshold for front-wing / bodywork swap during pit service (+2.4 s). */
+export function needsWingRepair(overallDmg, frontZoneDmg, partFlags = 0) {
+  return (Number.isFinite(overallDmg) && overallDmg >= 0.08)
+    || (Number.isFinite(frontZoneDmg) && frontZoneDmg >= 0.12)
+    || (Number.isFinite(partFlags) && partFlags !== 0);
+}
+
+// Realistic ±0.10 s pneumatic wheel-gun corner staggers [FL, FR, RL, RR] (seconds)
+const CORNER_STAGGER_S = Object.freeze([-0.09, 0.06, -0.04, 0.10]);
+
+// Module-level zero-GC scratch objects for standalone computePitLossAndRejoin()
+const _modAhead = { code: "", gapSec: 0 };
+const _modBehind = { code: "", gapSec: 0 };
+const _modRejoin = {
+  pitLossSec: 0,
+  rejoinTotalDist: 0,
+  rejoinS: 0,
+  rejoinPos: 1,
+  aheadRival: null,
+  behindRival: null,
+};
+
+function measurePitLaneLength(pitLane) {
+  const wps = pitLane?.waypoints;
+  if (Array.isArray(wps) && wps.length >= 2) {
+    let total = 0;
+    for (let i = 1; i < wps.length; i++) {
+      const a = wps[i - 1];
+      const b = wps[i];
+      total += Math.hypot(b[0] - a[0], b[2] - a[2]);
+    }
+    if (total > 20) return total;
+  }
+  if (Number.isFinite(pitLane?.pitL) && pitLane.pitL > 10) {
+    return pitLane.pitL + 68;
+  }
+  return 130;
+}
+
+function normalizeCompound(c) {
+  const s = typeof c === "string" ? c.toUpperCase() : "";
+  return (s === "S" || s === "M" || s === "H") ? s : "M";
+}
+
+function evalPitLossAndRejoin(
+  playerTotalDist,
+  trackLen,
+  avgSpeedMps,
+  rivalSnapshots,
+  estStopSec,
+  pitLenM,
+  pitSpeedMps,
+  out,
+  aheadBuf,
+  behindBuf,
+) {
+  const pDist = Number.isFinite(playerTotalDist) ? playerTotalDist : 0;
+  const tLen = Number.isFinite(trackLen) && trackLen > 50 ? trackLen : 3000;
+  const vTrack = clamp(Number.isFinite(avgSpeedMps) && avgSpeedMps > 5 ? avgSpeedMps : 48, 12, 95);
+  const stopSec = Number.isFinite(estStopSec) ? Math.max(0, estStopSec) : 2.8;
+  const pSpeed = clamp(Number.isFinite(pitSpeedMps) && pitSpeedMps > 5 ? pitSpeedMps : (80 / 3.6), 10, 40);
+  const pLen = Number.isFinite(pitLenM) && pitLenM > 20 ? pitLenM : 130;
+
+  // Kinematic pit-lane time loss vs. staying on the racing straight
+  const vStraight = Math.max(vTrack, Math.min(72, vTrack * 1.18));
+  const dv = Math.max(0, vStraight - pSpeed);
+  const crawlLoss = pLen * Math.max(0, (1 / pSpeed) - (1 / vStraight));
+  const entryDecelLoss = (0.5 * dv * dv) / (12.0 * vStraight);
+  const boxStopLaunchLoss = (0.5 * pSpeed / 10.0) + (0.5 * pSpeed / 8.5);
+  const exitAccelLoss = (0.5 * dv * dv) / (7.5 * vStraight);
+  const pitLossSec = Math.max(stopSec, crawlLoss + entryDecelLoss + boxStopLaunchLoss + exitAccelLoss + stopSec);
+
+  const rejoinTotalDist = pDist - pitLossSec * vTrack;
+  const rejoinS = ((rejoinTotalDist % tLen) + tLen) % tLen;
+
+  let aheadCount = 0;
+  let bestAheadDelta = Infinity;
+  let bestAheadCode = "";
+  let bestBehindDelta = Infinity;
+  let bestBehindCode = "";
+
+  if (rivalSnapshots && rivalSnapshots.length) {
+    for (let i = 0; i < rivalSnapshots.length; i++) {
+      const r = rivalSnapshots[i];
+      if (!r || r.isPlayer) continue;
+      const rDist = Number.isFinite(r.totalDist) ? r.totalDist : null;
+      if (rDist === null) continue;
+      const deltaM = rDist - rejoinTotalDist;
+      const code = r.code || r.profile?.code || r.id || "AI";
+      if (deltaM > 0) {
+        aheadCount++;
+        if (deltaM < bestAheadDelta) {
+          bestAheadDelta = deltaM;
+          bestAheadCode = code;
+        }
+      } else {
+        const behindM = -deltaM;
+        if (behindM < bestBehindDelta) {
+          bestBehindDelta = behindM;
+          bestBehindCode = code;
+        }
+      }
+    }
+  }
+
+  out.pitLossSec = pitLossSec;
+  out.rejoinTotalDist = rejoinTotalDist;
+  out.rejoinS = rejoinS;
+  out.rejoinPos = 1 + aheadCount;
+  if (bestAheadDelta < Infinity) {
+    aheadBuf.code = bestAheadCode;
+    aheadBuf.gapSec = bestAheadDelta / vTrack;
+    out.aheadRival = aheadBuf;
+  } else {
+    out.aheadRival = null;
+  }
+  if (bestBehindDelta < Infinity) {
+    behindBuf.code = bestBehindCode;
+    behindBuf.gapSec = bestBehindDelta / vTrack;
+    out.behindRival = behindBuf;
+  } else {
+    out.behindRival = null;
+  }
+  return out;
+}
+
+/**
+ * Zero-allocation pit-loss & track rejoin position predictor.
+ * Reuses a module scratch result object; read properties before the next call.
+ */
+export function computePitLossAndRejoin(
+  playerTotalDist,
+  trackLen,
+  avgSpeedMps,
+  rivalSnapshots,
+  estStopSec = 2.8,
+  pitLane = null,
+) {
+  const pitLenM = measurePitLaneLength(pitLane);
+  const pitSpeedMps = pitLane?.speedLimitMps ?? (80 / 3.6);
+  return evalPitLossAndRejoin(
+    playerTotalDist,
+    trackLen,
+    avgSpeedMps,
+    rivalSnapshots,
+    estStopSec,
+    pitLenM,
+    pitSpeedMps,
+    _modRejoin,
+    _modAhead,
+    _modBehind,
+  );
+}
 
 export class PitLaneManager {
   constructor(pitLane, {
     serviceEnabled = false,
+    nextCompound = "M",
+    repairWing = true,
+    manualLimiter = false,
     onServiceStart = null,
     onServiceComplete = null,
     onPitStateChange = null,
     onPitSpeeding = null,
   } = {}) {
     this.pitLane = pitLane || null;
+    this._pitLenM = measurePitLaneLength(this.pitLane);
     this.serviceEnabled = Boolean(serviceEnabled);
+    // Pre-stop configurable strategy flags (preserved across reset())
+    this.nextCompound = normalizeCompound(nextCompound);
+    this.repairWing = Boolean(repairWing);
+    this.manualLimiter = Boolean(manualLimiter);
     this.onServiceStart = onServiceStart;
     this.onServiceComplete = onServiceComplete;
     this.onPitStateChange = onPitStateChange;
     this.onPitSpeeding = onPitSpeeding;
 
     // Preallocated 400 Hz hot-path scratch buffers (zero per-tick heap allocations)
+    this.cornerProg = [0, 0, 0, 0]; // [fl, fr, rl, rr], each 0..1
+    this._cornerStart = [0, 0, 0, 0];
+    this._cornerDur = [1, 1, 1, 1];
+    this._rejoinAhead = { code: "", gapSec: 0 };
+    this._rejoinBehind = { code: "", gapSec: 0 };
+    this._rejoinOut = {
+      pitLossSec: 0,
+      rejoinTotalDist: 0,
+      rejoinS: 0,
+      rejoinPos: 1,
+      aheadRival: null,
+      behindRival: null,
+    };
     this._proj = { along: 0, zOff: -999, inPitZone: false, onPitAsphalt: false, approaching: false };
     this._snap = {
       state: "track",
@@ -41,7 +218,7 @@ export class PitLaneManager {
       boxDeltaZ: 0,
       distToBox: Infinity,
       distToLimitIn: 0,
-      serviceDuration: PIT_SERVICE_DURATION_SEC,
+      serviceDuration: PIT_TIRE_BASE_MAX_SEC,
       serviceRemaining: 0,
       serviceElapsed: 0,
       serviceProgress: 0,
@@ -52,6 +229,12 @@ export class PitLaneManager {
       serviceEnabled: this.serviceEnabled,
       pitVisits: 0,
       sideOut: this.pitLane?.sideOut ?? 1,
+      nextCompound: this.nextCompound,
+      repairWing: this.repairWing,
+      wingSwapActive: false,
+      manualLimiter: this.manualLimiter,
+      manualLimiterOn: false,
+      cornerProg: this.cornerProg,
     };
 
     this.reset();
@@ -59,6 +242,49 @@ export class PitLaneManager {
 
   setServiceEnabled(enabled) {
     this.serviceEnabled = Boolean(enabled);
+  }
+
+  setNextCompound(compound) {
+    this.nextCompound = normalizeCompound(compound);
+    return this.nextCompound;
+  }
+
+  setRepairWing(enabled) {
+    this.repairWing = Boolean(enabled);
+    return this.repairWing;
+  }
+
+  setManualLimiterMode(enabled) {
+    this.manualLimiter = Boolean(enabled);
+    if (this.manualLimiter) this.autoLimiter = false;
+    return this.manualLimiter;
+  }
+
+  setManualLimiterOn(on) {
+    this.manualLimiterOn = Boolean(on);
+    return this.manualLimiterOn;
+  }
+
+  /** Zero-GC pit-loss & rejoin predictor bound to this circuit's pit-lane geometry. */
+  computePitLossAndRejoin(playerTotalDist, trackLen, avgSpeedMps, rivalSnapshots, estStopSec = 2.8) {
+    const pitSpeedMps = this.pitLane?.speedLimitMps ?? (80 / 3.6);
+    return evalPitLossAndRejoin(
+      playerTotalDist,
+      trackLen,
+      avgSpeedMps,
+      rivalSnapshots,
+      estStopSec,
+      this._pitLenM,
+      pitSpeedMps,
+      this._rejoinOut,
+      this._rejoinAhead,
+      this._rejoinBehind,
+    );
+  }
+
+  /** Pre-allocated 4-corner wheel-service progress array [fl, fr, rl, rr] in [0..1]. */
+  getCornerProgress() {
+    return this.cornerProg;
   }
 
   setBoxRequested(requested = true) {
@@ -73,16 +299,18 @@ export class PitLaneManager {
 
   reset() {
     this.state = "track"; // "track" | "approaching" | "in_pit_lane" | "in_box" | "servicing" | "released"
-    this.manualLimiter = false;
+    this.manualLimiterOn = false;
     this.autoLimiter = false;
+    this.wingSwapActive = false;
     this.onPitAsphalt = false;
     this.inPitZone = false;
     this.along = 0;
     this.zOff = -999;
     this.distToBox = Infinity;
-    this.serviceDuration = PIT_SERVICE_DURATION_SEC;
+    this.serviceDuration = PIT_TIRE_BASE_MAX_SEC;
     this.serviceRemaining = 0;
     this.serviceProgress = 0;
+    this.cornerProg[0] = this.cornerProg[1] = this.cornerProg[2] = this.cornerProg[3] = 0;
     this.stopPrecisionGrade = "";
     this.servicedThisVisit = false;
     this.speedingWarn = false;
@@ -99,12 +327,12 @@ export class PitLaneManager {
   }
 
   get limiterActive() {
-    return this.manualLimiter || this.autoLimiter;
+    return this.manualLimiter ? this.manualLimiterOn : (this.manualLimiterOn || this.autoLimiter);
   }
 
   toggleManualLimiter() {
-    this.manualLimiter = !this.manualLimiter;
-    return this.manualLimiter;
+    this.manualLimiterOn = !this.manualLimiterOn;
+    return this.manualLimiterOn;
   }
 
   /** Project world XZ into pit-lane local coordinates (along = +th0, zOff = +fwdOut). Zero-alloc. */
@@ -228,13 +456,15 @@ export class PitLaneManager {
       }
     }
 
-    // Auto-engage pit speed limiter inside speed-limit zone (in AI Race / Practice), auto-release past Pit Out!
-    if (this.serviceEnabled && proj.inPitZone) {
+    // Auto-engage pit speed limiter inside speed-limit zone unless Pro manualLimiter mode is enabled
+    if (this.manualLimiter) {
+      this.autoLimiter = false;
+    } else if (this.serviceEnabled && proj.inPitZone) {
       this.autoLimiter = true;
     } else if (!proj.inPitZone && (proj.along > pl.limitOutAlong + 1.0 || !proj.onPitAsphalt)) {
       this.autoLimiter = false;
-      if (this.manualLimiter && proj.along > pl.limitOutAlong + 6.0) {
-        this.manualLimiter = false;
+      if (this.manualLimiterOn && proj.along > pl.limitOutAlong + 6.0) {
+        this.manualLimiterOn = false;
       }
     }
 
@@ -249,6 +479,8 @@ export class PitLaneManager {
       this.servicedThisVisit = false;
       this.serviceRemaining = 0;
       this.serviceProgress = 0;
+      this.wingSwapActive = false;
+      this.cornerProg[0] = this.cornerProg[1] = this.cornerProg[2] = this.cornerProg[3] = 0;
       this.unsafeReleaseHold = false;
       this.unsafeHoldElapsed = 0;
       this._speedingCheckedThisVisit = false;
@@ -262,12 +494,17 @@ export class PitLaneManager {
         this.unsafeReleaseHold = false;
         this.serviceRemaining = Math.max(0, this.serviceRemaining - dt);
       }
+      const elapsed = Math.max(0, this.serviceDuration - this.serviceRemaining);
       this.serviceProgress = clamp(1 - this.serviceRemaining / Math.max(0.1, this.serviceDuration), 0, 1);
+      for (let k = 0; k < 4; k++) {
+        this.cornerProg[k] = clamp((elapsed - this._cornerStart[k]) / this._cornerDur[k], 0, 1);
+      }
       if (this.serviceRemaining <= 0) {
         this.unsafeReleaseHold = false;
         this.servicedThisVisit = true;
         this.boxRequested = false;
         this.pitVisits++;
+        this.cornerProg[0] = this.cornerProg[1] = this.cornerProg[2] = this.cornerProg[3] = 1;
         this.state = "released";
         if (this.serviceEnabled && sim?.pitRepair) {
           sim.pitRepair();
@@ -287,22 +524,41 @@ export class PitLaneManager {
           const partFlags = Number.isFinite(sim?.partFlags?.())
             ? sim.partFlags()
             : (Number.isFinite(carState?.partFlags) ? carState.partFlags : 0);
+          const frontZoneDmg = Number.isFinite(sim?.zoneDamage?.(0))
+            ? Math.max(sim.zoneDamage(0), sim.zoneDamage?.(1) ?? 0, sim.zoneDamage?.(2) ?? 0)
+            : damage;
           const grade = err <= 0.55 ? "pinpoint" : err <= 1.6 ? "good" : "long";
           const baseTireDur = grade === "pinpoint" ? 2.20 : grade === "good" ? 2.45 : 2.75;
+          const hasWingDamage = needsWingRepair(damage, frontZoneDmg, partFlags);
           let dur = baseTireDur;
-          if (damage >= 0.08 || partFlags !== 0) {
-            const repairFrac = clamp(
-              Math.max((damage - 0.08) / 0.42, partFlags !== 0 ? 0.65 : 0),
-              0.25,
-              1.0,
+          if (hasWingDamage && this.repairWing) {
+            const minorRepairAdd = clamp(
+              Math.max((damage - 0.08) / 0.65, partFlags !== 0 ? 0.35 : 0) * 0.45,
+              0,
+              0.45,
             );
-            dur = Math.min(PIT_SERVICE_DURATION_SEC, baseTireDur + (PIT_SERVICE_DURATION_SEC - baseTireDur) * repairFrac);
+            dur = Math.min(PIT_SERVICE_DURATION_SEC, baseTireDur + PIT_WING_SWAP_SEC + minorRepairAdd);
+            this.wingSwapActive = true;
+          } else {
+            this.wingSwapActive = false;
           }
           this.state = "servicing";
           this.stopPrecisionGrade = grade;
           this.serviceDuration = +dur.toFixed(2);
           this.serviceRemaining = this.serviceDuration;
           this.serviceProgress = 0;
+          // Configure realistic ±0.10 s staggered 4-corner wheel-gun windows [FL, FR, RL, RR]
+          const tireWindow = Math.max(1.15, baseTireDur - 0.52);
+          const maxCornerEnd = Math.max(1.2, this.serviceDuration - 0.16);
+          const rot = this.pitVisits & 3;
+          for (let k = 0; k < 4; k++) {
+            const stag = CORNER_STAGGER_S[(k + rot) & 3];
+            const tStart = clamp(0.22 + (k & 1) * 0.03 + stag * 0.35, 0.14, 0.36);
+            const cDur = clamp(tireWindow + stag, 0.85, Math.max(0.85, maxCornerEnd - tStart));
+            this._cornerStart[k] = tStart;
+            this._cornerDur[k] = cDur;
+            this.cornerProg[k] = 0;
+          }
           this.unsafeReleaseHold = false;
           this.unsafeHoldElapsed = 0;
           this.onServiceStart?.(this.snapshot());
@@ -362,6 +618,12 @@ export class PitLaneManager {
     snap.serviceEnabled = this.serviceEnabled;
     snap.pitVisits = this.pitVisits;
     snap.sideOut = pl?.sideOut ?? 1;
+    snap.nextCompound = this.nextCompound;
+    snap.repairWing = this.repairWing;
+    snap.wingSwapActive = this.wingSwapActive;
+    snap.manualLimiter = this.manualLimiter;
+    snap.manualLimiterOn = this.manualLimiterOn;
+    snap.cornerProg = this.cornerProg;
     return snap;
   }
 }
