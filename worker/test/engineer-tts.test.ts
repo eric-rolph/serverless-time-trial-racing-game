@@ -149,6 +149,25 @@ describe("SOTA Emotional Race Engineer TTS (engineer-tts.ts)", () => {
     );
     expect(cfSpot?.voice).toBe("orion");
   });
+
+  it("bounds a hung Cloudflare Aura-2 binding call with the 8 s upstream timeout", async () => {
+    vi.useFakeTimers();
+    try {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const hung = { run: vi.fn(() => new Promise<unknown>(() => {})) };
+      const p = synthesizeEngineerVoice(
+        { text: "Box, box.", emotion: "calm", role: "engineer" },
+        { AI: hung as unknown as { run: typeof hung.run } },
+      );
+      await vi.advanceTimersByTimeAsync(8_001);
+      await expect(p).resolves.toBeNull();
+      expect(hung.run).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls.at(-1)?.[0])).toContain("timed out");
+      warn.mockRestore();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("RaceEngineerDirector — Default OFF, Conversational Persona & Neural Voice Cache", () => {
@@ -239,5 +258,52 @@ describe("RaceEngineerDirector — Default OFF, Conversational Persona & Neural 
     dir.setEnabled(false);
     expect(stopped).toHaveBeenCalled();
     expect(dir.notifySector(1, 3, 50)).toBeNull();
+  });
+
+  function makeRadioAudio() {
+    const events: string[] = [];
+    const audio = {
+      ctx: { currentTime: 1.0, decodeAudioData: vi.fn(async () => ({ duration: 1.2 })) },
+      playRadioVoiceBuffer: vi.fn(() => true),
+      stopRadioVoice: vi.fn(() => events.push("stop")),
+      playRadioClick: vi.fn((opening: boolean) => events.push(opening ? "open" : "close")),
+      setRadioDuck: vi.fn((active: boolean) => events.push(active ? "duck" : "unduck")),
+      playRadioChime: vi.fn(),
+    };
+    return { audio, events };
+  }
+
+  it("does not preempt the current transmission when no voice backend is available (no stuck duck)", async () => {
+    const { audio, events } = makeRadioAudio();
+    const fetchMock = vi.fn(() => new Promise<Response>(() => {}));
+    const dir = new RaceEngineerDirector({ onRadio: vi.fn(), audio, enabled: true, voiceEnabled: true, fetchImpl: fetchMock });
+    events.length = 0; // ignore constructor reset()
+    expect(dir.speakCue("Box this lap, box this lap.", ENGINEER_PRIORITY.COACHING)).toBe(true);
+    expect(dir.speaking).toBe(true);
+    // Neural TTS goes into backoff and there is no speechSynthesis in this runtime.
+    (dir as unknown as { _ttsBackoffUntilMs: number })._ttsBackoffUntilMs = Date.now() + 60_000;
+    expect(dir.speakCue("Car left!", ENGINEER_PRIORITY.SPOTTER)).toBe(false);
+    expect(events).not.toContain("stop");
+    expect(dir.speaking).toBe(true);
+    dir.cancelSpeech();
+    expect(dir.speaking).toBe(false);
+  });
+
+  it("fetch watchdog timeout never plays an orphan closing click or un-ducks an unopened transmission", async () => {
+    vi.useFakeTimers();
+    try {
+      const { audio, events } = makeRadioAudio();
+      const fetchMock = vi.fn(() => new Promise<Response>(() => {}));
+      const dir = new RaceEngineerDirector({ onRadio: vi.fn(), audio, enabled: true, voiceEnabled: true, fetchImpl: fetchMock });
+      events.length = 0; // ignore constructor reset()
+      expect(dir.speakCue("Gap to the car ahead is one point two.", ENGINEER_PRIORITY.COACHING)).toBe(true);
+      await vi.advanceTimersByTimeAsync(12_500);
+      expect(dir.speaking).toBe(false);
+      expect(events).not.toContain("close");
+      expect(events).not.toContain("open");
+      expect(events).not.toContain("unduck");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

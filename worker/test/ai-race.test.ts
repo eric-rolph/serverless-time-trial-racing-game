@@ -323,4 +323,70 @@ describe("Cloudflare Workers AI Race Director, Free-Tier Guard, Multi-Car Physic
     expect(callout.length).toBeLessThan(95);
     expect(callout.toLowerCase()).not.toContain("converges naturally");
   });
+
+  it("speaks like a real spotter/engineer: rotating short variants, correct blue-flag meaning, single VSC & final-lap calls", () => {
+    const track = parseTrack(trackBytes.buffer.slice(trackBytes.byteOffset, trackBytes.byteOffset + trackBytes.byteLength));
+    const onRadio = vi.fn();
+    const mgr = new AIRaceManager(track, { onRadio });
+    mgr.setupRace(null, { gridSize: 6, laps: 3, placementMode: "choose", chosenSlot: 1, skillMode: "adaptive", aggressionPreset: "realistic" });
+
+    // Grid callouts rotate between natural variants and stay concise
+    for (const p of [1, 2, 5]) {
+      const a = mgr.getGridRadioCallout(p);
+      const b = mgr.getGridRadioCallout(p);
+      expect(a).not.toBe(b);
+      for (const s of [a, b]) {
+        expect(s.length).toBeGreaterThan(10);
+        expect(s.length).toBeLessThan(95);
+      }
+    }
+
+    mgr.active = true;
+    mgr.phase = "racing";
+    onRadio.mockClear();
+
+    // VSC is announced exactly once (race-control radio); the spotter poll does not repeat it
+    expect(mgr.triggerVsc(10)).toBe(true);
+    expect(onRadio).toHaveBeenCalledTimes(1);
+    expect(mgr.pollSpotterEvent(50)).toBeNull();
+
+    // Final lap is called once
+    mgr._spotterFinalLapPending = true;
+    const fl = mgr.pollSpotterEvent(60);
+    expect(fl?.code).toBe("final_lap");
+    expect(fl.message.toLowerCase()).toMatch(/last lap|final lap/);
+    expect(mgr.pollSpotterEvent(70)).toBeNull();
+
+    // Blue flags are shown to the lapped backmarker ahead, who lets the player through
+    mgr.spotterState.blueFlagAhead = true;
+    mgr._spotterBlueFlagHold = 0.5;
+    const blue = mgr.pollSpotterEvent(80);
+    expect(blue?.code).toBe("blue_flag");
+    expect(blue.message).toMatch(/blue/i);
+    expect(blue.message).toMatch(/let you by|move over|blue flags out for him/i);
+    mgr.spotterState.blueFlagAhead = false;
+
+    // Car-left calls rotate (zero-GC counter into frozen arrays) and stay short
+    const lefts = new Set<string>();
+    let t = 100;
+    for (let i = 0; i < 3; i++) {
+      mgr.spotterState.carLeft = true;
+      mgr.spotterState.carRight = false;
+      mgr._spotterHadLeft = false;
+      mgr._spotterLeftHold = 0.5;
+      const ev = mgr.pollSpotterEvent(t);
+      expect(ev?.code).toBe("car_left");
+      expect(ev.message.length).toBeLessThan(40);
+      lefts.add(ev.message);
+      t += 5;
+    }
+    expect(lefts.size).toBe(3);
+
+    // No radio line leaks AI-difficulty mechanics or the old wrong blue-flag wording
+    const src = readFileSync(new URL("../public/js/ai-race.js", import.meta.url), "utf8");
+    expect(src).not.toContain("raising their corner speed");
+    expect(src).not.toContain("pack pace is stabilizing");
+    expect(src).not.toContain("backmarker yielding");
+    expect(src).not.toContain("match VSC delta");
+  });
 });

@@ -616,6 +616,8 @@ export class RaceEngineerDirector {
     this._speaking = false;
     this._speakingPriority = 0;
     this._speakWatchdog = null;
+    /** True between an opening squelch click/duck and its matching close (zero orphan close clicks). */
+    this._radioOpen = false;
     this._spokeInEmit = false;
     this._cachedVoice = null;
     this._voiceResolved = false;
@@ -819,14 +821,16 @@ export class RaceEngineerDirector {
     }
     this._speechToken++;
     const wasSpeaking = this._speaking;
+    const wasOpen = this._radioOpen;
     this._speaking = false;
     this._speakingPriority = 0;
+    this._radioOpen = false;
     this.audio?.stopRadioVoice?.();
     const synth = getSpeechSynth();
     if (synth) {
       try { synth.cancel(); } catch { /* ignore */ }
     }
-    if (wasSpeaking) {
+    if (wasSpeaking || wasOpen) {
       this._fireRadioDuck(false);
     }
   }
@@ -1103,6 +1107,11 @@ export class RaceEngineerDirector {
     if (!this.enabled) return null;
     const dur = Number.isFinite(pitSnap?.serviceDuration) ? pitSnap.serviceDuration.toFixed(1) : "2.5";
     const grade = pitSnap?.stopPrecisionGrade || "good";
+    // Name the compound actually fitted (never "slicks" when we just bolted on wets/inters).
+    const tyreLbl = normalizeCompoundLabel(
+      pitSnap?.nextCompound || pitSnap?.compound || this._cachedTel.compound,
+      this._cachedTel.wet,
+    ).toLowerCase();
     let msg;
     let emotion = "reassuring";
     if (grade === "pinpoint") {
@@ -1112,7 +1121,7 @@ export class RaceEngineerDirector {
       msg = `${dur} second stop — just a touch long on the marks, no worries, go get 'em on exit.`;
       emotion = "reassuring";
     } else {
-      msg = `Clean ${dur} second stop, well done. Take a couple corners to wake up the fresh slicks.`;
+      msg = `Clean ${dur} second stop, well done. Couple of corners to get some heat into those new ${tyreLbl}.`;
       emotion = "reassuring";
     }
     return this.emit("pit_complete", msg, ENGINEER_PRIORITY.TACTICAL, timeSec, { emotion, role: "engineer" });
@@ -1398,29 +1407,32 @@ export class RaceEngineerDirector {
     if (!this.enabled || !text || this.muted || (this.still && !isPreview) || !this.voiceEnabled) return false;
 
     const prio = clamp(Math.round(Number.isFinite(priority) ? priority : 1), 1, 5);
-    if (this._speaking) {
-      if (prio > this._speakingPriority || prio >= ENGINEER_PRIORITY.SPOTTER) {
-        if (this._speakWatchdog !== null) {
-          clearTimeout(this._speakWatchdog);
-          this._speakWatchdog = null;
-        }
-        if (this._activeAbort) {
-          try { this._activeAbort.abort(); } catch { /* ignore */ }
-          this._activeAbort = null;
-        }
-        this.audio?.stopRadioVoice?.();
-        const synth = getSpeechSynth();
-        if (synth) {
-          try { synth.cancel(); } catch { /* ignore */ }
-        }
-      } else {
-        return false;
-      }
+    if (this._speaking && !(prio > this._speakingPriority || prio >= ENGINEER_PRIORITY.SPOTTER)) {
+      return false;
     }
 
+    // Check voice availability BEFORE preempting: if neither neural TTS nor speechSynthesis can
+    // speak, leave the current transmission alone instead of killing it and stranding the duck.
     const useNeural = this._canUseNeuralTts();
     const synth = getSpeechSynth();
     if (!useNeural && !synth) return false;
+
+    if (this._speaking) {
+      if (this._speakWatchdog !== null) {
+        clearTimeout(this._speakWatchdog);
+        this._speakWatchdog = null;
+      }
+      if (this._activeAbort) {
+        try { this._activeAbort.abort(); } catch { /* ignore */ }
+        this._activeAbort = null;
+      }
+      this.audio?.stopRadioVoice?.();
+      if (synth) {
+        try { synth.cancel(); } catch { /* ignore */ }
+      }
+      // The preempted transmission stays "open" (duck held); the new cue either re-opens it or,
+      // if it never gets to speak, its finish() closes it exactly once.
+    }
 
     const token = ++this._speechToken;
     this._speaking = true;
@@ -1447,8 +1459,17 @@ export class RaceEngineerDirector {
       this._activeAbort = null;
       this._speaking = false;
       this._speakingPriority = 0;
+      // Only close what was opened: a fetch that times out before any audio (12 s watchdog)
+      // must not play an orphan closing click or un-duck someone else's transmission.
+      if (!this._radioOpen) return;
+      this._radioOpen = false;
       this._fireRadioDuck(false);
       if (fireClosingClick) this._fireRadioClick(false, clickSnap);
+    };
+    const openRadio = () => {
+      this._fireRadioDuck(true);
+      this._fireRadioClick(true, clickSnap);
+      this._radioOpen = true;
     };
 
     const armWatchdog = (ms) => {
@@ -1463,8 +1484,7 @@ export class RaceEngineerDirector {
 
     if (!useNeural) {
       armWatchdog(Math.max(5000, Math.min(11000, textStr.length * 105 + 2000)));
-      this._fireRadioDuck(true);
-      this._fireRadioClick(true, clickSnap);
+      openRadio();
       return this._speakFallbackBrowser(textStr, token, clickSnap, finish);
     }
 
@@ -1476,8 +1496,7 @@ export class RaceEngineerDirector {
       }
       const durMs = Math.max(1500, Math.min(14000, Math.ceil((audioBuffer.duration || 3) * 1000) + 1200));
       armWatchdog(durMs);
-      this._fireRadioDuck(true);
-      this._fireRadioClick(true, clickSnap);
+      openRadio();
       const started = this.audio.playRadioVoiceBuffer(audioBuffer, {
         pan: clickPan,
         preview: isPreview,
@@ -1534,8 +1553,7 @@ export class RaceEngineerDirector {
         // Seamless offline/unavailable fallback so toggling engineer ON always works even locally
         if (getSpeechSynth()) {
           armWatchdog(Math.max(5000, Math.min(11000, textStr.length * 105 + 2000)));
-          this._fireRadioDuck(true);
-          this._fireRadioClick(true, clickSnap);
+          openRadio();
           this._speakFallbackBrowser(textStr, token, clickSnap, finish);
         } else {
           finish(false);

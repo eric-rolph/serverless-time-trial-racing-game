@@ -183,6 +183,90 @@ export function computeCircuitDrsZones(track, precompGeom = null) {
   return zones;
 }
 
+// ---------------------------------------------------------------------------
+// Radio phrasebook: short, natural pit-wall / spotter lines with 2-4 rotating variants each.
+// Frozen arrays + a per-line Uint8Array counter (AIRaceManager._line) keep selection zero-GC.
+// Lines describe what the driver sees on track; they never mention AI difficulty mechanics.
+// ---------------------------------------------------------------------------
+const LINE_FINAL_LAP = 0;
+const LINE_THREE_WIDE = 1;
+const LINE_YELLOW = 2;
+const LINE_BLUE = 3;
+const LINE_CLEAR_LEFT = 4;
+const LINE_CLEAR_RIGHT = 5;
+const LINE_CAR_LEFT = 6;
+const LINE_CAR_RIGHT = 7;
+const LINE_TOW = 8;
+const LINE_GRID_POLE = 9;
+const LINE_GRID = 10;
+const LINE_FINAL_LEAD = 11;
+const LINE_FINAL_PODIUM = 12;
+const LINE_CONTACT = 13;
+const LINE_GOOD_LAP = 14;
+const LINE_SCRUFFY_LAP = 15;
+const LINE_LEADING = 16;
+const LINE_CHASING = 17;
+const LINE_COUNT = 18;
+
+const TWO_VARIANTS = Object.freeze([0, 1]);
+export const FINAL_LAP_LINES = Object.freeze([
+  "Final lap. Bring it home.",
+  "Last lap, mate. Keep it clean.",
+  "This is the last lap. Eyes up, no mistakes.",
+]);
+export const THREE_WIDE_LINES = Object.freeze([
+  "Three wide, three wide!",
+  "Cars both sides — hold your line.",
+  "Three wide, you're in the middle. Hold it.",
+]);
+export const YELLOW_LINES = Object.freeze([
+  "Yellow ahead, car stopped on track.",
+  "Yellow, yellow. Slow car ahead.",
+  "Careful, yellow flag. Someone's in trouble ahead.",
+]);
+// Blue flags are shown to the LAPPED car: the backmarker ahead has to let the player through.
+export const BLUE_FLAG_LINES = Object.freeze([
+  "Backmarker ahead, he's got blues. He'll let you by.",
+  "Lapped car ahead, blue flags out for him.",
+  "Traffic ahead. He's been shown blues, he'll move over.",
+]);
+export const CLEAR_LEFT_LINES = Object.freeze(["Clear left.", "You're clear left.", "Clear on the left."]);
+export const CLEAR_RIGHT_LINES = Object.freeze(["Clear right.", "You're clear right.", "Clear on the right."]);
+export const CAR_LEFT_LINES = Object.freeze(["Car left.", "Car left, car left.", "Left side, he's alongside."]);
+export const CAR_RIGHT_LINES = Object.freeze(["Car right.", "Car right, car right.", "Right side, he's alongside."]);
+export const TOW_LINES = Object.freeze([
+  "Nice tow. Stay in it.",
+  "You're in the tow, pull out late.",
+  "Good slipstream here, use it.",
+]);
+const GRID_POLE_LINES = Object.freeze([
+  "Pole position. Good launch, and cover the inside into Turn 1.",
+  "We're on pole. Nail the start and own Turn 1.",
+]);
+const FINAL_LAP_LEAD_LINES = Object.freeze([
+  "Last lap. Hit your marks and bring it home.",
+  "Final lap, you're leading. No heroics, just clean.",
+]);
+const FINAL_LAP_PODIUM_LINES = Object.freeze([
+  "Last lap. Stay close and look for the tow.",
+  "Final lap. Anything can happen, keep pushing.",
+]);
+const CONTACT_LINES = Object.freeze([
+  "Bit of contact there. Keep it clean, we need that front wing.",
+  "Careful wheel-to-wheel. Give them room on entry.",
+  "Easy on the contact, mate. No need to risk the wing.",
+]);
+const GOOD_LAP_LINES = Object.freeze([
+  "Good lap. That's the pace, keep it up.",
+  "Strong lap, mate. Keep doing exactly that.",
+  "Lovely, that's quick. More of the same.",
+]);
+const SCRUFFY_LAP_LINES = Object.freeze([
+  "Bit scruffy that lap. Reset, and focus on clean exits.",
+  "Lost a bit there. Smooth on the throttle out of the slow corners.",
+  "No drama. Settle in and get the exits right.",
+]);
+
 export const DEFAULT_RACE_SETTINGS = Object.freeze({
   sessionMode: "trial",       // "trial" | "ai_race"
   raceFormat: "straight",     // "qualify_race" | "straight"
@@ -749,6 +833,8 @@ export class AIRaceManager {
       lastEventTime: -999,
     };
     this._spotterEvent = { code: "", message: "", text: "", priority: 0, timeSec: 0 };
+    // Zero-GC per-line rotation counters (index into the frozen SPOTTER_LINES / ENGINEER_LINES arrays)
+    this._lineSeq = new Uint8Array(LINE_COUNT);
     this._resetSpotter();
   }
 
@@ -778,7 +864,6 @@ export class AIRaceManager {
     this._spotterAnnouncedThreeWide = false;
     this._spotterFinalLapPending = false;
     this._spotterFinalLapSent = false;
-    this._spotterVscPending = false;
     this._spotterLastAnyTime = -999;
     this._spotterLastThreeWide = -999;
     this._spotterLastLeft = -999;
@@ -1117,9 +1202,25 @@ export class AIRaceManager {
   /** Authentic F1 Race Engineer standing-grid radio briefing for the player's starting slot. */
   getGridRadioCallout(gridPos = this.playerGridSlot + 1) {
     const p = Math.max(1, Math.round(gridPos || 1));
-    if (p === 1) return "Pole position. Hold the clutch bite and defend the inside into Turn 1.";
-    if (p <= 3) return `P${p} on the grid. Watch the lights — clean launch into Turn 1.`;
-    return `P${p} on the grid. Keep your nose clean into Turn 1 and pick them off.`;
+    if (p === 1) return this._line(LINE_GRID_POLE, GRID_POLE_LINES);
+    const v = this._line(LINE_GRID, TWO_VARIANTS);
+    if (p <= 3) {
+      return v === 0
+        ? `P${p} on the grid. Eyes on the lights, and get a good launch.`
+        : `Starting P${p}. Clean getaway, and stay out of trouble into Turn 1.`;
+    }
+    return v === 0
+      ? `P${p} on the grid. Keep it clean into Turn 1, it's a long race.`
+      : `Starting P${p}. Survive the start, then we go hunting.`;
+  }
+
+  /** Zero-GC rotating variant pick: per-line counter indexing a frozen phrase array. */
+  _line(id, arr) {
+    const seq = this._lineSeq;
+    if (!seq) return arr[0];
+    const i = seq[id] % arr.length;
+    seq[id] = (seq[id] + 1) & 0xff;
+    return arr[i];
   }
 
   /** Zero-GC micro-sector cumulative reference time lookup along the track (seconds). */
@@ -1278,7 +1379,7 @@ export class AIRaceManager {
     this.vsc.targetSpeedMps = Math.max(20, avgRaceV * 0.62);
     this.vsc.ending = dur <= 3.5;
     this._vscEndingAnnounced = false;
-    this._spotterVscPending = true;
+    // (VSC radio is announced exactly once here; the spotter poll no longer repeats it.)
     this.spotterState.vscActive = true;
     this.onRadio?.("Virtual Safety Car is out — slow to the delta, and remember we've got a cheap pit window here.", "race-control");
     return true;
@@ -3211,21 +3312,33 @@ export class AIRaceManager {
           }
         }
         const lapsRem = Math.max(0, this.totalLaps - completedLap);
+        // The final-lap call is made once by the spotter poll (final_lap); don't stack a second
+        // "final lap" message on top of it when this fallback resolves before/after that poll.
+        const finalLapCalled = lapsRem === 1 && (this._spotterFinalLapSent || this._spotterFinalLapPending);
         let fallbackRadio;
-        if (lapsRem === 1 && playerPos === 1) {
-          fallbackRadio = "Final lap — place it cleanly on entry and bring it home.";
+        if (finalLapCalled) {
+          return;
+        } else if (lapsRem === 1 && playerPos === 1) {
+          fallbackRadio = this._line(LINE_FINAL_LEAD, FINAL_LAP_LEAD_LINES);
         } else if (lapsRem === 1 && playerPos <= 3) {
-          fallbackRadio = `P${playerPos} onto the final lap — get in the tow down the straight!`;
+          fallbackRadio = this._line(LINE_FINAL_PODIUM, FINAL_LAP_PODIUM_LINES);
         } else if (lapContactsSnapshot > 0) {
-          fallbackRadio = "Keep it clean wheel-to-wheel — protect the front wing on corner entry.";
+          fallbackRadio = this._line(LINE_CONTACT, CONTACT_LINES);
         } else if (localSkillDelta > 0.010) {
-          fallbackRadio = "Mega pace last lap — rivals are raising their corner speed to match.";
+          // Player clearly quicker than last lap: praise the lap, never reveal AI difficulty mechanics.
+          fallbackRadio = this._line(LINE_GOOD_LAP, GOOD_LAP_LINES);
         } else if (localSkillDelta < -0.010) {
-          fallbackRadio = "Smooth throttle on exits — pack pace is stabilizing for the midfield fight.";
+          fallbackRadio = this._line(LINE_SCRUFFY_LAP, SCRUFFY_LAP_LINES);
         } else if (playerPos === 1) {
-          fallbackRadio = `Leading by ${p2GapSec.toFixed(1)}s with ${lapsRem} to go — manage the fronts.`;
+          const gap = p2GapSec.toFixed(1);
+          fallbackRadio = (this._line(LINE_LEADING, TWO_VARIANTS) === 0)
+            ? `Gap to P2 is ${gap}. ${lapsRem} to go, look after the fronts.`
+            : `You're leading by ${gap}. ${lapsRem} laps left, keep it tidy.`;
         } else {
-          fallbackRadio = `P${playerPos}, ${leaderGapSec.toFixed(1)}s off the lead — hit your apexes and hunt the tow.`;
+          const gap = leaderGapSec.toFixed(1);
+          fallbackRadio = (this._line(LINE_CHASING, TWO_VARIANTS) === 0)
+            ? `P${playerPos}, ${gap} to the leader. Keep chipping away.`
+            : `P${playerPos}. Gap to the lead is ${gap} — clean laps, it'll come.`;
         }
         this.onRadio?.(fallbackRadio, "local-offline-fallback");
         return;
@@ -3439,16 +3552,11 @@ export class AIRaceManager {
     let msg = "";
     let priority = 0;
 
-    if (this._spotterVscPending) {
-      this._spotterVscPending = false;
-      code = "vsc_deployed";
-      msg = "Virtual Safety Car deployed — match VSC delta!";
-      priority = 3;
-    } else if (this._spotterFinalLapPending && !this._spotterFinalLapSent) {
+    if (this._spotterFinalLapPending && !this._spotterFinalLapSent) {
       this._spotterFinalLapPending = false;
       this._spotterFinalLapSent = true;
       code = "final_lap";
-      msg = "Final lap. Push now — bring it home.";
+      msg = this._line(LINE_FINAL_LAP, FINAL_LAP_LINES);
       priority = 3;
     } else if (
       spot.threeWide
@@ -3463,7 +3571,7 @@ export class AIRaceManager {
       this._spotterHadRight = true;
       this._spotterLastThreeWide = t;
       code = "three_wide";
-      msg = "Three wide! Hold your line, stay calm.";
+      msg = this._line(LINE_THREE_WIDE, THREE_WIDE_LINES);
       priority = 3;
     } else if (
       spot.yellowAhead
@@ -3473,7 +3581,7 @@ export class AIRaceManager {
     ) {
       this._spotterLastYellow = t;
       code = "yellow_ahead";
-      msg = "Yellow flag ahead — slow car on circuit.";
+      msg = this._line(LINE_YELLOW, YELLOW_LINES);
       priority = 3;
     } else if (
       spot.blueFlagAhead
@@ -3483,7 +3591,7 @@ export class AIRaceManager {
     ) {
       this._spotterLastBlueFlag = t;
       code = "blue_flag";
-      msg = "Blue flag — backmarker yielding ahead.";
+      msg = this._line(LINE_BLUE, BLUE_FLAG_LINES);
       priority = 2;
     } else if (
       this._spotterHadLeft
@@ -3493,7 +3601,7 @@ export class AIRaceManager {
     ) {
       this._spotterHadLeft = false;
       code = "clear_left";
-      msg = "Clear left.";
+      msg = this._line(LINE_CLEAR_LEFT, CLEAR_LEFT_LINES);
       priority = 2;
     } else if (
       this._spotterHadRight
@@ -3503,7 +3611,7 @@ export class AIRaceManager {
     ) {
       this._spotterHadRight = false;
       code = "clear_right";
-      msg = "Clear right.";
+      msg = this._line(LINE_CLEAR_RIGHT, CLEAR_RIGHT_LINES);
       priority = 2;
     } else if (
       spot.carLeft
@@ -3516,7 +3624,7 @@ export class AIRaceManager {
       this._spotterHadLeft = true;
       this._spotterLastLeft = t;
       code = "car_left";
-      msg = "Car left — hold your line.";
+      msg = this._line(LINE_CAR_LEFT, CAR_LEFT_LINES);
       priority = 2;
     } else if (
       spot.carRight
@@ -3529,7 +3637,7 @@ export class AIRaceManager {
       this._spotterHadRight = true;
       this._spotterLastRight = t;
       code = "car_right";
-      msg = "Car right — leave him space.";
+      msg = this._line(LINE_CAR_RIGHT, CAR_RIGHT_LINES);
       priority = 2;
     } else if (
       spot.slipstreamTow
@@ -3541,7 +3649,7 @@ export class AIRaceManager {
     ) {
       this._spotterLastDraft = t;
       code = "slipstream";
-      msg = "In the tow — look for the exit run.";
+      msg = this._line(LINE_TOW, TOW_LINES);
       priority = 1;
     }
 

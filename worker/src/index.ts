@@ -192,6 +192,63 @@ function isAllowedWsOrigin(request: Request, reqUrl: URL): boolean {
   }
 }
 
+/**
+ * Origin policy for paid/credentialed browser APIs (engineer TTS). Stricter than the WS policy:
+ * same host, local dev (localhost / 127.0.0.1 / [::1]), or a sibling Worker on the SAME
+ * `<account>.workers.dev` subdomain (preview URLs). Arbitrary third-party `*.workers.dev`
+ * origins are rejected so other sites cannot proxy our TTS keys.
+ *
+ * Returns the origin to echo, `null` when no Origin header was sent (non-browser client,
+ * covered by the rate limiter), or `false` when the origin is disallowed.
+ */
+export function allowedApiOrigin(request: Request, reqUrl: URL): string | null | false {
+  const origin = request.headers.get("origin");
+  if (!origin) return null;
+  try {
+    const o = new URL(origin);
+    if (o.protocol !== "https:" && o.protocol !== "http:") return false;
+    if (o.host === reqUrl.host) return origin;
+    if (o.hostname === "localhost" || o.hostname === "127.0.0.1" || o.hostname === "[::1]") return origin;
+    if (reqUrl.hostname.endsWith(".workers.dev") && o.protocol === "https:") {
+      const account = reqUrl.hostname.split(".").slice(-3).join(".");
+      if (o.hostname.endsWith(`.${account}`)) return origin;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/** Read a request body as text, aborting once more than `maxBytes` have streamed in. */
+async function readBodyCapped(request: Request, maxBytes: number): Promise<string | null> {
+  if (!request.body) return "";
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      try {
+        await reader.cancel();
+      } catch {
+        // ignore
+      }
+      return null;
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) {
+    out.set(c, off);
+    off += c.byteLength;
+  }
+  return new TextDecoder().decode(out);
+}
+
 function clientIp(request: Request): string | null {
   return (
     request.headers.get("cf-connecting-ip") ??
@@ -1059,6 +1116,22 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
     async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
       const url = new URL(request.url);
 
+      if (request.method === "OPTIONS" && url.pathname === "/api/engineer/speak") {
+        const origin = allowedApiOrigin(request, url);
+        if (origin === false) {
+          return new Response(null, { status: 403, headers: { vary: "Origin", ...SECURITY_HEADERS } });
+        }
+        const h: Record<string, string> = {
+          "access-control-allow-methods": "POST, OPTIONS",
+          "access-control-allow-headers": "content-type",
+          "access-control-max-age": "600",
+          vary: "Origin",
+          ...SECURITY_HEADERS,
+        };
+        if (origin) h["access-control-allow-origin"] = origin;
+        return new Response(null, { status: 204, headers: h });
+      }
+
       if (request.method === "OPTIONS") {
         return new Response(null, {
           status: 204,
@@ -1225,35 +1298,39 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
         }
 
         case "/api/engineer/speak": {
-          if (request.method === "OPTIONS") {
-            return new Response(null, {
-              status: 204,
-              headers: {
-                "access-control-allow-origin": "*",
-                "access-control-allow-methods": "POST, OPTIONS",
-                "access-control-allow-headers": "content-type",
-                ...SECURITY_HEADERS,
-              },
-            });
+          // (OPTIONS preflight for this route is answered above, before the generic handler.)
+          // Paid TTS keys: only our own origin (or local dev) may call this from a browser.
+          const allowedOrigin = allowedApiOrigin(request, url);
+          const corsHeaders: Record<string, string> = allowedOrigin
+            ? { "access-control-allow-origin": allowedOrigin, vary: "Origin" }
+            : { vary: "Origin" };
+          const sj = (obj: unknown, status: number, extra: Record<string, string> = {}): Response => {
+            const r = json(obj, status, { ...corsHeaders, ...extra });
+            if (!allowedOrigin) r.headers.delete("access-control-allow-origin");
+            return r;
+          };
+          if (allowedOrigin === false) return sj({ error: "origin_not_allowed" }, 403);
+          if (request.method !== "POST") return sj({ error: "POST only" }, 405);
+          const clHeader = request.headers.get("content-length");
+          if (clHeader !== null) {
+            const cl = Number(clHeader);
+            if (Number.isFinite(cl) && cl > 1024) return sj({ error: "payload_too_large" }, 413);
           }
-          if (request.method !== "POST") return json({ error: "POST only" }, 405);
-          const cl = Number(request.headers.get("content-length") ?? "0");
-          if (Number.isFinite(cl) && cl > 1024) return json({ error: "payload_too_large" }, 413);
-          const rawBody = await request.text();
-          if (rawBody.length > 1024) return json({ error: "payload_too_large" }, 413);
+          const rawBody = await readBodyCapped(request, 1024);
+          if (rawBody === null) return sj({ error: "payload_too_large" }, 413);
           let payload: { text?: unknown; emotion?: unknown; role?: unknown };
           try {
             payload = JSON.parse(rawBody) as { text?: unknown; emotion?: unknown; role?: unknown };
           } catch {
-            return json({ error: "invalid_json" }, 400);
+            return sj({ error: "invalid_json" }, 400);
           }
           const text = sanitizeEngineerText(payload?.text);
-          if (!text) return json({ error: "empty_text" }, 400);
+          if (!text) return sj({ error: "empty_text" }, 400);
           const emotion = normalizeEmotion(payload?.emotion);
           const role = normalizeRole(payload?.role);
           const status = getEngineerTtsStatus(env);
           if (!status.available) {
-            return json({ error: "tts_unavailable", provider: "browser-fallback" }, 503);
+            return sj({ error: "tts_unavailable", provider: "browser-fallback" }, 503);
           }
 
           // Edge cache by SHA-256(provider + voice hints + emotion + role + text) to slash repeat TTS cost & latency
@@ -1275,26 +1352,30 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
               if (cached) {
                 const hitHeaders = new Headers(cached.headers);
                 hitHeaders.set("x-tts-cache", "hit");
-                hitHeaders.set("access-control-allow-origin", "*");
+                hitHeaders.set("vary", "Origin");
+                if (allowedOrigin) hitHeaders.set("access-control-allow-origin", allowedOrigin);
+                else hitHeaders.delete("access-control-allow-origin");
                 return new Response(cached.body, { status: 200, headers: hitHeaders });
               }
             } catch { /* ignore local test Cache API quirks */ }
           }
 
+          // Always rate-limit synthesis: the ledger DO when bound, otherwise the per-isolate fallback.
           const ledger = createLedgerClient(env.REFEREE_LEDGER);
           const ip = clientIp(request);
-          if (ledger && ip) {
+          let ipHash: string | null = null;
+          if (ip) {
             const secret = await resolveSessionSecret(env.LEADERBOARD, env.SESSION_SECRET, ledger);
-            const ipHash = await computeIpSubnetHash(secret, ip);
-            const rl = await checkRateLimit(ledger, `rl:tts:ip:${ipHash}`, 30, 60_000);
-            if (!rl.allowed) {
-              return json({ error: "rate_limited" }, 429, { "retry-after": String(Math.ceil(rl.retryAfterMs / 1000)) });
-            }
+            ipHash = await computeIpSubnetHash(secret, ip);
+          }
+          const rl = await checkRateLimit(ledger, `rl:tts:ip:${ipHash ?? "noip"}`, 30, 60_000);
+          if (!rl.allowed) {
+            return sj({ error: "rate_limited" }, 429, { "retry-after": String(Math.ceil(rl.retryAfterMs / 1000)) });
           }
 
           const synthesized = await synthesizeEngineerVoice({ text, emotion, role }, env);
           if (!synthesized) {
-            return json({ error: "tts_synthesis_failed" }, 502);
+            return sj({ error: "tts_synthesis_failed" }, 502);
           }
           const respHeaders: Record<string, string> = {
             "content-type": synthesized.contentType,
@@ -1302,13 +1383,21 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
             "x-tts-provider": synthesized.provider,
             "x-tts-voice": synthesized.voice,
             "x-tts-cache": "miss",
-            "access-control-allow-origin": "*",
+            vary: "Origin",
             ...SECURITY_HEADERS,
           };
+          if (allowedOrigin) respHeaders["access-control-allow-origin"] = allowedOrigin;
           const outRes = new Response(synthesized.audio.slice().buffer, { status: 200, headers: respHeaders });
-          if (edgeCache) {
+          // Only cache under this key when the provider that answered is the one the key names;
+          // a cascade fallback (e.g. ElevenLabs down -> Aura-2) must not poison the premium entry.
+          if (edgeCache && synthesized.provider === status.activeProvider) {
             try {
-              ctx.waitUntil(edgeCache.put(cacheReq, outRes.clone()));
+              // Store an origin-neutral copy; the per-request CORS headers are re-applied on hit.
+              const stored = outRes.clone();
+              const storedHeaders = new Headers(stored.headers);
+              storedHeaders.delete("access-control-allow-origin");
+              storedHeaders.delete("vary");
+              ctx.waitUntil(edgeCache.put(cacheReq, new Response(stored.body, { status: 200, headers: storedHeaders })));
             } catch { /* ignore */ }
           }
           return outRes;
