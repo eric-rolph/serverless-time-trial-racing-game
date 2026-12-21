@@ -1280,7 +1280,7 @@ export class AIRaceManager {
     this._vscEndingAnnounced = false;
     this._spotterVscPending = true;
     this.spotterState.vscActive = true;
-    this.onRadio?.("Virtual Safety Car deployed — slow to VSC delta. Cheap pit window open!", "race-control");
+    this.onRadio?.("Virtual Safety Car is out — slow to the delta, and remember we've got a cheap pit window here.", "race-control");
     return true;
   }
 
@@ -1818,14 +1818,14 @@ export class AIRaceManager {
         this.vsc.ending = this.vsc.remainingSec > 0 && this.vsc.remainingSec <= 3.5;
         if (this.vsc.ending && !this._vscEndingAnnounced) {
           this._vscEndingAnnounced = true;
-          this.onRadio?.("VSC ending — prepare for green flag!", "race-control");
+          this.onRadio?.("VSC ending any second now — get ready to go back to racing speed.", "race-control");
         }
         if (this.vsc.remainingSec <= 0) {
           this.vsc.active = false;
           this.vsc.ending = false;
           this.vsc.targetSpeedMps = 0;
           this._vscCooldownSec = 35.0;
-          this.onRadio?.("Green flag, VSC ended — push now!", "race-control");
+          this.onRadio?.("Green flag, VSC is over — push now!", "race-control");
         }
       }
     }
@@ -2017,22 +2017,22 @@ export class AIRaceManager {
               c.pitCrossedSF = false;
               c.pitPrevAlong = (c.pos[0] - this.pitLane.base[0]) * this.pitLane.th0[0] + (c.pos[2] - this.pitLane.base[2]) * this.pitLane.th0[2];
               if (wantDamagePit) {
-                this.onRadio?.(`${prof.code} is boxing for front-wing repairs — pit lane traffic ahead.`, "pit-control");
+                this.onRadio?.(`${prof.code} is diving in for a new front wing — watch for pit-lane traffic.`, "pit-control");
               } else if (wantWeatherPit) {
                 this._pitCarsPerLap[lapSlot]++;
-                this.onRadio?.(`${prof.code} is boxing for ${this.wet ? "Wets" : "Slicks"} — weather crossover!`, "pit-control");
+                this.onRadio?.(`${prof.code} is boxing for ${this.wet ? "Wets" : "Slicks"} — track's right on the crossover.`, "pit-control");
               } else if (wantCoverPit) {
                 this._pitCarsPerLap[lapSlot]++;
-                this.onRadio?.(`${prof.code} is boxing to cover your undercut!`, "pit-control");
+                this.onRadio?.(`${prof.code} just pitted to cover your undercut — push on the in-lap!`, "pit-control");
               } else if (wantVscPit) {
                 this._pitCarsPerLap[lapSlot]++;
-                this.onRadio?.(`${prof.code} dives into the pits under VSC for a cheap stop!`, "pit-control");
+                this.onRadio?.(`${prof.code} jumped into the pits under the VSC for a cheap stop.`, "pit-control");
               } else {
                 this._pitCarsPerLap[lapSlot]++;
                 const gapToPlayer = Math.abs(this._timeGapSec(c.totalDist, this.playerTotalDist));
                 if (gapToPlayer < 8.5) {
                   const nextCompName = c.compound === "S" ? "Mediums" : "Softs";
-                  this.onRadio?.(`${prof.code} is boxing for fresh ${nextCompName} — watch the undercut.`, "pit-control");
+                  this.onRadio?.(`${prof.code} just boxed for fresh ${nextCompName} — watch out for the undercut.`, "pit-control");
                 }
               }
             }

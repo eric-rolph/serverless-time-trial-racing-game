@@ -3808,10 +3808,12 @@ function buildCrowdAccessoryGeos() {
   };
 }
 
-/** Attach true joint-pivoted articulated GPU crowd shader (natural gaze + elevPitch + passing wave + cheer swell + wardrobe/flag atlases). */
-function applyCrowdArticulatedShader(mat, windUniform, carPosUniform, cacheKey = "ApexCrowdArticulated2026_v4", options = null, cheerUniform = null) {
+/** Attach true joint-pivoted articulated GPU crowd shader (natural gaze + elevPitch + phase-continuous event-driven flag waving + cheer swell). */
+function applyCrowdArticulatedShader(mat, windUniform, carPosUniform, cacheKey = "ApexCrowdArticulated2026_v4", options = null, cheerUniform = null, flagPhaseUniform = null, flagModeUniform = null) {
   const atlasMode = options?.atlasMode || null;
   const uCheer = cheerUniform || { value: 0 };
+  const uFlagPhase = flagPhaseUniform || windUniform;
+  const uFlagModeRef = flagModeUniform || { value: 0 };
   mat.customProgramCacheKey = () => cacheKey;
   mat.onBeforeCompile = (shader) => {
     applyWorldAtmosphere?.(shader, {
@@ -3825,6 +3827,8 @@ function applyCrowdArticulatedShader(mat, windUniform, carPosUniform, cacheKey =
     shader.uniforms.uWindTime = windUniform;
     shader.uniforms.uCarPos = carPosUniform;
     shader.uniforms.uCrowdCheer = uCheer;
+    shader.uniforms.uCrowdFlagPhase = uFlagPhase;
+    shader.uniforms.uFlagMode = uFlagModeRef;
 
     const extraVertDecl = atlasMode === "shirt"
       ? "\nvarying float vCrowdAO;"
@@ -3837,6 +3841,8 @@ function applyCrowdArticulatedShader(mat, windUniform, carPosUniform, cacheKey =
 uniform float uWindTime;
 uniform vec3 uCarPos;
 uniform float uCrowdCheer;
+uniform float uCrowdFlagPhase;
+uniform float uFlagMode;
 attribute vec4 aAnim;
 attribute vec3 aPivot;
 attribute vec4 aCrowd;${extraVertDecl}
@@ -3940,14 +3946,26 @@ void apexEvalCrowd(in vec3 inPos, in vec3 inNrm, in mat4 instMat, out vec3 outPo
     return;
   }
 
+  // Event-driven crowd flag & cheer energy:
+  //   - Calm idle when car is far and nothing is happening
+  //   - Respectful lull under Yellow caution (uFlagMode == 2)
+  //   - Proud wave as car approaches/passes or during overtakes/ghost-beats/PB/Checkered flag!
+  // Phase is strictly CPU-integrated (uCrowdFlagPhase), NEVER t * dynamicUniform,
+  // eliminating t * dRate/dt phase-windup hyper-speed glitches at any session time!
+  float isYellowCalm = smoothstep(1.5, 2.0, uFlagMode) * (1.0 - smoothstep(2.5, 3.0, uFlagMode));
+  float isCheckered = smoothstep(2.5, 3.0, uFlagMode);
+  float flagAction = clamp((0.35 + 0.65 * passWave) * carNear * 0.72 + uCrowdCheer * 0.90 + isCheckered * 0.85, 0.0, 1.15) * (1.0 - 0.85 * isYellowCalm);
+  float flagPh = uCrowdFlagPhase * (0.86 + cSeed * 0.28) + phaseOff * 17.0;
+
   // 1a. Flag cloth aerodynamic ripple (local space BEFORE right-arm flagpole swing!)
+  // Gentle ambient breeze at idle -> proud billowing fabric when waving, zero hyper-speed blur!
   if (motionType > 5.5) {
     float clothU = aAnim.z;
-    float waveSpd = 9.4 + cSeed * 3.4 + 3.0 * cExcite;
-    float flutter = sin(t * waveSpd - clothU * 5.6 + cSeed * 31.4) * 0.075
-                  + sin(t * (waveSpd * 1.73) - clothU * 9.2 + phaseOff * 11.0) * 0.026;
-    pos.z += flutter * clothU * (0.65 + 0.55 * cExcite);
-    pos.y += cos(t * (waveSpd * 0.85) - clothU * 4.4 + cSeed * 17.2) * 0.024 * clothU;
+    float breezePh = t * (2.5 + cSeed * 0.85) + uCrowdFlagPhase * 0.85;
+    float flutter = sin(breezePh - clothU * 4.8 + cSeed * 31.4) * (0.028 + 0.044 * flagAction)
+                  + sin(breezePh * 1.62 - clothU * 7.6 + phaseOff * 11.0) * (0.009 + 0.017 * flagAction);
+    pos.z += flutter * clothU;
+    pos.y += (cos(breezePh * 0.88 - clothU * 3.8 + cSeed * 17.2) * (0.011 + 0.014 * flagAction) - 0.032 * (1.0 - 0.65 * flagAction)) * clothU;
   }
 
   // 1b. Head, hair, cap & eyewear clean neck-pivoted rotation (zero vertical stretching!)
@@ -3997,40 +4015,41 @@ void apexEvalCrowd(in vec3 inPos, in vec3 inNrm, in mat4 instMat, out vec3 outPo
       yaw = (headYaw * 0.62 + sin(t * 1.1 + cSeed * 19.0) * 0.020) * w;
       pitch = (headPitch * 0.55 + sin(t * 1.7 + phaseOff * 13.0) * 0.016) * w;
     } else if (poseType < 3.5) {
-      // Pose 3: Standing single-arm fist-pump / cheer!
-      float pumpRate = 4.1 + cSeed * 2.2;
-      float pumpW = sin(t * pumpRate + phaseOff * 19.0);
-      float pumpW2 = cos(t * (pumpRate * 0.5) + cSeed * 11.0);
-      float amp = 0.45 + 0.55 * clamp(cExcite, 0.0, 1.25);
+      // Pose 3: Standing single-arm fist-pump — calm idle sway, pumps energetically on pass/cheer!
+      float pumpPh = uCrowdFlagPhase * (1.05 + cSeed * 0.32) + phaseOff * 19.0;
+      float pumpW = sin(pumpPh);
+      float pumpW2 = cos(pumpPh * 0.5 + cSeed * 11.0);
+      float amp = (0.14 + 0.82 * clamp(cExcite * 0.72, 0.0, 1.15)) * (1.0 - 0.72 * isYellowCalm);
       if (aAnim.y > 0.01) {
-        pitch = (-0.16 + pumpW * 0.24) * amp * aAnim.y;
-        roll = (pumpW * 0.20 + pumpW2 * 0.12) * amp * aAnim.y;
+        pitch = (-0.08 * amp - 0.08 * flagAction + pumpW * 0.22 * amp) * aAnim.y;
+        roll = (pumpW * 0.18 + pumpW2 * 0.10) * amp * aAnim.y;
       } else {
-        pitch = (-pumpW * 0.06) * amp * aAnim.x;
+        pitch = (-pumpW * 0.05) * amp * aAnim.x;
         roll = (-pumpW * 0.04) * amp * aAnim.x;
       }
     } else if (poseType < 4.5) {
-      // Pose 4: Standing double-arm V-cheer waving vigorously!
-      float waveRate = 3.8 + cSeed * 2.3;
-      float amp = 0.48 + 0.58 * clamp(cExcite, 0.0, 1.25);
+      // Pose 4: Standing double-arm V-cheer — relaxed at idle, rises into big cheer on racing moments!
+      float cheerPh = uCrowdFlagPhase * (0.98 + cSeed * 0.30) + phaseOff * 21.0;
+      float amp = (0.14 + 0.84 * clamp(cExcite * 0.72, 0.0, 1.15)) * (1.0 - 0.75 * isYellowCalm);
       if (aAnim.x > 0.01) {
-        float lw = sin(t * waveRate + phaseOff * 21.0);
-        roll = (lw * 0.28 + 0.06 * carNear) * amp * aAnim.x;
-        pitch = cos(t * (waveRate * 0.9) + cSeed * 13.0) * 0.14 * amp * aAnim.x;
+        float lw = sin(cheerPh);
+        roll = (lw * 0.24 + 0.05 * carNear) * amp * aAnim.x;
+        pitch = cos(cheerPh * 0.85 + cSeed * 13.0) * 0.12 * amp * aAnim.x;
       } else {
-        float rw = sin(t * waveRate + phaseOff * 21.0 + 0.55);
-        roll = (-rw * 0.28 - 0.06 * carNear) * amp * aAnim.y;
-        pitch = cos(t * (waveRate * 0.9) + cSeed * 13.0 + 0.4) * 0.14 * amp * aAnim.y;
+        float rw = sin(cheerPh + 0.55);
+        roll = (-rw * 0.24 - 0.05 * carNear) * amp * aAnim.y;
+        pitch = cos(cheerPh * 0.85 + cSeed * 13.0 + 0.4) * 0.12 * amp * aAnim.y;
       }
     } else {
-      // Pose 5: Team flag figure-8 sweep around right shoulder pivot!
-      float flagRate = 2.6 + cSeed * 1.4 + 0.85 * carNear;
-      float amp = 0.55 + 0.55 * clamp(cExcite, 0.0, 1.25);
+      // Pose 5: Event-driven team flag wave around right shoulder pivot (phase-continuous, realistic human tempo!)
+      // Idle: relaxed resting sway; Passing car: steady rhythmic wave; Big cheer/checkered: proud full-arc wave; Yellow: lowered calm.
+      float waveAmp = 0.14 + 0.86 * clamp(flagAction, 0.0, 1.15);
+      float restDroop = -0.10 * (1.0 - clamp(flagAction, 0.0, 1.0)) - 0.16 * isYellowCalm;
       if (aAnim.y > 0.01) {
-        roll = sin(t * flagRate + phaseOff * 17.0) * 0.34 * amp * aAnim.y;
-        pitch = sin(t * (flagRate * 2.0) + phaseOff * 17.0) * 0.14 * amp * aAnim.y;
+        roll = sin(flagPh) * 0.34 * waveAmp * aAnim.y;
+        pitch = (restDroop + sin(flagPh * 1.0 + 1.15) * 0.10 * waveAmp) * aAnim.y;
       } else {
-        pitch = sin(t * flagRate + cSeed * 9.0) * 0.05 * aAnim.x;
+        pitch = sin(flagPh + cSeed * 9.0) * 0.04 * waveAmp * aAnim.x;
       }
     }
 
@@ -4158,7 +4177,7 @@ vFlagIsCloth = step(5.5, aAnim.w);
 }
 
 /** Build shared crowd textures, PBR materials, and sculpted geometry templates ONCE per circuit. */
-function createCrowdAssets(windUniform, carPosUniform, crowdCheerUniform = null) {
+function createCrowdAssets(windUniform, carPosUniform, crowdCheerUniform = null, crowdFlagPhaseUniform = null, flagModeUniform = null) {
   const fabric = createCrowdFabricTextures();
   const faceMap = createCrowdFaceTexture();
   const hairTex = createCrowdHairTextures();
@@ -4166,6 +4185,8 @@ function createCrowdAssets(windUniform, carPosUniform, crowdCheerUniform = null)
   const uTime = windUniform || { value: 0 };
   const uCar = carPosUniform || { value: new THREE.Vector3(0, 0, 0) };
   const uCheer = crowdCheerUniform || { value: 0 };
+  const uFlagPhase = crowdFlagPhaseUniform || uTime;
+  const uFlagMode = flagModeUniform || { value: 0 };
 
   const seatMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -4194,7 +4215,7 @@ function createCrowdAssets(windUniform, carPosUniform, crowdCheerUniform = null)
     roughness: 1.0,
     metalness: 0.02,
     vertexColors: true,
-  }), uTime, uCar, "ApexCrowdShirtArticulated2026_v4", { atlasMode: "shirt" }, uCheer);
+  }), uTime, uCar, "ApexCrowdShirtArticulated2026_v4", { atlasMode: "shirt" }, uCheer, uFlagPhase, uFlagMode);
 
   const pantsMat = applyCrowdArticulatedShader(new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -4203,7 +4224,7 @@ function createCrowdAssets(windUniform, carPosUniform, crowdCheerUniform = null)
     roughness: 0.88,
     metalness: 0.02,
     vertexColors: true,
-  }), uTime, uCar, "ApexCrowdArticulated2026_v4", null, uCheer);
+  }), uTime, uCar, "ApexCrowdArticulated2026_v4", null, uCheer, uFlagPhase, uFlagMode);
 
   const skinMat = applyCrowdArticulatedShader(new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -4211,14 +4232,14 @@ function createCrowdAssets(windUniform, carPosUniform, crowdCheerUniform = null)
     roughness: 0.72,
     metalness: 0.0,
     vertexColors: true,
-  }), uTime, uCar, "ApexCrowdArticulated2026_v4", null, uCheer);
+  }), uTime, uCar, "ApexCrowdArticulated2026_v4", null, uCheer, uFlagPhase, uFlagMode);
 
   const capMat = applyCrowdArticulatedShader(new THREE.MeshStandardMaterial({
     color: 0xffffff,
     roughness: 0.80,
     metalness: 0.02,
     vertexColors: true,
-  }), uTime, uCar, "ApexCrowdArticulated2026_v4", null, uCheer);
+  }), uTime, uCar, "ApexCrowdArticulated2026_v4", null, uCheer, uFlagPhase, uFlagMode);
 
   const hairMat = applyCrowdArticulatedShader(new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -4228,7 +4249,7 @@ function createCrowdAssets(windUniform, carPosUniform, crowdCheerUniform = null)
     roughness: 0.62,
     metalness: 0.04,
     vertexColors: true,
-  }), uTime, uCar, "ApexCrowdHairArticulated2026_v4", null, uCheer);
+  }), uTime, uCar, "ApexCrowdHairArticulated2026_v4", null, uCheer, uFlagPhase, uFlagMode);
 
   const flagMat = applyCrowdArticulatedShader(new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -4237,14 +4258,14 @@ function createCrowdAssets(windUniform, carPosUniform, crowdCheerUniform = null)
     metalness: 0.02,
     side: THREE.DoubleSide,
     vertexColors: true,
-  }), uTime, uCar, "ApexCrowdFlagArticulated2026_v4", { atlasMode: "flag" }, uCheer);
+  }), uTime, uCar, "ApexCrowdFlagArticulated2026_v4", { atlasMode: "flag" }, uCheer, uFlagPhase, uFlagMode);
 
   const accessoryMat = applyCrowdArticulatedShader(new THREE.MeshStandardMaterial({
     color: 0xffffff,
     roughness: 0.24,
     metalness: 0.26,
     vertexColors: true,
-  }), uTime, uCar, "ApexCrowdArticulated2026_v4", null, uCheer);
+  }), uTime, uCar, "ApexCrowdArticulated2026_v4", null, uCheer, uFlagPhase, uFlagMode);
 
   const phoneScreenMat = applyCrowdArticulatedShader(new THREE.MeshStandardMaterial({
     color: 0x182536,
@@ -4253,7 +4274,7 @@ function createCrowdAssets(windUniform, carPosUniform, crowdCheerUniform = null)
     roughness: 0.16,
     metalness: 0.08,
     vertexColors: true,
-  }), uTime, uCar, "ApexCrowdArticulated2026_v4", null, uCheer);
+  }), uTime, uCar, "ApexCrowdArticulated2026_v4", null, uCheer, uFlagPhase, uFlagMode);
 
   const farMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -4275,19 +4296,22 @@ function createCrowdAssets(windUniform, carPosUniform, crowdCheerUniform = null)
     shader.uniforms.uWindTime = uTime;
     shader.uniforms.uCarPos = uCar;
     shader.uniforms.uCrowdCheer = uCheer;
+    shader.uniforms.uCrowdFlagPhase = uFlagPhase;
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", `#include <common>
 uniform float uWindTime;
 uniform vec3 uCarPos;
 uniform float uCrowdCheer;
+uniform float uCrowdFlagPhase;
 attribute float aFarMask;`)
       .replace("#include <begin_vertex>", `#include <begin_vertex>
 vec3 farWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
 float fSeed = fract(sin(dot(floor(position.xz * 1.5), vec2(12.9898, 78.233))) * 43758.5453);
 float fCarNear = 1.0 - smoothstep(14.0, 62.0, length(farWPos.xz - uCarPos.xz));
-float fWave = max(0.0, sin(uWindTime * (3.2 + fSeed * 3.0 + uCrowdCheer * 2.4) + fSeed * 40.0 + position.x * 0.22));
-transformed.y += fWave * (0.016 + 0.044 * fCarNear + 0.068 * uCrowdCheer) * aFarMask;
-transformed.x += sin(uWindTime * (2.2 + fSeed * 2.0 + uCrowdCheer * 1.8) + fSeed * 19.0) * (0.010 + 0.022 * fCarNear + 0.032 * uCrowdCheer) * aFarMask;`);
+float fPhase = uCrowdFlagPhase * (0.95 + fSeed * 0.45) + fSeed * 40.0 + position.x * 0.22;
+float fWave = max(0.0, sin(fPhase));
+transformed.y += fWave * (0.005 + 0.036 * fCarNear + 0.058 * uCrowdCheer) * aFarMask;
+transformed.x += sin(fPhase * 0.72 + fSeed * 19.0) * (0.004 + 0.018 * fCarNear + 0.028 * uCrowdCheer) * aFarMask;`);
   };
 
   return {
@@ -7731,6 +7755,10 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   const windUniform = { value: 0 };
   const carPosUniform = { value: new THREE.Vector3(0, 0, 0) };
   const crowdCheerUniform = { value: 0 };
+  const flagModeUniform = { value: 0.0 };
+  const crowdFlagPhaseUniform = { value: 0.0 };
+  const marshalPhaseUniform = { value: 0.0 };
+  let explicitFlagMode = null;
   const grandstands = [];
   const fenceRipple = {
     pos: { value: new THREE.Vector3(0, -9999, 0) },
@@ -8064,7 +8092,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       });
 
       const boxGeo = new THREE.BoxGeometry(1, 1, 1);
-      const crowdAssets = createCrowdAssets(windUniform, carPosUniform, crowdCheerUniform);
+      const crowdAssets = createCrowdAssets(windUniform, carPosUniform, crowdCheerUniform, crowdFlagPhaseUniform, flagModeUniform);
 
       for (const sd of standDefs) {
         const base = v3(sd.base), th = v3(sd.th), sh = v3(sd.sh);
@@ -8785,8 +8813,6 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   }
 
   // ------------------------------------------- Digital FIA Grade 1 Digi-Flag Marshal Panels
-  const flagModeUniform = { value: 0.0 };
-  let explicitFlagMode = null;
   let marshalMaterial;
   {
     const postGeo = new THREE.CylinderGeometry(.048,.062,3.1,8).translate(0,.52,0);
@@ -9063,6 +9089,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       humanMarshalMat.onBeforeCompile = (shader) => {
         shader.uniforms.uWindTime = windUniform;
         shader.uniforms.uFlagMode = flagModeUniform;
+        shader.uniforms.uMarshalPhase = marshalPhaseUniform;
         shader.vertexShader = shader.vertexShader
           .replace(
             "#include <common>",
@@ -9070,6 +9097,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
             attribute vec4 aMarshalRole;
             uniform float uWindTime;
             uniform float uFlagMode;
+            uniform float uMarshalPhase;
             varying float vMarshalIsCloth;
             varying vec2 vMFlagUv;
             varying float vMFlagFold;`,
@@ -9082,19 +9110,19 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
             #ifdef USE_INSTANCING
               mSeed = instanceMatrix[3][0] * 0.19 + instanceMatrix[3][2] * 0.23;
             #endif
-            // Wave energy ramps cleanly by FIA flag mode (0=green calm, 1=wet brisk, 2=yellow double-wave, 3=checkered vigorous)
-            float mWaveFreq = uFlagMode > 2.5 ? 7.8 : (uFlagMode > 1.5 ? 6.8 : (uFlagMode > 0.5 ? 4.8 : 3.2));
-            float mWaveAmp  = uFlagMode > 2.5 ? 0.52 : (uFlagMode > 1.5 ? 0.48 : (uFlagMode > 0.5 ? 0.32 : 0.18));
-            float mArmAng = sin(uWindTime * mWaveFreq + mSeed) * mWaveAmp;
+            // Phase-continuous FIA marshal wave driven by CPU-integrated uMarshalPhase (zero mode-switch jump!)
+            // 0=green calm steady hold, 1=wet deliberate sway, 2=yellow double-wave, 3=checkered proud finish
+            float mWaveAmp = uFlagMode > 2.5 ? 0.46 : (uFlagMode > 1.5 ? 0.40 : (uFlagMode > 0.5 ? 0.22 : 0.085));
+            float mArmAng = sin(uMarshalPhase + mSeed) * mWaveAmp;
             float mClothFold = 0.5;
             if (mRole > 2.5) {
               float fu = aMarshalRole.z;
               float fv = aMarshalRole.w;
               float fFlex = fu * (0.35 + 0.65 * fu);
-              float fp1 = uWindTime * (7.2 + mWaveFreq * 0.4) - fu * 6.8 + mSeed;
-              float fp2 = uWindTime * 12.4 - fu * 12.2 + fv * 2.5 + mSeed * 1.4;
-              float fDzDu = (-cos(fp1) * 6.8 * 0.14 - cos(fp2) * 12.2 * 0.045) * fFlex / 0.74;
-              float fDzDv = (cos(fp2) * 2.5 * 0.045) * fFlex / 0.54;
+              float fp1 = uWindTime * 3.4 + uMarshalPhase * 0.72 - fu * 5.4 + mSeed;
+              float fp2 = uWindTime * 5.6 + uMarshalPhase * 0.95 - fu * 9.8 + fv * 2.2 + mSeed * 1.4;
+              float fDzDu = (-cos(fp1) * 5.4 * 0.11 - cos(fp2) * 9.8 * 0.032) * fFlex / 0.74;
+              float fDzDv = (cos(fp2) * 2.2 * 0.032) * fFlex / 0.54;
               objectNormal = normalize(vec3(fDzDu, -fDzDv, 1.0));
               mClothFold = clamp(0.5 + fDzDu * 0.42, 0.0, 1.0);
             }
@@ -9113,24 +9141,24 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
               float fu = aMarshalRole.z;
               float fv = aMarshalRole.w;
               float fFlex = fu * (0.35 + 0.65 * fu);
-              float fp1 = uWindTime * (7.2 + mWaveFreq * 0.4) - fu * 6.8 + mSeed;
-              float fp2 = uWindTime * 12.4 - fu * 12.2 + fv * 2.5 + mSeed * 1.4;
-              float disp = (sin(fp1) * 0.14 + sin(fp2) * 0.045) * fFlex;
+              float fp1 = uWindTime * 3.4 + uMarshalPhase * 0.72 - fu * 5.4 + mSeed;
+              float fp2 = uWindTime * 5.6 + uMarshalPhase * 0.95 - fu * 9.8 + fv * 2.2 + mSeed * 1.4;
+              float disp = (sin(fp1) * 0.11 + sin(fp2) * 0.032) * fFlex;
               transformed.z += disp;
-              transformed.y += cos(fp1 * 0.9) * 0.085 * fFlex - 0.065 * fFlex * fu;
-              transformed.x += abs(disp) * 0.14 * fFlex;
+              transformed.y += cos(fp1 * 0.9) * 0.065 * fFlex - 0.055 * fFlex * fu;
+              transformed.x += abs(disp) * 0.12 * fFlex;
             }
             if (mRole > 1.5) {
               // Pivot waving right arm + staff + flag around right shoulder (-0.22, 1.42, 0.0)
               vec3 piv = vec3(-0.22, 1.42, 0.0);
               vec3 rel = transformed - piv;
               float ca = cos(mArmAng), sa = sin(mArmAng);
-              float yawW = sin(uWindTime * (mWaveFreq * 0.5) + mSeed * 1.7) * (mWaveAmp * 0.35);
+              float yawW = sin(uMarshalPhase * 0.5 + mSeed * 1.7) * (mWaveAmp * 0.30);
               float cy = cos(yawW), sy = sin(yawW);
               vec3 r1 = vec3(rel.x * ca - rel.y * sa, rel.x * sa + rel.y * ca, rel.z);
               transformed = piv + vec3(r1.x * cy + r1.z * sy, r1.y, -r1.x * sy + r1.z * cy);
             } else if (mRole > 0.5) {
-              transformed.y += sin(uWindTime * 1.8 + mSeed) * 0.012;
+              transformed.y += sin(uWindTime * 1.4 + mSeed) * 0.010;
             }`,
           );
         shader.fragmentShader = shader.fragmentShader
@@ -9233,22 +9261,22 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
           #endif
           float fFlexN = smoothstep(0.0, 0.95, uv.x);
           float fFlexSq = fFlexN * fFlexN;
-          float dw1 = cos(uv.x * 7.8 - uWindTime * 6.8 + fPhaseN) * 7.8;
-          float dw2 = cos(uv.x * 14.2 - uWindTime * 11.4 + uv.y * 2.6 + fPhaseN * 1.7) * 14.2 * 0.36;
-          float dFlutDu = (dw1 + dw2) * 0.18 * fFlexSq / 1.42;
-          float dFlutDv = cos(uv.x * 14.2 - uWindTime * 11.4 + uv.y * 2.6 + fPhaseN * 1.7) * 2.6 * 0.36 * 0.18 * fFlexSq / 0.78;
+          float dw1 = cos(uv.x * 6.4 - uWindTime * 3.1 + fPhaseN) * 6.4;
+          float dw2 = cos(uv.x * 11.8 - uWindTime * 5.4 + uv.y * 2.2 + fPhaseN * 1.7) * 11.8 * 0.32;
+          float dFlutDu = (dw1 + dw2) * 0.14 * fFlexSq / 1.42;
+          float dFlutDv = cos(uv.x * 11.8 - uWindTime * 5.4 + uv.y * 2.2 + fPhaseN * 1.7) * 2.2 * 0.32 * 0.14 * fFlexSq / 0.78;
           objectNormal = normalize(vec3(-dFlutDu, -dFlutDv, 1.0));
         `)
         .replace("#include <begin_vertex>", `
           #include <begin_vertex>
           vFlagUv = uv;
-          float w1 = sin(uv.x * 7.8 - uWindTime * 6.8 + fPhaseN);
-          float w2 = sin(uv.x * 14.2 - uWindTime * 11.4 + uv.y * 2.6 + fPhaseN * 1.7) * 0.36;
-          float flutter = (w1 + w2) * 0.18 * fFlexSq;
+          float w1 = sin(uv.x * 6.4 - uWindTime * 3.1 + fPhaseN);
+          float w2 = sin(uv.x * 11.8 - uWindTime * 5.4 + uv.y * 2.2 + fPhaseN * 1.7) * 0.32;
+          float flutter = (w1 + w2) * 0.14 * fFlexSq;
           vFlagWave = w1 * fFlexN;
           vFlagSlope = clamp(0.5 + dFlutDu * 0.38, 0.0, 1.0);
           transformed.z += flutter;
-          transformed.y += (cos(uv.x * 7.8 - uWindTime * 6.8 + fPhaseN) * 0.115 + cos(uv.x * 14.2 - uWindTime * 11.4 + fPhaseN * 1.7) * 0.035) * fFlexSq - 0.11 * fFlexSq;
+          transformed.y += (cos(uv.x * 6.4 - uWindTime * 3.1 + fPhaseN) * 0.090 + cos(uv.x * 11.8 - uWindTime * 5.4 + fPhaseN * 1.7) * 0.028) * fFlexSq - 0.11 * fFlexSq;
           transformed.x -= abs(flutter) * 0.16 * fFlexN;
         `);
       shader.fragmentShader = shader.fragmentShader
@@ -9369,10 +9397,10 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
           #include <begin_vertex>
           float sAlong = clamp((transformed.x - 0.18) / 1.92, 0.0, 1.0);
           float sFlex = sAlong * sAlong;
-          float gust = sin(uWindTime * 2.2) * 0.5 + 0.5;
+          float gust = sin(uWindTime * 1.35) * 0.5 + 0.5;
           float droop = -(0.22 + 0.14 * (1.0 - gust)) * sFlex;
-          float ripple = sin(sAlong * 9.5 - uWindTime * 8.4) * 0.085 * sFlex;
-          float swayZ = (sin(uWindTime * 3.1 - sAlong * 5.2) * 0.14 + sin(sAlong * 13.0 - uWindTime * 11.0) * 0.045) * sFlex;
+          float ripple = sin(sAlong * 8.2 - uWindTime * 4.2) * 0.072 * sFlex;
+          float swayZ = (sin(uWindTime * 2.1 - sAlong * 4.6) * 0.12 + sin(sAlong * 11.5 - uWindTime * 5.8) * 0.036) * sFlex;
           transformed.y += droop + ripple;
           transformed.z += swayZ;
         `);
@@ -11602,6 +11630,18 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     if (explicitFlagMode === null) {
       flagModeUniform.value = w > 0.35 ? 1.0 : 0.0;
     }
+
+    // Monotonically integrate phase for crowd flags & FIA marshals on the CPU (zero t * dRate/dt spikes!)
+    const fm = flagModeUniform.value;
+    const cheerClamped = Math.max(0, Math.min(1.2, crowdCheerUniform.value));
+    const crowdRate = fm > 2.5
+      ? 3.10
+      : fm > 1.5
+        ? 0.78
+        : (1.15 + 1.65 * Math.min(1.0, cheerClamped));
+    crowdFlagPhaseUniform.value += rDt * crowdRate;
+    const marshalRate = fm > 2.5 ? 4.05 : (fm > 1.5 ? 3.45 : (fm > 0.5 ? 2.30 : 1.40));
+    marshalPhaseUniform.value += rDt * marshalRate;
 
     // Orbiting Broadcast TV Helicopter + spinning rotors + pulsing anti-collision strobes
     {

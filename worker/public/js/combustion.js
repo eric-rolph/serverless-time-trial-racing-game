@@ -515,6 +515,19 @@ export class Combustion {
     this.blipBarkEnv = 0;
     this.blipBarkDec = Math.exp(-1 / (sr * 0.016));
     this.gearSmooth = 1.0;
+    this.prevGearInt = -1;
+    this.gearClunkEnv = 0;
+    this.gearClunkDec = Math.exp(-1 / (sr * 0.018));
+    this.clutchBiteEnv = 0;
+    this.clutchBiteDec = Math.exp(-1 / (sr * 0.075));
+    this.gearMeshPh = 0;
+    this.gearMeshPh2 = 0;
+    this.gearDiffPh = 0;
+    this.gearMeshHz = 800;
+    this.gearDiffHz = 220;
+    this.gearCaseF = new SVF(sr, 1280, 1.35);
+    this.gearClunkF = new SVF(sr, 172, 1.85);
+    this.gearClackF = new SVF(sr, 860, 2.2);
     this.upshiftSmooth = 0;
     this.prevUpshiftIn = 0;
     this.upshiftCrackEnv = 0;
@@ -603,17 +616,17 @@ export class Combustion {
     this.inletDC = new SVF(sr, 26, 0.707);
 
     // Output 2 (`aux`) Dedicated Physical Resonators: Turbo Compressor + Surge + MGU-K + 500-Bar GDI + Pneumatic Valves
-    this.compWhistleF1 = new SVF(sr, 2800, 7.2);  // Compressor 1x blade-pass aerodynamic airflow resonator
-    this.compWhistleF2 = new SVF(sr, 4200, 6.0);  // Compressor 1.5x splitter blade aerodynamic airflow resonator
-    this.compAirF = new SVF(sr, 4100, 0.88);      // Pressurized compressor inducer air rush
-    this.surgeF = new SVF(sr, 1650, 2.20);        // Compressor surge flutter swept cavity (2,200 -> 1,150 Hz)
-    this.mgukResF = new SVF(sr, 1450, 1.15);      // Warm carbon-mounted MGU-K stator housing coloration
-    this.regenStatorF = new SVF(sr, 1850, 3.2);   // Narrow-band mechanical stator/gear-tooth texture for MGU-K regen
-    this.gdiTickLoF = new SVF(sr, 3450, 3.0);     // 500-bar piezo direct-injection primary metallic tick
-    this.gdiTickHiF = new SVF(sr, 5900, 2.6);     // 500-bar piezo direct-injection high harmonic clack
-    this.valveSeatF = new SVF(sr, 3100, 2.2);     // Pneumatic nitrogen valve-return seat chatter
-    this.valveHissF = new SVF(sr, 6200, 1.5);     // Pressurized nitrogen valve-spring regulated hiss
-    this.auxWarmLP = new SVF(sr, 9400, 0.72);     // SR-invariant ceiling <= 9.4 kHz across 32–96 kHz
+    this.compWhistleF1 = new SVF(sr, 2600, 3.1);  // Smooth aerodynamic compressor 1x blade-pass airflow resonator (zero harsh narrow spike)
+    this.compWhistleF2 = new SVF(sr, 3900, 2.6);  // Smooth aerodynamic compressor 1.5x splitter airflow resonator
+    this.compAirF = new SVF(sr, 3600, 0.85);      // Pressurized compressor inducer air rush
+    this.surgeF = new SVF(sr, 1450, 1.95);        // Compressor surge flutter swept cavity (1,950 -> 980 Hz)
+    this.mgukResF = new SVF(sr, 1320, 1.05);      // Warm carbon-mounted MGU-K stator housing coloration
+    this.regenStatorF = new SVF(sr, 1650, 2.4);   // Smooth stator/gear-tooth texture for MGU-K regen
+    this.gdiTickLoF = new SVF(sr, 3200, 2.6);     // 500-bar piezo direct-injection primary metallic tick
+    this.gdiTickHiF = new SVF(sr, 5200, 2.2);     // 500-bar piezo direct-injection high harmonic clack
+    this.valveSeatF = new SVF(sr, 2850, 2.0);     // Pneumatic nitrogen valve-return seat chatter
+    this.valveHissF = new SVF(sr, 5400, 1.4);     // Pressurized nitrogen valve-spring regulated hiss
+    this.auxWarmLP = new SVF(sr, 6800, 0.72);     // Silky non-fatiguing upper ceiling across 32–96 kHz
     this.auxDC = new SVF(sr, 45, 0.707);
 
     // Fixed SR-invariant time constants
@@ -719,6 +732,11 @@ export class Combustion {
     this.valveHissF.flush();
     this.auxWarmLP.flush();
     this.auxDC.flush();
+    this.gearCaseF.flush();
+    this.gearClunkF.flush();
+    this.gearClackF.flush();
+    if (this.gearClunkEnv < 1e-12) this.gearClunkEnv = 0;
+    if (this.clutchBiteEnv < 1e-12) this.clutchBiteEnv = 0;
     if (Math.abs(this.tailLp) < 1e-18) this.tailLp = 0;
     if (this.popEnergy < 1e-12) this.popEnergy = 0;
     if (this.overrunPopEnv < 1e-12) this.overrunPopEnv = 0;
@@ -775,31 +793,39 @@ export class Combustion {
     this.slowLoad += (effLoad - this.slowLoad) * (1 - Math.exp(-dtC / 0.115));
     this.tipIn = clamp((effLoad - this.slowLoad) * 1.65, 0, 1.0);
 
-    // 2. Physical 2026 MGU-H-Free Turbocharger Shaft Inertia (24k -> 125k RPM), Boost & Lift-Off Wastegate/Flutter
-    const antiLagActive = clamp((1 - effPedal) * engBrk * smoothstep(2000, 4600, revs), 0, 1);
-    const turbTarget = 24000 + 101000 * clamp(
+    // 2. Physical 2026 MGU-H-Free Turbocharger Shaft Inertia (24k -> 125k RPM), Gear-Coupled Boost & Lift-Off Wastegate/Flutter
+    // Real F1 power units limit boost in Neutral (unloaded free-rev) & 1st/2nd gear traction, building
+    // progressively deeper cylinder & manifold charge pressure through 3rd -> 4th -> 5th -> 6th!
+    const gCur = clamp(this.gearSmooth, 0, 6);
+    const isNeutralState = gCur < 0.45 && spd < 1.8;
+    const gearBoostCap = isNeutralState
+      ? 0.28
+      : clamp(0.54 + 0.14 * Math.min(gCur - 1, 1) + 0.085 * Math.max(0, gCur - 2), 0.50, 1.0);
+    const antiLagActive = isNeutralState ? 0 : clamp((1 - effPedal) * engBrk * smoothstep(2000, 4600, revs), 0, 1);
+    const turbTarget = 24000 + 101000 * gearBoostCap * clamp(
       0.11 * tb + 0.89 * Math.pow(effLoad, 0.72) * (0.38 + 0.62 * tb) + 0.26 * this.tipIn + 0.26 * antiLagActive + 0.24 * this.blipSmooth,
       0, 1.05
     );
-    const tauTurb = turbTarget > this.turbRpm ? (0.23 - 0.05 * tb) : 0.44;
+    const tauTurb = isNeutralState
+      ? (turbTarget > this.turbRpm ? 0.12 : 0.26)
+      : (turbTarget > this.turbRpm ? (0.21 - 0.04 * tb) : 0.42);
     this.turbRpm += (turbTarget - this.turbRpm) * (1 - Math.exp(-dtC / Math.max(0.05, tauTurb)));
     this.turbSpool = clamp((this.turbRpm - 24000) / 101000, 0, 1);
     this.boostBar = clamp(3.6 * Math.pow(Math.max(0, this.turbRpm - 26000) / 96000, 1.38) * (0.14 + 0.86 * this.plateOpen), 0, 3.8);
 
-    // Detect sharp throttle lift while on boost -> trigger 2026 wastegate screamer crack + dump hiss + compressor surge flutter!
-    // Rate-normalized derivative + 40 ms decaying peak-hold triggers identically across 32–96 kHz AND live 14 ms AudioParam smoothing!
+    // Detect sharp throttle lift while genuinely ON BOOST (gated off on unloaded Neutral free-revs -> zero fake hiss!)
     if (this.wgLiftCool > 0) this.wgLiftCool = Math.max(0, this.wgLiftCool - dtC);
     this.recentPlatePeak = Math.max(this.plateOpen, this.recentPlatePeak * Math.exp(-dtC / 0.040));
     const plateDropRate = (this.prevPlateCtl - this.plateOpen) / Math.max(1e-6, dtC);
     this.prevPlateCtl = this.plateOpen;
-    if (plateDropRate > 4.5 && this.recentPlatePeak > 0.45 && this.turbRpm > 38000 && this.wgLiftCool <= 0 && this.blipSmooth < 0.15) {
-      const liftStr = clamp(this.recentPlatePeak * this.turbSpool * (1.05 + 0.35 * Math.min(1, plateDropRate / 14.0)), 0.55, 1.50);
-      this.wgCrackEnv = Math.min(1.65, Math.max(this.wgCrackEnv, liftStr * 1.40));
-      this.wgDumpEnv = Math.min(1.55, Math.max(this.wgDumpEnv, liftStr * 1.30));
-      this.surgeEnv = Math.min(1.55, Math.max(this.surgeEnv, liftStr * 1.28));
+    if (!isNeutralState && plateDropRate > 4.5 && this.recentPlatePeak > 0.45 && this.turbRpm > 44000 && this.wgLiftCool <= 0 && this.blipSmooth < 0.15) {
+      const liftStr = clamp(this.recentPlatePeak * this.turbSpool * (0.90 + 0.30 * Math.min(1, plateDropRate / 14.0)), 0.42, 1.32);
+      this.wgCrackEnv = Math.min(1.35, Math.max(this.wgCrackEnv, liftStr * 1.15));
+      this.wgDumpEnv = Math.min(1.05, Math.max(this.wgDumpEnv, liftStr * 0.82));
+      this.surgeEnv = Math.min(1.25, Math.max(this.surgeEnv, liftStr * 1.02));
       this.surgePh = 0;
-      this.surgeHz = 20.0 + 4.2 * this.overrunRand();
-      this.wgLiftCool = 0.14;
+      this.surgeHz = 19.5 + 3.8 * this.overrunRand();
+      this.wgLiftCool = 0.15;
     }
 
     // 3. ECU Overrun Lift-Off, 3-of-6 Honda-RBPT Cylinder Deactivation & Anti-Lag Chain
@@ -880,61 +906,77 @@ export class Combustion {
     this.superClipSmooth += (clipHarvTgt - this.superClipSmooth) * (1 - Math.exp(-dtC / 0.075));
     this.regenSmooth += (regenTgt - this.regenSmooth) * (1 - Math.exp(-dtC / (regenTgt > this.regenSmooth ? 0.032 : 0.085)));
 
-    // 8. Stationary Physical V6 Exhaust Formants (thermal EGT shift ONLY — soaring 3.0x + 6.0x + 9.0x V6 spine!)
-    this.monocoqueF.tune(108, 1.00);
-    this.chestF.tune(255, 0.82);
-    this.chestTurbF.tune(clamp(112 + 26 * effLoad + 10 * tb, 105, 152), 0.78);
-    this.baritoneF.tune(clamp(615 * egtRatio, 480, 780), 0.78);
-    this.hornBarkF.tune(clamp(1320 * egtRatio, 1020, 1680), 0.82);
-    this.raspBP.tune(clamp(2050 * egtRatio, 1620, 2700), 0.92);
-    this.screamBP.tune(clamp(3650 * egtRatio, 2900, 4800), 0.95);
-    this.airBP.tune(6450, 0.88);
-    this.idleBodyF.tune(104, 1.18);
-    this.idleChuffF.tune(clamp(385 * egtRatio, 310, 490), 1.15);
-    this.deactGrowlF.tune(clamp(215 * egtRatio, 170, 285), 1.05);
-    this.deactThroatF.tune(clamp(465 * egtRatio, 360, 610), 1.02);
-    this.deactTubF.tune(clamp(195 * egtRatio, 150, 260), 1.05);
-    this.deactTubThroatF.tune(clamp(465 * egtRatio, 360, 610), 1.02);
-    this.wgScreamerF.tune(clamp(1650 * dopC, 1050, 2400), 1.05);
-    this.wgDumpF.tune(clamp(4600 * dopC, 2600, 6600), 0.82);
-    const strouhalHz = clamp(0.2 * Math.max(14, flowU) / 0.076 * 4.0, 380, 2200);
+    // 8. Gear-Coupled Physical V6 Exhaust Formants:
+    //    Real F1 1.6L V6 onboard balance anchors warm 180–650 Hz (1.5x chest + 3.0x firing fundamental)
+    //    and shifts subtly deeper/more pressurized from 1st -> 6th as aero/boost load builds, while
+    //    eliminating any harsh 3.6–4.2 kHz chainsaw spike!
+    const gNorm = clamp((gCur - 1) / 5, 0, 1);
+    const gToneShift = isNeutralState ? 1.07 : (1.05 - 0.12 * gNorm);
+    this.monocoqueF.tune(clamp(104 + 14 * gNorm, 96, 128), 0.92);
+    this.chestF.tune(clamp(235 + 48 * tb - 22 * gNorm, 200, 310), 0.78);
+    this.chestTurbF.tune(clamp(108 + 24 * effLoad + 10 * tb, 102, 148), 0.76);
+    this.baritoneF.tune(clamp(515 * egtRatio * gToneShift, 410, 680), 0.76);
+    this.hornBarkF.tune(clamp(1140 * egtRatio * (0.98 + 0.05 * gNorm), 880, 1480), 0.80);
+    this.raspBP.tune(clamp(1860 * egtRatio, 1450, 2400), 0.86);
+    this.screamBP.tune(clamp(2950 * egtRatio, 2350, 3850), 0.82);
+    this.airBP.tune(5600, 0.82);
+    this.idleBodyF.tune(102, 1.12);
+    this.idleChuffF.tune(clamp(355 * egtRatio, 285, 455), 1.05);
+    this.deactGrowlF.tune(clamp(205 * egtRatio, 165, 270), 0.98);
+    this.deactThroatF.tune(clamp(430 * egtRatio, 330, 560), 0.96);
+    this.deactTubF.tune(clamp(185 * egtRatio, 145, 250), 1.00);
+    this.deactTubThroatF.tune(clamp(430 * egtRatio, 330, 560), 0.96);
+    this.wgScreamerF.tune(clamp(1480 * dopC, 960, 2150), 0.95);
+    this.wgDumpF.tune(clamp(3850 * dopC, 2200, 5400), 0.78);
+    const strouhalHz = clamp(0.2 * Math.max(14, flowU) / 0.076 * 3.6, 340, 1950);
     this.jetBP.tune(strouhalHz, 0.65);
-    this.overrunCrackF.tune(clamp(720 * egtRatio, 560, 940), 1.02);
-    this.limCrackF.tune(clamp(1620 * egtRatio, 1280, 2100), 1.08);
+    this.overrunCrackF.tune(clamp(640 * egtRatio, 490, 860), 0.96);
+    this.limCrackF.tune(clamp(1380 * egtRatio, 1080, 1850), 0.98);
     const boostWarm = clamp(this.boostBar * 0.263, 0, 1);
-    this.collectorWarmLP.tune(clamp(1950 + 5000 * effLoad + 2650 * boostWarm + 550 * this.superClipSmooth, 1900, Math.min(10000, this.rate * 0.39)), 0.72);
+    const gearLpShift = isNeutralState ? 1.12 : (0.94 + 0.14 * gNorm);
+    this.collectorWarmLP.tune(clamp((1850 + 3800 * effLoad + 1950 * boostWarm + 420 * this.superClipSmooth) * gearLpShift, 1800, Math.min(7800, this.rate * 0.36)), 0.72);
 
     // Independent Pressurized Carbon-Fiber Snorkel Airbox (`inlet`)
-    const helmHz = clamp(185 * (0.90 + 0.16 * this.plateOpen), 165, 210);
-    this.airboxHelm.tune(helmHz, 1.05);
-    this.airboxTrumpet.tune(595, 0.92);
-    this.airboxSnarl.tune(1520, 1.15);
-    this.airboxAir.tune(3350, 0.98);
-    this.blockLowF.tune(118, 1.18);
-    this.inletWarmLP.tune(clamp(5400 + 3600 * this.plateOpen + 650 * boostWarm, 5000, Math.min(9800, this.rate * 0.38)), 0.72);
+    const helmHz = clamp(178 * (0.90 + 0.16 * this.plateOpen), 158, 205);
+    this.airboxHelm.tune(helmHz, 1.00);
+    this.airboxTrumpet.tune(clamp(545 * gToneShift, 460, 640), 0.88);
+    this.airboxSnarl.tune(1360, 1.05);
+    this.airboxAir.tune(2850, 0.90);
+    this.blockLowF.tune(116, 1.12);
+    this.inletWarmLP.tune(clamp(4800 + 2800 * this.plateOpen + 550 * boostWarm, 4400, Math.min(8200, this.rate * 0.36)), 0.72);
 
-    // Output 2 (`aux`) Turbo Compressor BPF, Surge Cavity, MGU-K Stator, 500-Bar GDI & Pneumatic Valves
-    const nyqAux = Math.min(9400, this.rate * 0.38);
-    this.compHz1 = clamp((this.turbRpm / 60) * 2.4 * dopC, 750, Math.min(5600, nyqAux * 0.65));
-    this.compHz2 = clamp(this.compHz1 * 1.5, 1125, Math.min(8400, nyqAux * 0.92));
-    this.compWhistleF1.tune(this.compHz1, 7.2);
-    this.compWhistleF2.tune(this.compHz2, 6.0);
-    this.compAirF.tune(clamp(4100 * dopC, 2200, Math.min(6800, nyqAux * 0.82)), 0.88);
-    const surgeSweepHz = clamp((1150 + 1050 * clamp(this.surgeEnv, 0, 1)) * dopC, 700, 3200);
-    this.surgeF.tune(surgeSweepHz, 2.2);
+    // Output 2 (`aux`) Smooth Aerodynamic Turbo Compressor + Per-Gear Straight-Cut Spur Whine + MGU-K + GDI + Pneumatic Valves
+    const nyqAux = Math.min(7200, this.rate * 0.36);
+    this.compHz1 = clamp((this.turbRpm / 60) * 2.15 * dopC, 720, Math.min(4600, nyqAux * 0.66));
+    this.compHz2 = clamp(this.compHz1 * 1.48, 1080, Math.min(6400, nyqAux * 0.90));
+    this.compWhistleF1.tune(this.compHz1, 2.2);
+    this.compWhistleF2.tune(this.compHz2, 1.9);
+    this.compAirF.tune(clamp(3200 * dopC, 1800, Math.min(5000, nyqAux * 0.74)), 0.85);
+    const surgeSweepHz = clamp((1050 + 900 * clamp(this.surgeEnv, 0, 1)) * dopC, 650, 2800);
+    this.surgeF.tune(surgeSweepHz, 1.95);
 
-    this.mgukHz = clamp((f1Rpm / 60) * 8.5 * dopC, 420, Math.min(2350, nyqAux * 0.32));
-    this.mgukCarHz = clamp((4800 + (f1Rpm / 60) * 2.6) * dopC, 3000, Math.min(7600, nyqAux * 0.88));
+    // Per-gear Hewland/Xtrac straight-cut tooth-mesh frequencies & carbon gearbox casing resonance
+    // Warm, authentic F1 carbon-casing register (520–2,420 Hz — unmistakably distinct rising gear steps 1st -> 6th,
+    // ZERO piercing 3.5+ kHz sine whistle!) while wheel-speed diff bevel climbs continuously across shifts!
+    const gIdxAux = clamp(Math.round(gCur), 0, 6);
+    const teethTable = [0.0, 9.2, 11.6, 13.8, 16.2, 18.6, 21.0];
+    const caseTable = [720, 760, 960, 1180, 1400, 1640, 1880];
+    this.gearMeshHz = gIdxAux === 0 ? 0 : clamp((revs / 60) * teethTable[gIdxAux] * dopC, 180, Math.min(2420, nyqAux * 0.44));
+    this.gearDiffHz = clamp((spd / (TWO_PI * 0.33)) * 28 * dopC, 55, Math.min(1480, nyqAux * 0.26));
+    this.gearCaseF.tune(clamp(caseTable[gIdxAux] * (0.94 + 0.12 * effLoad) * dopC, 650, 2150), 1.35);
+
+    this.mgukHz = clamp((f1Rpm / 60) * 7.8 * dopC, 390, Math.min(2100, nyqAux * 0.32));
+    this.mgukCarHz = clamp((4200 + (f1Rpm / 60) * 2.2) * dopC, 2600, Math.min(6200, nyqAux * 0.86));
     // Positive speed slope so MGU-K regen motor & SiC inverter sweep smoothly DOWNWARD during braking!
-    this.regenHz = clamp((spd * 21.0 + f1Rpm * 0.038) * dopC, 260, Math.min(2200, nyqAux * 0.34));
-    this.regenCarHz = clamp((4200 + spd * 26.0) * dopC, 3400, Math.min(7600, nyqAux * 0.88));
-    this.mgukResF.tune(clamp(1450 * dopC, 900, 2500), 1.15);
-    this.regenStatorF.tune(clamp(this.regenHz * 1.45, 750, Math.min(3800, nyqAux * 0.52)), 3.2);
+    this.regenHz = clamp((spd * 20.5 + f1Rpm * 0.036) * dopC, 250, Math.min(2050, nyqAux * 0.34));
+    this.regenCarHz = clamp((3800 + spd * 22.0) * dopC, 3000, Math.min(6200, nyqAux * 0.86));
+    this.mgukResF.tune(clamp(1320 * dopC, 820, 2200), 1.05);
+    this.regenStatorF.tune(clamp(this.regenHz * 1.42, 680, Math.min(3200, nyqAux * 0.48)), 2.4);
 
-    this.gdiTickLoF.tune(clamp(3450 * dopC, 1800, Math.min(5400, nyqAux * 0.72)), 3.0);
-    this.gdiTickHiF.tune(clamp(5900 * dopC, 3000, Math.min(8200, nyqAux * 0.92)), 2.6);
-    this.valveSeatF.tune(clamp(3100 * dopC, 1600, Math.min(4800, nyqAux * 0.68)), 2.2);
-    this.valveHissF.tune(clamp(6200 * dopC, 3200, Math.min(8400, nyqAux * 0.92)), 1.5);
+    this.gdiTickLoF.tune(clamp(3150 * dopC, 1650, Math.min(4800, nyqAux * 0.70)), 2.6);
+    this.gdiTickHiF.tune(clamp(5100 * dopC, 2700, Math.min(6800, nyqAux * 0.90)), 2.2);
+    this.valveSeatF.tune(clamp(2850 * dopC, 1500, Math.min(4400, nyqAux * 0.65)), 2.0);
+    this.valveHissF.tune(clamp(5200 * dopC, 2800, Math.min(6800, nyqAux * 0.90)), 1.4);
     this.auxWarmLP.tune(nyqAux, 0.72);
   }
 
@@ -989,20 +1031,35 @@ export class Combustion {
       this.blipSmooth += (rawBlip - this.blipSmooth) * (rawBlip > this.blipSmooth ? this.cBlipAtk : this.cBlipRel);
       this.upshiftSmooth += (rawUpshift - this.upshiftSmooth) * this.cFast;
 
+      // Detect discrete gear state transitions (especially Neutral 0 -> 1st pneumatic dog-ring CLUNK + clutch bite!)
+      const curGearInt = Math.round(rawGear);
+      if (this.prevGearInt >= 0 && curGearInt !== this.prevGearInt) {
+        if (this.prevGearInt === 0 && curGearInt === 1) {
+          this.gearClunkEnv = 1.0;
+          this.clutchBiteEnv = 1.0;
+        } else if (curGearInt > 0 && this.prevGearInt > 0) {
+          this.gearClunkEnv = Math.max(this.gearClunkEnv, curGearInt > this.prevGearInt ? 0.52 : 0.64);
+        }
+      }
+      this.prevGearInt = curGearInt;
+      this.gearClunkEnv *= this.gearClunkDec;
+      this.clutchBiteEnv *= this.clutchBiteDec;
+
       // Trigger compressed V6 turbo downshift auto-blip bark on rising shiftBlip edge
       const dBlip = rawBlip - this.prevBlipIn;
       this.prevBlipIn = rawBlip;
       if (dBlip > 0.18) {
-        this.blipBarkEnv = Math.min(1.35, Math.max(this.blipBarkEnv, dBlip * 1.24));
+        this.blipBarkEnv = Math.min(1.25, Math.max(this.blipBarkEnv, dBlip * 1.10));
       }
 
-      // Two-stage seamless-shift ignition-cut (18 ms -17 dB torque cut + chest pressure thump) -> razor-crisp hot-turbine relight BRAP! crack
+      // Two-stage seamless-shift ignition-cut (26 ms in 1->2 down to 15 ms in 5->6) -> muscular pressurized relight BRAP!
       const dUp = rawUpshift - this.prevUpshiftIn;
       this.prevUpshiftIn = rawUpshift;
       if (dUp > 0.20) {
-        this.upCutTimer = 0.022;
+        const gearTight = clamp((rawGear - 1) / 5, 0, 1);
+        this.upCutTimer = 0.026 - 0.011 * gearTight;
         this.upRelightPending = true;
-        this.upThumpEnv = Math.min(1.50, Math.max(this.upThumpEnv, dUp * 0.95));
+        this.upThumpEnv = Math.min(1.50, Math.max(this.upThumpEnv, dUp * (1.05 - 0.22 * gearTight)));
       }
       let upDipTarget = 1.0;
       if (this.upCutTimer > 0) {
@@ -1554,55 +1611,65 @@ export class Combustion {
       const radOut = tailVel * 1.08 - radLP * 0.42;
       const bankDiff = bankADrive * fireModA - bankBDrive * fireModB;
       const bankDiffColl = this.bankA.fOut - this.bankB.fOut;
+      const isNeutralNow = this.gearSmooth < 0.45 && this.speedSmooth < 1.8;
       const gearN = clamp(this.gearSmooth - 1, 0, 7);
-      const gearBite = 1 + 0.07 * gearN;
+      const gearNorm = clamp(gearN / 5, 0, 1);
+      // Progressive gear acoustic evolution:
+      //   Neutral: dry, snappy, lighter chest & crisp free-rev bark (zero gear load)
+      //   1st-2nd: raw low-ratio torque punch & barky upper-low growl
+      //   3rd-4th: locked-in muscular F1 V6 3.0x baritone + pressurized mid spine
+      //   5th-6th: massive full-boost heavy aero-load chest fullness + soaring turbine authority
+      const gearChestMul = isNeutralNow ? 0.68 : (1.00 + 0.46 * gearNorm + 0.18 * this.clutchBiteEnv);
+      const gearBodyMul = isNeutralNow ? 0.88 : (0.96 + 0.34 * gearNorm);
+      const gearBarkMul = isNeutralNow ? 1.12 : (1.06 - 0.16 * gearNorm);
+      const gearBite = isNeutralNow ? 0.72 : (0.86 + 0.22 * gearNorm);
       const boostCurve = boostN * boostN * (0.35 + 0.65 * plateOpen) + 0.25 * boostN * plateOpen;
       const pulseMod = 0.35 + 0.65 * Math.min(2.0, portMachEnv * 1.4);
       const machChestBurst = 0.42 * Math.min(2.0, portMachEnv) * (wA * 0.20 + this.rushLP * 0.80) * (0.18 + 0.82 * effLoad);
       const chestTurbRoar = this.chestTurbF.stepUnitBP(
         (wA * 0.25 + this.rushLP * 0.75) * Math.min(2.2, portMachEnv) * (0.35 + 0.65 * effLoad + 0.55 * boostN) * (0.14 + 0.86 * effLoad)
-        + this.upThumpEnv * (0.50 + 0.50 * this.rushLP) * 0.52
+        + this.upThumpEnv * (0.50 + 0.50 * this.rushLP) * 0.62
       );
-      const upThumpPost = this.upThumpEnv > 1e-4 ? chestTurbRoar * Math.min(1, this.upThumpEnv) * 0.15 : 0;
+      const upThumpPost = this.upThumpEnv > 1e-4 ? chestTurbRoar * Math.min(1, this.upThumpEnv) * 0.22 : 0;
 
-      // Band 1a: Tight Carbon-Floor Sub-Chest (108 Hz) + combustion-pulsed low exhaust-jet chest roar
-      const jetSub = (wA * 0.25 + this.rushLP * 0.75) * (0.06 + 0.12 * effLoad + 0.06 * tipIn) * (0.35 + 0.65 * Math.min(2.0, portMachEnv * 1.5));
-      const monoDrive = monoCoupleSum * (0.36 + 0.32 * effLoad + 0.10 * tipIn) + tailVel * 0.52 + bankDiffColl * 0.38
-        + jetSub * 2.40 + machChestBurst * 1.65 + chestTurbRoar * 1.45 + this.overrunBangEnv * 0.30 * this.rushLP;
+      // Band 1a: Rich Carbon-Floor Sub-Chest (104–128 Hz) — deep F1 V6 monocoque foundation growing across 1st -> 6th!
+      const jetSub = (wA * 0.25 + this.rushLP * 0.75) * (0.04 + 0.18 * effLoad + 0.06 * tipIn) * (0.35 + 0.65 * Math.min(2.0, portMachEnv * 1.5));
+      const monoDrive = monoCoupleSum * (0.42 + 0.64 * effLoad + 0.14 * tipIn) + tailVel * (0.56 + 0.38 * effLoad) + bankDiffColl * (0.48 + 0.28 * effLoad)
+        + jetSub * 2.85 + machChestBurst * 2.15 + chestTurbRoar * 2.05 + this.overrunBangEnv * 0.32 * this.rushLP;
       const monocoqueSub = this.monocoqueF.stepUnitBP(monoDrive)
-        * (0.95 * idleFrac + (0.72 + 1.65 * effLoad + 0.28 * tipIn + 0.20 * spin) * (1 - 0.32 * idleFrac)) * fireMod;
+        * (0.98 * idleFrac + (0.62 + 3.15 * effLoad + 0.42 * tipIn + 0.24 * spin) * (1 - 0.30 * idleFrac)) * gearChestMul * fireMod;
 
-      // Band 1b: Muscular 1.5x V6 Chest Growl (255 Hz) + dry downshift chest thump + pulsed jet roar
+      // Band 1b: Muscular 1.5x V6 Chest Growl (215–300 Hz) — fills real-F1 180–450 Hz body even at 12,500 RPM in 4th–6th!
       const chestPunch = this.chestF.stepUnitBP(
-        monoCoupleSum * (0.22 + 0.18 * effLoad) + tailVel * 0.38 + bankDiffColl * (0.96 + 0.28 * lowBoostRaw)
-        + machChestBurst * 1.45 + chestTurbRoar * 1.45 + blipBarkRaw * 0.78
-      ) * (1.15 * idleFrac + (0.64 + 1.08 * effLoad + 0.26 * tipIn + 0.22 * spin) * (1 - 0.28 * idleFrac)) * fireMod;
+        monoCoupleSum * (0.32 + 0.48 * effLoad) + tailVel * (0.50 + 0.40 * effLoad) + bankDiffColl * (1.22 + 0.58 * effLoad + 0.32 * lowBoostRaw)
+        + machChestBurst * 1.95 + chestTurbRoar * 1.95 + blipBarkRaw * 1.25
+      ) * (1.18 * idleFrac + (0.58 + 2.75 * effLoad + 0.45 * tipIn + 0.28 * spin) * (1 - 0.26 * idleFrac)) * (gearChestMul * (1 + 0.24 * gearNorm)) * fireMod;
 
-      // Band 2: Soaring Un-Notched Core 3.0x V6 Primary Spine (615 Hz * egtRatio, wide Q=0.78, strictly time-aligned radOut!)
+      // Band 2: Soaring Un-Notched Core 3.0x V6 Primary Spine (460–650 Hz — balanced so 1.5x chest + 3.0x spine sing together!)
       const baritoneRoar = this.baritoneF.stepUnitBP(
-        radOut * 1.18 + idleExcite * 0.38 + blipBarkRaw * 0.22
-      ) * (1.45 * idleFrac + (1.02 + 1.56 * effLoad + 0.78 * lowBoostRaw + 0.34 * plateOpen + 0.40 * tipIn + 0.36 * boostN + 0.34 * spin) * (1 - 0.26 * idleFrac) * (1 - 0.66 * pitLim) * (1 - 0.24 * this.tvRecedeSmooth)) * fireMod;
+        radOut * 1.28 + idleExcite * 0.44 + blipBarkRaw * 0.58
+      ) * (1.42 * idleFrac + (0.76 + 2.25 * effLoad + 0.78 * lowBoostRaw + 0.48 * plateOpen + 0.48 * tipIn + 0.52 * boostN + 0.36 * spin) * (1 - 0.24 * idleFrac) * (1 - 0.66 * pitLim) * (1 - 0.20 * this.tvRecedeSmooth)) * gearBodyMul * fireMod;
 
-      // Band 3: Singing 4.5x/6.0x Raw MGU-H-Free 2026 V6 Exhaust Snarl (1,320 Hz * egtRatio, minimal bankDiffColl kills 7.5x kazoo!)
+      // Band 3: Muscular 4.5x/6.0x V6 Exhaust Snarl (1,140 Hz * egtRatio — tamed from reedy chainsaw honk!)
       const plateBloom = smoothstep(0.24, 0.95, plateOpen) * (0.20 + 0.80 * plateOpen * plateOpen);
       const hornBark = this.hornBarkF.stepUnitBP(
-        radOut * (1.22 + 0.45 * pitLim + 0.28 * this.tvRecedeSmooth) + bankDiffColl * (0.14 + 0.08 * effLoad) + idleExcite * 0.36
-        + blipBarkRaw * 1.45 + pitLimRaw * 5.20 + launchBarkRaw * 1.15
-      ) * (1.20 * idleFrac + (0.26 + 0.92 * effLoad + 0.48 * lowBoostRaw + 0.86 * plateBloom + 0.64 * tipIn + 0.55 * blip + 0.65 * pitLim + 0.50 * spin + 1.04 * boostCurve + 0.68 * this.tvRecedeSmooth) * (1 - 0.25 * idleFrac)) * fireMod;
+        radOut * (1.02 + 0.40 * pitLim + 0.24 * this.tvRecedeSmooth) + bankDiffColl * (0.14 + 0.08 * effLoad) + idleExcite * 0.28
+        + blipBarkRaw * 1.05 + pitLimRaw * 4.80 + launchBarkRaw * 1.05
+      ) * (0.88 * idleFrac + (0.22 + 0.72 * effLoad + 0.38 * lowBoostRaw + 0.62 * plateBloom + 0.48 * tipIn + 0.44 * blip + 0.60 * pitLim + 0.42 * spin + 0.72 * boostCurve + 0.56 * this.tvRecedeSmooth) * (1 - 0.24 * idleFrac)) * gearBarkMul * fireMod;
 
-      // Band 4: Searing 9.0x Turbine-Exit Exhaust Rip (2,050 Hz * egtRatio, +4.5 dB WOT & progressive +7%/gear!)
+      // Band 4: Controlled 9.0x Turbine-Exit Exhaust Rip (1,860 Hz * egtRatio — warm presence, zero harshness!)
       const raspLayer = this.raspBP.stepUnitBP(
-        radOut * (1.24 + 0.24 * this.tvRecedeSmooth) + bankDiffColl * 0.10 + blipBarkRaw * 1.45
-      ) * (0.04 + 0.24 * effLoad + 1.95 * plateBloom + 1.05 * tipIn + 1.35 * blip + 0.45 * pitLim + 0.85 * spin + 2.05 * boostCurve + 0.52 * this.superClipSmooth + 0.48 * this.tvRecedeSmooth) * gearBite * fireMod;
+        radOut * (1.06 + 0.22 * this.tvRecedeSmooth) + bankDiffColl * 0.08 + blipBarkRaw * 0.92
+      ) * (0.03 + 0.18 * effLoad + 1.15 * plateBloom + 0.65 * tipIn + 0.78 * blip + 0.38 * pitLim + 0.58 * spin + 1.15 * boostCurve + 0.36 * this.superClipSmooth + 0.36 * this.tvRecedeSmooth) * gearBite * fireMod;
 
-      // Band 5a: High-RPM Fiery Upper-Mid Rip (3,650 Hz * egtRatio, +6 dB WOT & progressive +7%/gear!)
-      const screamLayer = this.screamBP.stepUnitBP(radOut * 1.12 + machShear * portMachEnv * 0.42 * (0.20 + 0.80 * effLoad))
-        * (0.04 + 0.22 * effLoad + 1.85 * plateBloom + 0.92 * tipIn + 1.10 * blip + 0.72 * spin + 1.80 * boostCurve + 0.46 * this.superClipSmooth) * (0.56 + 0.44 * tb) * gearBite * fireMod;
+      // Band 5a: Silky Upper-Mid Harmonic Brilliance (2,950 Hz * egtRatio — ZERO 3.7 kHz piercing spike!)
+      const screamLayer = this.screamBP.stepUnitBP(radOut * 0.92 + machShear * portMachEnv * 0.26 * (0.20 + 0.80 * effLoad))
+        * (0.02 + 0.11 * effLoad + 0.72 * plateBloom + 0.42 * tipIn + 0.48 * blip + 0.36 * spin + 0.72 * boostCurve + 0.24 * this.superClipSmooth) * (0.52 + 0.48 * tb) * gearBite * fireMod;
 
-      // Band 5b: Post-Tanh Combustion-Pulsed Aerodynamic Tailpipe & Turbine Air Sheen (6,450 Hz, breathes in lockstep with firing!)
-      const machAirExc = radOut * 1.15 + wA * (0.25 + 0.75 * Math.min(2.0, portMachEnv * 1.4)) * (0.16 + 0.22 * plateOpen + 0.20 * boostN);
+      // Band 5b: Post-Tanh Combustion-Pulsed Aerodynamic Tailpipe & Turbine Air Sheen (5,600 Hz)
+      const machAirExc = radOut * 0.95 + wA * (0.25 + 0.75 * Math.min(2.0, portMachEnv * 1.4)) * (0.12 + 0.16 * plateOpen + 0.14 * boostN);
       const airLayerPost = this.airBP.stepUnitBP(machAirExc)
-        * (0.008 + 0.030 * effLoad + 0.14 * plateBloom + 0.07 * tipIn + 0.07 * blip + 0.07 * spin + 0.13 * boostCurve) * (0.75 + 0.25 * tb) * 0.85 * pulseMod * fireMod;
+        * (0.006 + 0.022 * effLoad + 0.095 * plateBloom + 0.048 * tipIn + 0.045 * blip + 0.05 * spin + 0.085 * boostCurve) * (0.75 + 0.25 * tb) * 0.72 * pulseMod * fireMod;
 
       // Tight Urgent 4,050 RPM F1 V6 Idle Bark (104 Hz 1.5x punch + 385 Hz 3.0x/6.0x crisp race-cam pulse!)
       const idleThump = this.idleBodyF.stepUnitBP(idleExcite * 0.85 + tailTube.fOut * 0.55 + bankDiffColl * 0.85) * (1.60 * idleFrac);
@@ -1632,22 +1699,57 @@ export class Combustion {
       this.gdiEnv *= this.gdiDec;
       this.valveEnv *= this.valveDec;
 
-      // 1. Natural Aerodynamic Turbocharger Compressor Blade-Pass Whistle (84% airflow SVF / 16% turbulence-AM carrier)
+      // 1. Natural Aerodynamic Turbocharger Compressor Airflow Whistle (98% turbulent airflow SVF / 2% soft blade shimmer — ZERO 3.7 kHz sine spike!)
       this.turbPhase += this.compHz1 * invSr;
       if (this.turbPhase >= 1) this.turbPhase -= Math.floor(this.turbPhase);
       this.turbPhase2 += this.compHz2 * invSr;
       if (this.turbPhase2 >= 1) this.turbPhase2 -= Math.floor(this.turbPhase2);
       const tPh1 = TWO_PI * this.turbPhase;
       const tPh2 = TWO_PI * this.turbPhase2;
-      const turbTurbAM = 0.68 + 0.32 * this.flowLP;
-      const compCarrier = (Math.sin(tPh1) * 0.66 + Math.sin(2 * tPh1 + 0.35) * 0.16 + Math.sin(tPh2) * 0.24) * turbTurbAM;
-      const compRes = this.compWhistleF1.stepUnitBP(wB) * 1.45 + this.compWhistleF2.stepUnitBP(wA) * 0.90;
-      const spoolCurve = Math.pow(this.turbSpool, 1.25);
+      const turbTurbAM = 0.60 + 0.40 * this.flowLP;
+      const compCarrier = (Math.sin(tPh1) * 0.58 + Math.sin(tPh2) * 0.22) * turbTurbAM;
+      const compRes = this.compWhistleF1.stepUnitBP(wB) * 1.05 + this.compWhistleF2.stepUnitBP(wA) * 0.62;
+      const spoolCurve = Math.pow(this.turbSpool, 1.30);
       const cutAuxGate = (pitChopGate || this.limCutState === 1) ? (0.12 + 0.88 * this.fireEnv) : 1.0;
-      const compLevel = (0.022 * idleFrac + spoolCurve * (0.21 + 0.32 * plateOpen + 0.12 * this.deactBlend + 0.42 * tipIn)) * cutAuxGate;
-      const compWhistle = (compCarrier * 0.16 + compRes * 0.84) * compLevel;
+      const compLevel = (0.015 * idleFrac + spoolCurve * (0.14 + 0.22 * plateOpen + 0.08 * this.deactBlend + 0.28 * tipIn)) * (isNeutralNow ? 0.30 : 1.0) * cutAuxGate;
+      const compWhistle = (compCarrier * 0.02 + compRes * 0.98) * compLevel;
       const compAirRush = this.compAirF.stepUnitBP(wB * (0.45 + 0.55 * this.flowLP))
-        * (boostN * (0.16 + 0.30 * plateOpen + 0.28 * tipIn)) * cutAuxGate;
+        * (boostN * (0.12 + 0.20 * plateOpen + 0.18 * tipIn)) * (isNeutralNow ? 0.22 : 1.0) * cutAuxGate;
+
+      // 1b. Integrated F1 Straight-Cut Dogbox Spur-Gear Whine + Continuous Wheel-Speed Diff Bevel + N->1st Pneumatic Engagement Clunk!
+      //     Zero loaded gear whine in Neutral; organic torsion-modulated straight-cut teeth (NO pure-sine spike!)
+      //     climbing distinctly across 1st -> 2nd -> 3rd -> 4th -> 5th -> 6th!
+      let gearAuxSig = 0;
+      const gearMoveGate = smoothstep(0.8, 5.5, this.speedSmooth) * (isNeutralNow ? 0 : 1);
+      if (gearMoveGate > 1e-4 && this.gearMeshHz > 40) {
+        // Subtle crankshaft torsion + hydrodynamic oil-film FM jitter breaks up sterile single-bin sine spikes!
+        const meshJitter = 1 + 0.012 * this.flowLP + 0.008 * this.rushLP;
+        this.gearMeshPh += this.gearMeshHz * meshJitter * invSr;
+        if (this.gearMeshPh >= 1) this.gearMeshPh -= Math.floor(this.gearMeshPh);
+        this.gearMeshPh2 += (this.gearMeshHz * 1.50) * meshJitter * invSr;
+        if (this.gearMeshPh2 >= 1) this.gearMeshPh2 -= Math.floor(this.gearMeshPh2);
+        this.gearDiffPh += this.gearDiffHz * (1 + 0.008 * this.flowLP) * invSr;
+        if (this.gearDiffPh >= 1) this.gearDiffPh -= Math.floor(this.gearDiffPh);
+        const mP1 = TWO_PI * this.gearMeshPh;
+        const mP2 = TWO_PI * this.gearMeshPh2;
+        const dP = TWO_PI * this.gearDiffPh;
+        const hiSoft = 1 - 0.50 * smoothstep(1550, 2400, this.gearMeshHz);
+        // Tooth-contact AM sidebands + warm carbon gearbox housing mechanical texture:
+        // Clearly audible, organic Hewland/Xtrac gear-ratio progression across 1st -> 6th (NEVER piercing!)
+        const toothAM = 0.72 + 0.28 * this.flowLP;
+        const spurRaw = (Math.sin(mP1) * 0.62 + Math.sin(mP2 + 0.4) * (0.18 * hiSoft)) * toothAM;
+        const diffRaw = (Math.sin(dP) * 0.54 + Math.sin(2 * dP + 0.3) * 0.14) * (0.78 + 0.22 * this.rushLP);
+        const loadSide = 0.26 + 0.74 * effLoad + 0.66 * engBrk;
+        const gearStageGain = 0.18 + 0.26 * gearNorm;
+        const toothMicro = (wB * 0.40 + this.flowLP * 0.60) * (0.42 + 0.26 * gearNorm);
+        const gearShaped = Math.tanh((spurRaw * (0.74 + 0.32 * gearNorm) + diffRaw * (0.52 + 0.62 * smoothstep(10, 65, this.speedSmooth)) + toothMicro) * 1.22);
+        gearAuxSig = this.gearCaseF.stepUnitBP(gearShaped) * gearMoveGate * loadSide * gearStageGain * cutAuxGate;
+      }
+      if (this.gearClunkEnv > 1e-4) {
+        const clunkSig = this.gearClunkF.stepUnitBP((this.rushLP * 0.72 + wA * 0.28) * this.gearClunkEnv) * 1.95
+          + this.gearClackF.stepUnitBP((wB * 0.62 + this.flowLP * 0.38) * this.gearClunkEnv) * 1.25;
+        gearAuxSig += clunkSig * 0.68;
+      }
 
       // 2. Crisp 20–24 Hz Compressor Surge Flutter ("stu-tu-tu") on rapid high-boost throttle lift (+4 dB snap-lift punch!)
       let surgeSig = 0;
@@ -1717,7 +1819,7 @@ export class Combustion {
       const valveSig = this.valveSeatF.stepUnitBP(valvePulse) * (0.92 * idleFrac + valvePartGain * (1 - idleFrac))
         + this.valveHissF.stepUnitBP(wB * (0.35 + 0.65 * this.valveEnv)) * (0.048 * idleFrac + 0.022 * (1 - idleFrac) * (partExpose + 0.5 * partMid) * (0.4 + 0.6 * tb));
 
-      const auxPre = compWhistle + compAirRush + surgeSig + wgDumpSig * 0.62 + mgukDeploySig + mgukRegenSig + deactTubThrob + gdiSig + valveSig;
+      const auxPre = compWhistle + compAirRush + gearAuxSig + surgeSig + wgDumpSig * 0.48 + mgukDeploySig + mgukRegenSig + deactTubThrob + gdiSig + valveSig;
       const auxWarm = this.auxWarmLP.stepLP(Math.tanh(auxPre * 1.05) * 0.88);
       const auxDCed = auxWarm - this.auxDC.stepLP(auxWarm);
       const axA = Math.abs(auxDCed);
