@@ -577,7 +577,7 @@ export class GamepadHaptics {
     const gravelWeak = offTrack ? moving * clamp(speed / 28) * 0.30 : 0;
     const rearWeak = !useTriggers ? moving * effRearTraction * 0.38 * throttleEmphasis : 0;
     const allowShiftCue = manualShift !== false;
-    const cueRpm = Number.isFinite(shiftCueRpm) && shiftCueRpm > 1000 ? shiftCueRpm : 6680;
+    const cueRpm = Number.isFinite(shiftCueRpm) && shiftCueRpm > 1000 ? shiftCueRpm : 7300;
     let redlineWeak = 0;
     if (allowShiftCue && rpmVal > cueRpm - 30 && moving > 0.2) {
       if (!this._aboveShiftRpm && rpmVal >= cueRpm) {
@@ -807,7 +807,7 @@ export class DualSenseHaptics {
     throttle = 0,
     speed = 0,
     rpm = 0,
-    shiftCueRpm = 6680,
+    shiftCueRpm = 7300,
     frontLock = 0,
     rearUtil = 0,
     rearSpin = 0,
@@ -900,7 +900,7 @@ export class DualSenseHaptics {
     let r = 16, g = 68, b = 148;
     const isYellow = Boolean(yellowFlag) || flagMode === 1;
     const effRpm = gridRpm > 500 ? finite(gridRpm, 0) : finite(rpm, 0);
-    const cue = Number.isFinite(shiftCueRpm) && shiftCueRpm > 1000 ? shiftCueRpm : 6680;
+    const cue = Number.isFinite(shiftCueRpm) && shiftCueRpm > 1000 ? shiftCueRpm : 7300;
     if (isYellow) {
       const pulse = 0.45 + 0.55 * Math.max(0, Math.sin(this._phase * 3.5));
       r = Math.round(255 * pulse);

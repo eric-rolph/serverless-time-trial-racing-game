@@ -97,6 +97,24 @@ void road_free( Road* r );
 // Includes the driver's line, standing water, edge paint and kerbs.
 float road_wet_grip( const RoadQuery* q, float speed, float wetness );
 
+// Dry surface grip modulation for TRK1 v2 tracks: rubbered-in racing groove
+// (1.015), clean tarmac (1.000), dirty outer marbles (0.965), and dry painted
+// white edge / FIA kerb (0.935), smoothly blended over 5 cm.
+float road_dry_grip( const RoadQuery* q );
+
+// Standing-water puddle depth in [0, 1] using the exact pool basin geometry of
+// road_wet_grip scaled by wetness. Returns 0 when dry or on grass.
+float road_water_depth( const RoadQuery* q, float wetness );
+
+// 5-point finite tire contact-patch envelopment on TRK1 v2 corridor surfaces
+// (±0.095 m longitudinal, ±0.115 m lateral): bridges narrow concave troughs,
+// attenuates single-point micro-spikes, blends contact normal across the
+// footprint, and width-blends surface grip & standing-water depth.
+// Leaves road_query() untouched for legacy v1 and single-point v2 callers.
+void road_envelop_5pt( const Road* r, b3Vec3 origin, b3Vec3 up, b3Vec3 wheel_fwd, b3Vec3 wheel_side,
+					   const RoadQuery* center, float speed, float wetness, b3Vec3* out_point, b3Vec3* out_normal,
+					   float* out_mu_scale, float* out_water_depth );
+
 // Full deterministic O(S) scan for the nearest centerline sample. Used once
 // to bootstrap a wheel's incremental hint after create/reset.
 uint32_t road_nearest_global( const Road* r, b3Vec3 p );

@@ -1655,7 +1655,7 @@ float sim_tire_utilization( uint32_t wheel )
 float sim_tire_grip( uint32_t wheel )
 {
 	const WheelRuntime* w = sTelemetryWheel( wheel );
-	return w ? vehicle_tire_grip( w->t_surf ) : 0.0f;
+	return w ? vehicle_tire_grip_eff( w->t_surf, w->t_core ) : 0.0f;
 }
 
 float sim_tire_core( uint32_t wheel )

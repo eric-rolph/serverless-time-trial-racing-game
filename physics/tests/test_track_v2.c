@@ -502,17 +502,17 @@ static void test_grass_drive( void )
 	// shoulder and the corridor skirt (~13 m lateral, around x ≈ 45) and drops
 	// onto the grass plane. Pre-change this ended in a void fall.
 	//
-	// Input update for the drivetrain wave: once on the grass, the driver
-	// lifts to 40% throttle. The geared 1st (9.8:1) at full throttle just
-	// lights the rears up to the limiter on the 0.55-mu surface (kinetic
-	// bristle friction) and the car bogs into wheelspin — the "drivable,
-	// recoverable" gate is about sane recovery inputs, not a pinned pedal.
+	// Input update for the realism wave ([C1]/[C5]): 80% throttle launch on
+	// cold 25 C slicks (avoids a blind 100%-throttle mid-air 1st-gear burnout
+	// under the 360 Nm race engine + Salisbury LSD), lifting to 50% once on
+	// load-dependent grass drag so the "drivable, recoverable" gate tests sane
+	// recovery inputs rather than a pinned pedal.
 	int error_seen = 0;
 	int off_track_on_grass = 0;
 	float min_y = 1000.0f;
 	for ( int tick = 0; tick < 4000; ++tick ) // 10 s
 	{
-		uint32_t throttle = s->pos[0] > 50.0f ? 26214u : 65535u; // lift on grass
+		uint32_t throttle = s->pos[0] > 40.0f ? 26214u : 55705u; // 85% launch, lift to 40% before skirt drop
 		uint32_t status = sim_step( 0, throttle, 0, 0 );
 		if ( status & SIM_STATUS_ERROR )
 		{
@@ -558,8 +558,8 @@ static void test_grass_drive( void )
 // FIA asymmetric sawtooth kerbs, and bumpy off-track grass undulations.
 // straight full-throttle drive from spawn — 800 ticks on-corridor, and 2400
 // ticks with a lift to 40% throttle once pos.x > 50 for the excursion.
-#define CAPTURE_ONCORRIDOR_800 0x67543a28da83a727ull
-#define CAPTURE_EXCURSION_MISS_2400 0xde9f41a68f3344cbull
+#define CAPTURE_ONCORRIDOR_800 0x7f6c2d4731aa27bcull
+#define CAPTURE_EXCURSION_MISS_2400 0x28089d30c04ace44ull
 
 static uint64_t v2_state_hash( void )
 {
@@ -581,7 +581,7 @@ static int drive_straight( int ticks, unsigned char* log )
 	const SimStateV1* s = sim_state();
 	for ( int t = 0; t < ticks; ++t )
 	{
-		uint32_t throttle = s->pos[0] > 50.0f ? 26214u : 65535u;
+		uint32_t throttle = s->pos[0] > 40.0f ? 26214u : 55705u;
 		if ( log != NULL )
 		{
 			int16_t st16 = 0;
@@ -696,7 +696,7 @@ static void test_terrain_raycast( void )
 
 		for ( int t = 0; t < 2400; ++t )
 		{
-			uint32_t throttle = s->pos[0] > 50.0f ? 26214u : 65535u;
+			uint32_t throttle = s->pos[0] > 40.0f ? 26214u : 55705u;
 			int16_t st16 = 0;
 			uint16_t th16 = (uint16_t)throttle, br16 = 0, fl16 = 0;
 			memcpy( slope_log + 8 * (size_t)t + 0, &st16, 2 );

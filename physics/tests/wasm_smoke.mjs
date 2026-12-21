@@ -179,7 +179,7 @@ for (let t = 0; t < TICKS; t++) {
     const use = ex.sim_tire_utilization(i);
     const grip = ex.sim_tire_grip(i);
     const values = [load, use, grip, ex.sim_tire_core(i), ex.sim_tire_temp(i), ex.sim_tire_fx(i), ex.sim_tire_fy(i)];
-    if (!values.every(Number.isFinite) || load < 0 || use < 0 || use > 1 || grip < Math.fround(.88) || grip > 1) {
+    if (!values.every(Number.isFinite) || load < 0 || use < 0 || use > 1 || grip < Math.fround(.72) || grip > 1) {
       throw new Error(`invalid wheel telemetry at tick ${t}, wheel ${i}`);
     }
     maxLoad = Math.max(maxLoad, load);

@@ -158,11 +158,23 @@ impl GameLoop {
 
     /// Run one render frame: accumulate real time, step the sim zero or more
     /// whole DTs, return alpha for interpolation.
+    #[allow(dead_code)]
     pub fn frame<S: SimBackend>(
         &mut self,
         sim: &mut S,
         input: &dyn InputSource,
-        on_tick: impl FnMut(&mut S, &SimState),
+        mut on_tick: impl FnMut(&mut S, &SimState),
+    ) -> Result<FrameResult> {
+        self.frame_with_rec(sim, input, |s, st, _rec| on_tick(s, st))
+    }
+
+    /// Run one render frame, also exposing the quantized `TickRecord` sent to
+    /// `sim.step()` on each 400 Hz tick (used by native 400 Hz FFB DSP).
+    pub fn frame_with_rec<S: SimBackend>(
+        &mut self,
+        sim: &mut S,
+        input: &dyn InputSource,
+        on_tick: impl FnMut(&mut S, &SimState, TickRecord),
     ) -> Result<FrameResult> {
         let now = Instant::now();
         let frame_ns = self
@@ -170,7 +182,7 @@ impl GameLoop {
             .map(|l| now.duration_since(l).as_nanos().min(u128::from(MAX_FRAME_NANOS)) as u64)
             .unwrap_or(0);
         self.last_frame = Some(now);
-        self.advance_observed_ns(frame_ns, sim, input, on_tick)
+        self.advance_observed_rec_ns(frame_ns, sim, input, on_tick)
     }
 
     /// Time-explicit seconds wrapper (unit-testable without real clocks).
@@ -192,15 +204,26 @@ impl GameLoop {
         sim: &mut dyn SimBackend,
         input: &dyn InputSource,
     ) -> Result<FrameResult> {
-        self.advance_observed_ns(frame_ns, sim, input, |_, _| {})
+        self.advance_observed_rec_ns(frame_ns, sim, input, |_, _, _| {})
     }
 
+    #[allow(dead_code)]
     fn advance_observed_ns<S: SimBackend + ?Sized>(
         &mut self,
         frame_ns: u64,
         sim: &mut S,
         input: &dyn InputSource,
         mut on_tick: impl FnMut(&mut S, &SimState),
+    ) -> Result<FrameResult> {
+        self.advance_observed_rec_ns(frame_ns, sim, input, |s, st, _| on_tick(s, st))
+    }
+
+    fn advance_observed_rec_ns<S: SimBackend + ?Sized>(
+        &mut self,
+        frame_ns: u64,
+        sim: &mut S,
+        input: &dyn InputSource,
+        mut on_tick: impl FnMut(&mut S, &SimState, TickRecord),
     ) -> Result<FrameResult> {
         self.acc_ns += frame_ns.min(MAX_FRAME_NANOS);
 
@@ -216,7 +239,7 @@ impl GameLoop {
                 self.log.push(rec);
             }
             self.prev = std::mem::replace(&mut self.curr, sim.state()?);
-            on_tick(sim, &self.curr);
+            on_tick(sim, &self.curr, rec);
             ticks_run += 1;
 
             if !self.frozen {

@@ -210,7 +210,31 @@ int main( void )
 		SweepResult cold = sweep( 0.0f, T_COLD );
 		float ratio = cold.peak_fy / warm.peak_fy;
 		printf( "cold (25 C) peak = %.1f N, %.3f of warm peak\n", (double)cold.peak_fy, (double)ratio );
-		CHECK( ratio > 0.89f && ratio < 0.93f, "cold tire grips ~0.91 of warm (thermal floor, skidpad-retuned)" );
+		CHECK( ratio > 0.81f && ratio < 0.87f, "cold tire grips ~0.844 of warm (asymmetric thermal window)" );
+
+		// Asymmetric overheat falloff & dual-node (65% surf / 35% core) plateau checks ([C1]).
+		float g_plat_lo = vehicle_tire_grip_eff( 82.0f, 82.0f );
+		float g_plat_hi = vehicle_tire_grip_eff( 95.0f, 95.0f );
+		float g_hot150 = vehicle_tire_grip( 150.0f );
+		float g_hot170 = vehicle_tire_grip_eff( 170.0f, 170.0f );
+		float g_blend = vehicle_tire_grip_eff( 100.0f, 70.0f ); // T_eff = 89.5 C -> inside [82, 95]
+		printf( "thermal curve: [82,95]=(%.3f,%.3f) 150C=%.3f 170C=%.3f blend(100/70)=%.3f\n", (double)g_plat_lo,
+				(double)g_plat_hi, (double)g_hot150, (double)g_hot170, (double)g_blend );
+		CHECK( g_plat_lo == 1.0f && g_plat_hi == 1.0f, "optimal plateau [82, 95] C yields unity grip" );
+		CHECK( g_blend == 1.0f, "dual-node T_eff = 0.65*T_surf + 0.35*T_core lands on plateau" );
+		CHECK( g_hot150 < 0.82f && g_hot150 > 0.72f, "overheated tire at 150 C drops below 0.82" );
+		CHECK( fabsf( g_hot170 - 0.72f ) < 1e-4f, "overheated tire clamps at 0.72 floor by 170 C" );
+
+		// Directional camber contact-patch grip falloff ([C1]).
+		float fx0, fy0, tr0, fxc, fyc, trc;
+		vehicle_brush_patch_ex( -0.10f, 0.0f, FZ0, T_OPT, T_OPT, 1.0f, 0.0f, 0.0f, &fx0, &fy0, &tr0 );
+		vehicle_brush_patch_ex( -0.10f, 0.0f, FZ0, T_OPT, T_OPT, 1.0f, 0.0f, -8.0f * DEG2RAD, &fxc, &fyc, &trc );
+		CHECK( fabsf( fxc ) < fabsf( fx0 ) * 0.985f, "excessive camber (-8 deg) reduces straight braking grip" );
+
+		float fx_opt, fy_opt, fx_bad, fy_bad;
+		vehicle_brush_patch_ex( 0.0f, 0.12f, FZ0, T_OPT, T_OPT, 1.0f, 0.0f, 1.2f * DEG2RAD, &fx_opt, &fy_opt, &tr0 );
+		vehicle_brush_patch_ex( 0.0f, 0.12f, FZ0, T_OPT, T_OPT, 1.0f, 0.0f, -6.0f * DEG2RAD, &fx_bad, &fy_bad, &trc );
+		CHECK( fy_opt > fy_bad * 1.02f, "camber leaned toward turn outperforms adverse lean on cornering" );
 	}
 
 	// --- load sensitivity (docs/DRIVETRAIN.md §5) ---

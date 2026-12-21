@@ -45,7 +45,9 @@ static int g_failures = 0;
 	} while ( 0 )
 
 // Constants mirroring kTuning in src/vehicle.c (deliberately static there).
-#define K_SPRING 60000.0f
+#define K_SPRING_FRONT 66000.0f
+#define K_SPRING_REAR 74000.0f
+#define K_SPRING K_SPRING_FRONT
 #define K_TIRE 200000.0f
 #define M_UNSPRUNG 22.0f
 #define REST_LENGTH 0.31f
@@ -171,7 +173,7 @@ int main( void )
 		for ( int i = 0; i < SIM_WHEEL_COUNT; ++i )
 		{
 			int front = i < 2;
-			float exp_spring = ( front ? SPRUNG_FRONT_N : SPRUNG_REAR_N ) / K_SPRING;
+			float exp_spring = ( front ? ( SPRUNG_FRONT_N / K_SPRING_FRONT ) : ( SPRUNG_REAR_N / K_SPRING_REAR ) );
 			float exp_tire = ( front ? CORNER_FRONT_N : CORNER_REAR_N ) / K_TIRE;
 			float got_spring = s->wheels[i].susp_compression;
 			float got_tire = WHEEL_RADIUS - s->wheels[i].pos[1] + crown;
@@ -281,8 +283,8 @@ int main( void )
 	{
 		// At the per-axle settle compression the camber equals the static
 		// setting; +25 mm of compression adds -1.0 deg on both axles.
-		float settle_f = SPRUNG_FRONT_N / K_SPRING;
-		float settle_r = SPRUNG_REAR_N / K_SPRING;
+		float settle_f = SPRUNG_FRONT_N / K_SPRING_FRONT;
+		float settle_r = SPRUNG_REAR_N / K_SPRING_REAR;
 		float cam, cam_bump, toe;
 		vehicle_wheel_kinematics( 1, settle_f, &cam, &toe );
 		printf( "front: camber %.3f deg, FL toe steer %+.4f deg at settle\n", (double)( cam / DEG2RAD ),
@@ -367,30 +369,30 @@ int main( void )
 
 	// --- (e) digressive damper, progressive bump stop, contact_normal & yaw aero ---
 	{
-		// Digressive bump knee at v_knee = 0.12 m/s (0.35x slope above knee)
+		// Digressive bump knee at v_knee = 0.055 m/s (front slow bump 5200 N*s/m, 0.32x slope above knee)
 		WheelRuntime w_lo = { 0 }, w_hi = { 0 };
 		w_lo.travel = REST_LENGTH - 0.05f;
-		w_lo.travel_vel = -0.10f; // c_dot = +0.10 m/s (below 0.12 knee)
+		w_lo.travel_vel = -0.04f; // c_dot = +0.04 m/s (below 0.055 knee)
 		w_hi.travel = REST_LENGTH - 0.05f;
-		w_hi.travel_vel = -0.50f; // c_dot = +0.50 m/s (4x knee -> digressive blow-off)
+		w_hi.travel_vel = -0.50f; // c_dot = +0.50 m/s (9x knee -> digressive blow-off)
 		float ft_lo, fs_lo, ft_hi, fs_hi;
 		vehicle_suspension_step( &w_lo, 0.5f, 0.0f, GRAVITY, 0.0f, SUB_DT, &ft_lo, &fs_lo );
 		vehicle_suspension_step( &w_hi, 0.5f, 0.0f, GRAVITY, 0.0f, SUB_DT, &ft_hi, &fs_hi );
-		float damp_lo = fs_lo - K_SPRING * 0.05f;
-		float damp_hi = fs_hi - K_SPRING * 0.05f;
-		float linear_hi = 4500.0f * 0.50f;
-		CHECK( fabsf( damp_lo - 450.0f ) < 1.0f, "damper below 0.12 m/s knee uses full linear slope (450 N)" );
-		CHECK( damp_hi < linear_hi * 0.55f && damp_hi > damp_lo, "damper above 0.12 m/s blows off at 0.35x slope" );
+		float damp_lo = fs_lo - K_SPRING_FRONT * 0.05f;
+		float damp_hi = fs_hi - K_SPRING_FRONT * 0.05f;
+		float linear_hi = 5200.0f * 0.50f;
+		CHECK( fabsf( damp_lo - 208.0f ) < 1.0f, "damper below 0.055 m/s knee uses full linear slope (208 N)" );
+		CHECK( damp_hi < linear_hi * 0.45f && damp_hi > damp_lo, "damper above 0.055 m/s blows off at 0.32x slope" );
 
-		// Progressive bump stop over the final 30 mm (c > 0.22 m)
+		// Progressive bump stop over the final 30 mm of 145 mm race travel (c > 0.115 m)
 		WheelRuntime w_pre = { 0 }, w_bs = { 0 };
-		w_pre.travel = REST_LENGTH - 0.215f; // just before 0.22 m bump-stop onset
-		w_bs.travel = REST_LENGTH - 0.245f;	 // 25 mm into the 30 mm elastomer bump stop
+		w_pre.travel = REST_LENGTH - 0.110f; // just before 0.115 m bump-stop onset
+		w_bs.travel = REST_LENGTH - 0.140f;	 // 25 mm into the 30 mm elastomer bump stop
 		float ft_pre, fs_pre, ft_bs, fs_bs;
 		vehicle_suspension_step( &w_pre, 0.5f, 0.0f, GRAVITY, 0.0f, SUB_DT, &ft_pre, &fs_pre );
 		vehicle_suspension_step( &w_bs, 0.5f, 0.0f, GRAVITY, 0.0f, SUB_DT, &ft_bs, &fs_bs );
-		float extra_bs = fs_bs - K_SPRING * 0.245f;
-		CHECK( fabsf( fs_pre - K_SPRING * 0.215f ) < 1.0f, "no bump-stop force before final 30 mm of travel" );
+		float extra_bs = fs_bs - K_SPRING_FRONT * 0.140f;
+		CHECK( fabsf( fs_pre - K_SPRING_FRONT * 0.110f ) < 1.0f, "no bump-stop force before 0.115 m onset" );
 		CHECK( extra_bs > 8000.0f, "progressive elastomer bump stop adds stiff force in final 30 mm" );
 
 		// contact_normal force projection eliminates phantom horizontal forces when pitched
@@ -433,6 +435,85 @@ int main( void )
 		vehicle_update( world, &v, NULL, 0.0f, 0.0f, 0.0f, 0 );
 		float fy_fwd = v.step_force.y;
 		CHECK( fy_fwd < fy_rev - 3000.0f, "forward airspeed produces strong aero downforce vs zero when reversing" );
+
+		// --- (f) caster (7 deg) + KPI (9 deg) steer-camber gain ([C3]) ---
+		float dc_fr = vehicle_steer_camber( 0, 10.0f * DEG2RAD ); // turning left -> FR is outside wheel
+		float dc_fl = vehicle_steer_camber( 1, 10.0f * DEG2RAD ); // turning left -> FL is inside wheel
+		printf( "steer camber at +10 deg left: FR=%.3f deg (outside), FL=%+.3f deg (inside)\n",
+				(double)( dc_fr / DEG2RAD ), (double)( dc_fl / DEG2RAD ) );
+		CHECK( dc_fr <= -0.8f * DEG2RAD, "outside front wheel gains <= -0.8 deg negative camber at 10 deg steer" );
+		CHECK( dc_fl > 0.8f * DEG2RAD, "inside front wheel gains positive camber at 10 deg steer" );
+		CHECK( vehicle_steer_camber( 2, 10.0f * DEG2RAD ) == 0.0f, "rear wheels have zero steer-camber gain" );
+
+		// --- (g) geometric roll-center jacking & anti-dive link forces ([C3]) ---
+		// Seed previous-substep lateral force fy_prev > 0 (left turn) on a level floor:
+		// roll-center link force must add upward reaction on outside FR (0) and downward
+		// on inside FL (1), generating a roll-resisting torque (+roll_x about +Z -> negative roll_z).
+		b3Body_SetTransform( v.chassis, ( b3Vec3 ){ 0.0f, 0.72f, 0.0f }, b3Quat_identity );
+		b3Body_SetLinearVelocity( v.chassis, b3Vec3_zero );
+		b3Body_SetAngularVelocity( v.chassis, b3Vec3_zero );
+		for ( int i = 0; i < SIM_WHEEL_COUNT; ++i )
+		{
+			v.wheels[i].travel = REST_LENGTH - 0.044f;
+			v.wheels[i].travel_vel = 0.0f;
+			v.wheels[i].fx_prev = 0.0f;
+			v.wheels[i].fy_prev = 0.0f;
+			v.wheels[i].fz_prev = 3500.0f;
+		}
+		vehicle_update( world, &v, NULL, 0.0f, 0.0f, 0.0f, 0 );
+		float tz_zero = v.step_torque.z;
+		float tx_zero = v.step_torque.x;
+		// Now seed left-turn lateral force fy_prev = +3500 N on all 4 corners -> outside FR/RR
+		// get +f_geom, inside FL/RL get -f_geom -> resists roll toward right (-X).
+		for ( int i = 0; i < SIM_WHEEL_COUNT; ++i )
+		{
+			v.wheels[i].travel = REST_LENGTH - 0.044f;
+			v.wheels[i].travel_vel = 0.0f;
+			v.wheels[i].fx_prev = 0.0f;
+			v.wheels[i].fy_prev = 3500.0f;
+			v.wheels[i].fz_prev = 3500.0f;
+		}
+		vehicle_update( world, &v, NULL, 0.0f, 0.0f, 0.0f, 0 );
+		float tz_lat = v.step_torque.z;
+		printf( "roll-center jacking torque: dTz = %.1f Nm (expect ~-298 Nm on 1/4 substep seed)\n",
+				(double)( tz_lat - tz_zero ) );
+		CHECK( tz_lat < tz_zero - 200.0f, "roll-center jacking resists chassis body roll under lateral force" );
+		// Seed braking fx_prev = -3500 N on fronts -> anti-dive pushes front UP (reduces nose-dive pitch +X).
+		for ( int i = 0; i < SIM_WHEEL_COUNT; ++i )
+		{
+			v.wheels[i].travel = REST_LENGTH - 0.044f;
+			v.wheels[i].travel_vel = 0.0f;
+			v.wheels[i].fx_prev = ( i < 2 ) ? -3500.0f : 0.0f;
+			v.wheels[i].fy_prev = 0.0f;
+			v.wheels[i].fz_prev = 3500.0f;
+		}
+		vehicle_update( world, &v, NULL, 0.0f, 0.0f, 0.0f, 0 );
+		float tx_dive = v.step_torque.x;
+		printf( "anti-dive pitch torque: dTx = %.1f Nm (expect ~-173 Nm on 1/4 substep seed)\n",
+				(double)( tx_dive - tx_zero ) );
+		CHECK( tx_dive < tx_zero - 100.0f, "front anti-dive resists brake nose-dive pitch torque" );
+
+		// --- (h) ride-height & pitch/rake ground-effect aero map ([C4]) ---
+		float cl_f0, cl_r0, cd0;
+		float cl_fd, cl_rd, cdd;
+		float cl_fb, cl_rb, cdb;
+		float cl_fy, cl_ry, cdy;
+		vehicle_aero_coeffs( 0.0f, 0.0f, 0.0f, 0.0f, 1.1f, 1.4f, &cl_f0, &cl_r0, &cd0 );
+		// Nose dive (-20 mm front, +10 mm rear): CoP shifts forward (front share rises).
+		vehicle_aero_coeffs( -0.020f, +0.010f, 0.0f, 0.0f, 1.1f, 1.4f, &cl_fd, &cl_rd, &cdd );
+		float cop0 = cl_f0 / ( cl_f0 + cl_r0 );
+		float cop_dive = cl_fd / ( cl_fd + cl_rd );
+		// Front bottoming (-72 mm): splitter stalls cleanly.
+		vehicle_aero_coeffs( -0.072f, 0.0f, 0.0f, 0.0f, 1.1f, 1.4f, &cl_fb, &cl_rb, &cdb );
+		// High yaw (sin^2(beta) = 0.25 -> 30 deg drift): downforce drops & drag climbs sharply.
+		vehicle_aero_coeffs( 0.0f, 0.0f, 0.25f, 0.0f, 1.1f, 1.4f, &cl_fy, &cl_ry, &cdy );
+		printf( "aero map: nominal=(%.3f,%.3f,cd=%.3f) cop=%.3f->%.3f stall_f=%.3f yaw=(%.3f,cd=%.3f)\n", (double)cl_f0,
+				(double)cl_r0, (double)cd0, (double)cop0, (double)cop_dive, (double)cl_fb, (double)( cl_fy + cl_ry ),
+				(double)cdy );
+		CHECK( cop_dive > cop0 + 0.015f, "nose-dive rake shifts aerodynamic CoP forward" );
+		CHECK( cl_fb < cl_f0 * 0.85f, "front splitter bottoming stalls front downforce" );
+		CHECK( ( cl_fy + cl_ry ) < ( cl_f0 + cl_r0 ) * 0.85f, "yaw crossflow reduces aerodynamic downforce" );
+		CHECK( cdy > cd0 * 1.15f, "yaw crossflow increases aerodynamic drag" );
 
 		vehicle_destroy( &v );
 		b3DestroyWorld( world );

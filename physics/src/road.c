@@ -282,6 +282,56 @@ static void sAsphaltMicro( float s, float total_len, float l, float half, float 
 	*out_dh_dl = dh_dl;
 }
 
+static float sRoadPoolBasin( const RoadQuery* q )
+{
+	if ( q->kind == ROAD_KIND_GRASS || q->half_width <= 0.0f )
+	{
+		return 0.0f;
+	}
+	float pool = sRamp( 0.52f, 0.88f, b3AbsFloat( q->lateral ) / q->half_width );
+	if ( pool > 0.0f )
+	{
+		float x = q->point.x, z = q->point.z;
+		float basin = 0.55f * b3ComputeCosSin( x * 0.31f + z * 0.24f ).sine +
+					  0.45f * b3ComputeCosSin( z * 0.63f - x * 0.27f ).sine;
+		pool *= sRamp( 0.55f, 0.92f, basin );
+	}
+	return pool;
+}
+
+float road_water_depth( const RoadQuery* q, float wetness )
+{
+	if ( wetness <= 0.0f )
+	{
+		return 0.0f;
+	}
+	float w = b3MinFloat( 1.0f, wetness );
+	return w * sRoadPoolBasin( q );
+}
+
+float road_dry_grip( const RoadQuery* q )
+{
+	if ( q->kind == ROAD_KIND_GRASS || q->half_width <= 0.0f )
+	{
+		return 1.0f;
+	}
+	float edge = b3AbsFloat( q->lateral ) - q->half_width;
+	// Smooth 5 cm blends for dry painted white edge and FIA kerb bands.
+	float paint = sRamp( -0.28f, -0.18f, edge ) * ( 1.0f - sRamp( -0.07f, 0.03f, edge ) );
+	float curb = q->kerb ? sRamp( -0.05f, 0.05f, edge ) * ( 1.0f - sRamp( 1.05f, 1.15f, edge ) ) : 0.0f;
+	float paint_curb = b3MinFloat( 1.0f, paint + curb );
+
+	float off_line = b3AbsFloat( q->lateral - q->line );
+	// Rubbered-in groove (|lateral - line| < 1.6 m): 1.015f
+	float groove = 1.0f - sRamp( 1.1f, 2.0f, off_line );
+	// Dirty outer marbles (|lateral - line| > 2.8 m inside track edge): 0.965f
+	float inside_edge = 1.0f - sRamp( -0.15f, 0.05f, edge );
+	float marbles = sRamp( 2.4f, 3.4f, off_line ) * inside_edge;
+
+	float mu_tarmac = 1.000f + 0.015f * groove - 0.035f * marbles;
+	return mu_tarmac + paint_curb * ( 0.935f - mu_tarmac );
+}
+
 float road_wet_grip( const RoadQuery* q, float speed, float wetness )
 {
 	if ( wetness <= 0.0f )
@@ -298,18 +348,71 @@ float road_wet_grip( const RoadQuery* q, float speed, float wetness )
 	float paint = sRamp( -0.28f, -0.18f, edge ) * ( 1.0f - sRamp( -0.07f, 0.03f, edge ) );
 	float curb = q->kerb ? sRamp( -0.05f, 0.05f, edge ) * ( 1.0f - sRamp( 1.05f, 1.15f, edge ) ) : 0.0f;
 	float groove = 1.0f - sRamp( 0.9f, 2.2f, b3AbsFloat( q->lateral - q->line ) );
-	float pool = sRamp( 0.52f, 0.88f, b3AbsFloat( q->lateral ) / q->half_width );
-	if ( pool > 0.0f )
-	{
-		float x = q->point.x, z = q->point.z;
-		float basin = 0.55f * b3ComputeCosSin( x * 0.31f + z * 0.24f ).sine +
-					  0.45f * b3ComputeCosSin( z * 0.63f - x * 0.27f ).sine;
-		pool *= sRamp( 0.55f, 0.92f, basin );
-	}
+	float pool = sRoadPoolBasin( q );
 	float u = b3ClampFloat( speed / 55.0f, 0.0f, 1.0f );
 	float loss = 0.15f + 0.12f * u * u + 0.10f * groove +
 				 0.21f * b3MinFloat( 1.0f, paint + curb ) + 0.22f * pool * u * u;
 	return b3MaxFloat( 0.35f, 1.0f - wetness * loss );
+}
+
+static float sSurfaceGripV2( const RoadQuery* q, float speed, float wetness )
+{
+	float w = b3ClampFloat( wetness, 0.0f, 1.0f );
+	float dry_mod = 1.0f + ( 1.0f - w ) * ( road_dry_grip( q ) - 1.0f );
+	float wet_mod = ( w > 0.0f ) ? road_wet_grip( q, speed, w ) : 1.0f;
+	return dry_mod * wet_mod;
+}
+
+void road_envelop_5pt( const Road* r, b3Vec3 origin, b3Vec3 up, b3Vec3 wheel_fwd, b3Vec3 wheel_side,
+					   const RoadQuery* center, float speed, float wetness, b3Vec3* out_point, b3Vec3* out_normal,
+					   float* out_mu_scale, float* out_water_depth )
+{
+	(void)origin;
+	RoadQuery rq_f, rq_r, rq_l, rq_rr;
+	road_query( r, b3MulAdd( center->point, +0.095f, wheel_fwd ), center->seg, &rq_f );
+	road_query( r, b3MulAdd( center->point, -0.095f, wheel_fwd ), center->seg, &rq_r );
+	road_query( r, b3MulAdd( center->point, +0.115f, wheel_side ), center->seg, &rq_l );
+	road_query( r, b3MulAdd( center->point, -0.115f, wheel_side ), center->seg, &rq_rr );
+
+	float dh_f = rq_f.on_road ? b3Dot( b3Sub( rq_f.point, center->point ), up ) : 0.0f;
+	float dh_r = rq_r.on_road ? b3Dot( b3Sub( rq_r.point, center->point ), up ) : 0.0f;
+	float dh_l = rq_l.on_road ? b3Dot( b3Sub( rq_l.point, center->point ), up ) : 0.0f;
+	float dh_rr = rq_rr.on_road ? b3Dot( b3Sub( rq_rr.point, center->point ), up ) : 0.0f;
+
+	// Weighted height relative to center (0.44*0 + 0.16*(f+r) + 0.12*(l+rr))
+	// bridged over narrow concave troughs by 0.5*(dh_f + dh_r) - 2.5 mm.
+	float dh_env = 0.16f * ( dh_f + dh_r ) + 0.12f * ( dh_l + dh_rr );
+	float dh_bridge = 0.5f * ( dh_f + dh_r ) - 0.0025f;
+	dh_env = b3MaxFloat( dh_env, dh_bridge );
+	*out_point = b3MulAdd( center->point, dh_env, up );
+
+	b3Vec3 nf = rq_f.on_road ? rq_f.normal : center->normal;
+	b3Vec3 nr = rq_r.on_road ? rq_r.normal : center->normal;
+	b3Vec3 nl = rq_l.on_road ? rq_l.normal : center->normal;
+	b3Vec3 nrr = rq_rr.on_road ? rq_rr.normal : center->normal;
+	b3Vec3 n_sum = b3MulSV( 0.40f, center->normal );
+	n_sum = b3MulAdd( n_sum, 0.15f, nf );
+	n_sum = b3MulAdd( n_sum, 0.15f, nr );
+	n_sum = b3MulAdd( n_sum, 0.15f, nl );
+	n_sum = b3MulAdd( n_sum, 0.15f, nrr );
+	*out_normal = b3Normalize( n_sum );
+
+	float mu_c = sSurfaceGripV2( center, speed, wetness );
+	float mu_l = rq_l.on_road ? sSurfaceGripV2( &rq_l, speed, wetness ) : mu_c;
+	float mu_rr = rq_rr.on_road ? sSurfaceGripV2( &rq_rr, speed, wetness ) : mu_c;
+	*out_mu_scale = 0.50f * mu_c + 0.25f * mu_l + 0.25f * mu_rr;
+
+	if ( wetness > 0.0f )
+	{
+		float wd_c = road_water_depth( center, wetness );
+		float wd_l = rq_l.on_road ? road_water_depth( &rq_l, wetness ) : wd_c;
+		float wd_rr = rq_rr.on_road ? road_water_depth( &rq_rr, wetness ) : wd_c;
+		*out_water_depth = 0.50f * wd_c + 0.25f * wd_l + 0.25f * wd_rr;
+	}
+	else
+	{
+		*out_water_depth = 0.0f;
+	}
 }
 
 int road_load( Road* r, const RoadSample* samples, uint32_t count, int grass_fallback )

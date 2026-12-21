@@ -56,16 +56,26 @@ typedef struct VehicleTuning
 	float aero_cl_front; // N/(m/s)^2 at the front axle
 	float aero_cl_rear;	 // N/(m/s)^2 at the rear axle (rear-biased: stability)
 
-	// Suspension (per wheel)
+	// Suspension (per wheel, axle-matched rates + race-car travel + heave third-spring)
 	float hardpoint_y;	  // chassis-local Y of the suspension hardpoints
 	float track_half;	  // chassis-local |X| of the hardpoints
 	float wheelbase_half; // chassis-local |Z| of the hardpoints
 	float rest_length;	  // spring rest length (m)
 	float max_travel;	  // max compression (m)
 	float wheel_radius;	  // m
-	float spring_k;		  // N/m
-	float damper_bump;	  // N s/m (compressing)
-	float damper_rebound; // N s/m (extending)
+	float spring_k_front;		// N/m (front axle)
+	float spring_k_rear;		// N/m (rear axle)
+	float damper_bump_front;	// N s/m (front slow bump)
+	float damper_rebound_front; // N s/m (front slow rebound)
+	float damper_bump_rear;		// N s/m (rear slow bump)
+	float damper_rebound_rear;	// N s/m (rear slow rebound)
+	float heave_k_front;		// N/m front axle aero third-spring
+	float heave_k_rear;			// N/m rear axle aero third-spring
+	float heave_gap;			// m beyond settle_comp before heave engages
+	float rc_height_front;		// m geometric front roll center height
+	float rc_height_rear;		// m geometric rear roll center height
+	float anti_dive_frac;		// front braking anti-dive fraction
+	float anti_squat_frac;		// rear acceleration anti-squat fraction
 
 	// Quarter-car unsprung corner (docs/SUSPENSION.md §1)
 	float unsprung_mass; // kg per corner (wheel + brake + upright)
@@ -79,6 +89,8 @@ typedef struct VehicleTuning
 	float camber_static_front;	// rad
 	float camber_static_rear;	// rad
 	float camber_bump_gain;		// rad per m of compression (both axles)
+	float caster_angle;			// rad (front steering axis caster)
+	float kpi_angle;			// rad (front kingpin inclination)
 	float toe_in_front;			// rad per side (+ = in; front runs toe-OUT)
 	float toe_in_rear;			// rad per side
 	float toe_bump_gain_rear;	// rad per m of compression (rear only)
@@ -99,40 +111,44 @@ typedef struct VehicleTuning
 	float brush_mu_s;		// bristle static friction at T_opt
 	float brush_mu_k_ratio; // kinetic/static friction floor ratio
 	float brush_stribeck;	// progressive Stribeck decay rate past bristle adhesion limit
+	float brush_stribeck_vel; // sliding-speed Stribeck weakening coefficient
 	float max_load;		  // Fz clamp (N) to bound force spikes
 	float slip_v_min;	  // low-speed epsilon for slip computation (m/s)
 	float wheel_inertia;  // kg m^2 per wheel
 
 	// Tire thermal layer, two nodes per tire (docs/TIRE-MODEL.md §2,
 	// docs/ROAD-SURFACE.md §2 for track conduction)
-	float thermal_t_amb;   // ambient temperature (deg C)
-	float thermal_t_opt;   // optimal surface temperature (deg C)
-	float thermal_k_t;	   // grip falloff: mu_T = 1 - k_t * (T_surf - T_opt)^2
-	float thermal_c_surf;  // surface-layer heat capacity (J/K)
-	float thermal_h_conv;  // convective cooling rate (1/s, scaled by speed)
-	float thermal_h_int;   // surface->core exchange as seen by the surface (1/s)
-	float thermal_h_int2;  // surface->core exchange as seen by the core (1/s)
-	float thermal_t_track; // asphalt temperature (deg C)
-	float thermal_h_track; // surface->track conduction while in contact (1/s)
+	float thermal_t_amb;	   // ambient temperature (deg C)
+	float thermal_t_opt;	   // optimal surface temperature (deg C)
+	float thermal_c_surf;	   // surface-layer heat capacity (J/K)
+	float thermal_c_core;	   // carcass core heat capacity (J/K)
+	float thermal_h_conv;	   // convective cooling rate (1/s, scaled by speed)
+	float thermal_h_int;	   // surface->core exchange as seen by the surface (1/s)
+	float thermal_h_int2;	   // surface->core exchange as seen by the core (1/s)
+	float thermal_h_core_amb;  // carcass->wheel-well ambient cooling rate (1/s)
+	float thermal_t_track;	   // asphalt temperature (deg C)
+	float thermal_h_track;	   // surface->track conduction while in contact (1/s)
 
 	// Drivetrain (RWD, sequential 6-speed + reverse, docs/DRIVETRAIN.md §1-3)
 	float gear_ratios[7];	 // overall engine:wheel ratios; [0] = reverse (< 0), [1..6] forward
 	float driveline_eff;	 // torque efficiency
-	float engine_rpm_pts[5];
-	float engine_trq_pts[5]; // Nm at engine, piecewise-linear lookup
+	float engine_rpm_pts[7];
+	float engine_trq_pts[7]; // Nm at engine, piecewise-linear lookup
 	float engine_inertia;	 // crank+flywheel inertia (kg m^2), free-spin during shift cuts
 	float idle_omega;		 // 900 rpm floor (rad/s) — the engine never stalls
 	float clutch_omega;		 // below this coupled speed the auto-clutch slips (1100 rpm, rad/s)
 	float clutch_hold_omega; // slipping-clutch engine speed at full throttle (rad/s)
 	float clutch_min;		 // launch floor of the clutch torque factor [0..1]
 	float creep_throttle;	 // minimum effective throttle in the slip zone (idle creep)
-	float limiter_omega;	 // hard fuel cut above this (7500 rpm, rad/s)
+	float limiter_omega;	 // nominal redline (7500 rpm, rad/s)
 	float overrev_omega;	 // downshift protection ceiling (7800 rpm, rad/s)
 	float eb_torque_idle;	 // engine braking at idle (Nm, negative)
 	float eb_torque_red;	 // engine braking at redline (Nm, negative)
 	float eb_fade_throttle;	 // engine braking fades to zero by this throttle
-	float k_lsd;			 // viscous LSD coupling (Nm per rad/s of wheel speed difference)
-	float lsd_clamp_frac;	 // LSD transfer clamp as a fraction of |transmitted torque|
+	float lsd_preload;		 // Salisbury clutch-pack preload (Nm)
+	float lsd_power_lock;	 // Salisbury power-ramp lock fraction
+	float lsd_coast_lock;	 // Salisbury coast-ramp lock fraction
+	float lsd_viscous_omega; // smooth lockup transition speed (rad/s)
 	float shock_k;			 // downshift driveline shock: axle Nm per rad/s of rev-match snap
 	float shock_max;		 // shock torque cap (Nm at the axle)
 
@@ -174,10 +190,9 @@ static const VehicleTuning kTuning = {
 	.half_extent_z = 2.2f,
 	.mass = 1350.0f,
 
-	// Physical aero drag coefficient (0.5 * rho * Cd * A = 0.42 N/(m/s)^2).
-	// Normal reactions now decompose cleanly along contact_normal instead of
-	// chassis-up, eliminating the ~0.05 v^2 squat leak (~185 N at 63 m/s).
-	.drag_coef = 0.42f,
+	// Base zero-lift aero drag coefficient (induced drag 0.040*(cl_f+cl_r) +
+	// tire rolling resistance bring total 6th-gear drag to the 272-278 km/h window).
+	.drag_coef = 0.248f,
 	.aero_cl_front = 1.1f,
 	.aero_cl_rear = 1.4f,
 
@@ -185,80 +200,80 @@ static const VehicleTuning kTuning = {
 	.track_half = 0.84f,
 	.wheelbase_half = 1.30f,
 	.rest_length = 0.31f,
-	.max_travel = 0.25f,
+	.max_travel = 0.145f,
 	.wheel_radius = 0.33f,
-	.spring_k = 60000.0f,
-	.damper_bump = 4500.0f,
-	.damper_rebound = 5200.0f,
+	.spring_k_front = 66000.0f,
+	.spring_k_rear = 74000.0f,
+	.damper_bump_front = 5200.0f,
+	.damper_rebound_front = 6800.0f,
+	.damper_bump_rear = 5800.0f,
+	.damper_rebound_rear = 7600.0f,
+	.heave_k_front = 26000.0f,
+	.heave_k_rear = 34000.0f,
+	.heave_gap = 0.022f,
+	.rc_height_front = 0.065f,
+	.rc_height_rear = 0.105f,
+	.anti_dive_frac = 0.28f,
+	.anti_squat_frac = 0.24f,
 
 	.unsprung_mass = 22.0f,
 	.tire_k = 200000.0f, // docs/SUSPENSION.md §1
 	.tire_c = 300.0f,
 
 	// docs/SUSPENSION.md §2: camber -1.5 deg F / -1.0 deg R; camber gain
-	// -1.0 deg per 25 mm compression; toe +0.05 deg OUT front / +0.15 deg IN
-	// rear; bump toe +0.10 deg per 25 mm on the rear only.
+	// -1.0 deg per 25 mm compression; caster 7.0 deg + KPI 9.0 deg; toe +0.05 deg
+	// OUT front / +0.15 deg IN rear; bump toe +0.10 deg per 25 mm on rear only.
 	.camber_static_front = -0.02617994f, // -1.5 deg
 	.camber_static_rear = -0.01745329f,	 // -1.0 deg
 	.camber_bump_gain = -0.69813170f,	 // -1.0 deg / 0.025 m
+	.caster_angle = 0.12217305f,		 // 7.0 deg
+	.kpi_angle = 0.15707963f,			 // 9.0 deg
 	.toe_in_front = -8.7266462e-4f,		 // 0.05 deg toe-out
 	.toe_in_rear = 2.6179939e-3f,		 // 0.15 deg toe-in
 	.toe_bump_gain_rear = 0.069813170f,	 // +0.10 deg / 0.025 m
 	// Static settle spring compression per axle: sprung weight 1262*9.81 N on
 	// the CoM at z = -0.13393 between hardpoints z = +/-1.3 gives per-wheel
-	// front 2776.2 N -> 0.04627 m and rear 3414.0 N -> 0.05690 m at 60 kN/m.
-	.settle_comp_front = 0.046270f,
-	.settle_comp_rear = 0.056898f,
+	// front 2776.2 N -> 0.042064 m at 66 kN/m and rear 3414.0 N -> 0.046135 m at 74 kN/m.
+	.settle_comp_front = 0.042064f,
+	.settle_comp_rear = 0.046135f,
 	.camber_thrust = 0.12f, // physical lateral camber stiffness coefficient
 
-	.brush_x_gain = 1.14f, // warm peak near 12% longitudinal slip
-	.brush_y_flex = 0.42f,
-	.brush_cp = 6.55e6f,
-	.brush_a0 = 0.075f,
+	.brush_x_gain = 1.18f, // warm peak near 12.40% longitudinal slip
+	.brush_y_flex = 0.65f, // loaded sidewall compliance (strictly < 0.763 so relax_len grows with load)
+	.brush_cp = 6.20e6f,
+	.brush_a0 = 0.077f,
 	.brush_fz0 = 3500.0f,
-	// Progressive Stribeck brush tire tuning: continuous transition from static
-	// bristle adhesion (mu_s) toward kinetic floor (mu_k) eliminates the abrupt
-	// binary breakaway cliff, widens the communicative peak-grip slip window to
-	// ~7.8 deg, and preserves 1.05-1.10 g steady-state balance & all
-	// TIRE-MODEL.md §4.3 gates.
-	.brush_mu_s = 1.325f,
-	.brush_mu_k_ratio = 0.72f,
-	.brush_stribeck = 1.90f,
+	// Progressive Stribeck brush tire tuning: low-speed brush kinetic ratio
+	// 0.77 preserves authentic pneumatic trail buildup through cornering peaks,
+	// while velocity-dependent Stribeck decay above the 2.0 m/s micro-creep
+	// threshold governs high-slip washout and locked-wheel braking loss.
+	.brush_mu_s = 1.304f,
+	.brush_mu_k_ratio = 0.77f,
+	.brush_stribeck = 2.25f,
+	.brush_stribeck_vel = 0.832f,
 	.max_load = 9000.0f,
 	.slip_v_min = 0.8f,
 	.wheel_inertia = 1.2f,
 
 	.thermal_t_amb = 25.0f,
 	.thermal_t_opt = 85.0f,
-	// Skidpad-retuned (sustained cornering drove the loaded front to 157 C and
-	// a 20% grip cliff within ~90 s): gentler falloff, higher floor, 2x thermal
-	// mass so the equilibrium arrives over minutes, not one lap.
-	.thermal_k_t = 2.5e-5f, // 0.09 / 60^2: 25 C and 145 C both give 0.91
-	.thermal_c_surf = 3000.0f,
-	.thermal_h_conv = 0.008f,
-	.thermal_h_int = 0.006f,
-	.thermal_h_int2 = 0.002f,
+	.thermal_c_surf = 2400.0f,
+	.thermal_c_core = 12500.0f,
+	.thermal_h_conv = 0.0075f,
+	.thermal_h_int = 0.052f,
+	.thermal_h_int2 = 0.010f,
+	.thermal_h_core_amb = 0.0032f,
 	.thermal_t_track = 30.0f, // ROAD-SURFACE §2
-	.thermal_h_track = 0.02f, // ROAD-SURFACE §2
+	.thermal_h_track = 0.018f, // ROAD-SURFACE §2
 
 	// Wheel-pipeline sub-stepping (docs/ROAD-SURFACE.md §3): fixed 4 inner
 	// steps of SIM_DT/4 (1600 Hz) — see SIM_TIRE_SUBSTEPS below.
 
-	// Ratios refined against the torque curve (docs/DRIVETRAIN.md §1): 1st tops
-	// 95.2 km/h at the 7500 rpm limiter (785.4/9.8 * 0.33 m); 2nd is kept
-	// close (8.2, tops 114 km/h) so the 0-100 sprint stays in the meat of the
-	// curve; ~0.79 steps down to 6th = 2.95, whose drag-limited top lands at
-	// ~271 km/h (redline speed 316 km/h is never reached: past ~6500 rpm the
-	// curve dives under the 0.42 v^2 resistance budget). Reverse = -1st.
 	.gear_ratios = { -9.8f, 9.8f, 7.9f, 6.06f, 4.77f, 3.75f, 2.95f },
 	.driveline_eff = 0.90f,
-	// Torque curve: low/mid end raised in the drivetrain wave so drive force
-	// EXCEEDS rear grip through 1st (spec §1: launch wheelspin available) —
-	// the old 220/320 low end was tuned for the single 8.2:1 ratio and left
-	// the geared car torque-limited below 4500 rpm. Peak power is unchanged
-	// (~204 kW at 6500), so the drag-limited top speed is intact.
-	.engine_rpm_pts = { 1000.0f, 3000.0f, 5000.0f, 6500.0f, 7500.0f },
-	.engine_trq_pts = { 300.0f, 350.0f, 348.0f, 310.0f, 0.0f },
+	// 7-point race engine curve with peak 360 Nm midrange and smooth top-end taper.
+	.engine_rpm_pts = { 1000.0f, 2500.0f, 4200.0f, 5600.0f, 6600.0f, 7350.0f, 7550.0f },
+	.engine_trq_pts = { 285.0f, 345.0f, 360.0f, 342.0f, 312.0f, 275.0f, 110.0f },
 	.engine_inertia = 0.15f,			// docs/DRIVETRAIN.md §2
 	.idle_omega = 94.24778f,			// 900 rpm
 	.clutch_omega = 115.19173f,			// 1100 rpm (docs/DRIVETRAIN.md §1)
@@ -267,35 +282,37 @@ static const VehicleTuning kTuning = {
 	.creep_throttle = 0.04f,			// idle creep through the slipping clutch
 	.limiter_omega = 785.39816f,		// 7500 rpm
 	.overrev_omega = 816.81409f,		// 7800 rpm
-	.eb_torque_idle = -20.0f,
-	.eb_torque_red = -60.0f,
+	.eb_torque_idle = -22.0f,
+	.eb_torque_red = -82.0f,
 	.eb_fade_throttle = 0.10f,
-	.k_lsd = 25.0f,			// skidpad-tuned (docs/DRIVETRAIN.md §3)
-	.lsd_clamp_frac = 0.40f,
+	.lsd_preload = 38.0f,
+	.lsd_power_lock = 0.40f,
+	.lsd_coast_lock = 0.22f,
+	.lsd_viscous_omega = 2.4f,
 	.shock_k = 1.0f,
 	.shock_max = 400.0f,
 
-	.arb_front = 20000.0f, // skidpad-tuned: front-stiffer = mild limit understeer
-	.arb_rear = 14000.0f,
+	.arb_front = 18026.0f, // GT3/prototype neutral-mild understeer balance (1.2-2.4 deg)
+	.arb_rear = 15674.0f,
 
-	// Rebalanced after correcting the camber and toe side signs. A 1.5 kN
-	// transfer reduces warm axle grip by 3.5% with unchanged reference grip.
-	.k_load = 0.19f, // docs/SUSPENSION.md §3
+	// Realistic racing-slick load sensitivity: 1.5 kN lateral transfer reduces
+	// warm axle grip by ~2.6% while keeping heavily loaded braking tires responsive.
+	.k_load = 0.138f, // docs/SUSPENSION.md §3
 	.load_clamp_lo = 0.70f,
 	.load_clamp_hi = 1.15f,
 
 	.relax_len = 0.3f,	   // docs/DRIVETRAIN.md §5
 	.relax_tau_max = 0.05f,
 
-	.brake_torque_front = 2200.0f, // docs/DRIVETRAIN.md §5: front-biased,
-	.brake_torque_rear = 950.0f,   // fronts lock first (stable failure mode)
+	.brake_torque_front = 1890.0f, // 58.9/41.1 below prop knee (wet balance) -> 64.9/35.1 at full stomp
+	.brake_torque_rear = 1320.0f,
 	.handbrake_torque = 2500.0f,
 
 	.max_steer = 0.5235988f, // 30 degrees
 
-	.ffb_caster_trail = 0.025f,
-	.ffb_scrub_radius = 0.008f,
-	.ffb_steering_ratio = 13.0f,
+	.ffb_caster_trail = 0.020f,
+	.ffb_scrub_radius = 0.018f,
+	.ffb_steering_ratio = 11.4f,
 };
 
 #define TWO_PI_F 6.2831855f
@@ -501,6 +518,7 @@ void vehicle_create( b3WorldId world, Vehicle* v, b3Vec3 pos, float yaw )
 		v->wheels[i].travel = t->rest_length; // full droop: the car hangs
 		v->wheels[i].t_surf = t->thermal_t_amb;
 		v->wheels[i].t_core = t->thermal_t_amb;
+		v->wheels[i].t_brake = t->thermal_t_amb;
 	}
 	v->rack_torque = 0.0f;
 	// Drivetrain at spawn: 1st gear engaged, engine at idle, no shift pending.
@@ -511,6 +529,8 @@ void vehicle_create( b3WorldId world, Vehicle* v, b3Vec3 pos, float yaw )
 	v->shift_is_down = 0;
 	v->shock_ticks = 0;
 	v->shock_torque = 0.0f;
+	v->throttle_plenum = 0.0f;
+	v->brake_pressure = 0.0f;
 	v->prev_flags = 0;
 	sClearDamage( v );
 	v->draft_drag_scale = 1.0f;
@@ -543,9 +563,10 @@ void vehicle_reset( b3WorldId world, Vehicle* v, b3Vec3 pos, float yaw )
 	{
 		v->wheels[i] = ( WheelRuntime ){ 0 };
 		v->wheels[i].travel = kTuning.rest_length; // full droop, as created
-		// Tires back to ambient: a reset run must replay identically.
+		// Tires & brakes back to ambient: a reset run must replay identically.
 		v->wheels[i].t_surf = kTuning.thermal_t_amb;
 		v->wheels[i].t_core = kTuning.thermal_t_amb;
+		v->wheels[i].t_brake = kTuning.thermal_t_amb;
 	}
 	v->rack_torque = 0.0f;
 	// Drivetrain back to the spawn state (1st gear, idle, no shift/shock
@@ -557,6 +578,8 @@ void vehicle_reset( b3WorldId world, Vehicle* v, b3Vec3 pos, float yaw )
 	v->shift_is_down = 0;
 	v->shock_ticks = 0;
 	v->shock_torque = 0.0f;
+	v->throttle_plenum = 0.0f;
+	v->brake_pressure = 0.0f;
 	v->prev_flags = 0;
 	// A reset run must replay identically: crash damage back to pristine.
 	sClearDamage( v );
@@ -576,6 +599,7 @@ void vehicle_pit_service( Vehicle* v )
 	{
 		v->wheels[i].t_surf = kTuning.thermal_t_opt;
 		v->wheels[i].t_core = kTuning.thermal_t_opt - 3.0f;
+		v->wheels[i].t_brake = 250.0f;
 	}
 }
 
@@ -1355,10 +1379,55 @@ static float sLateralGain( float load_ratio )
 	return ( 1.0f + flex ) / ( 1.0f + flex * load_ratio );
 }
 
+static float sSmoothstep( float e0, float e1, float x )
+{
+	float u = b3ClampFloat( ( x - e0 ) / ( e1 - e0 ), 0.0f, 1.0f );
+	return u * u * ( 3.0f - 2.0f * u );
+}
+
+// Small-angle series on the steering linkage's bounded range (|a| < 0.7).
+// Keeping sin and cos consistent matters when converting angles to radii.
+// Use only scalar operations with FP contraction disabled on both targets.
+static b3CosSin sSteerTrig( float a )
+{
+	float z = a * a;
+	float s = a * ( 1.0f + z * ( -1.0f / 6 + z * ( 1.0f / 120 - z / 5040 ) ) );
+	float c = 1.0f + z * ( -0.5f + z * ( 1.0f / 24 + z * ( -1.0f / 720 + z / 40320 ) ) );
+	return ( b3CosSin ){ .sine = s, .cosine = c };
+}
+
+float vehicle_tire_grip_eff( float t_surf, float t_core )
+{
+	float t_eff = 0.65f * t_surf + 0.35f * t_core;
+	if ( t_eff < 82.0f )
+	{
+		float d = 82.0f - t_eff;
+		return b3MaxFloat( 0.78f, 1.0f - 4.8e-5f * d * d );
+	}
+	if ( t_eff > 95.0f )
+	{
+		float d = t_eff - 95.0f;
+		return b3MaxFloat( 0.72f, 1.0f - 7.5e-5f * d * d );
+	}
+	return 1.0f;
+}
+
 float vehicle_tire_grip( float t_surf )
 {
-	float dT = t_surf - kTuning.thermal_t_opt;
-	return b3ClampFloat( 1.0f - kTuning.thermal_k_t * dT * dT, 0.88f, 1.00f );
+	return vehicle_tire_grip_eff( t_surf, t_surf );
+}
+
+float vehicle_brake_pad_bite( float t_brake )
+{
+	if ( t_brake < 180.0f )
+	{
+		return 0.90f + 0.10f * b3ClampFloat( ( t_brake - 25.0f ) / 155.0f, 0.0f, 1.0f );
+	}
+	if ( t_brake > 650.0f )
+	{
+		return 1.00f - 0.18f * b3ClampFloat( ( t_brake - 650.0f ) / 250.0f, 0.0f, 1.0f );
+	}
+	return 1.00f;
 }
 
 // Frictional dissipation is the scalar product in the patch frame. Stored
@@ -1368,29 +1437,22 @@ float vehicle_slip_power( float fx, float fy, float tread_minus_ground, float v_
 	return b3MaxFloat( 0.0f, fx * tread_minus_ground - fy * v_lat );
 }
 
-// Evaluate the brush patch for one tire. Inputs: slip vector sigma =
-// (slip_ratio, tan(slip_angle)), vertical load fz (N), surface temperature
-// t_surf (deg C). Outputs: fx along wheel forward, fy along wheel side (left),
-// and the emergent pneumatic trail (m, distance of the lateral-force centroid
-// BEHIND the patch center; positive at small slip, collapses to ~0 past the
-// grip peak — the spec's t_p = -Mz/Fy under a forward-positive moment axis).
-//
-// Per element (position x from the leading edge, parabolic pressure q):
-//   adhesion: f = cp * |sigma| * x       while cp*|sigma|*x <= mu_s(T)*q(x)
-//   sliding:  f = mu_eff * q(x)          mu_eff falls from mu_s toward mu_k
-// Both act along the normalized elastic demand, sharing one friction
-// budget across both directions. The scale combines surface material and wet grip
-// (docs/ROAD-SURFACE.md §6–7). Dry asphalt uses 1. The public C wrappers
-// below expose this function to test sweeps without changing the state ABI.
-static float sBrushPatch( float sigma_x, float sigma_y, float fz, float t_surf, float mu_scale, float* out_fx,
-							 float* out_fy, float* out_trail )
+// Evaluate the brush patch for one tire with core-coupled bristle stiffness,
+// sliding-velocity Stribeck weakening (v_slip), and road-relative camber
+// contact-patch falloff (gamma). Calling with t_core=t_surf, v_slip=0, gamma=0
+// reduces cleanly to the static reference patch.
+static float sBrushPatchEx( float sigma_x, float sigma_y, float fz, float t_surf, float t_core, float mu_scale,
+							float v_slip, float gamma, float wetness, float* out_fx, float* out_fy, float* out_trail )
 {
 	const VehicleTuning* t = &kTuning;
 
+	float w_wet = b3ClampFloat( wetness, 0.0f, 1.0f );
 	float load_ratio = b3MaxFloat( 0, fz / t->brush_fz0 );
 	float a = t->brush_a0 * sqrtf( load_ratio );
 	sigma_x *= t->brush_x_gain;
-	sigma_y *= sLateralGain( load_ratio );
+	// Moore leading-edge wet squeeze-film compliance softens lateral sidewall
+	// cornering stiffness on wet asphalt while keeping longitudinal belt response crisp.
+	sigma_y *= sLateralGain( load_ratio ) * ( 1.0f - 0.17f * w_wet );
 	float sig = sqrtf( sigma_x * sigma_x + sigma_y * sigma_y );
 	if ( sig < 1.0e-6f || fz <= 0.0f || mu_scale <= 0.0f )
 	{
@@ -1403,37 +1465,61 @@ static float sBrushPatch( float sigma_x, float sigma_y, float fz, float t_surf, 
 	float sx_hat = sigma_x * inv_sig;
 	float sy_hat = sigma_y * inv_sig;
 
-	// Thermal grip factor (docs/TIRE-MODEL.md §2), then the surface scale
-	// (grass ~0.55, asphalt exactly 1.0f — IEEE identity, bit-identical).
-	float mu_t = vehicle_tire_grip( t_surf );
-	// Load sensitivity (docs/DRIVETRAIN.md §5): friction falls with load above
-	// the reference Fz0, so lateral load transfer costs an axle net grip —
-	// roll stiffness becomes a real balance lever. At Fz == Fz0 the factor is
-	// exactly 1.0f (IEEE identity), so reference-load sweeps are unchanged.
+	// Core-coupled bristle stiffness (unity at t_core = 85 C).
+	float cp_eff = t->brush_cp * b3ClampFloat( 1.0f + 0.0010f * ( 85.0f - t_core ), 0.90f, 1.08f );
+
+	// Asymmetric dual-node thermal grip factor, then surface & load sensitivity.
+	float mu_t = vehicle_tire_grip_eff( t_surf, t_core );
 	float mu_load = 1.0f - t->k_load * ( ( fz - t->brush_fz0 ) / t->brush_fz0 );
 	mu_load = b3ClampFloat( mu_load, t->load_clamp_lo, t->load_clamp_hi );
-	float mu_s = t->brush_mu_s * mu_t * mu_load * mu_scale;
+
+	// Directional camber contact-patch grip falloff: optimal road-relative lean
+	// +0.022 rad toward the turn center (+gamma leans top LEFT, matching +sy).
+	// Strictly 1.0f when gamma == 0.0f for reference-patch parity.
+	float cam_dir = 1.0f;
+	if ( gamma != 0.0f )
+	{
+		float cam_x = b3MaxFloat( 0.75f, 1.0f - 1.8f * gamma * gamma );
+		float sy_sign = b3ClampFloat( sigma_y / 0.01f, -1.0f, 1.0f );
+		float g_opt = 0.022f * sy_sign;
+		float cam_y = b3ClampFloat( 1.0f - 2.2f * ( gamma * gamma - 2.0f * gamma * g_opt ), 0.78f, 1.01f );
+		cam_dir = sx_hat * sx_hat * cam_x + sy_hat * sy_hat * cam_y;
+	}
+
+	// Radial racing slick friction ellipse: modest +5.5% longitudinal belt
+	// advantage over lateral cornering within a unified friction budget.
+	float sx_hat2 = sx_hat * sx_hat;
+	float mu_ellip = 1.0f + 0.055f * sx_hat2 * sx_hat2;
+	float mu_s = t->brush_mu_s * mu_t * mu_load * mu_scale * cam_dir * mu_ellip;
 	const float capacity = mu_s * fz;
-	// With u=x/(2a) from the leading edge the elastic density is
-	// 6*capacity*b*u and the static limit 6*capacity*u*(1-u).
-	// Integrate the adhering region [0,h] and its first moment exactly.
-	// Cancel Fz in b because a² is proportional to load.
-	const float b = ( 2 * t->brush_cp * t->brush_a0 * t->brush_a0 / ( 3 * t->brush_fz0 ) ) * sig / mu_s;
+
+	// Sliding-velocity Stribeck weakening on the kinetic floor (strictly < 1.0):
+	// Below 2.0 m/s micro-creep sliding, viscoelastic adhesion dominates with
+	// minimal flash-heating; above 2.0 m/s, sliding friction decays smoothly
+	// toward c_floor_base (0.832 dry / 0.808 wet) for locked braking & deep scrub,
+	// and c_floor_drive (0.955 dry / 0.910 wet, strictly < 1.0) for rotating spin.
+	float drive_spin = sSmoothstep( 0.05f, 0.35f, sigma_x );
+	float c_floor_base = b3MaxFloat( 0.55f, t->brush_stribeck_vel - 0.024f * w_wet );
+	float c_floor_drive = 0.955f - 0.045f * w_wet;
+	float c_floor = c_floor_base + drive_spin * ( c_floor_drive - c_floor_base );
+	float v_ex = b3MaxFloat( 0.0f, v_slip - 2.0f );
+	float v_norm = v_ex;
+	float v_norm2 = v_norm * v_norm;
+	float mu_k_vel = t->brush_mu_k_ratio * ( 1.0f + c_floor * v_norm2 ) / ( 1.0f + v_norm2 );
+
+	const float b = ( 2 * cp_eff * t->brush_a0 * t->brush_a0 / ( 3 * t->brush_fz0 ) ) * sig / mu_s;
 	const float slide = b3MinFloat( 1, b );
 	const float h = 1 - slide;
 	float force = 0.5f * b * h * h;
 	float moment = force * ( ( 4.0f / 3.0f ) * h - 1.0f );
 
-	// Integrate just the sliding tail using fixed Gauss-Legendre nodes.
-	// Moving the interval with breakaway removes jumps in force slope
-	// when the adhesion boundary passes a fixed sample. y = 1-u.
 	static const float nodes[4] = { .0694318442f, .3300094782f, .6699905218f, .9305681558f };
 	static const float weights[4] = { .1739274226f, .3260725774f, .3260725774f, .1739274226f };
 	for ( int j = 0; j < 4; j++ )
 	{
 		float y = slide * nodes[j];
 		float falloff = y / ( y + t->brush_stribeck * ( b - y ) );
-		float traction = t->brush_mu_k_ratio + ( 1 - t->brush_mu_k_ratio ) * falloff;
+		float traction = mu_k_vel + ( 1.0f - mu_k_vel ) * falloff;
 		float df = weights[j] * slide * y * ( 1 - y ) * traction;
 		force += df;
 		moment += df * ( 1 - 2 * y );
@@ -1442,14 +1528,20 @@ static float sBrushPatch( float sigma_x, float sigma_y, float fz, float t_surf, 
 	*out_fx = ( 6 * capacity * force ) * sx_hat;
 	*out_fy = ( 6 * capacity * force ) * sy_hat;
 	*out_trail = a * moment / force;
-	// Normalized peak from the continuous reference curve at b=0.7237.
-	return b3MinFloat( 1, 6 * force / 0.85832f );
+	// Normalized peak from the continuous reference curve at mu_k = 0.77, stribeck = 2.25.
+	return b3MinFloat( 1.0f, 6.0f * force / 0.8744f );
+}
+
+void vehicle_brush_patch_ex( float sigma_x, float sigma_y, float fz, float t_surf, float t_core, float mu_scale,
+							 float v_slip, float gamma, float* out_fx, float* out_fy, float* out_trail )
+{
+	sBrushPatchEx( sigma_x, sigma_y, fz, t_surf, t_core, mu_scale, v_slip, gamma, 0.0f, out_fx, out_fy, out_trail );
 }
 
 void vehicle_brush_patch_mu( float sigma_x, float sigma_y, float fz, float t_surf, float mu_scale, float* out_fx,
 							 float* out_fy, float* out_trail )
 {
-	sBrushPatch( sigma_x, sigma_y, fz, t_surf, mu_scale, out_fx, out_fy, out_trail );
+	sBrushPatchEx( sigma_x, sigma_y, fz, t_surf, t_surf, mu_scale, 0.0f, 0.0f, 0.0f, out_fx, out_fy, out_trail );
 }
 
 // Asphalt-only wrapper (the historical signature, kept for the test sweeps).
@@ -1459,25 +1551,51 @@ void vehicle_brush_patch( float sigma_x, float sigma_y, float fz, float t_surf, 
 	vehicle_brush_patch_mu( sigma_x, sigma_y, fz, t_surf, 1.0f, out_fx, out_fy, out_trail );
 }
 
-// Advance the two-node thermal state of one tire by dt (docs/TIRE-MODEL.md §2
-// + docs/ROAD-SURFACE.md §2). power = friction power into the surface (W),
-// speed = vehicle speed (m/s) for convective cooling; while in contact the
-// surface also sheds heat into the asphalt it touches (track conduction).
-// Plain float Euler integration — deterministic by construction, never hashed
-// directly. Non-static so tests/test_road.c can drive the lockup flash-heat
-// gate; NOT in the wasm export list.
-void vehicle_tire_thermal( WheelRuntime* w, float power, float speed, int in_contact, float dt )
+static void sTireThermalFull( WheelRuntime* w, float p_fric, float p_hyst, float speed, int in_contact, float wetness,
+							  float water_depth, float dt )
 {
 	const VehicleTuning* t = &kTuning;
-	float d_surf = power / t->thermal_c_surf - t->thermal_h_conv * ( 1.0f + 0.05f * speed ) * ( w->t_surf - t->thermal_t_amb ) -
+	float d_surf = ( p_fric + 0.35f * p_hyst ) / t->thermal_c_surf -
+				   t->thermal_h_conv * ( 1.0f + 0.030f * speed ) * ( w->t_surf - t->thermal_t_amb ) -
 				   t->thermal_h_int * ( w->t_surf - w->t_core );
 	if ( in_contact )
 	{
 		d_surf -= t->thermal_h_track * ( w->t_surf - t->thermal_t_track );
+		if ( wetness > 0.0f || water_depth > 0.0f )
+		{
+			float sp_c = b3MinFloat( speed, 55.0f );
+			float water = wetness * ( 0.025f + 0.002f * sp_c ) + 0.045f * water_depth * ( 0.5f + 0.03f * sp_c );
+			d_surf += water * ( t->thermal_t_amb - w->t_surf );
+		}
 	}
-	float d_core = t->thermal_h_int2 * ( w->t_surf - w->t_core );
+	float d_core = ( 0.65f * p_hyst ) / t->thermal_c_core + t->thermal_h_int2 * ( w->t_surf - w->t_core ) -
+				   t->thermal_h_core_amb * ( 1.0f + 0.015f * speed ) * ( w->t_core - t->thermal_t_amb );
+	if ( w->t_brake > w->t_core )
+	{
+		d_core += 0.0030f * ( w->t_brake - w->t_core );
+	}
 	w->t_surf += d_surf * dt;
 	w->t_core += d_core * dt;
+}
+
+void vehicle_tire_thermal( WheelRuntime* w, float power, float speed, int in_contact, float dt )
+{
+	sTireThermalFull( w, power, 0.0f, speed, in_contact, 0.0f, 0.0f, dt );
+}
+
+static void sBrakeThermalStep( WheelRuntime* w, float brake_trq, float omega, float speed, float dt )
+{
+	const VehicleTuning* t = &kTuning;
+	float tb = w->t_brake >= 1.0f ? w->t_brake : t->thermal_t_amb;
+	float p_brk = brake_trq * b3AbsFloat( omega );
+	float tk = tb + 273.15f;
+	float tk2 = tk * tk;
+	float tk4 = tk2 * tk2;
+	const float tamb_k4 = 7.901988e9f; // (25.0 + 273.15)^4
+	float cool_conv = 0.0080f * ( 1.0f + 0.08f * speed ) * ( tb - t->thermal_t_amb );
+	float cool_rad = 3.5e-12f * b3MaxFloat( 0.0f, tk4 - tamb_k4 );
+	float d_tb = p_brk / 2400.0f - cool_conv - cool_rad;
+	w->t_brake = b3ClampFloat( tb + d_tb * dt, t->thermal_t_amb, 1100.0f );
 }
 
 // ---------------------------------------------------------------------------
@@ -1486,11 +1604,9 @@ void vehicle_tire_thermal( WheelRuntime* w, float power, float speed, int in_con
 
 static float sDigressiveDamper( float c_dot, float bump_rate, float reb_rate )
 {
-	const float v_knee = 0.12f;
-	const float hs_slope_bump = 0.35f;
-	// Rebound holds stronger high-speed control than bump blow-off so chassis
-	// drop settling and droop oscillations remain well damped.
-	const float hs_slope_reb = 0.75f;
+	const float v_knee = 0.055f;
+	const float hs_slope_bump = 0.32f;
+	const float hs_slope_reb = 0.55f;
 	float rate = c_dot >= 0.0f ? bump_rate : reb_rate;
 	float hs_slope = c_dot >= 0.0f ? hs_slope_bump : hs_slope_reb;
 	float v = b3AbsFloat( c_dot );
@@ -1510,86 +1626,26 @@ static float sBumpStopForce( float c, float max_travel )
 	return 150000.0f * pen * ( 1.0f + pen / 0.015f );
 }
 
-// One 1600 Hz sub-step of the 1-DOF strut travel. travel is measured DOWN
-// along the strut (-chassis up) from the hardpoint to the wheel center, so:
-//   spring compression c = rest_length - travel,  c_dot = -travel_vel
-//   tire penetration   p = travel + wheel_radius - hit_dist
-// Forces on the unsprung mass along strut-down: +suspension (a compressed
-// spring pushes the wheel away from the chassis), +gravity, -tire. Chassis
-// pose is frozen within the tick, so hit_dist / hit_dist_dot are per-tick
-// constants supplied by the caller. Semi-implicit Euler (velocity first):
-// omega*dt ~ 0.07 at 1600 Hz, comfortably stable. mul/add/div/compare only.
-void vehicle_suspension_step( WheelRuntime* w, float hit_dist, float hit_dist_dot, float g_along, float f_arb,
-							  float dt, float* out_tire_force, float* out_susp_force )
+// Unified 1600 Hz quarter-car suspension step supporting axle-matched rates,
+// digressive dampers, bump stops, heave third-spring, roll-center/anti-dive
+// geometric forces, hot-pressure tire vertical stiffness, grass compliance,
+// and wheel damage/puncture.
+static void sSuspensionStepEx( WheelRuntime* w, int front, float hit_dist, float hit_dist_dot, float g_along,
+							   float f_ext, float dt, float spring_scale, float tire_k_scale, float radius_drop,
+							   float* out_tire_force, float* out_susp_force )
 {
 	const VehicleTuning* t = &kTuning;
 
-	// Suspension spring/damper between chassis and unsprung mass, plus the
-	// caller-computed anti-roll-bar share (docs/DRIVETRAIN.md §5). Travel
-	// clamps keep c in [0, max_travel]; digressive blow-off at |c_dot| > 0.12 m/s
-	// and progressive elastomer bump stop over the final 30 mm of compression.
-	float c = t->rest_length - w->travel;
-	float c_dot = -w->travel_vel;
-	float f_damp = sDigressiveDamper( c_dot, t->damper_bump, t->damper_rebound );
-	float f_bs = sBumpStopForce( c, t->max_travel );
-	float f_cap = 3.5f * t->max_load;
-	float f_susp = t->spring_k * c + f_damp + f_bs + f_arb;
-	f_susp = b3ClampFloat( f_susp, -t->max_load, f_cap );
-
-	// Tire vertical spring against the road (Fz for the brush model). Pushes
-	// only (clamped >= 0); force-free the instant the tread leaves the road.
-	float pen = w->travel + t->wheel_radius - hit_dist;
-	float f_tire = 0.0f;
-	if ( pen > 0.0f )
-	{
-		f_tire = t->tire_k * pen + t->tire_c * ( w->travel_vel - hit_dist_dot );
-		f_tire = b3ClampFloat( f_tire, 0.0f, f_cap );
-	}
-
-	// m_u * dv = F_susp + m_u*g_along - F_tire  (strut-down positive; this is
-	// the spec's m_u*dv = F_t - F_susp - m_u*g with v measured strut-up)
-	float accel = ( f_susp - f_tire ) / t->unsprung_mass + g_along;
-	w->travel_vel += accel * dt;
-	w->travel += w->travel_vel * dt;
-
-	// Travel clamps: kill velocity INTO the stop only.
-	float travel_min = t->rest_length - t->max_travel;
-	if ( w->travel > t->rest_length )
-	{
-		w->travel = t->rest_length;
-		if ( w->travel_vel > 0.0f )
-		{
-			w->travel_vel = 0.0f;
-		}
-	}
-	else if ( w->travel < travel_min )
-	{
-		w->travel = travel_min;
-		if ( w->travel_vel < 0.0f )
-		{
-			w->travel_vel = 0.0f;
-		}
-	}
-
-	*out_tire_force = f_tire;
-	*out_susp_force = f_susp;
-}
-
-// Damaged-corner suspension substep (ONLY called when wheel_damage > 0 or
-// wheel_puncture > 0; undamaged wheels execute vehicle_suspension_step
-// verbatim for clean-lap bit-exactness).
-static void sSuspensionStepDamaged( WheelRuntime* w, float hit_dist, float hit_dist_dot, float g_along, float f_arb,
-									float dt, float spring_scale, float radius_drop, float* out_tire_force,
-									float* out_susp_force )
-{
-	const VehicleTuning* t = &kTuning;
+	float spring_k = ( front ? t->spring_k_front : t->spring_k_rear ) * spring_scale;
+	float damp_b = front ? t->damper_bump_front : t->damper_bump_rear;
+	float damp_r = front ? t->damper_rebound_front : t->damper_rebound_rear;
 
 	float c = t->rest_length - w->travel;
 	float c_dot = -w->travel_vel;
-	float f_damp = sDigressiveDamper( c_dot, t->damper_bump, t->damper_rebound );
+	float f_damp = sDigressiveDamper( c_dot, damp_b, damp_r );
 	float f_bs = sBumpStopForce( c, t->max_travel );
 	float f_cap = 3.5f * t->max_load;
-	float f_susp = ( t->spring_k * spring_scale ) * c + f_damp + f_bs + f_arb;
+	float f_susp = spring_k * c + f_damp + f_bs + f_ext;
 	f_susp = b3ClampFloat( f_susp, -t->max_load, f_cap );
 
 	float eff_radius = t->wheel_radius - radius_drop;
@@ -1597,7 +1653,11 @@ static void sSuspensionStepDamaged( WheelRuntime* w, float hit_dist, float hit_d
 	float f_tire = 0.0f;
 	if ( pen > 0.0f )
 	{
-		float eff_tire_k = t->tire_k * ( 1.0f - 0.45f * ( radius_drop / 0.06f ) );
+		// Core-coupled hot inflation pressure stiffness (default to nominal 65 C
+		// when unit tests zero-initialize WheelRuntime).
+		float t_core_nom = ( w->t_core >= 1.0f ) ? w->t_core : 65.0f;
+		float tk_core = b3ClampFloat( 1.0f + 0.0012f * ( t_core_nom - 65.0f ), 0.94f, 1.08f );
+		float eff_tire_k = t->tire_k * tk_core * tire_k_scale * ( 1.0f - 0.45f * ( radius_drop / 0.06f ) );
 		f_tire = eff_tire_k * pen + t->tire_c * ( w->travel_vel - hit_dist_dot );
 		f_tire = b3ClampFloat( f_tire, 0.0f, f_cap );
 	}
@@ -1628,6 +1688,13 @@ static void sSuspensionStepDamaged( WheelRuntime* w, float hit_dist, float hit_d
 	*out_susp_force = f_susp;
 }
 
+void vehicle_suspension_step( WheelRuntime* w, float hit_dist, float hit_dist_dot, float g_along, float f_arb,
+							  float dt, float* out_tire_force, float* out_susp_force )
+{
+	sSuspensionStepEx( w, 1, hit_dist, hit_dist_dot, g_along, f_arb, dt, 1.0f, 1.0f, 0.0f, out_tire_force,
+					   out_susp_force );
+}
+
 // ---------------------------------------------------------------------------
 // Kinematic camber/toe + camber thrust (docs/SUSPENSION.md §2, §3)
 // ---------------------------------------------------------------------------
@@ -1652,6 +1719,41 @@ float vehicle_camber_thrust_sigma( float gamma )
 	return kTuning.camber_thrust * cs.sine;
 }
 
+float vehicle_steer_camber( int wheel, float delta )
+{
+	if ( wheel < 0 || wheel >= 2 || delta == 0.0f )
+	{
+		return 0.0f;
+	}
+	b3CosSin cs = sSteerTrig( delta );
+	const float sin_caster = 0.12186934f; // sin(7.0 deg)
+	const float sin_kpi = 0.15643447f;	  // sin(9.0 deg)
+	// Turning LEFT (delta > 0): outside RIGHT wheel (s = -1) gains negative camber
+	// (-1.08 deg at 10 deg steer); inside LEFT wheel (s = +1) gains positive camber.
+	return sWheelSide( wheel ) * sin_caster * cs.sine + sin_kpi * ( 1.0f - cs.cosine );
+}
+
+void vehicle_aero_coeffs( float dh_f, float dh_r, float sin2_beta, float sin2_roll, float cl_f_base, float cl_r_base,
+						  float* out_cl_f, float* out_cl_r, float* out_drag_c )
+{
+	const VehicleTuning* t = &kTuning;
+	float rake = dh_r - dh_f;
+	float gf_f = b3ClampFloat( 1.0f - 6.5f * dh_f, 0.72f, 1.24f );
+	float stall_f = 1.0f - 0.36f * sSmoothstep( -0.045f, -0.072f, dh_f );
+	float gf_r = b3ClampFloat( 1.0f - 4.0f * dh_r + 3.0f * b3ClampFloat( rake, -0.035f, 0.030f ), 0.76f, 1.20f );
+	float stall_r = 1.0f - 0.28f * sSmoothstep( -0.050f, -0.075f, dh_r );
+	float yaw_df = b3MaxFloat( 0.55f, 1.0f - 0.85f * sin2_beta );
+	float roll_df = b3MaxFloat( 0.85f, 1.0f - 3.5f * sin2_roll );
+
+	float cl_f = cl_f_base * gf_f * stall_f * yaw_df * roll_df;
+	float cl_r = cl_r_base * gf_r * stall_r * yaw_df * roll_df;
+	float drag_c = ( t->drag_coef + 0.040f * ( cl_f + cl_r ) ) * ( 1.0f + 1.10f * sin2_beta );
+
+	*out_cl_f = cl_f;
+	*out_cl_r = cl_r;
+	*out_drag_c = drag_c;
+}
+
 static float sEngineTorque( float rpm )
 {
 	const VehicleTuning* t = &kTuning;
@@ -1659,7 +1761,7 @@ static float sEngineTorque( float rpm )
 	{
 		return t->engine_trq_pts[0];
 	}
-	for ( int i = 1; i < 5; ++i )
+	for ( int i = 1; i < 7; ++i )
 	{
 		if ( rpm <= t->engine_rpm_pts[i] )
 		{
@@ -1667,7 +1769,7 @@ static float sEngineTorque( float rpm )
 			return t->engine_trq_pts[i - 1] + f * ( t->engine_trq_pts[i] - t->engine_trq_pts[i - 1] );
 		}
 	}
-	return 0.0f; // past redline
+	return 0.0f; // past soft-cut ceiling
 }
 
 // Fixed sub-step count for the per-wheel pipeline (docs/ROAD-SURFACE.md §3):
@@ -1695,17 +1797,21 @@ float vehicle_gear_ratio( int gear )
 	return kTuning.gear_ratios[gear];
 }
 
-// Viscous LSD (docs/DRIVETRAIN.md §3): base 50/50 split of the transmitted
-// axle torque plus k_lsd * (omega_l - omega_r) moved FROM the faster wheel TO
-// the slower one, clamped to +/- lsd_clamp_frac of |t_axle|. Power and coast
-// both flow through the same coupling; with no transmitted torque (shift cut)
-// the clamp collapses to zero and the diff is open.
+// Salisbury clutch-pack LSD: preload + asymmetric power (50%) / coast (28%)
+// ramp torque transfer through a smooth hyperbolic transition (omega_v = 1.8 rad/s).
 void vehicle_lsd_split( float t_axle, float omega_l, float omega_r, float* out_t_left, float* out_t_right )
 {
 	const VehicleTuning* t = &kTuning;
-	float transfer = t->k_lsd * ( omega_l - omega_r );
-	float cap = t->lsd_clamp_frac * b3AbsFloat( t_axle );
-	transfer = b3ClampFloat( transfer, -cap, cap );
+	float dw = omega_l - omega_r;
+	if ( dw == 0.0f )
+	{
+		*out_t_left = 0.5f * t_axle;
+		*out_t_right = 0.5f * t_axle;
+		return;
+	}
+	float lock_frac = ( t_axle >= 0.0f ) ? t->lsd_power_lock : t->lsd_coast_lock;
+	float cap = t->lsd_preload + lock_frac * b3AbsFloat( t_axle );
+	float transfer = cap * dw / sqrtf( dw * dw + t->lsd_viscous_omega * t->lsd_viscous_omega );
 	*out_t_left = 0.5f * t_axle - transfer;
 	*out_t_right = 0.5f * t_axle + transfer;
 }
@@ -1872,12 +1978,7 @@ static void sShiftMachine( Vehicle* v, uint32_t flags, float v_fwd )
 	}
 }
 
-static float sSmoothstep( float e0, float e1, float x )
-{
-	float u = b3ClampFloat( ( x - e0 ) / ( e1 - e0 ), 0.0f, 1.0f );
-	return u * u * ( 3.0f - 2.0f * u );
-}
-
+// Duplicate sSmoothstep removed (moved above sBrushPatchEx)
 // One sub-step of single-wheel spin integration: semi-implicit stabilization
 // using the linearized brush slope d_tire = r_eff * dFx/domega in the inertia
 // denominator, plus brake clamp that cannot reverse the wheel within the step.
@@ -1904,29 +2005,31 @@ static void sWheelSpinIntegrate( WheelRuntime* w, float inertia, float drive, fl
 	w->spin_angle += w->omega * dt;
 }
 
-// Solve the coupled 2x2 rear differential + crank inertia matrix:
-//   [ I_w + c + d_L,       c      ] [ dw_L ] = dt * [ tau_L ]
-//   [       c      , I_w + c + d_R] [ dw_R ]        [ tau_R ]
-// where c = 0.25 * beta * I_e * r^2 and d_{L,R} = dt * d_tire_{L,R},
-// handling per-wheel brake zero-crossing clamps cleanly.
-static void sRearSpinCoupleSolve( float w_l, float w_r, float i_w, float c_coup, float d_l_dt, float d_r_dt,
-								  float tau_l, float tau_r, float brake_l, float brake_r, float dt, float* out_wl,
-								  float* out_wr )
+// Solve the coupled 2x2 rear differential + crank inertia + Salisbury LSD matrix:
+//   [ I_w + c + d_L + k_lsd,    c - k_lsd           ] [ dw_L ] = dt * [ tau_L ]
+//   [    c - k_lsd         , I_w + c + d_R + k_lsd  ] [ dw_R ]        [ tau_R ]
+// where c = 0.25 * beta * I_e * r^2, d_{L,R} = dt * d_tire_{L,R}, and
+// k_lsd = dt * d(transfer)/d(dw) semi-implicitizes the Salisbury clutch pack
+// so high preload/ramp lock never oscillates at 1600 Hz.
+static void sRearSpinCoupleSolve( float w_l, float w_r, float i_w, float c_coup, float k_lsd_dt, float d_l_dt,
+								  float d_r_dt, float tau_l, float tau_r, float brake_l, float brake_r, float dt,
+								  float* out_wl, float* out_wr )
 {
-	float a_l = i_w + c_coup + d_l_dt;
-	float a_r = i_w + c_coup + d_r_dt;
-	float det = a_l * a_r - c_coup * c_coup;
+	float a_l = i_w + c_coup + d_l_dt + k_lsd_dt;
+	float a_r = i_w + c_coup + d_r_dt + k_lsd_dt;
+	float b_c = c_coup - k_lsd_dt;
+	float det = a_l * a_r - b_c * b_c;
 
-	float dw_lu = dt * ( a_r * tau_l - c_coup * tau_r ) / det;
-	float dw_ru = dt * ( a_l * tau_r - c_coup * tau_l ) / det;
+	float dw_lu = dt * ( a_r * tau_l - b_c * tau_r ) / det;
+	float dw_ru = dt * ( a_l * tau_r - b_c * tau_l ) / det;
 	float wl_u = w_l + dw_lu;
 	float wr_u = w_r + dw_ru;
 
 	float tau_lb = tau_l + ( wl_u > 0.0f ? -brake_l : ( wl_u < 0.0f ? brake_l : 0.0f ) );
 	float tau_rb = tau_r + ( wr_u > 0.0f ? -brake_r : ( wr_u < 0.0f ? brake_r : 0.0f ) );
 
-	float wl_1 = w_l + dt * ( a_r * tau_lb - c_coup * tau_rb ) / det;
-	float wr_1 = w_r + dt * ( a_l * tau_rb - c_coup * tau_lb ) / det;
+	float wl_1 = w_l + dt * ( a_r * tau_lb - b_c * tau_rb ) / det;
+	float wr_1 = w_r + dt * ( a_l * tau_rb - b_c * tau_lb ) / det;
 
 	int clamp_l = ( brake_l > 0.0f ) && ( ( wl_u >= 0.0f && wl_1 <= 0.0f ) || ( wl_u <= 0.0f && wl_1 >= 0.0f ) );
 	int clamp_r = ( brake_r > 0.0f ) && ( ( wr_u >= 0.0f && wr_1 <= 0.0f ) || ( wr_u <= 0.0f && wr_1 >= 0.0f ) );
@@ -1939,7 +2042,7 @@ static void sRearSpinCoupleSolve( float w_l, float w_r, float i_w, float c_coup,
 	else if ( clamp_l )
 	{
 		*out_wl = 0.0f;
-		float wr_c = w_r + ( dt * tau_rb + c_coup * w_l ) / a_r;
+		float wr_c = w_r + ( dt * tau_rb + b_c * w_l ) / a_r;
 		if ( brake_r > 0.0f && ( ( wr_u >= 0.0f && wr_c <= 0.0f ) || ( wr_u <= 0.0f && wr_c >= 0.0f ) ) )
 		{
 			wr_c = 0.0f;
@@ -1949,7 +2052,7 @@ static void sRearSpinCoupleSolve( float w_l, float w_r, float i_w, float c_coup,
 	else if ( clamp_r )
 	{
 		*out_wr = 0.0f;
-		float wl_c = w_l + ( dt * tau_lb + c_coup * w_r ) / a_l;
+		float wl_c = w_l + ( dt * tau_lb + b_c * w_r ) / a_l;
 		if ( brake_l > 0.0f && ( ( wl_u >= 0.0f && wl_c <= 0.0f ) || ( wl_u <= 0.0f && wl_c >= 0.0f ) ) )
 		{
 			wl_c = 0.0f;
@@ -1961,6 +2064,15 @@ static void sRearSpinCoupleSolve( float w_l, float w_r, float i_w, float c_coup,
 		*out_wl = wl_1;
 		*out_wr = wr_1;
 	}
+}
+
+static float sLsdSecantStiffness( float t_axle, float omega_l, float omega_r )
+{
+	const VehicleTuning* t = &kTuning;
+	float lock_frac = ( t_axle >= 0.0f ) ? t->lsd_power_lock : t->lsd_coast_lock;
+	float cap = t->lsd_preload + lock_frac * b3AbsFloat( t_axle );
+	float dw = omega_l - omega_r;
+	return cap / sqrtf( dw * dw + t->lsd_viscous_omega * t->lsd_viscous_omega );
 }
 
 static void sSplitRearAxleTorque( const Vehicle* v, float t_axle, float w_mean, float* out_t_rl, float* out_t_rr )
@@ -1980,11 +2092,11 @@ static void sSplitRearAxleTorque( const Vehicle* v, float t_axle, float w_mean, 
 	}
 	else if ( rr_off ^ rl_off )
 	{
-		float t_limp = t->lsd_clamp_frac * t_axle;
+		float t_limp = t->lsd_power_lock * t_axle;
 		if ( v->shock_ticks > 0 )
 		{
 			float sgn = w_mean >= 0.0f ? 1.0f : -1.0f;
-			t_limp -= t->lsd_clamp_frac * v->shock_torque * sgn;
+			t_limp -= t->lsd_power_lock * v->shock_torque * sgn;
 		}
 		*out_t_rl = rl_off ? 0.0f : t_limp;
 		*out_t_rr = rr_off ? 0.0f : t_limp;
@@ -2041,49 +2153,96 @@ static void sDrivetrainAndRearSpin( Vehicle* v, int handbrake, float throttle, f
 		creep_active = sSmoothstep( 0.05f, 0.0f, brake ) * sSmoothstep( 2.0f, 1.2f, b3AbsFloat( v_fwd ) );
 	}
 
+	// Mild progressive butterfly + first-order intake plenum lag (tau = 0.016 s).
+	float th_target = 0.74f * throttle + 0.26f * throttle * throttle;
+	v->throttle_plenum += ( dt / ( 0.016f + dt ) ) * ( th_target - v->throttle_plenum );
+	float th_eff = v->throttle_plenum;
+
+	// Smooth soft-cut rev limiter over 7350..7550 RPM.
+	float rpm_now = v->engine_omega * W_TO_RPM;
+	float rev_cut = 1.0f - sSmoothstep( 7350.0f, 7550.0f, rpm_now );
+	const float soft_ceil_omega = 7550.0f / W_TO_RPM;
+
 	if ( v->shift_ticks > 0 || handbrake || both_rear_off )
 	{
 		if ( v->shift_ticks > 0 )
 		{
-			float w_e =
-				v->engine_omega + ( vehicle_engine_brake_torque( v->engine_omega, 0.0f ) / t->engine_inertia ) * dt;
-			v->engine_omega = w_e > t->idle_omega ? w_e : t->idle_omega;
+			if ( v->shift_is_down && v->shift_target >= 1 && v->shift_ticks <= 24 )
+			{
+				// Dynamic downshift auto-blip over the final 24 ticks (60 ms):
+				// accelerate engine_omega smoothly under engine_inertia toward
+				// wheel-matched speed in the target gear.
+				float w_target = b3ClampFloat( w_mean * t->gear_ratios[v->shift_target], t->idle_omega, t->overrev_omega );
+				float dw = w_target - v->engine_omega;
+				if ( dw > 0.0f )
+				{
+					float t_rem = b3MaxFloat( 0.010f, (float)v->shift_ticks * SIM_DT );
+					float t_need = t->engine_inertia * ( dw / t_rem );
+					float t_max_blip = sEngineTorque( rpm_now ) * eng_scale;
+					float t_blip = b3ClampFloat( t_need, 0.0f, t_max_blip );
+					float w_e = v->engine_omega + ( t_blip / t->engine_inertia ) * dt;
+					v->engine_omega = b3ClampFloat( w_e, t->idle_omega, w_target );
+				}
+				else
+				{
+					float w_e =
+						v->engine_omega + ( vehicle_engine_brake_torque( v->engine_omega, 0.0f ) / t->engine_inertia ) * dt;
+					v->engine_omega = w_e > t->idle_omega ? w_e : t->idle_omega;
+				}
+			}
+			else
+			{
+				float w_e =
+					v->engine_omega + ( vehicle_engine_brake_torque( v->engine_omega, 0.0f ) / t->engine_inertia ) * dt;
+				v->engine_omega = w_e > t->idle_omega ? w_e : t->idle_omega;
+			}
 		}
 		else
 		{
-			float t_comb = ( v->engine_omega <= t->limiter_omega )
-							   ? throttle * sEngineTorque( v->engine_omega * W_TO_RPM ) * eng_scale
-							   : 0.0f;
-			float t_eb = vehicle_engine_brake_torque( v->engine_omega, throttle );
+			float t_comb = rev_cut * th_eff * sEngineTorque( rpm_now ) * eng_scale;
+			float t_eb = vehicle_engine_brake_torque( v->engine_omega, th_eff );
 			float w_e = v->engine_omega + ( ( t_comb + t_eb ) / t->engine_inertia ) * dt;
-			v->engine_omega = b3ClampFloat( w_e, t->idle_omega, t->limiter_omega );
+			v->engine_omega = b3ClampFloat( w_e, t->idle_omega, soft_ceil_omega );
 		}
 
-		if ( rl_off )
+		// Mechanical Salisbury clutch-pack preload stays active across the rear
+		// axle during shift cuts whenever both rear wheels are rolling freely.
+		if ( !handbrake && !rr_off && !rl_off && !static_hold_rl && !static_hold_rr )
 		{
-			v->wheels[3].omega = 0.0f;
-		}
-		else if ( static_hold_rl || handbrake )
-		{
-			v->wheels[3].omega = 0.0f;
-		}
-		else
-		{
-			sWheelSpinIntegrate( &v->wheels[3], t->wheel_inertia, 0.0f, reaction_rear[1], brake_rear[1], 0,
-								 d_tire_rear[1], dt );
-		}
-		if ( rr_off )
-		{
-			v->wheels[2].omega = 0.0f;
-		}
-		else if ( static_hold_rr || handbrake )
-		{
-			v->wheels[2].omega = 0.0f;
+			float wl_0 = v->wheels[3].omega;
+			float wr_0 = v->wheels[2].omega;
+			float t_rl_cut, t_rr_cut;
+			vehicle_lsd_split( 0.0f, wl_0, wr_0, &t_rl_cut, &t_rr_cut );
+			float k_lsd_dt = dt * sLsdSecantStiffness( 0.0f, wl_0, wr_0 );
+			float wl_new = wl_0, wr_new = wr_0;
+			sRearSpinCoupleSolve( wl_0, wr_0, t->wheel_inertia, 0.0f, k_lsd_dt, dt * d_tire_rear[1],
+								  dt * d_tire_rear[0], t_rl_cut + reaction_rear[1], t_rr_cut + reaction_rear[0],
+								  brake_rear[1], brake_rear[0], dt, &wl_new, &wr_new );
+			v->wheels[3].omega = wl_new;
+			v->wheels[2].omega = wr_new;
+			v->wheels[3].spin_angle += wl_new * dt;
+			v->wheels[2].spin_angle += wr_new * dt;
 		}
 		else
 		{
-			sWheelSpinIntegrate( &v->wheels[2], t->wheel_inertia, 0.0f, reaction_rear[0], brake_rear[0], 0,
-								 d_tire_rear[0], dt );
+			if ( rl_off || static_hold_rl || handbrake )
+			{
+				v->wheels[3].omega = 0.0f;
+			}
+			else
+			{
+				sWheelSpinIntegrate( &v->wheels[3], t->wheel_inertia, 0.0f, reaction_rear[1], brake_rear[1], 0,
+									 d_tire_rear[1], dt );
+			}
+			if ( rr_off || static_hold_rr || handbrake )
+			{
+				v->wheels[2].omega = 0.0f;
+			}
+			else
+			{
+				sWheelSpinIntegrate( &v->wheels[2], t->wheel_inertia, 0.0f, reaction_rear[0], brake_rear[0], 0,
+									 d_tire_rear[0], dt );
+			}
 		}
 		return;
 	}
@@ -2092,25 +2251,23 @@ static void sDrivetrainAndRearSpin( Vehicle* v, int handbrake, float throttle, f
 	float w_c_pos = w_c > 0.0f ? w_c : 0.0f;
 	float beta = sSmoothstep( t->idle_omega, 1.35f * t->clutch_omega, w_c_pos );
 
-	float t_comb = ( v->engine_omega <= t->limiter_omega )
-					   ? throttle * sEngineTorque( v->engine_omega * W_TO_RPM ) * eng_scale
-					   : 0.0f;
-	float t_eb = vehicle_engine_brake_torque( v->engine_omega, throttle ) * ( 1.0f - creep_active );
+	float t_comb = rev_cut * th_eff * sEngineTorque( rpm_now ) * eng_scale;
+	float t_eb = vehicle_engine_brake_torque( v->engine_omega, th_eff ) * ( 1.0f - creep_active );
 	float t_eng = t_comb + t_eb;
 
-	float w_hold = t->idle_omega + throttle * ( t->clutch_hold_omega - t->idle_omega );
+	float w_hold = t->idle_omega + th_eff * ( t->clutch_hold_omega - t->idle_omega );
 	float t_slip_launch = 0.0f;
-	if ( throttle > 0.0f )
+	if ( th_eff > 0.0f )
 	{
 		float flare =
 			b3ClampFloat( ( v->engine_omega - t->idle_omega ) / b3MaxFloat( w_hold - t->idle_omega, 1.0f ), 0.0f, 1.0f );
-		t_slip_launch = flare * throttle * sEngineTorque( w_hold * W_TO_RPM ) * eng_scale;
+		t_slip_launch = flare * th_eff * sEngineTorque( rpm_now ) * eng_scale;
 	}
 	float t_slip_creep = creep_active * t->creep_throttle * sEngineTorque( t->idle_omega * W_TO_RPM ) * eng_scale *
-						 ( 1.0f - b3MinFloat( 1.0f, throttle / 0.10f ) );
+						 ( 1.0f - b3MinFloat( 1.0f, th_eff / 0.10f ) );
 	float tau_slip_fwd = t_slip_launch + t_slip_creep;
 	float slip_excess = v->engine_omega - w_c;
-	float pull_margin = 2.0f + 18.0f * throttle;
+	float pull_margin = 40.0f + 120.0f * th_eff;
 	float pull_excess = b3MinFloat( pull_margin, 15.0f * b3MaxFloat( 0.0f, slip_excess ) );
 	float locked_near = sSmoothstep( 1.0f, 0.1f, slip_excess );
 	float sync_cap = beta * ( t_comb + pull_excess + locked_near * 500.0f );
@@ -2133,9 +2290,10 @@ static void sDrivetrainAndRearSpin( Vehicle* v, int handbrake, float throttle, f
 		if ( !one_rear_off )
 		{
 			float c_coup = 0.25f * beta * t->engine_inertia * ratio * ratio;
-			sRearSpinCoupleSolve( wl_0, wr_0, t->wheel_inertia, c_coup, dt * d_tire_rear[1], dt * d_tire_rear[0],
-								  t_rl_trial + reaction_rear[1], t_rr_trial + reaction_rear[0], brake_rear[1],
-								  brake_rear[0], dt, &wl_new, &wr_new );
+			float k_lsd_dt = dt * sLsdSecantStiffness( t_axle_trial, wl_0, wr_0 );
+			sRearSpinCoupleSolve( wl_0, wr_0, t->wheel_inertia, c_coup, k_lsd_dt, dt * d_tire_rear[1],
+								  dt * d_tire_rear[0], t_rl_trial + reaction_rear[1], t_rr_trial + reaction_rear[0],
+								  brake_rear[1], brake_rear[0], dt, &wl_new, &wr_new );
 		}
 		else
 		{
@@ -2177,9 +2335,10 @@ static void sDrivetrainAndRearSpin( Vehicle* v, int handbrake, float throttle, f
 
 			if ( !one_rear_off )
 			{
-				sRearSpinCoupleSolve( wl_0, wr_0, t->wheel_inertia, 0.0f, dt * d_tire_rear[1], dt * d_tire_rear[0],
-									  t_rl_s + reaction_rear[1], t_rr_s + reaction_rear[0], brake_rear[1],
-									  brake_rear[0], dt, &wl_new, &wr_new );
+				float k_lsd_dt = dt * sLsdSecantStiffness( t_axle_slip, wl_0, wr_0 );
+				sRearSpinCoupleSolve( wl_0, wr_0, t->wheel_inertia, 0.0f, k_lsd_dt, dt * d_tire_rear[1],
+									  dt * d_tire_rear[0], t_rl_s + reaction_rear[1], t_rr_s + reaction_rear[0],
+									  brake_rear[1], brake_rear[0], dt, &wl_new, &wr_new );
 			}
 			else if ( !rl_off )
 			{
@@ -2210,9 +2369,10 @@ static void sDrivetrainAndRearSpin( Vehicle* v, int handbrake, float throttle, f
 
 		if ( !one_rear_off )
 		{
-			sRearSpinCoupleSolve( wl_0, wr_0, t->wheel_inertia, 0.0f, dt * d_tire_rear[1], dt * d_tire_rear[0],
-								  t_rl_s + reaction_rear[1], t_rr_s + reaction_rear[0], brake_rear[1],
-								  brake_rear[0], dt, &wl_new, &wr_new );
+			float k_lsd_dt = dt * sLsdSecantStiffness( t_axle_slip, wl_0, wr_0 );
+			sRearSpinCoupleSolve( wl_0, wr_0, t->wheel_inertia, 0.0f, k_lsd_dt, dt * d_tire_rear[1],
+								  dt * d_tire_rear[0], t_rl_s + reaction_rear[1], t_rr_s + reaction_rear[0],
+								  brake_rear[1], brake_rear[0], dt, &wl_new, &wr_new );
 		}
 		else if ( !rl_off )
 		{
@@ -2283,6 +2443,7 @@ typedef struct WheelTick
 	int grass;
 	float shoulder_grass; // [0..1] v2-only off-asphalt grass shoulder factor (0 on v1/asphalt/kerb)
 	float surface_scale;
+	float water_depth; // [0..1] standing-water puddle depth
 	float hit_dist;
 	float hit_dist_dot;
 	b3Vec3 contact_point;
@@ -2293,7 +2454,9 @@ typedef struct WheelTick
 	float ground_speed;
 	float denom;
 	float facing;
-	float sigma_y; // lateral slip target incl. camber thrust
+	float sigma_y;		 // lateral slip target incl. camber thrust
+	float gamma;		 // road-relative wheel camber (rad, + = top leaning left)
+	float delta_steer;	 // Ackermann steering angle (rad, excl. static toe)
 	float mirror;
 	float steering_gain; // d(wheel heading)/d(central steer) for virtual work
 	// Sub-step accumulators / last values
@@ -2305,19 +2468,8 @@ typedef struct WheelTick
 	b3Vec3 normal;
 	float fnorm_sum;  // road-supported strut reaction (along contact_normal / facing)
 	float fstrut_sum; // airborne / unloaded / rebound strut reaction (along chassis up)
-	float fz; // last sub-step's tire spring force (clamped to max_load)
+	float fz;		  // last sub-step's tire spring force (clamped to max_load)
 } WheelTick;
-
-// Small-angle series on the steering linkage's bounded range (|a| < 0.7).
-// Keeping sin and cos consistent matters when converting angles to radii.
-// Use only scalar operations with FP contraction disabled on both targets.
-static b3CosSin sSteerTrig( float a )
-{
-	float z = a * a;
-	float s = a * ( 1.0f + z * ( -1.0f / 6 + z * ( 1.0f / 120 - z / 5040 ) ) );
-	float c = 1.0f + z * ( -0.5f + z * ( 1.0f / 24 + z * ( -1.0f / 720 + z / 40320 ) ) );
-	return (b3CosSin){ .sine = s, .cosine = c };
-}
 
 void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer, float throttle, float brake,
 					 uint32_t flags )
@@ -2331,6 +2483,7 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 	b3Quat q = xf.q;
 	b3Vec3 up = b3RotateVector( q, ( b3Vec3 ){ 0.0f, 1.0f, 0.0f } );
 	b3Vec3 fwd = b3RotateVector( q, ( b3Vec3 ){ 0.0f, 0.0f, 1.0f } );
+	b3Vec3 side_body = b3RotateVector( q, ( b3Vec3 ){ 1.0f, 0.0f, 0.0f } );
 
 	int handbrake = ( flags & SIM_FLAG_HANDBRAKE ) != 0;
 
@@ -2393,15 +2546,20 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 		// undamaged, so a clean lap adds exactly 0.0f (bit-identical).
 		float damage_toe = front ? v->damage_toe_front : v->damage_toe_rear;
 		w->steer_angle = toe_add + damage_toe;
+		float delta_steer = 0.0f;
 		if ( front )
 		{
 			// Ackermann geometry. Each front rolls about the same instantaneous
 			// center on the rear axle. The atan2 form is regular at straight ahead.
 			float offset = sWheelSide( i ) * t->track_half / ( 2.0f * t->wheelbase_half );
 			float den = central.cosine - offset * central.sine;
-			w->steer_angle += b3Atan2( central.sine, den );
+			delta_steer = b3Atan2( central.sine, den );
+			w->steer_angle += delta_steer;
 			c->steering_gain = 1.0f / ( den * den + central.sine * central.sine );
+			// Caster (7 deg) + KPI (9 deg) steer-camber gain on front wheels.
+			camber_conv += vehicle_steer_camber( i, delta_steer );
 		}
+		c->delta_steer = delta_steer;
 		if ( wd > 0.0f && !sheared )
 		{
 			// Bent hub/tie-rod toe offset + spin-coupled wobble (inert when wd == 0).
@@ -2413,11 +2571,20 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 		b3Pos origin = b3Body_GetWorldPoint( chassis, hp_local );
 		c->origin = origin;
 
+		// Pre-rotate steered wheel heading about chassis up (reused for both
+		// v2 5-point contact-patch envelopment and the final contact-plane basis).
+		b3Vec3 wheel_fwd_raw = fwd;
+		if ( w->steer_angle != 0.0f )
+		{
+			b3CosSin cs = sSteerTrig( 0.5f * w->steer_angle );
+			b3Quat steer_q = { { up.x * cs.sine, up.y * cs.sine, up.z * cs.sine }, cs.cosine };
+			wheel_fwd_raw = b3RotateVector( steer_q, fwd );
+		}
+
 		// --- Wheel contact (docs/ROAD-SURFACE.md §1): analytic road query at
 		// the hardpoint projected down; compression from the analytic height
 		// along the suspension axis (-chassis up); contact normal from the
-		// query. Mesh raycast only as the off-domain fallback — the chassis
-		// body still collides with the mesh, only the WHEELS go analytic. ---
+		// query (or 5-point finite contact-patch envelopment on TRK1 v2). ---
 		int have_contact = 0;
 		int grass = 0; // contact is the off-corridor grass plane (§6)
 		float shoulder_grass = 0.0f;
@@ -2440,19 +2607,9 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 			if ( v->wetness > 0.0f )
 			{
 				c->surface_scale = road_wet_grip( &rq, chassis_speed, v->wetness );
+				c->water_depth = road_water_depth( &rq, v->wetness );
 			}
 
-			// On v2 tracks the query is total (docs/ROAD-SURFACE.md §6):
-			// corridor answers are bit-identical to before, off-corridor is
-			// kind GRASS — the wheel then rides the real landscape mesh via
-			// the terrain raycast below (docs/TERRAIN.md §2), with the flat
-			// ground_y plane in rq as the ray-miss fallback. On v1 tracks
-			// off-corridor queries still report !on_road with kind ASPHALT,
-			// so this condition — and everything downstream — reduces exactly
-			// to the legacy `if (rq.on_road)` control flow (bit-identical
-			// replays). A surface facing away from the ray (rolled car) still
-			// ends up airborne, exactly as before; chassis mesh collision
-			// handles it.
 			if ( rq.on_road || rq.kind == ROAD_KIND_GRASS )
 			{
 				need_mesh_fallback = 0;
@@ -2461,15 +2618,6 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 
 				if ( rq.kind == ROAD_KIND_GRASS )
 				{
-					// Off-corridor on a v2 track (GRASS never occurs on v1):
-					// ride the REAL landscape (docs/TERRAIN.md §2) — cast
-					// straight down from above the hardpoint against the
-					// static mesh only (SIM_CAT_MESH; props excluded) and use
-					// the hit's tangent plane as the wheel surface. The plane
-					// is a per-tick constant reused across the 4 substeps,
-					// exactly like the analytic corridor surface. A miss
-					// keeps the flat ground_y plane already in rq — the
-					// pre-raycast behavior, bit-identical.
 					b3Pos ray_origin = origin;
 					ray_origin.y += SIM_TERRAIN_RAY_UP;
 					b3Vec3 ray_translation = { 0.0f, -SIM_TERRAIN_RAY_LEN, 0.0f };
@@ -2485,9 +2633,24 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 				}
 				else if ( road->grass_fallback )
 				{
+					if ( !sheared )
+					{
+						// 5-point finite tire footprint envelopment (±0.095 m long, ±0.115 m lat)
+						// with concave-trough bridging, blended normal, dry/wet surface grip, and
+						// width-blended puddle depth on TRK1 v2 tracks.
+						b3Vec3 wf0 = wheel_fwd_raw;
+						b3Vec3 proj0 = b3MulAdd( wf0, -b3Dot( wf0, rq.normal ), rq.normal );
+						float len0 = b3Dot( proj0, proj0 );
+						if ( len0 > 1.0e-6f )
+						{
+							wf0 = b3MulSV( 1.0f / sqrtf( len0 ), proj0 );
+						}
+						b3Vec3 ws0 = b3Cross( rq.normal, wf0 );
+						road_envelop_5pt( road, origin, up, wf0, ws0, &rq, chassis_speed, v->wetness, &surf_point,
+										  &surf_normal, &c->surface_scale, &c->water_depth );
+					}
 					// Beyond the 1.1 m kerb band onto the grass verge shoulder:
-					// progressive mild turf drag & natural traction fade (inert on v1,
-					// on asphalt, and across the entire FIA kerb width).
+					// progressive mild turf drag & natural traction fade.
 					float turf_start = rq.half_width + ROAD_KERB_WIDTH + 0.25f;
 					float al = b3AbsFloat( rq.lateral );
 					if ( al > turf_start )
@@ -2497,8 +2660,6 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 					}
 				}
 
-				// Suspension ray x(d) = origin - d·up against the local
-				// tangent plane (point surf_point, normal surf_normal).
 				float facing = b3Dot( up, surf_normal );
 				if ( facing > 0.2f ) // surface must face the ray
 				{
@@ -2517,8 +2678,6 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 
 		if ( need_mesh_fallback )
 		{
-			// Off the analytic domain (shoulders' outer void, rollover
-			// recovery, ...): keep the original mesh raycast.
 			b3Vec3 translation = b3MulSV( -ray_len, up );
 			b3RayResult ray = b3World_CastRayClosest( world, origin, translation, rayFilter );
 			if ( ray.hit )
@@ -2532,19 +2691,12 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 
 		if ( !have_contact )
 		{
-			// Airborne: no tire spring; phase B still works the strut toward
-			// full droop, cools the tire and spins the free wheel under
-			// drivetrain/brake torque. hit_dist beyond reach = no tire force.
 			c->contact = 0;
 			c->hit_dist = ray_len + 1.0f;
 			c->hit_dist_dot = 0.0f;
 			continue;
 		}
 
-		// Rate of change of the contact distance along the strut: the road is
-		// static, so d = dot(origin - point, n)/dot(up, n) changes with the
-		// hardpoint velocity only (per-tick constant; the ~0.03 deg/tick drift
-		// of `up` itself is second order). Feeds the tire-spring damper.
 		float hit_dist_dot = 0.0f;
 		float facing = b3Dot( up, contact_normal );
 		if ( facing > 0.2f )
@@ -2556,8 +2708,6 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 
 		if ( sheared )
 		{
-			// Sheared wheel: zero tire patch — keep hit_dist & contact_normal
-			// for upright-stub / floor metal-on-asphalt scraping in epilogue.
 			c->contact = 1;
 			c->grass = grass;
 			c->hit_dist = hit_dist;
@@ -2574,19 +2724,7 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 		w->contact_point = contact_point;
 
 		// --- Contact patch basis, projected onto the contact plane ---
-		// Wheel forward = chassis forward rotated by steer angle about chassis
-		// up, then flattened onto the contact plane so the slip basis follows
-		// the continuous analytic camber (banking transitions — the point).
-		b3Vec3 wheel_fwd = fwd;
-		if ( w->steer_angle != 0.0f )
-		{
-			b3Quat steer_q;
-			{
-				b3CosSin cs = sSteerTrig( 0.5f * w->steer_angle );
-				steer_q = ( b3Quat ){ { up.x * cs.sine, up.y * cs.sine, up.z * cs.sine }, cs.cosine };
-			}
-			wheel_fwd = b3RotateVector( steer_q, fwd );
-		}
+		b3Vec3 wheel_fwd = wheel_fwd_raw;
 		{
 			b3Vec3 proj = b3MulAdd( wheel_fwd, -b3Dot( wheel_fwd, contact_normal ), contact_normal );
 			float len2 = b3Dot( proj, proj );
@@ -2594,15 +2732,10 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 			{
 				wheel_fwd = b3MulSV( 1.0f / sqrtf( len2 ), proj );
 			}
-			// else: degenerate normal — keep the chassis-basis direction.
 		}
 		b3Vec3 wheel_side = b3Cross( contact_normal, wheel_fwd ); // points left
 
-		// --- Camber vs the ROAD normal (docs/SUSPENSION.md §3): chassis lean
-		// about the wheel-forward axis (roll and banking both arrive through
-		// the contact-basis projection) plus the kinematic camber, mirrored
-		// so "negative camber" leans both wheel tops toward the centerline.
-		// gamma > 0 = wheel top leaning LEFT (+side) => thrust to the left.
+		// --- Camber vs the ROAD normal (docs/SUSPENSION.md §3) ---
 		float mirror = sWheelSide( i );
 		float lean = b3Atan2( b3Dot( up, wheel_side ), b3Dot( up, contact_normal ) );
 		float gamma = lean + mirror * camber_conv;
@@ -2612,8 +2745,7 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 		}
 		float sigma_camber = vehicle_camber_thrust_sigma( gamma );
 
-		// --- Slip inputs from contact-patch velocity (constant across the
-		// tick: the chassis integrates at tick level, only omega sub-steps) ---
+		// --- Slip inputs from contact-patch velocity ---
 		b3Vec3 vel = b3Body_GetWorldPointVelocity( chassis, contact_point );
 		float v_long = b3Dot( vel, wheel_fwd );
 		float v_lat = b3Dot( vel, wheel_side );
@@ -2624,11 +2756,6 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 			denom = t->slip_v_min;
 		}
 
-		// Slip vector: sigma_x = slip ratio, sigma_y = tan(slip angle) =
-		// -v_lat/denom plus the camber-thrust equivalent slip — it flows
-		// through the same bristle adhesion/sliding split, so camber thrust
-		// saturates with everything else. The EXPORTED slip_angle stays the
-		// kinematic one (SimStateV1 field meaning unchanged).
 		w->slip_angle = b3Atan2( -v_lat, denom );
 
 		c->contact = 1;
@@ -2644,43 +2771,78 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 		c->v_lat = v_lat;
 		c->ground_speed = sqrtf( v_long * v_long + v_lat * v_lat );
 		c->denom = denom;
-		// Camber thrust needs a rolling patch. A parked tire cannot
-		// generate lateral force from its inclination alone.
 		c->sigma_y = ( -v_lat + sigma_camber * b3AbsFloat( v_long ) ) / denom;
+		c->gamma = gamma;
 		c->mirror = mirror;
 	}
 
-	// --- Phase B: 1600 Hz sub-stepped pipeline (docs/ROAD-SURFACE.md §3 +
-	// SUSPENSION.md §1 + DRIVETRAIN.md §1-3, §5): per sub-step — anti-roll
-	// bars from the current left/right compressions, unsprung strut travel,
-	// slip relaxation, brush patch (with load-sensitive friction), thermal,
-	// then ONE drivetrain evaluation coupling the rear axle (engine + LSD + 2x2
-	// crank inertia) and semi-implicit wheel spin integration. ---
+	// Dynamic axle ride heights relative to static nominal for ground-effect
+	// aero map and pitch-coupled steering caster trail.
+	const float h_f0 = 0.582976f;
+	const float h_r0 = 0.575715f;
+	float dh_w[SIM_WHEEL_COUNT];
+	for ( int i = 0; i < SIM_WHEEL_COUNT; ++i )
+	{
+		int sheared = ( v->part_flags & ( 1u << ( 10u + (uint32_t)i ) ) ) != 0u;
+		float h0 = sIsFront( i ) ? h_f0 : h_r0;
+		dh_w[i] = ( wt[i].contact && !sheared ) ? ( wt[i].hit_dist - h0 ) : 0.12f;
+	}
+	float dh_f = 0.5f * ( dh_w[0] + dh_w[1] );
+	float dh_r = 0.5f * ( dh_w[2] + dh_w[3] );
+	float pitch_dn = b3ClampFloat( ( dh_r - dh_f ) / ( 2.0f * t->wheelbase_half ), -0.10f, 0.15f );
+	float caster_eff = b3MaxFloat( 0.008f, t->ffb_caster_trail * ( 1.0f - 2.5f * pitch_dn ) );
+	const float sin_kpi = 0.15643447f; // sin(9.0 deg)
+	const float wheelbase = 2.0f * t->wheelbase_half;
+	const float h_com_nom = 0.639f;
+
+	// --- Phase B: 1600 Hz sub-stepped pipeline ---
 	for ( int k = 0; k < SIM_TIRE_SUBSTEPS; ++k )
 	{
-		// Anti-roll bars (docs/DRIVETRAIN.md §5): F = k_arb * (c_this -
-		// c_other) per axle, equal and opposite left/right — pure roll-moment
-		// redistribution, made meaningful by tire load sensitivity.
-		float dc_front = v->wheels[1].travel - v->wheels[0].travel; // = c_FR - c_FL
-		float dc_rear = v->wheels[3].travel - v->wheels[2].travel;	// = c_RR - c_RL
+		// Pure 1:1 linear load-cell hydraulic brake compliance (tau_rise = 15 ms
+		// crisp master-cylinder fill; tau_release = 10 ms knock-back; zero kinks).
+		float brk_target = brake;
+		float tau_b = ( brk_target >= v->brake_pressure ) ? 0.015f : 0.010f;
+		v->brake_pressure += ( sub_dt / ( tau_b + sub_dt ) ) * ( brk_target - v->brake_pressure );
+
+		// Anti-roll bars + axle heave (aero third-spring).
+		float c_fr = t->rest_length - v->wheels[0].travel;
+		float c_fl = t->rest_length - v->wheels[1].travel;
+		float c_rr = t->rest_length - v->wheels[2].travel;
+		float c_rl = t->rest_length - v->wheels[3].travel;
+
+		float dc_front = c_fr - c_fl;
+		float dc_rear = c_rr - c_rl;
 		float f_arb[SIM_WHEEL_COUNT];
 		f_arb[0] = t->arb_front * dc_front;
 		f_arb[1] = -f_arb[0];
 		f_arb[2] = t->arb_rear * dc_rear;
 		f_arb[3] = -f_arb[2];
+
+		float c_avg_f = 0.5f * ( c_fr + c_fl );
+		float c_avg_r = 0.5f * ( c_rr + c_rl );
+		float f_heave_f = ( c_avg_f > t->settle_comp_front + t->heave_gap )
+							  ? t->heave_k_front * ( c_avg_f - ( t->settle_comp_front + t->heave_gap ) )
+							  : 0.0f;
+		float f_heave_r = ( c_avg_r > t->settle_comp_rear + t->heave_gap )
+							  ? t->heave_k_rear * ( c_avg_r - ( t->settle_comp_rear + t->heave_gap ) )
+							  : 0.0f;
+
 		if ( v->part_flags & ( SIM_PART_WHEEL_FR | SIM_PART_WHEEL_FL ) )
 		{
 			f_arb[0] = 0.0f;
 			f_arb[1] = 0.0f;
+			f_heave_f = 0.0f;
 		}
 		if ( v->part_flags & ( SIM_PART_WHEEL_RR | SIM_PART_WHEEL_RL ) )
 		{
 			f_arb[2] = 0.0f;
 			f_arb[3] = 0.0f;
+			f_heave_r = 0.0f;
 		}
 
 		float fx_k[SIM_WHEEL_COUNT];
 		float d_tire[SIM_WHEEL_COUNT];
+		float rr_trq_k[SIM_WHEEL_COUNT];
 
 		for ( int i = 0; i < SIM_WHEEL_COUNT; ++i )
 		{
@@ -2689,6 +2851,7 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 			int front = sIsFront( i );
 			int sheared = ( v->part_flags & ( 1u << ( 10u + (uint32_t)i ) ) ) != 0u;
 
+			rr_trq_k[i] = 0.0f;
 			if ( sheared )
 			{
 				w->travel = t->rest_length;
@@ -2697,23 +2860,35 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 				w->sigma_y_rel = 0.0f;
 				w->slip_ratio = 0.0f;
 				w->omega = 0.0f;
+				w->fx_prev = 0.0f;
+				w->fy_prev = 0.0f;
+				w->fz_prev = 0.0f;
 				c->fz = 0.0f;
 				fx_k[i] = 0.0f;
 				d_tire[i] = 0.0f;
 				continue;
 			}
 
+			// Geometric roll-center jacking & anti-dive / anti-squat link forces
+			// from previous substep patch forces.
+			float f_geom = 0.0f;
+			if ( c->contact && w->fz_prev > 0.0f )
+			{
+				float rc_h = front ? t->rc_height_front : t->rc_height_rear;
+				float f_link_lat = -sWheelSide( i ) * w->fy_prev * ( rc_h / t->track_half );
+				float f_link_long = front ? ( -( t->anti_dive_frac * ( h_com_nom / wheelbase ) ) * w->fx_prev )
+										  : ( +( t->anti_squat_frac * ( h_com_nom / wheelbase ) ) * w->fx_prev );
+				f_geom = b3ClampFloat( f_link_lat + f_link_long, -0.45f * w->fz_prev, 0.45f * w->fz_prev );
+			}
+
+			float f_ext = f_arb[i] + ( front ? f_heave_f : f_heave_r ) + f_geom;
+			float spring_scale = 1.0f - 0.35f * v->wheel_damage[i];
+			float radius_drop = 0.06f * v->wheel_puncture[i];
+			float tire_k_scale = c->grass ? 0.82f : ( 1.0f - 0.18f * c->shoulder_grass );
+
 			float fz_vert, f_susp;
-			if ( v->wheel_damage[i] > 0.0f || v->wheel_puncture[i] > 0.0f )
-			{
-				sSuspensionStepDamaged( w, c->hit_dist, c->hit_dist_dot, g_along, f_arb[i], sub_dt,
-										1.0f - 0.35f * v->wheel_damage[i], 0.06f * v->wheel_puncture[i], &fz_vert,
-										&f_susp );
-			}
-			else
-			{
-				vehicle_suspension_step( w, c->hit_dist, c->hit_dist_dot, g_along, f_arb[i], sub_dt, &fz_vert, &f_susp );
-			}
+			sSuspensionStepEx( w, front, c->hit_dist, c->hit_dist_dot, g_along, f_ext, sub_dt, spring_scale,
+							   tire_k_scale, radius_drop, &fz_vert, &f_susp );
 			float fz = b3MinFloat( fz_vert, t->max_load );
 			if ( c->contact && fz > 0.0f && f_susp > 0.0f )
 			{
@@ -2738,9 +2913,11 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 					w->slip_ratio = 0.0f;
 					w->sigma_x_rel = 0.0f;
 					w->sigma_y_rel = 0.0f;
-					vehicle_tire_thermal( w, 0.0f, chassis_speed, 1, sub_dt );
-					float water = v->wetness * ( 0.025f + 0.002f * b3MinFloat( chassis_speed, 55.0f ) );
-					w->t_surf += water * ( t->thermal_t_amb - w->t_surf ) * sub_dt;
+					w->fx_prev = 0.0f;
+					w->fy_prev = 0.0f;
+					w->fz_prev = 0.0f;
+					sTireThermalFull( w, 0.0f, 0.0f, chassis_speed, 1, v->wetness, c->water_depth, sub_dt );
+					sBrakeThermalStep( w, 0.0f, 0.0f, chassis_speed, sub_dt );
 					continue;
 				}
 
@@ -2748,14 +2925,11 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 				slip_ratio = b3ClampFloat( slip_ratio, -4.0f, 4.0f );
 				w->slip_ratio = slip_ratio; // last sub-step's RAW value is exported
 
-				// Slip relaxation (docs/DRIVETRAIN.md §5): pass patch ground
-				// speed hypot(v_long, v_lat) for lateral relaxation.
 				vehicle_slip_relax( w, slip_ratio, c->sigma_y, c->ground_speed, fz, sub_dt );
 
-				// Linearized brush longitudinal slope dFx/domega * r_eff for
-				// semi-implicit wheel-spin stabilization at low speed & high load.
 				float load_ratio = fz / t->brush_fz0;
-				float cx = 2.0f * t->brush_cp * t->brush_x_gain * t->brush_a0 * t->brush_a0 * load_ratio;
+				float cp_eff = t->brush_cp * b3ClampFloat( 1.0f + 0.0010f * ( 85.0f - w->t_core ), 0.90f, 1.08f );
+				float cx = 2.0f * cp_eff * t->brush_x_gain * t->brush_a0 * t->brush_a0 * load_ratio;
 				float v_rel = c->ground_speed > 0.001f ? c->ground_speed : 0.001f;
 				float rate = cx * t->wheel_radius * t->wheel_radius / t->wheel_inertia;
 				float tau_x = 0.16f * v_rel / ( v_rel * v_rel + 0.16f * rate );
@@ -2767,55 +2941,67 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 				{
 					mu_scale *= ( 1.0f - 0.38f * v->wheel_puncture[i] );
 				}
+
+				float v_slip_x = w->omega * eff_radius - c->v_long;
+				float v_slip = sqrtf( v_slip_x * v_slip_x + c->v_lat * c->v_lat );
 				float fx, fy, trail;
-				c->utilization_sum += sBrushPatch( w->sigma_x_rel, w->sigma_y_rel, fz, w->t_surf, mu_scale, &fx, &fy, &trail );
+				c->utilization_sum += sBrushPatchEx( w->sigma_x_rel, w->sigma_y_rel, fz, w->t_surf, w->t_core, mu_scale,
+													 v_slip, c->gamma, v->wetness, &fx, &fy, &trail );
 				c->fx_sum += fx;
 				c->fy_sum += fy;
 				fx_k[i] = fx;
+				w->fx_prev = fx;
+				w->fy_prev = fy;
+				w->fz_prev = fz;
 
-				// All four contact forces act at the pressure centroid.
-				// Positive left force behind the patch gives a negative yaw
-				// moment. Reverse travel moves the trailing edge forward.
+				// Aquaplaning pneumatic-trail attenuation in standing-water puddles.
+				if ( c->water_depth > 0.0f )
+				{
+					float u_aq = b3ClampFloat( c->ground_speed / 55.0f, 0.0f, 1.0f );
+					trail *= ( 1.0f - 0.45f * c->water_depth * u_aq * u_aq );
+				}
+
 				float pneumatic = trail * ( c->v_long / c->denom );
 				c->aligning_sum -= fy * pneumatic;
 
-				// FFB rack torque (front axle only, output-only): lateral
-				// force behind the steering axis by the EMERGENT pneumatic
-				// trail plus mechanical caster (docs/TIRE-MODEL.md §3). The
-				// scrub moment arm mirrors about the kingpin, so the fx term
-				// carries the per-wheel mirror sign: symmetric braking fx on
-				// both fronts cancels at the rack instead of doubling.
+				// FFB rack torque (front axle only): pneumatic + pitch-coupled caster
+				// trail + kingpin scrub radius + KPI vertical-load jacking torque.
 				if ( front )
 				{
-					// Only the pneumatic part acts on the whole vehicle.
-					// Include caster and scrub once, at the steering linkage.
-					float moment = fy * ( pneumatic + t->ffb_caster_trail ) + c->mirror * fx * t->ffb_scrub_radius;
+					b3CosSin cs_d = sSteerTrig( c->delta_steer );
+					float m_kpi = fz * t->ffb_scrub_radius * sin_kpi * cs_d.sine;
+					float moment = fy * ( pneumatic + caster_eff ) + c->mirror * fx * t->ffb_scrub_radius + m_kpi;
 					c->rack_sum += c->steering_gain * moment;
 				}
 
-				// Thermal: friction power from the slip velocity at the
-				// patch, with track conduction while the tread presses the
-				// road (ROAD-SURFACE §2).
-				float v_slip_x = w->omega * eff_radius - c->v_long;
+				// Asphalt rolling resistance + cyclic carcass flexing hysteresis power.
+				float p_hyst = 0.0f;
+				if ( !c->grass )
+				{
+					float v_roll = w->omega * eff_radius;
+					float c_rr = 0.0135f * ( 1.0f + 0.000075f * v_roll * v_roll );
+					float f_rr_mag = c_rr * fz * b3MinFloat( 1.0f, b3AbsFloat( v_roll ) / 0.5f );
+					rr_trq_k[i] = f_rr_mag * eff_radius * ( 1.0f - c->shoulder_grass );
+					p_hyst = ( 1.35f * c_rr * fz + 0.085f * b3AbsFloat( fy ) + 0.045f * b3AbsFloat( fx ) ) *
+							 b3AbsFloat( v_roll );
+				}
+
 				float p_fric = vehicle_slip_power( fx, fy, v_slip_x, c->v_lat );
-				vehicle_tire_thermal( w, p_fric, chassis_speed, 1, sub_dt );
-				// Fresh water flowing across a loaded patch exchanges heat
-				// with the tread. Airborne tires keep air cooling only.
-				float water = v->wetness * ( 0.025f + 0.002f * b3MinFloat( chassis_speed, 55.0f ) );
-				w->t_surf += water * ( t->thermal_t_amb - w->t_surf ) * sub_dt;
+				sTireThermalFull( w, p_fric, p_hyst, chassis_speed, 1, v->wetness, c->water_depth, sub_dt );
 			}
 			else
 			{
-				// No contact load means no sheared patch to carry into a
-				// landing. Airflow still cools the tread.
 				w->sigma_x_rel = 0.0f;
 				w->sigma_y_rel = 0.0f;
 				w->slip_ratio = 0.0f;
-				vehicle_tire_thermal( w, 0.0f, chassis_speed, 0, sub_dt );
+				w->fx_prev = 0.0f;
+				w->fy_prev = 0.0f;
+				w->fz_prev = 0.0f;
+				sTireThermalFull( w, 0.0f, 0.0f, chassis_speed, 0, 0.0f, 0.0f, sub_dt );
 			}
 		}
 
-		// Front wheels spin independently (semi-implicit with d_tire[i]).
+		// Front wheels spin independently (hydraulic brake pressure + rotor thermal + rolling resistance).
 		for ( int i = 0; i < 2; ++i )
 		{
 			WheelRuntime* w = &v->wheels[i];
@@ -2829,7 +3015,9 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 				w->omega = 0.0f;
 				continue;
 			}
-			float brake_trq = brake * t->brake_torque_front;
+			float brk_hyd = v->brake_pressure * t->brake_torque_front * vehicle_brake_pad_bite( w->t_brake );
+			sBrakeThermalStep( w, brk_hyd, w->omega, chassis_speed, sub_dt );
+			float brake_trq = brk_hyd + rr_trq_k[i];
 			if ( v->wheel_damage[i] > 0.0f )
 			{
 				brake_trq += v->wheel_damage[i] * 180.0f;
@@ -2839,18 +3027,31 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 			sWheelSpinIntegrate( w, t->wheel_inertia, 0.0f, -fx_k[i] * eff_radius, brake_trq, 0, d_tire[i], sub_dt );
 		}
 
-		// Rear axle: smooth dynamic clutch + coupled 2x2 rear differential crank
-		// inertia + semi-implicit brush slope stabilization.
+		// Rear axle: smooth dynamic clutch + Salisbury LSD + 2x2 rear differential.
 		float eff_r_rr =
 			v->wheel_puncture[2] > 0.0f ? ( t->wheel_radius - 0.06f * v->wheel_puncture[2] ) : t->wheel_radius;
 		float eff_r_rl =
 			v->wheel_puncture[3] > 0.0f ? ( t->wheel_radius - 0.06f * v->wheel_puncture[3] ) : t->wheel_radius;
 		float reaction_rear[2] = { -fx_k[2] * eff_r_rr, -fx_k[3] * eff_r_rl };
 		float brake_rear[2];
+		// Strictly monotonic hydraulic rear proportioning valve:
+		// 1:1 up to 0.50 (58.9/41.1 wet & trail-braking balance), then reduced
+		// 0.55x slope capping smoothly at 0.775 (64.9% F / 35.1% R) at full stomp.
+		float p_rear = v->brake_pressure;
+		if ( p_rear > 0.50f )
+		{
+			p_rear = 0.50f + 0.55f * ( p_rear - 0.50f );
+		}
 		for ( int r_i = 0; r_i < 2; ++r_i )
 		{
 			int widx = 2 + r_i;
-			float bt = brake * t->brake_torque_rear + ( handbrake ? t->handbrake_torque : 0.0f );
+			WheelRuntime* wr = &v->wheels[widx];
+			float brk_hyd = p_rear * t->brake_torque_rear * vehicle_brake_pad_bite( wr->t_brake );
+			if ( !( static_hold && wt[widx].contact && wt[widx].fz > 0.0f ) )
+			{
+				sBrakeThermalStep( wr, brk_hyd, wr->omega, chassis_speed, sub_dt );
+			}
+			float bt = brk_hyd + ( handbrake ? t->handbrake_torque : 0.0f ) + rr_trq_k[widx];
 			if ( v->wheel_damage[widx] > 0.0f )
 			{
 				bt += v->wheel_damage[widx] * 180.0f;
@@ -2877,9 +3078,7 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 		}
 	}
 
-	// --- Per-wheel epilogue: exports + chassis forces (sub-step MEANS applied
-	// once per tick: Box3D integrates F·SIM_DT, so the mean preserves the
-	// summed sub-step impulses) ---
+	// --- Per-wheel epilogue: exports + chassis forces ---
 	const float inv_n = 1.0f / (float)SIM_TIRE_SUBSTEPS;
 	b3Vec3 ang_vel = static_hold ? b3Body_GetAngularVelocity( chassis ) : b3Vec3_zero;
 	float m_sprung = static_hold ? b3Body_GetMass( chassis ) : 0.0f;
@@ -2904,9 +3103,6 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 			w->slip_ratio = 0.0f;
 			w->slip_angle = 0.0f;
 
-			// Upright-stub / floor metal-on-asphalt support spring + heavy
-			// metallic gouging/scraping drag (mu = 0.72) with yaw pull toward the
-			// broken corner when the corner drops onto the tarmac.
 			float stub_reach = t->rest_length + 0.22f;
 			if ( c->contact && c->hit_dist < stub_reach )
 			{
@@ -2941,10 +3137,6 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 		w->compression = t->rest_length - w->travel;
 		w->wheel_center = b3MulAdd( c->origin, -w->travel, up );
 
-		// Strut/wheel normal reaction on the chassis at the hardpoint:
-		// road-supported positive force decomposes along contact_normal (scaled by
-		// 1 / dot(up, contact_normal) for wishbone virtual-work balance);
-		// airborne, unloaded, or rebound damper tension stays along chassis up.
 		if ( c->fnorm_sum != 0.0f )
 		{
 			float f_n = ( c->fnorm_sum * inv_n ) / c->facing;
@@ -2971,10 +3163,6 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 
 		if ( static_hold && fz_total > 0.0f && c->fz > 0.0f )
 		{
-			// Zero-speed static friction brake hold (brake > 0.1, |v| < 0.15 m/s):
-			// balance tangential gravity and damp CoM/yaw creep within physical
-			// Coulomb grip + brake torque limits so stopped cars stay dead still
-			// on banked/sloped grades.
 			float g_long = -9.81f * c->wheel_fwd.y;
 			float g_lat = -9.81f * c->wheel_side.y;
 			float yaw_rate = b3Dot( ang_vel, c->normal );
@@ -2986,7 +3174,7 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 			float f_hold_long = -m_corner * ( v_hold_long / SIM_DT + g_long );
 			float f_hold_lat = -m_corner * ( v_hold_lat / SIM_DT + g_lat );
 
-			float mu_t = vehicle_tire_grip( w->t_surf );
+			float mu_t = vehicle_tire_grip_eff( w->t_surf, w->t_core );
 			float mu_load = b3ClampFloat( 1.0f - t->k_load * ( ( c->fz - t->brush_fz0 ) / t->brush_fz0 ),
 										  t->load_clamp_lo, t->load_clamp_hi );
 			float mu_scale = c->surface_scale * ( c->grass ? SIM_GRASS_MU_SCALE : 1.0f );
@@ -2997,7 +3185,9 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 			float f_max = t->brush_mu_s * 0.85f * mu_t * mu_load * mu_scale * c->fz;
 			float eff_r =
 				v->wheel_puncture[i] > 0.0f ? ( t->wheel_radius - 0.06f * v->wheel_puncture[i] ) : t->wheel_radius;
-			float brk_cap = ( front ? t->brake_torque_front : t->brake_torque_rear ) * brake +
+			float brk_eff = b3MaxFloat( brake, v->brake_pressure );
+			float brk_cap = ( front ? t->brake_torque_front : t->brake_torque_rear ) * brk_eff *
+								vehicle_brake_pad_bite( w->t_brake ) +
 							( ( handbrake && !front ) ? t->handbrake_torque : 0.0f );
 			float f_brk_max = brk_cap / eff_r;
 			f_hold_long = b3ClampFloat( f_hold_long, -f_brk_max, f_brk_max );
@@ -3016,29 +3206,30 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 			continue;
 		}
 
-		// Tire in-plane force at the patch (the unsprung mass has no in-plane
-		// DOF, so the patch force transfers rigidly to the chassis).
+		// Tire in-plane force at the patch.
 		b3Vec3 tire_force =
 			b3Add( b3MulSV( c->fx_sum * inv_n, c->wheel_fwd ), b3MulSV( c->fy_sum * inv_n, c->wheel_side ) );
 		vehicle_apply_force( v, tire_force, c->contact_point );
 		sApplyTorque( v, b3MulSV( c->aligning_sum * inv_n, c->normal ) );
 
-		// Grass rolling drag (§6): linear in the in-plane patch velocity,
-		// ~600 N per wheel at 20 m/s — grass is drivable but slow. On v2 tracks,
-		// wheels well past the kerb on the grass shoulder also pick up gentle
-		// progressive turf drag. Both branches are untaken on asphalt/kerb & v1.
-		if ( c->grass )
+		// Standing-water puddle hydrodynamic drag along wheel_fwd.
+		if ( c->water_depth > 0.0f )
 		{
-			b3Vec3 grass_drag = b3Add( b3MulSV( -SIM_GRASS_DRAG_COEF * c->v_long, c->wheel_fwd ),
-									   b3MulSV( -SIM_GRASS_DRAG_COEF * c->v_lat, c->wheel_side ) );
-			vehicle_apply_force( v, grass_drag, c->contact_point );
+			float f_hydro = -0.28f * c->water_depth * c->v_long * b3AbsFloat( c->v_long );
+			vehicle_apply_force( v, b3MulSV( f_hydro, c->wheel_fwd ), c->contact_point );
 		}
-		else if ( c->shoulder_grass > 0.0f )
+
+		// Load-dependent grass / verge rolling resistance (properly accounted via
+		// vehicle_apply_force so breakable-post velocity recovery stays exact).
+		if ( ( c->grass || c->shoulder_grass > 0.0f ) && c->ground_speed > 1.0e-4f )
 		{
-			float sh_drag = 0.35f * SIM_GRASS_DRAG_COEF * c->shoulder_grass;
-			b3Vec3 grass_drag = b3Add( b3MulSV( -sh_drag * c->v_long, c->wheel_fwd ),
-									   b3MulSV( -sh_drag * c->v_lat, c->wheel_side ) );
-			b3Body_ApplyForce( chassis, grass_drag, c->contact_point, true );
+			float scale_g = c->grass ? 1.0f : ( 0.35f * c->shoulder_grass );
+			float ramp_v = b3MinFloat( 1.0f, c->ground_speed / 0.5f );
+			float f_g_mag = scale_g * ( 0.095f * c->fz + 12.0f * c->ground_speed ) * ramp_v;
+			float inv_sp = 1.0f / c->ground_speed;
+			b3Vec3 grass_drag = b3Add( b3MulSV( -f_g_mag * c->v_long * inv_sp, c->wheel_fwd ),
+									   b3MulSV( -f_g_mag * c->v_lat * inv_sp, c->wheel_side ) );
+			vehicle_apply_force( v, grass_drag, c->contact_point );
 		}
 
 		// Punctured tire rolling resistance (inert when wheel_puncture == 0).
@@ -3056,74 +3247,91 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 
 	v->rack_torque = rack / t->ffb_steering_ratio;
 
-	// --- Aerodynamic drag at the center of mass ---
-	// (chassis_vel/chassis_speed sampled before force accumulation; velocity
-	// only changes at the subsequent b3World_Step, so this is the same value.)
-	if ( chassis_speed > 0.01f )
-	{
-		float drag_c = t->drag_coef;
-		if ( v->draft_drag_scale < 0.9999f )
-		{
-			drag_c *= v->draft_drag_scale;
-		}
-		if ( v->damage_overall > 0.0f || v->part_flags != 0u )
-		{
-			float part_drag = 0.0f;
-			if ( v->part_flags & SIM_PART_FRONT_WING_L )
-			{
-				part_drag += 0.04f;
-			}
-			if ( v->part_flags & SIM_PART_FRONT_WING_R )
-			{
-				part_drag += 0.04f;
-			}
-			if ( v->part_flags & SIM_PART_NOSE_CONE )
-			{
-				part_drag += 0.08f;
-			}
-			if ( v->part_flags & SIM_PART_SIDEPOD_L )
-			{
-				part_drag += 0.07f;
-			}
-			if ( v->part_flags & SIM_PART_SIDEPOD_R )
-			{
-				part_drag += 0.07f;
-			}
-			if ( v->part_flags & SIM_PART_ENGINE_COVER )
-			{
-				part_drag += 0.09f;
-			}
-			drag_c *= 1.0f + b3MinFloat( 0.42f, 0.22f * v->damage_overall + part_drag );
-		}
-		b3Vec3 drag = b3MulSV( -drag_c * chassis_speed, chassis_vel );
-		sApplyForceToCenter( v, drag );
-	}
-
-	// --- Aerodynamic downforce from forward airspeed max(0, dot(v, fwd)) ---
-	// Naturally attenuates by cos^2(yaw_angle) in slides and drops to 0 in reverse.
+	// --- Aerodynamics: ride-height/pitch/rake ground-effect map, bottoming
+	// stall, yaw/roll sensitivity, induced drag & stabilizing aero sideforce ---
 	{
 		float v_air_fwd = b3MaxFloat( 0.0f, v_fwd );
-		float v2 = v_air_fwd * v_air_fwd;
-		float cl_front, cl_rear;
+		float v_lat_air = b3Dot( chassis_vel, side_body );
+		float v_horiz2 = v_air_fwd * v_air_fwd + v_lat_air * v_lat_air;
+		float sin2_beta = ( v_horiz2 > 1.0f ) ? b3ClampFloat( ( v_lat_air * v_lat_air ) / v_horiz2, 0.0f, 1.0f ) : 0.0f;
+		float roll_sin =
+			b3ClampFloat( 0.25f * ( ( dh_w[1] + dh_w[3] ) - ( dh_w[0] + dh_w[2] ) ) / t->track_half, -0.5f, 0.5f );
+		float sin2_roll = roll_sin * roll_sin;
+
+		float cl_front_base, cl_rear_base;
 		if ( v->part_flags == 0u )
 		{
 			float aero_factor = 1.0f - SIM_DAMAGE_AERO_LOSS * v->damage_overall;
-			cl_front = t->aero_cl_front * aero_factor;
-			cl_rear = t->aero_cl_rear * aero_factor;
+			cl_front_base = t->aero_cl_front * aero_factor;
+			cl_rear_base = t->aero_cl_rear * aero_factor;
 		}
 		else
 		{
-			cl_front = vehicle_effect_aero_front( v );
-			cl_rear = vehicle_effect_aero_rear( v );
+			cl_front_base = vehicle_effect_aero_front( v );
+			cl_rear_base = vehicle_effect_aero_rear( v );
 		}
 		if ( v->draft_front_aero_scale < 0.9999f )
 		{
-			cl_front *= v->draft_front_aero_scale;
+			cl_front_base *= v->draft_front_aero_scale;
 		}
+
+		float cl_f_eff, cl_r_eff, drag_c_eff;
+		vehicle_aero_coeffs( dh_f, dh_r, sin2_beta, sin2_roll, cl_front_base, cl_rear_base, &cl_f_eff, &cl_r_eff,
+							 &drag_c_eff );
+
+		if ( chassis_speed > 0.01f )
+		{
+			float drag_c = drag_c_eff;
+			if ( v->draft_drag_scale < 0.9999f )
+			{
+				drag_c *= v->draft_drag_scale;
+			}
+			if ( v->damage_overall > 0.0f || v->part_flags != 0u )
+			{
+				float part_drag = 0.0f;
+				if ( v->part_flags & SIM_PART_FRONT_WING_L )
+				{
+					part_drag += 0.04f;
+				}
+				if ( v->part_flags & SIM_PART_FRONT_WING_R )
+				{
+					part_drag += 0.04f;
+				}
+				if ( v->part_flags & SIM_PART_NOSE_CONE )
+				{
+					part_drag += 0.08f;
+				}
+				if ( v->part_flags & SIM_PART_SIDEPOD_L )
+				{
+					part_drag += 0.07f;
+				}
+				if ( v->part_flags & SIM_PART_SIDEPOD_R )
+				{
+					part_drag += 0.07f;
+				}
+				if ( v->part_flags & SIM_PART_ENGINE_COVER )
+				{
+					part_drag += 0.09f;
+				}
+				drag_c *= 1.0f + b3MinFloat( 0.42f, 0.22f * v->damage_overall + part_drag );
+			}
+			b3Vec3 drag = b3MulSV( -drag_c * chassis_speed, chassis_vel );
+			sApplyForceToCenter( v, drag );
+		}
+
+		float v2 = v_air_fwd * v_air_fwd;
 		b3Pos front_ax = b3Body_GetWorldPoint( chassis, ( b3Vec3 ){ 0.0f, t->hardpoint_y, t->wheelbase_half } );
 		b3Pos rear_ax = b3Body_GetWorldPoint( chassis, ( b3Vec3 ){ 0.0f, t->hardpoint_y, -t->wheelbase_half } );
-		vehicle_apply_force( v, b3MulSV( -cl_front * v2, up ), front_ax );
-		vehicle_apply_force( v, b3MulSV( -cl_rear * v2, up ), rear_ax );
+		vehicle_apply_force( v, b3MulSV( -cl_f_eff * v2, up ), front_ax );
+		vehicle_apply_force( v, b3MulSV( -cl_r_eff * v2, up ), rear_ax );
+
+		// Rear-biased yaw-stabilizing aerodynamic sideforce at z = -0.65 m.
+		if ( v_air_fwd > 0.5f && b3AbsFloat( v_lat_air ) > 1.0e-4f )
+		{
+			float fy_aero = -0.35f * v_lat_air * v_air_fwd;
+			b3Pos side_cp = b3Body_GetWorldPoint( chassis, ( b3Vec3 ){ 0.0f, t->hardpoint_y, -0.65f } );
+			vehicle_apply_force( v, b3MulSV( fy_aero, side_body ), side_cp );
+		}
 	}
 
 	// Severe underbody crush scraping on heavy compression while moving.
@@ -3131,7 +3339,7 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 	{
 		for ( int i = 0; i < SIM_WHEEL_COUNT; ++i )
 		{
-			if ( v->wheels[i].compression > 0.14f )
+			if ( v->wheels[i].compression > 0.118f )
 			{
 				float fs = b3ClampFloat(
 					( ( v->zone_damage[SIM_ZONE_UNDERBODY] - 0.65f ) / 0.35f ) * ( chassis_speed / 22.0f ), 0.0f,
