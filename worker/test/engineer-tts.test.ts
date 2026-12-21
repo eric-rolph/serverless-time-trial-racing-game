@@ -119,15 +119,25 @@ describe("SOTA Emotional Race Engineer TTS (engineer-tts.ts)", () => {
     );
     expect(oaOut?.provider).toBe("openai-tts");
 
-    // 3. Cloudflare Workers AI Deepgram Aura-2 (`draco` for engineer, `orion` for spotter)
+    // 3. Cloudflare Workers AI Deepgram Aura-2 (`draco` for engineer, `orion` for spotter).
+    // The mock is a class method that depends on `this`, like the real binding, so a detached call fails.
     const auraMp3 = makeDummyAudio(320, 0x55);
-    const aiRun = vi.fn(async (model: string, input: Record<string, unknown>) => {
+    const aiRun = vi.fn(async (model: string, input: Record<string, unknown>, _options?: Record<string, unknown>) => {
       expect(model).toBe("@cf/deepgram/aura-2-en");
+      void input;
       return new Response(auraMp3, { status: 200, headers: { "content-type": "audio/mpeg" } });
     });
+    class FakeAiBinding {
+      #options: Record<string, unknown> = {};
+      async run(model: string, input: Record<string, unknown>, options?: Record<string, unknown>) {
+        this.#options = options ?? {};
+        return aiRun(model, input, this.#options);
+      }
+    }
+    const aiBinding = new FakeAiBinding();
     const cfEng = await synthesizeEngineerVoice(
       { text: "Radio check — loud and clear.", emotion: "calm", role: "engineer" },
-      { AI: { run: aiRun } },
+      { AI: aiBinding as unknown as { run: typeof aiRun } },
     );
     expect(cfEng?.provider).toBe("cloudflare-aura-2");
     expect(cfEng?.voice).toBe("draco");
@@ -135,7 +145,7 @@ describe("SOTA Emotional Race Engineer TTS (engineer-tts.ts)", () => {
 
     const cfSpot = await synthesizeEngineerVoice(
       { text: "Car left, hold your line.", emotion: "urgent", role: "spotter" },
-      { AI: { run: aiRun } },
+      { AI: aiBinding as unknown as { run: typeof aiRun } },
     );
     expect(cfSpot?.voice).toBe("orion");
   });

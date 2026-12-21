@@ -356,12 +356,12 @@ async function synthCloudflareAura2(
   // Deepgram Aura-2 voices: `draco` = warm British male baritone (ideal F1 engineer),
   // `orion` = crisp focused spotter, `apollo` = steady authoritative race control
   const speaker = role === "spotter" ? "orion" : role === "race-control" ? "apollo" : "draco";
-  const aiRun = env.AI.run as (
-    model: string,
-    input: Record<string, unknown>,
-    options?: Record<string, unknown>,
-  ) => Promise<unknown>;
-  const raw = await aiRun(
+  // Call as a method: the Workers AI binding relies on `this` (detaching `run` throws
+  // "Cannot set properties of undefined (setting '#options')").
+  const ai = env.AI as unknown as {
+    run: (model: string, input: Record<string, unknown>, options?: Record<string, unknown>) => Promise<unknown>;
+  };
+  const raw = await ai.run(
     "@cf/deepgram/aura-2-en",
     {
       text,
@@ -371,7 +371,13 @@ async function synthCloudflareAura2(
     { returnRawResponse: true },
   );
   const buf = await readAudioLike(raw);
-  if (!buf) return null;
+  if (!buf) {
+    const shape = raw === null || raw === undefined
+      ? String(raw)
+      : (raw as object).constructor?.name ?? typeof raw;
+    const keys = raw && typeof raw === "object" ? Object.keys(raw as object).slice(0, 6).join(",") : "";
+    throw new Error(`aura-2 returned unusable output (${shape}${keys ? `: ${keys}` : ""})`);
+  }
   return {
     audio: buf,
     contentType: "audio/mpeg",
@@ -394,19 +400,20 @@ export async function synthesizeEngineerVoice(
   const emotion = normalizeEmotion(req?.emotion);
   const role = normalizeRole(req?.role);
 
-  const attempts: Array<() => Promise<EngineerSpeakResult | null>> = [
-    () => synthElevenLabs(text, emotion, role, env, fetchFn),
-    () => synthGeminiTts(text, emotion, role, env, fetchFn),
-    () => synthOpenAiTts(text, emotion, role, env, fetchFn),
-    () => synthCloudflareAura2(text, role, env),
+  const attempts: Array<[string, () => Promise<EngineerSpeakResult | null>]> = [
+    ["elevenlabs", () => synthElevenLabs(text, emotion, role, env, fetchFn)],
+    ["gemini-tts", () => synthGeminiTts(text, emotion, role, env, fetchFn)],
+    ["openai-tts", () => synthOpenAiTts(text, emotion, role, env, fetchFn)],
+    ["cloudflare-aura-2", () => synthCloudflareAura2(text, role, env)],
   ];
 
-  for (const run of attempts) {
+  for (const [name, run] of attempts) {
     try {
       const out = await run();
       if (out && out.audio.byteLength >= 64) return out;
-    } catch {
-      // Cascade cleanly to next provider without leaking secrets or failing the request
+    } catch (err) {
+      // Cascade to the next provider. Log only the provider and a truncated message (never keys or text).
+      console.warn(`engineer-tts: ${name} failed: ${String((err as Error)?.message ?? err).slice(0, 200)}`);
     }
   }
   return null;
