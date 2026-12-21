@@ -995,6 +995,125 @@ describe("AR-01 rendering batches", () => {
         }
       }
     }
+
+    // Strict full ±390° Formula hand-over-hand re-grip, physical inverted-handle parity,
+    // open-finger release, dual-grip confirmation, unclamped wrist & zero-collision invariants!
+    const DEG = Math.PI / 180;
+    const pHandR = new Vector3();
+    const pHandL = new Vector3();
+    const b4Pos = new Vector3();
+    const wSocket = new Vector3();
+    const gripXRef = 0.146;
+    const gripYRef = -0.015;
+    const gripZRef = -0.004;
+    const wRel = driverRig.wristLocal;
+    for (const deg of [-390, -315, -240, -180, -160, -136, -132, -115, -90, 0, 90, 115, 132, 136, 160, 180, 240, 315, 390]) {
+      const rimAngle = deg * DEG;
+      car.userData.updateTelemetry({ cameraMode: "cockpit", rimAngle, steerAngle: rimAngle / 13, dt: 0 });
+      car.updateMatrixWorld(true);
+
+      const aR = driverRig.arms[0];
+      const aL = driverRig.arms[1];
+      // Never both hands lifted off the wheel simultaneously!
+      expect(Math.min(aR.lift, aL.lift)).toBe(0);
+      // Clean physical separation between gloved hands across all angles including dual-grip handoff
+      aR.handPivot.getWorldPosition(pHandR);
+      aL.handPivot.getWorldPosition(pHandL);
+      expect(pHandR.distanceTo(pHandL)).toBeGreaterThanOrEqual(0.088);
+
+      // Verify full-lock rim + open-hand sweep stays clear of both side switch consoles
+      let maxRimXFull = 0;
+      rim.traverse((obj) => {
+        if (!obj.isMesh || obj.isInstancedMesh) return;
+        const p = obj.geometry.attributes.position;
+        for (let i = 0; i < p.count; i++) {
+          pt.fromBufferAttribute(p, i).applyMatrix4(obj.matrixWorld);
+          maxRimXFull = Math.max(maxRimXFull, Math.abs(pt.x));
+        }
+      });
+      expect(maxRimXFull).toBeLessThan(consoleMinX);
+
+      // 0°–90°: both hands 100% locked onto 9-and-3 suede handles (zero premature lift)
+      if (Math.abs(deg) <= 90) {
+        expect(aR.lift).toBe(0);
+        expect(aL.lift).toBe(0);
+        expect(aR.fingerOpen).toBe(0);
+        expect(aL.fingerOpen).toBe(0);
+      }
+      // Beat 1 (±115°): pulling hand visibly lifted aft & fingers opened while pushing hand drives
+      if (deg === 115) {
+        expect(aL.lift).toBeGreaterThan(0.8);
+        expect(aL.fingerOpen).toBeGreaterThan(0.8);
+        expect(aL.handPosWheel.z).toBeLessThan(gripZRef - 0.05);
+        expect(aR.lift).toBe(0);
+      }
+      if (deg === -115) {
+        expect(aR.lift).toBeGreaterThan(0.8);
+        expect(aR.fingerOpen).toBeGreaterThan(0.8);
+        expect(aR.handPosWheel.z).toBeLessThan(gripZRef - 0.05);
+        expect(aL.lift).toBe(0);
+      }
+      // 4° Dual-grip confirmation (132°–136°): BOTH hands planted cleanly on solid wheel rim/handle!
+      if (Math.abs(deg) === 132 || Math.abs(deg) === 136) {
+        expect(aR.lift).toBe(0);
+        expect(aL.lift).toBe(0);
+      }
+      // Beat 2 (±160°): pushing hand visibly lifted aft & fingers opened while pulling hand drives
+      if (deg === 160) {
+        expect(aR.lift).toBeGreaterThan(0.75);
+        expect(aR.fingerOpen).toBeGreaterThan(0.75);
+        expect(aR.handPosWheel.z).toBeLessThan(gripZRef - 0.05);
+        expect(aL.lift).toBe(0);
+      }
+      if (deg === -160) {
+        expect(aL.lift).toBeGreaterThan(0.75);
+        expect(aL.fingerOpen).toBeGreaterThan(0.75);
+        expect(aL.handPosWheel.z).toBeLessThan(gripZRef - 0.05);
+        expect(aR.lift).toBe(0);
+      }
+      // ±180° inverted butterfly parity: BOTH hands seated squarely on physical inverted handles (-gripY)!
+      if (Math.abs(deg) === 180) {
+        expect(aR.lift).toBe(0);
+        expect(aL.lift).toBe(0);
+        expect(aL.handPosWheel.y).toBeCloseTo(-gripYRef, 4);
+        expect(aR.handPosWheel.y).toBeCloseTo(-gripYRef, 4);
+      }
+
+      for (const a of driverRig.arms) {
+        a.skeleton.update();
+        const uLen = a.shoulderPos.distanceTo(a.elbowPos);
+        const fLen = a.elbowPos.distanceTo(a.wristPos);
+        const dSW = a.shoulderPos.distanceTo(a.wristPos);
+        const cosE = Math.max(-1, Math.min(1, (uLen * uLen + fLen * fLen - dSW * dSW) / (2 * uLen * fLen)));
+        const elbowDeg = (Math.acos(cosE) * 180) / Math.PI;
+        expect(elbowDeg).toBeGreaterThanOrEqual(110);
+        expect(elbowDeg).toBeLessThanOrEqual(172);
+
+        // Unclamped anatomical wrist angle (< 42 deg across full ±390° lock)
+        const qw = Math.min(1, Math.abs(a.bWrist.quaternion.w));
+        const wristDeg = (2 * Math.acos(qw) * 180) / Math.PI;
+        expect(wristDeg).toBeLessThan(42);
+
+        // 0.00 mm radiocarpal wrist-to-glove seam continuity
+        a.bWrist.getWorldPosition(b4Pos);
+        wSocket.set(a.s * (wRel.x - gripXRef), wRel.y - gripYRef, wRel.z - gripZRef).applyMatrix4(a.handPivot.matrixWorld);
+        expect(b4Pos.distanceTo(wSocket)).toBeLessThan(0.002);
+
+        const mesh = a.skinnedArm;
+        const p = mesh.geometry.attributes.position;
+        for (let i = 0; i < p.count; i++) {
+          pt.fromBufferAttribute(p, i);
+          mesh.applyBoneTransform(i, pt);
+          pt.applyMatrix4(mesh.matrixWorld);
+          const ax = Math.abs(pt.x);
+          const wx = pt.z <= 0.32 ? 0.246 : 0.246 - (pt.z - 0.32) * 0.155;
+          expect(ax).toBeLessThan(wx - 0.002);
+          if (pt.z >= 0.305 && pt.z <= 0.555 && pt.y >= 0.295 && pt.y <= 0.380) {
+            expect(ax).toBeLessThan(consoleMinX - 0.005);
+          }
+        }
+      }
+    }
     // Driver helmet/upper torso hide automatically in cockpit eye view; bucket seat, harness & legs remain visible!
     const helmet = named(car, "helmet");
     expect(helmet.parent.visible).toBe(false);

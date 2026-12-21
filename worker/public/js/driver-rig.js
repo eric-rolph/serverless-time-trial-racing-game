@@ -62,8 +62,74 @@ const _pL = new THREE.Vector3();
 const _pR = new THREE.Vector3();
 const _sepDir = new THREE.Vector3();
 const _segParams = [0, 0];
+const _X_AXIS = new THREE.Vector3(1, 0, 0);
 const _Y_AXIS = new THREE.Vector3(0, 1, 0);
 const _Z_AXIS = new THREE.Vector3(0, 0, 1);
+const _invSteerQuat = new THREE.Quaternion();
+const _handWheelPos = new THREE.Vector3();
+const _handWheelQuat = new THREE.Quaternion();
+const _handCarQuat = new THREE.Quaternion();
+const _rollQuat = new THREE.Quaternion();
+const _pitchQuat = new THREE.Quaternion();
+const _yawQuat = new THREE.Quaternion();
+const _pStart = new THREE.Vector3();
+const _pLand = new THREE.Vector3();
+const _pTmp = new THREE.Vector3();
+
+// 180-degree periodic Formula hand-over-hand re-grip phase boundaries (radians) with
+// physical handle parity (halfTurn) and a 4-deg dual-grip confirmation dwell:
+//   [0, 98 deg]:    Both hands locked 100% onto true physical 9-and-3 suede handles.
+//   [98, 132 deg]:  Beat 1 — pulling hand releases, opens fingers/thumb, lifts 7.0 cm aft &
+//                   outboard into clear cockpit daylight, and catches the real incoming suede handle!
+//   [132, 136 deg]: 4-deg dual-grip confirmation — pulling hand firmly seated on real suede handle
+//                   while pushing hand holds solid button-free top arch/brow (~12:20), >= 11.5 cm apart!
+//   [136, 175 deg]: Beat 2 — pushing hand releases, opens fingers/thumb, lifts 7.2 cm aft & high over
+//                   its upper-outer quadrant, and lands squarely onto the opposite physical suede handle!
+//   [175, 180 deg]: Both hands locked solidly onto true physical suede handles (zero button coverage
+//                   on both upright 0/360 deg AND inverted 180 deg half-turns, continuous to +/-390 deg!).
+const DEG = Math.PI / 180;
+const PHI_PULL_START = 98 * DEG;
+const PHI_PULL_LAND = 132 * DEG;
+const PHI_PUSH_RELEASE = 136 * DEG;
+const PHI_PUSH_END = 175 * DEG;
+const PHI_PUSH_SLIDE_START = 100 * DEG;
+
+function smoothstep3(t) {
+  const c = THREE.MathUtils.clamp(t, 0, 1);
+  return c * c * (3 - 2 * c);
+}
+
+/** Rotate a true physical wheel-local point (physLx, physLy, lz) by steerWheel.rotation.z = -fullAngle into wheelRig space. */
+function setPhysicalWheelPos(out, physLx, physLy, lz, fullAngle) {
+  const a = -fullAngle;
+  const ca = Math.cos(a);
+  const sa = Math.sin(a);
+  out.set(physLx * ca - physLy * sa, physLx * sa + physLy * ca, lz);
+  return out;
+}
+
+/**
+ * Quadratic Bezier along the solid, dial-free / LED-free outer rim perimeter of f1_wheel.glb:
+ *   - Even half-turns (cycleParity > 0): slides from suede handle -> curved lower arch (|x|=0.086, y=-0.097),
+ *     completely outboard of the lower rotary knobs (|x|<=0.035, y=-0.056) and landing squarely at ~12:00!
+ *   - Odd half-turns  (cycleParity < 0): slides from suede handle -> solid carbon top brow (|x|=0.048, y=+0.095),
+ *     cleanly ABOVE the shift-light LED strip (y=+0.0715) and OLED bezel!
+ */
+function evalRimSlide(physOut, startSign, gripX, gripY, cycleParity, t) {
+  const mt = 1 - t;
+  const p0x = startSign * gripX;
+  const p0y = gripY;
+  const p1x = startSign * (cycleParity > 0 ? 0.138 : 0.142);
+  const p1y = cycleParity > 0 ? -0.078 : 0.086;
+  const p2x = startSign * (cycleParity > 0 ? 0.086 : 0.048);
+  const p2y = cycleParity > 0 ? -0.097 : 0.095;
+  physOut.set(
+    mt * mt * p0x + 2 * mt * t * p1x + t * t * p2x,
+    mt * mt * p0y + 2 * mt * t * p1y + t * t * p2y,
+    0,
+  );
+  return physOut;
+}
 
 // Anatomical bone lengths (meters, 50th-percentile athletic F1 driver — NASA-STD-3000)
 export const HUMERUS_LEN = 0.316;
@@ -573,8 +639,11 @@ function buildSkinnedArmGeometry(sideSign) {
 
 /**
  * Build second-skin sculpted anatomical FIA gloved hand + subtle external-seam piping +
- * slim 3-joint opposable thumb + 4 staggered 3-phalanx fingers (with raised articulated
- * index shift-paddle finger) conforming to f1_wheel.glb's measured 9-and-3 suede handles.
+ * articulated 3-joint opposable thumb + articulated 3 lower grip fingers + raised articulated
+ * index shift-paddle finger inside a movable `handPivot` Group centered at the palm grip origin.
+ *
+ * All geometry sits in `handPivot` local space around (0, 0, 0) (bit-for-bit identical to home
+ * 9-and-3 pose when handPivot is placed at (s * gripX, gripY, gripZ) with identity quaternion).
  */
 function buildSculptedGloveHand({
   sideSign,
@@ -591,30 +660,32 @@ function buildSculptedGloveHand({
 }) {
   const s = sideSign;
   const side = s === 1 ? "left" : "right";
+  const wRelX = wristLocalX - gripX;
+  const wRelY = wristLocalY - gripY;
+  const wRelZ = wristLocalZ - gripZ;
 
-  // 1. Second-skin trapezoidal arched metacarpal palm/dorsum tightened ~3.5 mm laterally inward
-  //    with organic knuckle swell baked into the distal loft (ZERO detached knuckle spheres,
-  //    ZERO duplicate rigid wrist cuff fighting the skinned gauntlet!)
+  // 1. Second-skin trapezoidal arched metacarpal palm/dorsum centered at palm origin (0, 0, 0)
+  //    with organic knuckle swell baked into the distal loft (ZERO detached knuckle spheres!)
   const dorsalRoll = s * -0.34;
   const handBack = buildAnatomicalLoft([
     // Distal MCP knuckle crest (tight athletic fit across index-to-pinky)
-    { z: gripZ + 0.015, cx: s * (gripX + 0.0120), cy: gripY + 0.004, rx: 0.0125, ryTop: 0.0372, ryBot: 0.0375, nTop: 2.6, nBot: 2.6, roll: dorsalRoll },
-    // Integrated organic dorsal knuckle arch swell (replaces lumpy detached mcpHills spheres)
-    { z: gripZ + 0.003, cx: s * (gripX + 0.0145), cy: gripY + 0.001, rx: 0.0142, ryTop: 0.0385, ryBot: 0.0375, nTop: 2.6, nBot: 2.6, roll: dorsalRoll * 0.96 },
+    { z: 0.015, cx: s * 0.0120, cy: 0.004, rx: 0.0125, ryTop: 0.0372, ryBot: 0.0375, nTop: 2.6, nBot: 2.6, roll: dorsalRoll },
+    // Integrated organic dorsal knuckle arch swell
+    { z: 0.003, cx: s * 0.0145, cy: 0.001, rx: 0.0142, ryTop: 0.0385, ryBot: 0.0375, nTop: 2.6, nBot: 2.6, roll: dorsalRoll * 0.96 },
     // Mid-metacarpal dorsal arch
-    { z: gripZ - 0.011, cx: s * (gripX + 0.0148), cy: gripY - 0.003, rx: 0.0144, ryTop: 0.0368, ryBot: 0.0358, nTop: 2.5, nBot: 2.6, roll: dorsalRoll * 0.90 },
+    { z: -0.011, cx: s * 0.0148, cy: -0.003, rx: 0.0144, ryTop: 0.0368, ryBot: 0.0358, nTop: 2.5, nBot: 2.6, roll: dorsalRoll * 0.90 },
     // Proximal metacarpal taper aligned directly along wrist-to-metacarpal centerline
-    { z: gripZ - 0.028, cx: s * (gripX + 0.0132), cy: gripY - 0.009, rx: 0.0154, ryTop: 0.0318, ryBot: 0.0304, nTop: 2.6, nBot: 2.6, roll: dorsalRoll * 0.78 },
+    { z: -0.028, cx: s * 0.0132, cy: -0.009, rx: 0.0154, ryTop: 0.0318, ryBot: 0.0304, nTop: 2.6, nBot: 2.6, roll: dorsalRoll * 0.78 },
     // Radiocarpal wrist heel seating cleanly INSIDE the skinned Bone 4 gauntlet cuff
-    { z: wristLocalZ + 0.006, cx: s * (wristLocalX + 0.0005), cy: wristLocalY + 0.002, rx: 0.0162, ryTop: 0.0262, ryBot: 0.0252, nTop: 2.7, nBot: 2.7, roll: dorsalRoll * 0.65 },
-    { z: wristLocalZ - 0.004, cx: s * wristLocalX, cy: wristLocalY - 0.001, rx: 0.0158, ryTop: 0.0250, ryBot: 0.0242, nTop: 2.7, nBot: 2.7, roll: dorsalRoll * 0.60 },
+    { z: wRelZ + 0.006, cx: s * (wRelX + 0.0005), cy: wRelY + 0.002, rx: 0.0162, ryTop: 0.0262, ryBot: 0.0252, nTop: 2.7, nBot: 2.7, roll: dorsalRoll * 0.65 },
+    { z: wRelZ - 0.004, cx: s * wRelX, cy: wRelY - 0.001, rx: 0.0158, ryTop: 0.0250, ryBot: 0.0242, nTop: 2.7, nBot: 2.7, roll: dorsalRoll * 0.60 },
   ], 22, true);
 
   // 2. Sculpted suede palm contact cushion + muscular thenar & hypothenar pads
   const palmCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(s * (gripX + 0.012), gripY - 0.003, gripZ - 0.017),
-    new THREE.Vector3(s * (gripX + 0.000), gripY - 0.003, gripZ - 0.021),
-    new THREE.Vector3(s * (gripX - 0.012), gripY - 0.005, gripZ - 0.016),
+    new THREE.Vector3(s * 0.012, -0.003, -0.017),
+    new THREE.Vector3(0.000, -0.003, -0.021),
+    new THREE.Vector3(s * -0.012, -0.005, -0.016),
   ]);
   const palmWrap = buildAnatomicalDigit(palmCurve, {
     rBaseX: 0.032, rBaseY: 0.0096, rTipX: 0.027, rTipY: 0.0078,
@@ -626,20 +697,22 @@ function buildSculptedGloveHand({
   thenar.scale(0.0155, 0.0200, 0.0220)
     .rotateZ(s * 0.30)
     .rotateY(s * 0.22)
-    .translate(s * (gripX + 0.002), gripY - 0.007, gripZ - 0.027);
+    .translate(s * 0.002, -0.007, -0.027);
 
   const hypothenar = new THREE.SphereGeometry(1, 12, 8);
   hypothenar.scale(0.0125, 0.0165, 0.0210)
     .rotateZ(-s * 0.18)
-    .translate(s * (gripX + 0.010), gripY - 0.030, gripZ - 0.032);
+    .translate(s * 0.010, -0.030, -0.032);
 
-  // 3. Slim anatomical 3-joint opposable thumb (~25% slimmer, palmar pad flat + IP crease)
-  //    seated cleanly on the suede thumb saddle — NEVER crowding/clipping rotary thumbwheels!
+  // 3. Articulated slim 3-joint opposable thumb pivoted at CMC base so it unclamps cleanly during hand lift!
+  const thumbOriginX = s * 0.003;
+  const thumbOriginY = -0.006;
+  const thumbOriginZ = -0.031;
   const thumbCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(s * (gripX + 0.003), gripY - 0.006, gripZ - 0.031), // CMC base
-    new THREE.Vector3(s * (gripX - 0.004), gripY + 0.010, gripZ - 0.025), // MCP knuckle
-    new THREE.Vector3(s * (gripX - 0.015), gripY + 0.020, gripZ - 0.022), // IP joint
-    new THREE.Vector3(s * (gripX - 0.026), gripY + 0.023, gripZ - 0.019), // thumb pad on suede saddle!
+    new THREE.Vector3(thumbOriginX, thumbOriginY, thumbOriginZ), // CMC base
+    new THREE.Vector3(s * -0.004, 0.010, -0.025),                // MCP knuckle
+    new THREE.Vector3(s * -0.015, 0.020, -0.022),                // IP joint
+    new THREE.Vector3(s * -0.026, 0.023, -0.019),                // thumb pad on suede saddle!
   ]);
   const thumbGeo = buildAnatomicalDigit(thumbCurve, {
     rBaseX: 0.0108, rBaseY: 0.0095, rTipX: 0.0080, rTipY: 0.0064,
@@ -648,16 +721,33 @@ function buildSculptedGloveHand({
     palmarFlat: 0.75, ipCreaseT: 0.68,
     dorsalHint: new THREE.Vector3(s * 0.25, 0.45, -0.85),
   });
+  thumbGeo.translate(-thumbOriginX, -thumbOriginY, -thumbOriginZ);
+
+  const thumbSeamCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(s * 0.011, 0.008, -0.032),
+    new THREE.Vector3(s * 0.004, 0.015, -0.025),
+    new THREE.Vector3(s * -0.008, 0.023, -0.022),
+    new THREE.Vector3(s * -0.020, 0.026, -0.020),
+  ]);
+  const thumbSeamGeo = new THREE.TubeGeometry(thumbSeamCurve, 14, 0.0007, 5, false);
+  thumbSeamGeo.translate(-thumbOriginX, -thumbOriginY, -thumbOriginZ);
+
+  const thumbPivot = new THREE.Group();
+  thumbPivot.name = "AR-01 / " + side + " thumb";
+  thumbPivot.position.set(thumbOriginX, thumbOriginY, thumbOriginZ);
+  thumbPivot.add(new THREE.Mesh(thumbGeo, fabricMat), new THREE.Mesh(thumbSeamGeo, stitchMat));
 
   // Smooth 1st-web (purlicue) thumb gusset bridging handBack radial flank into proximal thumb shaft
   const thumbWeb = buildAnatomicalLoft([
-    { z: gripZ - 0.008, cx: s * (gripX + 0.006), cy: gripY + 0.019, rx: 0.0095, ryTop: 0.0110, ryBot: 0.0095, nTop: 2.2, nBot: 2.2, roll: dorsalRoll * 0.7 },
-    { z: gripZ - 0.019, cx: s * (gripX + 0.001), cy: gripY + 0.012, rx: 0.0110, ryTop: 0.0135, ryBot: 0.0115, nTop: 2.2, nBot: 2.2, roll: dorsalRoll * 0.6 },
-    { z: gripZ - 0.030, cx: s * (gripX + 0.006), cy: gripY + 0.001, rx: 0.0115, ryTop: 0.0145, ryBot: 0.0125, nTop: 2.2, nBot: 2.2, roll: dorsalRoll * 0.5 },
+    { z: -0.008, cx: s * 0.006, cy: 0.019, rx: 0.0095, ryTop: 0.0110, ryBot: 0.0095, nTop: 2.2, nBot: 2.2, roll: dorsalRoll * 0.7 },
+    { z: -0.019, cx: s * 0.001, cy: 0.012, rx: 0.0110, ryTop: 0.0135, ryBot: 0.0115, nTop: 2.2, nBot: 2.2, roll: dorsalRoll * 0.6 },
+    { z: -0.030, cx: s * 0.006, cy: 0.001, rx: 0.0115, ryTop: 0.0145, ryBot: 0.0125, nTop: 2.2, nBot: 2.2, roll: dorsalRoll * 0.5 },
   ], 14, true);
 
-  // 4. Four staggered 3-phalanx fingers (Index raised to dy = +0.031 poised against shift paddle!)
-  //    [dy, zMcpOff, rXBase, rYBase, rXTip, rYTip, reachIn, zPeak]
+  // 4. Four staggered 3-phalanx fingers:
+  //    - Index finger: independent `shiftFingerPivot` (paddle shift pull + re-grip unclamp)
+  //    - Middle, Ring & Pinky: articulated `gripFingersPivot` around MCP knuckle ridge so fingers
+  //      visibly release & open off the Alcantara handle whenever the hand lifts during re-grip!
   const fingerSpecs = [
     [ 0.031,  0.002, 0.0088, 0.0080, 0.0072, 0.0064, 0.021, 0.036], // Index (raised & poised at carbon paddle z~+0.024)
     [ 0.010,  0.004, 0.0094, 0.0086, 0.0076, 0.0068, 0.025, 0.038], // Middle (longest & deepest wrap)
@@ -666,27 +756,29 @@ function buildSculptedGloveHand({
   ];
 
   const fingerGeos = [];
-  const stitchGeos = [];
   let shiftFingerPivot = null;
+  const gripPivotX = s * 0.014;
+  const gripPivotY = -0.009;
+  const gripPivotZ = 0.000;
 
   for (let i = 0; i < fingerSpecs.length; i++) {
     const [dy, zMcpOff, rXB, rYB, rXT, rYT, reachIn, zPeak] = fingerSpecs[i];
-    const fy = gripY + dy;
+    const fy = dy;
     const fCurve = i === 0
       ? new THREE.CatmullRomCurve3([
           // Raised index finger with relaxed distal curl poised right against carbon shift paddle (z ≈ +0.024)
-          new THREE.Vector3(s * (gripX + 0.014),            fy,         gripZ - 0.002 + zMcpOff), // MCP knuckle
-          new THREE.Vector3(s * (gripX + 0.016),            fy,         gripZ + zPeak * 0.62),    // Proximal phalanx -> PIP
-          new THREE.Vector3(s * (gripX + 0.004),            fy - 0.001, gripZ + zPeak * 0.96),    // Middle phalanx
-          new THREE.Vector3(s * (gripX - reachIn * 0.52),   fy - 0.001, gripZ + 0.031),           // DIP joint
-          new THREE.Vector3(s * (gripX - reachIn),          fy - 0.001, gripZ + 0.022),           // Fingertip poised at shift paddle!
+          new THREE.Vector3(s * 0.014,          fy,         -0.002 + zMcpOff), // MCP knuckle
+          new THREE.Vector3(s * 0.016,          fy,         zPeak * 0.62),     // Proximal phalanx -> PIP
+          new THREE.Vector3(s * 0.004,          fy - 0.001, zPeak * 0.96),     // Middle phalanx
+          new THREE.Vector3(s * -reachIn * 0.52, fy - 0.001, 0.031),           // DIP joint
+          new THREE.Vector3(s * -reachIn,       fy - 0.001, 0.022),            // Fingertip poised at shift paddle!
         ])
       : new THREE.CatmullRomCurve3([
-          new THREE.Vector3(s * (gripX + 0.014),            fy,         gripZ - 0.002 + zMcpOff), // MCP knuckle
-          new THREE.Vector3(s * (gripX + 0.016),            fy,         gripZ + zPeak * 0.62),    // Proximal phalanx -> PIP
-          new THREE.Vector3(s * (gripX + 0.005),            fy - 0.002, gripZ + zPeak),           // Middle phalanx across +Z grip face
-          new THREE.Vector3(s * (gripX - reachIn * 0.60),   fy - 0.003, gripZ + zPeak * 0.68),    // DIP joint
-          new THREE.Vector3(s * (gripX - reachIn),          fy - 0.003, gripZ + 0.006),           // Fingertip seated inside grip hollow!
+          new THREE.Vector3(s * 0.014,          fy,         -0.002 + zMcpOff), // MCP knuckle
+          new THREE.Vector3(s * 0.016,          fy,         zPeak * 0.62),     // Proximal phalanx -> PIP
+          new THREE.Vector3(s * 0.005,          fy - 0.002, zPeak),            // Middle phalanx across +Z grip face
+          new THREE.Vector3(s * -reachIn * 0.60, fy - 0.003, zPeak * 0.68),    // DIP joint
+          new THREE.Vector3(s * -reachIn,       fy - 0.003, 0.006),            // Fingertip seated inside grip hollow!
         ]);
     const fGeo = buildAnatomicalDigit(fCurve, {
       rBaseX: rXB, rBaseY: rYB, rTipX: rXT, rTipY: rYT,
@@ -696,57 +788,62 @@ function buildSculptedGloveHand({
     });
 
     if (i === 0) {
-      // Articulate index finger cleanly around MCP knuckle for 110 ms paddle-shift pull!
+      // Articulate index finger cleanly around MCP knuckle for 110 ms paddle-shift pull & lift open!
       // Preserves exact name & single-child contract tested by car-rendering.test.js!
-      const kx = s * (gripX + 0.014);
+      const kx = s * 0.014;
       const ky = fy;
-      const kz = gripZ - 0.002 + zMcpOff;
+      const kz = -0.002 + zMcpOff;
       shiftFingerPivot = new THREE.Group();
       shiftFingerPivot.name = "AR-01 / " + side + " shift finger";
       shiftFingerPivot.position.set(kx, ky, kz);
       fGeo.translate(-kx, -ky, -kz);
       shiftFingerPivot.add(new THREE.Mesh(fGeo, fabricMat));
     } else {
+      fGeo.translate(-gripPivotX, -gripPivotY, -gripPivotZ);
       fingerGeos.push(fGeo);
     }
   }
 
-  // 5. Fine tailored FIA external-seam thread piping (0.7 mm dark graphite thread hugging tightened glove)
-  const thumbSeamCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(s * (gripX + 0.011), gripY + 0.008, gripZ - 0.032),
-    new THREE.Vector3(s * (gripX + 0.004), gripY + 0.015, gripZ - 0.025),
-    new THREE.Vector3(s * (gripX - 0.008), gripY + 0.023, gripZ - 0.022),
-    new THREE.Vector3(s * (gripX - 0.020), gripY + 0.026, gripZ - 0.020),
-  ]);
+  const gripFingersPivot = new THREE.Group();
+  gripFingersPivot.name = "AR-01 / " + side + " grip fingers";
+  gripFingersPivot.position.set(gripPivotX, gripPivotY, gripPivotZ);
+  gripFingersPivot.add(new THREE.Mesh(mergeGeos(fingerGeos), fabricMat));
+
+  // 5. Fine tailored FIA external-seam dorsal thread piping
   const dorsalSeamCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(s * (wristLocalX + 0.011), wristLocalY + 0.017, wristLocalZ + 0.004),
-    new THREE.Vector3(s * (gripX + 0.020),       gripY + 0.018,       gripZ - 0.022),
-    new THREE.Vector3(s * (gripX + 0.021),       gripY + 0.024,       gripZ - 0.004),
-    new THREE.Vector3(s * (gripX + 0.019),       gripY + 0.028,       gripZ + 0.014),
+    new THREE.Vector3(s * (wRelX + 0.011), wRelY + 0.017, wRelZ + 0.004),
+    new THREE.Vector3(s * 0.020, 0.018, -0.022),
+    new THREE.Vector3(s * 0.021, 0.024, -0.004),
+    new THREE.Vector3(s * 0.019, 0.028, 0.014),
   ]);
-  stitchGeos.push(
-    new THREE.TubeGeometry(thumbSeamCurve, 14, 0.0007, 5, false),
-    new THREE.TubeGeometry(dorsalSeamCurve, 14, 0.0007, 5, false),
-  );
+  const dorsalSeamGeo = new THREE.TubeGeometry(dorsalSeamCurve, 14, 0.0007, 5, false);
 
   // 6. Slim conformal molded 3K matte-carbon FIA dorsal knuckle guard seated flush on the MCP ridge
   const dorsalGuardPlate = buildAnatomicalLoft([
-    { z: gripZ + 0.000, cx: s * (gripX + 0.0205), cy: gripY + 0.002, rx: 0.0036, ryTop: 0.025, ryBot: 0.023, nTop: 2.8, nBot: 2.8, roll: dorsalRoll },
-    { z: gripZ - 0.012, cx: s * (gripX + 0.0215), cy: gripY - 0.002, rx: 0.0036, ryTop: 0.023, ryBot: 0.021, nTop: 2.8, nBot: 2.8, roll: dorsalRoll * 0.94 },
-    { z: gripZ - 0.024, cx: s * (gripX + 0.0198), cy: gripY - 0.006, rx: 0.0032, ryTop: 0.017, ryBot: 0.016, nTop: 2.6, nBot: 2.6, roll: dorsalRoll * 0.85 },
+    { z: 0.000, cx: s * 0.0205, cy: 0.002, rx: 0.0036, ryTop: 0.025, ryBot: 0.023, nTop: 2.8, nBot: 2.8, roll: dorsalRoll },
+    { z: -0.012, cx: s * 0.0215, cy: -0.002, rx: 0.0036, ryTop: 0.023, ryBot: 0.021, nTop: 2.8, nBot: 2.8, roll: dorsalRoll * 0.94 },
+    { z: -0.024, cx: s * 0.0198, cy: -0.006, rx: 0.0032, ryTop: 0.017, ryBot: 0.016, nTop: 2.6, nBot: 2.6, roll: dorsalRoll * 0.85 },
   ], 14, true);
 
-  const mainHandMesh = new THREE.Mesh(mergeGeos([handBack, thumbWeb, thumbGeo, ...fingerGeos]), fabricMat);
+  const mainHandMesh = new THREE.Mesh(mergeGeos([handBack, thumbWeb]), fabricMat);
   mainHandMesh.name = "AR-01 / " + side + " glove";
   const palmMesh = new THREE.Mesh(mergeGeos([palmWrap, thenar, hypothenar]), palmMat);
   palmMesh.name = "AR-01 / " + side + " palm";
   const guardMesh = new THREE.Mesh(dorsalGuardPlate, knuckleMat);
   guardMesh.name = "AR-01 / " + side + " knuckle guard";
-  const stitchMesh = new THREE.Mesh(mergeGeos(stitchGeos), stitchMat);
+  const stitchMesh = new THREE.Mesh(dorsalSeamGeo, stitchMat);
   stitchMesh.name = "AR-01 / " + side + " glove seam";
 
+  const handPivot = new THREE.Group();
+  handPivot.name = "AR-01 / " + side + " hand pivot";
+  handPivot.position.set(s * gripX, gripY, gripZ);
+  handPivot.add(mainHandMesh, palmMesh, guardMesh, stitchMesh, gripFingersPivot, thumbPivot);
+  if (shiftFingerPivot) handPivot.add(shiftFingerPivot);
+
   return {
-    meshes: [mainHandMesh, palmMesh, guardMesh, stitchMesh],
+    handPivot,
+    gripFingersPivot,
+    thumbPivot,
     shiftFingerPivot,
   };
 }
@@ -858,8 +955,10 @@ export function createAnatomicalDriverRig({
     skinnedArm.bind(skeleton);
     armsGroup.add(skinnedArm);
 
-    // 2. Build second-skin sculpted anatomical gloved hand on steerWheel
-    const { meshes, shiftFingerPivot } = buildSculptedGloveHand({
+    // 2. Build articulated second-skin sculpted anatomical gloved hand inside movable handPivot
+    //    (child of steerWheel so rim.traverse() and virtualWheel visibility contracts stay 100% intact,
+    //    while driverRig.update() dynamically lifts, opens fingers, arcs, and re-grips on tight corners!)
+    const { handPivot, gripFingersPivot, thumbPivot, shiftFingerPivot } = buildSculptedGloveHand({
       sideSign: s,
       gripX,
       gripY,
@@ -872,9 +971,8 @@ export function createAnatomicalDriverRig({
       knuckleMat,
       stitchMat,
     });
-    for (const m of meshes) steerWheel.add(m);
+    steerWheel.add(handPivot);
     if (shiftFingerPivot) {
-      steerWheel.add(shiftFingerPivot);
       shiftFingers.push({ side: s, pivot: shiftFingerPivot });
     }
 
@@ -888,12 +986,21 @@ export function createAnatomicalDriverRig({
       bTwist1,
       bTwist2,
       bWrist,
+      handPivot,
+      gripFingersPivot,
+      thumbPivot,
+      shiftFingerPivot,
       // True humeral-head center seated inside reclined torso & beneath shoulder harness pads (y=0.337..0.378, z=-0.132..-0.039)
       shoulderBase: new THREE.Vector3(s * 0.176, 0.368, -0.078),
       // Live solved joint positions & per-arm zero-alloc solve buffers
       shoulderPos: new THREE.Vector3(),
       elbowPos: new THREE.Vector3(),
       wristPos: new THREE.Vector3(),
+      handPosWheel: new THREE.Vector3(s * gripX, gripY, gripZ),
+      lift: 0,
+      fingerOpen: 0,
+      handRoll: 0,
+      phase: "planted",
       _wristQuat: new THREE.Quaternion(),
       _wristY: new THREE.Vector3(),
       _reach: new THREE.Vector3(),
@@ -984,13 +1091,13 @@ export function createAnatomicalDriverRig({
         const armR = forearmRadiusAt(t);
 
         // (a) Inner monocoque tub wall clearance + exact sphere-vs-AABB console corridor clearance
-        let maxWallX = wallInnerX(_pt.z) - armR - 0.0115;
-        const conDy = _pt.y < 0.295 ? (0.295 - _pt.y) : (_pt.y > 0.380 ? _pt.y - 0.380 : 0);
-        const conDz = _pt.z < 0.305 ? (0.305 - _pt.z) : (_pt.z > 0.555 ? _pt.z - 0.555 : 0);
+        let maxWallX = wallInnerX(_pt.z) - armR - 0.0125;
+        const conDy = _pt.y < 0.286 ? (0.286 - _pt.y) : (_pt.y > 0.382 ? _pt.y - 0.382 : 0);
+        const conDz = _pt.z < 0.300 ? (0.300 - _pt.z) : (_pt.z > 0.558 ? _pt.z - 0.558 : 0);
         const conEffSq = armR * armR - conDy * conDy - conDz * conDz;
         let conLimitX = Infinity;
         if (conEffSq > 0) {
-          conLimitX = consoleInboardX - Math.sqrt(conEffSq) - 0.0086;
+          conLimitX = consoleInboardX - Math.sqrt(conEffSq) - 0.0155;
           maxWallX = Math.min(maxWallX, conLimitX);
         }
         if (Math.abs(_pt.x) > maxWallX) {
@@ -1142,13 +1249,157 @@ export function createAnatomicalDriverRig({
     }
   }
 
+  const wristRelX = wristLocalX - gripX;
+  const wristRelY = wristLocalY - gripY;
+  const wristRelZ = wristLocalZ - gripZ;
+
   /**
-   * Solve real-time collision-constrained 2-bone analytical IK + forward-only clavicle
-   * protraction + 2-arm crossover separation + unfrozen humeral axial rotation +
-   * distributed radioulnar pronation/supination + live biomechanical telemetry (zero allocs!).
+   * Compute authentic Formula hand-over-hand re-grip pose in `wheelRig` space with true physical
+   * butterfly-wheel handle parity across upright (0/360 deg) and inverted (180 deg) half-turns.
+   * Writes position to `rig.handPosWheel` and scalar lift/fingerOpen/handRoll/phase on `rig` (zero allocs!).
+   */
+  function solveHandWheelPose(rig, signedRimAngle) {
+    const s = rig.s;
+    const absAng = Math.abs(signedRimAngle);
+    if (absAng < 1e-6) {
+      rig.handPosWheel.set(s * gripX, gripY, gripZ);
+      rig.handRoll = 0;
+      rig.lift = 0;
+      rig.fingerOpen = 0;
+      rig.phase = "planted";
+      return;
+    }
+
+    const turnDir = signedRimAngle >= 0 ? 1 : -1;
+    // Track exact half-turn index & parity so both upright (0/360 deg) AND inverted (180 deg)
+    // sculpted black Alcantara handles at physical (±gripX, gripY = -0.022) are gripped dead-center!
+    const halfTurn = Math.floor(absAng / Math.PI);
+    const phi = absAng - halfTurn * Math.PI;
+    const cycleParity = (halfTurn & 1) === 0 ? 1 : -1;
+    const baseAngle = turnDir * halfTurn * Math.PI;
+    const fullAngle = turnDir * absAng;
+
+    // Physical wheel-local handle side (+1 = Handle L, -1 = Handle R) that hand `s` holds at phi = 0
+    const startHandleSign = s * cycleParity;
+    const endHandleSign = -startHandleSign;
+    const isPullHand = s === turnDir;
+
+    if (isPullHand) {
+      // PULLING HAND (Left hand on Left turn; Right hand on Right turn):
+      //   [0, 98 deg]:    Planted dead-center on its physical Alcantara suede handle
+      //   [98, 132 deg]:  Beat 1 — opens fingers/thumb, lifts 7.0 cm aft & outboard out of shadow
+      //                   with unmistakable daylight outside the rim, and catches the real incoming
+      //                   opposite Alcantara suede handle!
+      //   [132, 180 deg]: Planted firmly on the real incoming suede handle all the way into 180 deg!
+      // On even half-turns, land squarely in the clean middle of the Alcantara suede bar (-0.006, only
+      // 1.6 cm from gripY = -0.022), clear of both upper buttons and the pushing hand on the 12:00 arch,
+      // settling seamlessly onto exact gripY (-0.022) by 155 deg.
+      const landPhysY = cycleParity > 0 ? -0.006 : gripY;
+      const rollStart = -turnDir * (PHI_PULL_START * 0.90);
+      // Match true incoming handle tangent on touchdown (unwinding smoothly to 0 at 180 deg)
+      const rollLand = turnDir * (Math.PI - PHI_PULL_LAND) * 0.62;
+
+      if (phi <= PHI_PULL_START) {
+        setPhysicalWheelPos(rig.handPosWheel, startHandleSign * gripX, gripY, gripZ, fullAngle);
+        rig.handRoll = -turnDir * (phi * 0.90);
+        rig.lift = 0;
+        rig.fingerOpen = 0;
+        rig.phase = "planted";
+      } else if (phi < PHI_PULL_LAND) {
+        const u = (phi - PHI_PULL_START) / (PHI_PULL_LAND - PHI_PULL_START);
+        const e = smoothstep3(u);
+        setPhysicalWheelPos(_pStart, startHandleSign * gripX, gripY, gripZ, baseAngle + turnDir * PHI_PULL_START);
+        setPhysicalWheelPos(_pLand, endHandleSign * gripX, landPhysY, gripZ, baseAngle + turnDir * PHI_PULL_LAND);
+        rig.handPosWheel.lerpVectors(_pStart, _pLand, e);
+
+        const arc = Math.sin(Math.PI * u);
+        const arcWide = Math.pow(arc, 0.80);
+        // Lift briskly into bright cockpit daylight & sweep cleanly OUTSIDE the wheel silhouette (|x| <= 0.160)!
+        rig.handPosWheel.x += s * 0.145 * arc * (1 - 0.22 * u);
+        rig.handPosWheel.x = THREE.MathUtils.clamp(rig.handPosWheel.x, -0.160, 0.160);
+        rig.handPosWheel.y += 0.038 * arc;
+        rig.handPosWheel.z -= 0.070 * arcWide;
+
+        rig.handRoll = THREE.MathUtils.lerp(rollStart, rollLand, e);
+        rig.lift = arcWide;
+        rig.fingerOpen = Math.sin(Math.PI * Math.pow(u, 0.88));
+        rig.phase = "regrip_pull_lift";
+      } else {
+        const v = (phi - PHI_PULL_LAND) / (Math.PI - PHI_PULL_LAND);
+        const settleT = smoothstep3(Math.min(1, v / 0.58));
+        const physLy = THREE.MathUtils.lerp(landPhysY, gripY, settleT);
+        setPhysicalWheelPos(rig.handPosWheel, endHandleSign * gripX, physLy, gripZ, fullAngle);
+        rig.handRoll = THREE.MathUtils.lerp(rollLand, 0, smoothstep3(v));
+        rig.lift = 0;
+        rig.fingerOpen = 0;
+        rig.phase = "regrip_pull_planted";
+      }
+    } else {
+      // PUSHING HAND (Right hand on Left turn; Left hand on Right turn):
+      //   [0, 136 deg]:   Stays 100% planted pushing over top (sliding cleanly along the outer rim arch
+      //                   from 100 -> 136 deg onto the solid button-free chin/brow bar at ~12:00 so the
+      //                   real suede handle is wide open for the pulling hand at 132 deg — 4 deg dual-grip!).
+      //   [136, 175 deg]: Beat 2 — opens fingers/thumb, lifts 7.2 cm aft & high over upper-outer quadrant
+      //                   well clear of rotary dials/OLED, descending outboard onto opposite suede handle!
+      //   [175, 180 deg]: Locked solidly onto the real opposite physical Alcantara suede handle!
+      const rollPushEnd = -turnDir * (PHI_PUSH_RELEASE * 0.84);
+      const remAtEnd = Math.PI - PHI_PUSH_END;
+      const rollCatchEnd = -turnDir * (remAtEnd * 0.90);
+
+      if (phi <= PHI_PUSH_RELEASE) {
+        if (phi <= PHI_PUSH_SLIDE_START) {
+          setPhysicalWheelPos(rig.handPosWheel, startHandleSign * gripX, gripY, gripZ, fullAngle);
+          rig.handRoll = -turnDir * (phi * 0.90);
+        } else {
+          const slideT = smoothstep3((phi - PHI_PUSH_SLIDE_START) / (PHI_PUSH_RELEASE - PHI_PUSH_SLIDE_START));
+          evalRimSlide(_pTmp, startHandleSign, gripX, gripY, cycleParity, slideT);
+          setPhysicalWheelPos(rig.handPosWheel, _pTmp.x, _pTmp.y, gripZ, fullAngle);
+          const rollScale = THREE.MathUtils.lerp(0.90, 0.84, slideT);
+          rig.handRoll = -turnDir * (phi * rollScale);
+        }
+        rig.lift = 0;
+        rig.fingerOpen = 0;
+        rig.phase = "planted";
+      } else if (phi < PHI_PUSH_END) {
+        const v = (phi - PHI_PUSH_RELEASE) / (PHI_PUSH_END - PHI_PUSH_RELEASE);
+        const e = smoothstep3(v);
+        evalRimSlide(_pTmp, startHandleSign, gripX, gripY, cycleParity, 1);
+        setPhysicalWheelPos(_pStart, _pTmp.x, _pTmp.y, gripZ, baseAngle + turnDir * PHI_PUSH_RELEASE);
+        setPhysicalWheelPos(_pLand, endHandleSign * gripX, gripY, gripZ, baseAngle + turnDir * PHI_PUSH_END);
+        rig.handPosWheel.lerpVectors(_pStart, _pLand, e);
+
+        const arc = Math.sin(Math.PI * v);
+        const arcWide = Math.pow(arc, 0.80);
+        // Lift 7.2 cm aft & high over upper-outer quadrant, guiding outboard around the incoming suede handle!
+        rig.handPosWheel.x += s * 0.052 * arc * (0.45 + 0.55 * v);
+        rig.handPosWheel.x = THREE.MathUtils.clamp(rig.handPosWheel.x, -0.166, 0.166);
+        rig.handPosWheel.y += 0.038 * arc;
+        rig.handPosWheel.z -= 0.072 * arcWide;
+
+        rig.handRoll = THREE.MathUtils.lerp(rollPushEnd, rollCatchEnd, e);
+        rig.lift = arcWide;
+        rig.fingerOpen = Math.sin(Math.PI * Math.pow(v, 0.88));
+        rig.phase = "regrip_push_lift";
+      } else {
+        const w = (phi - PHI_PUSH_END) / Math.max(1e-5, Math.PI - PHI_PUSH_END);
+        setPhysicalWheelPos(rig.handPosWheel, endHandleSign * gripX, gripY, gripZ, fullAngle);
+        rig.handRoll = THREE.MathUtils.lerp(rollCatchEnd, 0, smoothstep3(w));
+        rig.lift = 0;
+        rig.fingerOpen = 0;
+        rig.phase = "regrip_push_planted";
+      }
+    }
+  }
+
+  /**
+   * Solve real-time Formula hand-over-hand re-grip + articulated finger unclamp +
+   * collision-constrained 2-bone analytical IK + forward-only clavicle protraction +
+   * 2-arm crossover separation + unfrozen humeral axial rotation + distributed
+   * radioulnar pronation/supination + live biomechanical telemetry (zero allocs!).
    */
   function update({
     visible = true,
+    rimAngle,
     latG = 0,
     lonG = 0,
     rackKick = 0,
@@ -1163,6 +1414,10 @@ export function createAnatomicalDriverRig({
     const wQuat = wheelRig.quaternion;
     const sQuat = steerWheel.quaternion;
     const wPos = wheelRig.position;
+    _invSteerQuat.copy(sQuat).invert();
+
+    // Unwrapped signed steering wheel angle (+ = LEFT turn / CCW from driver POV)
+    const signedRimAngle = Number.isFinite(rimAngle) ? rimAngle : -steerWheel.rotation.z;
 
     // Smooth live G-force & kerb rack-kick telemetry (strictly 0 when inputs are 0!)
     const tLatG = Number.isFinite(latG) ? latG : 0;
@@ -1186,24 +1441,58 @@ export function createAnatomicalDriverRig({
     const kickLagY = THREE.MathUtils.clamp(-(tKick - smoothKick) * 0.06 - smoothKick * 0.04, -0.002, 0.002);
 
     // -----------------------------------------------------------------------
-    // PASS 1: Solve each arm's target wrist, forward-only clavicle protraction,
-    //         steering-aware elbow pole & rigid 2-bone IK circle SDF clearance
+    // PASS 1: Solve each hand's re-grip pose & finger articulation, exact wrist
+    //         socket alignment, forward-only clavicle protraction, steering-aware
+    //         elbow pole & rigid 2-bone IK circle SDF clearance
     // -----------------------------------------------------------------------
     for (let i = 0; i < arms.length; i++) {
       const rig = arms[i];
-      const { s, shoulderBase } = rig;
+      const { s, shoulderBase, handPivot, gripFingersPivot, thumbPivot, shiftFingerPivot } = rig;
 
-      // 1. Target wrist position & true anatomical radiocarpal-to-metacarpal hand basis
-      _wristPos
-        .set(s * wristLocalX, wristLocalY, wristLocalZ)
-        .multiplyScalar(wScale)
-        .applyQuaternion(sQuat)
-        .applyQuaternion(wQuat)
-        .add(wPos);
+      // 1a. Solve Formula hand position, roll, lift & finger unclamp in wheelRig space
+      solveHandWheelPose(rig, signedRimAngle);
+
+      // 1b. Ergonomic hand orientation in wheelRig space (0.000 deg change at 0 deg!):
+      //     - Z-roll aligns palm tangentially with the wheel handle (`rig.handRoll`)
+      //     - Gentle ergonomic yaw/pitch compliance around the palm center (<= 16 deg) tracks
+      //       the approaching forearm as the hand sweeps toward 12:00 / 6:00, eliminating the
+      //       48-deg hard wrist kink while keeping the palm 0.0 mm centered on the suede handle!
+      //     - Subtle dorsal extension pitch during mid-air lift (`rig.lift`) clears rim & dials naturally
+      const dHomeX = (s * gripX - rig.handPosWheel.x) * s; // > 0 as hand sweeps inboard toward centerline!
+      const dHomeY = rig.handPosWheel.y - gripY;           // > 0 at 12:00, < 0 at 6:00
+      const ergYaw = -s * THREE.MathUtils.clamp(dHomeX * 1.45, -0.08, 0.28);
+      const ergPitch = THREE.MathUtils.clamp(-dHomeY * 1.35, -0.24, 0.16) - 0.24 * rig.lift;
+      _rollQuat.setFromAxisAngle(_Z_AXIS, rig.handRoll);
+      _pitchQuat.setFromAxisAngle(_X_AXIS, ergPitch);
+      _yawQuat.setFromAxisAngle(_Y_AXIS, ergYaw);
+      _handWheelQuat.multiplyQuaternions(_yawQuat, _pitchQuat).multiply(_rollQuat);
+
+      // Place articulated handPivot cleanly inside steerWheel (undoing steerWheel.quaternion!)
+      handPivot.position.copy(rig.handPosWheel).applyQuaternion(_invSteerQuat);
+      handPivot.quaternion.multiplyQuaternions(_invSteerQuat, _handWheelQuat);
+
+      // Articulate unmistakable open-hand finger & thumb release during lift; paddle pull ONLY when planted!
+      const fOpen = rig.fingerOpen;
+      if (gripFingersPivot) {
+        gripFingersPivot.rotation.set(0, s * fOpen * 0.72, 0);
+      }
+      if (thumbPivot) {
+        thumbPivot.rotation.set(-fOpen * 0.16, s * fOpen * 0.46, -s * fOpen * 0.26);
+      }
+      if (shiftFingerPivot) {
+        const paddlePull = rig.lift < 0.15 && s === shiftPullSide ? shiftPullEnv : 0;
+        shiftFingerPivot.rotation.set(0, s * fOpen * 0.62 - s * paddlePull * 0.28, 0);
+      }
+
+      // 1c. Exact car-space wrist socket position & orientation locked 0.00 mm to handPivot heel!
+      _pTmp.set(s * wristRelX, wristRelY, wristRelZ).applyQuaternion(_handWheelQuat).add(rig.handPosWheel);
+      _wristPos.copy(_pTmp).multiplyScalar(wScale).applyQuaternion(wQuat).add(wPos);
       rig.wristPos.copy(_wristPos);
 
-      _wristZ.set(-s * 0.15, 0.31, 0.938).normalize().applyQuaternion(sQuat).applyQuaternion(wQuat).normalize();
-      _wristY.set(s * 0.34, 0.94, 0).normalize().applyQuaternion(sQuat).applyQuaternion(wQuat);
+      _handCarQuat.multiplyQuaternions(wQuat, _handWheelQuat);
+      const cosRoll = Math.cos(rig.handRoll);
+      _wristZ.set(-s * 0.14 * cosRoll, 0.26 * cosRoll + 0.04, 0.955).normalize().applyQuaternion(_handCarQuat).normalize();
+      _wristY.set(s * 0.34, 0.94, 0).normalize().applyQuaternion(_handCarQuat);
       _wristY.addScaledVector(_wristZ, -_wristY.dot(_wristZ)).normalize();
       _wristX.crossVectors(_wristY, _wristZ).normalize();
       _wristY.crossVectors(_wristZ, _wristX).normalize();
@@ -1211,8 +1500,8 @@ export function createAnatomicalDriverRig({
       rig._wristQuat.setFromRotationMatrix(_wristMat);
       rig._wristY.copy(_wristY);
 
-      // 2. Anatomical scapular protraction capped cleanly aft of camlock (z <= -0.008 even at 140 deg!)
-      //    + gentle ipsilateral low-pull seatback retraction strictly when pulling hand low toward hip (0 at 0 deg!)
+      // 2. Anatomical scapular protraction capped cleanly aft of camlock (z <= -0.008)
+      //    + gentle seatback retraction during low pull OR mid-air hand lift (keeps elbowDeg >= 120 deg!)
       const across = THREE.MathUtils.clamp((-s * _wristPos.x) / 0.14, 0, 1);
       const high = THREE.MathUtils.clamp((_wristPos.y - 0.335) / 0.145, 0, 1);
       const reachDemand = THREE.MathUtils.clamp(
@@ -1223,9 +1512,9 @@ export function createAnatomicalDriverRig({
       const lowPull = THREE.MathUtils.clamp((0.305 - _wristPos.y) / 0.080, 0, 1)
         * THREE.MathUtils.clamp((s * _wristPos.x) / 0.070, 0, 1);
       _shPos.copy(shoulderBase);
-      _shPos.z += reachDemand * 0.072 - lowPull * 0.026 + gShZ;
-      _shPos.x += -s * reachDemand * 0.056 + gShX;
-      _shPos.y += high * 0.022;
+      _shPos.z += reachDemand * 0.072 - lowPull * 0.026 - rig.lift * 0.036 + gShZ;
+      _shPos.x += -s * reachDemand * 0.056 - s * rig.lift * 0.016 + gShX;
+      _shPos.y += high * 0.022 + rig.lift * 0.010;
       // Keep shoulder strictly inboard of carbon tub wall (allowing athletic deltoid radius!)
       const shMaxX = wallInnerX(_shPos.z) - 0.056;
       _shPos.x = THREE.MathUtils.clamp(_shPos.x, -shMaxX, shMaxX);
@@ -1236,8 +1525,8 @@ export function createAnatomicalDriverRig({
       const lowHand = THREE.MathUtils.clamp((0.305 - _wristPos.y) / 0.09, 0, 1);
       const highHand = THREE.MathUtils.clamp((_wristPos.y - 0.345) / 0.135, 0, 1);
       _pole.set(
-        s * (0.32 + 0.24 * highHand - 0.22 * across - 0.08 * lowHand - brakeBrace * 0.075),
-        -0.93 + 0.38 * highHand - 0.06 * lowHand - brakeBrace * 0.045,
+        s * (0.32 + 0.24 * highHand - 0.22 * across - 0.08 * lowHand - rig.lift * 0.14 - brakeBrace * 0.075),
+        -0.93 + 0.38 * highHand - 0.06 * lowHand - rig.lift * 0.08 - brakeBrace * 0.045,
         -0.16 - 0.08 * highHand,
       );
       _pole.addScaledVector(rig._reach, -_pole.dot(rig._reach));
@@ -1251,8 +1540,8 @@ export function createAnatomicalDriverRig({
         projectElbowToCircle(rig);
       }
 
-      // 4. 8-iteration rigid IK-circle SDF clearance projection (tub wall, consoles, thighs)
-      enforceSingleArmClearance(rig, 8);
+      // 4. 10-iteration rigid IK-circle SDF clearance projection (tub wall, consoles, thighs)
+      enforceSingleArmClearance(rig, 10);
 
       // If a tight extreme-lock circle still slightly grazes tub wall or floor, apply <= 4 mm
       // shoulder micro-give inboard/upward and re-solve the exact 2-bone circle (ZERO unprojected clamp!)
@@ -1445,8 +1734,8 @@ export function createAnatomicalDriverRig({
         bWrist.quaternion.copy(_swingQuat);
       }
 
-      // Crisp 0.032 rad (~1.8 deg) dorsal wrist extension micro-twitch synced to 110 ms shift paddle pull
-      if (s === shiftPullSide && shiftPullEnv > 0) {
+      // Crisp 0.032 rad (~1.8 deg) dorsal wrist extension micro-twitch synced to 110 ms shift paddle pull (planted only!)
+      if (rig.lift < 0.15 && s === shiftPullSide && shiftPullEnv > 0) {
         _tmpQuat.setFromAxisAngle(_Y_AXIS, s * 0.032 * shiftPullEnv);
         bWrist.quaternion.multiply(_tmpQuat);
       }
