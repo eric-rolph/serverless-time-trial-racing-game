@@ -1420,6 +1420,109 @@ describe("worker referee end-to-end integration", () => {
     expect((await postDiag(11)).status).toBe(200);
   });
 
+  describe("/api/engineer/speak origin policy & rate limiting", () => {
+    const auraBytes = new Uint8Array(256).fill(0x55);
+    const makeAi = () => ({
+      run: vi.fn(async () => new Response(auraBytes, { status: 200, headers: { "content-type": "audio/mpeg" } })),
+    });
+    const speak = async (
+      h: ExportedHandler<Env>,
+      env: Env,
+      opts: { origin?: string; text?: string; ip?: string; method?: string; body?: BodyInit } = {},
+    ) => {
+      const { ctx } = createExecCtx();
+      const headers: Record<string, string> = { "content-type": "application/json" };
+      if (opts.origin) headers.origin = opts.origin;
+      if (opts.ip) headers["cf-connecting-ip"] = opts.ip;
+      if (opts.method === "OPTIONS") headers["access-control-request-method"] = "POST";
+      const request = new Request("https://referee.test/api/engineer/speak", {
+        method: opts.method ?? "POST",
+        headers,
+        body: opts.method === "OPTIONS" ? undefined : (opts.body ?? JSON.stringify({ text: opts.text ?? "Box this lap.", role: "engineer" })),
+      });
+      return h.fetch!(request as unknown as Request<unknown, IncomingRequestCfProperties>, env, ctx);
+    };
+
+    it("rejects disallowed browser origins with 403 (POST and preflight) and never calls the TTS provider", async () => {
+      const h = createRefereeHandler({ simModule, simBytes, trackBytes });
+      const ai = makeAi();
+      const env = makeEnv(createMockKV().kv, { AI: ai as unknown as Env["AI"] });
+      for (const origin of ["https://evil.example", "https://attacker.workers.dev", "null"]) {
+        const r = await speak(h, env, { origin });
+        expect(r.status).toBe(403);
+        expect(r.headers.get("access-control-allow-origin")).toBeNull();
+        const pre = await speak(h, env, { origin, method: "OPTIONS" });
+        expect(pre.status).toBe(403);
+        expect(pre.headers.get("access-control-allow-origin")).toBeNull();
+      }
+      expect(ai.run).not.toHaveBeenCalled();
+    });
+
+    it("echoes allowed origins (same host, local dev) instead of '*' and serves same-origin requests", async () => {
+      const h = createRefereeHandler({ simModule, simBytes, trackBytes });
+      const ai = makeAi();
+      const env = makeEnv(createMockKV().kv, { AI: ai as unknown as Env["AI"] });
+      for (const origin of ["https://referee.test", "http://localhost:8787", "http://127.0.0.1:5173"]) {
+        const pre = await speak(h, env, { origin, method: "OPTIONS" });
+        expect(pre.status).toBe(204);
+        expect(pre.headers.get("access-control-allow-origin")).toBe(origin);
+        expect(pre.headers.get("vary")).toContain("Origin");
+        const r = await speak(h, env, { origin, text: `Copy that ${origin}` });
+        expect(r.status).toBe(200);
+        expect(r.headers.get("access-control-allow-origin")).toBe(origin);
+        expect(r.headers.get("x-tts-provider")).toBe("cloudflare-aura-2");
+      }
+      // No Origin header (non-browser / same-origin GET-style) still works, without a wildcard.
+      const noOrigin = await speak(h, env, { text: "Radio check." });
+      expect(noOrigin.status).toBe(200);
+      expect(noOrigin.headers.get("access-control-allow-origin")).toBeNull();
+    });
+
+    it("rejects oversized bodies even without a content-length header", async () => {
+      const h = createRefereeHandler({ simModule, simBytes, trackBytes });
+      const env = makeEnv(createMockKV().kv, { AI: makeAi() as unknown as Env["AI"] });
+      const big = JSON.stringify({ text: "x".repeat(4000) });
+      const stream = new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(new TextEncoder().encode(big));
+          c.close();
+        },
+      });
+      const { ctx } = createExecCtx();
+      const request = new Request("https://referee.test/api/engineer/speak", {
+        method: "POST",
+        body: stream,
+        // @ts-expect-error Node/undici requires duplex for streaming request bodies
+        duplex: "half",
+      });
+      expect(request.headers.get("content-length")).toBeNull();
+      const r = await h.fetch!(request as unknown as Request<unknown, IncomingRequestCfProperties>, env, ctx);
+      expect(r.status).toBe(413);
+    });
+
+    it("applies the 30-per-minute TTS rate limit even without a REFEREE_LEDGER binding", async () => {
+      const h = createRefereeHandler({ simModule, simBytes, trackBytes });
+      const ai = makeAi();
+      const env = makeEnv(createMockKV().kv, { AI: ai as unknown as Env["AI"] });
+      expect(env.REFEREE_LEDGER).toBeUndefined();
+      for (let i = 0; i < 30; i++) {
+        const r = await speak(h, env, { ip: "203.0.113.7", text: `Lap ${i} looks good.` });
+        expect(r.status).toBe(200);
+      }
+      const limited = await speak(h, env, { ip: "203.0.113.7", text: "One more." });
+      expect(limited.status).toBe(429);
+      expect(Number(limited.headers.get("retry-after"))).toBeGreaterThan(0);
+      expect(ai.run).toHaveBeenCalledTimes(30);
+      // Requests without any client IP share a bucket and are limited too.
+      for (let i = 0; i < 30; i++) {
+        expect((await speak(h, env, { text: `No ip ${i}` })).status).toBe(200);
+      }
+      expect((await speak(h, env, { text: "No ip overflow" })).status).toBe(429);
+      clockMs += 60_001;
+      expect((await speak(h, env, { ip: "203.0.113.7", text: "Window reset." })).status).toBe(200);
+    });
+  });
+
   it("preserves P1 PB clone rejection in sweepPending() when P1 also submits a slower same-batch lap", async () => {
     const slowerLapRaw = await synthesizeCleanRealLap(simModule, trackBytes, 2025, 6.2, 5.2);
     const cleanParsed = parseLapLog(cleanLapRaw);

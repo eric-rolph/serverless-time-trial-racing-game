@@ -652,14 +652,22 @@ describe("AR-01 BrakeSynth physical DSP", () => {
 
     // 7. Pressure/speed-windowed squeal & non-laser halt settle:
     //    Heavy high-speed stomp emphasizes authoritative sintered grind (higher RMS),
-    //    while warm trail braking blooms proportionally higher silky high-Q carbon squeal.
+    //    while light trail braking near pit-lane / hairpin speed (8 m/s) keeps a subtle carbon shimmer
+    //    with proportionally more high-frequency content. Real carbon brakes don't audibly squeal at
+    //    racing speed from the cockpit, so the shimmer layer is fully gated off above ~18 m/s.
     const sStomp = new BrakeSynth(SR), sTrail = new BrakeSynth(SR);
     const stL2 = new Float32Array(SR), stR2 = new Float32Array(SR);
     const trL = new Float32Array(SR), trR = new Float32Array(SR);
     sStomp.render(stL2, stR2, brakeParams({ brake: [0.96], speed: [55], preLockL: [0], preLockR: [0], heatL: [0.6], heatR: [0.6] }));
-    sTrail.render(trL, trR, brakeParams({ brake: [0.42], speed: [16], preLockL: [0], preLockR: [0], heatL: [0.65], heatR: [0.65] }));
+    sTrail.render(trL, trR, brakeParams({ brake: [0.42], speed: [8], preLockL: [0], preLockR: [0], heatL: [0.65], heatR: [0.65] }));
     expect(stats(stL2, stR2).rms).toBeGreaterThan(stats(trL, trR).rms * 1.8);
     expect(hfRatio(trL.subarray(SR / 4), SR, 2200)).toBeGreaterThan(hfRatio(stL2.subarray(SR / 4), SR, 2200));
+    expect(sTrail.left.bowState).toBeGreaterThan(0.01);
+    const sFastTrail = new BrakeSynth(SR);
+    sFastTrail.render(new Float32Array(SR / 2), new Float32Array(SR / 2),
+      brakeParams({ brake: [0.42], speed: [36], preLockL: [0], preLockR: [0], heatL: [0.65], heatR: [0.65] }));
+    expect(sFastTrail.left.bowState).toBeLessThan(1e-4);
+    expect(sFastTrail.right.bowState).toBeLessThan(1e-4);
 
     // Final stop (1.6 -> 0 m/s under brake) produces subtle dry mechanical settle, NO loud synth laser spike
     const sStop = new BrakeSynth(SR);
@@ -2980,7 +2988,7 @@ describe("BeamNG material-aware crash, part-detach, debris & continuous damage a
     expect(engClunk.gearClunkEnv).toBeGreaterThan(0.35);
     expect(engClunk.clutchBiteEnv).toBeGreaterThan(0.5);
 
-    // 3. Progressive gear-mesh pitch climbs cleanly 1st -> 6th while staying strictly <= 2500 Hz (zero 3.5+ kHz whistle!)
+    // 3. Progressive gear-mesh pitch climbs cleanly 1st -> 6th while staying strictly <= 2700 Hz (zero 3.5+ kHz whistle!)
     const meshByGear = [];
     let boostG5 = 0;
     for (let g = 1; g <= 6; g++) {
@@ -2992,8 +3000,13 @@ describe("BeamNG material-aware crash, part-detach, debris & continuous damage a
     for (let k = 1; k < meshByGear.length; k++) {
       expect(meshByGear[k]).toBeGreaterThan(meshByGear[k - 1] * 1.05);
     }
-    expect(meshByGear[5]).toBeLessThanOrEqual(2500);
+    expect(meshByGear[5]).toBeLessThanOrEqual(2700);
     expect(boostG5).toBeGreaterThan(boostNeutral * 2.0);
+    // Top of 6th keeps climbing toward the limiter instead of freezing at the old 2.42 kHz cap
+    const eng6Top = new Combustion(SR);
+    renderBlock(eng6Top, 0.40, { rpm: 7400, load: 0.96, speed: 85, gear: 6 });
+    expect(eng6Top.gearMeshHz).toBeGreaterThan(meshByGear[5] * 1.1);
+    expect(eng6Top.gearMeshHz).toBeLessThanOrEqual(2700);
 
     // 4. Heavy braking & full tire lockup stay warm and non-irritating (low > 3.2 kHz harshness ratio)
     const bs = new BrakeSynth(SR);

@@ -578,13 +578,15 @@ class BrakeCorner {
       this.padBiteLo.tune(clamp((330 + 230 * spNorm + 50 * h) * d, 310, 620), 1.35);
       this.bellModeB.tune(clamp((540 + vaneHz * 0.22 + 85 * b) * d, 490, 1220), 1.55);
       this.padShearC.tune(clamp((820 + 310 * spNorm + 80 * h) * d, 760, 1280), 1.65);
-      this.padGritF.tune(clamp((1420 + 620 * spNorm + 140 * h) * d, 1380, 2260), 1.25);
+      // Cold glazed carbon (< ~0.3 heat) bites less and rings glassier: lift the grit band & ceiling.
+      const coldG = 1 - fade(h, 0.12, 0.34);
+      this.padGritF.tune(clamp((1420 + 620 * spNorm + 140 * h + 420 * coldG) * d, 1380, 2650), 1.25);
       this.uprightModeD.tune(clamp((138 + 56 * spNorm + 20 * clamp(decG, 0, 2.5)) * d, 134, 225), 1.48);
       this.ductAeroF.tune(clamp((195 + 340 * spNorm + 48 * b) * d, 180, 720), 1.40);
       // Warm non-fatiguing sintered-carbon ceiling (heavy 120-bar clamp damps high chatter into deep structural bite!)
-      const heavyClampWarm = 1 - 0.28 * fade(b, 0.55, 0.92);
-      const fricTop = ((2150 * Math.pow(1680 / 2150, cock)) + 150 * spNorm * (1 - 0.45 * cock)) * heavyClampWarm;
-      this.fricPostLP.tune(clamp(fricTop * dop, 1420, 2600), 0.72);
+      const heavyClampWarm = 1 - 0.40 * fade(b, 0.55, 0.92);
+      const fricTop = ((2150 * Math.pow(1680 / 2150, cock)) + 150 * spNorm * (1 - 0.45 * cock)) * heavyClampWarm * (1 + 0.30 * coldG);
+      this.fricPostLP.tune(clamp(fricTop * dop, 1420, 2600 + 400 * coldG), 0.72);
 
       const driftMul = (1 + 0.018 * ouP) * dop * (1 - 0.045 * h + 0.024 * b + 0.008 * this.side * str);
       this.modeF[0].tune(this.baseModes[0] * driftMul, 5.2);
@@ -688,18 +690,20 @@ class BrakeCorner {
     const outFriction = this.fricPostLP.stepLP(Math.tanh(rotorModal * 0.96)) * fricDrive * 1.22;
 
     // -----------------------------------------------------------------------
-    // Layer 3: 100% Noise/Chatter-Excited Crystalline Carbon-Pad Shimmer
-    // Organic breathing 15% crystalline shimmer on trail braking — ZERO kettle whistle!
+    // Layer 3: Crystalline Carbon-Pad Shimmer — LOW SPEED ONLY
+    // Real carbon-carbon brakes don't audibly squeal at racing speed from the cockpit (the friction
+    // roar and engine mask it). Keep only a subtle shimmer near pit-lane / hairpin-exit speeds:
+    // full below ~8 m/s, faded out by ~18 m/s.
     // -----------------------------------------------------------------------
     const trailPressWin = fade(b, 0.08, 0.24) * (1 - 0.88 * fade(b, 0.54, 0.90));
-    const trailSpWin = fade(rotorSp, 2.0, 8.0) * (1 - 0.52 * fade(rotorSp, 26, 60));
+    const trailSpWin = fade(rotorSp, 2.0, 8.0) * (1 - fade(rotorSp, 8, 18));
     const squealTarget = engage * trailPressWin * trailSpWin * thermalMu * (1 - 0.84 * film) * loadSqrt;
     const cBow = squealTarget > this.bowState ? this.cBowAtk : this.cBowRel;
     this.bowState += (squealTarget - this.bowState) * cBow;
 
     let outSqueal = 0;
     const loModeW = (1 - 0.56 * coldGlaze) * (1 + 0.16 * raceHot);
-    const hiModeW = 1 + 2.55 * coldGlaze - 0.20 * blisterHot;
+    const hiModeW = Math.min(1.6, 1 + 2.55 * coldGlaze - 0.20 * blisterHot);
     if (this.bowState > 1e-4) {
       const bEnv = this.bowState;
       // Fast stochastic pad-bite micro-instability chatter (14–44 Hz) + per-revolution disc runout breathing
@@ -735,7 +739,7 @@ class BrakeCorner {
       const s3 = this.modeF[3].stepUnitBP(exc3) * m3Amp * 0.56;
       const sumModes = s0 + s1 + s2 + s3;
       this.modalFb = Math.tanh(sumModes * 1.0) * bEnv;
-      outSqueal = this.squealPostLP.stepLP(Math.tanh(sumModes * 1.12)) * Math.max(bEnv, this.seizeRingEnv * 0.18) * 1.88;
+      outSqueal = this.squealPostLP.stepLP(Math.tanh(sumModes * 1.12)) * Math.max(bEnv, this.seizeRingEnv * 0.18) * 0.9;
     } else {
       this.modalFb *= 0.90;
       if (this.chatterEnv > 1e-5) this.chatterEnv *= this.chatterDec;
@@ -772,7 +776,7 @@ class BrakeCorner {
     if (this.coolTickEnv > 1e-5) {
       const tickSig = this.coolTickF.stepUnitBP(wn * this.coolTickEnv) * 0.90
         + this.coolTickF2.stepUnitBP(wn * this.coolTickEnv) * 0.46;
-      outCoolTick = tickSig * 0.26 * (0.76 + 0.24 * (1 - cock));
+      outCoolTick = tickSig * 0.13 * (0.76 + 0.24 * (1 - cock));
       this.coolTickEnv *= this.coolTickDec;
     }
 

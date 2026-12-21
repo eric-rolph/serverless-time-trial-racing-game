@@ -361,16 +361,31 @@ async function synthCloudflareAura2(
   const ai = env.AI as unknown as {
     run: (model: string, input: Record<string, unknown>, options?: Record<string, unknown>) => Promise<unknown>;
   };
-  const raw = await ai.run(
-    "@cf/deepgram/aura-2-en",
-    {
-      text,
-      speaker,
-      encoding: "mp3",
-    },
-    { returnRawResponse: true },
-  );
-  const buf = await readAudioLike(raw);
+  // Bound the binding call like the HTTP providers: a hung Workers AI request must not pin the
+  // request (and the client's radio slot) open indefinitely.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`aura-2 timed out after ${UPSTREAM_TIMEOUT_MS} ms`)), UPSTREAM_TIMEOUT_MS);
+  });
+  let buf: Uint8Array | null;
+  let raw: unknown;
+  try {
+    raw = await Promise.race([
+      ai.run(
+        "@cf/deepgram/aura-2-en",
+        {
+          text,
+          speaker,
+          encoding: "mp3",
+        },
+        { returnRawResponse: true },
+      ),
+      timeout,
+    ]);
+    buf = await Promise.race([readAudioLike(raw), timeout]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
   if (!buf) {
     const shape = raw === null || raw === undefined
       ? String(raw)

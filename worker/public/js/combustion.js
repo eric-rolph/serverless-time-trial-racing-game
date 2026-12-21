@@ -956,12 +956,14 @@ export class Combustion {
     this.surgeF.tune(surgeSweepHz, 1.95);
 
     // Per-gear Hewland/Xtrac straight-cut tooth-mesh frequencies & carbon gearbox casing resonance
-    // Warm, authentic F1 carbon-casing register (520–2,420 Hz — unmistakably distinct rising gear steps 1st -> 6th,
-    // ZERO piercing 3.5+ kHz sine whistle!) while wheel-speed diff bevel climbs continuously across shifts!
+    // Warm, authentic F1 carbon-casing register (520–2,700 Hz — unmistakably distinct rising gear steps 1st -> 6th,
+    // ZERO piercing 3.5+ kHz sine whistle: the 1.5x partial is faded by hiSoft at the top end)
+    // while wheel-speed diff bevel climbs continuously across shifts! The cap sits above the top of 6th
+    // (7,600 rpm x 21 / 60 ≈ 2,660 Hz) so the whine keeps rising to the limiter instead of freezing.
     const gIdxAux = clamp(Math.round(gCur), 0, 6);
     const teethTable = [0.0, 9.2, 11.6, 13.8, 16.2, 18.6, 21.0];
     const caseTable = [720, 760, 960, 1180, 1400, 1640, 1880];
-    this.gearMeshHz = gIdxAux === 0 ? 0 : clamp((revs / 60) * teethTable[gIdxAux] * dopC, 180, Math.min(2420, nyqAux * 0.44));
+    this.gearMeshHz = gIdxAux === 0 ? 0 : clamp((revs / 60) * teethTable[gIdxAux] * dopC, 180, Math.min(2700, nyqAux * 0.44));
     this.gearDiffHz = clamp((spd / (TWO_PI * 0.33)) * 28 * dopC, 55, Math.min(1480, nyqAux * 0.26));
     this.gearCaseF.tune(clamp(caseTable[gIdxAux] * (0.94 + 0.12 * effLoad) * dopC, 650, 2150), 1.35);
 
@@ -1733,7 +1735,7 @@ export class Combustion {
         const mP1 = TWO_PI * this.gearMeshPh;
         const mP2 = TWO_PI * this.gearMeshPh2;
         const dP = TWO_PI * this.gearDiffPh;
-        const hiSoft = 1 - 0.50 * smoothstep(1550, 2400, this.gearMeshHz);
+        const hiSoft = 1 - 0.65 * smoothstep(1550, 2650, this.gearMeshHz);
         // Tooth-contact AM sidebands + warm carbon gearbox housing mechanical texture:
         // Clearly audible, organic Hewland/Xtrac gear-ratio progression across 1st -> 6th (NEVER piercing!)
         const toothAM = 0.72 + 0.28 * this.flowLP;
