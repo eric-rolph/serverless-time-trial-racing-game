@@ -1623,8 +1623,9 @@ if ( apexEffWet > 0.005 ) {
   apexWetRim = max( smoothstep( 0.30, 0.60, apexBasinEdge ) * ( 1.0 - apexPuddle * 0.85 ) * apexEffWet, apexCapillaryRim * 1.15 );
 }
 
-// Dynamic rear-diffuser V-wake water clearing directly behind the moving car
+// Dynamic rear-diffuser V-wake & crisp twin tire water-clearing grooves behind the moving car
 float apexWakeClear = 0.0;
+float apexWakeTire = 0.0;
 float apexWakeTurb = 0.0;
 float apexWakeFoam = 0.0;
 float apexWakeLatSign = 0.0;
@@ -1638,21 +1639,26 @@ if ( apexEffWet > 0.02 && uCarWakeSpeed > 4.0 ) {
     apexWakeLatSign = sign( wLat );
     float backFrac = clamp( ( behind + 0.6 ) / wakeLen, 0.0, 1.0 );
     float spdMask = smoothstep( 4.0, 24.0, uCarWakeSpeed );
-    float halfW = 0.86 + backFrac * ( 1.15 + 0.75 * spdMask );
-    float vNoise = ( apexFine.b - 0.5 ) * 0.36 + ( apexMed.r - 0.5 ) * 0.24;
-    float wakeCore = 1.0 - smoothstep( halfW * 0.38, halfW + 0.34, abs( wLat ) + vNoise * 0.50 );
-    float trackSpread = 0.78 + backFrac * 0.24;
-    float trackW = 0.22 + backFrac * 0.28;
-    float tireL = exp( -pow( ( wLat + trackSpread ) / trackW, 2.0 ) );
-    float tireR = exp( -pow( ( wLat - trackSpread ) / trackW, 2.0 ) );
-    float edgeCrest = smoothstep( halfW * 0.54, halfW * 0.90, abs( wLat ) )
-      * ( 1.0 - smoothstep( halfW * 0.90, halfW + 0.44, abs( wLat ) ) );
-    float longEnv = smoothstep( -0.55, 0.90, behind ) * pow( 1.0 - backFrac, 1.2 );
-    float wakeMask = clamp( wakeCore * 0.80 + ( tireL + tireR ) * 0.64, 0.0, 1.0 ) * longEnv * spdMask;
+    float halfW = 0.86 + backFrac * ( 0.92 + 0.55 * spdMask );
+    float vNoise = ( apexFine.b - 0.5 ) * 0.24 + ( apexMed.r - 0.5 ) * 0.16;
+    float wakeCore = 1.0 - smoothstep( halfW * 0.35, halfW + 0.26, abs( wLat ) + vNoise * 0.40 );
+    float trackSpread = 0.74 + backFrac * 0.08;
+    float trackW = 0.19 + backFrac * 0.16;
+    float tOffL = ( wLat + trackSpread + vNoise * 0.10 ) / trackW;
+    float tOffR = ( wLat - trackSpread + vNoise * 0.10 ) / trackW;
+    float tireL = exp( -( tOffL * tOffL ) );
+    float tireR = exp( -( tOffR * tOffR ) );
+    float tirePair = clamp( tireL + tireR, 0.0, 1.0 );
+    float edgeCrest = smoothstep( halfW * 0.58, halfW * 0.92, abs( wLat ) )
+      * ( 1.0 - smoothstep( halfW * 0.92, halfW + 0.38, abs( wLat ) ) );
+    float longEnv = smoothstep( -0.55, 0.75, behind ) * pow( max( 1.0 - backFrac, 0.0 ), 1.15 );
+    // Physical water-clearing tire ribbons dominate displacement; diffuser lightly ruffles center film
+    float wakeMask = clamp( wakeCore * 0.32 + tirePair * 0.96, 0.0, 1.0 ) * longEnv * spdMask;
+    apexWakeTire = tirePair * longEnv * spdMask * apexEffWet;
     apexWakeClear = wakeMask * apexEffWet;
-    apexWakeTurb = clamp( ( wakeCore * 0.7 + edgeCrest * 1.25 ) * longEnv * spdMask, 0.0, 1.0 ) * apexEffWet;
-    apexWakeFoam = edgeCrest * longEnv * spdMask * apexEffWet * ( 0.52 + 0.48 * apexFine.a );
-    apexPuddle *= ( 1.0 - apexWakeClear * 0.84 );
+    apexWakeTurb = clamp( ( wakeCore * 0.55 + edgeCrest * 1.15 ) * longEnv * spdMask, 0.0, 1.0 ) * apexEffWet;
+    apexWakeFoam = edgeCrest * longEnv * spdMask * apexEffWet * ( 0.45 + 0.55 * apexFine.a );
+    apexPuddle *= ( 1.0 - clamp( apexWakeClear * 0.78 + apexWakeTire * 0.22, 0.0, 0.96 ) );
   }
 }
 
@@ -1663,7 +1669,9 @@ float apexSafeWet = mix( 1.0, clamp( apexWetTarget / apexMatLum, 0.22, 1.0 ), ap
 float apexKerbCrease = smoothstep( 0.89, 0.998, apexLatEdge ) * ( 0.72 + 0.28 * apexFine.a );
 diffuseColor.rgb *= apexSafeWet * ( 1.0 - apexWetRim * 0.32 - apexCapillaryRim * 0.20 ) * ( 1.0 - apexKerbCrease * 0.24 );
 diffuseColor.rgb *= mix( vec3( 1.0 ), vec3( 0.87, 0.93, 1.04 ), apexEffWet * 0.42 );
-diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.30, 0.35, 0.42 ), apexWakeFoam * 0.07 );
+// Water-cleared tire grooves expose darker, rougher damp basalt ribbons cutting through bright puddles
+diffuseColor.rgb *= ( 1.0 - apexWakeTire * 0.24 );
+diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.30, 0.35, 0.42 ), apexWakeFoam * 0.06 );
 `;
 
 const ASPHALT_FRAG_ROUGHNESS = /* glsl */ `
@@ -1684,8 +1692,8 @@ apexDryRough = clamp( apexDryRough - apexSparkle * 0.09 * ( 1.0 - apexEffWet * 0
 float apexWetRough = mix( 0.48, 0.34, apexRubber ) + ( apexFine.a - 0.5 ) * 0.14;
 apexWetRough = mix( apexWetRough, 0.22, apexCapillaryRim * 0.55 );
 roughnessFactor = mix( mix( apexDryRough, apexWetRough, apexDamp ), 0.055, apexPuddle );
-// Dynamic rear-diffuser wake visibly roughens and breaks standing water film directly behind car
-roughnessFactor = mix( roughnessFactor, 0.54, apexWakeClear * 0.72 );
+// Dynamic rear-diffuser wake & tire grooves visibly roughen and break standing water film directly behind car
+roughnessFactor = mix( roughnessFactor, 0.62, clamp( apexWakeClear * 0.68 + apexWakeTire * 0.30, 0.0, 0.94 ) );
 `;
 
 const ASPHALT_FRAG_NORMAL = /* glsl */ `
@@ -1789,9 +1797,9 @@ const ASPHALT_FRAG_CLEARCOAT_PHYS = /* glsl */ `
     // Dry asphalt has 0.0 clearcoat; rain-slicked non-puddle tarmac carries a continuous thin water-film clearcoat smoothly ramping into mirror puddles
     float apexWetGate = smoothstep( 0.02, 0.07, apexEffWet );
     float apexPuddleCoat = mix( 0.26, 1.0, smoothstep( 0.06, 0.78, apexPuddle ) );
-    float apexWaterFilm = clamp( apexPuddleCoat * 0.90, 0.0, 1.0 ) * apexWetGate;
+    float apexWaterFilm = clamp( apexPuddleCoat * 0.90, 0.0, 1.0 ) * apexWetGate * ( 1.0 - apexWakeTire * 0.84 );
     material.clearcoat = apexWaterFilm;
-    float apexTargetCcR = mix( 0.26, 0.055, smoothstep( 0.06, 0.78, apexPuddle ) );
+    float apexTargetCcR = mix( 0.26, 0.055, smoothstep( 0.06, 0.78, apexPuddle ) ) + apexWakeTire * 0.26;
     float apexBaseCcR = clamp( apexTargetCcR + geometryRoughness * ( 1.0 - apexPuddleCoat * 0.85 ), 0.055, 1.0 );
     material.clearcoatRoughness = sqrt( clamp( apexBaseCcR * apexBaseCcR + kapVar * ( 1.0 - apexPuddleCoat * 0.72 ), 0.003, 1.0 ) );
   #endif
@@ -1881,7 +1889,7 @@ const WATER_REFLECTION = /* glsl */ `
 if (apexEffWet > .01) {
   float ndv = clamp(abs(dot(normalize(vViewPosition), nonPerturbedNormal)), 0.0, 1.0);
   float waterFresnel = 0.04 + 0.96 * pow(1.0 - ndv, 3.8);
-  float wetFilm = clamp(mix(0.24 + 0.16 * apexGroove, 1.0, apexPuddle) * apexEffWet * (1.0 - apexWakeClear * 0.72), 0.0, 1.0);
+  float wetFilm = clamp(mix(0.24 + 0.16 * apexGroove, 1.0, apexPuddle) * apexEffWet * (1.0 - clamp(apexWakeClear * 0.72 + apexWakeTire * 0.24, 0.0, 0.92)), 0.0, 1.0);
   float reflWeight = clamp(wetFilm * (0.34 + 0.56 * waterFresnel), 0.0, 0.88);
   float planarCov = 0.0;
   vec3 planarCol = vec3(0.0);
@@ -1896,7 +1904,7 @@ if (apexEffWet > .01) {
     float planeHeightFade = 1.0 - smoothstep(0.40, 6.2, planeDist);
     float planeNormAlign = smoothstep(0.84, 0.985, abs(dot(normalize(vWorldNormal), uMirrorPlane.xyz)));
     float planeFade = planeHeightFade * planeHeightFade * planeNormAlign;
-    planarCov = clamp(uMirrorStrength * valid * farFade * planeFade * (1.0 - apexWakeClear * 0.65), 0.0, 1.0);
+    planarCov = clamp(uMirrorStrength * valid * farFade * planeFade * (1.0 - clamp(apexWakeClear * 0.68 + apexWakeTire * 0.26, 0.0, 0.92)), 0.0, 1.0);
     if (planarCov > 0.004) {
       vec2 distort = (normal.xy - nonPerturbedNormal.xy) * (0.045 * (1.0 - apexPuddle * 0.72))
         + (apexMed.rg - 0.5) * vec2(0.005, 0.009) * (1.0 - apexPuddle * 0.78) + 0.030 * apexRippleSlope;
@@ -1923,25 +1931,30 @@ if (apexEffWet > .01) {
   // Preserve local headlights / stadium floodlights / taillights directSpecular across wet puddles
   vec3 localLampSpec = reflectedLight.directSpecular / (vec3(1.0) + reflectedLight.directSpecular * 0.30);
   vec3 wetLampPreserve = min(localLampSpec * (1.0 + 0.85 * apexPuddle * apexEffWet) * reflWeight * 0.85, vec3(2.8));
-  // Fast analytic red FIA rear-rain-light wet tarmac mirror streak behind hero car (0 extra lights)
+  // Fast analytic red FIA rear-rain-light broken puddle glint behind hero car (0 extra lights)
   vec3 rearRainStreak = vec3(0.0);
   if (uCarWakePos.y > -500.0) {
     vec2 rlTailXZ = uCarWakePos.xz - uCarWakeFwd.xz * 2.15;
     vec2 rlDelta = apexWp - rlTailXZ;
     float rlBehind = -dot(rlDelta, uCarWakeFwd.xz);
-    if (rlBehind > -0.25 && rlBehind < 15.0) {
+    if (rlBehind > -0.20 && rlBehind < 9.5) {
       vec2 rlRight = vec2(-uCarWakeFwd.z, uCarWakeFwd.x);
       float rlLat = dot(rlDelta, rlRight);
-      float rlW = 0.24 + max(rlBehind, 0.0) * 0.075 + (1.0 - apexPuddle) * 0.14;
-      float rlCore = exp(-pow(rlLat / rlW, 2.0));
-      float rlSideL = exp(-pow((rlLat + 0.62) / (rlW * 0.85), 2.0));
-      float rlSideR = exp(-pow((rlLat - 0.62) / (rlW * 0.85), 2.0));
-      float rlLong = smoothstep(-0.25, 0.45, rlBehind) * exp(-max(rlBehind, 0.0) * (0.28 - 0.10 * apexPuddle));
-      float rlRipple = 0.78 + 0.22 * sin(rlBehind * 6.5 + apexMed.r * 5.0 - uTime * 3.2);
+      float rlW = 0.15 + max(rlBehind, 0.0) * 0.032;
+      float rlCoreX = rlLat / rlW;
+      float rlSideW = rlW * 0.80;
+      float rlSideLX = (rlLat + 0.62) / rlSideW;
+      float rlSideRX = (rlLat - 0.62) / rlSideW;
+      float rlCore = exp(-(rlCoreX * rlCoreX));
+      float rlSideL = exp(-(rlSideLX * rlSideLX));
+      float rlSideR = exp(-(rlSideRX * rlSideRX));
+      float rlLong = smoothstep(-0.20, 0.38, rlBehind) * exp(-max(rlBehind, 0.0) * (0.62 - 0.18 * apexPuddle));
+      float rlWave = 0.5 + 0.5 * sin(rlBehind * 7.8 + apexMed.r * 6.2 + apexFine.g * 4.5 - uTime * 3.6);
+      float rlRipple = smoothstep(0.22, 0.88, rlWave * (0.58 + 0.42 * apexFine.a) + length(apexRippleSlope) * 1.25);
       float rlStrobe = 0.72 + 0.28 * step(0.0, sin(uTime * 25.1327));
-      float rlRefl = (0.22 + 0.78 * apexPuddle) * (0.35 + 0.65 * waterFresnel) * apexEffWet;
-      float rlMask = (rlCore * 0.82 + (rlSideL + rlSideR) * 0.26) * rlLong * rlRipple * rlStrobe * rlRefl;
-      rearRainStreak = vec3(1.15, 0.06, 0.03) * min(rlMask * 0.78, 0.95);
+      float rlRefl = apexPuddle * (0.35 + 0.65 * rlRipple) * (0.32 + 0.68 * waterFresnel) * apexEffWet;
+      float rlMask = (rlCore * 0.82 + (rlSideL + rlSideR) * 0.12) * rlLong * rlStrobe * rlRefl;
+      rearRainStreak = vec3(1.05, 0.055, 0.025) * min(rlMask * 0.32, 0.38);
     }
   }
   outgoingLight *= mix(1.0, 0.90, apexEffWet * (1.0 - apexPuddle));

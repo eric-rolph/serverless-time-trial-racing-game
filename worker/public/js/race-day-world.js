@@ -628,16 +628,8 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
   const sampleH = layout.sampleGroundHeight;
   const { base, th0, fwdOut, sideOut, pitL, limitInAlong, limitOutAlong, mouthInAlong, mouthOutAlong, boxes, playerBox } = pitLane;
 
-  // Multi-probe terrain ceiling catches coarse triangle ridges across hilly procedural tracks
-  // so green terrain never pokes through pit entry, working lane, or pit exit asphalt.
-  const terCeiling = (wx, wz) => {
-    const h0 = sampleH(wx, wz);
-    const h1 = sampleH(wx + 0.85, wz);
-    const h2 = sampleH(wx - 0.85, wz);
-    const h3 = sampleH(wx, wz + 0.85);
-    const h4 = sampleH(wx, wz - 0.85);
-    return Math.max(h0, h1, h2, h3, h4);
-  };
+  // Direct exact physics-ground sampling (sampleH) + razor-thin 6..10 mm clearance + polygonOffset
+  // keeps pit entry, working lane & pit exit asphalt flush with sim.wasm tire raycasts (zero tire sinking!).
 
   const smooth01 = (t) => {
     const c = Math.max(0, Math.min(1, t));
@@ -956,18 +948,18 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
   const pitWorld = (along, zOff) => {
     const wx = base[0] + th0[0] * along + fwdOut[0] * zOff;
     const wz = base[2] + th0[2] * along + fwdOut[2] * zOff;
-    return [wx, terCeiling(wx, wz) + 0.028, wz];
+    return [wx, sampleH(wx, wz) + 0.008, wz];
   };
 
   const Z_PIT_IN = -5.78;
   const Z_PIT_OUT = 0.55;
-  const CROSS_FRACS = [0.0, 0.14, 0.30, 0.50, 0.70, 0.86, 1.0];
+  const CROSS_FRACS = [0.0, 0.10, 0.22, 0.36, 0.50, 0.64, 0.78, 0.90, 1.0];
 
-  // Build an arbitrary 7-lane subdivided asphalt ribbon with flush, zero-cliff weathered edge lips
-  // (no vertical -0.22 m drop skirts -> zero dark shadow slit along curving pit entry/exit edges!)
+  // Build an arbitrary 9-lane subdivided asphalt ribbon grounded strictly to sampleH(vx, vz) + 6..10 mm
+  // (relying on polygonOffset instead of multi-probe ceiling hover so tires never sink into pit asphalt!)
   const buildSubdividedRibbon = (stations, mat, name, solidOuter = false) => {
     const nSt = stations.length;
-    const cols = CROSS_FRACS.length + 2; // [innerFlushLip, 7 top lanes, outerFlushLip]
+    const cols = CROSS_FRACS.length + 2; // [innerFlushLip, 9 top lanes, outerFlushLip]
     const positions = [];
     const uvs = [];
     const edgeAttrs = []; // vec2(trackAlpha, grassLipFade)
@@ -996,36 +988,29 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
       const onTrack = smooth01((flush - 0.86) / 0.14);
       const onGrassIn = 1.0 - onTrack;
       const tipPin = st.tipPin ?? 0;
-
-      // Compute inner & outer paved deck elevations first so edge lips sit strictly flush (never a cliff!)
-      const deckInSafeY = Math.max(st.inY, terCeiling(st.inX, st.inZ) + 0.028);
-      const deckInLock = Math.max(flush, tipPin);
-      const deckInY = deckInSafeY * (1.0 - deckInLock) + (st.trackEdgeY + 0.007) * deckInLock;
-
-      const deckOutSafeY = Math.max(st.outY, terCeiling(st.outX, st.outZ) + 0.028);
-      const deckOutY = deckOutSafeY * (1.0 - tipPin) + (st.trackEdgeY + 0.007) * tipPin;
+      const minClear = solidOuter ? 0.010 : 0.008;
 
       // Col 0: Flush inner lip (C1-continuous blend from 0.12m bitumen crumble over grass -> 0.18m alpha=0 feather onto main track!)
       const lipInDist = 0.12 * onGrassIn + 0.18 * onTrack;
       const isX = st.inX - ox * lipInDist;
       const isZ = st.inZ - oz * lipInDist;
-      const grassLipY = Math.max(sampleH(isX, isZ) + 0.012, deckInY - 0.014);
-      const isY = grassLipY * onGrassIn + (st.trackEdgeY + 0.005) * onTrack;
+      const grassLipY = sampleH(isX, isZ) + 0.005;
+      const isY = grassLipY * onGrassIn + (st.trackEdgeY + 0.004) * onTrack;
       positions.push(isX, isY, isZ);
       uvs.push(0.01, vCoord);
       edgeAttrs.push(1.0 - onTrack, onGrassIn);
 
-      // Cols 1..7: 7 cross-section paved deck vertices (100% opaque right to the rim over grass!)
+      // Cols 1..9: 9 cross-section paved deck vertices hugging exact physics sampleH(vx, vz) + 8..10 mm
       for (let c = 0; c < CROSS_FRACS.length; c++) {
         const s = CROSS_FRACS[c];
         const vx = st.inX + dx * s;
         const vz = st.inZ + dz * s;
-        const linY = st.inY + (st.outY - st.inY) * s;
-        const seamPin = flush * (1.0 - smooth01(s / 0.24));
-        const lock = Math.max(seamPin, tipPin);
-        const minClear = solidOuter ? 0.068 : 0.028;
-        const safeY = Math.max(linY, terCeiling(vx, vz) + minClear);
-        const vy = safeY * (1.0 - lock) + (st.trackEdgeY + 0.007) * lock;
+        // Blend flush to visual main-track road edge strictly when physically on-track (onTrack > 0)
+        // and within the 0.35 m physical overlap band — NEVER lifting off-track apron vertices!
+        const edgeProx = 1.0 - smooth01((s * wSpan) / 0.35);
+        const lock = Math.max(onTrack, tipPin) * edgeProx;
+        const safeY = sampleH(vx, vz) + minClear;
+        const vy = safeY * (1.0 - lock) + (st.trackEdgeY + 0.006) * lock;
         positions.push(vx, vy, vz);
         uvs.push(0.03 + s * 0.91, vCoord);
         // Smoothly feather col 1 only as the inner edge physically overlaps main track asphalt
@@ -1033,15 +1018,15 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
         edgeAttrs.push(trackA, 0.0);
       }
 
-      // Col 8: Flush outer lip (0.12m flush bitumen crumble over grass, OR 100% opaque solid concrete tucked under pit garages!)
+      // Col 10: Flush outer lip (0.12m flush bitumen crumble over grass, OR 100% opaque solid concrete tucked under pit garages!)
       const outLipAmt = solidOuter ? 0.0 : smooth01(wSpan / 1.4);
       const osX = st.outX + ox * (solidOuter ? 0.14 : 0.12 * outLipAmt);
       const osZ = st.outZ + oz * (solidOuter ? 0.14 : 0.12 * outLipAmt);
       const osY = solidOuter
-        ? Math.max(terCeiling(osX, osZ) + 0.072, deckOutY)
+        ? sampleH(osX, osZ) + 0.010
         : (outLipAmt > 0.02
-          ? Math.max(sampleH(osX, osZ) + 0.012, deckOutY - 0.014)
-          : st.trackEdgeY + 0.005);
+          ? sampleH(osX, osZ) + 0.005
+          : st.trackEdgeY + 0.004);
       positions.push(osX, osY, osZ);
       uvs.push(0.96, vCoord);
       edgeAttrs.push(1.0, outLipAmt);
@@ -1130,8 +1115,8 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
       const baseX = isInner ? st.inX : st.outX;
       const baseZ = isInner ? st.inZ : st.outZ;
       const baseDeckY = isInner
-        ? Math.max(st.inY, terCeiling(st.inX, st.inZ) + 0.028)
-        : Math.max(st.outY, terCeiling(st.outX, st.outZ) + 0.028);
+        ? sampleH(st.inX, st.inZ) + 0.008
+        : sampleH(st.outX, st.outZ) + 0.008;
 
       const flush = st.flushTrack ?? 0;
       const wgt = isInner
@@ -1145,13 +1130,13 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
         const hTer = sampleH(vx, vz);
         let vy;
         if (c === 0) {
-          vy = baseDeckY + 0.005;
+          vy = baseDeckY + 0.003;
         } else if (c === 1) {
-          vy = Math.max(hTer + 0.016, baseDeckY - 0.002);
+          vy = Math.max(hTer + 0.006, baseDeckY - 0.001);
         } else if (c === 2) {
-          vy = Math.max(hTer + 0.014, baseDeckY * 0.35 + (hTer + 0.014) * 0.65);
+          vy = hTer + 0.006;
         } else {
-          vy = hTer + 0.008;
+          vy = hTer + 0.004;
         }
         positions.push(vx, vy, vz);
         normals.push(0, 1, 0);
@@ -1211,7 +1196,7 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
     depthWrite: true,
     polygonOffset: true,
     polygonOffsetFactor: -2,
-    polygonOffsetUnits: -3,
+    polygonOffsetUnits: -2,
     side: THREE.DoubleSide,
   }), "ApexPitStraight2026_v5");
 
@@ -1226,7 +1211,7 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
     depthWrite: true,
     polygonOffset: true,
     polygonOffsetFactor: -2,
-    polygonOffsetUnits: -3,
+    polygonOffsetUnits: -2,
     side: THREE.DoubleSide,
   }), "ApexPitThroat2026_v5");
 
@@ -1387,7 +1372,7 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
   const pitPos = (along, yOff, zOff) => {
     const wx = base[0] + th0[0] * along + fwdOut[0] * zOff;
     const wz = base[2] + th0[2] * along + fwdOut[2] * zOff;
-    return [wx, terCeiling(wx, wz) + yOff, wz];
+    return [wx, sampleH(wx, wz) + yOff, wz];
   };
   const pitYaw = Math.atan2(th0[0], th0[2]);
 
@@ -1501,8 +1486,6 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
   const boxTexPlayer = makeCanvasTexture(512, 1024, (ctx, w, h) => drawPitBoxCanvas(ctx, w, h, true));
   const boxTexRival = makeCanvasTexture(512, 1024, (ctx, w, h) => drawPitBoxCanvas(ctx, w, h, false));
 
-  const boxPlaneGeo = new THREE.PlaneGeometry(2.65, 5.8);
-  boxPlaneGeo.rotateX(-Math.PI / 2);
   const playerBoxMat = new THREE.MeshStandardMaterial({
     map: boxTexPlayer,
     transparent: true,
@@ -1529,9 +1512,22 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
   rivalBoxMat.userData.allowTransparentAtmo = true;
   rivalBoxMat.userData.pitBoxDecal = true;
 
+  const cosPitYaw = Math.cos(pitYaw);
+  const sinPitYaw = Math.sin(pitYaw);
   for (const bx of boxes) {
-    const p = pitPos(bx.along, 0.082, bx.zOff);
-    const pad = new THREE.Mesh(boxPlaneGeo, bx.isPlayer ? playerBoxMat : rivalBoxMat);
+    const p = pitPos(bx.along, 0.014, bx.zOff);
+    const padGeo = new THREE.PlaneGeometry(2.65, 5.8, 4, 8);
+    padGeo.rotateX(-Math.PI / 2);
+    const pPos = padGeo.attributes.position;
+    for (let vi = 0; vi < pPos.count; vi++) {
+      const lx = pPos.getX(vi);
+      const lz = pPos.getZ(vi);
+      const wx = p[0] + lx * cosPitYaw + lz * sinPitYaw;
+      const wz = p[2] - lx * sinPitYaw + lz * cosPitYaw;
+      pPos.setY(vi, sampleH(wx, wz) + 0.014 - p[1]);
+    }
+    padGeo.computeVertexNormals();
+    const pad = new THREE.Mesh(padGeo, bx.isPlayer ? playerBoxMat : rivalBoxMat);
     pad.name = bx.isPlayer ? "Pit box 27 pad" : "Pit box pad";
     pad.renderOrder = 3;
     pad.userData.skipShadowCast = true;
@@ -1877,7 +1873,7 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null) {
 
   // 2d. Box #27 Flanking Quilted Electric Tire-Blanket Warmers, Quick-Lift Jack, N2 Cage & Sculpted GPU-Animated Pit Crew!
   if (playerBox) {
-    const bp = pitPos(playerBox.along, 0, playerBox.zOff);
+    const bp = pitPos(playerBox.along, 0.008, playerBox.zOff);
     const boxGroup = new THREE.Group();
     boxGroup.name = "Pit box 27 crew";
     boxGroup.userData.skipProbe = true;
