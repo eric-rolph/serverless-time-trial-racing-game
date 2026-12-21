@@ -13854,6 +13854,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   let driverRig = null;
   const _driverRigArg = {
     visible: true,
+    rimAngle: 0,
     latG: 0,
     lonG: 0,
     rackKick: 0,
@@ -15536,6 +15537,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
 
     if (driverRig) {
       _driverRigArg.visible = wheelRig.visible && !emptySeatShowcase;
+      _driverRigArg.rimAngle = rimAngle + visualKick;
       _driverRigArg.latG = Number.isFinite(latG)
         ? THREE.MathUtils.clamp(latG, -3.2, 3.2)
         : THREE.MathUtils.clamp(steerAngle * speed * speed * 0.0028, -3.0, 3.0);
