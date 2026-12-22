@@ -16,6 +16,7 @@ export const COLLIDER_KIND = {
   BREAKABLE_POST: 7,
   FLOODLIGHT_MAST: 8,
   CAR: 9,
+  MOVABLE: 10, // ABI 1.8: solid until hit hard, then a loose rigid body
   TERRAIN: 0xFFFF,
 };
 
@@ -34,6 +35,7 @@ export const IMPACT_FLAG = {
   DEFORMED: 0x2,
   WHEEL_OFF: 0x4,
   PART_OFF: 0x8,
+  REMOTE: 0x10, // ABI 1.8: a loose object hit this one, not the car
 };
 
 export const PART_FLAG = {
@@ -57,6 +59,9 @@ const MAX_WORLD_COLLIDERS = 4096;
 const WORLD_COLLIDER_STRIDE = 48;
 const MAX_IMPACTS = 32;
 const IMPACT_STRIDE = 56;
+const MOVED_STRIDE = 48;
+const MOVED_AWAKE = 0x1;
+const MOVED_JUST = 0x2;
 
 let cachedModule = null;
 
@@ -102,7 +107,24 @@ export class Sim {
     this._stateBufs = [Sim._blankState(), Sim._blankState()];
     this._stateFlip = 0;
     // Preallocated scratch pool for impacts() — zero per-tick allocations.
-    this._impactPool = Array.from({ length: MAX_IMPACTS }, () => ({
+    this._impactPool = Array.from({ length: MAX_IMPACTS }, Sim._blankImpact);
+    this._remotePool = Array.from({ length: MAX_IMPACTS }, Sim._blankImpact);
+    this._impactOut = [];
+    this._remoteOut = [];
+    this._impactView = null;
+    // movedObjects() pool: grows to the most objects ever loose in a session.
+    this._movedPool = [];
+    this._movedOut = [];
+    this._movedOut.count = 0;
+    this._movedView = null;
+    this._trackPtr = 0;
+    this._trackCap = 0;
+    this._colliderPtr = 0;
+    this._colliderCap = 0;
+  }
+
+  static _blankImpact() {
+    return {
       worldPos: [0, 0, 0],
       localPos: [0, 0, 0],
       worldNormal: [0, 0, 0],
@@ -112,13 +134,7 @@ export class Sim {
       colliderKind: 0,
       material: 0,
       flags: 0,
-    }));
-    this._impactOut = [];
-    this._impactView = null;
-    this._trackPtr = 0;
-    this._trackCap = 0;
-    this._colliderPtr = 0;
-    this._colliderCap = 0;
+    };
   }
 
   /** One reusable SimStateV1 snapshot object (field names/shapes are the
@@ -287,30 +303,32 @@ export class Sim {
     return this.e.sim_register_colliders(this._colliderPtr, count);
   }
 
-  /** Impact events emitted by the most recent step() (ABI 1.6; [] on older
+  /** What the car hit during the most recent step() (ABI 1.6; [] on older
    *  binaries). Reuses preallocated objects — zero per-tick allocations. */
-  impacts() {
-    const out = this._impactOut;
-    if (!this.e.sim_impact_count || !this.e.sim_impact_ptr) {
-      out.length = 0;
-      return out;
-    }
+  impacts() { return this._readImpacts(this._impactOut, this._impactPool, 0); }
+
+  /** What loose objects knocked over during the most recent step() (ABI 1.8):
+   *  same records, but the car was not involved, so localPos means nothing and
+   *  approachSpeed is the object's. Kept apart so that nobody mistakes a
+   *  toppling sign for a hit on the car. */
+  secondaryImpacts() { return this._readImpacts(this._remoteOut, this._remotePool, IMPACT_FLAG.REMOTE); }
+
+  _readImpacts(out, pool, remote) {
+    out.length = 0;
+    if (!this.e.sim_impact_count || !this.e.sim_impact_ptr) return out;
     const n = Math.min(this.e.sim_impact_count() >>> 0, MAX_IMPACTS);
-    if (n === 0) {
-      out.length = 0;
-      return out;
-    }
+    if (n === 0) return out;
     const buffer = this.e.memory.buffer;
     const ptr = this.e.sim_impact_ptr();
     if (this._impactView?.buffer !== buffer || this._impactView.byteOffset !== ptr) {
       this._impactView = new DataView(buffer, ptr, MAX_IMPACTS * IMPACT_STRIDE);
     }
     const dv = this._impactView;
-    const pool = this._impactPool;
-    out.length = n;
     for (let i = 0; i < n; i++) {
       const o = i * IMPACT_STRIDE;
-      const ev = pool[i];
+      const flags = dv.getUint32(o + 52, true);
+      if ((flags & IMPACT_FLAG.REMOTE) !== remote) continue;
+      const ev = pool[out.length];
       const wp = ev.worldPos;
       wp[0] = dv.getFloat32(o + 0, true);
       wp[1] = dv.getFloat32(o + 4, true);
@@ -328,8 +346,47 @@ export class Sim {
       ev.colliderId = dv.getUint32(o + 44, true);
       ev.colliderKind = dv.getUint16(o + 48, true);
       ev.material = dv.getUint16(o + 50, true);
-      ev.flags = dv.getUint32(o + 52, true);
-      out[i] = ev;
+      ev.flags = flags;
+      out.push(ev);
+    }
+    return out;
+  }
+
+  /** Every MOVABLE collider that has left its place since the last reset
+   *  (ABI 1.8; empty on older binaries): `{ id, awake, justMoved, pos, quat,
+   *  vel }`, `pos` = world centre of its box, `quat` = [x, y, z, w]. The array
+   *  and its objects are reused by the next call; `.count` equals `.length`. */
+  movedObjects() {
+    const out = this._movedOut;
+    const n = this.e.sim_moved_count && this.e.sim_moved_ptr
+      ? Math.min(this.e.sim_moved_count() >>> 0, MAX_WORLD_COLLIDERS)
+      : 0;
+    out.length = n;
+    out.count = n;
+    if (n === 0) return out;
+    const buffer = this.e.memory.buffer;
+    const ptr = this.e.sim_moved_ptr();
+    if (this._movedView?.buffer !== buffer || this._movedView.byteOffset !== ptr) {
+      this._movedView = new DataView(buffer, ptr, MAX_WORLD_COLLIDERS * MOVED_STRIDE);
+    }
+    const dv = this._movedView;
+    const pool = this._movedPool;
+    while (pool.length < n) {
+      pool.push({ id: 0, awake: false, justMoved: false, pos: [0, 0, 0], quat: [0, 0, 0, 1], vel: [0, 0, 0] });
+    }
+    for (let i = 0; i < n; i++) {
+      const o = i * MOVED_STRIDE;
+      const m = pool[i];
+      const flags = dv.getUint32(o + 4, true);
+      m.id = dv.getUint32(o, true);
+      m.awake = (flags & MOVED_AWAKE) !== 0;
+      m.justMoved = (flags & MOVED_JUST) !== 0;
+      for (let k = 0; k < 3; k++) {
+        m.pos[k] = dv.getFloat32(o + 8 + 4 * k, true);
+        m.vel[k] = dv.getFloat32(o + 36 + 4 * k, true);
+      }
+      for (let k = 0; k < 4; k++) m.quat[k] = dv.getFloat32(o + 20 + 4 * k, true);
+      out[i] = m;
     }
     return out;
   }

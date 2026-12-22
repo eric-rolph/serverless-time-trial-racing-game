@@ -37,7 +37,7 @@ In the browser, open **I → Sound → Play preview** to hear a launch, shifts, 
 
 ### Drive in the wet
 
-On the practice grid choose **Surface** to switch between **Dry** and **Wet**. This reloads the session and disarms force feedback. Wet laps have separate records, sectors and ghosts. The weekly referee stays dry.
+On the practice grid choose **Surface** to switch between **Dry** and **Wet**. This reloads the session and disarms force feedback. Wet laps have separate records, sectors and ghosts. The referee's circuit is always dry.
 
 Brake earlier in rain. The polished line, white edge paint, kerbs and standing water reduce grip by different amounts at each contact patch. The rain guide uses an earlier braking point. The water pattern is fixed during a session. See [surface equations and limits](docs/ROAD-SURFACE.md#7-wet-practice) and [tire dynamics](docs/TIRE-MODEL.md).
 
@@ -51,7 +51,7 @@ The cockpit uses a single rear camera shared between the mirrors. The update rat
 
 ### Choose a practice circuit
 
-**Circuits** opens the local practice layouts. Falcon Park is a 1.876 km clockwise club circuit with a tight double hairpin. Copper Ridge is a 4.159 km counterclockwise layout with a long straight and flowing esses. The middle option uses Summit Crest or the staged weekly track. Each layout has a separate personal best, splits and ghost. Practice allows five minutes per lap. The weekly referee retains its three-minute limit.
+**Circuits** opens the local practice layouts. Falcon Park is a 1.876 km clockwise club circuit with a tight double hairpin. Copper Ridge is a 4.159 km counterclockwise layout with a long straight and flowing esses. The middle option uses Summit Crest or the staged rotation track. Each layout has a separate personal best, splits and ghost. Practice allows five minutes per lap. A lap for the leaderboard keeps its three-minute limit.
 
 Use `python trackgen/generate_practice.py` to rebuild the two fixed circuits and `python trackgen/test_practice.py` to verify geometry and clearance. With `worker/assets/sim.wasm` present, the test also drives both laps and checks their replay hashes.
 
@@ -135,7 +135,7 @@ uv run --python 3.13 --with bpy==5.3.1 tools/blender/ar01.py --export-only
 
 The exporter uses the saved Blender file. The optional `--rebuild` flag replaces it with the procedural source. Keep custom edits backed up before using that flag.
 
-The browser derives each fictional venue name from the circuit hash. The map, length and sector boundaries come from the track file. Turn counts, braking boards and visible rubber buildup use curvature estimates. Weather and the added perimeter fencing are visual effects. This browser update leaves the physics binary, referee protocol and native renderer unchanged.
+Generated circuits carry their own fictional name; older track files get a stable one from the circuit hash. The map, length and sector boundaries come from the track file. Turn counts, braking boards and visible rubber buildup use curvature estimates. Weather and the added perimeter fencing are visual effects.
 
 ## Architecture
 
@@ -153,7 +153,7 @@ wheel/pedals/keyboard
   → Cloudflare KV global leaderboard + downloadable ghost replays
 ```
 
-Every Monday at 00:00 UTC, a GitHub Actions workflow generates a fresh seeded v2 clothoid procedural circuit (with C1 cosine terrain aprons, collision props, and automated apron/prop clearance verification), validates raceability with the headless autopilot, compiles the canonical kernel, and redeploys the Worker worldwide.
+Every three days at 00:00 UTC, a GitHub Actions workflow compiles the canonical kernel, designs a fresh circuit from the date (with terrain aprons, collision props, and automated apron/prop clearance verification), drives a full lap among the real world objects as a gate, and redeploys the Worker worldwide.
 
 ## Highlights
 
@@ -163,7 +163,8 @@ Every Monday at 00:00 UTC, a GitHub Actions workflow generates a fresh seeded v2
 - **Browser sound** in `worker/public/js/audio.js` and `combustion.js` uses a four-cylinder pressure model with separate exhaust and induction paths. AudioWorklet runs at the device sample rate. Browsers without worklet support use synchronized loops synthesized locally by the same model. With practice running locally and Chrome and the tools dependencies installed, `npm run test:sound --prefix tools` renders both versions offline.
 - The **APEX HUD** shows your gap, sector progress, optimal time and heading. Press **T** to toggle pedal and steering traces, tire plots, the force feedback meter and the G-force display. Press **X** to export a lap to CSV.
 - **Native Rust `wgpu` Client & DirectInput8 FFB (`client/`):** Cook-Torrance GGX PBR shader + full-screen physical atmospheric sky pass + ACES Filmic tone mapping, sculpted 3-material open-wheeler, multi-camera (`C`: chase / cockpit / bumper), speed-reactive FOV, native ultrawide (`21:9` / `32:9`), and DirectInput8 constant-force FFB with standstill attenuation and soft-knee non-clipping limiting.
-- **Seeded v2 Clothoid Circuit Composer (`trackgen/`):** Deterministic archetype-based clothoid composer (`--circuit seeded --seed <N>`) with exact 360° heading closure, POCS loop closure, CW/CCW mirroring, C1 elevation anchors + corkscrew drops, fold-capped C1 cosine terrain aprons, tire/Armco collision props, and zero-tolerance mesh/prop verification (`check_apron.py`).
+- **Circuit designer (`trackgen/`):** `--circuit designer --seed <N> --variant <0-5>` draws a circuit of a given character (street, stadium, power, technical, flowing, mountain), the land around it, spectator banks, camp terraces, barriers and a fictional name from one seed. `tools/track_gate.mjs` then drives it with the real kernel among the real world objects and rejects anything that cannot be raced. See [terrain and track design](docs/TERRAIN.md).
+- **Older clothoid composer:** `--circuit seeded --seed <N>` with exact 360° heading closure, POCS loop closure, CW/CCW mirroring, C1 elevation anchors + corkscrew drops, fold-capped C1 cosine terrain aprons, tire/Armco collision props, and zero-tolerance mesh/prop verification (`check_apron.py`).
 
 ## Layout
 
@@ -172,7 +173,7 @@ Every Monday at 00:00 UTC, a GitHub Actions workflow generates a fresh seeded v2
 | `physics/` | C17 deterministic kernel: Box3D + N=16 brush tires + 2-node thermal + 1600 Hz quarter-car suspension + 6-speed drivetrain + softbody damage |
 | `client/` | Rust: `wasmtime` host, 400 Hz accumulator loop, Cook-Torrance PBR `wgpu` renderer, 1 kHz input polling, DirectInput8 FFB, Ed25519 signing |
 | `worker/` | Cloudflare Worker referee (Ed25519 → multi-channel Anti-TAS → V8 `sim.wasm` replay → KV leaderboard) + self-contained Three.js PBR web client |
-| `trackgen/` | Python: seeded v2 clothoid circuit composer, C1 terrain aprons, collision props, `check_apron.py` verifier, TRK1 v2 packer |
+| `trackgen/` | Python: circuit designer with its own land, spectator banks and barriers; the older clothoid composer; `check_apron.py` verifier, TRK1 v2 packer |
 | `docs/` | ARCHITECTURE, CONTRACTS (binding ABI & binary formats), APEX design spec, TIRE-MODEL, DRIVETRAIN, TERRAIN, FFB, SOFTBODY |
 
 ## Live deployment
@@ -185,11 +186,12 @@ Every Monday at 00:00 UTC, a GitHub Actions workflow generates a fresh seeded v2
 ## Quick start
 
 ```sh
-# 1. Generate and verify a seeded v2 clothoid circuit
+# 1. Design, check and pack a circuit
 cd trackgen && pip install -r requirements.txt
-python generate_track.py --circuit seeded --seed 902630 --out-dir ../assets/tracks/dev
+python generate_track.py --circuit designer --seed 916937 --out-dir ../assets/tracks/dev
 python check_apron.py ../assets/tracks/dev/track.json
 python pack_track.py ../assets/tracks/dev/track.json
+cd .. && node tools/practice.mjs --track assets/tracks/dev/track.bin   # drive it
 
 # 2. Build the physics kernel to wasm (needs emsdk on PATH)
 bash physics/build_wasm.sh && node physics/tests/wasm_smoke.mjs
@@ -210,6 +212,8 @@ cd worker && npm ci
 npm run check && npm test
 npx wrangler deploy   # needs CLOUDFLARE_API_TOKEN; assets/ staged by CI
 ```
+
+`worker/assets/` is not in git. Before deploying by hand, copy the circuit of the current period there (`assets/tracks/rot-<seed>/track.bin`), or the site switches to whatever was staged last. The rotation workflow does this for you: run it with `redeploy` to put new code live with the circuit that is already committed.
 
 ## Honest threat model
 

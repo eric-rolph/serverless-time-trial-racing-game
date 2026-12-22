@@ -662,7 +662,7 @@ export async function generateAIGrid(
   // Quantized KV cache key so standard presets reuse Workers AI rosters at 0 Neurons!
   const skillBand = Math.round(baseSkill * 25); // 4% buckets
   const cacheSig = await sha256Hex(
-    `grid-v2|${req.trackHash ?? "default"}|${rivalCount}|${req.skillMode ?? "adaptive"}|${skillBand}|${aggPreset}|${req.wet ? 1 : 0}`,
+    `grid-v3|${req.trackHash ?? "default"}|${rivalCount}|${req.skillMode ?? "adaptive"}|${skillBand}|${aggPreset}|${req.wet ? 1 : 0}`,
   );
   const cacheKey = `ai_grid_v2:${cacheSig.slice(0, 24)}`;
 
@@ -693,11 +693,12 @@ export async function generateAIGrid(
   }
 
   const baseline = buildDeterministicGrid(req, reservation.budget);
+  // The answer is cached and served to everyone, so no free text from the request goes into the prompt
   const prompt = [
-    `Create ${rivalCount} realistic, self-preserving open-wheel Formula AI rival drivers for a motorsport race on "${req.trackName ?? "Apex Circuit"}" (${Math.round(req.circuitLengthM ?? 3000)}m, ${req.circuitTurns ?? 12} turns, ${req.wet ? "WET" : "DRY"}).`,
+    `Create ${rivalCount} realistic, self-preserving open-wheel Formula AI rival drivers for a motorsport race on a closed circuit (${Math.round(clamp(Number(req.circuitLengthM ?? 3000) || 3000, 500, 20_000))}m, ${Math.round(clamp(Number(req.circuitTurns ?? 12) || 12, 1, 60))} turns, ${req.wet ? "WET" : "DRY"}).`,
     `Mode: ${req.skillMode ?? "adaptive"} (base pace ${baseSkill.toFixed(2)}), aggression setting: ${aggPreset}.`,
     req.playerProfile?.bestLapMs
-      ? `Human best lap: ${(req.playerProfile.bestLapMs / 1000).toFixed(2)}s, gearbox: ${req.playerProfile.preferredTransmission ?? "auto"}.`
+      ? `Human best lap: ${(req.playerProfile.bestLapMs / 1000).toFixed(2)}s, gearbox: ${req.playerProfile.preferredTransmission === "manual" ? "manual" : "auto"}.`
       : `Human telemetry: first session on this grid.`,
     `Give each driver a realistic international name (no copyrighted F1 names), 3-letter code, motorsport team, skillOffset in [-0.045,0.045], realistic open-wheel aggression in [0.22,0.65], high self-preservation caution in [0.72,0.96], awareness in [0.78,0.98], optimism/smoothness/defensiveBias/draftingAffinity in [0.25,0.94], style, and a short 6-word bio emphasizing clean racecraft. Keep trackBrief and raceEngineerIntro under 14 words each.`,
   ].join(" ");

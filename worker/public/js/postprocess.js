@@ -1666,18 +1666,20 @@ void main() {
     float shThresh = 0.15 * shRefZ;
     vec3 shAccum = vec3(0.0);
     float shWSum = 0.0;
+    vec4 shNear = vec4(0.0);
+    float shBest = 1e9;
     for (int si = 0; si < 5; ++si) {
       vec4 tap = textureLod(uShafts, clamp(vUv + sOffs[si], vec2(0.001), vec2(0.999)), 0.0);
       float dDiff = abs(shRefZ - tap.a);
+      if (dDiff < shBest) { shBest = dDiff; shNear = tap; }
       if (dDiff <= shThresh) {
         float bw = sWeights[si] * (1.0 - smoothstep(shThresh * 0.55, shThresh, dDiff));
         shAccum += tap.rgb * bw;
         shWSum += bw;
       }
     }
-    if (shWSum > 0.01) {
-      shafts = shAccum / shWSum;
-    }
+    // Thin things (fence posts, twigs) have no tap of their own depth: take the nearest one, cut to the air in front of them
+    shafts = shWSum > 0.01 ? shAccum / shWSum : shNear.rgb * min(1.0, shRefZ / max(shNear.a, 0.05));
   }
 
   // Pre-baked procedural 256² optical lens-dirt / bokeh flare modulated by bloomWide + shafts
@@ -2538,6 +2540,22 @@ export class PostProcessPipeline {
     this._fsMesh.material = material;
     this.renderer.setRenderTarget(target);
     this.renderer.render(this._fsScene, this._fsCam);
+  }
+
+  /** Ask the driver for the programs of every pass without running one. */
+  queuePrograms() {
+    const r = this.renderer, was = r.getRenderTarget(), worn = this._fsMesh.material;
+    try {
+      for (const material of [this._brightMat, this._downMat, this._upMat, this._aoMat, this._aoBlurMat, this._ssrMat, this._shaftMat, this._expMat, this._compMat]) {
+        if (!material) continue;
+        r.setRenderTarget(material === this._compMat ? null : this._sceneRT);
+        this._fsMesh.material = material;
+        r.compile(this._fsScene, this._fsCam);
+      }
+    } finally {
+      this._fsMesh.material = worn;
+      r.setRenderTarget(was);
+    }
   }
 
   get enabled() { return this._enabled; }

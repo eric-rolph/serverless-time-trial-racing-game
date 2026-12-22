@@ -25,6 +25,7 @@ add_library(sim STATIC
     src/sim.c
     src/road.c
     src/vehicle.c
+    src/crash.c
     src/wasm_api.c
 )
 target_include_directories(sim PUBLIC include)
@@ -77,6 +78,14 @@ target_link_libraries(test_damage PRIVATE sim)
 target_include_directories(test_damage PRIVATE src)
 set_target_properties(test_damage PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES)
 add_test(NAME damage COMMAND test_damage)
+
+# test_crash: crush contacts (deceleration, damage, graze), MOVABLE colliders
+# (momentum, rest, reset), tunnelling and pile-up determinism
+# (docs/SOFTBODY.md Phase 3).
+add_executable(test_crash tests/test_crash.c tests/make_test_track.c)
+target_link_libraries(test_crash PRIVATE sim)
+set_target_properties(test_crash PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES)
+add_test(NAME crash COMMAND test_crash)
 
 # test_track_v2 covers the TRK1 v2 format (static props, CONTRACTS §8), the
 # off-corridor grass fallback (docs/ROAD-SURFACE.md §6) and the off-corridor
@@ -131,6 +140,7 @@ if (UNIX)
     target_link_libraries(test_tire PRIVATE m)
     target_link_libraries(test_road PRIVATE m)
     target_link_libraries(test_suspension PRIVATE m)
+    target_link_libraries(test_crash PRIVATE m)
     target_link_libraries(test_damage PRIVATE m)
     target_link_libraries(test_track_v2 PRIVATE m)
     target_link_libraries(test_drivetrain PRIVATE m)

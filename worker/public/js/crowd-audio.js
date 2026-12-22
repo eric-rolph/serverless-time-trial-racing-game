@@ -1,5 +1,5 @@
 // Real-time procedural stadium crowd cheer & grandstand atmosphere DSP.
-// Runs in AudioWorklet ("ar01-crowd") and standalone JS (fallback & tests).
+// Runs in AudioWorklets ("ar01-crowd", "ar01-crowd-places") and standalone JS (fallback & tests).
 //
 // Acoustic architecture (48 kHz & sample-rate-invariant 32-96 kHz):
 //   1. Multi-voice glottal-jittered human vocal chorus (10 staggered baritone/tenor/alto
@@ -1007,6 +1007,579 @@ export class CrowdCheerSynth {
   }
 }
 
+// ---------------------------------------------------------------------------------- voices from a place
+//
+// The synth above is the sea of a full grandstand, in stereo, from everywhere. What follows is the people you can
+// point at: the stand you roll past, the bank, the camp behind the fence. A bank of made-up talk, laughter, gasps
+// and screams is synthesised once, a little at a time, from a glottal pulse and a moving vocal tract. The places
+// then play it as many people: every use has its own speed (so its own throat and age), start and strength.
+
+const VOICE = Object.freeze({
+  CHAT: 0, LAUGH: 1, WORRY: 2, SHOUT: 3, SCREAM: 4, OOH: 5, GASP: 6, AWW: 7, WOO: 8, CLAP: 9, WHISTLE: 10, PHEW: 11,
+});
+// [kind, 0 man 1 woman 2 child, seconds], in the order they are made: talk first, it is needed at once
+const BANK = Object.freeze([
+  [0, 0, 1.9], [0, 1, 1.8], [5, 1, 1.25], [6, 1, 0.62], [4, 1, 1.25], [9, 0, 0.075], [9, 1, 0.07], [0, 0, 2.1], [0, 1, 2.0],
+  [2, 1, 1.6], [2, 0, 1.6], [4, 0, 1.1], [4, 1, 0.8], [5, 0, 1.3], [6, 0, 0.7], [9, 0, 0.08], [9, 1, 0.065], [1, 1, 1.15],
+  [1, 0, 1.3], [0, 2, 1.7], [4, 2, 1.0], [4, 1, 1.45], [5, 1, 1.1], [7, 0, 1.4], [7, 1, 1.35], [8, 1, 1.1], [8, 0, 1.15],
+  [9, 0, 0.07], [9, 1, 0.08], [2, 1, 1.5], [2, 0, 1.7], [3, 0, 0.7], [3, 1, 0.65], [4, 0, 1.3], [4, 1, 1.05], [5, 0, 1.2],
+  [6, 1, 0.55], [0, 1, 1.8], [0, 0, 1.8], [1, 2, 1.0], [8, 2, 0.9], [8, 1, 1.25], [11, 0, 0.8], [11, 1, 0.75], [10, 0, 0.9],
+  [10, 1, 0.8], [5, 1, 1.4], [4, 1, 1.6], [3, 0, 0.8], [7, 1, 1.2],
+]);
+// First three formants of a man's vowels: a e i o u uh ae aw
+const VOWELS = Object.freeze([
+  [730, 1090, 2440], [530, 1840, 2480], [290, 2250, 2980], [560, 850, 2400], [320, 860, 2240], [500, 1480, 2500], [660, 1720, 2410], [590, 900, 2450],
+]);
+const TRACT = Object.freeze([1, 1.17, 1.36]);
+const PITCH = Object.freeze([118, 212, 292]);
+
+class PlaceRng {
+  constructor(seed) { this.s = seed >>> 0 || 1; }
+  u() {
+    let x = this.s;
+    x ^= x << 13; x ^= x >>> 17; x ^= x << 5;
+    this.s = x >>> 0;
+    return this.s / 4294967296;
+  }
+  r(a, b) { return a + (b - a) * this.u(); }
+}
+
+/** Makes the recordings nobody made. `step(n)` advances by n samples; `finish()` does all of it. */
+export class VoiceBank {
+  constructor(rate = 24000, seed = 0x6d2b79f5) {
+    this.rate = rate;
+    this.rng = new PlaceRng(seed);
+    this.clips = BANK.map(([kind, who, sec]) => ({ kind, who, data: new Float32Array(Math.round(sec * rate)), ready: false }));
+    this.byKind = Array.from({ length: 12 }, () => []);
+    this.at = 0; this.pos = 0;
+    this.f = [new Biquad(), new Biquad(), new Biquad(), new Biquad(), new Biquad()];
+    this.syl = Array.from({ length: 16 }, () => ({ t0: 0, t1: 0, v: 0, v2: 0, c: 0, up: 1, amp: 1 }));
+    this.nSyl = 0;
+    this.F = new Float64Array(3);
+    this.c = { f0: 120, av: 0, ah: 0, af: 0, rough: 0, press: 0.4 };
+    this.ph = 0; this.am = 0; this.jit = 0; this.lp = 0; this.sine = 0; this.oAv = 0; this.oAh = 0; this.oAf = 0; this.fric = 3800;
+    this.bend = 0; this.wantBend = 0; this.tear = 0; this.amHz = 60;
+    this.done = false;
+  }
+
+  finish() { while (!this.done) this.step(4096); return this; }
+
+  step(n) {
+    while (n > 0 && !this.done) {
+      const clip = this.clips[this.at];
+      if (this.pos === 0) this._plan(clip);
+      const m = Math.min(n, clip.data.length - this.pos);
+      this._make(clip, this.pos, m);
+      this.pos += m; n -= m;
+      if (this.pos >= clip.data.length) {
+        this._trim(clip);
+        this.byKind[clip.kind].push(this.at);
+        clip.ready = true;
+        this.pos = 0;
+        this.done = ++this.at >= this.clips.length;
+      }
+    }
+  }
+
+  _plan(clip) {
+    const R = this.rng, dur = clip.data.length / this.rate, k = clip.kind;
+    this.base = PITCH[clip.who] * R.r(0.88, 1.16);
+    this.size = TRACT[clip.who] * R.r(0.95, 1.05);
+    this.kindA = R.u(); this.kindB = R.u(); this.kindC = R.u();
+    this.ph = 0; this.am = 0; this.lp = 0; this.sine = 0; this.oAv = this.oAh = this.oAf = 0; this.jit = 0;
+    this.bend = 0; this.wantBend = 0; this.tear = 0;
+    for (const f of this.f) f.reset();
+    this.nSyl = 0;
+    const v0 = VOWELS[k === VOICE.OOH || k === VOICE.WOO ? 4 : 5];
+    for (let j = 0; j < 3; j++) this.F[j] = v0[j];
+    if (k === VOICE.CHAT || k === VOICE.WORRY || k === VOICE.SHOUT || k === VOICE.LAUGH) {
+      const slow = k === VOICE.WORRY ? 1.22 : 1;
+      let t = 0.02;
+      while (t < dur - 0.16 && this.nSyl < 16) {
+        const s = this.syl[this.nSyl++];
+        const len = k === VOICE.LAUGH ? R.r(0.175, 0.205) : R.r(0.12, 0.235) * slow;
+        s.t0 = t; s.t1 = Math.min(dur - 0.05, t + len);
+        s.v = k === VOICE.LAUGH ? (this.kindA < 0.5 ? 0 : 5) : (R.u() * 8) | 0;
+        s.v2 = k === VOICE.LAUGH ? s.v : R.u() < 0.35 ? (R.u() * 8) | 0 : s.v;
+        s.c = k === VOICE.LAUGH ? 4 : (R.u() * 4) | 0; // none, stop, hiss, hum, breath
+        s.up = k === VOICE.LAUGH ? 1.5 - 0.075 * this.nSyl : k === VOICE.SHOUT ? R.r(1.75, 2.3) : 1 + R.r(-0.09, k === VOICE.WORRY ? 0.1 : 0.32);
+        s.amp = k === VOICE.LAUGH ? Math.max(0.25, 1.05 - 0.13 * this.nSyl) : R.r(0.55, 1);
+        t += len + (k !== VOICE.LAUGH && R.u() < 0.17 ? R.r(0.12, 0.3) : 0);
+      }
+    }
+  }
+
+  /** What the voice is doing at time t: pitch, buzz, breath, hiss, and where the tongue is heading. */
+  _control(clip, t, dt) {
+    const c = this.c, dur = clip.data.length / this.rate, k = t / dur, kind = clip.kind, F = this.F;
+    let va = 5, vb = 5, mix = 0, glide = 0.026;
+    c.av = 0; c.ah = 0; c.af = 0; c.rough = 0; c.press = 0.35;
+    const rise = (a) => Math.min(1, t / a), out = (a) => clamp((dur - 0.012 - t) / a, 0, 1);
+    switch (kind) {
+      case VOICE.CHAT: case VOICE.WORRY: case VOICE.SHOUT: case VOICE.LAUGH: {
+        let s = null;
+        for (let i = 0; i < this.nSyl; i++) if (t >= this.syl[i].t0 && t < this.syl[i].t1) { s = this.syl[i]; break; }
+        const fall = kind === VOICE.WORRY ? 1.02 - 0.06 * k : kind === VOICE.SHOUT ? 1.06 - 0.3 * k * k : 1.12 - 0.26 * k;
+        if (!s) { c.f0 = this.base * fall; break; }
+        const p = (t - s.t0) / (s.t1 - s.t0);
+        va = s.v; vb = s.v2; mix = p;
+        c.f0 = this.base * fall * (1 + (s.up - 1) * Math.sin(Math.PI * Math.min(1, 0.15 + p)));
+        const lead = s.c === 0 ? 0.08 : s.c === 3 ? 0.22 : 0.3;
+        const body = p < lead ? 0 : Math.sin(Math.PI * Math.pow((p - lead) / (1 - lead), 0.7));
+        c.av = s.amp * Math.pow(Math.max(0, body), 0.55);
+        if (p < lead) {
+          if (s.c === 1) c.af = p > lead * 0.62 ? 0.36 * s.amp : 0;        // closed, then a small burst
+          else if (s.c === 2) c.af = 0.2 * s.amp * Math.sin(Math.PI * p / lead);
+          else if (s.c === 3) { c.av = 0.3 * s.amp; va = vb = 2; }
+          else if (s.c === 4) c.ah = 0.9 * s.amp * Math.sin(Math.PI * p / lead);
+        }
+        if (kind === VOICE.WORRY) { c.ah += 0.32 * c.av; c.av *= 0.72; c.press = 0.2; }
+        if (kind === VOICE.SHOUT) { c.press = 0.85; c.rough = 0.12; }
+        if (kind === VOICE.LAUGH) { c.ah += 0.2 * c.av; c.press = 0.5; }
+        break;
+      }
+      case VOICE.SCREAM: { // open mouth, far above the speaking voice, the cords half out of control
+        const top = clip.who === 0 ? 560 + 260 * this.kindA : 880 + 520 * this.kindA;
+        const shape = this.kindB < 0.4 ? (t < 0.09 ? 0.72 + 3.1 * t : 1 - 0.3 * Math.pow(k, 1.7))   // jumps up, sags
+          : this.kindB < 0.75 ? 0.8 + 0.26 * Math.sin(Math.PI * Math.pow(k, 0.8))                   // swells over the top
+            : (k < 0.42 ? 0.86 + 0.2 * k : 1.08 - 0.42 * (k - 0.42));                             // breaks, tries again
+        // The pitch wanders, and now and then the cords drop to half speed: the tearing edge of a real scream
+        const R = this.rng;
+        if (R.u() < dt * 7) this.wantBend = R.r(-0.13, 0.12);
+        this.bend += (this.wantBend - this.bend) * (1 - Math.exp(-dt / 0.06));
+        if (this.tear > 0) this.tear -= dt; else if (t > 0.12 && R.u() < dt * 2.2 * this.kindC) this.tear = R.r(0.05, 0.16);
+        c.f0 = top * shape * (1 + this.bend + 0.012 * Math.sin(t * TWO_PI * (5 + 2 * this.kindC))) * (this.tear > 0 ? 0.5 : 1);
+        const gap = this.kindB >= 0.75 && k > 0.38 && k < 0.45 ? 0.12 : 1;
+        c.av = Math.pow(rise(0.045), 0.7) * Math.pow(out(0.12 + 0.35 * this.kindC), 0.8) * gap;
+        c.ah = 0.28 * c.av; c.rough = 0.25 + 0.5 * this.kindC * Math.min(1, t / 0.2) + (this.tear > 0 ? 0.25 : 0); c.press = 0.95;
+        va = 0; vb = 6; mix = k; glide = 0.05;
+        break;
+      }
+      case VOICE.OOH: // round lips, sliding down
+        c.f0 = this.base * (1.28 + 0.16 * this.kindA) * (t < 0.12 ? 0.86 + 1.15 * t : 1 - 0.36 * Math.pow(k, 1.3));
+        c.av = Math.pow(rise(0.075), 1.2) * Math.pow(1 - k, 0.75); c.ah = 0.16 * c.av;
+        va = 4; vb = 3; mix = Math.min(1, k * 1.6); glide = 0.07;
+        break;
+      case VOICE.AWW:
+        c.f0 = this.base * (1.12 + 0.1 * this.kindA) * (1 - 0.34 * k);
+        c.av = Math.pow(rise(0.1), 1.2) * Math.pow(1 - k, 0.8); c.ah = 0.14 * c.av;
+        va = 7; vb = 3; mix = k; glide = 0.08;
+        break;
+      case VOICE.GASP: { // air rushing in: swells and is cut off
+        const e = Math.pow(k, 0.6) * out(0.05);
+        c.f0 = this.base * 2.1; c.ah = 1.1 * e; c.af = 0.22 * e; c.av = 0.12 * e * (this.kindA > 0.5 ? 1 : 0);
+        va = 5; vb = 0; mix = k; glide = 0.05;
+        break;
+      }
+      case VOICE.WOO:
+        c.f0 = this.base * (1.7 + 0.75 * Math.sin(Math.PI * Math.pow(k, 0.62)));
+        c.av = Math.pow(rise(0.07), 1.1) * Math.pow(out(0.4), 0.8); c.ah = 0.12 * c.av; c.press = 0.65; c.rough = 0.08;
+        va = 4; vb = this.kindA < 0.5 ? 4 : 0; mix = k; glide = 0.07;
+        break;
+      case VOICE.PHEW:
+        c.f0 = this.base; c.ah = 0.95 * rise(0.03) * Math.pow(1 - k, 1.5); c.af = 0.2 * c.ah;
+        va = 5; vb = 4; mix = Math.min(1, k * 1.8); glide = 0.06;
+        break;
+    }
+    const a = 1 - Math.exp(-dt / glide), A = VOWELS[va], B = VOWELS[vb];
+    for (let j = 0; j < 3; j++) F[j] += (A[j] + (B[j] - A[j]) * clamp(mix, 0, 1) - F[j]) * a;
+  }
+
+  _make(clip, from, n) {
+    const sr = this.rate, R = this.rng, d = clip.data, c = this.c;
+    if (clip.kind === VOICE.CLAP || clip.kind === VOICE.WHISTLE) { this._simple(clip, from, n); return; }
+    const H = 32, dt = H / sr;
+    for (let i = from; i < from + n;) {
+      const hop = Math.min(from + n - i, H - (i % H));
+      if (i % H === 0) {
+        this._control(clip, i / sr, dt);
+        this.jit += (R.u() * 2 - 1 - this.jit) * 0.35;
+        const s = this.size, open = clip.kind === VOICE.SCREAM ? 1.3 : 1;
+        this.f[0].setBandpass(this.F[0] * s * open, clip.kind === VOICE.SCREAM ? 3 : 5, sr);
+        this.f[1].setBandpass(this.F[1] * s, 8, sr); this.f[2].setBandpass(this.F[2] * s, 10, sr);
+        this.f[3].setBandpass(Math.min(sr * 0.42, 3500 * s), 9, sr);
+        if (i === 0) this.fric = R.r(3000, 6800);
+        this.f[4].setBandpass(Math.min(sr * 0.42, this.fric), 1.1, sr);
+        this.amHz = R.r(38, 82);
+      }
+      const step = (c.f0 * (1 + this.jit * (0.012 + 0.035 * c.rough))) / sr;
+      const b = 0.25 + 0.6 * c.press, bite = clip.kind === VOICE.SCREAM ? 1.9 : 1;
+      const cut = 0.1 + 0.85 * c.press; // a pressed voice closes its cords hard: brighter
+      for (let j = 0; j < hop; j++, i++) {
+        this.ph += step; if (this.ph >= 1) this.ph -= 1;
+        this.am += this.amHz / sr; if (this.am >= 1) this.am -= 1;
+        const p = this.ph;
+        const g = p < 0.4 ? Math.sin(Math.PI * p / 0.4) * 0.5 : p < 0.56 ? -1.25 * Math.sin(Math.PI * (p - 0.4) / 0.32) : 0;
+        this.lp += (g - this.lp) * cut;
+        const w = R.u() * 2 - 1;
+        this.oAv += (c.av - this.oAv) * 0.01; this.oAh += (c.ah - this.oAh) * 0.01; this.oAf += (c.af - this.oAf) * 0.02;
+        const rough = 1 - c.rough * (0.5 + 0.5 * Math.sin(TWO_PI * this.am) + 0.35 * w * w);
+        const x = this.lp * this.oAv * rough + w * 0.22 * this.oAh;
+        d[i] = this.f[0].tick(x) - this.f[1].tick(x) * (0.55 + 0.35 * b) + this.f[2].tick(x) * (0.24 + 0.5 * b) * bite
+          - this.f[3].tick(x) * (0.1 + 0.42 * b) + this.f[4].tick(w) * 0.5 * this.oAf;
+      }
+    }
+  }
+
+  _simple(clip, from, n) {
+    const sr = this.rate, R = this.rng, d = clip.data;
+    if (from === 0) {
+      this.f[0].setBandpass((clip.who ? 1350 : 930) * (0.85 + 0.35 * this.kindA), 1.8, sr);
+      this.f[1].setBandpass(3100 * (0.85 + 0.35 * this.kindB), 0.9, sr);
+    }
+    for (let i = from; i < from + n; i++) {
+      const t = i / sr, w = R.u() * 2 - 1;
+      if (clip.kind === VOICE.CLAP) { // palms, then the air under them
+        const e = Math.min(1, t / 0.0006) * Math.exp(-t / 0.0075);
+        d[i] = (this.f[0].tick(w) * 1.5 + this.f[1].tick(w) * 0.8 * Math.exp(-t / 0.003)) * e;
+      } else { // two fingers: up, over and away
+        const k = i / d.length, up = k < 0.35 ? k / 0.35 : 1;
+        const hz = 1500 + 1250 * this.kindA + 900 * Math.sin(Math.PI * 0.5 * up) - (k > 0.35 ? 700 * Math.pow((k - 0.35) / 0.65, 1.4) : 0);
+        this.sine += (TWO_PI * hz) / sr; if (this.sine > TWO_PI) this.sine -= TWO_PI;
+        const e = Math.min(1, t / 0.03) * Math.min(1, (1 - k) / 0.2);
+        d[i] = (Math.sin(this.sine) * (1 + 0.12 * w) + 0.06 * w) * e;
+      }
+    }
+  }
+
+  /** Same loudness for every clip, and silence at both ends. */
+  _trim(clip) {
+    const d = clip.data, edge = Math.min(48, d.length >> 2);
+    let e = 0, peak = 1e-6;
+    for (let i = 0; i < d.length; i++) { e += d[i] * d[i]; const a = Math.abs(d[i]); if (a > peak) peak = a; }
+    const g = Math.min(0.17 / Math.sqrt(e / d.length + 1e-12), 0.95 / peak);
+    for (let i = 0; i < d.length; i++) d[i] *= g * Math.min(1, i / edge, (d.length - 1 - i) / edge);
+  }
+}
+
+export const PLACE_VOICES = 4;
+const PLACE_GRAINS = 88;
+const PLACE_CHUNK = 64;
+/** Things a place can do all at once, in the order of their numbers. */
+export const PLACE_EVENTS = Object.freeze(["ooh", "gasp", "scream", "aww", "cheer", "relief", "shout"]);
+
+/** Up to four places full of people, each a mono signal. */
+export class CrowdPlacesSynth {
+  constructor(sampleRate = 48000, seed = 0x3ade68b1) {
+    const sr = this.sr = sampleRate >= 8000 && sampleRate <= 192000 ? sampleRate : 48000;
+    this.half = sr > 30000 ? sr / 2 : sr; // speech needs no more bandwidth than this
+    this.bank = new VoiceBank(this.half);
+    this.rng = new PlaceRng(seed);
+    this.clock = 0;
+    const G = PLACE_GRAINS;
+    this.gOn = new Uint8Array(G); this.gZone = new Uint8Array(G); this.gClip = new Uint8Array(G); this.gTalk = new Uint8Array(G);
+    this.gPos = new Float64Array(G); this.gRate = new Float64Array(G); this.gAmp = new Float64Array(G);
+    this.gEnv = new Float64Array(G); this.gUp = new Float64Array(G); this.gStop = new Uint8Array(G); this.gWait = new Int32Array(G);
+    this.live = 0; this.cur = 0;
+    this.last = new Int16Array(12).fill(-1); this.last2 = new Int16Array(12).fill(-1);
+    this.zones = Array.from({ length: PLACE_VOICES }, () => ({
+      size: 0, camp: false, murmur: 0, worry: 0, clap: 0, cheer: 0, cut: 12000, talk: 0, nextTalk: 0, nextClap: 0, nextCheer: 0, gulp: 0, gulpIn: 0, lp: 0, lp2: 0, hot: 0,
+    }));
+    this.buf = Array.from({ length: PLACE_VOICES }, () => new Float64Array(PLACE_CHUNK));
+  }
+
+  /** A slot now stands for another place. Whoever is still talking there fades within 50 ms. */
+  setZone(z, size, camp) {
+    const o = this.zones[z];
+    if (!o) return;
+    for (let i = 0; i < PLACE_GRAINS; i++) if (this.gOn[i] && this.gZone[i] === z) this.gStop[i] = 1;
+    o.size = clamp(safeNum(size), 0, 400); o.camp = !!camp;
+    o.nextTalk = 0.1; o.nextClap = 0; o.nextCheer = 0.3; o.gulp = 0;
+  }
+
+  setMood(z, murmur, worry, clap, cheer, cut) {
+    const o = this.zones[z];
+    o.murmur = clamp(safeNum(murmur), 0, 1); o.worry = clamp(safeNum(worry), 0, 1); o.clap = clamp(safeNum(clap), 0, 1.2);
+    o.cheer = clamp(safeNum(cheer), 0, 1.2); o.cut = clamp(safeNum(cut, 12000), 300, 16000);
+  }
+
+  _grain(z, kind, amp, wait, rate, from = 0, talk = 0) {
+    const have = this.bank.byKind[kind], R = this.rng;
+    if (!have.length || !(amp > 1e-3)) return false;
+    let i = this.cur, tries = PLACE_GRAINS;
+    while (this.gOn[i] && tries-- > 0) i = (i + 1) % PLACE_GRAINS;
+    if (this.gOn[i]) return false;
+    this.cur = (i + 1) % PLACE_GRAINS;
+    // Not the clip that was just used, nor the one before
+    let clip = have[(R.u() * have.length) | 0];
+    for (let k = 0; k < 4 && have.length > 2 && (clip === this.last[kind] || clip === this.last2[kind]); k++) clip = have[(R.u() * have.length) | 0];
+    this.last2[kind] = this.last[kind]; this.last[kind] = clip;
+    this.gOn[i] = 1; this.live++;
+    this.gZone[i] = z; this.gClip[i] = clip; this.gTalk[i] = talk; this.gStop[i] = 0;
+    this.gPos[i] = from * this.bank.clips[clip].data.length;
+    this.gRate[i] = (rate * this.half) / this.sr;
+    this.gAmp[i] = amp; this.gEnv[i] = from > 0 ? 0 : 1; this.gUp[i] = 1 / (0.02 * this.sr);
+    this.gWait[i] = Math.max(0, wait * this.sr) | 0;
+    return true;
+  }
+
+  /** One shared moment: `amount` 0..1.4, `delay` in seconds. The number of throats follows the size of the place. */
+  event(z, kind, amount, delay = 0) {
+    const o = this.zones[z], R = this.rng;
+    let a = clamp(safeNum(amount), 0, 1.4);
+    if (!o || !(o.size > 0) || a < 0.04) return;
+    const many = Math.sqrt(o.size); // 3 for a camp, 14 for a stand
+    a *= 1.2;
+    // A shock stops people in the middle of a sentence; it takes them a second or two to find words again
+    if (kind <= 2 && a > 0.4) { o.gulp = Math.min(1, a); o.gulpIn = delay; }
+    const each = (n, clip, amp, spread, lo, hi, skew = 1) => {
+      for (let i = 0; i < n; i++) this._grain(z, clip, amp * R.r(0.45, 1), delay + spread * Math.pow(R.u(), skew), R.r(lo, hi));
+    };
+    const n = (lo, hi) => Math.round(clamp(lo + many * a * 0.95, lo, hi));
+    switch (PLACE_EVENTS[kind]) {
+      case "ooh": each(n(2, 15), VOICE.OOH, 0.42 * a, 0.2, 0.82, 1.22); break;
+      case "gasp": each(n(2, 11), VOICE.GASP, 0.4 * a, 0.11, 0.85, 1.2); each(n(1, 6), VOICE.OOH, 0.26 * a, 0.25, 0.85, 1.2); break;
+      case "scream": // the first few at once, more as people see it, the last ones late
+        each(n(1, 5), VOICE.SCREAM, 0.6 * a, 0.22, 0.8, 1.24);
+        each(n(1, 8), VOICE.SCREAM, 0.42 * a, 2.6 * a, 0.76, 1.28, 1.5);
+        each(n(1, 5), VOICE.SHOUT, 0.36 * a, 2.2, 0.85, 1.2);
+        break;
+      case "aww": each(n(2, 13), VOICE.AWW, 0.4 * a, 0.28, 0.82, 1.2); break;
+      case "cheer": each(n(1, 10), VOICE.WOO, 0.4 * a, 0.9, 0.82, 1.24); each(n(1, 5), VOICE.SHOUT, 0.3 * a, 1.1, 0.85, 1.2); if (R.u() < 0.6 * a) each(1, VOICE.WHISTLE, 0.22 * a, 1.5, 0.85, 1.15); break;
+      case "relief": each(n(2, 10), VOICE.PHEW, 0.38 * a, 0.5, 0.85, 1.2); each(n(1, 5), VOICE.WOO, 0.24 * a, 1.6, 0.8, 1.15); break;
+      case "shout": each(n(1, 3), VOICE.SHOUT, 0.4 * a, 0.8, 0.85, 1.2); break;
+    }
+  }
+
+  get idle() {
+    if (this.live > 0) return false;
+    for (const o of this.zones) if (o.hot > 0 || (o.size > 0 && (o.murmur > 0.01 || o.clap > 0.01 || o.cheer > 0.01))) return false;
+    return true;
+  }
+
+  _spawn(z, dt) {
+    const o = this.zones[z], R = this.rng;
+    if (!(o.size > 0)) return;
+    if (o.gulp > 0 && (o.gulpIn -= dt) <= 0) {
+      for (let i = 0; i < PLACE_GRAINS; i++) if (this.gOn[i] && this.gTalk[i] && this.gZone[i] === z && R.u() < 0.85 * o.gulp) this.gStop[i] = 1;
+      o.nextTalk = 0.7 + 0.9 * o.gulp; o.gulp = 0;
+    }
+    // Conversations: as many as a real group that size has within earshot, never in step
+    o.nextTalk -= dt;
+    if (o.nextTalk <= 0 && o.murmur > 0.01) {
+      const want = clamp(0.7 + Math.sqrt(o.size) * 0.78, 1, 11) * (0.35 + 0.65 * o.murmur);
+      if (o.talk < want) {
+        const worried = R.u() < o.worry * 0.92;
+        const kind = worried ? VOICE.WORRY : R.u() < (o.camp ? 0.15 : 0.07) ? VOICE.LAUGH : VOICE.CHAT;
+        const amp = 0.33 * Math.sqrt(o.murmur) * R.r(0.35, 1);
+        const from = kind === VOICE.LAUGH ? 0 : R.r(0, 0.45);
+        if (this._grain(z, kind, amp, 0, R.r(0.84, 1.18), from, 1)) o.talk++;
+      }
+      o.nextTalk = R.r(0.03, 0.5) * (o.camp ? 2.4 : 1) / (0.35 + o.murmur);
+    }
+    if (o.clap > 0.02) {
+      const rate = clamp(o.size * 1.5, 6, 130) * Math.min(1, o.clap);
+      o.nextClap -= dt;
+      while (o.nextClap <= 0) {
+        this._grain(z, VOICE.CLAP, 0.62 * Math.sqrt(o.clap) * R.r(0.3, 1), Math.max(0, o.nextClap + dt), R.r(0.78, 1.3));
+        o.nextClap += -Math.log(1 - 0.999 * R.u()) / rate;
+      }
+    } else o.nextClap = 0;
+    if (o.cheer > 0.05) {
+      o.nextCheer -= dt;
+      if (o.nextCheer <= 0) {
+        this._grain(z, R.u() < 0.72 ? VOICE.WOO : R.u() < 0.7 ? VOICE.SHOUT : VOICE.WHISTLE, 0.32 * o.cheer * R.r(0.3, 1), 0, R.r(0.82, 1.24));
+        o.nextCheer = -Math.log(1 - 0.999 * R.u()) / (0.6 + 0.035 * Math.min(200, o.size) * o.cheer);
+      }
+    }
+  }
+
+  /** outs[z] mono per place. */
+  render(outs, n) {
+    for (let done = 0; done < n;) {
+      const m = Math.min(n - done, PLACE_CHUNK - (this.clock % PLACE_CHUNK));
+      if (this.clock % PLACE_CHUNK === 0) {
+        if (!this.bank.done) this.bank.step(PLACE_CHUNK * 3);
+        for (let z = 0; z < PLACE_VOICES; z++) this._spawn(z, PLACE_CHUNK / this.sr);
+      }
+      for (let z = 0; z < PLACE_VOICES; z++) this.buf[z].fill(0, 0, m);
+      const down = 1 / (0.05 * this.sr);
+      for (let i = 0; i < PLACE_GRAINS; i++) {
+        if (!this.gOn[i]) continue;
+        let j = 0;
+        if (this.gWait[i] > 0) {
+          if (this.gStop[i]) { this._end(i); continue; }
+          if (this.gWait[i] >= m) { this.gWait[i] -= m; continue; }
+          j = this.gWait[i]; this.gWait[i] = 0;
+        }
+        const d = this.bank.clips[this.gClip[i]].data, b = this.buf[this.gZone[i]], rate = this.gRate[i], amp = this.gAmp[i], end = d.length - 1;
+        let pos = this.gPos[i], env = this.gEnv[i];
+        const stop = this.gStop[i] === 1, up = this.gUp[i];
+        for (; j < m; j++) {
+          const k = pos | 0;
+          if (k >= end) break;
+          if (stop) env -= down; else if (env < 1) env = Math.min(1, env + up);
+          if (env <= 0) break;
+          const f = pos - k;
+          b[j] += (d[k] + (d[k + 1] - d[k]) * f) * amp * env;
+          pos += rate;
+        }
+        this.gPos[i] = pos; this.gEnv[i] = env;
+        if (j < m) this._end(i);
+      }
+      for (let z = 0; z < PLACE_VOICES; z++) {
+        const o = this.zones[z], b = this.buf[z], out = outs[z], k = 1 - Math.exp((-TWO_PI * Math.min(o.cut, this.sr * 0.42)) / this.sr);
+        let lp = o.lp, lp2 = o.lp2, peak = 0;
+        for (let j = 0; j < m; j++) {
+          lp += (b[j] - lp) * k; lp2 += (lp - lp2) * k;
+          const y = lp2 / Math.sqrt(1 + lp2 * lp2);
+          if (y > peak || -y > peak) peak = Math.abs(y);
+          if (out) out[done + j] = y;
+        }
+        o.hot = peak > 1e-6 ? 8 : Math.max(0, o.hot - 1);
+        if (o.hot === 0) { lp = 0; lp2 = 0; if (out && peak > 0) out.fill(0, done, done + m); }
+        o.lp = lp; o.lp2 = lp2;
+      }
+      this.clock += m; done += m;
+    }
+  }
+
+  _end(i) {
+    this.gOn[i] = 0; this.live--;
+    if (this.gTalk[i]) { const o = this.zones[this.gZone[i]]; if (o.talk > 0) o.talk--; }
+  }
+
+  clear() {
+    for (let i = 0; i < PLACE_GRAINS; i++) if (this.gOn[i]) this.gStop[i] = 1;
+  }
+}
+
+/** Where people stand, flattened from the zones of crowd-react's buildCrowdZones(). */
+export function crowdPlaces(zones) {
+  const list = [];
+  for (const s of zones?.stands || []) {
+    const area = 2 * s.halfL * Math.max(2, s.depth || 6);
+    list.push({ x: s.x, y: (s.y || 0) + (s.soft ? 1.6 : 3.2), z: s.z, rx: s.rx, rz: s.rz, fx: s.fx || 0, fz: s.fz || 0, half: Math.max(0, s.halfL * 0.85), back: Math.min(6, (s.depth || 6) * 0.4),
+      size: clamp(area * (s.soft ? 0.3 : 0.8), 8, 320), camp: false });
+  }
+  for (const f of zones?.fans || []) list.push({ x: f.x, y: (f.y || 0) + 1.6, z: f.z, rx: 1, rz: 0, fx: 0, fz: 0, half: 2, back: 0, size: 24, camp: false });
+  for (const c of zones?.camps || []) list.push({ x: c.x, y: (c.y || 0) + 1.4, z: c.z, rx: 1, rz: 0, fx: 0, fz: 0, half: 1.5, back: 0, size: 9, camp: true });
+  return list;
+}
+
+const PLACE_REACH = 190;
+
+/** Main-thread side: gives the four signals to the nearest places and sits them where they are. */
+export class CrowdPlaces {
+  constructor(ctx, dest) {
+    this.ctx = ctx; this.dest = dest;
+    this.node = new AudioWorkletNode(ctx, "ar01-crowd-places", {
+      numberOfInputs: 0, numberOfOutputs: PLACE_VOICES, outputChannelCount: new Array(PLACE_VOICES).fill(1),
+    });
+    const p = this.node.parameters;
+    this.slots = Array.from({ length: PLACE_VOICES }, (_, i) => {
+      const pan = ctx.createPanner();
+      pan.panningModel = "HRTF"; pan.distanceModel = "inverse"; pan.refDistance = 9; pan.rolloffFactor = 1; pan.maxDistance = 2000;
+      this.node.connect(pan, i);
+      return {
+        pan, on: false, place: -1, x: 0, y: 0, z: 0, d: 0, offAt: 0,
+        murmur: p.get(`murmur${i}`), worry: p.get(`worry${i}`), clap: p.get(`clap${i}`), cheer: p.get(`cheer${i}`), cut: p.get(`cut${i}`),
+      };
+    });
+    this.list = [];
+    this.dist = new Float64Array(0); this.rank = new Float64Array(0);
+    this.near = new Int32Array(PLACE_VOICES);
+  }
+
+  setPlaces(list) {
+    this.list = list || [];
+    this.dist = new Float64Array(this.list.length); this.rank = new Float64Array(this.list.length);
+    const t = this.ctx.currentTime;
+    for (let i = 0; i < PLACE_VOICES; i++) {
+      if (this.slots[i].place < 0) continue;
+      this.slots[i].place = -1; this.slots[i].offAt = t + 0.12;
+      this.node.port.postMessage({ k: "zone", z: i, size: 0, camp: false });
+    }
+  }
+
+  _nearest(p, x, z, out) {
+    const along = clamp((x - p.x) * p.rx + (z - p.z) * p.rz, -p.half, p.half);
+    out.x = p.x + p.rx * along + p.fx * p.back; out.z = p.z + p.rz * along + p.fz * p.back; out.y = p.y;
+  }
+
+  /** Once a frame. Amounts 0..1; `cockpit` 0..1 dulls everything. */
+  update(x, y, z, murmur, worry, clap, cheer, cockpit) {
+    const t = this.ctx.currentTime, L = this.list, near = this.near, slots = this.slots;
+    near.fill(-1);
+    for (let i = 0; i < L.length; i++) {
+      const p = L[i], along = clamp((x - p.x) * p.rx + (z - p.z) * p.rz, -p.half, p.half);
+      const d = this.dist[i] = Math.hypot(p.x + p.rx * along - x, p.z + p.rz * along - z);
+      if (d > PLACE_REACH) continue;
+      let rank = d;
+      for (let k = 0; k < PLACE_VOICES; k++) if (slots[k].place === i) rank = d * 0.78 - 4; // whoever is speaking keeps the floor
+      this.rank[i] = rank;
+      for (let k = 0; k < PLACE_VOICES; k++) {
+        if (near[k] >= 0 && rank >= this.rank[near[k]]) continue;
+        for (let m = PLACE_VOICES - 1; m > k; m--) near[m] = near[m - 1];
+        near[k] = i;
+        break;
+      }
+    }
+    for (let i = 0; i < PLACE_VOICES; i++) {
+      const s = slots[i];
+      if (s.place < 0) continue;
+      let kept = false;
+      for (let k = 0; k < PLACE_VOICES; k++) if (near[k] === s.place) { near[k] = -1; kept = true; break; }
+      if (!kept) { s.place = -1; s.offAt = t + 0.12; this.node.port.postMessage({ k: "zone", z: i, size: 0, camp: false }); }
+    }
+    for (let k = 0; k < PLACE_VOICES; k++) {
+      if (near[k] < 0) continue;
+      for (let i = 0; i < PLACE_VOICES; i++) {
+        const s = slots[i];
+        if (s.place >= 0 || t < s.offAt) continue;
+        s.place = near[k];
+        const p = L[s.place];
+        this.node.port.postMessage({ k: "zone", z: i, size: p.size, camp: p.camp });
+        this._nearest(p, x, z, s);
+        this._move(s, t, true);
+        if (!s.on) { s.on = true; s.pan.connect(this.dest); }
+        break;
+      }
+    }
+    for (let i = 0; i < PLACE_VOICES; i++) {
+      const s = slots[i];
+      if (s.place < 0) {
+        if (s.on && t > s.offAt + 1) { s.on = false; s.pan.disconnect(); }
+        continue;
+      }
+      const p = L[s.place];
+      this._nearest(p, x, z, s);
+      this._move(s, t, false);
+      const d = s.d = this.dist[s.place], edge = clamp((PLACE_REACH - d) / 50, 0, 1), k = (1 - 0.42 * cockpit) * edge;
+      this._set(s.murmur, murmur * k); this._set(s.worry, worry); this._set(s.clap, clap * k * (p.camp ? 0.6 : 1)); this._set(s.cheer, cheer * k);
+      this._set(s.cut, (12500 / (1 + d / 70)) * (1 - 0.72 * cockpit));
+    }
+  }
+
+  _set(param, v) { if (Math.abs(param.value - v) > 2e-3 * (1 + Math.abs(v))) param.value = v; }
+
+  _move(s, t, jump) {
+    const q = s.pan;
+    if (!q.positionX) { q.setPosition(s.x, s.y, s.z); return; }
+    if (jump) { q.positionX.cancelScheduledValues(t); q.positionY.cancelScheduledValues(t); q.positionZ.cancelScheduledValues(t);
+      q.positionX.setValueAtTime(s.x, t); q.positionY.setValueAtTime(s.y, t); q.positionZ.setValueAtTime(s.z, t); return; }
+    q.positionX.setTargetAtTime(s.x, t, 0.03); q.positionY.setTargetAtTime(s.y, t, 0.03); q.positionZ.setTargetAtTime(s.z, t, 0.03);
+  }
+
+  /**
+   * Everyone near does this. With `pos` only those who can see the place do, the nearest loudest; `reach` is the
+   * distance (m) at which half of it is left. Sound takes its time to arrive.
+   */
+  event(name, amount, pos = null, reach = 90, delay = 0) {
+    const kind = PLACE_EVENTS.indexOf(name);
+    if (kind < 0) return;
+    for (let i = 0; i < this.slots.length; i++) {
+      const s = this.slots[i];
+      if (s.place < 0) continue;
+      let a = amount;
+      if (pos) { const d = Math.hypot(pos.x - s.x, pos.z - s.z) / reach; a /= 1 + d * d; }
+      if (a > 0.05) this.node.port.postMessage({ k: "event", z: i, kind, amount: a, delay: delay + Math.min(0.6, s.d / 343) });
+    }
+  }
+
+  clear() { this.node.port.postMessage({ k: "clear" }); }
+}
+
 if (typeof AudioWorkletProcessor !== "undefined" && typeof registerProcessor !== "undefined") {
   class CrowdCheerProcessor extends AudioWorkletProcessor {
     static get parameterDescriptors() {
@@ -1039,4 +1612,41 @@ if (typeof AudioWorkletProcessor !== "undefined" && typeof registerProcessor !==
     }
   }
   registerProcessor("ar01-crowd", CrowdCheerProcessor);
+
+  /** One mono output per place. Messages: zone (who a slot stands for), event, clear, ready (build the bank at once). */
+  class CrowdPlacesProcessor extends AudioWorkletProcessor {
+    static get parameterDescriptors() {
+      const list = [];
+      for (let z = 0; z < PLACE_VOICES; z++) {
+        for (const name of ["murmur", "worry", "clap", "cheer"]) list.push({ name: name + z, defaultValue: 0, minValue: 0, maxValue: 1.2, automationRate: "k-rate" });
+        list.push({ name: `cut${z}`, defaultValue: 9000, minValue: 100, maxValue: 24000, automationRate: "k-rate" });
+      }
+      return list;
+    }
+    constructor() {
+      super();
+      this.synth = new CrowdPlacesSynth(sampleRate, (Math.random() * 0xffffffff) >>> 0);
+      this.names = Array.from({ length: PLACE_VOICES }, (_, z) => [`murmur${z}`, `worry${z}`, `clap${z}`, `cheer${z}`, `cut${z}`]);
+      this.outs = new Array(PLACE_VOICES).fill(null);
+      this.port.onmessage = (e) => {
+        const m = e.data;
+        if (m?.k === "zone") this.synth.setZone(m.z, m.size, m.camp);
+        else if (m?.k === "event") this.synth.event(m.z, m.kind, m.amount, m.delay);
+        else if (m?.k === "clear") this.synth.clear();
+        else if (m?.k === "ready") this.synth.bank.finish();
+      };
+    }
+    process(_inputs, outputs, p) {
+      const s = this.synth;
+      for (let z = 0; z < PLACE_VOICES; z++) {
+        const k = this.names[z];
+        s.setMood(z, p[k[0]][0], p[k[1]][0], p[k[2]][0], p[k[3]][0], p[k[4]][0]);
+        this.outs[z] = outputs[z]?.[0] || null;
+      }
+      if (s.bank.done && s.idle) return true;
+      s.render(this.outs, outputs[0][0].length);
+      return true;
+    }
+  }
+  registerProcessor("ar01-crowd-places", CrowdPlacesProcessor);
 }

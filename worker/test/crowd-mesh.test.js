@@ -1,0 +1,312 @@
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import * as THREE from "../public/vendor/three.module.js";
+import { CROWD_GLSL, createCrowdSystem, standAisles, standColumns } from "../public/js/crowd-mesh.js";
+
+beforeAll(() => {
+  // No 2D canvas here: the banners fall back to plain cloth.
+  globalThis.document ??= { createElement: () => ({ getContext: () => null }) };
+});
+
+const STAND = { base: [10, 2, -5], th: [1, 0, 0], sh: [0, 0, 1], out: 1, L: 64, tiers: 16, isMain: true, roof: true };
+const WING = { base: [140, 0, 30], th: [0.6, 0, 0.8], sh: [0.8, 0, -0.6], out: -1, L: 30, tiers: 8, isMain: false, roof: false };
+const BANK = { id: 0, base: [-90, 1, 40], th: [1, 0, 0], sh: [0, 0, 1], out: 1, L: 36, depth: 10, rise: 2.8, rows: 7 };
+const RAIL = { id: 0, base: [-160, 1, 0], th: [1, 0, 0], sh: [0, 0, 1], out: 1, L: 24, rows: 3 };
+const ground = (x, z) => 1 + Math.max(0, z - 40) * 0.28 + (x + 90) * 0.01;
+const REC = 20, FLAGS = 6;
+
+function world() {
+  const wind = { value: 0 }, cheer = { value: 0 }, wet = { value: 0 }, car = { value: new THREE.Vector3(0, -9999, 0) };
+  const crowd = createCrowdSystem({ windUniform: wind, cheerUniform: cheer, wetUniform: wet, carPosUniform: car });
+  const stand = crowd.seatStand(STAND, { seed: 5 }), wing = crowd.seatStand(WING, { seed: 6 });
+  const bank = crowd.fillBank(BANK, { seed: 7, groundAt: ground }), rail = crowd.fillRail(RAIL, { seed: 8, groundAt: () => 1.5 });
+  const step = (dt = 1 / 60, n = 1) => { for (let i = 0; i < n; i++) { wind.value += dt; crowd.update(); } };
+  const see = (pos, look, fov = 50) => {
+    const cam = new THREE.PerspectiveCamera(fov, 16 / 9, 0.1, 3000);
+    cam.position.set(...pos); cam.lookAt(...look); cam.updateMatrixWorld();
+    crowd.group.update(cam);
+    return { ...crowd.stats };
+  };
+  return { wind, cheer, wet, car, crowd, stand, wing, bank, rail, step, see };
+}
+const recordsOf = (group) => ({ array: group.userData.records });
+const compile = (mat) => {
+  const sh = { vertexShader: THREE.ShaderLib.standard.vertexShader, fragmentShader: THREE.ShaderLib.standard.fragmentShader, uniforms: {} };
+  mat.onBeforeCompile(sh);
+  return sh;
+};
+
+describe("crowd-mesh", () => {
+  it("fills stands on the seat grid of the layout contract and leaves the stairs free", () => {
+    const { crowd, stand, wing } = world();
+    expect(standColumns(64)).toBe(98);
+    expect(stand.columns).toBe(98);
+    expect(stand.aisleXs).toEqual(standAisles(64));
+    for (const x of stand.aisleXs) for (const s of stand.seats) expect(Math.abs(s.x - x)).toBeGreaterThan(0.6);
+    // About 8 % free seats, and those are where CrowdLife may put its own people
+    expect(stand.emptySeats.length / stand.seats.length).toBeGreaterThan(0.05);
+    expect(stand.emptySeats.length / stand.seats.length).toBeLessThan(0.12);
+    const seats = new Set(stand.seats.map((s) => `${s.x.toFixed(3)}|${Math.round(s.y / 0.49) - 1}`));
+    for (const e of stand.emptySeats) {
+      expect(e.row).toBeGreaterThanOrEqual(0);
+      expect(e.row).toBeLessThan(STAND.tiers);
+      expect(seats.has(`${e.x.toFixed(3)}|${e.row}`)).toBe(true);
+    }
+    expect(stand.group.parent).toBe(crowd.group);
+    expect(crowd.stats.people).toBeGreaterThan(stand.count + wing.count);
+    expect(stand.count).toBeGreaterThan(1150);
+
+    // Records are in world space, on the right tread, and look at the track
+    const a = recordsOf(stand.group).array;
+    for (let o = 0; o < a.length; o += REC) {
+      const z = a[o + 2] - STAND.base[2], tier = Math.round((a[o + 1] - STAND.base[1]) / 0.49);
+      expect(tier).toBeGreaterThanOrEqual(1);
+      expect(z).toBeCloseTo((tier - 1 + 0.56) * 1.06, 3);
+      expect(Math.cos(a[o + 3])).toBeCloseTo(-1, 5); // forward = -Z here
+      expect(a[o + FLAGS]).toBeLessThan(2 ** 24);
+      for (let k = 0; k < REC; k++) if (!Number.isFinite(a[o + k])) throw new Error(`record ${o / REC} field ${k}`);
+    }
+  });
+
+  it("is the same crowd for the same seed", () => {
+    const a = world(), b = world();
+    expect([...recordsOf(a.stand.group).array]).toEqual([...recordsOf(b.stand.group).array]);
+  });
+
+  it("puts bank and rail people on the real ground", () => {
+    const { bank, rail } = world();
+    expect(bank.count).toBeGreaterThan(120);
+    expect(rail.count).toBeGreaterThan(40);
+    const a = recordsOf(bank.group).array;
+    for (let o = 0; o < a.length; o += REC) expect(a[o + 1]).toBeCloseTo(ground(a[o], a[o + 2]), 4);
+    const r = recordsOf(rail.group).array;
+    for (let o = 0; o < r.length; o += REC) {
+      expect(r[o + 1]).toBeCloseTo(1.5, 5);
+      expect(r[o + 2]).toBeGreaterThan(0.2); // behind the barrier line
+    }
+    // Without a ground function the plane of the bank is used
+    const { crowd } = world(), flat = crowd.fillBank({ ...BANK, base: [400, 0, 0] }, {});
+    expect(flat.count).toBeGreaterThan(100);
+  });
+
+  it("has watertight indexed bodies within their triangle budgets, facing outward", () => {
+    const { crowd } = world(), seen = {};
+    crowd.group.traverse((o) => {
+      if (!o.isMesh || !o.geometry.attributes.aPart) return;
+      const key = /near bodies/.test(o.name) ? "near" : /middle bodies/.test(o.name) ? "mid" : / far/.test(o.name) ? "far" : o.name;
+      seen[key] = o.geometry;
+    });
+    const tris = (k) => seen[k].index.count / 3;
+    expect(tris("near")).toBeLessThanOrEqual(1050);
+    expect(tris("mid")).toBeLessThanOrEqual(180);
+    expect(tris("far")).toBeLessThanOrEqual(22);
+    for (const g of Object.values(seen)) {
+      const p = g.attributes.position, n = g.attributes.normal, idx = g.index.array;
+      expect(Math.max(...idx)).toBeLessThan(p.count);
+      for (const v of p.array) if (!Number.isFinite(v)) throw new Error("bad vertex");
+      if (g === seen.far || Object.keys(seen).some((k) => /shadows/.test(k) && seen[k] === g)) continue; // shaped in the shader
+      const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), m = new THREE.Vector3();
+      let bad = 0;
+      for (let i = 0; i < idx.length; i += 3) {
+        a.fromBufferAttribute(p, idx[i]); b.fromBufferAttribute(p, idx[i + 1]); c.fromBufferAttribute(p, idx[i + 2]);
+        b.sub(a); c.sub(a); b.cross(c);
+        if (b.lengthSq() < 1e-14) continue;
+        m.fromBufferAttribute(n, idx[i]);
+        if (b.normalize().dot(m) < -0.05) bad++;
+      }
+      expect(bad).toBe(0);
+    }
+  });
+
+  it("chooses near, middle and far bodies by distance and lens, within the budget", () => {
+    const { crowd, see, step } = world();
+    step();
+    const close = see([10, 4, -11], [10, 4, 5]);
+    expect(close.near).toBeGreaterThan(60);
+    expect(close.near).toBeLessThanOrEqual(218);
+    expect(close.triangles).toBeLessThan(330000);
+    const across = see([10, 4, -45], [10, 4, 5]);
+    expect(across.near).toBe(0);
+    expect(across.mid).toBeGreaterThan(300);
+    const far = see([10, 10, -320], [10, 4, 5]);
+    expect(far.near + far.mid).toBe(0);
+    expect(far.far).toBeGreaterThan(1000);
+    expect(far.draws).toBeLessThanOrEqual(8);
+    expect(far.triangles).toBeLessThan(40000);
+    // A long lens brings the better bodies back
+    expect(see([10, 10, -320], [10, 4, 5], 9).mid).toBeGreaterThan(300);
+    // Looking away: nothing is copied for people behind the camera
+    expect(see([10, 4, -11], [10, 4, -60]).near).toBe(0);
+    expect(crowd.group.isLOD).toBe(true);
+    expect(crowd.group.isGroup).toBeUndefined(); // three.js would not call update(camera) otherwise
+  });
+
+  it("draws fewer detailed people for a camera that rushes past, and all of them again when it stops or cuts", () => {
+    const { crowd } = world();
+    let t = 1000;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => t);
+    const cam = new THREE.PerspectiveCamera(50, 16 / 9, 0.1, 3000);
+    const run = (speed, seconds) => { // back and forth in front of the stand, ending in the middle
+      const n = Math.round(seconds * 60);
+      for (let i = 0; i <= n; i++) {
+        t += 1000 / 60;
+        cam.position.set(10 + ((i - n) / 60) * speed, 4, -14); cam.lookAt(cam.position.x, 4, 5); cam.updateMatrixWorld();
+        crowd.group.update(cam);
+      }
+      return { ...crowd.stats };
+    };
+    const parked = run(0, 3), fast = run(60, 3);
+    expect(parked.near).toBeGreaterThan(20);
+    expect(fast.near).toBeLessThan(parked.near * 0.7);
+    expect(fast.triangles).toBeLessThan(parked.triangles);
+    expect(run(0, 3).near).toBe(parked.near);
+    clock.mockRestore();
+  });
+
+  it("leaves the handrails of a stand out when they are too far away to see", () => {
+    const { crowd, see } = world(), rails = [];
+    crowd.group.traverse((o) => { if (o.name === "Stand stairs") rails.push(o); });
+    expect(rails).toHaveLength(2);
+    see([10, 4, -60], [10, 4, 5]);
+    expect(rails.every((r) => r.visible)).toBe(true);
+    see([10, 10, -420], [10, 4, 5]);
+    expect(rails.some((r) => r.visible)).toBe(false);
+    see([10, 10, -420], [10, 4, 5], 15); // a long lens
+    expect(rails.every((r) => r.visible)).toBe(true);
+  });
+
+  it("shows mirrors the far bodies only and keeps the paint probe free of people", () => {
+    const { crowd } = world();
+    const visible = () => { const v = []; crowd.group.traverse((o) => { if (o.isMesh && o.visible && / far$/.test(o.name)) v.push(o); }); return v.length; };
+    const cam = new THREE.PerspectiveCamera(30, 2, 0.1, 2000);
+    cam.layers.set(29);
+    cam.updateMatrixWorld();
+    crowd.group.update(cam);
+    expect(visible()).toBe(3); // two stands; the bank and the rail near it share one draw
+    cam.fov = 90;
+    crowd.group.update(cam);
+    expect(visible()).toBe(0);
+    cam.fov = 30;
+    crowd.group.update(cam);
+    expect(visible()).toBe(3);
+    cam.fov = -90; // the faces of a THREE.CubeCamera
+    crowd.group.update(cam);
+    expect(visible()).toBe(0);
+    crowd.group.traverse((o) => { if (o.isMesh && o.geometry.attributes.aPart && !/ far$/.test(o.name)) expect(o.userData.skipProbe).toBe(true); });
+  });
+
+  it("does not create objects while it runs", () => {
+    const { crowd, step, wind } = world();
+    const cam = new THREE.PerspectiveCamera(50, 16 / 9, 0.1, 3000), flat = new Float32Array(16).fill(-1);
+    const run = (n) => {
+      for (let i = 0; i < n; i++) {
+        wind.value += 1 / 60;
+        flat[0] = -60 + (i % 200) * 0.9; flat[1] = 1; flat[2] = -14; flat[3] = 55;
+        crowd.setCars(flat, 1);
+        crowd.update();
+        cam.position.set(flat[0] - 6, 3, -14); cam.lookAt(flat[0] + 20, 3, 0); cam.updateMatrixWorld();
+        crowd.group.update(cam);
+      }
+    };
+    step(1 / 60, 5);
+    run(600);
+    globalThis.gc?.();
+    const before = process.memoryUsage().heapUsed;
+    run(6000);
+    const grown = process.memoryUsage().heapUsed - before;
+    // Boxed numbers of the interpreter only: far below one object per frame and block.
+    expect(grown / 6000).toBeLessThan(globalThis.gc ? 400 : 6000);
+  });
+
+  it("passes cars, cheer, hush, shock and clear circles on, and ignores bad numbers", () => {
+    const { crowd, cheer, step } = world();
+    crowd.setCheer(-0.7); expect(cheer.value).toBeCloseTo(-0.7);
+    crowd.setCheer(-9); expect(cheer.value).toBe(-1);
+    crowd.setCheer(9); expect(cheer.value).toBe(1.5);
+    crowd.setCheer(NaN); expect(cheer.value).toBe(0);
+    crowd.setReaction({ shock: 0.5, panicPos: [1, 2, 3], panicRadius: 12, panicIntensity: 1.1 });
+    crowd.setReaction({ slot: 1, panicPos: { x: 50, y: 0, z: 9 }, panicRadius: 9, panicIntensity: 0.6 });
+    crowd.setReaction({ shock: NaN, panicRadius: Infinity, panicPos: [NaN, 0, 0] });
+    const { react, cars, clear, carVel } = crowd.uniforms;
+    expect(react.uCrowdShock.value).toBe(0.5);
+    expect(react.uCrowdPanic.value.toArray()).toEqual([1, 2, 3, 12]);
+    expect(react.uCrowdPanicAmt.value).toBe(1.1);
+    expect(react.uCrowdPanic2.value.toArray()).toEqual([50, 0, 9, 9]);
+    crowd.setClear(1, 0, 2, 5, 3, 0); expect(clear.value[0].toArray()).toEqual([1, 2, 5, 1]);
+    crowd.setClear(NaN, 0, 2, 5, 1, 1); expect(clear.value[1].w).toBe(0);
+    // Speeds come from the movement of each car, also when the caller sorts the list differently
+    const f = new Float32Array(16);
+    for (let i = 0; i < 40; i++) {
+      const a = [i * 0.5, 0, 0, 30], b = [0, 0, 80 - i * 0.25, 15];
+      f.set(i % 2 ? [...a, ...b] : [...b, ...a]);
+      step(1 / 60);
+      crowd.setCars(f, 2);
+    }
+    const first = cars.value[0].x > 1 ? 0 : 1;
+    expect(carVel.value[first].x).toBeGreaterThan(24);
+    expect(carVel.value[1 - first].z).toBeLessThan(-12);
+    crowd.setCars(f, 0);
+    for (const c of cars.value) expect(c.w).toBe(-1);
+  });
+
+  it("keeps wrecked seats empty until restore()", () => {
+    const { crowd, stand, bank, rail, step, see } = world();
+    const buf = recordsOf(stand.group), before = Float32Array.from(buf.array), at = [16, 3, -3];
+    const n = crowd.smashArea(...at, 4);
+    expect(n).toBeGreaterThan(10);
+    expect(crowd.smashArea(...at, 4)).toBe(0); // already gone
+    let changed = 0;
+    for (let i = 0; i < before.length; i++) if (before[i] !== buf.array[i]) { changed++; expect(i % REC).toBe(FLAGS); }
+    expect(changed).toBeGreaterThanOrEqual(n);
+    step(1 / 60, 90);
+    const mat = compile(findMesh(crowd.group, /near bodies/).material), evac = mat.uniforms.uCrowdEvac.value;
+    expect(evac.some((e) => e.w > 0.98 && Math.abs(e.x - at[0]) < 1e-6)).toBe(true);
+    see([10, 4, -11], [10, 4, 5]);
+    crowd.restore();
+    expect([...buf.array]).toEqual([...before]);
+    step();
+    expect(evac.every((e) => e.w === 0)).toBe(true);
+    // Clustered open-air people: the shared far copy follows the venue's own records
+    const units = [], b = recordsOf(bank.group), r = recordsOf(rail.group);
+    crowd.group.children.forEach((o) => { if (o.isMesh && / far$/.test(o.name)) units.push(o.geometry.attributes.iA.data); });
+    const shared = units.find((u) => u.array.length === b.array.length + r.array.length);
+    expect(shared).toBeDefined();
+    const k = Math.floor(r.array.length / REC / 2) * REC;
+    const was = Float32Array.from(r.array);
+    expect(crowd.smashArea(r.array[k], r.array[k + 1] + 0.8, r.array[k + 2], 2)).toBe(0); // no seats there, but the people leave
+    expect(r.array.some((v, i) => v !== was[i])).toBe(true);
+    expect([...shared.array]).toEqual([...b.array, ...r.array]);
+    crowd.restore();
+    expect([...shared.array]).toEqual([...b.array, ...r.array]);
+    expect(crowd.smashArea(NaN, 0, 0, 4)).toBe(0);
+    expect(crowd.smashArea(9999, 0, 9999, 4)).toBe(0);
+  });
+
+  it("uses two programs, legal smoothsteps, and gives other modules the same rules", () => {
+    const { crowd } = world(), keys = new Set(), sources = new Set();
+    crowd.group.traverse((o) => {
+      if (!o.isMesh || !o.geometry.attributes.aPart) return;
+      keys.add(o.material.customProgramCacheKey());
+      const sh = compile(o.material);
+      sources.add(sh.vertexShader); sources.add(sh.fragmentShader);
+      if (!/^Crowd shadows/.test(o.name)) for (const u of ["uWindTime", "uCrowdFlagPhase", "uCrowdCheer", "uCrowdCars", "uCrowdClear", "uCrowdZone", "uCrowdLod", "uCrowdAtlas"]) expect(sh.uniforms[u], u).toBeDefined();
+      // Every uniform a program declares has a value
+      for (const m of sh.vertexShader.matchAll(/uniform \w+ (uCrowd\w+|uWind\w+|uFlag\w+)/g)) expect(sh.uniforms[m[1]], m[1]).toBeDefined();
+      if (sh.uniforms.uCrowdCars) expect(sh.uniforms.uCrowdCars).toBe(crowd.uniforms.cars);
+      expect(sh.uniforms.uCrowdClear).toBe(crowd.uniforms.clear);
+      expect(o.castShadow).toBe(false);
+    });
+    expect(keys.size).toBe(2 + 1); // and the small one for shadows on open ground
+    for (const src of sources) for (const m of src.matchAll(/smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g)) expect(Number(m[1])).toBeLessThan(Number(m[2]));
+    const other = { uniforms: {} };
+    crowd.bind(other);
+    for (const m of CROWD_GLSL.pars.matchAll(/uniform \w+ (\w+)/g)) expect(other.uniforms[m[1]], m[1]).toBeDefined();
+    expect(CROWD_GLSL.clear).toContain("crowdGone");
+    expect(crowd.glsl).toBe(CROWD_GLSL);
+  });
+});
+
+function findMesh(root, re) {
+  let hit = null;
+  root.traverse((o) => { if (!hit && o.isMesh && re.test(o.name)) hit = o; });
+  return hit;
+}

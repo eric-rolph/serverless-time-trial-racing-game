@@ -6,7 +6,20 @@ import { DT_MS } from "./sim.js";
 const $ = id => document.getElementById(id);
 const svgNS = "http://www.w3.org/2000/svg";
 
-function venue(hash) {
+/** The venue's name in one or two lines. Generated circuits carry their own; older files get a stable one. */
+export function venue(track, hash) {
+  const name = typeof track?.ext?.name === "string" ? track.ext.name.trim().slice(0, 48) : "";
+  if (name) {
+    const words = name.split(/\s+/);
+    if (words.length <= 2) return words;
+    // Break a longer name where its two lines come out most even
+    let cut = 1, best = Infinity;
+    for (let i = 1; i < words.length; i++) {
+      const d = Math.abs(words.slice(0, i).join(" ").length - words.slice(i).join(" ").length);
+      if (d < best) { best = d; cut = i; }
+    }
+    return [words.slice(0, cut).join(" "), words.slice(cut).join(" ")];
+  }
   if (hash === 0xa536a86bb2ea2e20n) return ["Copper", "Ridge"];
   // A stable fictional venue name for each generated layout. The length,
   // bends, sectors, route and split markers all come from the binary.
@@ -48,7 +61,7 @@ export function practiceOption(track, hash, style, selected) {
   profile.push([260,profile[0][1]]);
   row.querySelector(".profile path").setAttribute("d",path(profile)+"L260 32H0Z");
   row.querySelector(".profile span").textContent = rise.toFixed(1) + " m elevation change";
-  row.querySelector("b").textContent = venue(hash).join(" ");
+  row.querySelector("b").textContent = venue(track, hash).join(" ");
   row.querySelector("small").textContent = `${(guide.length / 1000).toFixed(3)} km · ${guide.turns.length} turns`;
   if (selected) {
     row.setAttribute("aria-current", "true");
@@ -59,7 +72,7 @@ export function practiceOption(track, hash, style, selected) {
 
 export function describeTrack(track, hash, practice) {
   const guide = circuitGuide(track);
-  const parts = venue(hash);
+  const parts = venue(track, hash);
   for (const part of parts) {
     const line = document.createElement("span");
     line.textContent = part;

@@ -279,7 +279,7 @@ function parseLapLogStrict(log, expectedTrackHashHex) {
 
   const finalHash = dv.getBigUint64(20 + 8 * tickCount, true);
   const claimed = dv.getUint32(28 + 8 * tickCount, true);
-  if (claimed < 1 || claimed > tickCount) {
+  if (claimed < 1 || claimed !== tickCount) { // the same rule as the Worker: a standing start, nothing before it
     throw new ValidationError(`claimed lap ticks out of range (${claimed}/${tickCount})`);
   }
   return { tickCount, steer, throttle, brake, finalHash, claimed };

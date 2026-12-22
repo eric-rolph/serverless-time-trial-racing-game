@@ -444,6 +444,7 @@ static b3Quat sYawQuat( float yaw )
 
 static void sClearDamage( Vehicle* v )
 {
+	memset( v->episodes, 0, sizeof( v->episodes ) );
 	v->damage_overall = 0.0f;
 	v->damage_steer = 0.0f;
 	v->damage_toe_front = 0.0f;
@@ -499,7 +500,8 @@ void vehicle_create( b3WorldId world, Vehicle* v, b3Vec3 pos, float yaw )
 	shapeDef.baseMaterial.friction = 0.5f;
 	shapeDef.baseMaterial.restitution = 0.0f;
 	shapeDef.filter.categoryBits = SIM_CAT_CHASSIS;
-	shapeDef.filter.maskBits = SIM_CAT_TERRAIN;
+	// Landscape only. Everything else is a crush contact (crash.c).
+	shapeDef.filter.maskBits = SIM_CAT_MESH;
 	// Crash damage (docs/SOFTBODY.md Phase 2): hit events on the chassis feed
 	// the deterministic damage model. Output-only telemetry that also drives
 	// physics — the events themselves never alter the step, only what we read.
@@ -607,10 +609,12 @@ void vehicle_pit_service( Vehicle* v )
 // Crash damage (docs/SOFTBODY.md Phase 2)
 // ---------------------------------------------------------------------------
 
-// Severity per (m/s) of approach speed above SIM_DAMAGE_THRESHOLD, mapped to a
-// normalized [0,1] impact severity. At 0.045: a hit ~22 m/s over threshold is
-// "destroyed" (sev=1); a solid ~15 m/s total wall strike (~9 over) lands ~0.4.
-#define SIM_DAMAGE_SEV_PER_MS 0.045f
+// Severity of a hit equal to running into a rigid wall at `v`: 0 at the
+// threshold, 0.4 at 15 m/s, 0.8 at 28, and still rising at 70 (1.4), where the
+// old straight line stopped at 28.
+#define SIM_DAMAGE_SEV_MAX 2.325f
+#define SIM_DAMAGE_SEV_HALF 40.8f
+#define SIM_DAMAGE_EFF_MAX 1.75f
 // Per-component gains from one impact's severity.
 #define SIM_DAMAGE_K_OVERALL 0.60f	  // damage_overall increment at sev=1
 #define SIM_DAMAGE_K_STEER 0.55f	  // damage_steer increment (front impacts)
@@ -678,10 +682,25 @@ static void sTurfUndulation( float x, float z, float* out_h, float* out_dx, floa
 #define SIM_TERRAIN_RAY_UP 5.0f
 #define SIM_TERRAIN_RAY_LEN 10.0f
 
+static float sDamageSeverity( float v )
+{
+	float x = v - SIM_DAMAGE_THRESHOLD;
+	return x > 0.0f ? SIM_DAMAGE_SEV_MAX * x / ( x + SIM_DAMAGE_SEV_HALF ) : 0.0f;
+}
+
 static float sMaterialDamageFactor( uint16_t colliderKind, uint16_t material )
 {
 	switch ( colliderKind )
 	{
+		case SIM_COLLIDER_MOVABLE:
+			// Its mass is already in the equivalent speed (crash.c), so plastic
+			// is only softer here, not harmless.
+			return material == SIM_MAT_FOAM	   ? 0.008f
+				   : material == SIM_MAT_PLASTIC ? 0.50f
+				   : material == SIM_MAT_RUBBER	 ? 0.72f
+				   : material == SIM_MAT_WOOD	   ? 0.90f
+				   : material == SIM_MAT_STEEL	   ? 0.95f
+											   : 1.15f;
 		case SIM_COLLIDER_FOAM_BOARD:
 			return 0.008f;
 		case SIM_COLLIDER_FLEX_BOLLARD:
@@ -740,25 +759,25 @@ static void sDamageWheelCorner( Vehicle* v, int w, float eff_sev, float scale, b
 	}
 }
 
-void vehicle_apply_impact_ex( Vehicle* v, float approachSpeed, b3Vec3 localPoint, uint16_t colliderKind,
-							  uint16_t material, uint32_t* out_flags )
+static void sApplyImpactFrom( Vehicle* v, float approachSpeed, float chargedSpeed, b3Vec3 localPoint,
+								uint16_t colliderKind, uint16_t material, uint32_t* out_flags )
 {
 	if ( out_flags != NULL )
 	{
 		*out_flags = 0u;
 	}
-	if ( approachSpeed <= SIM_DAMAGE_THRESHOLD )
+	if ( approachSpeed <= SIM_DAMAGE_THRESHOLD || approachSpeed <= chargedSpeed )
 	{
 		return; // below threshold: pristine, no damage (clean-lap guarantee)
 	}
 
-	float sev = ( approachSpeed - SIM_DAMAGE_THRESHOLD ) * SIM_DAMAGE_SEV_PER_MS;
-	sev = b3ClampFloat( sev, 0.0f, 1.0f );
+	float sev = sDamageSeverity( approachSpeed ) - sDamageSeverity( chargedSpeed );
 
 	float mat_factor = sMaterialDamageFactor( colliderKind, material );
-	float eff_sev = b3ClampFloat( sev * mat_factor, 0.0f, 1.15f );
+	float eff_sev = b3ClampFloat( sev * mat_factor, 0.0f, SIM_DAMAGE_EFF_MAX );
 	int is_light = ( colliderKind == SIM_COLLIDER_FOAM_BOARD || colliderKind == SIM_COLLIDER_FLEX_BOLLARD ||
-					 material == SIM_MAT_FOAM || material == SIM_MAT_PLASTIC );
+					 material == SIM_MAT_FOAM ||
+					 ( material == SIM_MAT_PLASTIC && colliderKind != SIM_COLLIDER_MOVABLE ) );
 
 	// Legacy overall damage accrues from every above-threshold impact (light
 	// foam/plastic impacts cap cosmetic scuff contribution to 0.12f).
@@ -818,6 +837,9 @@ void vehicle_apply_impact_ex( Vehicle* v, float approachSpeed, b3Vec3 localPoint
 				v->zone_damage[SIM_ZONE_SIDE_LEFT] += z_gain * 0.45f;
 				v->zone_damage[SIM_ZONE_SIDE_RIGHT] += z_gain * 0.45f;
 				v->engine_damage += eff_sev * 0.18f;
+				// A square hit pushes the whole nose back into both front corners.
+				sDamageWheelCorner( v, 0, eff_sev, 0.48f, localPoint );
+				sDamageWheelCorner( v, 1, eff_sev, 0.48f, localPoint );
 			}
 		}
 		else if ( localPoint.x >= 0.28f )
@@ -1040,280 +1062,110 @@ void vehicle_apply_impact( Vehicle* v, float approachSpeed, b3Vec3 localPoint )
 	vehicle_apply_impact_ex( v, approachSpeed, localPoint, SIM_COLLIDER_CONCRETE_WALL, SIM_MAT_CONCRETE, NULL );
 }
 
-typedef struct DedupHit
+void vehicle_apply_impact_ex( Vehicle* v, float approachSpeed, b3Vec3 localPoint, uint16_t colliderKind,
+							  uint16_t material, uint32_t* out_flags )
 {
-	b3Vec3 point;
-	b3Vec3 world_normal;
-	float approachSpeed;
-	SimColliderRuntime* col;
-	uint32_t col_id;
-	uint16_t col_kind;
-	uint16_t col_mat;
-	float emit_thresh;
-	int will_break;
-} DedupHit;
+	sApplyImpactFrom( v, approachSpeed, 0.0f, localPoint, colliderKind, material, out_flags );
+}
 
-#define SIM_MAX_TICK_HITS 64
-#define SIM_KIND_BUCKETS 10
+uint32_t vehicle_charge_impact( Vehicle* v, float approachSpeed, b3Vec3 localPoint, b3Vec3 localNormal,
+								uint16_t colliderKind, uint16_t material )
+{
+	DamageEpisode* ep = NULL;
+	DamageEpisode* oldest = &v->episodes[0];
+	for ( int i = 0; i < 4; ++i )
+	{
+		DamageEpisode* o = &v->episodes[i];
+		if ( o->valid && v->episode_tick - o->tick < 160u && b3Dot( o->local_normal, localNormal ) > 0.6f )
+		{
+			ep = o;
+			break;
+		}
+		if ( !o->valid || ( oldest->valid && o->tick < oldest->tick ) )
+		{
+			oldest = o;
+		}
+	}
+	if ( ep == NULL )
+	{
+		ep = oldest;
+		ep->valid = 1u;
+		ep->v_eq = 0.0f;
+	}
+	float charged = ep->v_eq;
+	ep->local_normal = localNormal;
+	ep->tick = v->episode_tick;
+	ep->v_eq = b3MaxFloat( charged, approachSpeed );
+	uint32_t flags = 0u;
+	sApplyImpactFrom( v, approachSpeed, charged, localPoint, colliderKind, material, &flags );
+	return flags;
+}
 
-void vehicle_accumulate_damage_ex( b3WorldId world, Vehicle* v, b3Vec3 pre_vel, b3Vec3 pre_ang_vel,
-								   SimImpactSink* sink )
+void vehicle_accumulate_damage_ex( b3WorldId world, Vehicle* v, SimImpactSink* sink )
 {
 	b3ContactEvents ev = b3World_GetContactEvents( world );
-	if ( ev.hitCount <= 0 )
-	{
-		return;
-	}
-
-	float m_car = b3Body_GetMass( v->chassis );
-
-	// Pass 1: filter chassis contacts and deduplicate same-tick hits by col_id
-	// (retaining the maximum approachSpeed per col_id in deterministic order).
-	DedupHit hits[SIM_MAX_TICK_HITS];
-	int hit_count = 0;
-
+	const b3ContactHitEvent* best = NULL;
+	int car_is_a = 0;
 	for ( int i = 0; i < ev.hitCount; ++i )
 	{
 		const b3ContactHitEvent* h = &ev.hitEvents[i];
-		int chassis_is_a = B3_ID_EQUALS( h->shapeIdA, v->chassis_shape );
-		int chassis_is_b = B3_ID_EQUALS( h->shapeIdB, v->chassis_shape );
-		if ( !chassis_is_a && !chassis_is_b )
+		int is_a = B3_ID_EQUALS( h->shapeIdA, v->chassis_shape );
+		if ( !is_a && !B3_ID_EQUALS( h->shapeIdB, v->chassis_shape ) )
 		{
 			continue;
 		}
-
-		b3ShapeId other_shape = chassis_is_a ? h->shapeIdB : h->shapeIdA;
-		// Box3D normal points from shape A to shape B -> inward onto car:
-		b3Vec3 world_normal = chassis_is_b ? h->normal : b3Neg( h->normal );
-
-		SimColliderRuntime* col = NULL;
-		if ( b3Shape_IsValid( other_shape ) )
+		if ( best == NULL || h->approachSpeed > best->approachSpeed )
 		{
-			col = (SimColliderRuntime*)b3Shape_GetUserData( other_shape );
-		}
-		if ( col != NULL && col->broken )
-		{
-			continue;
-		}
-
-		uint32_t col_id = col != NULL ? col->id : 0xFFFFFFFFu;
-		uint16_t col_kind = col != NULL ? col->kind : SIM_COLLIDER_TERRAIN;
-		uint16_t col_mat = col != NULL ? col->material : SIM_MAT_CONCRETE;
-		// Terrain kerbs/bottoming require > 4.5 m/s so clean laps emit 0 events;
-		// walls/props emit down to 2.2 m/s for sparks, audio, and light dents.
-		float emit_thresh = ( col == NULL ) ? 4.5f : 2.2f;
-
-		int slot = -1;
-		for ( int k = 0; k < hit_count; ++k )
-		{
-			if ( hits[k].col_id == col_id )
-			{
-				slot = k;
-				break;
-			}
-		}
-		if ( slot >= 0 )
-		{
-			if ( h->approachSpeed > hits[slot].approachSpeed )
-			{
-				hits[slot].point = h->point;
-				hits[slot].world_normal = world_normal;
-				hits[slot].approachSpeed = h->approachSpeed;
-			}
-		}
-		else if ( hit_count < SIM_MAX_TICK_HITS )
-		{
-			hits[hit_count].point = h->point;
-			hits[hit_count].world_normal = world_normal;
-			hits[hit_count].approachSpeed = h->approachSpeed;
-			hits[hit_count].col = col;
-			hits[hit_count].col_id = col_id;
-			hits[hit_count].col_kind = col_kind;
-			hits[hit_count].col_mat = col_mat;
-			hits[hit_count].emit_thresh = emit_thresh;
-			hits[hit_count].will_break = 0;
-			hit_count++;
+			best = h;
+			car_is_a = is_a;
 		}
 	}
-
-	if ( hit_count == 0 )
+	// Kerbs and bottoming need more than 4.5 m/s, so clean laps emit nothing.
+	if ( best == NULL || best->approachSpeed < 4.5f )
 	{
 		return;
 	}
 
-	// Pass 2: determine whether any non-breaking solid collider touched the
-	// chassis this tick (prevents a simultaneous snapping post from restoring
-	// pre-step velocity and punching through a solid wall!), and select the
-	// strongest hit per colliderKind (eliminates barrier seam double-damage).
-	int has_solid_hit = 0;
-	int best_idx_by_kind[SIM_KIND_BUCKETS];
-	for ( int b = 0; b < SIM_KIND_BUCKETS; ++b )
+	b3Vec3 normal = car_is_a ? b3Neg( best->normal ) : best->normal; // inward onto the car
+	b3Vec3 local = b3Body_GetLocalPoint( v->chassis, best->point );
+	uint32_t flags = vehicle_charge_impact( v, best->approachSpeed, local, b3Body_GetLocalVector( v->chassis, normal ),
+											SIM_COLLIDER_TERRAIN, SIM_MAT_CONCRETE );
+
+	// Bodywork crunches into the ground instead of bouncing off it.
+	if ( best->approachSpeed > 9.0f )
 	{
-		best_idx_by_kind[b] = -1;
-	}
-
-	for ( int i = 0; i < hit_count; ++i )
-	{
-		DedupHit* d = &hits[i];
-		SimColliderRuntime* col = d->col;
-		int will_break = ( col != NULL && col->is_breakable && !col->broken && col->break_speed > 0.0f &&
-						   d->approachSpeed >= col->break_speed );
-		d->will_break = will_break;
-
-		if ( !will_break )
+		b3Vec3 v_now = b3Body_GetLinearVelocity( v->chassis );
+		float v_reb = b3Dot( v_now, normal );
+		if ( v_reb > 0.25f )
 		{
-			if ( col != NULL || d->approachSpeed >= d->emit_thresh )
-			{
-				has_solid_hit = 1;
-			}
-		}
-
-		if ( d->approachSpeed >= d->emit_thresh )
-		{
-			int kb = ( d->col_kind < 9u ) ? (int)d->col_kind : 9;
-			int prev = best_idx_by_kind[kb];
-			if ( prev < 0 || d->approachSpeed > hits[prev].approachSpeed )
-			{
-				best_idx_by_kind[kb] = i;
-			}
+			b3Body_SetLinearVelocity( v->chassis, b3MulAdd( v_now, -0.18f * v_reb, normal ) );
 		}
 	}
 
-	// Pass 3: execute snapping, directional residual velocity, deduplicated
-	// damage, plastic rebound absorption, and impact event emission.
-	// Integrate this tick's non-collision external forces (tire/aero/suspension/
-	// tire-cushion + gravity) onto pre_vel/pre_ang_vel so breaking a post
-	// removes ONLY the static Box3D collision impulse delta instead of
-	// discarding the whole tick's physical forces.
-	b3Vec3 v_free =
-		b3Add( pre_vel,
-			   b3MulSV( SIM_DT, b3Add( b3MulSV( 1.0f / m_car, v->step_force ), ( b3Vec3 ){ 0.0f, -9.81f, 0.0f } ) ) );
-	b3Matrix3 inv_i = b3Body_GetWorldInverseRotationalInertia( v->chassis );
-	b3Vec3 av_free = b3Add( pre_ang_vel, b3MulSV( SIM_DT, b3MulMV( inv_i, v->step_torque ) ) );
-	b3Vec3 cur_pre_vel = v_free;
-	b3Vec3 cur_pre_ang = av_free;
-
-	for ( int i = 0; i < hit_count; ++i )
+	if ( sink != NULL && *sink->count < sink->capacity )
 	{
-		DedupHit* d = &hits[i];
-		if ( d->approachSpeed < d->emit_thresh )
-		{
-			continue;
-		}
-
-		SimColliderRuntime* col = d->col;
-		int kb = ( d->col_kind < 9u ) ? (int)d->col_kind : 9;
-		int is_kind_best = ( i == best_idx_by_kind[kb] );
-
-		b3Vec3 local = b3Body_GetLocalPoint( v->chassis, d->point );
-		uint32_t ev_flags = 0u;
-		float impulse_est = m_car * d->approachSpeed;
-		int did_break = 0;
-
-		// Heavy breakable structures (BREAKABLE_POST, FLOODLIGHT_MAST): always
-		// snap & disable when struck at/above break_speed, but ONLY restore
-		// directional residual velocity if no solid collider was struck this tick.
-		if ( d->will_break && col != NULL && !col->broken )
-		{
-			col->broken = 1;
-			if ( b3Body_IsValid( col->body ) )
-			{
-				b3Body_Disable( col->body );
-			}
-			float m_obj = col->mass > 0.1f ? col->mass : ( col->kind == SIM_COLLIDER_BREAKABLE_POST ? 65.0f : 420.0f );
-			float keep = m_car / ( m_car + m_obj * 1.4f );
-
-			if ( has_solid_hit == 0 )
-			{
-				// Directional velocity decomposition: apply `keep` along impact
-				// normal and light metallic scrape damping along tangent.
-				float v_n = b3Dot( cur_pre_vel, d->world_normal );
-				b3Vec3 v_t = b3MulAdd( cur_pre_vel, -v_n, d->world_normal );
-				float t_keep = 1.0f - ( 1.0f - keep ) * 0.25f;
-				b3Vec3 v_post = b3Add( b3MulSV( keep * v_n, d->world_normal ), b3MulSV( t_keep, v_t ) );
-				b3Body_SetLinearVelocity( v->chassis, v_post );
-
-				b3Vec3 av_now = b3Body_GetAngularVelocity( v->chassis );
-				b3Vec3 av_post = b3Add(
-					cur_pre_ang,
-					b3MulSV( b3MinFloat( 1.0f, ( 1.0f - keep ) * 1.5f ), b3Sub( av_now, cur_pre_ang ) ) );
-				b3Body_SetAngularVelocity( v->chassis, av_post );
-
-				impulse_est = m_car * b3Length( b3Sub( cur_pre_vel, v_post ) );
-				cur_pre_vel = v_post;
-				cur_pre_ang = av_post;
-			}
-			else
-			{
-				impulse_est = m_car * d->approachSpeed * ( 1.0f - keep );
-			}
-
-			did_break = 1;
-			ev_flags |= SIM_IMPACT_BROKEN;
-		}
-
-		if ( is_kind_best )
-		{
-			uint32_t dmg_flags = 0u;
-			vehicle_apply_impact_ex( v, d->approachSpeed, local, d->col_kind, d->col_mat, &dmg_flags );
-			ev_flags |= dmg_flags;
-			if ( col != NULL && col->deform_max > 0.0f )
-			{
-				ev_flags |= SIM_IMPACT_DEFORMED;
-			}
-
-			// Plastic crumple-zone energy absorption on hard non-shearing strikes:
-			// damps excess outward rebound velocity along world_normal so crashes
-			// crunch realistically rather than bouncing like a rubber ball.
-			if ( !did_break && d->approachSpeed > 9.0f )
-			{
-				b3Vec3 v_now = b3Body_GetLinearVelocity( v->chassis );
-				float v_reb = b3Dot( v_now, d->world_normal );
-				if ( v_reb > 0.25f )
-				{
-					float absorb = 0.18f;
-					if ( d->col_mat == SIM_MAT_RUBBER || d->col_kind == SIM_COLLIDER_TIRE_STACK )
-					{
-						absorb = 0.32f;
-					}
-					else if ( d->col_mat == SIM_MAT_STEEL || d->col_kind == SIM_COLLIDER_ARMCO_RAIL )
-					{
-						absorb = 0.24f;
-					}
-					v_now = b3MulAdd( v_now, -absorb * v_reb, d->world_normal );
-					b3Body_SetLinearVelocity( v->chassis, v_now );
-				}
-			}
-		}
-
-		if ( ( is_kind_best || did_break ) && sink != NULL && sink->events != NULL && sink->count != NULL &&
-			 *sink->count < sink->capacity )
-		{
-			SimImpactEvent* dst = &sink->events[*sink->count];
-			dst->world_pos[0] = d->point.x;
-			dst->world_pos[1] = d->point.y;
-			dst->world_pos[2] = d->point.z;
-			dst->local_pos[0] = local.x;
-			dst->local_pos[1] = local.y;
-			dst->local_pos[2] = local.z;
-			dst->world_normal[0] = d->world_normal.x;
-			dst->world_normal[1] = d->world_normal.y;
-			dst->world_normal[2] = d->world_normal.z;
-			dst->approach_speed = d->approachSpeed;
-			dst->impulse = impulse_est;
-			dst->collider_id = d->col_id;
-			dst->collider_kind = d->col_kind;
-			dst->material = d->col_mat;
-			dst->flags = ev_flags;
-			( *sink->count )++;
-		}
+		SimImpactEvent* dst = &sink->events[( *sink->count )++];
+		dst->world_pos[0] = best->point.x;
+		dst->world_pos[1] = best->point.y;
+		dst->world_pos[2] = best->point.z;
+		dst->local_pos[0] = local.x;
+		dst->local_pos[1] = local.y;
+		dst->local_pos[2] = local.z;
+		dst->world_normal[0] = normal.x;
+		dst->world_normal[1] = normal.y;
+		dst->world_normal[2] = normal.z;
+		dst->approach_speed = best->approachSpeed;
+		dst->impulse = b3Body_GetMass( v->chassis ) * best->approachSpeed;
+		dst->collider_id = 0xFFFFFFFFu;
+		dst->collider_kind = SIM_COLLIDER_TERRAIN;
+		dst->material = SIM_MAT_CONCRETE;
+		dst->flags = flags;
 	}
 }
 
 void vehicle_accumulate_damage( b3WorldId world, Vehicle* v )
 {
-	b3Vec3 zero = b3Vec3_zero;
-	vehicle_accumulate_damage_ex( world, v, zero, zero, NULL );
+	vehicle_accumulate_damage_ex( world, v, NULL );
 }
 
 float vehicle_effect_aero_front( const Vehicle* v )
@@ -2478,6 +2330,7 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 	b3BodyId chassis = v->chassis;
 	v->step_force = b3Vec3_zero;
 	v->step_torque = b3Vec3_zero;
+	v->episode_tick++;
 
 	b3WorldTransform xf = b3Body_GetTransform( chassis );
 	b3Quat q = xf.q;
@@ -3220,7 +3073,7 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 		}
 
 		// Load-dependent grass / verge rolling resistance (properly accounted via
-		// vehicle_apply_force so breakable-post velocity recovery stays exact).
+		// vehicle_apply_force so the crush contacts can predict this tick).
 		if ( ( c->grass || c->shoulder_grass > 0.0f ) && c->ground_speed > 1.0e-4f )
 		{
 			float scale_g = c->grass ? 1.0f : ( 0.35f * c->shoulder_grass );

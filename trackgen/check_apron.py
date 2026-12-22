@@ -32,6 +32,11 @@ Checks (exit non-zero on any failure):
    is exactly APRON_ZFIGHT_EPS_M = 0.001 m — the stated z-fight choice: far
    row 1 mm below, quad exactly at ground_y).
 
+   Tracks with a terrain grid ("ext", CONTRACTS.md section 8) end their aprons on the
+   grid instead. There, rays walk outward from every third sample (all of them beside narrow aprons) every 10 cm (every
+   1 cm where the height changes fast), over the apron and 12 m past its edge, and look at the highest surface: it may
+   never be missing, never jump by 5 cm, and the grid may never cover the road.
+
 Usage: python check_apron.py ../assets/tracks/circuit1/track.json
 """
 
@@ -55,6 +60,86 @@ from generate_track import (
 LON_WINDOW_M = 1.5  # > sample spacing / 2 -> full longitudinal coverage
 POKE_TOL_M = 0.05
 PROP_CLEAR_M = 1.2
+
+
+class Rays:
+    """Highest surface straight down, over a triangle soup sorted into square bins."""
+
+    def __init__(self, verts: np.ndarray, tris: np.ndarray, size: float = 3.0):
+        self.a = verts[tris[:, 0]]
+        self.u = verts[tris[:, 1]] - self.a
+        self.w = verts[tris[:, 2]] - self.a
+        p = verts[tris][:, :, [0, 2]]
+        self.size, self.lo = size, p.min((0, 1)) - 1e-3
+        i0 = np.floor((p.min(1) - 1e-4 - self.lo) / size).astype(int).clip(0)
+        i1 = np.floor((p.max(1) + 1e-4 - self.lo) / size).astype(int)
+        self.nx, self.nz = i1.max(0) + 1
+        keys, ids = [], []
+        for dx in range(int((i1 - i0)[:, 0].max()) + 1):
+            for dz in range(int((i1 - i0)[:, 1].max()) + 1):
+                k = np.flatnonzero((i0[:, 0] + dx <= i1[:, 0]) & (i0[:, 1] + dz <= i1[:, 1]))
+                keys.append((i0[k, 0] + dx) * self.nz + i0[k, 1] + dz)
+                ids.append(k)
+        keys, ids = np.concatenate(keys), np.concatenate(ids)
+        order = np.argsort(keys, kind="stable")
+        self.ids = ids[order]
+        self.count = np.bincount(keys, minlength=self.nx * self.nz)
+        self.start = np.cumsum(self.count) - self.count
+
+    def down(self, q: np.ndarray) -> np.ndarray:
+        cell = np.floor((q - self.lo) / self.size).astype(int)
+        ok = ((cell >= 0) & (cell < (self.nx, self.nz))).all(1)
+        key = np.where(ok, cell[:, 0] * self.nz + cell[:, 1], 0)
+        count = np.where(ok, self.count[key], 0)
+        out = np.full(len(q), -np.inf)
+        for k in range(int(count.max(initial=0))):
+            i = np.flatnonzero(count > k)
+            t = self.ids[self.start[key[i]] + k]
+            a, u, w = self.a[t], self.u[t], self.w[t]
+            det = u[:, 0] * w[:, 2] - u[:, 2] * w[:, 0]
+            dx, dz = q[i, 0] - a[:, 0], q[i, 1] - a[:, 2]
+            s = (dx * w[:, 2] - dz * w[:, 0]) / det
+            r = (u[:, 0] * dz - u[:, 2] * dx) / det
+            hit = (s >= -1e-7) & (r >= -1e-7) & (s + r <= 1 + 1e-7)
+            y = np.where(hit, a[:, 1] + s * u[:, 1] + r * w[:, 1], -np.inf)
+            out[i] = np.maximum(out[i], y)
+        return out
+
+
+def check_grid(track: dict, verts: np.ndarray, tris: np.ndarray, side_hat: np.ndarray, rays: Rays | None = None) -> dict:
+    """Walk rays across the seam between the aprons and the terrain grid."""
+    n, count = track["sample_count"], track["ext"]["terrain"]["verts"]
+    first = len(verts) - 4 - count
+    soup, grid = tris[:-2], tris[(tris >= first).all(1)][:-2]
+    rays, below = rays or Rays(verts, soup), Rays(verts, grid)
+    ribbon = verts[: 4 * n].reshape(n, 4, 3)
+    jump, holes, over = 0.0, 0, -np.inf
+    dist = np.arange(0.05, SHOULDER_WIDTH_M + 26.0, 0.1)
+    ends = verts[4 * n: 12 * n].reshape(n, 8, 3)[:, [3, 7]] - ribbon[:, [0, 3]]
+    own = np.flatnonzero((np.arange(n) % 3 == 0) | (np.linalg.norm(ends, axis=2).min(1) < 7.5))
+    pos = ribbon[:, 1:3].mean(1)[:, [0, 2]]
+    for col, sign in ((1, -1.0), (2, 1.0)):
+        q = ribbon[own, col][:, None][:, :, [0, 2]] + sign * side_hat[own][:, None] * dist[None, :, None]
+        y = rays.down(q.reshape(-1, 2)).reshape(len(own), -1)
+        holes += int((~np.isfinite(y)).sum())
+        # Rays may cross another leg, whose shoulder is allowed to be steeper than the seam limit.
+        step = np.abs(np.diff(np.where(np.isfinite(y), y, 0.0), axis=1))
+        near = np.sqrt(((q[:, ::10, None] - pos[None, None, ::4]) ** 2).sum(-1)).min(2)
+        reach = float(np.max(track["centerline"]["width"])) / 2 + SHOULDER_WIDTH_M + 1.5
+        clear = np.repeat(near > reach, 10, axis=1)[:, : step.shape[1]]
+        # A slope also rises over 10 cm, so walk any suspicious interval again in 1 cm steps.
+        i, k = np.nonzero(clear & (step > 0.035))
+        jump = max(jump, float(step[clear & (step <= 0.035)].max(initial=0.0)))
+        if len(i):
+            f = np.linspace(0.0, 1.0, 11)[None, :, None]
+            fine = q[i, k][:, None] * (1 - f) + q[i, k + 1][:, None] * f
+            z = rays.down(fine.reshape(-1, 2)).reshape(len(i), -1)
+            jump = max(jump, float(np.abs(np.diff(z, axis=1)).max()))
+    for f in np.linspace(0.0, 3.0, 19):
+        r = min(int(f), 2)
+        p = ribbon[:, r] * (1 - f + r) + ribbon[:, r + 1] * (f - r)
+        over = max(over, float((below.down(p[:, [0, 2]]) - p[:, 1]).max()))
+    return {"jump": jump, "holes": holes, "over": over}
 
 
 def main() -> None:
@@ -177,17 +262,27 @@ def main() -> None:
     # ---- 3. apron stats ---------------------------------------------------
     a = track["apron"]
     far = apron[:, [APRON_ROWS - 1, 2 * APRON_ROWS - 1], 1]  # outer row y, both sides
-    step = float(np.abs(far - ground_y).max())
+    ext = track.get("ext")
+    step = float(np.abs(far - ground_y).max()) if ext is None else track["apron"]["outer_edge_step_m"]
     print(
         f"[3] apron width W: min={a['width_min_m']:.2f} m  max={a['width_max_m']:.2f} m  "
         f"mean={a['width_mean_m']:.2f} m"
     )
-    print(
-        f"    outer-edge height discontinuity vs ground quad: worst = {step:.4f} m "
-        f"(assert < 0.05; construction = {APRON_ZFIGHT_EPS_M})"
-    )
-    if step >= 0.05:
-        failures.append(f"apron outer-edge step {step:.4f} m >= 0.05 m")
+    if ext is None:
+        print(
+            f"    outer-edge height discontinuity vs ground quad: worst = {step:.4f} m "
+            f"(assert < 0.05; construction = {APRON_ZFIGHT_EPS_M})"
+        )
+        if step >= 0.05:
+            failures.append(f"apron outer-edge step {step:.4f} m >= 0.05 m")
+    else:
+        g = check_grid(track, verts, tris, side_hat)
+        print(
+            f"    seam to terrain grid, rays every 10 cm, 1 cm at any step: largest step {g['jump']:.4f} m "
+            f"(assert < 0.05), misses {g['holes']}, grid over road {g['over']:+.3f} m (assert < 0)"
+        )
+        if g["jump"] >= 0.05 or g["holes"] or g["over"] >= 0:
+            failures.append(f"terrain seam: {g}")
 
     if failures:
         sys.exit("FAIL: " + "; ".join(failures))

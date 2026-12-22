@@ -35,6 +35,7 @@ import { buildLapLog, LapInputs } from "../public/js/lap.js";
 import { Sim, STATUS } from "../public/js/sim.js";
 // @ts-expect-error browser ES module without .d.ts
 import { circuitGuide, parseTrack } from "../public/js/track.js";
+import { WORLD_LAYOUT_VERSION } from "../public/js/world-colliders.js";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -444,7 +445,7 @@ describe("worker referee end-to-end integration", () => {
     simModule = new WasmModuleCtor(simBytes);
     simHashHex = hex64(fnv1a64(simBytes));
     trackHashHex = hex64(fnv1a64(trackBytes));
-    eventHashHex = `${trackHashHex}-${simHashHex}`;
+    eventHashHex = `${trackHashHex}-${simHashHex}-w${WORLD_LAYOUT_VERSION}`;
 
     cleanLapRaw = await synthesizeCleanRealLap(simModule, trackBytes, 1337);
     const parsedClean = parseLapLog(cleanLapRaw);
@@ -1187,6 +1188,25 @@ describe("worker referee end-to-end integration", () => {
         JSON.stringify({ type: "submit", pubkey: kp.pubB64, sig, name: "zero", logBytes: zeroClaim.byteLength }),
       );
       c.ws.send(zeroClaim.slice().buffer);
+      const res = (await c.waitForDone()).find((m) => m.type === "result")!;
+      expect(res).toMatchObject({ status: "rejected", reason: "log_malformed" });
+    }
+
+    // A lap that is only the last part of its log: a run-up before the line would beat every standing start
+    {
+      const flying = cleanLapRaw.slice();
+      const parsed = parseLapLog(flying);
+      new DataView(flying.buffer, flying.byteOffset, flying.byteLength).setUint32(
+        28 + 8 * parsed.tickCount,
+        parsed.tickCount - 400,
+        true,
+      );
+      const sig = await signTagged(kp.priv, SIGNING_DOMAIN_TAG, flying);
+      const c = await openSubmitWs(env);
+      c.ws.send(
+        JSON.stringify({ type: "submit", pubkey: kp.pubB64, sig, name: "flying", logBytes: flying.byteLength }),
+      );
+      c.ws.send(flying.slice().buffer);
       const res = (await c.waitForDone()).find((m) => m.type === "result")!;
       expect(res).toMatchObject({ status: "rejected", reason: "log_malformed" });
     }

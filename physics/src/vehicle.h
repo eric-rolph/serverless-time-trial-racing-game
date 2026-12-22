@@ -63,6 +63,16 @@ typedef struct WheelRuntime
 	int road_hint_valid;
 } WheelRuntime;
 
+// The damage one crash has already caused on one side of the car, so a scrape
+// along ten rail segments or a slide on the roof is charged once.
+typedef struct DamageEpisode
+{
+	b3Vec3 local_normal;
+	float v_eq;
+	uint32_t tick;
+	uint32_t valid;
+} DamageEpisode;
+
 typedef struct Vehicle
 {
 	b3BodyId chassis;
@@ -119,15 +129,18 @@ typedef struct Vehicle
 	float draft_front_aero_scale;
 	int in_pit_lane;
 	// Accumulated per-tick external forces/torques applied to the chassis
-	// before b3World_Step (vehicle_update + tire cushions), so breakable-post
-	// velocity recovery preserves tire/aero/gravity impulses cleanly.
+	// before b3World_Step, so the crush contacts can solve against the velocity
+	// the car would have at the end of the tick.
 	b3Vec3 step_force;
 	b3Vec3 step_torque;
 	int valid;
+
+	// Crash bookkeeping (vehicle_charge_impact).
+	DamageEpisode episodes[4];
+	uint32_t episode_tick;
 } Vehicle;
 
-// Runtime collider record attached to Box3D static collider shapes (userData)
-// and stored for lightweight frangible OBB tests.
+// Runtime record of one prop or registered world collider (crash.h).
 typedef struct SimColliderRuntime
 {
 	uint32_t id;
@@ -142,12 +155,14 @@ typedef struct SimColliderRuntime
 	float mass;
 	float break_speed;
 	float deform_max;
+	b3Vec3 axis[3]; // current box axes (a MOVABLE can lie at any angle)
+	uint16_t movable; // index + 1 into the movable table, 0 = not movable
 	uint8_t broken;
 	uint8_t is_frangible;
 	uint8_t is_breakable;
-	uint8_t cushion_active;
-	b3BodyId body;
-	b3ShapeId shape;
+	uint8_t is_awake; // a dynamic body right now
+	uint8_t has_body;
+	b3BodyId body; // created only while a loose object is near
 } SimColliderRuntime;
 
 // Transient per-tick impact output sink passed from sim_step to vehicle_accumulate_damage_ex.
@@ -171,7 +186,7 @@ void vehicle_reset( b3WorldId world, Vehicle* v, b3Vec3 pos, float yaw );
 void vehicle_pit_service( Vehicle* v );
 
 // Apply a world-space force at a world point to v->chassis and accumulate it
-// into v->step_force / v->step_torque for post-step breakable recovery.
+// into v->step_force / v->step_torque for the crush contacts (crash.c).
 void vehicle_apply_force( Vehicle* v, b3Vec3 force, b3Pos world_point );
 
 // Per-tick force computation, before b3World_Step. Inputs are unquantized
@@ -212,6 +227,11 @@ void vehicle_apply_impact( Vehicle* v, float approachSpeed, b3Vec3 localPoint );
 void vehicle_apply_impact_ex( Vehicle* v, float approachSpeed, b3Vec3 localPoint, uint16_t colliderKind,
 							  uint16_t material, uint32_t* out_flags );
 
+// The same through the episode list: within 0.4 s and from the same side only a
+// harder hit adds damage, and only the difference. Returns SIM_IMPACT_* flags.
+uint32_t vehicle_charge_impact( Vehicle* v, float approachSpeed, b3Vec3 localPoint, b3Vec3 localNormal,
+								uint16_t colliderKind, uint16_t material );
+
 // Read this step's contact hit events from `world`, keep only those touching
 // the chassis shape, and fold each into the damage scalars via
 // vehicle_apply_impact. Called from sim_step AFTER b3World_Step, so damage
@@ -219,11 +239,9 @@ void vehicle_apply_impact_ex( Vehicle* v, float approachSpeed, b3Vec3 localPoint
 // Box3D is single-threaded here). NOT a wasm export.
 void vehicle_accumulate_damage( b3WorldId world, Vehicle* v );
 
-// Extended contact-hit accumulator: handles material/collider lookup via shape
-// userData, heavy breakable snapping + momentum preservation, plastic crumple
-// absorption, 10-zone mechanical damage, and SimImpactEvent emission.
-void vehicle_accumulate_damage_ex( b3WorldId world, Vehicle* v, b3Vec3 pre_vel, b3Vec3 pre_ang_vel,
-								   SimImpactSink* sink );
+// The same for the landscape with a SimImpactEvent for the strongest hit of the
+// tick. Props and world colliders go through crash.c instead.
+void vehicle_accumulate_damage_ex( b3WorldId world, Vehicle* v, SimImpactSink* sink );
 
 // Damage-scaled effect readouts at their vehicle_update use sites, exposed for
 // tests/test_damage.c monotonicity checks (NOT wasm exports):

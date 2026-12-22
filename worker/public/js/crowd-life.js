@@ -7,18 +7,30 @@
  * update()/notify() (all actors, props, vignettes, scratch frames are preallocated).
  *
  * Rendering: 8 body-part InstancedMeshes (pelvis, torso, head, hair, upper arms x2,
- * forearms x2, thighs x2, shins x2) + 10 prop InstancedMeshes = 18 draw calls max; meshes
+ * forearms x2, thighs x2, shins x2) + 14 prop InstancedMeshes = 22 draw calls max; meshes
  * with no live instances are hidden (0 draw calls). Hidden instances are zero-scale.
  *
  * API (consumed by app.js):
- *   new CrowdLife({ scene, ambience, THREE, seed, effects, applyWorldAtmosphere })
+ *   new CrowdLife({ scene, ambience, THREE, seed, effects, applyWorldAtmosphere, layout?, track? })
  *   update(dtSec, ctx) · notify(kind, data) · reset() · root · stats
+ *   hush · applause · carThreat(x, z, r) · clearSlots
  * Optional extras: triggerVignette(name, nearPos) · materials · setEffects(fx) · dispose()
+ *
+ * People for other modules (rescue.js, camp-life.js), see "cast" below:
+ *   castClaim(role, x, y, z, yaw, opts) -> handle | -1 · castRelease(h, now) · castReleaseGroup(group, now)
+ *   castWalk · castStop · castFace · castYaw · castAct · castPose · castLook · castWatch · castProp · castHelmet
+ *   castHand · castHead · castNozzle · castPos · castBusy · castScared · castWatching · castDraw · castCount
+ *
+ * Safety: people jump clear of any car, borrowed or not; clearSlots opens the crowds drawn by crowd-mesh.js.
+ * externalRescue / externalCamps: set once somebody else looks after accidents / the RV camps.
  */
 
-const MAX_ACTORS = 36;
-const MAX_VIG = 12;
-const MAX_AMBIENT_VIG = 6;
+const MAX_CROWD = 36;    // stands, banks, fan zones and pits
+const MAX_RESCUE = 14;   // borrowed by rescue.js
+const MAX_CAMP = 20;     // borrowed by camp-life.js
+const MAX_ACTORS = MAX_CROWD + MAX_RESCUE + MAX_CAMP;
+const MAX_VIG = 15;
+const MAX_AMBIENT_VIG = 8;
 const MAX_FIRES = 4;
 const NPOSE = 20;
 const MAX_PATH = 8;      // queued waypoints per walker
@@ -40,15 +52,22 @@ const M_PELVIS = 0, M_TORSO = 1, M_HEAD = 2, M_HAIR = 3, M_UARM = 4, M_FARM = 5,
 const NBODY = 8;
 
 // Props
-const P_BALLOON = 0, P_CAMERA = 1, P_PHONE = 2, P_CUP = 3, P_BALL = 4, P_CAP = 5, P_TRAY = 6, P_EXT = 7, P_TYRE = 8, P_LAPTOP = 9;
-const NPROP = 10;
-const PROP_CAP = [4, 6, 12, 12, 2, 14, 3, 4, 8, 3];
-const PROP_NAMES = ["balloons", "long-lens cameras", "smartphones", "cups", "beach balls", "caps", "vendor trays", "fire extinguishers", "tyres", "laptops"];
+const P_BALLOON = 0, P_CAMERA = 1, P_PHONE = 2, P_CUP = 3, P_BALL = 4, P_CAP = 5, P_TRAY = 6, P_EXT = 7, P_TYRE = 8, P_LAPTOP = 9,
+  P_HELMET = 10, P_FLAG = 11, P_KIT = 12, P_GROUND = 13;
+const NPROP = 14;
+const PROP_CAP = [4, 6, 16, 14, 2, 18, 3, 8, 8, 3, 18, 6, 18, 28];
+const PROP_NAMES = ["balloons", "long-lens cameras", "smartphones", "cups", "beach balls", "caps", "vendor trays", "fire extinguishers", "tyres", "laptops",
+  "helmets", "marshal flags", "hand tools", "picnic things"];
+// Several shapes share one mesh; Prop.sub picks which one an instance shows (see KIT_VERTEX)
+const H_OPEN = 0, H_FULL = 1, H_FIRE = 2;
+const T_BROOM = 0, T_BAG = 1, T_SCREEN = 2, T_CUTTER = 3, T_MAP = 4, T_FRISBEE = 5, T_BOOK = 6, T_SACK = 7, T_LEASH = 8;
+const G_BLANKET = 0, G_COOLBOX = 1, G_RADIO = 2, G_DOG = 3, G_DOG_SIT = 4, G_SUNHAT = 5, G_BACKPACK = 6;
 // Attachment
-const AT_NONE = 0, AT_HAND_R = 1, AT_HAND_L = 2, AT_HEAD = 3, AT_ROOT = 4, AT_TORSO = 5, AT_FREE = 6;
+const AT_NONE = 0, AT_HAND_R = 1, AT_HAND_L = 2, AT_HEAD = 3, AT_ROOT = 4, AT_TORSO = 5, AT_FREE = 6, AT_BOTH = 7, AT_HEEL = 8;
 
 // Roles
-const R_FAN = 0, R_KID = 1, R_PARENT = 2, R_SECURITY = 3, R_MARSHAL = 4, R_VENDOR = 5, R_PHOTOG = 6, R_MECH = 7, R_ENGINEER = 8;
+const R_FAN = 0, R_KID = 1, R_PARENT = 2, R_SECURITY = 3, R_MARSHAL = 4, R_VENDOR = 5, R_PHOTOG = 6, R_MECH = 7, R_ENGINEER = 8,
+  R_FIRE = 9, R_MEDIC = 10, R_RECOVERY = 11, R_DRIVER = 12, R_COOK = 13, R_HELPER = 14, R_SERVER = 15, R_HOST = 16, R_GUEST = 17;
 
 // Actions
 const A_IDLE = 0, A_SIT = 1, A_WALK = 2, A_CHEER = 3, A_CLAP = 4, A_PHONE = 5, A_SELFIE = 6, A_PHOTO = 7,
@@ -58,7 +77,11 @@ const A_IDLE = 0, A_SIT = 1, A_WALK = 2, A_CHEER = 3, A_CLAP = 4, A_PHONE = 5, A
   A_WIPE = 29, A_BALL = 30, A_PICKUP = 31, A_SQUEEZE = 32, A_NAP = 33, A_STARTLE = 34, A_CARRY_KID = 35,
   A_RIDE = 36, A_EXTINGUISH = 37, A_ESCORT = 38, A_PUSH = 39, A_LAPTOP = 40, A_LEAN_WALL = 41, A_FIST = 42,
   A_JUMP = 43, A_SEPARATE = 44, A_REACH = 45, A_APOLOGY = 46, A_ARMS_CROSSED = 47, A_HOLD_UP = 48,
-  A_REACH_UP = 49, A_PHONE_LOW = 50, A_DRINK = 51, A_CAM_LOW = 52, A_GROUND_SIT = 53, A_RUN = 54;
+  A_REACH_UP = 49, A_PHONE_LOW = 50, A_DRINK = 51, A_CAM_LOW = 52, A_GROUND_SIT = 53, A_RUN = 54,
+  A_COVER_MOUTH = 55, A_TURN_AWAY = 56, A_SHIELD_KID = 57, A_HUDDLE = 58, A_KNEEL_WORK = 59, A_FLAG = 60, A_SWEEP = 61,
+  A_SCREEN = 62, A_CUTTER = 63, A_STEADY = 64, A_SIGNAL = 65, A_HELPED = 66, A_RADIO = 67, A_CARRY = 68, A_THUMBS_UP = 69,
+  A_SIT_CHEER = 70, A_LIE = 71, A_LEAP = 72, A_TALK = 73, A_MAP = 74, A_THROW = 75, A_CATCH = 76, A_SIGN = 77, A_LOUNGE = 78,
+  A_WAVE_BACK = 79, A_SPREAD = 80, A_POSE = 81;
 
 // Look modes
 const L_NONE = 0, L_POINT = 1, L_CAR = 2, L_ACTOR = 3, L_CAM = 4, L_HELI = 5, L_PROP = 6;
@@ -66,39 +89,103 @@ const L_NONE = 0, L_POINT = 1, L_CAR = 2, L_ACTOR = 3, L_CAM = 4, L_HELI = 5, L_
 const FM_MOVE = 0, FM_YAW = 1, FM_LOOK = 2;
 
 // Anchor kinds (bit flags)
-const K_AISLE = 1, K_FRONT = 2, K_TOP = 4, K_PHOTO = 8, K_FAN = 16, K_BOOTH = 32, K_RV = 64, K_MED = 128;
+const K_AISLE = 1, K_FRONT = 2, K_TOP = 4, K_PHOTO = 8, K_FAN = 16, K_BOOTH = 32, K_RV = 64, K_MED = 128, K_BANK = 256, K_RAIL = 512;
 
 // Vignettes
 const V_BALLOON = 0, V_SCUFFLE = 1, V_PHOTOG = 2, V_PHONES = 3, V_VENDOR = 4, V_SPILL = 5, V_BEACHBALL = 6,
   V_WAVE = 7, V_CELEBRATE = 8, V_HAT = 9, V_LATE = 10, V_HELI = 11, V_SHOULDERS = 12, V_NAPPER = 13,
-  V_PIT = 14, V_EVAC = 15, V_MARSHAL = 16, V_PIT_CHEER = 17, V_PIT_HIGHFIVE = 18;
-const NV = 19;
-const N_AMBIENT = 14;
+  V_PICNIC = 14, V_FRISBEE = 15, V_RADIO = 16, V_DOG = 17, V_SLEEPER = 18, V_MAP = 19, V_AUTOGRAPH = 20,
+  V_PIT = 21, V_EVAC = 22, V_MARSHAL = 23, V_PIT_CHEER = 24, V_PIT_HIGHFIVE = 25;
+const NV = 26;
+const N_AMBIENT = 21;
 const V_NAMES = ["balloon", "scuffle", "photographer", "phones", "vendor", "spill", "beachball", "wave",
-  "celebrate", "hat", "late", "heli", "shoulders", "napper", "pit_life", "evacuate", "fire_marshals",
+  "celebrate", "hat", "late", "heli", "shoulders", "napper",
+  "picnic", "frisbee", "radio", "dog", "sleeper", "map", "autograph", "pit_life", "evacuate", "fire_marshals",
   "pit_cheer", "pit_highfive"];
-const V_WEIGHT = [1.0, 0.35, 0.9, 1.1, 0.9, 0.6, 0.55, 0.45, 0.9, 0.5, 0.7, 0.55, 0.7, 0.4];
-const V_COOLDOWN = [40, 90, 25, 14, 28, 45, 60, 110, 18, 50, 30, 35, 35, 60];
-const V_MAXCONC = [1, 1, 2, 2, 1, 1, 1, 1, 2, 1, 1, 1, 1, 1];
+const V_WEIGHT = [1.0, 0.35, 0.9, 1.1, 0.9, 0.6, 0.55, 0.45, 0.9, 0.5, 0.7, 0.55, 0.7, 0.4,
+  1.5, 0.8, 0.9, 0.9, 0.8, 0.6, 0.7];
+const V_COOLDOWN = [40, 90, 25, 14, 28, 45, 60, 110, 18, 50, 30, 35, 35, 60,
+  14, 45, 30, 25, 40, 60, 45];
+const V_MAXCONC = [1, 1, 2, 2, 1, 1, 1, 1, 2, 1, 1, 1, 1, 1, 3, 1, 1, 2, 1, 1, 1];
 const V_MASK = [
-  K_AISLE | K_FAN | K_TOP,           // balloon
+  K_AISLE | K_FAN | K_TOP | K_RAIL,  // balloon
   K_AISLE | K_FAN,                   // scuffle
   K_PHOTO | K_FRONT,                 // photographer
-  K_FRONT | K_AISLE | K_RV | K_FAN,  // phones
+  K_FRONT | K_AISLE | K_RV | K_FAN | K_RAIL, // phones
   K_AISLE | K_BOOTH,                 // vendor
   K_AISLE | K_FAN,                   // spill
   K_AISLE,                           // beachball (stand)
   0,                                 // wave (main stand, no anchor)
-  K_FAN | K_FRONT | K_RV | K_AISLE | K_TOP, // celebrate
+  K_FAN | K_FRONT | K_RV | K_AISLE | K_TOP | K_BANK, // celebrate
   K_AISLE,                           // hat
   K_AISLE,                           // late arrivals
-  K_FRONT | K_FAN | K_RV,            // heli
-  K_FRONT | K_FAN | K_RV,            // shoulders
-  K_AISLE | K_RV,                    // napper
+  K_FRONT | K_FAN | K_RV | K_BANK,   // heli
+  K_FRONT | K_FAN | K_RV | K_BANK | K_RAIL, // shoulders
+  K_AISLE,                           // napper
+  K_BANK | K_RV,                     // picnic
+  K_BANK,                            // frisbee
+  K_BANK | K_RAIL | K_RV,            // radio
+  K_BANK | K_RAIL | K_FAN | K_RV,    // dog and owner
+  K_BANK | K_RV,                     // asleep under a hat
+  K_FAN | K_RAIL | K_BANK,           // which way? a couple and a map
+  K_FAN | K_RAIL,                    // autograph hunter
 ];
-const V_DROPS_ON_CAUTION = [false, false, false, false, false, false, true, true, true, false, false, true, false, false];
+const V_DROPS_ON_CAUTION = [false, false, false, false, false, false, true, true, true, false, false, true, false, false,
+  false, false, false, false, false, false, false];
 
 const TAU = Math.PI * 2;
+// Blankets, cool boxes and hats; coats of dogs
+const PICNIC = [0xc23b3b, 0x2f6fb0, 0x2f7d4f, 0xe0a53a, 0xece6d6, 0x8a4f9e, 0x3aa3a0];
+const DOGS = [0xc89a5e, 0x3a2c22, 0xe8dcc6, 0x8a5a34, 0x23211f];
+
+// ---------------------------------------------------------------- people borrowed by other modules
+/** Role names of castClaim(). The first five draw on the rescue pool, the rest on the camp pool. */
+const CAST_ROLE = Object.freeze({
+  MARSHAL: R_MARSHAL, FIRE: R_FIRE, MEDIC: R_MEDIC, RECOVERY: R_RECOVERY, DRIVER: R_DRIVER,
+  COOK: R_COOK, HELPER: R_HELPER, SERVER: R_SERVER, HOST: R_HOST, GUEST: R_GUEST, KID: R_KID,
+});
+const isRescueRole = (r) => r === R_MARSHAL || r === R_FIRE || r === R_MEDIC || r === R_RECOVERY || r === R_DRIVER;
+/** Act names of castAct(). */
+const CAST_ACT = Object.freeze({
+  IDLE: A_IDLE, CLAP: A_CLAP, CHEER: A_CHEER, POINT: A_POINT, PHONE: A_PHONE, WAVE: A_WAVE, FIST: A_FIST,
+  ARMS_CROSSED: A_ARMS_CROSSED, HANDS_HEAD: A_HANDS_HEAD, COVER_MOUTH: A_COVER_MOUTH, TURN_AWAY: A_TURN_AWAY,
+  SHIELD_KID: A_SHIELD_KID, KNEEL_WORK: A_KNEEL_WORK, FLAG: A_FLAG, SWEEP: A_SWEEP, SCREEN: A_SCREEN, CUTTER: A_CUTTER,
+  STEADY: A_STEADY, SIGNAL: A_SIGNAL, SPRAY: A_EXTINGUISH, ESCORT: A_ESCORT, HELPED: A_HELPED, RADIO: A_RADIO, CARRY: A_CARRY,
+  THUMBS_UP: A_THUMBS_UP, SIT: A_SIT, SIT_CHEER: A_SIT_CHEER, NAP: A_NAP,
+  // beyond the contract, free to use
+  HUDDLE: A_HUDDLE, WAVE_BACK: A_WAVE_BACK, SPREAD: A_SPREAD, TALK: A_TALK, LIE: A_LIE, GROUND_SIT: A_GROUND_SIT, LOUNGE: A_LOUNGE,
+  KNEEL: A_COMFORT, GASP: A_GASP, DUCK: A_DUCK, JUMP: A_JUMP, DANCE: A_DANCE, HUG: A_HUG, HIGHFIVE: A_HIGHFIVE, LOOK_UP: A_LOOK_UP,
+  PICKUP: A_PICKUP, REACH: A_REACH, HANDOVER: A_HANDOVER, TRAY: A_TRAY, DRINK: A_DRINK, PHONE_LOW: A_PHONE_LOW, PUSH: A_PUSH,
+  APOLOGY: A_APOLOGY, THROW: A_THROW, CATCH: A_CATCH, LEAN: A_LEAN_WALL, MAP: A_MAP, SIGN: A_SIGN,
+});
+/** Things castProp() can put in somebody's hands: [prop mesh, shape, attachment]. */
+const CAST_PROP = Object.freeze({
+  EXTINGUISHER: [P_EXT, 0, AT_HAND_R], FLAG: [P_FLAG, 0, AT_HAND_R], BROOM: [P_KIT, T_BROOM, AT_BOTH], BAG: [P_KIT, T_BAG, AT_HAND_R],
+  SCREEN: [P_KIT, T_SCREEN, AT_ROOT], CUTTER: [P_KIT, T_CUTTER, AT_BOTH], SACK: [P_KIT, T_SACK, AT_BOTH], MAP: [P_KIT, T_MAP, AT_BOTH],
+  PHONE: [P_PHONE, 0, AT_HAND_R], CUP: [P_CUP, 0, AT_HAND_R], LAPTOP: [P_LAPTOP, 0, AT_ROOT],
+});
+/** What an act needs in hand; supplied by itself and put away again when the act ends. */
+const actProp = (act) => {
+  switch (act) {
+    case A_FLAG: return CAST_PROP.FLAG;
+    case A_SWEEP: return CAST_PROP.BROOM;
+    case A_SCREEN: return CAST_PROP.SCREEN;
+    case A_CUTTER: return CAST_PROP.CUTTER;
+    case A_SPREAD: return CAST_PROP.SACK;
+    case A_MAP: return CAST_PROP.MAP;
+    case A_EXTINGUISH: return CAST_PROP.EXTINGUISHER;
+    case A_PHONE: case A_PHONE_LOW: return CAST_PROP.PHONE;
+    default: return null;
+  }
+};
+// Share of the passes each role looks up for (the rest are busy talking, eating or looking for the children)
+const WATCH = new Float32Array(R_GUEST + 1).fill(0.92);
+WATCH[R_KID] = 0.7; WATCH[R_VENDOR] = 0.4; WATCH[R_SECURITY] = 0.3; WATCH[R_MECH] = WATCH[R_ENGINEER] = 0.6; WATCH[R_MARSHAL] = 0.95;
+const FRIGHT_R0 = 6, FRIGHT_V = 12;   // the fright starts this wide and spreads this fast (m, m/s)
+const SOLEMN_R = 140;                 // whoever is this close to a bad crash stays quiet
+const MAX_CARS = 5;       // the player and the four rivals app.js offers
+const CAR_HALF_W = 1.15, CAR_HALF_L = 2.6;
+const DECK_H = 0.35; // claimed this far above the ground = standing on a roof deck or lorry bed
 
 // ---------------------------------------------------------------- tiny affine frame math (zero alloc)
 // A frame is 12 floats at offset o: col0 (x axis), col1 (y axis), col2 (z axis), translation.
@@ -157,6 +244,10 @@ function wrapPi(a) {
   while (a < -Math.PI) a += TAU;
   return a;
 }
+function hash2(a, b) {
+  const v = Math.sin(a * 127.1 + b * 311.7) * 43758.5453;
+  return v - Math.floor(v);
+}
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
 }
@@ -169,6 +260,7 @@ function smooth01(t) {
 class Actor {
   constructor(i, THREE) {
     this.i = i;
+    this.mi = -1; // slot in the body meshes (kept dense so that few people mean few instances)
     this.active = false;
     this.role = R_FAN;
     this.scale = 1;
@@ -204,12 +296,34 @@ class Actor {
     this.nozzle = new THREE.Vector3();
     this.sprayDir = new THREE.Vector3();
     this.waveLift = 0;
+    // Borrowed people (cast API)
+    this.cast = false; this.gen = 1; this.group = 0;
+    this.shown = true;        // castDraw
+    this.own = false;         // the caller drives the pose channels itself
+    this.ownPose = new Float32Array(NPOSE); this.ownRate = 0;
+    this.deck = NaN; this.yOff = 0; // fixed floor height, or a small offset from the ground
+    this.autoProp = -1; this.helmProp = -1; this.team = -1;
+    this.watch = 0;           // share of passing cars they look up for
+    this.feetWant = 0; this.feetLow = 0; // feet this far below the seat (sitting on a bank)
+    this.slope = 0;           // how fast the ground falls away in front of them
+    // Out of the way of a car
+    this.dodge = 0; this.dodgeT = 0; this.ghost = false;
+    // After a crash: 1 has taken in what happened; where they were before they ran; the child in their arms
+    this.gazeT = 0; this.gazeWait = 0; this.gazeX = 0; this.gazeY = 0; this.gazeZ = 0; this.gazeCar = null; // a look that interrupts nothing
+    // Watching the race: a pass is one car, or several close together
+    this.trackS = NaN; this.trackX = 0; this.trackZ = 0;
+    this.passOn = false; this.passN = 0; this.passT = 0; this.passGap = 0; this.passLook = false; this.passCheer = false; this.passRow = 0;
+    this.aside = false; this.asideYaw = 0; // which way they turn before they duck, whatever their scene wants
+    this.leadR = false;       // the child they lead away walks on their right
+    this.grief = 0;
+    this.solemn = 0; this.homeX = NaN; this.homeZ = 0; this.pair = -1; this.returned = false;
   }
 }
 
 class Prop {
   constructor(kind, idx) {
     this.kind = kind;
+    this.sub = 0;    // which shape of a shared mesh
     this.idx = idx;  // slot inside its InstancedMesh
     this.gi = -1;    // index inside CrowdLife._props
     this.active = false;
@@ -222,7 +336,8 @@ class Prop {
     this.y0 = 0; this.floorY = 0;
     this.scale = 1;
     this.t = 0;
-    this.sim = 0; // 0 scripted, 1 balloon, 2 ballistic
+    this.sim = 0; // 0 scripted, 1 balloon, 2 ballistic, 3 left lying there until nobody is looking
+    this.gait = 0; this.still = 0; this.link = -1; // dogs: legs, how long they have stood; leash: which dog
     this.r = 1; this.g = 1; this.b = 1;
     this.zeroed = true;
   }
@@ -254,6 +369,41 @@ class Vignette {
   }
 }
 
+/** One car as the crowd sees it: smoothed velocity, how hard it is turning and where it is on the lap. */
+class Car {
+  constructor() {
+    this.on = false; this.player = false; this.seen = false;
+    this.x = 0; this.y = 0; this.z = 0;
+    this.vx = 0; this.vz = 0; this.speed = 0;
+    this.turn = 0;            // rad/s
+    this.fresh = 0;           // frames since it appeared; the velocity means nothing before the second
+    this.ti = -1; this.s = 0; // nearest track sample and distance into the lap
+    this.off = false;         // on neither the road nor the pit lane
+    this.dir = 1;             // +1 with the lap, -1 against it
+    this.findT = 0;
+  }
+}
+
+/**
+ * What the crowd has just seen. Grades: 0 a knock (heads turn), 1 a hard hit (gasps), 2 a bad one (they stand
+ * with hands over their mouths until they know the driver is all right), 3 among or beside them (they run).
+ */
+class Incident {
+  constructor() {
+    this.on = false;
+    this.grade = 0;
+    this.x = 0; this.y = 0; this.z = 0;
+    this.t = 0;
+    this.front = 0; this.reach = 0; // the fright spreads outward from the wreck
+    this.byPlayer = false; this.carX = 0; this.carZ = 0;
+    this.awayT = 0;           // the car has been driving again for this long
+    this.wreck = false;       // rescue crews are dealing with it: wait for their word
+    this.ok = false;          // the driver is all right
+    this.clap = 0;            // applause owed, given once nothing burns any more
+    this.okT = 0;
+  }
+}
+
 class Fire {
   constructor() {
     this.active = false;
@@ -269,26 +419,31 @@ class Fire {
 }
 
 // ---------------------------------------------------------------- geometry helpers (construction only)
-function finishGeo(THREE, geo, r, g, b) {
+// `aux` is one vec4 per vertex for the shaders below. Bodies: x = 1 takes the second colour, 2 is an extra
+// that only some people wear. Props: shape number, motion class, two motion parameters.
+function finishGeo(THREE, geo, r, g, b, a0 = 0, a1 = 0, a2 = 0, a3 = 0) {
   const src = geo.index ? geo.toNonIndexed() : geo;
   const n = src.attributes.position.count;
-  const col = new Float32Array(n * 3);
+  const col = new Float32Array(n * 3), aux = new Float32Array(n * 4);
   for (let i = 0; i < n; i++) {
     col[i * 3] = r; col[i * 3 + 1] = g; col[i * 3 + 2] = b;
+    aux[i * 4] = a0; aux[i * 4 + 1] = a1; aux[i * 4 + 2] = a2; aux[i * 4 + 3] = a3;
   }
   src.setAttribute("color", new THREE.BufferAttribute(col, 3));
+  src.setAttribute("aAux", new THREE.BufferAttribute(aux, 4));
   return src;
 }
 function mergeGeos(THREE, list) {
   let total = 0;
   for (const g of list) total += g.attributes.position.count;
-  const pos = new Float32Array(total * 3), nrm = new Float32Array(total * 3), col = new Float32Array(total * 3);
+  const pos = new Float32Array(total * 3), nrm = new Float32Array(total * 3), col = new Float32Array(total * 3), aux = new Float32Array(total * 4);
   let off = 0;
   for (const g of list) {
     const n = g.attributes.position.count;
     pos.set(g.attributes.position.array.subarray(0, n * 3), off * 3);
     nrm.set(g.attributes.normal.array.subarray(0, n * 3), off * 3);
     col.set(g.attributes.color.array.subarray(0, n * 3), off * 3);
+    if (g.attributes.aAux) aux.set(g.attributes.aAux.array.subarray(0, n * 4), off * 4);
     off += n;
     g.dispose();
   }
@@ -296,6 +451,7 @@ function mergeGeos(THREE, list) {
   out.setAttribute("position", new THREE.BufferAttribute(pos, 3));
   out.setAttribute("normal", new THREE.BufferAttribute(nrm, 3));
   out.setAttribute("color", new THREE.BufferAttribute(col, 3));
+  out.setAttribute("aAux", new THREE.BufferAttribute(aux, 4));
   out.computeBoundingSphere();
   out.computeBoundingBox();
   return out;
@@ -317,54 +473,152 @@ function box(THREE, w, h, d, x, y, z) {
   return g;
 }
 
+function cyl(THREE, rTop, rBot, len, seg, x, y, z, sx = 1, sz = 1, open = false) {
+  const g = new THREE.CylinderGeometry(rTop, rBot, len, seg, 1, open);
+  g.scale(sx, 1, sz);
+  g.translate(x, y, z);
+  return g;
+}
+
+// Second colour (cuffs, gloves, shoes, reflective bands) and extras such as aprons and sunglasses
+const BODY_VERTEX_PARS = `attribute vec4 aAux;
+attribute vec4 iTrim;
+`;
+const BODY_COLOR = `if (aAux.x > 0.5) vColor.xyz = color * iTrim.xyz;
+`;
+const BODY_VERTEX = `if (aAux.x > 1.5 && iTrim.w < 0.5) transformed = vec3(0.0);
+`;
+// Prop meshes with several shapes: iKit = (shape, phase, swing, aux). Motion classes: 1 cloth, 2 and 3 legs in
+// opposite step (about the x axis at height z, depth w), 4 tail, 5 head turned by aux; 6 does not move or take the tint.
+const KIT_VERTEX_PARS = `attribute vec4 aAux;
+attribute vec4 iKit;
+`;
+const KIT_COLOR = `if (aAux.y > 5.5) vColor.xyz = color;
+`;
+const KIT_VERTEX = `if (abs(aAux.x - iKit.x) > 0.5) transformed = vec3(0.0);
+else if (aAux.y > 0.5 && aAux.y < 5.5) {
+  if (aAux.y < 1.5) {
+    transformed.z += (sin(aAux.z * 6.0 - iKit.y) * 0.11 + sin(aAux.z * 11.0 - iKit.y * 1.7 + transformed.y * 3.0) * 0.035) * aAux.z * iKit.z;
+    transformed.y -= aAux.z * aAux.z * (1.0 - iKit.z) * 0.45;
+    transformed.x *= 1.0 - 0.45 * aAux.z * (1.0 - iKit.z);
+  } else {
+    float kitA = aAux.y < 2.5 ? iKit.z * sin(iKit.y) : aAux.y < 3.5 ? -iKit.z * sin(iKit.y) : aAux.y < 4.5 ? 0.55 * sin(iKit.y * 2.3) : iKit.w;
+    float kitC = cos(kitA), kitS = sin(kitA);
+    vec3 kitQ = transformed - vec3(0.0, aAux.z, aAux.w);
+    if (aAux.y < 3.5) kitQ = vec3(kitQ.x, kitQ.y * kitC - kitQ.z * kitS, kitQ.y * kitS + kitQ.z * kitC);
+    else kitQ = vec3(kitQ.x * kitC + kitQ.z * kitS, kitQ.y, kitQ.z * kitC - kitQ.x * kitS);
+    transformed = kitQ + vec3(0.0, aAux.z, aAux.w);
+  }
+}
+`;
+
+/** Smooth skin over elliptical rings [y, half width, half depth, z offset], top first; the ends are closed. */
+function loft(THREE, rings, seg = 12) {
+  const pos = [], idx = [];
+  for (const [y, rx, rz, z = 0] of rings) {
+    for (let i = 0; i < seg; i++) {
+      const t = i / seg * TAU;
+      pos.push(Math.sin(t) * rx, y, Math.cos(t) * rz + z);
+    }
+  }
+  for (let r = 0; r + 1 < rings.length; r++) for (let i = 0; i < seg; i++) {
+    const a = r * seg + i, b = r * seg + (i + 1) % seg, c = a + seg, d = b + seg;
+    idx.push(a, c, b, b, c, d);
+  }
+  const top = pos.length / 3, n = rings.length - 1;
+  pos.push(0, rings[0][0], rings[0][3] || 0, 0, rings[n][0], rings[n][3] || 0);
+  for (let i = 0; i < seg; i++) {
+    const j = (i + 1) % seg;
+    idx.push(top, i, j, top + 1, n * seg + j, n * seg + i);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(pos), 3));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return g;
+}
+
+/** Cloth over the front of an ellipse, seen from both sides (aprons). */
+function wrap(THREE, rTop, rBot, len, y, z, arc, depth) {
+  const list = [];
+  for (const side of [THREE.FrontSide, THREE.BackSide]) {
+    const back = side === THREE.BackSide, g = new THREE.CylinderGeometry(rTop - (back ? 0.004 : 0), rBot - (back ? 0.004 : 0), len, 9, 1, true, -arc * 0.5, arc);
+    if (back) { // turn the winding, keep it lit like the outside
+      const ix = g.index.array;
+      for (let i = 0; i < ix.length; i += 3) { const t = ix[i]; ix[i] = ix[i + 1]; ix[i + 1] = t; }
+    }
+    g.scale(1, 1, depth);
+    g.translate(0, y, z);
+    list.push(finishGeo(THREE, g, 1, 1, 1, 2));
+  }
+  return mergeGeos(THREE, list);
+}
+
 function buildBodyGeos(THREE) {
-  const W = 1, SH = 0.2;
+  const W = 1;
+  const part = (g, r = W, gg = W, b = W, extra = 0) => finishGeo(THREE, g, r, gg, b, extra);
+  const at = (g, x, y, z) => { g.translate(x, y, z); return g; };
   const pelvis = mergeGeos(THREE, [
-    finishGeo(THREE, (() => { const g = new THREE.CylinderGeometry(0.152, 0.146, 0.20, 10, 1); g.scale(1, 1, 0.72); g.translate(0, 0.0, 0); return g; })(), W, W, W),
-    finishGeo(THREE, ball(THREE, 0.078, HIP_X, -HIP_H, 0), W, W, W),
-    finishGeo(THREE, ball(THREE, 0.078, -HIP_X, -HIP_H, 0), W, W, W),
-    finishGeo(THREE, box(THREE, 0.30, 0.03, 0.21, 0, 0.09, 0), 0.30, 0.28, 0.26), // belt
+    part(loft(THREE, [[0.115, 0.13, 0.094], [0.07, 0.138, 0.1], [0.01, 0.15, 0.108, -0.004], [-0.05, 0.155, 0.108, -0.01], [-0.09, 0.12, 0.084, -0.008], [-0.118, 0.055, 0.05, -0.004]])),
+    wrap(THREE, 0.169, 0.186, 0.38, -0.13, -0.002, 2.1, 0.78), // apron skirt
+    part(at(new THREE.BoxGeometry(0.13, 0.085, 0.008).rotateX(-0.03), 0, -0.1, 0.1425), 0.84, 0.84, 0.84, 2), // its pocket
   ]);
   const torso = mergeGeos(THREE, [
-    finishGeo(THREE, (() => { const g = new THREE.CylinderGeometry(0.172, 0.150, 0.42, 12, 2); g.scale(1, 1, 0.64); g.translate(0, 0.21, 0); return g; })(), W, W, W),
-    finishGeo(THREE, ball(THREE, 0.098, SH_X - 0.03, 0.405, 0, 1, 0.78, 0.92), W, W, W),
-    finishGeo(THREE, ball(THREE, 0.098, -SH_X + 0.03, 0.405, 0, 1, 0.78, 0.92), W, W, W),
-    finishGeo(THREE, ball(THREE, 0.13, 0, 0.43, 0, 1.2, 0.42, 0.72), W, W, W),
-    finishGeo(THREE, box(THREE, 0.13, 0.035, 0.03, 0, 0.47, 0.09), 0.86, 0.86, 0.86), // collar
+    part(loft(THREE, [
+      [0.487, 0.058, 0.056, -0.004], [0.47, 0.088, 0.066, -0.004], [0.45, 0.148, 0.074, -0.004], [0.425, 0.181, 0.084, -0.003], [0.385, 0.189, 0.099, 0],
+      [0.32, 0.178, 0.115, 0.005], [0.24, 0.166, 0.117, 0.006], [0.15, 0.153, 0.11, 0.003], [0.05, 0.149, 0.109], [-0.03, 0.161, 0.119, -0.001], [-0.088, 0.174, 0.129, -0.004], [-0.089, 0.13, 0.09],
+    ], 14)),
+    part(at(new THREE.TorusGeometry(0.058, 0.0115, 5, 12).rotateX(Math.PI * 0.5 + 0.12), 0, 0.482, -0.002), 0.84, 0.84, 0.84), // collar
+    part(cyl(THREE, 0.1705, 0.165, 0.045, 14, 0, 0.242, 0.006, 1, 0.708, true), W, W, W, 1), // chest band
+    part(cyl(THREE, 0.1545, 0.1525, 0.04, 14, 0, 0.09, 0.002, 1, 0.73, true), W, W, W, 1), // waist band
+    wrap(THREE, 0.155, 0.17, 0.36, 0.17, 0.004, 1.25, 0.74), // apron bib
+    part(at(new THREE.BoxGeometry(0.016, 0.115, 0.006).rotateX(-0.36), 0.066, 0.4, 0.107), W, W, W, 2),
+    part(at(new THREE.BoxGeometry(0.016, 0.115, 0.006).rotateX(-0.36), -0.066, 0.4, 0.107), W, W, W, 2),
   ]);
   const head = mergeGeos(THREE, [
-    finishGeo(THREE, (() => { const g = new THREE.CylinderGeometry(0.05, 0.056, 0.10, 8, 1); g.translate(0, 0.045, 0); return g; })(), W, W, W),
-    finishGeo(THREE, ball(THREE, 0.102, 0, 0.185, 0.005, 0.9, 1.06, 1.0, 12, 9), W, W, W),
-    finishGeo(THREE, box(THREE, 0.026, 0.04, 0.03, 0, 0.17, 0.103), 0.96, 0.92, 0.9),
-    finishGeo(THREE, ball(THREE, 0.022, 0.093, 0.18, 0, 0.6, 1, 1, 6, 4), W, W, W),
-    finishGeo(THREE, ball(THREE, 0.022, -0.093, 0.18, 0, 0.6, 1, 1, 6, 4), W, W, W),
-    finishGeo(THREE, box(THREE, 0.024, 0.013, 0.01, 0.035, 0.2, 0.096), 0.08, 0.07, 0.07),
-    finishGeo(THREE, box(THREE, 0.024, 0.013, 0.01, -0.035, 0.2, 0.096), 0.08, 0.07, 0.07),
-    finishGeo(THREE, box(THREE, 0.04, 0.008, 0.008, 0, 0.135, 0.097), 0.55, 0.32, 0.3),
+    part(loft(THREE, [[0.105, 0.046, 0.05, 0.004], [0.05, 0.048, 0.052], [0.0, 0.054, 0.056, -0.004], [-0.03, 0.06, 0.056, -0.006]], 9)),
+    // Skull, cheeks and jaw in one skin, chin forward
+    part(loft(THREE, [
+      [0.292, 0.03, 0.036, -0.006], [0.281, 0.058, 0.068, -0.006], [0.256, 0.08, 0.094, -0.004], [0.222, 0.089, 0.104, 0], [0.185, 0.0885, 0.102, 0.003],
+      [0.15, 0.08, 0.092, 0.01], [0.115, 0.066, 0.074, 0.021], [0.09, 0.048, 0.05, 0.034], [0.08, 0.026, 0.028, 0.042],
+    ], 14)),
+    part(at(new THREE.ConeGeometry(0.0165, 0.05, 6).rotateX(-0.32), 0, 0.182, 0.107), 0.95, 0.9, 0.87), // nose
+    part(ball(THREE, 0.021, 0.09, 0.182, -0.002, 0.5, 1.15, 0.8, 6, 5), 0.94, 0.88, 0.85),
+    part(ball(THREE, 0.021, -0.09, 0.182, -0.002, 0.5, 1.15, 0.8, 6, 5), 0.94, 0.88, 0.85),
+    part(ball(THREE, 0.0095, 0.034, 0.2, 0.0945, 1.25, 0.8, 0.6, 6, 4), 0.07, 0.06, 0.06),
+    part(ball(THREE, 0.0095, -0.034, 0.2, 0.0945, 1.25, 0.8, 0.6, 6, 4), 0.07, 0.06, 0.06),
+    part(at(new THREE.BoxGeometry(0.034, 0.006, 0.008).rotateY(0.36), 0.035, 0.221, 0.0925), 0.36, 0.28, 0.24), // brows
+    part(at(new THREE.BoxGeometry(0.034, 0.006, 0.008).rotateY(-0.36), -0.035, 0.221, 0.0925), 0.36, 0.28, 0.24),
+    part(box(THREE, 0.04, 0.008, 0.01, 0, 0.134, 0.0985), 0.62, 0.36, 0.33),
+    part(ball(THREE, 0.03, 0.035, 0.2, 0.098, 1, 0.72, 0.42, 8, 5), W, W, W, 2), // sunglasses
+    part(ball(THREE, 0.03, -0.035, 0.2, 0.098, 1, 0.72, 0.42, 8, 5), W, W, W, 2),
+    part(box(THREE, 0.188, 0.009, 0.1, 0, 0.207, 0.048), W, W, W, 2),
   ]);
   const hair = mergeGeos(THREE, [
-    finishGeo(THREE, (() => { const g = new THREE.SphereGeometry(0.109, 12, 6, 0, TAU, 0, Math.PI * 0.5); g.scale(0.95, 1.0, 1.04); g.translate(0, 0.198, -0.006); return g; })(), W, W, W),
-    finishGeo(THREE, (() => { const g = new THREE.SphereGeometry(0.108, 10, 4, Math.PI, Math.PI, Math.PI * 0.5, Math.PI * 0.32); g.scale(0.95, 1.0, 1.04); g.translate(0, 0.198, -0.008); return g; })(), W, W, W),
+    part(loft(THREE, [
+      [0.308, 0.03, 0.036, -0.012], [0.299, 0.062, 0.074, -0.012], [0.27, 0.087, 0.102, -0.011], [0.238, 0.0965, 0.106, -0.012], [0.222, 0.0965, 0.09, -0.028],
+      [0.185, 0.094, 0.074, -0.042], [0.145, 0.083, 0.058, -0.045], [0.125, 0.06, 0.04, -0.044],
+    ], 14)),
   ]);
   const uarm = mergeGeos(THREE, [
-    finishGeo(THREE, ball(THREE, 0.058, 0, 0, 0, 1, 1, 1, 8, 6), W, W, W),
-    finishGeo(THREE, limb(THREE, 0.05, 0.042, UARM - 0.02), W, W, W),
+    part(loft(THREE, [[0.05, 0.016, 0.02, 0], [0.043, 0.034, 0.04], [0.026, 0.049, 0.054], [-0.002, 0.057, 0.061], [-0.05, 0.055, 0.058], [-0.13, 0.047, 0.049], [-UARM, 0.041, 0.042], [-UARM - 0.03, 0.022, 0.024]], 9)),
+    part(cyl(THREE, 0.0495, 0.0475, 0.035, 9, 0, -0.155, 0, 1, 1.03, true), W, W, W, 1), // arm band
   ]);
   const farm = mergeGeos(THREE, [
-    finishGeo(THREE, ball(THREE, 0.043, 0, 0, 0, 1, 1, 1, 7, 5), W, W, W),
-    finishGeo(THREE, limb(THREE, 0.041, 0.032, 0.25), W, W, W),
-    finishGeo(THREE, box(THREE, 0.07, 0.095, 0.034, 0, -FARM + 0.0, 0.004), W, W, W),
-    finishGeo(THREE, box(THREE, 0.022, 0.05, 0.026, 0.035, -FARM + 0.025, 0.02), W, W, W), // thumb
+    part(loft(THREE, [[0.034, 0.024, 0.026], [0.014, 0.039, 0.04], [-0.06, 0.042, 0.041], [-0.15, 0.036, 0.035], [-0.235, 0.028, 0.027], [-0.245, 0.018, 0.018]], 9)),
+    part(cyl(THREE, 0.0345, 0.0325, 0.055, 9, 0, -0.218, 0), W, W, W, 1), // wrist or gauntlet
+    // Slightly cupped hand: palm, fingers, thumb
+    part(loft(THREE, [[-FARM + 0.058, 0.028, 0.02], [-FARM + 0.02, 0.038, 0.0205, 0.002], [-FARM - 0.022, 0.0385, 0.018, 0.006], [-FARM - 0.064, 0.034, 0.0145, 0.017], [-FARM - 0.088, 0.022, 0.011, 0.026]], 8), W, W, W, 1),
+    part(at(loft(THREE, [[0.022, 0.011, 0.012], [-0.02, 0.0125, 0.0125], [-0.042, 0.008, 0.009]], 6).rotateX(-0.45), 0.03, -FARM + 0.012, 0.024), W, W, W, 1),
   ]);
   const thigh = mergeGeos(THREE, [
-    finishGeo(THREE, ball(THREE, 0.074, 0, 0, 0, 1, 1, 1, 8, 6), W, W, W),
-    finishGeo(THREE, limb(THREE, 0.074, 0.058, THIGH), W, W, W),
+    part(loft(THREE, [[0.066, 0.03, 0.04], [0.046, 0.062, 0.076], [0, 0.075, 0.092, -0.005], [-0.1, 0.075, 0.086, -0.001], [-0.25, 0.065, 0.069, 0.002], [-THIGH, 0.055, 0.058], [-THIGH - 0.04, 0.034, 0.036]], 10)),
   ]);
   const shin = mergeGeos(THREE, [
-    finishGeo(THREE, ball(THREE, 0.058, 0, 0, 0, 1, 1, 1, 8, 6), W, W, W),
-    finishGeo(THREE, limb(THREE, 0.056, 0.043, SHIN - 0.05), W, W, W),
-    finishGeo(THREE, box(THREE, 0.10, 0.075, 0.25, 0, -SHIN + 0.035, 0.05), SH, SH, SH), // shoe
-    finishGeo(THREE, box(THREE, 0.102, 0.02, 0.252, 0, -SHIN + 0.008, 0.05), 0.85, 0.85, 0.85), // sole
+    part(loft(THREE, [[0.046, 0.03, 0.032], [0.02, 0.052, 0.054], [-0.08, 0.055, 0.061, -0.008], [-0.2, 0.051, 0.054, -0.007], [-0.33, 0.044, 0.046], [-SHIN + 0.045, 0.046, 0.05, 0.004]], 10)),
+    // Shoe: heel, instep and a rounded toe
+    part(loft(THREE, [[-SHIN + 0.092, 0.036, 0.042, -0.004], [-SHIN + 0.07, 0.043, 0.075, 0.018], [-SHIN + 0.045, 0.047, 0.115, 0.045], [-SHIN + 0.016, 0.05, 0.128, 0.05]], 12), W, W, W, 1),
+    part(loft(THREE, [[-SHIN + 0.017, 0.053, 0.132, 0.05], [-SHIN - 0.0005, 0.052, 0.13, 0.05]], 12), 0.55, 0.55, 0.55, 1), // sole
   ]);
   return [pelvis, torso, head, hair, uarm, farm, thigh, shin];
 }
@@ -436,7 +690,194 @@ function buildPropGeos(THREE) {
     finishGeo(THREE, (() => { const g = new THREE.BoxGeometry(0.34, 0.23, 0.012); g.translate(0, 0.115, 0); g.rotateX(-0.32); g.translate(0, 0.01, -0.12); return g; })(), 0.2, 0.21, 0.23),
     finishGeo(THREE, (() => { const g = new THREE.BoxGeometry(0.31, 0.2, 0.002); g.translate(0, 0.115, 0.007); g.rotateX(-0.32); g.translate(0, 0.01, -0.12); return g; })(), 0.35, 0.6, 0.9),
   ]);
-  return [balloon, camera, phone, cup, beach, cap, tray, ext, tyre, laptop];
+  return [balloon, camera, phone, cup, beach, cap, tray, ext, tyre, laptop,
+    buildHelmetGeo(THREE), buildFlagGeo(THREE), buildHandToolGeo(THREE), buildPicnicGeo(THREE)];
+}
+
+/** Head space: chin about y 0.09, crown about y 0.29. */
+function buildHelmetGeo(THREE) {
+  const W = 1, D = 0.05;
+  const shell = (kind, from, len, r, sx, sy, sz) => {
+    const g = new THREE.SphereGeometry(r, 14, 9, 0, TAU, from, len);
+    g.scale(sx, sy, sz);
+    g.translate(0, 0.197, -0.004);
+    return finishGeo(THREE, g, W, W, W, kind);
+  };
+  const back = (kind, r) => { // lower half behind the ears, open at the face
+    const g = new THREE.SphereGeometry(r, 12, 5, Math.PI * 0.93, Math.PI * 1.14, Math.PI * 0.5, Math.PI * 0.27);
+    g.scale(0.93, 1.05, 1.06);
+    g.translate(0, 0.197, -0.004);
+    return finishGeo(THREE, g, W, W, W, kind);
+  };
+  const visor = (kind, r, a, b, t0, t1, c) => {
+    const g = new THREE.SphereGeometry(r, 10, 3, Math.PI * a, Math.PI * b, Math.PI * t0, Math.PI * t1);
+    g.scale(0.93, 1.05, 1.06);
+    g.translate(0, 0.197, 0.004);
+    return finishGeo(THREE, g, c[0], c[1], c[2], kind, 6);
+  };
+  return mergeGeos(THREE, [
+    // Open face, clear visor pushed up: marshals and recovery crew
+    shell(H_OPEN, 0, Math.PI * 0.5, 0.134, 0.93, 1.05, 1.06),
+    back(H_OPEN, 0.134),
+    visor(H_OPEN, 0.142, 0.14, 0.72, 0.24, 0.17, [0.10, 0.12, 0.15]),
+    finishGeo(THREE, box(THREE, 0.268, 0.022, 0.05, 0, 0.2, -0.02), D, D, D, H_OPEN),
+    finishGeo(THREE, box(THREE, 0.012, 0.13, 0.016, 0.098, 0.13, 0.03), D, D, D, H_OPEN), // chin strap
+    finishGeo(THREE, box(THREE, 0.012, 0.13, 0.016, -0.098, 0.13, 0.03), D, D, D, H_OPEN),
+    // Fire helmet: neck guard, long tinted face shield, bright band, comb and lamp
+    shell(H_FIRE, 0, Math.PI * 0.5, 0.14, 0.95, 1.03, 1.08),
+    (() => { const g = new THREE.SphereGeometry(0.146, 12, 4, Math.PI * 0.93, Math.PI * 1.14, Math.PI * 0.5, Math.PI * 0.26); g.scale(0.95, 1.12, 1.08); g.translate(0, 0.197, -0.006); return finishGeo(THREE, g, W, W, W, H_FIRE); })(),
+    visor(H_FIRE, 0.147, 0.1, 0.8, 0.4, 0.27, [0.16, 0.13, 0.075]),
+    (() => { const g = new THREE.CylinderGeometry(0.142, 0.1425, 0.02, 16, 1, true); g.scale(0.95, 1, 1.08); g.translate(0, 0.226, -0.004); return finishGeo(THREE, g, 0.62, 0.56, 0.06, H_FIRE, 6); })(),
+    finishGeo(THREE, ball(THREE, 0.03, 0, 0.33, -0.012, 0.5, 0.8, 4.0, 8, 6), W, W, W, H_FIRE),
+    finishGeo(THREE, cyl(THREE, 0.013, 0.013, 0.05, 7, 0.137, 0.2, 0.05).rotateX(0), 0.05, 0.05, 0.055, H_FIRE, 6),
+    // Full face with a dark visor: drivers
+    shell(H_FULL, 0, Math.PI * 0.44, 0.142, 0.93, 1.05, 1.08),
+    (() => { const g = new THREE.SphereGeometry(0.142, 14, 5, Math.PI * 0.9, Math.PI * 1.2, Math.PI * 0.44, Math.PI * 0.34); g.scale(0.93, 1.05, 1.08); g.translate(0, 0.197, -0.004); return finishGeo(THREE, g, W, W, W, H_FULL); })(),
+    (() => { const g = new THREE.SphereGeometry(0.142, 12, 3, Math.PI * 0.08, Math.PI * 0.84, Math.PI * 0.62, Math.PI * 0.16); g.scale(0.93, 1.05, 1.16); g.translate(0, 0.197, -0.004); return finishGeo(THREE, g, W, W, W, H_FULL); })(), // chin bar
+    visor(H_FULL, 0.14, 0.06, 0.88, 0.43, 0.2, [0.035, 0.04, 0.05]),
+    finishGeo(THREE, cyl(THREE, 0.108, 0.1, 0.03, 12, 0, 0.088, 0.0, 1, 1.08), D, D, D, H_FULL),
+  ]);
+}
+
+/** Held in the right fist: the pole runs along the forearm, the cloth to one side of it. */
+function buildFlagGeo(THREE) {
+  const parts = [finishGeo(THREE, cyl(THREE, 0.012, 0.012, 1.16, 6, 0, -0.42, 0), 0.82, 0.78, 0.68)];
+  for (const side of [1, -1]) {
+    const g = new THREE.PlaneGeometry(0.72, 0.62, 9, 3);
+    if (side < 0) g.rotateY(Math.PI);
+    g.translate(0.372, -0.68, 0);
+    const n = finishGeo(THREE, g, 1, 1, 1, 0, 1);
+    const p = n.attributes.position, a = n.attributes.aAux, m = n.attributes.normal;
+    for (let i = 0; i < p.count; i++) {
+      a.setZ(i, clamp((p.getX(i) - 0.012) / 0.72, 0, 1));
+      m.setXYZ(i, 0, -0.85, side * 0.53); // thin cloth glows in the light of the sky on both sides (the pole points down here)
+    }
+    parts.push(n);
+  }
+  return mergeGeos(THREE, parts);
+}
+
+function buildHandToolGeo(THREE) {
+  const W = 1, part = (g, r, gg, b, kind) => finishGeo(THREE, g, r, gg, b, kind);
+  const tiltX = (g, a) => { g.rotateX(a); return g; };
+  return mergeGeos(THREE, [
+    // Broom: handle along +y from the lower hand, head about 0.95 m below it
+    part(cyl(THREE, 0.013, 0.013, 1.42, 6, 0, -0.2, 0), 0.72, 0.52, 0.28, T_BROOM),
+    part(box(THREE, 0.46, 0.05, 0.075, 0, -0.93, 0), 0.72, 0.1, 0.07, T_BROOM),
+    part(box(THREE, 0.44, 0.085, 0.09, 0, -0.985, 0), 0.16, 0.13, 0.1, T_BROOM),
+    // Medical bag, hanging from the hand
+    part(box(THREE, 0.44, 0.27, 0.21, 0, -0.27, 0), 0.05, 0.36, 0.2, T_BAG),
+    part(box(THREE, 0.445, 0.035, 0.215, 0, -0.2, 0), 0.85, 0.87, 0.85, T_BAG),
+    part(box(THREE, 0.445, 0.035, 0.215, 0, -0.345, 0), 0.85, 0.87, 0.85, T_BAG),
+    part(box(THREE, 0.11, 0.035, 0.222, 0, -0.272, 0), 0.95, 0.96, 0.95, T_BAG), // white cross on green
+    part(box(THREE, 0.035, 0.11, 0.222, 0, -0.272, 0), 0.95, 0.96, 0.95, T_BAG),
+    part(box(THREE, 0.2, 0.02, 0.03, 0, -0.045, 0), 0.05, 0.05, 0.06, T_BAG),
+    part(box(THREE, 0.02, 0.1, 0.03, 0.095, -0.09, 0), 0.05, 0.05, 0.06, T_BAG),
+    part(box(THREE, 0.02, 0.1, 0.03, -0.095, -0.09, 0), 0.05, 0.05, 0.06, T_BAG),
+    // Privacy screen on two poles, stood on the ground in front of its bearer
+    part(box(THREE, 1.76, 1.62, 0.014, 0, 0.98, 0), 0.3, 0.42, 0.5, T_SCREEN),
+    part(box(THREE, 1.76, 0.05, 0.02, 0, 1.78, 0), 0.86, 0.87, 0.88, T_SCREEN),
+    part(box(THREE, 1.76, 0.05, 0.02, 0, 0.19, 0), 0.86, 0.87, 0.88, T_SCREEN),
+    part(cyl(THREE, 0.018, 0.018, 1.86, 6, 0.88, 0.93, 0), 0.75, 0.76, 0.78, T_SCREEN),
+    part(cyl(THREE, 0.018, 0.018, 1.86, 6, -0.88, 0.93, 0), 0.75, 0.76, 0.78, T_SCREEN),
+    // Hydraulic cutter: body between the hands, two blades ahead
+    part(tiltX(cyl(THREE, 0.062, 0.062, 0.3, 10, 0, 0, 0), Math.PI * 0.5), 0.74, 0.08, 0.05, T_CUTTER),
+    part(box(THREE, 0.09, 0.12, 0.12, 0, 0, 0.2), 0.62, 0.64, 0.66, T_CUTTER),
+    (() => { const g = new THREE.BoxGeometry(0.035, 0.03, 0.22); g.rotateY(0.3); g.translate(0.045, 0, 0.35); return part(g, 0.5, 0.52, 0.55, T_CUTTER); })(),
+    (() => { const g = new THREE.BoxGeometry(0.035, 0.03, 0.22); g.rotateY(-0.3); g.translate(-0.045, 0, 0.35); return part(g, 0.5, 0.52, 0.55, T_CUTTER); })(),
+    (() => { const g = new THREE.TorusGeometry(0.1, 0.014, 5, 10, Math.PI); g.translate(0, 0.05, 0.05); return part(g, 0.08, 0.08, 0.09, T_CUTTER); })(),
+    part(tiltX(cyl(THREE, 0.013, 0.013, 0.4, 6, 0, -0.33, 0.0), Math.PI * 0.42), 0.05, 0.05, 0.06, T_CUTTER), // hose
+    // Folded map, opened between two hands
+    (() => { const g = new THREE.BoxGeometry(0.21, 0.3, 0.004); g.rotateY(0.16); g.translate(0.103, 0, 0); return part(g, 0.92, 0.9, 0.8, T_MAP); })(),
+    (() => { const g = new THREE.BoxGeometry(0.21, 0.3, 0.004); g.rotateY(-0.16); g.translate(-0.103, 0, 0); return part(g, 0.86, 0.85, 0.74, T_MAP); })(),
+    (() => { const g = new THREE.TorusGeometry(0.075, 0.012, 4, 14); g.scale(1.5, 1, 0.3); g.translate(0.02, 0.01, 0.004); return part(g, 0.75, 0.12, 0.1, T_MAP); })(), // the circuit on it
+    part(cyl(THREE, 0.128, 0.135, 0.022, 16, 0, 0, 0), W, W, W, T_FRISBEE),
+    part(cyl(THREE, 0.06, 0.06, 0.026, 12, 0, 0.001, 0), 0.95, 0.95, 0.95, T_FRISBEE),
+    // Autograph book and pen
+    part(cyl(THREE, 0.006, 0.006, 1, 5, 0, 0.5, 0), 0.75, 0.12, 0.1, T_LEASH), // one metre, stretched from hand to collar
+    part(box(THREE, 0.15, 0.012, 0.21, 0, 0, 0), 0.12, 0.2, 0.45, T_BOOK),
+    part(box(THREE, 0.14, 0.004, 0.2, 0, 0.008, 0), 0.94, 0.93, 0.9, T_BOOK),
+    // Sack of absorbent for oil
+    part(box(THREE, 0.34, 0.5, 0.17, 0, 0, 0), 0.78, 0.74, 0.62, T_SACK),
+    part(box(THREE, 0.344, 0.14, 0.174, 0, 0.04, 0), 0.85, 0.42, 0.1, T_SACK),
+  ]);
+}
+
+function buildPicnicGeo(THREE) {
+  const W = 1, part = (g, r, gg, b, kind, m = 0, p = 0, q = 0) => finishGeo(THREE, g, r, gg, b, kind, m, p, q);
+  const list = [];
+  // Checked blanket in 24 flat tiles; the caller lays it along the slope
+  for (let i = 0; i < 6; i++) for (let k = 0; k < 4; k++) {
+    const c = (i + k) & 1;
+    list.push(part(box(THREE, 0.318, 0.012, 0.348, -0.795 + i * 0.318, 0.006, -0.522 + k * 0.348), c ? 0.93 : W, c ? 0.92 : W, c ? 0.88 : W, G_BLANKET));
+  }
+  list.push(
+    part(box(THREE, 0.52, 0.3, 0.34, 0, 0.17, 0), W, W, W, G_COOLBOX),
+    part(box(THREE, 0.54, 0.07, 0.36, 0, 0.355, 0), 0.93, 0.94, 0.95, G_COOLBOX),
+    part(box(THREE, 0.3, 0.02, 0.03, 0, 0.43, 0), 0.85, 0.86, 0.88, G_COOLBOX),
+    part(box(THREE, 0.44, 0.22, 0.13, 0, 0.11, 0), 0.09, 0.1, 0.12, G_RADIO),
+    part(box(THREE, 0.36, 0.02, 0.03, 0, 0.27, 0), 0.6, 0.62, 0.65, G_RADIO),
+    part(box(THREE, 0.02, 0.06, 0.03, 0.17, 0.24, 0), 0.6, 0.62, 0.65, G_RADIO),
+    part(box(THREE, 0.02, 0.06, 0.03, -0.17, 0.24, 0), 0.6, 0.62, 0.65, G_RADIO),
+    part(box(THREE, 0.14, 0.05, 0.004, 0, 0.17, 0.067), 0.75, 0.8, 0.6, G_RADIO),
+    part(box(THREE, 0.005, 0.42, 0.005, 0.19, 0.42, -0.04), 0.7, 0.72, 0.75, G_RADIO),
+    (() => { const g = new THREE.CylinderGeometry(0.072, 0.072, 0.008, 12); g.rotateX(Math.PI * 0.5); g.translate(0.13, 0.09, 0.067); return part(g, 0.32, 0.33, 0.35, G_RADIO); })(),
+    (() => { const g = new THREE.CylinderGeometry(0.072, 0.072, 0.008, 12); g.rotateX(Math.PI * 0.5); g.translate(-0.13, 0.09, 0.067); return part(g, 0.32, 0.33, 0.35, G_RADIO); })(),
+    // Straw sun hat
+    part(cyl(THREE, 0.19, 0.2, 0.012, 16, 0, 0, 0), 0.82, 0.7, 0.42, G_SUNHAT),
+    (() => { const g = new THREE.SphereGeometry(0.105, 12, 5, 0, TAU, 0, Math.PI * 0.5); g.scale(1, 0.95, 1.05); return part(g, 0.86, 0.74, 0.46, G_SUNHAT); })(),
+    part(cyl(THREE, 0.107, 0.109, 0.03, 12, 0, 0.018, 0), W, W, W, G_SUNHAT),
+    // Backpack left on the grass
+    part(box(THREE, 0.32, 0.42, 0.18, 0, 0.21, 0), W, W, W, G_BACKPACK),
+    part(box(THREE, 0.24, 0.18, 0.07, 0, 0.14, 0.12), 0.7, 0.7, 0.72, G_BACKPACK),
+    part(box(THREE, 0.1, 0.05, 0.03, 0, 0.44, -0.04), 0.1, 0.1, 0.1, G_BACKPACK),
+  );
+  // A medium dog, about 0.55 m at the shoulder, nose toward +z. The coat colour is the instance colour.
+  const leg = (x, z, m, y = 0.33, len = 0.33) => {
+    list.push(part(cyl(THREE, 0.034, 0.022, len, 6, x, y - len * 0.5, z), W, W, W, G_DOG, m, y, z));
+    list.push(part(box(THREE, 0.05, 0.035, 0.085, x, 0.018, z + 0.018), 0.92, 0.9, 0.86, G_DOG, m, y, z));
+  };
+  const head = (kind, y, z) => {
+    const P = [5, y - 0.1, z - 0.05];
+    list.push(
+      part(ball(THREE, 0.088, 0, y, z, 0.86, 0.9, 1.05, 9, 7), W, W, W, kind, ...P),
+      part(ball(THREE, 0.052, 0, y - 0.028, z + 0.105, 0.82, 0.72, 1.35, 8, 6), 0.86, 0.82, 0.76, kind, ...P),
+      part(ball(THREE, 0.018, 0, y - 0.012, z + 0.172, 1.2, 0.9, 0.9, 6, 4), 0.03, 0.03, 0.03, kind, ...P),
+      part(ball(THREE, 0.011, 0.036, y + 0.02, z + 0.076, 1, 1, 0.7, 5, 4), 0.02, 0.02, 0.02, kind, ...P),
+      part(ball(THREE, 0.011, -0.036, y + 0.02, z + 0.076, 1, 1, 0.7, 5, 4), 0.02, 0.02, 0.02, kind, ...P),
+      part(ball(THREE, 0.045, 0.076, y + 0.012, z - 0.012, 0.36, 1.15, 0.8, 6, 5), 0.5, 0.45, 0.42, kind, ...P),
+      part(ball(THREE, 0.045, -0.076, y + 0.012, z - 0.012, 0.36, 1.15, 0.8, 6, 5), 0.5, 0.45, 0.42, kind, ...P),
+    );
+  };
+  const tail = (kind, y, z, up) => {
+    const g = new THREE.CylinderGeometry(0.012, 0.026, 0.27, 6);
+    g.translate(0, 0.135, 0); g.rotateX(-up); g.translate(0, y, z);
+    list.push(part(g, W, W, W, kind, 4, y, z));
+  };
+  const barrel = (r1, r2, len, tilt, y, z, kind, c = 1) => {
+    const g = new THREE.CapsuleGeometry(r1, len, 4, 9);
+    g.scale(0.88, 1, r2); g.rotateX(Math.PI * 0.5 - tilt); g.translate(0, y, z);
+    list.push(part(g, c, c, c, kind));
+  };
+  barrel(0.118, 1.12, 0.34, 0.03, 0.41, -0.02, G_DOG);
+  { const g = new THREE.CylinderGeometry(0.058, 0.085, 0.2, 8); g.rotateX(0.6); g.translate(0, 0.545, 0.245); list.push(part(g, W, W, W, G_DOG)); }
+  { const g = new THREE.TorusGeometry(0.07, 0.012, 5, 12); g.rotateX(Math.PI * 0.5 + 0.6); g.translate(0, 0.565, 0.258); list.push(part(g, 0.75, 0.12, 0.1, G_DOG)); }
+  head(G_DOG, 0.665, 0.33);
+  tail(G_DOG, 0.46, -0.29, 0.85);
+  leg(0.068, 0.19, 2); leg(-0.068, 0.19, 3); leg(0.068, -0.22, 3); leg(-0.068, -0.22, 2);
+  // The same dog sitting
+  barrel(0.115, 1.1, 0.3, 0.95, 0.3, -0.05, G_DOG_SIT);
+  for (const x of [0.085, -0.085]) {
+    list.push(part(ball(THREE, 0.095, x, 0.115, -0.13, 0.62, 1.05, 1.15, 8, 6), W, W, W, G_DOG_SIT));
+    list.push(part(box(THREE, 0.052, 0.04, 0.17, x, 0.02, -0.03), 0.92, 0.9, 0.86, G_DOG_SIT));
+    list.push(part(cyl(THREE, 0.034, 0.023, 0.34, 6, x * 0.75, 0.17, 0.1), W, W, W, G_DOG_SIT));
+    list.push(part(box(THREE, 0.05, 0.035, 0.08, x * 0.75, 0.018, 0.12), 0.92, 0.9, 0.86, G_DOG_SIT));
+  }
+  { const g = new THREE.CylinderGeometry(0.056, 0.085, 0.18, 8); g.rotateX(0.35); g.translate(0, 0.5, 0.115); list.push(part(g, W, W, W, G_DOG_SIT)); }
+  { const g = new THREE.TorusGeometry(0.068, 0.012, 5, 12); g.rotateX(Math.PI * 0.5 + 0.35); g.translate(0, 0.53, 0.125); list.push(part(g, 0.12, 0.2, 0.7, G_DOG_SIT)); }
+  head(G_DOG_SIT, 0.645, 0.18);
+  tail(G_DOG_SIT, 0.06, -0.24, 1.9);
+  return mergeGeos(THREE, list);
 }
 
 // Palettes (sRGB hex; converted to linear once)
@@ -449,12 +890,28 @@ const CAPS = [0xb82420, 0x1e3046, 0xd96424, 0x1f4739, 0x262a32, 0xdad6cc, 0x2452
 const TEAMS = [0xb82420, 0x1d5cb8, 0xe86c1e, 0x1e8a52, 0xebb424, 0x26292f, 0xe6e8ea, 0x6d2fa0];
 const BALLOONS = [0xe3261f, 0xf5c518, 0x1f6fe0, 0xd8dde2, 0xe7559a, 0x2fb35a];
 const HIVIS = 0xd2ee12, MARSHAL_ORANGE = 0xff5f0f, VENDOR_WHITE = 0xf1eee6, PHOTOG_VEST = 0x4b4a3c;
+const SHOES = [0x23252a, 0xe4e1da, 0x5a4030, 0x8a2420, 0x2f4a78, 0x3a3d42];
+const COATS = [0xb98a4e, 0x3a2c22, 0xe0cfae, 0x1e1d1f, 0x8c5a34]; // dogs
+// Working clothes: suit, second colour (bands), gloves, boots, helmet colour, helmet shape (-1 none)
+const KIT_COLORS = [0xff5f0f, 0xc9ced2, 0xeadfbe, 0x1a1b1e, 0xf4f4f1, // marshal: orange, cream gauntlets, white helmet
+  0x1b2436, 0xd9d24a, 0x17181b, 0x141518, 0x30343b,  // fire crew: dark navy, dark helmet
+  0xa81a16, 0xdcd9d2, 0x17181b, 0x141518, 0x30343b,  // the other fire suit: red
+  0x14783e, 0xdfe5e2, 0x4d7fc4, 0x1a1b1e, 0xf4f4f1,  // medic: green, blue gloves
+  0xf2b40e, 0xc9ced2, 0xb99a66, 0x3a2b1e, 0xf4f4f1,  // recovery: yellow
+  0xb82420, 0xf0f0ee, 0x17181b, 0xe9e9e6, 0xb82420]; // driver: suit and helmet take the team colour
+const KIT_MARSHAL = 0, KIT_FIRE = 1, KIT_FIRE_RED = 2, KIT_MEDIC = 3, KIT_RECOVERY = 4, KIT_DRIVER = 5;
 
 export class CrowdLife {
-  constructor({ scene = null, ambience = null, THREE = null, seed = 0x5EEDC0DE, effects = null, applyWorldAtmosphere = null } = {}) {
+  constructor({ scene = null, ambience = null, THREE = null, seed = 0x5EEDC0DE, effects = null, applyWorldAtmosphere = null, layout = null, track = null } = {}) {
     this._T = THREE;
     this._scene = scene;
     this._amb = ambience;
+    this._layout = layout || ambience?.userData?.layout || null;
+    this._track = track || null;
+    /** Set by rescue.js: its own crews answer fires and wrecks, so no marshals are sent from here. */
+    this.externalRescue = false;
+    /** Somebody with the same notify(kind, data) who hears everything told to the crowd: the camps, set by app.js. */
+    this.relay = null;
     this._effects = effects;
     this._seed0 = (seed >>> 0) || 0x5EEDC0DE;
     this._rs = this._seed0;
@@ -466,7 +923,7 @@ export class CrowdLife {
       activeActors: 0, activeVignettes: 0, lastVignette: "", vignettesStarted: 0, vignettesCompleted: 0,
       securityDispatches: 0, fightsResolved: 0, marshalDispatches: 0, sprayCalls: 0, suppressCalls: 0,
       balloonsAirborne: 0, shock: 0, panic: 0, wavePhase: 0, waveActive: 0, subdued: false, fires: 0,
-      drawCalls: 0, anchors: 0, poseUpdates: 0,
+      drawCalls: 0, anchors: 0, poseUpdates: 0, castActors: 0, jumpedClear: 0,
     };
     if (!this._enabled) {
       this._root = null;
@@ -478,7 +935,7 @@ export class CrowdLife {
     this._root.userData.dynamicTransform = true;
 
     // ---------------------------------------------------------- scratch
-    this._v1 = new T.Vector3(); this._v2 = new T.Vector3(); this._v3 = new T.Vector3();
+    this._v1 = new T.Vector3(); this._v2 = new T.Vector3(); this._v3 = new T.Vector3(); this._v4 = new T.Vector3();
     this._carPos = new T.Vector3(); this._carPrev = new T.Vector3(); this._carVel = new T.Vector3();
     this._camPos = new T.Vector3(); this._camFwd = new T.Vector3(0, 0, -1);
     this._heliPos = new T.Vector3(0, 60, 0);
@@ -499,10 +956,26 @@ export class CrowdLife {
     this._subdued = false; this._cautionCtx = false; this._cautionNotify = false;
     this._celebrateT = 0;
     this._dirTimer = 0.4;
-    this._initialBurst = 5;
+    this._initialBurst = 8;
     this._pitCd = 0;
     this._seatTmp = [{ row: 0, x: 0 }, { row: 0, x: 0 }];
     this._rivals = null;
+    this._cars = [];
+    for (let i = 0; i < MAX_CARS; i++) this._cars.push(new Car());
+    this._buildTrackLine();
+    this._inc = new Incident();
+    this._clapT = 0; this._clapX = 0; this._clapZ = 0; this._clapR = 0; this._clapAmt = 0;
+    this._buildObstacles();
+    this._buildZones();
+    this._clearCar = [null, null];
+    /** Set by itself once camp-life.js borrows its first camper: the families there are its business. */
+    this.externalCamps = false;
+    this._castSeed = 0; this._variant = -1; this._noHelmet = false; this._trackD = Infinity;
+    this._hitT = 0; this._hitCar = null; // results of _threatTo()
+    /** 0..1: how strongly every crowd should be silent now. 0..1: applause owed to a driver who is all right. */
+    this.hush = 0; this.applause = 0;
+    /** Holes the GPU crowds must open in front of a car; app.js forwards them to setCrowdClear. */
+    this.clearSlots = [{ x: 0, y: 0, z: 0, r: 0.01, amt: 0 }, { x: 0, y: 0, z: 0, r: 0.01, amt: 0 }];
     this._ncPos = this._carPos; this._ncSpeed = 0; this._ncIsPlayer = true;
 
     // ---------------------------------------------------------- palettes -> linear rgb
@@ -517,20 +990,28 @@ export class CrowdLife {
     this._palShirt = toLin(SHIRTS); this._palKid = toLin(KID_SHIRTS); this._palPants = toLin(PANTS);
     this._palSkin = toLin(SKIN); this._palHair = toLin(HAIR); this._palCap = toLin(CAPS);
     this._palTeam = toLin(TEAMS); this._palBalloon = toLin(BALLOONS);
-    this._palMisc = toLin([HIVIS, MARSHAL_ORANGE, VENDOR_WHITE, PHOTOG_VEST, 0x1b1e24, 0x3a3f47, 0xffffff, 0xc8201a]);
+    this._palMisc = toLin([HIVIS, MARSHAL_ORANGE, VENDOR_WHITE, PHOTOG_VEST, 0x1b1e24, 0x3a3f47, 0xffffff, 0xc8201a, 0xf2c81a, 0x1a7a4a]);
+    this._palPicnic = toLin(PICNIC); this._palCoatDog = toLin(DOGS);
+    this._palKit = toLin(KIT_COLORS); this._palShoe = toLin(SHOES); this._palCoat = toLin(COATS);
 
     // ---------------------------------------------------------- materials (unique cache keys; atmosphere wired)
     const atmoOpts = { cloudShadows: true, dualCascade: true, aerialPerspective: true, cloudStrength: 0.62, farFadeStart: 145.0, farFadeEnd: 215.0 };
-    const mkMat = (key, params) => {
+    const mkMat = (key, params, pars = "", color = "", vertex = "") => {
       const m = new T.MeshStandardMaterial(params);
       m.customProgramCacheKey = () => key;
-      if (typeof applyWorldAtmosphere === "function") {
-        m.onBeforeCompile = (shader) => { applyWorldAtmosphere(shader, atmoOpts); };
-      }
+      m.onBeforeCompile = (shader) => {
+        if (typeof applyWorldAtmosphere === "function") applyWorldAtmosphere(shader, atmoOpts);
+        if (!pars || typeof shader.vertexShader !== "string") return;
+        // Right behind the chunks, so the world position used for shadows and haze already includes it
+        shader.vertexShader = shader.vertexShader
+          .replace("#include <common>", "#include <common>\n" + pars)
+          .replace("#include <color_vertex>", "#include <color_vertex>\n" + color)
+          .replace("#include <begin_vertex>", "#include <begin_vertex>\n" + vertex);
+      };
       return m;
     };
-    this._bodyMat = mkMat("ApexCrowdLifeBody2026_v1", { color: 0xffffff, roughness: 0.84, metalness: 0.02, vertexColors: true });
-    this._propMat = mkMat("ApexCrowdLifeProp2026_v1", { color: 0xffffff, roughness: 0.46, metalness: 0.18, vertexColors: true });
+    this._bodyMat = mkMat("ApexCrowdLifeBody2026_v2", { color: 0xffffff, roughness: 0.84, metalness: 0.02, vertexColors: true }, BODY_VERTEX_PARS, BODY_COLOR, BODY_VERTEX);
+    this._propMat = mkMat("ApexCrowdLifeProp2026_v2", { color: 0xffffff, roughness: 0.46, metalness: 0.18, vertexColors: true }, KIT_VERTEX_PARS, KIT_COLOR, KIT_VERTEX);
     this._balloonMat = mkMat("ApexCrowdLifeBalloon2026_v1", { color: 0xffffff, roughness: 0.24, metalness: 0.06, vertexColors: true });
     this._materials = [this._bodyMat, this._propMat, this._balloonMat];
 
@@ -541,11 +1022,14 @@ export class CrowdLife {
     this._bodyMult = bodyMult;
     this._body = [];
     this._bodyArr = [];
+    this._trim = [];
+    this._slotUsed = new Uint8Array(MAX_ACTORS);
     for (let m = 0; m < NBODY; m++) {
       const cap = MAX_ACTORS * bodyMult[m];
       const mesh = new T.InstancedMesh(bodyGeos[m], this._bodyMat, cap);
       mesh.name = "Crowd life " + bodyNames[m];
       this._setupMesh(mesh, cap);
+      this._trim.push(this._instAttr(mesh, "iTrim", cap));
       this._body.push(mesh);
       this._bodyArr.push(mesh.instanceMatrix.array);
       this._root.add(mesh);
@@ -553,6 +1037,7 @@ export class CrowdLife {
     const propGeos = buildPropGeos(T);
     this._propMesh = [];
     this._propArr = [];
+    this._propKit = [];
     this._props = [];
     this._propSlots = [];
     for (let k = 0; k < NPROP; k++) {
@@ -560,6 +1045,7 @@ export class CrowdLife {
       const mesh = new T.InstancedMesh(propGeos[k], k === P_BALLOON || k === P_BALL ? this._balloonMat : this._propMat, cap);
       mesh.name = "Crowd life " + PROP_NAMES[k];
       this._setupMesh(mesh, cap);
+      this._propKit.push(this._instAttr(mesh, "iKit", cap));
       this._propMesh.push(mesh);
       this._propArr.push(mesh.instanceMatrix.array);
       this._root.add(mesh);
@@ -651,6 +1137,7 @@ export class CrowdLife {
     if (!on) {
       // Slot 0 was borrowed: anything alive re-poses on the next update
       for (let i = 0; i < MAX_ACTORS; i++) this._actors[i].posed = false;
+      for (let i = 0; i < this._props.length; i++) this._props[i].zeroed = !this._props[i].active;
       this._finalizeMeshes();
     }
   }
@@ -681,6 +1168,8 @@ export class CrowdLife {
     this._director(dt);
     this._stepVignettes(dt);
     this._stepFires(dt);
+    this._stepIncident(dt);
+    this._stepClear(dt);
     this._stepActors(dt);
     this._stepProps(dt);
     this._finalizeMeshes();
@@ -698,6 +1187,7 @@ export class CrowdLife {
   }
 
   notify(kind, data = null) {
+    this.relay?.notify(kind, data);
     if (!this._enabled || typeof kind !== "string") return;
     const d = data || null;
     switch (kind) {
@@ -727,6 +1217,7 @@ export class CrowdLife {
         break;
       case "near_miss": {
         this._shock = Math.max(this._shock, 0.35);
+        if (this._inc.on) break; // they have something worse to look at
         const p = d && d.pos;
         if (p) this._reactAll(A_GASP, 1.6, 70, p.x, p.z, L_POINT, p.y);
         else this._reactAll(A_GASP, 1.4, 0, 0, 0, L_NONE);
@@ -737,6 +1228,22 @@ export class CrowdLife {
         break;
       case "fire":
         this._onFire(d);
+        break;
+      case "wreck":
+        this._onWreck(d);
+        break;
+      case "vehicle_run_over":
+        this._onCrash({ pos: d && d.pos, severity: 0.9, level: d && d.level >= 0 ? d.level : 2 });
+        break;
+      case "rescue_arrived":
+        if (d && d.pos) this._turnHeads(d.pos.x, Number.isFinite(d.pos.y) ? d.pos.y : 0, d.pos.z, 70, 3.2);
+        break;
+      case "driver_ok":
+        this._driverOk(d, 1);
+        break;
+      case "scene_clear":
+        if (this._inc.on) { this._inc.wreck = false; this._driverOk(d, this._inc.ok ? this._inc.clap : 0.6); }
+        else if (d && d.pos) this._applaud(d.pos.x, d.pos.z, 90, 0.35, 3); // for the crew walking off
         break;
       case "caution":
         this._cautionNotify = !!(d && d.on);
@@ -774,8 +1281,13 @@ export class CrowdLife {
     // A different show after every restart (still deterministic for a given seed and call sequence)
     this._epoch++;
     this._rs = (this._seed0 + Math.imul(this._epoch, 0x9E3779B9)) >>> 0;
-    this._dirTimer = 0.4; this._initialBurst = 5; this._pitCd = 0;
+    this._dirTimer = 0.4; this._initialBurst = 8; this._pitCd = 0;
     this._time = 0;
+    this._castSeed = 0;
+    for (let k = 0; k < MAX_CARS; k++) this._cars[k].on = false;
+    this.hush = 0; this.applause = 0;
+    this._inc.on = false; this._inc.grade = 0; this._inc.wreck = false; this._clapT = 0;
+    for (let k = 0; k < 2; k++) { this.clearSlots[k].amt = 0; this.clearSlots[k].r = 0.01; this._clearCar[k] = null; }
     for (let k = 0; k < this._anchors.length; k++) { this._anchors[k].busy = 0; this._anchors[k].occupied = 0; }
     for (let m = 0; m < NBODY; m++) { this._body[m].instanceMatrix.needsUpdate = true; }
     for (let k = 0; k < NPROP; k++) { this._propMesh[k].instanceMatrix.needsUpdate = true; }
@@ -811,6 +1323,13 @@ export class CrowdLife {
     mesh.instanceColor.setUsage(T.DynamicDrawUsage);
     mesh.count = cap; // full count until the first update so boot-time prewarm compiles the program
     mesh.boundingSphere = new T.Sphere(new T.Vector3(), 1e5);
+  }
+
+  _instAttr(mesh, name, cap) {
+    const at = new this._T.InstancedBufferAttribute(new Float32Array(cap * 4), 4);
+    at.setUsage(this._T.DynamicDrawUsage);
+    mesh.geometry.setAttribute(name, at);
+    return at;
   }
 
   _rand() {
@@ -888,6 +1407,31 @@ export class CrowdLife {
       push(K_PHOTO, s.pos[0], s.pos[1], s.pos[2], Math.atan2(s.face[0], s.face[1]), -1, 0);
       nPhoto++;
     }
+    // Grass banks and the people along the rail: beside, above and between the rows drawn by the GPU
+    const lay = this._layout || {};
+    for (const b of ud.banks || lay.banks || []) {
+      const q = this._bankFrame(b);
+      if (!q) continue;
+      const yaw = Math.atan2(-q.fx, -q.fz), depth = b.depth || 8;
+      const at = (lx, lz) => {
+        const x = b.base[0] + q.rx * lx + q.fx * lz, z = b.base[2] + q.rz * lx + q.fz * lz;
+        if (this._openSpot(x, z, 1.7)) push(K_BANK, x, this._ground(x, z, b.base[1]), z, yaw, -1, 0);
+      };
+      for (const e of [-1, 1]) { at(e * (b.L * 0.5 + 2.3), depth * 0.35); at(e * (b.L * 0.5 + 2.6), depth * 0.85); }
+      for (let lx = -b.L * 0.5 + 3; lx <= b.L * 0.5 - 3; lx += 8.5) at(lx, depth + 1.8);
+    }
+    for (const r of ud.railCrowds || lay.railCrowds || []) {
+      const q = this._bankFrame(r);
+      if (!q) continue;
+      const yaw = Math.atan2(-q.fx, -q.fz), back = (r.rows || 1) * 0.75 + 1.5;
+      const at = (lx, lz) => {
+        const x = r.base[0] + q.rx * lx + q.fx * lz, z = r.base[2] + q.rz * lx + q.fz * lz, y = this._ground(x, z, r.base[1]);
+        if (Math.abs(y - r.base[1]) < 1.6 && this._openSpot(x, z, 1)) push(K_RAIL, x, y, z, yaw, -1, 0);
+      };
+      for (const e of [-1, 1]) at(e * (r.L * 0.5 + 1.6), 0.9);
+      for (let lx = -r.L * 0.5 + 2; lx <= r.L * 0.5 - 2; lx += 10) at(lx, back);
+    }
+    const items = lay.items || [];
     const sites = ud.raceDaySites || null;
     if (sites) {
       const VDX = [-7.2, -2.4, 2.4, 7.2], VDZ = [3.4, 3.8, 3.8, 3.4];
@@ -897,8 +1441,15 @@ export class CrowdLife {
         for (const ox of [-5, 0, 5]) {
           const x = fz.pos[0] + fz.right[0] * ox + fz.fwdOut[0] * -1.6;
           const z = fz.pos[2] + fz.right[2] * ox + fz.fwdOut[2] * -1.6;
-          push(K_FAN, x, this._ground(x, z, fz.pos[1]), z, toTrackYaw + (ox === 0 ? 0 : ox * 0.12), -1, 0);
+          // Between the tables, wherever there is room for a few people
+          for (let k = 0; k < 16; k++) {
+            const a = k * 2.4, d = k * 0.55, qx = x + Math.cos(a) * d, qz = z + Math.sin(a) * d;
+            if (!this._openSpot(qx, qz, 0.9)) continue;
+            push(K_FAN, qx, this._ground(qx, qz, fz.pos[1]), qz, toTrackYaw + (ox === 0 ? 0 : ox * 0.12), -1, 0);
+            break;
+          }
         }
+        if (items.length) continue; // the stalls say themselves where they serve
         const primary = fz.kind === "primary";
         const nb = primary ? 4 : 2;
         for (let vi = 0; vi < nb; vi++) {
@@ -915,6 +1466,17 @@ export class CrowdLife {
           });
         }
       }
+      // Stalls and food trucks serve over their own +z side
+      for (const it of items) {
+        if (!it || (it.tag !== "booth" && it.tag !== "food_truck") || !it.pos || !it.half) continue;
+        const ux = Math.sin(it.yaw), uz = Math.cos(it.yaw), hz = it.half[2];
+        // at one end of the counter: the middle belongs to the stall's own people
+        const ox = uz * it.half[0] * 0.5, oz = -ux * it.half[0] * 0.5;
+        const cx = it.pos[0] + ux * (hz + 0.7) + ox, cz = it.pos[2] + uz * (hz + 0.7) + oz;
+        const sx = it.pos[0] + ux * (hz - 0.75) + ox, sz = it.pos[2] + uz * (hz - 0.75) + oz;
+        const up = it.tag === "food_truck" ? 0.45 : 0; // the floor of the truck
+        push(K_BOOTH, cx, this._ground(cx, cz, it.pos[1]), cz, wrapPi(it.yaw + Math.PI), -1, 0, { booth: { sx, sy: it.pos[1] + up, sz, staffYaw: it.yaw } });
+      }
       for (const camp of sites.rvCamps || []) {
         if (!camp || !camp.pos || !camp.toTrack) continue;
         const r = camp.right || [camp.toTrack[2], 0, -camp.toTrack[0]];
@@ -922,7 +1484,7 @@ export class CrowdLife {
         for (const ox of [-5, 5]) {
           const x = camp.pos[0] + r[0] * ox + camp.toTrack[0] * 7.5;
           const z = camp.pos[2] + r[2] * ox + camp.toTrack[2] * 7.5;
-          push(K_RV, x, this._ground(x, z, camp.pos[1]), z, yaw, -1, 0);
+          if (this._openSpot(x, z, 1.4)) push(K_RV, x, this._ground(x, z, camp.pos[1]), z, yaw, -1, 0);
         }
       }
       const mb = sites.medicalBay;
@@ -943,6 +1505,7 @@ export class CrowdLife {
         trackYaw: Math.atan2(-pl.fwdOut[0], -pl.fwdOut[2]),
         garageYaw: Math.atan2(pl.fwdOut[0], pl.fwdOut[2]),
         alongYaw: Math.atan2(pl.th0[0], pl.th0[2]),
+        minAlong: Math.min(...pl.boxes.map((b) => b.along)), maxAlong: Math.max(...pl.boxes.map((b) => b.along)),
         vig: -1,
       };
     }
@@ -1002,6 +1565,21 @@ export class CrowdLife {
     }
     return Number.isFinite(best) ? best : lx;
   }
+  /** Does somebody already stand there, or is on the way to it? */
+  _taken(a, x, y, z) {
+    for (let i = 0; i < MAX_ACTORS; i++) {
+      const b = this._actors[i];
+      if (!b.active || b === a || b.attachTo >= 0) continue;
+      let bx = b.x, by = b.y, bz = b.z;
+      if (b.moving) {
+        bx = b.tx; by = b.ty; bz = b.tz;
+        if (b.pathN > b.pathI) { const o = (b.pathN - 1) * 3; bx = b.path[o]; by = b.path[o + 1]; bz = b.path[o + 2]; }
+      }
+      if (Math.abs(by - y) < 0.4 && (bx - x) * (bx - x) + (bz - z) * (bz - z) < 0.2) return true;
+    }
+    return false;
+  }
+
   /** Walk out of a stand: along the row to the stairs at `ax`, up them, then along the back wall. */
   _climbOut(a, ax, dir, speed) {
     const si = a.stand, st = this._stands[si], p = this._v3;
@@ -1016,8 +1594,11 @@ export class CrowdLife {
       this._topPt(si, ax + lane, p); this._queue(a, p.x, p.y, p.z);
     } else ax = lx;
     // Everybody gets a place of their own along the top two rows
-    const k = a.i % 18, end = clamp(ax + dir * 7, -st.L * 0.5 + 0.8, st.L * 0.5 - 0.8) - dir * 0.5 * (k % 9);
-    if (k < 9) this._topPt(si, end, p); else this._rowPt(si, end, st.tiers - 2, p);
+    for (let k = 0; k < 24; k++) {
+      const end = clamp(ax + dir * 7, -st.L * 0.5 + 0.8, st.L * 0.5 - 0.8) - dir * (0.55 * (k >> 1) + 0.2 * a.seed);
+      if (k & 1) this._rowPt(si, end, st.tiers - 2, p); else this._topPt(si, end, p);
+      if (!this._taken(a, p.x, p.y, p.z)) break;
+    }
     this._queue(a, p.x, p.y, p.z);
     a.speed = speed;
     a.faceMode = FM_MOVE;
@@ -1068,6 +1649,7 @@ export class CrowdLife {
     }
     this._cockpit = !!(c && c.cockpit);
     this._rivals = c && Array.isArray(c.rivals) && c.rivals.length ? c.rivals : null;
+    if (dt > 0 && !(c && c.paused)) this._trackCars(dt);
     const caution = !!(c && c.caution); // debounced race caution; flagMode 2 also means 'you ran wide'
     if (caution !== this._cautionCtx) { this._cautionCtx = caution; this._applySubdued(); }
     const heli = this._amb?.userData?.tvHelicopter;
@@ -1089,6 +1671,517 @@ export class CrowdLife {
       if (!a.active) continue;
       if (a.react === A_CHEER || a.react === A_JUMP || a.react === A_FIST || a.react === A_DANCE) { a.react = 0; a.reactT = 0; }
     }
+  }
+
+  // ================================================================ cars: where they are and whom they threaten
+  _buildTrackLine() {
+    const tr = this._track, c = tr && tr.center;
+    const n = c ? c.length : 0;
+    this._tn = n;
+    this._tx = new Float32Array(n); this._tz = new Float32Array(n); this._th = new Float32Array(n); this._ts = new Float32Array(n + 1);
+    for (let i = 0; i < n; i++) {
+      this._tx[i] = c[i][0]; this._tz[i] = c[i][2];
+      this._th[i] = (tr.width?.[i] ?? 10) * 0.5;
+      if (i) this._ts[i] = this._ts[i - 1] + Math.hypot(c[i][0] - c[i - 1][0], c[i][2] - c[i - 1][2]);
+    }
+    if (n) this._ts[n] = this._ts[n - 1] + Math.hypot(c[0][0] - c[n - 1][0], c[0][2] - c[n - 1][2]);
+    this._lap = n ? this._ts[n] : 0;
+  }
+  /** Nearest track sample; `from` limits the search to its neighbourhood. */
+  _trackIdx(x, z, from = -1) {
+    const n = this._tn;
+    if (!n) return -1;
+    let best = -1, bd = Infinity;
+    const lo = from >= 0 ? -8 : 0, hi = from >= 0 ? 8 : n - 1;
+    for (let k = lo; k <= hi; k++) {
+      const i = from >= 0 ? (from + k + n) % n : k;
+      const dx = this._tx[i] - x, dz = this._tz[i] - z, d = dx * dx + dz * dz;
+      if (d < bd) { bd = d; best = i; }
+    }
+    this._trackD = Math.sqrt(bd);
+    return best;
+  }
+  /** Metres from the edge of the road at a point (negative on it); Infinity without track data. */
+  _verge(x, z, from = -1) {
+    const i = this._trackIdx(x, z, from);
+    return i < 0 ? Infinity : this._trackD - this._th[i];
+  }
+  _inPitLane(x, z) {
+    const p = this._pit;
+    if (!p) return false;
+    const along = (x - p.bx) * p.tx + (z - p.bz) * p.tz, out = (x - p.bx) * p.fx + (z - p.bz) * p.fz;
+    return out > -8 && out < 0.6 && along > p.minAlong - 45 && along < p.maxAlong + 45;
+  }
+
+  _trackCars(dt) {
+    const cars = this._cars;
+    const me = cars[0];
+    me.player = true;
+    if (this._hasCar) this._followCar(me, this._carPos, this._carSpeed, dt); else me.on = false;
+    for (let k = 1; k < MAX_CARS; k++) cars[k].seen = false;
+    const rv = this._rivals, nr = rv ? Math.min(rv.length, MAX_CARS - 1) : 0;
+    for (let q = 0; q < nr; q++) {
+      const r = rv[q];
+      if (!r || !r.pos || !Number.isFinite(r.pos.x) || !Number.isFinite(r.pos.z)) continue;
+      // The four slots are re-sorted by distance every frame, so match by position
+      let best = null, bd = 3 + (r.speed || 0) * dt * 2.5, free = null;
+      bd *= bd;
+      for (let k = 1; k < MAX_CARS; k++) {
+        const c = cars[k];
+        if (c.seen) continue;
+        if (!c.on) { free = free || c; continue; }
+        const dx = c.x - r.pos.x, dz = c.z - r.pos.z, d = dx * dx + dz * dz;
+        if (d < bd) { bd = d; best = c; }
+      }
+      if (!best) {
+        best = free;
+        for (let k = 1; k < MAX_CARS && !best; k++) if (!cars[k].seen) best = cars[k];
+        if (!best) continue;
+        best.on = false;
+      }
+      best.seen = true;
+      this._followCar(best, r.pos, r.speed || 0, dt);
+    }
+    for (let k = 1; k < MAX_CARS; k++) if (!cars[k].seen) cars[k].on = false;
+  }
+
+  _followCar(c, p, speed, dt) {
+    const ivx = (p.x - c.x) / dt, ivz = (p.z - c.z) / dt;
+    if (!c.on || ivx * ivx + ivz * ivz > 160 * 160) {
+      c.on = true; c.fresh = 0; c.vx = c.vz = 0; c.turn = 0; c.ti = -1; c.findT = 0;
+    } else {
+      const k = c.fresh < 1 ? 1 : 1 - Math.exp(-18 * dt);
+      const a0 = Math.atan2(c.vx, c.vz), s0 = c.vx * c.vx + c.vz * c.vz;
+      c.vx += (ivx - c.vx) * k; c.vz += (ivz - c.vz) * k;
+      const turn = s0 > 9 && c.fresh > 1 ? clamp(wrapPi(Math.atan2(c.vx, c.vz) - a0) / dt, -1.6, 1.6) : 0;
+      c.turn += (turn - c.turn) * (1 - Math.exp(-7 * dt));
+      c.fresh++;
+    }
+    c.x = p.x; c.y = Number.isFinite(p.y) ? p.y : 0; c.z = p.z;
+    const v = Math.sqrt(c.vx * c.vx + c.vz * c.vz);
+    c.speed = c.fresh > 0 ? v : 0;
+    if (this._tn) {
+      c.findT -= dt;
+      if (c.ti >= 0) { c.ti = this._trackIdx(c.x, c.z, c.ti); if (this._trackD > 30 && c.findT <= 0) c.ti = -1; }
+      if (c.ti < 0) { c.ti = this._trackIdx(c.x, c.z); c.findT = 0.3; }
+      c.dir = c.vx * (this._tx[(c.ti + 1) % this._tn] - this._tx[c.ti]) + c.vz * (this._tz[(c.ti + 1) % this._tn] - this._tz[c.ti]) < 0 ? -1 : 1;
+      c.off = this._trackD > this._th[c.ti] + 0.8 && !this._inPitLane(c.x, c.z);
+      // distance into the lap, between samples
+      const i = c.ti, j = (i + 1) % this._tn;
+      const ex = this._tx[j] - this._tx[i], ez = this._tz[j] - this._tz[i], l = Math.sqrt(ex * ex + ez * ez) || 1;
+      c.s = this._ts[i] + clamp(((c.x - this._tx[i]) * ex + (c.z - this._tz[i]) * ez) / l, -l, l);
+    } else c.off = false;
+  }
+
+  /**
+   * Seconds until car `c` reaches the circle, or Infinity. A car that can still brake or steer clear is no
+   * threat: otherwise everybody on the outside of a corner would run away on every lap.
+   */
+  _threatFrom(c, x, z, r) {
+    if (!c.on || c.fresh < 1 || c.speed < 1.2) return Infinity;
+    const v = c.speed, ux = c.vx / v, uz = c.vz / v;
+    const dx = x - c.x, dz = z - c.z;
+    const along = dx * ux + dz * uz;
+    if (along < -CAR_HALF_L - r) return Infinity;
+    const gap = Math.max(0, along - r - CAR_HALF_L), t = gap / v;
+    if (t > 1.7) return Infinity;
+    const te = Math.max(0, along) / v;
+    // side = up x forward = (uz, -ux); a positive turn (yaw rate) bends the path toward it
+    const lat = dx * uz - dz * ux - 0.5 * c.turn * v * te * te;
+    const need = r + CAR_HALF_W - Math.abs(lat);
+    if (need <= 0) return Infinity;
+    const grip = c.off ? 5 : 20, brake = c.off ? 6 : 24;
+    if (gap > 0.5 && (v * v < 2 * brake * gap || need < 0.5 * grip * t * t)) return Infinity;
+    return t;
+  }
+
+  /** Seconds until any car reaches a circle; which car it was stays in _hitCar. */
+  _threatTo(x, z, r) {
+    let best = Infinity;
+    this._hitCar = null;
+    for (let k = 0; k < MAX_CARS; k++) {
+      const c = this._cars[k];
+      if (!c.on) continue;
+      const t = this._threatFrom(c, x, z, r);
+      if (t < best) { best = t; this._hitCar = c; }
+    }
+    this._hitT = best;
+    return best;
+  }
+
+  /** Is somebody standing there about to be, or being, driven over at this very moment? */
+  _underCar(x, y, z) {
+    for (let k = 0; k < MAX_CARS; k++) {
+      const c = this._cars[k];
+      if (!c.on || c.speed < 1.5 || Math.abs(c.y - y) > 3) continue;
+      const v = c.speed, ux = c.vx / v, uz = c.vz / v, dx = x - c.x, dz = z - c.z;
+      const along = dx * ux + dz * uz;
+      if (along > -CAR_HALF_L && along < CAR_HALF_L + v * 0.035 && Math.abs(dx * uz - dz * ux) < CAR_HALF_W + 0.1) return true;
+    }
+    return false;
+  }
+
+  // ---------------------------------------------------------------- jumping clear
+  /** 1 leap, 2 run on, 3 stand and stare. Runs for everybody, borrowed or not, whatever they were doing. */
+  _dodgeStep(a, dt) {
+    if (a.dodge) a.dodgeT += dt;
+    const t = this._threatTo(a.x, a.z, 0.45);
+    if (t < 0.95 + a.seed * 0.4 && (!a.dodge || a.dodge === 3 || (a.dodgeT > 0.3 && !a.moving)) && Math.abs(this._hitCar.y - a.y) < 7) {
+      this._jumpClear(a, this._hitCar, t);
+      return;
+    }
+    if (a.dodge === 1 && a.dodgeT > 0.34) a.dodge = 2;
+    else if (a.dodge === 2 && !a.moving) {
+      a.dodge = 3; a.dodgeT = 0;
+      this._look(a, L_CAR);
+      a.faceMode = FM_LOOK;
+    } else if (a.dodge === 3 && a.dodgeT > (a.cast ? 0.9 + a.seed * 0.8 : 1.6 + a.seed * 1.4)) {
+      a.dodge = 0;
+      if (a.cast) { a.lookMode = L_NONE; a.faceMode = FM_YAW; a.faceYaw = a.yaw; }
+      else { this._setAct(a, a.seed < 0.5 ? A_HANDS_HEAD : A_IDLE); this._dismiss(a); a.leaveWait = 6 + a.seed * 8; }
+    }
+  }
+
+  _jumpClear(a, c, t) {
+    const v = c.speed || 1, ux = c.vx / v, uz = c.vz / v;
+    const te = Math.max(0, (a.x - c.x) * ux + (a.z - c.z) * uz) / v;
+    const lat = (a.x - c.x) * uz - (a.z - c.z) * ux - 0.5 * c.turn * v * te * te;
+    let side = Math.abs(lat) < 0.2 ? (a.seed < 0.5 ? -1 : 1) : Math.sign(lat);
+    const far = CAR_HALF_W + 0.45 - Math.abs(lat) + 1.9 + a.seed * 1.8;
+    if (!a.dodge) this._stats.jumpedClear++;
+    a.dodge = 1; a.dodgeT = 0;
+    a.lift = 0;
+    a.panicStage = 0;
+    if (!a.cast) {
+      if (a.vig >= 0) { const o = this._vigs[a.vig]; if (o.active) this._detachFromVig(a, o); }
+      a.busy = true; a.react = 0; a.reactT = 0; a.leaving = false;
+    }
+    a.f_ground = 0; a.f_delay = 0;
+    if (a.propR >= 0) this._dropLoose(a);
+    const p = this._v3;
+    if (a.stand >= 0) {
+      // Along the row: there is nowhere else to go between the seats
+      const st = this._stands[a.stand];
+      const along = this._standAlong(a.stand, a.x, a.z);
+      const d = uz * st.rx - ux * st.rz; // row direction across the car's path
+      let dir = Math.abs(d) < 0.15 ? (a.seed < 0.5 ? -1 : 1) : Math.sign(d) * side;
+      const run = far / Math.max(0.45, Math.abs(d));
+      if (Math.abs(along + dir * run) > st.L * 0.5 - 0.6 && Math.abs(along - dir * run) < Math.abs(along + dir * run)) dir = -dir;
+      const to = clamp(along + dir * run, -st.L * 0.5 + 0.6, st.L * 0.5 - 0.6) - along;
+      this._moveTo(a, a.x + st.rx * to, a.y, a.z + st.rz * to, clamp(Math.abs(to) / Math.max(0.15, t - 0.05), 4.6, 8.5));
+    } else if (a.inPit && this._pit) {
+      const along = (a.x - this._pit.bx) * this._pit.tx + (a.z - this._pit.bz) * this._pit.tz;
+      this._pitPt(along + side * 0.8, 2.4, p);
+      this._moveTo(a, p.x, p.y, p.z, 6.2);
+    } else {
+      // Square to the car's path, but not onto the road if the other side will do
+      const away = this._verge(a.x + uz * side * far, a.z - ux * side * far);
+      if (away < 0.5 && Math.abs(lat) < 0.8 && this._verge(a.x - uz * side * far, a.z + ux * side * far) > 1.5) side = -side;
+      const run = side === Math.sign(lat) || Math.abs(lat) < 0.2 ? far : far + 2 * Math.abs(lat);
+      const x = a.x + uz * side * run, z = a.z - ux * side * run;
+      this._moveTo(a, x, this._floor(a, x, z), z, clamp(run / Math.max(0.15, t - 0.05), 4.6, 8.5));
+    }
+    a.faceMode = FM_MOVE;
+    a.lookMode = L_NONE;
+  }
+
+  /** Cups, trays and laptops fly; tools stay in the fist. */
+  _dropLoose(a) {
+    const q = this._props[a.propR];
+    if (q.kind !== P_CUP && q.kind !== P_TRAY && q.kind !== P_LAPTOP && !(q.kind === P_KIT && (q.sub === T_MAP || q.sub === T_BOOK || q.sub === T_FRISBEE))) return;
+    this._releaseProp(a.propR, 2, Math.sin(a.yaw) * 0.8, 1.1, Math.cos(a.yaw) * 0.8);
+    q.floorY = a.y + 0.02;
+  }
+
+  /** Height of whatever this person walks on. */
+  _floor(a, x, z) {
+    return Number.isFinite(a.deck) ? a.deck : this._ground(x, z, a.y - a.yOff) + a.yOff;
+  }
+
+  // ================================================================ people for other modules
+  // Handles are small integers with a generation counter: after a release, a reset or a recycled slot the old
+  // handle finds nobody and every call with it does nothing. Nobody borrowed is ever given orders from here,
+  // except that they jump clear of a car (castScared) and people of the camp pool run from a disaster beside them.
+  _castOf(h) {
+    if (!(h > 255)) return null;
+    const a = this._actors[h & 255];
+    return a && a.active && a.cast && a.gen === h >>> 8 ? a : null;
+  }
+
+  /**
+   * Borrow somebody. `y` is the floor they stand on: near the ground they follow the terrain when they walk,
+   * well above it (a roof deck, a lorry bed) they stay at that height; NaN means the ground.
+   * opts: seed, scale, group, helmet (false for none), variant (FIRE 1 = red suit, DRIVER = team colour 0..7).
+   */
+  castClaim(role, x, y, z, yaw = 0, opts = null) {
+    if (!this._enabled) return -1;
+    const r = CAST_ROLE[role];
+    if (r === undefined || !Number.isFinite(x) || !Number.isFinite(z)) return -1;
+    const lo = isRescueRole(r) ? MAX_CROWD : MAX_CROWD + MAX_RESCUE, hi = isRescueRole(r) ? MAX_CROWD + MAX_RESCUE : MAX_ACTORS;
+    const a = this._idle(lo, hi);
+    if (!a) return -1;
+    const g = this._ground(x, z, y), fy = Number.isFinite(y) ? y : g;
+    if (!Number.isFinite(fy)) return -1;
+    // Their looks come from their own seed, so the rest of the show does not change when somebody is borrowed
+    const rs = this._rs, sd = opts && Number.isFinite(opts.seed) ? opts.seed : ++this._castSeed * 7919;
+    this._rs = (this._seed0 ^ Math.imul(sd | 0, 0x9E3779B1)) >>> 0;
+    this._variant = opts && Number.isFinite(opts.variant) ? opts.variant | 0 : -1;
+    this._noHelmet = !!opts && opts.helmet === false;
+    this._enter(a, r, x, fy, z, Number.isFinite(yaw) ? yaw : 0, null);
+    this._rs = rs;
+    this._variant = -1; this._noHelmet = false;
+    if (fy - g > DECK_H) a.deck = fy; else a.yOff = Number.isFinite(g) ? fy - g : 0;
+    if (opts && opts.scale > 0.3 && opts.scale < 1.4) a.scale = opts.scale;
+    a.group = opts && Number.isFinite(opts.group) ? opts.group | 0 : 0;
+    a.cast = true;
+    a.busy = true;
+    if (lo > MAX_CROWD) this.externalCamps = true;
+    return a.gen * 256 + a.i;
+  }
+
+  /** Hand somebody back: `now` removes them at once, otherwise they stay until nobody is looking. */
+  castRelease(h, now = false) {
+    const a = this._castOf(h);
+    if (!a) return false;
+    if (now) { this._freeActor(a); return true; }
+    a.cast = false;
+    a.gen = (a.gen % 0x3fffff) + 1;
+    a.own = false; a.shown = true;
+    this._dismiss(a);
+    return true;
+  }
+  castReleaseGroup(group, now = false) {
+    if (!this._enabled) return;
+    for (let i = MAX_CROWD; i < MAX_ACTORS; i++) {
+      const a = this._actors[i];
+      if (a.active && a.cast && a.group === group) this.castRelease(a.gen * 256 + a.i, now);
+    }
+  }
+  castCount(group) {
+    let n = 0;
+    if (this._enabled) for (let i = MAX_CROWD; i < MAX_ACTORS; i++) if (this._actors[i].active && this._actors[i].cast && this._actors[i].group === group) n++;
+    return n;
+  }
+
+  /** Walk to (x, z); further calls queue up to 8 more points. They turn the way they walk unless told otherwise. */
+  castWalk(h, x, z, speed = 1.3) {
+    const a = this._castOf(h);
+    if (!a || !Number.isFinite(x) || !Number.isFinite(z)) return false;
+    if (a.dodge || a.panicStage) return false;
+    a.speed = clamp(Number.isFinite(speed) ? speed : 1.3, 0.2, 7);
+    a.faceMode = FM_MOVE;
+    this._queue(a, x, this._floor(a, x, z), z);
+    return true;
+  }
+  castStop(h) {
+    const a = this._castOf(h);
+    if (!a || a.dodge || a.panicStage) return;
+    a.moving = false; a.pathN = 0; a.pathI = 0;
+  }
+  castFace(h, x, z) {
+    const a = this._castOf(h);
+    if (!a || a.dodge || a.panicStage || !Number.isFinite(x) || !Number.isFinite(z)) return;
+    a.faceMode = FM_YAW; a.faceYaw = Math.atan2(x - a.x, z - a.z);
+  }
+  castYaw(h, yaw) {
+    const a = this._castOf(h);
+    if (!a || a.dodge || a.panicStage || !Number.isFinite(yaw)) return;
+    a.faceMode = FM_YAW; a.faceYaw = yaw;
+  }
+  /** Start one of CAST_ACT; whatever it needs in hand (flag, broom, screen, cutter, extinguisher, phone) comes with it. */
+  castAct(h, act) {
+    const a = this._castOf(h), id = typeof act === "string" ? CAST_ACT[act] : undefined;
+    if (!a || id === undefined) return false;
+    a.own = false;
+    this._setAct(a, id);
+    this._handProp(a, actProp(id), true);
+    return true;
+  }
+  /**
+   * Drive the 20 pose channels directly (order: SB SR SY HP HY LR LA LE RR RA RE HL KL HR KR BOB RP HA LT RT).
+   * Each eases to its new value within about blendSec; 0 sets it at once. While they walk, the legs belong to
+   * the walk. null returns to the last castAct.
+   */
+  castPose(h, channels, blendSec = 0.25) {
+    const a = this._castOf(h);
+    if (!a) return false;
+    if (!channels) { a.own = false; return true; }
+    for (let k = 0; k < NPOSE; k++) { const v = channels[k]; a.ownPose[k] = Number.isFinite(v) ? v : 0; }
+    a.ownRate = blendSec > 0.01 ? 3 / blendSec : 1e4;
+    a.own = true;
+    return true;
+  }
+  /** 0 nothing, 1 the point (x, y, z), 2 the nearest car. */
+  castLook(h, mode, x = 0, y = 0, z = 0) {
+    const a = this._castOf(h);
+    if (!a || a.dodge || a.panicStage) return;
+    this._look(a, mode === 1 ? L_POINT : mode === 2 ? L_CAR : L_NONE, x, y, z);
+  }
+  /** Let the watch-the-race rule turn this person's head: `share` of the passing cars, 0 to stop. */
+  castWatch(h, share) {
+    const a = this._castOf(h);
+    if (a) a.watch = clamp(Number.isFinite(share) ? share : 0, 0, 1);
+  }
+  /** Put one of CAST_PROP in their hands for good, or take it away with null. */
+  castProp(h, name) {
+    const a = this._castOf(h);
+    if (!a) return false;
+    return this._handProp(a, name ? CAST_PROP[name] || null : null, false);
+  }
+  /** Take a helmet off (false) or put it back on. */
+  castHelmet(h, on) {
+    const a = this._castOf(h);
+    if (!a) return;
+    if (!on) { if (a.helmProp >= 0) this._freeProp(this._props[a.helmProp]); } else if (a.helmProp < 0) this._giveHelmet(a);
+  }
+  /** World frame of a hand: unit x, y, z axes (the forearm runs along -y, thumb side +z), then the position. */
+  castHand(h, side, out) { return this._castFrame(h, side === "L" ? F_HANDL : F_HANDR, out); }
+  castHead(h, out) { return this._castFrame(h, F_HEAD, out); }
+  _castFrame(h, o, out) {
+    const a = this._castOf(h);
+    if (!a || !a.posed || a.zeroed) return false;
+    const inv = 1 / a.scale;
+    for (let k = 0; k < 9; k++) out[k] = a.fr[o + k] * inv;
+    out[9] = a.fr[o + 9]; out[10] = a.fr[o + 10]; out[11] = a.fr[o + 11];
+    return true;
+  }
+  /** Where an extinguisher held for SPRAY lets go of its powder, and which way (toward the look point). */
+  castNozzle(h, pos, dir) {
+    const a = this._castOf(h);
+    if (!a || !a.posed || a.zeroed) return false;
+    this._aimNozzle(a, a.lookMode === L_POINT ? a.lookX : a.x + Math.sin(a.yaw) * 3, a.lookMode === L_POINT ? a.lookY : a.y + 0.3, a.lookMode === L_POINT ? a.lookZ : a.z + Math.cos(a.yaw) * 3, a.time, a.i);
+    pos.copy(a.nozzle); dir.copy(a.sprayDir);
+    return true;
+  }
+  castPos(h, out) {
+    const a = this._castOf(h);
+    if (!a) return false;
+    out.set(a.x, a.y, a.z);
+    return true;
+  }
+  /** Still walking. */
+  castBusy(h) { const a = this._castOf(h); return !!a && (a.moving || a.pathI < a.pathN); }
+  /** Jumping clear of a car or running from a disaster; they obey again, wherever they ended up, once this is false. */
+  castScared(h) { const a = this._castOf(h); return !!a && (a.dodge > 0 || a.panicStage > 0); }
+  /** Is a passing car holding their eyes at this moment (castWatch)? */
+  castWatching(h) { const a = this._castOf(h); return !!a && a.gazeT > 0 && a.gazeWait <= 0 && !!a.gazeCar; }
+  castDraw(h, visible) { const a = this._castOf(h); if (a) a.shown = !!visible; }
+
+  // ---------------------------------------------------------------- making way in the GPU crowds
+  /** Everywhere people stand or sit, as flat oriented boxes: frame, half length, near and far edge. */
+  _buildZones() {
+    const ud = this._amb?.userData || {}, lay = this._layout || {}, list = this._zones = [];
+    const add = (b, rx, rz, fx, fz, half, d0, d1) => list.push({ x: b[0], y: b[1], z: b[2], rx, rz, fx, fz, half, d0, d1, r: Math.hypot(half, Math.max(-d0, d1)) + 4 });
+    for (const s of ud.crowdStands || []) if (s?.base && s.right) add(s.base, s.right[0], s.right[2], s.fwdOut[0], s.fwdOut[2], s.L * 0.5, 0, s.depth || (s.tiers || 4) * 1.06);
+    for (const b of [...(ud.banks || lay.banks || []), ...(ud.railCrowds || lay.railCrowds || [])]) {
+      const q = this._bankFrame(b);
+      if (q) add(b.base, q.rx, q.rz, q.fx, q.fz, b.L * 0.5, 0, b.depth || Math.max(1.5, (b.rows || 1) * 0.8));
+    }
+    const sites = ud.raceDaySites || lay.raceDaySites || {};
+    for (const f of sites.fanZones || []) if (f?.pos && f.right) add(f.pos, f.right[0], f.right[2], f.fwdOut[0], f.fwdOut[2], 11, -5, 6);
+    for (const c of sites.rvCamps || []) if (c?.pos && c.toTrack) add(c.pos, c.toTrack[2], -c.toTrack[0], c.toTrack[0], c.toTrack[2], 15, -5, 11.5);
+  }
+  _bankFrame(b) {
+    if (!b || !b.base || !b.sh || !(b.L > 0)) return null;
+    const fx = b.sh[0] * b.out, fz = b.sh[2] * b.out, l = Math.hypot(fx, fz) || 1;
+    return { fx: fx / l, fz: fz / l, rx: fz / l, rz: -fx / l };
+  }
+
+  /**
+   * Where a car on its way into a crowd will arrive, the people part before it gets there; the gap goes with the
+   * car while it is among them and closes slowly once it has gone.
+   */
+  _stepClear(dt) {
+    for (let k = 0; k < 2; k++) {
+      const s = this.clearSlots[k], c = this._clearCar[k];
+      const t = c && c.on ? this._intoCrowd(c, this._v4) : Infinity;
+      if (t < Infinity) {
+        s.r = Math.max(s.r, clamp(3.2 + 0.07 * c.speed, 3.5, 7));
+        s.x = this._v4.x; s.y = this._v4.y; s.z = this._v4.z;
+        // As fast as it takes for the last of them to be gone just before it comes, and no faster
+        s.amt += (1 - s.amt) * Math.min(1, dt / Math.max(dt, t - 0.12));
+      } else s.amt = Math.max(0, s.amt - 0.25 * dt);
+      if (s.amt <= 0) { this._clearCar[k] = null; s.r = 0.01; }
+    }
+    for (let k = 0; k < MAX_CARS; k++) {
+      const c = this._cars[k];
+      if (!c.on || c.speed < 3 || c === this._clearCar[0] || c === this._clearCar[1]) continue;
+      const t = this._intoCrowd(c, this._v4);
+      if (t === Infinity) continue;
+      // A free gap, or the one that has closed the most
+      let j = !this._clearCar[0] ? 0 : !this._clearCar[1] ? 1 : -1;
+      if (j < 0) { j = this.clearSlots[0].amt < this.clearSlots[1].amt ? 0 : 1; if (this.clearSlots[j].amt > 0.5) continue; }
+      this._clearCar[j] = c;
+      const s = this.clearSlots[j];
+      s.r = 0.01; s.amt = 0; s.x = this._v4.x; s.y = this._v4.y; s.z = this._v4.z;
+    }
+  }
+
+  /** Seconds until this car is among spectators (0: it is), or Infinity; `out` = where it meets them. */
+  _intoCrowd(c, out) {
+    const Z = this._zones;
+    for (let q = 0; q <= 8; q++) {
+      const t = q * 0.17;
+      if (q && c.speed < 1.5) break;
+      const a = 0.5 * c.turn * t * t; // the path bends with the car's turn: side = (vz, -vx)
+      const x = c.x + c.vx * t + c.vz * a, z = c.z + c.vz * t - c.vx * a;
+      for (let k = 0; k < Z.length; k++) {
+        const b = Z[k], dx = x - b.x, dz = z - b.z;
+        if (Math.abs(dx) > b.r || Math.abs(dz) > b.r) continue;
+        const along = dx * b.rx + dz * b.rz, deep = dx * b.fx + dz * b.fz;
+        if (Math.abs(along) > b.half + 1.5 || deep < b.d0 - 1.5 || deep > b.d1 + 1.5) continue;
+        if (q && this._threatFrom(c, x, z, 1) === Infinity) continue; // it can still turn or stop
+        if (!q && c.speed < 0.5 && !this._clearCar.includes(c)) continue;
+        // Among them already: the gap runs a little ahead of the nose
+        out.set(q ? x : x + c.vx * 0.05, Math.max(c.y - 0.4, b.y), q ? z : z + c.vz * 0.05);
+        return t;
+      }
+    }
+    return Infinity;
+  }
+
+  /** Seconds until a car reaches a circle on the ground; Infinity when none will. */
+  carThreat(x, z, r = 1) { return this._enabled ? this._threatTo(x, z, r) : Infinity; }
+
+  _handProp(a, def, auto) {
+    const cur = a.propR >= 0 ? this._props[a.propR] : null;
+    if (def && cur && cur.kind === def[0] && cur.sub === def[1]) { if (!auto) a.autoProp = -1; return true; }
+    if (auto) {
+      if (a.autoProp >= 0) this._freeProp(this._props[a.autoProp]);
+      if (!def) return true;
+      if (a.propR >= 0) return false; // hands already full with something they were given
+    } else {
+      if (cur) this._freeProp(cur);
+      if (!def) return true;
+    }
+    const gi = this._allocProp(def[0], a.i, def[2], def[1]);
+    if (gi < 0) return false;
+    if (def[2] === AT_ROOT) a.propR = gi;
+    if (auto) a.autoProp = gi;
+    if (def[0] === P_FLAG) this._tintProp(gi, this._palMisc, 8);
+    return true;
+  }
+
+  _giveHelmet(a) {
+    const k = a.role === R_MARSHAL ? KIT_MARSHAL : a.role === R_FIRE ? KIT_FIRE : a.role === R_RECOVERY ? KIT_RECOVERY : a.role === R_DRIVER ? KIT_DRIVER : -1;
+    if (k < 0) return;
+    const gi = this._allocProp(P_HELMET, a.i, AT_HEAD, k === KIT_FIRE ? H_FIRE : k === KIT_DRIVER ? H_FULL : H_OPEN);
+    if (gi < 0) return;
+    a.helmProp = gi;
+    if (a.capProp >= 0) this._freeProp(this._props[a.capProp]);
+    if (k === KIT_DRIVER && a.team >= 0) this._tintProp(gi, this._palTeam, a.team);
+    else this._tintProp(gi, this._palKit, k * 5 + 4);
+  }
+
+  /** Extinguisher nozzle ahead of the right hand, sweeping across the base of the flames. */
+  _aimNozzle(a, x, y, z, t, k) {
+    const hx = a.fr[F_HANDR + 9], hy = a.fr[F_HANDR + 10], hz = a.fr[F_HANDR + 11];
+    const sy = Math.sin(a.yaw), cy = Math.cos(a.yaw);
+    a.nozzle.set(hx + sy * 0.32, hy - 0.05, hz + cy * 0.32);
+    const sweep = Math.sin(t * 2.1 + k * 1.7) * 0.55;
+    a.sprayDir.set(x + cy * sweep - a.nozzle.x, y - a.nozzle.y, z - sy * sweep - a.nozzle.z);
+    const l = a.sprayDir.length();
+    if (l > 1e-4) a.sprayDir.multiplyScalar(1 / l);
   }
 
   // ================================================================ director
@@ -1125,7 +2218,7 @@ export class CrowdLife {
     for (let i = 0; i < MAX_VIG; i++) if (this._vigs[i].active && this._vigs[i].ambient) ambient++;
     if (ambient >= MAX_AMBIENT_VIG) { this._dirTimer = 1.0; return; }
     let freeActors = 0;
-    for (let i = 0; i < MAX_ACTORS; i++) if (!this._actors[i].active) freeActors++;
+    for (let i = 0; i < MAX_CROWD; i++) if (!this._actors[i].active) freeActors++;
     if (freeActors < 4) { this._dirTimer = 1.5; return; }
     // Weighted pick among eligible ambient types
     let total = 0;
@@ -1134,7 +2227,7 @@ export class CrowdLife {
       let w = V_WEIGHT[t];
       if (this._vCooldown[t] > 0 || this._vCount[t] >= V_MAXCONC[t]) w = 0;
       if (this._subdued) w *= V_DROPS_ON_CAUTION[t] ? 0 : 0.55;
-      if (this._alarmed && t !== V_PHONES && t !== V_PHOTOG) w = 0; // nobody starts a beach ball beside a fire
+      if ((this._alarmed || this.hush > 0.2) && t !== V_PHONES && t !== V_PHOTOG) w = 0; // nobody starts a beach ball beside a fire
       if (t === V_WAVE) {
         if (this._mainStand < 0) w = 0;
         else {
@@ -1171,6 +2264,7 @@ export class CrowdLife {
     for (let k = 0; k < n; k++) {
       const a = this._anchors[k];
       if (!(a.kind & mask) || a.busy > 0 || a.occupied > 0) continue;
+      if (a.kind === K_RV && this.externalCamps) continue;
       if (needStand && a.stand < 0) continue;
       let d;
       if (this._bias) {
@@ -1284,7 +2378,8 @@ export class CrowdLife {
         if (v.stand >= 0 && (p.kind === P_BALL || p.kind === P_CAP)) {
           this._releaseProp(p.gi, 2, 0, 0, 0);
           p.floorY = this._slopeY(v.stand, p.x, p.z) + (p.kind === P_BALL ? 0.21 : 0.03);
-        } else this._freeProp(p);
+        } else if (p.kind === P_GROUND || p.kind === P_KIT) p.sim = 3;
+        else this._freeProp(p);
       }
     }
     if (v.anchor) v.anchor.busy = Math.max(0, v.anchor.busy - 1);
@@ -1298,24 +2393,35 @@ export class CrowdLife {
   }
 
   // ================================================================ actors
+  /** A free person from slots lo..hi-1; if all are out, whoever has finished and is farthest from the camera. */
+  _idle(lo, hi) {
+    for (let i = lo; i < hi; i++) if (!this._actors[i].active) return this._actors[i];
+    let a = null, far = -1;
+    for (let i = lo; i < hi; i++) {
+      const o = this._actors[i];
+      if (o.leaving && !o.cast && o.attachTo < 0 && !o.panicStage && !o.dodge && o.dist > far) { far = o.dist; a = o; }
+    }
+    if (a) this._freeActor(a);
+    return a;
+  }
+
   _spawn(role, x, y, z, yaw, v) {
-    let a = null;
-    for (let i = 0; i < MAX_ACTORS; i++) {
-      if (!this._actors[i].active) { a = this._actors[i]; break; }
-    }
-    if (!a) {
-      // Pool full: recycle whoever has already finished their scene and is farthest from the camera
-      let far = -1;
-      for (let i = 0; i < MAX_ACTORS; i++) {
-        const o = this._actors[i];
-        if (o.leaving && o.attachTo < 0 && !o.panicStage && o.dist > far) { far = o.dist; a = o; }
-      }
-      if (!a) return -1;
-      this._freeActor(a);
-    }
+    const a = this._idle(0, MAX_CROWD);
+    return a ? this._enter(a, role, x, y, z, yaw, v) : -1;
+  }
+
+  /** Put somebody on the set. */
+  _enter(a, role, x, y, z, yaw, v) {
     a.active = true;
+    for (let s = 0; s < MAX_ACTORS; s++) if (!this._slotUsed[s]) { a.mi = s; this._slotUsed[s] = 1; break; }
     a.role = role;
     a.scale = role === R_KID ? 0.6 + this._rand() * 0.06 : 0.94 + this._rand() * 0.12;
+    a.cast = false; a.shown = true; a.own = false; a.deck = NaN; a.yOff = 0; a.group = 0;
+    a.autoProp = -1; a.helmProp = -1; a.watch = 0; a.slope = 0;
+    a.dodge = 0; a.dodgeT = 0; a.ghost = false;
+    a.gazeT = 0; a.gazeWait = 0; a.gazeCar = null;
+    a.trackS = NaN; a.passOn = false; a.passN = 0; a.passGap = 0; a.passLook = false; a.passRow = 0;
+    a.solemn = 0; a.grief = 0; a.homeX = NaN; a.pair = -1; a.returned = false;
     a.x = x; a.y = y; a.z = z;
     a.yaw = yaw; a.faceYaw = yaw; a.faceMode = FM_YAW;
     a.lookMode = L_NONE; a.lookRef = -1;
@@ -1336,11 +2442,15 @@ export class CrowdLife {
     a.pose.fill(0); a.tgt.fill(0); a.fin.fill(0);
     a.pose[LA] = 0.1; a.pose[RA] = 0.1; a.pose[LE] = 0.15; a.pose[RE] = 0.15;
     a.lodAcc = 0; a.posed = false; a.zeroed = false; a.waveLift = 0;
+    a.feetLow = 0; a.feetWant = 0; a.own = false;
     a.vig = v ? v.i : -1;
     if (v) this._vigAdd(v, a.i);
-    this._dressActor(a);
+    const look = this._variant ?? -1;
+    a.team = role === R_DRIVER ? (look >= 0 ? look % TEAMS.length : 0) : -1;
+    this._dressActor(a, look);
+    if (isRescueRole(role) && !this._noHelmet) this._giveHelmet(a);
     // Fans sometimes wear a cap (a real prop so it can blow away)
-    if ((role === R_FAN || role === R_KID || role === R_PARENT) && this._rand() < 0.3) {
+    if ((role === R_FAN || role === R_KID || role === R_PARENT || role === R_GUEST) && this._rand() < 0.3) {
       const cp = this._allocProp(P_CAP, a.i, AT_HEAD);
       if (cp >= 0) { a.capProp = cp; this._tintProp(cp, this._palCap, Math.floor(this._rand() * CAPS.length)); }
     }
@@ -1349,35 +2459,74 @@ export class CrowdLife {
 
   _pick(pal) { return Math.floor(this._rand() * (pal.length / 3)); }
 
-  _dressActor(a) {
+  _dressActor(a, variant = -1) {
+    const kit = this._palKit, misc = this._palMisc;
     let shirtPal = this._palShirt, shirtIdx = this._pick(this._palShirt);
     let pantsPal = this._palPants, pantsIdx = this._pick(this._palPants);
     const skinIdx = this._pick(this._palSkin);
     const hairIdx = this._pick(this._palHair);
+    // Second colours: bands (torso, sleeves), hands or gloves, shoes. Extras: apron, sunglasses
+    let bandPal = null, bandIdx = 0, handPal = this._palSkin, handIdx = skinIdx, shoePal = this._palShoe, shoeIdx = this._pick(this._palShoe);
+    let sleevePal = this._palSkin, sleeveIdx = skinIdx, shinPal = null, shinIdx = 0, apron = 0, shades = 0;
+    let k = -1;
     switch (a.role) {
       case R_KID: shirtPal = this._palKid; shirtIdx = this._pick(this._palKid); break;
-      case R_SECURITY: shirtPal = this._palMisc; shirtIdx = 0; pantsPal = this._palMisc; pantsIdx = 4; break;
-      case R_MARSHAL: shirtPal = this._palMisc; shirtIdx = 1; pantsPal = this._palMisc; pantsIdx = 1; break;
-      case R_VENDOR: shirtPal = this._palMisc; shirtIdx = 2; pantsPal = this._palMisc; pantsIdx = 4; break;
-      case R_PHOTOG: shirtPal = this._palMisc; shirtIdx = 3; pantsPal = this._palMisc; pantsIdx = 5; break;
-      case R_MECH: case R_ENGINEER: {
-        shirtPal = this._palTeam; shirtIdx = this._teamIdx | 0; pantsPal = this._palMisc; pantsIdx = 5; break;
-      }
+      case R_SECURITY: shirtPal = misc; shirtIdx = 0; pantsPal = misc; pantsIdx = 4; bandPal = misc; bandIdx = 6; sleevePal = misc; sleeveIdx = 4; shoePal = misc; shoeIdx = 4; break;
+      case R_VENDOR: shirtPal = misc; shirtIdx = 2; pantsPal = misc; pantsIdx = 4; bandPal = misc; bandIdx = 7; apron = 1; break;
+      case R_PHOTOG: shirtPal = misc; shirtIdx = 3; pantsPal = misc; pantsIdx = 5; sleevePal = misc; sleeveIdx = 5; break;
+      case R_MECH: case R_ENGINEER:
+        shirtPal = this._palTeam; shirtIdx = this._teamIdx | 0; pantsPal = misc; pantsIdx = 5; sleevePal = shirtPal; sleeveIdx = shirtIdx; bandPal = misc; bandIdx = 6; break;
+      case R_COOK: bandPal = misc; bandIdx = a.seed < 0.5 ? 7 : 4; apron = 1; break;
+      case R_SERVER: bandPal = misc; bandIdx = 2; apron = 1; break;
+      case R_HELPER: bandPal = misc; bandIdx = 9; apron = a.seed < 0.6 ? 1 : 0; break;
+      case R_MARSHAL: k = KIT_MARSHAL; break;
+      case R_FIRE: k = variant === 1 ? KIT_FIRE_RED : KIT_FIRE; break;
+      case R_MEDIC: k = KIT_MEDIC; break;
+      case R_RECOVERY: k = KIT_RECOVERY; break;
+      case R_DRIVER: k = KIT_DRIVER; break;
       default: break;
     }
-    const i = a.i;
+    if (k >= 0) { // one-piece working clothes
+      k *= 5;
+      const team = a.team;
+      shirtPal = pantsPal = sleevePal = team >= 0 ? this._palTeam : kit;
+      shirtIdx = pantsIdx = sleeveIdx = team >= 0 ? team : k;
+      bandPal = kit; bandIdx = k + 1;
+      if (!this._noHelmet || a.role !== R_DRIVER || a.cast) { handPal = kit; handIdx = k + 2; } // gloves come off with the helmet, off duty
+      shoePal = kit; shoeIdx = k + 3;
+    } else if (a.role === R_FAN || a.role === R_KID || a.role === R_PARENT || a.role === R_GUEST || a.role === R_HOST) {
+      const s = this._rand();
+      if (s < 0.4) { sleevePal = shirtPal; sleeveIdx = shirtIdx; }          // long sleeves
+      else if (s < 0.72) { shinPal = this._palSkin; shinIdx = skinIdx; }    // shorts
+      if (this._rand() < 0.22) { bandPal = misc; bandIdx = 6; }             // team shirt with a white band
+      if (a.role !== R_KID && this._rand() < 0.3) shades = 1;
+    }
+    if (!bandPal) { bandPal = shirtPal; bandIdx = shirtIdx; }
+    if (!shinPal) { shinPal = pantsPal; shinIdx = pantsIdx; }
+    const i = a.mi;
     this._setColor(this._body[M_TORSO], i, shirtPal, shirtIdx);
-    this._setColor(this._body[M_UARM], i * 2, shirtPal, shirtIdx);
-    this._setColor(this._body[M_UARM], i * 2 + 1, shirtPal, shirtIdx);
     this._setColor(this._body[M_PELVIS], i, pantsPal, pantsIdx);
-    this._setColor(this._body[M_THIGH], i * 2, pantsPal, pantsIdx);
-    this._setColor(this._body[M_THIGH], i * 2 + 1, pantsPal, pantsIdx);
-    this._setColor(this._body[M_SHIN], i * 2, pantsPal, pantsIdx);
-    this._setColor(this._body[M_SHIN], i * 2 + 1, pantsPal, pantsIdx);
     this._setColor(this._body[M_HEAD], i, this._palSkin, skinIdx);
-    this._setColor(this._body[M_FARM], i * 2, this._palSkin, skinIdx);
-    this._setColor(this._body[M_FARM], i * 2 + 1, this._palSkin, skinIdx);
     this._setColor(this._body[M_HAIR], i, this._palHair, hairIdx);
+    this._setTrim(M_TORSO, i, bandPal, bandIdx, apron);
+    this._setTrim(M_PELVIS, i, bandPal, bandIdx, apron);
+    this._setTrim(M_HEAD, i, misc, 4, shades);
+    for (let s = 0; s < 2; s++) {
+      const j = i * 2 + s;
+      this._setColor(this._body[M_UARM], j, shirtPal, shirtIdx);
+      this._setColor(this._body[M_FARM], j, sleevePal, sleeveIdx);
+      this._setColor(this._body[M_THIGH], j, pantsPal, pantsIdx);
+      this._setColor(this._body[M_SHIN], j, shinPal, shinIdx);
+      this._setTrim(M_UARM, j, bandPal, bandIdx, 0);
+      this._setTrim(M_FARM, j, handPal, handIdx, 0);
+      this._setTrim(M_SHIN, j, shoePal, shoeIdx, 0);
+    }
+  }
+
+  _setTrim(m, idx, pal, pi, extra) {
+    const at = this._trim[m], o = idx * 4, arr = at.array;
+    arr[o] = pal[pi * 3]; arr[o + 1] = pal[pi * 3 + 1]; arr[o + 2] = pal[pi * 3 + 2]; arr[o + 3] = extra;
+    at.needsUpdate = true;
   }
 
   _setColor(mesh, idx, pal, pi) {
@@ -1396,24 +2545,19 @@ export class CrowdLife {
       const p = this._props[k];
       if (p.active && p.owner === a.i) this._freeProp(p);
     }
-    a.propR = -1; a.propL = -1; a.capProp = -1;
+    a.propR = -1; a.propL = -1; a.capProp = -1; a.helmProp = -1; a.autoProp = -1;
     // Riders fall back to free (despawn with host)
     for (let k = 0; k < MAX_ACTORS; k++) {
       const o = this._actors[k];
       if (o.active && o.attachTo === a.i) this._freeActor(o);
     }
-    if (!a.zeroed) {
-      const i = a.i;
-      for (let m = 0; m < NBODY; m++) {
-        const arr = this._bodyArr[m];
-        if (this._bodyMult[m] === 2) { zeroWrite(arr, i * 32); zeroWrite(arr, i * 32 + 16); }
-        else zeroWrite(arr, i * 16);
-        this._body[m].instanceMatrix.needsUpdate = true;
-      }
-      a.zeroed = true;
-    }
+    if (!a.zeroed) this._zeroActor(a);
+    if (a.mi >= 0) { this._slotUsed[a.mi] = 0; a.mi = -1; }
+    if (a.cast) { a.cast = false; a.gen = (a.gen % 0x3fffff) + 1; } // the caller's handle goes stale
     this._leaveAnchor(a);
     a.active = false;
+    a.dodge = 0;
+    a.panicStage = 0;
     a.vig = -1;
     a.attachTo = -1;
     a.moving = false;
@@ -1447,7 +2591,9 @@ export class CrowdLife {
       if (a.lookMode === L_ACTOR) a.lookMode = L_NONE;
       if (!a.moving) { a.faceMode = FM_YAW; a.faceYaw = a.yaw; }
     }
-    if (Number.isFinite(ex)) this._moveTo(a, ex, ey, ez, a.speed > 1.6 ? a.speed : 1.35);
+    if (!Number.isFinite(ex)) return;
+    for (let k = 0; k < 5 && this._taken(a, ex, ey, ez); k++) { ex += 0.7 * Math.cos(a.yaw); ez -= 0.7 * Math.sin(a.yaw); }
+    this._moveTo(a, ex, ey, ez, a.speed > 1.6 ? a.speed : 1.35);
   }
 
   /** Finished stand actors take the nearest stairs and disappear behind the back row. */
@@ -1501,7 +2647,7 @@ export class CrowdLife {
     if (!a.moving) { a.x = x; a.y = y; a.z = z; }
   }
 
-  _allocProp(kind, owner, attach) {
+  _allocProp(kind, owner, attach, sub = 0) {
     const slots = this._propSlots[kind];
     for (let i = 0; i < slots.length; i++) {
       const p = slots[i];
@@ -1509,18 +2655,21 @@ export class CrowdLife {
       p.active = true;
       p.owner = owner;
       p.attach = attach;
+      p.sub = sub;
+      this._setKit(p, 0, kind === P_FLAG ? 1 : 0, 0);
       p.sim = 0;
       p.scale = 1;
       p.t = 0;
       p.vx = 0; p.vy = 0; p.vz = 0;
       p.floorY = owner >= 0 ? this._actors[owner].y : 0;
+      p.gait = 0; p.still = 0; p.link = -1;
       p.rx = 0; p.ry = 0; p.rz = 0;
       p.wx = 0; p.wy = 0; p.wz = 0;
       p.zeroed = false;
       const gi = p.gi;
       if (owner >= 0) {
         const a = this._actors[owner];
-        if (attach === AT_HAND_R) a.propR = gi;
+        if (attach === AT_HAND_R || attach === AT_BOTH) a.propR = gi;
         else if (attach === AT_HAND_L) a.propL = gi;
         p.x = a.x; p.y = a.y + 1; p.z = a.z;
       }
@@ -1530,6 +2679,13 @@ export class CrowdLife {
       return gi;
     }
     return -1;
+  }
+
+  /** Shape, motion phase, swing and aux of an instance of a shared mesh. */
+  _setKit(p, phase, swing, aux) {
+    const at = this._propKit[p.kind], o = p.idx * 4, arr = at.array;
+    arr[o] = p.sub; arr[o + 1] = phase; arr[o + 2] = swing; arr[o + 3] = aux;
+    at.needsUpdate = true;
   }
 
   _tintProp(gi, pal, idx) {
@@ -1547,6 +2703,8 @@ export class CrowdLife {
       if (a.propR === gi) a.propR = -1;
       if (a.propL === gi) a.propL = -1;
       if (a.capProp === gi) a.capProp = -1;
+      if (a.helmProp === gi) a.helmProp = -1;
+      if (a.autoProp === gi) a.autoProp = -1;
     }
     if (!p.zeroed) {
       zeroWrite(this._propArr[p.kind], p.idx * 16);
@@ -1570,6 +2728,8 @@ export class CrowdLife {
       if (a.propR === gi) a.propR = -1;
       if (a.propL === gi) a.propL = -1;
       if (a.capProp === gi) a.capProp = -1;
+      if (a.helmProp === gi) a.helmProp = -1;
+      if (a.autoProp === gi) a.autoProp = -1;
     }
     p.owner = -1;
     p.attach = AT_FREE;
@@ -1598,7 +2758,7 @@ export class CrowdLife {
   _reactAll(act, dur, maxDist, px, pz, lookMode, py = 0) {
     for (let i = 0; i < MAX_ACTORS; i++) {
       const a = this._actors[i];
-      if (!a.active || a.panicStage || (a.attachTo >= 0 && act !== A_CHEER)) continue;
+      if (!a.active || a.cast || a.panicStage || a.dodge || (a.attachTo >= 0 && act !== A_CHEER)) continue;
       if (a.role === R_MARSHAL || a.role === R_SECURITY || a.role === R_VENDOR) continue;
       if (!this._canReact(a) || a.exiting) continue;
       if (maxDist > 0) {
@@ -1607,6 +2767,7 @@ export class CrowdLife {
       }
       let ra = act;
       const s = a.seed;
+      if (act !== A_GASP && act !== A_HANDS_HEAD && this._solemnAt(a.x, a.z)) continue; // nobody cheers beside a wreck
       if (act === A_CHEER || act === A_JUMP) {
         if (this._subdued) { ra = A_CLAP; }
         else if (s < 0.22) ra = A_FIST;
@@ -1627,55 +2788,45 @@ export class CrowdLife {
     if (!d) return;
     const p = d.pos;
     const sev = clamp(Number.isFinite(d.severity) ? d.severity : 0.6, 0, 1.5);
-    this._shock = Math.max(this._shock, Math.min(1.2, 0.45 + sev * 0.55));
     const px = p && Number.isFinite(p.x) ? p.x : this._carPos.x;
     const py = p && Number.isFinite(p.y) ? p.y : this._carPos.y;
     const pz = p && Number.isFinite(p.z) ? p.z : this._carPos.z;
-    // Gasp everywhere; those who can see it point
-    this._reactAll(A_GASP, 2.6, 0, px, pz, L_POINT, py);
+    let g = Number.isFinite(d.level) ? clamp(d.level | 0, 0, 3) : sev < 0.5 ? 0 : sev < 0.8 ? 1 : 2;
+    if (d.devastating || (d.nearStand && sev >= 0.5)) g = 3;
+    this._shock = Math.max(this._shock, g === 0 ? 0.25 : g === 1 ? 0.7 : 1.1);
+    if (g === 0) { this._turnHeads(px, py, pz, d.nearStand ? 60 : 40, 1.6); return; }
+    // Gasp; those who can see it point
+    this._reactAll(A_GASP, g === 1 ? 2.2 : 2.6, g === 1 ? 110 : 190, px, pz, L_POINT, py);
     for (let i = 0; i < MAX_ACTORS; i++) {
       const a = this._actors[i];
       if (!a.active || a.react !== A_GASP) continue;
       const dx = a.x - px, dz = a.z - pz;
       if (dx * dx + dz * dz < 120 * 120 && a.seed < 0.35) a.react = A_POINT;
     }
-    if (!d.nearStand && !d.devastating) return;
-    const radius = clamp(12 + 10 * sev + (d.devastating ? 6 : 0), 8, 34);
-    this._raisePanic(px, py, pz, Math.min(1.3, 0.62 + 0.55 * sev + (d.devastating ? 0.3 : 0)), d.devastating ? 4.0 : 2.4, radius);
-    this._stopFun(px, pz, 70);
-    // Hero actors inside the radius: duck/shield -> (stumble, fall, get up) -> flee
+    if (g === 1) return;
+    // The worst thing they see is the one they care about
+    const inc = this._inc;
+    const far = (inc.x - px) * (inc.x - px) + (inc.z - pz) * (inc.z - pz) > 60 * 60;
+    if (!inc.on || g > inc.grade || far || inc.ok) this._openIncident(g, px, py, pz, !!d.byPlayer);
+    this._stopFun(px, pz, g === 3 ? 90 : 120);
+    if (g < 3) return;
+    const radius = clamp(12 + 10 * sev + (d.devastating ? 6 : 0), 18, 34);
+    inc.reach = Math.max(inc.reach, radius);
+    this._raisePanic(px, py, pz, Math.min(1.3, 0.62 + 0.55 * sev + (d.devastating ? 0.3 : 0)), d.devastating ? 4.0 : 2.4, FRIGHT_R0);
+    // Hero actors inside the radius: duck/shield -> (stumble, fall, get up) -> flee, the nearest first
     for (let i = 0; i < MAX_ACTORS; i++) {
       const a = this._actors[i];
-      if (!a.active || a.role === R_MARSHAL || a.panicStage) continue;
+      if (!a.active || isRescueRole(a.role) || a.panicStage || a.dodge) continue;
       const dx = a.x - px, dz = a.z - pz;
       const dist = Math.sqrt(dx * dx + dz * dz);
       if (dist > radius) continue;
-      if (a.vig >= 0) {
-        const v = this._vigs[a.vig];
-        if (v.active && v.type !== V_MARSHAL) this._detachFromVig(a, v);
-      }
-      if (a.attachTo >= 0) this._dismount(a);
-      if (a.propL >= 0 && this._props[a.propL].kind === P_BALLOON) this._releaseProp(a.propL, 1, 0, 0.6, 0);
-      for (let k = 0; k < this._props.length; k++) {
-        const q = this._props[k];
-        if (!q.active || q.owner !== a.i) continue;
-        if (q.kind !== P_CUP && q.kind !== P_TRAY && q.kind !== P_LAPTOP && q.kind !== P_TYRE && q.kind !== P_CAMERA) continue;
-        const inv = 0.6 / (dist || 1);
-        this._releaseProp(k, 2, dx * inv, q.kind === P_CUP ? 1.2 : 0.6, dz * inv);
-        q.floorY = a.y + (q.kind === P_TYRE ? 0.1 : q.kind === P_CAMERA ? 0.05 : 0.02);
-      }
-      a.panicStage = 1;
-      a.panicT = 0.35 + a.seed * 0.5;
-      a.panicX = px; a.panicZ = pz;
-      a.react = 0; a.reactT = 0;
-      a.busy = true;
-      a.moving = false;
-      this._look(a, L_POINT, px, py, pz);
+      this._scare(a, px, py, pz, dist);
       // Closest people may stumble and fall (then get back up)
-      a.f_fall = dist < radius * 0.45 && a.seed < 0.55 ? 1 : 0;
+      a.f_fall = dist < radius * 0.45 && a.seed < 0.55 && a.role !== R_KID ? 1 : 0;
     }
-    if (d.nearStand || d.devastating) this._startEvac(px, py, pz, !!d.devastating);
-    if (d.devastating) {
+    this._pairUp(px, pz, radius);
+    this._startEvac(px, py, pz, !!d.devastating);
+    if (d.devastating && !this.externalRescue) {
       // Fire marshals dispatched immediately; they bind to the fire when notify("fire") arrives
       let bound = false;
       for (let i = 0; i < MAX_FIRES; i++) {
@@ -1686,6 +2837,224 @@ export class CrowdLife {
       }
       if (!bound) this._startMarshals(px, py, pz, -1);
     }
+  }
+
+  /** One person learns of it when the fright reaches them; whatever they held flies. */
+  _scare(a, px, py, pz, dist) {
+    if (a.vig >= 0) {
+      const v = this._vigs[a.vig];
+      if (v.active && v.type !== V_MARSHAL) this._detachFromVig(a, v);
+    }
+    if (a.attachTo >= 0) this._dismount(a);
+    if (a.propL >= 0 && this._props[a.propL].kind === P_BALLOON) this._releaseProp(a.propL, 1, 0, 0.6, 0);
+    for (let k = 0; k < this._props.length; k++) {
+      const q = this._props[k];
+      if (!q.active || q.owner !== a.i) continue;
+      if (q.kind !== P_CUP && q.kind !== P_TRAY && q.kind !== P_LAPTOP && q.kind !== P_TYRE && q.kind !== P_CAMERA) continue;
+      const inv = 0.6 / (dist || 1);
+      this._releaseProp(k, 2, (a.x - px) * inv, q.kind === P_CUP ? 1.2 : 0.6, (a.z - pz) * inv);
+      q.floorY = a.y + (q.kind === P_TYRE ? 0.1 : q.kind === P_CAMERA ? 0.05 : 0.02);
+    }
+    const wait = Math.max(0, dist - FRIGHT_R0) / FRIGHT_V;
+    a.panicStage = wait > 0.05 ? 5 : 1;
+    a.panicT = wait > 0.05 ? wait : 0.4 + a.seed * 0.5;
+    a.panicX = px; a.panicZ = pz;
+    a.homeX = a.x; a.homeZ = a.z;
+    a.react = 0; a.reactT = 0;
+    a.busy = true;
+    a.moving = false; a.pathN = 0; a.pathI = 0;
+    this._look(a, L_POINT, px, py, pz);
+    this._turnAside(a, px, pz);
+  }
+
+  /** At the front rail there is glass where they would double up: they turn along it first, away from the danger. */
+  _turnAside(a, px, pz) {
+    a.aside = false;
+    if (a.stand < 0) return;
+    const st = this._stands[a.stand];
+    if ((a.x - st.ox) * st.fx + (a.z - st.oz) * st.fz >= 0.6) return;
+    const e = this._standAlong(a.stand, a.x, a.z) >= this._standAlong(a.stand, px, pz) ? 1 : -1;
+    a.aside = true; a.asideYaw = Math.atan2(st.rx * e + st.fx * 0.35, st.rz * e + st.fz * 0.35);
+  }
+
+  /** Children cling to the nearest grown-up, who shields them and walks them away. */
+  _pairUp(px, pz, radius) {
+    for (let i = 0; i < MAX_ACTORS; i++) {
+      const k = this._actors[i];
+      if (!k.active || k.role !== R_KID || !k.panicStage || k.pair >= 0 || k.stand >= 0 && k.vig >= 0) continue;
+      let best = null, bd = 4.5 * 4.5;
+      for (let j = 0; j < MAX_ACTORS; j++) {
+        const a = this._actors[j];
+        if (!a.active || a.role === R_KID || !a.panicStage || a.pair >= 0 || a.inPit || a.stand !== k.stand || a.cast !== k.cast || Math.abs(a.y - k.y) > 0.6) continue;
+        const dx = a.x - k.x, dz = a.z - k.z, d = dx * dx + dz * dz;
+        if (d < bd) { bd = d; best = a; }
+      }
+      if (!best) continue;
+      best.pair = i; k.pair = best.i;
+      best.f_fall = 0; k.f_fall = 0;
+    }
+  }
+
+  _openIncident(grade, x, y, z, byPlayer) {
+    const inc = this._inc;
+    inc.on = true;
+    inc.grade = grade;
+    inc.x = x; inc.y = y; inc.z = z;
+    inc.t = 0;
+    inc.front = FRIGHT_R0; inc.reach = 0;
+    inc.byPlayer = byPlayer;
+    inc.carX = this._carPos.x; inc.carZ = this._carPos.z;
+    inc.awayT = 0; inc.wreck = false; inc.ok = false; inc.clap = 0; inc.okT = 0;
+    this._clapT = 0;
+    for (let i = 0; i < MAX_ACTORS; i++) if (this._actors[i].solemn) this._actors[i].solemn = 0;
+  }
+
+  /** The car is not going to drive on (2) or it is worse than that (3). */
+  _onWreck(d) {
+    if (!d || !d.pos || !(d.level >= 2)) return;
+    const inc = this._inc;
+    const far = (inc.x - d.pos.x) * (inc.x - d.pos.x) + (inc.z - d.pos.z) * (inc.z - d.pos.z) > 60 * 60;
+    if (!inc.on || far || inc.ok) {
+      const y = Number.isFinite(d.pos.y) ? d.pos.y : this._ground(d.pos.x, d.pos.z, 0);
+      this._openIncident(2, d.pos.x, y, d.pos.z, !!d.byPlayer);
+      this._stopFun(d.pos.x, d.pos.z, 120);
+      this._shock = Math.max(this._shock, 0.7);
+    }
+    inc.grade = Math.max(inc.grade, 2);
+    inc.wreck = true;
+  }
+
+  _driverOk(d, clap) {
+    const inc = this._inc;
+    if (!inc.on) { if (d && d.pos) this._applaud(d.pos.x, d.pos.z, 110, 0.7 * clap, 4.5); return; }
+    if (!inc.ok) { inc.ok = true; inc.okT = 0; inc.clap = clap; }
+    else inc.clap = Math.max(inc.clap, clap);
+  }
+
+  /** Relief: everybody near who saw it claps for a while. */
+  _applaud(x, z, r, amt, dur) {
+    if (!(amt > 0)) return;
+    this._clapX = x; this._clapZ = z; this._clapR = r; this._clapAmt = amt; this._clapT = dur;
+    for (let i = 0; i < MAX_CROWD; i++) {
+      const a = this._actors[i];
+      if (!a.active || a.panicStage || a.dodge || a.attachTo >= 0 || a.exiting || !this._canReact(a) || isRescueRole(a.role)) continue;
+      const dx = a.x - x, dz = a.z - z;
+      if (dx * dx + dz * dz > r * r || a.seed > 0.92) continue;
+      a.react = a.seed > 0.78 && amt > 0.6 ? A_THUMBS_UP : A_CLAP;
+      a.reactT = dur * (0.6 + 0.4 * a.seed);
+      a.solemn = 2;
+      this._look(a, L_POINT, x, this._inc.y, z);
+      a.faceMode = FM_LOOK;
+    }
+  }
+
+  _stepIncident(dt) {
+    const inc = this._inc;
+    let want = 0;
+    if (inc.on) {
+      inc.t += dt;
+      if (inc.front < inc.reach) {
+        inc.front = Math.min(inc.reach, FRIGHT_R0 + FRIGHT_V * inc.t);
+        if (this._panicPos.x === inc.x && this._panicPos.z === inc.z) this._panicR = inc.front;
+      }
+      let burning = false;
+      for (let i = 0; i < MAX_FIRES; i++) {
+        const f = this._fires[i];
+        if (f.active && f.level > 0.15 && (f.x - inc.x) * (f.x - inc.x) + (f.z - inc.z) * (f.z - inc.z) < 60 * 60) burning = true;
+      }
+      const me = this._cars[0];
+      if (!inc.ok) {
+        // A car that drives away says it all; otherwise they wait for the crews, or in the end for nothing
+        if (inc.byPlayer && inc.t > 2 && me.on && me.speed > 7) inc.awayT += dt; else inc.awayT = 0;
+        if (inc.awayT > (inc.wreck ? 3 : 1.6)) { inc.ok = true; inc.okT = 0; inc.clap = 0.55; }
+        else if (inc.t > (inc.wreck ? 150 : inc.byPlayer ? 45 : 18)) { inc.ok = true; inc.okT = 0; inc.clap = 0; }
+      } else inc.okT += dt;
+      if (inc.ok && (!burning || inc.okT > 60) && inc.t > 3 && inc.okT > 0.4) {
+        this._applaud(inc.x, inc.z, 150, inc.clap, 4.5 + this._rand() * 2.5);
+        this._closeIncident();
+      } else if (inc.t > 1.8) want = !inc.ok ? (inc.t > 25 ? 0.75 : 1) : 0.4;
+    }
+    this.hush += clamp(want - this.hush, -0.9 * dt, 0.8 * dt);
+    if (this._clapT > 0) {
+      this._clapT -= dt;
+      this.applause += clamp(this._clapAmt - this.applause, -0.7 * dt, 2.2 * dt);
+    } else this.applause = Math.max(0, this.applause - 0.6 * dt);
+    if (this.hush > 0.02) this._shock = Math.max(this._shock, 0.32 * this.hush);
+  }
+
+  /** Over: some of those who ran drift back, the rest have had enough for today. */
+  _closeIncident() {
+    this._inc.on = false;
+    for (let i = 0; i < MAX_CROWD; i++) {
+      const a = this._actors[i];
+      if (!a.active || a.panicStage || a.dodge) continue;
+      if (a.solemn === 1) { a.solemn = 2; a.reactT = Math.min(a.reactT, 0.3 + a.seed * 1.4); }
+      if (!Number.isFinite(a.homeX) || !a.leaving || a.exiting || a.moving || a.returned) continue;
+      if (a.seed * 7.7 % 1 > 0.55) continue;
+      a.returned = true;
+      a.leaveT = 0; a.leaveWait = 25 + a.seed * 20;
+      const p = this._v3;
+      this._setAct(a, A_IDLE);
+      a.lookMode = L_NONE;
+      if (a.stand >= 0) {
+        // Back down the stairs they came up, and along the row
+        const st = this._stands[a.stand], ax = Number.isFinite(a.f_evacAisle) ? a.f_evacAisle : this._aisleNear(a.stand, this._standAlong(a.stand, a.x, a.z));
+        const lz = (a.homeX - st.ox) * st.fx + (a.homeZ - st.oz) * st.fz, row = clamp(Math.floor(lz / st.stepD), 0, st.tiers - 1), lane = a.seed < 0.5 ? -0.24 : 0.24;
+        this._topPt(a.stand, ax + lane, p); this._queue(a, p.x, p.y, p.z);
+        this._aislePt(a.stand, ax, row, lane, p); this._queue(a, p.x, p.y, p.z);
+        const lx = this._standAlong(a.stand, a.homeX, a.homeZ);
+        if (Math.abs(lx - ax) < 4) { this._rowPt(a.stand, lx, row, p); this._queue(a, p.x, p.y, p.z); }
+      } else {
+        const u = 0.5 + 0.35 * a.seed, x = a.x + (a.homeX - a.x) * u, z = a.z + (a.homeZ - a.z) * u;
+        this._queue(a, x, this._floor(a, x, z), z);
+      }
+      a.speed = 0.95 + a.seed * 0.3;
+      a.faceMode = FM_MOVE;
+    }
+  }
+
+  /** Is this a place where people have just seen something terrible, or are standing beside a fire? */
+  _solemnAt(x, z) {
+    const inc = this._inc;
+    if (inc.on && inc.grade >= 2 && (inc.x - x) * (inc.x - x) + (inc.z - z) * (inc.z - z) < SOLEMN_R * SOLEMN_R) return true;
+    for (let i = 0; i < MAX_FIRES; i++) {
+      const f = this._fires[i];
+      if (f.active && f.level > 0.1 && (f.x - x) * (f.x - x) + (f.z - z) * (f.z - z) < 70 * 70) return true;
+    }
+    return false;
+  }
+
+  /** Look over there for a moment without stopping what they are doing. */
+  _turnHeads(x, y, z, r, dur) {
+    for (let i = 0; i < MAX_ACTORS; i++) {
+      const a = this._actors[i];
+      if (!a.active || a.panicStage || a.dodge || isRescueRole(a.role) && (a.cast || a.role !== R_DRIVER) || a.f_ground && a.act === A_NAP || a.act === A_LIE) continue;
+      const dx = a.x - x, dz = a.z - z;
+      if (dx * dx + dz * dz > r * r) continue;
+      a.gazeX = x; a.gazeY = y + 0.5; a.gazeZ = z;
+      a.gazeCar = null;
+      a.gazeWait = a.seed * 0.45;
+      a.gazeT = dur * (0.7 + 0.6 * a.seed);
+    }
+  }
+
+  /** What somebody who saw it does until they know: hands to the mouth or the head, pointing, filming, turning away. */
+  _grieve(a) {
+    const inc = this._inc;
+    if (a.solemn === 1 || inc.t < 2.1 + a.seed * 1.6 || !this._canReact(a) || a.exiting || a.role === R_VENDOR || a.role === R_SECURITY) return;
+    const dx = a.x - inc.x, dz = a.z - inc.z;
+    if (dx * dx + dz * dz > 125 * 125) return;
+    a.solemn = 1;
+    const r = (a.seed * 31.7 + a.grief * 0.37) % 1;
+    this._look(a, L_POINT, inc.x, inc.y + 0.4, inc.z);
+    if (!a.moving) a.faceMode = FM_LOOK;
+    a.reactT = 160;
+    if (r < 0.27) a.react = A_COVER_MOUTH;
+    else if (r < 0.47) a.react = A_HANDS_HEAD;
+    else if (r < 0.6) { a.react = A_POINT; a.reactT = 4 + a.seed * 3; a.solemn = 0; a.grief++; }
+    else if (r < 0.74 && this._handProp(a, CAST_PROP.PHONE, true)) a.react = A_PHONE;
+    else if (r < 0.85 && !a.moving) { a.react = A_TURN_AWAY; a.faceMode = FM_YAW; a.faceYaw = Math.atan2(-dx, -dz) + (a.seed < 0.5 ? -1.9 : 1.9); }
+    else a.react = A_ARMS_CROSSED;
   }
 
   /** Raise the crash panic zone. A bigger scare moves it; a lesser one only keeps the current one alive. */
@@ -1852,6 +3221,13 @@ export class CrowdLife {
       case V_HELI: ok = this._sHeli(v); break;
       case V_SHOULDERS: ok = this._sShoulders(v); break;
       case V_NAPPER: ok = this._sNapper(v); break;
+      case V_PICNIC: ok = this._sPicnic(v); break;
+      case V_FRISBEE: ok = this._sFrisbee(v); break;
+      case V_RADIO: ok = this._sRadio(v); break;
+      case V_DOG: ok = this._sDog(v); break;
+      case V_SLEEPER: ok = this._sSleeper(v); break;
+      case V_MAP: ok = this._sMap(v); break;
+      case V_AUTOGRAPH: ok = this._sAutograph(v); break;
       default: ok = false;
     }
     if (!ok) return this._abortVig(v);
@@ -2387,6 +3763,8 @@ export class CrowdLife {
       a.panicStage = 1;
       a.panicT = 0.25 + this._rand() * 0.6;
       a.panicX = px; a.panicZ = pz;
+      this._turnAside(a, px, pz);
+      if (a.aside) a.yaw = a.asideYaw; // they appear already down
       a.busy = true;
       a.f_fall = 0;
       a.f_evacAisle = ax;
@@ -2399,6 +3777,7 @@ export class CrowdLife {
   }
 
   _startMarshals(fx, fy, fz, fireSlot) {
+    if (this.externalRescue) return -1;
     for (let i = 0; i < MAX_VIG; i++) {
       const o = this._vigs[i];
       if (o.active && o.type === V_MARSHAL) {
@@ -2430,7 +3809,13 @@ export class CrowdLife {
       const st = this._stands[v.k];
       const along = this._standAlong(v.k, fx, fz), cam = this._standAlong(v.k, this._camPos.x, this._camPos.z);
       const dir = cam > along ? -1 : 1;
-      this._standPt(v.k, along + dir * 26, 0, -1.9, p);
+      for (let q = 0; q < 6; q++) { // where the road bends towards the stand they start nearer, or from the other end
+        const from = along + (q & 1 ? -dir : dir) * (26 - (q >> 1) * 6);
+        this._standPt(v.k, (from + along) * 0.5, 0, -1.9, p);
+        const half = this._verge(p.x, p.z);
+        this._standPt(v.k, from, 0, -1.9, p);
+        if (half > 1.5 && this._verge(p.x, p.z) > 1.5) break;
+      }
       p.y = this._ground(p.x, p.z, st.oy);
       found = true;
     }
@@ -2501,6 +3886,300 @@ export class CrowdLife {
   }
 
   // ================================================================ vignette steps
+  // ---------------------------------------------------------------- life on the grass
+  /** Something put down on the grass, `sub` of P_GROUND, at an offset from the scene's anchor. */
+  _putDown(v, sub, ox, oz, turn, tint = -1) {
+    const gi = this._vigProp(v, this._allocProp(P_GROUND, -1, AT_FREE, sub));
+    if (gi < 0) return null;
+    const p = this._props[gi];
+    this._spot(v, ox, oz, 0, this._v2);
+    p.x = this._v2.x; p.y = this._v2.y; p.z = this._v2.z;
+    p.wy = 0;
+    this._lay(p, v.yaw + turn);
+    if (tint >= 0) this._tintProp(gi, this._palPicnic, tint % (PICNIC.length));
+    return p;
+  }
+
+  /** Someone taking part in the scene on the ground, turned `turn` from the way the anchor faces. */
+  _sitDown(v, role, ox, oz, turn, act) {
+    this._spot(v, ox, oz, 0, this._v2);
+    const p = this._v2, yaw = v.yaw + turn;
+    const ai = this._spawn(role, p.x, p.y, p.z, yaw, v);
+    if (ai < 0) return null;
+    const a = this._actors[ai];
+    a.slope = clamp((p.y - this._ground(p.x + Math.sin(yaw) * 0.7, p.z + Math.cos(yaw) * 0.7, p.y)) / 0.7, -0.3, 0.7);
+    if (act === A_LIE || act === A_GROUND_SIT) a.busy = true;
+    this._setAct(a, act);
+    return a;
+  }
+
+  /** Time is up, but nobody packs up or walks away in front of the camera. */
+  _watched(v) {
+    return v.total > v.f[0] && (!this._inView(v.x, v.y + 1, v.z, 130) || v.total > v.f[0] + 90) || !this._anyLeft(v);
+  }
+  _anyLeft(v) {
+    for (let k = 0; k < v.n; k++) if (this._A(v, k)) return true;
+    return false;
+  }
+
+  /** A family on a blanket: grown-ups sit and watch, a child cannot. */
+  _sPicnic(v) {
+    const r = this._rand(), c = Math.floor(r * 97);
+    if (!this._putDown(v, G_BLANKET, 0, 0, (this._rand() - 0.5) * 0.3, c)) return false;
+    if (!this._sitDown(v, R_FAN, -0.56, -0.26, 0.1, A_GROUND_SIT)) return false;
+    this._sitDown(v, R_PARENT, 0.52, -0.3, -0.12, A_GROUND_SIT);
+    const kid = this._sitDown(v, R_KID, 0.02, 0.24, (this._rand() - 0.5) * 0.8, this._rand() < 0.6 ? A_GROUND_SIT : A_IDLE);
+    if (kid) kid.busy = true;
+    if (r > 0.45 && this._openSpot(v.x + v.anchor.rx * 1.7, v.z + v.anchor.rz * 1.7, 0.3)) this._sitDown(v, R_KID, 1.6, 0.5, -0.3, A_IDLE);
+    this._putDown(v, G_COOLBOX, 1.28, -0.5, 0.35, c + 1);
+    if (r < 0.7) this._putDown(v, G_BACKPACK, -1.25, -0.5, -0.5, c + 3);
+    const a = this._A(v, 0);
+    if (a && a.capProp < 0) this._sunHat(a, c + 2);
+    v.f[0] = 45 + this._rand() * 25;
+    return true;
+  }
+  _sunHat(a, tint) {
+    if (a.capProp >= 0) this._freeProp(this._props[a.capProp]);
+    const h = this._allocProp(P_GROUND, a.i, AT_HEAD, G_SUNHAT);
+    if (h >= 0) this._tintProp(h, this._palPicnic, tint % PICNIC.length);
+    return h >= 0;
+  }
+  _tPicnic(v) {
+    const kid = this._A(v, 2);
+    if (kid && !kid.panicStage && !kid.dodge) {
+      // Up on their feet when a car comes, down again when the road has been quiet
+      const near = this._hasCar && this._carDist2(kid.x, kid.z) < 65 * 65 && this._ncSpeed > 14;
+      const quiet = this._subdued || this._solemnAt(kid.x, kid.z);
+      if (near) v.k = v.total;
+      const want = near ? (quiet ? A_IDLE : kid.seed < 0.5 ? A_JUMP : A_POINT) : v.total - v.k < 4 ? A_IDLE : A_GROUND_SIT;
+      if (kid.act !== want && kid.actT > 0.8) { this._setAct(kid, want); kid.lookMode = near ? L_CAR : L_NONE; }
+    }
+    return this._watched(v);
+  }
+
+  /** Two of them and a frisbee, sometimes with a dog that never gets it. */
+  _sFrisbee(v) {
+    const anc = v.anchor, gap = 4.5 + this._rand() * 1.5;
+    for (const e of [-gap, 0, gap]) {
+      const x = anc.x + anc.rx * e, z = anc.z + anc.rz * e;
+      if (!this._openSpot(x, z, 0.8) || Math.abs(this._ground(x, z, anc.y) - anc.y) > 1.4) return false;
+    }
+    const a = this._sitDown(v, R_FAN, -gap, 0, Math.PI * 0.5, A_IDLE), b = this._sitDown(v, this._rand() < 0.6 ? R_KID : R_FAN, gap, 0, -Math.PI * 0.5, A_CATCH);
+    if (!a || !b) return false;
+    a.busy = b.busy = true;
+    const gi = this._vigProp(v, this._allocProp(P_KIT, a.i, AT_HAND_R, T_FRISBEE));
+    if (gi < 0) return false;
+    this._tintProp(gi, this._palPicnic, Math.floor(this._rand() * PICNIC.length));
+    v.f[1] = gi; v.k = 0;
+    v.f[2] = -1;
+    if (this._rand() < 0.6) { const d = this._putDown(v, G_DOG, 0.3, 0.9, 1, 0); if (d) { v.f[2] = d.gi; this._coat(d); } }
+    v.f[0] = 40 + this._rand() * 25;
+    return true;
+  }
+  _coat(p) { this._tintProp(p.gi, this._palCoatDog, Math.floor(this._rand() * DOGS.length)); p.wy = p.ry; }
+  _tFrisbee(v, dt) {
+    const a = this._A(v, 0), b = this._A(v, 1), disc = this._props[v.f[1]], dog = v.f[2] >= 0 ? this._props[v.f[2]] : null;
+    const play = a && b && !a.panicStage && !b.panicStage && !a.dodge && !b.dodge && disc.active;
+    if (!play || this._watched(v) || this._solemnAt(v.x, v.z)) {
+      const keep = a || b;
+      if (dog && dog.active && dog.owner < 0 && keep) this._attachProp(dog.gi, keep.i, AT_HEEL);
+      if (disc.active && disc.owner < 0) { this._releaseProp(disc.gi, 2, 0, 0, 0); disc.floorY = this._ground(disc.x, disc.z, v.y) + 0.02; }
+      if (a) a.busy = false;
+      if (b) b.busy = false;
+      return true;
+    }
+    const from = v.k ? b : a, to = v.k ? a : b;
+    const face = Math.atan2(to.x - from.x, to.z - from.z);
+    from.faceMode = to.faceMode = FM_YAW; from.faceYaw = face; to.faceYaw = wrapPi(face + Math.PI);
+    if (dog && dog.active && dog.owner < 0) {
+      // Hopeful, always a step behind the disc
+      const u = v.phase === 2 ? clamp(v.t / 1.1, 0, 1) : v.phase === 0 ? 0.25 : 0.12;
+      this._dogTo(dog, from.x + (to.x - from.x) * u * 0.8 + Math.cos(face) * 0.9, from.z + (to.z - from.z) * u * 0.8 - Math.sin(face) * 0.9, 6, face + (v.phase === 2 ? 0 : Math.PI), dt);
+    }
+    switch (v.phase) {
+      case 0: // holding it; under a yellow the game waits
+        if (v.t > 1 + from.seed * 1.4 && !this._subdued) { this._setAct(from, A_THROW); this._setAct(to, A_CATCH); v.phase = 1; v.t = 0; }
+        else if (v.t > 0.5 && from.act !== A_IDLE) this._setAct(from, A_IDLE);
+        break;
+      case 1:
+        if (v.t > 0.42) {
+          this._releaseProp(disc.gi, 0, 0, 0, 0);
+          disc.vx = disc.x; disc.vy = disc.y; disc.vz = disc.z; // where it left the hand
+          v.phase = 2; v.t = 0;
+        }
+        break;
+      case 2: {
+        const u = clamp(v.t / 1.1, 0, 1), hy = to.y + 1.05 * to.scale, bow = Math.sin(u * Math.PI);
+        const tx = to.x + Math.sin(to.yaw) * 0.42, tz = to.z + Math.cos(to.yaw) * 0.42;
+        disc.x = disc.vx + (tx - disc.vx) * u + Math.cos(face) * bow * 0.7;
+        disc.y = disc.vy + (hy - disc.vy) * u + bow * 0.85;
+        disc.z = disc.vz + (tz - disc.vz) * u - Math.sin(face) * bow * 0.7;
+        disc.rx = 0.18 * Math.cos(face); disc.rz = -0.18 * Math.sin(face); disc.ry += dt * 22;
+        if (u >= 1) { this._attachProp(disc.gi, to.i, AT_HAND_R); this._setAct(from, A_IDLE); v.k ^= 1; v.phase = 0; v.t = 0; }
+        break;
+      }
+      default: break;
+    }
+    return false;
+  }
+
+  /** The race on the radio, or music between the cars. */
+  _sRadio(v) {
+    const n = this._rand() < 0.5 ? 2 : 3;
+    if (!this._putDown(v, G_RADIO, -0.475 * (n - 1) - 0.65, 0.2, Math.PI * 0.75)) return false;
+    for (let k = 0; k < n; k++) {
+      const sit = v.anchor.kind !== K_RAIL && k === 1;
+      const a = this._sitDown(v, R_FAN, (k - (n - 1) * 0.5) * 0.95, -0.2 - (k & 1) * 0.25, (k - (n - 1) * 0.5) * -0.35, sit ? A_GROUND_SIT : k === 0 ? A_DANCE : A_IDLE);
+      if (!a) return k > 0;
+      if (k === 2) { const c = this._allocProp(P_CUP, a.i, AT_HAND_R); if (c >= 0) { this._vigProp(v, c); this._setAct(a, A_DRINK); } }
+    }
+    v.f[0] = 35 + this._rand() * 20;
+    return true;
+  }
+  _tRadio(v) {
+    const a = this._A(v, 0);
+    if (a && !a.panicStage && !a.dodge && !a.react) {
+      // News of trouble: the dancing stops, they listen
+      const hush = this._subdued || this._solemnAt(a.x, a.z);
+      const want = hush ? A_ARMS_CROSSED : v.total % 19 < 13 ? A_DANCE : A_TALK;
+      if (a.act !== want && a.actT > 1) this._setAct(a, want);
+    }
+    return this._watched(v);
+  }
+
+  /** Out with the dog. */
+  _sDog(v) {
+    const a = this._sitDown(v, this._rand() < 0.3 ? R_PARENT : R_FAN, 0, 0, (this._rand() - 0.5) * 0.6, A_IDLE);
+    if (!a) return false;
+    const gi = this._allocProp(P_GROUND, a.i, AT_HEEL, G_DOG_SIT);
+    if (gi < 0) return false;
+    const d = this._props[gi], side = a.seed < 0.5 ? 0.58 : -0.58;
+    d.x = a.x + Math.cos(a.yaw) * side; d.z = a.z - Math.sin(a.yaw) * side; d.still = 3; d.floorY = 0;
+    d.y = this._ground(d.x, d.z, a.y);
+    this._coat(d); d.wy = a.yaw;
+    const l = this._allocProp(P_KIT, a.i, a.seed < 0.5 ? AT_HAND_L : AT_HAND_R, T_LEASH);
+    if (l >= 0) this._props[l].link = gi;
+    if (this._rand() < 0.4) { const k = this._sitDown(v, R_KID, side > 0 ? -0.7 : 0.7, 0.1, 0, A_IDLE); if (k) k.f_hf = 0; }
+    v.f[0] = 45 + this._rand() * 30;
+    v.f[1] = 6 + this._rand() * 6;
+    return true;
+  }
+  _tDog(v) {
+    const a = this._A(v, 0), kid = this._A(v, 1);
+    if (!a) return true;
+    if (v.t > v.f[1] && !a.moving && !a.panicStage && !a.dodge && !a.react && a.gazeT <= 0) {
+      // A few steps along and back, never through anybody
+      const anc = v.anchor, e = (this._rand() < 0.5 ? -1 : 1) * (2 + this._rand() * 5);
+      let ok = true;
+      for (let q = 1; q <= 4 && ok; q++) {
+        const x = a.x + (anc.x + anc.rx * e - a.x) * q * 0.25, z = a.z + (anc.z + anc.rz * e - a.z) * q * 0.25;
+        ok = this._openSpot(x, z, 0.55) && Math.abs(this._ground(x, z, anc.y) - anc.y) < 1.5;
+      }
+      if (ok) {
+        this._groundSpot(anc, e, 0, this._v2);
+        this._moveTo(a, this._v2.x, this._v2.y, this._v2.z, 1.05);
+        a.faceMode = FM_MOVE;
+        if (kid && !kid.panicStage) { this._groundSpot(anc, e - 0.8, 0.25, this._v2); this._moveTo(kid, this._v2.x, this._v2.y, this._v2.z, 1.1); kid.faceMode = FM_MOVE; }
+      }
+      v.t = 0; v.f[1] = 8 + this._rand() * 9; v.phase = 1;
+    } else if (v.phase === 1 && !a.moving) {
+      a.faceMode = FM_YAW; a.faceYaw = v.yaw;
+      if (kid) { kid.faceMode = FM_YAW; kid.faceYaw = v.yaw; }
+      v.phase = 0;
+    }
+    return this._watched(v);
+  }
+
+  /** Sleeps through the whole race under a straw hat; whoever came along has given up on them. */
+  _sSleeper(v) {
+    const a = this._sitDown(v, R_FAN, 0, -0.2, (this._rand() - 0.5) * 0.3, A_LIE);
+    if (!a || !this._sunHat(a, Math.floor(this._rand() * 9))) return false;
+    if (this._rand() < 0.6) this._sitDown(v, R_PARENT, 0.85, -0.15, -0.1, A_GROUND_SIT);
+    this._putDown(v, G_BACKPACK, -0.75, 0.1, 0.4, Math.floor(this._rand() * 9));
+    v.f[0] = 70 + this._rand() * 40;
+    return true;
+  }
+
+  /** The gate is this way. No, that way. */
+  _sMap(v) {
+    const a = this._sitDown(v, R_FAN, -0.36, 0, 0.45, A_MAP), b = this._sitDown(v, R_FAN, 0.42, 0.12, -0.75, A_POINT);
+    if (!a || !b) return false;
+    if (a.propR >= 0) this._freeProp(this._props[a.propR]);
+    if (this._vigProp(v, this._allocProp(P_KIT, a.i, AT_BOTH, T_MAP)) < 0) return false;
+    a.busy = b.busy = true;
+    v.f[0] = 26 + this._rand() * 14;
+    v.f[1] = 3; v.f[2] = v.yaw + 1.2;
+    return true;
+  }
+  _tMap(v) {
+    const a = this._A(v, 0), b = this._A(v, 1);
+    if (!a || !b) { if (a) a.busy = false; if (b) b.busy = false; return true; }
+    if (!a.panicStage && !b.panicStage && !a.dodge && !b.dodge) {
+      if (v.t > v.f[1]) {
+        v.t = 0; v.f[1] = 2.2 + this._rand() * 2.4;
+        v.phase = (v.phase + 1) % 4;
+        const to = v.phase & 1 ? A_TALK : A_POINT;
+        this._setAct(b, v.phase === 2 ? A_ARGUE : to);
+        v.f[2] = v.yaw + (v.phase === 0 ? 1.7 : -1.6) + this._rand() * 0.5;
+      }
+      const talk = b.act !== A_POINT;
+      b.faceMode = FM_YAW; b.faceYaw = talk ? Math.atan2(a.x - b.x, a.z - b.z) : v.f[2];
+      b.lookMode = talk ? L_ACTOR : L_NONE; b.lookRef = a.i;
+      a.lookMode = v.phase === 3 || v.phase === 2 ? L_ACTOR : L_NONE; a.lookRef = b.i;
+    }
+    return this._watched(v);
+  }
+
+  /** A driver with a day off signs a programme; one very happy child. */
+  _sAutograph(v) {
+    this._noHelmet = true; this._variant = Math.floor(this._rand() * TEAMS.length);
+    const d = this._sitDown(v, R_DRIVER, 0.45, 0, -Math.PI * 0.5, A_IDLE);
+    this._noHelmet = false; this._variant = -1;
+    const kid = this._sitDown(v, R_KID, -0.4, 0.05, Math.PI * 0.5, A_REACH), par = this._sitDown(v, R_PARENT, -1.0, -0.35, 1.25, A_PHONE);
+    if (!d || !kid) return false;
+    const book = this._vigProp(v, this._allocProp(P_KIT, kid.i, AT_HAND_R, T_BOOK));
+    if (book < 0) return false;
+    if (par) { const ph = this._allocProp(P_PHONE, par.i, AT_HAND_R); if (ph >= 0) this._vigProp(v, ph); else this._setAct(par, A_IDLE); par.busy = true; par.lookMode = L_ACTOR; par.lookRef = kid.i; }
+    d.busy = kid.busy = true;
+    d.lookMode = L_ACTOR; d.lookRef = kid.i; kid.lookMode = L_ACTOR; kid.lookRef = d.i;
+    v.f[0] = 20 + this._rand() * 8; v.f[1] = book;
+    return true;
+  }
+  _tAutograph(v) {
+    const d = this._A(v, 0), kid = this._A(v, 1), book = this._props[v.f[1]];
+    const off = (q) => !q || q.panicStage || q.dodge;
+    if (off(d) || off(kid)) {
+      for (let k = 0; k < v.n; k++) { const q = this._A(v, k); if (q) q.busy = false; }
+      return true;
+    }
+    switch (v.phase) {
+      case 0:
+        if (v.t > 1.3 && book.active && book.owner === kid.i) {
+          book.owner = -1; kid.propR = -1;
+          this._attachProp(book.gi, d.i, AT_HAND_L);
+          this._setAct(d, A_SIGN); this._setAct(kid, A_IDLE);
+          d.lookMode = L_NONE;
+          v.phase = 1; v.t = 0;
+        }
+        break;
+      case 1:
+        if (v.t > 4) { this._setAct(d, A_HANDOVER); this._setAct(kid, A_REACH); d.lookMode = L_ACTOR; v.phase = 2; v.t = 0; }
+        break;
+      case 2:
+        if (v.t > 0.9) {
+          if (book.active && book.owner === d.i) { book.owner = -1; d.propL = -1; this._attachProp(book.gi, kid.i, AT_HAND_R); }
+          this._setAct(d, A_WAVE); this._setAct(kid, this._solemnAt(kid.x, kid.z) ? A_IDLE : A_JUMP);
+          v.phase = 3; v.t = 0;
+        }
+        break;
+      case 3:
+        if (v.t > 2.6) { this._setAct(d, A_TALK); this._setAct(kid, A_IDLE); v.phase = 4; }
+        break;
+      default: break;
+    }
+    return this._watched(v);
+  }
+
   _stepVignettes(dt) {
     for (let i = 0; i < MAX_VIG; i++) {
       const v = this._vigs[i];
@@ -2529,6 +4208,13 @@ export class CrowdLife {
         case V_HELI: done = v.total > v.f[0]; break;
         case V_SHOULDERS: done = this._tShoulders(v, dt); break;
         case V_NAPPER: done = this._tNapper(v, dt); break;
+        case V_PICNIC: done = this._tPicnic(v); break;
+        case V_FRISBEE: done = this._tFrisbee(v, dt); break;
+        case V_RADIO: done = this._tRadio(v); break;
+        case V_DOG: done = this._tDog(v); break;
+        case V_SLEEPER: done = this._watched(v); break;
+        case V_MAP: done = this._tMap(v); break;
+        case V_AUTOGRAPH: done = this._tAutograph(v); break;
         case V_PIT: done = this._tPit(v, dt); break;
         case V_EVAC: done = v.total > v.f[0]; break;
         case V_MARSHAL: done = this._tMarshal(v, dt); break;
@@ -3131,7 +4817,7 @@ export class CrowdLife {
     const par = this._A(v, 0), kid = this._A(v, 1);
     if (!par || !kid) return true;
     const near = this._hasCar && this._carDist2(par.x, par.z) < 60 * 60;
-    if (near && !this._subdued) { if (kid.act !== A_CHEER) this._setAct(kid, A_CHEER); }
+    if (near && !this._subdued && !this._solemnAt(par.x, par.z)) { if (kid.act !== A_CHEER) this._setAct(kid, A_CHEER); }
     else if (kid.act === A_CHEER) this._setAct(kid, A_RIDE);
     return v.total > v.f[0];
   }
@@ -3306,14 +4992,7 @@ export class CrowdLife {
           for (let k = 0; k < v.n; k++) {
             const a = this._A(v, k);
             if (!a || a.moving) continue;
-            // Nozzle sits ahead of the right hand; sweep across the base of the flames
-            const hx = a.fr[F_HANDR + 9], hy = a.fr[F_HANDR + 10], hz = a.fr[F_HANDR + 11];
-            const sy = Math.sin(a.yaw), cy = Math.cos(a.yaw);
-            a.nozzle.set(hx + sy * 0.32, hy - 0.05, hz + cy * 0.32);
-            const sweep = Math.sin(v.total * 2.1 + k * 1.7) * 0.55;
-            a.sprayDir.set(v.x + cy * sweep - a.nozzle.x, v.y + 0.25 - a.nozzle.y, v.z - sy * sweep - a.nozzle.z);
-            const l = a.sprayDir.length();
-            if (l > 1e-4) a.sprayDir.multiplyScalar(1 / l);
+            this._aimNozzle(a, v.x, v.y + 0.25, v.z, v.total, k);
             const strength = 0.85 + 0.15 * Math.sin(v.total * 5.3 + k);
             if (fx && typeof fx.emitExtinguisherSpray === "function") {
               fx.emitExtinguisherSpray(a.nozzle, a.sprayDir, strength, a.y);
@@ -3379,16 +5058,28 @@ export class CrowdLife {
         a.time += dt;
         a.actT += dt;
         if (a.passCd > 0) a.passCd -= dt;
-        if (a.reactT > 0) { a.reactT -= dt; if (a.reactT <= 0) { a.react = 0; if (a.lookMode === L_POINT && !a.busy) a.lookMode = L_NONE; } }
+        if (a.reactT > 0) {
+          a.reactT -= dt;
+          if (a.reactT <= 0) {
+            a.react = 0;
+            if (a.lookMode === L_POINT && !a.busy) a.lookMode = L_NONE;
+            if (a.autoProp >= 0 && !a.cast) this._handProp(a, null, true);
+          }
+        }
+        if (this._inc.on && this._inc.grade >= 2 && !a.cast && !a.panicStage && !a.dodge && !attached) this._grieve(a);
+        if (a.gazeWait > 0) a.gazeWait -= dt; else if (a.gazeT > 0) a.gazeT -= dt;
         if (attached) {
           const h = this._actors[a.attachTo];
           if (!h.active) { this._freeActor(a); continue; }
           a.x = h.nx; a.y = h.ny; a.z = h.nz; a.yaw = h.yaw;
         } else {
           if (a.lift > 0) a.lift = Math.max(0, a.lift - 4.5 * dt);
-          this._panicStep(a, dt);
+          this._dodgeStep(a, dt);
+          if (a.dodge && a.pair >= 0) { this._actors[a.pair].pair = -1; a.pair = -1; }
+          if (!a.dodge) this._panicStep(a, dt);
           this._move(a, dt);
           this._face(a, dt);
+          if (a.panicStage === 8 && a.pair >= 0) this._ledAlong(a, this._actors[a.pair], dt);
         }
         // Distance / view culling
         const dx = a.x - this._camPos.x, dy = a.y - this._camPos.y, dz = a.z - this._camPos.z;
@@ -3408,9 +5099,12 @@ export class CrowdLife {
             if (ox * ox + oz * oz > 81) this._leaveAnchor(a);
           }
         }
-        this._carPass(a);
-        if (a.dist > 185) {
+        if (((this._frame + i) & 3) === 0) this._watchRace(a, dt * 4);
+        // Nobody is ever drawn where a car is passing at that moment
+        a.ghost = attached ? this._actors[a.attachTo].ghost : this._underCar(a.x, a.y, a.z);
+        if (a.dist > 185 || !a.shown || a.ghost) {
           if (!a.zeroed) this._zeroActor(a);
+          a.lodAcc = 0;
           continue;
         }
         a.lodAcc += dt;
@@ -3430,7 +5124,7 @@ export class CrowdLife {
   }
 
   _zeroActor(a) {
-    const i = a.i;
+    const i = a.mi;
     for (let m = 0; m < NBODY; m++) {
       const arr = this._bodyArr[m];
       if (this._bodyMult[m] === 2) { zeroWrite(arr, i * 32); zeroWrite(arr, i * 32 + 16); }
@@ -3446,27 +5140,79 @@ export class CrowdLife {
     a.panicT -= dt;
     if (a.panicT > 0) return;
     switch (a.panicStage) {
+      case 5: // the fright has reached them
+        a.panicStage = 1; a.panicT = 0.4 + a.seed * 0.5;
+        break;
       case 1:
-        // ducked; now stumble/fall or flee
-        if (a.f_fall) { a.panicStage = 2; a.panicT = 1.1 + a.seed * 0.5; }
+        // ducked; now stumble/fall or flee, or first to the child
+        if (a.pair >= 0) this._toChild(a);
+        else if (a.f_fall) { a.panicStage = 2; a.panicT = 1.1 + a.seed * 0.5; }
         else this._startFlee(a);
         break;
       case 2: a.panicStage = 3; a.panicT = 1.2; break;
       case 3: this._startFlee(a); break;
+      case 6: { // a grown-up on the way to the child; the child just waits
+        const o = a.pair >= 0 ? this._actors[a.pair] : null;
+        if (!o || !o.active || o.dodge || !o.panicStage) { a.pair = -1; this._startFlee(a); break; }
+        if (a.role === R_KID) { a.panicT = 0.1; break; }
+        if (a.moving) { a.panicT = 0.05; break; }
+        a.panicStage = 7; o.panicStage = 7;
+        a.panicT = o.panicT = 1.1 + a.seed * 1.2;
+        break;
+      }
+      case 7: { // held; now away together, walking
+        if (a.role === R_KID) { if (a.pair < 0 || !this._actors[a.pair].panicStage) { a.pair = -1; this._startFlee(a); } else a.panicT = 0.1; break; }
+        const o = a.pair >= 0 ? this._actors[a.pair] : null;
+        this._startFlee(a);
+        a.speed = 1.55 + a.seed * 0.3;
+        if (o && o.active) { o.panicStage = 8; o.panicT = 0; }
+        break;
+      }
+      case 8: { // the child, led by the hand
+        const o = a.pair >= 0 ? this._actors[a.pair] : null;
+        if (o && o.active && o.panicStage === 4 && !o.dodge) break;
+        a.pair = -1; a.panicStage = 4; a.moving = false; a.panicT = 0;
+        break;
+      }
       case 4:
         if (!a.moving) {
           a.panicStage = 0;
+          a.pair = -1;
+          if (a.cast) { a.faceMode = FM_YAW; a.faceYaw = a.yaw; break; } // the caller takes over again
           a.busy = false;
           this._setAct(a, A_HANDS_HEAD);
           a.react = 0;
           this._look(a, L_POINT, a.panicX, a.y, a.panicZ);
           a.faceMode = FM_LOOK;
           this._dismiss(a);
-          a.leaveWait = 9 + a.seed * 6; // stand back and watch before leaving
+          a.solemn = 0;
+          a.leaveWait = 9 + a.seed * 6 + (this._inc.on ? 40 : 0); // stand back and watch before leaving
         } else a.panicT = 0.5;
         break;
       default: a.panicStage = 0;
     }
+  }
+
+  _toChild(a) {
+    const o = this._actors[a.pair];
+    if (!o.active || !o.panicStage || o.dodge || a.dodge) { a.pair = -1; this._startFlee(a); return; }
+    a.panicStage = 6; a.panicT = 0.05;
+    if (a.role === R_KID) return;
+    // Between the child and the danger, the child held to the chest
+    let dx = o.x - a.panicX, dz = o.z - a.panicZ;
+    const l = Math.hypot(dx, dz) || 1, gap = 0.36;
+    dx /= l; dz /= l;
+    if (a.stand >= 0) { // along the row
+      const st = this._stands[a.stand], e = Math.sign((a.x - o.x) * st.rx + (a.z - o.z) * st.rz) || 1;
+      dx = -st.rx * e; dz = -st.rz * e;
+    }
+    this._moveTo(a, o.x - dx * gap, a.stand >= 0 ? o.y : this._floor(a, o.x - dx * gap, o.z - dz * gap), o.z - dz * gap, 3.1);
+    a.faceMode = a.moving ? FM_MOVE : FM_LOOK;
+    this._look(a, L_ACTOR); a.lookRef = o.i;
+    o.panicStage = 6; o.panicT = 0.05;
+    o.moving = false;
+    o.faceMode = FM_YAW; o.faceYaw = Math.atan2(-dx, -dz);
+    o.lookMode = L_NONE;
   }
 
   _startFlee(a) {
@@ -3493,9 +5239,97 @@ export class CrowdLife {
     let dx = a.x - a.panicX, dz = a.z - a.panicZ;
     const l = Math.hypot(dx, dz) || 1;
     dx /= l; dz /= l;
-    const run = 11 + a.seed * 6;
-    const tx = a.x + dx * run, tz = a.z + dz * run;
-    this._moveTo(a, tx, this._ground(tx, tz, a.y), tz, 3.2 + a.seed * 0.7);
+    // Out of the frightening circle and some more, but not across the road or through a stall
+    const run = clamp(this._panicR + 9 - l, 15, 30) * (0.8 + 0.4 * a.seed);
+    this._wayOut(a, dx, dz, run, p);
+    this._moveTo(a, p.x, p.y, p.z, a.role === R_KID ? 2.4 + a.seed * 0.6 : 2.7 + a.seed * 1.4);
+  }
+
+  /** The child keeps to the left of whoever leads it, on the side away from the danger. */
+  _ledAlong(a, o, dt) {
+    // By the hand, and in a stand on the side away from the drop
+    const st = a.stand >= 0 ? this._stands[a.stand] : null, side = st && Math.cos(o.yaw) * st.fx - Math.sin(o.yaw) * st.fz < 0 ? -0.34 : 0.34;
+    o.leadR = side < 0;
+    const ox = Math.cos(o.yaw) * side + Math.sin(o.yaw) * 0.08, oz = -Math.sin(o.yaw) * side + Math.cos(o.yaw) * 0.08;
+    const k = 1 - Math.exp(-6 * dt);
+    a.x += (o.x + ox - a.x) * k; a.z += (o.z + oz - a.z) * k;
+    a.y = a.stand >= 0 ? o.y : this._floor(a, a.x, a.z);
+    a.yaw = wrapPi(a.yaw + wrapPi(o.yaw - a.yaw) * k);
+    a.faceMode = FM_YAW; a.faceYaw = a.yaw;
+    a.speed = o.speed;
+    a.moving = false;
+  }
+
+  /** Things on the ground nobody can walk through: [x, z, radius]. */
+  _buildObstacles() {
+    const list = [];
+    for (const it of this._layout?.items || []) {
+      const h = it && it.half, q = it && it.pos;
+      if (!q) continue;
+      const hx = Array.isArray(h) ? h[0] : h?.x ?? 0.5, hy = Array.isArray(h) ? h[1] : h?.y ?? 0.5, hz = Array.isArray(h) ? h[2] : h?.z ?? 0.5;
+      if (hy < 0.2) continue;
+      const x = Array.isArray(q) ? q[0] : q.x, z = Array.isArray(q) ? q[2] : q.z, r = Math.min(hx, hz), L = Math.max(hx, hz);
+      // Long ones (coaches, lorries) as a row of circles
+      const n = Math.max(1, Math.round(L / Math.max(0.4, r))), yaw = it.yaw || 0;
+      const ux = hx > hz ? Math.cos(yaw) : Math.sin(yaw), uz = hx > hz ? -Math.sin(yaw) : Math.cos(yaw);
+      for (let k = 0; k < n; k++) {
+        const o = n > 1 ? (k / (n - 1) * 2 - 1) * (L - r) : 0;
+        list.push(x + ux * o, z + uz * o, r + 0.35);
+      }
+    }
+    this._obst = new Float32Array(list);
+  }
+  /** Room for somebody to sit down: clear of things, stands and rows of people, and well off the road. */
+  _openSpot(x, z, r) {
+    const ob = this._obst;
+    for (let k = 0; k < ob.length; k += 3) {
+      const dx = x - ob[k], dz = z - ob[k + 1], q = ob[k + 2] + r;
+      if (dx * dx + dz * dz < q * q) return false;
+    }
+    const ud = this._amb?.userData || {}, lay = this._layout || {};
+    for (const s of ud.crowdStands || []) if (s?.base && this._inBox(s.base, s.right[0], s.right[2], s.fwdOut[0], s.fwdOut[2], s.L * 0.5 + r, -0.5 - r, (s.depth || 8) + r, x, z)) return false;
+    for (const b of [...(ud.banks || lay.banks || []), ...(ud.railCrowds || lay.railCrowds || [])]) {
+      const q = this._bankFrame(b);
+      if (q && this._inBox(b.base, q.rx, q.rz, q.fx, q.fz, b.L * 0.5 + r * 0.6, -0.4, (b.depth || (b.rows || 1) * 0.75) + r * 0.5, x, z)) return false;
+    }
+    return !(this._verge(x, z) < 5) && !this._inPitLane(x, z);
+  }
+  _inBox(b, rx, rz, fx, fz, half, d0, d1, x, z) {
+    const dx = x - b[0], dz = z - b[2], deep = dx * fx + dz * fz;
+    return Math.abs(dx * rx + dz * rz) < half && deep > d0 && deep < d1;
+  }
+
+  /** How many of them a straight walk would bump into. */
+  _blocked(x0, z0, x1, z1) {
+    const ob = this._obst, dx = x1 - x0, dz = z1 - z0, l2 = dx * dx + dz * dz || 1;
+    let n = 0;
+    for (let k = 0; k < ob.length; k += 3) {
+      const ex = ob[k] - x0, ez = ob[k + 1] - z0;
+      if (Math.abs(ex) > 45 || Math.abs(ez) > 45) continue;
+      const r = ob[k + 2];
+      if (ex * ex + ez * ez < r * r) continue; // starts there: standing in a doorway or at a counter
+      const u = clamp((ex * dx + ez * dz) / l2, 0, 1), qx = ex - dx * u, qz = ez - dz * u;
+      if (qx * qx + qz * qz < r * r) n++;
+    }
+    return n;
+  }
+  /** The best way to run about `run` metres in roughly the direction (dx, dz). */
+  _wayOut(a, dx, dz, run, out) {
+    let best = Infinity;
+    for (let k = 0; k < 11; k++) {
+      const ang = (k + 1 >> 1) * 0.36 * (k & 1 ? 1 : -1) * (a.seed < 0.5 ? -1 : 1);
+      const c = Math.cos(ang), s = Math.sin(ang);
+      const x = a.x + (dx * c - dz * s) * run, z = a.z + (dx * s + dz * c) * run;
+      let cost = Math.abs(ang) + this._blocked(a.x, a.z, x, z) * 2.2;
+      const v = this._verge(x, z), m = this._verge((a.x + x) * 0.5, (a.z + z) * 0.5);
+      if (v < 3) cost += 6;
+      if (m < 1) cost += 6;
+      const y = this._ground(x, z, a.y);
+      cost += Math.max(0, Math.abs(y - a.y) / run - 0.35) * 5; // not up a cliff
+      if (this._taken(a, x, y, z)) cost += 1;
+      if (cost < best) { best = cost; out.x = x; out.z = z; }
+    }
+    out.y = this._floor(a, out.x, out.z);
   }
 
   _move(a, dt) {
@@ -3503,7 +5337,8 @@ export class CrowdLife {
     if (a.f_delay > 0) return;
     a.moveD += a.speed * dt;
     if (a.moveD >= a.moveLen) {
-      a.x = a.tx; a.y = a.ty; a.z = a.tz;
+      a.x = a.tx; a.z = a.tz;
+      a.y = a.stand >= 0 || Number.isFinite(a.deck) || a.pathI < a.pathN ? a.ty : this._floor(a, a.x, a.z);
       if (a.pathI < a.pathN) {
         const o = a.pathI * 3;
         a.pathI++;
@@ -3517,12 +5352,25 @@ export class CrowdLife {
     }
     const u = a.moveD / a.moveLen;
     a.x = a.sx + (a.tx - a.sx) * u;
-    a.y = a.sy + (a.ty - a.sy) * u;
     a.z = a.sz + (a.tz - a.sz) * u;
+    a.y = a.sy + (a.ty - a.sy) * u;
+    // On open ground they follow the terrain, not the straight line between two points
+    if (a.stand < 0) a.y = this._floor(a, a.x, a.z);
   }
 
   _face(a, dt) {
+    if (a.aside && a.panicStage && a.panicStage <= 5 && !a.moving) {
+      a.yaw = wrapPi(a.yaw + wrapPi(a.asideYaw - a.yaw) * (1 - Math.exp(-16 * dt)));
+      return;
+    }
     let want = a.yaw;
+    if (a.gazeT > 0 && a.gazeWait <= 0 && !a.moving && !a.busy && !a.cast && !a.dodge && !a.panicStage && a.faceMode !== FM_LOOK && this._gazeAt(a, this._v3)) {
+      // Only as far as the neck cannot reach, and back again once it has gone (faceYaw keeps the old heading)
+      if (a.faceMode === FM_MOVE) { a.faceMode = FM_YAW; a.faceYaw = a.yaw; }
+      const rel = wrapPi(Math.atan2(this._v3.x - a.x, this._v3.z - a.z) - a.faceYaw);
+      a.yaw = wrapPi(a.yaw + wrapPi(a.faceYaw + Math.sign(rel) * Math.max(0, Math.abs(rel) - 1.35) - a.yaw) * (1 - Math.exp(-3.5 * dt)));
+      return;
+    }
     if (a.moving && a.faceMode === FM_MOVE) {
       const dx = a.tx - a.sx, dz = a.tz - a.sz;
       if (dx * dx + dz * dz > 1e-6) want = Math.atan2(dx, dz);
@@ -3536,26 +5384,81 @@ export class CrowdLife {
       }
     } else if (a.faceMode === FM_MOVE && !a.moving) want = a.yaw;
     const diff = wrapPi(want - a.yaw);
-    const rate = a.moving ? 7 : 4.5;
+    const rate = a.panicStage ? 13 : a.moving ? 7 : 4.5;
     a.yaw = wrapPi(a.yaw + diff * (1 - Math.exp(-rate * dt)));
   }
 
-  _carPass(a) {
-    if (!this._hasCar || a.passCd > 0 || a.busy || a.react || a.panicStage) return;
-    if (a.role === R_MARSHAL || a.role === R_SECURITY || a.role === R_VENDOR || a.role === R_PHOTOG) return;
-    if (a.act === A_SELFIE || this._carDist2(a.x, a.z) > 38 * 38 || this._ncSpeed < 16) return;
-    a.passCd = 9 + a.seed * 4;
-    let r = A_CHEER;
-    if (a.propR >= 0 && this._props[a.propR].kind === P_PHONE) r = A_PHONE;
-    else if (a.role === R_KID) r = A_POINT;
-    else if (a.role === R_MECH || a.role === R_ENGINEER) { a.lookMode = L_CAR; return; }
-    else if (this._subdued) r = A_IDLE;
-    else if (a.seed < 0.3) r = A_CLAP;
-    else if (a.seed > 0.8) r = A_FIST;
-    if (r === A_IDLE) { a.lookMode = L_CAR; return; }
-    a.react = r;
-    a.reactT = 2.4 + a.seed;
+  /**
+   * People look up for a car, not always and not all at once: up the road before it arrives, after it as it goes.
+   * Looking interrupts nothing (the head turns, hands go on working); some of those with free hands cheer as well.
+   */
+  _watchRace(a, dt) {
+    const share = a.cast ? a.watch : WATCH[a.role];
+    if (!(share > 0) || a.panicStage || a.dodge || a.act === A_LIE || a.act === A_NAP || !a.cast && a.solemn === 1) { a.passOn = false; return; }
+    const n = this._tn;
+    if (n && (!Number.isFinite(a.trackS) || (a.x - a.trackX) * (a.x - a.trackX) + (a.z - a.trackZ) * (a.z - a.trackZ) > 64)) {
+      const i = this._trackIdx(a.x, a.z);
+      a.trackS = this._ts[i]; a.trackX = a.x; a.trackZ = a.z;
+    }
+    let best = null, score = Infinity, when = 0;
+    for (let k = 0; k < MAX_CARS; k++) {
+      const c = this._cars[k];
+      if (!c.on || c.fresh < 2 || c.speed < 16) continue;
+      const dx = a.x - c.x, dz = a.z - c.z, d2 = dx * dx + dz * dz;
+      if (d2 > 170 * 170) continue;
+      const reach = clamp(c.speed * 2.5, 40, 140);
+      let ahead; // metres until it is level with them
+      if (n && c.ti >= 0) {
+        ahead = a.trackS - c.s;
+        const lap = this._lap;
+        if (ahead > lap * 0.5) ahead -= lap; else if (ahead < -lap * 0.5) ahead += lap;
+        ahead *= c.dir;
+      } else ahead = (dx * c.vx + dz * c.vz) / c.speed;
+      const t = ahead / c.speed;
+      if (ahead > reach || t < -1.5) continue;
+      const s = t > -0.35 ? Math.max(0, t) : 3 - t; // the next one in preference to one that has gone
+      if (s < score) { score = s; best = c; when = t; }
+    }
+    if (!best) {
+      if (a.passOn && (a.passGap += dt) > 1.2) {
+        a.passOn = false;
+        a.passRow = a.passLook ? a.passRow + 1 : Math.max(0, a.passRow - 1);
+      } else if (!a.passOn && a.passGap < 60 && (a.passGap += dt) >= 40) a.passRow = 0; // quiet for a while: excited again
+      return;
+    }
+    a.passGap = 0;
+    if (!a.passOn || a.passT > 9) {
+      const first = !a.passOn;
+      a.passOn = true; a.passT = 0; a.passN++;
+      a.passLook = hash2(a.seed, a.passN) < share * (a.busy && !a.cast ? 0.85 : 1);
+      a.passCheer = hash2(a.seed + 0.31, a.passN) < (a.passRow >= 4 ? 0.15 : 0.34);
+      if (first || a.gazeT <= 0) a.gazeWait = 0.6 * hash2(a.seed + 0.77, a.passN);
+    }
+    a.passT += dt;
+    if (!a.passLook) return;
+    a.gazeCar = best;
+    a.gazeT = 0.35;
+    if (a.passCheer && when < 0.75 && when > -0.6) { a.passCheer = false; this._cheerPass(a); }
+  }
+
+  /** Hands join in: only from people who have them free, never under a yellow or beside an accident. */
+  _cheerPass(a) {
+    if (a.cast || a.busy || a.react || a.attachTo >= 0 || a.exiting || this._subdued || this._solemnAt(a.x, a.z)) return;
+    if (a.role === R_MARSHAL || a.role === R_SECURITY || a.role === R_VENDOR || a.role === R_PHOTOG || a.role === R_MECH || a.role === R_ENGINEER || a.act === A_SELFIE) return;
+    const s = hash2(a.seed + 0.13, a.passN);
+    if (a.propR >= 0 && this._props[a.propR].kind === P_PHONE) a.react = A_PHONE;
+    else if (a.role === R_KID) a.react = s < 0.5 ? A_POINT : A_JUMP;
+    else a.react = s < 0.3 ? A_CLAP : s < 0.62 ? A_CHEER : s < 0.82 ? A_POINT : A_FIST;
+    a.reactT = 1.7 + a.seed;
     a.lookMode = L_CAR;
+  }
+
+  _gazeAt(a, out) {
+    if (a.gazeCar) {
+      if (!a.gazeCar.on) { a.gazeT = 0; return false; }
+      out.set(a.gazeCar.x + a.gazeCar.vx * 0.12, a.gazeCar.y + 0.5, a.gazeCar.z + a.gazeCar.vz * 0.12);
+    } else out.set(a.gazeX, a.gazeY, a.gazeZ);
+    return true;
   }
 
   _lookTarget(a, out) {
@@ -3592,20 +5495,33 @@ export class CrowdLife {
   _evalPose(a, dt) {
     const tg = a.tgt, osc = this._osc;
     for (let k = 0; k < NPOSE; k++) { tg[k] = 0; osc[k] = 0; }
-    let act = a.act;
-    if (a.panicStage) act = a.panicStage === 1 ? A_DUCK : a.panicStage === 2 ? A_FALL : a.panicStage === 3 ? A_GETUP : A_RUN;
+    let act = a.own ? A_POSE : a.act;
+    if (a.dodge) act = a.dodge === 1 ? A_LEAP : a.dodge === 2 ? A_RUN : A_HANDS_HEAD;
+    else if (a.panicStage) {
+      switch (a.panicStage) {
+        case 1: act = A_DUCK; break;
+        case 2: act = A_FALL; break;
+        case 3: act = A_GETUP; break;
+        case 5: act = A_GASP; break;
+        case 6: act = a.role === R_KID ? A_HUDDLE : A_RUN; break;
+        case 7: act = a.role === R_KID ? A_HUDDLE : A_SHIELD_KID; break;
+        case 8: act = A_WALK; break;
+        default: act = a.pair >= 0 ? A_ESCORT : A_RUN;
+      }
+    }
     else if (a.react && this._canReact(a)) act = a.react;
     if (a.f_ground && act === A_NAP) act = A_GROUND_SIT;
     const t = a.time;
     const s = a.seed;
     let freeArms = false, legsSet = false, rate = a.fast ? 14 : 7;
+    a.feetWant = 0;
     // relaxed default
     tg[LA] = 0.09; tg[RA] = 0.09; tg[LE] = 0.16; tg[RE] = 0.16; tg[HL] = 0.03; tg[HR] = 0.03; tg[KL] = 0.06; tg[KR] = 0.06;
     switch (act) {
       case A_IDLE: case A_WALK: case A_RUN:
         freeArms = true;
         if (act === A_IDLE) {
-          if (s < 0.25) { tg[LE] = 1.85; tg[RE] = 1.85; tg[LR] = 0.38; tg[RR] = 0.38; tg[LT] = 1.05; tg[RT] = 1.05; freeArms = false; } // arms crossed
+          if (s < 0.25) { tg[RR] = 0.46; tg[RA] = -0.13; tg[RE] = 1.66; tg[RT] = 1.42; tg[LR] = 0.51; tg[LA] = -0.08; tg[LE] = 1.54; tg[LT] = 1.42; freeArms = false; } // arms crossed
           else if (s < 0.45) { tg[LR] = -0.12; tg[RR] = -0.12; tg[LA] = 0.2; tg[RA] = 0.2; tg[LE] = 0.5; tg[RE] = 0.5; } // hands in pockets
           osc[SR] = 0.03 * Math.sin(t * 0.55 + s * 9);
           osc[HL] = 0.04 * Math.sin(t * 0.55 + s * 9);
@@ -3617,8 +5533,11 @@ export class CrowdLife {
         tg[LR] = 0.55; tg[RR] = 0.55; tg[LE] = 0.8; tg[RE] = 0.8; legsSet = true;
         break;
       case A_GROUND_SIT:
-        tg[HL] = 1.5; tg[HR] = 1.45; tg[KL] = 0.35; tg[KR] = 0.9; tg[SB] = -0.15; tg[HP] = 0.5;
-        tg[LR] = -0.45; tg[RR] = -0.45; tg[LE] = 0.15; tg[RE] = 0.15; tg[LA] = 0.25; tg[RA] = 0.25; legsSet = true;
+        // One leg out, one knee up, leaning back on the hands; hugging the knees for some
+        this._groundLegs(a, tg, s > 0.6);
+        legsSet = true;
+        if (s > 0.6) { tg[SB] = 0.42; tg[HP] = -0.25; tg[LR] = 1.12; tg[RR] = 1.12; tg[LE] = 0.55; tg[RE] = 0.55; tg[LT] = 0.62; tg[RT] = 0.62; }
+        else { tg[SB] = -0.3; tg[HP] = 0.22; tg[LR] = -0.42; tg[RR] = -0.42; tg[LE] = 0.08; tg[RE] = 0.08; tg[LA] = 0.3; tg[RA] = 0.3; }
         osc[SB] = 0.02 * Math.sin(t * 1.2);
         break;
       case A_CHEER:
@@ -3705,13 +5624,13 @@ export class CrowdLife {
         osc[HY] = 0.25 * Math.sin(t * 0.4 + s * 5);
         break;
       case A_HANDS_HEAD:
-        tg[LR] = 2.3; tg[RR] = 2.3; tg[LA] = 0.95; tg[RA] = 0.95; tg[LE] = 2.15; tg[RE] = 2.15; tg[LT] = 0.35; tg[RT] = 0.35;
+        tg[LR] = 2.71; tg[RR] = 2.71; tg[LA] = 0.63; tg[RA] = 0.63; tg[LE] = 1.97; tg[RE] = 1.97; tg[LT] = 1.16; tg[RT] = 1.16;
         tg[SB] = -0.08; tg[HP] = -0.12;
         osc[HY] = 0.12 * Math.sin(t * 2.3);
         rate = 11;
         break;
       case A_GASP:
-        tg[LR] = 1.45; tg[RR] = 1.4; tg[LE] = 2.2; tg[RE] = 2.25; tg[LT] = 0.5; tg[RT] = 0.5; tg[SB] = -0.16; tg[HP] = -0.08;
+        tg[RR] = 0.94; tg[RA] = 0.11; tg[RE] = 2.39; tg[RT] = 0.55; tg[LR] = 0.86; tg[LA] = 0.15; tg[LE] = 2.39; tg[LT] = 0.57; tg[SB] = -0.16; tg[HP] = -0.08;
         rate = 16;
         break;
       case A_DUCK:
@@ -3794,7 +5713,7 @@ export class CrowdLife {
         break;
       case A_NAP:
         tg[HL] = 1.45; tg[HR] = 1.45; tg[KL] = 1.5; tg[KR] = 1.5; tg[HA] = 0.12; legsSet = true;
-        tg[SB] = 0.32; tg[HP] = 0.85; tg[LR] = 0.45; tg[RR] = 0.45; tg[LE] = 1.6; tg[RE] = 1.6; tg[LT] = 1.0; tg[RT] = 1.0;
+        tg[SB] = 0.32; tg[HP] = 0.85; tg[RR] = -0.06; tg[RA] = 0.2; tg[RE] = 1.61; tg[RT] = 0.9; tg[LR] = 0; tg[LA] = 0.24; tg[LE] = 1.84; tg[LT] = 0.92;
         osc[SB] = 0.02 * Math.sin(t * 1.25); osc[HP] = 0.04 * Math.sin(t * 0.3);
         rate = 4;
         break;
@@ -3818,6 +5737,11 @@ export class CrowdLife {
         osc[SY] = 0.25 * Math.sin(t * 2.1 + s * 3);
         break;
       case A_ESCORT:
+        if (a.pair >= 0) { // a hand on the child's shoulder
+          const h = a.leadR ? RR : LR, o = a.leadR ? LR : RR;
+          tg[h] = 0.12; tg[h + 1] = 0.42; tg[h + 2] = 0.5; tg[a.leadR ? RT : LT] = 0.3; tg[SR] = a.leadR ? 0.06 : -0.06; tg[SB] = 0.08; tg[o] = 0.1; tg[o + 2] = 0.5;
+          break;
+        }
         tg[LR] = 0.95; tg[LE] = 0.75; tg[LT] = 0.3; tg[RR] = 0.6; tg[RE] = 0.9; tg[RT] = 0.3;
         break;
       case A_PUSH:
@@ -3852,8 +5776,167 @@ export class CrowdLife {
         osc[HY] = 0.2 * Math.sin(t * 3);
         break;
       case A_ARMS_CROSSED:
-        tg[LE] = 1.85; tg[RE] = 1.85; tg[LR] = 0.38; tg[RR] = 0.38; tg[LT] = 1.05; tg[RT] = 1.05; tg[SB] = -0.05;
-        osc[HY] = 0.15 * Math.sin(t * 2.6);
+        tg[RR] = 0.46; tg[RA] = -0.13; tg[RE] = 1.66; tg[RT] = 1.42; tg[LR] = 0.51; tg[LA] = -0.08; tg[LE] = 1.54; tg[LT] = 1.42; tg[SB] = -0.05;
+        osc[HY] = 0.12 * Math.sin(t * 0.9 + s * 5);
+        break;
+      case A_COVER_MOUTH:
+        // One hand or both over the mouth, eyes still on it
+        tg[RR] = 1.15; tg[RA] = -0.25; tg[RE] = 2.2; tg[RT] = 0.66; tg[SB] = -0.05; tg[HP] = 0.08;
+        if (s < 0.55) { tg[LR] = 1.15; tg[LA] = -0.22; tg[LE] = 2.17; tg[LT] = 0.64; }
+        else { tg[LR] = 0.3; tg[LA] = -0.11; tg[LE] = 1.52; tg[LT] = 1.23; }
+        osc[SB] = 0.018 * Math.sin(t * 2.1 + s * 6); osc[HY] = 0.05 * Math.sin(t * 0.9 + s * 9);
+        rate = 9;
+        break;
+      case A_TURN_AWAY:
+        tg[RR] = 1.12; tg[RA] = -0.2; tg[RE] = 2.24; tg[RT] = 0.66; tg[HP] = 0.42; tg[SB] = 0.12;
+        tg[LR] = 0.3; tg[LA] = -0.11; tg[LE] = 1.52; tg[LT] = 1.23;
+        osc[SB] = 0.02 * Math.sin(t * 1.7 + s * 5);
+        rate = 6;
+        break;
+      case A_SHIELD_KID:
+        // Bent over the child held against them
+        tg[SB] = 0.42; tg[HP] = 0.3; tg[LR] = 0.72; tg[RR] = 0.76; tg[LA] = 0.02; tg[RA] = 0.12; tg[LE] = 0.7; tg[RE] = 1.15; tg[LT] = 1.28; tg[RT] = 1.15;
+        tg[HL] = 0.42; tg[HR] = 0.36; tg[KL] = 0.62; tg[KR] = 0.56; legsSet = !a.moving;
+        rate = 13;
+        break;
+      case A_HUDDLE:
+        // A child clinging on, face hidden
+        tg[LR] = 1.35; tg[RR] = 1.35; tg[LA] = 0.12; tg[RA] = 0.12; tg[LE] = 0.9; tg[RE] = 0.9; tg[LT] = 0.7; tg[RT] = 0.7; tg[SB] = 0.16; tg[HP] = 0.42; tg[HY] = s < 0.5 ? 0.5 : -0.5;
+        rate = 12;
+        break;
+      case A_KNEEL_WORK:
+        tg[HL] = 1.5; tg[KL] = 1.5; tg[HR] = 0.1; tg[KR] = 1.65; legsSet = true;
+        tg[SB] = 0.42; tg[LR] = 1.02; tg[RR] = 1.1; tg[LE] = 0.55; tg[RE] = 0.6; tg[LT] = 0.3; tg[RT] = 0.35; tg[HP] = 0.3;
+        osc[RE] = 0.13 * Math.sin(t * 2.6 + s * 4); osc[LE] = 0.1 * Math.sin(t * 1.9 + s * 8); osc[RR] = 0.07 * Math.sin(t * 1.3 + s * 2); osc[SY] = 0.06 * Math.sin(t * 0.8);
+        break;
+      case A_FLAG: {
+        // Big sideways figure from the shoulder, about once a second
+        const w = Math.sin(t * 6.0 + s * 3);
+        tg[RR] = 2.5; tg[RA] = 0.35; tg[RE] = 0.22; tg[SB] = -0.05; tg[HP] = -0.02;
+        osc[RA] = 0.62 * w; osc[RR] = 0.1 * Math.cos(t * 6.0 + s * 3); osc[SR] = -0.07 * w; osc[SY] = 0.08 * w;
+        tg[LR] = 0.1; tg[LA] = 0.16; tg[LE] = 0.4;
+        rate = 10;
+        break;
+      }
+      case A_SWEEP: {
+        const w = Math.sin(t * 3.4 + s * 4);
+        tg[SB] = 0.3; tg[LR] = 0.98; tg[LA] = -0.05; tg[LE] = 1.28; tg[LT] = 0.75; tg[RR] = 0.62; tg[RA] = 0.12; tg[RE] = 0.42; tg[RT] = 0.4; tg[HP] = 0.42;
+        osc[SY] = 0.34 * w; osc[RR] = 0.16 * w; osc[LR] = -0.1 * w;
+        if (!a.moving) { tg[HL] = 0.2; tg[KL] = 0.26; tg[HR] = -0.12; tg[KR] = 0.1; }
+        break;
+      }
+      case A_SCREEN:
+        tg[LR] = 1.36; tg[RR] = 1.36; tg[LA] = 0.42; tg[RA] = 0.42; tg[LE] = 0.32; tg[RE] = 0.32;
+        osc[SR] = 0.02 * Math.sin(t * 0.7 + s * 6); osc[HY] = 0.25 * Math.sin(t * 0.35 + s * 5);
+        break;
+      case A_CUTTER:
+        tg[SB] = 0.36; tg[LR] = 0.98; tg[RR] = 0.72; tg[LE] = 0.66; tg[RE] = 1.05; tg[LT] = 0.45; tg[RT] = 0.4; tg[LA] = 0.04; tg[RA] = 0.12; tg[HP] = 0.28;
+        tg[HL] = 0.4; tg[KL] = 0.45; tg[HR] = -0.12; tg[KR] = 0.25; legsSet = true;
+        osc[LR] = 0.02 * Math.sin(t * 21); osc[RR] = 0.02 * Math.sin(t * 23 + 1); osc[SY] = 0.05 * Math.sin(t * 0.9);
+        break;
+      case A_STEADY:
+        // Guiding a load that hangs at shoulder height
+        tg[SB] = 0.12; tg[LR] = 1.62; tg[RR] = 1.86; tg[LE] = 0.4; tg[RE] = 0.32; tg[LT] = 0.15; tg[RT] = 0.15; tg[HP] = -0.25;
+        osc[LR] = 0.05 * Math.sin(t * 1.4 + s * 5); osc[RR] = 0.05 * Math.sin(t * 1.2 + s * 3);
+        break;
+      case A_SIGNAL: {
+        // Hoisting: one arm up, hand drawing a slow circle
+        const w = t * 4.2 + s * 5;
+        tg[RR] = 2.85; tg[RA] = 0.2; tg[RE] = 0.55; tg[HP] = -0.28; tg[LR] = 0.05; tg[LA] = 0.2; tg[LE] = 0.3;
+        osc[RA] = 0.2 * Math.sin(w); osc[RR] = 0.17 * Math.cos(w); osc[RE] = 0.18 * Math.cos(w);
+        break;
+      }
+      case A_HELPED:
+        // Winded, one arm over a helper's shoulders
+        tg[SB] = 0.2; tg[HP] = 0.3; tg[SR] = 0.07; tg[LR] = 0.35; tg[LA] = 1.42; tg[LE] = 0.55; tg[LT] = 0.7; tg[RR] = 0.4; tg[RE] = 1.55; tg[RT] = 0.95;
+        osc[SB] = 0.03 * Math.sin(t * 1.9); osc[SR] = 0.03 * Math.sin(t * 2.4);
+        rate = 5;
+        break;
+      case A_RADIO:
+        // Shoulder microphone to the mouth, looking about
+        tg[LR] = 0.95; tg[LA] = 0.02; tg[LE] = 2.3; tg[LT] = 0.5; tg[HP] = 0.12; tg[HY] = 0.15; tg[RR] = 0.04; tg[RA] = 0.12; tg[RE] = 0.25;
+        osc[HY] = 0.25 * Math.sin(t * 0.7 + s * 5); osc[SR] = 0.03 * Math.sin(t * 0.55);
+        break;
+      case A_CARRY:
+        if (a.propR >= 0 && this._props[a.propR].attach === AT_HAND_R) { // one-handed load at the side
+          tg[RR] = 0.02; tg[RA] = 0.2; tg[RE] = 0.06; tg[SR] = -0.07; tg[LA] = 0.24; tg[LR] = 0.05; tg[LE] = 0.3;
+        } else { tg[LR] = 0.5; tg[RR] = 0.5; tg[LE] = 1.12; tg[RE] = 1.12; tg[LT] = 0.12; tg[RT] = 0.12; tg[LA] = 0.06; tg[RA] = 0.06; tg[SB] = -0.05; }
+        break;
+      case A_THUMBS_UP:
+        tg[RR] = 1.5; tg[RA] = 0.12; tg[RE] = 0.75; tg[RT] = -0.15; tg[SB] = -0.02; tg[LR] = 0.06; tg[LA] = 0.12; tg[LE] = 0.25;
+        osc[RR] = 0.05 * Math.sin(t * 4.5);
+        rate = 10;
+        break;
+      case A_SIT_CHEER:
+        tg[HL] = 1.45; tg[HR] = 1.45; tg[KL] = 1.5; tg[KR] = 1.5; tg[HA] = 0.1; legsSet = true;
+        tg[SB] = -0.05; tg[LR] = 2.6; tg[RR] = 2.6; tg[LA] = 0.4; tg[RA] = 0.4; tg[LE] = 0.4; tg[RE] = 0.4; tg[HP] = -0.15;
+        osc[LR] = 0.22 * Math.sin(t * 6.6 + s * 5); osc[RR] = 0.22 * Math.sin(t * 6.6 + s * 5 + 0.7);
+        rate = 10;
+        break;
+      case A_LIE:
+        // Flat on the back, ankles crossed, hands on the stomach (the rig lays the body down the slope)
+        tg[HL] = 0.06; tg[HR] = 0.02; tg[KL] = 0.16; tg[KR] = 0.1; tg[HA] = -0.02; legsSet = true;
+        tg[RR] = -0.04; tg[RA] = 0.26; tg[RE] = 1.74; tg[RT] = 0.98; tg[LR] = 0; tg[LA] = 0.24; tg[LE] = 1.84; tg[LT] = 0.92; tg[HP] = 0.12;
+        tg[RP] = -1.5 + Math.atan(a.slope);
+        osc[SB] = 0.02 * Math.sin(t * 1.15 + s * 4);
+        rate = 5;
+        break;
+      case A_LEAP:
+        // Diving out of the way
+        tg[SB] = 0.72; tg[HP] = -0.2; tg[LR] = 2.1; tg[RR] = 2.0; tg[LA] = 0.25; tg[RA] = 0.3; tg[LE] = 0.35; tg[RE] = 0.4;
+        tg[HL] = 0.95; tg[KL] = 0.7; tg[HR] = -0.55; tg[KR] = 0.55; legsSet = true;
+        rate = 26;
+        break;
+      case A_TALK: {
+        // Explaining something with one hand, weight shifting
+        const g1 = Math.sin(t * 1.9 + s * 7), g2 = Math.sin(t * 3.3 + s * 3);
+        tg[RR] = 0.75; tg[RA] = 0.2; tg[RE] = 1.25; tg[LR] = s < 0.5 ? 0.1 : 0.42; tg[LE] = s < 0.5 ? 0.3 : 1.6; tg[LT] = s < 0.5 ? 0.1 : 0.9;
+        osc[RR] = 0.18 * Math.max(0, g1); osc[RE] = 0.22 * g2 * Math.max(0, g1); osc[RA] = 0.12 * g1; osc[HY] = 0.12 * g1; osc[HP] = 0.06 * g2; osc[SR] = 0.03 * Math.sin(t * 0.6 + s * 9);
+        break;
+      }
+      case A_MAP:
+        tg[LR] = 0.72; tg[RR] = 0.72; tg[LE] = 1.32; tg[RE] = 1.32; tg[LT] = 0.08; tg[RT] = 0.08; tg[LA] = 0.06; tg[RA] = 0.06; tg[HP] = 0.48; tg[SB] = 0.06;
+        osc[HY] = 0.12 * Math.sin(t * 0.9 + s * 5); osc[LR] = 0.03 * Math.sin(t * 1.4);
+        break;
+      case A_THROW: {
+        // Backhand: wound up across the body, then released
+        const u = smooth01((a.actT - 0.28) / 0.2);
+        tg[SY] = 0.62 - 0.95 * u; tg[SB] = 0.14; tg[RR] = 1.0 + 0.35 * u; tg[RA] = -0.55 + 1.3 * u; tg[RE] = 1.25 - 1.1 * u; tg[RT] = 0.6 - 0.5 * u;
+        tg[LR] = 0.2; tg[LA] = 0.35; tg[LE] = 0.5; tg[HL] = 0.2; tg[KL] = 0.3; tg[HR] = -0.1; tg[KR] = 0.12; legsSet = true;
+        rate = 16;
+        break;
+      }
+      case A_CATCH:
+        tg[SB] = 0.05; tg[HP] = -0.05; tg[LR] = 0.9; tg[RR] = 0.9; tg[LE] = 1.05; tg[RE] = 1.05; tg[LT] = 0.22; tg[RT] = 0.22; tg[LA] = 0.08; tg[RA] = 0.08;
+        tg[HL] = 0.2; tg[KL] = 0.32; tg[HR] = 0.12; tg[KR] = 0.24; legsSet = !a.moving;
+        rate = 12;
+        break;
+      case A_SIGN:
+        // Writing on something held in the left hand
+        tg[LR] = 0.55; tg[LE] = 1.42; tg[LT] = 0.55; tg[RR] = 0.6; tg[RE] = 1.52; tg[RT] = 0.72; tg[HP] = 0.45; tg[SB] = 0.05;
+        osc[RT] = 0.07 * Math.sin(t * 8); osc[RE] = 0.04 * Math.sin(t * 11);
+        break;
+      case A_LOUNGE:
+        tg[HL] = 1.3; tg[HR] = 1.3; tg[KL] = 1.15; tg[KR] = 1.05; tg[HA] = 0.12; legsSet = true;
+        tg[SB] = -0.22; tg[HP] = 0.14; tg[LR] = -0.21; tg[LA] = 0.73; tg[LE] = 1.33; tg[LT] = 0.62; tg[RR] = -0.29; tg[RA] = 0.11; tg[RE] = 1.36; tg[RT] = -0.26;
+        break;
+      case A_WAVE_BACK: {
+        // Both palms out, pushing people back
+        const w = Math.sin(t * 3.6 + s * 4);
+        tg[LR] = 1.25; tg[RR] = 1.25; tg[LA] = 0.3; tg[RA] = 0.3; tg[LE] = 0.55; tg[RE] = 0.55; tg[SB] = 0.05;
+        osc[LR] = 0.22 * w; osc[RR] = 0.22 * w; osc[LE] = -0.3 * w; osc[RE] = -0.3 * w; osc[HY] = 0.25 * Math.sin(t * 0.8 + s * 5);
+        rate = 10;
+        break;
+      }
+      case A_SPREAD:
+        // Shaking absorbent out of a sack
+        tg[SB] = 0.34; tg[LR] = 0.75; tg[RR] = 0.75; tg[LE] = 0.7; tg[RE] = 0.7; tg[LT] = 0.05; tg[RT] = 0.05; tg[HP] = 0.35;
+        osc[LR] = 0.07 * Math.sin(t * 7); osc[RR] = 0.07 * Math.sin(t * 7); osc[SY] = 0.3 * Math.sin(t * 0.9);
+        break;
+      case A_POSE:
+        for (let k = 0; k < NPOSE; k++) tg[k] = a.ownPose[k];
+        legsSet = !a.moving;
+        rate = a.ownRate;
         break;
       default:
         freeArms = true;
@@ -3867,7 +5950,7 @@ export class CrowdLife {
       osc[HL] = osc[HR] = osc[KL] = osc[KR] = 0; osc[BOB] = 0;
       legsSet = true;
     }
-    if (a.moving && a.f_delay <= 0 && !legsSet && a.attachTo < 0) {
+    if ((a.moving && a.f_delay <= 0 || a.panicStage === 8) && !legsSet && a.attachTo < 0) {
       const run = a.speed > 2.4;
       a.gait += dt * a.speed * (run ? 2.55 : 4.5);
       const g = a.gait;
@@ -3889,16 +5972,19 @@ export class CrowdLife {
     }
 
     // Head / torso look-at
-    const hasLook = this._lookTarget(a, this._v3) || (a.lookMode === L_NONE && act === A_IDLE && this._idleCarLook(a));
+    const own = act === A_POSE;
+    const gaze = a.gazeT > 0 && !(a.gazeWait > 0) && !a.panicStage && !a.dodge;
+    const hasLook = act !== A_TURN_AWAY && act !== A_HUDDLE && act !== A_LIE && act !== A_LEAP
+      && ((gaze && this._gazeAt(a, this._v3)) || this._lookTarget(a, this._v3) || (a.lookMode === L_NONE && act === A_IDLE && !a.cast && this._idleCarLook(a)));
     if (hasLook) {
       const dx = this._v3.x - a.x, dz = this._v3.z - a.z;
       const dy = this._v3.y - (a.y + 1.55 * a.scale);
       const rel = wrapPi(Math.atan2(dx, dz) - a.yaw);
-      const sy = clamp(rel * 0.35, -0.6, 0.6);
+      const sy = own ? 0 : clamp(rel * 0.35, -0.6, 0.6); // hands at work stay at work: only the head turns
       tg[SY] += sy;
       tg[HY] = clamp(rel - sy, -1.15, 1.15) + tg[HY] * 0.2;
       tg[HP] = clamp(-Math.atan2(dy, Math.sqrt(dx * dx + dz * dz) + 0.01), -1.0, 0.8) + tg[HP] * 0.3;
-    } else {
+    } else if (!own && act !== A_LIE) {
       osc[HY] += 0.18 * Math.sin(t * 0.23 + s * 11) + 0.08 * Math.sin(t * 0.61 + s * 3);
       osc[HP] += 0.05 * Math.sin(t * 0.47 + s * 5);
     }
@@ -3923,24 +6009,61 @@ export class CrowdLife {
     // Ease base pose toward targets, then add oscillators
     const k = 1 - Math.exp(-rate * dt);
     const ps = a.pose, fin = a.fin;
+    a.feetLow += (a.feetWant - a.feetLow) * k;
     for (let c = 0; c < NPOSE; c++) {
       ps[c] += (tg[c] - ps[c]) * k;
       fin[c] = ps[c] + osc[c];
     }
+    if (a.stand >= 0 && a.attachTo < 0) {
+      const st = this._stands[a.stand], back = (a.x - st.ox) * st.fx + (a.z - st.oz) * st.fz;
+      if (back < 0.5) this._foldIn(a, fin, (back + 0.1) / a.scale, -Math.sin(a.yaw) * st.fx - Math.cos(a.yaw) * st.fz);
+    }
   }
 
+  /** Right behind the glass of the front rail: elbows back and no deep bow, so nothing reaches through the pane. */
+  _foldIn(a, fin, room, square) {
+    if (square < 0.3) return;
+    room /= square;
+    const lean = Math.asin(clamp((room - 0.11) / NECK, 0, 1));
+    if (fin[SB] > lean) fin[SB] = lean;
+    fin[SY] *= 0.35;
+    const out = NECK * Math.sin(fin[SB]), up = WAIST + HIP_H + THIGH * Math.cos(fin[HL]) + SHIN * Math.cos(fin[HL] - fin[KL]) + SH_Y * Math.cos(fin[SB]);
+    for (let q = LR; q <= RR; q += RR - LR) {
+      for (let k = 0; k < 9; k++) {
+        const w = fin[q] - fin[SB], e = w + fin[q + 2];
+        if (out + UARM * Math.sin(w) + (FARM + 0.08) * Math.sin(e) <= room || (up - UARM * Math.cos(w) - FARM * Math.cos(e)) * a.scale > 1.14) break;
+        fin[q] -= 0.13;
+        fin[q + 2] += 0.05;
+      }
+    }
+  }
+
+  /** Legs for somebody sitting on the ground: feet down on the slope in front of them. */
+  _groundLegs(a, tg, bothUp) {
+    const drop = clamp(a.slope * 0.6, -0.12, 0.26);
+    const th = 2.25 - 0.9 * drop;
+    const knee = th - Math.acos(clamp((0.078 + drop - THIGH * Math.cos(th)) / SHIN, -1, 0.985));
+    tg[HR] = th; tg[KR] = knee;
+    if (bothUp) { tg[HL] = th + 0.04; tg[KL] = knee + 0.03; } else { tg[HL] = 1.48 - Math.atan(a.slope); tg[KL] = 0.05; }
+    tg[HA] = 0.08;
+    a.feetWant = drop;
+  }
+
+  /** A car crawling past or standing by the road is worth a look too. */
   _idleCarLook(a) {
     if (!this._hasCar) return false;
     const d2 = this._carDist2(a.x, a.z);
-    if (d2 > 70 * 70) return false;
+    if (d2 > 45 * 45 || this._ncSpeed > 16 || a.seed > 0.8) return false;
     this._v3.set(this._ncPos.x, this._ncPos.y + 0.6, this._ncPos.z);
     return true;
   }
 
   _rig(a) {
-    const P = a.fin, fr = a.fr, tmp = this._tmp, i = a.i;
+    const P = a.fin, fr = a.fr, tmp = this._tmp, i = a.mi;
     const s = a.scale;
-    fInit(fr, F_ROOT, s, a.x, a.y + a.lift, a.z);
+    // Tipped over backwards (lying): the back rests on the ground instead of the heels carrying it
+    const lie = P[RP] < -0.25 ? Math.min(1, -P[RP] / 1.35) * 0.115 * s : 0;
+    fInit(fr, F_ROOT, s, a.x, a.y + a.lift + lie, a.z);
     fRotY(fr, F_ROOT, a.yaw);
     fRotX(fr, F_ROOT, P[RP]);
     let pelvisH = 0;
@@ -3948,7 +6071,7 @@ export class CrowdLife {
       const ca = Math.cos(P[HA]);
       const dL = (THIGH * Math.cos(P[HL]) + SHIN * Math.cos(P[HL] - P[KL])) * ca;
       const dR = (THIGH * Math.cos(P[HR]) + SHIN * Math.cos(P[HR] - P[KR])) * ca;
-      pelvisH = HIP_H + Math.max(dL, dR, 0.1) + P[BOB];
+      pelvisH = HIP_H + Math.max(dL, dR, 0.06) + P[BOB] - a.feetLow;
     }
     fCopy(fr, F_PELV, fr, F_ROOT);
     fTrans(fr, F_PELV, 0, pelvisH, 0);
@@ -3970,7 +6093,8 @@ export class CrowdLife {
     fRotY(fr, F_HEAD, P[HY]);
     fRotX(fr, F_HEAD, P[HP]);
     fWrite(fr, F_HEAD, this._bodyArr[M_HEAD], i * 16);
-    if (a.capProp >= 0) {
+    if (a.helmProp >= 0) zeroWrite(this._bodyArr[M_HAIR], i * 16);
+    else if (a.capProp >= 0) {
       // Tuck the hair inside the cap
       fCopy(tmp, 0, fr, F_HEAD);
       fTrans(tmp, 0, 0, 0.02, 0);
@@ -4028,7 +6152,8 @@ export class CrowdLife {
           const a = this._actors[p.owner];
           if (!a.active) { this._freeProp(p); continue; }
           if (a.zeroed) { if (!p.zeroed) { zeroWrite(arr, i * 16); p.zeroed = true; } continue; }
-          this._writeAttached(p, a, arr, i * 16);
+          if (p.attach === AT_HEEL) this._heel(p, a, dt, arr, i * 16);
+          else this._writeAttached(p, a, arr, i * 16);
           p.zeroed = false;
           continue;
         }
@@ -4057,6 +6182,10 @@ export class CrowdLife {
             p.rx += p.wx * dt; p.rz += p.wz * dt;
             if (p.y < p.floorY) { p.y = p.floorY; p.vy = Math.abs(p.vy) > 1.2 ? -p.vy * 0.25 : 0; p.vx *= 0.4; p.vz *= 0.4; p.wx *= 0.3; p.wz *= 0.3; p.rx = p.kind === P_CUP ? Math.PI * 0.5 : 0; p.rz = 0; }
           } else if (p.t > 4.5) { this._freeProp(p); continue; }
+        } else if (p.kind === P_GROUND && p.sub !== G_BLANKET && p.sub !== G_DOG && p.sub !== G_DOG_SIT && this._struck(p)) {
+          // Knocked away by a car
+        } else if (p.sim === 3) {
+          if (p.t > 2 && !this._inView(p.x, p.y, p.z, 130)) { this._freeProp(p); continue; }
         } else {
           p.rx += p.wx * dt; p.ry += p.wy * dt; p.rz += p.wz * dt;
         }
@@ -4066,6 +6195,61 @@ export class CrowdLife {
       if (dirty) this._propMesh[k].instanceMatrix.needsUpdate = true;
     }
     this._stats.balloonsAirborne = airborne;
+  }
+
+  /** A cool box or a radio in the path of a car flies. */
+  _struck(p) {
+    for (let k = 0; k < MAX_CARS; k++) {
+      const c = this._cars[k];
+      if (!c.on || c.speed < 3) continue;
+      const dx = p.x - c.x, dz = p.z - c.z;
+      if (dx * dx + dz * dz > 6.5 || Math.abs(p.y - c.y) > 1.6) continue;
+      this._releaseProp(p.gi, 2, c.vx * 0.55 + dx * 1.5, 2 + c.speed * 0.09, c.vz * 0.55 + dz * 1.5);
+      p.floorY = this._ground(p.x + c.vx * 0.3, p.z + c.vz * 0.3, p.y) + 0.1;
+      p.wx = 5; p.wz = 7;
+      return true;
+    }
+    return false;
+  }
+
+  /** Lay something on the ground: heading, then the tilt of the slope along and across it. */
+  _lay(p, yaw) {
+    const s = Math.sin(yaw), c = Math.cos(yaw), d = 0.55, y = this._ground(p.x, p.z, p.y);
+    const front = this._ground(p.x + s * d, p.z + c * d, y), back = this._ground(p.x - s * d, p.z - c * d, y);
+    const right = this._ground(p.x + c * d, p.z - s * d, y), left = this._ground(p.x - c * d, p.z + s * d, y);
+    this._euler.set(-Math.atan2(front - back, 2 * d), yaw, Math.atan2(right - left, 2 * d), "YXZ");
+    this._m4.makeRotationFromEuler(this._euler);
+    this._euler.setFromRotationMatrix(this._m4, "XYZ");
+    p.rx = this._euler.x; p.ry = this._euler.y; p.rz = this._euler.z;
+    p.y = Math.max(y, (front + back) * 0.5, (left + right) * 0.5); // over a hump, not through it
+  }
+
+  /** A dog follows beside its owner, trots to catch up and sits down when they have stood for a while. */
+  _heel(p, a, dt, arr, o) {
+    const s = Math.sin(a.yaw), c = Math.cos(a.yaw), side = a.seed < 0.5 ? 0.58 : -0.58;
+    this._dogTo(p, a.x + c * side + s * 0.12, a.z - s * side + c * 0.12, a.moving || a.panicStage || a.dodge ? 9 : 2.2, a.yaw + side * 0.4, dt);
+    this._writeFree(p, arr, o);
+  }
+
+  _dogTo(p, x, z, vmax, yaw, dt) {
+    let dx = x - p.x, dz = z - p.z;
+    const d = Math.sqrt(dx * dx + dz * dz);
+    if (d > 9) { p.x = x; p.z = z; p.wy = yaw; dx = dz = 0; }
+    const v = d > 9 ? 0 : Math.min(vmax, d > 0.07 ? d * 3.2 : 0), run = v > 2.8;
+    if (v > 0.12) {
+      p.x += dx / d * v * dt; p.z += dz / d * v * dt;
+      p.still = 0;
+      yaw = Math.atan2(dx, dz);
+    } else p.still += dt;
+    p.gait += dt * (v > 0.12 ? 3 + v * (run ? 3.4 : 5.5) : 5);
+    p.wy = wrapPi(p.wy + wrapPi(yaw - p.wy) * (1 - Math.exp(-7 * dt)));
+    p.sub = p.still > 1.6 ? G_DOG_SIT : G_DOG;
+    p.y = this._ground(p.x, p.z, p.y);
+    this._lay(p, p.wy);
+    // legs, tail and head: phase, swing, where it looks
+    const look = this._hasCar && this._carDist2(p.x, p.z) < 60 * 60 ? clamp(wrapPi(Math.atan2(this._ncPos.x - p.x, this._ncPos.z - p.z) - p.wy), -1, 1) : 0.35 * Math.sin(p.gait * 0.13);
+    p.floorY += (look - p.floorY) * (1 - Math.exp(-5 * dt)); // the head's own angle, smoothed
+    this._setKit(p, p.gait, v > 0.12 ? (run ? 0.75 : 0.45) : 0, p.floorY);
   }
 
   _writeFree(p, arr, o) {
@@ -4107,6 +6291,34 @@ export class CrowdLife {
       case P_LAPTOP: oy = 1.02; oz = 0.3; break;
       case P_TYRE: oy = p.y0 || 0.14; oz = 0.85; break;
       case P_BALL: oy = -0.06; oz = 0.12; upright = true; break;
+      case P_FLAG: oy = -0.03; this._setKit(p, a.time * 5.5, a.act === A_FLAG ? 1 : 0.12, 0); break;
+      case P_KIT:
+        if (p.attach === AT_BOTH) { this._writeBoth(p, a, arr, o); return; }
+        if (p.sub === T_SCREEN) oz = 0.56;
+        else if (p.sub === T_BAG) { upright = true; oy = -0.03; }
+        else if (p.sub === T_BOOK) {
+          if (a.act === A_SIGN || a.act === A_REACH || a.act === A_HANDOVER) { // held level, open to the pen
+            fCopy(tmp, 12, fr, F_ROOT);
+            for (let k = 0; k < 9; k++) tmp[12 + k] *= inv;
+            tmp[21] = fr[src + 9]; tmp[22] = fr[src + 10]; tmp[23] = fr[src + 11];
+            fTrans(tmp, 12, 0, 0.035, 0.06); fRotX(tmp, 12, -0.45);
+            fWrite(tmp, 12, arr, o);
+            return;
+          }
+          oy = -0.05; oz = 0.03;
+        }
+        else if (p.sub === T_FRISBEE) { oy = -0.09; oz = 0.03; }
+        else if (p.sub === T_LEASH) { this._writeLeash(p, a, arr, o); return; }
+        break;
+      case P_GROUND:
+        if (p.sub !== G_SUNHAT) break;
+        if (a.act === A_LIE && a.actT > 0.8) { // over the face
+          fCopy(tmp, 12, fr, F_HEAD); fTrans(tmp, 12, 0, 0.115, 0.125); fRotX(tmp, 12, Math.PI * 0.5 - 0.12);
+          fWrite(tmp, 12, arr, o);
+          return;
+        }
+        oy = 0.225; oz = -0.004;
+        break;
       default: break;
     }
     // position: frame origin + frame axes * offset (axes carry actor scale)
@@ -4128,9 +6340,55 @@ export class CrowdLife {
       return;
     }
     const rs = rotSrc >= 0 ? rotSrc : src;
-    const ps = p.kind === P_CAP ? 1 : inv; // caps come in the wearer's size, everything else is life-size
+    const ps = p.kind === P_CAP || p.kind === P_HELMET || p.sub === G_SUNHAT && p.kind === P_GROUND ? 1 : inv; // hats come in the wearer's size, everything else is life-size
     for (let k = 0; k < 9; k++) tmp[12 + k] = fr[rs + k] * ps;
     tmp[21] = px; tmp[22] = py; tmp[23] = pz;
+    fWrite(tmp, 12, arr, o);
+  }
+
+  /** From the hand to the dog's collar. */
+  _writeLeash(p, a, arr, o) {
+    const d = this._props[p.link];
+    if (!d || !d.active || d.owner !== a.i) { this._freeProp(p); return; }
+    const src = p.attach === AT_HAND_L ? F_HANDL : F_HANDR;
+    const x = a.fr[src + 9], y = a.fr[src + 10], z = a.fr[src + 11], sit = d.sub === G_DOG_SIT, r = sit ? 0.12 : 0.25;
+    const ux = d.x + Math.sin(d.wy) * r - x, uy = d.y + 0.54 - y, uz = d.z + Math.cos(d.wy) * r - z;
+    const sl = Math.sqrt(ux * ux + uz * uz) || 1;
+    arr[o] = -uz / sl; arr[o + 1] = 0; arr[o + 2] = ux / sl; arr[o + 3] = 0;
+    arr[o + 4] = ux; arr[o + 5] = uy; arr[o + 6] = uz; arr[o + 7] = 0;
+    const l = Math.sqrt(ux * ux + uy * uy + uz * uz) || 1;
+    arr[o + 8] = -(uy * ux) / (sl * l); arr[o + 9] = sl / l; arr[o + 10] = -(uy * uz) / (sl * l); arr[o + 11] = 0;
+    arr[o + 12] = x; arr[o + 13] = y; arr[o + 14] = z; arr[o + 15] = 1;
+  }
+
+  /** Tools held in both hands: a broom lies along the line through them, the rest sit between them. */
+  _writeBoth(p, a, arr, o) {
+    const fr = a.fr, tmp = this._tmp;
+    const rx = fr[F_HANDR + 9], ry = fr[F_HANDR + 10], rz = fr[F_HANDR + 11];
+    const lx = fr[F_HANDL + 9], ly = fr[F_HANDL + 10], lz = fr[F_HANDL + 11];
+    if (p.sub === T_BROOM) {
+      let ux = lx - rx, uy = ly - ry, uz = lz - rz;
+      const l = Math.sqrt(ux * ux + uy * uy + uz * uz) || 1;
+      ux /= l; uy /= l; uz /= l;
+      // x axis level, so the head lies flat whichever way the handle leans
+      let sx = -uz, sz = ux;
+      const sl = Math.sqrt(sx * sx + sz * sz) || 1;
+      sx /= sl; sz /= sl;
+      tmp[12] = sx; tmp[13] = 0; tmp[14] = sz;
+      tmp[15] = ux; tmp[16] = uy; tmp[17] = uz;
+      tmp[18] = -sz * uy; tmp[19] = sz * ux - sx * uz; tmp[20] = sx * uy;
+      // Slide the handle through the hands until the bristles meet the floor
+      const down = uy > 0.2 ? clamp((ry - a.y) / uy - 1.03, -0.45, 0.6) : 0;
+      tmp[21] = rx - ux * down; tmp[22] = ry - uy * down; tmp[23] = rz - uz * down;
+    } else {
+      const src = p.sub === T_SACK ? F_ROOT : F_TORSO, inv = 1 / a.scale;
+      for (let k = 0; k < 9; k++) tmp[12 + k] = fr[src + k] * inv;
+      tmp[21] = (lx + rx) * 0.5; tmp[22] = (ly + ry) * 0.5; tmp[23] = (lz + rz) * 0.5;
+      if (p.sub === T_MAP) { fTrans(tmp, 12, 0, 0.06, 0.03); fRotX(tmp, 12, -0.75); }
+      else if (p.sub === T_CUTTER) fTrans(tmp, 12, 0, 0, 0.08);
+      else fTrans(tmp, 12, 0, 0, 0.1);
+    }
+    p.x = tmp[21]; p.y = tmp[22]; p.z = tmp[23];
     fWrite(tmp, 12, arr, o);
   }
 
@@ -4138,9 +6396,9 @@ export class CrowdLife {
   /** Tight instance counts; meshes with nobody on screen cost no draw call. `all` ignores the camera (paused photo mode). */
   _finalizeMeshes(all = false) {
     let maxA = -1;
-    for (let i = MAX_ACTORS - 1; i >= 0; i--) {
+    for (let i = 0; i < MAX_ACTORS; i++) {
       const a = this._actors[i];
-      if (a.active && (all || a.onScreen)) { maxA = i; break; }
+      if (a.active && a.mi > maxA && (all || a.onScreen)) maxA = a.mi;
     }
     let draws = 0;
     for (let m = 0; m < NBODY; m++) {
@@ -4187,6 +6445,9 @@ export class CrowdLife {
     let nv = 0;
     for (let i = 0; i < MAX_VIG; i++) if (this._vigs[i].active) nv++;
     st.activeVignettes = nv;
+    let nc = 0;
+    for (let i = MAX_CROWD; i < MAX_ACTORS; i++) if (this._actors[i].active && this._actors[i].cast) nc++;
+    st.castActors = nc;
     st.shock = this._shock;
     st.panic = Math.max(this._panic, this._fightPanic);
     st.wavePhase = this._wavePhase;
@@ -4199,7 +6460,15 @@ export const CROWD_LIFE_LIMITS = Object.freeze({
   maxActors: MAX_ACTORS,
   maxVignettes: MAX_VIG,
   maxAmbientVignettes: MAX_AMBIENT_VIG,
+  crowdActors: MAX_CROWD,
+  rescueActors: MAX_RESCUE,
+  campActors: MAX_CAMP,
   bodyMeshes: NBODY,
   propMeshes: NPROP,
   vignettes: V_NAMES.slice(),
+  castRoles: Object.keys(CAST_ROLE),
+  acts: CAST_ACT,
+  castActs: Object.keys(CAST_ACT),
+  castProps: Object.keys(CAST_PROP),
+  poseChannels: Object.freeze(["SB", "SR", "SY", "HP", "HY", "LR", "LA", "LE", "RR", "RA", "RE", "HL", "KL", "HR", "KR", "BOB", "RP", "HA", "LT", "RT"]),
 });

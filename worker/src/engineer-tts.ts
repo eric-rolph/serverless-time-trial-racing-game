@@ -14,6 +14,9 @@
 
 import type { WorkersAIBinding } from "./ai-race";
 
+/** Workers AI price of the Aura-2 voice: 2,727 neurons per 1,000 characters. */
+export const AURA2_NEURONS_PER_CHAR = 2.73;
+
 export type EngineerEmotion = "calm" | "focused" | "urgent" | "excited" | "reassuring";
 export type EngineerRole = "engineer" | "spotter" | "race-control";
 

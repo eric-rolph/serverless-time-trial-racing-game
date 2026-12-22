@@ -76,6 +76,42 @@ async function trace(track, wet, ticks, lapTicks, limit, finalHash, review, worl
   return { lapTicks, ticks, progress, graph, finalHash, tape, wet };
 }
 
+// A lap's key: the track's hash, then the build that can still drive the lap, then perhaps "-wet"
+const LAPS = "sttr-best-";
+const circuitOf = (key) => key.slice(LAPS.length).split("-", 1)[0];
+const buildOf = (key) => key.slice(key.indexOf("-", LAPS.length)).replace(/-wet$/, "");
+
+/**
+ * A lap takes about half a megabyte and circuits change every few days. When storage is full, other laps make room:
+ * those no build can drive any more, then those of other circuits, and only then this circuit's lap on the other
+ * surface. When even that is not enough, they all stay.
+ */
+function store(key, text) {
+  const gone = [];
+  for (;;) {
+    try {
+      localStorage.setItem(key, text);
+      return;
+    } catch (full) {
+      const others = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k.startsWith(LAPS) && k !== key) others.push(k);
+      }
+      if (!others.length) {
+        for (const [k, v] of gone) try { localStorage.setItem(k, v); } catch { /* it was there a moment ago */ }
+        throw full;
+      }
+      const old = others.find((k) => buildOf(k) !== buildOf(key)) ?? others.find((k) => circuitOf(k) !== circuitOf(key)) ?? others[0];
+      for (const k of [old, old.replace(LAPS, "sttr-sectors-")]) {
+        const v = localStorage.getItem(k);
+        if (v !== null) gone.push([k, v]);
+        localStorage.removeItem(k);
+      }
+    }
+  }
+}
+
 export class PaceBook {
   constructor(key, trackBuffer, practice = false, wet = false) {
     this.wet = practice && wet;
@@ -83,6 +119,7 @@ export class PaceBook {
     this.key = key;
     this.track = new Uint8Array(trackBuffer);
     this._colliders = null;
+    this._stored = null; // what was in storage when this page last looked
     this.best = null;
   }
 
@@ -97,7 +134,8 @@ export class PaceBook {
 
   async restore(trackHash) {
     try {
-      const stored = JSON.parse(localStorage.getItem(this.key));
+      this._stored = localStorage.getItem(this.key);
+      const stored = JSON.parse(this._stored);
       if (!stored) return;
       // Older clients stored raw input records and a redundant progress array.
       // Rebuild that curve from the controls, ignoring the cached approximation.
@@ -157,14 +195,22 @@ export class PaceBook {
     );
   }
 
+  /** The game may be open in a second tab, which has stored a lap of its own. */
+  _changedElsewhere() {
+    try { return localStorage.getItem(this.key) !== this._stored; } catch { return false; }
+  }
+
   /** Keep the fastest valid reference in memory even when storage is full. */
   async save(log, trackHash) {
     try {
       const ghost = await this.replay(log, trackHash);
+      if (this._changedElsewhere()) await this.restore(trackHash);
       if (this.best && this.best.lapTicks <= ghost.lapTicks) return false;
       this.best = ghost;
       const logB64 = encode(log instanceof Uint8Array ? log : new Uint8Array(log));
-      localStorage.setItem(this.key, JSON.stringify({ lapTicks: ghost.lapTicks, logB64 }));
+      const text = JSON.stringify({ lapTicks: ghost.lapTicks, logB64 });
+      store(this.key, text);
+      this._stored = text;
       return true;
     } catch {
       // Saving a local ghost must never abort submission to the referee.

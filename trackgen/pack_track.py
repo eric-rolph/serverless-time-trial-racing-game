@@ -16,6 +16,8 @@ import struct
 
 FNV_OFFSET = 0xCBF29CE484222325
 FNV_PRIME = 0x100000001B3
+TRX1_MAGIC = 0x31585254  # "TRX1"
+TRX1_MAX = 262144
 
 
 def fnv1a64(data: bytes) -> int:
@@ -58,6 +60,16 @@ def pack(track: dict) -> bytes:
         for p in props:
             out += struct.pack("<HH3ff3fI", p["type"], 0, *p["pos"], p["yaw"],
                                *p["half"], 0)
+    ext = track.get("ext")
+    if ext is not None:
+        # TRX1 chunk (CONTRACTS §8): magic u32, length u32, JSON padded with spaces to 4 bytes.
+        if version != 2:
+            raise SystemExit("a TRX1 chunk needs a v2 track")
+        text = json.dumps(ext, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        text += b" " * (-len(text) % 4)
+        if len(text) > TRX1_MAX:
+            raise SystemExit(f"TRX1 chunk of {len(text)} bytes exceeds {TRX1_MAX}")
+        out += struct.pack("<II", TRX1_MAGIC, len(text)) + text
     return bytes(out)
 
 
@@ -80,6 +92,8 @@ def main() -> None:
         "sample_count": track["sample_count"],
         "length_m": track["length_m"],
     }
+    if "ext" in track:
+        meta.update({k: track["ext"][k] for k in ("name", "character", "biome")})
     out.with_name("track.meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     print(f"packed {len(blob)} bytes -> {out}  track_hash={h:016x}")
 

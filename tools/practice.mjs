@@ -22,7 +22,7 @@ const mime = {
   ".glb": "model/gltf-binary", ".wasm": "application/wasm",
 };
 
-async function loadAssets() {
+async function loadAssets(trackFile) {
   let track, sim;
   try {
     track = await readFile(join(worker, "assets", "track.bin"));
@@ -34,6 +34,7 @@ async function loadAssets() {
     track = await readFile(new URL("../assets/tracks/week-902651/track.bin", import.meta.url));
     sim = await readFile(new URL("../assets/practice/ar01.wasm", import.meta.url));
   }
+  if (trackFile) track = await readFile(trackFile);
   if (track.toString("ascii", 0, 4) !== "STRK" || !WebAssembly.validate(sim)) {
     throw new Error("Invalid track.bin or sim.wasm. Check the practice assets.");
   }
@@ -64,14 +65,14 @@ function openBrowser(url) {
 async function main() {
   const { values } = parseArgs({ options: {
     open: { type: "boolean" }, port: { type: "string", default: "8788" },
-    help: { type: "boolean", short: "h" },
+    track: { type: "string" }, help: { type: "boolean", short: "h" },
   } });
-  if (values.help) return console.log("node tools/practice.mjs [--open] [--port 8788]");
+  if (values.help) return console.log("node tools/practice.mjs [--open] [--port 8788] [--track path/to/track.bin]");
   if (!/^\d+$/.test(values.port) || Number(values.port) > 65535) throw new Error("Port must be 0 to 65535.");
 
   const files = new Map();
   await indexPublic(files, join(worker, "public"));
-  const { track, sim } = await loadAssets();
+  const { track, sim } = await loadAssets(values.track);
   const build = createHash("sha256").update(sim).digest("hex").slice(0, 16);
   const circuits = new Map([["/api/track/current", track]]);
   for (const layout of ["club", "gp"]) {

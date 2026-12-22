@@ -8,6 +8,7 @@ assert.ok(Number.isInteger(port) && port > 0 && port < 65536);
 const browser = await chromium.launch({channel:"chrome", args:["--mute-audio","--enable-gpu","--ignore-gpu-blocklist"]});
 try {
   const page = await browser.newPage();
+  page.setDefaultTimeout(240_000);
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
   page.on("console", msg => { if (msg.type() === "error") errors.push(msg.text().slice(0, 300)); });

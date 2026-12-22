@@ -71,12 +71,28 @@ sim_tire_fy(wheel: u32) -> f32           // mean leftward force, N
 sim_tire_utilization(wheel: u32) -> f32  // fraction of local peak, 0..1
 sim_tire_grip(wheel: u32) -> f32         // thermal multiplier alone, 0.88..1
 sim_tire_core(wheel: u32) -> f32         // carcass temperature, °C
+sim_register_colliders(ptr: u32, count: u32) -> i32
+                                          // ABI 1.6: replace the world colliders
+                                          // (§1.5), at most 4096; returns the count
+sim_impact_count() -> u32                 // events of the last sim_step, at most 32
+sim_impact_ptr() -> u32                   // SimImpactEvent[] (§1.5)
+sim_collider_broken(id: u32) -> u32       // 1 = snapped, flattened or displaced
+sim_zone_damage(zone: u32) -> f32         // 10 body zones, 0..1
+sim_part_flags() -> u32                   // bodywork and wheels that came off
+sim_wheel_damage / sim_wheel_toe / sim_wheel_camber(wheel: u32) -> f32
+sim_engine_damage() / sim_scrape_intensity() -> f32
+sim_set_grid_pose(x, y, z, yaw: f32)      // ABI 1.7: reset, then stand here
+sim_apply_car_contact(wx, wy, wz, nx, ny, nz, approach, impulse: f32, other: u32)
+sim_set_draft_factor(drag, front_aero: f32), sim_pit_repair(), sim_set_pit_surface(on: u32)
+sim_moved_count() -> u32                  // ABI 1.8: colliders of kind 10 that have
+                                          // left their place since the last reset
+sim_moved_ptr() -> u32                    // SimMovedObject[] (§1.5)
 ```
 
 Set the practice condition after loading a track and before the first tick.
 Reset and replay preserve the setting. Loading any track restores dry
 conditions. LAPLOG v1 does not encode wetness, so practice must store that
-context separately. The weekly referee uses the default dry condition.
+context separately. The referee uses the default dry condition.
 The additional telemetry functions return zero before loading a world or
 for an invalid wheel. The packed state layout is unchanged.
 
@@ -115,6 +131,56 @@ previous+current for α-interpolation.
 FNV-1a 64-bit over the raw bytes of: tick, chassis pos/quat/vel/angvel, all wheel
 state, checkpoint mask. Recomputed on demand. This is the determinism fingerprint:
 the client submits it, the validator recomputes it after replay; mismatch ⇒ reject.
+
+### 1.5 World colliders, impact events and loose objects
+
+`sim_register_colliders` takes 48-byte records. Register before the first
+tick, or call `sim_reset` or `sim_set_grid_pose` right after it: the call puts every
+object back, and if any object had moved the car returns to the spawn point as well.
+Colliders are not part of the state hash; a lap that touches nothing hashes the same with or without them.
+
+| offset | type   | `SimWorldCollider` |
+|-------:|--------|-------|
+| 0      | u32    | id |
+| 4      | u16    | kind: 0 tyre stack, 1 armco, 2 concrete, 3 tree, 4 boulder, 5 foam board, 6 flexible bollard, 7 breakable post, 8 floodlight mast, 10 movable |
+| 6      | u16    | material: 0 rubber, 1 steel, 2 concrete, 3 wood, 4 rock, 5 foam, 6 plastic |
+| 8      | f32[3] | box centre (m) |
+| 20     | f32    | yaw (rad) |
+| 24     | f32[3] | half extents (m) |
+| 36     | f32    | mass (kg), for kinds that can move or break |
+| 40     | f32    | break_speed (m/s), closing speed that breaks or dislodges it |
+| 44     | f32    | deform_max (m), how far the object itself folds |
+
+| offset | type   | `SimImpactEvent` (56 bytes) |
+|-------:|--------|-------|
+| 0      | f32[3] | world position |
+| 12     | f32[3] | position on the car, chassis frame |
+| 24     | f32[3] | world normal, towards the car |
+| 36     | f32    | closing speed (m/s) |
+| 40     | f32    | impulse estimate (N s) |
+| 44     | u32    | collider id (0xFFFFFFFF = landscape, 0x80000000 + i = track prop i) |
+| 48     | u16    | collider kind (9 = another car, 0xFFFF = landscape) |
+| 50     | u16    | material |
+| 52     | u32    | flags: 1 broken or dislodged, 2 deformed, 4 wheel off, 8 part off, 0x10 remote |
+
+A `remote` event (ABI 1.8) is one loose object hitting another. The car was not
+involved and the position on the car is zero.
+
+A **movable** (kind 10) is solid until something closes on it at `break_speed`
+or more. It is then a rigid body of its own mass, pushed by the car, the
+landscape and the other colliders, until it comes to rest; there it is solid
+again and can be hit again, with a lower threshold. The first hit that dislodges
+it reports flag 1, once. At most 32 are loose at a time, the oldest settles
+first. `sim_reset`, `sim_set_grid_pose` and `sim_register_colliders` restore all
+of them, and a run after a reset is bit-identical to a run after a fresh load.
+
+| offset | type   | `SimMovedObject` (48 bytes) |
+|-------:|--------|-------|
+| 0      | u32    | id |
+| 4      | u32    | flags: 1 awake, 2 dislodged during the last tick |
+| 8      | f32[3] | box centre (m) |
+| 20     | f32[4] | orientation quat (x,y,z,w) |
+| 36     | f32[3] | linear velocity (m/s) |
 
 ## 2. Tick rate & input quantization
 
@@ -231,7 +297,7 @@ leaderboard entry for audit.
 
 ## 7. Leaderboard (Cloudflare KV, binding `LEADERBOARD`)
 
-- The event key is `{track_hash_hex}-{sim_hash_hex}` on the current referee. The `x-event-hash` header identifies the active key for queued replay validation. Older track-only records stay separate.
+- The event key is `{track_hash_hex}-{sim_hash_hex}-w{WORLD_LAYOUT_VERSION}` on the current referee. `WORLD_LAYOUT_VERSION` (`worker/public/js/world-colliders.js`) goes up whenever anything solid beside the road moves, so that laps driven in different worlds never share a board. The `x-event-hash` header identifies the active key for queued replay validation. Older track-only records stay separate.
 - Entry: `lb:{event}:{lap_ticks zero-padded to 8}:{pubkey_hex[:16]}`
   → JSON `{ pubkey, name, ticks, ms, submittedAt, flags, fp, trust }`, mirrored
   identically in KV entry `metadata` so `GET /api/leaderboard` reads top 100
@@ -307,6 +373,46 @@ flat grass plane at ground_y off-corridor **on v2 tracks**
 (worker/public/js/ambience.js) already uses this exact formula — all three
 must agree. On v1 tracks the kernel keeps the legacy off-corridor behavior
 (mesh raycast only) so existing lap hashes never change.
+
+### TRX1 — circuit data for the game world (additive, v2 only)
+
+Circuits from `generate_track.py --circuit designer` carry one more block after
+the last v2 prop record. The kernel ignores bytes there, so nothing changes in
+the physics, but `track_hash` covers the whole file, chunk included.
+
+```
+magic  u32  0x31585254 ("TRX1")
+length u32  JSON bytes, a multiple of 4 (padded with spaces), at most 262144
+json   u8[length]  UTF-8, finite numbers with at most 4 decimals
+```
+
+```
+{ "v":1, "seed":int, "name":str (at most 26 characters),
+  "character":"power|technical|flowing|stadium|mountain|street",
+  "biome":"alpine|eifel|moab",
+  "terrain":{"verts":N, "cell":12.5, "r0":m, "r1":m},
+  "corners":[{"i0","apex","i1","dir":±1 (side the corner turns toward),
+              "type":"hairpin|single|tightening|opening|double|chicane|ess|bend",
+              "deg","r","vIn","vApex"}],
+  "zones":[{"i0","i1"}],                         overtaking spots, best first
+  "banks":[{"i","side","len","toe","depth","rise"}],
+  "pads":[{"i","side","len","front","depth","y"}] }
+```
+
+Sample indices run from 0 to S−1, and `i0..i1` may wrap past the line. `side` is ±1 along
+`side = (tangent.z, −tangent.x)`. Speeds are m/s from the generator's estimate.
+`toe` and `front` are metres outside the road edge. A bank is a grass slope for
+spectators, `rise` metres high over `depth` metres, with a 5 m crown behind it.
+A pad is a level terrace at height `y`.
+
+Vertex order on these tracks: ribbon `[0, 4S)`, aprons `[4S, 12S)`, kerbs, the
+terrain grid `[V−4−N, V−4)`, then the 4 ground-quad vertices. Grid cells are
+12.5 m, split to 6.25 or 3.125 m near the road and where the land bends, so take
+the triangles from the index list and not from a row and column rule. The land
+eases down to the ground quad at `r1`, measured from the plain mean of the
+centreline's x and z. A reader that finds no chunk, or an unknown `v`, treats the
+file as an ordinary v2 track. Packing a track without this data gives the same
+bytes as before.
 
 ## 9. Versioning
 

@@ -47,6 +47,8 @@ jobs:
           cmake -S physics -B physics/build -G Ninja
           -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
           -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DCMAKE_C_FLAGS=-fsanitize=address
+          -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address
       - name: Build
         run: cmake --build physics/build
       - name: Run determinism + vehicle tests
@@ -66,6 +68,9 @@ jobs:
           version: 6.0.2
       - name: Build sim.wasm
         run: bash physics/build_wasm.sh
+      # The game and its tests use the committed copy, so it must come from these sources.
+      - name: The committed kernel is this build
+        run: cmp physics/out/sim.wasm assets/practice/ar01.wasm
       - name: Wasm smoke test (node, same host class as Workers)
         run: node physics/tests/wasm_smoke.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -95,7 +100,7 @@ jobs:
   trackgen:
     name: Track generator (determinism check)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -119,3 +124,21 @@ jobs:
           python trackgen/pack_track.py /tmp/s_a/track.json
           python trackgen/pack_track.py /tmp/s_b/track.json
           cmp /tmp/s_a/track.bin /tmp/s_b/track.bin
+      # The mode the 3-day rotation uses. track.bin carries everything the game
+      # reads, so equal bytes mean an equal circuit, name and world.
+      - name: Designer circuits determinism + apron gates
+        run: |
+          python trackgen/generate_track.py --circuit designer --seed 916937 --variant 0 --out-dir /tmp/d_a
+          python trackgen/generate_track.py --circuit designer --seed 916937 --variant 0 --out-dir /tmp/d_b
+          python trackgen/check_apron.py /tmp/d_a/track.json
+          python trackgen/pack_track.py /tmp/d_a/track.json
+          python trackgen/pack_track.py /tmp/d_b/track.json
+          cmp /tmp/d_a/track.bin /tmp/d_b/track.bin
+      # The same gate the rotation uses, so a change that breaks it shows here and not at midnight.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: World gate on the designer circuit
+        run: node tools/track_gate.mjs /tmp/d_a/track.bin --wasm assets/practice/ar01.wasm
+      - name: Designer circuit tests
+        run: python trackgen/test_designer.py

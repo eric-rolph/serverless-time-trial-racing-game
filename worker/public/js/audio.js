@@ -2,7 +2,8 @@
 // Local synthesis only. The audio clock never drives the simulation.
 import { Combustion } from "./combustion.js";
 import { BrakeSynth } from "./brakes.js";
-import { CrowdCheerSynth } from "./crowd-audio.js";
+import { CrowdCheerSynth, CrowdPlaces, crowdPlaces } from "./crowd-audio.js";
+import { crashStruct, IncidentAudio } from "./crash-audio.js";
 import { driverWheelIndices } from "./telemetry.js";
 
 const MASTER = 0.78;
@@ -52,6 +53,11 @@ const WHEEL_RIM_MODES = Object.freeze([
   Object.freeze([1310, 0.084, 0.17]),
   Object.freeze([2190, 0.064, 0.13]),
 ]);
+// How the car's bodywork dulls the world outside, by camera: [low-pass Hz, level]
+const OUTSIDE = Object.freeze({
+  cockpit: Object.freeze([3600, 0.74]), helmet: Object.freeze([2700, 0.62]), tcam: Object.freeze([11000, 0.94]),
+});
+const OUTSIDE_OPEN = Object.freeze([20000, 1]);
 const PEAK_ANGLE = 0.136;
 const PEAK_RATIO = 0.12;
 // Per-gear Hewland/Xtrac sequential dogbox tooth multipliers (R, 1..6) & casing resonance peaks.
@@ -643,6 +649,14 @@ export class EngineAudio {
     this._lry = 0;
     this._lrz = 0;
     this._listenerSet = false;
+    this._ear = { x: 0, y: 0, z: 0 };
+    this._ownHitAt = -1;
+    this.incident = null; // crash and trackside processors, once their module has loaded
+    this.places = null;   // the stands, banks and camps nearby, heard from where they are
+    this._crowdZones = null;
+    this._campRadios = [];
+    this._emitterLists = [null, this._campRadios];
+    this._crowdMood = { hush: 0, worry: 0, hushFrom: -1, hushTo: -1 };
     this.resetMotion();
   }
 
@@ -657,7 +671,9 @@ export class EngineAudio {
     }
   }
 
-  resetMotion(keepRivals = false) {
+  /** `keepIncident`: a car that merely stands still must not cut off the wreck settling around it. */
+  resetMotion(keepRivals = false, keepIncident = false) {
+    if (!keepIncident) this.incident?.clear();
     this.prevGear = null;
     this.liftArmed = false;
     this.popAfter = this.blipEnd = 0;
@@ -678,8 +694,7 @@ export class EngineAudio {
     this._debrisAfter = 0;
     this._blowoutAfter = 0;
     this._sparkTickAfter = 0;
-    this._steamSputterAfter = 0;
-    this._fireCrackleAfter = 0;
+    if (!keepIncident) this._steamSputterAfter = this._fireCrackleAfter = 0; // cleared every frame they would buzz
     this._cornerDComps.fill(0);
     this._marbleLevel = 0;
     this._misfirePhase = 0;
@@ -708,7 +723,7 @@ export class EngineAudio {
     if (this.ctx && this.radioDuck) {
       target(this.radioDuck.gain, 1, this.ctx.currentTime, 0.025);
     }
-    this.setDamageState(0, 0, 0, 0, false);
+    if (!keepIncident) this.setDamageState(0, 0, 0, 0, false);
     if (!keepRivals) this.updateRivals(null);
     if (this.ctx && this.wallAir) {
       const t = this.ctx.currentTime;
@@ -779,7 +794,10 @@ export class EngineAudio {
       return Math.sign(x) * (0.82 + 0.10 * Math.tanh((ax - 0.82) / 0.10));
     });
     masterLimit.oversample = "2x";
-    this.bus.connect(this.master).connect(ch.master).connect(masterLimit).connect(ctx.destination);
+    // The limiter's own resampling filter rings a little past 0.92 on a full-scale crash: a plain ceiling catches it
+    const ceiling = ctx.createWaveShaper();
+    ceiling.curve = Float32Array.from({ length: 2049 }, (_, i) => clamp(i / 1024 - 1, -0.94, 0.94));
+    this.bus.connect(this.master).connect(ch.master).connect(masterLimit).connect(ceiling).connect(ctx.destination);
     const vehicle = gain(ctx, 1);
     this.distanceGain = vehicle.gain;
     this.distanceFilter = filter(ctx, "lowpass", nyquistCap(ctx), 0.68);
@@ -954,6 +972,15 @@ export class EngineAudio {
     this.rivalMudCut.gain.value = -2.2;
     this.rivalBus.connect(this.rivalHp).connect(this.rivalMudCut).connect(this.playback);
 
+    // Everything placed in the scene that is not a racing car: sirens, crews, camps, wrecks. One low-pass and
+    // level stand for the cockpit around the listener.
+    this.crashOwn = gain(ctx, 0.85);
+    this.crashOwn.connect(this.impactBus);
+    this.worldBus = gain(ctx, 1);
+    this.worldAir = filter(ctx, "lowpass", OUTSIDE_OPEN[0], 0.6);
+    this.worldLevel = gain(ctx, 1);
+    this.worldBus.connect(this.worldAir).connect(this.worldLevel).connect(this.playback);
+
     // 6-voice 3D HRTF spatialized AI rival 1.6L V6 turbo-hybrid waveguide-shaped race-engine + MGU-K + overrun burble + combustion grit + Doppler passing air-whoosh (0 gain in Time Trial!).
     const invRivalNorm = 1 / Math.tanh(2.55 * 1.32);
     const rivalClipCurve = Float32Array.from({ length: 2049 }, (_, i) => {
@@ -1071,6 +1098,7 @@ export class EngineAudio {
 
     this.wallRefl = reflections(ctx, limiter, vehicle);
     this.spaces = createAcousticSpaces(ctx, this.radioDuck, impactOut, this.bus);
+    if (this.spaces) this.worldLevel.connect(gain(ctx, 0.5)).connect(this.spaces.trackIn);
 
     // Multi-harmonic straight-cut sequential dogbox whine (1x + 2x + 3x tooth mesh
     // + 0.5x diff pinion + broadband tooth-mesh grit) with pre-shaper shaft-order
@@ -1874,11 +1902,12 @@ export class EngineAudio {
     let connectedTiresRoad = false;
     let connectedCrowd = false;
     if (ctx.audioWorklet && typeof AudioWorkletNode !== "undefined") {
-      const [engRes, brkRes, trRes, crRes] = await Promise.allSettled([
+      const [engRes, brkRes, trRes, crRes, crashRes] = await Promise.allSettled([
         ctx.audioWorklet.addModule(new URL("./combustion.js", import.meta.url)),
         ctx.audioWorklet.addModule(new URL("./brakes.js", import.meta.url)),
         ctx.audioWorklet.addModule(new URL("./tires-road.js", import.meta.url)),
         ctx.audioWorklet.addModule(new URL("./crowd-audio.js", import.meta.url)),
+        ctx.audioWorklet.addModule(new URL("./crash-audio.js", import.meta.url)),
       ]);
       if (ctx.state === "closed") return;
       if (engRes.status === "fulfilled") {
@@ -1938,8 +1967,19 @@ export class EngineAudio {
           cNode.connect(crowdDest);
           this.crowdWorklet = cNode;
           connectedCrowd = true;
+          if (typeof ctx.createPanner === "function") {
+            this.places = new CrowdPlaces(ctx, crowdDest);
+            this.places.setPlaces(this._crowdZones);
+          }
         } catch {
           /* fall through to synthesized crowd loop */
+        }
+      }
+      if (crashRes.status === "fulfilled" && typeof ctx.createPanner === "function") {
+        try {
+          this.incident = new IncidentAudio(ctx, this.crashOwn, this.worldBus);
+        } catch {
+          /* impact() keeps its node graph, the crews stay silent */
         }
       }
     } else if (ctx.state !== "closed") {
@@ -1993,11 +2033,31 @@ export class EngineAudio {
    * pb, start, sector, lead (player takes the lead), finish (scaled by intensity; >= 1.05 adds a chant).
    * Reaction kinds: gasp (sharp intake + falling "ooh" on a crash), dismay (descending "aww" groan),
    * panic (screams for a crash into a stand), chant (rhythmic clap/"HEY" bed for big moments).
-   * `pan` is the event's world-space direction relative to the listener's right vector (-1..1).
+   * Quieter ones from the places nearby only: ooh, scream, worry (murmuring turns anxious), relief (a breath out,
+   * then applause without horns).
+   * `pan` is the event's world-space direction relative to the listener's right vector (-1..1). `pos` {x,y,z}, when
+   * known, makes those nearest to it the loudest.
    */
-  triggerCrowdCheer(kind = "beat_ghost", intensity = 1.0, pan = 0) {
+  triggerCrowdCheer(kind = "beat_ghost", intensity = 1.0, pan = 0, pos = null) {
     const k = clamp(finite(intensity, 1.0), 0.1, 1.4);
     const p = clamp(finite(pan, 0), -0.9, 0.9);
+    const near = this.audible && !this.still ? this.places : null;
+    if (kind === "ooh") { near?.event("ooh", 0.8 * k, pos, 70); return; }
+    if (kind === "scream") { near?.event("scream", k, pos, 80); return; }
+    if (kind === "worry") { this._crowdMood.worry = Math.max(this._crowdMood.worry, Math.min(1, k)); return; }
+    if (kind === "relief") {
+      const mood = this._crowdMood;
+      mood.worry = 0; mood.hushFrom = mood.hushTo = -1;
+      near?.event("relief", k, pos, 120);
+      this._crowdBurst = Math.max(this._crowdBurst, 0.4 * k);
+      this._crowdBurstApplause = Math.max(this._crowdBurstApplause, 0.9 * k);
+      this._crowdBurstDecay = 0.3;
+      this._crowdBurstPan = p;
+      return;
+    }
+    near?.event(kind === "gasp" ? "gasp" : kind === "dismay" ? "aww" : kind === "panic" ? "scream" : kind === "chant" ? "shout" : "cheer",
+      kind === "sector" ? 0.4 * k : 0.85 * k, pos, kind === "panic" ? 80 : 130);
+    if (kind === "panic") near?.event("gasp", 0.8 * k, pos, 110);
     if (kind === "gasp") {
       this._crowdGasp = Math.max(this._crowdGasp * 0.5, Math.min(1.4, 0.95 * k));
       this._crowdGaspKick = true;
@@ -2096,8 +2156,48 @@ export class EngineAudio {
     this._crowdVisual = Math.max(this._crowdVisual, clamp(burst * 1.08, 0, 1.45));
   }
 
+  /**
+   * Where people watch from: the zones of buildCrowdZones() (crowd-react.js), once per track; null for none.
+   * Gives stands, banks, fan zones and camps their own voices from their own directions, and camps a radio.
+   */
+  setCrowdZones(zones) {
+    this._crowdZones = crowdPlaces(zones);
+    this.places?.setPlaces(this._crowdZones);
+    this._campRadios.length = 0;
+    const camps = this._crowdZones.filter((p) => p.camp);
+    // Every other camp has the radio on
+    camps.forEach((c, i) => { if (i % 2 === 0) this._campRadios.push({ active: true, kind: "radio", x: c.x + 1.5, y: c.y - 0.3, z: c.z - 1, level: 1, rate: 0 }); });
+  }
+
+  /**
+   * The crowd sees a crash, by GRADE (crowd-react.js): 0 heads turn, 1 a gasp, 2 a gasp and then silence, 3 screams.
+   * `pos` {x,y,z}: those nearest are loudest. After 2 and 3 the crowd stays hushed until crowdRelief(), or for 25 s,
+   * unless updateCrowd() is given a `hush` of its own.
+   */
+  crowdIncident(grade, pos = null, pan = 0) {
+    const g = Math.round(finite(grade, -1));
+    if (g < 0) return;
+    const m = this._crowdMood, t = this.ctx ? this.ctx.currentTime : 0;
+    if (g === 0) { this.places?.event("ooh", 0.32, pos, 45); return; }
+    if (g === 1) { this.triggerCrowdCheer("gasp", 0.7, pan, pos); return; }
+    if (g === 2) this.triggerCrowdCheer("gasp", 1.05, pan, pos);
+    else this.triggerCrowdCheer("panic", 1.2, pan, pos);
+    this._crowdBurst = this._crowdBurstApplause = this._crowdChant = this._crowdChantHold = 0; // nobody goes on cheering
+    m.worry = 1;
+    m.hushFrom = t + (g === 2 ? 2 : 4.2);
+    m.hushTo = t + 27;
+  }
+
+  /** The driver is out and waves: breath comes back, then applause. No horns, nobody is celebrating. */
+  crowdRelief(intensity = 1, pan = 0) {
+    this.triggerCrowdCheer("relief", intensity, pan);
+  }
+
   /** Smoothly clear active crowd celebration bursts (on restart, replay entry, or menu exit). */
   stopCrowdCheer() {
+    const mood = this._crowdMood;
+    mood.hush = mood.worry = 0; mood.hushFrom = mood.hushTo = -1;
+    this.places?.clear();
     this._crowdBurst = 0;
     this._crowdBurstApplause = 0;
     this._crowdBurstDecay = 0.45;
@@ -2209,6 +2309,75 @@ export class EngineAudio {
       }
     } catch { /* guard browser/mock AudioListener quirks */ }
   }
+
+  /**
+   * Sounds of the crews and camps, once a frame. `list` holds pooled emitters `{active, kind, x, y, z, level, rate}`
+   * or arrays of them; nothing is copied or kept but the reference. `listener` ({x,y,z}) defaults to the camera of
+   * setListenerPose(). Kinds and what `rate` means:
+   *   siren (0..1 two-tone, 2 wail, 3 yelp; a second siren picks another type, a parked one falls silent),
+   *   diesel (to 0.5 idle, 1.1 full revs), fire, extinguisher, crane (0..1 speed of the boom), beeper and broom (tempo,
+   *   1 = normal), applause_driver, grill, radio.
+   * `level` 0..1 opens and closes the sound without a click; for a fire it is also the size of the flames.
+   */
+  setWorldEmitters(list, listener = null) {
+    if (!this.incident || !this.audible || this.still) return;
+    const own = listener && Number.isFinite(listener.x);
+    this._emitterLists[0] = list;
+    this.incident.emitters(
+      this._emitterLists, own ? listener.x : this._lx, own ? listener.y : this._ly, own ? listener.z : this._lz,
+      clamp(this.mix.crowd / MIX.crowd),
+    );
+  }
+
+  _readPos(pos) {
+    const e = this._ear;
+    if (Array.isArray(pos)) { e.x = pos[0]; e.y = pos[1]; e.z = pos[2]; }
+    else if (pos) { e.x = pos.x; e.y = pos.y; e.z = pos.z; }
+    return !!pos && Number.isFinite(e.x) && Number.isFinite(e.y) && Number.isFinite(e.z) ? e : null;
+  }
+
+  _worldEvent(kind, tag, severity, pos, speed, delay = 0) {
+    const sev = clamp(finite(severity, 0), 0, 1.5);
+    if (!this.audible || this.still || !(sev > 0.02)) return;
+    const p = this._readPos(pos);
+    const struct = crashStruct(tag, 2);
+    const t = this.ctx.currentTime;
+    if (this.incident) {
+      if (!p) {
+        if (kind === "tail") this.incident.ownTail(struct, sev, delay);
+        else this.incident.hit(struct, sev, speed, 0, this._lastCam === "cockpit" || this._lastCam === "helmet");
+        return;
+      }
+      // The player's own crash into the same thing already carries part of its voice
+      const near = Math.hypot(p.x - this._lx, p.y - this._ly, p.z - this._lz) < 25;
+      const k = kind === "collapse" && near && t - this._ownHitAt < 0.4 ? 0.6 : 1;
+      this.incident.at(kind, struct, sev * k, speed, p.x, p.y, p.z, this._lx, this._ly, this._lz, delay);
+      return;
+    }
+    if (kind === "tail") return;
+    let level = 1, pan = 0;
+    if (p) {
+      const dx = p.x - this._lx, dy = p.y - this._ly, dz = p.z - this._lz, d = Math.hypot(dx, dy, dz);
+      level = Math.min(1, 14 / Math.max(1, d));
+      pan = clamp((dx * this._lrx + dy * this._lry + dz * this._lrz) / Math.max(1, d), -0.85, 0.85);
+    }
+    if (sev * level > 0.04) this.impact(sev * level, 2, speed, pan);
+  }
+
+  /**
+   * Something that is not the player's car breaks at `pos` ({x,y,z} or [x,y,z]): a coach, tent, booth, table, grill,
+   * stand, fence or sign. `tag` is the collider or layout tag. Severity 0..1.5.
+   */
+  structureCrash(tag, severity, pos) { this._worldEvent("collapse", tag, severity, pos, 20); }
+
+  /** Another car crashes at `pos` into something with this tag ("armco", "concrete", "car" ...). */
+  worldCrash(tag, severity, pos, speed = 30) { this._worldEvent("hit", tag, severity, pos, finite(speed, 30)); }
+
+  /**
+   * Two to four seconds of settling metal, falling glass, a rolling wheel, drips and ticks at `pos` (null = around the
+   * player). Hard impact()s bring their own; calling this as well only tops it up.
+   */
+  crashTail(severity, pos = null, tag = "concrete") { this._worldEvent("tail", tag, severity, pos, 0, 0.1); }
 
   /** Spatialized 6-voice 3D HRTF / StereoPanner waveguide-shaped AI rival audio, overrun burble, exhaust pops & stereo pack-roar chorus (0 in Time Trial). */
   updateRivals(nearest = null, cameraArg = 0) {
@@ -3008,14 +3177,21 @@ export class EngineAudio {
     }
 
     const active = !!opts && !opts.silent;
+    // A stunned crowd. crowd-life's own `hush` decides when there is one; otherwise crowdIncident()'s timing does
+    const mood = this._crowdMood, clock = this.ctx ? this.ctx.currentTime : 0;
+    const wantHush = Number.isFinite(opts?.hush) ? clamp(opts.hush, 0, 1) : clock >= mood.hushFrom && clock < mood.hushTo ? 1 : 0;
+    mood.hush += (wantHush - mood.hush) * (1 - Math.exp(-dt / (wantHush > mood.hush ? 0.7 : 1.6)));
+    if (mood.hush < 0.002 && wantHush === 0) mood.hush = 0;
+    if (mood.worry > 0 && !(mood.hushTo > clock) && wantHush === 0) mood.worry = Math.max(0, mood.worry - dt / 14);
+    const talk = 1 - mood.hush;
     const gasp = active ? clamp(this._crowdGasp, 0, 1.4) : 0;
     const dismay = active ? clamp(this._crowdDismay, 0, 1.4) : 0;
     const panic = active ? clamp(this._crowdPanic, 0, 1.4) : 0;
-    const chant = active ? clamp(Math.max(this._crowdChant, finite(opts.chant, 0)), 0, 1.1) : 0;
+    const chant = active ? clamp(Math.max(this._crowdChant, finite(opts.chant, 0)), 0, 1.1) * talk : 0;
     // A collective gasp hushes the roar for a beat before the "ooh"
     const hush = 1 - 0.45 * Math.min(1, gasp) - 0.2 * Math.min(1, dismay);
-    const excite = active ? clamp(finite(opts.excite, 0) * hush, 0, 1.15) : 0;
-    const applause = clamp((active ? finite(opts.applause, 0) : 0) + this._crowdBurstApplause, 0, 1.2);
+    const excite = active ? clamp(finite(opts.excite, 0) * hush * (1 - 0.95 * mood.hush), 0, 1.15) : 0;
+    const applause = clamp((active ? finite(opts.applause, 0) * talk : 0) + this._crowdBurstApplause, 0, 1.2);
     const burst = clamp(this._crowdBurst, 0, 1.45);
     const prox = clamp(finite(opts?.proximity, burst > 0.05 ? 0.92 : 0.5), 0, 1);
     const react = Math.max(gasp, dismay, panic);
@@ -3033,6 +3209,13 @@ export class EngineAudio {
       return this._crowdVisual;
     }
     const t = this.ctx.currentTime;
+    if (this.places && !this.still) {
+      const stir = Math.max(excite, 0.7 * burst);
+      this.places.update(this._lx, this._ly, this._lz,
+        active ? clamp(0.62 + 0.35 * stir, 0, 1) * (1 - 0.93 * mood.hush) : 0, Math.max(mood.worry, mood.hush),
+        clamp(applause * 0.9, 0, 1), clamp((stir - 0.3) * 1.1, 0, 1) * talk, cockpit);
+      for (const radio of this._campRadios) radio.level = 1 - mood.hush;
+    }
     if (this.crowdWorklet) {
       const p = this.crowdWorklet.parameters;
       setParam(p, "excite", excite, t, 0.08);
@@ -3209,11 +3392,25 @@ export class EngineAudio {
     return mix;
   }
 
+  /** A heavy blow masks the engine for a moment. */
+  _duckEngine(dip, seconds, t) {
+    if (!this.engineDuck) return;
+    const duck = this.engineDuck.gain;
+    if (duck.cancelAndHoldAtTime) duck.cancelAndHoldAtTime(t);
+    else {
+      duck.cancelScheduledValues(t);
+      setParamAt(duck, duck.value, t, 0, 1);
+    }
+    rampLin(duck, clamp(dip, 0.5, 1), t + 0.004, 0, 1);
+    rampLin(duck, 1, t + seconds, 0, 1);
+  }
+
   /**
    * Material-aware multi-layer BeamNG vehicular crash synthesis (100% backward compatible with `impact(severity)`).
-   * Material codes: 0=RUBBER, 1=STEEL, 2=CONCRETE, 3=WOOD, 4=ROCK, 5=FOAM, 6=PLASTIC.
+   * Material codes: 0=RUBBER, 1=STEEL, 2=CONCRETE, 3=WOOD, 4=ROCK, 5=FOAM, 6=PLASTIC. `tag` names the struck object
+   * ("coach", "tent", "stand" ...) where the material alone would say too little.
    */
-  impact(severity, material = 2, speed = 15, pan = 0) {
+  impact(severity, material = 2, speed = 15, pan = 0, tag = null) {
     const sev = clamp(finite(severity, 0), 0, 1);
     if (!this.audible || !(sev > 0)) return;
     const ctx = this.ctx;
@@ -3222,6 +3419,15 @@ export class EngineAudio {
     const mat = rawMat >= 0 && rawMat <= 6 ? rawMat : 2;
     // Per-material 35 ms debounce + max 6 concurrent transient crash bursts
     if (t < this._impactMatAfter[mat]) return;
+    if (this.incident) {
+      this._impactMatAfter[mat] = t + 0.035;
+      this._ownHitAt = t;
+      const fast = clamp(finite(speed, 15), 0, 130);
+      this.incident.hit(crashStruct(tag, mat), sev * (0.86 + 0.5 * clamp(fast / 50)), fast, clamp(finite(pan, 0), -0.85, 0.85),
+        this._lastCam === "cockpit" || this._lastCam === "helmet");
+      if (mat <= 4 && sev > 0.48) this._duckEngine(1 - 0.42 * clamp((sev - 0.45) / 0.55, 0.25, 1), 0.16 + 0.22 * sev, t);
+      return;
+    }
     const prof = IMPACT_PROFILES[mat];
     const slot = this._claimSlot(this._impactSlots, t, prof.maxDur);
     if (slot < 0) return;
@@ -4070,10 +4276,11 @@ export class EngineAudio {
          brake = 0, camera = "chase", wetness = 0, eye = null, rate = 1, brakeHeat = null, wallProx = 0,
          damageAudio = null, extras = null) {
     if (!this.audible) {
-      this.resetMotion();
+      this.resetMotion(false, true);
       return;
     }
     const t = this.ctx.currentTime;
+    this.incident?.watch(t);
     const dt = clamp(finite(dtMs, 16.7), 2, 150);
     const dtSec = dt * 0.001;
     const playbackRate = clamp(finite(rate, 1), 0.2, 2.5);
@@ -4085,13 +4292,19 @@ export class EngineAudio {
         this.brakeHeat[2] = this.brakeHeat[3] = 0.14;
       }
     } else if (idle || state.tick < this.prevTick) {
-      this.resetMotion();
+      this.resetMotion(false, !(this.prevTick !== null && state.tick < this.prevTick));
       this.brakeHeat[0] = this.brakeHeat[1] = 0.18;
       this.brakeHeat[2] = this.brakeHeat[3] = 0.14;
     }
     this.prevTick = state.tick;
     const prevCam = this._lastCam;
     this._lastCam = camera;
+    if (this.worldAir && camera !== this._outsideCam) {
+      this._outsideCam = camera;
+      const [hz, level] = OUTSIDE[camera] || OUTSIDE_OPEN;
+      target(this.worldAir.frequency, Math.min(hz, nyquistCap(this.ctx)), t, 0.04);
+      target(this.worldLevel.gain, level, t, 0.04);
+    }
     const isHelmet = camera === "helmet";
     const cockpit = camera === "cockpit" || isHelmet;
     const tcam = camera === "tcam";
@@ -4269,7 +4482,7 @@ export class EngineAudio {
     const distGain = tv ? clamp(1 / (1 + Math.max(0, distance - 5.5) / 14.5), 0.085, 1.0) : 1.0;
     const distNorm = tv ? clamp((distance - 5.5) / 110, 0, 1) : 0;
     const tvRecede = tv ? fade(-toward, -6, 20) : 0;
-    target(this.distanceGain, distGain, t, 0.045);
+    target(this.distanceGain, this.carDead ? 0 : distGain, t, 0.045);
     if (this.distanceFilter) {
       const airAbsHz = tv
         ? clampHz(16500 * Math.exp(-Math.max(0, distance - 6) / 38) + 980, 1150, 17500, nyq)

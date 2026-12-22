@@ -12,8 +12,8 @@ import { PaceBook, deltaSeconds, referenceAt } from "./pace.js";
 import { Sim, STATUS, DT_MS } from "./sim.js";
 import { parseTrack, buildTrackMeshes, buildReferenceLine, Minimap, fnv1a64 } from "./track.js";
 import { Input, quantize, RIM_LOCK_DEG, OPTIMAL_MANUAL_SHIFT_RPM } from "./input.js";
-import { AIRaceManager, DEFAULT_RACE_SETTINGS, computeCircuitDrsZones, fetchAIGrid, buildLocalFallbackGrid } from "./ai-race.js";
-import { RaceReplayRecorder } from "./replay.js";
+import { AIRaceManager, CAR_MASS, DEFAULT_RACE_SETTINGS, computeCircuitDrsZones, fetchAIGrid, buildLocalFallbackGrid } from "./ai-race.js";
+import { RaceReplayRecorder, WorldLog } from "./replay.js";
 import { RuntimeBehaviorCollector } from "./behavior.js";
 import {
   buildLapLog,
@@ -28,7 +28,7 @@ import {
   fmtMs,
 } from "./lap.js";
 import * as lapApi from "./lap.js";
-import { inferCircuitBiome } from "./world-colliders.js";
+import { inferCircuitBiome, TOWN_WALL_AT, WORLD_LAYOUT_VERSION } from "./world-colliders.js";
 import { EngineAudio } from "./audio.js";
 import { setupSound } from "./sound-setup.js";
 import { buildCar, buildWheel } from "./car.js";
@@ -38,18 +38,26 @@ import { Crumple } from "./crumple.js";
 import { DestructionManager } from "./destruction.js";
 import { buildAmbience } from "./ambience.js";
 import { PitLaneManager, PIT_SERVICE_DURATION_SEC, PIT_WING_SWAP_SEC, needsWingRepair } from "./pit-lane.js";
-import { Lighting, applyWorldAtmosphere } from "./lighting.js";
+import { Lighting, WORLD_ATMO, applyWorldAtmosphere } from "./lighting.js";
 import { graphicsControls } from "./graphics.js";
 import { PostProcessPipeline } from "./postprocess.js";
 import { RaceEffects } from "./effects.js";
 import { CrowdLife } from "./crowd-life.js";
-import { buildCrowdZones, makeStandHit, probeCrowd, gradeCrash, EscalatingCooldown, HeldValue, NearMissWatch } from "./crowd-react.js";
+import {
+  buildCrowdZones, makeStandHit, makeCrashGrade, probeCrowd, gradeCrash, fireChance, GRADE,
+  EscalatingCooldown, HeldValue, NearMissWatch,
+} from "./crowd-react.js";
+import { WreckWatch, HELP, giveUpAfter, rolloverWait } from "./incidents.js";
+import { VehicleContacts } from "./vehicle-contact.js";
+import { RescueDirector } from "./rescue.js";
+import { CampLife } from "./camp-life.js";
 import { RackTrace, TelemetryHUD, driverWheelIndices } from "./telemetry.js";
 import { FanatecFFB } from "./ffb.js";
 import { CockpitFeel } from "./cockpit-feel.js";
 import { GamepadHaptics, DualSenseHaptics } from "./haptics.js";
 import { RaceEngineerDirector, ENGINEER_PRIORITY } from "./race-engineer.js";
 import { isHandheldPad, padGlyphs } from "./gamepad-profiles.js";
+import { loadMeter } from "./load-meter.js";
 import { addHidDevices, autoReconnectHid, hidDiagnostics, hidDump, hidVirtualPads, registerHidDevice } from "./hid-input.js";
 
 const $ = (id) => document.getElementById(id);
@@ -69,18 +77,15 @@ function setStatus(text, cls = "info") {
   $("statusText").className = cls;
   if (!document.body.classList.contains("loading")) {
     statusTimer = setTimeout(() => { $("status").hidden = true; }, cls === "bad" ? 6000 : 2300);
-  }
+  } else if (cls === "bad") loadMeter.stop();
 }
 
 // ---------------------------------------------------------------- bootstrap
-function loading(stage, text) {
+function loading(step, text) {
   setStatus(text);
-  const steps = $("loadStages").children;
-  for (let i = 0; i < steps.length; i++) steps[i].classList.toggle("lit", i < stage);
-  // Yield so the browser can paint a milestone before generating the meshes.
-  return new Promise(resolve => setTimeout(resolve, 18));
+  return loadMeter.start(step); // resolves once the page shows it: the step itself may block
 }
-setStatus("Loading simulation and circuit…");
+loading("data", "Loading simulation and circuit…");
 // Backstop: any unhandled async failure surfaces on the status line instead of
 // dying silently in the console.
 addEventListener("unhandledrejection", (e) => {
@@ -156,13 +161,14 @@ scene.background = new THREE.Color(0x0e1420); // Lighting owns bg/fog from frame
 scene.fog = new THREE.Fog(0x0e1420, 150, 480);
 const camera = new THREE.PerspectiveCamera(62, 1, 0.1, 2400);
 
-await loading(1, "Laying the track surface…");
+await loading("track", "Laying the track surface…");
 const trackGroup = buildTrackMeshes(track);
 scene.add(trackGroup);
 // Trackside dressing — trees, tire barriers, gantry, brake boards — all
 // seeded from the track hash so placement is deterministic per track.
-await loading(2, "Building the paddock and landscape…");
+await loading("assets", "Fetching the car and the mountains…");
 const [heroAssets, gisMountain] = await Promise.all([heroAssetsPromise, gisPromise]);
+await loading("land", "Building the paddock and landscape…");
 const ambience = buildAmbience(track, trackHash, { ...heroAssets, gis: gisMountain });
 scene.add(ambience);
 track.resetTrackEvolution?.();
@@ -215,7 +221,7 @@ if (ambience.userData.worldColliders?.length) {
   sim.registerColliders?.(ambience.userData.worldColliders);
 }
 
-await loading(3, "Preparing the AR-01…");
+await loading("car", "Preparing the AR-01…");
 let activeTeamLivery = resolveTeamLivery(storageGet("sttr-team-livery") || DEFAULT_TEAM_ID);
 const car = buildCar(activeTeamLivery, 1, false, true, heroAssets); // deformable body for crash denting
 scene.add(car);
@@ -336,19 +342,50 @@ destruction.setTeamPalette?.(activeTeamLivery.primaryHex, activeTeamLivery.accen
 let crowdLife = null;
 try {
   // A new seed every visit (presentation only: nothing here reaches the sim or lap verification)
-  crowdLife = new CrowdLife({ scene, ambience, THREE, effects, applyWorldAtmosphere, seed: (Date.now() >>> 0) || 1 });
+  crowdLife = new CrowdLife({ scene, ambience, THREE, effects, applyWorldAtmosphere, layout: ambience.userData.layout, track, seed: (Date.now() >>> 0) || 1 });
   if (crowdLife?.root && !crowdLife.root.parent) scene.add(crowdLife.root);
 } catch (err) {
   console.warn("[crowd-life] disabled:", err);
   crowdLife = null;
 }
+// The families at the RV camps and the emergency services. Both borrow their people from crowdLife, follow
+// its rules (presentation only, before Lighting so prewarm sees them) and may fail without taking the game down.
+const worldLayout = ambience.userData.layout ?? null;
+let campLife = null, rescue = null;
+if (crowdLife && worldLayout) {
+  const shared = { THREE, scene, ambience, layout: worldLayout, track, effects, crowdLife, applyWorldAtmosphere, seed: (Date.now() >>> 0) || 1 };
+  try {
+    campLife = new CampLife(shared);
+    if (campLife.root && !campLife.root.parent) scene.add(campLife.root);
+    crowdLife.relay = campLife; // the camps hear whatever the stands are told, also by the rescue crews
+  } catch (err) {
+    console.warn("[camp-life] disabled:", err);
+    campLife = null;
+  }
+  try {
+    rescue = new RescueDirector(shared);
+    if (rescue.root && !rescue.root.parent) scene.add(rescue.root);
+    rescue.prepare?.();
+    rescue.onCarFireOut = (index) => { if (index < 0) effects.suppressEngineFire?.(1); };
+  } catch (err) {
+    console.warn("[rescue] disabled:", err);
+    rescue = null;
+  }
+}
+destruction.setColliders?.(ambience.userData.worldColliders ?? [], worldLayout);
+const _landVel = new THREE.Vector3();
+ambience.userData.onSceneryLanded = (tag, pos, speed) => {
+  const k = Math.min(1, (speed || 0) / 14);
+  audio.structureCrash?.(tag, 0.25 + 0.6 * k, pos);
+  effects.emitDustCloud?.(pos, _landVel, 0.3 + 0.7 * k);
+};
 
 // APEX lighting core (cosmetic; auto = local clock; L cycles the five
 // conditions). Owns sky dome + sun disc, PMREM sky IBL, dynamic wet tarmac,
 // shadow-casting key light, hemisphere fill, exposure, and night headlights.
 // Constructed AFTER every scene mesh (car, wheels, track, ambience) so its
 // one-time shadow cast/receive traversal sees them all.
-await loading(4, "Setting up lighting and reflections…");
+await loading("light", "Setting up lighting and reflections…");
 const lighting = new Lighting(
   scene,
   car,
@@ -373,17 +410,31 @@ const _aiPatchPose = { pos: [0, 0, 0], yaw: 0, lift: 0, visible: true };
 // Pre-filtered chase-camera obstruction lists (trees + tall walls/grandstands/boulders + concrete pit walls).
 const chaseTreeColliders = [];
 const chaseSolidColliders = [];
+/** Movable solids by collider id, and every world collider by id (to know what was hit). */
+const _movableSolids = new Map();
+const _worldColliderById = new Map();
 {
   const allCol = ambience.userData.worldColliders;
   if (allCol && allCol.length) {
     for (let i = 0; i < allCol.length; i++) {
       const c = allCol[i];
-      if (c.kind === 3) {
+      _worldColliderById.set((c.id ?? i) >>> 0, c);
+      if (c.kind === 10 && (c.half?.[1] ?? 0) >= 1.25) {
+        const solid = { pos: [c.pos[0], c.pos[1], c.pos[2]], yaw: c.yaw, half: c.half, home: c };
+        _movableSolids.set((c.id ?? i) >>> 0, solid);
+        chaseSolidColliders.push(solid);
+      } else if (c.kind === 3) {
         chaseTreeColliders.push(c);
       } else if (c.kind === 2) {
         const hy = c.half?.[1] ?? 0;
         const maxPlan = Math.max(c.half?.[0] ?? 0, c.half?.[2] ?? 0);
-        if (hy >= 1.25) {
+        if (hy >= 1.25 && String(c.owner ?? "").startsWith("stand:")) {
+          // The rigid steps begin behind the front wall and its glass; the camera has to stay in front of those
+          const f = 1.1, sy = Math.sin(c.yaw || 0), cy = Math.cos(c.yaw || 0);
+          chaseSolidColliders.push({
+            pos: [c.pos[0] - sy * f, c.pos[1], c.pos[2] - cy * f], yaw: c.yaw, half: [c.half[0], c.half[1], c.half[2] + f],
+          });
+        } else if (hy >= 1.25) {
           chaseSolidColliders.push(c);
         } else if (hy >= 0.45 && maxPlan >= 6.0) {
           // Concrete pit wall + FIA debris catch-fence (~3.6 m visual occlusion height):
@@ -448,7 +499,7 @@ function ensureCanvasSize() {
 
 // ---------------------------------------------------------------- ghost (PB)
 // Different handling builds must never share records or stale sectors.
-const eventKey = `${trackHashHex}-${Sim.build}${wet ? "-wet" : ""}`;
+const eventKey = `${trackHashHex}-${Sim.build}-w${WORLD_LAYOUT_VERSION}${wet ? "-wet" : ""}`;
 const BEST_KEY = `sttr-best-${eventKey}`;
 const SECT_KEY = `sttr-sectors-${eventKey}`;
 let ghostSim = null;
@@ -714,9 +765,15 @@ const _crowdLifeCtx = {
   cockpit: false, racing: false, paused: false, playerPos: 0, totalCars: 0, cheer: 0,
   flagMode: 0, caution: false, leaderIsPlayer: false, rivals: null,
 };
+const MAX_CROWD_CARS = 4;
+const _crowdCars = new Float32Array(MAX_CROWD_CARS * 4); // [x, y, z, speed] of the nearest cars, for the turning heads
 const _crowdLifeRivals = Array.from({ length: 4 }, () => ({ pos: new THREE.Vector3(), speed: 0, d2: Infinity }));
 const _crowdLifeRivalsOut = [];
-const _clCrash = { pos: new THREE.Vector3(), severity: 0, colliderKind: -1, nearStand: false, devastating: false, byPlayer: true };
+const _clCrash = {
+  pos: new THREE.Vector3(), severity: 0, colliderKind: -1, nearStand: false, devastating: false, byPlayer: true,
+  level: GRADE.TAP, into: "", camp: -1,
+};
+const _clWreck = { pos: new THREE.Vector3(), level: 0 };
 const _clFire = { id: 0, pos: new THREE.Vector3(), radius: 3, durationSec: 30 };
 const _clOvertake = { pos: new THREE.Vector3(), gained: 1, toP1: false };
 const _clPosLost = { pos: new THREE.Vector3(), lost: 1 };
@@ -730,11 +787,16 @@ const _clAiPos = new THREE.Vector3();
 const _clUp = new THREE.Vector3(0, 1, 0);
 const _contactPos = new THREE.Vector3();
 const _contactNrm = new THREE.Vector3();
+const _contactDent = new THREE.Vector3();
 const _aiPrevSpin = new Float32Array(32);
 const _aiPrevDmg = new Float32Array(32);
-const _crowdZones = buildCrowdZones(track, ambience.userData.crowdStands, ambience.userData.raceDaySites?.fanZones);
+const _crowdZones = buildCrowdZones(track, ambience.userData.crowdStands, ambience.userData.raceDaySites?.fanZones, {
+  camps: ambience.userData.raceDaySites?.rvCamps, banks: worldLayout?.banks, rails: worldLayout?.railCrowds,
+});
+audio.setCrowdZones?.(_crowdZones); // stands, banks, fan zones and camps get voices of their own
 const _standHit = makeStandHit();
-const _crashGrade = { ignore: true, standCrash: false, smash: false, devastating: false };
+const _crashGrade = makeCrashGrade();
+const _struck = { owner: "", tag: "", mass: 0, broken: false, approach: 0 };
 const SMASH_STAND_OPTS = { stand: null };
 const SMASH_FANZONE_OPTS = Object.freeze({ seats: false, board: true, rail: true });
 const _crowdReact = {
@@ -742,7 +804,7 @@ const _crowdReact = {
   smashCd: new EscalatingCooldown(0.6), crashCd: new EscalatingCooldown(0.35),
   position: new HeldValue(0.5), leader: new HeldValue(0.8), nearMiss: new NearMissWatch(),
   leadCheerAfter: 0, dismayAfter: 0, prevCaution: false, cautionEdgeAt: -99,
-  prevOffTrack: false, offTrackGaspAfter: 0, standPos: 0, standTotal: 0, lastVisual: 0,
+  prevOffTrack: false, offTrackGaspAfter: 0, standPos: 0, standTotal: 0, lastVisual: 0, thanks: 0,
 };
 
 function resetCrowdReactions() {
@@ -760,7 +822,7 @@ function resetCrowdReactions() {
   r.prevOffTrack = false;
   r.offTrackGaspAfter = 0;
   r.standPos = r.standTotal = 0;
-  r.lastVisual = 0;
+  r.lastVisual = r.thanks = 0;
   _aiPrevSpin.fill(0);
   _aiPrevDmg.fill(0);
 }
@@ -769,12 +831,18 @@ function resetCrowdReactions() {
 // place and the timeline has been still for a moment (about 10 ms of work, never while driving).
 let _crowdSettleAt = Infinity;
 function resetCrowd(delayMs = 0) {
+  rescue?.reset(); // gives its people back before the crowd is cleared
+  campLife?.reset();
   crowdLife?.reset?.();
+  wreckWatch.reset();
+  _wreckSeen.clear();
+  vehicleContacts.reset();
+  takeBackCar();
   resetCrowdReactions();
   _crowdSettleAt = performance.now() + delayMs;
 }
 
-/** Advance the living crowd from the filled _crowdLifeCtx. */
+/** Advance the living crowd, the camps and the rescue crews from the filled _crowdLifeCtx. */
 function stepCrowdLife(dtSec, paused) {
   const c = _crowdLifeCtx;
   c.paused = paused;
@@ -782,7 +850,496 @@ function stepCrowdLife(dtSec, paused) {
     _crowdSettleAt = Infinity;
     crowdLife.settle?.(c, 600);
   }
-  crowdLife.update?.(paused ? 0 : dtSec, c);
+  const dt = paused ? 0 : dtSec;
+  crowdLife.update?.(dt, c);
+  campLife?.update(dt, c); // after crowdLife: what people hold follows the pose they have this frame
+  stepRescue(dt, c);
+
+  const ud = ambience.userData;
+  if (ud.setCrowdCars) {
+    c.carPos.toArray(_crowdCars, 0);
+    _crowdCars[3] = c.carSpeed;
+    let n = 1;
+    for (let i = 0; c.rivals && i < c.rivals.length && n < MAX_CROWD_CARS; i++, n++) {
+      c.rivals[i].pos.toArray(_crowdCars, 4 * n);
+      _crowdCars[4 * n + 3] = c.rivals[i].speed;
+    }
+    ud.setCrowdCars(_crowdCars, n);
+  }
+  const slots = crowdLife.clearSlots;
+  if (slots && ud.setCrowdClear) {
+    for (let k = 0; k < slots.length; k++) { const q = slots[k]; ud.setCrowdClear(q.x, q.y, q.z, q.r, q.amt, k); }
+  }
+  if (audio.setWorldEmitters) {
+    let n = 0;
+    n = gatherEmitters(rescue?.emitters, n);
+    n = gatherEmitters(campLife?.emitters, n);
+    n = gatherFires(n);
+    _worldEmitters.length = n;
+    audio.setWorldEmitters(_worldEmitters, camera.position);
+  }
+}
+const _worldEmitters = [];
+const _fireEmitters = Array.from({ length: 3 }, () => ({ active: false, kind: "fire", x: 0, y: 0, z: 0, level: 0, rate: 0 }));
+/** Fires that no crew's scene gives a sound to yet. */
+function gatherFires(n) {
+  const fires = effects.getWorldFires?.();
+  for (let i = 0, k = 0; fires && i < fires.length && k < _fireEmitters.length; i++) {
+    const f = fires[i];
+    if (!f.active) continue;
+    let told = false;
+    for (let j = 0; j < n && !told; j++) {
+      const e = _worldEmitters[j];
+      told = e.kind === "fire" && Math.hypot(e.x - f.pos.x, e.z - f.pos.z) < 8;
+    }
+    if (told) continue;
+    const e = _fireEmitters[k++];
+    e.active = true;
+    e.x = f.pos.x; e.y = f.pos.y + 0.6; e.z = f.pos.z;
+    e.level = Math.min(1, f.intensity ?? 1);
+    _worldEmitters[n++] = e;
+  }
+  return n;
+}
+function gatherEmitters(list, n) {
+  for (let i = 0; list && i < list.length; i++) if (list[i].active) _worldEmitters[n++] = list[i];
+  return n;
+}
+
+// ---------------------------------------------------------------- Wrecks and the emergency services
+const wreckWatch = new WreckWatch();
+const vehicleContacts = new VehicleContacts(8);
+const _dayHemi = new THREE.Color();
+const _rescueCtx = {
+  dayLight: new THREE.Color(1, 1, 1),
+  timeSec: 0, camPos: new THREE.Vector3(), camFwd: new THREE.Vector3(0, 0, -1), camFovDeg: 60, camAspect: 16 / 9,
+  carPos: new THREE.Vector3(), carQuat: new THREE.Quaternion(), carVel: new THREE.Vector3(), carUpY: 1, rivals: null,
+  racing: false, runOver: false, paused: false, isRace: false, fires: null,
+};
+const _rsWreck = {
+  pos: new THREE.Vector3(), normal: new THREE.Vector3(), severity: 0, level: 1,
+  fire: false, overturned: false, byPlayer: true, carIndex: -1, quat: new THREE.Quaternion(),
+};
+const _rsMoved = { byPlayer: true, carIndex: -1 };
+const _wreckSeen = new Map(), _rsPushed = { pos: null, yaw: 0, carIndex: -1, byPlayer: false };
+const _rsFire = { pos: new THREE.Vector3() };
+const _rsTouch = { pos: new THREE.Vector3(), normal: new THREE.Vector3(), severity: 0 };
+/** The player's entry in rescue.wreckPose while the crew has its hands, or its crane, on the car. */
+function heldPlayerCar() {
+  const list = rescue?.wreckPose;
+  for (let i = 0; list && i < list.length; i++) if (list[i].byPlayer && (list[i].active || list[i].removed)) return list[i];
+  return null;
+}
+const rescueHoldsCar = () => Boolean(rescue?.holdRespawn) || heldPlayerCar() !== null;
+function playerCarAbandoned() {
+  const list = rescue?.wreckPose;
+  for (let i = 0; list && i < list.length; i++) if (list[i].byPlayer && (list[i].driverOut || list[i].removed)) return true;
+  return false;
+}
+
+// Wrecks are drawn where the crew is holding them. Everything else (camera, sound, the crowd) keeps to the place
+// where the simulation left the car, so this comes last, just before the picture is drawn.
+let _carTaken = false;
+function showCar(on) {
+  if (_carTaken === !on) return;
+  _carTaken = !on;
+  // Its lamps must not disappear with it: another number of lights would recompile every material
+  if (!on && !carGivenUp) { _wreckCam.at.copy(car.position); lightWreck(); }
+  car.visible = on;
+  for (const w of wheelMeshes) w.visible = on;
+  if (on && !carGivenUp) lighting.setWorkLight?.();
+}
+const _emptySeats = new Set();
+/** The driver has climbed out of this car (or is back in it). */
+function emptySeat(model, empty) {
+  if (!model || _emptySeats.has(model) === empty) return;
+  if (empty) _emptySeats.add(model); else _emptySeats.delete(model);
+  model.userData.setEmptySeatShowcase?.(empty);
+  if (!empty) model.userData.setCockpitView?.(model === car && cameraMode === "cockpit");
+}
+/** Where the car is drawn: in the hands of the crew, or where it stands. Whatever hangs on it by a cable lets go first. */
+const _heldCar = { position: new THREE.Vector3(), quaternion: new THREE.Quaternion(), active: false };
+function followHeldCar() {
+  _heldCar.position.copy(car.position);
+  _heldCar.quaternion.copy(car.quaternion);
+  const held = !viewer && !!heldPlayerCar()?.active && !!rescue.applyWreckPose?.(_heldCar);
+  if (held && !_heldCar.active) destruction.letGo?.();
+  _heldCar.active = held;
+}
+function poseHeldWrecks() {
+  const list = rescue?.wreckPose;
+  if (!list || viewer || raceReplayViewer) { showCar(true); return; }
+  const mine = heldPlayerCar();
+  showCar(!mine?.removed);
+  let out = false;
+  for (let i = 0; i < list.length; i++) if (list[i].driverOut && list[i].byPlayer) out = true;
+  emptySeat(car, out);
+  if (mine?.active && !mine.removed && rescue.applyWreckPose?.(car)) {
+    for (const w of wheelMeshes) rescue.applyWreckPose(w);
+  }
+  if (!isLiveAiRace()) return;
+  for (let i = 0; i < list.length; i++) {
+    const w = list[i];
+    if (w.byPlayer || w.carIndex < 0) continue;
+    if (w.driverOut) emptySeat(aiRace.cars[w.carIndex]?.mesh, true);
+    if (w.removed) aiRace.removeWreck(w.carIndex);
+    else if (w.active) aiRace.setWreckPose(w.carIndex, w.pos, w.quat);
+  }
+}
+
+// ---- A car beyond driving: on your own the run is over, the recovery crew may have the car and the camera steps
+// back to watch them. R starts again at any time.
+let carGivenUp = false, _seatBeforeWreck = null;
+const _wreckCam = { yaw: 0, t: 0, at: new THREE.Vector3(), look: new THREE.Vector3() };
+function giveUpCar() {
+  carGivenUp = true;
+  frozen = true;
+  invalid = true;
+  _seatBeforeWreck = cameraMode;
+  cameraMode = document.body.dataset.cam = "chase";
+  snapCamera = snapLens = true;
+  syncVirtualMirrorVisibility();
+  syncOptions();
+  aimWreckCamera();
+  lightWreck();
+  setStatus("The marshals are with you. Press R to start again", "warn");
+}
+function takeBackCar() {
+  showCar(true);
+  for (const model of [..._emptySeats]) emptySeat(model, false);
+  lighting.setWorkLight?.();
+  if (!carGivenUp) return;
+  carGivenUp = false;
+  cameraMode = document.body.dataset.cam = _seatBeforeWreck ?? cameraMode;
+  _seatBeforeWreck = null;
+  snapCamera = snapLens = true;
+  syncVirtualMirrorVisibility();
+  syncOptions();
+}
+const WRECK_CAM_R = 11.5;
+/** The side with a clear view of the car, if possible from the road and near where the camera was looking from. */
+function aimWreckCamera() {
+  const solids = ambience.userData.worldColliders ?? [], ground = ambience.userData.sampleGroundHeight;
+  const at = _wreckCam.at.copy(car.position);
+  _wreckCam.look.copy(at);
+  const from = Math.atan2(camera.position.x - at.x, camera.position.z - at.z);
+  let road = Infinity, roadYaw = from;
+  for (const c of track.center) {
+    const dx = c[0] - at.x, dz = c[2] - at.z, d = dx * dx + dz * dz;
+    if (d < road) { road = d; roadYaw = d > 9 ? Math.atan2(dx, dz) : from; }
+  }
+  let best = -Infinity;
+  for (let k = 0; k < 24; k++) {
+    const yaw = from + (k * Math.PI) / 12, sx = Math.sin(yaw), sz = Math.cos(yaw);
+    let clear = 0;
+    for (let r = 3; r <= WRECK_CAM_R + 1; r += 0.8) {
+      const x = at.x + sx * r, z = at.z + sz * r, y = at.y + 0.6 + (r / WRECK_CAM_R) * 3.2;
+      if ((ground?.(x, z) ?? -Infinity) > y - 0.5) break;
+      if (solids.some((c) => {
+        const dx = x - c.pos[0], dz = z - c.pos[2], reach = c.half[0] + c.half[2] + 1;
+        if (Math.abs(dx) > reach || Math.abs(dz) > reach || y > (c.camTopY ?? c.pos[1] + c.half[1]) + 0.4) return false;
+        const cy = Math.cos(c.yaw || 0), sy = Math.sin(c.yaw || 0);
+        return Math.abs(dx * cy - dz * sy) < c.half[0] + 0.5 && Math.abs(dx * sy + dz * cy) < c.half[2] + 0.5;
+      })) break;
+      clear++;
+    }
+    const score = clear + 2.2 * Math.cos(yaw - roadYaw) + 0.8 * Math.cos(yaw - from);
+    if (score > best) { best = score; _wreckCam.yaw = yaw; }
+  }
+  _wreckCam.t = 0;
+}
+/** The crew's floodlight: up on a mast, a little to one side of where the camera looks from. */
+function lightWreck() {
+  const at = _wreckCam.at, yaw = _wreckCam.yaw + 0.75;
+  _camA.set(at.x + Math.sin(yaw) * 12, at.y + 7, at.z + Math.cos(yaw) * 12);
+  _camB.copy(at);
+  _camB.y += 0.6;
+  lighting.setWorkLight?.(_camA, _camB);
+}
+function placeWreckCamera(dtSec) {
+  _wreckCam.t += dtSec;
+  const yaw = _wreckCam.yaw + 0.16 * Math.sin(_wreckCam.t * 0.11), at = _wreckCam.at;
+  camera.position.set(at.x + Math.sin(yaw) * WRECK_CAM_R, at.y + 3.6, at.z + Math.cos(yaw) * WRECK_CAM_R);
+  const floor = ambience.userData.sampleGroundHeight?.(camera.position.x, camera.position.z);
+  if (Number.isFinite(floor)) camera.position.y = Math.max(camera.position.y, floor + 1.7);
+  camera.up.copy(_worldUp);
+  // Look after the car when the truck drives off with it, then back to the place
+  const away = _heldCar.active && !_carTaken ? _heldCar.position.distanceTo(at) : Infinity;
+  _wreckCam.look.lerp(away > 5 && away < 55 ? _heldCar.position : at, 1 - Math.exp(-1.6 * dtSec));
+  _camB.copy(_wreckCam.look);
+  _camB.y += 0.9;
+  camera.lookAt(_camB);
+}
+
+function stepRescue(dt, c) {
+  if (!rescue) return;
+  const r = _rescueCtx;
+  r.timeSec = c.timeSec;
+  r.camPos.copy(c.camPos);
+  r.camFwd.copy(c.camFwd);
+  r.camFovDeg = camera.fov;
+  r.camAspect = camera.aspect;
+  r.rivals = c.rivals;
+  r.carPos.copy(c.carPos);
+  r.carQuat.copy(car.quaternion);
+  // What a white sheet on the ground sends back: for things the crew spreads out that no lamp model lights
+  r.dayLight.copy(lighting.sun.color).multiplyScalar(lighting.sun.intensity * Math.max(0, WORLD_ATMO.uSunDir.value.y) * (1 - 0.64 * WORLD_ATMO.uNightDarken.value));
+  _dayHemi.copy(lighting.hemi.color).multiplyScalar(lighting.hemi.intensity * (1 - 0.7 * WORLD_ATMO.uNightDarken.value));
+  r.dayLight.add(_dayHemi).multiplyScalar(1 / Math.PI);
+  if (viewer || raceReplayViewer || !curr?.linVel) { r.carVel.set(0, 0, 0); r.carUpY = 1; }
+  else {
+    r.carVel.set(curr.linVel[0], curr.linVel[1], curr.linVel[2]);
+    r.carUpY = 1 - 2 * (curr.quat[0] * curr.quat[0] + curr.quat[2] * curr.quat[2]);
+  }
+  r.racing = c.racing;
+  r.runOver = Boolean(started && frozen && !viewer && !raceReplayViewer);
+  r.paused = c.paused;
+  r.isRace = isLiveAiRace();
+  r.fires = effects.getWorldFires?.() ?? null;
+  rescue.update(dt, r);
+  if (isLiveAiRace() && dt > 0) {
+    aiRace.setRescueCaution?.(rescue.caution);
+    aiRace.setObstacles?.(rescue.obstacles, dt);
+    // A wreck that somebody pushed further along: the crew must come to where it is now
+    for (let i = 0; i < aiRace.cars.length; i++) {
+      const c = aiRace.cars[i];
+      if (c.wreck !== 2 || c.wreckPosed || c.v > 0.3) continue;
+      const seen = _wreckSeen.get(c);
+      if (seen && Math.hypot(c.pos[0] - seen.x, c.pos[2] - seen.z) < 0.5) continue;
+      const at = seen ?? new THREE.Vector3();
+      at.set(c.pos[0], c.pos[1], c.pos[2]);
+      _wreckSeen.set(c, at);
+      if (!seen) continue;
+      _rsPushed.pos = at; _rsPushed.yaw = c.yaw; _rsPushed.carIndex = i;
+      rescue.notify("wreckMoved", _rsPushed);
+    }
+  }
+}
+
+const isFireSound = (e) => e.active && e.kind === "fire";
+
+/** Follow the player's car after a crash and call, step up or stand down the help it needs. */
+function stepWreckWatch(dt) {
+  if (viewer || drill || (pitMgr.state ?? "track") !== "track") return;
+  const upY = 1 - 2 * (curr.quat[0] * curr.quat[0] + curr.quat[2] * curr.quat[2]);
+  const crippled = (((sim.partFlags?.() ?? 0) >>> 10) & 0xf) !== 0 || (sim.damage(0) ?? 0) >= 0.7; // a wheel gone, or as good as destroyed
+  const what = wreckWatch.update(dt, curr.speed || 0, upY, crippled, Boolean(effects.isEngineFireActive?.()), lastThrottle > 0.1);
+  if (rescue && !isLiveAiRace() && wreckWatch.stuck > giveUpAfter(wreckWatch.overturned)) giveUpCar();
+  if (!what) return;
+  if (what === "moved") { rescue?.notify("carMoved", _rsMoved); return; }
+  const w = _rsWreck;
+  if (what === "sweep") w.pos.set(wreckWatch.pos[0], wreckWatch.pos[1], wreckWatch.pos[2]);
+  else w.pos.copy(car.position);
+  w.normal.set(wreckWatch.normal[0], wreckWatch.normal[1], wreckWatch.normal[2]);
+  w.severity = wreckWatch.severity;
+  w.level = what === "sweep" ? HELP.SWEEP : wreckWatch.level;
+  w.fire = wreckWatch.fire;
+  w.overturned = wreckWatch.overturned;
+  w.byPlayer = w.hasCar = what !== "sweep"; // for a sweep there is only litter, the car has driven on
+  w.carIndex = -1;
+  w.quat.copy(car.quaternion);
+  rescue?.notify("wreck", w);
+  if (what === "sweep") return;
+  _clWreck.pos.copy(w.pos);
+  _clWreck.level = w.level;
+  crowdLife?.notify?.("wreck", _clWreck);
+  if (what === "wreck" && rescue) {
+    setStatus(isLiveAiRace() ? "Help is on the way" : "Help is on the way. Press R to start again", "warn");
+    engineer.emitExternal?.("Are you okay? Stay in the car, help is on the way.", "engineer");
+  }
+}
+
+/** The car has been put back on the road: whoever came for it can go home. */
+function endPlayerWreck() {
+  if (wreckWatch.active) rescue?.notify("carMoved", _rsMoved);
+  wreckWatch.reset();
+  vehicleContacts.reset();
+  takeBackCar();
+}
+
+/** The car ran into a rescue vehicle. The push itself has already gone to the simulation. */
+function onRescueVehicleHit(hit) {
+  const t = _rsTouch;
+  t.pos.set(hit.x, hit.y, hit.z);
+  t.normal.set(hit.nx, 0, hit.nz);
+  t.severity = Math.min(1.5, hit.approach / 22);
+  rescue?.nudge?.(hit.index, hit.nx * -hit.approach, hit.nz * -hit.approach);
+  if (t.severity >= 0.16) effects.emitImpactBurst?.(t.pos, t.normal, t.severity, 1);
+  reactCrowdToCrash(t.pos, t.normal, t.severity, 9, true, null);
+}
+
+const _dentAt = new THREE.Vector3(), _dentDir = new THREE.Vector3(), _dentVel = new THREE.Vector3(), _dentQuat = new THREE.Quaternion();
+const _dentOpts = { vel: _dentVel, wheels: false };
+const _dentAfter = new Float64Array(32);
+/** Dent a rival. `n` points from what it hit towards the car, `along` is how far ahead of its middle it was struck. */
+function dentRival(index, severity, n, along, wreck) {
+  const c = aiRace.cars[index], now = performance.now() * 0.001;
+  if (!c?.mesh || !destruction.damageCar || severity < 0.35 || (!wreck && now < _dentAfter[index])) return;
+  _dentAfter[index] = now + 0.8;
+  _dentDir.set(n.x, 0, n.z).applyQuaternion(_dentQuat.copy(c.mesh.quaternion).invert());
+  if (_dentDir.lengthSq() < 1e-4) return;
+  _dentDir.normalize();
+  _dentAt.set(-Math.sign(_dentDir.x || 1) * 0.85, 0.25, Math.max(-2.2, Math.min(2.2, along - 2 * _dentDir.z)));
+  _dentVel.set(Math.sin(c.yaw || 0), 0, Math.cos(c.yaw || 0)).multiplyScalar(c.v || 0);
+  _dentOpts.wheels = wreck;
+  destruction.damageCar(c.mesh, severity, _dentAt, _dentDir, _dentOpts);
+}
+
+/** A rival's race has ended against the scenery (`ai_retired`), or its wreck has come to rest (`ai_stopped`). */
+function onAiIncident(ev) {
+  _contactPos.set(ev.pos[0], ev.pos[1] + 0.4, ev.pos[2]);
+  _contactNrm.set(ev.normal[0], ev.normal[1], ev.normal[2]);
+  if (ev.type === "ai_retired") {
+    effects.emitImpactBurst?.(_contactPos, _contactNrm, ev.severity, 1.4);
+    const d = camera.position.distanceTo(_contactPos);
+    if (d < 400) audio.worldCrash?.("armco", ev.severity, _contactPos, 18);
+    dentRival(ev.index, ev.severity, _contactNrm, 1.5, true);
+    reactCrowdToCrash(_contactPos, _contactNrm, Math.min(1.3, ev.severity), 9, false, null);
+    return;
+  }
+  if (ev.type !== "ai_stopped") return;
+  const w = _rsWreck;
+  w.pos.set(ev.pos[0], ev.pos[1], ev.pos[2]);
+  w.normal.copy(_contactNrm);
+  w.severity = ev.severity;
+  w.level = HELP.STOPPED;
+  w.fire = w.overturned = w.byPlayer = false;
+  w.hasCar = true;
+  w.carIndex = ev.index;
+  w.quat.setFromAxisAngle(_worldUp, aiRace.cars[ev.index]?.yaw ?? 0);
+  rescue?.notify("wreck", w);
+  _clWreck.pos.copy(w.pos);
+  _clWreck.level = w.level;
+  crowdLife?.notify?.("wreck", _clWreck);
+}
+
+// Objects the simulation has knocked out of place: the drawing follows them, and goes back when they do.
+const _displaced = new Map(); // id -> was it still moving when last drawn
+const _stillDisplaced = new Set();
+const _movedPos = new THREE.Vector3(), _movedQuat = new THREE.Quaternion();
+const _clMoved = { id: 0, pos: new THREE.Vector3() };
+function syncMovedObjects(list = sim.movedObjects?.()) {
+  destruction.syncMoved?.(list);
+  const n = list ? (list.count ?? list.length) : 0;
+  if (!n && !_displaced.size) return;
+  _stillDisplaced.clear();
+  for (let i = 0; i < n; i++) {
+    const m = list[i];
+    _stillDisplaced.add(m.id);
+    if (!m.awake && _displaced.get(m.id) === false) continue; // at rest where it was last drawn
+    const known = _displaced.has(m.id);
+    _displaced.set(m.id, !!m.awake);
+    _movedPos.set(m.pos[0], m.pos[1], m.pos[2]);
+    _movedQuat.set(m.quat[0], m.quat[1], m.quat[2], m.quat[3]);
+    ambience.userData.destructibleWorld?.setObjectPose?.(m.id, _movedPos, _movedQuat);
+    if (!known) { _clMoved.id = m.id; _clMoved.pos.copy(_movedPos); crowdLife?.notify?.("object_moved", _clMoved); }
+    const solid = _movableSolids.get(m.id);
+    if (solid) {
+      solid.pos[0] = m.pos[0]; solid.pos[1] = m.pos[1]; solid.pos[2] = m.pos[2];
+      solid.yaw = Math.atan2(2 * (m.quat[0] * m.quat[2] + m.quat[3] * m.quat[1]), 1 - 2 * (m.quat[0] * m.quat[0] + m.quat[1] * m.quat[1]));
+    }
+  }
+  if (_stillDisplaced.size === _displaced.size) return;
+  for (const id of _displaced.keys()) {
+    if (_stillDisplaced.has(id)) continue;
+    _displaced.delete(id);
+    ambience.userData.movables?.get(id)?.restore?.();
+    restoreSolid(id);
+  }
+}
+function restoreSolid(id) {
+  const solid = _movableSolids.get(id);
+  if (!solid) return;
+  solid.pos[0] = solid.home.pos[0]; solid.pos[1] = solid.home.pos[1]; solid.pos[2] = solid.home.pos[2];
+  solid.yaw = solid.home.yaw;
+}
+/** After destruction.reset(), which puts every drawn object back itself. */
+function forgetMovedObjects() {
+  for (const id of _displaced.keys()) restoreSolid(id);
+  _displaced.clear();
+  _nextReplayHit = _replayParts = 0;
+  _replayCaughtUp = false;
+}
+
+// A lap replay does to the world beside the road, and to the car, what the lap did: blow by blow, with the code of the
+// live car. After a jump everything is whole again and the earlier blows are put in place without noise or debris.
+let _nextReplayHit = 0, _replayParts = 0, _replayCaughtUp = false;
+const _replayHit = WorldLog.blankHit(), _replayState = Sim._blankState();
+function showReplayWorld(tape, dtSec) {
+  const log = tape.world, quiet = !_replayCaughtUp;
+  _replayCaughtUp = true;
+  while (log.hitTick(_nextReplayHit) <= tape.time) showReplayHit(log, _nextReplayHit++, tape, quiet);
+  syncMovedObjects(log.moved(tape.time));
+  destruction.update(tape.playing ? dtSec * tape.rate : 0, _impAudioCb, camera, car.position, car.quaternion);
+}
+function showReplayHit(log, i, tape, quiet) {
+  const ev = log.hit(i, _replayHit), s = tape.stateAt(log.hitTick(i), _replayState);
+  _impCarQuat.set(s.quat[0], s.quat[1], s.quat[2], s.quat[3]);
+  _impCarPos.set(0, SHELL_Y, 0).applyQuaternion(_impCarQuat);
+  _impCarPos.x += s.pos[0]; _impCarPos.y += s.pos[1]; _impCarPos.z += s.pos[2];
+  _impLinVel.set(s.linVel[0], s.linVel[1], s.linVel[2]);
+  _impAngVel.set(s.angVel?.[0] ?? 0, s.angVel?.[1] ?? 0, s.angVel?.[2] ?? 0);
+  if (ev.colliderKind < 0) {
+    if (quiet) destruction.settleCarParts(ev.flags, crumple);
+    else {
+      notifyDetachedWheels(_replayParts, ev.flags, s);
+      destruction.syncCarParts(ev.flags, _impCarPos, _impCarQuat, _impLinVel, _impAngVel, wheelMeshes, crumple, _impAudioCb, camera);
+    }
+    _replayParts = ev.flags;
+    return;
+  }
+  const struck = describeStruck(ev), remote = (ev.flags & 0x10) !== 0;
+  _impWorldPos.set(ev.worldPos[0], ev.worldPos[1], ev.worldPos[2]);
+  _impWorldNormal.set(ev.worldNormal[0], ev.worldNormal[1], ev.worldNormal[2]);
+  if (remote) { _impCarPos.copy(_impWorldPos); _impLinVel.copy(_impWorldNormal).multiplyScalar(-ev.approachSpeed); }
+  if (quiet) destruction.settleImpact(ev, _impCarPos, _impLinVel);
+  else {
+    destruction.handleImpact(ev, _impCarPos, _impCarQuat, _impLinVel, _impAngVel, remote ? null : _impAudioCb);
+    if (struck.tag) audio.structureCrash?.(struck.tag, Math.min(1.5, ev.approachSpeed / 22), _impWorldPos);
+  }
+  if (remote) return;
+  const soft = ev.colliderKind === 5 || ev.colliderKind === 6;
+  const give = ev.colliderKind === 10 && struck.mass > 0 ? Math.min(1, (2 * struck.mass) / (struck.mass + CAR_MASS)) : 1;
+  const sev = Math.min(1.5, Math.max(0.16, (ev.approachSpeed / 22) * give));
+  if (!quiet) audio.impact(sev, ev.material, ev.approachSpeed, Math.max(-0.85, Math.min(0.85, -ev.localPos[0] * 0.85)), struck.tag || null);
+  _impLocalNormal.copy(_impWorldNormal).applyQuaternion(_iq.copy(_impCarQuat).invert());
+  if (_impLocalNormal.lengthSq() > 1e-6) _impLocalNormal.normalize();
+  else _impLocalNormal.set(0, 0, -1);
+  if (!soft || ev.approachSpeed > 8) crumple.applyPointImpact(ev.localPos, _impLocalNormal, ev.approachSpeed * (soft ? 0.18 : give), ev.material);
+}
+// A replay borrows the car and the barriers of the run it interrupts: the damage to give back afterwards
+const _liveBlows = [], MAX_LIVE_BLOWS = 200;
+let _liveCar = null;
+function keepLiveBlow(ev) {
+  if (_liveBlows.length >= MAX_LIVE_BLOWS) return;
+  _liveBlows.push({
+    colliderId: ev.colliderId, colliderKind: ev.colliderKind, material: ev.material, flags: ev.flags, approachSpeed: ev.approachSpeed,
+    worldPos: [...ev.worldPos], worldNormal: [...ev.worldNormal], carPos: _impCarPos.clone(), carVel: _impLinVel.clone(),
+  });
+}
+/** Back from a replay to a run that goes on: what it had broken is broken again, on the car too. */
+function showLiveBreakage() {
+  crumple.restore(started ? _liveCar : null);
+  _liveCar = null;
+  lastPartFlags = started ? sim.partFlags?.() ?? 0 : 0;
+  destruction.settleCarParts(lastPartFlags);
+  if (!started || !sim.colliderBroken) return;
+  syncMovedObjects(sim.movedObjects?.());
+  for (const b of _liveBlows) destruction.settleImpact(b, b.carPos, b.carVel);
+  for (const id of ambience.userData.movables?.keys() ?? []) {
+    if (sim.colliderBroken(id)) ambience.userData.destructibleWorld?.settleObject?.(id, null, null);
+  }
+}
+
+/** What the physics says was struck, in the terms the crowd understands. */
+function describeStruck(ev) {
+  const c = _worldColliderById.get(ev.colliderId);
+  _struck.owner = c?.owner ?? "";
+  _struck.tag = c?.tag ?? "";
+  _struck.mass = c?.mass ?? 0;
+  _struck.broken = (ev.flags & 1) !== 0;
+  _struck.approach = ev.approachSpeed;
+  return _struck;
 }
 
 function beginCrowdRivals() {
@@ -842,6 +1399,8 @@ function startCrowdFire(pos, intensity, durationSec, wallNormal = null) {
   _clFire.radius = radius;
   _clFire.durationSec = durationSec;
   crowdLife?.notify?.("fire", _clFire);
+  _rsFire.pos.copy(pos);
+  rescue?.notify("fire", _rsFire);
   return id;
 }
 
@@ -851,11 +1410,12 @@ function startCrowdFire(pos, intensity, durationSec, wallNormal = null) {
  * reaction but let a clearly bigger follow-up hit escalate it. See crowd-react.js for the rules.
  * colliderKind: 0 tyres, 1 Armco/catch fence, 2 concrete wall, 5-7 breakable furniture, 9 car contact.
  */
-function reactCrowdToCrash(pos, normal, sev, colliderKind, byPlayer, impVel) {
+function reactCrowdToCrash(pos, normal, sev, colliderKind, byPlayer, impVel, struck = null) {
   if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(sev)) return;
   const tNow = performance.now() * 0.001;
   const near = crowdStandProbe(pos);
-  const g = gradeCrash(_standHit, normal, sev, colliderKind, byPlayer, _crashGrade);
+  const g = gradeCrash(_standHit, normal, sev, colliderKind, byPlayer, _crashGrade, struck);
+  if (byPlayer) wreckWatch.hit(pos, normal, sev, g.level, g.into);
   if (g.ignore) return; // scrapes, light taps and clipped signs: nobody in the stands notices
   if (byPlayer) _crowdReact.nearMiss.crash();
   const camD = camera.position.distanceTo(pos);
@@ -872,11 +1432,7 @@ function reactCrowdToCrash(pos, normal, sev, colliderKind, byPlayer, impVel) {
   // 2. Crowd audio from the driver's perspective
   const crashSev = byPlayer ? sev : sev * 0.75;
   if (crashSev >= 0.42 && (tNow >= _crowdReact.gaspAfter || crashSev > _crowdReact.lastGaspSev * 1.35)) {
-    const exposure = Math.max(_standHit.prox, byPlayer ? 0.55 : Math.max(0, 1 - camD / 120));
-    const k = Math.max(0.25, Math.min(1.3, (0.3 + 0.6 * crashSev) * (0.45 + 0.55 * exposure)));
-    const pan = crowdWorldPan(pos);
-    audio.triggerCrowdCheer?.("gasp", k, pan);
-    if (g.standCrash && crashSev >= 0.6) audio.triggerCrowdCheer?.("panic", Math.min(1.4, 0.55 + 0.5 * crashSev), pan);
+    audio.crowdIncident?.(byPlayer ? g.level : Math.min(g.level, GRADE.SERIOUS), pos, crowdWorldPan(pos));
     _crowdReact.gaspAfter = tNow + 1.6;
     _crowdReact.lastGaspSev = crashSev;
   }
@@ -889,14 +1445,24 @@ function reactCrowdToCrash(pos, normal, sev, colliderKind, byPlayer, impVel) {
     _clCrash.nearStand = g.standCrash;
     _clCrash.devastating = g.devastating;
     _clCrash.byPlayer = !!byPlayer;
+    _clCrash.level = g.level;
+    _clCrash.into = g.into;
+    _clCrash.camp = _standHit.camp;
     crowdLife?.notify?.("crash", _clCrash);
   }
 
-  // 4. Devastating hit into a stand: fire against the track side of the barrier
-  if (g.devastating && tNow >= _crowdReact.fireAfter) {
-    _crowdReact.fireAfter = tNow + 8;
+  // 4. Sometimes a fire: spilled fuel after a devastating hit, or a grill knocked over
+  const burns = tNow >= _crowdReact.fireAfter ? fireChance(g.level, sev, struck?.tag ?? "", !!struck?.broken) : 0;
+  if (burns > 0) _crowdReact.fireAfter = tNow + 8; // one roll per crash, not one per contact
+  if (burns > 0 && Math.random() < burns) {
     _clFirePos.copy(pos);
     if (normal) _clFirePos.addScaledVector(normal, 0.6);
+    const st = _standHit.stand;
+    if (st) {
+      // In front of the stand, never among the seats, however deep the car went in
+      const inside = (_clFirePos.x - st.x) * st.fx + (_clFirePos.z - st.z) * st.fz + 0.9;
+      if (inside > 0) { _clFirePos.x -= st.fx * inside; _clFirePos.z -= st.fz * inside; }
+    }
     const groundY = ambience.userData.sampleGroundHeight?.(_clFirePos.x, _clFirePos.z);
     if (Number.isFinite(groundY) && groundY < _clFirePos.y && _clFirePos.y - groundY < 3) _clFirePos.y = groundY;
     startCrowdFire(_clFirePos, Math.min(1.3, 0.55 + 0.45 * sev), 24 + 14 * Math.min(1.5, sev), normal);
@@ -1391,8 +1957,12 @@ const aiRace = new AIRaceManager(track, {
     const sev = Math.min(1.4, Math.max(0.18, ev.approachSpeed / 16));
     effects.emitImpactBurst?.(_contactPos, _contactNrm, ev.lightRub ? sev * 0.45 : sev, 1);
     // Wheel-to-wheel shunt with the player: the stands gasp (rubs are ignored)
-    if (!ev.lightRub) reactCrowdToCrash(_contactPos, _contactNrm, sev * 0.8, 9, true, null);
+    if (!ev.lightRub) {
+      reactCrowdToCrash(_contactPos, _contactNrm, sev * 0.8, 9, true, null);
+      dentRival(ev.index, sev * 0.8, _contactDent.copy(_contactNrm).negate(), 0, false);
+    }
   },
+  onIncident: onAiIncident,
   onRadio: (msg, src) => {
     if (engineer.emitExternal) engineer.emitExternal(msg, src);
     else showRaceRadio(msg, src);
@@ -1432,9 +2002,11 @@ const aiRace = new AIRaceManager(track, {
       }
       const myPos = myIdxLap >= 0 ? sRowsLap[myIdxLap].pos : 4;
       const aheadGapLap = myIdxLap > 0 ? Math.max(0, sRowsLap[myIdxLap].gapSec - sRowsLap[myIdxLap - 1].gapSec) : NaN;
-      const behindGapLap = (myIdxLap >= 0 && myIdxLap + 1 < sRowsLap.length) ? Math.max(0, sRowsLap[myIdxLap + 1].gapSec - sRowsLap[myIdxLap].gapSec) : NaN;
+      const behindGapLap = (myIdxLap >= 0 && myIdxLap + 1 < sRowsLap.length && !sRowsLap[myIdxLap + 1].retired) ? Math.max(0, sRowsLap[myIdxLap + 1].gapSec - sRowsLap[myIdxLap].gapSec) : NaN;
       engineer.recordLapGap?.(ev.lap ?? Math.max(1, (ev.nextLap ?? 2) - 1), aheadGapLap, behindGapLap);
       if (myPos <= 3) audio.triggerCrowdCheer?.("sector", myPos === 1 ? 0.95 : 0.72, 0);
+    } else if (ev.type === "last_call") {
+      setStatus(`${ev.home ? "The winner is home" : "The others are out"}. Your race ends in ${ev.seconds} s unless you drive on`, "warn");
     } else if (ev.type === "race_finished") {
       if (ev.lapMs > 0) {
         const lastSecIdx = sectorCount - 1;
@@ -1478,6 +2050,7 @@ const _pitSavedPos = new THREE.Vector3();
 const _pitSavedLook = new THREE.Vector3();
 let _prevPitLimiter = false;
 
+aiRace.setWorldColliders?.(ambience.userData.worldColliders ?? []); // where a wreck can and cannot come to rest
 const pitMgr = new PitLaneManager(ambience.userData.pitLane, {
   serviceEnabled: practice,
   onPitSpeeding: (_snap, speedKmh) => {
@@ -1687,6 +2260,8 @@ function renderPitHud(snap) {
   }
 }
 
+const setTextIfNew = (el, text) => { if (el.textContent !== text) el.textContent = text; };
+
 function renderRaceTower(force = false) {
   const showQuali = isQualifyingTower();
   const showRace = isLiveAiRace();
@@ -1735,14 +2310,7 @@ function renderRaceTower(force = false) {
     }
   }
 
-  // Record previous vertical positions for smooth FLIP overtake glides (zero innerHTML thrash)
-  const prevTops = new Map();
-  if (!force && rtListEl.children.length === rows.length) {
-    for (let i = 0; i < rtListEl.children.length; i++) {
-      const li = rtListEl.children[i];
-      prevTops.set(li.dataset.key, li.getBoundingClientRect().top);
-    }
-  }
+  const wasFull = !force && rtListEl.children.length === rows.length;
   const activeFocusId = (cameraMode === "tv" && showRace && tvFocusIdx >= 0 && aiRace.cars[tvFocusIdx])
     ? aiRace.cars[tvFocusIdx].profile?.id
     : (cameraMode === "tv" && showRace && tvFocusIdx === -1 && tvManualFocusIdx === -1 ? "__player__" : null);
@@ -1779,9 +2347,9 @@ function renderRaceTower(force = false) {
     entry.li.classList.toggle("you", !!r.isPlayer);
     entry.li.classList.toggle("ov-flash", now < entry.flashUntil);
     entry.li.classList.toggle("tv-focus", Boolean(activeFocusId && key === activeFocusId));
-    entry.pEl.textContent = String(r.pos);
-    entry.barEl.style.background = r.hexCss;
-    entry.codeEl.textContent = sanitizeName(r.code);
+    setTextIfNew(entry.pEl, String(r.pos));
+    if (entry.barHex !== r.hexCss) entry.barEl.style.background = entry.barHex = r.hexCss;
+    setTextIfNew(entry.codeEl, sanitizeName(r.code));
 
     // 3x 4px micro-sector dots (3=purple, 2=green, 1=yellow, 0=idle)
     const stArr = r.sectorStates;
@@ -1800,7 +2368,11 @@ function renderRaceTower(force = false) {
     }
 
     const inPit = r.isPlayer ? pitMgr.onPitAsphalt : Boolean(r.inPit);
-    if (inPit) {
+    if (r.retired) {
+      entry.badgeEl.hidden = false;
+      entry.badgeEl.className = "rtBadge out";
+      entry.badgeEl.textContent = "OUT";
+    } else if (inPit) {
       entry.badgeEl.hidden = false;
       entry.badgeEl.className = "rtBadge pit";
       entry.badgeEl.textContent = "PIT";
@@ -1818,27 +2390,27 @@ function renderRaceTower(force = false) {
 
     if (showQuali) {
       if (r.bestLapMs > 0) {
-        entry.gapEl.textContent = i === 0 ? fmtMs(r.bestLapMs) : `+${r.gapSec.toFixed(3)}`;
+        setTextIfNew(entry.gapEl, i === 0 ? fmtMs(r.bestLapMs) : `+${r.gapSec.toFixed(3)}`);
       } else {
-        entry.gapEl.textContent = "OUT";
+        setTextIfNew(entry.gapEl, "OUT");
       }
-      entry.deltaSpan.textContent = "";
+      setTextIfNew(entry.deltaSpan, "");
       entry.deltaSpan.className = "rtDelta";
     } else {
       const prevGap = i > 0 ? rows[i - 1].gapSec : 0;
       const valSec = rtGapMode === "int" ? Math.max(0, r.gapSec - prevGap) : r.gapSec;
-      entry.gapEl.textContent = i === 0 ? "LEAD" : `+${valSec.toFixed(1)}s`;
+      setTextIfNew(entry.gapEl, r.retired ? "\u2014" : i === 0 ? "LEAD" : `+${valSec.toFixed(1)}s`);
 
       const gridPos = r.isPlayer ? startGridSlot : (r.gridSlot != null ? r.gridSlot + 1 : null);
-      const gain = gridPos != null ? gridPos - r.pos : 0;
+      const gain = gridPos != null && !r.retired ? gridPos - r.pos : 0;
       if (gain > 0) {
-        entry.deltaSpan.textContent = `▲${gain}`;
+        setTextIfNew(entry.deltaSpan, `▲${gain}`);
         entry.deltaSpan.className = "rtDelta up";
       } else if (gain < 0) {
-        entry.deltaSpan.textContent = `▼${-gain}`;
+        setTextIfNew(entry.deltaSpan, `▼${-gain}`);
         entry.deltaSpan.className = "rtDelta dn";
       } else {
-        entry.deltaSpan.textContent = "";
+        setTextIfNew(entry.deltaSpan, "");
         entry.deltaSpan.className = "rtDelta";
       }
     }
@@ -1847,6 +2419,9 @@ function renderRaceTower(force = false) {
   }
 
   if (orderChanged) {
+    // Where each row stood, so that an overtake glides. Measured only now: a measurement makes the browser lay the page out
+    const prevTops = new Map();
+    if (wasFull) for (const li of rtListEl.children) prevTops.set(li.dataset.key, li.getBoundingClientRect().top);
     const frag = document.createDocumentFragment();
     for (let i = 0; i < rows.length; i++) {
       const r = rows[i];
@@ -1855,19 +2430,17 @@ function renderRaceTower(force = false) {
     }
     rtListEl.replaceChildren(frag);
     if (prevTops.size) {
-      for (let i = 0; i < rtListEl.children.length; i++) {
-        const li = rtListEl.children[i];
-        const oldTop = prevTops.get(li.dataset.key);
-        if (oldTop == null) continue;
-        const dy = oldTop - li.getBoundingClientRect().top;
-        if (Math.abs(dy) > 1) {
-          li.style.transition = "none";
-          li.style.transform = `translateY(${dy.toFixed(1)}px)`;
-          li.getBoundingClientRect();
-          li.style.transition = "";
-          li.style.transform = "";
-        }
+      const glide = [];
+      for (const li of rtListEl.children) {
+        const dy = (prevTops.get(li.dataset.key) ?? NaN) - li.getBoundingClientRect().top;
+        if (Math.abs(dy) > 1) glide.push([li, dy]);
       }
+      for (const [li, dy] of glide) {
+        li.style.transition = "none";
+        li.style.transform = `translateY(${dy.toFixed(1)}px)`;
+      }
+      if (glide.length) rtListEl.getBoundingClientRect(); // one layout for all of them
+      for (const [li] of glide) li.style.transition = li.style.transform = "";
     }
   }
 }
@@ -2174,6 +2747,7 @@ function renderRelativeBox(nowMs, currState, force = false) {
   const cars = aiRace.cars;
   for (let i = 0; i < cars.length && count < _relPool.length; i++) {
     const c = cars[i];
+    if (c.retired) continue;
     let dS = c.s - playerS;
     if (dS > halfLen) dS -= totalLen;
     else if (dS < -halfLen) dS += totalLen;
@@ -2324,7 +2898,12 @@ function cycleBroadcastFocus(dir = 1) {
   // Order: [null (Auto), -1 (Player), 0, 1, ..., nRivals-1]
   const totalStates = nRivals + 2;
   const curPos = tvManualFocusIdx === null ? 0 : (tvManualFocusIdx + 2);
-  const nextPos = (curPos + dir + totalStates) % totalStates;
+  let nextPos = (curPos + dir + totalStates) % totalStates;
+  // A car the truck has taken away is nothing to look at
+  const gone = (i) => raceReplayViewer ? ((_raceReplaySamplePool[i + 1]?.flags | 0) & 64) !== 0 : aiRace.cars[i]?.wreck === 3;
+  for (let n = 0; n < totalStates && nextPos >= 2 && gone(nextPos - 2); n++) {
+    nextPos = (nextPos + dir + totalStates) % totalStates;
+  }
   tvManualFocusIdx = nextPos === 0 ? null : (nextPos - 2);
   if (tvManualFocusIdx !== null) {
     tvFocusIdx = tvManualFocusIdx;
@@ -2415,6 +2994,7 @@ function computeProximityState(currState, ghostActive = false) {
   if (isLiveAiRace() && aiRace.cars.length) {
     const cars = aiRace.cars;
     for (let i = 0; i < cars.length; i++) {
+      if (cars[i].wreck === 3) continue; // taken away
       _evalProxTarget(cars[i].pos[0], cars[i].pos[2], cp[0], cp[2], ufx, ufz, urx, urz, maxR2);
     }
   } else if (ghostActive && ghostCurr?.pos) {
@@ -2485,6 +3065,7 @@ function drawProxRadar(nowMs, currState, ghostActive = false) {
   if (hasRivals) {
     for (let i = 0; i < cars.length; i++) {
       const c = cars[i];
+      if (c.wreck === 3) continue; // taken away
       const dx = c.pos[0] - cp[0], dz = c.pos[2] - cp[2];
       const dSq = dx * dx + dz * dz;
       if (dSq < nearestSq) nearestSq = dSq;
@@ -2561,6 +3142,7 @@ function drawProxRadar(nowMs, currState, ghostActive = false) {
   if (hasRivals) {
     for (let i = 0; i < cars.length; i++) {
       const c = cars[i];
+      if (c.wreck === 3) continue; // taken away
       const dx = c.pos[0] - cp[0], dz = c.pos[2] - cp[2];
       const dSq = dx * dx + dz * dz;
       if (dSq > maxR2) continue;
@@ -2675,24 +3257,26 @@ function onAIRaceFinished(standings) {
     const baseElapsed = Math.round(aiRace.raceElapsedMs);
     for (let i = 0; i < rows.length; i++) {
       const r = rows[i];
-      r._classTimeMs = r.finishTimeMs || (baseElapsed + Math.round((r.gapSec || 0) * 1000));
+      r._classTimeMs = r.retired ? Infinity : r.finishTimeMs || (baseElapsed + Math.round((r.gapSec || 0) * 1000));
       if (r.isPlayer) r._classTimeMs += Math.round(penSec * 1000);
     }
-    rows.sort((a, b) => a._classTimeMs - b._classTimeMs);
+    rows.sort((a, b) => (a._classTimeMs === b._classTimeMs ? a.pos - b.pos : a._classTimeMs - b._classTimeMs));
     const leadMs = rows[0]?._classTimeMs ?? baseElapsed;
     for (let i = 0; i < rows.length; i++) {
       rows[i].pos = i + 1;
-      rows[i].gapSec = Math.max(0, (rows[i]._classTimeMs - leadMs) * 0.001);
+      rows[i].gapSec = rows[i].retired ? 0 : Math.max(0, (rows[i]._classTimeMs - leadMs) * 0.001);
       if (rows[i].isPlayer && rows[i].finishTimeMs) rows[i].finishTimeMs = rows[i]._classTimeMs;
     }
   }
   const myRow = rows.find((r) => r.isPlayer);
-  const myPos = myRow?.pos ?? 1;
+  const myPos = myRow?.pos ?? 1, out = Boolean(myRow?.retired);
+  if (out) setStatus("");
   // Result-scaled finish reaction: a win erupts (horn + chant), a podium cheers, the rest applaud
-  if (myPos === 1) audio.triggerCrowdCheer?.("finish", 1.3, 0);
+  if (out) audio.triggerCrowdCheer?.("finish", 0.4, 0);
+  else if (myPos === 1) audio.triggerCrowdCheer?.("finish", 1.3, 0);
   else if (myPos <= 3) audio.triggerCrowdCheer?.("beat_ghost", 1.0, 0);
   else audio.triggerCrowdCheer?.("finish", Math.max(0.4, 0.75 - 0.03 * (myPos - 4)), 0);
-  _clCheck.win = myPos === 1;
+  _clCheck.win = myPos === 1 && !out;
   _clCheck.pos = myPos;
   crowdLife?.notify?.("checkered", _clCheck);
 
@@ -2707,7 +3291,7 @@ function onAIRaceFinished(standings) {
     }
   }
 
-  const bannerText = myPos === 1
+  const bannerText = out ? "DID NOT FINISH" : myPos === 1
     ? "CHECKERED FLAG · P1 VICTORY"
     : myPos <= 3
       ? `PODIUM · P${myPos}`
@@ -2722,8 +3306,8 @@ function onAIRaceFinished(standings) {
       cdEl.classList.remove("checkered", "launch", "go");
       cdEl.style.display = "none";
     }
-    const verdictText = myPos === 1 ? "RACE VICTORY · P1" : myPos <= 3 ? `PODIUM FINISH · P${myPos}` : `CHECKERED FLAG · P${myPos}`;
-    showMenu(verdictText, myPos === 1 ? "P1 at the flag — mega drive." : myPos <= 3 ? `P${myPos} podium finish.` : `P${myPos} at the checkered flag.`);
+    const verdictText = out ? "DID NOT FINISH" : myPos === 1 ? "RACE VICTORY · P1" : myPos <= 3 ? `PODIUM FINISH · P${myPos}` : `CHECKERED FLAG · P${myPos}`;
+    showMenu(verdictText, out ? "Your car did not reach the flag." : myPos === 1 ? "P1 at the flag — mega drive." : myPos <= 3 ? `P${myPos} podium finish.` : `P${myPos} at the checkered flag.`);
     if (launchRaceBtnEl) launchRaceBtnEl.hidden = true;
     if (watchRaceReplayEl) watchRaceReplayEl.hidden = raceReplayRec.getFrameCount() < 10;
     $("again").textContent = "Race again";
@@ -2745,7 +3329,7 @@ function onAIRaceFinished(standings) {
       const isFl = flId && (r.isPlayer ? flId === "__player__" : r.id === flId);
       const gTxt = i === 0
         ? (r.finishTimeMs ? fmtMs(r.finishTimeMs) : fmtMs(Math.round(aiRace.raceElapsedMs)))
-        : `+${r.gapSec.toFixed(2)}s`;
+        : r.retired ? "Retired" : `+${r.gapSec.toFixed(2)}s`;
       card.innerHTML = `<div class="pcTop"><span class="pcPos">P${r.pos}</span><span class="pcDelta ${dCls}">${dTxt}</span>${isFl ? '<span class="pcFl">FL</span>' : ""}</div><span class="pcName">${sanitizeName(r.name)}</span><span class="pcGap">${gTxt}</span>`;
       podiumWrap.appendChild(card);
     }
@@ -2768,7 +3352,7 @@ function onAIRaceFinished(standings) {
       const penTag = r.isPlayer && penSec > 0 ? `<span class="penTag">+${penSec.toFixed(0)}s PEN</span>` : "";
       const gapTxt = i === 0
         ? (r.finishTimeMs ? fmtMs(r.finishTimeMs) : fmtMs(Math.round(aiRace.raceElapsedMs)))
-        : `+${r.gapSec.toFixed(2)}s`;
+        : r.retired ? "Retired" : `+${r.gapSec.toFixed(2)}s`;
       tbody += `<tr${r.isPlayer ? ' class="you"' : ""}><td>P${r.pos}</td><td><span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${r.hexCss};margin-right:6px"></span>${sanitizeName(r.name)}${isFl ? '<span class="flTag">FL</span>' : ""}${penTag}</td><td>P${gPos}${dHtml}</td><td${isFl ? ' class="flCell"' : ""}>${bestTxt}</td><td style="text-align:right">${gapTxt}</td></tr>`;
     }
     tbody += `</tbody>`;
@@ -2797,7 +3381,7 @@ function onAIRaceFinished(standings) {
   // Unboxed 1.3 s Checkered-Flag Broadcast Banner (instantly skippable by Enter/Space/Esc/R/click!)
   clearTimeout(checkeredCooldownTimer);
   checkeredPendingOpen = openClassification;
-  showOverlay(bannerText, { color: myPos === 1 ? "#ffd038" : "#ffffff", hideAfterMs: 0 });
+  showOverlay(bannerText, { color: myPos === 1 && !out ? "#ffd038" : "#ffffff", hideAfterMs: 0 });
   $("countdown")?.classList.add("checkered");
   checkeredCooldownTimer = setTimeout(openClassification, 1300);
 }
@@ -2839,6 +3423,7 @@ let bestMs = pace.bestMs;
 let lastMs = null;
 let inputOverride = null; // test hook: (state) => RawInput
 let runTainted = false;   // true if inputOverride or external debug advance touched this run
+let rescueTouched = false; // the car ran into a rescue vehicle, which the referee cannot reproduce
 let debugHidRegistered = false; // true if debug __sttr.registerHidDevice was called
 let countdownMs = 0; // > 0 → standing start in progress
 let countdownTotalMs = 0; // initial countdown duration for synchronized 5-pod FIA lights
@@ -3170,8 +3755,10 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   syncFfbHighRatePump();
   prev = curr = drill && drill.start ? sim.state() : gridState(sim);
   if (drill) drill.previous = curr.lapProgress;
+  _liveBlows.length = 0;
   crumple.reset(); // restore the player car to pristine (undented)
   destruction.reset(); // reattach parts, restore barriers/boards/bollards, clear debris
+  forgetMovedObjects();
   car.userData.setWindscreenCrack?.(0);
   effects.reset();
   resetCrowd();
@@ -3256,6 +3843,7 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   prevDamage = sim.damage(0) ?? 0;  // warm starts can include earlier impacts
   ticks.clear();
   runTainted = !!inputOverride || debugHidRegistered;
+  rescueTouched = false;
   sessionMgr.clearLap();
   behavior.reset(!grid && !exercise && !practice ? sessionMgr.current?.sid : undefined);
   lapTrace = new DistanceTrace();
@@ -3517,11 +4105,7 @@ async function startAIRace({ qualifyingLapMs = null } = {}) {
   // Register AI car meshes into live PaintProbe before compile -> rich reflections & zero mid-drive WebGL hitches!
   // Compile with postFx._sceneRT + NoToneMapping (never bare ACESFilmic srgb compile which doubles shader count!)
   for (const m of aiRace._meshPool.values()) lighting.registerProbeReceivers?.(m);
-  if (postFxEnabled && postFx.enabled && typeof postFx.compileSceneAsync === "function") {
-    await postFx.compileSceneAsync(scene, camera);
-  } else {
-    renderer.compile(scene, camera);
-  }
+  await buildShaders([...aiRace._meshPool.values()]);
   $("lapLabel").textContent = "Race";
   $("again").textContent = "Restart race";
   towerRowsByKey.clear();
@@ -3541,6 +4125,13 @@ async function startAIRace({ qualifyingLapMs = null } = {}) {
 }
 function selectCamera(seat) {
   if (!CAMERA_SEATS.includes(seat)) return;
+  if (carGivenUp && !viewer && !raceReplayViewer) {
+    // The crew has the car: only a view from outside shows what is really there. The choice counts from the restart.
+    _seatBeforeWreck = seat;
+    storageSet("sttr-seat", seat);
+    setStatus(`${CAMERA_LABELS[seat]} camera after the restart. Press R to start again`);
+    return;
+  }
   cameraMode = seat;
   document.body.dataset.cam = cameraMode;
   if (!viewer && !raceReplayViewer) storageSet("sttr-seat", cameraMode);
@@ -3553,7 +4144,8 @@ function selectCamera(seat) {
   if (started && !viewer && !raceReplayViewer) setStatus("Camera · " + $("camTag").textContent);
 }
 function cycleCamera() {
-  selectCamera(CAMERA_SEATS[(CAMERA_SEATS.indexOf(cameraMode) + 1) % CAMERA_SEATS.length]);
+  const seat = carGivenUp && !viewer && !raceReplayViewer ? _seatBeforeWreck ?? cameraMode : cameraMode;
+  selectCamera(CAMERA_SEATS[(CAMERA_SEATS.indexOf(seat) + 1) % CAMERA_SEATS.length]);
 }
 function cycleLight() {
   if (wet) return setStatus("Rain session · Select Dry on the grid to change lighting");
@@ -3638,7 +4230,7 @@ function showMenu(reason = "Paused", message = "") {
   if (config.open || menu.open || !started) return;
   holdSession();
   document.body.classList.remove("cleanView");
-  $("resume").hidden = frozen;
+  $("resume").hidden = frozen && !carGivenUp; // the crew works on: one can go back to watching them
   $("watchLast").hidden = true;
   if (watchRaceReplayEl) watchRaceReplayEl.hidden = true;
   $("advanceTurn").hidden = true;
@@ -3663,7 +4255,7 @@ function leaveTrack() {
   syncOptions();
 }
 function startFirstRun() {
-  if (graphicsLost || started || config.open || menu.open) return;
+  if (document.body.classList.contains("loading") || graphicsLost || started || config.open || menu.open) return;
   audio.start();
   if (raceSettings.sessionMode === "ai_race") {
     if (raceSettings.raceFormat === "qualify_race") {
@@ -3851,7 +4443,7 @@ $("export").onclick = () => telemetry.exportCSV(trackHashHex);
 $("dismiss").onclick = $("closeConfig").onclick = () => config.close();
 menu.addEventListener("cancel", e => {
   if (graphicsLost) return e.preventDefault();
-  if (frozen) { e.preventDefault(); leaveTrack(); }
+  if (frozen && !carGivenUp) { e.preventDefault(); leaveTrack(); }
 });
 menu.addEventListener("close", () => { if (!viewer && !preparing) releaseSession(); });
 const glanceKeys = { left: false, right: false, back: false };
@@ -3952,6 +4544,7 @@ function handleBoxRequestPress() {
   return true;
 }
 addEventListener("keydown", e => {
+  if (document.body.classList.contains("loading")) return; // nothing to drive or set up yet
   // Live Cockpit Seat Ergonomics: Alt+ArrowUp/Down (seatY), Alt+ArrowLeft/Right (seatZ), Alt+BracketLeft/Right (seatPitch)
   if (e.altKey && !e.ctrlKey && !e.metaKey && started && !viewer && !raceReplayViewer && !config.open && !menu.open && !e.target.closest?.("input,textarea,select")) {
     if (e.code === "ArrowUp") { e.preventDefault(); setSeatErgo({ seatY: seatErgo.seatY + 0.005 }, true); return; }
@@ -4232,6 +4825,8 @@ const controls = reviewControls(track, guide, {
     resetBroadcastDirector();
     effects.reset();
     destruction.reset();
+    if (_displaced.size) campLife?.reset(); // its tables stand again
+    forgetMovedObjects();
     // Frame steps and short scrubs keep the people in the stands; longer jumps re-staff them
     if (jumpTicks < 1.5 * 400 && !crowdLife?.stats?.fires) resetCrowdReactions();
     else resetCrowd(150);
@@ -4300,8 +4895,9 @@ function exitReplay(race) {
   cameraMode = seat;
   effects.reset();
   destruction.reset();
+  forgetMovedObjects();
   resetCrowd();
-  crumple.reset();
+  showLiveBreakage(); // after the crowd: the camps hear here what is missing
   car.userData.setWindscreenCrack?.(0);
   _flatSpotAngle.fill(0);
   _flatSpotSev.fill(0);
@@ -4311,7 +4907,6 @@ function exitReplay(race) {
   _tearOffActive = false;
   _impactChroma = 0;
   postFx.setVisorState?.(0, 0, 0);
-  lastPartFlags = 0;
   lastCrackLevel = 0;
   cockpitFeel.reset();
   replayLatG = 0;
@@ -4331,6 +4926,7 @@ function exitReplay(race) {
     safeReset({ countdownMs: 3000 });
   } else if (fromMenu) {
     holdSession();
+    $("resume").hidden = frozen && !carGivenUp; // the replay ended the crew's work: nothing to go back to
     menu.showModal();
   } else {
     releaseSession();
@@ -4455,6 +5051,7 @@ function openRaceReplay() {
     mesh: c.mesh || null,
   }));
   const sampleCount = raceReplayRec.sampleAt(startTime, _raceReplaySamplePool);
+  _liveCar = crumple.save();
   raceReplayViewer = {
     playing: true,
     timeSec: startTime,
@@ -4478,6 +5075,7 @@ function openRaceReplay() {
   snapCamera = snapLens = true;
   effects.reset(); // the replay does not advance particles: leave no smoke or flames hanging
   destruction.reset();
+  forgetMovedObjects();
   resetCrowd();
   document.body.classList.add("reviewing", "racing");
   camera.clearViewOffset();
@@ -4520,10 +5118,14 @@ function exitRaceReplay() {
   document.body.classList.toggle("racing", started);
   cameraMode = seat;
   document.body.dataset.cam = cameraMode;
+  for (const c of aiRace.cars) if (c.wreck === 3 && c.mesh) c.mesh.visible = false; // taken away since
   audio.updateRivals?.(null);
   snapCamera = snapLens = true;
   resetBroadcastDirector();
+  destruction.reset();
+  forgetMovedObjects();
   resetCrowd();
+  showLiveBreakage();
   syncVirtualMirrorVisibility();
   syncOptions();
   if (fromMenu) {
@@ -4620,6 +5222,8 @@ async function watch(source, start = 0, { pick = false, pinned = -1, rival = nul
     }
     if (turnsDialog.open) turnsDialog.close();
     const rivalMeta = rival ? { name: rival.entry.name, rank: rival.rank ?? null, pubkey: rival.entry.pubkey } : null;
+    takeBackCar(); // so the replay does not take the camera of the abandoned car for the driver's choice
+    _liveCar = crumple.save();
     viewer = { recording, title, fromMenu, seat: cameraMode, rival: rivalMeta };
     // Start replays in FOM Broadcast TV mode for dramatic telemetry-linked review (restores viewer.seat on exit)
     cameraMode = "tv";
@@ -4959,9 +5563,14 @@ for (const [id, key] of padAssistPairs) {
 
 if ($("postFx")) {
   $("postFx").checked = postFxEnabled;
-  $("postFx").addEventListener("change", () => {
-    postFxEnabled = $("postFx").checked;
-    storageSet("sttr-postfx", String(postFxEnabled));
+  $("postFx").addEventListener("change", async () => {
+    const on = $("postFx").checked;
+    storageSet("sttr-postfx", String(on));
+    // Each way of drawing has its own shaders. The picture stays as it is until they are built
+    if (on !== postFxEnabled) await buildShaders(undefined, on && postFx.enabled).catch(() => {});
+    if ($("postFx").checked !== on) return; // changed back meanwhile
+    postFxEnabled = on;
+    setStatus(on ? "Post effects on" : "Post effects off");
   });
 }
 
@@ -5265,8 +5874,10 @@ async function refreshBoard(fresh = false) {
   try {
     const payload = await fetchLeaderboardPayload({ fresh });
     boardEntries = Array.isArray(payload?.entries) ? payload.entries : []; // keep everything the API returns
+    liveTrackHash = payload?.track ?? null;
     if (Number.isFinite(payload?.rotation?.nextRotationMs)) {
       serverNextRotationMs = payload.rotation.nextRotationMs;
+      serverRotationSeed = payload.rotation.seed ?? null;
       updateResetLabel();
     }
     if (myKeyHex === null) myKeyHex = await myPubkeyHex().catch(() => null);
@@ -5547,7 +6158,17 @@ function nextRotationMs(nowMs = Date.now()) {
   if (Number.isFinite(serverNextRotationMs) && serverNextRotationMs > nowMs) return serverNextRotationMs;
   return (Math.floor(nowMs / ROTATION_PERIOD_MS) + 1) * ROTATION_PERIOD_MS;
 }
+let serverRotationSeed = null; // the period the clock says it is; the circuit carries the one it was made for
+let liveTrackHash = null; // the circuit the board belongs to; a page left open over a rotation still drives the old one
 function updateResetLabel() {
+  if (!practice && liveTrackHash && liveTrackHash !== trackHashHex) {
+    resetEl.textContent = "the next circuit is live: reload the page";
+    return;
+  }
+  if (!practice && serverRotationSeed !== null && track.ext?.seed !== undefined && track.ext.seed < serverRotationSeed) {
+    resetEl.textContent = "new circuit due any time now";
+    return;
+  }
   const left = Math.max(0, nextRotationMs() - Date.now());
   const dd = Math.floor(left / 86400000);
   const hh = Math.floor((left % 86400000) / 3600000);
@@ -5715,14 +6336,15 @@ async function onLapComplete() {
     : null;
   const priorBestMs = bestMs;
   lastMs = Math.round(lapTicks * DT_MS);
-  const isPB = bestMs === null || lastMs < bestMs;
+  // A lap that touched a rescue vehicle cannot be checked, so it sets no best of any kind
+  const isPB = !rescueTouched && (bestMs === null || lastMs < bestMs);
   if (isPB) bestMs = lastMs;
   if (isQualifyingTower()) {
     aiRace.stepQualifyingTower?.(0, 1.0, lastMs);
     renderRaceTower(true);
   }
-  const beatRivalGhost = Boolean(sessionGhost && sessionGhost.lapTicks > 0 && lapTicks < sessionGhost.lapTicks);
-  const beatOwnGhost = Boolean(!sessionGhost && ghost && ghost.lapTicks > 0 && lapTicks < ghost.lapTicks);
+  const beatRivalGhost = Boolean(!rescueTouched && sessionGhost && sessionGhost.lapTicks > 0 && lapTicks < sessionGhost.lapTicks);
+  const beatOwnGhost = Boolean(!rescueTouched && !sessionGhost && ghost && ghost.lapTicks > 0 && lapTicks < ghost.lapTicks);
   let finishCheerKind = "finish";
   if (beatRivalGhost) {
     finishCheerKind = sessionGhostRank === 1 ? "record" : "beat_ghost";
@@ -5737,10 +6359,12 @@ async function onLapComplete() {
   crowdLife?.notify?.("checkered", _clCheck);
   const tier = earnedTier(lastMs);
   const prior = sectorBests;
-  commitMiniSectorBests(lapTicks);
+  if (!rescueTouched) commitMiniSectorBests(lapTicks);
   renderSectors(sectors);
-  sectorBests = sectors.map((t, i) => Math.min(t, prior[i] ?? Infinity));
-  storageSet(SECT_KEY, JSON.stringify(sectorBests));
+  if (!rescueTouched) {
+    sectorBests = sectors.map((t, i) => Math.min(t, prior[i] ?? Infinity));
+    storageSet(SECT_KEY, JSON.stringify(sectorBests));
+  }
   updateOpt();
   syncOptions();
   if (finishCheerKind === "record") {
@@ -5847,11 +6471,17 @@ async function onLapComplete() {
   };
   // Capture timing and log before yielding. A restart or return to the grid
   // during validation must never change the data sent or overwrite a new run.
-  const persisted = !isPB || await pace.save(log, trackHash);
+  const thisMs = lastMs, persisted = !isPB || await pace.save(log, trackHash);
+  const faster = !persisted && pace.bestMs !== null && pace.bestMs < thisMs; // driven in another tab
   syncOptions();
+  if (rescueTouched) {
+    report("You touched a rescue vehicle, so this lap does not count.", "warn");
+    refreshBoard();
+    return;
+  }
   if (practice) {
-    report(persisted ? (isPB ? "Ghost saved on this device." : "Your faster ghost is still selected.")
-      : "Ghost could not be saved to browser storage.", persisted ? "ok" : "warn");
+    report(persisted && isPB ? "Ghost saved on this device." : persisted || faster ? "Your faster ghost is still selected."
+      : "Ghost could not be saved to browser storage.", persisted || faster ? "ok" : "warn");
     refreshBoard();
     return;
   }
@@ -6397,7 +7027,7 @@ let fov = 62; // per-seat FOV, smoothed toward its target each frame
 let fovBase = 62;
 let fovDyn = 0;
 
-const coverage = broadcastPlan(track, guide);
+const coverage = broadcastPlan(track, guide, ambience?.userData?.city ? { heliHeight: 22, wallAt: TOWN_WALL_AT } : undefined);
 
 // Crash-deformation trigger (render-only). Two sources, preferring the
 // authoritative one:
@@ -6479,8 +7109,22 @@ function notifyDetachedWheels(prevMask, nextMask, currS) {
   }
 }
 
+const _kncPos = new THREE.Vector3(), _kncQuat = new THREE.Quaternion(), _kncVel = new THREE.Vector3(), _kncSpin = new THREE.Vector3();
+/** A coach that is shoved into a sign breaks the sign: seen and heard, but the car feels nothing of it. */
+function showKnockOns() {
+  const list = sim.secondaryImpacts?.();
+  for (let i = 0; list && i < list.length; i++) {
+    const ev = list[i], struck = describeStruck(ev);
+    _kncPos.set(ev.worldPos[0], ev.worldPos[1], ev.worldPos[2]);
+    _kncVel.set(-ev.worldNormal[0], -ev.worldNormal[1], -ev.worldNormal[2]).multiplyScalar(ev.approachSpeed);
+    destruction.handleImpact(ev, _kncPos, _kncQuat, _kncVel, _kncSpin, null);
+    if (struck.tag) audio.structureCrash?.(struck.tag, Math.min(1, ev.approachSpeed / 22), _kncPos);
+  }
+}
+
 /** Process authoritative ABI 1.6 impact events + part detachments + JBeam crush. */
 function detectImpact(prevS, currS) {
+  showKnockOns();
   const impacts = sim.impacts?.();
   if (impacts && impacts.length > 0) {
     // World pose matching poseGroup() (+SHELL_Y along car up) for seamless part handoff
@@ -6496,8 +7140,12 @@ function detectImpact(prevS, currS) {
 
     for (let i = 0; i < impacts.length; i++) {
       const ev = impacts[i];
+      if (ev.colliderKind === 9 && ev.approachSpeed < 0.5) continue; // leaning on another car, not hitting it
       const isBreakable = ev.colliderKind === 5 || ev.colliderKind === 6 || ev.colliderKind === 7;
       const isFrangible = ev.colliderKind === 5 || ev.colliderKind === 6;
+      const struck = describeStruck(ev);
+      // Something loose is felt by its weight: a folding table is a knock, a motorhome is a wall
+      const give = ev.colliderKind === 10 && struck.mass > 0 ? Math.min(1, (2 * struck.mass) / (struck.mass + CAR_MASS)) : 1;
 
       const cid = ev.colliderId ?? -1;
       const afterMs = _impactVisAfter.get(cid) ?? 0;
@@ -6508,12 +7156,13 @@ function detectImpact(prevS, currS) {
       _impactVisAfter.set(cid, nowMs + 28);
       _impactVisSpeed.set(cid, ev.approachSpeed);
 
-      const sev = Math.min(1.5, Math.max(0.16, ev.approachSpeed / 22));
+      const sev = Math.min(1.5, Math.max(0.16, (ev.approachSpeed / 22) * give));
       const pan = Math.max(-0.85, Math.min(0.85, -ev.localPos[0] * 0.85));
-      if (ev.colliderKind === 9 && audio.playCarContact) {
+      // Rubbing and nudging another car has its own short sound; a real crash into one crumples like any other
+      if (ev.colliderKind === 9 && ev.approachSpeed < 10 && audio.playCarContact) {
         audio.playCarContact(sev, ev.approachSpeed, pan, ev.approachSpeed < 4.6);
       } else {
-        audio.impact(sev, ev.material, ev.approachSpeed, pan);
+        audio.impact(sev, ev.material, ev.approachSpeed, pan, ev.colliderKind === 9 ? "car" : struck.tag || null);
       }
 
       _impWorldPos.set(ev.worldPos[0], ev.worldPos[1], ev.worldPos[2]);
@@ -6533,16 +7182,18 @@ function detectImpact(prevS, currS) {
       }
 
       if ((!isFrangible || ev.approachSpeed > 8.0) && !(ev.colliderKind === 9 && ev.approachSpeed < 4.6)) {
-        crumple.applyPointImpact(ev.localPos, _impLocalNormal, isFrangible ? ev.approachSpeed * 0.18 : ev.approachSpeed, ev.material);
+        crumple.applyPointImpact(ev.localPos, _impLocalNormal, ev.approachSpeed * (isFrangible ? 0.18 : give), ev.material);
       }
+      if (ev.colliderKind !== 9) keepLiveBlow(ev);
       if (!(ev.colliderKind === 9 && ev.approachSpeed < 4.6)) {
         destruction.handleImpact(ev, _impCarPos, _impCarQuat, _impLinVel, _impAngVel, _impAudioCb);
       }
       // Crowd: stand smashing / fire near grandstands + gasp/panic (car contact handled in onCarContact)
       if (ev.colliderKind !== 9) {
-        reactCrowdToCrash(_impWorldPos, _impWorldNormal, sev, ev.colliderKind, true, _impLinVel);
+        reactCrowdToCrash(_impWorldPos, _impWorldNormal, sev, ev.colliderKind, true, _impLinVel, struck);
+        if (struck.tag) audio.structureCrash?.(struck.tag, Math.min(1.5, ev.approachSpeed / 22), _impWorldPos);
       }
-      if (ev.colliderKind === 1 || ev.colliderKind === 2 || ev.colliderKind === 4) {
+      if ((ev.colliderKind === 1 || ev.colliderKind === 2 || ev.colliderKind === 4) && !struck.broken) {
         let barrierKind = 0;
         let scuffPos = _impWorldPos;
         let scuffNorm = _impWorldNormal;
@@ -7015,6 +7666,14 @@ function advance(dtMs, frameEndMs = Infinity) {
       const effLapProg = preStartWrap ? 0 : curr.lapProgress;
       advanceMiniSectors(effLapProg, lapElapsedTicks);
     }
+    // Rescue vehicles are not in the simulation's world, so touching one makes this run local only
+    if (rescue?.active && vehicleContacts.step(DT_MS / 1000, rescue.obstacles, curr, sim, onRescueVehicleHit)) {
+      if (!rescueTouched && !isLiveAiRace() && !carGivenUp) {
+        setStatus("you touched a rescue vehicle, so this lap will not count — press R to restart", "warn");
+        showOverlay("RESCUE VEHICLE HIT — lap will not count", { color: "var(--bad)", fontSize: "42px", hideAfterMs: 2000 });
+      }
+      runTainted = rescueTouched = true;
+    }
     detectImpact(prev, curr); // cosmetic crash denting; no sim coupling
 
     if (isLiveAiRace()) {
@@ -7045,20 +7704,23 @@ function advance(dtMs, frameEndMs = Infinity) {
       if (curr.pos[1] < fellOffY) {
         const stIdx = Math.max(0, Math.min(track.S - 1, Math.floor((curr.lapProgress || 0) * track.S)));
         const ctr = track.center[stIdx], tang = track.tangent[stIdx];
-        sim.setGridPose?.(ctr[0], ctr[1] + 0.5, ctr[2], Math.atan2(tang[0], tang[2]));
+        sim.setGridPose?.(ctr[0], ctr[1] + 0.86, ctr[2], Math.atan2(tang[0], tang[2]));
         prev = curr = sim.state();
+        endPlayerWreck();
         setStatus("Off-circuit recovery — back on track", "warn");
       } else {
         const qx = curr.quat[0], qz = curr.quat[2];
         const upY = 1 - 2 * (qx * qx + qz * qz);
         rolloverTicks = upY < 0.35 && curr.speed < 1.0 ? rolloverTicks + 1 : 0;
-        if (rolloverTicks > 800) {
+        if (rolloverTicks > rolloverWait(rescueHoldsCar(), true) * 400) {
+          const helped = rescueHoldsCar();
           rolloverTicks = 0;
           const stIdx = Math.max(0, Math.min(track.S - 1, Math.floor((curr.lapProgress || 0) * track.S)));
           const ctr = track.center[stIdx], tang = track.tangent[stIdx];
-          sim.setGridPose?.(ctr[0], ctr[1] + 0.5, ctr[2], Math.atan2(tang[0], tang[2]));
+          sim.setGridPose?.(ctr[0], ctr[1] + 0.86, ctr[2], Math.atan2(tang[0], tang[2]));
           prev = curr = sim.state();
-          setStatus("Rollover recovery — back on track", "warn");
+          endPlayerWreck();
+          setStatus(helped ? "The marshals have you back on your wheels" : "Rollover recovery — back on track", "warn");
         }
       }
       if (aiRace.phase === "finished") break;
@@ -7143,7 +7805,7 @@ function advance(dtMs, frameEndMs = Infinity) {
     const qx = curr.quat[0], qz = curr.quat[2];
     const upY = 1 - 2 * (qx * qx + qz * qz);
     rolloverTicks = upY < 0.35 && curr.speed < 1.0 ? rolloverTicks + 1 : 0;
-    if (rolloverTicks > 800) { // 2 s
+    if (rolloverTicks > rolloverWait(rescueHoldsCar(), false) * 400) {
       safeReset();
       setStatus("rolled over — respawned at the start line", "bad");
       break;
@@ -7282,8 +7944,9 @@ function drawRaceReplayFrame(now, dtMs) {
     const s = _raceReplaySamplePool[i + 1];
     const meta = rv.rivalMeta[i];
     const mesh = meta?.mesh;
+    const gone = ((s.flags | 0) & 64) !== 0; // the crew has it, or has taken it away
     if (mesh) {
-      mesh.visible = true;
+      mesh.visible = !gone;
       mesh.position.set(s.x, s.y + 0.30, s.z);
       mesh.quaternion.set(s.qx, s.qy, s.qz, s.qw);
       mesh.userData.setWheelPose?.(s.steer * 0.42, s.wSpin, (s.flags & 2) ? 0.7 : 0, lighting.wetness, s.speed);
@@ -7295,7 +7958,7 @@ function drawRaceReplayFrame(now, dtMs) {
       const fxR = 2 * (s.qx * s.qz + s.qw * s.qy);
       const fzR = 1 - 2 * (s.qx * s.qx + s.qy * s.qy);
       _aiPatchPose.yaw = Math.atan2(fxR, fzR);
-      _aiPatchPose.visible = Boolean(mesh);
+      _aiPatchPose.visible = Boolean(mesh) && !gone;
       aiContactPatches[i](_aiPatchPose, false, lighting.wetness);
     }
     const fSnap = _rrRivalFocusSnaps[i];
@@ -7306,13 +7969,15 @@ function drawRaceReplayFrame(now, dtMs) {
     fSnap.lockup = (s.flags & 4) ? 0.85 : 0;
     fSnap.spinning = (s.flags & 8) !== 0;
     fSnap.pitState = (s.flags & 1) ? "in_pit_lane" : "track";
-    _rrRivalFocusView.push(fSnap);
+    fSnap.retired = s.speed < 1;
+    _rrRivalFocusView.push(gone ? null : fSnap);
+    if (gone && tvManualFocusIdx === i) tvManualFocusIdx = null;
 
     const dot = _rrMinimapDots[i];
     dot.pos[0] = s.x; dot.pos[1] = s.y; dot.pos[2] = s.z;
     dot.hexCss = meta?.hexCss || "#fff";
     dot.code = meta?.code || `AI${i + 1}`;
-    _rrDotsActive.push(dot);
+    if (!gone) _rrDotsActive.push(dot);
   }
   for (let i = nRivals; i < aiContactPatches.length; i++) aiContactPatches[i].setVisible(false);
 
@@ -7547,6 +8212,7 @@ function drawRaceReplayFrame(now, dtMs) {
       const toward = -(dx * svx + dy * svy + dz * svz) * invD;
       const doppler = Math.max(0.72, Math.min(1.32, 343 / (343 - Math.max(-95, Math.min(95, toward)))));
       const pan = Math.max(-0.92, Math.min(0.92, (dx * rx + dy * ry + dz * rz) / Math.max(3.0, dist)));
+      if (s.rpm < 500 && s.speed < 0.5) continue; // a wreck: its engine is off, or the car is gone
       const sBrake = (s.flags & 2) ? 0.85 : 0;
       const sRpm = s.rpm > 800 ? s.rpm : (1100 + s.speed * 185);
       slot.id = i === 0 ? "__player__" : (rv.rivalMeta[i - 1]?.id || rv.rivalMeta[i - 1]?.code || `rr_${i}`);
@@ -7802,7 +8468,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     }
     car.userData.updateSuspension?.(_wheelLocals, null);
   }
-  updateShadow(wheelMeshes, curr.tick === 0, lighting.wetness);
+  updateShadow(wheelMeshes, curr.tick === 0 || heldPlayerCar() !== null, lighting.wetness);
 
   // Pit-entry warning klaxon on rising edge of pitMgr.inPitZone + 10-person pit crew 4-corner sync, stereo air guns & N2 puffs!
   const inPitZoneNow = started && !viewer && Boolean(pitMgr.inPitZone);
@@ -7988,7 +8654,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _prevDrsActive = drsActive;
   }
 
-  const aiYellowNow = Boolean(isLiveAiRace() && (aiRace.spotterState?.yellowAhead || aiRace.vsc?.active));
+  const aiYellowNow = Boolean(isLiveAiRace() && (aiRace.spotterState?.yellowAhead || aiRace.vsc?.active))
+    || (rescue?.caution?.level ?? 0) > 0;
   const flagMode = (frozen && !invalid && !drill) ? 3
     : (lastOffTrack || invalid || aiYellowNow) ? 2
       : (lighting.wetness > 0.35 || wet) ? 1 : 0;
@@ -8231,7 +8898,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
           if (Math.abs(dx0) > maxR || Math.abs(dz0) > maxR) continue;
           const topY = c.camTopY !== undefined ? c.camTopY : (cp[1] + (ch[1] || 2));
           if (nomY > topY + 1.6) continue;
-          const cy = Math.cos(-(c.yaw || 0)), sy = Math.sin(-(c.yaw || 0));
+          const cy = Math.cos(c.yaw || 0), sy = Math.sin(c.yaw || 0); // local +X = (cos yaw, 0, -sin yaw)
           const ox = dx0 * cy - dz0 * sy;
           const oz = dx0 * sy + dz0 * cy;
           const rlx = ux * cy - uz * sy;
@@ -8265,7 +8932,9 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       }
     }
     const maxPull = Math.max(0.01, baseDist - solidMinDist);
-    const targetLift = Math.min(1, targetPull / maxPull) * 0.55;
+    const pullShare = Math.min(1, targetPull / maxPull);
+    // With something solid right behind the car (backed into a stand or a wall) the camera looks down over it
+    const targetLift = pullShare * 0.55 + Math.max(0, pullShare - 0.5) ** 2 * 4;
     if (wasSnap) {
       chaseCanopyPull = targetPull;
       chaseCanopyLift = targetLift;
@@ -8318,6 +8987,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     if (Math.abs(chasePitchKick) > 1e-5) camera.rotateX(chasePitchKick);
     const totalChaseRoll = chaseRoll + chaseShakeRoll + (stable ? 0 : -(feel.kerbRollShock || 0) * 0.22 + microRoll);
     if (Math.abs(totalChaseRoll) > 1e-4) camera.rotateZ(totalChaseRoll);
+    if (carGivenUp) placeWreckCamera(dtSec);
   } else if (cameraMode === "cockpit" || cameraMode === "helmet") {
     _cockpitErgo.seatY = seatErgo.seatY;
     _cockpitErgo.seatZ = seatErgo.seatZ;
@@ -8466,6 +9136,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       for (let i = 0; i < aiRace.cars.length; i++) {
         if (i === tvFocusIdx) continue;
         const rc = aiRace.cars[i];
+        if (rc.wreck === 3) continue; // taken away
         const dx = rc.pos[0] - fxPos.x, dz = rc.pos[2] - fxPos.z;
         const dSq = dx * dx + dz * dz;
         if (dSq < bestSq) { bestSq = dSq; nearestTvRival = rc; }
@@ -8680,7 +9351,14 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
 
   crumple.setSpeed?.(idle ? 0 : curr.speed);
   crumple.update(dtSec);
-  if (!viewer) destruction.update(idle ? 0 : dtSec, _impAudioCb, camera, car.position, car.quaternion);
+  // The run may be over, but what is still in the air comes down and the wreck goes on smoking
+  const aftermath = carGivenUp && !viewer && running();
+  followHeldCar();
+  const tape = viewer?.recording.tape;
+  ambience.userData.breakageRate = !tape ? 1 : tape.playing ? tape.rate : 0;
+  if (tape) showReplayWorld(tape, dtSec);
+  else syncMovedObjects();
+  if (!viewer) destruction.update(idle && !aftermath ? 0 : dtSec, _impAudioCb, camera, _heldCar.position, _heldCar.quaternion);
   const zFront = sim.zoneDamage?.(0) ?? 0;
   const zHalo = sim.zoneDamage?.(9) ?? 0;
   const crackTarget = Math.min(1, Math.max(0, (Math.max(zFront, zHalo * 1.18) - 0.28) / 0.52));
@@ -8746,7 +9424,10 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     c.rivals = isLiveAiRace() && _crowdLifeRivalsOut.length ? _crowdLifeRivalsOut : null;
     stepCrowdLife(dtSec, crowdPaused);
   }
-  if (!idle && !viewer) stepParkedCarFire(dtSec, curr.speed || 0);
+  if (!idle && !viewer) {
+    stepParkedCarFire(dtSec, curr.speed || 0);
+    stepWreckWatch(dtSec);
+  }
   if (_hasCamPrev && dtSec > 0.0005 && dtSec < 0.25) {
     const invDt = 1 / dtSec;
     const vx = (camera.position.x - _camPrevPos.x) * invDt;
@@ -8908,6 +9589,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
         _aiPrevSpin[i] = sp;
         _aiPrevDmg[i] = dmg;
         if (rc.pitPhase && rc.pitPhase !== "track") continue;
+        if (rc.retired && rc.v < 1) continue; // a wreck at rest: rescue looks after it
         offerCrowdRival(rc.pos[0], rc.pos[1], rc.pos[2], rc.v);
       }
       endCrowdRivals();
@@ -8994,6 +9676,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   _effectsParams.throttle = lastThrottle;
   _effectsParams.gear = gearNow;
   _effectsParams.offTrack = visualOffTrack;
+  _effectsParams.onPit = pitMgr.onPitAsphalt;
   _effectsParams.wetness = lighting.wetness;
   _effectsParams.sim = sim;
   _effectsParams.frozen = idle;
@@ -9028,7 +9711,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       _scrapeWorldPos.y -= 0.22;
     }
     _damagePlumes.scrapeWorldPos = _scrapeWorldPos;
-    effects.updateDamagePlumes?.(idle ? 0 : dtSec, car.position, car.quaternion, _carLinVelVec, _damagePlumes);
+    effects.updateDamagePlumes?.(idle && !aftermath ? 0 : dtSec, _heldCar.position, _heldCar.quaternion, _carLinVelVec, _damagePlumes);
   }
 
   const runningTicks = viewer ? sim.time : drill ? ticks.length : frozen ? sim.lapTimeTicks() || ticks.length : ticks.length;
@@ -9078,7 +9761,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
         raceGapAheadNow = Math.max(0, myR.gapSec - aR.gapSec);
         aheadCodeNow = aR.code || "";
       }
-      if (myIdx + 1 < sRows.length) {
+      if (myIdx + 1 < sRows.length && !sRows[myIdx + 1].retired) {
         const bR = sRows[myIdx + 1];
         raceGapBehindNow = Math.max(0, bR.gapSec - myR.gapSec);
         behindCodeNow = bR.code || "";
@@ -9335,6 +10018,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     postFx.setVisorState?.(_visorSpray, _visorGrime, _tearOffActive ? _tearOffProgress : 0);
   }
 
+  poseHeldWrecks();
   trackGroup.userData.reflectSurface(renderer, scene, camera, curr.lapProgress, lighting.wetness, timeSec);
   scene.userData.apexLatG = liveLatG;
   const exposure = (lighting.currentExposure ?? 1.05) * photo.exposure;
@@ -9465,8 +10149,14 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _audioExtras.manualShift = manualShiftNow;
     _audioExtras.camVel = _camVel;
     _audioExtras.camRight = audioCamRight;
+    // Its driver has climbed out, or the truck has taken it away: no engine and no steam from an empty spot
+    const carDead = !viewer && curr.speed < 1 && playerCarAbandoned();
+    audio.carDead = carDead;
+    // Steam lasts as long as the coolant, fire noise as long as the flames; at a rescue the scene itself plays the fire
+    const steam = carDead ? 0 : viewer ? radDmg : effects.steamLeft(radDmgL, radDmgR);
+    const burning = viewer || (effects.isEngineFireActive() && !(carGivenUp && rescue?.emitters.some(isFireSound)));
     audio.setDamageState?.(
-      idle ? 0 : scrapeInt, radDmg, engDmg, idle ? 0 : curr.speed,
+      idle || carDead ? 0 : scrapeInt, steam, burning ? engDmg : Math.min(engDmg, 0.7), idle ? 0 : curr.speed,
       isCockpitLike(cameraMode) ? 1 : cameraMode === "tcam" ? 0.35 : 0
     );
     audio.update(curr, lastThrottle, sim, dtMs, idle, visualOffTrack, lastBrake,
@@ -9627,6 +10317,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       }
     }
     _crowdReact.prevOffTrack = Boolean(visualOffTrack);
+    const hush = crowdLife?.hush ?? 0; // a bad wreck: people stop cheering, stand still and watch
     const cautionCalm = visualOffTrack || raceCaution;
     // Caution never silences the stands: they murmur, then settle (gasps/groans ride on top)
     _crowdParams.excite = cautionCalm
@@ -9634,7 +10325,17 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       : Math.min(1.05, liveExcite);
     _crowdParams.applause = cautionCalm ? Math.min(0.12, liveApplause * 0.25) : Math.min(0.95, liveApplause);
     _crowdParams.chant = cautionCalm ? 0 : crowdChant;
-    _crowdParams.proximity = Math.max(bestProx, frozen && started ? 0.94 : 0.25);
+    if (hush > 0) {
+      _crowdParams.excite *= 1 - hush;
+      _crowdParams.applause *= 1 - hush;
+      _crowdParams.chant *= 1 - hush;
+    }
+    _crowdParams.hush = hush;
+    const thanks = crowdLife?.applause ?? 0; // the driver has climbed out
+    if (thanks > 0) _crowdParams.applause = Math.max(_crowdParams.applause, thanks);
+    if (thanks > 0.05 && !(_crowdReact.thanks > 0.05)) audio.crowdRelief?.(1, bestPan);
+    _crowdReact.thanks = thanks;
+    _crowdParams.proximity = Math.max(bestProx, frozen && started && !carGivenUp ? 0.94 : 0.25);
     _crowdParams.pan = bestPan;
     _crowdParams.cockpit = started && !photo.active && isCockpitLike(cameraMode) ? 1 : 0;
     // True signed physical Doppler shift when screaming past packed grandstands
@@ -9642,7 +10343,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _crowdParams.silent = !started || !!viewer || (audio.still && !frozen);
     const crowdVisual = audio.updateCrowd?.(_crowdParams, dtSec) ?? 0;
     _crowdReact.lastVisual = crowdVisual;
-    ambience.userData.setCrowdCheer?.(cautionCalm ? crowdVisual * 0.45 : crowdVisual);
+    const cheer = cautionCalm ? crowdVisual * 0.45 : crowdVisual;
+    ambience.userData.setCrowdCheer?.(cheer + (-0.9 - cheer) * hush);
   }
 
   // ---- HUD
@@ -9729,6 +10431,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       let yCnt = 0;
       for (let i = 0; i < aiRace.cars.length && yCnt < _minimapYellowPool.length; i++) {
         const rc = aiRace.cars[i];
+        if (rc.retired && rc.v < 1) continue;
         if (rc.spinTimer > 0.05 || (rc.pitPhase === "track" && rc.v < 8 && aiRace.phase === "racing" && aiRace.raceElapsedMs > 4000)) {
           const yz = _minimapYellowPool[yCnt++];
           delete yz.sector;
@@ -10112,7 +10815,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       if (myIdx >= 0) {
         const myRow = rows[myIdx];
         const ahead = myIdx > 0 ? rows[myIdx - 1] : null;
-        const behind = myIdx + 1 < rows.length ? rows[myIdx + 1] : null;
+        const behind = myIdx + 1 < rows.length && !rows[myIdx + 1].retired ? rows[myIdx + 1] : null;
         const aheadGap = ahead ? Math.max(0, myRow.gapSec - ahead.gapSec) : Infinity;
         const behindGap = behind ? Math.max(0, behind.gapSec - myRow.gapSec) : Infinity;
         if (ahead && aheadGap <= 2.5 && aheadGap <= behindGap) {
@@ -10269,6 +10972,7 @@ renderer.domElement.addEventListener("webglcontextlost", event => {
   if (viewer) viewer.recording.tape.playing = false;
   else if (started && !frozen && !preparing) showMenu("Paused", "Waiting for graphics to recover.");
   $("graphicsLost").hidden = false;
+  audio.ctx?.suspend?.().catch(() => {}); // nothing steers the sounds while no frame is drawn
 });
 renderer.domElement.addEventListener("webglcontextrestored", () => {
   lighting.restoreContext();
@@ -10283,6 +10987,7 @@ renderer.domElement.addEventListener("webglcontextrestored", () => {
   if (gl && !gl.isContextLost()) {
     for (let i = 0; i < 64 && gl.getError() !== gl.NO_ERROR; i++);
   }
+  if (document.body.classList.contains("loading")) shadersMissing = true;
   resize();
   graphics.reset();
   snapCamera = snapLens = true;
@@ -10290,11 +10995,12 @@ renderer.domElement.addEventListener("webglcontextrestored", () => {
   graphicsLost = false;
   $("drive").disabled = $("resume").disabled = $("again").disabled = false;
   $("graphicsLost").hidden = true;
+  if (!document.hidden && (viewer || raceReplayViewer || (started && !hold))) audio.start();
   if (menu.open && !frozen) $("response").textContent = "Graphics restored. Resume when ready.";
   else setStatus("Graphics restored");
 });
 
-await loading(5, "Compiling shaders & starting grid…");
+await loading("shaders", "Building shaders…");
 // Pose hero car, wheels, and camera to the start-grid chase position facing +X
 // down the straight toward Turn 1 & the sun BEFORE GPU prewarm runs.
 poseGroup(car, prev, curr, 0);
@@ -10313,6 +11019,43 @@ camera.updateMatrixWorld(true);
 // mesh (including BOTH near & far LOD levels, Turn-1 indexed loops, wet planar reflection,
 // dummy reference line, motion blur & wet cockpit visor passes) and drain the GPU pipeline
 // synchronously once at boot BEFORE dismissing #splash (eliminates Run-1 & Turn-1 stalls!).
+/** Hands the shaders to the driver a few per frame, then waits until it has built them all. The page stays alive. */
+let shadersMissing = false; // the graphics were lost while loading, or the warm-up failed
+async function buildShaders(roots, post = postFxEnabled && postFx.enabled) {
+  const gl = renderer.getContext(), asking = lighting.queuePrograms?.(camera, roots, !post), until = performance.now() + 180000;
+  const programs = () => renderer.info.programs; // a new list after the graphics were lost
+  // Some browsers do not say when a program is ready, only wait until it is: ask that of a few at a time
+  const telling = renderer.extensions.has("KHR_parallel_shader_compile");
+  let waitedFor = 0;
+  const count = () => {
+    const all = programs();
+    if (telling) { let n = 0; for (const p of all) if (p.isReady()) n++; return n; }
+    for (const t = performance.now(); waitedFor < all.length && performance.now() - t < 12;) gl.getProgramParameter(all[waitedFor++].program, gl.LINK_STATUS);
+    return Math.min(waitedFor, all.length);
+  };
+  while (asking && !asking.next().done) {
+    if (telling) loadMeter.progress(0.9 * count() / Math.max(programs().length, 250));
+    if (document.hidden) continue; // nobody is watching, and pauses are long in the background
+    // Not before the driver has read this batch: it does so on the thread that also shows the page
+    const read = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0), late = performance.now() + 500;
+    gl.flush();
+    do await new Promise((r) => setTimeout(r, 4)); while (read && performance.now() < late && gl.getSyncParameter(read, gl.SYNC_STATUS) !== gl.SIGNALED);
+    gl.deleteSync(read);
+  }
+  if (post) postFx.queuePrograms?.();
+  const target = renderer.getRenderTarget();
+  renderer.setRenderTarget(null);
+  renderer.compile(_vmScene, _vmCam); // the mirror above the picture, which can be switched on at any time
+  renderer.setRenderTarget(target);
+  for (;;) {
+    const ready = count(), all = programs().length;
+    if (ready >= all || performance.now() > until) return;
+    setStatus(`Building shaders · ${ready} of ${all}`);
+    loadMeter.progress(ready / all);
+    await new Promise((r) => setTimeout(r, telling ? 60 : 4));
+  }
+}
+let sttrFault = null;
 async function prewarmScene() {
   const saved = [];
   const savedCulled = [];
@@ -10322,6 +11065,8 @@ async function prewarmScene() {
   effects.setPrewarm?.(true, anchorPos);
   destruction.setPrewarm?.(true, anchorPos);
   crowdLife?.setPrewarm?.(true, anchorPos);
+  campLife?.setPrewarm(true, anchorPos);
+  rescue?.setPrewarm(true, anchorPos);
 
   // Dummy 1-triangle reference line matching buildReferenceLine()'s exact MeshBasicMaterial
   // so Three.js compiles & caches its WebGLProgram before a ghost lap is ever armed.
@@ -10356,7 +11101,9 @@ async function prewarmScene() {
   try {
     // 1. FIRST: run all state, pose, probe, telemetry & ambience updates BEFORE forcing visibility
     // so none of their internal visibility toggles re-hide meshes prior to compileAsync!
-    for (let f = 0; f < 7; f++) lighting.update(f * 0.016, camera, false, false);
+    // The first one leaves the reflections alone: drawing them needs programs that do not exist yet.
+    lighting.holdProbe = true;
+    lighting.update(0, camera, false, false);
     savedWetness = lighting.wetness;
     // Temporarily warm wet-compound tire procedural textures & upload them during boot,
     // then restore the session's real wetness & wheel pose cleanly.
@@ -10415,11 +11162,23 @@ async function prewarmScene() {
     ambience.userData.setStartLights?.(5, false);
     ambience.userData.setFlagMode?.(2);
 
+    car.userData.setHeadlights?.(1);
+    car.userData.setWindscreenCrack?.(0.8);
+    // One rival car, so that the first race need not stop for its shaders
+    aiRace.ensureFleetPool(undefined, 1);
+    for (const m of aiRace._meshPool.values()) lighting.registerProbeReceivers?.(m);
+    await buildShaders();
+    lighting.holdProbe = false;
+    await loading("draw", "Warming up the circuit…");
+    for (let f = 1; f < 7; f++) {
+      lighting.update(f * 0.016, camera, false, false);
+      loadMeter.progress(f / 14);
+      if (f % 2) await new Promise((r) => setTimeout(r, 0));
+    }
+
     // 2. SECOND: force EVERY hidden visual object visible AFTER all state/probe updates
     // so brokenStub, internal reveals, headlightBeamGroup, windscreenCrack, destruction &
     // effects pools, lighting.halos, sunDisc, and sunHalo ALL compile during boot!
-    car.userData.setHeadlights?.(1);
-    car.userData.setWindscreenCrack?.(0.8);
     scene.traverse((obj) => {
       if (obj.isLOD) {
         savedLodAuto.push({ obj, autoUpdate: obj.autoUpdate });
@@ -10462,6 +11221,8 @@ async function prewarmScene() {
       renderer.compile(scene, camera);
     }
     trackGroup.userData.reflectSurface?.(renderer, scene, camera, 0, 1, 0, true);
+    loadMeter.progress(0.65);
+    await new Promise((r) => setTimeout(r, 0));
     const exp = lighting.currentExposure ?? 1.05;
     const focusDist = camera.position.distanceTo(car.position);
     if (postFxEnabled && postFx.enabled) {
@@ -10514,6 +11275,7 @@ async function prewarmScene() {
     // + all SVG solid/dashed states), #damage, #cornerCue, #assistFlags, and #deltaBar never trigger
     // Dawn shader compiles on Run 1 launch or first crash!
     if (typeof document !== "undefined" && typeof requestAnimationFrame === "function") {
+      await loading("hud", "Preparing the dashboard…");
       document.body.classList.add("racing");
       // Pass 1: plain default green #rpmBar (no class), populated #hud text, #tireTemps
       // detached/prelock/locked rings, #damageDiagram + #damage, #cornerCue.brakeNow.turnLeft,
@@ -10741,9 +11503,12 @@ async function prewarmScene() {
       if (gearEl) gearEl.textContent = "2";
       await new Promise((r) => requestAnimationFrame(r));
     }
-  } catch {
-    /* best-effort GPU pre-warm (never emit console.warn in headless regression suites) */
+  } catch (err) {
+    // The game runs without the warm-up. Kept for diagnosis (never emit console.warn in headless regression suites)
+    sttrFault = err;
+    shadersMissing = true;
   } finally {
+    lighting.holdProbe = false;
     // 5. FIFTH: cleanly restore all 2D HUD, scene visibility, car/ambience/lighting state
     if (typeof document !== "undefined") {
       document.body.classList.remove("racing");
@@ -10880,15 +11645,17 @@ async function prewarmScene() {
       _lastTireBg.fill("");
     }
     scene.remove(refDummyMesh);
-    refDummyGeo.dispose();
-    refDummyMat.dispose();
+    refDummyGeo.dispose(); // not the material: its programs would go with it, just before the first lap needs them
     for (let i = 0; i < savedLodAuto.length; i++) savedLodAuto[i].obj.autoUpdate = savedLodAuto[i].autoUpdate;
     for (let i = 0; i < savedCulled.length; i++) savedCulled[i].frustumCulled = true;
     for (let i = 0; i < saved.length; i++) saved[i].visible = false;
     delete scene.userData.apexPrewarm;
     effects.setPrewarm?.(false);
     destruction.setPrewarm?.(false);
+    crumple.rehearse?.();
     crowdLife?.setPrewarm?.(false);
+    campLife?.setPrewarm(false);
+    rescue?.setPrewarm(false);
     car.userData.setHeadlights?.(0);
     car.userData.setWindscreenCrack?.(0);
     car.userData.setRaceWear?.(0, 0, 0, 0);
@@ -10905,8 +11672,15 @@ async function prewarmScene() {
   }
 }
 await prewarmScene();
+await loading("grid", "Rolling onto the grid…");
+while (graphicsLost) await new Promise((r) => setTimeout(r, 100));
+if (shadersMissing) {
+  setStatus("Building shaders again…");
+  await buildShaders().catch(() => {});
+}
 car.userData.setHaloCockpitMode?.(haloMode);
 renderFrame(performance.now());
+await loadMeter.done();
 $("drive").disabled = graphicsLost;
 document.body.classList.remove("loading");
 setStatus("");
@@ -10928,6 +11702,7 @@ requestAnimationFrame(frame);
 // competitive runs so they cannot submit to /api/submit.
 const allowDebugHooks = practice || location.hostname === "localhost" || location.hostname === "127.0.0.1";
 const sttrHandle = {
+  get fault() { return sttrFault; }, // what went wrong while the shaders were being warmed up
   info: () => ({ wet, ticks: ticks.length, frozen, invalid, started, countdownMs, speed: curr.speed, pos: curr.pos, quat: curr.quat, checkpoints: curr.checkpoints, lapProgress: curr.lapProgress, ghost: ghostCar.visible, camera: cameraMode, ffbNm: sim.ffbTorque(), rpm: sim.rpm(), gear: sim.gear(), shiftMode: shiftModeLabel() }),
   track: { center: track.center, tangent: track.tangent },
   // Crash deformation (SOFTBODY.md Phase 1). Phase B can drive dents straight
@@ -10988,6 +11763,7 @@ const sttrHandle = {
   toggleRelativeBox: (force) => toggleRelativeBox(force),
   setVirtualMirror: (on) => setVirtualMirror(on, false),
   raceReplay: raceReplayRec,
+  get replayTape() { return viewer?.recording.tape ?? null; },
   circuitDrsZones,
   scene,
   lighting,
@@ -10999,6 +11775,9 @@ const sttrHandle = {
   destruction,
   ambience,
   crowdLife,
+  campLife,
+  rescue,
+  wreckWatch,
   // Stage a crowd crash reaction without driving into the stand (dev/regression hook).
   crowdCrash: (pos, normal, sev = 1.2) => reactCrowdToCrash(pos, normal, sev, 1, true, null),
   aiRace,

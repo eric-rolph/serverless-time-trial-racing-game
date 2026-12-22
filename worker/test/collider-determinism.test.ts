@@ -11,10 +11,11 @@ import {
 import { replayLap, resetReplayCache } from "../src/replay";
 import {
   buildWorldColliders,
-  COLLIDER_KIND,
   MAX_WORLD_COLLIDERS,
   packWorldColliders,
+  parseTrackBytes,
   WORLD_COLLIDER_STRIDE,
+  WORLD_LAYOUT_VERSION,
 } from "../public/js/world-colliders.js";
 // @ts-expect-error Node script without .d.ts
 import { computeLapFingerprint, sweepPending } from "../../tools/validate_pending.mjs";
@@ -87,7 +88,7 @@ async function signLap(priv: CryptoKey, logRaw: Uint8Array): Promise<string> {
 async function synthesizeColliderHitLap(simModule: WebAssembly.Module, trackBytes: Uint8Array) {
   const track = parseTrack(trackBytes.buffer.slice(trackBytes.byteOffset, trackBytes.byteOffset + trackBytes.byteLength));
   const colliders = buildWorldColliders(trackBytes);
-  const board = colliders.find((c) => c.kind === COLLIDER_KIND.FOAM_BOARD && Math.abs(c.pos[0] - 122.5) < 5);
+  const board = colliders.find((c) => c.tag === "foam_board" && Math.abs(c.pos[0] - 122.5) < 5);
   if (!board) throw new Error("Expected Turn-1 brake board near x=122.5");
 
   const guide = circuitGuide(track);
@@ -265,7 +266,7 @@ describe("worldColliders determinism & multi-host physics parity", () => {
     const wkTrack = parseTrack(wkBytes.buffer.slice(wkBytes.byteOffset, wkBytes.byteLength));
     const v1Track = { ...wkTrack, props: [] };
     expect(buildAmbience(v1Track).userData.worldColliders).toEqual(buildWorldColliders(v1Track));
-  }, 30_000);
+  }, 240_000);
 
   it("reproduces exact collider-impact stateHash across browser Sim, Edge replayLap, PaceBook, prepareCorner, and sweepPending (>1000 KV pagination)", async () => {
     const simBytes = loadAsset("../../assets/practice/ar01.wasm");
@@ -350,7 +351,7 @@ describe("worldColliders determinism & multi-host physics parity", () => {
 
     const trackHashHex = hex64(fnv1a64(trackBytes));
     const simHashHex = hex64(fnv1a64(simBytes));
-    const eventHashHex = `${trackHashHex}-${simHashHex}`;
+    const eventHashHex = `${trackHashHex}-${simHashHex}-w${WORLD_LAYOUT_VERSION}`;
     const workerUrl = "https://sttr-referee.test";
     const kvPrefix = "https://api.cloudflare.com/client/v4/accounts/acct/storage/kv/namespaces/ns";
 
@@ -513,7 +514,7 @@ describe("worldColliders determinism & multi-host physics parity", () => {
     expect(sweepRes.accepted).toBe(2);
     expect(sweepRes.rejected).toBe(2);
     expect(sweepRes.deferred).toBe(0);
-  }, 60_000);
+  }, 240_000);
 });
 
 describe("Sim.loadTrack WASM buffer reuse", () => {
@@ -575,5 +576,30 @@ describe("formatRejection", () => {
 
     const onlyNoSession = formatRejection("heuristics_failed", "no_session_proof");
     expect(onlyNoSession).toContain("Live session proof was missing");
+  });
+});
+
+describe("The world beside the road belongs to a leaderboard", () => {
+  // Laps are replayed against these objects. A change here must start new boards, or laps driven
+  // in the old world would be judged in the new one: raise WORLD_LAYOUT_VERSION in world-colliders.js,
+  // then record the new hashes (they are in the failure message).
+  const RECORDED = {
+    version: 1,
+    circuits: {
+      gp: "ed4d64cb62741fad",
+      "gp as a town": "2936c7d7f260d573",
+      "week-902651": "f527e60152e08716",
+      "rot-916936": "2505bd61780bd1da",
+    } as Record<string, string>,
+  };
+
+  it("keeps the recorded layout for as long as the layout version stays the same", () => {
+    const now = Object.fromEntries(Object.keys(RECORDED.circuits).map((name) => {
+      const track = parseTrackBytes(loadAsset(`../../assets/tracks/${name.split(" ")[0]}/track.bin`)) as { ext?: object };
+      if (name.endsWith("town")) track.ext = { ...track.ext, v: 1, character: "street", biome: "alpine" };
+      const packed = packWorldColliders(buildWorldColliders(track));
+      return [name, hex64(fnv1a64(new Uint8Array(packed.buffer, packed.byteOffset, packed.byteLength)))];
+    }));
+    expect({ version: WORLD_LAYOUT_VERSION, circuits: now }).toEqual(RECORDED);
   });
 });

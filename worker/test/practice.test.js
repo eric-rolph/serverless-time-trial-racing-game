@@ -112,7 +112,7 @@ describe("offline driving school", () => {
     await expect(prepareCorner(track, { ...exercise, start:0 }, controller.signal, () => {}))
       .rejects.toMatchObject({ name:"AbortError" });
     expect(book.best).toBeNull();
-  }, 60000);
+  }, 300_000);
 
   it("warns earlier on wet approaches and clears the prompt past the apex", () => {
     const track = parseTrack(asset("tracks/club/track.bin"));

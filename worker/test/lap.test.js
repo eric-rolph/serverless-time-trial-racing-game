@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fetchLeaderboard, fmtMs, SessionManager } from "../public/js/lap.js";
+import { fetchLeaderboard, fmtMs, LapInputs, SessionManager } from "../public/js/lap.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -178,6 +178,20 @@ describe("submitLap WebSocket behavior & error paths", () => {
     await vi.waitFor(() => expect(ThrowingWs.instances.length).toBe(1));
     ThrowingWs.instances[0].onopen();
     await expect(p).rejects.toThrow("send buffer exploded");
+  });
+});
+
+describe("LapInputs in a race longer than a counted lap", () => {
+  it("goes on counting past its limit without an error, and keeps what it has", () => {
+    const inputs = new LapInputs(4), log = (n) => { for (let i = 0; i < n; i++) inputs.push({ steer: i, throttle: 1, brake: 0, flags: 0 }); };
+    log(4);
+    const full = Uint8Array.from(inputs.bytes);
+    expect(full).toHaveLength(32);
+    expect(() => log(1000)).not.toThrow();
+    expect(inputs.length).toBe(1004);
+    expect(Uint8Array.from(inputs.bytes)).toEqual(full);
+    inputs.clear(); log(2);
+    expect(inputs.bytes).toHaveLength(16);
   });
 });
 

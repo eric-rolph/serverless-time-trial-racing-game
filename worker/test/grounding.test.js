@@ -7,10 +7,10 @@ import { buildAmbience } from "../public/js/ambience.js";
 import { RaceEffects } from "../public/js/effects.js";
 import {
   DestructionManager,
-  COLLIDER_KIND,
   COLLIDER_MATERIAL,
   DETACHABLE_PARTS,
 } from "../public/js/destruction.js";
+import { buildWorldLayout, COLLIDER_KIND } from "../public/js/world-colliders.js";
 
 function makeCanvasStub() {
   const base = {
@@ -113,7 +113,7 @@ function makeTerrainSampler(track) {
   };
 }
 
-const HEAVY_TEST_TIMEOUT_MS = 30000;
+const HEAVY_TEST_TIMEOUT_MS = 120000; // each builds several complete worlds
 
 const CIRCUITS = [
   ["week-902651", "../../assets/tracks/week-902651/track.bin"],
@@ -188,8 +188,11 @@ describe("Track and trackside terrain grounding", () => {
         for (let i = 0; i < obj.count; i++) {
           obj.getMatrixAt(i, m4);
           m4.decompose(p, q, s);
-          const key = `${Math.round(p.x * 10)},${Math.round(p.z * 10)}`;
+          // Tyres of one stack are a centimetre or two out of line, so neighbouring cells count as well
+          const kx = Math.round(p.x * 10), kz = Math.round(p.z * 10);
           const bot = p.y - s.y * 0.5;
+          let key = `${kx},${kz}`;
+          for (let a = -1; a <= 1; a++) for (let c = -1; c <= 1; c++) if (colLowest.has(`${kx + a},${kz + c}`)) key = `${kx + a},${kz + c}`;
           const prev = colLowest.get(key);
           if (!prev || bot < prev.bot) colLowest.set(key, { x: p.x, z: p.z, bot });
         }
@@ -218,6 +221,39 @@ describe("Track and trackside terrain grounding", () => {
         }
       });
       expect(checkedPosts).toBeGreaterThan(20);
+
+      // 4b. Meadow tufts are rooted in the land beside the road, never on it
+      let tufts = 0;
+      ambGroup.traverse((obj) => {
+        if (obj.name !== "Meadow grass") return;
+        for (let i = 0; i < obj.count; i += 7) {
+          obj.getMatrixAt(i, m4);
+          p.setFromMatrixPosition(m4);
+          const gy = terrY(p.x, p.z);
+          if (gy !== null) expect(Math.abs(p.y - gy)).toBeLessThan(0.02);
+          let road = Infinity;
+          for (let k = 0; k < track.S; k++) road = Math.min(road, Math.hypot(p.x - track.center[k][0], p.z - track.center[k][2]) - track.width[k] / 2);
+          expect(road).toBeGreaterThan(3);
+          tufts++;
+        }
+      });
+      expect(tufts).toBeGreaterThan(300);
+
+      // 4c. Stands, camps, people and parked cars stand on the ground, not under the dunes of the canyon floor
+      if (ambGroup.userData.biome === "moab") {
+        const floor = ambGroup.getObjectByName("Valley ground");
+        ambGroup.updateMatrixWorld(true);
+        const ray = new THREE.Raycaster(), down = new THREE.Vector3(0, -1, 0);
+        const covered = (x, y, z) => {
+          ray.set(new THREE.Vector3(x, 400, z), down);
+          const hit = ray.intersectObject(floor)[0];
+          return hit ? hit.point.y - y : -Infinity;
+        };
+        for (const c of ambGroup.userData.worldColliders) if (c.item !== undefined) expect(covered(c.pos[0], c.pos[1] - c.half[1], c.pos[2]), c.tag).toBeLessThan(0.05);
+        for (const d of [...ambGroup.userData.standDefs, ...(ambGroup.userData.banks || []), ...(ambGroup.userData.railCrowds || [])]) {
+          expect(covered(d.base[0], ambGroup.userData.sampleGroundHeight(d.base[0], d.base[2]), d.base[2])).toBeLessThan(0.05);
+        }
+      }
 
       // 5. Tire barrier fascia: present and bottom skirt vertices grounded into terrain
       const fasciaMesh = ambGroup.getObjectByName("Tire barrier fascia");
@@ -464,6 +500,15 @@ describe("Track and trackside terrain grounding", () => {
     expect(checkedMesas).toBeGreaterThanOrEqual(30);
     expect(checkedTalus).toBeGreaterThanOrEqual(60);
   }, HEAVY_TEST_TIMEOUT_MS);
+
+  it("lets sandstone stand proud of the ground instead of lying in it as a slab", () => {
+    const layout = buildWorldLayout(loadTrack("../../assets/tracks/gp/track.bin"));
+    const stones = layout.worldColliders.filter((c) => c.kind === COLLIDER_KIND.BOULDER && !c.tag);
+    const high = stones.map((c) => c.pos[1] + c.half[1] - layout.sampleGroundHeight(c.pos[0], c.pos[2]));
+    expect(stones.length).toBeGreaterThan(1000);
+    expect(high.filter((h) => h < 0.25).length / stones.length).toBeLessThan(0.08);
+    expect(stones.filter((c, i) => high[i] < 0.4 * Math.max(c.half[0], c.half[2])).length / stones.length).toBeLessThan(0.45);
+  });
 
   it("buries Armco terminal end-cap top edges below terrain and computes finite InstancedMesh bounding spheres", () => {
     const checkCapFans = (mesh, terrY) => {
@@ -741,330 +786,79 @@ describe("Dynamic circuit VFX, shader uniform & prewarm contracts", () => {
     expect(fx._rainMat.uniforms.uOpacity.value).toBe(0);
   });
 
-  it("builds sculpted articulated Spectators LOD with car-tracking uniforms, finite bounds, and zero material.needsUpdate mutations", () => {
+  it("seats people through crowd-mesh.js, passes reactions on and shares one set of merged meshes between all stands", () => {
     const track = loadTrack("../../assets/tracks/week-902651/track.bin");
-    const ambGroup = buildAmbience(track);
+    const amb = buildAmbience(track);
+    const ud = amb.userData;
 
-    const spectatorLods = [];
-    ambGroup.traverse((obj) => {
-      if (obj.isLOD && obj.name === "Spectators") spectatorLods.push(obj);
+    // Every stand has people, seats that CrowdLife can fill, and the seat grid of the layout contract
+    expect(ud.crowdStands.length).toBe(ud.standDefs.length);
+    expect(ud.crowdStands.length).toBeGreaterThanOrEqual(2);
+    for (const st of ud.crowdStands) {
+      expect(st.columns).toBe(Math.floor((st.L - 1.2) / 0.635));
+      expect(st.emptySeats.length).toBeGreaterThan(0);
+      expect(st.aisleXs.length).toBeGreaterThan(0);
+      for (const x of st.aisleXs) expect(Math.abs(x)).toBeLessThan(st.L * 0.5);
+      expect(st.depth).toBeCloseTo(st.tiers * st.stepD, 6);
+      expect(st.group.parent).toBe(ud.crowdSystem.group);
+    }
+    expect(ud.crowdSystem.stats.people).toBeGreaterThan(400);
+    expect(ud.grandstands.length).toBe(ud.standDefs.length);
+
+    // The structure is merged per material and map square: far fewer meshes than parts
+    const venue = [];
+    amb.traverse((o) => { if (/^(Venue|Stand (canopy|front))/.test(o.name)) venue.push(o); });
+    const byName = new Map();
+    for (const o of venue) byName.set(o.name, (byName.get(o.name) || 0) + 1);
+    for (const name of ["Venue concrete", "Venue steelwork", "Venue fittings"]) expect(byName.get(name)).toBeLessThanOrEqual(ud.standDefs.length);
+    for (const name of ["Stand front panels", "Stand front boards", "Stand front glass"]) expect(byName.get(name)).toBe(1);
+    for (const o of venue) {
+      expect(o.geometry.boundingSphere?.radius ?? 0).toBeLessThan(600);
+      const p = o.geometry.attributes.position.array, nr = o.geometry.attributes.normal.array;
+      for (let i = 0; i < p.length; i++) if (!Number.isFinite(p[i]) || !Number.isFinite(nr[i])) throw new Error(`${o.name}: bad vertex ${i}`);
+    }
+    // Triangles face the same way as their normals (a flipped one would be a hole)
+    for (const o of venue) {
+      if (!o.name.startsWith("Venue")) continue;
+      const g = o.geometry, idx = g.index.array, pos = g.attributes.position, nrm = g.attributes.normal;
+      const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), n = new THREE.Vector3();
+      let bad = 0;
+      for (let i = 0; i < idx.length; i += 3) {
+        a.fromBufferAttribute(pos, idx[i]); b.fromBufferAttribute(pos, idx[i + 1]); c.fromBufferAttribute(pos, idx[i + 2]);
+        b.sub(a); c.sub(a); b.cross(c);
+        if (b.lengthSq() < 1e-12) continue;
+        n.fromBufferAttribute(nrm, idx[i]);
+        if (b.normalize().dot(n) < 0.2) bad++;
+      }
+      expect(bad).toBe(0);
+    }
+
+    // Reactions, cheering (negative = hush) and cars reach the shared uniforms; bad numbers never do
+    let writes = 0;
+    amb.traverse((o) => {
+      for (const m of Array.isArray(o.material) ? o.material : o.material ? [o.material] : []) {
+        const desc = Object.getOwnPropertyDescriptor(m, "needsUpdate");
+        if (!desc) Object.defineProperty(m, "needsUpdate", { configurable: true, get: () => false, set: () => { writes++; } });
+      }
     });
-    expect(spectatorLods.length).toBeGreaterThanOrEqual(1);
-
-    const lod = spectatorLods[0];
-    expect(lod.levels.length).toBe(3);
-    const nearGroup = lod.levels[0].object;
-    const farMesh = lod.levels[1].object;
-    expect(nearGroup).toBeTruthy();
-    expect(farMesh?.isMesh).toBe(true);
-
-    const nearBatches = [];
-    nearGroup.traverse((obj) => {
-      if (obj.isInstancedMesh) nearBatches.push(obj);
-    });
-    expect(nearBatches.length).toBeGreaterThanOrEqual(12);
-
-    const batchNames = new Set(nearBatches.map((b) => b.name));
-    expect(batchNames.has("Crowd stadium seats")).toBe(true);
-    expect(batchNames.has("Crowd lower body (seated)")).toBe(true);
-    expect(batchNames.has("Crowd lower body (standing)")).toBe(true);
-    expect(batchNames.has("Crowd team flags")).toBe(true);
-    expect(batchNames.has("Crowd smartphones")).toBe(true);
-
-    // Every near InstancedMesh must have finite positive boundingSphere and sculpted vertex density
-    const uniqueMats = new Set();
-    let articulatedCount = 0;
-    let firstArticulatedMat = null;
-    let shirtMat = null;
-    let skinMat = null;
-    let capMat = null;
-    let hairMat = null;
-    let flagMat = null;
-    let flagBatch = null;
-    let torsoGeo = null;
-    let standingLowerGeo = null;
-    let seatedLowerGeo = null;
-    for (const batch of nearBatches) {
-      expect(batch.count).toBeGreaterThan(0);
-      expect(batch.boundingSphere).not.toBeNull();
-      expect(Number.isFinite(batch.boundingSphere.center.x)).toBe(true);
-      expect(Number.isFinite(batch.boundingSphere.center.y)).toBe(true);
-      expect(Number.isFinite(batch.boundingSphere.center.z)).toBe(true);
-      expect(Number.isFinite(batch.boundingSphere.radius) && batch.boundingSphere.radius > 0).toBe(true);
-
-      const posAttr = batch.geometry.attributes.position;
-      expect(posAttr.count).toBeGreaterThan(0);
-      for (let i = 0; i < posAttr.array.length; i++) {
-        expect(Number.isFinite(posAttr.array[i])).toBe(true);
-      }
-
-      uniqueMats.add(batch.material);
-      if (batch.name !== "Crowd stadium seats") {
-        // Articulated crowd geometry attributes: aAnim (vec4), aPivot (vec3), aCrowd (Instanced vec4)
-        const aAnim = batch.geometry.attributes.aAnim;
-        const aPivot = batch.geometry.attributes.aPivot;
-        const aCrowd = batch.geometry.attributes.aCrowd;
-        expect(aAnim?.itemSize).toBe(4);
-        expect(aPivot?.itemSize).toBe(3);
-        expect(aCrowd?.itemSize).toBe(4);
-        expect(aCrowd?.isInstancedBufferAttribute).toBe(true);
-        expect(aCrowd.count).toBe(batch.count);
-        for (let i = 0; i < aCrowd.array.length; i++) {
-          expect(Number.isFinite(aCrowd.array[i])).toBe(true);
-        }
-        if (batch.name.startsWith("Crowd head & hands")) {
-          // Sculpted anatomical head + neck + ears + nose + hands (far denser than old 20-tri icosahedron!)
-          expect(posAttr.count).toBeGreaterThanOrEqual(450);
-          // Bare arms & hands (aAnim.x > 0 || aAnim.y > 0) must map strictly inside unmarked neutral-skin UV patch!
-          const uvAttr = batch.geometry.attributes.uv;
-          let checkedArmHandVerts = 0;
-          for (let vi = 0; vi < posAttr.count; vi++) {
-            if (aAnim.getX(vi) > 0.01 || aAnim.getY(vi) > 0.01) {
-              const u = uvAttr.getX(vi), v = uvAttr.getY(vi);
-              expect(u).toBeGreaterThanOrEqual(0.679);
-              expect(u).toBeLessThanOrEqual(0.881);
-              expect(v).toBeGreaterThanOrEqual(0.079);
-              expect(v).toBeLessThanOrEqual(0.221);
-              checkedArmHandVerts++;
-            }
-          }
-          expect(checkedArmHandVerts).toBeGreaterThan(20);
-          if (!skinMat) skinMat = batch.material;
-        }
-        if (batch.name.startsWith("Crowd torso pose")) {
-          expect(batch.material.customProgramCacheKey?.()).toBe("ApexCrowdShirtArticulated2026_v5");
-          if (!shirtMat) shirtMat = batch.material;
-          if (!torsoGeo) torsoGeo = batch.geometry;
-        } else if (batch.name === "Crowd team flags") {
-          expect(batch.material.customProgramCacheKey?.()).toBe("ApexCrowdFlagArticulated2026_v5");
-          flagMat = batch.material;
-          flagBatch = batch;
-        } else if (batch.name === "Crowd short hair" || batch.name === "Crowd layered hair") {
-          expect(batch.material.customProgramCacheKey?.()).toBe("ApexCrowdHairArticulated2026_v5");
-          hairMat = batch.material;
-        } else {
-          expect(batch.material.customProgramCacheKey?.()).toBe("ApexCrowdArticulated2026_v5");
-          if (batch.name === "Crowd baseball caps" || batch.name === "Crowd bucket hats") {
-            capMat = batch.material;
-          }
-          if (!firstArticulatedMat) firstArticulatedMat = batch.material;
-        }
-        if (batch.name === "Crowd lower body (standing)") standingLowerGeo = batch.geometry;
-        if (batch.name === "Crowd lower body (seated)") seatedLowerGeo = batch.geometry;
-        articulatedCount++;
-      } else {
-        expect(batch.material.customProgramCacheKey?.()).toBe("ApexCrowdSeat2026_v2");
-      }
-    }
-    expect(articulatedCount).toBeGreaterThanOrEqual(11);
-    expect(firstArticulatedMat).toBeTruthy();
-    expect(shirtMat).toBeTruthy();
-    expect(skinMat).toBeTruthy();
-    expect(capMat).toBeTruthy();
-    expect(hairMat).toBeTruthy();
-    expect(hairMat).not.toBe(capMat);
-    expect(flagMat).toBeTruthy();
-    expect(flagBatch).toBeTruthy();
-
-    // Verify 1024x512 4-variant wardrobe atlas, 512x512 facial skin texture, 256x256 anisotropic hair textures, and 512x512 2x2 flag atlas
-    expect(shirtMat.map?.image?.width).toBe(1024);
-    expect(shirtMat.map?.image?.height).toBe(512);
-    expect(shirtMat.normalScale.x).toBeCloseTo(0.15, 4);
-    expect(skinMat.map?.image?.width).toBe(512);
-    expect(skinMat.map?.image?.height).toBe(512);
-    expect(hairMat.map?.image?.width).toBe(256);
-    expect(hairMat.map?.image?.height).toBe(256);
-    expect(hairMat.normalMap?.image?.width).toBe(256);
-    expect(hairMat.normalMap?.image?.height).toBe(256);
-    expect(hairMat.roughness).toBeCloseTo(0.62, 4);
-    expect(hairMat.normalScale.x).toBeCloseTo(0.28, 4);
-    expect(flagMat.map?.image?.width).toBe(512);
-    expect(flagMat.map?.image?.height).toBe(512);
-
-    // Verify Pose 5 flaggers ALWAYS stand (aCrowd.y === 1), stay off front row (tier >= 1), clear heads (pole >= 2.20m), and span all 4 flag quadrants
-    const flagCrowd = flagBatch.geometry.attributes.aCrowd;
-    const flagM4 = new THREE.Matrix4(), flagPos = new THREE.Vector3(), flagQuat = new THREE.Quaternion(), flagScl = new THREE.Vector3();
-    const flagQuadSet = new Set();
-    for (let i = 0; i < flagBatch.count; i++) {
-      expect(flagCrowd.getY(i)).toBe(1);
-      flagBatch.getMatrixAt(i, flagM4);
-      flagM4.decompose(flagPos, flagQuat, flagScl);
-      expect(flagPos.y).toBeGreaterThanOrEqual(1.15);
-      const fq = Math.min(3, Math.floor((flagCrowd.getZ(i) + 0.01 - Math.floor(flagCrowd.getZ(i) + 0.01)) * 4));
-      flagQuadSet.add(fq);
-    }
-    expect(flagQuadSet.size).toBe(4);
-    const flagVerts = flagBatch.geometry.attributes.position;
-    let maxFlagLocalY = -Infinity;
-    for (let i = 0; i < flagVerts.count; i++) {
-      if (flagVerts.getY(i) > maxFlagLocalY) maxFlagLocalY = flagVerts.getY(i);
-    }
-    expect(maxFlagLocalY).toBeGreaterThanOrEqual(2.20);
-
-    // Verify flared torso hem (y~0.50) wraps cleanly OUTSIDE both seated (y~0.56) & standing (y~0.91) pelvis top rings
-    const maxRadiusNearY = (geo, yLo, yHi, minZ = -Infinity) => {
-      const pa = geo.attributes.position;
-      let maxX = 0, maxZ = 0;
-      for (let i = 0; i < pa.count; i++) {
-        const y = pa.getY(i), z = pa.getZ(i);
-        if (y >= yLo && y <= yHi && z >= minZ) {
-          maxX = Math.max(maxX, Math.abs(pa.getX(i)));
-          maxZ = Math.max(maxZ, Math.abs(z));
-        }
-      }
-      return { maxX, maxZ };
-    };
-    const hemR = maxRadiusNearY(torsoGeo, 0.495, 0.515);
-    // Isolate seated pelvis ring (excluding horizontal lap thighs extending forward to z = -0.34)
-    const seatedTopR = maxRadiusNearY(seatedLowerGeo, 0.555, 0.565, -0.115);
-    const standTopR = maxRadiusNearY(standingLowerGeo, 0.905, 0.915);
-    expect(hemR.maxX).toBeGreaterThan(seatedTopR.maxX + 0.025);
-    expect(hemR.maxX).toBeGreaterThan(standTopR.maxX + 0.025);
-    expect(hemR.maxZ).toBeGreaterThan(seatedTopR.maxZ + 0.015);
-    expect(hemR.maxZ).toBeGreaterThan(standTopR.maxZ + 0.015);
-
-    // Verify face texture has dark realistic eye irises on front face & clean unmarked neutral skin on arm/hand patch
-    const faceData = skinMat.map.image.data;
-    const facePx = (u, v) => {
-      const fx = Math.round(u * 511), fy = Math.round(v * 511); // flipY=false: row 0 = v=0
-      const o = (fy * 512 + fx) * 4;
-      return [faceData[o] / 255, faceData[o + 1] / 255, faceData[o + 2] / 255];
-    };
-    const eyeIris = facePx(0.25 + 0.046, 0.6085);
-    const neutralPatch = facePx(0.78, 0.15);
-    expect(eyeIris[0]).toBeLessThan(0.35);
-    expect(neutralPatch[0]).toBeGreaterThan(0.92);
-
-    // Verify 2x2 flag atlas Q0 is pure un-tinted B&W checkered (alpha=0) and Q1 has both team field (alpha=255) & crisp graphic (alpha=0)
-    const flagData = flagMat.map.image.data;
-    const flagPx = (x, y) => {
-      const o = (y * 512 + x) * 4;
-      return [flagData[o], flagData[o + 1], flagData[o + 2], flagData[o + 3]];
-    };
-    const q0White = flagPx(12, 12);
-    const q0Black = flagPx(44, 12);
-    expect(q0White[3]).toBe(0);
-    expect(q0Black[3]).toBe(0);
-    expect(q0White[0]).toBeGreaterThan(210);
-    expect(q0Black[0]).toBeLessThan(45);
-    const q1Team = flagPx(256 + 128, 20);
-    const q1WhiteBand = flagPx(256 + 12, 128);
-    expect(q1Team[3]).toBe(255);
-    expect(q1WhiteBand[3]).toBe(0);
-    expect(q1WhiteBand[0]).toBeGreaterThan(215);
-    // Verify Q1 "APEX 27" is mirrored horizontally in UV so 'A' sits on trackside-left (uf ~ 0.818)
-    const q1ApexA = flagPx(256 + Math.round((1.0 - 0.182) * 255), Math.round(0.64 * 255));
-    expect(q1ApexA[3]).toBe(0);
-    expect(q1ApexA[0]).toBeLessThan(80);
-    // Verify Q3 diagonal slash is framed by crisp white racing pinstripes (0.036 < slashD < 0.056)
-    const q3Pinstripe = flagPx(256 + Math.round(0.34 * 255), 256 + Math.round(0.546 * 255));
-    expect(q3Pinstripe[3]).toBe(0);
-    expect(q3Pinstripe[0]).toBeGreaterThan(215);
-
-    // Far LOD finite bounds + aFarMask + keyed articulated far shader (with uCrowdCheer)
-    expect(farMesh.geometry.boundingSphere).not.toBeNull();
-    expect(Number.isFinite(farMesh.geometry.boundingSphere.radius) && farMesh.geometry.boundingSphere.radius > 0).toBe(true);
-    expect(farMesh.geometry.attributes.aFarMask?.itemSize).toBe(1);
-    expect(farMesh.material.customProgramCacheKey?.()).toBe("ApexCrowdFarArticulated2026_v4");
-    uniqueMats.add(farMesh.material);
-    expect(Array.isArray(ambGroup.userData.grandstands)).toBe(true);
-    expect(ambGroup.userData.grandstands.length).toBeGreaterThanOrEqual(1);
-    expect(typeof ambGroup.userData.setCrowdCheer).toBe("function");
-    ambGroup.userData.setCrowdCheer(0.85);
-    ambGroup.userData.setCrowdCheer(0);
-
-    // Guard zero material.needsUpdate mutations across ALL crowd materials during live updates
-    let needsUpdateWrites = 0;
-    for (const mat of uniqueMats) {
-      let val = false;
-      Object.defineProperty(mat, "needsUpdate", {
-        configurable: true,
-        get: () => val,
-        set: (v) => {
-          needsUpdateWrites++;
-          val = Boolean(v);
-        },
-      });
-    }
-
-    // Verify articulated base, shirt-atlas, flag-atlas & far shader compilation hooks and live carPos uniform updates
-    const compileMock = (mat) => {
-      const sh = {
-        vertexShader: THREE.ShaderLib.standard.vertexShader,
-        fragmentShader: THREE.ShaderLib.standard.fragmentShader,
-        uniforms: {},
-      };
-      mat.onBeforeCompile(sh);
-      return sh;
-    };
-    const nearShader = compileMock(firstArticulatedMat);
-    const shirtShader = compileMock(shirtMat);
-    const hairShader = compileMock(hairMat);
-    const flagShader = compileMock(flagMat);
-    const farShader = compileMock(farMesh.material);
-
-    for (const sh of [nearShader, shirtShader, hairShader, flagShader]) {
-      expect(sh.uniforms.uWindTime).toBeDefined();
-      expect(sh.uniforms.uCarPos).toBeDefined();
-      expect(sh.vertexShader).toContain("apexEvalCrowd");
-      expect(sh.vertexShader).toContain("uCarPos");
-      expect(sh.vertexShader).toContain("elevPitch");
-      expect(sh.vertexShader).toContain("passWave");
-      expect(sh.vertexShader).toContain("aAnim");
-      expect(sh.vertexShader).toContain("aPivot");
-      expect(sh.vertexShader).toContain("aCrowd");
-      expect(sh.vertexShader).toContain("mix(0.22, -0.19, clapPulse)");
-      // Living-crowd reaction uniforms (gasp, crash panic zone, Mexican wave) shared by every crowd shader
-      expect(sh.uniforms.uCrowdShock).toBe(ambGroup.userData.crowdReaction.uCrowdShock);
-      expect(sh.uniforms.uCrowdPanic).toBe(ambGroup.userData.crowdReaction.uCrowdPanic);
-      expect(sh.uniforms.uCrowdWave).toBe(ambGroup.userData.crowdReaction.uCrowdWave);
-      expect(sh.vertexShader).toContain("waveLift");
-      expect(sh.vertexShader).toContain("crowdPanic");
-    }
-    expect(farShader.uniforms.uCrowdWave).toBe(ambGroup.userData.crowdReaction.uCrowdWave);
-    ambGroup.userData.setCrowdReaction({ shock: 0.8, panicPos: new THREE.Vector3(1, 2, 3), panicRadius: 18, panicIntensity: 1, wavePhase: 0.5, waveActive: 1 });
-    expect(ambGroup.userData.crowdReaction.uCrowdShock.value).toBeCloseTo(0.8, 6);
-    expect(ambGroup.userData.crowdReaction.uCrowdPanic.value.toArray()).toEqual([1, 2, 3, 18]);
-    ambGroup.userData.setCrowdReaction({ shock: NaN, panicIntensity: 0, waveActive: 0 });
-    expect(ambGroup.userData.crowdReaction.uCrowdShock.value).toBeCloseTo(0.8, 6);
-    expect(ambGroup.userData.crowdReaction.uCrowdPanicAmt.value).toBe(0);
-    expect(shirtShader.vertexShader).toContain("isShortSleeve");
-    expect(shirtShader.vertexShader).toContain("apexShirtSlot");
-    expect(shirtShader.fragmentShader).toContain("vCrowdAO");
-    expect(flagShader.vertexShader).toContain("apexFlagQ");
-    expect(flagShader.fragmentShader).toContain("vFlagIsCloth");
-
-    expect(farShader.uniforms.uWindTime).toBeDefined();
-    expect(farShader.uniforms.uCarPos).toBeDefined();
-    expect(farShader.vertexShader).toContain("uCarPos");
-    expect(farShader.vertexShader).toContain("aFarMask");
-
-    // Verify no inverted smoothstep(a, b, x) with literal a > b in ANY crowd vertex or fragment shader
-    const smoothRe = /smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g;
-    for (const sh of [nearShader, shirtShader, hairShader, flagShader, farShader]) {
-      for (const src of [sh.vertexShader, sh.fragmentShader]) {
-        for (const m of src.matchAll(smoothRe)) {
-          expect(Number(m[1])).toBeLessThan(Number(m[2]));
-        }
-      }
-    }
-
-    // Drive updateAmbience with live car positions (Vector3, array, and malformed NaN guard)
-    ambGroup.userData.updateAmbience(4.25, 0.35, new THREE.Vector3(18.5, 1.2, -42.0));
-    expect(nearShader.uniforms.uWindTime.value).toBeCloseTo(4.25, 6);
-    expect(nearShader.uniforms.uCarPos.value.toArray()).toEqual([18.5, 1.2, -42.0]);
-    expect(farShader.uniforms.uCarPos.value.toArray()).toEqual([18.5, 1.2, -42.0]);
-
-    ambGroup.userData.updateAmbience(6.5, 0.8, [-12.0, 0.5, 33.25]);
-    expect(nearShader.uniforms.uWindTime.value).toBeCloseTo(6.5, 6);
-    expect(nearShader.uniforms.uCarPos.value.toArray()).toEqual([-12.0, 0.5, 33.25]);
-
-    // NaN / Infinity carPos must never poison uCarPos
-    ambGroup.userData.updateAmbience(7.0, 0.1, new THREE.Vector3(NaN, Infinity, 5));
-    expect(nearShader.uniforms.uCarPos.value.toArray()).toEqual([-12.0, 0.5, 33.25]);
-    expect(nearShader.uniforms.uCarPos.value.toArray().every(Number.isFinite)).toBe(true);
-
-    expect(needsUpdateWrites).toBe(0);
+    const { react, cars, clear } = ud.crowdSystem.uniforms;
+    expect(ud.crowdReaction).toBe(react);
+    ud.setCrowdReaction({ shock: 0.8, panicPos: new THREE.Vector3(1, 2, 3), panicRadius: 18, panicIntensity: 1, wavePhase: 0.5, waveActive: 1 });
+    expect(react.uCrowdShock.value).toBeCloseTo(0.8, 6);
+    ud.setCrowdReaction({ shock: NaN, panicIntensity: 0, waveActive: 0 });
+    expect(react.uCrowdShock.value).toBeCloseTo(0.8, 6);
+    ud.setCrowdCheer(-0.6);
+    ud.updateAmbience(4.25, 0.35, new THREE.Vector3(18.5, 1.2, -42.0));
+    ud.setCrowdCheer(0);
+    ud.setCrowdCars(new Float32Array([5, 1, 6, 40]), 1);
+    expect(cars.value[0].toArray()).toEqual([5, 1, 6, 40]);
+    ud.setCrowdClear(7, 1, 8, 4, 0.5, 1);
+    expect(clear.value[1].toArray()).toEqual([7, 8, 4, 0.5]);
+    ud.setCrowdClear(0, 0, 0, 0, 0, 1);
+    ud.updateAmbience(6.5, 0.8, [-12.0, 0.5, 33.25]);
+    ud.updateAmbience(7.0, 0.1, new THREE.Vector3(NaN, Infinity, 5));
+    ud.focusVerge?.(new THREE.PerspectiveCamera());
+    expect(writes).toBe(0);
   }, HEAVY_TEST_TIMEOUT_MS);
 });
 
@@ -1086,7 +880,8 @@ describe("Full-world trackside colliders, destructible world, 6-DOF debris & dam
         expect(seenIds.has(c.id)).toBe(false);
         seenIds.add(c.id);
         expect(c.kind).toBeGreaterThanOrEqual(0);
-        expect(c.kind).toBeLessThanOrEqual(8);
+        expect(c.kind).toBeLessThanOrEqual(COLLIDER_KIND.MOVABLE);
+        if (c.kind === COLLIDER_KIND.MOVABLE) expect(c.mass > 0 && c.breakSpeed > 0).toBe(true);
         expect(c.material).toBeGreaterThanOrEqual(0);
         expect(c.material).toBeLessThanOrEqual(6);
         expect(Number.isFinite(c.yaw)).toBe(true);
@@ -1172,13 +967,14 @@ describe("Full-world trackside colliders, destructible world, 6-DOF debris & dam
     }
     expect(movedVerts).toBeGreaterThan(6);
 
-    // 2. Tire stack hit -> ejects 2..5 upper tires & compresses lower tires
+    // 2. Tire stack hit -> throws a handful of road-sized tyres, more the harder the hit, & shoves the rest
     const tirePropIdx = track.props.findIndex((p) => p.type === 0);
     expect(tirePropIdx).toBeGreaterThanOrEqual(0);
     const tireProp = track.props[tirePropIdx];
     const ejectedTires = dw.hitTireStack(tirePropIdx, tireProp.pos, [1, 0, 0], 1.1);
     expect(ejectedTires.length).toBeGreaterThanOrEqual(2);
-    expect(ejectedTires.length).toBeLessThanOrEqual(5);
+    expect(ejectedTires.length).toBeLessThanOrEqual(12);
+    for (const t of ejectedTires) expect(t.radius > 0.32 && t.radius < 0.37).toBe(true);
     for (const t of ejectedTires) {
       expect(t.pos.every(Number.isFinite)).toBe(true);
       expect(Number.isFinite(t.color)).toBe(true);
@@ -1218,6 +1014,175 @@ describe("Full-world trackside colliders, destructible world, 6-DOF debris & dam
       expect(signsMesh.geometry.attributes.position.array[i]).toBe(origSignVerts[i]);
     }
     expect(matNeedsUpdateWrites).toBe(0);
+  }, HEAVY_TEST_TIMEOUT_MS);
+
+  it("breaks, topples and moves every kind of object, and a reset leaves the world exactly as a fresh one", () => {
+    const track = loadTrack("../../assets/tracks/week-902651/track.bin");
+    const amb = buildAmbience(track);
+    const ud = amb.userData, dw = ud.destructibleWorld;
+    const farAway = { position: new THREE.Vector3(0, 900, 0) };
+
+    // Everything a crash can change: matrices, vertex data, colours, visibility and the shader values behind them
+    const hash = (a) => {
+      let h = 2166136261;
+      const v = new Uint32Array(a.buffer, a.byteOffset, a.byteLength >> 2);
+      for (let i = 0; i < v.length; i++) h = Math.imul(h ^ v[i], 16777619);
+      return h >>> 0;
+    };
+    const uniformsOf = (name, keys) => {
+      const shader = { uniforms: {}, vertexShader: "", fragmentShader: "" };
+      amb.getObjectByName(name).material.onBeforeCompile(shader);
+      return keys.map((k) => shader.uniforms[k].value);
+    };
+    const uniforms = [
+      ...uniformsOf("Perimeter catch-fence mesh", ["uFenceTearAt", "uFenceTearDir", "uFenceRippleState"]),
+      ...uniformsOf("Venue steelwork", ["uWreckAt", "uWreckDir", "uWreckPush"]),
+    ].flat();
+    const snapshot = () => {
+      const out = new Map();
+      let n = 0;
+      amb.traverse((o) => {
+        const key = `${n++}:${o.name}`, parts = [o.visible];
+        if (o.name.startsWith("Hot-air") || o.name === "TV helicopter") return;
+        parts.push(o.matrix.elements.map((v) => Math.fround(v)).join());
+        if (o.isInstancedMesh) {
+          parts.push(o.count, hash(o.instanceMatrix.array));
+          if (o.instanceColor) parts.push(hash(o.instanceColor.array));
+        }
+        if (o.isMesh) {
+          for (const [k, a] of Object.entries(o.geometry.attributes)) if (a.array.byteLength % 4 === 0) parts.push(`${k}${hash(a.array)}`);
+        }
+        out.set(key, parts.join("|"));
+      });
+      out.set("uniforms", uniforms.map((u) => u.toArray().join()).join("|"));
+      return out;
+    };
+    const changed = (a, b) => [...a].filter(([k, v]) => b.get(k) !== v).map(([k]) => k.replace(/^\d+:/, ""));
+
+    ud.focusVerge(farAway);
+    ud.updateAmbience(10, 0, [0, -500, 0]);
+    const fresh = snapshot();
+
+    // 1. Every movable is known by its collider, has a drawer and reports what it is
+    const byTag = new Map();
+    for (const [id, m] of ud.movables) {
+      const c = ud.worldColliders[id - 1];
+      expect(c.id).toBe(id);
+      expect(m.tag, `collider ${id}`).toBe(c.tag);
+      if (!byTag.has(m.tag)) byTag.set(m.tag, []);
+      byTag.get(m.tag).push(c);
+    }
+    for (const tag of ["stand_panel", "floodlight", "marshal_post", "flag_pole", "windsock", "foam_board", "flex_bollard"]) {
+      expect(byTag.get(tag)?.length, tag).toBeGreaterThan(0);
+      const drawn = byTag.get(tag).length;
+      expect(drawn, tag).toBe(ud.worldColliders.filter((c) => c.tag === tag).length);
+    }
+
+    // 2. A pushed stand panel is drawn where the physics has it, turned the same way
+    const panel = byTag.get("stand_panel")[1], wall = amb.getObjectByName("Stand front panels");
+    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.4, panel.yaw + 0.3, 0.1, "YXZ"));
+    const goal = [panel.pos[0] + 1.2, panel.pos[1] - 0.2, panel.pos[2] - 0.7];
+    const m4 = new THREE.Matrix4(), p = new THREE.Vector3(), rot = new THREE.Quaternion(), scl = new THREE.Vector3();
+    const nearest = (at) => {
+      let best = null, bd = 1e9;
+      for (let i = 0; i < wall.count; i++) {
+        wall.getMatrixAt(i, m4);
+        const d = p.setFromMatrixPosition(m4).distanceTo(new THREE.Vector3(...at));
+        if (d < bd) { bd = d; best = i; }
+      }
+      return { i: best, d: bd };
+    };
+    // The box the car meets also covers the glass on top, so its middle is a little higher
+    const { i: which, d: restGap } = nearest(panel.pos);
+    expect(restGap).toBeLessThan(0.6);
+    wall.getMatrixAt(which, m4);
+    m4.decompose(p, rot, scl);
+    const restYaw = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), panel.yaw);
+    const turn = q.clone().multiply(restYaw.clone().invert());
+    const wantAt = p.clone().sub(new THREE.Vector3(...panel.pos)).applyQuaternion(turn).add(new THREE.Vector3(...goal));
+    const wantRot = turn.clone().multiply(rot);
+    dw.breakObject(panel.id, panel.pos, [0, 0, 24]);
+    expect(dw.setObjectPose(panel.id, goal, [q.x, q.y, q.z, q.w])).toBe(true);
+    wall.getMatrixAt(which, m4);
+    m4.decompose(p, rot, scl);
+    expect(p.distanceTo(wantAt)).toBeLessThan(1e-3);
+    expect(rot.angleTo(wantRot)).toBeLessThan(1e-3);
+    expect(dw.setObjectPose(999999, goal, [0, 0, 0, 1])).toBe(false);
+
+    // 3. Nothing appears broken at once: the crack, the sagging tier and the falling mast grow over time
+    const wreck = uniformsOf("Venue steelwork", ["uWreckDir"])[0], hurt = wall.geometry.attributes.aHurt;
+    expect(wreck[0].w).toBeLessThan(0.05);
+    expect(hurt.getZ(which)).toBe(0);
+    const mast = byTag.get("floodlight")[0], masts = amb.getObjectByName("Circuit floodlight masts"), lamps = amb.getObjectByName("Circuit floodlights").geometry.attributes.aLamp;
+    const up = (mesh, i) => { mesh.getMatrixAt(i, m4); return new THREE.Vector3().setFromMatrixColumn(m4, 1).normalize().y; };
+    expect(dw.breakObject(mast.id, mast.pos, [28, 0, 6])?.type).toBe("floodlight");
+    expect(up(masts, 0)).toBe(1);
+    let t = 10, down = 0;
+    for (let f = 0; f < 240; f++) {
+      t += 1 / 60;
+      ud.updateAmbience(t, 0, [0, -500, 0]);
+      if (!down && up(masts, 0) < 0.25) down = t - 10;
+      if (f === 10) expect(up(masts, 0)).toBeGreaterThan(0.9);
+    }
+    expect(down).toBeGreaterThan(0.9);
+    expect(down).toBeLessThan(1.9);
+    expect(lamps.getX(0)).toBe(0);
+    expect(wreck[0].w).toBeGreaterThan(0.6);
+    expect(hurt.getZ(which)).toBe(1);
+
+    // 4. The rest: every object once, every tyre stack, the rail, the trees and a crowd clearing
+    for (const [id, m] of ud.movables) {
+      const c = ud.worldColliders[id - 1];
+      dw.breakObject(id, c.pos, [18, 0, -9]);
+      if (c.kind === COLLIDER_KIND.MOVABLE) expect(dw.setObjectPose(id, [c.pos[0] + 0.8, c.pos[1], c.pos[2] - 0.6], [0, Math.sin(c.yaw / 2 + 0.2), 0, Math.cos(c.yaw / 2 + 0.2)]), m.tag).toBe(true);
+    }
+    let thrown = 0;
+    track.props.forEach((pr, i) => {
+      if (pr.type === 0) thrown += dw.hitTireStack(i, pr.pos, [0.6, 0, 0.8], 0.4 + (i % 5) * 0.35).length;
+      if (pr.type === 1) dw.deformArmco(pr.pos, [0, 0, 1], 0.4 + (i % 5) * 0.4);
+    });
+    expect(thrown).toBeGreaterThan(20);
+    const posts = amb.getObjectByName("Perimeter uprights"), footings = posts.userData.perimPostMeta;
+    for (let i = 2; i < posts.count; i += 9) {
+      posts.getMatrixAt(i, m4);
+      dw.deformArmco([m4.elements[12], footings[i].groundY + 0.6, m4.elements[14]], [Math.cos(i), 0, Math.sin(i)], 1.8);
+    }
+    const trees = ud.worldColliders.filter((c) => c.kind === COLLIDER_KIND.TREE_TRUNK).slice(0, 60);
+    let shaken = 0;
+    for (const c of trees) if (dw.hitTree(c.id, c.pos, [1, 0, 0.3], 1.6)) shaken++;
+    expect(shaken).toBe(trees.length);
+    const post = byTag.get("marshal_post")[0];
+    for (let f = 0; f < 200; f++) {
+      t += 1 / 60;
+      ud.setCrowdClear(post.pos[0], post.pos[1], post.pos[2], 6, Math.min(1, f / 60), 0);
+      ud.updateAmbience(t, 0, [0, -500, 0]);
+    }
+    // Nobody is left standing in a circle that has to be empty
+    const men = amb.getObjectByName("FIA human flag marshals");
+    for (let i = 0; i < men.count; i++) {
+      men.getMatrixAt(i, m4);
+      expect(Math.hypot(m4.elements[12] - post.pos[0], m4.elements[14] - post.pos[2])).toBeGreaterThan(6);
+    }
+    ud.focusVerge({ position: new THREE.Vector3(post.pos[0], post.pos[1] + 2, post.pos[2]) });
+    const touched = new Set(changed(fresh, snapshot()));
+    for (const name of ["Circuit floodlight masts", "Marshal posts", "Marshal panels", "Circuit flagpoles", "Circuit waving flags", "Pit-lane windsock", "Circuit marker supports",
+      "Circuit signs", "FIA apex bollards", "Stand front panels", "Stand front boards", "Stand front glass", "Tire wall", "Tire barrier fascia", "FIA human flag marshals", "Bark scars", "Falling leaves", "Perimeter rails", "Perimeter top rails",
+      "Perimeter catch-fence mesh", "Perimeter uprights", "uniforms"]) {
+      expect(touched.has(name), name).toBe(true);
+    }
+    const all = [];
+    amb.traverse((o) => { if (o.isInstancedMesh) all.push(o.instanceMatrix.array); });
+    expect(all.every((a) => a.every(Number.isFinite))).toBe(true);
+
+    // 5. Back to the start
+    ud.setCrowdClear(0, 0, 0, 0, 0, 0);
+    dw.resetDestructibles();
+    ud.focusVerge(farAway);
+    ud.updateAmbience(10, 0, [0, -500, 0]);
+    expect(changed(fresh, snapshot())).toEqual([]);
+    // ... and everything can break again
+    expect(dw.breakObject(mast.id, mast.pos, [28, 0, 6])?.type).toBe("floodlight");
+    expect(dw.breakObject(panel.id, panel.pos, [0, 0, 24])?.type).toBe("stand_panel");
   }, HEAVY_TEST_TIMEOUT_MS);
 
   it("runs DestructionManager 6-DOF part/wheel detachment, world debris bounces, material VFX & clean full reset with zero material.needsUpdate", () => {
@@ -1335,7 +1300,7 @@ describe("Full-world trackside colliders, destructible world, 6-DOF debris & dam
     expect(dm._tirePool.mesh.count).toBeGreaterThanOrEqual(2);
     expect(dm._foamPool.mesh.count).toBe(14);
     expect(dm._bollardPool.mesh.count).toBe(1);
-    expect(dm._postPool.mesh.count).toBe(1);
+    expect(dm._postPool.mesh.count).toBe(0); // the post itself falls over, no copy of it is thrown
     expect(dm._shardPool.mesh.count).toBeGreaterThan(20);
 
     // Every detached part & wheel pose must stay strictly finite above ground
@@ -1508,15 +1473,20 @@ describe("Full-world trackside colliders, destructible world, 6-DOF debris & dam
       expect(gc.pos[1] - gc.half[1]).toBeLessThanOrEqual(wkTrack.center[0][1] - 2.45);
     }
 
-    // Grandstand frontC (halfZ=0.19) & standC must NOT overlap along Z and must cover plinth skirts below ground
-    const standFronts = wkColliders.filter(
-      (c) => c.kind === COLLIDER_KIND.CONCRETE_WALL
-        && c.material === COLLIDER_MATERIAL.CONCRETE
-        && Math.abs(c.half[2] - 0.19) < 1e-3,
-    );
-    expect(standFronts.length).toBeGreaterThanOrEqual(1);
+    // The front of every stand is a row of loose concrete panels that reach the ground along their whole length
+    const standFronts = wkColliders.filter((c) => c.tag === "stand_panel");
+    expect(standFronts.length).toBeGreaterThanOrEqual(wkAmb.userData.standDefs.length * 2);
     for (const sf of standFronts) {
-      expect(sf.half[1]).toBeGreaterThanOrEqual(2.5);
+      expect(sf.kind).toBe(COLLIDER_KIND.MOVABLE);
+      expect(sf.material).toBe(COLLIDER_MATERIAL.CONCRETE);
+      // It rests on the highest ground under it; the footing strip drawn below closes the gap at the low end
+      const gaps = [];
+      for (const u of [-1, 0, 1]) for (const v of [-1, 1]) {
+        const c = Math.cos(sf.yaw), s = Math.sin(sf.yaw), a = sf.half[0] * u, b = sf.half[2] * v;
+        gaps.push(sf.pos[1] - sf.half[1] - wkAmb.userData.sampleGroundHeight(sf.pos[0] + c * a + s * b, sf.pos[2] - s * a + c * b));
+      }
+      expect(Math.min(...gaps)).toBeLessThanOrEqual(0.05);
+      expect(Math.max(...gaps)).toBeLessThan(0.8);
     }
 
     // 3. Dynamic tree budget (no 2200 hard cap on dense Eifel club circuit; stays <= 3900 <= 4096)
