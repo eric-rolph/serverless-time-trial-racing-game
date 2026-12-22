@@ -590,6 +590,17 @@ export class EngineAudio {
     this._crowdHornLevel = 0;
     this._crowdBurstPan = 0;
     this._crowdVisual = 0;
+    // Negative / surprise crowd reactions (gasp, dismay, panic) + rhythmic chant bed
+    this._crowdGasp = 0;
+    this._crowdDismay = 0;
+    this._crowdPanic = 0;
+    this._crowdChant = 0;
+    this._crowdChantHold = 0;
+    this._crowdReactPan = 0;
+    this._crowdShock = 0;
+    this._crowdGaspKick = false;
+    this._crowdDismayKick = false;
+    this._radioPreviewOpen = false;
     this._prevSpeed = 0;
     this._decelG = 0;
     this._shiftLash = 0;
@@ -1977,10 +1988,44 @@ export class EngineAudio {
     if (this.radioGate) target(this.radioGate.gain, value ? 0 : 1, t, 0.015);
   }
 
-  /** Trigger a realistic stadium crowd cheer eruption (sector beat, PB, beat ghost, or P1 record). */
+  /**
+   * Trigger a crowd reaction from the stands. Cheer kinds: record, beat_ghost, overtake_p1, overtake,
+   * pb, start, sector, lead (player takes the lead), finish (scaled by intensity; >= 1.05 adds a chant).
+   * Reaction kinds: gasp (sharp intake + falling "ooh" on a crash), dismay (descending "aww" groan),
+   * panic (screams for a crash into a stand), chant (rhythmic clap/"HEY" bed for big moments).
+   * `pan` is the event's world-space direction relative to the listener's right vector (-1..1).
+   */
   triggerCrowdCheer(kind = "beat_ghost", intensity = 1.0, pan = 0) {
     const k = clamp(finite(intensity, 1.0), 0.1, 1.4);
     const p = clamp(finite(pan, 0), -0.9, 0.9);
+    if (kind === "gasp") {
+      this._crowdGasp = Math.max(this._crowdGasp * 0.5, Math.min(1.4, 0.95 * k));
+      this._crowdGaspKick = true;
+      this._crowdReactPan = p;
+      this._crowdShock = Math.max(this._crowdShock, Math.min(1, 0.85 * k));
+      return;
+    }
+    if (kind === "dismay") {
+      this._crowdDismay = Math.max(this._crowdDismay * 0.5, Math.min(1.4, 0.9 * k));
+      this._crowdDismayKick = true;
+      this._crowdReactPan = p;
+      return;
+    }
+    if (kind === "panic") {
+      this._crowdPanic = Math.max(this._crowdPanic, Math.min(1.4, 1.0 * k));
+      if (this._crowdGasp < 0.5) {
+        this._crowdGasp = Math.min(1.4, 0.85 * k);
+        this._crowdGaspKick = true;
+      }
+      this._crowdReactPan = p;
+      this._crowdShock = Math.max(this._crowdShock, Math.min(1, k));
+      return;
+    }
+    if (kind === "chant") {
+      this._crowdChant = Math.max(this._crowdChant, Math.min(1.1, 0.85 * k));
+      this._crowdChantHold = Math.max(this._crowdChantHold, 6.0);
+      return;
+    }
     let burst = 0.55 * k;
     let applause = 0.50 * k;
     let decay = 0.55;
@@ -2020,6 +2065,20 @@ export class EngineAudio {
       applause = Math.min(0.70, 0.44 * k);
       decay = 0.95;
       horn = 0;
+    } else if (kind === "lead") {
+      burst = Math.min(1.40, 1.24 * k);
+      applause = Math.min(1.12, 1.04 * k);
+      decay = 0.38;
+      horn = 0.85;
+    } else if (kind === "finish") {
+      burst = Math.min(1.42, 1.02 * k);
+      applause = Math.min(1.18, 0.95 * k);
+      decay = k >= 1.0 ? 0.26 : 0.48;
+      horn = k >= 1.0 ? 0.95 : 0;
+      if (k >= 1.05) {
+        this._crowdChant = Math.max(this._crowdChant, Math.min(1.1, 0.7 * k));
+        this._crowdChantHold = Math.max(this._crowdChantHold, 5.0);
+      }
     } else {
       burst = Math.min(0.75, 0.46 * k);
       applause = Math.min(0.75, 0.54 * k);
@@ -2045,6 +2104,14 @@ export class EngineAudio {
     this._crowdHornTimer = 0;
     this._crowdHornLevel = 0;
     this._crowdVisual = 0;
+    this._crowdGasp = 0;
+    this._crowdDismay = 0;
+    this._crowdPanic = 0;
+    this._crowdChant = 0;
+    this._crowdChantHold = 0;
+    this._crowdShock = 0;
+    this._crowdGaspKick = false;
+    this._crowdDismayKick = false;
     if (!this.ctx) return;
     const t = this.ctx.currentTime;
     if (this.crowdWorklet) {
@@ -2053,6 +2120,10 @@ export class EngineAudio {
       setParam(p, "burst", 0, t, 0.04);
       setParam(p, "applause", 0, t, 0.04);
       setParam(p, "horn", 0, t, 0.02);
+      setParam(p, "gasp", 0, t, 0.04);
+      setParam(p, "dismay", 0, t, 0.04);
+      setParam(p, "panic", 0, t, 0.04);
+      setParam(p, "chant", 0, t, 0.04);
     }
     if (this.crowdLoop) target(this.crowdLoop.level, 0, t, 0.04);
   }
@@ -2446,7 +2517,9 @@ export class EngineAudio {
    * `"clear_left"|"clear_right"|"engineer"|"pit-crew"|"final_lap"`) or `{ code, source, pan }`.
    */
   playRadioClick(opening = true, opts = null) {
-    if (!opening) this.setRadioDuck(false);
+    // Never un-duck the car bus while a neural engineer line is still playing (pit-crew banners
+    // and other closing clicks can land mid-sentence).
+    if (!opening && !this._activeRadioVoiceSrc) this.setRadioDuck(false);
     if (!this.audible || !this.ctx || !this.radioNoiseEnv || !this.radioToneEnv) return;
     if (opening) this.setRadioDuck(true);
     const t = this.ctx.currentTime;
@@ -2695,6 +2768,14 @@ export class EngineAudio {
   stopRadioVoice() {
     const src = this._activeRadioVoiceSrc;
     this._activeRadioVoiceSrc = null;
+    // A preempted/stopped preview line never fires onended (it is nulled below), so close the
+    // radio gate here or it would stay open while the session is still.
+    if (this._radioPreviewOpen) {
+      this._radioPreviewOpen = false;
+      if (this.still && this.radioGate && this.ctx) {
+        target(this.radioGate.gain, 0, this.ctx.currentTime, 0.015);
+      }
+    }
     if (!src) return;
     try {
       src.onended = null;
@@ -2719,6 +2800,7 @@ export class EngineAudio {
       // radio gate that setStill() closed, then closes it again once the line finishes.
       const previewOpen = Boolean(opts?.preview) && this.still && this.radioGate;
       if (previewOpen) target(this.radioGate.gain, 1, t, 0.015);
+      this._radioPreviewOpen = Boolean(previewOpen);
       const src = this.ctx.createBufferSource();
       src.buffer = audioBuffer;
       src.connect(this.radioVoiceBus);
@@ -2726,6 +2808,7 @@ export class EngineAudio {
       src.onended = () => {
         if (this._activeRadioVoiceSrc === src) this._activeRadioVoiceSrc = null;
         try { src.disconnect(); } catch { /* ignore */ }
+        if (previewOpen) this._radioPreviewOpen = false;
         if (previewOpen && this.still && this.radioGate && this.ctx) {
           target(this.radioGate.gain, 0, this.ctx.currentTime, 0.015);
         }
@@ -2735,6 +2818,7 @@ export class EngineAudio {
       return true;
     } catch (err) {
       this._activeRadioVoiceSrc = null;
+      this._radioPreviewOpen = false;
       opts?.onError?.(err);
       return false;
     }
@@ -2899,20 +2983,55 @@ export class EngineAudio {
         this._crowdHornLevel = 0;
       }
     }
+    // Reaction envelopes: gasp ~1.3 s, dismay ~1.7 s, panic ~3 s, chant held then ~1.2 s release
+    if (this._crowdGasp > 0) {
+      this._crowdGasp *= Math.exp(-0.75 * dt);
+      if (this._crowdGasp < 0.01) this._crowdGasp = 0;
+    }
+    if (this._crowdDismay > 0) {
+      this._crowdDismay *= Math.exp(-0.6 * dt);
+      if (this._crowdDismay < 0.01) this._crowdDismay = 0;
+    }
+    if (this._crowdPanic > 0) {
+      this._crowdPanic *= Math.exp(-0.32 * dt);
+      if (this._crowdPanic < 0.01) this._crowdPanic = 0;
+    }
+    if (this._crowdChantHold > 0) {
+      this._crowdChantHold = Math.max(0, this._crowdChantHold - dt);
+    } else if (this._crowdChant > 0) {
+      this._crowdChant *= Math.exp(-0.8 * dt);
+      if (this._crowdChant < 0.01) this._crowdChant = 0;
+    }
+    if (this._crowdShock > 0) {
+      this._crowdShock *= Math.exp(-1.6 * dt);
+      if (this._crowdShock < 0.005) this._crowdShock = 0;
+    }
 
     const active = !!opts && !opts.silent;
-    const excite = active ? clamp(finite(opts.excite, 0), 0, 1.15) : 0;
+    const gasp = active ? clamp(this._crowdGasp, 0, 1.4) : 0;
+    const dismay = active ? clamp(this._crowdDismay, 0, 1.4) : 0;
+    const panic = active ? clamp(this._crowdPanic, 0, 1.4) : 0;
+    const chant = active ? clamp(Math.max(this._crowdChant, finite(opts.chant, 0)), 0, 1.1) : 0;
+    // A collective gasp hushes the roar for a beat before the "ooh"
+    const hush = 1 - 0.45 * Math.min(1, gasp) - 0.2 * Math.min(1, dismay);
+    const excite = active ? clamp(finite(opts.excite, 0) * hush, 0, 1.15) : 0;
     const applause = clamp((active ? finite(opts.applause, 0) : 0) + this._crowdBurstApplause, 0, 1.2);
     const burst = clamp(this._crowdBurst, 0, 1.45);
     const prox = clamp(finite(opts?.proximity, burst > 0.05 ? 0.92 : 0.5), 0, 1);
-    const pan = clamp(burst > 0.12 ? this._crowdBurstPan * 0.65 + finite(opts?.pan, 0) * 0.35 : finite(opts?.pan, 0), -1, 1);
+    const react = Math.max(gasp, dismay, panic);
+    const basePan = burst > 0.12 ? this._crowdBurstPan * 0.65 + finite(opts?.pan, 0) * 0.35 : finite(opts?.pan, 0);
+    const pan = clamp(react > 0.12 ? this._crowdReactPan * 0.6 + basePan * 0.4 : basePan, -1, 1);
     const cockpit = clamp(finite(opts?.cockpit, 0), 0, 1);
     const doppler = clamp(finite(opts?.doppler, 1), 0.88, 1.12);
 
     const visualTarget = clamp(excite * 0.85 + burst * 1.12, 0, 1.45);
     this._crowdVisual += (visualTarget - this._crowdVisual) * (1 - Math.exp(-(visualTarget > this._crowdVisual ? 8.5 : 2.6) * dt));
 
-    if (!this.ctx || !this.audible) return this._crowdVisual;
+    if (!this.ctx || !this.audible) {
+      this._crowdGaspKick = false;
+      this._crowdDismayKick = false;
+      return this._crowdVisual;
+    }
     const t = this.ctx.currentTime;
     if (this.crowdWorklet) {
       const p = this.crowdWorklet.parameters;
@@ -2924,13 +3043,37 @@ export class EngineAudio {
       setParam(p, "pan", pan, t, 0.08);
       setParam(p, "cockpit", cockpit, t, 0.06);
       setParam(p, "doppler", doppler, t, 0.06);
+      // Fresh gasp / groan: dip the param to 0 for a few ms so the worklet sees a new rising edge
+      const pg = p.get("gasp");
+      if (pg && this._crowdGaspKick && gasp > 0.1) {
+        setParamAt(pg, 0, t);
+        target(pg, gasp, t + 0.008, 0.006);
+      } else if (pg) {
+        target(pg, gasp, t, 0.03);
+      }
+      const pd = p.get("dismay");
+      if (pd && this._crowdDismayKick && dismay > 0.1) {
+        setParamAt(pd, 0, t);
+        target(pd, dismay, t + 0.008, 0.01);
+      } else if (pd) {
+        target(pd, dismay, t, 0.05);
+      }
+      setParam(p, "panic", panic, t, 0.08);
+      setParam(p, "chant", chant, t, 0.15);
     } else if (this.crowdLoop) {
-      const lvl = clamp((excite * 0.52 + burst * 0.78 + applause * 0.18) * (0.30 + 0.70 * prox) * (1 - 0.38 * cockpit), 0, 0.92);
-      const cut = (2400 + 3800 * prox) * (1 - 0.55 * cockpit);
+      // Graceful no-AudioWorklet fallback: reactions swell/darken the pre-rendered roar bed
+      const lvl = clamp(
+        (excite * 0.52 + burst * 0.78 + applause * 0.18 + gasp * 0.22 + dismay * 0.12 + panic * 0.30 + chant * 0.26)
+          * (0.30 + 0.70 * prox) * (1 - 0.38 * cockpit),
+        0, 0.92,
+      );
+      const cut = (2400 + 3800 * prox + 1800 * panic - 900 * dismay) * (1 - 0.55 * cockpit);
       target(this.crowdLoop.level, lvl, t, 0.07);
       target(this.crowdLoop.cutoff, clampHz(cut, 350, 7500, nyquistCap(this.ctx)), t, 0.08);
       if (this.crowdLoop.pan) target(this.crowdLoop.pan, pan * 0.55, t, 0.08);
     }
+    this._crowdGaspKick = false;
+    this._crowdDismayKick = false;
     return this._crowdVisual;
   }
 

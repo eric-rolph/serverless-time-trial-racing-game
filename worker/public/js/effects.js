@@ -24,7 +24,10 @@ const MAX_RAIN = 1408;
 const MAX_RAIN_SPLASH = 240;
 const MAX_MOTES = 160;
 const MAX_PEBBLES = 340;
-const MAX_FIRE = 128;
+const MAX_FIRE = 256;
+// World-space trackside fires (crash into a grandstand / burning wreck spreading to a stand)
+const MAX_WORLD_FIRES = 3;
+const IMPACT_CHIP_COLORS = [0x15181e, 0x1e232b, 0x2a2f38, 0x8a9099];
 const MAX_WALL_SCUFFS = 48;
 const MAX_TURF_GOUGES = 96;
 const MAX_VISOR_SHRAPNEL = 44;
@@ -1344,6 +1347,27 @@ void main() {
   float nearFade = smoothstep(0.65, 1.85, vCamDist);
   if (nearFade < 0.004) discard;
   float yNorm = clamp(vUv.y, 0.0, 1.0);
+  if (vColor.a > 1.5) {
+    // Trackside fire tongue: a partly opaque body (deep red edge, orange body, yellow core), so a stack of
+    // tongues reads as solid flame in daylight. aInstColor = (heat, seed, unused, 2 + alpha).
+    float seed = vColor.g * 6.2831853;
+    float x = (vUv.x - 0.5) * 2.0;
+    x += (sin(yNorm * 5.0 - uTime * 9.0 + seed) * 0.20 + sin(yNorm * 11.0 - uTime * 17.0 + seed * 2.3) * 0.09) * yNorm;
+    float edge = 0.10 * sin(yNorm * 17.0 - uTime * 23.0 + seed * 3.0) + 0.06 * sin(x * 9.0 + yNorm * 23.0 - uTime * 31.0 + seed);
+    float width = 0.80 * pow(1.0 - yNorm, 0.62) * smoothstep(-0.10, 0.24, yNorm) * (1.0 + edge);
+    float d = 1.0 - abs(x) / max(width, 0.02);
+    float body = smoothstep(0.0, 0.50, d) * smoothstep(0.0, 0.10, yNorm);
+    float cov = body * (1.0 - 0.55 * smoothstep(0.55, 1.0, yNorm)) * (vColor.a - 2.0) * nearFade;
+    if (cov < 0.006) discard;
+    float core = smoothstep(0.30, 0.95, d) * (1.0 - smoothstep(0.20, 0.80, yNorm)) * vColor.r;
+    vec3 col = mix(vec3(1.25, 0.11, 0.012), vec3(3.3, 0.95, 0.09), body);
+    col = mix(col, vec3(4.4, 2.75, 0.70), core);
+    gl_FragColor = vec4(col, 1.0);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+    gl_FragColor = vec4(gl_FragColor.rgb * cov, cov * 0.72);
+    return;
+  }
   float lick = sin(yNorm * 11.0 - uTime * 26.0 + vColor.a * 9.0) * 0.11 * yNorm;
   vec2 fUv = vec2(clamp((vUv.x - 0.5) * (1.0 + yNorm * 0.75) + 0.5 + lick, 0.0, 1.0), yNorm);
   vec4 tex = texture2D(uMap, fUv);
@@ -1355,6 +1379,8 @@ void main() {
   gl_FragColor = vec4(hotCol * a, a);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
+  // Premultiplied blend state: zero coverage keeps engine-bay flames purely additive
+  gl_FragColor = vec4(gl_FragColor.rgb * a, 0.0);
 }`;
 
 /** Build an open, sculpted nozzle-flare exhaust plume geometry (20 radial x 14 axial segments)
@@ -1689,7 +1715,10 @@ export class RaceEffects {
       vertexShader: FIRE_VERT,
       fragmentShader: FIRE_FRAG,
       transparent: true,
-      blending: THREE.AdditiveBlending,
+      blending: THREE.CustomBlending, // premultiplied: additive glow plus optional coverage (world fires)
+      blendEquation: THREE.AddEquation,
+      blendSrc: THREE.OneFactor,
+      blendDst: THREE.OneMinusSrcAlphaFactor,
       depthWrite: false,
       side: THREE.DoubleSide,
     });
@@ -1710,6 +1739,7 @@ export class RaceEffects {
       spin: 0,
       peakAlpha: 0.85,
       r: 4.8, g: 2.1, b: 0.25,
+      world: false,
     }));
     this._fireCursor = 0;
     scene.add(this._fireMesh);
@@ -1980,6 +2010,35 @@ export class RaceEffects {
     this._engineFireActive = false;
     this._engineFireLevel = 0;
     this._engineFireTtl = 0;
+
+    // Pooled world-space fires (flames + smoke column + embers) — max 3 concurrent, zero GC per frame
+    this._worldFires = Array.from({ length: MAX_WORLD_FIRES }, () => ({
+      id: 0,
+      active: false,
+      smoldering: false,
+      pos: new THREE.Vector3(),
+      intensity: 0,
+      strength: 1,
+      level: 0,
+      radius: 0,
+      age: 0,
+      duration: 0,
+      smolder: 0,
+      flameAcc: 0,
+      smokeAcc: 0,
+      emberAcc: 0,
+      driftX: 0,
+      nx: 0,
+      nz: 0,
+      driftZ: 0,
+    }));
+    this._worldFireSeq = 0;
+    this._worldFireLightPos = new THREE.Vector3();
+    this._worldFireLightLevel = 0;
+    this._wfPos = new THREE.Vector3();
+    this._wfVel = new THREE.Vector3();
+    this._sprayBudget = 24;
+    this._sprayDir = new THREE.Vector3();
 
     // --------------------------------------------------------- 4b. Rear-Wing Tip Humid/Wet Condensation Vortices
     this._vortexPos = new Float32Array(2 * VORTEX_SEGS * 6 * 3);
@@ -2354,6 +2413,17 @@ export class RaceEffects {
     this._engineFireTtl = 0;
     this._crashLight.intensity = 0;
     this._crashLight.color.setHex(0xff8a24);
+    if (this._worldFires) {
+      for (let i = 0; i < this._worldFires.length; i++) {
+        const wf = this._worldFires[i];
+        wf.active = false;
+        wf.smoldering = false;
+        wf.level = 0;
+        wf.id = 0;
+      }
+      this._worldFireLightLevel = 0;
+      this._sprayBudget = 24;
+    }
 
     for (let s = 0; s < 2; s++) {
       const trail = this._vortexTrails[s];
@@ -2598,7 +2668,7 @@ export class RaceEffects {
     this._skidMesh.visible = true;
   }
 
-  _spawnSmoke(pos, vel, size0, size1, life, hexColor, peakAlpha = 0.52, drag = 2.0, vyAccel = 0.35, aspect = 1.0) {
+  _spawnSmoke(pos, vel, size0, size1, life, hexColor, peakAlpha = 0.52, drag = 2.0, vyAccel = 0.35, aspect = 1.0, groundY = null) {
     const p = this._smokePool[this._smokeCursor];
     this._smokeCursor = (this._smokeCursor + 1) % MAX_SMOKE;
     p.alive = true;
@@ -2621,7 +2691,7 @@ export class RaceEffects {
     p.vyAccel = vyAccel;
     p.peakAlpha = peakAlpha;
     p.tile = (this._smokeCursor * 5 + Math.floor(Math.random() * 16)) & 15;
-    p.groundY = pos.y - Math.max(0.08, size0 * 0.42);
+    p.groundY = groundY !== null && Number.isFinite(groundY) ? groundY : pos.y - Math.max(0.08, size0 * 0.42);
     p.curlPhase = Math.random() * Math.PI * 2;
     this._cScratch.setHex(hexColor);
     p.r = this._cScratch.r;
@@ -2679,6 +2749,17 @@ export class RaceEffects {
     f.r = r;
     f.g = g;
     f.b = b;
+    f.world = false;
+    return f;
+  }
+
+  /** Upright, partly opaque tongue of a trackside fire (see the vColor.a > 1.5 branch in FIRE_FRAG). */
+  _spawnWorldTongue(pos, vel, size0, size1, life, peakAlpha, heat) {
+    const f = this._spawnFire(pos, vel, size0, size1, life, peakAlpha, heat, Math.random(), 0);
+    f.world = true;
+    f.aspect = 0.50 + Math.random() * 0.24;
+    f.rot = (Math.random() - 0.5) * 0.36;
+    f.spin = (Math.random() - 0.5) * 0.6;
   }
 
   /** Trigger a hot decaying PointLight flash at an impact site (zero light add/remove). */
@@ -2759,6 +2840,368 @@ export class RaceEffects {
         3.8, 0.72, 0.08,
       );
     }
+  }
+
+  /**
+   * Car-to-car contact burst: titanium sparks, carbon/paint chips and a puff of rubber/carbon dust.
+   * `count` scales the burst (1 = a normal wheel-to-wheel hit). Accepts Vector3 or [x,y,z]. Zero GC.
+   */
+  emitImpactBurst(worldPos, worldNormal = null, severity = 1.0, count = 1) {
+    if (!worldPos) return 0;
+    const px = Array.isArray(worldPos) ? worldPos[0] : worldPos.x;
+    const py = Array.isArray(worldPos) ? worldPos[1] : worldPos.y;
+    const pz = Array.isArray(worldPos) ? worldPos[2] : worldPos.z;
+    if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)) return 0;
+    const sev = Math.max(0.1, Math.min(1.6, Number.isFinite(severity) ? severity : 0.6));
+    const mul = Math.max(0.25, Math.min(3, Number.isFinite(count) ? count : 1));
+    let nx = 0, ny = 0, nz = 0;
+    if (worldNormal) {
+      nx = Array.isArray(worldNormal) ? worldNormal[0] : worldNormal.x;
+      ny = Array.isArray(worldNormal) ? worldNormal[1] : worldNormal.y;
+      nz = Array.isArray(worldNormal) ? worldNormal[2] : worldNormal.z;
+    }
+    const nLen = Math.hypot(nx || 0, ny || 0, nz || 0);
+    if (!(nLen > 1e-4)) { nx = 0; ny = 1; nz = 0; } else { nx /= nLen; ny /= nLen; nz /= nLen; }
+    // Tangent along the contact (cars slide past each other) so sparks streak sideways, not just outward
+    const tx = -nz, tz = nx;
+    const groundY = py - 0.42;
+    if (sev > 0.45) this._triggerCrashLight(px, py + 0.2, pz, sev * 0.8, 0xffc070);
+
+    const sparkCount = Math.min(90, Math.round((8 + 30 * sev) * mul));
+    for (let k = 0; k < sparkCount; k++) {
+      const along = (Math.random() - 0.5) * 2;
+      const spd = 4 + Math.random() * (9 + 11 * sev);
+      this._spawnPos.set(px + (Math.random() - 0.5) * 0.3, py + (Math.random() - 0.3) * 0.25, pz + (Math.random() - 0.5) * 0.3);
+      this._spawnVel.set(
+        (nx * 0.55 + tx * along) * spd + (Math.random() - 0.5) * 2.5,
+        1.2 + Math.random() * (3.5 + 4 * sev),
+        (nz * 0.55 + tz * along) * spd + (Math.random() - 0.5) * 2.5,
+      );
+      const hot = Math.random() > 0.4;
+      this._spawnSpark(
+        this._spawnPos, this._spawnVel, 0.22 + Math.random() * 0.4, groundY,
+        hot ? 7.8 : 5.6, hot ? 6.2 : 2.8, hot ? 3.4 : 0.5,
+        3.6, 0.7, 0.08,
+      );
+    }
+    // Carbon / paint chips (pebble pool, team-neutral carbon greys + clearcoat silver)
+    const chips = sev < 0.25 ? 0 : Math.min(16, Math.round((3 + 9 * sev) * mul));
+    for (let k = 0; k < chips; k++) {
+      const spd = 2.5 + Math.random() * (4 + 5 * sev);
+      const along = (Math.random() - 0.5) * 1.6;
+      this._spawnPos.set(px + (Math.random() - 0.5) * 0.25, py + Math.random() * 0.2, pz + (Math.random() - 0.5) * 0.25);
+      this._spawnVel.set(
+        (nx * 0.8 + tx * along) * spd,
+        1.5 + Math.random() * (2.5 + 3 * sev),
+        (nz * 0.8 + tz * along) * spd,
+      );
+      this._spawnPebble(this._spawnPos, this._spawnVel, groundY, IMPACT_CHIP_COLORS[(Math.random() * IMPACT_CHIP_COLORS.length) | 0], 1.6);
+    }
+    // Rubber / carbon dust puffs
+    const puffs = Math.min(8, Math.round((1 + 3 * sev) * mul));
+    for (let k = 0; k < puffs; k++) {
+      this._spawnPos.set(px + (Math.random() - 0.5) * 0.4, py + Math.random() * 0.2, pz + (Math.random() - 0.5) * 0.4);
+      this._spawnVel.set(nx * 1.2 + (Math.random() - 0.5) * 1.5, 0.5 + Math.random() * 0.8, nz * 1.2 + (Math.random() - 0.5) * 1.5);
+      this._spawnSmoke(
+        this._spawnPos, this._spawnVel,
+        0.18 + 0.12 * sev, 0.9 + 0.9 * sev, 0.6 + Math.random() * 0.5,
+        Math.random() > 0.5 ? 0x5a5e66 : 0x787c84, 0.30 + 0.18 * sev, 2.4, 0.25, 1.0,
+      );
+    }
+    return sparkCount;
+  }
+
+  /**
+   * Ignite a world-space trackside fire (e.g. a devastating crash into a grandstand). Pooled, max 3
+   * concurrent (the weakest/oldest slot is recycled). Flames + a rising dark smoke column + embers,
+   * ramping in, holding, then fading out over the last quarter of `durationSec`.
+   * `wallNormal` (optional, horizontal, pointing away from the wall) keeps everything on that side of it.
+   * @returns {number} fire id (> 0) or 0 when the position is invalid.
+   */
+  emitWorldFire(worldPos, intensity = 1.0, durationSec = 30, wallNormal = null) {
+    if (!worldPos) return 0;
+    const px = Array.isArray(worldPos) ? worldPos[0] : worldPos.x;
+    const py = Array.isArray(worldPos) ? worldPos[1] : worldPos.y;
+    const pz = Array.isArray(worldPos) ? worldPos[2] : worldPos.z;
+    if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)) return 0;
+    const fires = this._worldFires;
+    let slot = null;
+    for (let i = 0; i < fires.length; i++) {
+      if (!fires[i].active && !fires[i].smoldering) { slot = fires[i]; break; }
+    }
+    if (!slot) {
+      for (let i = 0; i < fires.length; i++) {
+        if (!fires[i].active) { slot = fires[i]; break; }
+      }
+    }
+    if (!slot) {
+      // Recycle the weakest burning fire (lowest remaining level, then oldest)
+      let best = Infinity;
+      for (let i = 0; i < fires.length; i++) {
+        const f = fires[i];
+        const score = f.level * 10 - f.age * 0.01;
+        if (score < best) { best = score; slot = f; }
+      }
+    }
+    const inten = Math.max(0.2, Math.min(1.5, Number.isFinite(intensity) ? intensity : 1));
+    const dur = Math.max(3, Math.min(180, Number.isFinite(durationSec) ? durationSec : 30));
+    this._worldFireSeq = (this._worldFireSeq % 0x3fffffff) + 1;
+    slot.id = this._worldFireSeq;
+    slot.active = true;
+    slot.smoldering = false;
+    slot.pos.set(px, py, pz);
+    slot.intensity = inten;
+    slot.strength = 1;
+    slot.level = 0;
+    slot.radius = 1.4 + 2.2 * inten;
+    slot.age = 0;
+    slot.duration = dur;
+    slot.smolder = 0;
+    slot.flameAcc = 0;
+    slot.smokeAcc = 0;
+    slot.emberAcc = 0;
+    const windA = slot.id * 2.39996;
+    slot.driftX = Math.cos(windA) * 0.55;
+    slot.driftZ = Math.sin(windA) * 0.55;
+    slot.nx = 0;
+    slot.nz = 0;
+    if (wallNormal) {
+      const nx = Array.isArray(wallNormal) ? wallNormal[0] : wallNormal.x;
+      const nz = Array.isArray(wallNormal) ? wallNormal[2] : wallNormal.z;
+      const nl = Math.hypot(nx, nz);
+      if (nl > 0.3 && Number.isFinite(nl)) {
+        slot.nx = nx / nl;
+        slot.nz = nz / nl;
+        const along = slot.driftX * -slot.nz + slot.driftZ * slot.nx >= 0 ? 0.55 : -0.55;
+        slot.driftX = -slot.nz * along; // wind along the wall, not into it
+        slot.driftZ = slot.nx * along;
+      }
+    }
+    // Ignition "whoomph": bright flash + an initial fireball of tongues
+    this._triggerCrashLight(px, py + 1.0, pz, 1.6 * inten, 0xff9a3c);
+    const burst = Math.round(10 + 10 * inten);
+    for (let k = 0; k < burst; k++) {
+      const a = Math.random() * Math.PI * 2;
+      const r = Math.random() * slot.radius * 0.6;
+      this._wfPos.set(px + Math.cos(a) * r, py + 0.2 + Math.random() * 0.6, pz + Math.sin(a) * r);
+      this._keepOffWall(slot, this._wfPos);
+      this._wfVel.set(Math.cos(a) * 2.5, 3.5 + Math.random() * 3.0, Math.sin(a) * 2.5);
+      this._spawnFire(this._wfPos, this._wfVel, 0.6 + 0.4 * inten, 1.8 + 1.4 * inten, 0.5 + Math.random() * 0.35, 1.0, 6.4, 3.0, 0.5);
+    }
+    return slot.id;
+  }
+
+  /**
+   * Knock a world fire down (marshal extinguisher, rain). `amount` is subtracted from the fire's
+   * 0..1 strength; at ~0 it goes out and smolders (white/grey smoke) for a few seconds.
+   * @returns {number} remaining strength (0..1), or -1 when the id is not burning.
+   */
+  suppressWorldFire(id, amount = 0.1) {
+    const fires = this._worldFires;
+    for (let i = 0; i < fires.length; i++) {
+      const f = fires[i];
+      if (!f.active || f.id !== id) continue;
+      const a = Math.max(0, Math.min(1, Number.isFinite(amount) ? amount : 0));
+      f.strength = Math.max(0, f.strength - a);
+      if (f.strength <= 0.02) this._extinguishWorldFire(f);
+      return f.strength;
+    }
+    return -1;
+  }
+
+  /** A fire against a wall burns as a shallow strip along its face, not as a disc through it. */
+  _keepOffWall(f, p) {
+    if (f.nx === 0 && f.nz === 0) return;
+    const d = (p.x - f.pos.x) * f.nx + (p.z - f.pos.z) * f.nz;
+    const k = 0.15 + Math.abs(d) * 0.25 - d;
+    p.x += f.nx * k;
+    p.z += f.nz * k;
+  }
+
+  _extinguishWorldFire(f) {
+    f.active = false;
+    f.smoldering = true;
+    f.smolder = 4.0;
+    f.level = 0;
+    f.strength = 0;
+  }
+
+  /**
+   * Live pooled world-fire slots (do NOT mutate). Each: { id, active, smoldering, pos, intensity,
+   * strength, level, radius, age, duration }. Filter on `active` for burning fires. Zero GC.
+   */
+  getWorldFires() {
+    return this._worldFires;
+  }
+
+  /** Whether the player car's engine bay is currently burning. */
+  isEngineFireActive() {
+    return Boolean(this._engineFireActive);
+  }
+
+  /** Copy the current engine-bay fire world position into `out` (Vector3). Returns out or null. */
+  getEngineFirePos(out) {
+    if (!this._engineFireActive || !out) return null;
+    return out.copy(this._engineFirePos);
+  }
+
+  /**
+   * Fire-extinguisher powder cloud from a nozzle at `worldPos` along `dir` (Vector3 or [x,y,z]).
+   * Rate-limited internally (token bucket, ~90 puffs/s) so calling it every frame is safe.
+   * `groundY` is the terrain height below the nozzle (powder fades out where it meets it).
+   * Purely visual: call suppressWorldFire(id, amount) to actually knock a fire down.
+   */
+  emitExtinguisherSpray(worldPos, dir, strength = 1.0, groundY = null) {
+    if (!worldPos || !dir) return 0;
+    const px = Array.isArray(worldPos) ? worldPos[0] : worldPos.x;
+    const py = Array.isArray(worldPos) ? worldPos[1] : worldPos.y;
+    const pz = Array.isArray(worldPos) ? worldPos[2] : worldPos.z;
+    if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)) return 0;
+    const d = this._sprayDir.set(
+      Array.isArray(dir) ? dir[0] : dir.x,
+      Array.isArray(dir) ? dir[1] : dir.y,
+      Array.isArray(dir) ? dir[2] : dir.z,
+    );
+    const dl = d.length();
+    if (!(dl > 1e-5) || !Number.isFinite(dl)) return 0;
+    d.divideScalar(dl);
+    const s = Math.max(0.1, Math.min(1.5, Number.isFinite(strength) ? strength : 1));
+    const want = Math.round(2 + 4 * s);
+    const n = Math.min(want, Math.floor(this._sprayBudget));
+    if (n <= 0) return 0;
+    this._sprayBudget -= n;
+    for (let k = 0; k < n; k++) {
+      const spd = (5.5 + 6 * s) * (0.7 + Math.random() * 0.4);
+      this._spawnPos.set(px + d.x * 0.15, py + d.y * 0.15, pz + d.z * 0.15);
+      this._spawnVel.set(
+        d.x * spd + (Math.random() - 0.5) * 1.4,
+        d.y * spd + 0.35 + (Math.random() - 0.5) * 0.9,
+        d.z * spd + (Math.random() - 0.5) * 1.4,
+      );
+      this._spawnSmoke(
+        this._spawnPos, this._spawnVel,
+        0.12 + Math.random() * 0.08, 1.2 + Math.random() * 1.0 * s, 0.8 + Math.random() * 0.7,
+        Math.random() > 0.4 ? 0xf3f5f7 : 0xe4e8ec, 0.48 + 0.12 * Math.min(1, s), 2.7, -0.15, 1.0, groundY,
+      );
+    }
+    return n;
+  }
+
+  /** Advance world fires: spawn flames/smoke/embers into the shared pools and pick the light target. */
+  _updateWorldFires(dt) {
+    this._sprayBudget = Math.min(24, this._sprayBudget + 90 * dt);
+    let lightLevel = 0;
+    const fires = this._worldFires;
+    for (let i = 0; i < fires.length; i++) {
+      const f = fires[i];
+      if (f.smoldering) {
+        if (dt <= 0) continue;
+        f.smolder -= dt;
+        if (f.smolder <= 0) {
+          f.smoldering = false;
+          continue;
+        }
+        f.smokeAcc += dt * 5 * Math.min(1, f.smolder / 2);
+        while (f.smokeAcc >= 1) {
+          f.smokeAcc -= 1;
+          const a = Math.random() * Math.PI * 2;
+          const r = Math.random() * f.radius * 0.5;
+          this._wfPos.set(f.pos.x + Math.cos(a) * r, f.pos.y + 0.2, f.pos.z + Math.sin(a) * r);
+          this._keepOffWall(f, this._wfPos);
+          this._wfVel.set(f.driftX + (Math.random() - 0.5) * 0.4, 1.0 + Math.random() * 0.6, f.driftZ + (Math.random() - 0.5) * 0.4);
+          this._spawnSmoke(this._wfPos, this._wfVel, 0.8, 3.6 + Math.random() * 1.5, 2.6 + Math.random() * 1.2,
+            Math.random() > 0.5 ? 0x9a9ea4 : 0xb6babf, 0.36, 0.6, 0.6, 1.0);
+        }
+        continue;
+      }
+      if (!f.active) continue;
+      if (dt > 0) f.age += dt;
+      const rampIn = Math.min(1, f.age / 0.8);
+      const remain = f.duration - f.age;
+      const fadeOut = Math.max(0, Math.min(1, remain / (f.duration * 0.25)));
+      f.level = f.intensity * f.strength * rampIn * fadeOut;
+      if (remain <= 0 || (f.age > 1.0 && f.level < 0.015)) {
+        this._extinguishWorldFire(f);
+        continue;
+      }
+      const lv = Math.min(1.5, f.level);
+      if (lv > lightLevel) {
+        lightLevel = lv;
+        this._worldFireLightPos.set(f.pos.x, f.pos.y + 1.1 + 0.6 * lv, f.pos.z);
+      }
+      if (dt <= 0) continue;
+      const R = f.radius * (0.55 + 0.45 * Math.min(1, lv));
+      // 1. Flame tongues: a wide low bed with taller licks towards the middle
+      f.flameAcc += dt * (28 + 50 * lv);
+      let guard = 0;
+      while (f.flameAcc >= 1 && guard++ < 8) {
+        f.flameAcc -= 1;
+        const a = Math.random() * Math.PI * 2;
+        const q = Math.sqrt(Math.random());
+        const r = q * R * 0.62;
+        const tall = (1 - q) * 0.8 + Math.random() * 0.45;
+        const size = (0.75 + 0.75 * lv) * (0.75 + tall);
+        this._wfPos.set(f.pos.x + Math.cos(a) * r, f.pos.y + size * 0.42, f.pos.z + Math.sin(a) * r);
+        this._keepOffWall(f, this._wfPos);
+        this._wfVel.set(
+          f.driftX * 0.5 - Math.cos(a) * q * 0.7 + (Math.random() - 0.5) * 0.5,
+          0.5 + (0.8 + 1.6 * tall) * lv,
+          f.driftZ * 0.5 - Math.sin(a) * q * 0.7 + (Math.random() - 0.5) * 0.5,
+        );
+        this._spawnWorldTongue(
+          this._wfPos, this._wfVel,
+          size, size * (1.25 + 0.55 * tall),
+          0.42 + Math.random() * 0.34 + 0.16 * tall,
+          Math.min(1, 0.72 + 0.25 * lv),
+          0.65 + 0.35 * Math.random(),
+        );
+      }
+      if (f.flameAcc > 4) f.flameAcc = 0;
+      // 2. Rising smoke column: dark when fierce, lighter grey/white as it is suppressed
+      f.smokeAcc += dt * (10 + 18 * lv);
+      guard = 0;
+      while (f.smokeAcc >= 1 && guard++ < 4) {
+        f.smokeAcc -= 1;
+        const a = Math.random() * Math.PI * 2;
+        const r = Math.random() * R * 0.42;
+        this._wfPos.set(f.pos.x + Math.cos(a) * r, f.pos.y + 1.5 + 1.3 * lv + Math.random() * 0.7, f.pos.z + Math.sin(a) * r);
+        this._keepOffWall(f, this._wfPos);
+        this._wfVel.set(
+          f.driftX + (Math.random() - 0.5) * 0.6,
+          1.6 + 1.6 * lv + Math.random() * 0.8,
+          f.driftZ + (Math.random() - 0.5) * 0.6,
+        );
+        const hex = f.strength > 0.6
+          ? (Math.random() > 0.4 ? 0x16181c : 0x262a30)
+          : f.strength > 0.3 ? 0x4a4e55 : 0x9a9ea4;
+        this._spawnSmoke(
+          this._wfPos, this._wfVel,
+          1.1 + 0.9 * lv, 3.4 + 3.6 * lv + Math.random() * 1.4,
+          3.2 + Math.random() * 1.8,
+          hex, Math.min(0.88, 0.62 + 0.2 * lv), 0.45, 0.9 + 0.6 * lv, 1.0,
+        );
+      }
+      if (f.smokeAcc > 4) f.smokeAcc = 0;
+      // 3. Buoyant embers
+      f.emberAcc += dt * (8 + 18 * lv);
+      guard = 0;
+      while (f.emberAcc >= 1 && guard++ < 4) {
+        f.emberAcc -= 1;
+        const a = Math.random() * Math.PI * 2;
+        const r = Math.random() * R * 0.5;
+        this._wfPos.set(f.pos.x + Math.cos(a) * r, f.pos.y + 0.4 + Math.random() * (0.6 + lv), f.pos.z + Math.sin(a) * r);
+        this._keepOffWall(f, this._wfPos);
+        this._wfVel.set(f.driftX + (Math.random() - 0.5) * 2.4, 2.0 + Math.random() * (2.0 + 2.0 * lv), f.driftZ + (Math.random() - 0.5) * 2.4);
+        this._spawnSpark(
+          this._wfPos, this._wfVel, 0.9 + Math.random() * 0.9, f.pos.y - 0.2,
+          6.4, 3.5, 0.64,
+          3.5, 0.6, 0.05,
+          -2.2, true, 0.0, true, 0.85,
+        );
+      }
+      if (f.emberAcc > 4) f.emberAcc = 0;
+    }
+    this._worldFireLightLevel = lightLevel;
   }
 
   /**
@@ -4280,12 +4723,15 @@ export class RaceEffects {
     trackHalfWidth = 6.0,
     sim = null,
     frozen = false,
+    worldDtSec = null,
   }) {
     // Pause heat and particles with the replay, including in photo mode.
     // The live pre-start scene still has falling rain.
     const frame = Math.min(Math.max(dtSec || 0, 0), 0.05);
     const dt = frozen ? 0 : frame * (sim?.rate ?? 1);
-    this._fxTime += dt;
+    // Fires, smoke and sparks already in the air carry on behind the results screen (worldDtSec, only while frozen)
+    const poolDt = frozen && worldDtSec > 0 ? Math.min(worldDtSec, 0.05) * (sim?.rate ?? 1) : dt;
+    this._fxTime += poolDt;
     this._flameOuterMat.uniforms.uTime.value = this._fxTime;
     this._flameInnerMat.uniforms.uTime.value = this._fxTime;
     this._vortexMat.uniforms.uTime.value = this._fxTime;
@@ -4490,6 +4936,7 @@ export class RaceEffects {
     }
 
     // ---- Update permanent crash-spark flash & flickering engine-bay fire PointLight
+    this._updateWorldFires(poolDt);
     {
       let flashVal = 0;
       if (!frozen && this._crashLightTimer > 0) {
@@ -4520,6 +4967,16 @@ export class RaceEffects {
         this._crashLight.position.copy(this._engineFirePos);
         this._crashLight.color.setHex(0xff7218);
         this._crashLight.intensity = Math.min(4.4, Math.max(2.0, fireInt));
+      } else if (this._worldFireLightLevel > 0.02 && (!camera || camera.position.distanceToSquared(this._worldFireLightPos) < 90 * 90)) {
+        // Reuse the single scene crash light for the nearest/biggest trackside fire (no new PointLight)
+        const lv = this._worldFireLightLevel;
+        const flk = 0.5
+          + 0.22 * Math.sin(this._fxTime * 19.1)
+          + 0.16 * Math.sin(this._fxTime * 37.3 + 0.7)
+          + 0.12 * Math.random();
+        this._crashLight.position.copy(this._worldFireLightPos);
+        this._crashLight.color.setHex(0xff6a1a);
+        this._crashLight.intensity = Math.min(6.5, (2.4 + 2.6 * lv) * (0.75 + 0.5 * flk));
       } else {
         this._crashLight.intensity = 0;
       }
@@ -5415,7 +5872,7 @@ export class RaceEffects {
     for (let i = 0; i < MAX_SMOKE; i++) {
       const p = this._smokePool[i];
       if (!p.alive) continue;
-      p.age += dt;
+      p.age += poolDt;
       if (p.age >= p.life) {
         p.alive = false;
         continue;
@@ -5424,12 +5881,12 @@ export class RaceEffects {
       // Gentle aerodynamic wake curl turbulence breaks up symmetric twin-blob look
       const curlT = p.curlPhase + p.age * 3.4;
       const wakeAmp = p.aspect > 1.2 ? 0.12 : 0.42 * (1.0 - 0.55 * u);
-      p.vel.x += Math.cos(curlT) * wakeAmp * dt;
-      p.vel.z += Math.sin(curlT * 1.17) * wakeAmp * dt;
-      p.vel.y += p.vyAccel * dt;
-      const damp = Math.max(0, 1 - p.drag * dt);
+      p.vel.x += Math.cos(curlT) * wakeAmp * poolDt;
+      p.vel.z += Math.sin(curlT * 1.17) * wakeAmp * poolDt;
+      p.vel.y += p.vyAccel * poolDt;
+      const damp = Math.max(0, 1 - p.drag * poolDt);
       p.vel.multiplyScalar(damp);
-      p.pos.addScaledVector(p.vel, dt);
+      p.pos.addScaledVector(p.vel, poolDt);
 
       // Soft non-linear expansion + smooth fade-in (0..0.12) and wispy ease-out (0.12..1)
       const grow = Math.pow(u, 0.58);
@@ -5459,7 +5916,7 @@ export class RaceEffects {
         this._m4.scale(this._s.set(sz * streakAspect, sz, 1));
         this._m4.setPosition(p.pos);
       } else {
-        p.rot += p.spin * dt;
+        p.rot += p.spin * poolDt;
         this._qSpin.setFromAxisAngle(this._zAxis, p.rot);
         this._q.multiplyQuaternions(camera.quaternion, this._qSpin);
         this._m4.compose(p.pos, this._q, this._s.set(sz * p.aspect, sz, 1));
@@ -5498,27 +5955,34 @@ export class RaceEffects {
     for (let i = 0; i < MAX_FIRE; i++) {
       const f = this._firePool[i];
       if (!f.alive) continue;
-      f.age += dt;
+      f.age += poolDt;
       if (f.age >= f.life) {
         f.alive = false;
         continue;
       }
       const u = f.age / f.life;
-      f.vel.y += 3.2 * dt;
-      const damp = Math.max(0, 1 - 2.6 * dt);
+      f.vel.y += 3.2 * poolDt;
+      const damp = Math.max(0, 1 - (f.world ? 1.6 : 2.6) * poolDt);
       f.vel.multiplyScalar(damp);
-      f.pos.addScaledVector(f.vel, dt);
+      f.pos.addScaledVector(f.vel, poolDt);
 
       const sz = f.size0 + (f.size1 - f.size0) * Math.sqrt(u);
-      f.rot += f.spin * dt;
+      f.rot += f.spin * poolDt;
       this._qSpin.setFromAxisAngle(this._zAxis, f.rot);
       this._q.multiplyQuaternions(camera.quaternion, this._qSpin);
       this._m4.compose(f.pos, this._q, this._s.set(sz * f.aspect, sz * (1.15 + 0.35 * u), 1));
       this._fireMesh.setMatrixAt(fireCount, this._m4);
 
       const fadeIn = Math.min(1, u / 0.16);
-      const fadeOut = Math.pow(1 - u, 1.45);
       const o = fireCount++ * 4;
+      if (f.world) {
+        FCOL[o] = f.r * (1 - 0.7 * u);
+        FCOL[o + 1] = f.g;
+        FCOL[o + 2] = 0;
+        FCOL[o + 3] = 2 + f.peakAlpha * fadeIn * (1 - u * u * u);
+        continue;
+      }
+      const fadeOut = Math.pow(1 - u, 1.45);
       // Cool slightly from bright golden-orange base toward deep crimson flame tip
       FCOL[o] = f.r * (1.0 - 0.18 * u);
       FCOL[o + 1] = f.g * (1.0 - 0.58 * u);
@@ -5545,13 +6009,13 @@ export class RaceEffects {
     const carY = carGroup.position.y;
     const carZ = carGroup.position.z;
     const wakeSpdScale = Math.min(1, Math.max(0, (speed - 12) / 30));
-    if (camera && dt > 1e-4) {
+    if (camera && poolDt > 1e-4) {
       if (this._hasPrevCam) {
         const cdx = camera.position.x - this._prevCamPos.x;
         const cdy = camera.position.y - this._prevCamPos.y;
         const cdz = camera.position.z - this._prevCamPos.z;
         if (Math.hypot(cdx, cdy, cdz) < 12.0) {
-          this._camVel.set(cdx / dt, cdy / dt, cdz / dt);
+          this._camVel.set(cdx / poolDt, cdy / poolDt, cdz / poolDt);
         } else {
           this._camVel.set(0, 0, 0);
         }
@@ -5566,16 +6030,16 @@ export class RaceEffects {
     for (let i = 0; i < MAX_SPARKS; i++) {
       const p = this._sparkPool[i];
       if (!p.alive) continue;
-      p.age += dt;
+      p.age += poolDt;
       if (p.age >= p.life) {
         p.alive = false;
         continue;
       }
-      p.vel.y -= p.gravity * dt;
+      p.vel.y -= p.gravity * poolDt;
 
       // Iconic F1 diffuser wake vortex upwash & outward curl (modulated by per-spark wakeScale:
       // 0.15x on floor-slap sparks so they slam into tarmac; 1.0x + 2.2x outward curl on wake vortex sparks!)
-      if (dt > 0 && wakeSpdScale > 0 && p.gravity > 0 && p.wakeScale > 0) {
+      if (poolDt > 0 && wakeSpdScale > 0 && p.gravity > 0 && p.wakeScale > 0) {
         const rx = p.pos.x - carX;
         const ry = p.pos.y - carY;
         const rz = p.pos.z - carZ;
@@ -5587,10 +6051,10 @@ export class RaceEffects {
             const ws = p.wakeScale;
             const wakeEnv = (1.0 - Math.min(1.0, (-relFwd - 1.35) / 13.15)) * (1.0 - absLat / 3.6) * wakeSpdScale;
             const outDir = relLat >= 0 ? 1.0 : -1.0;
-            const upwash = (9.8 + 11.2 * wakeEnv) * 1.45 * wakeEnv * ws * dt;
+            const upwash = (9.8 + 11.2 * wakeEnv) * 1.45 * wakeEnv * ws * poolDt;
             const turbFlutter = Math.sin(this._fxTime * 23.0 + p.seed * 37.0) * 3.8 + Math.cos(this._fxTime * 39.0 - p.seed * 19.0) * 2.2;
-            const curlLat = (outDir * (2.8 + 4.4 * wakeEnv) * 2.2 + turbFlutter) * 1.6 * wakeEnv * ws * dt;
-            const upFlutter = ws > 0.5 ? Math.cos(this._fxTime * 27.0 + p.seed * 43.0) * 3.0 * wakeEnv * dt : 0;
+            const curlLat = (outDir * (2.8 + 4.4 * wakeEnv) * 2.2 + turbFlutter) * 1.6 * wakeEnv * ws * poolDt;
+            const upFlutter = ws > 0.5 ? Math.cos(this._fxTime * 27.0 + p.seed * 43.0) * 3.0 * wakeEnv * poolDt : 0;
             p.vel.y += upwash + upFlutter;
             p.vel.x += this._right.x * curlLat;
             p.vel.z += this._right.z * curlLat;
@@ -5598,10 +6062,10 @@ export class RaceEffects {
         }
       }
 
-      const sparkDrag = Math.max(0, 1 - 1.85 * dt);
+      const sparkDrag = Math.max(0, 1 - 1.85 * poolDt);
       p.vel.x *= sparkDrag;
       p.vel.z *= sparkDrag;
-      p.pos.addScaledVector(p.vel, dt);
+      p.pos.addScaledVector(p.vel, poolDt);
 
       // Elastic tarmac bounce + exothermic asphalt-bounce micro-shatter (3 vivid fiery-orange V-starburst child needles!)
       if (p.pos.y < p.groundY && p.vel.y < 0) {

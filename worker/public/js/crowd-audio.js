@@ -15,6 +15,12 @@
 //      (beating a rival ghost or taking P1/record), distance-filtered & slapback-echoed.
 //   6. Pre-allocated open-air stadium canopy reflections + grandstand stereo pan,
 //      distance air-absorption LP, and cockpit helmet/tub occlusion damping.
+//   7. Negative / surprise reaction layers (silent unless driven):
+//      - gasp:   sharp collective breath intake ("hhh!") + falling rounded "ooooh"
+//      - dismay: descending "awww" groan (losing places, a rival's misfortune)
+//      - panic:  stochastic high screams + agitated murmur (crash into a stand)
+//      - chant:  rhythmic synchronized "clap, clap, clap, HEY!" bed + stomps
+//      All are routed through the same canopy, distance and cockpit-muffling chain.
 //
 // Zero per-sample allocations, strictly NaN/Infinity-safe, exact 0.0 quiescence.
 
@@ -79,6 +85,12 @@ class Biquad {
 const VOICE_BASE_HZ = new Float32Array([112, 129, 147, 168, 191, 217, 244, 273, 307, 342, 381, 424]);
 const CLAP_POOL = 24;
 const SOLO_POOL = 8;
+// Reaction-layer voice registers (rounded "ooh" gasp, lower "aww" groan, chant chord)
+const GASP_HZ = new Float32Array([196, 221, 246, 263, 295, 331]);
+const DISMAY_HZ = new Float32Array([139, 156, 175, 197, 221, 248]);
+const CHANT_VOX_HZ = new Float32Array([165, 220, 277, 330]);
+const SCREAM_POOL = 6;
+const CHANT_BEAT_HZ = 2.1; // ~126 BPM stadium clap tempo
 
 export class CrowdCheerSynth {
   constructor(sampleRate = 48000) {
@@ -187,7 +199,355 @@ export class CrowdCheerSynth {
     this.dcXL = 0; this.dcYL = 0;
     this.dcXR = 0; this.dcYR = 0;
 
+    this._initReactions(sr);
     this._updateFilters(0, 0, 1, 0);
+  }
+
+  /** Pre-allocate the gasp / dismay / panic / chant reaction layers (zero GC, fixed formants). */
+  _initReactions(sr) {
+    this.rxLive = false;
+    this.rxOutL = 0;
+    this.rxOutR = 0;
+    this.smGasp = 0;
+    this.smDismay = 0;
+    this.smPanic = 0;
+    this.smChant = 0;
+    this.kRxFast = expCoeff(0.008, sr);
+    this.kGaspRel = expCoeff(0.35, sr);
+    this.kDisAtk = expCoeff(0.03, sr);
+    this.kDisRel = expCoeff(0.5, sr);
+    this.kPanAtk = expCoeff(0.03, sr);
+    this.kPanRel = expCoeff(0.8, sr);
+    this.kChAtk = expCoeff(0.4, sr);
+    this.kChRel = expCoeff(1.2, sr);
+    this.kRxJit = expCoeff(0.022, sr);
+    this.rxJit = new Float32Array(6);
+
+    // Gasp event: intake hiss (0-0.2 s) then a falling rounded "ooh" (0.12-3.4 s)
+    this.gaspPrev = 0;
+    this.gaspOn = false;
+    this.gaspAge = 0;
+    this.gaspDet = 1;
+    this.gaspAtk = 0;
+    this.gaspDec = 0;
+    this.gaspGlide = 1;
+    this.kGaspOohAtk = expCoeff(0.06, sr);
+    this.kGaspOohDec = Math.exp(-1 / (1.0 * sr));
+    this.kGaspGlide = expCoeff(0.9, sr);
+    this.gaspPh = new Float32Array(6);
+    this.gaspHissL = new Biquad(); this.gaspHissL.setBandpass(2750, 0.9, sr);
+    this.gaspHissR = new Biquad(); this.gaspHissR.setBandpass(3150, 0.9, sr);
+    this.gaspF1L = new Biquad(); this.gaspF1L.setBandpass(355, 2.4, sr);
+    this.gaspF1R = new Biquad(); this.gaspF1R.setBandpass(372, 2.4, sr);
+    this.gaspF2L = new Biquad(); this.gaspF2L.setBandpass(800, 3.0, sr);
+    this.gaspF2R = new Biquad(); this.gaspF2R.setBandpass(835, 3.0, sr);
+
+    // Dismay event: descending "awww" groan (0-3.8 s)
+    this.disPrev = 0;
+    this.disOn = false;
+    this.disAge = 0;
+    this.disDet = 1;
+    this.disAtk = 0;
+    this.disDec = 0;
+    this.disGlide = 1;
+    this.kDisEnvAtk = expCoeff(0.15, sr);
+    this.kDisEnvDec = Math.exp(-1 / (1.45 * sr));
+    this.kDisGlide = expCoeff(1.1, sr);
+    this.disPh = new Float32Array(6);
+    this.disF1L = new Biquad(); this.disF1L.setBandpass(610, 2.2, sr);
+    this.disF1R = new Biquad(); this.disF1R.setBandpass(640, 2.2, sr);
+    this.disF2L = new Biquad(); this.disF2L.setBandpass(1040, 2.8, sr);
+    this.disF2R = new Biquad(); this.disF2R.setBandpass(1090, 2.8, sr);
+
+    // Panic: stochastic scream pool + agitated murmur bed
+    this.scrEnv = new Float32Array(SCREAM_POOL);
+    this.scrAge = new Float32Array(SCREAM_POOL);
+    this.scrDur = new Float32Array(SCREAM_POOL);
+    this.scrHz = new Float32Array(SCREAM_POOL);
+    this.scrPh = new Float32Array(SCREAM_POOL);
+    this.scrVib = new Float32Array(SCREAM_POOL);
+    this.scrPanL = new Float32Array(SCREAM_POOL);
+    this.scrPanR = new Float32Array(SCREAM_POOL);
+    this.scrFlt = Array.from({ length: SCREAM_POOL }, () => new Biquad());
+    this.scrCursor = 0;
+    this.scrAcc = 0;
+    this.scrCount = 0;
+    this.panMurL = new Biquad(); this.panMurL.setBandpass(1320, 1.1, sr);
+    this.panMurR = new Biquad(); this.panMurR.setBandpass(1460, 1.1, sr);
+
+    // Chant / synchronized clap bed
+    this.chPhase = 0.985;
+    this.chBeat = 3;
+    this.chClapE0 = 0;
+    this.chClapE1 = 0;
+    this.chClapE2 = 0;
+    this.chClapA1 = 0;
+    this.chClapA2 = 0;
+    this.chClapD1 = 0;
+    this.chClapD2 = 0;
+    this.chClapDelay1 = Math.max(2, Math.round(sr * 0.011));
+    this.chClapDelay2 = Math.max(3, Math.round(sr * 0.024));
+    this.kChClapDec = Math.exp(-1 / (0.024 * sr));
+    this.chVoxLvl = 0;
+    this.chVoxAtk = 0;
+    this.chVoxDec = 0;
+    this.kChVoxAtk = expCoeff(0.02, sr);
+    this.kChVoxDec = Math.exp(-1 / (0.17 * sr));
+    this.chVoxPh = new Float32Array(CHANT_VOX_HZ.length);
+    this.chStompEnv = 0;
+    this.chStompPh = 0;
+    this.kChStompDec = Math.exp(-1 / (0.09 * sr));
+    this.chClapL = new Biquad(); this.chClapL.setBandpass(1480, 0.8, sr);
+    this.chClapR = new Biquad(); this.chClapR.setBandpass(1760, 0.8, sr);
+    this.chVoxF1L = new Biquad(); this.chVoxF1L.setBandpass(520, 2.2, sr);
+    this.chVoxF1R = new Biquad(); this.chVoxF1R.setBandpass(545, 2.2, sr);
+    this.chVoxF2L = new Biquad(); this.chVoxF2L.setBandpass(1820, 3.0, sr);
+    this.chVoxF2R = new Biquad(); this.chVoxF2R.setBandpass(1900, 3.0, sr);
+  }
+
+  _spawnScream(panBias, level) {
+    const idx = this.scrCursor;
+    this.scrCursor = (idx + 1) % SCREAM_POOL;
+    const r1 = this._randU();
+    const r2 = this._randU();
+    const r3 = this._randU();
+    if (this.scrEnv[idx] <= 0) this.scrCount++;
+    this.scrHz[idx] = 760 + r1 * 560;
+    this.scrDur[idx] = 0.35 + r2 * 0.75;
+    this.scrAge[idx] = 0;
+    this.scrVib[idx] = 6.5 + r3 * 2.5;
+    this.scrEnv[idx] = (0.5 + 0.5 * r3) * clamp(level, 0.2, 1.4);
+    this.scrPh[idx] = r2;
+    this.scrFlt[idx].setBandpass(this.scrHz[idx] * 2.15, 1.4, this.sr);
+    this.scrFlt[idx].reset();
+    const p = clamp(panBias * 0.55 + (this._randU() * 2 - 1) * 0.7, -0.92, 0.92);
+    const a = (p + 1) * 0.25 * Math.PI;
+    this.scrPanL[idx] = Math.cos(a);
+    this.scrPanR[idx] = Math.sin(a);
+  }
+
+  /**
+   * Per-sample reaction layers. Writes this.rxOutL / this.rxOutR. Only called while a reaction
+   * param is non-zero or a reaction is still ringing out, so the classic cheer path stays bit-exact.
+   */
+  _renderReactions(tG, tD, tP, tC, wL, wR, pinkL, pinkR) {
+    const dt = this.dt;
+    let outL = 0;
+    let outR = 0;
+
+    this.smGasp += (tG - this.smGasp) * (tG > this.smGasp ? this.kRxFast : this.kGaspRel);
+    this.smDismay += (tD - this.smDismay) * (tD > this.smDismay ? this.kDisAtk : this.kDisRel);
+    this.smPanic += (tP - this.smPanic) * (tP > this.smPanic ? this.kPanAtk : this.kPanRel);
+    this.smChant += (tC - this.smChant) * (tC > this.smChant ? this.kChAtk : this.kChRel);
+
+    // Rising-edge triggers (audio.js dips the param to 0 for a few ms to force a fresh reaction)
+    if (tG > 0.1 && this.gaspPrev <= 0.1 && (!this.gaspOn || this.gaspAge > 0.6)) {
+      this.gaspOn = true;
+      this.gaspAge = 0;
+      this.gaspAtk = 0;
+      this.gaspDec = 1;
+      this.gaspGlide = 1;
+      this.gaspDet = 0.94 + 0.12 * this._randU();
+      this.gaspHissL.reset();
+      this.gaspHissR.reset();
+    }
+    this.gaspPrev = tG;
+    if (tD > 0.1 && this.disPrev <= 0.1 && (!this.disOn || this.disAge > 0.8)) {
+      this.disOn = true;
+      this.disAge = 0;
+      this.disAtk = 0;
+      this.disDec = 1;
+      this.disGlide = 1;
+      this.disDet = 0.95 + 0.10 * this._randU();
+    }
+    this.disPrev = tD;
+
+    const dp = this.smDoppler;
+    if (this.gaspOn || this.disOn) {
+      const jc = this.kRxJit;
+      for (let v = 0; v < 6; v++) {
+        this.rxJit[v] += (((v & 1) === 0 ? wL : wR) * 0.42 - this.rxJit[v]) * jc;
+      }
+    }
+
+    // ---- GASP: sharp collective intake + falling rounded "ooooh"
+    if (this.gaspOn) {
+      const a = this.gaspAge;
+      this.gaspAge = a + dt;
+      const lvl = Math.max(this.smGasp, 0.25 * clamp(tG, 0, 1));
+      if (a < 0.2) {
+        const inEnv = Math.sin(Math.PI * (a / 0.2));
+        const hs = inEnv * inEnv * lvl * 0.62;
+        outL += this.gaspHissL.tick(wL) * hs;
+        outR += this.gaspHissR.tick(wR) * hs;
+      }
+      if (a >= 0.12) {
+        this.gaspAtk += (1 - this.gaspAtk) * this.kGaspOohAtk;
+        this.gaspDec *= this.kGaspOohDec;
+        this.gaspGlide += (0.70 - this.gaspGlide) * this.kGaspGlide;
+        const env = this.gaspAtk * this.gaspDec * lvl;
+        let vl = 0;
+        let vr = 0;
+        const base = this.gaspDet * this.gaspGlide * dp;
+        for (let v = 0; v < 6; v++) {
+          const hz = GASP_HZ[v] * base * (1 + this.rxJit[v]);
+          let ph = this.gaspPh[v] + hz * dt;
+          if (ph >= 1) ph -= 1;
+          if (ph < 0) ph += 1;
+          this.gaspPh[v] = ph;
+          const g = Math.sin(TWO_PI * ph) * 0.78 + Math.sin(TWO_PI * ph * 2.003) * 0.22;
+          if ((v & 1) === 0) { vl += g; vr += g * 0.3; } else { vr += g; vl += g * 0.3; }
+        }
+        const excL = (vl * 0.17 + pinkL * 0.34) * env;
+        const excR = (vr * 0.17 + pinkR * 0.34) * env;
+        outL += this.gaspF1L.tick(excL) * 1.55 + this.gaspF2L.tick(excL) * 0.85;
+        outR += this.gaspF1R.tick(excR) * 1.55 + this.gaspF2R.tick(excR) * 0.85;
+      }
+      if (a > 3.4) this.gaspOn = false;
+    }
+
+    // ---- DISMAY: descending "awww" groan
+    if (this.disOn) {
+      const a = this.disAge;
+      this.disAge = a + dt;
+      const lvl = Math.max(this.smDismay, 0.25 * clamp(tD, 0, 1));
+      this.disAtk += (1 - this.disAtk) * this.kDisEnvAtk;
+      this.disDec *= this.kDisEnvDec;
+      this.disGlide += (0.62 - this.disGlide) * this.kDisGlide;
+      const env = this.disAtk * this.disDec * lvl;
+      let vl = 0;
+      let vr = 0;
+      const base = this.disDet * this.disGlide * dp;
+      for (let v = 0; v < 6; v++) {
+        const hz = DISMAY_HZ[v] * base * (1 + this.rxJit[v] * 0.8);
+        let ph = this.disPh[v] + hz * dt;
+        if (ph >= 1) ph -= 1;
+        if (ph < 0) ph += 1;
+        this.disPh[v] = ph;
+        const g = Math.sin(TWO_PI * ph) * 0.62 + Math.sin(TWO_PI * ph * 2.004) * 0.28 + Math.sin(TWO_PI * ph * 3.007) * 0.10;
+        if ((v & 1) === 0) { vl += g; vr += g * 0.3; } else { vr += g; vl += g * 0.3; }
+      }
+      const excL = (vl * 0.16 + pinkL * 0.30) * env;
+      const excR = (vr * 0.16 + pinkR * 0.30) * env;
+      outL += this.disF1L.tick(excL) * 2.35 + this.disF2L.tick(excL) * 1.25;
+      outR += this.disF1R.tick(excR) * 2.35 + this.disF2R.tick(excR) * 1.25;
+      if (a > 3.8) this.disOn = false;
+    }
+
+    // ---- PANIC: high screams + agitated murmur
+    if (this.smPanic > 0.004) {
+      this.scrAcc += (3 + 9 * this.smPanic) * dt;
+      if (this.scrAcc >= 1) {
+        this.scrAcc -= 1;
+        if (this._randU() < 0.8) this._spawnScream(this.smPan, this.smPanic);
+      }
+      const mur = this.smPanic * 0.30;
+      outL += this.panMurL.tick(pinkL * mur);
+      outR += this.panMurR.tick(pinkR * mur);
+    }
+    if (this.scrCount > 0) {
+      let active = 0;
+      for (let k = 0; k < SCREAM_POOL; k++) {
+        const sEnv = this.scrEnv[k];
+        if (sEnv <= 0) continue;
+        const age = this.scrAge[k];
+        const dur = this.scrDur[k];
+        if (age >= dur) {
+          this.scrEnv[k] = 0;
+          continue;
+        }
+        active++;
+        this.scrAge[k] = age + dt;
+        const u = age / dur;
+        const atk = u < 0.08 ? u / 0.08 : 1;
+        const rel = 1 - u;
+        const shape = atk * rel * Math.sqrt(rel);
+        const arc = 1 + 0.10 * Math.sin(Math.min(1, u * 2.2) * Math.PI * 0.5) - 0.22 * Math.max(0, u - 0.5);
+        const vib = 1 + 0.03 * Math.sin(TWO_PI * this.scrVib[k] * age);
+        const hz = this.scrHz[k] * arc * vib * dp;
+        let ph = this.scrPh[k] + hz * dt;
+        if (ph >= 1) ph -= 1;
+        this.scrPh[k] = ph;
+        const raw = (
+          Math.sin(TWO_PI * ph) * 0.5
+          + Math.sin(TWO_PI * ph * 2) * 0.3
+          + Math.sin(TWO_PI * ph * 3) * 0.18
+          + ((k & 1) === 0 ? wL : wR) * 0.22
+        ) * shape * sEnv;
+        const s = this.scrFlt[k].tick(raw) * 0.46;
+        outL += s * this.scrPanL[k];
+        outR += s * this.scrPanR[k];
+      }
+      this.scrCount = active;
+    }
+
+    // ---- CHANT: synchronized "clap, clap, clap, HEY!" with stomps
+    if (this.smChant > 0.002) {
+      this.chPhase += CHANT_BEAT_HZ * dt;
+      if (this.chPhase >= 1) {
+        this.chPhase -= 1;
+        this.chBeat = (this.chBeat + 1) & 3;
+        const acc = this.chBeat === 0 ? 1 : 0.72;
+        this.chClapE0 = acc;
+        this.chClapA1 = acc * 0.72;
+        this.chClapA2 = acc * 0.46;
+        this.chClapD1 = this.chClapDelay1;
+        this.chClapD2 = this.chClapDelay2;
+        if (this.chBeat === 3 || this.chBeat === 1) {
+          this.chVoxLvl = this.chBeat === 3 ? 1.0 : 0.5;
+          this.chVoxAtk = 0;
+          this.chVoxDec = 1;
+        }
+        if (this.chBeat === 0 || this.chBeat === 2) this.chStompEnv = 1;
+      }
+    }
+    const chLvl = this.smChant;
+    if (this.chClapD1 > 0 && --this.chClapD1 === 0) this.chClapE1 = Math.max(this.chClapE1, this.chClapA1);
+    if (this.chClapD2 > 0 && --this.chClapD2 === 0) this.chClapE2 = Math.max(this.chClapE2, this.chClapA2);
+    const clapEnv = this.chClapE0 + this.chClapE1 + this.chClapE2;
+    if (clapEnv > 1e-4) {
+      const cg = clapEnv * chLvl * 0.95;
+      outL += this.chClapL.tick(wL * cg);
+      outR += this.chClapR.tick(wR * cg);
+      this.chClapE0 *= this.kChClapDec;
+      this.chClapE1 *= this.kChClapDec;
+      this.chClapE2 *= this.kChClapDec;
+    } else {
+      this.chClapE0 = this.chClapE1 = this.chClapE2 = 0;
+    }
+    if (this.chVoxDec > 1e-4) {
+      this.chVoxAtk += (1 - this.chVoxAtk) * this.kChVoxAtk;
+      this.chVoxDec *= this.kChVoxDec;
+      const env = this.chVoxAtk * this.chVoxDec * this.chVoxLvl * chLvl;
+      let v = 0;
+      for (let k = 0; k < CHANT_VOX_HZ.length; k++) {
+        let ph = this.chVoxPh[k] + CHANT_VOX_HZ[k] * dp * dt;
+        if (ph >= 1) ph -= 1;
+        this.chVoxPh[k] = ph;
+        v += Math.sin(TWO_PI * ph) * 0.55 + Math.sin(TWO_PI * ph * 2) * 0.28 + Math.sin(TWO_PI * ph * 3) * 0.14;
+      }
+      const excL = (v * 0.16 + pinkL * 0.22) * env;
+      const excR = (v * 0.16 + pinkR * 0.22) * env;
+      outL += this.chVoxF1L.tick(excL) * 2.0 + this.chVoxF2L.tick(excL) * 1.5;
+      outR += this.chVoxF1R.tick(excR) * 2.0 + this.chVoxF2R.tick(excR) * 1.5;
+    } else {
+      this.chVoxDec = 0;
+    }
+    if (this.chStompEnv > 1e-4) {
+      this.chStompPh = (this.chStompPh + 62 * dt) % 1;
+      const st = Math.sin(TWO_PI * this.chStompPh) * this.chStompEnv * chLvl * 0.16;
+      outL += st;
+      outR += st;
+      this.chStompEnv *= this.kChStompDec;
+    } else {
+      this.chStompEnv = 0;
+    }
+
+    this.rxOutL = outL;
+    this.rxOutR = outR;
+    this.rxLive = this.gaspOn || this.disOn || this.scrCount > 0
+      || this.smGasp > 1e-4 || this.smDismay > 1e-4 || this.smPanic > 1e-4 || this.smChant > 1e-4
+      || clapEnv > 1e-4 || this.chVoxDec > 1e-4 || this.chStompEnv > 1e-4;
   }
 
   _randL() {
@@ -315,13 +675,24 @@ export class CrowdCheerSynth {
     const pPan = params.pan;
     const pCockpit = params.cockpit;
     const pDoppler = params.doppler;
+    const pGasp = params.gasp;
+    const pDismay = params.dismay;
+    const pPanic = params.panic;
+    const pChant = params.chant;
 
     // Fast exact-silence check when crowd is completely quiet & quiescent
     const peekE = clamp(paramAt(pExcite, 0, 0), 0, 1.2);
     const peekB = clamp(paramAt(pBurst, 0, 0), 0, 1.5);
     const peekA = clamp(paramAt(pApplause, 0, 0), 0, 1.2);
     const peekH = clamp(paramAt(pHorn, 0, 0), 0, 1.2);
-    if (!this.active && peekE <= 1e-4 && peekB <= 1e-4 && peekA <= 1e-4 && peekH <= 1e-4 && this.hornEnv <= 1e-4) {
+    const peekR = Math.max(
+      clamp(paramAt(pGasp, 0, 0), 0, 1.5),
+      clamp(paramAt(pDismay, 0, 0), 0, 1.5),
+      clamp(paramAt(pPanic, 0, 0), 0, 1.5),
+      clamp(paramAt(pChant, 0, 0), 0, 1.2),
+    );
+    if (!this.active && peekE <= 1e-4 && peekB <= 1e-4 && peekA <= 1e-4 && peekH <= 1e-4 && peekR <= 1e-4
+      && this.hornEnv <= 1e-4 && !this.rxLive) {
       outL.fill(0);
       if (!mono) outR.fill(0);
       return;
@@ -561,6 +932,17 @@ export class CrowdCheerSynth {
         }
       }
 
+      // 5b. Negative / surprise reaction layers (gasp, dismay, panic, chant) — skipped entirely at rest
+      const tGasp = clamp(paramAt(pGasp, i, 0), 0, 1.5);
+      const tDismay = clamp(paramAt(pDismay, i, 0), 0, 1.5);
+      const tPanic = clamp(paramAt(pPanic, i, 0), 0, 1.5);
+      const tChant = clamp(paramAt(pChant, i, 0), 0, 1.2);
+      if (this.rxLive || tGasp > 1e-4 || tDismay > 1e-4 || tPanic > 1e-4 || tChant > 1e-4) {
+        this._renderReactions(tGasp, tDismay, tPanic, tChant, wL, wR, pinkL, pinkR);
+        roarL += this.rxOutL;
+        roarR += this.rxOutR;
+      }
+
       // 6. Grandstand spatial balance (directional bias while preserving wide stereo canopy)
       const pBias = this.smPan * 0.42;
       const panGainL = Math.sqrt(clamp(1 - pBias, 0.25, 1.45));
@@ -609,7 +991,7 @@ export class CrowdCheerSynth {
     }
 
     // Return to exact 0.0 quiescence once input & stadium reflections decay completely
-    if (blockPeak < 1e-5 && this.smExcite < 1e-4 && this.smBurst < 1e-4 && this.smApplause < 1e-4 && this.hornEnv <= 0) {
+    if (blockPeak < 1e-5 && this.smExcite < 1e-4 && this.smBurst < 1e-4 && this.smApplause < 1e-4 && this.hornEnv <= 0 && !this.rxLive) {
       this.quietSamples += n;
       if (this.quietSamples >= Math.round(sr * 0.18)) {
         this.active = false;
@@ -637,6 +1019,10 @@ if (typeof AudioWorkletProcessor !== "undefined" && typeof registerProcessor !==
         { name: "pan",       defaultValue: 0, minValue: -1, maxValue: 1, automationRate: "k-rate" },
         { name: "cockpit",   defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
         { name: "doppler",   defaultValue: 1, minValue: 0.88, maxValue: 1.12, automationRate: "k-rate" },
+        { name: "gasp",      defaultValue: 0, minValue: 0, maxValue: 1.5, automationRate: "a-rate" },
+        { name: "dismay",    defaultValue: 0, minValue: 0, maxValue: 1.5, automationRate: "a-rate" },
+        { name: "panic",     defaultValue: 0, minValue: 0, maxValue: 1.5, automationRate: "a-rate" },
+        { name: "chant",     defaultValue: 0, minValue: 0, maxValue: 1.2, automationRate: "a-rate" },
       ];
     }
     constructor() {

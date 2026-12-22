@@ -101,6 +101,34 @@ const ROCK_SHARD_PALETTE = [0x7e3b24, 0x6a301c, 0x8e4a2e, 0x562616, 0x1b1f26];
 const RUBBER_SHARD_PALETTE = [0x181b20, 0x22262c, 0x121519, 0xb80d14];
 const FOAM_SHARD_PALETTE = [0xf2f4f8, 0xdce0e6, 0xdc2e26, 0x1a1e24];
 const PLASTIC_SHARD_PALETTE = [0xff6818, 0xf6f8fa, 0xe85010];
+// Grandstand smash debris: moulded stadium seats, drink cups / food trays, railing tubes, sponsor boards
+const MAX_WRECK = 24; // three hits
+const BOARD_PALETTE = [0xe8eaee, 0x1e4fa8, 0xc8102e, 0xf2c200];
+
+/** A 1 x 1 m sheet buckled about its middle, ragged at the edges, facing +Z. */
+function buildWreckPanelGeo() {
+  const g = new THREE.PlaneGeometry(1, 1, 5, 3).toNonIndexed(); // hard facets: broken board, not cloth
+  const p = g.attributes.position;
+  const col = new Float32Array(p.count * 3);
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), y = p.getY(i);
+    const n = Math.sin(Math.round(x * 5) * 12.9898 + Math.round(y * 6) * 78.233) * 43758.5453;
+    const r = n - Math.floor(n);
+    const edge = Math.max(Math.abs(x), Math.abs(y)) > 0.49 ? 1 : 0;
+    p.setX(i, x * (1 - edge * 0.16 * r));
+    p.setY(i, y * (1 - edge * 0.2 * (1 - r)));
+    p.setZ(i, (r - 0.5) * 0.2);
+    const v = 0.5 + 0.5 * r;
+    col[i * 3] = col[i * 3 + 1] = col[i * 3 + 2] = v;
+  }
+  g.setAttribute("color", new THREE.BufferAttribute(col, 3));
+  g.computeVertexNormals();
+  return g;
+}
+
+const SEAT_PALETTE = [0xc8102e, 0x1e4fa8, 0xf2c200, 0xe8eaee, 0x2a2e36, 0x0f7a3a];
+const CUP_PALETTE = [0xf6f7f9, 0xd8282e, 0xf4c21c, 0x2a64c8, 0xe8e2d4];
+const RAIL_PALETTE = [0xb8bec6, 0x9aa1aa, 0xd2d6dc, 0x6c737c];
 
 function darkenHex(hex, factor = 0.78) {
   const h = (hex >>> 0) & 0xffffff;
@@ -709,6 +737,24 @@ export class DestructionManager {
       () => makeBodyState(0.052, 0.032, 0.052, 0.16, 0.80, 0.22, 0.48, COLLIDER_MATERIAL.CONCRETE, false, false, true),
     );
 
+    this._wreckMesh = new THREE.InstancedMesh(buildWreckPanelGeo(), new THREE.MeshStandardMaterial({
+      color: 0xffffff, vertexColors: true, roughness: 0.86, metalness: 0.12, side: THREE.DoubleSide,
+    }), MAX_WRECK);
+    this._wreckMesh.name = "Stand wreckage";
+    this._wreckMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this._wreckMesh.frustumCulled = false;
+    this._wreckMesh.castShadow = false;
+    this._wreckMesh.receiveShadow = true;
+    for (let i = 0; i < MAX_WRECK; i++) {
+      this._wreckMesh.setMatrixAt(i, initMat);
+      this._wreckMesh.setColorAt(i, initCol);
+    }
+    this._wreckMesh.count = 0;
+    this._wreckMesh.visible = false;
+    this._wreckN = 0;
+    this._tierStand = null; // the stand hit last: loose seats settle on its steps, not under them
+    this.root.add(this._wreckMesh);
+
     this._allPools = [
       this._tirePool,
       this._bollardPool,
@@ -745,6 +791,11 @@ export class DestructionManager {
     this._up = new THREE.Vector3(0, 1, 0);
     this._prewarmM4 = new THREE.Matrix4().makeScale(0.025, 0.025, 0.025);
     this._camera = null;
+    this._smashN = new THREE.Vector3();
+    this._smashT = new THREE.Vector3();
+    this._smashPos = new THREE.Vector3();
+    this._smashVel = new THREE.Vector3();
+    this._standBoardInfo = { type: "foam_board", pos: [0, 0, 0], size: [2.38, 1.0], yaw: 0 };
   }
 
   /** Update painted bodywork debris shard palettes live to match the active team livery (zero allocations, zero material.needsUpdate). */
@@ -843,6 +894,10 @@ export class DestructionManager {
       pool.mesh.count = 1;
       pool.mesh.visible = true;
     }
+    this._wreckMesh.setMatrixAt(0, this._prewarmM4);
+    this._wreckMesh.instanceMatrix.needsUpdate = true;
+    this._wreckMesh.count = 1;
+    this._wreckMesh.visible = true;
     for (let w = 0; w < 4; w++) {
       const dw = this._detachedWheels[w];
       dw.mesh.position.set(ax, ay, az);
@@ -1181,6 +1236,180 @@ export class DestructionManager {
     item.hex = (rr << 16) | (rg << 8) | rb;
   }
 
+  /** One flying spectator-area debris item from the shard pool (seat, cup, railing tube). */
+  _spawnStandItem(pos, vel, palette, sx, sy, sz, restitution, airDrag, material) {
+    const item = this._allocPoolItem(this._shardPool);
+    item.pos.copy(pos);
+    item.vel.copy(vel);
+    item.quat.setFromAxisAngle(
+      this._vAxis.set(this._rand() - 0.5, this._rand() - 0.5, this._rand() - 0.5).normalize(),
+      this._rand() * Math.PI * 2,
+    );
+    item.angVel.set((this._rand() - 0.5) * 18, (this._rand() - 0.5) * 18, (this._rand() - 0.5) * 18);
+    item.scale.set(sx, sy, sz);
+    item.hx = 0.088 * sx;
+    item.hy = Math.max(0.006, 0.005 * sy);
+    item.hz = 0.054 * sz;
+    item.restitution = restitution;
+    item.friction = 0.6;
+    item.airDrag = airDrag;
+    item.angDrag = 0.7;
+    item.material = material;
+    item.dustOnBounce = false;
+    item.hex = palette[(this._rand() * palette.length) | 0];
+  }
+
+  /**
+   * Presentation-only smash of a spectator area (grandstand front, terrace or fan zone) after a crash
+   * at `worldPos`. `worldNormal` points from the barrier back toward the track (the stand lies along
+   * -normal). Throws moulded seats, cups/food trays, railing tubes and a burst sponsor board; never
+   * touches physics colliders. opts: { seats=true, board=true, rail=true, stand=null }; `stand` (a crowd-react.js
+   * zone) also leaves lasting wreckage on its front. Returns items spawned.
+   */
+  smashSpectatorArea(worldPos, worldNormal, impactVel = null, severity = 1.0, opts = null) {
+    if (!worldPos) return 0;
+    const pos = readVec3(worldPos, this._smashPos, 0, 0, 0);
+    if (!Number.isFinite(pos.x) || !Number.isFinite(pos.y) || !Number.isFinite(pos.z)) return 0;
+    const n = readVec3(worldNormal ?? null, this._smashN, 0, 0, 1);
+    n.y = 0;
+    if (n.lengthSq() < 1e-6) n.set(0, 0, 1);
+    n.normalize();
+    const t = this._smashT.set(-n.z, 0, n.x);
+    const sev = THREE.MathUtils.clamp(Number.isFinite(severity) ? severity : 0.8, 0.3, 1.6);
+    readVec3(impactVel ?? null, this._vVel, 0, 0, 0);
+    const carAlong = this._vVel.x * t.x + this._vVel.z * t.z;
+    const vel = this._smashVel;
+    const p = this._vPos;
+    let spawned = 0;
+
+    // 1. Moulded plastic seats ripped from the front rows (spray up and out over the barrier)
+    if (opts?.seats !== false) {
+      const seats = Math.min(22, Math.round(6 + 11 * sev));
+      for (let k = 0; k < seats; k++) {
+        const along = (this._rand() - 0.5) * 5.0;
+        const back = 0.6 + this._rand() * 2.4;
+        p.set(
+          pos.x + t.x * along - n.x * back,
+          pos.y + 0.6 + this._rand() * 1.6,
+          pos.z + t.z * along - n.z * back,
+        );
+        const out = 1.5 + this._rand() * (3.5 + 4 * sev);
+        vel.set(
+          n.x * out + t.x * (carAlong * 0.18 + (this._rand() - 0.5) * 4.5),
+          3.0 + this._rand() * (3.5 + 3.0 * sev),
+          n.z * out + t.z * (carAlong * 0.18 + (this._rand() - 0.5) * 4.5),
+        );
+        const sc = 1.9 + this._rand() * 0.7;
+        this._spawnStandItem(p, vel, SEAT_PALETTE, sc, 4.5 + this._rand() * 2.5, sc * 1.05, 0.34, 0.55, COLLIDER_MATERIAL.PLASTIC);
+        spawned++;
+      }
+    }
+
+    // 2. Drink cups, food trays and programmes thrown in the panic (light, flutter down)
+    const cups = Math.min(18, Math.round(6 + 8 * sev));
+    for (let k = 0; k < cups; k++) {
+      const along = (this._rand() - 0.5) * 6.0;
+      const back = 0.8 + this._rand() * 3.2;
+      p.set(pos.x + t.x * along - n.x * back, pos.y + 0.9 + this._rand() * 1.8, pos.z + t.z * along - n.z * back);
+      vel.set(
+        n.x * (1 + this._rand() * 3) + (this._rand() - 0.5) * 3.5,
+        2.0 + this._rand() * 3.5,
+        n.z * (1 + this._rand() * 3) + (this._rand() - 0.5) * 3.5,
+      );
+      const sc = 0.45 + this._rand() * 0.5;
+      this._spawnStandItem(p, vel, CUP_PALETTE, sc, 2.0 + this._rand() * 3, sc, 0.42, 1.35, COLLIDER_MATERIAL.PLASTIC);
+      spawned++;
+    }
+
+    // 3. Bent front-row railing / catch-fence tube sections
+    if (opts?.rail !== false) {
+      const rails = Math.min(8, Math.round(2 + 4 * sev));
+      for (let k = 0; k < rails; k++) {
+        const along = (this._rand() - 0.5) * 3.5;
+        p.set(pos.x + t.x * along - n.x * 0.3, pos.y + 0.7 + this._rand() * 0.6, pos.z + t.z * along - n.z * 0.3);
+        vel.set(
+          n.x * (2 + this._rand() * 4 * sev) + t.x * carAlong * 0.25,
+          2.2 + this._rand() * 3.0 * sev,
+          n.z * (2 + this._rand() * 4 * sev) + t.z * carAlong * 0.25,
+        );
+        this._spawnStandItem(p, vel, RAIL_PALETTE, 6.5 + this._rand() * 5, 6, 0.45, 0.26, 0.3, COLLIDER_MATERIAL.STEEL);
+        spawned++;
+      }
+    }
+
+    // 4. Front-row advertising board knocked flat and burst into foam-core chunks
+    if (opts?.board !== false && this._foamPool) {
+      const info = this._standBoardInfo;
+      info.pos[0] = pos.x + n.x * 0.25;
+      info.pos[1] = pos.y + 0.55;
+      info.pos[2] = pos.z + n.z * 0.25;
+      info.yaw = Math.atan2(n.x, n.z);
+      // The chunks come back off the wall and slide on along it with the car
+      const off = 4 + 3 * sev;
+      vel.set(n.x * off + t.x * carAlong * 0.3, 0, n.z * off + t.z * carAlong * 0.3);
+      this._spawnFoamBurst(info, vel);
+      spawned += 14;
+    }
+    if (opts?.stand) {
+      this._tierStand = opts.stand;
+      this._addStandWreck(pos, n, t, sev);
+    }
+    return spawned;
+  }
+
+  /** Height of the seating step under (x, z), or -Infinity outside the stand that was hit. */
+  _tierHeight(x, z) {
+    const st = this._tierStand;
+    if (!st) return -Infinity;
+    const dx = x - st.x, dz = z - st.z;
+    const back = dx * st.fx + dz * st.fz;
+    if (back < 0 || back > st.depth || Math.abs(dx * st.rx + dz * st.rz) > st.halfL) return -Infinity;
+    return st.y + Math.min(st.tiers, Math.floor(back / st.stepD) + 1) * st.stepH;
+  }
+
+  _addWreck(x, y, z, yaw, tiltX, sx, sy, sz, hex) {
+    const i = this._wreckN % MAX_WRECK;
+    this._wreckN++;
+    this._qTmp.setFromAxisAngle(this._up, yaw);
+    this._qDelta.setFromAxisAngle(this._vAxis.set(1, 0, 0), tiltX);
+    this._qTmp.multiply(this._qDelta);
+    this._m4.compose(this._vPos.set(x, y, z), this._qTmp, this._vR.set(sx, sy, sz));
+    this._wreckMesh.setMatrixAt(i, this._m4);
+    this._wreckMesh.setColorAt(i, this._cScratch.setHex(hex));
+    this._wreckMesh.count = Math.min(MAX_WRECK, this._wreckN);
+  }
+
+  /** Broken front wall, torn-off boards and railing, and a scorch mark at the point of impact. Stays until reset. */
+  _addStandWreck(pos, n, t, sev) {
+    const raw = this._sampleGround(pos.x, pos.z);
+    const g = Number.isFinite(raw) && Math.abs(raw - pos.y) < 2.5 ? raw : pos.y - 0.5;
+    const yaw = Math.atan2(n.x, n.z);
+    const R = () => this._rand() - 0.5;
+    const w = 2.2 + 1.1 * sev;
+    this._addWreck(pos.x + n.x * 0.12, g + 0.8, pos.z + n.z * 0.12, yaw + R() * 0.1, 0, w, 1.75, 1.2, 0x34312f);
+    this._addWreck(pos.x + n.x * 0.24 + t.x * R(), g + 0.62, pos.z + n.z * 0.24 + t.z * R(), yaw + R() * 0.3, 0.2, w * 0.55, 1.2, 1.5, 0x161412);
+    // Loose pieces follow the bank, which can climb steeply towards the track
+    const at = (x, z) => { const h = this._sampleGround(x, z); return Number.isFinite(h) && Math.abs(h - g) < 1.5 ? h : g; };
+    const bank = Math.atan2(at(pos.x + n.x * 1.95, pos.z + n.z * 1.95) - g, 1.95);
+    // Scorched grass
+    this._addWreck(pos.x + n.x * 0.95, at(pos.x + n.x * 0.95, pos.z + n.z * 0.95) + 0.035, pos.z + n.z * 0.95, yaw, -Math.PI / 2 - bank, w * 1.15, 1.7, 0.12, 0x1c1815);
+    // Sponsor boards lying where they landed
+    for (let k = 0; k < 3; k++) {
+      const a = (k - 1) * (1.6 + this._rand() * 0.8) + R() * 0.5, d = 1.0 + this._rand() * 1.5;
+      this._addWreck(pos.x + t.x * a + n.x * d, at(pos.x + t.x * a + n.x * d, pos.z + t.z * a + n.z * d) + 0.08 + k * 0.012, pos.z + t.z * a + n.z * d,
+        this._rand() * Math.PI * 2, -Math.PI / 2 + R() * 0.24, 1.9, 0.82, 0.14, BOARD_PALETTE[(this._rand() * BOARD_PALETTE.length) | 0]);
+    }
+    // Handrail torn loose and leaning out over the track side
+    for (let k = 0; k < 2; k++) {
+      const a = (k ? 0.45 : -0.45) * w;
+      this._addWreck(pos.x + t.x * a + n.x * 0.42, g + 1.2, pos.z + t.z * a + n.z * 0.42,
+        yaw + (k ? 0.45 : -0.45) + R() * 0.3, 0.5 + this._rand() * 0.4, 0.1, 1.5, 0.6, 0xa9b0b8);
+    }
+    this._wreckMesh.visible = true;
+    this._wreckMesh.instanceMatrix.needsUpdate = true;
+    this._wreckMesh.instanceColor.needsUpdate = true;
+  }
+
   /**
    * Process one SimImpactEvent from sim.wasm: deforms Armco/tire barriers,
    * shatters frangible boards/bollards/posts, emits material-tailored shards & VFX.
@@ -1507,7 +1736,11 @@ export class DestructionManager {
     }
 
     const rawG = this._sampleGround(body.pos.x, body.pos.z);
-    const groundY = Number.isFinite(rawG) ? rawG : this._fallbackGroundY;
+    let groundY = Number.isFinite(rawG) ? rawG : this._fallbackGroundY;
+    if (this._tierStand) {
+      const step = this._tierHeight(body.pos.x, body.pos.z);
+      if (step > groundY && body.pos.y > step - 0.6) groundY = step;
+    }
     const minY = groundY + halfSupportY;
 
     if (body.pos.y <= minY) {
@@ -1838,6 +2071,10 @@ export class DestructionManager {
       pool.mesh.count = 0;
       pool.mesh.visible = false;
     }
+    this._wreckMesh.count = 0;
+    this._wreckMesh.visible = false;
+    this._wreckN = 0;
+    this._tierStand = null;
 
     // 4. Restore 100% of deformed Armco, tire walls, broken boards/bollards/posts
     this.ambience?.userData?.destructibleWorld?.resetDestructibles?.();
