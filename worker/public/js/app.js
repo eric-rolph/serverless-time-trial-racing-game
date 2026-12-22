@@ -38,10 +38,12 @@ import { Crumple } from "./crumple.js";
 import { DestructionManager } from "./destruction.js";
 import { buildAmbience } from "./ambience.js";
 import { PitLaneManager, PIT_SERVICE_DURATION_SEC, PIT_WING_SWAP_SEC, needsWingRepair } from "./pit-lane.js";
-import { Lighting } from "./lighting.js";
+import { Lighting, applyWorldAtmosphere } from "./lighting.js";
 import { graphicsControls } from "./graphics.js";
 import { PostProcessPipeline } from "./postprocess.js";
 import { RaceEffects } from "./effects.js";
+import { CrowdLife } from "./crowd-life.js";
+import { buildCrowdZones, makeStandHit, probeCrowd, gradeCrash, EscalatingCooldown, HeldValue, NearMissWatch } from "./crowd-react.js";
 import { RackTrace, TelemetryHUD, driverWheelIndices } from "./telemetry.js";
 import { FanatecFFB } from "./ffb.js";
 import { CockpitFeel } from "./cockpit-feel.js";
@@ -327,6 +329,19 @@ const effects = new RaceEffects(scene);
 // (preallocated at boot and prewarmed below — zero mid-drive WebGL compiles or allocs).
 const destruction = new DestructionManager(scene, car, wheelMeshes, ambience, track, effects, buildWheel);
 destruction.setTeamPalette?.(activeTeamLivery.primaryHex, activeTeamLivery.accentHex);
+
+// Living crowd: hero spectators, race-day vignettes and race reactions in the stands, concourses,
+// fan zones and pit lane. Presentation only (zero colliders, zero sim.wasm impact). Constructed
+// before Lighting so its one-time shadow traversal and prewarmScene() both see the crowd meshes.
+let crowdLife = null;
+try {
+  // A new seed every visit (presentation only: nothing here reaches the sim or lap verification)
+  crowdLife = new CrowdLife({ scene, ambience, THREE, effects, applyWorldAtmosphere, seed: (Date.now() >>> 0) || 1 });
+  if (crowdLife?.root && !crowdLife.root.parent) scene.add(crowdLife.root);
+} catch (err) {
+  console.warn("[crowd-life] disabled:", err);
+  crowdLife = null;
+}
 
 // APEX lighting core (cosmetic; auto = local clock; L cycles the five
 // conditions). Owns sky dome + sun disc, PMREM sky IBL, dynamic wet tarmac,
@@ -691,6 +706,223 @@ const _lastWheelDetached = [false, false, false, false];
 const _lastTireBg = ["", "", "", ""];
 const _impactVisAfter = new Map();
 const _impactVisSpeed = new Map();
+
+// ---------------------------------------------------------------- Living crowd reactions (zero GC)
+// Reused crowd-life ctx + notify payloads, crash/stand probes and reaction cooldowns.
+const _crowdLifeCtx = {
+  timeSec: 0, carPos: new THREE.Vector3(), carSpeed: 0, camPos: new THREE.Vector3(), camFwd: new THREE.Vector3(0, 0, -1),
+  cockpit: false, racing: false, paused: false, playerPos: 0, totalCars: 0, cheer: 0,
+  flagMode: 0, caution: false, leaderIsPlayer: false, rivals: null,
+};
+const _crowdLifeRivals = Array.from({ length: 4 }, () => ({ pos: new THREE.Vector3(), speed: 0, d2: Infinity }));
+const _crowdLifeRivalsOut = [];
+const _clCrash = { pos: new THREE.Vector3(), severity: 0, colliderKind: -1, nearStand: false, devastating: false, byPlayer: true };
+const _clFire = { id: 0, pos: new THREE.Vector3(), radius: 3, durationSec: 30 };
+const _clOvertake = { pos: new THREE.Vector3(), gained: 1, toP1: false };
+const _clPosLost = { pos: new THREE.Vector3(), lost: 1 };
+const _clLead = { playerLeads: false, playerLost: false };
+const _clNearMiss = { pos: new THREE.Vector3() };
+const _clCheck = { win: false, pos: 0 };
+const _clPit = { grade: "good" };
+const _clCaution = { on: false };
+const _clFirePos = new THREE.Vector3();
+const _clAiPos = new THREE.Vector3();
+const _clUp = new THREE.Vector3(0, 1, 0);
+const _contactPos = new THREE.Vector3();
+const _contactNrm = new THREE.Vector3();
+const _aiPrevSpin = new Float32Array(32);
+const _aiPrevDmg = new Float32Array(32);
+const _crowdZones = buildCrowdZones(track, ambience.userData.crowdStands, ambience.userData.raceDaySites?.fanZones);
+const _standHit = makeStandHit();
+const _crashGrade = { ignore: true, standCrash: false, smash: false, devastating: false };
+const SMASH_STAND_OPTS = { stand: null };
+const SMASH_FANZONE_OPTS = Object.freeze({ seats: false, board: true, rail: true });
+const _crowdReact = {
+  gaspAfter: 0, lastGaspSev: 0, fireAfter: 0, engineFireParkedSec: 0, engineFireLit: false,
+  smashCd: new EscalatingCooldown(0.6), crashCd: new EscalatingCooldown(0.35),
+  position: new HeldValue(0.5), leader: new HeldValue(0.8), nearMiss: new NearMissWatch(),
+  leadCheerAfter: 0, dismayAfter: 0, prevCaution: false, cautionEdgeAt: -99,
+  prevOffTrack: false, offTrackGaspAfter: 0, standPos: 0, standTotal: 0, lastVisual: 0,
+};
+
+function resetCrowdReactions() {
+  const r = _crowdReact;
+  r.gaspAfter = r.lastGaspSev = r.fireAfter = r.engineFireParkedSec = 0;
+  r.engineFireLit = false;
+  r.smashCd.reset();
+  r.crashCd.reset();
+  r.position.reset(0);
+  r.leader.reset("");
+  r.nearMiss.reset();
+  r.leadCheerAfter = r.dismayAfter = 0;
+  r.prevCaution = false;
+  r.cautionEdgeAt = -99;
+  r.prevOffTrack = false;
+  r.offTrackGaspAfter = 0;
+  r.standPos = r.standTotal = 0;
+  r.lastVisual = 0;
+  _aiPrevSpin.fill(0);
+  _aiPrevDmg.fill(0);
+}
+
+// After a reset or a replay jump the stands are re-staffed in one go, once the camera has reached its new
+// place and the timeline has been still for a moment (about 10 ms of work, never while driving).
+let _crowdSettleAt = Infinity;
+function resetCrowd(delayMs = 0) {
+  crowdLife?.reset?.();
+  resetCrowdReactions();
+  _crowdSettleAt = performance.now() + delayMs;
+}
+
+/** Advance the living crowd from the filled _crowdLifeCtx. */
+function stepCrowdLife(dtSec, paused) {
+  const c = _crowdLifeCtx;
+  c.paused = paused;
+  if (performance.now() >= _crowdSettleAt) {
+    _crowdSettleAt = Infinity;
+    crowdLife.settle?.(c, 600);
+  }
+  crowdLife.update?.(paused ? 0 : dtSec, c);
+}
+
+function beginCrowdRivals() {
+  for (let k = 0; k < _crowdLifeRivals.length; k++) _crowdLifeRivals[k].d2 = Infinity;
+}
+/** Keep the 4 cars nearest to the camera. */
+function offerCrowdRival(x, y, z, speed) {
+  const dx = x - camera.position.x, dy = y - camera.position.y, dz = z - camera.position.z;
+  const d2 = dx * dx + dy * dy + dz * dz;
+  let slot = -1;
+  for (let k = 0; k < _crowdLifeRivals.length; k++) {
+    if (d2 < _crowdLifeRivals[k].d2) { slot = k; break; }
+  }
+  if (slot < 0) return;
+  const last = _crowdLifeRivals[_crowdLifeRivals.length - 1];
+  for (let k = _crowdLifeRivals.length - 1; k > slot; k--) _crowdLifeRivals[k] = _crowdLifeRivals[k - 1];
+  _crowdLifeRivals[slot] = last;
+  last.d2 = d2;
+  last.pos.set(x, y, z);
+  last.speed = speed || 0;
+}
+function endCrowdRivals() {
+  let nr = 0;
+  while (nr < _crowdLifeRivals.length && _crowdLifeRivals[nr].d2 !== Infinity) {
+    _crowdLifeRivalsOut[nr] = _crowdLifeRivals[nr];
+    nr++;
+  }
+  _crowdLifeRivalsOut.length = nr;
+}
+
+/** Stereo pan (-0.9..0.9) of a world position relative to the active camera's right vector. */
+function crowdWorldPan(pos) {
+  const e = camera.matrixWorld.elements;
+  let rx = e[0], rz = e[2];
+  const rl = Math.hypot(rx, rz) || 1;
+  rx /= rl; rz /= rl;
+  const dx = pos.x - camera.position.x, dz = pos.z - camera.position.z;
+  const d = Math.hypot(dx, dz);
+  if (!(d > 0.5)) return 0;
+  return Math.max(-0.9, Math.min(0.9, (dx * rx + dz * rz) / d));
+}
+
+/** Is `pos` in front of a grandstand / terrace or fan zone, off the tarmac? Fills _standHit (zero GC). */
+const crowdStandProbe = (pos) => probeCrowd(_crowdZones, pos, _standHit);
+
+/** Ignite a trackside world fire and tell the living crowd (marshals, evacuation). */
+function startCrowdFire(pos, intensity, durationSec, wallNormal = null) {
+  const id = effects.emitWorldFire?.(pos, intensity, durationSec, wallNormal) ?? 0;
+  if (!id) return 0;
+  let radius = 1.4 + 2.2 * intensity;
+  const fires = effects.getWorldFires?.();
+  if (fires) {
+    for (let i = 0; i < fires.length; i++) if (fires[i].id === id) { radius = fires[i].radius; break; }
+  }
+  _clFire.id = id;
+  _clFire.pos.copy(pos);
+  _clFire.radius = radius;
+  _clFire.durationSec = durationSec;
+  crowdLife?.notify?.("fire", _clFire);
+  return id;
+}
+
+/**
+ * One crash → stand smashing (presentation only), possible fire, crowd gasp/panic audio panned from
+ * the crash's world position, and crowd-life notify. Cooldowns collapse multi-event shunts into one
+ * reaction but let a clearly bigger follow-up hit escalate it. See crowd-react.js for the rules.
+ * colliderKind: 0 tyres, 1 Armco/catch fence, 2 concrete wall, 5-7 breakable furniture, 9 car contact.
+ */
+function reactCrowdToCrash(pos, normal, sev, colliderKind, byPlayer, impVel) {
+  if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(sev)) return;
+  const tNow = performance.now() * 0.001;
+  const near = crowdStandProbe(pos);
+  const g = gradeCrash(_standHit, normal, sev, colliderKind, byPlayer, _crashGrade);
+  if (g.ignore) return; // scrapes, light taps and clipped signs: nobody in the stands notices
+  if (byPlayer) _crowdReact.nearMiss.crash();
+  const camD = camera.position.distanceTo(pos);
+  if (!byPlayer && !near && camD > 120) return; // unseen AI incident: nobody reacts
+
+  // 1. Smash the spectator area: seats, cups, railing, sponsor board, catch-fence ripple
+  if (g.smash && _crowdReact.smashCd.allow(tNow, sev)) {
+    SMASH_STAND_OPTS.stand = _standHit.stand;
+    destruction.smashSpectatorArea?.(pos, normal, impVel, sev, _standHit.fanZone ? SMASH_FANZONE_OPTS : SMASH_STAND_OPTS);
+    ambience.userData.triggerFenceRipple?.(pos, Math.min(1.5, sev * 1.2));
+    effects.emitImpactBurst?.(pos, normal, sev, 1.5);
+  }
+
+  // 2. Crowd audio from the driver's perspective
+  const crashSev = byPlayer ? sev : sev * 0.75;
+  if (crashSev >= 0.42 && (tNow >= _crowdReact.gaspAfter || crashSev > _crowdReact.lastGaspSev * 1.35)) {
+    const exposure = Math.max(_standHit.prox, byPlayer ? 0.55 : Math.max(0, 1 - camD / 120));
+    const k = Math.max(0.25, Math.min(1.3, (0.3 + 0.6 * crashSev) * (0.45 + 0.55 * exposure)));
+    const pan = crowdWorldPan(pos);
+    audio.triggerCrowdCheer?.("gasp", k, pan);
+    if (g.standCrash && crashSev >= 0.6) audio.triggerCrowdCheer?.("panic", Math.min(1.4, 0.55 + 0.5 * crashSev), pan);
+    _crowdReact.gaspAfter = tNow + 1.6;
+    _crowdReact.lastGaspSev = crashSev;
+  }
+
+  // 3. Living crowd (flinch / duck / flee near the stand, gasp everywhere)
+  if (_crowdReact.crashCd.allow(tNow, sev)) {
+    _clCrash.pos.copy(pos);
+    _clCrash.severity = sev;
+    _clCrash.colliderKind = colliderKind;
+    _clCrash.nearStand = g.standCrash;
+    _clCrash.devastating = g.devastating;
+    _clCrash.byPlayer = !!byPlayer;
+    crowdLife?.notify?.("crash", _clCrash);
+  }
+
+  // 4. Devastating hit into a stand: fire against the track side of the barrier
+  if (g.devastating && tNow >= _crowdReact.fireAfter) {
+    _crowdReact.fireAfter = tNow + 8;
+    _clFirePos.copy(pos);
+    if (normal) _clFirePos.addScaledVector(normal, 0.6);
+    const groundY = ambience.userData.sampleGroundHeight?.(_clFirePos.x, _clFirePos.z);
+    if (Number.isFinite(groundY) && groundY < _clFirePos.y && _clFirePos.y - groundY < 3) _clFirePos.y = groundY;
+    startCrowdFire(_clFirePos, Math.min(1.3, 0.55 + 0.45 * sev), 24 + 14 * Math.min(1.5, sev), normal);
+  }
+}
+
+/** A car left burning in front of spectators sets the stand front alight (once per engine fire). */
+function stepParkedCarFire(dtSec, speed) {
+  const r = _crowdReact;
+  if (!effects.isEngineFireActive?.()) { r.engineFireParkedSec = 0; r.engineFireLit = false; return; }
+  if (r.engineFireLit) return;
+  r.engineFireParkedSec = speed < 3 && (pitMgr.state ?? "track") === "track" ? r.engineFireParkedSec + dtSec : 0;
+  if (r.engineFireParkedSec < 1.5 || !effects.getEngineFirePos?.(_clFirePos) || !crowdStandProbe(_clFirePos)) return;
+  r.engineFireLit = true;
+  const st = _standHit.stand;
+  if (st) {
+    // Towards the stand, but not through its front wall
+    const step = Math.min(1.6, Math.max(0, -0.9 - _standHit.lat));
+    _clFirePos.x += st.fx * step;
+    _clFirePos.z += st.fz * step;
+  }
+  const groundY = ambience.userData.sampleGroundHeight?.(_clFirePos.x, _clFirePos.z);
+  if (Number.isFinite(groundY) && Math.abs(_clFirePos.y - groundY) < 3) _clFirePos.y = groundY;
+  startCrowdFire(_clFirePos, 0.75, 30);
+  audio.triggerCrowdCheer?.("panic", 0.75, crowdWorldPan(_clFirePos));
+}
 let _lastDmgHash = -1;
 let _lastDmgPct = -1;
 let _lastSteerDmgPct = -1;
@@ -850,11 +1082,12 @@ const _raceReplayPlayerSnap = {
   pos: [0, 0, 0], quat: [0, 0, 0, 1], speed: 0, steer: 0, rpm: 900, gear: 1,
   drs: 0, damage: 0, wSpin: 0, compound: "S", flags: 0,
 };
+// Wheel centres in the car group's own frame at rest (the recording keeps no per-wheel travel)
 const _raceReplayWheelOffs = [
-  new THREE.Vector3(-0.84, 0.34, 1.56),
-  new THREE.Vector3(0.84, 0.34, 1.56),
-  new THREE.Vector3(-0.86, 0.34, -1.48),
-  new THREE.Vector3(0.86, 0.34, -1.48),
+  new THREE.Vector3(-0.84, 0.024, 1.3),
+  new THREE.Vector3(0.84, 0.024, 1.3),
+  new THREE.Vector3(-0.84, 0.024, -1.3),
+  new THREE.Vector3(0.84, 0.024, -1.3),
 ];
 let raceReplayViewer = null;
 
@@ -873,7 +1106,6 @@ let raceRadioUntilMs = 0;
 let lastTowerUpdateMs = 0;
 let rtGapMode = "int"; // "int" (interval to car ahead) | "ldr" (gap to leader)
 const towerRowsByKey = new Map();
-let prevAiPlayerPos = -1;
 let prevFlHolderKey = null;
 let radarLastDrawMs = 0;
 let radarVisibleNow = false;
@@ -1085,9 +1317,11 @@ const engineer = new RaceEngineerDirector({
   voiceEnabled: engineerOn,
   onRadio: (msg, src, ev) => {
     if (!engineerOn) return;
-    const didSpeak = (engineer.voiceEnabled && !audio.muted && !viewer)
-      ? engineer.speakCue(msg, ev.priority, ev)
-      : false;
+    const wantVoice = engineer.voiceEnabled && !audio.muted && !viewer;
+    const didSpeak = wantVoice ? engineer.speakCue(msg, ev.priority, ev) : false;
+    // Deliberately silent (replay viewer, muted, voice off): tell emit() the cue was handled so it
+    // doesn't speak it anyway (and play a second opening click).
+    if (!wantVoice) engineer._spokeInEmit = true;
     showRaceRadio(msg, src, {
       code: ev.code,
       priority: ev.priority,
@@ -1099,6 +1333,31 @@ const engineer = new RaceEngineerDirector({
   onRadioDuck: (active) => audio.setRadioDuck?.(active),
 });
 engineer.setAudio?.(audio);
+// Natural rotating radio variants (zero-GC: index counters into frozen arrays)
+const JUMP_START_LINES = Object.freeze([
+  "Ah, we jumped it — that's a two-second penalty. Head down, we can win it back.",
+  "Jump start, mate. Two seconds added at the flag. Plenty of race left, just drive.",
+  "Stewards have us for a jump start, two seconds. Forget it — build the gap.",
+]);
+let _jumpStartLineIdx = 0;
+function nextJumpStartLine() {
+  const line = JUMP_START_LINES[_jumpStartLineIdx];
+  _jumpStartLineIdx = (_jumpStartLineIdx + 1) % JUMP_START_LINES.length;
+  return line;
+}
+const PIT_IN_LINES = Object.freeze([
+  "Box, box — hold the brakes for service.",
+  "In the box, foot on the brake. Boys are on it.",
+  "Stop on the marks, hold it there.",
+]);
+let _pitInLineIdx = 0;
+const PIT_GO_LINES = Object.freeze({
+  S: Object.freeze(["Softs are on — go, go, go!", "Fresh softs, clear to go — go, go!"]),
+  M: Object.freeze(["Mediums on — go, go, go!", "Fresh mediums, you're clear — go!"]),
+  H: Object.freeze(["Hards are on — go, go, go!", "Fresh hards, clear to go — go!"]),
+  W: Object.freeze(["Wets are on — go, go, go!", "Full wets fitted, careful on the exit — go!"]),
+});
+let _pitGoLineIdx = 0;
 engineer.onBoxToggle = (confirmed) => {
   if (pitMgr.boxRequested !== confirmed) pitMgr.setBoxRequested?.(confirmed);
   syncPitMfdUI();
@@ -1127,10 +1386,12 @@ const aiRace = new AIRaceManager(track, {
   pitLane: ambience.userData.pitLane,
   onCarContact: (ev) => {
     if (!ev?.worldPos) return;
-    const pos = new THREE.Vector3(ev.worldPos[0], ev.worldPos[1], ev.worldPos[2]);
-    const nrm = new THREE.Vector3(ev.normal[0], ev.normal[1], ev.normal[2]);
+    _contactPos.set(ev.worldPos[0], ev.worldPos[1], ev.worldPos[2]);
+    _contactNrm.set(ev.normal[0], ev.normal[1], ev.normal[2]);
     const sev = Math.min(1.4, Math.max(0.18, ev.approachSpeed / 16));
-    effects.emitImpactBurst?.(pos, nrm, ev.lightRub ? sev * 0.45 : sev, 1);
+    effects.emitImpactBurst?.(_contactPos, _contactNrm, ev.lightRub ? sev * 0.45 : sev, 1);
+    // Wheel-to-wheel shunt with the player: the stands gasp (rubs are ignored)
+    if (!ev.lightRub) reactCrowdToCrash(_contactPos, _contactNrm, sev * 0.8, 9, true, null);
   },
   onRadio: (msg, src) => {
     if (engineer.emitExternal) engineer.emitExternal(msg, src);
@@ -1257,7 +1518,10 @@ const pitMgr = new PitLaneManager(ambience.userData.pitLane, {
     audio.playPitService?.(dur, isCockpitLike(cameraMode), true);
     const pitComp = (wet || lighting.wetness > 0.35) ? "W" : (pitMgr.nextCompound || _playerTargetCompound);
     syncPitBox3D(true, true, false, 0, pitMgr.getCornerProgress?.(), pitComp);
-    showRaceRadio("Box, box — hold brakes for service.", "pit-crew", { code: "pit_in", priority: 2 });
+    const pitInMsg = PIT_IN_LINES[_pitInLineIdx];
+    _pitInLineIdx = (_pitInLineIdx + 1) % PIT_IN_LINES.length;
+    engineer.emitExternal?.(pitInMsg, "pit-crew", ENGINEER_PRIORITY.PIT, performance.now() * 0.001, { code: "pit_in", bypassCooldown: true });
+    crowdLife?.notify?.("pit_stop_start");
   },
   onServiceComplete: (snap) => {
     crumple.reset();
@@ -1284,8 +1548,13 @@ const pitMgr = new PitLaneManager(ambience.userData.pitLane, {
     syncPitMfdUI();
     const engEv = engineer.notifyPitComplete(snap, performance.now() * 0.001);
     if (!engEv) {
-      showRaceRadio("Fresh slicks fitted — go, go, go!", "pit-crew", { code: "pit_go", urgency: "go", priority: 2 });
+      const goSet = PIT_GO_LINES[nextComp] || PIT_GO_LINES.M;
+      const goMsg = goSet[_pitGoLineIdx % goSet.length];
+      _pitGoLineIdx = (_pitGoLineIdx + 1) % 2;
+      engineer.emitExternal?.(goMsg, "pit-crew", ENGINEER_PRIORITY.PIT, performance.now() * 0.001, { code: "pit_go", bypassCooldown: true });
     }
+    _clPit.grade = snap?.stopPrecisionGrade === "pinpoint" ? "perfect" : snap?.stopPrecisionGrade === "long" ? "slow" : "good";
+    crowdLife?.notify?.("pit_stop_complete", _clPit);
   },
   onPitStateChange: (state) => {
     const pitComp = (wet || lighting.wetness > 0.35) ? "W" : (pitMgr.nextCompound || _playerTargetCompound);
@@ -1462,7 +1731,7 @@ function renderRaceTower(force = false) {
     const prevHolder = prevFlHolderKey;
     prevFlHolderKey = flKey;
     if (prevHolder && !flIsPlayer && aiRace.phase === "racing") {
-      showRaceRadio(`${flCode} just took fastest lap.`, "engineer", { code: "fastest_lap", urgency: "purple", priority: 1 });
+      engineer.emitExternal?.(`${flCode} just took fastest lap.`, "engineer", ENGINEER_PRIORITY.STRATEGY, performance.now() * 0.001, { code: "fastest_lap" });
     }
   }
 
@@ -2419,8 +2688,13 @@ function onAIRaceFinished(standings) {
   }
   const myRow = rows.find((r) => r.isPlayer);
   const myPos = myRow?.pos ?? 1;
-  const cheerKind = myPos === 1 ? "record" : myPos <= 3 ? "beat_ghost" : "finish";
-  audio.triggerCrowdCheer?.(cheerKind, myPos === 1 ? 1.2 : myPos <= 3 ? 1.0 : 0.78, 0);
+  // Result-scaled finish reaction: a win erupts (horn + chant), a podium cheers, the rest applaud
+  if (myPos === 1) audio.triggerCrowdCheer?.("finish", 1.3, 0);
+  else if (myPos <= 3) audio.triggerCrowdCheer?.("beat_ghost", 1.0, 0);
+  else audio.triggerCrowdCheer?.("finish", Math.max(0.4, 0.75 - 0.03 * (myPos - 4)), 0);
+  _clCheck.win = myPos === 1;
+  _clCheck.pos = myPos;
+  crowdLife?.notify?.("checkered", _clCheck);
 
   // Identify fastest-lap holder across final classification
   let flId = null;
@@ -2748,7 +3022,6 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
     if (raceTowerEl) raceTowerEl.hidden = true;
     if (proxRadarEl) { proxRadarEl.classList.remove("active"); proxRadarEl.hidden = true; radarVisibleNow = false; }
     towerRowsByKey.clear();
-    prevAiPlayerPos = -1;
     if (grid) qualifyingForRace = false;
   }
   const inAiRace = !grid && (keepAiRace || isLiveAiRace());
@@ -2901,6 +3174,7 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   destruction.reset(); // reattach parts, restore barriers/boards/bollards, clear debris
   car.userData.setWindscreenCrack?.(0);
   effects.reset();
+  resetCrowd();
   cockpitFeel.reset();
   haptics.stop();
   audio.resetMotion?.();
@@ -3250,7 +3524,6 @@ async function startAIRace({ qualifyingLapMs = null } = {}) {
   }
   $("lapLabel").textContent = "Race";
   $("again").textContent = "Restart race";
-  prevAiPlayerPos = setup.playerGridPos;
   towerRowsByKey.clear();
   document.body.classList.add("ai-race-active");
   if (relativeBoxEl) {
@@ -3661,19 +3934,19 @@ function handleBoxRequestPress() {
     _lastBoxKeyMs = nowP;
     const cWord = isDry ? (BOX_COMP_NAMES[_playerTargetCompound] || "Mediums") : "Wets";
     const msg = `Copy, box this lap — boys are ready in Box 27 with fresh ${cWord}.`;
-    engineer.emitExternal?.(msg, "engineer", ENGINEER_PRIORITY.PIT, nowP * 0.001, { code: "pit_request", emotion: "focused" });
+    engineer.emitExternal?.(msg, "engineer", ENGINEER_PRIORITY.PIT, nowP * 0.001, { code: "pit_request", emotion: "focused", bypassCooldown: true });
     setStatus(`Box this lap · ${cWord}`);
   } else if (isDry && (nowP - _lastBoxKeyMs) < 3500) {
     _playerTargetCompound = _playerTargetCompound === "S" ? "M" : _playerTargetCompound === "M" ? "H" : "S";
     _lastBoxKeyMs = nowP;
     const cWord = BOX_COMP_NAMES[_playerTargetCompound];
     const msg = `Copy that, switching the blankets over to fresh ${cWord}.`;
-    engineer.emitExternal?.(msg, "engineer", ENGINEER_PRIORITY.PIT, nowP * 0.001, { code: "pit_request", emotion: "focused" });
+    engineer.emitExternal?.(msg, "engineer", ENGINEER_PRIORITY.PIT, nowP * 0.001, { code: "pit_request", emotion: "focused", bypassCooldown: true });
     setStatus(`Box target · ${cWord}`);
   } else {
     pitMgr.toggleBoxRequest();
     _lastBoxKeyMs = 0;
-    engineer.emitExternal?.("Copy, stay out — cancelling the pit stop.", "engineer", ENGINEER_PRIORITY.PIT, nowP * 0.001, { code: "pit_cancel", emotion: "reassuring" });
+    engineer.emitExternal?.("Copy, stay out — cancelling the pit stop.", "engineer", ENGINEER_PRIORITY.PIT, nowP * 0.001, { code: "pit_cancel", emotion: "reassuring", bypassCooldown: true });
     setStatus("Box request cancelled — stay out");
   }
   return true;
@@ -3941,7 +4214,7 @@ if (typeof ResizeObserver !== "undefined" && timingEl) {
   new ResizeObserver(syncTimingBottom).observe(timingEl);
 }
 const controls = reviewControls(track, guide, {
-  seek() {
+  seek(jumpTicks = Infinity) {
     if (!document.hidden) audio.start();
     audio.resetMotion();
     cockpitFeel.reset();
@@ -3959,6 +4232,9 @@ const controls = reviewControls(track, guide, {
     resetBroadcastDirector();
     effects.reset();
     destruction.reset();
+    // Frame steps and short scrubs keep the people in the stands; longer jumps re-staff them
+    if (jumpTicks < 1.5 * 400 && !crowdLife?.stats?.fires) resetCrowdReactions();
+    else resetCrowd(150);
     crumple.reset();
     car.userData.setWindscreenCrack?.(0);
     lastCrackLevel = 0;
@@ -4024,6 +4300,7 @@ function exitReplay(race) {
   cameraMode = seat;
   effects.reset();
   destruction.reset();
+  resetCrowd();
   crumple.reset();
   car.userData.setWindscreenCrack?.(0);
   _flatSpotAngle.fill(0);
@@ -4185,6 +4462,7 @@ function openRaceReplay() {
     endTime,
     duration,
     rate: 1,
+    crowdTimeSec: startTime,
     fromMenu,
     seat: cameraMode,
     carCount: Math.max(1, sampleCount),
@@ -4198,6 +4476,9 @@ function openRaceReplay() {
   document.body.dataset.cam = cameraMode;
   resetBroadcastDirector();
   snapCamera = snapLens = true;
+  effects.reset(); // the replay does not advance particles: leave no smoke or flames hanging
+  destruction.reset();
+  resetCrowd();
   document.body.classList.add("reviewing", "racing");
   camera.clearViewOffset();
   $("replayName").textContent = "AI Race Replay";
@@ -4242,6 +4523,7 @@ function exitRaceReplay() {
   audio.updateRivals?.(null);
   snapCamera = snapLens = true;
   resetBroadcastDirector();
+  resetCrowd();
   syncVirtualMirrorVisibility();
   syncOptions();
   if (fromMenu) {
@@ -5449,7 +5731,10 @@ async function onLapComplete() {
   } else if (isPB) {
     finishCheerKind = "pb";
   }
-  audio.triggerCrowdCheer?.(finishCheerKind, finishCheerKind === "record" ? 1.15 : finishCheerKind === "beat_ghost" ? 1.05 : 0.9, 0);
+  audio.triggerCrowdCheer?.(finishCheerKind, finishCheerKind === "record" ? 1.15 : finishCheerKind === "beat_ghost" ? 1.05 : finishCheerKind === "pb" ? 0.9 : 0.6, 0);
+  _clCheck.win = finishCheerKind !== "finish";
+  _clCheck.pos = 0;
+  crowdLife?.notify?.("checkered", _clCheck);
   const tier = earnedTier(lastMs);
   const prior = sectorBests;
   commitMiniSectorBests(lapTicks);
@@ -5651,7 +5936,7 @@ const _chaseDir = new THREE.Vector3(0, 0, 1);
 const _carWakeFwd = new THREE.Vector3();
 const _wallProx = { left: 0, right: 0, overhead: 0, overheadDoppler: 1 };
 const _crowdParams = {
-  excite: 0, applause: 0, proximity: 0.5, pan: 0, cockpit: 0, doppler: 1, silent: true,
+  excite: 0, applause: 0, proximity: 0.5, pan: 0, cockpit: 0, doppler: 1, silent: true, chant: 0,
 };
 const _carTireTemps = new Float32Array(4);
 const _carTireCoreC = new Float32Array(4);
@@ -6253,6 +6538,10 @@ function detectImpact(prevS, currS) {
       if (!(ev.colliderKind === 9 && ev.approachSpeed < 4.6)) {
         destruction.handleImpact(ev, _impCarPos, _impCarQuat, _impLinVel, _impAngVel, _impAudioCb);
       }
+      // Crowd: stand smashing / fire near grandstands + gasp/panic (car contact handled in onCarContact)
+      if (ev.colliderKind !== 9) {
+        reactCrowdToCrash(_impWorldPos, _impWorldNormal, sev, ev.colliderKind, true, _impLinVel);
+      }
       if (ev.colliderKind === 1 || ev.colliderKind === 2 || ev.colliderKind === 4) {
         let barrierKind = 0;
         let scuffPos = _impWorldPos;
@@ -6455,11 +6744,12 @@ function advance(dtMs, frameEndMs = Infinity) {
           launchReactionMs = -1;
           audio.playTelemetryChime?.("pit_speeding");
           showLaunchPill("JUMP START · +2.0s PENALTY", "STEWARDS", true, true);
-          engineer.emit("jump_start", "Jump start detected — 2 second time penalty added!", ENGINEER_PRIORITY.CRITICAL, performance.now() * 0.001);
+          engineer.emit("jump_start", nextJumpStartLine(), ENGINEER_PRIORITY.CRITICAL, performance.now() * 0.001);
         }
       }
       if (audio.playStartLight) audio.playStartLight(5, true);
       else audio.beep(880, 260, "sine", 0.16);
+      if (!drill) crowdLife?.notify?.("lights_out");
       cockpitFeel.triggerLaunch?.(launchQuality);
       chaseLonSpring -= 0.42;
       haptics.triggerPulse?.(0.55, 0.35, 95);
@@ -6549,7 +6839,7 @@ function advance(dtMs, frameEndMs = Infinity) {
             launchReactionMs = -1;
             audio.playTelemetryChime?.("pit_speeding");
             showLaunchPill("JUMP START · +2.0s PENALTY", "STEWARDS", true, true);
-            engineer.emit("jump_start", "Jump start detected — 2 second time penalty added!", ENGINEER_PRIORITY.CRITICAL, nowPerf * 0.001);
+            engineer.emit("jump_start", nextJumpStartLine(), ENGINEER_PRIORITY.CRITICAL, nowPerf * 0.001);
           } else {
             launchReactionMs = -2; // Time Trial early gas: wait for 0-100 split only (canonical LAPLOG untouched)
           }
@@ -6976,7 +7266,6 @@ function drawRaceReplayFrame(now, dtMs) {
   for (let i = 0; i < 4; i++) {
     const wm = wheelMeshes[i];
     wm.position.copy(_raceReplayWheelOffs[i]).applyQuaternion(car.quaternion).add(car.position);
-    wm.position.y -= SHELL_Y;
     wm.quaternion.copy(car.quaternion);
     if (i < 2) wm.rotateY(p.steer * 0.42);
     wm.rotateX(p.wSpin);
@@ -7163,6 +7452,31 @@ function drawRaceReplayFrame(now, dtMs) {
     _camForwardVec.x, _camForwardVec.y, _camForwardVec.z,
     _camUp.x, _camUp.y, _camUp.z,
   );
+  if (crowdLife) {
+    // The crowd lives in replay time: slow motion slows it, a jump re-staffs the stands
+    const crowdDt = rv.timeSec - rv.crowdTimeSec;
+    rv.crowdTimeSec = rv.timeSec;
+    if (crowdDt < -0.05 || crowdDt > 1.5) resetCrowd(150);
+    const c = _crowdLifeCtx;
+    c.timeSec = timeSec;
+    c.carPos.copy(focusObj.position);
+    c.carSpeed = (tvFocusIdx >= 0 && tvFocusIdx < nRivals ? _raceReplaySamplePool[tvFocusIdx + 1].speed : p.speed) || 0;
+    c.camPos.copy(camera.position);
+    c.camFwd.copy(_camForwardVec);
+    c.cockpit = false;
+    c.racing = false;
+    c.flagMode = 0;
+    c.caution = false;
+    beginCrowdRivals();
+    for (let i = 0; i <= nRivals; i++) {
+      if (i === (tvFocusIdx >= 0 && tvFocusIdx < nRivals ? tvFocusIdx + 1 : 0)) continue;
+      const o = _raceReplaySamplePool[i];
+      offerCrowdRival(o.x, o.y, o.z, o.speed);
+    }
+    endCrowdRivals();
+    c.rivals = _crowdLifeRivalsOut.length ? _crowdLifeRivalsOut : null;
+    stepCrowdLife(Math.min(0.05, Math.max(0, crowdDt)), !rv.playing);
+  }
   if (rv.playing && !audio.muted) {
     audio.setStill(false);
     const focusBrake = (focusSlot.flags & 2) ? 0.85 : 0;
@@ -8411,6 +8725,28 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _camForwardVec.x, _camForwardVec.y, _camForwardVec.z,
     _camUp.x, _camUp.y, _camUp.z,
   );
+  // Living crowd: hero spectators, vignettes & race reactions (zero GC, reused ctx). It celebrates on behind
+  // the results screen after a finish, but stops with a mid-lap pause, photo mode or a paused replay.
+  const crowdPaused = photo.active || (viewer ? !sim.playing : !running() && !frozen);
+  if (crowdLife) {
+    const c = _crowdLifeCtx;
+    c.timeSec = timeSec;
+    c.carPos.copy(car.position);
+    c.carSpeed = idle ? 0 : (curr.speed || 0);
+    c.camPos.copy(camera.position);
+    c.camFwd.copy(_camForwardVec);
+    c.cockpit = Boolean(scene.userData.apexCockpit);
+    c.racing = Boolean(started && !frozen && countdownMs <= 0 && !viewer);
+    c.playerPos = _crowdReact.standPos;
+    c.totalCars = _crowdReact.standTotal;
+    c.cheer = _crowdReact.lastVisual;
+    c.flagMode = flagMode;
+    c.caution = _crowdReact.prevCaution;
+    c.leaderIsPlayer = _crowdReact.standPos === 1 && isLiveAiRace();
+    c.rivals = isLiveAiRace() && _crowdLifeRivalsOut.length ? _crowdLifeRivalsOut : null;
+    stepCrowdLife(dtSec, crowdPaused);
+  }
+  if (!idle && !viewer) stepParkedCarFire(dtSec, curr.speed || 0);
   if (_hasCamPrev && dtSec > 0.0005 && dtSec < 0.25) {
     const invDt = 1 / dtSec;
     const vx = (camera.position.x - _camPrevPos.x) * invDt;
@@ -8550,6 +8886,32 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   if (isLiveAiRace() && aiRace.cars.length) {
     const rivalSnaps = aiRace.getRivalVfxSnapshot?.();
     if (rivalSnaps) effects.updateRivals?.(idle ? 0 : dtSec, rivalSnaps, lighting.wetness, timeSec, camera.position);
+    // AI spins/heavy incidents near the camera make the stands gasp; also collect the nearest
+    // rivals for the living crowd (phones up / photographers pan as they pass). Zero GC.
+    {
+      beginCrowdRivals();
+      const nCars = Math.min(aiRace.cars.length, _aiPrevSpin.length);
+      const racingAi = !idle && aiRace.phase === "racing";
+      for (let i = 0; i < nCars; i++) {
+        const rc = aiRace.cars[i];
+        if (!rc?.pos) continue;
+        const sp = rc.spinTimer || 0;
+        const dmg = rc.damage || 0;
+        const spinStart = sp > 0.05 && _aiPrevSpin[i] <= 0.05;
+        const heavyHit = dmg - _aiPrevDmg[i] >= 0.05; // AI-AI shunts add damage without spinning
+        if (racingAi && (spinStart || heavyHit)) {
+          _clAiPos.set(rc.pos[0], rc.pos[1], rc.pos[2]);
+          if (camera.position.distanceToSquared(_clAiPos) < 120 * 120) {
+            reactCrowdToCrash(_clAiPos, _clUp, (spinStart ? 0.7 : 0.6) + 0.25 * Math.min(1, dmg), 9, false, null);
+          }
+        }
+        _aiPrevSpin[i] = sp;
+        _aiPrevDmg[i] = dmg;
+        if (rc.pitPhase && rc.pitPhase !== "track") continue;
+        offerCrowdRival(rc.pos[0], rc.pos[1], rc.pos[2], rc.v);
+      }
+      endCrowdRivals();
+    }
     for (let i = 0; i < aiContactPatches.length; i++) {
       if (i < aiRace.cars.length) {
         const rc = aiRace.cars[i];
@@ -8635,6 +8997,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   _effectsParams.wetness = lighting.wetness;
   _effectsParams.sim = sim;
   _effectsParams.frozen = idle;
+  // After the finish the car is frozen but trackside fires, smoke and marshals' spray carry on with the crowd
+  _effectsParams.worldDtSec = idle && !viewer && frozen && !crowdPaused ? dtSec : null;
   _effectsParams.latOffset = trackLatOffNow;
   _effectsParams.trackHalfWidth = trackHalfWNow;
   _effectsParams.rpm = rpmNow ?? 900;
@@ -9143,6 +9507,26 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     const speedNormC = Math.min(1, curr.speed / 55);
     let liveExcite = 0;
     let liveApplause = 0;
+    let crowdChant = 0;
+    const liveAi = isLiveAiRace();
+    const tReact = performance.now() * 0.001;
+    // Standings once per frame (cached rows inside AIRaceManager): position, field size, leader
+    let myPos = 0;
+    let totalCars = 0;
+    let leaderKey = "";
+    if (liveAi) {
+      const sRows = aiRace.getStandings();
+      totalCars = sRows.length;
+      for (let si = 0; si < sRows.length; si++) {
+        if (sRows[si].isPlayer) { myPos = sRows[si].pos; break; }
+      }
+      const r0 = sRows[0];
+      if (r0) leaderKey = r0.isPlayer ? "__player__" : (r0.id ?? r0.code ?? "");
+    }
+    _crowdReact.standPos = myPos;
+    _crowdReact.standTotal = totalCars;
+    const racingNow = liveAi && aiRace.phase === "racing" && started && !viewer;
+    const posFactor = totalCars > 1 && myPos > 0 ? 1 - (myPos - 1) / (totalCars - 1) : 0.5;
     const standingLightsNow = !viewer && started && countdownMs > 0 && !frozen && running()
       && !drill && (isLiveAiRace() || countdownTotalMs >= 2000);
     if (standingLightsNow) {
@@ -9152,33 +9536,104 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     } else if (activeLap) {
       // Audible grandstand flyby crowd energy at racing speed
       liveExcite = bestProx * 0.34 * speedNormC;
-      if (isLiveAiRace()) {
-        const sRows = aiRace.getStandings();
-        let myPos = 4;
-        for (let si = 0; si < sRows.length; si++) {
-          if (sRows[si].isPlayer) { myPos = sRows[si].pos; break; }
+      if (liveAi && myPos > 0) {
+        const heldPos = _crowdReact.position;
+        const pitCycle = Boolean(pitMgr.state && pitMgr.state !== "track");
+        if (!racingNow || !heldPos.value) heldPos.reset(myPos);
+        // Side-by-side swaps only count once they hold; places traded around a pit stop pass without comment
+        else if (heldPos.update(myPos, tReact, pitCycle) && !heldPos.quiet) {
+          const was = heldPos.prev;
+          if (myPos < was) {
+            // Places gained: the stand you're passing erupts; taking the lead is the biggest roar
+            const gained = was - myPos;
+            if (myPos === 1) audio.triggerCrowdCheer?.("lead", 1.1, bestPan);
+            else audio.triggerCrowdCheer?.("overtake", Math.min(1.1, 0.66 + 0.08 * gained + 0.18 * posFactor), bestPan);
+            _clOvertake.pos.copy(car.position);
+            _clOvertake.gained = gained;
+            _clOvertake.toP1 = myPos === 1;
+            crowdLife?.notify?.("overtake", _clOvertake);
+          } else if (tReact >= _crowdReact.dismayAfter) {
+            // Places lost: a groan, bigger when the lead or a podium slips away
+            const lost = myPos - was;
+            const k = Math.min(1.2, 0.42 + 0.12 * lost + (was === 1 ? 0.4 : was <= 3 ? 0.18 : 0));
+            audio.triggerCrowdCheer?.("dismay", k, bestPan);
+            _crowdReact.dismayAfter = tReact + 3.5;
+            _clPosLost.pos.copy(car.position);
+            _clPosLost.lost = lost;
+            crowdLife?.notify?.("position_lost", _clPosLost);
+          }
         }
-        if (prevAiPlayerPos > 0 && myPos < prevAiPlayerPos && aiRace.phase === "racing") {
-          const ovKind = myPos === 1 ? "overtake_p1" : "overtake";
-          audio.triggerCrowdCheer?.(ovKind, myPos === 1 ? 1.05 : 0.78, bestPan);
-        }
-        prevAiPlayerPos = myPos;
-        const battleBoost = aiFrame?.nearestAudio?.length && aiFrame.nearestAudio[0].dist < 18 ? 0.38 : 0;
+        const nearRival = aiFrame?.nearestAudio?.length ? aiFrame.nearestAudio[0].dist : Infinity;
+        const battleBoost = nearRival < 18 ? 0.38 * (1 - 0.45 * Math.max(0, nearRival - 6) / 12) : 0;
         const sideBySideBoost = (aiRace.spotterState?.carLeft || aiRace.spotterState?.carRight) ? 0.22 : 0;
         const podiumBoost = myPos <= 3 ? (4 - myPos) * 0.14 : 0;
-        const finalLapCrescendo = (aiRace.playerLap >= aiRace.totalLaps && myPos <= 3 && (prog > 0.78 || mainProx > 0.45)) ? 0.30 : 0;
-        liveExcite += (battleBoost + sideBySideBoost + podiumBoost + finalLapCrescendo) * (0.45 + 0.55 * bestProx);
-        liveApplause += (battleBoost * 0.65 + sideBySideBoost * 0.55 + podiumBoost * 0.5 + finalLapCrescendo * 0.85) * (0.35 + 0.65 * bestProx);
+        const finalLap = aiRace.playerLap >= aiRace.totalLaps;
+        const finalLapCrescendo = (finalLap && myPos <= 3 && (prog > 0.78 || mainProx > 0.45)) ? 0.30 : 0;
+        // Base excitement follows the player's running position (the crowd backs a front-runner)
+        const positionBed = 0.14 * posFactor;
+        liveExcite += (battleBoost + sideBySideBoost + podiumBoost + finalLapCrescendo + positionBed) * (0.45 + 0.55 * bestProx);
+        liveApplause += (battleBoost * 0.65 + sideBySideBoost * 0.55 + podiumBoost * 0.5 + finalLapCrescendo * 0.85 + positionBed * 0.6) * (0.35 + 0.65 * bestProx);
+        // Leading the final lap: the stands clap and chant you home
+        if (finalLap && myPos === 1 && racingNow) crowdChant = 0.5 + 0.4 * Math.max(mainProx, bestProx);
       }
       if (aheadNorm > 0) {
         const stageGain = 0.24 + 0.50 * Math.max(bestProx, finalSprint * 0.85) + 0.26 * mainProx * finalSprint;
         liveExcite += aheadNorm * stageGain * rivalBonus;
         liveApplause += aheadNorm * (0.16 + 0.52 * Math.max(bestProx, finalSprint)) * rivalBonus;
+        if (!liveAi && aheadNorm > 0.6 && finalSprint > 0.4) crowdChant = Math.max(crowdChant, 0.3 * aheadNorm * (0.5 + 0.5 * mainProx));
       }
     }
-    const cautionCalm = visualOffTrack || (isLiveAiRace() && (aiRace.vsc?.active || aiRace.spotterState?.yellowAhead));
-    _crowdParams.excite = cautionCalm ? Math.min(0.12, liveExcite * 0.2) : Math.min(1.05, liveExcite);
-    _crowdParams.applause = cautionCalm ? Math.min(0.08, liveApplause * 0.15) : Math.min(0.95, liveApplause);
+    // Lead changes between other cars get a smaller "ooh-yeah"; the player's own are covered above
+    const heldLeader = _crowdReact.leader;
+    if (!racingNow || !leaderKey || !heldLeader.value) heldLeader.reset(leaderKey);
+    else if (heldLeader.update(leaderKey, tReact) && leaderKey !== "__player__" && heldLeader.prev !== "__player__"
+      && tReact >= _crowdReact.leadCheerAfter) {
+      _crowdReact.leadCheerAfter = tReact + 4;
+      _clLead.playerLeads = _clLead.playerLost = false;
+      crowdLife?.notify?.("lead_change", _clLead);
+      audio.triggerCrowdCheer?.("overtake", 0.55, 0);
+    }
+    // Caution / VSC edges: the crowd gasps, murmurs while it's neutralised, then applauds the green
+    const raceCaution = Boolean(liveAi && (aiRace.vsc?.active || aiRace.spotterState?.yellowAhead));
+    if (raceCaution !== _crowdReact.prevCaution && (tReact - _crowdReact.cautionEdgeAt) > 2.0) {
+      _crowdReact.prevCaution = raceCaution;
+      _crowdReact.cautionEdgeAt = tReact;
+      _clCaution.on = raceCaution;
+      crowdLife?.notify?.("caution", _clCaution);
+      if (racingNow) {
+        if (raceCaution) {
+          if (tReact >= _crowdReact.gaspAfter) audio.triggerCrowdCheer?.("gasp", 0.4, 0);
+        } else {
+          audio.triggerCrowdCheer?.("sector", 0.4, 0);
+        }
+      }
+    }
+    // Player runs wide near a stand at speed: a short "ooh"
+    if (visualOffTrack && !_crowdReact.prevOffTrack && activeLap && curr.speed > 25 && bestProx > 0.25
+      && tReact >= _crowdReact.offTrackGaspAfter && tReact >= _crowdReact.gaspAfter) {
+      audio.triggerCrowdCheer?.("gasp", 0.3 + 0.25 * bestProx, bestPan);
+      _crowdReact.offTrackGaspAfter = tReact + 8;
+      _clNearMiss.pos.copy(car.position);
+      crowdLife?.notify?.("near_miss", _clNearMiss);
+    }
+    // A big slide or a brushed wall in front of the crowd that ends well
+    {
+      const risky = activeLap && curr.speed > 25 && (Math.abs(velSlipNow) > 0.35 || Math.max(_wallProx.left, _wallProx.right) > 0.97);
+      const watch = _crowdReact.nearMiss;
+      if (watch.update(tReact, risky, risky && !watch.was && crowdStandProbe(car.position))) {
+        _clNearMiss.pos.copy(car.position);
+        crowdLife?.notify?.("near_miss", _clNearMiss);
+        audio.triggerCrowdCheer?.("gasp", 0.35, bestPan);
+      }
+    }
+    _crowdReact.prevOffTrack = Boolean(visualOffTrack);
+    const cautionCalm = visualOffTrack || raceCaution;
+    // Caution never silences the stands: they murmur, then settle (gasps/groans ride on top)
+    _crowdParams.excite = cautionCalm
+      ? Math.min(0.32, 0.05 * Math.min(1, bestProx * 4) + liveExcite * 0.4)
+      : Math.min(1.05, liveExcite);
+    _crowdParams.applause = cautionCalm ? Math.min(0.12, liveApplause * 0.25) : Math.min(0.95, liveApplause);
+    _crowdParams.chant = cautionCalm ? 0 : crowdChant;
     _crowdParams.proximity = Math.max(bestProx, frozen && started ? 0.94 : 0.25);
     _crowdParams.pan = bestPan;
     _crowdParams.cockpit = started && !photo.active && isCockpitLike(cameraMode) ? 1 : 0;
@@ -9186,7 +9641,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _crowdParams.doppler = 1 + Math.max(-0.08, Math.min(0.08, (bestApproachV / 343) * (0.35 + 0.65 * bestProx)));
     _crowdParams.silent = !started || !!viewer || (audio.still && !frozen);
     const crowdVisual = audio.updateCrowd?.(_crowdParams, dtSec) ?? 0;
-    ambience.userData.setCrowdCheer?.(cautionCalm ? crowdVisual * 0.18 : crowdVisual);
+    _crowdReact.lastVisual = crowdVisual;
+    ambience.userData.setCrowdCheer?.(cautionCalm ? crowdVisual * 0.45 : crowdVisual);
   }
 
   // ---- HUD
@@ -9865,6 +10321,7 @@ async function prewarmScene() {
   scene.userData.apexPrewarm = true;
   effects.setPrewarm?.(true, anchorPos);
   destruction.setPrewarm?.(true, anchorPos);
+  crowdLife?.setPrewarm?.(true, anchorPos);
 
   // Dummy 1-triangle reference line matching buildReferenceLine()'s exact MeshBasicMaterial
   // so Three.js compiles & caches its WebGLProgram before a ghost lap is ever armed.
@@ -10431,6 +10888,7 @@ async function prewarmScene() {
     delete scene.userData.apexPrewarm;
     effects.setPrewarm?.(false);
     destruction.setPrewarm?.(false);
+    crowdLife?.setPrewarm?.(false);
     car.userData.setHeadlights?.(0);
     car.userData.setWindscreenCrack?.(0);
     car.userData.setRaceWear?.(0, 0, 0, 0);
@@ -10540,6 +10998,9 @@ const sttrHandle = {
   crumple,
   destruction,
   ambience,
+  crowdLife,
+  // Stage a crowd crash reaction without driving into the stand (dev/regression hook).
+  crowdCrash: (pos, normal, sev = 1.2) => reactCrowdToCrash(pos, normal, sev, 1, true, null),
   aiRace,
   pitMgr,
   engineer,

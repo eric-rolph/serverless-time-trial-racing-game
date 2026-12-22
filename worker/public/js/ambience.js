@@ -3808,12 +3808,36 @@ function buildCrowdAccessoryGeos() {
   };
 }
 
-/** Attach true joint-pivoted articulated GPU crowd shader (natural gaze + elevPitch + phase-continuous event-driven flag waving + cheer swell). */
-function applyCrowdArticulatedShader(mat, windUniform, carPosUniform, cacheKey = "ApexCrowdArticulated2026_v4", options = null, cheerUniform = null, flagPhaseUniform = null, flagModeUniform = null) {
+/**
+ * Living-crowd reaction uniforms shared by every stand's near + far crowd shaders
+ * (driven by CrowdLife via ambience.userData.setCrowdReaction):
+ *   uCrowdShock    float  0..1.2  global gasp (hands toward head, lean back)
+ *   uCrowdPanic    vec4   world xyz + radius of the crash panic zone (duck / shield / lean away)
+ *   uCrowdPanicAmt float  0..1.5  panic intensity
+ *   uCrowdWave     vec4   (crest position along main stand [m], active 0..1, stand half-length [m], crest width [m])
+ *   uCrowdWaveAxis vec4   (main stand origin x, z, unit along-stand axis x, z)
+ */
+function clampFiniteOr(v, lo, hi, fb) {
+  return Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : fb;
+}
+
+function createCrowdReactionUniforms() {
+  return {
+    uCrowdShock: { value: 0 },
+    uCrowdPanic: { value: new THREE.Vector4(0, -9999, 0, 0.01) },
+    uCrowdPanicAmt: { value: 0 },
+    uCrowdWave: { value: new THREE.Vector4(0, 0, 0, 4.0) },
+    uCrowdWaveAxis: { value: new THREE.Vector4(0, 0, 1, 0) },
+  };
+}
+
+/** Attach true joint-pivoted articulated GPU crowd shader (natural gaze + elevPitch + phase-continuous event-driven flag waving + cheer swell + living-crowd shock/panic/Mexican-wave reactions). */
+function applyCrowdArticulatedShader(mat, windUniform, carPosUniform, cacheKey = "ApexCrowdArticulated2026_v5", options = null, cheerUniform = null, flagPhaseUniform = null, flagModeUniform = null, reactionUniforms = null) {
   const atlasMode = options?.atlasMode || null;
   const uCheer = cheerUniform || { value: 0 };
   const uFlagPhase = flagPhaseUniform || windUniform;
   const uFlagModeRef = flagModeUniform || { value: 0 };
+  const react = reactionUniforms || createCrowdReactionUniforms();
   mat.customProgramCacheKey = () => cacheKey;
   mat.onBeforeCompile = (shader) => {
     applyWorldAtmosphere?.(shader, {
@@ -3829,6 +3853,11 @@ function applyCrowdArticulatedShader(mat, windUniform, carPosUniform, cacheKey =
     shader.uniforms.uCrowdCheer = uCheer;
     shader.uniforms.uCrowdFlagPhase = uFlagPhase;
     shader.uniforms.uFlagMode = uFlagModeRef;
+    shader.uniforms.uCrowdShock = react.uCrowdShock;
+    shader.uniforms.uCrowdPanic = react.uCrowdPanic;
+    shader.uniforms.uCrowdPanicAmt = react.uCrowdPanicAmt;
+    shader.uniforms.uCrowdWave = react.uCrowdWave;
+    shader.uniforms.uCrowdWaveAxis = react.uCrowdWaveAxis;
 
     const extraVertDecl = atlasMode === "shirt"
       ? "\nvarying float vCrowdAO;"
@@ -3843,6 +3872,11 @@ uniform vec3 uCarPos;
 uniform float uCrowdCheer;
 uniform float uCrowdFlagPhase;
 uniform float uFlagMode;
+uniform float uCrowdShock;
+uniform vec4 uCrowdPanic;
+uniform float uCrowdPanicAmt;
+uniform vec4 uCrowdWave;
+uniform vec4 uCrowdWaveAxis;
 attribute vec4 aAnim;
 attribute vec3 aPivot;
 attribute vec4 aCrowd;${extraVertDecl}
@@ -3891,6 +3925,25 @@ void apexEvalCrowd(in vec3 inPos, in vec3 inNrm, in mat4 instMat, out vec3 outPo
   float cheerBoost = uCrowdCheer * (0.72 + 0.45 * carNear + 0.18 * sin(uWindTime * 2.8 + instMat[3].x * 0.19));
   float cExcite = clamp(baseBurst * 0.45 + (0.35 + 0.75 * passWave) * carNear + cheerBoost, 0.0, 2.0);
 
+  // Living-crowd reactions (CPU-driven by CrowdLife): global gasp, crash panic zone, Mexican wave crest.
+  vec3 panicRel = wPos - uCrowdPanic.xyz;
+  float panicR = max(uCrowdPanic.w, 0.01);
+  float crowdPanic = clamp(uCrowdPanicAmt, 0.0, 1.5) * (1.0 - smoothstep(panicR * 0.35, panicR, length(panicRel)));
+  crowdPanic = clamp(crowdPanic * (0.82 + 0.36 * fract(cSeed * 41.3)), 0.0, 1.0);
+  float panicDuck = crowdPanic * crowdPanic;
+  vec2 panicAway = panicRel.xz / max(length(panicRel.xz), 0.5);
+  float panicAwayF = dot(panicAway, wFwdXZ);
+  float panicAwayR = dot(panicAway, wRightXZ);
+  float crowdShock = clamp(uCrowdShock, 0.0, 1.2) * (0.75 + 0.5 * fract(cSeed * 17.9)) * (1.0 - crowdPanic);
+  vec2 waveRel = wPos.xz - uCrowdWaveAxis.xy;
+  float waveAlong = dot(waveRel, uCrowdWaveAxis.zw);
+  float waveLat = dot(waveRel, vec2(-uCrowdWaveAxis.w, uCrowdWaveAxis.z));
+  float waveMask = step(abs(waveAlong), uCrowdWave.z + 1.0) * step(-2.0, waveLat) * step(waveLat, 12.0);
+  float waveD = (waveAlong - uCrowdWave.x) / max(uCrowdWave.w, 0.5);
+  float waveLift = clamp(uCrowdWave.y, 0.0, 1.0) * waveMask * exp(-(waveD * waveD)) * (0.85 + 0.3 * fract(cSeed * 23.7)) * (1.0 - crowdPanic);
+  float reactCalm = 1.0 - crowdPanic;
+  float reactBlend = clamp(waveLift + crowdShock * 0.85 + crowdPanic, 0.0, 1.0);
+
   // Natural per-spectator gaze variation + neighbor-chat idle turns + true vertical track-elevation pitch!
   float trackProx = (1.0 - smoothstep(42.0, 95.0, carDist)) * smoothstep(-0.25, 0.18, fwdProj / max(carDist, 0.25));
   float attn = (poseType > 1.5 && poseType < 2.5)
@@ -3914,26 +3967,28 @@ void apexEvalCrowd(in vec3 inPos, in vec3 inNrm, in mat4 instMat, out vec3 outPo
   float elevPitch = clamp(atan(uCarPos.y - (wPos.y + 1.22), max(carDist, 2.5)), -0.34, 0.10);
   float headPitch = sin(uWindTime * (1.4 + cSeed * 0.8) + cSeed * 19.7) * 0.030
                   + elevPitch * trackBlend - 0.028 * carNear + chatNod;
+  headPitch += 0.16 * crowdShock - 0.30 * panicDuck + 0.10 * waveLift;
 
   float t = uWindTime;
   float motionType = aAnim.w;
 
   // Staggered organic seat-to-stand rising wave when race cars flash past or crowd cheers swell!
   float riseTrigger = smoothstep(0.68, 1.48, cExcite + (fract(cSeed * 19.3) - 0.5) * 0.48);
-  float seatRise = (1.0 - step(0.5, isStanding)) * riseTrigger * (0.24 + 0.08 * fract(cSeed * 31.7));
+  float seatRise = (1.0 - step(0.5, isStanding)) * max(riseTrigger * (0.24 + 0.08 * fract(cSeed * 31.7)) * reactCalm, waveLift * 0.34);
+  float standReactY = waveLift * 0.11 - crowdPanic * 0.20;
 
   // Standing cheer bounce (quadratic pulse, zero NaN risk!)
   float hopRate = 4.2 + cSeed * 2.1;
   float hopSin = max(0.0, sin(t * hopRate + phaseOff * 12.56637));
   float hopWave = hopSin * hopSin;
-  float hopAmp = (0.008 + 0.026 * cExcite) * (poseType > 2.5 ? 1.0 : 0.42);
+  float hopAmp = (0.008 + 0.026 * cExcite) * (poseType > 2.5 ? 1.0 : 0.42) * reactCalm;
   float standShiftX = sin(t * (1.2 + cSeed * 0.6) + phaseOff * 9.0) * 0.012;
 
   // Lower-body mode (motionType < -0.5): seated legs rise smoothly from seat on pass/cheer waves; standing legs knee-flex!
   if (motionType < -0.5) {
     if (isStanding > 0.5) {
       float kneeFlex = smoothstep(0.08, 0.86, pos.y);
-      pos.y += hopWave * hopAmp * kneeFlex;
+      pos.y += (hopWave * hopAmp + standReactY) * kneeFlex;
       pos.x += standShiftX * kneeFlex;
     } else if (seatRise > 0.001) {
       float hipLift = smoothstep(0.18, 0.56, pos.y);
@@ -3993,8 +4048,8 @@ void apexEvalCrowd(in vec3 inPos, in vec3 inNrm, in mat4 instMat, out vec3 outPo
       // Pose 0: Seated attentive readiness + spontaneous cheering arm lift when rising out of seat
       float w = max(aAnim.x, aAnim.y);
       float sgn = aAnim.y > aAnim.x ? 1.0 : -1.0;
-      pitch = (-0.045 * carNear - seatRise * 1.18 + sin(t * (1.3 + cSeed * 0.7) + cSeed * 23.0 + sgn) * 0.028) * w;
-      roll = sgn * (sin(t * 0.9 + phaseOff * 7.0) * 0.018 + seatRise * 0.36) * w;
+      pitch = (0.045 * carNear + seatRise * 5.2 + sin(t * (1.3 + cSeed * 0.7) + cSeed * 23.0 + sgn) * 0.028) * w;
+      roll = sgn * (sin(t * 0.9 + phaseOff * 7.0) * 0.018 - seatRise * 0.7) * w;
     } else if (poseType < 1.5) {
       // Pose 1: Seated rhythmic clapping cleanly around elbow pivots (palms kiss without crossing!)
       float clapRate = 4.5 + cSeed * 2.0;
@@ -4053,6 +4108,30 @@ void apexEvalCrowd(in vec3 inPos, in vec3 inNrm, in mat4 instMat, out vec3 outPo
       }
     }
 
+    // Living-crowd overrides: Mexican wave throws both arms overhead, a gasp brings hands toward the head,
+    // and spectators inside a crash panic zone raise their forearms to shield their faces.
+    // Angles are measured from a hanging arm (0) through the track side (PI/2) to overhead (PI); every pose
+    // bakes its arms at a different rest angle, so rotate by the difference to a shared target.
+    // The flag arm (pose 5, right: arm, pole and cloth) is left alone, and phone filmers get no roll so the
+    // phone stays between their hands.
+    bool rightArm = aAnim.y > aAnim.x;
+    if (reactBlend > 0.001 && !(poseType > 4.5 && rightArm)) {
+      float armW = max(aAnim.x, aAnim.y);
+      float armSgn = rightArm ? 1.0 : -1.0;
+      float armRest = poseType < 0.5 ? 0.63
+        : (poseType < 1.5 ? 2.19
+        : (poseType < 2.5 ? 1.94
+        : (poseType < 3.5 ? (rightArm ? 2.84 : 0.20)
+        : (poseType < 4.5 ? 2.87 : 0.40))));
+      float reactSum = max(waveLift + crowdShock + crowdPanic, 0.001);
+      float armTarget = (waveLift * 2.95 + crowdShock * 2.35 + crowdPanic * 2.10) / reactSum;
+      float phonePose = step(1.5, poseType) * (1.0 - step(2.5, poseType));
+      float reactArmRoll = armSgn * (-0.18 * waveLift + 0.35 * crowdShock + 0.40 * crowdPanic) * (1.0 - phonePose);
+      pitch = mix(pitch, (armTarget - armRest) * armW, reactBlend);
+      roll = mix(roll, reactArmRoll * armW, reactBlend);
+      yaw *= 1.0 - reactBlend;
+    }
+
     rel = apexCrowdRotX(rel, pitch);
     rel = apexCrowdRotZ(rel, roll);
     rel = apexCrowdRotY(rel, yaw);
@@ -4070,23 +4149,29 @@ void apexEvalCrowd(in vec3 inPos, in vec3 inNrm, in mat4 instMat, out vec3 outPo
   float breathPitch = sin(t * (1.35 + cSeed * 0.55) + cSeed * 29.0) * 0.016;
   float exciteLean = (poseType < 0.5 ? -0.080 : (poseType > 2.5 && poseType < 4.5 ? 0.045 : -0.035)) * carNear;
   float swayRoll = sin(t * (1.2 + cSeed * 0.6) + phaseOff * 9.0) * (0.015 + 0.020 * cExcite);
+  // Gasp leans back; panic leans away from the impact (outer ring) or hunches down (inner ring).
+  float reactPitch = 0.20 * crowdShock + (crowdPanic - panicDuck) * 0.42 * (-panicAwayF) - panicDuck * 0.48 + waveLift * 0.06;
+  float reactRoll = -(crowdPanic - panicDuck) * 0.30 * panicAwayR;
+  float waistPitch = restLean + breathPitch + exciteLean + reactPitch;
+  float waistRoll = swayRoll + reactRoll;
 
   vec3 wRel = pos - waistPivot;
-  wRel = apexCrowdRotX(wRel, (restLean + breathPitch + exciteLean) * waistW);
-  wRel = apexCrowdRotZ(wRel, swayRoll * waistW);
+  wRel = apexCrowdRotX(wRel, waistPitch * waistW);
+  wRel = apexCrowdRotZ(wRel, waistRoll * waistW);
   wRel = apexCrowdRotY(wRel, waistYaw * waistW);
   pos = waistPivot + wRel;
-  nrm = apexCrowdRotX(nrm, (restLean + breathPitch + exciteLean) * waistW);
-  nrm = apexCrowdRotZ(nrm, swayRoll * waistW);
+  nrm = apexCrowdRotX(nrm, waistPitch * waistW);
+  nrm = apexCrowdRotZ(nrm, waistRoll * waistW);
   nrm = apexCrowdRotY(nrm, waistYaw * waistW);
 
   if (isStanding > 0.5) {
-    pos.y += hopWave * hopAmp;
+    pos.y += hopWave * hopAmp + standReactY;
     pos.x += standShiftX;
   } else if (seatRise > 0.001) {
     pos.y += seatRise;
     pos.z -= seatRise * 0.14;
   }
+  pos.y -= (1.0 - step(0.5, isStanding)) * panicDuck * 0.08 * waistW;
 
   outPos = pos;
   outNrm = normalize(nrm + vec3(0.0, 1e-5, 0.0));
@@ -4177,7 +4262,8 @@ vFlagIsCloth = step(5.5, aAnim.w);
 }
 
 /** Build shared crowd textures, PBR materials, and sculpted geometry templates ONCE per circuit. */
-function createCrowdAssets(windUniform, carPosUniform, crowdCheerUniform = null, crowdFlagPhaseUniform = null, flagModeUniform = null) {
+function createCrowdAssets(windUniform, carPosUniform, crowdCheerUniform = null, crowdFlagPhaseUniform = null, flagModeUniform = null, reactionUniforms = null) {
+  const react = reactionUniforms || createCrowdReactionUniforms();
   const fabric = createCrowdFabricTextures();
   const faceMap = createCrowdFaceTexture();
   const hairTex = createCrowdHairTextures();
@@ -4215,7 +4301,7 @@ function createCrowdAssets(windUniform, carPosUniform, crowdCheerUniform = null,
     roughness: 1.0,
     metalness: 0.02,
     vertexColors: true,
-  }), uTime, uCar, "ApexCrowdShirtArticulated2026_v4", { atlasMode: "shirt" }, uCheer, uFlagPhase, uFlagMode);
+  }), uTime, uCar, "ApexCrowdShirtArticulated2026_v5", { atlasMode: "shirt" }, uCheer, uFlagPhase, uFlagMode, react);
 
   const pantsMat = applyCrowdArticulatedShader(new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -4224,7 +4310,7 @@ function createCrowdAssets(windUniform, carPosUniform, crowdCheerUniform = null,
     roughness: 0.88,
     metalness: 0.02,
     vertexColors: true,
-  }), uTime, uCar, "ApexCrowdArticulated2026_v4", null, uCheer, uFlagPhase, uFlagMode);
+  }), uTime, uCar, "ApexCrowdArticulated2026_v5", null, uCheer, uFlagPhase, uFlagMode, react);
 
   const skinMat = applyCrowdArticulatedShader(new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -4232,14 +4318,14 @@ function createCrowdAssets(windUniform, carPosUniform, crowdCheerUniform = null,
     roughness: 0.72,
     metalness: 0.0,
     vertexColors: true,
-  }), uTime, uCar, "ApexCrowdArticulated2026_v4", null, uCheer, uFlagPhase, uFlagMode);
+  }), uTime, uCar, "ApexCrowdArticulated2026_v5", null, uCheer, uFlagPhase, uFlagMode, react);
 
   const capMat = applyCrowdArticulatedShader(new THREE.MeshStandardMaterial({
     color: 0xffffff,
     roughness: 0.80,
     metalness: 0.02,
     vertexColors: true,
-  }), uTime, uCar, "ApexCrowdArticulated2026_v4", null, uCheer, uFlagPhase, uFlagMode);
+  }), uTime, uCar, "ApexCrowdArticulated2026_v5", null, uCheer, uFlagPhase, uFlagMode, react);
 
   const hairMat = applyCrowdArticulatedShader(new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -4249,7 +4335,7 @@ function createCrowdAssets(windUniform, carPosUniform, crowdCheerUniform = null,
     roughness: 0.62,
     metalness: 0.04,
     vertexColors: true,
-  }), uTime, uCar, "ApexCrowdHairArticulated2026_v4", null, uCheer, uFlagPhase, uFlagMode);
+  }), uTime, uCar, "ApexCrowdHairArticulated2026_v5", null, uCheer, uFlagPhase, uFlagMode, react);
 
   const flagMat = applyCrowdArticulatedShader(new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -4258,14 +4344,14 @@ function createCrowdAssets(windUniform, carPosUniform, crowdCheerUniform = null,
     metalness: 0.02,
     side: THREE.DoubleSide,
     vertexColors: true,
-  }), uTime, uCar, "ApexCrowdFlagArticulated2026_v4", { atlasMode: "flag" }, uCheer, uFlagPhase, uFlagMode);
+  }), uTime, uCar, "ApexCrowdFlagArticulated2026_v5", { atlasMode: "flag" }, uCheer, uFlagPhase, uFlagMode, react);
 
   const accessoryMat = applyCrowdArticulatedShader(new THREE.MeshStandardMaterial({
     color: 0xffffff,
     roughness: 0.24,
     metalness: 0.26,
     vertexColors: true,
-  }), uTime, uCar, "ApexCrowdArticulated2026_v4", null, uCheer, uFlagPhase, uFlagMode);
+  }), uTime, uCar, "ApexCrowdArticulated2026_v5", null, uCheer, uFlagPhase, uFlagMode, react);
 
   const phoneScreenMat = applyCrowdArticulatedShader(new THREE.MeshStandardMaterial({
     color: 0x182536,
@@ -4274,7 +4360,7 @@ function createCrowdAssets(windUniform, carPosUniform, crowdCheerUniform = null,
     roughness: 0.16,
     metalness: 0.08,
     vertexColors: true,
-  }), uTime, uCar, "ApexCrowdArticulated2026_v4", null, uCheer, uFlagPhase, uFlagMode);
+  }), uTime, uCar, "ApexCrowdArticulated2026_v5", null, uCheer, uFlagPhase, uFlagMode, react);
 
   const farMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -4283,7 +4369,7 @@ function createCrowdAssets(windUniform, carPosUniform, crowdCheerUniform = null,
     vertexColors: true,
     side: THREE.DoubleSide,
   });
-  farMat.customProgramCacheKey = () => "ApexCrowdFarArticulated2026_v3";
+  farMat.customProgramCacheKey = () => "ApexCrowdFarArticulated2026_v4";
   farMat.onBeforeCompile = (shader) => {
     applyWorldAtmosphere?.(shader, {
       cloudShadows: true,
@@ -4297,12 +4383,22 @@ function createCrowdAssets(windUniform, carPosUniform, crowdCheerUniform = null,
     shader.uniforms.uCarPos = uCar;
     shader.uniforms.uCrowdCheer = uCheer;
     shader.uniforms.uCrowdFlagPhase = uFlagPhase;
+    shader.uniforms.uCrowdShock = react.uCrowdShock;
+    shader.uniforms.uCrowdPanic = react.uCrowdPanic;
+    shader.uniforms.uCrowdPanicAmt = react.uCrowdPanicAmt;
+    shader.uniforms.uCrowdWave = react.uCrowdWave;
+    shader.uniforms.uCrowdWaveAxis = react.uCrowdWaveAxis;
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", `#include <common>
 uniform float uWindTime;
 uniform vec3 uCarPos;
 uniform float uCrowdCheer;
 uniform float uCrowdFlagPhase;
+uniform float uCrowdShock;
+uniform vec4 uCrowdPanic;
+uniform float uCrowdPanicAmt;
+uniform vec4 uCrowdWave;
+uniform vec4 uCrowdWaveAxis;
 attribute float aFarMask;`)
       .replace("#include <begin_vertex>", `#include <begin_vertex>
 vec3 farWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
@@ -4311,7 +4407,17 @@ float fCarNear = 1.0 - smoothstep(14.0, 62.0, length(farWPos.xz - uCarPos.xz));
 float fPhase = uCrowdFlagPhase * (0.95 + fSeed * 0.45) + fSeed * 40.0 + position.x * 0.22;
 float fWave = max(0.0, sin(fPhase));
 transformed.y += fWave * (0.005 + 0.036 * fCarNear + 0.058 * uCrowdCheer) * aFarMask;
-transformed.x += sin(fPhase * 0.72 + fSeed * 19.0) * (0.004 + 0.018 * fCarNear + 0.028 * uCrowdCheer) * aFarMask;`);
+transformed.x += sin(fPhase * 0.72 + fSeed * 19.0) * (0.004 + 0.018 * fCarNear + 0.028 * uCrowdCheer) * aFarMask;
+// Living-crowd: Mexican wave crest lifts distant silhouettes, crash panic zone ducks them, gasp jolts them.
+float fPanicR = max(uCrowdPanic.w, 0.01);
+float fPanic = clamp(uCrowdPanicAmt, 0.0, 1.5) * (1.0 - smoothstep(fPanicR * 0.35, fPanicR, length(farWPos - uCrowdPanic.xyz)));
+vec2 fWaveRel = farWPos.xz - uCrowdWaveAxis.xy;
+float fAlong = dot(fWaveRel, uCrowdWaveAxis.zw);
+float fLat = dot(fWaveRel, vec2(-uCrowdWaveAxis.w, uCrowdWaveAxis.z));
+float fWaveMask = step(abs(fAlong), uCrowdWave.z + 1.0) * step(-2.0, fLat) * step(fLat, 12.0);
+float fWaveD = (fAlong - uCrowdWave.x) / max(uCrowdWave.w, 0.5);
+float fWaveLift = clamp(uCrowdWave.y, 0.0, 1.0) * fWaveMask * exp(-(fWaveD * fWaveD));
+transformed.y += (fWaveLift * 0.34 - min(fPanic, 1.0) * 0.16 + clamp(uCrowdShock, 0.0, 1.2) * 0.02) * aFarMask;`);
   };
 
   return {
@@ -4366,6 +4472,7 @@ function seatCrowd(stand, length, tiers, rise, depth, seed, windUniform = null, 
   const columns = Math.floor((length - 1.2) / 0.635);
   const people = [];
   const seats = [];
+  const emptySeats = []; // {x, row}: where CrowdLife's late arrivals can sit
   const detail = buildingDetails(stand);
   const steel = 0xa3abb1;
 
@@ -4404,6 +4511,7 @@ function seatCrowd(stand, length, tiers, rise, depth, seed, windUniform = null, 
       seats.push({ x, y, z, seat: rowSeatColor });
 
       if (random() < 0.14) {
+        emptySeats.push({ x, row: i });
         prevShirt = null;
         prevStanding = false;
         continue;
@@ -4695,6 +4803,7 @@ function seatCrowd(stand, length, tiers, rise, depth, seed, windUniform = null, 
     stand.add(flashes);
   }
   detail.build("Terrace stair nosings and balustrades");
+  return emptySeats;
 }
 
 /** 512×256 architectural pit-building upper hospitality glass curtain-wall texture (albedo + emissiveMap). */
@@ -7758,6 +7867,10 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   const flagModeUniform = { value: 0.0 };
   const crowdFlagPhaseUniform = { value: 0.0 };
   const marshalPhaseUniform = { value: 0.0 };
+  const crowdReaction = createCrowdReactionUniforms();
+  const crowdStands = [];
+  const photoSites = [];
+  let crowdWaveHalfL = 0;
   let explicitFlagMode = null;
   const grandstands = [];
   const fenceRipple = {
@@ -8092,7 +8205,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       });
 
       const boxGeo = new THREE.BoxGeometry(1, 1, 1);
-      const crowdAssets = createCrowdAssets(windUniform, carPosUniform, crowdCheerUniform, crowdFlagPhaseUniform, flagModeUniform);
+      const crowdAssets = createCrowdAssets(windUniform, carPosUniform, crowdCheerUniform, crowdFlagPhaseUniform, flagModeUniform, crowdReaction);
 
       for (const sd of standDefs) {
         const base = v3(sd.base), th = v3(sd.th), sh = v3(sd.sh);
@@ -8106,6 +8219,26 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         const depth = tiers * STEP_D;
         const topTierY = tiers * STEP_H;
 
+        {
+          // Read-only stand description for CrowdLife anchors (aisles mirror seatCrowd's j % 18 === 5 gap).
+          const { rightAlong: crRight, fwdOut: crOut } = buildingBasis(th, sh, out);
+          const crCols = Math.floor((L - 1.2) / 0.635);
+          const aisleXs = [];
+          for (let col = 5; col < crCols - 1; col += 18) aisleXs.push((col + 1 - crCols / 2) * 0.635);
+          crowdStands.push({
+            base: [base.x, base.y, base.z],
+            right: [crRight.x, 0, crRight.z],
+            fwdOut: [crOut.x, 0, crOut.z],
+            L, tiers, isMain: !!isMain, columns: crCols, stepH: STEP_H, stepD: STEP_D, depth,
+            aisleXs,
+            group: sg,
+          });
+          if (isMain && crowdWaveHalfL === 0) {
+            crowdWaveHalfL = L * 0.5;
+            crowdReaction.uCrowdWaveAxis.value.set(base.x, base.z, crRight.x, crRight.z);
+            crowdReaction.uCrowdWave.value.set(0, 0, crowdWaveHalfL, 4.0); // keep equal to WAVE_WIDTH in crowd-life.js
+          }
+        }
         const plinth = new THREE.Mesh(makeAoBoxGeo(0.56, 0.86, 0.94, 0.80), archConcreteAoMat);
         plinth.scale.set(L + 0.8, skirtDepth, depth + 2.2);
         plinth.position.set(0, 0.04 - skirtDepth * 0.5, depth * 0.5 + 0.4);
@@ -8228,7 +8361,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
           sg.add(rib);
         }
 
-        seatCrowd(sg, L, tiers, STEP_H, STEP_D, baseSeed ^ Math.round(base.x * 200), windUniform, isMain, carPosUniform, crowdAssets);
+        crowdStands[crowdStands.length - 1].emptySeats = seatCrowd(sg, L, tiers, STEP_H, STEP_D, baseSeed ^ Math.round(base.x * 200), windUniform, isMain, carPosUniform, crowdAssets);
 
         // A folded aluminium leading edge and visible underside ribs give
         // the canopy depth in profile. Access stairways align to seats.
@@ -10964,6 +11097,17 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
           q: panelQ,
           len: spanLen,
         });
+        // CrowdLife photographer hole: stand ~1.1 m behind the fence on the side away from the racing line.
+        if (typeof distToTrackXZ === "function" && halfLen > 1.2) {
+          const nX = -dirW.z, nZ = dirW.x;
+          const dA = distToTrackXZ(pr.pos[0] + nX * 1.6, pr.pos[2] + nZ * 1.6);
+          const dB = distToTrackXZ(pr.pos[0] - nX * 1.6, pr.pos[2] - nZ * 1.6);
+          const side = dA >= dB ? 1 : -1;
+          const off = (pr.half[alongX ? 2 : 0] || 0.2) + 1.1;
+          const sx = pr.pos[0] + nX * side * off, sz = pr.pos[2] + nZ * side * off;
+          const sy = typeof sampleGroundHeight === "function" ? sampleGroundHeight(sx, sz) : baseBotY;
+          if (Number.isFinite(sy)) photoSites.push({ pos: [sx, sy, sz], face: [-nX * side, -nZ * side], dTrack: Math.min(dA, dB) });
+        }
       });
       wallMesh.instanceMatrix.needsUpdate = true;
       wallMesh.computeBoundingSphere();
@@ -12973,6 +13117,66 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   group.userData.setCrowdCheer = (level) => {
     crowdCheerUniform.value = Math.max(0, Math.min(1.5, Number.isFinite(level) ? level : 0));
   };
+  // Living-crowd GPU reactions (zero alloc, zero material.needsUpdate). wavePhase is 0..1 along the main
+  // stand (CPU-integrated by CrowdLife); panicPos accepts a Vector3 or [x, y, z].
+  group.userData.crowdReaction = crowdReaction;
+  group.userData.setCrowdReaction = (r) => {
+    if (!r) return;
+    crowdReaction.uCrowdShock.value = clampFiniteOr(r.shock, 0, 1.2, crowdReaction.uCrowdShock.value);
+    const pp = r.panicPos;
+    if (pp) {
+      const px = Array.isArray(pp) ? pp[0] : pp.x;
+      const py = Array.isArray(pp) ? pp[1] : pp.y;
+      const pz = Array.isArray(pp) ? pp[2] : pp.z;
+      if (Number.isFinite(px) && Number.isFinite(py) && Number.isFinite(pz)) {
+        crowdReaction.uCrowdPanic.value.x = px;
+        crowdReaction.uCrowdPanic.value.y = py;
+        crowdReaction.uCrowdPanic.value.z = pz;
+      }
+    }
+    crowdReaction.uCrowdPanic.value.w = clampFiniteOr(r.panicRadius, 0.01, 120, crowdReaction.uCrowdPanic.value.w);
+    crowdReaction.uCrowdPanicAmt.value = clampFiniteOr(r.panicIntensity, 0, 1.5, crowdReaction.uCrowdPanicAmt.value);
+    if (crowdWaveHalfL > 0) {
+      const ph = clampFiniteOr(r.wavePhase, 0, 1, null);
+      if (ph !== null) crowdReaction.uCrowdWave.value.x = -crowdWaveHalfL - 3 + ph * (crowdWaveHalfL * 2 + 6);
+      crowdReaction.uCrowdWave.value.y = clampFiniteOr(r.waveActive, 0, 1, crowdReaction.uCrowdWave.value.y);
+    } else {
+      crowdReaction.uCrowdWave.value.y = 0;
+    }
+  };
+  {
+    // CrowdLife photographers also stand behind the armco/catch fence, clear of stands and other structures.
+    const spans = layout.perimeterLayout?.railSpans || [];
+    let run = 0;
+    for (let i = 0; i < spans.length; i++) {
+      const [a, b] = spans[i];
+      const ex = b[0] - a[0], ez = b[2] - a[2];
+      const len = Math.hypot(ex, ez);
+      run += len;
+      if (len < 0.5 || run < 28) continue;
+      const mx = (a[0] + b[0]) * 0.5, mz = (a[2] + b[2]) * 0.5;
+      const nx = -ez / len, nz = ex / len;
+      const dA = distToTrackXZ(mx + nx * 1.6, mz + nz * 1.6), dB = distToTrackXZ(mx - nx * 1.6, mz - nz * 1.6);
+      const side = dA >= dB ? 1 : -1;
+      const x = mx + nx * side * 1.15, z = mz + nz * side * 1.15;
+      let clear = true;
+      for (const st of crowdStands) {
+        const dx = x - st.base[0], dz = z - st.base[2];
+        const along = dx * st.right[0] + dz * st.right[2], out = dx * st.fwdOut[0] + dz * st.fwdOut[2];
+        if (Math.abs(along) < st.L * 0.5 + 6 && out > -4 && out < st.depth + 4) { clear = false; break; }
+      }
+      if (clear) clear = layout.clearOfProps(x, z, 1.2) && layout.clearOfBuildings(x, z, 1.0);
+      if (!clear) continue;
+      const y = sampleGroundHeight(x, z);
+      if (!Number.isFinite(y) || Math.abs(y - (a[1] + b[1]) * 0.5) > 1.2) continue;
+      photoSites.push({ pos: [x, y, z], face: [-nx * side, -nz * side], dTrack: Math.min(dA, dB) });
+      run = 0;
+    }
+  }
+  group.userData.crowdStands = crowdStands;
+  group.userData.standDefs = layout.standDefs || [];
+  group.userData.photoSites = photoSites;
+  group.userData.tvHelicopter = heliGroup;
   group.userData.sampleGroundHeight = sampleGroundHeight;
   group.userData.snapScuffToBarrier = snapScuffToBarrier;
   group.userData.destructibleWorld = {

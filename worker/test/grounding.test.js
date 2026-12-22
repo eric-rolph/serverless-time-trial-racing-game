@@ -832,18 +832,18 @@ describe("Dynamic circuit VFX, shader uniform & prewarm contracts", () => {
           if (!skinMat) skinMat = batch.material;
         }
         if (batch.name.startsWith("Crowd torso pose")) {
-          expect(batch.material.customProgramCacheKey?.()).toBe("ApexCrowdShirtArticulated2026_v4");
+          expect(batch.material.customProgramCacheKey?.()).toBe("ApexCrowdShirtArticulated2026_v5");
           if (!shirtMat) shirtMat = batch.material;
           if (!torsoGeo) torsoGeo = batch.geometry;
         } else if (batch.name === "Crowd team flags") {
-          expect(batch.material.customProgramCacheKey?.()).toBe("ApexCrowdFlagArticulated2026_v4");
+          expect(batch.material.customProgramCacheKey?.()).toBe("ApexCrowdFlagArticulated2026_v5");
           flagMat = batch.material;
           flagBatch = batch;
         } else if (batch.name === "Crowd short hair" || batch.name === "Crowd layered hair") {
-          expect(batch.material.customProgramCacheKey?.()).toBe("ApexCrowdHairArticulated2026_v4");
+          expect(batch.material.customProgramCacheKey?.()).toBe("ApexCrowdHairArticulated2026_v5");
           hairMat = batch.material;
         } else {
-          expect(batch.material.customProgramCacheKey?.()).toBe("ApexCrowdArticulated2026_v4");
+          expect(batch.material.customProgramCacheKey?.()).toBe("ApexCrowdArticulated2026_v5");
           if (batch.name === "Crowd baseball caps" || batch.name === "Crowd bucket hats") {
             capMat = batch.material;
           }
@@ -965,7 +965,7 @@ describe("Dynamic circuit VFX, shader uniform & prewarm contracts", () => {
     expect(farMesh.geometry.boundingSphere).not.toBeNull();
     expect(Number.isFinite(farMesh.geometry.boundingSphere.radius) && farMesh.geometry.boundingSphere.radius > 0).toBe(true);
     expect(farMesh.geometry.attributes.aFarMask?.itemSize).toBe(1);
-    expect(farMesh.material.customProgramCacheKey?.()).toBe("ApexCrowdFarArticulated2026_v3");
+    expect(farMesh.material.customProgramCacheKey?.()).toBe("ApexCrowdFarArticulated2026_v4");
     uniqueMats.add(farMesh.material);
     expect(Array.isArray(ambGroup.userData.grandstands)).toBe(true);
     expect(ambGroup.userData.grandstands.length).toBeGreaterThanOrEqual(1);
@@ -1014,7 +1014,20 @@ describe("Dynamic circuit VFX, shader uniform & prewarm contracts", () => {
       expect(sh.vertexShader).toContain("aPivot");
       expect(sh.vertexShader).toContain("aCrowd");
       expect(sh.vertexShader).toContain("mix(0.22, -0.19, clapPulse)");
+      // Living-crowd reaction uniforms (gasp, crash panic zone, Mexican wave) shared by every crowd shader
+      expect(sh.uniforms.uCrowdShock).toBe(ambGroup.userData.crowdReaction.uCrowdShock);
+      expect(sh.uniforms.uCrowdPanic).toBe(ambGroup.userData.crowdReaction.uCrowdPanic);
+      expect(sh.uniforms.uCrowdWave).toBe(ambGroup.userData.crowdReaction.uCrowdWave);
+      expect(sh.vertexShader).toContain("waveLift");
+      expect(sh.vertexShader).toContain("crowdPanic");
     }
+    expect(farShader.uniforms.uCrowdWave).toBe(ambGroup.userData.crowdReaction.uCrowdWave);
+    ambGroup.userData.setCrowdReaction({ shock: 0.8, panicPos: new THREE.Vector3(1, 2, 3), panicRadius: 18, panicIntensity: 1, wavePhase: 0.5, waveActive: 1 });
+    expect(ambGroup.userData.crowdReaction.uCrowdShock.value).toBeCloseTo(0.8, 6);
+    expect(ambGroup.userData.crowdReaction.uCrowdPanic.value.toArray()).toEqual([1, 2, 3, 18]);
+    ambGroup.userData.setCrowdReaction({ shock: NaN, panicIntensity: 0, waveActive: 0 });
+    expect(ambGroup.userData.crowdReaction.uCrowdShock.value).toBeCloseTo(0.8, 6);
+    expect(ambGroup.userData.crowdReaction.uCrowdPanicAmt.value).toBe(0);
     expect(shirtShader.vertexShader).toContain("isShortSleeve");
     expect(shirtShader.vertexShader).toContain("apexShirtSlot");
     expect(shirtShader.fragmentShader).toContain("vCrowdAO");

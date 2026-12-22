@@ -256,9 +256,10 @@ export function reviewControls(track, guide, { seek, toggle: onToggle, camera, t
   const seekBar = $("replaySeek");
   const jump = (ticks, turn = -1) => {
     pinnedTurn = turn;
+    const from = current.time;
     current.seek(ticks);
     current.advance(0);
-    seek();
+    seek(Math.abs(current.time - from)); // physics ticks jumped over
     reflect();
   };
   const stepFrame = (dir) => {
