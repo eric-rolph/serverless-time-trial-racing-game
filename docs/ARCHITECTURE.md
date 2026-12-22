@@ -29,11 +29,12 @@ a Cloudflare Worker at the edge is the referee that decides whether a lap is rea
 │                                                                           │
 │  KV LEADERBOARD ◄── GET /api/leaderboard   GET /api/track/current         │
 └───────────────────────────────────▲────────────────────────────────────────┘
-                                    │ deploy weekly
+                                    │ deploy every 3 days
 ┌────────────────────────── GITHUB ACTIONS ─────────────────────────────────┐
-│  cron (Mon 00:00 UTC): trackgen.py --seed $(date +%G%V)                   │
-│    → track.json + track.bin → emcc build sim.wasm (Box3D C17)             │
-│    → wrangler deploy (wasm + track bundled) → commit assets back          │
+│  daily check 00:00 UTC, new circuit every 72 h                            │
+│    → emcc build sim.wasm → generate_track.py --circuit designer (v0-v5)   │
+│    → check_apron.py + track_gate.mjs + venue rules → wrangler deploy      │
+│    → commit the circuit                                                   │
 └────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -44,8 +45,21 @@ a Cloudflare Worker at the edge is the referee that decides whether a lap is rea
 | `physics/` | C17 (Box3D submodule) | deterministic 400 Hz kernel: rigid body, raycast suspension, Pacejka MF tires, track collision, state hash |
 | `client/` | Rust | wasmtime host, decoupled game loop, wgpu renderer, HID polling, signing, submission |
 | `worker/` | TypeScript | edge referee: verify → heuristics → replay → KV leaderboard |
-| `trackgen/` | Python | seeded procedural spline + terrain → TRK1 binary |
-| `.github/workflows/` | YAML | CI + weekly Game Master pipeline |
+| `trackgen/` | Python | circuit designer + terrain → TRK1 binary |
+| `.github/workflows/` | YAML | CI + 3-day Game Master pipeline |
+
+## How the page loads
+
+`worker/public/js/load-meter.js` owns the loading bar. The wait is a list of named steps with measured
+times (`STEPS`); a returning browser's own times (`sttr-load-times` in local storage) replace them. Real
+counts, bytes and finished shaders, correct the estimate inside the long steps, so the rest of the bar
+always stands for the rest of the wait.
+
+Every shader is built before the first start: `buildShaders()` in `app.js` collects them through
+`Lighting.queuePrograms()` and `PostProcessPipeline.queuePrograms()`, for every light, both reflection sizes and one
+rival car, and hands them to the driver in batches. A program linked later is a pause while driving, so
+`renderer.info.programs.length` must not grow after loading. A new material belongs in the scene, or in one
+of these functions, before that step.
 
 ## Why this is cheat-resistant (and where it isn't)
 

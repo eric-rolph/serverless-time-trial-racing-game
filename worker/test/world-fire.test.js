@@ -502,6 +502,7 @@ describe("DestructionManager.smashSpectatorArea", () => {
   it("lays the scorch mark and the torn-off boards on level ground", () => {
     const r = standRig();
     r.smash();
+    r.run(2); // the boards topple first
     const flatOnes = flatPieces(r);
     expect(flatOnes).toHaveLength(4);
     for (const { shown, high } of flatOnes) {
@@ -514,6 +515,7 @@ describe("DestructionManager.smashSpectatorArea", () => {
     // The verge below the terraces climbs towards the track by 11 to 15 cm per metre
     const r = standRig({ slope: 0.13, tiers: 4, halfL: 9 });
     r.smash();
+    r.run(2);
     const flatOnes = flatPieces(r);
     expect(flatOnes).toHaveLength(4);
     for (const { shown, high } of flatOnes) {

@@ -39,12 +39,13 @@ export class LapInputs {
     this.view = new DataView(new ArrayBuffer(limit*8));
     this.length = 0;
   }
+  /** A race runs on past the limit of a counted lap: it goes on counting, but its inputs are never sent anywhere. */
   push(command) {
-    writeCommand(this.view,this.length*8,command);
+    if ((this.length+1)*8 <= this.view.byteLength) writeCommand(this.view,this.length*8,command);
     ++this.length;
   }
   clear() { this.length = 0; }
-  get bytes() { return new Uint8Array(this.view.buffer,0,this.length*8); }
+  get bytes() { return new Uint8Array(this.view.buffer,0,Math.min(this.length*8,this.view.byteLength)); }
 }
 
 export function buildLapLog(trackBytes, ticks, finalHash, lapTicks) {

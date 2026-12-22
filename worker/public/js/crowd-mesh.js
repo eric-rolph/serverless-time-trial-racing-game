@@ -1,0 +1,2141 @@
+// crowd-mesh.js: the thousands of spectators drawn on the GPU.
+//
+//   const crowd = createCrowdSystem({ windUniform, carPosUniform, cheerUniform, flagPhaseUniform, flagModeUniform?, wetUniform?, quality? });
+//   root.add(crowd.group);                      // once, on a parent at the world origin
+//   const r = crowd.seatStand(standDef, { seed });          // layout.standDefs[i]
+//   const b = crowd.fillBank(bankDef, { seed, groundAt });  // layout.banks[i]; groundAt = layout.sampleGroundHeight
+//   const f = crowd.fillRail(railDef, { seed, groundAt });  // layout.railCrowds[i]
+//
+// Every returned group is in WORLD space and is already a child of crowd.group: do not add it to the
+// rotated stand group. seatStand also draws the stair nosings and balustrades of the aisles.
+// r = { group, count, seats, emptySeats:[{x,row}], columns, aisleXs }  (emptySeats is what CrowdLife uses).
+//
+// update(), setCars(flat, n), setClear(x, y, z, radius, amt, slot), setCheer(level), setReaction(r),
+// setWaveAxis({ base, right, L }), smashArea(x, y, z, radius) -> seats wrecked, restore(), stats, dispose().
+//
+// uniforms.react : { uCrowdShock, uCrowdPanic, uCrowdPanicAmt, uCrowdWave, uCrowdWaveAxis, ... } (pass on as crowdReaction)
+// uniforms.cars  : uniform object uCrowdCars   vec4[4] (x, y, z, speed); speed < 0 = slot not used
+// uniforms.clear : uniform object uCrowdClear  vec4[2] (x, z, radius, amt)
+// glsl.pars, glsl.clear and bind(shader): the same rules for people drawn by other modules (see CROWD_GLSL).
+//
+// How it works. A person is one record of 20 floats. The vertex shader turns it into a pose (car passing,
+// cheer, hush, shock, fright, clear circles, wave), and three bodies share that pose: ~980 triangles close
+// by, ~180 in the middle distance, 6 to 22 far away. The change-over distance differs per person, so a stand
+// never changes at once. Near and middle bodies are two draws, refilled from cells of about 4.5 m when the
+// camera moves on; the far bodies are one draw per stand or group of banks. BUDGET caps the triangles.
+//
+// The internals (mesh names, attributes, shader keys, detail levels) are checked by worker/test/crowd-mesh.test.js
+// only; tests elsewhere should rely on the interface above.
+import * as THREE from "../vendor/three.module.js";
+import { applyWorldAtmosphere, atmoCacheKey, WORLD_ATMO } from "./lighting.js";
+
+// ---------------------------------------------------------------------------
+// Bodies. One mesh per detail level; the vertex shader poses it from a few numbers per person.
+// Rest frame: +Z forward, +X the person's left, metres. Joint lengths match crowd-life.js, so people
+// drawn here and people drawn there can sit next to each other.
+// ---------------------------------------------------------------------------
+const HIP_H = 0.05, HIP_X = 0.09, THIGH = 0.40, SHIN = 0.45;
+const WAIST = 0.06, NECK = 0.48, SH_X = 0.183, SH_Y = 0.42, UARM = 0.28, FARM = 0.29;
+
+// aPart = (chain, blend to the next joint, colour slot, visibility rule)
+const CH = { TORSO: 0, HEAD: 1, ARM_L: 2, ARM_R: 3, LEG_L: 4, LEG_R: 5, FOOT_L: 6, FOOT_R: 7, SEAT: 8, CHAIR: 9, BANNER: 10, CANOPY: 11, BLANKET: 12, FLAG: 13 };
+const SL = { SHIRT: 0, SLEEVE: 1, FOREARM: 2, HAND: 3, THIGH: 4, SHIN: 5, SHOE: 6, HAT: 7, HEAD: 8, SEAT: 9, DARK: 10, GLASS: 11, PHONE: 12, CUP: 13, TRIM: 14, SKIN: 15, CLOTH: 16, BANNER: 17, STEEL: 18, WHITE: 19, SCREEN: 20, HAIR: 21, GORE: 22 };
+const VIS = { PERSON: 0, SEAT: 1, VISOR: 2, BRIM: 3, LONG_HAIR: 4, GLASSES: 5, EARS: 6, PHONE: 7, CUP: 8, DOME: 9, PROP: 10, CROWN: 11 };
+
+class BodyBuilder {
+  constructor() { this.pos = []; this.uv = []; this.part = []; this.idx = []; this.grp = []; this.g = 0; }
+
+  vert(x, y, z, u, v, chain, w, slot, vis) {
+    this.pos.push(x, y, z);
+    this.uv.push(u, v);
+    this.part.push(chain, w, slot, vis);
+    this.grp.push(this.g);
+    return this.grp.length - 1;
+  }
+
+  /**
+   * Skin of stacked ellipses, bottom to top. ring = [y, rx, rz, cz, w, slot, v]; a repeated y with another
+   * slot makes a clean colour edge. from/to (radians, 0 = front, + = left) leave the tube open.
+   */
+  tube(rings, seg, { chain, vis = 0, seam = false, capTop = false, capBottom = false, apex = 0, from = -Math.PI, to = Math.PI, cx = 0, shape = null }) {
+    this.g++;
+    const closed = to - from > 6.28, dup = seam || !closed, cols = dup ? seg + 1 : seg;
+    const start = [];
+    // Six or ten corners starting at the front miss the widest points at the sides.
+    let side = 0;
+    for (let s = 0; closed && s < seg; s++) side = Math.max(side, Math.abs(Math.sin(from + ((to - from) * s) / seg)));
+    const wide = closed && seg > 3 ? 1 / side : 1;
+    for (const [y, rx, rz, cz = 0, w = 0, slot = 0, v = 0] of rings) {
+      const row = [];
+      for (let s = 0; s < cols; s++) {
+        const u = s / seg, a = from + (to - from) * u;
+        const p = [cx + Math.sin(a) * rx * wide, y, cz + Math.cos(a) * rz];
+        if (shape) shape(p, a, y);
+        row.push(this.vert(p[0], p[1], p[2], closed ? u : a / (Math.PI * 2) + 0.5, v, chain, w, slot, vis));
+      }
+      start.push(row);
+    }
+    for (let r = 0; r + 1 < rings.length; r++) {
+      if (rings[r][0] === rings[r + 1][0] && rings[r][5] !== rings[r + 1][5]) continue;
+      for (let s = 0; s < seg; s++) {
+        const a = start[r][s], b = start[r][(s + 1) % cols], c = start[r + 1][(s + 1) % cols], d = start[r + 1][s];
+        this.idx.push(a, b, c, a, c, d);
+      }
+    }
+    if (capTop) {
+      const t = start[start.length - 1];
+      for (let s = 1; s + 1 < seg; s++) this.idx.push(t[0], t[s], t[s + 1]);
+    }
+    if (apex) {
+      const last = rings[rings.length - 1], t = start[start.length - 1], tip = this.vert(cx, apex, last[3] || 0, 0.5, 1, chain, last[4] || 0, last[5] || 0, vis);
+      for (let s = 0; s < seg; s++) this.idx.push(t[s], t[(s + 1) % cols], tip);
+    }
+    if (capBottom) {
+      const b = start[0];
+      for (let s = 1; s + 1 < seg; s++) this.idx.push(b[0], b[s + 1], b[s]);
+    }
+  }
+
+  /** faces: string of the sides to draw, from "xXyYzZ" (lower case = negative side). */
+  box(cx, cy, cz, w, h, d, { chain, slot, vis = 0, bw = 0, tilt = 0, faces = "xXyYzZ" }) {
+    const c = Math.cos(tilt), s = Math.sin(tilt), x = w / 2, y = h / 2, z = d / 2;
+    const q = {
+      Z: [[-x, -y, z], [x, -y, z], [x, y, z], [-x, y, z]], z: [[x, -y, -z], [-x, -y, -z], [-x, y, -z], [x, y, -z]],
+      X: [[x, -y, z], [x, -y, -z], [x, y, -z], [x, y, z]], x: [[-x, -y, -z], [-x, -y, z], [-x, y, z], [-x, y, -z]],
+      Y: [[-x, y, z], [x, y, z], [x, y, -z], [-x, y, -z]], y: [[-x, -y, -z], [x, -y, -z], [x, -y, z], [-x, -y, z]],
+    };
+    for (const f of faces) {
+      this.g++;
+      const v = q[f].map((p, k) => this.vert(cx + p[0], cy + p[1] * c - p[2] * s, cz + p[1] * s + p[2] * c, k === 1 || k === 2 ? 1 : 0, k > 1 ? 1 : 0, chain, bw, slot, vis));
+      this.idx.push(v[0], v[1], v[2], v[0], v[2], v[3]);
+    }
+  }
+
+  /** Grid patch from a function (a, b in 0..1) -> [x, y, z]; flip turns the other side out. */
+  patch(na, nb, fn, { chain, slot, vis = 0, bw = 0, flip = false }) {
+    this.g++;
+    const at = [];
+    for (let b = 0; b <= nb; b++) for (let a = 0; a <= na; a++) {
+      const p = fn(a / na, b / nb);
+      at.push(this.vert(p[0], p[1], p[2], a / na, b / nb, chain, bw, slot, vis));
+    }
+    for (let b = 0; b < nb; b++) for (let a = 0; a < na; a++) {
+      const i = b * (na + 1) + a, v = [at[i], at[i + 1], at[i + na + 2], at[i + na + 1]];
+      if (flip) this.idx.push(v[0], v[2], v[1], v[0], v[3], v[2]);
+      else this.idx.push(v[0], v[1], v[2], v[0], v[2], v[3]);
+    }
+  }
+
+  build() {
+    // Smooth normals inside each part; seams and colour edges share their normal.
+    const n = this.grp.length, P = this.pos, acc = new Map(), nrm = new Float32Array(n * 3);
+    const key = (i) => `${this.grp[i]}|${Math.round(P[i * 3] * 2e4)}|${Math.round(P[i * 3 + 1] * 2e4)}|${Math.round(P[i * 3 + 2] * 2e4)}`;
+    const keys = Array.from({ length: n }, (_, i) => key(i));
+    for (let t = 0; t < this.idx.length; t += 3) {
+      const [a, b, c] = [this.idx[t], this.idx[t + 1], this.idx[t + 2]];
+      const ux = P[b * 3] - P[a * 3], uy = P[b * 3 + 1] - P[a * 3 + 1], uz = P[b * 3 + 2] - P[a * 3 + 2];
+      const vx = P[c * 3] - P[a * 3], vy = P[c * 3 + 1] - P[a * 3 + 1], vz = P[c * 3 + 2] - P[a * 3 + 2];
+      const x = uy * vz - uz * vy, y = uz * vx - ux * vz, z = ux * vy - uy * vx;
+      for (const i of [a, b, c]) {
+        const e = acc.get(keys[i]);
+        if (e) { e[0] += x; e[1] += y; e[2] += z; } else acc.set(keys[i], [x, y, z]);
+      }
+    }
+    for (let i = 0; i < n; i++) {
+      const e = acc.get(keys[i]) || [0, 1, 0], l = Math.hypot(e[0], e[1], e[2]) || 1;
+      nrm[i * 3] = e[0] / l; nrm[i * 3 + 1] = e[1] / l; nrm[i * 3 + 2] = e[2] / l;
+    }
+    return {
+      position: new THREE.BufferAttribute(new Float32Array(P), 3),
+      normal: new THREE.BufferAttribute(nrm, 3),
+      aUv: new THREE.BufferAttribute(new Float32Array(this.uv), 2),
+      aPart: new THREE.BufferAttribute(new Float32Array(this.part), 4),
+      index: new THREE.BufferAttribute(new Uint16Array(this.idx), 1),
+      triangles: this.idx.length / 3,
+    };
+  }
+}
+
+const HAND_Y = -(UARM + FARM + 0.045);
+
+/** Near body: about 950 triangles, hats, hair, glasses, ear defenders, phone, cup and seat included. */
+function buildNearBody() {
+  const b = new BodyBuilder(), S = SL;
+  b.tube([
+    [-0.135, 0.095, 0.085, 0, 0, S.THIGH], [-0.08, 0.158, 0.116, -0.012, 0, S.THIGH], [-0.02, 0.164, 0.119, -0.008, 0, S.THIGH],
+    [-0.02, 0.172, 0.127, -0.006, 0, S.SHIRT, 0], [0.05, 0.158, 0.119, 0, 0.35, S.SHIRT, 0.14], [0.13, 0.151, 0.113, 0.002, 0.85, S.SHIRT, 0.31],
+    [0.24, 0.163, 0.122, 0.006, 1, S.SHIRT, 0.54], [0.33, 0.184, 0.124, 0.004, 1, S.SHIRT, 0.73], [0.415, 0.204, 0.098, -0.004, 1, S.SHIRT, 0.88],
+    [0.460, 0.146, 0.074, -0.010, 1, S.SHIRT, 0.96], [0.486, 0.063, 0.060, -0.006, 1, S.SHIRT, 1],
+  ], 10, { chain: CH.TORSO, seam: true });
+  b.tube([[-0.05, 0.057, 0.058, -0.008, 0, S.SKIN], [0.06, 0.050, 0.053, 0.004, 0.7, S.SKIN]], 6, { chain: CH.HEAD });
+  // Skull and face; the front column makes the nose, brow and chin.
+  b.tube([
+    [0.034, 0.026, 0.030, 0.034, 1, S.HEAD, 0], [0.052, 0.050, 0.060, 0.026, 1, S.HEAD, 0.08], [0.088, 0.066, 0.080, 0.016, 1, S.HEAD, 0.24],
+    [0.126, 0.073, 0.090, 0.010, 1, S.HEAD, 0.41], [0.166, 0.075, 0.095, 0.006, 1, S.HEAD, 0.59], [0.206, 0.070, 0.089, 0.002, 1, S.HEAD, 0.77],
+    [0.240, 0.048, 0.062, 0, 1, S.HEAD, 0.92],
+  ], 10, {
+    chain: CH.HEAD, seam: true, apex: 0.258,
+    shape: (p, a, y) => { if (Math.abs(a) < 0.1) p[2] += y > 0.08 && y < 0.10 ? 0.017 : y > 0.12 && y < 0.13 ? 0.006 : 0; },
+  });
+  const edge = (a) => 0.150 + 0.046 * Math.cos(a) - 0.010 * Math.cos(2 * a);
+  b.tube([[0, 0.082, 0.102, 0.004, 1, S.HAT, 0], [0.216, 0.078, 0.097, 0.001, 1, S.HAT, 0.5], [0.252, 0.047, 0.060, 0, 1, S.HAT, 0.85], [0.264, 0.012, 0.015, 0, 1, S.HAT, 1]], 10,
+    { chain: CH.HEAD, vis: VIS.DOME, capTop: true, shape: (p, a, y) => { if (y === 0) p[1] = edge(a); } });
+  const visor = (up) => (a, r) => { const t = (a - 0.5) * 1.9; return [Math.sin(t) * (0.074 + 0.012 * r), 0.196 - 0.026 * r - 0.010 * Math.abs(t) - (up ? 0 : 0.005), 0.012 + Math.cos(t) * (0.090 + 0.078 * r)]; };
+  b.patch(4, 1, visor(true), { chain: CH.HEAD, bw: 1, slot: S.TRIM, vis: VIS.VISOR, flip: true });
+  b.patch(4, 1, visor(false), { chain: CH.HEAD, bw: 1, slot: S.DARK, vis: VIS.VISOR });
+  const brim = (a, r) => { const t = a * Math.PI * 2; return [Math.sin(t) * (0.076 + 0.062 * r), 0.184 - 0.030 * r, Math.cos(t) * (0.094 + 0.058 * r)]; };
+  b.patch(8, 1, brim, { chain: CH.HEAD, bw: 1, slot: S.HAT, vis: VIS.BRIM, flip: true });
+  b.tube([[-0.085, 0.074, 0.050, -0.040, 0.45, S.HAIR, 0], [0.02, 0.080, 0.080, -0.018, 0.85, S.HAIR, 0.3], [0.10, 0.083, 0.098, -0.002, 1, S.HAIR, 0.6], [0.19, 0.082, 0.101, 0.002, 1, S.HAIR, 0.9]], 6,
+    { chain: CH.HEAD, vis: VIS.LONG_HAIR, from: Math.PI * 0.40, to: Math.PI * 1.60 });
+  for (const s of [-1, 1]) b.tube([[0.121, 0.080, 0.100, 0.010, 1, S.GLASS], [0.146, 0.081, 0.102, 0.008, 1, S.GLASS]], 2, { chain: CH.HEAD, vis: VIS.GLASSES, from: s < 0 ? -0.80 : 0.13, to: s < 0 ? -0.13 : 0.80 });
+  b.tube([[0.138, 0.080, 0.100, 0.0085, 1, S.GLASS], [0.146, 0.081, 0.102, 0.008, 1, S.GLASS]], 4, { chain: CH.HEAD, vis: VIS.GLASSES, from: -1.45, to: 1.45 });
+  for (const s of [-1, 1]) b.box(s * 0.086, 0.128, -0.002, 0.034, 0.068, 0.054, { chain: CH.HEAD, bw: 1, slot: S.TRIM, vis: VIS.EARS, faces: s > 0 ? "XyYzZ" : "xyYzZ" });
+  b.patch(6, 1, (a, r) => { const t = (a - 0.5) * Math.PI; return [Math.sin(t) * 0.094, 0.165 + Math.cos(t) * 0.112, (r - 0.5) * 0.030]; }, { chain: CH.HEAD, bw: 1, slot: S.DARK, vis: VIS.EARS, flip: true });
+  for (const chain of [CH.ARM_L, CH.ARM_R]) {
+    b.tube([
+      [-0.675, 0.014, 0.024, 0.004, 1, S.HAND], [-0.615, 0.024, 0.043, 0.006, 1, S.HAND], [-0.565, 0.023, 0.028, 0, 1, S.HAND],
+      [-0.565, 0.027, 0.030, 0, 1, S.FOREARM], [-0.42, 0.038, 0.041, 0, 1, S.FOREARM], [-0.305, 0.041, 0.043, 0, 0.78, S.FOREARM],
+      [-0.255, 0.042, 0.045, 0, 0.22, S.FOREARM], [-0.165, 0.045, 0.048, 0, 0, S.FOREARM],
+      [-0.165, 0.051, 0.055, 0, 0, S.SLEEVE], [-0.050, 0.055, 0.061, 0, 0, S.SLEEVE], [-0.008, 0.045, 0.054, -0.001, 0, S.SLEEVE], [0.018, 0.022, 0.030, -0.002, 0, S.SLEEVE],
+    ], 6, { chain, capTop: true, capBottom: true });
+  }
+  for (const chain of [CH.LEG_L, CH.LEG_R]) {
+    b.tube([
+      [-0.815, 0.041, 0.046, 0, 1, S.SHIN], [-0.63, 0.053, 0.060, -0.008, 1, S.SHIN], [-0.445, 0.054, 0.058, 0.002, 0.8, S.SHIN], [-0.345, 0.062, 0.066, 0.004, 0.2, S.SHIN],
+      [-0.345, 0.066, 0.070, 0.004, 0.2, S.THIGH], [-0.18, 0.078, 0.082, 0, 0, S.THIGH], [0.02, 0.084, 0.092, 0, 0, S.THIGH],
+    ], 6, { chain, capTop: true });
+  }
+  for (const chain of [CH.FOOT_L, CH.FOOT_R]) {
+    b.g++;
+    const rows = [[-0.075, 0.034, 0.005], [0.02, 0.044, 0.034], [0.12, 0.048, -0.022], [0.185, 0.034, -0.038]].map(([z, w, h]) =>
+      [[-w, -0.07], [-w * 0.86, h], [w * 0.86, h], [w, -0.07]].map(([x, y]) => b.vert(x, y, z, 0, 0, chain, 1, S.SHOE, 0)));
+    for (let r = 0; r < 3; r++) for (let k = 0; k < 3; k++) {
+      const p = rows[r], q = rows[r + 1];
+      b.idx.push(p[k], q[k], q[k + 1], p[k], q[k + 1], p[k + 1]);
+    }
+    for (const [r, f] of [[rows[0], 1], [rows[3], 0]]) f ? b.idx.push(r[0], r[1], r[2], r[0], r[2], r[3]) : b.idx.push(r[0], r[2], r[1], r[0], r[3], r[2]);
+  }
+  b.box(0, HAND_Y - 0.055, 0.030, 0.076, 0.150, 0.010, { chain: CH.ARM_R, bw: 1, slot: S.PHONE, vis: VIS.PHONE, faces: "xXyYZ" });
+  b.box(0, HAND_Y - 0.055, 0.0245, 0.070, 0.140, 0.001, { chain: CH.ARM_R, bw: 1, slot: S.SCREEN, vis: VIS.PHONE, faces: "z" });
+  b.patch(6, 1, (a, r) => { const t = -a * Math.PI * 2, q = 0.028 + 0.010 * r; return [Math.sin(t) * q, HAND_Y - 0.020 + Math.cos(t) * q, -0.035 + r * 0.115]; }, { chain: CH.ARM_R, bw: 1, slot: S.CUP, vis: VIS.CUP });
+  seatShell(b, true);
+  return b.build();
+}
+
+/** Moulded tip-up seat bolted to the tread. Front is +Z, the origin is the seat centre on the tread. */
+function seatShell(b, near) {
+  const o = { chain: CH.SEAT, vis: VIS.SEAT, slot: SL.SEAT };
+  if (!near) {
+    b.patch(1, 1, (a, r) => [(a - 0.5) * 0.45, 0.43 + r * 0.43, -0.17 - r * 0.07], o);
+    b.patch(1, 1, (a, r) => [(a - 0.5) * 0.45, 0.43, 0.19 - r * 0.37], o);
+    b.patch(1, 1, (a, r) => [(a - 0.5) * 0.34, 0.06 + r * 0.36, 0.06], { ...o, slot: SL.DARK });
+    return;
+  }
+  const back = (a, r) => { const x = (a - 0.5) * 2; return [x * 0.225 * (1 - 0.16 * r * r), 0.43 + r * 0.44, -0.175 - r * 0.075 + x * x * 0.035]; };
+  b.patch(3, 2, back, o);
+  b.patch(3, 1, (a, r) => { const x = (a - 0.5) * 2; return [x * 0.225, 0.435 + x * x * 0.022 - (r < 0.5 ? 0.012 : 0), 0.20 - r * 0.38]; }, o);
+  b.box(0, 0.408, 0.012, 0.43, 0.030, 0.37, { ...o, faces: "xXyZ" });
+  for (const s of [-1, 1]) b.box(s * 0.16, 0.20, -0.06, 0.045, 0.40, 0.070, { ...o, slot: SL.DARK, faces: "xXZz" });
+}
+
+/** Middle body: same skeleton, about 175 triangles. */
+function buildMidBody() {
+  const b = new BodyBuilder(), S = SL;
+  b.tube([
+    [-0.12, 0.120, 0.095, 0, 0, S.THIGH], [-0.02, 0.166, 0.120, -0.006, 0, S.THIGH],
+    [-0.02, 0.174, 0.128, -0.006, 0, S.SHIRT, 0], [0.13, 0.154, 0.116, 0.002, 0.85, S.SHIRT, 0.31], [0.400, 0.206, 0.112, 0.002, 1, S.SHIRT, 0.85], [0.480, 0.088, 0.070, -0.006, 1, S.SHIRT, 1],
+  ], 6, { chain: CH.TORSO, seam: true, capTop: true });
+  b.tube([[-0.03, 0.050, 0.054, 0.004, 0.6, S.HEAD, 0.05], [0.075, 0.066, 0.082, 0.018, 1, S.HEAD, 0.18], [0.200, 0.076, 0.095, 0.003, 1, S.HEAD, 0.74]], 6, { chain: CH.HEAD, seam: true });
+  b.tube([[0, 0.086, 0.106, 0.004, 1, S.HAT, 0], [0.226, 0.073, 0.092, 0, 1, S.HAT, 0.5]], 6,
+    { chain: CH.HEAD, vis: VIS.CROWN, apex: 0.270, shape: (p, a, y) => { if (y === 0) p[1] = 0.150 + 0.044 * Math.cos(a); } });
+  b.patch(1, 1, (a, r) => [(a - 0.5) * (0.150 - 0.03 * r), 0.190 - 0.026 * r, 0.090 + 0.085 * r], { chain: CH.HEAD, bw: 1, slot: S.TRIM, vis: VIS.VISOR, flip: true });
+  b.patch(5, 1, (a, r) => { const t = a * Math.PI * 2; return [Math.sin(t) * (0.076 + 0.062 * r), 0.186 - 0.030 * r, Math.cos(t) * (0.094 + 0.058 * r)]; }, { chain: CH.HEAD, bw: 1, slot: S.HAT, vis: VIS.BRIM, flip: true });
+  b.tube([[-0.080, 0.074, 0.052, -0.040, 0.45, S.HAIR], [0.18, 0.085, 0.104, 0.002, 1, S.HAIR]], 3, { chain: CH.HEAD, vis: VIS.LONG_HAIR, from: Math.PI * 0.42, to: Math.PI * 1.58 });
+  for (const chain of [CH.ARM_L, CH.ARM_R]) {
+    b.tube([[-0.660, 0.022, 0.032, 0, 1, S.FOREARM], [-0.29, 0.046, 0.048, 0, 0.5, S.FOREARM], [-0.29, 0.051, 0.054, 0, 0.5, S.SLEEVE], [0.000, 0.058, 0.064, 0, 0, S.SLEEVE]], 3, { chain, capTop: true, capBottom: true });
+  }
+  for (const chain of [CH.LEG_L, CH.LEG_R]) {
+    b.tube([[-0.82, 0.046, 0.052, 0, 1, S.SHIN], [-0.39, 0.066, 0.070, 0, 0.5, S.SHIN], [-0.39, 0.068, 0.072, 0, 0.5, S.THIGH], [0.02, 0.090, 0.098, 0, 0, S.THIGH]], 3, { chain, from: -Math.PI + 0.001, to: Math.PI - 0.001 + 0.01, seam: true });
+  }
+  for (const chain of [CH.FOOT_L, CH.FOOT_R]) {
+    b.g++;
+    const o = [chain, 1, S.SHOE, 0];
+    const v = [[-0.042, -0.07, -0.07], [0.042, -0.07, -0.07], [0.046, -0.07, 0.18], [-0.046, -0.07, 0.18], [0, 0.03, 0.0]].map((p) => b.vert(...p, 0, 0, ...o));
+    b.idx.push(v[2], v[4], v[3], v[1], v[4], v[2], v[3], v[4], v[0], v[0], v[4], v[1]);
+  }
+  b.box(0, HAND_Y - 0.055, 0.030, 0.076, 0.150, 0.012, { chain: CH.ARM_R, bw: 1, slot: S.PHONE, vis: VIS.PHONE, faces: "Z" });
+  seatShell(b, false);
+  return b.build();
+}
+
+/**
+ * Far body: flat ribbons between joints that the vertex shader turns toward the camera.
+ * position = (half width, joint number, 0). The first 6 triangles (torso, face) or 10 (hat, seat) are enough beyond ~150 m.
+ */
+function buildFarBody() {
+  const b = new BodyBuilder(), S = SL;
+  const ribbon = (chain, joints, vis = 0) => {
+    b.g++;
+    const rows = joints.map(([j, w, slot]) => [b.vert(-w, j, 0, 0, 0, chain, 0, slot, vis), b.vert(w, j, 0, 1, 0, chain, 0, slot, vis)]);
+    for (let r = 0; r + 1 < rows.length; r++) {
+      if (joints[r][0] === joints[r + 1][0]) continue;
+      const [a, c] = [rows[r], rows[r + 1]];
+      b.idx.push(a[0], a[1], c[1], a[0], c[1], c[0]);
+    }
+  };
+  ribbon(CH.TORSO, [[0, 0.158, S.SHIRT], [1, 0.212, S.SHIRT], [2, 0.080, S.SHIRT]]);
+  ribbon(CH.HEAD, [[0, 0.066, S.SKIN], [1, 0.088, S.SKIN], [1, 0.088, S.HAT], [2, 0.058, S.HAT]]);
+  seatFar(b);
+  ribbon(CH.LEG_L, [[2, 0.075, S.SHOE], [1, 0.135, S.THIGH], [0, 0.155, S.THIGH]]);
+  ribbon(CH.ARM_L, [[2, 0.030, S.FOREARM], [1, 0.045, S.SLEEVE], [0, 0.056, S.SLEEVE]]);
+  ribbon(CH.ARM_R, [[2, 0.030, S.FOREARM], [1, 0.045, S.SLEEVE], [0, 0.056, S.SLEEVE]]);
+  return b.build();
+}
+/** One quad on the ground, stretched away from the sun by the vertex shader: x across, y along the shadow. */
+function buildShade() {
+  const b = new BodyBuilder();
+  b.patch(1, 1, (a, r) => [a * 2 - 1, r, 0], { chain: 0, slot: SL.DARK });
+  return b.build();
+}
+function seatFar(b) {
+  const o = { chain: CH.SEAT, vis: VIS.SEAT, slot: SL.SEAT };
+  b.patch(1, 1, (a, r) => [(a - 0.5) * 0.46, 0.40 + r * 0.46, 0.0 - r * 0.24], o);
+}
+
+const PROP_GEOS = {
+  flag() {
+    const b = new BodyBuilder();
+    b.tube([[-0.16, 0.011, 0.011, 0, 1, SL.STEEL], [1.18, 0.008, 0.008, 0, 1, SL.STEEL]], 3, { chain: CH.FLAG, vis: VIS.PROP });
+    b.patch(7, 3, (a, r) => [a * 0.92, 0.62 + r * 0.55, 0], { chain: CH.FLAG, bw: 1, slot: SL.CLOTH, vis: VIS.PROP });
+    return b.build();
+  },
+  banner() {
+    const b = new BodyBuilder();
+    b.patch(10, 2, (a, r) => [a - 0.5, -r * 0.62 + 0.03, 0], { chain: CH.BANNER, bw: 1, slot: SL.BANNER, vis: VIS.PROP, flip: true });
+    return b.build();
+  },
+  umbrella() {
+    const b = new BodyBuilder(), o = { chain: CH.CANOPY, vis: VIS.PROP };
+    for (let k = 0; k < 8; k++) {
+      const gore = (a, r) => { const t = (k + a) * Math.PI / 4, q = 0.56 * r; return [Math.sin(t) * q, 0.21 * (1 - r * r), Math.cos(t) * q]; };
+      b.patch(1, 2, gore, { ...o, bw: 1, slot: k & 1 ? SL.GORE : SL.CLOTH, flip: true });
+    }
+    b.tube([[-0.62, 0.009, 0.009, 0, 0, SL.DARK], [0.24, 0.009, 0.009, 0, 0, SL.DARK]], 3, o);
+    return b.build();
+  },
+  wheelchair() {
+    const b = new BodyBuilder(), o = { chain: CH.CHAIR, vis: VIS.PROP };
+    for (const s of [-1, 1]) {
+      for (const f of [0, 1]) b.patch(14, 1, (a, r) => { const t = a * Math.PI * 2, q = 0.262 + r * 0.040; return [s * 0.285, 0.305 + Math.sin(t) * q, -0.10 + Math.cos(t) * q]; }, { ...o, slot: SL.DARK, flip: (s > 0) === !!f });
+      for (const k of [0, 1, 2]) { const t = k * Math.PI / 3 + 0.3; b.tube([[-0.262, 0.005, 0.005], [0.262, 0.005, 0.005]].map((r) => [...r, 0, 0, SL.STEEL]), 3, { ...o, shape: (p, _a, y) => { const q = p[2]; p[0] = s * 0.285; p[1] = 0.305 + Math.cos(t) * y + q; p[2] = -0.10 + Math.sin(t) * y; } }); }
+      b.tube([[0.0, 0.052, 0.052, 0, 0, SL.DARK], [0.012, 0.052, 0.052, 0, 0, SL.DARK]], 6, { ...o, capTop: true, shape: (p, _a, y) => { const x = p[0]; p[0] = s * (0.225 + y); p[1] = 0.056 + x; p[2] += 0.30; } });
+      b.box(s * 0.240, 0.69, 0.04, 0.045, 0.030, 0.30, { ...o, slot: SL.DARK });
+      b.box(s * 0.235, 0.56, -0.20, 0.022, 0.80, 0.022, { ...o, slot: SL.STEEL, faces: "xXzZ" });
+      b.box(s * 0.225, 0.28, 0.24, 0.020, 0.46, 0.020, { ...o, slot: SL.STEEL, faces: "xXzZ", tilt: -0.22 });
+    }
+    b.box(0, 0.455, 0.0, 0.44, 0.045, 0.40, { ...o, slot: SL.CLOTH });
+    b.box(0, 0.70, -0.20, 0.44, 0.42, 0.025, { ...o, slot: SL.CLOTH, tilt: -0.08 });
+    b.box(0, 0.085, 0.36, 0.36, 0.018, 0.14, { ...o, slot: SL.STEEL, faces: "YZz" });
+    return b.build();
+  },
+  blanket() {
+    const b = new BodyBuilder();
+    b.patch(3, 3, (a, r) => [(a - 0.5) * 1.75, 0.02, (0.5 - r) * 1.45], { chain: CH.BLANKET, slot: SL.CLOTH, vis: VIS.PROP });
+    return b.build();
+  },
+};
+
+// ---------------------------------------------------------------------------
+// One cloth/face atlas for everybody. The channels are masks, not colours, so that one design
+// can be worn in every team's colours: R = shade, G = second colour, B = white.
+// ---------------------------------------------------------------------------
+const ATLAS = 1024;
+const SHIRT_DESIGNS = 16; // 4 x 4 cells of 256 x 128: u runs around the body (0.5 = chest), v from hem to collar
+
+function shirtTexel(k, u, v, out) {
+  const front = Math.abs(u - 0.5), back = 0.5 - front;
+  const a = u * Math.PI * 2;
+  // Folds: long soft creases that gather at the waist.
+  let r = 0.93 + 0.045 * Math.sin(a * 7 + Math.sin(v * 9 + k) * 1.6) * (1 - v * 0.6) + 0.02 * Math.sin(a * 19 + v * 23);
+  let g = 0, b = 0;
+  if (v < 0.045) r *= 0.86;                       // hem
+  const collar = v > 0.93;
+  const box = (cx, cy, w, h) => Math.abs(u - cx) < w && Math.abs(v - cy) < h;
+  switch (k) {
+    case 0: if (collar) g = 1; if (box(0.585, 0.72, 0.022, 0.028)) b = 1; break;
+    case 1: if (v > 0.50 && v < 0.68) g = 1; if (Math.abs(v - 0.50) < 0.012 || Math.abs(v - 0.68) < 0.012) b = 1; if (front < 0.085 && Math.abs(v - 0.59) < 0.035) b = 1; break;
+    case 2: if (v > 0.74 - 0.12 * Math.cos(a * 2)) g = 1; if (back < 0.055 && v > 0.28 && v < 0.60 && !(back < 0.028 && v > 0.36 && v < 0.52)) b = 1; break;
+    case 3: if (u > 0.5) g = 1; if (front < 0.008 || back < 0.008) r *= 0.8; break;
+    case 4: if (front > 0.17 && front < 0.33) g = 1; if (Math.abs(front - 0.17) < 0.006) b = 1; if (front < 0.06 && Math.abs(v - 0.66) < 0.05) b = 1; break;
+    case 5: if ((v * 7) % 1 > 0.5) g = 1; break;
+    case 6: if (front < 0.012) r *= 0.80; if (front < 0.012 && (v * 8) % 1 < 0.16) b = 1; if (collar) r *= 0.9; if (Math.abs(u - 0.60) < 0.04 && Math.abs(v - 0.68) < 0.07) r *= 0.90; break;
+    case 7: { const p = (u * 22) % 1 < 0.42 ? 0.5 : 0, q = (v * 9) % 1 < 0.42 ? 0.5 : 0; g = p + q; if ((u * 22) % 1 > 0.94 || (v * 9) % 1 > 0.92) b = 0.5; break; }
+    case 8: if (box(0.5, 0.20, 0.12, 0.13)) r *= v < 0.075 || v > 0.315 ? 0.72 : 0.92; if (Math.abs(front - 0.028) < 0.006 && v > 0.70) b = 1; if (collar) r *= 0.75; break;
+    case 9: if (front < 0.010) { r *= 0.6; } if (Math.abs(front - 0.15) < 0.008) b = 1; if (front > 0.15) g = 1; if (box(0.60, 0.70, 0.028, 0.03)) b = 1; break;
+    case 10: { const d = Math.hypot((u - 0.5) * 2.0, (v - 0.60) * 1.15); if (d < 0.155) g = 1; if (d < 0.155 && Math.abs((u - 0.5) * 2 + (v - 0.6)) < 0.035) b = 1; if (Math.abs(d - 0.170) < 0.010) b = 1; break; }
+    case 11: { const d = (v - 0.55) - (u - 0.5) * 2.2 * (u < 0.75 && u > 0.25 ? 1 : -1); if (Math.abs(d) < 0.10) g = 1; if (Math.abs(Math.abs(d) - 0.12) < 0.016) b = 1; break; }
+    case 12: if (v > 0.44 && v < 0.62) { const c = (Math.floor(u * 28) + Math.floor((v - 0.44) / 0.06)) & 1; if (c) b = 1; else r *= 0.18; } break;
+    case 13: if ((u * 26) % 1 < 0.12) b = 0.8; break;
+    case 14: { const w = Math.sin(a * 3 + 1.3) * Math.sin(v * 13 + a) + Math.sin(a * 5 - v * 11); if (w > 0.75) g = 1; else if (w < -1.15) b = 0.9; break; }
+    default: if (box(0.5, 0.64, 0.13, 0.055)) b = 1; if (box(0.5, 0.64, 0.105, 0.028)) { b = 0; g = 1; } if (box(0, 0.70, 0.12, 0.05) || box(1, 0.70, 0.12, 0.05)) b = 1; break;
+  }
+  if (g > 0 && b >= 1) g = 0;
+  out[0] = r; out[1] = g; out[2] = b;
+}
+
+/** u around the head (0.5 = nose, 0.5 + = left), v chin to crown. G = hair colour, B = white of the eyes. */
+function headTexel(k, u, v, out) {
+  const s = u - 0.5, f = Math.abs(s);
+  let r = 0.96, g = 0, b = 0;
+  const e = (x, y, w, h) => { const q = ((f - x) / w) ** 2 + ((v - y) / h) ** 2; return q; };
+  // Hair line: high over the forehead, sideburns, down to the neck behind.
+  const line = f < 0.13 ? 0.82 : f < 0.20 ? 0.82 - (f - 0.13) * 5.4 : f < 0.235 ? 0.44 : 0.10;
+  if (v > line) { g = 1; r = 0.86 + 0.14 * Math.sin(u * 160 + v * 9) * 0.6; }
+  else {
+    if (e(0.062, 0.535, 0.040, 0.045) < 1) r *= 0.80;                                // eye socket
+    if (e(0.060, 0.520, 0.021, 0.022) < 1) { b = 0.85; r = 0.95; }
+    if (e(0.060, 0.520, 0.010, 0.020) < 1) { b = 0; r = 0.10; }
+    if (Math.abs(v - 0.605 + (f - 0.06) * 0.5) < 0.018 && f > 0.026 && f < 0.098) { g = 0.85; r = 0.8; }  // brow
+    if (e(0.0, 0.33, 0.030, 0.022) < 1) r *= 0.72;                                   // under the nose
+    if (e(0.0, 0.235, 0.046, 0.024) < 1) { r *= 0.62; }                               // mouth
+    if (e(0.0, 0.235, 0.034, 0.008) < 1) { r *= 0.55; }
+    if (e(0.235, 0.47, 0.022, 0.10) < 1) r *= 0.82;                                  // ear
+    if (e(0.115, 0.36, 0.055, 0.09) < 1) r *= 1.04;                                  // cheek
+    if (v < 0.10) r *= 0.80;
+    if (k === 1 && v < 0.40 && f < 0.215 && v < 0.20 + f * 1.4 + (f < 0.05 ? 0.10 : 0) && e(0, 0.235, 0.05, 0.03) > 1) { g = 0.72; r *= 0.9; }  // beard
+  }
+  out[0] = Math.min(1, r); out[1] = g; out[2] = b;
+}
+
+function flagTexel(k, u, v, out) {
+  let g = 0, b = 0;
+  if (k === 0) { if ((Math.floor(u * 6) + Math.floor(v * 4)) & 1) b = 1; else g = 1; }
+  else if (k === 1) { if (v < 0.34) g = 1; else if (v < 0.67) b = 1; }
+  else if (k === 2) { if (Math.abs(v - 0.5 - (u - 0.5) * 0.8) < 0.13) b = 1; else if (v < 0.5 + (u - 0.5) * 0.8) g = 1; }
+  else { const d = Math.hypot((u - 0.42) * 1.5, v - 0.5); if (d < 0.30) b = 1; if (d < 0.22) { b = 0; g = 1; } if (v < 0.09 || v > 0.91) g = 1; }
+  out[0] = 0.92 + 0.08 * Math.sin(u * 40) * Math.sin(v * 31); out[1] = b ? 0 : g; out[2] = b;
+}
+
+const BANNER_TEXT = ["COME ON!", "FULL THROTTLE", "WE LOVE RACING", "GO GO GO"];
+
+/** Lettering for the banners; a plain striped cloth when there is no 2D canvas (tests, workers). */
+function paintBanners(data) {
+  let ctx = null, img = null;
+  try {
+    const c = document.createElement("canvas");
+    c.width = ATLAS; c.height = 256;
+    ctx = c.getContext("2d", { willReadFrequently: true });
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, ATLAS, 256);
+    ctx.fillStyle = "#fff";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    for (let k = 0; k < 4; k++) {
+      let px = 92;
+      do { ctx.font = `900 ${px}px "Arial Black", Impact, sans-serif`; px -= 4; } while (px > 30 && ctx.measureText(BANNER_TEXT[k]).width > 450);
+      ctx.fillText(BANNER_TEXT[k], (k % 2) * 512 + 256, (k >> 1) * 128 + 68);
+    }
+    img = ctx.getImageData(0, 0, ATLAS, 256).data;
+  } catch { img = null; }
+  for (let y = 0; y < 256; y++) for (let x = 0; x < ATLAS; x++) {
+    const o = ((768 + y) * ATLAS + x) * 4, u = (x % 512) / 512, v = (y % 128) / 128;
+    // Row 0 of the canvas is the top; the cloth's v grows downward in the same way.
+    const ink = img ? img[(y * ATLAS + x) * 4] / 255 : 0;
+    const edge = v < 0.07 || v > 0.93 || u < 0.012 || u > 0.988 ? 1 : 0;
+    data[o] = 238; data[o + 1] = Math.round(255 * Math.max(ink, edge)); data[o + 2] = Math.round(255 * (1 - Math.max(ink, edge)));
+    data[o + 3] = 255;
+  }
+}
+
+let _atlas = null;
+function crowdAtlas() {
+  if (_atlas) return _atlas;
+  const data = new Uint8Array(ATLAS * ATLAS * 4), t = [1, 0, 0];
+  const cell = (x0, y0, w, h, fn, k) => {
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      fn(k, (x + 0.5) / w, (y + 0.5) / h, t);
+      const o = ((y0 + y) * ATLAS + x0 + x) * 4;
+      data[o] = Math.round(255 * Math.min(1, t[0])); data[o + 1] = Math.round(255 * t[1]); data[o + 2] = Math.round(255 * t[2]); data[o + 3] = 255;
+    }
+  };
+  for (let k = 0; k < SHIRT_DESIGNS; k++) cell((k & 3) * 256, (k >> 2) * 128, 256, 128, shirtTexel, k);
+  cell(0, 512, 256, 256, headTexel, 0);
+  cell(256, 512, 256, 256, headTexel, 1);
+  cell(512, 512, 256, 128, (_k, _u, _v, o) => { o[0] = 1; o[1] = 0; o[2] = 0; }, 0);                       // plain
+  cell(512, 640, 256, 128, (_k, u, v, o) => { o[0] = 0.80 + 0.20 * Math.sin(u * 190 + Math.sin(v * 7) * 2.5); o[1] = 0; o[2] = 0; }, 0); // hair
+  for (let k = 0; k < 4; k++) cell(768 + (k & 1) * 128, 512 + (k >> 1) * 128, 128, 128, flagTexel, k);
+  paintBanners(data);
+  const tex = new THREE.DataTexture(data, ATLAS, ATLAS, THREE.RGBAFormat, THREE.UnsignedByteType);
+  tex.name = "Crowd atlas";
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  _atlas = tex;
+  return tex;
+}
+
+// ---------------------------------------------------------------------------
+// Rules shared with people drawn by other modules (walkers, campers)
+// ---------------------------------------------------------------------------
+
+/**
+ * pars : paste after <common> in a vertex shader (call bind(shader) for the uniforms). Gives:
+ *          vec4  crowdNearestCar(vec3 worldPos, float seed)  xyz = nearest car as this person sees it (delayed), w = distance
+ *          vec3  crowdClearMove(vec3 worldPos, float seed, out float gone)  world offset that leaves the clear circles
+ * clear: paste inside main() after <begin_vertex>, where `vec3 crowdWPos` (feet, world) and `float crowdSeed` exist.
+ *          Declares `vec3 crowdMove` (add to the world position) and `float crowdGone` (1 = do not draw: scale to 0).
+ */
+export const CROWD_GLSL = Object.freeze({
+  pars: /* glsl */ `
+#ifndef CROWD_PARS
+#define CROWD_PARS
+uniform vec4 uCrowdCars[4];
+uniform vec4 uCrowdCarVel[4];
+uniform vec4 uCrowdClear[2];
+vec4 crowdNearestCar(vec3 p, float seed) {
+  float delay = 0.08 + 0.34 * fract(seed * 57.31);
+  vec4 best = vec4(0.0, -9999.0, 0.0, 1e5);
+  for (int i = 0; i < 4; i++) {
+    if (uCrowdCars[i].w < 0.0) continue;
+    vec3 c = uCrowdCars[i].xyz - uCrowdCarVel[i].xyz * delay;
+    float d = distance(c, p);
+    if (d < best.w) best = vec4(c, d);
+  }
+  return best;
+}
+vec3 crowdClearMove(vec3 p, float seed, out float gone) {
+  vec3 mv = vec3(0.0);
+  gone = 0.0;
+  for (int i = 0; i < 2; i++) {
+    float r = uCrowdClear[i].z, amt = uCrowdClear[i].w;
+    if (amt < 0.004 || r < 0.05) continue;
+    vec2 d = p.xz - uCrowdClear[i].xy;
+    float l = length(d), reach = r * 3.4;
+    if (l > reach) continue;
+    vec2 dir = l > 0.05 ? d / l : vec2(cos(seed * 40.0), sin(seed * 40.0));
+    float a = smoothstep(0.30 * fract(seed * 91.7), 0.62 + 0.30 * fract(seed * 91.7), amt);
+    // Everybody shifts outward, the nearest the most, so that nobody ends up inside a neighbour.
+    mv.xz += dir * (r * 1.04 * (1.0 - l / reach)) * a;
+    if (l < r && amt > 0.97) gone = max(gone, 1.0 - smoothstep(r * 0.90, r, length(d + mv.xz)));
+  }
+  return mv;
+}
+#endif
+`,
+  clear: /* glsl */ `
+float crowdGone = 0.0;
+vec3 crowdMove = crowdClearMove(crowdWPos, crowdSeed, crowdGone);
+`,
+});
+
+// Flag bits of a person record (kept below 2^24 so that a float32 attribute holds them exactly).
+const F = {
+  MODE: 3, // 0 seat, 1 on their feet at a seat, 2 sits on the ground, 3 on their feet on open ground
+  PERSON: 4, SEAT: 8, LONG_SLEEVE: 16, SHORTS: 32, GLASSES: 64, EARS: 128, CUP: 256, KID: 512, FLAG: 1024, BANNER: 2048,
+  UMBRELLA: 4096, WHEELS: 8192, COVERED: 16384, SMASHED: 32768, PARTNER_LEFT: 65536, PONCHO: 131072, SLIGHT: 262144, RAGLAN: 524288,
+};
+// Head styles: 0 short hair, 1 cap, 2 long hair, 3 bucket hat, 4 beanie, 5 shaved, 6 cap worn backwards, 7 long hair under a cap
+const HEADS = { HAIR: 0, CAP: 1, LONG: 2, HAT: 3, BEANIE: 4, SHAVED: 5, BACKWARDS: 6, LONG_CAP: 7 };
+
+const REC = 20; // floats per record: iA world x y z yaw | iB seed group flags scale | iC shirt trim trousers skin | iD hair u halfLength slopes | iE seat kinds girth hat
+
+const CROWD_VERTEX = /* glsl */ `
+${CROWD_GLSL.pars}
+attribute vec2 aUv;
+attribute vec4 aPart;
+attribute vec4 iA;
+attribute vec4 iB;
+attribute vec4 iC;
+attribute vec4 iD;
+attribute vec4 iE;
+uniform float uWindTime;
+uniform float uCrowdFlagPhase;
+uniform float uCrowdCheer;
+uniform float uFlagMode;
+uniform float uCrowdWet;
+uniform float uCrowdShock;
+uniform float uCrowdNight;
+uniform vec4 uCrowdWave;
+uniform vec4 uCrowdWaveAxis;
+uniform vec4 uCrowdLook;
+uniform vec4 uCrowdZone[2];
+uniform vec4 uCrowdZoneK[2];
+uniform vec4 uCrowdEvac[2];
+uniform vec4 uCrowdRates;
+uniform vec4 uCrowdLod;
+uniform float uCrowdKind;
+varying vec2 vCUv;
+varying vec4 vCPri;
+varying vec4 vCSec;
+
+const float C_THIGH = ${THIGH.toFixed(3)}, C_SHIN = ${SHIN.toFixed(3)}, C_HIP = ${HIP_H.toFixed(3)}, C_WAIST = ${WAIST.toFixed(3)}, C_NECK = ${NECK.toFixed(3)};
+const float C_SHX = ${SH_X.toFixed(3)}, C_SHY = ${SH_Y.toFixed(3)}, C_UARM = ${UARM.toFixed(3)}, C_FARM = ${FARM.toFixed(3)};
+
+vec3 cRx(vec3 v, float a) { float c = cos(a), s = sin(a); return vec3(v.x, v.y * c - v.z * s, v.y * s + v.z * c); }
+vec3 cRy(vec3 v, float a) { float c = cos(a), s = sin(a); return vec3(v.x * c + v.z * s, v.y, -v.x * s + v.z * c); }
+vec3 cRz(vec3 v, float a) { float c = cos(a), s = sin(a); return vec3(v.x * c - v.y * s, v.x * s + v.y * c, v.z); }
+vec3 cUnpack(float f) {
+  float r = floor(f / 65536.0), g = floor((f - r * 65536.0) / 256.0);
+  vec3 c = vec3(r, g, f - r * 65536.0 - g * 256.0) / 255.0;
+  return c * c;
+}
+float cHash(float a, float b) { return fract(sin(a * 12.9898 + b * 78.233) * 43758.5453); }
+
+// The pose of this person now. Arms: raise, open, elbow, twist, as in crowd-life.js.
+vec4 gArmL, gArmR;
+vec3 gHip, gAnkL, gAnkR, gMove;
+vec2 gToe;
+float gBend, gTwist, gRoll, gHeadYaw, gHeadPitch, gTurn, gGone, gKneeOut, gHold, gFilm;
+
+void crowdDrive(float seed, int fl, float scl) {
+  int mode = fl & ${F.MODE};
+  bool openGround = mode >= 2;
+  bool wheels = (fl & ${F.WHEELS}) != 0;
+  bool holder = (fl & ${F.BANNER}) != 0;
+  float t = uWindTime;
+  vec3 wp = iA.xyz;
+  float yaw = iA.w;
+  vec3 fwd = vec3(sin(yaw), 0.0, cos(yaw));
+  vec3 row = vec3(-fwd.z, 0.0, fwd.x);          // the person's right, along the row
+  float h1 = fract(seed * 17.93), h2 = fract(seed * 41.37), h3 = fract(seed * 73.19), h4 = fract(seed * 97.51);
+  float h5 = fract(seed * 131.7), h6 = fract(seed * 171.3), h7 = fract(seed * 211.9), h8 = fract(seed * 257.3);
+  float cheer = max(uCrowdCheer, 0.0), hush = clamp(-uCrowdCheer, 0.0, 1.0);
+
+  // ---- Cars: where to look, and how exciting it is. Each person sees them a little late.
+  float delay = 0.10 + 0.35 * h1, passing = 0.0, best = 0.0, wSum = 1e-5;
+  vec3 look = vec3(0.0);
+  vec3 eye = wp + vec3(0.0, 1.25, 0.0);
+  for (int i = 0; i < 4; i++) {
+    vec3 v = uCrowdCarVel[i].xyz, d = uCrowdCars[i].xyz + vec3(0.0, 0.6, 0.0) - v * delay - eye;   // unused cars are far below the ground
+    float dist = max(length(d), 1.0), closing = -dot(d, v) / dist;
+    float near = 1.0 - smoothstep(16.0, 88.0, dist - clamp(closing, -22.0, 60.0));
+    float loud = smoothstep(3.0, 24.0, uCrowdCars[i].w);
+    float s = near * (0.30 + 0.70 * loud);
+    float w = s * s * s * s;
+    look += d / dist * w;
+    wSum += w;
+    best = max(best, s);
+    passing = max(passing, near * loud);
+  }
+  look /= wSum;
+
+  // ---- Fright: two zones that spread outward; duck first, then get away along the row.
+  float duck = 0.0, run = 0.0, afraid = 0.0, shift = 0.0, side = 1.0, away = 1.0;
+  for (int i = 0; i < 2; i++) {
+    vec4 P = uCrowdZone[i], K = uCrowdZoneK[i];   // K: amount, age (s), speed of going back
+    vec3 rel = wp - P.xyz;
+    float d = length(rel.xz), du = dot(rel, row), perp = abs(dot(rel, fwd));
+    float in1 = (1.0 - smoothstep(P.w * 0.55, P.w, d)) * min(K.x, 1.0);
+    float a = K.y - d / 17.0 - 0.08 - 0.32 * h1;
+    float f0 = 0.60 + 0.55 * h2, f1 = f0 + 1.2 + 0.7 * h3;
+    float out1 = smoothstep(f0, f1, a);
+    duck = max(duck, in1 * smoothstep(0.0, 0.20, a) * (1.0 - smoothstep(f0 - 0.05, f0 + 0.45, a)));
+    float S = max(P.w, 6.0), s = min(S * 0.30, 7.0) * max(1.0 - abs(du) / S, 0.0) * (1.0 - smoothstep(4.0, 11.0, perp)) * in1 * out1;
+    side = s > shift ? (du >= 0.0 ? 1.0 : -1.0) : side;
+    shift = max(shift, s);
+    run = max(run, in1 * smoothstep(f0, f0 + 0.25, a) * (1.0 - smoothstep(f1 - 0.3, f1, a)) * smoothstep(0.15, 0.8, s / max(out1, 0.05)));
+    float back = K.z * out1 * smoothstep(0.2, 0.9, s);
+    away = back > run ? -1.0 : away;
+    run = max(run, back);
+    afraid = max(afraid, in1 * smoothstep(0.0, 0.2, a));
+  }
+  // ---- Circles that must be empty (a car is coming, or the seats are gone). Everybody in the row
+  // shifts, the nearest the most, so that nobody ends up inside a neighbour.
+  float inside = 0.0;
+  for (int i = 0; i < 4; i++) {
+    vec4 C = i < 2 ? uCrowdClear[i] : uCrowdEvac[i - 2];
+    vec2 rel = wp.xz - C.xy;
+    float du = dot(rel, row.xz), perp = dot(rel, fwd.xz), rr = sqrt(max(C.z * C.z - perp * perp, 1e-4)), S = 3.4 * rr + 0.5, l = abs(du);
+    float on = step(0.004, C.w) * step(0.1, rr);
+    float a = smoothstep(0.20 * h1, 0.68 + 0.30 * h1, C.w);
+    float full = (rr * 1.05 + 0.2) * max(1.0 - l / S, 0.0) * on, s = full * a;
+    side = s > shift ? (du >= 0.0 ? 1.0 : -1.0) : side;
+    shift = max(shift, s);
+    float rate = uCrowdRates[i];
+    float m = min(abs(rate) * 1.4, 1.0) * smoothstep(0.2, 0.9, full) * (1.0 - abs(a * 2.0 - 1.0) * 0.6);
+    away = m > run ? (rate >= 0.0 ? 1.0 : -1.0) : away;
+    run = max(run, m);
+    afraid = max(afraid, on * C.w * (1.0 - smoothstep(rr, rr * 2.4, l)) * 0.7);
+    inside = max(inside, on * step(l, rr) * smoothstep(0.93, 1.0, C.w) * (1.0 - smoothstep(rr * 0.86, rr * 0.97, l + shift)));
+  }
+  gMove = row * side * shift;
+  gGone = inside;
+  float su = floor(iD.w / 4096.0), so = iD.w - su * 4096.0;
+  su = su / 2047.5 - 1.0; so = so / 2047.5 - 1.0; // slope of open ground along the row, and going away from the track
+  if (openGround) {
+    gMove += -fwd * shift * 0.30;
+    gMove.y = side * shift * su + shift * 0.30 * so;
+  }
+  // Past the end of the row they have left.
+  gGone = max(gGone, smoothstep(0.0, 0.7, abs(iD.y + side * shift) - iD.z) * step(0.3, shift));
+  run = clamp(run, 0.0, 1.0);
+
+  // ---- Shock and hush
+  float shock = clamp(uCrowdShock, 0.0, 1.2) * (0.75 + 0.5 * h8) * (1.0 - duck);
+  shock = max(shock, hush * 0.55 * step(h8, 0.55));
+  float still = max(hush, clamp(shock * 1.3, 0.0, 1.0));
+
+  // ---- Stadium wave (main stand)
+  vec2 wr = wp.xz - uCrowdWaveAxis.xy;
+  float along = dot(wr, uCrowdWaveAxis.zw), lat = dot(wr, vec2(-uCrowdWaveAxis.w, uCrowdWaveAxis.z));
+  float wd = (along - uCrowdWave.x) / max(uCrowdWave.w, 0.5);
+  float wave = clamp(uCrowdWave.y, 0.0, 1.0) * step(abs(along), uCrowdWave.z + 1.0) * step(-2.0, lat) * step(lat, 23.0)
+    * exp(-wd * wd) * (0.85 + 0.3 * h7) * (1.0 - afraid) * (openGround ? 0.0 : 1.0);
+
+  // ---- What people do when nothing forces them. Some talk, eat or look at a phone even while cars pass.
+  float ep = t / (8.0 + 6.0 * h2) + h3 * 11.0, ef = fract(ep), eh = cHash(floor(ep), seed);
+  float env = smoothstep(0.0, 0.09, ef) * (1.0 - smoothstep(0.91, 1.0, ef));
+  float cEp = t / 11.0 + iB.y * 9.0, cf = fract(cEp);     // friends share iB.y, so they talk to each other
+  float chatWindow = step(cHash(floor(cEp), iB.y), 0.24) * smoothstep(0.0, 0.07, cf) * (1.0 - smoothstep(0.93, 1.0, cf));
+  float busy = step(eh, 0.20) * env;
+  float up = passing * step(0.36, fract(eh * 91.3)), quiet = (1.0 - clamp(cheer * 1.3, 0.0, 1.0)) * (1.0 - still) * (1.0 - afraid) * (1.0 - wave);
+  busy *= (1.0 - up) * quiet;
+  chatWindow *= (1.0 - passing * step(0.30, h5)) * quiet;
+  float phoneLow = busy * step(0.10, eh), eat = busy * step(eh, 0.10);
+  if ((fl & ${F.CUP}) != 0) { eat = max(eat, busy); phoneLow = 0.0; }
+
+  // ---- Excitement
+  float party = uFlagMode > 2.5 ? 0.35 : 0.0, yellow = uFlagMode > 1.5 && uFlagMode < 2.5 ? 0.5 : 1.0;
+  float excite = (passing * (0.52 + 0.10 * sin(t * 0.21 + h5 * 6.3)) * (1.0 - 0.6 * max(busy, chatWindow)) + cheer * 0.95 + party) * (1.0 - still) * (1.0 - afraid) * yellow;
+  float act = smoothstep(0.26 + 0.56 * h5, 0.46 + 0.56 * h5, excite);
+  float eager = h4 * 0.95 + (mode == 2 ? 0.22 : 0.0);
+  float seatRise = mode == 1 || mode == 3 ? 1.0 : 0.0;
+  seatRise = max(seatRise, smoothstep(0.12 + eager, 0.36 + eager, passing * 0.55 * yellow * (1.0 - still) + cheer * 0.85));
+  seatRise = max(seatRise, smoothstep(0.15, 0.55, wave));
+  seatRise = max(seatRise, smoothstep(0.18, 0.60, shock + 0.35 * hush) * step(h6, 0.60));
+  float crouch = duck;
+  seatRise = max(seatRise, max(run, step(0.25, shift) * smoothstep(0.25, 0.7, shift)));
+  if (wheels) { seatRise = 0.0; act *= 0.8; }
+  float flagAction = (fl & ${F.FLAG}) != 0 ? (1.0 - still * 0.75) * (1.0 - afraid) : 0.0;
+  if (flagAction > 0.0) seatRise = max(seatRise, smoothstep(0.1, 0.3, excite));
+  if (holder) seatRise = 1.0;
+
+  // ---- Where to look
+  float onCar = smoothstep(0.03, 0.22, best) * (1.0 - max(max(busy, chatWindow) , 0.0));
+  float bodyYaw = yaw + (h7 - 0.5) * (mode == 0 ? 0.16 : 0.5);
+  vec3 dl = cRy(look, -bodyYaw);
+  float idleYaw = 0.42 * sin(t * (0.13 + 0.12 * h1) + h2 * 40.0) + 0.16 * sin(t * 0.61 + h6 * 30.0), idlePitch = 0.10;
+  float carYaw = atan(dl.x, dl.z), carPitch = -atan(dl.y, length(dl.xz) + 1e-4);
+  float behind = 1.0 - smoothstep(2.0, 2.7, abs(carYaw));
+  float ly = mix(idleYaw, carYaw + (h7 - 0.5) * 0.10, onCar * behind), lp = mix(idlePitch, carPitch, onCar * behind);
+  // A crash holds everybody's eyes.
+  float stare = uCrowdLook.w * max(still, afraid) * (1.0 - run * 0.7) * step(0.08, h3);
+  if (stare > 0.003) {
+    vec3 cl = cRy(uCrowdLook.xyz - eye - gMove, -bodyYaw);
+    ly = mix(ly, atan(cl.x, cl.z), stare); lp = mix(lp, -atan(cl.y, length(cl.xz) + 0.5), stare);
+  }
+  float partner = (fl & ${F.PARTNER_LEFT}) != 0 ? 1.0 : -1.0;
+  ly = mix(ly, partner * 1.12, chatWindow); lp = mix(lp, 0.05 + 0.05 * sin(t * 2.3 + h1 * 9.0), chatWindow);
+  ly = mix(ly, (h7 - 0.5) * 0.3, phoneLow); lp = mix(lp, 0.62, phoneLow);
+  ly = clamp(ly, -1.9, 1.9);
+
+  // ---- Trunk and legs. One set of numbers from sitting to standing, so that people get up.
+  float hipSit = mode == 2 || mode == 3 ? 0.115 : (wheels ? 0.555 : 0.535) / scl;
+  float zStand = openGround ? 0.0 : 0.27 / scl, ground = openGround ? 1.0 : 0.0;
+  float rising = sin(seatRise * 3.14159);
+  float sway = sin(t * (0.45 + 0.4 * h1) + h2 * 20.0) * (1.0 - 0.7 * still);
+  float bounce = act * seatRise * (0.5 + 0.5 * sin(t * (7.0 + 2.0 * h1) + h2 * 6.28)) * smoothstep(0.5, 1.1, excite);
+  float legs = 0.845 - 0.030 * h5 - 0.045 * bounce;
+  gHip = mix(vec3(0.0, hipSit, openGround ? -0.02 : -0.045 / scl), vec3(0.016 * sway, legs, zStand), seatRise);
+  gHip.y = mix(gHip.y, mix(gHip.y, 0.46, seatRise), crouch);
+  float ankleY = 0.07, reach = mix(max(ankleY, hipSit - 0.46), ankleY, max(seatRise, ground));
+  float apart = mix(0.085 + 0.055 * h6, 0.088 + 0.02 * h8, seatRise);
+  float zFoot = mix(openGround ? 0.50 : (wheels ? 0.40 : 0.335 + 0.05 * h4) / scl, zStand + 0.01, seatRise);
+  gAnkL = vec3(apart, reach, zFoot);
+  gAnkR = vec3(-apart, reach, zFoot + (h4 - 0.5) * mix(0.10, 0.07, seatRise));
+  gToe = vec2(0.0);
+  gKneeOut = mix(openGround ? 0.35 : 0.22 + 0.25 * h6, 0.12, seatRise);
+  float lean = mix(openGround ? 0.10 + 0.25 * h7 : h7 < 0.35 ? 0.34 : h7 < 0.75 ? 0.06 : -0.10, 0.02 + 0.05 * h7, seatRise);
+  float elbowsOnKnees = !openGround && h7 < 0.35 && !wheels ? 1.0 - seatRise : 0.0;
+  gBend = lean + 0.45 * rising * (openGround ? 1.3 : 1.0) + 0.012 * sin(t * 1.6 + h1 * 6.28);
+  gTwist = clamp(ly * mix(0.30, 0.42, seatRise), -0.62, 0.62);
+  gRoll = 0.022 * sway * (1.0 + seatRise) - gHip.x * 0.6;
+  gTurn = clamp(ly, -1.2, 1.2) * 0.28 * seatRise * (openGround ? 1.5 : 1.0);
+
+  // ---- Arms at rest
+  float v = 0.12 * sin(h8 * 50.0);
+  vec4 sitL = vec4(0.62 + v, 0.10, 0.80, 0.30), sitR = vec4(0.62 - v, 0.10, 0.80, 0.30);
+  if (openGround) { sitL = h6 < 0.5 ? vec4(0.95, 0.10, 0.55, 0.45) : vec4(-0.75, 0.22, 0.05, 0.0); sitR = h6 < 0.72 ? vec4(0.90, 0.10, 0.70, 0.45) : vec4(-0.75, 0.22, 0.05, 0.0); }
+  else { sitL = mix(sitL, vec4(0.62, 0.02, 1.10, 0.55), elbowsOnKnees); sitR = mix(sitR, vec4(0.62, 0.02, 1.10, 0.55), elbowsOnKnees); }
+  vec4 crossed = vec4(0.56, 0.06, 1.66, 1.20);
+  if (h6 > 0.80 && !openGround) { sitL = crossed; sitR = crossed + vec4(0.13, 0.0, 0.05, 0.05); }
+  vec4 stdL = vec4(0.04 + v * 0.5, 0.10, 0.22, 0.15), stdR = vec4(0.04 - v * 0.5, 0.10, 0.22, 0.15);
+  if (h8 < 0.30) { stdL = crossed; stdR = crossed + vec4(0.13, 0.0, 0.05, 0.05); }
+  else if (h8 < 0.52) { stdL = vec4(-0.12, 0.30, 0.95, 0.50); stdR = stdL; }        // hands in pockets
+  else if (h8 < 0.62) { stdL = vec4(-0.10, 0.72, 1.60, 1.05); stdR = vec4(0.03, 0.10, 0.20, 0.1); }  // one hand on the hip
+  gArmL = mix(sitL, stdL, seatRise);
+  gArmR = mix(sitR, stdR, seatRise);
+  gFilm = 0.0;
+
+  // ---- Small habits
+  float talk = sin(t * 3.1 + h1 * 20.0) * 0.5 + 0.5;
+  gArmR = mix(gArmR, vec4(0.75, 0.15, 1.35 - 0.5 * talk, 0.10), chatWindow * step(0.45, h2) * 0.9);
+  gArmL = mix(gArmL, vec4(0.55, 0.02, 1.52, 0.52), phoneLow);
+  gArmR = mix(gArmR, vec4(0.60, 0.02, 1.48, 0.46), phoneLow);
+  if ((fl & ${F.CUP}) != 0) gArmR = mix(gArmR, vec4(0.42, 0.10, 1.38, 0.35), 1.0 - max(act, still * 0.5));
+  float sip = smoothstep(0.35, 0.8, sin(t * 0.9 + h4 * 20.0));
+  gArmR = mix(gArmR, mix(vec4(0.55, 0.08, 1.45, 0.45), vec4(1.18, 0.04, 2.15, 0.52), sip), eat);
+  lp -= 0.10 * eat * sip;
+
+  // ---- Joy: clap, both arms up, fist, filming, pointing. The choice lasts a few seconds.
+  float jp = t / (4.5 + 3.0 * h6) + h1 * 7.0, jf = fract(jp), jh = cHash(floor(jp) + 31.0, seed);
+  float jenv = act * smoothstep(0.0, 0.10, jf) * (1.0 - smoothstep(0.92, 1.0, jf));
+  float beat = sin(t * 9.5 * (0.88 + 0.24 * h2) + h3 * 6.28), pump = sin(t * (6.0 + 2.0 * h1) + h2 * 6.28);
+  vec4 aL = vec4(1.02, 0.02, 1.55, 0.40 + 0.15 * beat), aR = aL;
+  if (jh > 0.74) {
+    if (jh < 0.90) { aL = vec4(1.22, 0.0, 1.45, 0.62); aR = vec4(1.42, 0.0, 1.12, 0.38); gFilm = jenv; }
+    else { aL = gArmL; aR = vec4(1.50, clamp(gTwist + gTurn - ly, -0.5, 1.2), 0.08, 0.0); }
+  } else if (jh > 0.36) {
+    float hi = mix(0.62, 1.0, seatRise);
+    if (jh < 0.58) { aL = vec4(2.72 * hi + 0.14 * pump, 0.40, 0.32 + 0.12 * pump, 0.0); aR = vec4(2.72 * hi - 0.10 * pump, 0.40, 0.32 - 0.12 * pump, 0.0); }
+    else { aR = vec4(2.25 + 0.40 * pump, 0.14, 1.35 - 0.85 * max(pump, 0.0), 0.2); aL = vec4(0.7, 0.10, 1.6, 0.4); }
+  }
+  gArmL = mix(gArmL, aL, jenv);
+  gArmR = mix(gArmR, aR, jenv);
+  gArmL = mix(gArmL, vec4(2.85, 0.30, 0.18, 0.0), smoothstep(0.1, 0.7, wave));
+  gArmR = mix(gArmR, vec4(2.85, 0.30, 0.18, 0.0), smoothstep(0.1, 0.7, wave));
+  if (flagAction > 0.0) {
+    float wv = sin(uCrowdFlagPhase * 2.4 + h2 * 6.28);
+    gArmR = mix(gArmR, mix(vec4(0.90, 0.15, 1.10, 0.20), vec4(2.35 + 0.22 * wv, 0.20 + 0.34 * wv, 0.42, 0.0), smoothstep(0.05, 0.4, excite)), flagAction);
+  }
+  gHold = 1.0 - smoothstep(0.1, 0.4, afraid);        // flags and banners are dropped when there is danger
+  if (holder) {
+    float high = smoothstep(0.10, 0.45, excite + 0.18 * sin(t * 0.23 + h1 * 20.0)) * (1.0 - still), b1 = 0.05 * sin(t * 1.7 + h2 * 6.28);
+    vec4 grip = mix(vec4(1.15 + b1, 0.12, 1.25, 0.0), vec4(2.72 + b1, 0.10, 0.36, 0.0), high);
+    gArmL = mix(gArmL, grip, gHold); gArmR = mix(gArmR, grip, gHold);
+    float free = 1.0 - gHold;
+    gTwist *= free; gTurn *= free; gRoll *= free; gBend = mix(gBend, 0.02, gHold); gHip.x *= free; bodyYaw = mix(bodyYaw, yaw, gHold);
+  }
+  float rainy = (fl & ${F.UMBRELLA}) != 0 ? smoothstep(0.25, 0.45, uCrowdWet) * (1.0 - afraid) : 0.0;
+  gArmR = mix(gArmR, vec4(0.78, 0.04, 1.72, 0.30), rainy);
+
+  // ---- Horror: hands to the head or the mouth, a pointing arm, or just frozen.
+  float g1 = smoothstep(0.16, 0.50, shock) * (holder ? 0.0 : 1.0) * (1.0 - rainy);
+  if (h7 < 0.17) { gArmL = mix(gArmL, vec4(2.25, 0.95, 2.15, 0.35), g1); gArmR = mix(gArmR, vec4(2.30, 0.95, 2.12, 0.35), g1); }
+  else if (h7 < 0.37) { gArmR = mix(gArmR, vec4(1.12, 0.0, 2.36, 0.56), g1); gArmL = mix(gArmL, h1 < 0.4 ? vec4(1.08, 0.0, 2.38, 0.60) : vec4(0.50, 0.04, 1.70, 1.15), g1); }
+  else if (h7 < 0.43) gArmR = mix(gArmR, vec4(1.45, clamp(gTwist + gTurn - ly, -0.5, 1.2), 0.10, 0.0), g1);
+  gBend -= 0.10 * g1 * step(0.3, uCrowdShock);
+
+  // ---- Duck, then go.
+  vec4 coverHead = vec4(2.15, 0.30, 1.95, 0.60);
+  gArmL = mix(gArmL, coverHead, crouch); gArmR = mix(gArmR, coverHead, crouch);
+  gBend = mix(gBend, mix(0.95, 0.75, seatRise), crouch);
+  lp = mix(lp, 0.45, crouch); ly *= 1.0 - 0.7 * crouch;
+  if (run > 0.01 && !wheels) {
+    float ph = t * 14.0 + seed * 40.0, s1 = sin(ph), c1 = cos(ph);
+    float stride = 0.34 * run;
+    gAnkL.z = mix(gAnkL.z, zStand + stride * s1, run); gAnkR.z = mix(gAnkR.z, zStand - stride * s1, run);
+    gAnkL.y += 0.17 * run * max(c1, 0.0); gAnkR.y += 0.17 * run * max(-c1, 0.0);
+    gToe = vec2(max(-s1, 0.0), max(s1, 0.0)) * 0.7 * run;
+    gHip.y -= 0.035 * run * (1.0 + 0.5 * cos(ph * 2.0));
+    gArmL = mix(gArmL, vec4(-0.55 * s1, 0.12, 1.45, 0.25), run); gArmR = mix(gArmR, vec4(0.55 * s1, 0.12, 1.45, 0.25), run);
+    gBend = mix(gBend, 0.26, run);
+    gTurn = mix(gTurn, -side * away * 1.32, run);
+    gTwist *= 1.0 - run;
+    ly = mix(ly, 0.0, run); lp = mix(lp, 0.1, run);
+  }
+  if (mode >= 2) {                                  // feet follow the slope
+    float down = -so * zFoot * (1.0 - seatRise);
+    gAnkL.y += down + su * -gAnkL.x; gAnkR.y += down + su * -gAnkR.x;
+  }
+  gHeadYaw = clamp(ly - gTwist - gTurn, -1.15, 1.15);
+  gHeadPitch = clamp(lp - gBend * 0.85, -0.85, 0.85);
+  gTurn += bodyYaw - yaw;
+}
+
+mat3 cMx(float a) { float c = cos(a), s = sin(a); return mat3(1.0, 0.0, 0.0, 0.0, c, s, 0.0, -s, c); }
+mat3 cMy(float a) { float c = cos(a), s = sin(a); return mat3(c, 0.0, -s, 0.0, 1.0, 0.0, s, 0.0, c); }
+mat3 cMz(float a) { float c = cos(a), s = sin(a); return mat3(c, s, 0.0, -s, c, 0.0, 0.0, 0.0, 1.0); }
+
+vec3 slotColor(int slot, int fl, int kinds, out vec3 sec) {
+  vec3 shirt = cUnpack(iC.x), trim = cUnpack(iC.y), hair = cUnpack(iD.x), skin = cUnpack(iC.w);
+  int head = (kinds >> 6) & 7;
+  float wetCoat = (fl & ${F.PONCHO}) != 0 ? smoothstep(0.25, 0.5, uCrowdWet) : 0.0;
+  vec3 coat = fract(iB.x * 311.7) < 0.45 ? vec3(0.62, 0.70, 0.76) : fract(iB.x * 311.7) < 0.75 ? vec3(0.72, 0.52, 0.06) : vec3(0.10, 0.22, 0.46);
+  sec = shirt;
+  if (slot == ${SL.SHIRT}) { sec = mix(trim, coat * 0.85, wetCoat); return mix(shirt, coat, wetCoat); }
+  if (slot == ${SL.SLEEVE}) return mix((fl & ${F.RAGLAN}) != 0 ? trim : shirt, coat, wetCoat);
+  if (slot == ${SL.FOREARM}) { vec3 c = (fl & ${F.LONG_SLEEVE}) != 0 ? ((fl & ${F.RAGLAN}) != 0 ? trim : shirt) : skin; return mix(c, coat, wetCoat); }
+  if (slot == ${SL.HAND} || slot == ${SL.SKIN}) return skin;
+  if (slot == ${SL.HAIR}) return mix(hair, coat, wetCoat);
+  if (slot == ${SL.HEAD}) { sec = head == ${HEADS.SHAVED} ? skin * 0.82 : hair; return skin; }
+  if (slot == ${SL.HAT}) { vec3 c = head == ${HEADS.SHAVED} ? skin * 0.94 : head == ${HEADS.HAIR} || head == ${HEADS.LONG} ? hair : cUnpack(iE.w); return mix(c, coat, wetCoat); }
+  if (slot == ${SL.THIGH}) return cUnpack(iC.z);
+  if (slot == ${SL.SHIN}) return (fl & ${F.SHORTS}) != 0 ? skin : cUnpack(iC.z);
+  if (slot == ${SL.SHOE}) return fract(iB.x * 61.7) < 0.45 ? vec3(0.55, 0.55, 0.53) : fract(iB.x * 61.7) < 0.7 ? vec3(0.16, 0.09, 0.05) : vec3(0.02, 0.02, 0.025);
+  if (slot == ${SL.SEAT}) return cUnpack(iE.x);
+  if (slot == ${SL.TRIM}) return mix(cUnpack(iE.w) * 0.8, coat, wetCoat);
+  if (slot == ${SL.CUP}) return fract(iB.x * 77.1) < 0.5 ? vec3(0.62, 0.60, 0.55) : vec3(0.45, 0.05, 0.04);
+  if (slot == ${SL.CLOTH} || slot == ${SL.BANNER}) { sec = trim; return shirt; }
+  if (slot == ${SL.GORE}) return fract(iB.x * 7.7) < 0.5 ? trim : shirt;
+  if (slot == ${SL.STEEL}) return vec3(0.42, 0.44, 0.47);
+  if (slot == ${SL.SCREEN}) return vec3(0.35, 0.52, 0.80);
+  if (slot == ${SL.PHONE} || slot == ${SL.GLASS}) return vec3(0.012, 0.013, 0.016);
+  return vec3(0.035, 0.037, 0.042);
+}
+
+float cHas(int fl, int bit) { return (fl & bit) != 0 ? 1.0 : 0.0; }
+
+void crowdVertex(out vec3 oPos, out vec3 oNrm) {
+  oPos = iA.xyz; oNrm = vec3(0.0, 1.0, 0.0);
+  vCUv = vec2(0.625, 0.5625); vCPri = vec4(0.0); vCSec = vec4(0.0);
+  float seed = iB.x, scl = iB.w, w = aPart.y;
+  int fl = int(iB.z + 0.5), kinds = int(iE.y + 0.5), head = (kinds >> 6) & 7;
+  int chain = int(aPart.x + 0.5), slot = int(aPart.z + 0.5), vis = int(aPart.w + 0.5);
+
+  // ---- Detail level of this person. The change-over distance differs per person, so a stand never changes at once.
+  vec3 toCam = cameraPosition - (iA.xyz + vec3(0.0, 0.8, 0.0));
+  float dCam = length(toCam), nearR = uCrowdLod.x * (0.86 + 0.14 * fract(seed * 73.1)), midR = uCrowdLod.y * (0.84 + 0.16 * fract(seed * 37.7));
+  bool show = uCrowdKind < 0.5 ? dCam < nearR : uCrowdKind < 1.5 ? dCam >= nearR && dCam < midR : uCrowdKind < 2.5 ? dCam >= midR : dCam < uCrowdLod.z;
+  show = show && ((fl & ${F.SMASHED}) == 0 || (vis != ${VIS.SEAT} && uCrowdEvac[0].w + uCrowdEvac[1].w > 0.02));
+  // Parts that this person does not have: hats, hair, glasses, things in the hand, the seat.
+  bool visor = head == ${HEADS.CAP} || head == ${HEADS.BACKWARDS} || head == ${HEADS.LONG_CAP};
+  bool longHair = head == ${HEADS.LONG} || head == ${HEADS.LONG_CAP};
+  show = show && (vis == ${VIS.PROP} || (fl & (vis == ${VIS.SEAT} ? ${F.SEAT} : ${F.PERSON})) != 0);
+  show = show && (vis != ${VIS.DOME} || head != ${HEADS.SHAVED}) && (vis != ${VIS.VISOR} || visor) && (vis != ${VIS.BRIM} || head == ${HEADS.HAT}) && (vis != ${VIS.LONG_HAIR} || longHair);
+  show = show && (vis != ${VIS.GLASSES} || (fl & ${F.GLASSES}) != 0) && (vis != ${VIS.EARS} || (fl & ${F.EARS}) != 0) && (vis != ${VIS.CUP} || (fl & ${F.CUP}) != 0) && (vis != ${VIS.PHONE} || (fl & ${F.CUP}) == 0);
+
+  if (show) {
+    vec3 sec, pri = slotColor(slot, fl, kinds, sec);
+    float ao = 1.0, glow = 0.0, hgt = 1.0;
+    vec3 p = position, n = normal, q = p, m = n;
+    float su = floor(iD.w / 4096.0), so = iD.w - su * 4096.0;
+    su = su / 2047.5 - 1.0; so = so / 2047.5 - 1.0;
+    vec2 flagUv = vec2(0.75 + 0.125 * (float((kinds >> 4) & 1) + aUv.x), 0.5 + 0.125 * (float((kinds >> 5) & 1) + aUv.y));
+
+    if (chain == ${CH.SEAT}) {
+      ao = mix(0.42, 1.0, smoothstep(0.05, 0.85, p.y)) * ((fl & ${F.PERSON}) != 0 ? 0.72 : 1.0);
+      mat3 Y = cMy(iA.w);
+      oPos = iA.xyz + Y * p; oNrm = Y * n;
+    } else if (chain == ${CH.BLANKET}) {
+      p.y += -p.x * su - p.z * so;
+      mat3 Y = cMy(iA.w);
+      oPos = iA.xyz + Y * p; oNrm = normalize(Y * vec3(su, 1.0, so));
+      vCUv = (vec2(((kinds >> 5) & 1) != 0 ? 3.0 : 1.0, 0.5) + vec2(0.03 + aUv.x * 0.94, 0.02 + aUv.y * 0.46)) * 0.25;   // tartan or stripes
+    } else {
+      crowdDrive(seed, fl, scl);
+      float girth = iE.z, kid = cHas(fl, ${F.KID}), slight = cHas(fl, ${F.SLIGHT});
+      // The skeleton, once. sg: this vertex belongs to the left (+1) or the right (-1) side.
+      float sg = chain == ${CH.ARM_L} || chain == ${CH.LEG_L} || chain == ${CH.FOOT_L} || chain == ${CH.BANNER} ? 1.0 : -1.0;
+      vec4 arm = sg > 0.0 ? gArmL : gArmR;
+      mat3 C = cMy(gTwist) * cMx(gBend) * cMz(gRoll);
+      vec3 co = gHip + vec3(0.0, C_HIP + C_WAIST, 0.0);
+      vec3 sh = vec3(sg * C_SHX * (1.0 - 0.09 * slight + 0.12 * girth * (1.0 - slight)), C_SHY, 0.0);
+      mat3 UA = C * (cMx(-arm.x) * cMz(sg * arm.y) * cMy(-sg * arm.w));
+      mat3 FA = UA * cMx(-arm.z);
+      vec3 shoulder = co + C * sh, elbow = shoulder - UA[1] * C_UARM, hand = elbow + FA[1] * ${(HAND_Y + UARM).toFixed(3)};
+      mat3 HM = C * (cMy(gHeadYaw) * cMx(gHeadPitch));
+      vec3 neck = co + C * vec3(0.0, C_NECK, 0.0);
+      // Hip and ankle are given; the knee goes where two bones of fixed length put it.
+      vec3 H = gHip + vec3(sg * ${HIP_X}, 0.0, 0.0), A = sg > 0.0 ? gAnkL : gAnkR, d = A - H, ax = normalize(d);
+      float l2 = C_SHIN - 0.07, L = clamp(length(d), 0.14, (C_THIGH + l2) * 0.998);
+      float ck = clamp((C_THIGH * C_THIGH + L * L - l2 * l2) / (2.0 * C_THIGH * L), -1.0, 1.0);
+      vec3 want = vec3(sg * gKneeOut, 0.55, 1.0), kd = normalize(want - ax * dot(want, ax));
+      vec3 K = H + ax * (C_THIGH * ck) + kd * (C_THIGH * sqrt(1.0 - ck * ck)), E = H + ax * L;
+      mat3 YW = cMy(iA.w + (chain == ${CH.CHAIR} ? 0.0 : gTurn));
+      float size = scl * (1.0 - gGone);
+#ifdef CROWD_FAR
+      // Joints first, then a ribbon that faces the camera.
+      float tk = p.y, turned = 0.0;
+      vec3 j = p, axis = vec3(0.0, 1.0, 0.0);
+      if (chain == ${CH.TORSO}) {
+        vec3 top = co + C * vec3(0.0, 0.47, 0.0);
+        j = tk < 0.5 ? gHip - vec3(0.0, 0.05, 0.0) : tk < 1.5 ? co + C * vec3(0.0, 0.385, 0.0) : top; axis = top - gHip; turned = 1.0;
+        p.x *= 1.0 + 0.5 * max(girth, 0.0);
+      } else if (chain == ${CH.HEAD}) {
+        axis = HM * vec3(0.0, 1.0, 0.03);
+        j = neck + axis * (tk < 0.5 ? -0.03 : tk < 1.5 ? 0.165 : 0.27);
+        p.x *= (1.0 + 0.25 * kid) * (slot == ${SL.HAT} && head == ${HEADS.HAT} ? 1.45 : 1.0);
+      } else if (chain == ${CH.LEG_L}) {
+        // Both legs in one ribbon: the left knee and the middle of the feet.
+        vec3 foot = (gAnkL + gAnkR) * 0.5 - vec3(0.0, 0.05, 0.0);
+        j = tk < 0.5 ? gHip : tk < 1.5 ? vec3(0.0, K.y, K.z) : foot; axis = foot - gHip;
+        p.x += tk > 1.5 ? sign(p.x) * 0.45 * abs(gAnkL.z - gAnkR.z) : 0.0;
+        if (slot == ${SL.SHOE}) pri = mix(pri, (fl & ${F.SHORTS}) != 0 ? cUnpack(iC.w) : cUnpack(iC.z), 0.7);
+      } else { j = tk < 0.5 ? shoulder : tk < 1.5 ? elbow : hand; axis = hand - shoulder; }
+      vec3 view = toCam / max(dCam, 0.1), wide = normalize(cross(YW * axis, view) + vec3(1e-5, 0.0, 0.0));
+      // Bodies are deeper than they are flat: about 0.65 of their width from the side.
+      turned = mix(1.0, mix(0.66, 1.0, abs(dot(wide, YW[0]))), turned);
+      oPos = iA.xyz + gMove + (YW * j + wide * p.x * turned) * size;
+      oNrm = normalize(view * 0.70 + vec3(0.0, 0.34, 0.0) + wide * sign(p.x) * 0.42 + YW[2] * 0.35);
+      if (slot == ${SL.SHIRT}) pri = mix(pri, sec, 0.20);
+      if (slot == ${SL.HAT} && head == ${HEADS.SHAVED}) pri = cUnpack(iC.w);
+      hgt = j.y;
+#else
+      if (chain == ${CH.TORSO}) {
+        float b1 = (p.y - 0.08) / 0.13, b2 = (p.y + 0.04) / 0.09, b3 = (p.y - 0.29) / 0.07;
+        float waist = exp(-b1 * b1), hips = exp(-b2 * b2), bust = exp(-b3 * b3), top = smoothstep(0.20, 0.40, p.y);
+        p.x *= 1.0 + girth * (0.55 * waist + 0.25) - slight * (0.13 * waist + 0.10 * top - 0.05 * hips);
+        p.z *= 1.0 + girth * 0.35;
+        p.z *= p.z > 0.0 ? 1.0 + 1.9 * max(girth, 0.0) * waist + slight * (1.0 - kid) * 0.20 * bust : 1.0;
+        q = mix(gHip + vec3(0.0, C_HIP, 0.0) + p, co + C * (p - vec3(0.0, C_WAIST, 0.0)), w);
+        m = mix(n, C * n, w);
+        float k = float(kinds & 15);
+        if (slot == ${SL.SHIRT} && ((fl & ${F.PONCHO}) == 0 || uCrowdWet < 0.35)) vCUv = (vec2(mod(k, 4.0), floor(k / 4.0) * 0.5) + vec2(0.012 + aUv.x * 0.976, 0.02 + aUv.y * 0.46)) * 0.25;
+        ao = 0.90 - 0.18 * (1.0 - abs(n.z)) * (1.0 - top);
+      } else if (chain == ${CH.HEAD}) {
+        if (head == ${HEADS.BACKWARDS} && vis == ${VIS.VISOR}) { p.xz = -p.xz; p.y -= 0.045; n.xz = -n.xz; }
+        if ((vis == ${VIS.DOME} || vis == ${VIS.CROWN}) && (head == ${HEADS.HAIR} || head == ${HEADS.LONG})) { p.xz *= 0.972; p.y += 0.014 * step(0.0, p.z); }   // hair lies closer than a cap
+        p *= mix(mix(vec3(1.0), vec3(0.94, 0.97, 0.95), slight), vec3(1.22, 1.14, 1.22), kid);
+        p.y -= 0.016;
+        if (head == ${HEADS.BEANIE} && vis == ${VIS.DOME}) p.y = p.y * 1.10 - 0.012;
+        q = neck + mix(C * p, HM * p, w);
+        m = mix(C * n, HM * n, w);
+        if (slot == ${SL.HEAD}) vCUv = vec2(0.25 * float((kinds >> 9) & 1) + (0.01 + aUv.x * 0.98) * 0.25, 0.5 + (0.01 + aUv.y * 0.98) * 0.25);
+        if (slot == ${SL.HAIR} || (slot == ${SL.HAT} && (head == ${HEADS.HAIR} || head == ${HEADS.LONG}))) vCUv = vec2(0.5 + aUv.x * 0.25, 0.63 + aUv.y * 0.11);
+        ao = slot == ${SL.SKIN} ? 0.66 : 1.0;
+      } else if (chain == ${CH.ARM_L} || chain == ${CH.ARM_R}) {
+        p.xz *= 1.0 + girth * 0.30 - 0.14 * slight;
+        vec3 lower = p + vec3(0.0, C_UARM, 0.0);
+        q = mix(shoulder + UA * p, elbow + FA * lower, w);
+        m = mix(UA * n, FA * n, w);
+        ao = 0.95;
+        if (vis == ${VIS.PHONE}) {
+          float out1 = max(gFilm, step(1.2, arm.z) * step(arm.x, 0.62) * step(0.5, gHeadPitch + gBend * 0.85));
+          q = out1 < 0.3 ? hand : q;                       // in the pocket
+          glow = slot == ${SL.SCREEN} ? 0.55 : 0.0;
+        }
+      } else if (chain == ${CH.FLAG}) {
+        // The pole stands in the fist; the cloth streams and lags behind the hand.
+        float fly = p.x, ph = uCrowdFlagPhase * 5.2 + fract(seed * 19.7) * 6.28, wv = sin(uCrowdFlagPhase * 2.4 + fract(seed * 41.37) * 6.28 - 0.5);
+        if (slot == ${SL.CLOTH}) {
+          p.z = 0.13 * fly * sin(ph - fly * 6.5) + 0.05 * fly * sin(ph * 1.7 - fly * 11.0 + p.y * 3.0);
+          p.y -= 0.16 * fly * fly;
+          n = normalize(vec3(-0.8 * cos(ph - fly * 6.5) * fly, 0.0, 1.0));
+          vCUv = flagUv;
+        }
+        mat3 S = cMz(-0.42 * wv) * cMx(0.25);
+        q = hand + S * p * gHold * (1.0 - smoothstep(uCrowdLod.z * 0.82, uCrowdLod.z, dCam)); m = S * n;
+      } else if (chain == ${CH.BANNER}) {
+        float sag = 1.0 - 4.0 * p.x * p.x, wv = uCrowdFlagPhase * 1.9 + seed * 20.0, amp = 0.3 - p.y * 1.4;
+        q = vec3(p.x * iE.z * gHold, hand.y + 0.02 + (p.y - 0.045 * sag * (1.0 + p.y)) * gHold, hand.z + 0.03 + 0.045 * sin(p.x * 9.0 + wv) * amp * gHold);
+        m = normalize(vec3(-0.4 * cos(p.x * 9.0 + wv) * amp, 0.0, 1.0));
+        float k = float((kinds >> 4) & 3);
+        vCUv = vec2((mod(k, 2.0) + aUv.x) * 0.5, 0.75 + (floor(k / 2.0) + aUv.y) * 0.125);
+      } else if (chain == ${CH.CANOPY}) {
+        float open = smoothstep(0.25, 0.45, uCrowdWet), tip = 0.10 + 0.10 * sin(uWindTime * 1.1 + seed * 30.0);
+        p.xz *= slot != ${SL.DARK} || p.y > 0.0 ? open : 1.0;
+        mat3 S = cMz(0.10) * cMx(tip);
+        q = hand + S * (p + vec3(0.0, 0.58, 0.0)) * step(0.02, open); m = S * n;
+        sec = pri;
+      } else if (chain == ${CH.CHAIR}) {
+        q = p / scl; ao = mix(0.6, 1.0, smoothstep(0.0, 0.6, p.y));
+      } else if (chain == ${CH.FOOT_L} || chain == ${CH.FOOT_R}) {
+        mat3 S = cMy(sg * 0.16) * cMx(sg > 0.0 ? gToe.x : gToe.y);
+        q = E + S * p; m = S * n; ao = 0.86;
+      } else {
+        vec3 ty = normalize(H - K), tz = normalize(kd - ty * dot(kd, ty)), sy = normalize(K - E), sz = normalize(kd - sy * dot(kd, sy));
+        mat3 T = mat3(cross(ty, tz), ty, tz), S = mat3(cross(sy, sz), sy, sz);
+        p.xz *= (1.0 + girth * 0.35 - 0.05 * slight) * (slot == ${SL.SHIN} && (fl & ${F.SHORTS}) == 0 ? 1.0 + 0.07 * smoothstep(-0.70, -0.40, p.y) : 1.0);
+        q = mix(H + T * p, K + S * (p + vec3(0.0, C_THIGH, 0.0)), w);
+        m = mix(T * n, S * n, w); ao = 0.86;
+      }
+      hgt = q.y;
+      oPos = iA.xyz + gMove + YW * q * size;
+      oNrm = normalize(YW * m + vec3(0.0, 1e-5, 0.0));
+#endif
+      // Neighbours, seats and the row in front take the light away low down.
+      ao *= mix(0.50, 1.0, smoothstep(0.0, 1.05, hgt)) * ((fl & ${F.MODE}) == 0 ? 0.93 : 1.0);
+      // At night the lamps under the roof reach the seats; open ground gets what the masts spill.
+      glow += uCrowdNight * ((fl & 2) == 0 ? 0.075 : 0.018) * (0.65 + 0.35 * oNrm.y) * ao;
+      // Camera flashes: a few of the people who film, at dusk and at night.
+      if (vis == ${VIS.PHONE} || (uCrowdKind > 1.5 && chain == ${CH.ARM_R} && slot == ${SL.FOREARM}))
+        glow += uCrowdNight * gFilm * step(0.988, cHash(floor(uWindTime * 9.0 + seed * 100.0), seed)) * 14.0;
+    }
+    vCPri = vec4(pri, ao);
+    vCSec = vec4(sec, glow);
+  }
+}
+`;
+
+const CROWD_FRAGMENT = /* glsl */ `
+uniform sampler2D uCrowdAtlas;
+varying vec2 vCUv;
+varying vec4 vCPri;
+varying vec4 vCSec;
+`;
+
+const ATMO_OPTS = { cloudShadows: true, dualCascade: true, aerialPerspective: true, cloudStrength: 0.62, farFadeStart: 145.0, farFadeEnd: 215.0 };
+
+/** kind: 0 near, 1 middle, 2 far, 3 hand-held things and furniture. */
+function crowdMaterial(kind, uniforms, atmosphere) {
+  const mat = new THREE.MeshStandardMaterial({ roughness: 0.86, metalness: 0.0, side: THREE.DoubleSide });
+  mat.name = ["Crowd near", "Crowd middle", "Crowd far", "Crowd things"][kind];
+  const far = kind === 2;
+  if (far) mat.defines = { ...mat.defines, CROWD_FAR: 1 };
+  mat.customProgramCacheKey = () => (far ? "ApexCrowdFar2027_v1" : "ApexCrowd2027_v1");
+  const uKind = { value: kind };
+  mat.onBeforeCompile = (shader) => {
+    atmosphere?.(shader, ATMO_OPTS);
+    Object.assign(shader.uniforms, uniforms, { uCrowdKind: uKind });
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", `#include <common>\n${CROWD_VERTEX}`)
+      .replace("#include <beginnormal_vertex>", "vec3 crowdPos, crowdNrm;\ncrowdVertex(crowdPos, crowdNrm);\nvec3 objectNormal = crowdNrm;")
+      .replace("#include <begin_vertex>", "vec3 transformed = crowdPos;");
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", `#include <common>\n${CROWD_FRAGMENT}`)
+      .replace("#include <color_fragment>", `
+vec3 crowdMask = texture2D(uCrowdAtlas, vCUv).rgb;
+vec3 crowdCol = mix(mix(vCPri.rgb, vCSec.rgb, crowdMask.g), vec3(0.80), crowdMask.b) * crowdMask.r;
+diffuseColor.rgb = crowdCol * vCPri.a;`)
+      .replace("#include <emissivemap_fragment>", "totalEmissiveRadiance += crowdCol * vCSec.a;");
+  };
+  return mat;
+}
+
+/**
+ * The shadow of somebody on open ground: dark at the feet, thinner toward the head, longer when the sun is low.
+ * (People are not in the shadow maps; without this they seem to float over the grass.)
+ */
+function shadeMaterial(uniforms) {
+  const mat = new THREE.MeshBasicMaterial({ color: 0x05070a, transparent: true, depthWrite: false, fog: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
+  mat.name = "Crowd shadows";
+  mat.customProgramCacheKey = () => "ApexCrowdShade2027_v1";
+  mat.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, { uCrowdClear: uniforms.uCrowdClear, uCrowdEvac: uniforms.uCrowdEvac, uCrowdZone: uniforms.uCrowdZone, uCrowdZoneK: uniforms.uCrowdZoneK, uCrowdSun: WORLD_ATMO?.uSunDir || { value: new THREE.Vector3(0, 1, 0) }, uCrowdSunDisc: WORLD_ATMO?.uSunDisc || { value: 0 } });
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", `#include <common>
+attribute vec4 iA, iB, iD;
+uniform vec4 uCrowdClear[2], uCrowdEvac[2], uCrowdZone[2], uCrowdZoneK[2];
+uniform vec3 uCrowdSun;
+uniform float uCrowdSunDisc;
+varying vec4 vShade;`)
+      .replace("#include <begin_vertex>", `
+int fl = int(iB.z + 0.5), mode = fl & ${F.MODE};
+float lit = clamp(uCrowdSunDisc, 0.0, 1.0) * smoothstep(0.03, 0.16, uCrowdSun.y), tall = (mode == 3 ? 1.62 : 0.78) * iB.w;
+vec2 away = -uCrowdSun.xz / max(length(uCrowdSun.xz), 1e-3), side = vec2(-away.y, away.x), front = vec2(sin(iA.w), cos(iA.w)), rowd = vec2(-front.y, front.x);
+float reach = mix(0.36, min(tall * length(uCrowdSun.xz) / max(uCrowdSun.y, 0.12), 2.6) + 0.20, lit), back = mode == 3 ? 0.24 : 0.36;
+// Sitting people have their legs out in front.
+vec2 at = front * (mode == 3 ? 0.03 : 0.20) + side * position.x * (mode == 3 ? 0.30 : 0.42) * iB.w + away * mix(-back, reach, position.y);
+float su = floor(iD.w / 4096.0), so = iD.w - su * 4096.0;
+su = su / 2047.5 - 1.0; so = so / 2047.5 - 1.0;
+float here = (fl & ${F.PERSON}) != 0 && (fl & ${F.SMASHED}) == 0 ? 1.0 : 0.0;
+// Whoever runs takes the shadow along; it is simply left out there.
+for (int i = 0; i < 2; i++) {
+  here *= 1.0 - (1.0 - smoothstep(uCrowdZone[i].w * 0.6, uCrowdZone[i].w, distance(iA.xz, uCrowdZone[i].xz))) * clamp(uCrowdZoneK[i].x * 2.0, 0.0, 1.0);
+  here *= 1.0 - (1.0 - smoothstep(uCrowdClear[i].z, uCrowdClear[i].z * 2.2 + 0.1, distance(iA.xz, uCrowdClear[i].xy))) * min(uCrowdClear[i].w * 3.0, 1.0);
+  here *= 1.0 - (1.0 - smoothstep(uCrowdEvac[i].z, uCrowdEvac[i].z * 2.2 + 0.1, distance(iA.xz, uCrowdEvac[i].xy))) * min(uCrowdEvac[i].w * 3.0, 1.0);
+}
+here *= 1.0 - smoothstep(60.0, 88.0, distance(cameraPosition, iA.xyz));
+vShade = vec4(position.x, mix(-back, reach, position.y), reach, here * mix(0.30, 0.52, lit));
+vec3 transformed = iA.xyz + vec3(at.x, 0.02 + dot(at, rowd) * su - dot(at, front) * so, at.y) * step(0.01, here);`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", "#include <common>\nvarying vec4 vShade;")
+      .replace("#include <color_fragment>", `
+float along = clamp(vShade.y / max(vShade.z, 0.1), -1.0, 1.0);
+float body = (1.0 - smoothstep(0.45, 1.0, abs(vShade.x))) * smoothstep(-0.30, -0.02, vShade.y) * (1.0 - smoothstep(0.72, 1.0, along));
+diffuseColor.a = vShade.w * body * mix(1.0, 0.72, max(along, 0.0));`);
+  };
+  return mat;
+}
+
+// ---------------------------------------------------------------------------
+// Who sits where
+// ---------------------------------------------------------------------------
+const STEP_H = 0.49, STEP_D = 1.06, SEAT_PITCH = 0.635;
+const BLOCK_COLS = 18;  // 11.4 m: one aisle per block, so blocks start and end at the same place in every bay
+const CELL_COLS = 9, CELL_ROWS = 4;
+
+/** Columns of seats in a stand of length L (the one formula: stairs, walkers and seats must agree). */
+export function standColumns(L) {
+  return Math.floor((L - 1.2) / SEAT_PITCH);
+}
+
+/** Local x of the stairs of a stand of length L. */
+export function standAisles(L) {
+  const cols = standColumns(L), xs = [];
+  for (let col = 5; col < cols - 1; col += 18) xs.push((col + 1 - cols / 2) * SEAT_PITCH);
+  return xs;
+}
+
+// Fan colours: [shirt, trim]. Rich, a little faded, never neon.
+const TEAMS = [[0xb82420, 0xe3ddd2], [0x1e3046, 0xc9962c], [0x24528a, 0xdfe4e8], [0xd96424, 0x23282f], [0x1f4739, 0xd8c069], [0x2c3038, 0xb82420], [0xc9962c, 0x1e3046], [0x5e7d94, 0xe9e6df]];
+const PLAIN = [0xdedad0, 0xb4bcc4, 0x2c3038, 0x1e222a, 0x8d8578, 0x5e7d94, 0x255b5a, 0x8c211e, 0x6f7f5a, 0xa9927a, 0x40566b, 0xcfc4ae, 0x7a4a4f, 0x3c4a3a];
+const TRIMS = [0xe8e4da, 0x1e222a, 0xb82420, 0x24528a, 0xc9962c, 0x8d8578];
+const PANTS = [0x273549, 0x42566d, 0x242830, 0x252d3a, 0x8c7d65, 0x43493a, 0x1c1f24, 0x33465c, 0x9a917f];
+const SKINS = [0xd9ae8c, 0xd2a27d, 0xcb9670, 0xbb8560, 0xa56f4c, 0x885638, 0x6a3f29, 0x50301f];
+const HAIRS = [0x1b1817, 0x2e221b, 0x4a3324, 0x6d4b32, 0x9c7a4d, 0x7a3d24, 0x9b9994, 0x231a16];
+const HATS = [0xb82420, 0x1e3046, 0xd96424, 0x1f4739, 0x262a32, 0xdad6cc, 0x24528a, 0xc9962c];
+const BLANKETS = [[0x8c2f29, 0x2b2f36], [0x2f4d68, 0x8fa3ad], [0x3f5a45, 0x9c8a5c], [0x8a6a3c, 0x4a3a2c], [0x5a4a62, 0x9a8f9c]];
+
+const _col = new THREE.Color();
+const _packed = new Map();
+/** sRGB hex -> 24 bits of square-root-coded linear light, exact in a float32. */
+function pack(hex) {
+  let v = _packed.get(hex);
+  if (v === undefined) {
+    _col.set(hex);
+    const q = (c) => Math.round(255 * Math.sqrt(Math.max(0, Math.min(1, c))));
+    v = q(_col.r) * 65536 + q(_col.g) * 256 + q(_col.b);
+    _packed.set(hex, v);
+  }
+  return v;
+}
+const packSlopes = (a, b) => {
+  const q = (s) => Math.max(0, Math.min(4095, Math.round((s + 1) * 2047.5)));
+  return q(a) * 4096 + q(b);
+};
+const FLAT = packSlopes(0, 0);
+
+/** Small deterministic generator (same numbers on every machine). */
+function rng(seed) {
+  let s = seed >>> 0;
+  const next = () => (s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 2 ** 32;
+  next(); next();
+  next.pick = (a) => a[Math.floor(next() * a.length)];
+  return next;
+}
+
+/** Clothes and habits of one person. zone = team of this part of the stand. */
+function dress(rnd, zone, group, mode, covered, kidChance) {
+  const fan = rnd() < 0.56, team = TEAMS[fan ? zone : Math.floor(rnd() * TEAMS.length)];
+  const wearsTeam = fan || rnd() < 0.22;
+  let flags = mode | F.PERSON | (covered ? F.COVERED : 0);
+  const kid = rnd() < kidChance, slight = kid || rnd() < 0.44;
+  let shirt = wearsTeam ? team[0] : rnd.pick(PLAIN), trim = wearsTeam ? team[1] : rnd.pick(TRIMS);
+  if (wearsTeam && rnd() < 0.16) [shirt, trim] = [trim, shirt];
+  const design = wearsTeam ? rnd.pick([0, 1, 1, 2, 3, 4, 9, 10, 11, 12, 15]) : rnd.pick([0, 0, 0, 5, 6, 6, 7, 8, 8, 9, 10, 13, 14]);
+  if (kid) flags |= F.KID;
+  if (slight) flags |= F.SLIGHT;
+  if (design === 8 || design === 9 || (design === 6 && rnd() < 0.5) || rnd() < 0.14) flags |= F.LONG_SLEEVE;
+  if ((design === 2 || design === 4 || design === 9) && rnd() < 0.7) flags |= F.RAGLAN;
+  if (rnd() < (kid ? 0.45 : 0.24)) flags |= F.SHORTS;
+  if (rnd() < 0.20) flags |= F.GLASSES;
+  if (rnd() < 0.30) flags |= F.PONCHO;
+  let head;
+  const h = rnd();
+  if (slight && !kid) head = h < 0.52 ? HEADS.LONG : h < 0.68 ? HEADS.LONG_CAP : h < 0.76 ? HEADS.HAT : h < 0.90 ? HEADS.CAP : HEADS.HAIR;
+  else head = h < 0.32 ? HEADS.CAP : h < 0.41 ? HEADS.HAT : h < 0.46 ? HEADS.BEANIE : h < 0.52 ? HEADS.BACKWARDS : h < 0.58 && !kid ? HEADS.SHAVED : kid && h > 0.86 ? HEADS.LONG : HEADS.HAIR;
+  if ((kid && rnd() < 0.45) || (!kid && head !== HEADS.HAT && head !== HEADS.BEANIE && rnd() < 0.035)) flags |= F.EARS;
+  if (!kid && rnd() < 0.10) flags |= F.CUP;
+  const beard = !slight && rnd() < 0.36 ? 1 : 0;
+  const girth = kid ? 0.02 : slight ? (rnd() - 0.45) * 0.22 : Math.max(-0.10, (rnd() * rnd() - 0.12) * 0.42);
+  return {
+    seed: rnd(), group, flags, scale: kid ? 0.62 + rnd() * 0.20 : (slight ? 0.90 : 0.95) + rnd() * 0.11,
+    shirt: pack(shirt), trim: pack(trim), pants: pack(rnd.pick(PANTS)), skin: pack(rnd.pick(SKINS)), hair: pack(rnd.pick(HAIRS)),
+    hat: pack(wearsTeam && rnd() < 0.6 ? team[0] : rnd.pick(HATS)),
+    kinds: design | (head << 6) | (beard << 9), girth, kid,
+  };
+}
+
+/** Everything one stand, bank or rail needs: a flat list of records sorted by block and cell. */
+class Venue {
+  constructor(name, base, right, fwdOut, halfL, yaw) {
+    Object.assign(this, { name, base, right, fwdOut, halfL, yaw });
+    this.items = [];   // { block, cell, rec: number[REC], kind: "body"|"flag"|"banner"|"umbrella"|"wheelchair"|"blanket" }
+    this.people = 0;
+  }
+
+  world(x, z, y) { return [this.base[0] + this.right[0] * x + this.fwdOut[0] * z, y, this.base[2] + this.right[2] * x + this.fwdOut[2] * z]; }
+
+  add(kind, block, cell, x, z, y, p, slopes = FLAT, seatColor = 0) {
+    const w = this.world(x, z, y);
+    this.items.push({
+      kind, block, cell,
+      rec: [w[0], w[1], w[2], this.yaw, p.seed, p.group, p.flags, p.scale, p.shirt, p.trim, p.pants, p.skin, p.hair, x, this.halfL, slopes, seatColor, p.kinds, p.girth, p.hat],
+    });
+    if (kind === "body" && p.flags & F.PERSON) this.people++;
+  }
+}
+const NOBODY = { seed: 0.5, group: 0, flags: 0, scale: 1, shirt: 0, trim: 0, pants: 0, skin: 0, hair: 0, kinds: 0, girth: 0, hat: 0 };
+
+/** Friends talk in pairs. Columns grow toward a person's right, so the odd ones have their friend on the left. */
+const partnerLeft = (k, size) => (k % 2 === 1 || (size > 1 && k === size - 1) ? F.PARTNER_LEFT : 0);
+
+/** Friends sit together: 1-4 neighbours share a group number, and some of them a colour. */
+function peopleStand(v, def, seed, covered) {
+  const rnd = rng(seed), cols = standColumns(def.L), tiers = def.tiers;
+  const seats = [], emptySeats = [];
+  const zone0 = Math.floor(rnd() * TEAMS.length);
+  const zoneOf = (col, row) => (zone0 + Math.floor((col + (row % 3) * 2) / 13) * 3 + (row > tiers * 0.6 ? 1 : 0)) % TEAMS.length;
+  const chairs = new Set(), taken = new Map();
+  // Wheelchair places: front row beside the stairs, with room to turn; the seats there are left out.
+  for (let col = 7; col + 1 < cols - 1; col += 18) if (rnd() < 0.62) chairs.add(col);
+  // Banners: two people on their feet four seats apart, lower half of the stand. The two seats behind the cloth stay free.
+  const bannerAt = new Map();
+  for (let col = 9; col + 8 < cols; col += 18) if (rnd() < 0.5) {
+    const row = 1 + Math.floor(rnd() * Math.min(4, tiers - 2)), c = col + Math.floor(rnd() * 5), id = rnd(), k = Math.floor(rnd() * 4);
+    bannerAt.set(row * 1000 + c, { id, k, other: 1 });
+    bannerAt.set(row * 1000 + c + 3, { id, k, other: 0 });
+    bannerAt.set(row * 1000 + c + 1, null); bannerAt.set(row * 1000 + c + 2, null);
+  }
+  for (let i = 0; i < tiers; i++) {
+    const rowSeat = pack(i % 4 === 0 ? 0x962e29 : i % 4 === 2 ? 0x42505e : 0x2e3b48);
+    const y = v.base[1] + (i + 1) * STEP_H, z = (i + 0.56) * STEP_D;
+    let left = 0, group = 0, size = 0, family = false;
+    for (let j = 0; j < cols; j++) {
+      if (j % 18 === 5 || j % 18 === 6) { left = 0; continue; }
+      const x = (j + 0.5 - cols / 2) * SEAT_PITCH, block = Math.floor(j / BLOCK_COLS) * 2 + (tiers > 9 && i >= tiers / 2 ? 1 : 0), cell = Math.floor(i / CELL_ROWS) * 2 + Math.floor((j % BLOCK_COLS) / CELL_COLS);
+      if (i === 0 && (chairs.has(j) || chairs.has(j - 1))) {
+        if (chairs.has(j)) {
+          const p = dress(rnd, zoneOf(j, i), rnd(), 0, covered, 0);
+          p.flags = (p.flags | F.WHEELS) & ~(F.FLAG | F.CUP);
+          v.add("body", block, cell, x + SEAT_PITCH / 2, z, y, p);
+          v.add("wheelchair", block, cell, x + SEAT_PITCH / 2, z, y, { ...p, shirt: pack(0x20242b) });
+        }
+        left = 0;
+        continue;
+      }
+      seats.push({ x, y: (i + 1) * STEP_H, z });
+      if (left <= 0) {
+        size = left = 1 + Math.floor(rnd() * rnd() * 5);
+        group = rnd();
+        family = rnd() < 0.13;
+      }
+      const banner = bannerAt.get(i * 1000 + j);
+      if (!banner && (banner === null || rnd() < 0.08)) {
+        if (banner !== null) emptySeats.push({ x, row: i });
+        v.add("body", block, cell, x, z, y, { ...NOBODY, flags: F.SEAT }, FLAT, rowSeat);
+        left = 0;
+        continue;
+      }
+      // About one in seven is on their feet anyway, most of them near the back.
+      const mode = banner || rnd() < 0.05 + 0.13 * (i / tiers) ? 1 : 0;
+      const p = dress(rnd, zoneOf(j, i), group, mode, covered, family && left < size ? 0.8 : 0.05);
+      p.flags |= F.SEAT;
+      p.flags |= partnerLeft(size - left, size);
+      if (banner) {
+        Object.assign(p, { scale: 1, kid: false, girth: 0, seed: banner.id });
+        p.flags = (p.flags | F.BANNER) & ~(F.KID | F.CUP | F.FLAG);
+        if (banner.other) v.add("banner", block, cell, x + 1.5 * SEAT_PITCH, z, y, { ...p, girth: 3 * SEAT_PITCH + 0.16, kinds: banner.k << 4, shirt: pack(0xe9e5da), trim: TEAMS[zoneOf(j, i)] ? pack(TEAMS[zoneOf(j, i)][0]) : p.trim });
+      } else if (i > 0 && !p.kid && !(p.flags & F.CUP) && rnd() < 0.034) {
+        p.flags |= F.FLAG;
+        const t = TEAMS[zoneOf(j, i)];
+        v.add("flag", block, cell, x, z, y, { ...p, shirt: pack(t[0]), trim: pack(t[1]), kinds: p.kinds | (Math.floor(rnd() * 4) << 4) });
+      } else if (!covered && !p.kid && rnd() < 0.15) {
+        p.flags = (p.flags | F.UMBRELLA) & ~F.CUP;
+        const t = rnd.pick(TEAMS);
+        v.add("umbrella", block, cell, x, z, y, { ...p, shirt: pack(t[0]), trim: pack(t[1]) });
+      }
+      v.add("body", block, cell, x, z, y, p, FLAT, rowSeat);
+      left--;
+    }
+  }
+  return { seats, emptySeats, columns: cols };
+}
+
+/** Families on a grass bank: groups on blankets, some on their feet behind, a path left free every few metres. */
+function peopleBank(v, def, seed, groundAt) {
+  const rnd = rng(seed), rows = def.rows || Math.max(2, Math.floor(def.depth / 1.3)), pitch = def.depth / rows;
+  const cols = Math.floor(def.L / 0.78), zone0 = Math.floor(rnd() * TEAMS.length);
+  const at = (x, z) => {
+    const w = v.world(x, z, 0), g = groundAt?.(w[0], w[2]);
+    return Number.isFinite(g) ? g : v.base[1] + (def.depth > 0 ? (def.rise * z) / def.depth : 0);
+  };
+  for (let i = 0; i < rows; i++) {
+    let j = 0;
+    while (j < cols) {
+      if (j % 15 === 14 || rnd() < 0.10 + 0.05 * i / rows) { j++; continue; }
+      const size = Math.min(1 + Math.floor(rnd() * 4.4), cols - j), group = rnd(), zone = (zone0 + Math.floor(j / 14) * 3) % TEAMS.length;
+      const feet = rnd() < (i >= rows - 2 ? 0.62 : 0.13), family = rnd() < 0.40;
+      const x0 = (j + 0.5 - cols / 2) * 0.78, z0 = (i + 0.55) * pitch + (rnd() - 0.5) * 0.25;
+      if (!feet && size > 1 && rnd() < 0.62) {
+        const cx = x0 + (size - 1) * 0.39, su = (at(cx + 0.8, z0) - at(cx - 0.8, z0)) / 1.6, so = (at(cx, z0 + 0.7) - at(cx, z0 - 0.7)) / 1.4;
+        const c = rnd.pick(BLANKETS), blk = Math.floor(((cx + v.halfL) / (2 * v.halfL)) * Math.max(1, Math.round(def.L / 11.4)));
+        v.add("blanket", blk, 0, cx, z0, at(cx, z0), { ...NOBODY, seed: rnd(), shirt: pack(c[0]), trim: pack(c[1]), kinds: Math.floor(rnd() * 2) << 5 }, packSlopes(su, so));
+      }
+      for (let k = 0; k < size; k++) {
+        const x = x0 + k * (feet ? 0.70 : 0.74) + (rnd() - 0.5) * 0.10, z = z0 + (rnd() - 0.5) * (feet ? 0.5 : 0.32);
+        const nb = Math.max(1, Math.round(def.L / 11.4)), u = Math.max(0, Math.min(0.9999, (x + v.halfL) / (2 * v.halfL)));
+        const block = Math.floor(u * nb), cell = Math.floor(i / CELL_ROWS) * 2 + (u * nb - block > 0.5 ? 1 : 0);
+        const p = dress(rnd, zone, group, feet ? 3 : 2, false, family && k > 0 ? 0.55 : 0.06);
+        p.flags |= partnerLeft(k, size);
+        const su = (at(x + 1.5, z) - at(x - 1.5, z)) / 3, so = (at(x, z + 0.8) - at(x, z - 0.8)) / 1.6, sl = packSlopes(su, so), y = at(x, z);
+        if (!p.kid && !(p.flags & F.CUP) && rnd() < 0.05) {
+          p.flags |= F.FLAG;
+          const t = TEAMS[zone];
+          v.add("flag", block, cell, x, z, y, { ...p, shirt: pack(t[0]), trim: pack(t[1]), kinds: p.kinds | (Math.floor(rnd() * 4) << 4) }, sl);
+        } else if (!p.kid && rnd() < 0.26) {
+          p.flags = (p.flags | F.UMBRELLA) & ~F.CUP;
+          const t = rnd.pick(TEAMS);
+          v.add("umbrella", block, cell, x, z, y, { ...p, shirt: pack(t[0]), trim: pack(t[1]) }, sl);
+        }
+        v.add("body", block, cell, x, z, y, p, sl);
+      }
+      j += size + (rnd() < 0.5 ? 1 : 0);
+    }
+  }
+}
+
+/** People behind the perimeter barrier: the front row at the rail, others looking between them. */
+function peopleRail(v, def, seed, groundAt) {
+  const rnd = rng(seed), rows = Math.max(1, Math.min(3, def.rows || 2)), zone0 = Math.floor(rnd() * TEAMS.length);
+  const cols = Math.floor(def.L / 0.62), nb = Math.max(1, Math.round(def.L / 11.4));
+  const at = (x, z) => { const w = v.world(x, z, 0), g = groundAt?.(w[0], w[2]); return Number.isFinite(g) ? g : v.base[1]; };
+  for (let i = 0; i < rows; i++) {
+    let group = rnd(), left = 2;
+    for (let j = 0; j < cols; j++) {
+      if (--left < 0) { group = rnd(); left = 1 + Math.floor(rnd() * 3); if (rnd() < 0.45) continue; }
+      if (rnd() < [0.10, 0.26, 0.48][i]) continue;
+      const x = (j + 0.5 + (i % 2) * 0.5 - cols / 2) * 0.62 + (rnd() - 0.5) * 0.12, z = 0.42 + i * 0.72 + (rnd() - 0.5) * 0.18;
+      const u = Math.max(0, Math.min(0.9999, (x + v.halfL) / (2 * v.halfL))), block = Math.floor(u * nb), cell = u * nb - block > 0.5 ? 1 : 0;
+      const p = dress(rnd, (zone0 + Math.floor(j / 17) * 3) % TEAMS.length, group, 3, false, i === 0 ? 0.20 : 0.03);
+      if (left % 2) p.flags |= F.PARTNER_LEFT;
+      const su = (at(x + 1.5, z) - at(x - 1.5, z)) / 3, so = (at(x, z + 0.8) - at(x, z)) / 0.8, sl = packSlopes(su, so), y = at(x, z);
+      if (i > 0 && !p.kid && !(p.flags & F.CUP) && rnd() < 0.05) {
+        p.flags |= F.FLAG;
+        const t = TEAMS[zone0];
+        v.add("flag", block, cell, x, z, y, { ...p, shirt: pack(t[0]), trim: pack(t[1]), kinds: p.kinds | (Math.floor(rnd() * 4) << 4) }, sl);
+      } else if (!p.kid && rnd() < 0.24) {
+        p.flags = (p.flags | F.UMBRELLA) & ~F.CUP;
+        const t = rnd.pick(TEAMS);
+        v.add("umbrella", block, cell, x, z, y, { ...p, shirt: pack(t[0]), trim: pack(t[1]) }, sl);
+      }
+      v.add("body", block, cell, x, z, y, p, sl);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Drawing: one set of records per venue, three bodies, and pools for what is close
+// ---------------------------------------------------------------------------
+const BUDGET = 215000;                     // triangles for everybody in view, props come on top
+const NEAR_MAX = 80;                       // people drawn with the near body at most
+const MID_MIN = 340, MID_MAX = 700;        // the middle body takes what the budget leaves
+const NEAR_R = 12, MID_R = 58;             // metres at a 50 degree lens; long lenses reach farther
+const HURRY_NEAR = 0.6, HURRY_MID = 0.7;   // shorter reaches for a camera that rushes by with the car
+const STAIR_R = 230;                        // a stand further away than this shows its people, not its handrails
+const SHADE_R = 90;                         // shadows of people on open ground are drawn within this
+const FAR_FULL_R = 150;                    // beyond this (same scale) arms and legs of the far body are left out
+const FAR_CHEAP_INDICES = 6 * 5;           // torso, face, hat, seat: see buildFarBody
+const FAR_TINY_R = 240, FAR_TINY_INDICES = 6 * 3; // torso and face are all that covers a pixel out there
+const PROP_CAPS = { flag: 190, banner: 28, umbrella: 420, wheelchair: 26, blanket: 170 };
+const PROP_R = { flag: 175, banner: 210, umbrella: 150, wheelchair: 62, blanket: 160 };
+const PROP_KINDS = Object.keys(PROP_CAPS), PROP_FAR = Math.max(...Object.values(PROP_R));
+const REF_TAN = Math.tan((25 * Math.PI) / 180);
+
+let _bodies = null;
+function crowdBodies() {
+  if (!_bodies) _bodies = { near: buildNearBody(), mid: buildMidBody(), far: buildFarBody(), shade: buildShade(), ...Object.fromEntries(PROP_KINDS.map((k) => [k, PROP_GEOS[k]()])) };
+  return _bodies;
+}
+
+/** Instanced geometry that reads `buffer` from record `start` on. */
+function instancedGeometry(body, buffer, start, count) {
+  const g = new THREE.InstancedBufferGeometry();
+  for (const k of ["position", "normal", "aUv", "aPart"]) g.setAttribute(k, body[k]);
+  g.setIndex(body.index);
+  for (let k = 0; k < 5; k++) g.setAttribute("i" + "ABCDE"[k], new THREE.InterleavedBufferAttribute(buffer, 4, start * REC + k * 4));
+  g.instanceCount = count;
+  g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1);
+  return g;
+}
+
+export function createCrowdSystem({
+  applyWorldAtmosphere: atmosphere = applyWorldAtmosphere,
+  windUniform = { value: 0 },
+  carPosUniform = { value: new THREE.Vector3(0, -9999, 0) },
+  cheerUniform = { value: 0 },
+  flagPhaseUniform = null,
+  flagModeUniform = null,
+  wetUniform = WORLD_ATMO?.uWetness || { value: 0 },
+  quality = 1,
+} = {}) {
+  const V4 = () => new THREE.Vector4();
+  const react = {
+    uCrowdShock: { value: 0 },
+    uCrowdPanic: { value: new THREE.Vector4(0, -9999, 0, 0.01) }, uCrowdPanicAmt: { value: 0 },
+    uCrowdPanic2: { value: new THREE.Vector4(0, -9999, 0, 0.01) }, uCrowdPanicAmt2: { value: 0 },
+    uCrowdWave: { value: new THREE.Vector4(-1e4, 0, 1, 4) }, uCrowdWaveAxis: { value: new THREE.Vector4(0, 0, 1, 0) },
+  };
+  const cars = { value: [0, 1, 2, 3].map(() => new THREE.Vector4(0, -9999, 0, -1)) };
+  const carVel = { value: [0, 1, 2, 3].map(V4) };
+  const clear = { value: [V4(), V4()] };
+  const evac = { value: [V4(), V4()] };
+  const zone = { value: [V4(), V4()] }, zoneK = { value: [V4(), V4()] };
+  const look = { value: V4() }, rates = { value: V4() }, lod = { value: new THREE.Vector4(NEAR_R, MID_R, 150, 0) };
+  const uniforms = {
+    uCrowdAtlas: { value: crowdAtlas() },
+    uWindTime: windUniform, uCrowdFlagPhase: flagPhaseUniform || windUniform, uCrowdCheer: cheerUniform,
+    uFlagMode: flagModeUniform || { value: 0 }, uCrowdWet: wetUniform, uCrowdNight: WORLD_ATMO?.uNightLampStrength || { value: 0 },
+    uCrowdShock: react.uCrowdShock, uCrowdWave: react.uCrowdWave, uCrowdWaveAxis: react.uCrowdWaveAxis,
+    uCrowdCars: cars, uCrowdCarVel: carVel, uCrowdClear: clear, uCrowdEvac: evac, uCrowdZone: zone, uCrowdZoneK: zoneK,
+    uCrowdLook: look, uCrowdRates: rates, uCrowdLod: lod,
+  };
+  // All double sided, so that near, middle and hand-held things share one compiled program.
+  const mats = [0, 1, 2, 3].map((kind) => crowdMaterial(kind, uniforms, atmosphere));
+  const shadeMat = shadeMaterial(uniforms);
+  const bodies = crowdBodies();
+
+  // three.js calls update(camera) of an "LOD" for every camera that is about to draw it, mirrors and
+  // probes included. That is the one place where the right camera is known before the children are listed.
+  // (A plain Object3D: the renderer asks isGroup before isLOD.)
+  const group = new THREE.Object3D();
+  group.name = "Spectators";
+  group.isLOD = true;
+  group.autoUpdate = true;
+  const close = new THREE.Group();   // near bodies and hand-held things
+  close.name = "Crowd close by";
+  close.userData.skipProbe = true;
+  group.add(close);
+  group.levels = [{ distance: 0, hysteresis: 0, object: close }];
+  group.update = (camera) => chooseLevels(camera);
+
+  const stats = { people: 0, draws: 0, seats: 0, smashed: 0, near: 0, mid: 0, far: 0, triangles: 0 };
+  const venues = [];
+  const units = [];   // one far draw each: a stand, or a cluster of small open-air venues
+  const quiet = (mesh, name, probe = false) => {
+    mesh.name = name;
+    mesh.castShadow = false;
+    mesh.receiveShadow = true;
+    mesh.matrixAutoUpdate = false;
+    mesh.userData.skipShadowCast = true;
+    if (!probe) mesh.userData.skipProbe = true;
+    return mesh;
+  };
+
+  // ---- Pools: the people around the camera, and hand-held things
+  const makePool = (kind, cap, mat, name) => {
+    const array = new Float32Array(cap * REC), buffer = new THREE.InstancedInterleavedBuffer(array, REC, 1);
+    buffer.setUsage(THREE.DynamicDrawUsage);
+    const geo = instancedGeometry(bodies[kind], buffer, 0, 0), mesh = quiet(new THREE.Mesh(geo, mat), name);
+    mesh.frustumCulled = false;
+    mesh.visible = false;
+    close.add(mesh);
+    return { kind, cap, array, buffer, geo, mesh, count: 0, key: -1, range: { start: 0, count: 0 }, tris: bodies[kind].triangles };
+  };
+  const nearPool = makePool("near", NEAR_MAX + 48, mats[0], "Crowd torso pose, near bodies");
+  const midPool = makePool("mid", MID_MAX + 420, mats[1], "Crowd middle bodies");
+  const propPools = PROP_KINDS.map((k) => makePool(k, PROP_CAPS[k], mats[3], `Crowd ${k}s`));
+  const upload = (pool) => {
+    pool.geo.instanceCount = pool.count;
+    pool.mesh.visible = pool.count > 0;
+    if (!pool.count) return;
+    pool.range.count = pool.count * REC;
+    pool.buffer.updateRanges.length = 0;
+    pool.buffer.updateRanges.push(pool.range);
+    pool.buffer.needsUpdate = true;
+  };
+
+  // ---- Flat lists over all venues (grown while building, read every frame)
+  let cells = { n: 0, x: [], y: [], z: [], r: [], start: [], count: [], venue: [] };
+  let blocks = { n: 0, x: [], y: [], z: [], r: [], props: [] };
+  const cellDist = [], midDist = [], order = [];
+  let version = 0; // bumped when records change
+
+  function addVenue(v, name) {
+    const g = new THREE.Group();
+    g.name = name;
+    g.matrixAutoUpdate = false;
+    group.add(g);
+    const body = v.items.filter((i) => i.kind === "body").sort((a, b) => a.block - b.block || a.cell - b.cell);
+    const array = new Float32Array(Math.max(1, body.length) * REC);
+    body.forEach((it, i) => array.set(it.rec, i * REC));
+    const buffer = new THREE.InstancedInterleavedBuffer(array, REC, 1);
+    const venue = { v, g, array, buffer, count: body.length, unit: null, offset: 0, props: {}, x: 0, y: 0, z: 0, r: 0 };
+    const sphere = (from, to) => {
+      let x0 = 1e9, y0 = 1e9, z0 = 1e9, x1 = -1e9, y1 = -1e9, z1 = -1e9;
+      for (let i = from; i < to; i++) {
+        const o = i * REC;
+        x0 = Math.min(x0, array[o]); x1 = Math.max(x1, array[o]); y0 = Math.min(y0, array[o + 1]); y1 = Math.max(y1, array[o + 1]); z0 = Math.min(z0, array[o + 2]); z1 = Math.max(z1, array[o + 2]);
+      }
+      return [(x0 + x1) / 2, (y0 + y1) / 2 + 0.9, (z0 + z1) / 2, Math.hypot(x1 - x0, y1 - y0 + 1.8, z1 - z0) / 2 + 0.6];
+    };
+    if (body.length) {
+      const all = sphere(0, body.length);
+      [venue.x, venue.y, venue.z, venue.r] = all;
+      joinUnit(venue, name, v.openGround);
+      for (const kind of PROP_KINDS) venue.props[kind] = v.items.filter((i) => i.kind === kind).sort((a, b) => a.block - b.block);
+      for (let i = 0; i < body.length;) {
+        const block = body[i].block, start = i, id = blocks.n;
+        while (i < body.length && body[i].block === block) {
+          const cell = body[i].cell, c0 = i;
+          while (i < body.length && body[i].block === block && body[i].cell === cell) i++;
+          const s = sphere(c0, i), n = cells.n++;
+          cells.x[n] = s[0]; cells.y[n] = s[1]; cells.z[n] = s[2]; cells.r[n] = s[3]; cells.start[n] = c0; cells.count[n] = i - c0; cells.venue[n] = venues.length;
+        }
+        const s = sphere(start, i);
+        blocks.n++;
+        blocks.x[id] = s[0]; blocks.y[id] = s[1]; blocks.z[id] = s[2]; blocks.r[id] = s[3];
+        blocks.props[id] = PROP_KINDS.map((kind) => {
+          const list = venue.props[kind].filter((p) => p.block === block), a = new Float32Array(list.length * REC);
+          list.forEach((p, k) => a.set(p.rec, k * REC));
+          return a;
+        });
+      }
+    }
+    venue.props = null;
+    v.items = null;
+    venues.push(venue);
+    g.userData.records = array; // 20 floats per person, read only
+    stats.people += v.people;
+    version++;
+    return g;
+  }
+
+  /** Give a venue its far draw. Rail and bank pieces near each other share one. */
+  function joinUnit(venue, name, openGround) {
+    const small = venue.count < 330;
+    let u = small ? units.find((q) => q.small && q.openGround === openGround && q.count + venue.count <= 900 && Math.hypot(q.x - venue.x, q.y - venue.y, q.z - venue.z) < 85) : null;
+    if (!u) {
+      u = { small, openGround, count: 0, array: venue.array, buffer: venue.buffer, mesh: null, shade: null, x: venue.x, y: venue.y, z: venue.z, r: venue.r, dist: 0, tris: 0, seen: false };
+      units.push(u);
+    } else {
+      const array = new Float32Array((u.count + venue.count) * REC);
+      array.set(u.array.subarray(0, u.count * REC));
+      array.set(venue.array, u.count * REC);
+      u.array = array;
+      u.buffer = new THREE.InstancedInterleavedBuffer(array, REC, 1);
+      // Smallest sphere around both.
+      const dx = venue.x - u.x, dy = venue.y - u.y, dz = venue.z - u.z, d = Math.hypot(dx, dy, dz);
+      if (d + venue.r > u.r) {
+        const r = Math.max(venue.r, (d + u.r + venue.r) / 2), k = d > 1e-6 ? (r - u.r) / d : 0;
+        u.x += dx * k; u.y += dy * k; u.z += dz * k; u.r = r;
+      }
+      u.mesh.geometry.dispose();
+      u.shade?.geometry.dispose();
+    }
+    venue.unit = u;
+    venue.offset = u.count;
+    u.count += venue.count;
+    const geometry = (body) => {
+      const g = instancedGeometry(body, u.buffer, 0, u.count);
+      g.boundingSphere.center.set(u.x, u.y, u.z);
+      g.boundingSphere.radius = u.r + 1.5;
+      return g;
+    };
+    const geo = geometry(bodies.far);
+    if (u.mesh) u.mesh.geometry = geo;
+    else {
+      u.mesh = quiet(new THREE.Mesh(geo, mats[2]), `${name} far`, true);
+      u.mesh.visible = false;
+      group.add(u.mesh);
+    }
+    if (openGround) {
+      const under = geometry(bodies.shade);
+      if (u.shade) u.shade.geometry = under;
+      else {
+        u.shade = quiet(new THREE.Mesh(under, shadeMat), `Crowd shadows, ${name}`);
+        u.shade.receiveShadow = false;
+        u.shade.visible = false;
+        group.add(u.shade);
+      }
+    }
+  }
+
+  // ---- Levels of detail
+  const _m = new THREE.Matrix4(), _f = new THREE.Frustum(), _s = new THREE.Sphere();
+  const inView = (x, y, z, r) => { _s.center.set(x, y, z); _s.radius = r; return _f.intersectsSphere(_s); };
+  const budget = BUDGET * Math.min(1, quality);
+  let lastX = 0, lastZ = 0, lastT = 0, hurry = 0;
+  const BINS = 96, bins = new Uint32Array(BINS);
+
+  /** Copy the records of all cells nearer than `reach` into a pool, if that is another set than last time. */
+  function gather(pool, dist, reach) {
+    let key = version, n = 0;
+    order.length = 0;
+    for (let i = 0; i < cells.n; i++) {
+      if (dist[i] < 0 || dist[i] - cells.r[i] > reach || n + cells.count[i] > pool.cap) continue;
+      order.push(i);
+      n += cells.count[i];
+      key = (Math.imul(key, 31) + i + 1) | 0;
+    }
+    if (key === pool.key) return;
+    pool.key = key;
+    n = 0;
+    for (let k = 0; k < order.length; k++) {
+      const c = order[k], src = venues[cells.venue[c]].array, from = cells.start[c] * REC, len = cells.count[c] * REC;
+      for (let q = 0, to = n * REC; q < len; q++) pool.array[to + q] = src[from + q];
+      n += cells.count[c];
+    }
+    pool.count = n;
+    upload(pool);
+  }
+
+  function chooseLevels(camera) {
+    const cam = camera.matrixWorld.elements, cx = cam[12], cy = cam[13], cz = cam[14];
+    if ((camera.layers.mask & 1) === 0) {
+      // Mirrors see the far bodies only; the blurred paint probe (a cube face, 90 degrees) sees nobody.
+      const probe = Math.abs(camera.fov) > 89; // the faces of a cube camera have a negative angle
+      lod.value.set(0, 0, 0, 0);
+      for (let i = 0; i < units.length; i++) {
+        units[i].mesh.visible = !probe;
+        units[i].mesh.geometry.setDrawRange(0, FAR_CHEAP_INDICES);
+        if (units[i].shade) units[i].shade.visible = false;
+      }
+      return;
+    }
+    const e = camera.projectionMatrix.elements;
+    // Metres that look like one metre does through the reference lens.
+    const zoom = camera.isPerspectiveCamera ? Math.max(0.12, Math.min(2.2, 1 / e[5] / REF_TAN)) : 1;
+    _f.setFromProjectionMatrix(_m.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+
+    // Nobody can study a face from a passing car: 0 up to 10 m/s, 1 from 30 m/s on
+    const t = performance.now(), dt = (t - lastT) / 1000;
+    if (dt > 0.001) {
+      const v = Math.hypot(cx - lastX, cz - lastZ) / dt, want = v > 150 || dt > 0.5 ? 0 : Math.max(0, Math.min(1, (v - 10) / 20)); // a cut is not a move
+      hurry += (want - hurry) * Math.min(1, dt * 3);
+      lastX = cx; lastZ = cz; lastT = t;
+    }
+
+    // Near radius: as wished, or smaller when that would be too many people.
+    let nearR = Math.min(NEAR_R * quality * (1 + (HURRY_NEAR - 1) * hurry) / zoom, 90);
+    bins.fill(0);
+    for (let i = 0; i < cells.n; i++) {
+      const d = Math.hypot(cells.x[i] - cx, cells.y[i] - cy, cells.z[i] - cz);
+      cellDist[i] = d;
+      if (d - cells.r[i] > nearR || !inView(cells.x[i], cells.y[i], cells.z[i], cells.r[i] + 1.5)) { cellDist[i] = -1; continue; }
+      bins[Math.min(BINS - 1, Math.floor((Math.max(0, d - cells.r[i]) / nearR) * BINS))] += cells.count[i];
+    }
+    let sum = 0;
+    for (let b = 0; b < BINS; b++) {
+      sum += bins[b];
+      if (sum > NEAR_MAX) { nearR *= Math.max(0, b) / BINS; break; }
+    }
+    // Middle radius: what is left of the budget after the near people and everybody far away.
+    const tinyR = FAR_TINY_R / zoom;
+    let base = 0;   // triangles of the far bodies in view, without arms and legs
+    for (let i = 0; i < units.length; i++) {
+      const v = units[i];
+      v.dist = Math.hypot(v.x - cx, v.y - cy, v.z - cz) - v.r;
+      v.seen = inView(v.x, v.y, v.z, v.r + 1.5);
+      v.tris = (v.dist < tinyR ? FAR_CHEAP_INDICES : FAR_TINY_INDICES) / 3;
+      if (v.seen) base += v.count * v.tris;
+    }
+    const farTris = bodies.far.triangles, cheapTris = FAR_CHEAP_INDICES / 3, midTris = bodies.mid.triangles;
+    const midMax = Math.max(MID_MIN, Math.min(MID_MAX, (budget - base - Math.min(sum, NEAR_MAX) * nearPool.tris) / midTris));
+    let midR = Math.min(MID_R * quality * (1 + (HURRY_MID - 1) * hurry) / zoom, 420);
+    const inner = nearR * 0.86;
+    bins.fill(0);
+    for (let i = 0; i < cells.n; i++) {
+      const r = cells.r[i], d = Math.hypot(cells.x[i] - cx, cells.y[i] - cy, cells.z[i] - cz);
+      midDist[i] = -1;
+      if (d - r >= midR || d + r <= inner || !(cellDist[i] >= 0 || inView(cells.x[i], cells.y[i], cells.z[i], r + 1.5))) continue;
+      midDist[i] = d;
+      bins[Math.min(BINS - 1, Math.floor((Math.max(0, d - r) / midR) * BINS))] += cells.count[i];
+    }
+    sum = 0;
+    for (let b = 0; b < BINS; b++) {
+      sum += bins[b];
+      if (sum > midMax) { midR *= b / BINS; break; }
+    }
+    midR = Math.max(midR, nearR * 1.15);
+
+    gather(nearPool, cellDist, nearR);
+    gather(midPool, midDist, midR);
+    lod.value.set(nearR, midR, 150 / zoom, 0);
+
+    // The far bodies of a venue are one draw. People who are drawn better already fold away in the vertex shader.
+    const mid = midPool.count;
+    let far = 0, draws = (nearPool.count ? 1 : 0) + (mid ? 1 : 0), tris = nearPool.count * nearPool.tris + mid * midTris + base, propKey = version;
+    for (let i = 0; i < blocks.n; i++) {
+      const d = Math.hypot(blocks.x[i] - cx, blocks.y[i] - cy, blocks.z[i] - cz), r = blocks.r[i];
+      if (d - r > PROP_FAR / zoom || !inView(blocks.x[i], blocks.y[i], blocks.z[i], r + 1.5)) continue;
+      propKey = (Math.imul(propKey, 31) + i + 1) | 0;
+    }
+    // Arms and legs for the nearest far venues, while the budget lasts.
+    let fullR = FAR_FULL_R / zoom;
+    bins.fill(0);
+    for (let i = 0; i < units.length; i++) {
+      const v = units[i];
+      if (v.seen && v.dist < fullR) bins[Math.min(BINS - 1, Math.floor((Math.max(0, v.dist) / fullR) * BINS))] += v.count;
+    }
+    let extra = budget - tris;
+    for (let b = 0; b < BINS; b++) {
+      extra -= bins[b] * (farTris - cheapTris);
+      if (extra < 0) { fullR *= b / BINS; break; }
+    }
+    for (let i = 0; i < units.length; i++) {
+      const v = units[i];
+      const cheap = v.dist >= fullR;
+      if (v.stairs) v.stairs.visible = v.dist < STAIR_R / zoom;
+      if (v.shade) {
+        v.shade.visible = v.seen && v.dist < SHADE_R / zoom;
+        if (v.shade.visible) { draws++; tris += v.count * 2; }
+      }
+      v.mesh.visible = v.dist + 2 * v.r > midR * 0.84;
+      v.mesh.geometry.setDrawRange(0, cheap ? v.tris * 3 : Infinity);
+      if (!v.seen) continue;
+      if (!v.mesh.visible) { tris -= v.count * v.tris; continue; }
+      draws++; far += v.count;
+      if (!cheap) tris += v.count * (farTris - v.tris);
+    }
+    const raining = wetUniform.value > 0.2;
+    propKey = (propKey * 2 + (raining ? 1 : 0)) | 0;
+    if (propKey !== propPools[0].key) {
+      propPools[0].key = propKey;
+      fillProps(cx, cy, cz, zoom, raining);
+    }
+    for (let k = 0; k < propPools.length; k++) if (propPools[k].count) { draws++; tris += propPools[k].count * propPools[k].tris; }
+    stats.near = nearPool.count; stats.mid = mid; stats.far = far; stats.draws = draws; stats.triangles = tris;
+  }
+
+  /** Flags, banners, umbrellas, wheelchairs and blankets of the blocks in view. */
+  function fillProps(cx, cy, cz, zoom, raining) {
+    for (let k = 0; k < propPools.length; k++) {
+      const pool = propPools[k], range = PROP_R[pool.kind] / zoom;
+      pool.count = 0;
+      if (pool.kind !== "umbrella" || raining) {
+        for (let b = 0; b < blocks.n && pool.count < pool.cap; b++) {
+          const a = blocks.props[b][k];
+          if (!a.length || Math.hypot(blocks.x[b] - cx, blocks.y[b] - cy, blocks.z[b] - cz) - blocks.r[b] > range || !inView(blocks.x[b], blocks.y[b], blocks.z[b], blocks.r[b] + 2)) continue;
+          const len = Math.min(a.length, (pool.cap - pool.count) * REC);
+          for (let q = 0, to = pool.count * REC; q < len; q++) pool.array[to + q] = a[q];
+          pool.count += len / REC;
+        }
+      }
+      upload(pool);
+    }
+  }
+
+  // ---- Venues
+  const up = new THREE.Vector3(0, 1, 0);
+  let waveHalfL = 0;
+  const frame = (def) => {
+    const f = new THREE.Vector3(def.sh[0], def.sh[1], def.sh[2]).multiplyScalar(def.out).setY(0).normalize();
+    const r = new THREE.Vector3().crossVectors(up, f).normalize();
+    return { f: [f.x, 0, f.z], r: [r.x, 0, r.z], yaw: Math.atan2(-f.x, -f.z) };
+  };
+  const seedOf = (def, opts) => (opts.seed ?? (Math.round(def.base[0] * 200) ^ Math.round(def.base[2] * 733))) >>> 0;
+
+  function setWaveAxis({ base, right, L }) {
+    waveHalfL = L * 0.5;
+    react.uCrowdWaveAxis.value.set(base[0], base[2], right[0], right[2]);
+    react.uCrowdWave.value.set(-1e4, 0, waveHalfL, 4.0); // keep equal to WAVE_WIDTH in crowd-life.js
+  }
+
+  function seatStand(def, opts = {}) {
+    const { f, r, yaw } = frame(def), covered = def.roof ?? opts.roof ?? true;
+    const v = new Venue("Stand crowd", def.base, r, f, def.L * 0.5, yaw);
+    const res = peopleStand(v, def, seedOf(def, opts), covered), people = v.people;
+    const g = addVenue(v, "Stand crowd");
+    const stairs = standStairs(g, def, r, f), unit = venues[venues.length - 1].unit;
+    if (unit) unit.stairs = stairs;
+    if (def.isMain && waveHalfL === 0) setWaveAxis({ base: def.base, right: r, L: def.L });
+    stats.seats += res.seats.length;
+    return { group: g, count: people, seats: res.seats, emptySeats: res.emptySeats, columns: res.columns, aisleXs: standAisles(def.L) };
+  }
+  const openAir = (fill, name) => (def, opts = {}) => {
+    const { f, r, yaw } = frame(def), v = new Venue(name, def.base, r, f, def.L * 0.5 + 1.5, yaw);
+    v.openGround = true;
+    fill(v, def, seedOf(def, opts), opts.groundAt);
+    const count = v.people;
+    return { group: addVenue(v, name), count, seats: [], emptySeats: [], columns: 0, aisleXs: [] };
+  };
+  const fillBank = openAir(peopleBank, "Bank crowd"), fillRail = openAir(peopleRail, "Rail crowd");
+
+  // ---- Per-frame numbers
+  let last = null, carsFed = false;
+  const prev = new Float32Array(16).fill(NaN);  // x y z t of each car slot at the last call
+  const vel = new Float32Array(12);
+  const zoneAge = [1e3, 1e3], zonePrev = [0, 0], clearPrev = [0, 0, 0, 0];
+  const smashAt = [{ x: 0, z: 0, r: 0, amt: 0, on: false }, { x: 0, z: 0, r: 0, amt: 0, on: false }];
+  const _flat = new Float32Array(4), _was = new Float32Array(16), _velWas = new Float32Array(12);
+
+  function carsFrom(flat, n) {
+    const now = windUniform.value;
+    _was.set(prev);
+    _velWas.set(vel);
+    for (let i = 0; i < 4; i++) {
+      const slot = cars.value[i], s = carVel.value[i];
+      if (i >= n || !(flat[i * 4 + 3] >= 0)) { slot.set(0, -9999, 0, -1); s.set(0, 0, 0, 0); prev[i * 4] = NaN; continue; }
+      const x = flat[i * 4], y = flat[i * 4 + 1], z = flat[i * 4 + 2];
+      // The caller sorts by distance, so find which car this was a moment ago.
+      let from = -1, best = 12;
+      for (let j = 0; j < 4; j++) {
+        const d = Math.hypot(x - _was[j * 4], y - _was[j * 4 + 1], z - _was[j * 4 + 2]);
+        if (d < best) { best = d; from = j; }
+      }
+      let vx = 0, vy = 0, vz = 0;
+      if (from >= 0) {
+        const dt = now - _was[from * 4 + 3];
+        vx = _velWas[from * 3]; vy = _velWas[from * 3 + 1]; vz = _velWas[from * 3 + 2];
+        if (dt > 1e-4 && dt < 0.5) {
+          const k = Math.min(1, dt * 9);
+          vx += ((x - _was[from * 4]) / dt - vx) * k; vy += ((y - _was[from * 4 + 1]) / dt - vy) * k; vz += ((z - _was[from * 4 + 2]) / dt - vz) * k;
+        } else if (dt <= 1e-4 && dt >= 0) { // called twice in one frame
+          prev[i * 4 + 3] = _was[from * 4 + 3];
+        }
+      }
+      slot.set(x, y, z, flat[i * 4 + 3]);
+      s.set(vx, vy, vz, 0);
+      vel[i * 3] = vx; vel[i * 3 + 1] = vy; vel[i * 3 + 2] = vz;
+      prev[i * 4] = x; prev[i * 4 + 1] = y; prev[i * 4 + 2] = z; prev[i * 4 + 3] = now;
+    }
+  }
+  function setCars(flat, n) {
+    carsFed = true;
+    carsFrom(flat, n);
+  }
+
+  function setClear(x, y, z, radius, amt, slot = 0) {
+    const c = clear.value[slot ? 1 : 0], a = clampFinite(amt, 0, 1, 0);
+    if (!Number.isFinite(x) || !Number.isFinite(z)) { c.w = 0; return; }
+    c.set(x, z, clampFinite(radius, 0, 60, 0), a);
+  }
+  function setCheer(level) {
+    cheerUniform.value = clampFinite(level, -1, 1.5, 0);
+  }
+
+  function setReaction(r) {
+    if (!r) return;
+    if (r.shock !== undefined) react.uCrowdShock.value = clampFinite(r.shock, 0, 1.2, react.uCrowdShock.value);
+    const two = r.slot === 1, p = (two ? react.uCrowdPanic2 : react.uCrowdPanic).value, amt = two ? react.uCrowdPanicAmt2 : react.uCrowdPanicAmt, pp = r.panicPos;
+    if (pp) {
+      const x = Array.isArray(pp) ? pp[0] : pp.x, y = Array.isArray(pp) ? pp[1] : pp.y, z = Array.isArray(pp) ? pp[2] : pp.z;
+      if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
+        // A second accident somewhere else frightens people afresh.
+        if (Math.hypot(x - p.x, z - p.z) > 8) zoneAge[two ? 1 : 0] = 1e3;
+        p.x = x; p.y = y; p.z = z;
+      }
+    }
+    if (r.panicRadius !== undefined) p.w = clampFinite(r.panicRadius, 0.01, 120, p.w);
+    if (r.panicIntensity !== undefined) amt.value = clampFinite(r.panicIntensity, 0, 1.5, amt.value);
+    if (waveHalfL > 0) {
+      const ph = clampFinite(r.wavePhase, 0, 1, null);
+      if (ph !== null) react.uCrowdWave.value.x = -waveHalfL - 3 + ph * (waveHalfL * 2 + 6);
+      if (r.waveActive !== undefined) react.uCrowdWave.value.y = clampFinite(r.waveActive, 0, 1, react.uCrowdWave.value.y);
+    }
+  }
+
+  /** Once per frame, before drawing. Everything here is arithmetic on existing numbers. */
+  function update() {
+    const now = windUniform.value;
+    const dt = last === null ? 0 : Math.max(0, Math.min(0.1, now - last));
+    last = now;
+    if (!carsFed) { // nobody sends the cars: use the one position the scene knows
+      const c = carPosUniform.value;
+      _flat[0] = c.x; _flat[1] = c.y; _flat[2] = c.z;
+      _flat[3] = c.y < -900 ? -1 : Math.hypot(vel[0], vel[2]);
+      carsFrom(_flat, 1);
+    }
+    const lw = look.value;
+    let watch = 0;
+    for (let i = 0; i < 2; i++) {
+      const p = (i ? react.uCrowdPanic2 : react.uCrowdPanic).value, a = (i ? react.uCrowdPanicAmt2 : react.uCrowdPanicAmt).value;
+      if (a > 0.03 && (zonePrev[i] <= 0.03 || zoneAge[i] >= 1e3)) zoneAge[i] = 0;
+      else if (a > 0.03) zoneAge[i] = Math.min(999, zoneAge[i] + dt);
+      else zoneAge[i] = 1e3;
+      const k = zoneK.value[i], fall = dt > 0 ? Math.max(0, (zonePrev[i] - a) / dt) : 0;
+      zone.value[i].copy(p);
+      k.set(a, zoneAge[i], k.z + (Math.min(0.55, fall * 2.2) - k.z) * Math.min(1, dt * 5), 0);
+      zonePrev[i] = a;
+      if (a > watch) { watch = a; lw.x = p.x; lw.y = p.y + 0.6; lw.z = p.z; }
+    }
+    // People keep looking at the place for as long as the crowd is hushed or shocked.
+    const hold = Math.max(watch, react.uCrowdShock.value * 1.4, -cheerUniform.value * 1.4);
+    lw.w = lw.w + (Math.min(1, (watch > 0.05 || lw.w > 0.02 ? hold : 0)) - lw.w) * Math.min(1, dt * 2.5);
+    // Wrecked seats stay empty until restore(); the live circle takes over while it covers the same place.
+    for (let i = 0; i < 2; i++) {
+      const s = smashAt[i], e = evac.value[i];
+      let cover = 0;
+      for (let k = 0; k < 2; k++) {
+        const c = clear.value[k];
+        if (Math.hypot(c.x - s.x, c.y - s.z) < Math.max(c.z, s.r)) cover = Math.max(cover, c.w);
+      }
+      s.amt = s.on ? Math.min(1, s.amt + dt * 1.7) : 0;
+      e.set(s.x, s.z, s.r, s.on ? s.amt * (1 - cover) : 0);
+    }
+    const rv = rates.value, k4 = Math.min(1, dt * 7);
+    if (dt > 0) {
+      rv.x += ((clear.value[0].w - clearPrev[0]) / dt - rv.x) * k4;
+      rv.y += ((clear.value[1].w - clearPrev[1]) / dt - rv.y) * k4;
+      rv.z += ((evac.value[0].w - clearPrev[2]) / dt - rv.z) * k4;
+      rv.w += ((evac.value[1].w - clearPrev[3]) / dt - rv.w) * k4;
+      clearPrev[0] = clear.value[0].w; clearPrev[1] = clear.value[1].w; clearPrev[2] = evac.value[0].w; clearPrev[3] = evac.value[1].w;
+    }
+  }
+
+  // ---- Wrecked seating
+  let nextSmash = 0;
+  const touched = (v) => { v.buffer.needsUpdate = true; v.unit.buffer.needsUpdate = true; version++; };
+  /** Take the seats within `radius` of a point away; the people there leave and stay away. Returns how many seats. */
+  function smashArea(x, y, z, radius) {
+    let seats = 0, people = 0;
+    if (!(radius > 0) || !Number.isFinite(x + z)) return 0;
+    for (const v of venues) {
+      if (!v.count || Math.hypot(v.x - x, v.z - z) > v.r + radius) continue;
+      let hit = false;
+      for (let i = 0, o = 0; i < v.count; i++, o += REC) {
+        const a = v.array, fl = a[o + 6];
+        if (fl & F.SMASHED || (a[o] - x) ** 2 + (a[o + 2] - z) ** 2 + (Number.isFinite(y) ? Math.max(0, Math.abs(a[o + 1] - y) - 1.2) ** 2 : 0) > radius * radius) continue;
+        a[o + 6] = v.unit.array[(v.offset + i) * REC + 6] = fl | F.SMASHED;
+        if (fl & F.SEAT) seats++;
+        if (fl & F.PERSON) people++;
+        hit = true;
+      }
+      if (hit) touched(v);
+    }
+    if (seats || people) {
+      let s = smashAt.find((q) => q.on && Math.hypot(q.x - x, q.z - z) < q.r + radius * 0.5);
+      if (s) s.r = Math.max(s.r, radius * 1.15);
+      else {
+        s = smashAt[nextSmash]; nextSmash = 1 - nextSmash;
+        s.x = x; s.z = z; s.r = radius * 1.15; s.amt = 0;
+      }
+      s.on = true;
+    }
+    stats.smashed += seats;
+    return seats;
+  }
+  function restore() {
+    for (const v of venues) {
+      let hit = false;
+      for (let i = 0, o = 6; i < v.count; i++, o += REC) if (v.array[o] & F.SMASHED) { v.array[o] &= ~F.SMASHED; v.unit.array[(v.offset + i) * REC + 6] = v.array[o]; hit = true; }
+      if (hit) touched(v);
+    }
+    for (const s of smashAt) { s.on = false; s.amt = 0; }
+    stats.smashed = 0;
+  }
+
+  return {
+    group,
+    uniforms: { react, cars, carVel, clear },
+    glsl: CROWD_GLSL,
+    /** Give another vertex shader the uniforms that CROWD_GLSL.pars declares. */
+    bind(shader) {
+      shader.uniforms.uCrowdCars = cars;
+      shader.uniforms.uCrowdCarVel = carVel;
+      shader.uniforms.uCrowdClear = clear;
+    },
+    seatStand, fillBank, fillRail, update, setCars, setClear, setCheer, setReaction, setWaveAxis, smashArea, restore, chooseLevels,
+    dispose() {
+      group.removeFromParent();
+      group.traverse((o) => { if (o.isMesh) o.geometry.dispose(); });
+      for (const m of mats) m.dispose();
+    },
+    stats,
+  };
+}
+
+function clampFinite(v, lo, hi, fallback) {
+  return typeof v === "number" && Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : fallback;
+}
+
+/** Aisle stairs: half treads with pale nosings, and a balustrade on both sides. */
+function standStairs(parent, def, r, f) {
+  const local = new THREE.Group();
+  local.name = "Stand stairs";
+  local.position.set(def.base[0], def.base[1], def.base[2]);
+  local.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3(...r), new THREE.Vector3(0, 1, 0), new THREE.Vector3(...f)));
+  const detail = buildingDetails(local), steel = 0xa3abb1, tiers = def.tiers;
+  for (const x of standAisles(def.L)) {
+    for (let row = 0; row < tiers; row++) {
+      const y = (row + 1) * STEP_H, z = row * STEP_D;
+      if (row > 0) {
+        detail.block(x, y - 0.34, z - 0.25, 1.19, 0.296, 0.52, 0x707778);
+        detail.block(x, y - 0.21, z - 0.49, 1.16, 0.039, 0.038, 0xcbb88b);
+      }
+      detail.block(x, y + 0.015, z + 0.018, 1.16, 0.035, 0.06, 0xdbc995);
+      for (const side of [-1, 1]) detail.beam(x + 0.55 * side, y, z, x + 0.55 * side, y + 0.93, z, 0.026, steel, 5);
+    }
+    for (const side of [-1, 1]) detail.beam(x + 0.55 * side, STEP_H + 0.93, 0, x + 0.55 * side, tiers * STEP_H + 0.93, (tiers - 1) * STEP_D, 0.038, steel);
+  }
+  detail.build("Terrace stair nosings and balustrades");
+  parent.add(local);
+  return local;
+}
+
+/** Merge an array of BufferGeometries (positions + normals, and UVs/colors if present on all). */
+function mergeSimpleGeos(geos) {
+  const expanded = geos.map((g) => (g.index ? g.toNonIndexed() : g));
+  let totalVerts = 0;
+  let hasUv = true;
+  let hasColor = false;
+  for (const g of expanded) {
+    totalVerts += g.attributes.position.count;
+    if (!g.attributes.uv) hasUv = false;
+    if (g.attributes.color) hasColor = true;
+  }
+  const pos = new Float32Array(totalVerts * 3);
+  const nrm = new Float32Array(totalVerts * 3);
+  const uv = hasUv ? new Float32Array(totalVerts * 2) : null;
+  const col = hasColor ? new Float32Array(totalVerts * 3) : null;
+  let off = 0;
+  for (const g of expanded) {
+    if (!g.attributes.normal) g.computeVertexNormals();
+    const count = g.attributes.position.count;
+    pos.set(g.attributes.position.array, off * 3);
+    nrm.set(g.attributes.normal.array, off * 3);
+    if (uv) uv.set(g.attributes.uv.array, off * 2);
+    if (col) {
+      if (g.attributes.color) {
+        col.set(g.attributes.color.array, off * 3);
+      } else {
+        col.fill(1.0, off * 3, (off + count) * 3);
+      }
+    }
+    off += count;
+  }
+  const out = new THREE.BufferGeometry();
+  out.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  out.setAttribute("normal", new THREE.BufferAttribute(nrm, 3));
+  if (uv) out.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+  if (col) out.setAttribute("color", new THREE.BufferAttribute(col, 3));
+  for (let i = 0; i < expanded.length; i++) {
+    if (expanded[i] !== geos[i]) expanded[i].dispose();
+  }
+  return out;
+}
+
+// Static architectural details share one vertex-colour draw per building.
+// Keeping these parts local also lets the renderer cull an entire terrace.
+function buildingDetails(parent) {
+  const box = new THREE.BoxGeometry();
+  const parts = [], tints = [];
+  const up = new THREE.Vector3(0,1,0);
+  const add = (geometry, color, x,y,z) => {
+    parts.push(geometry.translate(x,y,z));
+    tints.push(new THREE.Color(color));
+  };
+  return {
+    block(x,y,z,w,h,d,color,tilt=0,yaw=0) {
+      add(box.clone().scale(w,h,d).rotateX(tilt).rotateY(yaw),color,x,y,z);
+    },
+    beam(x,y,z,u,v,w,r,color,sides=6) {
+      const axis = new THREE.Vector3(u-x,v-y,w-z);
+      const stem = new THREE.CylinderGeometry(r,r,axis.length(),sides,1,true);
+      stem.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(up,axis.normalize()));
+      add(stem,color,(x+u)/2,(y+v)/2,(z+w)/2);
+    },
+    add,
+    build(name) {
+      if (!parts.length) return;
+      const geo = mergeSimpleGeos(parts);
+      const posAttr = geo.attributes.position;
+      const nrmAttr = geo.attributes.normal;
+      const tint = new Float32Array(posAttr.count * 3);
+      let cursor = 0;
+      parts.forEach((part, i) => {
+        const n = part.index?.count ?? part.attributes.position.count;
+        for (let j = 0; j < n; ++j) {
+          const vi = cursor / 3;
+          const py = posAttr.getY(vi);
+          const ny = nrmAttr.getY(vi);
+          // Subtle architectural ground-contact + overhang soffit AO so pit bays & trusses read with depth
+          const baseAo = 0.78 + 0.22 * THREE.MathUtils.clamp(py / 4.2, 0, 1);
+          const soffitAo = ny < -0.45 ? 0.78 : ny > 0.45 ? 1.04 : 0.96;
+          const ao = Math.min(1.05, baseAo * soffitAo);
+          tint[cursor] = tints[i].r * ao;
+          tint[cursor + 1] = tints[i].g * ao;
+          tint[cursor + 2] = tints[i].b * ao;
+          cursor += 3;
+        }
+      });
+      geo.setAttribute("color", new THREE.BufferAttribute(tint, 3));
+      for (const part of parts) part.dispose();
+      box.dispose();
+      const mat = new THREE.MeshStandardMaterial({
+        vertexColors: true, metalness: 0.14, roughness: 0.61,
+      });
+      const bldAtmoOpts = {
+        cloudShadows: true,
+        dualCascade: true,
+        aerialPerspective: true,
+        cloudStrength: 0.60,
+        farFadeStart: 145.0,
+        farFadeEnd: 215.0,
+      };
+      mat.customProgramCacheKey = () => atmoCacheKey(bldAtmoOpts);
+      mat.onBeforeCompile = (shader) => {
+        applyWorldAtmosphere(shader, bldAtmoOpts);
+      };
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.name = name;
+      parent.add(mesh);
+    }
+  };
+}

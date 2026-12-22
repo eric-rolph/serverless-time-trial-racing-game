@@ -46,6 +46,70 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("a full browser storage", () => {
+  it("gives up laps of other circuits, those of other builds first, and keeps everything else", async () => {
+    const kept = new Map([["sttr-settings", "x"], ["sttr-best-aaa-sim2-w1", "lap"], ["sttr-sectors-aaa-sim2-w1", "s"], ["sttr-best-bbb-sim1", "lap"], ["sttr-sectors-bbb-sim1", "s"]]);
+    let room = 2; // laps that fit
+    vi.stubGlobal("localStorage", {
+      get length() { return kept.size; },
+      key: (i) => [...kept.keys()][i] ?? null,
+      getItem: (k) => kept.get(k) ?? null,
+      removeItem: (k) => kept.delete(k),
+      setItem: (k, v) => {
+        if ([...kept.keys()].filter((x) => x.startsWith("sttr-best-") && x !== k).length >= room) throw new Error("QuotaExceededError");
+        kept.set(k, v);
+      },
+    });
+    expect(await new PaceBook("sttr-best-ccc-sim2-w1", track).save(lap, hash)).toBe(true);
+    expect([...kept.keys()].sort()).toEqual(["sttr-best-aaa-sim2-w1", "sttr-best-ccc-sim2-w1", "sttr-sectors-aaa-sim2-w1", "sttr-settings"]);
+    room = 1;
+    expect(await new PaceBook("sttr-best-ddd-sim2-w1", track).save(lap, hash)).toBe(true);
+    expect([...kept.keys()].sort()).toEqual(["sttr-best-ddd-sim2-w1", "sttr-settings"]);
+  });
+
+  /** Storage that holds `room` characters. */
+  const storage = (room, entries) => {
+    const kept = new Map(entries), used = () => [...kept].reduce((n, [k, v]) => n + k.length + v.length, 0);
+    vi.stubGlobal("localStorage", {
+      get length() { return kept.size; },
+      key: (i) => [...kept.keys()].sort()[i] ?? null,
+      getItem: (k) => kept.get(k) ?? null,
+      removeItem: (k) => kept.delete(k),
+      setItem: (k, v) => {
+        const was = kept.get(k);
+        kept.set(k, v);
+        if (used() <= room) return;
+        if (was === undefined) kept.delete(k); else kept.set(k, was);
+        throw new Error("QuotaExceededError");
+      },
+    });
+    return kept;
+  };
+
+  it("keeps the dry lap of this circuit when an outdated one can go, and the other way round", async () => {
+    for (const [own, other] of [["", "-wet"], ["-wet", ""]]) {
+      const kept = storage(300, [["sttr-best-0123-new-w2" + other, "x".repeat(70)], ["sttr-best-ffff-old-w1", "x".repeat(70)], ["sttr-best-eeee-new-w2", "x".repeat(70)]]);
+      expect(await new PaceBook("sttr-best-0123-new-w2" + own, track).save(lap, hash)).toBe(true);
+      expect([...kept.keys()]).toContain("sttr-best-0123-new-w2" + other);
+      expect([...kept.keys()]).not.toContain("sttr-best-ffff-old-w1");
+    }
+  });
+
+  it("gives nothing up for a lap that does not fit anyway", async () => {
+    const before = [["sttr-big", "x".repeat(200)], ["sttr-best-a-old", "a"], ["sttr-best-b-new", "b"], ["sttr-sectors-b-new", "s"]];
+    const kept = storage(290, before);
+    expect(await new PaceBook("sttr-best-c-new", track).save(lap, hash)).toBe(false);
+    expect([...kept].sort()).toEqual([...before].sort());
+  });
+
+  it("says so when nothing is left to give up", async () => {
+    vi.stubGlobal("localStorage", { length: 0, key: () => null, getItem: () => null, setItem: () => { throw new Error("QuotaExceededError"); } });
+    const b = new PaceBook("sttr-best-ccc-sim2-w1", track);
+    expect(await b.save(lap, hash)).toBe(false);
+    expect(b.best).not.toBe(null); // the lap still counts for this visit
+  });
+});
+
 describe("distance-matched pace", () => {
   it("replays the unmodified quantized inputs, including signed steer, shift flags and view offsets", async () => {
     const scratch = simulation([0.25, 0.5, 0.75, 0]);
@@ -93,6 +157,17 @@ describe("local personal best", () => {
     expect(await p.save(slower, hash)).toBe(false);
     expect(localStorage.getItem("best")).toBe(previous);
     expect(p.bestMs).toBe(10);
+  });
+
+  it("does not write over a faster lap that a second tab has stored since", async () => {
+    const slowTab = book(), fastTab = book();
+    await slowTab.restore(hash);
+    expect(await fastTab.save(lap, hash)).toBe(true);
+    const stored = localStorage.getItem("best"), slower = buildLapLog(track, [...inputs, inputs[0]], stateHash, 5);
+    Sim.instantiate.mockResolvedValueOnce(simulation([0.2, 0.4, 0.6, 0.8, 0]));
+    expect(await slowTab.save(slower, hash)).toBe(false);
+    expect(localStorage.getItem("best")).toBe(stored);
+    expect(slowTab.bestMs).toBe(10);
   });
 
   it("rebuilds legacy references from inputs instead of trusting cached progress", async () => {

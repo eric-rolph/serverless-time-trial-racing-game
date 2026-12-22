@@ -32,7 +32,7 @@ import { buildLapLog, LapInputs } from "../public/js/lap.js";
 import { Sim, STATUS } from "../public/js/sim.js";
 // @ts-expect-error browser ES module without .d.ts
 import { circuitGuide, parseTrack } from "../public/js/track.js";
-import { inferCircuitBiome } from "../public/js/world-colliders.js";
+import { inferCircuitBiome, WORLD_LAYOUT_VERSION } from "../public/js/world-colliders.js";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -593,7 +593,7 @@ describe("Security audit, deferred name claim, integrity sealing & 3-day rotatio
 
     // Attacker directly mutates KV to forge a fake P1 entry with 100 ticks and a bogus MAC,
     // AND alters LegitDriver's name in KV!
-    const evKey = `${trackHashHex}-${simHashHex}`;
+    const evKey = `${trackHashHex}-${simHashHex}-w${WORLD_LAYOUT_VERSION}`;
     const forgedEntry: LeaderboardEntry = {
       pubkey: "ff".repeat(32),
       name: "CHEATER",

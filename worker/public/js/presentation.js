@@ -162,7 +162,8 @@ function resolveOfficialTurnNumber(anchor, first, end, S, turns) {
   return bestNum;
 }
 
-export function broadcastPlan(track, guide = null) {
+// A town needs the helicopter above its roofs and every other camera in front of its fence, wallAt m past the road edge.
+export function broadcastPlan(track, guide = null, { heliHeight = 14.5, wallAt = Infinity } = {}) {
   const { center, tangent, width, up, S } = track;
   const positions = center.map(p=>new THREE.Vector3(...p));
   const shots = [], stations = new Uint16Array(S);
@@ -228,13 +229,14 @@ export function broadcastPlan(track, guide = null) {
           : archetype === "pitwall"
             ? width[anchor] / 2 + 1.45
             : width[anchor] / 2 + 1.18;
-    const pos = positions[anchor].clone().addScaledVector(side, lane * standoff);
+    const beside = archetype === "helicopter" ? standoff : Math.min(standoff, width[anchor] / 2 + wallAt - 0.4);
+    const pos = positions[anchor].clone().addScaledVector(side, lane * beside);
     const height = archetype === "kerbside"
       ? 0.45
       : archetype === "pitwall"
         ? 1.15
         : archetype === "helicopter"
-          ? 14.5
+          ? heliHeight
           : archetype === "telephoto"
             ? (shot % 2 ? 1.45 : 1.85)
             : (bend < 0.22 ? 8.2 : 6.4);
@@ -287,6 +289,7 @@ export function broadcastPlan(track, guide = null) {
       camTag,
       label,
       onboardInsert,
+      heliHeight,
     });
     first = end;
   }
@@ -495,11 +498,13 @@ export function selectBroadcastFocusCar(
 
     // Spins / crashes / off-track incidents
     const spd = Number.isFinite(snap.speed) ? Math.abs(snap.speed) : (Number.isFinite(snap.v) ? Math.abs(snap.v) : 0);
-    const spinning = (Number.isFinite(snap.spinTimer) && snap.spinTimer > 0.05)
+    const atRest = Boolean(snap.retired) && spd < 1; // a wreck that has stopped is old news to the director
+    if (atRest) _tvFocusInPit[slot] = 1; // and it fights nobody who drives past
+    const spinning = !atRest && ((Number.isFinite(snap.spinTimer) && snap.spinTimer > 0.05)
       || (Number.isFinite(snap.spinVelYaw) && Math.abs(snap.spinVelYaw) > 0.85)
       || (Number.isFinite(snap.slipYaw) && Math.abs(snap.slipYaw) > 0.38)
       || Boolean(snap.spinning)
-      || Boolean(snap.incident);
+      || Boolean(snap.incident));
     if (spinning) {
       score += 88.0;
       if (88.0 > peakEvent) { peakEvent = 88.0; reason = "incident"; }
@@ -775,7 +780,7 @@ export function filmPass(camera, car, shot, dtSec = null, rival = null, telemetr
   forward.set(0, 0, 1).applyQuaternion(car.quaternion);
 
   if (dynamic && archetype === "helicopter") {
-    // Smooth spring-damped aerial tracking camera flying alongside at 14.5 m alt, 18.5 m lateral, 6.0 m ahead
+    // Smooth spring-damped aerial tracking camera flying alongside at 14.5 m alt (22 m over a town), 18.5 m lateral, 6.0 m ahead
     if (activeShot.side) {
       _tvHeliSide.set(activeShot.side[0], 0, activeShot.side[2]);
       const sLen = _tvHeliSide.length();
@@ -787,7 +792,7 @@ export function filmPass(camera, car, shot, dtSec = null, rival = null, telemetr
     _tvHeliIdeal.copy(car.position)
       .addScaledVector(_tvHeliSide, 18.5)
       .addScaledVector(forward, 6.0);
-    _tvHeliIdeal.y = car.position.y + 14.5;
+    _tvHeliIdeal.y = car.position.y + (activeShot.heliHeight || 14.5);
     if (!_tvHeliInit || didCut) {
       _tvHeliPos.copy(_tvHeliIdeal);
       _tvHeliVel.set(0, 0, 0);

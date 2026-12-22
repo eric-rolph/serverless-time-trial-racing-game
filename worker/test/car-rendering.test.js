@@ -33,6 +33,26 @@ describe("AR-01 rendering batches", () => {
     }
   });
 
+  it("gives a damaged body back exactly after a replay has borrowed the car", () => {
+    const car = player(), shell = new Crumple(car), body = car.userData.bodyMeshes;
+    expect(shell.save()).toBeNull();
+    const shape = () => body.map((m) => ["position", "normal", "aStrain"].map((k) => m.geometry.attributes[k].array.slice()));
+    const frames = (n) => { for (let i = 0; i < n; i++) shell.update(1 / 60); };
+    shell.applyPointImpact([0.5, 0.1, 2.2], [0, 0, -1], 24, 2); frames(60);
+    shell.detachPart("front_wing_L"); frames(30);
+    const damaged = shape(), kept = shell.save();
+    shell.reset();
+    shell.applyPointImpact([-0.6, 0.1, -2], [0, 0, 1], 30, 2); frames(40); // what the replay does to it
+    shell.restore(kept);
+    expect(shape()).toEqual(damaged);
+    frames(120); // and it stays like that
+    expect(shape()).toEqual(damaged);
+    shell.applyPointImpact([0.5, 0.1, 2.2], [0, 0, -1], 24, 2); frames(60); // until the next blow
+    expect(shape()).not.toEqual(damaged);
+    shell.restore(null);
+    body.forEach((m, i) => expect([...m.geometry.attributes.position.array]).toEqual([...shell.orig[i]]));
+  });
+
   it("limits repeated crash deformation and keeps the cockpit and suspension mounts fixed", () => {
     const car = player();
     const shell = new Crumple(car);

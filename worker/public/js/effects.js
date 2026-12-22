@@ -23,13 +23,18 @@ const MAX_SPARKS = 1200;
 const MAX_RAIN = 1408;
 const MAX_RAIN_SPLASH = 240;
 const MAX_MOTES = 160;
-const MAX_PEBBLES = 340;
+const MAX_PEBBLES = 520;
 const MAX_FIRE = 256;
 // World-space trackside fires (crash into a grandstand / burning wreck spreading to a stand)
 const MAX_WORLD_FIRES = 3;
 const IMPACT_CHIP_COLORS = [0x15181e, 0x1e232b, 0x2a2f38, 0x8a9099];
 const MAX_WALL_SCUFFS = 48;
-const MAX_TURF_GOUGES = 96;
+const MAX_TURF_GOUGES = 320;
+const MAX_STAINS = 160;
+const STAIN_SCORCH = 0;
+const STAIN_FLUID = 1;
+const STAIN_POWDER = 2;
+const STAIN_SCRAPE = 3;
 const MAX_VISOR_SHRAPNEL = 44;
 const VORTEX_SEGS = 28;
 const VORTEX_NODES = VORTEX_SEGS + 1;
@@ -40,8 +45,15 @@ const RUBBER_CRUMB_COLORS = [0x141518, 0x1d1f24, 0x282a30];
 const RUBBER_MARBLE_COLORS = [0x1b1d22, 0x282b32, 0x353942];
 const CONCRETE_CHIP_COLORS = [0xb6b2a8, 0x9c9890, 0xcac6bc];
 const ROCK_CHIP_COLORS = [0xb85636, 0x9e4226, 0xcc6e48];
-const WOOD_SPLINTER_COLORS = [0x6e4b2c, 0x8a603a, 0x4e7438, 0x563920];
-const CANOPY_LEAF_COLORS = [0x2c5220, 0x3f6b2c, 0x5c4026, 0x24421a, 0x6e4b2c];
+const WOOD_SPLINTER_COLORS = [0x6e4b2c, 0x8a603a, 0x4a3320, 0x563920];
+const CANOPY_LEAF_COLORS = [0x2c4a20, 0x3b5c2a, 0x4e4a26, 0x24401a, 0x5a5030];
+// What the wheels throw up and what a stain sits on, by the biome names of world-colliders.js.
+// dust: dry powder in the air; soil: torn ground and clods; grass: shredded turf.
+const LAND = {
+  alpine: { dust: [0xb8ab90, 0x9c8f74], soil: [0x4a3a28, 0x5d4a33, 0x39301f], grass: [0x4f6a2e, 0x64793a] },
+  eifel: { dust: [0xaca087, 0x91856c], soil: [0x43372a, 0x54452f, 0x332a1e], grass: [0x46622b, 0x5b7436] },
+  moab: { dust: [0xd9a880, 0xc08d66], soil: [0x6b4632, 0x543524, 0x5f3d2b], grass: [0x7d6c48, 0x665a3c] },
+};
 const FOAM_FLECK_COLORS = [0xf6f8fc, 0xeef1f6, 0xe2e6ee, 0xd8dce4];
 const PLASTIC_FLECK_COLORS = [0xff6818, 0xf6f8fa, 0xff8228];
 const VISOR_SHRAPNEL_COLORS = [0x14171d, 0x1c2028, 0x242933, 0x333842, 0x454b56];
@@ -470,6 +482,46 @@ function volumetricSmokeAtlas() {
   return tex;
 }
 
+/** 128×128 tileable noise shared by flames and ground stains. R, G: two soft fields, B: ridges, A: fine grain. */
+let _sharedFxNoise = null;
+function fxNoiseTexture() {
+  if (_sharedFxNoise) return _sharedFxNoise;
+  const N = 128;
+  const rnd = makeRng(0x51ed270b);
+  const lattice = Array.from({ length: 4 }, () => Float32Array.from({ length: 64 * 64 }, rnd));
+  const octave = (g, x, y, period) => {
+    const fx = (x / N) * period, fy = (y / N) * period;
+    const xi = Math.floor(fx), yi = Math.floor(fy);
+    const u = fx - xi, v = fy - yi;
+    const su = u * u * (3 - 2 * u), sv = v * v * (3 - 2 * v);
+    const x1 = (xi + 1) % period, y1 = (yi + 1) % period;
+    const a = g[yi * 64 + xi], b = g[yi * 64 + x1], c = g[y1 * 64 + xi], d = g[y1 * 64 + x1];
+    return (a + (b - a) * su) * (1 - sv) + (c + (d - c) * su) * sv;
+  };
+  const data = new Uint8Array(N * N * 4);
+  const byte = (v) => Math.max(0, Math.min(255, Math.round(v * 255)));
+  for (let y = 0; y < N; y++) {
+    for (let x = 0; x < N; x++) {
+      const field = (g) => octave(g, x, y, 4) * 0.5 + octave(g, x, y, 8) * 0.28 + octave(g, x, y, 16) * 0.15 + octave(g, x, y, 32) * 0.07;
+      const spread = (v) => (v - 0.5) * 1.7 + 0.5; // averaged octaves crowd the middle: use the whole range
+      const o = (y * N + x) * 4;
+      data[o] = byte(spread(field(lattice[0])));
+      data[o + 1] = byte(spread(field(lattice[1])));
+      data[o + 2] = byte(1 - Math.abs(field(lattice[2]) * 2 - 1) * 1.6);
+      data[o + 3] = byte(octave(lattice[3], x, y, 32) * 0.55 + octave(lattice[3], x, y, 64) * 0.45);
+    }
+  }
+  const tex = new THREE.DataTexture(data, N, N, THREE.RGBAFormat);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.needsUpdate = true;
+  _sharedFxNoise = tex;
+  return tex;
+}
+
 /** Pre-baked 64×64 linear radial warm-orange glow DataTexture for underbody skid-block spark bounce decal. */
 let _sharedSparkBounceTex = null;
 function sparkBounceGlowTexture() {
@@ -565,6 +617,8 @@ uniform float uHeadlightInt;
 uniform vec3 uNearestPolePos;
 uniform vec3 uNearestPoleColor;
 uniform float uNearestPoleInt;
+uniform vec3 uFirePos;
+uniform float uFireInt;
 varying vec2 vUv;
 varying vec4 vColor;
 varying vec3 vWorldPos;
@@ -630,6 +684,7 @@ void main() {
   vec3 skyFill = mix(uFogColor * 0.38, skyTopMix, skyUp) * (0.44 + 0.46 * dayAmt + overcastLift);
   // Airy backlit/sky-scattered lift on fine translucent wet-spray droplets (strictly day-gated so night mist never glows)
   float mistFwdScatter = (0.34 + 0.66 * pow(viewSun, 2.6) * (0.28 + 0.72 * uSunDisc)) * (0.42 + 0.58 * (1.0 - dens * 0.55));
+  skyFill = mix(vec3(dot(skyFill, vec3(0.36, 0.50, 0.14))) * vec3(1.03, 1.0, 0.95), skyFill, 0.35 + 0.65 * neutralCool);
   skyFill += mix(uSkyHorizonColor, vec3(0.86, 0.92, 0.99), 0.52) * (mistMask * dayGate * mistFwdScatter * 0.48);
   vec3 nightFloor = mix(uFogColor, uSkyHorizonColor, 0.4) * 0.26;
 
@@ -661,6 +716,13 @@ void main() {
     float pDist = sqrt(pD2);
     float pAtt = (1.0 - smoothstep(20.0, 68.0, pDist)) / (1.0 + pD2 * 0.0032);
     localScatter += uNearestPoleColor * (uNearestPoleInt * pAtt * 0.52);
+  }
+  if (uFireInt > 0.004) {
+    // The nearest fire lights the underside of its own smoke
+    vec3 toFire = uFirePos - vWorldPos;
+    float fD2 = dot(toFire, toFire);
+    float fWrap = clamp(dot(N, toFire) / sqrt(max(fD2, 0.04)) * 0.62 + 0.38, 0.0, 1.0);
+    localScatter += vec3(1.7, 0.42, 0.055) * (uFireInt * fWrap * (0.20 + 0.80 * cavity) / (1.0 + fD2 * 0.34));
   }
 
   vec3 rimTint = mix(uSunGlowColor, vec3(0.96, 0.98, 1.0), neutralCool * 0.55);
@@ -1339,6 +1401,7 @@ void main() {
 
 const FIRE_FRAG = /* glsl */ `
 uniform sampler2D uMap;
+uniform sampler2D uNoise;
 uniform float uTime;
 varying vec2 vUv;
 varying vec4 vColor;
@@ -1348,24 +1411,36 @@ void main() {
   if (nearFade < 0.004) discard;
   float yNorm = clamp(vUv.y, 0.0, 1.0);
   if (vColor.a > 1.5) {
-    // Trackside fire tongue: a partly opaque body (deep red edge, orange body, yellow core), so a stack of
-    // tongues reads as solid flame in daylight. aInstColor = (heat, seed, unused, 2 + alpha).
-    float seed = vColor.g * 6.2831853;
-    float x = (vUv.x - 0.5) * 2.0;
-    x += (sin(yNorm * 5.0 - uTime * 9.0 + seed) * 0.20 + sin(yNorm * 11.0 - uTime * 17.0 + seed * 2.3) * 0.09) * yNorm;
-    float edge = 0.10 * sin(yNorm * 17.0 - uTime * 23.0 + seed * 3.0) + 0.06 * sin(x * 9.0 + yNorm * 23.0 - uTime * 31.0 + seed);
-    float width = 0.80 * pow(1.0 - yNorm, 0.62) * smoothstep(-0.10, 0.24, yNorm) * (1.0 + edge);
-    float d = 1.0 - abs(x) / max(width, 0.02);
-    float body = smoothstep(0.0, 0.50, d) * smoothstep(0.0, 0.10, yNorm);
-    float cov = body * (1.0 - 0.55 * smoothstep(0.55, 1.0, yNorm)) * (vColor.a - 2.0) * nearFade;
-    if (cov < 0.006) discard;
-    float core = smoothstep(0.30, 0.95, d) * (1.0 - smoothstep(0.20, 0.80, yNorm)) * vColor.r;
-    vec3 col = mix(vec3(1.25, 0.11, 0.012), vec3(3.3, 0.95, 0.09), body);
-    col = mix(col, vec3(4.4, 2.75, 0.70), core);
+    // Burning fuel: a sheet of flame torn into licks by noise that climbs it, solid and yellow at the root,
+    // ragged and red at the tip, breaking up as it ages. aInstColor = (heat, seed, age 0..1, 2 + alpha).
+    float seed = vColor.g * 17.0;
+    float age = vColor.b;
+    float t = uTime + seed;
+    vec2 p = vec2((vUv.x - 0.5) * 2.0, yNorm);
+    vec4 n0 = texture2D(uNoise, vec2(p.x * 0.16 + seed, p.y * 0.34 - t * 0.55));
+    p.x += (n0.r - 0.5) * (0.22 + 1.25 * p.y);
+    vec4 n1 = texture2D(uNoise, vec2(p.x * 0.30 + seed * 1.7, p.y * 0.66 - t * 1.00) + (n0.gb - 0.5) * 0.34);
+    vec4 n2 = texture2D(uNoise, vec2(p.x * 0.70 - seed, p.y * 1.30 - t * 1.75) + (n1.rg - 0.5) * 0.34);
+    float wide = mix(0.96, 0.50, p.y * p.y);
+    float env = 1.0 - smoothstep(0.30, 1.0, abs(p.x) / wide);
+    // Round and frayed below as well: over an engine the root of the flame hangs in the open
+    float bx = (vUv.x - 0.5) * 2.0;
+    env *= smoothstep(0.0, 0.16, p.y - 0.26 * bx * bx - (n1.r - 0.35) * 0.16);
+    float tear = n1.g * 0.58 + n2.r * 0.42;
+    float body = env * (1.30 - 0.95 * p.y) - (1.0 - tear) * mix(0.55, 1.25, p.y) - age * age * 0.55;
+    float cov = smoothstep(0.0, 0.20, body) * (vColor.a - 2.0) * nearFade * smoothstep(0.0, 0.08, vUv.x) * smoothstep(1.0, 0.92, vUv.x);
+    if (cov < 0.008) discard;
+    // Folds inside the flame: thin places are red and sooty, thick ones orange to yellow
+    float fold = n2.g * 0.55 + n1.b * 0.45;
+    float heat = clamp(body * 0.95 + (fold - 0.5) * 0.85 + (0.55 - p.y) * 0.34, 0.0, 1.0) * vColor.r;
+    vec3 col = mix(vec3(0.16, 0.012, 0.002), vec3(1.05, 0.150, 0.008), smoothstep(0.02, 0.28, heat));
+    col = mix(col, vec3(1.75, 0.43, 0.026), smoothstep(0.24, 0.58, heat));
+    col = mix(col, vec3(2.5, 1.02, 0.13), smoothstep(0.58, 1.0, heat));
     gl_FragColor = vec4(col, 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
-    gl_FragColor = vec4(gl_FragColor.rgb * cov, cov * 0.72);
+    // Thin red edges mostly add light, the thick root hides what is behind it
+    gl_FragColor = vec4(gl_FragColor.rgb * cov, cov * (0.30 + 0.52 * smoothstep(0.10, 0.70, heat)));
     return;
   }
   float lick = sin(yNorm * 11.0 - uTime * 26.0 + vColor.a * 9.0) * 0.11 * yNorm;
@@ -1624,6 +1699,8 @@ export class RaceEffects {
         uNearestPolePos: WORLD_ATMO.uNearestPolePos,
         uNearestPoleColor: WORLD_ATMO.uNearestPoleColor,
         uNearestPoleInt: WORLD_ATMO.uNearestPoleInt,
+        uFirePos: { value: new THREE.Vector3(0, -999, 0) },
+        uFireInt: { value: 0.0 },
       },
       vertexShader: PUFF_VERT,
       fragmentShader: PUFF_FRAG,
@@ -1657,6 +1734,7 @@ export class RaceEffects {
       tile: 0,
       groundY: 0,
       curlPhase: 0,
+      wind: 1,
     }));
     this._smokeCursor = 0;
     scene.add(this._smokeMesh);
@@ -1710,6 +1788,7 @@ export class RaceEffects {
     this._fireMat = new THREE.ShaderMaterial({
       uniforms: {
         uMap: { value: puffTex },
+        uNoise: { value: fxNoiseTexture() },
         uTime: { value: 0.0 },
       },
       vertexShader: FIRE_VERT,
@@ -1725,7 +1804,7 @@ export class RaceEffects {
     this._fireMesh = new THREE.InstancedMesh(fireGeo, this._fireMat, MAX_FIRE);
     this._fireMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this._fireMesh.frustumCulled = false;
-    this._fireMesh.renderOrder = 8;
+    this._fireMesh.renderOrder = 5.9; // under the smoke, so the plume closes over the flame tips
     this._firePool = Array.from({ length: MAX_FIRE }, () => ({
       alive: false,
       age: 0,
@@ -1740,6 +1819,8 @@ export class RaceEffects {
       peakAlpha: 0.85,
       r: 4.8, g: 2.1, b: 0.25,
       world: false,
+      tall: 1,
+      lean: 0,
     }));
     this._fireCursor = 0;
     scene.add(this._fireMesh);
@@ -1779,6 +1860,8 @@ export class RaceEffects {
     // --------------------------------------------------------- 2d. Off-Track Plowed Turf/Dirt Gouge Decal Pool
     const gougeGeo = new THREE.PlaneGeometry(1, 1);
     gougeGeo.rotateX(-Math.PI / 2);
+    this._gougeStrength = new THREE.InstancedBufferAttribute(new Float32Array(MAX_TURF_GOUGES).fill(1), 1).setUsage(THREE.DynamicDrawUsage);
+    gougeGeo.setAttribute("aStrength", this._gougeStrength);
     const gougeMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: turfGougeTexture(),
@@ -1790,14 +1873,18 @@ export class RaceEffects {
       polygonOffsetFactor: -3,
       polygonOffsetUnits: -4,
     });
-    gougeMat.customProgramCacheKey = () => "ApexTurfGouge2026_v1";
+    gougeMat.customProgramCacheKey = () => "ApexTurfGouge2026_v2";
     gougeMat.onBeforeCompile = (shader) => {
       shader.uniforms.uGougeWetness = WORLD_ATMO.uWetness;
+      shader.vertexShader = shader.vertexShader
+        .replace("#include <common>", "#include <common>\nattribute float aStrength;\nvarying float vStrength;")
+        .replace("#include <begin_vertex>", "#include <begin_vertex>\nvStrength = aStrength;");
       shader.fragmentShader = shader.fragmentShader
-        .replace("#include <common>", "#include <common>\nuniform float uGougeWetness;")
+        .replace("#include <common>", "#include <common>\nuniform float uGougeWetness;\nvarying float vStrength;")
         .replace(
           "#include <color_fragment>",
           `#include <color_fragment>
+          diffuseColor.a *= vStrength;
           diffuseColor.rgb *= mix(1.0, 0.72, clamp(uGougeWetness, 0.0, 1.0));`,
         )
         .replace(
@@ -1822,6 +1909,134 @@ export class RaceEffects {
     ];
     this._hasLastGouge = [false, false, false, false];
     scene.add(this._turfGougeMesh);
+
+    // --------------------------------------------------------- 2d2. Ground stains: scorch, spilt fluid, extinguisher powder, scratches
+    const stainGeo = new THREE.PlaneGeometry(2, 2);
+    stainGeo.rotateX(-Math.PI / 2);
+    this._stainArr = new Float32Array(MAX_STAINS * 4); // kind, seed, spread 0..1, alpha
+    this._stainAttr = new THREE.InstancedBufferAttribute(this._stainArr, 4).setUsage(THREE.DynamicDrawUsage);
+    stainGeo.setAttribute("aStain", this._stainAttr);
+    this._stainColArr = new Float32Array(MAX_STAINS * 4); // colour, gloss (fluid) or glow (scorch)
+    this._stainColAttr = new THREE.InstancedBufferAttribute(this._stainColArr, 4).setUsage(THREE.DynamicDrawUsage);
+    stainGeo.setAttribute("aStainCol", this._stainColAttr);
+    const stainMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff, roughness: 0.95, metalness: 0.0, transparent: true, depthWrite: false,
+      polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -6,
+    });
+    stainMat.customProgramCacheKey = () => "ApexGroundStain2026_v3";
+    stainMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uStainNoise = { value: fxNoiseTexture() };
+      shader.vertexShader = shader.vertexShader
+        .replace("#include <common>", `#include <common>
+          attribute vec4 aStain;
+          attribute vec4 aStainCol;
+          varying vec2 vStainUv;
+          varying vec4 vStain;
+          varying vec4 vStainCol;`)
+        .replace("#include <begin_vertex>", `#include <begin_vertex>
+          vStainUv = position.xz;
+          vStain = aStain;
+          vStainCol = aStainCol;`)
+        .replace("#include <project_vertex>", `#include <project_vertex>
+          {
+            // The quad is flat and the ground is not: judge depth from a hand's breadth nearer to the camera
+            float nearer = 0.05 + 0.05 * min(2.4, length(instanceMatrix[0].xyz));
+            vec4 q = projectionMatrix * vec4(mvPosition.xyz * (1.0 - nearer / max(0.5, length(mvPosition.xyz))), 1.0);
+            gl_Position.z = q.z / q.w * gl_Position.w;
+          }`);
+      shader.fragmentShader = shader.fragmentShader
+        .replace("#include <common>", `#include <common>
+          uniform sampler2D uStainNoise;
+          varying vec2 vStainUv;
+          varying vec4 vStain;
+          varying vec4 vStainCol;
+          float stainGloss = 0.0;
+          vec3 stainGlow = vec3(0.0);`)
+        .replace("#include <color_fragment>", `#include <color_fragment>
+          {
+            vec2 sp = vStainUv;
+            vec4 sA = texture2D(uStainNoise, sp * 0.23 + vStain.y * vec2(3.7, 7.1));
+            vec4 sB = texture2D(uStainNoise, sp * 0.71 + vStain.y * vec2(9.3, 1.7));
+            float sr = length(sp) / max(0.05, vStain.z);
+            float cov = 0.0;
+            vec3 sCol = vStainCol.rgb;
+            if (vStain.x < 0.5) {
+              // Burnt ground: soot fading out in tongues, grey ash where it burned hottest
+              float e = sr + (sA.r - 0.5) * 0.52 + (sB.g - 0.5) * 0.28;
+              cov = (1.0 - smoothstep(0.40, 0.98, e)) * (0.70 + 0.30 * sB.r);
+              float ash = smoothstep(0.62, 0.90, sB.g) * (1.0 - smoothstep(0.05, 0.50, sr));
+              sCol = mix(sCol, vec3(0.13, 0.125, 0.12), ash * 0.55);
+              float coal = smoothstep(0.86, 0.99, sB.b * 0.6 + sA.b * 0.4) * (1.0 - smoothstep(0.15, 0.55, sr));
+              stainGlow = vec3(1.5, 0.20, 0.012) * (coal * vStainCol.a);
+            } else if (vStain.x < 1.5) {
+              // Oil or coolant: one connected pool with lobes, a firm edge and a thin film at the rim
+              float e = sr + (sA.r - 0.5) * 0.95 + (sA.g - 0.5) * 0.45;
+              cov = 1.0 - smoothstep(0.60, 0.70, e);
+              float deep = 1.0 - smoothstep(0.20, 0.62, e);
+              cov *= 0.55 + 0.45 * deep;
+              stainGloss = vStainCol.a * (0.45 + 0.55 * deep);
+            } else if (vStain.x < 2.5) {
+              // Settled extinguisher powder: patchy, thickest in the middle
+              float e = sr + (sA.r - 0.5) * 0.85;
+              cov = (1.0 - smoothstep(0.05, 0.95, e)) * (0.10 + 0.90 * smoothstep(0.34, 0.70, sB.r * 0.6 + sA.g * 0.4));
+            } else {
+              // Scratches along the direction of travel
+              float s1 = texture2D(uStainNoise, vec2(sp.x * 0.42 + vStain.y * 5.3, sp.y * 0.035 + vStain.y)).a;
+              float s2 = texture2D(uStainNoise, vec2(sp.x * 0.90 + vStain.y * 2.9, sp.y * 0.060 - vStain.y)).a;
+              cov = smoothstep(0.52, 0.74, s1 * 0.6 + s2 * 0.4) * (1.0 - sp.x * sp.x * sp.x * sp.x) * (1.0 - smoothstep(0.62, 1.0, abs(sp.y)));
+              cov *= 0.65 + 0.35 * sB.r;
+            }
+            diffuseColor.rgb = sCol;
+            diffuseColor.a = cov * vStain.w;
+            if (diffuseColor.a < 0.004) discard;
+          }`)
+        .replace("#include <roughnessmap_fragment>", `#include <roughnessmap_fragment>
+          roughnessFactor = mix(roughnessFactor, 0.10, stainGloss);`)
+        // The sky map knows nothing of the car standing over the pool: full reflections would make it glow like water
+        .replace("#include <lights_fragment_maps>", `#include <lights_fragment_maps>
+          radiance *= mix(1.0, 0.42, min(1.0, stainGloss * 1.6));`)
+        .replace("#include <emissivemap_fragment>", `#include <emissivemap_fragment>
+          totalEmissiveRadiance += stainGlow;`);
+      applyWorldAtmosphere(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: true });
+    };
+    this._stainMesh = new THREE.InstancedMesh(stainGeo, stainMat, MAX_STAINS);
+    this._stainMesh.name = "Ground stains";
+    this._stainMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this._stainMesh.frustumCulled = false;
+    this._stainMesh.castShadow = false;
+    this._stainMesh.receiveShadow = true;
+    this._stainMesh.userData.skipShadowCast = true;
+    this._stainMesh.renderOrder = 4.5;
+    this._stainPool = Array.from({ length: MAX_STAINS }, () => ({
+      active: false, moving: false, kind: 0, seed: 0,
+      pos: new THREE.Vector3(), rx: 1, rz: 1, yaw: 0,
+      spread: 1, spreadTo: 1, spreadRate: 0, alpha: 0, alphaTo: 1, alphaRate: 1, glow: 0, glowDecay: 0,
+    }));
+    this._stainCursor = 0;
+    this._stainCount = 0;
+    this._stainDirty = false;
+    scene.add(this._stainMesh);
+
+    // Set by the destruction manager once the circuit is known (setWorld)
+    this._ground = null;
+    this._roadEdge = null;
+    this._land = LAND.alpine;
+    // A steady breeze, the way the cloud shadows drift, with slow gusts
+    this._wind = new THREE.Vector3(-1.5, 0, 0.57);
+    this._windTime = 0;
+    this._wetness = 0;
+    this._powderAcc = 0;
+    this._dripAcc = 0;
+    this._engineFireAge = 0;
+    this._fluidStain = [-1, -1]; // the last pool of oil and of coolant, fed while the car stands over it
+    this._fluidPos = [new THREE.Vector3(), new THREE.Vector3()];
+    this._poolAcc = 0;
+    this._dripsLeft = 0;
+    this._dripPos = new THREE.Vector3();
+    this._scrapeMark = new THREE.Vector3();
+    this._coolantLost = [0, 0]; // left, right: a holed radiator is empty after about 40 s
+    this._engineKnock = 0; // 0..1 how far an extinguisher has knocked the engine fire down
+    this._scorchPos = new THREE.Vector3(0, -999, 0);
 
     // --------------------------------------------------------- 2e. Cockpit Visor Micro-Shrapnel Pool
     const visorGeo = new THREE.DodecahedronGeometry(0.0022, 0);
@@ -2027,6 +2242,7 @@ export class RaceEffects {
       flameAcc: 0,
       smokeAcc: 0,
       emberAcc: 0,
+      stain: -1,
       driftX: 0,
       nx: 0,
       nz: 0,
@@ -2287,12 +2503,18 @@ export class RaceEffects {
     this._scrapePos = new THREE.Vector3();
     this._scuffPos = new THREE.Vector3();
     this._scuffNrm = new THREE.Vector3();
+    this._lastCarVel = new THREE.Vector3();
     this._scuffTan = new THREE.Vector3();
     this._scuffBit = new THREE.Vector3();
     this._worldUp = new THREE.Vector3(0, 1, 0);
     this._gougePos = new THREE.Vector3();
     this._gougeDir = new THREE.Vector3();
     this._gougeRight = new THREE.Vector3();
+    this._stainN = new THREE.Vector3();
+    this._stainX = new THREE.Vector3();
+    this._stainZ = new THREE.Vector3();
+    this._fxPos = new THREE.Vector3();
+    this._fxVel = new THREE.Vector3();
     this._visorLocalPos = new THREE.Vector3();
     this._prewarmM4 = new THREE.Matrix4().makeScale(0.025, 0.025, 0.025);
     this._prewarmM4.setPosition(4, 1.2, 0);
@@ -2420,6 +2642,7 @@ export class RaceEffects {
         wf.smoldering = false;
         wf.level = 0;
         wf.id = 0;
+        wf.stain = -1;
       }
       this._worldFireLightLevel = 0;
       this._sprayBudget = 24;
@@ -2446,6 +2669,18 @@ export class RaceEffects {
     this._turfGougeCursor = this._turfGougeCount = 0;
     this._turfGougeMesh.count = 0;
     this._turfGougeMesh.visible = false;
+    for (const stain of this._stainPool) stain.active = stain.moving = false;
+    this._stainCursor = this._stainCount = 0;
+    this._stainMesh.count = 0;
+    this._stainMesh.visible = false;
+    this._stainDirty = false;
+    this._powderAcc = this._dripAcc = this._engineFireAge = 0;
+    this._fluidStain[0] = this._fluidStain[1] = -1;
+    this._coolantLost[0] = this._coolantLost[1] = 0;
+    this._poolAcc = this._engineKnock = 0;
+    this._dripsLeft = 60;
+    this._scorchPos.set(0, -999, 0);
+    this._puffMat.uniforms.uFireInt.value = 0;
     this._rainMat.uniforms.uOpacity.value = 0;
     this._rainMat.uniforms.uRainWrapMode.value = 0;
     this._rainMesh.count = 0;
@@ -2610,6 +2845,15 @@ export class RaceEffects {
       this._turfGougeMesh.count = 1;
       this._turfGougeMesh.visible = true;
 
+      // Ground stain instance 0
+      this._stainMesh.setMatrixAt(0, m);
+      this._stainMesh.instanceMatrix.needsUpdate = true;
+      this._stainArr.set([STAIN_FLUID, 0.3, 1, 0.1]);
+      this._stainColArr.set([0.02, 0.02, 0.02, 0.5]);
+      this._stainAttr.needsUpdate = this._stainColAttr.needsUpdate = true;
+      this._stainMesh.count = 1;
+      this._stainMesh.visible = true;
+
       // Cockpit visor micro-shrapnel instance 0
       this._visorShrapnelMesh.setMatrixAt(0, m);
       this._visorShrapnelMesh.instanceMatrix.needsUpdate = true;
@@ -2693,10 +2937,12 @@ export class RaceEffects {
     p.tile = (this._smokeCursor * 5 + Math.floor(Math.random() * 16)) & 15;
     p.groundY = groundY !== null && Number.isFinite(groundY) ? groundY : pos.y - Math.max(0.08, size0 * 0.42);
     p.curlPhase = Math.random() * Math.PI * 2;
+    p.wind = aspect > 1.2 ? 0 : 1; // spray streaks keep to the car's own wake
     this._cScratch.setHex(hexColor);
     p.r = this._cScratch.r;
     p.g = this._cScratch.g;
     p.b = this._cScratch.b;
+    return p;
   }
 
   _spawnSpark(
@@ -2753,13 +2999,16 @@ export class RaceEffects {
     return f;
   }
 
-  /** Upright, partly opaque tongue of a trackside fire (see the vColor.a > 1.5 branch in FIRE_FRAG). */
-  _spawnWorldTongue(pos, vel, size0, size1, life, peakAlpha, heat) {
-    const f = this._spawnFire(pos, vel, size0, size1, life, peakAlpha, heat, Math.random(), 0);
+  /**
+   * One sheet of flame standing on `pos` (see the vColor.a > 1.5 branch in FIRE_FRAG), `w` wide and `h` high,
+   * growing to `h * grow` as it burns out.
+   */
+  _spawnFlame(pos, vel, w, h, grow, life, peakAlpha, heat) {
+    const f = this._spawnFire(pos, vel, h, h * grow, life, peakAlpha, heat, Math.random(), 0);
     f.world = true;
-    f.aspect = 0.50 + Math.random() * 0.24;
-    f.rot = (Math.random() - 0.5) * 0.36;
-    f.spin = (Math.random() - 0.5) * 0.6;
+    f.aspect = w / h;
+    f.rot = (Math.random() - 0.5) * 0.22;
+    f.spin = (Math.random() - 0.5) * 0.35;
   }
 
   /** Trigger a hot decaying PointLight flash at an impact site (zero light add/remove). */
@@ -2781,12 +3030,247 @@ export class RaceEffects {
     }
   }
 
+  /**
+   * Tell the effects where they are: `ground(x, z)` is the terrain height, `roadEdge(x, z)` the distance outside
+   * the asphalt (negative on it), `biome` sets the colour of dust and soil.
+   */
+  setWorld({ ground = null, roadEdge = null, biome = "alpine" } = {}) {
+    this._ground = ground;
+    this._roadEdge = roadEdge;
+    this._land = LAND[biome] ?? LAND.alpine;
+  }
+
+  /** Current wind in m/s (live vector, do not change it). */
+  getWind() {
+    return this._wind;
+  }
+
+  _groundAt(x, z, fallback) {
+    const y = this._ground ? this._ground(x, z) : NaN;
+    return Number.isFinite(y) && Math.abs(y - fallback) < 6 ? y : fallback;
+  }
+
+  /** True where the ground is soil or grass rather than asphalt; `fallback` when the circuit is unknown. */
+  _isSoft(x, z, fallback = false) {
+    return this._roadEdge ? this._roadEdge(x, z) > 0.15 : fallback;
+  }
+
+  /**
+   * Lay a mark on the ground. rx and rz are its half sizes across and along `yaw`; it appears over `inSec` and
+   * grows from `spread0` to its full size over `growSec`. Returns the slot, or -1.
+   */
+  _addStain(kind, x, y, z, rx, rz, yaw, alpha, r, g, b, extra = 0, spread0 = 1, growSec = 0, inSec = 0) {
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return -1;
+    const i = this._stainCursor;
+    this._stainCursor = (i + 1) % MAX_STAINS;
+    this._stainCount = Math.min(MAX_STAINS, this._stainCount + 1);
+    const s = this._stainPool[i];
+    s.active = s.moving = true;
+    s.kind = kind;
+    s.seed = Math.random();
+    s.pos.set(x, this._groundAt(x, z, y), z);
+    s.rx = rx; s.rz = rz; s.yaw = yaw;
+    s.spread = growSec > 0 ? spread0 : 1;
+    s.spreadTo = 1;
+    s.spreadRate = growSec > 0 ? (1 - spread0) / growSec : 0;
+    s.alpha = inSec > 0 ? 0 : alpha;
+    s.alphaTo = alpha;
+    s.alphaRate = inSec > 0 ? alpha / inSec : 0;
+    s.glow = extra;
+    s.glowDecay = 0;
+    const o = i * 4;
+    this._stainColArr[o] = r;
+    this._stainColArr[o + 1] = g;
+    this._stainColArr[o + 2] = b;
+    this._stainColArr[o + 3] = extra;
+    this._stainColAttr.needsUpdate = true;
+    this._writeStain(i);
+    // Lay the quad on the slope under it
+    const e = Math.max(0.25, Math.min(rx, rz) * 0.6);
+    const n = this._stainN.set(
+      this._groundAt(x - e, z, s.pos.y) - this._groundAt(x + e, z, s.pos.y), 2 * e,
+      this._groundAt(x, z - e, s.pos.y) - this._groundAt(x, z + e, s.pos.y),
+    ).normalize();
+    const zA = this._stainZ.set(Math.sin(yaw), 0, Math.cos(yaw));
+    zA.addScaledVector(n, -zA.dot(n)).normalize();
+    this._stainX.crossVectors(n, zA);
+    this._m4.makeBasis(this._stainX, n, zA);
+    this._m4.scale(this._s.set(rx, 1, rz));
+    const proud = 0.014 + (i & 7) * 0.0012 + kind * 0.003;
+    this._m4.setPosition(this._fxPos.copy(s.pos).addScaledVector(n, proud));
+    this._stainMesh.setMatrixAt(i, this._m4);
+    this._stainMesh.instanceMatrix.needsUpdate = true;
+    this._stainMesh.count = this._stainCount;
+    this._stainMesh.visible = true;
+    return i;
+  }
+
+  _writeStain(i) {
+    const s = this._stainPool[i], o = i * 4;
+    this._stainArr[o] = s.kind;
+    this._stainArr[o + 1] = s.seed;
+    this._stainArr[o + 2] = s.spread;
+    this._stainArr[o + 3] = s.alpha;
+    this._stainAttr.needsUpdate = true;
+    if (this._stainColArr[o + 3] !== s.glow) {
+      this._stainColArr[o + 3] = s.glow;
+      this._stainColAttr.needsUpdate = true;
+    }
+  }
+
+  _updateStains(dt) {
+    if (!this._stainCount || dt <= 0) return;
+    for (let i = 0; i < this._stainCount; i++) {
+      const s = this._stainPool[i];
+      if (!s.moving) continue;
+      if (s.spread < s.spreadTo) s.spread = Math.min(s.spreadTo, s.spread + s.spreadRate * dt);
+      if (s.alphaRate) s.alpha = Math.min(s.alphaTo, s.alpha + s.alphaRate * dt);
+      if (s.glowDecay > 0) s.glow = Math.max(0, s.glow - s.glowDecay * dt);
+      s.moving = s.spread < s.spreadTo || (s.alphaRate > 0 && s.alpha < s.alphaTo) || (s.glowDecay > 0 && s.glow > 0);
+      this._writeStain(i);
+    }
+  }
+
+  /**
+   * Cooking smoke from a grill: a thin blue-grey wisp that drifts downwind. Call it at the rate the smoke should
+   * have (4 to 8 times a second); `strength` 0..1 is how much is on the fire, `burst` > 0 adds a puff of fat smoke
+   * (lid lifted, something turned over).
+   */
+  emitGrillSmoke(pos, strength = 0.5, burst = 0) {
+    const p = this._readPos(pos, this._fxPos);
+    if (!p) return 0;
+    const s = Math.max(0.05, Math.min(1.5, Number.isFinite(strength) ? strength : 0.5));
+    const n = 1 + Math.min(7, Math.round(Math.max(0, Number(burst) || 0) * 6));
+    const gy = p.y - 1.0;
+    for (let k = 0; k < n; k++) {
+      this._spawnPos.set(p.x + (Math.random() - 0.5) * 0.34, p.y + Math.random() * 0.06, p.z + (Math.random() - 0.5) * 0.30);
+      this._spawnVel.set((Math.random() - 0.5) * 0.35, 0.55 + Math.random() * 0.45 + (k ? 0.5 : 0), (Math.random() - 0.5) * 0.35);
+      this._spawnSmoke(
+        this._spawnPos, this._spawnVel,
+        0.10 + Math.random() * 0.06, (0.9 + 0.8 * Math.random()) * (0.75 + 0.45 * s), 2.2 + Math.random() * 1.6,
+        Math.random() > 0.5 ? 0xaab4c0 : 0xc2c8ce, (0.10 + 0.14 * s) * (k ? 1.5 : 1), 0.9, 0.22, 1.0, gy,
+      );
+    }
+    return n;
+  }
+
+  /** Glowing coals or embers knocked out of a fire: they arc with `vel`, cool and go out. */
+  emitEmbers(pos, vel = null, count = 12) {
+    const p = this._readPos(pos, this._fxPos);
+    if (!p) return 0;
+    const v = this._readPos(vel, this._fxVel) ?? this._fxVel.set(0, 0, 0);
+    const gy = this._groundAt(p.x, p.z, p.y - 1);
+    const n = Math.max(0, Math.min(40, Math.round(count)));
+    for (let k = 0; k < n; k++) {
+      this._spawnPos.set(p.x + (Math.random() - 0.5) * 0.3, p.y, p.z + (Math.random() - 0.5) * 0.3);
+      const keep = 0.2 + Math.random() * 0.5;
+      this._spawnVel.set(v.x * keep + (Math.random() - 0.5) * 5, 1 + Math.random() * 3.5, v.z * keep + (Math.random() - 0.5) * 5);
+      this._spawnSpark(this._spawnPos, this._spawnVel, 0.6 + Math.random() * 1.2, gy, 5.6, 1.9, 0.24, 2.2, 0.3, 0.03, 9.5, false, 0.3, true, 0.7);
+    }
+    return n;
+  }
+
+  /**
+   * Dry earth thrown up by something heavy sliding, landing or pulling away on soft ground. It keeps some of
+   * `vel`, spreads, drifts with the wind and thins out. `amount` 0..2. Nothing rises from wet ground or asphalt.
+   */
+  emitDustCloud(pos, vel = null, amount = 0.6) {
+    const p = this._readPos(pos, this._fxPos);
+    if (!p) return 0;
+    const a = Math.max(0, Math.min(2, Number.isFinite(amount) ? amount : 0.6)) * (1 - 0.82 * Math.min(1, this._wetness * 1.6));
+    if (a < 0.04) return 0;
+    const v = this._readPos(vel, this._fxVel) ?? this._fxVel.set(0, 0, 0);
+    const spd = Math.hypot(v.x, v.z);
+    const keep = Math.min(0.34, 5 / Math.max(5, spd));
+    const gy = this._groundAt(p.x, p.z, p.y);
+    const n = Math.max(1, Math.min(16, Math.round(2 + 8 * a)));
+    const dust = this._land.dust;
+    for (let k = 0; k < n; k++) {
+      const ang = Math.random() * Math.PI * 2, out = Math.random();
+      this._spawnPos.set(
+        p.x + Math.cos(ang) * out * (0.4 + 0.6 * a), gy + 0.10 + Math.random() * 0.30, p.z + Math.sin(ang) * out * (0.4 + 0.6 * a),
+      );
+      this._spawnVel.set(
+        v.x * keep + Math.cos(ang) * (0.8 + 2.2 * a * Math.random()),
+        0.5 + Math.random() * (0.8 + 1.1 * a),
+        v.z * keep + Math.sin(ang) * (0.8 + 2.2 * a * Math.random()),
+      );
+      this._spawnSmoke(
+        this._spawnPos, this._spawnVel,
+        0.40 + 0.40 * a, 2.0 + 3.0 * a * (0.6 + 0.6 * Math.random()), 1.7 + Math.random() * (1.2 + 1.8 * a),
+        dust[k & 1], 0.30 + 0.24 * Math.min(1, a), 1.55, -0.12, 1.0, gy,
+      );
+    }
+    return n;
+  }
+
+  /**
+   * Oil, fuel or coolant on the ground: a pool that spreads from where it drips. Calling again near the last
+   * pool feeds it instead of laying a second one. `amount` 0..1.5 is its size (1 = about 2 m across when it has run out).
+   */
+  emitFluid(pos, amount = 0.6, coolant = false) {
+    const p = this._readPos(pos, this._fxPos);
+    if (!p) return -1;
+    const a = Math.max(0.05, Math.min(1.5, Number.isFinite(amount) ? amount : 0.6));
+    const k = coolant ? 1 : 0;
+    const last = this._fluidStain[k] >= 0 ? this._stainPool[this._fluidStain[k]] : null;
+    if (last?.active && last.kind === STAIN_FLUID && this._fluidPos[k].distanceToSquared(p) < 1.0) {
+      last.spreadTo = Math.min(1, last.spreadTo + a * 0.045);
+      last.moving = true;
+      return this._fluidStain[k];
+    }
+    this._fluidPos[k].copy(p);
+    const soft = this._isSoft(p.x, p.z);
+    const r = 0.6 + 0.95 * a; // the noisy edge eats a third of it
+    // On grass it soaks in: a dark patch with little shine
+    const i = this._addStain(
+      STAIN_FLUID, p.x, p.y, p.z, r * (0.85 + Math.random() * 0.3), r * (0.85 + Math.random() * 0.3), Math.random() * 6.283,
+      soft ? 0.58 : 0.86, soft ? 0.035 : coolant ? 0.012 : 0.007, soft ? 0.022 : coolant ? 0.022 : 0.007, soft ? 0.014 : coolant ? 0.016 : 0.008,
+      soft ? 0.30 : 1.0, 0.25, 3 + 3 * a, 0.4,
+    );
+    if (i >= 0) {
+      const s = this._stainPool[i];
+      s.spreadTo = 0.62;
+      this._fluidStain[k] = i;
+    }
+    return i;
+  }
+
+  /** Clods, shredded grass and a low sheet of earth torn up at `pos` by something moving at `vel`. */
+  emitTurfSpray(pos, vel = null, amount = 0.6) {
+    const p = this._readPos(pos, this._gougePos);
+    if (!p) return 0;
+    const a = Math.max(0.05, Math.min(2, Number.isFinite(amount) ? amount : 0.6));
+    const v = this._readPos(vel, this._gougeDir) ?? this._gougeDir.set(0, 0, 0);
+    const gy = this._groundAt(p.x, p.z, p.y);
+    const n = Math.max(2, Math.min(22, Math.round(3 + 11 * a)));
+    const { soil, grass } = this._land;
+    for (let k = 0; k < n; k++) {
+      const ang = Math.random() * Math.PI * 2, spd = 1 + Math.random() * (2.5 + 2.5 * a);
+      const keep = 0.25 + Math.random() * 0.55;
+      this._spawnPos.set(p.x + (Math.random() - 0.5) * 0.4, gy + 0.05 + Math.random() * 0.12, p.z + (Math.random() - 0.5) * 0.4);
+      this._spawnVel.set(v.x * keep + Math.cos(ang) * spd, 1.6 + Math.random() * (2.2 + 2.4 * a), v.z * keep + Math.sin(ang) * spd);
+      const hex = k % 3 === 0 ? grass[(Math.random() * grass.length) | 0] : soil[(Math.random() * soil.length) | 0];
+      this._spawnPebble(this._spawnPos, this._spawnVel, gy, hex, k % 3 && k % 5 === 0 ? 2.2 + Math.random() * 1.4 * a : 0.9 + Math.random() * 0.9);
+    }
+    return n;
+  }
+
+  _readPos(src, out) {
+    if (!src) return null;
+    const x = Array.isArray(src) ? src[0] : src.x;
+    const y = Array.isArray(src) ? src[1] : src.y;
+    const z = Array.isArray(src) ? src[2] : src.z;
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return null;
+    return out.set(x, y, z);
+  }
+
   _spawnPebble(pos, vel, groundY, hexOverride = -1, scaleMul = 1.0) {
     const p = this._pebblePool[this._pebbleCursor];
     this._pebbleCursor = (this._pebbleCursor + 1) % MAX_PEBBLES;
     p.alive = true;
     p.age = 0;
-    p.life = 0.42 + Math.random() * 0.44;
+    p.life = 1.1 + Math.random() * 1.3;
     p.pos.copy(pos);
     p.vel.copy(vel);
     p.groundY = groundY;
@@ -2960,9 +3444,8 @@ export class RaceEffects {
     slot.flameAcc = 0;
     slot.smokeAcc = 0;
     slot.emberAcc = 0;
-    const windA = slot.id * 2.39996;
-    slot.driftX = Math.cos(windA) * 0.55;
-    slot.driftZ = Math.sin(windA) * 0.55;
+    slot.driftX = this._wind.x * 0.4;
+    slot.driftZ = this._wind.z * 0.4;
     slot.nx = 0;
     slot.nz = 0;
     if (wallNormal) {
@@ -2972,22 +3455,29 @@ export class RaceEffects {
       if (nl > 0.3 && Number.isFinite(nl)) {
         slot.nx = nx / nl;
         slot.nz = nz / nl;
-        const along = slot.driftX * -slot.nz + slot.driftZ * slot.nx >= 0 ? 0.55 : -0.55;
+        const along = slot.driftX * -slot.nz + slot.driftZ * slot.nx;
         slot.driftX = -slot.nz * along; // wind along the wall, not into it
         slot.driftZ = slot.nx * along;
       }
     }
-    // Ignition "whoomph": bright flash + an initial fireball of tongues
-    this._triggerCrashLight(px, py + 1.0, pz, 1.6 * inten, 0xff9a3c);
-    const burst = Math.round(10 + 10 * inten);
+    // Spilt fuel catches with a flash that is gone in half a second; the blaze itself grows from there
+    this._triggerCrashLight(px, py + 1.0, pz, 1.1 * inten, 0xff9a3c);
+    const burst = Math.round(4 + 4 * inten);
     for (let k = 0; k < burst; k++) {
       const a = Math.random() * Math.PI * 2;
-      const r = Math.random() * slot.radius * 0.6;
-      this._wfPos.set(px + Math.cos(a) * r, py + 0.2 + Math.random() * 0.6, pz + Math.sin(a) * r);
+      const r = Math.random() * slot.radius * 0.35;
+      this._wfPos.set(px + Math.cos(a) * r, py, pz + Math.sin(a) * r);
       this._keepOffWall(slot, this._wfPos);
-      this._wfVel.set(Math.cos(a) * 2.5, 3.5 + Math.random() * 3.0, Math.sin(a) * 2.5);
-      this._spawnFire(this._wfPos, this._wfVel, 0.6 + 0.4 * inten, 1.8 + 1.4 * inten, 0.5 + Math.random() * 0.35, 1.0, 6.4, 3.0, 0.5);
+      this._wfVel.set(Math.cos(a) * 0.8, 1.2 + Math.random() * 1.6, Math.sin(a) * 0.8);
+      this._spawnFlame(this._wfPos, this._wfVel, 0.65 + 0.35 * inten, 0.7 + 0.5 * inten, 1.6, 0.35 + Math.random() * 0.3, 0.85, 0.95);
     }
+    // The ground chars slowly outwards and glows in cracks while the fire lasts
+    const wall = slot.nx !== 0 || slot.nz !== 0;
+    const char = slot.radius * (wall ? 0.80 : 0.92);
+    slot.stain = this._addStain(
+      STAIN_SCORCH, px + slot.nx * 0.55, py, pz + slot.nz * 0.55, char, wall ? 1.15 + 0.35 * inten : char,
+      wall ? Math.atan2(slot.nx, slot.nz) : Math.random() * 6.283, 0.93, 0.010, 0.009, 0.008, 0.9, 0.22, 16, 2.0,
+    );
     return slot.id;
   }
 
@@ -3019,6 +3509,13 @@ export class RaceEffects {
   }
 
   _extinguishWorldFire(f) {
+    const stain = f.stain >= 0 ? this._stainPool[f.stain] : null;
+    if (stain?.active && stain.kind === STAIN_SCORCH) {
+      stain.glowDecay = 0.16; // the embers go dark over the next few seconds
+      stain.spreadTo = stain.spread;
+      stain.moving = true;
+    }
+    f.stain = -1;
     f.active = false;
     f.smoldering = true;
     f.smolder = 4.0;
@@ -3037,6 +3534,12 @@ export class RaceEffects {
   /** Whether the player car's engine bay is currently burning. */
   isEngineFireActive() {
     return Boolean(this._engineFireActive);
+  }
+
+  /** How much of the radiators' damage still steams: nothing once the coolant has run out. */
+  steamLeft(left, right) {
+    const lost = this._coolantLost;
+    return Math.max(left * (1 - lost[0] * lost[0]), right * (1 - lost[1] * lost[1]));
   }
 
   /** Copy the current engine-bay fire world position into `out` (Vector3). Returns out or null. */
@@ -3078,11 +3581,34 @@ export class RaceEffects {
         d.y * spd + 0.35 + (Math.random() - 0.5) * 0.9,
         d.z * spd + (Math.random() - 0.5) * 1.4,
       );
+      // Every third puff is the cloud that rolls on and hangs; the rest are the jet itself
+      const cloud = k % 3 === 0;
       this._spawnSmoke(
         this._spawnPos, this._spawnVel,
-        0.12 + Math.random() * 0.08, 1.2 + Math.random() * 1.0 * s, 0.8 + Math.random() * 0.7,
-        Math.random() > 0.4 ? 0xf3f5f7 : 0xe4e8ec, 0.48 + 0.12 * Math.min(1, s), 2.7, -0.15, 1.0, groundY,
+        0.12 + Math.random() * 0.08, (cloud ? 2.2 : 1.1) + Math.random() * 1.0 * s, (cloud ? 1.9 : 0.7) + Math.random() * 0.7,
+        Math.random() > 0.4 ? 0xf1f2f0 : 0xe2e4e2, (cloud ? 0.34 : 0.50) + 0.12 * Math.min(1, s), 2.7, -0.22, 1.0, groundY,
       );
+    }
+    // What does not drift away settles on the ground where the jet lands
+    this._powderAcc += n;
+    if (this._powderAcc >= 16) {
+      this._powderAcc = 0;
+      const gy = Number.isFinite(groundY) ? groundY : py - 1.0;
+      const reach = Math.min(3.6, d.y < -0.05 ? Math.max(0.8, (py - gy) / -d.y) : 3.6) * (0.75 + Math.random() * 0.45);
+      const sx = px + d.x * reach + (Math.random() - 0.5) * 1.1, sz = pz + d.z * reach + (Math.random() - 0.5) * 1.1;
+      let near = null;
+      for (let i = 0; i < this._stainCount && !near; i++) {
+        const st = this._stainPool[i];
+        if (st.active && st.kind === STAIN_POWDER && (st.pos.x - sx) ** 2 + (st.pos.z - sz) ** 2 < 0.36) near = st;
+      }
+      if (near) {
+        near.alphaTo = Math.min(0.62, near.alphaTo + 0.06);
+        near.alphaRate = 0.2;
+        near.moving = true;
+      } else {
+        const r = 0.9 + Math.random() * 0.7;
+        this._addStain(STAIN_POWDER, sx, gy, sz, r, r * (0.7 + Math.random() * 0.5), Math.random() * 6.283, 0.30, 0.52, 0.52, 0.49, 0, 1, 0, 1.6);
+      }
     }
     return n;
   }
@@ -3116,7 +3642,8 @@ export class RaceEffects {
       }
       if (!f.active) continue;
       if (dt > 0) f.age += dt;
-      const rampIn = Math.min(1, f.age / 0.8);
+      // Catches in under a second, then takes some seconds to become a blaze
+      const rampIn = Math.min(1, f.age / 0.8) * (0.46 + 0.54 * Math.min(1, f.age / 8));
       const remain = f.duration - f.age;
       const fadeOut = Math.max(0, Math.min(1, remain / (f.duration * 0.25)));
       f.level = f.intensity * f.strength * rampIn * fadeOut;
@@ -3130,55 +3657,58 @@ export class RaceEffects {
         this._worldFireLightPos.set(f.pos.x, f.pos.y + 1.1 + 0.6 * lv, f.pos.z);
       }
       if (dt <= 0) continue;
-      const R = f.radius * (0.55 + 0.45 * Math.min(1, lv));
-      // 1. Flame tongues: a wide low bed with taller licks towards the middle
-      f.flameAcc += dt * (28 + 50 * lv);
+      const R = f.radius * (0.34 + 0.66 * Math.min(1, lv));
+      const put = f.strength < 0.98; // being fought: paler smoke
+      // 1. Flames: a low bed over the whole footprint and tall licks from its middle
+      f.flameAcc += dt * (22 + 34 * lv);
       let guard = 0;
-      while (f.flameAcc >= 1 && guard++ < 8) {
+      while (f.flameAcc >= 1 && guard++ < 6) {
         f.flameAcc -= 1;
         const a = Math.random() * Math.PI * 2;
-        const q = Math.sqrt(Math.random());
+        const lick = Math.random() < 0.55;
+        const q = Math.sqrt(Math.random()) * (lick ? 0.62 : 1);
         const r = q * R * 0.62;
-        const tall = (1 - q) * 0.8 + Math.random() * 0.45;
-        const size = (0.75 + 0.75 * lv) * (0.75 + tall);
-        this._wfPos.set(f.pos.x + Math.cos(a) * r, f.pos.y + size * 0.42, f.pos.z + Math.sin(a) * r);
+        this._wfPos.set(f.pos.x + Math.cos(a) * r, f.pos.y, f.pos.z + Math.sin(a) * r);
         this._keepOffWall(f, this._wfPos);
+        if (f.nx === 0 && f.nz === 0) this._wfPos.y = this._groundAt(this._wfPos.x, this._wfPos.z, f.pos.y);
+        const size = 0.55 + 0.55 * lv;
+        // Air is drawn in at the foot, so the flames bend towards the middle
         this._wfVel.set(
-          f.driftX * 0.5 - Math.cos(a) * q * 0.7 + (Math.random() - 0.5) * 0.5,
-          0.5 + (0.8 + 1.6 * tall) * lv,
-          f.driftZ * 0.5 - Math.sin(a) * q * 0.7 + (Math.random() - 0.5) * 0.5,
+          f.driftX * 0.4 - Math.cos(a) * q * 0.45 + (Math.random() - 0.5) * 0.3,
+          lick ? 0.5 + 0.7 * lv * Math.random() : 0.05,
+          f.driftZ * 0.4 - Math.sin(a) * q * 0.45 + (Math.random() - 0.5) * 0.3,
         );
-        this._spawnWorldTongue(
-          this._wfPos, this._wfVel,
-          size, size * (1.25 + 0.55 * tall),
-          0.42 + Math.random() * 0.34 + 0.16 * tall,
-          Math.min(1, 0.72 + 0.25 * lv),
-          0.65 + 0.35 * Math.random(),
-        );
+        if (lick) {
+          const tall = 1.15 + Math.random() * 1.0;
+          this._spawnFlame(this._wfPos, this._wfVel, size * (1.05 + 0.5 * Math.random()), size * tall, 1.55 + 0.35 * Math.random(),
+            0.55 + Math.random() * 0.40, Math.min(1, 0.80 + 0.2 * lv), 0.80 + 0.20 * Math.random());
+        } else {
+          this._spawnFlame(this._wfPos, this._wfVel, size * (1.5 + 0.7 * Math.random()), size * (0.75 + 0.3 * Math.random()), 1.15,
+            0.75 + Math.random() * 0.45, Math.min(1, 0.72 + 0.2 * lv), 0.90 + 0.10 * Math.random());
+        }
       }
       if (f.flameAcc > 4) f.flameAcc = 0;
-      // 2. Rising smoke column: dark when fierce, lighter grey/white as it is suppressed
-      f.smokeAcc += dt * (10 + 18 * lv);
+      // 2. Smoke: thick and black over a fierce fire, turning to grey steam as it is knocked down
+      f.smokeAcc += dt * (8 + 17 * lv);
       guard = 0;
       while (f.smokeAcc >= 1 && guard++ < 4) {
         f.smokeAcc -= 1;
         const a = Math.random() * Math.PI * 2;
         const r = Math.random() * R * 0.42;
-        this._wfPos.set(f.pos.x + Math.cos(a) * r, f.pos.y + 1.5 + 1.3 * lv + Math.random() * 0.7, f.pos.z + Math.sin(a) * r);
+        this._wfPos.set(f.pos.x + Math.cos(a) * r, f.pos.y + 0.5 + 0.9 * lv + Math.random() * 0.8, f.pos.z + Math.sin(a) * r);
         this._keepOffWall(f, this._wfPos);
         this._wfVel.set(
-          f.driftX + (Math.random() - 0.5) * 0.6,
-          1.6 + 1.6 * lv + Math.random() * 0.8,
-          f.driftZ + (Math.random() - 0.5) * 0.6,
+          f.driftX + (Math.random() - 0.5) * 0.7,
+          1.5 + 1.3 * lv + Math.random() * 0.8,
+          f.driftZ + (Math.random() - 0.5) * 0.7,
         );
-        const hex = f.strength > 0.6
-          ? (Math.random() > 0.4 ? 0x16181c : 0x262a30)
-          : f.strength > 0.3 ? 0x4a4e55 : 0x9a9ea4;
+        const pale = put ? Math.max(0, Math.min(1, (0.95 - f.strength) * 1.3)) : 0;
+        const hex = Math.random() < pale ? (Math.random() > 0.5 ? 0x8f949a : 0xb4b8bc) : (Math.random() > 0.4 ? 0x0f1012 : 0x1d1e21);
         this._spawnSmoke(
           this._wfPos, this._wfVel,
-          1.1 + 0.9 * lv, 3.4 + 3.6 * lv + Math.random() * 1.4,
-          3.2 + Math.random() * 1.8,
-          hex, Math.min(0.88, 0.62 + 0.2 * lv), 0.45, 0.9 + 0.6 * lv, 1.0,
+          1.2 + 1.1 * lv, 4.0 + 4.6 * lv + Math.random() * 1.8,
+          4.6 + Math.random() * 2.8,
+          hex, Math.min(0.96, 0.74 + 0.2 * lv), 0.55, 0.8 + 0.6 * lv, 1.0, f.pos.y,
         );
       }
       if (f.smokeAcc > 4) f.smokeAcc = 0;
@@ -3202,6 +3732,29 @@ export class RaceEffects {
       if (f.emberAcc > 4) f.emberAcc = 0;
     }
     this._worldFireLightLevel = lightLevel;
+    // The stronger of the trackside fire and the engine fire lights the smoke from below
+    const U = this._puffMat.uniforms;
+    const eng = this._engineFireActive ? 0.35 + 0.65 * this._engineFireLevel : 0;
+    const top = Math.max(lightLevel, eng);
+    U.uFireInt.value = top > 0.02 ? Math.min(1.5, top) * (0.80 + 0.14 * Math.sin(this._fxTime * 17.3) + 0.09 * Math.sin(this._fxTime * 41.0)) : 0;
+    if (top > 0.02) U.uFirePos.value.copy(lightLevel >= eng ? this._worldFireLightPos : this._engineFirePos);
+  }
+
+  /**
+   * An extinguisher or hose on the burning engine bay. `amount` (0..1) is added to how far the fire is knocked
+   * down; at 1 it is out until the car is reset. Returns what is left of the fire, 0..1.
+   */
+  suppressEngineFire(amount = 0.1) {
+    this._engineKnock = Math.max(0, Math.min(1, this._engineKnock + (Number.isFinite(amount) ? amount : 0)));
+    return 1 - this._engineKnock;
+  }
+
+  _updateWind(dt) {
+    this._windTime += dt;
+    const t = this._windTime;
+    const gust = 1.55 + 0.45 * Math.sin(t * 0.31) + 0.30 * Math.sin(t * 0.83 + 1.3) + 0.55 * this._wetness;
+    const a = 2.78 + 0.28 * Math.sin(t * 0.13) + 0.12 * Math.sin(t * 0.47 + 0.6); // direction of the cloud shadows
+    this._wind.set(Math.cos(a) * gust, 0, Math.sin(a) * gust);
   }
 
   /**
@@ -3242,7 +3795,10 @@ export class RaceEffects {
     this._scuffBit.crossVectors(this._scuffNrm, this._scuffTan).normalize();
 
     const sev = Math.max(0.2, Math.min(2.0, Number(severity) || 0.7));
-    const width = 1.05 + Math.min(0.85, sev * 0.55) + (Math.random() - 0.5) * 0.16;
+    // A car that slides along the wall draws the mark out ahead of the point it struck
+    const slide = this._lastCarVel.dot(this._scuffTan);
+    const drawn = Math.min(1.3, Math.max(0, Math.abs(slide) - 6) * 0.045);
+    const width = 1.05 + Math.min(0.85, sev * 0.55) + drawn + (Math.random() - 0.5) * 0.16;
     // Clamp Armco scuff height strictly inside steel W-beam rails (never floating onto wire catch-fence!)
     const isArmco = material === MAT_STEEL || barrierKind === 1 || barrierKind === 2;
     const isPerimeterArmco = barrierKind === 1;
@@ -3293,9 +3849,9 @@ export class RaceEffects {
       px + this._scuffNrm.x * proud,
       py + this._scuffNrm.y * proud,
       pz + this._scuffNrm.z * proud,
-    );
+    ).addScaledVector(this._impTanA, Math.sign(slide) * drawn * 0.45);
     this._m4.makeBasis(this._impTanA, this._impTanB, this._scuffNrm);
-    this._m4.scale(this._s.set(width, height, 1));
+    this._m4.scale(this._s.set(width, height * (1 - drawn * 0.16), 1));
     this._m4.setPosition(this._scuffPos);
     this._wallScuffMesh.setMatrixAt(slot, this._m4);
 
@@ -3315,7 +3871,7 @@ export class RaceEffects {
    * Stamp a dark churned earth/mud plowed tire trench decal when sliding off-track
    * (pooled InstancedMesh, zero allocations).
    */
-  addTurfGouge(worldPos, travelDir = null, surfaceNormal = null, width = 0.56, length = 1.38, wetness = 0) {
+  addTurfGouge(worldPos, travelDir = null, surfaceNormal = null, width = 0.56, length = 1.38, wetness = 0, strength = 1) {
     if (!worldPos) return;
     const px = Array.isArray(worldPos) ? worldPos[0] : worldPos.x;
     const py = Array.isArray(worldPos) ? worldPos[1] : worldPos.y;
@@ -3375,11 +3931,14 @@ export class RaceEffects {
     this._m4.setPosition(this._gougePos);
     this._turfGougeMesh.setMatrixAt(slot, this._m4);
 
-    // Natural earthy damp brown loam tint when wet, dusty brown soil when dry
+    // The texture is brown loam: shift it to the soil of this circuit, darker when wet
     const wetDark = Math.min(1, Math.max(0, wetness || 0));
-    const shade = 0.98 - wetDark * 0.28;
-    this._cScratch.setRGB(shade, shade * 0.94, shade * 0.86);
+    this._cScratch.setHex(this._land.soil[1]);
+    const shade = (0.98 - wetDark * 0.28) * 1.05;
+    this._cScratch.setRGB(this._cScratch.r / 0.114 * shade, this._cScratch.g / 0.061 * shade, this._cScratch.b / 0.025 * shade);
     this._turfGougeMesh.setColorAt(slot, this._cScratch);
+    this._gougeStrength.setX(slot, Math.max(0.1, Math.min(1, strength)));
+    this._gougeStrength.needsUpdate = true;
     this._turfGougeMesh.count = this._turfGougeCount;
     this._turfGougeMesh.visible = true;
     this._turfGougeMesh.instanceMatrix.needsUpdate = true;
@@ -3735,37 +4294,20 @@ export class RaceEffects {
 
     // 2. Material-tailored Shockwave Ring + Towering Volumetric Dust, Carbon-Powder, Rubber, Masonry, or Canopy Plumes
     if (material === MAT_WOOD) {
-      // Tree-smash canopy pine-needle / leaf / bark cloud spawning from both trunk & upper crown
-      const leafPuffs = Math.min(26, Math.max(12, Math.round(sev * 18)));
-      for (let k = 0; k < leafPuffs; k++) {
-        const fromCanopy = k >= 6;
+      // Dry bark dust at the trunk and a thin haze of pollen and grit shaken out of the crown
+      const haze = Math.min(12, Math.max(5, Math.round(sev * 8)));
+      for (let k = 0; k < haze; k++) {
+        const crown = k >= 4;
         const ang = Math.random() * Math.PI * 2;
-        const spd = (fromCanopy ? 2.0 : 2.8) + Math.random() * (4.8 * sev + 1.8);
+        const spd = 0.8 + Math.random() * (2.6 * sev);
         this._spawnPos.set(
-          px + (Math.random() - 0.5) * (fromCanopy ? 1.85 : 0.72),
-          py + (fromCanopy ? (1.05 + Math.random() * 2.15) : (0.15 + Math.random() * 0.58)),
-          pz + (Math.random() - 0.5) * (fromCanopy ? 1.85 : 0.72),
+          px + (Math.random() - 0.5) * (crown ? 2.2 : 0.6),
+          py + (crown ? 1.4 + Math.random() * 2.2 : 0.1 + Math.random() * 0.5),
+          pz + (Math.random() - 0.5) * (crown ? 2.2 : 0.6),
         );
-        this._spawnVel.set(
-          Math.cos(ang) * spd + this._impNrm.x * 1.5,
-          fromCanopy ? (0.4 + Math.random() * 2.0) : (1.6 + Math.random() * 2.9 * sev),
-          Math.sin(ang) * spd + this._impNrm.z * 1.5,
-        );
-        const foliageHex = fromCanopy
-          ? (Math.random() > 0.35 ? 0x2f5a24 : 0x416e2e)
-          : (Math.random() > 0.45 ? 0x6b4b2e : 0x3b6329);
-        this._spawnSmoke(
-          this._spawnPos,
-          this._spawnVel,
-          fromCanopy ? 0.32 : 0.24,
-          fromCanopy ? (1.85 + Math.random() * 0.65) : 1.65,
-          1.15 + Math.random() * 0.65,
-          foliageHex,
-          0.48 + Math.min(0.20, sev * 0.14),
-          1.40,
-          -1.05,
-          1.0,
-        );
+        this._spawnVel.set(Math.cos(ang) * spd + this._impNrm.x, crown ? 0.1 : 0.8 + Math.random(), Math.sin(ang) * spd + this._impNrm.z);
+        this._spawnSmoke(this._spawnPos, this._spawnVel, 0.25, crown ? 1.7 : 1.4, 1.0 + Math.random() * 0.9,
+          crown ? 0x6f6c50 : 0x6a5540, crown ? 0.13 : 0.30, 1.6, -0.35, 1.0, gy);
       }
       // Twigs, bark splinters & canopy leaves bouncing off true terrain groundY
       const twigCount = Math.min(32, Math.max(14, Math.round(sev * 22)));
@@ -3785,9 +4327,18 @@ export class RaceEffects {
         );
         const palette = fromCanopy ? CANOPY_LEAF_COLORS : WOOD_SPLINTER_COLORS;
         const hex = palette[(Math.random() * palette.length) | 0];
-        this._spawnPebble(this._spawnPos, this._spawnVel, gy, hex, fromCanopy ? 1.40 : 1.85);
+        this._spawnPebble(this._spawnPos, this._spawnVel, gy, hex, fromCanopy ? 1.20 : 1.85);
       }
       return;
+    }
+
+    // Soft ground at the foot of the wall: the car ploughs earth into the air as it stops
+    const softGround = this._isSoft(px + this._impNrm.x, pz + this._impNrm.z);
+    if (softGround && sev >= 0.4) {
+      this._gougePos.set(px + this._impNrm.x * 0.6, gy, pz + this._impNrm.z * 0.6);
+      this._gougeDir.set(this._impNrm.x * 6 * sev, 0, this._impNrm.z * 6 * sev);
+      this.emitTurfSpray(this._gougePos, this._gougeDir, 0.8 * sev);
+      this.emitDustCloud(this._gougePos.set(px + this._impNrm.x * 0.8, gy, pz + this._impNrm.z * 0.8), this._gougeDir, 0.95 * sev);
     }
 
     // Pressurized radial ground-skimming shockwave ring of carbon-powder & tarmac dust on solid impacts
@@ -3796,10 +4347,10 @@ export class RaceEffects {
       const ringHexA = material === MAT_ROCK ? 0xc8784e
         : material === MAT_CONCRETE ? 0xc8c4ba
           : material === MAT_RUBBER ? 0x262a32
-            : 0x3e444e;
+            : 0x45423e;
       const ringHexB = material === MAT_ROCK ? 0x9c5636
         : material === MAT_CONCRETE ? 0x9e9a92
-          : 0x626872;
+          : 0x68645e;
       for (let k = 0; k < ringCount; k++) {
         const ang = (k / ringCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.25;
         const spd = 5.5 + Math.random() * (6.5 * sev + 2.8);
@@ -3819,11 +4370,12 @@ export class RaceEffects {
           0.26 + Math.random() * 0.14,
           1.75 + sev * 0.65 + Math.random() * 0.55,
           0.75 + Math.random() * 0.55,
-          (k & 1) ? ringHexB : ringHexA,
-          0.42 + Math.min(0.22, sev * 0.15),
+          softGround ? this._land.dust[k & 1] : (k & 1) ? ringHexB : ringHexA,
+          (0.42 + Math.min(0.22, sev * 0.15)) * (softGround ? 0.7 * (1 - 0.8 * Math.min(1, this._wetness * 1.6)) : 1),
           2.65,
           0.18,
-          1.35, // fast radially elongated shock blast wisp!
+          1.18,
+          gy,
         );
       }
     }
@@ -3835,19 +4387,19 @@ export class RaceEffects {
     if (isSteel) {
       // Pulverized dark carbon-fiber powder + warm dusty tarmac & metallic crash vapor
       puffCount = Math.min(28, Math.max(10, Math.round(sev * 18)));
-      puffHexA = 0x3a404a; puffHexB = 0x6c727c; puffHexC = 0x9a968c;
-      puffAlpha = 0.46; puffSize0 = 0.28; puffSize1 = 2.15 + sev * 0.72; puffLife = 1.28; puffVyAcc = 0.48; puffDrag = 1.62;
+      puffHexA = 0x3c3936; puffHexB = 0x6d6963; puffHexC = 0x9a9184;
+      puffAlpha = 0.44; puffSize0 = 0.30; puffSize1 = 2.3 + sev * 1.1; puffLife = 1.7; puffVyAcc = 0.20; puffDrag = 2.1;
     } else if (material === MAT_CONCRETE) {
       puffCount = Math.min(38, Math.max(14, Math.round(sev * 25)));
       puffHexA = 0xd6d2c8; puffHexB = 0xb4b0a6; puffHexC = 0x52565e;
-      puffAlpha = 0.56; puffSize0 = 0.36; puffSize1 = 2.65 + sev * 0.88; puffLife = 1.55; puffVyAcc = -0.28; puffDrag = 1.42;
+      puffAlpha = 0.56; puffSize0 = 0.36; puffSize1 = 2.8 + sev * 1.3; puffLife = 2.2; puffVyAcc = -0.22; puffDrag = 1.9;
     } else if (material === MAT_ROCK) {
       puffCount = Math.min(38, Math.max(14, Math.round(sev * 25)));
-      puffHexA = 0xd68054; puffHexB = 0xb25f3a; puffHexC = 0x8c4a2c;
-      puffAlpha = 0.56; puffSize0 = 0.36; puffSize1 = 2.65 + sev * 0.88; puffLife = 1.55; puffVyAcc = -0.28; puffDrag = 1.42;
+      puffHexA = 0xc98f6a; puffHexB = 0xad7350; puffHexC = 0x8c5a3e;
+      puffAlpha = 0.56; puffSize0 = 0.36; puffSize1 = 2.8 + sev * 1.3; puffLife = 2.2; puffVyAcc = -0.22; puffDrag = 1.9;
     } else if (material === MAT_RUBBER) {
       puffCount = Math.min(32, Math.max(12, Math.round(sev * 20)));
-      puffHexA = 0x1b1e24; puffHexB = 0x32363f; puffHexC = 0x525864;
+      puffHexA = 0x1f1e1e; puffHexB = 0x383634; puffHexC = 0x5d5953;
       puffAlpha = 0.56; puffSize0 = 0.28; puffSize1 = 2.05 + sev * 0.65; puffLife = 1.32; puffVyAcc = 0.24; puffDrag = 1.58;
     } else if (material === MAT_FOAM) {
       puffCount = Math.min(20, Math.max(8, Math.round(sev * 13)));
@@ -3855,10 +4407,16 @@ export class RaceEffects {
       puffAlpha = 0.52; puffSize0 = 0.24; puffSize1 = 1.50; puffLife = 0.86; puffVyAcc = -0.15; puffDrag = 1.90;
     } else if (material === MAT_PLASTIC) {
       puffCount = Math.min(14, Math.max(6, Math.round(sev * 9)));
-      puffHexA = 0xff6818; puffHexB = 0xf4f6f8; puffHexC = 0xe8d0c0;
-      puffAlpha = 0.46; puffSize0 = 0.20; puffSize1 = 1.18; puffLife = 0.68; puffVyAcc = -0.22; puffDrag = 1.90;
+      puffHexA = 0xb9b2a8; puffHexB = 0xd8d4ce; puffHexC = 0xa59a8c;
+      puffAlpha = 0.30; puffSize0 = 0.20; puffSize1 = 1.18; puffLife = 0.68; puffVyAcc = -0.22; puffDrag = 1.90;
     }
 
+    // On soft ground most of the cloud is the earth the car tore up, not what came off the car
+    const dry = 1 - Math.min(1, this._wetness * 1.6);
+    if (softGround && !isSolidMasonry && dry > 0.3) {
+      puffHexB = this._land.dust[0];
+      puffHexA = this._land.dust[1];
+    }
     for (let k = 0; k < puffCount; k++) {
       const ang = Math.random() * Math.PI * 2;
       const spd = 1.8 + Math.random() * (5.2 * sev + 2.0);
@@ -4079,28 +4637,34 @@ export class RaceEffects {
     const carSpd = this._dmgVel.length();
 
     // 1. Directional Pressurized Radiator Coolant Steam (sidepod radiator core at ±0.48, +0.24, -0.10)
+    //    A holed radiator blows hard at first and is empty after some 40 s
+    const lost = this._coolantLost;
+    const leakL = Math.max(radDmgL, radDmgR > 0.30 || radDmgL > 0.30 ? 0 : radiatorDmg);
+    const leakR = Math.max(radDmgR, radDmgR > 0.30 || radDmgL > 0.30 ? 0 : radiatorDmg);
+    if (leakL > 0.30) lost[0] = Math.min(1, lost[0] + dt * (0.012 + 0.018 * leakL)); else lost[0] = 0;
+    if (leakR > 0.30) lost[1] = Math.min(1, lost[1] + dt * (0.012 + 0.018 * leakR)); else lost[1] = 0;
     if (radDmgL > 0.30 || radDmgR > 0.30) {
-      if (radDmgL > 0.30) {
+      if (radDmgL > 0.30 && lost[0] < 1) {
         const tL = Math.min(1, (radDmgL - 0.30) / 0.70);
-        const intervalL = 0.042 - tL * 0.028; // 0.042s -> 0.014s
+        const intervalL = (0.042 - tL * 0.028) * (1 + 9 * lost[0] * lost[0]); // 0.042s -> 0.014s, then trailing off
         this._radSteamAccL += dt;
         if (this._radSteamAccL >= intervalL) {
           this._radSteamAccL = 0;
           this._emitRadiatorSteam(1, radDmgL, carSpd);
         }
       }
-      if (radDmgR > 0.30) {
+      if (radDmgR > 0.30 && lost[1] < 1) {
         const tR = Math.min(1, (radDmgR - 0.30) / 0.70);
-        const intervalR = 0.042 - tR * 0.028; // 0.042s -> 0.014s
+        const intervalR = (0.042 - tR * 0.028) * (1 + 9 * lost[1] * lost[1]);
         this._radSteamAccR += dt;
         if (this._radSteamAccR >= intervalR) {
           this._radSteamAccR = 0;
           this._emitRadiatorSteam(-1, radDmgR, carSpd);
         }
       }
-    } else if (radiatorDmg > 0.30) {
+    } else if (radiatorDmg > 0.30 && lost[0] < 1) {
       const t = Math.min(1, (radiatorDmg - 0.30) / 0.70);
-      const interval = 0.042 - t * 0.028; // 0.042s -> 0.014s
+      const interval = (0.042 - t * 0.028) * (1 + 9 * lost[0] * lost[0]);
       this._radSteamAcc += dt;
       if (this._radSteamAcc >= interval) {
         this._radSteamAcc = 0;
@@ -4114,8 +4678,14 @@ export class RaceEffects {
     //    when engineDmg >= 0.54 OR totaled wreck (overallDmg >= 0.90 && engineDmg >= 0.45)
     if (engineDmg >= 0.45) {
       const t = Math.min(1, (engineDmg - 0.45) / 0.55);
-      const onFire = engineDmg >= 0.54 || (overallDmg >= 0.90 && engineDmg >= 0.45);
-      const fireT = onFire ? Math.min(1, Math.max(0.32, (Math.max(engineDmg, overallDmg * 0.72) - 0.48) / 0.48)) : 0;
+      const alight = engineDmg >= 0.54 || (overallDmg >= 0.90 && engineDmg >= 0.45);
+      // Starts as a few flames at the exhaust, is a blaze after some seconds, and burns itself out in a minute and
+      // a half unless an extinguisher is quicker (suppressEngineFire)
+      if (alight) this._engineFireAge += dt;
+      const left = (1 - this._engineKnock) * Math.min(1, Math.max(0, (95 - this._engineFireAge) / 20));
+      const onFire = alight && left > 0.03;
+      const grow = left * (0.22 + 0.78 * Math.min(1, this._engineFireAge / 7));
+      const fireT = onFire ? Math.min(1, Math.max(0.32, (Math.max(engineDmg, overallDmg * 0.72) - 0.48) / 0.48)) * (0.35 + 0.65 * grow) : 0;
       const interval = onFire ? (0.028 - fireT * 0.014) : (0.072 - t * 0.052);
       this._engSmokeAcc += dt;
       if (this._engSmokeAcc >= interval) {
@@ -4132,15 +4702,17 @@ export class RaceEffects {
           1.15 + t * 1.05 + fireT * 0.90 + Math.random() * 0.60,
           this._dmgVel.z * 0.24 - this._dmgFwd.z * slipBack + (Math.random() - 0.5) * 1.35,
         );
-        const oilHex = onFire
-          ? (Math.random() > 0.35 ? 0x12141a : 0x20242c)
+        const oilHex = this._engineKnock > 0.25 && Math.random() < this._engineKnock
+          ? 0x9ea2a6
+          : onFire
+          ? (Math.random() > 0.35 ? 0x101113 : 0x1c1d20)
           : (Math.random() > 0.5 ? 0x3e4856 : (Math.random() > 0.5 ? 0x4c5868 : 0x2c3440));
         this._spawnSmoke(
           this._spawnPos,
           this._spawnVel,
           0.30 + t * 0.14 + fireT * 0.14,
-          1.60 + t * 0.85 + fireT * 0.92,
-          0.90 + fireT * 0.42 + Math.random() * 0.45,
+          1.60 + t * 0.85 + fireT * 2.6,
+          0.90 + fireT * 2.2 + Math.random() * (0.45 + fireT),
           oilHex,
           Math.min(0.88, 0.38 + t * 0.30 + fireT * 0.24),
           1.35,
@@ -4151,6 +4723,11 @@ export class RaceEffects {
 
       if (onFire) {
         this._engineFirePos.set(0, 0.52, -1.48).applyQuaternion(this._dmgQ).add(this._dmgPos);
+        if (carSpd < 1 && this._engineFireAge > 4 && this._scorchPos.distanceToSquared(this._engineFirePos) > 1.5) {
+          this._scorchPos.copy(this._engineFirePos);
+          this._addStain(STAIN_SCORCH, this._engineFirePos.x, this._dmgPos.y - 0.4, this._engineFirePos.z,
+            1.5, 1.9, Math.atan2(this._dmgFwd.x, this._dmgFwd.z), 0.90, 0.010, 0.009, 0.008, 0.15, 0.25, 18, 3);
+        }
         this._engineFireActive = true;
         this._engineFireLevel = fireT;
         this._engineFireTtl = 0.25;
@@ -4163,38 +4740,27 @@ export class RaceEffects {
           this._crashLight.intensity = Math.min(4.4, Math.max(2.0, fireIntNow));
         }
 
-        const fireInterval = 0.022 - fireT * 0.010;
+        const fireInterval = 0.030 - grow * 0.012;
         this._engFireAcc += dt;
         if (this._engFireAcc >= fireInterval) {
           this._engFireAcc = 0;
-          const tongues = fireT > 0.30 ? 2 : 1;
-          for (let f = 0; f < tongues; f++) {
-            this._spawnPos.set(
-              (Math.random() - 0.5) * 0.44,
-              0.38 + Math.random() * 0.22,
-              -1.22 - Math.random() * 0.66,
-            ).applyQuaternion(this._dmgQ).add(this._dmgPos);
-            const slipBack = Math.min(8.5, carSpd * 0.16);
-            this._spawnVel.set(
-              this._dmgVel.x * 0.30 - this._dmgFwd.x * slipBack + (Math.random() - 0.5) * 0.92,
-              1.85 + fireT * 1.45 + Math.random() * 0.95,
-              this._dmgVel.z * 0.30 - this._dmgFwd.z * slipBack + (Math.random() - 0.5) * 0.92,
-            );
-            const golden = Math.random() > 0.35;
-            this._spawnFire(
-              this._spawnPos,
-              this._spawnVel,
-              0.24 + fireT * 0.14,
-              0.68 + fireT * 0.48 + Math.random() * 0.24,
-              0.24 + fireT * 0.10 + Math.random() * 0.18,
-              Math.min(1.0, 0.88 + fireT * 0.12),
-              golden ? 6.2 : 5.2,
-              golden ? 3.1 : 1.55,
-              golden ? 0.52 : 0.16,
-            );
-          }
+          const slipBack = Math.min(8.5, carSpd * 0.16);
+          this._spawnPos.set(
+            (Math.random() - 0.5) * (0.30 + 0.50 * grow),
+            0.18 + Math.random() * 0.26,
+            -1.50 + (Math.random() - 0.5) * (0.40 + 1.10 * grow),
+          ).applyQuaternion(this._dmgQ).add(this._dmgPos);
+          this._spawnVel.set(
+            this._dmgVel.x * 0.55 - this._dmgFwd.x * slipBack * 0.4 + (Math.random() - 0.5) * 0.4,
+            0.35 + 0.9 * grow * Math.random(),
+            this._dmgVel.z * 0.55 - this._dmgFwd.z * slipBack * 0.4 + (Math.random() - 0.5) * 0.4,
+          );
+          const tall = Math.random();
+          this._spawnFlame(this._spawnPos, this._spawnVel,
+            (0.30 + 0.55 * grow) * (0.85 + 0.5 * Math.random()), (0.32 + 0.95 * grow) * (0.75 + 0.75 * tall), 1.5,
+            0.34 + 0.22 * grow + Math.random() * 0.26, 0.92, 0.85 + 0.15 * Math.random());
           // Bright rising burning embers carried up & back through the oil smoke wake
-          const emberCount = fireT > 0.30 ? 2 : 1;
+          const emberCount = Math.random() < 0.25 + 0.5 * grow ? 1 : 0;
           const groundY = this._dmgPos.y - 0.38;
           for (let e = 0; e < emberCount; e++) {
             this._spawnPos.set(
@@ -4232,16 +4798,25 @@ export class RaceEffects {
       this._engineFireActive = false;
       this._engineFireLevel = 0;
       this._engineFireTtl = 0;
+      this._engineFireAge = this._engineKnock = 0;
     }
+    this._leakFluids(dt, carSpd, Math.max(leakL, leakR) > 0.30 ? Math.max(leakL, leakR) : 0, engineDmg, leakL >= leakR ? 1 : -1);
+
+    // On its roof the car slides on the halo and the roll hoop, not on the floor
+    const inverted = this._dmgUp.y < -0.25;
 
     // 3. Continuous Metallic Tarmac Scrape Sparks (dragged floor / wing / sheared wheel hub)
-    if (scrapeIntensity > 0.05) {
-      const s = Math.min(1.5, scrapeIntensity);
+    if (scrapeIntensity > 0.05 || (inverted && carSpd > 1.5)) {
+      const s = Math.min(1.5, inverted ? Math.max(scrapeIntensity, Math.min(1, carSpd / 14)) : scrapeIntensity);
       const interval = Math.max(0.008, 0.036 - s * 0.022);
       this._scrapeSparkAcc += dt;
       if (this._scrapeSparkAcc >= interval) {
         this._scrapeSparkAcc = 0;
-        if (scrapeWorldPos) {
+        if (inverted) {
+          const hoop = Math.random() < 0.5;
+          this._scrapePos.set((Math.random() - 0.5) * 0.3, hoop ? 0.86 : 0.70, hoop ? -0.45 : 0.55)
+            .applyQuaternion(this._dmgQ).add(this._dmgPos);
+        } else if (scrapeWorldPos) {
           const sx = Array.isArray(scrapeWorldPos) ? scrapeWorldPos[0] : scrapeWorldPos.x;
           const sy = Array.isArray(scrapeWorldPos) ? scrapeWorldPos[1] : scrapeWorldPos.y;
           const sz = Array.isArray(scrapeWorldPos) ? scrapeWorldPos[2] : scrapeWorldPos.z;
@@ -4257,8 +4832,26 @@ export class RaceEffects {
         // Spray direction opposite car travel velocity (or car -forward)
         const dirX = carSpd > 1.0 ? -this._dmgVel.x / carSpd : -this._dmgFwd.x;
         const dirZ = carSpd > 1.0 ? -this._dmgVel.z / carSpd : -this._dmgFwd.z;
-        const burst = s > 0.65 ? 5 : (s > 0.25 ? 3 : 2);
-        const groundY = this._scrapePos.y - 0.02;
+        const earth = this._isSoft(this._scrapePos.x, this._scrapePos.z);
+        const floorY = this._groundAt(this._scrapePos.x, this._scrapePos.z, this._scrapePos.y - 0.02);
+        const touching = this._scrapePos.y - floorY < 0.45;
+        const burst = earth || !touching ? 0 : s > 0.65 ? 5 : (s > 0.25 ? 3 : 2);
+        const groundY = floorY;
+        if (touching && carSpd > 1.2 && this._scrapeMark.distanceToSquared(this._scrapePos) > 0.80) {
+          // One mark for every metre dragged: ploughed soil, or bright scratches in the asphalt
+          this._scrapeMark.copy(this._scrapePos);
+          this._gougeDir.copy(this._dmgVel).setY(0).normalize();
+          if (earth) {
+            this._gougePos.set(this._scrapePos.x, floorY, this._scrapePos.z);
+            this.addTurfGouge(this._gougePos, this._gougeDir, null, 0.55 + 0.5 * s, 1.9, this._wetness, 0.9);
+            this._spawnVel.copy(this._dmgVel).multiplyScalar(0.6);
+            this.emitTurfSpray(this._scrapePos, this._spawnVel, 0.22 + 0.4 * s);
+            this.emitDustCloud(this._scrapePos, this._spawnVel, 0.10 + 0.22 * s);
+          } else {
+            const yaw = Math.atan2(this._dmgVel.x, this._dmgVel.z);
+            this._addStain(STAIN_SCRAPE, this._scrapePos.x, floorY, this._scrapePos.z, 0.12 + 0.16 * s, 1.15, yaw, 0.62, 0.36, 0.35, 0.34);
+          }
+        }
 
         for (let k = 0; k < burst; k++) {
           const backSpd = 6.2 + carSpd * 0.40 + Math.random() * (5.5 * s + 3.4);
@@ -4284,6 +4877,41 @@ export class RaceEffects {
           );
         }
       }
+    }
+  }
+
+  /** Coolant and oil: drops along the way while the car still rolls, pools under it once it stands. */
+  _leakFluids(dt, carSpd, coolant, engineDmg, side = 1) {
+    const oil = engineDmg > 0.35 ? engineDmg : 0;
+    if (!coolant && !oil) return;
+    const gy = this._groundAt(this._dmgPos.x, this._dmgPos.z, this._dmgPos.y - 0.35);
+    if (this._dmgPos.y - gy > 0.75) return; // in the air
+    if (carSpd > 1.5) {
+      if (this._dripsLeft > 0 && this._dripPos.distanceToSquared(this._dmgPos) > 1.1 + carSpd * 0.12) {
+        this._dripsLeft--;
+        this._dripPos.copy(this._dmgPos);
+        const r = 0.07 + 0.14 * Math.random();
+        const x = this._dmgPos.x + this._dmgRight.x * side * 0.42, z = this._dmgPos.z + this._dmgRight.z * side * 0.42;
+        const soft = this._isSoft(x, z);
+        this._addStain(STAIN_FLUID, x, gy, z, r, r * (1 + Math.min(2.2, carSpd * 0.09)), Math.atan2(this._dmgVel.x, this._dmgVel.z),
+          soft ? 0.36 : 0.66, soft ? 0.05 : 0.012, soft ? 0.03 : 0.014, soft ? 0.02 : 0.013, soft ? 0.2 : 0.7);
+      }
+      return;
+    }
+    this._poolAcc += dt;
+    if (this._poolAcc < 0.6) return;
+    this._poolAcc = 0;
+    if (coolant) {
+      this._fxVel.set(0, 0, -0.15).applyQuaternion(this._dmgQ).add(this._dmgPos);
+      this._fxVel.x += this._dmgRight.x * side * 0.72; // runs out from under the holed sidepod
+      this._fxVel.z += this._dmgRight.z * side * 0.72;
+      this._fxVel.y = gy;
+      this.emitFluid(this._fxVel, 0.5 + 0.6 * coolant, true);
+    }
+    if (oil) {
+      this._fxVel.set(0, 0, -1.25).applyQuaternion(this._dmgQ).add(this._dmgPos);
+      this._fxVel.y = gy;
+      this.emitFluid(this._fxVel, 0.35 + 0.6 * oil, false);
     }
   }
 
@@ -4724,6 +5352,7 @@ export class RaceEffects {
     sim = null,
     frozen = false,
     worldDtSec = null,
+    onPit = null,
   }) {
     // Pause heat and particles with the replay, including in photo mode.
     // The live pre-start scene still has falling rain.
@@ -4741,6 +5370,7 @@ export class RaceEffects {
     this._fwd.set(0, 0, 1).applyQuaternion(carGroup.quaternion).normalize();
     this._right.set(1, 0, 0).applyQuaternion(carGroup.quaternion).normalize();
     this._lastCarPos.copy(carGroup.position);
+    if (state?.linVel && Number.isFinite(state.linVel[0])) this._lastCarVel.set(state.linVel[0], state.linVel[1], state.linVel[2]);
     if (camera) {
       this._lastCamPos.copy(camera.position);
       this._hasLastPose = true;
@@ -4936,7 +5566,10 @@ export class RaceEffects {
     }
 
     // ---- Update permanent crash-spark flash & flickering engine-bay fire PointLight
+    this._wetness = wetness;
+    this._updateWind(poolDt);
     this._updateWorldFires(poolDt);
+    this._updateStains(poolDt);
     {
       let flashVal = 0;
       if (!frozen && this._crashLightTimer > 0) {
@@ -5072,9 +5705,14 @@ export class RaceEffects {
       if (hadPrevSkidPatch) this._smokeSegStart.copy(this._prevPatch[i]);
       this._patch.set(w.pos[0], w.pos[1], w.pos[2]).addScaledVector(this._up, -(WHEEL_RADIUS - 0.016));
 
+      // What this wheel stands on: a car half off the road tears up soil with two wheels, not four. Outside the
+      // road only counts as soil when the car is not on the pit apron, which is paved.
+      const edge = this._roadEdge ? this._roadEdge(this._patch.x, this._patch.z) : null;
+      const soft = edge === null ? offTrack : (offTrack || (onPit === false && edge < 4)) && edge > (offTrack ? 0.15 : 1.0);
+
       // ---- Feathered crisp deep-charcoal skidmarks / deep gravel-trap furrow rut
       // (Normal wet driving leaves ZERO chalky barcode ribbons; track.js apexWakeClear handles physical puddle clearing!)
-      const gravelFurrow = offTrack && loaded && speed > 4.0;
+      const gravelFurrow = soft && loaded && speed > 2.5;
       const slipSkid = loaded && speed > 3.2 ? Math.max(0, (slipMag - 0.13) / 0.34) : 0;
       const furrowStrength = gravelFurrow ? Math.min(1.0, 0.56 + (speed - 4.0) / 26.0 + slipMag * 0.45) : 0;
       const skidIntensity = gravelFurrow
@@ -5102,10 +5740,11 @@ export class RaceEffects {
             this._skidV[i] = v1;
 
             let r, g, b, alpha;
-            if (offTrack) {
-              // Deep dark-ochre rutted gravel furrow track
-              r = 0.052; g = 0.036; b = 0.020;
-              alpha = Math.min(0.86, skidIntensity * 0.84);
+            if (soft) {
+              // Pressed-down soil under the tyre: faint, the torn ground itself is drawn by addTurfGouge
+              this._cScratch.setHex(this._land.soil[2]);
+              r = this._cScratch.r; g = this._cScratch.g; b = this._cScratch.b;
+              alpha = Math.min(0.34, 0.12 + skidIntensity * 0.20) * (1 + 0.3 * wetness);
             } else if (wetness > 0.35) {
               // Subtle matte dark wet basalt rubber mark only under heavy wet lockup (zero chalky sheen!)
               r = 0.008; g = 0.010; b = 0.013;
@@ -5190,21 +5829,25 @@ export class RaceEffects {
               .addScaledVector(this._fwd, -0.14 - Math.random() * 0.24)
               .addScaledVector(this._right, (Math.random() - 0.5) * 0.26)
               .addScaledVector(this._up, 0.04 + Math.random() * 0.10);
-            const kickBack = (isRear ? 3.8 : 1.8) + speed * (isRear ? 0.34 : 0.18) + Math.random() * 3.5;
+            const kickBack = (isRear ? 2.6 : 1.4) + speed * (isRear ? 0.26 : 0.14) + Math.random() * 3.0;
             const kickUp = (isRear ? 2.2 : 1.1) + Math.min(4.6, speed * 0.11) + Math.random() * 2.4;
             const kickLat = outSign * (0.45 + Math.random() * 1.9) + (Math.random() - 0.5) * 2.4;
             this._spawnVel.set(0, 0, 0)
               .addScaledVector(this._fwd, -kickBack)
               .addScaledVector(this._right, kickLat)
               .addScaledVector(this._up, kickUp);
-            this._spawnPebble(this._spawnPos, this._spawnVel, groundY);
+            const land = this._land, grassy = Math.random() < 0.28;
+            const tint = grassy ? land.grass[(Math.random() * land.grass.length) | 0] : land.soil[(Math.random() * land.soil.length) | 0];
+            this._spawnPebble(this._spawnPos, this._spawnVel, groundY, tint, slipMag > 0.3 && Math.random() < 0.25 ? 2.4 : 1.15);
           }
         }
       }
 
       // ---- Off-track plowed turf/dirt gouge decal stamping when sliding heavily off-track
-      if (gravelFurrow && (slipMag > 0.12 || speed > 5.5)) {
-        if (!this._hasLastGouge[i] || this._patch.distanceToSquared(this._lastGougePos[i]) >= 0.62) {
+      // A rolling wheel only bruises the grass; a sliding or locked one ploughs it open
+      const plough = Math.min(1, Math.max(0, (slipMag - 0.10) / 0.45));
+      if (gravelFurrow && (plough > 0.02 || wetness > 0.4)) {
+        if (!this._hasLastGouge[i] || this._patch.distanceToSquared(this._lastGougePos[i]) >= 0.72) {
           if (this._hasLastGouge[i]) {
             this._gougeDir.copy(this._patch).sub(this._lastGougePos[i]);
             if (this._gougeDir.lengthSq() > 1e-4 && this._gougeDir.lengthSq() < 25) {
@@ -5215,9 +5858,9 @@ export class RaceEffects {
           } else {
             this._gougeDir.copy(this._fwd);
           }
-          const gWidth = 0.48 + Math.min(0.38, slipLat * 0.52 + slipLon * 0.18);
-          const gLen = 1.18 + Math.min(0.68, speed * 0.022);
-          this.addTurfGouge(this._patch, this._gougeDir, this._up, gWidth, gLen, wetness);
+          const gWidth = 0.40 + Math.min(0.46, slipLat * 0.60 + slipLon * 0.14) + Math.random() * 0.10;
+          const gLen = 1.55 + Math.random() * 0.75;
+          this.addTurfGouge(this._patch, this._gougeDir, this._up, gWidth, gLen, wetness, 0.42 + 0.58 * plough);
           this._lastGougePos[i].copy(this._patch);
           this._hasLastGouge[i] = true;
         }
@@ -5226,7 +5869,7 @@ export class RaceEffects {
       }
 
       // ---- Carbon-carbon dark graphite brake-dust bursts from brake-duct vents across all 4 wheels (2x front bias + stomp burst)
-      if (loaded && !offTrack && brake > 0.45 && speed > 6.5) {
+      if (loaded && !soft && brake > 0.45 && speed > 6.5) {
         const isFrontDust = i < 2;
         this._brakeDustAcc[i] += dt;
         const dustIntv = isFrontDust
@@ -5269,7 +5912,7 @@ export class RaceEffects {
       const frontBrakeLock = i < 2 && brake > 0.25 && speed > 5 && (w.slipRatio < -0.14 || slipMag > 0.22);
       const heavyLock = w.slipRatio < -0.14 || slipMag > 0.36 || frontBrakeLock;
       const smokeInterval = heavyLock ? 0.009 : 0.024;
-      const canEmitDrySmoke = loaded && !offTrack && wetness < 0.42 && (slipMag > 0.20 || frontBrakeLock) && speed > 4.5;
+      const canEmitDrySmoke = loaded && !soft && wetness < 0.42 && (slipMag > 0.20 || frontBrakeLock) && speed > 4.5;
       if (!canEmitDrySmoke) {
         this._hasPrevSmokePatch[i] = false;
       }
@@ -5358,8 +6001,8 @@ export class RaceEffects {
         }
         this._prevSmokePatch[i].copy(this._patch);
         this._hasPrevSmokePatch[i] = true;
-      } else if (loaded && offTrack && speed > 4.0 && this._emitAcc[i] > 0.024) {
-        // 2. Golden-lit off-track gravel / dirt roost
+      } else if (loaded && soft && speed > 4.0 && wetness < 0.5 && this._emitAcc[i] > 0.034) {
+        // 2. Dust torn off dry ground: a low sheet that hangs behind the car and drifts off with the wind
         this._emitAcc[i] = 0;
         const spdF = Math.min(1, speed / 35);
         this._spawnVel.set(
@@ -5367,17 +6010,18 @@ export class RaceEffects {
           1.35 + Math.random() * (1.8 + spdF * 1.2),
           (Math.random() - 0.5) * 2.2 - this._fwd.z * (2.6 + speed * 0.12),
         );
-        const warmDust = Math.random() > 0.35 ? 0xb59a6e : 0x8a7352;
         this._spawnSmoke(
           this._patch,
           this._spawnVel,
-          0.22,
-          1.25 + spdF * 0.65,
-          0.50 + Math.random() * 0.32,
-          warmDust,
-          0.42 + 0.18 * spdF,
-          1.6,
-          -2.4, // ballistic dust fall
+          0.26,
+          1.7 + spdF * 1.5 + plough * 0.8,
+          0.95 + Math.random() * 0.9 + spdF * 0.7,
+          this._land.dust[Math.random() > 0.4 ? 0 : 1],
+          (0.20 + 0.16 * spdF + 0.10 * plough) * (1 - wetness * 1.6),
+          1.7,
+          -0.55,
+          1.0,
+          this._patch.y,
         );
       } else if (loaded && wetness > 0.32 && speed > 6.0 && this._emitAcc[i] > (i >= 2 ? 0.0045 : 0.014)) {
         // 3. Tall, velocity-sheared dual-rear-tire + rear-wing upwash aerodynamic F1 mist curtain
@@ -5867,6 +6511,7 @@ export class RaceEffects {
     // Keep the simulation ring but submit a dense prefix of live instances.
     // Expired particles never reach the renderer and empty pools cost no draws.
     let smokeCount = 0;
+    const wind = this._wind;
     const SCOL = this._smokeColArr;
     const SMETA = this._smokeMetaArr;
     for (let i = 0; i < MAX_SMOKE; i++) {
@@ -5885,7 +6530,15 @@ export class RaceEffects {
       p.vel.z += Math.sin(curlT * 1.17) * wakeAmp * poolDt;
       p.vel.y += p.vyAccel * poolDt;
       const damp = Math.max(0, 1 - p.drag * poolDt);
-      p.vel.multiplyScalar(damp);
+      if (p.wind > 0) {
+        // The air slows a puff to its own speed, which is higher clear of the ground
+        const w = p.wind * Math.min(1.5, 0.35 + Math.max(0, p.pos.y - p.groundY) * 0.16);
+        p.vel.x = wind.x * w + (p.vel.x - wind.x * w) * damp;
+        p.vel.z = wind.z * w + (p.vel.z - wind.z * w) * damp;
+        p.vel.y *= damp;
+      } else {
+        p.vel.multiplyScalar(damp);
+      }
       p.pos.addScaledVector(p.vel, poolDt);
 
       // Soft non-linear expansion + smooth fade-in (0..0.12) and wispy ease-out (0.12..1)
@@ -5961,13 +6614,32 @@ export class RaceEffects {
         continue;
       }
       const u = f.age / f.life;
-      f.vel.y += 3.2 * poolDt;
+      f.vel.y += (f.world ? 1.4 : 3.2) * poolDt;
       const damp = Math.max(0, 1 - (f.world ? 1.6 : 2.6) * poolDt);
       f.vel.multiplyScalar(damp);
       f.pos.addScaledVector(f.vel, poolDt);
 
       const sz = f.size0 + (f.size1 - f.size0) * Math.sqrt(u);
       f.rot += f.spin * poolDt;
+      if (f.world) {
+        // A flame stands on its foot and turns to the viewer about the vertical, leaning with the wind
+        const cx = camera.position.x - f.pos.x, cz = camera.position.z - f.pos.z;
+        const yaw = Math.atan2(cx, cz);
+        const lean = -(wind.x * Math.cos(yaw) - wind.z * Math.sin(yaw)) * 0.085;
+        this._q.setFromAxisAngle(this._worldUp, yaw);
+        this._qSpin.setFromAxisAngle(this._zAxis, f.rot + lean);
+        this._q.multiply(this._qSpin);
+        const w = sz * f.aspect * (0.80 + 0.35 * u);
+        this._fxPos.set(0, sz * 0.44, 0).applyQuaternion(this._q).add(f.pos);
+        this._m4.compose(this._fxPos, this._q, this._s.set(w, sz, 1));
+        this._fireMesh.setMatrixAt(fireCount, this._m4);
+        const o = fireCount++ * 4;
+        FCOL[o] = f.r * (1 - 0.35 * u);
+        FCOL[o + 1] = f.g;
+        FCOL[o + 2] = u;
+        FCOL[o + 3] = 2 + f.peakAlpha * Math.min(1, u / 0.18) * Math.min(1, (1 - u) / 0.22);
+        continue;
+      }
       this._qSpin.setFromAxisAngle(this._zAxis, f.rot);
       this._q.multiplyQuaternions(camera.quaternion, this._qSpin);
       this._m4.compose(f.pos, this._q, this._s.set(sz * f.aspect, sz * (1.15 + 0.35 * u), 1));
@@ -5975,13 +6647,6 @@ export class RaceEffects {
 
       const fadeIn = Math.min(1, u / 0.16);
       const o = fireCount++ * 4;
-      if (f.world) {
-        FCOL[o] = f.r * (1 - 0.7 * u);
-        FCOL[o + 1] = f.g;
-        FCOL[o + 2] = 0;
-        FCOL[o + 3] = 2 + f.peakAlpha * fadeIn * (1 - u * u * u);
-        continue;
-      }
       const fadeOut = Math.pow(1 - u, 1.45);
       // Cool slightly from bright golden-orange base toward deep crimson flame tip
       FCOL[o] = f.r * (1.0 - 0.18 * u);
@@ -6176,8 +6841,10 @@ export class RaceEffects {
       p.ry += p.wy * dt;
       p.rz += p.wz * dt;
       if (p.pos.y < p.groundY && p.vel.y < 0) {
+        // The throw is long enough to land on other ground than it left
+        p.groundY = this._groundAt(p.pos.x, p.pos.z, p.groundY);
         p.pos.y = p.groundY;
-        p.vel.y = -p.vel.y * 0.36;
+        p.vel.y = p.vel.y < -0.8 ? -p.vel.y * 0.30 : 0;
         p.vel.x *= 0.68;
         p.vel.z *= 0.68;
         p.wx *= 0.72;

@@ -4,6 +4,9 @@
 
 // Collider kinds 0 tyre stack, 1 armco / catch fence, 2 concrete wall are the barriers in front of spectators.
 // 5 foam board, 6 flex bollard, 7 breakable post are trackside furniture: a clipped sign is not a crash.
+// Things people live or stand among (an awning, a grill, a coach, a stand panel) carry an owner such as
+// "camp:1" or "stand:0" and are judged by that, whatever they are made of: a folding table weighs nothing,
+// but a car arriving through one is the worst thing the people sitting at it will ever see.
 const isBarrierKind = (k) => k === 0 || k === 1 || k === 2;
 const isBreakableKind = (k) => k === 5 || k === 6 || k === 7;
 
@@ -11,40 +14,85 @@ const isBreakableKind = (k) => k === 5 || k === 6 || k === 7;
 export const ESCALATE = 1.35;
 
 const FAN_ZONE_R = 22;
+const CAMP_R = 19;
 
-/** Flatten the ambience's stand and fan-zone descriptions once at boot. */
-export function buildCrowdZones(track, crowdStands, fanZones) {
+/** Crash grades: how much the crowd makes of it. */
+export const GRADE = Object.freeze({ NOTHING: -1, TAP: 0, HARD: 1, SERIOUS: 2, HORROR: 3 });
+
+/** Slowest contact (m/s) with something of theirs that makes the people beside it run. */
+const PEOPLE_SCARE_V = 4;
+/** At this speed among people, or through something this heavy, it is a disaster whatever the car felt. */
+const PEOPLE_HORROR_V = 14;
+const HEAVY_KG = 700;
+
+/** Which spectators an owner string belongs to: "camp:2" gives "camp". Empty for everything else. */
+export function crowdOwner(owner) {
+  if (typeof owner !== "string") return "";
+  const cut = owner.indexOf(":");
+  const k = cut < 0 ? owner : owner.slice(0, cut);
+  return k === "camp" || k === "fan" || k === "stand" || k === "bank" || k === "rail" ? k : "";
+}
+
+/** People on a bank or behind the perimeter rail: the same frame as a stand, but with nothing to break. */
+function softZone(d, depth) {
+  const fx = d.sh[0] * d.out, fz = d.sh[2] * d.out;
+  const l = Math.hypot(fx, fz) || 1;
+  return {
+    x: d.base[0], y: d.base[1], z: d.base[2],
+    rx: -fz / l, rz: fx / l, fx: fx / l, fz: fz / l,
+    halfL: d.L * 0.5, depth, isMain: false, tiers: d.rows || 1, stepD: 1, stepH: 0,
+    radius: Math.max(24, d.L * 0.5 + 10), soft: true,
+  };
+}
+
+/**
+ * Flatten the descriptions of everywhere people watch from once at boot. `extra` = { camps, banks, rails }
+ * as in raceDaySites.rvCamps, layout.banks and layout.railCrowds.
+ */
+export function buildCrowdZones(track, crowdStands, fanZones, extra = null) {
   const stands = (crowdStands || []).map((s) => ({
     x: s.base[0], y: s.base[1], z: s.base[2],
     rx: s.right[0], rz: s.right[2],
     fx: s.fwdOut[0], fz: s.fwdOut[2], // away from the track
     halfL: s.L * 0.5, depth: s.depth, isMain: !!s.isMain,
     tiers: s.tiers, stepD: s.stepD, stepH: s.stepH,
-    radius: Math.max(24, s.L * 0.55 + 14),
+    radius: Math.max(24, s.L * 0.55 + 14), soft: false,
   }));
-  const fans = (fanZones || []).filter((f) => f?.pos).map((f) => ({
-    x: Array.isArray(f.pos) ? f.pos[0] : f.pos.x,
-    z: Array.isArray(f.pos) ? f.pos[2] : f.pos.z,
-  }));
-  return { center: track?.center || [], width: track?.width || [], stands, fans };
+  for (const b of extra?.banks || []) if (b?.base && b.sh) stands.push(softZone(b, b.depth || 8));
+  for (const r of extra?.rails || []) if (r?.base && r.sh) stands.push(softZone(r, Math.max(2, (r.rows || 1) * 1.1)));
+  const center = track?.center || [];
+  const spot = (o) => {
+    const x = Array.isArray(o.pos) ? o.pos[0] : o.pos.x, z = Array.isArray(o.pos) ? o.pos[2] : o.pos.z;
+    const i = nearestSample(center, x, z);
+    return { x, z, ox: i < 0 ? 0 : x - center[i][0], oz: i < 0 ? 0 : z - center[i][2] }; // o = away from the track
+  };
+  const fans = (fanZones || []).filter((f) => f?.pos).map(spot);
+  const camps = (extra?.camps || []).filter((c) => c?.pos).map(spot);
+  return { center, width: track?.width || [], stands, fans, camps };
 }
 
 export function makeStandHit() {
-  return { near: false, prox: 0, dist: Infinity, isMain: false, fanZone: false, stand: null, lat: 0 };
+  return { near: false, prox: 0, dist: Infinity, isMain: false, fanZone: false, stand: null, lat: 0, camp: -1 };
+}
+
+function nearestSample(center, x, z) {
+  let best = Infinity, bi = -1;
+  for (let i = 0; i < center.length; i++) {
+    const ex = x - center[i][0], ez = z - center[i][2];
+    const d2 = ex * ex + ez * ez;
+    if (d2 < best) { best = d2; bi = i; }
+  }
+  return bi;
 }
 
 /** Is `pos` off the tarmac, on the side of the track that direction (dx, dz) points to? */
 function offTrackToward(zones, pos, dx, dz) {
   const c = zones.center;
-  let best = Infinity, bi = -1;
-  for (let i = 0; i < c.length; i++) {
-    const ex = pos.x - c[i][0], ez = pos.z - c[i][2];
-    const d2 = ex * ex + ez * ez;
-    if (d2 < best) { best = d2; bi = i; }
-  }
+  const bi = nearestSample(c, pos.x, pos.z);
   if (bi < 0) return true;
-  if (Math.sqrt(best) < (zones.width[bi] ?? 12) * 0.5) return false;
-  return (pos.x - c[bi][0]) * dx + (pos.z - c[bi][2]) * dz > 0;
+  const ex = pos.x - c[bi][0], ez = pos.z - c[bi][2];
+  if (Math.hypot(ex, ez) < (zones.width[bi] ?? 12) * 0.5) return false;
+  return ex * dx + ez * dz > 0;
 }
 
 /**
@@ -53,7 +101,7 @@ function offTrackToward(zones, pos, dx, dz) {
  */
 export function probeCrowd(zones, pos, out) {
   out.near = false; out.prox = 0; out.dist = Infinity; out.isMain = false; out.fanZone = false;
-  out.stand = null; out.lat = 0;
+  out.stand = null; out.lat = 0; out.camp = -1;
   let ownWall = false;
   for (let i = 0; i < zones.stands.length; i++) {
     const st = zones.stands[i];
@@ -71,33 +119,72 @@ export function probeCrowd(zones, pos, out) {
     const f = zones.fans[i];
     const dx = f.x - pos.x, dz = f.z - pos.z;
     const d = Math.hypot(dx, dz);
-    if (d >= FAN_ZONE_R || d >= out.dist || !offTrackToward(zones, pos, dx, dz)) continue;
+    if (d >= FAN_ZONE_R || d >= out.dist || !offTrackToward(zones, pos, f.ox, f.oz)) continue;
     out.near = true; out.dist = d; out.isMain = false; out.fanZone = true; out.stand = null; out.lat = 0;
     if (out.prox < 0.6) out.prox = 0.6;
+  }
+  const camps = zones.camps;
+  for (let i = 0; camps && i < camps.length && !ownWall; i++) {
+    const c = camps[i];
+    const dx = c.x - pos.x, dz = c.z - pos.z;
+    const d = Math.hypot(dx, dz);
+    if (d >= CAMP_R || d >= out.dist || !offTrackToward(zones, pos, c.ox, c.oz)) continue;
+    out.near = true; out.dist = d; out.isMain = false; out.fanZone = false; out.stand = null; out.lat = 0;
+    out.camp = i;
+    if (out.prox < 0.35) out.prox = 0.35; // a few families, not a grandstand
   }
   return out.near;
 }
 
+export function makeCrashGrade() {
+  return { ignore: true, standCrash: false, smash: false, devastating: false, level: GRADE.NOTHING, into: "" };
+}
+
 /**
  * Grade one contact for the crowd. `hit` comes from probeCrowd() at the contact, `normal` points from the
- * struck surface back onto the car. Returns the reused `out`:
+ * struck surface back onto the car. `info` says what was struck when that is known:
+ * { owner, mass (kg), broken, approach (m/s) }. Returns the reused `out`:
  *   ignore      nothing worth reacting to
- *   standCrash  the barrier in front of spectators was hit: people there duck and run
+ *   standCrash  something in front of or among spectators was hit: people there duck and run
  *   smash       hard enough to break seats and railings
- *   devastating fire, evacuation, marshals
+ *   devastating evacuation, marshals, perhaps a fire
+ *   level       GRADE of the crash itself, from a tap to horror
+ *   into        "stand" | "camp" | "fan" | "bank" | "rail" when the car went in among people, else ""
  */
-export function gradeCrash(hit, normal, sev, kind, byPlayer, out) {
-  out.ignore = !(sev >= 0.3) || isBreakableKind(kind);
+export function gradeCrash(hit, normal, sev, kind, byPlayer, out, info = null) {
+  const owner = info ? crowdOwner(info.owner) : "";
+  const v = info?.approach ?? 0;
+  const held = owner === "stand" && !info.broken; // a front panel of the stand that stood firm is still a wall
+  const among = owner !== "" && !held && v >= PEOPLE_SCARE_V; // in amongst them, not just near a barrier
+  out.ignore = (!(sev >= 0.3) || isBreakableKind(kind)) && !among;
   // Concrete well out in front of the seats is a start gantry leg, not the wall of the stand
-  let faces = !(hit.stand && kind === 2 && hit.lat < -3);
+  let faces = !(hit.stand && !hit.stand.soft && kind === 2 && hit.lat < -3);
   if (faces && hit.stand && normal) {
     const l = Math.hypot(normal.x, normal.z);
     faces = l > 0.3 && (normal.x * hit.stand.fx + normal.z * hit.stand.fz) / l < -0.1;
   }
-  out.standCrash = !out.ignore && hit.near && isBarrierKind(kind) && faces;
-  out.smash = out.standCrash && !!byPlayer && sev >= 0.5;
-  out.devastating = out.standCrash && !!byPlayer && sev >= 1.05;
+  const wall = !out.ignore && hit.near && (isBarrierKind(kind) || held) && faces;
+  out.standCrash = wall || among;
+  const seats = hit.fanZone || (!!hit.stand && !hit.stand.soft);
+  out.smash = !!byPlayer && seats && (wall ? sev >= (held ? 0.75 : 0.5) : among && owner === "stand");
+  out.devastating = !!byPlayer && ((wall && sev >= 1.05)
+    || (among && (v >= PEOPLE_HORROR_V || (!!info.broken && (info.mass ?? 0) >= HEAVY_KG))));
+  out.into = among ? owner : "";
+  out.level = out.ignore ? GRADE.NOTHING
+    : out.devastating ? GRADE.HORROR
+      : sev >= 0.8 || among ? GRADE.SERIOUS
+        : sev >= 0.5 ? GRADE.HARD : GRADE.TAP;
   return out;
+}
+
+/**
+ * Chance that a crash starts a fire: fuel and hot parts after a very hard hit, or a lit grill or a kitchen
+ * truck knocked over. Most crashes do not burn.
+ */
+export function fireChance(level, sev, tag, broken) {
+  if (broken && (tag === "grill" || tag === "food_truck")) return tag === "grill" ? 0.55 : 0.45;
+  if (level < GRADE.HORROR) return 0;
+  return Math.max(0, Math.min(0.85, 0.3 + (sev - 1.05) * 1.1));
 }
 
 /** Cooldown that a clearly harder event may break through. */

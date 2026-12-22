@@ -6,6 +6,7 @@ import { gridState, gridCamera, broadcastPlan, filmPass, photoCamera } from "../
 import { DistanceTrace } from "../public/js/trace.js";
 import { FanatecFFB } from "../public/js/ffb.js";
 import { Input } from "../public/js/input.js";
+import { venue } from "../public/js/session.js";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -134,5 +135,23 @@ describe("control handoff", () => {
     ffb.neutral();
     expect(ffb.smoothed).toBe(0);
     expect(ffb.send.mock.calls[0][0].slice(2,4)).toEqual([0,128]);
+  });
+});
+
+describe("venue names", () => {
+  const named = (name) => venue({ ext: { name } }, 0n);
+
+  it("uses the circuit's own name, on two lines at most", () => {
+    expect(named("Harrow Moor")).toEqual(["Harrow", "Moor"]);
+    expect(named("Silverbank")).toEqual(["Silverbank"]);
+    expect(named("  Saint  Oda's Lake Circuit ")).toEqual(["Saint Oda's", "Lake Circuit"]);
+    expect(named("x".repeat(500)).join(" ").length).toBeLessThanOrEqual(48);
+  });
+
+  it("keeps the names older circuits have always had", () => {
+    for (const track of [undefined, {}, { ext: null }, { ext: { name: "" } }, { ext: { name: 7 } }]) {
+      expect(venue(track, 0xa536a86bb2ea2e20n)).toEqual(["Copper", "Ridge"]);
+      expect(venue(track, 0n)).toEqual(["Summit", "Vale"]);
+    }
   });
 });

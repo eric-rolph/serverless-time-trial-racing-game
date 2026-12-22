@@ -1,7 +1,7 @@
-# The Automated Game Master: every 3 days (exact 72-hour UTC epoch), generate a
-# fresh deterministic procedural v2 circuit, verify C1 terrain aprons, compile
-# the Box3D C17 kernel to wasm via Emscripten, pass the autopilot raceability
-# gate, and deploy the referee Worker globally to Cloudflare's edge.
+# The Automated Game Master: every 3 days (exact 72-hour UTC epoch), compile the
+# Box3D C17 kernel to wasm via Emscripten, design a fresh deterministic circuit,
+# verify its terrain, drive it with the world gate (tools/track_gate.mjs), and
+# deploy the referee Worker globally to Cloudflare's edge.
 # Standings rotate automatically because Durable Object & KV keys are namespaced
 # by track + physics hash.
 
@@ -9,9 +9,9 @@ name: Procedural Track Rotation (Every 3 Days)
 
 on:
   schedule:
-    # Check daily at 00:00 UTC; the idempotent 3-day epoch check below ensures
-    # generation & deploy run cleanly once per exact 72-hour period without
-    # month-boundary cron drift.
+    # Check daily at 00:00 UTC. The epoch check below looks for this period's
+    # committed track, so generation & deploy run once per 72 hours without
+    # month-boundary cron drift, and a failed run is retried the next day.
     - cron: "0 0 * * *"
   workflow_dispatch:
     inputs:
@@ -20,6 +20,10 @@ on:
         required: false
       force:
         description: "Force regenerate & deploy even if current 3-day seed already exists"
+        type: boolean
+        default: false
+      redeploy:
+        description: "Deploy the current code with the circuit that is already committed for this period"
         type: boolean
         default: false
 
@@ -33,7 +37,7 @@ concurrency:
 jobs:
   rotate:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,6 +51,7 @@ jobs:
         run: |
           OVERRIDE="${{ github.event.inputs.seed }}"
           FORCE="${{ github.event.inputs.force }}"
+          REDEPLOY="${{ github.event.inputs.redeploy }}"
           if [ -n "$OVERRIDE" ]; then
             SEED="$OVERRIDE"
             DIR="assets/tracks/rot-$SEED"
@@ -55,7 +60,7 @@ jobs:
             EPOCH=$(( $(date -u +%s) / 259200 ))
             SEED=$(( 910000 + EPOCH ))
             DIR="assets/tracks/rot-$SEED"
-            if [ "$FORCE" = "true" ] || [ ! -f "$DIR/track.bin" ]; then
+            if [ "$FORCE" = "true" ] || [ "$REDEPLOY" = "true" ] || [ ! -f "$DIR/track.bin" ]; then
               DUE="true"
             else
               DUE="false"
@@ -77,24 +82,6 @@ jobs:
       - if: steps.seed.outputs.due == 'true'
         run: pip install -r trackgen/requirements.txt
 
-      # Seeded v2 procedural circuit composer: every 3-day seed produces a
-      # deterministic clothoid circuit with C1 cosine terrain aprons, collision
-      # props (tire barriers + Armco), elevation/grade gates, verified clearances
-      # via check_apron.py, and deterministic Alpine/Eifel/Moab biome rotation.
-      - name: Generate track (v2 seeded circuit)
-        id: gen
-        if: steps.seed.outputs.due == 'true'
-        run: |
-          BASE=${{ steps.seed.outputs.seed }}
-          DIR=${{ steps.seed.outputs.dir }}
-          echo "::group::Generating seeded v2 circuit for 3-day seed $BASE"
-          python trackgen/generate_track.py --circuit seeded --seed "$BASE" --out-dir "$DIR"
-          python trackgen/check_apron.py "$DIR/track.json"
-          python trackgen/pack_track.py "$DIR/track.json"
-          echo "::endgroup::"
-          echo "seed=$BASE" >> "$GITHUB_OUTPUT"
-          echo "Generated seeded v2 circuit track for 3-day seed $BASE"
-
       - uses: emscripten-core/setup-emsdk@4528d102f7230f0e7b276855c01ea1159be0e984 # v16
         if: steps.seed.outputs.due == 'true'
         with:
@@ -108,13 +95,12 @@ jobs:
         if: steps.seed.outputs.due == 'true'
         run: node physics/tests/wasm_smoke.mjs
 
-      - name: Stage worker assets
+      - name: Stage the physics kernel
         if: steps.seed.outputs.due == 'true'
         run: |
           mkdir -p worker/assets
           cp physics/out/sim.wasm worker/assets/sim.wasm
           cp physics/out/sim.wasm worker/assets/sim_wasm.bin
-          cp "${{ steps.seed.outputs.dir }}/track.bin" worker/assets/track.bin
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: steps.seed.outputs.due == 'true'
@@ -126,28 +112,49 @@ jobs:
         run: npm ci
         working-directory: worker
 
-      # Raceability gate: the autopilot must complete a lap on the exact staged
-      # wasm + track pair before we deploy. A track that cannot be lapped cleanly
-      # fails here, leaving the previous track live.
-      - name: Raceability gate (autopilot lap on staged assets)
+      # Each seed has six designs. The first one that passes the terrain checks and
+      # the world gate, on the exact kernel being deployed, goes live. The venue rules
+      # run too: CI applies them to every committed circuit. If none passes,
+      # the job fails here and the previous track stays live. track.json is large
+      # and can be regenerated, so it stays in the runner's temp folder. A search
+      # that takes over 4 minutes counts as a rejection.
+      - name: Design the circuit and pass every gate (variants 0-5)
+        id: gen
         if: steps.seed.outputs.due == 'true'
+        env:
+          SEED: ${{ steps.seed.outputs.seed }}
+          DIR: ${{ steps.seed.outputs.dir }}
+          FORCE: ${{ github.event.inputs.force }}
+          REDEPLOY: ${{ github.event.inputs.redeploy }}
         run: |
-          set -o pipefail
-          node tools/autopilot_lap.mjs \
-            --wasm worker/assets/sim.wasm \
-            --track worker/assets/track.bin \
-            --out /tmp/gate.laplog \
-            --max-seconds 180 | tee /tmp/autopilot.log
-          LAP=$(grep -oE 'LAP COMPLETE: [0-9]+\.[0-9]+' /tmp/autopilot.log | grep -oE '[0-9]+\.[0-9]+' | head -n 1)
-          if [ -z "$LAP" ]; then
-            echo "::error::Autopilot produced no LAP COMPLETE line"
-            exit 1
+          if [ "$REDEPLOY" = "true" ] && [ "$FORCE" != "true" ] && [ -f "$DIR/track.bin" ]; then
+            node tools/track_gate.mjs "$DIR/track.bin" --wasm worker/assets/sim.wasm
+            cp "$DIR/track.bin" worker/assets/track.bin
+            echo "variant=kept" >> "$GITHUB_OUTPUT"
+            echo "Seed $SEED keeps its committed circuit"
+            exit 0
           fi
-          if ! awk -v t="$LAP" 'BEGIN { exit !(t >= 25 && t <= 240) }'; then
-            echo "::error::Autopilot lap time ${LAP}s outside sane band [25, 240] s"
-            exit 1
-          fi
-          echo "Raceability gate passed: autopilot lap ${LAP}s"
+          for VARIANT in 0 1 2 3 4 5; do
+            OUT="$RUNNER_TEMP/v$VARIANT/rot-$SEED"
+            echo "::group::Seed $SEED, variant $VARIANT"
+            if timeout 240 python trackgen/generate_track.py --circuit designer --seed "$SEED" --variant "$VARIANT" --out-dir "$OUT" &&
+               python trackgen/check_apron.py "$OUT/track.json" &&
+               python trackgen/pack_track.py "$OUT/track.json" &&
+               node tools/track_gate.mjs "$OUT/track.bin" --wasm worker/assets/sim.wasm &&
+               (cd worker && EXTRA_TRACKS="$RUNNER_TEMP/v$VARIANT" npx vitest run test/race-day-and-pits.test.ts -t "Venue layout rules"); then
+              echo "::endgroup::"
+              mkdir -p "$DIR"
+              cp "$OUT/track.bin" "$OUT/track.meta.json" "$DIR/"
+              cp "$OUT/track.bin" worker/assets/track.bin
+              echo "variant=$VARIANT" >> "$GITHUB_OUTPUT"
+              echo "Seed $SEED goes live with variant $VARIANT"
+              exit 0
+            fi
+            echo "::endgroup::"
+            echo "::warning::Seed $SEED variant $VARIANT was rejected; see its log group for the reasons"
+          done
+          echo "::error::All six variants of seed $SEED were rejected. The previous track stays live."
+          exit 1
 
       - name: Deploy referee Worker globally
         if: steps.seed.outputs.due == 'true'
@@ -156,11 +163,18 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
 
+      # The next daily check finds this commit and stops, so it must not fail:
+      # worker/assets is git-ignored and naming it here makes git add exit 1.
       - name: Commit generated track for provenance
         if: steps.seed.outputs.due == 'true'
         run: |
           git config user.name "game-master[bot]"
           git config user.email "game-master@users.noreply.github.com"
-          git add assets/tracks/ worker/assets/track.bin
-          git diff --cached --quiet || git commit -m "3-day procedural track rotation: seed ${{ steps.gen.outputs.seed }}"
-          git push
+          git add assets/tracks/
+          if git diff --cached --quiet; then
+            echo "This track is already committed."
+            exit 0
+          fi
+          git commit -m "3-day procedural track rotation: seed ${{ steps.seed.outputs.seed }} variant ${{ steps.gen.outputs.variant }}"
+          # Someone may have pushed while this job was running.
+          git push || { git pull --rebase --autostash origin "$GITHUB_REF_NAME" && git push; }

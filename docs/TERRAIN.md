@@ -103,3 +103,48 @@ Raycaster, build-time only) instead of assuming the flat ground plane.
   v2 tracks (apron replaces them; v1 path keeps them), trees and stands
   grounded by a single build-time raycast against the real terrain mesh
   (aprons included automatically), trees on slopes > 20° skipped.
+
+## Land around designer circuits (2026-12)
+
+`generate_track.py --circuit designer --seed N [--variant K] [--character NAME]`
+builds the circuit and the country around it together. The older modes and their
+files are unchanged. Three files do the work:
+
+- `circuit_designer.py` draws the lap: outline, corner shapes, links, speeds,
+  corner list and overtaking zones. It draws many and ranks them.
+- `terrain.py` makes the land. Seeded rolling hills come first, the road is laid
+  over them as a smoothed profile, and each earthwork limits how far the land may
+  differ from its own height: nothing at the road, more with every metre away.
+- `circuit_build.py` places banks, camp terraces and barriers, builds the mesh and
+  runs the gates. If one fails it goes on to the next candidate, always in
+  the same order, so a seed always gives the same track.
+
+**Aprons end on the land.** The four apron rows run from the shoulder to the land
+height, at most 13 m out, less where two legs or the inside of a corner leave no
+room. The outer row lies on the terrain grid's own triangles. The grid continues
+about 2.5 m under the apron and then sinks; cells wholly hidden under the road and
+aprons are left out. Where the two surfaces would differ by more than about
+4 cm, the generator rounds the land there a little more.
+
+**Terrain grid.** 12.5 m cells over a disc to `r1` (118 m past the farthest point
+of the lap), split to 6.25 and 3.125 m without cracks. It stays under 24 000
+vertices. At its edge the land is within 8 cm of the ground quad, which still
+catches everything beyond.
+
+**Heights.** Crests and dips are limited by the simulated speed plus 12 %: at most
+0.65 g of lift over a crest and 0.98 g of extra load in a dip. Grades stay below
+4 to 10 % depending on the character, and below 2 % for 130 m each side of the line.
+Except on street and stadium circuits, hillsides with one steep face are set where the
+lap can use them, dropping into a braking zone or climbing out of a corner, so a lap
+has one or two long stretches close to its character's limit.
+
+**Kerb strips.** Car bodies slide on the kerb strips, wheels do not. Designer circuits
+slope each strip down onto the shoulder. The older modes keep their level strip.
+
+**Barriers.** The game fences in the lap 8.85 m from the road edge, but leaves 2.2 m
+free around every prop, so a car fits through where a tyre row ends. If a row
+reaches the front of a bank or terrace, it therefore covers the whole front.
+
+**Gates.** `check_apron.py` walks rays across the seam between apron and grid. It
+fails on a miss, on a step of 5 cm or if the grid shows through the road. `test_designer.py`
+checks the rest on twelve seeds. Banks and terraces are measured on the finished triangles.

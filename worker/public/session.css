@@ -1187,9 +1187,9 @@ body.ai-race-active #contactForces.onboard { left:262px; top:20px; bottom:auto }
 #splash { display:none }
 .loading #splash { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:5vh; position:fixed; inset:0; z-index:20; opacity:0.999; padding-bottom:9vh; background:linear-gradient(129deg,transparent 34%,#ffffff03 34% 40%,transparent 40% 42%,#ffffff03 42% 48%,transparent 48%),radial-gradient(ellipse at 50% 70%,#253147,#0b111d 52%,#070a11 87%) }
 #splash svg { width:min(54vw,380px) }
-#loadStages { display:flex; gap:5px; width:min(54vw,380px); transform:skewX(-27deg) }
-#loadStages i { flex:1; height:4px; background:#495163 }
-#loadStages .lit { background:var(--red); box-shadow:0 0 12px #ff43375e }
+#loadBar { width:min(54vw,380px); height:5px; transform:skewX(-27deg); overflow:hidden; background:#39404f }
+#loadBar i { display:block; height:100%; background:var(--red); transform:scaleX(0); transform-origin:0 50%; will-change:transform }
+#loadBar.stopped i { background:#8b93a4 }
 .loading #status { z-index:21; top:calc(50% + min(8vw,60px)); background:transparent; width:max-content; max-width:90vw; color:#d1d9e7; font-weight:600; font-size:16px }
 #layout #courseBed { stroke:#090e1d; stroke-width:8 }
 #layout #course { stroke:#f4f8ff; stroke-width:4 }
@@ -1345,7 +1345,7 @@ body:is(.cleanView,.photographing,.loading) #frameMeter { display:none }
 @media(max-width:759px) and (orientation:portrait) {
   body:not(.racing) #frameMeter { top:auto; bottom:calc(var(--dock) + 64px) }
 }
-#graphicsLost { position:fixed; inset:0; z-index:10; display:grid; place-items:center; padding:5vw; background:#09101e; font-weight:600 }
+#graphicsLost { position:fixed; inset:0; z-index:21; display:grid; place-items:center; padding:5vw; background:#09101e; font-weight:600 }
 
 /* Turn selection and rehearsal */
 #pickTurn { margin-left:15px; padding:6px 9px; border:1px solid #79ebe67a; border-radius:4px; background:#102a31e0; color:var(--accent); font-size:clamp(14px,1vw,18px); line-height:1.1; gap:4px; white-space:nowrap }

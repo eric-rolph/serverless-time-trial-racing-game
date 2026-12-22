@@ -6,8 +6,9 @@ self.onmessage = async ({data}) => {
       progress => self.postMessage({progress}), undefined, true);
     // Send large, read-only arrays by ownership transfer. The UI creates
     // its own playback cursor and two reusable interpolation snapshots.
-    self.postMessage({reference, frames:tape.data}, [
-      tape.data, reference.progress.buffer, reference.ticks.buffer,
+    const world = tape.world.saved;
+    self.postMessage({reference, frames:tape.data, world}, [
+      tape.data, world.hits.buffer, world.moves.buffer, reference.progress.buffer, reference.ticks.buffer,
       ...["speed","brake","tick","x","z"].map(key=>reference.graph[key].buffer),
     ]);
   } catch (error) {

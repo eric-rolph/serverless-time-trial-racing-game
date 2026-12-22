@@ -1247,12 +1247,14 @@ static void test_obb_cushion_contact_point_and_post_forces( const uint8_t* blob,
 
 	// Verify breakable post collision preserves tick gravity/tire/aero forces:
 	// steer slightly while breaking a post on the spawn straight and verify
-	// lateral steering velocity & forward drive are preserved across the snap tick.
+	// lateral steering velocity & forward drive are preserved across the snap.
+	// The post stands where the steered car arrives: at z = 40 the tail passed it
+	// by millimetres and only Box3D's 2 cm contact margin counted it as a hit.
 	SimWorldCollider light_post = {
 		.id = 951u,
 		.kind = SIM_COLLIDER_BREAKABLE_POST,
 		.material = SIM_MAT_WOOD,
-		.pos = { 16.0f, 1.0f, 40.0f },
+		.pos = { 16.0f, 1.0f, 36.6f },
 		.yaw = 0.0f,
 		.half = { 0.30f, 1.0f, 0.80f },
 		.mass = 15.0f,
@@ -1277,6 +1279,13 @@ static void test_obb_cushion_contact_point_and_post_forces( const uint8_t* blob,
 			break;
 		}
 	}
+	// The snap is spread over several ticks: look again when it is over.
+	float vz_before = s->lin_vel[2] - vx_at_break;
+	for ( int t = 0; t < 40; ++t )
+	{
+		sim_step( 2500, 65535u, 0u, 0u );
+	}
+	CHECK( s->lin_vel[2] / vz_before > 0.85f, "a 15 kg post leaves the steering's lateral velocity alone" );
 	printf( "post break at tick %d: lin_vel.y=%.4f, dvz=%.4f, vz=%.4f\n", broke_tick, (double)vy_at_break,
 			(double)vx_at_break, (double)s->lin_vel[2] );
 	CHECK( broke_tick > 0 && isfinite( vy_at_break ) && fabsf( s->lin_vel[2] ) > 0.01f,

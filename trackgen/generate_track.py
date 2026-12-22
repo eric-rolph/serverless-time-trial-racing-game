@@ -1412,7 +1412,11 @@ def generate_seeded_circuit(seed: int) -> dict:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--seed", type=int, default=None)
-    ap.add_argument("--circuit", type=str, default=None, choices=["circuit1", "seeded"])
+    ap.add_argument("--circuit", type=str, default=None, choices=["circuit1", "seeded", "designer"])
+    ap.add_argument("--variant", type=int, default=0, help="designer: another circuit for the same seed")
+    ap.add_argument("--character", type=str, default=None,
+                    choices=["street", "stadium", "power", "technical", "flowing", "mountain"],
+                    help="designer: force a character instead of the seed's own")
     ap.add_argument("--out-dir", type=pathlib.Path, required=True)
     args = ap.parse_args()
 
@@ -1422,6 +1426,11 @@ def main() -> None:
         if args.seed is None:
             raise SystemExit("--seed required with --circuit seeded")
         track = generate_seeded_circuit(args.seed)
+    elif args.circuit == "designer":
+        if args.seed is None:
+            raise SystemExit("--seed required with --circuit designer")
+        from circuit_build import generate_designer
+        track = generate_designer(args.seed, args.variant, args.character)
     else:
         if args.seed is None:
             raise SystemExit("--seed required unless --circuit is given")
@@ -1435,6 +1444,12 @@ def main() -> None:
         f"{track['width_max_m']:.1f}m elev-range={track['elevation_range_m']:.1f}m "
         f"props={len(track.get('props', []))} -> {out}"
     )
+    if "ext" in track:
+        e = track["ext"]
+        print(
+            f"{e['name']}: {e['character']}, {e['biome']}, {len(e['corners'])} corners, "
+            f"{len(e['banks'])} banks, {len(e['pads'])} pads, lap about {track['circuit']['gates']['lap_s']:.0f}s"
+        )
     if "apron" in track:
         a = track["apron"]
         print(

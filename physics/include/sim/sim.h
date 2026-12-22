@@ -202,6 +202,7 @@ int32_t sim_gear( void );
 #define SIM_COLLIDER_BREAKABLE_POST  7u
 #define SIM_COLLIDER_FLOODLIGHT_MAST 8u
 #define SIM_COLLIDER_CAR             9u
+#define SIM_COLLIDER_MOVABLE         10u // ABI 1.8: solid until hit hard, then a loose rigid body
 #define SIM_COLLIDER_TERRAIN         0xFFFFu
 
 // Collider surface materials
@@ -217,14 +218,14 @@ int32_t sim_gear( void );
 typedef struct SimWorldCollider
 {
 	uint32_t id;        // offset 0
-	uint16_t kind;      // offset 4: 0..8 (SIM_COLLIDER_*)
+	uint16_t kind;      // offset 4: 0..8 or 10 (SIM_COLLIDER_*)
 	uint16_t material;  // offset 6: 0..6 (SIM_MAT_*)
 	float pos[3];       // offset 8  world center (m)
 	float yaw;          // offset 20 radians about +Y
 	float half[3];      // offset 24 half-extents (m)
 	float mass;         // offset 36 kg
 	float break_speed;  // offset 40 m/s (0 = immovable or static deformable barrier)
-	float deform_max;   // offset 44 m
+	float deform_max;   // offset 44 m the object itself can be crushed
 } SimWorldCollider;
 
 _Static_assert( offsetof( SimWorldCollider, id ) == 0, "SimWorldCollider.id offset" );
@@ -244,6 +245,7 @@ _Static_assert( sizeof( SimWorldCollider ) == 48, "SimWorldCollider must be 48 b
 #define SIM_IMPACT_DEFORMED  0x2u
 #define SIM_IMPACT_WHEEL_OFF 0x4u
 #define SIM_IMPACT_PART_OFF  0x8u
+#define SIM_IMPACT_REMOTE    0x10u // ABI 1.8: a loose object hit this one, the car did not
 
 typedef struct SimImpactEvent
 {
@@ -253,7 +255,7 @@ typedef struct SimImpactEvent
 	float approach_speed;   // offset 36 (m/s)
 	float impulse;          // offset 40 (N*s estimate)
 	uint32_t collider_id;   // offset 44 (0xFFFFFFFF = terrain, 0x80000000|i = TRK1 prop i)
-	uint16_t collider_kind; // offset 48 (0..8, 0xFFFF = terrain)
+	uint16_t collider_kind; // offset 48 (0..10, 0xFFFF = terrain)
 	uint16_t material;      // offset 50 (0..6)
 	uint32_t flags;         // offset 52 (SIM_IMPACT_*)
 } SimImpactEvent;
@@ -340,6 +342,35 @@ void sim_apply_car_contact( float world_x, float world_y, float world_z,
 void sim_set_draft_factor( float drag_scale, float front_aero_scale );
 void sim_pit_repair( void );
 void sim_set_pit_surface( uint32_t on_pit_asphalt );
+
+// ---------------------------------------------------------------------------
+// ABI 1.8 (additive): MOVABLE colliders. A kind 10 collider is solid until the
+// car (or another loose object) hits it at break_speed or more. Then it is a
+// rigid body of its real mass until it comes to rest, where it is solid again
+// and can be hit again. At most 32 are loose at a time; the oldest settles
+// first. sim_reset and sim_set_grid_pose put every one of them back.
+// ---------------------------------------------------------------------------
+#define SIM_MOVED_AWAKE 0x1u // still moving
+#define SIM_MOVED_JUST  0x2u // knocked loose during the last sim_step
+
+typedef struct SimMovedObject
+{
+	uint32_t id;    // offset 0
+	uint32_t flags; // offset 4  SIM_MOVED_*
+	float pos[3];   // offset 8  world centre of the box (m)
+	float quat[4];  // offset 20 orientation (x,y,z,w)
+	float vel[3];   // offset 36 linear velocity (m/s)
+} SimMovedObject;
+
+_Static_assert( offsetof( SimMovedObject, pos ) == 8, "SimMovedObject.pos offset" );
+_Static_assert( offsetof( SimMovedObject, quat ) == 20, "SimMovedObject.quat offset" );
+_Static_assert( offsetof( SimMovedObject, vel ) == 36, "SimMovedObject.vel offset" );
+_Static_assert( sizeof( SimMovedObject ) == 48, "SimMovedObject must be 48 bytes" );
+
+// Every collider that has left its place since the last reset, in the order
+// they were first knocked loose. Output only.
+uint32_t sim_moved_count( void );
+sim_ptr_t sim_moved_ptr( void );
 
 // Native-test helper (not a wasm export): direct state access.
 const SimStateV1* sim_state( void );

@@ -30,9 +30,9 @@ const signedDeltaS = (fromS, toS, total) => {
 };
 
 // Matches vehicle.c AR-01 physical dimensions & mass
-const CAR_HALF_W = 0.95;
-const CAR_HALF_L = 2.20;
-const CAR_MASS = 1350;
+export const CAR_HALF_W = 0.95;
+export const CAR_HALF_L = 2.20;
+export const CAR_MASS = 1350;
 const WHEEL_RADIUS = 0.33;
 const GEAR_RATIOS = [9.8, 9.8, 7.9, 6.06, 4.77, 3.75, 2.95];
 
@@ -608,8 +608,16 @@ function createRivalTagSprite(code, colorHex) {
  * Full multi-car AI Race controller: owns rival physics, car-to-car collisions,
  * FIA grid staging, slipstream tow, adaptive pace, live classification & 3D fleet.
  */
+// Retirement: a hit this hard (m/s closing), or this much accumulated damage, ends a rival's race.
+const RETIRE_APPROACH = 14.0;
+const RETIRE_DAMAGE = 0.85;
+const MAX_RETIRED = 2;
+const RESCUE_VSC_MAX_SEC = 25; // one retirement must not slow the field for half the race
+const WRECK_NONE = 0, WRECK_COASTING = 1, WRECK_STOPPED = 2, WRECK_REMOVED = 3;
+const MAX_OBSTACLES = 8;
+
 export class AIRaceManager {
-  constructor(track, { scene = null, heroAssets = null, sampleGroundHeight = null, pitLane = null, onCarContact = null, onRadio = null, onLapProgress = null } = {}) {
+  constructor(track, { scene = null, heroAssets = null, sampleGroundHeight = null, pitLane = null, onCarContact = null, onRadio = null, onIncident = null, onLapProgress = null } = {}) {
     this.track = track;
     this.geom = buildTrackKinematics(track);
     this.drsZones = this.geom.drsZones;
@@ -634,6 +642,10 @@ export class AIRaceManager {
     this.playerLapStartMs = 0;
     this.playerBestLapMs = null;
     this.playerFinishTimeMs = null;
+    this.playerOut = false;   // the others are home and the player's car goes nowhere: did not finish
+    this._playerIdle = 0;     // s without getting any further since then
+    this._playerIdleX = 0;
+    this._playerIdleZ = 0;
     this.playerHintIdx = 0;
     this.playerPrevProgress = 0;
     this.playerPassedHalf = false;
@@ -670,6 +682,19 @@ export class AIRaceManager {
     };
     this._vscCooldownSec = 0;
     this._vscEndingAnnounced = false;
+    // Rescue scene state fed in from rescue.js by app.js: 0 none, 1 local yellow, 2 vehicles on or near the road
+    this._rescueLevel = 0;
+    this._rescueS = 0;
+    this._rescueVsc = false;
+    this._rescueVscSec = 0;
+    this._obstacles = Array.from({ length: MAX_OBSTACLES }, () => ({ s: 0, lat: 0, v: 0, halfW: 1, prevS: NaN, hint: 0 }));
+    this._obstacleCount = 0;
+    this._obsProj = { idx: 0, s: 0, lat: 0 };
+    this._wreckSample = { idx: 0, cx: 0, cy: 0, cz: 0, ux: 0, uy: 1, uz: 0, tx: 0, ty: 0, tz: 1, sx: 1, sy: 0, sz: 0, width: 12, kappa: 0, lineOff: 0 };
+    this._worldColliders = null;
+    this.retiredCount = 0;
+    this.onIncident = onIncident; // ({ type: "ai_retired" | "ai_stopped", index, pos, severity, normal }) => void
+    this._incidentEvent = { type: "", index: -1, pos: [0, 0, 0], normal: [0, 0, 0], severity: 0, code: "" };
     this._incidentTimes = new Float64Array(8);
     this._incidentCars = new Int16Array(8);
     this._incidentHead = 0;
@@ -874,9 +899,9 @@ export class AIRaceManager {
   }
 
   /** Pre-allocate distinct fictional team AI car meshes so mid-drive WebGL compiles stay strictly 0! */
-  ensureFleetPool(profiles = FALLBACK_RIVALS) {
+  ensureFleetPool(profiles = FALLBACK_RIVALS, count = profiles.length) {
     if (!this.scene) return;
-    for (let i = 0; i < profiles.length; i++) {
+    for (let i = 0; i < count; i++) {
       const p = profiles[i];
       const team = resolveTeamLivery(p.teamId ?? p);
       const key = team.id;
@@ -1129,6 +1154,15 @@ export class AIRaceManager {
         plan,
         racePos: slot + 1,
         gapSec: 0,
+        retired: false,
+        wreck: WRECK_NONE,
+        wreckSide: 1,
+        wreckExtra: 1.7,
+        wreckYaw: 0,
+        wreckClock: 0,
+        wreckLook: 0,
+        wreckTight: false,
+        wreckPosed: false,
         pitPhase: "track", // "track" | "entering" | "pitting" | "exiting"
         pitTimer: 0,
         pitProg: 0,
@@ -1162,6 +1196,8 @@ export class AIRaceManager {
     this.playerLapStartMs = 0;
     this.playerBestLapMs = null;
     this.playerFinishTimeMs = null;
+    this.playerOut = false;
+    this._playerIdle = 0;
     this.raceElapsedMs = 0;
     this.gridClockSec = 0;
     this.lapOffTracks = 0;
@@ -1349,6 +1385,220 @@ export class AIRaceManager {
     this._incidentCars.fill(-99);
     this._incidentHead = 0;
     this._incidentCount = 0;
+    this._rescueLevel = 0;
+    this._rescueVsc = false;
+    this._rescueVscSec = 0;
+    this._obstacleCount = 0;
+    for (const o of this._obstacles) o.prevS = NaN;
+    this.retiredCount = 0;
+  }
+
+  /** World colliders are only read once per retirement, to find a verge spot that is not inside a barrier. */
+  setWorldColliders(list) {
+    this._worldColliders = Array.isArray(list) ? list : null;
+  }
+
+  /**
+   * Rescue scene in progress at arclength `s`. Level 1 holds a local yellow there; level 2 (vehicles moving on
+   * or beside the road) holds a virtual safety car outside the usual length and cooldown, up to RESCUE_VSC_MAX_SEC.
+   */
+  setRescueCaution(caution) {
+    let level = caution ? Math.max(0, Math.min(2, caution.level | 0)) : 0;
+    if (level === 0) this._rescueVscSec = 0;
+    else if (level === 2 && this._rescueVscSec >= RESCUE_VSC_MAX_SEC) level = 1; // from here a local yellow must do
+    if (level > 0 && Number.isFinite(caution.s)) this._rescueS = wrapS(caution.s, this.geom.totalLen);
+    const was = this._rescueLevel;
+    this._rescueLevel = level;
+    if (!this.active || this.phase !== "racing") return;
+    if (level === 2 && !this.vsc.active) {
+      if (this.triggerVsc(25)) this._rescueVsc = true;
+    } else if (level < 2 && was === 2 && this._rescueVsc && this.vsc.active) {
+      // Vehicles are clear of the road: run the normal "ending" countdown from here.
+      this.vsc.remainingSec = Math.min(this.vsc.remainingSec, 3.5);
+      this._rescueVsc = false;
+    }
+  }
+
+  /** Rescue vehicles (pooled list of { active, x, z, halfL, halfW, yaw }) for the rivals to steer round. */
+  setObstacles(list, dtSec = 0) {
+    let n = 0;
+    if (Array.isArray(list)) {
+      for (let i = 0; i < list.length && n < MAX_OBSTACLES; i++) {
+        const o = list[i];
+        if (!o || !o.active || !Number.isFinite(o.x) || !Number.isFinite(o.z)) continue;
+        const slot = this._obstacles[n++];
+        const pr = projectWorldToTrack(this.track, this.geom, o.x, o.z, slot.hint, this._obsProj);
+        slot.hint = pr.idx;
+        const ds = signedDeltaS(slot.prevS, pr.s, this.geom.totalLen);
+        slot.v = dtSec > 1e-4 && Number.isFinite(slot.prevS) && Math.abs(ds) < 5 ? clamp(ds / dtSec, -5, 40) : 0;
+        slot.prevS = pr.s;
+        slot.s = pr.s;
+        // Half width as seen across the road, so a vehicle parked at an angle takes its real space
+        const tan = this.track.tangent[pr.idx];
+        const rel = (o.yaw || 0) - Math.atan2(tan[0], tan[2]);
+        slot.halfW = Math.abs(Math.cos(rel)) * (o.halfW || 1) + Math.abs(Math.sin(rel)) * (o.halfL || 2);
+        slot.lat = pr.lat;
+      }
+    }
+    for (let i = n; i < this._obstacleCount; i++) this._obstacles[i].prevS = NaN;
+    this._obstacleCount = n;
+  }
+
+  /** Can this rival's race end here? At most two per race, never on the last lap, and never the last one running. */
+  _canRetire(c) {
+    if (this.phase !== "racing" || c.retired || c.finished || c.pitPhase !== "track") return false;
+    if (this.raceElapsedMs < 4000 || this.retiredCount >= MAX_RETIRED) return false;
+    if (this.playerLap >= this.totalLaps || c.lap >= this.totalLaps) return false;
+    return this.cars.length - this.retiredCount >= 2;
+  }
+
+  _spotBlocked(x, z, r) {
+    const list = this._worldColliders;
+    if (!list) return false;
+    for (let i = 0; i < list.length; i++) {
+      const w = list[i];
+      const dx = x - w.pos[0], dz = z - w.pos[2];
+      const reach = r + Math.max(w.half[0], w.half[2]) * 1.42;
+      if (dx * dx + dz * dz > reach * reach) continue;
+      const cy = Math.cos(w.yaw), sy = Math.sin(w.yaw);
+      const lx = Math.abs(dx * cy - dz * sy) - w.half[0], lz = Math.abs(dx * sy + dz * cy) - w.half[2];
+      if (lx < r && lz < r) return true;
+    }
+    return false;
+  }
+
+  /** Ends a rival's race: it coasts to the verge and stays there as a wreck for the rescue crews. */
+  _retire(c, index, severity, nx = 0, nz = 0, lateralKick = 0) {
+    if (!this._canRetire(c)) return false;
+    c.retired = true;
+    c.wreck = WRECK_COASTING;
+    c.wreckClock = 0;
+    c.wreckLook = 0;
+    c.wreckTight = false;
+    c.wreckPosed = false;
+    c.damage = Math.max(c.damage, RETIRE_DAMAGE);
+    c.spinTimer = 0;
+    c.drs = false;
+    c.defendTimer = c.feintTimer = c.blueFlagTimer = c.lockupTimer = c.lateBrakeTimer = 0;
+    this.retiredCount++;
+    // Where it will come to rest: the side it is already heading for, unless a barrier or a drop is in the way there.
+    const stopDist = Math.max(12, (c.v * c.v) / 15);
+    const at = sampleTrackAtS(this.track, this.geom, wrapS(c.s + stopDist, this.geom.totalLen), this._wreckSample);
+    const heading = c.lat + (c.vLat + lateralKick) * 1.2;
+    const first = heading >= 0 ? 1 : -1;
+    c.wreckSide = first;
+    c.wreckExtra = 0.9;
+    search: for (let k = 0; k < 6; k++) {
+      const side = k < 3 ? first : -first;
+      const extra = k % 3 === 0 ? 1.7 : k % 3 === 1 ? 1.3 : 0.9;
+      const lat = side * (at.width * 0.5 + extra);
+      const x = at.cx + at.sx * lat, z = at.cz + at.sz * lat;
+      const gy = this.sampleGroundHeight ? this.sampleGroundHeight(x, z) : at.cy + at.sy * lat;
+      if (Number.isFinite(gy) && Math.abs(gy - (at.cy + at.sy * lat)) > 0.9) continue;
+      if (this._spotBlocked(x, z, 1.15)) continue;
+      c.wreckSide = side;
+      c.wreckExtra = extra;
+      break search;
+    }
+    // It ends up at an angle to the road, more so after a harder hit
+    c.wreckYaw = clamp((c.slipYaw + c.wreckSide * 0.25) * (0.8 + severity * 0.6), -0.95, 0.95);
+    this._standingsDirty = true;
+    this._emitIncident("ai_retired", c, index, severity, nx, nz);
+    this.onRadio?.(`${c.profile.code} is out of the race — yellow flags, mind the car at the side of the track.`, "race-control");
+    return true;
+  }
+
+  _emitIncident(type, c, index, severity, nx = 0, nz = 0) {
+    if (!this.onIncident) return;
+    const ev = this._incidentEvent;
+    ev.type = type;
+    ev.index = index;
+    ev.severity = severity;
+    ev.code = c.profile.code;
+    ev.pos[0] = c.pos[0]; ev.pos[1] = c.pos[1]; ev.pos[2] = c.pos[2];
+    ev.normal[0] = nx; ev.normal[1] = 0; ev.normal[2] = nz;
+    this.onIncident(ev);
+  }
+
+  /** Coasting, sliding and finally standing still at the verge. Another hit can move a stopped wreck again. */
+  _stepWreck(c, index, sample, halfW, dt) {
+    if (c.wreck === WRECK_REMOVED) return;
+    c.wreckClock += dt;
+    c.throttle = 0;
+    c.brake = 0;
+    c.brakeGlow = Math.max(0, c.brakeGlow - dt * 0.4);
+    c.rpm = Math.max(0, c.rpm - 5200 * dt);
+    c.draftLevel = c.dirtyAirLevel = 0;
+    const target = c.wreckSide * (halfW + c.wreckExtra);
+    // Barriers come and go along the verge: look a few metres ahead now and then and tuck in beside them.
+    if (c.wreck === WRECK_COASTING && --c.wreckLook <= 0 && Math.abs(c.lat) > halfW - 1.5) {
+      c.wreckLook = 12;
+      const ahead = 1.6 + c.v * 0.22, lat = c.lat + clamp(target - c.lat, -1.2, 1.2);
+      const bx = sample.cx + sample.sx * c.lat, bz = sample.cz + sample.sz * c.lat;
+      const ax = sample.cx + sample.sx * lat + sample.tx * ahead, az = sample.cz + sample.sz * lat + sample.tz * ahead;
+      c.wreckTight = this._spotBlocked(ax, az, 1.15) || this._spotBlocked(bx, bz, 1.15);
+      if (c.wreckTight) c.wreckExtra = Math.max(-0.4, c.wreckExtra - 0.35);
+      else if (c.wreckExtra < 0.9 && !this._spotBlocked(ax + sample.sx * c.wreckSide * 0.5, az + sample.sz * c.wreckSide * 0.5, 1.15)) c.wreckExtra += 0.25;
+    }
+    // Still in the way: keep rolling. Beside a barrier it has to do with what room there is.
+    const onRoad = Math.abs(c.lat) < halfW + Math.min(0.7, c.wreckExtra - 0.1) || (c.wreckTight && c.wreckClock < 14);
+    if (c.wreck === WRECK_COASTING) {
+      // A broken car drags itself down; it keeps rolling slowly until it is off the tarmac.
+      let dec = (this.wet ? 5.0 : 6.6) + (onRoad ? 0 : 3.2);
+      if (onRoad && c.v < 5.5) dec = 0;
+      c.v = Math.max(onRoad ? Math.min(c.v, 3.2) : 0, c.v - dec * dt);
+      if (onRoad && c.v < 3.2) c.v = Math.min(3.2, c.v + 2.0 * dt);
+      const want = clamp((target - c.lat) * 1.1, -1, 1) * Math.min(5.0, 0.6 + c.v * 0.30);
+      c.vLat += (want - c.vLat) * Math.min(1, 3.2 * dt);
+      if (c.v < 0.25 && Math.abs(c.vLat) < 0.7) {
+        c.v = 0;
+        c.vLat = 0;
+        c.wreck = WRECK_STOPPED;
+        c.wreckClock = 0;
+      }
+    } else if (c.v > 0 || c.vLat !== 0) {
+      c.v = Math.max(0, c.v - 11 * dt);
+      const lv = Math.max(0, Math.abs(c.vLat) - 9 * dt);
+      c.vLat = c.vLat >= 0 ? lv : -lv;
+    }
+    c.ax = c.v > 0.2 ? -6 : 0;
+    c.lat = clamp(c.lat + c.vLat * dt, -(halfW + 3.0), halfW + 3.0);
+    const turning = Math.min(1, (0.35 + c.v * 0.10) * dt);
+    if (c.v > 0) c.slipYaw += (c.wreckYaw - c.slipYaw) * turning;
+    c.steerRad += (c.wreckSide * 0.22 - c.steerRad) * Math.min(1, 4 * dt);
+    c.spinRad = (c.spinRad + (c.v / WHEEL_RADIUS) * dt) % (Math.PI * 2);
+    c.pitch += (0 - c.pitch) * Math.min(1, 6 * dt);
+    c.roll += (c.wreckSide * -0.02 - c.roll) * Math.min(1, 4 * dt);
+    const ds = c.v * dt;
+    c.s = wrapS(c.s + ds, this.geom.totalLen);
+    if (!c.wreckPosed) this._updateCarWorldPos(c, sample);
+    if (c.wreck === WRECK_STOPPED && c.wreckClock === 0) this._emitIncident("ai_stopped", c, index, clamp(c.damage, 0.8, 1.1));
+  }
+
+  /** The crane holds the wreck: rescue.js gives the pose, app.js forwards it. Null hands it back to the ground. */
+  setWreckPose(index, pos, quat = null) {
+    const c = this.cars[index];
+    if (!c || !c.retired || c.wreck === WRECK_REMOVED) return false;
+    c.wreckPosed = !!pos;
+    if (pos) {
+      c.pos[0] = pos.x; c.pos[1] = pos.y; c.pos[2] = pos.z;
+      if (c.mesh) {
+        c.mesh.position.set(pos.x, pos.y + 0.30, pos.z);
+        if (quat) c.mesh.quaternion.copy(quat);
+      }
+    }
+    return true;
+  }
+
+  /** The wreck has been taken away. */
+  removeWreck(index) {
+    const c = this.cars[index];
+    if (!c || !c.retired) return false;
+    c.wreck = WRECK_REMOVED;
+    c.v = 0; c.vLat = 0;
+    c.vel[0] = c.vel[1] = c.vel[2] = 0;
+    if (c.mesh) c.mesh.visible = false;
+    return true;
   }
 
   /** Zero-GC lookup of the active official circuit DRS zone containing station `s` (or null). */
@@ -1515,6 +1765,8 @@ export class AIRaceManager {
     this.playerSectorStates.fill(0);
     this.playerBestLapMs = null;
     this.playerFinishTimeMs = null;
+    this.playerOut = false;
+    this._playerIdle = 0;
     this.playerLap = 1;
     this.playerProgress = 0;
     this.playerTotalDist = 0;
@@ -1750,6 +2002,31 @@ export class AIRaceManager {
     }
   }
 
+  /** The race does not wait for ever for a car that is stuck: once the first rival is home, 25 s on the spot end it. */
+  _watchForStrandedPlayer(dt, x, z, speed) {
+    let home = false, allOut = this.cars.length > 0;
+    for (let i = 0; i < this.cars.length; i++) {
+      if (this.cars[i].finished) home = true;
+      if (!this.cars[i].retired) allOut = false;
+    }
+    if (!home && !allOut) return;
+    if (this._playerIdle === 0 || Math.hypot(x - this._playerIdleX, z - this._playerIdleZ) > 8) {
+      this._playerIdleX = x;
+      this._playerIdleZ = z;
+      this._playerIdle = 0;
+    }
+    const was = Math.ceil(25 - this._playerIdle);
+    this._playerIdle += dt;
+    const left = Math.ceil(25 - this._playerIdle);
+    if (left !== was && left <= 15 && left > 0) this.onLapProgress?.({ type: "last_call", seconds: left, home });
+    // Someone who drives on in the last second needs a moment to get anywhere
+    if (this._playerIdle < 25 || (speed > 2 && this._playerIdle < 30)) return;
+    this.playerOut = true;
+    this.phase = "finished";
+    this._standingsDirty = true;
+    this.onLapProgress?.({ type: "race_finished", lap: this.playerLap, lapMs: 0, standings: this.getStandings() });
+  }
+
   /** Record player's completed sector (0..2) against the live field session bests (returns 1=yellow, 2=green, 3=purple). */
   recordPlayerSector(sectorIdx, sectorMs, isPersonalBest = false) {
     const idx = sectorIdx | 0;
@@ -1896,6 +2173,7 @@ export class AIRaceManager {
       }
       this.playerPrevProgress = frac;
       this.playerProgress = frac;
+      if (this.phase === "racing") this._watchForStrandedPlayer(dt, playerState.pos[0], playerState.pos[2], pSpeed);
 
       // Real-time rubber-band-free Adaptive Pace Smoothing (tracks player's real speed vs track reference curve)
       if (this.settings.skillMode === "adaptive" && this.raceElapsedMs > 8000 && !this.vsc.active) {
@@ -1913,7 +2191,8 @@ export class AIRaceManager {
       // Advance Virtual Safety Car (VSC) countdown & ending warnings
       if (this._vscCooldownSec > 0) this._vscCooldownSec = Math.max(0, this._vscCooldownSec - dt);
       if (this.vsc.active) {
-        this.vsc.remainingSec = Math.max(0, this.vsc.remainingSec - dt);
+        if (this._rescueVsc) this._rescueVscSec += dt;
+        this.vsc.remainingSec = Math.max(this._rescueLevel >= 2 ? 6.0 : 0, this.vsc.remainingSec - dt);
         const localBaseV = this.wet ? this.geom.baseWetSpeeds[pProj.idx] : this.geom.baseDrySpeeds[pProj.idx];
         this.vsc.targetSpeedMps = Math.max(20, localBaseV * 0.62);
         this.vsc.ending = this.vsc.remainingSec > 0 && this.vsc.remainingSec <= 3.5;
@@ -1926,6 +2205,7 @@ export class AIRaceManager {
           this.vsc.ending = false;
           this.vsc.targetSpeedMps = 0;
           this._vscCooldownSec = 35.0;
+          this._rescueVsc = false;
           this.onRadio?.("Green flag, VSC is over — push now!", "race-control");
         }
       }
@@ -2019,6 +2299,13 @@ export class AIRaceManager {
         0.58,
         1.10,
       );
+
+      if (c.retired) {
+        this._stepWreck(c, i, sample, halfW, dt);
+        const dsWreck = signedDeltaS(pProj.s, c.s, totalLen);
+        if (c.wreck !== WRECK_REMOVED && dsWreck > 8 && dsWreck < 110) spotYellow = true;
+        continue;
+      }
 
       // 1. Spin / incident recovery dynamics
       if (c.spinTimer > 0) {
@@ -2407,12 +2694,32 @@ export class AIRaceManager {
         if (j === i) continue;
         const o = this.cars[j];
         if (o.pitPhase !== "track") continue;
+        if (o.retired && (o.wreck === WRECK_REMOVED || Math.abs(o.lat) > halfW + 1.2)) continue; // off the road: the yellow covers it
         this._evalObstacle(
           c, sample, maxLat, effAgg, effDef, effCaution, awareness, minGapLat,
           peakUpcomingK, peakUpcomingDist, approachingCorner, lap1Pack,
-          o.s, o.lat, o.v, o.vLat, o.ax, o.spinTimer > 0,
-          inBrakingZone60m, pProj, pVLon, o.totalDist, false,
+          o.s, o.lat, o.v, o.vLat, o.ax, o.spinTimer > 0 || o.retired,
+          inBrakingZone60m, pProj, pVLon, o.retired ? c.totalDist : o.totalDist, false,
         );
+      }
+
+      // Rescue vehicles that take part of the road: steer round their inner edge like a stopped car
+      for (let j = 0; j < this._obstacleCount; j++) {
+        const o = this._obstacles[j];
+        const inner = Math.abs(o.lat) - o.halfW;
+        if (inner > halfW + 0.4) continue;
+        const edgeLat = (o.lat >= 0 ? 1 : -1) * (inner + 1.0);
+        this._evalObstacle(
+          c, sample, maxLat, effAgg, effDef, effCaution, awareness, minGapLat,
+          peakUpcomingK, peakUpcomingDist, approachingCorner, lap1Pack,
+          o.s, edgeLat, Math.max(0, o.v), 0, 0, true,
+          inBrakingZone60m, pProj, pVLon, c.totalDist, false,
+        );
+      }
+      // Rescue scene ahead: lift, hold position, no passing until the car is past it
+      if (this._rescueLevel > 0) {
+        const dsScene = signedDeltaS(c.s, this._rescueS, totalLen);
+        if (dsScene > -14 && dsScene < 150) obs.localYellow = true;
       }
 
       if (obs.closeCall) {
@@ -2503,6 +2810,11 @@ export class AIRaceManager {
           c.lockupTimer = 0.40 + Math.random() * 0.20;
           c.lockupSide = peakUpcomingK > 0 ? -1 : 1; // inside-front wheel
           c.mistakeCooldown = 18.0 + Math.random() * 8.0;
+          // Now and then a driver under real pressure loses it completely (at most one such exit per race)
+          if (c.pressure > 0.7 && c.v > 34 && this.retiredCount === 0 && this.totalLaps >= 3 && Math.random() < 0.10) {
+            this._retire(c, i, 0.95, 0, 0, peakUpcomingK > 0 ? 3 : -3);
+            continue;
+          }
         }
       }
       if (c.lockupTimer > 0 && !obs.hasSqueeze) {
@@ -3101,7 +3413,7 @@ export class AIRaceManager {
     // Player <-> AI car contacts (skip pitting AI cars so pit entry/lane stays cleanly ghosted)
     for (let i = 0; i < this.cars.length; i++) {
       const c = this.cars[i];
-      if (c.pitPhase !== "track") continue;
+      if (c.pitPhase !== "track" || c.wreck === WRECK_REMOVED || c.wreckPosed) continue;
       const dx = px - c.pos[0];
       const dz = pz - c.pos[2];
       if (dx * dx + dz * dz > 26) continue; // fast broad-phase (5.1 m radius)
@@ -3174,6 +3486,10 @@ export class AIRaceManager {
           c.spinVelYaw = (dLatAi >= 0 ? 1 : -1) * clamp(2.8 + effApproach * 0.18, 2.5, 5.4);
           this._recordHeavyIncident(i, nowSec);
           this._recordHeavyIncident(-1, nowSec);
+          if (effApproach >= RETIRE_APPROACH || c.damage > RETIRE_DAMAGE) {
+            this._retire(c, i, clamp(0.55 + effApproach * 0.024, 0.8, 1.25), -nx, -nz, dLatAi);
+          }
+          if (c.retired) c.spinTimer = 0;
         } else if (dmgAdd >= 0.12) {
           this._recordHeavyIncident(i, nowSec);
         }
@@ -3192,6 +3508,8 @@ export class AIRaceManager {
         normal: [nx, 0, nz],
         approachSpeed: effApproach,
         impulse: impulseMag,
+        index: i,
+        retired: c.retired,
         rival: c.profile,
         lightRub: effApproach < 4.6,
       });
@@ -3200,18 +3518,19 @@ export class AIRaceManager {
     // AI <-> AI clean separation & realistic wheel-to-wheel bump exchange (skip pitting cars!)
     for (let i = 0; i < this.cars.length; i++) {
       const a = this.cars[i];
-      if (a.pitPhase !== "track") continue;
+      if (a.pitPhase !== "track" || a.wreck === WRECK_REMOVED || a.wreckPosed) continue;
       for (let j = i + 1; j < this.cars.length; j++) {
         const b = this.cars[j];
-        if (b.pitPhase !== "track") continue;
+        if (b.pitPhase !== "track" || b.wreck === WRECK_REMOVED || b.wreckPosed) continue;
         const ds = signedDeltaS(a.s, b.s, this.geom.totalLen);
         if (Math.abs(ds) > 4.5) continue;
         const dLat = b.lat - a.lat;
         if (Math.abs(dLat) > 1.98) continue;
         const penLat = 1.98 - Math.abs(dLat);
         const sgn = dLat >= 0 ? 1 : -1;
-        a.lat -= sgn * penLat * 0.52;
-        b.lat += sgn * penLat * 0.52;
+        const push = Math.min(penLat * 0.52, 0.02); // at most 8 m/s, so nobody jumps sideways
+        a.lat -= sgn * push;
+        b.lat += sgn * push;
         const avgVLat = 0.5 * (a.vLat + b.vLat);
         a.vLat = avgVLat - sgn * 0.45;
         b.vLat = avgVLat + sgn * 0.45;
@@ -3229,6 +3548,9 @@ export class AIRaceManager {
             this._recordHeavyIncident(i, nowSec);
             this._recordHeavyIncident(j, nowSec);
           }
+          const sev = clamp(0.55 + relV * 0.024, 0.8, 1.2);
+          if (relV >= RETIRE_APPROACH || a.damage > RETIRE_DAMAGE) this._retire(a, i, sev, 0, 0, -sgn * relV * 0.2);
+          if (relV >= RETIRE_APPROACH || b.damage > RETIRE_DAMAGE) this._retire(b, j, sev, 0, 0, sgn * relV * 0.2);
         }
       }
     }
@@ -3408,6 +3730,10 @@ export class AIRaceManager {
 
     for (let i = 0; i < this.cars.length; i++) {
       const c = this.cars[i];
+      if (c.wreck === WRECK_REMOVED) { // taken away: nothing to see, to hear or to find on the map
+        if (c.mesh) c.mesh.visible = false;
+        continue;
+      }
       const dx = c.pos[0] - lx;
       const dy = useCam3D ? (c.pos[1] - ly) : 0;
       const dz = c.pos[2] - lz;
@@ -3429,7 +3755,8 @@ export class AIRaceManager {
         tagSprite.material.opacity = dist < 4.5 ? 0.0 : dist < 9.0 ? ((dist - 4.5) / 4.5) * 0.85 : dist > 75 ? 0.0 : 0.85;
       }
 
-      if (dist < 120 && nearestCount < this._nearestPool.length) {
+      const silent = c.retired && c.rpm < 500; // its engine is off
+      if (!silent && dist < 120 && nearestCount < this._nearestPool.length) {
         const inv = dist > 0.2 ? 1 / dist : 0;
         const pan = clamp((dx * rX + dy * rY + dz * rZ) * inv, -0.95, 0.95);
         const relClosing = ((lvx - c.vel[0]) * dx + (lvy - c.vel[1]) * dy + (lvz - c.vel[2]) * dz) * inv;
@@ -3460,10 +3787,26 @@ export class AIRaceManager {
     return this._syncOut;
   }
 
+  /** Off the road a wreck leans with the ground it stands on, not with the track's camber. */
+  _groundUp(c, sample) {
+    if (!this.sampleGroundHeight || Math.abs(c.lat) < sample.width * 0.5 - 0.5) return;
+    const x = c.pos[0], z = c.pos[2], d = 1.2;
+    const hx = this.sampleGroundHeight(x + d, z) - this.sampleGroundHeight(x - d, z);
+    const hz = this.sampleGroundHeight(x, z + d) - this.sampleGroundHeight(x, z - d);
+    if (!Number.isFinite(hx) || !Number.isFinite(hz)) return;
+    const nx = clamp(-hx / (2 * d), -0.6, 0.6), nz = clamp(-hz / (2 * d), -0.6, 0.6);
+    const inv = 1 / Math.hypot(nx, 1, nz);
+    sample.ux = nx * inv; sample.uy = inv; sample.uz = nz * inv;
+    // Keep the tangent on that plane so the basis stays square
+    const dot = sample.tx * sample.ux + sample.ty * sample.uy + sample.tz * sample.uz;
+    sample.tx -= dot * sample.ux; sample.ty -= dot * sample.uy; sample.tz -= dot * sample.uz;
+  }
+
   _syncCarVisual(c, dtSec, timeSec = 0, headlightIntensity = 0, dist = 0, behindCam = false) {
     const mesh = c.mesh;
-    if (!mesh) return;
+    if (!mesh || c.wreckPosed || c.wreck === WRECK_REMOVED) return;
     const sample = sampleTrackAtS(this.track, this.geom, c.s, this._sampleBuf);
+    if (c.retired) this._groundUp(c, sample);
     if (c.pitPhase !== "track") {
       _vU.set(0, 1, 0);
       _vT.set(Math.sin(c.yaw), 0, Math.cos(c.yaw)).normalize();
@@ -3696,7 +4039,8 @@ export class AIRaceManager {
       slot.pitPhase = c.pitPhase;
       slot.wet = this.wet;
       slot.overrunPop = c.overrunPop;
-      slot.damage = c.damage;
+      slot.damage = c.wreck === WRECK_REMOVED ? 0 : c.damage;
+      slot.retired = c.retired;
       slot.steerRad = c.steerRad;
       slot.rainLightPhase = c.rainLightPhase;
       slot.lockupIntensity = c.lockupTimer > 0 ? clamp(c.lockupTimer / 0.45, 0, 1) : 0;
@@ -3746,7 +4090,8 @@ export class AIRaceManager {
     pRow.tactic = "hold";
     pRow.lap = this.playerLap;
     pRow.totalDist = this.playerTotalDist;
-    pRow.finished = this.phase === "finished";
+    pRow.finished = this.phase === "finished" && !this.playerOut;
+    pRow.retired = this.playerOut;
     pRow.finishTimeMs = this.playerFinishTimeMs;
     pRow.damage = 0;
     pRow.pos = 1;
@@ -3778,6 +4123,7 @@ export class AIRaceManager {
       row.lap = c.lap;
       row.totalDist = c.totalDist;
       row.finished = c.finished;
+      row.retired = c.retired;
       row.finishTimeMs = c.finishTimeMs;
       row.damage = c.damage;
       row.pos = 1;
@@ -3810,6 +4156,7 @@ export class AIRaceManager {
       rows.sort((a, b) => {
         if (a.finished && b.finished) return (a.finishTimeMs ?? 0) - (b.finishTimeMs ?? 0);
         if (a.finished !== b.finished) return a.finished ? -1 : 1;
+        if (a.retired !== b.retired) return a.retired ? 1 : -1;
         return b.totalDist - a.totalDist;
       });
     }
@@ -3818,7 +4165,7 @@ export class AIRaceManager {
     for (let i = 0; i < rows.length; i++) {
       const r = rows[i];
       r.pos = i + 1;
-      if (i === 0) {
+      if (i === 0 || r.retired) {
         r.gapSec = 0;
       } else if (this.phase === "qualifying") {
         const lMs = leader.bestLapMs;

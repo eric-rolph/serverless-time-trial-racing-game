@@ -226,20 +226,19 @@ describe("RaceEngineerDirector — Default OFF, Conversational Persona & Neural 
     expect(ev1?.emotion).toBe("excited");
     expect(ev1?.role).toBe("engineer");
     expect(ev1?.message).toMatch(/track record/i);
-    await new Promise((r) => setTimeout(r, 35));
+    await vi.waitFor(() => expect(played.length).toBe(1));
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(played.length).toBe(1);
     expect(dir.lastTtsProvider).toBe("cloudflare-aura-2");
 
     // Re-emitting the exact same phrase hits the in-memory AudioBuffer cache (0 extra fetches!)
     const check1 = dir.notifyEnabled(30);
     expect(check1?.message).toContain("Radio check");
+    await vi.waitFor(() => expect(played.length).toBe(2));
     await new Promise((r) => setTimeout(r, 35));
     expect(fetchMock).toHaveBeenCalledTimes(2);
     dir.notifyEnabled(35);
-    await new Promise((r) => setTimeout(r, 35));
+    await vi.waitFor(() => expect(played.length).toBe(3));
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(played.length).toBe(3);
 
     // While paused (still), routine cues stay silent but the explicit radio-check preview still speaks
     dir.setStill(true);
@@ -250,8 +249,7 @@ describe("RaceEngineerDirector — Default OFF, Conversational Persona & Neural 
     const playsBeforePreview = played.length;
     const preview = dir.notifyEnabled(61);
     expect(preview?.preview).toBe(true);
-    await new Promise((r) => setTimeout(r, 35));
-    expect(played.length).toBe(playsBeforePreview + 1);
+    await vi.waitFor(() => expect(played.length).toBe(playsBeforePreview + 1));
     dir.setStill(false);
 
     // Turning off cancels active audio immediately

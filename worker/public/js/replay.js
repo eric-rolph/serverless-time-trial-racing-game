@@ -9,8 +9,141 @@ const METRICS = ["tireLoad", "tireCore", "tireUtilization", "tireGrip", "tireFx"
 const FIELDS = 10 + 4 * METRICS.length;
 const BYTES = SNAPSHOT + FIELDS * 4;
 
+// One row per blow: tick, kind (-1 = the set of torn-off car parts changed), material, flags, collider, speed, impulse,
+// then world position, position on the car and world normal. One row per loose object and sample while it moves:
+// tick, collider, position, rotation.
+const HIT = 16, MOVE = 9, MAX_HITS = 6000, MAX_MOVES = 60000;
+const HIT_REST = 11; // ticks between two blows of the same thing that count as one, unless the second is much harder
+
+class Rows {
+  constructor(width, max, data = null) {
+    this.width = width;
+    this.max = max;
+    this.data = data ?? new Float64Array(0);
+    this.n = this.data.length / width;
+  }
+  /** Room for one more row: its offset, or -1 when full. */
+  add() {
+    if (this.n >= this.max) return -1;
+    const at = this.n * this.width;
+    if (at + this.width > this.data.length) {
+      const next = new Float64Array(Math.max(32 * this.width, this.data.length * 2));
+      next.set(this.data);
+      this.data = next;
+    }
+    this.n++;
+    return at;
+  }
+  get trimmed() { return this.data.slice(0, this.n * this.width); }
+}
+
+/** What a lap did to the world beside the road, so that its replay can do the same. */
+export class WorldLog {
+  constructor(saved = null) {
+    this.hits = new Rows(HIT, MAX_HITS, saved?.hits);
+    this.moves = new Rows(MOVE, MAX_MOVES, saved?.moves);
+    this._parts = 0;
+    this._last = new Map(); // collider -> tick and speed of the last blow kept
+    this._awake = new Map(); // collider -> was it still moving when last kept
+    this._objects = null;
+    this._out = [];
+  }
+
+  get saved() { return { hits: this.hits.trimmed, moves: this.moves.trimmed }; }
+
+  capture(sim, tick, sample) {
+    this._keep(sim.impacts?.(), tick);
+    this._keep(sim.secondaryImpacts?.(), tick);
+    if (!sample) return;
+    const parts = sim.partFlags?.() ?? 0;
+    if (parts !== this._parts) {
+      this._parts = parts;
+      const at = this.hits.add();
+      if (at >= 0) { this.hits.data[at] = tick; this.hits.data[at + 1] = -1; this.hits.data[at + 3] = parts; }
+    }
+    const moved = sim.movedObjects?.();
+    for (let i = 0; moved && i < moved.length; i++) {
+      const m = moved[i];
+      if (!m.awake && this._awake.get(m.id) === false) continue;
+      this._awake.set(m.id, m.awake);
+      const at = this.moves.add();
+      if (at < 0) return;
+      const d = this.moves.data;
+      d[at] = tick; d[at + 1] = m.id;
+      for (let k = 0; k < 3; k++) d[at + 2 + k] = m.pos[k];
+      for (let k = 0; k < 4; k++) d[at + 5 + k] = m.quat[k];
+    }
+  }
+
+  _keep(list, tick) {
+    for (let i = 0; list && i < list.length; i++) {
+      const ev = list[i], was = this._last.get(ev.colliderId);
+      if (!(ev.flags & 1) && was && tick - was.tick < HIT_REST && ev.approachSpeed <= was.speed * 1.35) continue;
+      if (was) { was.tick = tick; was.speed = ev.approachSpeed; } else this._last.set(ev.colliderId, { tick, speed: ev.approachSpeed });
+      const at = this.hits.add();
+      if (at < 0) return;
+      const d = this.hits.data;
+      d[at] = tick; d[at + 1] = ev.colliderKind; d[at + 2] = ev.material; d[at + 3] = ev.flags;
+      d[at + 4] = ev.colliderId; d[at + 5] = ev.approachSpeed; d[at + 6] = ev.impulse;
+      for (let k = 0; k < 3; k++) { d[at + 7 + k] = ev.worldPos[k]; d[at + 10 + k] = ev.localPos[k]; d[at + 13 + k] = ev.worldNormal[k]; }
+    }
+  }
+
+  hitTick(i) { return i < this.hits.n ? this.hits.data[i * HIT] : Infinity; }
+
+  /** Blow number `i`, in the form of Sim.impacts(). `colliderKind` -1: `flags` holds the car parts gone since. */
+  hit(i, out) {
+    const d = this.hits.data, at = i * HIT;
+    out.colliderKind = d[at + 1]; out.material = d[at + 2]; out.flags = d[at + 3];
+    out.colliderId = d[at + 4]; out.approachSpeed = d[at + 5]; out.impulse = d[at + 6];
+    for (let k = 0; k < 3; k++) { out.worldPos[k] = d[at + 7 + k]; out.localPos[k] = d[at + 10 + k]; out.worldNormal[k] = d[at + 13 + k]; }
+    return out;
+  }
+
+  static blankHit() {
+    return { colliderKind: 0, material: 0, flags: 0, colliderId: 0, approachSpeed: 0, impulse: 0, worldPos: [0, 0, 0], localPos: [0, 0, 0], worldNormal: [0, 1, 0] };
+  }
+
+  /** Every object that is out of its place at `tick`, in the form of Sim.movedObjects(): `awake` = not where the last call had it. */
+  moved(tick) {
+    const d = this.moves.data;
+    if (!this._objects) {
+      const byId = new Map();
+      for (let i = 0; i < this.moves.n; i++) {
+        const id = d[i * MOVE + 1];
+        if (!byId.has(id)) byId.set(id, []);
+        byId.get(id).push(i * MOVE);
+      }
+      this._objects = [...byId].map(([id, rows]) => ({ rows, k: -1, u: -1, out: { id, awake: false, pos: [0, 0, 0], quat: [0, 0, 0, 1] } }));
+    }
+    const list = this._out;
+    list.length = 0;
+    for (const o of this._objects) {
+      let k = o.k;
+      while (k >= 0 && d[o.rows[k]] > tick) k--;
+      while (k + 1 < o.rows.length && d[o.rows[k + 1]] <= tick) k++;
+      if (k < 0) { o.k = -1; continue; }
+      const a = o.rows[k], next = o.rows[k + 1], b = next !== undefined && d[next] - d[a] <= STRIDE ? next : a;
+      const u = b === a ? 0 : (tick - d[a]) / (d[b] - d[a]);
+      o.out.awake = k !== o.k || u !== o.u;
+      o.k = k; o.u = u;
+      if (o.out.awake) {
+        const { pos, quat } = o.out;
+        for (let j = 0; j < 3; j++) pos[j] = d[a + 2 + j] + (d[b + 2 + j] - d[a + 2 + j]) * u;
+        let dot = 0, len = 0;
+        for (let j = 0; j < 4; j++) dot += d[a + 5 + j] * d[b + 5 + j];
+        for (let j = 0; j < 4; j++) { quat[j] = d[a + 5 + j] * (1 - u) + (dot < 0 ? -1 : 1) * d[b + 5 + j] * u; len += quat[j] * quat[j]; }
+        for (let j = 0; j < 4; j++) quat[j] /= Math.sqrt(len) || 1;
+      }
+      list.push(o.out);
+    }
+    return list;
+  }
+}
+
 export class ReplayTape {
-  constructor(lapTicks, ticks, frames = null) {
+  constructor(lapTicks, ticks, frames = null, world = null) {
+    this.world = new WorldLog(world);
     this.lapTicks = lapTicks;
     this.ticks = ticks;
     const size = (Math.ceil(lapTicks / STRIDE) + 1) * BYTES;
@@ -44,8 +177,16 @@ export class ReplayTape {
     Sim.readFrame(dst, target);
   }
 
+  /** The car's state at the sample before `tick`. */
+  stateAt(tick, target) {
+    this._readSnapshot(Math.max(0, Math.min(Math.ceil(this.lapTicks / STRIDE), Math.floor(tick / STRIDE))), target);
+    return target;
+  }
+
   capture(sim, tick, status) {
-    if (tick % STRIDE && tick !== this.lapTicks) return;
+    const sample = tick % STRIDE === 0 || tick === this.lapTicks;
+    this.world.capture(sim, tick, sample);
+    if (!sample) return;
     const offset = Math.ceil(tick / STRIDE) * BYTES;
     const memBuf = sim.e.memory.buffer;
     if (this._wasmBuf !== memBuf) {
@@ -237,6 +378,7 @@ function writeRaceCarSlot(buf, o, snap, isPlayer) {
     if (snap.lockup || (snap.lockupTimer ?? 0) > 0) f |= 4;
     if ((snap.spinTimer ?? 0) > 0) f |= 8;
     if ((snap.overrunPop ?? 0) > 0.08) f |= 16;
+    if (snap.wreckPosed || snap.wreck === 3) f |= 64; // in the hands of the crew, which the replay does not have, or taken away
     buf[o + 15] = f;
   }
 }

@@ -10,14 +10,18 @@ import TRACK_BIN from "../assets/track.bin";
 
 import { verifyAndAnalyzeBehavior } from "./behavior";
 import {
+  AI_DAILY_SOFT_CAP_NEURONS,
   adaptAIRace,
   generateAIGrid,
   getAiSystemStatus,
+  utcDayString,
   type AIAdaptRequest,
   type AIGridRequest,
   type WorkersAIBinding,
 } from "./ai-race";
+import { WORLD_LAYOUT_VERSION } from "../public/js/world-colliders.js";
 import {
+  AURA2_NEURONS_PER_CHAR,
   getEngineerTtsStatus,
   normalizeEmotion,
   normalizeRole,
@@ -269,8 +273,8 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
   const trackHashHex = hex64(trackHash);
   const simHashHex = hex64(fnv1a64(simBytes));
 
-  // A change of physics creates a new competition even on the same layout.
-  const eventKey = (track: string) => `${track}-${simHashHex}`;
+  // A change of physics or of what stands beside the road creates a new competition even on the same circuit.
+  const eventKey = (track: string) => `${track}-${simHashHex}-w${WORLD_LAYOUT_VERSION}`;
 
   // Per-isolate sliding-window fallback rate limiter (used when REFEREE_LEDGER DO is unbound).
   const localBuckets = new Map<string, number[]>();
@@ -491,7 +495,8 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
         err instanceof LogFormatError && err.message === "too_large" ? "too_large" : "log_malformed";
       return done({ type: "result", status: "rejected", reason, detail: String(err) });
     }
-    if (log.claimedLapTicks < 1 || log.claimedLapTicks > log.tickCount) {
+    // One lap from a standstill on the grid is the whole log: a run-up before the line would be a faster lap
+    if (log.claimedLapTicks < 1 || log.claimedLapTicks !== log.tickCount) {
       return done({
         type: "result",
         status: "rejected",
@@ -1371,6 +1376,13 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
           const rl = await checkRateLimit(ledger, `rl:tts:ip:${ipHash ?? "noip"}`, 30, 60_000);
           if (!rl.allowed) {
             return sj({ error: "rate_limited" }, 429, { "retry-after": String(Math.ceil(rl.retryAfterMs / 1000)) });
+          }
+
+          // The voice model draws on the same daily allowance as the AI grid; without it the browser speaks
+          if (ledger && status.activeProvider === "cloudflare-aura-2") {
+            const spend = await ledger.reserveAiBudget(
+              utcDayString(), Math.ceil(text.length * AURA2_NEURONS_PER_CHAR), AI_DAILY_SOFT_CAP_NEURONS);
+            if (!spend.allowed) return sj({ error: "tts_unavailable", provider: "browser-fallback" }, 503);
           }
 
           const synthesized = await synthesizeEngineerVoice({ text, emotion, role }, env);

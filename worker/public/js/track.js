@@ -13,14 +13,9 @@
 //   • Crisp F1 broadcast-style Minimap with racing stroke, checkered start bar, heading chevron & ghost.
 import * as THREE from "../vendor/three.module.js";
 import { applyWorldAtmosphere, WORLD_ATMO } from "./lighting.js";
+import { inferCircuitBiome, parseTrackExt, terrainVertexCount } from "./world-colliders.js";
 
-/** Deterministically infer circuit biome ("alpine" | "eifel" | "moab") from TRK1 hash. */
-export function inferCircuitBiome(track, hash = null) {
-  const h = hash ?? (track?.bytes ? fnv1a64(track.bytes) : 0n);
-  if (h === 0x1af3d34e95b4c727n) return "eifel";
-  if (h === 0xa536a86bb2ea2e20n) return "moab";
-  return "alpine";
-}
+export { inferCircuitBiome };
 
 /** Shared biome turf & meadow color palette used by both track.js apron and ambience.js valley ground. */
 export function getBiomeGrassPalette(biome = "alpine") {
@@ -272,7 +267,8 @@ export function parseTrack(buf) {
     }
   }
 
-  return { bytes, center, up, tangent, width, checkpoints, verts, tris, spawnIndex, S, props };
+  const ext = version === 2 ? parseTrackExt(bytes, o) : null;
+  return { bytes, center, up, tangent, width, checkpoints, verts, tris, spawnIndex, S, props, ext };
 }
 
 export function fnv1a64(bytes) {
@@ -2250,7 +2246,7 @@ export function buildTrackMeshes(track) {
   // slice through our sculpted FIA kerbs, while keeping track.tris untouched.
   const hasApron = vcount >= n * 12 + 4;
   const physKerbStart = hasApron ? n * 12 : n * 4;
-  const physKerbEnd = hasApron ? vcount - 4 : vcount;
+  const physKerbEnd = hasApron ? vcount - 4 - terrainVertexCount(track) : vcount;
   const visTerrainTris = [];
   for (let t = 0; t < track.tris.length; t += 3) {
     const a = track.tris[t], b = track.tris[t + 1], c = track.tris[t + 2];

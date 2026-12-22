@@ -105,6 +105,17 @@ const PART_ALLOWED_ZONES = Object.freeze({
 // 0=RUBBER, 1=STEEL, 2=CONCRETE, 3=WOOD, 4=ROCK, 5=FOAM, 6=PLASTIC
 const MATERIAL_STIFF = [0.92, 1.15, 1.25, 1.12, 1.22, 0.14, 0.18];
 const MATERIAL_RADIUS = [1.05, 0.95, 0.88, 0.72, 0.90, 0.55, 0.50];
+// Trees, posts and boulders dig in; rails, walls and tyre stacks press flat.
+const MATERIAL_POINT = [false, false, false, true, true, false, false];
+
+// Crash structures take up energy by getting shorter: a brush barely marks them, and past
+// about 35 m/s there is little left to crush in front of the survival cell.
+const CRUSH_DEPTH = 0.52;    // m
+const CRUSH_SPEED = 19;      // m/s: two thirds of the depth is used up
+const SMEAR_MAX = 0.17;      // m the bodywork is dragged back along a wall
+const FOLD_AMP = 0.024;      // m of creasing in fully strained bodywork
+const ELASTIC_MOVE = 0.015;  // m
+const ROOF_UP = 0.25;        // the car's own up vector: below this the airbox can meet the ground
 
 // Structural cut-seam boxes (car-local meters) for permanent tear-edge scarring halos
 // stamped onto surviving attached chassis vertices within TEAR_HALO_RADIUS on detachPart().
@@ -151,6 +162,16 @@ const _v = new THREE.Vector3();
 const _d = new THREE.Vector3();
 const _nrm = new THREE.Vector3();
 const _proj = new Float32Array(NODE_COUNT);
+const _roofPos = new THREE.Vector3();
+const _roofDir = new THREE.Vector3();
+const _roofQuat = new THREE.Quaternion();
+
+/** Sharp creases, -1..1: two folded sheets of ridges crossing at an angle. */
+function creaseAt(x, y, z) {
+  const a = x * 9.1 + y * 14.3 + z * 11.7 + Math.sin(z * 5.3 + x * 3.1) * 1.1;
+  const b = x * 17.9 - y * 8.7 + z * 21.1 + Math.sin(y * 7.9 - z * 4.1) * 0.9;
+  return (Math.abs(((a % 2) + 2) % 2 - 1) - 0.5) * 1.25 + (Math.abs(((b % 2) + 2) % 2 - 1) - 0.5) * 0.75;
+}
 
 function classifyAnatomicalZone(x, y, z) {
   const ax = Math.abs(x);
@@ -180,6 +201,40 @@ function classifyAnatomicalZone(x, y, z) {
   return "floor";
 }
 
+/** Same result as BufferGeometry.computeVertexNormals, straight on the arrays: it runs while the bodywork bends. */
+function meshNormals(geo) {
+  const pa = geo.attributes.position, na = geo.attributes.normal, ia = geo.index;
+  if (!na || pa.isInterleavedBufferAttribute || na.isInterleavedBufferAttribute || na.normalized) return geo.computeVertexNormals();
+  const p = pa.array, n = na.array, ix = ia ? ia.array : null, count = ix ? ix.length : pa.count;
+  if (ix) n.fill(0);
+  for (let t = 0; t + 2 < count; t += 3) {
+    const a = (ix ? ix[t] : t) * 3, b = (ix ? ix[t + 1] : t + 1) * 3, c = (ix ? ix[t + 2] : t + 2) * 3;
+    const ux = p[c] - p[b], uy = p[c + 1] - p[b + 1], uz = p[c + 2] - p[b + 2];
+    const vx = p[a] - p[b], vy = p[a + 1] - p[b + 1], vz = p[a + 2] - p[b + 2];
+    const x = uy * vz - uz * vy, y = uz * vx - ux * vz, z = ux * vy - uy * vx;
+    if (ix) {
+      n[a] += x; n[a + 1] += y; n[a + 2] += z;
+      n[b] += x; n[b + 1] += y; n[b + 2] += z;
+      n[c] += x; n[c + 1] += y; n[c + 2] += z;
+    } else {
+      n[a] = n[b] = n[c] = x; n[a + 1] = n[b + 1] = n[c + 1] = y; n[a + 2] = n[b + 2] = n[c + 2] = z;
+    }
+  }
+  for (let i = 0; i < n.length; i += 3) {
+    const l = Math.sqrt(n[i] * n[i] + n[i + 1] * n[i + 1] + n[i + 2] * n[i + 2]) || 1;
+    n[i] /= l; n[i + 1] /= l; n[i + 2] /= l;
+  }
+  na.needsUpdate = true;
+}
+
+/** How readily the paint lets go here, 0.1..1: it flakes off in patches a hand or two across, not in one sheet. */
+function flakeAt(x, y, z) {
+  const a = Math.sin(x * 12.7 + Math.sin(z * 6.1 + y * 4.3) * 1.7) * Math.sin(z * 9.3 + y * 14.9 + Math.sin(x * 7.7) * 1.3);
+  const b = Math.sin(x * 31.0 + z * 23.0) * Math.sin(y * 37.0 - z * 29.0 + x * 5.0);
+  const n = Math.min(1, Math.max(0, 0.5 + 0.40 * a + 0.16 * b));
+  return 0.10 + 0.90 * n * n * n;
+}
+
 function beamIdxKey(a, b) {
   return a < b ? a * NODE_COUNT + b : b * NODE_COUNT + a;
 }
@@ -188,6 +243,7 @@ export class Crumple {
   /** carGroup must have been built with buildCar(..., deformable=true) so its
    *  body meshes are baked into car-local space and listed in userData.bodyMeshes. */
   constructor(carGroup) {
+    this.car = carGroup;
     this.meshes = carGroup.userData.bodyMeshes ?? carGroup.children.filter((c) => c.isMesh);
 
     // Per-mesh pristine vertex positions & normals in car-local space + preallocated aStrain attributes
@@ -202,11 +258,13 @@ export class Crumple {
     this._meshEverDirty = new Uint8Array(this.meshes.length);
     this._meshNormalsDirty = new Uint8Array(this.meshes.length);
     this._meshHasMobile = new Uint8Array(this.meshes.length);
+    this._meshHasRoof = new Uint8Array(this.meshes.length);
     this._tearStrain = this.orig.map((o) => new Float32Array(o.length / 3));
     this._skinStep = 0;
     this._impactPending = false;
     this._lastNodePos = new Float32Array(NODE_COUNT * 3);
     this._lastNodeStrain = new Float32Array(NODE_COUNT);
+    this._nodeOffset = new Float64Array(NODE_COUNT * 4); // displacement and strain of every node, for the skin
     this._nodeChanged = new Uint8Array(NODE_COUNT);
     this._strainAttrs = this.meshes.map((m) => {
       const count = m.geometry.attributes.position.count;
@@ -417,6 +475,9 @@ export class Crumple {
       const nodeIdx = new Int32Array(n * BIND_K);
       const weight = new Float32Array(n * BIND_K);
       const strainWeight = new Float32Array(n * BIND_K);
+      const roof = new Float32Array(n);
+      const fold = new Float32Array(n);
+      const flake = new Float32Array(n);
       const partName = this._meshPartNames[mi];
       const allowedZones = partName ? PART_ALLOWED_ZONES[partName] : null;
       boundSeen.fill(0);
@@ -471,6 +532,14 @@ export class Crumple {
         const endMob = smoothstep(az, 1.54, 1.92);
         const flankMob = smoothstep(ax, 0.355, 0.56) * (1 - smoothstep(az, 1.05, 1.465));
         const mobility = endMob > flankMob ? endMob : flankMob;
+        // The airbox and the top of the engine cover give way too, but only once the car has been on its roof
+        const roofMob = smoothstep(vy, 0.52, 0.80) * (1 - smoothstep(vz, -0.42, -0.16)) * 0.9;
+        if (roofMob > mobility) {
+          roof[vi] = roofMob;
+          this._meshHasRoof[mi] = 1;
+        }
+        flake[vi] = flakeAt(vx, vy, vz);
+        fold[vi] = (mobility > roofMob ? mobility : roofMob) * FOLD_AMP * creaseAt(vx, vy, vz);
 
         let sum = 0;
         const base = vi * BIND_K;
@@ -499,12 +568,12 @@ export class Crumple {
       }
       this._meshHasMobile[mi] = hasMobile;
       this._meshBoundNodes[mi] = Int32Array.from(boundList);
-      if (hasMobile) {
+      if (hasMobile || this._meshHasRoof[mi]) {
         const geo = this.meshes[mi].geometry;
         geo.attributes.position.setUsage(THREE.DynamicDrawUsage);
         if (geo.attributes.normal) geo.attributes.normal.setUsage(THREE.DynamicDrawUsage);
       }
-      return { nodeIdx, weight, strainWeight };
+      return { nodeIdx, weight, strainWeight, roof, fold, flake };
     });
 
     this.active = false;
@@ -514,6 +583,9 @@ export class Crumple {
     this._speedMs = 0;
     this._flutterPhase = 0;
     this.brokenBeamCount = 0;
+    this._roofOpen = false;
+    this._lastY = NaN;
+    this._fallV = 0;
   }
 
   /** Set current forward airspeed (m/s) for aerodynamic flutter on fractured/loose panels. */
@@ -532,7 +604,7 @@ export class Crumple {
     for (let mi = 0; mi < this._meshPartNames.length; mi++) {
       if (this._meshPartNames[mi] === partName) {
         if (this._meshNormalsDirty[mi]) {
-          this.meshes[mi].geometry.computeVertexNormals();
+          meshNormals(this.meshes[mi].geometry);
           this._meshNormalsDirty[mi] = 0;
         }
         this._meshDetached[mi] = 1;
@@ -579,16 +651,17 @@ export class Crumple {
         const vx = o[v3];
         const vy = o[v3 + 1];
         const vz = o[v3 + 2];
-        let minDist = rMax;
+        let near2 = rMax * rMax;
         for (let si = 0; si < seamLen; si++) {
           const s = seams[si];
           const dx = vx < s.minX ? s.minX - vx : vx > s.maxX ? vx - s.maxX : 0;
           const dy = vy < s.minY ? s.minY - vy : vy > s.maxY ? vy - s.maxY : 0;
           const dz = vz < s.minZ ? s.minZ - vz : vz > s.maxZ ? vz - s.maxZ : 0;
-          const d = Math.hypot(dx, dy, dz);
-          if (d < minDist) minDist = d;
+          const d2 = dx * dx + dy * dy + dz * dz;
+          if (d2 < near2) near2 = d2;
         }
-        if (minDist >= rMax) continue;
+        if (near2 >= rMax * rMax) continue;
+        const minDist = Math.sqrt(near2);
         const edgeJitter = 0.72 + 0.28 * Math.sin(vx * 37.0 + vy * 53.0 + vz * 29.0);
         const localMax = rMax * edgeJitter;
         if (minDist >= localMax) continue;
@@ -672,8 +745,18 @@ export class Crumple {
     const rawSev = Math.max(0, Math.min(2.0, (approachSpeed - 1.5) / 16.0)) * matStiff;
     if (rawSev <= 1e-4) return;
 
-    const radius = Math.max(0.65, Math.min(1.20, (0.65 + Math.min(rawSev, 1.5) * 0.40) * matRad));
+    const pointed = MATERIAL_POINT[matIdx];
+    const depth = CRUSH_DEPTH * (1 - Math.exp(-Math.pow(approachSpeed / CRUSH_SPEED, 1.6))) * matStiff;
+    const spread = Math.min(1, depth / CRUSH_DEPTH);
+    const radius = pointed
+      ? Math.max(0.65, (0.66 + 0.30 * spread) * Math.max(0.9, matRad))
+      : Math.max(0.65, (0.62 + 0.85 * spread) * matRad);
     const invRadius = 1 / radius;
+    // The car slides on along what it hit and the torn skin is dragged back
+    const slideDot = -nz;
+    const smear = Math.min(SMEAR_MAX, this._speedMs * 0.0045) * Math.min(1, rawSev * 1.6);
+    const sx = -nx * slideDot * smear, sy = -ny * slideDot * smear, sz = (-1 - nz * slideDot) * smear;
+    if (ny < -0.45 && py > 0.3) this._roofOpen = true;
     let touched = false;
 
     for (let i = 0; i < NODE_COUNT; i++) {
@@ -681,39 +764,61 @@ export class Crumple {
       const rx = nd.pos.x - px;
       const ry = nd.pos.y - py;
       const rz = nd.pos.z - pz;
-      const dist = Math.hypot(rx, ry, rz);
-      if (dist >= radius) continue;
+      const rDot = rx * nx + ry * ny + rz * nz;   // how far behind the contact face
+      const rpx = rx - nx * rDot;
+      const rpy = ry - ny * rDot;
+      const rpz = rz - nz * rDot;
+      const rpLen = Math.hypot(rpx, rpy, rpz);
 
+      let falloff = 0;   // 0..1: how much of the hit reaches this node
+      let pen = 0;       // m
+      if (pointed) {
+        const dist = Math.hypot(rx, ry, rz);
+        if (dist >= radius) continue;
+        const u = 1 - dist * invRadius;
+        falloff = u * u * (3 - 2 * u);
+        pen = depth * 1.35 * falloff;
+      } else {
+        if (rpLen >= radius || rDot < -1.0) continue;
+        const e = Math.min(1, (1 - rpLen * invRadius) * 1.9);
+        const flat = e * e * (3 - 2 * e);
+        const over = depth - rDot;
+        if (over > 0) {
+          // In front of where the face ends up: pressed flat against it
+          pen = Math.min(over, depth * 1.6) * flat;
+          falloff = flat;
+        } else {
+          // Behind it the structure folds up, less and less
+          const back = Math.exp(over / (0.16 + 0.30 * spread));
+          if (back < 0.03) continue;
+          pen = depth * 0.42 * back * flat;
+          falloff = flat * back;
+        }
+      }
       touched = true;
-      const u = 1 - dist * invRadius;
-      const falloff = u * u * (3 - 2 * u);
-      const eff = falloff * nd.invMass;
+      const give = Math.min(1, nd.invMass);
 
       // Latch permanent barrier-contact paint/carbon scrape strain (visible even on moderate 20-30% impacts!)
       const scrapeFloor = Math.min(1.0, rawSev * 2.4) * 0.16;
       const scrapeStrain = Math.min(1.0, (scrapeFloor + rawSev * 0.88) * falloff);
       if (scrapeStrain > nd.strain) nd.strain = scrapeStrain;
 
-      // Immediate localized penetration + inward dynamic velocity impulse
-      const pen = Math.min(nd.maxCrush, rawSev * 0.46 * eff);
-      nd.pos.x += nx * pen;
-      nd.pos.y += ny * pen;
-      nd.pos.z += nz * pen;
+      pen = Math.min(nd.maxCrush, pen * give);
+      const drag = falloff * give;
+      nd.pos.x += nx * pen + sx * drag;
+      nd.pos.y += ny * pen + sy * drag;
+      nd.pos.z += nz * pen + sz * drag;
 
-      const vIn = rawSev * 9.5 * eff;
+      const vIn = depth * 9 * falloff * nd.invMass;
       nd.vel.x += nx * vIn;
       nd.vel.y += ny * vIn;
       nd.vel.z += nz * vIn;
 
       // Radial outward Poisson buckle impulse around the dent rim
-      const rDot = rx * nx + ry * ny + rz * nz;
-      const rpx = rx - nx * rDot;
-      const rpy = ry - ny * rDot;
-      const rpz = rz - nz * rDot;
-      const rpLen = Math.hypot(rpx, rpy, rpz);
       if (rpLen > 1e-4) {
-        const rim = Math.sin(u * Math.PI) * u;
-        const vRim = rawSev * 3.8 * rim * nd.invMass / rpLen;
+        const u = Math.max(0, 1 - rpLen * invRadius);
+        const rim = Math.sin(u * Math.PI) * falloff;
+        const vRim = rawSev * 3.0 * rim * nd.invMass / rpLen;
         nd.vel.x += rpx * vRim;
         nd.vel.y += rpy * vRim;
         nd.vel.z += rpz * vRim;
@@ -730,6 +835,30 @@ export class Crumple {
       this._quiet = 0;
       this._frames = 0;
     }
+  }
+
+  /** A car that lands or drops on its roof: no wall was hit, so the fall has to be read from how it moves. */
+  _watchRoof(dt) {
+    const car = this.car;
+    if (!car?.quaternion || !(dt > 0)) return;
+    const y = car.position.y;
+    const v = (y - this._lastY) / dt;
+    const fell = this._fallV;
+    this._lastY = y;
+    if (!(Math.abs(v) < 40)) { // first frame, or it was put somewhere else
+      this._fallV = 0;
+      return;
+    }
+    this._fallV = v;
+    _roofDir.set(0, 1, 0).applyQuaternion(_roofQuat.copy(car.quaternion).invert());
+    if (_roofDir.y > ROOF_UP || fell > -1.2 || v < fell * 0.45) return;
+    // The side that is lowest takes it
+    _roofPos.set(
+      THREE.MathUtils.clamp(-_roofDir.x * 1.1, -0.62, 0.62),
+      _roofDir.y < -0.35 ? this.boundsMax.y - PAD : 0.42,
+      -0.62,
+    );
+    this.applyPointImpact(_roofPos, _roofDir, Math.min(22, -fell * 2.2), 2);
   }
 
   /** Backward-compatible broad-face crash impact. localDir is the inward crush
@@ -819,6 +948,7 @@ export class Crumple {
   /** Advance the 4-substep Velocity-Verlet JBeam solver one frame and re-skin.
    *  Zero CPU when idle/asleep. Zero heap allocations. */
   update(dt = 1 / 60) {
+    this._watchRoof(dt);
     const flutterActive = this._speedMs > 12 && this.brokenBeamCount > 0;
     if (!this.active && !flutterActive) return;
 
@@ -992,7 +1122,9 @@ export class Crumple {
     for (let i = 0; i < NODE_COUNT; i++) {
       const nd = nodes[i];
       const disp = Math.hypot(nd.pos.x - nd.rest.x, nd.pos.y - nd.rest.y, nd.pos.z - nd.rest.z);
-      const dispStrain = nd.maxCrush > 1e-4 ? Math.min(1.0, disp / (nd.maxCrush * 0.42)) : 0;
+      // The first centimetre and a half springs back and leaves no mark
+      const bent = disp - ELASTIC_MOVE;
+      const dispStrain = bent > 0 && nd.maxCrush > 1e-4 ? Math.min(1.0, bent / (nd.maxCrush * 0.42)) : 0;
       const fracStrain = nd.brokenCount > 0 ? Math.min(1.0, 0.45 + (nd.brokenCount / Math.max(1, nd.beamCount)) * 1.4) : 0;
       const curStrain = dispStrain > fracStrain ? dispStrain : fracStrain;
       if (curStrain > nd.strain) nd.strain = curStrain;
@@ -1048,19 +1180,26 @@ export class Crumple {
     const lastPos = this._lastNodePos;
     const lastStrain = this._lastNodeStrain;
     const nodeChanged = this._nodeChanged;
+    const off = this._nodeOffset;
     const settlingDone = !this.active;
     const step = ++this._skinStep;
     const allowNormals = forceNormals || (step % 3) === 0 || settlingDone;
 
+    // While it still springs, a third of a millimetre is not worth a new mesh; at rest it is written exactly
+    const still = settlingDone || forceNormals ? 1e-10 : 1e-7;
     let anyNodeGlobal = false;
     for (let i = 0; i < NODE_COUNT; i++) {
       const nd = nodes[i];
       const i3 = i * 3;
+      off[i * 4] = nd.pos.x - nd.rest.x;
+      off[i * 4 + 1] = nd.pos.y - nd.rest.y;
+      off[i * 4 + 2] = nd.pos.z - nd.rest.z;
+      off[i * 4 + 3] = nd.strain;
       const dx = nd.pos.x - lastPos[i3];
       const dy = nd.pos.y - lastPos[i3 + 1];
       const dz = nd.pos.z - lastPos[i3 + 2];
       const ds = nd.strain - lastStrain[i];
-      const pBit = (dx * dx + dy * dy + dz * dz > 1e-10) ? 1 : 0;
+      const pBit = (dx * dx + dy * dy + dz * dz > still) ? 1 : 0;
       const sBit = (ds > 1e-4 || ds < -1e-4) ? 2 : 0;
       const bits = pBit | sBit;
       nodeChanged[i] = bits;
@@ -1071,7 +1210,8 @@ export class Crumple {
       this._meshMoved[mi] = 0;
       if (this._meshDetached[mi]) continue;
 
-      const hasMobile = this._meshHasMobile[mi] === 1;
+      const roofed = this._roofOpen && this._meshHasRoof[mi] === 1;
+      const hasMobile = this._meshHasMobile[mi] === 1 || roofed;
       const boundNodes = this._meshBoundNodes[mi];
       let meshChangeBits = 0;
       if (anyNodeGlobal) {
@@ -1086,14 +1226,15 @@ export class Crumple {
       const needStrain = (meshChangeBits & 2) !== 0;
       if (!needPos && !needStrain) {
         if (this._meshNormalsDirty[mi] && allowNormals) {
-          geo.computeVertexNormals();
+          meshNormals(geo);
           this._meshNormalsDirty[mi] = 0;
         }
         continue;
       }
 
       const o = this.orig[mi];
-      const { nodeIdx, weight, strainWeight } = this.bind[mi];
+      const { nodeIdx, weight, strainWeight, roof, fold, flake } = this.bind[mi];
+      const oNorm = this._legacyCap ? null : this._origNormals[mi];
       const posAttr = geo.attributes.position;
       const arr = posAttr.array;
       const strainAttr = this._strainAttrs[mi];
@@ -1108,19 +1249,33 @@ export class Crumple {
           const base = vi * BIND_K;
           let dx = 0, dy = 0, dz = 0, st = 0;
           for (let k = 0; k < BIND_K; k++) {
-            const nd = nodes[nodeIdx[base + k]];
+            const q = nodeIdx[base + k] * 4;
             const w = weight[base + k];
             if (w !== 0) {
-              dx += w * (nd.pos.x - nd.rest.x);
-              dy += w * (nd.pos.y - nd.rest.y);
-              dz += w * (nd.pos.z - nd.rest.z);
+              dx += w * off[q];
+              dy += w * off[q + 1];
+              dz += w * off[q + 2];
             }
-            if (needStrain) {
-              const sw = strainWeight[base + k];
-              if (sw !== 0) st += sw * nd.strain;
-            }
+            if (needStrain) st += strainWeight[base + k] * off[q + 3];
           }
           const v3 = vi * 3;
+          if (roofed && roof[vi] > 0) {
+            dx = dy = dz = 0;
+            for (let k = 0; k < BIND_K; k++) {
+              const q = nodeIdx[base + k] * 4;
+              const w = strainWeight[base + k] * roof[vi];
+              dx += w * off[q];
+              dy += w * off[q + 1];
+              dz += w * off[q + 2];
+            }
+          }
+          if (oNorm && fold[vi] !== 0 && (dx !== 0 || dy !== 0 || dz !== 0)) {
+            // Creased, not smoothly dented: the sheet folds in proportion to how far it was pushed
+            const f = fold[vi] * Math.min(1, Math.sqrt(dx * dx + dy * dy + dz * dz) * 5);
+            dx += oNorm[v3] * f;
+            dy += oNorm[v3 + 1] * f;
+            dz += oNorm[v3 + 2] * f;
+          }
           const nx = o[v3] + dx;
           const ny = o[v3 + 1] + dy;
           const nz = o[v3 + 2] + dz;
@@ -1135,7 +1290,7 @@ export class Crumple {
 
           if (needStrain) {
             const ts = tearArr[vi];
-            const clamped = st > 1 ? 1 : st;
+            const clamped = (st > 1 ? 1 : st) * flake[vi];
             const cs = clamped > ts ? clamped : ts;
             const dds = cs - strainArr[vi];
             const absDs = dds < 0 ? -dds : dds;
@@ -1148,11 +1303,10 @@ export class Crumple {
           const base = vi * BIND_K;
           let st = 0;
           for (let k = 0; k < BIND_K; k++) {
-            const sw = strainWeight[base + k];
-            if (sw !== 0) st += sw * nodes[nodeIdx[base + k]].strain;
+            st += strainWeight[base + k] * off[nodeIdx[base + k] * 4 + 3];
           }
           const ts = tearArr[vi];
-          const clamped = st > 1 ? 1 : st;
+          const clamped = (st > 1 ? 1 : st) * flake[vi];
           const cs = clamped > ts ? clamped : ts;
           const dds = cs - strainArr[vi];
           const absDs = dds < 0 ? -dds : dds;
@@ -1169,7 +1323,7 @@ export class Crumple {
       const strainMoved = maxStrainDelta >= 1e-4;
       if (!posMoved && !strainMoved && !forceNormals) {
         if (this._meshNormalsDirty[mi] && allowNormals) {
-          geo.computeVertexNormals();
+          meshNormals(geo);
           this._meshNormalsDirty[mi] = 0;
         }
         continue;
@@ -1184,7 +1338,7 @@ export class Crumple {
         strainAttr.needsUpdate = true;
       }
       if (this._meshNormalsDirty[mi] && allowNormals) {
-        geo.computeVertexNormals();
+        meshNormals(geo);
         this._meshNormalsDirty[mi] = 0;
       }
     }
@@ -1200,6 +1354,58 @@ export class Crumple {
         lastStrain[i] = nd.strain;
       }
     }
+  }
+
+  /** One unseen crash while the circuit loads, so that the first real one does not wait for the script compiler. */
+  rehearse() {
+    if (this.active || this.brokenBeamCount > 0) return;
+    this.setSpeed(30);
+    this.applyPointImpact({ x: 0.2, y: 0.1, z: this.boundsMax.z }, { x: 0, y: 0, z: -1 }, 30, 1);
+    this.detachPart("front_wing_L");
+    for (let k = 0; k < 8; k++) this.update(1 / 60);
+    this.reset();
+  }
+
+  /** The damage as it is, for restore(). null = the car is whole. A replay borrows the car of the run it interrupts. */
+  save() {
+    if (!this.active && !this._meshEverDirty.includes(1) && !this._meshDetached.includes(1)) return null;
+    const nodes = new Float64Array(NODE_COUNT * 5), beams = new Float64Array(this.beams.length * 3), meshes = [];
+    this.nodes.forEach((n, i) => nodes.set([n.pos.x, n.pos.y, n.pos.z, n.strain, n.brokenCount], i * 5));
+    this.beams.forEach((b, i) => beams.set([b.rest, b.broken ? 1 : 0, b.plasticStrain], i * 3));
+    this.meshes.forEach((m, i) => {
+      const { position, normal } = m.geometry.attributes;
+      if (this._meshEverDirty[i]) meshes.push([i, position.array.slice(), normal?.array.slice(), this._strainAttrs[i].array.slice(), this._tearStrain[i].slice()]);
+    });
+    return {
+      nodes, beams, meshes, lastPos: this._lastNodePos.slice(), lastStrain: this._lastNodeStrain.slice(), detached: this._meshDetached.slice(),
+      broken: this.brokenBeamCount, legacy: this._legacyCap, roofOpen: this._roofOpen,
+    };
+  }
+
+  /** Whole again, and then as damaged as it was at save(). */
+  restore(kept) {
+    this.reset();
+    if (!kept) return;
+    this.nodes.forEach((n, i) => {
+      const at = i * 5;
+      n.pos.fromArray(kept.nodes, at); n.prev.copy(n.pos);
+      n.strain = kept.nodes[at + 3]; n.brokenCount = kept.nodes[at + 4];
+    });
+    this.beams.forEach((b, i) => { b.rest = kept.beams[i * 3]; b.broken = kept.beams[i * 3 + 1] === 1; b.plasticStrain = kept.beams[i * 3 + 2]; });
+    for (const [i, position, normal, strain, tear] of kept.meshes) {
+      const at = this.meshes[i].geometry.attributes;
+      at.position.array.set(position); at.position.needsUpdate = true;
+      if (normal) { at.normal.array.set(normal); at.normal.needsUpdate = true; }
+      this._strainAttrs[i].array.set(strain); this._strainAttrs[i].needsUpdate = true;
+      this._tearStrain[i].set(tear);
+      this._meshEverDirty[i] = this._meshMoved[i] = 1;
+    }
+    this._lastNodePos.set(kept.lastPos);
+    this._lastNodeStrain.set(kept.lastStrain);
+    this._meshDetached.set(kept.detached);
+    this.brokenBeamCount = kept.broken;
+    this._legacyCap = kept.legacy;
+    this._roofOpen = kept.roofOpen;
   }
 
   /** Restore every node, beam, detached part flag, and dirty mesh back to
@@ -1260,5 +1466,8 @@ export class Crumple {
     this._frames = 0;
     this._skinStep = 0;
     this._impactPending = false;
+    this._roofOpen = false;
+    this._lastY = NaN;
+    this._fallV = 0;
   }
 }

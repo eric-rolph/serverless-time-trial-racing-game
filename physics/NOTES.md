@@ -808,3 +808,22 @@ Files changed: src/vehicle.{h,c} (SIM_CAT_MESH, terrain ray), src/sim.c (mesh
 shape category), tests/make_test_track.{h,c} (make_test_track_sloped + core
 refactor), tests/test_track_v2.c (§5), docs/ROAD-SURFACE.md (§6 addendum),
 docs/TERRAIN.md (status). No ABI/export changes.
+
+## Crush contacts and MOVABLE colliders (ABI 1.8)
+
+Design and numbers: docs/SOFTBODY.md "Phase 3". Records: docs/CONTRACTS.md §1.5.
+
+- `src/crash.c` owns props and world colliders. The chassis shape collides with
+  SIM_CAT_MESH only; solid objects have no Box3D body until a loose one is near
+  (SIM_CAT_SOLID, colliding with mesh and solids).
+- Order in `sim_step`: vehicle_update → crash_pre_step (crush contacts, pulses,
+  chain reactions) → b3World_Step → landscape hits → crash_post_step (boards,
+  bollards, poses, settling).
+- The contact solves against the velocity the car would have at the end of the
+  tick (`step_force`, `step_torque` and gravity), so it cancels no steering or drive.
+- Registration is cheaper than before because it creates no bodies.
+- tests/test_crash.c covers the targets, momentum, rest, reset, tunnelling at
+  80 m/s and a pile-up twice, and once more after a reset in the middle of it.
+- test_damage.c: the post of the force-preservation scene moved from z = 40 to
+  36.6. The tail used to pass it by millimetres and only Box3D's contact margin
+  counted that as a hit.

@@ -266,6 +266,37 @@
   .reviewing :is(#virtualMirror, #vscBanner, #relativeBox, #pitMfd) { display: none !important; }
 </style>
 <link rel="stylesheet" href="session.css">
+<link rel="modulepreload" href="js/load-meter.js">
+<link rel="modulepreload" href="js/app.js">
+<link rel="modulepreload" href="js/car.js">
+<link rel="modulepreload" href="vendor/three.module.js">
+<link rel="modulepreload" href="js/ambience.js">
+<link rel="modulepreload" href="js/race-day-world.js">
+<link rel="modulepreload" href="js/effects.js">
+<link rel="modulepreload" href="js/crowd-life.js">
+<link rel="modulepreload" href="js/audio.js">
+<link rel="modulepreload" href="js/camp-life.js">
+<link rel="modulepreload" href="js/track.js">
+<link rel="modulepreload" href="js/world-colliders.js">
+<link rel="modulepreload" href="js/ai-race.js">
+<link rel="modulepreload" href="js/destruction.js">
+<link rel="modulepreload" href="js/postprocess.js">
+<link rel="modulepreload" href="js/lighting.js">
+<link rel="modulepreload" href="js/rescue.js">
+<link rel="modulepreload" href="js/crowd-mesh.js">
+<link rel="modulepreload" href="vendor/GLTFLoader.js">
+<link rel="modulepreload" href="js/combustion.js">
+<link rel="modulepreload" href="js/street-city.js">
+<link rel="modulepreload" href="js/ar01-mesh.js">
+<link rel="modulepreload" href="js/crash-audio.js">
+<link rel="modulepreload" href="js/rescue-models.js">
+<link rel="modulepreload" href="js/driver-rig.js">
+<link rel="modulepreload" href="js/crowd-audio.js">
+<link rel="modulepreload" href="js/info-boards.js">
+<link rel="modulepreload" href="js/input.js">
+<link rel="modulepreload" href="js/liveries.js">
+<link rel="modulepreload" href="js/race-engineer.js">
+<link rel="modulepreload" href="js/crumple.js">
 </head>
 <body class="loading">
 <canvas id="gl" aria-hidden="true"></canvas>
@@ -289,7 +320,7 @@
 </svg>
 <div id="splash" aria-hidden="true">
   <svg viewBox="0 0 223 40"><use href="#apexMark"/></svg>
-  <div id="loadStages"><i></i><i></i><i></i><i></i><i></i></div>
+  <div id="loadBar"><i></i></div>
 </div>
 <main id="grid">
   <header>
@@ -965,6 +996,7 @@
   </div>
   <div id="setupFooter"><button id="closeConfig">Done <kbd>I</kbd></button></div>
 </dialog>
+<script type="module" src="js/load-meter.js"></script>
 <script type="module" src="js/app.js"></script>
 </body>
 </html>

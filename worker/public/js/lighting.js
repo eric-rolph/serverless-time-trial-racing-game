@@ -755,6 +755,10 @@ ${cascade0Shadow}${cloudLine}
 \t\t\tfloat atmoSpotSharp = smoothstep( spotLight.coneCos, atmoSpotEdge, atmoSpotCos );
 \t\t\tfloat atmoSpotFocus = mix( 1.0, 0.35 + 0.85 * atmoSpotSharp, uNightDarken );
 \t\t\tdirectLight.color *= mix( 1.0, 2.75, uNightDarken ) * atmoSpotFocus;
+\t\t\t// Somebody standing a few metres in front of the lamps is lit hard but keeps their colours
+\t\t\tfloat atmoSpotE = max( directLight.color.r, directLight.color.g ) * max( dot( geometryNormal, directLight.direction ), 0.0 );
+\t\t\tfloat atmoSpotKnee = 1.6 / max( atmoSpotE, 1.6 );
+\t\t\tdirectLight.color *= mix( 1.0, atmoSpotKnee * ( 2.0 - atmoSpotKnee ), uNightDarken );
 \t\t}`;
 
     if (shader.fragmentShader.includes("#include <lights_fragment_begin>")) {
@@ -1225,6 +1229,10 @@ const PROBE_EXCLUDED_PREFIXES = [
   "Perimeter top rails",
   "Perimeter catch-fence",
   "Perimeter uprights",
+  "Stand front panels",
+  "Stand front glass",
+  "Terrace stair",
+  "Tire wall far",
   "Circuit floodlight masts",
   "Circuit marker supports",
   "Catch fence",
@@ -1252,6 +1260,12 @@ function isProbeExcluded(obj) {
 
 const PROBE_LAYER = 29;
 const REFLECT_CAR_LAYER = 28;
+// The mirrors and the wet road need the rails and similar long runs, the 128 px paint cube does not
+const PROBE_HEAVY = 40000;
+const drawnFaces = (o) => {
+  const g = o.geometry;
+  return !g ? 0 : (g.userData.faces ?? (g.index ? g.index.count : g.attributes.position?.count ?? 0) / 3) * (o.isInstancedMesh ? o.count : 1);
+};
 function enableProbeSubtree(object) {
   if (isProbeExcluded(object)) return;
   object.layers.enable(PROBE_LAYER);
@@ -1296,12 +1310,17 @@ class PaintProbe {
     this._selfWheels = [];
     this._selfWheelVis = [];
     this._hiddenCarChildren = [];
+    this._tooFine = [];
+    this._tooFineVis = [];
     dome.layers.enable(PROBE_LAYER);
     for (const child of scene.children) {
       if (child.userData.updateSurface || child.userData.updateAmbience) enableProbeSubtree(child);
     }
     scene.traverse(object => { if (object.isLight) object.layers.enable(PROBE_LAYER); });
     scene.userData.probeLayerReady = true;
+    scene.traverse((o) => {
+      if (o.isMesh && o.layers.isEnabled(REFLECT_CAR_LAYER) && !o.layers.isEnabled(PROBE_LAYER) && isProbeExcluded(o) && drawnFaces(o) > PROBE_HEAVY) this._tooFine.push(o);
+    });
     this.coats = new Set();
     this.collectReceivers(car);
     this._scanSceneReceivers(scene);
@@ -1496,6 +1515,8 @@ class PaintProbe {
       }
     }
     const prevFastShadow = WORLD_ATMO.uFastShadow.value;
+    const fine = this._tooFine, fineVis = this._tooFineVis;
+    for (let fi = 0; fi < fine.length; fi++) { fineVis[fi] = fine[fi].visible; fine[fi].visible = false; }
     try {
       // Keep Cascade-0 shadows live during PaintProbe (reuses existing shadow map, zero extra shadow pass)
       // Enable REFLECT_CAR_LAYER (28) while hiding player car/wheels so close AI rivals cast live
@@ -1544,6 +1565,7 @@ class PaintProbe {
         this._liveReady = true;
       }
     } finally {
+      for (let fi = 0; fi < fine.length; fi++) fine[fi].visible = fineVis[fi];
       WORLD_ATMO.uFastShadow.value = prevFastShadow;
       this.dome.position.copy(this.savedDome);
       if (carHasAttachedLights) {
@@ -1608,22 +1630,29 @@ function bakeCircuitLightMap(sources) {
   const invSpanX = 1.0 / spanX;
   const invSpanZ = 1.0 / spanZ;
   const accum = new Float32Array(N * N * 3);
+  const rgba = new Uint8Array(N * N * 4);
   const maxR = 26.0;
   const maxR2 = maxR * maxR;
   const dy = -14.0;
   const dy2 = dy * dy;
   const horizMax = Math.sqrt(Math.max(1.0, maxR2 - dy2));
-
-  for (let sIdx = 0; sIdx < sources.length; sIdx++) {
+  const boxOf = (src) => [
+    Math.max(0, Math.floor((src.pos.x - horizMax - minX) * invSpanX * N)),
+    Math.min(N - 1, Math.ceil((src.pos.x + horizMax - minX) * invSpanX * N)),
+    Math.max(0, Math.floor((src.pos.z - horizMax - minZ) * invSpanZ * N)),
+    Math.min(N - 1, Math.ceil((src.pos.z + horizMax - minZ) * invSpanZ * N)),
+  ];
+  const boxes = sources.map(boxOf);
+  /** Add one lamp to the texels ix0..ix1, iz0..iz1 that it reaches. */
+  const splat = (sIdx, bx0, bx1, bz0, bz1) => {
     const src = sources[sIdx];
     const sx = src.pos.x, sz = src.pos.z;
     const nx = src.normal.x, ny = src.normal.y, nz = src.normal.z;
-    const cr = src.color.r, cg = src.color.g, cb = src.color.b;
-
-    const ix0 = Math.max(0, Math.floor((sx - horizMax - minX) * invSpanX * N));
-    const ix1 = Math.min(N - 1, Math.ceil((sx + horizMax - minX) * invSpanX * N));
-    const iz0 = Math.max(0, Math.floor((sz - horizMax - minZ) * invSpanZ * N));
-    const iz1 = Math.min(N - 1, Math.ceil((sz + horizMax - minZ) * invSpanZ * N));
+    const lv = src.level;
+    const cr = src.color.r * lv, cg = src.color.g * lv, cb = src.color.b * lv;
+    const box = boxes[sIdx];
+    const ix0 = Math.max(bx0, box[0]), ix1 = Math.min(bx1, box[1]);
+    const iz0 = Math.max(bz0, box[2]), iz1 = Math.min(bz1, box[3]);
 
     for (let iz = iz0; iz <= iz1; iz++) {
       const wz = minZ + ((iz + 0.5) / N) * spanZ;
@@ -1647,24 +1676,32 @@ function bakeCircuitLightMap(sources) {
         accum[o + 2] += cb * spill;
       }
     }
-  }
-
-  const rgba = new Uint8Array(N * N * 4);
+  };
   const invEncode = 255.0 / 8.0;
-  for (let i = 0; i < N * N; i++) {
-    const o3 = i * 3;
-    const o4 = i * 4;
-    rgba[o4] = Math.min(255, Math.round(accum[o3] * invEncode));
-    rgba[o4 + 1] = Math.min(255, Math.round(accum[o3 + 1] * invEncode));
-    rgba[o4 + 2] = Math.min(255, Math.round(accum[o3 + 2] * invEncode));
-    rgba[o4 + 3] = 255;
-  }
+  const fill = (x0, x1, z0, z1) => {
+    for (let iz = z0; iz <= z1; iz++) accum.fill(0, (iz * N + x0) * 3, (iz * N + x1 + 1) * 3);
+    for (let s = 0; s < sources.length; s++) if (sources[s].level > 0) splat(s, x0, x1, z0, z1);
+    for (let iz = z0; iz <= z1; iz++) for (let ix = x0; ix <= x1; ix++) {
+      const o3 = (iz * N + ix) * 3;
+      const o4 = (iz * N + ix) * 4;
+      rgba[o4] = Math.min(255, Math.round(accum[o3] * invEncode));
+      rgba[o4 + 1] = Math.min(255, Math.round(accum[o3 + 1] * invEncode));
+      rgba[o4 + 2] = Math.min(255, Math.round(accum[o3 + 2] * invEncode));
+      rgba[o4 + 3] = 255;
+    }
+  };
+  fill(0, N - 1, 0, N - 1);
   const tex = new THREE.DataTexture(rgba, N, N, THREE.RGBAFormat, THREE.UnsignedByteType);
   tex.minFilter = tex.magFilter = THREE.LinearFilter;
   tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
   tex.generateMipmaps = false;
   tex.needsUpdate = true;
-  return { tex, minX, minZ, invSpanX, invSpanZ, owned: true };
+  /** Work out again what lies under one mast whose lamp changed. */
+  const relight = (sIdx) => {
+    fill(...boxes[sIdx]);
+    tex.needsUpdate = true;
+  };
+  return { tex, minX, minZ, invSpanX, invSpanZ, owned: true, relight };
 }
 
 // Bake diffuse irradiance from the panel positions and normals into each
@@ -1673,8 +1710,9 @@ function bakeCircuitLightMap(sources) {
 function bakeCircuitLight(scene, trackMats, sources, strength) {
   const {asphaltMat, grassMat, kerbMat} = trackMats;
   const receivers = new Set([asphaltMat, grassMat, kerbMat].filter(m => m?.isMeshStandardMaterial));
-  if (!receivers.size) return;
+  if (!receivers.size) return null;
   const point = new THREE.Vector3(), ray = new THREE.Vector3();
+  const reach = sources.map(() => []); // per mast: the vertices it lights, one list per mesh
   scene.traverse(mesh => {
     if (!mesh.isMesh || !receivers.has(mesh.material)) return;
     const geometry = mesh.geometry;
@@ -1682,17 +1720,21 @@ function bakeCircuitLight(scene, trackMats, sources, strength) {
     mesh.updateWorldMatrix(true, false);
     const vertices = geometry.getAttribute("position");
     const rgb = new Uint8Array(vertices.count * 3);
-    for (let i = 0; i < vertices.count; ++i) {
+    const lit = sources.map(() => []);
+    const shade = (i, note) => {
       point.fromBufferAttribute(vertices, i).applyMatrix4(mesh.matrixWorld);
       let r = 0, g = 0, b = 0;
-      for (const source of sources) {
+      for (let s = 0; s < sources.length; s++) {
+        const source = sources[s];
         ray.subVectors(point, source.pos);
         const d2 = ray.lengthSq();
         if (ray.y >= 0 || d2 >= 28*28) continue;
+        if (note) lit[s].push(i);
+        else if (source.level <= 0) continue;
         const inv = 1 / Math.sqrt(d2);
         const beam = THREE.MathUtils.smoothstep(ray.dot(source.normal)*inv, 0.56, 0.96);
         const falloff = 1 - d2/(28*28);
-        const spill = beam * (-ray.y * inv) * falloff*falloff * 2850 / (100 + d2);
+        const spill = source.level * beam * (-ray.y * inv) * falloff*falloff * 2850 / (100 + d2);
         r += source.color.r * spill;
         g += source.color.g * spill;
         b += source.color.b * spill;
@@ -1700,9 +1742,24 @@ function bakeCircuitLight(scene, trackMats, sources, strength) {
       rgb[i*3] = Math.min(255, Math.round(32*r));
       rgb[i*3+1] = Math.min(255, Math.round(32*g));
       rgb[i*3+2] = Math.min(255, Math.round(32*b));
-    }
-    geometry.setAttribute("apexPoleRGB", new THREE.BufferAttribute(rgb, 3, true));
+    };
+    for (let i = 0; i < vertices.count; ++i) shade(i, true);
+    const attribute = new THREE.BufferAttribute(rgb, 3, true);
+    geometry.setAttribute("apexPoleRGB", attribute);
+    lit.forEach((list, s) => { if (list.length) reach[s].push({ list: Uint32Array.from(list), shade, attribute }); });
   });
+  const relight = (s) => {
+    for (const { list, shade, attribute } of reach[s]) {
+      for (let k = 0; k < list.length; k++) shade(list[k], false);
+      // the lap closes on itself: send the stretches on either side of a long gap by themselves
+      let from = 0;
+      for (let k = 1; k <= list.length; k++) if (k === list.length || list[k] - list[k - 1] > 4000) {
+        attribute.addUpdateRange(list[from] * 3, (list[k - 1] - list[from] + 1) * 3);
+        from = k;
+      }
+      attribute.needsUpdate = true;
+    }
+  };
 
   for (const mat of receivers) {
     const compile = mat.onBeforeCompile, key = mat.customProgramCacheKey();
@@ -1727,6 +1784,7 @@ function bakeCircuitLight(scene, trackMats, sources, strength) {
           reflectedLight.directDiffuse += vApexPole${diffScale} * material.diffuseColor * RECIPROCAL_PI;${specLift}`);
     };
   }
+  return relight;
 }
 
 export class Lighting {
@@ -1859,6 +1917,10 @@ export class Lighting {
     car.add(highBeam);
     car.add(highBeam.target);
     this.heads.push(highBeam);
+    this._headHomes = this.heads.map((h) => ({ pos: h.position.clone(), target: h.target.position.clone() }));
+    this._workOn = false;
+    this._workT = 0; // seconds since the lamps were handed over
+    this._workLast = 0;
 
     // Tag hero car subtree onto HERO_SHADOW_LAYER (27) without altering default layer 0
     car.traverse((o) => { o.layers.enable(HERO_SHADOW_LAYER); });
@@ -1906,6 +1968,7 @@ export class Lighting {
     this._buildSky();
     if (track) this._buildPoles();
     this._applyShadowFlags();
+    this._drawOnce();
     this._tagProbeLayer();
 
     if (!(scene.background instanceof THREE.Color)) scene.background = new THREE.Color();
@@ -1950,6 +2013,7 @@ export class Lighting {
   /** Register additional reflective car/wheel/AI-rival groups to receive live PaintProbe IBL. */
   registerProbeReceivers(root) {
     if (!root) return;
+    this._drawOnce(root);
     this._probe?.collectReceivers(root);
   }
 
@@ -2066,6 +2130,96 @@ export class Lighting {
       this._envCache.set(envId, rt);
       this.scene.environment = rt.texture;
     }
+  }
+
+  /**
+   * Ask the driver for every program the scene needs without drawing, so that it builds them side by
+   * side. Yields after every few new ones: the driver reads them on the thread that also shows the
+   * page, which would stand still for seconds otherwise.
+   * The reflection map on the paint has two sizes (256 px parked, 128 px driving) and each has its
+   * own programs. So have the casters in the shadow maps, and the mountains when clouds cover them.
+   * `toScreen`: the scene goes straight to the screen, without post effects, which takes a set of its own.
+   */
+  *queuePrograms(cam, roots = [this.scene], toScreen = false, batch = 6) {
+    const r = this.renderer, scene = this.scene, target = this._envCache?.values().next().value ?? this._autoEnvRT;
+    if (!r?.compile || !this._pmrem || !target) return;
+    const probe = (this._probe ??= new PaintProbe(scene, this.car, this.dome)), lights = [], pairs = new Map();
+    scene.traverseVisible((o) => { if (o.isLight) lights.push(o); });
+    const pair = (o, m) => { // what the engine tells two programs of one material apart by
+      const g = o.geometry, a = g?.attributes ?? {};
+      return [m.uuid, m.side, !!m.map, m.alphaTest, !!o.isInstancedMesh, !!o.instanceColor, !!o.isBatchedMesh, !!o.isSkinnedMesh, !!a.tangent, a.color?.itemSize, a.uv1 ? 1 : 0, g?.morphAttributes?.position?.length].join();
+    };
+    const collect = (o) => {
+      if (!(o.isMesh || o.isPoints || o.isLine || o.isSprite) || !o.material) return;
+      for (const m of Array.isArray(o.material) ? o.material : [o.material]) {
+        const key = pair(o, m);
+        if (pairs.has(key)) continue;
+        pairs.set(key, [o, m]);
+        if (o.userData.setCloudCover) pairs.set(key + "clouds", [o, m, m.blending === THREE.NormalBlending ? THREE.CustomBlending : THREE.NormalBlending]);
+      }
+    };
+    for (const root of roots) root.traverse(collect);
+    const ask = (object, material, view, blending = material.blending) => {
+      const { material: own, children } = object, blend = material.blending;
+      object.material = material; object.children = []; material.blending = blending;
+      try { r.compile(object, view, scene); } finally { object.material = own; object.children = children; material.blending = blend; }
+    };
+    const quietly = (work, onScreen = false) => {
+      const tone = r.toneMapping, was = r.getRenderTarget(), worn = probe._appliedTex, fog = scene.fog;
+      scene.traverseVisible = (visit) => lights.forEach(visit); // the engine looks for the lights again for every single object
+      try {
+        r.toneMapping = onScreen ? THREE.ACESFilmicToneMapping : THREE.NoToneMapping;
+        r.setRenderTarget(onScreen ? null : target);
+        work();
+      } finally {
+        delete scene.traverseVisible;
+        scene.fog = fog;
+        probe.applyTexture(worn);
+        r.setRenderTarget(was);
+        r.toneMapping = tone;
+      }
+    };
+    for (const [size, onScreen] of [[256, false], [128, false], [256, true], [128, true]]) {
+      if (onScreen && !toScreen) continue;
+      const map = Object.assign(new THREE.Texture({ width: size * 3, height: size * 4 }), { mapping: THREE.CubeUVReflectionMapping });
+      const todo = [...pairs.values()].filter(([, m]) => size === 256 || probe.coats.has(m));
+      for (let k = 0; k < todo.length;) {
+        quietly(() => {
+          probe.applyTexture(map);
+          for (const enough = r.info.programs.length + batch; k < todo.length && r.info.programs.length < enough; k++) ask(todo[k][0], todo[k][1], cam, todo[k][2]);
+        }, onScreen);
+        yield;
+      }
+    }
+    // A pass over the casters that asks instead of drawing: only the engine knows which depth material each of them gets
+    const shadows = r.shadowMap, draw = r.renderBufferDirect, auto = shadows.autoUpdate, pending = shadows.needsUpdate;
+    const suns = [this.sun, this.sunFar].filter(Boolean), asked = new Set(), culled = [], hidden = [];
+    quietly(() => {
+      try {
+        scene.fog = null;
+        scene.traverse((o) => { // also what is hidden or outside the light's box at this moment
+          if (o.isLight) return;
+          if (o.frustumCulled) { culled.push(o); o.frustumCulled = false; }
+          if (!o.visible) { hidden.push(o); o.visible = true; }
+        });
+        r.renderBufferDirect = (view, _, geometry, material, object) => {
+          const key = pair(object, material);
+          if (!asked.has(key)) { asked.add(key); ask(object, material, view); }
+        };
+        shadows.autoUpdate = shadows.needsUpdate = true;
+        for (const s of suns) s.shadow.needsUpdate = true;
+        shadows.render(suns, scene, cam);
+      } catch {
+        // Nothing is lost: what was not asked for here is built when it is first drawn
+      } finally {
+        for (const o of culled) o.frustumCulled = true;
+        for (const o of hidden) o.visible = false;
+        r.renderBufferDirect = draw;
+        shadows.autoUpdate = auto; shadows.needsUpdate = pending;
+        for (const s of suns) s.shadow.needsUpdate = true;
+      }
+    });
+    yield;
   }
 
   /**
@@ -2484,7 +2638,7 @@ export class Lighting {
       // Set the source just in front of the panel, clear of its housing.
       const normal = panelNormal.clone().transformDirection(m);
       pos.addScaledVector(normal, .38);
-      this._poleLampPos.push({pos, color, normal, distance:Infinity});
+      this._poleLampPos.push({pos, color, normal, distance:Infinity, level:1, down:false, lamp:1});
       halos.setMatrixAt(i, m.setPosition(pos));
       halos.setColorAt(i,color);
 
@@ -2501,8 +2655,12 @@ export class Lighting {
     if (floodCones.instanceColor) floodCones.instanceColor.needsUpdate = true;
     floodCones.computeBoundingSphere();
 
-    bakeCircuitLight(this.scene, this.trackMats, this._poleLampPos, mat.uniforms.strength);
+    this._relightRoad = bakeCircuitLight(this.scene, this.trackMats, this._poleLampPos, mat.uniforms.strength);
     const bakedMap = bakeCircuitLightMap(this._poleLampPos);
+    this._relightMap = bakedMap.relight ?? null;
+    // Every lamp has its own brightness (1 lit, 0 dead) on the panels: a falling mast flickers and dies there
+    this._lampAttr = faces.geometry.getAttribute("aLamp") ?? null;
+    this._lampVersion = this._lampAttr?.version ?? 0;
     if (this._circuitLightMap && this._circuitLightMap !== bakedMap.tex) this._circuitLightMap.dispose();
     this._circuitLightMap = bakedMap.owned ? bakedMap.tex : null;
     WORLD_ATMO.uCircuitLightMap.value = bakedMap.tex;
@@ -2517,8 +2675,43 @@ export class Lighting {
     }
   }
 
+  /**
+   * Switch the light of one floodlight mast off (down) or on again: its pool on the road, the grass and everything
+   * beside it, and its share of the two moving lamps. `index` = the mast's place in "Circuit floodlights", which is
+   * `variant` of its "floodlight" item and `site` in what breakObject returns. No light and no material is added or
+   * taken away. Masts whose lamp dies on the panel itself (aLamp) are followed without a call.
+   */
+  setMastDown(index, down = true) {
+    const source = this._poleLampPos[index];
+    if (!source || source.down === !!down) return false;
+    source.down = !!down;
+    this._setLampLevel(index);
+    return true;
+  }
+
+  _setLampLevel(index) {
+    const source = this._poleLampPos[index], level = source.down ? 0 : source.lamp;
+    if (level === source.level) return;
+    source.level = level;
+    this._relightRoad?.(index);
+    this._relightMap?.(index);
+  }
+
+  _followLamps() {
+    const lamps = this._lampAttr;
+    if (!lamps || lamps.version === this._lampVersion) return;
+    this._lampVersion = lamps.version;
+    for (let i = 0; i < this._poleLampPos.length; i++) {
+      const source = this._poleLampPos[i], v = THREE.MathUtils.clamp(Math.round(lamps.getX(i) * 8) / 8, 0, 1);
+      if (v === source.lamp) continue;
+      source.lamp = v;
+      this._setLampLevel(i);
+    }
+  }
+
   _lightPoles(p, brightness) {
     if (!this.halos) return;
+    this._followLamps();
     this.poleHeadMat.emissiveIntensity = brightness * 6.8;
     this.halos.material.uniforms.strength.value = brightness;
     this.halos.visible = brightness > .02;
@@ -2533,6 +2726,7 @@ export class Lighting {
 
     let first, second, third;
     for (const source of this._poleLampPos) {
+      if (source.level <= 0) continue;
       source.distance = source.pos.distanceTo(p);
       if (!first || source.distance < first.distance) {
         third = second; second = first; first = source;
@@ -2545,20 +2739,33 @@ export class Lighting {
     if (first) {
       WORLD_ATMO.uNearestPolePos.value.copy(first.pos);
       WORLD_ATMO.uNearestPoleColor.value.copy(first.color);
-      WORLD_ATMO.uNearestPoleInt.value = brightness * (1.0 - THREE.MathUtils.smoothstep(first.distance, 18, 48));
+      WORLD_ATMO.uNearestPoleInt.value = brightness * first.level * (1.0 - THREE.MathUtils.smoothstep(first.distance, 18, 48));
     } else {
       WORLD_ATMO.uNearestPoleInt.value = 0;
     }
     // Fade before swapping a light slot between adjacent roads at hairpins.
     for (let i = 0; i < this._poleLights.length; ++i) {
       const lamp = this._poleLights[i], source = i === 0 ? first : second;
+      if (!source) { lamp.intensity = 0; continue; }
       lamp.position.copy(source.pos);
       lamp.color.copy(source.color);
       const d = source.distance;
       const range = 1 - THREE.MathUtils.smoothstep(d, 14, 30);
       const swap = third ? THREE.MathUtils.smoothstep(third.distance - d, 0, 12) : 1;
-      lamp.intensity = 175 * brightness * (1.0 - 0.35 * this.wetness) * range * swap;
+      lamp.intensity = 175 * source.level * brightness * (1.0 - 0.35 * this.wetness) * range * swap;
     }
+  }
+
+  /**
+   * three.js draws every see-through two-sided mesh twice, back faces first, and looks its program up again both times.
+   * Painted lines, verges, fences, shadows on the ground and panes gain nothing from that.
+   */
+  _drawOnce(root = this.scene) {
+    root.traverse((o) => {
+      for (const m of Array.isArray(o.material) ? o.material : o.material ? [o.material] : []) {
+        if (m.transparent && m.side === THREE.DoubleSide) m.forceSinglePass = true;
+      }
+    });
   }
 
   _applyShadowFlags() {
@@ -2619,6 +2826,7 @@ export class Lighting {
   }
 
   _syncPaintProbe(parked, envId, idle = false, timeSec = Infinity, deferFilter = false) {
+    if (this.holdProbe) return;
     if (!this._pmrem || this._probeFailed) {
       this._probe?.apply(false);
       return;
@@ -2673,6 +2881,28 @@ export class Lighting {
 
   _mix(k) {
     return this._c1.set(this._A[k]).lerp(this._c2.set(this._B[k]), this._u);
+  }
+
+  /**
+   * A wreck with a crew around it: the car's own lamps go out and a floodlight on a mast takes over, two lamps at
+   * `from` shining on `at` (world). Call it with nothing to give the car its lamps back. The three SpotLights are
+   * moved and never hidden, because another number of lights recompiles every material in the game.
+   */
+  setWorkLight(from = null, at = null) {
+    const on = !!(from && at);
+    if (!on && !this._workOn) return;
+    const parent = on ? this.scene : this.car;
+    for (let i = 0; i < this.heads.length; i++) {
+      const h = this.heads[i], home = this._headHomes[i];
+      if (h.parent !== parent) { parent.add(h); parent.add(h.target); }
+      h.position.copy(on ? from : home.pos);
+      h.target.position.copy(on ? at : home.target);
+      if (on && i < 2) h.position.x += i ? 0.5 : -0.5;
+      h.updateMatrixWorld();
+      h.target.updateMatrixWorld();
+    }
+    if (on && !this._workOn) this._workT = 0;
+    this._workOn = on;
   }
 
   /**
@@ -3030,8 +3260,14 @@ export class Lighting {
     // shader recompiles when toggling night/wet/day); modulate intensity only.
     const headLevel = this._f("head");
     this.headlights = headLevel;
-    this.car?.userData?.setHeadlights?.(headLevel);
-    if (this.heads.length >= 3) {
+    this._workT += Math.min(0.1, Math.max(0, t - this._workLast));
+    this._workLast = t;
+    this.car?.userData?.setHeadlights?.(this._workOn ? 0 : headLevel);
+    if (this._workOn) {
+      const flood = headLevel * 34 * Math.min(1, Math.max(0, (this._workT - 0.5) / 0.9)); // the lamps take a moment to warm up
+      this.heads[0].intensity = this.heads[1].intensity = flood;
+      this.heads[2].intensity = 0;
+    } else if (this.heads.length >= 3) {
       this.heads[0].intensity = headLevel * 95; // wide left low-beam (boosted & sharpened in shader at night)
       this.heads[1].intensity = headLevel * 95; // wide right low-beam (boosted & sharpened in shader at night)
       this.heads[2].intensity = headLevel * 195; // focused shadow-casting center high-beam
@@ -3043,7 +3279,7 @@ export class Lighting {
     this._headPos.set(0, 0.50, 1.82).applyQuaternion(this.car.quaternion).add(p);
     WORLD_ATMO.uHeadlightPos.value.copy(this._headPos);
     WORLD_ATMO.uHeadlightDir.value.copy(this._headDir);
-    WORLD_ATMO.uHeadlightInt.value = headLevel;
+    WORLD_ATMO.uHeadlightInt.value = this._workOn ? 0 : headLevel;
 
     // ---- Emissive gantry / trackside glow materials (preserve per-material baseEmissive hierarchy)
     const glowVal = this._f("glow");

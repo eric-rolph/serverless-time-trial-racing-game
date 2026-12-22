@@ -65,7 +65,7 @@ export async function prepareRecording(job, progress, signal) {
   }
   signal.throwIfAborted();
   if (!result) return buildRecording(job, progress, signal);
-  const { reference, frames } = result;
-  reference.tape = new ReplayTape(reference.lapTicks,reference.ticks,frames);
+  const { reference, frames, world } = result;
+  reference.tape = new ReplayTape(reference.lapTicks,reference.ticks,frames,world);
   return reference;
 }

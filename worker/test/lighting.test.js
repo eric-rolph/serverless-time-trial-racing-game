@@ -17,7 +17,7 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
-function rig(sites = [], road = null) {
+function rig(sites = [], road = null, lampPerPanel = false) {
   const scene = new THREE.Scene();
   scene.fog = new THREE.Fog(0x000000, 8, 100);
   const car = new THREE.Group();
@@ -29,6 +29,7 @@ function rig(sites = [], road = null) {
       sites.length,
     );
     panels.name = "Circuit floodlights";
+    if (lampPerPanel) panels.geometry.setAttribute("aLamp", new THREE.InstancedBufferAttribute(new Float32Array(sites.length).fill(1), 1));
     panels.position.set(0, 2, 0);
     sites.forEach((x, i) => panels.setMatrixAt(i, new THREE.Matrix4().makeTranslation(x, 0, 0)));
     scene.add(panels);
@@ -82,6 +83,94 @@ describe("circuit lighting", () => {
     lighting.update(3);
     expect(lights.every(l => !l.intensity)).toBe(true);
     expect(scene.getObjectByName("Floodlight glow").visible).toBe(false);
+  });
+
+  it("puts out the pool of a fallen mast alone and brings back exactly the same light", () => {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.Float32BufferAttribute([-200, 0, 20, 0, 0, 20, 200, 0, 20], 3));
+    const { scene, car, lighting } = rig([-200, 0, 200], new THREE.Mesh(geo, new THREE.MeshPhysicalMaterial()));
+    lighting.override = "night";
+    lighting.update(1);
+    const road = geo.getAttribute("apexPoleRGB"), map = WORLD_ATMO.uCircuitLightMap.value, texels = map.image.data;
+    const roadLit = [...road.array], mapLit = [...texels];
+    const census = () => { let lights = 0; const mats = new Set(); scene.traverse((o) => { if (o.isLight) lights++; if (o.material) mats.add(o.material); }); return `${lights} ${mats.size}`; };
+    const had = census(), lamp = scene.children.find((o) => o.isPointLight);
+    expect(lamp.intensity).toBeGreaterThan(0);
+
+    const uploads = map.version;
+    expect(lighting.setMastDown(1)).toBe(true);
+    expect(lighting.setMastDown(1)).toBe(false); // already down
+    expect(lighting.setMastDown(99)).toBe(false);
+    lighting.update(2);
+    expect([road.getX(0) > 0, road.getX(1), road.getX(2) > 0]).toEqual([true, 0, true]);
+    expect([...road.array.slice(0, 3), ...road.array.slice(6)]).toEqual([...roadLit.slice(0, 3), ...roadLit.slice(6)]);
+    expect(map.version).toBeGreaterThan(uploads);
+    let darker = 0, brighter = 0;
+    texels.forEach((v, i) => { if (v < mapLit[i]) darker++; else if (v > mapLit[i]) brighter++; });
+    expect(darker).toBeGreaterThan(20);
+    expect(brighter).toBe(0);
+    expect(lamp.position.distanceTo(car.position) > 100 || lamp.intensity === 0).toBe(true); // the moving lamp does not stand in for it
+    expect(WORLD_ATMO.uCircuitLightMap.value).toBe(map);
+    expect(census()).toBe(had);
+
+    expect(lighting.setMastDown(1, false)).toBe(true);
+    lighting.update(3);
+    expect([...road.array]).toEqual(roadLit);
+    expect([...texels]).toEqual(mapLit);
+    expect(lamp.intensity).toBeGreaterThan(0);
+  });
+
+  it("follows a lamp that dies on the panel without being told", () => {
+    const { scene, lighting } = rig([-200, 0], null, true);
+    const lamps = scene.getObjectByName("Circuit floodlights").geometry.getAttribute("aLamp"), texels = WORLD_ATMO.uCircuitLightMap.value.image.data;
+    lighting.override = "night";
+    lighting.update(1);
+    const lit = [...texels], sum = () => texels.reduce((a, v) => a + v, 0), all = sum();
+    lamps.setX(1, 0);
+    lamps.needsUpdate = true;
+    lighting.update(2);
+    expect(sum()).toBeLessThan(all);
+    lamps.setX(1, 1);
+    lamps.needsUpdate = true;
+    lighting.update(3);
+    expect([...texels]).toEqual(lit);
+  });
+
+  it("hands the car's lamps to the rescue crew's floodlight and back without changing the number of lights", () => {
+    const { scene, car, lighting } = rig();
+    car.position.set(10, 0, 5);
+    lighting.override = "night";
+    lighting.update(1);
+    const lamps = () => { const seen = []; scene.traverse((o) => { if (o.isSpotLight) seen.push(o); }); return seen; };
+    const shining = () => { let n = 0; scene.traverseVisible((o) => { if (o.isSpotLight) n++; }); return n; };
+    const homes = lighting.heads.map((h) => [...h.position.toArray(), ...h.target.position.toArray()]);
+    const driving = lighting.heads.map((h) => h.intensity);
+    expect(lamps()).toHaveLength(3);
+    expect(driving.every((v) => v > 0)).toBe(true);
+
+    const from = new THREE.Vector3(18, 7, 14), at = new THREE.Vector3(10, 0.6, 5);
+    lighting.setWorkLight(from, at);
+    lighting.update(1.05);
+    expect(lighting.heads[0].intensity).toBe(0); // the car's lamps are out and the mast is still warming up
+    for (let t = 1.1; t < 4; t += 0.05) lighting.update(t);
+    expect(lighting.heads[0].intensity).toBeGreaterThan(0);
+    expect(lighting.heads[0].intensity).toBeLessThan(driving[0]);
+    expect(lighting.heads[2].intensity).toBe(0);
+    expect(WORLD_ATMO.uHeadlightInt.value).toBe(0);
+    expect(lighting.headlights).toBeGreaterThan(0.5); // it is still night for everybody who asks
+    expect(lighting.heads[0].getWorldPosition(new THREE.Vector3()).distanceTo(from)).toBeLessThan(0.6);
+    expect(lighting.heads[0].target.getWorldPosition(new THREE.Vector3()).distanceTo(at)).toBeLessThan(1e-6);
+    car.visible = false; // taken away on the truck
+    expect(shining()).toBe(3);
+
+    car.visible = true;
+    lighting.setWorkLight();
+    lighting.update(4.1);
+    expect(lamps()).toHaveLength(3);
+    expect(lighting.heads.every((h) => h.parent === car && h.target.parent === car)).toBe(true);
+    expect(lighting.heads.map((h) => [...h.position.toArray(), ...h.target.position.toArray()])).toEqual(homes);
+    expect(lighting.heads.map((h) => h.intensity)).toEqual(driving);
+    expect(WORLD_ATMO.uHeadlightInt.value).toBeGreaterThan(0.5);
   });
 
   it("bakes directional light on stationary geometry and preserves surface shader hooks", () => {
@@ -178,6 +267,13 @@ describe("circuit lighting", () => {
     expect(lamps.every(l => l.visible)).toBe(true);
     expect(lamps.every(l => l.intensity === 0)).toBe(true);
     expect(geo.getAttribute("apexPoleRGB")).toBe(rgb);
+  });
+
+  it("lets three.js draw see-through two-sided meshes once, and touches nothing else", () => {
+    const paint = new THREE.MeshStandardMaterial({ transparent: true, side: THREE.DoubleSide });
+    const solid = new THREE.MeshStandardMaterial({ side: THREE.DoubleSide }), front = new THREE.MeshStandardMaterial({ transparent: true });
+    rig([], new THREE.Mesh(new THREE.PlaneGeometry(), [paint, solid, front]));
+    expect([paint, solid, front].map((m) => m.forceSinglePass)).toEqual([true, false, false]);
   });
 
   it("respects a distant batch that receives but never casts shadows", () => {
@@ -400,6 +496,12 @@ describe("circuit lighting", () => {
     };
     lighting.renderer = renderer;
     const camera = new THREE.PerspectiveCamera();
+    // Long runs of rails are for the mirrors and the wet road; the small cube of the paint is taken without them
+    const long = new THREE.PlaneGeometry(1, 1, 210, 100), railsInCube = [];
+    const rails = new THREE.Mesh(long, new THREE.MeshStandardMaterial()), gone = new THREE.Mesh(long, rails.material);
+    rails.name = "Perimeter rails"; gone.name = "Perimeter top rails"; gone.visible = false;
+    for (const mesh of [rails, gone]) { mesh.layers.enable(28); scene.add(mesh); }
+    renderer.render.mockImplementation(() => { seenLiveTone.push(renderer.toneMapping); railsInCube.push(rails.visible || gone.visible); });
 
     // 1. Parked capture() enforces NoToneMapping and restores ACESFilmicToneMapping
     lighting.override = "golden";
@@ -431,6 +533,9 @@ describe("circuit lighting", () => {
     expect(lighting._probe._ownsLivePmrem).toBe(false);
     expect(paint.envMap).toBe(lighting._probe.liveFiltered.texture);
 
+    expect(railsInCube).toEqual(new Array(6).fill(false));
+    expect([rails.visible, gone.visible]).toEqual([true, false]);
+
     // Live render failure still restores toneMapping in finally
     renderer.render.mockImplementationOnce(() => {
       seenLiveTone.push(renderer.toneMapping);
@@ -438,6 +543,7 @@ describe("circuit lighting", () => {
     });
     lighting.update(10, camera, false, false);
     expect(seenLiveTone[6]).toBe(THREE.NoToneMapping);
+    expect([rails.visible, gone.visible]).toEqual([true, false]);
     expect(renderer.toneMapping).toBe(THREE.AgXToneMapping);
   });
 

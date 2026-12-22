@@ -3,13 +3,14 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { parseTrack } from "../public/js/track.js";
 import { buildAmbience } from "../public/js/ambience.js";
 import {
-  ESCALATE, EscalatingCooldown, HeldValue, NearMissWatch, buildCrowdZones, gradeCrash, makeStandHit, probeCrowd,
+  ESCALATE, EscalatingCooldown, GRADE, HeldValue, NearMissWatch, buildCrowdZones, crowdOwner, fireChance, gradeCrash,
+  makeCrashGrade, makeStandHit, probeCrowd,
 } from "../public/js/crowd-react.js";
 
 // Which crashes reach the spectators, checked against the colliders and stands of the real circuits.
 
 const TRACKS = ["gp", "club", "week-902651"];
-const TYRES = 0, ARMCO = 1, CONCRETE = 2, TREE = 3, BOULDER = 4, FOAM = 5, BOLLARD = 6, POST = 7, MAST = 8, CAR = 9, TERRAIN = 0xffff;
+const TYRES = 0, ARMCO = 1, CONCRETE = 2, TREE = 3, BOULDER = 4, FOAM = 5, BOLLARD = 6, POST = 7, MAST = 8, CAR = 9, PANEL = 10, TERRAIN = 0xffff;
 const worlds = {};
 
 function makeCanvasStub() {
@@ -38,20 +39,24 @@ beforeAll(() => {
     const ud = buildAmbience(track).userData;
     worlds[name] = {
       track, colliders: ud.worldColliders, stands: ud.crowdStands,
-      zones: buildCrowdZones(track, ud.crowdStands, ud.raceDaySites?.fanZones),
+      zones: buildCrowdZones(track, ud.crowdStands, ud.raceDaySites?.fanZones, {
+        camps: ud.raceDaySites?.rvCamps, banks: ud.banks, rails: ud.railCrowds,
+      }),
     };
   }
 }, 60_000);
 
 afterAll(() => vi.unstubAllGlobals());
 
-const newGrade = () => ({ ignore: false, standCrash: false, smash: false, devastating: false });
+const newGrade = makeCrashGrade;
 /** Probe and grade one contact, as reactCrowdToCrash() in app.js does. */
-function crash(zones, pos, normal, kind, sev = 1.3, byPlayer = true) {
+function crash(zones, pos, normal, kind, sev = 1.3, byPlayer = true, info = null) {
   const hit = makeStandHit();
   probeCrowd(zones, pos, hit);
-  return { hit, g: gradeCrash(hit, normal, sev, kind, byPlayer, newGrade()) };
+  return { hit, g: gradeCrash(hit, normal, sev, kind, byPlayer, newGrade(), info) };
 }
+/** What app.js knows about the collider that was struck. */
+const struck = (c, broken = false, approach = 28) => ({ owner: c.owner, mass: c.mass ?? 0, broken, approach });
 
 /** [along the front, distance behind the front wall] of a point in stand `st`'s frame. */
 function local(st, x, z) {
@@ -82,19 +87,21 @@ function* contacts(c) {
 const away = (st, n) => n.x * st.fx + n.z * st.fz; // < 0: the struck face looks at the track
 
 function eachStand(fn) {
-  for (const name of TRACKS) worlds[name].zones.stands.forEach((st, i) => fn(worlds[name], st, `${name} stand ${i}`));
+  for (const name of TRACKS) {
+    worlds[name].zones.stands.filter((s) => !s.soft).forEach((st, i) => fn(worlds[name], st, `${name} stand ${i}`));
+  }
 }
-/** The stand's own front wall collider. */
-const frontWall = (w, st) => w.colliders.find((c) => {
+/** The panels that make up the stand's own front wall. */
+const frontWall = (w, st) => w.colliders.filter((c) => {
   const [a, l] = local(st, c.pos[0], c.pos[2]);
-  return c.kind === CONCRETE && Math.abs(a) < 1 && Math.abs(l) < 1 && c.half[0] > st.halfL * 0.9;
+  return c.tag === "stand_panel" && Math.abs(a) < st.halfL && Math.abs(l) < 1;
 });
 
 describe("crowd zones on the real circuits", () => {
   it("describes a main stand and corner terraces facing the track", () => {
     for (const name of TRACKS) {
       const { zones, track, stands } = worlds[name];
-      expect(zones.stands).toHaveLength(stands.length);
+      expect(zones.stands.filter((s) => !s.soft)).toHaveLength(stands.length);
       expect(zones.stands.filter((s) => s.isMain)).toHaveLength(1);
       expect(zones.stands.length).toBeGreaterThan(1);
       expect(zones.fans.length).toBeGreaterThan(0);
@@ -112,7 +119,7 @@ describe("crowd zones on the real circuits", () => {
   it("copes with a track without stands", () => {
     const zones = buildCrowdZones(null, undefined, [null, { pos: { x: 3, y: 0, z: 4 } }]);
     expect(zones.stands).toEqual([]);
-    expect(zones.fans).toEqual([{ x: 3, z: 4 }]);
+    expect(zones.fans).toMatchObject([{ x: 3, z: 4 }]);
     expect(probeCrowd(buildCrowdZones(null, null, null), { x: 0, y: 0, z: 0 }, makeStandHit())).toBe(false);
   });
 
@@ -120,14 +127,22 @@ describe("crowd zones on the real circuits", () => {
     let points = 0;
     eachStand((w, st, label) => {
       const wall = frontWall(w, st);
-      expect(wall, label).toBeDefined();
-      for (const { pos, normal } of contacts(wall)) {
-        if (away(st, normal) > -0.9) continue;
-        const { hit, g } = crash(w.zones, pos, normal, wall.kind);
-        expect(hit.near, label).toBe(true);
-        expect(hit.prox, label).toBeGreaterThan(0.5);
-        expect(g, label).toEqual({ ignore: false, standCrash: true, smash: true, devastating: true });
-        points++;
+      const covered = wall.reduce((sum, c) => sum + 2 * c.half[0], 0);
+      expect(covered / (2 * st.halfL), label).toBeGreaterThan(0.9); // no gap in front of the seats
+      for (const panel of wall) {
+        expect(panel.kind, label).toBe(PANEL);
+        for (const { pos, normal } of contacts(panel)) {
+          if (away(st, normal) > -0.9) continue;
+          for (const broken of [false, true]) {
+            const { hit, g } = crash(w.zones, pos, normal, panel.kind, 1.3, true, struck(panel, broken));
+            expect(hit.near, label).toBe(true);
+            expect(hit.prox, label).toBeGreaterThan(0.5);
+            expect(g, label).toMatchObject({
+              ignore: false, standCrash: true, smash: true, devastating: true, level: GRADE.HORROR, into: broken ? "stand" : "",
+            });
+          }
+          points++;
+        }
       }
     });
     expect(points).toBeGreaterThan(200);
@@ -137,9 +152,9 @@ describe("crowd zones on the real circuits", () => {
     // Without a stand app.js plays the fan-zone smash: no seats, no wreckage left on the wall
     const wrong = [];
     eachStand((w, st, label) => {
-      for (const { pos, normal } of contacts(frontWall(w, st))) {
+      for (const { pos, normal } of frontWall(w, st).flatMap((c) => [...contacts(c)])) {
         if (away(st, normal) > -0.9) continue;
-        const { hit } = crash(w.zones, pos, normal, CONCRETE);
+        const { hit } = crash(w.zones, pos, normal, PANEL);
         if (hit.stand !== st || hit.isMain !== st.isMain || hit.fanZone) wrong.push(`${label} at ${local(st, pos.x, pos.z)[0].toFixed(0)} m`);
       }
     });
@@ -236,6 +251,28 @@ describe("crowd zones on the real circuits", () => {
     }
   });
 
+  it("knows a car that drives into a camp or a fan zone is in among people", () => {
+    const seen = { camp: 0, fan: 0 }, wrong = [];
+    for (const name of TRACKS) {
+      const w = worlds[name];
+      for (const c of w.colliders) {
+        const who = crowdOwner(c.owner);
+        if (who !== "camp" && who !== "fan") continue;
+        for (const { pos, normal } of contacts(c)) {
+          const slow = crash(w.zones, pos, normal, c.kind, 0.1, true, struck(c, false, 2)).g;
+          const { hit, g } = crash(w.zones, pos, normal, c.kind, 0.35, true, struck(c, true, 16));
+          if (slow.into !== "" || g.into !== who || !g.standCrash || g.level !== GRADE.HORROR || g.smash) {
+            wrong.push(`${name} ${c.tag} ${c.owner}: slow "${slow.into}", fast "${g.into}" level ${g.level}`);
+          }
+          if (hit.near) seen[who]++;
+        }
+      }
+    }
+    expect([...new Set(wrong)]).toEqual([]);
+    expect(seen.camp).toBeGreaterThan(200);
+    expect(seen.fan).toBeGreaterThan(200);
+  });
+
   it("does not mistake the sponsor sign in front of a corner terrace for its wall", () => {
     let signs = 0;
     eachStand((w, st, label) => {
@@ -247,7 +284,7 @@ describe("crowd zones on the real circuits", () => {
         for (const { pos, normal } of contacts(c)) {
           const { hit, g } = crash(w.zones, pos, normal, c.kind, 1.5);
           expect(hit.near, label).toBe(true); // it really does stand there
-          expect(g, label).toEqual({ ignore: true, standCrash: false, smash: false, devastating: false });
+          expect(g, label).toMatchObject({ ignore: true, standCrash: false, smash: false, devastating: false });
         }
       }
     });
@@ -306,9 +343,9 @@ describe("gradeCrash", () => {
     const o = { hit: near, normal: toTrack, sev: 1.3, kind: CONCRETE, byPlayer: true, ...over };
     return gradeCrash(o.hit, o.normal, o.sev, o.kind, o.byPlayer, newGrade());
   };
-  const NOTHING = { ignore: true, standCrash: false, smash: false, devastating: false };
-  const HEARD = { ignore: false, standCrash: false, smash: false, devastating: false };
-  const FULL = { ignore: false, standCrash: true, smash: true, devastating: true };
+  const NOTHING = { ignore: true, standCrash: false, smash: false, devastating: false, level: GRADE.NOTHING, into: "" };
+  const HEARD = { ignore: false, standCrash: false, smash: false, devastating: false, level: GRADE.SERIOUS, into: "" };
+  const FULL = { ignore: false, standCrash: true, smash: true, devastating: true, level: GRADE.HORROR, into: "" };
 
   it("sorts every collider kind", () => {
     for (const kind of [TYRES, ARMCO, CONCRETE]) expect(grade({ kind }), kind).toEqual(FULL);
@@ -319,11 +356,12 @@ describe("gradeCrash", () => {
   it("scales with severity and leaves the smashing to the player's own car", () => {
     expect(grade({ sev: 0.29 })).toEqual(NOTHING);
     expect(grade({ sev: NaN })).toEqual(NOTHING);
-    expect(grade({ sev: 0.3 })).toEqual({ ...FULL, smash: false, devastating: false });
-    expect(grade({ sev: 0.5 })).toEqual({ ...FULL, devastating: false });
-    expect(grade({ sev: 1.04 })).toEqual({ ...FULL, devastating: false });
+    expect(grade({ sev: 0.3 })).toEqual({ ...FULL, smash: false, devastating: false, level: GRADE.TAP });
+    expect(grade({ sev: 0.5 })).toEqual({ ...FULL, devastating: false, level: GRADE.HARD });
+    expect(grade({ sev: 0.8 })).toEqual({ ...FULL, devastating: false, level: GRADE.SERIOUS });
+    expect(grade({ sev: 1.04 })).toEqual({ ...FULL, devastating: false, level: GRADE.SERIOUS });
     expect(grade({ sev: 1.05 })).toEqual(FULL);
-    expect(grade({ byPlayer: false })).toEqual({ ...FULL, smash: false, devastating: false });
+    expect(grade({ byPlayer: false })).toEqual({ ...FULL, smash: false, devastating: false, level: GRADE.SERIOUS });
   });
 
   it("needs a barrier face that looks back at the track", () => {
@@ -341,6 +379,103 @@ describe("gradeCrash", () => {
     const out = gradeCrash(near, toTrack, 1.3, CONCRETE, true, newGrade());
     expect(gradeCrash(makeStandHit(), toTrack, 0.1, FOAM, true, out)).toBe(out);
     expect(out).toEqual(NOTHING);
+    gradeCrash(makeStandHit(), null, 0.9, POST, true, out, { owner: "camp:0", approach: 20, broken: true, mass: 30 });
+    expect(out.into).toBe("camp");
+    expect(gradeCrash(near, toTrack, 0.1, FOAM, true, out)).toEqual(NOTHING);
+  });
+
+  describe("driving in among people", () => {
+    const MOVABLE = 10;
+    const into = (owner, over = {}) => {
+      const o = { kind: FOAM, sev: 0.4, byPlayer: true, mass: 20, broken: true, approach: 9, hit: makeStandHit(), ...over };
+      return gradeCrash(o.hit, toTrack, o.sev, o.kind, o.byPlayer, newGrade(), { owner, ...o });
+    };
+
+    it("counts even when the car hardly felt it", () => {
+      // A folding table and an awning weigh nothing, but there is a family around them
+      for (const kind of [FOAM, POST, MOVABLE]) {
+        expect(into("camp:1", { kind, sev: 0.16 }), kind).toEqual({ ...HEARD, standCrash: true, into: "camp" });
+      }
+      expect(into("fan:0").into).toBe("fan");
+      expect(into("camp:1", { approach: 3.9, sev: 0.16 })).toEqual(NOTHING); // rolling up against it
+      expect(into("camp:1", { approach: undefined, sev: 0.16 })).toEqual(NOTHING);
+    });
+
+    it("is a disaster at speed, or when something heavy goes over", () => {
+      expect(into("camp:1", { approach: 14 }).level).toBe(GRADE.HORROR);
+      expect(into("camp:1", { approach: 13.9 }).level).toBe(GRADE.SERIOUS);
+      expect(into("camp:0", { kind: MOVABLE, mass: 6000, approach: 10 }).devastating).toBe(true);
+      expect(into("camp:0", { kind: MOVABLE, mass: 6000, approach: 10, broken: false }).devastating).toBe(false);
+      expect(into("camp:0", { kind: MOVABLE, mass: 6000, approach: 10, byPlayer: false }).devastating).toBe(false);
+    });
+
+    it("breaks seats only where there are seats", () => {
+      const panel = { kind: MOVABLE, mass: 4000, approach: 24, sev: 1.1 };
+      expect(into("stand:0", { ...panel, hit: near })).toEqual({ ...FULL, into: "stand" });
+      expect(into("rail:0", { ...panel, hit: { ...near, stand: { ...stand, soft: true } } }).smash).toBe(false);
+      expect(into("camp:0", panel).smash).toBe(false);
+    });
+
+    it("treats a stand panel that holds as the wall it is", () => {
+      const panel = { kind: MOVABLE, mass: 4000, broken: false, hit: near };
+      expect(into("stand:0", { ...panel, approach: 5, sev: 0.23 })).toEqual(NOTHING); // leaning on it
+      expect(into("stand:0", { ...panel, approach: 9, sev: 0.41 })).toMatchObject({ standCrash: true, smash: false, level: GRADE.TAP, into: "" });
+      expect(into("stand:0", { ...panel, approach: 18, sev: 0.82 })).toMatchObject({ standCrash: true, smash: true, devastating: false });
+      expect(into("stand:0", { ...panel, approach: 18, sev: 0.82, hit: makeStandHit() }).standCrash).toBe(false);
+    });
+
+    it("leaves trackside furniture that belongs to nobody alone", () => {
+      for (const owner of [undefined, null, "", "medical", "pit", "campsite:1", 3]) {
+        expect(into(owner, { approach: 40 }), String(owner)).toEqual(NOTHING);
+        expect(crowdOwner(owner)).toBe("");
+      }
+    });
+  });
+
+  it("sets fire to some of the worst crashes, not all of them", () => {
+    expect(fireChance(GRADE.SERIOUS, 1.04, "", false)).toBe(0);
+    expect(fireChance(GRADE.HORROR, 1.05, "", false)).toBeCloseTo(0.3);
+    expect(fireChance(GRADE.HORROR, 1.5, "", false)).toBeGreaterThan(0.7);
+    expect(fireChance(GRADE.HORROR, 9, "", false)).toBeLessThanOrEqual(0.85);
+    expect(fireChance(GRADE.HORROR, 0.2, "camp_chair", true)).toBe(0); // a chair at speed is horror, not fuel
+    expect(fireChance(GRADE.SERIOUS, 0.2, "grill", true)).toBeGreaterThan(0.4);
+    expect(fireChance(GRADE.SERIOUS, 0.2, "grill", false)).toBe(0); // nudged, still standing
+  });
+});
+
+describe("camps, banks and people at the rail", () => {
+  // Track along +x with its centre on z = 0; everybody on the +z side
+  const track = { center: Array.from({ length: 81 }, (_, i) => [(i - 40) * 2.5, 0, 0]), width: Array(81).fill(12) };
+  const zones = buildCrowdZones(track, null, null, {
+    camps: [{ pos: [0, 0, 26] }, { pos: [60, 0, 26] }],
+    banks: [{ base: [-40, 0, 17], sh: [0, 0, 1], out: 1, L: 30, depth: 9, rows: 6 }],
+    rails: [{ base: [-80, 0, 16], sh: [0, 0, -1], out: -1, L: 20, rows: 2 }],
+  });
+  const at = (x, z) => { const hit = makeStandHit(); probeCrowd(zones, { x, y: 0, z }, hit); return hit; };
+
+  it("knows which camp was hit, from its own side of the track only", () => {
+    expect(at(2, 22)).toMatchObject({ near: true, camp: 0, stand: null, fanZone: false });
+    expect(at(58, 30)).toMatchObject({ near: true, camp: 1 });
+    expect(at(2, -10).near).toBe(false);
+    expect(at(0, 3).near).toBe(false); // still on the tarmac
+    expect(at(30, 26).near).toBe(false); // between the two
+  });
+
+  it("treats a bank and a rail crowd as people without a wall of their own", () => {
+    const bank = at(-40, 15.5), rail = at(-80, 14.5);
+    expect(bank.stand).toMatchObject({ soft: true, fx: 0, fz: 1 });
+    expect(rail.stand).toMatchObject({ soft: true, fz: 1 });
+    // The rail in front of them is hit hard: they run, but there are no seats to break
+    const g = gradeCrash(bank, { x: 0, y: 0, z: -1 }, 1.2, ARMCO, true, newGrade());
+    expect(g).toMatchObject({ standCrash: true, smash: false, devastating: true, level: GRADE.HORROR });
+    expect(at(-40, -8).near).toBe(false);
+  });
+
+  it("copes with incomplete descriptions", () => {
+    const z = buildCrowdZones(track, null, null, { camps: [null, {}], banks: [{}], rails: undefined });
+    expect(z.stands).toEqual([]);
+    expect(z.camps).toEqual([]);
+    expect(probeCrowd({ center: [], width: [], stands: [], fans: [] }, { x: 0, y: 0, z: 0 }, makeStandHit())).toBe(false);
   });
 });
 
