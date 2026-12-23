@@ -407,13 +407,17 @@ function headTexel(k, u, v, out) {
   out[0] = Math.min(1, r); out[1] = g; out[2] = b;
 }
 
-function flagTexel(k, u, v, out) {
-  let g = 0, b = 0;
-  if (k === 0) { if ((Math.floor(u * 6) + Math.floor(v * 4)) & 1) b = 1; else g = 1; }
-  else if (k === 1) { if (v < 0.34) g = 1; else if (v < 0.67) b = 1; }
-  else if (k === 2) { if (Math.abs(v - 0.5 - (u - 0.5) * 0.8) < 0.13) b = 1; else if (v < 0.5 + (u - 0.5) * 0.8) g = 1; }
-  else { const d = Math.hypot((u - 0.42) * 1.5, v - 0.5); if (d < 0.30) b = 1; if (d < 0.22) { b = 0; g = 1; } if (v < 0.09 || v > 0.91) g = 1; }
-  out[0] = 0.92 + 0.08 * Math.sin(u * 40) * Math.sin(v * 31); out[1] = b ? 0 : g; out[2] = b;
+/**
+ * Fan flags: a team's two colours and nothing else. Three level stripes, a cross or a disc on a plain field are
+ * left out on purpose: in black, white and red they turn into political flags.
+ */
+export function flagTexel(k, u, v, out) {
+  let g = 0;
+  if (k === 0) g = (Math.floor(u * 6) + Math.floor(v * 4)) & 1;                                     // chequered
+  else if (k === 1) { const c = (u + 1.1 - Math.abs(v - 0.5) * 0.9) * 2.6; g = c - Math.floor(c) < 0.42 ? 1 : 0; } // arrows that fly with the cloth
+  else if (k === 2) { const d = v - 0.5 + (u - 0.5) * 0.8; g = Math.abs(d + 0.10) < 0.12 || Math.abs(d - 0.18) < 0.05 ? 1 : 0; } // a wide and a narrow sash
+  else if (v < 0.25 || v > 0.75) g = (Math.floor(u * 8) + Math.floor(v * 8)) & 1;                    // chequered edges
+  out[0] = 0.92 + 0.08 * Math.sin(u * 40) * Math.sin(v * 31); out[1] = g; out[2] = 0;
 }
 
 const BANNER_TEXT = ["COME ON!", "FULL THROTTLE", "WE LOVE RACING", "GO GO GO"];

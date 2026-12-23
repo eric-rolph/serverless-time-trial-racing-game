@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import * as THREE from "../public/vendor/three.module.js";
-import { CROWD_GLSL, createCrowdSystem, standAisles, standColumns } from "../public/js/crowd-mesh.js";
+import { CROWD_GLSL, createCrowdSystem, flagTexel, standAisles, standColumns } from "../public/js/crowd-mesh.js";
 
 beforeAll(() => {
   // No 2D canvas here: the banners fall back to plain cloth.
@@ -36,6 +36,23 @@ const compile = (mat) => {
 };
 
 describe("crowd-mesh", () => {
+  it("prints fan flags in two colours, never as three level stripes or a disc on a plain field", () => {
+    const at = (k, u, v) => { const o = [0, 0, 0]; flagTexel(k, u, v, o); expect(o[2]).toBe(0); return o[1]; }; // the third mask would add white
+    for (let k = 0; k < 4; k++) {
+      let first = 0, level = 0;
+      for (let y = 0; y < 32; y++) {
+        const row = Array.from({ length: 48 }, (_, x) => at(k, (x + 0.5) / 48, (y + 0.5) / 32));
+        for (const g of row) { expect(g === 0 || g === 1).toBe(true); first += g; }
+        if (row.every((g) => g === row[0])) level++;
+      }
+      expect(first / (48 * 32)).toBeGreaterThan(0.1); expect(first / (48 * 32)).toBeLessThan(0.9); // both colours are there
+      if (k < 3) expect(level).toBe(0); // no stripe runs level from edge to edge
+    }
+    let ring = 0; // the plain field of the last design has nothing in its middle
+    for (let i = 0; i < 64; i++) for (const r of [0.05, 0.12, 0.2]) ring += at(3, 0.5 + r * Math.cos(i), 0.5 + r * Math.sin(i));
+    expect(ring).toBe(0);
+  });
+
   it("fills stands on the seat grid of the layout contract and leaves the stairs free", () => {
     const { crowd, stand, wing } = world();
     expect(standColumns(64)).toBe(98);
