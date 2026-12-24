@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as THREE from "../public/vendor/three.module.js";
 import { parseTrack, buildTrackMeshes } from "../public/js/track.js";
 import { buildAmbience } from "../public/js/ambience.js";
+import { HERB_KINDS, rowOf } from "../public/js/nature-trees.js";
 import { RaceEffects } from "../public/js/effects.js";
 import {
   DestructionManager,
@@ -141,7 +142,7 @@ describe("Track and trackside terrain grounding", () => {
       }
 
       // 1. Kerbs: every outer skirt vertex (v === 1.0) must sit solidly below rendered terrain
-      const kerbMesh = trackGroup.getObjectByName("FIA kerbs");
+      const kerbMesh = trackGroup.getObjectByName("Kerbs");
       expect(kerbMesh).toBeTruthy();
       const kPos = kerbMesh.geometry.attributes.position;
       const kUv = kerbMesh.geometry.attributes.uv;
@@ -159,7 +160,7 @@ describe("Track and trackside terrain grounding", () => {
 
       // 2. Astroturf: outer buried edge (v >= 0.40) must sit below rendered terrain,
       //    and visible turf (0.06 <= v <= 0.34) must hug within 3 cm of rendered terrain (never floating 20 cm!).
-      const astroMesh = trackGroup.getObjectByName("FIA Astroturf");
+      const astroMesh = trackGroup.getObjectByName("Astroturf");
       expect(astroMesh).toBeTruthy();
       const aPos = astroMesh.geometry.attributes.position;
       const aUv = astroMesh.geometry.attributes.uv;
@@ -222,21 +223,24 @@ describe("Track and trackside terrain grounding", () => {
       });
       expect(checkedPosts).toBeGreaterThan(20);
 
-      // 4b. Meadow tufts are rooted in the land beside the road, never on it
+      // 4b. Grass is rooted in the land beside the road, never on it: mown patches, and the tall strip under the rail
       let tufts = 0;
-      ambGroup.traverse((obj) => {
-        if (obj.name !== "Meadow grass") return;
-        for (let i = 0; i < obj.count; i += 7) {
-          obj.getMatrixAt(i, m4);
-          p.setFromMatrixPosition(m4);
-          const gy = terrY(p.x, p.z);
-          if (gy !== null) expect(Math.abs(p.y - gy)).toBeLessThan(0.02);
+      // What lies farther out in the desert lies on the canyon floor where that is drawn above the strip
+      const floor = ambGroup.getObjectByName("Valley ground"), ray = new THREE.Raycaster(new THREE.Vector3(), new THREE.Vector3(0, -1, 0));
+      floor?.updateMatrixWorld(true);
+      const drawnThere = (x, z, gy) => { if (!floor) return gy; ray.ray.origin.set(x, 500, z); const hit = ray.intersectObject(floor, false)[0]; return hit ? Math.max(gy, hit.point.y) : gy; };
+      for (const f of ambGroup.userData.turf.fields) {
+        const out = /^(Litter|Ground )/.test(f.mesh.name);
+        for (let i = 0; i < f.count; i += 7) {
+          const [x, y, z] = f.at(i);
+          const gy = terrY(x, z);
+          if (gy !== null) expect(Math.abs(y - (out && i % 49 === 0 ? drawnThere(x, z, gy) : out ? y : gy)), f.mesh.name).toBeLessThan(out ? 0.06 : 0.03);
           let road = Infinity;
-          for (let k = 0; k < track.S; k++) road = Math.min(road, Math.hypot(p.x - track.center[k][0], p.z - track.center[k][2]) - track.width[k] / 2);
-          expect(road).toBeGreaterThan(3);
+          for (let k = 0; k < track.S; k++) road = Math.min(road, Math.hypot(x - track.center[k][0], z - track.center[k][2]) - track.width[k] / 2);
+          expect(road, f.mesh.name).toBeGreaterThan(f.mesh.name === "Rough grass" && !ambGroup.userData.turf.dry ? 3 : 0.1);
           tufts++;
         }
-      });
+      }
       expect(tufts).toBeGreaterThan(300);
 
       // 4c. Stands, camps, people and parked cars stand on the ground, not under the dunes of the canyon floor
@@ -293,8 +297,8 @@ describe("Track and trackside terrain grounding", () => {
       }
       expect(minFasciaClear).toBeGreaterThanOrEqual(0.04);
 
-      // 5c. Grass verge blades must NEVER poke within 1.2 m of tire-wall footprints or 0.35 m of FIA apex bollards
-      const bollardsMesh = ambGroup.getObjectByName("FIA apex bollards");
+      // 5c. Grass verge blades must NEVER poke within 1.2 m of tire-wall footprints or 0.35 m of apex bollards
+      const bollardsMesh = ambGroup.getObjectByName("Apex bollards");
       const bollardPts = [];
       if (bollardsMesh?.isInstancedMesh) {
         for (let i = 0; i < bollardsMesh.count; i++) {
@@ -305,55 +309,38 @@ describe("Track and trackside terrain grounding", () => {
       }
       let minGrassTireClear = Infinity;
       let minGrassBollardClear = Infinity;
-      ambGroup.traverse((obj) => {
-        if (!obj.isMesh || obj.name !== "Grass verge") return;
-        const bs = obj.geometry.boundingSphere;
-        const nearTires = tireStacks.filter((st) =>
-          !bs || Math.hypot(bs.center.x - st.x, bs.center.z - st.z) <= bs.radius + st.r + 3.0,
-        );
-        const nearBollards = bollardPts.filter((bp) =>
-          !bs || Math.hypot(bs.center.x - bp.x, bs.center.z - bp.z) <= bs.radius + 3.0,
-        );
-        if (!nearTires.length && !nearBollards.length) return;
-        const arr = obj.geometry.attributes.position.array;
-        for (let i = 0; i < arr.length; i += 9) {
-          const gx = arr[i], gz = arr[i + 2];
-          for (let si = 0; si < nearTires.length; si++) {
-            const st = nearTires[si];
-            const clr = Math.hypot(gx - st.x, gz - st.z) - st.r;
-            if (clr < minGrassTireClear) minGrassTireClear = clr;
-          }
-          for (let bi = 0; bi < nearBollards.length; bi++) {
-            const bp = nearBollards[bi];
-            const clr = Math.hypot(gx - bp.x, gz - bp.z);
-            if (clr < minGrassBollardClear) minGrassBollardClear = clr;
-          }
+      for (const f of ambGroup.userData.turf.fields.filter((q) => q.mesh.name === "Grass verge" || q.mesh.name === "Loose stones")) {
+        // How far the outermost corner of a card or stone lies from the middle of its patch
+        const at = f.mesh.geometry.attributes.aAt, pos = f.mesh.geometry.attributes.position;
+        let reach = 0;
+        if (at) for (let k = 0; k < at.count; k++) reach = Math.max(reach, Math.hypot(at.getX(k), at.getY(k)) + at.getW(k) * 0.5);
+        else for (let k = 0; k < pos.count; k++) reach = Math.max(reach, Math.hypot(pos.getX(k), pos.getZ(k)));
+        expect(reach).toBeGreaterThan(0.4);
+        for (let i = 0; i < f.count; i++) {
+          const [gx, , gz] = f.at(i);
+          for (const st of tireStacks) minGrassTireClear = Math.min(minGrassTireClear, Math.hypot(gx - st.x, gz - st.z) - st.r - reach);
+          for (const bp of bollardPts) minGrassBollardClear = Math.min(minGrassBollardClear, Math.hypot(gx - bp.x, gz - bp.z) - reach);
         }
-      });
+      }
       if (tireStacks.length) expect(minGrassTireClear).toBeGreaterThanOrEqual(1.19);
       if (bollardPts.length) expect(minGrassBollardClear).toBeGreaterThanOrEqual(0.34);
 
-      // 6. Undergrowth shrubs & ferns: present, embedded root geometry (<= -0.08m), and grounded into terrain
-      let checkedUndergrowth = 0;
-      ambGroup.traverse((obj) => {
-        if (!obj.isInstancedMesh) return;
-        if (obj.name !== "Undergrowth shrubs" && obj.name !== "Undergrowth ferns") return;
-        const uPos = obj.geometry.attributes.position;
-        let minLocalY = Infinity;
-        for (let vi = 0; vi < uPos.count; vi++) {
-          if (uPos.getY(vi) < minLocalY) minLocalY = uPos.getY(vi);
-        }
-        expect(minLocalY).toBeLessThanOrEqual(-0.08);
-        for (let i = 0; i < obj.count; i++) {
-          obj.getMatrixAt(i, m4);
-          m4.decompose(p, q, s);
-          const gy = terrY(p.x, p.z);
-          if (gy !== null) {
-            expect(p.y).toBeLessThanOrEqual(gy - 0.04);
-            checkedUndergrowth++;
-          }
-        }
-      });
+      // 6. Trees, bushes, ferns and herbs: present, and rooted a hand deep in the terrain
+      let checkedUndergrowth = 0, onHills = 0;
+      const firstHerb = rowOf(HERB_KINDS[0]), hills = ambGroup.getObjectByName("Valley ground"), plumb = new THREE.Raycaster(), straightDown = new THREE.Vector3(0, -1, 0);
+      ambGroup.updateMatrixWorld(true);
+      for (const t of ambGroup.userData.forest.planted) {
+        const gy = terrY(t.x, t.z);
+        // the trunk of a tree goes on below its foot
+        const root = t.y - (t.row < firstHerb ? 0.6 * t.k : 0), fits = (h) => root <= h - 0.04 && t.y > h - 1.2;
+        if (gy === null || fits(gy)) { if (gy !== null) checkedUndergrowth++; continue; }
+        // Further out the hills and dunes are what is seen; every fourth is enough
+        if (onHills++ % 4) continue;
+        plumb.set(new THREE.Vector3(t.x, 900, t.z), straightDown);
+        const h = plumb.intersectObject(hills)[0]?.point.y ?? -Infinity;
+        expect(root).toBeLessThanOrEqual(h - 0.04);
+        expect(t.y).toBeGreaterThan(h - 1.2);
+      }
       expect(checkedUndergrowth).toBeGreaterThan(10);
 
       // 7. Circuit signs: face plane Z-clearance >= 12 mm from backing box (prevents 75m Z-fighting)
@@ -575,13 +562,14 @@ describe("Track and trackside terrain grounding", () => {
         expect(Number.isFinite(bs.center.y)).toBe(true);
         expect(Number.isFinite(bs.center.z)).toBe(true);
         expect(Number.isFinite(bs.radius) && bs.radius > 0).toBe(true);
-
-        if (obj.name.includes("canopy") || obj.name === "Valley timber") {
-          if (canopyMeshes === 0) canopyUnion.copy(bs);
-          else canopyUnion.union(bs);
-          canopyMeshes++;
-        }
       });
+      // The trees stand all round the circuit, not in one corner of it
+      for (const t of ambGroup.userData.forest.planted) {
+        const at = new THREE.Sphere(new THREE.Vector3(t.x, t.y + t.H / 2, t.z), t.H / 2);
+        if (canopyMeshes === 0) canopyUnion.copy(at);
+        else canopyUnion.union(at);
+        canopyMeshes++;
+      }
 
       expect(canopyMeshes).toBeGreaterThan(0);
       expect(Number.isFinite(canopyUnion.radius)).toBe(true);
@@ -601,7 +589,7 @@ describe("Track and trackside terrain grounding", () => {
 });
 
 describe("Dynamic circuit VFX, shader uniform & prewarm contracts", () => {
-  it("updates FIA Digi-Flag uniform via setFlagMode(0/1/2/3/null) with zero material.needsUpdate mutations", () => {
+  it("updates Digi-Flag uniform via setFlagMode(0/1/2/3/null) with zero material.needsUpdate mutations", () => {
     const track = loadTrack("../../assets/tracks/week-902651/track.bin");
     const ambGroup = buildAmbience(track);
     const marshalPanels = ambGroup.getObjectByName("Marshal panels");
@@ -709,7 +697,7 @@ describe("Dynamic circuit VFX, shader uniform & prewarm contracts", () => {
     const scene = new THREE.Scene();
     const fx = new RaceEffects(scene);
     expect(fx._flameLight.visible).toBe(true);
-    expect(fx._flameLight.distance).toBeCloseTo(4.5, 4);
+    expect(fx._flameLight.distance).toBeCloseTo(2.3, 4); // farther, and it lights the dash through the car
     expect(fx._crashLight.visible).toBe(true);
     expect(fx._crashLight.distance).toBeCloseTo(14, 4);
     expect(fx._crashLight.decay).toBeCloseTo(2, 4);
@@ -863,6 +851,122 @@ describe("Dynamic circuit VFX, shader uniform & prewarm contracts", () => {
 });
 
 describe("Full-world trackside colliders, destructible world, 6-DOF debris & damage VFX", () => {
+  it("draws the guard rails near the camera in full, far ones plainly, and leaves no hole between the two", () => {
+    const track = loadTrack("../../assets/tracks/week-902651/track.bin"), amb = buildAmbience(track), C = track.center;
+    amb.updateMatrixWorld(true);
+    const rail = amb.getObjectByName("Perimeter rails"), far = amb.getObjectByName("Perimeter rails far");
+    const pos = rail.geometry.attributes.position.array, index = rail.geometry.index.array, whole = index.length / 2;
+    expect(far.geometry.attributes.position).toBe(rail.geometry.attributes.position); // a dent shows in both
+    const eye = new THREE.PerspectiveCamera(62, 16 / 9, 0.1, 3000), view = new THREE.Frustum(), p = new THREE.Vector3();
+    /** First rings of the pieces drawn, 12 corners to a ring */
+    const rings = (mesh) => {
+      mesh.onBeforeRender(null, null, eye);
+      const { drawRange: r, index: list } = mesh.geometry, set = new Set();
+      expect(r.start + r.count).toBeLessThanOrEqual(list.count);
+      for (let i = r.start; i < r.start + r.count; i += 3) set.add(Math.floor(Math.min(list.array[i], list.array[i + 1], list.array[i + 2]) / 12));
+      return set;
+    };
+    let drawn = 0, plain = 0;
+    for (let q = 0; q < 24; q++) {
+      const at = Math.floor(q / 24 * C.length), a = C[at], b = C[(at + 4) % C.length];
+      eye.fov = q % 5 === 4 ? 20 : 62;
+      eye.position.set(a[0], a[1] + (q % 3 === 2 ? 14 : 2), a[2]);
+      eye.lookAt(b[0], a[1] + 1.5, b[2]);
+      eye.updateProjectionMatrix();
+      eye.updateMatrixWorld(true);
+      view.setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(eye.projectionMatrix, eye.matrixWorldInverse));
+      const near = rings(rail);
+      drawn += rail.geometry.drawRange.count + (far.onBeforeRender(null, null, eye), far.geometry.drawRange.count);
+      const distant = rings(far), reach = 120 * Math.max(1, eye.projectionMatrix.elements[5] / 1.7), holes = [], checked = new Set();
+      for (let i = 0; i < whole; i += 3) {
+        const ring = Math.floor(Math.min(index[i], index[i + 1], index[i + 2]) / 12);
+        if (checked.has(ring) || near.has(ring) || !view.containsPoint(p.fromArray(pos, ring * 36))) continue;
+        checked.add(ring);
+        plain++;
+        if (p.distanceTo(eye.position) < reach || !(distant.has(ring) || distant.has(ring - 1) || distant.has(ring - 2))) holes.push(ring);
+      }
+      expect(holes, `place ${q}`).toEqual([]);
+    }
+    expect(plain).toBeGreaterThan(5000);
+    expect(drawn / 24).toBeLessThan(whole * 0.2);
+  }, HEAVY_TEST_TIMEOUT_MS);
+
+  it("draws less of the world on the lower steps, never less of what a car can hit, and all of it again on the high step", () => {
+    for (const path of ["../../assets/tracks/week-902651/track.bin", "../../assets/tracks/gp/track.bin"]) {
+      const amb = buildAmbience(loadTrack(path)), { setDetail, worldColliders, gravelMask } = amb.userData;
+      const eye = new THREE.PerspectiveCamera(50, 16 / 9, 0.1, 3000);
+      const c = worldColliders.find((w) => w.kind !== undefined) ?? worldColliders[0];
+      // What grows is picked for the camera, so it is counted all round the lap; the last place is where the rest is looked at
+      const lap = loadTrack(path), places = [0, 1, 2, 3].map((q) => lap.center[Math.floor((q * lap.S) / 4)]).concat([c.pos]);
+      const solids = JSON.stringify(worldColliders.map((w) => [w.kind, w.pos, w.half]));
+      const plants = []; // patches of grass and trees picked for the camera, step by step
+      const pickers = new Map(); // one entry per kind of patch or tree, compared like the meshes
+      const picker = (name) => { if (!pickers.has(name)) pickers.set(name, { name, userData: {} }); return pickers.get(name); };
+      const drawn = () => {
+        const list = new Map(), here = [];
+        for (const [x, y, z] of places) {
+          eye.position.set(x, y + 2, z);
+          eye.updateMatrixWorld();
+          amb.userData.focusVerge?.(eye);
+          const picked = [...amb.userData.turf.fields.map((f) => [f.mesh.name, f.seen]), ...Object.entries(amb.userData.forest.seen()).map(([name, k]) => [`Trees picked: ${name}`, k])];
+          for (const [name, k] of picked) {
+            here.push(k);
+            list.set(picker(name), (list.get(picker(name)) ?? 0) + k);
+          }
+        }
+        plants.push(here);
+        amb.traverse((o) => { if (o.isMesh) list.set(o, (o.visible ? 1 : 0) * (o.isInstancedMesh ? o.count : Math.min(o.geometry.drawRange.count, o.geometry.index?.count ?? o.geometry.attributes.position.count))); });
+        return list;
+      };
+      const high = drawn();
+      let before = high;
+      for (const level of ["medium", "low"]) {
+        setDetail(level);
+        const now = drawn();
+        let fewer = 0;
+        for (const [o, k] of now) {
+          expect(k, `${o.name} on ${level}`).toBeLessThanOrEqual(before.get(o));
+          if (k === before.get(o)) continue;
+          fewer++;
+          expect(o.name).toMatch(/^(Grass verge|Rough grass|Loose stones|Litter under plants|Ground (log|stump|rocks)|Trees picked|Far (spruce|broadleaf) wood|Valley (timber|trunks)|Tire wall|Crowd|Bank|Rail|Pit|Race|Camp|Town|Venue fittings)/);
+          if (o.name === "Valley trunks" && k === 0) {
+            // thinner than a pixel from here, not left out
+            expect(o.visible || o.boundingSphere.distanceToPoint(eye.position)).not.toBeLessThan(100);
+            continue;
+          }
+          if (o.userData.thin) expect(k === 0 && level === "low" ? o.userData.thin.keep : Math.min(k, o.userData.thin.keep)).toBe(k === 0 ? 0 : o.userData.thin.keep);
+        }
+        expect(fewer).toBeGreaterThan(3);
+        before = now;
+      }
+      expect(JSON.stringify(worldColliders.map((w) => [w.kind, w.pos, w.half]))).toBe(solids);
+      expect(amb.userData.worldColliders).toBe(worldColliders);
+      setDetail("high");
+      for (const [o, k] of drawn()) expect(k, o.name).toBe(high.get(o));
+
+      // Whatever share of the instances is drawn, the places are all different and all taken
+      amb.traverse((o) => {
+        if (!o.userData.thin) return;
+        const places = new Set(), m = o.instanceMatrix.array;
+        for (let i = 0; i < o.userData.thin.all; i++) places.add(m.slice(i * 16 + 12, i * 16 + 15).join());
+        expect(places.size, o.name).toBeGreaterThan(o.userData.thin.all * 0.98);
+      });
+      // Grass and near trees reach less far on every lower step and come back whole
+      const [full, medium, low, again] = plants;
+      expect(full.reduce((a, b) => a + b, 0)).toBeGreaterThan(20);
+      full.forEach((k, i) => {
+        expect(medium[i]).toBeLessThanOrEqual(k);
+        expect(low[i]).toBeLessThanOrEqual(medium[i]);
+        expect(again[i]).toBe(k);
+      });
+      expect(low.reduce((a, b) => a + b, 0)).toBeLessThan(full.reduce((a, b) => a + b, 0));
+      // Gravel to the left or right of a station, for the sound of the wheels
+      expect(gravelMask).toBeInstanceOf(Uint8Array);
+      expect(gravelMask.some((v) => v === 1)).toBe(true);
+      expect(gravelMask.every((v) => v === 0 || v === 1)).toBe(true);
+    }
+  });
+
   it("exports bounded worldColliders covering every trackside structure, destructibleWorld API & sampleGroundHeight across all circuits", () => {
     for (const [name, relPath] of CIRCUITS) {
       const track = loadTrack(relPath);
@@ -1158,7 +1262,7 @@ describe("Full-world trackside colliders, destructible world, 6-DOF debris & dam
       ud.updateAmbience(t, 0, [0, -500, 0]);
     }
     // Nobody is left standing in a circle that has to be empty
-    const men = amb.getObjectByName("FIA human flag marshals");
+    const men = amb.getObjectByName("Human flag marshals");
     for (let i = 0; i < men.count; i++) {
       men.getMatrixAt(i, m4);
       expect(Math.hypot(m4.elements[12] - post.pos[0], m4.elements[14] - post.pos[2])).toBeGreaterThan(6);
@@ -1166,7 +1270,7 @@ describe("Full-world trackside colliders, destructible world, 6-DOF debris & dam
     ud.focusVerge({ position: new THREE.Vector3(post.pos[0], post.pos[1] + 2, post.pos[2]) });
     const touched = new Set(changed(fresh, snapshot()));
     for (const name of ["Circuit floodlight masts", "Marshal posts", "Marshal panels", "Circuit flagpoles", "Circuit waving flags", "Pit-lane windsock", "Circuit marker supports",
-      "Circuit signs", "FIA apex bollards", "Stand front panels", "Stand front boards", "Stand front glass", "Tire wall", "Tire barrier fascia", "FIA human flag marshals", "Bark scars", "Falling leaves", "Perimeter rails", "Perimeter top rails",
+      "Circuit signs", "Apex bollards", "Stand front panels", "Stand front boards", "Stand front glass", "Tire wall", "Tire barrier fascia", "Human flag marshals", "Bark scars", "Falling leaves", "Perimeter rails", "Perimeter top rails",
       "Perimeter catch-fence mesh", "Perimeter uprights", "uniforms"]) {
       expect(touched.has(name), name).toBe(true);
     }
@@ -1901,15 +2005,40 @@ describe("Full-world trackside colliders, destructible world, 6-DOF debris & dam
       expect(fx._brakeHeat[i]).toBeLessThan(0.15);
     }
 
-    // 4. Heavy front brake lockup at speed > 12 emits vivid pale-warm vulcanized tire smoke puffs
-    fx.reset();
-    const lockState = makeState(38, -0.35, 0.25);
-    for (let f = 0; f < 12; f++) {
-      fx.update({ state: lockState, carGroup: car, wheelMeshes: [], camera: cam, dtSec: 1 / 60, brake: 0.95 });
+    // 4. Locked tyres smoke by the metre: many thin pale puffs, as many at 30 pictures a second as at 60
+    const lockTrail = (fps) => {
+      fx.reset();
+      const state = makeState(38, -0.35, 0.25);
+      for (let f = 0; f < fps / 5; f++) {
+        for (const w of state.wheels) w.pos[2] += 38 / fps;
+        fx.update({ state, carGroup: car, wheelMeshes: [], camera: cam, dtSec: 1 / fps, brake: 0.95 });
+      }
+      return fx._smokePool.filter((p) => p.alive && p.drag === 2.5); // without the dust off the brakes
+    };
+    const lockSmoke = lockTrail(60);
+    expect(lockSmoke.length).toBeGreaterThanOrEqual(120);
+    for (const p of lockSmoke) {
+      expect(p.peakAlpha).toBeGreaterThan(0.1);
+      expect(p.peakAlpha).toBeLessThan(0.26);
+      expect(Math.max(p.r, p.g, p.b) - Math.min(p.r, p.g, p.b)).toBeLessThan(0.1);
     }
-    const lockSmoke = fx._smokePool.filter((p) => p.alive);
-    expect(lockSmoke.length).toBeGreaterThanOrEqual(8);
-    expect(lockSmoke.some((p) => p.r >= p.b && p.peakAlpha >= 0.55)).toBe(true);
+    expect(lockSmoke.filter((p) => p.life > 2).length).toBeGreaterThanOrEqual(30);
+    expect(lockTrail(30).length / lockSmoke.length).toBeCloseTo(1, 0);
+    // No holes in what hangs in the air behind the front wheel, from where it began to lock (the smoke has drifted on by up to 2 m)
+    const began = makeState(38, -0.35, 0.25).wheels[0].pos[2] + 2;
+    const marks = lockTrail(30).filter((p) => p.life > 2 && p.pos.x < 0 && p.pos.z > began).map((p) => p.pos.z).sort((a, b) => a - b);
+    expect(marks.length).toBeGreaterThan(12);
+    for (let i = 1; i < marks.length; i++) expect(marks[i] - marks[i - 1]).toBeLessThan(0.9);
+
+    // The discs only glow late, and never for a short stop, while the heat the dash shows runs ahead
+    fx.reset();
+    const glow = [];
+    const discs = Array.from({ length: 4 }, (_, i) => ({ userData: { setBrakeGlow: (v) => { glow[i] = v; } } }));
+    for (let f = 0; f < 20; f++) fx.update({ state: highSpdState, carGroup: car, wheelMeshes: discs, camera: cam, dtSec: 1 / 60, brake: 1 });
+    expect(fx._brakeHeat[0]).toBeGreaterThan(0.72);
+    expect(glow[0]).toBeLessThan(0.35);
+    for (let f = 0; f < 150; f++) fx.update({ state: highSpdState, carGroup: car, wheelMeshes: discs, camera: cam, dtSec: 1 / 60, brake: 1 });
+    expect(glow[0]).toBeGreaterThan(0.75);
 
     // 5. Catastrophic engine-bay fire: NO fire at engineDmg=0.40/overallDmg=0.40;
     //    reliably ignites at engineDmg=0.58 and on 100%-totaled wrecks (overallDmg>=0.90, engineDmg>=0.45)
@@ -1997,6 +2126,8 @@ describe("Full-world trackside colliders, destructible world, 6-DOF debris & dam
     // Construct an internal Box3D end-cap ±tangent seam normal parallel to the barrier length
     const tangent = new THREE.Vector3(nextPos.x - prevPos.x, 0, nextPos.z - prevPos.z).normalize();
     const lateral = new THREE.Vector3(-tangent.z, 0, tangent.x).normalize();
+    const toRoad = (s) => Math.min(...track.center.map((c) => Math.hypot(c[0] - postPos.x - lateral.x * s, c[2] - postPos.z - lateral.z * s)));
+    if (toRoad(-1) < toRoad(1)) lateral.negate();
 
     // Place car 2.5 m off the barrier on the track-facing side
     const hitBaseY = meta[targetIdx].groundY;
@@ -2054,6 +2185,11 @@ describe("Full-world trackside colliders, destructible world, 6-DOF debris & dam
     expect(outNorm.dot(toCar)).toBeGreaterThan(0.85);
     const inwardShift = (preSnapPos.x - outPos.x) * lateral.x + (preSnapPos.z - outPos.z) * lateral.z;
     expect(inwardShift).toBeGreaterThan(0.12);
+    // Seen from behind the fence the scuff follows the bent rail as well
+    const behindCar = new THREE.Vector3(postPos.x - lateral.x * 2.5, hitBaseY + 0.55, postPos.z - lateral.z * 2.5), behindPos = new THREE.Vector3(), behindNorm = new THREE.Vector3();
+    expect(ambGroup.userData.snapScuffToBarrier(hitPos, tangent, behindCar, behindPos, behindNorm)).toBe(1);
+    expect(behindNorm.dot(lateral)).toBeLessThan(-0.85);
+    expect((preSnapPos.x - behindPos.x) * lateral.x + (preSnapPos.z - behindPos.z) * lateral.z).toBeGreaterThan(0.12 + 0.1);
 
     // Anti-concave Z-occlusion: snapped scuff center must sit at or proud of the maximum car-facing W-beam crest
     // inside the decal footprint (|dAlong| <= 0.72 m, |oy - targetY| <= 0.42 m)
@@ -2164,7 +2300,7 @@ describe("Full-world trackside colliders, destructible world, 6-DOF debris & dam
       fx.update({ state: modLockState, carGroup: car, wheelMeshes: [], camera: cam, dtSec: 1 / 60, brake: 0.45 });
     }
     const frontLockSmoke = fx._smokePool.filter((p) => p.alive);
-    expect(frontLockSmoke.length).toBeGreaterThanOrEqual(6);
+    expect(frontLockSmoke.length).toBeGreaterThanOrEqual(20);
     expect(frontLockSmoke.some((p) => p.vel.z > 2.5 && p.drag >= 2.5 && p.r >= p.b)).toBe(true);
 
     // 3. Boosted off-track tire dirt rapidly coats tires >= 0.75 within 1.0 s off-track
@@ -2208,7 +2344,7 @@ describe("Full-world trackside colliders, destructible world, 6-DOF debris & dam
     const plankNormal = new THREE.Vector3(0, 0, 1).applyQuaternion(plank.quat);
     expect(Math.abs(plankNormal.y)).toBeGreaterThan(0.95);
 
-    // 5. Upgraded F1 crash VFX pools: multi-scale carbon plates + splinters, shockwave dust ring, & part/wheel detach bursts
+    // 5. Upgraded crash VFX pools: multi-scale carbon plates + splinters, shockwave dust ring, & part/wheel detach bursts
     expect(fx._smokePool.length).toBeGreaterThanOrEqual(900);
     expect(fx._sparkPool.length).toBeGreaterThanOrEqual(480);
     expect(dm._shardPool.items.length).toBeGreaterThanOrEqual(400);

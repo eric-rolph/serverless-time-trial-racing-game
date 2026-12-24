@@ -1,6 +1,7 @@
 import { Sim } from "./sim.js";
 import { PaceBook } from "./pace.js";
 import { guideLap } from "./guide-lap.js";
+import { packLog } from "./lap-store.js";
 import { ReplayTape } from "./replay.js";
 import { parseTrack, fnv1a64 } from "./track.js";
 
@@ -15,13 +16,33 @@ export async function buildRecording(job, progress, signal, background = false) 
   if (source === "best") return book.review(job.best, opts);
   let log = job.log;
   if (guide) {
-    if (!practice) throw new Error("Guide laps require local practice");
     log = await guideLap(await Sim.instantiate(module), track, {
       signal, wet, background, colliders: book._worldColliders(), progress: p=>progress(p*.5),
     });
     progress(.5);
   }
   return book.replay(log,fnv1a64(track.bytes),opts);
+}
+
+/** What a stored lap needs before it can be a ghost, and the lap itself packed for storing. For the worker. */
+export async function buildTrace({ module, trackBuffer, practice, wet, log, unchecked }) {
+  const book = new PaceBook("", trackBuffer, practice, wet), hash = unchecked ? 0n : fnv1a64(book.track);
+  const [{ tape, ...reference }, pack] = await Promise.all([
+    book.replay(log, hash, { module, background: true, tape: false }, unchecked), packLog(log),
+  ]);
+  return { reference, pack };
+}
+
+/** Null when this browser gives us no worker: then the caller does the same on the page. Errors are about the lap. */
+export async function traceInWorker(job) {
+  if (typeof Worker === "undefined" || !Sim.module) return null;
+  const stop = new AbortController();
+  try {
+    return await runWorker({ ...job, source: "trace", module: Sim.module }, () => {}, stop.signal);
+  } catch (error) {
+    if (error.name !== "SecurityError") throw error;
+    return null;
+  }
 }
 
 function runWorker(job, progress, signal) {

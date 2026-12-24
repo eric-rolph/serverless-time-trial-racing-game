@@ -4,6 +4,30 @@ Two kernel waves executed as ONE pass (one hash-discipline cycle). This is a
 **breaking physics change**: existing lap logs will not reproduce old times.
 It deploys together with a track rotation so the leaderboard cut is clean.
 
+## 0. Current values (December 2026)
+
+These values are in `physics/src/vehicle.c`. Where a number further down
+differs, it is history: the rules hold, the numbers belong to the 1,350 kg car.
+
+| | |
+| --- | --- |
+| Mass | 800 kg with driver, 41% on the front axle |
+| Ratios 1st to 6th, reverse | 8.6 / 6.7 / 5.4 / 4.42 / 3.62 / 2.95, 9.0 |
+| Speed at the limiter 1st to 5th | 108 / 139 / 173 / 211 / 258 km/h |
+| Top speed in 6th | 289 km/h (drag) |
+| Engine | 738 Nm at 4,200 rpm, 445 kW near 6,600 rpm, limiter 7,500 rpm |
+| Torque map | at most 300 / 355 / 480 / 610 / 715 / 800 Nm at the crank in reverse and 1st to 5th gear. In the rain 35% less in 1st, falling to nothing less in 6th |
+| Best automatic changes | up at 6,950 rpm, down at 4,300 rpm |
+| Brakes | 1,450 Nm front, 880 Nm rear per wheel. Above 80% pressure the rear gets a fifth of the rest |
+| Anti-roll bars | 23 kN/m front, 11 kN/m rear |
+| Battery | 2 MJ, 120 kW from 100 km/h, falling to 45% of that at 270 km/h. At most 260 Nm at the crank |
+
+The cap lets a driver put the throttle down in 1st and 2nd gear without
+spinning the rear wheels on a warm, dry road, and still leaves enough torque to
+slide the car on the way out of a slow corner. The battery adds torque at the
+rear wheels and takes its charge out of the rear brakes. The brake force stays
+the same, so charging never changes the balance.
+
 ## 1. Gearbox (sequential, no clutch pedal)
 
 - **6 forward gears + reverse.** Overall ratios (incl. final drive), tuned so:
@@ -248,8 +272,9 @@ progress and wedges against a wall at 79%.
    parser still rejected any flag beyond bit 0 as "reserved flag bits set" —
    every lap driven with the §1 shift bits would have failed submission.
    CONTRACTS §2 already declares bits 1/2 valid (kernel wave); this is the
-   referee catching up to the binding contract, not a new bit grant. Bits
-   3–15 remain reserved-must-be-zero.
+   referee catching up to the binding contract, not a new bit grant. Bits 3
+   and 4 (wing and battery) followed in December 2026, bits 5–15 remain
+   reserved.
 2. **`worker/public/js/app.js`, one line**: `input.attachSim(sim)` after
    `new Input()` — the auto-shifter needs an rpm/gear source and app.js owns
    the sim instance. `Input` also falls back to `globalThis.__sttr?.sim`, and

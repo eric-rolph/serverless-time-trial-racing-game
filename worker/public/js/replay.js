@@ -6,7 +6,7 @@ import { gridState } from "./presentation.js";
 const STRIDE = 4;
 const SNAPSHOT = 200;  // SimStateV1
 const METRICS = ["tireLoad", "tireCore", "tireUtilization", "tireGrip", "tireFx", "tireFy"];
-const FIELDS = 10 + 4 * METRICS.length;
+const FIELDS = 11 + 4 * METRICS.length, WING = FIELDS - 1;
 const BYTES = SNAPSHOT + FIELDS * 4;
 
 // One row per blow: tick, kind (-1 = the set of torn-off car parts changed), material, flags, collider, speed, impulse,
@@ -213,6 +213,7 @@ export class ReplayTape {
         dv.setFloat32(rowBase + i * 4, fn ? (fn.call(sim, i) ?? NaN) : NaN, true);
       }
     }
+    dv.setFloat32(infoOff + WING * 4, sim.drsOpen?.() ?? 0, true);
     // At reset the kernel hasn't written any hub positions yet.
     if (!tick) {
       const wheels = gridState(sim).wheels;
@@ -279,6 +280,7 @@ export class ReplayTape {
   tireFy(i) { return this.metric(30, i); }
   damage(i) { return this.info[8+i]; }
   ffbTorque() { return this.info[3]; }
+  drsOpen() { return this.info[WING]; }
 }
 
 // Divide the lap halfway between consecutive apexes. Every tick belongs
@@ -633,5 +635,51 @@ export class RaceReplayRecorder {
       }
     }
     return maxWrite;
+  }
+}
+
+const PATH_STRIDE = 8, PATH_ROW = 20; // 50 samples a second: position as the kernel has it, attitude in 16 bits
+
+/** Where a ghost was, without driving it again: enough to draw the car, a twentieth of the cost of a second kernel. */
+export class GhostPath {
+  static room(lapTicks) { return new ArrayBuffer((Math.ceil(lapTicks / PATH_STRIDE) + 1) * PATH_ROW); }
+
+  static write(buffer, tick, state) {
+    const last = buffer.byteLength / PATH_ROW - 1;
+    if (tick % PATH_STRIDE && Math.ceil(tick / PATH_STRIDE) !== last) return;
+    // Past the last whole sample every tick overwrites the last row, so that it ends as the finish
+    const at = Math.ceil(tick / PATH_STRIDE) * PATH_ROW, view = new DataView(buffer);
+    for (let k = 0; k < 3; k++) view.setFloat32(at + 4 * k, state.pos?.[k] ?? 0, true);
+    for (let k = 0; k < 4; k++) view.setInt16(at + 12 + 2 * k, Math.round((state.quat?.[k] ?? (k === 3 ? 1 : 0)) * 32767), true);
+  }
+
+  constructor(buffer, lapTicks) {
+    this.view = new DataView(buffer);
+    this.lapTicks = lapTicks;
+    this.last = buffer.byteLength / PATH_ROW - 1;
+  }
+
+  /** Fill `out` ({pos, quat, speed, tick}) with the place at this tick, fractions included. */
+  at(tick, out) {
+    const t = Math.max(0, Math.min(this.lapTicks, tick)), v = this.view;
+    const i = Math.min(this.last - 1, Math.floor(t / PATH_STRIDE)), t0 = i * PATH_STRIDE;
+    const span = Math.min(PATH_STRIDE, this.lapTicks - t0) || 1, u = Math.min(1, (t - t0) / span);
+    const a = Math.max(0, i) * PATH_ROW, b = a + PATH_ROW;
+    let far = 0, dot = 0, len = 0;
+    for (let k = 0; k < 3; k++) {
+      const p = v.getFloat32(a + 4 * k, true), d = v.getFloat32(b + 4 * k, true) - p;
+      out.pos[k] = p + d * u;
+      far += d * d;
+    }
+    for (let k = 0; k < 4; k++) dot += v.getInt16(a + 12 + 2 * k, true) * v.getInt16(b + 12 + 2 * k, true);
+    for (let k = 0; k < 4; k++) {
+      const q = v.getInt16(a + 12 + 2 * k, true) * (1 - u) + (dot < 0 ? -1 : 1) * v.getInt16(b + 12 + 2 * k, true) * u;
+      out.quat[k] = q;
+      len += q * q;
+    }
+    for (let k = 0; k < 4; k++) out.quat[k] /= Math.sqrt(len) || 1;
+    out.speed = Math.sqrt(far) * TICK_RATE / span;
+    out.tick = t;
+    return out;
   }
 }

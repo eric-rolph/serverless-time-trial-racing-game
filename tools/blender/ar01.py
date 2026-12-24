@@ -1,4 +1,7 @@
-"""Model and bake the AR-01 aero kit in Blender 5.3.
+"""Model and bake the first AR-01 aero kit in Blender 5.3.
+
+ar01_hero.py builds the car that the game shows today, its rear wing included. Running
+this file puts the older wing back into ar01-mesh.js until ar01_hero.py runs again.
 
 Run in a fresh process: uv run --python 3.13 --with bpy==5.3.1 tools/blender/ar01.py
 The default exports the saved .blend. Pass --rebuild to replace the source

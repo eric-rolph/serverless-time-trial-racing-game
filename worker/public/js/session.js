@@ -2,6 +2,12 @@ import { circuitGuide } from "./track.js";
 import { fmtMs } from "./lap.js";
 import { cornerPractice, stationMetres } from "./corner-practice.js";
 import { DT_MS } from "./sim.js";
+import { resultView } from "./result-view.js";
+import { medalTimes, medalOf, nextGoal, goalLine, ghostPlan, drawBoard } from "./next-goal.js";
+import { Career, ACHIEVEMENTS, packOutline } from "./career.js";
+import { firstSteps, device, keyLine, coarse } from "./first-steps.js";
+import { challenge } from "./challenge.js";
+import { driverPage } from "./driver-page.js";
 
 const $ = id => document.getElementById(id);
 const svgNS = "http://www.w3.org/2000/svg";
@@ -70,8 +76,36 @@ export function practiceOption(track, hash, style, selected) {
   return row;
 }
 
+/** What the screens know about the circuit on the road. Filled by describeTrack(). */
+export const place = { id: "", name: "", guide: null, route: null, lengthM: 0, turns: 0, outline: "" };
+
+function placeOfTrack(track, hash) {
+  const guide = circuitGuide(track), route = routeShape(track);
+  Object.assign(place, { id: hash.toString(16).padStart(16, "0"), name: venue(track, hash).join(" "), guide, route,
+    lengthM: guide.length, turns: guide.turns.length, outline: packOutline(track.center) });
+  return place;
+}
+
+/** The loading screen shows the circuit and the keys as soon as the file is read. Safe to call twice. */
+export function loadingCircuit(track, hash) {
+  const box = $("loadCircuit");
+  if (!box || !box.hidden || !document.body.classList.contains("loading")) return;
+  const p = place.id ? place : placeOfTrack(track, hash);
+  const map = $("loadMap"), d = p.route.path(p.route.points) + "Z";
+  map.setAttribute("viewBox", p.route.viewBox);
+  for (const line of map.children) line.setAttribute("d", d);
+  $("loadName").textContent = p.name;
+  $("loadFacts").textContent = `${(p.lengthM / 1000).toFixed(2)} km \u00b7 ${p.turns} turns`;
+  $("loadKeys").replaceChildren(...keyLine(device()));
+  box.hidden = false;
+}
+
+
 export function describeTrack(track, hash, practice) {
-  const guide = circuitGuide(track);
+  const { guide, route } = placeOfTrack(track, hash);
+  loadingCircuit(track, hash);
+  resultView.circuit(route, guide, track);
+  driverPage.connect(career, place);
   const parts = venue(track, hash);
   for (const part of parts) {
     const line = document.createElement("span");
@@ -83,7 +117,7 @@ export function describeTrack(track, hash, practice) {
   $("distance").textContent = (guide.length / 1000).toFixed(3) + " km";
   $("turns").textContent = guide.turns.length + " turns";
   $("gates").textContent = (track.checkpoints.length + 1) + " sectors";
-  const { points, path, viewBox } = routeShape(track);
+  const { points, path, viewBox } = route;
   $("layout").setAttribute("viewBox", viewBox);
   $("layout").setAttribute("preserveAspectRatio","xMinYMid meet");
   $("layout").style.aspectRatio = "255/164";
@@ -157,6 +191,102 @@ export function describeTrack(track, hash, practice) {
   return guide;
 }
 
+// ---------------------------------------------------------------- size of the driving display
+const store = {
+  get(id) { try { return localStorage.getItem("sttr-" + id); } catch { return null; } },
+  set(id, value) { try { localStorage.setItem("sttr-" + id, value); } catch { /* No storage: it counts for this visit. */ } },
+};
+const RATIO = { centre: 16 / 9, wide: 21 / 9, full: 0 };
+
+/** Scale and side margins for a window. `size` in per cent, `width` one of centre, wide, full. */
+export function hudFrame(w, h, { size = 100, width = "centre", touch = false } = {}) {
+  const auto = touch ? 1 : Math.max(1, Math.min(h / 800, w / 1280, 2.7));
+  // Never larger than the window can hold: 1280 x 640 units at the least on a computer
+  const most = touch ? 1.6 : Math.max(1, Math.min(w / 1000, h / 560));
+  const scale = Math.min(most, auto * Math.max(80, Math.min(200, size)) / 100);
+  const ratio = RATIO[width] ?? RATIO.centre;
+  return { scale, gutter: ratio && !touch ? Math.max(0, (w - h * ratio) / 2) / scale : 0 };
+}
+export const hud = {
+  size: 100, width: "centre", scale: 1, mode: "auto",
+  /** "auto" follows the window; "wide" gives a replay or a photo the whole width. */
+  layout(mode = this.mode) {
+    if (typeof document === "undefined" || !innerWidth || !innerHeight) return;
+    this.mode = mode;
+    const { scale, gutter } = hudFrame(innerWidth, innerHeight, { size: this.size, width: mode === "wide" ? "full" : this.width, touch: coarse() });
+    const root = document.documentElement.style;
+    if (this.scale === scale && this.gutter === gutter) return;
+    this.scale = scale; this.gutter = gutter;
+    root.setProperty("--hud", scale.toFixed(3));
+    root.setProperty("--hud-gutter", gutter.toFixed(1) + "px");
+    // Panels grow too, so that a large window does not show a stamp in its middle
+    root.setProperty("--ui", (coarse() ? 1 : Math.max(1, Math.min(innerHeight / 860, innerWidth / 1366, 2.6))).toFixed(3));
+  },
+  set({ size = this.size, width = this.width } = {}, keep = true) {
+    this.size = Math.max(80, Math.min(200, Number(size) || 100));
+    this.width = Object.hasOwn(RATIO, width) ? width : "centre";
+    if (keep) { store.set("hud-size", String(this.size)); store.set("hud-width", this.width); }
+    this.layout();
+    clearTimeout(this.timer); // the mirror is drawn where its frame stands
+    this.timer = setTimeout(() => dispatchEvent(new Event("resize")), 250);
+  },
+};
+if (typeof document !== "undefined" && typeof matchMedia === "function") {
+  hud.size = Math.max(80, Math.min(200, Number(store.get("hud-size")) || 100));
+  hud.width = Object.hasOwn(RATIO, store.get("hud-width") ?? "") ? store.get("hud-width") : "centre";
+  hud.layout();
+  // First in line, so that whoever measures the display on the same event sees the new size
+  addEventListener("resize", () => hud.layout(), true);
+  document.addEventListener("fullscreenchange", () => hud.layout());
+  let moved = 0;
+  addEventListener("mousemove", (e) => {
+    if (!e.movementX && !e.movementY) return;
+    const first = !moved;
+    moved = performance.now();
+    if (!first) return;
+    document.body.classList.add("pointer");
+    const rest = () => { const left = 2500 - (performance.now() - moved); if (left > 0) return setTimeout(rest, left); moved = 0; document.body.classList.remove("pointer"); };
+    setTimeout(rest, 2500);
+  }, { passive: true });
+}
+
+// ---------------------------------------------------------------- setup
+const fire = (el, ...types) => { for (const type of types) el.dispatchEvent(new Event(type, { bubbles: true })); };
+/** Set a control the way a hand would, so that its owner stores and applies the value. */
+function put(id, value) {
+  const el = typeof id === "string" ? $(id) : id;
+  if (!el || el.disabled) return;
+  const key = el.type === "checkbox" ? "checked" : "value";
+  if (String(el[key]) === String(value)) return;
+  el[key] = value;
+  fire(el, "input", "change");
+}
+const read = (id) => { const el = $(id); return el?.type === "checkbox" ? el.checked : el?.value; };
+const matches = (set) => Object.entries(set).every(([id, v]) => !$(id) || String(read(id)) === String(v));
+
+const QUALITY = {
+  auto: { resolution: 100, frameTarget: "60", postFx: true },
+  low: { resolution: 70, frameTarget: "0", postFx: false },
+  medium: { resolution: 80, frameTarget: "0", postFx: true },
+  high: { resolution: 100, frameTarget: "0", postFx: true },
+};
+function choices(box, sets, attribute, order) {
+  if (!box) return () => {};
+  const reflect = () => {
+    const now = order.find((id) => matches(sets[id]));
+    for (const b of box.querySelectorAll("button")) b.setAttribute("aria-pressed", String(b.dataset[attribute] === now));
+  };
+  box.addEventListener("click", (e) => {
+    const set = sets[e.target.closest("button")?.dataset[attribute]];
+    if (!set) return;
+    for (const [id, value] of Object.entries(set)) put(id, value);
+    reflect();
+  });
+  box.closest("section").addEventListener("change", reflect);
+  reflect();
+  return reflect;
+}
+
 function setupTabs() {
   const tabs = [...$("settingsTabs").querySelectorAll('[role="tab"]')];
   function select(index) {
@@ -164,8 +294,10 @@ function setupTabs() {
       const selected = index === i;
       tab.setAttribute("aria-selected",String(selected));
       tab.tabIndex = selected ? 0 : -1;
+      tab.autofocus = selected;
       $(tab.getAttribute("aria-controls")).hidden = !selected;
     });
+    if ($("setupSearch")?.value) { $("setupSearch").value = ""; search(""); }
     $("setupBody").scrollTop = 0;
     tabs[index].focus({preventScroll:true});
   }
@@ -178,11 +310,81 @@ function setupTabs() {
       select((target+tabs.length)%tabs.length);
     };
   });
+
+  // Every row of every tab, found by its words
+  const body = $("setupBody");
+  function search(words) {
+    const want = words.trim().toLowerCase();
+    $("config").classList.toggle("searching", Boolean(want));
+    for (const el of body.querySelectorAll(".found")) el.classList.remove("found");
+    for (const more of body.querySelectorAll(".moreRows")) more.open = want ? true : store.get("more-" + more.dataset.tab) === "1";
+    $("noSettings")?.remove();
+    if (!want) return;
+    let hits = 0;
+    for (const el of body.querySelectorAll(".row, .assist-grid .chk, .slot")) {
+      if (el.hidden || !el.textContent.toLowerCase().includes(want)) continue;
+      el.classList.add("found");
+      const group = el.closest(".assist-grid");
+      group?.classList.add("found");
+      for (let head = (group ?? el).previousElementSibling; head; head = head.previousElementSibling)
+        if (head.tagName === "H3") { head.classList.add("found"); break; } // the same switch exists for keys and for a controller
+      hits++;
+    }
+    if (hits) return;
+    const none = document.createElement("div");
+    none.id = "noSettings";
+    none.textContent = "Nothing found. Try another word.";
+    body.append(none);
+  }
+  $("setupSearch").addEventListener("input", (e) => search(e.target.value));
+  $("setupSearch").addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && e.target.value) { e.preventDefault(); e.target.value = ""; search(""); }
+    e.stopPropagation();
+  });
+  for (const more of body.querySelectorAll(".moreRows")) {
+    more.open = store.get("more-" + more.dataset.tab) === "1";
+    more.addEventListener("toggle", () => { if (!$("setupSearch").value) store.set("more-" + more.dataset.tab, more.open ? "1" : "0"); });
+  }
+
+  // Back to the values the page came with, and back again for eight seconds
+  let undo = null, timer = 0;
+  const forget = () => { undo = null; $("undoReset").hidden = true; };
+  $("resetTab").onclick = () => {
+    const panel = $(tabs.find((t) => t.getAttribute("aria-selected") === "true").getAttribute("aria-controls"));
+    const fields = [...panel.querySelectorAll("input:not([hidden]), select")].filter((el) => !el.disabled);
+    undo = fields.map((el) => [el, el.type === "checkbox" ? el.checked : el.value]);
+    if (panel.id === "soundPanel") { $("resetSound").click(); put("soundOn", true); }
+    else for (const el of fields) {
+      put(el, el.type === "checkbox" ? el.defaultChecked : el.tagName === "SELECT"
+        ? ([...el.options].find((o) => o.defaultSelected) ?? el.options[0]).value : el.defaultValue);
+    }
+    if (panel.id === "displayPanel") $("resetSeatErgo").click();
+    $("undoReset").hidden = false;
+    clearTimeout(timer);
+    timer = setTimeout(forget, 8000);
+  };
+  $("undoReset").onclick = () => { for (const [el, value] of undo ?? []) put(el, value); forget(); };
+  $("config").addEventListener("close", () => { forget(); if ($("setupSearch").value) { $("setupSearch").value = ""; search(""); } });
+}
+
+/** Off, braking zones or full. The old switch had two states and keeps working under it. */
+export function lineMode(saved = store.get("line-mode"), old = store.get("drivingLine"), rookie = false) {
+  if (saved === "off" || saved === "zones" || saved === "full") return saved;
+  return old === "true" ? "full" : old === "false" ? "off" : rookie ? "zones" : "off";
+}
+/** Keep only the yellow and red marks. Points of the others are folded away, so the order stays. */
+export function brakingZones(mesh) {
+  const at = mesh.geometry.getAttribute("position"), color = mesh.geometry.getAttribute("color");
+  for (let i = 0; i < color.count; i++) {
+    if (color.getX(i) < 0.6) at.setXYZ(i, at.getX(i - i % 3), at.getY(i - i % 3), at.getZ(i - i % 3)); // the calm colour has almost no red
+  }
+  at.needsUpdate = true;
+  return mesh;
 }
 
 export function sessionPreferences() {
   setupTabs();
-  const saved = id => { try { return localStorage.getItem("sttr-" + id); } catch { return null; } };
+  const saved = store.get;
   const options = ["cameraLock","virtualWheel","drivingLine","showGhost","cockpitFov","horizonLock","headMotion","units","turnCues"];
   const update = () => {
     $("fovText").textContent = $("cockpitFov").value + "°";
@@ -190,6 +392,14 @@ export function sessionPreferences() {
     if ($("headMotionText") && $("headMotion")) $("headMotionText").textContent = $("headMotion").value + "%";
     document.querySelector(".unit").textContent = $("units").value;
   };
+  const line = $("lineMode"), lineOn = $("drivingLine"), ghost = $("ghostChoice"), ghostOn = $("showGhost");
+  // Nobody asked for more movement than their system allows
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    if (saved("headMotion") === null) $("headMotion").value = 0;
+    if (saved("horizonLock") === null) $("horizonLock").value = 100;
+    if (saved("cameraLock") === null) $("cameraLock").checked = true;
+  }
+  const mode = lineMode(saved("line-mode"), saved("drivingLine") ?? (lineOn.checked ? "true" : null), firstSteps.rookie());
   for (const id of options) {
     const el = $(id);
     if (!el) continue;
@@ -198,11 +408,76 @@ export function sessionPreferences() {
     if (stored !== null) el[value] = value === "checked" ? stored === "true" : stored;
     el.addEventListener("input", () => {
       update();
-      try { localStorage.setItem("sttr-" + id, el[value]); } catch {}
+      store.set(id, el[value]);
     });
   }
   update();
+
+  line.value = mode;
+  lineOn.checked = mode !== "off";
+  line.addEventListener("input", () => { store.set("line-mode", line.value); put(lineOn, line.value !== "off"); });
+  lineOn.addEventListener("input", () => { // the key and the controller switch it too
+    if (lineOn.checked === (line.value !== "off")) return;
+    line.value = lineOn.checked ? "full" : "off";
+    store.set("line-mode", line.value);
+  });
+  const choice = saved("ghost-choice");
+  ghost.value = !ghostOn.checked ? "off" : ["next", "best", "first"].includes(choice) ? choice : "next";
+  ghost.addEventListener("input", () => { if (ghost.value !== "off") store.set("ghost-choice", ghost.value); put(ghostOn, ghost.value !== "off"); fire(ghost, "ghostchoice"); });
+  ghostOn.addEventListener("input", () => {
+    if (ghostOn.checked === (ghost.value !== "off")) return;
+    ghost.value = ghostOn.checked ? "next" : "off";
+  });
+
+  const size = $("hudSize"), quickSize = $("quickHud"), label = () => { size.value = quickSize.value = hud.size; $("hudSizeVal").value = $("quickHudVal").value = hud.size + "%"; };
+  $("hudWidth").value = hud.width;
+  size.oninput = quickSize.oninput = (e) => { hud.set({ size: e.target.value }); label(); };
+  $("hudWidth").addEventListener("input", (e) => hud.set({ width: e.target.value }));
+  label();
+  $("injuries").value = saved("injuries") === "hidden" ? "hidden" : "shown";
+  $("injuries").addEventListener("input", (e) => store.set("injuries", e.target.value));
+  choices($("graphicsLevel"), QUALITY, "quality", ["auto", "low", "medium", "high"]);
+  $("hintsAgain").onclick = () => { firstSteps.again(); $("hintsAgain").textContent = "On again"; };
+
+  const master = $("mixMaster"), volume = $("quickVolume");
+  volume.oninput = () => { put(master, volume.value); $("quickVolumeVal").value = volume.value + "%"; };
+  menuKeys(() => { volume.value = master.value; $("quickVolumeVal").value = master.value + "%"; label(); $("hintsAgain").textContent = "Show again"; });
+  firstSteps.prepare();
 }
+
+/** Keys and rules, and the way from the pause menu to Setup and back. */
+function menuKeys(opened) {
+  const menu = $("menu"), config = $("config"), keys = $("keysDialog");
+  let back = null;
+  const quiet = (e) => { if (e.code !== "Escape") e.stopPropagation(); };
+  const showKeys = () => { if (!keys.open) { keys.showModal(); keys.scrollTop = 0; } };
+  $("btnKeys").onclick = showKeys;
+  $("menuKeys").onclick = showKeys;
+  $("closeKeys").onclick = () => keys.close();
+  keys.addEventListener("keydown", quiet);
+  keys.addEventListener("click", (e) => { if (e.target === keys) keys.close(); });
+  // Setup opens on its own, so the pause menu steps aside and comes back
+  $("menuSetup").onclick = () => { back = $("menuSetup"); menu.close(); $("btnSetup").click(); if (!config.open) { menu.showModal(); back = null; } };
+  config.addEventListener("close", () => {
+    if (!back) return;
+    const to = back;
+    back = null;
+    menu.showModal();
+    to.focus({ preventScroll: true });
+  }, true);
+  addEventListener("keydown", (e) => {
+    if (e.code !== "F1" && e.key !== "?") return;
+    if (e.target.closest?.("input,textarea,select") && e.code !== "F1") return;
+    e.preventDefault();
+    if (keys.open) return keys.close();
+    if (document.querySelector("dialog[open]:not(#menu):not(#config)") || document.body.matches(".loading,.reviewing,.photographing")) return;
+    if (document.body.classList.contains("racing") && !menu.open && !config.open) $("pause").click();
+    showKeys();
+  });
+  new MutationObserver(() => { if (menu.open) opened(); }).observe(menu, { attributes: true, attributeFilter: ["open"] });
+
+}
+
 
 const gateNames = ["Entry","Apex","Exit"];
 const clock = ticks => fmtMs(Math.round(ticks * DT_MS));
@@ -254,6 +529,7 @@ export function turnSelector(track, guide, records, context, watch, drive) {
   const dots = [], buttons = [];
   let selected = 0, exercise, recording;
   const count = guide.turns.length;
+  $("turnDots").replaceChildren(); $("turnPicker").replaceChildren();
   for (const [i, turn] of guide.turns.entries()) {
     const dot = document.createElementNS(svgNS,"g");
     const [x,z] = labels[i];
@@ -287,10 +563,10 @@ export function turnSelector(track, guide, records, context, watch, drive) {
     $("turnLength").dataset.unit = unit;
     $("turnSector").textContent = "Sector " + (1 + track.checkpoints.filter(cp => cp <= turn.peakIdx).length);
     $("turnFocus").setAttribute("d", path(points.slice(turn.start, turn.end+1)));
-    $("turnProgress").textContent = records.best.filter(Boolean).length + " of " + count + " turns completed";
+    $("turnProgress").textContent = records.best.filter(Boolean).length + " of " + count + " turns done";
     $("guideClock").textContent = clock(e.finish-e.start);
     $("turnBest").textContent = e.best ? clock(e.best) : "—";
-    $("driveTurn").textContent = "Drive T" + e.number;
+    $("driveTurn").textContent = "Practise T" + e.number;
     $("watchTurn").textContent = "Watch T" + e.number;
     for (let i=0; i<count; i++) {
       dots[i].classList.toggle("chosen", i===selected);
@@ -361,159 +637,183 @@ export function cornerDebrief(exercise, unit) {
   $("result").append(table);
 }
 
-// Race debrief. Compare to the sector record *before* the current lap and
-// use textContent for all server-provided strings.
-// Optional args:
-//   - rivalSectorTicks: Array<number> of session/rival best ticks per sector -> Session-Best purple (#c084ff)
-//   - meta: { vsPbMs?, vsRivalMs?, rivalLabel?, optimalMs?, topSpeedKmh?, topSpeedMps?, unit?, medal?, sectorStates?, sessionBestSectors? }
+// ---------------------------------------------------------------- after a lap
+export const career = new Career();
+const MEDAL_WORD = { GOLD: "gold", SILVER: "silver", BRONZE: "bronze" };
+const circuitEntry = (authorMs = null) => ({ id: place.id, name: place.name, lengthM: place.lengthM, outline: place.outline, authorMs });
+const achieved = (ids) => ids.map((id) => { const [name, how] = ACHIEVEMENTS[id]; return `Achievement: ${name} (${how[0].toLowerCase()}${how.slice(1)}).`; });
+
+// Compare to the sector record *before* the current lap and use textContent for all
+// server-provided strings. The headline and the standing belong to result-view.js.
+//   - rivalSectorTicks: ticks per sector of the armed ghost -> best of all (violet)
+//   - meta: { vsPbMs?, vsRivalMs?, rivalLabel?, optimalMs?, topSpeedKmh?, topSpeedMps?, unit?, medal?, sectorStates?, sessionBestSectors?, counts?, wet? }
 export function debrief(lapMs, record, sectors, prior, rivalSectorTicks = null, meta = null) {
-  $("verdict").textContent = record ? "Personal best" : "Lap complete";
-  const time = document.createElement("strong");
-  time.textContent = fmtMs(lapMs);
-  $("result").replaceChildren(time);
-
-  if (meta && typeof meta === "object") {
-    const kpiItems = [];
-    const fmtDeltaSec = (ms) => {
-      const s = ms / 1000;
-      return (s > 0 ? "+" : "") + s.toFixed(3) + "s";
-    };
-    if (Number.isFinite(meta.vsPbMs)) {
-      kpiItems.push({
-        label: "vs PB",
-        value: fmtDeltaSec(meta.vsPbMs),
-        color: meta.vsPbMs <= 0 ? "#34e082" : "#ffd038",
-      });
-    } else if (Number.isFinite(meta.vsRivalMs)) {
-      kpiItems.push({
-        label: meta.rivalLabel ? "vs " + String(meta.rivalLabel).slice(0, 10) : "vs Rival",
-        value: fmtDeltaSec(meta.vsRivalMs),
-        color: meta.vsRivalMs <= 0 ? "#c084ff" : "#ffd038",
-      });
+  const m = meta ?? {}, news = [];
+  const { house, entries } = screens.data;
+  const medal = medalOf(lapMs, medalTimes(house, entries?.length ? entries[0].ms : null)) ?? MEDAL_WORD[m.medal] ?? null;
+  if (m.counts !== false && place.id) {
+    const before = career.circuits().find((c) => c.id === place.id)?.medal ?? null;
+    news.push(...achieved(career.lap({ circuit: circuitEntry(house?.author ?? null), ms: lapMs, medal, wet: Boolean(m.wet) })));
+    if (medal && medal !== before && (!before || ["bronze", "silver", "gold"].indexOf(medal) > ["bronze", "silver", "gold"].indexOf(before))) {
+      news.unshift(`New medal on this circuit: ${medal}.`);
     }
-    if (Number.isFinite(meta.optimalMs) && meta.optimalMs > 0) {
-      kpiItems.push({ label: "Optimal", value: fmtMs(Math.round(meta.optimalMs)), color: "#c084ff" });
-    }
-    const unit = meta.unit === "mph" ? "mph" : "km/h";
-    const rawTop = Number.isFinite(meta.topSpeedKmh)
-      ? (unit === "mph" ? Math.round(meta.topSpeedKmh * 0.621371) : Math.round(meta.topSpeedKmh))
-      : (Number.isFinite(meta.topSpeedMps) ? speedIn(meta.topSpeedMps, unit) : null);
-    if (rawTop !== null && rawTop > 0) {
-      kpiItems.push({ label: "Top", value: rawTop + " " + unit, color: "#f5f8fc" });
-    }
-    if (meta.medal) {
-      const mStr = String(meta.medal).toUpperCase().slice(0, 12);
-      const medalColor = mStr === "PLATINUM" ? "#59e1d6"
-        : mStr === "GOLD" ? "#ffd038"
-          : mStr === "SILVER" ? "#cfd9e6"
-            : "#e29a68";
-      kpiItems.push({ label: "Tier", value: mStr, color: medalColor, isMedal: true });
-    }
-    if (kpiItems.length) {
-      const strip = document.createElement("div");
-      strip.className = "debriefKpi";
-      strip.style.display = "flex";
-      strip.style.flexWrap = "wrap";
-      strip.style.gap = "8px 14px";
-      strip.style.margin = "8px 0 6px";
-      strip.style.padding = "7px 10px";
-      strip.style.borderRadius = "6px";
-      strip.style.background = "rgba(255,255,255,0.045)";
-      strip.style.border = "1px solid rgba(255,255,255,0.11)";
-      strip.style.fontFamily = "var(--mono)";
-      strip.style.fontSize = "11.5px";
-      for (const item of kpiItems) {
-        const cell = document.createElement("div");
-        cell.className = item.isMedal ? "kpiCell medal" : "kpiCell";
-        cell.style.display = "flex";
-        cell.style.flexDirection = "column";
-        cell.style.gap = "2px";
-        const lbl = document.createElement("span");
-        lbl.className = "kpiLbl";
-        lbl.textContent = item.label;
-        lbl.style.fontSize = "9.5px";
-        lbl.style.textTransform = "uppercase";
-        lbl.style.letterSpacing = "0.08em";
-        lbl.style.color = "#98a6b8";
-        const val = document.createElement("b");
-        val.className = "kpiVal";
-        val.textContent = item.value;
-        val.style.color = item.color;
-        val.style.fontWeight = "700";
-        cell.append(lbl, val);
-        strip.append(cell);
-      }
-      $("result").append(strip);
-    }
+    news.unshift(...firstSteps.lapDone({ medal, laps: career.totals().laps }));
   }
+  $("result").replaceChildren();
+  resultView.ghostName = m.rivalLabel || null;
+  resultView.open({ lapMs, isPB: record, vsPbMs: m.vsPbMs, news: news.slice(0, 3), medal,
+    title: /^Qualifying/.test($("verdict").textContent) ? "Qualifying complete" : undefined });
 
-  const subtitle = document.createElement("div");
-  subtitle.className = "caption";
-  subtitle.textContent = "Sector times and gaps to your previous sector bests";
-  $("result").append(subtitle);
+  const facts = document.createElement("div");
+  facts.className = "lapFacts";
+  const fact = (label, value, cls = "") => {
+    const cell = document.createElement("span"), b = document.createElement("b");
+    b.textContent = value;
+    b.className = cls;
+    cell.append(label, b);
+    facts.append(cell);
+  };
+  const unit = m.unit === "mph" ? "mph" : "km/h";
+  const top = Number.isFinite(m.topSpeedKmh) ? Math.round(m.topSpeedKmh * (unit === "mph" ? 0.621371 : 1))
+    : Number.isFinite(m.topSpeedMps) ? speedIn(m.topSpeedMps, unit) : 0;
+  if (Number.isFinite(m.vsRivalMs)) fact(`To ${String(m.rivalLabel ?? "rival").slice(0, 24)}`, `${m.vsRivalMs > 0 ? "+" : "\u2212"}${(Math.abs(m.vsRivalMs) / 1000).toFixed(3)} s`, m.vsRivalMs <= 0 ? "faster" : "slower");
+  // The sum of the best sectors says something only while it is faster than this lap
+  if (Number.isFinite(m.optimalMs) && m.optimalMs > 0 && m.optimalMs < lapMs - 1) fact("Best sectors together", fmtMs(Math.round(m.optimalMs)));
+  if (top > 0) fact("Top speed", `${top} ${unit}`);
+  if (facts.childElementCount) $("result").append(facts);
+
   sectors.forEach((ticks, i) => {
     const row = document.createElement("div");
     row.className = "split";
     const name = document.createElement("span"), value = document.createElement("span");
     const diff = document.createElement("b");
     name.textContent = "Sector " + (i + 1);
-    value.textContent = fmtMs(Math.round(ticks * 2.5));
+    value.textContent = clock(ticks);
     const priorTicks = prior?.[i] ?? 0;
     const gap = (ticks - priorTicks) / 400;
-    diff.textContent = priorTicks ? (gap > 0 ? "+" : "") + gap.toFixed(3) : "—";
+    diff.textContent = priorTicks ? (gap > 0 ? "+" : gap < 0 ? "\u2212" : "") + Math.abs(gap).toFixed(3) : "";
     const rivalTicks = Array.isArray(rivalSectorTicks) ? rivalSectorTicks[i] : 0;
-    const isPurple = Boolean(
-      meta?.sectorStates?.[i] === 3
-      || meta?.sessionBestSectors?.[i]
-      || (rivalTicks > 0 && ticks > 0 && ticks <= rivalTicks && (!priorTicks || ticks <= priorTicks)),
-    );
-    const isFaster = !priorTicks || gap <= 0;
-    diff.classList.toggle("faster", isFaster);
-    if (isPurple) {
-      row.classList.add("purple");
-      diff.classList.add("purple");
-      value.style.color = "#c084ff";
-      diff.style.color = "#c084ff";
-      row.style.borderLeft = "2px solid #c084ff";
-      row.style.paddingLeft = "8px";
-    }
+    const best = Boolean(m.sectorStates?.[i] === 3 || m.sessionBestSectors?.[i]
+      || (rivalTicks > 0 && ticks > 0 && ticks <= rivalTicks && (!priorTicks || ticks <= priorTicks)));
+    diff.classList.toggle("faster", !priorTicks || gap <= 0);
+    row.classList.toggle("best", best);
     row.append(name, value, diff);
     $("result").append(row);
   });
+  const share = $("shareLap");
+  share.hidden = false;
+  share.onclick = () => challenge.share({ ms: lapMs, name: ($("name").value || "").trim(), medal, circuit: place, key: screens.data.ownKey });
 }
 
-function safeEventTime(e) {
-  const now = performance.now();
-  return Number.isFinite(e?.timeStamp) && e.timeStamp >= 0 && e.timeStamp <= now + 1000
-    ? e.timeStamp : now;
+// ---------------------------------------------------------------- one place for the game to call
+let app = null, armedKey = "", picked = false;
+const nothing = { entries: [], house: null, ownKey: null, bestMs: null };
+
+/** "1 d 14 h", "3 h 20 min", "12 min" */
+export function untilText(ms) {
+  const min = Math.max(1, Math.ceil(ms / 60000)), d = Math.floor(min / 1440), h = Math.floor(min % 1440 / 60);
+  return d ? `${d} d ${h} h` : h ? `${h} h ${min % 60} min` : `${min} min`;
 }
 
-export function touchControls(input) {
-  const pointers = new Map();
-  document.body?.classList?.toggle("gear-auto", !!input.gearAuto);
-  for (const button of document.querySelectorAll("#touch button")) {
-    const key = button.dataset.key;
-    const release = e => {
-      if (!pointers.has(e.pointerId)) return;
-      pointers.delete(e.pointerId);
-      if (![...pointers.values()].includes(key) && input.keys.has(key)) {
-        input.keys.delete(key);
-        input.onBehaviorKey?.(key, false, e.isTrusted !== false, safeEventTime(e));
-      }
-    };
-    button.addEventListener("pointerdown", e => {
-      e.preventDefault();
-      try { button.setPointerCapture(e.pointerId); } catch {}
-      const wasHeld = input.keys.has(key);
-      pointers.set(e.pointerId, key);
-      input.keys.add(key);
-      if (!wasHeld) {
-        input.onBehaviorKey?.(key, true, e.isTrusted !== false, safeEventTime(e));
-      }
+export const screens = {
+  data: { ...nothing },
+  /** Once, after the start screen is built. Every entry of `game` is optional. */
+  install(game) {
+    app = game;
+    resultView.sources(() => ({ ...this.data, raceNext: app.race ? (goal) => this.chase(goal) : null }));
+    firstSteps.start({ state: game.state, best: () => this.data.bestMs, bronze: () => medalTimes(this.data.house, this.data.entries[0]?.ms)?.bronze ?? null });
+    if (game.guide || game.turns) this.practicePage();
+    $("ghostChoice").addEventListener("ghostchoice", () => { picked = false; this.armGhost(); });
+    $("boardMe").onclick = () => $("entries").querySelector(".you,.mine")?.scrollIntoView({ block: "center", behavior: "smooth" });
+    $("boardTop").onclick = () => $("entries").scrollTo({ top: 0, behavior: "smooth" });
+    $("entries").addEventListener("scroll", () => { $("boardTop").hidden = $("entries").scrollTop < 40; }, { passive: true });
+    $("boardRetry").onclick = () => app.reload?.();
+    $("entries").addEventListener("click", (e) => {
+      const row = e.target.closest("li[data-house]");
+      if (row && e.target.closest("button") && app.raceHouse) app.raceHouse(row.dataset.house);
     });
-    button.addEventListener("lostpointercapture", release);
-    button.addEventListener("pointerup", release);
-    button.addEventListener("pointercancel", release);
-    button.addEventListener("contextmenu", e => e.preventDefault());
-  }
-}
+    // A lap once left cannot be finished, so ask when most of it is done
+    let asked = 0;
+    $("returnGrid").addEventListener("click", (e) => {
+      const s = app.state?.();
+      if (!s || s.over || s.invalid || s.practice || !(s.progress > 0.5) || performance.now() - asked < 4000) { $("returnGrid").textContent = "Leave track"; asked = 0; return; }
+      e.stopImmediatePropagation();
+      asked = performance.now();
+      $("returnGrid").textContent = "Lose this lap?";
+      setTimeout(() => { $("returnGrid").textContent = "Leave track"; }, 4000);
+    }, true);
+  },
+  /** New standings, house laps or best lap. */
+  board(news) {
+    Object.assign(this.data, news);
+    const { entries, house, ownKey, bestMs } = this.data;
+    drawBoard($("entries"), { ...this.data, armedKey: app?.armed?.() ?? null });
+    const rows = $("entries").querySelectorAll("li").length, mine = $("entries").querySelector(".you,.mine");
+    $("boardHead").hidden = !rows || Boolean(news.offline);
+    $("boardMe").hidden = !mine || rows < 9;
+    $("boardTop").hidden = $("entries").scrollTop < 40;
+    $("boardRetry").hidden = !news.offline;
+    $("ghostHelp").hidden = !entries.length;
+    $("ghostHelp").textContent = "Choose Race to drive against a lap.";
+    const goal = nextGoal(entries, house, bestMs, { ownKey });
+    if ($("nextLine").textContent !== goalLine(goal)) $("nextLine").textContent = goalLine(goal);
+    resultView.refresh();
+    this.armGhost();
+    if (!career.data.g && place.id && (entries.length || house)) {
+      career.adopt(circuitEntry(house?.author ?? null), bestMs, medalOf(bestMs, medalTimes(house, entries[0]?.ms)));
+    }
+    challenge.arrive({ hash: place.id, entries, race: (entry, rank) => { picked = true; app?.race?.(entry, rank); }, archive: app?.archive });
+  },
+  /** The ghost for the next run, as chosen in Setup. A lap picked by hand stays until it is given back. */
+  armGhost() {
+    if (!app?.arm || picked) return;
+    const { entries, house, bestMs, ownKey } = this.data;
+    const plan = ghostPlan($("ghostChoice").value, entries, house, bestMs, ownKey);
+    const key = plan.entry?.pubkey ?? (plan.house ? "house " + plan.level : "");
+    if (key === armedKey) return;
+    if (app.arm(plan.entry ?? null, plan.rank ?? null, plan.house ? plan.level : null) !== false) armedKey = key;
+  },
+  picked(on) { picked = on; if (!on) { armedKey = "-"; this.armGhost(); } },
+  /** From the result page straight to the next run against that lap. */
+  chase(goal) {
+    if (goal.house) return app.raceHouse ? app.raceHouse(goal.level) : app.restart?.();
+    app.race(goal.entry, goal.rank);
+  },
+  /** The referee's place, which the driver page keeps. */
+  ranked(rank) { if (place.id && rank > 0) resultView.news([...(resultView.newsLines ?? []), ...achieved(career.rank(circuitEntry(), rank))]); },
+  /** A finished race: { position, grid, laps, finished }. */
+  race(result) { if (place.id) resultView.news(achieved(career.race({ circuit: circuitEntry(), ...result }))); },
+  /** A turn driven faster than ever before. */
+  turn() { if (place.id) resultView.news([...firstSteps.turnDone(), ...achieved(career.turn(circuitEntry()))]); },
+  /** Small fixed places under the pedals: tyre wear in per cent, track limits as text. */
+  slots({ wear = null, limits = null } = {}) {
+    const w = $("slotWear"), l = $("slotLimits");
+    w.hidden = wear === null; l.hidden = !limits;
+    if (wear !== null) { const t = `Tyres ${Math.round(wear)}%`; if (w.textContent !== t) { w.textContent = t; w.className = wear < 25 ? "crit" : wear < 45 ? "low" : ""; } }
+    if (limits && l.textContent !== limits.text) { l.textContent = limits.text; l.className = limits.warn ? "warn" : ""; }
+  },
+  practicePage() {
+    const tab = $("practiceTab"), page = $("practicePage"), others = ["trialTab", "raceTab", "boardTab"];
+    const show = (on) => {
+      page.hidden = !on;
+      document.body.classList.toggle("practice-page", on);
+      tab.setAttribute("aria-pressed", String(on));
+      if (on) for (const id of others) $(id)?.setAttribute("aria-pressed", "false");
+    };
+    tab.hidden = false;
+    tab.onclick = () => { app.start?.(); show(true); };
+    for (const id of others) $(id)?.addEventListener("click", () => show(false));
+    new MutationObserver(({ [0]: m }) => { const c = m.target.classList; if (c.contains("racing") && !c.contains("loading") && !page.hidden) show(false); }).observe(document.body, { attributes: true, attributeFilter: ["class"] });
+    $("pcGuide").onclick = () => app.guide?.();
+    $("pcTurn").onclick = () => app.turns?.();
+    $("pcTurnNote").textContent = `One of ${place.turns} turns, again and again`;
+    $("pcFree").onclick = () => app.free?.();
+    $("pcDry").setAttribute("aria-pressed", String(!app.wet)); $("pcWet").setAttribute("aria-pressed", String(Boolean(app.wet)));
+    $("pcDry").onclick = () => app.wet && app.surface?.(false);
+    $("pcWet").onclick = () => !app.wet && app.surface?.(true);
+    $("pcPast").disabled = !app.circuits;
+    if (!app.circuits) $("pcPastNote").textContent = "None yet. The first one arrives with the next circuit.";
+    $("pcPast").onclick = () => app.circuits();
+    if (app.wet || new URLSearchParams(location.search).get("page") === "practice") show(true);
+  },
+};

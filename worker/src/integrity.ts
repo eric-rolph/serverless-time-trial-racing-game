@@ -182,6 +182,9 @@ export interface SealableLeaderboardEntry {
   stateHash?: string;
   logSha256?: string;
   mac?: string;
+  /** How the lap was driven: display only and not sealed, so that entries from before keep their seal. */
+  input?: string;
+  assist?: string;
 }
 
 export function canonicalLeaderboardPayload(

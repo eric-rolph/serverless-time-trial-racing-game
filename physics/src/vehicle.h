@@ -61,6 +61,13 @@ typedef struct WheelRuntime
 	// scan on the first query after create/reset (road_hint_valid == 0).
 	uint32_t road_hint;
 	int road_hint_valid;
+	// How far the hub is outside the road edge plus the kerb band (m, < 0 inside)
+	// and what it stands on (SIM_SURFACE_*). For the lap rules and telemetry.
+	float outside;
+	uint32_t surface;
+	// Tread wear 0..1 and flat spot 0..1. Both stay 0 unless wear is switched on.
+	float wear;
+	float flat;
 } WheelRuntime;
 
 // The damage one crash has already caused on one side of the car, so a scrape
@@ -85,6 +92,10 @@ typedef struct Vehicle
 	// never feeds back into the simulation, so it has no replay/hash impact.
 	float rack_torque;
 	float wetness; // session condition, survives a vehicle reset
+	// Tyre compound (SIM_COMPOUND_*) and wear rate (0 = tyres never age). Session
+	// conditions like the wetness.
+	uint32_t compound;
+	float wear_rate;
 	// --- Drivetrain state (docs/DRIVETRAIN.md §1-§3) ---------------------
 	// ONE engine, rigidly coupled to the mean rear wheel speed through the
 	// engaged ratio except during shift cuts (free integration under engine
@@ -112,7 +123,7 @@ typedef struct Vehicle
 	float damage_steer;		 // 0..1, max_steer reduction
 	float damage_toe_front;	 // signed rad, front-axle toe offset
 	float damage_toe_rear;	 // signed rad, rear-axle toe offset
-	// BeamNG-class 10-zone structural & per-wheel mechanical damage (ABI 1.6).
+	// 10-zone structural & per-wheel mechanical damage (ABI 1.6).
 	// All zeroed on create/reset; strictly inert when undamaged (bit-exact
 	// clean laps).
 	float zone_damage[SIM_ZONE_COUNT];
@@ -128,6 +139,13 @@ typedef struct Vehicle
 	float draft_drag_scale;
 	float draft_front_aero_scale;
 	int in_pit_lane;
+	// Energy store (J), rear wing and boost. sim.c says each tick whether the car
+	// is inside a DRS zone.
+	float energy;
+	int drs_allowed;
+	int drs_shut;	// brake or lift closed it: the request must be let go first
+	float drs_open; // 0 shut .. 1 open
+	float boost;	// crank torque the electric motor adds right now (Nm)
 	// Accumulated per-tick external forces/torques applied to the chassis
 	// before b3World_Step, so the crush contacts can solve against the velocity
 	// the car would have at the end of the tick.
@@ -182,7 +200,7 @@ void vehicle_destroy( Vehicle* v );
 // Teleport back to spawn pose and zero all dynamic state.
 void vehicle_reset( b3WorldId world, Vehicle* v, b3Vec3 pos, float yaw );
 
-// ABI 1.7 (AI Race pit stop): clear mechanical/aero/wheel damage & fit warm 85 C slicks.
+// ABI 1.7 (AI Race pit stop): clear mechanical/aero/wheel damage & fit new, warm slicks.
 void vehicle_pit_service( Vehicle* v );
 
 // Apply a world-space force at a world point to v->chassis and accumulate it
@@ -304,6 +322,14 @@ float vehicle_brake_pad_bite( float t_brake );
 // tests/test_suspension.c; NOT a wasm export.
 void vehicle_suspension_step( WheelRuntime* w, float hit_dist, float hit_dist_dot, float g_along, float f_arb,
 							  float dt, float* out_tire_force, float* out_susp_force );
+
+// Energy store 0..1 and the motor's push 0..1.
+float vehicle_energy( const Vehicle* v );
+float vehicle_boost( const Vehicle* v );
+
+// Grip left on a worn, flat-spotted tyre of this compound, relative to a new
+// medium one. Exactly 1 for a new medium tyre.
+float vehicle_tire_condition( uint32_t compound, float wear, float flat );
 
 // --- Drivetrain internals exposed for tests/test_drivetrain.c --------------
 // (like vehicle_brush_patch: internal linkage, NOT wasm exports)

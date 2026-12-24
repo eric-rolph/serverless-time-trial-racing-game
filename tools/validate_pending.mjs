@@ -15,6 +15,8 @@ const TICK_RATE = 400;
 const MAX_TICKS = 72_000;
 const MAX_LOG_BYTES = 1024 * 1024;
 const LOG_TTL_S = 2_592_000; // 30 days
+const TICK_FLAG_MASK = 0x001f; // as worker/src/protocol.ts
+const TRACK_LIMITS = 0x10; // as worker/src/replay.ts
 const FP_BINS = 64;
 const FP_LEN = FP_BINS * 2;
 const NAME_STRIP_RE = /[\x00-\x1f\x7f-\x9f\u00ad\u034f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff<>"'`]/g;
@@ -243,6 +245,20 @@ export function findReplayClone(candidateFp, candidatePubkeyHex, entries) {
   return bestMatch;
 }
 
+/** One of the laps the game drove itself, also when altered: the same rule as isHouseLap in worker/src/fingerprint.ts. */
+export function isHouseLap(fp, house) {
+  const lap = decodeFp(fp);
+  if (!lap) return false;
+  const steerStd = channelStd(lap, 0);
+  if (steerStd < 0.015) return false;
+  return house.some((h) => {
+    const other = decodeFp(h);
+    if (!other) return false;
+    const c = compareDecoded(lap, other, steerStd);
+    return c.pedalCorr > 0.975 && c.pedalL1 < 0.06 && c.steerCorr > 0.6 && c.steerL1 < 0.035;
+  });
+}
+
 function parseLapLogStrict(log, expectedTrackHashHex) {
   if (log.byteLength > MAX_LOG_BYTES) throw new ValidationError("log too large");
   if (log.byteLength < 32) throw new ValidationError("truncated header");
@@ -274,7 +290,7 @@ function parseLapLogStrict(log, expectedTrackHashHex) {
     throttle[i] = dv.getUint16(o + 2, true);
     brake[i] = dv.getUint16(o + 4, true);
     const f = dv.getUint16(o + 6, true);
-    if ((f & ~0x0007) !== 0) throw new ValidationError("reserved flag bits set");
+    if ((f & ~TICK_FLAG_MASK) !== 0) throw new ValidationError("reserved flag bits set");
   }
 
   const finalHash = dv.getBigUint64(20 + 8 * tickCount, true);
@@ -437,6 +453,19 @@ export async function sweepPending(opts = {}) {
     }
   }
 
+  // The laps the game brings along for this circuit. Without the file laps are judged as before.
+  const house = [];
+  const [trackPart, simPart] = eventKey.split("-");
+  if (simPart) {
+    try {
+      const resp = await fetchFn(`${workerUrl}/house/${trackPart}-${simPart}.json`);
+      const list = resp.ok ? (await resp.json())?.guard : null;
+      for (const lap of Array.isArray(list) ? list : []) if (typeof lap?.fp === "string") house.push(lap.fp);
+    } catch {
+      logOut("house laps could not be read");
+    }
+  }
+
   const pending = await kvList("pending:");
   logOut(`${pending.length} pending submission(s)`);
 
@@ -483,7 +512,7 @@ export async function sweepPending(opts = {}) {
         Array.isArray(entry.flags) ? entry.flags.filter((f) => typeof f === "string") : [],
       );
       const cloneMatch = findReplayClone(fp, pubkeyHex, knownEntries);
-      if (cloneMatch?.severe) {
+      if (cloneMatch?.severe || isHouseLap(fp, house)) {
         throw new ValidationError("replay_clone");
       }
       if (cloneMatch) combinedFlags.add("replay_clone");
@@ -532,6 +561,7 @@ export async function sweepPending(opts = {}) {
       if (!(status & 0x2) || (status & 0x8) !== 0) {
         throw new ValidationError(`lap not valid (status=0x${status.toString(16)})`);
       }
+      if ((status & TRACK_LIMITS) !== 0) throw new ValidationError("track_limits");
       if (hash !== parsed.finalHash || lapTicks !== parsed.claimed) {
         throw new ValidationError("replay mismatch");
       }

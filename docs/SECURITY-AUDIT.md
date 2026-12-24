@@ -56,6 +56,29 @@ This document records the comprehensive security audit of the `sttr-referee` Clo
   - Added `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, and `Strict-Transport-Security` on all API responses.
   - Hardened `sanitizeDriverName()` (NFKC normalization, control/BiDi/zero-width/HTML stripping, single combining-mark Zalgo cap, 24 code-point cap) identically across Worker, browser client, and `validate_pending.mjs`.
 
+### Finding 6 — A Lost Answer Cost the Driver the Lap (`MEDIUM`)
+- **Risk**: The single-use session token was burned before the replay. When the connection broke after that, a second try was refused as `session_token_reused`, so the only honest reaction to a lost answer looked like an attack.
+- **Fix**:
+  - The ledger keeps the final answer beside the used token (`session_answers`), bound to the public key and the SHA-256 of the log. The same driver with the same log gets that answer again, or `checking` while the replay is running. Any other log with a used token is still refused.
+  - A replay that was cut off is started again after 30 seconds, at most a fixed number of times; then the answer is `check_failed`. Sending one lap again and again therefore costs a bounded amount of CPU.
+  - The client writes a signed lap to its own database before it sends it and deletes it only after a final answer (`worker/public/js/outbox.js`).
+- **Accepted on purpose**: a lap may arrive up to 75 hours after its session was opened, because it may have been driven without a connection. The lower bound, no lap faster than real time, stays. An upper bound never stopped a solver: it can ask for the token after it has finished computing.
+
+### Finding 7 — The Game's Own Laps Are Public Files (`HIGH`)
+- **Risk**: Every circuit comes with four laps driven by the game (`/house/<track>-<kernel>-*.lap`). In a test on two circuits, 105 of 105 altered copies of such laps, with noise, longer button presses, slightly other settings, or without wing and battery, passed the checks as human laps.
+- **Fix**: The generator writes the hash and the fingerprint of every lap it has driven, not only of the four published ones, into the house file. The referee and `tools/validate_pending.mjs` refuse a lap that matches one of them (`replay_clone`). After the change 0 of 105 altered copies passed, and all 55 imitated human laps and the one recorded human lap were still accepted.
+- **Limit**: This recognises the game's laps, not every solver. Of 80 laps driven by another program with settings of its own, 50 passed, as all 80 did before. Without the house file the referee judges as it did before.
+
+### Finding 8 — New Buttons, Track Limits and Labels (`LOW`)
+- Tick flags are limited to bits 0-4 (`TICK_FLAG_MASK = 0x001f`); a log with any other bit is refused as malformed, by the referee, the sweeper and the client alike.
+- A lap beyond the track limits is refused as `track_limits`, only after its state hash and time have been confirmed, so the answer says nothing about a forged log.
+- `inputMode` accepts `touch`. `assist` (`easy`, `normal`, `pro`) is a label for the standings: an unknown value is dropped, and neither field ever changes rank or acceptance. The labels are signed by the driver and are claims, not proof.
+
+### Finding 9 — Cost of One Request (`LOW`)
+- `limits.cpu_ms = 5000` caps a single request. The longest lap that counts (180 s) took 0.9 to 1.3 s of CPU in a fresh instance on a busy desktop computer. This has not been measured on Cloudflare's own machines.
+- `/api/track/<hash>` and `/api/sim/<hash>` may be cached for a year, because the name is the hash. A hash that is not live is sent on to `/current` and never cached.
+- The daily check (`tools/live_check.mjs`) and the archive (`tools/archive_circuit.mjs`) only read. The check blocks every other request and every WebSocket inside its browser. The archive holds times and medals, no names and no public keys.
+
 ## 3. Automated 3-Day Procedural Track Rotation
 - Upgraded `.github/workflows/weekly-track.yml` (`Procedural Track Rotation (Every 3 Days)`) to an exact **72-hour UTC epoch cadence** (`seed = 910000 + floor(epoch_sec / 259200)`), running an idempotent daily check at `00:00 UTC`.
 - Each rotation generates a fresh clothoid TRK1 v2 track (`trackgen/generate_track.py --circuit seeded`), validates C1 apron clearances (`check_apron.py`), builds `sim.wasm`, verifies full raceability via `tools/autopilot_lap.mjs` (25–240 s), rotates GIS mountain biomes (`alpine` / `eifel` / `moab`) deterministically by track hash, and deploys globally to Cloudflare Workers. (Since December 2026 the rotation designs circuits with `--circuit designer` and drives the guide lap with `tools/track_gate.mjs`.)

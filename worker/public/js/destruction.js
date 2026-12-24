@@ -252,14 +252,14 @@ function buildLooseTireGeo() {
   return geo;
 }
 
-/** Tapered orange/white striped FIA apex bollard geometry (centered vertically in [-0.26, +0.26]). */
+/** Tapered orange/white striped apex bollard geometry (centered vertically in [-0.26, +0.26]). */
 function buildBollardGeo() {
   const geo = new THREE.CylinderGeometry(0.046, 0.066, 0.52, 8, 4);
   const pos = geo.attributes.position;
   const col = new Float32Array(pos.count * 3);
   for (let i = 0; i < pos.count; i++) {
     const y = pos.getY(i);
-    // Two crisp reflective white bands over hi-vis FIA fluorescent orange
+    // Two crisp reflective white bands over hi-vis fluorescent orange
     const whiteBand = (y > 0.08 && y < 0.18) || (y > -0.12 && y < -0.02);
     if (whiteBand) {
       col[i * 3] = 0.96; col[i * 3 + 1] = 0.97; col[i * 3 + 2] = 0.99;
@@ -274,7 +274,7 @@ function buildBollardGeo() {
   return geo;
 }
 
-/** Cached procedural 128x128 speckled EPS polystyrene grain + torn red/black FIA stripe DataTexture (boot-once). */
+/** Cached procedural 128x128 speckled EPS polystyrene grain + torn red/black stripe DataTexture (boot-once). */
 let _foamTexCache = null;
 function foamPolystyreneTexture() {
   if (_foamTexCache) return _foamTexCache;
@@ -326,14 +326,14 @@ function foamPolystyreneTexture() {
       const pore = 0.91 + rnd() * 0.11;
       const grain = Math.min(1.0, bestShade * seam * pore);
 
-      // Torn FIA printed crimson-red + charcoal-black stripe fragment along one angled corner
+      // Torn printed crimson-red + charcoal-black stripe fragment along one angled corner
       const tearJitter = (bestShade - 0.96) * 0.55 + Math.sin(u * 19.0 + v * 11.0) * 0.025;
       const bandCoord = u * 0.72 + v * 0.69 + tearJitter;
       let r = 242 * grain;
       let g = 244 * grain;
       let b = 248 * grain;
       if (bandCoord < 0.34) {
-        // Torn crimson FIA brake-board stripe print over EPS bead relief
+        // Torn crimson brake-board stripe print over EPS bead relief
         r = 218 * (0.86 + 0.14 * grain);
         g = 44 * (0.84 + 0.16 * grain);
         b = 38 * (0.84 + 0.16 * grain);
@@ -616,6 +616,7 @@ function makeBodyState(hx, hy, hz, restitution, friction, airDrag, angDrag, mate
     dustOnBounce,
     hex: 0xffffff,
     prev: new THREE.Vector3(),
+    hull: null,
     gx: NaN, gz: NaN, gy: 0, gsx: 0, gsz: 0, // ground last read, and its slope
     shape: SHAPE_BOX,
     reach: Math.max(hx, hy, hz),
@@ -646,6 +647,36 @@ function shapeBody(b, shape, hx, hy, hz) {
     b.iz = across;
   }
   return b;
+}
+
+const HULL_MAX = 72;
+/**
+ * The outermost points of a drawn part, seen from its pivot: what it really stands on. A box round a wing or a side pod
+ * leaves it a hand's breadth above the road.
+ */
+function hullOf(obj, pos, quat, scale, pivot) {
+  const M = new THREE.Matrix4(), up = new THREE.Matrix4(), v = new THREE.Vector3(), all = [];
+  const base = new THREE.Matrix4().compose(new THREE.Vector3().copy(pos).sub(pivot), quat, scale);
+  (function walk(o, m) {
+    const at = o.isMesh && o.geometry?.attributes?.position;
+    if (at && !o.isInstancedMesh && !o.material?.transparent) for (let i = 0, step = Math.ceil(at.count / 1500); i < at.count; i += step) { v.fromBufferAttribute(at, i).applyMatrix4(m); if (Number.isFinite(v.x + v.y + v.z)) all.push(v.x, v.y, v.z); }
+    for (const c of o.children) if (c.visible) { up.compose(c.position, c.quaternion, c.scale); walk(c, new THREE.Matrix4().multiplyMatrices(m, up)); }
+  })(obj, M.copy(base));
+  if (all.length < 12) return null;
+  const best = new Set();
+  for (let k = 0; k < 140; k++) { // evenly round the sphere
+    const y = 1 - (2 * k + 1) / 140, r = Math.sqrt(1 - y * y), a = k * 2.399963, x = Math.cos(a) * r, z = Math.sin(a) * r;
+    let top = -Infinity, at = 0;
+    for (let i = 0; i < all.length; i += 3) { const d = all[i] * x + all[i + 1] * y + all[i + 2] * z; if (d > top) { top = d; at = i; } }
+    best.add(at);
+  }
+  const out = [];
+  for (const i of best) { // neighbours a centimetre apart are one point
+    let near = out.length >= HULL_MAX * 3;
+    for (let k = 0; k < out.length && !near; k += 3) near = Math.hypot(out[k] - all[i], out[k + 1] - all[i + 1], out[k + 2] - all[i + 2]) < 0.008;
+    if (!near) out.push(all[i], all[i + 1], all[i + 2]);
+  }
+  return Float32Array.from(out);
 }
 
 const makeRigid = (shape, hx, hy, hz, restitution, friction, airDrag, angDrag, material, sparks = false) =>
@@ -824,7 +855,7 @@ export class DestructionManager {
     this._R = new Float64Array(9);
     this._T = new Float64Array(3);
     this._U = new Float64Array(3);
-    this._P = new Float64Array(24);
+    this._P = new Float64Array(3 * HULL_MAX);
     this._hitSide = 0;
     this._hitPush = 0;
     this._knocks = 0;
@@ -922,6 +953,13 @@ export class DestructionManager {
       wrapper.add(fallbackMesh);
 
       const body = makeRigid(SHAPE_BOX, half[0], half[1], half[2], def.rest, 0.55, 0.42, 0.55, COLLIDER_MATERIAL.STEEL, true);
+      if (partObj) {
+        const H = body.hull = hullOf(partObj, partObj.position, partObj.quaternion, partObj.scale, pivotVec), h = [0, 0, 0];
+        if (H) {
+          for (let i = 0; i < H.length; i++) h[i % 3] = Math.max(h[i % 3], Math.abs(H[i]));
+          shapeBody(body, SHAPE_BOX, Math.max(0.02, h[0]), Math.max(0.02, h[1]), Math.max(0.02, h[2]));
+        }
+      }
 
       return {
         name: def.name,
@@ -1019,7 +1057,7 @@ export class DestructionManager {
       () => makeRigid(SHAPE_TYRE, 0.33, 0.15, 0.33, 0.55, 0.75, 0.12, 0.20, COLLIDER_MATERIAL.RUBBER),
     );
 
-    // 3b. 12 Cartwheeling FIA orange/white apex bollards
+    // 3b. 12 Cartwheeling orange/white apex bollards
     const bollardMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       vertexColors: true,
@@ -1037,7 +1075,7 @@ export class DestructionManager {
       () => makeRigid(SHAPE_BOX, 0.056, 0.26, 0.056, 0.42, 0.45, 0.35, 0.45, COLLIDER_MATERIAL.PLASTIC),
     );
 
-    // 3c. 48 Exploding brake-board / chevron foam chunks (cached 128x128 EPS grain + FIA stripe fragment)
+    // 3c. 48 Exploding brake-board / chevron foam chunks (cached 128x128 EPS grain + stripe fragment)
     const foamMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: foamPolystyreneTexture(),
@@ -1554,6 +1592,14 @@ export class DestructionManager {
   _contactPoints(b, nx, ny, nz) {
     const R = this._R, P = this._P;
     let n = 0;
+    if (b.hull) {
+      const H = b.hull;
+      for (; n < H.length; n += 3) {
+        const u = H[n], v = H[n + 1], w = H[n + 2];
+        P[n] = R[0] * u + R[1] * v + R[2] * w; P[n + 1] = R[3] * u + R[4] * v + R[5] * w; P[n + 2] = R[6] * u + R[7] * v + R[8] * w;
+      }
+      return n / 3;
+    }
     if (b.shape === SHAPE_BOX) {
       for (let k = 0; k < 8; k++) {
         const u = k & 1 ? b.hx : -b.hx, v = k & 2 ? b.hy : -b.hy, w = k & 4 ? b.hz : -b.hz;
@@ -1737,7 +1783,7 @@ export class DestructionManager {
         stable = a > 0.93;
       }
       if (!stable && lies === 1 && touching > 1) stable = true; // leans against a wall
-      if (!stable && b.vel.lengthSq() < 2.2) {
+      if (!stable && b.vel.lengthSq() < 2.2 && !(b.hull && b.age > 5)) {
         // Tip it the way it already leans
         const c = b.shape === SHAPE_WHEEL ? 0 : b.shape === SHAPE_TYRE ? 1 : (axis === 0 ? (b.hy < b.hz ? 1 : 2) : axis === 1 ? (b.hx < b.hz ? 0 : 2) : (b.hx < b.hy ? 0 : 1));
         // (a tyre stands well on its wide tread: once it has run out of speed it takes a firm push to lay it down)
@@ -1764,12 +1810,13 @@ export class DestructionManager {
       // A round pole never lies on a flat side, so stillness alone will do after a while
       if (stable) b.falls = false;
       const still = b.vel.lengthSq() < 0.05 && b.angVel.lengthSq() < 0.12 && !b.tether;
-      if (still && (stable || (b.age > 3 && touching > 1))) {
+      if (still && (stable || (b.age > 3 && touching > 1) || (b.hull && b.age > 6))) {
         b.sleepTimer += stable ? dt : dt * 0.35;
         if (b.sleepTimer > 0.4) {
           b.sleeping = true;
           b.vel.set(0, 0, 0);
           b.angVel.set(0, 0, 0);
+          if (b.hull && !lies) this._setDown(b);
         }
       } else b.sleepTimer = 0;
     } else b.sleepTimer = 0;
@@ -1778,6 +1825,17 @@ export class DestructionManager {
       b.active = false;
       b.sleeping = true;
     }
+  }
+
+  /** The last centimetre: its lowest point touches the ground as it is there, not the plane the solver sees. */
+  _setDown(b) {
+    this._readRotation(b.quat);
+    const n = this._contactPoints(b, 0, 1, 0), P = this._P; let gap = Infinity;
+    for (let k = 0; k < n; k++) {
+      const y = this._sampleGround(b.pos.x + P[k * 3], b.pos.z + P[k * 3 + 2]);
+      if (Number.isFinite(y)) gap = Math.min(gap, b.pos.y + P[k * 3 + 1] - y);
+    }
+    if (Math.abs(gap) < 0.12) b.pos.y -= gap;
   }
 
   _onLand(b, speed, groundY) {
@@ -2952,7 +3010,7 @@ export class DestructionManager {
         // 1. Dense swirling storm of medium & micro razor carbon-fiber / barrier splinters
         const fineCount = Math.min(64, Math.max(16, Math.round(severity * 42)));
         this._spawnShardBurst(worldPos, worldNormal, this._vVel, fineCount, palette, severity, 0.20, 0.56);
-        // 2. Large jagged torn painted F1 bodywork / endplate / winglet composite plates
+        // 2. Large jagged torn painted bodywork / endplate / winglet composite plates
         const plateCount = Math.min(14, Math.max(4, Math.round(severity * 9)));
         this._spawnShardBurst(worldPos, worldNormal, this._vVel, plateCount, this._carShardPalette, severity * 0.90, 0.56, 0.98);
       }
@@ -3427,6 +3485,7 @@ export class DestructionManager {
     // 1. Detached car bodywork parts (10 slots)
     for (let i = 0; i < this._carParts.length; i++) {
       const slot = this._carParts[i];
+      this._stir(slot.body, carSpeed);
       if (!slot.body.active || slot.body.sleeping) continue;
       const t = slot.body.tether;
       if (t) {
@@ -3454,6 +3513,7 @@ export class DestructionManager {
     // 2. Detached wheels (4 slots)
     for (let w = 0; w < 4; w++) {
       const dw = this._detachedWheels[w];
+      this._stir(dw.body, carSpeed);
       if (!dw.body.active || dw.body.sleeping) continue;
       for (let s = 0; s < steps; s++) {
         if (dw.body.tether && steps > 1) this._pushCarPos.copy(this._carLast).addScaledVector(this._carVel, -(steps - 1 - s) * subDt);
@@ -3528,6 +3588,11 @@ export class DestructionManager {
       }
       pool.dirty = false;
     }
+  }
+
+  /** What leans on the car or lies on it falls when the car is moved away under it. */
+  _stir(b, carSpeed) {
+    if (b.active && b.sleeping && carSpeed > 0.03 && b.pos.distanceToSquared(this._pushCarPos) < 12) { b.sleeping = false; b.sleepTimer = 0; }
   }
 
   /** Let go of every panel that hangs on the car by one fastener. */

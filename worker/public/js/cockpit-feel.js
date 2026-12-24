@@ -1,4 +1,4 @@
-// iRacing-grade cockpit head physics, vestibulo-ocular horizon stabilization,
+// simulator-grade cockpit head physics, vestibulo-ocular horizon stabilization,
 // 4-corner suspension shock impulses, sequential shift torque kick, and visual
 // steering-column micro-feedback. Read-only on simulation state; zero per-frame
 // allocations; zero effect on physics or replay determinism.
@@ -6,6 +6,10 @@ import * as THREE from "../vendor/three.module.js";
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const finite = (v, fallback = 0) => (Number.isFinite(v) ? v : fallback);
+// The AR-01 corners at up to 2.9 g and brakes at 2.4 g. The head follows small
+// loads in full and big ones less and less, so that the view never swings
+// further than a driver can look through.
+const headLoad = (g) => g / Math.sqrt(1 + (g / 3.6) * (g / 3.6));
 const applyDeadzone = (v, dz) => (Math.abs(v) < dz ? 0 : v - Math.sign(v) * dz);
 
 // Scratch math objects (module-level, never allocated per frame)
@@ -166,8 +170,8 @@ export class CockpitFeel {
   }
 
   /** Advance one render frame.
-   *  - horizonLock: 0..1 (0 = rigid chassis-locked GoPro, 0.65 = iRacing default, 1.0 = full horizon stabilization)
-   *  - headMotion:  0..1 (0 = rigid helmet, 0.65 = iRacing default, 1.0 = vivid physical shocks)
+   *  - horizonLock: 0..1 (0 = rigid chassis-locked action camera, 0.65 = default, 1.0 = full horizon stabilization)
+   *  - headMotion:  0..1 (0 = rigid helmet, 0.65 = default, 1.0 = vivid physical shocks)
    *  - stableView:  boolean (when true, suppresses G-sway & look-to-apex while retaining gentle kerb/shift feel)
    *  - flatSpotSev: optional 4-element array [FR, FL, RR, RL] (0..1) or scalar tire lockup flat-spot severity
    *  - wheelSpin:   optional 4-element array [FR, FL, RR, RL] (rad) or scalar wheel spin angle for 1x/rev thump sync
@@ -275,7 +279,7 @@ export class CockpitFeel {
       const v2 = clamp(dc2 * invDt, -2.2, 2.2);
       const v3 = clamp(dc3 * invDt, -2.2, 2.2);
 
-      // Asymmetric single-side compression spike excites crisp 0.42 m FIA sawtooth kerb buzz
+      // Asymmetric single-side compression spike excites crisp 0.42 m sawtooth kerb buzz
       const asymFront = v1 - v0;
       const asymRear = v3 - v2;
       const asymPeak = Math.max(Math.abs(asymFront), Math.abs(asymRear));
@@ -459,7 +463,7 @@ export class CockpitFeel {
       const buzzFreq = 74 + clamp(spd, 0, 75) * 0.68;
       this.buzzPhase = (this.buzzPhase + dt * buzzFreq) % (Math.PI * 200);
       const bp = this.buzzPhase;
-      // Asymmetric sawtooth buzz harmonic matching 0.42 m FIA kerb teeth
+      // Asymmetric sawtooth buzz harmonic matching 0.42 m kerb teeth
       const saw = Math.sin(bp) - 0.34 * Math.sin(bp * 2.0 + 0.3);
       const rimGain = 0.4 + 0.6 * motion;
       if (this.kerbBuzzEnv > 0.02) {
@@ -576,9 +580,10 @@ export class CockpitFeel {
     const steps = dt > 0.022 ? 2 : 1;
     const h = dt / steps;
     const sLat = clamp(finite(latG), -3.5, 3.5);
-    const sLon = clamp(finite(lonG), -3.5, 3.5);
-    const targetLat = -sLat * 0.0115 * gGain;
-    const targetLon = -sLon * 0.0145 * gGain;
+    const hLat = headLoad(sLat);
+    const hLon = headLoad(clamp(finite(lonG), -3.5, 3.5));
+    const targetLat = -hLat * 0.0115 * gGain;
+    const targetLon = -hLon * 0.0145 * gGain;
 
     // Rack-torque high-pass delta -> tiny visual steering-rim kick (kerb teeth & bumps)
     // plus front-grip understeer unloading cue when pneumatic trail drops sharply past 0.15 rad.
@@ -654,7 +659,7 @@ export class CockpitFeel {
     const oppSteerSlip = Math.max(oppSteerVel, oppSteerRear);
     const counterBlend = clamp(Math.max(oppSteerLat, oppSteerSlip), 0, 1);
     const effSteerTerm = steerCue * 0.074 * (1 - 0.80 * counterBlend);
-    const effLatTerm = clamp(sLat, -2.5, 2.5) * (0.019 + 0.022 * counterBlend);
+    const effLatTerm = clamp(sLat, -2.1, 2.1) * (0.019 + 0.022 * counterBlend);
     const slipExitCue = counterBlend > 0
       ? (vSlip !== 0 ? vSlip * 0.16 : -clamp(rearSlipAvg, -0.35, 0.35) * 0.14) * counterBlend
       : 0;
@@ -676,8 +681,8 @@ export class CockpitFeel {
     this.out.headY = clamp(this.heave, -0.014, 0.014);
     this.out.headZ = clamp(this.lonPos + this.shiftZ, -0.032, 0.032);
     // Three.js camera looks down -Z: rotateX(-) nods DOWN, rotateZ(-) rolls head RIGHT.
-    const gPitchNod = clamp(sLon * 0.011 * gGain, -0.026, 0.026);
-    const gRollLean = clamp(-sLat * 0.014 * gGain, -0.030, 0.030);
+    const gPitchNod = clamp(hLon * 0.011 * gGain, -0.026, 0.026);
+    const gRollLean = clamp(-hLat * 0.014 * gGain, -0.030, 0.030);
     this.out.pitchOffset = clamp(horizonPitch + this.pitchShock + gPitchNod, -0.18, 0.18);
     this.out.rollOffset = clamp(-this.rollShock + gRollLean, -0.12, 0.12);
     this.out.lookYaw = this.lookYaw;

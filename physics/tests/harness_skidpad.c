@@ -1,10 +1,10 @@
 // harness_skidpad.c — docs/DRIVETRAIN.md §5/§7 gate 5: steady-state balance.
 //
-//   1. steady-state lateral grip on a R = 60 m skidpad lands in 1.05-1.10 g
+//   1. steady-state lateral grip on a R = 60 m skidpad lands in 1.67-1.80 g
 //      (measured as v^2/r over a sustained window at the limit).
 //   2. mild limit understeer: the FRONT axle runs the larger slip angle at
 //      the limit (front slips first — stable).
-//   3. rollover threshold still > 1.25 g: quasi-static tipping limit from
+//   3. rollover threshold at least 15 % above the grip: quasi-static tipping limit from
 //      the measured CoM height (with the downforce term at the limit speed),
 //      plus an empirical no-tip check (bounded roll, inside wheels loaded).
 //
@@ -43,8 +43,8 @@ static int g_failures = 0;
 // Mirrors of kTuning constants (deliberately static in src/vehicle.c).
 #define TRACK_HALF 0.84f
 #define WHEEL_RADIUS 0.33f
-#define AERO_CL_TOTAL ( 1.1f + 1.4f )
-#define MASS_TOTAL 1350.0f
+#define AERO_CL_TOTAL ( 1.15f + 2.20f )
+#define MASS_TOTAL 800.0f
 
 static double s_cx[N_SAMPLES], s_cz[N_SAMPLES];
 static int s_nearest = 0;
@@ -184,7 +184,7 @@ int main( void )
 		{
 			steer_scale += 0.002f;
 		}
-		steer_scale = steer_scale < 0.6f ? 0.6f : ( steer_scale > 1.0f ? 1.0f : steer_scale );
+		steer_scale = steer_scale < 0.35f ? 0.35f : ( steer_scale > 1.0f ? 1.0f : steer_scale );
 		int32_t steer = (int32_t)( (float)pursuit_steer( s ) * steer_scale );
 
 		uint32_t st = sim_step( steer, throttle, 0, flags );
@@ -280,23 +280,23 @@ int main( void )
 	printf( "  min inside compression %.4f m, max roll %.2f deg\n", (double)min_comp,
 			(double)( max_roll * 57.29578f ) );
 
-	// Eliminating the ~690 N phantom outward push from chassis-up strut force
-	// restores ~0.05 g of true lateral tire grip (from ~1.08 g to ~1.13 g).
-	CHECK( best_alat / G >= 1.05f && best_alat / G <= 1.15f, "steady-state 1.05-1.15 g" );
+	// Tyres near 1.45 g on their own, the rest is downforce at ~115 km/h.
+	CHECK( best_alat / G >= 1.67f && best_alat / G <= 1.80f, "steady-state 1.67-1.80 g" );
 	CHECK( mean_slip_f > mean_slip_r + 0.002f, "mild limit understeer: front axle runs the larger slip angle" );
 	CHECK( mean_slip_f - mean_slip_r < 0.09f, "understeer stays MILD (< ~5 deg of push)" );
 
 	// Quasi-static rollover threshold with the downforce term at limit speed:
 	// a_roll = (g + F_down/m) * track_half / h_com. Downforce adds restoring
 	// moment (applied at axle height ~ near the roll axis) without lateral
-	// force, so it raises the tipping limit; grip (1.05-1.10 g) must stay
+	// force, so it raises the tipping limit; grip (1.67-1.80 g) must stay
 	// clearly below it.
 	float f_down = AERO_CL_TOTAL * mean_v * mean_v;
 	float a_roll = ( G + f_down / MASS_TOTAL ) * TRACK_HALF / h_com;
 	float a_roll_static = G * TRACK_HALF / h_com;
 	printf( "rollover threshold: %.3f g (with downforce at %.1f m/s; %.3f g static)\n", (double)( a_roll / G ),
 			(double)mean_v, (double)( a_roll_static / G ) );
-	CHECK( a_roll / G > 1.25f, "rollover threshold > 1.25 g" );
+	CHECK( a_roll > 1.15f * best_alat, "rollover threshold 15 % above the grip" );
+	CHECK( a_roll_static / G > 1.55f, "and above the grip without downforce" );
 	CHECK( min_comp > 0.002f, "inside wheels stay loaded at the limit (slides, does not tip)" );
 	CHECK( max_roll < 0.12f, "roll angle bounded at the limit (< ~7 deg)" );
 

@@ -1,0 +1,583 @@
+// The rules of a race against the rivals: levels, how it ends, stewards, pit lane, season and radio.
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { AIRaceManager, buildLocalFallbackGrid } from "../public/js/ai-race.js";
+import * as THREE from "../public/vendor/three.module.js";
+import { parseTrack } from "../public/js/track.js";
+import { buildWorldLayout } from "../public/js/world-colliders.js";
+import { PitLaneManager } from "../public/js/pit-lane.js";
+import { RaceEngineerDirector, URGENT_LINES, clipIdFor } from "../public/js/race-engineer.js";
+import * as spoken from "../public/js/ai-race.js";
+import { ADAPT_STEP, LEVELS, adaptPace, authorMs, boostAccel, engineAccel, levelAfterRace, levelFactor, levelFromSettings, seeded } from "../public/js/rival-pace.js";
+import { boostAccelAt, accelAt } from "../public/js/car-data.js";
+import { POINTS, ROUND_MS, SEASON_KEY, Season, periodOf } from "../public/js/season.js";
+
+let DT = 1 / 400;
+const bytes = readFileSync(new URL("../../assets/tracks/dev4/track.bin", import.meta.url));
+const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+const track = parseTrack(buffer);
+const layout = buildWorldLayout(new Uint8Array(buffer));
+
+/** A race with a player who is a point on the road: `drive(p)` sets his speed `v` and his place `lat` across the road. */
+function race({ laps = 2, cars = 4, level = 45, slot = cars, seed = 3, pits = false, on = {}, ...settings } = {}) {
+  const random = Math.random;
+  Math.random = seeded(seed);
+  const M = new AIRaceManager(track, { pitLane: pits ? layout.pitLane : null, ...on });
+  const set = { laps, gridSize: cars, skillMode: "club", level, placementMode: "choose", chosenSlot: slot, seed, ...settings };
+  const { playerPose } = M.setupRace(buildLocalFallbackGrid(set), set);
+  Math.random = random;
+  const g = M.geom, p = { s: playerPose.s, lat: playerPose.lat, v: 0, dist: 0, off: false, plan: M.cars[0].plan };
+  const state = { pos: [0, 0, 0], linVel: [0, 0, 0], quat: [0, 0, 0, 1], speed: 0 };
+  p.pose = () => {
+    let i = M.idxAt(p.s);
+    const f = p.s - g.cumS[i], c = track.center[i], t = track.tangent[i];
+    state.pos[0] = c[0] + t[0] * f + g.sideX[i] * p.lat;
+    state.pos[1] = c[1] + 0.9;
+    state.pos[2] = c[2] + t[2] * f + g.sideZ[i] * p.lat;
+    state.linVel[0] = t[0] * p.v;
+    state.linVel[2] = t[2] * p.v;
+    const yaw = Math.atan2(t[0], t[2]);
+    state.quat[1] = Math.sin(yaw / 2);
+    state.quat[3] = Math.cos(yaw / 2);
+    state.speed = p.v;
+    p.i = i;
+  };
+  const tick = (drive, sim = null) => {
+    drive?.(p, M);
+    p.s = (p.s + p.v * DT + g.totalLen) % g.totalLen;
+    p.pose();
+    M.stepPhysics(DT, sim, state, p.off, 0);
+  };
+  const run = (sec, drive, until = null) => { const n = Math.round(sec / DT); for (let k = 0; k < n; k++) { tick(drive); if (until?.()) return (k + 1) * DT; } return sec; };
+  p.pose();
+  for (let k = 0; k < 40; k++) M.stepPhysics(DT, null, state, false, 5);
+  M.goGreen();
+  return { M, p, run, tick, state, geom: g };
+}
+/** Drives the speeds of the rivals, times `share`, beside their line where he is in nobody's way. */
+const steady = (share = 1) => (p, M) => {
+  const want = p.plan[(M.idxAt(p.s) + 3) % M.geom.S] * share;
+  p.v = Math.max(0, p.v + Math.max(-14, Math.min(engineAccel(p.v), (want - p.v) * 8)) * DT);
+};
+
+describe("how fast the rivals are", () => {
+  it("keeps the four old settings as marks of one scale", () => {
+    expect(LEVELS.map((l) => levelFactor(l.at))).toEqual([1.18, 1.1, 1.03, 0.97]);
+    for (const l of LEVELS) expect(levelFromSettings({ skillMode: l.id })).toBe(l.at);
+    expect(levelFromSettings({ skillMode: "club", level: 60 })).toBe(60);
+    expect(levelFromSettings({ skillMode: "adaptive", level: 60 })).toBeNull();
+    for (let i = 1; i <= 100; i++) expect(levelFactor(i)).toBeLessThan(levelFactor(i - 1));
+  });
+
+  it("follows the player by lap times only, three percent at a time", () => {
+    const author = 100_000;
+    let pace = 0.847;
+    expect(adaptPace(pace, 101_000, author)).toBeCloseTo(pace * (1 + ADAPT_STEP), 6);
+    for (let i = 0; i < 20; i++) pace = adaptPace(pace, 101_000, author);
+    expect(pace).toBeCloseTo(100 / 101, 4);
+    for (let i = 0; i < 40; i++) pace = adaptPace(pace, 400_000, author);
+    expect(pace).toBeCloseTo(0.68, 4);
+    expect(adaptPace(0.9, NaN, author)).toBe(0.9);
+  });
+
+  it("offers another level after a race that was no match", () => {
+    expect(levelAfterRace(45, 1, 6, 20, 90)).toBeGreaterThan(45);
+    expect(levelAfterRace(45, 6, 6, 20, 90)).toBeLessThan(45);
+    expect(levelAfterRace(45, 3, 6, 2, 90)).toBeNull();
+    expect(levelAfterRace(45, 1, 6, 0.4, 90)).toBeNull();
+  });
+
+  it("gives every rival the same engine: a slow one is not slower on the straight", () => {
+    const straight = (level) => {
+      const { M } = race({ level, cars: 4, slot: 4 });
+      const c = M.cars[0];
+      M.cars = [c];
+      // Flat out from 28 m/s, wherever that is on the lap
+      c.plan = c.plan.map(() => 90);
+      c.v = 28;
+      c.boostOn = false; c.energy = 0;
+      const st = { pos: [0, 0, 0], linVel: [0, 0, 0], quat: [0, 0, 0, 1], speed: 0 };
+      let sec = 0;
+      while (c.v < 45 && sec < 30) { c.energy = 0; c.lat = c.line.off[M.idxAt(c.s)]; c.launchBite = 1; c.plan.fill(90); c.tireTempC = 88; M._ghostPlayer = true; M.stepPhysics(DT, null, st, false, 0); sec += DT; }
+      return sec;
+    };
+    const slow = straight(5), fast = straight(98);
+    expect(slow).toBeLessThan(30);
+    expect(Math.abs(slow - fast)).toBeLessThan(0.4);
+  });
+
+  it("gives them the battery of the player's car, which pushes less the faster it goes", () => {
+    for (const v of [50, 55, 60, 65, 70, 75]) expect(Math.abs(boostAccel(v) - (boostAccelAt(v) - accelAt(v)))).toBeLessThan(0.5);
+    expect(boostAccel(25)).toBe(0);
+  });
+
+  it("draws a rival between two steps, as the player's car is, whatever the picture rate", () => {
+    for (const hz of [30, 60, 144, 500]) {
+      const { M, tick, state } = race({ level: 95, cars: 2 });
+      for (let k = 0; k < 400 * 8; k++) tick(steady(1));
+      const c = M.cars[0], was = [0, 0], error = [];
+      const told = [];
+      c.mesh = new THREE.Group();
+      c.mesh.userData.setWheelPose = (steer, spin) => told.push(steer, spin);
+      c.mesh.userData.updateTelemetry = (tel) => told.push(tel.brake, tel.speed);
+      let acc = 0;
+      for (let f = 0; f < hz * 6; f++) {
+        const dt = (1 + 0.05 * Math.sin(f * 1.7)) / hz;
+        for (acc += dt; acc >= DT; acc -= DT) { was[0] = c.pos[0]; was[1] = c.pos[2]; tick(steady(1)); }
+        M.syncVisuals(dt, state.pos, state.quat, state.linVel, f / hz);
+        const a = acc / DT; // the player's car is drawn this far from the last step but one to the last
+        expect(c.mesh.position.toArray()).toEqual([c.shown[0], c.shown[1] + 0.30, c.shown[2]]);
+        if (f > hz) error.push(Math.hypot(c.shown[0] - was[0] - (c.pos[0] - was[0]) * a, c.shown[2] - was[1] - (c.pos[2] - was[1]) * a));
+      }
+      expect(Math.max(...error)).toBeLessThan(0.01);
+      expect(told.length).toBeGreaterThan(0);
+      expect(told.every(Number.isFinite)).toBe(true);
+      expect(c.mesh.quaternion.toArray().every(Number.isFinite)).toBe(true);
+    }
+  });
+
+  it("brakes with a foot and not with a switch: no light flickers", () => {
+    const { M, run } = race({ laps: 3, cars: 6, level: 60 });
+    const on = M.cars.map(() => 0), short = [], total = [];
+    run(60, steady(0.8), () => {
+      for (const [i, c] of M.cars.entries()) {
+        const lit = c.lightSec > 0;
+        if (lit) on[i] += DT;
+        else if (on[i]) { total.push(on[i]); if (on[i] < 0.14) short.push(on[i]); on[i] = 0; }
+      }
+      return false;
+    });
+    expect(total.length).toBeGreaterThan(10);
+    expect(short).toEqual([]);
+  });
+
+  it("keeps to the lap time asked for: nobody is on worn-out tyres after two laps", () => {
+    DT = 1 / 100;
+    const { M, run } = race({ laps: 3, cars: 4, level: 72 });
+    for (const c of M.cars) c.slipNext = 0;
+    run(420, (p) => { p.v = 0; p.lat = 60; }, () => M.cars.every((c) => c.lap > 2));
+    DT = 1 / 400;
+    for (const c of M.cars) {
+      expect(c.lap, c.profile.code).toBeGreaterThan(2);
+      expect(c.tireWear).toBeLessThan(0.15);
+      expect(Math.abs(c.bestLapMs / c.paceMs - 1), c.profile.code).toBeLessThan(0.02);
+    }
+  });
+
+  it("wears tyres so that a middle race can be done on one set and a long one cannot, for the player as well", () => {
+    const sets = (laps) => { const { M } = race({ laps, cars: 8 }); return { M, stops: M.cars.filter((c) => c.plannedPitLap).length, hard: M.cars.filter((c) => c.compound === "H").length }; };
+    expect(sets(3).M.tyreWearRate).toBe(1);
+    expect(sets(3).stops).toBe(0);
+    const five = sets(5), ten = sets(10);
+    expect(five.stops).toBe(0);
+    expect(ten.stops).toBe(7 - ten.hard);
+    expect(five.M.tyreWearRate / ten.M.tyreWearRate).toBeCloseTo((0.65 * 10) / (1.3 * 5), 1);
+    // Rivals start to wear faster only when the player's tyres do
+    const wear = (worn) => {
+      const { M, tick } = race({ laps: 10, cars: 4 }), sim = { tireWear: () => worn, setDraftFactor() {}, setDirtyAir() {}, applyCarContact() {} };
+      for (let k = 0; k < 4800; k++) tick((p) => { p.v = 0; p.lat = 60; }, sim);
+      return Math.max(...M.cars.map((c) => c.tireWear));
+    };
+    expect(wear(0.01) / wear(0)).toBeGreaterThan(3);
+  });
+});
+
+describe("the end of a race", () => {
+  it("lets the rivals drive on after the player's flag and times everybody at the line", () => {
+    const flags = [], classed = [];
+    const { M, run } = race({ laps: 2, on: { onPlayerFlag: (e) => flags.push(e), onClassified: (r) => classed.push({ id: r.isPlayer ? "you" : r.id, ms: r.finishTimeMs }) } });
+    run(200, steady(0.97), () => flags.length > 0);
+    expect(M.phase).toBe("cooldown");
+    expect(flags).toHaveLength(1);
+    const before = M.cars.map((c) => c.totalDist);
+    run(3, steady(0.5));
+    for (const [i, c] of M.cars.entries()) expect(c.totalDist - before[i]).toBeGreaterThan(20);
+    run(30, steady(0.5), () => M.phase === "finished");
+    expect(M.phase).toBe("finished");
+    const rows = M.getStandings();
+    for (const r of rows) if (!r.retired) expect(r.finishTimeMs).toBeGreaterThan(20_000);
+    expect(new Set(classed.map((c) => c.id)).size).toBe(rows.filter((r) => !r.retired).length);
+    // Nobody is timed by the gap on the road: two laps at his own speed
+    for (const c of M.cars) if (!c.retired) expect(c.finishTimeMs / (2 * c.paceMs)).toBeGreaterThan(0.95);
+  });
+
+  it("keeps the gaps right while the others come home, wherever the winner stops his car", () => {
+    const { M, run } = race({ laps: 1, level: 15, on: { onPlayerFlag: () => {} } });
+    run(120, steady(1.15), () => M.phase === "cooldown");
+    expect(M.getStandings()[0].isPlayer).toBe(true);
+    const seen = new Map();
+    run(30, (p) => { p.v = 0; }, () => {
+      if (M.phase === "cooldown") for (const r of M.getStandings()) if (!r.isPlayer && !r.finished) seen.set(r.id, [...(seen.get(r.id) ?? []), r.gapSec]);
+      return M.phase === "finished";
+    });
+    expect(seen.size).toBeGreaterThan(1);
+    for (const r of M.getStandings()) for (const gap of seen.get(r.id) ?? []) expect(Math.abs(gap - r.gapSec)).toBeLessThan(1.5);
+  });
+
+  it("flags a lapped player at his next crossing and lists him a lap down", () => {
+    const flags = [];
+    const { M, run } = race({ laps: 3, level: 95, on: { onPlayerFlag: (e) => flags.push(e) } });
+    let home = 0, clock = 0;
+    run(400, (p, m) => { clock += DT; if (!home && m.cars.some((c) => c.finished)) home = clock; steady(0.55)(p, m); }, () => flags.length > 0);
+    expect(home).toBeGreaterThan(0);
+    expect(clock - home).toBeLessThan(1.05 * (M.playerBestLapMs / 1000));
+    const me = M.getStandings().find((r) => r.isPlayer);
+    expect(me.lapsDown).toBeGreaterThan(0);
+    expect(me.gapLabel).toMatch(/^\+\d laps?$/);
+    expect(me.pos).toBe(M.cars.length + 1);
+  });
+
+  it("ends at the flag as before when nobody asked for the laps after it", () => {
+    const done = [];
+    const { M, run } = race({ laps: 1, on: { onLapProgress: (e) => done.push(e.type) } });
+    run(120, steady(1), () => M.phase === "finished");
+    expect(done).toContain("race_finished");
+  });
+
+  it("stops a race with a red flag: everybody slows down and the order stands", () => {
+    const seen = [];
+    const { M, run } = race({ laps: 5, pits: true, on: { onRedFlag: (e) => seen.push(e) } });
+    run(40, steady(0.95));
+    const order = M.getStandings().map((r) => r.code);
+    M.redFlag({ reason: "crash", holdSec: 40 });
+    expect(M.phase).toBe("red");
+    expect(seen).toEqual([expect.objectContaining({ reason: "crash" })]);
+    run(8, (p) => { p.v = Math.max(8, p.v - 6 * DT); });
+    for (const c of M.cars) expect(c.v).toBeLessThan(27);
+    run(60, (p) => { p.v = 15; }, () => M.phase === "finished");
+    expect(M.phase).toBe("finished");
+    expect(M.getStandings().map((r) => r.code)).toEqual(order);
+  });
+
+  it("sends the same seven rivals whatever is set, and the levels are as far apart in the rain", () => {
+    const sets = [], pace = { dry: {}, wet: {} };
+    for (const skillMode of ["rookie", "club", "pro", "alien", "adaptive"]) for (const wet of [false, true]) for (const aggressionPreset of ["clean", "aggressive"]) {
+      const { rivals } = buildLocalFallbackGrid({ gridSize: 8, skillMode, wet, aggressionPreset });
+      sets.push(rivals.map((r) => r.id).sort().join());
+      expect(rivals.every((r) => r.name && r.code && r.team)).toBe(true);
+      pace[wet ? "wet" : "dry"][skillMode] = rivals.reduce((sum, r) => sum + (wet ? r.wetSkill : r.skill), 0) / rivals.length;
+    }
+    expect(sets).toHaveLength(20);
+    expect(new Set(sets).size).toBe(1);
+    const apart = (p) => p.alien / p.rookie;
+    expect(apart(pace.dry)).toBeGreaterThan(1.2);
+    expect(Math.abs(apart(pace.wet) / apart(pace.dry) - 1)).toBeLessThan(0.02);
+  });
+
+  it("sends a stand-in for a rival who was hurt", () => {
+    const { M } = race({ cars: 8 });
+    const hurt = M.cars[2].profile, names = M.cars.map((c) => c.profile.id);
+    M.markHurt(2, { level: 2 });
+    expect(M.getStandings().find((r) => r.id === hurt.id).hurt).toBe(2);
+    const next = buildLocalFallbackGrid({ gridSize: 8, skillMode: "club", out: [hurt.id] }).rivals.map((r) => r.id);
+    expect(next).not.toContain(hurt.id);
+    expect(next.filter((id) => names.includes(id))).toHaveLength(6);
+  });
+
+  it("knows where the player is after his car was put back somewhere else", () => {
+    const { M, p, run, geom } = race({ laps: 3 });
+    run(20, steady(0.9));
+    p.s = geom.totalLen * 0.7;
+    run(0.5, (q) => { q.v = 12; });
+    expect(Math.abs(M.playerTotalDist - (M.playerLap - 1) * geom.totalLen - p.s)).toBeLessThan(5);
+  });
+});
+
+describe("stewards", () => {
+  const judged = (opts = {}) => {
+    const list = [];
+    const r = race({ laps: 5, cars: 4, stewards: "full", on: { onSteward: (d) => list.push(d) }, ...opts });
+    return { ...r, list, mine: () => list.filter((d) => d.who === "player"), sec: () => r.M.stewards.secondsFor("player") };
+  };
+
+  it("warns twice, warns for the last time, and then adds five seconds for leaving the road", () => {
+    const { run, p, mine, sec, M } = judged();
+    run(6, steady(0.8));
+    for (let i = 0; i < 4; i++) { p.off = true; run(0.6, steady(0.8)); p.off = false; run(1.5, steady(0.8)); }
+    expect(mine().map((d) => d.seconds)).toEqual([0, 0, 0, 5]);
+    expect(mine()[2].text).toMatch(/last warning/);
+    expect(sec()).toBe(5);
+    expect(M.getStandings().find((r) => r.isPlayer).penaltySec).toBe(5);
+  });
+
+  it("uses the count of the car itself when there is one", () => {
+    const { tick, mine, run, p } = judged();
+    run(4, steady(0.8));
+    const sim = { count: 0, limits() { return { count: this.count, longestMs: 0 }; } };
+    tick(null, sim);
+    p.off = true; // the road says off, the car does not
+    for (let k = 0; k < 400; k++) tick(null, sim);
+    expect(mine()).toHaveLength(0);
+    sim.count = 1;
+    tick(null, sim);
+    expect(mine()).toHaveLength(1);
+  });
+
+  it("adds five seconds for driving too fast under the safety car, once", () => {
+    const { M, run, mine, sec } = judged({ slot: 1 });
+    run(10, steady(0.9));
+    M.triggerVsc(14);
+    run(10, (p, m) => { p.v = m._vscSpeedAt(p.i) * 1.35; });
+    expect(mine().filter((d) => d.seconds > 0).map((d) => d.reason)).toEqual(["delta"]);
+    expect(sec()).toBe(5);
+  });
+
+  it("asks for a place won under yellow and fines whoever keeps it", () => {
+    for (const giveBack of [true, false]) {
+      const { M, run, mine, p, geom } = judged({ cars: 4, slot: 4 });
+      run(12, steady(0.95));
+      M.triggerVsc(20);
+      run(3.5, (q, m) => { q.v = m._vscSpeedAt(q.i) * 0.98; });
+      const c = M.cars.slice().sort((a, b) => a.totalDist - b.totalDist)[0];
+      // From just behind the last car to just in front of it, at the speed that is allowed
+      p.s = (c.s - 5 + geom.totalLen) % geom.totalLen;
+      run(0.1, (q) => { q.v = c.v; q.lat = c.lat > 0 ? -3 : 3; });
+      p.s = (c.s + 6) % geom.totalLen;
+      run(1, (q, m) => { q.v = m._vscSpeedAt(q.i); });
+      expect(mine().at(-1).text).toMatch(/Give the place back/);
+      if (giveBack) run(6, (q) => { q.v = 5; });
+      else run(16, (q, m) => { q.v = m.vsc.active ? m._vscSpeedAt(q.i) : 20; q.s = (c.s + 8) % geom.totalLen; });
+      expect(mine().some((d) => d.reason === "yellow" && d.seconds === 5)).toBe(!giveBack);
+    }
+  });
+
+  it("fines a hard hit from behind that cost the other one more than a second, not a touch and not a victim", () => {
+    const { M, run, mine, sec } = judged();
+    run(8, steady(0.7));
+    M.stewards.contact({ front: 0, back: -1, approach: 3 });
+    M.cars[0].spinTimer = 1.5;
+    run(7, steady(0.7));
+    expect(sec()).toBe(0);
+    M.stewards.contact({ front: 0, back: -1, approach: 6 });
+    M.cars[0].spinTimer = 2; M.cars[0].v = 5;
+    run(7, steady(0.7));
+    expect(mine().at(-1)).toMatchObject({ reason: "contact", seconds: 5 });
+    // Pushed off the road: that does not count against him
+    const n = mine().length;
+    M.stewards.contact({ front: -1, back: 1, approach: 3 });
+    run(1, (p) => { p.off = true; });
+    expect(mine()).toHaveLength(n);
+  });
+
+  it("does not take the slow lap home for time lost through a hit", () => {
+    const { M, run, list } = judged();
+    run(8, steady(0.7));
+    M.stewards.contact({ front: 0, back: 1, approach: 6 }); // just before the flag
+    M.cars[0].finished = M.cars[1].finished = true;
+    run(7, steady(0.7));
+    M.stewards.contact({ front: 0, back: 1, approach: 6 }); // and on the way home
+    run(7, steady(0.7));
+    expect(list.filter((d) => d.reason === "contact")).toEqual([]);
+  });
+
+  it("finds nothing in ten clean laps, and treats the rivals by the same rules", () => {
+    DT = 1 / 100; // ten laps are long
+    const { M, run, mine, list } = judged({ laps: 12, cars: 4 });
+    run(900, steady(0.93), () => M.playerLap > 10);
+    DT = 1 / 400;
+    expect(M.playerLap).toBeGreaterThan(10);
+    expect(mine()).toEqual([]);
+    expect(list.filter((d) => d.seconds > 0)).toEqual([]);
+    M.stewards._watchEdge(0, M.stewards.rivals[0], true, 30, 0.3, M.raceElapsedMs / 1000);
+    expect(list.at(-1)).toMatchObject({ who: M.cars[0].id, reason: "limits" });
+  });
+
+  it("only warns where it was asked to, and is silent when it is off", () => {
+    const soft = judged({ stewards: "warnings" }), off = judged({ stewards: "off" });
+    for (const r of [soft, off]) {
+      r.run(4, steady(0.8));
+      for (let i = 0; i < 5; i++) { r.p.off = true; r.run(0.6, steady(0.8)); r.p.off = false; r.run(1.5, steady(0.8)); }
+      expect(r.sec()).toBe(0);
+    }
+    expect(soft.mine().length).toBeGreaterThan(2);
+    expect(off.list).toHaveLength(0);
+    expect(race({ level: 10, on: { onSteward() {} } }).M.stewards.mode).toBe("warnings");
+    expect(race({ level: 60, on: { onSteward() {} } }).M.stewards.mode).toBe("full");
+    expect(race({ level: 60 }).M.stewards.mode).toBe("off");
+  });
+});
+
+describe("the pit lane", () => {
+  const at = (along, z = layout.pitLane.boxZ) => {
+    const { base, th0, fwdOut } = layout.pitLane;
+    return [base[0] + th0[0] * along + fwdOut[0] * z, base[1], base[2] + th0[2] * along + fwdOut[2] * z];
+  };
+
+  it("keeps the player's box free and never lets a rival drive through him", () => {
+    const { M, state } = race({ laps: 6, cars: 8, pits: true });
+    const box = layout.pitLane.playerBox;
+    for (const c of M.cars) expect(c.pitBox.isPlayer).toBe(false);
+    // The player stands in his box while a rival comes in for one beyond it
+    const c = M.cars[0];
+    M.cars = [c];
+    const beyond = layout.pitLane.boxes.at(-1);
+    c.pitBox = beyond; c.pitBoxAlong = beyond.along;
+    c.plannedPitLap = 1;
+    const sIn = M.geom.cumS[layout.pitLane.entryTrackIdx];
+    c.s = sIn - 120; c.totalDist = c.s; c.v = 40; c.passedHalf = true;
+    Object.assign(state, { pos: at(box.along), linVel: [0, 0, 0], speed: 0 });
+    const yaw = Math.atan2(layout.pitLane.th0[0], layout.pitLane.th0[2]);
+    state.quat = [0, Math.sin(yaw / 2), 0, Math.cos(yaw / 2)];
+    let nearest = Infinity, waited = 0, passed = false;
+    for (let k = 0; k < 400 * 60 && !passed; k++) {
+      M.stepPhysics(DT, null, state, false, 0);
+      if (c.pitPhase === "track") { if (c.pitStops) passed = true; continue; }
+      const dx = c.pos[0] - state.pos[0], dz = c.pos[2] - state.pos[2], { th0 } = layout.pitLane;
+      const along = Math.abs(dx * th0[0] + dz * th0[2]), side = Math.abs(dx * th0[2] - dz * th0[0]);
+      if (along < 4.2) nearest = Math.min(nearest, side);
+      if (c.pitPhase === "entering" && c.v < 0.2) waited += DT;
+    }
+    expect(passed).toBe(true);           // he does not wait there for ever
+    expect(waited).toBeGreaterThan(5);   // but he does wait
+    expect(nearest).toBeGreaterThan(1.75);
+  });
+
+  it("keeps the player's limiter off the car that stops ahead of him", () => {
+    const pit = new PitLaneManager(layout.pitLane, { serviceEnabled: true });
+    pit.step(DT, { pos: at(layout.pitLane.limitInAlong + 6), speed: 22 });
+    const raw = () => pit.filterInputs({ steer: 0, throttle: 1, brake: 0 }, 22);
+    expect(raw().brake).toBeLessThan(0.1);
+    pit.setCarAhead({ gapM: 12, speed: 0 });
+    expect(raw()).toMatchObject({ throttle: 0 });
+    expect(raw().brake).toBeGreaterThan(0.9);
+    pit.setCarAhead(null);
+    expect(raw().brake).toBeLessThan(0.1);
+  });
+
+  it("a car out of the pits keeps to its side, and the one at full speed goes past it", () => {
+    const { M, p, tick, geom } = race({ laps: 5, cars: 3, pits: true });
+    M.cars = M.cars.slice(0, 2);
+    const [slow, fast] = M.cars, out = layout.pitLane.sideOut;
+    let top = 0; // the fastest place of the circuit
+    for (let i = 0; i < geom.S; i++) if (fast.plan[i] > fast.plan[top]) top = i;
+    const exit = (geom.cumS[top] - 25 + geom.totalLen) % geom.totalLen, back = (exit - 60 + geom.totalLen) % geom.totalLen;
+    let least = Infinity, past = false;
+    p.s = (exit + geom.totalLen / 2) % geom.totalLen;
+    for (const c of M.cars) c.lap = 2;
+    Object.assign(slow, { s: exit, lat: out * 4.5, targetLat: out * 4.5, v: 22, rejoin: 400, pitPhase: "track" });
+    Object.assign(fast, { s: back, lat: 0, targetLat: 0, v: fast.plan[M.idxAt(back)] });
+    const gap = () => { let d = fast.s - slow.s; if (d > geom.totalLen / 2) d -= geom.totalLen; if (d < -geom.totalLen / 2) d += geom.totalLen; return d; };
+    for (let k = 0; k < 6 / DT && !past; k++) {
+      tick(() => { p.v = 0; });
+      slow.v = Math.min(slow.v, 24); // tyres still cold
+      if (Math.abs(gap()) < 4.6) least = Math.min(least, Math.abs(fast.lat - slow.lat));
+      past = gap() > 8;
+    }
+    expect(past).toBe(true);
+    expect(slow.lat * out).toBeGreaterThan(3); // he stayed on his side
+    expect(least).toBeGreaterThan(2);
+    expect([slow.damage, fast.damage]).toEqual([0, 0]);
+  });
+});
+
+describe("the season", () => {
+  const memory = () => { const m = new Map(); return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, v), size: () => (m.get(SEASON_KEY) ?? "").length }; };
+  const result = (order, { grid = 5, retired = [], fast = null } = {}) => order.map((id, i) => ({
+    id: id === "me" ? "__player__" : id, isPlayer: id === "me", pos: i + 1, gridSlot: id === "me" ? grid - 1 : i, retired: retired.includes(id), bestLapMs: id === fast ? 80_000 : 90_000 + i,
+  }));
+
+  it("adds up like a table worked out by hand, and is still there after a reload", () => {
+    const storage = memory(), s = new Season({ storage });
+    const [a, b, c, d, e, f, g] = s.field();
+    expect(s.field()).toHaveLength(7);
+    s.open({ period: 100, circuit: "One" });
+    s.setGoal({ type: "beat", rival: a });
+    const first = s.record({ rows: result([b, "me", a, c, d, e, f, g], { fast: "me" }) });
+    expect(first).toMatchObject({ round: 1, place: 2, points: 19, counted: true, triesLeft: 2 });
+    expect(first.goal.done).toBe(true);
+    s.open({ period: 101, circuit: "Two" });
+    s.record({ rows: result(["me", a, b, c, d, e, g, f], { fast: a, retired: [f] }) });
+
+    const again = new Season({ storage }), view = again.open({ period: 101, circuit: "Two" });
+    const points = Object.fromEntries(view.table.map((r) => [r.isPlayer ? "me" : r.id, r.points]));
+    expect(points).toEqual({ me: 18 + 1 + 25, [b]: 25 + 15, [a]: 15 + 18 + 1, [c]: 12 + 12, [d]: 10 + 10, [e]: 8 + 8, [f]: 6 + 0, [g]: 4 + 6 });
+    expect(view.table.map((r) => r.pos)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(view).toMatchObject({ round: 2, place: 1, goalsDone: 1, triesLeft: 2 });
+    expect(view.table.find((r) => r.id === a)).toMatchObject({ aheadOf: 2, behind: 0 });
+    expect(view.table.find((r) => r.id === b)).toMatchObject({ aheadOf: 1, behind: 1 });
+    expect(storage.size()).toBeLessThan(4000);
+  });
+
+  it("counts the best of three tries and works out missed rounds, the same every time", () => {
+    const storage = memory(), s = new Season({ storage }), field = s.field();
+    const at = (place) => { const o = field.slice(); o.splice(place - 1, 0, "me"); return result(o); };
+    s.open({ period: 7 });
+    expect(s.record({ rows: at(4) })).toMatchObject({ points: 12, improved: true, triesLeft: 2 });
+    expect(s.record({ rows: at(6) })).toMatchObject({ points: 12, improved: false, triesLeft: 1 });
+    expect(s.record({ rows: at(2) })).toMatchObject({ points: 18, improved: true, triesLeft: 0 });
+    expect(s.record({ rows: at(1) })).toMatchObject({ points: 18, counted: false });
+    const v = s.open({ period: 10 });
+    expect(v.rounds.map((r) => r.state)).toEqual(["done", "missed", "missed", "open", "ahead", "ahead"]);
+    const other = new Season({ storage: memory() });
+    other.open({ period: 7 });
+    other.record({ rows: at(2) });
+    expect(other.open({ period: 10 }).table).toEqual(v.table.map((r) => ({ ...r, ...pick(other.view().table.find((q) => q.id === r.id)) })));
+    const perRound = POINTS.slice(0, 7).reduce((x, y) => x + y, 0) + 1;
+    const scored = v.table.reduce((x, r) => x + r.points, 0);
+    expect(scored).toBeLessThanOrEqual(POINTS.reduce((x, y) => x + y, 0) + 1 + 2 * perRound);
+    // Six rounds are over: the old season is remembered and a new one starts
+    const next = s.record({ period: 14, rows: at(3) });
+    expect(next.view).toMatchObject({ season: 2, round: 1 });
+    expect(next.view.old).toHaveLength(1);
+  });
+  const pick = (r) => ({ aheadOf: r.aheadOf, behind: r.behind });
+
+  it("survives broken data and a browser that keeps nothing", () => {
+    expect(new Season({ storage: { getItem: () => "{nonsense", setItem() {} } }).view().table).toHaveLength(8);
+    const s = new Season({ storage: { getItem() { throw new Error("no"); }, setItem() { throw new Error("no"); } } });
+    s.open({ period: 3 });
+    expect(s.record({ rows: result([...s.field(), "me"]) }).place).toBe(8);
+    expect(periodOf({ nextRotationMs: 4 * ROUND_MS })).toBe(periodOf({ nowMs: 3.5 * ROUND_MS }));
+  });
+});
+
+describe("the radio", () => {
+  it("has one sound clip for every urgent line, and those lines are the ones that are spoken", () => {
+    const said = [...spoken.CAR_LEFT_LINES, ...spoken.CAR_RIGHT_LINES, ...spoken.CLEAR_LEFT_LINES, ...spoken.CLEAR_RIGHT_LINES, spoken.THREE_WIDE_LINES[0], spoken.YELLOW_LINES[0], spoken.FINAL_LAP_LINES[0]];
+    expect(Object.keys(URGENT_LINES)).toHaveLength(24);
+    for (const text of said) expect(clipIdFor(text)).not.toBe("");
+    expect(new Set(Object.values(URGENT_LINES).map(([text]) => text)).size).toBe(24);
+    const played = [], fetched = [];
+    const dir = new RaceEngineerDirector({ enabled: true, voiceEnabled: true, fetchImpl: (...a) => { fetched.push(a); return new Promise(() => {}); }, voiceClips: { play: (id, side) => { played.push([id, side]); return true; } } });
+    dir.submitSpotterEvent({ code: "car_left", message: "Car left." }, 10);
+    expect(played).toEqual([["car_left_1", -1]]);
+    expect(fetched).toHaveLength(0);
+  });
+
+  it("gives advice once, and again only when it has got worse", () => {
+    const heard = [];
+    const dir = new RaceEngineerDirector({ enabled: true, onRadio: (m) => heard.push(m) });
+    const drive = (from, to, temp) => { for (let t = from; t < to; t += 0.1) dir.update(t, { speed: 40, inRace: true, tireTempRL: temp, tireTempRR: temp, tireTempFL: 90, tireTempFR: 90, raceElapsedSec: t }); };
+    drive(20, 300, 112);
+    expect(heard.filter((m) => /rear/i.test(m))).toHaveLength(1);
+    drive(300, 420, 119);
+    const rear = heard.filter((m) => /rear/i.test(m));
+    expect(rear).toHaveLength(2);
+    expect(rear[0]).not.toBe(rear[1]);
+  });
+
+  it("says nothing about tyres it does not know and nothing about stops in a short race", () => {
+    const dir = new RaceEngineerDirector({ enabled: true });
+    expect(dir.query("tires", { tireTempFL: 90, tireTempFR: 90, tireTempRL: 92, tireTempRR: 92 }, 1).message).not.toMatch(/%/);
+    expect(dir.query("tires", { tireWear: 0.6, totalLaps: 3 }, 3).message).not.toMatch(/stop/);
+    expect(dir.query("tires", { tireWear: 0.6, totalLaps: 10 }, 5).message).toMatch(/40% left, a stop would pay/);
+    expect(dir.query("pit", { pitLossSec: 18, totalLaps: 3 }, 7).message).toMatch(/this short/);
+  });
+
+  it("never tells the player that the field is adapting to him", () => {
+    const text = readFileSync(new URL("../public/js/ai-race.js", import.meta.url), "utf8").match(/onRadio\?\.\([^;]*/g).join(" ");
+    expect(text).not.toMatch(/difficult|adapt|pace of the field|matching your/i);
+  });
+
+  it("tells the player on each lap how he stands, with different words each time", () => {
+    const heard = [];
+    const { run, M } = race({ laps: 6, on: { onRadio: (m, src) => { if (src === "engineer") heard.push(m); } } });
+    run(300, steady(0.9), () => M.playerLap > 5);
+    expect(heard.length).toBeGreaterThanOrEqual(3);
+    expect(new Set(heard.map((m) => m.replace(/\d+(\.\d+)?/g, "#"))).size).toBe(heard.length);
+  });
+
+  it("knows the author's time of a circuit well enough", () => {
+    expect(authorMs(track, race().geom) / 1000).toBeGreaterThan(20);
+  });
+});

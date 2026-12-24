@@ -54,9 +54,9 @@ describe("Universal handheld controller profiles (PS5, Xbox, Switch, Generic Dir
     const webhid = { id: "WebHID Fanatec DD", mapping: "", connected: true, axes: [0, 0], buttons: [] };
 
     expect(detectPadFamily(ps5)).toBe("playstation");
-    expect(padGlyphs(ps5)).toMatchObject({ gas: "R2", brake: "L2", handbrake: "×", camera: "△", pause: "Options" });
+    expect(padGlyphs(ps5)).toMatchObject({ gas: "R2", brake: "L2", handbrake: "L3", boost: "×", drs: "R3", camera: "△", pause: "Options" });
     expect(detectPadFamily(xbox)).toBe("xbox");
-    expect(padGlyphs(xbox)).toMatchObject({ gas: "RT", brake: "LT", handbrake: "A", camera: "Y", pause: "Menu" });
+    expect(padGlyphs(xbox)).toMatchObject({ gas: "RT", brake: "LT", handbrake: "LS", boost: "A", drs: "RS", camera: "Y", pause: "Menu" });
     expect(detectPadFamily(swPro)).toBe("nintendo");
     expect(padGlyphs(swPro)).toMatchObject({ gas: "ZR", brake: "ZL", shiftUp: "R", shiftDown: "L" });
     expect(detectPadFamily(generic)).toBe("generic");
@@ -99,11 +99,11 @@ describe("Universal handheld controller profiles (PS5, Xbox, Switch, Generic Dir
     rawPs5.axes[4] = -1.0; // R2 released
     expect(input.sample(1 / 400, null).throttle).toBe(0);
 
-    // Half R2 (0.0 -> 0.5), 75% L2 (+0.5 -> 0.75), steering left (-0.5), Cross (btn 1) handbrake, R1 (btn 5) shift up
+    // Half R2 (0.0 -> 0.5), 75% L2 (+0.5 -> 0.75), steering left (-0.5), Cross (btn 1) boost, left stick click (btn 10) handbrake, R1 (btn 5) shift up
     rawPs5.axes[0] = -0.5;
     rawPs5.axes[3] = 0.5;
     rawPs5.axes[4] = 0.0;
-    rawPs5.buttons = btns(14, { 1: true, 5: true, 3: true, 9: true });
+    rawPs5.buttons = btns(14, { 1: true, 5: true, 3: true, 9: true, 10: true });
     rawPs5.axes[9] = -0.42857; // POV Hat East (D-Pad Right)
 
     const sample = input.sample(1 / 400, null);
@@ -112,6 +112,7 @@ describe("Universal handheld controller profiles (PS5, Xbox, Switch, Generic Dir
     expect(sample.throttle).toBeCloseTo(0.5, 4);
     expect(sample.brake).toBeCloseTo(0.75, 4);
     expect(sample.handbrake).toBe(true);
+    expect(sample.boost).toBe(true);
     expect(sample.shiftUp).toBe(true);
 
     const ui = input.readHandheldUI();
@@ -133,7 +134,7 @@ describe("Universal handheld controller profiles (PS5, Xbox, Switch, Generic Dir
       mapping: "",
       timestamp: 200,
       axes: [-0.6, 0, -1, 0.4, -0.3, -1, -1, 0],
-      buttons: btns(13, { 0: true, 4: true }),
+      buttons: btns(13, { 0: true, 4: true, 11: true }),
     };
     readNormalizedPad(linuxPs5); // prime -1.0 trigger rest
     linuxPs5.axes[5] = 0.6; // R2 80%
@@ -143,6 +144,8 @@ describe("Universal handheld controller profiles (PS5, Xbox, Switch, Generic Dir
     expect(lp.brake).toBeCloseTo(0.4, 4);
     expect(lp.south).toBe(true);
     expect(lp.lb).toBe(true);
+    expect(lp.ls).toBe(true);
+    expect(lp.rs).toBe(false);
     expect(lp.dpadLeft).toBe(true);
     expect(lp.rightX).toBeCloseTo(0.4, 4);
 

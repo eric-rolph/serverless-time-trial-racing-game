@@ -36,12 +36,14 @@ const GLYPHS = Object.freeze({
     steer: "L-Stick",
     gas: "R2",
     brake: "L2",
-    handbrake: "×",
+    handbrake: "L3",
     shiftDown: "L1",
     shiftUp: "R1",
     camera: "△",
-    limiter: "□",
-    gearbox: "○",
+    limiter: "D-pad ↓",
+    gearbox: "Setup:",
+    boost: "×",
+    drs: "R3",
     restart: "Create",
     pause: "Options",
     confirm: "×",
@@ -53,12 +55,14 @@ const GLYPHS = Object.freeze({
     steer: "L-Stick",
     gas: "RT",
     brake: "LT",
-    handbrake: "A",
+    handbrake: "LS",
     shiftDown: "LB",
     shiftUp: "RB",
     camera: "Y",
-    limiter: "X",
-    gearbox: "B",
+    limiter: "D-pad ↓",
+    gearbox: "Setup:",
+    boost: "A",
+    drs: "RS",
     restart: "View",
     pause: "Menu",
     confirm: "A",
@@ -70,12 +74,14 @@ const GLYPHS = Object.freeze({
     steer: "L-Stick",
     gas: "ZR",
     brake: "ZL",
-    handbrake: "B",
+    handbrake: "LS",
     shiftDown: "L",
     shiftUp: "R",
     camera: "X",
-    limiter: "Y",
-    gearbox: "A",
+    limiter: "D-pad ↓",
+    gearbox: "Setup:",
+    boost: "B",
+    drs: "RS",
     restart: "−",
     pause: "+",
     confirm: "B",
@@ -87,18 +93,50 @@ const GLYPHS = Object.freeze({
     steer: "L-Stick",
     gas: "RT/R2",
     brake: "LT/L2",
-    handbrake: "A/×",
+    handbrake: "LS/L3",
     shiftDown: "LB/L1",
     shiftUp: "RB/R1",
     camera: "Y/△",
-    limiter: "X/□",
-    gearbox: "B/○",
+    limiter: "D-pad ↓",
+    gearbox: "Setup:",
+    boost: "A/×",
+    drs: "RS/R3",
     restart: "Back",
     pause: "Start",
     confirm: "A/×",
     back: "B/○",
   }),
 });
+
+// Every control a player can bind, and where the normalised state keeps it. A half
+// stick has a sign; the pause button is missing because it must always work.
+const button = (field) => Object.freeze({ field, button: true });
+const half = (field, sign) => Object.freeze({ field, sign });
+export const BUTTONS = Object.freeze({
+  south: button("south"), east: button("east"), west: button("west"), north: button("north"),
+  lb: button("lb"), rb: button("rb"), lt: Object.freeze({ field: "brake" }), rt: Object.freeze({ field: "throttle" }),
+  ls: button("ls"), rs: button("rs"), view: button("view"),
+  dpadUp: button("dpadUp"), dpadDown: button("dpadDown"), dpadLeft: button("dpadLeft"), dpadRight: button("dpadRight"),
+  "lx-": half("steerX", -1), "lx+": half("steerX", 1), "ly-": half("steerY", -1), "ly+": half("steerY", 1),
+  "rx-": half("rightX", -1), "rx+": half("rightX", 1), "ry-": half("rightY", -1), "ry+": half("rightY", 1),
+});
+
+const SHARED_NAMES = {
+  dpadUp: "D-pad ↑", dpadDown: "D-pad ↓", dpadLeft: "D-pad ←", dpadRight: "D-pad →",
+  "lx-": "L-Stick ←", "lx+": "L-Stick →", "ly-": "L-Stick ↑", "ly+": "L-Stick ↓",
+  "rx-": "R-Stick ←", "rx+": "R-Stick →", "ry-": "R-Stick ↑", "ry+": "R-Stick ↓",
+};
+const BUTTON_NAMES = Object.freeze({
+  xbox: { ...SHARED_NAMES, south: "A", east: "B", west: "X", north: "Y", lb: "LB", rb: "RB", lt: "LT", rt: "RT", ls: "LS", rs: "RS", view: "View" },
+  playstation: { ...SHARED_NAMES, south: "×", east: "○", west: "□", north: "△", lb: "L1", rb: "R1", lt: "L2", rt: "R2", ls: "L3", rs: "R3", view: "Create" },
+  nintendo: { ...SHARED_NAMES, south: "B", east: "A", west: "Y", north: "X", lb: "L", rb: "R", lt: "ZL", rt: "ZR", ls: "LS", rs: "RS", view: "−" },
+  generic: { ...SHARED_NAMES, south: "A/×", east: "B/○", west: "X/□", north: "Y/△", lb: "LB/L1", rb: "RB/R1", lt: "LT/L2", rt: "RT/R2", ls: "LS/L3", rs: "RS/R3", view: "Back" },
+});
+
+/** The name printed on the controller in the player's hands. */
+export function buttonName(name, family = "generic") {
+  return name ? (BUTTON_NAMES[family] ?? BUTTON_NAMES.generic)[name] ?? "" : "";
+}
 
 /** Identify the controller brand family for dynamic UI prompts & mapping hints. */
 export function detectPadFamily(pad) {
@@ -169,6 +207,8 @@ export function createNormalizedPadState() {
     rb: false,
     view: false,
     menu: false,
+    ls: false,
+    rs: false,
     dpadUp: false,
     dpadDown: false,
     dpadLeft: false,
@@ -258,7 +298,7 @@ export function readNormalizedPad(pad, out = createNormalizedPadState()) {
   out.brake = 0;
   out.digitalTriggers = false;
   out.south = out.east = out.west = out.north = false;
-  out.lb = out.rb = out.view = out.menu = false;
+  out.lb = out.rb = out.view = out.menu = out.ls = out.rs = false;
   out.dpadUp = out.dpadDown = out.dpadLeft = out.dpadRight = false;
 
   // 1. W3C Standard Mapping (Xbox USB/BT, DualSense/DS4 Chrome/Edge/macOS/Firefox, Switch Pro, Steam Input)
@@ -278,6 +318,8 @@ export function readNormalizedPad(pad, out = createNormalizedPadState()) {
     out.rb = btnPressed(buttons, 5);
     out.view = btnPressed(buttons, 8);
     out.menu = btnPressed(buttons, 9);
+    out.ls = btnPressed(buttons, 10);
+    out.rs = btnPressed(buttons, 11);
     out.dpadUp = btnPressed(buttons, 12);
     out.dpadDown = btnPressed(buttons, 13);
     out.dpadLeft = btnPressed(buttons, 14);
@@ -303,6 +345,8 @@ export function readNormalizedPad(pad, out = createNormalizedPadState()) {
       out.rb = btnPressed(buttons, 5);
       out.view = btnPressed(buttons, 8);
       out.menu = btnPressed(buttons, 9);
+      out.ls = btnPressed(buttons, 11); // 10 is the PS button here
+      out.rs = btnPressed(buttons, 12);
       const hx = finite(axes[6]);
       const hy = finite(axes[7]);
       out.dpadLeft = hx < -0.5;
@@ -331,6 +375,8 @@ export function readNormalizedPad(pad, out = createNormalizedPadState()) {
     out.rb = btnPressed(buttons, 5);
     out.view = btnPressed(buttons, 8);
     out.menu = btnPressed(buttons, 9);
+    out.ls = btnPressed(buttons, 10);
+    out.rs = btnPressed(buttons, 11);
     if (axes.length >= 10) {
       decodeHatAxis(axes[9], out);
     } else if (buttons.length >= 16) {
@@ -361,6 +407,8 @@ export function readNormalizedPad(pad, out = createNormalizedPadState()) {
     out.rb = btnPressed(buttons, 5);
     out.view = btnPressed(buttons, 6);
     out.menu = btnPressed(buttons, 7);
+    out.ls = btnPressed(buttons, 8);
+    out.rs = btnPressed(buttons, 9);
     return out;
   }
 
@@ -408,6 +456,8 @@ export function readNormalizedPad(pad, out = createNormalizedPadState()) {
   out.rb = btnPressed(buttons, 5);
   out.view = btnPressed(buttons, 8);
   out.menu = btnPressed(buttons, 9);
+  out.ls = btnPressed(buttons, 10);
+  out.rs = btnPressed(buttons, 11);
 
   if (buttons.length >= 16) {
     out.dpadUp = btnPressed(buttons, 12);

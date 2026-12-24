@@ -245,3 +245,22 @@ export function findReplayClone(
   }
   return bestMatch;
 }
+
+/**
+ * Is this one of the laps the game drove itself, or the same driver with noise or slightly other settings?
+ * Those laps are public files and nobody's own, so this is stricter than the comparison between two people, who may
+ * well drive alike. Measured on two circuits: people and imitated people reach a pedal correlation of 0.969 at most and
+ * a pedal distance of 0.114 at least; altered house laps have 0.986 or more and 0.070 or less.
+ */
+export function isHouseLap(fp: string, house: ReadonlyArray<string>): boolean {
+  const lap = decodeB64(fp);
+  if (!lap) return false;
+  const steerStd = channelStd(lap, 0);
+  if (steerStd < 0.015) return false;
+  return house.some((h) => {
+    const other = decodeB64(h);
+    if (!other) return false;
+    const c = compareDecoded(lap, other, steerStd);
+    return c.pedalCorr > 0.975 && c.pedalL1 < 0.085 && c.steerCorr > 0.6 && c.steerL1 < 0.035;
+  });
+}

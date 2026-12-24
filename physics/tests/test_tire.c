@@ -44,7 +44,7 @@ static int g_failures = 0;
 #define FZ0 3500.0f
 #define T_OPT 85.0f
 #define T_COLD 25.0f
-#define MU_S0 1.05f // spec base friction (docs/TIRE-MODEL.md §1)
+#define MU_S0 1.25f // spec base friction (docs/TIRE-MODEL.md §1)
 #define DEG2RAD 0.017453293f
 
 typedef struct SweepResult
@@ -267,7 +267,7 @@ int main( void )
 		WheelRuntime w = { 0 };
 		float fy_at_tau = 0.0f;
 		int converged_at = -1;
-		int n_tau = (int)( 0.02f / DT + 0.5f ); // 32 substeps
+		int n_tau = (int)( 0.01733f / DT + 0.5f ); // L / V, 28 substeps
 		for ( int k = 1; k <= 480; ++k )		// 0.3 s
 		{
 			vehicle_slip_relax( &w, 0.0f, SIGMA, V, FZ0, DT );

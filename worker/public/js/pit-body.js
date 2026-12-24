@@ -1,0 +1,271 @@
+// A body that stands, kneels, steps and works with its hands. Whoever moves it says where the feet, the hips and the
+// hands belong; the body finds the rest: it bends as far as the arms need, it lifts one foot after the other, and a foot
+// on the ground stays where it is. The result is 31 frames for pit-figures.js. No memory is used up while it moves.
+import { BODY, BONE } from "./pit-figures.js";
+
+const { HIP_H, HIP_X, THIGH, SHIN, WAIST, NECK, SH_X, SH_Y, UPPER, FORE, SOLE, ARM_OUT, LEG_OUT, KNUCKLE, FINGER } = BODY;
+const ARM = (UPPER + FORE) * 0.985, LEG = (THIGH + SHIN) * 0.992, KNEE = 0.075;
+const FOOT = 7.5;                                // a foot on its way, m/s
+const PALM = 0.078, SKIN = 0.030;               // from the wrist to the middle of the palm, and from the bones to the skin of the palm
+const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
+export const smooth = (t) => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
+const near = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+
+function turn(f, o, a, p, q) { // the column p turns towards q
+  const c = Math.cos(a), s = Math.sin(a);
+  for (let k = 0; k < 3; k++) { const u = f[o + p + k], v = f[o + q + k]; f[o + p + k] = c * u + s * v; f[o + q + k] = c * v - s * u; }
+}
+const rx = (f, o, a) => turn(f, o, a, 3, 6), ry = (f, o, a) => turn(f, o, a, 6, 0), rz = (f, o, a) => turn(f, o, a, 0, 3);
+const copy = (f, d, s) => { for (let k = 0; k < 12; k++) f[d + k] = f[s + k]; };
+function move(f, o, x, y, z) {
+  f[o + 9] += f[o] * x + f[o + 3] * y + f[o + 6] * z; f[o + 10] += f[o + 1] * x + f[o + 4] * y + f[o + 7] * z; f[o + 11] += f[o + 2] * x + f[o + 5] * y + f[o + 8] * z;
+}
+/** Half way between two frames, at the place of the second. */
+function between(f, d, a, b) {
+  let x0 = f[a + 3] + f[b + 3], x1 = f[a + 4] + f[b + 4], x2 = f[a + 5] + f[b + 5], l = 1 / (Math.hypot(x0, x1, x2) || 1);
+  const y0 = x0 * l, y1 = x1 * l, y2 = x2 * l;
+  x0 = f[a] + f[b]; x1 = f[a + 1] + f[b + 1]; x2 = f[a + 2] + f[b + 2]; const t = x0 * y0 + x1 * y1 + x2 * y2; x0 -= t * y0; x1 -= t * y1; x2 -= t * y2; l = 1 / (Math.hypot(x0, x1, x2) || 1); x0 *= l; x1 *= l; x2 *= l;
+  f[d] = x0; f[d + 1] = x1; f[d + 2] = x2; f[d + 3] = y0; f[d + 4] = y1; f[d + 5] = y2; f[d + 6] = x1 * y2 - x2 * y1; f[d + 7] = x2 * y0 - x0 * y2; f[d + 8] = x0 * y1 - x1 * y0;
+  f[d + 9] = f[b + 9]; f[d + 10] = f[b + 10]; f[d + 11] = f[b + 11];
+}
+
+/** Knuckles, finger ends and thumb of a hand. */
+export const GRIP = Object.freeze({ LOOSE: [0.25, 0.35, 0.05], TUBE: [1.05, 1.20, 0.55], WHEEL: [0.30, 0.35, -0.10], FLAT: [0.02, 0.05, -0.10], OPEN: [-0.05, -0.05, -0.2], POINT: [0.5, 0.9, 0.4] });
+
+/** How a foot stands: heel 0 flat on the ground, 0.5 on the ball, 2.3 kneeling with the instep down. Fills out with [height of the ankle, how far it lies behind the point that touches]. */
+const TOUCH = [[-0.09, -0.07], [-0.09, 0.11], [-0.072, 0.172]];
+function sole(heel, out) {
+  const c = Math.cos(heel), s = Math.sin(heel); let low = 0;
+  for (const [y, z] of TOUCH) low = Math.min(low, y * c - z * s);
+  const k = smooth(heel / 0.5), y = TOUCH[1][0] + (TOUCH[2][0] - TOUCH[1][0]) * k, z = TOUCH[1][1] + (TOUCH[2][1] - TOUCH[1][1]) * k;
+  out[0] = -low; out[1] = s * y + c * z;
+}
+
+const _s = new Float64Array(2), _e = new Float64Array(3), _w = [new Float64Array(3), new Float64Array(3)];
+
+export class Body {
+  constructor(seed = 0) {
+    this.f = new Float64Array(31 * 12);
+    this.seed = seed; this.clock = seed * 7.3;
+    this.hip = new Float64Array(3); this.hipV = new Float64Array(3); this.hipTo = new Float64Array([0, 0.885, 0]); this.hipWas = new Float64Array(3); this.hipGo = new Float64Array(3); this.give = new Float64Array(5); this.at = new Float64Array(3);
+    this.yaw = 0; this.yawV = 0; this.yawTo = 0; this.lean = 0; this.leanV = 0; this.leanTo = 0; this.side = 0; this.sideTo = 0; this.twist = 0; this.twistTo = 0;
+    this.quick = 4.2;                            // and how fast it can move at all, m/s
+    this.haste = 9;                              // how quickly the body follows, 1/s
+    this.feet = [0, 1].map(() => ({ x: 0, z: 0, yaw: 0, heel: 0, y: 0, tx: 0, tz: 0, tyaw: 0, theel: 0, fx: 0, fz: 0, fyaw: 0, t: 1, dur: 0.3, high: 0.08 }));
+    this.hands = [0, 1].map(() => ({ key: "", t: 1, dur: 0.2, now: new Float64Array(9), from: new Float64Array(9), to: new Float64Array(9), curl: new Float64Array(3), curlTo: GRIP.LOOSE, miss: 0, free: true }));
+    this.look = new Float64Array([0, 1.4, 4]); this.hy = 0; this.hp = 0;
+    this.floor = 0; this.stride = 0.75; this.slid = 0; this.fresh = true;
+  }
+
+  /** Where the body belongs: a point on the ground, the way it faces, and a stance in its own frame (+z ahead, +x left). */
+  place(x, z, yaw, stance) {
+    const c = Math.cos(yaw), s = Math.sin(yaw);
+    this.hipTo[0] = x + c * (stance.sx || 0) + s * stance.back; this.hipTo[1] = stance.hip; this.hipTo[2] = z - s * (stance.sx || 0) + c * stance.back;
+    this.yawTo = yaw + (stance.turn || 0); this.leanTo = stance.lean; this.sideTo = stance.tilt || 0; this.twistTo = stance.twist || 0;
+    for (let k = 0; k < 2; k++) {
+      const p = k ? stance.right : stance.left, f = this.feet[k];
+      f.tx = x + c * p[0] + s * p[1]; f.tz = z - s * p[0] + c * p[1]; f.tyaw = yaw + p[2]; f.theel = p[3];
+    }
+  }
+
+  /** A hand holds something: the middle of the grip, the way the palm looks and the way the fingers point. */
+  hold(k, key, px, py, pz, nx, ny, nz, dx, dy, dz, curl, dur = 0.16) {
+    const h = this.hands[k];
+    if (h.key !== key) { h.key = key; h.from.set(h.now); h.t = this.fresh ? 1 : 0; h.dur = Math.max(dur, 1.5 * Math.hypot(px - h.now[0], py - h.now[1], pz - h.now[2]) / this.quick); }
+    let l = 1 / (Math.hypot(nx, ny, nz) || 1); nx *= l; ny *= l; nz *= l;
+    const a = dx * nx + dy * ny + dz * nz; dx -= a * nx; dy -= a * ny; dz -= a * nz; l = 1 / (Math.hypot(dx, dy, dz) || 1);
+    const t = h.to; t[0] = px; t[1] = py; t[2] = pz; t[3] = nx; t[4] = ny; t[5] = nz; t[6] = dx * l; t[7] = dy * l; t[8] = dz * l;
+    h.curlTo = curl; h.free = false;
+  }
+
+  /** A hand has nothing to do: it hangs beside the body or rests on a knee. */
+  rest(k, on = "side") {
+    const h = this.hands[k], key = `rest ${on}`, g = k ? -1 : 1, f = this.f, begins = h.key !== key;
+    if (begins) { h.key = key; h.from.set(h.now); h.t = this.fresh ? 1 : 0; }
+    const t = h.to; let o, x, y, z, nx, ny, nz, dx, dy, dz;
+    if (on === "knee") { // on the thigh, just behind the knee
+      o = (BONE.LEG + k * BONE.SIDE + 1) * 12; x = 0; y = -THIGH * 0.80; z = 0.085; nx = 0; ny = 0; nz = -1; dx = -g * 0.35; dy = -1; dz = 0;
+    } else { o = 0; x = g * 0.265; y = -0.06 + 0.10 * Math.sin(this.lean); z = 0.05 + 0.32 * this.lean; nx = -g; ny = 0; nz = 0.15; dx = 0; dy = -1; dz = 0.18 - this.lean * 0.5; }
+    for (let c = 0; c < 3; c++) {
+      t[c] = f[o + 9 + c] + f[o + c] * x + f[o + 3 + c] * y + f[o + 6 + c] * z;
+      t[3 + c] = f[o + c] * nx + f[o + 3 + c] * ny + f[o + 6 + c] * nz; t[6 + c] = f[o + c] * dx + f[o + 3 + c] * dy + f[o + 6 + c] * dz;
+    }
+    if (begins) h.dur = Math.max(0.32, 2.3 * Math.hypot(t[0] - h.now[0], t[1] - h.now[1], t[2] - h.now[2]) / this.quick);
+    h.curlTo = on === "knee" ? GRIP.WHEEL : GRIP.LOOSE; h.free = true;
+  }
+
+  /** At once where it belongs, without a step. */
+  settle() {
+    this.fresh = true;
+    for (const f of this.feet) { f.x = f.tx; f.z = f.tz; f.yaw = f.tyaw; f.heel = f.theel; f.y = this.floor; f.t = 1; }
+    this.hip.set(this.hipTo); this.hipWas.set(this.hipTo); this.hipV.fill(0); this.hipGo.fill(0); this.give.fill(0); this.yaw = this.yawTo; this.yawV = 0; this.lean = this.leanTo; this.leanV = 0; this.side = this.sideTo; this.twist = this.twistTo;
+    for (const h of this.hands) h.t = 1;
+  }
+
+  _feet(dt) {
+    const [a, b] = this.feet, G = this.hipGo, run = smooth((Math.hypot(G[0], G[2]) - 1.3) / 1.2), lead = 0.13 * run, far0 = this.stride + 0.75 * run; this.slid = 0; // at a run the steps are long and land ahead of him
+    for (const f of this.feet) {
+      f.tx += G[0] * lead; f.tz += G[2] * lead;
+      if (f.t >= 1) { f.heel += (f.theel - f.heel) * (1 - Math.exp(-14 * dt)); continue; }
+      f.t = Math.min(1, f.t + dt / f.dur);
+      let tx = f.tx, tz = f.tz; const d = Math.hypot(tx - f.fx, tz - f.fz);
+      if (d > far0) { tx = f.fx + (tx - f.fx) * far0 / d; tz = f.fz + (tz - f.fz) * far0 / d; }
+      const s = smooth(f.t), x = f.fx + (tx - f.fx) * s, z = f.fz + (tz - f.fz) * s, far = 1 - Math.exp(-40 * dt * (1 + 4 * f.t));
+      let gx = (x - f.x) * (f.t >= 1 ? 1 : far), gz = (z - f.z) * (f.t >= 1 ? 1 : far); const g = Math.hypot(gx, gz), most = FOOT * dt; if (g > most) { gx *= most / g; gz *= most / g; } // what is missing then is another step
+      f.x += gx; f.z += gz;
+      f.yaw += near(f.fyaw + near(f.tyaw - f.fyaw) * s - f.yaw) * (f.t >= 1 ? 1 : far);
+      f.y = f.high * Math.sin(Math.PI * f.t) * (1 - 0.35 * f.t);
+      f.heel += (f.theel + 0.55 * Math.sin(Math.PI * Math.min(1, f.t * 1.25)) * (f.theel < 1 ? 1 : 0) - f.heel) * (1 - Math.exp(-22 * dt));
+    }
+    const need = (f) => Math.hypot(f.tx - f.x, f.tz - f.z) + 0.10 * Math.abs(near(f.tyaw - f.yaw));
+    const air = (a.t < 1) + (b.t < 1), na = a.t < 1 ? 0 : need(a), nb = b.t < 1 ? 0 : need(b);
+    const other = a.t < 1 ? a : b;
+    if ((air === 0 || (air === 1 && other.t > 0.62 - 0.14 * run)) && Math.max(na, nb) > 0.045) {
+      const f = na >= nb ? a : b, d = Math.min(far0, na >= nb ? na : nb);
+      f.t = 0; f.fx = f.x; f.fz = f.z; f.fyaw = f.yaw; f.dur = clamp(0.17 + 0.22 * d, 0.18, 0.36) * (this.haste > 11 ? 0.85 : 1.1); f.high = 0.035 + 0.10 * d;
+    }
+  }
+
+  /** Everything for this frame, dt seconds after the last one. */
+  solve(dt) {
+    const f = this.f, w = this.haste, step = Math.min(dt, 0.05); this.clock += dt;
+    if (this.fresh) this.settle();
+    this._feet(step);
+    const spring = (x, v, to, k, go = 0) => k * k * (to - x) + 2 * k * (go - v);
+    for (let k = 0; k < 3; k++) { // he keeps up with what he holds and does not trail behind it
+      const go = step > 0 ? clamp((this.hipTo[k] - this.hipWas[k]) / step, -3.5, 3.5) : 0; this.hipGo[k] += (go - this.hipGo[k]) * (1 - Math.exp(-30 * step)); this.hipWas[k] = this.hipTo[k];
+    }
+    for (let n = 0, m = 2, h = step / m; n < m && !this.fresh; n++) {
+      for (let k = 0; k < 3; k++) { this.hipV[k] += spring(this.hip[k], this.hipV[k], this.hipTo[k], w, this.hipGo[k]) * h; this.hip[k] += this.hipV[k] * h; }
+      this.yawV += spring(0, this.yawV, near(this.yawTo - this.yaw), w) * h; this.yaw += this.yawV * h;
+      this.leanV += spring(this.lean, this.leanV, this.leanTo, w) * h; this.lean += this.leanV * h;
+    }
+    const soft = 1 - Math.exp(-w * 0.8 * step); this.side += (this.sideTo - this.side) * soft; this.twist += (this.twistTo - this.twist) * soft;
+    // hands on their way from one thing to the next
+    for (const h of this.hands) {
+      h.t = Math.min(1, h.t + step / h.dur); const s = smooth(h.t);
+      for (let k = 0; k < 9; k++) h.now[k] = h.from[k] + (h.to[k] - h.from[k]) * s;
+      const c = 1 - Math.exp(-18 * step); for (let k = 0; k < 3; k++) h.curl[k] += (h.curlTo[k] - h.curl[k]) * (this.fresh ? 1 : c);
+      const n = h.now; let l = 1 / (Math.hypot(n[3], n[4], n[5]) || 1); n[3] *= l; n[4] *= l; n[5] *= l; const a = n[3] * n[6] + n[4] * n[7] + n[5] * n[8]; n[6] -= a * n[3]; n[7] -= a * n[4]; n[8] -= a * n[5]; l = 1 / (Math.hypot(n[6], n[7], n[8]) || 1); n[6] *= l; n[7] *= l; n[8] *= l;
+    }
+    const give = this.give, side = this.side, back = Math.exp(-5 * step); // how far the body has gone along with the hands
+    let hx = this.hip[0] + give[0] * back, hy = this.hip[1] + give[1] * back, hz = this.hip[2] + give[2] * back, lean = this.lean + give[3] * back, twist = this.twist + give[4] * back;
+    const breath = Math.sin(this.clock * 1.7) * 0.012, sway = Math.sin(this.clock * 0.63) * 0.010, cy = Math.cos(this.yaw), sy = Math.sin(this.yaw);
+    for (let k = 0; k < 2; k++) for (let c = 0; c < 3; c++) _w[k][c] = this.hands[k].now[c] - this.hands[k].now[6 + c] * PALM - this.hands[k].now[3 + c] * SKIN;
+    for (let turnNo = 0; turnNo < 9; turnNo++) {
+      // legs decide how high the hips can be
+      for (let k = 0; k < 2; k++) {
+        const g = k ? -1 : 1, t = this.feet[k]; sole(t.heel, _s); const ax = t.x - Math.sin(t.yaw) * _s[1], ay = t.y + _s[0], az = t.z - Math.cos(t.yaw) * _s[1];
+        const jx = hx + cy * g * HIP_X, jz = hz - sy * g * HIP_X, flat = Math.hypot(jx - ax, jz - az), most = ay + Math.sqrt(Math.max(0.01, LEG * LEG - flat * flat)) + HIP_H;
+        if (hy > most) hy += (most - hy) * 0.9;
+        if (flat > 0.62) { const p = (flat - 0.62) / flat; hx -= (jx - ax) * p * 0.6; hz -= (jz - az) * p * 0.6; }
+      }
+      this._trunk(hx, hy, hz, lean, twist, side, breath, sway);
+      // and the arms how far the body bends
+      let ex = 0, ey = 0, ez = 0, tw = 0, worst = 0;
+      for (let k = 0; k < 2; k++) {
+        const o = (BONE.ARM + k * BONE.SIDE) * 12, vx = _w[k][0] - f[o + 9], vy = _w[k][1] - f[o + 10], vz = _w[k][2] - f[o + 11], d = Math.hypot(vx, vy, vz), over = d - ARM;
+        if (over > 0) { const p = over / d; ex += vx * p; ey += vy * p; ez += vz * p; tw += (k ? 1 : -1) * (vx * sy + vz * cy) * p; worst = Math.max(worst, over); }
+      }
+      if (worst < 0.004 || turnNo === 8) break;
+      const ahead = ex * sy + ez * cy, across = ex * cy - ez * sy, cl = Math.cos(lean), sl = Math.sin(lean), by = clamp((ahead * cl - ey * sl) / 0.42 * 0.75, -0.25, 0.25), was = lean;
+      lean = clamp(lean + by, -0.2, 1.55); const done = (lean - was) * 0.42; twist = clamp(twist + tw * 1.4, -0.8, 0.8);
+      const left = (ahead - done * cl) * 0.55; hx += sy * left + cy * across * 0.6; hz += cy * left - sy * across * 0.6; hy += clamp((ey + done * sl) * 0.55, -0.08, 0.05); if (hy < 0.30) hy = 0.30;
+    }
+    if (this.fresh) { give[0] = hx - this.hip[0]; give[1] = hy - this.hip[1]; give[2] = hz - this.hip[2]; give[3] = lean - this.lean; give[4] = twist - this.twist; } else {
+      const m = 3 * step, r = 7 * step; give[0] += clamp(hx - this.hip[0] - give[0], -m, m); give[1] += clamp(hy - this.hip[1] - give[1], -m, m); give[2] += clamp(hz - this.hip[2] - give[2], -m, m);
+      give[3] += clamp(lean - this.lean - give[3], -r, r); give[4] += clamp(twist - this.twist - give[4], -r, r);
+      const f0 = this.at, gx = this.hip[0] + give[0] - f0[0], gy = this.hip[1] + give[1] - f0[1], gz = this.hip[2] + give[2] - f0[2], g = Math.hypot(gx, gy, gz), most = this.quick * step;
+      if (g > most) { const q = 1 - most / g; give[0] -= gx * q; give[1] -= gy * q; give[2] -= gz * q; }
+      this._trunk(this.hip[0] + give[0], this.hip[1] + give[1], this.hip[2] + give[2], this.lean + give[3], this.twist + give[4], side, breath, sway);
+    }
+    for (let k = 0; k < 3; k++) this.at[k] = this.hip[k] + give[k];
+    this._arms(); this._legs(); this._head(step);
+    this.fresh = false;
+    return f;
+  }
+
+  _trunk(x, y, z, lean, twist, side, breath, sway) {
+    const f = this.f, c = Math.cos(this.yaw), s = Math.sin(this.yaw);
+    f[0] = c; f[1] = 0; f[2] = -s; f[3] = 0; f[4] = 1; f[5] = 0; f[6] = s; f[7] = 0; f[8] = c; f[9] = x; f[10] = y; f[11] = z;
+    ry(f, 0, twist * 0.35); rx(f, 0, lean * 0.42); rz(f, 0, side * 0.3 + sway * 0.5);
+    copy(f, 24, 0); move(f, 24, 0, WAIST, 0); ry(f, 24, twist * 0.65); rx(f, 24, lean * 0.58 + breath); rz(f, 24, side * 0.7 - sway);
+    between(f, 12, 0, 24);
+    for (let k = 0; k < 2; k++) { // the shoulders go along with what the hands reach for
+      const o = (BONE.ARM + k * BONE.SIDE) * 12, g = k ? -1 : 1; copy(f, o, 24); move(f, o, g * SH_X, SH_Y, 0);
+      let vx = _w[k][0] - f[o + 9], vy = _w[k][1] - f[o + 10], vz = _w[k][2] - f[o + 11]; const d = Math.hypot(vx, vy, vz) || 1, far = 0.045 * smooth((d - 0.36) / 0.16) / d;
+      f[o + 9] += vx * far; f[o + 10] += vy * far; f[o + 11] += vz * far;
+    }
+  }
+
+  _arms() {
+    const f = this.f;
+    for (let k = 0; k < 2; k++) {
+      const g = k ? -1 : 1, b = (BONE.ARM + k * BONE.SIDE) * 12, h = this.hands[k], n = h.now, W = _w[k];
+      const sx = f[b + 9], sy = f[b + 10], sz = f[b + 11]; let ux = W[0] - sx, uy = W[1] - sy, uz = W[2] - sz; const far = Math.hypot(ux, uy, uz) || 1e-6, d = clamp(far, 0.09, ARM);
+      ux /= far; uy /= far; uz /= far; h.miss = h.free ? 0 : Math.max(0, far - ARM) + (h.t < 1 ? 0 : 0);
+      // the elbow hangs down, a little outwards and behind
+      let px = g * 0.55 * f[24] - 0.75 * f[27] - 0.45 * f[30], py = g * 0.55 * f[25] - 0.75 * f[28] - 0.45 * f[31] - 0.35, pz = g * 0.55 * f[26] - 0.75 * f[29] - 0.45 * f[32];
+      px -= n[6] * 0.35; py -= n[7] * 0.35; pz -= n[8] * 0.35;
+      const t = px * ux + py * uy + pz * uz; px -= t * ux; py -= t * uy; pz -= t * uz; let l = 1 / (Math.hypot(px, py, pz) || 1); px *= l; py *= l; pz *= l;
+      const a = clamp((UPPER * UPPER + d * d - FORE * FORE) / (2 * UPPER * d), -1, 1), q = Math.sqrt(1 - a * a);
+      const ax = ux * a + px * q, ay = uy * a + py * q, az = uz * a + pz * q, ex = sx + ax * UPPER, ey = sy + ay * UPPER, ez = sz + az * UPPER; // upper arm and elbow
+      let bx = sx + ux * d - ex, by = sy + uy * d - ey, bz = sz + uz * d - ez; l = 1 / (Math.hypot(bx, by, bz) || 1); bx *= l; by *= l; bz *= l;
+      const r = ax * -px + ay * -py + az * -pz; let zx = -px - r * ax, zy = -py - r * ay, zz = -pz - r * az; l = 1 / (Math.hypot(zx, zy, zz) || 1); zx *= l; zy *= l; zz *= l;
+      const u = b + 12, m = b + 36, w = b + 48; // x = y cross z, with y up the arm
+      const hx = -ay * zz + az * zy, hy = -az * zx + ax * zz, hz = -ax * zy + ay * zx;
+      f[u] = hx; f[u + 1] = hy; f[u + 2] = hz; f[u + 3] = -ax; f[u + 4] = -ay; f[u + 5] = -az; f[u + 6] = zx; f[u + 7] = zy; f[u + 8] = zz; f[u + 9] = sx; f[u + 10] = sy; f[u + 11] = sz;
+      f[m] = hx; f[m + 1] = hy; f[m + 2] = hz; f[m + 3] = -bx; f[m + 4] = -by; f[m + 5] = -bz; f[m + 6] = hy * -bz - hz * -by; f[m + 7] = hz * -bx - hx * -bz; f[m + 8] = hx * -by - hy * -bx; f[m + 9] = ex; f[m + 10] = ey; f[m + 11] = ez;
+      // the shoulder turns half as far as the arm
+      copy(f, w, u); rz(f, w, -g * ARM_OUT); f[w + 9] = sx; f[w + 10] = sy; f[w + 11] = sz; between(f, b, 24, w);
+      between(f, b + 24, u, m);
+      // hand: fingers along -y, palm towards the other hand
+      const wx = ex + bx * FORE, wy = ey + by * FORE, wz = ez + bz * FORE;
+      f[w] = -g * n[3]; f[w + 1] = -g * n[4]; f[w + 2] = -g * n[5]; f[w + 3] = -n[6]; f[w + 4] = -n[7]; f[w + 5] = -n[8];
+      f[w + 6] = f[w + 1] * f[w + 5] - f[w + 2] * f[w + 4]; f[w + 7] = f[w + 2] * f[w + 3] - f[w] * f[w + 5]; f[w + 8] = f[w] * f[w + 4] - f[w + 1] * f[w + 3]; f[w + 9] = wx; f[w + 10] = wy; f[w + 11] = wz;
+      // the forearm takes part in the turn of the hand
+      const cs = f[w] * f[m] + f[w + 1] * f[m + 1] + f[w + 2] * f[m + 2], sn = f[w] * f[m + 6] + f[w + 1] * f[m + 7] + f[w + 2] * f[m + 8];
+      ry(f, m, clamp(Math.atan2(-sn, cs), -2.4, 2.4) * 0.5);
+      copy(f, w + 12, w); move(f, w + 12, 0, -KNUCKLE, 0); rz(f, w + 12, -g * h.curl[0]);
+      copy(f, w + 24, w + 12); move(f, w + 24, 0, -FINGER, 0); rz(f, w + 24, -g * h.curl[1]);
+      copy(f, w + 36, w); move(f, w + 36, -g * 0.014, -0.030, 0.018); rz(f, w + 36, -g * h.curl[2]); rx(f, w + 36, h.curl[2] * 0.25);
+    }
+  }
+
+  _legs() {
+    const f = this.f;
+    for (let k = 0; k < 2; k++) {
+      const g = k ? -1 : 1, b = (BONE.LEG + k * BONE.SIDE) * 12, t = this.feet[k]; copy(f, b, 0); move(f, b, g * HIP_X, -HIP_H, 0);
+      const jx = f[b + 9], jy = f[b + 10], jz = f[b + 11]; sole(t.heel, _s); const ax = t.x - Math.sin(t.yaw) * _s[1], ay = t.y + _s[0], az = t.z - Math.cos(t.yaw) * _s[1];
+      let ux = ax - jx, uy = ay - jy, uz = az - jz; const far = Math.hypot(ux, uy, uz) || 1e-6, d = clamp(far, 0.12, THIGH + SHIN - 1e-4); ux /= far; uy /= far; uz /= far;
+      const yaw = this.yaw + near(t.yaw - this.yaw) * 0.6 + g * 0.10; let px = Math.sin(yaw), py = 0.12, pz = Math.cos(yaw);
+      const s = px * ux + py * uy + pz * uz; px -= s * ux; py -= s * uy; pz -= s * uz; let l = 1 / (Math.hypot(px, py, pz) || 1); px *= l; py *= l; pz *= l;
+      const a = clamp((THIGH * THIGH + d * d - SHIN * SHIN) / (2 * THIGH * d), -1, 1); let q = Math.sqrt(1 - a * a), cx = ux * a + px * q, cyy = uy * a + py * q, cz = uz * a + pz * q;
+      if (jy + cyy * THIGH < KNEE) { // the knee rests on the ground: the leg swings outwards until it does
+        const want = (KNEE - jy) / THIGH, side = Math.hypot(uz, ux) || 1, vx = g * uz / side, vz = -g * ux / side; let lo = 0, hi = 1.2;
+        for (let i = 0; i < 12; i++) { const m = (lo + hi) / 2, c = Math.cos(m), e = Math.sin(m), y = uy * a + py * q * c; if (y < want) lo = m; else hi = m; void e; void vx; void vz; }
+        const c = Math.cos(hi), e = Math.sin(hi), nx = py * uz - pz * uy, ny = pz * ux - px * uz, nz = px * uy - py * ux, r = (nx * Math.cos(this.yaw) - nz * Math.sin(this.yaw)) * g > 0 ? 1 : -1;
+        px = px * c + r * nx * e; py = py * c + r * ny * e; pz = pz * c + r * nz * e; cx = ux * a + px * q; cyy = uy * a + py * q; cz = uz * a + pz * q;
+      }
+      const kx = jx + cx * THIGH, ky = jy + cyy * THIGH, kz = jz + cz * THIGH; let bx = jx + ux * d - kx, by = jy + uy * d - ky, bz = jz + uz * d - kz; l = 1 / (Math.hypot(bx, by, bz) || 1); bx *= l; by *= l; bz *= l;
+      const r = cx * px + cyy * py + cz * pz; let zx = px - r * cx, zy = py - r * cyy, zz = pz - r * cz; l = 1 / (Math.hypot(zx, zy, zz) || 1); zx *= l; zy *= l; zz *= l;
+      const u = b + 12, m = b + 36, w = b + 48, hx = -cyy * zz + cz * zy, hy = -cz * zx + cx * zz, hz = -cx * zy + cyy * zx;
+      f[u] = hx; f[u + 1] = hy; f[u + 2] = hz; f[u + 3] = -cx; f[u + 4] = -cyy; f[u + 5] = -cz; f[u + 6] = zx; f[u + 7] = zy; f[u + 8] = zz; f[u + 9] = jx; f[u + 10] = jy; f[u + 11] = jz;
+      f[m] = hx; f[m + 1] = hy; f[m + 2] = hz; f[m + 3] = -bx; f[m + 4] = -by; f[m + 5] = -bz; f[m + 6] = hy * -bz - hz * -by; f[m + 7] = hz * -bx - hx * -bz; f[m + 8] = hx * -by - hy * -bx; f[m + 9] = kx; f[m + 10] = ky; f[m + 11] = kz;
+      copy(f, w, u); rz(f, w, -g * LEG_OUT); f[w + 9] = jx; f[w + 10] = jy; f[w + 11] = jz; between(f, b, 0, w);
+      between(f, b + 24, u, m);
+      const c = Math.cos(t.yaw), e = Math.sin(t.yaw);
+      f[w] = c; f[w + 1] = 0; f[w + 2] = -e; f[w + 3] = 0; f[w + 4] = 1; f[w + 5] = 0; f[w + 6] = e; f[w + 7] = 0; f[w + 8] = c; f[w + 9] = kx + bx * SHIN; f[w + 10] = ky + by * SHIN; f[w + 11] = kz + bz * SHIN;
+      rx(f, w, t.heel); rz(f, w, g * LEG_OUT);
+    }
+  }
+
+  _head(dt) {
+    const f = this.f, o = BONE.HEAD * 12, n = BONE.NECK * 12; copy(f, n, 24); move(f, n, 0, NECK, 0); copy(f, o, n);
+    const vx = this.look[0] - f[n + 9], vy = this.look[1] - (f[n + 10] + 0.12), vz = this.look[2] - f[n + 11];
+    const x = vx * f[24] + vy * f[25] + vz * f[26], y = vx * f[27] + vy * f[28] + vz * f[29], z = vx * f[30] + vy * f[31] + vz * f[32];
+    const yaw = clamp(Math.atan2(x, Math.max(z, 0.05 * Math.abs(x))), -1.15, 1.15), pitch = clamp(-Math.atan2(y, Math.hypot(x, z)), -0.95, 0.75), k = this.fresh ? 1 : 1 - Math.exp(-9 * dt);
+    this.hy += (yaw + 0.05 * Math.sin(this.clock * 0.9) - this.hy) * k; this.hp += (pitch - this.hp) * k;
+    ry(f, n, this.hy * 0.5); rx(f, n, this.hp * 0.5); ry(f, o, this.hy); rx(f, o, this.hp);
+  }
+}

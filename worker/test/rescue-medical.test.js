@@ -1,0 +1,216 @@
+import { readFileSync } from "node:fs";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import * as THREE from "../public/vendor/three.module.js";
+import { parseTrack } from "../public/js/track.js";
+import { buildWorldLayout } from "../public/js/world-colliders.js";
+import { CrowdLife } from "../public/js/crowd-life.js";
+import * as models from "../public/js/rescue-models.js";
+import * as space from "../public/js/crew-space.js";
+import * as rescue from "../public/js/rescue.js";
+import { KIND, chooseScene, dice } from "../public/js/rescue-medical.js";
+import { crash, crashKind, makeRig } from "../../tools/crew_clip.mjs";
+
+// What happens to a hurt driver: which scene, that it is always the same one, that nobody is left behind, and that
+// it can be left at any moment.
+
+vi.setConfig({ testTimeout: 240_000 });
+const HURT = {
+  bruised: { level: "bruised", awake: true, walk: true, arm: 0, leg: 0, name: "winded" },
+  arm: { level: "hurt", awake: true, walk: true, arm: 1, leg: 0, name: "hurt" },
+  leg: { level: "hurt", awake: true, walk: false, arm: 0, leg: 2, name: "limp" },
+  dizzy: { level: "hurt", awake: true, walk: true, arm: 0, leg: 0, name: "dizzy", collar: true },
+  back: { level: "serious", awake: true, walk: false, arm: 0, leg: 0, name: "hurt", collar: true, carry: true },
+  unconscious: { level: "critical", awake: false, walk: false, arm: 0, leg: 0, name: "unconscious", collar: true, carry: true },
+  trapped: { level: "critical", awake: false, walk: false, arm: 0, leg: 0, name: "unconscious", collar: true, carry: true, trapped: true },
+  dead: { level: "dead", awake: false, walk: false, name: "dead" },
+  stuck: { level: "serious", awake: true, walk: false, arm: 0, leg: 1, name: "hurt", collar: true, carry: true, trapped: true, exit: "cut", first: "splint", part: "leg", side: 1 },
+  bleeding: { level: "critical", awake: true, walk: false, arm: 0, leg: 0, name: "hurt", collar: true, carry: true, exit: "at once", first: "bleeding", part: "pelvis", bleeds: true },
+};
+const worlds = {};
+let m;
+beforeAll(() => {
+  for (const name of ["gp", "club"]) {
+    const track = parseTrack(Uint8Array.from(readFileSync(new URL(`../../assets/tracks/${name}/track.bin`, import.meta.url))).buffer);
+    worlds[name] = { track, layout: buildWorldLayout(track) };
+  }
+  m = { THREE, parseTrack, buildWorldLayout, CrowdLife, models, space, rescue };
+}, 120_000);
+
+const lens = () => ({ position: { x: 0, y: 0, z: 0, set(x, y, z) { this.x = x; this.y = y; this.z = z; } }, up: { set() {} }, lookAt() {} });
+/** One accident of the player's car, played until each() says true or the scene is over. */
+function play(R, n, hurt, { pose = "on wheels", fire = false, seconds = 150, each = null, fps = 30 } = {}) {
+  const { rd, cl, ctx, cc } = R, M = rd.medical, dt = 1 / fps, cam = lens();
+  const c = crash(R, n, { ...crashKind(n), pose, level: 3, hurt, fire, worldFire: false, player: true, two: false });
+  let t = 0, began = -1, ended = -1;
+  for (; t < seconds; ) {
+    if (t > 1) ctx.runOver = true;
+    t += dt; ctx.timeSec += dt; cc.timeSec = ctx.timeSec;
+    cl.update(dt, cc); rd.update(dt, ctx);
+    if (M.live && began < 0) began = t;
+    if (began >= 0 && !M.live && ended < 0) { ended = t; break; }
+    if (M.live) M.camera(cam, dt);
+    if (each?.(M, t, cam, c)) break;
+  }
+  return { t, began, ended, c, M };
+}
+function clean(R) {
+  R.rd.reset(); R.ctx.runOver = false;
+  for (const a of R.cl._actors) if (a.active && a.leaving && a.i >= 36) R.cl._freeActor(a);
+}
+
+describe("which scene", () => {
+  const first = () => 0.1;
+  it("follows from what is wrong with him", () => {
+    expect(chooseScene(null, first)).toBe(null);
+    expect(chooseScene({ level: "unhurt", awake: true }, first)).toBe(null);
+    const kind = (c) => chooseScene(c, first).kind;
+    expect(kind(HURT.bruised)).toBe(KIND.SHAKEN);
+    expect(kind(HURT.arm)).toBe(KIND.HELPED); expect(kind(HURT.leg)).toBe(KIND.HELPED); expect(kind(HURT.dizzy)).toBe(KIND.HELPED);
+    expect(kind(HURT.back)).toBe(KIND.CARRIED);
+    expect(kind(HURT.unconscious)).toBe(KIND.UNCONSCIOUS); expect(kind(HURT.trapped)).toBe(KIND.UNCONSCIOUS);
+    expect(kind(HURT.dead)).toBe(KIND.LOST);
+  });
+  it("follows how injury.js says he leaves the car", () => {
+    const kind = (c) => chooseScene({ awake: true, walk: true, arm: 0, leg: 0, name: "hurt", ...c }, first);
+    expect(kind({ level: "bruised", exit: "alone", later: true, part: "head" })).toMatchObject({ kind: KIND.SHAKEN, later: true });
+    expect(kind({ level: "hurt", exit: "alone", part: "hand" }).kind).toBe(KIND.SHAKEN);
+    expect(kind({ level: "hurt", exit: "helped", part: "leg", leg: 2 }).kind).toBe(KIND.HELPED);
+    expect(kind({ level: "hurt", exit: "board", part: "back" })).toMatchObject({ kind: KIND.CARRIED, quick: false });
+    expect(kind({ level: "critical", exit: "at once", part: "pelvis", bleeds: true })).toMatchObject({ kind: KIND.CARRIED, quick: true, bleeds: true });
+    expect(kind({ level: "serious", exit: "cut", part: "leg", trapped: true })).toMatchObject({ kind: KIND.CARRIED, trapped: true, quick: false });
+    expect(kind({ level: "critical", exit: "at once", awake: false }).kind).toBe(KIND.UNCONSCIOUS);
+    expect(kind({ level: "dead", exit: "at once", awake: false }).kind).toBe(KIND.LOST);
+  });
+  it("never pulls out somebody with a hurt neck or back, and nobody unconscious gives a thumb up", () => {
+    for (let k = 0; k < 200; k++) {
+      const u = dice(k, k * 1.7, -k);
+      expect(chooseScene({ level: "hurt", awake: true, walk: false, arm: 0, leg: 0, collar: true, name: "hurt" }, u).kind).toBe(KIND.CARRIED);
+      expect(chooseScene(HURT.unconscious, u).thumb).toBe(false);
+      expect(chooseScene(HURT.dizzy, u).thumb).toBe(false);
+    }
+  });
+  it("is the same for the same crash", () => {
+    const three = (a) => [a(), a(), a()];
+    expect(three(dice(7, 101.25, -40.5))).toEqual(three(dice(7, 101.25, -40.5)));
+    expect(three(dice(7, 101.25, -40.5))).not.toEqual(three(dice(7, 101.75, -40.5)));
+    const random = vi.spyOn(Math, "random").mockImplementation(() => { throw new Error("chance"); });
+    try { chooseScene(HURT.arm, dice(1, 2, 3)); } finally { random.mockRestore(); }
+  });
+});
+
+describe("a hurt driver", () => {
+  it.each(Object.keys(HURT))("is looked after to the end: %s", (name) => {
+    const R = makeRig(m, { ...worlds.gp, seed: 5 }), faults = [], order = [];
+    const r = play(R, name.length % 4, HURT[name], { each: (M, t, cam) => {
+      const sc = M.sc; if (!M.live) return false;
+      if (order.at(-1) !== M.shot.name) order.push(M.shot.name);
+      for (const q of M.m.body.pos) if (!Number.isFinite(q[0] + q[1] + q[2])) faults.push(`${M.shot.name}: not a number`);
+      for (const v of sc.vehicles) if (v && v.state === 3 && !sc.driverOut) faults.push(`${M.shot.name}: ${v.kind} leaves without him`);
+      if (M.view && M.view.clear < 0.6) faults.push(`${M.shot.name}: sees ${M.view.clear}`);
+      for (const p of M.people) if (p.used && p.shown) { M.world(p.x, 0, p.z, r_); if (Math.hypot(r_[0] - cam.position.x, r_[2] - cam.position.z) < 1.5) faults.push(`${M.shot.name}: somebody in front of the lens`); }
+      return false;
+    } });
+    expect([...new Set(faults)]).toEqual([]);
+    expect(r.ended).toBeGreaterThan(0);
+    expect(r.ended - r.began).toBeGreaterThan(38); expect(r.ended - r.began).toBeLessThan(75);
+    expect(order.length).toBeGreaterThanOrEqual(5);
+    expect(R.rd.scenes[0].driverOut).toBe(true);
+  });
+
+  it("the doctor is close to somebody shaken or dizzy for five seconds and more", () => {
+    for (const name of ["bruised", "dizzy"]) for (const n of [0, 2, 3]) {
+      const R = makeRig(m, { ...worlds.gp, seed: 5 }); let near = 0;
+      play(R, n, HURT[name], { each: (M, t) => { if (M.live) { const h = M.local(M.m.body.pos[2] ?? M.m.body.pelvis); let ok = false; for (const [who, p] of M.cast) if (/^(doc|aid)$/.test(who) && p.used && p.shown && Math.hypot(p.x - h[0], p.z - h[2]) < 1.05) ok = true; if (ok) near += 1 / 30; } return false; } });
+      expect(near, `${name} ${n}`).toBeGreaterThan(5);
+    }
+  });
+
+  it("is got out of a car that lies on its side or on its roof", () => {
+    for (const pose of ["on its side", "upside down"]) for (const name of ["bruised", "back"]) {
+      const R = makeRig(m, { ...worlds.gp, seed: 5 }), r = play(R, 4, HURT[name], { pose });
+      expect(r.ended, `${pose} ${name}`).toBeGreaterThan(0);
+      expect(R.rd.scenes[0].driverOut).toBe(true); expect(R.rd.scenes[0].upside).toBe(false);
+    }
+  });
+
+  it("a car on its roof or its side touches the ground from the first picture on, and nothing of it is in the ground", () => {
+    let looks = 0;
+    for (const pose of ["on its side", "upside down"]) {
+      const R = makeRig(m, { ...worlds.gp, seed: 5 }); play(R, 4, HURT.back, { pose, each: () => {
+        const M = R.rd.medical, sc = R.rd.scenes[0]; if (!M.live || !sc.posed || !M.lies || sc.righting >= 1) return;
+        looks++; expect(Math.abs(sc.P.y - R.rd._restsAt(sc.Q, sc.P.x, sc.P.z))).toBeLessThan(0.02);
+      } });
+    }
+    expect(looks).toBeGreaterThan(60);
+  });
+  it("is fetched when he cannot climb out by himself, whatever is wrong with him", () => {
+    const R = makeRig(m, { ...worlds.gp, seed: 5 });
+    let asked = false, out = false;
+    const r = play(R, 4, { level: "unhurt", awake: true, walk: true, arm: 0, leg: 0, name: "trapped", trapped: true }, { pose: "on its side", seconds: 120, each: (M, t) => {
+      const sc = R.rd.scenes[0]; if (!asked && t > 12) { asked = M.fetch(sc); } out ||= sc.driverOut; return false;
+    } });
+    expect(asked).toBe(true); expect(r.ended).toBeGreaterThan(40); expect(out).toBe(true);
+  });
+
+  it("the screen says only what somebody can know by then", () => {
+    const R = makeRig(m, { ...worlds.gp, seed: 5 }), said = [], after = { lines: () => ["You have hurt your back. You are in hospital"] };
+    play(R, 0, HURT.back, { each: (M) => { const w = M.word(after); if (said.at(-1) !== w) said.push(w); return false; } });
+    said.push(R.rd.medical.word(after));
+    expect(said).toEqual(["Help is on the way", "The marshals are with you", "The doctors are with you", "You have hurt your back", "You have hurt your back. You are in hospital"].filter((x, i, a) => a.indexOf(x) === i));
+  });
+
+  it("tells the pause page the same, and nothing about a hospital while he still sits in the car", () => {
+    const R = makeRig(m, { ...worlds.gp, seed: 5 }), after = { lines: () => ["You have hurt your back. You are in hospital in a critical condition", "The medics reached you in time"] };
+    expect(R.rd.medical.known(after)).toBe(null);
+    play(R, 0, HURT.back, { each: (M) => { const l = M.known(after); expect(l.length).toBeGreaterThan(0); expect(l.join(" ")).not.toMatch(/hospital/); expect(l.join(". ")).toBe(M.word(after)); return !M.live; } });
+  });
+
+  it("lets him say what injury.js says hurts", () => {
+    const says = (c) => { const R = makeRig(m, { ...worlds.gp, seed: 5 }), heard = []; R.rd.medical.onSay = (e) => { if (e.who === "driver") heard.push(e.text); }; play(R, 0, c, { seconds: 20 }); return heard.join(" "); };
+    const leg = says({ ...HURT.back, part: "leg", leg: 2 }), back = says({ ...HURT.back, part: "back" });
+    expect(leg).toMatch(/leg/); expect(leg).not.toMatch(/back/); expect(back).toMatch(/back/);
+  });
+
+  it("does not call somebody dead while the doctors are still at work on him", () => {
+    const R = makeRig(m, { ...worlds.gp, seed: 5 }), said = new Set(), after = { you: { rank: 4, cause: "blow" }, lines: () => ["You did not survive this crash"] };
+    play(R, 0, HURT.unconscious, { each: (M) => { if (M.live) said.add(M.word(after)); return false; } });
+    expect(R.rd.medical.word(after)).toBe("You did not survive this crash");
+    expect([...said].some((s) => /survive/.test(s))).toBe(false); expect(said.has("The doctors are with you")).toBe(true);
+  });
+
+  it("a restart ends it at any moment and leaves nothing behind", () => {
+    const R = makeRig(m, { ...worlds.gp, seed: 5 }), names = Object.keys(HURT);
+    for (let k = 0; k < 24; k++) {
+      const until = 1.35 + ((k * 0.61803) % 1) * 58, M = R.rd.medical;
+      play(R, k % 6, HURT[names[k % names.length]], { each: (_, t) => t > until });
+      clean(R);
+      expect(M.live).toBe(false); expect(M.camOn).toBe(false); expect(M.quiet).toBe(false);
+      expect(M.people.every((p) => !p.actor)).toBe(true);
+      expect(R.rd.vehicles.every((v) => !v.staged && !v.state)).toBe(true);
+      for (const a of R.rd.drivers.actors) expect(Object.hasOwn(a, "update") || Object.hasOwn(a, "draw")).toBe(false);
+      expect(M.camera(lens(), 1 / 60)).toBe(false);
+    }
+  });
+
+  it("the camera never stands in the branches of a tree nor behind a crown, although no car can hit those trees", () => {
+    const R = makeRig(m, worlds.gp), first = play(R, 3, HURT.back, { seconds: 200, each: (M) => M.live }), at = { ...first.M.sc.pos };
+    clean(R);
+    const planted = []; // firs all round, with a gap towards one side
+    for (let k = 0; k < 40; k++) { const a = k / 40 * Math.PI * 2; if (a < 1.6) continue; for (const d of [8, 13, 18]) planted.push({ x: at.x + Math.sin(a) * d, y: R.rd.ground(at.x, at.z), z: at.z + Math.cos(a) * d, H: 16, R: 2.6 }); }
+    R.rd.ambience = { ...R.rd.ambience, userData: { ...R.rd.ambience?.userData, forest: { planted } } };
+    let looks = 0, inside = 0, behind = 0;
+    play(R, 3, HURT.back, { seconds: 200, each: (M, t, cam) => {
+      if (!M.live || !M.eye.on || Math.hypot(M.sc.pos.x - at.x, M.sc.pos.z - at.z) > 1) return false;
+      const e = cam.position; if (Math.hypot(e.x - at.x, e.z - at.z) > 30) return false; // at the ambulance on the road
+      looks++; if (planted.some((q) => Math.hypot(q.x - e.x, q.z - e.z) < q.R * 0.95)) inside++; if (M._leafy(e.x, e.y, e.z, at.x, at.y + 0.9, at.z)) behind++;
+      return false;
+    } });
+    clean(R);
+    expect(looks).toBeGreaterThan(200); expect(inside / looks).toBeLessThan(0.03); expect(behind / looks).toBeLessThan(0.15);
+  });
+  it("the same crash plays the same way twice", () => {
+    const run = () => { const R = makeRig(m, { ...worlds.club, seed: 5 }), log = []; play(R, 3, HURT.arm, { each: (M, t, cam) => { if (M.live && Math.floor(t) !== Math.floor(t - 1 / 30)) log.push(M.shot.name, ...[cam.position.x, cam.position.z].map((v) => +v.toFixed(3))); return false; } }); return log; };
+    expect(run()).toEqual(run());
+  });
+});
+const r_ = new Float64Array(3);

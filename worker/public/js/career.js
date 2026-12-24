@@ -1,0 +1,206 @@
+// What a driver has done, kept on this device only. A circuit lives three days; this remembers it.
+// One compact JSON value: arrays instead of names, so that 200 circuits stay far below 40 KB.
+export const CAREER_KEY = "sttr-career-v1";
+export const CAREER_MAX = 200;
+const MEDALS = [null, "bronze", "silver", "gold"];
+const OUTLINE = 22; // points of the small track outline
+const DAY = 86_400_000, PERIOD = 3 * DAY;
+/** The date on the player's own calendar, as a day number. */
+const localDay = (at) => Math.floor((at - new Date(at).getTimezoneOffset() * 60_000) / DAY);
+
+const int = (v, max = 2 ** 40) => (Number.isFinite(v) && v > 0 ? Math.min(max, Math.round(v)) : 0);
+const blank = () => ({ v: 1, c: [], t: [0, 0, 0, 0, 0], g: 0, a: {}, s: [] });
+
+/** A closed centre line as two characters per point, for a thumbnail. */
+export function packOutline(center, points = OUTLINE) {
+  if (!center?.length) return "";
+  let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+  for (const [x, , z] of center) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z); }
+  const size = Math.max(x1 - x0, z1 - z0, 1);
+  let out = "";
+  for (let i = 0; i < points; i++) {
+    const [x, , z] = center[Math.floor(i * center.length / points)];
+    out += String.fromCharCode(40 + Math.round(80 * (x - x0) / size), 40 + Math.round(80 * (z - z0) / size));
+  }
+  return out;
+}
+/** The same outline as an SVG path in a box of `size` units. */
+export function outlinePath(packed, size = 40) {
+  if (typeof packed !== "string" || packed.length < 8) return "";
+  const at = (i) => ((packed.charCodeAt(i) - 40) * size / 80);
+  const p = [];
+  for (let i = 0; i + 1 < packed.length; i += 2) p.push([at(i), at(i + 1)]);
+  const mid = (a, b) => `${((a[0] + b[0]) / 2).toFixed(1)} ${((a[1] + b[1]) / 2).toFixed(1)}`;
+  let d = `M${mid(p[p.length - 1], p[0])}`;
+  for (let i = 0; i < p.length; i++) d += `Q${p[i][0].toFixed(1)} ${p[i][1].toFixed(1)} ${mid(p[i], p[(i + 1) % p.length])}`;
+  return d + "Z";
+}
+
+// id: [title, how to get it]. Only looks: nothing in the game waits for them.
+export const ACHIEVEMENTS = Object.freeze({
+  first: ["First lap", "Finish a clean lap"], bronze: ["Bronze", "Beat a bronze time"], silver: ["Silver", "Beat a silver time"],
+  gold: ["Gold", "Beat a gold time"], apex: ["Faster than the house", "Beat the best house lap"], golds: ["Collector", "Gold on five circuits"],
+  ten: ["Regular", "Ten clean laps on one circuit"], hundred: ["Hundred", "One hundred clean laps"], km100: ["100 km", "Drive 100 km"],
+  km1000: ["1,000 km", "Drive 1,000 km"], turn: ["Student", "Improve a turn in practice"], turns: ["Perfectionist", "Improve ten turns on one circuit"],
+  race: ["On the grid", "Finish a race"], win: ["Winner", "Win a race"], podiums: ["Podium regular", "Ten podium places"],
+  charge: ["Charge", "Gain four places in one race"], top10: ["Top ten", "Reach a world rank in the top ten"], leader: ["Fastest of all", "Lead the standings"],
+  rain: ["Rain driver", "Finish a clean lap in the wet"], streak: ["Never miss one", "Five circuits in a row"],
+});
+
+export class Career {
+  /** @param {{getItem:Function,setItem:Function}|null} storage usually localStorage */
+  constructor(storage = globalThis.localStorage ?? null, now = Date.now) {
+    this.storage = storage;
+    this.now = now;
+    this.fresh = [];
+    this.data = this.read();
+  }
+
+  read() {
+    try {
+      const raw = JSON.parse(this.storage?.getItem(CAREER_KEY) ?? "null");
+      if (raw?.v !== 1 || !Array.isArray(raw.c)) return blank();
+      const b = blank();
+      b.c = raw.c.filter((c) => Array.isArray(c) && typeof c[0] === "string").slice(-CAREER_MAX);
+      b.t = b.t.map((_, i) => int(raw.t?.[i]));
+      b.g = int(raw.g);
+      if (raw.a && typeof raw.a === "object") for (const id of Object.keys(ACHIEVEMENTS)) if (raw.a[id]) b.a[id] = int(raw.a[id]);
+      if (Array.isArray(raw.s)) b.s = raw.s.slice(-40);
+      return b;
+    } catch { return blank(); }
+  }
+  save() {
+    try { this.storage?.setItem(CAREER_KEY, JSON.stringify(this.data)); return true; } catch { return false; }
+  }
+
+  // [0 id, 1 name, 2 last day driven, 3 best ms, 4 medal, 5 rank, 6 laps, 7 improved turns, 8 author ms, 9 outline, 10 metres, 11 period]
+  row(circuit) {
+    const id = String(circuit?.id ?? "").slice(0, 16);
+    if (!id) return null;
+    let row = this.data.c.find((c) => c[0] === id);
+    if (!row) {
+      row = [id, "", 0, 0, 0, 0, 0, 0, 0, "", 0, 0];
+      this.data.c.push(row);
+      if (this.data.c.length > CAREER_MAX) this.data.c.splice(0, this.data.c.length - CAREER_MAX);
+    }
+    if (circuit.name) row[1] = String(circuit.name).slice(0, 40);
+    if (circuit.authorMs) row[8] = int(circuit.authorMs);
+    if (circuit.outline) row[9] = String(circuit.outline).slice(0, 2 * OUTLINE);
+    if (circuit.lengthM) row[10] = int(circuit.lengthM, 1e6);
+    const at = this.now();
+    row[2] = localDay(at);
+    row[11] ||= Math.floor(at / PERIOD); // the days this circuit was live, not a later visit from the archive
+    return row;
+  }
+
+  /** A finished clean lap. Returns the achievements it brought. */
+  lap({ circuit, ms, medal = null, rank = null, wet = false, km = null } = {}) {
+    const row = this.row(circuit);
+    if (!row || !int(ms)) return [];
+    row[6] = int(row[6]) + 1;
+    if (!row[3] || ms < row[3]) row[3] = int(ms);
+    row[4] = Math.max(row[4] | 0, Math.max(0, MEDALS.indexOf(medal)));
+    if (int(rank)) row[5] = int(rank);
+    this.data.t[1]++;
+    this.data.t[0] += int(km !== null ? km * 1000 : row[10]);
+    return this.settle({ wet });
+  }
+  /** The place the referee gave, which arrives after the lap. */
+  rank(circuit, rank) {
+    const row = this.row(circuit);
+    if (row && int(rank)) row[5] = int(rank);
+    return this.settle();
+  }
+  /** A finished race. */
+  race({ circuit, position, grid = null, laps = 0, finished = true } = {}) {
+    const row = this.row(circuit);
+    if (!row) return [];
+    const t = this.data.t;
+    t[2]++;
+    t[0] += Math.round((row[10] || 0) * Math.max(0, laps));
+    if (finished && position === 1) t[3]++;
+    if (finished && position >= 1 && position <= 3) t[4]++;
+    return this.settle({ finished, gained: finished && Number.isFinite(grid) ? grid - position : 0 });
+  }
+  /** One more turn driven faster than ever before in practice. */
+  turn(circuit) {
+    const row = this.row(circuit);
+    if (row) row[7] = int(row[7]) + 1;
+    return this.settle();
+  }
+  /** Metres driven outside counted laps. */
+  drive(metres) { this.data.t[0] += int(metres, 1e6); this.save(); }
+
+  settle({ wet = false, finished = false, gained = 0 } = {}) {
+    const c = this.data.c, t = this.data.t, got = [];
+    const golds = c.filter((r) => r[4] === 3).length;
+    const has = {
+      first: t[1] > 0, bronze: c.some((r) => r[4] >= 1), silver: c.some((r) => r[4] >= 2), gold: golds > 0,
+      apex: c.some((r) => r[8] && r[3] && r[3] < r[8]), golds: golds >= 5, ten: c.some((r) => r[6] >= 10), hundred: t[1] >= 100,
+      km100: t[0] >= 1e5, km1000: t[0] >= 1e6, turn: c.some((r) => r[7] >= 1), turns: c.some((r) => r[7] >= 10),
+      race: finished || Boolean(this.data.a.race), win: t[3] > 0, podiums: t[4] >= 10, charge: gained >= 4,
+      top10: c.some((r) => r[5] >= 1 && r[5] <= 10), leader: c.some((r) => r[5] === 1), rain: wet, streak: this.streak() >= 5,
+    };
+    for (const id of Object.keys(ACHIEVEMENTS)) {
+      if (!has[id] || this.data.a[id]) continue;
+      this.data.a[id] = Math.max(1, localDay(this.now()));
+      got.push(id);
+    }
+    this.save();
+    return got;
+  }
+
+  /** Circuits driven in a row, one period of three days after the other, up to today. */
+  streak() {
+    const days = new Set(this.data.c.map((r) => r[11]).filter(Boolean));
+    let at = Math.floor(this.now() / PERIOD);
+    if (!days.has(at)) at--;
+    let n = 0;
+    while (days.has(at)) { n++; at--; }
+    return n;
+  }
+
+  circuits() {
+    return this.data.c.map((r) => ({ id: r[0], name: r[1] || "Circuit", at: r[2] * DAY, ms: r[3] || null, medal: MEDALS[r[4]] ?? null,
+      rank: r[5] || null, laps: r[6], turns: r[7], authorMs: r[8] || null, outline: r[9], lengthM: r[10],
+      pace: r[3] && r[8] ? r[3] / r[8] : null })).sort((a, b) => b.at - a.at);
+  }
+  totals() {
+    const [m, laps, races, wins, podiums] = this.data.t;
+    const list = this.circuits();
+    return { km: m / 1000, laps, races, wins, podiums, circuits: list.length, streak: this.streak(),
+      gold: list.filter((c) => c.medal === "gold").length, silver: list.filter((c) => c.medal === "silver").length, bronze: list.filter((c) => c.medal === "bronze").length };
+  }
+  achievements() {
+    return Object.entries(ACHIEVEMENTS).map(([id, [title, how]]) => ({ id, title, how, day: this.data.a[id] ? this.data.a[id] * DAY : null }));
+  }
+
+  /**
+   * First start: today's players already have best laps. Each is counted once.
+   * An old lap says how fast it was, but not where or when.
+   */
+  adopt(circuit, bestMs, medal = null) {
+    if (this.data.g) return false;
+    this.data.g = 1;
+    const now = String(circuit?.id ?? "").slice(0, 16);
+    for (const [id, ms] of this.storedLaps()) {
+      if (id === now || this.data.c.some((c) => c[0] === id)) continue;
+      this.data.c.unshift([id, "Earlier circuit", 0, ms, 0, 0, 1, 0, 0, "", 0, 0]);
+      this.data.t[1]++;
+    }
+    if (int(bestMs) && !this.data.c.some((c) => c[0] === now && c[3])) this.lap({ circuit, ms: bestMs, medal });
+    this.save();
+    return true;
+  }
+  storedLaps() {
+    const found = new Map();
+    try {
+      for (let i = 0; i < this.storage.length; i++) {
+        const key = this.storage.key(i), id = /^sttr-best-([0-9a-f]{16})(?!.*-wet$)/.exec(key)?.[1];
+        const ticks = id && Number(/^\{"lapTicks":(\d+)/.exec(this.storage.getItem(key).slice(0, 40))?.[1]);
+        if (ticks > 4000) found.set(id, Math.min(found.get(id) ?? Infinity, Math.round(ticks * 2.5)));
+      }
+    } catch { /* No storage: nothing to adopt. */ }
+    return found;
+  }
+}

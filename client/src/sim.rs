@@ -475,7 +475,8 @@ mod tests {
         let distance = game.curr.pos[0] - start.pos[0];
         let launch = (start.tick - 400) as f32 / 400.0;
         eprintln!("80 km/h after {launch:.3} s, stop {distance:.2} m, peak front slip {peak_slip:.3}");
-        assert!((20.0..30.0).contains(&distance), "stopping distance {distance} m");
+        // A careful foot needs 27 m from 100 km/h (docs/DYNAMICS.md), so 17 m from 80; the key adds its ramp.
+        assert!((16.0..23.0).contains(&distance), "stopping distance {distance} m");
         assert!((0.07..0.4).contains(&peak_slip), "front braking slip {peak_slip}");
         let hash = sim.state_hash()?;
         sim.reset()?;

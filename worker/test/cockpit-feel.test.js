@@ -328,7 +328,7 @@ describe("GamepadHaptics dual-rumble feedback", () => {
   });
 });
 
-describe("iRacing Brake Force Factor (brakeCurve) & pre-limit tire audio", () => {
+describe("Brake Force Factor (brakeCurve) & pre-limit tire audio", () => {
   let db, pads;
   beforeEach(() => {
     db = new Map();

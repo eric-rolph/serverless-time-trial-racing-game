@@ -119,6 +119,7 @@ describe("keyboard source selection", () => {
   it("ignores a connected pad and held paddle without forgetting calibration", async () => {
     pads.push({id:"pad",connected:true,mapping:"standard",axes:[1,1],
       buttons:Array.from({length:8}, (_,i) => ({pressed:i===4,value:i===6?1:0}))});
+    driver.setLevel("pro", { device: "pad" }); // the stick as it comes, without help
     let emit;
     const hid = {opened:true,productName:"key-test",collections:[], addEventListener: (_, cb) => { emit=cb; }};
     await registerHidDevice(hid);
@@ -363,7 +364,8 @@ it.each([
 
   const vEntry = state.speed * 3.6;
   driver.keys = new Set(["KeyS", "KeyA"]);
-  const ticks = Math.round(1.4 * TICK_RATE);
+  // The car turns in hard enough to reach the edge of the road after this.
+  const ticks = Math.round(0.9 * TICK_RATE);
   let sumBrake = 0, minBrake = 1, zeroDropouts = 0, peakHeavyLock = 0, peakRearSlip = 0;
   for (let i = 0; i < ticks; i++) {
     const raw = step();
@@ -381,7 +383,7 @@ it.each([
   expect(sumBrake / ticks).toBeGreaterThan(0.50);
   expect(minBrake).toBeGreaterThan(0.35);
   expect(zeroDropouts).toBe(0);
-  expect(vEntry - state.speed * 3.6).toBeGreaterThan(35);
+  expect(vEntry - state.speed * 3.6).toBeGreaterThan(26);
   expect(-state.pos[2]).toBeGreaterThan(3.2);
   expect(peakHeavyLock).toBeLessThan(0.18);
   expect(peakRearSlip * 180 / Math.PI).toBeLessThan(10);

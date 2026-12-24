@@ -1,0 +1,188 @@
+/**
+ * fleet-surface.js: the one material of the service fleet. Vertex attributes carry paint, lamps and place in the atlas, three small
+ * textures carry shut lines, lettering, lamp glass, tread, dirt and scratches. Without the textures the shapes keep their own colours.
+ */
+import * as THREE from "../vendor/three.module.js";
+import { SHUTTER_TOP } from "./fleet-kit.js";
+
+/** Lamp clock shared by every vehicle in the world. */
+export const LAMP_TIME = { value: 0 };
+/** One double flash every 1.4 s, left against right: 1.43 flashes a second per lamp and under 3 for a whole bar. */
+export const BEACON_CYCLE = 1.4;
+
+const ATMO = { cloudShadows: true, dualCascade: true, aerialPerspective: true, cloudStrength: 0.62, farFadeStart: 145.0, farFadeEnd: 215.0 };
+
+const blank = (r, g, b, a) => { const t = new THREE.DataTexture(new Uint8Array([r, g, b, a]), 1, 1); t.needsUpdate = true; return t; };
+/** Shared by every vehicle; ready turns to 1 once all three pictures are there. */
+const MAPS = { uFlAtlas: { value: blank(255, 255, 255, 255) }, uFlRelief: { value: blank(128, 128, 110, 255) }, uFlDirt: { value: blank(200, 128, 90, 255) }, uFlReady: { value: 0 } };
+let asked = false;
+function loadMaps() {
+  if (asked || typeof window === "undefined" || typeof document === "undefined") return;
+  asked = true; const loader = new THREE.TextureLoader();
+  const get = (name, srgb) => loader.loadAsync("textures/" + name).then((t) => { t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 16; t.flipY = false; t.premultiplyAlpha = false; t.needsUpdate = true; return t; });
+  const twice = (name, srgb) => get(name, srgb).catch(() => new Promise((go) => setTimeout(go, 4000)).then(() => get(name, srgb))); // a short gap in the line is common
+  Promise.all([twice("fleet.webp", true), twice("fleet_n.webp", false), twice("fleet_d.webp", false)])
+    .then(([a, n, d]) => { MAPS.uFlAtlas.value = a; MAPS.uFlRelief.value = n; MAPS.uFlDirt.value = d; MAPS.uFlReady.value = 1; }, () => { /* the shapes and their paint stay */ });
+}
+
+const VERT_HEAD = `#include <common>
+attribute vec4 aSurf;
+attribute vec4 aFleet;
+uniform vec2 uPose;
+uniform vec4 uDent[ 4 ];
+centroid varying vec3 vFlCen; // uv inside the triangle even where only a corner of a pixel is covered, and the crumple
+varying vec4 vSurf;
+varying vec4 vFleet;
+varying vec4 vFlP;
+varying vec4 vFlN;
+void flDent( inout vec3 p, in vec4 at, in vec4 push ) {
+  if ( at.w < 0.01 ) return;
+  float k = 1.0 - smoothstep( 0.0, at.w, length( ( p - at.xyz ) * vec3( 1.0, 0.8, 1.0 ) ) ), dep = length( push.xyz );
+  float wr = sin( p.x * 13.0 + p.y * 7.0 ) * sin( p.y * 17.0 + p.z * 11.0 ) + 0.6 * sin( p.z * 23.0 - p.y * 5.0 );
+  p += push.xyz * k * ( 0.86 + 0.20 * wr ) + vec3( wr, - abs( wr ) * 0.6, - wr ) * push.w * k * min( dep * 3.0, 1.0 );
+  vFlCen.z = max( vFlCen.z, k * min( dep * 5.0, 1.0 ) );
+}`;
+// uPose.x 0: whoever rode along has got out. uPose.y: how far the roller shutters are up
+const VERT_BEGIN = `#include <begin_vertex>
+vSurf = aSurf; vFleet = aFleet;
+vFlP = vec4( position, uv.x / 4096.0 ); vFlN = vec4( normal, uv.y / 4096.0 );
+if ( aFleet.y > 1.5 && aFleet.y < 2.5 && uPose.x < 0.5 ) transformed = vec3( 0.0, 0.6, 0.0 );
+if ( aFleet.y > 2.5 && aFleet.y < 3.5 ) transformed.y = min( ${SHUTTER_TOP.toFixed(2)}, transformed.y + uPose.y * 1.7 );
+vFlCen = vec3( uv / 4096.0, 0.0 ); flDent( transformed, uDent[ 0 ], uDent[ 1 ] ); flDent( transformed, uDent[ 2 ], uDent[ 3 ] );`;
+// what is laid on a panel wins over it at every distance
+const VERT_PROJECT = `#include <project_vertex>
+if ( aFleet.x > 0.5 ) { vec4 flC = projectionMatrix * vec4( mvPosition.xyz * ( 1.0 - 0.0006 * aFleet.x ), 1.0 ); gl_Position.z = flC.z / flC.w * gl_Position.w; }`;
+
+const FRAG_HEAD = `#include <common>
+centroid varying vec3 vFlCen; // uv inside the triangle even where only a corner of a pixel is covered, and the crumple
+varying vec4 vSurf;
+varying vec4 vFleet;
+varying vec4 vFlP;
+varying vec4 vFlN;
+uniform sampler2D uFlAtlas;
+uniform sampler2D uFlRelief;
+uniform sampler2D uFlDirt;
+uniform float uFlReady;
+uniform vec4 uLamps;
+uniform vec4 uBeacon;
+uniform float uLampTime;
+float beaconAt( float n ) {
+  float right = mod( n, 3.0 );
+  float ph = fract( uLampTime / ${BEACON_CYCLE.toFixed(2)} + uBeacon.z + ( right > 0.5 && right < 1.5 ? 0.5 : 0.0 ) );
+  float dbl = step( ph, 0.055 ) + step( 0.115, ph ) * step( ph, 0.17 );
+  float slow = smoothstep( 0.0, 0.12, ph ) * ( 1.0 - smoothstep( 0.30, 0.55, ph ) ) * 0.6;
+  return uBeacon.x * mix( dbl, slow, uBeacon.y );
+}`;
+const fragColor = (wet) => `#include <color_fragment>
+float flCode = floor( vFleet.y + 0.5 ), flLamp = floor( vSurf.z * 255.0 + 0.5 ), flRough = vSurf.x, flMetal = vSurf.y, flAlpha = 1.0, flFine = 0.0, flAo = vFleet.z / 255.0, flScr = 0.0, flPane = 1.0, flDust = 0.0, flCoat = step( 0.25, vSurf.w ) * step( vSurf.w, 0.75 );
+if ( flCode == 1.0 ) { flPane = flAo; flAo = 1.0; } // a pane carries in this place how much it covers
+vec2 flUv = vec2( vFlP.w, vFlN.w ), flDx = dFdx( flUv ), flDy = dFdy( flUv ), flBump = vec2( 0.0 );
+bool flTex = vFlCen.y > 0.0012;
+if ( flTex ) {
+  if ( uFlReady > 0.5 ) {
+    vec4 m = textureGrad( uFlAtlas, vFlCen.xy, flDx, flDy );
+    float tpp = sqrt( max( dot( flDx, flDx ), dot( flDy, flDy ) ) ) * 1024.0;
+    if ( flCode > 3.5 ) { float e = clamp( tpp * 0.055 + 0.03, 0.05, 0.48 ); flAlpha = smoothstep( 0.5 - e, 0.5 + e, m.a ); }
+    else {
+      vec3 n = textureGrad( uFlRelief, vFlCen.xy, flDx, flDy ).xyz;
+      diffuseColor.rgb *= m.rgb; if ( vFleet.x > 0.5 ) flAlpha = m.a;
+      flRough = n.z; flFine = vFleet.x > 0.5 && flLamp < 0.5 ? 1.0 - smoothstep( 2.5, 7.0, tpp ) : 1.0 - smoothstep( 4.0, 13.0, tpp );
+      if ( vFleet.x > 0.5 && flLamp < 0.5 ) flRough = max( flRough, 0.75 - 0.5 * flFine ); // from afar the lip of a shut line would glint in dots
+      flBump = ( n.xy * 2.0 - 1.004 ) * flFine;
+    }
+  } else if ( flLamp > 0.5 ) diffuseColor.rgb *= flLamp < 1.5 || flLamp > 3.5 ? vec3( 0.30, 0.31, 0.33 ) : flLamp < 2.5 ? vec3( 0.35, 0.012, 0.012 ) : vec3( 0.7, 0.25, 0.02 );
+  else if ( vFleet.x > 0.5 ) flAlpha = 0.0;
+  else diffuseColor.rgb *= 0.16;
+}
+if ( flAlpha < 0.004 ) discard;
+vec3 flLens = diffuseColor.rgb;
+if ( flCode != 1.0 ) {
+  // road dirt, laid on along the three axes of the vehicle
+  vec3 an = abs( vFlN.xyz ), px = dFdx( vFlP.xyz ), py = dFdy( vFlP.xyz ); vec2 q, qx, qy;
+  if ( an.x > an.y && an.x > an.z ) { q = vFlP.zy; qx = px.zy; qy = py.zy; } else if ( an.y > an.z ) { q = vFlP.xz; qx = px.xz; qy = py.xz; } else { q = vFlP.xy; qx = px.xy; qy = py.xy; }
+  vec3 d = textureGrad( uFlDirt, q * 0.9, qx * 0.9, qy * 0.9 ).rgb; float a = vFleet.w / 255.0;
+  float dust = smoothstep( 1.0 - a * 0.95, 1.25 - a * 0.55, 1.0 - d.r + a * 0.25 + ( d.g - 0.5 ) * 0.5 * a ) * 0.85, k = min( 0.92, ( dust + a * ( 0.20 + 0.28 * d.g ) ) * step( 0.004, a ) );
+  vec3 mudCol = vec3( 0.158, 0.121, 0.081 )${wet ? " * ( 1.0 - 0.55 * uWetness )" : ""};
+  diffuseColor.rgb = mix( diffuseColor.rgb, mudCol, k ); flRough = mix( flRough, ${wet ? "mix( 0.92, 0.34, uWetness )" : "0.92"}, min( 1.0, k * 1.6 ) ); flMetal *= 1.0 - k; flDust = k;
+  flScr = ( d.b - 0.35 ); flRough = clamp( flRough + flScr * ( 0.05 + 0.45 * flMetal ) + ( d.g - 0.5 ) * 0.05, 0.03, 1.0 );${wet ? `
+  flRough = mix( flRough, min( flRough, 0.16 + 0.35 * flRough ), uWetness * 0.8 );` : ""}
+}`;
+const FRAG_NORMAL = `#include <normal_fragment_maps>
+vec3 flSkin = normal;
+if ( vFlCen.z > 0.02 ) flSkin = normal = normalize( mix( normal, normalize( cross( dFdx( - vViewPosition ), dFdy( - vViewPosition ) ) ), min( 1.0, vFlCen.z * 2.0 ) ) ); // bent sheet metal lies in facets
+if ( flFine > 0.0 && dot( flBump, flBump ) > 1e-5 ) {
+  vec3 e0 = dFdx( - vViewPosition ), e1 = dFdy( - vViewPosition ), q1 = cross( e1, normal ), q0 = cross( normal, e0 );
+  vec3 T = q1 * flDx.x + q0 * flDy.x, B = q1 * flDx.y + q0 * flDy.y; float det = max( dot( T, T ), dot( B, B ) );
+  if ( det > 0.0 ) { float s = inversesqrt( det ); normal = normalize( normal * sqrt( max( 0.05, 1.0 - dot( flBump, flBump ) ) ) + ( T * flBump.x + B * flBump.y ) * s ); }
+}`;
+// the lacquer lies smooth over the paint; big panels are never quite flat, and dust dulls them
+const FRAG_COAT_N = `#include <clearcoat_normal_fragment_begin>
+{
+  vec3 p = vFlP.xyz; vec3 w = vec3( sin( p.z * 5.1 + p.y * 7.3 ) + 0.5 * sin( p.z * 11.7 - p.x * 6.1 ), sin( p.z * 6.7 - p.x * 5.3 + 1.7 ) + 0.5 * sin( p.y * 13.1 + p.z * 4.3 ), sin( p.x * 6.1 + p.y * 9.1 + 0.6 ) );
+  float near = 1.0 - smoothstep( 2.0, 9.0, length( vViewPosition ) ); vec3 o = vec3( sin( p.z * 610.0 + sin( p.y * 170.0 ) * 1.9 ), sin( p.y * 570.0 + sin( p.z * 190.0 ) * 1.7 ), sin( p.x * 590.0 + sin( p.y * 230.0 ) * 1.8 ) );
+  clearcoatNormal = normalize( flSkin + ( viewMatrix * vec4( w * 0.0075 + o * ( 0.0026 * near ), 0.0 ) ).xyz );
+}`;
+const FRAG_COAT = `#include <lights_physical_fragment>
+{ float aa = clamp( length( fwidth( flSkin ) ) * 0.38, 0.0, 0.18 );
+  material.clearcoat = flCoat * ( 1.0 - 0.92 * smoothstep( 0.05, 0.60, flDust ) ); material.clearcoatRoughness = min( 1.0, sqrt( pow( mix( 0.045, 0.34, min( 1.0, flDust * 1.7 + max( 0.0, flScr ) * 0.10 ) ), 2.0 ) + aa * aa ) ); }`;
+const fragLamps = (night) => `#include <emissivemap_fragment>
+if ( flLamp > 0.5 ) {
+  float on = flLamp < 1.5 ? uLamps.x * 5.5 : flLamp < 2.5 ? uLamps.y * 4.0 : flLamp < 3.5 ? uLamps.z * 4.5 : flLamp < 4.5 ? uLamps.w * 6.0 : beaconAt( flLamp - 10.0 ) * 9.0;
+  float lum = dot( flLens, vec3( 0.3, 0.5, 0.2 ) ), red = flLens.r > 1.8 * max( flLens.g, flLens.b ) ? 1.0 : 0.0;
+  vec3 lit = flLens * 1.15 + 0.03;
+  if ( flTex && ( flLamp < 1.5 || flLamp > 3.5 && flLamp < 4.5 ) ) lit = flLens.r > 1.6 * flLens.b ? flLens * 0.25 : mix( flLens, vec3( 1.0, 0.95, 0.86 ), 0.6 ) * smoothstep( 0.02, 0.55, lum ) * 1.25;
+  else if ( flTex && flLamp < 2.5 ) lit = flLens * red * 1.6 + vec3( 0.05, 0.0, 0.0 ) * red;
+  totalEmissiveRadiance += lit * on;
+}${night ? `
+// glass beads throw the light back to where it comes from
+if ( vSurf.w > 0.75 ) { float f = max( 0.0, dot( normal, normalize( vViewPosition ) ) ); totalEmissiveRadiance += diffuseColor.rgb * uNightLampStrength * ( 0.10 + 0.55 * f * f / ( 1.0 + length( vViewPosition ) * 0.025 ) ); }` : ""}`;
+// as on the race car: what the lacquer mirrors keeps only part of the sky's colour
+const FRAG_AO = `float flSky = dot( clearcoatSpecularIndirect, vec3( 0.2126, 0.7152, 0.0722 ) ); clearcoatSpecularIndirect = mix( vec3( flSky ), clearcoatSpecularIndirect, 0.45 );
+#include <aomap_fragment>
+{ float low = 0.5 + 0.5 * smoothstep( -0.2, 0.9, vFlP.y ), o = flAo * ( vFlN.y < 0.0 ? low : 1.0 ); reflectedLight.indirectDiffuse *= o; reflectedLight.indirectSpecular *= min( 1.0, o * 1.1 + 0.04 ); clearcoatSpecularIndirect *= min( 1.0, o * 1.1 + 0.04 ); if ( flAo < 0.7 ) { reflectedLight.directSpecular *= flAo; } }`;
+// one blend for everything: solid 1, lettering its own cover, glass the reflection over what lies behind it
+const FRAG_END = `
+{
+  if ( flCode == 1.0 ) {
+    float f = 1.0 - max( 0.0, dot( normalize( vNormal ), normalize( vViewPosition ) ) ), dist = length( vViewPosition );
+    float base = flPane > 0.985 ? 0.30 : flPane;
+    flAlpha = min( 0.96, base + ( 0.92 - min( base, 0.92 ) ) * f * f * f * f * f ); flAlpha = mix( flAlpha, 0.94, smoothstep( 35.0, 120.0, dist ) * step( 0.985, flPane ) );
+  } else gl_FragColor.rgb *= flAlpha;
+  gl_FragColor.a = flAlpha;
+}`;
+
+/**
+ * Paint, glass, rubber and lamps in one material. Each vehicle owns one (so its lamps are its own) but all of them compile to a single
+ * program. uLamps: x headlamps, y tail lamps, z indicators, w work lights. uBeacon: x brightness, y 0 double flash .. 1 slow pulse,
+ * z phase offset, w thins the vehicle out in a dot pattern. uPose: x 1 while the crew sits inside, y 0..1 roller shutters up.
+ * uDent: two dents, each a place with its radius and a push with its crumple.
+ */
+export function createVehicleMaterial(applyWorldAtmosphere = null, { lights = 0, key = "ApexRescueFleet2026_v5" } = {}) {
+  loadMaps();
+  const mat = new THREE.MeshPhysicalMaterial({ color: 0xffffff, vertexColors: true, roughness: 1, metalness: 1, clearcoat: 1, clearcoatRoughness: 0.045, transparent: true, depthWrite: true });
+  mat.blending = THREE.CustomBlending; mat.blendSrc = THREE.OneFactor; mat.blendDst = THREE.OneMinusSrcAlphaFactor; mat.blendSrcAlpha = THREE.OneFactor; mat.blendDstAlpha = THREE.OneMinusSrcAlphaFactor;
+  const uLamps = { value: new THREE.Vector4(0, 0, 0, 0) }, uBeacon = { value: new THREE.Vector4(lights, 0, 0, 0) }, uPose = { value: new THREE.Vector2(0, 0) }, uDent = { value: [0, 1, 2, 3].map(() => new THREE.Vector4()) };
+  mat.name = "Rescue fleet";
+  mat.userData.hasAtmo = true; // already wired: scene-wide atmosphere passes must leave it alone
+  mat.userData.uLamps = uLamps; mat.userData.uBeacon = uBeacon; mat.userData.uPose = uPose; mat.userData.uDent = uDent;
+  mat.customProgramCacheKey = () => key;
+  mat.onBeforeCompile = (shader) => {
+    if (typeof applyWorldAtmosphere === "function") applyWorldAtmosphere(shader, ATMO);
+    Object.assign(shader.uniforms, MAPS, { uLamps, uBeacon, uPose, uDent, uLampTime: LAMP_TIME });
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", VERT_HEAD).replace("#include <begin_vertex>", VERT_BEGIN)
+      // the atmosphere reads the world position before skinning; give it the real one
+      .replace("#include <skinning_vertex>", `#include <skinning_vertex>${shader.vertexShader.includes("vAtmoWorldPos") ? "\nvAtmoWorldPos = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;" : ""}`)
+      .replace("#include <project_vertex>", VERT_PROJECT);
+    const night = shader.fragmentShader.includes("uniform float uNightLampStrength;"), wet = !!shader.uniforms.uWetness, declared = shader.fragmentShader.includes("uniform float uWetness;");
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", FRAG_HEAD + (wet && !declared ? "\nuniform float uWetness;" : ""))
+      .replace("#include <clipping_planes_fragment>", `#include <clipping_planes_fragment>
+if ( uBeacon.w > 0.001 && fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) ) < uBeacon.w * 1.02 ) discard;`)
+      .replace("#include <color_fragment>", fragColor(wet))
+      .replace("#include <roughnessmap_fragment>", "float roughnessFactor = roughness * flRough;").replace("#include <metalnessmap_fragment>", "float metalnessFactor = metalness * flMetal;")
+      .replace("#include <normal_fragment_maps>", FRAG_NORMAL).replace("#include <clearcoat_normal_fragment_begin>", FRAG_COAT_N).replace("#include <lights_physical_fragment>", FRAG_COAT).replace("#include <emissivemap_fragment>", fragLamps(night)).replace("#include <aomap_fragment>", FRAG_AO)
+      .replace(/\}\s*$/, FRAG_END + "\n}\n");
+  };
+  return mat;
+}

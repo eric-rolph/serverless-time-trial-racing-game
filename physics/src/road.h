@@ -99,7 +99,7 @@ float road_wet_grip( const RoadQuery* q, float speed, float wetness );
 
 // Dry surface grip modulation for TRK1 v2 tracks: rubbered-in racing groove
 // (1.015), clean tarmac (1.000), dirty outer marbles (0.965), and dry painted
-// white edge / FIA kerb (0.935), smoothly blended over 5 cm.
+// white edge / kerb (0.935), smoothly blended over 5 cm.
 float road_dry_grip( const RoadQuery* q );
 
 // Standing-water puddle depth in [0, 1] using the exact pool basin geometry of

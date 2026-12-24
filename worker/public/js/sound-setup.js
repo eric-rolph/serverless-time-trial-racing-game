@@ -1,15 +1,53 @@
 import { EngineAudio, MIX } from "./audio.js";
+import { uiAudio } from "./ui-audio.js";
+import { voiceClips } from "./voice-clips.js";
 
 const $ = id => document.getElementById(id);
 const KEY = "sttr-sound-v1";
+const LISTENING = [["headphones", "Headphones"], ["speakers", "Speakers"], ["night", "Night, quieter"]];
 
-// Use a separate, short-lived audio graph for the setup preview. The real
-// session stays suspended and the demo never samples or commands the car.
-export function setupSound(sound, seat, syncOptions) {
-  let demo, frame;
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+function sliderRow(key, text) {
+  const id = "mix" + key[0].toUpperCase() + key.slice(1);
+  if ($(id)) return null;
+  const label = el("label", {textContent: text, htmlFor: id});
+  return el("div", {className: "row"}, label, el("input", {type: "range", id, min: 0, max: 100}), el("output", {htmlFor: id}));
+}
+function switchRow(id, text, note) {
+  const label = el("label", {textContent: text, htmlFor: id});
+  if (note) label.append(el("small", {textContent: note}));
+  return el("div", {className: "row"}, label, el("input", {type: "checkbox", id}));
+}
+function choiceRow(id, text, options) {
+  const select = el("select", {id});
+  for (const [value, name] of options) select.append(el("option", {value, textContent: name}));
+  return el("div", {className: "row"}, el("label", {textContent: text, htmlFor: id}), select);
+}
+
+/**
+ * The sound page. `radio(mode, speaks, writes)`, when given, is told how the radio is to be heard, now and with every
+ * change; the page then offers the choice in place of the on and off switch. `radioMode` is what an older save means.
+ */
+export function setupSound(sound, seat, syncOptions, { radio = null, radioMode = "text" } = {}) {
+  let demo, frame, music = null, musicAsked = false, touched = false;
+  const prefs = {music: true, ui: true, listening: "headphones", radio: radioMode};
+  // The page may have room for the newer rows or not
+  const put = (place, ...rows) => { const box = $(place); if (box) for (const row of rows) if (row) box.append(row); return !!box; };
+  put("listenRow", choiceRow("listening", "Listening on", LISTENING));
+  put("rivalRow", sliderRow("rivals", "Other cars"));
+  put("musicRow", switchRow("musicOn", "Music", "In the menus, not while driving"), sliderRow("music", "Music volume"));
+  put("uiSoundRow", switchRow("uiSoundOn", "Menu sounds"));
+  if (radio && $("engineerRow")) { $("engineerRow").replaceChildren(); put("engineerRow", choiceRow("radioMode", "Radio", voiceClips.choices)); }
+  put("engineerRow", sliderRow("engineer", "Radio volume"));
+
   const button = $("testSound"), enabled = $("soundOn");
   const label = $("demoLabel"), bar = $("demoBar").firstElementChild;
-  const sliders = Object.keys(MIX).map(key => [key, $("mix" + key[0].toUpperCase() + key.slice(1))]);
+  const words = [button.textContent, label.textContent]; // what the page says while nothing plays
+  const sliders = Object.keys(MIX).map(key => [key, $("mix" + key[0].toUpperCase() + key.slice(1))]).filter(([, slider]) => slider);
 
   function stop() {
     if (!demo) return;
@@ -19,9 +57,9 @@ export function setupSound(sound, seat, syncOptions) {
     previous.toggleMute();
     setTimeout(() => previous.ctx.close().catch(() => {}), 40);
     button.setAttribute("aria-pressed", "false");
-    button.textContent = "Play preview";
-    label.textContent = "Engine sound check";
+    [button.textContent, label.textContent] = words;
     bar.style.clipPath = "";
+    playMusic();
   }
 
   function reflect() {
@@ -32,17 +70,61 @@ export function setupSound(sound, seat, syncOptions) {
       slider.value = Math.round(100 * sound.mix[key]);
       slider.nextElementSibling.value = slider.value + "%";
     }
+    if ($("listening")) $("listening").value = prefs.listening;
+    if ($("musicOn")) $("musicOn").checked = prefs.music;
+    if ($("mixMusic")) $("mixMusic").disabled = !prefs.music;
+    if ($("uiSoundOn")) $("uiSoundOn").checked = prefs.ui;
+    if ($("radioMode")) $("radioMode").value = voiceClips.mode;
   }
   function save() {
     reflect();
-    try { localStorage.setItem(KEY, JSON.stringify({muted:sound.muted, levels:sound.mix})); } catch {}
+    try { localStorage.setItem(KEY, JSON.stringify({muted:sound.muted, levels:sound.mix, ...prefs})); } catch {}
   }
   try {
-    const settings = JSON.parse(localStorage.getItem(KEY));
-    sound.setMix(settings?.levels);
+    const settings = JSON.parse(localStorage.getItem(KEY)), levels = settings?.levels;
+    // Other cars used to hang on the exhaust slider: who turned that down keeps them down
+    sound.setMix(levels && !Number.isFinite(levels.rivals) && Number.isFinite(levels.exhaust) ? {...levels, rivals: levels.exhaust} : levels);
     sound.muted = settings?.muted === true;
+    if (typeof settings?.music === "boolean") prefs.music = settings.music;
+    if (typeof settings?.ui === "boolean") prefs.ui = settings.ui;
+    if (LISTENING.some(([v]) => v === settings?.listening)) prefs.listening = settings.listening;
+    if (typeof settings?.radio === "string") prefs.radio = settings.radio;
   } catch { /* Invalid preferences leave the factory mix in place. */ }
+  uiAudio.connect(sound).setOn(prefs.ui);
+  uiAudio.attach(document);
+  voiceClips.connect(sound).setMode(prefs.radio);
+  if (radio) voiceClips.onMode(mode => radio(mode, voiceClips.speaks, voiceClips.writes));
   reflect();
+
+  // Music is a file of its own: nobody who has it off, or has not touched the page yet, loads it
+  async function playMusic() {
+    const wanted = prefs.music && !demo;
+    if (music) { music.setOn(wanted); sound.musicOn = wanted && music.setScene(sound.scene); return; }
+    if (!wanted || !touched || musicAsked || sound.muted) return;
+    musicAsked = true;
+    try {
+      await sound.prepare?.();
+      const { Music } = await import("./music.js"), player = new Music(sound.ctx, sound.musicOut);
+      if (!(await player.load())) return;
+      music = player;
+      music.setOn(prefs.music && !demo);
+      sound.onScene(scene => { sound.musicOn = music.setScene(scene) && music.on; });
+    } catch { musicAsked = false; }
+  }
+  // Everything is built while the game loads. The first touch only has to let it run.
+  sound.setListening(prefs.listening);
+  sound.prepare?.();
+  const GESTURES = ["pointerdown", "pointerup", "touchend", "click", "keydown"];
+  function wake(event) {
+    if (event?.isTrusted === false) return;
+    touched = true;
+    if (!document.hidden) sound.resume();
+    playMusic();
+    if (sound.ctx?.state === "running") awake();
+    else sound.ctx?.addEventListener?.("statechange", () => sound.ctx.state === "running" && awake(), {once: true});
+  }
+  const awake = () => { for (const g of GESTURES) removeEventListener(g, wake, true); }; // from now on the game decides
+  for (const g of GESTURES) addEventListener(g, wake, {capture: true, passive: true});
 
   function change(levels) {
     sound.setMix(levels);
@@ -53,19 +135,29 @@ export function setupSound(sound, seat, syncOptions) {
   for (const [key, slider] of sliders) {
     slider.oninput = () => change({[key]: Number(slider.value) / 100});
   }
+  const listening = $("listening"), musicOn = $("musicOn"), uiOn = $("uiSoundOn"), radioChoice = $("radioMode");
+  if (listening) listening.onchange = () => { prefs.listening = listening.value; sound.setListening(prefs.listening); demo?.setListening(prefs.listening); save(); };
+  if (musicOn) musicOn.onchange = () => { prefs.music = musicOn.checked; playMusic(); save(); };
+  if (uiOn) uiOn.onchange = () => { prefs.ui = uiOn.checked; uiAudio.setOn(prefs.ui); save(); };
+  if (radioChoice) radioChoice.onchange = () => { voiceClips.setMode(radioChoice.value); prefs.radio = voiceClips.mode; save(); };
   function toggle() {
     sound.toggleMute();
     save();
+    playMusic();
     syncOptions();
   }
   enabled.onchange = toggle;
 
+  // Use a separate, short-lived audio graph for the setup preview. The real
+  // session stays suspended and the demo never samples or commands the car.
   button.onclick = () => {
     if (demo) return stop();
-    demo = new EngineAudio(sound.mix);
-    demo.start();
+    const mine = demo = new EngineAudio(sound.mix);
+    demo.setListening(prefs.listening);
+    demo.prepare().then(() => { if (demo === mine) demo.resume(); });
+    playMusic();
     button.setAttribute("aria-pressed", "true");
-    button.textContent = "Stop preview";
+    button.textContent = "Stop";
     const state = {tick:0, speed:0, wheels:Array.from({length:4}, () => ({
       compression:0.05, slipAngle:0, slipRatio:0,
     }))};

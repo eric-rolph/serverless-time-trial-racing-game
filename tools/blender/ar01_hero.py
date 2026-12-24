@@ -1,1056 +1,879 @@
-"""Build the AAA 2025 FIA Formula 1 / Super Formula APEX AR-01 Hero Car in Blender 5.3.
+"""Build the AR-01 body and write the files that the game loads.
 
-Iteration 2: Seamless monocoque-to-engine-cover surfacing, Ferrari SF-24 / SF23
-high-shoulder undercut downwash sidepods, swept 52-deg teardrop FIA Halo with
-integrated chassis fairing boots, non-mirrored flush APEX/27 livery geometry,
-clean DRS pod clearance, and subtle slot-gap front-wing brackets.
+    blender -b --factory-startup -P tools/blender/ar01_hero.py -- [--preview FOLDER]
+
+Car space: +X left, +Y up, +Z to the nose, in metres. Every part is a smooth loft or a
+rounded plate that is computed at two levels: "near" for the player's car and "far" for
+rivals, with the same outline. The game splits the body into loose parts by position
+(sideDamageParts in car.js), so parts have to stay inside their boxes.
 """
 import base64
 from collections import defaultdict
+import json
 import math
 from pathlib import Path
 import struct
 import sys
 
-import bpy
 import bmesh
+import bpy
 from mathutils import Vector
+import numpy as np
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 OUT_GLB = REPO / "worker/public/models/ar01_body.glb"
+HELMET_GLB = REPO / "worker/public/models/f1_helmet.glb"
 OUT_REAR_JS = REPO / "worker/public/js/ar01-mesh.js"
-OUT_HERO_BLEND = HERE / "AR-01-Hero.blend"
+OUT_BLEND = HERE / "AR-01-Hero.blend"
 
+COLOURS = {
+    "scarlet": "b3122f", "obsidian": "0e1117", "carbon": "22262e", "carbon_matte": "14171d",
+    "ceramic": "f4f6f9", "titanium": "b6c0ca", "heat_titanium": "5a6584", "lining": "14161c",
+    "radiator": "1b2029", "brake": "ff1a14", "rain": "ff1418", "drl": "e2f8ff", "tcam_accent": "f2cf1d",
+}
+SIDES = (-1, 1)
+
+
+class Level:
+    """One level of detail: how finely lofts and plates are cut, and which small parts exist."""
+
+    def __init__(self, name, scale, small_parts):
+        self.name, self.scale, self.small_parts = name, scale, small_parts
+
+    def n(self, count, least=6, even=False):
+        value = max(least, round(count * self.scale))
+        return value + value % 2 if even else value
+
+
+NEAR, FAR = Level("near", 1.0, True), Level("far", 0.52, False)
+level = NEAR
+
+
+# --- Curves -----------------------------------------------------------------
+
+def smooth(a, b, v):
+    t = min(1.0, max(0.0, (v - a) / (b - a)))
+    return t * t * (3 - 2 * t)
+
+
+class Table:
+    """Rows of numbers over z, joined by a curve without corners."""
+
+    def __init__(self, columns, rows):
+        self.columns = columns.split()
+        self.z = np.array([r[0] for r in rows], float)
+        self.v = np.array([r[1:] for r in rows], float)
+        if self.z[0] > self.z[-1]:
+            self.z, self.v = self.z[::-1], self.v[::-1]
+        step = np.diff(self.z)[:, None]
+        slope = np.diff(self.v, axis=0) / step
+        self.m = np.empty_like(self.v)
+        self.m[0], self.m[-1] = slope[0], slope[-1]
+        self.m[1:-1] = (slope[:-1] * step[1:] + slope[1:] * step[:-1]) / (step[1:] + step[:-1])
+
+    def __call__(self, z):
+        i = int(np.clip(np.searchsorted(self.z, z) - 1, 0, len(self.z) - 2))
+        h = self.z[i + 1] - self.z[i]
+        t = min(1.0, max(0.0, (z - self.z[i]) / h))
+        a, b = self.v[i], self.v[i + 1]
+        value = ((1 + 2 * t) * (1 - t) ** 2 * a + t * (1 - t) ** 2 * h * self.m[i]
+                 + t * t * (3 - 2 * t) * b + t * t * (t - 1) * h * self.m[i + 1])
+        return dict(zip(self.columns, value))
+
+
+def spline(points, count):
+    """Even points along a smooth curve through the given ones."""
+    p = np.array(points, float)
+    p = np.vstack([2 * p[0] - p[1], p, 2 * p[-1] - p[-2]])
+    out = []
+    for i in range(1, len(p) - 2):
+        for t in np.linspace(0, 1, 24, endpoint=False):
+            a, b, c, d = p[i - 1], p[i], p[i + 1], p[i + 2]
+            out.append(0.5 * (2 * b + (c - a) * t + (2 * a - 5 * b + 4 * c - d) * t * t + (3 * b - a - 3 * c + d) * t ** 3))
+    out = np.array(out + [p[-2]])
+    s = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(out, axis=0), axis=1))])
+    at = np.linspace(0, s[-1], count)
+    return np.stack([np.interp(at, s, out[:, k]) for k in range(out.shape[1])], axis=1)
+
+
+def outline(corners, arc_step=0.30):
+    """Closed polygon with a round corner of the given radius at every point (a, b, radius)."""
+    pts = []
+    n = len(corners)
+    arc_step /= level.scale ** 0.8
+    for i in range(n):
+        p = np.array(corners[i][:2], float)
+        a, b = np.array(corners[i - 1][:2], float) - p, np.array(corners[(i + 1) % n][:2], float) - p
+        la, lb = np.linalg.norm(a), np.linalg.norm(b)
+        a, b = a / la, b / lb
+        half = math.acos(max(-1.0, min(1.0, float(a @ b)))) / 2
+        cut = min(corners[i][2] / math.tan(half), 0.48 * la, 0.48 * lb)
+        turn = math.pi - 2 * half
+        radius = cut * math.tan(half)
+        steps = max(2 if radius > 0.03 else 1, round(turn / arc_step))
+        centre = p + (a + b) / np.linalg.norm(a + b) * (radius / math.sin(half))
+        start = p + a * cut - centre
+        sign = math.copysign(1.0, a[0] * b[1] - a[1] * b[0])
+        for k in range(steps + 1):
+            w = -sign * turn * k / steps
+            pts.append(centre + np.array([start[0] * math.cos(w) - start[1] * math.sin(w), start[0] * math.sin(w) + start[1] * math.cos(w)]))
+    return np.array(pts)
+
+
+# --- Meshes -----------------------------------------------------------------
 
 def to_bl(p):
-    """Car-local (x, y, z) [+X left, +Y up, +Z nose] -> Blender (x, -z, y)."""
     return Vector((p[0], -p[2], p[1]))
 
 
-def srgb_to_lin(hexcode):
-    return tuple(((int(hexcode[i:i+2], 16) / 255.0 + 0.055) / 1.055) ** 2.4 for i in (0, 2, 4)) + (1.0,)
-
-
-def make_mat(name, hexcode, metallic=0.25, roughness=0.25, coat=0.0, coat_rough=0.06, emit=0.0):
-    mat = bpy.data.materials.get(name) or bpy.data.materials.new(name)
-    mat.use_nodes = True
-    col = srgb_to_lin(hexcode)
-    mat.diffuse_color = col
-    bsdf = mat.node_tree.nodes.get("Principled BSDF")
-    bsdf.inputs["Base Color"].default_value = col
-    bsdf.inputs["Metallic"].default_value = metallic
-    bsdf.inputs["Roughness"].default_value = roughness
-    if "Coat Weight" in bsdf.inputs:
-        bsdf.inputs["Coat Weight"].default_value = coat
-        bsdf.inputs["Coat Roughness"].default_value = coat_rough
-    if emit > 0:
-        bsdf.inputs["Emission Color"].default_value = col
-        bsdf.inputs["Emission Strength"].default_value = emit
-    return mat
-
-
-def make_obj(name, mat_name, verts, faces, *, smooth=True, bevel=0.0, bevel_segs=2,
-             uvs=None, col_name="CarBody"):
+def add_mesh(name, mat, verts, faces, group="Body", outward=None):
     data = bpy.data.meshes.new(name)
-    data.from_pydata([to_bl(p) for p in verts], [], faces)
-    data.update()
-
     bm = bmesh.new()
-    bm.from_mesh(data)
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
-    uv_layer = bm.loops.layers.uv.verify()
-    if uvs is not None:
-        for f in bm.faces:
-            for loop in f.loops:
-                loop[uv_layer].uv = uvs[loop.vert.index]
+    vs = [bm.verts.new(to_bl(p)) for p in verts]
+    for f in faces:
+        try:
+            bm.faces.new([vs[i] for i in f])
+        except ValueError:
+            pass
+    bmesh.ops.remove_doubles(bm, verts=bm.verts[:], dist=2e-5)
+    bmesh.ops.dissolve_degenerate(bm, dist=1e-5, edges=bm.edges[:])
+    if outward is None:
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
     else:
+        want = to_bl(outward)
         for f in bm.faces:
-            for loop in f.loops:
-                co = loop.vert.co
-                loop[uv_layer].uv = (co.x * 1.4 - co.y * 0.9, co.z * 1.4 - co.y * 0.5)
+            f.normal_update()
+            if f.normal.dot(want) < 0:
+                f.normal_flip()
+    bmesh.ops.triangulate(bm, faces=bm.faces[:], quad_method="SHORT_EDGE", ngon_method="BEAUTY")
     bm.to_mesh(data)
     bm.free()
-
-    if smooth:
-        data.polygons.foreach_set("use_smooth", [True] * len(data.polygons))
-    data.update()
-
-    obj = bpy.data.objects.new(name, data)
-    coll = bpy.data.collections.get(col_name)
+    data.polygons.foreach_set("use_smooth", [True] * len(data.polygons))
+    data.materials.append(bpy.data.materials[mat])
+    coll_name = f"{group}_{level.name}"
+    coll = bpy.data.collections.get(coll_name)
     if coll is None:
-        coll = bpy.data.collections.new(col_name)
+        coll = bpy.data.collections.new(coll_name)
         bpy.context.scene.collection.children.link(coll)
+    obj = bpy.data.objects.new(f"{name}_{level.name}", data)
     coll.objects.link(obj)
-    obj.data.materials.append(bpy.data.materials[mat_name])
-
-    if bevel > 0:
-        mod = obj.modifiers.new("Bevel", "BEVEL")
-        mod.width = bevel
-        mod.segments = bevel_segs
-        mod.limit_method = "ANGLE"
-        mod.angle_limit = math.radians(32)
     return obj
 
 
-def superellipse_ring(z, cx, cy, rx, ry_top, ry_bot, n_top=2.6, n_bot=3.2,
-                      pinch=0.0, skew_x=0.0, dip_top=0.0, n_segs=32):
+def loft(name, mat, rings, front=True, back=True, group="Body"):
+    count = len(rings[0])
+    verts = [tuple(p) for r in rings for p in r]
+    faces = []
+    for r in range(len(rings) - 1):
+        a, b = r * count, (r + 1) * count
+        faces += [(a + k, a + (k + 1) % count, b + (k + 1) % count, b + k) for k in range(count)]
+    for on, r in ((front, 0), (back, len(rings) - 1)):
+        if on:
+            verts.append(tuple(np.mean(np.array(rings[r], float), axis=0)))
+            faces += [(len(verts) - 1, r * count + k, r * count + (k + 1) % count) for k in range(count)]
+    return add_mesh(name, mat, verts, faces, group)
+
+
+def ring(z, cx=0.0, cy=0.0, rx=0.1, top=0.1, bot=0.1, nt=2.6, nb=3.0, pinch=0.0, dip=0.0, skew=0.0,
+         ridge=0.0, foot=0.0, segs=32, shear=None):
+    """Cross-section with its own height and squareness above and below the widest line."""
     pts = []
-    for k in range(n_segs):
-        a = (k / n_segs) * math.tau
-        ca, sa = math.cos(a), math.sin(a)
-        is_top = sa >= 0.0
-        n = n_top if is_top else n_bot
-        ry = ry_top if is_top else ry_bot
-        exp = 2.0 / n
-        sx = math.copysign(abs(ca) ** exp, ca)
-        sy = math.copysign(abs(sa) ** exp, sa)
-        p_fac = 1.0 - pinch * max(0.0, sy)
-        scoop = -dip_top * (1.0 - min(1.0, (sx / 0.85) ** 2)) * max(0.0, sy) if is_top else 0.0
-        x = cx + sx * rx * p_fac + skew_x * sy
-        y = cy + sy * ry + scoop
-        pts.append((x, y, z))
+    for k in range(segs):
+        a = k / segs * math.tau
+        c, s = math.cos(a), math.sin(a)
+        n, h = (nt, top) if s >= 0 else (nb, bot)
+        sx = math.copysign(abs(c) ** (2 / n), c)
+        sy = math.copysign(abs(s) ** (2 / n), s)
+        up = max(0.0, sy)
+        x = sx * rx * (1 - pinch * up)
+        y = cy + sy * h - dip * (1 - min(1.0, (sx / 0.85) ** 2)) * up
+        y += ridge * math.exp(-(x / 0.034) ** 2) * up
+        x += math.copysign(foot * math.exp(-(sy + 1) * h / 0.030), sx) if s < 0 else 0.0
+        x += cx + skew * sy
+        pts.append((x, y, z + (shear(x, y) if shear else 0.0)))
     return pts
 
 
-def catmull_rom_stations(ctrl, steps=4):
-    if len(ctrl) < 2:
-        return ctrl
-    keys = list(ctrl[0].keys())
+def plate(name, mat, edge, at, thick, rim=None, inner=(0.66, 0.33), group="Body", centre=None, soft=False):
+    """A sheet with rounded rims (two steps when `soft`). `edge` is its outline, `at` puts it in space."""
+    edge = np.array(edge, float)
+    if (edge[:, 0] * np.roll(edge[:, 1], -1) - edge[:, 1] * np.roll(edge[:, 0], -1)).sum() < 0:
+        edge = edge[::-1]
+    rim = thick * 0.5 if rim is None else rim
+    side = np.roll(edge, -1, axis=0) - np.roll(edge, 1, axis=0)
+    inward = np.stack([-side[:, 1], side[:, 0]], axis=1)
+    inward /= np.maximum(1e-9, np.linalg.norm(inward, axis=1))[:, None]
+    mid = edge.mean(axis=0) if centre is None else np.array(centre, float)
+    loops = [(edge, 0.0)]
+    for d, h in (((0.25, 0.66), (1.0, 1.0)) if soft and level.scale > 0.8 else ((1.0, 1.0),)):
+        loops.append((edge + inward * rim * d, h))
+    flat = loops[-1][0]
+    loops += [(mid + (flat - mid) * f, 1.0) for f in inner] + [(mid[None, :], 1.0)]
+
+    def place(p, h, face):
+        e = 1e-3
+        m = np.array(at(p[0], p[1]), float)
+        n = np.cross(np.array(at(p[0] + e, p[1])) - m, np.array(at(p[0], p[1] + e)) - m)
+        return tuple(m + n / max(1e-12, np.linalg.norm(n)) * (thick * 0.5 * h * face))
+
+    count = len(edge)
+    verts, faces = [], []
+    for face in (1, -1):
+        base = []
+        for pts, h in loops:
+            base.append(len(verts))
+            verts += [place(p, h, face) for p in pts]
+        for a, b in zip(base[:-2], base[1:-1]):
+            faces += [(a + k, a + (k + 1) % count, b + (k + 1) % count, b + k) for k in range(count)]
+        faces += [(base[-2] + k, base[-2] + (k + 1) % count, base[-1]) for k in range(count)]
+    return add_mesh(name, mat, verts, faces, group)
+
+
+def tube(name, mat, path, radii, segs=16, steps=None, group="Body"):
+    count = steps or len(path)
+    p = spline(path, count) if steps else np.array(path, float)
+    r = np.array(radii, float)
+    if r.ndim == 1:
+        r = np.tile(r, (2, 1))
+    r = np.stack([np.interp(np.linspace(0, 1, count), np.linspace(0, 1, len(r)), r[:, k]) for k in (0, 1)], axis=1)
+    rings = []
+    for i in range(count):
+        t = p[min(i + 1, count - 1)] - p[max(i - 1, 0)]
+        t /= np.linalg.norm(t)
+        right = np.cross(t, (0, 1, 0) if abs(t[1]) < 0.92 else (0, 0, 1))
+        right /= np.linalg.norm(right)
+        up = np.cross(right, t)
+        rings.append([tuple(p[i] + right * r[i][0] * math.cos(a) + up * r[i][1] * math.sin(a))
+                      for a in np.linspace(0, math.tau, segs, endpoint=False)])
+    return loft(name, mat, rings, group=group)
+
+
+def foil(half_points, thick, camber):
+    """Wing section, chord 1: leading edge at 0, trailing edge at 1, y up."""
+    f = (1 - np.cos(np.linspace(0, math.pi, half_points))) / 2
+    f = 0.6 * f + 0.4 * np.linspace(0, 1, half_points) ** 1.35
+    t = 5 * thick * (0.2969 * np.sqrt(f) - 0.126 * f - 0.3516 * f ** 2 + 0.2843 * f ** 3 - 0.1036 * f ** 4) + 0.006 * f
+    c = camber * 4 * f * (1 - f)
+    return np.concatenate([np.stack([f, c + t], 1), np.stack([f, c - t], 1)[::-1][:-1]])
+
+
+def wing(name, mat, stations, thick, camber, group="Body"):
+    """Loft along x. A station is (x, z and y of the leading edge, chord, angle in radians)."""
+    section = foil(level.n(11, 6), 1.0, 0.0)
+    rings = []
+    for x, z, y, chord, angle in stations:
+        body = section[:, 1] * thick + camber * 4 * section[:, 0] * (1 - section[:, 0])
+        back, up = section[:, 0] * chord, body * chord
+        c, s = math.cos(angle), math.sin(angle)
+        rings.append([(x, y + b * s + u * c, z - b * c + u * s) for b, u in zip(back, up)])
+    return loft(name, mat, rings, group=group)
+
+
+def mark(name, mat, points, outward, group="Rear"):
+    return add_mesh(name, mat, points, [tuple(range(len(points)))], group, outward)
+
+
+# --- Nose, cockpit rim and lower tub ----------------------------------------
+
+NOSE = Table("cy rx top bot nt nb pinch dip", [
+    (2.300, -0.054, 0.106, 0.034, 0.024, 2.4, 2.4, 0.02, 0.000),
+    (2.140, -0.028, 0.134, 0.056, 0.044, 2.5, 2.6, 0.05, 0.001),
+    (1.920, 0.013, 0.166, 0.082, 0.068, 2.7, 3.0, 0.07, 0.005),
+    (1.720, 0.048, 0.191, 0.106, 0.098, 2.9, 3.6, 0.08, 0.007),
+    (1.520, 0.086, 0.218, 0.130, 0.134, 3.2, 4.2, 0.08, 0.007),
+    (1.120, 0.146, 0.276, 0.184, 0.205, 3.4, 4.6, 0.07, 0.006),
+    (0.840, 0.182, 0.318, 0.214, 0.255, 3.6, 4.8, 0.05, 0.004),
+    (0.660, 0.192, 0.338, 0.218, 0.268, 3.6, 4.8, 0.04, 0.002),
+])
+NOSE_TIP = 2.392
+
+
+def nose_ring(z, segs):
+    s = NOSE(min(z, 2.300))
+    if z > 2.300:  # the last centimetres close like the end of an egg
+        f = math.sqrt(max(0.0, 1 - ((z - 2.300) / (NOSE_TIP - 2.300)) ** 2))
+        s["cy"] += -0.004 * (1 - f)
+        for k in ("rx", "top", "bot"):
+            s[k] *= max(0.02, f)
+    return ring(z, segs=segs, **s)
+
+
+def build_nose():
+    segs = level.n(44, 20, True)
+    tip = [NOSE_TIP - 0.092 * (1 - math.sin(a)) for a in np.linspace(math.pi / 2, 0, level.n(9, 5))]
+    zs = tip + list(np.linspace(2.300, 0.660, level.n(36, 18)))[1:]
+    loft("Nose_Monocoque", "scarlet", [nose_ring(z, segs) for z in zs])
+
+    # The lip: a thin blade under the tip with an open slot above it.
+    def lip(x, z):
+        return (x, -0.103 - 0.010 * smooth(2.36, 2.10, z) + 0.16 * x * x, z)
+    plate("Nose_Lip", "carbon", outline([
+        (0.118, 2.300, 0.07), (0.052, 2.392, 0.05), (-0.052, 2.392, 0.05), (-0.118, 2.300, 0.07), (-0.106, 2.060, 0.02), (0.106, 2.060, 0.02),
+    ], 0.22), lip, 0.011, soft=True)
+
+    for s in SIDES:
+        rows = [(1.672, 0.198, 0.137, 0.020, 0.007), (1.655, 0.206, 0.140, 0.034, 0.013), (1.600, 0.218, 0.146, 0.044, 0.017),
+                (1.530, 0.228, 0.151, 0.047, 0.018), (1.450, 0.234, 0.154, 0.040, 0.015), (1.395, 0.236, 0.155, 0.018, 0.006)]
+        shape = Table("cx cy rx top", rows)
+        loft(f"Nose_CamPod_{s}", "carbon", [
+            ring(z, s * k["cx"], k["cy"], k["rx"], k["top"], k["top"] * 0.85, 2.4, 2.4, segs=level.n(18, 10))
+            for z in np.linspace(1.672, 1.395, level.n(12, 6)) for k in (shape(z),)])
+        tube(f"Nose_DRL_{s}", "drl", [(s * 0.184, 0.145, 1.655), (s * 0.228, 0.154, 1.595), (s * 0.264, 0.158, 1.525)],
+             (0.007, 0.0045), segs=8, steps=level.n(8, 4))
+
+    keel = Table("cy rx top bot nt nb", [
+        (1.68, -0.022, 0.088, 0.055, 0.088, 3.0, 3.4), (1.24, -0.032, 0.215, 0.115, 0.118, 3.4, 4.6),
+        (0.80, -0.008, 0.312, 0.165, 0.148, 3.6, 4.8), (0.15, -0.008, 0.348, 0.165, 0.152, 3.6, 5.0),
+        (-0.48, 0.005, 0.342, 0.205, 0.158, 3.6, 4.8)])
+    loft("Survival_Keel", "carbon", [ring(z, segs=level.n(28, 16, True), **keel(z)) for z in np.linspace(1.68, -0.48, level.n(15, 9))])
+
+    rim = Table("cx cy rx top bot nt nb", [
+        (1.02, 0.165, 0.195, 0.042, 0.105, 0.120, 3.0, 3.6), (0.78, 0.258, 0.238, 0.058, 0.145, 0.175, 3.2, 3.8),
+        (0.48, 0.318, 0.258, 0.060, 0.148, 0.185, 3.0, 3.8), (0.06, 0.330, 0.285, 0.058, 0.152, 0.192, 3.0, 3.8),
+        (-0.32, 0.260, 0.302, 0.056, 0.134, 0.190, 2.8, 3.8), (-0.62, 0.196, 0.246, 0.044, 0.084, 0.135, 2.6, 3.6), (-0.82, 0.150, 0.210, 0.032, 0.045, 0.095, 2.4, 3.2)])
+    for s in SIDES:
+        rings = []
+        for z in np.linspace(1.02, -0.82, level.n(32, 14)):
+            k = rim(z)
+            k["cx"] *= s
+            rings.append(ring(z, pinch=0.06, skew=-s * 0.015, segs=level.n(28, 16, True), **k))
+        loft(f"Cockpit_Coaming_{s}", "scarlet", rings)
+        pad = Table("cx cy rx top bot", [(0.04, 0.270, 0.275, 0.031, 0.130, 0.18), (-0.24, 0.272, 0.280, 0.036, 0.145, 0.17)])
+        rings = []
+        for z in np.linspace(0.04, -0.24, 5):
+            k = pad(z)
+            k["cx"] *= s
+            rings.append(ring(z, nt=3.0, nb=3.0, segs=14, **k))
+        loft(f"Cockpit_Pad_{s}", "lining", rings)
+    plate("Cockpit_Floor", "lining", outline([(-0.28, 0.04, 0.01), (0.28, 0.04, 0.01), (0.28, 0.76, 0.01), (-0.28, 0.76, 0.01)]),
+          lambda x, z: (x, 0.170, z), 0.060, 0.005, inner=())
+
+
+# --- Sidepods ---------------------------------------------------------------
+
+POD = Table("cx cy rx top bot nt nb pinch dip", [
+    (0.585, 0.505, 0.230, 0.253, 0.114, 0.060, 4.4, 2.7, 0.04, 0.003),
+    (0.300, 0.528, 0.214, 0.272, 0.147, 0.112, 4.2, 2.6, 0.06, 0.016),
+    (-0.140, 0.502, 0.178, 0.266, 0.147, 0.150, 3.7, 2.6, 0.10, 0.026),
+    (-0.660, 0.405, 0.118, 0.217, 0.129, 0.152, 3.3, 2.7, 0.14, 0.022),
+    (-1.180, 0.252, 0.078, 0.140, 0.095, 0.128, 2.9, 2.8, 0.12, 0.008),
+    (-1.480, 0.160, 0.072, 0.082, 0.070, 0.100, 2.6, 2.6, 0.08, 0.002),
+    (-1.780, 0.090, 0.068, 0.030, 0.034, 0.050, 2.4, 2.4, 0.04, 0.000),
+])
+# The dark body below the pod. It stands well inside the painted flank and runs out into the floor.
+LOWER = Table("outer top nt", [
+    (0.520, 0.440, 0.100, 2.4), (0.470, 0.535, 0.105, 2.6), (0.380, 0.602, 0.110, 2.8), (0.240, 0.645, 0.110, 3.0),
+    (0.050, 0.655, 0.105, 3.0), (-0.200, 0.652, 0.095, 3.0), (-0.450, 0.628, 0.080, 3.0), (-0.800, 0.500, 0.065, 3.0),
+    (-1.240, 0.350, 0.050, 3.0), (-1.680, 0.165, 0.030, 3.0),
+])
+
+
+def pod_ring(z, s, segs):
+    k = POD(z)
+    k["cx"] *= s
+    return ring(z, skew=-s * 0.030, segs=segs, **k)
+
+
+def pod_top(x, z):
+    pts = [p for p in pod_ring(z, 1, 96) if p[1] >= POD(z)["cy"]]
+    pts.sort()
+    return float(np.interp(x, [p[0] for p in pts], [p[1] for p in pts]))
+
+
+def inlet_rings(s, segs):
+    """Outer edge, rolled lip, then the duct that narrows to the radiator."""
+    k = POD(0.585)
+    path = [(0.560, 0.0015, 0.0), (0.590, 0.0035, 0.3), (0.612, 0.0030, 0.8), (0.626, -0.001, 1.0), (0.633, -0.008, 1.0),
+            (0.632, -0.016, 1.0), (0.622, -0.024, 1.0), (0.602, -0.032, 0.7), (0.555, -0.0485, 0.0)]
+    if level.scale < 0.8:
+        path = path[::2]
     out = []
-    n = len(ctrl)
-    for i in range(n - 1):
-        p0, p1 = ctrl[max(0, i - 1)], ctrl[i]
-        p2, p3 = ctrl[i + 1], ctrl[min(n - 1, i + 2)]
-        cnt = steps if i < n - 2 else steps + 1
-        for s in range(cnt):
-            t = s / steps
-            t2, t3 = t * t, t * t * t
-            st = {}
-            for k in keys:
-                v0, v1, v2, v3 = p0[k], p1[k], p2[k], p3[k]
-                val = 0.5 * ((2 * v1) + (-v0 + v2) * t + (2 * v0 - 5 * v1 + 4 * v2 - v3) * t2 + (-v0 + 3 * v1 - 3 * v2 + v3) * t3)
-                if k in ("rx", "ry_top", "ry_bot"):
-                    val = max(0.002, val)
-                if k in ("n_top", "n_bot"):
-                    val = max(1.4, min(8.0, val))
-                st[k] = val
-            out.append(st)
+    for z, grow, lean in path:
+        f = min(1.0, max(0.0, -grow / 0.0485))
+        out.append(ring(
+            z, s * k["cx"], k["cy"] + (0.246 - k["cy"]) * f, k["rx"] + grow, k["top"] + grow * 1.05,
+            k["bot"] + (grow if grow > 0 else 0.0), k["nt"] + (2.8 - k["nt"]) * f, 2.7, 0.04 * (1 - f), 0.0, -s * 0.030 * (1 - f),
+            segs=segs, shear=lambda x, y, lean=lean: lean * (0.30 * (y - 0.245) - 0.13 * (abs(x) - 0.505))))
     return out
 
 
-def loft_rings(name, mat_name, rings, *, cap_front=True, cap_back=True,
-               uv_mode="strip", smooth=True, bevel=0.0, col_name="CarBody"):
-    nr = len(rings)
-    ns = len(rings[0])
-    verts, uvs, faces = [], [], []
-    z_vals = [sum(p[2] for p in r) / ns for r in rings]
-    z_min, z_max = min(z_vals), max(z_vals)
-    z_span = max(1e-4, z_max - z_min)
+def build_sidepods():
+    segs = level.n(44, 22, True)
+    for s in SIDES:
+        zs = np.concatenate([np.linspace(0.585, 0.30, level.n(7, 4)), np.linspace(0.30, -1.78, level.n(36, 18))[1:]])
+        loft(f"Sidepod_Body_{s}", "scarlet", [pod_ring(z, s, segs) for z in zs], front=False)
+        loft(f"Sidepod_Inlet_{s}", "carbon", inlet_rings(s, segs), front=False, back=False)
 
-    for ri, ring in enumerate(rings):
-        v = (z_vals[ri] - z_min) / z_span
-        for si, pt in enumerate(ring):
-            verts.append(pt)
-            if uv_mode == "side":
-                uvs.append((pt[2] * 0.45 + 0.5, pt[1] * 1.2 + 0.3))
-            elif uv_mode == "top":
-                uvs.append((pt[0] * 0.8 + 0.5, pt[2] * 0.4 + 0.5))
-            else:
-                uvs.append((si / ns, v))
+        rings = []
+        for z in [0.524, 0.518, 0.505] + list(np.linspace(0.480, -1.680, level.n(23, 12))):
+            k = LOWER(min(z, 0.520))
+            squeeze = {0.524: 0.10, 0.518: 0.55, 0.505: 0.85}.get(z, 1.0)
+            inner = 0.200 if z > -1.0 else 0.200 - (-1.0 - z) * 0.18
+            half = (k["outer"] - inner) / 2
+            rings.append(ring(z, s * (inner + half), -0.030, half * squeeze, k["top"] + 0.030, 0.104, k["nt"], 5.0,
+                              foot=0.020 * squeeze, segs=level.n(26, 14, True)))
+        loft(f"Sidepod_Undercut_{s}", "obsidian", rings)
 
-    for ri in range(nr - 1):
-        b0, b1 = ri * ns, (ri + 1) * ns
-        for si in range(ns):
-            sn = (si + 1) % ns
-            faces.append((b0 + si, b0 + sn, b1 + sn, b1 + si))
+        if not level.small_parts:
+            continue
+        for g in range(6):  # cooling slats behind the lettering on the deck
+            z0 = -0.400 - g * 0.070
+            wide = 0.150 - g * 0.010
+            x0 = POD(z0)["cx"] + 0.030
 
-    if cap_front:
-        c = tuple(sum(p[k] for p in rings[0]) / ns for k in range(3))
-        ci = len(verts)
-        verts.append(c)
-        uvs.append((0.5, 0.0))
-        for si in range(ns):
-            faces.append((ci, (si + 1) % ns, si))
-    if cap_back:
-        c = tuple(sum(p[k] for p in rings[-1]) / ns for k in range(3))
-        ci = len(verts)
-        verts.append(c)
-        uvs.append((0.5, 1.0))
-        b = (nr - 1) * ns
-        for si in range(ns):
-            faces.append((ci, b + si, b + (si + 1) % ns))
-
-    return make_obj(name, mat_name, verts, faces, smooth=smooth, bevel=bevel, uvs=uvs, col_name=col_name)
+            def slat(x, z, z0=z0):
+                back = (z0 + 0.022 - z) / 0.044
+                return (s * x, pod_top(x, z) - 0.004 + 0.013 * back, z)
+            plate(f"Sidepod_Slat_{s}_{g}", "obsidian", outline([
+                (x0 - wide / 2, z0 + 0.026, 0.008), (x0 + wide / 2, z0 + 0.012, 0.008),
+                (x0 + wide / 2 - 0.006, z0 - 0.018, 0.012), (x0 - wide / 2 + 0.006, z0 - 0.022, 0.012)], 0.5), slat, 0.004, inner=())
 
 
-def airfoil_pts(chord, thickness, camber=0.0):
-    xs = [0.0, 0.025, 0.07, 0.15, 0.28, 0.45, 0.64, 0.82, 0.94, 1.0]
-    upper, lower = [], []
-    for f in xs:
-        yt = 5.0 * thickness * (
-            0.2969 * math.sqrt(max(f, 0.0))
-            - 0.1260 * f - 0.3516 * f**2 + 0.2843 * f**3 - 0.1015 * f**4
-        )
-        yc = camber * 4.0 * f * (1.0 - f)
-        z = (0.5 - f) * chord
-        upper.append((z, yc + yt))
-        if 0.0 < f < 1.0:
-            lower.append((z, yc - yt))
-    upper[-1] = (-0.5 * chord, 0.0018)
-    lower.insert(0, (-0.5 * chord, -0.0018))
-    return upper + list(reversed(lower))
+# --- Engine cover, air intake, spine and camera -----------------------------
+
+ENGINE = Table("cy rx top bot nt nb pinch ridge", [
+    (-0.34, 0.24, 0.332, 0.538, 0.34, 2.40, 4.0, 0.56, 0.000), (-0.62, 0.23, 0.312, 0.540, 0.34, 2.30, 4.0, 0.58, 0.004),
+    (-1.06, 0.18, 0.248, 0.415, 0.28, 2.20, 3.6, 0.54, 0.014), (-1.54, 0.13, 0.168, 0.258, 0.23, 2.35, 3.2, 0.40, 0.012),
+    (-1.92, 0.12, 0.114, 0.152, 0.18, 2.50, 3.0, 0.22, 0.004), (-2.13, 0.12, 0.070, 0.086, 0.11, 2.50, 2.8, 0.10, 0.000),
+])
 
 
-def build_swept_wing(name, mat_name, *, span, chord_root, chord_tip, thickness, camber,
-                     aoa_root, aoa_tip, sweep, y_center, z_center, center_drop=0.0,
-                     dihedral=0.0, arch=0.0, span_segs=24, endplate_roll=0.0, col_name="CarBody"):
+def build_engine_cover():
+    segs = level.n(44, 22, True)
+    loft("Engine_Cover", "scarlet", [ring(z, segs=segs, **ENGINE(z)) for z in np.linspace(-0.34, -2.13, level.n(40, 18))])
+
+    # The spine: a blade that grows out of the cover in one curve and has a soft root.
+    crest = spline([(-0.50, 0.764), (-0.72, 0.768), (-1.02, 0.746), (-1.30, 0.700), (-1.55, 0.628), (-1.73, 0.532), (-1.835, 0.420), (-1.860, 0.330)], level.n(34, 14))
     rings = []
-    half = span * 0.5
-    for i in range(span_segs + 1):
-        u = -1.0 + 2.0 * (i / span_segs)
-        au = abs(u)
-        x = u * half
-        chord = chord_root + (chord_tip - chord_root) * (au ** 1.3)
-        aoa = aoa_root + (aoa_tip - aoa_root) * (au ** 1.2)
-        c_ang, s_ang = math.cos(aoa), math.sin(aoa)
-        y_off = y_center - center_drop * math.exp(-((au / 0.24) ** 2)) + dihedral * au + arch * (1.0 - au * au)
-        if endplate_roll > 0 and au > 0.78:
-            rt = (au - 0.78) / 0.22
-            y_off += endplate_roll * (rt ** 2.1)
-        z_off = z_center - sweep * (au ** 1.65)
-        prof = airfoil_pts(chord, thickness * (1.0 - 0.22 * au), camber)
-        ring = []
-        for zl, yl in prof:
-            zr = zl * c_ang + yl * s_ang
-            yr = -zl * s_ang + yl * c_ang
-            ring.append((x, y_off + yr, z_off + zr))
-        rings.append(ring)
-    return loft_rings(name, mat_name, rings, cap_front=True, cap_back=True, smooth=True, col_name=col_name)
+    for z, y in crest:
+        k = ENGINE(z)
+        root = min(y - 0.004, k["cy"] + k["top"] - 0.035)
+        h, ring_pts = y - root, []
+        levels = np.linspace(0, 1, level.n(9, 5))
+        width = lambda t: 0.0068 + 0.034 * (1 - t) ** 3.2
+        for t in levels:
+            ring_pts.append((width(t), root + h * t * 0.985, z))
+        ring_pts += [(0.0050, y - 0.0012, z), (0.0, y, z), (-0.0050, y - 0.0012, z)]
+        for t in levels[::-1]:
+            ring_pts.append((-width(t), root + h * t * 0.985, z))
+        rings.append(ring_pts)
+    loft("Engine_Spine", "scarlet", rings)
+
+    hoop = dict(nt=2.2, nb=3.0)
+    segs = level.n(32, 18, True)
+    loft("Airbox_Lip", "carbon", [
+        ring(-0.495, 0, 0.648, 0.096, 0.110, 0.064, pinch=0.40, segs=segs, **hoop),
+        ring(-0.400, 0, 0.655, 0.118, 0.115, 0.069, pinch=0.39, segs=segs, **hoop),
+        ring(-0.345, 0, 0.658, 0.128, 0.115, 0.070, pinch=0.38, segs=segs, **hoop),
+        ring(-0.318, 0, 0.658, 0.125, 0.112, 0.069, pinch=0.38, segs=segs, **hoop),
+        ring(-0.304, 0, 0.658, 0.118, 0.106, 0.065, pinch=0.38, segs=segs, **hoop),
+        ring(-0.302, 0, 0.658, 0.110, 0.099, 0.060, pinch=0.38, segs=segs, **hoop),
+        ring(-0.316, 0, 0.658, 0.104, 0.094, 0.055, pinch=0.38, segs=segs, **hoop),
+        ring(-0.390, 0, 0.657, 0.098, 0.089, 0.051, pinch=0.38, segs=segs, **hoop),
+    ], front=False, back=False)
+    loft("Airbox_Core", "radiator", [
+        ring(-0.372, 0, 0.657, 0.101, 0.092, 0.054, pinch=0.37, segs=16, **hoop),
+        ring(-0.400, 0, 0.656, 0.099, 0.090, 0.052, pinch=0.37, segs=16, **hoop)])
+    plate("Airbox_Divider", "carbon", outline([(-0.318, 0.598, 0.006), (-0.392, 0.598, 0.006), (-0.392, 0.750, 0.006), (-0.318, 0.750, 0.006)], 0.6),
+          lambda z, y: (0, y, z), 0.012, inner=())
+    plate("TCam_Stem", "carbon", outline([(-0.455, 0.745, 0.01), (-0.575, 0.745, 0.01), (-0.552, 0.888, 0.01), (-0.482, 0.888, 0.01)], 0.5),
+          lambda z, y: (0, y, z), 0.026, 0.010, inner=())
+    wing("TCam_Bar", "tcam_accent", [(x, -0.483 - 0.012 * (x / 0.15) ** 2, 0.888, 0.066 - 0.010 * (x / 0.15) ** 2, 0.0)
+                                     for x in np.linspace(-0.150, 0.150, level.n(12, 6))], 0.34, 0.0)
+    for s in SIDES:
+        loft(f"TCam_Lens_{s}", "obsidian", [ring(z, s * 0.132, 0.888, r, r, r, 2.0, 2.0, segs=12)
+                                            for z, r in ((-0.468, 0.007), (-0.472, 0.013), (-0.548, 0.013), (-0.552, 0.007))])
 
 
-def extrude_plate(name, mat_name, x_center, thickness, zy_pts, *, bevel=0.003,
-                  yaw=0.0, roll=0.0, col_name="CarBody"):
-    n = len(zy_pts)
-    zc = sum(p[0] for p in zy_pts) / n
-    yc = sum(p[1] for p in zy_pts) / n
-    cy, sy = math.cos(yaw), math.sin(yaw)
-    cr, sr = math.cos(roll), math.sin(roll)
+# --- Front wing -------------------------------------------------------------
 
-    def xform(dx, y, z):
-        lz, ly = z - zc, y - yc
-        x1 = dx * cr - ly * sr
-        y1 = dx * sr + ly * cr
-        x2 = x1 * cy + lz * sy
-        z2 = -x1 * sy + lz * cy
-        return (x_center + x2, yc + y1, zc + z2)
-
-    verts = [xform(dx, y, z) for dx in (-thickness * 0.5, thickness * 0.5) for z, y in zy_pts]
-    faces = [list(range(n)), list(reversed(range(n, 2 * n)))]
-    for i in range(n):
-        j = (i + 1) % n
-        faces.append((i, j, n + j, n + i))
-    return make_obj(name, mat_name, verts, faces, smooth=False, bevel=bevel, bevel_segs=2, col_name=col_name)
+def front_wing_station(x):
+    """Leading edge, chord and angle of the four elements at one place along the span."""
+    a = abs(x)
+    t = a / 0.905
+    curl = max(0.0, (a - 0.720) / 0.185)
+    z = 2.296 - 0.135 * t ** 1.8
+    y = -0.126 - 0.016 * smooth(0.12, 0.36, a) * (1 - smooth(0.52, 0.80, a)) + 0.050 * curl ** 2.2
+    inboard = 0.45 + 0.55 * smooth(0.10, 0.40, a)
+    tip = 1 - 0.30 * smooth(0.66, 0.90, a)
+    out = [(z, y, 0.286 - 0.050 * t * t, 0.055)]
+    for chord, angle in ((0.148, 0.24), (0.110, 0.45), (0.082, 0.68)):
+        pz, py, pc, pa = out[-1]
+        ang = angle * inboard * tip
+        out.append((pz - pc * math.cos(pa) + 0.017, py + pc * math.sin(pa) + 0.013 + 0.006 * ang, chord * (0.80 + 0.20 * inboard), ang))
+    return out
 
 
-def build_tube_profile(name, mat_name, path_pts, radii_xy, segs=18, col_name="CarBody"):
-    rings = []
-    n = len(path_pts)
-    vecs = [Vector(p) for p in path_pts]
-    for i in range(n):
-        p = vecs[i]
-        if i == 0:
-            t = (vecs[1] - vecs[0]).normalized()
-        elif i == n - 1:
-            t = (vecs[-1] - vecs[-2]).normalized()
-        else:
-            t = (vecs[i + 1] - vecs[i - 1]).normalized()
-        up_ref = Vector((0, 1, 0)) if abs(t.y) < 0.92 else Vector((0, 0, 1))
-        right = t.cross(up_ref).normalized()
-        up = right.cross(t).normalized()
-        rx, ry = radii_xy[i] if isinstance(radii_xy, list) else radii_xy
-        ring = []
-        for k in range(segs):
-            a = (k / segs) * math.tau
-            ca, sa = math.cos(a), math.sin(a)
-            sx = math.copysign(abs(ca) ** 0.78, ca) * rx
-            sy = math.copysign(abs(sa) ** 0.85, sa) * ry
-            pt = p + right * sx + up * sy
-            ring.append((pt.x, pt.y, pt.z))
-        rings.append(ring)
-    return loft_rings(name, mat_name, rings, cap_front=True, cap_back=True, smooth=True, col_name=col_name)
+def endplate_x(z, y):
+    back = max(0.0, (2.17 - z) / 0.52)
+    lean = (y + 0.06 + math.hypot(y + 0.06, 0.07)) / 2  # sets in softly: no crease across the plate
+    return 0.906 + 0.040 * back ** 2 - 0.045 * lean
 
 
-def add_graphic_panel(name, mat_name, xy_pts, surface_fn, normal_dir, col_name="RearAero"):
-    verts = [surface_fn(x, y) for x, y in xy_pts]
-    faces = [list(range(len(verts)))]
-    data = bpy.data.meshes.new(name)
-    data.from_pydata([to_bl(p) for p in verts], [], faces)
-    data.update()
-    if data.polygons[0].normal.dot(to_bl(normal_dir)) < 0:
-        data.flip_normals()
-    obj = bpy.data.objects.new(name, data)
-    coll = bpy.data.collections.get(col_name)
-    if coll is None:
-        coll = bpy.data.collections.new(col_name)
-        bpy.context.scene.collection.children.link(coll)
-    coll.objects.link(obj)
-    obj.data.materials.append(bpy.data.materials[mat_name])
-    return obj
+def build_front_wing():
+    span = np.sin(np.linspace(-math.pi / 2, math.pi / 2, level.n(46, 22, True) + 1)) * 0.35 + np.linspace(-1, 1, level.n(46, 22, True) + 1) * 0.65
+    wing("FW_Mainplane", "carbon", [(x, *front_wing_station(x)[0]) for x in span * 0.905], 0.086, -0.030)
+    for i, (mat, thick) in enumerate((("scarlet", 0.105), ("scarlet", 0.115), ("carbon", 0.120)), 1):
+        for s in SIDES:
+            u = np.linspace(0, 1, level.n(19, 10))
+            xs = s * (0.095 + (0.905 - 0.095) * (0.5 * u + 0.5 * np.sin(u * math.pi / 2)))
+            wing(f"FW_Flap{i}_{s}", mat, [(x, *front_wing_station(x)[i]) for x in xs], thick, -0.040)
+
+    for s in SIDES:
+        plate(f"FW_Endplate_{s}", "scarlet", outline([
+            (2.166, -0.128, 0.020), (2.176, -0.080, 0.09), (2.060, 0.012, 0.22), (1.900, 0.112, 0.20), (1.745, 0.152, 0.10),
+            (1.652, 0.146, 0.020), (1.632, 0.020, 0.10), (1.660, -0.128, 0.012)], 0.16),
+            lambda z, y: (s * endplate_x(z, y), y, z), 0.013, inner=(0.78, 0.52, 0.26), soft=True)
+
+        def foot(x, z):
+            out = (x - 0.905) / 0.070
+            back = max(0.0, (2.15 - z) / 0.49)
+            return (s * (x + 0.012 * back), -0.126 + (0.006 + 0.030 * back) * math.sin(min(1.0, max(0.0, out)) * math.pi * 0.62), z)
+        plate(f"FW_Footplate_{s}", "carbon", outline([
+            (0.900, 2.150, 0.01), (0.934, 2.130, 0.04), (0.966, 2.000, 0.10), (0.968, 1.720, 0.05), (0.940, 1.660, 0.02), (0.900, 1.660, 0.01)], 0.25),
+            foot, 0.009)
+
+        def canard(x, z):
+            back = max(0.0, (2.050 - z) / 0.30)
+            return (s * x, -0.038 + 0.105 * back ** 1.7 + 0.010 * (x - 0.90) / 0.05, z)
+        if level.small_parts:
+            plate(f"FW_Canard_{s}", "carbon", outline([
+                (0.905, 2.050, 0.02), (0.945, 1.960, 0.06), (0.964, 1.800, 0.03), (0.956, 1.745, 0.02), (0.915, 1.750, 0.01)], 0.3), canard, 0.007)
+            for x in (0.30, 0.60):
+                rows = front_wing_station(x)
+                for i in (1, 2, 3):
+                    z, y, _, ang = rows[i]
+                    plate(f"FW_Bracket_{s}_{x}_{i}", "titanium", outline([
+                        (z + 0.028, y - 0.004, 0.003), (z - 0.012, y + 0.006 + 0.012 * ang, 0.003), (z - 0.016, y + 0.016 + 0.012 * ang, 0.003), (z + 0.022, y + 0.009, 0.003)], 0.8),
+                        lambda q, h, x=x: (s * x, h, q), 0.0045, inner=())
+        plate(f"FW_Pylon_{s}", "carbon", outline([
+            (2.272, -0.118, 0.02), (2.232, -0.052, 0.03), (2.040, -0.006, 0.02), (2.030, -0.108, 0.02)], 0.35),
+            lambda z, y: (s * (0.084 + 0.10 * (y + 0.118)), y, z), 0.013)
 
 
-def build_materials():
-    make_mat("scarlet", "c8161a", metallic=0.42, roughness=0.18, coat=1.0, coat_rough=0.04)
-    make_mat("obsidian", "0e1117", metallic=0.18, roughness=0.32, coat=0.60, coat_rough=0.14)
-    make_mat("carbon", "181c23", metallic=0.28, roughness=0.30, coat=0.78, coat_rough=0.16)
-    make_mat("carbon_matte", "14171d", metallic=0.18, roughness=0.52, coat=0.15, coat_rough=0.35)
-    make_mat("ceramic", "f4f6f9", metallic=0.08, roughness=0.22, coat=0.9, coat_rough=0.06)
-    make_mat("cyan", "19e8d8", metallic=0.32, roughness=0.20, coat=0.95, coat_rough=0.05, emit=0.25)
-    make_mat("titanium", "b6c0ca", metallic=0.92, roughness=0.20)
-    make_mat("heat_titanium", "5a6584", metallic=0.94, roughness=0.22)
-    make_mat("lining", "14161c", metallic=0.0, roughness=0.94)
-    make_mat("radiator", "1b2029", metallic=0.62, roughness=0.58)
-    make_mat("brake", "ff1a14", metallic=0.1, roughness=0.16, emit=2.4)
-    make_mat("rain", "ff1418", metallic=0.1, roughness=0.16, emit=2.4)
-    make_mat("drl", "e2f8ff", metallic=0.1, roughness=0.10, emit=2.2)
-    make_mat("tcam_accent", "f2cf1d", metallic=0.12, roughness=0.24, coat=0.8, coat_rough=0.08)
+# --- Floor ------------------------------------------------------------------
+
+def build_floor():
+    half = [(0.340, 0.880, 0.10), (0.600, 0.700, 0.16), (0.770, 0.430, 0.20), (0.812, 0.200, 0.25), (0.812, -0.560, 0.14),
+            (0.590, -0.880, 0.16), (0.542, -1.200, 0.30), (0.542, -1.780, 0.15), (0.460, -2.060, 0.05)]
+
+    def floor(x, z):
+        return (x, -0.150 + 0.014 * smooth(0.60, 0.82, abs(x)) - 0.006 * smooth(0.75, 0.90, z), z)
+    plate("Venturi_Floor", "carbon_matte", outline(half + [(-x, z, r) for x, z, r in half[::-1]], 0.16), floor, 0.034, 0.012, soft=True,
+          inner=(0.86, 0.62, 0.30), centre=(0, -0.55))
+
+    fences = ((0.400, 0.800, 0.300, 0.020), (0.520, 0.745, 0.250, 0.048), (0.640, 0.670, 0.180, 0.062), (0.742, 0.545, 0.080, 0.034))
+    for s in SIDES:
+        for i, (x0, z0, z1, top) in enumerate(fences):
+            long = z0 - z1
+
+            def fence(z, y, x0=x0, z0=z0, long=long):
+                back = max(0.0, (z0 - z) / long)
+                return (s * (x0 + 0.050 * back ** 2 + 0.10 * (y + 0.15) * back), y, z)
+            plate(f"Floor_Fence_{s}_{i}", "carbon_matte", outline([
+                (z0, -0.150, 0.008), (z0 - 0.012, -0.100, 0.10), (z0 - 0.120, top - 0.012, 0.22), (z1 + 0.060, top, 0.11),
+                (z1, top - 0.060, 0.11), (z1 + 0.010, -0.150, 0.008)], 0.30), fence, 0.009, inner=(0.55,))
+        edge = [(s * 0.745, -0.124, 0.500), (s * 0.812, -0.114, 0.300), (s * 0.836, -0.110, 0.050), (s * 0.838, -0.110, -0.300),
+                (s * 0.812, -0.113, -0.560), (s * 0.700, -0.120, -0.760), (s * 0.618, -0.124, -0.880)]
+        tube(f"Floor_Edge_Wing_{s}", "carbon", edge, [(0.010, 0.004), (0.026, 0.0065), (0.026, 0.0065), (0.010, 0.004)],
+             segs=level.n(8, 6), steps=level.n(28, 14))
+
+    def ramp(x, z):
+        back = smooth(-1.62, -2.18, z)
+        return (x, -0.142 + 0.155 * back ** 1.25 - 0.020 * (abs(x) / 0.51) ** 4 * back, z)
+    plate("Rear_Diffuser", "carbon_matte", outline([(-0.500, -1.660, 0.03), (0.500, -1.660, 0.03), (0.512, -2.120, 0.05), (0.400, -2.165, 0.12),
+                                                    (-0.400, -2.165, 0.12), (-0.512, -2.120, 0.05)], 0.22), ramp, 0.016, inner=(0.86, 0.72, 0.55, 0.35))
+    for x in (-0.470, -0.300, -0.130, 0.130, 0.300, 0.470):
+        plate(f"Diffuser_Strake_{x}", "carbon", outline([
+            (-1.680, -0.158, 0.01), (-2.080, -0.150, 0.08), (-2.150, -0.090, 0.06), (-2.140, 0.012, 0.03), (-1.900, -0.060, 0.30), (-1.700, -0.120, 0.05)], 0.45),
+            lambda z, y, x=x: (x * (1 + 0.10 * smooth(-1.70, -2.15, z)), y, z), 0.010, inner=())
 
 
-def build_front_and_monocoque():
-    # =========================================================================
-    # 1. SCULPTED 2025 F1 WIDE-BLADE DROOP NOSE & SURVIVAL CELL MONOCOQUE
-    #    Seamless transition into cockpit bulkhead (z = 2.38 -> 0.66)
-    # =========================================================================
-    nose_ctrl = [
-        {"z": 2.38, "cx": 0, "cy": -0.068, "rx": 0.088, "ry_top": 0.022, "ry_bot": 0.018, "n_top": 3.8, "n_bot": 4.2, "pinch": 0.04, "dip_top": 0.0},
-        {"z": 2.22, "cx": 0, "cy": -0.042, "rx": 0.132, "ry_top": 0.044, "ry_bot": 0.032, "n_top": 3.6, "n_bot": 4.0, "pinch": 0.06, "dip_top": 0.0},
-        {"z": 1.92, "cx": 0, "cy": 0.012,  "rx": 0.168, "ry_top": 0.078, "ry_bot": 0.066, "n_top": 3.4, "n_bot": 3.8, "pinch": 0.08, "dip_top": 0.004},
-        {"z": 1.52, "cx": 0, "cy": 0.086,  "rx": 0.218, "ry_top": 0.130, "ry_bot": 0.134, "n_top": 3.3, "n_bot": 4.2, "pinch": 0.08, "dip_top": 0.006},
-        {"z": 1.12, "cx": 0, "cy": 0.146,  "rx": 0.276, "ry_top": 0.184, "ry_bot": 0.205, "n_top": 3.4, "n_bot": 4.6, "pinch": 0.07, "dip_top": 0.006},
-        {"z": 0.84, "cx": 0, "cy": 0.182,  "rx": 0.318, "ry_top": 0.214, "ry_bot": 0.255, "n_top": 3.6, "n_bot": 4.8, "pinch": 0.05, "dip_top": 0.004},
-        {"z": 0.66, "cx": 0, "cy": 0.192,  "rx": 0.338, "ry_top": 0.218, "ry_bot": 0.268, "n_top": 3.6, "n_bot": 4.8, "pinch": 0.04, "dip_top": 0.002},
-    ]
-    nose_st = catmull_rom_stations(nose_ctrl, steps=4)
-    nose_rings = [superellipse_ring(s["z"], 0, s["cy"], s["rx"], s["ry_top"], s["ry_bot"],
-                                    s["n_top"], s["n_bot"], s["pinch"], 0.0, s["dip_top"], 44) for s in nose_st]
-    loft_rings("Nose_Monocoque", "scarlet", nose_rings, cap_front=True, cap_back=True, uv_mode="top")
-
-    # Carbon nose tip aero cap
-    loft_rings("Nose_Carbon_Tip", "carbon", [
-        superellipse_ring(2.392, 0, -0.071, 0.064, 0.014, 0.012, 3.8, 4.0, 0.02, 0, 0, 28),
-        superellipse_ring(2.310, 0, -0.056, 0.114, 0.032, 0.024, 3.8, 4.0, 0.04, 0, 0, 28),
-    ])
-
-    # Crisp central livery stripe along nose (stops cleanly at z=0.88 ahead of carbon cowl)
-    nose_stripe_st = [s for s in nose_st if s["z"] >= 0.88]
-    for mat_n, w0, w1, y_off in (
-        ("obsidian", 0.046, 0.096, 0.0030),
-        ("ceramic",  0.053, 0.106, 0.0020),
-        ("cyan",     0.058, 0.113, 0.0012),
-    ):
-        verts, faces = [], []
-        for idx, s in enumerate(nose_stripe_st):
-            t = idx / max(1, len(nose_stripe_st) - 1)
-            w = w0 + (w1 - w0) * (t ** 0.85)
-            y_top = s["cy"] + s["ry_top"] - s["dip_top"] + y_off
-            y_edge = s["cy"] + s["ry_top"] * max(0.0, 1.0 - min(0.85, (w / s["rx"]) ** s["n_top"])) ** (1.0 / s["n_top"]) + y_off
-            verts.extend([(-w, y_edge, s["z"]), (0.0, y_top, s["z"]), (w, y_edge, s["z"])])
-            if idx > 0:
-                b0, b1 = (idx - 1) * 3, idx * 3
-                faces.append((b0, b0 + 1, b1 + 1, b1))
-                faces.append((b0 + 1, b0 + 2, b1 + 2, b1 + 1))
-        make_obj(f"Nose_Stripe_{mat_n}", mat_n, verts, faces, smooth=True)
-
-    # Crisp nose "27" numeral reading left-to-right when facing the car from the front!
-    # Facing the car from +Z looking toward -Z: screen-left is +X, screen-right is -X.
-    # Top of digits toward cockpit (-Z), bottom toward nose tip (+Z) — standard F1 nose orientation!
-    def nose_surf(x, z):
-        # Smooth linear interpolation across nose_st
-        for i in range(len(nose_st) - 1):
-            s0, s1 = nose_st[i], nose_st[i + 1]
-            if (s0["z"] >= z >= s1["z"]) or (s1["z"] >= z >= s0["z"]):
-                f = (z - s0["z"]) / (s1["z"] - s0["z"] + 1e-9)
-                cy = s0["cy"] + (s1["cy"] - s0["cy"]) * f
-                rx = s0["rx"] + (s1["rx"] - s0["rx"]) * f
-                ry = s0["ry_top"] + (s1["ry_top"] - s0["ry_top"]) * f
-                nt = s0["n_top"] + (s1["n_top"] - s0["n_top"]) * f
-                dip = s0["dip_top"] + (s1["dip_top"] - s0["dip_top"]) * f
-                u = min(0.92, abs(x) / max(0.05, rx))
-                y_top = cy + ry * max(0.0, 1.0 - u ** nt) ** (1.0 / nt) - dip * (1.0 - min(1.0, (u / 0.85) ** 2)) + 0.0085
-                return (x, y_top, z)
-        return (x, 0.22, z)
-
-    num2 = [(0, .69), (0, .86), (.16, 1), (.84, 1), (1, .86), (1, .57), (.83, .43),
-            (.31, .29), (.31, .22), (1, .22), (1, 0), (0, 0), (0, .37), (.15, .49),
-            (.7, .63), (.7, .77), (.29, .77), (.29, .69)]
-    num7 = [(0, 1), (1, 1), (1, .78), (.48, 0), (.15, 0), (.71, .76), (0, .76)]
-    for gi, glyph in enumerate((num2, num7)):
-        # Facing the nose from +Z toward -Z: camera-left is -X, camera-right is +X.
-        # Top of digits toward cockpit (-Z = 1.45), bottom toward nose tip (+Z = 1.66).
-        pts_xz = [(-0.066 + gi * 0.070 + x * 0.056 + y * 0.008, 1.66 - y * 0.21) for x, y in glyph]
-        add_graphic_panel(f"Nose_Num_{gi}", "ceramic", pts_xz, nose_surf, (0, 1, 0), col_name="CarBody")
-
-    # Sculpted F1 Nose Camera Pods + Laser DRL Eyebrows
-    for s in (-1, 1):
-        loft_rings(f"Nose_CamPod_{s}", "carbon", [
-            superellipse_ring(1.66, s * 0.206, 0.140, 0.036, 0.015, 0.013, 3.6, 3.6, 0, 0, 0, 18),
-            superellipse_ring(1.54, s * 0.228, 0.150, 0.048, 0.019, 0.016, 3.8, 3.8, 0, 0, 0, 18),
-            superellipse_ring(1.40, s * 0.236, 0.154, 0.036, 0.015, 0.013, 3.6, 3.6, 0, 0, 0, 18),
-        ])
-        build_tube_profile(f"Nose_DRL_{s}", "drl",
-                           [(s * 0.184, 0.145, 1.655), (s * 0.228, 0.154, 1.595), (s * 0.264, 0.158, 1.525)],
-                           (0.007, 0.0045), segs=8)
-
-    # Lower Carbon Survival-Cell Keel (continuous dark carbon lower tub!)
-    keel_st = catmull_rom_stations([
-        {"z": 1.68, "cx": 0, "cy": -0.022, "rx": 0.088, "ry_top": 0.055, "ry_bot": 0.088, "n_top": 3.4, "n_bot": 4.2},
-        {"z": 1.24, "cx": 0, "cy": -0.032, "rx": 0.215, "ry_top": 0.115, "ry_bot": 0.118, "n_top": 3.4, "n_bot": 4.6},
-        {"z": 0.80, "cx": 0, "cy": -0.008, "rx": 0.312, "ry_top": 0.165, "ry_bot": 0.148, "n_top": 3.6, "n_bot": 4.8},
-        {"z": 0.15, "cx": 0, "cy": -0.008, "rx": 0.348, "ry_top": 0.165, "ry_bot": 0.152, "n_top": 3.6, "n_bot": 5.0},
-        {"z": -0.48, "cx": 0, "cy": 0.005, "rx": 0.342, "ry_top": 0.205, "ry_bot": 0.158, "n_top": 3.6, "n_bot": 4.8},
-    ], steps=3)
-    loft_rings("Survival_Keel", "carbon",
-               [superellipse_ring(s["z"], 0, s["cy"], s["rx"], s["ry_top"], s["ry_bot"],
-                                  s["n_top"], s["n_bot"], 0, 0, 0, 28) for s in keel_st])
-
-    # =========================================================================
-    # 2. SEAMLESS COCKPIT MONOCOQUE COAMING & MATTE CARBON INTERIOR TUB
-    #    Smoothly joins nose bulkhead (z=0.84) into rear engine cover (z=-0.46) with ZERO steps!
-    # =========================================================================
-    for s in (-1, 1):
-        coam_st = catmull_rom_stations([
-            {"z": 1.02,  "cx": s * 0.165, "cy": 0.195, "rx": 0.042, "ry_top": 0.105, "ry_bot": 0.120, "n_top": 3.0, "n_bot": 3.6},
-            {"z": 0.78,  "cx": s * 0.258, "cy": 0.238, "rx": 0.058, "ry_top": 0.145, "ry_bot": 0.175, "n_top": 3.2, "n_bot": 3.8},
-            {"z": 0.48,  "cx": s * 0.318, "cy": 0.258, "rx": 0.060, "ry_top": 0.148, "ry_bot": 0.185, "n_top": 3.0, "n_bot": 3.8},
-            {"z": 0.06,  "cx": s * 0.330, "cy": 0.285, "rx": 0.058, "ry_top": 0.152, "ry_bot": 0.192, "n_top": 3.0, "n_bot": 3.8},
-            {"z": -0.32, "cx": s * 0.258, "cy": 0.308, "rx": 0.056, "ry_top": 0.138, "ry_bot": 0.195, "n_top": 2.8, "n_bot": 3.8},
-            {"z": -0.62, "cx": s * 0.155, "cy": 0.295, "rx": 0.048, "ry_top": 0.105, "ry_bot": 0.165, "n_top": 2.6, "n_bot": 3.6},
-        ], steps=4)
-        loft_rings(f"Cockpit_Coaming_{s}", "scarlet",
-                   [superellipse_ring(k["z"], k["cx"], k["cy"], k["rx"], k["ry_top"], k["ry_bot"],
-                                      k["n_top"], k["n_bot"], 0.06, -s * 0.015, 0, 28) for k in coam_st],
-                   uv_mode="side")
-
-        # Sleek carbon upper cockpit collar lip + subtle cyan pin
-        build_tube_profile(f"Cockpit_Carbon_Rim_{s}", "carbon", [
-            (s * 0.228, 0.394, 0.82), (s * 0.296, 0.408, 0.52),
-            (s * 0.308, 0.440, 0.06), (s * 0.278, 0.495, -0.34), (s * 0.215, 0.545, -0.50),
-        ], (0.018, 0.012), segs=12)
-        build_tube_profile(f"Cockpit_Cyan_Pin_{s}", "cyan", [
-            (s * 0.252, 0.390, 0.78), (s * 0.330, 0.404, 0.48),
-            (s * 0.344, 0.436, 0.06), (s * 0.315, 0.490, -0.34),
-        ], (0.004, 0.0045), segs=8)
-
-        # Interior matte Nomex/carbon tub padding
-        loft_rings(f"Cockpit_Pad_{s}", "lining", [
-            superellipse_ring(0.76, s * 0.185, 0.25, 0.026, 0.095, 0.17, 3.0, 3.0, 0, 0, 0, 14),
-            superellipse_ring(0.32, s * 0.268, 0.27, 0.026, 0.115, 0.19, 3.0, 3.0, 0, 0, 0, 14),
-            superellipse_ring(-0.24, s * 0.272, 0.28, 0.036, 0.145, 0.17, 3.0, 3.0, 0, 0, 0, 14),
-        ])
-
-    # Sculpted Front Carbon Dashboard Cowl (blended cleanly onto nose top deck)
-    loft_rings("Cockpit_Carbon_Cowl", "carbon_matte", [
-        superellipse_ring(0.93, 0, 0.338, 0.268, 0.064, 0.050, 3.2, 3.2, 0.18, 0, 0, 36),
-        superellipse_ring(0.76, 0, 0.382, 0.296, 0.062, 0.048, 3.2, 3.2, 0.20, 0, 0, 36),
-        superellipse_ring(0.67, 0, 0.390, 0.292, 0.052, 0.040, 3.2, 3.2, 0.18, 0, 0, 36),
-        superellipse_ring(0.64, 0, 0.388, 0.272, 0.022, 0.016, 3.2, 3.2, 0.15, 0, 0, 36),
-    ])
-    extrude_plate("Cockpit_Floor", "lining", 0, 0.56,
-                  [(0.76, 0.14), (0.76, 0.20), (0.04, 0.20), (0.04, 0.14)], bevel=0.005)
-
-    # =========================================================================
-    # 3. 2025 F1 HIGH-SHOULDER FERRARI SF-24 / RB20 UNDERCUT DOWNWASH SIDEPODS
-    #    Unified shoulder flowing into cockpit & engine cover + dramatic dark carbon
-    #    lower undercut channel + crisp properly-oriented APEX flank wordmark!
-    # =========================================================================
-    for s in (-1, 1):
-        # Upper sculpted scarlet sidepod body (high sleek shoulder + concave downwash deck!)
-        pod_st = catmull_rom_stations([
-            {"z": 0.56,  "cx": s * 0.505, "cy": 0.228, "rx": 0.255, "ry_top": 0.118, "ry_bot": 0.072, "n_top": 4.6, "n_bot": 3.4, "pinch": 0.04, "dip_top": 0.004},
-            {"z": 0.30,  "cx": s * 0.528, "cy": 0.208, "rx": 0.272, "ry_top": 0.152, "ry_bot": 0.145, "n_top": 4.4, "n_bot": 3.8, "pinch": 0.06, "dip_top": 0.018},
-            {"z": -0.14, "cx": s * 0.502, "cy": 0.168, "rx": 0.264, "ry_top": 0.156, "ry_bot": 0.188, "n_top": 3.8, "n_bot": 4.2, "pinch": 0.10, "dip_top": 0.028},
-            {"z": -0.66, "cx": s * 0.405, "cy": 0.112, "rx": 0.215, "ry_top": 0.135, "ry_bot": 0.180, "n_top": 3.4, "n_bot": 3.8, "pinch": 0.14, "dip_top": 0.022},
-            {"z": -1.18, "cx": s * 0.255, "cy": 0.075, "rx": 0.142, "ry_top": 0.098, "ry_bot": 0.145, "n_top": 3.0, "n_bot": 3.4, "pinch": 0.12, "dip_top": 0.008},
-            {"z": -1.66, "cx": s * 0.148, "cy": 0.068, "rx": 0.076, "ry_top": 0.068, "ry_bot": 0.096, "n_top": 2.8, "n_bot": 3.0, "pinch": 0.06, "dip_top": 0.0},
-        ], steps=4)
-        loft_rings(f"Sidepod_Body_{s}", "scarlet",
-                   [superellipse_ring(k["z"], k["cx"], k["cy"], k["rx"], k["ry_top"], k["ry_bot"],
-                                      k["n_top"], k["n_bot"], k["pinch"], -s * 0.035, k["dip_top"], 40) for k in pod_st],
-                   cap_front=False, cap_back=True, uv_mode="side")
-
-        # Exposed Autoclave Carbon-Fiber Lower Undercut Skirt / Coke-Bottle Channel (signature 2025 F1 black-on-red contrast!)
-        skirt_st = catmull_rom_stations([
-            {"z": 0.44,  "cx": s * 0.49, "cy": -0.02, "rx": 0.245, "ry_top": 0.105, "ry_bot": 0.125, "n_top": 4.2, "n_bot": 4.8},
-            {"z": -0.08, "cx": s * 0.49, "cy": -0.02, "rx": 0.268, "ry_top": 0.120, "ry_bot": 0.130, "n_top": 4.2, "n_bot": 4.8},
-            {"z": -0.66, "cx": s * 0.39, "cy": -0.03, "rx": 0.215, "ry_top": 0.110, "ry_bot": 0.120, "n_top": 3.8, "n_bot": 4.6},
-            {"z": -1.24, "cx": s * 0.24, "cy": -0.04, "rx": 0.135, "ry_top": 0.085, "ry_bot": 0.105, "n_top": 3.4, "n_bot": 4.2},
-            {"z": -1.68, "cx": s * 0.15, "cy": -0.04, "rx": 0.078, "ry_top": 0.060, "ry_bot": 0.085, "n_top": 3.0, "n_bot": 3.8},
-        ], steps=3)
-        loft_rings(f"Sidepod_Carbon_Undercut_{s}", "obsidian",
-                   [superellipse_ring(k["z"], k["cx"], k["cy"], k["rx"], k["ry_top"], k["ry_bot"],
-                                      k["n_top"], k["n_bot"], 0.05, 0, 0, 26) for k in skirt_st])
-
-        # Sharp Ferrari SF-24 / RB20 Overbite Carbon Shark-Mouth Radiator Intake Shroud
-        loft_rings(f"Sidepod_Inlet_{s}", "carbon", [
-            superellipse_ring(0.635, s * 0.502, 0.258, 0.248, 0.092, 0.042, 4.8, 3.6, 0.04, -s * 0.025, 0, 28),
-            superellipse_ring(0.550, s * 0.508, 0.228, 0.260, 0.122, 0.074, 4.4, 3.4, 0.05, -s * 0.032, 0, 28),
-        ], cap_front=False, cap_back=True)
-        # Recessed Honeycomb Radiator Matrix
-        loft_rings(f"Sidepod_Radiator_{s}", "radiator", [
-            superellipse_ring(0.578, s * 0.506, 0.232, 0.215, 0.086, 0.048, 4.2, 3.4, 0, 0, 0, 18),
-            superellipse_ring(0.515, s * 0.506, 0.226, 0.205, 0.082, 0.045, 4.2, 3.4, 0, 0, 0, 18),
-        ])
-
-        # Sleek Electric-Cyan & Porcelain White Swept Livery Divider separating Scarlet upper deck from Carbon undercut!
-        cyan_line = [
-            (s * 0.772, 0.128, 0.44), (s * 0.798, 0.106, 0.06),
-            (s * 0.715, 0.072, -0.44), (s * 0.545, 0.045, -0.92), (s * 0.345, 0.032, -1.36),
-        ]
-        build_tube_profile(f"Sidepod_Cyan_Flash_{s}", "cyan", cyan_line, (0.0055, 0.009), segs=8)
-        white_line = [(p[0] - s * 0.003, p[1] + 0.015, p[2]) for p in cyan_line]
-        build_tube_profile(f"Sidepod_White_Flash_{s}", "ceramic", white_line, (0.0045, 0.007), segs=8)
-
-        # Recessed Flush Cooling Gill Louver Cassette in Upper Downwash Ramp (8 crisp carbon slats)
-        for g in range(8):
-            gz = 0.16 - g * 0.090
-            gx = s * (0.512 - g * 0.015)
-            gy = 0.332 - g * 0.020
-            extrude_plate(f"Sidepod_Gill_{s}_{g}", "obsidian", gx, 0.175 - g * 0.009,
-                          [(gz + 0.024, gy + 0.005), (gz - 0.024, gy - 0.005),
-                           (gz - 0.028, gy - 0.012), (gz + 0.020, gy - 0.002)],
-                          bevel=0.001, yaw=s * 0.16, roll=-s * 0.14)
-
-        # Crisp, NON-MIRRORED, Flush "APEX" Wordmark on BOTH outer sidepod flanks!
-        # Driver-left (+X) viewed from outside (+X looking toward -X): viewer's left is -Z (rear), viewer's right is +Z (nose)!
-        # Driver-right (-X) viewed from outside (-X looking toward +X): viewer's left is +Z (nose), viewer's right is -Z (rear)!
-        apex_letters = [
-            [(0, 0), (.32, 1), (.67, 1), (1, 0), (.72, 0), (.5, .74), (.39, .36),
-             (.57, .36), (.62, .18), (.33, .18), (.27, 0)],
-            [(0, 0), (0, 1), (.85, 1), (1, .84), (1, .49), (.85, .32), (.36, .32),
-             (.36, .53), (.68, .53), (.73, .59), (.73, .73), (.68, .78), (.27, .78), (.27, 0)],
-            [(0, 0), (0, 1), (1, 1), (1, .78), (.28, .78), (.28, .61), (.88, .61),
-             (.88, .4), (.28, .4), (.28, .22), (1, .22), (1, 0)],
-            [(0, 0), (.32, .51), (.01, 1), (.34, 1), (.51, .72), (.68, 1), (1, 1),
-             (.69, .51), (1, 0), (.68, 0), (.5, .30), (.31, 0)],
-        ]
-
-        def flank_surf(u_along, v_height, side=s):
-            # When viewing +X flank from +X: left-to-right runs from z=-0.38 to z=+0.34!
-            # Wait: check right-hand rule! Camera at (+5, 0, 0) looking at (0, 0, 0), up = +Y:
-            # forward = (-1, 0, 0), right = forward x up = (0, 0, -1)!
-            # So viewer's RIGHT is -Z (rear) and viewer's LEFT is +Z (nose) on the +X side!!
-            # And on the -X side, camera at (-5, 0, 0) looking at (0,0,0): forward=(+1,0,0), right=(0,0,+1) -> viewer's LEFT is -Z, RIGHT is +Z!
-            z = 0.34 - u_along * 0.72 if side > 0 else -0.38 + u_along * 0.72
-            # Interpolate exact pod station at z
-            k0, k1 = pod_st[0], pod_st[-1]
-            for idx in range(len(pod_st) - 1):
-                a, b = pod_st[idx], pod_st[idx + 1]
-                if a["z"] >= z >= b["z"]:
-                    k0, k1 = a, b
-                    break
-            f = (z - k0["z"]) / (k1["z"] - k0["z"] + 1e-9)
-            cx = k0["cx"] + (k1["cx"] - k0["cx"]) * f
-            cy = k0["cy"] + (k1["cy"] - k0["cy"]) * f
-            rx = k0["rx"] + (k1["rx"] - k0["rx"]) * f
-            ry_t = k0["ry_top"] + (k1["ry_top"] - k0["ry_top"]) * f
-            ry_b = k0["ry_bot"] + (k1["ry_bot"] - k0["ry_bot"]) * f
-            nt = k0["n_top"] + (k1["n_top"] - k0["n_top"]) * f
-            nb = k0["n_bot"] + (k1["n_bot"] - k0["n_bot"]) * f
-            pinch = k0["pinch"] + (k1["pinch"] - k0["pinch"]) * f
-
-            y = cy + 0.015 + (v_height - 0.5) * 0.115
-            dy = (y - cy) / max(0.02, ry_t if y >= cy else ry_b)
-            dy = max(-0.90, min(0.90, dy))
-            n_exp = nt if y >= cy else nb
-            p_fac = 1.0 - pinch * max(0.0, dy)
-            x_mag = rx * p_fac * max(0.0, 1.0 - abs(dy) ** n_exp) ** (1.0 / n_exp)
-            x = cx + side * (x_mag + 0.0045) - side * 0.035 * dy
-            return (x, y, z)
-
-        for li, glyph in enumerate(apex_letters):
-            uvs_g = [(0.05 + li * 0.235 + x * 0.195 + y * 0.032, 0.12 + y * 0.76) for x, y in glyph]
-            add_graphic_panel(f"Sidepod_APEX_{s}_{li}", "ceramic", uvs_g, flank_surf, (s, 0, 0), col_name="CarBody")
-
-    # =========================================================================
-    # 4. SCULPTED F1 ROLL-HOOP AIRBOX, ENGINE COVER, SHARK FIN & T-CAM
-    #    Smoothly tapered into cockpit coaming with dark carbon cooling shoulder accent
-    # =========================================================================
-    eng_st = catmull_rom_stations([
-        {"z": -0.34, "cx": 0, "cy": 0.24, "rx": 0.332, "ry_top": 0.538, "ry_bot": 0.34, "n_top": 2.4, "n_bot": 4.0, "pinch": 0.56},
-        {"z": -0.62, "cx": 0, "cy": 0.23, "rx": 0.312, "ry_top": 0.542, "ry_bot": 0.34, "n_top": 2.3, "n_bot": 4.0, "pinch": 0.58},
-        {"z": -1.06, "cx": 0, "cy": 0.18, "rx": 0.248, "ry_top": 0.415, "ry_bot": 0.28, "n_top": 2.2, "n_bot": 3.6, "pinch": 0.54},
-        {"z": -1.54, "cx": 0, "cy": 0.13, "rx": 0.168, "ry_top": 0.258, "ry_bot": 0.23, "n_top": 2.4, "n_bot": 3.2, "pinch": 0.40},
-        {"z": -1.92, "cx": 0, "cy": 0.12, "rx": 0.114, "ry_top": 0.152, "ry_bot": 0.18, "n_top": 2.6, "n_bot": 3.0, "pinch": 0.22},
-        {"z": -2.13, "cx": 0, "cy": 0.12, "rx": 0.070, "ry_top": 0.086, "ry_bot": 0.11, "n_top": 2.6, "n_bot": 2.8, "pinch": 0.10},
-    ], steps=4)
-    loft_rings("Engine_Cover", "scarlet",
-               [superellipse_ring(k["z"], 0, k["cy"], k["rx"], k["ry_top"], k["ry_bot"],
-                                  k["n_top"], k["n_bot"], k["pinch"], 0, 0, 42) for k in eng_st],
-               uv_mode="side")
-
-    # Carbon Roll-Hoop Airbox Intake Scoop + Center Splitter + Honeycomb
-    loft_rings("Airbox_Carbon_Lip", "carbon", [
-        superellipse_ring(-0.300, 0, 0.658, 0.110, 0.100, 0.060, 2.2, 3.2, 0.38, 0, 0, 28),
-        superellipse_ring(-0.338, 0, 0.658, 0.128, 0.114, 0.070, 2.2, 3.2, 0.38, 0, 0, 28),
-        superellipse_ring(-0.495, 0, 0.648, 0.096, 0.110, 0.064, 2.2, 3.2, 0.40, 0, 0, 28),
-    ], cap_front=False, cap_back=True)
-    loft_rings("Airbox_Intake_Core", "radiator", [
-        superellipse_ring(-0.332, 0, 0.658, 0.102, 0.094, 0.055, 2.2, 3.0, 0.36, 0, 0, 16),
-        superellipse_ring(-0.380, 0, 0.656, 0.096, 0.088, 0.050, 2.2, 3.0, 0.36, 0, 0, 16),
-    ])
-    extrude_plate("Airbox_Divider", "carbon", 0, 0.015,
-                  [(-0.31, 0.59), (-0.38, 0.59), (-0.38, 0.745), (-0.31, 0.745)], bevel=0.002)
-
-    # Dorsal Shark Fin (matte obsidian + electric cyan razor trim)
-    extrude_plate("Shark_Fin", "obsidian", 0, 0.015,
-                  [(-0.56, 0.768), (-1.16, 0.722), (-1.60, 0.625), (-1.82, 0.455),
-                   (-1.80, 0.240), (-1.15, 0.345), (-0.56, 0.475)], bevel=0.002)
-    extrude_plate("Shark_Fin_Cyan", "cyan", 0, 0.018,
-                  [(-0.58, 0.774), (-1.16, 0.730), (-1.60, 0.633), (-1.82, 0.464),
-                   (-1.81, 0.452), (-1.59, 0.621), (-1.15, 0.718), (-0.58, 0.762)], bevel=0.001)
-
-    # FIA Broadcast T-Cam
-    extrude_plate("TCam_Stem", "carbon", 0, 0.030,
-                  [(-0.46, 0.755), (-0.57, 0.755), (-0.55, 0.885), (-0.48, 0.885)], bevel=0.003)
-    build_swept_wing("TCam_Bar", "tcam_accent", span=0.30, chord_root=0.064, chord_tip=0.056,
-                     thickness=0.022, camber=0.0, aoa_root=0.0, aoa_tip=0.0, sweep=0.01,
-                     y_center=0.888, z_center=-0.515, span_segs=10)
-    for s in (-1, 1):
-        extrude_plate(f"TCam_Optics_{s}", "obsidian", s * 0.132, 0.026,
-                      [(-0.475, 0.874), (-0.555, 0.874), (-0.555, 0.902), (-0.475, 0.902)], bevel=0.003)
-
-    # =========================================================================
-    # 5. 2025 FIA 4-ELEMENT CURVED SWEEP FRONT WING + CLEAN MINIATURE BRACKETS
-    # =========================================================================
-    build_swept_wing("FW_Mainplane", "carbon", span=1.82, chord_root=0.31, chord_tip=0.25,
-                     thickness=0.026, camber=-0.026, aoa_root=0.04, aoa_tip=0.07, sweep=0.14,
-                     y_center=-0.105, z_center=2.14, center_drop=0.034, span_segs=28, endplate_roll=0.058)
-    build_swept_wing("FW_Flap2", "scarlet", span=1.80, chord_root=0.165, chord_tip=0.140,
-                     thickness=0.018, camber=-0.030, aoa_root=0.18, aoa_tip=0.22, sweep=0.145,
-                     y_center=-0.060, z_center=1.99, center_drop=0.018, span_segs=26, endplate_roll=0.052)
-    build_swept_wing("FW_Flap3", "scarlet", span=1.78, chord_root=0.125, chord_tip=0.105,
-                     thickness=0.015, camber=-0.026, aoa_root=0.30, aoa_tip=0.34, sweep=0.15,
-                     y_center=-0.016, z_center=1.885, center_drop=0.010, span_segs=24, endplate_roll=0.048)
-    build_swept_wing("FW_Flap4", "carbon", span=1.75, chord_root=0.088, chord_tip=0.074,
-                     thickness=0.012, camber=-0.022, aoa_root=0.42, aoa_tip=0.46, sweep=0.155,
-                     y_center=0.022, z_center=1.80, center_drop=0.004, dihedral=0.020, span_segs=22, endplate_roll=0.038)
-
-    for s in (-1, 1):
-        ep_zy = [
-            (2.14, -0.115), (2.06, -0.025), (1.92, 0.082), (1.76, 0.142),
-            (1.66, 0.126), (1.64, 0.025), (1.68, -0.108), (1.88, -0.125),
-        ]
-        extrude_plate(f"FW_Endplate_{s}", "scarlet", s * 0.915, 0.020, ep_zy,
-                      bevel=0.005, yaw=s * 0.045, roll=-s * 0.14)
-        extrude_plate(f"FW_Footplate_{s}", "carbon", s * 0.918, 0.024,
-                      [(2.14, -0.118), (1.88, -0.128), (1.68, -0.110), (1.68, -0.068), (2.10, -0.082)],
-                      bevel=0.003, yaw=s * 0.045, roll=-s * 0.14)
-        build_tube_profile(f"FW_Diveplane_{s}", "carbon",
-                           [(s * 0.944, -0.032, 2.02), (s * 0.960, 0.008, 1.88), (s * 0.940, 0.050, 1.74)],
-                           (0.024, 0.005), segs=10)
-        build_tube_profile(f"FW_Cyan_{s}", "cyan",
-                           [(s * 0.928, -0.085, 2.11), (s * 0.912, 0.018, 1.98), (s * 0.896, 0.116, 1.82)],
-                           (0.0038, 0.0075), segs=8)
-        extrude_plate(f"FW_Pylon_{s}", "carbon", s * 0.088, 0.014,
-                      [(2.26, -0.12), (2.26, -0.03), (2.06, 0.01), (2.06, -0.11)], bevel=0.002)
-        # Sleek low-profile metallic slot-gap separator brackets (tucked cleanly between elements!)
-        for bx in (0.32, 0.62):
-            sw = 0.145 * ((bx / 0.91) ** 1.65)
-            for zf, yf in ((2.02 - sw, -0.072), (1.92 - sw, -0.030), (1.84 - sw, 0.008)):
-                extrude_plate(f"FW_Tab_{s}_{bx:.2f}_{zf:.2f}", "titanium", s * bx, 0.006,
-                              [(zf + 0.016, yf - 0.010), (zf - 0.016, yf + 0.004),
-                               (zf - 0.018, yf - 0.005), (zf + 0.014, yf - 0.018)], bevel=0.001)
-
-    # =========================================================================
-    # 6. GROUND-EFFECT VENTURI FLOOR, EDGE WING, FENCES & 4-CHANNEL DIFFUSER
-    # =========================================================================
-    floor_xz = [
-        (-0.34, 0.88), (0.34, 0.88), (0.64, 0.64), (0.81, 0.30),
-        (0.81, -0.58), (0.56, -0.92), (0.54, -1.78), (0.46, -2.06),
-        (-0.46, -2.06), (-0.54, -1.78), (-0.56, -0.92), (-0.81, -0.58),
-        (-0.81, 0.30), (-0.64, 0.64),
-    ]
-    n_f = len(floor_xz)
-    f_verts = [(x, -0.168, z) for x, z in floor_xz] + [(x, -0.132, z) for x, z in floor_xz]
-    f_faces = [list(reversed(range(n_f))), list(range(n_f, 2 * n_f))]
-    for i in range(n_f):
-        j = (i + 1) % n_f
-        f_faces.append((i, j, n_f + j, n_f + i))
-    make_obj("Venturi_Floor", "carbon_matte", f_verts, f_faces, smooth=False, bevel=0.006)
-
-    for s in (-1, 1):
-        for fi, (fx, fz0, fz1, fh) in enumerate(((0.46, 0.78, 0.34, 0.02), (0.62, 0.70, 0.28, 0.045), (0.76, 0.56, 0.16, 0.065))):
-            extrude_plate(f"Floor_Fence_{s}_{fi}", "carbon", s * fx, 0.011,
-                          [(fz0, -0.155), (fz0 - 0.08, fh), (fz1, fh - 0.04), (fz1, -0.155)],
-                          bevel=0.002, yaw=s * (0.06 + fi * 0.03))
-        edge_pts = [
-            (s * 0.76, -0.122, 0.52), (s * 0.835, -0.115, 0.18),
-            (s * 0.835, -0.115, -0.48), (s * 0.61, -0.122, -0.86),
-        ]
-        build_tube_profile(f"Floor_Edge_Wing_{s}", "carbon", edge_pts, (0.022, 0.007), segs=10)
-        build_tube_profile(f"Floor_Edge_Cyan_{s}", "cyan",
-                           [(p[0] + s * 0.012, p[1] + 0.004, p[2]) for p in edge_pts], (0.0032, 0.0032), segs=6)
-
-    build_swept_wing("Rear_Diffuser_Ramp", "carbon_matte", span=1.02, chord_root=0.46, chord_tip=0.40,
-                     thickness=0.024, camber=0.02, aoa_root=0.32, aoa_tip=0.30, sweep=0.02,
-                     y_center=-0.072, z_center=-1.94, span_segs=14)
-    for sx in (-0.46, -0.18, 0.18, 0.46):
-        extrude_plate(f"Diffuser_Strake_{sx:.2f}", "carbon", sx, 0.015,
-                      [(-1.70, -0.160), (-2.13, -0.140), (-2.14, 0.022), (-1.74, -0.055)], bevel=0.003)
-
-    # =========================================================================
-    # 7. SWEPT 52-DEG AERODYNAMIC TEARDROP FIA HALO + FLUSH CHASSIS BOOTS
-    #    Authentic Ferrari SF-24 / F1 swept rake (NO upright rollbar hoop!)
-    # =========================================================================
-    halo_pts = [
-        (-0.272, 0.492, -0.38), (-0.332, 0.605, -0.08), (-0.326, 0.692, 0.20),
-        (-0.228, 0.748, 0.46), (-0.118, 0.770, 0.60), (0.000, 0.776, 0.65),
-        (0.118, 0.770, 0.60), (0.228, 0.748, 0.46),
-        (0.326, 0.692, 0.20), (0.332, 0.605, -0.08), (0.272, 0.492, -0.38),
-    ]
-    halo_radii = [
-        (0.044, 0.028), (0.040, 0.025), (0.038, 0.023),
-        (0.036, 0.022), (0.036, 0.022), (0.038, 0.024),
-        (0.036, 0.022), (0.036, 0.022),
-        (0.038, 0.023), (0.040, 0.025), (0.044, 0.028),
-    ]
-    build_tube_profile("FIA_Halo_Bow", "carbon", halo_pts, halo_radii, segs=20)
-    build_tube_profile("FIA_Halo_Crest_Accent", "scarlet", [
-        (-0.25, 0.742, 0.41), (-0.125, 0.782, 0.58), (0.0, 0.794, 0.655),
-        (0.125, 0.782, 0.58), (0.25, 0.742, 0.41),
-    ], (0.015, 0.008), segs=12)
-
-    for s in (-1, 1):
-        loft_rings(f"Halo_Rear_Boot_{s}", "carbon", [
-            superellipse_ring(-0.28, s * 0.305, 0.520, 0.042, 0.038, 0.034, 3.0, 3.0, 0, 0, 0, 16),
-            superellipse_ring(-0.42, s * 0.265, 0.482, 0.046, 0.042, 0.040, 3.0, 3.0, 0, 0, 0, 16),
-        ])
-
-    # Swept 48-degree Knife-Edge Front Halo Pillar with smooth curved brow transition
-    build_tube_profile("Halo_Post", "carbon",
-                       [(0, 0.774, 0.650), (0, 0.735, 0.715), (0, 0.585, 0.840), (0, 0.388, 0.965)],
-                       [(0.022, 0.030), (0.018, 0.032), (0.015, 0.030), (0.024, 0.040)],
-                       segs=16, col_name="HaloPost")
-
-    # =========================================================================
-    # 8. SCULPTED 2025 F1 AERO WING MIRRORS (aligned to ±0.54, 0.447, 0.626)
-    # =========================================================================
-    for s in (-1, 1):
-        loft_rings(f"Aero_Mirror_Shell_{s}", "scarlet", [
-            superellipse_ring(0.745, s * 0.540, 0.447, 0.026, 0.014, 0.012, 3.6, 3.6, 0, 0, 0, 20),
-            superellipse_ring(0.700, s * 0.540, 0.447, 0.088, 0.032, 0.028, 4.0, 4.0, 0, 0, 0, 20),
-            superellipse_ring(0.655, s * 0.540, 0.447, 0.106, 0.042, 0.038, 4.4, 4.4, 0, 0, 0, 20),
-            superellipse_ring(0.624, s * 0.540, 0.447, 0.108, 0.041, 0.037, 4.4, 4.4, 0, 0, 0, 20),
-        ], cap_front=True, cap_back=False)
-        build_tube_profile(f"Aero_Mirror_Shroud_{s}", "carbon",
-                           [(s * 0.435, 0.495, 0.695), (s * 0.540, 0.506, 0.690), (s * 0.648, 0.495, 0.680)],
-                           (0.028, 0.005), segs=10)
-        build_tube_profile(f"Aero_Mirror_StayH_{s}", "carbon",
-                           [(s * 0.295, 0.365, 0.58), (s * 0.430, 0.408, 0.64), (s * 0.525, 0.435, 0.665)],
-                           (0.014, 0.005), segs=10)
-        build_tube_profile(f"Aero_Mirror_StayV_{s}", "carbon",
-                           [(s * 0.510, 0.335, 0.55), (s * 0.535, 0.415, 0.655)],
-                           (0.012, 0.004), segs=8)
-
-    # =========================================================================
-    # 9. TWIN HEAT-BLUED TITANIUM EXHAUSTS & INBOARD SUSPENSION SOCKETS
-    # =========================================================================
-    for s in (-1, 1):
-        loft_rings(f"Exhaust_Barrel_{s}", "heat_titanium", [
-            superellipse_ring(-1.86, s * 0.092, 0.215, 0.048, 0.048, 0.048, 2.0, 2.0, 0, 0, 0, 22),
-            superellipse_ring(-2.13, s * 0.092, 0.215, 0.044, 0.044, 0.044, 2.0, 2.0, 0, 0, 0, 22),
-        ], cap_front=False, cap_back=False)
-        loft_rings(f"Exhaust_Lip_{s}", "titanium", [
-            superellipse_ring(-2.125, s * 0.092, 0.215, 0.046, 0.046, 0.046, 2.0, 2.0, 0, 0, 0, 22),
-            superellipse_ring(-2.148, s * 0.092, 0.215, 0.044, 0.044, 0.044, 2.0, 2.0, 0, 0, 0, 22),
-            superellipse_ring(-2.148, s * 0.092, 0.215, 0.036, 0.036, 0.036, 2.0, 2.0, 0, 0, 0, 22),
-            superellipse_ring(-2.020, s * 0.092, 0.215, 0.030, 0.030, 0.030, 2.0, 2.0, 0, 0, 0, 22),
-        ], cap_front=False, cap_back=True)
-
-    hardpoints = [
-        (-1, [(-0.21, 0.155, 1.48), (-0.26, 0.145, 1.12), (-0.19, -0.105, 1.46), (-0.25, -0.110, 1.10), (-0.24, 0.205, 1.24)]),
-        (1,  [(0.21, 0.155, 1.48), (0.26, 0.145, 1.12), (0.19, -0.105, 1.46), (0.25, -0.110, 1.10), (0.24, 0.205, 1.24)]),
-        (-1, [(-0.26, 0.125, -1.06), (-0.18, 0.130, -1.52), (-0.25, -0.115, -1.08), (-0.17, -0.110, -1.54), (-0.20, 0.195, -1.24)]),
-        (1,  [(0.26, 0.125, -1.06), (0.18, 0.130, -1.52), (0.25, -0.115, -1.08), (0.17, -0.110, -1.54), (0.20, 0.195, -1.24)]),
-    ]
-    for hi, (side, pts) in enumerate(hardpoints):
-        for pi, (x, y, z) in enumerate(pts):
-            build_tube_profile(f"Clevis_{hi}_{pi}", "titanium",
-                               [(x - side * 0.08, y, z), (x + side * 0.006, y, z)], (0.015, 0.015), segs=10)
+def build_running_gear():
+    for s in SIDES:
+        segs = level.n(28, 14)
+        loft(f"Exhaust_Barrel_{s}", "heat_titanium", [ring(z, s * 0.092, 0.215, r, r, r, 2, 2, segs=segs) for z, r in
+             ((-1.86, 0.048), (-1.95, 0.0475), (-2.04, 0.046), (-2.13, 0.044))], front=False, back=False)
+        loft(f"Exhaust_Lip_{s}", "titanium", [ring(z, s * 0.092, 0.215, r, r, r, 2, 2, segs=segs) for z, r in
+             ((-2.124, 0.0455), (-2.142, 0.0458), (-2.149, 0.0440), (-2.150, 0.0405), (-2.145, 0.0375), (-2.020, 0.030))], front=False)
+    front = [(0.21, 0.155, 1.48), (0.26, 0.145, 1.12), (0.19, -0.105, 1.46), (0.25, -0.110, 1.10), (0.24, 0.205, 1.24)]
+    rear = [(0.26, 0.125, -1.06), (0.18, 0.130, -1.52), (0.25, -0.115, -1.08), (0.17, -0.110, -1.54), (0.20, 0.195, -1.24)]
+    for s in SIDES:
+        for i, (x, y, z) in enumerate(front + rear):
+            tube(f"Clevis_{s}_{i}", "titanium", [(s * (x - 0.080), y, z), (s * (x + 0.006), y, z)], (0.015, 0.015), segs=level.n(10, 6))
 
 
-def build_rear_wing_2025():
-    col = "RearAero"
-    span = 1.16
-    half = span * 0.5
+# --- Rear wing (its own file, because it leaves the car as one part) --------
 
-    build_swept_wing("RW_Mainplane", "carbon", span=span, chord_root=0.33, chord_tip=0.30,
-                     thickness=0.032, camber=-0.034, aoa_root=0.14, aoa_tip=0.16, sweep=0.025,
-                     y_center=0.585, z_center=-1.86, center_drop=0.032, span_segs=22,
-                     endplate_roll=0.068, col_name=col)
-    build_swept_wing("RW_BeamWing", "carbon", span=span * 0.96, chord_root=0.24, chord_tip=0.22,
-                     thickness=0.022, camber=-0.026, aoa_root=0.22, aoa_tip=0.24, sweep=0.02,
-                     y_center=0.325, z_center=-1.92, arch=0.020, span_segs=18, col_name=col)
-    extrude_plate("RW_DRS_Flap", "scarlet", 0, span,
-                  [(-1.985, 0.705), (-1.970, 0.715), (-1.972, 0.735), (-2.012, 0.806),
-                   (-2.058, 0.868), (-2.104, 0.910), (-2.122, 0.908), (-2.025, 0.720)],
-                  bevel=0.002, col_name=col)
+def build_rear_wing():
+    half = 0.58
+    xs = np.linspace(-half, half, 27)
 
-    # Central Carbon DRS Actuator Pod tucked forward of flap rear face (NEVER clips "APEX" text!)
-    loft_rings("RW_DRS_Pod", "carbon", [
-        superellipse_ring(-1.72, 0, 0.675, 0.024, 0.034, 0.026, 3.0, 3.0, 0, 0, 0, 14),
-        superellipse_ring(-1.90, 0, 0.735, 0.026, 0.042, 0.030, 3.0, 3.0, 0, 0, 0, 14),
-        superellipse_ring(-2.00, 0, 0.785, 0.018, 0.026, 0.018, 2.8, 2.8, 0, 0, 0, 14),
-    ], col_name=col)
+    def tip(a):
+        return max(0.0, (a - 0.72) / 0.28) ** 2.1
+    wing("RW_Mainplane", "carbon", [(x, -1.695 - 0.022 * (abs(x) / half) ** 1.7,
+                                     0.575 - 0.034 * math.exp(-(x / 0.16) ** 2) + 0.062 * tip(abs(x) / half),
+                                     0.330 - 0.028 * (abs(x) / half) ** 1.4, 0.14) for x in xs], 0.100, -0.10, "Rear")
+    for i, (z, y, chord, ang) in enumerate(((-1.800, 0.292, 0.170, 0.16), (-1.950, 0.334, 0.110, 0.42))):
+        wing(f"RW_BeamWing_{i}", "carbon", [(x, z - 0.015 * (x / half) ** 2, y + 0.018 * (1 - (x / half) ** 2), chord, ang)
+                                            for x in np.linspace(-half * 0.97, half * 0.97, 17)], 0.11, -0.09, "Rear")
+    section = outline([(-1.972, 0.704, 0.004), (-1.968, 0.724, 0.02), (-1.996, 0.790, 0.18), (-2.052, 0.866, 0.14), (-2.104, 0.911, 0.004),
+                       (-2.122, 0.908, 0.003), (-2.072, 0.812, 0.6), (-2.024, 0.718, 0.03)], 0.16)
+    loft("RW_DRS_Flap", "scarlet", [[(x, y, z) for z, y in section] for x in np.linspace(-half, half, 13)], group="Rear")
+    pod = Table("cy rx top bot", [(-1.70, 0.668, 0.004, 0.006, 0.006), (-1.73, 0.676, 0.020, 0.030, 0.022), (-1.82, 0.706, 0.027, 0.041, 0.030),
+                                  (-1.92, 0.744, 0.025, 0.040, 0.028), (-2.00, 0.785, 0.016, 0.024, 0.016)])
+    loft("RW_DRS_Pod", "carbon", [ring(z, nt=2.4, nb=2.4, segs=18, **pod(z)) for z in np.linspace(-1.70, -2.00, 12)], group="Rear")
 
-    def rear_face(x, y):
-        return (-x, y, -2.122 + (0.908 - y) * 0.097 / 0.188 - 0.0018)
-
-    rear_n = (0, -0.46, -1.0)
-    letters = [
-        [(0, 0), (.32, 1), (.67, 1), (1, 0), (.72, 0), (.5, .74), (.39, .36),
-         (.57, .36), (.62, .18), (.33, .18), (.27, 0)],
-        [(0, 0), (0, 1), (.85, 1), (1, .84), (1, .49), (.85, .32), (.36, .32),
-         (.36, .53), (.68, .53), (.73, .59), (.73, .73), (.68, .78), (.27, .78), (.27, 0)],
-        [(0, 0), (0, 1), (1, 1), (1, .78), (.28, .78), (.28, .61), (.88, .61),
-         (.88, .4), (.28, .4), (.28, .22), (1, .22), (1, 0)],
-        [(0, 0), (.32, .51), (.01, 1), (.34, 1), (.51, .72), (.68, 1), (1, 1),
-         (.69, .51), (1, 0), (.68, 0), (.5, .30), (.31, 0)],
-    ]
-    for i, glyph in enumerate(letters):
-        xy = [(-0.348 + 0.172 * i + 0.148 * x + 0.022 * y, 0.752 + 0.125 * y) for x, y in glyph]
-        add_graphic_panel("RW_APEX_" + "APEX"[i], "ceramic", xy, rear_face, rear_n, col_name=col)
-
-    for s in (-1, 1):
-        for x0, w in ((0.418, 0.022), (0.456, 0.072)):
-            add_graphic_panel(f"RW_Shoulder_{s}_{x0}", "ceramic",
-                              [(s * x0, 0.735), (s * (x0 + w), 0.735),
-                               (s * (x0 + w + 0.034), 0.896), (s * (x0 + 0.034), 0.896)],
-                              rear_face, rear_n, col_name=col)
-        # Sleek 2025 F1 tight-tucked carbon swan-neck rear wing pylon
-        extrude_plate(f"RW_SwanNeck_{s}", "carbon", s * 0.065, 0.015,
-                      [(-1.79, 0.18), (-1.85, 0.44), (-1.83, 0.56), (-1.89, 0.625),
-                       (-1.92, 0.645), (-1.86, 0.652), (-1.77, 0.585), (-1.76, 0.43),
-                       (-1.72, 0.18)], bevel=0.002, col_name=col)
-        extrude_plate(f"RW_Endplate_{s}", "scarlet", s * (half + 0.008), 0.022,
-                      [(-1.69, 0.60), (-1.72, 0.76), (-1.82, 0.86), (-2.10, 0.925),
-                       (-2.148, 0.905), (-2.152, 0.345), (-2.095, 0.270), (-1.96, 0.265),
-                       (-1.81, 0.335), (-1.73, 0.455)], bevel=0.005, col_name=col)
-        extrude_plate(f"RW_CarbonHeel_{s}", "carbon", s * (half + 0.008), 0.028,
-                      [(-1.70, 0.51), (-1.96, 0.48), (-2.152, 0.405), (-2.152, 0.330),
-                       (-2.098, 0.260), (-1.955, 0.252), (-1.81, 0.320), (-1.73, 0.440)],
-                      bevel=0.003, col_name=col)
-        extrude_plate(f"RW_LampRail_{s}", "carbon", s * (half + 0.008), 0.036,
-                      [(-2.132, 0.898), (-2.162, 0.892), (-2.162, 0.352), (-2.132, 0.358)],
-                      bevel=0.004, col_name=col)
+    for s in SIDES:
+        plate(f"RW_SwanNeck_{s}", "carbon", outline([
+            (-1.790, 0.180, 0.01), (-1.848, 0.440, 0.20), (-1.832, 0.560, 0.10), (-1.905, 0.640, 0.02), (-1.880, 0.658, 0.02),
+            (-1.780, 0.600, 0.08), (-1.752, 0.430, 0.30), (-1.715, 0.180, 0.01)], 0.22),
+            lambda z, y: (s * 0.065, y, z), 0.014, inner=(), group="Rear")
+        x = half + 0.008
+        plate(f"RW_Endplate_{s}", "scarlet", outline([
+            (-1.690, 0.600, 0.16), (-1.712, 0.780, 0.11), (-1.850, 0.876, 0.16), (-2.110, 0.926, 0.020), (-2.150, 0.914, 0.014),
+            (-2.152, 0.330, 0.030), (-2.090, 0.262, 0.060), (-1.950, 0.262, 0.120), (-1.800, 0.345, 0.200), (-1.722, 0.470, 0.140)], 0.14),
+            lambda z, y: (s * x, y, z), 0.022, 0.007, group="Rear", soft=True)
+        plate(f"RW_LampRail_{s}", "carbon", outline([(-2.132, 0.898, 0.004), (-2.162, 0.892, 0.004), (-2.162, 0.352, 0.004), (-2.132, 0.358, 0.004)], 0.8),
+              lambda z, y: (s * x, y, z), 0.036, 0.004, inner=(), group="Rear")
         for i in range(3):
-            z = -1.78 - 0.042 * i
-            y = 0.442 - 0.039 * i
-            extrude_plate(f"RW_Louvre_{s}_{i}", "titanium", s * (half + 0.023), 0.007,
-                          [(z, y), (z - 0.215, y - 0.030), (z - 0.225, y - 0.042), (z - 0.014, y - 0.018)],
-                          bevel=0.001, col_name=col)
-
-        glyphs = [
-            [(0, .69), (0, .86), (.16, 1), (.84, 1), (1, .86), (1, .57), (.83, .43),
-             (.31, .29), (.31, .22), (1, .22), (1, 0), (0, 0), (0, .37), (.15, .49),
-             (.7, .63), (.7, .77), (.29, .77), (.29, .69)],
-            [(0, 1), (1, 1), (1, .78), (.48, 0), (.15, 0), (.71, .76), (0, .76)],
-        ]
-        for i, glyph in enumerate(glyphs):
-            add_graphic_panel(f"RW_Num_{s}_{i}", "ceramic",
-                              [(-0.142 + i * 0.138 + x * 0.122 + y * 0.024, 0.525 + y * 0.225) for x, y in glyph],
-                              lambda u, v, side=s: (side * (half + 0.021), v, -1.93 - side * u),
-                              (s, 0, 0), col_name=col)
-        for z, y in ((-1.775, 0.75), (-2.08, 0.84), (-2.09, 0.45)):
-            bolt = [(0.009 * math.sin(k * math.pi / 3), 0.009 * math.cos(k * math.pi / 3)) for k in range(6)]
-            add_graphic_panel(f"RW_Bolt_{s}_{z}", "titanium", bolt,
-                              lambda u, v, side=s, yy=y, zz=z: (side * (half + 0.020), yy + v, zz + u),
-                              (s, 0, 0), col_name=col)
+            z, y = -1.830 - 0.030 * i, 0.420 - 0.034 * i
+            plate(f"RW_Louvre_{s}_{i}", "titanium", outline([(z, y, 0.003), (z - 0.215, y - 0.026, 0.003), (z - 0.222, y - 0.036, 0.003), (z - 0.010, y - 0.013, 0.003)], 0.8),
+                  lambda q, h: (s * (half + 0.0195), h, q), 0.005, inner=(), group="Rear")
+        for z, y in ((-1.760, 0.720), (-2.085, 0.862), (-2.090, 0.440)):
+            mark(f"RW_Bolt_{s}_{z}", "titanium", [(s * (half + 0.0198), y + 0.008 * math.cos(k * math.pi / 4), z + 0.008 * math.sin(k * math.pi / 4)) for k in range(8)], (s, 0, 0))
         for i in range(10):
             y = 0.390 + 0.047 * i
-            add_graphic_panel(f"RW_BrakeLED_{s}_{i}", "brake",
-                              [(-0.011, 0), (0.011, 0.004), (0.011, 0.038), (-0.011, 0.034)],
-                              lambda u, v, side=s, yy=y: (side * (half + 0.008 + u), yy + v, -2.164),
-                              (0, 0, -1), col_name=col)
+            mark(f"RW_BrakeLED_{s}_{i}", "brake", [(s * (x + u), y + v, -2.1645) for u, v in ((-0.011, 0), (0.011, 0.004), (0.011, 0.038), (-0.011, 0.034))], (0, 0, -1))
+        for x0, w in ((0.418, 0.022), (0.456, 0.072)):  # two slashes on the flap, only seen on ghosts
+            def face(u, v):
+                return (s * u, v, -2.1250 + (0.908 - v) * 0.52)
+            mark(f"RW_Slash_{s}_{x0}", "ceramic", [face(x0, 0.735), face(x0 + w, 0.735), face(x0 + w + 0.034, 0.896), face(x0 + 0.034, 0.896)], (0, 0, -1))
 
-    extrude_plate("RW_RainHousing", "carbon", 0, 0.105,
-                  [(-2.08, 0.022), (-2.155, 0.022), (-2.155, 0.198), (-2.08, 0.198)],
-                  bevel=0.007, col_name=col)
+    plate("RW_RainHousing", "carbon", outline([(-2.080, 0.022, 0.008), (-2.156, 0.022, 0.008), (-2.156, 0.198, 0.008), (-2.080, 0.198, 0.008)], 0.6),
+          lambda z, y: (0, y, z), 0.105, 0.008, inner=(), group="Rear")
     for i in range(5):
-        for j in range(-1, 2):
-            add_graphic_panel(f"RW_RainLED_{i}_{j}", "rain",
-                              [(-0.010, -0.007), (-0.007, -0.010), (0.007, -0.010), (0.010, -0.007),
-                               (0.010, 0.007), (0.007, 0.010), (-0.007, 0.010), (-0.010, 0.007)],
-                              lambda u, v, jj=j, ii=i: (jj * 0.027 + u, 0.048 + ii * 0.031 + v, -2.157),
-                              (0, 0, -1), col_name=col)
+        for j in (-1, 0, 1):
+            cx, cy = j * 0.027, 0.048 + i * 0.031
+            mark(f"RW_RainLED_{i}_{j}", "rain", [(cx + u, cy + v, -2.1575) for u, v in (
+                (-0.010, -0.007), (-0.007, -0.010), (0.007, -0.010), (0.010, -0.007), (0.010, 0.007), (0.007, 0.010), (-0.007, 0.010), (-0.010, 0.007))], (0, 0, -1))
 
 
-def bake_rear_aero_js():
-    groups = defaultdict(lambda: ({}, []))
-    graph = bpy.context.evaluated_depsgraph_get()
-    rear_col = bpy.data.collections.get("RearAero")
-    for ob in rear_col.objects:
-        if ob.type != "MESH" or ob.hide_render:
-            continue
-        obj = ob.evaluated_get(graph)
-        data = obj.to_mesh()
-        data.transform(obj.matrix_world)
-        data.calc_loop_triangles()
-        for tri in data.loop_triangles:
-            mat_name = data.materials[tri.material_index].name
-            verts, indices = groups[mat_name]
-            for i in tri.loops:
-                x, y, z = data.vertices[data.loops[i].vertex_index].co
-                a, b, c = data.corner_normals[i].vector
-                packed = struct.pack("<hhhbbb", *[round(10000 * f) for f in (x, z, -y)],
-                                     *[round(127 * f) for f in (a, c, -b)])
-                indices.append(verts.setdefault(packed, len(verts)))
-        obj.to_mesh_clear()
-
-    allowed = {"carbon", "scarlet", "ceramic", "brake", "rain", "titanium"}
-    assert set(groups) == allowed, f"Expected {allowed}, got {set(groups)}"
-    lines = ["// Generated by tools/blender/ar01_hero.py. Do not edit.",
-             "export const rearAero = {"]
-    for name, (verts, indices) in sorted(groups.items()):
-        raw = b"".join(verts) + struct.pack(f"<{len(indices)}H", *indices)
-        encoded = base64.b64encode(raw).decode("ascii")
-        lines.append(f'  {name}: [{len(verts)}, "{encoded}"],')
-        print(f"  rearAero.{name}: {len(verts)} verts, {len(indices)//3} tris")
-    OUT_REAR_JS.write_text("\n".join(lines + ["};", ""]), encoding="ascii")
-    print(f"Wrote {OUT_REAR_JS} ({OUT_REAR_JS.stat().st_size} bytes)")
+def build_far_helmet():
+    """The driver's helmet with a quarter of the triangles, for rivals. It keeps the picture coordinates."""
+    bpy.ops.import_scene.gltf(filepath=str(HELMET_GLB))
+    obj = next(o for o in bpy.context.selected_objects if o.type == "MESH")
+    bpy.context.view_layer.objects.active = obj
+    thin = obj.modifiers.new("Thin", "DECIMATE")
+    thin.ratio = 0.24
+    thin.use_collapse_triangulate = True
+    bpy.ops.object.modifier_apply(modifier=thin.name)
+    me = obj.data
+    co = np.empty(len(me.vertices) * 3)
+    me.vertices.foreach_get("co", co)
+    co = co.reshape(-1, 3)[:, (0, 2, 1)] * (1, 1, -1)
+    layer = me.uv_layers.active.data
+    verts, index = {}, []
+    for f in me.polygons:
+        for loop in f.loop_indices:
+            u, v = layer[loop].uv
+            key = (*np.round(co[me.loops[loop].vertex_index] * 12000).astype(int).tolist(),
+                   round(min(1, max(0, u)) * 65535), round(min(1, max(0, 1 - v)) * 65535))
+            index.append(verts.setdefault(key, len(verts)))
+    bpy.data.objects.remove(obj, do_unlink=True)
+    return np.array(list(verts)), np.array(index)
 
 
-def export_hero_body_glb():
-    bpy.ops.object.select_all(action="DESELECT")
-    graph = bpy.context.evaluated_depsgraph_get()
-    export_col = bpy.data.collections.new("ExportGLB")
-    bpy.context.scene.collection.children.link(export_col)
+# --- Files ------------------------------------------------------------------
 
-    def merge_collection_by_mat(src_col_name, prefix):
-        by_mat = defaultdict(list)
-        src_col = bpy.data.collections.get(src_col_name)
-        if not src_col:
-            return
-        for ob in src_col.objects:
-            if ob.type != "MESH":
-                continue
-            ev = ob.evaluated_get(graph)
-            me = ev.to_mesh()
-            me.transform(ob.matrix_world)
-            mat_name = ob.data.materials[0].name if ob.data.materials else "carbon"
-            by_mat[mat_name].append(me)
-
-        for mat_name, meshes in by_mat.items():
-            bm = bmesh.new()
-            for me in meshes:
-                bm.from_mesh(me)
-            out_mesh = bpy.data.meshes.new(f"{prefix}_{mat_name}")
-            bm.to_mesh(out_mesh)
-            bm.free()
-            out_mesh.polygons.foreach_set("use_smooth", [True] * len(out_mesh.polygons))
-            out_mesh.update()
-            out_obj = bpy.data.objects.new(f"{prefix}_{mat_name}", out_mesh)
-            out_obj.data.materials.append(bpy.data.materials[mat_name])
-            export_col.objects.link(out_obj)
-            print(f"  GLB node {out_obj.name}: {len(out_mesh.vertices)} verts, {len(out_mesh.polygons)} polys")
-
-    merge_collection_by_mat("CarBody", "body")
-    merge_collection_by_mat("HaloPost", "halopost")
-
-    bpy.ops.object.select_all(action="DESELECT")
-    for ob in export_col.objects:
-        ob.select_set(True)
-
-    OUT_GLB.parent.mkdir(parents=True, exist_ok=True)
-    bpy.ops.export_scene.gltf(
-        filepath=str(OUT_GLB),
-        export_format="GLB",
-        use_selection=True,
-        export_normals=True,
-        export_texcoords=True,
-        export_materials="EXPORT",
-    )
-    print(f"Wrote {OUT_GLB} ({OUT_GLB.stat().st_size} bytes)")
+def triangles(collection):
+    """Triangles by material, back in car space."""
+    out = defaultdict(list)
+    for ob in bpy.data.collections[collection].objects:
+        me = ob.data
+        co = np.empty(len(me.vertices) * 3)
+        me.vertices.foreach_get("co", co)
+        co = co.reshape(-1, 3)[:, (0, 2, 1)] * (1, 1, -1)
+        tri = np.empty(len(me.polygons) * 3, int)
+        me.polygons.foreach_get("vertices", tri)
+        out[me.materials[0].name].append((ob.name, co, tri.reshape(-1, 3)))
+    return out
 
 
-def render_studio_previews(out_dir):
-    out = Path(out_dir)
-    out.mkdir(parents=True, exist_ok=True)
-    export_col = bpy.data.collections.get("ExportGLB")
-    if export_col:
-        for ob in export_col.objects:
-            ob.hide_render = True
+def corner_normals(co, tri, crease=38):
+    """Normals per corner, smooth except across sharp edges."""
+    n = np.cross(co[tri[:, 1]] - co[tri[:, 0]], co[tri[:, 2]] - co[tri[:, 0]])
+    unit = n / np.maximum(1e-12, np.linalg.norm(n, axis=1))[:, None]
+    at = defaultdict(list)
+    for t, f in enumerate(tri):
+        for v in f:
+            at[v].append(t)
+    limit = math.cos(math.radians(crease))
+    out = np.empty((len(tri), 3, 3))
+    for t, f in enumerate(tri):
+        for k, v in enumerate(f):
+            near = [q for q in at[v] if unit[q] @ unit[t] > limit]
+            m = n[near].sum(axis=0)
+            out[t, k] = m / max(1e-12, np.linalg.norm(m))
+    return out
 
-    make_mat("ref_tire", "181a1f", metallic=0.05, roughness=0.82)
-    make_mat("ref_rim", "8c949e", metallic=0.88, roughness=0.22)
-    make_mat("ref_floor", "1a1f28", metallic=0.05, roughness=0.38)
-    for sx in (-0.84, 0.84):
-        for sz in (1.30, -1.30):
-            bpy.ops.mesh.primitive_cylinder_add(vertices=36, radius=0.33, depth=0.31 if sz > 0 else 0.36,
-                                                location=to_bl((sx, -0.02, sz)), rotation=(0, math.pi / 2, 0))
-            bpy.context.active_object.data.materials.append(bpy.data.materials["ref_tire"])
-            bpy.ops.mesh.primitive_cylinder_add(vertices=24, radius=0.225, depth=0.32 if sz > 0 else 0.37,
-                                                location=to_bl((sx, -0.02, sz)), rotation=(0, math.pi / 2, 0))
-            bpy.context.active_object.data.materials.append(bpy.data.materials["ref_rim"])
-    bpy.ops.mesh.primitive_plane_add(size=24, location=(0, 0, -0.35))
-    bpy.context.active_object.data.materials.append(bpy.data.materials["ref_floor"])
 
+def write_rear_js():
+    lines = ["// Generated by tools/blender/ar01_hero.py. Do not edit.", "export const rearAero = {"]
+    for mat, parts in sorted(triangles("Rear_near").items()):
+        verts, index = {}, []
+        for _, co, tri in parts:
+            normals = corner_normals(co, tri)
+            for t, f in enumerate(tri):
+                for k, v in enumerate(f):
+                    packed = struct.pack("<hhhbbb", *(round(10000 * q) for q in co[v]), *(round(127 * q) for q in normals[t, k]))
+                    index.append(verts.setdefault(packed, len(verts)))
+        raw = b"".join(verts) + struct.pack(f"<{len(index)}H", *index)
+        lines.append(f'  {mat}: [{len(verts)}, "{base64.b64encode(raw).decode("ascii")}"],')
+        print(f"  rear {mat}: {len(verts)} vertices, {len(index) // 3} triangles")
+    OUT_REAR_JS.write_text("\n".join(lines + ["};", ""]), encoding="ascii", newline="\r\n")
+    print(f"Wrote {OUT_REAR_JS.name}: {OUT_REAR_JS.stat().st_size} bytes")
+
+
+def write_glb(helmet):
+    """Positions as 16-bit steps of a twelfth of a millimetre; the game computes the normals."""
+    step = 1 / 12000
+    blob, views, accessors, meshes, nodes, names = bytearray(), [], [], [], [], []
+    for lod in (NEAR, FAR):
+        total = 0
+        for mat, parts in sorted(triangles(f"Body_{lod.name}").items()):
+            verts, faces, base = [], [], 0
+            for _, co, tri in parts:
+                verts.append(co)
+                faces.append(tri + base)
+                base += len(co)
+            co = np.round(np.concatenate(verts) / step).astype("<i2")
+            idx = np.concatenate(faces).astype("<u2" if base < 65536 else "<u4").ravel()
+            total += len(idx) // 3
+            if mat not in names:
+                names.append(mat)
+            pad = np.zeros((len(co), 4), "<i2")
+            pad[:, :3] = co
+            for data, target, stride in ((pad.tobytes(), 34962, 8), (idx.tobytes(), 34963, None)):
+                while len(blob) % 4:
+                    blob.append(0)
+                view = {"buffer": 0, "byteOffset": len(blob), "byteLength": len(data), "target": target}
+                if stride:
+                    view["byteStride"] = stride
+                views.append(view)
+                blob += data
+            accessors.append({"bufferView": len(views) - 2, "componentType": 5122, "count": len(co), "type": "VEC3",
+                              "min": co.min(axis=0).tolist(), "max": co.max(axis=0).tolist()})
+            accessors.append({"bufferView": len(views) - 1, "componentType": 5123 if base < 65536 else 5125, "count": len(idx), "type": "SCALAR"})
+            nodes.append({"name": f"{lod.name}_{mat}", "mesh": len(meshes), "scale": [step] * 3})
+            meshes.append({"name": f"{lod.name}_{mat}", "primitives": [{
+                "attributes": {"POSITION": len(accessors) - 2}, "indices": len(accessors) - 1, "material": names.index(mat)}]})
+        print(f"  body {lod.name}: {total} triangles")
+    points, index = helmet
+    packed = np.zeros((len(points), 6), "<u2")
+    packed[:, :3] = points[:, :3].astype("<i2").view("<u2")
+    packed[:, 4:] = points[:, 3:].astype("<u2")
+    for data, target, stride in ((packed.tobytes(), 34962, 12), (index.astype("<u2").tobytes(), 34963, None)):
+        while len(blob) % 4:
+            blob.append(0)
+        view = {"buffer": 0, "byteOffset": len(blob), "byteLength": len(data), "target": target}
+        if stride:
+            view["byteStride"] = stride
+        views.append(view)
+        blob += data
+    low, high = points[:, :3].min(axis=0), points[:, :3].max(axis=0)
+    accessors += [
+        {"bufferView": len(views) - 2, "componentType": 5122, "count": len(points), "type": "VEC3", "min": low.tolist(), "max": high.tolist()},
+        {"bufferView": len(views) - 2, "byteOffset": 8, "componentType": 5123, "normalized": True, "count": len(points), "type": "VEC2"},
+        {"bufferView": len(views) - 1, "componentType": 5123, "count": len(index), "type": "SCALAR"}]
+    nodes.append({"name": "helmet_far", "mesh": len(meshes), "scale": [step] * 3})
+    meshes.append({"name": "helmet_far", "primitives": [{
+        "attributes": {"POSITION": len(accessors) - 3, "TEXCOORD_0": len(accessors) - 2}, "indices": len(accessors) - 1, "material": 0}]})
+    print(f"  helmet far: {len(index) // 3} triangles")
+    while len(blob) % 4:
+        blob.append(0)
+    doc = {"asset": {"version": "2.0"}, "extensionsUsed": ["KHR_mesh_quantization"], "extensionsRequired": ["KHR_mesh_quantization"],
+           "scene": 0, "scenes": [{"nodes": list(range(len(nodes)))}], "nodes": nodes, "meshes": meshes,
+           "materials": [{"name": n} for n in names], "accessors": accessors, "bufferViews": views, "buffers": [{"byteLength": len(blob)}]}
+    text = json.dumps(doc, separators=(",", ":")).encode()
+    text += b" " * (-len(text) % 4)
+    OUT_GLB.write_bytes(struct.pack("<III", 0x46546C67, 2, 28 + len(text) + len(blob)) + struct.pack("<II", len(text), 0x4E4F534A) + text
+                        + struct.pack("<II", len(blob), 0x004E4942) + bytes(blob))
+    print(f"Wrote {OUT_GLB.name}: {OUT_GLB.stat().st_size} bytes")
+
+
+def print_parts():
+    for coll in ("Body_near", "Body_far", "Rear_near"):
+        table = defaultdict(int)
+        for mat, parts in triangles(coll).items():
+            for name, _, tri in parts:
+                table[name.split("_")[0] + "_" + name.split("_")[1]] += len(tri)
+        print(coll, ", ".join(f"{k} {v}" for k, v in sorted(table.items(), key=lambda q: -q[1])))
+
+
+def preview(folder, lod="near"):
+    """Plain studio pictures, to judge the shapes without the game."""
     scene = bpy.context.scene
-    scene.render.engine = "CYCLES"
-    scene.cycles.device = "CPU"
-    scene.cycles.samples = 20
-    scene.cycles.use_denoising = False
-    scene.render.resolution_x = 1280
-    scene.render.resolution_y = 720
-    scene.view_settings.view_transform = "AgX"
-
-    world = bpy.data.worlds.new("Studio")
-    scene.world = world
-    bg = world.node_tree.nodes.get("Background")
-    bg.inputs[0].default_value = (0.04, 0.05, 0.07, 1.0)
-    bg.inputs[1].default_value = 0.8
-
-    for name, loc, energy, sz, col in (
-        ("Key", (4.5, -5.0, 4.0), 1800, 3.0, (1.0, 0.94, 0.86)),
-        ("Rim", (-4.5, 4.8, 3.2), 1400, 2.5, (0.78, 0.92, 1.0)),
-        ("Fill", (-3.5, -4.0, 2.5), 500, 4.0, (0.9, 0.94, 1.0)),
-    ):
-        ld = bpy.data.lights.new(name, type="AREA")
-        ld.energy, ld.size, ld.color = energy, sz, col
-        lo = bpy.data.objects.new(name, ld)
-        lo.location = loc
-        lo.rotation_euler = (Vector((0, 0, 0.25)) - Vector(loc)).to_track_quat("-Z", "Y").to_euler()
-        scene.collection.objects.link(lo)
-
-    cam_d = bpy.data.cameras.new("Cam")
-    cam_d.lens = 52
-    cam = bpy.data.objects.new("Cam", cam_d)
+    for name in ("Body_near", "Body_far"):
+        bpy.data.collections[name].hide_render = not name.endswith(lod)
+    for s in SIDES:
+        for z, r, w in ((1.62 - 0.32, 0.33, 0.31), (-1.30, 0.33, 0.36)):
+            bpy.ops.mesh.primitive_cylinder_add(vertices=64, radius=r, depth=w, location=to_bl((s * 0.84, -0.02, z)), rotation=(0, math.pi / 2, 0))
+            bpy.context.active_object.data.materials.append(bpy.data.materials["carbon_matte"])
+    scene.render.engine = "BLENDER_WORKBENCH"
+    shade = scene.display.shading
+    shade.light, shade.studio_light = "MATCAP", "basic_1.exr"
+    shade.background_type, shade.background_color = "VIEWPORT", (0.35, 0.38, 0.42)
+    shade.color_type = "MATERIAL"
+    shade.show_cavity, shade.cavity_type = True, "BOTH"
+    scene.display.render_aa = "16"
+    scene.view_settings.view_transform = "Standard"
+    scene.view_settings.exposure = 1.2
+    scene.render.resolution_x, scene.render.resolution_y = 1600, 900
+    cam = bpy.data.objects.new("Cam", bpy.data.cameras.new("Cam"))
     scene.collection.objects.link(cam)
     scene.camera = cam
-
-    for fname, loc, tgt in (
-        ("v2_01_front_3q.png", (3.6, -4.6, 1.45), (0.0, 0.15, 0.18)),
-        ("v2_02_rear_3q.png",  (3.6,  4.8, 1.55), (0.0, 0.05, 0.22)),
-        ("v2_03_side_prof.png", (5.8, 0.0, 0.72), (0.0, 0.0, 0.20)),
-    ):
-        cam.location = loc
-        cam.rotation_euler = (Vector(tgt) - Vector(loc)).to_track_quat("-Z", "Y").to_euler()
-        scene.render.filepath = str(out / fname)
+    views = {
+        "front34": ((3.2, 0.90, 5.6), (0, 0.1, 0.6), 32), "fwing": ((1.5, 0.45, 4.1), (0.2, 0.0, 2.2), 34), "nose": ((1.3, 0.65, 3.7), (0.05, 0.05, 1.9), 30),
+        "pod": ((2.6, 0.75, 1.0), (0.4, 0.15, -0.5), 32), "podIn": ((1.5, 0.42, 2.0), (0.45, 0.08, 0.4), 30), "floor": ((2.4, 0.05, -0.1), (0.4, -0.05, -0.1), 38),
+        "engine": ((-1.4, 1.35, -2.6), (0, 0.35, -1.0), 34), "rwing": ((-1.6, 1.05, -4.6), (0, 0.45, -1.9), 28), "top": ((0.01, 8.7, 0.2), (0, 0, 0.2), 36),
+        "side": ((8.5, 0.7, 0.0), (0, 0.2, 0.0), 36), "under": ((2.2, -0.6, 3.4), (0.2, 0.0, 1.0), 40)}
+    for name, (eye, at, fov) in views.items():
+        cam.data.sensor_fit, cam.data.angle = "VERTICAL", math.radians(fov)
+        cam.location = to_bl(eye)
+        cam.rotation_euler = (to_bl(at) - to_bl(eye)).to_track_quat("-Z", "Y").to_euler()
+        scene.render.filepath = str(Path(folder) / f"{lod}_{name}.png")
         bpy.ops.render.render(write_still=True)
 
 
 def main():
+    global level
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.context.preferences.filepaths.save_version = 0
-    build_materials()
-    build_front_and_monocoque()
-    build_rear_wing_2025()
-    bpy.ops.wm.save_as_mainfile(filepath=str(OUT_HERO_BLEND), compress=True)
-    bake_rear_aero_js()
-    export_hero_body_glb()
-    if "--render" in sys.argv:
-        idx = sys.argv.index("--render")
-        render_studio_previews(sys.argv[idx + 1] if idx + 1 < len(sys.argv) else str(HERE / "renders"))
+    for name, hexcode in COLOURS.items():
+        mat = bpy.data.materials.new(name)
+        lin = [((int(hexcode[i:i + 2], 16) / 255 + 0.055) / 1.055) ** 2.4 for i in (0, 2, 4)]
+        mat.diffuse_color = (*lin, 1.0)
+    for level in (NEAR, FAR):
+        build_nose()
+        build_sidepods()
+        build_engine_cover()
+        build_front_wing()
+        build_floor()
+        build_running_gear()
+    level = NEAR
+    build_rear_wing()
+    print_parts()
+    write_rear_js()
+    write_glb(build_far_helmet())
+    # The scene alone: a whole session would also hold the folders of the computer it ran on.
+    bpy.data.libraries.write(str(OUT_BLEND), {bpy.context.scene}, compress=True)
+    args = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+    if "--preview" in args:
+        folder = args[args.index("--preview") + 1]
+        preview(folder)
+        preview(folder, "far")
 
 
 if __name__ == "__main__":

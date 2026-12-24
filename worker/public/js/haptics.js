@@ -13,10 +13,100 @@ const fade = (x, lo, hi) => {
   return a * a * (3 - 2 * a);
 };
 
+// Who can play a short signal right now. The phone is set by touch-controls.js
+// ({ buzz(ms, nowMs) }), pad and wheel by the objects that own their motors.
+export const receivers = { phone: null, pad: null, wheel: null };
+export const usePhone = (p) => { receivers.phone = p; };
+
+// Short signals for the hands. Each has its own rhythm, so that a driver knows
+// without looking which one it was: motors, length of a beat, beats, and the
+// shortest time before the same one may come again.
+const SIGNALS = Object.freeze({
+  lock: { strong: 0.52, weak: 0.18, ms: 55, beats: 1, phone: 22, gapMs: 700 },
+  wing: { strong: 0, weak: 0.42, ms: 50, beats: 1, phone: 12, gapMs: 400 },
+  empty: { strong: 0, weak: 0.36, ms: 50, beats: 2, phone: 12, gapMs: 3000 },
+  limit: { strong: 0.48, weak: 0.3, ms: 90, beats: 2, phone: 40, gapMs: 1500 },
+});
+const SIGNAL_PAUSE_MS = 70;
+const signalAt = { lock: -Infinity, wing: -Infinity, empty: -Infinity, limit: -Infinity };
+
+/** Play "lock", "wing", "empty" or "limit" on whatever the driver holds. */
+export function signal(name, nowMs = performance.now()) {
+  const s = SIGNALS[name];
+  if (!s || (nowMs >= signalAt[name] && nowMs - signalAt[name] < s.gapMs)) return false;
+  signalAt[name] = nowMs;
+  receivers.pad?.signal(name);
+  receivers.wheel?.signal(name);
+  receivers.phone?.buzz(s.phone, nowMs);
+  return true;
+}
+
+// Compression speed of a wheel (m/s) that only kerbs and bad landings reach.
+const KERB_SPEED = 0.6;
+
+/** Watches the car once per physics tick and gives the signals: a front wheel
+ *  stops turning under the brakes, the wing has opened, the battery is empty.
+ *  A phone has no motor that could follow the road, so it also gets a tick for
+ *  a kerb. The track limits are known to the game only: signal("limit"). */
+export class CarSignals {
+  constructor() {
+    this.comp = new Float32Array(4);
+    this.reset();
+  }
+
+  reset() {
+    this.tick = -1;
+    this.locked = this.open = this.charged = false;
+  }
+
+  step(state, sim, brake, nowMs) {
+    const w = state?.wheels;
+    if (!w || w.length < 4 || !(state.tick > 0)) return this.reset();
+    const next = state.tick === this.tick + 1;
+    this.tick = state.tick;
+    const energy = sim?.energy?.() ?? 0, open = (sim?.drsOpen?.() ?? 0) > 0.5;
+    let kerb = 0;
+    for (let i = 0; i < 4; ++i) {
+      const c = finite(w[i].compression);
+      if (next) kerb = Math.max(kerb, Math.abs(c - this.comp[i]) * 400);
+      this.comp[i] = c;
+    }
+    const slip = Math.min(finite(w[0].slipRatio), finite(w[1].slipRatio));
+    if (!next) {
+      // First tick after a start or a jump: learn the state, stay silent.
+      this.locked = slip < -0.3;
+      this.open = open;
+      this.charged = energy > 0.12;
+      return;
+    }
+    if (kerb > KERB_SPEED && state.speed > 8) receivers.phone?.buzz(14, nowMs);
+    if (slip < -0.3 && brake > 0.3 && state.speed > 8) {
+      if (!this.locked) signal("lock", nowMs);
+      this.locked = true;
+    } else if (slip > -0.12) this.locked = false;
+    if (open && !this.open) signal("wing", nowMs);
+    this.open = open;
+    if (energy > 0.12) this.charged = true;
+    else if (this.charged && energy < 0.02) {
+      this.charged = false;
+      signal("empty", nowMs);
+    }
+  }
+}
+
 const UPDATE_MS = 16;
 const PULSE_MS = 44;
 const PEAK_ANGLE = 0.136;
 const PEAK_RATIO = 0.12;
+// Wheel loads of the AR-01 at rest (front, rear). A tyre counts as standing on
+// the road from there on, so a slide in a slow corner is felt in full.
+const REST_LOAD_F = 1660;
+const REST_LOAD_R = 2264;
+const REST_COMP_F = 0.036;
+const REST_COMP_R = 0.0445;
+// The springs reach their stops in the last 3 cm of travel.
+const STOP_FROM = 0.115;
+const STOP_RANGE = 0.03;
 
 // Sony DualSense (054c:0ce6) & DualSense Edge (054c:0df2) WebHID constants
 const SONY_VID = 0x054c;
@@ -106,6 +196,9 @@ export class GamepadHaptics {
     this._pulseTimerSec = 0;
     this._pulseDurationSec = 0;
     this._pendingPulse = false;
+    this._cue = null;
+    this._cueSec = 0;
+    receivers.pad = this;
     // Zero-allocation 400 Hz peak-hold subtick accumulator (drained once per display frame in update())
     this._subPeakBumpL = 0;
     this._subPeakBumpR = 0;
@@ -136,7 +229,7 @@ export class GamepadHaptics {
 
   /**
    * 400 Hz zero-allocation peak-hold accumulator called per physics subtick so high-speed
-   * FIA sawtooth kerbs (> 30 Hz), transient slip spikes, shift impulses, and bumpstop hits
+   * Sawtooth kerbs (> 30 Hz), transient slip spikes, shift impulses, and bumpstop hits
    * never alias at 60 Hz display rates. Drained automatically once per frame inside update().
    */
   accumulateSubtick(dCompL, dCompR, slipMax = 0, shiftPulse = 0, bumpstop = 0) {
@@ -156,7 +249,17 @@ export class GamepadHaptics {
   impact(severity) {
     if (!Number.isFinite(severity) || severity <= 0) return;
     this.impactEnv = Math.max(this.impactEnv, clamp(severity * 0.85));
+    receivers.phone?.buzz(60);
     this._pendingImpact = true;
+  }
+
+  /** One of the short signals above. A stronger one is not cut off by a weaker one. */
+  signal(name) {
+    const s = SIGNALS[name];
+    if (!s || (this._cue && this._cue.strong > s.strong)) return;
+    this._cue = s;
+    this._cueSec = 0;
+    this._pendingPulse = true;
   }
 
   /** Trigger a zero-alloc timed discrete haptic pulse (lights-out thud, 5-light heartbeat, pit limiter click, wheel-gun/jack). */
@@ -198,6 +301,7 @@ export class GamepadHaptics {
     this._pulseTimerSec = 0;
     this._pulseDurationSec = 0;
     this._pendingPulse = false;
+    this._cue = null;
     this._subPeakBumpL = 0;
     this._subPeakBumpR = 0;
     this._subPeakSlip = 0;
@@ -276,8 +380,9 @@ export class GamepadHaptics {
     const userGain = intensity === undefined ? this.intensity : clamp(finite(intensity, 1), 0, 1);
     const gridRpmVal = Math.max(0, finite(gridRpm, 0));
     const allowGridRev = !disabled && gridRpmVal > 500;
-    const hasActivePulse = !disabled && (this._pulseTimerSec > 0 || this._pendingPulse);
+    const hasActivePulse = !disabled && (this._pulseTimerSec > 0 || this._pendingPulse || this._cue);
     const hasWheels = Boolean(state?.wheels && state.wheels.length >= 4);
+    if (disabled) this._cue = null;
     if (disabled || userGain <= 0.001 || (idle && !allowGridRev && !hasActivePulse) || (!hasWheels && !hasActivePulse)) {
       if (this.activePad || this.activeStrong > 0 || this.activeWeak > 0 ||
           this.activeLeftTrigger > 0 || this.activeRightTrigger > 0) this.stop();
@@ -350,15 +455,15 @@ export class GamepadHaptics {
         } else if (compRate > peakBumpR) {
           peakBumpR = compRate;
         }
-        if (comp > 0.215) {
-          const bs = clamp((comp - 0.215) / 0.035);
+        if (comp > STOP_FROM) {
+          const bs = clamp((comp - STOP_FROM) / STOP_RANGE);
           if (bs > compBumpstop) compBumpstop = bs;
         }
 
         const exactLoad = hasExactLoads ? tireLoads[i] : NaN;
         const load = Number.isFinite(exactLoad)
-          ? clamp(exactLoad / (i < 2 ? 3000 : 3600), 0, 1.35)
-          : clamp(comp / (i < 2 ? 0.046 : 0.057), 0, 1.2);
+          ? clamp(exactLoad / (i < 2 ? REST_LOAD_F : REST_LOAD_R), 0, 1.35)
+          : clamp(comp / (i < 2 ? REST_COMP_F : REST_COMP_R), 0, 1.2);
         if (load > 0.08) {
           const lat = Math.abs(finite(w.slipAngle)) / PEAK_ANGLE;
           const sr = finite(w.slipRatio);
@@ -445,6 +550,16 @@ export class GamepadHaptics {
         this._pulseWeak = 0;
         this._pulseDurationSec = 0;
       }
+    }
+
+    if (this._cue) {
+      const cue = this._cue, beat = (cue.ms + SIGNAL_PAUSE_MS) / 1000;
+      if (this._cueSec % beat < cue.ms / 1000) {
+        pulseStrong = Math.max(pulseStrong, cue.strong);
+        pulseWeak = Math.max(pulseWeak, cue.weak);
+      }
+      this._cueSec += dt;
+      if (this._cueSec >= beat * cue.beats) this._cue = null;
     }
 
     const act = pad.vibrationActuator;
@@ -629,7 +744,9 @@ export class GamepadHaptics {
     this._pendingImpact = false;
     this._pendingPulse = false;
     if (strong < 0.015 && weak < 0.015 && leftTrigger < 0.015 && rightTrigger < 0.015) {
-      if (this.activeStrong > 0 || this.activeWeak > 0 ||
+      // Between two beats of a signal the motors run out by themselves
+      if (this._cue) this.activeStrong = this.activeWeak = this.activeLeftTrigger = this.activeRightTrigger = 0;
+      else if (this.activeStrong > 0 || this.activeWeak > 0 ||
           this.activeLeftTrigger > 0 || this.activeRightTrigger > 0) this.stop();
       return;
     }
@@ -865,7 +982,7 @@ export class DualSenseHaptics {
       } else {
         // Mode 0x01: progressive hydraulic pedal stiffness scaling with speed & pressure
         lMode = 0x01;
-        const stiffness = clamp((0.24 + 0.32 * fade(spd, 8, 65) + 0.34 * brk) * gain, 0.10, 0.92);
+        const stiffness = clamp((0.24 + 0.32 * fade(spd, 8, 78) + 0.34 * brk) * gain, 0.10, 0.92);
         usb[21] = lMode;
         usb[22] = 0x20; // crisp initial free-play (~12.5%) before hydraulic bite
         usb[23] = Math.round(stiffness * 225);

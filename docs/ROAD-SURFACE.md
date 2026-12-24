@@ -56,7 +56,8 @@ sqrtf (sinf for the kerb: implement via b3ComputeCosSin on wrapped phase).
 
 - **Track conduction**: contact adds `h_track·(T_surf − T_track)·dt` cooling
   (T_track = 30 °C, h_track = 0.02/s, only while in contact) — surface sheds
-  heat into the asphalt it touches, not just the air.
+  heat into the asphalt it touches, not just the air. Today's rate is 0.022/s,
+  see [Tire model §2](TIRE-MODEL.md#2-thermal-layer).
 - **Lockup flash-heat sanity**: with a locked wheel at 30 m/s (σx → −1, full
   slide) friction power all lands on the surface node: verify in the new test
   that 1 s of lockup at Fz0 raises T_surf by > 20 °C and that it decays with a
@@ -137,6 +138,14 @@ byte-identical smoke hash and a bit-exact pre-change query capture in
 tests/test_track_v2.c.
 
 
+## 6b. Where a wheel is
+
+`sim_tire_surface(wheel)` tells what each wheel runs over: 0 road, 1 kerb, 2
+anything beyond. The kernel measures how far each wheel is outside the road edge
+plus the 1.1 m kerb band. When all four are outside for more than 0.25 s the
+[track limits](CONTRACTS.md#13-status-bits) count an excursion. The pit lane is
+exempt.
+
 ## 7. Wet practice
 
 The practice host sets a fixed wetness after loading the track. The
@@ -179,6 +188,6 @@ drainage, tread evacuation or a hydrodynamic lift force.
 
 The native `tire_dynamics` test accelerates from rest on a level 9 km
 radius circle, then applies full brake from 20 m/s to 0.5 m/s. Measured
-distances on this synthetic fixture were 21.08 m dry, 24.08 m at half
-wetness and 27.99 m fully wet. Launch and braking both use the selected
+distances on this synthetic fixture were 17.42 m dry, 19.85 m at half
+wetness and 22.70 m fully wet. Launch and braking both use the selected
 condition, so position and tire temperature at brake onset also vary.

@@ -755,6 +755,8 @@ def resample(p, spacing, s_from=0.0):
 
 
 # ---------------------------------------------------------------- 6. speed model
+# A fixed yardstick, not the car of today: every layout rule is tuned to these numbers
+# (1350 kg, the gears and engine below), and a new value would change every circuit.
 _RAT = (9.8, 7.9, 6.06, 4.77, 3.75, 2.95)
 _RPM = (1000, 2500, 4200, 5600, 6600, 7350, 7550); _TRQ = (285, 345, 360, 342, 312, 275, 110)
 _v = np.arange(0, 100, .25); _F = np.zeros_like(_v)
@@ -771,7 +773,7 @@ def heading_rate(p, ds):
 
 
 def speeds(k, ds):
-    """Quasi-steady-state pass with AR-01 constants (vehicle.c). Returns v, brake flag, lap s."""
+    """Quasi-steady-state pass of the yardstick car. Returns v, brake flag, lap s."""
     ak = np.maximum(np.abs(k), 1 / 2500.)
     den = 1350 * ak - 1.18 * 2.5
     lim = np.minimum(np.where(den > 1e-6, np.sqrt(1.18 * 1350 * 9.81 / np.maximum(den, 1e-6)), 80.), 80.)
@@ -876,7 +878,7 @@ def _start(p, sec, L):
     return p, sec, after, run, first, sec[m]["s1"] - first
 
 
-LAP_MAX = 109.      # the guide car needs about 1.2 times this, and the referee stops a lap at 180 s
+LAP_MAX = 109.      # the guide car needs about 0.97 times this, and the referee stops a lap at 180 s
 
 
 def candidate(rng, C, taste):

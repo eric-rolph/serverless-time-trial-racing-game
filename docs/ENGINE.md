@@ -28,7 +28,7 @@ Across the twelve run medians per build, median CPU time inside the render call 
 
 ## Frame target
 
-The controller uses asynchronous WebGL GPU queries. Five consecutive high filtered samples lower resolution. Recovery needs 24 low samples, with a settling period after each change. Scale levels are 100%, 92%, 84%, 76%, 68% and 60% per dimension relative to the driver's render scale. The HUD stays at browser resolution. Pausing restores the requested scale. CPU stalls and low monitor refresh rates alone should never reduce image quality.
+The controller uses asynchronous WebGL GPU queries. Five consecutive high filtered samples lower resolution. Recovery needs 24 low samples, with a settling period after each change. Scale levels are 100%, 92%, 84%, 76%, 68% and 60% per dimension relative to the driver's render scale. The HUD stays at browser resolution. Pausing restores the requested scale. The scale learned while driving is kept for this graphics card, window and target, and a restart begins with it. CPU stalls and low monitor refresh rates alone should never reduce image quality.
 
 In a separate wet replay at a 3840 × 2160 viewport, 140% render scale and a 165 fps target, the 3D buffer stepped from 5376 × 3024 to 4945 × 2782. Entering photo mode restored 5376 × 3024. This is one hardware check. The browser regression injects controlled timer samples to exercise both directions on fast machines.
 

@@ -298,7 +298,7 @@ int main( void )
 		CHECK( t_locked - w.t_surf > 5.0f, "flash heat sheds > 5 C within 5 s of release" );
 	}
 
-	// --- 5. TRK1 v2 laser-scanned micro-topography, FIA sawtooth kerbs & bumpy grass ---
+	// --- 5. TRK1 v2 laser-scanned micro-topography, sawtooth kerbs & bumpy grass ---
 	{
 		Road road_v2;
 		if ( road_load( &road_v2, flat, OVAL_S, 1 ) != 0 )
@@ -450,7 +450,7 @@ int main( void )
 				uint32_t hints[5] = { 10, 44, 64, 0, 128 };
 				probes[0] = b3MulAdd( flat[10].pos, 1.8f, side_of( &flat[10] ) );                   // asphalt micro-undulation
 				probes[1] = b3MulAdd( flat[44].pos, -1.2f, side_of( &flat[44] ) );                 // braking-zone washboard
-				probes[2] = b3MulAdd( flat[64].pos, 0.5f * OVAL_WIDTH + 0.55f, side_of( &flat[64] ) ); // FIA sawtooth kerb
+				probes[2] = b3MulAdd( flat[64].pos, 0.5f * OVAL_WIDTH + 0.55f, side_of( &flat[64] ) ); // Sawtooth kerb
 				probes[3] = b3MulAdd( flat[0].pos, 0.5f * OVAL_WIDTH + 3.0f, side_of( &flat[0] ) );    // bumpy grass shoulder
 				probes[4] = ( b3Vec3 ){ 14.0f, 0.0f, 8.0f };                                       // off-corridor bumpy grass
 
@@ -475,7 +475,7 @@ int main( void )
 				CHECK( max_err_deg < 0.55f, "v2 analytical normals match finite-difference surface gradients (<0.55 deg)" );
 			}
 
-			// 5f. Crisp FIA asymmetric sawtooth kerb (~0.42 m pitch, raised outer lip, perturbed normal)
+			// 5f. Crisp asymmetric sawtooth kerb (~0.42 m pitch, raised outer lip, perturbed normal)
 			{
 				b3Vec3 side = side_of( &flat[64] );
 				float h_min = 1.0e9f, h_max = -1.0e9f;
@@ -520,13 +520,13 @@ int main( void )
 				}
 				mean_in /= 21.0f;
 				mean_out /= 21.0f;
-				printf( "v2 FIA sawtooth kerb: h in [%.2f, %.2f] mm, peaks/2.52m=%d, slope(+%.3f / -%.3f), lip=%.2f mm\n",
+				printf( "v2 sawtooth kerb: h in [%.2f, %.2f] mm, peaks/2.52m=%d, slope(+%.3f / -%.3f), lip=%.2f mm\n",
 						(double)( h_min * 1000.0f ), (double)( h_max * 1000.0f ), peaks, (double)max_pos_slope,
 						(double)max_neg_slope, (double)( ( mean_out - mean_in ) * 1000.0f ) );
-				CHECK( peaks >= 5 && peaks <= 7, "v2 FIA kerb has ~0.42 m sawtooth pitch (5..7 peaks per 2.52 m)" );
-				CHECK( h_max - h_min > 0.017f && h_max < 0.036f, "v2 FIA kerb sweeps ~20 mm sawtooth + raised lip" );
-				CHECK( max_neg_slope > max_pos_slope * 1.6f, "v2 FIA kerb has asymmetric sawtooth (drop steeper than rise)" );
-				CHECK( mean_out - mean_in > 0.004f, "v2 FIA kerb includes a raised outer shoulder lip" );
+				CHECK( peaks >= 5 && peaks <= 7, "v2 kerb has ~0.42 m sawtooth pitch (5..7 peaks per 2.52 m)" );
+				CHECK( h_max - h_min > 0.017f && h_max < 0.036f, "v2 kerb sweeps ~20 mm sawtooth + raised lip" );
+				CHECK( max_neg_slope > max_pos_slope * 1.6f, "v2 kerb has asymmetric sawtooth (drop steeper than rise)" );
+				CHECK( mean_out - mean_in > 0.004f, "v2 kerb includes a raised outer shoulder lip" );
 			}
 
 			// 5g. Off-track bumpy grass undulations (±16..32 mm with perturbed normals)
@@ -554,7 +554,7 @@ int main( void )
 					   "v2 off-track grass normals tilt realistically across undulations" );
 			}
 
-			// 5h. 5-point finite contact-patch envelopment over v2 FIA sawtooth kerb ([C2])
+			// 5h. 5-point finite contact-patch envelopment over v2 sawtooth kerb ([C2])
 			{
 				b3Vec3 side = side_of( &flat[64] );
 				b3Vec3 up = { 0.0f, 1.0f, 0.0f };
@@ -610,7 +610,7 @@ int main( void )
 				CHECK( fabsf( mu_c - 1.000f ) < 1e-4f, "dry clean tarmac yields 1.000x grip" );
 				CHECK( fabsf( mu_m - 0.965f ) < 1e-4f, "dry outer marbles yield 0.965x grip" );
 				CHECK( fabsf( mu_p - 0.935f ) < 1e-4f && fabsf( mu_k - 0.935f ) < 1e-4f,
-					   "dry white paint & FIA kerb yield 0.935x grip" );
+					   "dry white paint & kerb yield 0.935x grip" );
 
 				float max_pool = 0.0f, dry_pool = 0.0f;
 				for ( uint32_t i = 0; i < OVAL_S; i += 4 )

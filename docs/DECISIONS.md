@@ -144,3 +144,72 @@ to "defeat server wall-clock bounds, real-time OS/frame jitter, neuromuscular ba
 keystroke biomechanics, cross-channel noise physics, and leaderboard fingerprint
 deduplication simultaneously" — at ~1.5 KB JSON overhead per submission, 0 extra KV
 writes on `/api/session`, and zero impact on 400 Hz physics determinism.
+
+## ADR-010 — Driving help shapes the inputs, never the physics
+
+**Context.** Traction control, anti-lock brakes and stability help make the car
+drivable with keys, a gamepad or a thumb. Inside the kernel they would be one more
+thing the referee has to know about each lap.
+
+**Decision.** The help runs in `input.js` before the inputs are rounded and
+recorded. The kernel and the lap file know nothing about it. The three steps
+(Easy, Normal, Pro) are stored for each kind of controller, and the step in use is
+sent along with the lap as information.
+
+**Consequences.** All steps share one leaderboard, and the referee replays exactly
+what the car was given. The help can change without a new kernel.
+
+## ADR-011 — A leaderboard belongs to one circuit, one kernel and one world layout
+
+**Context.** A lap only replays with the kernel it was driven on, and among the
+same solid objects. The hash of the track file and that of the kernel do not
+change when a barrier moves.
+
+**Decision.** The event key is made of the track hash, the kernel hash and
+`WORLD_LAYOUT_VERSION`. Page, Worker and `tools/validate_pending.mjs` read the
+version from the same file. Whoever changes the solid objects raises it once.
+
+**Consequences.** An update of the car or the world starts new standings. A page
+that was opened before the update gets the answer to reload, and no accusation.
+
+## ADR-012 — Medals come from the circuit, not from the fastest player
+
+**Context.** Targets taken from the first place moved whenever somebody was
+faster, and an empty leaderboard had none.
+
+**Decision.** When a circuit is published, a script drives one reference lap on
+the frozen kernel and three laps at 1.06, 1.15 and 1.30 times its time. They are
+gold, silver and bronze, and also ghosts for whoever has no lap yet.
+
+**Consequences.** The first visitor of a circuit has something to race. A new
+kernel needs new house laps. A circuit without them falls back to the leader's
+time.
+
+## ADR-013 — Finished circuits are kept without names
+
+**Context.** People ask to drive an earlier circuit again. Its leaderboard holds
+driver names that were given for three days of racing.
+
+**Decision.** The archive keeps the circuit, the final times, the medals, the house
+laps and the recordings of the three fastest laps. It keeps no driver names and no
+keys. Laps on a finished circuit are timed on the
+player's device and never ranked.
+
+**Consequences.** The referee still loads one circuit only. Nobody can look up
+who drove when.
+
+## ADR-014 — Three steps of picture detail, and Automatic
+
+**Context.** Lowering the resolution helps when the graphics card is the limit.
+On a slow processor it changes nothing, because the number of draw calls stays
+the same.
+
+**Decision.** Low, Medium and High change what is drawn: view distance, crowd,
+grass, shadows and reflections. Automatic compares the frame time at two
+resolutions, finds out which part of the computer is the limit, and changes the
+resolution or the step. The answer is stored for this graphics card and window
+size.
+
+**Consequences.** Nothing with a collider, no kerb, no braking board and no other
+car is ever left out on a lower step. Every step uses the shaders that were
+prepared while loading.

@@ -1,7 +1,7 @@
-// Anatomical Human Upper-Limb Skeleton, SkinnedMesh Arms, Sculpted FIA Gloves
+// Anatomical Human Upper-Limb Skeleton, SkinnedMesh Arms, Sculpted Gloves
 // & Collision-Constrained 2-Bone Analytical IK Solver for the Apex AR-01.
 //
-// Anthropometry (50th-percentile athletic adult racing driver, 1.76 m seated at ~32 deg F1 recline):
+// Anthropometry (50th-percentile athletic adult racing driver, 1.76 m seated at ~32 deg recline):
 //   - Clavicle (Sternoclavicular -> Acromion/Glenohumeral): biacromial half-width ~0.178 m
 //   - Humerus (Glenohumeral -> Olecranon Elbow): 0.316 m
 //   - Forearm (Olecranon -> Radiocarpal Wrist): 0.270 m
@@ -10,7 +10,7 @@
 //   - Radioulnar Pronation/Supination: distributed smoothly across 3 forearm bones
 //     (0% at elbow -> 36% twist1 at 0.38 -> 86% twist2 at 0.78 -> 100% wrist at 1.00) with
 //     bWrist weights restricted strictly to the final 3.5 cm wrist joint (f in [0.87, 1.00]).
-//   - Hand & Fingers: second-skin sculpted FIA glove with integrated metacarpal arch, slim 3-joint
+//   - Hand & Fingers: second-skin sculpted glove with integrated metacarpal arch, slim 3-joint
 //     opposable thumb clear of rotary thumbwheels, and raised articulated index shift-paddle finger.
 //   - Clearance Envelope: every frame, the rigid 2-bone IK circle solver enforces zero-collision
 //     clearance against the inner monocoque tub walls, BOTH 3D side switch consoles, reclined
@@ -76,7 +76,7 @@ const _pStart = new THREE.Vector3();
 const _pLand = new THREE.Vector3();
 const _pTmp = new THREE.Vector3();
 
-// 180-degree periodic Formula hand-over-hand re-grip phase boundaries (radians) with
+// 180-degree periodic hand-over-hand re-grip phase boundaries (radians) with
 // physical handle parity (halfTurn) and a 4-deg dual-grip confirmation dwell:
 //   [0, 98 deg]:    Both hands locked 100% onto true physical 9-and-3 suede handles.
 //   [98, 132 deg]:  Beat 1 — pulling hand releases, opens fingers/thumb, lifts 7.0 cm aft &
@@ -131,7 +131,7 @@ function evalRimSlide(physOut, startSign, gripX, gripY, cycleParity, t) {
   return physOut;
 }
 
-// Anatomical bone lengths (meters, 50th-percentile athletic F1 driver — NASA-STD-3000)
+// Anatomical bone lengths (meters, 50th-percentile athletic driver — NASA-STD-3000)
 export const HUMERUS_LEN = 0.316;
 export const FOREARM_LEN = 0.270;
 
@@ -435,14 +435,14 @@ function buildAnatomicalDigit(curve, specs) {
 }
 
 /**
- * Build a continuous, anatomically proportioned, athletic 3-layer FIA Nomex skinned
+ * Build a continuous, anatomically proportioned, athletic 3-layer aramid skinned
  * upper-limb geometry spanning bind-pose local +Z from a closed rounded deltoid cap
  * at z = -0.056 through a 7-ring LBS-cushioned elbow at z = HUMERUS_LEN to
- * z = HUMERUS_LEN + FOREARM_LEN + 0.012 (2-group multi-material dark FIA glove gauntlet).
+ * z = HUMERUS_LEN + FOREARM_LEN + 0.012 (2-group multi-material dark glove gauntlet).
  *
  * Geometry groups (2-material SkinnedMesh [sleeveMatSide, gauntletMatSide]):
  *   Group 0: closed deltoid cap + upper arm + 7-ring elbow + forearm sleeve (z <= L1 + L2 * 0.84)
- *   Group 1: +2.4 mm stepped overlapping FIA glove gauntlet (z >= L1 + L2 * 0.84)
+ *   Group 1: +2.4 mm stepped overlapping glove gauntlet (z >= L1 + L2 * 0.84)
  *
  * Right-handed UV convention on BOTH left & right arms (zero backwards text mirroring!):
  *   - u = 0.00 / 1.00 -> +X (car left: lateral-outer on Left arm, medial-inner on Right arm)
@@ -456,7 +456,7 @@ function buildSkinnedArmGeometry(sideSign) {
   const radialSegs = 28;
   const cols = radialSegs + 1;
 
-  // Athletic 3-layer FIA Nomex cross-sections:
+  // Athletic 3-layer aramid cross-sections:
   // [z, cx, cy, rx(radial-ulnar), ryTop(dorsal), ryBot(volar), nTop, nBot, vCoord, creaseAmp]
   const profile = [
     // Closed rounded proximal deltoid cap extending back to z = -0.056 (100% Bone 0 — tucked beneath harness pads!)
@@ -470,7 +470,7 @@ function buildSkinnedArmGeometry(sideSign) {
     [L1 * 0.36,      0,  0.002, 0.049, 0.052, 0.046, 2.3, 2.3, 0.22, 0.5],
     [L1 * 0.58,      0,  0.001, 0.046, 0.048, 0.044, 2.3, 2.4, 0.32, 0.6],
     // 7-ring LBS elbow cushion across L1 + [-0.048, -0.032, -0.016, 0.000, +0.016, +0.032, +0.048]
-    // with +5% olecranon volume cushion at z = L1 (cy = -0.002, ryBot = 0.0432) for round Nomex flexion!
+    // with +5% olecranon volume cushion at z = L1 (cy = -0.002, ryBot = 0.0432) for round aramid flexion!
     [L1 - 0.048,     0,  0.0000, 0.0422, 0.0428, 0.0416, 2.3, 2.4, 0.42, 0.7],
     [L1 - 0.032,     0, -0.0005, 0.0414, 0.0415, 0.0420, 2.3, 2.4, 0.45, 0.8],
     [L1 - 0.016,     0, -0.0012, 0.0408, 0.0404, 0.0426, 2.2, 2.4, 0.475, 0.8],
@@ -478,20 +478,25 @@ function buildSkinnedArmGeometry(sideSign) {
     [L1 + 0.016,     0, -0.0012, 0.0408, 0.0405, 0.0424, 2.2, 2.4, 0.525, 0.8],
     [L1 + 0.032,     0, -0.0004, 0.0412, 0.0414, 0.0412, 2.3, 2.4, 0.55, 0.7],
     [L1 + 0.048,     0,  0.0010, 0.0415, 0.0420, 0.0398, 2.4, 2.5, 0.58, 0.7],
-    // Muscular brachioradialis proximal forearm tapering smoothly into tailored Nomex sleeve
+    // Muscular brachioradialis proximal forearm tapering smoothly into tailored aramid sleeve
     [L1 + L2 * 0.32, 0,  0.002, 0.0392, 0.0400, 0.0368, 2.4, 2.5, 0.64, 0.7],
     [L1 + L2 * 0.48, 0,  0.001, 0.0358, 0.0366, 0.0338, 2.4, 2.5, 0.70, 0.8],
     [L1 + L2 * 0.64, 0,  0.001, 0.0322, 0.0334, 0.0312, 2.5, 2.5, 0.76, 0.9],
     [L1 + L2 * 0.75, 0,  0.000, 0.0296, 0.0312, 0.0294, 2.5, 2.5, 0.80, 1.0],
     [L1 + L2 * 0.84, 0,  0.000, 0.0280, 0.0300, 0.0284, 2.6, 2.6, 0.84, 0.7], // sleeveEndIdx (Group 0 -> Group 1!)
-    // Group 1: Dark charcoal FIA glove gauntlet stepping +2.4 mm OUTWARD OVER the Nomex sleeve!
+    // Group 1: Dark charcoal glove gauntlet stepping +2.4 mm OUTWARD OVER the aramid sleeve!
     [L1 + L2 * 0.86, 0,  0.000, 0.0304, 0.0324, 0.0308, 2.7, 2.7, 0.86, 0.3], // crisp flared gauntlet lip
     [L1 + L2 * 0.91, 0,  0.000, 0.0272, 0.0304, 0.0292, 2.7, 2.7, 0.91, 0.2], // elastic ribbed wrist cinch
     [L1 + L2 * 0.96, 0,  0.000, 0.0218, 0.0284, 0.0274, 2.7, 2.7, 0.96, 0.1], // radiocarpal crease
     [L1 + L2 + 0.000,0,  0.000, 0.0185, 0.0270, 0.0260, 2.7, 2.7, 0.985, 0.0], // wrist pivot bridge
     [L1 + L2 + 0.012,0,  0.000, 0.0164, 0.0262, 0.0252, 2.8, 2.8, 1.00, 0.0], // tapers seamlessly into handBack heel!
   ];
-  const sleeveEndIdx = 19; // z = L1 + L2 * 0.84
+  // Twice as many rings at the elbow, where the sleeve folds.
+  for (let i = profile.length - 1; i > 0; i--) {
+    const a = profile[i - 1], b = profile[i];
+    if (a[0] >= L1 - 0.049 && b[0] <= L1 + 0.049) profile.splice(i, 0, a.map((v, k) => (v + b[k]) / 2));
+  }
+  const sleeveEndIdx = profile.findIndex((p) => p[8] === 0.84);
 
   const nSt = profile.length;
   const pos = [];
@@ -553,7 +558,7 @@ function buildSkinnedArmGeometry(sideSign) {
   for (let st = 0; st < nSt; st++) {
     const [z, cx, cy, rx, ryTop, ryBot, nTop, nBot, vCoord, creaseAmp] = profile[st];
     const [i0, i1, i2, i3, w0, w1, w2, w3] = computeWeights(z);
-    // Monotonic UV mapping: 0.02 (deltoid cap) -> ~0.51 (elbow) -> 0.86..1.00 (dark FIA gauntlet & patch)
+    // Monotonic UV mapping: 0.02 (deltoid cap) -> ~0.51 (elbow) -> 0.86..1.00 (dark gauntlet & patch)
     const texV = 0.02 + vCoord * 0.98;
 
     for (let r = 0; r <= radialSegs; r++) {
@@ -567,7 +572,7 @@ function buildSkinnedArmGeometry(sideSign) {
       let lx = Math.sign(ca) * Math.pow(Math.abs(ca), p) * rx;
       let ly = Math.sign(sa) * Math.pow(Math.abs(sa), p) * ry;
 
-      // Sleek anatomical Nomex cloth drape creases (+/-1.4 mm max — zero puffy caterpillar rings!)
+      // Sleek anatomical aramid cloth drape creases (+/-1.4 mm max — zero puffy caterpillar rings!)
       if (creaseAmp > 0) {
         const ripple =
           (Math.sin(z * 48.0 + aU * 2.0 + seedPhase) * 0.00075
@@ -588,7 +593,7 @@ function buildSkinnedArmGeometry(sideSign) {
     }
   }
 
-  // Group 0 (materialIndex 0 = Nomex suit sleeve): proximal closed deltoid cap + stations 0..sleeveEndIdx
+  // Group 0 (materialIndex 0 = aramid suit sleeve): proximal closed deltoid cap + stations 0..sleeveEndIdx
   const capCenterIdx = pos.length / 3;
   pos.push(0, -0.003, -0.058);
   uvs.push(0.5, 0.01);
@@ -610,7 +615,7 @@ function buildSkinnedArmGeometry(sideSign) {
   }
   const sleeveIdxCount = idx.length;
 
-  // Group 1 (materialIndex 1 = FIA glove gauntlet): stepped +2.4 mm cuff through seamless hand heel
+  // Group 1 (materialIndex 1 = glove gauntlet): stepped +2.4 mm cuff through seamless hand heel
   for (let st = sleeveEndIdx; st < nSt - 1; st++) {
     const rA = st * cols;
     const rB = (st + 1) * cols;
@@ -638,7 +643,7 @@ function buildSkinnedArmGeometry(sideSign) {
 }
 
 /**
- * Build second-skin sculpted anatomical FIA gloved hand + subtle external-seam piping +
+ * Build second-skin sculpted anatomical gloved hand + subtle external-seam piping +
  * articulated 3-joint opposable thumb + articulated 3 lower grip fingers + raised articulated
  * index shift-paddle finger inside a movable `handPivot` Group centered at the palm grip origin.
  *
@@ -747,7 +752,7 @@ function buildSculptedGloveHand({
   // 4. Four staggered 3-phalanx fingers:
   //    - Index finger: independent `shiftFingerPivot` (paddle shift pull + re-grip unclamp)
   //    - Middle, Ring & Pinky: articulated `gripFingersPivot` around MCP knuckle ridge so fingers
-  //      visibly release & open off the Alcantara handle whenever the hand lifts during re-grip!
+  //      visibly release & open off the suede handle whenever the hand lifts during re-grip!
   const fingerSpecs = [
     [ 0.031,  0.002, 0.0088, 0.0080, 0.0072, 0.0064, 0.021, 0.036], // Index (raised & poised at carbon paddle z~+0.024)
     [ 0.010,  0.004, 0.0094, 0.0086, 0.0076, 0.0068, 0.025, 0.038], // Middle (longest & deepest wrap)
@@ -809,7 +814,7 @@ function buildSculptedGloveHand({
   gripFingersPivot.position.set(gripPivotX, gripPivotY, gripPivotZ);
   gripFingersPivot.add(new THREE.Mesh(mergeGeos(fingerGeos), fabricMat));
 
-  // 5. Fine tailored FIA external-seam dorsal thread piping
+  // 5. Fine tailored external-seam dorsal thread piping
   const dorsalSeamCurve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(s * (wRelX + 0.011), wRelY + 0.017, wRelZ + 0.004),
     new THREE.Vector3(s * 0.020, 0.018, -0.022),
@@ -818,7 +823,7 @@ function buildSculptedGloveHand({
   ]);
   const dorsalSeamGeo = new THREE.TubeGeometry(dorsalSeamCurve, 14, 0.0007, 5, false);
 
-  // 6. Slim conformal molded 3K matte-carbon FIA dorsal knuckle guard seated flush on the MCP ridge
+  // 6. Slim conformal molded 3K matte-carbon dorsal knuckle guard seated flush on the MCP ridge
   const dorsalGuardPlate = buildAnatomicalLoft([
     { z: 0.000, cx: s * 0.0205, cy: 0.002, rx: 0.0036, ryTop: 0.025, ryBot: 0.023, nTop: 2.8, nBot: 2.8, roll: dorsalRoll },
     { z: -0.012, cx: s * 0.0215, cy: -0.002, rx: 0.0036, ryTop: 0.023, ryBot: 0.021, nTop: 2.8, nBot: 2.8, roll: dorsalRoll * 0.94 },
@@ -850,7 +855,7 @@ function buildSculptedGloveHand({
 
 /**
  * Create the complete anatomical human upper-limb skeletal rig (Left & Right) +
- * sculpted FIA gloved hands + rigid 2-bone IK + humeral axial rotation +
+ * sculpted gloved hands + rigid 2-bone IK + humeral axial rotation +
  * 2-arm crossover clearance + distributed radioulnar pronation/supination solver.
  */
 export function createAnatomicalDriverRig({
@@ -980,6 +985,8 @@ export function createAnatomicalDriverRig({
       s,
       side,
       skinnedArm,
+      // Shared with the sleeve's shader: folds follow the bend of the elbow.
+      sleeveBend: sideSleeveMat?.userData?.sleeveBend ?? null,
       skeleton,
       bUpper,
       bFore,
@@ -1254,7 +1261,7 @@ export function createAnatomicalDriverRig({
   const wristRelZ = wristLocalZ - gripZ;
 
   /**
-   * Compute authentic Formula hand-over-hand re-grip pose in `wheelRig` space with true physical
+   * Compute authentic hand-over-hand re-grip pose in `wheelRig` space with true physical
    * butterfly-wheel handle parity across upright (0/360 deg) and inverted (180 deg) half-turns.
    * Writes position to `rig.handPosWheel` and scalar lift/fingerOpen/handRoll/phase on `rig` (zero allocs!).
    */
@@ -1272,7 +1279,7 @@ export function createAnatomicalDriverRig({
 
     const turnDir = signedRimAngle >= 0 ? 1 : -1;
     // Track exact half-turn index & parity so both upright (0/360 deg) AND inverted (180 deg)
-    // sculpted black Alcantara handles at physical (±gripX, gripY = -0.022) are gripped dead-center!
+    // sculpted black suede handles at physical (±gripX, gripY = -0.022) are gripped dead-center!
     const halfTurn = Math.floor(absAng / Math.PI);
     const phi = absAng - halfTurn * Math.PI;
     const cycleParity = (halfTurn & 1) === 0 ? 1 : -1;
@@ -1286,12 +1293,12 @@ export function createAnatomicalDriverRig({
 
     if (isPullHand) {
       // PULLING HAND (Left hand on Left turn; Right hand on Right turn):
-      //   [0, 98 deg]:    Planted dead-center on its physical Alcantara suede handle
+      //   [0, 98 deg]:    Planted dead-center on its physical suede handle
       //   [98, 132 deg]:  Beat 1 — opens fingers/thumb, lifts 7.0 cm aft & outboard out of shadow
       //                   with unmistakable daylight outside the rim, and catches the real incoming
-      //                   opposite Alcantara suede handle!
+      //                   opposite suede handle!
       //   [132, 180 deg]: Planted firmly on the real incoming suede handle all the way into 180 deg!
-      // On even half-turns, land squarely in the clean middle of the Alcantara suede bar (-0.006, only
+      // On even half-turns, land squarely in the clean middle of the suede bar (-0.006, only
       // 1.6 cm from gripY = -0.022), clear of both upper buttons and the pushing hand on the 12:00 arch,
       // settling seamlessly onto exact gripY (-0.022) by 155 deg.
       const landPhysY = cycleParity > 0 ? -0.006 : gripY;
@@ -1341,7 +1348,7 @@ export function createAnatomicalDriverRig({
       //                   real suede handle is wide open for the pulling hand at 132 deg — 4 deg dual-grip!).
       //   [136, 175 deg]: Beat 2 — opens fingers/thumb, lifts 7.2 cm aft & high over upper-outer quadrant
       //                   well clear of rotary dials/OLED, descending outboard onto opposite suede handle!
-      //   [175, 180 deg]: Locked solidly onto the real opposite physical Alcantara suede handle!
+      //   [175, 180 deg]: Locked solidly onto the real opposite physical suede handle!
       const rollPushEnd = -turnDir * (PHI_PUSH_RELEASE * 0.84);
       const remAtEnd = Math.PI - PHI_PUSH_END;
       const rollCatchEnd = -turnDir * (remAtEnd * 0.90);
@@ -1392,7 +1399,7 @@ export function createAnatomicalDriverRig({
   }
 
   /**
-   * Solve real-time Formula hand-over-hand re-grip + articulated finger unclamp +
+   * Solve real-time hand-over-hand re-grip + articulated finger unclamp +
    * collision-constrained 2-bone analytical IK + forward-only clavicle protraction +
    * 2-arm crossover separation + unfrozen humeral axial rotation + distributed
    * radioulnar pronation/supination + live biomechanical telemetry (zero allocs!).
@@ -1449,7 +1456,7 @@ export function createAnatomicalDriverRig({
       const rig = arms[i];
       const { s, shoulderBase, handPivot, gripFingersPivot, thumbPivot, shiftFingerPivot } = rig;
 
-      // 1a. Solve Formula hand position, roll, lift & finger unclamp in wheelRig space
+      // 1a. Solve hand position, roll, lift & finger unclamp in wheelRig space
       solveHandWheelPose(rig, signedRimAngle);
 
       // 1b. Ergonomic hand orientation in wheelRig space (0.000 deg change at 0 deg!):
@@ -1677,6 +1684,11 @@ export function createAnatomicalDriverRig({
       _axisY.crossVectors(_axisZ, _axisX).normalize();
       _basis.makeBasis(_axisX, _axisY, _axisZ);
       _upperQuat.setFromRotationMatrix(_basis);
+      if (rig.sleeveBend) {
+        const bx = _foreDir.dot(_axisX), by = _foreDir.dot(_axisY), across = Math.hypot(bx, by);
+        const k = across > 1e-4 ? Math.atan2(across, _foreDir.dot(_axisZ)) / across : 0;
+        rig.sleeveBend.set(bx * k, by * k, HUMERUS_LEN);
+      }
 
       // Forearm base orientation (+Z from elbow -> wrist, 0.00 deg axial twist across elbow hinge!)
       _axisY.addScaledVector(_foreDir, -_axisY.dot(_foreDir));

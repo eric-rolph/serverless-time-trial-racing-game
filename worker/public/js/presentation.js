@@ -20,8 +20,8 @@ export function gridState(sim) {
 
 // A longer lens keeps the nose and the rear axle in proportion. The orbit
 // runs in chassis coordinates so it also works on tracks facing north.
-// GT7-grade low-3/4 hero showroom angles showcase the front wing, metallic
-// clearcoat, carbon FIA Halo, forged 10-spoke rims and rear wing cleanly.
+// Low 3/4 hero showroom angles showcase the front wing, metallic
+// clearcoat, carbon Halo, forged 10-spoke rims and rear wing cleanly.
 const portraits = [
   [-37,  6.2 ],
   [146,  8.2 ],
@@ -103,13 +103,13 @@ export function photoCamera(camera, car, photo) {
 // Every shot owns a contiguous interval along the course so seeking or reversing picks
 // the exact same camera station as continuous forward playback.
 const ARCHETYPE_CAM_TAGS = {
-  pitwall: "PITWALL CAM",
-  kerbside: "KERB CAM",
-  telephoto: "TELEPHOTO",
-  crane: "TRACK CRANE",
-  helicopter: "HELI CAM",
-  tcam: "T-CAM",
-  rearwing: "REAR WING",
+  pitwall: "Pit wall",
+  kerbside: "Kerb camera",
+  telephoto: "Long lens",
+  crane: "Crane",
+  helicopter: "Helicopter",
+  tcam: "Roof camera",
+  rearwing: "Rear wing",
 };
 
 function resolveOfficialTurnNumber(anchor, first, end, S, turns) {
@@ -163,7 +163,68 @@ function resolveOfficialTurnNumber(anchor, first, end, S, turns) {
 }
 
 // A town needs the helicopter above its roofs and every other camera in front of its fence, wallAt m past the road edge.
-export function broadcastPlan(track, guide = null, { heliHeight = 14.5, wallAt = Infinity } = {}) {
+const SEEN_AT = 0.55; // height of the car a viewer has to see
+const LENS_ROOM = 2;
+
+/** Solids as upright boxes near a shot. Low things that belong to the road are no obstacle for a lens above them. */
+function solidsNear(colliders, x0, x1, z0, z1) {
+  const near = [];
+  for (const c of colliders) {
+    const h = c.half;
+    if (!h) continue;
+    const r = Math.hypot(h[0], h[2]), [x, y, z] = c.pos;
+    if (x + r < x0 || x - r > x1 || z + r < z0 || z - r > z1) continue;
+    near.push({ x, y, z, hx: h[0], hy: h[1], hz: h[2], co: Math.cos(c.yaw || 0), si: Math.sin(c.yaw || 0) });
+  }
+  return near;
+}
+
+/** The crowns of the trees near a shot, as boxes too: wide below, narrower at the top. trees = [{ x, y, z, H, R }] */
+function crownsNear(trees, x0, x1, z0, z1) {
+  const near = [];
+  for (const t of trees) {
+    if (!(t.H > 1.2) || t.x + t.R < x0 || t.x - t.R > x1 || t.z + t.R < z0 || t.z - t.R > z1) continue;
+    for (const [lo, hi, wide] of [[0.14, 0.6, 0.85], [0.6, 0.97, 0.6]]) near.push({ x: t.x, y: t.y + t.H * (lo + hi) * 0.5, z: t.z, hx: t.R * wide, hy: t.H * (hi - lo) * 0.5, hz: t.R * wide, co: 1, si: 0 });
+  }
+  return near;
+}
+
+/** Does one of these boxes stand between a and b? */
+function sightBlocked(boxes, ax, ay, az, bx, by, bz) {
+  const ex = bx - ax, ey = by - ay, ez = bz - az;
+  for (const b of boxes) {
+    const dx = ax - b.x, dy = ay - b.y, dz = az - b.z;
+    let t0 = 0, t1 = 1;
+    for (let k = 0; k < 3 && t0 <= t1; k++) {
+      const p = k === 0 ? dx * b.co - dz * b.si : k === 1 ? dy : dx * b.si + dz * b.co;
+      const d = k === 0 ? ex * b.co - ez * b.si : k === 1 ? ey : ex * b.si + ez * b.co, h = k === 0 ? b.hx : k === 1 ? b.hy : b.hz;
+      if (Math.abs(d) < 1e-9) { if (Math.abs(p) > h) t1 = -1; continue; }
+      const u = (-h - p) / d, v = (h - p) / d;
+      t0 = Math.max(t0, Math.min(u, v));
+      t1 = Math.min(t1, Math.max(u, v));
+    }
+    if (t0 <= t1) return true;
+  }
+  return false;
+}
+
+/** Free space round a lens in metres; a rail or wall it looks over does not count. */
+function lensRoom(boxes, x, y, z) {
+  let room = Infinity;
+  for (const b of boxes) {
+    if (y > b.y + b.hy + 0.35 || y < b.y - b.hy - 0.35) continue;
+    const dx = x - b.x, dz = z - b.z, u = Math.abs(dx * b.co - dz * b.si) - b.hx, w = Math.abs(dx * b.si + dz * b.co) - b.hz;
+    room = Math.min(room, Math.hypot(Math.max(u, 0), Math.max(w, 0)));
+  }
+  return room;
+}
+
+const HELI_SIDE = 18.5; // m from the car to the helicopter beside it
+/**
+ * With `colliders` (the solids of the world) every lens looks for a place that sees the whole of its stretch; with
+ * `trees` ([{ x, y, z, H, R }]) no crown hangs in front of it either. A shot tells in `hidden` which share it loses.
+ */
+export function broadcastPlan(track, guide = null, { heliHeight = 14.5, wallAt = Infinity, colliders = null, trees = null } = {}) {
   const { center, tangent, width, up, S } = track;
   const positions = center.map(p=>new THREE.Vector3(...p));
   const shots = [], stations = new Uint16Array(S);
@@ -242,24 +303,77 @@ export function broadcastPlan(track, guide = null, { heliHeight = 14.5, wallAt =
             : (bend < 0.22 ? 8.2 : 6.4);
     pos.addScaledVector(normal, height);
     // Raise the lens when a crest would hide the far end of the shot.
-    for (const edge of [first,end-1]) {
-      const span = Math.abs(edge-anchor);
-      for (let j=1; j<span; ++j) {
-        const i = anchor + Math.sign(edge-anchor)*j, u = j/span;
-        ray.lerpVectors(pos,positions[edge],u);
-        const clearance = ray.y + .48*u - positions[i].y;
-        if (clearance < .26) pos.y += (.26-clearance)/(1-u);
+    const overCrest = (pos, anchor) => {
+      for (const edge of [first,end-1]) {
+        const span = Math.abs(edge-anchor);
+        for (let j=1; j<span; ++j) {
+          const i = anchor + Math.sign(edge-anchor)*j, u = j/span;
+          ray.lerpVectors(pos,positions[edge],u);
+          const clearance = ray.y + .48*u - positions[i].y;
+          if (clearance < .26) pos.y += (.26-clearance)/(1-u);
+        }
       }
+    };
+    overCrest(pos, anchor);
+    let shotLane = lane, shotHeli = heliHeight, shotSide = HELI_SIDE, at = anchor, lost = 0;
+    if (colliders) ({ lane: shotLane, heli: shotHeli, at } = findView());
+    function findView() {
+      let x0 = pos.x, x1 = pos.x, z0 = pos.z, z1 = pos.z;
+      for (let i = first; i < end; i++) { const p = positions[i]; x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); z0 = Math.min(z0, p.z); z1 = Math.max(z1, p.z); }
+      const boxes = solidsNear(colliders, x0 - 32, x1 + 32, z0 - 32, z1 + 32);
+      if (trees) boxes.push(...crownsNear(trees, x0 - 32, x1 + 32, z0 - 32, z1 + 32));
+      if (archetype === "helicopter") { // flies along beside the car, see filmPass
+        side.fromArray(tangent[anchor]).cross(normal.fromArray(track.up[anchor])).normalize();
+        const best = { hidden: Infinity, lane, up: heliHeight, wide: HELI_SIDE };
+        // Higher first, then closer to the road: over a wood it has to look down between the crowns
+        search: for (const [wide, more] of [[HELI_SIDE, 0], [HELI_SIDE, 5], [14, 2], [HELI_SIDE, 10], [10, 4], [7, 7], [4, 10]]) for (const s of [lane, -lane]) {
+          let hidden = 0;
+          for (let i = first; i < end; i++) {
+            const p = positions[i], t = tangent[i], x = p.x + side.x * s * wide + t[0] * 6, y = p.y + heliHeight + more, z = p.z + side.z * s * wide + t[2] * 6;
+            for (const on of [0, 9, -7]) if (sightBlocked(boxes, x, y, z, p.x + t[0] * on, p.y + t[1] * on + SEEN_AT, p.z + t[2] * on)) hidden++;
+          }
+          if (hidden < best.hidden) Object.assign(best, { hidden, lane: s, up: heliHeight + more, wide });
+          if (!hidden) break search;
+        }
+        lost = best.hidden / (3 * (end - first)); shotSide = best.wide;
+        pos.addScaledVector(side, best.lane * (width[anchor] / 2 + best.wide) - lane * beside); pos.y += best.up - heliHeight;
+        return { lane: best.lane, heli: best.up, at: anchor };
+      }
+      const judge = (q) => {
+        let hidden = 0;
+        for (let i = first; i < end; i++) if (sightBlocked(boxes, q.x, q.y, q.z, positions[i].x, positions[i].y + SEEN_AT, positions[i].z)) hidden++;
+        return hidden * 10 + Math.max(0, LENS_ROOM - lensRoom(boxes, q.x, q.y, q.z));
+      };
+      const step = Math.max(0.5, length / Math.max(1, end - first)), best = { pos: pos.clone(), score: judge(pos), lane, at: anchor };
+      lost = Math.floor(best.score / 10) / (end - first);
+      if (best.score === 0) return { lane, heli: heliHeight, at: anchor };
+      const q = new THREE.Vector3(), way = [0];
+      for (let m = 3; m <= 45; m += 3) way.push(m, -m);
+      search: for (const s of [lane, -lane]) for (const lift of [0, 1.2, 2.4, 4, 6]) for (const m of way) {
+        const i = anchor + Math.round(m / step);
+        if (i < first || i >= end) continue;
+        normal.fromArray(up[i]);
+        side.fromArray(tangent[i]).cross(normal).normalize();
+        q.copy(positions[i]).addScaledVector(side, s * (beside + (width[i] - width[anchor]) / 2)).addScaledVector(normal, height + lift);
+        overCrest(q, i);
+        const score = judge(q) + lift * 0.01;
+        if (score < best.score - 1e-6) { best.pos.copy(q); best.score = score; best.lane = s; best.at = i; }
+        if (score <= lift * 0.01) break search;
+      }
+      pos.copy(best.pos); lost = Math.floor(best.score / 10) / (end - first);
+      return { lane: best.lane, heli: heliHeight, at: best.at };
     }
-    const tArr = tangent[anchor];
+    normal.fromArray(up[at]);
+    side.fromArray(tangent[at]).cross(normal).normalize();
+    const tArr = tangent[at];
     const tLen = Math.hypot(tArr[0], tArr[1], tArr[2]) || 1;
     const cornerIdx = guideTurns
       ? (shot === 0 ? 0 : resolveOfficialTurnNumber(anchor, first, end, S, guideTurns))
       : ((shot > 0 && bend >= 0.35) ? ++cornerCount : 0);
     const cornerTag = shot === 0
-      ? "START / FINISH"
-      : (cornerIdx > 0 ? `TURN ${cornerIdx}` : (bend < 0.35 ? "STRAIGHT" : ""));
-    // Deterministic F1TV Broadcast Director onboard insert metadata (never alters trackside shot pos!)
+      ? "Start and finish"
+      : (cornerIdx > 0 ? `Turn ${cornerIdx}` : (bend < 0.35 ? "Straight" : ""));
+    // Deterministic TV Broadcast Director onboard insert metadata (never alters trackside shot pos!)
     let onboardInsert = null;
     if (shot > 0 && bend >= 0.62 && (shot % 4 === 1 || bend >= 0.95)) {
       onboardInsert = "tcam";
@@ -270,7 +384,7 @@ export function broadcastPlan(track, guide = null, { heliHeight = 14.5, wallAt =
     ) {
       onboardInsert = "rearwing";
     }
-    const camTag = ARCHETYPE_CAM_TAGS[archetype] || "TRACKSIDE";
+    const camTag = ARCHETYPE_CAM_TAGS[archetype] || "Trackside";
     const label = cornerTag ? `${camTag} · ${cornerTag}` : camTag;
     stations.fill(shot,first,end);
     shots.push({
@@ -278,8 +392,8 @@ export function broadcastPlan(track, guide = null, { heliHeight = 14.5, wallAt =
       first,
       end,
       archetype,
-      lane,
-      side: [side.x * lane, side.y * lane, side.z * lane],
+      lane: shotLane,
+      side: [side.x * shotLane, side.y * shotLane, side.z * shotLane],
       tangent: [tArr[0] / tLen, tArr[1] / tLen, tArr[2] / tLen],
       bend,
       signedBend: signed,
@@ -289,7 +403,9 @@ export function broadcastPlan(track, guide = null, { heliHeight = 14.5, wallAt =
       camTag,
       label,
       onboardInsert,
-      heliHeight,
+      heliHeight: shotHeli,
+      heliSide: shotSide,
+      hidden: lost,
     });
     first = end;
   }
@@ -324,7 +440,7 @@ let _tvWakeAmp = 1.0;
 let _tvWakeDur = 0.18;
 let _tvBrakeZoom = 0;
 let _tvLastInsertMode = "trackside";
-const _tvInsertOut = { mode: "trackside", camTag: "TRACKSIDE", cornerTag: "", label: "TRACKSIDE", didSwitch: false };
+const _tvInsertOut = { mode: "trackside", camTag: "Trackside", cornerTag: "", label: "Trackside", didSwitch: false };
 const _tvOnboardPos = new THREE.Vector3();
 const _tvOnboardLook = new THREE.Vector3();
 const _tvOnboardUp = new THREE.Vector3();
@@ -362,13 +478,13 @@ function applyTvOpticalMeta(camera, archetype, fov) {
   const arch = archetype || "telephoto";
   camera.userData.tvArchetype = arch;
   if (arch === "telephoto") {
-    camera.userData.tvDofAperture = Math.min(11.5, 9.5 * (22 / Math.max(14, effFov)));
+    camera.userData.tvDofAperture = Math.min(6.5, 80 / Math.max(10, effFov)); // a long lens parts the car from the trees, a wide one hardly
     camera.userData.tvChroma = 0.55;
   } else if (arch === "kerbside") {
-    camera.userData.tvDofAperture = 6.8;
+    camera.userData.tvDofAperture = Math.min(4.5, 80 / Math.max(10, effFov));
     camera.userData.tvChroma = 0.35;
   } else if (arch === "pitwall") {
-    camera.userData.tvDofAperture = 1.8;
+    camera.userData.tvDofAperture = 1.4;
     camera.userData.tvChroma = 0.0;
   } else if (arch === "crane") {
     camera.userData.tvDofAperture = 0.7;
@@ -381,6 +497,9 @@ function applyTvOpticalMeta(camera, archetype, fov) {
     camera.userData.tvChroma = 0.0;
   }
 }
+
+const LENS_RANGE = { telephoto: [7, 48], pitwall: [7, 48], kerbside: [8, 64], crane: [8, 48], helicopter: [12, 44] }; // degrees, upright
+const LENS_SHARE = { helicopter: 0.85, crane: 0.92 };
 
 /** Reset Broadcast TV Camera Director inertia & cut hysteresis (e.g. on replay seek or camera switch). */
 export function resetBroadcastDirector() {
@@ -628,7 +747,7 @@ export function selectBroadcastFocusCar(
 }
 
 /**
- * Deterministic F1TV Broadcast Director insert resolver (zero allocations).
+ * Deterministic TV Broadcast Director insert resolver (zero allocations).
  * Returns `{ mode, camTag, cornerTag, label, didSwitch }` where `mode` is
  * `"trackside"`, `"tcam"` (tight technical apexes), or `"rearwing"` (heavy braking / straights).
  */
@@ -650,7 +769,7 @@ export function selectBroadcastInsert(shot, telemetry = null, opts = null) {
     }
   }
   const camTag = mode === "trackside"
-    ? (shot?.camTag || ARCHETYPE_CAM_TAGS[shot?.archetype] || "TRACKSIDE")
+    ? (shot?.camTag || ARCHETYPE_CAM_TAGS[shot?.archetype] || "Trackside")
     : (ARCHETYPE_CAM_TAGS[mode] || mode.toUpperCase());
   const didSwitch = mode !== _tvLastInsertMode;
   _tvLastInsertMode = mode;
@@ -663,7 +782,7 @@ export function selectBroadcastInsert(shot, telemetry = null, opts = null) {
 }
 
 /**
- * Position camera cleanly for F1TV Broadcast Director onboard inserts (`"tcam"` or `"rearwing"`).
+ * Position camera cleanly for TV Broadcast Director onboard inserts (`"tcam"` or `"rearwing"`).
  * Zero per-frame allocations; sets `camera.userData.tvArchetype`, `tvCamTag`, `tvCornerTag`, `tvLabel`
  * and returns vertical FOV (degrees).
  */
@@ -675,16 +794,16 @@ export function applyBroadcastOnboardCamera(camera, car, mode = "tcam", telemetr
 
   if (mode === "rearwing") {
     if (reverse) {
-      // Rear-facing F1TV wing-endplate camera looking aft over rear wing at chasing rivals
+      // Rear-facing TV wing-endplate camera looking aft over rear wing at chasing rivals
       _tvOnboardPos.set(0.0, 1.02, -1.68);
       _tvOnboardLook.set(0.0, 0.72, -14.0);
     } else {
-      // Classic F1TV rear-wing / engine-cover shoulder shot looking forward over halo & cockpit into braking zone
+      // Classic TV rear-wing / engine-cover shoulder shot looking forward over halo & cockpit into braking zone
       _tvOnboardPos.set(0.28, 1.02, -2.08);
       _tvOnboardLook.set(steer * 0.45, 0.64, 16.0);
     }
   } else {
-    // Classic F1TV T-Cam roll-hoop pod onboard shot for tight technical apexes
+    // Classic TV T-Cam roll-hoop pod onboard shot for tight technical apexes
     _tvOnboardPos.set(0.0, 1.04, -0.32);
     _tvOnboardLook.set(steer * 0.95, 0.56, 18.0);
   }
@@ -702,7 +821,7 @@ export function applyBroadcastOnboardCamera(camera, car, mode = "tcam", telemetr
     : (63.0 + 8.0 * spdNorm);
 
   if (camera.userData) {
-    const camTag = ARCHETYPE_CAM_TAGS[mode] || "ONBOARD";
+    const camTag = ARCHETYPE_CAM_TAGS[mode] || "On board";
     const cornerTag = opts?.cornerTag || opts?.shot?.cornerTag || "";
     camera.userData.tvDidCut = Boolean(opts?.didCut);
     camera.userData.tvOnboardMode = mode;
@@ -790,7 +909,7 @@ export function filmPass(camera, car, shot, dtSec = null, rival = null, telemetr
       _tvHeliSide.set(-forward.z, 0, forward.x).normalize();
     }
     _tvHeliIdeal.copy(car.position)
-      .addScaledVector(_tvHeliSide, 18.5)
+      .addScaledVector(_tvHeliSide, activeShot.heliSide ?? HELI_SIDE)
       .addScaledVector(forward, 6.0);
     _tvHeliIdeal.y = car.position.y + (activeShot.heliHeight || 14.5);
     if (!_tvHeliInit || didCut) {
@@ -824,7 +943,7 @@ export function filmPass(camera, car, shot, dtSec = null, rival = null, telemetr
   }
   camera.position.copy(_tvCamPos);
   if (camera.userData) {
-    const camTag = activeShot.camTag || ARCHETYPE_CAM_TAGS[archetype] || "TRACKSIDE";
+    const camTag = activeShot.camTag || ARCHETYPE_CAM_TAGS[archetype] || "Trackside";
     const cornerTag = activeShot.cornerTag || "";
     camera.userData.tvDidCut = didCut;
     camera.userData.tvArchetype = archetype;
@@ -851,6 +970,7 @@ export function filmPass(camera, car, shot, dtSec = null, rival = null, telemetr
 
   // Optional wheel-to-wheel rival midpoint framing when battling within 18 m (zero allocs!)
   let battleExtraHeight = 0;
+  if (camera.userData) { camera.userData.tvSubject = dynamic ? car : null; camera.userData.tvRivalNear = null; } // for the motion blur
   if (dynamic && rival) {
     let bestD2 = 18 * 18;
     let found = false;
@@ -880,6 +1000,7 @@ export function filmPass(camera, car, shot, dtSec = null, rival = null, telemetr
       const battleW = (1.0 - THREE.MathUtils.smoothstep(rivalDist, 5.0, 18.0)) * 0.42;
       _tvIdealTarget.lerp(_tvRivalPos, battleW);
       battleExtraHeight = rivalDist * 0.34 * battleW;
+      if (camera.userData) camera.userData.tvRivalNear = _tvRivalPos;
     }
   }
 
@@ -891,6 +1012,8 @@ export function filmPass(camera, car, shot, dtSec = null, rival = null, telemetr
     const closeWhip = 1.0 - THREE.MathUtils.smoothstep(distance, 8.0, 42.0);
     const panRate = (archetype === "kerbside" ? 11.2 : archetype === "helicopter" ? 6.8 : archetype === "crane" ? 7.6 : 9.0) + 11.5 * closeWhip;
     const blend = 1.0 - Math.exp(-panRate * dt);
+    // The operator pans along with the car. With a long lens a target that only follows would leave the car outside the picture.
+    _tvSmoothedTarget.addScaledVector(direction.subVectors(car.position, _tvLastCarPos), 0.9);
     _tvSmoothedTarget.lerp(_tvIdealTarget, blend);
   }
   _tvLastCarPos.copy(car.position);
@@ -951,67 +1074,21 @@ export function filmPass(camera, car, shot, dtSec = null, rival = null, telemetr
     _tvHasCosine = true;
   }
 
-  // Archetype-tuned FOM broadcast lens zoom curve:
-  //   - Pitwall: low 1.15 m start/finish telephoto tunnel [13.0°, 38.0°] compressing the grid
-  //   - Telephoto: tight 13.5-24° compressed braking-zone approach (crash-zooms on heavy braking!), opening <= 44°
-  //   - Kerbside: low 0.45 m ground-hog apex framing, dramatic <= 58° whip-pass (zero 132° fisheye!)
-  //   - Crane: elevated sweeping lens 18-48° across fast sweepers
-  //   - Helicopter: aerial smooth tracking lens 22-44°
-  const portrait = Math.max(1, 1.3 / camera.aspect);
-  if (!dynamic) {
-    const baseHeight = 6.7 + 2.6 * side;
-    const distTerm = Math.min(3.2, distance * 0.047);
-    const shotHeight = (baseHeight + distTerm) * portrait;
-    const staticFov = THREE.MathUtils.radToDeg(2 * Math.atan(0.5 * shotHeight / distance));
-    applyTvOpticalMeta(camera, archetype, staticFov);
-    return staticFov;
-  }
-  const teleCompress = THREE.MathUtils.smoothstep(distance, 22.0, 88.0);
+  // The lens frames the car: a fifth to a third of the picture's width, whatever the distance
   const passRush = 1.0 - THREE.MathUtils.smoothstep(distance, 5.5, 22.0);
-  let baseHeight;
-  let fovLo = 16.0;
-  let fovHi = 58.0;
-  if (archetype === "pitwall") {
-    baseHeight = 4.9 + 1.9 * side + 1.2 * passRush * (0.4 + 0.6 * side);
-    fovLo = 15.0;
-    fovHi = 38.0;
-  } else if (archetype === "telephoto") {
-    baseHeight = 4.4 + 1.8 * side + 1.3 * passRush * (0.4 + 0.6 * side);
-    fovLo = 15.0;
-    fovHi = 30.0;
-  } else if (archetype === "helicopter") {
-    baseHeight = 7.4 + 2.0 * side;
-    fovLo = 22.0;
-    fovHi = 44.0;
-  } else if (archetype === "crane") {
-    baseHeight = 6.2 + 2.2 * side + 1.2 * passRush;
-    fovLo = 18.0;
-    fovHi = 48.0;
-  } else {
-    baseHeight = 6.4 + 2.4 * side + 1.9 * passRush * (0.45 + 0.55 * side);
-    fovLo = 20.0;
-    fovHi = 58.0;
+  const aspect = camera.aspect || 16 / 9;
+  const share = Math.min(aspect < 1 ? 0.56 : 0.68, (0.25 + 0.06 * side + 0.05 * passRush) * Math.max(1, 1.45 / aspect) * Math.min(1, 2.0 / aspect)) * (LENS_SHARE[archetype] ?? 1);
+  let shotHeight = (5.4 * side + 2.0 * Math.abs(cosine)) / (share * aspect);
+  const [fovLo, fovHi] = LENS_RANGE[archetype] ?? LENS_RANGE.kerbside;
+  if (dynamic) {
+    // On the brakes the picture closes in
+    const crash = (archetype === "telephoto" || archetype === "pitwall") && telBrake > 0.35
+      ? 0.2 * THREE.MathUtils.smoothstep(telBrake, 0.35, 0.95) * THREE.MathUtils.smoothstep(distance, 16.0, 48.0) : 0;
+    _tvBrakeZoom += (crash - _tvBrakeZoom) * (1.0 - Math.exp(-(crash > _tvBrakeZoom ? 9.5 : 4.2) * dt));
+    shotHeight = shotHeight * (1 - _tvBrakeZoom) + battleExtraHeight;
   }
-  // Braking-zone telephoto crash-zoom: smoothly pull tighter as car dives on the brakes with glowing discs
-  if (archetype === "telephoto" || archetype === "pitwall") {
-    const targetCrash = (telBrake > 0.35 && distance > 16.0)
-      ? 0.24 * THREE.MathUtils.smoothstep(telBrake, 0.35, 0.95) * THREE.MathUtils.smoothstep(distance, 16.0, 48.0)
-      : 0.0;
-    const zoomRate = targetCrash > _tvBrakeZoom ? 9.5 : 4.2;
-    _tvBrakeZoom += (targetCrash - _tvBrakeZoom) * (1.0 - Math.exp(-zoomRate * dt));
-    if (_tvBrakeZoom > 0.005) {
-      const crashLo = 13.0;
-      fovLo = THREE.MathUtils.lerp(fovLo, crashLo, Math.min(1, _tvBrakeZoom / 0.24));
-    }
-  } else {
-    _tvBrakeZoom = 0;
-  }
-  const distTerm = Math.min(2.8, distance * 0.042);
-  const minShotH = archetype === "telephoto" ? (4.2 + 1.5 * side) : (5.0 + 1.8 * side);
-  const rawShotH = Math.max(minShotH, baseHeight * (1.0 - 0.28 * teleCompress) + distTerm * 0.78);
-  const shotHeight = (rawShotH * (1.0 - _tvBrakeZoom) + battleExtraHeight) * portrait;
-  const rawFov = THREE.MathUtils.radToDeg(2 * Math.atan(0.5 * shotHeight / distance));
-  const outFov = THREE.MathUtils.clamp(rawFov, fovLo, fovHi);
+  // Upright screens need a far higher picture to hold the width of the car
+  const outFov = THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(2 * Math.atan(0.5 * shotHeight / distance)), fovLo, aspect < 1 ? 125 : fovHi);
   applyTvOpticalMeta(camera, archetype, outFov);
   return outFov;
 }

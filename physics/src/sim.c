@@ -3,6 +3,7 @@
 
 #include "sim/sim.h"
 #include "crash.h"
+#include "drs.h"
 #include "road.h"
 #include "vehicle.h"
 
@@ -34,6 +35,7 @@ typedef struct Track
 	// Analytic road surface for wheel contact (docs/ROAD-SURFACE.md §1).
 	// Borrows `samples`; owns its precomputed smoothed-curvature array.
 	Road road;
+	DrsMap drs;
 
 	uint32_t spawn_index;
 	float spawn_yaw;
@@ -59,6 +61,15 @@ typedef struct Sim
 	uint32_t lap_time_ticks;
 	uint32_t last_status;
 
+	// Track limits (sUpdateLimits)
+	uint32_t out_ticks;	   // length of the excursion in progress
+	uint32_t in_ticks;	   // since the last wheel came back
+	uint32_t limit_count;  // this lap
+	uint32_t limit_longest;
+	uint32_t limit_total;  // since reset
+	uint32_t limit_broken; // sticky until next start-line crossing
+	uint32_t contact_grace; // ticks left after a contact with another car
+
 	// ABI 1.6: TRK1 v2 props, registered world colliders, and the per-tick
 	// impact event buffer. crash.c works on both collider arrays.
 	SimColliderRuntime* track_props;
@@ -75,6 +86,16 @@ static Sim g_sim; // zero-initialized: world_valid = 0, track_valid = 0
 
 // Incremental nearest-centerline search window (samples each direction).
 #define SIM_SEARCH_WINDOW 12
+
+// Track limits (sim.h, sim_limits)
+#define SIM_LIMIT_MIN_TICKS 100u	// 0.25 s before it counts
+#define SIM_LIMIT_LONG_TICKS 400u	// 1 s: this one alone breaks the lap
+#define SIM_LIMIT_MAX 3u			// so does the third
+#define SIM_LIMIT_BACK_TICKS 40u	// 0.1 s with a wheel inside ends an excursion
+#define SIM_LIMIT_CONTACT_TICKS 800u // 2 s after another car hit us
+// A gate still counts this far outside the kerb: how long a car was off is the
+// business of the track limits, the gates only stop short cuts.
+#define SIM_GATE_MARGIN 6.0f
 
 // TRK1 v2 static props (CONTRACTS §8): hard cap on prop_count and the packed
 // on-disk record stride (type u16, _pad u16, pos f32[3], yaw f32, half f32[3],
@@ -182,6 +203,7 @@ static float sReadF32( Reader* r )
 static void sFreeTrack( Track* t )
 {
 	road_free( &t->road );
+	drs_free( &t->drs );
 	free( t->samples );
 	free( t->checkpoints );
 	if ( t->mesh != NULL )
@@ -279,11 +301,16 @@ static void sRestoreObjects( void )
 	Sim* sim = &g_sim;
 	if ( sim->crash.dirty )
 	{
-		float wetness = sim->vehicle.wetness; // a session condition, survives
+		// Session conditions survive.
+		float wetness = sim->vehicle.wetness;
+		float wear_rate = sim->vehicle.wear_rate;
+		uint32_t compound = sim->vehicle.compound;
 		vehicle_destroy( &sim->vehicle );
 		b3DestroyWorld( sim->world );
 		sBuildWorld();
 		sim->vehicle.wetness = wetness;
+		sim->vehicle.wear_rate = wear_rate;
+		sim->vehicle.compound = compound;
 	}
 	crash_reset( &sim->crash );
 	sim->impact_count = 0u;
@@ -507,7 +534,7 @@ int32_t sim_load_track( sim_ptr_t ptr, uint32_t len )
 	// (S floats, docs/ROAD-SURFACE.md §1). The §6 off-corridor grass fallback
 	// is enabled for TRK1 v2 tracks only — v1 tracks must replay bit-identically
 	// to the pre-§6 kernel forever (archived laps). ---
-	if ( road_load( &t->road, t->samples, sample_count, version >= 2 ) != 0 )
+	if ( road_load( &t->road, t->samples, sample_count, version >= 2 ) != 0 || drs_load( &t->drs, t->samples, sample_count ) != 0 )
 	{
 		free( props );
 		sFreeTrack( t );
@@ -587,6 +614,57 @@ static uint32_t sFindNearest( const Track* t, b3Vec3 p, uint32_t last )
 	return best;
 }
 
+static void sClearLimits( Sim* sim )
+{
+	sim->out_ticks = 0u;
+	sim->in_ticks = 0u;
+	sim->limit_count = 0u;
+	sim->limit_longest = 0u;
+	sim->limit_broken = 0u;
+}
+
+// Count how long the whole car is off the circuit.
+static void sUpdateLimits( Sim* sim )
+{
+	int outside = 1;
+	for ( int i = 0; i < SIM_WHEEL_COUNT; ++i )
+	{
+		outside &= sim->vehicle.wheels[i].outside > 0.0f;
+	}
+	int excused = sim->contact_grace > 0u;
+	if ( excused )
+	{
+		sim->contact_grace--;
+	}
+	if ( !outside )
+	{
+		if ( sim->out_ticks > 0u && ++sim->in_ticks >= SIM_LIMIT_BACK_TICKS )
+		{
+			sim->out_ticks = 0u;
+			sim->in_ticks = 0u;
+		}
+		return;
+	}
+	sim->in_ticks = 0u;
+	if ( excused )
+	{
+		return;
+	}
+	if ( ++sim->out_ticks == SIM_LIMIT_MIN_TICKS + 1u )
+	{
+		sim->limit_count++;
+		sim->limit_total++;
+	}
+	if ( sim->out_ticks > SIM_LIMIT_MIN_TICKS && sim->out_ticks > sim->limit_longest )
+	{
+		sim->limit_longest = sim->out_ticks;
+	}
+	if ( sim->out_ticks > SIM_LIMIT_LONG_TICKS || sim->limit_count >= SIM_LIMIT_MAX )
+	{
+		sim->limit_broken = 1u;
+	}
+}
+
 static void sUpdateLap( uint32_t* status )
 {
 	Sim* sim = &g_sim;
@@ -618,6 +696,8 @@ static void sUpdateLap( uint32_t* status )
 	float seg = b3Distance( t->samples[next].pos, s->pos );
 	float frac = seg > 0.0001f ? b3ClampFloat( along / seg, 0.0f, 0.999f ) : 0.0f;
 	sim->state.lap_progress = ( (float)idx + frac ) / (float)n;
+	sim->vehicle.drs_allowed = drs_inside( &t->drs, t->drs.station[idx] + b3ClampFloat( along, -0.5f * seg, 0.5f * seg ) );
+	sUpdateLimits( sim );
 
 	// Checkpoints: award checkpoint k when the nearest index reaches its
 	// sample (within the search window step) while on track, in order.
@@ -645,9 +725,9 @@ static void sUpdateLap( uint32_t* status )
 		int crossed = delta > 0 && offset > 0 && offset <= (uint32_t)delta;
 		if ( crossed )
 		{
-			if ( off_track )
+			if ( b3AbsFloat( lateral ) > 0.5f * s->width + ROAD_KERB_WIDTH + SIM_GATE_MARGIN )
 			{
-				// Passed the checkpoint region while off the drivable surface.
+				// Went past the gate instead of through it.
 				sim->lap_invalid = 1;
 				*status |= SIM_STATUS_LAP_INVALID;
 			}
@@ -679,6 +759,7 @@ static void sUpdateLap( uint32_t* status )
 			sim->lap_time_ticks = sim->state.tick - sim->lap_start_tick;
 			sim->state.lap_time_ticks = sim->lap_time_ticks;
 			*status |= SIM_STATUS_LAP_COMPLETE;
+			*status |= sim->limit_broken ? SIM_STATUS_LIMITS : 0u;
 		}
 		else if ( mask != 0 || sim->lap_invalid )
 		{
@@ -688,6 +769,7 @@ static void sUpdateLap( uint32_t* status )
 		sim->state.checkpoint_mask = 0;
 		sim->lap_invalid = 0;
 		sim->lap_start_tick = sim->state.tick;
+		sClearLimits( sim );
 	}
 	else if ( wrapped_back )
 	{
@@ -695,11 +777,16 @@ static void sUpdateLap( uint32_t* status )
 		sim->state.checkpoint_mask = 0;
 		sim->lap_invalid = 0;
 		sim->lap_start_tick = sim->state.tick;
+		sClearLimits( sim );
 	}
 
 	if ( sim->lap_invalid )
 	{
 		*status |= SIM_STATUS_LAP_INVALID;
+	}
+	if ( sim->limit_broken )
+	{
+		*status |= SIM_STATUS_LIMITS;
 	}
 }
 
@@ -759,6 +846,9 @@ void sim_reset( void )
 	sim->lap_invalid = 0;
 	sim->lap_time_ticks = 0;
 	sim->last_status = SIM_STATUS_RUNNING;
+	sClearLimits( sim );
+	sim->limit_total = 0u;
+	sim->contact_grace = 0u;
 
 	sExportState();
 }
@@ -1110,6 +1200,87 @@ sim_ptr_t sim_moved_ptr( void )
 	return (sim_ptr_t)&g_sim.crash.moved[0];
 }
 
+// ---------------------------------------------------------------------------
+// ABI 1.9 (additive): DRS, energy store, compounds and wear, track limits.
+// ---------------------------------------------------------------------------
+
+uint32_t sim_drs_zone_count( void )
+{
+	return g_sim.track_valid ? g_sim.track.drs.count : 0u;
+}
+
+sim_ptr_t sim_drs_zone_ptr( void )
+{
+	return (sim_ptr_t)&g_sim.track.drs.zones[0];
+}
+
+float sim_drs_open( void )
+{
+	return g_sim.world_valid ? g_sim.vehicle.drs_open : 0.0f;
+}
+
+float sim_energy( void )
+{
+	return g_sim.world_valid ? vehicle_energy( &g_sim.vehicle ) : 0.0f;
+}
+
+float sim_boost( void )
+{
+	return g_sim.world_valid ? vehicle_boost( &g_sim.vehicle ) : 0.0f;
+}
+
+void sim_set_compound( uint32_t compound )
+{
+	if ( g_sim.world_valid && compound < SIM_COMPOUND_COUNT )
+	{
+		g_sim.vehicle.compound = compound;
+	}
+}
+
+void sim_set_wear( float rate )
+{
+	if ( g_sim.world_valid )
+	{
+		g_sim.vehicle.wear_rate = rate > 0.0f ? b3MinFloat( 20.0f, rate ) : 0.0f;
+	}
+}
+
+float sim_tire_wear( uint32_t wheel )
+{
+	const WheelRuntime* w = sTelemetryWheel( wheel );
+	return w ? w->wear : 0.0f;
+}
+
+float sim_tire_flat( uint32_t wheel )
+{
+	const WheelRuntime* w = sTelemetryWheel( wheel );
+	return w ? w->flat : 0.0f;
+}
+
+uint32_t sim_tire_surface( uint32_t wheel )
+{
+	const WheelRuntime* w = sTelemetryWheel( wheel );
+	return w ? w->surface : SIM_SURFACE_ROAD;
+}
+
+uint32_t sim_limits( uint32_t which )
+{
+	const Sim* sim = &g_sim;
+	switch ( sim->world_valid ? which : 4u )
+	{
+		case SIM_LIMIT_COUNT:
+			return sim->limit_count;
+		case SIM_LIMIT_LONGEST:
+			return sim->limit_longest;
+		case SIM_LIMIT_NOW:
+			return sim->out_ticks;
+		case SIM_LIMIT_TOTAL:
+			return sim->limit_total;
+		default:
+			return 0u;
+	}
+}
+
 const SimStateV1* sim_state( void )
 {
 	return &g_sim.state;
@@ -1159,6 +1330,9 @@ void sim_set_grid_pose( float x, float y, float z, float yaw )
 	sim->lap_invalid = 0;
 	sim->lap_time_ticks = 0;
 	sim->last_status = SIM_STATUS_RUNNING;
+	sClearLimits( sim );
+	sim->limit_total = 0u;
+	sim->contact_grace = 0u;
 
 	sExportState();
 }
@@ -1191,6 +1365,8 @@ void sim_apply_car_contact( float world_x, float world_y, float world_z,
 		nrm.y /= nlen2;
 		nrm.z /= nlen2;
 	}
+
+	sim->contact_grace = SIM_LIMIT_CONTACT_TICKS;
 
 	b3BodyId chassis = sim->vehicle.chassis;
 	b3Vec3 local_com = b3Body_GetLocalCenter( chassis );
@@ -1229,7 +1405,7 @@ void sim_apply_car_contact( float world_x, float world_y, float world_z,
 	// Tuned wheel-to-wheel damage curve:
 	//   < 4.6 m/s (~16.5 km/h closing delta): forgiving light racing rub -> 0 damage, 0 detached parts!
 	//   4.6..10.2 m/s (~16.5..37 km/h): progressive structural denting / aero/mirror damage.
-	//   >= 10.2 m/s (> 37 km/h): full BeamNG-class crash damage & part/wheel detachment.
+	//   >= 10.2 m/s (> 37 km/h): full crash damage & part/wheel detachment.
 	uint32_t dmg_flags = 0u;
 	if ( approach_speed >= 4.6f )
 	{

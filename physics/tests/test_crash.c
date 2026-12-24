@@ -28,7 +28,7 @@ static int g_failures = 0;
 		}                                                                                                              \
 	} while ( 0 )
 
-#define CAR_MASS 1262.0f
+#define CAR_MASS 712.0f
 #define TICK 0.0025f
 
 typedef struct Crash
@@ -145,7 +145,10 @@ static Crash crash( float speed, const SimWorldCollider* cols, uint32_t count, i
 	{
 		c.g10 = fmaxf( c.g10, ( dv[i] + dv[i + 1] + dv[i + 2] + dv[i + 3] ) / ( 4.0f * TICK * 9.81f ) );
 	}
-	c.end_x = s->pos[0] + 2.2f - nose;
+	// How far the hull still reaches past the wall's face, whichever way it has turned.
+	const float* q = s->quat;
+	float ahead = fabsf( 2.0f * ( q[0] * q[2] + q[3] * q[1] ) ), across = fabsf( 1.0f - 2.0f * ( q[1] * q[1] + q[2] * q[2] ) );
+	c.end_x = s->pos[0] + 2.2f * ahead + 0.95f * across - nose;
 	c.damage = sim_damage( 0u );
 	c.hash = state_hash();
 	return c;
@@ -445,7 +448,7 @@ static void toss( float up, float pitch_rate )
 		for ( int end = -1; end <= 1; end += 2 )
 		{
 			float j = CAR_MASS * up / ( 24.0f * 2.0f * 2.0f * 0.177f );
-			float turn = (float)end * pitch_rate * 1500.0f / ( 24.0f * 2.0f * 2.0f * 0.99f * 0.177f );
+			float turn = (float)end * pitch_rate * 905.0f / ( 24.0f * 2.0f * 2.0f * 0.99f * 0.177f );
 			for ( int dir = -1; dir <= 1; dir += 2 )
 			{
 				float x = s->pos[0] + 2.2f * (float)end;
@@ -472,10 +475,10 @@ static void test_airborne_hits( void )
 	sim_register_colliders( 0, 0u );
 	sim_reset();
 	launch( 30.0f );
-	toss( 6.0f, -0.35f );
+	toss( 6.0f, -0.80f );
 	SimWorldCollider rail = wall( SIM_COLLIDER_ARMCO_RAIL );
 	rail.half[1] = 0.62f;
-	rail.pos[0] = s->pos[0] + 28.6f;
+	rail.pos[0] = s->pos[0] + 21.0f;
 	rail.pos[1] = 0.62f;
 	rail.pos[2] = s->pos[2];
 	sim_register_colliders( (sim_ptr_t)&rail, 1u );
@@ -507,7 +510,7 @@ static void test_airborne_hits( void )
 	sim_register_colliders( 0, 0u );
 	sim_reset();
 	launch( 15.0f );
-	toss( 5.5f, -1.1f );
+	toss( 5.5f, -1.9f );
 	SimWorldCollider block = wall( SIM_COLLIDER_CONCRETE_WALL );
 	block.half[1] = 3.0f;
 	block.pos[0] = s->pos[0] + 15.0f * 0.95f + 2.2f;

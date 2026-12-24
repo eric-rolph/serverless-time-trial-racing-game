@@ -35,7 +35,7 @@ export const WORLD_COLLIDER_STRIDE = 48;
  * Raise this whenever a change here moves, adds or removes a collider on any circuit. It is part of the event
  * key, so a page with the old layout is told to reload instead of driving a lap the referee cannot reproduce.
  */
-export const WORLD_LAYOUT_VERSION = 1;
+export const WORLD_LAYOUT_VERSION = 2;
 
 // What a car does to each thing it can reach beside the road: kind, material, kg, the impact
 // speed (m/s) that moves or breaks it, and metres of crush. Light things are plastic or foam, so
@@ -719,6 +719,63 @@ function rockBoxes(f, noise) {
     const a = (a0 + a1) / 2, b = (b0 + b1) / 2;
     if (b - a > 0.3) out.push([u0 + ((c + e) / 2) * wide, (a + b) / 2, ((e - c) / 2) * wide, (b - a) / 2]);
     c = e;
+  }
+  return out;
+}
+
+/** How fast a racing car can be at every station, m/s: grip in the bend, braking before it, power behind it. */
+export function roadSpeeds(track, kappa = smoothedCurvatureRaw(track)) {
+  const n = track.S, step = new Float64Array(n), v = Float64Array.from(kappa, (k) => (Math.abs(k) > 0.0085 ? Math.sqrt(16 / (Math.abs(k) - 0.0066)) : 92));
+  for (let i = 0; i < n; i++) {
+    const a = track.center[i], b = track.center[(i + 1) % n], dx = b[0] - a[0], dz = b[2] - a[2];
+    step[i] = Math.sqrt(dx * dx + dz * dz);
+    if (v[i] > 92) v[i] = 92;
+  }
+  for (let k = 2 * n - 1; k >= 0; k--) { const i = k % n, j = (i + 1) % n; v[i] = Math.min(v[i], Math.sqrt(v[j] * v[j] + 76 * step[i])); }
+  for (let k = 0; k < 2 * n; k++) { const i = k % n, j = (i + 1) % n; v[j] = Math.min(v[j], Math.sqrt(v[i] * v[i] + 2 * Math.max(1, 13 - 0.0014 * v[i] * v[i]) * step[i])); }
+  return v;
+}
+/** Metres beside the road that a car needs to slow down when it leaves it at v m/s: no bare rock may stand in them. */
+export const runOffRoom = (v) => Math.min(46, Math.max(9, 9 + 0.5 * (v - 18)));
+
+/**
+ * Rocks that a car could slide into: on the road's side of a rail or tyre wall, or with none in front and nearer than the speed there allows.
+ * rocks = [{ p, sx, sz }], barriers = [[ax, az, bx, bz]] on the ground. behind: the part of that room which must be free behind
+ * a barrier too, for a car that goes over it. Returns the ones that may not stay.
+ */
+export function rocksInTheWay(track, rocks, barriers, speeds = roadSpeeds(track), behind = 0) {
+  const n = track.S, out = new Set(), REACH = 48, ahead = 24, FAR = 1e9;
+  if (!rocks.length) return out;
+  const cx = Float64Array.from({ length: n }, (_, i) => track.center[i][0]), cz = Float64Array.from({ length: n }, (_, i) => track.center[i][2]), road = pointBuckets(cx, cz, 12);
+  const dir = Float64Array.from({ length: n * 2 }, (_, k) => { const s = track.tangent[k >> 1], l = Math.sqrt(s[0] * s[0] + s[2] * s[2]) || 1; return (k & 1 ? s[2] : s[0]) / l; });
+  // How far out the first barrier stands at every station, left and right
+  const wall = [new Float64Array(n).fill(FAR), new Float64Array(n).fill(FAR)];
+  for (const [ax, az, bx, bz] of barriers) {
+    const l = Math.sqrt((bx - ax) * (bx - ax) + (bz - az) * (bz - az)), m = Math.max(1, Math.ceil(l / 2.4));
+    for (let q = 0; q <= m; q++) {
+      const x = ax + ((bx - ax) * q) / m, z = az + ((bz - az) * q) / m;
+      road(x, z, 26, (i) => {
+        const dx = x - cx[i], dz = z - cz[i], u = dx * dir[i * 2] + dz * dir[i * 2 + 1], w = dz * dir[i * 2] - dx * dir[i * 2 + 1], s = w > 0 ? 1 : 0;
+        if (Math.abs(u) < 2 && Math.abs(w) < wall[s][i]) wall[s][i] = Math.abs(w);
+      });
+    }
+  }
+  for (const b of rocks) {
+    const x = b.p[0], z = b.p[2], r = Math.max(b.sx, b.sz) * 0.84;
+    if (road(x, z, REACH + r + 14, (i) => {
+      const dx = x - cx[i], dz = z - cz[i], u = dx * dir[i * 2] + dz * dir[i * 2 + 1], w = dz * dir[i * 2] - dx * dir[i * 2 + 1], s = w > 0 ? 1 : 0, off = Math.abs(w) - r, gap = off - track.width[i] * 0.5;
+      if (Math.abs(u) > 2.5 + 0.08 * Math.abs(w) || gap > 46) return false; // outside a bend the stations fan out
+      if (wall[s][i] < FAR && wall[s][i] > off) return true; // on the road's side of the rail, however slow the place
+      // The car left the road further back, and faster: as far back as it takes to drift out here
+      const from = Math.max(6, Math.min(36, Math.ceil(gap)));
+      let v = 0, open = 0;
+      for (let k = -from; k <= ahead / 6; k++) {
+        const j = (((i + k) % n) + n) % n;
+        if (speeds[j] > v) v = speeds[j];
+        if (wall[s][j] > off - 1) open++;
+      }
+      return gap < runOffRoom(v) * (open > 2 ? 1 : behind); // a joint between two rails is no way through
+    })) out.add(b);
   }
   return out;
 }
@@ -1764,7 +1821,7 @@ export function buildWorldLayout(trackOrBytes, hash = null) {
     }
   }
 
-  // Compute driveable iRacing-style Pit Lane geometry (entry spline, speed-limit zone, Box #27, exit spline)
+  // Compute driveable simulator-style Pit Lane geometry (entry spline, speed-limit zone, Box #27, exit spline)
   // and claim the entry and exit throats so nothing is ever built across them.
   let pitLane = null;
   if (pitPlacement) {
@@ -3759,7 +3816,7 @@ export function buildWorldLayout(trackOrBytes, hash = null) {
             ],
             yaw: Math.atan2(-dz / lenXZ, dx / lenXZ),
             half: [lenXZ * 0.5 + 0.08, 0.62 + Math.abs(dy) * 0.35, 0.20],
-            deformMax: 0.42,
+            deformMax: 0.80, // on posts that fold: room to slow a car that comes across the run-off
           });
         }
         segStart = segEnd = null;
@@ -3997,10 +4054,64 @@ export function buildWorldLayout(trackOrBytes, hash = null) {
     }
   }
 
+  // ------------------------------------------- 9b. Tyres behind a belt in front of whatever stands bare beside the start straight
+  // Bolted blocks, two or three tyres deep: as thick as the kernel lets a tyre wall give way. type and half as a tyre
+  // prop of the track file, face: the way its belt looks.
+  const tyreRows = [], tyreRects = [];
+  let pitNose = 0; // m of tyres before the pit wall
+  if (props) {
+    const THICK = 0.94, HIGH = 0.55;
+    const road0 = frame(0), l0 = Math.sqrt(road0.t[0] * road0.t[0] + road0.t[2] * road0.t[2]) || 1;
+    const along0 = [road0.t[0] / l0, road0.t[2] / l0], solids = worldColliders.filter((c) => c.kind !== COLLIDER_KIND.FLEX_BOLLARD && c.kind !== COLLIDER_KIND.FOAM_BOARD)
+      .map((c) => ({ c, q: makeRect(c.pos[0], c.pos[2], Math.cos(c.yaw), -Math.sin(c.yaw), c.half[0], c.half[2], "", "") }));
+    /** A block with its front against cars that come along the lap: hx half its depth, hz half its width. */
+    const guard = (x, z, hx, hz) => {
+      const q = makeRect(x, z, along0[0], along0[1], hx, hz, "tyres", "");
+      const hit = groundHit(x, z);
+      if (!hit || hit.face.normal.y < APRON_COS || !rectClearOfRoad(q, 0.5) || !rectClearOfProps(q, 0.05)) return false;
+      // The lane into the pits stays as wide as it was
+      if (pitLane?.waypoints.some((p) => rectDistance(q, p[0], p[2]) < pitLane.laneHalfWidth)) return false;
+      if (solids.some(({ q: o }) => rectGap(q, o) < -0.02)) return false;
+      const pos = [x, hit.point.y + HIGH - 0.1, z], yaw = Math.atan2(-along0[1], along0[0]), half = [hx, HIGH, hz];
+      addWorldCollider({ kind: CK_TIRE, material: CM_RUBBER, pos, yaw, half, deformMax: 0.35 });
+      tyreRows.push({ type: 0, pos, yaw, half, face: [-along0[0], -along0[1]] }); tyreRects.push(q);
+      return true;
+    };
+    /** The same before something solid: x, z = its middle, reach = metres from there to its near end. */
+    const before = (x, z, reach, hx, hz) => guard(x - along0[0] * (reach + 0.08 + hx), z - along0[1] * (reach + 0.08 + hx), hx, hz);
+    // The feet of the start gantry
+    const postX = track.width[0] * 0.5 + 1.85;
+    for (const side of [-1, 1]) before(road0.c[0] + road0.side[0] * side * postX, road0.c[2] + road0.side[2] * side * postX, 0.70, THICK * 1.5, THICK);
+    if (pitPlacement) {
+      const { base, th0, fwdOut, pitL, pitDepth } = pitPlacement, put = (along, out, hx, hz) => before(base[0] + th0[0] * along + fwdOut[0] * out, base[2] + th0[2] * along + fwdOut[2] * out, 0, hx, hz);
+      if (put(-(pitL + 1.6) * 0.5, -6.45, THICK * 1.5, THICK)) pitNose = THICK * 3 + 0.6; // the end of the pit wall
+      // and of the garages, as wide as the ground allows
+      for (const [from, to] of [[0.3, pitDepth], [2.4, pitDepth], [4.6, pitDepth]]) if (put(-(pitL * 0.5 + 0.35), (from + to) * 0.5, THICK, (to - from) * 0.5)) break;
+      // The first stand after the way out of the pits turns its end wall to the cars
+      const ends = worldColliders.filter((c) => c.kind === CK_CONCRETE && c.owner?.startsWith("stand:")).map((c) => {
+        const dx = c.pos[0] - base[0], dz = c.pos[2] - base[2];
+        return { near: dx * th0[0] + dz * th0[2] - c.half[0] - 0.25, out: dx * fwdOut[0] + dz * fwdOut[2], deep: c.half[2] };
+      }).filter((e) => e.near > pitL * 0.5 && e.near < pitL * 0.5 + 70 && e.out > 0 && e.out < 20).sort((a, b) => a.near - b.near)[0];
+      if (ends) for (const less of [0, 2, 4]) if (put(ends.near, ends.out + less * 0.5, THICK, ends.deep - less * 0.5)) break;
+    }
+  }
+
   // ------------------------------------------- 10. Circuit marker foam boards
   const signPlacements = [];
+  // No circuit leaves a rock bare where a car comes off fast: what no rail or tyre wall covers has been cleared away
+  const topSpeeds = roadSpeeds(track, kappa), barrierLines = (perimeterLayout?.railSpans ?? []).map(([a, b]) => [a[0], a[2], b[0], b[2]])
+    .concat(propRects.map((q) => { const [a, b] = [rectPoint(q, -q.hx, 0), rectPoint(q, q.hx, 0)]; return [a[0], a[1], b[0], b[1]]; }));
+  const cleared = rocksInTheWay(track, desertBouldersAll.concat(desertMesasAll), barrierLines, topSpeeds);
+  // Nor a tree: the wood begins behind the run-off, or half that far out where a rail stands in between, because cars go over it
+  const treesInTheWay = (trees, at = (t) => t.p) => new Set([...rocksInTheWay(track, trees.map((t) => ({ t, p: at(t), sx: 0.8, sz: 0.8 })), barrierLines, topSpeeds, 0.5)].map((q) => q.t));
+  if (props) for (const t of treesInTheWay([conifers, broads, woodland, woodlandBroad].flat().filter((t) => distToTrackXZ(t.p[0], t.p[2]) < 60))) cleared.add(t);
+  if (cleared.size) {
+    desertBouldersAll = desertBouldersAll.filter((b) => !cleared.has(b));
+    desertMesasAll = desertMesasAll.filter((b) => !cleared.has(b));
+  }
   const rockRects = desertBouldersAll.concat(desertMesasAll).map((b) => itemRect(b.p[0], b.p[2], b.rot, [b.sx, 1, b.sz]));
   for (const f of formations) rockRects.push(itemRect(f.x, f.z, f.yaw, [f.hx, 1, f.hz]));
+  rockRects.push(...tyreRects);
   {
     const clearOfCameras = broadcastClearanceRaw(track, city ? { wallAt: TOWN_WALL_AT } : undefined);
     const place = (index, fraction, direction, label, meters = 0, sector = false, hides = false) => {
@@ -4108,7 +4219,7 @@ export function buildWorldLayout(trackOrBytes, hash = null) {
   // Canvas, poles and rope posts: things that give way at once
   if (pitPlacement) {
     const { base, th0, fwdOut, pitL } = pitPlacement;
-    const along = -pitL * 0.5 - 1.35;
+    const along = -pitL * 0.5 - 1.35 - pitNose;
     addItem("pit_bollard", "pit", base[0] + th0[0] * along - fwdOut[0] * 6.1, base[2] + th0[2] * along - fwdOut[2] * 6.1, 0, [0.18, 0.6, 0.18]);
   }
   registerItems(() => true);
@@ -4125,7 +4236,7 @@ export function buildWorldLayout(trackOrBytes, hash = null) {
       });
     }
   }
-  const loose = new Set(); // within reach but beyond the last collider slot, or inside a rock: not drawn either
+  const loose = new Set(cleared); // within reach but beyond the last collider slot, inside a rock, or cleared away: not drawn either
   {
     const treeCands = [];
     // Nothing grows out of a boulder: a trunk that would stand inside one is neither solid nor drawn.
@@ -4136,7 +4247,7 @@ export function buildWorldLayout(trackOrBytes, hash = null) {
       for (let i = 0; i < arr.length; i++) {
         const t = arr[i];
         const d = distToTrackXZ(t.p[0], t.p[2]);
-        if (d <= TREE_REACH && inRock(t.p[0], t.p[2])) {
+        if (d <= TREE_REACH && (loose.has(t) || inRock(t.p[0], t.p[2]))) {
           loose.add(t);
           continue;
         }
@@ -4266,6 +4377,8 @@ export function buildWorldLayout(trackOrBytes, hash = null) {
     paths,
     yards,
     v1TireStacks,
+    tyreRows,
+    treesInTheWay,
     v1ArmcoUse,
     perimeterLayout,
     guardrailLayout,

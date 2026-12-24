@@ -115,7 +115,8 @@ async function synthesizeColliderHitLap(simModule: WebAssembly.Module, trackByte
     const station = Math.round(s.lapProgress * track.S);
     const lookahead = Math.max(4, Math.round((5 + 0.45 * s.speed) / 2.5));
     const hitBoard = t < 3500 && s.pos[0] < board.pos[0] + 0.5 && firstImpactTick < 0;
-    const target = hitBoard ? [board.pos[0], board.pos[2]] : route[(station + lookahead) % track.S];
+    // Clip the near edge: two wheels stay on the kerb, so the lap keeps within the track limits.
+    const target = hitBoard ? [board.pos[0], board.pos[2] + 1] : route[(station + lookahead) % track.S];
     const dx = target[0] - s.pos[0];
     const dz = target[1] - s.pos[2];
     const [x, y, z, w] = s.quat;
@@ -563,19 +564,19 @@ describe("Sim.loadTrack WASM buffer reuse", () => {
 describe("formatRejection", () => {
   it("surfaces forensic flags instead of letting no_session_proof mask them", () => {
     const flat = formatRejection("heuristics_failed", "no_session_proof,flat_runs");
-    expect(flat).toContain("Steering stayed abnormally flat");
-    expect(flat).not.toContain("Live session proof was missing");
+    expect(flat).toContain("The steering stood perfectly still");
+    expect(flat).not.toContain("There was no connection when this lap began");
 
     const slew = formatRejection("heuristics_failed", "no_session_proof,inhuman_slew,flat_runs");
-    expect(slew).toContain("Instantaneous full-lock steering snaps");
-    expect(slew).not.toContain("Live session proof was missing");
+    expect(slew).toContain("The steering jumped from side to side");
+    expect(slew).not.toContain("There was no connection when this lap began");
 
     const unknownWithNoSession = formatRejection("heuristics_failed", "no_session_proof,unrecognized_heuristic");
-    expect(unknownWithNoSession).toContain("Input verification flagged anomalous patterns");
-    expect(unknownWithNoSession).not.toContain("Live session proof was missing");
+    expect(unknownWithNoSession).toContain("did not move like a hand");
+    expect(unknownWithNoSession).not.toContain("There was no connection when this lap began");
 
     const onlyNoSession = formatRejection("heuristics_failed", "no_session_proof");
-    expect(onlyNoSession).toContain("Live session proof was missing");
+    expect(onlyNoSession).toContain("There was no connection when this lap began");
   });
 });
 
@@ -584,12 +585,12 @@ describe("The world beside the road belongs to a leaderboard", () => {
   // in the old world would be judged in the new one: raise WORLD_LAYOUT_VERSION in world-colliders.js,
   // then record the new hashes (they are in the failure message).
   const RECORDED = {
-    version: 1,
+    version: 2,
     circuits: {
-      gp: "ed4d64cb62741fad",
-      "gp as a town": "2936c7d7f260d573",
-      "week-902651": "f527e60152e08716",
-      "rot-916936": "2505bd61780bd1da",
+      gp: "d0ca0a08d105c7b3",
+      "gp as a town": "4702b6d623addcec",
+      "week-902651": "e23bab8fb84435c4",
+      "rot-916936": "fb6e5759582f3d49",
     } as Record<string, string>,
   };
 

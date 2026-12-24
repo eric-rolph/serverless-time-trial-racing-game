@@ -1169,14 +1169,15 @@ describe("CrowdLife and a car that leaves the road", () => {
       if (a.zeroed || !a.posed || Math.abs(a.y - p.y) > 2.5) return false;
       const dx = a.x - p.x, dz = a.z - p.z;
       return Math.abs((dx * vx + dz * vz) / v) < 2.3 && Math.abs((dx * vz - dz * vx) / v) < 1;
-    }).length;
+    });
   };
 
-  it("sends everybody clear before it arrives, borrowed or not, and draws nobody in its way", () => {
-    let ran = 0, stood = 0, hit = 0;
+  const intoTheFans = (shown) => {
+    let ran = 0, stood = 0, hit = 0, under = 0, kids = 0;
     for (const speed of [9, 22, 45, 70]) for (let k = 0; k < 6; k++) {
       const { cl, ctx, amb, ground } = rig("gp", { seed: 30 + k });
       noDirector(cl);
+      cl.casualties.setShown(shown);
       const fan = new THREE.Vector3(...amb.userData.raceDaySites.fanZones[0].pos);
       lookAt(ctx, fan.clone().add(new THREE.Vector3(0, 5, 20)), fan);
       const th = k * 1.05, ux = Math.sin(th), uz = Math.cos(th), hs = [];
@@ -1192,17 +1193,27 @@ describe("CrowdLife and a car that leaves the road", () => {
       run(cl, ctx, 7.5, () => {
         ctx.carPos.x += ux * speed * DT; ctx.carPos.z += uz * speed * DT;
         ctx.carPos.y = ground(ctx.carPos.x, ctx.carPos.z) + 0.4;
-        hit += struck(cl, ctx.carPos, ux, uz);
+        for (const a of struck(cl, ctx.carPos, ux, uz)) { hit++; if (a.taken !== 1) under++; if (cl.isChild(a)) kids++; }
       });
       for (const h of hs) {
-        cl.castPos(h, at);
+        if (!cl.castPos(h, at)) { stood++; continue; } // hurt: with casualties.js now
         const side = Math.abs((at.x - fan.x) * uz - (at.z - fan.z) * ux);
         if (side > 1.3) ran++; else stood++;
-        expect(cl.castScared(h)).toBe(false); // over by now: back under orders
+        if (!shown) expect(cl.castScared(h)).toBe(false); // over by now: back under orders
       }
     }
-    expect(hit).toBe(0);
-    expect(ran / (ran + stood)).toBeGreaterThan(0.95);
+    return { away: ran / (ran + stood), hit, under, kids };
+  };
+  it("sends everybody clear before it arrives, borrowed or not, and draws nobody in its way", () => {
+    const o = intoTheFans(false);
+    expect(o.hit).toBe(0);
+    expect(o.away).toBeGreaterThan(0.95);
+  });
+  it("with serious injuries shown a few do not make it: they are really hit, never a child, and nearly everybody still gets clear", () => {
+    const o = intoTheFans(true);
+    expect(o.under).toBe(0); // nobody unhurt is drawn inside the car
+    expect(o.kids).toBe(0);
+    expect(o.away).toBeGreaterThan(0.85);
   });
 
   it("knows when a car is coming, and only from a car that can no longer miss", () => {

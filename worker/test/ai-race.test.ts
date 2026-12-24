@@ -12,13 +12,17 @@ import {
   AI_FREE_TIER_DAILY_NEURONS,
   AI_GRID_RESERVE_NEURONS,
   AI_PRIMARY_MODEL,
+  buildDeterministicGrid,
+  checkRemark,
   generateAIGrid,
+  pickCast,
+  type AIGridRequest,
   type WorkersAIBinding,
 } from "../src/ai-race";
 import { createRefereeHandler, type Env } from "../src/index";
 import type { LedgerClient } from "../src/ledger";
 // @ts-expect-error browser ES module without .d.ts
-import { AIRaceManager, computeGridSlot } from "../public/js/ai-race.js";
+import { AIRaceManager, BLUE_FLAG_LINES, buildLocalFallbackGrid, computeGridSlot } from "../public/js/ai-race.js";
 // @ts-expect-error browser ES module without .d.ts
 import { OPTIMAL_MANUAL_SHIFT_RPM } from "../public/js/input.js";
 // @ts-expect-error browser ES module without .d.ts
@@ -27,6 +31,8 @@ import { Sim } from "../public/js/sim.js";
 import { parseTrack } from "../public/js/track.js";
 
 const enc = new TextEncoder();
+const castNames = (JSON.parse(readFileSync(new URL("../public/data/rivals.json", import.meta.url), "utf8")) as { drivers: Array<{ name: string; code: string }> })
+  .drivers;
 const dec = new TextDecoder();
 
 function createMockKV() {
@@ -119,7 +125,10 @@ describe("Cloudflare Workers AI Race Director, Free-Tier Guard, Multi-Car Physic
     expect(g1.source).toBe("cloudflare-workers-ai");
     expect(aiCalls).toBe(1);
     expect(g1.rivals).toHaveLength(3);
-    expect(g1.rivals[0].name).not.toContain("<script>");
+    // What the model says about people is thrown away: every name and code comes from the fixed cast
+    for (const r of g1.rivals) expect(castNames.some((d) => d.name === r.name && d.code === r.code)).toBe(true);
+    expect(JSON.stringify(g1)).not.toMatch(/Vance|Mansoor|Hanna|Alpine|Desert|Nordic/);
+    expect(g1.trackBrief).toBe("High-speed mountain circuit with heavy hairpin braking zones.");
     expect(g1.budget.usedNeurons).toBe(AI_GRID_RESERVE_NEURONS);
     expect(g1.budget.softCapNeurons).toBe(AI_DAILY_SOFT_CAP_NEURONS);
     expect(g1.budget.freeTierNeurons).toBe(AI_FREE_TIER_DAILY_NEURONS);
@@ -183,7 +192,9 @@ describe("Cloudflare Workers AI Race Director, Free-Tier Guard, Multi-Car Physic
     );
     expect(adapt.source).toBe("cloudflare-workers-ai");
     expect(adapt.targetSkillDelta).toBeLessThanOrEqual(0.038);
-    expect(adapt.radioMessage).toContain("rivals");
+    // Nothing the driver hears may give away that the field is set to his pace
+    expect(adapt.radioMessage).not.toMatch(/rivals|pushing harder/i);
+    expect(adapt.radioMessage.length).toBeGreaterThan(10);
 
     // 5. HTTP routes /api/ai/status, /api/ai/grid, /api/ai/adapt work cleanly on the Worker handler
     const handler = createRefereeHandler({ simModule, simBytes, trackBytes });
@@ -210,7 +221,62 @@ describe("Cloudflare Workers AI Race Director, Free-Tier Guard, Multi-Car Physic
     expect(gridBody.rivals.every((r) => r.aggression >= 0.55)).toBe(true);
   });
 
-  it("enforces tuned wheel-to-wheel collision curve (light bump = 0 damage; heavy crash = real BeamNG damage) and ABI 1.7 grid placement + slipstream", async () => {
+  it("never lets a name from the model through, and falls back to its own words instead", async () => {
+    expect(checkRemark("Brake early, Hamilton won here three times.")).toBeNull();
+    expect(checkRemark("Senna loved the first corner here.")).toBeNull();
+    expect(checkRemark("Use the tow, then ask on example.com for more.")).toBe("Use the tow, then ask on example.com for more."); // only names matter here
+    expect(checkRemark("Late braking into Monza style chicanes pays off.")).toBeNull();
+    expect(checkRemark("<b>Brake</b> early into the hairpin.")).toBeNull();
+    expect(checkRemark("Carry speed through Turn 3. Patience there pays all the way down the straight.")).toContain("Turn 3");
+    const ai: WorkersAIBinding = { run: async () => ({ response: { trackBrief: "Verstappen likes the outside of the first corner." } }) };
+    const g = await generateAIGrid({ trackHash: "feed", gridSize: 8 }, { ai, ledger: createBudgetLedger(0) });
+    expect(g.source).toBe("deterministic-fallback");
+    expect(JSON.stringify(g)).not.toContain("Verstappen");
+    expect(g.rivals).toHaveLength(7);
+  });
+
+  it("puts the same seven people on every full grid, on the server and in the game, wet or dry", () => {
+    const seen = new Set<string>();
+    let n = 0;
+    for (const skillMode of ["adaptive", "rookie", "club", "pro", "alien"] as const) {
+      for (const aggressionPreset of ["clean", "balanced", "realistic", "aggressive"] as const) {
+        for (const wet of [false, true]) {
+          const req: AIGridRequest = { gridSize: 8, skillMode, aggressionPreset, wet, trackHash: `t${n++}` };
+          const server = buildDeterministicGrid(req, {} as never), game = buildLocalFallbackGrid(req);
+          seen.add(server.rivals.map((r) => r.name).join(","));
+          expect(game.rivals.map((r: { name: string }) => r.name)).toEqual(server.rivals.map((r) => r.name));
+          server.rivals.forEach((r, i) => {
+            expect(game.rivals[i].skill).toBeCloseTo(r.skill, 3);
+            expect(game.rivals[i].wetSkill).toBeCloseTo(r.wetSkill, 3);
+          });
+        }
+      }
+    }
+    expect(n).toBe(40);
+    expect(seen.size).toBe(1);
+
+    // From the easiest to the hardest level the field gets a fifth faster, in the rain just as in the dry
+    const mean = (skillMode: "rookie" | "alien", key: "skill" | "wetSkill") => {
+      const r = buildDeterministicGrid({ gridSize: 8, skillMode }, {} as never).rivals;
+      return r.reduce((a, d) => a + d[key], 0) / r.length;
+    };
+    expect(mean("alien", "skill") / mean("rookie", "skill")).toBeGreaterThan(1.2);
+    expect(mean("alien", "wetSkill") / mean("rookie", "wetSkill")).toBeGreaterThan(1.2);
+  });
+
+  it("leaves the player's own team mate at home and sends a reserve for somebody who cannot start", () => {
+    const field = pickCast(7, "kronos");
+    expect(field).toHaveLength(7);
+    expect(field.some((d) => d.teamId === "kronos")).toBe(false);
+    expect(new Set(field.map((d) => d.teamId)).size).toBe(7);
+    const without = pickCast(7, "kronos", ["sato", "moreau"]);
+    expect(without).toHaveLength(7);
+    expect(without.some((d) => d.id === "sato" || d.id === "moreau")).toBe(false);
+    expect(new Set(without.map((d) => d.teamId))).toEqual(new Set(field.map((d) => d.teamId)));
+    expect(pickCast(3).length).toBe(3);
+  });
+
+  it("enforces tuned wheel-to-wheel collision curve (light bump = 0 damage; heavy crash = real damage) and ABI 1.7 grid placement + slipstream", async () => {
     const sim = await Sim.instantiate(simModule);
     sim.loadTrack(trackBytes, false);
     const track = parseTrack(trackBytes.buffer.slice(trackBytes.byteOffset, trackBytes.byteOffset + trackBytes.byteLength));
@@ -234,7 +300,7 @@ describe("Cloudflare Workers AI Race Director, Free-Tier Guard, Multi-Car Physic
     sim.step(0, 32768, 0, 0);
     expect(Math.abs(sim.state().linVel[0] - vxBefore)).toBeGreaterThan(0.5); // real Box3D momentum transfer!
 
-    // 3. Heavy collision (16.5 m/s front-left shunt) -> triggers realistic BeamNG damage & structural deformation!
+    // 3. Heavy collision (16.5 m/s front-left shunt) -> triggers realistic damage & structural deformation!
     const beforeCrash = sim.state();
     sim.applyCarContact(beforeCrash.pos[0] + 0.7, beforeCrash.pos[1], beforeCrash.pos[2] + 1.8, -0.6, 0, -0.8, 16.5, 13000, 2);
     expect(sim.damage(0)).toBeGreaterThan(0.18);
@@ -256,15 +322,40 @@ describe("Cloudflare Workers AI Race Director, Free-Tier Guard, Multi-Car Physic
     expect(mgr.cars.every((c: { v: number; pos: number[] }) => c.v > 15 && Number.isFinite(c.pos[0]))).toBe(true);
   }, 25_000);
 
+  it("leaves the player's car alone once the crane has taken it away", async () => {
+    const sim = await Sim.instantiate(simModule);
+    sim.loadTrack(trackBytes, false);
+    const track = parseTrack(trackBytes.buffer.slice(trackBytes.byteOffset, trackBytes.byteOffset + trackBytes.byteLength));
+    const blow = (taken: boolean) => {
+      const mgr = new AIRaceManager(track);
+      const setup = mgr.setupRace(null, { gridSize: 2, laps: 3, placementMode: "choose", chosenSlot: 1, skillMode: "adaptive", aggressionPreset: "realistic" });
+      sim.reset();
+      sim.setGridPose(setup.playerPose.pos[0], setup.playerPose.pos[1], setup.playerPose.pos[2], setup.playerPose.yaw);
+      sim.step(0, 0, 0, 0);
+      mgr.goGreen();
+      mgr.playerCarTaken = taken;
+      const hit = vi.spyOn(sim, "applyCarContact"), st = sim.state(), c = mgr.cars[0];
+      const f = [2 * (st.quat[0] * st.quat[2] + st.quat[3] * st.quat[1]), 1 - 2 * (st.quat[0] ** 2 + st.quat[1] ** 2)];
+      c.pos[0] = st.pos[0] - f[0] * 3; c.pos[1] = st.pos[1]; c.pos[2] = st.pos[2] - f[1] * 3; // it drives into the tail
+      c.vel[0] = f[0] * 20; c.vel[1] = 0; c.vel[2] = f[1] * 20;
+      mgr._resolveCarCollisions(sim, st);
+      const n = hit.mock.calls.length;
+      hit.mockRestore();
+      return n;
+    };
+    expect(blow(false)).toBeGreaterThan(0);
+    expect(blow(true)).toBe(0);
+  });
+
   it("gives skilled Manual shifting a genuine slight powertrain timing advantage over Automatic on real sim.wasm", async () => {
-    async function runStraightSprint(mode: "manual" | "auto") {
+    async function runStraightSprint(mode: "manual" | "auto", shiftAt = OPTIMAL_MANUAL_SHIFT_RPM) {
       const sim = await Sim.instantiate(simModule);
       sim.loadTrack(trackBytes, false);
       let dist = 0;
       let upHold = 0;
       let cd = 0;
       let pulseT = 0;
-      for (let i = 0; i < 400 * 12; i++) {
+      for (let i = 0; i < 400 * 9; i++) { // in sixth gear, and the straight is not over yet
         let flags = 0;
         const rpm = sim.rpm();
         const gear = sim.gear();
@@ -273,7 +364,7 @@ describe("Cloudflare Workers AI Race Director, Free-Tier Guard, Multi-Car Physic
           pulseT -= 0.0025;
           flags = 2;
         } else if (mode === "manual") {
-          if (cd <= 0 && gear < 6 && rpm >= OPTIMAL_MANUAL_SHIFT_RPM) {
+          if (cd <= 0 && gear < 6 && rpm >= shiftAt) {
             flags = 2;
             pulseT = 0.02;
             cd = 0.14;
@@ -297,16 +388,21 @@ describe("Cloudflare Workers AI Race Director, Free-Tier Guard, Multi-Car Physic
 
     const man = await runStraightSprint("manual");
     const auto = await runStraightSprint("auto");
-    // Both reach 6th gear cleanly; Manual at optimal 7300 RPM crossover gains a genuine
-    // advantage over conservative 6950 RPM + 55 ms Automatic on the broader 7-point race curve.
     expect(man.gear).toBe(6);
     expect(auto.gear).toBe(6);
-    expect(man.dist).toBeGreaterThan(auto.dist + 0.75);
+    // The six gears of this car lie close together, so changing at the best moment is worth about 0.2 m in nine
+    // seconds. What must not happen is that somebody who changes well by hand is slower for it.
+    expect(man.dist).toBeGreaterThan(auto.dist + 0.1);
     expect(man.dist).toBeLessThan(auto.dist + 18.0);
     expect(man.speedKmh).toBeGreaterThan(auto.speedKmh);
+    for (const at of [7050, 7100, 7150, 7250, 7300, 7350]) {
+      const near = await runStraightSprint("manual", at);
+      expect(near.dist, `changing up at ${at}`).toBeGreaterThan(auto.dist);
+      expect(near.dist, `changing up at ${at}`).toBeLessThan(man.dist + 0.05); // the shift lights show the best moment
+    }
   });
 
-  it("supports P1 adaptive catch-up, micro-sector cumTime gaps, cold grid brakes & crisp F1 grid radio", () => {
+  it("supports P1 adaptive catch-up, micro-sector cumTime gaps, cold grid brakes & crisp grid radio", () => {
     const track = parseTrack(trackBytes.buffer.slice(trackBytes.byteOffset, trackBytes.byteOffset + trackBytes.byteLength));
     const mgr = new AIRaceManager(track);
     expect(mgr.geom.cumDryTime.length).toBeGreaterThan(100);
@@ -317,7 +413,7 @@ describe("Cloudflare Workers AI Race Director, Free-Tier Guard, Multi-Car Physic
     expect(mgr.cars.every((c: { brakeGlow: number }) => c.brakeGlow === 0)).toBe(true);
     const phases = new Set(mgr.cars.map((c: { rainLightPhase: number }) => c.rainLightPhase.toFixed(3)));
     expect(phases.size).toBe(mgr.cars.length);
-    // Concise F1 Race Engineer standing-grid radio callout
+    // Concise Race Engineer standing-grid radio callout
     const callout = mgr.getGridRadioCallout(1);
     expect(callout.length).toBeGreaterThan(10);
     expect(callout.length).toBeLessThan(95);
@@ -364,6 +460,7 @@ describe("Cloudflare Workers AI Race Director, Free-Tier Guard, Multi-Car Physic
     expect(blue?.code).toBe("blue_flag");
     expect(blue.message).toMatch(/blue/i);
     expect(blue.message).toMatch(/let you by|move over|blue flags out for him/i);
+    for (const line of BLUE_FLAG_LINES) expect(line).toMatch(/let you by|move over/i);
     mgr.spotterState.blueFlagAhead = false;
 
     // Car-left calls rotate (zero-GC counter into frozen arrays) and stay short

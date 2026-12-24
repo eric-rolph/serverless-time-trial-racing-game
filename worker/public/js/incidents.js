@@ -13,6 +13,8 @@ export const HELP = Object.freeze({
 
 const STOPPED_V = 1.5;        // m/s: a car slower than this has stopped
 const STOPPED_FOR = 2.5;      // s it has to stay stopped before anybody calls it a wreck
+const OUT_FOR = 0.4;          // s, when its driver is badly hurt
+const FIRE_FOR = 0.3;         // s, when it burns: nobody sits in there and waits
 const OVER_UP_Y = 0.35;       // the car's own up vector: below this it lies on its side or its roof
 const OVER_V = 3;
 const OVER_FOR = 0.7;
@@ -36,6 +38,7 @@ export class WreckWatch {
     this.overturned = false;
     this.fire = false;
     this.among = false;       // went in among spectators
+    this.out = false;         // the driver cannot go on (aftermath.js): nobody waits to see whether he does
     this.stuck = 0;           // s it has been going nowhere since then: wrecked, and nobody trying to drive it
     this._age = Infinity;     // s since the remembered hit
     this._swept = true;
@@ -43,6 +46,9 @@ export class WreckWatch {
     this._over = 0;
     this._moving = 0;
   }
+
+  /** Still tumbling, sliding or standing in the dust of a hard hit. */
+  get justHit() { return this._age < 2.5; }
 
   /** One graded contact of the player's car (see gradeCrash). The hardest recent one is remembered. */
   hit(pos, normal, severity, grade, into = "") {
@@ -75,7 +81,7 @@ export class WreckWatch {
     this._moving = !over && speed > DRIVING_V ? this._moving + dt : 0;
 
     if (this.active) {
-      const beyondDriving = over || ((!!crippled || !!burning) && !trying);
+      const beyondDriving = over || !!burning || (!!crippled && !trying);
       this.stuck = beyondDriving && speed < STOPPED_V ? this.stuck + dt : 0;
       if (this._moving >= MOVED_FOR) {
         this.active = false;
@@ -95,12 +101,12 @@ export class WreckWatch {
 
     const recent = this._age <= REMEMBER;
     const hurt = (recent && this.severity >= SERIOUS_SEV) || !!crippled || !!burning || (recent && this.among);
-    const needsHelp = this._over >= OVER_FOR || (hurt && this._stopped >= STOPPED_FOR);
+    const needsHelp = this._over >= OVER_FOR || (hurt && this._stopped >= STOPPED_FOR) || (this.out && this._stopped >= OUT_FOR) || (!!burning && this._stopped >= FIRE_FOR);
     if (needsHelp) {
       this.active = true;
       this.overturned = this._over >= OVER_FOR;
       this.fire = !!burning;
-      this.level = this.overturned || this.fire || (recent && this.among) ? HELP.EMERGENCY : HELP.STOPPED;
+      this.level = this.overturned || this.fire || this.out || (recent && this.among) ? HELP.EMERGENCY : HELP.STOPPED;
       if (!recent) this.severity = Math.max(SERIOUS_SEV, 0.9);
       this._swept = true;
       return "wreck";
@@ -114,7 +120,7 @@ export class WreckWatch {
 }
 
 /** Seconds a car has to be `stuck` before a run on your own is over and the recovery crew may have it. */
-export const giveUpAfter = (overturned) => (overturned ? 4 : 8);
+export const giveUpAfter = (overturned, burning = false) => (burning ? 0.5 : overturned ? 4 : 8);
 
 /**
  * Seconds a car may lie on its side or roof before the game puts it back on its wheels. With help on the way

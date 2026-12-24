@@ -25,6 +25,11 @@
  * facing the road, y is metres above the camp's origin. A yaw of 0 faces the road.
  */
 
+import { CAMP_MAPS, CAMP_NORMAL, THING_COLOR, THING_FRAG, THING_VERT, thingSkin, thingTint } from "./camp-look.js";
+import { DOG, DOG_JOINTS } from "./camp-dog.js";
+import { fineThings } from "./camp-refine.js";
+import { CAMP_LAMPS, LAMPS_GLSL } from "./camp-lamps.js";
+
 const TAU = Math.PI * 2;
 const hyp = (x, y) => Math.sqrt(x * x + y * y); // Math.hypot is slow and leaves garbage
 const START_R = 170, RETIRE_R = 230, RETIRE_SEC = 4;
@@ -85,9 +90,10 @@ const P_BACK = pose({ SB: -0.16, HP: -0.1, LR: -0.62, LA: 0.3, LE: 1.5, LT: 0.5,
 const T_PLATE = 0, T_BUNB = 1, T_BUNT = 2, T_SAUSAGE = 3, T_SKEWER = 4, T_PATTY = 5, T_CORN = 6, T_EGG = 7, T_SIDE = 8, T_SAUCE = 9,
   T_CAN = 10, T_PLATTER = 11, T_RAWTRAY = 12, T_BUNTRAY = 13, T_CRATE = 14, T_TONGS = 15, T_SPATULA = 16, T_KNIFE = 17, T_SPOON = 18,
   T_BOTTLE = 19, T_LID_BARREL = 20, T_LID_KETTLE = 21, T_LID_GAS = 22, T_BALL = 23, T_STACK = 24, T_BOWL = 25, T_CHOPPED = 26, T_VEG = 27,
-  T_SHELF = 28, T_PHONE = 29, T_DOG_BODY = 30, T_DOG_HEAD = 31, T_DOG_TAIL = 32, T_DOG_UPPER = 33, T_DOG_LOWER = 34, T_GRIDDLE = 35;
-const THING_COUNT = [14, 22, 22, 26, 18, 26, 14, 14, 14, 14, 16, 2, 1, 1, 1, 2, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1, 2, 3, 2, 4, 1, 1, 1, 4, 4, 1];
+  T_SHELF = 28, T_PHONE = 29, T_DOG_BODY = 30, T_DOG_HEAD = 31, T_DOG_TAIL = 32, T_DOG_UPPER = 33, T_DOG_LOWER = 34, T_GRIDDLE = 35, T_DOG_PAW = 36;
+const THING_COUNT = [14, 22, 22, 26, 18, 26, 14, 14, 14, 14, 16, 2, 1, 1, 1, 2, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1, 2, 3, 2, 4, 1, 1, 1, 4, 4, 1, 4];
 const N_KINDS = THING_COUNT.length;
+const DOG_KINDS = new Map([[T_DOG_BODY, 0], [T_DOG_HEAD, 1], [T_DOG_TAIL, 2], [T_DOG_UPPER, 3], [T_DOG_LOWER, 7], [T_DOG_PAW, 11]]); // and the first of their joints
 
 // What the dog is up to
 const DOG_LIE = 0, DOG_SIT = 1, DOG_WANDER = 2, DOG_BEG = 3, DOG_FRIEND = 4, DOG_FETCH = 5, DOG_STEAL = 6, DOG_RUN = 7, DOG_EAT = 8, DOG_FLEE = 9;
@@ -296,7 +302,7 @@ function buildThingGeometry(T) {
   add(T_DOG_UPPER, ball(0.046, 7, 5, 0, -0.03, 0, 0.75, 1.5, 1.1), W);
   add(T_DOG_UPPER, cyl(0.034, 0.024, 0.16, 7, 0, -0.1, 0), W);
   add(T_DOG_LOWER, cyl(0.024, 0.018, 0.19, 7, 0, -0.095, 0), W);
-  add(T_DOG_LOWER, box(0.044, 0.028, 0.07, 0, -0.2, 0.014), 0xefe3d2);
+  add(T_DOG_PAW, box(0.044, 0.030, 0.07, 0, -0.014, 0.014), 0xefe3d2);
 
   let slots = 0, verts = 0;
   const first = new Int32Array(N_KINDS);
@@ -307,21 +313,24 @@ function buildThingGeometry(T) {
     slots += THING_COUNT[k];
     verts += n * THING_COUNT[k];
   }
-  const pos = new Float32Array(verts * 3), nrm = new Float32Array(verts * 3), col = new Float32Array(verts * 3), slot = new Float32Array(verts);
+  const pos = new Float32Array(verts * 3), nrm = new Float32Array(verts * 3), slot = new Float32Array(verts);
+  const col = new Float32Array(verts * 4).fill(1); // four values like the detailed shapes: with three, their arrival would build another shader
   let o = 0;
   for (let k = 0; k < N_KINDS; k++) for (let c = 0; c < THING_COUNT[k]; c++) for (const p of kinds[k]) {
     pos.set(p.pos.subarray(0, p.n * 3), o * 3);
     nrm.set(p.nrm.subarray(0, p.n * 3), o * 3);
     for (let i = 0; i < p.n; i++) {
-      col[(o + i) * 3] = p.r; col[(o + i) * 3 + 1] = p.g; col[(o + i) * 3 + 2] = p.b;
+      col[(o + i) * 4] = p.r; col[(o + i) * 4 + 1] = p.g; col[(o + i) * 4 + 2] = p.b;
       slot[o + i] = first[k] + c;
     }
+    const J = DOG_KINDS.get(k); // parts of the dog are drawn where they belong on the standing dog, like its skin
+    if (J !== undefined) for (let i = 0, r = DOG_JOINTS[J + c]; i < p.n; i++) for (let q = 0; q < 3; q++) pos[(o + i) * 3 + q] += r[q];
     o += p.n;
   }
   const geo = new T.BufferGeometry();
   geo.setAttribute("position", new T.BufferAttribute(pos, 3));
   geo.setAttribute("normal", new T.BufferAttribute(nrm, 3));
-  geo.setAttribute("color", new T.BufferAttribute(col, 3));
+  geo.setAttribute("color", new T.BufferAttribute(col, 4));
   geo.setAttribute("aSlot", new T.BufferAttribute(slot, 1));
   geo.boundingSphere = new T.Sphere(new T.Vector3(), 60);
   return { geo, first, slots };
@@ -330,15 +339,16 @@ function buildThingGeometry(T) {
 /** The mesh is a rigid skin: each vertex looks up the matrix and tint of its thing in a small float texture. */
 function patchThingShader(shader, texUniform) {
   shader.uniforms.uThingTex = texUniform;
+  shader.uniforms.uCampMap = CAMP_MAPS.uCampMap; shader.uniforms.uCampRelief = CAMP_MAPS.uCampRelief;
   shader.vertexShader = shader.vertexShader
     .replace("#include <common>", `#include <common>
 attribute float aSlot;
-uniform highp sampler2D uThingTex;`)
+uniform highp sampler2D uThingTex;${THING_VERT}`)
     .replace("#include <beginnormal_vertex>", `
   int thingRow = int(aSlot + 0.5);
   vec4 thingX = texelFetch(uThingTex, ivec2(0, thingRow), 0);
   vec4 thingY = texelFetch(uThingTex, ivec2(1, thingRow), 0);
-  vec4 thingZ = texelFetch(uThingTex, ivec2(2, thingRow), 0);
+  vec4 thingZ = texelFetch(uThingTex, ivec2(2, thingRow), 0);${thingSkin("thingX", "thingY", "thingZ", "uThingTex")}
   vec3 thingS2 = max(vec3(1e-8), thingX.xyz * thingX.xyz + thingY.xyz * thingY.xyz + thingZ.xyz * thingZ.xyz);
   vec3 thingN = normal / thingS2;
   vec3 objectNormal = normalize(vec3(dot(thingX.xyz, thingN), dot(thingY.xyz, thingN), dot(thingZ.xyz, thingN)) + vec3(0.0, 1e-6, 0.0));`)
@@ -346,7 +356,13 @@ uniform highp sampler2D uThingTex;`)
   vec4 thingP = vec4(position, 1.0);
   vec3 transformed = vec3(dot(thingX, thingP), dot(thingY, thingP), dot(thingZ, thingP));`)
     .replace("#include <color_vertex>", `#include <color_vertex>
-  vColor.rgb *= texelFetch(uThingTex, ivec2(3, int(aSlot + 0.5)), 0).rgb;`);
+${thingTint("texelFetch(uThingTex, ivec2(3, int(aSlot + 0.5)), 0)")}`);
+  if (shader.fragmentShader) shader.fragmentShader = shader.fragmentShader
+    .replace("#include <common>", `#include <common>${THING_FRAG}`)
+    .replace("#include <map_fragment>", THING_COLOR)
+    .replace("#include <roughnessmap_fragment>", "float roughnessFactor = cpCode >= 16 ? clamp(vThLook.x * cpRough, 0.05, 1.0) : roughness;")
+    .replace("#include <metalnessmap_fragment>", "float metalnessFactor = cpCode >= 16 ? vThLook.y : metalness;")
+    .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>${CAMP_NORMAL}`);
 }
 
 /**
@@ -356,13 +372,13 @@ uniform highp sampler2D uThingTex;`)
  */
 function lanternLight(shader, lamp) {
   const f = shader.fragmentShader;
-  if (!f || f.includes("uCampLamp") || !f.includes("varying vec3 vAtmoWorldPos;") || !f.includes("uniform float uNightLampStrength;")) return;
-  shader.uniforms.uCampLamp = lamp;
+  if (!f || f.includes("uCampLamps") || !f.includes("varying vec3 vAtmoWorldPos;") || !f.includes("uniform float uNightLampStrength;")) return;
+  shader.uniforms.uCampLamp = lamp; Object.assign(shader.uniforms, CAMP_LAMPS);
   shader.fragmentShader = f
-    .replace("void main() {", "uniform vec4 uCampLamp;\nvoid main() {")
+    .replace("void main() {", `uniform vec4 uCampLamp;${LAMPS_GLSL}\nvoid main() {`)
     .replace("#include <emissivemap_fragment>", `#include <emissivemap_fragment>
-  totalEmissiveRadiance += diffuseColor.rgb * vec3(0.19, 0.125, 0.065) * uNightLampStrength * (0.62 + 0.38 * dot(normal, viewMatrix[1].xyz))
-    * (1.0 - smoothstep(uCampLamp.w - 5.0, uCampLamp.w, distance(vAtmoWorldPos.xz, uCampLamp.xz)));`);
+  if (uNightLampStrength > 0.004) totalEmissiveRadiance += diffuseColor.rgb * uNightLampStrength * (vec3(0.085, 0.056, 0.030) * (0.62 + 0.38 * dot(normal, viewMatrix[1].xyz))
+    * (1.0 - smoothstep(uCampLamp.w - 5.0, uCampLamp.w, distance(vAtmoWorldPos.xz, uCampLamp.xz))) + campLampLight(vAtmoWorldPos, inverseTransformDirection(normal, viewMatrix), 0.45));`);
 }
 
 // ---------------------------------------------------------------- walking routes: A* on a small camp-local grid
@@ -837,7 +853,7 @@ const BLANK = Object.fromEntries(Object.entries(new Person(0)).filter(([k, v]) =
 
 class Thing {
   constructor(kind, slot) {
-    this.kind = kind; this.slot = slot;
+    this.kind = kind; this.slot = slot; this.joint = -1; // of the dog
     this.on = false;
     this.hold = H_NONE; this.ref = -1;
     this.ox = 0; this.oy = 0; this.oz = 0; this.oyaw = 0; this.opitch = 0; this.oroll = 0;
@@ -847,7 +863,7 @@ class Thing {
     this.sx = 1; this.sy = 1; this.sz = 1;
     this.r = 1; this.g = 1; this.b = 1;
     // food: how far each side is cooked, which one is down, the bun and side that go with a plate
-    this.a = 0; this.c = 0; this.down = 0;
+    this.a = 0; this.c = 0; this.down = 0; this.k = 0;
     this.bunB = -1; this.bunT = -1; this.item = -1; this.dish = -1; this.sauce = -1; this.left = 1;
     this.fresh = false;
   }
@@ -856,6 +872,7 @@ class Thing {
 export class CampLife {
   constructor({ THREE, scene = null, ambience = null, layout = null, track = null, effects = null, crowdLife = null, applyWorldAtmosphere = null, seed = 0xC00C } = {}) {
     this._T = THREE;
+    this._wake = 1; // share of the distances above that the detail step uses
     this._amb = ambience;
     this._effects = effects;
     this._crowd = crowdLife;
@@ -885,7 +902,7 @@ export class CampLife {
     const texUniform = { value: this._tex };
     const lamp = this._lamp = { value: new T.Vector4(0, 0, 0, 0) };
     this._mat = new T.MeshStandardMaterial({ color: 0xffffff, roughness: 0.62, metalness: 0.08, vertexColors: true, side: T.DoubleSide });
-    this._mat.customProgramCacheKey = () => "ApexCampThings2026_v1";
+    this._mat.customProgramCacheKey = () => "ApexCampThings2026_v2";
     this._mat.onBeforeCompile = (shader) => {
       patchThingShader(shader, texUniform);
       if (typeof applyWorldAtmosphere === "function") {
@@ -903,6 +920,12 @@ export class CampLife {
     this._mesh.receiveShadow = true;
     this._mesh.userData.dynamicTransform = true;
     this._mesh.visible = false;
+    fineThings.want(THING_COUNT, this._takeFine = (a) => { // better shapes of the same things, once they are built
+      const g = new T.BufferGeometry(), old = this._mesh.geometry;
+      for (const [name, array, size, unit] of [["position", a.P, 3], ["normal", a.N, 4, true], ["color", a.C, 4, true], ["aPic", a.Q, 4, true], ["aLook", a.L, 4, true], ["aSlot", a.S, 1]]) g.setAttribute(name, new T.BufferAttribute(array, size, !!unit));
+      g.setIndex(new T.BufferAttribute(a.I, 1)); g.boundingSphere = old.boundingSphere;
+      this._mesh.geometry = g; old.dispose();
+    });
     this._root = new T.Group();
     this._root.name = "Camp life";
     this._root.userData.dynamicTransform = true;
@@ -914,7 +937,7 @@ export class CampLife {
     this._pool = [];
     for (let k = 0; k < N_KINDS; k++) {
       const list = [];
-      for (let c = 0; c < THING_COUNT[k]; c++) { const th = new Thing(k, first[k] + c); th.i = this._things.length; this._things.push(th); list.push(th); }
+      for (let c = 0; c < THING_COUNT[k]; c++) { const th = new Thing(k, first[k] + c); th.i = this._things.length; th.joint = DOG_KINDS.has(k) ? DOG_KINDS.get(k) + c : -1; this._things.push(th); list.push(th); }
       this._pool.push(list);
     }
     const lin = (hex) => { const c = new T.Color(hex); return [c.r, c.g, c.b]; };
@@ -953,11 +976,12 @@ export class CampLife {
     this.K = this._newKitchen();
     this._dog = {
       on: false, x: 0, z: 0, y: 0, yaw: 0, speed: 0, gait: 0, mode: 0, t: 0, dur: 5, sit: 0, lie: 0, wag: 0, wagA: 0.2, head: 0, nod: 0, up: 0, chew: 0, food: -1, thefts: 0,
-      cd: 60, path: new Float32Array(16), n: 0, k: 0, walk: false, pace: 1, pick: -1, bark: 0, color: 0, who: -1, scale: 1, body: -1, headT: -1, tail: -1, legs: new Int16Array(8), lookX: 0, lookZ: 0, look: false,
+      cd: 60, path: new Float32Array(16), n: 0, k: 0, walk: false, pace: 1, pick: -1, bark: 0, color: 0, who: -1, scale: 1, body: -1, headT: -1, tail: -1, legs: new Int16Array(12), lookX: 0, lookZ: 0, look: false,
     };
     this._ballS = { th: -1, st: 0, from: -1, to: -1, t: 0, T: 1, miss: false };
     this._pass = { on: false, no: 0, t: 0, idle: 99, row: 0, x: 0, y: 0, z: 0, gap: 0 };
     this._alarm = { level: 0, x: 0, z: 0, y: 0, t: 0, until: 0, dist: 0, sober: 0, held: false };
+    this._hurt = 0; // 1 somebody nearby is badly hurt, 2 somebody has died: no music and no joy until it is over
     this._threat = { on: false, t: 9, x: 0, z: 0, dx: 0, dz: 1, v: 0, safe: 9 };
     this._cars = Array.from({ length: 6 }, () => ({ on: false, x: 0, z: 0, ox: NaN, oz: NaN, vx: 0, vz: 0, wx: 0, wz: 0, y: 0, speed: 0, ds: 0 }));
     this._time = 0; this._frame = 0; this._farT = 0; this._joy = 0; this._navNext = 0; this._caution = false; this._ax = 0; this._ay = 0; this._az = 0; this._smokeT = 0;
@@ -1033,13 +1057,21 @@ export class CampLife {
       case "wreck": if (p) this._raise(p, (data.level | 0) >= 3 || data.fire || data.overturned ? 3 : (data.level | 0) >= 2 ? 2 : 1, 12); break;
       case "fire": if (p) this._raise(p, 3, Math.min(30, data.durationSec || 20)); break;
       case "vehicle_run_over": if (p) this._raise(p, 2, 6); break;
+      case "somebody_hurt":
+        if (p) this._raise(p, 3, 60);
+        this._hurt = data && data.dead ? 2 : 1; this._joy = 0; this._alarm.held = this._alarm.level > 0; this._alarm.sober = Math.max(this._alarm.sober, 240);
+        break;
+      case "hurt_over":
+        if (this._hurt === 1) { this._hurt = 0; this._alarm.held = false; this._alarm.until = Math.min(this._alarm.until, this._alarm.t + 12); }
+        break;
       case "driver_ok":
+        if (this._hurt) break;
         // The driver is out and waving: relief, applause, and life comes back
         if (S && this._alarm.level) { this._joy = 6; this._alarm.until = Math.min(this._alarm.until, this._alarm.t + 5); this._alarm.level = Math.min(this._alarm.level, 2); this._alarm.held = false; }
         break;
-      case "scene_clear": this._alarm.held = false; this._alarm.until = Math.min(this._alarm.until, this._alarm.t + 3); break;
-      case "checkered": if (!this._alarm.level) this._joy = 9; break;
-      case "overtake": case "lead_change": if (!this._alarm.level && !this._caution) this._joy = Math.max(this._joy, 2.6); break;
+      case "scene_clear": if (this._hurt) break; this._alarm.held = false; this._alarm.until = Math.min(this._alarm.until, this._alarm.t + 3); break;
+      case "checkered": if (!this._alarm.level && !this._hurt) this._joy = 9; break;
+      case "overtake": case "lead_change": if (!this._alarm.level && !this._caution && !this._hurt) this._joy = Math.max(this._joy, 2.6); break;
       case "caution": this._caution = !!(data && data.on); break;
       case "object_moved": if (data) this.objectMoved(data.id, p); break;
       default: break;
@@ -1064,7 +1096,7 @@ export class CampLife {
     }
     this._epoch++;
     this._alarm.level = 0; this._alarm.sober = 0; this._alarm.held = false; this._threat.on = false; this._pass.on = false; this._pass.row = 0; this._pass.idle = 99;
-    this._joy = 0; this._caution = false; this._latPrev = NaN; this._farT = 0;
+    this._joy = 0; this._hurt = 0; this._caution = false; this._latPrev = NaN; this._farT = 0;
     this._stats.alarm = 0; this._stats.wrecked = 0;
   }
 
@@ -1072,6 +1104,7 @@ export class CampLife {
     if (!this._enabled) return;
     if (this._live) this._retire(true);
     if (this._root.parent) this._root.parent.remove(this._root);
+    fineThings.forget(this._takeFine);
     this._mesh.geometry.dispose();
     this._mat.dispose();
     this._tex.dispose();
@@ -1083,6 +1116,9 @@ export class CampLife {
     t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   }
+
+  /** 'low' | 'medium' | 'high': how near the camera must be before a camp comes to life. Until then its people stand there. */
+  setDetail(level) { this._wake = level === "low" ? 0.55 : level === "medium" ? 0.8 : 1; }
 
   // ================================================================ which camp is live
   _choose(ctx, dt) {
@@ -1100,12 +1136,12 @@ export class CampLife {
       if (score < bd) { bd = score; best = S; }
     }
     if (L) {
-      this._farT = ld > RETIRE_R ? this._farT + dt : 0;
-      const other = best !== L && bd < START_R && far > 90 && bd < far * 0.75;
-      if (this._farT > RETIRE_SEC || ld > RETIRE_R * 2 || other) this._retire(true);
+      this._farT = ld > RETIRE_R * this._wake ? this._farT + dt : 0;
+      const other = best !== L && bd < START_R * this._wake && far > 90 && bd < far * 0.75;
+      if (this._farT > RETIRE_SEC || ld > RETIRE_R * 2 * this._wake || other) this._retire(true);
       else return;
     }
-    if (best && bd < START_R) this._open(best);
+    if (best && bd < START_R * this._wake) this._open(best);
   }
 
   /**
@@ -1339,7 +1375,7 @@ export class CampLife {
       a.passLook = a.rank < 1;
       a.passDelay = 0.6 * hash01(a.seed + 17, W.no);
       const c = hash01(a.seed + 31, W.no);
-      const quiet = this._caution || this._alarm.sober > 0;
+      const quiet = this._caution || this._hurt > 0 || this._alarm.sober > 0;
       a.passCheer = quiet ? 0 : c < (W.row >= 4 ? 0.15 : 0.3) ? 1 + ((hash01(a.seed + 47, W.no) * 5) | 0) : 0;
       if (a.passLook) look++;
     }
@@ -1374,7 +1410,7 @@ export class CampLife {
       plates: STACK_N, stack: -1, salad: 1, bowl: -1, cans: 18,
       handing: -1, handTo: -1,         // plate held out by the server, and to whom
       canFor: -1,                      // person the host is serving
-      crate: -1, crateX: 0, crateZ: 0, puffT: 0,
+      crate: -1, crateX: 0, crateZ: 0, puffT: 0, flare: 0, flareT: 4,
       sx: 0, sy: 0, sz: 0, rx: 0, ry: 0, rz: 0, px: 0, py: 0, pz: 0, bx: 0, by: 0, bz: 0, ux: 0, uy: 0, uz: 0, tx: 0, ty: 0, tz: 0, cx: 0, cy: 0, cz: 0, q0: 0, w0: 0, q1: 0, w1: 0, qy: 0,
       nOn: 0, nFlip: 0, nDone: 0, nFree: 0, nRaw: 0, eta: 99, want: 0,
       bottles: [-1, -1], knife: -1, chopped: -1, veg: [-1, -1, -1], chop: 0,
@@ -1397,7 +1433,7 @@ export class CampLife {
     th.ox = th.oy = th.oz = th.oyaw = th.opitch = th.oroll = 0;
     th.pitch = th.roll = 0;
     th.sx = th.sy = th.sz = 1; th.r = th.g = th.b = 1;
-    th.a = th.c = 0; th.down = 0; th.left = 1;
+    th.a = th.c = th.k = 0; th.down = 0; th.left = 1;
     th.bunB = th.bunT = th.item = th.dish = th.sauce = -1;
   }
 
@@ -1463,7 +1499,7 @@ export class CampLife {
         for (let k = 0; k < n; k++) {
           const i = this._newFood(k + 3);
           if (i < 0) break;
-          this._things[i].a = this._things[i].c = 1;
+          this._things[i].a = this._things[i].c = 1; this._colorFood(this._things[i]);
           this._ontoPlatter(i, pl, 0);
         }
       }
@@ -1532,6 +1568,7 @@ export class CampLife {
     const v = th.down ? th.a : th.c; // the side one can see is the one that is up
     const k = v < 1 ? v : 1 + clamp((v - 1.25) / 0.7, 0, 1);
     const lo = k < 1 ? 0 : 3, f = k < 1 ? k : k - 1;
+    th.k = k;
     th.r = c[lo] + (c[lo + 3] - c[lo]) * f; th.g = c[lo + 1] + (c[lo + 4] - c[lo + 1]) * f; th.b = c[lo + 2] + (c[lo + 5] - c[lo + 2]) * f;
   }
 
@@ -2032,6 +2069,8 @@ export class CampLife {
   }
 
   // ================================================================ one person, one frame
+  /** Nobody turns faster than CrowdLife lets them. */
+  _turned(by, walking, dt) { const q = this._crowd.turnRate, most = q ? q[walking] * dt : 9; return clamp(by, -most, most); }
   _stepPerson(a, dt) {
     const S = this._live, cl = this._crowd, p = this._p3;
     if (!cl.castPos(a.h, p)) { this._lost(a); return; }
@@ -2040,8 +2079,8 @@ export class CampLife {
     if (dt > 0) a.speed += ((moved < 1.5 ? moved / dt : 0) - a.speed) * (1 - Math.exp(-14 * dt));
     if (moved > 0.0015 && moved < 1.5 && a.nav !== 4) {
       const want = Math.atan2(x - a.x, z - a.z);
-      a.yaw = wrapPi(a.yaw + wrapPi(want - a.yaw) * (1 - Math.exp(-7 * dt)));
-    } else a.yaw = wrapPi(a.yaw + wrapPi(a.yawTo - a.yaw) * (1 - Math.exp(-4.5 * dt)));
+      a.yaw = wrapPi(a.yaw + this._turned(wrapPi(want - a.yaw) * (1 - Math.exp(-7 * dt)), 1, dt));
+    } else a.yaw = wrapPi(a.yaw + this._turned(wrapPi(a.yawTo - a.yaw) * (1 - Math.exp(-4.5 * dt)), 0, dt));
     a.gait += moved < 1.5 ? moved * (a.speed > 2.4 ? 2.55 : 4.5) / a.scale : 0;
     a.x = x; a.z = z; a.y = p.y - S.py;
     a.time += dt; a.t += dt; a.jobT += dt;
@@ -2222,15 +2261,10 @@ export class CampLife {
     const t = a.tgt;
     const moving = a.speed > 0.12 && a.nav > 0;
     if (!moving) return;
-    const run = a.speed > 2.4, g = a.gait, sg = Math.sin(g);
-    const amp = (run ? 0.72 : 0.42) * clamp(a.speed / 0.9, 0.35, 1);
+    const run = a.speed > 2.4, g = this._crowd.castStride ? this._crowd.castStride(a.h) : a.gait, sg = Math.sin(g); // the legs are gait.js
     a.rate = Math.max(a.rate, 16);
-    t[HL] = (run ? 0.25 : 0.05) + amp * sg; t[HR] = (run ? 0.25 : 0.05) - amp * sg;
-    const lift = (run ? 1.15 : 0.6) * clamp(a.speed / 0.9, 0.35, 1);
-    t[KL] = (run ? 0.4 : 0.1) + lift * Math.max(0, Math.sin(g + 1.3)); t[KR] = (run ? 0.4 : 0.1) + lift * Math.max(0, Math.sin(g + 1.3 + Math.PI));
-    t[HA] = 0;
-    t[BOB] += (run ? 0.05 : 0.02) * Math.abs(Math.cos(g));
-    if (run) t[SB] += 0.2;
+    t[HL] = t[HR] = 0.05; t[KL] = t[KR] = 0.1; t[HA] = 0;
+    if (run) t[SB] += 0.14;
     t[SY] += 0.06 * sg;
     if (!a.useR && !a.handsFull && a.can < 0) { t[RR] = (run ? 0.2 : 0) + (run ? 0.75 : 0.34) * sg; t[RE] = run ? 1.45 : 0.3; t[RA] = 0.09; t[RT] = 0; }
     if (!a.useL && !a.handsFull) { t[LR] = (run ? 0.2 : 0) - (run ? 0.75 : 0.34) * sg; t[LE] = run ? 1.45 : 0.3; t[LA] = 0.09; t[LT] = 0; }
@@ -4213,7 +4247,7 @@ export class CampLife {
     D.mode = S.wrecked ? DOG_SIT : DOG_LIE; D.t = 0; D.dur = 8 + this._rand() * 10; D.cd = 70 + this._rand() * 160; D.lie = D.mode === DOG_LIE ? 1 : 0; D.sit = 0; D.up = 0; D.head = 0; D.nod = 0; D.bark = 0; D.gait = 0; D.wag = 0; D.wagA = 0; D.chew = 0;
     const fur = this._paint.fur[(S.seed >>> 5) % this._paint.fur.length];
     D.body = this._takeThing(T_DOG_BODY); D.headT = this._takeThing(T_DOG_HEAD); D.tail = this._takeThing(T_DOG_TAIL);
-    for (let k = 0; k < 4; k++) { D.legs[k * 2] = this._takeThing(T_DOG_UPPER); D.legs[k * 2 + 1] = this._takeThing(T_DOG_LOWER); }
+    for (let k = 0; k < 4; k++) { D.legs[k * 3] = this._takeThing(T_DOG_UPPER); D.legs[k * 3 + 1] = this._takeThing(T_DOG_LOWER); D.legs[k * 3 + 2] = this._takeThing(T_DOG_PAW); }
     for (const i of [D.body, D.headT, D.tail, ...D.legs]) { const th = this._things[i]; th.hold = H_DOG; th.sx = th.sy = th.sz = D.scale; this._tint(i, fur); }
   }
 
@@ -4369,7 +4403,7 @@ export class CampLife {
     const run = D.speed > 2.4 ? 1 : 0, go = clamp(D.speed / 0.8, 0, 1);
     const stand = Math.max(0, 1 - D.sit - D.lie);
     const hop = go * (run ? 0.045 * Math.sin(D.gait) : 0.012 * Math.abs(Math.sin(D.gait * 2)));
-    let by = 0.415 * stand + 0.345 * D.sit + 0.15 * D.lie + hop, pitch = -0.72 * D.sit + (run ? 0.07 * Math.sin(D.gait + 1) : 0);
+    let by = 0.420 * stand + 0.252 * D.sit + 0.118 * D.lie + hop, pitch = -0.85 * D.sit + (run ? 0.07 * Math.sin(D.gait + 1) : 0);
     // up on the hind legs with the front paws on the table's edge
     by += 0.17 * D.up; pitch -= 0.95 * D.up;
     const y = gy + by * k;
@@ -4379,34 +4413,37 @@ export class CampLife {
       const th = this._things[i], yy = (ly * cp - lz * sp) * k, zz = (ly * sp + lz * cp) * k, xx = lx * k;
       th.x = D.x + xx * c + zz * s; th.z = D.z - xx * s + zz * c; th.y = y + yy;
       th.yaw = D.yaw + dyaw; th.pitch = pit; th.roll = roll;
-      return th;
     };
     put(D.body, 0, 0, 0, 0, pitch, 0);
-    put(D.headT, 0, 0.21, 0.335, D.head, D.nod - 0.1 * D.lie, 0.22 * Math.sin(this._time * 0.9) * (D.sit > 0.5 ? 1 : 0.2));
-    put(D.tail, 0, 0.05, -0.3, Math.sin(D.wagA) * (0.25 + 0.45 * D.wag), 0.55 - 0.5 * D.lie + pitch * 0.4, 0);
+    put(D.headT, 0, DOG_JOINTS[1][1], DOG_JOINTS[1][2], D.head, D.nod - 0.1 * D.lie, 0.22 * Math.sin(this._time * 0.9) * (D.sit > 0.5 ? 1 : 0.2));
+    put(D.tail, 0, DOG_JOINTS[2][1], DOG_JOINTS[2][2], Math.sin(D.wagA) * (0.2 + 0.45 * D.wag), 0.42 * stand - 0.28 * D.sit - 0.72 * D.lie + 0.3 * run, 0);
     if (D.food >= 0) {
       const h = this._things[D.headT], f = this._things[D.food], ch = Math.cos(h.pitch), a = h.yaw;
       f.x = h.x + Math.sin(a) * 0.17 * k * ch; f.z = h.z + Math.cos(a) * 0.17 * k * ch; f.y = Math.max(gy + 0.03, h.y - 0.05 * k - Math.sin(h.pitch) * 0.17 * k); f.yaw = a + Math.PI / 2; f.pitch = 0; f.roll = 0;
     }
-    const L1 = 0.178, L2 = 0.212;
+    // lying, the upper legs are folded away into the body: shorter in the picture
+    const fold = D.lie, sole = DOG.sole;
     for (let n = 0; n < 4; n++) {
-      const front = n < 2, sx = n & 1 ? 0.066 : -0.066, ly = -0.045, lz = front ? 0.16 : -0.215;
+      const front = n < 2, side = n & 1 ? 1 : -1, sx = side * (DOG.hip[0] + (front ? 0.004 : 0.034) * fold + (front ? 0 : 0.014) * D.sit), ly = DOG.hip[1], lz = front ? DOG.hip[2] : DOG.hip[3];
+      const u1 = 1 - (front ? 0.46 : 0.24) * fold, u2 = 1 - (front ? 0 : 0.30) * fold, L1 = DOG.upper * u1, L2 = DOG.lower * u2;
       // hip in the dog's upright frame, metres at scale 1
       const hyy = by + ly * cp - lz * sp, hz = ly * sp + lz * cp;
       const ph = D.gait + (run ? (front ? 0 : 2.4) + (n & 1 ? 0.35 : 0) : ((n === 0 || n === 3) ? 0 : Math.PI));
       const swing = Math.sin(ph), lift = Math.max(0, Math.cos(ph));
-      let fz = hz + go * (run ? 0.17 : 0.085) * swing + (front ? 0.02 : -0.02) * stand, fy = 0.03 + go * (run ? 0.1 : 0.05) * lift;
-      if (front) { fz += 0.05 * D.sit + 0.2 * D.lie; } else { fz += 0.17 * D.sit + 0.16 * D.lie; }
-      if (D.up > 0.02 && front) { fz += (0.16 - 0.02) * D.up; fy += (0.80 - 0.03) * D.up; }
-      const dz = fz - hz, dy = fy - hyy, d = clamp(hyp(dz, dy), 0.09, L1 + L2 - 0.004);
+      let fz = hz + go * (run ? 0.17 : 0.085) * swing + (front ? 0.02 : -0.02) * stand, fy = sole + go * (run ? 0.1 : 0.05) * lift;
+      if (front) { fz += 0.03 * D.sit + 0.115 * D.lie; } else { fz += 0.17 * D.sit + 0.10 * D.lie; }
+      if (D.up > 0.02 && front) { fz += (0.16 - 0.02) * D.up; fy += (0.80 - sole) * D.up; }
+      const dz = fz - hz, dy = fy - hyy, d = clamp(hyp(dz, dy), Math.abs(L1 - L2) + 0.012, L1 + L2 - 0.003);
       const aim = Math.atan2(dz, -dy);           // 0 = straight down, + = forward
       const bend = Math.acos(clamp((L1 * L1 + d * d - L2 * L2) / (2 * L1 * d), -1, 1));
       const a1 = aim + (front ? -bend : bend);    // elbows point back, knees forward
       const kz = hz + Math.sin(a1) * L1, ky = hyy - Math.cos(a1) * L1;
       const a2 = Math.atan2(hz + Math.sin(aim) * d - kz, ky - (hyy - Math.cos(aim) * d));
-      const up = this._things[D.legs[n * 2]], lo = this._things[D.legs[n * 2 + 1]];
+      const up = this._things[D.legs[n * 3]], lo = this._things[D.legs[n * 3 + 1]], paw = this._things[D.legs[n * 3 + 2]], pz = kz + Math.sin(a2) * L2, py = ky - Math.cos(a2) * L2;
       up.x = D.x + (sx * c + hz * s) * k; up.z = D.z + (-sx * s + hz * c) * k; up.y = gy + hyy * k; up.yaw = D.yaw; up.pitch = -a1; up.roll = 0;
       lo.x = D.x + (sx * c + kz * s) * k; lo.z = D.z + (-sx * s + kz * c) * k; lo.y = gy + ky * k; lo.yaw = D.yaw; lo.pitch = -a2; lo.roll = 0;
+      paw.x = D.x + (sx * c + pz * s) * k; paw.z = D.z + (-sx * s + pz * c) * k; paw.y = gy + py * k; paw.yaw = D.yaw; paw.pitch = go * lift * (run ? 0.9 : 0.6); paw.roll = 0;
+      up.sy = k * u1; lo.sy = k * u2;
     }
   }
 
@@ -4564,7 +4601,8 @@ export class CampLife {
       d[o] = (cy * cr + sy * sp * sr) * ax; d[o + 1] = (sy * sp * cr - cy * sr) * ay; d[o + 2] = sy * cp * az; d[o + 3] = th.x;
       d[o + 4] = cp * sr * ax; d[o + 5] = cp * cr * ay; d[o + 6] = -sp * az; d[o + 7] = th.y;
       d[o + 8] = (cy * sp * sr - sy * cr) * ax; d[o + 9] = (sy * sr + cy * sp * cr) * ay; d[o + 10] = cy * cp * az; d[o + 11] = th.z;
-      d[o + 12] = Math.max(1e-4, th.r); d[o + 13] = th.g; d[o + 14] = th.b; d[o + 15] = 1;
+      if (th.joint >= 0) { const r = DOG_JOINTS[th.joint]; for (let q = o; q < o + 12; q += 4) d[q + 3] -= d[q] * r[0] + d[q + 1] * r[1] + d[q + 2] * r[2]; }
+      d[o + 12] = Math.max(1e-4, th.r); d[o + 13] = th.g; d[o + 14] = th.b; d[o + 15] = 1 + th.k;
     }
     this._tex.needsUpdate = true;
   }
@@ -4591,6 +4629,10 @@ export class CampLife {
       if (this._smokeT <= 0 && strength > 0.02) { this._smokeT = 0.085 + 0.06 * this._rand(); emit.call(this._effects, p, strength, 0); }
     }
     if (K.puff > 0) K.puff = Math.max(0, K.puff - dt * 1.4);
+    // now and then fat drips into the coals and a flame licks up between the bars
+    K.flareT -= dt; K.flare = Math.max(0, K.flare - dt * 0.75);
+    if (K.flareT <= 0) { const u = Math.abs(Math.sin(this._time * 91.7)); K.flareT = 4 + 9 * u; if (cooking && K.lid > 0.6) K.flare = 0.75 + 0.6 * u; }
+    CAMP_MAPS.uCampFlare.value = cooking && K.lid > 0.6 ? Math.min(1.2, K.flare + 0.5 * K.puff) : 0;
   }
 }
 
@@ -4598,4 +4640,5 @@ export class CampLife {
 export const CAMP_LIFE_LIMITS = Object.freeze({
   startRadius: START_R, retireRadius: RETIRE_R, maxPeople: MAX_PEOPLE, maxDrawCalls: 1, group: CAMP_GROUP,
   bodyRadius: BODY_R, lookMin: LOOK_MIN, lookMax: LOOK_MAX, roles: ROLE_NAME, jobs: DO_NAME, styles: STYLES.map((s) => s.name),
+  things: THING_COUNT, plainTriangles: 24000, // what the plain shapes of all things add up to, about
 });

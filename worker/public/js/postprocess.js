@@ -17,7 +17,7 @@ void main() {
 // Pass 1: Karis-weighted 5-tap Dual Kawase downsample + quadratic soft-knee
 // bright-pass extraction into half-res mip1. Kills single-pixel specular
 // fireflies on wet tarmac/carbon while preserving wide HDR energy on brake
-// rotors, headlights, FIA gantry LEDs, exhaust flames, and solar corona.
+// rotors, headlights, gantry LEDs, exhaust flames, and solar corona.
 const BRIGHT_EXTRACT_FRAG = /* glsl */ `
 uniform sampler2D uTex;
 uniform vec2 uTexelSize;
@@ -509,10 +509,12 @@ void main() {
   gl_FragColor = vec4(max(reflCol, vec3(0.0)), conf);
 }`;
 
-// Quarter-Res Hybrid World-Space 3D Volumetric Mist, Off-Axis God-Rays & Headlight/Floodlight Rain Scatter:
-// Combines 8 IGN-jittered exponential world-space steps (2m -> 145m) with existing sky-screen
-// radial crepuscular shafts, reusing _shaftRT and COMPOSITE_FRAG's depth-bilateral denoise.
+// Haze, sunbeams and lamp light in the air, at a quarter of the size. This pass does not know where a ray ends: it walks
+// all 145 m and writes down the light and how much of it had gathered on the way. The composite asks for the part in
+// front of its own pixel, so a twig before a far hill gets the haze of a twig and no edge has to be repaired.
 const SHAFTS_FRAG = /* glsl */ `
+layout(location = 0) out highp vec4 oLight; // light of the whole ray, and the share of it gathered by 17 m
+layout(location = 1) out highp vec4 oShare; // shares by 29, 50 and 85 m, and the sun shafts on the screen
 uniform highp sampler2D uDepth;
 uniform sampler2D uScene;
 uniform highp sampler3D uCloudNoise;
@@ -533,7 +535,7 @@ uniform float uWetness;
 uniform vec3 uHeadlightPos;
 uniform vec3 uHeadlightDir;
 uniform float uHeadlightInt;
-uniform vec3 uNearestPolePos;
+uniform vec4 uPoleGlow[2]; // place, strength
 uniform vec3 uNearestPoleColor;
 uniform float uNearestPoleInt;
 uniform float uTime;
@@ -583,19 +585,13 @@ float volHGPhase(float cosTheta, float g) {
 }
 
 void main() {
-  float centerDepth = textureLod(uDepth, vUv, 0.0).x;
-  float zDenom = uProjectionInverse[2][3] * (centerDepth * 2.0 - 1.0) + uProjectionInverse[3][3];
-  float linCenterZ = clamp(1.0 / (abs(zDenom) > 1e-6 ? zDenom : 1e-6), 0.0, 1000.0);
-
   bool doRadial = uShaftStrength > 0.001;
   bool doVol = (uMistDensity > 0.015) || (uOffAxisStrength > 0.01) || (uHeadlightInt > 0.01) || (uNearestPoleInt > 0.01);
-  if (!doRadial && !doVol) {
-    gl_FragColor = vec4(0.0, 0.0, 0.0, linCenterZ);
-    return;
-  }
+  oLight = vec4(0.0);
+  oShare = vec4(0.0);
+  if (!doRadial && !doVol) return;
 
   float jitter = ign(gl_FragCoord.xy + vec2(uStillPhase * 17.3, uStillPhase * 31.1));
-  vec3 totalScatter = vec3(0.0);
 
   // A. Sky-screen radial crepuscular sun shafts (on-axis / semi-forward sun)
   if (doRadial) {
@@ -607,11 +603,14 @@ void main() {
       const int SAMPLES = 14;
       vec2 stepUv = delta * (0.92 / float(SAMPLES));
       vec2 sampleUv = vUv + stepUv * jitter;
+      // The bright patch round the sun is wide: a lamp mast before it does not put out the haze
+      vec2 shape = vec2(textureSize(uDepth, 0)), side = vec2(-toSun.y * shape.y, toSun.x * shape.x);
+      vec2 across = side / max(length(side), 1e-3) * shape.y * 0.11 / float(SAMPLES) / shape;
       float decay = 1.0;
       float accum = 0.0;
       float weightSum = 0.0;
       for (int i = 0; i < SAMPLES; ++i) {
-        vec2 suv = clamp(sampleUv, vec2(0.001), vec2(0.999));
+        vec2 suv = clamp(sampleUv + across * (float(i) + jitter) * (fract(float(i) * 0.618 + 0.3) - 0.5), vec2(0.001), vec2(0.999));
         float d = textureLod(uDepth, suv, 0.0).x;
         float skyOpen = smoothstep(0.9988, 0.9999, d);
         if (skyOpen > 0.01) {
@@ -623,11 +622,7 @@ void main() {
         decay *= 0.905;
         sampleUv += stepUv;
       }
-      float shaft = (accum / max(weightSum, 1e-4)) * radialFalloff * uShaftStrength;
-      float fgLift = mix(1.0, 0.62, smoothstep(0.9988, 0.9999, centerDepth));
-      float fgHaloGuard = smoothstep(1.2, 4.0, linCenterZ);
-      vec3 warmTint = mix(uSunColor, vec3(1.0, 0.92, 0.78), 0.25);
-      totalScatter += warmTint * (shaft * fgLift * fgHaloGuard * 0.72);
+      oShare.w = (accum / max(weightSum, 1e-4)) * radialFalloff * uShaftStrength * 0.72;
     }
   }
 
@@ -640,16 +635,9 @@ void main() {
     float rayLen = max(length(rayVec), 1e-4);
     vec3 rayDir = rayVec / rayLen;
 
-    float maxDist = 145.0;
-    if (centerDepth < 0.9994) {
-      vec4 hitH = uViewProjInv * vec4(ndc, centerDepth * 2.0 - 1.0, 1.0);
-      vec3 hitW = hitH.xyz / (abs(hitH.w) > 1e-6 ? hitH.w : 1e-6);
-      maxDist = min(length(hitW - uCamPos), 145.0);
-    }
-
-    if (maxDist > 2.15) {
-      float tMin = 2.0;
-      float logRatio = log(max(maxDist / tMin, 1.001));
+    {
+      const float tMin = 2.0;
+      const float logRatio = 4.2835866; // log(145 / 2)
       float sunCos = dot(rayDir, uSunDir);
       float hgFwd = volHGPhase(sunCos, 0.66);
       float hgSide = volHGPhase(sunCos, 0.16);
@@ -658,6 +646,7 @@ void main() {
       vec3 hlRight = dot(hlCross, hlCross) > 1e-5 ? normalize(hlCross) : vec3(1.0, 0.0, 0.0);
       vec3 sunMistCol = mix(uFogColor, mix(uSunColor, vec3(1.0, 0.93, 0.80), 0.22), 0.66);
       vec3 volAccum = vec3(0.0);
+      vec4 gathered = vec4(0.0);
 
       for (int i = 0; i < 8; ++i) {
         float f0 = float(i) * 0.125;
@@ -716,28 +705,88 @@ void main() {
           }
         }
 
-        // 3. Nearest FIA stadium floodlight downward volumetric cone scatter
-        if (uNearestPoleInt > 0.01) {
-          vec3 pVec = wp - uNearestPolePos;
-          if (pVec.y < -0.4) {
-            float pD2 = dot(pVec, pVec);
-            float pD = sqrt(max(pD2, 1e-4));
-            float pDown = clamp(-pVec.y / pD, 0.0, 1.0);
-            float pCone = (pDown > 0.0 ? pow(pDown, 3.6) : 0.0) * (1.0 / (1.0 + pD2 * 0.0046)) * (1.0 - smoothstep(24.0, 44.0, pD));
-            float pAir = (0.38 + 0.62 * mistN) * (0.55 + 0.85 * uWetness + 0.45 * uMistDensity);
-            volAccum += uNearestPoleColor * (pCone * pAir * uNearestPoleInt * dt * 0.026);
-          }
-        }
+        float soFar = volAccum.r + volAccum.g + volAccum.b;
+        if (i == 3) gathered.x = soFar;
+        else if (i == 4) gathered.y = soFar;
+        else if (i == 5) gathered.z = soFar;
+        else if (i == 6) gathered.w = soFar;
       }
-
-      // Soft-knee cap preserves crisp dusk/night/midday luminance headroom
-      float vPeak = max(volAccum.r, max(volAccum.g, volAccum.b));
-      totalScatter += volAccum / (1.0 + vPeak * 0.55);
+      // 3. The two floodlights beside the car light the air below them. Summed exactly along the ray: a step longer
+      // than the cone would paint half the picture grey
+      for (int k = 0; k < 2; ++k) {
+        if (uPoleGlow[k].w < 0.004) continue;
+        vec3 to = uCamPos - uPoleGlow[k].xyz;
+        float along = -dot(to, rayDir);
+        vec3 near = to + rayDir * clamp(along, 2.0, 145.0);
+        float far2 = dot(near, near);
+        float cone = pow(clamp(-near.y / sqrt(far2 + 4.0), 0.0, 1.0), 3.6) * (1.0 - smoothstep(24.0, 44.0, sqrt(far2)))
+          * (1.0 - 0.85 * smoothstep(0.02, 0.24, rayDir.y));
+        float off = sqrt(max(dot(to, to) - along * along, 0.0) + 217.0), start = atan((2.0 - along) / off);
+        vec3 lit = uNearestPoleColor * (cone * uPoleGlow[k].w * 217.0 / off * 0.0040 * (0.55 + 0.85 * uWetness + 0.45 * uMistDensity));
+        gathered += dot(lit, vec3(1.0)) * (atan((vec4(17.0, 29.1, 49.7, 84.9) - along) / off) - start);
+        volAccum += lit * (atan((145.0 - along) / off) - start);
+      }
+      gathered /= max(volAccum.r + volAccum.g + volAccum.b, 1e-6);
+      oLight = vec4(max(volAccum, vec3(0.0)), gathered.x);
+      oShare.xyz = gathered.yzw;
     }
   }
-
-  gl_FragColor = vec4(max(totalScatter, vec3(0.0)), linCenterZ);
 }`;
+
+// Evens out the grain of the eight steps: nine neighbours hold nine different offsets.
+const SHAFTS_SMOOTH_FRAG = /* glsl */ `
+layout(location = 0) out highp vec4 oLight;
+layout(location = 1) out highp vec4 oShare;
+uniform sampler2D uLightTex;
+uniform sampler2D uShareTex;
+void main() {
+  ivec2 here = ivec2(gl_FragCoord.xy), last = textureSize(uLightTex, 0) - 1;
+  vec4 light = vec4(0.0), share = vec4(0.0);
+  for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
+    ivec2 at = clamp(here + ivec2(x, y), ivec2(0), last);
+    light += texelFetch(uLightTex, at, 0);
+    share += texelFetch(uShareTex, at, 0);
+  }
+  oLight = light / 9.0;
+  oShare = share / 9.0;
+}`;
+
+// The part of that light which lies in front of something: shared by the composite and the lens blur.
+const HAZE_GLSL = /* glsl */ `
+uniform sampler2D uShafts;
+uniform sampler2D uShaftShare;
+uniform float uShaftStrength;
+uniform vec3 uSunColor;
+vec4 airLight = vec4(0.0);
+vec4 airShare = vec4(0.0);
+
+/** How much of the ray's light has gathered by dist metres. */
+float airUpTo(float dist) {
+  float u = log2(clamp(dist, 2.0, 145.0) * 0.5) * 1.2945;
+  float near = min(u * 0.25, 1.0);
+  return airLight.w * near * near
+    + (airShare.x - airLight.w) * clamp(u - 4.0, 0.0, 1.0)
+    + (airShare.y - airShare.x) * clamp(u - 5.0, 0.0, 1.0)
+    + (airShare.z - airShare.y) * clamp(u - 6.0, 0.0, 1.0)
+    + (1.0 - airShare.z) * clamp(u - 7.0, 0.0, 1.0);
+}
+
+/** Sunbeams stand before the scenery, less before the open sky, and not on what is close to the lens. */
+float beamsBefore(float z) {
+  return mix(1.0, 0.62, smoothstep(83.0, 1000.0, z)) * smoothstep(1.2, 4.0, z);
+}
+
+vec3 airGlow(float gathered, float beams) {
+  vec3 light = airLight.rgb * gathered;
+  light /= 1.0 + max(light.r, max(light.g, light.b)) * 0.55;
+  return light + mix(uSunColor, vec3(1.0, 0.92, 0.78), 0.25) * (airShare.w * beams);
+}
+
+void readAir(vec2 uv) {
+  airLight = textureLod(uShafts, uv, 0.0);
+  airShare = textureLod(uShaftShare, uv, 0.0);
+}
+`;
 
 // Zero-Stall 1×1 GPU Log-Luminance Auto-Exposure (16 taps from pre-filtered _mip5.a,
 // cockpit/helmet forward-road metering [0.44..0.78], local shade response & asymmetric pupil dynamics)
@@ -800,6 +849,298 @@ void main(){
   gl_FragColor = vec4(clamp(linearToSRGB(color)+noise/255.,0.,1.),1.);
 }`;
 
+// ---- Lens blur of the television and photo cameras, in three passes at half size
+const LENS_GLSL = /* glsl */ `
+uniform vec2 uLens; // focus plane in metres, far blur radius at 900p
+// Signed blur: 1 = fully out of focus behind the car, -1 = in front of it. The whole car (2.4 m each way) stays sharp.
+float signedCoc(float z) {
+  float farDelta = z - uLens.x - 2.40;
+  if (farDelta > 0.0) return smoothstep(0.0, 0.42, farDelta / max(z, 0.1));
+  float nearDelta = uLens.x - 2.40 - z;
+  if (nearDelta > 0.0) return -smoothstep(0.0, 0.38, nearDelta / max(uLens.x, 1.0));
+  return 0.0;
+}
+`;
+
+// 1. Four pixels become one with its blur. What is sharp never mixes into what is not, single glints are tamed, and
+// contact shade and haze are already in the picture that gets blurred: they must not come back with hard edges.
+const LENS_IN_FRAG = /* glsl */ `
+uniform sampler2D uScene;
+uniform highp sampler2D uDepth;
+uniform sampler2D uAO;
+uniform mat4 uProjectionInverse;
+varying vec2 vUv;
+${HAZE_GLSL}
+${LENS_GLSL}
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy) * 2, last = textureSize(uDepth, 0) - 1;
+  float coc[4], dist[4];
+  float lo = 1.0, hi = -1.0;
+  for (int i = 0; i < 4; ++i) {
+    float d = texelFetch(uDepth, min(p + ivec2(i & 1, i >> 1), last), 0).x * 2.0 - 1.0;
+    dist[i] = 1.0 / max(uProjectionInverse[2][3] * d + uProjectionInverse[3][3], 1e-6);
+    coc[i] = signedCoc(dist[i]);
+    lo = min(lo, coc[i]);
+    hi = max(hi, coc[i]);
+  }
+  float blur = lo < -0.02 ? lo : hi, sum = 0.0, z = 0.0;
+  vec3 color = vec3(0.0);
+  for (int i = 0; i < 4; ++i) {
+    vec3 c = clamp(texelFetch(uScene, min(p + ivec2(i & 1, i >> 1), last), 0).rgb, vec3(0.0), vec3(10.0));
+    float w = 1.0 / ((1.0 + 14.0 * abs(coc[i] - blur)) * (1.0 + 0.6 * dot(c, vec3(0.2126, 0.7152, 0.0722))));
+    color += c * w;
+    z += dist[i] * w;
+    sum += w;
+  }
+  color /= sum;
+  z /= sum;
+  vec3 shade = textureLod(uAO, vUv, 0.0).rgb;
+  float bright = dot(color, vec3(0.2126, 0.7152, 0.0722));
+  color *= mix(1.0, shade.r * mix(1.0, shade.b, 0.7), 1.0 - 0.68 * smoothstep(0.68, 2.5, bright));
+  if (uShaftStrength > 0.001) {
+    readAir(vUv);
+    vec2 slope = (vUv * 2.0 - 1.0) * vec2(uProjectionInverse[0][0], uProjectionInverse[1][1]);
+    color += airGlow(airUpTo(z * length(vec3(slope, 1.0))), beamsBefore(z));
+  }
+  gl_FragColor = vec4(color, blur);
+}`;
+
+// 2. The disc of the lens in even rings, the same for every pixel: nothing that could show as a pattern of dots. The
+// blurred background also runs on under the rim of the sharp car, so that the car's edge finds only background there.
+const LENS_DISC_FRAG = /* glsl */ `
+layout(location = 0) out highp vec4 oFar;  // colour times cover
+layout(location = 1) out highp vec4 oNear;
+uniform sampler2D uTex;
+uniform vec2 uRadius; // of the full blur, in parts of the picture
+uniform int uRings;
+uniform float uTurn;
+varying vec2 vUv;
+vec4 tap(vec2 uv) { return textureLod(uTex, clamp(uv, vec2(0.001), vec2(0.999)), 0.0); }
+void main() {
+  vec4 here = tap(vUv);
+  vec2 texel = 1.0 / vec2(textureSize(uTex, 0));
+  float wide = max(here.a, 0.0), reach = max(-here.a, 0.0);
+  if (wide < 0.12) for (int i = 0; i < 4; ++i)
+    wide = max(wide, tap(vUv + vec2(i & 1, i >> 1) * texel * 3.0 - 1.5 * texel).a);
+  for (int i = 0; i < 8; ++i) {
+    float a = float(i) * 0.7853982 + 0.3, r = (i & 1) == 0 ? 0.92 : 0.5;
+    float front = -tap(vUv + vec2(cos(a), sin(a)) * uRadius * r).a;
+    if (front > r - 0.12) reach = max(reach, front);
+  }
+  float open = max(wide, reach);
+  oFar = vec4(0.0);
+  oNear = vec4(0.0);
+  if (open < 0.02) return;
+  float radius = open * uRadius.y / texel.y;
+  int rings = clamp(int(radius / 2.1) + 1, 2, uRings);
+  vec4 far = vec4(here.rgb, 1.0) * clamp(here.a * 12.0, 0.0, 1.0);
+  float front = -here.a;
+  vec4 near = vec4(here.rgb, 1.0) * (clamp(front * 12.0, 0.0, 1.0) / max(front * front, 0.05));
+  float count = 1.0;
+  for (int ring = 1; ring <= 4; ++ring) {
+    if (ring > rings) break;
+    int n = ring * 6;
+    float r = open * float(ring) / (float(rings) + 0.5);
+    for (int i = 0; i < n; ++i) {
+      float a = (float(i) + 0.5 * float(ring & 1)) * 6.2831853 / float(n) + uTurn;
+      vec4 s = tap(vUv + vec2(cos(a), sin(a)) * uRadius * r);
+      far += vec4(s.rgb, 1.0) * (clamp(s.a * 12.0, 0.0, 1.0) * clamp((s.a - r) * 6.0 + 1.0, 0.0, 1.0));
+      front = -s.a;
+      near += vec4(s.rgb, 1.0) * (clamp(front * 12.0, 0.0, 1.0) * clamp((front - r) * 6.0 + 1.0, 0.0, 1.0) / max(front * front, 0.05));
+      count += 1.0;
+    }
+  }
+  if (far.a > 0.0) oFar = far * (min(far.a, 1.0) / far.a);
+  float cover = min(near.a * open * open / count, 1.0);
+  if (near.a > 0.0) oNear = near * (cover / near.a);
+}`;
+
+// 3. Closes what little is left between the rings.
+const LENS_FILL_FRAG = /* glsl */ `
+layout(location = 0) out highp vec4 oFar;
+layout(location = 1) out highp vec4 oNear;
+uniform sampler2D uFar;
+uniform sampler2D uNear;
+varying vec2 vUv;
+void main() {
+  vec2 o = 0.5 / vec2(textureSize(uFar, 0));
+  oFar = oNear = vec4(0.0);
+  for (int i = 0; i < 4; ++i) {
+    vec2 at = vUv + (vec2(i & 1, i >> 1) * 2.0 - 1.0) * o;
+    oFar += 0.25 * textureLod(uFar, at, 0.0);
+    oNear += 0.25 * textureLod(uNear, at, 0.0);
+  }
+}`;
+
+const BOUNCE_GLSL = /* glsl */ `
+// Jiménez Multi-Bounce Colored AO: preserves saturated warm/crimson/papaya/blue inter-reflections in crevices.
+vec3 multiBounceAO(float visibility, vec3 albedo) {
+  vec3 a =  2.0404 * albedo - 0.3324;
+  vec3 b = -4.7951 * albedo + 0.6417;
+  vec3 c =  2.7552 * albedo + 0.6903;
+  return clamp(max(vec3(visibility), ((visibility * a + b) * visibility + c) * visibility), vec3(0.0), vec3(1.0));
+}
+`;
+
+// ---- Motion blur in four passes at half size: the shutter stays open for about half the time between two pictures
+// Sparks carry their own streak and say so in the alpha channel, far above what blended light can reach there.
+const STREAK_GLSL = /* glsl */ `
+float drawnStreak(float alpha) { return smoothstep(2.0, 5.0, alpha); }
+`;
+
+// 1. The finished light of the scene with its distance, and the way each place goes over the picture.
+const MOVE_FRAG = /* glsl */ `
+layout(location = 0) out highp vec4 oLight; // colour, distance
+layout(location = 1) out highp vec4 oWay;   // way in half-size pixels, its length, 1 = already drawn as a streak
+uniform sampler2D uScene;
+uniform highp sampler2D uDepth;
+uniform sampler2D uAO;
+uniform sampler2D uSSR;
+uniform sampler2D uFar;
+uniform sampler2D uNear;
+uniform mat4 uProjectionInverse;
+uniform mat4 uViewProjInv;
+uniform mat4 uPrevViewProj;
+uniform vec2 uShutter; // part of the way since the last picture, longest way
+uniform float uSsrStrength;
+uniform int uCars;
+uniform vec3 uCarAt[4];
+uniform mat4 uCarInv[4]; // world to car
+uniform mat4 uCarWas[4]; // where a place on the car was one picture earlier
+uniform vec3 uCarRoad[4]; // height of the road in the car's axes, its slope to the side and to the front
+varying vec2 vUv;
+${HAZE_GLSL}
+${LENS_GLSL}
+${BOUNCE_GLSL}${STREAK_GLSL}
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy) * 2, size = textureSize(uDepth, 0), last = size - 1, at = p;
+  float dist[4], raw = 1.0, z = 1e9;
+  for (int i = 0; i < 4; ++i) {
+    ivec2 q = min(p + ivec2(i & 1, i >> 1), last);
+    float d = texelFetch(uDepth, q, 0).x;
+    dist[i] = 1.0 / max(uProjectionInverse[2][3] * (d * 2.0 - 1.0) + uProjectionInverse[3][3], 1e-6);
+    if (dist[i] < z) { z = dist[i]; raw = d; at = q; }
+  }
+  // Only what stands as near as the nearest of the four: nothing drags the edge of the car along
+  vec4 sum = vec4(0.0);
+  float mark = 0.0;
+  for (int i = 0; i < 4; ++i) {
+    vec4 c = texelFetch(uScene, min(p + ivec2(i & 1, i >> 1), last), 0);
+    float w = 1.0 / (1.0 + 60.0 * (dist[i] - z) / z);
+    sum += vec4(clamp(c.rgb, vec3(0.0), vec3(24.0)), 1.0) * w;
+    mark = max(mark, drawnStreak(c.a));
+  }
+  vec3 color = sum.rgb / sum.a;
+  vec3 shade = textureLod(uAO, vUv, 0.0).rgb;
+  float bright = dot(color, vec3(0.2126, 0.7152, 0.0722));
+  float occlusion = mix(1.0, shade.r, 1.0 - 0.68 * smoothstep(0.68, 2.5, bright)) * mix(1.0, shade.b, 0.7 - 0.7 * smoothstep(1.4, 3.4, bright));
+  color *= multiBounceAO(occlusion, clamp(color / (1.0 + color), vec3(0.02), vec3(0.95)));
+  if (uShaftStrength > 0.001) {
+    readAir(vUv);
+    vec2 slope = (vUv * 2.0 - 1.0) * vec2(uProjectionInverse[0][0], uProjectionInverse[1][1]);
+    color += airGlow(airUpTo(z * length(vec3(slope, 1.0))), beamsBefore(z));
+  }
+  if (uLens.y > 0.01) {
+    float coc = signedCoc(z);
+    vec4 far = textureLod(uFar, vUv, 0.0), near = textureLod(uNear, vUv, 0.0);
+    color = mix(color, far.rgb / max(far.a, 1e-3), smoothstep(0.02, 0.24, coc) * smoothstep(0.0, 0.2, far.a));
+    color = mix(color, near.rgb / max(near.a, 1e-3), max(near.a, smoothstep(0.0, 0.2, near.a) * smoothstep(0.02, 0.24, -coc)));
+  }
+  if (uSsrStrength > 0.001) {
+    vec4 gloss = textureLod(uSSR, vUv, 0.0);
+    color += max(gloss.rgb, vec3(0.0)) * (clamp(gloss.a, 0.0, 0.42) * uSsrStrength);
+  }
+  oLight = vec4(color, z);
+
+  vec2 uv = (vec2(at) + 0.5) / vec2(size);
+  vec4 world = uViewProjInv * vec4(vec3(uv, raw) * 2.0 - 1.0, 1.0);
+  world /= world.w;
+  vec4 was = world;
+  for (int i = 0; i < uCars; ++i) {
+    vec3 off = world.xyz - uCarAt[i];
+    if (dot(off, off) > 13.0) continue;
+    vec3 on = (uCarInv[i] * world).xyz;
+    if (abs(on.x) < 1.2 && abs(on.z) < 3.4 && on.y < 1.25 && on.y > 0.035 + dot(uCarRoad[i], vec3(1.0, on.xz))) was = uCarWas[i] * world;
+  }
+  vec4 before = uPrevViewProj * was;
+  vec2 way = before.w > 0.05 ? (uv - (before.xy / before.w * 0.5 + 0.5)) * vec2(size) * 0.5 * uShutter.x : vec2(0.0);
+  float len = length(way);
+  if (len > uShutter.y) { way *= uShutter.y / len; len = uShutter.y; }
+  oWay = vec4(way, len, mark);
+}`;
+
+// 2. and 3. The longest way in every tile, then in its neighbourhood: only what comes past from there can reach a pixel.
+const REACH_FRAG = /* glsl */ `
+uniform sampler2D uWay;
+uniform vec2 uTiles;
+uniform bool uAround;
+void main() {
+  vec4 best = vec4(0.0);
+  if (uAround) {
+    ivec2 last = textureSize(uWay, 0) - 1;
+    for (int i = 0; i < 9; ++i) {
+      vec4 w = texelFetch(uWay, clamp(ivec2(gl_FragCoord.xy) + ivec2(i % 3 - 1, i / 3 - 1), ivec2(0), last), 0);
+      if (w.z > best.z) best = w;
+    }
+  } else {
+    vec2 size = vec2(textureSize(uWay, 0)), tile = size / uTiles, from = floor(gl_FragCoord.xy) * tile;
+    for (int y = 0; y < 16; ++y) for (int x = 0; x < 16; ++x) {
+      vec4 w = texelFetch(uWay, min(ivec2(from + (vec2(x, y) + 0.5) * tile * 0.0625), ivec2(size) - 1), 0);
+      if (w.z > best.z) best = w;
+    }
+  }
+  gl_FragColor = best;
+}`;
+
+// 4. Everything that passes over a pixel while the shutter is open. What is in front spreads over what is behind it with
+// its own way, and where it was, the background shows through.
+const SMEAR_FRAG = /* glsl */ `
+uniform sampler2D uLight;
+uniform sampler2D uWay;
+uniform sampler2D uReach;
+uniform int uPairs;
+varying vec2 vUv;
+float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+float covers(float reach, float off) { return clamp(reach - off + 1.0, 0.0, 1.0) * smoothstep(0.4, 1.3, reach); }
+void main() {
+  vec2 texel = 1.0 / vec2(textureSize(uLight, 0));
+  ivec2 tiles = textureSize(uReach, 0);
+  vec2 blur = vec2(ign(gl_FragCoord.xy), ign(gl_FragCoord.yx + 31.7)) - 0.5;
+  vec3 wide = texelFetch(uReach, clamp(ivec2(vUv * vec2(tiles) + blur * 0.6), ivec2(0), tiles - 1), 0).xyz;
+  gl_FragColor = vec4(0.0);
+  if (wide.z < 0.8) return;
+  float z = textureLod(uLight, vUv, 0.0).a;
+  vec3 own = textureLod(uWay, vUv, 0.0).xyz;
+  float reach = own.z * 0.5;
+  // Four neighbours stand on four different places: together they fill the steps
+  ivec2 q = ivec2(gl_FragCoord.xy) & 1;
+  float phase = (float((q.x ^ q.y) * 2 + q.y) + 0.5) * 0.25, step = 1.0 / float(uPairs / 2);
+  vec4 sum = vec4(0.0);
+  float over = 0.0;
+  for (int i = 0; i < uPairs; ++i) {
+    bool mine = (i & 1) == 1 && own.z > 0.8;
+    vec2 way = mine ? own.xy : wide.xy;
+    float t = (float(i >> 1) + phase) * step * 0.5, off = t * (mine ? own.z : wide.z);
+    vec2 uvA = clamp(vUv + way * texel * t, vec2(0.0), vec2(1.0)), uvB = clamp(vUv - way * texel * t, vec2(0.0), vec2(1.0));
+    vec4 a = textureLod(uLight, uvA, 0.0), b = textureLod(uLight, uvB, 0.0);
+    vec2 wayA = textureLod(uWay, uvA, 0.0).zw, wayB = textureLod(uWay, uvB, 0.0).zw;
+    float frontA = clamp(0.5 - 8.0 * (a.a - z) / min(a.a, z), 0.0, 1.0), frontB = clamp(0.5 - 8.0 * (b.a - z) / min(b.a, z), 0.0, 1.0);
+    float passA = frontA * covers(wayA.x * 0.5, off), passB = frontB * covers(wayB.x * 0.5, off);
+    float back = covers(reach, off);
+    float weightA = passA + (1.0 - frontA) * back, weightB = passB + (1.0 - frontB) * back;
+    // Behind something in front nobody knows what is there: take the place opposite
+    bool nearB = a.a > b.a, fastB = wayB.x > wayA.x;
+    if (nearB && fastB) weightA = weightB; else if (nearB || fastB) weightB = weightA;
+    weightA *= 1.0 - wayA.y;
+    weightB *= 1.0 - wayB.y;
+    sum += vec4(a.rgb, 1.0) * weightA + vec4(b.rgb, 1.0) * weightB;
+    if (!mine) over += (passA * (1.0 - wayA.y) + passB * (1.0 - wayB.y)) * 0.5;
+  }
+  if (sum.a < 1e-3) return;
+  float cover = max(smoothstep(0.4, 1.3, reach), clamp(over / float(uPairs) * (own.z > 0.8 ? 2.0 : 1.0), 0.0, 1.0));
+  gl_FragColor = vec4(sum.rgb / sum.a, 1.0) * (cover * min(sum.a, 1.0));
+}`;
+
 // Final composite: speed-reactive peripheral radial
 // motion rush (center apex sightline kept 100% razor sharp), HDR bloom merge,
 // exposure, 2026 AgX Filmic Punchy tone mapping, optical lens vignette,
@@ -809,21 +1150,18 @@ uniform sampler2D uScene;
 uniform highp sampler2D uDepth;
 uniform sampler2D uAO;
 uniform mat4 uProjectionInverse;
-uniform mat4 uViewProjInv;
-uniform mat4 uPrevViewProj;
-uniform vec2 uLens; // focus plane in metres, far blur radius at 900p
-uniform float uFocusDistance;
+uniform sampler2D uMotion;  // what streaks, times how much of the pixel it covers
+uniform float uMotionOn;
+uniform sampler2D uFar;  // background out of focus
+uniform sampler2D uNear; // foreground out of focus
 uniform sampler2D uBloom;
 uniform sampler2D uBloomWide;
 uniform sampler2D uBloomGhost;
 uniform sampler2D uLensDirt;
 uniform sampler2D uAutoExposure;
-uniform sampler2D uShafts;
 uniform sampler2D uSSR;
 uniform float uSsrStrength;
-uniform float uShaftStrength;
 uniform vec2 uSunUv;
-uniform vec3 uSunColor;
 uniform float uVisorSun;
 uniform float uVisorSpray;
 uniform float uVisorGrime;
@@ -840,8 +1178,6 @@ uniform vec4 uExhaustUvDepth; // xy = screen UV, z = viewDist (m), w = strength 
 uniform vec4 uHeatPlume0;     // xy = screen UV, z = linDepth (m), w = intensity (0..1)
 uniform vec4 uHeatPlume1;     // xy = screen UV, z = linDepth (m), w = intensity (0..1)
 uniform float uHeatPlume1Shear; // 0..1 slipstream shear for rival plume (<0 falls back to player shear)
-uniform vec3 uCarScreenUv;    // xy = live car screen UV, z = car viewDist (m)
-uniform float uShutterScale;
 uniform float uLatG;
 uniform vec3 uGradeLift;
 uniform vec3 uGradeGain;
@@ -858,6 +1194,8 @@ uniform vec2 uResolution;
 uniform float uWeight;
 #endif
 varying vec2 vUv;
+${HAZE_GLSL}
+${LENS_GLSL}
 
 // AgX linear sRGB → AgX Inset matrix (GLSL column-major)
 const mat3 AGX_INSET = mat3(
@@ -928,97 +1266,7 @@ float viewDistance(vec2 uv) {
   return 1.0 / (abs(denom) > 1e-6 ? denom : 1e-6);
 }
 
-// Signed split near/far Circle of Confusion: keeps the whole hero chassis sharp (±2.40 m)
-// while melting foreground barriers & distant floodlights/trees into creamy elliptical bokeh.
-float signedCoc(float z) {
-  float farDelta = z - uLens.x - 2.40;
-  if (farDelta > 0.0) {
-    return smoothstep(0.0, 0.42, farDelta / max(z, 0.1));
-  }
-  float nearDelta = uLens.x - 2.40 - z;
-  if (nearDelta > 0.0) {
-    return -smoothstep(0.0, 0.38, nearDelta / max(uLens.x, 1.0));
-  }
-  return 0.0;
-}
-float defocus(float z) {
-  return abs(signedCoc(z));
-}
-vec3 lensColor(vec3 color, vec2 uv) {
-  vec3 res = color;
-  float centerZ = viewDistance(uv);
-  float cCoc = signedCoc(centerZ);
-  float amount = abs(cCoc);
-  vec2 size = max(vec2(textureSize(uScene, 0)), vec2(1.0));
-  // Elliptical 1.35x vertical anamorphic cinema telephoto bokeh disc (clamped <=12px so 16 IGN-jittered taps stay silky smooth with zero dot artifacts!)
-  vec2 maxRadius = (min(uLens.y, 12.0) / 900.0) * vec2(size.y / size.x, 1.35);
-
-  // Fast 4-tap near-field foreground probe so out-of-focus barriers/kerbs bleed softly across sharp cars
-  float nearBleed = 0.0;
-  bool doGather = true;
-  if (amount < 0.04) {
-    vec2 pr = maxRadius * 0.62;
-    nearBleed = max(nearBleed, max(0.0, -signedCoc(viewDistance(clamp(uv + vec2( pr.x,  0.0), vec2(0.001), vec2(0.999))))));
-    nearBleed = max(nearBleed, max(0.0, -signedCoc(viewDistance(clamp(uv + vec2(-pr.x,  0.0), vec2(0.001), vec2(0.999))))));
-    nearBleed = max(nearBleed, max(0.0, -signedCoc(viewDistance(clamp(uv + vec2( 0.0,  pr.y), vec2(0.001), vec2(0.999))))));
-    nearBleed = max(nearBleed, max(0.0, -signedCoc(viewDistance(clamp(uv + vec2( 0.0, -pr.y), vec2(0.001), vec2(0.999))))));
-    if (nearBleed < 0.10) doGather = false;
-  }
-
-  if (doGather) {
-    float gatherAmt = max(amount, nearBleed * 0.85);
-    vec2 radius = maxRadius * gatherAmt;
-    float baseAngle = ign(gl_FragCoord.xy) * 6.2831853;
-    #ifdef STILL
-      baseAngle += 2.3999632 / max(uWeight, 0.05);
-    #endif
-    vec2 dir = vec2(cos(baseAngle), sin(baseAngle));
-    const vec3 lumaW = vec3(0.2126, 0.7152, 0.0722);
-    vec3 safeCol = clamp(max(color, vec3(0.0)), vec3(0.0), vec3(10.0));
-    float cLuma = max(0.0, dot(safeCol, lumaW));
-    // Strong HDR highlight preservation: floodlights, brake rotors & taillights bloom into creamy elliptical bokeh
-    float cHi = 1.0 + 1.35 * smoothstep(0.9, 3.2, cLuma);
-    float cWeight = (amount < 0.04 ? 2.2 : 1.0) * cHi;
-    vec3 accum = safeCol * cWeight;
-    float weights = cWeight;
-    for (int i = 0; i < 16; ++i) {
-      float t = (float(i) + 0.5) / 16.0;
-      vec2 tap = clamp(uv + dir * radius * sqrt(t), vec2(0.001), vec2(0.999));
-      float tapZ = viewDistance(tap);
-      float tapCoc = signedCoc(tapZ);
-      float w = 0.0;
-      if (tapCoc < -0.04) {
-        // Soft near-field foreground barrier/kerb bleed over sharp midground & far background
-        float nearW = smoothstep(0.04, 0.45, -tapCoc);
-        float bleedGate = tapZ < centerZ + 0.35 ? 1.0 : smoothstep(0.04, 0.30, amount);
-        w = nearW * bleedGate * (1.0 - 0.25 * t) * 0.92;
-      } else if (cCoc > 0.03) {
-        // Far-field gather rejects crisp in-focus chassis/wing silhouettes cleanly
-        w = smoothstep(0.0, 0.7 * max(cCoc, 0.05), tapCoc) * (1.0 - 0.30 * t);
-      }
-      if (w > 0.001) {
-        vec3 tapCol = clamp(max(textureLod(uScene, tap, 0.0).rgb, vec3(0.0)), vec3(0.0), vec3(10.0));
-        float tapLuma = max(0.0, dot(tapCol, lumaW));
-        float hiBoost = 1.0 + 1.35 * smoothstep(0.9, 3.2, tapLuma);
-        float tw = w * hiBoost;
-        accum += tw * tapCol;
-        weights += tw;
-      }
-      dir = mat2(-0.73736888, 0.67549029, -0.67549029, -0.73736888) * dir;
-    }
-    res = accum / max(weights, 1e-5);
-  }
-  return res;
-}
-
-// Jiménez Multi-Bounce Colored AO: preserves saturated warm/crimson/papaya/blue inter-reflections in crevices.
-vec3 multiBounceAO(float visibility, vec3 albedo) {
-  vec3 a =  2.0404 * albedo - 0.3324;
-  vec3 b = -4.7951 * albedo + 0.6417;
-  vec3 c =  2.7552 * albedo + 0.6903;
-  return clamp(max(vec3(visibility), ((visibility * a + b) * visibility + c) * visibility), vec3(0.0), vec3(1.0));
-}
-
+${BOUNCE_GLSL}${STREAK_GLSL}
 // Compact, physically anchored twin-nozzle convective exhaust heat-shimmer plume with crisp
 // 2-octave upward-advecting air turbulence (~1.4-2.4 px idle/low-speed, ~0.6-1.1 px sheared
 // at 250 km/h), strictly capped below rear-wing mainplane & depth-gated against foreground chassis.
@@ -1056,30 +1304,6 @@ vec2 applyHeatPlume(vec4 plume, vec2 uv, float rawLinDepth, vec2 invRes, float t
   float n2y = sin(q.x * 11.8 + phase2 * 0.85);
   vec2 curl = vec2(n1x * 0.62 + n2x * 0.38, n1y * 0.58 + n2y * 0.42);
   return curl * (invRes * mix(2.65, 1.25, shear) * mask);
-}
-
-// Hero car & cockpit foreground protection mask for 3D velocity motion blur:
-// centered on live uCarScreenUv so Chase drift & panning TV broadcast cameras
-// keep the hero car & cockpit wheel 100% razor-sharp while near peripheral tarmac
-// (abs(uv.x-0.5)>0.22 && uv.y<0.58) streaks cleanly from 1.35m → 4.5m!
-float motionBgMask(float linDepth, vec2 uv) {
-  float carDist = uCarScreenUv.z > 0.5 ? uCarScreenUv.z : (uFocusDistance > 0.5 ? uFocusDistance : 6.0);
-  float periphLat = smoothstep(0.22, 0.34, abs(uv.x - 0.5));
-  float periphLow = 1.0 - smoothstep(0.46, 0.58, uv.y);
-  float periphRoad = periphLat * periphLow * smoothstep(1.35, 4.5, linDepth);
-  if (uCockpit > 0.5 || carDist < 2.6) {
-    return max(smoothstep(2.95, 9.5, linDepth), periphRoad * 0.92);
-  }
-  float distScale = clamp(6.0 / max(carDist, 2.5), 0.35, 1.25);
-  vec2 fromCar = (uv - uCarScreenUv.xy) / distScale;
-  float radRamp = smoothstep(0.15, 0.68, length(fromCar * vec2(1.12, 1.32)));
-  float smoothField = radRamp * sqrt(radRamp);
-  float tightCar = (1.0 - smoothstep(1.9, 3.8, abs(linDepth - carDist)))
-                 * (1.0 - smoothstep(0.12, 0.24, length(fromCar * vec2(1.75, 1.85))));
-  // On long-lens TV cameras (carDist > 9m), allow both foreground & background away from car depth to streak
-  float depthOutside = smoothstep(2.2, 5.2, abs(linDepth - carDist));
-  float fieldMask = mix(smoothField, max(smoothField, depthOutside * 0.88), smoothstep(9.0, 18.0, carDist));
-  return max(fieldMask * smoothstep(0.85, 1.60, linDepth), periphRoad * 0.92) * (1.0 - tightCar);
 }
 
 void main() {
@@ -1419,7 +1643,8 @@ void main() {
     sampleUv += applyHeatPlume(uHeatPlume1, vUv, plumeLinDepth, invSceneRes, uTime, rivalShear);
   }
   vec2 baseUv = clamp(sampleUv, vec2(0.001), vec2(0.999));
-  vec3 sceneCol = texture2D(uScene, baseUv).rgb;
+  vec4 sceneTap = texture2D(uScene, baseUv);
+  vec3 sceneCol = sceneTap.rgb;
   // Save 4 cardinal HDR luminances for zero-bandwidth post-AgX Contrast-Adaptive Sharpening (RCAS)
   float rcasLumaC = 0.0;
   float rcasLumaN = 0.0;
@@ -1456,6 +1681,16 @@ void main() {
       vec3 detail = sceneCol - .25*(n+s+e+w);
       float gain = min(.34, (1.-uRenderScale)*1.25);
       sceneCol = clamp(sceneCol + (1.-edge)*gain*detail, min(sceneCol,lo), max(sceneCol,hi));
+    }
+    // The resolve averages light, the eye sees brightness: before a bright sky every half-covered pixel of a dark
+    // bar would be lost. How much is covered follows from the darkest and the brightest neighbour.
+    float covLo = lLo / (1.0 - lLo), covHi = lHi / (1.0 - lHi);
+    float open = (rcasLumaC - covLo) / max(covHi - covLo, 1e-4);
+    if (edge > .02 && open > 0.0 && open < 1.0) {
+      float seen = mix(lLo, lHi, open), light = seen / (1.0 - seen);
+      float keep = mix(1.0, light / max(rcasLumaC, 1e-4), edge);
+      sceneCol *= keep;
+      rcasLumaC *= keep;
     }
     if (edge > .02) {
       vec2 gradient = vec2(lE - lW, lN - lS);
@@ -1531,13 +1766,40 @@ void main() {
   float centerRawDepth = textureLod(uDepth, baseUv, 0.0).x;
   float centerZDenom = uProjectionInverse[2][3] * (centerRawDepth * 2.0 - 1.0) + uProjectionInverse[3][3];
   float centerLinDepth = 1.0 / (abs(centerZDenom) > 1e-6 ? centerZDenom : 1e-6);
-  if (uLens.y > 0.01) {
-    dofAmt = defocus(centerLinDepth);
-    float focusKeep = 1.0 - dofAmt;
-    sceneCol *= mix(vec3(1.0), aoColor, focusKeep);
-    sceneCol = lensColor(sceneCol, baseUv);
-  } else {
-    sceneCol *= aoColor;
+  sceneCol *= aoColor;
+  // Haze belongs to the scene: it is there before the lens blurs it and before the shutter smears it
+  vec3 shafts = vec3(0.0);
+  float rayLength = length(vec3((baseUv * 2.0 - 1.0) * vec2(uProjectionInverse[0][0], uProjectionInverse[1][1]), 1.0));
+  bool hazy = uShaftStrength > 0.001;
+  bool lens = uLens.y > 0.01;
+  // A smoothed edge is a mixture of two distances and the depth holds one of them: ask the neighbours too
+  vec4 around = vec4(centerLinDepth);
+  if (hazy || lens) {
+    vec2 px = 1.0 / vec2(textureSize(uDepth, 0));
+    around = vec4(viewDistance(baseUv + vec2(px.x, 0.0)), viewDistance(baseUv - vec2(px.x, 0.0)),
+      viewDistance(baseUv + vec2(0.0, px.y)), viewDistance(baseUv - vec2(0.0, px.y)));
+  }
+  if (hazy) {
+    readAir(baseUv);
+    float gathered = 0.4 * airUpTo(centerLinDepth * rayLength) + 0.15 * (airUpTo(around.x * rayLength)
+      + airUpTo(around.y * rayLength) + airUpTo(around.z * rayLength) + airUpTo(around.w * rayLength));
+    float beams = 0.4 * beamsBefore(centerLinDepth) + 0.15 * (beamsBefore(around.x) + beamsBefore(around.y)
+      + beamsBefore(around.z) + beamsBefore(around.w));
+    shafts = airGlow(gathered, beams);
+    sceneCol += shafts;
+  }
+  if (lens) {
+    float coc = signedCoc(centerLinDepth);
+    float behind = 0.4 * smoothstep(0.02, 0.24, coc) + 0.15 * (
+      smoothstep(0.02, 0.24, signedCoc(around.x)) + smoothstep(0.02, 0.24, signedCoc(around.y)) +
+      smoothstep(0.02, 0.24, signedCoc(around.z)) + smoothstep(0.02, 0.24, signedCoc(around.w)));
+    vec4 far = textureLod(uFar, baseUv, 0.0);
+    vec4 near = textureLod(uNear, baseUv, 0.0);
+    behind *= smoothstep(0.0, 0.2, far.a);
+    float before = max(near.a, smoothstep(0.0, 0.2, near.a) * smoothstep(0.02, 0.24, -coc));
+    sceneCol = mix(sceneCol, far.rgb / max(far.a, 1e-3), behind);
+    sceneCol = mix(sceneCol, near.rgb / max(near.a, 1e-3), before);
+    dofAmt = 1.0 - (1.0 - behind) * (1.0 - before);
   }
   // Half-res Hybrid Screen-Space Reflections (clearcoat self-reflections & wet/dusk tarmac sheen)
   if (uSsrStrength > 0.001) {
@@ -1547,72 +1809,26 @@ void main() {
       sceneCol += max(ssrSample.rgb, vec3(0.0)) * ssrW;
     }
   }
-  // Depth-reconstructed 3D camera-velocity motion blur (180° framerate-invariant shutter scale,
-  // decoupled from uLens.y so TV broadcast cameras streak smoothly while hero car stays sharp!)
+  float smeared = 0.0;
   #ifndef STILL
-  float mbGate = smoothstep(0.22, 0.85, max(uSpeedNorm, 0.0));
-  if (mbGate > 0.001) {
-    float rawDepth = centerRawDepth;
-    float linDepth = centerLinDepth;
-    float bgMask = motionBgMask(linDepth, baseUv);
-    if (bgMask > 0.01) {
-      vec4 worldH = uViewProjInv * vec4(baseUv * 2.0 - 1.0, rawDepth * 2.0 - 1.0, 1.0);
-      vec3 worldPos = worldH.xyz / max(abs(worldH.w), 1e-6);
-      vec4 prevClip = uPrevViewProj * vec4(worldPos, 1.0);
-      vec2 vel = vec2(0.0);
-      if (prevClip.w > 0.05) {
-        vec2 prevUv = (prevClip.xy / prevClip.w) * 0.5 + 0.5;
-        vel = (baseUv - prevUv) * uShutterScale;
-      }
-      vec2 blurVel = vel * (1.35 * mbGate * bgMask);
-      if (length(vel) < 1e-5 && uSpeedNorm > 0.35 && uLens.y <= 0.0) {
-        float radDist = length(centered);
-        vec2 radDir = centered / max(radDist, 1e-4);
-        blurVel = radDir * (smoothstep(0.06, 0.48, radDist) * mbGate * bgMask * 0.022);
-      }
-      float velLen = length(blurVel);
-      if (velLen > 0.036) blurVel *= 0.036 / velLen;
-      if (velLen > 0.00035) {
-        float mbJitter = ign(gl_FragCoord.xy) - 0.5;
-        // Preserve bokeh smoothness when TV pan velocity is subtle; let panning blur lead on fast whips
-        float centerW = 1.0 + 3.0 * dofAmt * (1.0 - smoothstep(0.001, 0.008, velLen));
-        vec3 mbAccum = sceneCol * centerW;
-        float mbWeight = centerW;
-        const int MB_TAPS = 11;
-        for (int i = 0; i < MB_TAPS; ++i) {
-          float t = ((float(i) + 0.5 + mbJitter * 0.85) / float(MB_TAPS)) - 0.5;
-          vec2 tapUv = clamp(baseUv + blurVel * t, vec2(0.001), vec2(0.999));
-          float tapDepth = viewDistance(tapUv);
-          // Depth-discontinuity gate: prevents background camera velocity from smearing across AI rival silhouettes
-          float depthRel = abs(tapDepth - linDepth) / max(min(tapDepth, linDepth), 1.0);
-          float depthCompat = 1.0 - smoothstep(0.14, 0.34, depthRel);
-          float tapBg = motionBgMask(tapDepth, tapUv) * depthCompat;
-          if (tapBg > 0.01) {
-            vec3 tapCol = textureLod(uScene, tapUv, 0.0).rgb;
-            // Sample tap's OWN local AO (never center pixel's dark finalAO -> zero motion-blur AO ghosting!)
-            vec3 tapAoS = textureLod(uAO, tapUv, 0.0).rgb;
-            float tapLuma = dot(tapCol, vec3(0.2126, 0.7152, 0.0722));
-            float tapAoProt = 1.0 - smoothstep(0.68, 2.50, tapLuma) * 0.68;
-            float tapCsProt = 1.0 - smoothstep(1.4, 3.4, tapLuma);
-            float tapAO = mix(1.0, tapAoS.r, tapAoProt) * mix(1.0, tapAoS.b, 0.70 * tapCsProt);
-            vec3 tapAlb = clamp(max(tapCol, vec3(0.0)) / (1.0 + max(tapCol, vec3(0.0))), vec3(0.02), vec3(0.95));
-            mbAccum += tapCol * multiBounceAO(tapAO, tapAlb) * tapBg;
-            mbWeight += tapBg;
-          }
-        }
-        sceneCol = mbAccum / mbWeight;
-      }
-    }
+  if (uMotionOn > 0.5) {
+    vec2 o = 0.5 / vec2(textureSize(uMotion, 0));
+    vec4 streak = 0.25 * (textureLod(uMotion, baseUv + o, 0.0) + textureLod(uMotion, baseUv - o, 0.0)
+      + textureLod(uMotion, baseUv + vec2(o.x, -o.y), 0.0) + textureLod(uMotion, baseUv - vec2(o.x, -o.y), 0.0));
+    smeared = clamp(streak.a, 0.0, 1.0);
+    vec3 moved = sceneCol * (1.0 - streak.a) + streak.rgb;
+    sceneCol = mix(moved, max(sceneCol, moved), drawnStreak(sceneTap.a)); // a spark adds light: the still road under it must not show
   }
   #endif
 
   // Multi-scale 5-mip linear HDR bloom merge (tight core + wide 1/8..1/32 cinematic halation)
   vec3 bloom = texture2D(uBloom, vUv).rgb;
   vec3 bloomWide = texture2D(uBloomWide, vUv).rgb;
+  bloom = mix(bloom, bloomWide, dofAmt * 0.85); // what is out of focus glows without a sharp core
   float bloomAmt = uBloomStrength * 0.34 * (1.0 + 0.16 * clamp(uWetness, 0.0, 1.0));
   vec3 bloomMerged = bloom + bloomWide * 0.26;
 
-  // Wide sweeping GT7/F1-25 horizontal anamorphic streaks derived from mip3/mip4/mip5 (uBloomWide)
+  // Wide horizontal anamorphic streaks derived from mip3/mip4/mip5 (uBloomWide)
   vec2 wideTexel = 1.0 / vec2(textureSize(uBloomWide, 0));
   vec3 ana1 = textureLod(uBloomWide, clamp(vUv + vec2( 1.5 * wideTexel.x, 0.0), vec2(0.001), vec2(0.999)), 0.0).rgb
             + textureLod(uBloomWide, clamp(vUv + vec2(-1.5 * wideTexel.x, 0.0), vec2(0.001), vec2(0.999)), 0.0).rgb;
@@ -1641,47 +1857,6 @@ void main() {
                       + gTap2 * vec3(1.18, 0.88, 0.68) * (smoothstep(0.20, 0.96, gLum2) * gMask2 * 0.055))
                       * clamp(uBloomStrength * 0.72, 0.0, 0.58), vec3(0.32));
 
-  // Quarter-res volumetric crepuscular sun shafts: 5-tap radial depth-aware bilateral denoise
-  // with strict halo-bleed guard (rejects taps where abs(linDepth - tapDepth) > 0.15 * linDepth)
-  vec3 shafts = vec3(0.0);
-  if (uShaftStrength > 0.001) {
-    vec2 st = 1.0 / vec2(textureSize(uShafts, 0));
-    vec2 toSunDir = uSunUv - vUv;
-    float toSunLen = length(toSunDir);
-    vec2 rDir = toSunLen > 1e-4 ? (toSunDir / toSunLen) : vec2(1.0, 0.0);
-    vec2 pDir = vec2(-rDir.y, rDir.x);
-    vec2 sOffs[5];
-    sOffs[0] = vec2(0.0);
-    sOffs[1] = rDir * st * 1.15;
-    sOffs[2] = -rDir * st * 1.15;
-    sOffs[3] = pDir * st * 0.95;
-    sOffs[4] = -pDir * st * 0.95;
-    float sWeights[5];
-    sWeights[0] = 0.34;
-    sWeights[1] = 0.19;
-    sWeights[2] = 0.19;
-    sWeights[3] = 0.14;
-    sWeights[4] = 0.14;
-    float shRefZ = clamp(centerLinDepth, 0.05, 1000.0);
-    float shThresh = 0.15 * shRefZ;
-    vec3 shAccum = vec3(0.0);
-    float shWSum = 0.0;
-    vec4 shNear = vec4(0.0);
-    float shBest = 1e9;
-    for (int si = 0; si < 5; ++si) {
-      vec4 tap = textureLod(uShafts, clamp(vUv + sOffs[si], vec2(0.001), vec2(0.999)), 0.0);
-      float dDiff = abs(shRefZ - tap.a);
-      if (dDiff < shBest) { shBest = dDiff; shNear = tap; }
-      if (dDiff <= shThresh) {
-        float bw = sWeights[si] * (1.0 - smoothstep(shThresh * 0.55, shThresh, dDiff));
-        shAccum += tap.rgb * bw;
-        shWSum += bw;
-      }
-    }
-    // Thin things (fence posts, twigs) have no tap of their own depth: take the nearest one, cut to the air in front of them
-    shafts = shWSum > 0.01 ? shAccum / shWSum : shNear.rgb * min(1.0, shRefZ / max(shNear.a, 0.05));
-  }
-
   // Pre-baked procedural 256² optical lens-dirt / bokeh flare modulated by bloomWide + shafts
   vec3 lensDirtTex = texture2D(uLensDirt, vUv).rgb;
   vec3 lensDirtEnergy = bloomWide + shafts * 0.45;
@@ -1693,11 +1868,8 @@ void main() {
     float visorRim = smoothstep(0.14, 0.72, r2);
     vec2 toSunV = uSunUv - vUv;
     float sunProx = exp(-dot(toSunV, toSunV) * 1.45);
-    float visorR = length(vec2(centered.x * 0.85, centered.y * 1.25));
-    float microGroove = sin(visorR * 190.0 + centered.x * 14.0) * 0.5 + 0.5;
-    float microGrain = fract(sin(dot(floor(vUv * vec2(260.0, 145.0)), vec2(127.1, 311.7))) * 43758.5453);
-    float microSpark = smoothstep(0.91, 0.995, microGrain) * (0.4 + 0.6 * microGroove);
-    float visorGlint = visorRim * uVisorSun * (0.042 * (0.35 + 0.65 * sunProx) + 0.095 * microSpark * (0.25 + 0.75 * sunProx));
+    // Dust this close to the eye is never sharp: only the veil is seen
+    float visorGlint = visorRim * uVisorSun * 0.042 * (0.35 + 0.65 * sunProx);
     vec3 visorTint = mix(uSunColor, vec3(1.0, 0.86, 0.68), 0.35) * (1.0 + 0.14 * vec3(centered.x, -centered.y * 0.5, -centered.x));
     visorGlintCol = max(visorTint, vec3(0.0)) * visorGlint;
     if (visorGrimeHaze > 0.005) {
@@ -1708,7 +1880,7 @@ void main() {
     visorGlintCol += mix(vec3(0.86, 0.92, 1.0), max(uSunColor, vec3(0.7)), 0.25) * (tearEdgeSpec * 0.36);
   }
 
-  vec3 hdr = max(sceneCol + bloomMerged * bloomAmt + anamorphic + lensGhost + shafts + lensDirt + visorGlintCol, vec3(0.0));
+  vec3 hdr = max(sceneCol + bloomMerged * bloomAmt + anamorphic + lensGhost + lensDirt + visorGlintCol, vec3(0.0));
 
   // Exposure (artist target × zero-stall 1×1 GPU auto-exposure) and AgX tone mapping
   float autoExp = clamp(textureLod(uAutoExposure, vec2(0.5), 0.0).r, 0.68, 1.46);
@@ -1721,17 +1893,21 @@ void main() {
     const vec3 gradeLw = vec3(0.2126, 0.7152, 0.0722);
     float gLum = dot(col, gradeLw);
     float shMask = 1.0 - smoothstep(0.05, 0.45, gLum);
-    float hiMask = smoothstep(0.35, 0.88, gLum);
     col = max(col + uGradeLift * (shMask * (0.28 + 0.72 * smoothstep(0.0, 0.08, gLum))), vec3(0.0));
-    col *= mix(vec3(1.0), uGradeGain, 0.35 + 0.65 * hiMask);
+    col *= mix(vec3(1.0), uGradeGain, 0.08 + 0.92 * smoothstep(0.02, 0.5, gLum));
     float postLum = dot(col, gradeLw);
-    col = max(mix(vec3(postLum), col, uGradeSat), vec3(0.0));
+    // Blue and purple fade in the shade, as they do for the eye; paint keeps its colour
+    float cool = clamp((col.b - col.g) / max(col.b, 1e-4) * 4.0, 0.0, 1.0) * (1.0 - smoothstep(1.1, 1.8, col.r / max(col.b, 1e-4)));
+    float shadeSat = mix(mix(0.97, 0.6, cool), 1.0, smoothstep(0.05, 0.35, postLum));
+    col = max(mix(vec3(postLum), col, uGradeSat * shadeSat), vec3(0.0));
   }
 
   // Post-AgX 4-Tap Contrast-Adaptive Sharpening (RCAS): zero-ringing luminance sharpening
   // scaled cleanly by uRenderScale so cockpit OLED & braking distance boards stay tack-sharp at 0.78x!
   #ifndef STILL
-  if (dofAmt < 0.85) {
+  // It looks at the picture before the lens and the shutter: where these have softened it, the old grain must not return
+  float still = (1.0 - dofAmt) * (1.0 - smeared);
+  if (still > 0.15) {
     float pC = agxPerceptualScalar(rcasLumaC * totalExp);
     float pN = agxPerceptualScalar(rcasLumaN * totalExp);
     float pS = agxPerceptualScalar(rcasLumaS * totalExp);
@@ -1745,7 +1921,7 @@ void main() {
     float hitMax = (1.0 - mx5) / max(4.0 * (1.0 - mn4), 1e-4);
     float lobeLimit = clamp(min(hitMin, hitMax), 0.0, 0.21);
     float rcasScale = mix(0.22, 0.60, clamp((1.0 - uRenderScale) / 0.24, 0.0, 1.0));
-    float lobe = -lobeLimit * rcasScale * (1.0 - dofAmt);
+    float lobe = -lobeLimit * rcasScale * still;
     float pSharp = clamp((pC + lobe * (pN + pS + pW + pE)) / max(1.0 + 4.0 * lobe, 0.22), mn4, mx4);
     float lDelta = pSharp * pSharp - pC * pC;
     float colL = max(dot(col, vec3(0.2126, 0.7152, 0.0722)), 1e-4);
@@ -1758,7 +1934,7 @@ void main() {
   float vig = 1.0 - smoothstep(0.20, 0.98, r2) * (0.19 + 0.08 * speedFactor);
   col *= vig;
 
-  // Analytic Curved 3D FIA Helmet Visor Aperture with Shallow-DoF Optical Blur & Sleek Perimeter Tear-Off Tab (0 ms when uHelmetCam <= 0.01)
+  // Analytic Curved 3D Helmet Visor Aperture with Shallow-DoF Optical Blur & Sleek Perimeter Tear-Off Tab (0 ms when uHelmetCam <= 0.01)
   if (uHelmetCam > 0.01) {
     float hBlend = clamp(uHelmetCam, 0.0, 1.0);
     float hRoll = clamp(uHelmetLag.z, -0.14, 0.14);
@@ -1767,7 +1943,7 @@ void main() {
     vec2 hShift = clamp(uHelmetLag.xy, vec2(-0.06), vec2(0.06));
     vec2 hUv = mat2(cR, -sR, sR, cR) * (centered - hShift);
 
-    // Sculpted FIA visor eyeport: wide horizontal sightline, curved brow & raised breath-deflector chinbar arch
+    // Sculpted visor eyeport: wide horizontal sightline, curved brow & raised breath-deflector chinbar arch
     float x2 = hUv.x * hUv.x;
     float topEdge = 0.362 - 0.19 * x2;
     float chinArch = 0.052 * exp(-x2 / 0.026);
@@ -1787,15 +1963,11 @@ void main() {
     float featherBlur = smoothstep(-0.032, 0.002, apertureSdf) * (1.0 - smoothstep(0.008, 0.030, apertureSdf));
     if (featherBlur > 0.003) {
       vec2 hPx = 1.0 / max(vec2(textureSize(uScene, 0)), vec2(1.0));
-      float hAng = ign(gl_FragCoord.xy) * 6.2831853;
-      vec2 hR0 = vec2(cos(hAng), sin(hAng)) * hPx * (4.5 + 5.0 * featherBlur);
-      vec2 hR1 = vec2(-hR0.y, hR0.x);
-      vec3 bScene = 0.25 * (
-        max(textureLod(uScene, clamp(baseUv + hR0, vec2(0.001), vec2(0.999)), 0.0).rgb, vec3(0.0)) +
-        max(textureLod(uScene, clamp(baseUv - hR0, vec2(0.001), vec2(0.999)), 0.0).rgb, vec3(0.0)) +
-        max(textureLod(uScene, clamp(baseUv + hR1, vec2(0.001), vec2(0.999)), 0.0).rgb, vec3(0.0)) +
-        max(textureLod(uScene, clamp(baseUv - hR1, vec2(0.001), vec2(0.999)), 0.0).rgb, vec3(0.0))
-      );
+      vec3 bScene = vec3(0.0);
+      for (int i = 0; i < 16; ++i) { // the same disc for every pixel: turned at random it leaves dots
+        float turn = float(i) * 2.39996, wide = sqrt((float(i) + 0.5) / 16.0) * (4.5 + 5.0 * featherBlur);
+        bScene += 0.0625 * max(textureLod(uScene, clamp(baseUv + vec2(cos(turn), sin(turn)) * wide * hPx, vec2(0.001), vec2(0.999)), 0.0).rgb, vec3(0.0));
+      }
       vec3 bBloom = max(textureLod(uBloom, baseUv, 0.0).rgb, vec3(0.0));
       vec3 bCol = agxFilmicPunchy((bScene + bBloom * (bloomAmt * 1.15)) * totalExp) * vig;
       col = mix(col, bCol, featherBlur * 0.78 * hBlend);
@@ -1817,7 +1989,7 @@ void main() {
       col = clamp(col + internalRefl * hBlend, vec3(0.0), vec3(1.0));
     }
 
-    // 3. Optically blurred shallow-DoF helmet interior: deep velvety dark Nomex/Alcantara, cheek pads, ribbed chinbar & crisp rubber visor seal
+    // 3. Optically blurred shallow-DoF helmet interior: deep velvety dark fireproof/suede, cheek pads, ribbed chinbar & crisp rubber visor seal
     float shellMask = smoothstep(-0.024, 0.032, apertureSdf);
     if (shellMask > 0.002) {
       float cavityAO = exp(-max(0.0, apertureSdf) * 18.0);
@@ -1826,7 +1998,7 @@ void main() {
                      + vec3(0.0020, 0.0023, 0.0028) * clamp(uHeadlightInt, 0.0, 1.0)) * cavityAO;
       vec3 dashBounce = max(uShiftGlowCol, vec3(0.0)) * (0.0095 * smoothstep(0.10, -0.36, hUv.y) * (0.35 + 0.65 * cavityAO));
 
-      // Velvety dark shadowed Nomex/Alcantara interior base (linear 0.0012..0.0045)
+      // Velvety dark shadowed fireproof/suede interior base (linear 0.0012..0.0045)
       float softNap = 0.94 + 0.06 * sin(hUv.x * 78.0 + hUv.y * 62.0);
       vec3 helmetCol = vec3(0.0012, 0.0013, 0.0016) * softNap + eyeLight * 0.48 + dashBounce * 0.45;
 
@@ -2109,6 +2281,9 @@ function probeHalfFloatSupport(renderer) {
   return { hdr: hdrOk, samples: msaaSamples };
 }
 
+const TILES = 60; // across the picture, for the reach of the motion blur
+const _carAt = new THREE.Vector3(), _carWas = new THREE.Vector3();
+
 export class PostProcessPipeline {
   constructor(renderer, scene, camera) {
     this.renderer = renderer;
@@ -2124,6 +2299,7 @@ export class PostProcessPipeline {
     this._validatedFirstFrame = false;
     this._shaftWarmed = false;
     this._ssrWarmed = false;
+    this._lensWarmed = false;
     this._qualityTier = null; // null = auto-derive from this.scale
     this._ssrEnabled = true;
 
@@ -2136,6 +2312,9 @@ export class PostProcessPipeline {
     this._aoBlurRT = null;
     this._ssrRT = null;
     this._shaftRT = null;
+    this._airRT = null;
+    this._discRT = null;
+    this._lensRT = null;
     this._mip1 = null;
     this._mip2 = null;
     this._mip3 = null;
@@ -2160,6 +2339,10 @@ export class PostProcessPipeline {
 
     // 3D camera-velocity & sun-projection scratch state (zero per-frame allocations)
     this._prevViewProj = new THREE.Matrix4();
+    this._cars = []; // of the player and of the field, each with its place in the last picture
+    this._listed = -1;
+    this._smearWarmed = false;
+    this._cutSeen = false;
     this._currViewProj = new THREE.Matrix4();
     this._viewProjInv = new THREE.Matrix4();
     this._prevCamPos = new THREE.Vector3();
@@ -2299,7 +2482,7 @@ export class PostProcessPipeline {
         uHeadlightPos: { value: new THREE.Vector3(0, -999, 0) },
         uHeadlightDir: { value: new THREE.Vector3(0, 0, 1) },
         uHeadlightInt: { value: 0.0 },
-        uNearestPolePos: { value: new THREE.Vector3(0, -999, 0) },
+        uPoleGlow: { value: [new THREE.Vector4(0, -999, 0, 0), new THREE.Vector4(0, -999, 0, 0)] },
         uNearestPoleColor: { value: new THREE.Color(0xf4eee4) },
         uNearestPoleInt: { value: 0.0 },
         uTime: { value: 0.0 },
@@ -2307,10 +2490,15 @@ export class PostProcessPipeline {
       },
       vertexShader: FULLSCREEN_VERT,
       fragmentShader: SHAFTS_FRAG,
+      glslVersion: THREE.GLSL3,
       depthTest: false,
       depthWrite: false,
       toneMapped: false,
     });
+    const pass = (fragmentShader, uniforms, glslVersion = null) => new THREE.ShaderMaterial({
+      uniforms, vertexShader: FULLSCREEN_VERT, fragmentShader, glslVersion, depthTest: false, depthWrite: false, toneMapped: false,
+    });
+    this._airMat = pass(SHAFTS_SMOOTH_FRAG, { uLightTex: { value: null }, uShareTex: { value: null } }, THREE.GLSL3);
 
     this._expMat = new THREE.ShaderMaterial({
       uniforms: {
@@ -2338,16 +2526,18 @@ export class PostProcessPipeline {
         uDepth: { value: null },
         uAO: { value: null },
         uLens: { value: new THREE.Vector2() },
-        uFocusDistance: { value: 0.0 },
+        uFar: { value: null },
+        uNear: { value: null },
         uProjectionInverse: { value: camera.projectionMatrixInverse },
-        uViewProjInv: { value: this._viewProjInv },
-        uPrevViewProj: { value: this._prevViewProj },
+        uMotion: { value: null },
+        uMotionOn: { value: 0.0 },
         uBloom: { value: null },
         uBloomWide: { value: null },
         uBloomGhost: { value: null },
         uLensDirt: { value: this._lensDirtTex },
         uAutoExposure: { value: null },
         uShafts: { value: null },
+        uShaftShare: { value: null },
         uSSR: { value: null },
         uSsrStrength: { value: 0.0 },
         uShaftStrength: { value: 0.0 },
@@ -2369,8 +2559,6 @@ export class PostProcessPipeline {
         uHeatPlume0: { value: new THREE.Vector4(0, 0, 0, 0) },
         uHeatPlume1: { value: new THREE.Vector4(0, 0, 0, 0) },
         uHeatPlume1Shear: { value: -1.0 },
-        uCarScreenUv: { value: new THREE.Vector3(0.5, 0.34, 6.0) },
-        uShutterScale: { value: 1.0 },
         uLatG: { value: 0.0 },
         uGradeLift: { value: new THREE.Vector3(0, 0, 0) },
         uGradeGain: { value: new THREE.Vector3(1, 1, 1) },
@@ -2391,6 +2579,19 @@ export class PostProcessPipeline {
       toneMapped: false,
     });
 
+    const cu = this._compMat.uniforms; // the lens sees the scene, its shade and its haze as the composite does
+    this._lensInMat = pass(LENS_IN_FRAG, { uScene: cu.uScene, uDepth: cu.uDepth, uAO: cu.uAO, uProjectionInverse: cu.uProjectionInverse,
+      uShafts: cu.uShafts, uShaftShare: cu.uShaftShare, uShaftStrength: cu.uShaftStrength, uSunColor: cu.uSunColor, uLens: cu.uLens });
+    this._lensDiscMat = pass(LENS_DISC_FRAG, { uTex: { value: null }, uRadius: { value: new THREE.Vector2() }, uRings: { value: 4 }, uTurn: { value: 0 } }, THREE.GLSL3);
+    this._lensFillMat = pass(LENS_FILL_FRAG, { uFar: { value: null }, uNear: { value: null } }, THREE.GLSL3);
+
+    const four = (Kind) => ({ value: [new Kind(), new Kind(), new Kind(), new Kind()] });
+    this._moveMat = pass(MOVE_FRAG, { ...this._lensInMat.uniforms, uSSR: cu.uSSR, uSsrStrength: cu.uSsrStrength, uFar: cu.uFar, uNear: cu.uNear,
+      uViewProjInv: { value: this._viewProjInv }, uPrevViewProj: { value: this._prevViewProj }, uShutter: { value: new THREE.Vector2() },
+      uCars: { value: 0 }, uCarAt: four(THREE.Vector3), uCarInv: four(THREE.Matrix4), uCarWas: four(THREE.Matrix4), uCarRoad: four(THREE.Vector3) }, THREE.GLSL3);
+    this._reachMat = pass(REACH_FRAG, { uWay: { value: null }, uTiles: { value: new THREE.Vector2() }, uAround: { value: false } });
+    this._smearMat = pass(SMEAR_FRAG, { uLight: { value: null }, uWay: { value: null }, uReach: { value: null }, uPairs: { value: 8 } });
+
     this._fsMesh = new THREE.Mesh(this._fsGeo, this._compMat);
     this._fsMesh.frustumCulled = false;
     this._fsScene.add(this._fsMesh);
@@ -2403,7 +2604,7 @@ export class PostProcessPipeline {
     this.setSize(initW, initH, pr || 1);
   }
 
-  _makeRT(w, h, { depth = false, samples = 0 } = {}) {
+  _makeRT(w, h, { depth = false, samples = 0, count = 1 } = {}) {
     return new THREE.WebGLRenderTarget(w, h, {
       type: THREE.HalfFloatType,
       format: THREE.RGBAFormat,
@@ -2417,6 +2618,7 @@ export class PostProcessPipeline {
       stencilBuffer: false,
       generateMipmaps: false,
       samples,
+      count,
     });
   }
 
@@ -2437,7 +2639,12 @@ export class PostProcessPipeline {
     this._aoRT = this._makeRT(w1, h1);
     this._aoBlurRT = this._makeRT(w1, h1);
     this._ssrRT = this._makeRT(w1, h1);
-    this._shaftRT = this._makeRT(w2, h2);
+    this._shaftRT = this._makeRT(w2, h2, { count: 2 });
+    this._airRT = this._makeRT(w2, h2, { count: 2 });
+    this._discRT = this._makeRT(w1, h1, { count: 2 });
+    this._lensRT = this._makeRT(w1, h1, { count: 2 });
+    this._tileRT = this._makeRT(TILES, Math.max(1, Math.round(TILES * ph / pw)));
+    this._reachRT = this._makeRT(this._tileRT.width, this._tileRT.height);
     this._mip1 = this._makeRT(w1, h1);
     this._mip2 = this._makeRT(w2, h2);
     this._mip3 = this._makeRT(w3, h3);
@@ -2462,6 +2669,11 @@ export class PostProcessPipeline {
     this._aoBlurRT?.dispose();
     this._ssrRT?.dispose();
     this._shaftRT?.dispose();
+    this._airRT?.dispose();
+    this._discRT?.dispose();
+    this._lensRT?.dispose();
+    this._tileRT?.dispose();
+    this._reachRT?.dispose();
     this._mip1?.dispose();
     this._mip2?.dispose();
     this._mip3?.dispose();
@@ -2473,7 +2685,7 @@ export class PostProcessPipeline {
     this._up1?.dispose();
     this._expPrevRT?.dispose();
     this._expCurrRT?.dispose();
-    this._sceneRT = this._aoRT = this._aoBlurRT = this._ssrRT = this._shaftRT = this._mip1 = this._mip2 = this._mip3 = this._mip4 = this._mip5 = this._up4 = this._up3 = this._up2 = this._up1 = this._expPrevRT = this._expCurrRT = null;
+    this._sceneRT = this._aoRT = this._aoBlurRT = this._ssrRT = this._shaftRT = this._airRT = this._discRT = this._lensRT = this._tileRT = this._reachRT = this._mip1 = this._mip2 = this._mip3 = this._mip4 = this._mip5 = this._up4 = this._up3 = this._up2 = this._up1 = this._expPrevRT = this._expCurrRT = null;
     this._expInitialized = false;
     this._ssrWarmed = false;
   }
@@ -2523,6 +2735,11 @@ export class PostProcessPipeline {
     this._aoBlurRT.setSize(w1, h1);
     this._ssrRT.setSize(w1, h1);
     this._shaftRT.setSize(w2, h2);
+    this._airRT.setSize(w2, h2);
+    this._discRT.setSize(w1, h1);
+    this._lensRT.setSize(w1, h1);
+    this._tileRT.setSize(TILES, Math.max(1, Math.round(TILES * ph / pw)));
+    this._reachRT.setSize(this._tileRT.width, this._tileRT.height);
     this._mip1.setSize(w1, h1);
     this._mip2.setSize(w2, h2);
     this._mip3.setSize(w3, h3);
@@ -2546,7 +2763,7 @@ export class PostProcessPipeline {
   queuePrograms() {
     const r = this.renderer, was = r.getRenderTarget(), worn = this._fsMesh.material;
     try {
-      for (const material of [this._brightMat, this._downMat, this._upMat, this._aoMat, this._aoBlurMat, this._ssrMat, this._shaftMat, this._expMat, this._compMat]) {
+      for (const material of [this._brightMat, this._downMat, this._upMat, this._aoMat, this._aoBlurMat, this._ssrMat, this._shaftMat, this._airMat, this._lensInMat, this._lensDiscMat, this._lensFillMat, this._moveMat, this._reachMat, this._smearMat, this._expMat, this._compMat]) {
         if (!material) continue;
         r.setRenderTarget(material === this._compMat ? null : this._sceneRT);
         this._fsMesh.material = material;
@@ -2623,18 +2840,6 @@ export class PostProcessPipeline {
     this._manualExhaustSet = true;
   }
 
-  /** Set live hero car screen-space UV & view distance (m) for dynamic motion-blur protection. */
-  setCarScreenPos(u, v, viewDist = 6.0) {
-    if (!this._compMat) return;
-    const cs = this._compMat.uniforms.uCarScreenUv.value;
-    if (Number.isFinite(u) && Number.isFinite(v)) {
-      cs.x = u;
-      cs.y = v;
-    }
-    if (Number.isFinite(viewDist) && viewDist > 0.1) cs.z = viewDist;
-    this._manualCarScreenSet = true;
-  }
-
   /** Set dynamic cockpit helmet visor spray (0..1), stint grime (0..1) & interactive tear-off peel progress (0..1). */
   setVisorState(spray = 0, grime = 0, tearOff = 0) {
     this._visorSpray = Number.isFinite(spray) ? Math.max(0, Math.min(1, spray)) : 0;
@@ -2655,6 +2860,8 @@ export class PostProcessPipeline {
    * Passing null returns to automatic scale-derived tiering.
    */
   setQualityTier(tier = 0) {
+    this._askedTier = tier;
+    if (this._floor) tier = Math.max(tier ?? 0, this._floor);
     if (tier === null || tier === undefined) {
       this._qualityTier = null;
       this._desiredSamples = this._maxSamples;
@@ -2668,7 +2875,16 @@ export class PostProcessPipeline {
     this._desiredSamples = t >= 1
       ? (this._maxSamples >= 4 ? 2 : this._maxSamples)
       : this._maxSamples;
+    if (this._floor === 2) this._desiredSamples = 0;
     return t;
+  }
+
+  /** The player's choice: 'low' no edge smoothing, 'medium' two samples, 'high' four. The frame budget may go lower, never higher. */
+  setQuality(level) {
+    if (level !== "low" && level !== "medium" && level !== "high") return;
+    this.quality = level;
+    this._floor = level === "low" ? 2 : level === "medium" ? 1 : 0;
+    this.setQualityTier(this._askedTier === undefined ? null : this._askedTier);
   }
 
   /** Enable/disable half-res hybrid SSR cleanly (zero shader recompiles). */
@@ -2676,7 +2892,7 @@ export class PostProcessPipeline {
     this._ssrEnabled = Boolean(enabled);
   }
 
-  /** Zero-allocation setter for 3D FIA carbon helmet cam aperture, inertial lag & internal OLED/shift-LED glow. */
+  /** Zero-allocation setter for 3D carbon helmet cam aperture, inertial lag & internal OLED/shift-LED glow. */
   setHelmetState(helmetCam = 0, lagX = 0, lagY = 0, lagRoll = 0, shiftR = 0, shiftG = 0, shiftB = 0) {
     this._helmetCam = Number.isFinite(helmetCam) ? Math.max(0, Math.min(1, helmetCam)) : (helmetCam ? 1 : 0);
     this._helmetLag.set(
@@ -2726,6 +2942,9 @@ export class PostProcessPipeline {
     this._validatedFirstFrame = false;
     this._shaftWarmed = false;
     this._ssrWarmed = false;
+    this._lensWarmed = false;
+    this._smearWarmed = false;
+    this._cutSeen = false;
     this._hasPrevVP = false;
     this._expInitialized = false;
     if (!this._fsMesh || !this._compMat) {
@@ -2741,6 +2960,82 @@ export class PostProcessPipeline {
     if (!this._enabled) {
       this.dispose();
     }
+  }
+
+  /** The picture as an open lens sees it: background and foreground out of focus, each with its own cover. */
+  /** What moves with a car does not stream past with the scenery: the four cars nearest to the camera, where they are and were. */
+  _followCars(reset, cockpit) {
+    const list = this.scene.children, cars = this._cars, U = this._moveMat.uniforms, eye = this._currCamPos;
+    if (list.length !== this._listed) {
+      this._listed = list.length;
+      for (let i = cars.length - 1; i >= 0; i--) if (cars[i].car.parent !== this.scene) cars.splice(i, 1);
+      for (const o of list) if ((o.userData.isAICar || o.userData.bodyMeshes) && !cars.some((c) => c.car === o)) {
+        cars.push({ car: o, was: new THREE.Matrix4(), far: 0, seen: false });
+      }
+    }
+    for (const c of cars) c.far = c.car.visible ? _carAt.setFromMatrixPosition(c.car.matrixWorld).distanceToSquared(eye) : Infinity;
+    for (let i = 1; i < cars.length; i++) for (let k = i; k > 0 && cars[k].far < cars[k - 1].far; k--) {
+      const c = cars[k];
+      cars[k] = cars[k - 1];
+      cars[k - 1] = c;
+    }
+    let n = 0;
+    for (const c of cars) {
+      if (n < 4 && c.far < Infinity) {
+        const now = c.car.matrixWorld, inv = U.uCarInv.value[n].copy(now).invert(), was = U.uCarWas.value[n];
+        _carAt.setFromMatrixPosition(now);
+        U.uCarAt.value[n].copy(_carAt);
+        const road = c.car.userData.roadUnder;
+        if (road) U.uCarRoad.value[n].copy(road);
+        else U.uCarRoad.value[n].set(-0.27, 0, -0.02);
+        // On board everything around the driver stays sharp, whatever the camera shakes
+        if (cockpit && n === 0) was.copy(this._prevViewProj).invert().multiply(this._currViewProj);
+        else if (reset || !c.seen || _carWas.setFromMatrixPosition(c.was).distanceToSquared(_carAt) > 64) was.identity();
+        else was.multiplyMatrices(c.was, inv);
+        n++;
+      }
+      c.seen = c.far < Infinity;
+      c.was.copy(c.car.matrixWorld);
+    }
+    U.uCars.value = n;
+  }
+
+  _smearMotion(open, tier) {
+    const cU = this._compMat.uniforms, move = this._moveMat.uniforms, reach = this._reachMat.uniforms, smear = this._smearMat.uniforms;
+    move.uShutter.value.set(open * 1.2, this._discRT.width * 0.036);
+    this._runFullscreenPass(this._moveMat, this._discRT); // the lens is done with it
+    reach.uTiles.value.set(this._tileRT.width, this._tileRT.height);
+    reach.uAround.value = false;
+    reach.uWay.value = this._discRT.textures[1];
+    this._runFullscreenPass(this._reachMat, this._tileRT);
+    reach.uAround.value = true;
+    reach.uWay.value = this._tileRT.texture;
+    this._runFullscreenPass(this._reachMat, this._reachRT);
+    smear.uLight.value = this._discRT.textures[0];
+    smear.uWay.value = this._discRT.textures[1];
+    smear.uReach.value = this._reachRT.texture;
+    smear.uPairs.value = tier >= 2 ? 4 : tier === 1 ? 6 : 8;
+    this._runFullscreenPass(this._smearMat, this._aoBlurRT);
+    cU.uMotion.value = this._aoBlurRT.texture;
+    this._smearWarmed = true;
+  }
+
+  _blurLens(aperture, tier) {
+    const cU = this._compMat.uniforms, disc = this._lensDiscMat.uniforms, fill = this._lensFillMat.uniforms;
+    this._runFullscreenPass(this._lensInMat, this._aoBlurRT); // free again once the contact shade is smooth
+    disc.uTex.value = this._aoBlurRT.texture;
+    // A tall disc like that of an anamorphic lens, at most 12 pixels wide at 900 lines
+    const reach = Math.min(aperture, 12) / 900;
+    disc.uRadius.value.set(reach * this._ph / this._pw, reach * 1.35);
+    disc.uRings.value = tier >= 2 ? 2 : tier === 1 ? 3 : 4;
+    disc.uTurn.value = this._stillPhase;
+    this._runFullscreenPass(this._lensDiscMat, this._discRT);
+    fill.uFar.value = this._discRT.textures[0];
+    fill.uNear.value = this._discRT.textures[1];
+    this._runFullscreenPass(this._lensFillMat, this._lensRT);
+    cU.uFar.value = this._lensRT.textures[0];
+    cU.uNear.value = this._lensRT.textures[1];
+    this._lensWarmed = true;
   }
 
   render(options = {}) {
@@ -2817,7 +3112,6 @@ export class PostProcessPipeline {
     exhaustUv,
     exhaustDepth,
     exhaustHeat,
-    carScreenUv,
     gradeLift,
     gradeGain,
     gradeSat,
@@ -2896,9 +3190,10 @@ export class PostProcessPipeline {
       this._currViewProj.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
       this._viewProjInv.copy(this._currViewProj).invert();
       this._currCamPos.setFromMatrixPosition(this.camera.matrixWorld);
-      const resetMotion = !this._hasPrevVP || isStill || Boolean(cameraCut) || speedNorm < 0.06 ||
-        cockpitFlag !== this._prevCockpit ||
-        this._currCamPos.distanceToSquared(this._prevCamPos) > 64.0;
+      // Whoever moves the camera may forget to say so: nothing on the road covers 8 m in one picture
+      const cut = Boolean(cameraCut) && !this._cutSeen || this._hasPrevVP && this._currCamPos.distanceToSquared(this._prevCamPos) > Math.max(64, (dtSec * 120) ** 2 || 0);
+      this._cutSeen = Boolean(cameraCut); // television leaves its mark standing when it ends on a cut
+      const resetMotion = !this._hasPrevVP || isStill || cut || speedNorm < 0.06 || cockpitFlag !== this._prevCockpit;
       if (resetMotion) {
         this._prevViewProj.copy(this._currViewProj);
       }
@@ -2916,7 +3211,6 @@ export class PostProcessPipeline {
       const headPos = WORLD_ATMO?.uHeadlightPos?.value || this._fallbackHeadPos;
       const headDir = WORLD_ATMO?.uHeadlightDir?.value || this._fallbackHeadDir;
       const headInt = WORLD_ATMO?.uHeadlightInt?.value ?? 0.0;
-      const polePos = WORLD_ATMO?.uNearestPolePos?.value || this._fallbackHeadPos;
       const poleColor = WORLD_ATMO?.uNearestPoleColor?.value || this._fallbackPoleColor;
       const poleInt = WORLD_ATMO?.uNearestPoleInt?.value ?? 0.0;
       const groundY = WORLD_ATMO?.uAtmoGroundY?.value ?? 0.0;
@@ -3037,12 +3331,15 @@ export class PostProcessPipeline {
         sU.uHeadlightPos.value.copy(headPos);
         sU.uHeadlightDir.value.copy(headDir);
         sU.uHeadlightInt.value = headInt;
-        sU.uNearestPolePos.value.copy(polePos);
+        if (WORLD_ATMO?.uPoleGlow) sU.uPoleGlow.value = WORLD_ATMO.uPoleGlow.value;
         sU.uNearestPoleColor.value.copy(poleColor);
         sU.uNearestPoleInt.value = poleInt;
         sU.uTime.value = timeSec || 0;
         sU.uStillPhase.value = this._stillPhase;
         this._runFullscreenPass(this._shaftMat, this._shaftRT);
+        this._airMat.uniforms.uLightTex.value = this._shaftRT.textures[0];
+        this._airMat.uniforms.uShareTex.value = this._shaftRT.textures[1];
+        this._runFullscreenPass(this._airMat, this._airRT);
         this._shaftWarmed = true;
       }
 
@@ -3133,8 +3430,9 @@ export class PostProcessPipeline {
       const expDt = (typeof dtSec === "number" && Number.isFinite(dtSec) && dtSec > 0)
         ? Math.min(dtSec, 0.05)
         : 0.01667;
-      eU.uAdaptRate.value = 1.0 - Math.exp(-expDt * 4.6);
-      eU.uAdaptRateDark.value = 1.0 - Math.exp(-expDt * 0.90);
+      // Another camera is already set for what it sees
+      eU.uAdaptRate.value = cut ? 1 : 1.0 - Math.exp(-expDt * 4.6);
+      eU.uAdaptRateDark.value = cut ? 1 : 1.0 - Math.exp(-expDt * 0.90);
       eU.uBypass.value = expBypass ? 1.0 : 0.0;
       eU.uCockpit.value = effectiveCockpit;
       eU.uLocalShade.value = liveLocalShade;
@@ -3154,7 +3452,8 @@ export class PostProcessPipeline {
       cU.uBloomWide.value = this._up3.texture;
       cU.uBloomGhost.value = this._mip4.texture;
       cU.uAutoExposure.value = this._expPrevRT.texture;
-      cU.uShafts.value = this._shaftRT.texture;
+      cU.uShafts.value = this._airRT.textures[0];
+      cU.uShaftShare.value = this._airRT.textures[1];
       cU.uSSR.value = this._ssrRT.texture;
       cU.uSsrStrength.value = activeSsrSteps > 0 ? 1.0 : 0.0;
       cU.uShaftStrength.value = volCompositeGate;
@@ -3197,7 +3496,6 @@ export class PostProcessPipeline {
         ? 0.0
         : (Number.isFinite(impactChroma) ? Math.max(0, Math.min(1, impactChroma)) : this._impactChroma);
       cU.uHeatShimmer.value = heatShimmer;
-      cU.uShutterScale.value = shutterScale;
       this._setHeatPlume(cU.uHeatPlume0.value, heatPlume0, isStill);
       this._setHeatPlume(cU.uHeatPlume1.value, heatPlume1, isStill);
       cU.uHeatPlume1Shear.value = Number.isFinite(heatPlume1Shear) ? Math.max(-1, Math.min(1, heatPlume1Shear)) : -1;
@@ -3226,18 +3524,6 @@ export class PostProcessPipeline {
         );
       } else {
         exU.w = 0;
-      }
-      const carHint = this.scene?.userData?.apexCarScreenHint;
-      const csU = cU.uCarScreenUv.value;
-      if (carScreenUv && Number.isFinite(carScreenUv.x ?? carScreenUv[0]) && Number.isFinite(carScreenUv.y ?? carScreenUv[1])) {
-        const cz = carScreenUv.z ?? carScreenUv[2];
-        csU.set(carScreenUv.x ?? carScreenUv[0], carScreenUv.y ?? carScreenUv[1], Number.isFinite(cz) && cz > 0.1 ? cz : defaultDist);
-      } else if (this._manualCarScreenSet) {
-        this._manualCarScreenSet = false;
-      } else if (carHint && carHint.visible && Number.isFinite(carHint.u) && Number.isFinite(carHint.v)) {
-        csU.set(carHint.u, carHint.v, Number.isFinite(carHint.depth) && carHint.depth > 0.1 ? carHint.depth : defaultDist);
-      } else {
-        csU.set(0.5, 0.34, defaultDist);
       }
       const liveLatG = Number.isFinite(latG) ? latG : (Number(this.scene?.userData?.apexLatG) || 0);
       cU.uLatG.value = liveLatG;
@@ -3268,7 +3554,11 @@ export class PostProcessPipeline {
       cU.uRenderScale.value = this.scale;
       cU.uResolution.value.set(Math.max(1, dbW), Math.max(1, dbH));
       cU.uLens.value.set(focusDistance, aperture);
-      cU.uFocusDistance.value = focusDistance;
+      if (!this._lensWarmed || aperture > 0.01) this._blurLens(aperture, activeQTier);
+      this._followCars(resetMotion, cockpitFlag);
+      const open = resetMotion ? 0 : shutterScale * THREE.MathUtils.smoothstep(speedNorm, 0.22, 0.85);
+      cU.uMotionOn.value = open > 0.001 ? 1 : 0;
+      if (!this._smearWarmed || open > 0.001) this._smearMotion(open, activeQTier);
       this._runFullscreenPass(composite, prevTarget);
 
       if (isStill) {
@@ -3313,6 +3603,13 @@ export class PostProcessPipeline {
     this._aoBlurMat?.dispose();
     this._ssrMat?.dispose();
     this._shaftMat?.dispose();
+    this._airMat?.dispose();
+    this._lensInMat?.dispose();
+    this._lensDiscMat?.dispose();
+    this._lensFillMat?.dispose();
+    this._moveMat?.dispose();
+    this._reachMat?.dispose();
+    this._smearMat?.dispose();
     this._expMat?.dispose();
     this._brightMat?.dispose();
     this._downMat?.dispose();
@@ -3321,7 +3618,7 @@ export class PostProcessPipeline {
     this._stillMat?.dispose();
     this._resolveMat?.dispose();
     this._lensDirtTex = null;
-    this._fsGeo = this._aoMat = this._aoBlurMat = this._ssrMat = this._shaftMat = this._expMat = this._brightMat = this._downMat = this._upMat = this._compMat = this._stillMat = this._resolveMat = null;
+    this._fsGeo = this._aoMat = this._aoBlurMat = this._ssrMat = this._shaftMat = this._airMat = this._lensInMat = this._lensDiscMat = this._lensFillMat = this._moveMat = this._reachMat = this._smearMat = this._expMat = this._brightMat = this._downMat = this._upMat = this._compMat = this._stillMat = this._resolveMat = null;
     this._fsMesh = null;
   }
 }

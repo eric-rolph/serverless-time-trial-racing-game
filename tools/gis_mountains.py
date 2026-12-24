@@ -6,7 +6,7 @@ normal & curvature/slope/AO maps for the APEX circuits.
 Real-world sites (all open public DEM via s3.amazonaws.com/elevation-tiles-prod):
   - alpine (Summit Crest): Italian Dolomites, Cortina d'Ampezzo basin
                            46.5405 N, 12.1357 E (Tofane, Cristallo, Sorapis, Croda da Lago)
-  - eifel  (Falcon Park):  Eifel Highlands, Nurburgring / Hohe Acht, Germany
+  - eifel  (Falcon Park):  Eifel Highlands, Hohe Acht, Germany
                            50.3356 N, 6.9475 E
   - moab   (Copper Ridge): Castle Valley / Moab Red Rock Country, Utah, USA
                            38.6380 N, -109.4120 W (Castleton Tower, Parriott Mesa, Porcupine Rim)

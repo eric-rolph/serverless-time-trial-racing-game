@@ -1148,7 +1148,7 @@ export class TracksideSynth extends GrainPool {
       case K.GRILL: v.f0.band(4300, 0.6, sr); v.f1.band(8200, 0.7, sr); break;
       case K.BROOM: v.f0.band(2300, 0.8, sr); break;
       case K.APPLAUSE: for (let i = 0; i < CLAPPERS; i++) v.claps[i] = R.r(0, 0.5); break;
-      case K.RADIO: v.f0.band(1250, 0.6, sr); v.f1.low(3700, 0.8, sr); this._writeTune(v); break;
+      case K.RADIO: v.f0.band(1450, 0.8, sr); v.f1.low(3700, 0.8, sr); this._writeTune(v); break;
     }
   }
 
@@ -1387,25 +1387,32 @@ export class TracksideSynth extends GrainPool {
     for (let k = 1; k <= (hz > 500 ? 3 : 4); k++) this._ping(hz * k * (1 + 0.0004 * k * k), (amp * bright) / Math.pow(k, 1.15), tau / Math.sqrt(k), v.bus, 0, wait);
   }
 
+  _late(R, on) { return on + R.u() * 0.022 * this.sr; }
+
   /** A camp radio: a small band playing through a small loudspeaker. */
   _radio(v, b, n, dt) {
     const sr = this.sr;
     v.n0 -= dt;
     if (v.n0 <= 0) {
-      const wait = Math.max(0, (v.n0 + dt) * sr), s = v.step, bar = (s >> 3) & 3, q = s & 7, key = v.b;
+      // Players, not a machine: no two notes come equally hard or exactly on the beat
+      const R = v.rng, on = Math.max(0, (v.n0 + dt) * sr);
+      const s = v.step, bar = (s >> 3) & 3, q = s & 7, key = v.b;
       const root = ROUNDS[v.d][bar], minor = root === 9;
-            if (q === 0 || q === 4 || (q === 7 && bar & 1)) this._pluck(v, semi(key, root) / (root > 6 ? 2 : 1), 0.62, 0.3, wait, 1);          // bass
-      if (q === 2 || q === 6 || q === 3) for (const t of minor ? CHORD_MIN : CHORD_MAJ) this._pluck(v, semi(key, root + t) * 2, q === 3 ? 0.08 : 0.14, 0.16, wait + 0.004 * t * sr * 0.3, 1);
-      if (q === 0 || q === 5) this._ping(92, 0.55, 0.07, v.bus, 0, wait, 52, 0.03);                                                 // kick
-      if (q === 2 || q === 6) this._burst(0, 1900, 0.5, 0.3, 0.0006, 0.004, 0.045, v.bus, 0, wait);                                 // snare
-      this._burst(0, 7000, 0.8, q & 1 ? 0.05 : 0.09, 0.0004, 0, 0.012, v.bus, 0, wait);                                             // hat
+      if (q === 0 || q === 4 || (q === 7 && bar & 1)) this._pluck(v, semi(key, root) / (root > 6 ? 2 : 1), 0.44 * (0.62 + 0.62 * R.u()), 0.3, this._late(R, on), 1);          // bass
+      if (q === 2 || q === 6 || (q === 3 && R.u() < 0.7)) {
+        const w = this._late(R, on), g = (q === 3 ? 0.08 : 0.14) * (0.62 + 0.62 * R.u());
+        for (const t of minor ? CHORD_MIN : CHORD_MAJ) this._pluck(v, semi(key, root + t) * 2, g, 0.16, w + 0.0025 * t * sr, 1);
+      }
+      if (q === 0 || q === 5) this._ping(92, 0.55 * (0.62 + 0.62 * R.u()), 0.07, v.bus, 0, this._late(R, on), 52, 0.03);                                                 // kick
+      if (q === 2 || q === 6) this._burst(0, 1900, 0.5, 0.3 * (0.62 + 0.62 * R.u()), 0.0006, 0.004, 0.045, v.bus, 0, this._late(R, on));                                 // snare
+      if (!(q & 1) || R.u() < 0.6) this._burst(0, 7000, 0.8, (q & 1 ? 0.035 : 0.07) * (0.62 + 0.62 * R.u()), 0.0004, 0, 0.012, v.bus, 0, this._late(R, on));                                             // hat
       const sung = (s >> 6) % 3 !== 2, note = v.tune[(s >> 1) & 15];                                                                // the third time round the band plays alone
-      if (sung && (s & 1) === 0 && note >= 0) this._pluck(v, semi(key, PENTA[note]) * 4, 0.27, 0.27, wait, 1);
+      if (sung && (s & 1) === 0 && note >= 0) this._pluck(v, semi(key, PENTA[note]) * 4, 0.27 * (0.62 + 0.62 * R.u()), 0.3, this._late(R, on), 1);
       v.step++;
       v.n0 += v.c * (q & 1 ? 0.92 : 1.08); // it swings a little
     }
     for (let i = 0; i < n; i++) { // grains are already in the bus: squeeze them through the speaker
-      const y = v.f1.tick(v.f0.tick(b[i]) * 3.1);
+      const y = v.f1.tick(v.f0.tick(b[i]) * 4.7);
       b[i] = y / Math.sqrt(1 + y * y);
     }
   }
@@ -1444,6 +1451,12 @@ export class TracksideSynth extends GrainPool {
         const wantOpen = v.kind === v.want && v.levelTo > 0.004;
         if (wantOpen && !v.open && v.gate < 0.02) { v.t = 0; v.step = v.kind === K.RADIO ? v.step : 0; } // a new spray, a new siren cycle
         v.open = wantOpen;
+        // A fire or a pump sounds for minutes: every 0.2 s it goes on somewhere else in the noise, or one hears the 1.4 s go round
+        if ((this.clock & 8191) === 0) {
+          let h = (this.clock >>> 13) * 8 + i + 1;
+          h = Math.imul(h ^ (h >>> 5), 0x45d9f3b); h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d);
+          v.np = (h ^ (h >>> 13)) & NOISE_MASK;
+        }
         const g0 = v.gain;
         v.gate = clamp(v.gate + (wantOpen ? dt / GATE_IN[v.kind] : -dt / GATE_OUT[v.kind]), 0, 1);
         const s = v.gate * v.gate * (3 - 2 * v.gate);

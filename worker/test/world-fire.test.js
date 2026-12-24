@@ -351,6 +351,40 @@ describe("RaceEffects.emitExtinguisherSpray", () => {
   });
 });
 
+describe("RaceEffects puffs", () => {
+  it("fades tyre smoke, brake dust and spray out at the road and every other puff at the ground under it", () => {
+    const road = 5;
+    const dust = (p) => p.r + p.g + p.b < 0.2;
+    // Locked wheels, wheels on the edge of locking, a wet road
+    for (const [slipRatio, wet, dusty] of [[-0.8, 0, false], [-0.1, 0, true], [0, 1, false]]) {
+      const { fx, step } = rig();
+      fx.setWorld({ ground: () => road });
+      const wheels = Array.from({ length: 4 }, (_, w) => ({
+        pos: [w % 2 ? 0.84 : -0.84, road + 0.33, w < 2 ? 1.3 : -1.3], compression: 0.05, slipAngle: 0, slipRatio,
+      }));
+      const car = new THREE.Group();
+      car.position.set(0, road + 0.33, 0);
+      step(20, 1 / 60, { state: { tick: 10, speed: 30, linVel: [0, 0, 30], wheels }, carGroup: car, brake: wet ? 0 : 1, wetness: wet });
+      const puffs = fx._smokePool.filter((p) => p.alive);
+      expect(puffs.length).toBeGreaterThan(dusty ? 20 : 40);
+      expect(puffs.filter(dust).length > 0, `slip ${slipRatio}`).toBe(dusty); // a disc that stands still grinds nothing off its pads
+      for (const p of puffs) expect(Math.abs(p.groundY - road)).toBeLessThan(0.05);
+    }
+    const { fx } = rig();
+    fx.setWorld({ ground: (x) => road + 0.1 * x });
+    expect(fx._spawnSmoke(new THREE.Vector3(10, road + 3, 0), new THREE.Vector3(), 0.3, 2, 1, 0xffffff).groundY).toBeCloseTo(road + 1, 6);
+  });
+});
+
+describe("RaceEffects held still", () => {
+  it("throws no new spray in the rain, wherever the wheels are", () => {
+    const { fx, step } = rig();
+    const wheels = Array.from({ length: 4 }, () => ({ pos: null, compression: 0.05, slipAngle: 0, slipRatio: 0 }));
+    step(5, 1 / 60, { state: { tick: 10, speed: 40, linVel: [0, 0, 40], wheels }, wetness: 1, frozen: true, worldDtSec: 1 / 60 });
+    expect(fx._smokePool.some((p) => p.alive)).toBe(false);
+  });
+});
+
 describe("DestructionManager.smashSpectatorArea", () => {
   it("throws seats, cups, railing and a sponsor board without touching colliders", () => {
     const scene = new THREE.Scene();

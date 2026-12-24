@@ -1,0 +1,406 @@
+/**
+ * Boards beside the road: distance before a corner, corner numbers, sector marks. Each is a light panel bolted to a
+ * galvanised frame with struts behind it and a sandbag on every foot, as they are put out for a race weekend.
+ */
+import * as THREE from "../vendor/three.module.js";
+import { WORLD_ATMO, applyWorldAtmosphere } from "./lighting.js";
+import { tracksideTexture } from "./trackside-tex.js";
+
+const TILE_W = 384, TILE_H = 192;
+const PAINTS = { meters: ["#e6e4dc", "#15171a"], sector: ["#1f6548", "#eceae2"], corner: ["#e9b92e", "#17191b"] };
+const kindOf = (p) => (p.meters ? "meters" : p.sector ? "sector" : "corner");
+
+/** Sheet metal is never flat: shallow dents that the light picks out. For upright boards, after applyWorldAtmosphere. */
+export function boardDents(shader) {
+  shader.uniforms.uBoardDent = { value: tracksideTexture("zinc") };
+  shader.fragmentShader = shader.fragmentShader
+    .replace("#include <common>", "#include <common>\nuniform sampler2D uBoardDent;")
+    .replace("#include <normal_fragment_maps>", /* glsl */ `#include <normal_fragment_maps>
+{
+  vec3 bN = normalize(cross(dFdx(vAtmoWorldPos), dFdy(vAtmoWorldPos))), bT = normalize(vec3(bN.z, 0.0, -bN.x) + vec3(1e-4, 0.0, 0.0));
+  vec2 bAt = vec2(dot(vAtmoWorldPos, bT), vAtmoWorldPos.y) * 0.13;
+  float bH = texture2D(uBoardDent, bAt).g, bX = texture2D(uBoardDent, bAt + vec2(0.012, 0.0)).g, bY = texture2D(uBoardDent, bAt + vec2(0.0, 0.012)).g;
+  float bNear = 1.0 - smoothstep(20.0, 70.0, length(vViewPosition));
+  normal = normalize(normal + (viewMatrix * vec4((bT * (bH - bX) + vec3(0.0, bH - bY, 0.0)) * 0.9 * bNear, 0.0)).xyz);
+}`);
+}
+
+/** Flat faces with a colour and a finish each: alpha 1 = bare zinc, 0 = paint. */
+function maker() {
+  const pos = [], nor = [], uv = [], col = [], idx = [], c = new THREE.Color();
+  const face = (a, b, d, e, hex, zinc, shade = 1) => {
+    const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], v = [e[0] - a[0], e[1] - a[1], e[2] - a[2]];
+    const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]], l = Math.hypot(...n) || 1, at = pos.length / 3;
+    c.set(hex);
+    for (const p of [a, b, d, e]) { pos.push(...p); nor.push(n[0] / l, n[1] / l, n[2] / l); uv.push(p[0], p[1]); col.push(c.r * shade, c.g * shade, c.b * shade, zinc); }
+    idx.push(at, at + 1, at + 2, at, at + 2, at + 3);
+  };
+  /** Box given by its corners; lean moves its foot backwards, for the struts. */
+  const box = (x0, x1, y0, y1, z0, z1, hex, zinc, { lean = 0, skip = "", foot = 1 } = {}) => {
+    const p = (x, y, z) => [x, y, z - (y === y0 ? lean : 0)];
+    const A = p(x0, y0, z1), B = p(x1, y0, z1), C = p(x1, y1, z1), D = p(x0, y1, z1), E = p(x0, y0, z0), F = p(x1, y0, z0), G = p(x1, y1, z0), H = p(x0, y1, z0);
+    face(A, B, C, D, hex, zinc);
+    face(F, E, H, G, hex, zinc, foot);
+    face(E, A, D, H, hex, zinc, foot);
+    face(B, F, G, C, hex, zinc, foot);
+    if (!skip.includes("t")) face(D, C, G, H, hex, zinc);
+    if (!skip.includes("b")) face(E, F, B, A, hex, zinc, 0.7);
+  };
+  const done = () => {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute("normal", new THREE.Float32BufferAttribute(nor, 3));
+    g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+    g.setAttribute("color", new THREE.Float32BufferAttribute(col, 4));
+    g.setIndex(idx);
+    return g;
+  };
+  return { face, box, done };
+}
+
+/** Frame and panel of one board, made for a board one unit wide and high that is scaled to its size. */
+export function signHardware() {
+  const { face, box, done } = maker();
+  box(-0.5, 0.5, 1.0, 2.24, 0.014, 0.05, 0xd2d1ca, 0);
+  for (const y of [1.2, 1.98]) box(-0.485, 0.485, y, y + 0.045, -0.026, 0.014, 0xffffff, 1);
+  for (const s of [-0.33, 0.33]) {
+    box(s - 0.011, s + 0.011, -0.85, 2.16, -0.078, -0.026, 0xffffff, 1, { skip: "b" });
+    box(s - 0.009, s + 0.009, -0.22, 1.72, -0.114, -0.078, 0xffffff, 1, { skip: "b", lean: 0.86 });
+    box(s - 0.012, s + 0.012, 0.03, 0.065, -0.84, -0.05, 0xffffff, 1);
+    // Sandbag: wider at the bottom, slumped over the foot
+    const b = 0.105, z = -0.70, T = [[s - b * 0.7, 0.155, z + 0.11], [s + b * 0.62, 0.145, z + 0.13], [s + b * 0.7, 0.13, z - 0.12], [s - b * 0.6, 0.15, z - 0.10]];
+    const M = [[s - b, 0.06, z + 0.20], [s + b, 0.055, z + 0.21], [s + b * 0.98, 0.055, z - 0.21], [s - b, 0.06, z - 0.19]], L = M.map(([x, , q]) => [x + (x > s ? -0.01 : 0.01), -0.12, q * 0.99]);
+    face(T[0], T[1], T[2], T[3], 0xb9a27a, 0);
+    for (let i = 0; i < 4; i++) { const j = (i + 1) % 4; face(M[i], M[j], T[j], T[i], 0xb09a74, 0, 0.92); face(L[i], L[j], M[j], M[i], 0xa08b68, 0, 0.72); }
+  }
+  return done();
+}
+
+/** What a light panel of the marshals hangs on: post, bracket, black case with a hood, its battery at the foot. Faces -z. */
+export function panelPost() {
+  const { face, box, done } = maker(), black = 0x24272a, rubber = 0x17191b;
+  const ring = (r, y) => Array.from({ length: 8 }, (_, i) => [Math.cos((i * Math.PI) / 4) * r, y, Math.sin((i * Math.PI) / 4) * r + 0.15]);
+  const pipe = (r0, y0, r1, y1, hex, zinc) => { const a = ring(r0, y0), b = ring(r1, y1); for (let i = 0; i < 8; i++) { const j = (i + 1) % 8; face(a[j], a[i], b[i], b[j], hex, zinc); } };
+  pipe(0.045, -1.03, 0.040, 2.62, 0xffffff, 1);
+  pipe(0.085, -0.30, 0.080, 0.16, 0xffffff, 1);
+  box(-0.13, 0.13, 0.14, 0.165, 0.02, 0.28, 0xffffff, 1);
+  // Case, frame round the lamps, hood
+  box(-0.45, 0.45, 1.83, 2.73, -0.08, 0.08, black, 0);
+  box(-0.36, 0.36, 1.92, 2.64, 0.08, 0.105, rubber, 0, { skip: "" });
+  for (let k = 0; k < 6; k++) box(-0.30, 0.30, 2.00 + k * 0.10, 2.03 + k * 0.10, 0.105, 0.125, black, 0, { skip: "b" });
+  box(-0.48, 0.48, 2.735, 2.75, -0.24, 0.06, black, 0);
+  for (const s of [-1, 1]) {
+    face(...(s < 0 ? [[-0.475, 1.95, -0.08], [-0.475, 2.735, -0.08], [-0.475, 2.735, -0.24], [-0.475, 2.60, -0.17]] : [[0.475, 1.95, -0.08], [0.475, 2.60, -0.17], [0.475, 2.735, -0.24], [0.475, 2.735, -0.08]]), black, 0);
+    face(...(s < 0 ? [[-0.47, 1.95, -0.08], [-0.47, 2.60, -0.17], [-0.47, 2.735, -0.24], [-0.47, 2.735, -0.08]] : [[0.47, 1.95, -0.08], [0.47, 2.735, -0.08], [0.47, 2.735, -0.24], [0.47, 2.60, -0.17]]), rubber, 0);
+    // Carrying handles and the clamps on the post
+    box(s * 0.50 - 0.012, s * 0.50 + 0.012, 2.10, 2.40, -0.02, 0.01, 0xffffff, 1);
+  }
+  for (const y of [2.06, 2.46]) { box(-0.16, 0.16, y, y + 0.05, 0.10, 0.125, 0xffffff, 1); box(-0.065, 0.065, y - 0.01, y + 0.06, 0.10, 0.215, 0xffffff, 1); }
+  // Battery box with a lid, and the cable up the post
+  box(0.12, 0.56, -0.12, 0.27, 0.02, 0.34, 0x2c3134, 0);
+  box(0.10, 0.58, 0.27, 0.31, 0.00, 0.36, 0xc7a02b, 0, { skip: "" });
+  box(0.038, 0.060, 0.20, 1.95, 0.115, 0.135, rubber, 0, { skip: "tb" });
+  return done();
+}
+
+/** Paints one face: lettering first, then what a season of racing leaves on it. */
+function paint(g, sign, seed) {
+  const [ground, ink] = PAINTS[kindOf(sign)], { label, meters, sector, direction } = sign;
+  let r = (seed * 7919 + 17) % 233280;
+  const rnd = () => (r = (r * 9301 + 49297) % 233280) / 233280;
+  const W = TILE_W, H = TILE_H, k = W / 320;
+  g.fillStyle = ground;
+  g.fillRect(0, 0, W, H);
+  g.fillStyle = ink;
+  if (meters) {
+    g.font = `900 ${Math.round(150 * k)}px Arial, sans-serif`;
+    g.fillText(label, W / 2, 76 * k, 272 * k);
+    // The bars count down with the numerals: one full stripe on the last board
+    const bars = meters / 50, span = 296 / bars;
+    g.fillStyle = "#c2281f";
+    for (let b = 0; b < bars; b++) g.fillRect((17 + b * span) * k, 130 * k, (span - 10) * k, 17 * k);
+  } else if (sector) {
+    g.font = `900 ${Math.round(124 * k)}px Arial, sans-serif`;
+    g.fillText(label, 186 * k, 86 * k, 190 * k);
+    for (let j = 0; j < 12; j++) if ((j + (j >> 1)) % 2) g.fillRect((j % 2 ? 40 : 14) * k, (3 + 26 * (j >> 1)) * k, 26 * k, 26 * k);
+  } else {
+    g.font = `bold ${Math.round(116 * k)}px Arial, sans-serif`;
+    g.fillText(label, (direction > 0 ? 87 : 233) * k, 86 * k, 143 * k);
+    g.save();
+    if (direction < 0) { g.translate(W, 0); g.scale(-1, 1); }
+    for (const x of [167, 233]) {
+      g.beginPath();
+      [[0, 17], [35, 17], [73, 80], [35, 143], [0, 143], [38, 80]].forEach(([u, v], i) => (i ? g.lineTo : g.moveTo).call(g, (x + u) * k, v * k));
+      g.fill();
+    }
+    g.restore();
+  }
+  const dirt = g.createLinearGradient(0, H * 0.45, 0, H);
+  dirt.addColorStop(0, "rgba(96,84,66,0)");
+  dirt.addColorStop(1, "rgba(84,73,56,0.34)");
+  g.fillStyle = dirt;
+  g.fillRect(0, 0, W, H);
+  // Runs below the bolts, stone chips, flecks of rubber
+  for (let i = 0; i < 9; i++) { g.fillStyle = `rgba(70,62,50,${0.05 + rnd() * 0.10})`; g.fillRect(rnd() * W, rnd() * H * 0.5, 1 + rnd() * 2, H * (0.2 + rnd() * 0.5)); }
+  for (let i = 0; i < 70; i++) { const y = H * Math.sqrt(rnd()), s = 0.6 + rnd() * rnd() * 3.2; g.fillStyle = rnd() < 0.7 ? `rgba(26,25,24,${0.3 + rnd() * 0.5})` : `rgba(150,148,142,${0.4 + rnd() * 0.4})`; g.fillRect(rnd() * W, y, s * (1 + rnd() * 1.6), s); }
+  if (rnd() < 0.55) { g.fillStyle = "rgba(38,36,35,0.30)"; for (let i = 0; i < 5; i++) g.fillRect(W * (0.1 + rnd() * 0.5), H * (0.55 + rnd() * 0.35), W * (0.08 + rnd() * 0.25), 1 + rnd() * 2.5); }
+  for (const x of [0.17, 0.5, 0.83]) for (const y of [0.17, 0.80]) {
+    g.fillStyle = "rgba(30,29,27,0.55)"; g.beginPath(); g.arc(x * W + 0.8, y * H + 1.2, 3.4 * k, 0, 7); g.fill();
+    g.fillStyle = "#a9adad"; g.beginPath(); g.arc(x * W, y * H, 2.7 * k, 0, 7); g.fill();
+  }
+  g.fillStyle = "rgba(60,56,50,0.35)";
+  g.fillRect(0, 0, W, 1.5); g.fillRect(0, H - 2, W, 2); g.fillRect(0, 0, 1.5, H); g.fillRect(W - 1.5, 0, 1.5, H);
+}
+
+/** All faces in one mesh and one picture; eighteen numbers a board, which the breakage counts on. */
+export function circuitSigns(placements) {
+  const labels = [...new Set(placements.map((p) => p.label))], cols = Math.ceil(Math.sqrt(labels.length / 2)), rows = Math.ceil(labels.length / cols);
+  const canvas = document.createElement("canvas");
+  canvas.width = cols * TILE_W;
+  canvas.height = rows * TILE_H;
+  const g = canvas.getContext("2d");
+  g.textAlign = "center";
+  g.textBaseline = "middle";
+  labels.forEach((label, i) => {
+    g.save();
+    g.translate((i % cols) * TILE_W, Math.floor(i / cols) * TILE_H);
+    g.beginPath(); g.rect(0, 0, TILE_W, TILE_H); g.clip();
+    paint(g, placements.find((p) => p.label === label), i + 1);
+    g.restore();
+  });
+  const pos = [], nor = [], uv = [], v = new THREE.Vector3();
+  for (const { xf, label, normal } of placements) {
+    const i = labels.indexOf(label);
+    for (const [x, y] of [[0, 1], [0, 0], [1, 1], [0, 0], [1, 0], [1, 1]]) {
+      v.set((x - 0.5) * 0.984, 1.62 + (y - 0.5) * 1.216, 0.064).applyMatrix4(xf);
+      pos.push(v.x, v.y, v.z);
+      nor.push(normal.x, normal.y, normal.z);
+      // The inset stops neighbours bleeding into the small mip levels
+      uv.push(((i % cols) + 0.014 + 0.972 * x) / cols, 1 - (Math.floor(i / cols) + 0.027 + 0.946 * (1 - y)) / rows);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute("normal", new THREE.Float32BufferAttribute(nor, 3));
+  geo.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+  const map = new THREE.CanvasTexture(canvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 8;
+  const mat = new THREE.MeshStandardMaterial({
+    map, emissiveMap: map, emissive: 0xffffff, emissiveIntensity: 0.005, roughness: 0.5, metalness: 0, envMapIntensity: 0.7,
+    polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2,
+  });
+  mat.customProgramCacheKey = () => "TracksideSign_1";
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uZinc = { value: tracksideTexture("zinc") };
+    applyWorldAtmosphere?.(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: true, wetSurface: true, cloudStrength: 0.62, farFadeStart: 145.0, farFadeEnd: 215.0 });
+    shader.uniforms.uNightLampStrength ??= WORLD_ATMO.uNightLampStrength;
+    if (!/uniform float uNightLampStrength/.test(shader.fragmentShader)) shader.fragmentShader = "uniform float uNightLampStrength;\n" + shader.fragmentShader;
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", "#include <common>\nuniform sampler2D uZinc;")
+      .replace("#include <map_fragment>", `#include <map_fragment>
+        diffuseColor.rgb *= 1.0 + 0.55 * ( texture2D( uZinc, vec2( vAtmoWorldPos.x + vAtmoWorldPos.z, vAtmoWorldPos.y ) * 0.31 ).g - 0.38 );`)
+      // A thin sheet on six bolts is never flat
+      .replace("#include <normal_fragment_begin>", `#include <normal_fragment_begin>
+        {
+          vec3 dp = vAtmoWorldPos;
+          vec2 dent = vec2( sin( dp.y * 6.1 + dp.x * 2.3 ) + 0.6 * sin( dp.z * 5.3 - dp.y * 3.1 ), sin( dp.y * 7.9 + dp.z * 3.7 ) + 0.6 * sin( dp.x * 4.7 + dp.y * 2.3 ) );
+          normal = normalize( normal + mat3( viewMatrix ) * vec3( dent.x, dent.y, -dent.x ) * 0.011 );
+        }`)
+      .replace("#include <lights_fragment_end>", `#include <lights_fragment_end>
+        // By day plain paint. At night it throws the lamps back, held short of a lit screen: a driver has to read it
+        float retroFacing = pow( clamp( abs( dot( normalize( vViewPosition ), normal ) ), 0.0, 1.0 ), 2.0 );
+        vec3 retro = reflectedLight.directDiffuse / ( 1.0 + reflectedLight.directDiffuse * 2.2 ) * ( 1.0 + 0.14 * retroFacing );
+        reflectedLight.directDiffuse = mix( reflectedLight.directDiffuse, min( retro, vec3( 0.34 ) ), uNightLampStrength ) + diffuseColor.rgb * ( 0.26 * uNightLampStrength );
+        reflectedLight.directSpecular *= mix( 0.6, 0.04, uNightLampStrength );`);
+  };
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.name = "Circuit signs";
+  mesh.receiveShadow = true;
+  return mesh;
+}
+
+// ---- Printed cloth tied to the debris fence
+const CLOTH_LONG = 3.75, CLOTH_RUN = 6, CLOTH_FOOT = 1.10, CLOTH_HIGH = 0.92; // metres; prints in one stretch; above the ground
+/** [name, cloth, letters, second colour, style] */
+const CLOTHS = [
+  ["BRENNMARK", "#9c2b25", "#efe9dc", "#6d1c19", "900 74px Arial"], ["Gripstone", "#2b2d2f", "#dfb02c", "#dfb02c", "italic 700 78px Arial"],
+  ["amperline", "#e6e4dc", "#14626c", "#c8552a", "700 80px Arial"], ["TORQWELL", "#cb5c20", "#f2efe6", "#26282a", "900 72px Arial"],
+  ["Hallowave", "#2f6a9e", "#eef0ee", "#9cc4dc", "700 78px Arial"], ["LUMENFOX", "#d9ab26", "#222426", "#222426", "900 italic 72px Arial"],
+  ["Fizzwick", "#3a7a50", "#f0eedf", "#d9c24a", "700 80px Arial"], ["MILLERFEN", "#dedacb", "#2d4a36", "#a03a2c", "900 66px Arial"],
+];
+let printed = null;
+/** All prints below each other, so that the picture repeats along a fence by itself. */
+function clothPrints() {
+  if (printed) return printed;
+  const W = 512, H = 128, c = document.createElement("canvas"), g = (c.width = W, c.height = H * CLOTHS.length, c.getContext("2d"));
+  CLOTHS.forEach(([name, cloth, ink, second, font], i) => {
+    const y = i * H;
+    g.fillStyle = cloth; g.fillRect(0, y, W, H);
+    g.fillStyle = second;
+    if (i % 4 === 0) { g.fillRect(0, y + 104, W, 9); g.fillRect(0, y + 17, W, 4); }
+    else if (i % 4 === 1) { g.beginPath(); g.moveTo(26, y + 96); g.lineTo(52, y + 34); g.lineTo(66, y + 34); g.lineTo(40, y + 96); g.closePath(); g.fill(); }
+    else if (i % 4 === 2) { g.beginPath(); g.arc(46, y + 64, 23, 0, Math.PI * 2); g.fill(); g.fillStyle = cloth; g.beginPath(); g.arc(55, y + 56, 16, 0, Math.PI * 2); g.fill(); }
+    else { g.fillRect(0, y, 14, H); g.fillRect(W - 14, y, 14, H); }
+    g.fillStyle = ink; g.font = font; g.textAlign = "center"; g.textBaseline = "middle";
+    g.fillText(name, W / 2 + (i % 4 === 1 || i % 4 === 2 ? 28 : 0), y + 66, 390);
+    // Hem, eyelets and the pull of the ties; dust that rain has washed to the lower hem
+    g.fillStyle = "rgba(0,0,0,0.16)"; g.fillRect(0, y + 5, W, 2); g.fillRect(0, y + H - 8, W, 2); g.fillRect(0, y, 2, H);
+    for (let k = 0; k < 8; k++) for (const e of [0, 1]) {
+      const x = 16 + k * 68.5, at = y + (e ? H - 5 : 5), pull = g.createRadialGradient(x, at, 2, x, at, 34);
+      pull.addColorStop(0, "rgba(0,0,0,0.20)"); pull.addColorStop(0.5, "rgba(255,255,255,0.07)"); pull.addColorStop(1, "rgba(255,255,255,0)");
+      g.save(); g.beginPath(); g.rect(0, y, W, H); g.clip(); g.fillStyle = pull; g.fillRect(x - 34, y, 68, H); g.restore();
+      g.fillStyle = "#8d9091"; g.beginPath(); g.arc(x, at, 2.4, 0, Math.PI * 2); g.fill();
+    }
+    const dust = g.createLinearGradient(0, y + H * 0.55, 0, y + H);
+    dust.addColorStop(0, "rgba(120,106,84,0)"); dust.addColorStop(1, "rgba(120,106,84,0.30)");
+    g.fillStyle = dust; g.fillRect(0, y + H * 0.55, W, H * 0.45);
+  });
+  printed = new THREE.CanvasTexture(c);
+  printed.colorSpace = THREE.SRGBColorSpace;
+  printed.wrapS = THREE.RepeatWrapping;
+  printed.anisotropy = 8;
+  return printed;
+}
+
+/**
+ * Collects the stretches of fence that carry cloth. share = how much of the fence; free(x, z) = nobody behind it looks
+ * through there. add() takes the stations of one run of fence, build() returns one mesh that bends with the fence.
+ */
+export function fenceCloth({ share = 0.2, free = () => true, seed = 1 } = {}) {
+  const pos = [], uv = [], idx = [], localH = [], hash = (a, b) => { const v = Math.sin(a * 12.9898 + b * 78.233 + seed) * 43758.5453; return v - Math.floor(v); };
+  let run = 0;
+  const add = (stations, dirs, side, fullHeight) => {
+    run++;
+    const long = CLOTH_LONG * CLOTH_RUN, last = stations[stations.length - 1].dist;
+    for (let k = 0; (k + 1) * long <= last; k++) {
+      if (hash(run, k) > share) continue;
+      const part = [];
+      for (let i = 0; i < stations.length; i++) if (stations[i].dist >= k * long && stations[i].dist <= (k + 1) * long) part.push(i);
+      if (part.length < 4 || part.some((i) => stations[i].extraH < fullHeight - 0.02 || !free(stations[i].pt.x, stations[i].pt.z))) continue;
+      const row = Math.floor(hash(k + 7, run) * CLOTHS.length), v0 = 1 - (row + 0.985) / CLOTHS.length, v1 = 1 - (row + 0.015) / CLOTHS.length, first = pos.length / 3;
+      // No name is cut off where the cloth ends: a whole number of prints, stretched or squeezed a little
+      const from = stations[part[0]].dist, length = stations[part[part.length - 1]].dist - from, prints = Math.max(1, Math.round(length / CLOTH_LONG));
+      part.forEach((i, n) => {
+        const { pt, dist } = stations[i], out = 0.045 * side;
+        for (const e of [0, 1]) {
+          const h = CLOTH_FOOT + e * CLOTH_HIGH;
+          pos.push(pt.x - dirs[i].z * out, pt.y + h, pt.z + dirs[i].x * out);
+          uv.push(((dist - from) / length) * prints * side, e ? v1 : v0); // reads from the road
+          localH.push(h);
+        }
+        if (!n) return;
+        const b = first + n * 2, a = b - 2;
+        if (side > 0) idx.push(a, b, b + 1, a, b + 1, a + 1); else idx.push(a, b + 1, b, a, a + 1, b + 1);
+      });
+    }
+  };
+  const build = ({ bend = null, tear = null } = {}) => {
+    if (!idx.length) return null;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+    g.setIndex(idx);
+    g.computeVertexNormals();
+    g.computeBoundingSphere();
+    const mat = new THREE.MeshStandardMaterial({ map: typeof document === "undefined" ? null : clothPrints(), roughness: 0.82, metalness: 0, envMapIntensity: 0.6, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -4 });
+    mat.customProgramCacheKey = () => "TracksideCloth_1";
+    mat.onBeforeCompile = (shader) => {
+      bend?.(shader);
+      shader.uniforms.uClothTear = tear?.at ?? { value: [0, 1, 2].map(() => new THREE.Vector4(0, -9999, 0, 0)) };
+      applyWorldAtmosphere(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: true, wetSurface: true, cloudStrength: 0.62, farFadeStart: 145.0, farFadeEnd: 215.0 });
+      boardDents(shader);
+      shader.fragmentShader = shader.fragmentShader
+        .replace("#include <common>", "#include <common>\nuniform vec4 uClothTear[ 3 ];")
+        .replace("#include <map_fragment>", `#include <map_fragment>
+        // Where the fence is torn open the cloth is gone too
+        for ( int i = 0; i < 3; i ++ ) {
+          vec3 ct = vAtmoWorldPos - uClothTear[ i ].xyz;
+          if ( uClothTear[ i ].w > 0.03 && length( ct ) < uClothTear[ i ].w * ( 0.95 + 0.12 * sin( atan( ct.y, ct.x + ct.z ) * 7.0 ) ) ) discard;
+        }`);
+    };
+    const mesh = new THREE.Mesh(g, mat);
+    mesh.name = "Fence cloth";
+    mesh.receiveShadow = true;
+    mesh.userData.skipShadowCast = true;
+    mesh.userData.skipProbe = true;
+    mesh.userData.perimDeform = { localH: new Float32Array(localH), isRail: false };
+    return mesh;
+  };
+  return { add, build };
+}
+
+/** Nobody hangs cloth where people stand and look: false in front of rail crowds, banks and stands. */
+export function openView(layout) {
+  const areas = [...(layout.railCrowds ?? []), ...(layout.banks ?? []), ...(layout.standDefs ?? [])].map((d) => {
+    const l = Math.hypot(d.sh[0], d.sh[2]) || 1, f = [(d.sh[0] * d.out) / l, (d.sh[2] * d.out) / l];
+    return { x: d.base[0], z: d.base[2], f, half: d.L * 0.5 + 4 };
+  });
+  return (x, z) => !areas.some((a) => { const dx = x - a.x, dz = z - a.z, back = dx * a.f[0] + dz * a.f[1]; return back > -16 && back < 4 && Math.abs(dx * a.f[1] - dz * a.f[0]) < a.half; });
+}
+
+// ---- The clock on the main stand
+/** The hour a clock may show without contradicting the light: the real one if it fits, else one that does. */
+export function clockHour(real, sunHeight, night) {
+  const dark = night > 0.5, low = sunHeight < 0.36;
+  if (dark) return real >= 20 || real < 5 ? real : 21 + (real % 1);
+  if (low) return (real >= 6 && real < 9) || (real >= 16 && real < 20) ? real : 18 + (real % 1);
+  return real >= 9 && real < 17 ? real : 14 + (real % 1);
+}
+
+/** Round clocks with two faces, 1.5 m across. spots: matrices, the faces look along +x and -x. One mesh, one draw. */
+export function circuitClock(spots) {
+  const parts = [1, -1].map((s) => new THREE.CircleGeometry(0.75, 28).rotateY((s * Math.PI) / 2).translate(s * 0.135, 0, 0)), pos = [], nor = [], uv = [], idx = [];
+  for (const g of parts) {
+    const o = pos.length / 3;
+    pos.push(...g.attributes.position.array); nor.push(...g.attributes.normal.array); uv.push(...g.attributes.uv.array);
+    for (const i of g.index.array) idx.push(o + i);
+  }
+  const geo = new THREE.BufferGeometry(), turns = { value: new THREE.Vector3(0.2, 0.4, 0) };
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute("normal", new THREE.Float32BufferAttribute(nor, 3));
+  geo.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+  geo.setIndex(idx);
+  const mat = new THREE.MeshStandardMaterial({ color: 0xf1efe7, roughness: 0.22, metalness: 0, envMapIntensity: 0.9 });
+  mat.defines = { USE_UV: "" };
+  mat.customProgramCacheKey = () => "TracksideClock_1";
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uClockTurns = turns;
+    applyWorldAtmosphere(shader, { cloudShadows: true, aerialPerspective: true, cloudStrength: 0.62, farFadeStart: 145.0, farFadeEnd: 215.0 });
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", `#include <common>
+        uniform vec3 uClockTurns; // hour, minute and second hand, in turns
+        float clockBar( vec2 p, float turn, float from, float to, float wide, float soft ) {
+          float a = turn * 6.2831853;
+          vec2 d = vec2( sin( a ), cos( a ) );
+          float along = dot( p, d ), off = abs( dot( p, vec2( d.y, -d.x ) ) );
+          return ( 1.0 - smoothstep( wide - soft, wide + soft, off ) ) * smoothstep( from - soft, from + soft, along ) * ( 1.0 - smoothstep( to - soft, to + soft, along ) );
+        }`)
+      .replace("#include <map_fragment>", `
+        vec2 cp = ( vUv - 0.5 ) * 2.0;
+        float cs = max( fwidth( cp.x ) + fwidth( cp.y ), 0.004 ) * 0.6, cr = length( cp ), ct = atan( cp.x, cp.y ) / 6.2831853;
+        float hourOff = abs( fract( ct * 12.0 + 0.5 ) - 0.5 ) / 12.0 * 6.2831853 * cr, minOff = abs( fract( ct * 60.0 + 0.5 ) - 0.5 ) / 60.0 * 6.2831853 * cr;
+        float ink = ( 1.0 - smoothstep( 0.032 - cs, 0.032 + cs, hourOff ) ) * smoothstep( 0.68 - cs, 0.68 + cs, cr );
+        ink = max( ink, ( 1.0 - smoothstep( 0.011 - cs, 0.011 + cs, minOff ) ) * smoothstep( 0.82 - cs, 0.82 + cs, cr ) * 0.8 ) * ( 1.0 - smoothstep( 0.92 - cs, 0.92 + cs, cr ) );
+        ink = max( ink, max( clockBar( cp, uClockTurns.x, -0.14, 0.52, 0.042, cs ), clockBar( cp, uClockTurns.y, -0.16, 0.82, 0.030, cs ) ) );
+        diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.012, 0.013, 0.015 ), ink );
+        float red = max( clockBar( cp, uClockTurns.z, -0.22, 0.86, 0.010, cs ), 1.0 - smoothstep( 0.05 - cs, 0.05 + cs, cr ) );
+        diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.55, 0.03, 0.02 ), red );
+        diffuseColor.rgb *= mix( 0.16, 1.0, 1.0 - smoothstep( 0.955 - cs, 0.955 + cs, cr ) );`)
+      .replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\n  totalEmissiveRadiance += diffuseColor.rgb * 0.55 * uNightLampStrength;");
+  };
+  const mesh = new THREE.InstancedMesh(geo, mat, spots.length);
+  spots.forEach((m, i) => mesh.setMatrixAt(i, m));
+  mesh.computeBoundingSphere();
+  mesh.name = "Circuit clock";
+  mesh.userData.skipShadowCast = true;
+  let read = -Infinity;
+  mesh.onBeforeRender = () => {
+    const t = performance.now();
+    if (t - read < 1000) return;
+    read = t;
+    const d = new Date(), h = clockHour(d.getHours() + d.getMinutes() / 60 + d.getSeconds() / 3600, WORLD_ATMO.uSunDir.value.y, WORLD_ATMO.uNightLampStrength.value);
+    turns.value.set((h / 12) % 1, h % 1, d.getSeconds() / 60);
+  };
+  return mesh;
+}

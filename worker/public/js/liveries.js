@@ -1,289 +1,164 @@
-// Bespoke Fictional Motorsport Teams & Trading Paints Showroom-Inspired Liveries.
+// The eight invented teams and the painter of their liveries.
 //
-// Generates cached, high-resolution object-space Top (1024×2048) + Dual-Strip Side
-// (2048×1024, non-mirrored text on BOTH flanks!) albedo & PBR finish/spec maps for 8
-// distinct made-up Formula racing teams. Every team shares ONE WebGL shader program
-// via uniforms in car.js (0 mid-drive shader compiles, instant live team swapping!).
+// A livery is two pictures laid over the car in object space: one from above (x, z) and one
+// with two strips from the sides (z, y), one strip per flank, so text is never mirrored.
+// Shapes are drawn in metres. Every printed mark has one fixed place in LIVERY_ZONES that
+// lies on a single panel, clear of the edge where the two pictures meet. All lettering is
+// drawn from the stroke alphabet below, so it looks the same on every device.
 
 import * as THREE from "../vendor/three.module.js";
+import { LOW_PICTURES } from "./loader.js";
 
-/**
- * 8 iconic original Formula racing teams inspired by standout Trading Paints Showroom
- * open-wheel designs (Works Italian Metallic, M-Shards Alpine, Stealth Papaya Carbon,
- * Heritage Powder-Blue/Tangerine, British Emerald Works, Japanese White-Bull Pearl,
- * Piano-Black & Gold-Leaf Architectural, and Liquid Titanium Chrome + Chartreuse).
- */
+const team = (t) => Object.freeze({
+  ...t,
+  partners: Object.freeze(t.partners),
+  coat: Object.freeze(t.coat),
+  flakeTint: Object.freeze(t.flakeTint),
+  flopTint: Object.freeze(t.flopTint),
+});
+
+/** Ids are stored in players' settings and results: never change them. */
 export const TEAM_LIVERIES = Object.freeze([
-  Object.freeze({
-    id: "valenza",
-    name: "Scuderia Valenza",
-    shortName: "Valenza Works",
-    code: "VAL",
-    number: 27,
-    driver: "Lorenzo Conti",
-    driverShort: "L. CONTI",
-    flag: ["#0e8e44", "#f4f6fa", "#cf1920"],
-    titleSponsor: "VALENZA",
-    secondarySponsor: "SOLARIS OIL",
-    wingSponsor: "VELOCE",
-    partners: ["AERO-27", "MAGNETI", "CORSA-X", "BREMBA"],
-    primaryHex: 0xb80d14,
-    secondaryHex: 0x14171e,
-    accentHex: 0xdfb44c,
-    highlightHex: 0xf4f6fa,
-    tcamHex: 0xf2cf1d,
-    rimLipHex: 0xdfb44c,
-    helmetHex: 0xb80d14,
-    suitPipingHex: 0x9e1b18,
-    flakeTint: [1.0, 0.72, 0.32],
-    flopTint: [0.34, 0.03, 0.04],
-    flopStrength: 0.62,
-    finish: "gloss_metallic",
-    swatch: "linear-gradient(135deg, #c81018 0%, #86060c 58%, #dfb44c 60%, #151820 100%)",
-    tagline: "Liquid Rosso Corsa · Exposed carbon wedge · Champagne gold",
+  team({
+    id: "valenza", name: "Rossavel Racing", shortName: "Rossavel", code: "ROS", number: 27,
+    driver: "Lorenzo Conti", driverShort: "L. CONTI",
+    titleSponsor: "ROSSAVEL", secondarySponsor: "BRENNMARK", wingSponsor: "GRIPSTONE",
+    partners: ["TORQWELL", "FIZZWICK", "HALLOWAVE", "GRIPSTONE"],
+    primaryHex: 0xb0160a, secondaryHex: 0x2a0d0c, accentHex: 0xf1e4d0, highlightHex: 0xfff6e8,
+    tcamHex: 0xf1e4d0, rimLipHex: 0xf1e4d0, helmetHex: 0xb0160a, suitPipingHex: 0xb0160a,
+    flakeTint: [1.0, 0.70, 0.58], flopTint: [0.30, 0.014, 0.006], flopStrength: 0.50,
+    finish: "gloss_metallic", coat: [0.46, 0.18, 1.0],
+    swatch: "linear-gradient(115deg, #b0160a 0%, #b0160a 58%, #2a0d0c 58%, #2a0d0c 64%, #f1e4d0 64%, #f1e4d0 100%)",
+    tagline: "Racing red and bone with rose petals",
   }),
-  Object.freeze({
-    id: "kronos",
-    name: "Kronos Aeroworks",
-    shortName: "Kronos M-Tech",
-    code: "KRO",
-    number: 11,
-    driver: "Lukas Brenner",
-    driverShort: "L. BRENNER",
-    flag: ["#11151d", "#dc1e26", "#f4c018"],
-    titleSponsor: "KRONOS",
-    secondarySponsor: "VORTEX LABS",
-    wingSponsor: "HYBRID-V",
-    partners: ["KINETIK", "BAVARIA", "TITAN-9", "AEROX"],
-    primaryHex: 0xeef2f8,
-    secondaryHex: 0x11151d,
-    accentHex: 0x0e52c8,
-    highlightHex: 0xe21e36,
-    tricolorMidHex: 0x382086,
-    tcamHex: 0x18b8ff,
-    rimLipHex: 0x1e74f0,
-    helmetHex: 0xf4f7fc,
-    suitPipingHex: 0x1e66d8,
-    flakeTint: [0.82, 0.90, 1.0],
-    flopTint: [0.76, 0.80, 0.88],
-    flopStrength: 0.24,
-    finish: "gloss_pearl",
-    swatch: "linear-gradient(135deg, #eef2f8 0%, #eef2f8 46%, #0e52c8 48%, #382086 64%, #e21e36 80%, #12161e 100%)",
-    tagline: "Alpine White · Tricolor geometric shards · Carbon louvers",
+  team({
+    id: "kronos", name: "Norvane Racing", shortName: "Norvane", code: "NOR", number: 11,
+    driver: "Lukas Brenner", driverShort: "L. BRENNER",
+    titleSponsor: "NORVANE", secondarySponsor: "BITHARROW", wingSponsor: "MILLERFEN",
+    partners: ["AMPERLINE", "OLDERGATE", "TINTHOLM", "TORQWELL"],
+    primaryHex: 0xe9edec, secondaryHex: 0x0e3f4c, accentHex: 0xff6250, highlightHex: 0xffffff,
+    tcamHex: 0xff6250, rimLipHex: 0xff6250, helmetHex: 0xe9edec, suitPipingHex: 0x1c6275,
+    flakeTint: [0.90, 0.96, 1.0], flopTint: [0.62, 0.70, 0.74], flopStrength: 0.20,
+    finish: "gloss_pearl", coat: [0.13, 0.17, 1.0],
+    swatch: "linear-gradient(115deg, #e9edec 0%, #e9edec 54%, #ff6250 54%, #ff6250 61%, #0e3f4c 61%, #0e3f4c 100%)",
+    tagline: "Chalk and petrol with a mountain map",
   }),
-  Object.freeze({
-    id: "solara",
-    name: "Solara Papaya GP",
-    shortName: "Solara Stealth",
-    code: "SOL",
-    number: 4,
-    driver: "Mateo Alvarez",
-    driverShort: "M. ALVAREZ",
-    flag: ["#c8141e", "#f4be1a", "#c8141e"],
-    titleSponsor: "SOLARA",
-    secondarySponsor: "NEXUS-X",
-    wingSponsor: "HELIO",
-    partners: ["OPTIK", "VECTRA", "CYBER-4", "PULSE"],
-    primaryHex: 0xf26a10,
-    secondaryHex: 0x14171e,
-    accentHex: 0x1ce4f2,
-    highlightHex: 0xffffff,
-    tcamHex: 0xff6e14,
-    rimLipHex: 0xf26a10,
-    helmetHex: 0xffd230,
-    suitPipingHex: 0xf26a10,
-    flakeTint: [1.0, 0.62, 0.24],
-    flopTint: [0.64, 0.22, 0.04],
-    flopStrength: 0.36,
-    finish: "satin_carbon_split",
-    swatch: "linear-gradient(135deg, #151820 0%, #151820 48%, #f26a10 50%, #ff8224 84%, #1ce4f2 100%)",
-    tagline: "Stealth matte carbon · Electric papaya split · Cyan micro-grid",
+  team({
+    id: "solara", name: "Solmira Racing", shortName: "Solmira", code: "SOL", number: 4,
+    driver: "Mateo Alvarez", driverShort: "M. ALVAREZ",
+    titleSponsor: "SOLMIRA", secondarySponsor: "FIZZWICK", wingSponsor: "LUMENFOX",
+    partners: ["OLDERGATE", "HALLOWAVE", "MILLERFEN", "BRENNMARK"],
+    primaryHex: 0xf6b012, secondaryHex: 0x5a1442, accentHex: 0xfff0cf, highlightHex: 0xffffff,
+    tcamHex: 0x5a1442, rimLipHex: 0xf6b012, helmetHex: 0xf6b012, suitPipingHex: 0xf6b012,
+    flakeTint: [1.0, 0.84, 0.40], flopTint: [0.66, 0.30, 0.02], flopStrength: 0.34,
+    finish: "gloss_metallic", coat: [0.24, 0.16, 1.0],
+    swatch: "conic-gradient(from 200deg at 12% 100%, #f6b012 0 12%, #5a1442 0 15%, #f6b012 0 18%, #5a1442 0 21.5%, #f6b012 0 24%, #5a1442 0 28%, #f6b012 0 100%), linear-gradient(#f6b012, #f6b012)",
+    tagline: "Saffron with plum sun rays",
   }),
-  Object.freeze({
-    id: "marlin",
-    name: "Marlin Heritage",
-    shortName: "Marlin Gulf",
-    code: "MAR",
-    number: 14,
-    driver: "Claire Moreau",
-    driverShort: "C. MOREAU",
-    flag: ["#0d42a4", "#f4f6fa", "#dc1c26"],
-    titleSponsor: "MARLIN",
-    secondarySponsor: "CALYPSO",
-    wingSponsor: "ATLANTIS",
-    partners: ["TIDE-GP", "NAUTIK", "PACIFIC", "AERO-14"],
-    primaryHex: 0x4eb8e8,
-    secondaryHex: 0xf46e18,
-    accentHex: 0x0d2240,
-    highlightHex: 0xffffff,
-    tcamHex: 0xf46e18,
-    rimLipHex: 0x4eb8e8,
-    helmetHex: 0x4eb8e8,
-    suitPipingHex: 0xf46e18,
-    flakeTint: [0.78, 0.94, 1.0],
-    flopTint: [0.16, 0.42, 0.62],
-    flopStrength: 0.32,
-    finish: "heritage_gloss",
-    swatch: "linear-gradient(135deg, #4eb8e8 0%, #4eb8e8 54%, #0d2240 56%, #f46e18 60%, #f46e18 100%)",
-    tagline: "Heritage Powder Blue · Marigold center stripe · Navy keylines",
+  team({
+    id: "marlin", name: "Tidemere Racing", shortName: "Tidemere", code: "TID", number: 14,
+    driver: "Claire Moreau", driverShort: "C. MOREAU",
+    titleSponsor: "TIDEMERE", secondarySponsor: "HALLOWAVE", wingSponsor: "TINTHOLM",
+    partners: ["LUMENFOX", "TORQWELL", "BRENNMARK", "AMPERLINE"],
+    primaryHex: 0x0b6470, secondaryHex: 0x062a33, accentHex: 0xc6f3df, highlightHex: 0xf4e3bf,
+    tcamHex: 0xc6f3df, rimLipHex: 0xc6f3df, helmetHex: 0x0b6470, suitPipingHex: 0x139a9a,
+    flakeTint: [0.56, 0.96, 0.92], flopTint: [0.02, 0.18, 0.24], flopStrength: 0.44,
+    finish: "deep_metallic", coat: [0.34, 0.15, 1.0],
+    swatch: "radial-gradient(circle at 78% 128%, #f4e3bf 0 34%, #c6f3df 34% 44%, #3aa7a2 44% 58%, #0b6470 58%), linear-gradient(#0b6470, #0b6470)",
+    tagline: "Deep teal with breaking waves",
   }),
-  Object.freeze({
-    id: "thornhill",
-    name: "Thornhill British Works",
-    shortName: "Thornhill Works",
-    code: "THO",
-    number: 18,
-    driver: "Callum Fraser",
-    driverShort: "C. FRASER",
-    flag: ["#0e3e8e", "#f4f6fa", "#cf1820"],
-    titleSponsor: "THORNHILL",
-    secondarySponsor: "ALBION TECH",
-    wingSponsor: "VANGUARD",
-    partners: ["APEXIUM", "STERLING", "CROWN-18", "MERIDIAN"],
-    primaryHex: 0x09583e,
-    secondaryHex: 0x0d1514,
-    accentHex: 0xc9f227,
-    highlightHex: 0xd8b254,
-    tcamHex: 0xc9f227,
-    rimLipHex: 0xc9f227,
-    helmetHex: 0x14b878,
-    suitPipingHex: 0xc9f227,
-    flakeTint: [0.45, 0.96, 0.64],
-    flopTint: [0.02, 0.16, 0.12],
-    flopStrength: 0.56,
-    finish: "deep_metallic",
-    swatch: "linear-gradient(135deg, #0b6e4e 0%, #053826 62%, #c9f227 65%, #d8b254 100%)",
-    tagline: "Metallic Emerald Green · Acid lime aero ribbons · Champagne gold",
+  team({
+    id: "thornhill", name: "Fernlow Racing", shortName: "Fernlow", code: "FER", number: 18,
+    driver: "Callum Fraser", driverShort: "C. FRASER",
+    titleSponsor: "FERNLOW", secondarySponsor: "TINTHOLM", wingSponsor: "TORQWELL",
+    partners: ["GRIPSTONE", "AMPERLINE", "OLDERGATE", "BITHARROW"],
+    primaryHex: 0x3f7d2c, secondaryHex: 0x18301b, accentHex: 0xf2ead2, highlightHex: 0xa9cf63,
+    tcamHex: 0xa9cf63, rimLipHex: 0xf2ead2, helmetHex: 0x3f7d2c, suitPipingHex: 0x57a03c,
+    flakeTint: [0.78, 1.0, 0.52], flopTint: [0.06, 0.20, 0.05], flopStrength: 0.42,
+    finish: "deep_metallic", coat: [0.30, 0.16, 1.0],
+    swatch: "radial-gradient(ellipse 34% 90% at 70% 100%, #f2ead2 0 99%, transparent 100%), radial-gradient(ellipse 26% 80% at 100% 60%, #a9cf63 0 99%, transparent 100%), linear-gradient(#3f7d2c, #3f7d2c)",
+    tagline: "Fern green with birch leaves",
   }),
-  Object.freeze({
-    id: "kurokawa",
-    name: "Kurokawa Racing",
-    shortName: "Kurokawa White",
-    code: "KUR",
-    number: 63,
-    driver: "Kenji Sato",
-    driverShort: "K. SATO",
-    flag: ["#f4f6fa", "#dc1c26", "#f4f6fa"],
-    titleSponsor: "KUROKAWA",
-    secondarySponsor: "TAKUMI",
-    wingSponsor: "SHINKANSEN",
-    partners: ["FUJI-9", "HAYABUSA", "KAZE", "MUGEN-X"],
-    primaryHex: 0xf4f5f8,
-    secondaryHex: 0x14171f,
-    accentHex: 0xdc1c26,
-    highlightHex: 0xf4b816,
-    tcamHex: 0xdc1c26,
-    rimLipHex: 0xdc1c26,
-    helmetHex: 0xf4f5f8,
-    suitPipingHex: 0xdc1c26,
-    flakeTint: [1.0, 0.94, 0.92],
-    flopTint: [0.76, 0.78, 0.84],
-    flopStrength: 0.22,
-    finish: "satin_pearl",
-    swatch: "linear-gradient(135deg, #f4f5f8 0%, #f4f5f8 56%, #dc1c26 58%, #dc1c26 84%, #f4b816 100%)",
-    tagline: "Championship Pearl White · Rising-sun crimson · Gold emblem",
+  team({
+    id: "kurokawa", name: "Amahoshi Racing", shortName: "Amahoshi", code: "AMA", number: 63,
+    driver: "Kenji Sato", driverShort: "K. SATO",
+    titleSponsor: "AMAHOSHI", secondarySponsor: "LUMENFOX", wingSponsor: "HALLOWAVE",
+    partners: ["BITHARROW", "GRIPSTONE", "FIZZWICK", "MILLERFEN"],
+    primaryHex: 0x1f36b4, secondaryHex: 0x0c1440, accentHex: 0xf3f5fb, highlightHex: 0xffc4d6,
+    tcamHex: 0xffc4d6, rimLipHex: 0xf3f5fb, helmetHex: 0x1f36b4, suitPipingHex: 0x3f5cf0,
+    flakeTint: [0.62, 0.72, 1.0], flopTint: [0.04, 0.05, 0.30], flopStrength: 0.44,
+    finish: "deep_metallic", coat: [0.32, 0.15, 1.0],
+    swatch: "radial-gradient(circle at 50% 50%, #f3f5fb 0 38%, transparent 41%) 50% 0 / 8px 8px, linear-gradient(100deg, #1f36b4 0 55%, #7f8fe0 78%, #f3f5fb 100%)",
+    tagline: "Ultramarine fading into white stars",
   }),
-  Object.freeze({
-    id: "nocturne",
-    name: "Nocturne Gold Special",
-    shortName: "Nocturne Gold",
-    code: "NOC",
-    number: 77,
-    driver: "Soren Lindqvist",
-    driverShort: "S. LINDQVIST",
-    flag: ["#105ca8", "#f4c818", "#105ca8"],
-    titleSponsor: "NOCTURNE",
-    secondarySponsor: "AURELIA",
-    wingSponsor: "CHRONO",
-    partners: ["VELOUR", "OBSIDIAN", "LOTUS-77", "IMPALA"],
-    primaryHex: 0x0d1016,
-    secondaryHex: 0x080a0e,
-    accentHex: 0xe4ba52,
-    highlightHex: 0xf8e096,
-    tcamHex: 0xe4ba52,
-    rimLipHex: 0xe4ba52,
-    helmetHex: 0x161a24,
-    suitPipingHex: 0xe4ba52,
-    flakeTint: [1.0, 0.86, 0.44],
-    flopTint: [0.02, 0.03, 0.05],
-    flopStrength: 0.48,
-    finish: "piano_gold",
-    swatch: "linear-gradient(135deg, #0b0e14 0%, #161b24 58%, #e4ba52 60%, #e4ba52 72%, #0b0e14 74%)",
-    tagline: "Stealth Satin-Matte Black · Mirror gold-leaf architectural pinstripes",
+  team({
+    id: "nocturne", name: "Noxlight Racing", shortName: "Noxlight", code: "NOX", number: 77,
+    driver: "Soren Lindqvist", driverShort: "S. LINDQVIST",
+    titleSponsor: "NOXLIGHT", secondarySponsor: "AMPERLINE", wingSponsor: "BITHARROW",
+    partners: ["MILLERFEN", "BRENNMARK", "GRIPSTONE", "LUMENFOX"],
+    primaryHex: 0x24262d, secondaryHex: 0x131419, accentHex: 0xff2f7d, highlightHex: 0xf6f3f7,
+    tcamHex: 0xff2f7d, rimLipHex: 0xff2f7d, helmetHex: 0x2c2f38, suitPipingHex: 0xff2f7d,
+    flakeTint: [1.0, 0.62, 0.80], flopTint: [0.05, 0.05, 0.08], flopStrength: 0.36,
+    finish: "satin", coat: [0.16, 0.40, 0.34],
+    swatch: "linear-gradient(170deg, #24262d 0 36%, #ff2f7d 37% 66%, #24262d 67% 72%, #ff2f7d 72% 77%, #24262d 77%)",
+    tagline: "Charcoal with a magenta light beam",
   }),
-  Object.freeze({
-    id: "hyperion",
-    name: "Hyperion Brawnworks",
-    shortName: "Hyperion Chrome",
-    code: "HYP",
-    number: 31,
-    driver: "Marco Bellini",
-    driverShort: "M. BELLINI",
-    flag: ["#d21822", "#f4f6fa", "#149048"],
-    titleSponsor: "HYPERION",
-    secondarySponsor: "QUANTUM",
-    wingSponsor: "STRATOS",
-    partners: ["PULSE-01", "ARGENT", "KINETIC", "ZERO-G"],
-    primaryHex: 0xcfd6e0,
-    secondaryHex: 0x10141c,
-    accentHex: 0xc8ff1a,
-    highlightHex: 0xffffff,
-    tcamHex: 0xc8ff1a,
-    rimLipHex: 0xc8ff1a,
-    helmetHex: 0xc8ff1a,
-    suitPipingHex: 0xc8ff1a,
-    flakeTint: [0.94, 0.98, 1.0],
-    flopTint: [0.46, 0.52, 0.62],
-    flopStrength: 0.44,
-    finish: "liquid_chrome",
-    swatch: "linear-gradient(135deg, #e2e8f0 0%, #98a4b6 54%, #10141c 56%, #c8ff1a 62%, #c8ff1a 100%)",
-    tagline: "Liquid Titanium Silver · Neon chartreuse double aero ribbons",
+  team({
+    id: "hyperion", name: "Ametrine Racing", shortName: "Ametrine", code: "AME", number: 31,
+    driver: "Marco Bellandi", driverShort: "M. BELLANDI",
+    titleSponsor: "AMETRINE", secondarySponsor: "OLDERGATE", wingSponsor: "FIZZWICK",
+    partners: ["HALLOWAVE", "LUMENFOX", "TORQWELL", "TINTHOLM"],
+    primaryHex: 0x5b2a96, secondaryHex: 0x26103f, accentHex: 0xffb347, highlightHex: 0xf3e9ff,
+    tcamHex: 0xffb347, rimLipHex: 0xffb347, helmetHex: 0x5b2a96, suitPipingHex: 0x8a4fd0,
+    flakeTint: [0.86, 0.70, 1.0], flopTint: [0.16, 0.04, 0.26], flopStrength: 0.46,
+    finish: "gloss_metallic", coat: [0.30, 0.13, 1.0],
+    swatch: "conic-gradient(from 30deg at 46% 54%, #7a44bd 0 14%, #5b2a96 0 30%, #ffb347 0 43%, #e08a2a 0 52%, #431a75 0 70%, #6a35a8 0 86%, #9566d6 0), linear-gradient(#5b2a96, #5b2a96)",
+    tagline: "Violet and amber cut like a gem",
   }),
 ]);
 
 export const DEFAULT_TEAM_ID = TEAM_LIVERIES[0].id;
 const TEAM_BY_ID = new Map(TEAM_LIVERIES.map((t) => [t.id, t]));
 
-/** Resolve a team spec from an id string, spec object, or legacy numeric colorHex. */
+/** Main colours the teams had in stored results and replays before they were renamed. */
+const EARLIER_HEX = new Map([
+  [0xb3122f, "valenza"], [0xed3b31, "valenza"], [0xb80d14, "valenza"], [0xa4060b, "valenza"], [0xeef2f8, "kronos"],
+  [0xf26a10, "solara"], [0x4eb8e8, "marlin"], [0x09583e, "thornhill"], [0xf4f5f8, "kurokawa"],
+  [0x0d1016, "nocturne"], [0xcfd6e0, "hyperion"],
+]);
+
+function resolveByText(text) {
+  const low = text.trim().toLowerCase();
+  if (TEAM_BY_ID.has(low)) return TEAM_BY_ID.get(low);
+  for (const t of TEAM_LIVERIES) {
+    if (low === t.code.toLowerCase() || low.includes(t.id) || low.includes(t.shortName.toLowerCase())) return t;
+  }
+  return null;
+}
+
+/** Resolve a team from an id or name, an object that carries one, or a stored main colour. */
 export function resolveTeamLivery(input) {
-  if (!input) return TEAM_LIVERIES[0];
-  if (typeof input === "string") {
-    const key = input.trim().toLowerCase();
-    if (TEAM_BY_ID.has(key)) return TEAM_BY_ID.get(key);
-    for (const t of TEAM_LIVERIES) {
-      if (t.name.toLowerCase() === key || t.code.toLowerCase() === key) return t;
-    }
-    return TEAM_LIVERIES[0];
-  }
-  if (typeof input === "object") {
-    if (input.teamId && TEAM_BY_ID.has(input.teamId)) return TEAM_BY_ID.get(input.teamId);
-    if (input.id && TEAM_BY_ID.has(input.id)) return TEAM_BY_ID.get(input.id);
-    if (typeof input.team === "string") {
-      const low = input.team.toLowerCase();
-      for (const t of TEAM_LIVERIES) {
-        if (low.includes(t.id) || low.includes(t.name.toLowerCase().split(" ")[0])) return t;
-      }
-    }
-    if (typeof input.colorHex === "number") return resolveTeamByHex(input.colorHex);
-    return TEAM_LIVERIES[0];
-  }
+  const first = TEAM_LIVERIES[0];
+  if (!input) return first;
+  if (typeof input === "string") return resolveByText(input) ?? first;
   if (typeof input === "number") return resolveTeamByHex(input);
-  return TEAM_LIVERIES[0];
+  if (typeof input !== "object") return first;
+  if (TEAM_BY_ID.has(input.teamId)) return TEAM_BY_ID.get(input.teamId);
+  if (TEAM_BY_ID.has(input.id)) return TEAM_BY_ID.get(input.id);
+  const named = typeof input.team === "string" ? resolveByText(input.team) : null;
+  if (named) return named;
+  return typeof input.colorHex === "number" ? resolveTeamByHex(input.colorHex) : first;
 }
 
 function resolveTeamByHex(hex) {
-  // Exact match first, then nearest perceptual RGB match across the 8 teams
-  if (hex === 0xed3b31 || hex === 0xb80d14 || hex === 0xa4060b) return TEAM_LIVERIES[0];
+  if (EARLIER_HEX.has(hex)) return TEAM_BY_ID.get(EARLIER_HEX.get(hex));
   let best = TEAM_LIVERIES[0];
   let bestD = Infinity;
-  const r = (hex >> 16) & 255;
-  const g = (hex >> 8) & 255;
-  const b = hex & 255;
   for (const t of TEAM_LIVERIES) {
-    const tr = (t.primaryHex >> 16) & 255;
-    const tg = (t.primaryHex >> 8) & 255;
-    const tb = t.primaryHex & 255;
-    const d = (r - tr) ** 2 + (g - tg) ** 2 + (b - tb) ** 2;
+    const p = t.primaryHex;
+    const d = (((hex >> 16) & 255) - ((p >> 16) & 255)) ** 2
+      + (((hex >> 8) & 255) - ((p >> 8) & 255)) ** 2
+      + ((hex & 255) - (p & 255)) ** 2;
     if (d < bestD) {
       bestD = d;
       best = t;
@@ -292,1105 +167,1037 @@ function resolveTeamByHex(hex) {
   return best;
 }
 
-/** Return the 7 rival teams excluding the player's currently selected team so every grid car is unique. */
+/** The seven other teams, so that every car on the grid is a different one. */
 export function getRivalTeamLiveries(playerTeamId = DEFAULT_TEAM_ID) {
   const pid = resolveTeamLivery(playerTeamId).id;
   return TEAM_LIVERIES.filter((t) => t.id !== pid);
 }
 
 // ---------------------------------------------------------------------------
-// High-Resolution Procedural Vector Livery Canvas Renderer (Cached per team)
+// Pictures and where they lie on the car
 // ---------------------------------------------------------------------------
+
+const TOP_W = 1024;
+const TOP_H = 2048;
+const SIDE_W = 2048;
+const SIDE_H = 1024;
+const STRIP_H = SIDE_H / 2;
+const Z_FRONT = 2.45, Z_REAR = -2.25, Y_TOP = 0.96, Y_BOTTOM = -0.18;
+const LENGTH = Z_FRONT - Z_REAR, HEIGHT = Y_TOP - Y_BOTTOM;
+
+/** Height at which the front endplates are read from the side map (the shader adds the same). */
+export const PLATE_LIFT = 0.45;
+
+/**
+ * Fixed places of all printed marks, in metres of the car. Side: z and y of the middle, `tilt`
+ * is how far the line falls per metre towards the rear. Top: x and z of the middle; marks with
+ * `both` are repeated on the other half of the car.
+ */
+export const LIVERY_ZONES = Object.freeze({
+  side: Object.freeze({
+    title: { z: -0.10, y: 0.178, len: 1.00, cap: 0.130, tilt: 0.125 },
+    number: { z: -0.60, y: 0.535, len: 0.42, cap: 0.150, tilt: 0 },
+    driver: { z: 0.30, y: 0.378, len: 0.24, cap: 0.022, tilt: -0.03 },
+    second: { z: -0.03, y: 0.372, len: 0.30, cap: 0.028, tilt: -0.03 },
+    crest: { z: 0.795, y: 0.215, len: 0.15, cap: 0.150, tilt: 0 },
+    nose: { z: 1.32, y: 0.075, len: 0.34, cap: 0.036, tilt: 0 },
+    fin: { z: -1.32, y: 0.590, len: 0.34, cap: 0.042, tilt: 0.17 },
+    // Raised by PLATE_LIFT: the endplates have a field of their own above the low nose.
+    frontPlate: { z: 1.835, y: 0.078 + PLATE_LIFT, len: 0.19, cap: 0.032, tilt: -0.42 },
+    rearNumber: { z: -1.93, y: 0.690, len: 0.32, cap: 0.130, tilt: 0 },
+    rearPlate: { z: -1.94, y: 0.515, len: 0.32, cap: 0.036, tilt: 0 },
+    safety: { z: -1.95, y: 0.458, len: 0.20, cap: 0.018, tilt: 0 },
+  }),
+  top: Object.freeze({
+    noseCrest: { x: 0, z: 1.92, len: 0.13, cap: 0.13 },
+    noseNumber: { x: 0, z: 1.50, len: 0.25, cap: 0.13 },
+    noseText: { x: 0, z: 1.18, len: 0.30, cap: 0.034 },
+    deck: { x: 0.52, z: 0.02, len: 0.62, cap: 0.075, both: true },
+    frontWing: { x: 0.52, z: 1.930, len: 0.44, cap: 0.062, tilt: 0.108, both: true },
+    rearWing: { x: 0, z: -1.99, len: 0.86, cap: 0.090 },
+  }),
+});
 
 const hexCss = (hex) => `#${(hex >>> 0).toString(16).padStart(6, "0")}`;
 
-function makeCanvas(w, h) {
+function mixHex(a, b, t) {
+  const ch = (s) => Math.round(((a >> s) & 255) * (1 - t) + ((b >> s) & 255) * t);
+  return (ch(16) << 16) | (ch(8) << 8) | ch(0);
+}
+
+function makeCanvas(w, h, options) {
   if (typeof document === "undefined") return null;
   const cv = document.createElement("canvas");
   cv.width = w;
   cv.height = h;
-  const ctx = cv.getContext("2d");
+  const ctx = cv.getContext("2d", options);
   return ctx ? { cv, ctx } : null;
 }
 
-// Exact object-space <-> canvas coordinate transforms locked to ar01_body.glb & rearAero:
-//   x in [-1.00, +1.00], z in [-2.25, +2.45], y in [-0.18, +0.96]
-const TOP_W = 1024;
-const TOP_H = 2048;
-const SIDE_W = 2048;
-const SIDE_H = 1024; // 2 strips: top 0..512 = left flank (+X), bottom 512..1024 = right flank (-X)
+/**
+ * Finish pictures hold metalness, roughness and clear coat in RGB. Bare carbon is written as
+ * missing alpha: a canvas loses the colour under low alpha, and carbon needs it least.
+ */
+const finishCss = ([metal, rough, coat, carbon = 0]) =>
+  `rgba(${Math.round(metal * 255)},${Math.round(rough * 255)},${Math.round(coat * 255)},${(1 - 0.8 * carbon).toFixed(3)})`;
 
-const topX = (x) => (0.5 - x / 2.0) * TOP_W;
-const topY = (z) => (1 - (z + 2.25) / 4.70) * TOP_H;
-const sideXL = (z) => ((2.45 - z) / 4.70) * SIDE_W;
-const sideY = (y) => ((0.96 - y) / 1.14) * 512;
+const PRINT = [0.04, 0.26, 0.62]; // printed film: no metal in it, so no flakes, and it mirrors less sky
+const PRINT_SATIN = [0.04, 0.34, 0.45];
+const CARBON = [0.16, 0.44, 0.24, 1];
 
-/** Draw bespoke geometric vector crest/emblem for each fictional racing team. */
-function drawTeamEmblem(ctx, team, cx, cy, r, invert = false) {
-  ctx.save();
-  ctx.translate(cx, cy);
-  const acc = hexCss(team.accentHex);
-  const hi = hexCss(team.highlightHex);
-  const pri = hexCss(team.primaryHex);
-  const sec = hexCss(team.secondaryHex);
+// ---------------------------------------------------------------------------
+// Stroke alphabet: centre lines on a grid 6 high, [x, y, rounding]
+// ---------------------------------------------------------------------------
 
-  if (team.id === "valenza") {
-    // Italian Shield + Winged V crest
-    ctx.fillStyle = "#dfb44c";
-    ctx.beginPath();
-    ctx.moveTo(0, -r);
-    ctx.lineTo(r * 0.86, -r * 0.68);
-    ctx.lineTo(r * 0.72, r * 0.35);
-    ctx.lineTo(0, r);
-    ctx.lineTo(-r * 0.72, r * 0.35);
-    ctx.lineTo(-r * 0.86, -r * 0.68);
-    ctx.closePath();
-    ctx.fill();
-    ctx.fillStyle = "#14171e";
-    ctx.fillRect(-r * 0.64, -r * 0.56, r * 1.28, r * 0.24);
-    // Green-white-red micro tricolor bar
-    ctx.fillStyle = "#0e8e44"; ctx.fillRect(-r * 0.64, -r * 0.56, r * 0.42, r * 0.16);
-    ctx.fillStyle = "#f4f6fa"; ctx.fillRect(-r * 0.22, -r * 0.56, r * 0.44, r * 0.16);
-    ctx.fillStyle = "#cf1920"; ctx.fillRect(r * 0.22, -r * 0.56, r * 0.42, r * 0.16);
-    // Bold V chevron
-    ctx.fillStyle = "#10131a";
-    ctx.beginPath();
-    ctx.moveTo(-r * 0.52, -r * 0.18);
-    ctx.lineTo(-r * 0.22, -r * 0.18);
-    ctx.lineTo(0, r * 0.42);
-    ctx.lineTo(r * 0.22, -r * 0.18);
-    ctx.lineTo(r * 0.52, -r * 0.18);
-    ctx.lineTo(0, r * 0.76);
-    ctx.closePath();
-    ctx.fill();
-  } else if (team.id === "kronos") {
-    // Precision German tricolor turbine roundel + fractured K
-    ctx.fillStyle = "#11151d";
-    ctx.beginPath();
-    ctx.arc(0, 0, r, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = "#e8eef6";
-    ctx.lineWidth = r * 0.12;
-    ctx.stroke();
-    // 3 diagonal M-inspired power slashes inside roundel
-    const cols = ["#1e94f5", "#382086", "#e21e36"];
-    for (let i = 0; i < 3; i++) {
-      ctx.fillStyle = cols[i];
-      ctx.beginPath();
-      const ox = (i - 1) * r * 0.34;
-      ctx.moveTo(ox - r * 0.22, r * 0.46);
-      ctx.lineTo(ox + r * 0.04, -r * 0.48);
-      ctx.lineTo(ox + r * 0.24, -r * 0.48);
-      ctx.lineTo(ox - r * 0.02, r * 0.46);
-      ctx.closePath();
-      ctx.fill();
-    }
-  } else if (team.id === "solara") {
-    // Sweeping aerodynamic solar crescent boomerang
-    ctx.fillStyle = invert ? "#ffffff" : "#f26a10";
-    ctx.beginPath();
-    ctx.moveTo(-r * 0.95, r * 0.32);
-    ctx.quadraticCurveTo(0, -r * 0.98, r * 0.98, -r * 0.22);
-    ctx.quadraticCurveTo(r * 0.18, -r * 0.32, -r * 0.95, r * 0.32);
-    ctx.closePath();
-    ctx.fill();
-    ctx.fillStyle = "#1ce4f2";
-    ctx.beginPath();
-    ctx.moveTo(-r * 0.45, r * 0.48);
-    ctx.lineTo(r * 0.68, r * 0.08);
-    ctx.lineTo(r * 0.46, r * 0.36);
-    ctx.closePath();
-    ctx.fill();
-  } else if (team.id === "marlin") {
-    // Heritage Gulf-inspired circular crest with horizon split & winged marlin arrow
-    ctx.fillStyle = "#f46e18";
-    ctx.beginPath();
-    ctx.arc(0, 0, r, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = "#4eb8e8";
-    ctx.beginPath();
-    ctx.arc(0, 0, r * 0.86, Math.PI, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = "#0d2240";
-    ctx.lineWidth = r * 0.14;
-    ctx.beginPath();
-    ctx.arc(0, 0, r * 0.92, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.fillStyle = "#0d2240";
-    ctx.font = `900 ${Math.round(r * 0.72)}px Arial,sans-serif`;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText("M", 0, r * 0.10);
-  } else if (team.id === "thornhill") {
-    // Sleek British winged emblem in chartreuse-lime & gold
-    ctx.fillStyle = acc;
-    for (let k = 0; k < 3; k++) {
-      const y = -r * 0.38 + k * r * 0.34;
-      const w = r * (1.28 - k * 0.26);
-      ctx.fillRect(-w, y, w * 2, r * 0.16);
-    }
-    ctx.fillStyle = "#09583e";
-    ctx.strokeStyle = hi;
-    ctx.lineWidth = r * 0.10;
-    ctx.beginPath();
-    ctx.moveTo(0, -r * 0.62);
-    ctx.lineTo(r * 0.46, 0);
-    ctx.lineTo(0, r * 0.62);
-    ctx.lineTo(-r * 0.46, 0);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-  } else if (team.id === "kurokawa") {
-    // Japanese Crimson Sun Disc + twin geometric hawk-blade chevrons
-    ctx.fillStyle = "#dc1c26";
-    ctx.beginPath();
-    ctx.arc(0, 0, r * 0.88, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = "#f4f5f8";
-    ctx.beginPath();
-    ctx.moveTo(-r * 0.72, -r * 0.14);
-    ctx.lineTo(r * 0.16, -r * 0.46);
-    ctx.lineTo(r * 0.78, -r * 0.08);
-    ctx.lineTo(r * 0.12, -r * 0.18);
-    ctx.closePath();
-    ctx.fill();
-    ctx.fillStyle = "#f4b816";
-    ctx.beginPath();
-    ctx.moveTo(-r * 0.56, r * 0.34);
-    ctx.lineTo(r * 0.54, r * 0.08);
-    ctx.lineTo(r * 0.32, r * 0.46);
-    ctx.closePath();
-    ctx.fill();
-  } else if (team.id === "nocturne") {
-    // Ornate JPS-inspired interlocked gold-leaf N·G·S monogram inside double gold octagon
-    ctx.strokeStyle = acc;
-    ctx.lineWidth = r * 0.10;
-    ctx.strokeRect(-r * 0.84, -r * 0.84, r * 1.68, r * 1.68);
-    ctx.lineWidth = r * 0.04;
-    ctx.strokeRect(-r * 0.66, -r * 0.66, r * 1.32, r * 1.32);
-    ctx.fillStyle = acc;
-    ctx.font = `900 ${Math.round(r * 0.92)}px Georgia,serif`;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText("NG", 0, r * 0.06);
-  } else {
-    // Hyperion Brawnworks atomic lightning-chevron badge
-    ctx.fillStyle = sec;
-    ctx.beginPath();
-    ctx.arc(0, 0, r * 0.94, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = acc;
-    ctx.lineWidth = r * 0.12;
-    ctx.stroke();
-    ctx.fillStyle = acc;
-    ctx.beginPath();
-    ctx.moveTo(-r * 0.52, -r * 0.44);
-    ctx.lineTo(r * 0.56, -r * 0.12);
-    ctx.lineTo(-r * 0.06, r * 0.08);
-    ctx.lineTo(r * 0.48, r * 0.46);
-    ctx.lineTo(-r * 0.56, r * 0.12);
-    ctx.lineTo(r * 0.06, -r * 0.08);
-    ctx.closePath();
-    ctx.fill();
-  }
-  ctx.restore();
+const R = 1;
+const GLYPHS = {
+  A: [4.7, [[0, 0], [2.35, 6], [4.7, 0]], [[0.95, 1.75], [3.75, 1.75]]],
+  B: [4, [[0, 3.1], [3.7, 3.1, R], [3.7, 6, R], [0, 6], [0, 0], [4, 0, R], [4, 3.1, R], [3, 3.1]]],
+  C: [4, [[4, 4.5], [4, 6, R], [0, 6, R], [0, 0, R], [4, 0, R], [4, 1.5]]],
+  D: [4.1, [[0, 3], [0, 6], [4.1, 6, 1.6], [4.1, 0, 1.6], [0, 0], [0, 3.1]]],
+  E: [3.5, [[3.6, 6], [0, 6], [0, 0], [3.6, 0]], [[0, 3.05], [3.2, 3.05]]],
+  F: [3.4, [[3.6, 6], [0, 6], [0, -0.55]], [[0, 2.9], [3.1, 2.9]]],
+  G: [4.1, [[4.1, 4.6], [4.1, 6, R], [0, 6, R], [0, 0, R], [4.1, 0, R], [4.1, 2.8], [2.1, 2.8]]],
+  H: [4.1, [[0, 6.55], [0, -0.55]], [[4.1, 6.55], [4.1, -0.55]], [[0, 3], [4.1, 3]]],
+  I: [0, [[0, 6.55], [0, -0.55]]],
+  J: [3.4, [[3.4, 6.55], [3.4, 0, R], [0, 0, R], [0, 1.7]]],
+  K: [4.1, [[0, 6.55], [0, -0.55]], [[4, 6.55], [0.3, 2.6]], [[1.5, 3.8], [4.3, -0.55]]],
+  L: [3.4, [[0, 6.55], [0, 0], [3.6, 0]]],
+  M: [5.2, [[0, -0.55], [0, 6], [2.6, 1.9], [5.2, 6], [5.2, -0.55]]],
+  N: [4.3, [[0, -0.55], [0, 6], [4.3, 0], [4.3, 6.55]]],
+  O: [4.2, [[2, 0], [4.2, 0, R], [4.2, 6, R], [0, 6, R], [0, 0, R], [2.1, 0]]],
+  P: [4, [[0, -0.55], [0, 6], [4, 6, R], [4, 2.5, R], [0, 2.5]]],
+  Q: [4.2, [[2, 0], [4.2, 0, R], [4.2, 6, R], [0, 6, R], [0, 0, R], [2.1, 0]], [[2.6, 2.0], [4.4, -2.1]]],
+  R: [4.1, [[0, -0.55], [0, 6], [4, 6, R], [4, 2.6, R], [0, 2.6]], [[2, 2.6], [4.2, -0.55]]],
+  S: [4, [[3.9, 4.8], [3.9, 6, R], [0, 6, R], [0, 3.1, R], [4, 3.1, R], [4, 0, R], [0, 0, R], [0, 1.2]]],
+  T: [4.2, [[-0.3, 6], [4.5, 6]], [[2.1, 6], [2.1, -0.55]]],
+  U: [4.1, [[0, 6.55], [0, 0, 1.3], [4.1, 0, 1.3], [4.1, 6.55]]],
+  V: [4.6, [[-0.2, 6.55], [2.3, 0], [4.8, 6.55]]],
+  W: [6.4, [[-0.15, 6.55], [1.5, 0], [3.2, 5.2], [4.9, 0], [6.55, 6.55]]],
+  X: [4.3, [[-0.2, 6.55], [4.5, -0.55]], [[4.5, 6.55], [-0.2, -0.55]]],
+  Y: [4.4, [[-0.2, 6.55], [2.2, 2.9], [4.6, 6.55]], [[2.2, 2.9], [2.2, -0.55]]],
+  Z: [4, [[0, 6], [4, 6], [0, 0], [4.1, 0]]],
+  0: [4, [[2, 0], [4, 0, R], [4, 6, R], [0, 6, R], [0, 0, R], [2.1, 0]]],
+  1: [1.9, [[-0.2, 4.5], [1.6, 6], [1.6, -0.55]]],
+  2: [4, [[0, 4.6], [0, 6, R], [4, 6, R], [4, 3.3, R], [0, 0], [4.2, 0]]],
+  3: [4, [[0, 6], [4, 6, R], [4, 0, R], [0, 0]], [[1.1, 3.1], [4, 3.1]]],
+  4: [4.5, [[3.4, -0.55], [3.4, 6], [0, 1.6], [4.7, 1.6]]],
+  5: [4, [[3.8, 6], [0, 6], [0, 3.4], [4, 3.4, R], [4, 0, R], [0, 0]]],
+  6: [4, [[3.7, 6], [0, 6, R], [0, 0, R], [4, 0, R], [4, 3.3, R], [0, 3.3]]],
+  7: [4, [[0, 6], [4.1, 6], [1.5, -0.55]]],
+  8: [4, [[2, 3.1], [0, 3.1, 0.7], [0, 0, R], [4, 0, R], [4, 3.1, 0.7], [2, 3.1]], [[2, 3.1], [0.2, 3.1, 0.7], [0.2, 6, R], [3.8, 6, R], [3.8, 3.1, 0.7], [2, 3.1]]],
+  9: [4, [[0.3, 0], [4, 0, R], [4, 6, R], [0, 6, R], [0, 2.7, R], [4, 2.7]]],
+  "-": [2.4, [[0, 3], [2.4, 3]]],
+  ".": [0, [[0, -0.55], [0, 0.55]]],
+};
+
+/** Lettering of a team or partner: weight, corner rounding, slant, spacing. */
+const PLAIN = Object.freeze({ w: 1.25, r: 1.1, s: 0, t: 1.15 });
+export const LETTERING = Object.freeze({
+  valenza: { w: 1.45, r: 2.0, s: 0.12, t: 1.05 },
+  kronos: { w: 1.05, r: 0.3, s: 0, t: 1.9 },
+  solara: { w: 1.55, r: 2.6, s: 0, t: 1.0 },
+  marlin: { w: 1.30, r: 2.2, s: 0.20, t: 1.2 },
+  thornhill: { w: 1.35, r: 1.2, s: 0, t: 1.35 },
+  kurokawa: { w: 1.25, r: 0.9, s: 0.16, t: 1.35 },
+  nocturne: { w: 0.95, r: 1.6, s: 0, t: 2.1 },
+  hyperion: { w: 1.40, r: 0.0, s: 0.10, t: 1.2 },
+});
+export const NUMERALS = Object.freeze({
+  valenza: { w: 1.75, r: 2.0, s: 0.12, t: 1.0 },
+  kronos: { w: 1.55, r: 0.3, s: 0, t: 1.2 },
+  solara: { w: 1.90, r: 2.8, s: 0, t: 1.0 },
+  marlin: { w: 1.60, r: 2.2, s: 0.18, t: 1.0 },
+  thornhill: { w: 1.70, r: 1.0, s: 0, t: 1.1 },
+  kurokawa: { w: 1.60, r: 0.9, s: 0.16, t: 1.1 },
+  nocturne: { w: 1.20, r: 1.6, s: 0, t: 1.4 },
+  hyperion: { w: 1.75, r: 0.0, s: 0.10, t: 1.1 },
+});
+
+// Letters without an upright on that side leave a hole in the word; leaning pairs leave a wider one
+const OPEN_RIGHT = "EFLTZ", OPEN_LEFT = "TZ";
+const LEANING = new Set(["AV", "VA", "AT", "TA", "AW", "WA", "AY", "YA", "LT", "LV", "LY", "TJ", "FA"]);
+
+/** From the start of one letter to the start of the next. */
+function letterStep(ch, next, style) {
+  if (ch === " ") return 2.2 + style.t;
+  let step = (GLYPHS[ch]?.[0] ?? 0) + style.w + style.t;
+  if (!next || next === " ") return step;
+  if (OPEN_RIGHT.includes(ch)) step -= style.w * 0.4;
+  if (OPEN_LEFT.includes(next)) step -= style.w * 0.4;
+  if (LEANING.has(ch + next)) step -= 0.8;
+  return step;
 }
 
-/** Paint base finish preset into RGBA spec canvas: R=metalness, G=roughness, B=clearcoat, A=exposedCarbonMask. */
-function specRgba(metalness, roughness, clearcoat, carbonMask = 0) {
-  const r = Math.max(0, Math.min(255, Math.round(metalness * 255)));
-  const g = Math.max(0, Math.min(255, Math.round(roughness * 255)));
-  const b = Math.max(0, Math.min(255, Math.round(clearcoat * 255)));
-  const a = Math.max(0, Math.min(255, Math.round(carbonMask * 255)));
-  return `rgba(${r},${g},${b},${(a / 255).toFixed(3)})`;
+export function letteringWidth(text, style = PLAIN) {
+  let x = 0;
+  for (let i = 0; i < text.length; i++) x += letterStep(text[i], text[i + 1], style);
+  return Math.max(0, x - style.t);
 }
 
-function getBaseSpec(team) {
-  switch (team.finish) {
-    case "gloss_metallic": return [0.28, 0.15, 1.00, 0.0];
-    case "gloss_pearl": return [0.16, 0.17, 0.96, 0.0];
-    case "satin_carbon_split": return [0.18, 0.38, 0.32, 0.0];
-    case "heritage_gloss": return [0.22, 0.14, 1.00, 0.0];
-    case "deep_metallic": return [0.56, 0.17, 1.00, 0.0];
-    case "satin_pearl": return [0.14, 0.30, 0.58, 0.0];
-    case "piano_gold": return [0.12, 0.54, 0.10, 0.0];
-    case "liquid_chrome": return [0.88, 0.11, 1.00, 0.0];
-    default: return [0.24, 0.16, 1.00, 0.0];
-  }
-}
-
-const SPEC_SCALE = 0.5;
-
-/** Helper: paint both albedo & spec polygons cleanly (spec scaled to 0.5x resolution: 512×1024 top, 1024×512 side). */
-function fillSpecRect(sCtx, x, y, w, h, metal, rough, coat, carb = 0) {
-  if (!sCtx) return;
-  sCtx.save();
-  sCtx.globalCompositeOperation = "copy";
-  sCtx.fillStyle = specRgba(metal, rough, coat, carb);
-  sCtx.fillRect(x * SPEC_SCALE, y * SPEC_SCALE, w * SPEC_SCALE, h * SPEC_SCALE);
-  sCtx.restore();
-}
-
-function strokeSpecPoly(sCtx, pts, width, metal, rough, coat, carb = 0) {
-  if (!sCtx || !pts.length) return;
-  sCtx.save();
-  sCtx.globalCompositeOperation = "source-over";
-  sCtx.strokeStyle = specRgba(metal, rough, coat, carb);
-  sCtx.lineWidth = Math.max(1.5, width * 0.54);
-  sCtx.lineJoin = "round";
-  sCtx.lineCap = "round";
-  sCtx.beginPath();
-  sCtx.moveTo(pts[0][0] * SPEC_SCALE, pts[0][1] * SPEC_SCALE);
-  for (let i = 1; i < pts.length; i++) sCtx.lineTo(pts[i][0] * SPEC_SCALE, pts[i][1] * SPEC_SCALE);
-  sCtx.stroke();
-  sCtx.restore();
-}
-
-/** Draw Trading Paints SF23 halftone geometric speed-gradient dot matrix along an aero break. */
-function drawHalftoneFade(ctx, x0, y0, dx, dy, perpX, perpY, cols, rows, maxR, color) {
-  ctx.save();
-  ctx.fillStyle = color;
-  for (let c = 0; c < cols; c++) {
-    const tc = cols > 1 ? c / (cols - 1) : 0;
-    for (let r = 0; r < rows; r++) {
-      const tr = rows > 1 ? r / (rows - 1) : 0;
-      const rad = maxR * (1 - tr * 0.78) * (0.45 + 0.55 * Math.sin(tc * Math.PI));
-      if (rad < 1.1) continue;
-      const px = x0 + dx * tc + perpX * tr;
-      const py = y0 + dy * tc + perpY * tr;
-      ctx.beginPath();
-      ctx.arc(px, py, rad, 0, Math.PI * 2);
-      ctx.fill();
+/** Lines of one letter, `ox` units to the right. Two rounded corners share the stroke between them. */
+export function traceGlyph(ctx, char, ox, style) {
+  const lines = GLYPHS[char];
+  const px = (p) => ox + p[0] + p[1] * style.s;
+  const reach = (p, q) => Math.hypot(px(q) - px(p), q[1] - p[1]) * (q[2] ? 0.5 : 0.98);
+  for (let k = 1; k < lines.length; k++) {
+    const l = lines[k];
+    ctx.moveTo(px(l[0]), -l[0][1]);
+    for (let i = 1; i < l.length; i++) {
+      const p = l[i], n = l[i + 1];
+      if (!(p[2] && n && style.r > 0)) { ctx.lineTo(px(p), -p[1]); continue; }
+      const b = l[i - 1];
+      const turn = Math.abs(Math.atan2(b[1] - p[1], px(b) - px(p)) - Math.atan2(n[1] - p[1], px(n) - px(p)));
+      const half = Math.min(turn, 2 * Math.PI - turn) / 2;
+      const room = Math.min(reach(p, b), reach(p, n)) * Math.tan(half);
+      ctx.arcTo(px(p), -p[1], px(n), -n[1], Math.min(p[2] * style.r, room));
     }
   }
-  ctx.restore();
 }
 
-/** Draw a metallic foil gradient ribbon with highlight sheen + optional gloss spec stamp. */
-function drawMetallicFoilStroke(ctx, sCtx, pts, width, colDark, colBright, spec = null) {
-  if (pts.length < 2) return;
-  ctx.save();
-  const p0 = pts[0];
-  const pN = pts[pts.length - 1];
-  const grad = ctx.createLinearGradient(p0[0], p0[1], pN[0], pN[1]);
-  grad.addColorStop(0.0, colDark);
-  grad.addColorStop(0.32, colBright);
-  grad.addColorStop(0.55, colDark);
-  grad.addColorStop(0.78, colBright);
-  grad.addColorStop(1.0, colDark);
-  ctx.strokeStyle = grad;
-  ctx.lineWidth = width;
-  ctx.lineJoin = "round";
-  ctx.beginPath();
-  ctx.moveTo(p0[0], p0[1]);
-  for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
-  ctx.stroke();
-  ctx.restore();
-  if (spec && sCtx) strokeSpecPoly(sCtx, pts, width + 4, spec[0], spec[1], spec[2], spec[3]);
-}
+// ---------------------------------------------------------------------------
+// Drawing in metres
+// ---------------------------------------------------------------------------
 
-/** Draw compact vector geometric sponsor icon (sharp motorsport logotype craft). */
-function drawSponsorIcon(ctx, cx, cy, r, kind, colA, colB) {
-  ctx.save();
-  ctx.translate(cx, cy);
-  if (kind === 0) {
-    // Twin chevron aero wing mark
-    ctx.fillStyle = colA;
-    ctx.beginPath();
-    ctx.moveTo(-r, r * 0.55); ctx.lineTo(0, -r * 0.85); ctx.lineTo(r, r * 0.55);
-    ctx.lineTo(r * 0.52, r * 0.55); ctx.lineTo(0, -r * 0.22); ctx.lineTo(-r * 0.52, r * 0.55);
-    ctx.closePath();
-    ctx.fill();
-    ctx.fillStyle = colB;
-    ctx.fillRect(-r * 0.45, r * 0.65, r * 0.90, r * 0.24);
-  } else if (kind === 1) {
-    // Precision hexagon turbine mark
-    ctx.strokeStyle = colA;
-    ctx.lineWidth = Math.max(2, r * 0.22);
-    ctx.beginPath();
-    for (let k = 0; k < 6; k++) {
-      const a = (k / 6) * Math.PI * 2 - Math.PI / 6;
-      if (k === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
-      else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
-    }
-    ctx.closePath();
-    ctx.stroke();
-    ctx.fillStyle = colB;
-    ctx.beginPath();
-    ctx.arc(0, 0, r * 0.38, 0, Math.PI * 2);
-    ctx.fill();
-  } else {
-    // Triple diagonal velocity bars
-    for (let k = 0; k < 3; k++) {
-      ctx.fillStyle = k === 1 ? colB : colA;
-      const ox = (k - 1) * r * 0.56;
-      ctx.beginPath();
-      ctx.moveTo(ox - r * 0.26, r * 0.72);
-      ctx.lineTo(ox + r * 0.08, -r * 0.72);
-      ctx.lineTo(ox + r * 0.34, -r * 0.72);
-      ctx.lineTo(ox, r * 0.72);
-      ctx.closePath();
-      ctx.fill();
+/** One view of the car. Colour goes to `ctx`, finish to `sCtx`; both are scaled to the same base pixels. */
+class Pen {
+  constructor(ctx, sCtx, kx, ky, map, dir) {
+    this.ctx = ctx;
+    this.sCtx = sCtx;
+    this.kx = kx;
+    this.ky = ky;
+    this.map = map;
+    this.dir = dir; // +1: reading direction runs to the rear, -1: to the front
+    this.print = PRINT;
+  }
+
+  both(draw, colour, finish) {
+    for (const [c, style] of [[this.ctx, colour], [this.sCtx, finish && finishCss(finish)]]) {
+      if (!c || !style) continue;
+      c.save();
+      // Finish values replace what lies below, also where the alpha differs.
+      if (c === this.sCtx) {
+        c.globalCompositeOperation = "destination-out";
+        c.fillStyle = c.strokeStyle = "#000";
+        draw(c);
+        c.globalCompositeOperation = "lighter";
+      }
+      c.fillStyle = style;
+      c.strokeStyle = style;
+      draw(c);
+      c.restore();
     }
   }
-  ctx.restore();
-}
 
-/** Draw FIA technical micro-stencils: E fire extinguisher, N neutral cut-off, jack arrows, barcode & driver flag! */
-function drawFiaMicroStencilsTop(ctx, sCtx, team) {
-  const glossVinyl = [0.10, 0.12, 1.00, 0.0];
-  // 1. Nose tip FIA front jack-up triangle arrow (z = 2.26)
-  ctx.save();
-  ctx.translate(topX(0), topY(2.26));
-  ctx.fillStyle = "#ff2b1c";
-  ctx.beginPath();
-  ctx.moveTo(0, -14); ctx.lineTo(10, 8); ctx.lineTo(-10, 8);
-  ctx.closePath();
-  ctx.fill();
-  ctx.strokeStyle = "#ffffff";
-  ctx.lineWidth = 2;
-  ctx.stroke();
-  ctx.restore();
-
-  // 2. Cockpit forward cowl: FIA "E" Fire Extinguisher (left) & "N" / electrical cut-off lightning bolt (right)
-  const eX = topX(0.16), eY = topY(0.76);
-  ctx.save();
-  ctx.translate(eX, eY);
-  ctx.fillStyle = "#f4f6fa";
-  ctx.beginPath();
-  ctx.arc(0, 0, 12, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = "#d81b18";
-  ctx.lineWidth = 3;
-  ctx.stroke();
-  ctx.fillStyle = "#d81b18";
-  ctx.font = "900 15px Arial,sans-serif";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText("E", 0, 1);
-  ctx.restore();
-
-  const nX = topX(-0.16), nY = topY(0.76);
-  ctx.save();
-  ctx.translate(nX, nY);
-  ctx.fillStyle = "#1262d6";
-  ctx.beginPath();
-  ctx.moveTo(0, -13); ctx.lineTo(13, 10); ctx.lineTo(-13, 10);
-  ctx.closePath();
-  ctx.fill();
-  ctx.strokeStyle = "#ffffff";
-  ctx.lineWidth = 2;
-  ctx.stroke();
-  ctx.fillStyle = "#ff2c1e";
-  ctx.beginPath();
-  ctx.moveTo(2, -7); ctx.lineTo(-4, 1); ctx.lineTo(1, 1); ctx.lineTo(-2, 7); ctx.lineTo(5, -1); ctx.lineTo(0, -1);
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
-  fillSpecRect(sCtx, eX - 14, eY - 14, 28, 28, ...glossVinyl);
-  fillSpecRect(sCtx, nX - 14, nY - 14, 28, 28, ...glossVinyl);
-}
-
-function drawFiaMicroStencilsSide(ctx, sCtx, team, sx, sy, mirrorX) {
-  const glossVinyl = [0.10, 0.12, 1.00, 0.0];
-  const isLightBase = team.id === "kronos" || team.id === "kurokawa" || team.id === "hyperion" || team.id === "marlin";
-  const labelCol = team.id === "nocturne" ? hexCss(team.accentHex) : (isLightBase ? "#10141c" : "#f4f6fa");
-
-  // 1. Driver Nationality 3-Stripe Flag + Crisp Uppercase Driver Nameplate along cockpit sill (z = +0.02, y = +0.36)
-  const fx = sx(0.02), fy = sy(0.36);
-  const flagCols = team.flag || ["#0e8e44", "#f4f6fa", "#cf1920"];
-  ctx.save();
-  ctx.translate(fx, fy);
-  ctx.fillStyle = "rgba(10,14,20,0.72)";
-  ctx.fillRect(-68, -11, 136, 22);
-  for (let i = 0; i < 3; i++) {
-    ctx.fillStyle = flagCols[i];
-    ctx.fillRect(-64 + i * 9, -7, 9, 14);
-  }
-  ctx.strokeStyle = "rgba(255,255,255,0.45)";
-  ctx.lineWidth = 1;
-  ctx.strokeRect(-64, -7, 27, 14);
-  ctx.fillStyle = team.id === "nocturne" ? hexCss(team.accentHex) : "#f4f7fb";
-  ctx.font = "900 13px Arial,sans-serif";
-  ctx.textAlign = "left";
-  ctx.textBaseline = "middle";
-  ctx.fillText(team.driverShort || team.code, -31, 0.5, 94);
-  ctx.restore();
-  fillSpecRect(sCtx, fx - 70, fy - 12, 140, 24, ...glossVinyl);
-
-  // 2. FIA Technical Scrutineering Barcode + "E" Fire / "N" Neutral micro-stencils ahead of cockpit (z = +0.58, y = +0.33)
-  const bx = sx(0.58), by = sy(0.33);
-  ctx.save();
-  ctx.translate(bx, by);
-  ctx.fillStyle = "#f2f5f9";
-  ctx.fillRect(-26, -8, 34, 16);
-  ctx.fillStyle = "#10141c";
-  const bars = [2, 1, 3, 1, 2, 2, 1, 3, 1, 2];
-  let cxB = -23;
-  for (let i = 0; i < bars.length; i++) {
-    if (i % 2 === 0) ctx.fillRect(cxB, -6, bars[i], 12);
-    cxB += bars[i] + 1;
-  }
-  // Micro "E" fire extinguisher circle next to barcode
-  ctx.fillStyle = "#f4f6fa";
-  ctx.beginPath();
-  ctx.arc(18, 0, 7.5, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = "#d81b18";
-  ctx.lineWidth = 2;
-  ctx.stroke();
-  ctx.fillStyle = "#d81b18";
-  ctx.font = "900 10px Arial,sans-serif";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText("E", 18, 0.5);
-  ctx.restore();
-  fillSpecRect(sCtx, bx - 28, by - 10, 56, 20, ...glossVinyl);
-
-  // 3. Roll-hoop FIA lifting eye / crane-hook yellow-red indicator arrow (z = -0.46, y = +0.74)
-  const rx = sx(-0.46), ry = sy(0.74);
-  ctx.save();
-  ctx.translate(rx, ry);
-  ctx.fillStyle = "#ff2b1c";
-  ctx.beginPath();
-  ctx.moveTo(0, -9); ctx.lineTo(7, 5); ctx.lineTo(-7, 5);
-  ctx.closePath();
-  ctx.fill();
-  ctx.fillStyle = labelCol;
-  ctx.font = "900 8px Arial,sans-serif";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText("N", 0, 13);
-  ctx.restore();
-}
-
-function fillSpecPoly(sCtx, pts, metal, rough, coat, carb = 0) {
-  if (!sCtx || !pts.length) return;
-  sCtx.save();
-  sCtx.globalCompositeOperation = "source-over";
-  // Clear alpha channel in target region then write exact RGBA spec values
-  sCtx.beginPath();
-  sCtx.moveTo(pts[0][0] * SPEC_SCALE, pts[0][1] * SPEC_SCALE);
-  for (let i = 1; i < pts.length; i++) sCtx.lineTo(pts[i][0] * SPEC_SCALE, pts[i][1] * SPEC_SCALE);
-  sCtx.closePath();
-  sCtx.clip();
-  sCtx.globalCompositeOperation = "copy";
-  sCtx.fillStyle = specRgba(metal, rough, coat, carb);
-  sCtx.fillRect(0, 0, sCtx.canvas.width, sCtx.canvas.height);
-  sCtx.restore();
-}
-
-function strokePoly(ctx, pts, color, width) {
-  ctx.save();
-  ctx.strokeStyle = color;
-  ctx.lineWidth = width;
-  ctx.lineJoin = "round";
-  ctx.beginPath();
-  ctx.moveTo(pts[0][0], pts[0][1]);
-  for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
-  ctx.stroke();
-  ctx.restore();
-}
-
-function fillPoly(ctx, pts, color) {
-  ctx.save();
-  ctx.fillStyle = color;
-  ctx.beginPath();
-  ctx.moveTo(pts[0][0], pts[0][1]);
-  for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
-}
-
-/** Paint Top-Down plan-view livery artwork (`1024×2048`) + spec finish map (`512×1024`). */
-function paintTopLivery(ctx, sCtx, team) {
-  const W = TOP_W;
-  const H = TOP_H;
-  const pri = hexCss(team.primaryHex);
-  const sec = hexCss(team.secondaryHex);
-  const acc = hexCss(team.accentHex);
-  const hi = hexCss(team.highlightHex);
-
-  // 1. Base coat + spec base
-  ctx.fillStyle = pri;
-  ctx.fillRect(0, 0, W, H);
-  const [bm, br, bc, bcb] = getBaseSpec(team);
-  fillSpecRect(sCtx, 0, 0, W, H, bm, br, bc, bcb);
-
-  // Helper: symmetric top-down polygon mirroring around centerline X = 512
-  const symTopPoly = (ptsRightSide, color, spec = null) => {
-    const L = ptsRightSide.map(([x, z]) => [topX(x), topY(z)]);
-    const R = ptsRightSide.map(([x, z]) => [topX(-x), topY(z)]);
-    fillPoly(ctx, L, color);
-    fillPoly(ctx, R, color);
-    if (spec) {
-      fillSpecPoly(sCtx, L, spec[0], spec[1], spec[2], spec[3]);
-      fillSpecPoly(sCtx, R, spec[0], spec[1], spec[2], spec[3]);
+  trace(c, pts) {
+    c.beginPath();
+    for (let i = 0; i < pts.length; i++) {
+      const [x, y] = this.map(pts[i][0], pts[i][1]);
+      if (i) c.lineTo(x, y);
+      else c.moveTo(x, y);
     }
+  }
+
+  fill(pts, colour, finish = null) {
+    this.both((c) => {
+      this.trace(c, pts);
+      c.closePath();
+      c.fill();
+    }, colour, finish);
+  }
+
+  line(pts, width, colour, finish = null) {
+    this.both((c) => {
+      c.lineWidth = width * this.ky;
+      c.lineJoin = "round";
+      c.lineCap = "butt";
+      this.trace(c, pts);
+      c.stroke();
+    }, colour, finish);
+  }
+
+  disc(u, v, r, colour, finish = null) {
+    const [x, y] = this.map(u, v);
+    this.both((c) => {
+      c.beginPath();
+      c.ellipse(x, y, r * this.kx, r * this.ky, 0, 0, Math.PI * 2);
+      c.fill();
+    }, colour, finish);
+  }
+
+  /** Many discs of one colour in one path. `items` holds [u, v, r]. */
+  discs(items, colour, finish = null) {
+    this.both((c) => {
+      c.beginPath();
+      for (const [u, v, r] of items) {
+        const [x, y] = this.map(u, v);
+        c.moveTo(x + r * this.kx, y);
+        c.ellipse(x, y, r * this.kx, r * this.ky, 0, 0, Math.PI * 2);
+      }
+      c.fill();
+    }, colour, finish);
+  }
+
+  /** Run `draw` in a local frame, 1 unit = 1 m, y downwards, turned by `angle`. */
+  local(u, v, angle, draw, colour, finish) {
+    const [x, y] = this.map(u, v);
+    this.both((c) => {
+      c.translate(x, y);
+      c.scale(this.kx, this.ky);
+      c.rotate(angle);
+      draw(c);
+    }, colour, finish);
+  }
+
+  /** Lettering centred on a point. Shrinks to `len`, never grows past `cap`. */
+  text(text, u, v, len, cap, angle, colour, style = PLAIN, outline = null) {
+    const wide = letteringWidth(text, style) + 6 * style.s;
+    const k = Math.min(cap / (6 + style.w), len / wide);
+    const draw = (extra) => (c) => {
+      c.scale(k, k);
+      c.translate(-wide / 2, 3);
+      c.lineWidth = style.w + extra;
+      c.lineCap = extra ? "square" : "butt";
+      c.lineJoin = extra ? "round" : "miter";
+      c.miterLimit = 1.6;
+      let x = style.w / 2;
+      c.beginPath();
+      for (let i = 0; i < text.length; i++) {
+        if (GLYPHS[text[i]]) traceGlyph(c, text[i], x, style);
+        x += letterStep(text[i], text[i + 1], style);
+      }
+      c.stroke();
+    };
+    if (outline) this.local(u, v, angle, draw(outline.w), outline.colour, this.print);
+    this.local(u, v, angle, draw(0), colour, this.print);
+    return wide * k;
+  }
+}
+
+const path = (c, pts, close = true) => {
+  c.beginPath();
+  pts.forEach(([x, y], i) => (i ? c.lineTo(x, y) : c.moveTo(x, y)));
+  if (close) c.closePath();
+};
+const ring = (c, x, y, r) => {
+  c.moveTo(x + r, y);
+  c.arc(x, y, r, 0, Math.PI * 2);
+};
+/** Lens-shaped leaf between two points. */
+const leaf = (c, x0, y0, x1, y1, w, half = 0) => {
+  const mx = (x0 + x1) / 2, my = (y0 + y1) / 2, nx = -(y1 - y0) * w, ny = (x1 - x0) * w;
+  c.moveTo(x0, y0);
+  if (half <= 0) c.quadraticCurveTo(mx + nx, my + ny, x1, y1);
+  else c.lineTo(x1, y1);
+  if (half >= 0) c.quadraticCurveTo(mx - nx, my - ny, x0, y0);
+  else c.lineTo(x0, y0);
+};
+
+/** Crests, drawn in a circle of radius 1. Layers are [colour, draw]. */
+const CRESTS = {
+  valenza: (a, b) => [
+    [a, (c) => {
+      c.beginPath();
+      for (let i = 0; i < 5; i++) {
+        const q = -Math.PI / 2 + (i * Math.PI * 2) / 5;
+        ring(c, Math.cos(q) * 0.55, Math.sin(q) * 0.55, 0.45);
+      }
+      c.fill();
+    }],
+    [b, (c) => {
+      c.lineWidth = 0.09;
+      c.beginPath();
+      for (let i = 0; i < 5; i++) {
+        const q = -Math.PI / 2 + (i * Math.PI * 2) / 5;
+        c.moveTo(Math.cos(q + 0.63) * 0.92, Math.sin(q + 0.63) * 0.92);
+        c.quadraticCurveTo(Math.cos(q + 0.5) * 0.4, Math.sin(q + 0.5) * 0.4, Math.cos(q - 0.3) * 0.34, Math.sin(q - 0.3) * 0.34);
+      }
+      c.stroke();
+      c.beginPath();
+      ring(c, 0, 0, 0.17);
+      c.fill();
+    }],
+  ],
+  kronos: (a, b, m) => [
+    [m, (c) => {
+      c.lineWidth = 0.13;
+      c.beginPath();
+      c.arc(0, 0, 0.9, -2.0, 0.42);
+      c.moveTo(Math.cos(1.14) * 0.9, Math.sin(1.14) * 0.9);
+      c.arc(0, 0, 0.9, 1.14, 3.56);
+      c.stroke();
+    }],
+    [a, (c) => {
+      path(c, [[0.82, -0.82], [0.34, 0.52], [0, 0]]);
+      c.fill();
+    }],
+    [b, (c) => {
+      path(c, [[0.82, -0.82], [-0.52, -0.34], [0, 0]]);
+      c.fill();
+      path(c, [[-0.62, 0.62], [-0.16, 0.44], [-0.44, 0.16]]);
+      c.fill();
+    }],
+  ],
+  solara: (a) => [
+    [a, (c) => {
+      c.beginPath();
+      c.arc(0, 0.42, 0.42, Math.PI, 0);
+      c.fill();
+      for (let i = 0; i < 7; i++) {
+        const q = Math.PI + (i * Math.PI) / 6;
+        const n = q + Math.PI / 2;
+        const p = (r, w) => [Math.cos(q) * r + Math.cos(n) * w, 0.42 + Math.sin(q) * r + Math.sin(n) * w];
+        path(c, [p(0.55, -0.055), p(1.2 - 0.18 * (i % 2), -0.13), p(1.2 - 0.18 * (i % 2), 0.13), p(0.55, 0.055)]);
+        c.fill();
+      }
+      c.fillRect(-1, 0.56, 2, 0.13);
+      c.fillRect(-0.62, 0.78, 1.24, 0.11);
+    }],
+  ],
+  marlin: (a, b) => [
+    [a, (c) => {
+      c.beginPath();
+      ring(c, 0, 0, 1);
+      c.fill();
+    }],
+    [b, (c) => {
+      for (const y of [-0.34, 0.12, 0.58]) {
+        c.beginPath();
+        const e = Math.sqrt(0.9 - y * y) * 0.92;
+        c.moveTo(-e, y + 0.08);
+        c.bezierCurveTo(-e * 0.4, y + 0.1, -e * 0.3, y - 0.38, e * 0.28, y - 0.26);
+        c.bezierCurveTo(e * 0.02, y - 0.16, e * 0.14, y + 0.1, e, y + 0.03);
+        c.lineTo(e * 0.96, y + 0.15);
+        c.bezierCurveTo(e * 0.2, y + 0.26, -e * 0.3, y + 0.2, -e, y + 0.08);
+        c.fill();
+      }
+    }],
+  ],
+  thornhill: (a, b) => [
+    [a, (c) => {
+      c.lineWidth = 0.08;
+      c.beginPath();
+      c.moveTo(-0.1, 1);
+      c.quadraticCurveTo(-0.06, 0, 0.1, -0.7);
+      c.stroke();
+      c.beginPath();
+      leaf(c, 0.07, -0.55, 0.16, -1.02, 0.22);
+      for (let i = 0; i < 4; i++) {
+        const y = 0.62 - i * 0.36, l = 0.86 - i * 0.16, x = -0.07 + i * 0.035;
+        leaf(c, x, y, x - l, y - 0.42, 0.2);
+        leaf(c, x, y, x + l, y - 0.42, 0.2, -1);
+      }
+      c.fill();
+    }],
+    [b, (c) => {
+      c.beginPath();
+      for (let i = 0; i < 4; i++) {
+        const y = 0.62 - i * 0.36, l = 0.86 - i * 0.16, x = -0.07 + i * 0.035;
+        leaf(c, x, y, x + l, y - 0.42, 0.2, 1);
+      }
+      c.fill();
+    }],
+  ],
+  kurokawa: (a, b) => [
+    [a, (c) => {
+      const star = (x, y, r, k) => {
+        c.moveTo(x, y - r);
+        for (let i = 0; i < 4; i++) {
+          const q = -Math.PI / 2 + ((i + 1) * Math.PI) / 2, h = q - Math.PI / 4;
+          c.quadraticCurveTo(x + Math.cos(h) * r * k, y + Math.sin(h) * r * k, x + Math.cos(q) * r, y + Math.sin(q) * r);
+        }
+      };
+      c.beginPath();
+      star(-0.14, 0.12, 0.88, 0.16);
+      c.fill();
+    }],
+    [b, (c) => {
+      c.beginPath();
+      for (const [x, y, r] of [[0.66, -0.62, 0.17], [0.36, -0.86, 0.09], [0.9, -0.3, 0.09], [0.62, 0.72, 0.08]]) ring(c, x, y, r);
+      c.fill();
+    }],
+  ],
+  nocturne: (a, b) => [
+    [a, (c) => {
+      path(c, [[-0.36, -0.16], [1.02, -0.62], [1.02, 0.62], [-0.36, 0.16]]);
+      c.fill();
+    }],
+    [b, (c) => {
+      c.beginPath();
+      c.arc(-0.42, 0, 0.58, -0.62, 0.62, true);
+      c.quadraticCurveTo(-0.42, 0, 0.05, -0.34);
+      c.fill();
+    }],
+  ],
+  hyperion: (a, b, m) => [
+    [a, (c) => {
+      path(c, [[0, -1], [0.87, -0.5], [0.3, -0.3], [-0.3, -0.42], [-0.87, -0.5]]);
+      c.fill();
+      path(c, [[-0.87, 0.5], [-0.38, 0.28], [0, 1]]);
+      c.fill();
+    }],
+    [m, (c) => {
+      path(c, [[-0.87, -0.5], [-0.3, -0.42], [-0.38, 0.28], [-0.87, 0.5]]);
+      c.fill();
+      path(c, [[-0.3, -0.42], [0.3, -0.3], [0.42, 0.34], [-0.38, 0.28]]);
+      c.fill();
+    }],
+    [b, (c) => {
+      path(c, [[0.87, -0.5], [0.87, 0.5], [0.42, 0.34], [0.3, -0.3]]);
+      c.fill();
+      path(c, [[0, 1], [-0.38, 0.28], [0.42, 0.34], [0.87, 0.5]]);
+      c.fill();
+    }],
+  ],
+};
+
+/** Partners: their lettering and a small sign in a square of side 2. */
+const PARTNERS = {
+  BRENNMARK: [{ w: 1.5, r: 0.4, s: 0, t: 1.0 }, (c) => {
+    c.beginPath();
+    c.moveTo(0.1, -1);
+    c.bezierCurveTo(1.1, -0.1, 0.9, 1, 0, 1);
+    c.bezierCurveTo(-0.95, 1, -0.95, 0.1, -0.35, -0.3);
+    c.bezierCurveTo(-0.25, 0.1, 0, 0.1, 0.1, -0.1);
+    c.bezierCurveTo(0.25, -0.4, 0.2, -0.7, 0.1, -1);
+    c.fill();
+  }],
+  GRIPSTONE: [{ w: 1.6, r: 0.9, s: 0.14, t: 0.95 }, (c) => {
+    c.lineWidth = 0.62;
+    c.beginPath();
+    c.arc(0, 0.55, 1.05, Math.PI * 1.08, Math.PI * 1.44);
+    c.moveTo(Math.cos(Math.PI * 1.56) * 1.05, 0.55 + Math.sin(Math.PI * 1.56) * 1.05);
+    c.arc(0, 0.55, 1.05, Math.PI * 1.56, Math.PI * 1.92);
+    c.stroke();
+    c.fillRect(-0.2, 0.3, 0.4, 0.4);
+  }],
+  AMPERLINE: [{ w: 1.1, r: 1.4, s: 0, t: 1.5 }, (c) => {
+    c.lineWidth = 0.36;
+    c.lineJoin = "miter";
+    path(c, [[-1, 0.1], [-0.45, 0.1], [-0.1, -0.85], [0.3, 0.85], [0.6, 0.1], [1, 0.1]], false);
+    c.stroke();
+  }],
+  TORQWELL: [{ w: 1.7, r: 0, s: 0, t: 0.9 }, (c) => {
+    c.beginPath();
+    for (let i = 0; i < 6; i++) c.lineTo(Math.cos((i * Math.PI) / 3), Math.sin((i * Math.PI) / 3));
+    c.closePath();
+    c.moveTo(0.42, 0);
+    c.arc(0, 0, 0.42, 0, Math.PI * 2, true);
+    c.fill();
+  }],
+  HALLOWAVE: [{ w: 1.05, r: 2.2, s: 0, t: 1.6 }, (c) => {
+    c.lineWidth = 0.27;
+    c.beginPath();
+    for (const r of [0.45, 0.95, 1.45]) {
+      c.moveTo(-0.7 + Math.cos(-0.8) * r, 0.05 + Math.sin(-0.8) * r);
+      c.arc(-0.7, 0.05, r, -0.8, 0.8);
+    }
+    c.stroke();
+    c.beginPath();
+    ring(c, -0.72, 0.05, 0.2);
+    c.fill();
+  }],
+  TINTHOLM: [{ w: 1.35, r: 1.8, s: 0, t: 1.2 }, (c) => {
+    c.beginPath();
+    c.moveTo(-0.3, -1);
+    c.bezierCurveTo(0.6, 0, 0.45, 0.9, -0.3, 0.9);
+    c.bezierCurveTo(-1.05, 0.9, -1.2, 0, -0.3, -1);
+    ring(c, 0.62, 0.5, 0.36);
+    c.fill();
+  }],
+  LUMENFOX: [{ w: 1.3, r: 0.8, s: 0.1, t: 1.15 }, (c) => {
+    path(c, [[-1, -0.95], [-0.42, -0.45], [0.42, -0.45], [1, -0.95], [0.78, 0.2], [0, 1], [-0.78, 0.2]]);
+    c.fill();
+  }],
+  BITHARROW: [{ w: 1.45, r: 0, s: 0, t: 1.3 }, (c) => {
+    for (const [x, y] of [[-1, -0.16], [-0.62, -0.16], [-0.24, -0.16], [0.14, -0.16], [0.52, -0.16], [0.14, -0.54], [0.14, 0.22], [-0.24, -0.92], [-0.24, 0.6]]) {
+      c.fillRect(x, y, 0.33, 0.33);
+    }
+  }],
+  FIZZWICK: [{ w: 1.6, r: 2.6, s: 0.2, t: 0.9 }, (c) => {
+    c.beginPath();
+    ring(c, -0.3, 0.35, 0.6);
+    ring(c, 0.6, -0.15, 0.36);
+    ring(c, 0.05, -0.75, 0.24);
+    c.fill();
+  }],
+  OLDERGATE: [{ w: 1.0, r: 0.2, s: 0, t: 1.8 }, (c) => {
+    c.beginPath();
+    c.moveTo(-0.95, 1);
+    c.lineTo(-0.95, -0.1);
+    c.arc(0, -0.1, 0.95, Math.PI, 0);
+    c.lineTo(0.95, 1);
+    c.lineTo(0.5, 1);
+    c.lineTo(0.5, 0);
+    c.arc(0, 0, 0.5, 0, Math.PI, true);
+    c.lineTo(-0.5, 1);
+    c.closePath();
+    c.fill();
+  }],
+  MILLERFEN: [{ w: 1.25, r: 1.2, s: 0, t: 1.4 }, (c) => {
+    c.beginPath();
+    for (let i = 0; i < 4; i++) {
+      const q = (i * Math.PI) / 2 + 0.35, n = q + 0.5;
+      c.moveTo(0, 0);
+      c.lineTo(Math.cos(q) * 1.05, Math.sin(q) * 1.05);
+      c.lineTo(Math.cos(n) * 0.95, Math.sin(n) * 0.95);
+      c.closePath();
+    }
+    c.fill();
+  }],
+};
+
+const _icon = 1.35; // sign size against the letter height
+
+function drawPartner(pen, name, zone, u, v, angle, colour, signColour = colour) {
+  const [style, sign] = PARTNERS[name] ?? [PLAIN, null];
+  const units = letteringWidth(name, style) + 6 * style.s, tall = 6 + style.w;
+  const signW = sign ? tall * _icon : 0;
+  const gap = sign ? tall * 0.35 : 0;
+  const k = Math.min(zone.cap / tall, zone.len / (units + signW + gap));
+  const total = (units + signW + gap) * k;
+  // Offsets run along the turned baseline.
+  const at = (s) => {
+    const [x, y] = pen.map(u, v);
+    return pen.unmap(x + Math.cos(angle) * s * pen.kx, y + Math.sin(angle) * s * pen.ky);
   };
-  const symTopStroke = (ptsRightSide, color, w, spec = null) => {
-    const L = ptsRightSide.map(([x, z]) => [topX(x), topY(z)]);
-    const R = ptsRightSide.map(([x, z]) => [topX(-x), topY(z)]);
-    strokePoly(ctx, L, color, w);
-    strokePoly(ctx, R, color, w);
-    if (spec && sCtx) {
-      strokeSpecPoly(sCtx, L, w + 4, spec[0], spec[1], spec[2], spec[3]);
-      strokeSpecPoly(sCtx, R, w + 4, spec[0], spec[1], spec[2], spec[3]);
-    }
+  if (sign) {
+    const [su, sv] = at(-total / 2 + (signW * k) / 2);
+    pen.local(su, sv, angle, (c) => {
+      c.scale((signW * k) / 2, (signW * k) / 2);
+      sign(c);
+    }, signColour, pen.print);
+  }
+  const [tu, tv] = at(total / 2 - (units * k) / 2);
+  pen.text(name, tu, tv, units * k + 1e-6, zone.cap, angle, colour, style);
+}
+
+function drawCrest(pen, t, u, v, r, angle, a, b, m) {
+  const turn = t.id === "nocturne" ? pen.dir : 1; // the lamp shines to the rear on both flanks
+  for (const [colour, draw] of CRESTS[t.id](a, b, m)) {
+    pen.local(u, v, angle, (c) => {
+      c.scale(r * turn, r);
+      draw(c);
+    }, colour, pen.print);
+  }
+}
+
+/** The game's own approval mark: a peak over a bar. */
+function drawSafetyMark(pen, zone, u, v, colour) {
+  const units = letteringWidth("APEX SAFETY", PLAIN), k = Math.min(zone.cap / 7.25, zone.len / (units + 12));
+  const total = (units + 12) * k;
+  const step = pen.dir * -1;
+  pen.local(u - step * (total / 2 - 4.5 * k), v, 0, (c) => {
+    c.scale(k * 4.5, k * 4.5);
+    path(c, [[-1, 0.45], [0, -1], [1, 0.45], [0.42, 0.45], [0, -0.2], [-0.42, 0.45]]);
+    c.fill();
+    c.fillRect(-1, 0.65, 2, 0.32);
+  }, colour, pen.print);
+  pen.text("APEX SAFETY", u + step * (total / 2 - (units * k) / 2), v, units * k + 1e-6, zone.cap, 0, colour, PLAIN);
+}
+
+// ---------------------------------------------------------------------------
+// Patterns
+// ---------------------------------------------------------------------------
+
+const clamp01 = (t) => Math.max(0, Math.min(1, t));
+const smooth = (a, b, t) => {
+  const k = clamp01((t - a) / (b - a));
+  return k * k * (3 - 2 * k);
+};
+const curve = (a, b, n, f) => Array.from({ length: n + 1 }, (_, i) => f(a + ((b - a) * i) / n));
+function hash2(i, j) {
+  const s = Math.sin(i * 127.1 + j * 311.7) * 43758.5453;
+  return s - Math.floor(s);
+}
+
+/** Region behind a front edge: `edge(v)` gives z for each v. Works in both views. */
+function behind(pen, side, edge, colour, finish) {
+  const [a, b] = side ? [Y_BOTTOM - 0.05, Y_TOP + 0.05] : [-1.02, 1.02];
+  const pts = curve(a, b, 48, (v) => (side ? [edge(v), v] : [v, edge(v)]));
+  pts.push(side ? [Z_REAR - 0.1, b] : [b, Z_REAR - 0.1], side ? [Z_REAR - 0.1, a] : [a, Z_REAR - 0.1]);
+  pen.fill(pts, colour, finish);
+}
+
+/** Region ahead of an edge. */
+function ahead(pen, side, edge, colour, finish) {
+  const [a, b] = side ? [Y_BOTTOM - 0.05, Y_TOP + 0.05] : [-1.02, 1.02];
+  const pts = curve(a, b, 48, (v) => (side ? [edge(v), v] : [v, edge(v)]));
+  pts.push(side ? [Z_FRONT + 0.1, b] : [b, Z_FRONT + 0.1], side ? [Z_FRONT + 0.1, a] : [a, Z_FRONT + 0.1]);
+  pen.fill(pts, colour, finish);
+}
+
+/** Lines of equal height of a made-up mountain range. */
+function contours(pen, side, colour, finish) {
+  const hills = side
+    ? [[0.55, 0.05, 0.42, 1], [-0.45, 0.34, 0.36, 0.9], [-1.15, 0.05, 0.40, 1.1], [1.25, 0.25, 0.34, 0.8], [-1.6, 0.6, 0.35, 0.8]]
+    : [[0.62, 0.35, 0.34, 1], [0.55, -0.55, 0.40, 1], [-0.58, 0.05, 0.38, 1.05], [-0.5, -0.85, 0.34, 0.9], [0.02, 1.55, 0.22, 0.8], [0.1, 0.85, 0.20, 0.6], [-0.75, 1.9, 0.2, 0.5], [0.75, 1.85, 0.2, 0.5]];
+  const h = (u, v) => {
+    let s = 0;
+    for (const [a, b, r, k] of hills) s += k * Math.exp(-((u - a) ** 2 + (v - b) ** 2 * 1.4) / (r * r));
+    return s + 0.05 * Math.sin(u * 9 + v * 4) + 0.04 * Math.sin(v * 13 - u * 5);
   };
-
-  // Exposed raw carbon lower aero margin & front-wing trailing edge spec contrast
-  const carbonSpec = [0.16, 0.44, 0.24, 0.94];
-  const glossVinylSpec = [0.12, 0.12, 1.00, 0.0];
-  const goldSpec = [0.92, 0.12, 1.00, 0.0];
-
-  // 2. Team-specific hero plan-view graphic architecture
-  if (team.id === "valenza") {
-    // Scuderia Valenza: exposed carbon sculpted sidepod outer shelves + dual champagne-gold & white nose spears
-    symTopPoly([[0.58, 0.48], [0.96, 0.44], [0.96, -1.52], [0.46, -1.62], [0.54, -0.78], [0.64, -0.05]], "#12151c", carbonSpec);
-    // Carbon rear engine deck louver spine
-    fillPoly(ctx, [[topX(0.18), topY(-0.62)], [topX(-0.18), topY(-0.62)], [topX(-0.08), topY(-1.82)], [topX(0.08), topY(-1.82)]], "#14171f");
-    fillSpecPoly(sCtx, [[topX(0.18), topY(-0.62)], [topX(-0.18), topY(-0.62)], [topX(-0.08), topY(-1.82)], [topX(0.08), topY(-1.82)]], ...carbonSpec);
-    // Dual golden metallic foil & pearl-white sweeping aerodynamic nose-to-sidepod spears
-    symTopStroke([[0.04, 2.34], [0.14, 1.56], [0.24, 0.72], [0.56, 0.34], [0.58, -0.58], [0.34, -1.55]], hi, 10, glossVinylSpec);
-    for (const s of [-1, 1]) {
-      drawMetallicFoilStroke(
-        ctx, sCtx,
-        [[0.06, 2.30], [0.17, 1.54], [0.28, 0.70], [0.60, 0.32], [0.62, -0.56], [0.38, -1.52]].map(([x, z]) => [topX(s * x), topY(z)]),
-        7, "#b6882c", "#f6de88", goldSpec,
-      );
-      drawHalftoneFade(ctx, topX(s * 0.54), topY(0.28), topX(s * 0.40) - topX(s * 0.54), topY(-1.20) - topY(0.28), s * -34, 0, 12, 3, 4.5, "rgba(223,180,76,0.55)");
-    }
-    // Front wing crimson-and-gold tip accents
-    symTopPoly([[0.48, 2.05], [0.95, 1.92], [0.95, 1.56], [0.42, 1.68]], "#12151c", carbonSpec);
-    symTopStroke([[0.22, 1.98], [0.92, 1.80]], acc, 9);
-    // Rear wing mainplane dark carbon band + gold trim
-    fillPoly(ctx, [[topX(0.56), topY(-1.76)], [topX(-0.56), topY(-1.76)], [topX(-0.56), topY(-2.20)], [topX(0.56), topY(-2.20)]], "#12151c");
-    fillSpecPoly(sCtx, [[topX(0.56), topY(-1.76)], [topX(-0.56), topY(-1.76)], [topX(-0.56), topY(-2.20)], [topX(0.56), topY(-2.20)]], ...carbonSpec);
-    strokePoly(ctx, [[topX(0.54), topY(-1.79)], [topX(-0.54), topY(-1.79)]], acc, 10);
-  } else if (team.id === "kronos") {
-    // Kronos Aeroworks: Alpine White + asymmetric BMW M-inspired fractured tricolor polygon shards!
-    // Carbon front nose underside & sidepod outer skirt
-    symTopPoly([[0.58, 0.56], [0.96, 0.52], [0.96, -1.58], [0.44, -1.58], [0.54, -0.52]], "#11151d", carbonSpec);
-    // Dark nose tip mask + front wing carbon
-    fillPoly(ctx, [[topX(0.95), topY(2.42)], [topX(-0.95), topY(2.42)], [topX(-0.95), topY(1.60)], [topX(0.95), topY(1.60)]], "#11151d");
-    fillSpecPoly(sCtx, [[topX(0.95), topY(2.42)], [topX(-0.95), topY(2.42)], [topX(-0.95), topY(1.60)], [topX(0.95), topY(1.60)]], ...carbonSpec);
-    // Asymmetric diagonal M-Power tricolor shards sweeping across nose, cockpit shoulders & engine cover!
-    fillPoly(ctx, [[topX(0.28), topY(1.96)], [topX(-0.08), topY(1.42)], [topX(0.18), topY(0.84)], [topX(0.46), topY(1.22)]], "#1888f0");
-    fillPoly(ctx, [[topX(0.08), topY(1.48)], [topX(-0.22), topY(0.96)], [topX(0.02), topY(0.54)], [topX(0.26), topY(0.92)]], "#382086");
-    fillPoly(ctx, [[topX(-0.10), topY(1.16)], [topX(-0.36), topY(0.68)], [topX(-0.12), topY(0.32)], [topX(0.08), topY(0.72)]], "#e21e36");
-    // Rear deck explosive geometric shards
-    fillPoly(ctx, [[topX(0.64), topY(-0.22)], [topX(0.12), topY(-0.56)], [topX(0.36), topY(-1.42)], [topX(0.68), topY(-1.05)]], "#0e52c8");
-    fillPoly(ctx, [[topX(0.22), topY(-0.48)], [topX(-0.38), topY(-0.88)], [topX(-0.10), topY(-1.66)], [topX(0.38), topY(-1.26)]], "#382086");
-    fillPoly(ctx, [[topX(-0.18), topY(-0.32)], [topX(-0.68), topY(-0.72)], [topX(-0.46), topY(-1.48)], [topX(-0.04), topY(-1.02)]], "#e21e36");
-    // Crisp louvered white/black vent slits along cockpit shoulders
-    for (let k = 0; k < 6; k++) {
-      const z0 = 0.44 - k * 0.11;
-      symTopStroke([[0.30, z0], [0.46, z0 - 0.05]], "#11151d", 8);
-    }
-    // Rear wing carbon with tricolor leading stripes
-    fillPoly(ctx, [[topX(0.56), topY(-1.76)], [topX(-0.56), topY(-1.76)], [topX(-0.56), topY(-2.22)], [topX(0.56), topY(-2.22)]], "#11151d");
-    strokePoly(ctx, [[topX(0.54), topY(-1.82)], [topX(0.18), topY(-1.82)]], "#1888f0", 12);
-    strokePoly(ctx, [[topX(0.18), topY(-1.82)], [topX(-0.18), topY(-1.82)]], "#382086", 12);
-    strokePoly(ctx, [[topX(-0.18), topY(-1.82)], [topX(-0.54), topY(-1.82)]], "#e21e36", 12);
-  } else if (team.id === "solara") {
-    // Solara Papaya GP: Stealth matte exposed carbon front & outer pods + blazing diagonal papaya mid/rear!
-    // Entire forward half & nose in exposed stealth carbon
-    fillPoly(ctx, [[topX(0.98), topY(2.44)], [topX(-0.98), topY(2.44)], [topX(-0.98), topY(0.18)], [topX(-0.22), topY(0.62)], [topX(0.22), topY(0.62)], [topX(0.98), topY(0.18)]], "#14171e");
-    fillSpecPoly(sCtx, [[topX(0.98), topY(2.44)], [topX(-0.98), topY(2.44)], [topX(-0.98), topY(0.18)], [topX(-0.22), topY(0.62)], [topX(0.22), topY(0.62)], [topX(0.98), topY(0.18)]], ...carbonSpec);
-    // Razor-sharp papaya nose spear & front wing tips
-    fillPoly(ctx, [[topX(0.12), topY(2.38)], [topX(-0.12), topY(2.38)], [topX(-0.18), topY(1.18)], [topX(0.18), topY(1.18)]], pri);
-    symTopPoly([[0.58, 2.02], [0.95, 1.88], [0.95, 1.56], [0.56, 1.66]], pri, [0.22, 0.24, 0.86, 0.0]);
-    // Rear sidepod exposed carbon undercut wedges + mirror-gloss glacier cyan micro-checker speed strip
-    symTopPoly([[0.52, -0.45], [0.95, -0.22], [0.95, -1.65], [0.36, -1.70]], "#14171e", carbonSpec);
-    symTopStroke([[0.22, 0.62], [0.76, 0.14], [0.52, -0.46]], acc, 9, glossVinylSpec);
-    for (const s of [-1, 1]) {
-      drawHalftoneFade(ctx, topX(s * 0.30), topY(0.45), topX(s * 0.66) - topX(s * 0.30), topY(-0.35) - topY(0.45), s * -28, 22, 10, 3, 4.2, "rgba(28,228,242,0.72)");
-    }
-    // Micro mirror-gloss cyan/white checker blocks along diagonal break
-    for (let k = 0; k < 7; k++) {
-      const t = k / 6;
-      const cx = 0.34 + t * 0.36;
-      const cz = 0.42 - t * 0.44;
-      symTopPoly([[cx, cz], [cx + 0.04, cz], [cx + 0.04, cz - 0.045], [cx, cz - 0.045]], k % 2 === 0 ? acc : hi, glossVinylSpec);
-    }
-    // Blazing papaya rear wing
-    fillPoly(ctx, [[topX(0.56), topY(-1.76)], [topX(-0.56), topY(-1.76)], [topX(-0.56), topY(-2.22)], [topX(0.56), topY(-2.22)]], pri);
-  } else if (team.id === "marlin") {
-    // Marlin Heritage (Gulf-inspired): Powder Sky Blue base + iconic centered Tangerine Orange stripe bordered by Deep Navy!
-    // Exposed carbon outer floor skirt & wing tips
-    symTopPoly([[0.64, 0.42], [0.96, 0.36], [0.96, -1.60], [0.46, -1.64]], "#12151c", carbonSpec);
-    // Centered Heritage Tangerine racing stripe from nose tip straight over airbox to rear wing!
-    fillPoly(ctx, [[topX(0.125), topY(2.42)], [topX(-0.125), topY(2.42)], [topX(-0.145), topY(-2.20)], [topX(0.145), topY(-2.20)]], sec);
-    // Crisp deep navy double-keylines flanking the center stripe
-    symTopStroke([[0.132, 2.42], [0.152, -2.20]], acc, 8);
-    symTopStroke([[0.165, 2.38], [0.185, -1.80]], hi, 4);
-    // Sweeping asymmetric tangerine sidepod flashes & front wing nose cap
-    symTopPoly([[0.40, 0.46], [0.68, 0.18], [0.62, -0.78], [0.36, -0.32]], sec);
-    symTopStroke([[0.40, 0.46], [0.68, 0.18], [0.62, -0.78]], acc, 6);
-    symTopPoly([[0.22, 1.98], [0.92, 1.82], [0.92, 1.66], [0.22, 1.82]], sec);
-    symTopStroke([[0.22, 1.82], [0.92, 1.66]], acc, 6);
-    // Rear wing sky blue with centered orange stripe
-    fillPoly(ctx, [[topX(0.56), topY(-1.76)], [topX(-0.56), topY(-1.76)], [topX(-0.56), topY(-2.22)], [topX(0.56), topY(-2.22)]], pri);
-    fillPoly(ctx, [[topX(0.15), topY(-1.76)], [topX(-0.15), topY(-1.76)], [topX(-0.15), topY(-2.22)], [topX(0.15), topY(-2.22)]], sec);
-  } else if (team.id === "thornhill") {
-    // Thornhill British Works: Deep Metallic Emerald Racing Green + sweeping Acid Chartreuse-Lime & Champagne Gold ribbons!
-    symTopPoly([[0.62, 0.44], [0.96, 0.36], [0.96, -1.62], [0.46, -1.65]], "#0d1312", carbonSpec);
-    // Twin lime & gold aero ribbons flowing along nose shoulders and sidepod ridges
-    symTopStroke([[0.05, 2.34], [0.18, 1.48], [0.30, 0.64], [0.62, 0.24], [0.58, -0.68], [0.34, -1.65]], acc, 14);
-    symTopStroke([[0.08, 2.28], [0.22, 1.44], [0.34, 0.62], [0.66, 0.20], [0.62, -0.68], [0.38, -1.65]], hi, 5);
-    // Front wing emerald with razor-sharp chartreuse leading edge
-    symTopStroke([[0.12, 2.04], [0.94, 1.86]], acc, 12);
-    // Rear wing deep emerald with lime border
-    fillPoly(ctx, [[topX(0.56), topY(-1.76)], [topX(-0.56), topY(-1.76)], [topX(-0.56), topY(-2.22)], [topX(0.56), topY(-2.22)]], "#063a28");
-    strokePoly(ctx, [[topX(0.54), topY(-1.79)], [topX(-0.54), topY(-1.79)]], acc, 12);
-    strokePoly(ctx, [[topX(0.54), topY(-2.16)], [topX(-0.54), topY(-2.16)]], hi, 6);
-  } else if (team.id === "kurokawa") {
-    // Kurokawa White Bull: Championship Pearl White + Crimson Red nose chevron, rising-sun engine cover & carbon skirts!
-    symTopPoly([[0.62, 0.42], [0.96, 0.36], [0.96, -1.62], [0.46, -1.64]], "#14171f", carbonSpec);
-    // Iconic MP4/6 / RB16B crimson V-chevron pointing forward across the white nose & front wing
-    fillPoly(ctx, [[topX(0.00), topY(2.38)], [topX(0.26), topY(1.56)], [topX(0.14), topY(1.56)], [topX(0.00), topY(2.04)], [topX(-0.14), topY(1.56)], [topX(-0.26), topY(1.56)]], acc);
-    symTopPoly([[0.32, 2.02], [0.94, 1.86], [0.94, 1.62], [0.32, 1.76]], acc);
-    // Bold crimson dorsal sweep & sunburst gold halo ring on engine cover
-    fillPoly(ctx, [[topX(0.32), topY(-0.36)], [topX(-0.32), topY(-0.36)], [topX(-0.16), topY(-1.82)], [topX(0.16), topY(-1.82)]], acc);
-    ctx.fillStyle = hi;
-    ctx.beginPath();
-    ctx.arc(topX(0), topY(-0.92), 68, 0, Math.PI * 2);
-    ctx.fill();
-    // Crisp crimson spear pinstripe tracing upper monocoque shoulder
-    symTopStroke([[0.18, 1.56], [0.30, 0.66], [0.56, 0.24], [0.52, -0.82], [0.22, -1.72]], acc, 10);
-    // Matte carbon rear wing with bold white Japanese-works typography
-    fillPoly(ctx, [[topX(0.56), topY(-1.76)], [topX(-0.56), topY(-1.76)], [topX(-0.56), topY(-2.22)], [topX(0.56), topY(-2.22)]], "#14171f");
-    fillSpecPoly(sCtx, [[topX(0.56), topY(-1.76)], [topX(-0.56), topY(-1.76)], [topX(-0.56), topY(-2.22)], [topX(0.56), topY(-2.22)]], ...carbonSpec);
-    strokePoly(ctx, [[topX(0.54), topY(-1.79)], [topX(-0.54), topY(-1.79)]], acc, 10);
-  } else if (team.id === "nocturne") {
-    // Nocturne Gold Special (1984 JPS-inspired): Stealth Satin-Matte Black + mirror-gloss Metallic Gold Leaf pinstripes!
-    // Outer double metallic-foil gold hairline framing nose taper, cockpit rim, sidepod shoulder & engine cover
-    for (const s of [-1, 1]) {
-      drawMetallicFoilStroke(
-        ctx, sCtx,
-        [[0.03, 2.36], [0.16, 1.56], [0.28, 0.72], [0.32, -0.34], [0.22, -1.74]].map(([x, z]) => [topX(s * x), topY(z)]),
-        9, "#c4942e", "#fce69c", goldSpec,
-      );
-      drawMetallicFoilStroke(
-        ctx, sCtx,
-        [[0.40, 0.48], [0.76, 0.34], [0.74, -0.78], [0.44, -1.52], [0.36, -0.40]].map(([x, z]) => [topX(s * x), topY(z)]),
-        8, "#c4942e", "#fce69c", goldSpec,
-      );
-    }
-    symTopStroke([[0.05, 2.30], [0.19, 1.54], [0.32, 0.70], [0.36, -0.34], [0.26, -1.72]], hi, 3, goldSpec);
-    symTopStroke([[0.44, 0.44], [0.72, 0.32], [0.70, -0.74], [0.46, -1.42]], hi, 2.5, goldSpec);
-    // Front & rear wing architectural double-gold edge piping (with true mirror metallic gold spec!)
-    symTopStroke([[0.12, 2.02], [0.92, 1.84]], acc, 9, goldSpec);
-    symTopStroke([[0.14, 1.70], [0.92, 1.58]], acc, 6, goldSpec);
-    drawMetallicFoilStroke(ctx, sCtx, [[topX(0.54), topY(-1.79)], [topX(-0.54), topY(-1.79)]], 10, "#c4942e", "#fce69c", goldSpec);
-    drawMetallicFoilStroke(ctx, sCtx, [[topX(0.54), topY(-2.16)], [topX(-0.54), topY(-2.16)]], 8, "#c4942e", "#fce69c", goldSpec);
-    fillSpecRect(sCtx, topX(0.24), topY(1.70), topX(-0.24) - topX(0.24), topY(1.26) - topY(1.70), ...goldSpec);
-  } else {
-    // Hyperion Brawnworks: Liquid Mirror Silver-Chrome + surgical Fluorescent Neon Chartreuse & Jet Black double aero ribbons!
-    symTopPoly([[0.64, 0.42], [0.96, 0.34], [0.96, -1.62], [0.46, -1.64]], "#10141c", carbonSpec);
-    // Twin bold fluorescent chartreuse ribbons bordered by crisp jet-black keylines
-    symTopStroke([[0.04, 2.36], [0.16, 1.50], [0.29, 0.68], [0.58, 0.28], [0.56, -0.72], [0.28, -1.68]], "#10141c", 24);
-    symTopStroke([[0.04, 2.36], [0.16, 1.50], [0.29, 0.68], [0.58, 0.28], [0.56, -0.72], [0.28, -1.68]], acc, 14);
-    // Front wing jet-black edge + neon chartreuse leading spear
-    symTopStroke([[0.10, 2.04], [0.94, 1.86]], "#10141c", 18);
-    symTopStroke([[0.10, 2.04], [0.94, 1.86]], acc, 10);
-    // Rear wing glossy black mainplane + glowing neon chartreuse trim bar
-    fillPoly(ctx, [[topX(0.56), topY(-1.76)], [topX(-0.56), topY(-1.76)], [topX(-0.56), topY(-2.22)], [topX(0.56), topY(-2.22)]], "#10141c");
-    strokePoly(ctx, [[topX(0.54), topY(-1.81)], [topX(-0.54), topY(-1.81)]], acc, 14);
+  const [u0, u1, v0, v1] = side ? [Z_REAR, Z_FRONT, Y_BOTTOM, Y_TOP] : [-1, 1, Z_REAR, Z_FRONT];
+  const d = 0.03, nu = Math.round((u1 - u0) / d), nv = Math.round((v1 - v0) / d);
+  const g = [];
+  for (let j = 0; j <= nv; j++) for (let i = 0; i <= nu; i++) g.push(h(u0 + i * d, v0 + j * d));
+  for (const fat of [false, true]) {
+    pen.both((c) => {
+      c.lineWidth = (fat ? 0.0075 : 0.0042) * pen.ky;
+      c.lineCap = "round";
+      c.beginPath();
+      for (let l = 1; l <= 12; l++) {
+        if ((l % 4 === 0) !== fat) continue;
+        const L = l * 0.095;
+        for (let j = 0; j < nv; j++) for (let i = 0; i < nu; i++) {
+          const k = j * (nu + 1) + i, q = [g[k], g[k + 1], g[k + nu + 2], g[k + nu + 1]];
+          const hit = [];
+          for (let e = 0; e < 4; e++) {
+            const a = q[e] - L, b = q[(e + 1) & 3] - L;
+            if (a < 0 === b < 0) continue;
+            const t = a / (a - b);
+            hit.push([[i + t, j], [i + 1, j + t], [i + 1 - t, j + 1], [i, j + 1 - t]][e]);
+          }
+          for (let e = 0; e + 1 < hit.length; e += 2) {
+            const a = pen.map(u0 + hit[e][0] * d, v0 + hit[e][1] * d), b = pen.map(u0 + hit[e + 1][0] * d, v0 + hit[e + 1][1] * d);
+            c.moveTo(a[0], a[1]);
+            c.lineTo(b[0], b[1]);
+          }
+        }
+      }
+      c.stroke();
+    }, colour, finish);
   }
+}
 
-  // 3. Nose Crest, Front-Facing Racing Numeral, Nose Sponsor, Sidepod Deck Graphics & Rear Wing Banner
-  const isLightBase = team.id === "kronos" || team.id === "kurokawa" || team.id === "hyperion" || team.id === "marlin";
-  const noseTextCol = team.id === "nocturne" ? acc : (team.id === "solara" ? "#ffffff" : (isLightBase ? "#10141c" : "#ffffff"));
-
-  // Nose tip emblem (front-facing, rotated 180° so readable from front 3/4 view!)
-  ctx.save();
-  ctx.translate(topX(0), topY(2.04));
-  ctx.rotate(Math.PI);
-  drawTeamEmblem(ctx, team, 0, 0, 30);
-  ctx.restore();
-
-  // Crisp front-facing nose racing number (with optional classic roundel on Kurokawa / Marlin / Valenza)
-  ctx.save();
-  ctx.translate(topX(0), topY(1.48));
-  ctx.rotate(Math.PI);
-  if (team.id === "kurokawa" || team.id === "marlin") {
-    ctx.fillStyle = "#ffffff";
-    ctx.beginPath();
-    ctx.ellipse(0, 0, 56, 48, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = team.id === "kurokawa" ? acc : "#0d2240";
-    ctx.lineWidth = 6;
-    ctx.stroke();
-    ctx.fillStyle = team.id === "kurokawa" ? acc : "#0d2240";
-  } else if (team.id === "valenza") {
-    ctx.fillStyle = "#12151c";
-    ctx.beginPath();
-    ctx.moveTo(-54, -36); ctx.lineTo(54, -36); ctx.lineTo(44, 38); ctx.lineTo(-44, 38);
-    ctx.closePath();
-    ctx.fill();
-    ctx.strokeStyle = acc;
-    ctx.lineWidth = 4;
-    ctx.stroke();
-    ctx.fillStyle = "#ffffff";
-  } else {
-    ctx.fillStyle = team.id === "nocturne" ? acc : (team.id === "solara" ? "#ffffff" : noseTextCol);
+/** Dots that grow from `from` until they close into one surface at `to`. Same rule in both views. */
+function starDots(pen, side, from, to, colour, finish) {
+  const d = 0.036, items = [];
+  const lo = Math.min(to, from), hi = Math.max(to, from);
+  const [v0, v1] = side ? [Y_BOTTOM, Y_TOP] : [-1, 1];
+  for (let i = Math.floor(lo / d); i <= Math.ceil(hi / d); i++) {
+    const z = i * d, s = clamp01((z - from) / (to - from));
+    if (s <= 0.02) continue;
+    const r = d * 0.76 * Math.sqrt(s) * (0.35 + 0.65 * s);
+    for (let v = v0 + ((i & 1) * d) / 2; v <= v1; v += d) items.push(side ? [z, v, r] : [v, z, r]);
   }
-  ctx.font = team.id === "nocturne" ? "900 72px Georgia,serif" : "italic 900 76px Arial,sans-serif";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(String(team.number), 0, 3);
-  ctx.restore();
+  pen.discs(items, colour, finish);
+}
 
-  // Upper nose technical sponsor wordmark (front-facing above front bulkhead)
-  ctx.save();
-  ctx.translate(topX(0), topY(1.04));
-  ctx.rotate(Math.PI);
-  ctx.fillStyle = team.id === "solara" ? acc : (team.id === "nocturne" ? acc : noseTextCol);
-  ctx.font = "900 26px Arial,sans-serif";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(team.secondarySponsor, 0, 0, 175);
-  ctx.restore();
+/** Cut-gem facets: a shaken triangle grid, coloured by `pick(u, v, chance)`. */
+function facets(pen, side, pick, finish) {
+  const du = 0.29, dv = 0.19;
+  const [u0, u1, v0, v1] = side ? [Z_REAR - 0.3, Z_FRONT + 0.3, Y_BOTTOM - 0.2, Y_TOP + 0.2] : [Z_REAR - 0.3, Z_FRONT + 0.3, 0, 1.2];
+  const nu = Math.ceil((u1 - u0) / du), nv = Math.ceil((v1 - v0) / dv);
+  const node = (i, j) => {
+    const fixed = !side && j === 0; // the middle line of the car stays straight
+    return [u0 + (i + (hash2(i, j) - 0.5) * 0.7) * du, v0 + (j + (fixed ? 0 : (hash2(j + 9, i) - 0.5) * 0.7)) * dv];
+  };
+  for (let j = 0; j < nv; j++) for (let i = 0; i < nu; i++) {
+    const a = node(i, j), b = node(i + 1, j), c = node(i + 1, j + 1), e = node(i, j + 1);
+    const flip = hash2(i * 3 + 1, j * 7) > 0.5;
+    (flip ? [[a, b, c], [a, c, e]] : [[a, b, e], [b, c, e]]).forEach((tri, k) => {
+      const mu = (tri[0][0] + tri[1][0] + tri[2][0]) / 3, mv = (tri[0][1] + tri[1][1] + tri[2][1]) / 3;
+      const colour = pick(mu, mv, hash2(i * 2 + k + 31, j + 17));
+      // A hair wider than the facet, or the paint below shows in the joints.
+      const grow = tri.map(([u, v]) => [mu + (u - mu) * 1.012, mv + (v - mv) * 1.012]);
+      if (side) pen.fill(grow, colour, finish);
+      else for (const s of [-1, 1]) pen.fill(grow.map(([u, v]) => [v * s, u]), colour, finish);
+    });
+  }
+}
 
-  // Symmetrical upper sidepod deck partner logos (readable from T-cam & high 3/4!)
+/** Two-tone leaf on the car. Points are [u, v]. */
+function carLeaf(pen, [u0, v0], [u1, v1], w, light, dark, finish) {
+  const du = u1 - u0, dv = v1 - v0;
+  const arc = (k) => curve(0, 1, 16, (t) => {
+    const b = 2 * t * (1 - t) * w * k * (1.25 - 0.5 * t);
+    return [u0 + du * t - dv * b, v0 + dv * t + du * b];
+  });
+  pen.fill([...arc(1), [u0, v0]], light, finish);
+  pen.fill([...arc(-1), [u0, v0]], dark, finish);
+}
+
+/**
+ * The eight designs. Each paints one view: `side` is true for a flank, false from above.
+ * Edges that run across the car depend on z alone where the two views meet.
+ */
+const DESIGNS = {
+  valenza(pen, side, c, t) {
+    const deep = hexCss(mixHex(t.primaryHex, t.secondaryHex, 0.34)), light = hexCss(mixHex(t.primaryHex, 0xff5a6c, 0.26));
+    // Overlapping petals in three tones of the main colour.
+    if (side) {
+      for (const [z, y, r, col] of [[-0.62, -0.16, 0.34, deep], [-0.86, 0.02, 0.34, light], [-1.06, 0.24, 0.36, deep]]) pen.disc(z, y, r, col, t.coat);
+      for (const [z, y, r, col] of [[1.02, -0.20, 0.34, deep], [1.28, -0.12, 0.28, light]]) pen.disc(z, y, r, col, t.coat);
+    } else {
+      for (const s of [-1, 1]) for (const [x, z, r, col] of [[0.78, -0.42, 0.34, deep], [0.62, -0.72, 0.34, light], [0.40, -1.00, 0.36, deep], [0.86, 0.62, 0.24, deep], [0.20, 1.28, 0.10, light]]) {
+        pen.disc(x * s, z, r, col, t.coat);
+      }
+    }
+    const petal = side ? (y) => -1.13 + 0.20 * Math.sin((y - 0.30) * 3.0) : (x) => -1.02 - 0.42 * Math.abs(x) ** 1.4;
+    behind(pen, side, (v) => petal(v) + 0.045, c.sec, t.coat);
+    behind(pen, side, petal, c.acc, t.coat);
+    const tip = side ? (y) => 2.09 - 0.5 * (y - 0.03) : (x) => 2.08 + 1.6 * x * x;
+    if (side) {
+      ahead(pen, side, (v) => tip(v) - 0.04, c.sec, t.coat);
+      ahead(pen, side, tip, c.acc, t.coat);
+    } else {
+      pen.fill([...curve(-0.17, 0.17, 20, (x) => [x, tip(x) - 0.04]), [0.17, 2.6], [-0.17, 2.6]], c.sec, t.coat);
+      pen.fill([...curve(-0.17, 0.17, 20, (x) => [x, tip(x)]), [0.17, 2.6], [-0.17, 2.6]], c.acc, t.coat);
+    }
+  },
+  kronos(pen, side, c, t) {
+    contours(pen, side, hexCss(mixHex(t.primaryHex, t.secondaryHex, 0.30)), t.coat);
+    const ridge = side
+      ? (y) => -0.98 - 0.42 * (y - 0.3) + 0.035 * Math.sin(y * 17)
+      : (x) => -0.98 - 0.30 * Math.abs(x) + 0.035 * Math.sin(Math.abs(x) * 17);
+    behind(pen, side, (v) => ridge(v) + 0.05, c.acc, t.coat);
+    behind(pen, side, ridge, c.sec, t.coat);
+    if (side) ahead(pen, side, () => 2.08, c.sec, t.coat);
+    else pen.fill([[-0.17, 2.08], [0.17, 2.08], [0.17, 2.6], [-0.17, 2.6]], c.sec, t.coat);
+  },
+  solara(pen, side, c, t) {
+    const pale = hexCss(mixHex(t.primaryHex, 0xffffff, 0.34));
+    if (side) {
+      // The rear wheel is the sun, rays stand around it.
+      const o = [-1.30, 0.035];
+      pen.disc(o[0], o[1], 0.445, pale, t.coat);
+      pen.disc(o[0], o[1], 0.400, c.sec, t.coat);
+      for (let i = -1; i < 12; i++) {
+        const a = i * 0.262 + 0.03, r = i % 2 ? 0.75 : 0.66;
+        const at = (q, k) => [o[0] + Math.cos(q) * k, o[1] + Math.sin(q) * k];
+        pen.fill([at(a - 0.040, 0.485), at(a - 0.072, r), at(a + 0.072, r), at(a + 0.040, 0.485)], c.sec, t.coat);
+      }
+    } else {
+      for (const s of [-1, 1]) for (const [x0, x1, w, z0] of [[0.27, 0.10, 0.030, -0.42], [0.42, 0.20, 0.036, -0.50], [0.57, 0.31, 0.040, -0.42], [0.72, 0.43, 0.044, -0.50]]) {
+        pen.fill([[(x0 - w * 0.55) * s, z0], [(x0 + w * 0.55) * s, z0], [(x1 + w) * s, -1.75], [(x1 - w) * s, -1.75]], c.sec, t.coat);
+      }
+      for (const x of [-0.085, 0, 0.085]) pen.fill([[x * 0.62 - 0.010, 2.03], [x * 0.62 + 0.010, 2.03], [x * 1.3 + 0.024, 2.6], [x * 1.3 - 0.024, 2.6]], c.sec, t.coat);
+    }
+  },
+  marlin(pen, side, c, t) {
+    const mid = hexCss(mixHex(t.primaryHex, t.accentHex, 0.40));
+    const wave = (off, amp) => (side
+      ? (z) => off + 0.36 * smooth(-0.60, -1.18, z) + amp * Math.sin(z * 9.5 + off * 30) - 0.10
+      : null);
+    if (side) {
+      for (const [off, amp, col] of [[0.13, 0.030, mid], [0.045, 0.034, c.acc], [-0.03, 0.030, c.hi]]) {
+        const f = wave(off, amp);
+        pen.fill([...curve(1.1, Z_REAR - 0.1, 90, (z) => [z, f(z) - 0.12 * smooth(-0.1, 1.0, z)]), [Z_REAR - 0.1, -0.3], [1.1, -0.3]], col, t.coat);
+      }
+    } else {
+      const edge = (off, k) => (x) => -0.92 - off - 0.55 * Math.abs(x) + 0.045 * Math.sin(Math.abs(x) * 21 + k);
+      behind(pen, side, edge(0, 0), mid, t.coat);
+      behind(pen, side, edge(0.13, 1.2), c.acc, t.coat);
+      behind(pen, side, edge(0.25, 2.4), c.hi, t.coat);
+      const bow = (off, k) => curve(-0.18, 0.18, 24, (x) => [x, 2.06 + off + 0.028 * Math.sin(x * 34 + k)]);
+      for (const [off, k, col] of [[0, 0, mid], [0.07, 1.4, c.acc]]) pen.fill([...bow(off, k), [0.18, 2.6], [-0.18, 2.6]], col, t.coat);
+    }
+  },
+  thornhill(pen, side, c, t) {
+    const dark = hexCss(mixHex(t.accentHex, t.primaryHex, 0.30)), lime = c.hi, limeDark = hexCss(mixHex(t.highlightHex, t.primaryHex, 0.38));
+    const f = t.coat;
+    if (side) {
+      for (const [a, b, w, l, d] of [
+        [[-0.62, -0.16], [-1.52, 0.30], 0.30, lime, limeDark], [[-0.70, -0.16], [-1.10, 0.50], 0.26, c.acc, dark],
+        [[-0.95, -0.12], [-1.95, 0.12], 0.26, c.acc, dark], [[-1.02, 0.02], [-1.80, 0.40], 0.24, lime, limeDark],
+        [[-1.20, 0.05], [-2.15, 0.30], 0.24, c.acc, dark],
+      ]) carLeaf(pen, a, b, w, l, d, f);
+      carLeaf(pen, [0.52, -0.13], [1.12, -0.02], 0.18, lime, limeDark, f);
+      carLeaf(pen, [1.98, -0.03], [2.46, -0.07], 0.17, c.acc, dark, f);
+    } else {
+      for (const s of [-1, 1]) for (const [a, b, w, l, d] of [
+        [[0.74, -0.30], [0.34, -1.06], 0.24, lime, limeDark], [[0.68, -0.52], [0.10, -1.22], 0.22, c.acc, dark],
+        [[0.50, -0.80], [0.06, -1.62], 0.20, lime, limeDark],
+      ]) carLeaf(pen, [a[0] * s, a[1]], [b[0] * s, b[1]], w * s, l, d, f);
+      carLeaf(pen, [0, 2.02], [0, 2.46], 0.26, c.acc, dark, f);
+    }
+  },
+  kurokawa(pen, side, c, t) {
+    starDots(pen, side, -0.80, -1.22, c.acc, t.coat);
+    behind(pen, side, () => -1.20, c.acc, t.coat);
+    if (side) {
+      starDots(pen, side, 2.00, 2.30, c.acc, t.coat);
+      ahead(pen, side, () => 2.28, c.acc, t.coat);
+    } else {
+      starDots(pen, side, 2.00, 2.30, c.acc, t.coat);
+      ahead(pen, side, () => 2.28, c.acc, t.coat);
+    }
+  },
+  nocturne(pen, side, c, t) {
+    const lit = [0.12, 0.26, 0.8];
+    if (side) {
+      // From the lamp on the nose across the pod, with thinner rays above and below.
+      const ray = (y0, w0, y1, w1) => pen.fill([[0.700, y0 - w0], [-2.4, y1 - w1], [-2.4, y1 + w1], [0.700, y0 + w0]], c.acc, lit);
+      pen.fill([[0.700, 0.150], [0.30, 0.030], [-0.10, -0.06], [-2.4, -0.20], [-2.4, 0.33], [0.700, 0.283]], c.acc, lit);
+      ray(0.297, 0.004, 0.360, 0.014);
+      ray(0.309, 0.002, 0.398, 0.007);
+      pen.fill([[0.700, 0.132], [0.30, 0.004], [0.10, -0.06], [0.04, -0.06], [0.30, 0.018], [0.700, 0.139]], c.acc, lit);
+    } else {
+      for (const s of [-1, 1]) for (const [a, b, d, e] of [[0.655, 0.80, 0.18, 0.80], [0.630, 0.638, 0.115, 0.145], [0.612, 0.616, 0.075, 0.088]]) {
+        pen.fill([[a * s, 0.62], [d * s, -1.9], [e * s, -1.9], [b * s, 0.62]], c.acc, lit);
+      }
+      for (const s of [-1, 1]) {
+        pen.fill([[0.128 * s, 0.98], [0.150 * s, 0.98], [0.100 * s, 2.6], [0.062 * s, 2.6]], c.acc, lit);
+        pen.fill([[0.116 * s, 0.98], [0.121 * s, 0.98], [0.050 * s, 2.6], [0.036 * s, 2.6]], c.acc, lit);
+      }
+    }
+  },
+  hyperion(pen, side, c, t) {
+    const violet = [mixHex(t.primaryHex, 0x000000, 0.42), mixHex(t.primaryHex, 0x000000, 0.20), t.primaryHex, mixHex(t.primaryHex, 0xc79bff, 0.22), mixHex(t.primaryHex, 0xc79bff, 0.42)];
+    const amber = [mixHex(t.accentHex, 0x7a3000, 0.40), mixHex(t.accentHex, 0x7a3000, 0.18), t.accentHex, mixHex(t.accentHex, 0xffffff, 0.30)];
+    facets(pen, side, (z, v, q) => {
+      const calm = side && z < 0.5 && z > -0.75 && v < 0.62; // quiet ground below the lettering
+      const heat = smooth(-0.85, -1.55, z) + smooth(1.75, 2.15, z);
+      if (hash2(z * 7, v * 5) < heat) return hexCss(amber[Math.min(3, Math.floor(q * 4))]);
+      return hexCss(calm ? violet[1 + Math.floor(q * 2)] : violet[Math.min(4, Math.floor(q * 5))]);
+    }, t.coat);
+  },
+};
+
+/** Text colours: on the main colour, at the tail, on wings and on the nose. */
+const INKS = {
+  valenza: { body: "acc", fin: "sec", plate: "sec", wing: "acc", front: "acc", tip: "pri", number: "acc", rear: "pri" },
+  kronos: { body: "sec", fin: "hi", plate: "hi", wing: "hi", front: "hi", tip: "acc", number: "sec", rear: "acc" },
+  solara: { body: "sec", fin: null, plate: "pri", wing: "pri", front: "pri", tip: "sec", number: "sec", rear: "pri" },
+  marlin: { body: "acc", fin: "acc", plate: "sec", wing: "hi", front: "acc", tip: "sec", number: "hi", rear: "sec" },
+  thornhill: { body: "acc", fin: "acc", plate: "pri", wing: "acc", front: "pri", tip: "acc", number: "acc", rear: "pri" },
+  kurokawa: { body: "acc", fin: "pri", plate: "pri", wing: "pri", front: "pri", tip: "pri", number: "acc", rear: "pri" },
+  nocturne: { body: "hi", fin: "hi", plate: "hi", wing: "hi", front: "hi", tip: "hi", number: "acc", rear: "acc" },
+  hyperion: { body: "hi", fin: null, plate: "sec", wing: "acc", front: "hi", tip: "hi", number: "acc", rear: "sec" },
+};
+/** Colours of the wings and of the plates at their ends. */
+const WINGS = {
+  valenza: { rear: "pri", rearPlate: "acc", front: "pri", frontPlate: "acc", mirror: "acc" },
+  kronos: { rear: "sec", rearPlate: "sec", front: "sec", frontPlate: "acc", mirror: "acc" },
+  solara: { rear: "sec", rearPlate: "sec", front: "sec", frontPlate: "sec", mirror: "sec" },
+  marlin: { rear: "pri", rearPlate: "acc", front: "pri", frontPlate: "acc", mirror: "hi" },
+  thornhill: { rear: "pri", rearPlate: "acc", front: "acc", frontPlate: "acc", mirror: "hi" },
+  kurokawa: { rear: "acc", rearPlate: "acc", front: "acc", frontPlate: "acc", mirror: "hi" },
+  nocturne: { rear: "pri", rearPlate: "pri", front: "pri", frontPlate: "acc", mirror: "acc" },
+  hyperion: { rear: "sec", rearPlate: "acc", front: "pri", frontPlate: "acc", mirror: "acc" },
+};
+
+/** Second colour of a crest, where it needs one that reads on the first. */
+const CREST_INK = { marlin: "pri", thornhill: "hi", kurokawa: "hi", valenza: "pri", solara: "pri" };
+
+const colours = (t) => ({
+  pri: hexCss(t.primaryHex), sec: hexCss(t.secondaryHex), acc: hexCss(t.accentHex), hi: hexCss(t.highlightHex),
+});
+
+/** Driver cards, partner marks and safety signs take ink that reads on the ground below. */
+const luma = (css) => {
+  const h = parseInt(css.slice(1), 16);
+  return 0.299 * ((h >> 16) & 255) + 0.587 * ((h >> 8) & 255) + 0.114 * (h & 255);
+};
+
+function paintTop(ctx, sCtx, t) {
+  const pen = new Pen(ctx, sCtx, TOP_W / 2, TOP_H / LENGTH, (x, z) => [(0.5 - x / 2) * TOP_W, ((Z_FRONT - z) / LENGTH) * TOP_H], 1);
+  pen.unmap = (px, py) => [(0.5 - px / TOP_W) * 2, Z_FRONT - (py / TOP_H) * LENGTH];
+  const c = colours(t), ink = INKS[t.id], wing = WINGS[t.id], Z = LIVERY_ZONES.top;
+  pen.print = t.finish === "satin" ? PRINT_SATIN : PRINT;
+  const rect = (x0, x1, z0, z1, col, finish = t.coat) => pen.fill([[x0, z0], [x1, z0], [x1, z1], [x0, z1]], col, finish);
+  rect(-1.02, 1.02, Z_REAR - 0.1, Z_FRONT + 0.1, c.pri);
+  DESIGNS[t.id](pen, false, c, t);
   for (const s of [-1, 1]) {
-    ctx.save();
-    ctx.translate(topX(s * 0.50), topY(-0.08));
-    ctx.rotate(s * Math.PI * 0.5);
-    ctx.fillStyle = team.id === "nocturne" ? acc : (team.id === "solara" || team.id === "valenza" || team.id === "thornhill" ? "#ffffff" : "#10141c");
-    ctx.font = "900 32px Arial,sans-serif";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(team.titleSponsor, 0, 0, 260);
-    ctx.restore();
+    rect(0.16 * s, 1.02 * s, 1.62, 2.24, c[wing.front]);
+    rect(0.16 * s, 1.02 * s, 1.655, 1.675, c[wing.frontPlate]);
+    rect(0.42 * s, 0.68 * s, 0.585, 0.80, c[wing.mirror]);
   }
+  rect(-0.66, 0.66, -1.80, -2.30, c[wing.rear]);
 
-  // Front wing flap twin partner marks
+  // Nose marks are read from the front.
+  const back = Math.PI;
+  drawCrest(pen, t, Z.noseCrest.x, Z.noseCrest.z, Z.noseCrest.cap / 2, t.id === "nocturne" ? -back / 2 : back, c[ink.body], c[CREST_INK[t.id] ?? ink.number], c[ink.body]);
+  pen.text(String(t.number), 0, Z.noseNumber.z, Z.noseNumber.len, Z.noseNumber.cap, back, c[ink.number], NUMERALS[t.id]);
+  drawPartner(pen, t.partners[2], Z.noseText, 0, Z.noseText.z, back, c[ink.body]);
   for (const s of [-1, 1]) {
-    ctx.save();
-    ctx.translate(topX(s * 0.62), topY(1.80));
-    ctx.rotate(Math.PI);
-    ctx.fillStyle = team.id === "nocturne" ? acc : (team.id === "marlin" ? "#0d2240" : "#ffffff");
-    ctx.font = "900 22px Arial,sans-serif";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(team.partners[0], 0, 0, 128);
-    ctx.restore();
+    drawPartner(pen, t.partners[1], Z.deck, Z.deck.x * s, Z.deck.z, (s * Math.PI) / 2, c[ink.body]);
+    drawPartner(pen, t.partners[0], Z.frontWing, Z.frontWing.x * s, Z.frontWing.z, back - Math.atan(Z.frontWing.tilt) * s, c[ink.front]);
   }
-
-  // Rear Wing Mainplane / DRS Flap HERO TITLE SPONSOR (upright facing chase cam!)
-  const decalSpec = team.id === "nocturne" ? goldSpec : glossVinylSpec;
-  ctx.save();
-  ctx.translate(topX(0), topY(-1.99));
-  const rwTextCol =
-    team.id === "solara" ? "#11141c" :
-    team.id === "marlin" ? "#0d2240" :
-    team.id === "nocturne" ? acc :
-    team.id === "hyperion" ? acc :
-    "#ffffff";
-  ctx.fillStyle = rwTextCol;
-  ctx.font = team.id === "nocturne" ? "900 54px Georgia,serif" : "italic 900 58px Arial,sans-serif";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(team.titleSponsor, 0, 0, 440);
-  ctx.restore();
-  // Stamp crisp gloss-vinyl spec masks for nose number, sidepod deck sponsors & rear-wing title wordmark
-  fillSpecRect(sCtx, topX(0) - 70, topY(1.48) - 52, 140, 104, ...decalSpec);
-  fillSpecRect(sCtx, topX(0) - 210, topY(-1.99) - 34, 420, 68, ...decalSpec);
-  for (const s of [-1, 1]) {
-    fillSpecRect(sCtx, topX(s * 0.50) - 26, topY(-0.08) - 130, 52, 260, ...decalSpec);
-  }
-  drawFiaMicroStencilsTop(ctx, sCtx, team);
+  pen.text(t.titleSponsor, 0, Z.rearWing.z, Z.rearWing.len, Z.rearWing.cap, 0, c[ink.wing], LETTERING[t.id]);
+  paintRescueSigns(pen);
 }
 
-/** Paint ONE side-profile graphic backdrop (`2048×512`, nose at X=0, tail at X=2048) + spec map. */
-function paintSideBackground(ctx, sCtx, team, yOff) {
-  const W = SIDE_W;
-  const H = 512;
-  const pri = hexCss(team.primaryHex);
-  const sec = hexCss(team.secondaryHex);
-  const acc = hexCss(team.accentHex);
-  const hi = hexCss(team.highlightHex);
-  const carbonSpec = [0.16, 0.44, 0.24, 0.94];
-  const glossVinylSpec = [0.12, 0.12, 1.00, 0.0];
-  const goldSpec = [0.92, 0.12, 1.00, 0.0];
-
-  const pt = (z, y) => [sideXL(z), yOff + sideY(y)];
-  const poly = (coords, col, spec = null) => {
-    const p = coords.map(([z, y]) => pt(z, y));
-    fillPoly(ctx, p, col);
-    if (spec && sCtx) fillSpecPoly(sCtx, p, spec[0], spec[1], spec[2], spec[3]);
-  };
-  const line = (coords, col, w, spec = null) => {
-    const p = coords.map(([z, y]) => pt(z, y));
-    strokePoly(ctx, p, col, w);
-    if (spec && sCtx) strokeSpecPoly(sCtx, p, w + 4, spec[0], spec[1], spec[2], spec[3]);
-  };
-
-  // Base fill
-  ctx.fillStyle = pri;
-  ctx.fillRect(0, yOff, W, H);
-  const [bm, br, bc, bcb] = getBaseSpec(team);
-  fillSpecRect(sCtx, 0, yOff, W, H, bm, br, bc, bcb);
-
-  // Subtle floor/undercut raw carbon aero skirt along bottom of every modern Formula chassis
-  poly([[2.45, -0.18], [-2.25, -0.18], [-2.25, -0.02], [0.55, -0.04], [2.45, -0.06]], "#11141c", carbonSpec);
-
-  if (team.id === "valenza") {
-    // Scuderia Valenza: sleek exposed-carbon lower sidepod undercut skirt + sweeping gold/white aero spears + Italian fin flash
-    // Keep upper/mid sidepod flank (y > 0.08) pure Liquid Rosso Corsa so bold white VALENZA wordmark pops crisply!
-    poly([[0.58, 0.06], [-0.45, 0.08], [-1.72, 0.14], [-1.92, -0.16], [0.68, -0.16]], "#12151c", carbonSpec);
-    line([[2.32, 0.02], [1.45, 0.22], [0.56, 0.34], [-0.42, 0.34], [-1.45, 0.44], [-1.82, 0.54]], hi, 10);
-    line([[2.28, -0.01], [1.42, 0.18], [0.54, 0.29], [-0.44, 0.29], [-1.46, 0.39], [-1.84, 0.49]], acc, 6);
-    // Sleek Italian tricolor ribbon near shark-fin trailing edge
-    poly([[-1.52, 0.64], [-1.64, 0.60], [-1.64, 0.28], [-1.52, 0.32]], "#0e8e44");
-    poly([[-1.64, 0.60], [-1.74, 0.56], [-1.74, 0.26], [-1.64, 0.28]], "#f4f6fa");
-    poly([[-1.74, 0.56], [-1.85, 0.52], [-1.85, 0.24], [-1.74, 0.26]], "#cf1920");
-    // Rear wing endplate satin carbon with crimson/gold top rail
-    poly([[-1.68, 0.94], [-2.22, 0.94], [-2.22, 0.36], [-1.68, 0.36]], "#12151c", carbonSpec);
-    poly([[-1.68, 0.94], [-2.22, 0.94], [-2.22, 0.80], [-1.68, 0.84]], pri);
-    line([[-1.70, 0.82], [-2.20, 0.80]], acc, 8);
-  } else if (team.id === "kronos") {
-    // Kronos Aeroworks: Alpine White + bold BMW M-Hybrid geometric tricolor shards exploding across sidepod & engine cover!
-    poly([[2.42, 0.18], [1.22, 0.16], [0.62, -0.16], [2.42, -0.16]], "#11151d", carbonSpec);
-    poly([[0.64, 0.08], [-0.55, 0.04], [-1.45, 0.18], [-1.95, -0.16], [0.64, -0.16]], "#11151d", carbonSpec);
-    // Fractured tricolor geometric shards across engine cover & dorsal fin
-    poly([[-0.22, 0.78], [-0.72, 0.82], [-1.18, 0.16], [-0.62, 0.14]], "#1888f0");
-    poly([[-0.62, 0.80], [-1.06, 0.76], [-1.48, 0.18], [-1.04, 0.16]], "#382086");
-    poly([[-1.04, 0.74], [-1.46, 0.64], [-1.76, 0.22], [-1.38, 0.18]], "#e21e36");
-    // Forward diagonal accent shard behind cockpit
-    poly([[0.48, 0.42], [0.10, 0.40], [-0.24, 0.06], [0.16, 0.06]], "#1888f0");
-    poly([[0.12, 0.40], [-0.14, 0.38], [-0.46, 0.06], [-0.22, 0.06]], "#e21e36");
-    // Rear wing endplate carbon with crisp tricolor corner slash
-    poly([[-1.70, 0.94], [-2.22, 0.94], [-2.22, 0.36], [-1.70, 0.36]], "#11151d", carbonSpec);
-    poly([[-1.70, 0.94], [-1.96, 0.94], [-1.70, 0.66]], "#e21e36");
-  } else if (team.id === "solara") {
-    // Solara Papaya GP: Stealth exposed carbon forward & rear undercut + blazing diagonal papaya core + cyan micro-checker!
-    poly([[2.44, 0.96], [0.36, 0.96], [0.84, -0.18], [2.44, -0.18]], "#14171e", carbonSpec);
-    poly([[-0.88, 0.28], [-1.96, 0.42], [-2.10, -0.18], [-0.36, -0.18]], "#14171e", carbonSpec);
-    // Papaya nose blade & forward wing endplate tip
-    poly([[2.34, 0.14], [1.62, 0.24], [1.46, 0.14], [2.28, 0.02]], pri);
-    // Razor mirror-gloss cyan/white micro-checker + halftone speed gradient slicing the rear sidepod
-    line([[0.42, 0.44], [0.76, 0.04]], acc, 9, glossVinylSpec);
-    drawHalftoneFade(ctx, sideXL(-0.44), yOff + sideY(0.18), sideXL(-1.26) - sideXL(-0.44), sideY(0.32) - sideY(0.18), 0, 32, 12, 3, 4.4, "rgba(28,228,242,0.75)");
-    for (let k = 0; k < 8; k++) {
-      const z = -0.52 - k * 0.08;
-      const y = 0.08 + k * 0.026;
-      poly([[z, y], [z - 0.055, y + 0.014], [z - 0.055, y - 0.032], [z, y - 0.044]], k % 2 === 0 ? acc : hi, glossVinylSpec);
-    }
-    // Rear wing endplate matte carbon with blazing papaya top corner
-    poly([[-1.70, 0.94], [-2.22, 0.94], [-2.22, 0.36], [-1.70, 0.36]], "#14171e", carbonSpec);
-    poly([[-1.70, 0.94], [-2.22, 0.94], [-2.22, 0.72], [-1.70, 0.78]], pri);
-  } else if (team.id === "marlin") {
-    // Marlin Heritage (Gulf): Powder Sky-Blue flanks + sweeping Tangerine Orange aero band bordered by Deep Navy!
-    poly([[0.64, 0.04], [-1.76, 0.08], [-1.90, -0.18], [0.72, -0.18]], "#12151c", carbonSpec);
-    poly([[2.36, 0.06], [1.20, 0.24], [0.34, 0.24], [-0.72, 0.34], [-1.84, 0.56], [-1.84, 0.34], [-0.70, 0.14], [0.40, 0.06], [1.35, 0.08], [2.36, -0.02]], sec);
-    line([[2.36, 0.06], [1.20, 0.24], [0.34, 0.24], [-0.72, 0.34], [-1.84, 0.56]], acc, 8);
-    line([[2.36, -0.02], [1.35, 0.08], [0.40, 0.06], [-0.70, 0.14], [-1.84, 0.34]], acc, 8);
-    // Rear wing endplate powder blue + tangerine lower diagonal
-    poly([[-1.70, 0.94], [-2.22, 0.94], [-2.22, 0.36], [-1.70, 0.36]], pri);
-    poly([[-1.70, 0.58], [-2.22, 0.44], [-2.22, 0.36], [-1.70, 0.36]], sec);
-  } else if (team.id === "thornhill") {
-    // Thornhill British Works: Deep Metallic Emerald + flowing Acid Chartreuse-Lime & Champagne Gold aero ribbons!
-    poly([[0.64, 0.04], [-1.78, 0.08], [-1.90, -0.18], [0.72, -0.18]], "#0b1210", carbonSpec);
-    line([[2.36, 0.02], [1.35, 0.20], [0.42, 0.34], [-0.46, 0.30], [-1.18, 0.42], [-1.84, 0.64]], acc, 16);
-    line([[2.34, -0.02], [1.35, 0.15], [0.42, 0.28], [-0.46, 0.24], [-1.18, 0.36], [-1.84, 0.58]], hi, 6);
-    // Lower sidepod lime aero edge stripe
-    line([[0.64, 0.04], [-0.55, 0.02], [-1.58, 0.10]], acc, 9);
-    // Rear wing endplate emerald with lime border
-    poly([[-1.70, 0.94], [-2.22, 0.94], [-2.22, 0.36], [-1.70, 0.36]], "#063a28");
-    line([[-1.72, 0.90], [-2.20, 0.90], [-2.20, 0.40]], acc, 9);
-  } else if (team.id === "kurokawa") {
-    // Kurokawa White Bull: Championship Pearl White + Crimson Rising-Sun & sweeping hawk-spear!
-    poly([[0.66, 0.06], [-1.80, 0.08], [-1.92, -0.18], [0.74, -0.18]], "#14171f", carbonSpec);
-    // Crimson sunburst disc on engine cover/shark fin
-    ctx.fillStyle = acc;
-    ctx.beginPath();
-    ctx.arc(sideXL(-1.02), yOff + sideY(0.56), 92, 0, Math.PI * 2);
-    ctx.fill();
-    // Sunburst gold inner accent arc
-    ctx.strokeStyle = hi;
-    ctx.lineWidth = 10;
-    ctx.beginPath();
-    ctx.arc(sideXL(-1.02), yOff + sideY(0.56), 68, -0.7, 1.4);
-    ctx.stroke();
-    // Sweeping crimson speed spear from nose tip across sidepod top
-    poly([[2.36, 0.06], [1.30, 0.26], [0.42, 0.34], [-0.55, 0.26], [-1.62, 0.36], [-1.62, 0.26], [-0.55, 0.18], [0.46, 0.24], [1.34, 0.18], [2.36, 0.00]], acc);
-    // Rear wing endplate matte carbon with crimson diagonal flash
-    poly([[-1.70, 0.94], [-2.22, 0.94], [-2.22, 0.36], [-1.70, 0.36]], "#14171f", carbonSpec);
-    poly([[-1.70, 0.94], [-1.92, 0.94], [-2.22, 0.64], [-2.22, 0.48]], acc);
-  } else if (team.id === "nocturne") {
-    // Nocturne Gold Special (1984 JPS): Stealth Satin-Matte Black + mirror-gloss Metallic Gold Leaf pinstripes!
-    drawMetallicFoilStroke(ctx, sCtx, [[2.36, 0.04], [1.45, 0.22], [0.55, 0.36], [-0.45, 0.40], [-1.52, 0.64], [-1.85, 0.60]].map(([z, y]) => pt(z, y)), 9, "#c4942e", "#fce69c", goldSpec);
-    line([[2.32, 0.00], [1.44, 0.18], [0.54, 0.32], [-0.46, 0.36], [-1.52, 0.59], [-1.84, 0.55]], hi, 3, goldSpec);
-    // Sidepod architectural double gold perimeter rectangle (mirror-gloss metallic foil over satin-matte black!)
-    drawMetallicFoilStroke(ctx, sCtx, [[0.58, 0.30], [-1.24, 0.30], [-1.42, 0.06], [0.60, 0.06], [0.58, 0.30]].map(([z, y]) => pt(z, y)), 8, "#c4942e", "#fce69c", goldSpec);
-    line([[0.52, 0.26], [-1.18, 0.26], [-1.34, 0.10], [0.54, 0.10], [0.52, 0.26]], hi, 2.5, goldSpec);
-    // Front & rear wing endplates framed in double gold leaf
-    drawMetallicFoilStroke(ctx, sCtx, [[2.08, 0.18], [1.56, 0.22], [1.56, -0.06], [2.08, -0.06], [2.08, 0.18]].map(([z, y]) => pt(z, y)), 7, "#c4942e", "#fce69c", goldSpec);
-    drawMetallicFoilStroke(ctx, sCtx, [[-1.72, 0.92], [-2.20, 0.92], [-2.20, 0.40], [-1.72, 0.40], [-1.72, 0.92]].map(([z, y]) => pt(z, y)), 8, "#c4942e", "#fce69c", goldSpec);
-  } else {
-    // Hyperion Brawnworks: Liquid Chrome Silver + sweeping Neon Chartreuse & Jet Black double aero ribbons!
-    poly([[0.66, 0.04], [-1.80, 0.08], [-1.92, -0.18], [0.74, -0.18]], "#10141c", carbonSpec);
-    line([[2.36, 0.02], [1.38, 0.20], [0.46, 0.34], [-0.36, 0.20], [-1.05, 0.34], [-1.82, 0.64]], "#10141c", 24);
-    line([[2.36, 0.02], [1.38, 0.20], [0.46, 0.34], [-0.36, 0.20], [-1.05, 0.34], [-1.82, 0.64]], acc, 14);
-    line([[0.64, 0.06], [-0.55, 0.04], [-1.62, 0.12]], acc, 10);
-    poly([[-1.70, 0.94], [-2.22, 0.94], [-2.22, 0.36], [-1.70, 0.36]], "#10141c");
-    line([[-1.72, 0.90], [-2.20, 0.90]], acc, 12);
-  }
+/** Signs a rescue crew looks for: fire extinguisher and battery switch, on the cowl ahead of the screen. */
+function paintRescueSigns(pen) {
+  pen.disc(0.150, 0.775, 0.0205, "#d81b18", PRINT);
+  pen.disc(0.150, 0.775, 0.0170, "#f4f6fa", PRINT);
+  pen.text("E", 0.150, 0.775, 0.03, 0.020, 0, "#d81b18", { w: 1.5, r: 0, s: 0, t: 0 });
+  pen.fill([[-0.150, 0.800], [-0.174, 0.757], [-0.126, 0.757]], "#1262d6", PRINT);
+  pen.local(-0.150, 0.773, 0, (c) => {
+    path(c, [[0.003, -0.015], [-0.007, 0.002], [0, 0.002], [-0.004, 0.013], [0.007, -0.003], [0.001, -0.003]]);
+    c.fill();
+  }, "#ffffff", PRINT);
 }
 
-/** Paint crisp, NEVER-BACKWARDS side logos, title sponsor, partner decals, gloss vinyl spec masks & FIA stencils on one strip! */
-function paintSideDecals(ctx, sCtx, team, yOff, mirrorX) {
-  const sx = (z) => (mirrorX ? SIDE_W - sideXL(z) : sideXL(z));
-  const sy = (y) => yOff + sideY(y);
-  const acc = hexCss(team.accentHex);
-  const decalSpec = team.id === "nocturne" ? [0.92, 0.12, 1.00, 0.0] : [0.12, 0.12, 1.00, 0.0];
-
-  const sidepodTextCol =
-    team.id === "nocturne" ? acc :
-    team.id === "kronos" || team.id === "kurokawa" || team.id === "hyperion" ? "#10141c" :
-    team.id === "marlin" ? "#0d2240" :
-    "#ffffff";
-
-  const finNumCol =
-    team.id === "nocturne" ? acc :
-    team.id === "hyperion" ? "#10141c" :
-    team.id === "solara" ? "#11141c" :
-    "#ffffff";
-
-  // 1. HERO SIDEPOD TITLE SPONSOR WORDMARK + TEAM EMBLEM (z = +0.24..-0.86, y = +0.19)
-  ctx.save();
-  ctx.translate(sx(-0.22), sy(0.19));
-  ctx.fillStyle = sidepodTextCol;
-  ctx.font = team.id === "nocturne" ? "900 54px Georgia,serif" : "italic 900 62px Arial,sans-serif";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  if (team.id === "valenza" || team.id === "solara" || team.id === "thornhill") {
-    ctx.strokeStyle = "rgba(8,10,14,0.68)";
-    ctx.lineWidth = 5;
-    ctx.strokeText(team.titleSponsor, 0, 0, 390);
+function paintSide(ctx, sCtx, t, dir) {
+  const y0 = dir > 0 ? 0 : STRIP_H;
+  const map = dir > 0
+    ? (z, y) => [((Z_FRONT - z) / LENGTH) * SIDE_W, y0 + ((Y_TOP - y) / HEIGHT) * STRIP_H]
+    : (z, y) => [((z - Z_REAR) / LENGTH) * SIDE_W, y0 + ((Y_TOP - y) / HEIGHT) * STRIP_H];
+  const pen = new Pen(ctx, sCtx, SIDE_W / LENGTH, STRIP_H / HEIGHT, map, dir);
+  pen.unmap = dir > 0
+    ? (px, py) => [Z_FRONT - (px / SIDE_W) * LENGTH, Y_TOP - ((py - y0) / STRIP_H) * HEIGHT]
+    : (px, py) => [Z_REAR + (px / SIDE_W) * LENGTH, Y_TOP - ((py - y0) / STRIP_H) * HEIGHT];
+  const c = colours(t), ink = INKS[t.id], wing = WINGS[t.id], Z = LIVERY_ZONES.side;
+  pen.print = t.finish === "satin" ? PRINT_SATIN : PRINT;
+  for (const g of [ctx, sCtx]) {
+    if (!g) continue;
+    g.save();
+    g.beginPath();
+    g.rect(0, y0, SIDE_W, STRIP_H);
+    g.clip();
   }
-  ctx.fillText(team.titleSponsor, 0, 0, 390);
-  // Subtle subtitle / secondary sponsor line directly below with crisp geometric vector icon
-  const subCol = team.id === "valenza" || team.id === "thornhill" || team.id === "nocturne" ? acc : sidepodTextCol;
-  drawSponsorIcon(ctx, -112, 36, 9, team.number % 3, subCol, sidepodTextCol);
-  ctx.fillStyle = subCol;
-  ctx.font = "800 18px Arial,sans-serif";
-  ctx.fillText(team.secondarySponsor, 8, 36, 260);
-  ctx.restore();
-  fillSpecRect(sCtx, sx(-0.22) - 185, sy(0.19) - 34, 370, 82, ...decalSpec);
+  const rect = (z0, z1, a, b, col, finish = t.coat) => pen.fill([[z0, a], [z1, a], [z1, b], [z0, b]], col, finish);
+  rect(Z_REAR - 0.1, Z_FRONT + 0.1, Y_BOTTOM - 0.1, Y_TOP + 0.1, c.pri);
+  DESIGNS[t.id](pen, true, c, t);
+  pen.fill([[2.55, -0.30], [2.55, -0.12], [0.75, -0.065], [0.40, -0.050], [-2.35, -0.050], [-2.35, -0.30]], "#14161b", CARBON);
+  // Plates of both wings and the mirror housings stand clear of the body in this view.
+  rect(-1.665, Z_REAR - 0.1, 0.275, Y_TOP + 0.1, c[wing.rearPlate]);
+  rect(1.55, 2.30, 0.26, 0.66, c[wing.frontPlate]);
+  rect(0.60, 0.76, 0.435, 0.53, c[wing.mirror]);
 
-  // Emblem ahead of sidepod title wordmark
-  drawTeamEmblem(ctx, team, sx(0.32), sy(0.20), 28);
-  fillSpecRect(sCtx, sx(0.32) - 30, sy(0.20) - 30, 60, 60, ...decalSpec);
-
-  // 2. ENGINE COVER / SHARK FIN BOLD RACING NUMERAL + WING SPONSOR (z = -0.98, y = +0.57)
-  ctx.save();
-  ctx.translate(sx(-0.98), sy(0.57));
-  ctx.fillStyle = finNumCol;
-  ctx.font = team.id === "nocturne" ? "900 84px Georgia,serif" : "italic 900 90px Arial,sans-serif";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  if (team.id === "kronos" || team.id === "kurokawa" || team.id === "marlin") {
-    ctx.strokeStyle = "#10141c";
-    ctx.lineWidth = 7;
-    ctx.strokeText(String(team.number), 0, 0);
-  }
-  ctx.fillText(String(team.number), 0, 0);
-  ctx.restore();
-  fillSpecRect(sCtx, sx(-0.98) - 62, sy(0.57) - 46, 124, 92, ...decalSpec);
-
-  // 3. COCKPIT SHOULDER DRIVER CODE & PARTNER MARK (z = +0.28, y = +0.36)
-  ctx.save();
-  ctx.translate(sx(0.28), sy(0.36));
-  ctx.fillStyle = team.id === "nocturne" ? acc : (team.id === "solara" || team.id === "valenza" || team.id === "thornhill" ? "#ffffff" : "#10141c");
-  drawSponsorIcon(ctx, -64, 0, 7, (team.number + 1) % 3, acc, ctx.fillStyle);
-  ctx.font = "900 18px Arial,sans-serif";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(team.partners[1], 10, 0, 130);
-  ctx.restore();
-
-  // 4. NOSE FLANK STACKED TECHNICAL PARTNER DECALS (z = +1.18..+1.65, y = +0.16)
-  ctx.save();
-  ctx.translate(sx(1.24), sy(0.18));
-  const noseFlankCol = team.id === "nocturne" ? acc : (team.id === "solara" || team.id === "valenza" || team.id === "thornhill" ? "#ffffff" : "#10141c");
-  drawSponsorIcon(ctx, -68, -14, 7, (team.number + 2) % 3, acc, noseFlankCol);
-  ctx.fillStyle = noseFlankCol;
-  ctx.font = "900 20px Arial,sans-serif";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(team.partners[2], 6, -14, 136);
-  ctx.font = "800 17px Arial,sans-serif";
-  ctx.fillText(team.partners[3], 0, 12, 150);
-  ctx.restore();
-  fillSpecRect(sCtx, sx(1.24) - 78, sy(0.18) - 28, 156, 54, ...decalSpec);
-
-  // 5. FRONT WING ENDPLATE PARTNER BADGE (z = +1.82, y = +0.06)
-  ctx.save();
-  ctx.translate(sx(1.82), sy(0.06));
-  ctx.fillStyle = team.id === "nocturne" ? acc : "#ffffff";
-  ctx.font = "900 20px Arial,sans-serif";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(team.partners[0], 0, 0, 118);
-  ctx.restore();
-  fillSpecRect(sCtx, sx(1.82) - 58, sy(0.06) - 16, 116, 32, ...decalSpec);
-
-  // 6. REAR WING ENDPLATE RACING NUMBER & PARTNER LOGO (z = -1.94, y = +0.62)
-  ctx.save();
-  ctx.translate(sx(-1.94), sy(0.62));
-  ctx.fillStyle = team.id === "nocturne" ? acc : (team.id === "marlin" ? "#0d2240" : (team.id === "hyperion" ? acc : "#ffffff"));
-  ctx.font = team.id === "nocturne" ? "900 58px Georgia,serif" : "italic 900 64px Arial,sans-serif";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(String(team.number), 0, -14);
-  ctx.font = "900 20px Arial,sans-serif";
-  ctx.fillText(team.wingSponsor, 0, 36, 148);
-  ctx.restore();
-  fillSpecRect(sCtx, sx(-1.94) - 76, sy(0.62) - 48, 152, 98, ...decalSpec);
-
-  // 7. FIA Technical Micro-Stencils: driver nationality flag + nameplate, barcode, E fire & N/lift arrow
-  drawFiaMicroStencilsSide(ctx, sCtx, team, sx, sy, mirrorX);
+  const tilt = (z) => Math.atan(z.tilt * ((STRIP_H / HEIGHT) / (SIDE_W / LENGTH))) * dir;
+  const L = LETTERING[t.id], N = NUMERALS[t.id], num = String(t.number);
+  pen.text(t.titleSponsor, Z.title.z, Z.title.y, Z.title.len, Z.title.cap, tilt(Z.title), c[ink.body], L);
+  pen.text(num, Z.number.z, Z.number.y, Z.number.len, Z.number.cap, 0, c[ink.number], N);
+  pen.text(t.driverShort, Z.driver.z, Z.driver.y, Z.driver.len, Z.driver.cap, tilt(Z.driver), c[ink.body], PLAIN);
+  drawPartner(pen, t.secondarySponsor, Z.second, Z.second.z, Z.second.y, tilt(Z.second), c[ink.body]);
+  drawCrest(pen, t, Z.crest.z, Z.crest.y, Z.crest.cap / 2, 0, c[ink.body], c[CREST_INK[t.id] ?? ink.number], c[ink.body]);
+  drawPartner(pen, t.partners[3], Z.nose, Z.nose.z, Z.nose.y, tilt(Z.nose), c[ink.body]);
+  if (ink.fin) drawPartner(pen, t.partners[1], Z.fin, Z.fin.z, Z.fin.y, tilt(Z.fin), c[ink.fin]);
+  const plateInk = (ground, wanted) => (Math.abs(luma(c[wanted]) - luma(c[ground])) > 60 ? c[wanted] : luma(c[ground]) > 120 ? c.sec : c.hi);
+  drawPartner(pen, t.partners[0], Z.frontPlate, Z.frontPlate.z, Z.frontPlate.y, tilt(Z.frontPlate), plateInk(wing.frontPlate, ink.plate));
+  pen.text(num, Z.rearNumber.z, Z.rearNumber.y, Z.rearNumber.len, Z.rearNumber.cap, 0, plateInk(wing.rearPlate, ink.rear), N);
+  drawPartner(pen, t.wingSponsor, Z.rearPlate, Z.rearPlate.z, Z.rearPlate.y, 0, plateInk(wing.rearPlate, ink.plate));
+  drawSafetyMark(pen, Z.safety, Z.safety.z, Z.safety.y, plateInk(wing.rearPlate, ink.plate));
+  for (const g of [ctx, sCtx]) g?.restore();
 }
 
-/** Paint a bespoke team-matched driver helmet shell lacquer texture (`768×384`). */
-function createTeamHelmetTexture(team) {
+/** Helmet: the team's crest shape at the crown, a broad band and the number at both ears. */
+function createTeamHelmetTexture(t) {
   const res = makeCanvas(768, 384);
   if (!res) return null;
   const { cv, ctx } = res;
-  const pri = hexCss(team.helmetHex);
-  const acc = hexCss(team.accentHex);
-  const sec = hexCss(team.secondaryHex);
-  const hi = hexCss(team.highlightHex);
-
-  ctx.fillStyle = pri;
+  const c = colours({ ...t, primaryHex: t.helmetHex });
+  ctx.fillStyle = c.pri;
   ctx.fillRect(0, 0, 768, 384);
-  for (const [y, w, col] of [
-    [26, 56, sec],
-    [90, 10, acc],
-    [126, 26, hi],
-    [196, 18, sec],
-    [266, 9, acc],
-    [300, 30, acc],
-    [332, 14, sec],
-    [362, 22, "#11151d"],
-  ]) {
+  ctx.fillStyle = c.sec;
+  ctx.fillRect(0, 316, 768, 68);
+  const band = (y, w, col, amp) => {
     ctx.beginPath();
-    for (let x = 0; x <= 768; x += 6) ctx.lineTo(x, y + 22 * Math.sin((x * Math.PI) / 192));
+    for (let x = 0; x <= 768; x += 6) ctx.lineTo(x, y + amp * Math.cos((x * Math.PI) / 192));
     ctx.strokeStyle = col;
     ctx.lineWidth = w;
     ctx.stroke();
-  }
-  ctx.fillStyle = team.id === "nocturne" || team.id === "valenza" || team.id === "thornhill" ? "#ffffff" : "#12161e";
-  ctx.font = "italic 900 38px Arial,sans-serif";
-  ctx.textAlign = "center";
-  for (const x of [192, 576]) ctx.fillText(String(team.number), x, 250);
-
+  };
+  band(118, 60, c.acc, 26);
+  band(160, 8, c.sec, 26);
+  band(304, 12, c.acc, 0);
+  const pen = new Pen(ctx, null, 1, 1, (x, y) => [x, y], 1);
+  const ink = luma(c.pri) > 130 ? c.sec : c.hi;
+  for (const x of [192, 576]) pen.text(String(t.number), x, 236, 90, 44, 0, ink, NUMERALS[t.id]);
   const tex = new THREE.CanvasTexture(cv);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 6;
@@ -1400,78 +1207,124 @@ function createTeamHelmetTexture(team) {
 const _teamTexCache = new Map();
 let _fallbackNeutralSpecTex = null;
 
-/** 1×1 neutral linear spec fallback texture so the single shared shader never binds null samplers. */
+/** One plain finish pixel, so the shared paint program always has something to read. */
 export function getNeutralLiveryFallbackTexture() {
   if (_fallbackNeutralSpecTex) return _fallbackNeutralSpecTex;
-  const data = new Uint8Array([61, 41, 255, 0]); // metal=0.24, rough=0.16, clearcoat=1.0, carbonMask=0
-  const tex = new THREE.DataTexture(data, 1, 1);
+  const tex = new THREE.DataTexture(new Uint8Array([61, 41, 255, 255]), 1, 1);
   tex.colorSpace = THREE.NoColorSpace;
   tex.needsUpdate = true;
   _fallbackNeutralSpecTex = tex;
   return tex;
 }
 
-/**
- * Return cached high-res Top + Dual-Strip Side albedo, PBR spec, and helmet textures
- * for any of the 8 fictional teams. Safe in Node/Vitest (returns null textures cleanly).
- */
+/** The pictures of a team, painted once. Without a canvas (tests, tools) all of them are null. */
 export function getTeamLiveryTextures(teamInput) {
-  const team = resolveTeamLivery(teamInput);
-  if (_teamTexCache.has(team.id)) return _teamTexCache.get(team.id);
+  const t = resolveTeamLivery(teamInput);
+  if (_teamTexCache.has(t.id)) return _teamTexCache.get(t.id);
 
-  const topRes = makeCanvas(TOP_W, TOP_H);
-  const sideRes = makeCanvas(SIDE_W, SIDE_H);
-  const topSpecRes = makeCanvas(TOP_W / 2, TOP_H / 2);
-  const sideSpecRes = makeCanvas(SIDE_W / 2, SIDE_H / 2);
-
-  if (!topRes || !sideRes || !topSpecRes || !sideSpecRes) {
-    const empty = { team, topMap: null, sideMap: null, topSpecMap: null, sideSpecMap: null, helmetMap: null };
-    _teamTexCache.set(team.id, empty);
+  const k = LOW_PICTURES ? 0.5 : 1, sheet = (w, h, scale) => { const c = makeCanvas(w * scale, h * scale); c?.ctx.scale(scale, scale); return c; };
+  const top = sheet(TOP_W, TOP_H, k), side = sheet(SIDE_W, SIDE_H, k);
+  const topFinish = sheet(TOP_W, TOP_H, k / 2), sideFinish = sheet(SIDE_W, SIDE_H, k / 2);
+  if (!top || !side || !topFinish || !sideFinish) {
+    const empty = { team: t, topMap: null, sideMap: null, topSpecMap: null, sideSpecMap: null, helmetMap: null };
+    _teamTexCache.set(t.id, empty);
     return empty;
   }
+  paintTop(top.ctx, topFinish.ctx, t);
+  paintSide(side.ctx, sideFinish.ctx, t, 1);
+  paintSide(side.ctx, sideFinish.ctx, t, -1);
 
-  // 1. Top Plan View (albedo + spec)
-  paintTopLivery(topRes.ctx, topSpecRes.ctx, team);
-
-  // 2. Dual-Strip Side View:
-  //    Upper half (0..512) = Left Flank (+X, nose left, tail right)
-  paintSideBackground(sideRes.ctx, sideSpecRes.ctx, team, 0);
-  paintSideDecals(sideRes.ctx, sideSpecRes.ctx, team, 0, false);
-
-  //    Lower half (512..1024) = Right Flank (-X, tail left, nose right -> graphics mirrored, text NEVER backwards!)
-  sideRes.ctx.save();
-  sideRes.ctx.translate(SIDE_W, 512);
-  sideRes.ctx.scale(-1, 1);
-  paintSideBackground(sideRes.ctx, null, team, 0);
-  sideRes.ctx.restore();
-
-  const sideSpecW = SIDE_W / 2;
-  const sideSpecHalfH = SIDE_H / 4;
-  sideSpecRes.ctx.save();
-  sideSpecRes.ctx.translate(sideSpecW, sideSpecHalfH);
-  sideSpecRes.ctx.scale(-1, 1);
-  sideSpecRes.ctx.drawImage(sideSpecRes.cv, 0, 0, sideSpecW, sideSpecHalfH, 0, 0, sideSpecW, sideSpecHalfH);
-  sideSpecRes.ctx.restore();
-
-  paintSideDecals(sideRes.ctx, sideSpecRes.ctx, team, 512, true);
-
-  const mkTex = (cv, srgb) => {
-    const t = new THREE.CanvasTexture(cv);
-    t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-    t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
-    t.anisotropy = 8;
-    t.needsUpdate = true;
-    return t;
+  const texture = (cv, colour) => {
+    const x = new THREE.CanvasTexture(cv);
+    x.colorSpace = colour ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    x.wrapS = x.wrapT = THREE.ClampToEdgeWrapping;
+    x.anisotropy = 8;
+    return x;
   };
-
   const pack = {
-    team,
-    topMap: mkTex(topRes.cv, true),
-    sideMap: mkTex(sideRes.cv, true),
-    topSpecMap: mkTex(topSpecRes.cv, false),
-    sideSpecMap: mkTex(sideSpecRes.cv, false),
-    helmetMap: createTeamHelmetTexture(team),
+    team: t,
+    topMap: texture(top.cv, true),
+    sideMap: texture(side.cv, true),
+    topSpecMap: texture(topFinish.cv, false),
+    sideSpecMap: texture(sideFinish.cv, false),
+    helmetMap: createTeamHelmetTexture(t),
   };
-  _teamTexCache.set(team.id, pack);
+  _teamTexCache.set(t.id, pack);
   return pack;
 }
+
+const FINE = 1.5; // 3072 x 1536, under 2 mm a pixel
+const TILE_W = 768, TILE_H = 384;
+
+/**
+ * A larger side picture for the player's own car. It is painted and handed to the
+ * graphics card in 16 small tiles, one per call of `step`, so no frame has to wait for it.
+ */
+export class FineSideMap {
+  constructor() {
+    this.texture = null;
+    this.team = null;
+    this.next = 0;
+    this.tile = null;
+  }
+
+  /** Begin again for a team. Returns false where the pictures cannot be made. */
+  start(teamInput, renderer) {
+    const t = resolveTeamLivery(teamInput);
+    this.team = t;
+    this.next = 0;
+    const size = renderer?.capabilities?.maxTextureSize ?? 0;
+    if (size < SIDE_W * FINE || typeof renderer.copyTextureToTexture !== "function") return false;
+    if (!this.tile) {
+      const res = makeCanvas(TILE_W, TILE_H, { willReadFrequently: true });
+      if (!res) return false;
+      const src = new THREE.CanvasTexture(res.cv);
+      src.colorSpace = THREE.SRGBColorSpace;
+      src.generateMipmaps = false;
+      src.minFilter = THREE.LinearFilter;
+      this.tile = { ...res, src };
+    }
+    if (!this.texture) {
+      const x = new THREE.DataTexture(null, SIDE_W * FINE, SIDE_H * FINE);
+      x.colorSpace = THREE.SRGBColorSpace;
+      x.wrapS = x.wrapT = THREE.ClampToEdgeWrapping;
+      x.magFilter = THREE.LinearFilter;
+      x.minFilter = THREE.LinearMipmapLinearFilter;
+      x.generateMipmaps = true;
+      x.flipY = true;
+      x.anisotropy = 8;
+      x.source.dataReady = false; // room on the card only, the tiles bring the picture
+      x.needsUpdate = true;
+      renderer.initTexture(x);
+      this.texture = x;
+    }
+    return true;
+  }
+
+  get done() {
+    return this.next >= 16;
+  }
+
+  /** Paint one tile. True when the last one is on the card. */
+  step(renderer) {
+    if (this.done || !this.texture) return this.done;
+    const cols = (SIDE_W * FINE) / TILE_W, rows = (SIDE_H * FINE) / TILE_H;
+    const i = this.next % cols, j = Math.floor(this.next / cols);
+    const { ctx, src } = this.tile;
+    ctx.setTransform(FINE, 0, 0, FINE, -i * TILE_W, -j * TILE_H);
+    paintSide(ctx, null, this.team, j < rows / 2 ? 1 : -1);
+    this.next++;
+    this.texture.generateMipmaps = this.done;
+    // Rows of the picture run downwards, rows of the texture upwards.
+    renderer.copyTextureToTexture(src, this.texture, null, _tileAt.set(i * TILE_W, (rows - 1 - j) * TILE_H));
+    return this.done;
+  }
+
+  dispose() {
+    this.texture?.dispose();
+    this.tile?.src.dispose();
+    this.texture = this.tile = null;
+    this.next = 0;
+  }
+}
+const _tileAt = new THREE.Vector2();

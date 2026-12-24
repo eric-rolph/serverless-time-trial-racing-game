@@ -16,7 +16,9 @@
 // never both in the same tick. The bits are written into the LOGGED tick
 // records — the log IS the input, so replays stay bit-honest. On a wasm
 // without the ABI 1.4 sim_rpm/sim_gear exports the flags stay 0 (identical
-// behavior to the pre-drivetrain tool).
+// behavior to the pre-drivetrain tool). Keep --target-speed at or below 22: the
+// controller follows the centerline without a braking plan. For a quick clean
+// lap use tools/track_gate.mjs.
 
 import { readFileSync, writeFileSync } from "node:fs";
 
@@ -184,6 +186,7 @@ for (let t = 0; t < MAX_TICKS; t++) {
   status = sim.sim_step(steer, throttle, brake, flags) >>> 0;
   if (status & 0x80000000) throw new Error(`sim error at tick ${t}`);
   if (status & 0x8) throw new Error(`lap invalid at tick ${t} (corner cut)`);
+  if (status & 0x10) throw new Error(`lap not counted at tick ${t} (track limits)`);
   if (status & 0x2) break;
   if (t % 4000 === 0 && t > 0) {
     console.log(

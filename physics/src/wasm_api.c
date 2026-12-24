@@ -51,7 +51,7 @@ uint32_t sim_replay( sim_ptr_t log_ptr, uint32_t tick_count )
 		{
 			return status;
 		}
-		sticky |= status & ( SIM_STATUS_LAP_COMPLETE | SIM_STATUS_LAP_INVALID );
+		sticky |= status & ( SIM_STATUS_LAP_COMPLETE | SIM_STATUS_LAP_INVALID | SIM_STATUS_LIMITS );
 	}
 
 	return status | sticky;

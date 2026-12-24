@@ -9,7 +9,8 @@
 import { BEHAVIOR_DOMAIN_TAG, b64decode, hex64, ticksToMs, type LapLog } from "./protocol";
 import { verifyTaggedSignature } from "./verify";
 
-export type InputMode = "analog" | "gamepad" | "keyboard" | "mixed";
+export type InputMode = "analog" | "gamepad" | "keyboard" | "mixed" | "touch";
+export type AssistLevel = "easy" | "normal" | "pro";
 
 export interface RuntimeBehaviorV1 {
   v: 1;
@@ -38,6 +39,8 @@ export interface RuntimeBehaviorV1 {
   keyDwellCv: number;
   subHumanTapCount: number;
   rawSteerChanges: number;
+  /** Which driving aids were on. Shown beside the lap, never used to rank or refuse it. */
+  assist?: AssistLevel;
 }
 
 export interface BehaviorVerdict {
@@ -47,7 +50,8 @@ export interface BehaviorVerdict {
   flags: string[];
 }
 
-const VALID_MODES = new Set<InputMode>(["analog", "gamepad", "keyboard", "mixed"]);
+const VALID_MODES = new Set<InputMode>(["analog", "gamepad", "keyboard", "mixed", "touch"]);
+const ASSIST_LEVELS = new Set<AssistLevel>(["easy", "normal", "pro"]);
 const encoder = new TextEncoder();
 
 function isFiniteNonNeg(n: unknown): n is number {
@@ -80,6 +84,8 @@ function parseBehaviorPayload(rawJson: string): RuntimeBehaviorV1 | null {
   if (obj.sectorWallMs.length > 16 || obj.sectorWallMs.length !== obj.sectorSimMs.length) return null;
   if (!obj.sectorWallMs.every(isFiniteNonNeg) || !obj.sectorSimMs.every(isFiniteNonNeg)) return null;
   if (obj.sessionId !== undefined && typeof obj.sessionId !== "string") return null;
+  // A label this version does not know must not cost anyone a lap
+  if (!ASSIST_LEVELS.has(obj.assist as AssistLevel)) delete obj.assist;
 
   return obj as unknown as RuntimeBehaviorV1;
 }
@@ -171,6 +177,8 @@ export async function verifyAndAnalyzeBehavior(
       if (b.rawInputEvents < minEvents) telemetryMismatch = true;
     } else if (b.inputMode === "analog") {
       if (b.uniquePadTimestamps < 10 && b.rawSteerChanges < 10) telemetryMismatch = true;
+    } else if (b.inputMode === "touch") {
+      if (b.rawSteerChanges < 10 && b.rawInputEvents < 4) telemetryMismatch = true;
     } else if (b.inputMode === "gamepad" || b.inputMode === "mixed") {
       if (b.uniquePadTimestamps < 10 && b.rawSteerChanges < 10 && b.rawInputEvents < 4) {
         telemetryMismatch = true;

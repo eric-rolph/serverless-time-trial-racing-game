@@ -1,107 +1,66 @@
-# Project Apex — Visual Direction (binding spec)
+# Look of the game
 
-Source: "Project Apex - Visual Direction" design doc (user-provided, 2026-07).
-Theme: **Grand Prix** — move the game from "reads as a prototype" (one
-directional light, two-sided lambert, flat 0.28 ambient over three solid
-colors) to a broadcast-grade F1 look. Primary target is the **web three.js
-client** (`worker/public/`) since that is what people play; the native wgpu
-client (`client/`) mirrors it where feasible. **None of this changes the TRK1
-track format or the physics kernel** — it all hangs off geometry already built.
+The rules for picture, type and color. They bind the browser game in
+`worker/public/`. The native client follows where it can. Nothing here changes the
+track format or the physics.
 
-This supersedes the ad-hoc palette of the earlier Tufte HUD pass: it KEEPS
-"kill the box" (unboxed layered HUD) but re-skins to the Apex system below.
-Gold `#ffd479` is retired as the accent — the accent is now electric cyan.
+## Type
 
-## Design tokens
+| Font | Use |
+| --- | --- |
+| Barlow | Headlines, speed and gear, in bold italics |
+| Titillium Web | Texts, labels and buttons |
+| JetBrains Mono | Times and other numbers that change, so that digits do not jump |
 
-### Type
-- **Titillium Web** — display / UI / labels (the motorsport face). Weights 400,
-  600, 700. Vendor as woff2 in `worker/public/vendor/fonts/` + `@font-face`
-  (no external CDN — self-contained).
-- **JetBrains Mono** — all timing & numeric telemetry (monospace so digits
-  never jitter; replaces the generic `tabular-nums`).
+The fonts lie in `worker/public/vendor/fonts/`. The game loads nothing from other
+sites.
 
-### Color
-| token | hex | use |
-|---|---|---|
-| ink | `#eef2f6` | primary text |
-| ink-dim | `#c8cfd6` | secondary text |
-| muted | `#98a2ae` | labels |
-| faint | `#5c6570` | chrome, rank numerals |
-| **accent (electric cyan)** | `#22e0d0` | THE Apex accent — car livery accent, active UI, sun-catch highlights |
-| heritage red | `#ff3b2e` | car body, warnings (also `#e4231c`, `#d63a2f`) |
-| **delta — fastest (session best)** | `#b57bff` purple | timing-tower convention |
-| **delta — personal best** | `#37d67a` green | |
-| **delta — off-pace** | `#ffcb2b` yellow | |
-| sky-blue | `#7fd3ff` | cool light |
-| bg deep | `#0e1116` / `#08090b` / `#05060a` | panels, deep sky |
+## Color
 
-Timing-tower discipline: **purple = overall/session fastest, green = your PB,
-yellow = off-pace.** This replaces the old plain green/red delta.
+| Token | Hex | Use |
+| --- | --- | --- |
+| ink | `#eef2f6` | Text |
+| ink-dim | `#c8cfd6` | Secondary text |
+| muted | `#98a2ae` | Labels |
+| faint | `#5c6570` | Lines and place numbers |
+| accent | `#22e0d0` | Active buttons and the player's own things |
+| red | `#ff3b2e` | Warnings |
+| purple | `#b57bff` | Fastest of all |
+| green | `#37d67a` | Faster than your best |
+| yellow | `#ffcb2b` | Slower |
 
-## Sections (each a workstream)
+The three timing colors mean the same everywhere and are used for nothing else.
 
-### 1. Sky, sun & weather
-Gradient **dome sky + a real sun disc** replaces the flat clear color. A single
-directional key light rotates with the sun and drives shadow direction, color
-temperature, and fog together. **Five reference conditions** (a slider, default
-Golden Hour): **Golden Hour · Midday · Overcast · Wet · Night.** Night rig =
-point lights, emissive trackside ads, car headlights, heavy bloom. (Replaces
-the current dawn/day/dusk/night keyframes.)
+## Words
 
-### 2. Read the road
-The single grey ribbon becomes a **story of grip** — decals + thin edge-strips
-hung off the existing centerline, **no new track format**: rubbered-in racing
-line (have a basic version), grip/dust variation off-line, painted edge strips,
-kerb decals, start-line and marshal markings.
+Short sentences in plain English, sentence case, no abbreviations a newcomer has to
+look up. No text under 12 pixels on a computer. A message says what happened and
+what the player can do.
 
-### 3. Build the world
-Empty grey terrain → **layered run-off**, read from the white line outward:
-white line → kerb → run-off (grass / gravel materials) → **Armco / tire
-barriers** → **grandstand + crowd**. All **instanced geometry** placed along the
-track edge (extends the existing ambience system). "Uniform grey mesh →
-grass/gravel/run-off materials + instanced props."
+## The display while driving
 
-### 4. Kill the box (the car)
-The red cuboid becomes a **proper open-wheeler with a real livery**: keep the
-heritage red, add an **electric-cyan accent**, **carbon-fibre structure**,
-**sponsor blocks**, and **PBR materials** (metallic-roughness) that catch the
-sun. (The mesh is already an open-wheeler; this is materials + livery + PBR.)
+- The road stays free. Lap time and rivals are on the left, the map below them, speed
+  and tires on the right, and only warnings and the gap appear in the middle.
+- The display grows with the window and has its own size setting. On very wide screens
+  it stays in the middle part.
+- A number is written only when it changes.
 
-### 5. Pick your seat (cameras)
-Each view reframes the same target look. **Chase (default) · Cockpit · Bumper ·
-TV cam.** Cockpit and bumper sell speed and scale; the TV cam is for replays and
-the leaderboard. (Currently: chase + hood. Add cockpit, bumper, TV; cycle on C.)
+## Light and world
 
-### 6. Read the lap (HUD)
-"A time-trial lives on the delta." Broadcast-grade Titillium + JetBrains Mono,
-timing-tower colors (purple/green/yellow), just enough telemetry to feel the
-car. Keeps the unboxed "kill the box" layout; re-skins type/color and makes the
-delta a proper timing-tower readout.
+- One sun drives sky, shadows, reflections and haze. The conditions are golden hour,
+  midday, hazy, overcast, rain and night.
+- Worn tarmac, painted lines, kerbs, run-off, barriers and stands follow the track
+  file. Every solid object looks like what it is, and every wreck can be read from
+  the traces it left.
+- Teams, drivers, sponsors and circuits are invented.
+- People are drawn seriously. An accident is never a joke, and no wounds are shown.
 
-## Roadmap (sequenced by visual return — from the doc)
-- **P0 · Foundation (BIGGEST WIN)** — rewrite the lighting core; the whole
-  scene lifts at once:
-  - PBR shading (metallic-roughness, normal maps) — replace the 0.28 lambert
-    (web: `MeshStandardMaterial` + an env/hemisphere for reflections;
-    native: `shader.wgsl`).
-  - **Sky pass** — gradient dome + sun disc replaces the clear color.
-  - **Shadows** — cascaded/directional shadow maps off the existing dir light.
-- **P1** — SSAO (contact shading on cockpit, wheels, barriers).
-- **P2** — world instancing: grass/gravel/run-off materials + instanced props
-  (barriers, stands, gantry, run-off).
-- **P3** — car livery + PBR car materials; camera seats; HUD reskin; night rig
-  with bloom.
+## Speed
 
-## Implementation notes / constraints
-- **Web-first** (`worker/public/`, three.js r0.170, vendored — no CDN at
-  runtime). Self-contained: vendor fonts as woff2; sky/PBR/shadows/bloom via
-  three.js core + a minimal postprocessing pass (vendor `EffectComposer`/
-  `UnrealBloomPass`/`SSAOPass` from three examples, inlined) — keep it cheap
-  (uncapped-fps target; guard on perf).
-- Performance budget: this runs every frame alongside the 400 Hz sim; shadows
-  and bloom must stay within frame. Prefer a single shadow-casting dir light,
-  low-res cascade, half-res bloom. SSAO is P1 / optional-quality.
-- Determinism/replay/physics: **untouched**. Pure presentation.
-- Keep intact: `window.__sttr` hook, ghost car, FFB, calibration/HID panel,
-  replay ▶ flow, minimap, damage HUD (from the SOFTBODY wave), tire glyph.
+- 60 frames a second on a GTX 1080 with an old quad-core.
+- Everything a drive can need is prepared while loading. No shader is compiled after
+  the start screen appears.
+- Repeated things are drawn as instances. Nothing is allocated in every frame that
+  could be used again.
+- On lower steps of picture detail the world gets simpler. Kerbs, braking boards, other
+  cars and everything the car can touch stay.

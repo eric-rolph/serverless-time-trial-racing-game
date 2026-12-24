@@ -1,0 +1,80 @@
+import { describe, expect, it } from "vitest";
+import { cycleHz, EngineVoice } from "../public/js/engine-voice.js";
+
+const SR = 48000, db = (p) => 10 * Math.log10(p + 1e-15);
+const power = (x, from = 0, to = x.length) => { let s = 0; for (let i = from; i < to; i++) s += x[i] * x[i]; return s / (to - from); };
+/** `at(t)` gives {rpm, load, ...the other parameters}; returns tailpipe, airbox and small parts. */
+function run(seconds, at, { sr = SR, block = 128, engine = new EngineVoice(sr) } = {}) {
+  const n = Math.round(seconds * sr), out = [0, 1, 2].map(() => new Float32Array(n));
+  for (let i = 0; i < n; i += block) {
+    const m = Math.min(block, n - i), { rpm, load, ...rest } = at(i / sr);
+    engine.render(out[0].subarray(i, i + m), out[1].subarray(i, i + m), [rpm], [load], Object.fromEntries(Object.entries(rest).map(([k, v]) => [k, [v]])), out[2].subarray(i, i + m));
+  }
+  return out;
+}
+/** How much of the sound lies within `wide` Hz of `hz`. */
+function near(x, hz, wide = 5) {
+  let best = 0;
+  for (let f = hz - wide; f <= hz + wide; f += 0.5) {
+    let a = 0, b = 0;
+    for (let i = 0; i < x.length; i++) { const w = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / x.length), p = (2 * Math.PI * f * i) / SR; a += w * x[i] * Math.cos(p); b += w * x[i] * Math.sin(p); }
+    best = Math.max(best, a * a + b * b);
+  }
+  return best;
+}
+
+describe("the engine as it is heard", () => {
+  const driving = { gear: 4, speed: 50 };
+
+  it("does not depend on the size of the blocks and is as loud at every rate of the sound card", () => {
+    const at = () => ({ rpm: 6100, load: 0.9, ...driving }), a = run(0.4, at), b = run(0.4, at, { block: 32 });
+    for (let c = 0; c < 3; c++) expect(a[c]).toEqual(b[c]);
+    const levels = [32000, 44100, 48000, 96000].map((sr) => db(power(run(1.5, at, { sr })[0], sr / 2)));
+    expect(Math.max(...levels) - Math.min(...levels)).toBeLessThan(1.5);
+  });
+
+  it("turns as fast as the game says, and faster for somebody it drives towards", () => {
+    for (const [rpm, doppler] of [[2000, 1], [5000, 1], [7300, 1], [5000, 1.2]]) {
+      const engine = new EngineVoice(SR);
+      let turns = 0, last = 0;
+      const n = 128, p = new Float32Array(n), q = new Float32Array(n);
+      for (let i = 0; i < SR * 2; i += n) { engine.render(p, q, [rpm], [1], { pitchFactor: [doppler] }); if (engine.crankDeg < last) turns++; last = engine.crankDeg; }
+      expect(turns / 2 / (cycleHz(rpm) * doppler)).toBeGreaterThan(0.97);
+      expect(turns / 2 / (cycleHz(rpm) * doppler)).toBeLessThan(1.03);
+    }
+  });
+
+  it("is an engine and no horn: rough between its notes, and never twice the same", () => {
+    const x = run(2.5, () => ({ rpm: 5000, load: 1, ...driving }))[0].subarray(SR / 2), f = cycleHz(5000) * 3;
+    const cycle = Math.round(SR / cycleHz(5000));
+    let ab = 0, aa = 0;
+    for (let i = 0; i + 40 * cycle < x.length; i++) { ab += x[i] * x[i + 40 * cycle]; aa += x[i] * x[i]; }
+    expect(ab / aa).toBeLessThan(0.78); // a siren gives 1, the engine before this one 0.8
+    expect(db(near(x, f) / near(x, f * 2))).toBeGreaterThan(-15); // the uneven beat of a 90 degree V6
+  });
+
+  it("roars under load and burbles without", () => {
+    for (const rpm of [3500, 5500, 7200]) {
+      const on = power(run(1.5, () => ({ rpm, load: 1, ...driving }))[0], SR / 2), off = power(run(1.5, () => ({ rpm, load: 0, ...driving }))[0], SR / 2);
+      expect(db(on / off)).toBeGreaterThan(6);
+      expect(db(on / off)).toBeLessThan(22);
+    }
+  });
+
+  it("cuts its spark at the limiter, in the pit lane and for a moment in an upshift, and nowhere else", () => {
+    const quietest = (o) => { let least = Infinity; for (let i = SR / 2; i + 480 < o.length; i += 480) least = Math.min(least, power(o, i, i + 480)); return db(least / power(o, SR / 2)); };
+    const steady = quietest(run(1.5, () => ({ rpm: 7300, load: 1, ...driving }))[0]);
+    expect(quietest(run(1.5, () => ({ rpm: 7560, load: 1, ...driving }))[0])).toBeLessThan(steady - 5);
+    expect(quietest(run(1.5, () => ({ rpm: 4000, load: 0.5, pitLimiter: 1, gear: 2, speed: 20 }))[0])).toBeLessThan(steady - 5);
+    const shift = run(1.2, (t) => ({ rpm: t < 0.8 ? 7300 : 6000, load: 1, gear: t < 0.8 ? 3 : 4, speed: 50, upshift: t >= 0.8 && t < 0.85 ? 1 : 0 }))[0];
+    const before = power(shift, 0.7 * SR, 0.79 * SR);
+    expect(db(power(shift, 0.812 * SR, 0.828 * SR) / before)).toBeLessThan(-6);
+    expect(db(power(shift, 0.9 * SR, 1.1 * SR) / before)).toBeGreaterThan(-6);
+  });
+
+  it("stays finite and within bounds whatever it is told, and rests at zero on average", () => {
+    const wild = [[NaN, NaN], [Infinity, -4], [-900, 7], [11500, 1], [600, 0]];
+    const o = run(1, (t) => { const [rpm, load] = wild[Math.floor(t * 40) % wild.length]; return { rpm, load, gear: NaN, speed: 1e9, shiftBlip: 5, brake: -3, pitchFactor: t > 0.5 ? 0 : 9, wheelSpin: 1, drivetrainLash: 1, engineBrake: 1, upshift: t * 10 % 1 }; });
+    for (const x of o) { let mean = 0; for (const v of x) { if (!(Math.abs(v) < 1.6)) throw new Error(`out of bounds: ${v}`); mean += v; } expect(Math.abs(mean / x.length)).toBeLessThan(0.02); }
+  });
+});

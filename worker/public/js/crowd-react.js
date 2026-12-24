@@ -179,12 +179,14 @@ export function gradeCrash(hit, normal, sev, kind, byPlayer, out, info = null) {
 
 /**
  * Chance that a crash starts a fire: fuel and hot parts after a very hard hit, or a lit grill or a kitchen
- * truck knocked over. Most crashes do not burn.
+ * truck knocked over. Most crashes do not burn: tanks are made not to split. `fuel` is what fuelFire()
+ * in injury.js says about this very hit (0 nothing, 1 smoke, 2 fire, 3 flash fire); without it, a small chance.
  */
-export function fireChance(level, sev, tag, broken) {
+export function fireChance(level, sev, tag, broken, fuel = NaN) {
   if (broken && (tag === "grill" || tag === "food_truck")) return tag === "grill" ? 0.55 : 0.45;
+  if (Number.isFinite(fuel)) return fuel >= 2 ? 1 : 0;
   if (level < GRADE.HORROR) return 0;
-  return Math.max(0, Math.min(0.85, 0.3 + (sev - 1.05) * 1.1));
+  return Math.max(0, Math.min(0.12, 0.02 + (sev - 1.05) * 0.12));
 }
 
 /** Cooldown that a clearly harder event may break through. */

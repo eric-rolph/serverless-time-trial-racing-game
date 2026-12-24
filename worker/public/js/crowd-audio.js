@@ -19,7 +19,8 @@
 //      - gasp:   sharp collective breath intake ("hhh!") + falling rounded "ooooh"
 //      - dismay: descending "awww" groan (losing places, a rival's misfortune)
 //      - panic:  stochastic high screams + agitated murmur (crash into a stand)
-//      - chant:  rhythmic synchronized "clap, clap, clap, HEY!" bed + stomps
+//      - chant:  a stand clapping together, "clap, clap, clap, HEY!": twenty pairs of hands and six throats,
+//                each a little early or late, in a tempo that nobody holds quite steady
 //      All are routed through the same canopy, distance and cockpit-muffling chain.
 //
 // Zero per-sample allocations, strictly NaN/Infinity-safe, exact 0.0 quiescence.
@@ -84,13 +85,14 @@ class Biquad {
 // 12 staggered non-harmonic human voice-register pitches (baritone -> tenor -> alto) for dense chorus grain
 const VOICE_BASE_HZ = new Float32Array([112, 129, 147, 168, 191, 217, 244, 273, 307, 342, 381, 424]);
 const CLAP_POOL = 24;
-const SOLO_POOL = 8;
+const SOLO_POOL = 14;
 // Reaction-layer voice registers (rounded "ooh" gasp, lower "aww" groan, chant chord)
 const GASP_HZ = new Float32Array([196, 221, 246, 263, 295, 331]);
 const DISMAY_HZ = new Float32Array([139, 156, 175, 197, 221, 248]);
-const CHANT_VOX_HZ = new Float32Array([165, 220, 277, 330]);
+const CHANT_VOX_HZ = new Float32Array([131, 158, 181, 226, 263, 317]);
 const SCREAM_POOL = 6;
-const CHANT_BEAT_HZ = 2.1; // ~126 BPM stadium clap tempo
+const CHANT_BEAT_HZ = 2.05; // about 123 claps a minute
+const CHANT_HANDS = 20;
 
 export class CrowdCheerSynth {
   constructor(sampleRate = 48000) {
@@ -275,30 +277,37 @@ export class CrowdCheerSynth {
     this.panMurL = new Biquad(); this.panMurL.setBandpass(1320, 1.1, sr);
     this.panMurR = new Biquad(); this.panMurR.setBandpass(1460, 1.1, sr);
 
-    // Chant / synchronized clap bed
+    // The stand that claps together: every pair of hands has its place, its sound and its habit of coming early or late
     this.chPhase = 0.985;
     this.chBeat = 3;
-    this.chClapE0 = 0;
-    this.chClapE1 = 0;
-    this.chClapE2 = 0;
-    this.chClapA1 = 0;
-    this.chClapA2 = 0;
-    this.chClapD1 = 0;
-    this.chClapD2 = 0;
-    this.chClapDelay1 = Math.max(2, Math.round(sr * 0.011));
-    this.chClapDelay2 = Math.max(3, Math.round(sr * 0.024));
-    this.kChClapDec = Math.exp(-1 / (0.024 * sr));
-    this.chVoxLvl = 0;
-    this.chVoxAtk = 0;
-    this.chVoxDec = 0;
-    this.kChVoxAtk = expCoeff(0.02, sr);
-    this.kChVoxDec = Math.exp(-1 / (0.17 * sr));
+    this.chTempo = 1;
+    this.chWait = new Int32Array(CHANT_HANDS);
+    this.chEnv = new Float32Array(CHANT_HANDS);
+    this.chDec = new Float32Array(CHANT_HANDS);
+    this.chLag = new Float32Array(CHANT_HANDS);
+    this.chPanL = new Float32Array(CHANT_HANDS);
+    this.chPanR = new Float32Array(CHANT_HANDS);
+    this.chFlt = Array.from({ length: CHANT_HANDS }, () => new Biquad());
+    for (let k = 0; k < CHANT_HANDS; k++) {
+      const u = (k * 0.6180339) % 1, w = (k * 0.7548777 + 0.31) % 1, a = (0.08 + 0.84 * w) * 0.5 * Math.PI;
+      this.chLag[k] = 0.050 + 0.055 * (u - 0.35);
+      this.chDec[k] = Math.exp(-1 / ((0.010 + 0.010 * w) * sr));
+      this.chPanL[k] = Math.cos(a);
+      this.chPanR[k] = Math.sin(a);
+      this.chFlt[k].setBandpass(880 + 1500 * ((u + w) % 1), 1.0 + 0.7 * w, sr);
+    }
+    this.chLive = 0;
+    this.chVoxWait = new Int32Array(CHANT_VOX_HZ.length);
+    this.chVoxLvl = new Float32Array(CHANT_VOX_HZ.length);
+    this.chVoxAtk = new Float32Array(CHANT_VOX_HZ.length);
+    this.chVoxDec = new Float32Array(CHANT_VOX_HZ.length);
+    this.chVoxHz = new Float32Array(CHANT_VOX_HZ.length);
+    this.kChVoxAtk = expCoeff(0.03, sr);
+    this.kChVoxDec = Math.exp(-1 / (0.15 * sr));
     this.chVoxPh = new Float32Array(CHANT_VOX_HZ.length);
     this.chStompEnv = 0;
     this.chStompPh = 0;
     this.kChStompDec = Math.exp(-1 / (0.09 * sr));
-    this.chClapL = new Biquad(); this.chClapL.setBandpass(1480, 0.8, sr);
-    this.chClapR = new Biquad(); this.chClapR.setBandpass(1760, 0.8, sr);
     this.chVoxF1L = new Biquad(); this.chVoxF1L.setBandpass(520, 2.2, sr);
     this.chVoxF1R = new Biquad(); this.chVoxF1R.setBandpass(545, 2.2, sr);
     this.chVoxF2L = new Biquad(); this.chVoxF2L.setBandpass(1820, 3.0, sr);
@@ -481,61 +490,71 @@ export class CrowdCheerSynth {
       this.scrCount = active;
     }
 
-    // ---- CHANT: synchronized "clap, clap, clap, HEY!" with stomps
+    // ---- CHANT: a stand clapping together, "clap, clap, clap, HEY!"
     if (this.smChant > 0.002) {
-      this.chPhase += CHANT_BEAT_HZ * dt;
+      this.chPhase += CHANT_BEAT_HZ * this.chTempo * dt;
       if (this.chPhase >= 1) {
         this.chPhase -= 1;
         this.chBeat = (this.chBeat + 1) & 3;
-        const acc = this.chBeat === 0 ? 1 : 0.72;
-        this.chClapE0 = acc;
-        this.chClapA1 = acc * 0.72;
-        this.chClapA2 = acc * 0.46;
-        this.chClapD1 = this.chClapDelay1;
-        this.chClapD2 = this.chClapDelay2;
-        if (this.chBeat === 3 || this.chBeat === 1) {
-          this.chVoxLvl = this.chBeat === 3 ? 1.0 : 0.5;
-          this.chVoxAtk = 0;
-          this.chVoxDec = 1;
+        this.chTempo = 1 + 0.07 * (this._randU() - 0.5);
+        const shout = this.chBeat === 3, loud = this.chBeat === 0 ? 1 : 0.85;
+        for (let k = 0; k < CHANT_HANDS; k++) {
+          if (this._randU() > (shout ? 0.45 : 0.86)) continue; // some shout instead, some miss it
+          this.chWait[k] = Math.max(1, Math.round((this.chLag[k] + 0.030 * (this._randU() + this._randU() - 1)) * this.sr));
+          this.chEnv[k] = -loud * (0.55 + 0.45 * this._randU()); // negative: still to come
         }
-        if (this.chBeat === 0 || this.chBeat === 2) this.chStompEnv = 1;
+        this.chLive = 1;
+        if (shout) {
+          for (let k = 0; k < CHANT_VOX_HZ.length; k++) {
+            this.chVoxWait[k] = Math.round((0.02 + 0.09 * this._randU()) * this.sr);
+            this.chVoxLvl[k] = 0.6 + 0.4 * this._randU();
+            this.chVoxHz[k] = CHANT_VOX_HZ[k] * (0.94 + 0.12 * this._randU());
+            this.chVoxAtk[k] = 0;
+            this.chVoxDec[k] = 1;
+          }
+        }
+        if (this.chBeat === 0 || this.chBeat === 2) this.chStompEnv = 0.7 + 0.3 * this._randU();
       }
     }
     const chLvl = this.smChant;
-    if (this.chClapD1 > 0 && --this.chClapD1 === 0) this.chClapE1 = Math.max(this.chClapE1, this.chClapA1);
-    if (this.chClapD2 > 0 && --this.chClapD2 === 0) this.chClapE2 = Math.max(this.chClapE2, this.chClapA2);
-    const clapEnv = this.chClapE0 + this.chClapE1 + this.chClapE2;
-    if (clapEnv > 1e-4) {
-      const cg = clapEnv * chLvl * 0.95;
-      outL += this.chClapL.tick(wL * cg);
-      outR += this.chClapR.tick(wR * cg);
-      this.chClapE0 *= this.kChClapDec;
-      this.chClapE1 *= this.kChClapDec;
-      this.chClapE2 *= this.kChClapDec;
-    } else {
-      this.chClapE0 = this.chClapE1 = this.chClapE2 = 0;
-    }
-    if (this.chVoxDec > 1e-4) {
-      this.chVoxAtk += (1 - this.chVoxAtk) * this.kChVoxAtk;
-      this.chVoxDec *= this.kChVoxDec;
-      const env = this.chVoxAtk * this.chVoxDec * this.chVoxLvl * chLvl;
-      let v = 0;
-      for (let k = 0; k < CHANT_VOX_HZ.length; k++) {
-        let ph = this.chVoxPh[k] + CHANT_VOX_HZ[k] * dp * dt;
-        if (ph >= 1) ph -= 1;
-        this.chVoxPh[k] = ph;
-        v += Math.sin(TWO_PI * ph) * 0.55 + Math.sin(TWO_PI * ph * 2) * 0.28 + Math.sin(TWO_PI * ph * 3) * 0.14;
+    if (this.chLive > 0) {
+      let live = 0;
+      const cg = chLvl * 0.62;
+      for (let k = 0; k < CHANT_HANDS; k++) {
+        let e = this.chEnv[k];
+        if (e === 0) continue;
+        live = 1;
+        if (e < 0) { if (--this.chWait[k] > 0) continue; e = -e; }
+        const s = this.chFlt[k].tick(((k & 1) === 0 ? wL : wR) * e) * cg;
+        outL += s * this.chPanL[k];
+        outR += s * this.chPanR[k];
+        e *= this.chDec[k];
+        this.chEnv[k] = e > 1e-4 ? e : 0;
       }
-      const excL = (v * 0.16 + pinkL * 0.22) * env;
-      const excR = (v * 0.16 + pinkR * 0.22) * env;
+      this.chLive = live;
+    }
+    let vox = 0, voxOn = false;
+    for (let k = 0; k < CHANT_VOX_HZ.length; k++) {
+      if (this.chVoxDec[k] <= 0) continue;
+      voxOn = true;
+      if (this.chVoxWait[k] > 0) { this.chVoxWait[k]--; continue; }
+      const atk = this.chVoxAtk[k] += (1 - this.chVoxAtk[k]) * this.kChVoxAtk, dec = this.chVoxDec[k] *= this.kChVoxDec;
+      if (dec < 1e-4) { this.chVoxDec[k] = 0; continue; }
+      let ph = this.chVoxPh[k] + this.chVoxHz[k] * (0.82 + 0.22 * atk * dec) * dp * dt; // up into the shout, then falling
+      if (ph >= 1) ph -= 1;
+      this.chVoxPh[k] = ph;
+      vox += (Math.sin(TWO_PI * ph) * 0.55 + Math.sin(TWO_PI * ph * 2) * 0.32 + Math.sin(TWO_PI * ph * 3) * 0.2 + Math.sin(TWO_PI * ph * 5) * 0.1) * atk * dec * this.chVoxLvl[k];
+    }
+    if (voxOn) {
+      const breath = Math.abs(vox) * 0.5;
+      const excL = (vox * 0.15 + pinkL * breath * 0.3) * chLvl;
+      const excR = (vox * 0.15 + pinkR * breath * 0.3) * chLvl;
       outL += this.chVoxF1L.tick(excL) * 2.0 + this.chVoxF2L.tick(excL) * 1.5;
       outR += this.chVoxF1R.tick(excR) * 2.0 + this.chVoxF2R.tick(excR) * 1.5;
-    } else {
-      this.chVoxDec = 0;
     }
     if (this.chStompEnv > 1e-4) {
       this.chStompPh = (this.chStompPh + 62 * dt) % 1;
-      const st = Math.sin(TWO_PI * this.chStompPh) * this.chStompEnv * chLvl * 0.16;
+      const st = Math.sin(TWO_PI * this.chStompPh) * this.chStompEnv * chLvl * 0.05;
       outL += st;
       outR += st;
       this.chStompEnv *= this.kChStompDec;
@@ -547,7 +566,7 @@ export class CrowdCheerSynth {
     this.rxOutR = outR;
     this.rxLive = this.gaspOn || this.disOn || this.scrCount > 0
       || this.smGasp > 1e-4 || this.smDismay > 1e-4 || this.smPanic > 1e-4 || this.smChant > 1e-4
-      || clapEnv > 1e-4 || this.chVoxDec > 1e-4 || this.chStompEnv > 1e-4;
+      || this.chLive > 0 || voxOn || this.chStompEnv > 1e-4;
   }
 
   _randL() {
@@ -609,7 +628,7 @@ export class CrowdCheerSynth {
 
     this.stompFlt.setBandpass(88 + 16 * Math.min(1, e), 1.35, sr);
 
-    // Distance air absorption + helmet/carbon-tub cockpit muffling (closed F1 helmet rolls off >1.6 kHz)
+    // Distance air absorption + helmet/carbon-tub cockpit muffling (closed helmet rolls off >1.6 kHz)
     const openCut = 2150 + 3850 * clamp(prox * 0.65 + e * 0.45, 0, 1);
     const cut = clamp(openCut * (1 - 0.74 * cockpit) - 220 * cockpit, 960, 6200);
     this.airLpL.setLowpass(cut, 0.72, sr);
@@ -645,10 +664,10 @@ export class CrowdCheerSynth {
     const r1 = this._randU();
     const r2 = this._randU();
     const r3 = this._randU();
-    const baseHz = 440 + r1 * 280; // enthusiastic mid/high vocal "wooo!" register
+    const baseHz = r1 < 0.04 ? 1500 + r2 * 700 : 330 + r1 * 420; // men and women shouting "wooo!", now and then a whistle
     this.soloBaseHz[idx] = baseHz;
     this.soloPeakHz[idx] = baseHz * (1.28 + r2 * 0.34);
-    this.soloDur[idx] = 0.38 + r3 * 0.44;
+    this.soloDur[idx] = 0.38 + r3 * 0.75;
     this.soloAge[idx] = 0;
     this.soloEnv[idx] = (0.35 + 0.55 * r2) * clamp(energy, 0.35, 1.2);
     this.soloPhase[idx] = r1;
@@ -805,10 +824,11 @@ export class CrowdCheerSynth {
 
       // Vocal-tract formant weights shift upward with excitement (warm murmur -> thunderous bright roar!)
       const bright = clamp(energy * 0.88, 0, 1);
-      const wF0 = 1.15 - 0.15 * bright;
-      const wF1 = 1.65 + 0.55 * bright;
-      const wF2 = 0.72 + 1.15 * bright;
-      const wF3 = 0.18 + 0.36 * bright;
+      // Throats, not an engine: a cheering stand has little below 300 Hz and most of its sound around 1 kHz
+      const wF0 = 1.1 - 0.75 * bright;
+      const wF1 = 1.65 + 0.35 * bright;
+      const wF2 = 0.72 + 1.75 * bright;
+      const wF3 = 0.18 + 0.75 * bright;
 
       let roarL = (
         this.formL[0].tick(exciteL) * wF0 +
@@ -826,7 +846,7 @@ export class CrowdCheerSynth {
 
       // 2. Non-periodic stadium floor & concrete bowl low-end rumble on big cheers
       if (energy > 0.32) {
-        const rumble = this.stompFlt.tick((pinkL + pinkR) * 0.65 * (energy - 0.32)) * 0.42;
+        const rumble = this.stompFlt.tick((pinkL + pinkR) * 0.65 * (energy - 0.32)) * 0.1;
         roarL += rumble;
         roarR += rumble;
       } else {
@@ -869,7 +889,7 @@ export class CrowdCheerSynth {
 
       // 4. Distant human cheer / "wooo!" soloist swells (tucked organically inside stadium reverb)
       if (energy > 0.34) {
-        const soloRate = 2.0 + 7.5 * (energy - 0.34);
+        const soloRate = 3.0 + 16 * (energy - 0.34);
         this.soloAcc += soloRate * dt;
         if (this.soloAcc >= 1) {
           this.soloAcc -= 1;
@@ -898,7 +918,7 @@ export class CrowdCheerSynth {
         if (ph >= 1) ph -= 1;
         this.soloPhase[k] = ph;
         const raw = (Math.sin(TWO_PI * ph) * 0.45 + Math.sin(TWO_PI * ph * 2) * 0.20 + ((k & 1) === 0 ? wL : wR) * 0.55) * shape * sEnv;
-        const filt = this.soloFlt[k].tick(raw) * 0.26;
+        const filt = this.soloFlt[k].tick(raw) * 0.36;
         soloL += filt * this.soloPanL[k];
         soloR += filt * this.soloPanR[k];
       }

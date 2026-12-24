@@ -1,0 +1,154 @@
+// The page behind the helmet: what you have driven, kept on this device.
+import { fmtMs } from "./lap.js";
+import { outlinePath } from "./career.js";
+
+const $ = (id) => document.getElementById(id);
+const svgNS = "http://www.w3.org/2000/svg";
+const MEDAL = { gold: "#ffd038", silver: "#cfd9e6", bronze: "#e29a68" };
+const MEDAL_WORD = { gold: "Gold", silver: "Silver", bronze: "Bronze" };
+const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
+const svg = (tag, attrs) => { const n = document.createElementNS(svgNS, tag); for (const k in attrs) n.setAttribute(k, attrs[k]); return n; };
+const day = (at) => (at > 0 ? new Date(at).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }) : "");
+
+let career = null, place = null, more = {}, shown = 12;
+
+function totals(t) {
+  const box = el("div", "totals");
+  for (const [value, label] of [[t.circuits, "Circuits"], [t.laps, "Clean laps"], [t.km >= 100 ? Math.round(t.km) : t.km.toFixed(1), "Kilometres"], [t.races, "Races"], [t.wins, "Wins"], [t.podiums, "Podiums"], [t.streak, "Circuits in a row"]]) {
+    const cell = el("div"); cell.append(el("b", "", String(value)), label); box.append(cell);
+  }
+  return box;
+}
+function circuitCard(c) {
+  const card = el("article");
+  if (c.medal) card.style.setProperty("--medal", MEDAL[c.medal]);
+  const d = outlinePath(c.outline, 60);
+  if (d) { const map = svg("svg", { viewBox: "-3 -3 66 66", "aria-hidden": "true" }); map.append(svg("path", { d })); card.append(map); }
+  card.append(el("b", "", c.name), el("time", "", c.ms ? fmtMs(c.ms) : "No clean lap"));
+  const facts = [c.medal ? MEDAL_WORD[c.medal] : "", c.rank ? `World rank #${c.rank}` : ""].filter(Boolean).join(" \u00b7 ");
+  const laps = `${c.laps} lap${c.laps === 1 ? "" : "s"}${c.turns ? `, ${c.turns} turn${c.turns === 1 ? "" : "s"} improved` : ""}`;
+  for (const line of [facts, c.pace ? `${(100 * c.pace).toFixed(1)}% of the house lap` : "", laps, day(c.at)]) if (line) card.append(el("small", "", line));
+  return card;
+}
+/** Your time against the house lap over the last circuits: lower is better, 100 % is the house. */
+function paceChart(list) {
+  const rows = list.filter((c) => c.pace).slice(0, 20).reverse();
+  if (rows.length < 2) return null;
+  const W = 940, H = 150, left = 58, top = 14, low = 118, v = rows.map((r) => 100 * r.pace);
+  const lo = Math.min(99, Math.floor(Math.min(...v) - 0.5)), hi = Math.max(103, Math.ceil(Math.max(...v) + 0.5));
+  const x = (i) => left + 14 + (W - left - 44) * i / Math.max(1, rows.length - 1), y = (p) => low - (low - top) * (p - lo) / (hi - lo);
+  const g = svg("svg", { id: "percent", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `Your time as a share of the house lap: from ${v[0].toFixed(1)} to ${v[v.length - 1].toFixed(1)} per cent` });
+  const word = (tx, ty, text, anchor, fill = "#a9b8cb") => { const t = svg("text", { x: tx, y: ty, fill, "text-anchor": anchor, "font-size": 14, "font-family": "Titillium Web, sans-serif" }); t.textContent = text; return t; };
+  for (const p of [100, hi]) g.append(svg("line", { x1: left, x2: W - 10, y1: y(p), y2: y(p), stroke: p === 100 ? "#59e1d6" : "#ffffff22", "stroke-dasharray": p === 100 ? "6 5" : "0" }), word(left - 8, y(p) + 5, `${p}%`, "end"));
+  g.append(svg("path", { d: "M" + v.map((p, i) => `${x(i).toFixed(1)} ${y(p).toFixed(1)}`).join("L"), fill: "none", stroke: "#8fa1b8", "stroke-width": 2 }));
+  rows.forEach((r, i) => g.append(svg("circle", { cx: x(i), cy: y(v[i]), r: 5.5, fill: MEDAL[r.medal] ?? "#8fa1b8" })));
+  g.append(word(x(rows.length - 1), y(v[v.length - 1]) - 11, `${v[v.length - 1].toFixed(1)}%`, "end", "#fff"), word(left + 8, H - 6, `Last ${rows.length} circuits, the newest on the right. The dashed line is the house lap.`, "start"));
+  return g;
+}
+/** What the page says about a season: one sentence and a line for each circuit. null before its first race. */
+export function seasonWords(view) {
+  if (!view?.table?.length || !view.rounds.some((r) => r.state === "done")) return null;
+  const left = view.triesLeft, open = view.rounds.some((r) => r.state === "open"), place = `P${view.place} of ${view.table.length}`;
+  return {
+    text: view.over ? `Season ${view.season} is over. Champion: ${view.champion?.name ?? "nobody"}. You finished ${place}.`
+      : `Season ${view.season}, round ${view.round} of ${view.rounds.length}. You are ${place}. ${open ? "You have not raced here yet."
+        : left ? `${left} more ${left === 1 ? "race" : "races"} can improve this round.` : "No tries left on this circuit."}`,
+    rounds: view.rounds.map((r) => ({ state: r.state, title: r.circuit || `Round ${r.n}`,
+      text: r.place ? `P${r.place}, ${r.points} points` : { missed: "Missed", open: "Now", ahead: "To come" }[r.state] ?? "" })),
+  };
+}
+function seasonPart(view) {
+  const words = seasonWords(view);
+  if (!words) return null;
+  const part = el("div"), rounds = el("ol", "rounds");
+  part.append(el("p", "", words.text));
+  for (const r of words.rounds) {
+    const li = el("li", r.state);
+    li.append(el("b", "", r.title), el("small", "", r.text));
+    rounds.append(li);
+  }
+  const table = el("table", "season"), top = el("tr");
+  for (const t of ["", "Driver", "Wins", "Points"]) top.append(el("th", "", t));
+  table.append(top);
+  view.table.forEach((r, i) => {
+    const tr = el("tr", r.isPlayer ? "you" : "");
+    tr.append(el("td", "", String(i + 1)), el("td", "", String(r.name ?? "")), el("td", "", String(r.wins ?? 0)), el("td", "", String(r.points ?? 0)));
+    table.append(tr);
+  });
+  part.append(rounds, table);
+  return part;
+}
+function keyBox(key) {
+  const box = el("div", "keyBox"), note = el("p", "", "Your driver key proves that your times are yours. Save it to go on with the same name on another computer."), save = el("button", "", "Save driver key"), load = el("button", "", "Load driver key"), file = el("input");
+  file.type = "file"; file.accept = ".json,.txt,.key,application/json,text/plain"; file.hidden = true;
+  save.onclick = async () => {
+    try {
+      const data = await key.export(), { save: keep } = await import("./challenge.js");
+      if (data) keep(data instanceof Blob ? data : new Blob([typeof data === "string" ? data : JSON.stringify(data)], { type: "application/json" }), "apex-driver-key.json");
+      note.textContent = "Saved. Keep the file to yourself: whoever has it can drive under your name.";
+    } catch { note.textContent = "The key could not be saved."; }
+  };
+  load.onclick = () => file.click();
+  file.onchange = async () => {
+    if (!file.files[0]) return;
+    try { await key.import(await file.files[0].text()); note.textContent = "Loaded. Reload the page to drive with this key."; }
+    catch { note.textContent = "That file is not a driver key. Nothing was changed."; }
+    file.value = "";
+  };
+  box.append(note, save, load, file);
+  return box;
+}
+
+function draw() {
+  const body = $("driverBody"), list = career.circuits(), parts = [], name = ($("name")?.value ?? "").trim();
+  $("driverTitle").textContent = name || "Driver";
+  const head = (text) => parts.push(el("h3", "", text));
+  parts.push(totals(career.totals()));
+  head("Circuits");
+  if (!list.length) parts.push(el("p", "empty", "Nothing here yet. Finish a clean lap and the circuit stays on this page for good."));
+  else {
+    const grid = el("div", "driven");
+    grid.append(...list.slice(0, shown).map(circuitCard));
+    parts.push(grid);
+    if (list.length > shown) {
+      const b = el("button", "", `Show all ${list.length}`);
+      b.style.marginTop = "10px";
+      b.onclick = () => { shown = Infinity; draw(); };
+      parts.push(b);
+    }
+  }
+  const chart = paceChart(list);
+  if (chart) { head("Your pace"); parts.push(chart); }
+  const season = seasonPart(more.season?.view?.());
+  if (season) { head("Season"); parts.push(season); }
+  const all = career.achievements();
+  head(`Achievements ${all.filter((a) => a.day).length} of ${all.length}`);
+  const badges = el("div", "badges");
+  for (const a of all.sort((p, q) => Boolean(q.day) - Boolean(p.day))) {
+    const b = el("div", a.day ? "got" : ""); b.append(el("i"), el("b", "", a.title), el("small", "", a.day ? `${a.how}. ${day(a.day)}` : a.how)); badges.append(b);
+  }
+  parts.push(badges);
+  if (more.driverKey) { head("Driver key"); parts.push(keyBox(more.driverKey)); }
+  body.replaceChildren(...parts);
+}
+
+export const driverPage = {
+  /** The page finds its own button; the career and the current circuit come from session.js. */
+  connect(book, circuit) {
+    career = book; place = circuit;
+    if (typeof document === "undefined" || !$("driverBtn")) return;
+    $("driverBtn").onclick = () => this.open();
+    $("closeDriver").onclick = () => $("driverDialog").close();
+    $("driverDialog").addEventListener("keydown", (e) => { if (e.code !== "Escape") e.stopPropagation(); });
+    $("driverDialog").addEventListener("click", (e) => { if (e.target === $("driverDialog")) $("driverDialog").close(); });
+  },
+  /** Later packages hand over { driverKey: {export, import}, season: {view} }. */
+  provide(parts) { more = { ...more, ...parts }; },
+  open() {
+    if (!career || $("driverDialog").open) return;
+    shown = 12;
+    draw();
+    $("driverDialog").showModal();
+    $("driverDialog").scrollTop = 0;
+  },
+};

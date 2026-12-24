@@ -32,10 +32,15 @@ import { speedPlan } from "../public/js/guide-lap.js";
 // @ts-expect-error browser ES module without .d.ts
 import { buildLapLog, LapInputs } from "../public/js/lap.js";
 // @ts-expect-error browser ES module without .d.ts
+import { unpackLog } from "../public/js/lap-store.js";
+// @ts-expect-error browser ES module without .d.ts
+import { formatRejection } from "../public/js/rejection.js";
+// @ts-expect-error browser ES module without .d.ts
 import { Sim, STATUS } from "../public/js/sim.js";
 // @ts-expect-error browser ES module without .d.ts
 import { circuitGuide, parseTrack } from "../public/js/track.js";
 import { WORLD_LAYOUT_VERSION } from "../public/js/world-colliders.js";
+import { sqliteLedger } from "./ledger-in-sqlite";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -252,6 +257,8 @@ async function synthesizeCleanRealLap(
   seed = 1337,
   lateral = 7.5,
   braking = 6.2,
+  /** Metres beside the line between a third and a half of the lap: a driver who takes the grass there. */
+  wide = 0,
 ): Promise<Uint8Array> {
   const trackBuf = trackBytes.buffer.slice(trackBytes.byteOffset, trackBytes.byteOffset + trackBytes.byteLength);
   const track = parseTrack(trackBuf);
@@ -259,7 +266,7 @@ async function synthesizeCleanRealLap(
   const { lineOff } = circuitGuide(track);
   const route = track.center.map(([x, , z]: [number, number, number], i: number) => {
     const [tx, , tz] = track.tangent[i];
-    const offset = 0.55 * lineOff[i];
+    const offset = 0.55 * lineOff[i] + (i > track.S / 3 && i < track.S / 2 ? wide : 0);
     return [x + tz * offset, z - tx * offset];
   });
 
@@ -345,7 +352,7 @@ async function synthesizeCleanRealLap(
     const status = sim.step(q.steer, q.throttle, q.brake, q.flags);
     ticks.push(q);
     s = sim.state();
-    if (status & (STATUS.ERROR | STATUS.LAP_INVALID | STATUS.OFF_TRACK)) {
+    if (!wide && status & (STATUS.ERROR | STATUS.LAP_INVALID | STATUS.OFF_TRACK)) {
       throw new Error(`clean lap went invalid at tick ${t} (status=0x${status.toString(16)})`);
     }
     if (status & STATUS.LAP_COMPLETE) {
@@ -548,6 +555,8 @@ describe("worker referee end-to-end integration", () => {
       sessionToken?: string;
       behavior?: RuntimeBehaviorV1;
       upgradeHeader?: string;
+      /** Close the connection when this stage is reported, as a train in a tunnel does. */
+      cutAt?: string;
     } = {},
   ) {
     const sig = await signTagged(kp.priv, SIGNING_DOMAIN_TAG, rawLap);
@@ -565,6 +574,12 @@ describe("worker referee end-to-end integration", () => {
       header.behaviorSig = await signTagged(kp.priv, BEHAVIOR_DOMAIN_TAG, enc.encode(bJson));
     }
     const conn = await openSubmitWs(env, opts.upgradeHeader ?? "websocket");
+    if (opts.cutAt) {
+      conn.ws.addEventListener("message", (ev) => {
+        const msg = JSON.parse((ev as { data: string }).data) as { stage?: string };
+        if (msg.stage === opts.cutAt) conn.ws.close(1006);
+      });
+    }
     conn.ws.send(JSON.stringify(header));
     conn.ws.send(rawLap.slice().buffer);
     return conn.waitForDone();
@@ -691,6 +706,15 @@ describe("worker referee end-to-end integration", () => {
     const replayResp = (await req(`/api/replay?player=${player16}`, env)).resp;
     expect(replayResp.status).toBe(200);
     expect(new Uint8Array(await replayResp.arrayBuffer())).toEqual(cleanLapRaw);
+    expect(replayResp.headers.get("cache-control")).toBe("no-cache");
+
+    // The game asks for it packed, and with the time from the board it need not ask twice
+    const packed = async (ms: number) => (await req(`/api/replay?player=${player16}&ms=${ms}&pack=1`, env)).resp;
+    const small = await packed(cleanLapMs), stale = await packed(cleanLapMs - 100), body = new Uint8Array(await small.arrayBuffer());
+    expect(small.headers.get("cache-control")).toContain("immutable");
+    expect(stale.headers.get("cache-control")).toBe("no-cache");
+    expect(body.length).toBeLessThan(cleanLapRaw.length / 3);
+    expect(await unpackLog(body)).toEqual(cleanLapRaw);
 
     const lbResp = (await req("/api/leaderboard", env)).resp;
     const lbData = (await lbResp.json()) as { entries: LeaderboardEntry[] };
@@ -703,11 +727,18 @@ describe("worker referee end-to-end integration", () => {
     });
     expect(typeof lbData.entries[0].fp).toBe("string");
 
-    // 4. Single-use session token burn: reusing the same sessionToken hard-rejects
-    const reuseMsgs = await submitSignedLap(env, kp, cleanLapRaw, {
+    // 4. The same lap sent again, as after a lost connection, gets its answer again and adds nothing
+    const again = await submitSignedLap(env, kp, cleanLapRaw, { name: "ApexPilot", sessionToken: sess.token, behavior });
+    expect(again.find((m) => m.type === "result")).toEqual(result);
+    expect([...mockKv.store.keys()].filter((k) => k.startsWith(`lb:${eventHashHex}:`))).toHaveLength(1);
+
+    // 5. Single-use session token burn: any other lap with the same sessionToken hard-rejects
+    const otherLap = cleanLapRaw.slice();
+    otherLap[20] ^= 1;
+    const reuseMsgs = await submitSignedLap(env, kp, otherLap, {
       name: "ApexPilot",
       sessionToken: sess.token,
-      behavior,
+      behavior: buildCleanBehavior(otherLap, sess.sid),
     });
     const reuseResult = reuseMsgs.find((m) => m.type === "result")!;
     expect(reuseResult).toMatchObject({
@@ -715,6 +746,99 @@ describe("worker referee end-to-end integration", () => {
       reason: "telemetry_tampered",
       detail: "session_token_reused",
     });
+  });
+
+  it("delivers a lap whose connection breaks during the check, once, with how it was driven", async () => {
+    const mockKv = createMockKV();
+    const ledger = sqliteLedger();
+    const env = makeEnv(mockKv.kv, { REFEREE_LEDGER: ledger.binding });
+    const kp = await makeDriverKeypair();
+    const sess = await issueSession(env);
+    clockMs += cleanLapMs + 2_000;
+    const behavior: RuntimeBehaviorV1 = { ...buildCleanBehavior(cleanLapRaw, sess.sid), assist: "easy" };
+    const opts = { name: "Tunnel", sessionToken: sess.token, behavior };
+
+    const cut = await submitSignedLap(env, kp, cleanLapRaw, { ...opts, cutAt: "verified" });
+    expect(cut.some((m) => m.type === "result")).toBe(false);
+    clockMs += 5_000;
+    const result = (await submitSignedLap(env, kp, cleanLapRaw, opts)).find((m) => m.type === "result")!;
+    expect(result).toMatchObject({ status: "accepted", rank: 1, lapTimeMs: cleanLapMs });
+
+    clockMs += 60_000;
+    const board = (await (await req("/api/leaderboard", env)).resp.json()) as { entries: LeaderboardEntry[] };
+    expect(board.entries).toHaveLength(1);
+    expect(board.entries[0]).toMatchObject({ name: "Tunnel", input: "analog", assist: "easy" });
+    expect((ledger.db.prepare("SELECT COUNT(*) AS n FROM audit_chain").get() as { n: number }).n).toBe(1);
+  });
+
+  it("accepts a lap that was driven yesterday, and refuses one faster than real time", async () => {
+    const env = makeEnv(createMockKV().kv, { REFEREE_LEDGER: sqliteLedger().binding });
+    const kp = await makeDriverKeypair();
+    const early = await issueSession(env);
+    clockMs += 1_000;
+    const soon = await submitSignedLap(env, kp, cleanLapRaw, {
+      sessionToken: early.token, behavior: buildCleanBehavior(cleanLapRaw, early.sid),
+    });
+    expect(soon.find((m) => m.type === "result")).toMatchObject({ status: "rejected", reason: "telemetry_tampered" });
+    clockMs += 26 * 3600_000;
+    const late = await submitSignedLap(env, kp, cleanLapRaw, {
+      sessionToken: early.token, behavior: buildCleanBehavior(cleanLapRaw, early.sid),
+    });
+    expect(late.find((m) => m.type === "result")).toMatchObject({ status: "accepted" });
+  });
+
+  it("tells a driver whose lap is from before an update to reload, and accuses nobody", async () => {
+    const env = makeEnv(createMockKV().kv, { REFEREE_LEDGER: sqliteLedger().binding });
+    const kp = await makeDriverKeypair();
+    // The same circuit with the kernel of the release before: an empty custom section gives it another hash
+    handler = createRefereeHandler({ simModule, simBytes: Uint8Array.from([...simBytes, 0, 1, 0]), trackBytes });
+    const before = await issueSession(env);
+    handler = createRefereeHandler({ simModule, simBytes, trackBytes });
+    clockMs += cleanLapMs + 2_000;
+    const behavior = buildCleanBehavior(cleanLapRaw, before.sid);
+    const late = (await submitSignedLap(env, kp, cleanLapRaw, { sessionToken: before.token, behavior })).find((m) => m.type === "result")!;
+    expect(late).toMatchObject({ status: "rejected", detail: "session_event_mismatch" });
+    expect(formatRejection(late.reason, late.detail)).toMatch(/car has changed since this lap\. Reload the page/);
+    // The same driver is as welcome as before
+    const now = await issueSession(env);
+    clockMs += cleanLapMs + 2_000;
+    const fresh = await submitSignedLap(env, kp, cleanLapRaw, { sessionToken: now.token, behavior: buildCleanBehavior(cleanLapRaw, now.sid) });
+    expect(fresh.find((m) => m.type === "result")).toMatchObject({ status: "accepted", trust: "verified" });
+  });
+
+  it("refuses the game's own laps, whole or with noise, and still takes other laps on that circuit", async () => {
+    const fingerprint = (lap: Uint8Array) => {
+      const p = parseLapLog(lap);
+      return computeLapFingerprint(p.steer, p.throttle, p.brake);
+    };
+    const asked: string[] = [];
+    const ASSETS = {
+      fetch: async (url: string) => {
+        asked.push(new URL(url).pathname);
+        return Response.json({ guard: [{ sha256: "0".repeat(64), fp: fingerprint(cleanLapRaw) }] });
+      },
+    } as unknown as Fetcher;
+    const env = makeEnv(createMockKV().kv, { ASSETS });
+    const send = async (lap: Uint8Array) => {
+      const sess = await issueSession(env);
+      clockMs += ticksToMs(parseLapLog(lap).tickCount) + 2_000;
+      const msgs = await submitSignedLap(env, await makeDriverKeypair(), lap, {
+        sessionToken: sess.token, behavior: buildCleanBehavior(lap, sess.sid),
+      });
+      return msgs.find((m) => m.type === "result")!;
+    };
+    // A referee of its own: the house laps are read once and kept
+    handler = createRefereeHandler({ simModule, simBytes, trackBytes });
+    try {
+      const noisy = await synthesizeCleanRealLap(simModule, trackBytes, 99);
+      for (const lap of [cleanLapRaw, noisy]) {
+        expect(await send(lap)).toMatchObject({ status: "rejected", reason: "heuristics_failed", detail: "replay_clone" });
+      }
+      expect(await send(await synthesizeCleanRealLap(simModule, trackBytes, 5, 5.5, 4.5))).toMatchObject({ status: "accepted" });
+      expect(asked).toEqual([`/house/${trackHashHex}-${simHashHex}.json`]);
+    } finally {
+      handler = createRefereeHandler({ simModule, simBytes, trackBytes });
+    }
   });
 
   it("accepts legacy header (no session/behavior) on clean lap as trust=legacy with no_session_proof", async () => {
@@ -803,6 +927,47 @@ describe("worker referee end-to-end integration", () => {
     expect(decoded).toEqual(cleanLapRaw);
     expect(mockKv.store.has(`sid:${sess.sid}`)).toBe(true);
   });
+
+  it("gives every lap the same verdict at once and from the queue", async () => {
+    const wide = await synthesizeCleanRealLap(simModule, trackBytes, 21, 5.5, 4.5, 9);
+    const changed = (at: number, by: number) => {
+      const lap = cleanLapRaw.slice(), i = at < 0 ? lap.length + at : at;
+      lap[i] = (lap[i] + by) & 255;
+      return lap;
+    };
+    const mid = 20 + 8 * Math.floor(parseLapLog(cleanLapRaw).tickCount / 2);
+    const laps: Array<[string, Uint8Array, string]> = [
+      ["clean", cleanLapRaw, "accepted"], ["over the grass", wide, "rejected"], ["not finished", crashLapRaw, "rejected"],
+      ["other steering", changed(mid + 1, 40), "rejected"], ["other end", changed(-12, 1), "rejected"], ["other time", changed(-4, 1), "rejected"],
+    ];
+    const queue = createMockKV(), driver = await Promise.all(laps.map(() => makeDriverKeypair()));
+    const canonical = (bytes: Uint8Array, kind: string, hash: string) =>
+      new Response(bytes.slice().buffer, { headers: { [kind]: hash, "x-event-hash": eventHashHex } });
+    const fetchFn = async (input: string | URL, init: RequestInit = {}): Promise<Response> => {
+      const u = new URL(String(input)), key = decodeURIComponent(u.pathname.split("/values/")[1] ?? "");
+      if (u.pathname === "/api/sim/current") return canonical(simBytes, "x-sim-hash", simHashHex);
+      if (u.pathname === "/api/track/current") return canonical(trackBytes, "x-track-hash", trackHashHex);
+      if (u.pathname.endsWith("/keys")) {
+        const { keys } = await queue.kv.list({ prefix: u.searchParams.get("prefix") ?? "" });
+        return Response.json({ success: true, result: keys });
+      }
+      if (!key) return new Response("not found", { status: 404 });
+      if (init.method === "DELETE") await queue.kv.delete(key);
+      else if (init.method === "PUT") await queue.kv.put(key, typeof init.body === "string" ? init.body : "kept");
+      else {
+        const text = await queue.kv.get(key);
+        return new Response(text, { status: text === null ? 404 : 200 });
+      }
+      return Response.json({ success: true });
+    };
+    for (const [i, [what, lap, verdict]] of laps.entries()) {
+      const now = (await submitSignedLap(makeEnv(createMockKV().kv), driver[i], lap)).find((m) => m.type === "result")!;
+      const parked = (await submitSignedLap(makeEnv(queue.kv, { VALIDATE_MODE: "queue" }), driver[i], lap)).find((m) => m.type === "result")!;
+      const swept = await sweepPending({ token: "t", accountId: "a", namespaceId: "n", workerUrl: "https://referee.test", fetchFn, log: () => {} });
+      expect([what, swept.processed, swept.deferred]).toEqual([what, parked.status === "pending" ? 1 : 0, 0]);
+      expect([what, now.status, swept.accepted ? "accepted" : "rejected"]).toEqual([what, verdict, verdict]);
+    }
+  }, 60_000);
 
   it("promotes valid queued laps in sweepPending(), rejects invalid/clone entries, and preserves state on KV 500/429", async () => {
     const kvStore = new Map<string, { value: string | Uint8Array; metadata?: unknown; expirationTtl?: number }>();

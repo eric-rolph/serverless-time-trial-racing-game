@@ -187,7 +187,7 @@ static void test_ratios( void )
 	float v1 = LIMITER_W / r[1] * WHEEL_RADIUS; // 1st redline speed (m/s)
 	float v6 = LIMITER_W / r[6] * WHEEL_RADIUS;
 	printf( "redline speeds: 1st %.1f km/h, 6th %.1f km/h\n", (double)( v1 * 3.6f ), (double)( v6 * 3.6f ) );
-	CHECK( v1 * 3.6f > 90.0f && v1 * 3.6f < 100.0f, "1st tops ~95 km/h at the limiter" );
+	CHECK( v1 * 3.6f > 103.0f && v1 * 3.6f < 113.0f, "1st tops ~108 km/h at the limiter" );
 	CHECK( v6 * 3.6f > 280.0f, "6th redline above the 270-280 km/h drag-limited top (power-limited, not gear-limited)" );
 }
 
@@ -424,11 +424,11 @@ static void test_overrev_protection( void )
 	const SimStateV1* s = sim_state();
 	reset_car();
 
-	// Up to 2nd, then to ~30 m/s (1st would spin ~8500 rpm: refused).
+	// Up to 2nd, then to ~34 m/s (1st would spin ~8500 rpm: refused).
 	CHECK( drive_until_speed( 15.0f, 1, 65535, 0, 4000 ), "launch" );
 	request_shift( SIM_FLAG_SHIFT_UP, 40, 65535, 0 ); // -> 2
 	CHECK( sim_gear() == 2, "in 2nd" );
-	CHECK( drive_until_speed( 30.0f, 1, 65535, 0, 8000 ), "2nd to 30 m/s" );
+	CHECK( drive_until_speed( 34.0f, 1, 65535, 0, 8000 ), "2nd to 34 m/s" );
 
 	float rpm_pred_1st = s->speed / WHEEL_RADIUS * vehicle_gear_ratio( 1 ) * 9.5492966f;
 	printf( "at %.1f m/s, predicted 1st-gear rpm = %.0f\n", (double)s->speed, (double)rpm_pred_1st );

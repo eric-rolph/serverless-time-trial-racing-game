@@ -17,7 +17,7 @@ static void reference_patch( double sx, double sy, double load, double surface, 
 	const int count = 2048;
 	double a = 0.077 * sqrt( load / 3500 );
 	double dx = 2 * a / count;
-	double mu = 1.304 * surface * fmin( 1.15, fmax( 0.70, 1 - 0.138 * ( load / 3500 - 1 ) ) );
+	double mu = 1.595 * surface * fmin( 1.15, fmax( 0.70, 1 - 0.138 * ( load / 3500 - 1 ) ) );
 	double x_shear = sx * 1.18;
 	double y_shear = sy * 1.65 / ( 1 + 0.65 * load / 3500 );
 	double shear = hypot( x_shear, y_shear );
@@ -29,10 +29,10 @@ static void reference_patch( double sx, double sy, double load, double surface, 
 	{
 		double x = dx * ( i + 0.5 ), r = x / a - 1;
 		double limit = mu * ( 3 * load / ( 4 * a ) ) * ( 1 - r * r );
-		double f = 6.20e6 * shear * x;
+		double f = 7.20e6 * shear * x;
 		if ( f > limit )
 		{
-			f = limit * ( 0.77 + 0.23 / ( 1 + 2.25 * ( f / limit - 1 ) ) );
+			f = limit * ( 0.70 + 0.30 / ( 1 + 2.25 * ( f / limit - 1 ) ) );
 		}
 		force += dx * f;
 		moment += dx * f * ( x - a );
@@ -74,7 +74,7 @@ static void test_shear( void )
 					CHECK( fx < 0 && fy > 0 );
 					CHECK( hypot( fx - rx, fy - ry ) < 0.0005 * hypot( rx, ry ) );
 					CHECK( fabs( trail - rt ) < 0.00005 );
-					CHECK( hypotf( fx, fy ) <= 1.325f * 1.15f * load * mu );
+					CHECK( hypotf( fx, fy ) <= 1.595f * 0.8424f * 1.055f * 1.15f * load * mu * 1.001f );
 				}
 			}
 		}
@@ -88,8 +88,8 @@ static void test_shear( void )
 			float slip = 0.02f;
 			WheelRuntime w = { 0 };
 			const float sub_dt = SIM_DT / 4;
-			const float cx = 2.0f * 6.20e6f * 1.18f * 0.077f * 0.077f * ( (float)load / 3500.0f );
-			const float rate = cx * 0.33f * 0.33f / 1.2f;
+			const float cx = 2.0f * 7.20e6f * 1.18f * 0.077f * 0.077f * ( (float)load / 3500.0f );
+			const float rate = cx * 0.33f * 0.33f / 1.0f;
 			const float tau_x = 0.16f * vx / ( vx * vx + 0.16f * rate );
 			const float alpha_x = sub_dt / ( tau_x + sub_dt );
 			const float d_tire = alpha_x * cx * 0.33f * 0.33f / vx;
@@ -98,7 +98,7 @@ static void test_shear( void )
 				float fx, fy, trail;
 				vehicle_slip_relax( &w, slip, 0.0f, vx, load, sub_dt );
 				vehicle_brush_patch( w.sigma_x_rel, 0.0f, load, 85.0f, &fx, &fy, &trail );
-				slip -= fx * 0.33f * 0.33f * sub_dt / ( vx * ( 1.2f + sub_dt * d_tire ) );
+				slip -= fx * 0.33f * 0.33f * sub_dt / ( vx * ( 1.0f + sub_dt * d_tire ) );
 			}
 			CHECK( fabsf( slip ) < 0.0001f );
 		}
@@ -155,7 +155,7 @@ static void reach_speed( float target )
 	{
 		weight += sim_tire_load( i );
 	}
-	CHECK( fabsf( weight - 1350.0f * 9.81f ) < 250.0f );
+	CHECK( fabsf( weight - 800.0f * 9.81f ) < 250.0f );
 	for ( int j = 0; j < 10000 && s->speed < target; ++j )
 	{
 		sim_step( 0, 65535, 0, sim_gear() == 1 && sim_rpm() > 7000 ? SIM_FLAG_SHIFT_UP : 0 );
@@ -169,14 +169,14 @@ static void test_lock_release( void )
 	for ( int start = 10; start <= 30; start += 10 )
 	{
 		reach_speed( (float)start );
-		float before = sim_tire_temp( 0 );
+		float before = sim_tire_temp( 0 ), core = sim_tire_core( 0 );
 		for ( int i = 0; i < 160; ++i )
 		{
 			sim_step( 0, 0, 65535, 0 );
 		}
 		CHECK( s->wheels[0].slip_ratio < -0.99f );
 		CHECK( sim_tire_temp( 0 ) > before + 1.0f );
-		CHECK( sim_tire_core( 0 ) < sim_tire_temp( 0 ) );
+		CHECK( fabsf( sim_tire_core( 0 ) - core ) < 0.2f * ( sim_tire_temp( 0 ) - before ) );
 		CHECK( sim_tire_fx( 0 ) < -500.0f );
 		CHECK( sim_tire_load( 0 ) > sim_tire_load( 2 ) );
 		CHECK( sim_tire_utilization( 0 ) > 0.6f && sim_tire_utilization( 0 ) <= 1.0f );
@@ -258,8 +258,8 @@ static void test_wet_replay( void )
 }
 
 // Automated 80 km/h (22.22 m/s) modulated threshold vs 100%-locked braking
-// comparison ([C6]): threshold braking must beat full lockup by >= 3.5 m dry
-// and >= 4.0 m wet without locking the front wheels.
+// comparison ([C6]): full lockup must take at least 14.4 % longer in the dry
+// and 13.3 % in the wet, and the threshold stop must not lock the front wheels.
 static float stop_80kmh( float wetness, int modulated )
 {
 	sim_set_wetness( wetness );
@@ -318,8 +318,8 @@ static void test_lockup_penalty( void )
 	printf( "80 km/h lockup penalty: dry %.2f vs %.2f m (adv +%.2f m); wet %.2f vs %.2f m (adv +%.2f m)\n",
 			(double)dry_lock, (double)dry_thr, (double)( dry_lock - dry_thr ), (double)wet_lock, (double)wet_thr,
 			(double)( wet_lock - wet_thr ) );
-	CHECK( dry_lock - dry_thr >= 3.5f );
-	CHECK( wet_lock - wet_thr >= 4.5f );
+	CHECK( dry_lock >= 1.144f * dry_thr );
+	CHECK( wet_lock >= 1.133f * wet_thr );
 	sim_set_wetness( 0.0f );
 }
 

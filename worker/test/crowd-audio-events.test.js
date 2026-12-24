@@ -216,6 +216,17 @@ describe("CrowdCheerSynth reaction character", () => {
     }
   });
 
+  it("claps together like people: in time, but no two bars alike", () => {
+    const SR = 16000, n = SR * 10, l = new Float32Array(n), r = new Float32Array(n);
+    new CrowdCheerSynth(SR).render(l, r, base({ chant: [0.8] }));
+    const w = SR / 200, e = [];
+    for (let i = SR; i + w <= n; i += w) { let s = 0; for (let j = i + 1; j < i + w; j++) s += (l[j] - l[j - 1]) ** 2; e.push(Math.sqrt(s)); }
+    const mean = e.reduce((a, b) => a + b) / e.length, x = e.map((v) => v - mean), all = x.reduce((a, v) => a + v * v, 0) / x.length;
+    const alike = (from, to) => { let best = 0; for (let k = from; k < to; k++) { let s = 0; for (let i = 0; i + k < x.length; i++) s += x[i] * x[i + k]; best = Math.max(best, s / (x.length - k) / all); } return best; };
+    expect(alike(360, 440)).toBeGreaterThan(0.35); // the bar of about two seconds is there
+    expect(alike(360, 440)).toBeLessThan(0.9);     // a machine gives 0.98
+  });
+
   it("gasps and groans again on a new rising edge, but not on top of one that has only just begun", () => {
     const SR = 16000;
     const render = (s, sec, over) => {

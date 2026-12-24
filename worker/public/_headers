@@ -1,0 +1,31 @@
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+
+/
+  Cache-Control: no-cache
+
+/index.html
+  Cache-Control: no-cache
+
+# Names with a hash of the content in them, made by build.mjs
+/b/*
+  Cache-Control: public, max-age=31536000, immutable
+
+# The list of them, which the next deploy reads
+/b/builds.json
+  ! Cache-Control
+  Cache-Control: no-cache
+
+/f/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/house/*
+  Cache-Control: public, max-age=300
+
+/archive/*
+  Cache-Control: public, max-age=86400
+
+/archive/index.json
+  ! Cache-Control
+  Cache-Control: no-cache

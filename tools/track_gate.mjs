@@ -14,6 +14,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { computeCircuitDrsZones } from "../worker/public/js/ai-race.js";
+import { CAR } from "../worker/public/js/car-data.js";
 import { guideLap } from "../worker/public/js/guide-lap.js";
 import { Sim, STATUS, TICK_RATE } from "../worker/public/js/sim.js";
 import { parseTrack } from "../worker/public/js/track.js";
@@ -23,10 +24,10 @@ import {
 
 const LAP_SECONDS = [55, 135];      // guide lap; the referee cuts every lap at 180 s
 const REFEREE_TICKS = 72_000;       // worker/src/protocol.ts MAX_TICKS
-const CAR_WEIGHT_N = 1350 * 9.81;   // physics/src/vehicle.c
+const CAR_WEIGHT_N = CAR.weightN;
 const MIN_TYRE_LOAD = 0.45;         // summed over four tyres, as a share of car weight
 const SETTLE_TICKS = TICK_RATE;     // the car drops onto its springs in the first second
-const QUICK = { lateral: 8.2, braking: 8 }; // the hardest pace this controller holds without mistakes
+const QUICK = { lateral: 9.6, braking: 11 }; // the hardest pace this controller holds without mistakes
 const QUICK_LIGHT = 0.35;           // warn below this load on the quick lap
 const MIN_PIT_BOXES = 7;
 const MIN_MAIN_STAND_M = 60;
@@ -81,7 +82,7 @@ async function drive(module, track, colliders, { lateral, braking, forgiving = f
       if (load < m.minLoad) { m.minLoad = load; m.minLoadAt = metres(); m.minLoadSpeed = now.speed; }
       if (load < 0.02) { ++m.airTicks; m.airAt ??= metres(); }
     }
-    return forgiving ? (status & ~(STATUS.OFF_TRACK | STATUS.LAP_INVALID)) >>> 0 : status;
+    return forgiving ? (status & ~(STATUS.OFF_TRACK | STATUS.LAP_INVALID | STATUS.LIMITS)) >>> 0 : status;
   };
   try {
     m.log = await guideLap(sim, track, { background: true, colliders, lateral, braking });
@@ -118,7 +119,7 @@ function refereeReplay(module, trackBytes, packed, log) {
   const status = sim.sim_replay(logPtr, count) >>> 0;
   const hash = (BigInt(sim.sim_state_hash_hi() >>> 0) << 32n) | BigInt(sim.sim_state_hash_lo() >>> 0);
   return {
-    finished: Boolean(status & STATUS.LAP_COMPLETE) && !(status & STATUS.LAP_INVALID),
+    finished: Boolean(status & STATUS.LAP_COMPLETE) && !(status & (STATUS.LAP_INVALID | STATUS.LIMITS)),
     hash,
     same: hash === claim.getBigUint64(20 + 8 * count, true) &&
       sim.sim_lap_time_ticks() === claim.getUint32(28 + 8 * count, true),

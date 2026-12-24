@@ -1,0 +1,101 @@
+import { readFileSync } from "node:fs";
+import { beforeAll, describe, expect, it } from "vitest";
+import * as THREE from "../public/vendor/three.module.js";
+import { WAYS, boardAt, boardWay } from "../public/js/rescue-boarding.js";
+import * as models from "../public/js/rescue-models.js";
+import { DOOR_OPEN, DOOR_WIDE } from "../public/js/rescue.js";
+import { loadModules, makeRig } from "../../tools/crew_clip.mjs";
+import { depthInVehicle } from "../../tools/crew_solid.mjs";
+
+const P = new Float64Array(20), out = new Float64Array(5), flat = () => 0;
+const ROLE = { firePickup: "FIRE", medicalCar: "MEDIC", ambulance: "MEDIC", rescueTruck: "RECOVERY", craneFlatbed: "RECOVERY" };
+const SEATS = [];
+for (const key of Object.keys(WAYS)) {
+  const kind = key.replace(/Rear|Middle/g, ""), row = key.includes("Rear") ? 2 : 0;
+  for (const side of [0, 1]) SEATS.push([key, side ? "right" : "left", kind, row + side, key.includes("Middle")]);
+}
+
+let cl;
+const actors = {};
+/** A drawn person of the crowd, held in place by hand. */
+function person(role) {
+  if (!actors[role]) actors[role] = cl._actors[cl.castClaim(role, 0, 0, 0, 0, { seed: 5, group: 1 }) & 255];
+  return actors[role];
+}
+/** The vehicle as the director draws it: its body, and one door wide open. */
+function vehicle(kind, door, roll = 0) {
+  const pivots = models.vehicleBones(kind), body = new THREE.Matrix4().makeRotationZ(roll), open = models.vehicleSpec(kind).crane ? DOOR_WIDE : DOOR_OPEN;
+  const bones = pivots.map((q, k) => {
+    const m = body.clone();
+    if (k === 5 + door) m.multiply(new THREE.Matrix4().makeTranslation(...q)).multiply(new THREE.Matrix4().makeRotationY((door & 1 ? 1 : -1) * open)).multiply(new THREE.Matrix4().makeTranslation(-q[0], -q[1], -q[2]));
+    return { matrixWorld: m };
+  });
+  return { kind, body, pivots, bones };
+}
+/** Seat them t seconds into their way and give their parts the matrices they are drawn with. */
+function put(a, v, way, door, t, scale = 1) {
+  boardAt(way, v.body, 0, door, t, scale, flat, P, out);
+  a.scale = scale; a.fin.set(P); a.x = out[0]; a.y = out[1]; a.z = out[2]; a.yaw = out[3]; a.roll = out[4]; a.spin = a.lift = a.feetLow = 0; a.attachTo = -1;
+  a.set = a.tread.free = a.tread.held = true; a.tread.blend = 0; // as after castPlace()
+  cl._rig(a);
+}
+
+describe("in and out of the vehicles", () => {
+  beforeAll(async () => {
+    const m = await loadModules(), track = m.parseTrack(Uint8Array.from(readFileSync(new URL("../../assets/tracks/club/track.bin", import.meta.url))).buffer), layout = m.buildWorldLayout(track);
+    const R = makeRig(m, { track, layout, seed: 3, drivers: null });
+    cl = R.cl;
+    for (const r of ["FIRE", "MEDIC", "RECOVERY"]) {
+      const a = person(r);
+      R.cc.camPos.set(a.x, a.y + 2, a.z - 5); R.cc.camFwd.set(0, 0, 1);
+      for (let i = 0; i < 4; i++) cl.update(1 / 60, R.cc);
+    }
+  }, 120_000);
+
+  it.each(SEATS)("%s, %s side: nobody goes through the floor, the sill, the wheel or the door", (key, side, kind, door, middle) => {
+    const way = boardWay(kind, door, middle), v = vehicle(kind, door), a = person(ROLE[kind]);
+    let worst = { deep: 0 };
+    for (const scale of [0.97, 1.04]) for (let i = 0; i <= 40; i++) {
+      put(a, v, way, door, way.time * i / 40, scale);
+      const d = depthInVehicle(models, cl, a, v);
+      if (d.deep > worst.deep) worst = { ...d, t: +(way.time * i / 40).toFixed(2) };
+    }
+    expect(worst.deep, JSON.stringify(worst)).toBeLessThan(0.055); // as deep as a cushion gives
+  });
+
+  it("the check does see somebody who stands upright in a cab", () => {
+    const v = vehicle("craneFlatbed", 0), a = person("RECOVERY");
+    P.fill(0); a.scale = 1; a.fin.set(P); a.x = 0.56; a.y = 0; a.z = 3.1; a.yaw = 0; a.roll = a.spin = a.lift = a.feetLow = 0; a.attachTo = -1;
+    cl._rig(a);
+    expect(depthInVehicle(models, cl, a, v).deep).toBeGreaterThan(0.12);
+  });
+
+  it("leans with a truck that stands on a banked road, and stands upright beside it", () => {
+    const door = 0, a = person("RECOVERY");
+    for (const roll of [-0.14, 0.14]) {
+      const v = vehicle("rescueTruck", door, roll), way = boardWay("rescueTruck", door, true);
+      let deep = 0;
+      for (let i = 0; i <= 12; i++) { put(a, v, way, door, way.time * i / 40); deep = Math.max(deep, depthInVehicle(models, cl, a, v).deep); }
+      expect(deep).toBeLessThan(0.06);
+      put(a, v, way, door, way.time);
+      expect(Math.abs(a.roll) + Math.abs(P[16])).toBeLessThan(1e-6);
+    }
+  });
+
+  it("a foot on the ground stays where it is until it is lifted", () => {
+    for (const key of Object.keys(WAYS)) {
+      const rows = WAYS[key];
+      for (const o of [9, 12]) for (let i = 1; i < rows.length; i++) if (rows[i][o + 1] === 0 && rows[i - 1][o + 1] === 0) for (let k = 0; k < 3; k += 2) expect(Math.abs(rows[i][o + k] - rows[i - 1][o + k]), `${key} key ${i}`).toBeLessThan(0.02);
+    }
+  });
+
+  it("the right side is the mirror image of the left one", () => {
+    for (const kind of Object.keys(ROLE)) {
+      const v = vehicle(kind, 0), way = boardWay(kind, 0), t = way.time * 0.4;
+      boardAt(way, v.body, 0, 0, t, 1, flat, P, out); const L = [...out], p = [...P];
+      boardAt(way, v.body, 0, 1, t, 1, flat, P, out);
+      expect([-out[0], out[1], out[2], -out[3]].map((x, i) => Math.abs(x - L[i]) < 1e-9)).toEqual([true, true, true, true]);
+      expect([P[11], P[12], P[5], P[1]].map((x, i) => Math.abs(x - [p[13], p[14], p[8], -p[1]][i]) < 1e-9)).toEqual([true, true, true, true]);
+    }
+  });
+});

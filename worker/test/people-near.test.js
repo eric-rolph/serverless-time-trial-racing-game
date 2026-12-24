@@ -1,0 +1,169 @@
+import { describe, it, expect } from "vitest";
+import { readFileSync, statSync } from "node:fs";
+import { gunzipSync } from "node:zlib";
+import path from "node:path";
+import * as THREE from "../public/vendor/three.module.js";
+import { assignFaces, bodyOf, BODIES, createNearPeople, FACES, hairAndHat, nearStage, pickFace, readPeople, STYLES } from "../public/js/people-near.js";
+
+const PUBLIC = path.resolve(import.meta.dirname, "../public"), REC = 20;
+const FILES = ["models/people.bin", "textures/people_faces.webp", "textures/people_folds.webp", "textures/people_hair.webp", "textures/people_masks.webp", "textures/people_shirts.webp", "textures/people_windows.webp"];
+const LIGHT = 0xe0c8b0, DARK = 0x704c40;
+const file = () => { const b = gunzipSync(readFileSync(path.join(PUBLIC, FILES[0]))); return readPeople(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)); };
+
+describe("faces", () => {
+  it("gives a child a child's face, a woman a woman's, and stays with the colour of the skin", () => {
+    for (let i = 0; i < 200; i++) {
+      const seed = i / 200;
+      expect(FACES[pickFace({ kid: true, slight: true, skin: LIGHT, seed })].kids).toBe(1);
+      expect(FACES[pickFace({ slight: true, skin: DARK, seed })]).toMatchObject({ women: 1, tone: 2 });
+      expect(FACES[pickFace({ skin: LIGHT, beard: true, seed })]).toMatchObject({ men: 1, tone: 0, beard: 1 });
+    }
+  });
+
+  it("lets no neighbour in a stand wear the same face, and changes nothing else in the records", () => {
+    const n = 40 * 8, a = new Float32Array(n * REC), x = (i) => (Math.sin(i * 127.1) * 43758.5453) % 1;
+    for (let i = 0; i < n; i++) a.set([(i % 40) * 0.55, Math.floor(i / 40) * 0.42, Math.floor(i / 40) * 0.8, 0, Math.abs(x(i)), 0, i % 2 ? 262144 : 0, 1, 0, 0, 0, i % 3 ? LIGHT : DARK, 0x305040, 0, 0, 0, 0, 5 + (i % 3) * 64, 0, 0], i * REC);
+    const before = a.slice();
+    assignFaces(a, n, REC);
+    let same = 0;
+    for (let i = 0; i < n; i++) {
+      const kinds = a[i * REC + 17];
+      expect(kinds & 1023).toBe(before[i * REC + 17]);
+      expect(kinds >> 10).toBeGreaterThan(0);
+      for (let k = 0; k < REC; k++) if (k !== 17) expect(a[i * REC + k]).toBe(before[i * REC + k]);
+      if (i % 40 && a[(i - 1) * REC + 17] >> 10 === kinds >> 10) same++;
+      if (i % 40 > 1 && a[(i - 2) * REC + 17] >> 10 === kinds >> 10) same++;
+      if (i >= 40 && a[(i - 40) * REC + 17] >> 10 === kinds >> 10) same++;
+    }
+    expect(same).toBe(0);
+  });
+});
+
+describe("where the people come from", () => {
+  it("is still handed everybody by the stands, the reactions, the camps and the windows", () => {
+    const calls = { "crowd-mesh.js": "createNearPeople(", "crowd-life.js": "nearStage.current?.adopt(this)", "race-day-world.js": "nearStage.lend(this)", "street-city.js": "uTownFolk: windowPeople" };
+    for (const [file, call] of Object.entries(calls)) expect(readFileSync(path.join(PUBLIC, "js", file), "utf8"), `${file} has lost its people: block figures would come back near the camera`).toContain(call);
+  });
+});
+
+describe("hair, hats and bodies", () => {
+  it("answers with styles that exist, and never a big head of hair below a hat", () => {
+    const big = ["short", "parted", "messy", "curly", "afro", "thin", "bob"].map((s) => STYLES.indexOf(s) + 1);
+    for (let head = 0; head < 8; head++) for (let face = 0; face < FACES.length; face++) for (let i = 0; i < 12; i++) {
+      const [hair, hat] = hairAndHat(head, { kid: !!FACES[face].kids, slight: !FACES[face].men, face, tone: FACES[face].tone, seed: i / 12, dark: i % 2 }, [0, 0]);
+      expect(hair).toBeLessThanOrEqual(STYLES.length);
+      expect(["cap", "beanie", "hat", undefined]).toContain(STYLES[hat - 1]);
+      if (hat) expect(big).not.toContain(hair);
+    }
+  });
+
+  it("chooses the body by what the far figure already shows", () => {
+    const of = (p) => BODIES[bodyOf({ girth: 0, design: 0, flags: 0, ...p })];
+    expect([of({}), of({ slight: true }), of({ kid: true, slight: true }), of({ girth: 0.2 }), of({ slight: true, grey: true }), of({ design: 8, flags: 16 }), of({ slight: true, gown: true })]).toEqual(["man", "woman", "child", "heavy", "elder", "jacket", "dress"]);
+    expect(of({ design: 8 })).toBe("man");
+  });
+});
+
+describe("the files", () => {
+  it("stay below 2.5 MB on the wire", () => {
+    expect(FILES.reduce((s, f) => s + statSync(path.join(PUBLIC, f)).size, 0)).toBeLessThan(2.5e6);
+  });
+
+  it("hold seven whole bodies in three levels that share one geometry", () => {
+    const f = file();
+    expect(f.bodies).toEqual(BODIES);
+    expect(f.styles).toEqual(STYLES);
+    expect(f.ranges.length).toBe(BODIES.length * 3);
+    expect(f.ranges.at(-1).start + f.ranges.at(-1).count).toBe(f.idx.length);
+    f.ranges.forEach((r, i) => expect(r.triangles).toBeLessThan([8200, 2000, 800][i % 3]));
+    // the fullest stand: eight fine, twenty plain and three hundred coarse people
+    expect(8 * f.ranges[0].triangles + 20 * f.ranges[1].triangles + 312 * f.ranges[2].triangles).toBeLessThan(400000);
+    let top = 0;
+    for (const i of f.idx) if (i > top) top = i;
+    expect(top).toBeLessThan(f.vertices);
+    for (let v = 0; v < f.vertices; v++) {
+      const w = f.wt[v * 4] + f.wt[v * 4 + 1] + f.wt[v * 4 + 2] + f.wt[v * 4 + 3];
+      if (f.ex[v * 4] < 4 && w !== 255) throw new Error(`vertex ${v} weighs ${w}`);
+      if (Math.max(f.bone[v * 4], f.bone[v * 4 + 1], f.bone[v * 4 + 2], f.bone[v * 4 + 3]) > 12) throw new Error(`vertex ${v} has no such bone`);
+    }
+  });
+});
+
+describe("who is drawn", () => {
+  const u = (value) => ({ value });
+  function stage() {
+    const pool = { array: new Float32Array(80 * REC), buffer: null, count: 0, cap: 80 };
+    pool.buffer = new THREE.InstancedInterleavedBuffer(pool.array, REC, 1);
+    const near = createNearPeople({ atmosphere: null, crowdVertex: "void crowdVertex(out vec3 a, out vec3 b) { a = b = vec3(0.0); }", uniforms: { uCrowdWet: u(0), uCrowdNight: u(0) }, pool, REC });
+    return { pool, near, cam: new THREE.PerspectiveCamera(120) };
+  }
+  const people = (pool, n) => { for (let i = 0; i < n; i++) pool.array.set([(i % 10) * 0.6 - 3, 0, -2 - Math.floor(i / 10), 0, (i * 0.137) % 1, 0, 7 + (i % 2 ? 262144 : 0), 1, 0x405060, 0, 0x203040, LIGHT, 0x305040, 0, 0, 0, 0, (1 + (i % 11)) * 1024, 0, 0], i * REC); pool.count = n; };
+  const actor = (i) => ({ i, mi: i, role: 1, gen: 1, active: true, shown: true, ghost: false, zeroed: false, helmProp: -1, capProp: -1, x: i, y: 0, z: -3, scale: 1, seed: 0.3 + i * 0.1 });
+  function walkers(n) {
+    const mult = [1, 1, 1, 1, 2, 2, 2, 2], _bodyArr = mult.map((m) => Float32Array.from({ length: 128 * m * 16 }, (_, k) => ((k % 16) % 5 ? 0 : 1)));
+    return { _actors: Array.from({ length: n }, (_, i) => actor(i)), _bodyMult: mult, _bodyArr, _body: mult.map((m) => ({ instanceColor: { array: new Float32Array(128 * m * 3).fill(0.4) }, instanceMatrix: { needsUpdate: false } })), _trim: mult.map((m) => ({ array: new Float32Array(128 * m * 4).fill(0.4) })) };
+  }
+
+  it("builds its small shaders while the game loads, before any file is there, and only once", () => {
+    const { near } = stage(), seen = [], home = { name: "picture" }, renderer = {
+      at: home, getRenderTarget() { return this.at; }, setRenderTarget(t) { this.at = t; }, getActiveCubeFace: () => 0, getActiveMipmapLevel: () => 0,
+      compile(scene) { scene.traverse((o) => { if (o.isPoints) seen.push([o.material.name, this.at?.texture?.type === THREE.FloatType, o.uuid]); }); },
+    };
+    near.prewarm(renderer); near.prewarm(renderer);
+    expect(seen.map((s) => s[0])).toContain("Poses of the crowd");
+    expect(seen.every((s) => s[1])).toBe(true); // with the target it will be drawn to: that decides the shader
+    expect(new Set(seen.map((s) => s[2])).size).toBe(seen.length / 2);
+    expect(renderer.at).toBe(home); expect(near.ready).toBe(false);
+  });
+
+  it("draws nobody until the files are there", () => {
+    const { pool, near, cam } = stage();
+    people(pool, 20);
+    near.choose(cam, 12, 1, 1);
+    expect(near.mesh.visible).toBe(false);
+    expect(near.adopt(walkers(2))).toBe(null);
+  });
+
+  it("draws everybody of the near pool once, eight of them finely, in one call", () => {
+    const { pool, near, cam } = stage();
+    near.use(file(), {});
+    people(pool, 60);
+    const s = near.choose(cam, 12, 1, 1);
+    expect([s.fine, s.fine + s.plain + s.coarse, s.draws]).toEqual([8, 60, 1]);
+    expect(s.plain).toBeGreaterThan(5);
+    expect(s.plain).toBeLessThanOrEqual(24);
+    expect(near.mesh._multiDrawCount).toBe(60);
+    const first = Array.from(near.mesh._multiDrawStarts.slice(0, 8));
+    near.choose(cam, 12, 1, 1);
+    expect(Array.from(near.mesh._multiDrawStarts.slice(0, 8))).toEqual(first);
+    near.hide();
+    expect(near.mesh.visible).toBe(false);
+  });
+
+  it("takes over walkers and gives them back unharmed", () => {
+    const { near, cam } = stage();
+    near.use(file(), {});
+    near.choose(cam, 12, 1, 1);
+    const L = walkers(3), was = L._bodyArr.map((a) => a.slice());
+    const on = nearStage.current.adopt(L);
+    expect(Array.from(on.slice(0, 4))).toEqual([1, 1, 1, 0]);
+    expect(L._bodyArr[1].slice(0, 16).every((x) => x === 0)).toBe(true);
+    // the next frame finds the folded bodies and leaves them folded
+    expect(nearStage.current.adopt(L)[0]).toBe(1);
+    // one walks off, one leaves the pool of actors
+    L._actors[1].x = 500;
+    L._actors[2].active = false;
+    nearStage.current.adopt(L);
+    L._bodyArr.forEach((a, m) => { const k = L._bodyMult[m] * 16; expect(Array.from(a.slice(k, 2 * k))).toEqual(Array.from(was[m].slice(k, 2 * k))); });
+  });
+
+  it("leaves the people of the rescue crews and whoever wears a helmet alone", () => {
+    const { near, cam } = stage();
+    near.use(file(), {});
+    near.choose(cam, 12, 1, 1);
+    const L = walkers(3);
+    L._actors[0].role = 10; L._actors[1].helmProp = 4;
+    const on = nearStage.current.adopt(L);
+    expect(Array.from(on.slice(0, 3))).toEqual([0, 0, 1]);
+  });
+});

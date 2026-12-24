@@ -8,6 +8,8 @@
 //   4. Exact-log SHA-256 deduplication across drivers
 //   5. Atomic hash-chained, HMAC-sealed leaderboard writes (zero PB TOCTOU races)
 //   6. Atomic single-use staging & promotion for deferred driver name claims
+//   7. The answer given to every used session token, so that a lap sent again after a lost
+//      connection gets that answer instead of a refusal
 //
 // Zero external imports — compatible with Cloudflare Workers runtime AND Node/Vitest.
 
@@ -15,6 +17,10 @@ import { nextAuditChainHash, toB64Url, type SealableLeaderboardEntry } from "./i
 
 const GENESIS_CHAIN_HASH = "0".repeat(64);
 const MAX_RATE_WINDOW_ROWS = 4096;
+/** A check that has given no answer after this long has died with its connection or its isolate. */
+export const CHECK_ABANDONED_MS = 30_000;
+/** A lap that ends the referee every time must not be tried for ever. */
+export const MAX_CHECKS = 3;
 
 export interface StagedUnclaimedRecord {
   eventKey: string;
@@ -30,7 +36,21 @@ export interface StagedUnclaimedRecord {
   submittedAt: string;
   claimMac: string;
   expiresAt: number;
+  /** How the lap was driven. For display only, so neither the claim nor the seal covers them. */
+  input?: string;
+  assist?: string;
 }
+
+/**
+ * What the referee may do with a session token:
+ * `check` - this submission is the one to replay, `answered` - the same lap was already judged,
+ * `checking` - it is being judged right now, `used` - the token belongs to another lap.
+ */
+export type SessionClaim =
+  | { state: "check" }
+  | { state: "answered"; answer: Record<string, unknown> }
+  | { state: "checking" }
+  | { state: "used" };
 
 export interface LedgerClient {
   getOrCreateSecret(): Promise<string>;
@@ -54,6 +74,14 @@ export interface LedgerClient {
   getAiBudget(day: string): Promise<{ usedNeurons: number; calls: number }>;
 }
 
+/** What the lap referee needs on top: the verdicts that belong to used session tokens. */
+export interface VerdictLedger extends LedgerClient {
+  claimSession(sid: string, pubkey: string, logSha256: string, ttlMs: number, nowMs?: number): Promise<SessionClaim>;
+  storeAnswer(sid: string, pubkey: string, logSha256: string, answer: Record<string, unknown>): Promise<void>;
+  /** The check broke off without a verdict: the next attempt with the same lap may start at once. */
+  releaseSession(sid: string, pubkey: string, logSha256: string): Promise<void>;
+}
+
 function jsonResp(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
     status,
@@ -69,9 +97,20 @@ export class RefereeLedger {
   private readonly sql: SqlStorage;
   private initialized = false;
   private pruneCounter = 0;
+  private tail: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly state: DurableObjectState) {
     this.sql = state.storage.sql;
+  }
+
+  /**
+   * Hashing the audit chain waits, and while it waits the object takes other requests: two laps at the same moment
+   * would both follow the same link. Everything that adds a link goes through here, one after the other.
+   */
+  private inOrder<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.tail.then(work, work);
+    this.tail = run.catch(() => {});
+    return run;
   }
 
   private ensureSchema(): void {
@@ -85,6 +124,22 @@ export class RefereeLedger {
         sid TEXT PRIMARY KEY,
         pubkey TEXT NOT NULL,
         expires_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS session_answers (
+        sid TEXT PRIMARY KEY,
+        pubkey TEXT NOT NULL,
+        log_sha256 TEXT NOT NULL,
+        answer TEXT,
+        started_at INTEGER NOT NULL,
+        checks INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS lap_labels (
+        event_key TEXT NOT NULL,
+        log_sha256 TEXT NOT NULL,
+        input TEXT,
+        assist TEXT,
+        PRIMARY KEY (event_key, log_sha256)
       );
       CREATE TABLE IF NOT EXISTS consumed_nonces (
         nonce TEXT PRIMARY KEY,
@@ -161,6 +216,7 @@ export class RefereeLedger {
     this.pruneCounter++;
     if ((this.pruneCounter & 31) !== 0) return;
     this.sql.exec("DELETE FROM consumed_sessions WHERE expires_at <= ?", nowMs);
+    this.sql.exec("DELETE FROM session_answers WHERE expires_at <= ?", nowMs);
     this.sql.exec("DELETE FROM consumed_nonces WHERE expires_at <= ?", nowMs);
     this.sql.exec("DELETE FROM unclaimed_laps WHERE expires_at <= ?", nowMs);
     this.sql.exec("DELETE FROM rate_limits WHERE ts <= ?", nowMs - 3_600_000);
@@ -185,6 +241,31 @@ export class RefereeLedger {
       )
       .toArray();
     return (rows[0]?.cnt ?? 0) + 1;
+  }
+
+  private keepLabels(eventKey: string, lap: { logSha256?: string; input?: string; assist?: string }): void {
+    if (!lap.logSha256 || (!lap.input && !lap.assist)) return;
+    this.sql.exec(
+      "INSERT OR REPLACE INTO lap_labels (event_key, log_sha256, input, assist) VALUES (?, ?, ?, ?)",
+      eventKey,
+      lap.logSha256,
+      lap.input ?? null,
+      lap.assist ?? null,
+    );
+  }
+
+  private withLabels<T extends { logSha256?: string; input?: string; assist?: string }>(eventKey: string, lap: T): T {
+    if (!lap.logSha256) return lap;
+    const row = this.sql
+      .exec<{ input: string | null; assist: string | null }>(
+        "SELECT input, assist FROM lap_labels WHERE event_key = ? AND log_sha256 = ?",
+        eventKey,
+        lap.logSha256,
+      )
+      .toArray()[0];
+    if (row?.input) lap.input = row.input;
+    if (row?.assist) lap.assist = row.assist;
+    return lap;
   }
 
   private rowToEntry(r: Record<string, SqlStorageValue>): SealableLeaderboardEntry {
@@ -237,6 +318,11 @@ export class RefereeLedger {
   }
 
   async fetch(request: Request): Promise<Response> {
+    const path = new URL(request.url).pathname;
+    return path === "/record-lap" || path === "/claim-name" ? this.inOrder(() => this.answer(request)) : this.answer(request);
+  }
+
+  private async answer(request: Request): Promise<Response> {
     this.ensureSchema();
     const url = new URL(request.url);
     if (request.method !== "POST") return jsonResp({ error: "POST only" }, 405);
@@ -296,6 +382,70 @@ export class RefereeLedger {
           nowMs + ttlMs,
         );
         return jsonResp({ claimed: true });
+      }
+
+      case "/claim-session": {
+        const sid = String(body.sid ?? "");
+        const pubkey = String(body.pubkey ?? "");
+        const logSha256 = String(body.logSha256 ?? "");
+        const ttlMs = Math.max(60_000, Number(body.ttlMs ?? 21_900_000));
+        if (!sid || !pubkey || !logSha256) return jsonResp({ state: "used" });
+        const used = this.sql
+          .exec<{ sid: string }>("SELECT sid FROM consumed_sessions WHERE sid = ? AND expires_at > ?", sid, nowMs)
+          .toArray();
+        if (used.length === 0) {
+          this.sql.exec(
+            "INSERT OR REPLACE INTO consumed_sessions (sid, pubkey, expires_at) VALUES (?, ?, ?)",
+            sid,
+            pubkey,
+            nowMs + ttlMs,
+          );
+          this.sql.exec(
+            `INSERT OR REPLACE INTO session_answers (sid, pubkey, log_sha256, answer, started_at, checks, expires_at)
+             VALUES (?, ?, ?, NULL, ?, 1, ?)`,
+            sid,
+            pubkey,
+            logSha256,
+            nowMs,
+            nowMs + ttlMs,
+          );
+          return jsonResp({ state: "check" });
+        }
+        const row = this.sql
+          .exec<{ pubkey: string; log_sha256: string; answer: string | null; started_at: number; checks: number }>(
+            "SELECT pubkey, log_sha256, answer, started_at, checks FROM session_answers WHERE sid = ?",
+            sid,
+          )
+          .toArray()[0];
+        if (!row || row.pubkey !== pubkey || row.log_sha256 !== logSha256) return jsonResp({ state: "used" });
+        if (row.answer) return jsonResp({ state: "answered", answer: JSON.parse(row.answer) });
+        if (nowMs - row.started_at < CHECK_ABANDONED_MS) return jsonResp({ state: "checking" });
+        if (row.checks >= MAX_CHECKS) {
+          return jsonResp({ state: "answered", answer: { type: "result", status: "rejected", reason: "check_failed" } });
+        }
+        this.sql.exec("UPDATE session_answers SET started_at = ?, checks = checks + 1 WHERE sid = ?", nowMs, sid);
+        return jsonResp({ state: "check" });
+      }
+
+      case "/store-answer": {
+        this.sql.exec(
+          "UPDATE session_answers SET answer = ? WHERE sid = ? AND pubkey = ? AND log_sha256 = ? AND answer IS NULL",
+          JSON.stringify(body.answer ?? null),
+          String(body.sid ?? ""),
+          String(body.pubkey ?? ""),
+          String(body.logSha256 ?? ""),
+        );
+        return jsonResp({ ok: true });
+      }
+
+      case "/release-session": {
+        this.sql.exec(
+          "UPDATE session_answers SET started_at = 0 WHERE sid = ? AND pubkey = ? AND log_sha256 = ? AND answer IS NULL",
+          String(body.sid ?? ""),
+          String(body.pubkey ?? ""),
+          String(body.logSha256 ?? ""),
+        );
+        return jsonResp({ ok: true });
       }
 
       case "/consume-nonce": {
@@ -397,6 +547,7 @@ export class RefereeLedger {
               nowMs,
             );
           }
+          this.keepLabels(eventKey, entry);
           this.sql.exec(
             `INSERT INTO audit_chain (event_key, action, pubkey, ticks, entry_mac, prev_hash, chain_hash, ts)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -484,6 +635,7 @@ export class RefereeLedger {
               nowMs,
             );
           }
+          this.keepLabels(rec.eventKey, rec);
           staged = true;
         } else if (existing) {
           active = existing;
@@ -505,7 +657,7 @@ export class RefereeLedger {
             nowMs,
           )
           .toArray();
-        return jsonResp({ record: rows.length > 0 ? this.rowToUnclaimed(rows[0]) : null });
+        return jsonResp({ record: rows.length > 0 ? this.withLabels(eventKey, this.rowToUnclaimed(rows[0])) : null });
       }
 
       case "/claim-name": {
@@ -624,7 +776,7 @@ export class RefereeLedger {
           )
           .toArray();
         return jsonResp({
-          entries: rows.map((r) => this.rowToEntry(r)),
+          entries: rows.map((r) => this.withLabels(eventKey, this.rowToEntry(r))),
           chainHead: this.latestChainHash(eventKey),
         });
       }
@@ -713,7 +865,7 @@ export class RefereeLedger {
 }
 
 /** Create a typed RPC client bound to the global RefereeLedger Durable Object singleton. */
-export function createLedgerClient(ns?: DurableObjectNamespace): LedgerClient | null {
+export function createLedgerClient(ns?: DurableObjectNamespace): VerdictLedger | null {
   if (!ns) return null;
   const stub = ns.get(ns.idFromName("sttr-global-ledger-v1"));
   const call = async <T>(path: string, payload: Record<string, unknown>): Promise<T> => {
@@ -739,6 +891,15 @@ export function createLedgerClient(ns?: DurableObjectNamespace): LedgerClient | 
     async consumeSession(sid, pubkey, ttlMs, nowMs = Date.now()) {
       const r = await call<{ claimed: boolean }>("/consume-session", { sid, pubkey, ttlMs, nowMs });
       return r.claimed;
+    },
+    claimSession(sid, pubkey, logSha256, ttlMs, nowMs = Date.now()) {
+      return call("/claim-session", { sid, pubkey, logSha256, ttlMs, nowMs });
+    },
+    async storeAnswer(sid, pubkey, logSha256, answer) {
+      await call("/store-answer", { sid, pubkey, logSha256, answer });
+    },
+    async releaseSession(sid, pubkey, logSha256) {
+      await call("/release-session", { sid, pubkey, logSha256 });
     },
     async consumeNonce(nonce, kind, ttlMs, nowMs = Date.now()) {
       const r = await call<{ claimed: boolean }>("/consume-nonce", { nonce, kind, ttlMs, nowMs });

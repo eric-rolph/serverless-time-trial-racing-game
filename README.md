@@ -5,7 +5,7 @@
 [![Physics](https://img.shields.io/badge/Physics-400%20Hz%20%2F%201600%20Hz%20WASM-ff3b2e?style=flat)](#architecture)
 [![Renderer](https://img.shields.io/badge/Renderer-Three.js%20PBR%20%2B%20Rust%20wgpu-1f6feb?style=flat)](#layout)
 
-Apex is an open-wheel racing sim that runs in your browser. Drive alone against the clock or a leaderboard ghost, on a circuit that changes every three days. Before a lap counts, a server drives your inputs again through the same physics to check that it was real.
+Apex is an open-wheel racing sim that runs in your browser. Drive against the clock, against the ghost of any lap on the standings, or against a grid of rivals, on a circuit that changes every three days. Before a lap counts, a server drives your inputs again through the same physics to check that it was real.
 
 **[▶ Play in the browser](https://sttr-referee.ericrolph.workers.dev)** · [Driving guide](docs/DRIVING-GUIDE.md) · [Development guide](docs/DEVELOPMENT.md)
 
@@ -13,12 +13,12 @@ Apex is an open-wheel racing sim that runs in your browser. Drive alone against 
 
 ## Ways to drive
 
-| Session | What it is | Where |
+| Session | What it is | Ranked |
 | --- | --- | --- |
-| **Time trial** | One lap from a standing start. Race your best ghost, or pick a rival's from **Standings** | Live site and local practice |
-| **AI Race** | 3, 5 or 10 laps in a grid of 4, 6 or 8 cars, with DRS, ERS and pit stops | Live site and local practice |
-| **Corner practice** | Repeat one turn and compare your speeds with a guide lap | Local practice |
-| **Wet practice** | The same circuits in the rain, with less grip and separate records | Local practice |
+| **Time trial** | One lap from a standing start, against your best lap, a rival's from **Standings**, or one of three laps the game brings along for bronze, silver and gold | Yes |
+| **Race** | 3, 5 or 10 laps in a grid of 4, 6 or 8 cars, with a movable rear wing, a battery, stewards and pit stops. Six circuits in a row make a season | No |
+| **Practice** | Repeat one turn, watch a guide lap, drive freely, or do any of it in the rain | No |
+| **Past circuits** | Circuits that are over, with their final times | No |
 
 | Cockpit | Rain |
 | --- | --- |
@@ -34,18 +34,24 @@ Keyboard, gamepad and touch work without setup. For a wheel and pedals, follow t
 | Steer | `A` `D` or `←` `→` | Left stick |
 | Fine steering, half pedals | Hold `Shift` | |
 | Shift down or up | `Q` `E` | `LB` and `RB` |
-| Automatic or manual gears | `G` | `B` or `○` |
+| Open the rear wing | `F` | Press the right stick |
+| Battery boost | `X` | `A` or `✕` |
+| Automatic or manual gears | `G` | |
 | Change camera | `C`, or `1` to `7` | `Y` or `△` |
 | Look left, right or back | `[` `]` `B` | Right stick |
 | Restart | `R` | View button |
 | Session menu | `Esc` | Menu button |
-| Driver setup | `I` | |
+| Setup | `I` | |
 
-The rest are in the [full key list](docs/DRIVING-GUIDE.md#all-keys), including pit stops, telemetry, photos and replays. In the game, open **I → Driving → Controls reference**.
+A phone or tablet shows a thumb pad and pedals, and can steer by tilting.
+
+New drivers start on **Easy**, with all driving help and automatic gears. **Normal** leaves the wing, the battery and part of the stability to you. **Pro** switches the help off. The choice is under **Setup → Driving**, separately for each kind of controller.
+
+The rest are in the [full key list](docs/DRIVING-GUIDE.md#all-keys), including pit stops, traces, photos and replays. In the game, press `F1`. Under **Setup → Controls** every action can have two keys and two buttons of your choice.
 
 ## Drive the browser build locally
 
-Local practice adds the guide lap, corner practice, rain and two more circuits. It works offline from a clean checkout and never submits laps. You need Node.js 20 or newer and a WebGL 2 browser.
+Local practice adds two more circuits. It works offline from a clean checkout and never submits laps. You need Node.js 20 or newer and a WebGL 2 browser.
 
 On Windows, double-click **Play Practice.cmd**. Anywhere else, run this from the repository root:
 
@@ -57,9 +63,11 @@ node tools/practice.mjs --open
 
 ## What the live site sends and stores
 
-**Time trial.** When you complete a valid lap, the game sends your recorded inputs to the referee. The lap also carries measurements used to spot bots, such as frame timing and how long keys are held. Your driver name, time and lap recording are public once the lap is on the standings. A lap without a name stays off the standings until you add one.
+**Time trial.** When you complete a valid lap, the game sends your recorded inputs to the referee. The lap also carries the driving help you used and measurements used to spot bots, such as frame timing and how long keys are held. If the connection breaks, the lap waits on your device and is sent later. Your driver name, time and lap recording are public once the lap is on the standings. A lap without a name stays off the standings until you add one.
 
-**AI Race.** The site sends race settings, lap times and positions to choose rivals and adjust them.
+**Past circuits.** When a circuit is over, the site keeps its final times and the three fastest laps, without driver names.
+
+**Race.** The site sends race settings, lap times and positions to choose rivals and adjust them.
 
 **Race engineer.** The voice is off by default. If you turn it on, the text of each radio line goes to the server to be spoken.
 
@@ -67,7 +75,7 @@ node tools/practice.mjs --open
 
 **Network address.** To limit abuse, the server keeps a scrambled code made from part of your IP address. Its own code does not store the address itself.
 
-Settings, personal bests and your signing key are stored in this browser.
+Settings, personal bests, medals, your season and your signing key are stored in this browser. **Your driver page** can save the key to a file, so that you can take your name to another computer. Whoever has that file can post laps as you.
 
 ## Architecture
 

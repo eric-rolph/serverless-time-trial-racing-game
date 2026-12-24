@@ -1,0 +1,283 @@
+/**
+ * medical-people.js — the people and the things of a rescue seen from close by: how somebody walks, kneels, lifts and holds,
+ * and the stretcher, the collar and the blankets. rescue-medical.js says who does what.
+ *
+ *   const p = new Person(); p.join(actor, { up, hat })      somebody from the care pool of crowd-life.js
+ *   p.at(x, z, yaw)  p.pose(STAND, sec)  p.walk(speed, [[x, z], ...], yaw)  p.hand(0 left | 1 right, () => out, sec, "GRIP")
+ *   p.step(dt, room)                                        once a frame, room: { ground(x, z), out(p) }
+ *
+ * Everything is told for a car whose driver leaves it to the left (+x). For the other side the whole scene is mirrored
+ * when it is written out, so one choreography does for both. A foot stands where it was put until it is lifted again.
+ */
+import { CH, BODY, armTo, shoulderAt } from "./crew-space.js";
+
+const { SB, SR, SY, HP, HY, LR, LA, LE, RR, RA, RE, HL, KL, HR, KR, BOB, RP, HA, LT, RT } = CH;
+const N = 20, TAU = Math.PI * 2, LEGS = [HL, KL, HR, KR, HA], ARMS = [[LR, LA, LE, LT], [RR, RA, RE, RT]];
+export const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+export const mix = (a, b, t) => a + (b - a) * t;
+export const ease = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * t * (t * (6 * t - 15) + 10));
+export const wrap = (a) => { a %= TAU; return a > Math.PI ? a - TAU : a < -Math.PI ? a + TAU : a; };
+const table = (o) => { const P = new Float32Array(N); for (const k in o) P[CH[k]] = o[k]; return P; };
+
+// ---------------------------------------------------------------- how somebody holds himself
+export const STAND = table({ SB: 0.03, HP: 0.06, LR: 0.03, LA: 0.10, LE: 0.24, RR: 0.05, RA: 0.11, RE: 0.28, HL: 0.06, KL: 0.09, HR: -0.02, KR: 0.03, HA: 0.05, LT: 0.1, RT: 0.1 });
+export const POSES = {
+  STAND,
+  EASY: table({ SB: 0.02, SR: 0.03, HP: 0.10, LR: 0.30, LA: 0.10, LE: 1.05, LT: 0.75, RR: 0.02, RA: 0.12, RE: 0.22, HL: 0.10, KL: 0.18, HR: -0.02, KR: 0.02, HA: 0.05 }),
+  HIPS: table({ SB: 0.02, HP: 0.12, LR: -0.34, LA: 0.62, LE: 1.66, LT: 0.90, RR: -0.34, RA: 0.62, RE: 1.66, RT: 0.90, HL: 0.07, KL: 0.12, HR: -0.02, KR: 0.03, HA: 0.08 }),
+  // over the side of the cockpit: the thighs lean against the car, the feet stay behind, the back is long
+  LEAN: table({ SB: 0.62, HP: 0.02, LR: 0.9, LA: 0.08, LE: 0.4, RR: 0.9, RA: 0.08, RE: 0.4, HL: -0.10, KL: 0.06, HR: 0.02, KR: 0.16, HA: 0.09 }),
+  LEAN_FAR: table({ SB: 0.98, HP: -0.22, LR: 1.2, LA: 0.08, LE: 0.3, RR: 1.2, RA: 0.08, RE: 0.3, HL: -0.26, KL: 0.05, HR: -0.16, KR: 0.14, HA: 0.10 }),
+  KNEE: table({ SB: 0.26, HP: 0.16, LR: 0.7, LA: 0.08, LE: 0.7, RR: 0.7, RA: 0.08, RE: 0.7, HL: 1.42, KL: 1.42, HR: -0.04, KR: 1.55, HA: 0.07 }),
+  KNEES: table({ SB: 0.20, HP: 0.30, LR: 0.6, LA: 0.08, LE: 0.7, RR: 0.6, RA: 0.08, RE: 0.7, HL: 0.20, KL: 1.74, HR: 0.16, KR: 1.70, HA: 0.07 }),
+  HEELS: table({ SB: 0.34, HP: 0.34, LR: 0.7, LA: 0.08, LE: 0.7, RR: 0.7, RA: 0.08, RE: 0.7, HL: 0.92, KL: 2.42, HR: 0.88, KR: 2.38, HA: 0.09 }),
+  SQUAT: table({ SB: 0.42, HP: 0.02, LR: 0.6, LA: 0.05, LE: 0.15, RR: 0.6, RA: 0.05, RE: 0.15, HL: 1.62, KL: 2.05, HR: 1.40, KR: 2.02, HA: 0.14 }),
+  BEND: table({ SB: 0.86, HP: -0.05, LR: 0.9, LA: 0.05, LE: 0.15, RR: 0.9, RA: 0.05, RE: 0.15, HL: 0.55, KL: 0.72, HR: 0.40, KR: 0.66, HA: 0.09 }),
+  CARRY: table({ SB: 0.05, SR: 0, HP: 0.05, LR: 0.02, LA: 0.14, LE: 0.10, RR: 0.02, RA: 0.14, RE: 0.10, HL: 0.05, KL: 0.08, HR: -0.02, KR: 0.04, HA: 0.05 }),
+  BOWED: table({ SB: 0.07, HP: 0.62, LR: 0.34, LA: 0.02, LE: 0.70, LT: 0.80, RR: 0.36, RA: 0.02, RE: 0.68, RT: 0.82, HL: 0.02, KL: 0.03, HR: 0.02, KR: 0.03, HA: 0.05 }),
+  CALL: table({ SB: -0.03, HP: -0.12, LR: 0.05, LA: 0.12, LE: 0.3, RR: 2.75, RA: 0.22, RE: 0.32, HL: 0.10, KL: 0.12, HR: -0.05, KR: 0.03, HA: 0.09 }),
+  // a screen by its upper edge, at arm's length; and the cutter in both hands
+  SCREEN: table({ SB: 0.03, HP: 0.12, LR: 2.02, RR: 2.02, LA: 0.40, RA: 0.40, LE: 0.28, RE: 0.28, HL: 0.06, KL: 0.09, HR: -0.03, KR: 0.03, HA: 0.08 }),
+  CUT: table({ SB: 0.36, HP: 0.28, LR: 0.98, LA: 0.04, LE: 0.66, LT: 0.45, RR: 0.72, RA: 0.12, RE: 1.05, RT: 0.40, HL: 0.40, KL: 0.45, HR: -0.12, KR: 0.25, HA: 0.09 }),
+  // on his knees and one hand, his face where the window is when the car lies on its side or on its back
+  LOW: table({ SB: 1.12, HP: -0.42, LR: 1.35, LA: 0.12, LE: 0.35, RR: 1.10, RA: 0.10, RE: 0.70, HL: 0.62, KL: 1.80, HR: 0.52, KR: 1.72, HA: 0.09 }),
+  PUSH: table({ SB: 0.52, HP: -0.10, LR: 1.25, LA: 0.06, LE: 0.55, RR: 1.25, RA: 0.06, RE: 0.55, HL: 0.72, KL: 0.78, HR: -0.28, KR: 0.34, HA: 0.07 }),
+  CLAP: table({ SB: 0.03, HP: 0.05, LR: 0.72, LA: 0.02, LE: 1.25, LT: 0.42, RR: 0.72, RA: 0.02, RE: 1.25, RT: 0.42, HL: 0.05, KL: 0.08, HR: -0.02, KR: 0.03, HA: 0.05 }),
+};
+
+const Q0 = [0, 0, 0], _s = new Float64Array(3), LONG = 0.545, MOST = [[-0.25, 1.35], [-0.6, 0.6], [0, 0.85]];
+
+/** One hand: where it goes, and from which angles of the arm it set out. */
+class Hand {
+  constructor() { this.at = new Float64Array(3); this.from = new Float32Array(4); this.now = new Float32Array(4); this.clear(); }
+  clear() { this.on = false; this.fresh = false; this.fn = null; this.t = 1; this.d = 1; this.shape = "LOOSE"; this.twist = 0.35; this.miss = 0; }
+}
+
+export class Person {
+  constructor(id) {
+    this.id = id;
+    this.P = new Float32Array(N); this.a0 = new Float32Array(N); this.a1 = new Float32Array(N); this.out = new Float32Array(N); this.ik = new Float32Array(N);
+    this.hands = [new Hand(), new Hand()]; this.shapes = ["LOOSE", "LOOSE"]; this.way = new Float64Array(32);
+    this.clear();
+  }
+  clear() {
+    this.actor = null; this.used = false; this.shown = true; this.seed = 0; this.scale = 1;
+    this.x = this.z = this.y = this.yaw = 0; this.up = 0; this.t = 0;
+    this.wayN = this.wayI = 0; this.v = 0; this.vmax = 1.3; this.want = 0; this.turned = true; this.back = false; this.onEnd = null;
+    this.gait = 0; this.legs = 0; this.turn = 0;
+    this.poseT = this.poseD = 1; this.free = true; this.still = 0;
+    this.lookFn = null; this.ly = this.lp = 0; this.lookW = 0;
+    this.help = [0, 0, 0]; this.aid = [0, 0, 0]; // bend, turn and crouch that bring the hands to where they are wanted
+    this.wayNew = false; this.turnI = 0; this.close = true; this.foot = NaN;
+    for (const h of this.hands) h.clear();
+  }
+  join(a, seed) { this.actor = a; this.seed = seed; this.scale = a ? a.scale : 1; this.t = seed * 7.3 % 11; return this; }
+
+  // ---- orders. Seconds are how long the change takes; 0: at once
+  at(x, z, yaw = this.yaw) { this.x = x; this.z = z; this.yaw = this.want = yaw; this.wayN = 0; this.v = 0; this.legs = 0; this.up = 0; this.onCar = false; this.back = false; this.onEnd = null; this.shown = true; return this; }
+  pose(name, d = 0.6, more = null) {
+    const T = typeof name === "string" ? POSES[name] : name;
+    if (d <= 0) { this.a0.set(T); this.a1.set(T); } else { this.a0.set(this.P); this.a1.set(T); const u = this.help, A = this.a0; A[SB] -= u[0]; A[SY] -= u[1]; A[HL] -= u[2]; A[HR] -= u[2]; A[KL] -= u[2] * 2; A[KR] -= u[2] * 2; }
+    if (more) for (const k in more) { this.a1[CH[k]] = more[k]; if (d <= 0) this.a0[CH[k]] = more[k]; }
+    this.poseT = 0; this.poseD = Math.max(d, 1e-3); this.name = name;
+    if (d <= 0) this.P.set(this.a1);
+    this.free = name === "STAND" || name === "EASY";
+    return this;
+  }
+  /** Along these places; yaw: how he stands there (NaN: as he came). back: he keeps his heading and steps backwards or to where he does not look. */
+  walk(v, pts, yaw = NaN, back = false) {
+    this.wayN = pts.length; this.wayI = 0; this.vmax = v; this.back = back;
+    for (let k = 0; k < pts.length; k++) { this.way[k * 2] = pts[k][0]; this.way[k * 2 + 1] = pts[k][1]; }
+    this.endYaw = yaw; this.wayNew = true;
+    return this;
+  }
+  /** Already on his way when the picture begins. */
+  going() { this.v = this.vmax; this.legs = 1; const dx = this.way[0] - this.x, dz = this.way[1] - this.z; if (!this.back) this.yaw = this.want = Math.atan2(dx, dz); this.gait = this.seed * 0.37 % 1; return this; }
+  face(yaw) { this.want = yaw; return this; }
+  toward(x, z) { return this.face(Math.atan2(x - this.x, z - this.z)); }
+  /** fn returns a place [x, y, z] of the scene for the hand; null lets the arm go back to what the pose says. */
+  hand(i, fn, d = 0.6, shape = fn ? "GRIP" : "LOOSE", twist = 0.35) {
+    const h = this.hands[i];
+    h.from.set(h.now); h.fn = fn; h.t = d > 0 ? 0 : 1; h.d = Math.max(d, 1e-3); h.shape = shape; h.twist = twist; h.fresh = !!fn;
+    return this;
+  }
+  both(f0, f1, d, shape) { return this.hand(0, f0, d, shape).hand(1, f1, d, shape); }
+  letGo(d = 0.6) { return this.hand(0, null, d).hand(1, null, d); }
+  /** fn returns the place he looks at, null: ahead. */
+  look(fn) { this.lookFn = fn; return this; }
+
+  get arrived() { return this.wayN === 0; }
+
+  // ---- one frame
+  _advance(dt) {
+    if (!this.wayN) { this.v = Math.max(0, this.v - 2.6 * dt); return; }
+    let left = 0, x = this.x, z = this.z;
+    for (let k = this.wayI; k < this.wayN; k++) { left += Math.hypot(this.way[k * 2] - x, this.way[k * 2 + 1] - z); x = this.way[k * 2]; z = this.way[k * 2 + 1]; }
+    const v = Math.min(this.vmax, Math.sqrt(2 * 1.5 * left) + 0.08);
+    this.v += clamp(v - this.v, -3.2 * dt, (this.vmax > 2 ? 3.4 : 1.7) * dt);
+    let ds = this.v * dt;
+    while (ds > 0 && this.wayI < this.wayN) {
+      const k = this.wayI * 2, dx = this.way[k] - this.x, dz = this.way[k + 1] - this.z, d = Math.hypot(dx, dz);
+      if (d <= ds + 0.004) { this.x = this.way[k]; this.z = this.way[k + 1]; ds -= d; this.wayI++; } else { this.x += dx / d * ds; this.z += dz / d * ds; ds = 0; }
+    }
+    if (this.wayI >= this.wayN) { this.wayN = 0; this.v = Math.min(this.v, 0.25); if (this.endYaw === this.endYaw) this.want = this.endYaw; const f = this.onEnd; this.onEnd = null; f?.(); return; }
+    if (this.back) return;
+    // he turns towards a point a little further on, so a corner becomes a bend
+    let ahead = 0.45 + 0.25 * this.v, k = this.wayI, px = this.x, pz = this.z;
+    for (; k < this.wayN; k++) { const qx = this.way[k * 2], qz = this.way[k * 2 + 1], d = Math.hypot(qx - px, qz - pz); if (d >= ahead) { px += (qx - px) / d * ahead; pz += (qz - pz) / d * ahead; break; } ahead -= d; px = qx; pz = qz; }
+    if (Math.hypot(px - this.x, pz - this.z) > 0.12) this.want = Math.atan2(px - this.x, pz - this.z);
+  }
+  /** Who leans over or straightens up moves his hips; the feet stay where they are. */
+  _planted(k) {
+    const P = this.P, T = BODY.THIGH, C = BODY.SHIN, stands = P[KL] < 1.0 && P[KR] < 1.0;
+    const f = stands ? (1 - k) * 0.5 * this.scale * (T * (Math.sin(P[HL]) + Math.sin(P[HR])) + C * (Math.sin(P[HL] - P[KL]) + Math.sin(P[HR] - P[KR]))) : NaN, d = f - this.foot;
+    if (Math.abs(d) < 0.03) { this.x -= Math.sin(this.yaw) * d; this.z -= Math.cos(this.yaw) * d; }
+    this.foot = f;
+  }
+  /** Legs from where the feet are: a foot on the ground goes back exactly as fast as he goes forward. */
+  _step(dt, way) {
+    const P = this.P, v = Math.abs(way) / Math.max(dt, 1e-4), run = clamp((v - 1.9) / 0.8, 0, 1), turning = Math.abs(this.turn) > 0.25;
+    const w = v > 0.06 || turning && this.legs + v > -1 ? 1 : 0;
+    this.legs += clamp(w - this.legs, -dt / 0.28, dt / 0.16);
+    if (this.legs <= 0) return;
+    const S = v < 1 ? 0.16 + 0.46 * v : Math.min(1.05, 0.62 + 0.20 * (v - 1)), duty = mix(0.60, 0.36, run);
+    this.gait = (this.gait + (way + (turning && v < 0.3 ? Math.min(Math.abs(this.turn), 3) * 0.13 * dt : 0)) / (2 * S)) % 1;
+    if (this.gait < 0) this.gait += 1;
+    const T = BODY.THIGH, C = BODY.SHIN, low = 0.796 - 0.035 * run + 0.010 * Math.cos(this.gait * TAU * 2), R = duty * 2 * S, k = ease(this.legs);
+    for (let i = 0; i < 2; i++) {
+      let p = (this.gait + i * 0.5) % 1, x, y;
+      const f0 = mix(0.44, 0.40, run) * R, f1 = f0 - R;
+      if (p < duty) { const u = p / duty; x = f0 - R * u; y = 0.085 * Math.max(0, (u - 0.62) / 0.38) ** 1.6; }
+      else { const u = (p - duty) / (1 - duty), q = u * u * (3 - 2 * u); x = mix(f1, f0, q); y = 0.085 * (1 - q) + (0.05 + 0.05 * Math.min(v, 1.6) + 0.20 * run) * Math.sin(Math.PI * Math.min(1, u * 1.04)) ** 1.2; }
+      const h = low - y, d = clamp(Math.hypot(x, h), 0.2, T + C - 0.004), a = Math.atan2(x, h);
+      const knee = Math.PI - Math.acos(clamp((T * T + C * C - d * d) / (2 * T * C), -1, 1)), b = Math.acos(clamp((T * T + d * d - C * C) / (2 * T * d), -1, 1));
+      const q0 = i ? HR : HL, q1 = i ? KR : KL;
+      P[q0] = mix(P[q0], a + b, k); P[q1] = mix(P[q1], knee, k);
+    }
+    P[HA] = mix(P[HA], 0.02, k);
+    P[SB] += k * (0.03 * Math.min(v, 1.4) + 0.14 * run);
+    const s = Math.sin(this.gait * TAU);
+    P[SY] += k * -0.05 * s * Math.min(1, v); P[SR] += k * 0.018 * Math.cos(this.gait * TAU) * Math.min(1, v);
+    if (this.free) { const m = k * Math.min(1.2, v) * mix(0.30, 0.55, run); P[LR] += -m * s; P[RR] += m * s; P[LE] = mix(P[LE], mix(0.28, 1.45, run), k); P[RE] = mix(P[RE], mix(0.28, 1.45, run), k); }
+  }
+
+  step(dt, room, snap = false) {
+    this.t += dt;
+    if (this.wayNew) { this.wayNew = false; if (this.wayN) room.way?.(this); }
+    const x0 = this.x, z0 = this.z;
+    this._advance(dt);
+    const dy = wrap(this.want - this.yaw), most = 3.4 * dt, by = clamp(dy * Math.min(1, 7 * dt), -most, most);
+    this.yaw = wrap(this.yaw + by); this.turn = by / Math.max(dt, 1e-4);
+    const mx = this.x - x0, mz = this.z - z0, along = mx * Math.sin(this.yaw) + mz * Math.cos(this.yaw), way = Math.hypot(mx, mz) * (along < 0 ? -1 : 1);
+    this.y = room.ground(this.x, this.z) + this.up;
+    // the pose, and what nobody can help: breathing, and the weight that goes from one leg to the other
+    const P = this.P, u = this.poseT < this.poseD ? ease((this.poseT += dt) / this.poseD) : 1, t = this.t, s = this.seed * 6.28;
+    for (let k = 0; k < N; k++) P[k] = mix(this.a0[k], this.a1[k], u);
+    P[SB] += 0.010 * Math.sin(t * 1.55 + s); P[SR] += 0.012 * Math.sin(t * 0.53 + s * 2); P[HP] += 0.02 * Math.sin(t * 0.41 + s); P[HY] += 0.04 * Math.sin(t * 0.33 + s * 3);
+    if (!snap) this._planted(ease(this.legs)); else this.foot = NaN;
+    this._step(dt, way);
+    // eyes
+    let ly = 0, lp = 0, w = 0; const at = this.lookFn?.();
+    if (at) {
+      const dx = at[0] - this.x, dz = at[2] - this.z, hy = this.y + 1.5 * this.scale - (1 - Math.cos(P[SB])) * 0.45 - (P[KL] > 1.2 && P[KR] > 1.2 ? 0.42 : 0);
+      ly = clamp(wrap(Math.atan2(dx, dz) - this.yaw - P[SY]), -1.2, 1.2); lp = clamp(Math.atan2(hy - at[1], Math.hypot(dx, dz) + 0.05) - P[SB], -0.95, 0.95); w = 1;
+    }
+    const q = snap ? 1 : 1 - Math.exp(-6 * dt);
+    this.ly += (ly - this.ly) * q; this.lp += (lp - this.lp) * q; this.lookW += (w - this.lookW) * q;
+    P[HY] = mix(P[HY], this.ly, this.lookW); P[HP] = mix(P[HP], this.lp, this.lookW);
+    // hands
+    for (const h of this.hands) { const g = h.fn?.(); h.on = !!g; if (g) { h.at[0] = g[0]; h.at[1] = g[1]; h.at[2] = g[2]; } }
+    this._reach(dt, room, snap);
+    const Q = this.ik; Q.set(P);
+    for (let i = 0; i < 2; i++) {
+      const h = this.hands[i], A = ARMS[i];
+      if (h.fresh && h.on) { h.fresh = false; if (room.inside && !snap) this._elbow(Q, i, room); }
+      h.miss = h.on ? armTo(Q, i ? -1 : 1, this.x, this.y, this.z, this.yaw, this.scale, h.at[0], h.at[1], h.at[2], h.twist) : 0;
+      if (h.t < 1) h.t = Math.min(1, h.t + dt / h.d);
+      const k = ease(h.t), fold = h.t < 1 ? Math.sin(Math.PI * k) * clamp(Math.abs(wrap(Q[A[0]] - h.from[0])) - 0.35, 0, 0.8) * clamp(1.6 - h.from[2] - Math.max(0, Q[A[2]]) * 0.5, 0, 1) : 0; // up along the body and then out, not in one stiff arc
+      for (let c = 0; c < 4; c++) { const e = A[c]; P[e] = h.t < 1 ? h.from[c] + (c === 0 ? wrap(Q[e] - h.from[c]) : Q[e] - h.from[c]) * k + (c === 2 ? fold : c === 0 ? -0.45 * fold : 0) : Q[e]; h.now[c] = P[e]; }
+    }
+    room.out(this);
+  }
+  /** The bend of an elbow that keeps the arm out of the bodywork. */
+  _elbow(Q, i, room) {
+    const h = this.hands[i], own = h.twist; let best = Infinity, pick = own;
+    for (const w of [own, own + 0.4, own + 0.8, own - 0.35]) {
+      armTo(Q, i ? -1 : 1, this.x, this.y, this.z, this.yaw, this.scale, h.at[0], h.at[1], h.at[2], w);
+      const c = room.inside(this, Q, this.x, this.z, i) + 0.02 * Math.abs(w - own); if (c < best - 1e-4) { best = c; pick = w; }
+    }
+    h.twist = pick;
+  }
+  /** What it costs him to hold himself like this, and how far his hands still are from where they belong. */
+  _cost(q, dx = 0, dz = 0, room = null, top = Infinity) {
+    const P = this.P, b = P[SB], y = P[SY], l = P[HL], k = P[KL], r = P[HR], n = P[KR];
+    P[SB] = b + q[0]; P[SY] = y + q[1]; P[HL] = l + q[2]; P[KL] = k + q[2] * 2; P[HR] = r + q[2]; P[KR] = n + q[2] * 2;
+    let c = 0.25 * q[0] * q[0] + 0.18 * q[1] * q[1] + 0.3 * q[2] * q[2] + 2.4 * (dx * dx + dz * dz);
+    for (let i = 0; i < 2; i++) {
+      const h = this.hands[i]; if (!h.on) continue;
+      shoulderAt(P, i ? -1 : 1, this.x + dx, this.y, this.z + dz, this.yaw, this.scale, _s);
+      const d = Math.hypot(h.at[0] - _s[0], h.at[1] - _s[1], h.at[2] - _s[2]) - LONG * this.scale; if (d > 0) c += 60 * d * d + 0.8 * d;
+    }
+    if (room && c < top) { const d = room.inside(this, P, this.x + dx, this.z + dz); c += 5 * d + 45 * d * d; }
+    P[SB] = b; P[SY] = y; P[HL] = l; P[KL] = k; P[HR] = r; P[KR] = n;
+    return c;
+  }
+  /** Nobody stretches an arm that is too short: he bends, turns or goes into his knees, and at a cut he stands where he can reach. */
+  _reach(dt, room, snap) {
+    const P = this.P, q = this.aid, u = this.help, any = this.hands[0].on || this.hands[1].on, knees = P[KL] < 1.0 && P[KR] < 1.0;
+    const S = room.inside ? room : null, tight = S && (any || snap) && (snap || this.close);
+    if (!any && !snap) { q[0] = q[1] = q[2] = 0; } else {
+      if (!knees || !any) q[2] = 0;
+      if (!any) q[0] = q[1] = 0;
+      const step = !snap, turn = this.turnI = (this.turnI + 1) % 6; // on the move one thing at a time, that is enough
+      if (!(step && tight && turn & 1)) {
+        let best = this._cost(q, 0, 0, tight ? S : null);
+        if (snap && S && any) { // a rough look round first: nearer or farther, more or less bent
+          const s = Math.sin(this.yaw), c = Math.cos(this.yaw), b0 = P[SB]; let pick = null;
+          for (const f of this.up ? [0] : [0, 0.08, 0.16, 0.24, -0.10, -0.2]) for (const b of [0.2, 0.5, 0.8, 1.05, 1.25]) {
+            const dx = s * f, dz = c * f; if (f && (Math.hypot(this.sx + dx, this.sz + dz) > 0.46 || room.keeps && !room.keeps(this.x + dx, this.z + dz))) continue;
+            Q0[0] = b - b0; Q0[1] = q[1]; Q0[2] = 0; const v = this._cost(Q0, dx, dz, S, best); if (v < best - 1e-5) { best = v; pick = [Q0[0], dx, dz]; }
+          }
+          if (pick) { q[0] = pick[0]; q[2] = 0; this.x += pick[1]; this.z += pick[2]; this.sx += pick[1]; this.sz += pick[2]; }
+        }
+        for (let n = 0, s = snap ? 0.32 : 0.06; n < (snap ? 12 : tight ? 1 : 2); n++, s *= snap ? 0.72 : 0.4) {
+          if (any) for (let k = step && tight ? turn >> 1 : 0, to = step && tight ? k + 1 : 3; k < to; k++) { if (k === 2 && (!knees || snap && n < 4)) continue; for (let e = 1; e >= -1; e -= 2) {
+            const was = q[k], base = k ? 0 : P[SB]; q[k] = clamp(was + e * s, MOST[k][0] - base, MOST[k][1] - base);
+            const c = this._cost(q, 0, 0, tight ? S : null, best); if (c < best - 1e-6) { best = c; break; } q[k] = was;
+          } }
+          if (snap && S) for (let a = 0; a < 6; a++) { // a better place to stand
+            const dx = Math.sin(a * 1.0472) * s * 0.5, dz = Math.cos(a * 1.0472) * s * 0.5, far = Math.hypot(this.sx + dx, this.sz + dz); if (far > (this.up ? 0.09 : 0.46) || room.keeps && !room.keeps(this.x + dx, this.z + dz)) continue;
+            const c = this._cost(q, dx, dz, S, best); if (c < best - 1e-5) { best = c - 2.4 * (dx * dx + dz * dz); this.x += dx; this.z += dz; this.sx += dx; this.sz += dz; }
+          }
+        }
+        if (snap && S) this.close = room.near?.(this) !== false;
+      }
+    }
+    const f = snap ? 1 : 1 - Math.exp(-7 * dt);
+    for (let k = 0; k < 3; k++) u[k] += (q[k] - u[k]) * f;
+    P[SB] += u[0]; P[SY] += u[1]; P[HL] += u[2]; P[HR] += u[2]; P[KL] += u[2] * 2; P[KR] += u[2] * 2;
+  }
+  /** At once where the orders lead, without a way there. */
+  settle(room) {
+    if (this.wayNew) { this.wayNew = false; if (this.wayN) room.way?.(this); }
+    const w = this.wayN, v = this.v; this.wayN = 0; this.poseT = this.poseD; this.sx = this.sz = 0;
+    for (const h of this.hands) h.t = 1;
+    for (const h of this.hands) h.fresh = false;
+    this.step(1e-4, room, true); this.step(1e-4, room, true);
+    if (room.inside && (!this.up || this.onCar)) for (let i = 0; i < 2; i++) if (this.hands[i].on) { this.ik.set(this.P); this._elbow(this.ik, i, room); }
+    this.wayN = w; this.v = v; this.legs = v > 0.05 ? 1 : 0;
+    return this;
+  }
+  shoulder(i, out) { shoulderAt(this.P, i ? -1 : 1, this.x, this.y, this.z, this.yaw, this.scale, out); return out; }
+
+  /** For the actor of crowd-life.js: the angles, mirrored if the scene is. */
+  write(O, mirrored) {
+    const P = this.P;
+    O.set(P);
+    if (!mirrored) return;
+    O[SR] = -P[SR]; O[SY] = -P[SY]; O[HY] = -P[HY];
+    for (let c = 0; c < 4; c++) { O[ARMS[0][c]] = P[ARMS[1][c]]; O[ARMS[1][c]] = P[ARMS[0][c]]; }
+    O[HL] = P[HR]; O[KL] = P[KR]; O[HR] = P[HL]; O[KR] = P[KL];
+  }
+}
+export { shoulderAt, BODY, CH };

@@ -198,7 +198,7 @@ describe("local personal best", () => {
     expect(await p.save(mismatched, hash)).toBe(false);
     expect(await p.save(buildLapLog(track, inputs, stateHash, 3), hash)).toBe(false);
     const badFlags = lap.slice();
-    badFlags[26] = 8;
+    badFlags[26] = 0x20;
     expect(await p.save(badFlags, hash)).toBe(false);
     expect(p.best).toBeNull();
   });

@@ -1,0 +1,79 @@
+// Downloads for a bad connection: a request that has gone quiet is given up and made again, a busy server gets time.
+// Whatever then still fails is the caller's to deal with: a missing picture never stops the game, a missing circuit asks.
+
+export const PATIENCE = { quiet: 15_000, pauses: [1000, 3000, 8000] };
+export const FOR_EXTRAS = { pauses: [1000] }; // pictures the game can do without
+let first = Promise.resolve();
+/** Until the function this gives back is called, startFirst() waits: what the start needs has the line to itself. */
+export function holdExtras() { let go; first = new Promise((resolve) => { go = resolve; }); return go; }
+/** For everything big that is only seen later: people close by, camps, crews. */
+export const startFirst = () => first;
+const busy = (status) => status >= 500 || status === 408 || status === 425 || status === 429;
+let told = null;
+/** f(attempt, of) is called before each further attempt for something the game needs. */
+export const onRetry = (f) => { told = f; };
+
+/** Like fetch, but the answer is here completely. Any answer that waiting cannot change, such as a 404, comes back as it is. */
+export async function get(url, { quiet = PATIENCE.quiet, pauses = PATIENCE.pauses, ...options } = {}) {
+  for (let turn = 0; ; turn++) {
+    const last = turn >= pauses.length;
+    try {
+      const response = await whole(url, quiet, options);
+      if (last || !busy(response.status)) return response;
+    } catch (error) {
+      if (last) throw error;
+    }
+    if (pauses.length > 1) told?.(turn + 2, pauses.length + 1);
+    await new Promise((resolve) => setTimeout(resolve, pauses[turn]));
+  }
+}
+
+async function whole(url, quiet, options) {
+  const stop = new AbortController();
+  let timer;
+  const alive = () => { clearTimeout(timer); timer = setTimeout(() => stop.abort(new Error("no answer")), quiet); };
+  alive();
+  try {
+    const response = await fetch(url, { ...options, signal: stop.signal }), parts = [];
+    if (!response.body) return response;
+    for (const reader = response.body.getReader(); ;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      parts.push(value);
+      alive();
+    }
+    return new Response(new Blob(parts), { status: response.status, statusText: response.statusText, headers: response.headers });
+  } finally { clearTimeout(timer); }
+}
+
+// The low step of the picture takes every large picture at half its size: a quarter of the memory on the graphics card.
+// Settled before the first one is asked for, which is while the modules load; a change of the step counts from the next visit on.
+export const LOW_PICTURES = (() => {
+  try {
+    const own = localStorage.getItem("sttr-picture");
+    return own ? own === "low" : JSON.parse(localStorage.getItem("sttr-picture-learned"))?.[0]?.level === "low";
+  } catch { return false; }
+})();
+/** Half of a picture, or the picture itself where that is wanted or cannot be helped. `flip`: upside down, as textures of three.js are by default. */
+export async function sized(image, flip = false, least = 1024) {
+  if (!LOW_PICTURES || !(Math.max(image?.width, image?.height) >= least) || typeof createImageBitmap !== "function") return image;
+  try {
+    return await createImageBitmap(image, { resizeWidth: Math.max(1, image.width >> 1), resizeHeight: Math.max(1, image.height >> 1), resizeQuality: "high",
+      premultiplyAlpha: "none", colorSpaceConversion: "none", imageOrientation: flip ? "flipY" : "none" });
+  } catch { return image; }
+}
+/** The same for a texture that has just been loaded and was not shown yet. */
+export async function sizedTexture(t, flip = t.flipY) {
+  const image = await sized(t.image, flip);
+  if (image === t.image) t.flipY = flip;
+  else { t.image = image; t.flipY = false; }
+  return t;
+}
+
+/** A picture for `load`, which gets an address that is sure to answer. */
+export async function picture(url, load, options = FOR_EXTRAS) {
+  const response = await get(url, options);
+  if (!response.ok) throw new Error(`${url}: ${response.status}`);
+  const here = URL.createObjectURL(await response.blob());
+  try { return await load(here); } finally { URL.revokeObjectURL(here); }
+}

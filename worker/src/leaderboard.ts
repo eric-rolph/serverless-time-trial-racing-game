@@ -21,8 +21,11 @@ export interface LeaderboardEntry {
   stateHash?: string;
   /** SHA-256 hex digest of the exact LAPLOG bytes verified by referee replay. */
   logSha256?: string;
-  /** Server-computed domain-separated HMAC-SHA256 attestation sealing every field. */
+  /** Server-computed domain-separated HMAC-SHA256 attestation sealing every field above. */
   mac?: string;
+  /** What the lap was driven with, and with which aids. For information, never for rank. */
+  input?: string;
+  assist?: string;
 }
 
 export interface TopEntriesOptions {

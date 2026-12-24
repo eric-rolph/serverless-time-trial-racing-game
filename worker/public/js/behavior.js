@@ -9,6 +9,7 @@ import { fnv1a64 } from "./track.js";
 
 const DT_MS = 2.5; // 400 Hz canonical tick period
 const SUBHUMAN_DWELL_MS = 22;
+const ASSIST = ["easy", "normal", "pro"];
 
 const round2 = (x) => Math.round(x * 100) / 100;
 const round3 = (x) => Math.round(x * 1000) / 1000;
@@ -52,12 +53,21 @@ export class RuntimeBehaviorCollector {
 
     this.rawSteerChanges = 0;
     this.lastSteer = null;
-    this.modeTicks = { analog: 0, gamepad: 0, keyboard: 0 };
+    this.modeTicks = { analog: 0, gamepad: 0, keyboard: 0, touch: 0 };
+    this.assist = undefined;
   }
 
   setSessionId(sessionId) {
     if (this.active) return;
     if (sessionId) this.sessionId = sessionId;
+  }
+
+  /** Label of the driving help: "easy", "normal" or "pro". When it changes in a lap
+   *  the most help counts. */
+  setAssist(level) {
+    const rank = ASSIST.indexOf(level);
+    if (rank < 0) return;
+    if (!this.active || this.assist === undefined || rank < ASSIST.indexOf(this.assist)) this.assist = level;
   }
 
   beginLap(sessionId = undefined, nowMs = performance.now()) {
@@ -128,6 +138,7 @@ export class RuntimeBehaviorCollector {
     if (!this.active) return;
     if (source === "analog") this.modeTicks.analog++;
     else if (source === "gamepad") this.modeTicks.gamepad++;
+    else if (source === "touch") this.modeTicks.touch++;
     else this.modeTicks.keyboard++;
 
     if (padTs && padTs !== this.lastPadTs) {
@@ -152,14 +163,13 @@ export class RuntimeBehaviorCollector {
   }
 
   resolveInputMode() {
-    const { analog, gamepad, keyboard } = this.modeTicks;
-    const total = analog + gamepad + keyboard;
+    const { analog, gamepad, keyboard, touch } = this.modeTicks;
+    const total = analog + gamepad + keyboard + touch;
     if (total === 0) return "keyboard";
-    const activeModes = [analog, gamepad, keyboard].filter((c) => c > total * 0.1).length;
+    const activeModes = [analog, gamepad, keyboard, touch].filter((c) => c > total * 0.1).length;
     if (activeModes >= 2) return "mixed";
-    if (analog >= gamepad && analog >= keyboard) return "analog";
-    if (gamepad >= keyboard) return "gamepad";
-    return "keyboard";
+    const most = Math.max(analog, gamepad, keyboard, touch);
+    return most === analog ? "analog" : most === gamepad ? "gamepad" : most === touch ? "touch" : "keyboard";
   }
 
   finalize(logBytes, simTicks, nowMs = performance.now()) {
@@ -200,6 +210,7 @@ export class RuntimeBehaviorCollector {
       keyDwellCv: round3(keyDwellCv),
       subHumanTapCount: this.subHumanTapCount,
       rawSteerChanges: this.rawSteerChanges,
+      ...(this.assist ? { assist: this.assist } : {}),
     };
     this.active = false;
     return payload;

@@ -1,0 +1,244 @@
+// A season against the seven rivals: six rounds, one on each circuit of the three-day rotation. It is kept in this
+// browser only.
+//
+// A round may be driven up to three times and the best try counts, with the whole field as it finished then. A round that
+// nobody drove here is worked out for the rivals with a fixed seed, so it looks the same whenever it is opened.
+
+import { resolveTeamLivery } from "./liveries.js";
+import { CAST, pickCast, seeded, spread } from "./rival-pace.js";
+
+export const SEASON_KEY = "sttr-season-v1";
+export const SEASON_ROUNDS = 6;
+export const SEASON_TRIES = 3;
+export const POINTS = Object.freeze([25, 18, 15, 12, 10, 8, 6, 4]);
+export const FASTEST_LAP_POINT = 1;
+export const ROUND_MS = 3 * 86400 * 1000;
+
+const ME = "player";
+const HISTORY = 12; // old seasons that are remembered
+
+/** Number of the three-day circuit that ends at `nextRotationMs`, or that is on at `nowMs`. */
+export const periodOf = ({ nextRotationMs = null, nowMs = Date.now() } = {}) =>
+  Number.isFinite(nextRotationMs) ? Math.round(nextRotationMs / ROUND_MS) - 1 : Math.floor(nowMs / ROUND_MS);
+
+const store = () => { try { return globalThis.localStorage ?? null; } catch { return null; } };
+const whole = (v, or = 0) => (Number.isInteger(v) ? v : or);
+
+export class Season {
+  constructor({ storage = store(), playerTeamId = "valenza" } = {}) {
+    this.storage = storage;
+    this.playerTeamId = playerTeamId;
+    this.now = null;  // the round that can be driven: { period, circuit }
+    this.goal = null; // what the player wants from the next race
+    this.data = this._load();
+  }
+
+  _load() {
+    try {
+      const d = JSON.parse(this.storage?.getItem(SEASON_KEY) ?? "null");
+      if (d && d.v === 1 && Array.isArray(d.rounds)) {
+        d.duels = d.duels && typeof d.duels === "object" ? d.duels : {};
+        d.old = Array.isArray(d.old) ? d.old : [];
+        d.hurt = d.hurt && typeof d.hurt === "object" ? d.hurt : {};
+        return d;
+      }
+    } catch { /* unreadable: start afresh */ }
+    return { v: 1, n: 1, start: null, field: [], rounds: [], duels: {}, goals: 0, old: [], hurt: {} };
+  }
+
+  _save() {
+    try { this.storage?.setItem(SEASON_KEY, JSON.stringify(this.data)); } catch { /* full or forbidden: the season lasts until the page is closed */ }
+  }
+
+  /** Tell the season which circuit is on. Rounds that have gone by without the player are worked out here. */
+  open({ period, circuit = "" }) {
+    this.now = { period, circuit };
+    const d = this.data;
+    if (d.start === null) return this.view();
+    let changed = false;
+    for (let n = 0; n < SEASON_ROUNDS && d.start + n < period; n++) {
+      if (d.rounds.some((r) => r.n === n)) continue;
+      d.rounds.push(this._missed(n));
+      changed = true;
+    }
+    if (changed) { d.rounds.sort((a, b) => a.n - b.n); this._save(); }
+    return this.view();
+  }
+
+  /** The seven who drive every round. They are fixed when the season starts. */
+  field() {
+    if (this.data.field.length) return this.data.field;
+    return pickCast(7, this.playerTeamId).map((p) => p.id);
+  }
+
+  /** Rivals who are too badly hurt to start in the next race. */
+  absent() { return Object.keys(this.data.hurt); }
+
+  /** Three things to aim for in the next race. `gridPlace` as far as it is known. */
+  goals(gridPlace = null) {
+    const table = this._table(), me = table.findIndex((r) => r.id === ME);
+    const near = (table[me - 1] ?? table[me + 1])?.id;
+    const target = near && near !== ME ? near : this.field()[Math.min(3, this.field().length - 1)];
+    const place = Math.max(1, (gridPlace ?? 5) - 1);
+    return [
+      { type: "beat", rival: target, text: `Finish ahead of ${this._who(target).name}` },
+      { type: "clean", text: "Finish without touching another car" },
+      { type: "gain", place, text: gridPlace === 1 ? "Win from first place" : `Finish higher than you start${gridPlace ? `, P${place} or better` : ""}` },
+    ];
+  }
+
+  setGoal(goal) {
+    this.goal = goal && ["beat", "clean", "gain"].includes(goal.type) ? { ...goal } : null;
+    return this.goal;
+  }
+
+  /** May a race on this circuit still count? */
+  triesLeft(period = this.now?.period) {
+    const d = this.data;
+    if (d.start === null || period >= d.start + SEASON_ROUNDS) return SEASON_TRIES;
+    const r = d.rounds.find((q) => q.n === period - d.start);
+    return r?.missed ? 0 : SEASON_TRIES - (r?.tries ?? 0);
+  }
+
+  /**
+   * A race is over. `rows` is the classification with penalties applied: { id, isPlayer, pos, gridSlot, bestLapMs, retired, hurt }.
+   * hurt 3 misses three races, more than that the rest of the season.
+   * Returns what it means for the season; `counted` is false when the three tries were used up.
+   */
+  record({ period = this.now?.period, circuit = this.now?.circuit ?? "", rows, contacts = 0 }) {
+    const d = this.data;
+    if (!Number.isInteger(period) || !Array.isArray(rows) || rows.length < 2) return null;
+    if (d.start !== null && period >= d.start + SEASON_ROUNDS) this._close();
+    if (d.start === null) { d.start = period; d.field = pickCast(7, this.playerTeamId).map((p) => p.id); }
+    this.open({ period, circuit });
+    const n = period - d.start;
+    if (n < 0) return null;
+    const order = rows.slice().sort((a, b) => a.pos - b.pos), mine = order.find((r) => r.isPlayer);
+    const ids = order.map((r) => (r.isPlayer ? ME : r.id)), out = order.filter((r) => r.retired).map((r) => (r.isPlayer ? ME : r.id));
+    let best = Infinity, fast = "";
+    for (const r of order) if (!r.retired && r.bestLapMs > 0 && r.bestLapMs < best) { best = r.bestLapMs; fast = r.isPlayer ? ME : r.id; }
+    // Whoever of the seven was not in this race is classed behind it, without points
+    for (const id of d.field) if (!ids.includes(id)) { ids.push(id); out.push(id); }
+
+    const place = mine ? ids.indexOf(ME) + 1 : 0, beaten = [], lostTo = [];
+    for (const r of order) {
+      if (r.isPlayer || !mine) continue;
+      const w = (d.duels[r.id] ??= [0, 0]);
+      const ahead = !mine.retired && (r.retired || r.pos > mine.pos);
+      w[ahead ? 0 : 1]++;
+      (ahead ? beaten : lostTo).push(r.id);
+    }
+
+    const g = this.goal;
+    let goal = null;
+    if (g && mine) {
+      const done = !mine.retired && (g.type === "beat" ? beaten.includes(g.rival) : g.type === "clean" ? contacts === 0
+        : place < (Number.isInteger(mine.gridSlot) ? mine.gridSlot + 1 : g.place + 1) || (mine.gridSlot === 0 && place === 1));
+      if (done) d.goals++;
+      goal = { ...g, done };
+      this.goal = null;
+    }
+
+    let round = d.rounds.find((r) => r.n === n);
+    const had = round ? this._scoreOf(round, ME) : 0;
+    const counted = !round || (!round.missed && round.tries < SEASON_TRIES);
+    let improved = false;
+    if (counted) {
+      const now = { n, circuit, ids, out, fast, tries: (round?.tries ?? 0) + 1 };
+      improved = !round || this._scoreOf(now, ME) > had || (this._scoreOf(now, ME) === had && place < round.ids.indexOf(ME) + 1);
+      if (improved) {
+        if (round) d.rounds[d.rounds.indexOf(round)] = now; else d.rounds.push(now);
+        round = now;
+      } else round.tries++;
+      d.rounds.sort((a, b) => a.n - b.n);
+    }
+    for (const id in d.hurt) if (--d.hurt[id] <= 0) delete d.hurt[id];
+    for (const r of order) if (!r.isPlayer && r.hurt >= 3) d.hurt[r.id] = Math.max(d.hurt[r.id] ?? 0, r.hurt === 3 ? 3 : 999);
+    this._save();
+    return { round: n + 1, place, points: this._scoreOf(round, ME), counted, improved, triesLeft: this.triesLeft(period), goal, beaten, lostTo, view: this.view() };
+  }
+
+  /** Everything a page needs to show the season. */
+  view() {
+    const d = this.data, over = d.start !== null && this.now !== null && this.now.period >= d.start + SEASON_ROUNDS;
+    const current = d.start === null ? 0 : (this.now?.period ?? d.start) - d.start;
+    const rounds = Array.from({ length: SEASON_ROUNDS }, (_, n) => {
+      const r = d.rounds.find((q) => q.n === n);
+      return {
+        n: n + 1,
+        state: r ? (r.missed ? "missed" : "done") : n === current ? "open" : "ahead",
+        circuit: r?.circuit || (n === current ? this.now?.circuit ?? "" : ""),
+        place: r && !r.missed ? r.ids.indexOf(ME) + 1 : 0, points: r ? this._scoreOf(r, ME) : 0,
+        winner: r ? this._who(r.ids[0]).name : "", tries: r?.tries ?? 0,
+      };
+    });
+    const table = this._table();
+    return {
+      season: d.n, round: Math.min(SEASON_ROUNDS, current + 1), rounds, table, over,
+      place: table.findIndex((r) => r.isPlayer) + 1, triesLeft: over ? 0 : this.triesLeft(), goal: this.goal, goalsDone: d.goals,
+      champion: over ? table[0] : null, old: d.old,
+    };
+  }
+
+  _scoreOf(round, id) {
+    if (round.out.includes(id)) return 0;
+    const at = round.ids.indexOf(id);
+    return at < 0 ? 0 : (POINTS[at] ?? 0) + (round.fast === id ? FASTEST_LAP_POINT : 0);
+  }
+
+  _who(id) {
+    if (id === ME) return { name: "You", code: "YOU", teamId: this.playerTeamId };
+    return CAST.find((p) => p.id === id) ?? { name: id, code: id.slice(0, 3).toUpperCase(), teamId: "" };
+  }
+
+  _table() {
+    const d = this.data, ids = [ME, ...this.field()];
+    for (const r of d.rounds) for (const id of r.ids) if (!ids.includes(id)) ids.push(id); // a stand-in scores for himself
+    const rows = ids.map((id, i) => {
+      const who = this._who(id), places = d.rounds.filter((r) => r.ids.includes(id) && !r.out.includes(id)).map((r) => r.ids.indexOf(id) + 1);
+      const duel = d.duels[id] ?? [0, 0];
+      return {
+        id, isPlayer: id === ME, you: id === ME, name: who.name, code: who.code, teamId: who.teamId, team: who.teamId ? resolveTeamLivery(who.teamId).shortName : "", i,
+        points: d.rounds.reduce((sum, r) => sum + this._scoreOf(r, id), 0), wins: places.filter((p) => p === 1).length,
+        places: places.sort((a, b) => a - b), aheadOf: duel[0], behind: duel[1],
+      };
+    });
+    // Equal points: more wins, then more second places, and so on
+    rows.sort((a, b) => {
+      if (a.points !== b.points) return b.points - a.points;
+      for (let p = 1; p <= 8; p++) {
+        const d2 = b.places.filter((q) => q === p).length - a.places.filter((q) => q === p).length;
+        if (d2) return d2;
+      }
+      return a.i - b.i;
+    });
+    return rows.map(({ i: _i, places, ...r }, k) => ({ pos: k + 1, best: places[0] ?? 0, ...r }));
+  }
+
+  /** A round without the player: the rivals in an order that fits how fast they are, always the same for the same round. */
+  _missed(n) {
+    const d = this.data, rand = seeded((d.start + n) * 7919 + 17);
+    const runs = d.field.map((id) => {
+      const p = this._who(id), t = (p.pace ?? 0) + 0.9 * spread(rand), out = rand() < 0.03;
+      return { id, t: t + (out ? 100 : 0), out, lap: (p.pace ?? 0) + 0.6 * spread(rand) };
+    });
+    runs.sort((a, b) => a.t - b.t);
+    const fast = runs.filter((r) => !r.out).sort((a, b) => a.lap - b.lap)[0];
+    return { n, circuit: "", ids: [...runs.map((r) => r.id), ME], out: [...runs.filter((r) => r.out).map((r) => r.id), ME], fast: fast?.id ?? "", tries: 0, missed: true };
+  }
+
+  /** The season is over: remember how it ended and start the next one. */
+  _close() {
+    const d = this.data;
+    for (let n = 0; n < SEASON_ROUNDS; n++) if (!d.rounds.some((r) => r.n === n)) d.rounds.push(this._missed(n));
+    const t = this._table(), me = t.find((r) => r.isPlayer);
+    d.old.push({ n: d.n, place: me.pos, points: me.points, champion: t[0].isPlayer ? "You" : t[0].name });
+    d.old = d.old.slice(-HISTORY);
+    d.n = whole(d.n, 1) + 1;
+    d.start = null;
+    d.field = [];
+    d.rounds = [];
+    d.goals = 0;
+    d.hurt = {};
+  }
+}

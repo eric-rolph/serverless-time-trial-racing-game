@@ -55,9 +55,17 @@ describe("parseLapLog", () => {
   });
 
   it("rejects reserved flag bits", () => {
+    for (let bit = 5; bit < 16; bit++) {
+      const buf = buildLog(3);
+      new DataView(buf).setUint16(26, 1 << bit, true);
+      expect(() => parseLapLog(buf), `bit ${bit}`).toThrow(/reserved/);
+    }
+  });
+
+  it("accepts the rear wing and boost buttons (bits 3-4)", () => {
     const buf = buildLog(3);
-    new DataView(buf).setUint16(26, 0x0008, true);
-    expect(() => parseLapLog(buf)).toThrow(/reserved/);
+    new DataView(buf).setUint16(26, 0x001f, true);
+    expect(parseLapLog(buf).flags[0]).toBe(0x001f);
   });
 });
 

@@ -4,11 +4,13 @@
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { readFile, readdir } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { fnv1a64 } from "../worker/public/js/track.js";
 
 const host = "127.0.0.1";
 const worker = fileURLToPath(new URL("../worker/", import.meta.url));
@@ -53,6 +55,38 @@ async function indexPublic(files, dir, prefix = "/") {
   }
 }
 
+/**
+ * The laps the game brings along are driven before a circuit goes live. Here they are driven when a page first asks for
+ * them, which takes about a minute, and kept in the temporary folder for the next time.
+ */
+function houseLaps(sim, tracks) {
+  const hex = (n) => n.toString(16).padStart(16, "0"), kernel = hex(fnv1a64(sim)), folder = join(tmpdir(), "apex-house-laps");
+  const known = new Map(tracks.map((bytes) => [hex(fnv1a64(bytes)), bytes])), jobs = new Map();
+  let last = Promise.resolve();
+  const drive = async (bytes) => {
+    const input = join(await mkdtemp(join(tmpdir(), "apex-track-")), "track.bin");
+    await writeFile(input, bytes);
+    await writeFile(input + ".wasm", sim);
+    const child = spawn(process.execPath, [fileURLToPath(new URL("house_laps.mjs", import.meta.url)), input, "--wasm", input + ".wasm", "--out", folder], { stdio: "ignore", windowsHide: true });
+    await once(child, "exit");
+  };
+  return {
+    kernel,
+    /** One of the files, by the name the referee would give it, or null. */
+    async file(name) {
+      if (!/^[0-9a-f]{16}-[0-9a-f]{16}(-\w+\.lap|\.json)$/.test(name) || name.slice(17, 33) !== kernel) return null;
+      const track = known.get(name.slice(0, 16)), read = () => readFile(join(folder, name)).catch(() => null);
+      let body = await read();
+      if (!body && track) {
+        if (!jobs.has(track)) jobs.set(track, last = last.then(() => drive(track)).catch(() => {}));
+        await jobs.get(track);
+        body = await read();
+      }
+      return body;
+    },
+  };
+}
+
 function openBrowser(url) {
   const [command, ...args] = process.platform === "win32"
     ? ["rundll32.exe", "url.dll,FileProtocolHandler", url]
@@ -65,14 +99,20 @@ function openBrowser(url) {
 async function main() {
   const { values } = parseArgs({ options: {
     open: { type: "boolean" }, port: { type: "string", default: "8788" },
-    track: { type: "string" }, help: { type: "boolean", short: "h" },
+    track: { type: "string" }, sim: { type: "string" }, dir: { type: "string", default: "public" }, visitor: { type: "boolean" },
+    help: { type: "boolean", short: "h" },
   } });
-  if (values.help) return console.log("node tools/practice.mjs [--open] [--port 8788] [--track path/to/track.bin]");
+  if (values.help) {
+    return console.log("node tools/practice.mjs [--open] [--port 8788] [--track path/to/track.bin] [--sim path/to/sim.wasm]\n" +
+      "  --dir dist   serve worker/dist, the bundled build, instead of worker/public\n" +
+      "  --visitor    behave as the public site does: no local tools, and no referee to post a lap to");
+  }
   if (!/^\d+$/.test(values.port) || Number(values.port) > 65535) throw new Error("Port must be 0 to 65535.");
 
   const files = new Map();
-  await indexPublic(files, join(worker, "public"));
-  const { track, sim } = await loadAssets(values.track);
+  await indexPublic(files, join(worker, values.dir));
+  const loaded = await loadAssets(values.track), track = loaded.track;
+  const sim = values.sim ? await readFile(values.sim) : loaded.sim;
   const build = createHash("sha256").update(sim).digest("hex").slice(0, 16);
   const circuits = new Map([["/api/track/current", track]]);
   for (const layout of ["club", "gp"]) {
@@ -81,12 +121,14 @@ async function main() {
     if (bytes.toString("ascii", 0, 4) !== "STRK") throw new Error(`Invalid practice track: ${layout}`);
     circuits.set("/api/practice/" + layout, bytes);
   }
+  const house = houseLaps(sim, [...circuits.values()]), trackHash = fnv1a64(track).toString(16).padStart(16, "0");
+  circuits.set(`/api/track/${trackHash}`, track);
   const server = createServer(async (req, res) => {
     const send = (status, body, type = "text/plain; charset=utf-8") => {
       res.writeHead(status, {
         "Content-Type": type, "Content-Length": Buffer.byteLength(body),
         "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
-        "X-Apex-Practice": "1", "X-Sim-Hash": build,
+        "X-Sim-Hash": build, ...(values.visitor ? {} : { "X-Apex-Practice": "1" }),
       });
       res.end(req.method === "HEAD" ? undefined : body);
     };
@@ -95,10 +137,17 @@ async function main() {
     try { path = decodeURIComponent(req.url.split("?", 1)[0]); }
     catch { return send(400, "Bad path"); }
     if (circuits.has(path)) return send(200, circuits.get(path), "application/octet-stream");
-    if (path === "/api/sim/current") return send(200, sim, "application/wasm");
+    if (path === "/api/sim/current" || path === `/api/sim/${house.kernel}`) return send(200, sim, "application/wasm");
     if (path === "/api/leaderboard") return send(200, '{"entries":[]}', "application/json");
     if (path === "/api/session") {
       return send(200, JSON.stringify({ token: "practice", sid: "practice", issuedAtMs: Date.now(), track: "practice", sim: build }), "application/json");
+    }
+    if (path.startsWith("/house/")) {
+      // The page knows this kernel by the name under which it has stored its best laps here
+      const body = await house.file(path.slice(7).replace(build, house.kernel));
+      if (!body) return send(404, "Not found");
+      return path.endsWith(".json") ? send(200, body.toString().replace(`"sim":"${house.kernel}"`, `"sim":"${build}"`), "application/json")
+        : send(200, body, "application/octet-stream");
     }
     if (path === "/favicon.ico") return send(204, "");
     const file = files.get(path === "/" ? "/index.html" : path);

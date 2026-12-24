@@ -3,8 +3,9 @@
 The chassis integrates at 400 Hz. Each of the four corners runs four fixed
 substeps per tick for vertical load, slip, shared contact force, temperature
 and wheel rotation. The controller, track and replay all use the same kernel.
-This is a reduced-order brush model with two thermal nodes. It has no wear,
-inflation pressure, local tread damage or finite-element carcass model.
+This is a reduced-order brush model with two thermal nodes per tire, wear, flat
+spots and three compounds. It has no inflation pressure or finite-element
+carcass model.
 
 ## 1. The brush model
 
@@ -14,7 +15,7 @@ forces point forward and left. A contact with no load loses its shear state
 and transmits zero force.
 
 - The continuous contact strip has half-length
-  `a = 0.075 sqrt(Fz/3500)` metres. The pressure profile is
+  `a = 0.077 sqrt(Fz/3500)` metres. The pressure profile is
   `q(ξ) = 3 Fz (1 − ξ²) / (4a)`, with `ξ = x/a − 1` and `x` measured from
   the leading edge.
 - Raw longitudinal slip is `(ωr − v_long)/max(|v_long|, 0.8)`, clamped
@@ -22,17 +23,23 @@ and transmits zero force.
   contribution scaled by `|v_long|/max(|v_long|,0.8)`. Both components
   relax before entering the brush.
 - With `r = Fz/3500`, the elastic demand vector is
-  `d = (1.14 σx, 1.42 σy / (1 + 0.42 r))`. The bristle shear density
-  `6.55e6 |d| x` acts along that vector. The longitudinal belt and lateral
-  carcass have different elastic rates. Cornering stiffness grows
-  sublinearly with load. Where elastic demand exceeds `μs q`, friction
-  falls toward `μk = 0.72 μs` as
-  `μk + (μs − μk)/(1 + 1.9 (elastic / (μs q) − 1))`.
-- `μs = 1.325 μT μload μsurface`. The load term
-  `clamp(1 − 0.19 (Fz − 3500)/3500, 0.70, 1.15)` reduces axle grip under
-  load transfer. The warm paired peak drops by about 3.5% when 1.5 kN
-  shifts between two 3.5 kN tires. Wetness and off-track material affect
-  `μsurface`. See [Road surface §7](ROAD-SURFACE.md#7-wet-practice).
+  `d = (1.18 σx, 1.65 k σy / (1 + 0.65 r))`, where `k` is 1.05 at the front and
+  1.20 at the rear. The bristle shear density `7.2e6 |d| x` acts along that
+  vector and softens by 0.1% per °C of core temperature above 85 °C.
+  Cornering stiffness grows sublinearly with load. The stiffer rear axle
+  answers first and keeps a smaller slip angle than the front, which is what
+  holds the car straight after a lift or a touch of brake in a corner.
+- Where elastic demand exceeds `μs q`, friction falls toward `μk = 0.70 μs`
+  as `μk + (μs − μk)/(1 + 2.25 (elastic / (μs q) − 1))`. A tread that slides
+  faster than 2 m/s loses a further share, down to 0.79 of `μk` in the dry and
+  0.63 in the wet. A wheel spinning under power keeps 0.955. This is why a
+  locked wheel stops later than one held just short of locking.
+- `μs = 1.595 μT μload μsurface μaxle μtread`. `μaxle` is 0.985 at the front and
+  1.065 at the rear. The load term `clamp(1 − 0.138 (Fz − 3500)/3500, 0.70, 1.15)`
+  reduces axle grip under load transfer: the warm paired peak drops by about
+  2.5% when 1.5 kN shifts between two 3.5 kN tires. Wetness and off-track
+  material affect `μsurface`. See [Road surface §7](ROAD-SURFACE.md#7-wet-practice).
+  `μtread` holds the compound, wear and flat spots of §2b.
 
 In normalized coordinates `u = x/(2a)`, the adhering region ends at
 `max(0, 1 − 2 cp a² |d| / (3 μs Fz))`. We integrate its force and first
@@ -46,29 +53,52 @@ pneumatic trail, positive toward the rear of the patch.
 
 ## 2. Thermal layer
 
-Both surface and core start at 25 °C. Dissipated power is
-`P = max(0, Fx (ωr − v_long) − Fy v_lat)`. During a reversal, a returning
-component can cancel work on another axis. Taking the absolute value on
-each axis would heat a tire as it returned energy.
+A new set starts at 70 °C, as if it came out of warming blankets. Dissipated
+power is `P = max(0, Fx (ωr − v_long) − Fy v_lat)`. During a reversal, a
+returning component can cancel work on another axis. Taking the absolute value
+on each axis would heat a tire as it returned energy. Rolling and flexing add
+the carcass power `H`.
 
-The surface receives `P / 3000` °C/s. It exchanges heat with ambient air
-at `0.008 (1 + 0.05 v)` per second and with the core at 0.006 per second.
-The core follows the surface at 0.002 per second. Contact adds exchange
-with 30 °C pavement at 0.02 per second and, in the wet, with ambient water
-at `wetness (0.025 + 0.002 min(v,55))` per second. Speed is in m/s.
+The surface receives `(0.58 P + 0.35 H) / 2400` °C/s. It exchanges heat with the
+air at `0.0075 (1 + 0.03 v)` per second and with the core at 0.052 per second.
+Contact adds exchange with 30 °C pavement at 0.022 per second and, in the wet,
+with ambient water at `wetness (0.025 + 0.002 min(v,55))` per second. Above
+95 °C the surface sheds `0.007 (T − 95)²` °C/s, so a hard-worked rear tire
+levels off near 115 °C instead of running away. The core takes 0.65 H over
+12,500 J/K, 0.01 per second of the difference to the surface, and heat from hot
+brake discs. Speed is in m/s.
 
-The grip multiplier `μT = clamp(1 − 0.000025 (Tsurf − 85)², 0.88, 1)`
-is 0.91 at 25 and 145 °C. Thermal and slip state influence the replay hash
-through the forces.
+Grip follows `T = 0.65 Tsurf + 0.35 Tcore`:
+
+| T | Grip |
+| --- | --- |
+| below 82 °C | `1 − 4.8e-5 (82 − T)²`, not under 0.78 |
+| 82 to 95 °C | 1 |
+| above 95 °C | `1 − 7.5e-5 (T − 95)²`, not under 0.72 |
+
+On a clean lap at a good club pace the fronts run at 75 to 95 °C and the rears at
+90 to 115 °C, and the car crosses the line with at least 96% of its grip.
+
+## 2b. Compounds, wear and flat spots
+
+`sim_set_compound` picks soft (grip 1.014, life 0.70), medium (1, 1) or hard
+(0.991, 1.55). `sim_set_wear` sets the wear rate, 0 in every ranked lap. A tire
+is worn out (1.0) after 17 MJ of sliding work on medium, sooner when the
+surface is hotter than 110 °C. The loss of grip is
+`0.093 w + 1.6 max(0, w − 0.75)²`: steady at first, steep at the end. A wheel
+that turns slower than a tenth of road speed above 8 m/s grinds a flat spot, full
+after 90 m at the reference load, which costs 3%. `sim_pit_repair` fits a new
+set of the chosen compound at 85 °C.
 
 ## 3. Steering feedback
 
 The virtual central wheel uses ±30° for ±390° of rim input. For each
 front hub define `D = cos(δ) − side (0.84/2.60) sin(δ)`. Its heading
-is `atan2(sin(δ),D)` plus toe. The virtual-work multiplier at that
+is `atan2(sin(δ),D)` plus toe. The 20 mm of caster trail shrink as the nose
+dives. The virtual-work multiplier at that
 knuckle is `J = 1 / (D² + sin²(δ))`.
 
-`rack = Σfront J [Fy (signed_trail + 0.025) + side Fx 0.008] / 13`
+`rack = Σfront J [Fy (signed_trail + 0.020) + side Fx 0.018 + Fz 0.018 sin(9°) sin(δ)] / 11.4`
 
 Pneumatic trail follows travel via `signed_trail = trail v_long / max(|v_long|,0.8)`.
 All four wheels apply the corresponding external moment `−Fy signed_trail`
@@ -83,10 +113,11 @@ It cannot establish physical wheel torque or latency.
 
 ## 4. Validation
 
-`test_tire` measures a 3,980 N peak at 7.80° on a warm 3,500 N contact.
-Lateral force at 15° falls 8.50% below peak. Trail at 1°, 8° and 15° is
-19.95, −2.20 and −1.45 mm respectively. The tests check force, trail,
+`test_tire` measures a 4,703 N peak at 7.90° on a warm 3,500 N contact.
+Lateral force at 15° falls 9.2% below peak. Trail at 1°, 8° and 15° is
+20.6, −2.3 and −1.6 mm respectively. The tests check force, trail,
 cold grip, lateral relaxation, combined slip and load sensitivity.
+`test_balance` checks wear, compounds and the balance of the whole car.
 
 `test_tire_dynamics` rotates 5,400 combined braking and turning inputs
 through two grip levels and nine loads, comparing force and trail to an
@@ -96,6 +127,8 @@ wet replay and telemetry. `node physics/tests/wasm_smoke.mjs` verifies
 step and replay hashes in dry and wet conditions in the compiled module.
 
 ## 4b. Skidpad retuning (2026-07-08, after real-rig feedback)
+
+History: the numbers in this section belong to the 1,350 kg car.
 
 Player report: "skids out too quickly above 75 km/h." Verified on a synthetic
 60 m constant-radius skidpad (scratchpad harness, pure-pursuit radius hold,
@@ -119,7 +152,7 @@ archetype track: 65.4 s → 57.6 s at its original target pace.
 The packed ABI still reports raw kinematic slip. Additive getters expose
 surface and core temperatures, applied mean patch forces, final substep
 load and thermal grip. Utilization is the substep mean of
-`clamp(|F| / (0.85832 μs Fz), 0, 1)`. The denominator estimates the
+`clamp(|F| / (0.8424 μs Fz), 0, 1)`. The denominator estimates the
 combined peak from the reference sweep. A sliding tire can read below
 100% because its force has dropped below peak. Use slip to detect a lock.
 These channels are read-only and do not change replay results.
@@ -128,7 +161,7 @@ These channels are read-only and do not change replay results.
 
 With load ratio `r = Fz/3500` and road speed `v` in m/s, the lateral
 relaxation length in metres is
-`L = 0.3 sqrt(r) 1.42/(1+0.42r) clamp(1+0.003(v−15),0.95,1.15)`.
+`L = 0.26 sqrt(r) 1.65/(1+0.65r) clamp(1+0.003(v−15),0.95,1.15)`.
 This models lateral stiffness divided by carcass stiffness, taking
 carcass stiffness proportional to patch length. The time constant
 `min(L / v, 0.05)` uses the numerical speed floor above. The bounded
@@ -137,20 +170,18 @@ the remaining error. The coefficients are AR-01 calibration choices.
 [Experimental tire research](https://doi.org/10.3390/s22176380)
 informs the direction of speed and load effects, using a different tire.
 
-For the longitudinal update let `C = 2 × 1.14 cp a²` be the initial brush slope,
+For the longitudinal update let `C = 2 × 1.18 cp a²` be the initial brush slope,
 `R = C r²/I` the free-wheel response coefficient, `r = 0.33 m` and
-`I = 1.2 kg m²`. The model uses a reference longitudinal length of
+`I = 1.0 kg m²`. The model uses a reference longitudinal length of
 0.16 m, comparable with the full 0.15 m nominal contact strip. It adds
 the wheel feedback rate to the contact renewal rate.
 
 ```
-vx = max(v, dt R / 2.70)
-1/τx = vx / 0.16 + R / vx
-σx += dt / (τx + dt) (target_x v / vx − σx)
+τx = 0.16 v / (v² + 0.16 R)
+σx += dt / (τx + dt) (target_x − σx)
 ```
 
-The denominator floor bounds the discrete wheel gain at low speed and
-high load. The update is backward Euler on the longitudinal lag at the
+The update is backward Euler on the longitudinal lag at the
 current wheel speed. The applied force then changes angular velocity
 through reaction torque. The driven axle can carry additional reflected
 inertia. This calibration uses the free-wheel inertia for the lag.
@@ -160,13 +191,12 @@ brakes for 0.4 s, then releases. Overshoot is the maximum positive raw
 slip of the right front during the following half second. Recovery is the
 first time after which absolute slip stays within 4%.
 
-| Starting speed | Previous overshoot | Current overshoot | Previous recovery | Current recovery |
-|---|---:|---:|---:|---:|
-| 10 m/s | 3.14% | 2.84% | 20 ms | 20 ms |
-| 20 m/s | 1.94% | 1.86% | 42.5 ms | 42.5 ms |
-| 30 m/s | 1.08% | 1.08% | 62.5 ms | 62.5 ms |
+| Starting speed | Overshoot | Recovery |
+|---|---:|---:|
+| 10 m/s | 1.72% | 42.5 ms |
+| 20 m/s | 1.57% | 65.0 ms |
+| 30 m/s | 1.14% | 87.5 ms |
 
-The comparison uses the previous build at `f5e5c22` and identical
-controls. Speeds at release differ slightly. These are internal regression
+These are internal regression
 measurements on the AR-01. They do not establish agreement with a
 different simulator or with physical tire data.

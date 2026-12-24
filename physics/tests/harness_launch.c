@@ -1,13 +1,12 @@
 // harness_launch.c — docs/DRIVETRAIN.md §7 gate 4 (+ §5 brake-bias check):
 //
-//   A. 0-100 km/h in 4-5 s with an auto-shifting driver (up at ~7200 rpm),
+//   A. 0-100 km/h in 2.8-3.4 s with an auto-shifting driver (up at ~7200 rpm),
 //      WITH measurable 1st-gear wheelspin (rear slip ratio > 0.15 transiently).
 //   B. gear/top-speed table: redline speeds for gears 1-5 (analytic), 6th
 //      driven to its drag-limited top on the big circle — must land in the
-//      270-280 km/h window.
-//   C. stopping distance from 29 m/s within +/-10% of the pre-drivetrain
-//      baseline (41.01 m, measured on this exact scenario against the
-//      pre-wave kernel — see physics/NOTES.md).
+//      283-295 km/h window.
+//   C. stopping distance from 29 m/s with the pedal on the floor (fronts
+//      locked) within +/-10% of the baseline of this car (32.4 m).
 //
 // Runs on a huge flat circle (R = 4000 m: lateral accel at 78 m/s is only
 // ~1.5 m/s^2, so the "straight" is straight enough for top-speed work).
@@ -42,8 +41,8 @@ static int g_failures = 0;
 #define R_TRACK 4000.0
 #define N_SAMPLES 10053
 
-// Pre-drivetrain baseline (same scenario, pre-wave kernel; NOTES.md).
-#define BASELINE_STOP_M 41.01f
+// This car in the same scenario when its class was set (NOTES.md).
+#define BASELINE_STOP_M 32.4f
 
 static double s_cx[N_SAMPLES], s_cz[N_SAMPLES];
 static int s_nearest = 0;
@@ -191,7 +190,7 @@ int main( void )
 	printf( "0-100 km/h: %.2f s (gear at 100: %d), max 1st-gear rear slip ratio %.3f\n", (double)t100_s, sim_gear(),
 			(double)max_rear_slip_1st );
 	CHECK( t100 > 0, "reaches 100 km/h" );
-	CHECK( t100_s >= 4.0f && t100_s <= 5.0f, "0-100 km/h in 4-5 s" );
+	CHECK( t100_s >= 2.8f && t100_s <= 3.4f, "0-100 km/h in 2.8-3.4 s" );
 	CHECK( max_rear_slip_1st > 0.15f, "1st-gear launch wheelspin (rear slip ratio > 0.15 transiently)" );
 
 	// ---------------- B. gear / top-speed table ----------------
@@ -228,10 +227,10 @@ int main( void )
 	printf( "  6: %6.1f km/h (drag-limited, measured; gear %d, %.0f rpm)\n", (double)( v_top * 3.6f ), sim_gear(),
 			(double)sim_rpm() );
 	CHECK( sim_gear() == 6, "top-speed run ends in 6th" );
-	CHECK( v_top * 3.6f >= 270.0f && v_top * 3.6f <= 280.0f, "6th gear top speed in the 270-280 km/h window" );
+	CHECK( v_top * 3.6f >= 283.0f && v_top * 3.6f <= 295.0f, "6th gear top speed in the 283-295 km/h window" );
 
 	float v1 = LIMITER_W / vehicle_gear_ratio( 1 ) * WHEEL_RADIUS * 3.6f;
-	CHECK( v1 > 90.0f && v1 < 100.0f, "1st tops ~95 km/h" );
+	CHECK( v1 > 103.0f && v1 < 113.0f, "1st tops ~108 km/h" );
 
 	// ---------------- C. stopping distance vs baseline ----------------
 	sim_reset();
@@ -266,7 +265,7 @@ int main( void )
 	printf( "\nstop from %.2f m/s: %.2f m in %.2f s (baseline %.2f m, +/-10%% gate)\n", (double)v0, (double)dist,
 			(double)ticks / 400.0, (double)BASELINE_STOP_M );
 	CHECK( dist > 0.90f * BASELINE_STOP_M && dist < 1.10f * BASELINE_STOP_M,
-		   "stopping distance within +/-10%% of the pre-wave baseline" );
+		   "stopping distance within +/-10%% of the baseline" );
 
 	free( blob );
 

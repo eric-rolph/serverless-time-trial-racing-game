@@ -3,12 +3,16 @@ main = "src/index.ts"
 compatibility_date = "2026-06-01"
 account_id = "0d47baeaa7616f08763e6ab8b13aec34"
 
-# 48k-tick replays take seconds of CPU — requires Workers Paid (30 s CPU).
-# On the free plan (10 ms) replay validation will exceed limits.
-
 kv_namespaces = [
   { binding = "LEADERBOARD", id = "427a0d7959b741f3bda621d63196711b" }
 ]
+
+# Driving a lap again takes most of a second of CPU, which needs Workers Paid. On
+# the free plan (10 ms) it cannot finish: use VALIDATE_MODE = "queue" there.
+# The longest lap that counts (180 s) took 1.3 s on a busy desktop computer, so 5 s
+# leaves room, and nobody can make one request cost more than that.
+[limits]
+cpu_ms = 5000
 
 [[durable_objects.bindings]]
 name = "REFEREE_LEDGER"
@@ -41,8 +45,14 @@ VALIDATE_MODE = "edge"
 # envelope on every submission (blocks unauthenticated offline TAS farms).
 REQUIRE_SESSION_PROOF = "true"
 
+# public/ stays as it is written; what goes out is dist/, bundled and with hashed names.
+[build]
+command = "node build.mjs"
+watch_dir = ["public", "src"]
+
 [assets]
-directory = "public"
+directory = "dist"
+binding = "ASSETS" # the referee reads the house laps from here
 
 [observability]
 enabled = true

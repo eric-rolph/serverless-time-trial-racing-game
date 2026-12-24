@@ -1,0 +1,246 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { analyzeTelemetry } from "../src/heuristics.js";
+import { LevelStore, nearestLevel, SpinWatch } from "../public/js/assist-levels.js";
+import { RuntimeBehaviorCollector } from "../public/js/behavior.js";
+import { CarSignals, GamepadHaptics, receivers, signal } from "../public/js/haptics.js";
+import { Input, quantize } from "../public/js/input.js";
+import { leanOf, LOCK_PX, pedalValue, thumbSteer } from "../public/js/touch-controls.js";
+
+let db, nowMs, pads;
+beforeEach(() => {
+  db = new Map();
+  pads = [];
+  nowMs = 0;
+  vi.stubGlobal("localStorage", { getItem: (k) => db.get(k) ?? null, setItem: (k, v) => db.set(k, String(v)), removeItem: (k) => db.delete(k) });
+  vi.stubGlobal("addEventListener", vi.fn());
+  vi.stubGlobal("navigator", { getGamepads: () => pads });
+  vi.spyOn(performance, "now").mockImplementation(() => nowMs);
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  receivers.pad = receivers.wheel = receivers.phone = null;
+});
+
+const state = (tick, more = {}) => ({
+  tick, speed: 40, lapProgress: tick / 1e5, angVel: [0, 0, 0],
+  wheels: [0, 1, 2, 3].map(() => ({ steer: 0, compression: 0.05, slipAngle: 0, slipRatio: 0 })), ...more,
+});
+const drive = (input, n = 80, from = 1000, more) => {
+  let out;
+  for (let i = 0; i < n; ++i) { nowMs += 2.5; out = input.sample(1 / 400, state(from + i, more), nowMs); }
+  return out;
+};
+
+describe("Thumbs on the screen", () => {
+  it("sets the help of the touch controls on a phone before the first touch", () => {
+    const input = new Input();
+    expect(input.device).toBe("keyboard");
+    input.touch.root = { classList: { contains: (c) => c === "on" } };
+    expect(input.device).toBe("touch");
+    const keys = input.levelOf("keyboard");
+    input.setLevel("pro");
+    expect(input.levelOf("touch")).toBe("pro");
+    expect(input.levelOf("keyboard")).toBe(keys);
+  });
+  it("steers from where the thumb landed: still in the middle, full lock after 90 pixels", () => {
+    expect(thumbSteer(0)).toBe(0);
+    expect(thumbSteer(3)).toBe(0);
+    expect(thumbSteer(LOCK_PX)).toBe(1);
+    expect(thumbSteer(-300)).toBe(-1);
+    expect(thumbSteer(45)).toBeCloseTo(0.479, 2);
+    // A thumb that lands 50 px from the edge still reaches the end
+    expect(thumbSteer(-50, 50)).toBe(-1);
+    for (let x = -90; x < 90; ++x) expect(thumbSteer(x + 1)).toBeGreaterThanOrEqual(thumbSteer(x));
+  });
+
+  it("presses a pedal harder the higher the thumb is", () => {
+    expect(pedalValue(500, 500, 120)).toBe(1);
+    expect(pedalValue(400, 500, 120)).toBe(1);
+    expect(pedalValue(620, 500, 120)).toBeCloseTo(0.4, 5);
+    expect(pedalValue(580, 500, 120)).toBeLessThan(pedalValue(560, 500, 120));
+  });
+
+  it("reads the lean of a phone in both ways of holding it", () => {
+    // Upright: turning it like a wheel; on its side: the same movement, other axes
+    expect(leanOf(60, 0, 0)).toBeCloseTo(0, 6);
+    expect(leanOf(0, 20, 0)).toBeCloseTo(20, 6);
+    expect(leanOf(20, 0, 90)).toBeCloseTo(20, 6);
+    expect(leanOf(-20, 0, 270)).toBeCloseTo(20, 6);
+    expect(leanOf(20, 0, 270)).toBeCloseTo(-20, 6);
+  });
+
+  it("drives as mode touch, with left on the left, and lets go when told", () => {
+    const input = new Input();
+    input.setTouch({ steer: -0.5, throttle: 0.8, brake: 0 });
+    let out = drive(input, 200);
+    expect(out.source).toBe("touch");
+    expect(out.steer).toBeGreaterThan(0.02);
+    expect(out.throttle).toBeGreaterThan(0.6);
+    input.setTouch({ steer: 0, throttle: 0, brake: 1 });
+    out = drive(input, 200);
+    expect(out.throttle).toBe(0);
+    expect(out.brake).toBeGreaterThan(0.5);
+    input.releaseControls();
+    out = drive(input, 200);
+    expect([out.steer, out.throttle, out.brake]).toEqual([0, 0, 0]);
+  });
+
+  it("gives gas by itself after the start, and none under the brake", () => {
+    const input = new Input();
+    input.setTouch({ autoGas: true, steer: 0, brake: 0 });
+    // Not while the lights are on: that would be a false start
+    expect(drive(input, 60, 0, { tick: 0, speed: 0 }).throttle).toBe(0);
+    expect(drive(input, 200).throttle).toBeGreaterThan(0.9);
+    input.setTouch({ brake: 0.7 });
+    const out = drive(input, 100);
+    expect(out.throttle).toBe(0);
+    expect(out.brake).toBeGreaterThan(0.4);
+  });
+
+  it("hands over to a real key, and a player on a new phone starts on Easy", () => {
+    const input = new Input();
+    expect(input.touchAssist).toMatchObject({ traction: true, abs: true, stability: true, deploy: true });
+    input.setTouch({ steer: 0.4, throttle: 1 });
+    drive(input);
+    expect(input.level).toBe("easy");
+    const down = addEventListener.mock.calls.find(([type]) => type === "keydown")[1];
+    down({ code: "KeyW", timeStamp: nowMs, isTrusted: true, target: {} });
+    expect(drive(input).source).toBe("keyboard");
+  });
+
+  it("looks like a hand to the referee: hundreds of steering values, no flag", () => {
+    const input = new Input(), n = 400 * 40;
+    const steer = new Int16Array(n), throttle = new Uint16Array(n), brake = new Uint16Array(n), flags = new Uint8Array(n);
+    let seed = 7;
+    const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    let thumb = 0;
+    for (let i = 0; i < n; ++i) {
+      nowMs += 2.5;
+      if (i % 7 === 0) {
+        // A screen reports about 60 times a second, and a thumb never rests
+        const t = i / 400, want = 70 * Math.sin(t * 0.9) * Math.sin(t * 0.23), gas = Math.sin(t * 0.7) > -0.5;
+        thumb += (want + 25 * (random() - 0.5) - thumb) * 0.5;
+        input.setTouch({ steer: thumbSteer(thumb), throttle: gas ? 1 : 0, brake: gas ? 0 : 0.8, at: nowMs });
+      }
+      const q = quantize(input.sample(1 / 400, state(i + 1, { speed: 25 + 15 * Math.sin(i / 3000) }), nowMs));
+      steer[i] = q.steer; throttle[i] = q.throttle; brake[i] = q.brake; flags[i] = q.flags;
+    }
+    expect(new Set(steer).size).toBeGreaterThan(200);
+    expect(analyzeTelemetry(steer, throttle, brake, flags, { inputMode: "touch" }).flags).toEqual([]);
+  });
+
+  it("is recorded as touch, with the name of the help level and nothing else about it", () => {
+    const behavior = new RuntimeBehaviorCollector();
+    behavior.setAssist("easy");
+    behavior.beginLap("lap", 0);
+    for (let i = 0; i < 400; ++i) behavior.recordTick("touch", i, i * 10);
+    const data = behavior.finalize(new Uint8Array(8), 400, 1000);
+    expect(data.inputMode).toBe("touch");
+    expect(data.assist).toBe("easy");
+  });
+});
+
+describe("Easy, Normal, Pro", () => {
+  it("starts new pads on Easy and keeps the switches of players who had set them", () => {
+    expect(new Input().levelOf("pad")).toBe("easy");
+    db.set("sttr-pad-assist", JSON.stringify({ traction: true, abs: false, stability: false }));
+    const old = new Input();
+    expect(old.padAssist).toMatchObject({ traction: true, abs: false, stability: false });
+    expect(old.levelOf("pad")).toBe("normal");
+    old.setLevel("pro", { device: "pad" });
+    expect(old.padAssist).toMatchObject({ traction: false, abs: false, stability: false });
+    expect(new Input().levelOf("pad")).toBe("pro");
+    expect(new Input().levelOf("touch")).toBe("easy");
+  });
+
+  it("names the nearest step and survives damaged data", () => {
+    expect(nearestLevel({ traction: true, abs: true, stability: true })).toBe("easy");
+    expect(nearestLevel({ traction: true })).toBe("normal");
+    expect(nearestLevel({})).toBe("pro");
+    for (const text of ["{", "null", '{"pad":"hard"}', "[1]"]) expect(new LevelStore({ get: () => text, set() {} }).get("pad")).toBeNull();
+  });
+
+  it("notices the second spin of a lap once, and starts to count again with the next lap", () => {
+    const watch = new SpinWatch(), dt = 1 / 400;
+    let tick = 0;
+    const phase = (slip, sec, progress = 0.3) => { let hit = 0; for (let i = 0; i < sec * 400; ++i) hit += watch.update(slip, 30, progress, ++tick, dt); return hit; };
+    expect(phase(0.3, 1) + phase(1.4, 1)).toBe(0); // a slide, then the first spin
+    expect(phase(0.05, 1)).toBe(0);
+    expect(phase(1.4, 1)).toBe(1);
+    expect(phase(0.05, 1) + phase(1.4, 1)).toBe(0); // the third says nothing
+    phase(0.05, 1, 0.98);
+    phase(0.05, 1, 0.01);
+    expect(phase(1.4, 1, 0.1)).toBe(0);
+  });
+
+  it("offers more help once and never on Easy", () => {
+    const input = new Input(), offers = [];
+    input.onOffer = (level) => offers.push(level);
+    const spin = () => { drive(input, 200, input._t = (input._t ?? 1000) + 400, { wheels: state(0).wheels.map((w) => ({ ...w, slipAngle: 1.4 })) }); drive(input, 400, input._t += 400); };
+    input.setLevel("pro", { device: "keyboard" });
+    spin(); spin();
+    expect(offers).toEqual(["normal"]);
+    spin(); spin(); spin();
+    expect(offers).toEqual(["normal"]);
+  });
+});
+
+describe("Short signals", () => {
+  const pad = () => ({ connected: true, id: "pad", mapping: "standard", vibrationActuator: { playEffect: vi.fn(async () => "complete"), reset: vi.fn(async () => {}) } });
+
+  it("tells wing, empty battery and a locked wheel once each", () => {
+    const heard = [];
+    receivers.pad = { signal: (name) => heard.push(name) };
+    const cars = new CarSignals(), sim = { drsOpen: () => open, energy: () => energy };
+    let open = 0, energy = 0.5, tick = 5000, slip = 0;
+    const run = (n, brake = 0) => { for (let i = 0; i < n; ++i) { nowMs += 2.5; const s = state(++tick); s.wheels[0].slipRatio = slip; cars.step(s, sim, brake, nowMs); } };
+    run(10);
+    open = 1; run(200);
+    energy = 0.01; run(400);
+    energy = 0.05; run(40);
+    energy = 0.01; run(40); // not charged in between: no second message
+    open = 0; slip = -0.5; run(40);
+    expect(heard).toEqual(["wing", "empty"]); // a spin without the brake is no lock-up
+    run(200, 0.8);
+    expect(heard).toEqual(["wing", "empty", "lock"]);
+    // After a restart the car's state is learnt in silence
+    open = 1; tick = 0; run(100);
+    expect(heard).toHaveLength(3);
+  });
+
+  it("plays them on the pad in their own rhythm and is silent afterwards", () => {
+    const motors = new GamepadHaptics(), p = pad(), seen = [];
+    nowMs = 1e6;
+    expect(signal("limit", nowMs)).toBe(true);
+    expect(signal("limit", nowMs + 100)).toBe(false);
+    for (let i = 0; i < 40; ++i) {
+      nowMs += 16;
+      motors.update({ pads: [p], state: state(9000 + i), gear: 3, dtSec: 0.016, rpm: 0, nowMs });
+      seen.push(motors.activeStrong > 0.3 ? 1 : 0);
+    }
+    expect(seen.join("").replace(/0+/g, "0").replace(/1+/g, "1")).toBe("1010");
+    expect(motors.activeStrong).toBe(0);
+    // Nothing waits for a driver who has put the pad away
+    motors.signal("limit");
+    motors.update({ pads: [p], state: state(9100), disabled: true, nowMs: nowMs += 16 });
+    motors.update({ pads: [p], state: state(9101), gear: 3, dtSec: 0.016, nowMs: nowMs += 16 });
+    expect(motors.activeStrong).toBe(0);
+  });
+
+  it("gives a phone a tick for a kerb and for a crash", () => {
+    const buzz = vi.fn();
+    receivers.phone = { buzz };
+    const cars = new CarSignals();
+    const a = state(100), b = state(101), c = state(102);
+    b.wheels[1].compression = 0.0505;
+    c.wheels[1].compression = 0.054;
+    cars.step(a, null, 0, 0);
+    cars.step(b, null, 0, 2);
+    expect(buzz).not.toHaveBeenCalled();
+    cars.step(c, null, 0, 5);
+    expect(buzz).toHaveBeenCalledTimes(1);
+    new GamepadHaptics().impact(0.8);
+    expect(buzz).toHaveBeenLastCalledWith(60);
+  });
+});

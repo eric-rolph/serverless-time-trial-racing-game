@@ -5,6 +5,35 @@ factor: isolate the unsprung corners from the sprung chassis, let geometry
 change wheel angles with travel, and derive the inertia tensor from an actual
 mass layout instead of hand-set principal values.
 
+## 0. Current values (December 2026)
+
+The car weighs 800 kg. Where a number further down differs, it describes the
+earlier 1,350 kg car.
+
+| | Front | Rear |
+| --- | ---: | ---: |
+| Spring | 40 kN/m | 46 kN/m |
+| Damper, bump / rebound | 3,380 / 4,420 N·s/m | 3,770 / 4,940 N·s/m |
+| Third spring, for both wheels moving together | 90 kN/m after 12 mm | 110 kN/m after 12 mm |
+| Anti-roll bar | 23 kN/m | 11 kN/m |
+| Spring compression at rest | 36 mm | 45 mm |
+| Roll center height | 65 mm | 105 mm |
+
+| Mass | kg | Position (x, y, z) |
+| --- | ---: | --- |
+| tub and body (box 1.9 × 1.1 × 4.4 m) | 350 | (0, −0.35, 0) |
+| engine and gearbox | 220 | (0, −0.35, −0.90) |
+| driver | 80 | (0, −0.15, +0.20) |
+| fuel | 40 | (0, −0.40, −0.30) |
+| ballast | 22 | (0, −0.55, +0.60) |
+| 4 wheels with hubs and brakes | 4 × 22 | hardpoints |
+
+`vehicle_mass_data()` computes the center of mass (0.51 m above the road,
+0.226 m behind the middle of the wheelbase) and the inertia: pitch 905, yaw
+1,033, roll 207 kg·m². The car starts to tip at 1.64 g without downforce, above
+the grip of its tires. The skidpad harness measures 1.75 g on 60 m with
+downforce, with 4.5° more slip at the front than at the rear.
+
 ## 1. Quarter-car unsprung mass (per corner)
 
 Add per-wheel unsprung mass `m_u = 22 kg` (wheel + brake + upright) with 1-DOF
@@ -23,7 +52,8 @@ travel along the strut axis (chassis-local −Y at the hardpoint):
   unsprung mass; its reaction applies to the chassis at the hardpoint (as
   today). Unsprung equation of motion along strut:
   `m_u·(dv) = F_t − F_susp − m_u·g_along_strut`.
-- Sprung mass drops to `1350 − 4·22 = 1262 kg`; total stays 1350.
+- Sprung mass is the total less `4·22 = 88 kg`: 712 kg today, 1262 kg in the
+  1,350 kg car this section was written for.
 - Travel clamps as today (max_travel); on clamp, kill travel_vel toward the stop.
 
 ## 2. Kinematic camber and toe
@@ -78,7 +108,7 @@ forces change trajectories, so saved replays need their matching kernel.
 
 ## 4. Inertia tensor + CoM from a mass layout
 
-Replace hand-set inertia with values computed from:
+Replace hand-set inertia with values computed from (first layout, today's is in §0):
 
 | item | mass | local position (x,y,z) |
 |---|---|---|

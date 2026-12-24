@@ -1,0 +1,1063 @@
+// people-near.js: spectators and campers close to the camera, with faces, hands, hair and real clothes.
+//
+//   const near = createNearPeople({ atmosphere, crowdVertex, uniforms, pool });   // crowd-mesh.js makes the only one
+//   root.add(near.root);  near.load();                    // the files arrive late; until then everything looks as before
+//   near.choose(camera, radius, zoom, quality)            // for every camera that sees people; near.hide() for the others
+//   nearStage.current?.adopt(crowdLife)                   // crowd-life.js, once its people stand where they belong
+//   nearStage.lend(batch)                                 // race-day-world.js, for every group of its people
+//
+// Nothing here decides what anybody does. The people of the stands are posed by the shader of crowd-mesh.js: the same
+// shader is run once more for 39 points per person (three per bone), into a small picture of numbers, and the finer body
+// hangs on those bones. The people of crowd-life.js hand over the matrices of their body parts. So a person who comes
+// closer keeps the pose, the height, the clothes and the colours.
+//
+// Seven bodies (man, woman, child, heavy man, older woman, man in an open jacket, woman in a dress), each in three levels,
+// share one geometry, one atlas and ONE draw call (multi draw). Hair and hats are one grid of points whose shape comes from
+// a table, so everybody carries one hair and one hat at most and no style costs a draw.
+import * as THREE from "../vendor/three.module.js";
+import { atmoCacheKey } from "./lighting.js";
+import { get, picture, sizedTexture, FOR_EXTRAS } from "./loader.js";
+import { unpacked } from "./packed.js";
+import { CAMP_LAMPS, LAMPS_GLSL } from "./camp-lamps.js";
+
+/** Soft dark ellipses, laid on the ground. */
+function shadeMaterial() {
+  const mat = new THREE.MeshBasicMaterial({ color: 0x05070a, transparent: true, depthWrite: false, fog: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
+  mat.name = "Shade below people";
+  mat.customProgramCacheKey = () => "PeopleShade_v2";
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader.replace("#include <common>", "#include <common>\nattribute float aDark;\nvarying vec3 vShade;").replace("#include <begin_vertex>", "#include <begin_vertex>\nvShade = vec3(position.xz, aDark);");
+    shader.fragmentShader = shader.fragmentShader.replace("#include <common>", "#include <common>\nvarying vec3 vShade;").replace("#include <color_fragment>", "float rest = max(1.0 - dot(vShade.xy, vShade.xy), 0.0);\ndiffuseColor.a = vShade.z * smoothstep(0.0, 0.85, rest);");
+  };
+  return mat;
+}
+
+/** Draws nothing in the picture: the mesh exists for the shadow pass, which uses the second material. */
+function shadowMaterials(uniforms) {
+  const seen = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false }), cast = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide });
+  seen.name = "Shadow caster only";
+  cast.customProgramCacheKey = () => "NearPeopleShadow_v1";
+  cast.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, uniforms);
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", `#include <common>\nuniform vec2 uGrid;\n${VERTEX}`)
+      .replace("#include <batching_vertex>", "mat4 batchingMatrix = mat4(1.0);")
+      .replace("#include <begin_vertex>", "vec3 transformed, nearNrm;\nnearVertex(transformed, nearNrm);");
+  };
+  return [seen, cast];
+}
+
+/** Pictures of people for the windows of the street circuits (street-city.js); nobody is there until they have loaded. */
+export const windowPeople = { value: new THREE.DataTexture(new Uint8Array(4), 1, 1) };
+windowPeople.value.needsUpdate = true;
+
+export const nearStage = {
+  current: null,
+  lent: [],
+  /** race-day-world.js: a batch of walkers, vendors and campers whose close figures may be drawn here. */
+  lend(batch) { this.lent = this.lent.filter((ref) => ref.deref()); this.lent.push(new WeakRef(batch)); },
+};
+
+// Flag bits: those of crowd-mesh.js, and two of its own.
+const F = { LONG_SLEEVE: 16, SHORTS: 32, GLASSES: 64, EARS: 128, KID: 512, SMASHED: 32768, PONCHO: 131072, SLIGHT: 262144, RAGLAN: 524288, APRON: 1048576, BACKWARDS: 2097152, OPEN_GROUND: 4194304 };
+const HEAD = { HAIR: 0, CAP: 1, LONG: 2, HAT: 3, BEANIE: 4, SHAVED: 5, BACKWARDS: 6, LONG_CAP: 7 };
+export const BODIES = ["man", "woman", "child", "heavy", "elder", "jacket", "dress"];
+const BODY = Object.fromEntries(BODIES.map((name, i) => [name, i]));
+export const STYLES = ["buzz", "short", "parted", "messy", "curly", "afro", "thin", "long", "wavy", "bob", "bun", "pony", "cap", "beanie", "hat"];
+const S = Object.fromEntries(STYLES.map((name, i) => [name, i + 1])); // 0 = none
+
+/** The faces of people_faces.webp, in the order of the picture. tone: 0 light, 1 tan, 2 dark. */
+export const FACES = [
+  { men: 1, tone: 0, age: 0 }, { men: 1, tone: 0, age: 1 }, { men: 1, tone: 0, age: 2, beard: 1 }, { men: 1, tone: 0, age: 1, beard: 1 }, { men: 1, tone: 1, age: 0 }, { men: 1, tone: 1, age: 1, beard: 1 },
+  { men: 1, tone: 0, age: 0 }, { men: 1, tone: 2, age: 1, beard: 1 }, { men: 1, tone: 2, age: 2, beard: 1 }, { men: 1, tone: 2, age: 0 }, { men: 1, tone: 0, age: 2 },
+  { women: 1, tone: 0, age: 0 }, { women: 1, tone: 0, age: 1 }, { women: 1, tone: 0, age: 2 }, { women: 1, tone: 1, age: 0 }, { women: 1, tone: 0, age: 0 }, { women: 1, tone: 1, age: 0 }, { women: 1, tone: 2, age: 0 }, { women: 1, tone: 2, age: 1 },
+  { kids: 1, tone: 0, boy: 1 }, { kids: 1, tone: 0 }, { kids: 1, tone: 2, boy: 1 }, { kids: 1, tone: 1 }, { kids: 1, tone: 2 },
+];
+const COLS = 6, ROWS = 4;
+
+const fract = (x) => x - Math.floor(x);
+const luma = (packed) => { const r = Math.floor(packed / 65536), g = Math.floor(packed / 256) % 256, b = packed % 256; return (0.3 * r * r + 0.59 * g * g + 0.11 * b * b) / 65025; };
+const toneOf = (skin) => { const l = luma(skin); return l > 0.30 ? 0 : l > 0.135 ? 1 : 2; };
+const pack = (r, g, b) => { const q = (c) => Math.round(255 * Math.sqrt(Math.max(0, Math.min(1, c)))); return q(r) * 65536 + q(g) * 256 + q(b); };
+
+const _score = new Float32Array(FACES.length);
+/** The face for somebody, away from the faces in `near` (a count per face). */
+export function pickFace({ kid, slight, skin, beard, grey, seed }, near = null) {
+  const tone = toneOf(skin);
+  let best = 0, low = 1e9;
+  for (let i = 0; i < FACES.length; i++) {
+    const f = FACES[i];
+    if (kid ? !f.kids : slight ? !f.women : !f.men) continue;
+    let s = Math.abs(f.tone - tone) * 2.4 + fract(seed * 917.13 + i * 0.6180339) * 0.9;
+    if (!kid && !slight) s += !!f.beard === !!beard ? 0 : 1.1;
+    if (!kid) s += grey ? (2 - f.age) * 0.9 : f.age === 2 ? 0.7 : 0;
+    if (near) s += near[i] * 3.0;
+    _score[i] = s;
+    if (s < low) { low = s; best = i; }
+  }
+  return best;
+}
+
+const isGrey = (hair) => { const r = Math.floor(hair / 65536), b = hair % 256; return r > 120 && Math.abs(r - b) < 14; };
+
+/**
+ * Give everybody of a stand a face that nobody within a few seats has. It is kept in the free bits 10 to 14 of `kinds`
+ * (face + 1), so it stays with the person wherever the record is copied to.
+ */
+export function assignFaces(records, count, REC) {
+  const grid = new Map(), near = new Uint8Array(FACES.length), CELL = 3.2;
+  const key = (x, y, z) => (Math.imul(x, 73856093) ^ Math.imul(y, 19349663) ^ Math.imul(z, 83492791)) | 0;
+  for (let i = 0; i < count; i++) {
+    const o = i * REC, kinds = Math.round(records[o + 17]);
+    if (kinds >= 1024) continue;
+    const x = Math.floor(records[o] / CELL), y = Math.floor(records[o + 1] / CELL), z = Math.floor(records[o + 2] / CELL), fl = records[o + 6];
+    near.fill(0);
+    for (let a = -1; a < 2; a++) for (let b = -1; b < 2; b++) for (let c = -1; c < 2; c++) {
+      const list = grid.get(key(x + a, y + b, z + c));
+      if (list) for (let k = 0; k < list.length; k += 4) {
+        const dx = list[k] - records[o], dy = list[k + 1] - records[o + 1], dz = list[k + 2] - records[o + 2], d = dx * dx + dy * dy + dz * dz;
+        if (d < CELL * CELL) near[list[k + 3]] += d < 1 ? 9 : d < 3 ? 4 : 1; // beside, within reach, or a few seats away
+      }
+    }
+    const face = pickFace({ kid: fl & F.KID, slight: fl & F.SLIGHT, skin: records[o + 11], beard: (kinds >> 9) & 1, grey: isGrey(records[o + 12]), seed: records[o + 4] }, near);
+    records[o + 17] = kinds + (face + 1) * 1024;
+    const k = key(x, y, z), list = grid.get(k);
+    if (list) list.push(records[o], records[o + 1], records[o + 2], face); else grid.set(k, [records[o], records[o + 1], records[o + 2], face]);
+  }
+}
+
+/** Hair and hat of a person: [hair, hat], numbers of STYLES + 1. */
+export function hairAndHat(head, { kid, slight, face, tone, seed, dark }, out) {
+  const r = fract(seed * 433.7), f = FACES[face] ?? FACES[0], old = f.age === 2, boy = kid && f.boy;
+  const pick = (...list) => list[Math.floor(r * list.length)];
+  let hair = 0, hat = 0;
+  if (head === HEAD.LONG || (head === HEAD.LONG_CAP)) hair = tone === 2 ? pick(S.long, S.curly, S.bun, S.afro) : pick(S.long, S.wavy, S.long, S.wavy, S.bob);
+  else if (slight && !boy) hair = old ? S.short : tone === 2 ? pick(S.bun, S.afro, S.curly) : pick(S.bob, S.bun, S.pony);
+  else hair = tone === 2 ? pick(S.buzz, S.buzz, S.curly, S.afro) : old ? pick(S.thin, S.short, S.thin) : dark ? pick(S.short, S.parted, S.messy, S.curly, S.short) : pick(S.short, S.parted, S.messy, S.short);
+  if (head === HEAD.SHAVED) hair = 0;
+  if (head === HEAD.CAP || head === HEAD.BACKWARDS || head === HEAD.LONG_CAP) hat = S.cap;
+  else if (head === HEAD.HAT) hat = S.hat;
+  else if (head === HEAD.BEANIE) hat = S.beanie;
+  if (hat && !(hair === S.long || hair === S.wavy || hair === S.pony || hair === S.bun)) hair = slight && !boy && tone !== 2 ? S.pony : S.buzz;
+  out[0] = hair; out[1] = hat;
+  return out;
+}
+
+const DARK_HAIR = [pack(0.012, 0.009, 0.007), pack(0.026, 0.017, 0.012)];
+/** The colour of the hair as drawn from near: dark skin comes with dark or grey hair. */
+const hairOf = (hair, tone, seed) => (tone === 2 && !isGrey(hair) ? DARK_HAIR[seed < 0.5 ? 0 : 1] : hair);
+
+/** Which of the bodies fits: the clothes and the girth of the far figure decide, so nothing changes on the way in. */
+export function bodyOf({ kid, slight, girth, design, flags, grey, gown }) {
+  if (kid) return BODY.child;
+  if (slight) return gown ? BODY.dress : grey || girth > 0.075 ? BODY.elder : BODY.woman;
+  if (girth > 0.13) return BODY.heavy;
+  return (design === 8 || design === 9) && flags & F.LONG_SLEEVE ? BODY.jacket : BODY.man;
+}
+
+// ---------------------------------------------------------------------------
+// Bones: pelvis, torso, head, then upper arm and forearm left and right, then thigh, shin and foot left and right
+// ---------------------------------------------------------------------------
+const BONES = 13, POINTS = BONES * 3;
+// (chain, blend to the next joint, colour slot) and the joint in the rest frame of that chain, as crowd-mesh.js counts them
+const JOINTS = [
+  [0, 0, 0, 0, -0.05, 0], [0, 1, 0, 0, 0.06, 0], [1, 1, 15, 0, 0, 0],
+  [2, 0, 1, 0, 0, 0], [2, 1, 2, 0, -0.28, 0], [3, 0, 1, 0, 0, 0], [3, 1, 2, 0, -0.28, 0],
+  [4, 0, 4, 0, 0, 0], [4, 1, 5, 0, -0.40, 0], [6, 1, 6, 0, 0, 0], [5, 0, 4, 0, 0, 0], [5, 1, 5, 0, -0.40, 0], [7, 1, 6, 0, 0, 0],
+];
+
+const LEVELS = 3;
+const DAY = 8192; // rows of race-day-world.js are counted from here
+const INSTANCE = 16; // floats per person: iP seed flags scale ground | iC shirt trim trousers skin | iD hair hat design+16*body girth | iN row (below 0 crowd-life.js, from DAY on race-day-world.js) face hair hat
+const BODY_TEXELS = BONES * 3 + 3;
+
+const VERTEX = /* glsl */ `
+attribute vec4 nUv;      // place in the atlas, place in the picture of the face
+attribute vec4 nBone;
+attribute vec4 nWeight;
+attribute vec4 nEx;
+uniform highp sampler2D uPeople;  // one row per person
+uniform highp sampler2D uBodies;  // one row per body: the bones at rest, then uHead, uTrunk, uCut
+uniform highp sampler2D uPoseCrowd;
+uniform highp sampler2D uPoseLife;
+uniform highp sampler2D uPoseDay;
+uniform highp sampler2D uShapes;
+uniform float uCrowdWet;
+uniform float uCrowdNight;
+varying vec4 vNA;        // texture coordinate, place along the arm and the leg
+varying vec4 vNB;        // place on the body at rest, and how far the skin faces forward
+varying vec4 vNK;        // part, design, face, edge of the hair
+varying vec4 vNF;        // short trousers, long sleeves, raglan, apron
+varying vec4 vNS;        // seed, wet coat, hair style, hat style
+varying vec4 vNShirt;    // and light that reaches this height
+varying vec4 vNTrim;     // and lamp light
+varying vec3 vNPants;
+varying vec3 vNSkin;
+varying vec3 vNHair;
+varying vec3 vNHat;
+varying vec4 vNFace;     // place in the picture of the face (below the neck: surely trousers), place in the picture of the folds
+varying float vNSure;    // 1 surely shirt, 0 surely not, between: the picture decides
+flat varying vec4 uHead; // middle of the skull (y, z), crown, base of the neck
+flat varying vec4 uTrunk;// hip height, middle of the trunk (z), shoulder height, body
+flat varying vec4 uCut;  // hem and collar of the shirt, armpit height, shoulder seam
+
+vec3 nUnpack(float f) {
+  float r = floor(f / 65536.0), g = floor((f - r * 65536.0) / 256.0);
+  vec3 c = vec3(r, g, f - r * 65536.0 - g * 256.0) / 255.0;
+  return c * c;
+}
+float nHas(int fl, int bit) { return (fl & bit) != 0 ? 1.0 : 0.0; }
+
+int nFrom = 0;   // who carries the pose: 0 a figure of the stands, 1 one of crowd-life.js, 2 one of race-day-world.js
+void nearBone(int k, int row, out vec3 o, out mat3 M) {
+  vec3 y, z;
+  if (nFrom == 0) { o = texelFetch(uPoseCrowd, ivec2(k * 3, row), 0).xyz; y = texelFetch(uPoseCrowd, ivec2(k * 3 + 1, row), 0).xyz; z = texelFetch(uPoseCrowd, ivec2(k * 3 + 2, row), 0).xyz; }
+  else if (nFrom == 2) { o = texelFetch(uPoseDay, ivec2(k * 3, row), 0).xyz; y = texelFetch(uPoseDay, ivec2(k * 3 + 1, row), 0).xyz; z = texelFetch(uPoseDay, ivec2(k * 3 + 2, row), 0).xyz; }
+  else { o = texelFetch(uPoseLife, ivec2(k * 3, row), 0).xyz; y = texelFetch(uPoseLife, ivec2(k * 3 + 1, row), 0).xyz; z = texelFetch(uPoseLife, ivec2(k * 3 + 2, row), 0).xyz; }
+  y -= o; z -= o;
+  float s = length(y);
+  vec3 x = cross(y, z);
+  x *= s * inversesqrt(max(dot(x, x), 1e-20));
+  z = cross(x, y);
+  z *= s * inversesqrt(max(dot(z, z), 1e-20));
+  M = mat3(x, y, z);
+}
+
+void nearVertex(out vec3 oPos, out vec3 oNrm) {
+  vec4 iP = texelFetch(uPeople, ivec2(0, gl_DrawID), 0), iC = texelFetch(uPeople, ivec2(1, gl_DrawID), 0), iD = texelFetch(uPeople, ivec2(2, gl_DrawID), 0), iN = texelFetch(uPeople, ivec2(3, gl_DrawID), 0);
+  int body = int(iD.z / 16.0 + 0.01);
+  nFrom = iN.x < 0.0 ? 1 : iN.x > ${DAY - 0.5} ? 2 : 0;
+  uHead = texelFetch(uBodies, ivec2(${BONES * 3}, body), 0); uTrunk = texelFetch(uBodies, ivec2(${BONES * 3 + 1}, body), 0); uCut = texelFetch(uBodies, ivec2(${BONES * 3 + 2}, body), 0);
+  int kind = int(nEx.x + 0.5), fl = int(iP.y + 0.5), hair = int(iN.z + 0.5), hat = int(iN.w + 0.5), row = int(mod(abs(iN.x), ${DAY}.0) - 0.5);
+  float arm = nEx.y / 80.0, leg = nEx.z / 80.0, seed = iP.x, girth = iD.w, edge = 1.0;
+  vec3 p = position * 2.0, n = normal;
+  vec4 b = nBone, w = nWeight;
+  bool show = kind == 0 || (kind == 1 && (fl & ${F.SHORTS}) != 0 && body != ${BODY.dress}) || (kind == 2 && (fl & ${F.GLASSES}) != 0) || (kind == 3 && hat == ${S.cap}) || (kind == 6 && (fl & ${F.EARS}) != 0);
+  if (kind == 4 || kind == 5) {
+    int style = kind == 4 ? hair : hat;
+    show = style > 0;
+    if (show) {
+      int id = int(nUv.x * uGrid.x + 0.5) * int(uGrid.y + 0.5) + int(nUv.y * (uGrid.y - 1.0) + 0.5);
+      vec4 a = texelFetch(uShapes, ivec2(id * 2, style - 1 + body * ${STYLES.length}), 0), c = texelFetch(uShapes, ivec2(id * 2 + 1, style - 1 + body * ${STYLES.length}), 0);
+      p = a.xyz + c.xyz * 0.0021 * nEx.y; n = c.xyz; edge = c.w;
+      b = vec4(2.0, 1.0, 0.0, 0.0); w = vec4(1.0 - a.w, a.w, 0.0, 0.0);
+      // A hat presses the hair flat.
+      if (kind == 4 && hat > 0 && hair != ${S.buzz}) p -= n * 0.012 * smoothstep(uHead.x + 0.015, uHead.x + 0.055, p.y);
+    }
+  }
+  if (kind == 3 && (fl & ${F.BACKWARDS}) != 0) { p = vec3(-p.x, p.y - 0.062 - 0.10 * (p.z - uHead.y - 0.09), 2.0 * uHead.y - p.z - 0.004); n.xz = -n.xz; }
+  vNB = vec4(p, n.z);
+  // The build of the person, on the body at rest
+  float trunk = kind == 0 && arm < 0.01 ? smoothstep(uTrunk.x - 0.30, uTrunk.x - 0.02, p.y) * (1.0 - smoothstep(uTrunk.z, uTrunk.z + 9.0, p.y)) * step(p.y, uHead.w) : 0.0;
+  if (trunk > 0.0) {
+    float q = (p.y - uTrunk.x - 0.17) / 0.17, waist = exp(-q * q), dz = p.z - uTrunk.y;
+    p.x *= 1.0 + trunk * girth * (0.55 * waist + 0.25);
+    p.z = uTrunk.y + dz * (1.0 + trunk * (girth * 0.35 + (dz > 0.0 ? 1.9 * max(girth, 0.0) * waist : 0.0)));
+  }
+  float coat = nHas(fl, ${F.PONCHO}) * smoothstep(0.25, 0.5, uCrowdWet), sleeves = max(nHas(fl, ${F.LONG_SLEEVE}), step(0.5, coat));
+  // Long sleeves: the wide short one goes in at its hem, the arm below gets cloth round it, so that no step is left
+  if (kind == 0 && sleeves > 0.5) {
+    float ends = body == ${BODY.jacket} ? 1.90 : body == ${BODY.elder} ? 1.24 : 0.58, below = smoothstep(ends - 0.03, ends + 0.03, arm);
+    p += n * ((0.0125 - 0.006 * smoothstep(0.8, 1.7, arm) + 0.0025 * sin(arm * 23.0 + p.z * 40.0 + seed * 9.0)) * below * (1.0 - smoothstep(1.90, 1.95, arm)) - 0.010 * smoothstep(ends - 0.36, ends - 0.08, arm) * (1.0 - below) * step(ends, 0.6));
+  }
+
+  // Everything is weighed relative to the head: far from the origin of the world the smallest rounding of a weight would show.
+  vec3 pos = vec3(0.0), nrm = vec3(0.0), o, here;
+  float sum = 0.0;
+  mat3 M;
+  nearBone(2, row, here, M);
+  for (int i = 0; i < 4; i++) {
+    if (w[i] < 0.004) continue;
+    int k = int(b[i] + 0.5);
+    nearBone(k, row, o, M);
+    vec4 b0 = texelFetch(uBodies, ivec2(k * 3, body), 0), b1 = texelFetch(uBodies, ivec2(k * 3 + 1, body), 0), b2 = texelFetch(uBodies, ivec2(k * 3 + 2, body), 0), q = vec4(p, 1.0);
+    vec3 l = vec3(dot(b0, q), dot(b1, q), dot(b2, q));
+    if (k == 2) l *= vec3(1.0 + 0.09 * (fract(seed * 57.3) - 0.5), 1.0 + 0.05 * (fract(seed * 91.9) - 0.5), 1.0 + 0.05 * (fract(seed * 23.7) - 0.5));
+    else if (k > 2 && k < 7) l.xz *= 1.0 + girth * 0.30;
+    else if (k > 6 && k != 9 && k != 12) l.xz *= 1.0 + girth * 0.35;
+    pos += w[i] * (o - here + M * (show ? l : vec3(0.0)));
+    sum += w[i];
+    nrm += w[i] * (M * vec3(dot(b0.xyz, n), dot(b1.xyz, n), dot(b2.xyz, n)));
+  }
+  pos = here + pos / max(sum, 0.01);
+  if (!show) { pos = here; nrm = vec3(0.0, 1.0, 0.0); }
+  oPos = pos;
+  oNrm = normalize(nrm + vec3(0.0, 1e-6, 0.0));
+
+  vec3 oil = fract(seed * 311.7) < 0.45 ? vec3(0.62, 0.70, 0.76) : fract(seed * 311.7) < 0.75 ? vec3(0.72, 0.52, 0.06) : vec3(0.10, 0.22, 0.46);
+  float open = nHas(fl, ${F.OPEN_GROUND}), hgt = (pos.y - iP.w) / max(iP.z, 0.1), ao = mix(mix(0.50, 0.66, open), 1.0, smoothstep(0.0, 1.05, hgt)) * mix(0.93, 1.0, open);
+  vNA = vec4(nUv.xy, arm, leg);
+  vec2 cell = nUv.xy * vec2(4.0, 2.0), in_ = fract(cell);
+  vNFace = vec4(nUv.z, nUv.w * 2.0 - 0.5, in_.x < 0.8 ? (floor(cell) + vec2(in_.x * 1.25, in_.y)) * vec2(0.25, 0.5) : vec2(-1.0));
+  vNSure = nEx.w / 255.0;
+  vNK = vec4(nEx.x, mod(iD.z, 16.0), iN.y, edge);
+  vNF = vec4(nHas(fl, ${F.SHORTS}), sleeves, nHas(fl, ${F.RAGLAN}), nHas(fl, ${F.APRON}));
+  vNS = vec4(seed, coat, iN.z, iN.w);
+  vNShirt = vec4(mix(nUnpack(iC.x), oil, coat), ao);
+  vNTrim = vec4(mix(nUnpack(iC.y), oil * 0.85, coat), uCrowdNight * mix(0.075, 0.018, open) * (0.65 + 0.35 * oNrm.y) * ao);
+  vNPants = nUnpack(iC.z);
+  vNSkin = nUnpack(iC.w);
+  vNSkin *= mix(vec3(1.0), vec3(0.94, 0.84, 0.77), smoothstep(0.30, 0.60, vNSkin.g)); // the palest skin is not chalk in the sun
+  vNHair = nUnpack(iD.x);
+  vNHat = mix(nUnpack(iD.y), oil, coat);
+}
+`;
+
+const FRAGMENT = /* glsl */ `
+uniform sampler2D uMask;
+uniform sampler2D uFolds;
+uniform sampler2D uFaces;
+uniform sampler2D uShirts;
+uniform sampler2D uStrands;
+flat varying vec4 uHead;
+flat varying vec4 uTrunk;
+flat varying vec4 uCut;
+varying vec4 vNFace;
+varying float vNSure;
+varying vec4 vNA;
+varying vec4 vNB;
+varying vec4 vNK;
+varying vec4 vNF;
+varying vec4 vNS;
+varying vec4 vNShirt;
+varying vec4 vNTrim;
+varying vec3 vNPants;
+varying vec3 vNSkin;
+varying vec3 vNHair;
+varying vec3 vNHat;
+float nRough = 0.86, nFold = 0.0, nStrand = 0.0;
+
+vec3 nearShirt(float shade) {
+  float f = abs(vNB.x) - uCut.w;
+  // The seam of the sleeve; raglan sleeves are cut from the neck down to the armpit.
+  float seam = vNF.z > 0.5 ? f + (vNB.y - uCut.z) * 0.50 : f;
+  float sleeve = vNB.y > uCut.z - 0.12 ? smoothstep(-0.0015, 0.0015, seam) : 0.0;
+  float u = atan(vNB.x, vNB.z - uTrunk.y) / 6.2831853 + 0.5, v = (vNB.y - uCut.x) / (uCut.y - uCut.x), k = floor(vNK.y + 0.5);
+  float u2 = fract(u + 0.5);
+  v = uTrunk.w > ${BODY.dress - 0.5} ? (v < 0.0 ? 0.62 * fract(v * 1.6129) : v) : clamp(v, 0.0, 1.0);
+  vec2 dx = vec2(dFdx(u), dFdx(v)), dy = vec2(dFdy(u), dFdy(v)), ex = vec2(dFdx(u2), dFdy(u2));
+  if (abs(ex.x) < abs(dx.x)) dx.x = ex.x;
+  if (abs(ex.y) < abs(dy.x)) dy.x = ex.y;
+  vec3 m = textureGrad(uShirts, (vec2(mod(k, 4.0), floor(k / 4.0)) + vec2(0.004 + 0.992 * u, 0.008 + 0.984 * v)) * 0.25, dx * 0.25, dy * 0.25).rgb;
+  m = mix(m, vec3(1.0, 0.0, 0.0), max(vNS.y, step(abs(uTrunk.w - ${BODY.jacket}.0), 0.1)));
+  vec3 body = mix(mix(vNShirt.rgb, vNTrim.rgb, m.g), vec3(0.80), m.b) * m.r;
+  vec3 arm = vNF.z > 0.5 ? vNTrim.rgb : vNShirt.rgb;
+  if (abs(uTrunk.w - ${BODY.jacket}.0) < 0.1 && k > 8.5) body = vNTrim.rgb;
+  vec3 c = mix(body, arm, sleeve) * shade;
+  c *= 1.0 - 0.22 * (1.0 - smoothstep(0.0, 0.0022, abs(seam))) * step(uCut.z - 0.02, vNB.y) * step(0.5, vNF.z);
+  if (vNF.w > 0.5 && vNB.z > uTrunk.y) {
+    // An apron: bib, waistband and the strap round the neck
+    float half_ = mix(0.165, 0.10, smoothstep(uTrunk.x + 0.22, uTrunk.x + 0.36, vNB.y)), a = step(abs(vNB.x), half_) * step(vNB.y, uTrunk.x + 0.40);
+    a = max(a, step(abs(abs(vNB.x) - 0.075 + (vNB.y - uTrunk.x - 0.40) * 0.12), 0.011) * step(uTrunk.x + 0.40, vNB.y));
+    c = mix(c, vNTrim.rgb * shade * (1.0 - 0.25 * (1.0 - smoothstep(0.0, 0.004, abs(abs(vNB.x) - half_)))), a);
+  }
+  return c;
+}
+
+vec3 nearColour() {
+  int kind = int(vNK.x + 0.5);
+  float seed = vNS.x;
+  if (kind == 0) {
+    vec3 m = texture2D(uMask, vNA.xy).rgb;
+    float sh = m.r * 2.0, s = max(smoothstep(0.38, 0.62, m.g), smoothstep(0.78, 0.92, vNSure)) * smoothstep(0.08, 0.22, vNSure), under = smoothstep(0.38, 0.62, m.b), low = 1.0 - smoothstep(uHead.w - 0.16, uHead.w - 0.13, vNB.y);
+    float t = max(under * mix(1.0, smoothstep(0.08, 0.22, vNFace.x), low), low * smoothstep(0.78, 0.92, vNFace.x)) * (1.0 - s), leg = vNA.w, arm = vNA.z;
+    float hem = 0.90 + 0.10 * fract(seed * 17.3);
+    if (vNF.x > 0.5 && t > 0.5 && leg > hem) discard;
+    nFold = 1.0;
+    float shoe = (1.0 - s - t) * step(vNB.y, uTrunk.w > ${BODY.dress - 0.5} ? 0.098 + 0.25 * max(vNB.z - 0.02, 0.0) : 0.135) * step(1.2, leg);
+    // Skin; the face comes from the picture, turned into the colour of this person
+    vec3 c = vNSkin * mix(1.0, sh, 0.85);
+    float up = smoothstep(uHead.w - 0.01, uHead.w + 0.03, vNB.y);
+    if (up > 0.0) {
+      vec2 f = vNFace.xy;
+      float front = smoothstep(0.10, 0.42, vNB.w) * smoothstep(0.02, 0.10, f.y) * step(f.y, 0.999) * step(abs(f.x - 0.5), 0.495), id = floor(vNK.z + 0.5);
+      // No hair of its own on a shaved head
+      if (vNS.z < 0.5) front *= 1.0 - smoothstep(0.76, 0.84, f.y + abs(f.x - 0.5) * 0.30);
+      vec3 r = texture2D(uFaces, vec2((mod(id, ${COLS}.0) + f.x) / ${COLS}.0, (floor(id / ${COLS}.0) + 1.0 - f.y) / ${ROWS}.0)).rgb * 4.0;
+      c = mix(c, vNSkin * r, front);
+      nFold = 1.0 - 0.7 * front;
+      c *= 1.0 - 0.38 * (1.0 - smoothstep(uHead.z - 0.250, uHead.z - 0.205, vNB.y)) * smoothstep(0.0, 0.05, vNB.z + 0.03) * smoothstep(uHead.w - 0.03, uHead.w + 0.01, vNB.y);
+    }
+    // Thin skin is redder: ears, elbows, knuckles and fingers; and no arm has one flat colour
+    float blood = max(up * smoothstep(0.066, 0.077, abs(vNB.x)), max(0.5 * exp(-(arm - 1.0) * (arm - 1.0) * 150.0), 0.8 * smoothstep(2.05, 2.40, arm)));
+    c *= mix(vec3(1.0), vec3(1.10, 0.92, 0.88), blood) * (1.0 + 0.045 * sin(vNB.y * 61.0 + seed * 40.0) * sin(vNB.z * 73.0 + vNB.x * 57.0));
+    nRough = 0.62;
+    // Below the arms the light is weaker
+    vec3 cloth = nearShirt(sh) * (1.0 - 0.24 * smoothstep(0.66, 1.0, abs(vNB.x) / uCut.w) * (1.0 - smoothstep(uCut.z - 0.16, uCut.z + 0.03, vNB.y)) * step(arm, 0.02) * step(uTrunk.x, vNB.y));
+    if (vNF.y > 0.5) {
+      float on = smoothstep(0.40, 0.42, arm) * (1.0 - smoothstep(1.925, 1.935, arm));
+      vec3 sl = (vNF.z > 0.5 ? vNTrim.rgb : vNShirt.rgb) * (0.93 + 0.07 * sin(arm * 41.0 + vNB.z * 60.0 + seed * 20.0)) * (1.0 - 0.18 * smoothstep(0.012, 0.0, abs(arm - 1.80)));
+      c = mix(c, sl, on * (1.0 - s));
+      nRough = mix(nRough, 0.88, on);
+    }
+    vec3 pants = vNPants * mix(1.0, sh, 0.9);
+    // Seams on the outside of the leg and the hem of short trousers
+    pants *= 1.0 - 0.20 * (1.0 - smoothstep(0.0, 0.002, abs(vNB.z - uTrunk.y - 0.004))) * step(0.02, leg);
+    if (vNF.x > 0.5) pants *= 1.0 - 0.25 * (1.0 - smoothstep(0.0, 0.006, abs(leg - hem + 0.05)));
+    if (vNF.w > 0.5 && vNB.z > uTrunk.y && leg < 0.62 && abs(vNB.x) < 0.17) pants = vNTrim.rgb * sh;
+    float q = fract(seed * 61.7);
+    vec3 upper = (q < 0.45 ? vec3(0.55, 0.55, 0.53) : q < 0.7 ? vec3(0.16, 0.09, 0.05) : vec3(0.02, 0.02, 0.025)) * sh;
+    upper = mix(q < 0.45 || q > 0.85 ? vec3(0.62) : upper * 0.5, upper, smoothstep(0.020, 0.024, vNB.y));
+    // The shirt under an open jacket
+    vec3 below = vNK.y > 8.5 ? vNShirt.rgb : fract(seed * 47.1) < 0.5 ? vec3(0.62) : fract(seed * 47.1) < 0.75 ? vec3(0.03) : vNTrim.rgb;
+    cloth = mix(cloth, below * sh, under * (1.0 - vNS.y));
+    c = mix(mix(mix(c, cloth, s), pants, t), upper, shoe);
+    nRough = mix(nRough, mix(0.90, 0.38, vNS.y), s);
+    nRough = mix(nRough, 0.90, t);
+    nRough = mix(nRough, 0.55, shoe);
+    return c;
+  }
+  if (kind == 1) {
+    // Bare legs, and socks for most
+    float leg = vNA.w, sock = fract(seed * 5.31), top = sock < 0.35 ? 9.0 : sock < 0.8 ? 1.80 : 1.50;
+    nRough = 0.60;
+    vec3 c = vNSkin * (0.94 + 0.10 * smoothstep(0.03, 0.0, abs(leg - 1.02)) * step(0.0, vNB.w)) * (0.86 + 0.14 * smoothstep(0.75, 1.0, leg));
+    if (leg > top) { nRough = 0.92; c = (fract(seed * 13.9) < 0.7 ? vec3(0.62) : vec3(0.03)) * (0.90 + 0.10 * sin(vNA.x * 1600.0)); }
+    return c;
+  }
+  if (kind == 2) {
+    // Sun glasses, or a thin frame with clear glass
+    vec2 u = vNA.xy * 4.0 - 1.0;
+    float clear_ = step(0.62, fract(seed * 29.3)), rim = 0.0;
+    nRough = 0.25;
+    if (u.x > -0.5) {
+      vec2 q = abs(u - 0.5) * 2.0;
+      float d = pow(pow(q.x, 4.0) + pow(q.y, 4.0), 0.25);
+      if (d > 1.0) discard;
+      rim = smoothstep(0.80, 0.84, d);
+      if (clear_ > 0.5 && rim < 0.5) discard;
+      nRough = mix(0.06, 0.30, rim);
+    }
+    return mix(vec3(0.010, 0.011, 0.013), fract(seed * 83.1) < 0.6 ? vec3(0.012) : vec3(0.10, 0.045, 0.02), max(rim, step(u.x, -0.5)));
+  }
+  if (kind == 3) {
+    float low = step(1.75, vNA.x * 4.0), v = vNA.y * 4.0 - 1.0 - low * 2.0;
+    return vNHat * (low > 0.5 ? 0.35 : 0.80) * (1.0 - 0.12 * smoothstep(0.35, 0.5, abs(fract(v * 5.0) - 0.5)));
+  }
+  if (kind == 6) {
+    // Ear defenders in the colours they are sold in
+    float h = fract(seed * 73.9);
+    nRough = 0.42;
+    vec3 c = h < 0.25 ? vec3(0.62, 0.05, 0.03) : h < 0.5 ? vec3(0.02, 0.12, 0.42) : h < 0.7 ? vec3(0.75, 0.42, 0.02) : h < 0.85 ? vec3(0.62, 0.16, 0.30) : vec3(0.03);
+    return vNA.x * 4.0 > 1.5 || vNA.y * 4.0 < 1.06 ? vec3(0.02) : c;
+  }
+  if (kind == 4) {
+    bool curly = vNS.z > ${S.curly - 0.5} && vNS.z < ${S.afro + 0.5};
+    vec2 u = curly ? vec2(vNA.x * 8.0 + 0.10 * sin(vNA.y * 47.0 + vNA.x * 90.0), vNA.y * 2.0 + 0.10 * sin(vNA.x * 150.0 + vNA.y * 21.0)) : vec2(vNA.x * 5.0 + 0.012 * sin(vNA.y * 9.0 + seed * 40.0), vNA.y * 1.2 + seed);
+    nStrand = texture2D(uStrands, u).r;
+    if (vNK.w + (nStrand - 0.5) * 1.1 < 0.40) discard;
+    nRough = 0.60;
+    // Darker below, where the light does not get in, and lighter on top
+    return (vNHair + 0.006) * (0.62 + 0.62 * nStrand) * (curly ? 0.80 : 1.0 - 0.34 * smoothstep(0.35, 1.0, vNA.y)) * (0.90 + 0.20 * sin(vNA.x * 31.0 + seed * 50.0) * sin(vNA.x * 13.0 + seed * 20.0));
+  }
+  float around = vNA.x, down = vNA.y;
+  if (vNS.w > ${S.hat - 0.5}) {
+    float band = step(0.60, down) * step(down, 0.76);
+    return vNHat * (1.0 - 0.45 * band) * (0.92 + 0.08 * sin(down * 190.0) * sin(around * 420.0));
+  }
+  if (vNS.w > ${S.beanie - 0.5}) return vNHat * (0.80 + 0.20 * abs(sin(around * 150.0))) * (1.0 - 0.35 * smoothstep(0.02, 0.0, abs(down - 0.74)));
+  // Cap: six panels, a button on top, the line of the seam above the peak
+  float panel = abs(fract(around * 6.0) - 0.5);
+  return vNHat * (1.0 - 0.28 * smoothstep(0.488, 0.497, panel) * smoothstep(0.03, 0.12, down)) * (1.0 - 0.20 * step(down, 0.055)) * (0.97 + 0.03 * sin(down * 260.0));
+}
+
+vec3 nearNormal(vec3 N, vec3 P) {
+  if (nFold > 0.0 && vNFace.z >= 0.0) {
+    vec3 m = texture2D(uFolds, vNFace.zw).xyz * 2.0 - 1.0;
+    m.xy *= vec2(1.0, -1.0) * nFold;
+    vec3 q0 = dFdx(P), q1 = dFdy(P), a = cross(q1, N), b = cross(N, q0);
+    vec2 s0 = dFdx(vNFace.zw), s1 = dFdy(vNFace.zw);
+    vec3 T = a * s0.x + b * s1.x, B = a * s0.y + b * s1.y;
+    float d = max(dot(T, T), dot(B, B));
+    if (d > 0.0) { d = inversesqrt(d); return normalize(T * (m.x * d) + B * (m.y * d) + N * m.z); }
+  }
+  if (nStrand > 0.0) {
+    // Every strand catches the light on its own side
+    vec3 q0 = dFdx(P), q1 = dFdy(P), a = cross(q1, N), b = cross(N, q0);
+    float det = dot(q0, a);
+    vec3 r = abs(det) * N - sign(det) * 0.0017 * (clamp(dFdx(nStrand), -0.3, 0.3) * a + clamp(dFdy(nStrand), -0.3, 0.3) * b);
+    float l = dot(r, r);
+    return l > 1e-26 ? r * inversesqrt(l) : N;
+  }
+  return N;
+}
+`;
+
+const OPTS = { cloudShadows: true, dualCascade: true, aerialPerspective: true, cloudStrength: 0.62, farFadeStart: 145.0, farFadeEnd: 215.0 };
+
+function nearMaterial(uniforms, atmosphere) {
+  const mat = new THREE.MeshStandardMaterial({ roughness: 0.86, metalness: 0.0, side: THREE.DoubleSide });
+  mat.name = "People close by";
+  mat.customProgramCacheKey = () => `ApexNearPeople2027_v3|${atmoCacheKey(OPTS)}`;
+  mat.onBeforeCompile = (shader) => {
+    atmosphere?.(shader, OPTS);
+    Object.assign(shader.uniforms, uniforms, CAMP_LAMPS);
+    const lit = shader.fragmentShader.includes("varying vec3 vAtmoWorldPos;") && shader.fragmentShader.includes("uniform float uNightLampStrength;"); // by the bulbs and fires of the camps
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", `#include <common>\nuniform vec2 uGrid;\n${VERTEX}`)
+      .replace("#include <batching_vertex>", "mat4 batchingMatrix = mat4(1.0);")
+      .replace("#include <beginnormal_vertex>", "vec3 nearPos, nearNrm;\nnearVertex(nearPos, nearNrm);\nvec3 objectNormal = nearNrm;")
+      .replace("#include <begin_vertex>", "vec3 transformed = nearPos;");
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", `#include <common>\n${FRAGMENT}`)
+      .replace("#include <color_fragment>", "vec3 nearCol = nearColour();\ndiffuseColor.rgb = nearCol * vNShirt.a;")
+      .replace("#include <roughnessmap_fragment>", "#include <roughnessmap_fragment>\nroughnessFactor = nRough;")
+      .replace("#include <normal_fragment_maps>", "#include <normal_fragment_maps>\nnormal = nearNormal(normal, -vViewPosition);")
+      .replace("#include <emissivemap_fragment>", "totalEmissiveRadiance += nearCol * vNTrim.a;" + (lit ? "\nif (uNightLampStrength > 0.004) totalEmissiveRadiance += nearCol * uNightLampStrength * campLampLight(vAtmoWorldPos, inverseTransformDirection(normal, viewMatrix), 0.70);" : ""));
+    if (lit) shader.fragmentShader = shader.fragmentShader.replace("void main() {", LAMPS_GLSL + "\nvoid main() {");
+  };
+  return mat;
+}
+
+// ---------------------------------------------------------------------------
+// The file: models/people.bin (packed with gzip): length of the head, head as JSON, numbers
+// ---------------------------------------------------------------------------
+export function readPeople(buffer) {
+  const size = new DataView(buffer).getUint32(0, true), head = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 4, size))), base = 4 + size;
+  const at = (Type, [offset, count]) => new Type(buffer, base + offset, count);
+  const { nt, nr } = head, count = STYLES.length, wide = (nt + 1) * nr * 2, shapes = new Float32Array(wide * count * head.sexes.length * 4), frames = new Float32Array(BODY_TEXELS * head.sexes.length * 4);
+  // The grid of the hair and that of the hat follow every body; the simpler bodies take every second to fourth point.
+  const gridOf = (lod) => { const rows = lod > 1 ? [0, 4, 8, 12] : lod ? [0, 3, 6, 9, 12] : Array.from({ length: nr }, (_, i) => i), cols = nt / [1, 2, 3][lod]; return { rows, cols, g: (cols + 1) * rows.length }; };
+  let n = 0, m = 0;
+  for (const s of head.sexes) s.lods.forEach((l, lod) => { const { rows, cols, g } = gridOf(lod); n += l.n + g * 2; m += l.tris * 3 + 2 * cols * (2 * rows.length - 3) * 3; });
+  const pos = new Int16Array(n * 4), nrm = new Int8Array(n * 4), uv = new Uint16Array(n * 4), bone = new Uint8Array(n * 4), wt = new Uint8Array(n * 4), ex = new Uint8Array(n * 4), idx = n > 65535 ? new Uint32Array(m) : new Uint16Array(m);
+  const ranges = [];
+  let from = 0, w = 0;
+  head.sexes.forEach((s, body) => {
+    const table = at(Int16Array, s.grid);
+    for (let i = 0; i < table.length; i++) shapes[body * wide * count * 4 + i] = (table[i] / 32767) * 2;
+    let f = body * BODY_TEXELS * 4;
+    for (const b of s.bind) for (let r = 0; r < 3; r++, f += 4) frames.set([b[r * 3], b[r * 3 + 1], b[r * 3 + 2], b[9 + r]], f);
+    const dress = body === BODY.dress, hem = dress ? s.hip[1] : s.hem;
+    frames.set([s.crown - 0.105, -0.012, s.crown, s.neck, s.hip[1], -0.02, s.sh[1], body, hem, s.neck + 0.006, s.sh[1] - 0.13, s.sh[0] - 0.008], f);
+    s.lods.forEach((l, lod) => {
+      const { rows, cols, g } = gridOf(lod), start = w, tri = at(Uint16Array, l.idx);
+      pos.set(at(Int16Array, l.pos), from * 4); nrm.set(at(Int8Array, l.nrm), from * 4); uv.set(at(Uint16Array, l.uv), from * 4); bone.set(at(Uint8Array, l.bone), from * 4); wt.set(at(Uint8Array, l.wt), from * 4); ex.set(at(Uint8Array, l.ex), from * 4);
+      for (let i = 0; i < tri.length; i++) idx[w++] = tri[i] + from;
+      from += l.n;
+      for (let part = 0; part < 2; part++, from += g) for (let i = 0; i <= cols; i++) for (let r = 0; r < rows.length; r++) {
+        const v = from + i * rows.length + r, q = v + rows.length;
+        uv[v * 4] = Math.round((i / cols) * 65535); uv[v * 4 + 1] = Math.round((rows[r] / (nr - 1)) * 65535);
+        ex[v * 4] = 4 + part; ex[v * 4 + 1] = lod; // a coarse grid cuts through the skull unless it stands off a little more
+        if (i === cols || r + 1 === rows.length) continue;
+        if (r > 0) { idx[w++] = v; idx[w++] = v + 1; idx[w++] = q; }
+        idx[w++] = q; idx[w++] = v + 1; idx[w++] = q + 1;
+      }
+      ranges.push({ start, count: w - start, triangles: (w - start) / 3 });
+    });
+  });
+  return { nt, nr, wide, bodies: head.sexes.map((s) => s.name), styles: head.sexes[0].styles, shapes, frames, pos, nrm, uv, bone, wt, ex, idx, vertices: n, ranges };
+}
+
+const CAP_FINE = 12, CAP_ALL = 520, LIFE_ROWS = 128, DAY_ROWS = 160, CAST_MAX = 48, SHADOW_R = 40, SHADE_MAX = 96, RIDING = 36;
+const ramp = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+const FINE_MAX = 8, FINE_R = 8, PLAIN_MAX = 20, PLAIN_R = 13, LIFE_R = 46;   // people, and metres through the reference lens
+/** Rescue crews and drivers have bodies of their own: marshal, fire, medic, recovery, driver. */
+const NOT_OURS = new Set([4, 9, 10, 11, 12]);
+const KID = 1, MECH = 7, ENGINEER = 8, APRONS = new Set([5, 13, 14, 15]);
+
+export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, pool, REC }) {
+  const root = new THREE.Group();
+  root.name = "People close by";
+  root.userData.skipProbe = true;
+  const blank = (type, w = 1, h = 1) => {
+    const Arr = type === THREE.FloatType ? Float32Array : Uint8Array, t = new THREE.DataTexture(new Arr(w * h * 4), w, h, THREE.RGBAFormat, type);
+    t.needsUpdate = true;
+    return t;
+  };
+  const poseLife = blank(THREE.FloatType, POINTS, LIFE_ROWS);
+  poseLife.name = "Poses of walkers and campers";
+  const people = blank(THREE.FloatType, INSTANCE / 4, CAP_ALL), rows = people.image.data;
+  people.name = "Who is close by";
+  const byte = () => ({ value: blank(THREE.UnsignedByteType) }), num = () => ({ value: blank(THREE.FloatType) });
+  const own = {
+    uPeople: { value: people }, uPoseCrowd: { value: null }, uPoseDay: num(), uPoseLife: { value: poseLife }, uBodies: num(), uShapes: num(), uGrid: { value: new THREE.Vector2(24, 13) },
+    uMask: byte(), uFolds: byte(), uFaces: byte(), uShirts: byte(), uStrands: byte(), uCrowdWet: crowd.uCrowdWet, uCrowdNight: crowd.uCrowdNight,
+  };
+  // One draw call: three.js sends the list of ranges to the graphics card in one go, and the shader finds its person by the
+  // number of the range. Only the lists are used, not the matrices of a batched mesh.
+  const mesh = new THREE.BatchedMesh(CAP_ALL, 3, 3, nearMaterial(own, atmosphere));
+  mesh.name = "People close by";
+  for (const [name, n] of [["position", 3], ["normal", 3], ["nUv", 4], ["nBone", 4], ["nWeight", 4], ["nEx", 4]]) mesh.geometry.setAttribute(name, new THREE.BufferAttribute(new Float32Array(3 * n), n));
+  mesh.frustumCulled = mesh.sortObjects = mesh.perObjectFrustumCulled = false;
+  mesh.matrixAutoUpdate = false;
+  mesh.castShadow = false;
+  mesh.receiveShadow = true;
+  mesh.visible = false;
+  mesh.raycast = () => {};
+  mesh.userData.skipShadowCast = mesh.userData.skipProbe = true;
+  mesh.onBeforeRender = (renderer) => capture(renderer);
+  root.add(mesh);
+  // Shadows of the people of crowd-life.js; the stands have flat ones of their own, and race-day-world.js casts its own.
+  const casters = blank(THREE.FloatType, INSTANCE / 4, CAST_MAX), castRows = casters.image.data, [unseen, castMaterial] = shadowMaterials({ ...own, uPeople: { value: casters } });
+  casters.name = "Who throws a shadow";
+  const cast = new THREE.BatchedMesh(CAST_MAX, 3, 3, unseen);
+  cast.name = "Shadows of the people close by";
+  cast.geometry = mesh.geometry;
+  cast.customDepthMaterial = castMaterial;
+  cast.frustumCulled = cast.sortObjects = cast.perObjectFrustumCulled = cast.matrixAutoUpdate = cast.receiveShadow = cast.visible = false;
+  cast.castShadow = true;
+  cast.raycast = () => {};
+  cast.userData.skipProbe = true;
+  let casting = 0;
+  cast.onBeforeRender = () => { cast._multiDrawCount = 0; }; // the shadow pass comes first and has had them
+  cast.onAfterRender = () => { cast._multiDrawCount = casting; };
+  root.add(cast);
+  // Where a body is close to the ground the light does not get under it: without this, whoever lies or kneels seems to float.
+  const shade = new THREE.InstancedMesh(new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2), shadeMaterial(), SHADE_MAX), dark = new THREE.InstancedBufferAttribute(new Float32Array(SHADE_MAX), 1);
+  shade.name = "Shade below people";
+  shade.geometry.setAttribute("aDark", dark);
+  shade.frustumCulled = shade.matrixAutoUpdate = shade.castShadow = shade.receiveShadow = shade.visible = false;
+  shade.raycast = () => {};
+  shade.userData.skipShadowCast = shade.userData.skipProbe = true;
+  root.add(shade);
+  const lie = new Float64Array(512 * 4).fill(NaN); // where each of them was when the slope below him was measured, and the slope
+  function shadeBelow(L) {
+    const A = L._actors, M = shade.instanceMatrix.array;
+    let n = 0;
+    for (let q = 0; q < A.length && n < SHADE_MAX; q++) {
+      const a = A[q], f = a.fr;
+      if (!a.active || !a.shown || a.ghost || a.zeroed || !a.posed || !a.onScreen || a.act === RIDING) continue;
+      const ex = a.x - eye.x, ey = a.y - eye.y, ez = a.z - eye.z;
+      if (ex * ex + ey * ey + ez * ez > SHADOW_R * SHADOW_R * wide * wide) continue;
+      // Frames of nine turns and a place: 0 between the feet, 12 pelvis, 36 head
+      const dx = f[45] + f[39] * 0.12 - f[9], dz = f[47] + f[41] * 0.12 - f[11], len = Math.hypot(dx, dz), size = a.scale || 1;
+      const low = 1 - ramp(0.45, 0.85, (f[22] - a.y) / size);
+      const ux = len > 0.05 ? dx / len : Math.sin(a.yaw), uz = len > 0.05 ? dz / len : Math.cos(a.yaw), w = (0.27 + 0.27 * low) * size, h = len / 2 + (0.27 + 0.20 * low) * size;
+      const k = n * 16, s = q * 4, mx = f[9] + dx / 2, mz = f[11] + dz / 2;
+      if (s < lie.length && !(Math.abs(lie[s] - mx) + Math.abs(lie[s + 1] - mz) < 0.12)) {
+        lie[s] = mx; lie[s + 1] = mz; lie[s + 2] = lie[s + 3] = 0;
+        // A step, a roof or a platform is level; a meadow is not.
+        if (L._ground && Math.abs(L._ground(a.x, a.z, a.y) - a.y) < 0.12) {
+          const steep = (v) => Math.max(-0.7, Math.min(0.7, v));
+          lie[s + 2] = steep((L._ground(mx + 0.5, mz, a.y) - L._ground(mx - 0.5, mz, a.y)) || 0); lie[s + 3] = steep((L._ground(mx, mz + 0.5, a.y) - L._ground(mx, mz - 0.5, a.y)) || 0);
+        }
+      }
+      const gx = lie[s + 2] || 0, gz = lie[s + 3] || 0;
+      M[k] = uz * w; M[k + 1] = (uz * gx - ux * gz) * w; M[k + 2] = -ux * w; M[k + 4] = 0; M[k + 5] = 1; M[k + 6] = 0; M[k + 8] = ux * h; M[k + 9] = (ux * gx + uz * gz) * h; M[k + 10] = uz * h;
+      M[k + 12] = mx; M[k + 13] = a.y + 0.02 + (mx - a.x) * gx + (mz - a.z) * gz; M[k + 14] = mz; M[k + 15] = 1;
+      dark.array[n++] = 0.36 + 0.36 * low;
+    }
+    shade.count = n; shade.visible = n > 0;
+    if (n) shade.instanceMatrix.needsUpdate = dark.needsUpdate = true;
+  }
+  function castShadows() {
+    casting = 0;
+    for (let i = 0; i < LIFE_ROWS && casting < CAST_MAX && life.n; i++) {
+      const o = i * INSTANCE;
+      if (!life.on[i] || Math.hypot(life.at[i * 3] - eye.x, life.at[i * 3 + 2] - eye.z) > SHADOW_R) continue;
+      const n = casting * INSTANCE, r = ranges[Math.floor(life.rec[o + 10] / 16) * LEVELS + 2];
+      for (let k = 0; k < INSTANCE; k++) castRows[n + k] = life.rec[o + k];
+      cast._multiDrawStarts[casting] = r.start * step; cast._multiDrawCounts[casting++] = r.count;
+    }
+    cast._multiDrawCount = casting;
+    cast.visible = casting > 0;
+    if (casting) casters.needsUpdate = true;
+  }
+  let ranges = null, step = 2, drawn = 0, sum = 0, dayRows = 0;
+
+  // ---- The poses of the stands, read off the shader that also draws them
+  let target = null, probeScene = null, probeGeo = null, probeCam = null, stale = false, ready = false, broken = false;
+  function makeProbe() {
+    if (probeScene) return;
+    const part = new Float32Array(POINTS * 4), pos = new Float32Array(POINTS * 3), nrm = new Float32Array(POINTS * 3), col = new Float32Array(POINTS);
+    JOINTS.forEach(([chain, blend, slot, x, y, z], b) => {
+      for (let k = 0; k < 3; k++) {
+        const i = b * 3 + k;
+        part.set([chain, blend, slot, 0], i * 4);
+        pos.set([x, y + (k === 1 ? 1 : 0), z + (k === 2 ? 1 : 0)], i * 3);
+        nrm[i * 3 + 1] = 1;
+        col[i] = i;
+      }
+    });
+    probeGeo = new THREE.InstancedBufferGeometry();
+    probeGeo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+    probeGeo.setAttribute("normal", new THREE.BufferAttribute(nrm, 3));
+    probeGeo.setAttribute("aUv", new THREE.BufferAttribute(new Float32Array(POINTS * 2), 2));
+    probeGeo.setAttribute("aPart", new THREE.BufferAttribute(part, 4));
+    probeGeo.setAttribute("aCol", new THREE.BufferAttribute(col, 1));
+    ["iA", "iB", "iC", "iD", "iE"].forEach((name, i) => probeGeo.setAttribute(name, new THREE.InterleavedBufferAttribute(pool.buffer, 4, i * 4)));
+    const mat = new THREE.ShaderMaterial({
+      name: "Poses of the crowd", uniforms: { ...crowd, uCrowdKind: { value: -1 } }, depthTest: false, depthWrite: false, blending: THREE.NoBlending, toneMapped: false,
+      vertexShader: `${crowdVertex}\nattribute float aCol;\nvarying vec3 vPose;\nvoid main() {\n  vec3 n;\n  crowdVertex(vPose, n);\n  gl_Position = vec4((aCol + 0.5) / ${POINTS}.0 * 2.0 - 1.0, (float(gl_InstanceID) + 0.5) / ${pool.cap}.0 * 2.0 - 1.0, 0.0, 1.0);\n  gl_PointSize = 1.0;\n}`,
+      fragmentShader: "varying vec3 vPose;\nvoid main() { gl_FragColor = vec4(vPose, 1.0); }",
+    });
+    const points = new THREE.Points(probeGeo, mat);
+    points.frustumCulled = false;
+    points.matrixAutoUpdate = false;
+    probeScene = new THREE.Scene();
+    probeScene.matrixAutoUpdate = false;
+    probeScene.add(points);
+    probeCam = new THREE.PerspectiveCamera();
+    target = new THREE.WebGLRenderTarget(POINTS, pool.cap, { type: THREE.FloatType, format: THREE.RGBAFormat, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthBuffer: false, generateMipmaps: false });
+    target.texture.name = "Poses of the crowd";
+    own.uPoseCrowd.value = target.texture;
+  }
+  // ---- The people of race-day-world.js: the same trick with their own shader, every group into its share of the rows
+  const day = [], daySeen = new WeakSet();
+  const DAY_BONES = [ // group, bend, and the point on the limb at rest
+    [0, 0, -0.05], [1, 0, 0], [2, 0, 0], [3, 0, 0], [3, 1, -0.28], [4, 0, 0], [4, 1, -0.28],
+    [5, 0, 0], [5, 1, -0.40], [5, 1, -0.78], [6, 0, 0], [6, 1, -0.40], [6, 1, -0.78],
+  ];
+  let fresh = false, dayPos = null, dayBone = null, dayCol = null, dayTarget = null;
+  function borrow(batch) {
+    const n = batch.list.length, A = batch.att, M = batch.mats, c = batch.center, rec = new Float32Array(n * INSTANCE), used = new Uint8Array(FACES.length), faces = new Uint8Array(n);
+    for (let i = 0; i < n; i++) {
+      const o = i * INSTANCE, a = i * 4, m = i * 16, seed = A.aSpec[a], bits = Math.round(A.aSpec[a + 1]), hat = bits & 7, apron = (bits >> 6) & 1, bare = (bits >> 7) & 3, scale = Math.hypot(M[m + 4], M[m + 5], M[m + 6]);
+      const kid = scale < 0.85, slight = kid || hat === 3 || (hat !== 1 && fract(seed * 13.7) < 0.3), rgb = (v) => { const f = (q) => { const s = q / 255; return s * s * (0.3 * s + 0.7); }; return [f(Math.floor(v / 65536)), f(Math.floor(v / 256) % 256), f(v % 256)]; };
+      const shirt = rgb(A.aTint[a]), skin = pack(...rgb(A.aTint[a + 2])), hair = pack(...rgb(A.aTint[a + 3])), grey = isGrey(hair), plain = fract(seed * 31.1), light = shirt[0] * 0.3 + shirt[1] * 0.59 + shirt[2] * 0.11;
+      used.fill(0);
+      for (let j = Math.max(0, i - 400); j < i; j++) if (Math.hypot(M[j * 16 + 12] - M[m + 12], M[j * 16 + 14] - M[m + 14]) < 5) used[faces[j]]++;
+      const face = faces[i] = pickFace({ kid, slight, skin, beard: fract(seed * 3.3) < 0.4, grey, seed }, used);
+      const flags = F.OPEN_GROUND | (kid ? F.KID : 0) | (slight ? F.SLIGHT : 0) | (bare & 1 ? 0 : F.LONG_SLEEVE) | (bare & 2 ? F.SHORTS : 0) | (fract(seed * 41.3) < 0.24 ? F.GLASSES : 0) | (apron ? F.APRON : 0);
+      const design = apron ? 0 : bare & 1 ? (plain < 0.35 ? 0 : plain < 0.5 ? 5 : plain < 0.75 ? 13 : 6) : plain < 0.6 ? 8 : 6;
+      hairAndHat(hat === 1 ? HEAD.CAP : hat === 2 ? HEAD.HAT : hat === 4 ? HEAD.BEANIE : slight && !(kid && FACES[face].boy) ? HEAD.LONG : HEAD.HAIR, { kid, slight, face, tone: toneOf(skin), seed, dark: luma(hair) < 0.05 }, pair);
+      const girth = kid ? 0.03 : slight ? (fract(seed * 5.7) - 0.45) * 0.24 : Math.max(-0.08, (fract(seed * 7.31) ** 2.2 - 0.14) * 0.34), body = bodyOf({ kid, slight, girth, design, flags, grey });
+      const trim = apron ? [0.62, 0.60, 0.55] : shirt.map((v) => v * (light > 0.2 ? 0.45 : 2.4)), top = fract(seed * 31.7) >= 0.45 ? [0.5, 0.46, 0.38] : shirt;
+      rec.set([seed, flags, scale, c.y + M[m + 13], pack(...shirt), pack(...trim), pack(...rgb(A.aTint[a + 1])), skin, hairOf(hair, toneOf(skin), seed), pack(...top.map((v) => v * (hat === 2 ? 1.3 : 0.9))), design + 16 * body, body === BODY.heavy ? Math.min(girth - 0.24, 0.02) : body === BODY.elder ? girth - 0.05 : girth, 0, face, pair[0], pair[1]], o);
+    }
+    const { uniforms, glsl } = batch.poses(), geo = new THREE.InstancedBufferGeometry(), at = { value: 0 };
+    if (!dayPos) {
+      const p = new Float32Array(POINTS * 3), b = new Float32Array(POINTS * 4), col = new Float32Array(POINTS), nrm = new Float32Array(POINTS * 3);
+      DAY_BONES.forEach(([group, bend, y], k) => { for (let q = 0; q < 3; q++) { const i = k * 3 + q; p.set([0, y + (q === 1 ? 1 : 0), q === 2 ? 1 : 0], i * 3); b.set([group, bend, 2, 0], i * 4); col[i] = i; nrm[i * 3 + 1] = 1; } });
+      dayPos = new THREE.BufferAttribute(p, 3); dayBone = new THREE.BufferAttribute(b, 4); dayCol = new THREE.BufferAttribute(col, 1); dayPos.nrm = new THREE.BufferAttribute(nrm, 3);
+      dayTarget = new THREE.WebGLRenderTarget(POINTS, DAY_ROWS, { type: THREE.FloatType, format: THREE.RGBAFormat, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthBuffer: false, generateMipmaps: false });
+      dayTarget.texture.name = "Poses of the camps";
+      own.uPoseDay.value = dayTarget.texture;
+    }
+    geo.setAttribute("position", dayPos); geo.setAttribute("normal", dayPos.nrm); geo.setAttribute("aBone", dayBone); geo.setAttribute("aCol", dayCol); geo.setAttribute("aPlace", batch.hi.instanceMatrix);
+    for (const name of ["aPath", "aLane", "aJob", "aTint", "aSpec", "aFlee"]) geo.setAttribute(name, batch.hi.geometry.attributes[name]);
+    const points = new THREE.Points(geo, new THREE.ShaderMaterial({
+      name: "Poses of the camps", uniforms: { ...uniforms, uRow: at }, depthTest: false, depthWrite: false, blending: THREE.NoBlending, toneMapped: false,
+      vertexShader: `#define PED_POSES\n${glsl}\nattribute float aCol;\nattribute mat4 aPlace;\nuniform float uRow;\nvarying vec3 vPose;\nvoid main() {\n  vec3 p, n;\n  apexEvalPedestrian(position, normal, aPlace, p, n);\n  vPose = (modelMatrix * aPlace * vec4(p, 1.0)).xyz;\n  gl_Position = vec4((aCol + 0.5) / ${POINTS}.0 * 2.0 - 1.0, (float(gl_InstanceID) + uRow + 0.5) / ${DAY_ROWS}.0 * 2.0 - 1.0, 0.0, 1.0);\n  gl_PointSize = 1.0;\n}`,
+      fragmentShader: "varying vec3 vPose;\nvoid main() { gl_FragColor = vec4(vPose, 1.0); }",
+    }));
+    points.frustumCulled = points.matrixAutoUpdate = points.visible = false;
+    points.layers.set(1);
+    probeScene.add(points);
+    day.push({ ref: new WeakRef(batch), close: batch.U.close, points, geo, at, rec, n: 0 });
+  }
+  /** Groups of race-day-world.js that have been built since the last time. */
+  function meet() {
+    for (const ref of nearStage.lent) { const b = ref.deref(); if (b?.lod && !daySeen.has(b)) { daySeen.add(b); borrow(b); fresh = true; } }
+  }
+  /** While the game loads: builds the two small shaders that read the poses, because the files may arrive in the middle of a lap. */
+  function prewarm(renderer) {
+    makeProbe();
+    meet();
+    const old = renderer.getRenderTarget(), face = renderer.getActiveCubeFace(), level = renderer.getActiveMipmapLevel();
+    renderer.setRenderTarget(target); // the colour space of the target is part of a shader
+    renderer.compile(probeScene, probeCam);
+    renderer.setRenderTarget(old, face, level);
+  }
+  /** Which of them have somebody close, and where their rows begin. */
+  function visit(camera) {
+    meet();
+    let row = 0;
+    for (let q = day.length - 1; q >= 0; q--) {
+      const d = day[q], b = d.ref.deref();
+      d.n = 0;
+      if (!b) { probeScene.remove(d.points); d.points.material.dispose(); day.splice(q, 1); continue; }
+      b.choose(camera);
+      let on = b.hi.count > 0 && b.hi.count + row <= DAY_ROWS && !(b.U.live.value > 0.5 && b.list.every((o) => o.live)), top = b.lod;
+      for (; on && top; top = top.parent) { if (!top.visible) on = false; if (!top.parent) on = on && top.isScene === true; }
+      d.close.value = on ? 1 : 0;
+      d.points.visible = on;
+      if (!on) continue;
+      d.n = b.hi.count; d.at.value = row; row += d.n;
+      d.geo.instanceCount = d.n;
+      d.points.matrix.copy(b.hi.matrixWorld);
+      d.points.matrixWorldNeedsUpdate = true;
+    }
+    return row;
+  }
+
+  const eye = new THREE.Vector3();
+  function capture(renderer) {
+    if (!stale) return;
+    stale = false;
+    if (!probeScene) return;
+    const old = renderer.getRenderTarget(), face = renderer.getActiveCubeFace(), level = renderer.getActiveMipmapLevel(), info = renderer.info.autoReset, clear = renderer.autoClear, shadows = renderer.shadowMap.autoUpdate, again = renderer.shadowMap.needsUpdate;
+    probeGeo.instanceCount = pool.count;
+    probeCam.position.copy(eye);
+    probeCam.updateMatrixWorld();
+    renderer.info.autoReset = false;
+    renderer.autoClear = false;
+    renderer.shadowMap.autoUpdate = false;
+    renderer.shadowMap.needsUpdate = false;
+    if (pool.count) { renderer.setRenderTarget(target); probeCam.layers.set(0); renderer.render(probeScene, probeCam); }
+    if (fresh && day.length) { day[0].points.visible = true; if (!day[0].n) day[0].geo.instanceCount = 0; dayRows = 1; fresh = false; } // the shader is built now, not when the first camp comes near
+    if (dayRows) { renderer.setRenderTarget(dayTarget); probeCam.layers.set(1); renderer.render(probeScene, probeCam); }
+    renderer.setRenderTarget(old, face, level);
+    renderer.info.autoReset = info;
+    renderer.autoClear = clear;
+    renderer.shadowMap.autoUpdate = shadows;
+    renderer.shadowMap.needsUpdate = again;
+  }
+
+  // ---- The people of crowd-life.js
+  const life = {
+    n: 0, on: new Uint8Array(LIFE_ROWS), key: new Float64Array(LIFE_ROWS).fill(-1), rec: new Float32Array(LIFE_ROWS * INSTANCE), at: new Float32Array(LIFE_ROWS * 3), body: new Uint8Array(LIFE_ROWS), face: new Int16Array(LIFE_ROWS).fill(-1),
+    kept: new Float32Array(LIFE_ROWS * 12 * 16),
+  };
+  const pose = poseLife.image.data, pair = [0, 0], used = new Uint8Array(FACES.length);
+  /** Point k of bone b in row r: matrix m of `kept`, moved by y in its own frame */
+  function writeBone(r, b, m, y) {
+    const e = life.kept, i = (r * 12 + m) * 16, o = (r * POINTS + b * 3) * 4;
+    const x0 = e[i + 12] + e[i + 4] * y, y0 = e[i + 13] + e[i + 5] * y, z0 = e[i + 14] + e[i + 6] * y;
+    pose[o] = x0; pose[o + 1] = y0; pose[o + 2] = z0;
+    pose[o + 4] = x0 + e[i + 4]; pose[o + 5] = y0 + e[i + 5]; pose[o + 6] = z0 + e[i + 6];
+    pose[o + 8] = x0 + e[i + 8]; pose[o + 9] = y0 + e[i + 9]; pose[o + 10] = z0 + e[i + 10];
+  }
+  /** A foot has a joint of its own (crowd-life.js keeps its frame with the person). */
+  function writeFoot(r, b, f, o) {
+    const p = (r * POINTS + b * 3) * 4, x = f[o + 9] - f[o + 3] * 0.02, y = f[o + 10] - f[o + 4] * 0.02, z = f[o + 11] - f[o + 5] * 0.02;
+    for (let k = 0; k < 9; k += 3) { pose[p + (k / 3) * 4] = k ? x + f[o + k] : x; pose[p + (k / 3) * 4 + 1] = k ? y + f[o + k + 1] : y; pose[p + (k / 3) * 4 + 2] = k ? z + f[o + k + 2] : z; }
+  }
+  const same = (a, i, b, j) => Math.abs(a[i] - b[j]) + Math.abs(a[i + 1] - b[j + 1]) + Math.abs(a[i + 2] - b[j + 2]) < 0.004;
+
+  function dress(L, a) {
+    const i = a.mi, o = i * INSTANCE, R = life.rec, c = (m) => L._body[m].instanceColor.array, t = (m) => L._trim[m].array, j = i * 6, seed = fract(a.seed * 7.31 + a.i * 0.137 + 0.01);
+    const shirt = c(1), pants = c(0), skin = c(2), hair = c(3), fore = c(5), shin = c(7), band = t(1);
+    const kid = a.role === KID, mech = a.role === MECH || a.role === ENGINEER, slight = kid || (!mech && fract(seed * 13.7) < 0.46);
+    const bare = same(fore, j, skin, i * 3), p = (arr, k, f = 1) => pack(arr[k] * f, arr[k + 1] * f, arr[k + 2] * f);
+    const apron = APRONS.has(a.role) && band[i * 4 + 3] > 0.5, banded = !same(band, i * 4, shirt, i * 3);
+    let flags = F.OPEN_GROUND | (kid ? F.KID : 0) | (slight ? F.SLIGHT : 0) | (bare ? 0 : F.LONG_SLEEVE) | (same(shin, j, skin, i * 3) ? F.SHORTS : 0) | (t(2)[i * 4 + 3] > 0.5 ? F.GLASSES : 0) | (apron ? F.APRON : 0);
+    const l = shirt[i * 3] * 0.3 + shirt[i * 3 + 1] * 0.59 + shirt[i * 3 + 2] * 0.11, plain = fract(seed * 31.1);
+    const design = apron ? 0 : mech ? 1 : banded ? 1 : bare ? (plain < 0.35 ? 0 : plain < 0.5 ? 5 : plain < 0.75 ? 13 : 6) : plain < 0.6 ? 8 : 6;
+    const skinP = p(skin, i * 3), hairP = p(hair, i * 3), tone = toneOf(skinP), grey = isGrey(hairP);
+    if (life.face[i] < 0) {
+      used.fill(0);
+      for (let k = 0; k < LIFE_ROWS; k++) if (k !== i && life.face[k] >= 0 && life.on[k] && Math.hypot(life.at[k * 3] - a.x, life.at[k * 3 + 2] - a.z) < 9) used[life.face[k]]++;
+      life.face[i] = pickFace({ kid, slight, skin: skinP, beard: fract(seed * 3.3) < 0.4, grey, seed }, used);
+    }
+    const head = slight && !(kid && FACES[life.face[i]].boy) ? HEAD.LONG : HEAD.HAIR;
+    hairAndHat(head, { kid, slight, face: life.face[i], tone, seed, dark: luma(hairP) < 0.05 }, pair);
+    if (a.capProp >= 0) pair[0] = pair[0] === S.long || pair[0] === S.pony || pair[0] === S.bun ? pair[0] : S.buzz;
+    R[o] = seed; R[o + 1] = flags; R[o + 2] = a.scale;
+    R[o + 4] = p(shirt, i * 3); R[o + 5] = apron || banded ? p(band, i * 4) : p(shirt, i * 3, l > 0.25 ? 0.45 : 2.4); R[o + 6] = p(pants, i * 3); R[o + 7] = skinP;
+    R[o + 8] = hairOf(hairP, tone, seed); R[o + 9] = R[o + 5]; 
+    const girth = kid ? 0.03 : slight ? (fract(seed * 5.7) - 0.45) * 0.24 : Math.max(-0.08, (fract(seed * 5.7) * fract(seed * 8.9) - 0.12) * 0.5);
+    const body = life.body[i] = mech ? BODY.man : bodyOf({ kid, slight, girth, design, flags, grey, gown: slight && flags & F.SHORTS && !apron && same(pants, i * 3, shirt, i * 3) });
+    R[o + 10] = design + 16 * body; R[o + 11] = body === BODY.heavy ? Math.min(girth - 0.24, 0.02) : body === BODY.elder ? girth - 0.05 : girth;
+    R[o + 12] = -(i + 1); R[o + 13] = life.face[i]; R[o + 14] = pair[0]; R[o + 15] = pair[1];
+  }
+
+  /**
+   * Take over the bodies of crowd-life.js that are close enough. The coarse body of a person taken over is folded away until
+   * the next pose; whoever walks off gets it back. Answers 1 for every body drawn here, null when nothing is.
+   */
+  function adopt(L) {
+    shadeBelow(L);
+    if (!ready) return null;
+    const actors = L._actors, B = L._bodyArr, mult = L._bodyMult;
+    let n = 0, moved = false;
+    life.on.fill(0);
+    for (let q = 0; q < actors.length; q++) {
+      const a = actors[q], i = a.mi;
+      if (!a.active || i < 0 || i >= LIFE_ROWS) continue;
+      const id = a.i * 4194304 + (a.gen || 0) * 32 + a.role, mine = life.key[i] === id, dx = a.x - eye.x, dy = a.y - eye.y, dz = a.z - eye.z, reach = LIFE_R * wide * (mine ? 1.08 : 1);
+      const want = !a.zeroed && a.shown && !a.ghost && !NOT_OURS.has(a.role) && !(a.helmProp >= 0) && dx * dx + dy * dy + dz * dz < reach * reach;
+      const o1 = i * 16, posed = B[1][o1 + 15] !== 0 && (B[1][o1 + 5] !== 0 || B[1][o1 + 4] !== 0 || B[1][o1 + 6] !== 0);
+      if (!want) {
+        if (mine && !a.zeroed && !posed) give(L, i);
+        if (mine) { life.key[i] = -1; life.face[i] = -1; moved = true; }
+        continue;
+      }
+      if (posed) {
+        for (let m = 0, k = 0; m < B.length; m++) {
+          if (m === 3) continue; // the hair is its own
+          for (let s = 0; s < mult[m]; s++, k++) {
+            const from = (i * mult[m] + s) * 16, to = (i * 12 + k) * 16, src = B[m];
+            for (let e = 0; e < 16; e++) { life.kept[to + e] = src[from + e]; src[from + e] = 0; }
+          }
+        }
+        for (let e = 0; e < 16; e++) { life.kept[(i * 12 + 11) * 16 + e] = B[3][o1 + e]; B[3][o1 + e] = 0; }
+        moved = true;
+        // kept: 0 pelvis, 1 torso, 2 head, 3-4 upper arms, 5-6 forearms, 7-8 thighs, 9-10 shins, 11 hair
+        writeBone(i, 0, 0, -0.05); writeBone(i, 1, 1, 0); writeBone(i, 2, 2, 0);
+        writeBone(i, 3, 3, 0); writeBone(i, 4, 5, 0); writeBone(i, 5, 4, 0); writeBone(i, 6, 6, 0);
+        writeBone(i, 7, 7, 0); writeBone(i, 8, 9, 0); if (a.fr) { writeFoot(i, 9, a.fr, 72); writeFoot(i, 12, a.fr, 84); } else { writeBone(i, 9, 9, -0.38); writeBone(i, 12, 10, -0.38); } writeBone(i, 10, 8, 0); writeBone(i, 11, 10, 0);
+      } else if (!mine) continue;
+      if (!mine) { life.key[i] = id; life.face[i] = -1; }
+      life.at[i * 3] = a.x; life.at[i * 3 + 1] = a.y + 0.8; life.at[i * 3 + 2] = a.z;
+      dress(L, a);
+      life.rec[i * INSTANCE + 3] = a.y;
+      life.on[i] = 1;
+      n++;
+    }
+    life.n = n;
+    if (moved) { poseLife.needsUpdate = true; for (let m = 0; m < B.length; m++) L._body[m].instanceMatrix.needsUpdate = true; }
+    return n ? life.on : null;
+  }
+  function give(L, i) {
+    const B = L._bodyArr, mult = L._bodyMult;
+    for (let m = 0, k = 0; m < B.length; m++) {
+      if (m === 3) { for (let e = 0; e < 16; e++) B[3][i * 16 + e] = life.kept[(i * 12 + 11) * 16 + e]; continue; }
+      for (let s = 0; s < mult[m]; s++, k++) for (let e = 0; e < 16; e++) B[m][(i * mult[m] + s) * 16 + e] = life.kept[(i * 12 + k) * 16 + e];
+    }
+  }
+
+  // ---- Who is drawn how
+  const MAX = 1600, dist = new Float32Array(MAX), who = new Int16Array(MAX), group = new Uint8Array(MAX), view = new THREE.Frustum(), ball = new THREE.Sphere(new THREE.Vector3(), 1.3), clip = new THREE.Matrix4(), fine = new Uint8Array(MAX), wasFine = new Float32Array(CAP_FINE * 2).fill(-1), isFine = new Float32Array(CAP_FINE * 2).fill(-1);
+  let wide = 1;
+  const stats = { fine: 0, plain: 0, coarse: 0, triangles: 0, draws: 0 }, bins = new Uint16Array(40);
+  let plainR = PLAIN_R;
+
+  function put(level, src, o) {
+    const n = drawn * INSTANCE, r = ranges[Math.floor(src[o + 10] / 16) * LEVELS + level];
+    for (let k = 0; k < INSTANCE; k++) rows[n + k] = src[o + k];
+    mesh._multiDrawStarts[drawn] = r.start * step; mesh._multiDrawCounts[drawn++] = r.count;
+    stats.triangles += r.triangles; stats[level > 1 ? "coarse" : level ? "plain" : "fine"]++;
+  }
+  const person = new Float32Array(INSTANCE);
+  function fromCrowd(i) {
+    const A = pool.array, o = i * REC, kinds = Math.round(A[o + 17]), head = (kinds >> 6) & 7, fl = A[o + 6], kid = fl & F.KID, slight = fl & F.SLIGHT, skin = A[o + 11], hair = A[o + 12], seed = A[o + 4];
+    const mark = (kinds >> 10) & 31, grey = isGrey(hair), face = mark ? mark - 1 : pickFace({ kid, slight, skin, beard: (kinds >> 9) & 1, grey, seed }), design = kinds & 15, girth = A[o + 18];
+    const body = bodyOf({ kid, slight, girth, design, flags: fl, grey, gown: slight && fl & F.SHORTS && A[o + 10] === A[o + 8] });
+    hairAndHat(head, { kid, slight, face, tone: toneOf(skin), seed, dark: luma(hair) < 0.05 }, pair);
+    person[0] = seed; person[1] = (fl & 1048575) | (head === HEAD.BACKWARDS ? F.BACKWARDS : 0) | ((fl & 3) > 1 ? F.OPEN_GROUND : 0); person[2] = A[o + 7]; person[3] = A[o + 1];
+    person[4] = A[o + 8]; person[5] = A[o + 9]; person[6] = A[o + 10]; person[7] = skin;
+    person[8] = hairOf(hair, toneOf(skin), seed); person[9] = A[o + 19]; person[10] = design + 16 * body; person[11] = body === BODY.heavy ? Math.min(girth - 0.24, 0.02) : body === BODY.elder ? girth - 0.05 : girth;
+    person[12] = i + 1; person[13] = face; person[14] = pair[0]; person[15] = pair[1];
+  }
+
+  function choose(camera, radius, zoom, quality) {
+    const e = camera.matrixWorld.elements;
+    eye.set(e[12], e[13], e[14]);
+    wide = 1 / Math.max(zoom, 0.25);
+    if (!ready) return stats;
+    const A = pool.array, seen = (x, y, z) => { ball.center.set(x, y, z); return view.intersectsSphere(ball); };
+    view.setFromProjectionMatrix(clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    dayRows = visit(camera);
+    let n = 0;
+    for (let i = 0; i < pool.count && n < MAX; i++) {
+      const o = i * REC, fl = A[o + 6];
+      if (!(fl & 4) || fl & F.SMASHED) continue;
+      const dx = A[o] - eye.x, dy = A[o + 1] + 0.8 - eye.y, dz = A[o + 2] - eye.z, d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      if (d >= radius * (0.86 + 0.14 * fract(Math.fround(A[o + 4] * 73.1)))) continue;
+      if (!seen(A[o], A[o + 1] + 0.8, A[o + 2])) continue;
+      dist[n] = d; who[n++] = i;
+    }
+    if (life.n) for (let i = 0; i < LIFE_ROWS && n < MAX; i++) {
+      if (!life.on[i]) continue;
+      const dx = life.at[i * 3] - eye.x, dy = life.at[i * 3 + 1] - eye.y, dz = life.at[i * 3 + 2] - eye.z, d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      if (!seen(life.at[i * 3], life.at[i * 3 + 1], life.at[i * 3 + 2])) continue;
+      dist[n] = d; who[n++] = -(i + 1);
+    }
+    for (let q = 0; q < day.length; q++) {
+      const g = day[q], b = g.n ? g.ref.deref() : null;
+      for (let k = 0; b && k < g.n && n < MAX; k++) {
+        const i = b.who[k], m = i * 16, p = i * 4, P = b.att.aPath, mode = P[p + 3];
+        let x = b.center.x + b.mats[m + 12], y = b.center.y + b.mats[m + 13] + 0.8, z = b.center.z + b.mats[m + 14];
+        if (mode > 0.5) { // walkers are somewhere on their way: as near as they can be
+          const px = P[p], pz = P[p + 1], t = Math.max(0, Math.min(1, ((eye.x - x) * px + (eye.z - z) * pz) / (px * px + pz * pz || 1)));
+          x += px * t; z += pz * t;
+        } else if (!seen(x, y, z)) continue;
+        dist[n] = Math.hypot(x - eye.x, y - eye.y, z - eye.z); group[n] = q; who[n++] = DAY + k;
+      }
+    }
+    const dayRow = (k) => day[group[k]].ref.deref().who[who[k] - DAY] * INSTANCE;
+    const seedOf = (k) => (who[k] >= DAY ? day[group[k]].rec[dayRow(k)] + 4 : who[k] >= 0 ? A[who[k] * REC + 4] : life.rec[(-who[k] - 1) * INSTANCE] + 2);
+    // The nearest get the fine body. Whoever has it keeps it a little longer, so nobody flips to and fro.
+    fine.fill(0);
+    isFine.fill(-1);
+    const most = Math.round(FINE_MAX * Math.max(0.4, quality));
+    for (let c = 0; c < most; c++) {
+      let best = -1, low = FINE_R * wide;
+      for (let k = 0; k < n; k++) {
+        if (fine[k]) continue;
+        let d = dist[k];
+        if (d > low * 1.2) continue;
+        const s = seedOf(k);
+        for (let q = 0; q < wasFine.length; q++) if (wasFine[q] === Math.fround(s)) { d *= 0.84; break; }
+        if (d < low) { low = d; best = k; }
+      }
+      if (best < 0) break;
+      fine[best] = 1;
+      isFine[c] = seedOf(best);
+    }
+    wasFine.set(isFine);
+    // The next ones get the plain body, as many as the budget allows, the rest the coarse one. The border moves slowly and
+    // lies a little differently for everybody, so nobody sees it.
+    const far = PLAIN_R * wide * quality;
+    bins.fill(0);
+    for (let k = 0; k < n; k++) if (!fine[k] && dist[k] < far) bins[Math.floor((dist[k] / far) * bins.length)]++;
+    let border = far;
+    for (let b = 0, sum = 0; b < bins.length; b++) if ((sum += bins[b]) > PLAIN_MAX) { border = (b / bins.length) * far; break; }
+    plainR += (border - plainR) * (Math.abs(border - plainR) > 6 ? 1 : 0.06);
+    drawn = stats.fine = stats.plain = stats.coarse = stats.triangles = 0;
+    for (let level = 0; level < LEVELS; level++) for (let k = 0; k < n && drawn < CAP_ALL; k++) {
+      const i = who[k], of = fine[k] ? 0 : dist[k] < plainR * (0.92 + 0.16 * fract(seedOf(k) * 57.31)) ? 1 : 2;
+      if (of !== level) continue;
+      if (i >= DAY) { const g = day[group[k]], o = dayRow(k); g.rec[o + 12] = DAY + g.at.value + i - DAY + 1; put(level, g.rec, o); } else if (i >= 0) { fromCrowd(i); put(level, person, 0); } else put(level, life.rec, (-i - 1) * INSTANCE);
+    }
+    mesh._multiDrawCount = drawn;
+    mesh.visible = drawn > 0;
+    stats.draws = drawn ? 1 : 0;
+    castShadows();
+    let now = drawn;
+    for (let k = 0; k < drawn * INSTANCE; k++) now = (now * 1.0000019 + rows[k] * (1 + (k & 7) * 0.13)) % 1e9;
+    if (now !== sum) { sum = now; people.needsUpdate = true; }
+    stale = true;
+    return stats;
+  }
+
+  // ---- Files
+  function use(file, pictures) {
+    const g = mesh.geometry, B = THREE.BufferAttribute, table = (data, w, name) => {
+      const t = new THREE.DataTexture(data, w, data.length / 4 / w, THREE.RGBAFormat, THREE.FloatType);
+      t.name = name;
+      t.needsUpdate = true;
+      return t;
+    };
+    own.uGrid.value.set(file.nt, file.nr);
+    own.uShapes.value = table(file.shapes, file.wide, "Hair and hats");
+    own.uBodies.value = table(file.frames, BODY_TEXELS, "Bodies at rest");
+    g.setAttribute("position", new B(file.pos, 4, true)); g.setAttribute("normal", new B(file.nrm, 4, true)); g.setAttribute("nUv", new B(file.uv, 4, true));
+    g.setAttribute("nBone", new B(file.bone, 4)); g.setAttribute("nWeight", new B(file.wt, 4, true)); g.setAttribute("nEx", new B(file.ex, 4));
+    g.setIndex(new B(file.idx, 1));
+    ranges = file.ranges;
+    step = file.idx.BYTES_PER_ELEMENT;
+    for (const [name, t] of Object.entries(pictures)) own[name].value = t;
+    makeProbe();
+    ready = true;
+  }
+
+  async function load(base = "") {
+    try {
+      const loader = new THREE.TextureLoader();
+      const tex = async (file, { srgb = false, repeat = false } = {}) => {
+        const t = await picture(base + "/textures/" + file + ".webp", async (u) => sizedTexture(await loader.loadAsync(u), false));
+        t.name = file;
+        t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+        t.wrapS = t.wrapT = repeat ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
+        t.anisotropy = 4;
+        t.needsUpdate = true;
+        return t;
+      };
+      const model = async () => {
+        const r = await get(base + "/models/people.bin", FOR_EXTRAS);
+        if (!r.ok) throw new Error(`people.bin: ${r.status}`);
+        return readPeople((await unpacked(new Uint8Array(await r.arrayBuffer()))).buffer);
+      };
+      tex("people_windows", { srgb: true }).then((t) => { windowPeople.value = t; }, () => {});
+      const [file, uFaces, uShirts, uStrands, uMask, uFolds] = await Promise.all([model(), tex("people_faces", { srgb: true }), tex("people_shirts"), tex("people_hair", { repeat: true }), tex("people_masks"), tex("people_folds")]);
+      use(file, { uFaces, uShirts, uStrands, uMask, uFolds });
+    } catch (error) {
+      broken = true;
+      console.warn("The people close by keep their simple bodies.", error);
+    }
+    return ready;
+  }
+
+  const near = {
+    root, load, choose, adopt, stats, use, prewarm,
+    hide() { mesh.visible = cast.visible = false; for (const d of day) d.close.value = 0; },
+    get ready() { return ready; },
+    get broken() { return broken; },
+    mesh, pool,
+  };
+  nearStage.current = near;
+  return near;
+}

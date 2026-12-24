@@ -3,14 +3,17 @@
 // before stepping resolution back up. Supports both WebGL2 GPU timer queries
 // and a VSync-safe rAF frame-time governor fallback when timer queries are absent.
 const scales = [1, .92, .84, .76, .68, .6];
+export const LOWEST = scales.at(-1);
 export class FrameBudget {
   constructor(target = 60) {
     this.reset(target);
   }
 
-  reset(target = this.target) {
+  /** `scale`: what this computer needed last time, so that a restart does not begin with a stutter again. */
+  reset(target = this.target, scale = 1) {
     this.target = target;
-    this.step = 0;
+    const at = scales.findIndex((s) => s <= scale + 0.001);
+    this.step = target ? Math.max(0, at < 0 ? scales.length - 1 : at) : 0;
     this.filtered = 0;
     this.rafFiltered = 0;
     this.over = this.under = this.settle = 0;

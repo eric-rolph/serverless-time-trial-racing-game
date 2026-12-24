@@ -40,8 +40,7 @@ describe("hero asset preloader graceful degradation", () => {
       ar01Body: null,
       f1Wheel: null,
       f1Helmet: null,
-      foliageAtlas: null,
-      foliageNormal: null,
+      trees: null,
     });
     expect(warnSpy).not.toHaveBeenCalled();
     expect(errSpy).not.toHaveBeenCalled();

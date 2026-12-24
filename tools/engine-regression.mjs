@@ -11,6 +11,7 @@ if (process.platform==="win32") args.push("--use-angle=d3d11");
 const browser = await chromium.launch({channel:"chrome",args});
 try {
   const page = await browser.newPage({viewport:{width:1280,height:720}});
+  page.setDefaultTimeout(120_000); // the first visit builds every shader
   const errors = [];
   let workers = 0;
   page.on("worker",worker=>{ if (worker.url().endsWith("/replay-worker.js")) workers++; });
@@ -51,7 +52,8 @@ try {
   assert.equal(result.cap,164);
   console.log("Equivalent 160 ms step schedules and suspension limit passed");
 
-  await page.keyboard.press("f");
+  const showSpeed = on => page.evaluate(v=>{ const box=document.querySelector("#engineStats"); if(box.checked!==v) box.click(); },on);
+  await showSpeed(true);
   await page.waitForFunction(()=>document.querySelector("#frameRate").textContent!=="—");
   if (!(await page.isDisabled("#frameTarget"))) {
     // Force the control loop through its ladder independently of host GPU
@@ -80,7 +82,7 @@ try {
     await page.evaluate(()=>window.restorePoll());
     console.log("Adaptive scene resolution and native output recovery passed");
   }
-  await page.keyboard.press("f");
+  await showSpeed(false);
 
   const lost = await page.evaluate(()=>{
     const gl = window.__sttr.postFx.renderer.getContext();

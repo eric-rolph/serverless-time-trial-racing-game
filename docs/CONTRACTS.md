@@ -87,7 +87,26 @@ sim_set_draft_factor(drag, front_aero: f32), sim_pit_repair(), sim_set_pit_surfa
 sim_moved_count() -> u32                  // ABI 1.8: colliders of kind 10 that have
                                           // left their place since the last reset
 sim_moved_ptr() -> u32                    // SimMovedObject[] (§1.5)
+sim_drs_zone_count() / sim_drs_zone_ptr() -> u32
+                                          // ABI 1.9: at most 2 zones of f32[4]:
+                                          // detection, start, end, length in metres
+                                          // from the line; end < start crosses it
+sim_drs_open() -> f32                     // rear wing, 0 shut .. 1 open
+sim_energy() -> f32                       // battery charge 0..1, full at reset
+sim_boost() -> f32                        // how hard the motor pushes, 0..1
+sim_set_compound(c: u32)                  // 0 soft, 1 medium, 2 hard
+sim_set_wear(rate: f32)                   // 0 none, 1 normal, 2 twice that
+sim_tire_wear(wheel: u32) -> f32          // 0 new .. 1 worn out
+sim_tire_flat(wheel: u32) -> f32          // flat spot, 0..1
+sim_tire_surface(wheel: u32) -> u32       // 0 road, 1 kerb, 2 grass
+sim_limits(which: u32) -> u32             // excursions this lap, longest one, the one
+                                          // under way (both in ticks), all since reset
 ```
+
+`sim_set_compound` and `sim_set_wear` are session settings like the wetness. Set
+them after loading a track. Reset keeps them, loading a track restores medium
+tires without wear. The referee never calls either, so a ranked lap is always
+driven on medium tires that do not wear.
 
 Set the practice condition after loading a track and before the first tick.
 Reset and replay preserve the setting. Loading any track restores dry
@@ -123,8 +142,15 @@ previous+current for α-interpolation.
 0x00000002 LAP_COMPLETE     all checkpoints hit, start line re-crossed
 0x00000004 OFF_TRACK        car left drivable surface this tick (informational)
 0x00000008 LAP_INVALID      checkpoint order violated / corner cut
+0x00000010 LIMITS           this lap broke the track limits: it may be finished,
+                            it cannot be ranked (ABI 1.9)
 0x80000000 ERROR            internal fault (bad track, not initialized)
 ```
+
+An excursion is all four wheels beyond the road edge plus the kerb band for more
+than 0.25 s. LIMITS is set by one longer than a second or by the third in a lap,
+and stays set until the car crosses the start line again. Excursions within two
+seconds of a contact with another car do not count.
 
 ### 1.4 State hash
 
@@ -192,8 +218,12 @@ of them, and a run after a reset is bit-identical to a run after a fresh load.
 - `flags`: u16 bitfield — bit 0 = handbrake; bit 1 = shift up; bit 2 = shift
   down (docs/DRIVETRAIN.md §1: the kernel EDGE-DETECTS bits 1–2 — a rising
   edge vs the previous tick is one shift request, holding the bit does nothing
-  further, so replays are bit-honest by construction); bits 3–15 reserved
-  (must be 0)
+  further, so replays are bit-honest by construction); bit 3 = open the rear
+  wing; bit 4 = spend the battery; bits 5–15 reserved (must be 0). The kernel
+  decides whether bits 3 and 4 do anything: the wing opens inside a zone only,
+  shuts on the brake or a closed throttle and stays shut until the bit is
+  released. An empty battery ignores bit 4. A request that does nothing leaves
+  the state hash as it is.
 
 The client polls hardware at ~1 kHz; each 400 Hz tick consumes the **latest**
 sample, quantizes it, feeds the sim, and appends the quantized record to the log.
@@ -297,7 +327,7 @@ leaderboard entry for audit.
 
 ## 7. Leaderboard (Cloudflare KV, binding `LEADERBOARD`)
 
-- The event key is `{track_hash_hex}-{sim_hash_hex}-w{WORLD_LAYOUT_VERSION}` on the current referee. `WORLD_LAYOUT_VERSION` (`worker/public/js/world-colliders.js`) goes up whenever anything solid beside the road moves, so that laps driven in different worlds never share a board. The `x-event-hash` header identifies the active key for queued replay validation. Older track-only records stay separate.
+- The event key is `{track_hash_hex}-{sim_hash_hex}-w{WORLD_LAYOUT_VERSION}` on the current referee. `WORLD_LAYOUT_VERSION` (`worker/public/js/world-colliders.js`) goes up whenever anything solid beside the road moves, so that laps driven in different worlds never share a board. It is 2 since the car became lighter and got its battery and its wing; a lap from before gets the detail `session_event_mismatch` and is asked to reload. The `x-event-hash` header identifies the active key for queued replay validation. Older track-only records stay separate.
 - Entry: `lb:{event}:{lap_ticks zero-padded to 8}:{pubkey_hex[:16]}`
   → JSON `{ pubkey, name, ticks, ms, submittedAt, flags, fp, trust }`, mirrored
   identically in KV entry `metadata` so `GET /api/leaderboard` reads top 100

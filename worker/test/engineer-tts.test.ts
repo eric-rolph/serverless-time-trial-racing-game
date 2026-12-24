@@ -109,7 +109,7 @@ describe("SOTA Emotional Race Engineer TTS (engineer-tts.ts)", () => {
       expect(url).toContain("api.openai.com/v1/audio/speech");
       const body = JSON.parse(String(init?.body));
       expect(body.model).toBe("gpt-4o-mini-tts");
-      expect(body.instructions).toContain("Formula 1 race engineer");
+      expect(body.instructions).toContain("motorsport race engineer");
       return new Response(oaMp3, { status: 200 });
     }) as unknown as typeof fetch;
     const oaOut = await synthesizeEngineerVoice(

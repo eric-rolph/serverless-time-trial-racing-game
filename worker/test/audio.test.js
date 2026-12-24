@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CRASH_MATERIAL, EngineAudio, MIX } from "../public/js/audio.js";
 import { BrakeSynth } from "../public/js/brakes.js";
-import { Combustion } from "../public/js/combustion.js";
+import { Combustion, GEAR_RATIOS, gearTeeth } from "../public/js/combustion.js";
 import { CrowdCheerSynth } from "../public/js/crowd-audio.js";
 import { TiresRoadSynth } from "../public/js/tires-road.js";
 
@@ -149,6 +149,17 @@ describe("AR-01 sound", () => {
     sound.update(state, 1, sim);
     expect(bump.value).toBe(0);
     expect(sound.gravel.level.value).toBe(0);
+  });
+
+  it("lets a broken engine die in a standing wreck, and only there", () => {
+    const engine = () => sound.ownSource.gain.value, loud = engine();
+    expect(loud).toBeGreaterThan(0.4);
+    const stand = (engineDamage, speed, gas = 0) => { state.speed = speed; for (let i = 0; i < 40; i++) { sound.setDamageState(0, 0.5, engineDamage, speed); sound.update(state, gas, sim); } };
+    stand(0.3, 0); expect(engine()).toBe(loud);
+    stand(0.7, 12); expect(engine()).toBe(loud);
+    stand(0.7, 0); expect(engine()).toBe(0);
+    stand(0.7, 0, 0.9); expect(engine()).toBe(loud); // it can still be driven away
+    stand(0.7, 0); stand(0, 0); expect(engine()).toBe(loud); // repaired
   });
 
   it("triggers one shift per engagement and a finite overrun on a progressive lift", () => {
@@ -438,7 +449,10 @@ describe("AR-01 sound", () => {
     const meshG2 = sound.gearPitch.value;
     sound.update(state, 0.8, { rpm: () => 5600, gear: () => 3, tireTemp: () => 80 }, 16);
     expect(sound.gearPinionPitch.value).toBeCloseTo(pinionG2, 4);
-    expect(sound.gearPitch.value).toBeLessThan(meshG2 * 0.82);
+    // The note of the gear pair steps by engine speed times teeth, and the teeth follow the ratios
+    const teeth = gearTeeth(GEAR_RATIOS);
+    expect(sound.gearPitch.value / meshG2).toBeCloseTo((5600 * teeth[3]) / (7200 * teeth[2]), 2);
+    for (let g = 2; g < teeth.length; g++) expect(teeth[g]).toBeGreaterThan(teeth[g - 1]);
   });
 });
 
@@ -879,7 +893,7 @@ describe("AR-01 TiresRoadSynth physical DSP & EngineAudio wiring", () => {
     expect(stLock.rms).toBeGreaterThan(0.10);
     expect(Math.abs(stLock.corr)).toBeLessThan(0.55);
 
-    // 6. Independent L/R two-axle FIA sawtooth kerbs pan cleanly & beat flat tarmac energy
+    // 6. Independent L/R two-axle sawtooth kerbs pan cleanly & beat flat tarmac energy
     const flat35 = render({ speed: [35] }, 0.7);
     const kerbL = render({ speed: [35], kerbL: [0.85] }, 0.7);
     const kerbR = render({ speed: [35], kerbR: [0.85] }, 0.7);
@@ -897,7 +911,12 @@ describe("AR-01 TiresRoadSynth physical DSP & EngineAudio wiring", () => {
     const dry40 = render({ speed: [40] }, 0.8);
     const wet40 = render({ speed: [40], wetness: [1] }, 0.8);
     expect(stats(wet40.rL, wet40.rR).rms).toBeGreaterThan(stats(dry40.rL, dry40.rR).rms * 1.5);
-    expect(hfRatio(wet40.rL, SR, 2000)).toBeGreaterThan(hfRatio(dry40.rL, SR, 2000) * 2.0);
+    // Rain is drops and water, not hiss: eight times the energy between 300 Hz and 4 kHz, little above 8 kHz
+    const energy = (x, hz) => hfRatio(x, SR, hz) * stats(x, x).rms ** 2;
+    const mid = (x) => energy(x, 300) - energy(x, 4000);
+    expect(mid(wet40.rL)).toBeGreaterThan(mid(dry40.rL) * 8);
+    expect(hfRatio(wet40.rL, SR, 2000)).toBeGreaterThan(hfRatio(dry40.rL, SR, 2000) * 1.5);
+    expect(hfRatio(wet40.rL, SR, 8000)).toBeLessThan(0.06);
 
     // 8. Mono mixdown + NaN/Infinity/bad-rate immunity & full recovery
     const monoSynth = new TiresRoadSynth(SR);
@@ -1009,18 +1028,16 @@ describe("AR-01 TiresRoadSynth physical DSP & EngineAudio wiring", () => {
     live.start();
     await live.ready;
 
-    // Fallback gates disconnected when both worklets are live
-    expect(disconnected).toContain(live.brakeFallbackGate);
-    expect(disconnected).toContain(live.tiresFallbackGate);
-    expect(disconnected).toContain(live.roadFallbackGate);
+    // With live worklets the stand-in voices are not even built, and their gates are shut
+    expect(live.wind).toBeUndefined();
+    expect(live.brakes).toBeUndefined();
+    expect(live.tires.every((v) => !v.rub)).toBe(true);
+    for (const gate of [live.brakeFallbackGate, live.tiresFallbackGate, live.roadFallbackGate]) expect(gate.gain.value).toBe(0);
 
     // Extreme slip ratio/angle gets clamped strictly to [0, 4] without throwing/warning
     state.wheels[0].slipRatio = -4.5;
     state.wheels[0].slipAngle = 3.2;
     state.wheels[1].slipRatio = -2.8;
-    const windSpy = vi.spyOn(live.wind.level, "setTargetAtTime");
-    const brkSpy = vi.spyOn(live.brakes.level, "setTargetAtTime");
-    const tireSpy = vi.spyOn(live.tires[0].rub.level, "setTargetAtTime");
 
     live.update(state, 0.5, sim, 16, false, true, 0.9, "cockpit", 0.8);
     expect(live.tiresRoadWorklet.parameters.get("slipFR").value).toBe(4);
@@ -1028,10 +1045,10 @@ describe("AR-01 TiresRoadSynth physical DSP & EngineAudio wiring", () => {
     expect(live._cornerSlips[0]).toBeLessThanOrEqual(4);
     expect(live._cornerSlips[1]).toBeLessThanOrEqual(4);
 
-    // Legacy fallback voice AudioParams are NOT updated while worklets are live
-    expect(windSpy).not.toHaveBeenCalled();
-    expect(brkSpy).not.toHaveBeenCalled();
-    expect(tireSpy).not.toHaveBeenCalled();
+    // And driving on does not bring them back
+    expect(live.wind).toBeUndefined();
+    expect(live.brakes).toBeUndefined();
+    expect(live.tires.every((v) => !v.rub)).toBe(true);
 
     // resetMotion mutates preallocated kerbThudAfter in place (zero allocation)
     live.kerbThudAfter[0] = 42;
@@ -1043,7 +1060,7 @@ describe("AR-01 TiresRoadSynth physical DSP & EngineAudio wiring", () => {
   });
 });
 
-describe("BeamNG material-aware crash, part-detach, debris & continuous damage audio", () => {
+describe("material-aware crash, part-detach, debris & continuous damage audio", () => {
   // Strict Chrome-spec AudioParam & AudioContext recorder that asserts every single
   // scheduled value stays finite, inside [minValue, maxValue], and strictly positive for exp ramps.
   class StrictParam {
@@ -2293,9 +2310,9 @@ describe("BeamNG material-aware crash, part-detach, debris & continuous damage a
     expect(Math.abs(live.brakeWorklet.parameters.get("steer").value)).toBeGreaterThan(0.2);
   }, 30_000);
 
-  it("synthesizes full-spectrum Formula 1 V10 acoustics, MGU-K brake harvest, shock impact ducking, and F1 V10 rival voicing", () => {
+  it("synthesizes full-spectrum racing V6 acoustics, MGU-K brake harvest, shock impact ducking, and racing V6 rival voicing", () => {
     const SR = 48000;
-    // 1. F1 V10 Combustion delivers full chesty low-end + baritone mid + screaming core & wide WOT/coast dynamics
+    // 1. racing V6 Combustion delivers full chesty low-end + baritone mid + screaming core & wide WOT/coast dynamics
     const v10Wot = new Combustion(SR);
     const pWot = new Float32Array(SR), iWot = new Float32Array(SR);
     v10Wot.render(pWot, iWot, [7350], [1.0]);
@@ -2333,7 +2350,7 @@ describe("BeamNG material-aware crash, part-detach, debris & continuous damage a
     expect(sound.engineDuck.gain.events.some(e => e.v < 0.75)).toBe(true);
     expect(sound.engineDuck.gain.events.at(-1).v).toBe(1);
 
-    // 4. AI Rival voices pitch into Formula 1 V10 multi-order harmonics (5x bank, 10x merge, 6.25x major-third)
+    // 4. AI Rival voices pitch into racing V6 multi-order harmonics (5x bank, 10x merge, 6.25x major-third)
     sound.updateRivals([{ id: 1, dist: 12, rpm: 6000, throttle: 0.95, speed: 58, doppler: 1.0, pan: -0.2 }], 0);
     const rv = sound.rivalVoices[0];
     expect(rv.oscA.frequency.events.at(-1).v).toBeGreaterThan(450);
@@ -2341,7 +2358,7 @@ describe("BeamNG material-aware crash, part-detach, debris & continuous damage a
     expect(rv.oscC.frequency.events.at(-1).v).toBeGreaterThan(580);
   });
 
-  it("delivers lockup separation over limit singing, DRS laminar airflow, SR-invariant crowd & directional F1 radio cues", () => {
+  it("delivers lockup separation over limit singing, DRS laminar airflow, SR-invariant crowd & directional radio cues", () => {
     const SR = 48000;
     // 1. Lockup sits clearly above limit singing (+2.5 dB or more) without clipping
     const trSing = new TiresRoadSynth(SR);
@@ -2361,7 +2378,7 @@ describe("BeamNG material-aware crash, part-detach, debris & continuous damage a
     expect(stats(r0L, r0R).rms).toBeGreaterThan(0.01);
     expect(stats(r0L, r0R).peak).toBeLessThan(0.95);
 
-    // 3. Directional F1 radio cues & overtake crowd cheer kinds run cleanly without throwing
+    // 3. Directional radio cues & overtake crowd cheer kinds run cleanly without throwing
     const { StrictContext } = makeStrictContext(48000, true);
     vi.stubGlobal("AudioContext", StrictContext);
     const sound = new EngineAudio();
@@ -2532,11 +2549,15 @@ describe("BeamNG material-aware crash, part-detach, debris & continuous damage a
 
     // Exponential air-absorption LPF & inverse-distance rolloff & distance valley reverb
     expect(centerPass.distLp).toBeGreaterThan(14000);
-    expect(farApp.distLp).toBeLessThan(2600);
+    expect(farApp.distLp).toBeLessThan(centerPass.distLp * 0.75);
+    expect(tvPass(-300).distLp).toBeLessThan(3600);
     expect(centerPass.distGain).toBeGreaterThan(0.9);
     expect(farApp.distGain).toBeLessThan(0.16);
-    expect(farRec.trackGain).toBeGreaterThan(0.55);
-    expect(centerPass.trackGain).toBeLessThan(0.24);
+    // The echo takes a growing share with distance, but never drowns the 1/r law
+    expect(farRec.trackGain).toBeGreaterThan(centerPass.trackGain * 2);
+    expect(farRec.trackGain).toBeLessThan(0.2);
+    expect(centerPass.trackGain).toBeLessThan(0.1);
+    expect(farRec.distGain / midRec.distGain).toBeCloseTo(Math.hypot(35, 6) / Math.hypot(100, 6), 1);
     expect(centerPass.cockGain).toBeLessThan(0.01);
 
     // Left -> Center -> Right broadcast stereo flyby panning
@@ -2809,7 +2830,7 @@ describe("BeamNG material-aware crash, part-detach, debris & continuous damage a
     expect(stats(sL2, sR2).peak).toBeLessThan(0.95);
   });
 
-  it("delivers 6-voice grit rivals, FIA start lights, telemetry chimes, RF radio, unified shiftCueRpm, grid pit-wall reflections & 4-corner Paoli pit stop", async () => {
+  it("delivers 6-voice grit rivals, start lights, telemetry chimes, RF radio, unified shiftCueRpm, grid pit-wall reflections & 4-corner pit stop", async () => {
     const { StrictContext, log } = makeStrictContext(48000, true);
     class FullWorkletNode {
       constructor(_, name) {
@@ -2846,6 +2867,7 @@ describe("BeamNG material-aware crash, part-detach, debris & continuous damage a
     expect(audio.radioHp.frequency.value).toBe(300);
     expect(audio.radioLp.frequency.value).toBe(3100);
 
+    expect(audio.rivalVoices[0].oscA).toBeDefined(); // the stand-ins are built on first use; from there on nothing is added
     const nodesBeforeRivals = { oscs: log.oscs.length, sources: log.sources.length, shapers: log.shapers.length };
     const r42 = { id: 42, dist: 14, rpm: 6200, throttle: 0.92, doppler: 1.0, pan: -0.4, speed: 54, pop: 0.85 };
     audio.updateRivals([r42], "chase");
@@ -2867,11 +2889,11 @@ describe("BeamNG material-aware crash, part-detach, debris & continuous damage a
     expect(audio.packRoar[1].gain.value).toBeGreaterThan(0.01);
     expect(log.oscs.length).toBe(nodesBeforeRivals.oscs);
     expect(log.sources.length).toBe(nodesBeforeRivals.sources);
-    expect(log.shapers.length).toBe(shapersAtStart);
+    expect(log.shapers.length).toBe(nodesBeforeRivals.shapers);
     audio.updateRivals(null, "chase");
     expect(audio.packRoar[0].gain.value).toBe(0);
 
-    // 2. FIA 5-Red-Light Broadcast Tones + Lights-Out crowd roar & Sample-Accurate Telemetry Chimes (zero allocs, zero setTimeout!)
+    // 2. 5-Red-Light Broadcast Tones + Lights-Out crowd roar & Sample-Accurate Telemetry Chimes (zero allocs, zero setTimeout!)
     const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
     const preCueOscs = log.oscs.length;
     audio.playStartLight(1, false);
@@ -2936,7 +2958,7 @@ describe("BeamNG material-aware crash, part-detach, debris & continuous damage a
     expect(audio.shiftPipFreq.events.some(e => Math.abs(e.v - 2180) < 5)).toBe(true);
     expect(audio.shiftPipFreq.events.some(e => Math.abs(e.v - 2760) < 5)).toBe(true);
 
-    // 4. Full durationSec-scaled 4-corner Paoli twin-hammer pneumatic pit stop (zero WaveShaper allocs!)
+    // 4. Full durationSec-scaled 4-corner twin-hammer pneumatic pit stop (zero WaveShaper allocs!)
     const prePit = { oscs: log.oscs.length, sources: log.sources.length, panners: log.panners.length, shapers: log.shapers.length };
     audio.playPitService(2.4);
     const pitOscs = log.oscs.slice(prePit.oscs);
@@ -2955,7 +2977,7 @@ describe("BeamNG material-aware crash, part-detach, debris & continuous damage a
     expect(pitPans.every(p => p.disconnected)).toBe(true);
   });
 
-  it("evolves F1 engine & gearbox acoustics across Neutral -> 1st -> 6th with N->1st clunk and non-irritating brake/tire ceilings", () => {
+  it("evolves engine & gearbox acoustics across Neutral -> 1st -> 6th with N->1st clunk and non-irritating brake/tire ceilings", () => {
     const SR = 48000;
     const renderBlock = (eng, sec, opts) => {
       const n = Math.round(SR * sec);

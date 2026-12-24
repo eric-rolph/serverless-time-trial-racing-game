@@ -2,11 +2,22 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b1019'/%3E%3Cpath d='M6 23 L16 6 L26 23 H21 L16 14 L11 23 Z' fill='%23ff4337'/%3E%3C/svg%3E">
 <title>APEX | Time trial</title>
-<style>
-  /* APEX type: Titillium Web for UI/labels, JetBrains Mono for every number
+<meta name="description" content="Free racing in the browser. A new circuit every three days, one lap, one world ranking. Nothing to install.">
+<meta name="theme-color" content="#0b111c">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="APEX">
+<meta property="og:title" content="APEX: one circuit, three days, one world ranking">
+<meta property="og:description" content="Free racing in the browser. A new circuit every three days, one lap, one world ranking. Nothing to install.">
+<meta property="og:url" content="https://sttr-referee.ericrolph.workers.dev/">
+<meta property="og:image" content="https://sttr-referee.ericrolph.workers.dev/media/share.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="A racing car on the circuit in evening light">
+<meta name="twitter:card" content="summary_large_image">
+<style>  /* APEX type: Titillium Web for UI/labels, JetBrains Mono for every number
      (vendored woff2 — no CDN at runtime). */
   @font-face { font-family: "Titillium Web"; font-style: normal; font-weight: 400; font-display: swap;
                src: url("vendor/fonts/titillium-web-latin-400-normal.woff2") format("woff2"); }
@@ -21,282 +32,50 @@
 
   @font-face { font-family: Barlow; font-weight: 800; font-style: italic; font-display: swap;
                src: url("vendor/fonts/barlow-condensed-latin-800-italic.woff2") format("woff2"); }
-
-  /* Per-wheel grip halo, lockup proximity rings & sheared-wheel hollow dashed state on #tireTemps */
-  #tireTemps .wheel.grip-peak { box-shadow: 0 0 0 1.5px #38e8ff, 0 0 8px rgba(56,232,255,.68); }
-  #tireTemps .wheel.slip-warn { box-shadow: 0 0 0 1.5px #ffb32c, 0 0 9px rgba(255,179,44,.82); }
-  #tireTemps .wheel.prelock  { box-shadow: 0 0 0 1.5px #ffb32c, 0 0 8px rgba(255,179,44,.78); }
-  #tireTemps .wheel.locked   { box-shadow: 0 0 0 2px #ff3b2e, 0 0 10px rgba(255,59,46,.95); }
-  #tireTemps .wheel.detached { background: rgba(10, 14, 22, 0.55) !important; border: 1.5px dashed #ff3b2e; box-shadow: none; opacity: 0.52; }
-
-  /* Compact auto-hiding BeamNG structural damage schematic (hidden when pristine) */
-  #damageDiagram {
-    position: fixed; right: 250px; bottom: 20px; width: 76px; padding: 6px 6px 5px;
-    background: rgba(8, 13, 22, 0.88); border: 1px solid rgba(255,255,255,0.10);
-    border-radius: 7px; pointer-events: none; z-index: 14;
-    display: flex; flex-direction: column; align-items: center; gap: 2px;
-  }
-  #damageDiagram[hidden] { display: none; }
-  #damageDiagram svg { width: 62px; height: 116px; display: block; }
-  #damageDiagram .dmg-part { fill: #29c97a; fill-opacity: 0.78; stroke: rgba(255,255,255,0.28); stroke-width: 1; transition: fill 120ms ease; }
-  #damageDiagram .dmg-part.warn { fill: #f5b932; }
-  #damageDiagram .dmg-part.crit { fill: #ff3b2e; }
-  #damageDiagram .dmg-part.off  { fill: rgba(255,59,46,0.12); stroke: #ff3b2e; stroke-dasharray: 2.5 2; stroke-width: 1.25; }
-  #damageDiagram .dmg-lbl { font: 700 9px/1 "JetBrains Mono", monospace; letter-spacing: .06em; color: #f2f5fa; opacity: .88; }
-  /* Secure deferred driver name claim banner (debrief & standings) */
-  .claimBox {
-    margin: 10px 0 6px; padding: 10px 12px; border-radius: 8px;
-    background: rgba(34, 224, 208, 0.08); border: 1px solid rgba(34, 224, 208, 0.34);
-    display: flex; flex-direction: column; gap: 7px; font-size: 13px;
-  }
-  .claimBox[hidden] { display: none; }
-  .claimBox .claimRow { display: flex; gap: 8px; align-items: center; }
-  .claimBox input {
-    flex: 1; min-width: 0; padding: 7px 10px; border-radius: 6px;
-    background: rgba(9, 13, 21, 0.86); border: 1px solid rgba(255, 255, 255, 0.18);
-    color: #f4f7fc; font: 600 13px/1.2 "Titillium Web", sans-serif;
-  }
-  .claimBox button { white-space: nowrap; }
-
-  /* Fix baseline HUD overlap: hide redundant mini 4-tire widget whenever TIRE FORCES telemetry panel is open */
-  body.show-telem #tireTemps,
-  body.tel-open #tireTemps { display: none !important; }
-
-  /* 3-Mode HUD Cycle (U): Full | Diegetic (Cockpit/Helmet) | Broadcast (TV) */
-  body[data-hud-mode="diegetic"][data-cam="cockpit"] #hud,
-  body[data-hud-mode="diegetic"][data-cam="cockpit"] #tireTemps,
-  body[data-hud-mode="diegetic"][data-cam="helmet"] #hud,
-  body[data-hud-mode="diegetic"][data-cam="helmet"] #tireTemps { display: none !important; }
-  body[data-cam="helmet"] #tireTemps { left: 48px; }
-
-  body[data-hud-mode="broadcast"] :is(#hud, #tireTemps, #contactForces, #telemetryWrap, #quickBar, #virtualMirror, #proxRadar, #flankAlerts, #damageDiagram, #pitMfd, #cornerCue, #launchPill, #relativeBox, #comparison, #startGantryWrap, #countdown) {
-    display: none !important;
-  }
-  body[data-hud-mode="broadcast"] #status:not(:has(.bad)) { display: none !important; }
-  body[data-hud-mode="broadcast"] #tvCamPill:not([hidden]) { display: inline-flex; }
-  body.pit-servicing :is(#startGantryWrap, #countdown) { display: none !important; }
-
-  /* Live & Replay Broadcast TV Camera Bug (mounted directly in <body> so live Broadcast mode shows cleanly) */
-  body #tvCamPill {
-    position: fixed; top: 66px; left: 20px; z-index: 16; pointer-events: none;
-  }
-  body.racing:not(.reviewing) #tvCamPill {
-    top: 20px; left: 258px; right: auto;
-  }
-  body[data-hud-mode="broadcast"].racing:not(.reviewing) #tvCamPill {
-    top: 20px; left: auto; right: 20px;
-  }
-  body:is(.loading, .cleanView, .photographing) #tvCamPill,
-  body:not(.racing):not(.reviewing) #tvCamPill { display: none !important; }
-
-  /* Sleek top-center Virtual Center Mirror bezel (GPU viewport-blitted virtualMirrorTexture inside) */
-  #virtualMirror {
-    position: fixed; top: 10px; left: 50%; transform: translateX(-50%);
-    width: 320px; height: 64px; z-index: 11; pointer-events: none;
-    border-radius: 6px; border: 1.5px solid rgba(220, 232, 248, 0.28);
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.52), inset 0 0 0 1px rgba(255, 255, 255, 0.08);
-    background: transparent; overflow: hidden;
-  }
-  #virtualMirror[hidden] { display: none !important; }
-  #virtualMirror .vmLbl {
-    position: absolute; top: 2px; left: 50%; transform: translateX(-50%);
-    padding: 1px 6px; border-radius: 3px;
-    background: rgba(7, 12, 22, 0.56);
-    font: 700 7.5px/1.1 "JetBrains Mono", monospace; letter-spacing: .14em;
-    color: rgba(240, 246, 255, 0.72); text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
-  }
-  #virtualMirror .vmEdge {
-    position: absolute; top: 0; bottom: 0; width: 4px; opacity: 0; transition: opacity 90ms linear;
-  }
-  #virtualMirror .vmEdge.left { left: 0; }
-  #virtualMirror .vmEdge.right { right: 0; }
-  #virtualMirror .vmEdge.amber { opacity: 0.9; background: #ffb830; box-shadow: 0 0 10px #ffb830; }
-  #virtualMirror .vmEdge.crit  { opacity: 1.0; background: #ff3b2e; box-shadow: 0 0 12px #ff3b2e; }
-  body.vmirror-on #comparison { top: 82px; }
-  body.vmirror-on #pitHud { top: 84px; }
-  body.vmirror-on #pitHud.below-comparison { top: 158px; }
-  body.vmirror-on #launchPill { top: 88px; }
-  body.vmirror-on #launchPill.below-comparison { top: 126px; }
-  body.vmirror-on #launchPill.below-banner { top: 184px; }
-  body:has(#pitHud:not([hidden])) #launchPill,
-  body:has(#vscBanner:not([hidden])) #launchPill { display: none !important; }
-
-  /* Virtual Safety Car (VSC) top-center delta banner */
-  #vscBanner {
-    position: fixed; top: 14px; left: 50%; transform: translateX(-50%);
-    z-index: 13; display: flex; align-items: center; gap: 10px;
-    padding: 6px 14px; border-radius: 6px; pointer-events: none;
-    background: rgba(18, 14, 4, 0.92); border: 1.5px solid #ffd028;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55), 0 0 18px rgba(255, 208, 40, 0.25);
-    font: 700 12px/1 "JetBrains Mono", monospace; letter-spacing: .06em; color: #ffe270;
-  }
-  #vscBanner[hidden] { display: none !important; }
-  #vscBanner.ending { border-color: #34e082; color: #7dffb6; animation: vscPulse .5s ease-in-out infinite alternate; }
-  #vscBanner.over { border-color: #ff4337; }
-  #vscBanner .vscTag { padding: 2px 6px; border-radius: 3px; background: #ffd028; color: #151002; font-weight: 800; }
-  #vscBanner.ending .vscTag { background: #34e082; color: #04190d; }
-  #vscBanner .vscDelta { font-size: 13px; color: #4cf08a; min-width: 66px; text-align: right; }
-  #vscBanner.over .vscDelta { color: #ff564a; }
-  #vscBanner .vscLimit { color: rgba(244, 248, 255, 0.82); font-size: 11px; }
-  @keyframes vscPulse { from { opacity: 0.78; } to { opacity: 1; } }
-  body.vmirror-on #vscBanner { top: 82px; }
-  body.vsc-active #comparison { top: 58px; }
-  body.vmirror-on.vsc-active #comparison { top: 124px; }
-
-  /* ERS badge beside DRS in #assistFlags */
-  #flagErs { color: #7fd4ff; border-color: rgba(127, 212, 255, 0.35); }
-  #flagErs[hidden] { display: none !important; }
-  #flagErs.ers-ots { color: #e29cff; background: rgba(190, 82, 255, 0.22); border-color: #c862ff; opacity: 1; }
-  #flagErs.ers-harv { color: #5dffb2; background: rgba(30, 232, 134, 0.18); border-color: #1ee886; opacity: 1; }
-  #flagErs.ers-bal { color: #8ad8ff; background: rgba(56, 180, 255, 0.14); border-color: rgba(56, 180, 255, 0.45); opacity: 0.92; }
-
-  /* Clickable TV Focus target highlight on #raceTower */
-  #raceTower li { cursor: pointer; }
-  #raceTower li.tv-focus { outline: 1px solid #38e8ff; background: rgba(56, 232, 255, 0.14); border-radius: 3px; }
-
-  /* iRacing-Style Live Relative Box (F2, docked top-right below #quickBar) */
-  #relativeBox {
-    position: fixed; top: 66px; right: 20px; width: 236px; z-index: 10;
-    padding: 6px 8px; border-radius: 6px; pointer-events: none;
-    background: rgba(8, 13, 22, 0.86); border: 1px solid rgba(255, 255, 255, 0.12);
-    border-right: 2.5px solid #38e8ff; box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42);
-    font: 600 11px/1.25 "JetBrains Mono", monospace;
-  }
-  #relativeBox[hidden] { display: none !important; }
-  #relativeBox .relHead {
-    display: flex; justify-content: space-between; align-items: center;
-    padding-bottom: 4px; margin-bottom: 4px; border-bottom: 1px solid rgba(255, 255, 255, 0.10);
-    font: 700 9.5px/1 "JetBrains Mono", monospace; letter-spacing: .1em; color: #8ea4c2;
-  }
-  #relativeBox .relHint { color: #556985; }
-  #relList { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
-  #relList li {
-    display: grid; grid-template-columns: 24px 4px 42px 1fr 20px; align-items: center; gap: 5px;
-    padding: 2px 4px; border-radius: 3px; color: #e8effa;
-  }
-  #relList li[hidden] { display: none; }
-  #relList li.you { background: rgba(56, 232, 255, 0.16); color: #ffffff; font-weight: 700; }
-  #relList li.lapped { color: #67e8f9; }
-  #relList li.lapping { color: #ff6b63; }
-  #relList li.inpit { color: #ffbe46; opacity: 0.9; }
-  #relList .rlPos { color: #90a4be; text-align: right; }
-  #relList li.you .rlPos { color: #38e8ff; }
-  #relList .rlBar { display: block; width: 3px; height: 11px; border-radius: 2px; }
-  #relList .rlCode { letter-spacing: .04em; overflow: hidden; text-overflow: ellipsis; }
-  #relList .rlGap { text-align: right; font-variant-numeric: tabular-nums; }
-  #relList .rlComp {
-    text-align: center; font-size: 9.5px; font-weight: 800; border-radius: 50%;
-    width: 16px; height: 16px; line-height: 14px; border: 1.5px solid #ff4337; color: #ff7a72;
-  }
-  #relList .rlComp.M { border-color: #ffd038; color: #ffe06b; }
-  #relList .rlComp.H { border-color: #eef3fa; color: #ffffff; }
-  #relList .rlComp.W { border-color: #38b6ff; color: #74d1ff; }
-
-  /* Compact Pit Strategy & Quick-Radio MFD Drawer (P key in AI Race / Practice) */
-  #pitMfd {
-    position: fixed; top: 66px; right: 20px; width: 256px; z-index: 12;
-    padding: 7px 10px; border-radius: 7px; pointer-events: auto;
-    background: rgba(8, 14, 24, 0.94); border: 1px solid rgba(255, 255, 255, 0.14);
-    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.56);
-    font: 600 11.5px/1.2 "Titillium Web", sans-serif; color: #eef4fc;
-  }
-  #pitMfd[hidden] { display: none !important; }
-  body.rel-open #pitMfd { top: 244px; }
-  body.show-telem.rel-open #pitMfd { top: 66px; right: 268px; }
-  #pitMfd .pmHead {
-    display: flex; align-items: center; justify-content: space-between;
-    margin-bottom: 5px; padding-bottom: 4px; border-bottom: 1px solid rgba(255, 255, 255, 0.10);
-    font: 700 10.5px/1 "JetBrains Mono", monospace; letter-spacing: .08em; color: #59e1d6;
-  }
-  #pitMfd .pmHead button {
-    background: transparent; border: 0; color: #8ea4c2; cursor: pointer;
-    font: 700 14px/1 sans-serif; padding: 0 2px;
-  }
-  #pitMfd .pmRow {
-    display: flex; align-items: center; justify-content: space-between; gap: 6px;
-    margin-bottom: 4px;
-  }
-  #pitMfd .pmLbl { color: #9cb0c9; font-size: 11px; }
-  #pitMfd .pmPills { display: flex; gap: 4px; }
-  #pitMfd .pmPills button {
-    padding: 2.5px 7px; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.16);
-    background: rgba(255, 255, 255, 0.05); color: #cbd8ea; cursor: pointer;
-    font: 700 10px/1.1 "JetBrains Mono", monospace;
-  }
-  #pitMfd .pmPills button[aria-pressed="true"] {
-    background: rgba(56, 232, 255, 0.22); border-color: #38e8ff; color: #ffffff;
-  }
-  #pitMfd .pmPills button[data-comp="S"][aria-pressed="true"] { background: rgba(255, 67, 55, 0.28); border-color: #ff4337; }
-  #pitMfd .pmPills button[data-comp="M"][aria-pressed="true"] { background: rgba(255, 208, 56, 0.24); border-color: #ffd038; color: #fff2b2; }
-  #pitMfd .pmPills button[data-comp="H"][aria-pressed="true"] { background: rgba(238, 243, 250, 0.22); border-color: #eef3fa; }
-  #pitMfd .pmBoxBtn {
-    width: 100%; padding: 4px 8px; margin-bottom: 5px; border-radius: 4px; cursor: pointer;
-    border: 1px solid rgba(255, 184, 48, 0.45); background: rgba(255, 184, 48, 0.14);
-    color: #ffd675; font: 700 10.5px/1.1 "JetBrains Mono", monospace; letter-spacing: .06em;
-  }
-  #pitMfd .pmBoxBtn[aria-pressed="true"] {
-    background: rgba(40, 224, 112, 0.22); border-color: #28e070; color: #8dffb8;
-  }
-  #pitMfd .pmRejoin {
-    display: flex; align-items: center; justify-content: space-between; gap: 6px;
-    white-space: nowrap; overflow: hidden;
-    margin: 3px 0 5px; padding: 4px 6px; border-radius: 4px;
-    background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.10);
-    font: 600 9.5px/1.2 "JetBrains Mono", monospace; color: #d8e4f5;
-  }
-  #pitMfd .pmRadioRow {
-    display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; padding-top: 5px;
-    border-top: 1px solid rgba(255, 255, 255, 0.10);
-  }
-  #pitMfd .pmRadioRow button {
-    padding: 4px 2px; border-radius: 4px; border: 1px solid rgba(89, 225, 214, 0.30);
-    background: rgba(89, 225, 214, 0.10); color: #8cf3ea; cursor: pointer;
-    font: 700 9.5px/1 "JetBrains Mono", monospace; letter-spacing: .04em;
-  }
-  #pitMfd .pmRadioRow button:hover { background: rgba(89, 225, 214, 0.24); color: #ffffff; }
-
-  /* True-FOV 2-field calculator & seat ergonomics compact controls in Setup -> Display */
-  .fovCalcRow { gap: 6px; flex-wrap: wrap; }
-  .fovCalcRow input[type="number"] {
-    width: 58px; padding: 3px 6px; border-radius: 4px;
-    background: rgba(9, 13, 21, 0.86); border: 1px solid rgba(255, 255, 255, 0.18);
-    color: #f4f7fc; font: 600 12px/1.2 "JetBrains Mono", monospace;
-  }
-  .fovCalcRow .fovUnit { font-size: 11px; color: #8fa2bc; }
-  .reviewing :is(#virtualMirror, #vscBanner, #relativeBox, #pitMfd) { display: none !important; }
 </style>
 <link rel="stylesheet" href="session.css">
 <link rel="modulepreload" href="js/load-meter.js">
 <link rel="modulepreload" href="js/app.js">
 <link rel="modulepreload" href="js/car.js">
 <link rel="modulepreload" href="vendor/three.module.js">
-<link rel="modulepreload" href="js/ambience.js">
 <link rel="modulepreload" href="js/race-day-world.js">
+<link rel="modulepreload" href="js/ambience.js">
 <link rel="modulepreload" href="js/effects.js">
 <link rel="modulepreload" href="js/crowd-life.js">
 <link rel="modulepreload" href="js/audio.js">
+<link rel="modulepreload" href="js/driver-figure-mesh.js">
 <link rel="modulepreload" href="js/camp-life.js">
-<link rel="modulepreload" href="js/track.js">
+<link rel="modulepreload" href="js/rescue.js">
 <link rel="modulepreload" href="js/world-colliders.js">
 <link rel="modulepreload" href="js/ai-race.js">
+<link rel="modulepreload" href="js/track.js">
 <link rel="modulepreload" href="js/destruction.js">
 <link rel="modulepreload" href="js/postprocess.js">
+<link rel="modulepreload" href="js/driver-scene.js">
 <link rel="modulepreload" href="js/lighting.js">
-<link rel="modulepreload" href="js/rescue.js">
-<link rel="modulepreload" href="js/crowd-mesh.js">
-<link rel="modulepreload" href="vendor/GLTFLoader.js">
-<link rel="modulepreload" href="js/combustion.js">
 <link rel="modulepreload" href="js/street-city.js">
+<link rel="modulepreload" href="js/crowd-mesh.js">
 <link rel="modulepreload" href="js/ar01-mesh.js">
+<link rel="modulepreload" href="vendor/GLTFLoader.js">
+<link rel="modulepreload" href="js/casualties.js">
+<link rel="modulepreload" href="js/combustion.js">
 <link rel="modulepreload" href="js/crash-audio.js">
-<link rel="modulepreload" href="js/rescue-models.js">
-<link rel="modulepreload" href="js/driver-rig.js">
-<link rel="modulepreload" href="js/crowd-audio.js">
-<link rel="modulepreload" href="js/info-boards.js">
+<link rel="modulepreload" href="js/driver-figure.js">
 <link rel="modulepreload" href="js/input.js">
-<link rel="modulepreload" href="js/liveries.js">
+<link rel="modulepreload" href="js/driver-rig.js">
+<link rel="modulepreload" href="js/nature-props.js">
+<link rel="modulepreload" href="js/crowd-audio.js">
+<link rel="modulepreload" href="js/trackside-stands.js">
+<link rel="modulepreload" href="js/info-boards.js">
+<link rel="modulepreload" href="js/people-near.js">
 <link rel="modulepreload" href="js/race-engineer.js">
+<link rel="modulepreload" href="js/crew-space.js">
+<link rel="modulepreload" href="js/rescue-medical.js">
 <link rel="modulepreload" href="js/crumple.js">
+<link rel="modulepreload" href="js/trackside-cars.js">
+<link rel="modulepreload" href="js/liveries.js">
+<link rel="modulepreload" href="js/medical-scenes.js">
+<link rel="modulepreload" href="js/fleet-trucks.js">
 </head>
 <body class="loading">
 <canvas id="gl" aria-hidden="true"></canvas>
@@ -312,15 +91,24 @@
   <symbol id="muted" viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3zM16 9l6 6m0-6-6 6"/></symbol>
   <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/></symbol>
   <symbol id="eye" viewBox="0 0 24 24"><path d="M2 12Q12 -3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3"/><path d="M3 3L21 21"/></symbol>
+  <symbol id="eye-open" viewBox="0 0 24 24"><path d="M2 12Q12 -3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
   <symbol id="lens" viewBox="0 0 24 24"><path d="M2 7h5l2-3h6l2 3h5v13H2z"/><circle cx="12" cy="13" r="4"/></symbol>
   <symbol id="trans" viewBox="0 0 24 24"><path d="M5 4v16m7-16v16m7-16v8H5"/><path stroke-width="4" d="M5 4h0m7 0h0m7 0h0M5 20h0m7 0h0"/></symbol>
   <symbol id="next" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
   <symbol id="return" viewBox="0 0 24 24"><path d="M20 5v10H4l5-5m-5 5 5 5"/></symbol>
+  <symbol id="keycaps" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h0m4 0h0m4 0h0m4 0h0M6 12h0m12 0h0M8 15.5h8"/></symbol>
+  <symbol id="menu-icon" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
+  <symbol id="again-icon" viewBox="0 0 24 24"><path d="M4 4v6h6M4.5 10A8 8 0 1 1 4 14"/></symbol>
   <symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="14" r="8"/><path d="M12 14l3-4M9 2h6m-3 0v4m8 0-2 2"/></symbol>
 </svg>
 <div id="splash" aria-hidden="true">
   <svg viewBox="0 0 223 40"><use href="#apexMark"/></svg>
   <div id="loadBar"><i></i></div>
+  <div id="loadCircuit" hidden>
+    <svg id="loadMap" aria-hidden="true"><path/><path/></svg>
+    <div><b id="loadName"></b><span id="loadFacts"></span></div>
+    <div id="loadKeys" class="keyLine"></div>
+  </div>
 </div>
 <main id="grid">
   <header>
@@ -329,49 +117,56 @@
     </svg>
     <nav aria-label="Session">
       <button id="trialTab" aria-pressed="true">Time trial</button>
-      <button id="raceTab" aria-pressed="false">AI Race</button>
+      <button id="raceTab" aria-pressed="false">Race</button>
+      <button id="practiceTab" aria-pressed="false" hidden>Practice</button>
       <button id="boardTab" aria-pressed="false">Standings</button>
     </nav>
     <div class="tools">
-      <label id="nameWrap"><svg class="icon"><use href="#driver"/></svg><input type="text" id="name" aria-label="Driver name" placeholder="Driver name" maxlength="24" autocomplete="off"></label>
+      <label id="nameWrap"><input type="text" id="name" aria-label="Driver name" placeholder="Driver name" maxlength="24" autocomplete="off"></label>
+      <button id="driverBtn" type="button" title="Your driver page" aria-label="Your driver page"><svg class="icon"><use href="#driver"/></svg></button>
+      <button id="btnKeys" type="button" title="Keys and rules (F1)" aria-label="Keys and rules"><svg class="icon"><use href="#keycaps"/></svg></button>
       <button id="mute" aria-label="Mute sound" aria-pressed="false" title="Sound (M)"><svg class="icon"><use id="speaker" href="#sound"/></svg></button>
       <button id="btnSetup" title="Driver setup (I)" aria-label="Driver setup"><svg class="icon"><use href="#tune"/></svg><span>Setup</span></button>
     </div>
   </header>
+  <section id="challengeCard" hidden>
+    <p id="challengeText"></p><button id="challengeGo" type="button" class="primary">Accept</button><button id="challengeClose" type="button" aria-label="Close">×</button>
+  </section>
   <section id="event">
     <div class="eyeline"><svg class="icon"><use href="#flag"/></svg><span id="series">3-day circuit</span>
+      <button id="newCircuit" hidden>Load the new circuit</button>
       <button id="pickCircuit" hidden>Circuits <svg class="icon"><use href="#next"/></svg></button>
-      <button id="watchGuide" hidden><svg viewBox="0 0 12 14" aria-hidden="true"><path fill="currentColor" d="M1 1v12l10-6z"/></svg>Guide</button>
+      <button id="watchGuide" hidden><svg viewBox="0 0 12 14" aria-hidden="true"><path fill="currentColor" d="M1 1v12l10-6z"/></svg>Watch guide lap</button>
     </div>
     <h1 id="trackName"></h1>
     <div id="stats"><span id="distance"></span><span id="turns"></span><span id="gates"></span>
-      <button id="pickTurn" hidden>Corners <svg class="icon"><use href="#next"/></svg></button></div>
+      <button id="pickTurn" hidden>Practise a turn <svg class="icon"><use href="#next"/></svg></button></div>
     <svg id="layout" viewBox="0 0 255 164" role="img" aria-label="Circuit layout and split points">
       <path id="courseBed"/><path id="course"/><path id="firstSector"/><g id="markers"></g>
       <polygon id="runDirection" points="-5,-6 6,0 -5,6 -2,0" fill="#fff" stroke="#e62f24" stroke-width="1.4" stroke-linejoin="round"/>
     </svg>
     <div id="liveryPicker" aria-label="Team livery">
       <div class="lvHead" hidden>
-        <b id="liveryName">Scuderia Valenza #27</b>
-        <span id="liveryTagline" class="lvMeta">Valenza Works</span>
+        <b id="liveryName">Rossavel Racing #27</b>
+        <span id="liveryTagline" class="lvMeta">Rossavel</span>
       </div>
       <div id="liverySwatches" class="lvSwatches" role="group" aria-label="Team livery"></div>
     </div>
     <div id="pbLine"><svg class="icon"><use href="#clock"/></svg>Best <b id="gridBest">—</b><button id="watchBest" hidden>Watch</button></div>
     <div id="rivalLine" hidden>Ghost <b id="rivalName"></b><button id="clearRival" aria-label="Switch back to personal best ghost">Clear</button></div>
-    <div id="raceConfig" hidden aria-label="AI Race configuration">
+    <div id="raceConfig" hidden aria-label="Race settings">
       <div class="rcHead" hidden>
         <span class="rcBadge">AI Grid</span>
         <span id="rcBudgetHint" class="rcMeta"></span>
       </div>
       <div class="rcRow">
-        <span class="rcLbl">Skill</span>
+        <span class="rcLbl">Rivals</span>
         <div class="rcPills" id="rcSkill" role="group" aria-label="AI skill">
           <button type="button" data-val="adaptive" aria-pressed="true">Adaptive</button>
           <button type="button" data-val="rookie">Rookie</button>
           <button type="button" data-val="club">Club</button>
           <button type="button" data-val="pro">Pro</button>
-          <button type="button" data-val="alien">Alien</button>
+          <button type="button" data-val="alien">Extreme</button>
         </div>
       </div>
       <div class="rcRow rcCompact">
@@ -399,9 +194,13 @@
       <div class="rcRow">
         <span class="rcLbl">Format</span>
         <div class="rcPills" id="rcFormat" role="group" aria-label="Race format">
-          <button type="button" data-val="qualify_race">Qualify</button>
+          <button type="button" data-val="qualify_race">Qualify first</button>
           <button type="button" data-val="straight" aria-pressed="true">Race</button>
         </div>
+      </div>
+      <div class="rcRow" id="rcGoalRow" hidden>
+        <span class="rcLbl">Goal</span>
+        <div class="rcPills" id="rcGoal" role="group" aria-label="Your goal for this race"></div>
       </div>
       <details class="rcMore" id="rcMore">
         <summary>Race rules <span id="rcMoreSummary"></span></summary>
@@ -435,126 +234,267 @@
               <button type="button" data-val="aggressive">Hard</button>
             </div>
           </div>
+          <div class="rcRow">
+            <span class="rcLbl">Order</span>
+            <div class="rcPills" id="rcOrder" role="group" aria-label="Order on the grid">
+              <button type="button" data-val="pace" aria-pressed="true">Fastest first</button>
+              <button type="button" data-val="reversed">Slowest first</button>
+            </div>
+          </div>
+          <div class="rcRow">
+            <span class="rcLbl">Penalties</span>
+            <div class="rcPills" id="rcStewards" role="group" aria-label="Penalties">
+              <button type="button" data-val="auto" aria-pressed="true" title="Warnings against slow rivals, penalties against fast ones">Auto</button>
+              <button type="button" data-val="full">On</button>
+              <button type="button" data-val="warnings">Warn only</button>
+              <button type="button" data-val="off">Off</button>
+            </div>
+          </div>
         </div>
       </details>
       <p id="rcShiftHint" class="rcShiftHint" hidden></p>
+    </div>
+  </section>
+  <section id="practicePage" hidden aria-label="Practice">
+    <h2>Practice</h2>
+    <p class="sub">Practice is not ranked. Your times stay on this device.</p>
+    <div id="practiceCards">
+      <button type="button" id="pcGuide"><svg class="icon"><use href="#eye-open"/></svg><b>Watch the guide</b><small>See the line and the braking points</small></button>
+      <button type="button" id="pcTurn"><svg class="icon"><use href="#again-icon"/></svg><b>Practise a turn</b><small id="pcTurnNote">One turn, again and again</small></button>
+      <button type="button" id="pcFree"><svg class="icon"><use href="#flag"/></svg><b>Free running</b><small>Drive as long as you like</small></button>
+      <div id="pcSurface" role="group" aria-label="Surface"><span><b>Surface</b><small>Rain has less grip</small></span><button type="button" id="pcDry" aria-pressed="true">Dry</button><button type="button" id="pcWet" aria-pressed="false">Wet</button></div>
+      <button type="button" id="pcPast"><svg class="icon"><use href="#clock"/></svg><b>Past circuits</b><small id="pcPastNote">Drive circuits that are over</small></button>
     </div>
   </section>
   <section id="board" hidden>
     <div class="sessionContext" id="recordContext" hidden></div>
     <h2 class="caps">Standings</h2>
     <div id="boardClaimBox" class="claimBox" hidden>
-      <span id="boardClaimMsg">Verified lap ready — add your name to post.</span>
+      <span id="boardClaimMsg">Your lap counts. Add your name to post it.</span>
       <div class="claimRow">
         <input type="text" id="boardClaimName" placeholder="Driver name" maxlength="24" autocomplete="off" aria-label="Driver name for standings">
         <button id="boardClaimBtn" class="primary" type="button">Post</button>
       </div>
     </div>
+    <div id="boardHead" hidden><span>Place</span><span>Driver</span><span>Time</span><span>To you</span></div>
     <ol id="entries"><li class="sub">Loading…</li></ol>
-    <p id="ghostHelp">Select a row to race their ghost.</p>
-    <button id="studyCircuit" hidden>Guide lap <svg class="icon"><use href="#next"/></svg></button>
-    <button id="watchRecord" hidden>Watch best</button>
-    <button id="ownGhost">Own ghost</button>
+    <p id="ghostHelp">Choose a row to race that lap.</p>
+    <div id="boardBar">
+      <button id="boardMe" type="button" hidden>Jump to me</button><button id="boardTop" type="button" hidden>Top</button>
+      <button id="boardRetry" type="button" hidden>Try again</button>
+      <button id="studyCircuit" hidden>Watch guide lap</button>
+      <button id="watchRecord" hidden>Watch my best</button>
+      <button id="ownGhost">Race my own ghost</button>
+    </div>
   </section>
   <div id="vehicle">
     <span class="orbitHint" title="Drag car to orbit"><svg viewBox="0 0 28 20" aria-hidden="true"><path d="M10 4C-4 6-1 15 14 15s18-9 4-11M10 11l5 4-5 4"/></svg></span>
-    <span class="number" id="carNumBadge">27</span><div><b id="carTeamBadge">Scuderia Valenza</b><small>AR-01</small></div>
+    <span class="number" id="carNumBadge">27</span><div><b id="carTeamBadge">Rossavel Racing</b><small>AR-01</small></div>
     <div class="switch"><button id="prev" aria-label="Previous car angle"><svg class="icon"><use href="#next"/></svg></button><span class="camPips" id="camPips" aria-hidden="true"><i class="on"></i><i></i><i></i></span><button id="nextAngle" aria-label="Next car angle"><svg class="icon"><use href="#next"/></svg></button></div>
   </div>
+  <div id="howTo" hidden></div>
   <footer>
     <div id="options">
       <button id="btnSurface" hidden aria-pressed="false"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2C10 5 5 10 5 14a7 7 0 1 0 14 0c0-4-5-9-7-12ZM8 14a4 4 0 0 0 4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span>Surface<b id="surfaceTag">Dry</b></span><svg class="arrow"><use href="#next"/></svg></button>
       <button id="btnLight" title="Lighting (L)"><svg class="icon"><use href="#sun"/></svg><span>Light<b id="envTag">Golden hour</b></span><svg class="arrow"><use href="#next"/></svg></button>
       <button id="btnCam" title="Camera (C)"><svg class="icon"><use href="#lens"/></svg><span>Camera<b id="camTag">Chase</b></span><svg class="arrow"><use href="#next"/></svg></button>
-      <button id="btnShift" title="Gearbox (G) · Manual shifts faster at 7300 RPM"><svg class="icon"><use href="#trans"/></svg><span>Gearbox<b id="gearTag">Automatic</b></span><svg class="arrow"><use href="#next"/></svg></button>
+      <button id="btnShift" title="Gearbox (G)"><svg class="icon"><use href="#trans"/></svg><span>Gearbox<b id="gearTag">Automatic</b></span><svg class="arrow"><use href="#next"/></svg></button>
     </div>
     <button class="primary" id="drive" disabled>Drive<svg class="icon"><use href="#return"/></svg></button>
   </footer>
 </main>
 <div id="race">
-  <div id="timing" class="hud">
-    <div class="lapTop"><span id="lapLabel">Lap time</span><span id="sectorId">S1</span></div>
-    <div id="lapTime">0:00.000</div>
-    <div id="sectors"></div>
-    <div id="lapInfo">
-      <span class="lbl">Best</span> <span id="bestVal" class="val accent">—</span>
-      <span class="lbl">Last</span> <span id="lastVal" class="val">—</span>
+  <div id="wrongWay" hidden aria-hidden="true"><svg viewBox="0 0 48 48"><path d="M37 43V19a11 11 0 0 0-22 0v14M5 24l10 11 10-11"/></svg><b>Wrong way</b></div>
+  <div class="dock" id="dockTL">
+    <div id="timing" class="hud">
+      <div class="lapTop"><span id="lapLabel">Lap time</span><span id="sectorId">S1</span></div>
+      <div id="lapTime">0:00.000</div>
+      <div id="sectors"></div>
+      <div id="lapInfo">
+        <span class="lbl">Best</span> <span id="bestVal" class="val accent">—</span>
+        <span class="lbl">Last</span> <span id="lastVal" class="val">—</span>
+      </div>
+      <div id="nextLine"></div>
+      <div id="sectorNote"></div>
+      <div id="practiceTag">Practice · not ranked</div>
     </div>
-    <div id="sectorNote"></div>
-    <div id="cornerCue" hidden>
+    <div id="orderBox">
+      <aside id="raceTower" class="hud" hidden aria-label="Live race standings">
+        <div class="rtHead"><span id="rtPosBig">P1</span><span id="rtLap">Lap 1 / 3</span><button id="orderSwitch" type="button" aria-label="Change what the table shows" title="Gap to the next car, gap to the first, or the cars near you (F2)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h9M2 8h12M2 12h6"/></svg><span id="orderWords">To next</span></button><span id="rtAiTag" hidden></span></div>
+        <ol id="rtList"></ol>
+      </aside>
+      <aside id="relativeBox" class="hud" hidden aria-label="Cars around you on the road">
+        <ol id="relList"></ol>
+      </aside>
+    </div>
+  </div>
+  <div class="dock" id="dockTC">
+    <div id="virtualMirror" class="hud" hidden aria-hidden="true">
+      <span id="vmEdgeL" class="vmEdge left"></span>
+      <span class="vmLbl">Mirror</span>
+      <span id="vmEdgeR" class="vmEdge right"></span>
+    </div>
+    <div id="vscBanner" class="hud" hidden aria-live="polite">
+      <span class="vscTag" id="vscTag">Virtual safety car</span>
+      <span id="vscDelta" class="vscDelta">+0.00s</span>
+      <span id="vscLimit" class="vscLimit">140 KM/H</span>
+    </div>
+    <div id="comparison" class="hud">
+      <div id="deltaRow"><div id="delta"></div><span id="deltaTrend" aria-hidden="true"></span></div>
+      <div id="deltaBar"><span id="deltaBarFill"></span></div>
+      <div id="deltaMeta"><span id="deltaLabel"></span><span id="deltaPred"></span></div>
+    </div>
+    <div id="cornerCue" class="hud" hidden>
       <svg viewBox="0 0 36 36" aria-hidden="true"><path d="M7 31V19Q7 10 16 10H29M22 3l7 7-7 7"/></svg>
-      <div><b id="cueName"></b><span id="cueDistance"></span></div>
-      <div><b id="cueAction"></b><span id="cueSpeed"></span></div>
+      <div><b id="cueName"></b><span id="cueSpeed"></span></div>
+      <div><span id="cueDistance"></span><b id="cueAction"></b></div>
+    </div>
+    <div id="offTrack" hidden aria-hidden="true"></div>
+    <div id="hint" class="hud" hidden role="status"><p id="hintText"></p><button id="hintSkip" type="button">Skip</button></div>
+    <div id="pitHud" class="hud" hidden aria-live="polite">
+      <div class="pitHead"><span id="pitBadge">Pit lane</span><span id="pitLimit">80 km/h</span></div>
+      <div id="pitMsg">Your box</div>
+      <div id="pitAlign" hidden>
+        <span id="pitSteerCue">● In line</span>
+        <div id="pitDistTrack"><i id="pitDistMarker"></i><em class="pitBoxMark"></em></div>
+      </div>
+      <div id="pitBar" hidden><i id="pitBarFill"></i></div>
+    </div>
+    <div id="sectorBanner" class="hud" hidden aria-live="polite">
+      <span id="sbBadge" class="sbBadge">S1</span>
+      <div class="sbBody">
+        <div class="sbTop"><span id="sbStatus">Your best sector</span><span id="sbTrap"></span></div>
+        <div class="sbTimes"><b id="sbTime">0:00.000</b><span id="sbDelta"></span></div>
+      </div>
+    </div>
+    <div id="launchPill" class="hud" hidden aria-live="polite">
+      <span id="lpRt"></span><span id="lpSplit"></span>
+    </div>
+    <div id="raceRadio" class="hud" hidden aria-live="polite">
+      <span class="rrTag">Engineer</span>
+      <span class="rrWave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+      <span id="rrDir" class="rrDir" hidden aria-hidden="true"></span>
+      <span id="rrText"></span>
     </div>
   </div>
-  <div id="comparison" class="hud">
-    <div id="deltaRow"><div id="delta"></div><span id="deltaTrend" aria-hidden="true"></span></div>
-    <div id="deltaBar"><span id="deltaBarFill"></span></div>
-    <div id="deltaMeta"><span id="deltaLabel"></span><span id="deltaPred"></span></div>
-  </div>
-  <div id="quickBar" class="hud">
-    <button id="raceCam" aria-label="Cycle camera"><svg class="icon"><use href="#lens"/></svg></button>
-    <button id="restart" aria-label="Restart lap">Restart <kbd>R</kbd></button>
-    <button id="pause">Menu <kbd>Esc</kbd></button>
-  </div>
-  <div id="hud" class="hud">
-    <div id="assistFlags">
-      <span class="aflag" id="flagDrs">DRS</span><span class="aflag" id="flagErs" hidden>ERS</span><span class="aflag" id="flagFine">FINE</span><span class="aflag" id="flagTc">TC</span><span class="aflag" id="flagAbs">ABS</span><span class="aflag" id="flagStab">STAB</span><span class="aflag" id="flagLock">LOCK</span><span class="aflag" id="flagClip">CLIP</span>
-      <span id="damage"></span>
+  <div class="dock" id="dockTR">
+    <div id="quickBar" class="hud">
+      <button id="raceCam" aria-label="Change camera" title="Change camera (C)"><svg class="icon"><use href="#lens"/></svg></button>
+      <button id="restart" aria-label="Restart lap" title="Restart lap (R)"><svg class="icon"><use href="#again-icon"/></svg><kbd>R</kbd></button>
+      <button id="pause" aria-label="Menu" title="Menu (Esc)"><svg class="icon"><use href="#menu-icon"/></svg><kbd>Esc</kbd></button>
     </div>
-    <svg id="hudArcSvg" viewBox="0 0 194 28" aria-hidden="true">
-      <path class="arcTrack" d="M 10 24 A 118 118 0 0 1 184 24" pathLength="100"/>
-      <path id="hudArcFill" class="arcFill" d="M 10 24 A 118 118 0 0 1 184 24" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/>
-      <path class="arcWingTrack" d="M 4 21 A 126 126 0 0 1 28 11" pathLength="100"/>
-      <path id="hudArcTow" class="arcTow" d="M 4 21 A 126 126 0 0 1 28 11" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/>
-      <path class="arcWingTrack" d="M 166 11 A 126 126 0 0 1 190 21" pathLength="100"/>
-      <path id="hudArcDrs" class="arcDrs" d="M 166 11 A 126 126 0 0 1 190 21" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/>
-    </svg>
-    <div id="towBar" hidden aria-hidden="true"><span>TOW</span><i><b id="towFill"></b></i></div>
-    <div id="rpmBar"><span id="rpmLaunchZone" aria-hidden="true"></span><span id="rpmFill"><i class="z-green"></i><i class="z-amber"></i><i class="z-red"></i><i class="z-cyan"></i></span><span id="rpmTick"></span></div>
-    <div id="speedRow"><span id="gear"></span><span id="speed">0</span><span class="unit">km/h</span></div>
-    <div id="revRow"><span id="shiftMode"></span><span id="revs"></span></div>
-    <div class="pedal" aria-label="Brake"><i class="pTrack"><b id="braking"></b><em id="refBrake"></em></i></div>
-    <div class="pedal" aria-label="Throttle"><i class="pTrack"><b id="gas"></b><em id="refGas"></em></i></div>
+    <aside id="pitMfd" class="hud" hidden aria-label="Pit strategy">
+      <div class="pmHead"><span>Pit strategy</span><button id="pitMfdClose" type="button" aria-label="Close pit strategy">×</button></div>
+      <button id="pmBoxBtn" class="pmBoxBtn" type="button" aria-pressed="false">Stop this lap</button>
+      <div class="pmRow">
+        <span class="pmLbl">Next tyre</span>
+        <div class="pmPills" id="pmCompPills" role="group" aria-label="Next tyre">
+          <button type="button" data-comp="S" aria-pressed="false">S</button>
+          <button type="button" data-comp="M" aria-pressed="true">M</button>
+          <button type="button" data-comp="H" aria-pressed="false">H</button>
+        </div>
+      </div>
+      <div class="pmRow">
+        <span class="pmLbl">Front wing</span>
+        <div class="pmPills" id="pmWingPills" role="group" aria-label="Front wing repair">
+          <button type="button" data-wing="1" aria-pressed="true">No damage</button>
+          <button type="button" data-wing="0" aria-pressed="false">Skip</button>
+        </div>
+      </div>
+      <div class="pmRow">
+        <span class="pmLbl">Battery</span>
+        <div class="pmPills" id="pmPowerPills" role="group" aria-label="Battery">
+          <button type="button" data-power="HARVEST" aria-pressed="false" title="Charges and does not push">Save</button>
+          <button type="button" data-power="BALANCED" aria-pressed="true">Balanced</button>
+          <button type="button" data-power="OVERTAKE" aria-pressed="false" title="Pushes whenever you are on the throttle">Attack</button>
+        </div>
+      </div>
+      <div class="pmRow">
+        <span class="pmLbl">Limiter</span>
+        <div class="pmPills" id="pmLimPills" role="group" aria-label="Pit limiter">
+          <button type="button" data-lim="auto" aria-pressed="true">Automatic</button>
+          <button type="button" data-lim="manual" aria-pressed="false">By hand</button>
+        </div>
+      </div>
+      <div id="pmRejoin" class="pmRejoin"><span id="pmRejoinLoss">Practice</span><span id="pmRejoinPos">Your box is open</span></div>
+      <div class="pmRadioRow" id="pmRadioPills" role="group" aria-label="Ask the engineer">
+        <button type="button" data-topic="gap" title="Ask for the gaps (F3)">Gaps</button>
+        <button type="button" data-topic="pit" title="Ask when to stop">Pit stop</button>
+        <button type="button" data-topic="tires" title="Ask about the tyres">Tyres</button>
+        <button type="button" data-topic="box" title="Confirm a stop this lap">Stop now</button>
+      </div>
+    </aside>
   </div>
-  <canvas id="contactForces" class="hud" width="424" height="248" hidden aria-label="Tire force direction and utilization, surface temperatures and vertical loads"></canvas>
-  <div id="tireTemps" class="hud">
-    <span class="chassis">
-      <i class="mDmg mFw" id="mDmgFw"></i>
-      <i class="mDmg mEng" id="mDmgEng"></i>
-      <i class="mDmg mRw" id="mDmgRw"></i>
-    </span>
-    <span class="wheel fl"><i class="tRing"></i><i class="brkGlow"></i><b class="tNum"></b><i class="tCore"></i></span>
-    <span class="wheel fr"><i class="tRing"></i><i class="brkGlow"></i><b class="tNum"></b><i class="tCore"></i></span>
-    <span class="wheel rl"><i class="tRing"></i><i class="brkGlow"></i><b class="tNum"></b><i class="tCore"></i></span>
-    <span class="wheel rr"><i class="tRing"></i><i class="brkGlow"></i><b class="tNum"></b><i class="tCore"></i></span>
-    <span class="tComp dry" id="tireCompound">S</span>
+  <div class="dock" id="dockBL">
+    <div id="map" class="hud"><canvas id="minimap" width="440" height="440" aria-label="Circuit and current sector"></canvas></div>
+    <canvas id="contactForces" class="hud" width="424" height="248" hidden aria-label="Tyre force direction and use, surface temperatures and vertical loads"></canvas>
+    <div class="dockStack">
+      <div id="proxRadar" class="hud" hidden aria-hidden="true">
+        <canvas id="proxRadarCanvas" width="168" height="168"></canvas>
+      </div>
+    </div>
   </div>
-  <div id="damageDiagram" class="hud" hidden aria-label="Vehicle structural damage">
-    <svg viewBox="0 0 64 124" aria-hidden="true">
-      <rect id="dmgFwl" class="dmg-part" x="6" y="6" width="20" height="10" rx="2"/>
-      <rect id="dmgFwr" class="dmg-part" x="38" y="6" width="20" height="10" rx="2"/>
-      <polygon id="dmgNose" class="dmg-part" points="26,5 38,5 36,29 28,29"/>
-      <rect id="dmgWfl" class="dmg-part" x="7" y="21" width="10" height="19" rx="3"/>
-      <rect id="dmgWfr" class="dmg-part" x="47" y="21" width="10" height="19" rx="3"/>
-      <path id="dmgTub" class="dmg-part" d="M25,29 L39,29 L41,66 L23,66 Z"/>
-      <path id="dmgSpl" class="dmg-part" d="M12,42 L23,36 L23,67 L14,67 Z"/>
-      <path id="dmgSpr" class="dmg-part" d="M52,42 L41,36 L41,67 L50,67 Z"/>
-      <path id="dmgRql" class="dmg-part" d="M16,69 L24,69 L24,93 L18,93 Z"/>
-      <path id="dmgRqr" class="dmg-part" d="M48,69 L40,69 L40,93 L46,93 Z"/>
-      <rect id="dmgEng" class="dmg-part" x="25" y="68" width="14" height="25" rx="3"/>
-      <rect id="dmgWrl" class="dmg-part" x="5" y="72" width="10" height="22" rx="3"/>
-      <rect id="dmgWrr" class="dmg-part" x="49" y="72" width="10" height="22" rx="3"/>
-      <rect id="dmgRw" class="dmg-part" x="11" y="96" width="42" height="10" rx="2"/>
-      <rect id="dmgDiff" class="dmg-part" x="18" y="109" width="28" height="9" rx="2"/>
-    </svg>
-    <span class="dmg-lbl" id="dmgDiagramPct">0%</span>
+  <div class="dock" id="dockBR">
+    <div id="telemetryWrap" class="hud"><canvas id="telemetryCanvas" width="620" height="224" aria-label="Control inputs and acceleration"></canvas></div>
+    <div class="dockRow">
+      <div id="damageDiagram" class="hud" hidden aria-label="Damage to the car">
+        <svg viewBox="0 0 64 124" aria-hidden="true">
+          <rect id="dmgFwl" class="dmg-part" x="6" y="6" width="20" height="10" rx="2"/>
+          <rect id="dmgFwr" class="dmg-part" x="38" y="6" width="20" height="10" rx="2"/>
+          <polygon id="dmgNose" class="dmg-part" points="26,5 38,5 36,29 28,29"/>
+          <rect id="dmgWfl" class="dmg-part" x="7" y="21" width="10" height="19" rx="3"/>
+          <rect id="dmgWfr" class="dmg-part" x="47" y="21" width="10" height="19" rx="3"/>
+          <path id="dmgTub" class="dmg-part" d="M25,29 L39,29 L41,66 L23,66 Z"/>
+          <path id="dmgSpl" class="dmg-part" d="M12,42 L23,36 L23,67 L14,67 Z"/>
+          <path id="dmgSpr" class="dmg-part" d="M52,42 L41,36 L41,67 L50,67 Z"/>
+          <path id="dmgRql" class="dmg-part" d="M16,69 L24,69 L24,93 L18,93 Z"/>
+          <path id="dmgRqr" class="dmg-part" d="M48,69 L40,69 L40,93 L46,93 Z"/>
+          <rect id="dmgEng" class="dmg-part" x="25" y="68" width="14" height="25" rx="3"/>
+          <rect id="dmgWrl" class="dmg-part" x="5" y="72" width="10" height="22" rx="3"/>
+          <rect id="dmgWrr" class="dmg-part" x="49" y="72" width="10" height="22" rx="3"/>
+          <rect id="dmgRw" class="dmg-part" x="11" y="96" width="42" height="10" rx="2"/>
+          <rect id="dmgDiff" class="dmg-part" x="18" y="109" width="28" height="9" rx="2"/>
+        </svg>
+        <span class="dmg-lbl" id="dmgDiagramPct">0%</span>
+      </div>
+      <div id="hud" class="hud">
+        <div id="tireTemps">
+          <span class="chassis">
+            <i class="mDmg mFw" id="mDmgFw"></i>
+            <i class="mDmg mEng" id="mDmgEng"></i>
+            <i class="mDmg mRw" id="mDmgRw"></i>
+          </span>
+          <span class="wheel fl"><i class="tRing"></i><i class="brkGlow"></i><b class="tNum"></b><i class="tCore"></i></span>
+          <span class="wheel fr"><i class="tRing"></i><i class="brkGlow"></i><b class="tNum"></b><i class="tCore"></i></span>
+          <span class="wheel rl"><i class="tRing"></i><i class="brkGlow"></i><b class="tNum"></b><i class="tCore"></i></span>
+          <span class="wheel rr"><i class="tRing"></i><i class="brkGlow"></i><b class="tNum"></b><i class="tCore"></i></span>
+          <span class="tComp dry" id="tireCompound">S</span>
+        </div>
+        <svg id="hudArcSvg" viewBox="0 0 194 28" aria-hidden="true">
+          <path class="arcTrack" d="M 10 24 A 118 118 0 0 1 184 24" pathLength="100"/>
+          <path id="hudArcFill" class="arcFill" d="M 10 24 A 118 118 0 0 1 184 24" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/>
+          <path class="arcWingTrack" d="M 4 21 A 126 126 0 0 1 28 11" pathLength="100"/>
+          <path id="hudArcTow" class="arcTow" d="M 4 21 A 126 126 0 0 1 28 11" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/>
+          <path class="arcWingTrack" d="M 166 11 A 126 126 0 0 1 190 21" pathLength="100"/>
+          <path id="hudArcDrs" class="arcDrs" d="M 166 11 A 126 126 0 0 1 190 21" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/>
+        </svg>
+        <div id="rpmBar"><span id="rpmLaunchZone" aria-hidden="true"></span><span id="rpmFill"><i class="z-green"></i><i class="z-amber"></i><i class="z-red"></i><i class="z-cyan"></i></span><span id="rpmTick"></span></div>
+        <div id="speedRow"><span id="gear"></span><span id="speed">0</span><span class="unit">km/h</span></div>
+        <div id="gearLine">
+          <div id="revRow"><span id="shiftMode"></span><span id="revs"></span></div>
+          <div id="assistFlags">
+            <span class="aflag" id="flagDrs" title="The rear wing is open">Wing</span><span class="aflag" id="flagErs" hidden>Battery</span><span class="aflag" id="flagTc" title="Traction control is working">TC</span><span class="aflag" id="flagAbs" title="Anti-lock brakes are working">ABS</span><span class="aflag" id="flagStab" title="Stability help is working">Stability</span><span class="aflag" id="flagLock" title="A wheel is locked">Wheel locked</span><span class="aflag rare" id="flagFine" title="Fine steering">Fine</span><span class="aflag rare" id="flagClip" title="The wheel is at its strongest force">Full force</span>
+            <span id="damage"></span>
+          </div>
+        </div>
+        <div class="pedal"><span>Brake</span><i class="pTrack"><b id="braking"></b><em id="refBrake"></em></i></div>
+        <div class="pedal"><span>Gas</span><i class="pTrack"><b id="gas"></b><em id="refGas"></em></i></div>
+        <div id="towBar" hidden aria-hidden="true"><span>Tow</span><i><b id="towFill"></b></i></div>
+        <div id="hudSlots"><span id="slotWear" hidden></span><span id="slotLimits" hidden></span></div>
+      </div>
+    </div>
   </div>
-  <div id="map" class="hud"><canvas id="minimap" width="440" height="440" aria-label="Circuit and current sector"></canvas></div>
-  <div id="telemetryWrap" class="hud"><canvas id="telemetryCanvas" width="620" height="224" aria-label="Control inputs and acceleration"></canvas></div>
-  <div id="touch"><button data-key="KeyA" aria-label="Left">◀</button><button data-key="KeyD" aria-label="Right">▶</button>
-    <button data-key="KeyQ" aria-label="Downshift">−</button><button data-key="KeyE" aria-label="Upshift">+</button>
-    <button data-key="KeyS">Brake</button><button data-key="KeyW">Gas</button></div>
+  <div id="touchPad"></div>
   <div id="startGantryWrap">
     <div id="startGantry" class="hud" hidden aria-hidden="true">
       <div class="gantryPod"><i></i><i></i></div>
@@ -565,94 +505,16 @@
     </div>
     <div id="countdown" style="display:none"></div>
   </div>
-  <div id="sectorBanner" class="hud" hidden aria-live="polite">
-    <span id="sbBadge" class="sbBadge">S1</span>
-    <div class="sbBody">
-      <div class="sbTop"><span id="sbStatus">PERSONAL BEST</span><span id="sbTrap"></span></div>
-      <div class="sbTimes"><b id="sbTime">0:00.000</b><span id="sbDelta"></span></div>
-    </div>
-  </div>
-  <aside id="raceTower" class="hud" hidden aria-label="Live race standings">
-    <div class="rtHead"><span id="rtPosBig">P1</span><span id="rtLap">LAP 1 / 3</span><button id="rtGapMode" type="button" title="Toggle Interval / Leader gap">INT</button><span id="rtAiTag" hidden></span></div>
-    <ol id="rtList"></ol>
-  </aside>
-  <div id="proxRadar" class="hud" hidden aria-hidden="true">
-    <canvas id="proxRadarCanvas" width="168" height="168"></canvas>
-  </div>
   <div id="flankAlerts" class="hud" aria-hidden="true">
     <span id="flankLeft" class="flankChevron left">◀</span>
     <span id="flankRight" class="flankChevron right">▶</span>
     <span id="flankRear" class="flankChevron rear">▼</span>
   </div>
-  <div id="raceRadio" class="hud" hidden aria-live="polite">
-    <span class="rrTag">ENG</span>
-    <span class="rrWave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
-    <span id="rrDir" class="rrDir" hidden aria-hidden="true"></span>
-    <span id="rrText"></span>
-  </div>
-  <div id="pitHud" class="hud" hidden aria-live="polite">
-    <div class="pitHead"><span id="pitBadge">PIT LANE</span><span id="pitLimit">80 KM/H</span></div>
-    <div id="pitMsg">BOX #27 · APEX</div>
-    <div id="pitAlign" hidden>
-      <span id="pitSteerCue">● ALIGNED</span>
-      <div id="pitDistTrack"><i id="pitDistMarker"></i><em class="pitBoxMark"></em></div>
-    </div>
-    <div id="pitBar" hidden><i id="pitBarFill"></i></div>
-  </div>
-  <div id="launchPill" class="hud" hidden aria-live="polite">
-    <span id="lpRt"></span><span id="lpSplit"></span>
-  </div>
-  <div id="virtualMirror" class="hud" hidden aria-hidden="true">
-    <span id="vmEdgeL" class="vmEdge left"></span>
-    <span class="vmLbl">MIRROR</span>
-    <span id="vmEdgeR" class="vmEdge right"></span>
-  </div>
-  <div id="vscBanner" class="hud" hidden aria-live="polite">
-    <span class="vscTag" id="vscTag">VIRTUAL SAFETY CAR</span>
-    <span id="vscDelta" class="vscDelta">+0.00s</span>
-    <span id="vscLimit" class="vscLimit">140 KM/H</span>
-  </div>
-  <aside id="relativeBox" class="hud" hidden aria-label="Live track relative">
-    <div class="relHead"><span>RELATIVE</span><span class="relHint">F2</span></div>
-    <ol id="relList"></ol>
-  </aside>
-  <aside id="pitMfd" class="hud" hidden aria-label="Pit strategy and radio MFD">
-    <div class="pmHead"><span>PIT STRATEGY · MFD</span><button id="pitMfdClose" type="button" aria-label="Close pit strategy">×</button></div>
-    <button id="pmBoxBtn" class="pmBoxBtn" type="button" aria-pressed="false">BOX THIS LAP</button>
-    <div class="pmRow">
-      <span class="pmLbl">Next Tyre</span>
-      <div class="pmPills" id="pmCompPills" role="group" aria-label="Next compound">
-        <button type="button" data-comp="S" aria-pressed="false">S</button>
-        <button type="button" data-comp="M" aria-pressed="true">M</button>
-        <button type="button" data-comp="H" aria-pressed="false">H</button>
-      </div>
-    </div>
-    <div class="pmRow">
-      <span class="pmLbl">Front Wing</span>
-      <div class="pmPills" id="pmWingPills" role="group" aria-label="Front wing repair">
-        <button type="button" data-wing="1" aria-pressed="true">AUTO (OK)</button>
-        <button type="button" data-wing="0" aria-pressed="false">SKIP</button>
-      </div>
-    </div>
-    <div class="pmRow">
-      <span class="pmLbl">Limiter</span>
-      <div class="pmPills" id="pmLimPills" role="group" aria-label="Pit limiter mode">
-        <button type="button" data-lim="auto" aria-pressed="true">AUTO</button>
-        <button type="button" data-lim="manual" aria-pressed="false">PRO MANUAL</button>
-      </div>
-    </div>
-    <div id="pmRejoin" class="pmRejoin"><span id="pmRejoinLoss">LOSS —</span><span id="pmRejoinPos">REJOIN —</span></div>
-    <div class="pmRadioRow" id="pmRadioPills" role="group" aria-label="Quick radio engineer queries">
-      <button type="button" data-topic="gap" title="Ask gaps (F3)">GAP</button>
-      <button type="button" data-topic="pit" title="Ask pit window">PIT</button>
-      <button type="button" data-topic="tires" title="Ask tire status">TIRES</button>
-      <button type="button" data-topic="box" title="Confirm box this lap">BOX</button>
-    </div>
-  </aside>
+  <div id="howDrive" hidden></div>
 </div>
 <dialog id="turnsDialog" class="panel" aria-labelledby="turnHeading">
-  <div class="panelTitle"><h2 id="turnHeading">Corner practice</h2>
-    <button id="dismissTurns" aria-label="Close corner practice">×</button>
+  <div class="panelTitle"><h2 id="turnHeading">Practise a turn</h2>
+    <button id="dismissTurns" aria-label="Close">×</button>
   </div>
   <div id="turnBody">
     <div id="turnAtlas">
@@ -692,7 +554,7 @@
   <progress id="replayProgress" max="1" value="0"></progress>
   <button id="cancelReplay">Cancel</button>
 </dialog>
-<div id="tvCamPill" hidden aria-live="polite"><i class="tvLiveDot"></i><span id="tvCamText">TRACKSIDE</span></div>
+<div id="tvCamPill" hidden aria-live="polite"><i class="tvLiveDot"></i><span id="tvCamText">Trackside</span></div>
 <section id="review" aria-label="Lap replay" hidden>
   <div id="reviewLabel">
     <span><i></i>Replay</span><b id="replayName"></b>
@@ -711,10 +573,10 @@
       <button id="stepFwd" class="stepBtn" aria-label="Next frame" title="Step forward 1 frame (.)">›</button>
       <span id="playhead"></span><span id="duration"></span>
       <span class="spacer"></span>
-      <button id="reviewGhost" aria-pressed="false" hidden title="Toggle PB / Rival ghost car (G)">Ghost</button>
-      <button id="reviewTelemetry" aria-pressed="false" title="Toggle telemetry (T)">Telem</button>
+      <button id="reviewGhost" aria-pressed="false" hidden title="Show the other ghost (G)">Ghost</button>
+      <button id="reviewTelemetry" aria-pressed="false" title="Toggle telemetry (T)">Traces</button>
       <button id="reviewFocus" hidden title="Cycle focus car (Tab)">Auto Cam</button>
-      <button id="reviewDirector" aria-pressed="true" title="Toggle F1TV Director onboard inserts vs Trackside only">Director</button>
+      <button id="reviewDirector" aria-pressed="true" title="Switch between trackside and onboard cameras">Director</button>
       <select id="reviewRate" aria-label="Playback speed">
         <option value=".25">¼×</option><option value=".5">½×</option><option value="1" selected>1×</option><option value="2">2×</option>
       </select>
@@ -730,6 +592,7 @@
 <section id="studio" aria-label="Replay photo mode" hidden>
   <div class="photoTop">
     <button id="backToReplay"><svg class="icon"><use href="#next"/></svg>Replay</button>
+    <label id="captionWrap"><input type="checkbox" id="photoCaption" checked>Caption</label>
     <button id="hideStudio" title="Hide controls (H). Tap the scene to restore.">Hide controls</button>
     <button id="savePhoto"><svg class="icon"><use href="#lens"/></svg>Save PNG</button>
   </div>
@@ -749,26 +612,57 @@
   <span title="95th percentile of recent frame intervals">P95 <b id="slowFrame">—</b></span>
   <b id="pixelCount"></b>
 </aside>
-<div id="status" role="status"><span class="info" id="statusText">Loading circuit…</span></div>
+<div id="status" role="status"><span class="info" id="statusText">Loading circuit…</span><button id="tryAgain" type="button" class="primary" hidden>Try again</button></div>
 <dialog id="menu" class="panel" aria-labelledby="verdict">
-  <div class="sessionContext" id="pauseContext"></div>
-  <h2 id="verdict">Paused</h2>
-  <div id="sessionClock"><span></span><time></time></div>
-  <div id="result"></div>
-  <div id="claimPrompt" class="claimBox" hidden>
-    <span id="claimPromptMsg">Add your name to post this lap.</span>
-    <div class="claimRow">
-      <input type="text" id="claimNameInput" placeholder="Driver name" maxlength="24" autocomplete="off" aria-label="Driver name to claim standings">
-      <button id="claimNameBtn" class="primary" type="button">Post</button>
+  <div id="resultTop">
+    <div class="sessionContext" id="pauseContext"></div>
+    <h2 id="verdict">Paused</h2>
+    <div id="resultHead" hidden>
+      <div id="resultLap"><strong id="resultTime"></strong><b id="resultDiff"></b></div>
+      <div id="standing" hidden><b id="standingPlace"></b><span id="standingGap"></span><button id="raceNext" type="button" hidden></button></div>
+    </div>
+    <p id="response" role="status"></p>
+    <div id="driverNotes" hidden></div>
+    <div id="sessionClock"><span></span><time></time></div>
+    <div id="claimPrompt" class="claimBox" hidden>
+      <span id="claimPromptMsg">Enter a driver name to post this lap.</span>
+      <div class="claimRow">
+        <input type="text" id="claimNameInput" placeholder="Driver name" maxlength="24" autocomplete="off" aria-label="Driver name for the standings">
+        <button id="claimNameBtn" class="primary" type="button">Post</button>
+      </div>
+      <small id="claimHint" role="status"></small>
+    </div>
+    <div id="medalBar" hidden></div>
+    <div id="advice" hidden>
+      <svg id="adviceMap" viewBox="0 0 120 120" aria-hidden="true"></svg>
+      <div><p id="adviceText"></p><small id="adviceTip"></small>
+        <div id="adviceButtons"><button id="practiseTurn" type="button" hidden></button><button id="watchTurnBtn" type="button" hidden></button></div></div>
+    </div>
+    <div id="news" hidden></div>
+    <div id="pauseQuick">
+      <label for="quickVolume">Volume</label><input type="range" id="quickVolume" min="0" max="100" step="5"><output id="quickVolumeVal"></output>
+      <label for="quickHud">Display size</label><input type="range" id="quickHud" min="80" max="200" step="5"><output id="quickHudVal"></output>
     </div>
   </div>
-  <div class="actions">
-    <button id="launchRaceBtn" class="primary" hidden>Launch Race Grid</button>
-    <button id="resume" class="primary">Resume</button><button id="again">Restart lap</button>
-    <button id="advanceTurn" hidden>Next turn</button><button id="openTurns" hidden>Practice turns</button>
-      <button id="returnGrid">Leave track</button><button id="watchLast" hidden>Watch lap</button><button id="watchRaceReplay" hidden>Race Replay</button><button id="export">Export CSV</button>
+  <div id="resultMore">
+    <button id="moreToggle" type="button" aria-expanded="true" aria-controls="result">Lap details</button>
+    <div id="result"></div>
+    <button id="export" type="button">Save lap as CSV</button>
   </div>
-  <p id="response" role="status"></p>
+  <div class="actions">
+    <button id="launchRaceBtn" class="primary" hidden>Start the race</button>
+    <button id="resume" autofocus class="primary">Resume <kbd>Esc</kbd></button><button id="again">Restart lap</button>
+    <button id="advanceTurn" hidden>Next turn</button><button id="openTurns" hidden>Practise a turn</button>
+    <button id="watchLast" hidden>Watch lap</button><button id="watchRaceReplay" hidden>Watch the race</button>
+    <button id="shareLap" type="button" hidden>Challenge a friend</button>
+    <button id="menuSetup" type="button">Setup</button><button id="menuKeys" type="button">Keys and rules</button>
+    <button id="returnGrid">Leave track</button>
+  </div>
+</dialog>
+<dialog id="fault" class="panel" aria-labelledby="faultTitle">
+  <h2 id="faultTitle">The game had to stop</h2>
+  <p>Something went wrong and this run is lost. Your best times are safe.</p>
+  <div class="actions"><button id="faultRestart" class="primary" type="button" autofocus>Restart</button><button id="faultMenu" type="button">Menu</button><button id="faultReload" type="button">Load the page again</button></div>
 </dialog>
 <dialog id="circuits" class="panel" aria-labelledby="circuitTitle">
   <div class="panelTitle"><h2 id="circuitTitle">Circuits</h2><button id="closeCircuits" aria-label="Close circuits">✕</button></div>
@@ -784,217 +678,193 @@
   </button>
 </template>
 <dialog id="config" class="panel" aria-label="Setup">
-  <div class="panelTitle"><h2>Driver setup</h2><button id="dismiss" aria-label="Close setup">×</button></div>
+  <div class="panelTitle"><h2>Setup</h2>
+    <label id="setupSearchWrap"><input type="search" id="setupSearch" placeholder="Find a setting" aria-label="Find a setting" autocomplete="off"></label>
+    <button id="dismiss" aria-label="Close setup">×</button></div>
   <div id="settingsTabs" role="tablist" aria-label="Setup category">
-    <button id="displayTab" role="tab" aria-controls="displayPanel" aria-selected="true" tabindex="0">Display</button>
+    <button id="displayTab" role="tab" aria-controls="displayPanel" aria-selected="true" tabindex="0" autofocus>Display</button>
     <button id="assistsTab" role="tab" aria-controls="assistsPanel" aria-selected="false" tabindex="-1">Driving</button>
     <button id="soundTab" role="tab" aria-controls="soundPanel" aria-selected="false" tabindex="-1">Sound</button>
-    <button id="rigTab" role="tab" aria-controls="rigPanel" aria-selected="false" tabindex="-1">Controller &amp; wheel</button>
+    <button id="rigTab" role="tab" aria-controls="rigPanel" aria-selected="false" tabindex="-1">Controls</button>
     <button id="feedbackTab" role="tab" aria-controls="feedbackPanel" aria-selected="false" tabindex="-1">Feedback</button>
   </div>
   <div id="setupBody">
     <section id="displayPanel" role="tabpanel" aria-labelledby="displayTab">
-      <h3>Camera &amp; graphics</h3>
-      <div class="row"><label for="resolution">Render scale</label><input id="resolution" type="range" min="50" max="150" step="10" value="100"><output id="scaleText">100%</output></div>
-      <div class="row" title="Adapts 3D detail under load while keeping HUD sharp"><label for="frameTarget">Frame target</label>
-        <select id="frameTarget"><option value="0">Fixed scale</option><option value="60" selected>60 fps</option><option value="90">90 fps</option><option value="120">120 fps</option><option value="144">144 fps</option><option value="165">165 fps</option></select>
-        <span id="frameHint" class="sub"></span>
+      <div id="graphicsLevel" class="choice" role="group" aria-label="Graphics quality">
+        <button type="button" data-quality="auto">Automatic<small>Keeps 60 pictures a second</small></button>
+        <button type="button" data-quality="low">Low<small>For older computers</small></button>
+        <button type="button" data-quality="medium">Medium<small>Sharper picture</small></button>
+        <button type="button" data-quality="high">High<small>Full resolution</small></button>
       </div>
-      <div class="row" title="Show live FPS, GPU frame time, and resolution"><label for="engineStats">Performance</label><input type="checkbox" id="engineStats"><span class="sub"><kbd>F</kbd></span></div>
-      <div class="row"><label for="cockpitFov">Vertical FOV</label><input type="range" id="cockpitFov" min="34" max="85" step="1" value="62"><output id="fovText">62°</output></div>
-      <div class="row fovCalcRow" title="Compute mathematically exact vertical FOV from screen diagonal and eye distance">
-        <label for="fovDiagIn">True FOV</label>
-        <input id="fovDiagIn" type="number" min="13" max="85" step="0.5" value="27" aria-label="Screen diagonal inches"><span class="fovUnit">in</span>
-        <input id="fovDistCm" type="number" min="30" max="250" step="1" value="65" aria-label="Eye distance cm"><span class="fovUnit">cm</span>
-        <output id="fovCalcOut">34°</output>
-        <button id="fovCalcBtn" type="button">Apply</button>
-      </div>
-      <div class="row" title="Cockpit &amp; Helmet Halo center-pillar visibility"><label for="haloMode">Cockpit halo</label>
-        <select id="haloMode">
-          <option value="hidden" selected>Hidden (Clear)</option>
-          <option value="ghosted">Ghosted (35%)</option>
-          <option value="solid">Solid FIA</option>
-        </select>
-        <span class="sub"><kbd>H</kbd></span>
-      </div>
-      <div class="row" title="Live seat height adjustment (Alt+↑/↓)"><label for="seatY">Seat height</label><input id="seatY" type="range" min="-55" max="65" step="5" value="0"><output id="seatYVal">0 mm</output></div>
-      <div class="row" title="Live seat fore/aft adjustment (Alt+←/→)"><label for="seatZ">Seat fore/aft</label><input id="seatZ" type="range" min="-95" max="95" step="5" value="0"><output id="seatZVal">0 mm</output></div>
-      <div class="row" title="Live seat view pitch adjustment (Alt+[/])"><label for="seatPitch">Seat pitch</label><input id="seatPitch" type="range" min="-5.7" max="5.7" step="0.5" value="0"><output id="seatPitchVal">0.0°</output><button id="resetSeatErgo" type="button">Reset</button></div>
-      <div class="row" title="Stabilizes the horizon over kerbs, bumps, and brake dive"><label for="horizonLock">Horizon lock</label><input type="range" id="horizonLock" min="0" max="100" step="5" value="65"><output id="horizonText">65%</output></div>
-      <div class="row" title="Suspension shocks, shift kick, and look-to-apex"><label for="headMotion">Head motion</label><input type="range" id="headMotion" min="0" max="100" step="5" value="65"><output id="headMotionText">65%</output></div>
-      <div class="row" title="Show steering wheel and driver hands in cockpit view"><label for="virtualWheel">Virtual wheel</label><input type="checkbox" id="virtualWheel" checked></div>
-      <div class="row" title="Lock field of view and reduce cockpit head motion"><label for="cameraLock">Stable view</label><input type="checkbox" id="cameraLock"></div>
-      <div class="row" title="HDR bloom, contact shadows, and lens effects"><label for="postFx">Post effects</label><input type="checkbox" id="postFx" checked></div>
-      <h3>HUD</h3>
-      <div class="row" title="Cycle HUD layout: Full, Diegetic (Cockpit OLED focus), or Broadcast TV"><label for="hudMode">HUD layout</label>
-        <select id="hudMode">
-          <option value="full" selected>Full</option>
-          <option value="diegetic">Diegetic (Cockpit)</option>
-          <option value="broadcast">Broadcast (TV)</option>
-        </select>
-        <span class="sub"><kbd>U</kbd></span>
-      </div>
-      <div class="row" title="Sleek top-center rear-view mirror strip"><label for="virtualMirrorToggle">Virtual mirror</label><input type="checkbox" id="virtualMirrorToggle"><span class="sub"><kbd>V</kbd></span></div>
-      <div class="row" title="Tire force vector map, pedal traces, and G-meter"><label for="showTelemetry">Telemetry</label><input type="checkbox" id="showTelemetry"><span class="sub"><kbd>T</kbd></span></div>
-      <div class="row" id="cueSetting" hidden title="Practice distance, target speed, and braking cues"><label for="turnCues">Turn cues</label><input type="checkbox" id="turnCues" checked><span class="sub">Practice</span></div>
-      <div class="row" title="Reference line colored by braking zone"><label for="drivingLine">Ghost line</label><input type="checkbox" id="drivingLine"><span class="sub"><kbd>Shift+V</kbd></span></div>
-      <div class="row" title="Show reference ghost car and pedal comparison ticks"><label for="showGhost">Ghost car</label><input type="checkbox" id="showGhost" checked></div>
+      <div class="row"><label for="hudSize">Display size<small>Lap time, speed and map while driving</small></label><input type="range" id="hudSize" min="80" max="200" step="5" value="100"><output id="hudSizeVal" for="hudSize">100%</output></div>
+      <div class="row"><label for="hudWidth">Display width<small>Where the corners are on a very wide screen</small></label><select id="hudWidth"><option value="centre">Centre 16:9</option><option value="wide">21:9</option><option value="full">Full screen</option></select></div>
+      <div class="row"><label for="cockpitFov">Field of view<small>How much you see from the cockpit</small></label><input type="range" id="cockpitFov" min="34" max="85" step="1" value="62"><output id="fovText">62°</output></div>
       <div class="row"><label for="units">Units</label><select id="units"><option value="km/h">km/h</option><option value="mph">mph</option></select><span class="sub" id="conditionNote"></span></div>
+      <div class="row"><label for="injuries">Serious injuries<small>After a very hard crash</small></label><select id="injuries"><option value="shown">Shown</option><option value="hidden">Not shown</option></select></div>
+      <details class="moreRows" data-tab="display"><summary>More</summary>
+        <h3>Picture</h3>
+        <div class="row"><label for="resolution">Resolution<small>Lower is faster</small></label><input id="resolution" type="range" min="50" max="150" step="10" value="100"><output id="scaleText">100%</output></div>
+        <div class="row"><label for="frameTarget">Keep up this speed<small>Lowers the resolution when the computer cannot follow</small></label>
+          <select id="frameTarget"><option value="0">Off</option><option value="60" selected>60 fps</option><option value="90">90 fps</option><option value="120">120 fps</option><option value="144">144 fps</option><option value="165">165 fps</option></select>
+          <span id="frameHint" class="sub"></span></div>
+        <div class="row"><label for="postFx">Picture effects<small>Glow, contact shadows and lens effects</small></label><input type="checkbox" id="postFx" checked></div>
+        <div class="row"><label for="engineStats">Show speed of the game<small>Pictures a second and graphics time</small></label><input type="checkbox" id="engineStats"></div>
+        <h3>While driving</h3>
+        <div class="row"><label for="hudMode">Layout <kbd>U</kbd><small>Full, only the wheel in the cockpit, or like television</small></label>
+          <select id="hudMode"><option value="full" selected>Full</option><option value="diegetic">Cockpit wheel only</option><option value="broadcast">Television</option></select></div>
+        <div class="row"><label for="virtualMirrorToggle">Mirror at the top <kbd>V</kbd></label><input type="checkbox" id="virtualMirrorToggle"></div>
+        <div class="row"><label for="showTelemetry">Pedal and tyre traces <kbd>T</kbd></label><input type="checkbox" id="showTelemetry"></div>
+        <h3>Cockpit</h3>
+        <div class="row"><label for="haloMode">Halo in front of you <kbd>H</kbd></label>
+          <select id="haloMode"><option value="hidden" selected>Hidden</option><option value="ghosted">See-through</option><option value="solid">Solid</option></select></div>
+        <div class="row"><label for="virtualWheel">Steering wheel and hands<small>Hide them if a real wheel is in front of you</small></label><input type="checkbox" id="virtualWheel" checked></div>
+        <div class="row"><label for="horizonLock">Steady horizon<small>Less tilt over kerbs and bumps</small></label><input type="range" id="horizonLock" min="0" max="100" step="5" value="65"><output id="horizonText">65%</output></div>
+        <div class="row"><label for="headMotion">Head movement</label><input type="range" id="headMotion" min="0" max="100" step="5" value="65"><output id="headMotionText">65%</output></div>
+        <div class="row"><label for="cameraLock">Calm camera<small>Fixed field of view, little movement</small></label><input type="checkbox" id="cameraLock"></div>
+        <div class="row"><label for="seatY">Seat height <kbd>Alt+↑↓</kbd></label><input id="seatY" type="range" min="-55" max="65" step="5" value="0"><output id="seatYVal">0 mm</output></div>
+        <div class="row"><label for="seatZ">Seat forward or back <kbd>Alt+←→</kbd></label><input id="seatZ" type="range" min="-95" max="95" step="5" value="0"><output id="seatZVal">0 mm</output></div>
+        <div class="row"><label for="seatPitch">Look up or down <kbd>Alt+[ ]</kbd></label><input id="seatPitch" type="range" min="-5.7" max="5.7" step="0.5" value="0"><output id="seatPitchVal">0.0°</output><button id="resetSeatErgo" type="button">Reset</button></div>
+        <div class="row fovCalcRow"><label for="fovDiagIn">True field of view<small>From your screen size and distance</small></label>
+          <input id="fovDiagIn" type="number" min="13" max="85" step="0.5" value="27" aria-label="Screen diagonal in inches"><span class="fovUnit">in</span>
+          <input id="fovDistCm" type="number" min="30" max="250" step="1" value="65" aria-label="Distance to the screen in centimetres"><span class="fovUnit">cm</span>
+          <output id="fovCalcOut">34°</output><button id="fovCalcBtn" type="button">Use</button></div>
+      </details>
     </section>
     <section id="assistsPanel" role="tabpanel" aria-labelledby="assistsTab" hidden>
-      <h3>Keyboard</h3>
-      <div class="row" title="Ignore gamepads and pause wheel force feedback"><label class="chk"><input type="checkbox" id="keyboardOnly">Keyboard only</label></div>
-      <div class="row"><label for="keyResponse">Turn speed</label>
-        <input id="keyResponse" type="range" min="60" max="150" step="5" value="100"><output id="keyResponseVal" for="keyResponse">100%</output></div>
-      <p class="sub" id="fineHint">Hold <kbd>Shift</kbd> for fine steering &amp; half pedals.</p>
-      <h3>Driver aids</h3>
-      <div class="row"><label class="chk"><input type="checkbox" id="kbAssist" checked>Keyboard assists</label></div>
-      <div class="assist-grid">
-        <label class="chk"><input type="checkbox" id="kbSpeedSteer" checked> <span>Speed-Sensitive Lock</span></label>
-        <label class="chk"><input type="checkbox" id="kbStability" checked> <span>Stability</span></label>
-        <label class="chk"><input type="checkbox" id="kbTraction" checked> <span>Traction (TC)</span></label>
-        <label class="chk"><input type="checkbox" id="kbAbs" checked> <span>Anti-Lock (ABS)</span></label>
+      <div id="assistLevel" class="choice" role="group" aria-label="Driving help">
+        <button type="button" data-level="easy">Easy<small>All help, automatic gears</small></button>
+        <button type="button" data-level="normal">Normal<small>Help on, your own gears if you like</small></button>
+        <button type="button" data-level="pro">Pro<small>No help, manual gears</small></button>
       </div>
-      <h3>Controller aids <span class="sub">Optional gamepad traction, ABS &amp; stability assist</span></h3>
-      <div class="assist-grid">
-        <label class="chk"><input type="checkbox" id="padTraction"> <span>Controller TC</span></label>
-        <label class="chk"><input type="checkbox" id="padAbs"> <span>Controller ABS</span></label>
-        <label class="chk"><input type="checkbox" id="padStability"> <span>Controller Stability</span></label>
-      </div>
-      <div class="row"><label>Gearbox</label>
-        <label class="chk" style="width:auto"><input type="checkbox" id="autoGear" checked>
-        <span>Automatic</span></label><span class="sub"><kbd>G</kbd> · <kbd>Q</kbd>/<kbd>E</kbd></span></div>
-      <details class="keyRef">
-        <summary>Controls reference</summary>
-        <div id="keys" class="keyGrid">
-          <span><kbd>W</kbd>/<kbd>↑</kbd> Throttle</span>
-          <span><kbd>S</kbd>/<kbd>↓</kbd> Brake</span>
-          <span><kbd>A</kbd><kbd>D</kbd>/<kbd>←</kbd><kbd>→</kbd> Steer</span>
-          <span><kbd>Shift</kbd> Fine / launch RPM</span>
-          <span><kbd>Q</kbd>/<kbd>E</kbd> Shift</span>
-          <span><kbd>G</kbd> Gearbox</span>
-          <span><kbd>Space</kbd> Handbrake</span>
-          <span><kbd>K</kbd> Pit limiter</span>
-          <span><kbd>P</kbd> Pit MFD · Photo</span>
-          <span><kbd>X</kbd> ERS mode (Race) / CSV</span>
-          <span><kbd>N</kbd> Wheel MFD page</span>
-          <span><kbd>O</kbd> Visor tear-off</span>
-          <span><kbd>C</kbd>/<kbd>1–7</kbd> Camera (+Helmet)</span>
-          <span><kbd>H</kbd> Halo mode / Replay HUD</span>
-          <span><kbd>U</kbd> HUD layout</span>
-          <span><kbd>V</kbd> Virtual mirror (<kbd>Shift+V</kbd> Line)</span>
-          <span><kbd>F2</kbd> Relative box</span>
-          <span><kbd>F3</kbd> Race Engineer query</span>
-          <span><kbd>Tab</kbd> Focus car (TV/Replay)</span>
-          <span><kbd>Alt+↑↓←→</kbd>/<kbd>[]</kbd> Seat ergo</span>
-          <span><kbd>[</kbd>/<kbd>]</kbd>/<kbd>B</kbd> Glance L/R/Back</span>
-          <span><kbd>L</kbd> Lighting</span>
-          <span><kbd>M</kbd> Mute</span>
-          <span><kbd>T</kbd> Telemetry</span>
-          <span><kbd>F</kbd> Performance</span>
-          <span><kbd>R</kbd> Restart</span>
-          <span><kbd>Esc</kbd> Menu</span>
-          <span id="padLegend" class="padSpan"><strong>Controller:</strong> L-Stick Steer · R-Stick Glance · RT/LT Pedals · LB/RB Shift · Y/△ Cam · X/□ Pit · B/○ Gearbox</span>
+      <div class="row"><label for="autoGear">Automatic gears <kbd>G</kbd><small>Off: you change the gears</small></label><input type="checkbox" id="autoGear" checked></div>
+      <div class="row"><label for="lineMode">Racing line <kbd>Shift+V</kbd><small>Yellow: lift. Red: brake.</small></label><select id="lineMode"><option value="off">Off</option><option value="zones">Braking zones</option><option value="full">Full</option></select><input type="checkbox" id="drivingLine" hidden></div>
+      <div class="row" id="cueSetting" hidden><label for="turnCues">Turn signs<small>Next turn, distance and speed</small></label><input type="checkbox" id="turnCues" checked></div>
+      <div class="row"><label for="ghostChoice">Ghost to race<small>The lap you drive against</small></label><select id="ghostChoice"><option value="next">Next rival</option><option value="best">My best</option><option value="first">First place</option><option value="off">Off</option></select><input type="checkbox" id="showGhost" checked hidden></div>
+      <div class="row"><label>Driving hints<small>The tips of your first laps</small></label><button id="hintsAgain" type="button">Show again</button></div>
+      <details class="moreRows" data-tab="driving"><summary>More</summary>
+        <h3>Keyboard</h3>
+        <div class="row"><label for="keyResponse">Steering speed<small>How fast the wheel follows the keys</small></label><input id="keyResponse" type="range" min="60" max="150" step="5" value="100"><output id="keyResponseVal" for="keyResponse">100%</output></div>
+        <p class="sub" id="fineHint">Hold <kbd>Shift</kbd> for fine steering and half pedals.</p>
+        <div class="row"><label for="keyboardOnly">Keyboard only<small>Ignore controllers and wheels</small></label><input type="checkbox" id="keyboardOnly"></div>
+        <div class="row"><label for="kbAssist">Help for the keyboard</label><input type="checkbox" id="kbAssist" checked></div>
+        <div class="assist-grid">
+          <label class="chk"><input type="checkbox" id="kbSpeedSteer" checked> <span>Calm steering at speed</span></label>
+          <label class="chk"><input type="checkbox" id="kbStability" checked> <span>Stability help</span></label>
+          <label class="chk"><input type="checkbox" id="kbTraction" checked> <span>Traction control</span></label>
+          <label class="chk"><input type="checkbox" id="kbAbs" checked> <span>Anti-lock brakes</span></label>
+        </div>
+        <h3>Controller</h3>
+        <div class="assist-grid">
+          <label class="chk"><input type="checkbox" id="padTraction" checked> <span>Traction control</span></label>
+          <label class="chk"><input type="checkbox" id="padAbs" checked> <span>Anti-lock brakes</span></label>
+          <label class="chk"><input type="checkbox" id="padStability" checked> <span>Stability help</span></label>
         </div>
       </details>
     </section>
     <section id="soundPanel" role="tabpanel" aria-labelledby="soundTab" hidden>
-      <div id="soundStage">
-        <div><h3>Apex AR-01</h3><span id="demoLabel">Audio preview</span></div>
-        <button id="testSound" aria-pressed="false">Preview</button>
-        <div id="demoBar"><div></div></div>
-      </div>
-      <div class="row"><label class="chk"><input type="checkbox" id="soundOn" checked>Sound</label>
-        <span class="sub"><kbd>M</kbd></span></div>
-      <div class="row" title="Conversational race engineer voice &amp; pit-wall radio (off by default)"><label class="chk"><input type="checkbox" id="engineerVoice">Race engineer</label>
-        <span class="sub">Voice &amp; pit-wall radio (off by default)</span></div>
-      <div class="row"><label for="mixMaster">Master</label><input type="range" id="mixMaster" min="0" max="100"><output for="mixMaster"></output></div>
-      <div class="mixTitle"><h3>Mixer</h3><button id="resetSound">Reset</button></div>
-      <div class="row"><label for="mixExhaust">Exhaust</label><input type="range" id="mixExhaust" min="0" max="100"><output for="mixExhaust"></output></div>
-      <div class="row"><label for="mixIntake">Intake</label><input type="range" id="mixIntake" min="0" max="100"><output for="mixIntake"></output></div>
-      <div class="row"><label for="mixGears">Gearbox</label><input type="range" id="mixGears" min="0" max="100"><output for="mixGears"></output></div>
-      <div class="row"><label for="mixTires">Tires &amp; brakes</label><input type="range" id="mixTires" min="0" max="100"><output for="mixTires"></output></div>
-      <div class="row"><label for="mixRoad">Road &amp; wind</label><input type="range" id="mixRoad" min="0" max="100"><output for="mixRoad"></output></div>
-      <div class="row"><label for="mixCrowd">Crowd</label><input type="range" id="mixCrowd" min="0" max="100"><output for="mixCrowd"></output></div>
+      <div class="row"><label for="soundOn">Sound <kbd>M</kbd></label><input type="checkbox" id="soundOn" checked></div>
+      <div class="row"><label for="mixMaster">Volume</label><input type="range" id="mixMaster" min="0" max="100"><output for="mixMaster"></output></div>
+      <div id="listenRow" class="slot"></div>
+      <div id="engineerRow"><div class="row"><label for="engineerVoice">Race engineer<small>Voice and radio messages</small></label><input type="checkbox" id="engineerVoice"></div></div>
+      <div id="musicRow" class="slot"></div>
+      <details class="moreRows" data-tab="sound"><summary>More</summary>
+        <div id="uiSoundRow" class="slot"></div>
+        <div id="rivalRow" class="slot"></div>
+        <div id="soundStage">
+          <div><h3>Apex AR-01</h3><span id="demoLabel">Audio preview</span></div>
+          <button id="testSound" aria-pressed="false">Preview</button>
+          <div id="demoBar"><div></div></div>
+        </div>
+        <div class="mixTitle"><h3>Mixer</h3><button id="resetSound">Reset</button></div>
+        <div class="row"><label for="mixExhaust">Exhaust</label><input type="range" id="mixExhaust" min="0" max="100"><output for="mixExhaust"></output></div>
+        <div class="row"><label for="mixIntake">Intake</label><input type="range" id="mixIntake" min="0" max="100"><output for="mixIntake"></output></div>
+        <div class="row"><label for="mixGears">Gearbox</label><input type="range" id="mixGears" min="0" max="100"><output for="mixGears"></output></div>
+        <div class="row"><label for="mixTires">Tyres and brakes</label><input type="range" id="mixTires" min="0" max="100"><output for="mixTires"></output></div>
+        <div class="row"><label for="mixRoad">Road and wind</label><input type="range" id="mixRoad" min="0" max="100"><output for="mixRoad"></output></div>
+        <div class="row"><label for="mixCrowd">Crowd</label><input type="range" id="mixCrowd" min="0" max="100"><output for="mixCrowd"></output></div>
+      </details>
     </section>
     <section id="rigPanel" role="tabpanel" aria-labelledby="rigTab" hidden>
-      <div class="row"><label>Steering</label>
-        <label class="chk" style="width:auto"><input type="checkbox" id="steerInvert"><span>Invert</span></label>
-        <label for="steerSens" class="sub">Gain</label>
-        <input type="range" id="steerSens" min="0.4" max="2.6" step="0.05" value="1">
-        <output id="steerSensVal" for="steerSens">1.0×</output></div>
-      <h3>Calibration <span class="sub">Gamepads work plug-and-play. Use Detect for sim wheels &amp; pedals.</span></h3>
-      <div class="row" style="align-items:flex-start"><label>Devices</label>
-        <span id="gpName" class="sub" style="flex:1">None detected</span></div>
-      <div class="row" title="Total wheel lock-to-lock degrees"><label for="wheelRange">Wheel range</label>
-        <select id="wheelRange">
-          <option value="0">Auto</option>
+      <div class="row"><label>Found<small>Controllers work at once. Set up wheels and pedals below.</small></label><span id="gpName" class="sub grow">Nothing found yet</span></div>
+      <div class="row sub" id="calMsg" role="status">Centre the wheel, let go of the pedals, then press Detect.</div>
+      <div class="row" id="stopButtons" hidden><button id="saveStop">Save left stop</button><button id="cancelStop">Cancel</button></div>
+      <div class="row"><label for="mSteer">Steering</label><meter id="mSteer" min="-1" max="1" value="0"></meter><output id="rimAngle">0°</output><button data-cal="steer">Detect</button></div>
+      <div class="row"><label for="mThrottle">Throttle</label><meter id="mThrottle" min="0" max="1" value="0"></meter><button data-cal="throttle">Detect</button></div>
+      <div class="row"><label for="mBrake">Brake</label><meter id="mBrake" min="0" max="1" value="0"></meter><output id="brakePct">0%</output><button data-cal="brake">Detect</button></div>
+      <div class="row"><label for="wheelRange">Wheel turns<small id="rangeHint"></small></label>
+        <select id="wheelRange"><option value="0">Auto</option>
           <option>180</option><option>270</option><option>360</option><option>450</option>
           <option>540</option><option>600</option><option>720</option><option>780</option>
           <option>900</option><option>1080</option><option>1200</option><option>1440</option>
-          <option>1800</option><option>2160</option><option>2520</option>
-        </select><span class="sub" id="rangeHint"></span>
-      </div>
-      <div class="row"><label for="deadZone">Center zone</label><input id="deadZone" type="range" min="0" max="10" value="0" step="0.1"><output id="deadZoneVal"></output></div>
-      <div class="row"><label for="mSteer">Steering</label><meter id="mSteer" min="-1" max="1" value="0"></meter>
-        <output id="rimAngle">0°</output><button data-cal="steer">Detect</button></div>
-      <div class="row"><label for="mThrottle">Throttle</label><meter id="mThrottle" min="0" max="1" value="0"></meter>
-        <button data-cal="throttle">Detect</button></div>
-      <div class="row"><label for="mBrake">Brake</label><meter id="mBrake" min="0" max="1" value="0"></meter>
-        <output id="brakePct">0%</output><button data-cal="brake">Detect</button></div>
-      <div class="row"><label for="brakeStart">Brake rest</label><input id="brakeStart" type="range" min="0" max="20" value="0"><output id="brakeStartVal"></output></div>
-      <div class="row"><label for="brakeEnd">Full brake</label><input id="brakeEnd" type="range" min="50" max="100" value="100"><output id="brakeEndVal"></output></div>
-      <div class="row" title="1.0 linear (load-cell), 1.6–2.0 progressive trail-braking"><label for="brakeCurve">Brake curve</label><input id="brakeCurve" type="range" min="1.0" max="2.4" step="0.1" value="1.0"><output id="brakeCurveVal">1.0</output></div>
-      <div class="row"><label for="mHandbrake">Handbrake</label><meter id="mHandbrake" min="0" max="1" value="0"></meter>
-        <button data-cal="handbrake">Detect</button></div>
-      <div class="row sub" id="calMsg" role="status">Center wheel &amp; release pedals to detect.</div>
-      <div class="row" id="stopButtons" hidden>
-        <button id="saveStop">Save left stop</button><button id="cancelStop">Cancel</button>
-      </div>
-      <div class="row"><button id="addHid">Add HID device</button>
-        <span class="sub">Raw WebHID bases</span></div>
-      <div class="row"><label>Shift up</label><span id="bindShiftUp" class="sub" style="flex:1">Unbound</span>
-        <button id="mapShiftUp">Map</button></div>
-      <div class="row"><label>Shift down</label><span id="bindShiftDown" class="sub" style="flex:1">Unbound</span>
-        <button id="mapShiftDown">Map</button></div>
-      <div class="row sub" id="hidDiag"></div>
-      <div class="row sub" id="bindings" style="color:#22e0d0"></div>
-      <div class="row"><button id="clearCal">Clear bindings</button>
-        <button id="sendDiag">Diagnostics</button></div>
+          <option>1800</option><option>2160</option><option>2520</option></select></div>
+      <details class="moreRows" data-tab="rig"><summary>More</summary>
+        <h3>Steering</h3>
+        <div class="row"><label for="steerSens">Steering strength</label><input type="range" id="steerSens" min="0.4" max="2.6" step="0.05" value="1"><output id="steerSensVal" for="steerSens">1.0×</output></div>
+        <div class="row"><label for="deadZone">Quiet zone in the middle</label><input id="deadZone" type="range" min="0" max="10" value="0" step="0.1"><output id="deadZoneVal"></output></div>
+        <div class="row"><label for="steerInvert">Swap left and right</label><input type="checkbox" id="steerInvert"></div>
+        <h3>Pedals</h3>
+        <div class="row"><label for="brakeStart">Brake starts at</label><input id="brakeStart" type="range" min="0" max="20" value="0"><output id="brakeStartVal"></output></div>
+        <div class="row"><label for="brakeEnd">Full brake at</label><input id="brakeEnd" type="range" min="50" max="100" value="100"><output id="brakeEndVal"></output></div>
+        <div class="row"><label for="brakeCurve">Brake curve<small>1.0 for load cells, more for soft pedals</small></label><input id="brakeCurve" type="range" min="1.0" max="2.4" step="0.1" value="1.0"><output id="brakeCurveVal">1.0</output></div>
+        <div class="row"><label for="mHandbrake">Handbrake</label><meter id="mHandbrake" min="0" max="1" value="0"></meter><button data-cal="handbrake">Detect</button></div>
+        <h3>Buttons</h3>
+        <div class="row"><label>Shift up</label><span id="bindShiftUp" class="sub grow">Unbound</span><button id="mapShiftUp">Set</button></div>
+        <div class="row"><label>Shift down</label><span id="bindShiftDown" class="sub grow">Unbound</span><button id="mapShiftDown">Set</button></div>
+        <div id="bindings" class="slot sub"></div>
+        <div class="row"><button id="addHid">Add a wheel base</button><button id="clearCal">Clear all</button><button id="sendDiag">Diagnostics</button></div>
+        <div class="row sub" id="hidDiag"></div>
+      </details>
     </section>
     <section id="feedbackPanel" role="tabpanel" aria-labelledby="feedbackTab" hidden>
-      <p class="sub" id="keyFeedback" hidden>Disable Keyboard only in Driving to use wheel feedback.</p>
-      <h3>Force feedback <span class="sub">WebHID Direct Drive · Fanatec · Moza · Simagic · Logitech · PID</span></h3>
-      <div class="row"><button id="ffbConnect">Connect DD wheel</button><button id="ffbZero">Zero</button>
-        <span class="sub" id="ffbMsg">Multi-vendor direct rack torque</span></div>
-      <div class="row"><label for="ffbGain">Gain</label>
-        <input type="range" id="ffbGain" min="0" max="1.5" step="0.05" value="0.3" style="flex:1"><output id="gainPct">30%</output></div>
-      <div class="row" title="Raise if the F bar clips red frequently"><label for="ffbScale">Torque scale</label>
-        <input type="range" id="ffbScale" min="5" max="50" step="0.5" value="18" aria-describedby="scaleHelp"><output id="scaleNm">18 N·m</output><button id="ffbAutoBtn" type="button" title="1-click Auto-FFB from 98th-percentile clean driving torque">Auto-FFB</button></div>
+      <p class="sub" id="keyFeedback" hidden>Turn off Keyboard only under Driving to use wheel feedback.</p>
+      <div class="row"><button id="ffbConnect">Connect wheel</button><button id="ffbZero">Zero</button><span class="sub grow" id="ffbMsg">For wheel bases with force feedback</span></div>
+      <div class="row"><label for="ffbGain">Strength<small>How hard the wheel pulls</small></label><input type="range" id="ffbGain" min="0" max="1.5" step="0.05" value="0.3"><output id="gainPct">30%</output></div>
+      <div class="row"><label for="ffbScale">Strongest force<small>Raise it if the output bar often hits the end</small></label><input type="range" id="ffbScale" min="5" max="50" step="0.5" value="18" aria-describedby="scaleHelp"><output id="scaleNm">18 N·m</output><button id="ffbAutoBtn" type="button">Set for me</button></div>
       <div class="row sub" id="scaleHelp" hidden></div>
-      <div class="row"><label for="ffbPeak">Run peak</label><output id="ffbPeak">—</output>
-        <label for="ffbClip" style="width:auto">Clip</label><output id="ffbClip">—</output></div>
-      <div class="row"><label for="ffbInvert">Invert</label><input type="checkbox" id="ffbInvert">
-        <label for="mFfb" style="width:auto">Output</label><meter id="mFfb" min="-1" max="1" value="0" style="flex:1"></meter></div>
-      <div class="row" title="Smooth center deadband boost for belt/gear wheels (0% for direct drive)"><label for="ffbMinForce">Min force</label>
-        <input type="range" id="ffbMinForce" min="0" max="20" step="1" value="0"><output id="ffbMinForceVal">0%</output></div>
-      <div class="row" title="Steering-velocity viscous damping (400 Hz)"><label for="ffbDamping">Damping</label>
-        <input type="range" id="ffbDamping" min="0" max="200" step="5" value="100"><output id="ffbDampingVal">100%</output></div>
-      <div class="row" title="Seat-of-Pants yaw-rate countersteer gyro"><label for="ffbGyro">SoP gyro</label>
-        <input type="range" id="ffbGyro" min="0" max="200" step="5" value="100"><output id="ffbGyroVal">100%</output></div>
-      <h3>Gamepad vibration</h3>
-      <div class="row" title="Overall DualSense / Xbox rumble intensity"><label for="hapticsGain">Vibration</label>
-        <input type="range" id="hapticsGain" min="0" max="100" step="5" value="100"><output id="hapticsGainVal">100%</output></div>
-      <div class="row" id="dualSenseRow" hidden title="PS5 DualSense adaptive L2/R2 hydraulic triggers &amp; RGB shift lightbar">
-        <button id="dualSenseConnect" type="button">Connect DualSense</button>
-        <span class="sub" id="dualSenseMsg">Adaptive L2/R2 triggers &amp; lightbar (WebHID)</span>
-      </div>
-      <div id="rackInfo"><h3>Rack torque · 400 Hz</h3><button id="saveRack" disabled>Export CSV</button></div>
-      <canvas id="rackTrace" width="1200" height="132" role="img" aria-label="Simulated rack torque. Positive above zero, negative below."></canvas>
-      <div id="rackSummary" class="sub"></div>
+      <div class="row"><label for="hapticsGain">Controller vibration</label><input type="range" id="hapticsGain" min="0" max="100" step="5" value="100"><output id="hapticsGainVal">100%</output></div>
+      <div class="row" id="dualSenseRow" hidden><button id="dualSenseConnect" type="button">Connect DualSense</button><span class="sub grow" id="dualSenseMsg">Triggers with resistance and the light bar</span></div>
+      <details class="moreRows" data-tab="feedback"><summary>More</summary>
+        <div class="row"><label for="mFfb">Output now</label><meter id="mFfb" min="-1" max="1" value="0"></meter></div>
+        <div class="row"><label for="ffbPeak">Strongest this run</label><output id="ffbPeak">—</output><label for="ffbClip" class="short">Too strong</label><output id="ffbClip">—</output></div>
+        <div class="row"><label for="ffbInvert">Pull the other way</label><input type="checkbox" id="ffbInvert"></div>
+        <div class="row"><label for="ffbMinForce">Smallest force<small>For belt and gear wheels, 0% for direct drive</small></label><input type="range" id="ffbMinForce" min="0" max="20" step="1" value="0"><output id="ffbMinForceVal">0%</output></div>
+        <div class="row"><label for="ffbDamping">Damping<small>Calms a wheel that shakes</small></label><input type="range" id="ffbDamping" min="0" max="200" step="5" value="100"><output id="ffbDampingVal">100%</output></div>
+        <div class="row"><label for="ffbGyro">Countersteer help<small>The wheel turns into a slide</small></label><input type="range" id="ffbGyro" min="0" max="200" step="5" value="100"><output id="ffbGyroVal">100%</output></div>
+        <div id="rackInfo"><h3>Steering force of the last seconds</h3><button id="saveRack" disabled>Save as CSV</button></div>
+        <canvas id="rackTrace" width="1200" height="132" role="img" aria-label="Simulated steering force. Positive above zero, negative below."></canvas>
+        <div id="rackSummary" class="sub"></div>
+      </details>
     </section>
   </div>
-  <div id="setupFooter"><button id="closeConfig">Done <kbd>I</kbd></button></div>
+  <div id="setupFooter"><button id="resetTab" type="button">Reset this tab</button><button id="undoReset" type="button" hidden>Undo</button><button id="closeConfig">Done</button></div>
+</dialog>
+<dialog id="keysDialog" class="panel" aria-labelledby="keysTitle">
+  <div class="panelTitle"><h2 id="keysTitle">Keys and rules</h2><button id="closeKeys" type="button" aria-label="Close">×</button></div>
+  <div id="keys">
+    <section><h3>Drive</h3>
+      <p><span><kbd data-action="gas" data-slot="0"></kbd> <kbd data-action="gas" data-slot="1"></kbd></span>Accelerate</p><p><span><kbd data-action="brake" data-slot="0"></kbd> <kbd data-action="brake" data-slot="1"></kbd></span>Brake</p><p><span><kbd data-action="steerLeft" data-slot="0"></kbd> <kbd data-action="steerRight" data-slot="0"></kbd> <kbd data-action="steerLeft" data-slot="1"></kbd> <kbd data-action="steerRight" data-slot="1"></kbd></span>Steer</p>
+      <p><span><kbd data-action="shiftDown"></kbd> <kbd data-action="shiftUp"></kbd></span>Gear down, up</p><p><span><kbd data-action="gears"></kbd></span>Automatic gears</p><p><span><kbd data-action="drs"></kbd></span>Open the rear wing</p><p><span><kbd data-action="boost"></kbd></span>Battery boost</p><p><span><kbd data-action="fine"></kbd></span>Fine steering, half pedals</p><p><span><kbd data-action="handbrake"></kbd></span>Handbrake</p><p><span><kbd data-action="reset"></kbd></span>Restart the lap</p><p><span><kbd>Esc</kbd></span>Menu</p></section>
+    <section><h3>Race</h3>
+      <p><span><kbd>P</kbd></span>Pit strategy</p><p><span><kbd data-action="limiter"></kbd></span>Pit limiter</p><p><span><kbd>F2</kbd></span>Whole field or cars near me</p><p><span><kbd>F3</kbd></span>Ask the engineer</p><p><span><kbd>N</kbd></span>Page on the wheel display</p></section>
+    <section><h3>Camera</h3>
+      <p><span><kbd data-action="camera"></kbd> <kbd>1</kbd>–<kbd>7</kbd></span>Change camera</p><p><span><kbd>[</kbd> <kbd>]</kbd></span>Look left, right</p><p><span><kbd data-action="lookBack"></kbd></span>Look back</p><p><span><kbd>V</kbd></span>Mirror at the top</p><p><span><kbd>H</kbd></span>Halo in the cockpit</p><p><span><kbd>O</kbd></span>Clear the visor</p></section>
+    <section><h3>Other</h3>
+      <p><span><kbd>Shift+V</kbd></span>Racing line</p><p><span><kbd>T</kbd></span>Pedal and tyre traces</p><p><span><kbd>U</kbd></span>Display layout</p><p><span><kbd>L</kbd></span>Light</p><p><span><kbd>M</kbd></span>Sound</p><p><span><kbd>I</kbd></span>Setup</p><p><span><kbd>F1</kbd></span>This page</p></section>
+    <p id="padLegend" class="padSpan">Left stick steer · RT accelerate · LT brake · LB RB gears · A boost · RS rear wing · LS handbrake · Y camera · D-pad ↓ pit · View restart</p>
+  </div>
+  <div id="rules"><h3>Rules</h3>
+    <ul><li>A lap starts from standstill. In a time trial the clock starts when you accelerate.</li><li>Be on the track at every sector line, or the lap does not count.</li><li>A lap is not ranked if all four wheels leave the track three times, or once for more than a second.</li><li>Every posted lap is driven again by the referee before it is ranked.</li><li>The circuit changes every three days. Your medals stay.</li></ul></div>
+</dialog>
+<dialog id="driverDialog" class="panel" aria-labelledby="driverTitle">
+  <div class="panelTitle"><h2 id="driverTitle">Driver</h2><button id="closeDriver" type="button" aria-label="Close">×</button></div>
+  <div id="driverBody"></div>
+</dialog>
+<dialog id="shareDialog" class="panel" aria-labelledby="shareTitle">
+  <div class="panelTitle"><h2 id="shareTitle">Challenge a friend</h2><button id="closeShare" type="button" aria-label="Close">×</button></div>
+  <canvas id="shareCanvas" width="1200" height="630" role="img" aria-label="Picture to share"></canvas>
+  <p id="shareText"></p>
+  <div id="shareRow"><input id="shareLink" readonly aria-label="Link"><button id="copyLink" type="button" class="primary">Copy link</button><button id="nativeShare" type="button" hidden>Share</button><button id="savePicture" type="button">Save picture</button></div>
+  <p id="shareNote" role="status"></p>
 </dialog>
 <script type="module" src="js/load-meter.js"></script>
 <script type="module" src="js/app.js"></script>
