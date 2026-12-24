@@ -18,10 +18,12 @@ vec3 beatLight(vec3 wp, vec3 n, vec3 c, float band) {
   vec3 sum = vec3(0.0), eye = normalize(cameraPosition - wp);
   for (int i = 0; i < 3; i++) {
     if (uBeatAt[i].w <= 0.0) continue;
-    vec3 l = uBeatAt[i].xyz - wp; float d = max(dot(l, l), 0.5); l *= inversesqrt(d);
+    vec3 l = uBeatAt[i].xyz - wp; float d = max(dot(l, l), 0.5);
+    float along = dot(l, uBeatTo[i].xyz), open = smoothstep(0.85, 1.05, max(length((l - along * uBeatTo[i].xyz).xz), abs(along) - uBeatAt[i].w + 0.55)); // none through the roof on those in the cab
+    l *= inversesqrt(d);
     vec3 h = uBeatAt[i].xyz + uBeatTo[i].xyz * uBeatAt[i].w - vec3(0.0, 1.1, 0.0) - wp; float f = max(dot(h, h), 1.0); h *= inversesqrt(f);
     float cone = smoothstep(0.78, 0.96, dot(-h, uBeatTo[i].xyz)) * uBeatTo[i].w * min(1.0, 70.0 / f);
-    sum += uBeatCol[i] * (c * (1.1 * max(0.0, dot(n, l) * 0.8 + 0.2)) + band * (0.16 + 0.9 * smoothstep(0.88, 0.995, dot(l, eye)))) / (1.0 + 0.045 * d);
+    sum += open * uBeatCol[i] * (c * (1.1 * max(0.0, dot(n, l) * 0.8 + 0.2)) + band * (0.16 + 0.9 * smoothstep(0.88, 0.995, dot(l, eye)))) / (1.0 + 0.045 * d);
     sum += vec3(1.0, 0.95, 0.86) * cone * (c * (0.9 * max(0.0, dot(n, h))) + band * 0.5 * smoothstep(0.88, 0.995, dot(h, eye)));
   }
   return sum;
