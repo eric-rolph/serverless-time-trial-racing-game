@@ -170,6 +170,7 @@ typedef struct VehicleTuning
 	float lsd_viscous_omega; // smooth lockup transition speed (rad/s)
 	float shock_k;			 // downshift driveline shock: axle Nm per rad/s of rev-match snap
 	float shock_max;		 // shock torque cap (Nm at the axle)
+	float shift_push;		 // engine speed above the wheels' when the next higher gear takes (rad/s)
 
 	// Anti-roll bars (docs/DRIVETRAIN.md §5): F = k_arb * (c_this - c_other)
 	// added to the strut force per corner — pure roll-moment redistribution
@@ -191,8 +192,9 @@ typedef struct VehicleTuning
 	// Brakes
 	float brake_torque_front; // Nm per front wheel at full brake
 	float brake_torque_rear;  // Nm per rear wheel at full brake
-	float brake_rear_knee;	  // line pressure where the rear valve starts to hold back
-	float brake_rear_slope;	  // what it passes on above that
+	float brake_rear_hold;	  // by-wire rear axle: most it gives at rest (Nm per wheel)
+	float brake_rear_aero;	  // and what the downforce adds to that (Nm per wheel per m²/s²)
+	float brake_rear_wet;	  // share of both that a soaked road takes away
 	float handbrake_torque;	  // Nm per rear wheel when handbrake held
 
 	// Energy store, boost and DRS
@@ -346,6 +348,7 @@ static const VehicleTuning kTuning = {
 	.lsd_viscous_omega = 2.4f,
 	.shock_k = 1.0f,
 	.shock_max = 400.0f,
+	.shift_push = 18.0f,
 
 	.arb_front = 23000.0f, // the front takes most of the roll: it lets go first
 	.arb_rear = 11000.0f,
@@ -359,10 +362,14 @@ static const VehicleTuning kTuning = {
 	.relax_len = 0.26f,	   // docs/DRIVETRAIN.md §5
 	.relax_tau_max = 0.05f,
 
-	.brake_torque_front = 1450.0f, // 62/38 to the knee of the rear valve, more to the front above it
-	.brake_torque_rear = 880.0f,
-	.brake_rear_knee = 0.80f,
-	.brake_rear_slope = 0.20f,
+	// 58/42. Enough to use the downforce: a full pedal stops the car with 3.7 g at
+	// 280 km/h. Below about 220 km/h it is more than the front tyres can hold, so the
+	// foot has to come off the pedal as the car slows down.
+	.brake_torque_front = 2250.0f,
+	.brake_torque_rear = 1630.0f,
+	.brake_rear_hold = 540.0f,
+	.brake_rear_aero = 0.27f,
+	.brake_rear_wet = 0.30f,
 	.handbrake_torque = 2500.0f,
 
 	.ers_capacity = 2.0e6f,
@@ -2172,6 +2179,15 @@ static void sDrivetrainAndRearSpin( Vehicle* v, int handbrake, float throttle, f
 			{
 				float w_e =
 					v->engine_omega + ( vehicle_engine_brake_torque( v->engine_omega, 0.0f ) / t->engine_inertia ) * dt;
+				if ( !v->shift_is_down && v->shift_target >= 2 )
+				{
+					// The next gear is already dragging the engine down: it arrives a
+					// little fast, which the driver feels as a push. With the whole
+					// difference left it would kick the rear tyres loose in a corner.
+					float w_next = w_mean * t->gear_ratios[v->shift_target] + t->shift_push;
+					float t_rem = b3MaxFloat( dt, (float)v->shift_ticks * SIM_DT );
+					w_e = b3MinFloat( w_e, v->engine_omega - b3MaxFloat( 0.0f, v->engine_omega - w_next ) * dt / t_rem );
+				}
 				v->engine_omega = w_e > t->idle_omega ? w_e : t->idle_omega;
 			}
 		}
@@ -3074,13 +3090,10 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 			v->wheel_puncture[3] > 0.0f ? ( t->wheel_radius - 0.06f * v->wheel_puncture[3] ) : t->wheel_radius;
 		float reaction_rear[2] = { -fx_k[2] * eff_r_rr, -fx_k[3] * eff_r_rl };
 		float brake_rear[2];
-		// Monotonic rear valve: hard braking unloads the rear axle, so it gets a
-		// smaller share of the pressure above the knee and the front locks first.
-		float p_rear = v->brake_pressure;
-		if ( p_rear > t->brake_rear_knee )
-		{
-			p_rear = t->brake_rear_knee + t->brake_rear_slope * ( p_rear - t->brake_rear_knee );
-		}
+		// Brake by wire: the rear axle follows the pedal up to a torque that its tyres
+		// hold at this speed, with something to spare for a corner. The front axle has
+		// no such limit, so it always locks first and the car stays straight.
+		float hold = ( t->brake_rear_hold + t->brake_rear_aero * v_fwd * v_fwd ) * ( 1.0f - t->brake_rear_wet * v->wetness );
 		// The motor takes part of the rear brake work into the store. The torque at
 		// the wheels stays the same, so charging never upsets the balance.
 		float p_axle = 0.0f;
@@ -3088,7 +3101,8 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 		for ( int r_i = 0; r_i < 2; ++r_i )
 		{
 			const WheelRuntime* wr = &v->wheels[2 + r_i];
-			brk_rear[r_i] = p_rear * t->brake_torque_rear * vehicle_brake_pad_bite( wr->t_brake );
+			brk_rear[r_i] =
+				b3MinFloat( v->brake_pressure * t->brake_torque_rear, hold ) * vehicle_brake_pad_bite( wr->t_brake );
 			p_axle += brk_rear[r_i] * b3AbsFloat( wr->omega );
 		}
 		float regen = p_axle > 1.0f && v->energy < t->ers_capacity ? b3MinFloat( 1.0f, t->ers_power / p_axle ) : 0.0f;

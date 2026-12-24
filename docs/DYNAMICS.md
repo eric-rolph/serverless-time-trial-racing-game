@@ -7,10 +7,10 @@ The AR-01 weighs 800 kg with its driver, has rear drive, six gears, a 2 MJ batte
 | Test on a flat road, dry, warm tires | Before | Now |
 | --- | ---: | ---: |
 | 0 to 100 km/h | 4.7 s | 3.0 s |
-| 0 to 200 km/h | 16.0 s | 6.5 s |
+| 0 to 200 km/h | 16.0 s | 6.6 s |
 | Top speed | 274 km/h | 289 km/h |
-| Stop from 200 km/h with a careful foot / a flat foot | 127 / 120 m | 84 / 86 m |
-| Stop from 100 km/h with a careful foot / a flat foot | 43 / 38 m | 27 / 30 m |
+| Stop from 200 km/h with a careful foot / a flat foot | 127 / 120 m | 76 / 88 m |
+| Stop from 100 km/h with a careful foot / a flat foot | 43 / 38 m | 27 / 31 m |
 | Highest cornering at 60 / 110 / 180 / 250 km/h | 1.1 / 1.2 / 1.4 / 1.7 g | 1.4 / 1.7 / 2.4 / 3.5 g |
 | Time to 90% of the cornering force after a step at 120 km/h | 475 ms | 212 ms |
 | Steady-steering runs at 70, 110, 160, 200 and 240 km/h that end in a spin | 12 of 14 | 0 of 14 |
@@ -20,7 +20,11 @@ The AR-01 weighs 800 kg with its driver, has rear drive, six gears, a 2 MJ batte
 
 ### Brakes
 
-The front wheels lock from about 85% pedal at 100 km/h and never above 200 km/h, where downforce holds them. From 100 km/h on a flat road a careful foot stops the car in 27.0 m and a steady 80% pedal in 27.3 m. A flat foot locks the front wheels and needs 29.9 m, 10% more. The rear valve passes a fifth of the pressure above 80%, so the front always locks first and the car stays straight.
+The brakes are strong enough to use the downforce. Above about 215 km/h the whole pedal is right and the car slows with up to 3.7 g. As the speed falls the tires carry less, so the driver has to bleed off the pedal: about 90% at 180 km/h, 75% at 145 km/h and 60% below 60 km/h. In the rain it is between 37% and 51% at every speed. `BRAKE_PEDAL` in `car-data.js` holds the measured curve, and the yellow mark on the brake bar shows it while driving. From 100 km/h on a flat road a careful foot stops the car in 27 m. A flat foot locks the front wheels and needs 31 m. The rear axle is braked by wire: it follows the pedal up to a torque that its tires hold at that speed, so the front always locks first and the car stays straight.
+
+### Changing up in a corner
+
+While the gears change, the engine is brought down to the speed of the next gear and arrives 18 rad/s above it. The driver feels a short push. Without this the whole difference goes into the rear tires at once: on full throttle in a 90 km/h bend the car slid by 64 degrees, now by less than 3.
 
 ### Tires
 

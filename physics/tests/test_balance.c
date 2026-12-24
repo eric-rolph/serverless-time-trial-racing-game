@@ -3,7 +3,8 @@
 //   1. steering on a trailing throttle never spins the car: 14 cases from 70 to
 //      240 km/h, each held for 6 s
 //   2. lifting, full power and braking in a corner do not either
-//   3. a good foot beats a flat one: the shortest stop is at 80-90 % pedal
+//   3. a good foot beats a flat one, downforce brakes with more than 3 g, and an
+//      upshift in a corner does not kick the tail out
 //   4. tyre wear is off unless asked for, compounds rank soft, medium, hard
 //   5. the wing and the battery obey zone, pedals and charge
 //   6. track limits: one long excursion or three short ones
@@ -292,7 +293,7 @@ static float stop_from( float kmh, float pedal, float* lock_kmh )
 
 static void test_brakes( void )
 {
-	static const float pedal[7] = { 0.6f, 0.7f, 0.8f, 0.85f, 0.9f, 0.95f, 1.0f };
+	static const float pedal[7] = { 0.4f, 0.5f, 0.55f, 0.6f, 0.7f, 0.85f, 1.0f };
 	float metres[7], lock[7];
 	int best = 0;
 	for ( int i = 0; i < 7; ++i )
@@ -302,14 +303,53 @@ static void test_brakes( void )
 				(double)metres[i], (double)lock[i] );
 		best = metres[i] < metres[best] ? i : best;
 	}
-	CHECK( pedal[best] >= 0.8f && pedal[best] <= 0.9f, "the shortest stop needs 80 to 90 % pedal" );
-	CHECK( lock[1] == 0.0f && lock[6] > 60.0f, "70 % never locks, a flat foot does" );
-	CHECK( metres[6] > 1.08f * metres[best] && metres[6] < 1.16f * metres[best], "locked wheels cost 8 to 16 %" );
+	CHECK( pedal[best] >= 0.5f && pedal[best] <= 0.6f, "from 100 km/h the shortest stop needs 50 to 60 % pedal" );
+	CHECK( lock[1] == 0.0f && lock[6] > 60.0f, "half the pedal never locks, a flat foot does" );
+	CHECK( metres[6] > 1.08f * metres[best] && metres[6] < 1.2f * metres[best], "locked wheels cost 8 to 20 %" );
+
+	// The downforce of a fast car has to be worth something under the brakes.
+	at_speed( 275.0f );
+	float v0 = 0.0f, rear = 0.0f;
+	int t = 0;
+	for ( ; t < 2 * HZ && s->speed * KMH > 220.0f; ++t )
+	{
+		sim_step( 0, 0u, 65535u, 0u );
+		v0 = t == 40 ? s->speed : v0;
+		rear = fminf( rear, fminf( s->wheels[2].slip_ratio, s->wheels[3].slip_ratio ) );
+	}
+	float g = ( v0 - s->speed ) / ( (float)( t - 41 ) / HZ ) / 9.81f;
+	printf( "flat foot from 275 to 220 km/h: %.2f g, rear slip %.2f\n", (double)g, (double)rear );
+	CHECK( g > 3.2f && g < 4.2f, "more than 3 g above 220 km/h" );
+	CHECK( rear > -0.2f, "and the rear wheels keep turning" );
 	float at;
 	float far = stop_from( 250.0f, 1.0f, &at );
 	printf( "from 250 km/h flat: %.1f m, fronts lock at %.0f km/h\n", (double)far, (double)at );
-	CHECK( at < 200.0f, "downforce keeps the wheels turning above 200 km/h" );
+	CHECK( at < 215.0f, "downforce keeps the wheels turning above 215 km/h" );
 	CHECK( stop_from( 200.0f, 1.0f, &at ) < 90.0f, "200 to 0 in under 90 m" );
+}
+
+// Full throttle out of a corner that uses 60 and 80 % of the grip, hands still: the
+// engine must not kick the tail out when the next gear takes.
+static void test_upshift_in_corner( void )
+{
+	static const float cases[3][2] = { { 90.0f, 2.2f }, { 90.0f, 3.2f }, { 120.0f, 2.2f } };
+	float worst = 0.0f;
+	int shifts = 0;
+	for ( int c = 0; c < 3; ++c )
+	{
+		at_speed( cases[c][0] );
+		corner( cases[c][0], cases[c][1], 2.0f );
+		uint32_t gear = sim_gear();
+		for ( int i = 0; i < 2 * HZ; ++i )
+		{
+			drive( cases[c][1] / 30.0f, fminf( 1.0f, g_gas + (float)i / 80.0f ), 0.0f, 0u );
+			worst = fmaxf( worst, slide() );
+		}
+		shifts += sim_gear() > gear;
+	}
+	printf( "full throttle through %d upshifts in a corner: largest slide %.1f deg\n", shifts, (double)worst );
+	CHECK( shifts >= 2, "the car changes up while it corners" );
+	CHECK( worst < 10.0f, "an upshift in a corner does not turn the car round" );
 }
 
 // ------------------------------------------------------- tyres of a session
@@ -631,6 +671,7 @@ int main( void )
 	test_steering();
 	test_pedals_in_corner();
 	test_brakes();
+	test_upshift_in_corner();
 	test_wear();
 	test_hits();
 	test_wing_and_battery();

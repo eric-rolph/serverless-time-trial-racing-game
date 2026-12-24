@@ -10,6 +10,11 @@
   and the rear built its force later than the front. The rear tires are now 14%
   stiffer per degree and have 8% more grip than the fronts, and two thirds of the
   anti-roll stiffness sit at the front. The front lets go first at every speed.
+- Fourth update: the brakes were too weak for the downforce. A full pedal gave 2.3 g
+  at 270 km/h while the tires could hold 3.7 g, so the pedal had no limit to feel at
+  speed. They are now stronger, and the rear axle has a ceiling that grows with v².
+- Fourth update: an upshift no longer drops the whole speed difference of the engine
+  into the rear tires (`shift_push`). `test_upshift_in_corner` fails without it.
 - `src/drs.c` works out the wing zones when a track is loaded. It repeats
   `computeCircuitDrsZones()` of `worker/public/js/ai-race.js` step by step. If one
   changes, change the other: `worker/test/car-class.test.js` compares them.

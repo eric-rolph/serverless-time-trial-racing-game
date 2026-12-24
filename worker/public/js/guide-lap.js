@@ -2,7 +2,7 @@
 // runs in a separate simulator and never touches live input or submissions.
 import { circuitGuide, smoothedCurvature } from "./track.js";
 import { FLAG, STATUS, TICK_RATE } from "./sim.js";
-import { CAR, brakingAt, lateralAt } from "./car-data.js";
+import { CAR, brakePedalAt, brakingAt, lateralAt } from "./car-data.js";
 import { buildLapLog, LapInputs } from "./lap.js";
 import { buildWorldColliders } from "./world-colliders.js";
 
@@ -96,7 +96,8 @@ export async function guideLap(sim, track, { signal, progress, wet = false, late
     const floor = Math.min(s.wheels[0].slipRatio, s.wheels[1].slipRatio);
     const spin = Math.max(s.wheels[2].slipRatio, s.wheels[3].slipRatio);
     const gas = clamp(.13 + .28 * error, spin > .11 ? .38 : 1);
-    const pressure = clamp(-.24 * error, floor < -.13 ? .25 : wet ? .55 : .8);
+    // As much as the tyres take at this speed, and less for a wheel that starts to lock
+    const best = brakePedalAt(s.speed, wet), pressure = clamp(-.24 * error, floor < -.13 ? .4 * best : .92 * best);
     throttle += (gas - throttle) * .04;
     brake += (pressure - brake) * .055;
     let flags = 0;
