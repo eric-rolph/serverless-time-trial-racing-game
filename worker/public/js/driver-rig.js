@@ -998,7 +998,7 @@ export function createAnatomicalDriverRig({
       thumbPivot,
       shiftFingerPivot,
       // True humeral-head center seated inside reclined torso & beneath shoulder harness pads (y=0.337..0.378, z=-0.132..-0.039)
-      shoulderBase: new THREE.Vector3(s * 0.176, 0.368, -0.078),
+      shoulderBase: new THREE.Vector3(s * 0.176, 0.385, -0.150),
       // Live solved joint positions & per-arm zero-alloc solve buffers
       shoulderPos: new THREE.Vector3(),
       elbowPos: new THREE.Vector3(),
@@ -1052,14 +1052,14 @@ export function createAnatomicalDriverRig({
   }
 
   // Exact low-slung driver thigh & knee-pad surface envelope matching car.js (yTop <= 0.233, zero knee bleed-through!)
-  const thighRxAt = (z) => (z <= 0.210 ? 0.040 : z <= 0.325 ? 0.040 - ((z - 0.210) / 0.115) * 0.005 : 0.035 - ((z - 0.325) / 0.100) * 0.007);
-  const thighCxAt = (z) => (z <= 0.325 ? 0.070 : 0.070 + ((z - 0.325) / 0.100) * 0.005);
+  const thighRxAt = (z) => (z <= 0.080 ? 0.072 : z <= 0.310 ? 0.072 - ((z - 0.080) / 0.230) * 0.008 : 0.064 - ((z - 0.310) / 0.125) * 0.018);
+  const thighCxAt = (z) => 0.080 - THREE.MathUtils.clamp(z / 0.415, 0, 1) * 0.009;
   const thighTopAt = (z) => {
-    let topY = z <= 0.325 ? 0.230 : 0.230 - ((z - 0.325) / 0.100) * 0.017;
+    let topY = z <= 0.325 ? 0.232 : 0.232 + ((z - 0.325) / 0.100) * 0.005;
     // Lowered knee pad crest (y = 0.233 at z = 0.320, z in [0.260, 0.372])
     if (z >= 0.260 && z <= 0.372) {
-      const kBell = Math.exp(-Math.pow((z - 0.320) / 0.040, 2));
-      topY = Math.max(topY, 0.229 + kBell * 0.0045);
+      const kBell = Math.exp(-Math.pow((z - 0.340) / 0.040, 2));
+      topY = Math.max(topY, 0.232 + kBell * 0.0045);
     }
     return topY;
   };
@@ -1194,7 +1194,7 @@ export function createAnatomicalDriverRig({
         const u = k * 0.28; // 0.28, 0.56, 0.84
         _pt.lerpVectors(sh, el, u);
         const armR = upperRadiusAt(u);
-        const maxWallX = wallInnerX(_pt.z) - armR - 0.008;
+        const maxWallX = wallInnerX(_pt.z) - armR - 0.011;
         if (Math.abs(_pt.x) > maxWallX) {
           const excess = Math.abs(_pt.x) - maxWallX;
           const deltaX = -Math.sign(_pt.x) * excess * Math.min(1.5, 1 / Math.max(0.28, u));
