@@ -64,6 +64,7 @@ const RB = [0.12, 0.15, 0.16, 0.09]; // head, chest, hips, between the knees
 const _v = new Float64Array(3), _w = new Float64Array(3), MOUTH = [0, 0.035, 0.115], PIECE = PARTS.indexOf("PIECE"),
   HULL = [[-0.70, -0.22], [0.70, -0.22], [0.74, 0.12], [0.62, 0.30], [0.33, 0.74], [-0.33, 0.74], [-0.62, 0.30], [-0.74, 0.12]]; // across the car, for hands
 
+const APART = [[1, 0], [0, 1.2], [0, -1.2], [-0.8, 1.2], [-0.8, -1.2], [-1, 0]]; // where else to start when somebody is there already: along the way, to the side
 export class MedicalStage {
   constructor({ THREE = null, rescue, crowdLife, applyWorldAtmosphere = null }) {
     this.rescue = rescue; this.crowd = crowdLife; this.T = THREE;
@@ -244,7 +245,7 @@ export class MedicalStage {
     const A = this.at, m = A.side < 0; this.world(p.x, p.y, p.z);
     a.x = _w[0]; a.y = _w[1]; a.z = _w[2]; a.yaw = a.faceYaw = this.worldYaw(p.yaw); a.lift = 0; a.spin = 0; a.moving = false; a.speed = 0; a.lookMode = 0; a.shown = p.shown;
     p.write(p.out, m); a.own = true; a.posed = false; a.ownPose.set(p.out); a.ownRate = 1e5; a.exact = p.tight;
-    p.shapes[0] = p.hands[m ? 1 : 0].shape; p.shapes[1] = p.hands[m ? 0 : 1].shape; a.hands = p.shapes;
+    p.shapes[0] = this._shape(p, m ? 1 : 0); p.shapes[1] = this._shape(p, m ? 0 : 1); a.hands = p.shapes;
   }
 
   // ---------------------------------------------------------------- the driver, told for a car he leaves to the left
@@ -453,8 +454,16 @@ export class MedicalStage {
     // two who were put on this side of the same thing do not start in the same place
     if (this.t < 0.02 && p.wayN) for (const q of this.people) if (q !== p && q.used && q.actor && !q.late && Math.hypot(q.x - p.x, q.z - p.z) < 1.4) {
       const dx = p.way[0] - p.x, dz = p.way[1] - p.z, l = Math.hypot(dx, dz) || 1, on = p.vmax > q.vmax && l > 2.6 ? 1.4 : -1.4; // the faster one is ahead
-      for (const s of [0, 0.9, -0.9, 1.3, -1.3]) { const f = s ? 0 : on, x = p.x + dx / l * f + dz / l * s, z = p.z + dz / l * f - dx / l * s; if (Math.hypot(q.x - x, q.z - z) > 1.2 && this.stands(x, z, 0.3) && !this._inWreck(x, z, 0.2)) { p.x = x; p.z = z; this._around(p); break; } }
+      const off = (q.x - p.x) * dz - (q.z - p.z) * dx > 0 ? -1 : 1; // not across his way
+      for (const [a, b] of APART) { const f = a * on, g = b * off, x = p.x + dx / l * f + dz / l * g, z = p.z + dz / l * f - dx / l * g; if (l > f + 0.5 && this.stands(x, z, 0.3) && Math.hypot(q.x - x, q.z - z) > 0.95 && !this._inWreck(x, z, 0.2) && this._open(x, z, p.way[0], p.way[1], 0.3) < 0) { p.x = x; p.z = z; break; } }
     }
+    if (this.t < 0.02 && p.wayN && p.load) for (const q of this.people) if (q !== p && q.used && q.actor && !q.late && q.wayN && q.vmax > p.vmax) for (let k = 0; k < 3 && this._meet(p, q); k++) p.v = p.vmax *= 0.8; // he lets the faster one pass
+  }
+  /** Do the two come close to each other on the first part of their ways? */
+  _meet(p, q) {
+    const a = p.way[0] - p.x, b = p.way[1] - p.z, c = q.way[0] - q.x, d = q.way[1] - q.z, l = Math.hypot(a, b) || 1, m = Math.hypot(c, d) || 1;
+    for (let t = 0; t < 2.6; t += 0.1) { const u = Math.min(1, p.vmax * t / l), w = Math.min(1, q.vmax * t / m); if (w < 1 && Math.hypot(p.x + a * u - q.x - c * w, p.z + b * u - q.z - d * w) < 1.0) return true; }
+    return false;
   }
   _wayOf(p) {
     const n = p.wayN, S = this.rescue.space, out = this._path; let x = p.x, z = p.z, shut = false;
@@ -476,10 +485,15 @@ export class MedicalStage {
     p.wayN = m; p.wayI = 0; this._around(p);
     if (p.v > 0.3 && this.t < 0.02 && !p.back) p.yaw = p.want = Math.atan2(p.way[0] - p.x, p.way[1] - p.z);
   }
+  /** How far along the line from (a, b) to (c, d) something stands [0..1], -1: it is free. */
+  _open(a, b, c, d, r) {
+    const m = Math.max(1, Math.ceil(Math.hypot(c - a, d - b) / 0.2));
+    for (let i = 1; i < m; i++) if (!this.stands(a + (c - a) * i / m, b + (d - b) * i / m, r)) return i / m;
+    return -1;
+  }
   /** The way still leads through something small that the map of the ground does not know: one step to the side of it. */
   _around(p) {
-    let x = p.x, z = p.z; if (p.wayN > 6) return; const r = p.load ? 0.48 : 0.26;
-    const open = (a, b, c, d) => { const m = Math.max(1, Math.ceil(Math.hypot(c - a, d - b) / 0.2)); for (let i = 1; i < m; i++) if (!this.stands(a + (c - a) * i / m, b + (d - b) * i / m, r)) return i / m; return -1; };
+    let x = p.x, z = p.z; if (p.wayN > 6) return; const r = p.load ? 0.48 : 0.26, open = (a, b, c, d) => this._open(a, b, c, d, r);
     for (let k = 0; k < p.wayN; k++) {
       const X = p.way[k * 2], Z = p.way[k * 2 + 1], at = open(x, z, X, Z), l = Math.hypot(X - x, Z - z) || 1;
       if (at >= 0) for (let n = 0; n < 12; n++) {
@@ -494,6 +508,12 @@ export class MedicalStage {
       }
       x = X; z = Z;
     }
+  }
+  /** A hand that lies on something level bends back at the wrist only as far as the forearm comes down on it. */
+  _shape(p, i) {
+    const h = p.hands[i], C = this.bodies.C[p.id], o = (5 + i * 3) * 7; if (h.shape !== "LAY") return h.shape;
+    const x = C[o + 3] - C[o], y = C[o + 4] - C[o + 1], z = C[o + 5] - C[o + 2], down = -y / (Math.hypot(x, y, z) || 1);
+    return down > 0.75 ? "FLAT" : down > 0.35 ? "PRESS" : "PALM";
   }
   /** The outline of the wreck on the ground, so that nobody is put into it when a picture begins: nose, wheels, side boxes, tail. */
   _inWreck(x, z, r) {

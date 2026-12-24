@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
 import { crashKind, loadModules, makeRig, measure } from "../../tools/crew_clip.mjs";
 import { HURT } from "../../tools/medic_clip.mjs";
+import { HANDS } from "../public/js/crew-figures.js";
 import { armFrom, armTo, bodyCapsules, inCockpit, nearCar } from "../public/js/crew-space.js";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -57,17 +58,21 @@ describe("nobody passes through the car, the driver or anybody else", () => {
     expect(seen.filter((n) => held[n][1] / held[n][0] > HOLD[n]).map((n) => `${n} ${(held[n][1] / held[n][0]).toFixed(2)}`)).toEqual([]);
   }, 60000);
   it("who leans over the car stands beside it with straight legs, who kneels on it stays up there", () => {
-    let leans = 0, inside = 0, kneels = 0, low = 0;
+    let leans = 0, inside = 0, kneels = 0, low = 0, flat = 0, bent = 0;
     measure(R, 100, { kind: { ...crashKind(200), pose: "on wheels", level: 2, hurt: HURT.back, fire: false, worldFire: false, two: false, player: true }, each: () => {
       const M = R.rd.medical, B = M?.bodies; if (!B?.list || !["do not move", "the lift"].includes(M.shot?.name)) return;
       for (const p of B.list) {
         const C = B.C[p.id];
         if (p.onCar && M.t < 2) { kneels++; if (p.up < 0.45) low++; }
+        for (let i = 0; i < 2; i++) if (p.hands[i].shape === "LAY") { // a hand laid on the car: bent back at the wrist only under a steep forearm
+          const o = (5 + i * 3) * 7, x = C[o + 3] - C[o], y = C[o + 4] - C[o + 1], z = C[o + 5] - C[o + 2], h = HANDS[M._shape(p, i)]; flat++;
+          if (!h || h[1] > 0.5 !== -y / Math.hypot(x, y, z) > 0.35) bent++;
+        }
         if (!/^LEAN/.test(p.name) || p.poseT < 1 || Math.abs(p.x) > 1.1) continue; leans++;
         for (const k of [10, 13]) { const o = k * 7; if (Math.abs(C[o + 3]) < 0.785 + C[o + 6] - 0.03) inside++; } // a knee in the side of the car
       }
     } });
-    expect(leans).toBeGreaterThan(50); expect(inside / leans).toBeLessThan(0.02); expect(kneels).toBeGreaterThan(20); expect(low).toBe(0);
+    expect(leans).toBeGreaterThan(50); expect(inside / leans).toBeLessThan(0.02); expect(kneels).toBeGreaterThan(20); expect(low).toBe(0); expect(flat).toBeGreaterThan(20); expect(bent).toBe(0);
   }, 60000);
   it("no arm jumps back and forth between two ways out", () => {
     const last = new Map(); let jumps = 0;
