@@ -6366,7 +6366,7 @@ export class CrowdLife {
         osc[SY] += w * mix(0.075 * u, 0.13, r) * cg * G.swing; osc[HY] -= w * mix(0.06 * u, 0.11, r) * cg * G.swing; osc[HP] -= w * mix(0.010, 0.09, r);
       }
     }
-    G.close = a.exact && a.own;
+    G.close = a.exact && a.own && !(G.v > 0.4); // small steps only for whoever shifts about, not for whoever walks
     G.home(tg, HL, KL, HR, KR, HA, BOB);
     G.held = a.set;
     G.free = a.attachTo >= 0 || a.set || act === A_LIE || act === A_LEAP || act === A_FALL || act === A_GETUP || act === A_GROUND_SIT || act === A_NAP || tg[RP] < -0.1 || tg[RP] > 0.25 || a.spin !== 0 || a.lift > 0.02;

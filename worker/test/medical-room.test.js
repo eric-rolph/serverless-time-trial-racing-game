@@ -40,4 +40,17 @@ describe("nobody passes through the car, the driver or anybody else", () => {
     expect(bad.map((f) => `${f.who} ${f.what} ${(f.deep * 100).toFixed(0)} cm ${(f.last - f.from).toFixed(1)} s`)).toEqual([]);
     expect(long).toBeLessThan(14); // it was about 160 s before there was medical-room.js
   }, 60000);
+  it("no arm jumps back and forth between two ways out", () => {
+    const last = new Map(); let jumps = 0;
+    measure(R, 100, { kind: { ...crashKind(200), pose: "on wheels", level: 2, hurt: HURT.trapped, fire: false, worldFire: false, two: false, player: true, fps: 60 }, each: () => {
+      const M = R.rd.medical, B = M?.bodies, shot = M?.shot; if (!shot || !B?.list) return;
+      for (const p of B.list) for (let i = 0; i < 2; i++) {
+        const o = (4 + i * 3) * 7, H = Array.from(B.C[p.id].subarray(o + 10, o + 13)), key = p.id * 2 + i, L = last.get(key), d = L?.shot === shot ? H.map((v, a) => v - L.H[a]) : [0, 0, 0];
+        if (L?.shot === shot && p.t > 0.1 && d[0] * L.d[0] + d[1] * L.d[1] + d[2] * L.d[2] < 0 && Math.min(Math.hypot(...d), Math.hypot(...L.d)) > 0.05) jumps++;
+        last.set(key, { shot, H, d });
+      }
+    } });
+    expect(last.size).toBeGreaterThan(6);
+    expect(jumps).toBeLessThan(5); // it was more than 50
+  }, 60000);
 });

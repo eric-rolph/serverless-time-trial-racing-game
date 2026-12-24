@@ -62,7 +62,7 @@ export class Person {
   }
   clear() {
     this.actor = null; this.used = false; this.shown = true; this.seed = 0; this.scale = 1;
-    this.x = this.z = this.y = this.yaw = 0; this.up = 0; this.t = 0;
+    this.x = this.z = this.y = this.yaw = 0; this.up = 0; this.t = 0; this.offX = this.offZ = 0; // off: how far others have pushed him from his place
     this.wayN = this.wayI = 0; this.v = 0; this.vmax = 1.3; this.want = 0; this.turned = true; this.back = false; this.onEnd = null;
     this.gait = 0; this.legs = 0; this.turn = 0;
     this.poseT = this.poseD = 1; this.free = true; this.still = 0;
@@ -74,7 +74,7 @@ export class Person {
   join(a, seed) { this.actor = a; this.seed = seed; this.scale = a ? a.scale : 1; this.t = seed * 7.3 % 11; return this; }
 
   // ---- orders. Seconds are how long the change takes; 0: at once
-  at(x, z, yaw = this.yaw) { this.x = x; this.z = z; this.yaw = this.want = yaw; this.wayN = 0; this.v = 0; this.legs = 0; this.up = 0; this.onCar = false; this.shut = false; this.back = false; this.onEnd = null; this.shown = true; return this; }
+  at(x, z, yaw = this.yaw) { this.x = x; this.z = z; this.offX = this.offZ = 0; this.yaw = this.want = yaw; this.wayN = 0; this.v = 0; this.legs = 0; this.up = 0; this.onCar = false; this.shut = false; this.back = false; this.onEnd = null; this.shown = true; return this; }
   pose(name, d = 0.6, more = null) {
     const T = typeof name === "string" ? POSES[name] : name;
     if (d <= 0) { this.a0.set(T); this.a1.set(T); } else { this.a0.set(this.P); this.a1.set(T); const u = this.help, A = this.a0; A[SB] -= u[0]; A[SY] -= u[1]; A[HL] -= u[2]; A[HR] -= u[2]; A[KL] -= u[2] * 2; A[KR] -= u[2] * 2; }

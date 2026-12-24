@@ -19,7 +19,7 @@ const R_UP = 0.050, R_FORE = 0.037, R_HAND = 0.022, TWISTS = [0.35, 0.9, 1.4, 0,
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const ease = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * t * (t * (6 * t - 15) + 10));
 
-class Arm { constructor() { this.e = new Float64Array(3); this.h = new Float64Array(3); this.bent = false; this.left = 0; } }
+class Arm { constructor() { this.e = new Float64Array(3); this.h = new Float64Array(3); this.bent = false; this.left = 0; this.last = new Float64Array(6); this.k = 1; } }
 
 const _n = new Float64Array(8), _p = new Float64Array(3), _q = new Float64Array(3), _g = new Float64Array(5);
 /** Nearest points of two segments: _g = share on the first, share on the second, distance; _q = from the second to the first. */
@@ -139,10 +139,18 @@ export class BodyRoom {
         const d = this._pressed(p); if (d < 0.002) continue;
         const v = Math.min(d + 0.003, most - p.pushed); if (v <= 0) continue;
         const dx = _p[0] * v, dz = _p[2] * v; if (firm && !this.S.stands(p.x + dx, p.z + dz, 0.2)) continue;
-        this._shift(p, dx, dz); p.pushed += v; any = true;
+        this._shift(p, dx, dz); p.offX += dx; p.offZ += dz; p.pushed += v; any = true;
       }
       if (!any) return;
     }
+  }
+
+  /** Whoever was pushed aside goes back to his place as soon as there is room: his hands are wanted there. */
+  _return(p, dt) {
+    if (p.wayN) { p.offX = p.offZ = 0; return; } // he walks to a place of his own
+    const l = Math.hypot(p.offX, p.offZ); if (l < 1e-3) return;
+    const s = Math.min(1, 0.3 * dt / l), dx = -p.offX * s, dz = -p.offZ * s; this._shift(p, dx, dz);
+    if (this._pressed(p) >= 0.002) this._shift(p, -dx, -dz); else { p.offX += dx; p.offZ += dz; }
   }
 
   // ---- arms
@@ -175,11 +183,11 @@ export class BodyRoom {
     const dx = B[0] - A[0], dy = B[1] - A[1], dz = B[2] - A[2], d = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1e-6, k = (d - l) / d / (wa + wb);
     A[0] += dx * k * wa; A[1] += dy * k * wa; A[2] += dz * k * wa; B[0] -= dx * k * wb; B[1] -= dy * k * wb; B[2] -= dz * k * wb;
   }
-  /** The chain finds its place. E, H: where elbow and wrist start and end; e0: where the elbow would like to be. Returns what is left in the way. */
-  _chain(p, i, rounds, e0, T) {
+  /** The chain finds its place. E, H: where elbow and wrist start and end; e0: where the elbow would like to be, pull: how strongly both are drawn there. Returns what is left in the way. */
+  _chain(p, i, rounds, e0, T, pull = 1) {
     const S = this.S3, E = this.E, H = this.H, s = p.scale; let deep = 0;
     for (let n = 0; n < rounds; n++) {
-      const last = n >= rounds - 2, k = last ? 0 : 0.45, q = last ? 0 : 0.12;
+      const last = n >= rounds - 2, k = last ? 0 : 0.45 * pull, q = last ? 0 : 0.12 * pull;
       for (let a = 0; a < 3; a++) { H[a] += (T[a] - H[a]) * k; E[a] += (e0[a] - E[a]) * q; }
       this._length(S, E, U * s, 0, 1); this._length(E, H, F * s, 0.5, 0.5); this._length(S, E, U * s, 0, 1);
       const d0 = this._way(p, i, 0, S, E, R_UP * s, 0, 1), d1 = this._way(p, i, 1, E, H, R_FORE * s, 0.6, 1); deep = Math.max(d0, d1);
@@ -220,7 +228,17 @@ export class BodyRoom {
         if (d <= 0 && moved < 1e-6) { for (let a = 0; a < 3; a++) { A.e[a] = E[a] - S[a]; A.h[a] = H[a] - S[a]; } A.left = 0; return; }
       }
       for (let a = 0; a < 3; a++) { E[a] = S[a] + A.e[a]; H[a] = S[a] + A.h[a]; }
-      A.left = this._chain(p, i, 7, e0, T);
+      A.left = this._chain(p, i, 7, e0, T, A.k);
+      // Between two bodies the chain can find one way out after the other. An arm that is sent back and forth is drawn to its goal less, so it stays on its side, and takes smaller steps; none moves faster than an arm does
+      const D = this._d ??= new Float64Array(6), L = A.last; let back = 0;
+      for (let a = 0; a < 3; a++) { D[a] = E[a] - S[a] - A.e[a]; D[3 + a] = H[a] - S[a] - A.h[a]; }
+      for (let a = 0; a < 6; a++) { back += D[a] * L[a]; L[a] = D[a]; }
+      A.k = back < -1e-6 ? Math.max(0.04, A.k * 0.5) : Math.min(1, A.k * 1.02);
+      const far = Math.max(Math.hypot(D[0], D[1], D[2]), Math.hypot(D[3], D[4], D[5])), k1 = Math.min(Math.sqrt(A.k), far > 1e-6 ? 3 * this.dt / far : 1);
+      if (k1 < 1) {
+        for (let a = 0; a < 3; a++) { E[a] = S[a] + A.e[a] + D[a] * k1; H[a] = S[a] + A.h[a] + D[3 + a] * k1; }
+        this._length(S, E, U * s, 0, 1); this._length(E, H, F * s, 0, 1);
+      }
       A.bent = Math.hypot(E[0] - e0[0], E[1] - e0[1], E[2] - e0[2]) > 0.006;
     }
     for (let a = 0; a < 3; a++) { A.e[a] = E[a] - S[a]; A.h[a] = H[a] - S[a]; }
@@ -231,13 +249,15 @@ export class BodyRoom {
   settle(people) {
     if (!this.on || !this.S.sc) return;
     this._look(people); this._bodies(40, 0.5, true);
+    for (const p of this.list) { p.offX = p.offZ = 0; for (const A of this.arms[p.id]) { A.k = 1; A.last.fill(0); } }
     for (const p of this.list) { this._reachOf(p); p.tight = this._tight(p); if (p.shut || !p.up && !this.S.stands(p.x, p.z, 0.14)) p.shown = false; } // no room at all between the car and a wall: nobody there
     this.list = this.list.filter((p) => p.shown);
     for (let n = 0; n < 2; n++) for (const p of this.list) for (let i = 0; i < 2; i++) this._arm(p, i, true);
   }
   step(people, dt) {
     if (!this.on || !this.S.sc) return;
-    this._look(people); this._bodies(2, 0.6 * dt, false);
+    this.dt = dt; this._look(people); for (const p of this.list) this._return(p, dt);
+    this._bodies(2, 0.6 * dt, false);
     for (const p of this.list) if (!p.tight) p.tight = this._tight(p);
     for (const p of this.list) for (let i = 0; i < 2; i++) this._arm(p, i, false);
   }
