@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Box3, ShaderLib, SphereGeometry, Vector3 } from "../public/vendor/three.module.js";
+import { Box3, Raycaster, ShaderLib, SphereGeometry, Vector3 } from "../public/vendor/three.module.js";
 import { buildCar, smoothHelmetNormals } from "../public/js/car.js";
 
 const player = () => buildCar(0xed3b31, 1, false, true);
@@ -31,6 +31,32 @@ describe("the driver's place", () => {
         expect(a.elbowPos.y).toBeGreaterThan(0.235);
       }
     }
+  });
+
+  it("wears the belts on top of the race suit", () => {
+    const car = player(), down = new Vector3(0, -1, 0), ray = new Raycaster(), p = new Vector3();
+    car.updateMatrixWorld(true);
+    const hips = named(car, "driver pelvis");
+    for (const name of ["harness camlock", "left lap strap", "right lap strap"]) {
+      const belt = named(car, name), at = belt.geometry.attributes.position;
+      let above = 0, tried = 0;
+      for (let i = 0; i < at.count; i++) {
+        p.fromBufferAttribute(at, i).applyMatrix4(belt.matrixWorld);
+        if (Math.abs(p.x) > 0.15) continue; // the strap ends go down to the tub
+        ray.set(new Vector3(p.x, 1.5, p.z), down);
+        const hit = ray.intersectObject(hips, false)[0];
+        if (hit) { tried++; if (p.y > hit.point.y - 0.002) above++; }
+      }
+      expect(tried).toBeGreaterThan(20);
+      expect(above / tried, name).toBeGreaterThan(0.6);
+    }
+  });
+
+  it("ends the tub wall under the sill beside the nose", () => {
+    const p = named(player(), "cockpit carbon tub").geometry.attributes.position;
+    let top = 0;
+    for (let i = 0; i < p.count; i++) if (p.getZ(i) > 0.6) top = Math.max(top, p.getY(i));
+    expect(top).toBeLessThan(0.4); // at .418 it stood in the picture as a black fin
   });
 
   it("closes the legs: thighs almost touch and the shins end inside the boots", () => {

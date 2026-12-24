@@ -6331,7 +6331,7 @@ const _heroBodyParts = new WeakMap();
 // molten glass, so light it with the mean direction of the surface around each point; vents, edges
 // and the spoiler, which turn away sharply, keep their own. The visor becomes one even curve.
 const _smoothHelmets = new WeakSet();
-export function smoothHelmetNormals(geo, reach = 0.022) {
+export function smoothHelmetNormals(geo, reach = 0.034) {
   if (_smoothHelmets.has(geo)) return geo;
   _smoothHelmets.add(geo);
   const p = geo.attributes.position, n = geo.attributes.normal, count = p.count;
@@ -6354,8 +6354,8 @@ export function smoothHelmetNormals(geo, reach = 0.022) {
       if (near) for (const j of near) {
         const dx = P[j * 3] - x, dy = P[j * 3 + 1] - y, dz = P[j * 3 + 2] - z, d2 = dx * dx + dy * dy + dz * dz;
         const same = nx * N[j * 3] + ny * N[j * 3 + 1] + nz * N[j * 3 + 2];
-        if (d2 >= r2 || same < 0.8) continue;
-        const w = (1 - d2 / r2) * (same - 0.8);
+        if (d2 >= r2 || same < 0.72) continue;
+        const w = (1 - d2 / r2) * (same - 0.72);
         v.x += N[j * 3] * w; v.y += N[j * 3 + 1] * w; v.z += N[j * 3 + 2] * w;
       }
     }
@@ -10866,17 +10866,18 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     if (!translucent) suitMatRef = suitMat;
     const torso = new THREE.Mesh(
       buildLoftedSurface([
-        { z: 0.02, cy: 0.236, rx: 0.210, ryTop: 0.064, ryBot: 0.052 },
-        { z: -0.15, cy: 0.272, rx: 0.235, ryTop: 0.105, ryBot: 0.084 },
-        { z: -0.31, cy: 0.322, rx: 0.195, ryTop: 0.112, ryBot: 0.075 },
+        // The chest stays under the belts (cockpit seat group below)
+        { z: 0.02, cy: 0.236, rx: 0.210, ryTop: 0.048, ryBot: 0.052 },
+        { z: -0.15, cy: 0.272, rx: 0.235, ryTop: 0.096, ryBot: 0.084 },
+        { z: -0.31, cy: 0.322, rx: 0.195, ryTop: 0.098, ryBot: 0.075 },
       ], 16, true),
       suitMat,
     );
     if (!isRival) {
     const pelvis = new THREE.Mesh(
       buildLoftedSurface([
-        { z: 0.14, cy: 0.214, rx: 0.170, ryTop: 0.040, ryBot: 0.024, nTop: 2.6, nBot: 2.8 },
-        { z: 0.085, cy: 0.220, rx: 0.190, ryTop: 0.044, ryBot: 0.028, nTop: 2.6, nBot: 2.8 },
+        { z: 0.14, cy: 0.214, rx: 0.170, ryTop: 0.016, ryBot: 0.024, nTop: 2.6, nBot: 2.8 },
+        { z: 0.085, cy: 0.220, rx: 0.190, ryTop: 0.027, ryBot: 0.028, nTop: 2.6, nBot: 2.8 },
         { z: 0.00, cy: 0.232, rx: 0.205, ryTop: 0.058, ryBot: 0.042, nTop: 2.6, nBot: 2.8 },
       ], 16, true),
       suitMat,
@@ -11303,9 +11304,9 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       // Twin anti-submarine crotch straps diving smoothly downward from camlock into recessed carbon floor slots
       const subStrap = buildLoftedSurface([
         { z: 0.088, cx: s * 0.014, cy: 0.254, rx: 0.013, ryTop: 0.0038, ryBot: 0.0038, nTop: 4 },
-        { z: 0.115, cx: s * 0.018, cy: 0.238, rx: 0.013, ryTop: 0.0038, ryBot: 0.0038, nTop: 4 },
-        { z: 0.145, cx: s * 0.022, cy: 0.218, rx: 0.014, ryTop: 0.0038, ryBot: 0.0038, nTop: 4 },
-        { z: 0.168, cx: s * 0.024, cy: 0.204, rx: 0.014, ryTop: 0.0038, ryBot: 0.0038, nTop: 4 },
+        { z: 0.115, cx: s * 0.018, cy: 0.244, rx: 0.013, ryTop: 0.0038, ryBot: 0.0038, nTop: 4 },
+        { z: 0.145, cx: s * 0.022, cy: 0.235, rx: 0.014, ryTop: 0.0038, ryBot: 0.0038, nTop: 4 },
+        { z: 0.168, cx: s * 0.024, cy: 0.224, rx: 0.014, ryTop: 0.0038, ryBot: 0.0038, nTop: 4 },
       ], 10);
       const subStrapMesh = new THREE.Mesh(subStrap, harnessBeltMat);
       subStrapMesh.name = "AR-01 / " + (s > 0 ? "left" : "right") + " sub strap";
@@ -11371,9 +11372,9 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
             metalnessMap: src.metalnessMap ?? null,
             roughness: src.roughness ?? 0.32,
             metalness: src.metalness ?? 0.35,
-            clearcoat: 1.0,
-            clearcoatRoughness: 0.05,
-            envMapIntensity: 1.1,
+            clearcoat: 0.8,
+            clearcoatRoughness: 0.06,
+            envMapIntensity: 0.9,
           });
           phys.customProgramCacheKey = () => "apex_hero_helmet_team_2027";
           phys.onBeforeCompile = (shader) => {
@@ -11422,6 +11423,11 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
                   "#include <roughnessmap_fragment>",
                   `#include <roughnessmap_fragment>
                   roughnessFactor = mix(roughnessFactor, mix(0.05, 0.42, hStrip), hVisorMask);`,
+                )
+                .replace(
+                  "#include <normal_fragment_maps>",
+                  `#include <normal_fragment_maps>
+                  normal = normalize(mix(normal, nonPerturbedNormal, hVisorMask)); // glass has no pores`,
                 )
                 .replace(
                   "#include <metalnessmap_fragment>",
@@ -11882,7 +11888,8 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         const tz = (z - z0) / (z1 - z0);
         const xBase = wallInnerX(z);
         // Rise upper carbon tub edge smoothly aft toward headrest & Halo rear clevis so ZERO exterior paint ever peeks in
-        const yTop = z < 0 ? y1 + (-z / 0.38) * 0.056 : y1;
+        // and lower it forward, under the end of the sill: standing up there it showed as a black fin beside the nose.
+        const yTop = z < 0 ? y1 + (-z / 0.38) * 0.056 : y1 - Math.max(0, z - 0.42) * 0.17;
         // Fade recessed lower harness channel smoothly in across cockpit bay z = -0.04..0.60
         const chanZMask = THREE.MathUtils.smoothstep(z, -0.08, 0.04) * (1 - THREE.MathUtils.smoothstep(z, 0.56, 0.635));
         for (let iy = 0; iy <= ny; iy++) {
