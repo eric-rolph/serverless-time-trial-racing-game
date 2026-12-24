@@ -13,17 +13,20 @@ import { flagMarshal, placeThings, planThings, wornGround } from "../public/js/t
 import { closeGaps, closeHoles } from "../public/js/street-city.js";
 import { fnv1a64, parseTrack } from "../public/js/track.js";
 import { buildWorldLayout, COLLIDER_KIND, roadSpeeds, rocksInTheWay, runOffRoom } from "../public/js/world-colliders.js";
+import { inspectTrackside } from "../../tools/trackside_check.mjs";
 
 const path = (p) => fileURLToPath(new URL(p, import.meta.url));
 const TRACKS = ["gp", "week-902651", "rot-916936"];
 const worlds = new Map();
-function world(name) {
-  if (!worlds.has(name)) {
+function world(name, town = false) {
+  const key = town ? `${name} as a town` : name;
+  if (!worlds.has(key)) {
     const b = readFileSync(path(`../../assets/tracks/${name}/track.bin`)), ab = b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
     const track = parseTrack(ab);
-    worlds.set(name, { track, layout: buildWorldLayout(track, fnv1a64(new Uint8Array(ab))) });
+    if (town) track.ext = { ...track.ext, v: 1, character: "street", biome: "alpine" };
+    worlds.set(key, { track, layout: buildWorldLayout(track, fnv1a64(new Uint8Array(ab))) });
   }
-  return worlds.get(name);
+  return worlds.get(key);
 }
 const plain = () => new THREE.MeshStandardMaterial();
 const mats = () => ({ maps: { map: null, normalMap: null }, soffit: plain(), sponsor: plain(), sponsorTex: null, wire: plain() });
@@ -419,14 +422,38 @@ describe("rocks beside a fast road", () => {
   it("puts deep tyres before the gantry, the pit wall and the garages, and no solid tree in the run-off", () => {
     for (const name of ["gp", "rot-916936"]) {
       const { track, layout } = world(name), trees = layout.worldColliders.filter((c) => c.kind === COLLIDER_KIND.TREE_TRUNK);
-      expect(layout.tyreRows).toHaveLength(5);
-      for (const r of layout.tyreRows) {
+      const start = layout.tyreRows.filter((r) => r.why === "start");
+      expect(start).toHaveLength(5);
+      for (const r of start) {
         const solid = layout.worldColliders.find((c) => c.kind === COLLIDER_KIND.TIRE_STACK && Math.hypot(c.pos[0] - r.pos[0], c.pos[2] - r.pos[2]) < 0.01);
         // the kernel lets tyres give way by 1.5 times half their thickness, 1.4 m at most
         expect(1.5 * Math.min(solid.half[0], solid.half[2])).toBeGreaterThan(1.4);
       }
       expect(layout.treesInTheWay(trees, (c) => c.pos).size).toBe(0);
     }
+  });
+
+  it("leaves nothing hard open to the road: masts, light panels, screens, rail ends, walls met head-on", () => {
+    for (const [name, town] of [["gp"], ["club"], ["rot-916936"], ["rot-916937"], ["gp", true]]) {
+      const { track, layout } = world(name, town), seen = inspectTrackside(track, layout), told = (list) => list.map((h) => `${h.what} from ${h.station}`), where = name + (town ? " as a town" : "");
+      expect(seen.slides, where).toBeGreaterThan(3000);
+      expect(told(seen.open), where).toEqual([]);
+      expect(told(seen.bare), where).toEqual([]);
+      expect(told(seen.ends), where).toEqual([]);
+      expect(told(seen.walls), where).toEqual([]);
+      // Light all round the lap: as many masts as were asked for, none far from the next
+      const n = track.S, at = layout.mastSites.map((m) => { let k = 0, best = 1e9; for (let i = 0; i < n; i++) { const d = Math.hypot(track.center[i][0] - m.p[0], track.center[i][2] - m.p[2]); if (d < best) { best = d; k = i; } } return k; }).sort((a, b) => a - b);
+      expect(at.length, where).toBeGreaterThan((n / 24) * 0.9);
+      expect(Math.max(...at.map((k, i) => ((at[(i + 1) % at.length] - k + n) % n) * 2.5)), where).toBeLessThan(150);
+    }
+  });
+
+  it("sees what stands bare, so that the test above means something", () => {
+    const { track, layout } = world("rot-916936"), gone = new Set(["perimeterLayout"]), bare = Object.fromEntries(Object.entries(layout).filter(([k]) => !gone.has(k)));
+    bare.worldColliders = layout.worldColliders.filter((c) => c.kind !== COLLIDER_KIND.ARMCO_RAIL && c.kind !== COLLIDER_KIND.TIRE_STACK);
+    const seen = inspectTrackside(track, bare);
+    expect(seen.open.filter((h) => h.what === "floodlight").length).toBeGreaterThan(20);
+    expect(seen.bare.length).toBeGreaterThan(50);
   });
 
   it("holds on the circuits of the game", () => {

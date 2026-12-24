@@ -9,6 +9,7 @@ import { archiveCircuit, KEEP_DRIVABLE, outlineOf } from "../../tools/archive_ci
 import { archive } from "../public/js/archive.js";
 import { packLog } from "../public/js/lap-store.js";
 import { fnv1a64, parseTrack } from "../public/js/track.js";
+import { WORLD_LAYOUT_VERSION } from "../public/js/world-colliders.js";
 
 const circuit = (name) => Uint8Array.from(readFileSync(new URL(`../../assets/tracks/${name}/track.bin`, import.meta.url)));
 const idOf = (bytes) => fnv1a64(bytes).toString(16).padStart(16, "0"), SIM = "00000000000000aa";
@@ -118,6 +119,19 @@ describe("the archive", () => {
     await expect(archive.open("../../secret", { get })).rejects.toThrow("No such circuit");
     archive.forget();
     expect(await archive.index({ get: async () => new Response("", { status: 404 }) })).toEqual([]);
+  });
+
+  it("keeps the replays only as long as the barriers stand where they stood", async () => {
+    const id = goLive("club", DRIVERS);
+    await archiveCircuit({ site, out, now: at(3) });
+    const file = join(out, id, "meta.json"), meta = JSON.parse(readFileSync(file, "utf8"));
+    expect(meta.layout).toBe(WORLD_LAYOUT_VERSION);
+    expect(await archive.open(id, { sim: SIM, get })).toMatchObject({ note: "", ghosts: [{ rank: 1 }, { rank: 2 }, { rank: 3 }] });
+    delete meta.layout; // as it was before the first archive wrote it down
+    writeFileSync(file, JSON.stringify(meta));
+    const past = await archive.open(id, { sim: SIM, get });
+    expect(past).toMatchObject({ sameCar: true, ghosts: [], house: { gold: 106_000 } });
+    expect(past.note).toMatch(/before the barriers were moved/);
   });
 
   it("draws every circuit inside its small map", () => {

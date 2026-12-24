@@ -5096,8 +5096,8 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         const p = v3(site.p);
         const ahead = v3(site.ahead);
         const across = v3(site.across);
-        // Position marshal strictly grounded behind barrier clearly beside the Digi-Flag post (+1.35 m across, +1.15 m ahead)
-        hmPos.copy(p).addScaledVector(across, 1.35).addScaledVector(ahead, 1.15);
+        // Behind the barrier beside the light panel, a step further from the road than the panel itself
+        hmPos.copy(p).addScaledVector(across, 0.45 * (site.away ?? 1)).addScaledVector(ahead, 1.5);
         const gy = typeof sampleGroundHeight === "function" ? sampleGroundHeight(hmPos.x, hmPos.z) : p.y;
         if (Number.isFinite(gy)) hmPos.y = gy - 0.02;
         hmXf.makeBasis(across, upY, ahead).setPosition(hmPos);

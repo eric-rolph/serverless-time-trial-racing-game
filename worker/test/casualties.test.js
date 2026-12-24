@@ -39,6 +39,14 @@ function meadow(R, from = 40, room = 5) {
   }
   throw new Error("no open ground");
 }
+/** Such a place with a clear way for a car that comes along yaw 0.7: behind a barrier nobody has a reason to jump. */
+function runUp(R, from) {
+  for (let k = 0; k < R.track.center.length; k += 5) {
+    let p; try { p = meadow(R, (from + k) % R.track.center.length, 3); } catch { continue; }
+    if (Array.from({ length: 40 }, (_, s) => s - 36).every((s) => !R.C.solids.hit(p.x + Math.sin(0.7) * s, p.z + Math.cos(0.7) * s, 1))) return p;
+  }
+  throw new Error("no open way");
+}
 function camera(R, p, far = 9) { R.ctx.camPos.set(p.x + far, p.y + 3, p.z); R.ctx.camFwd.set(-1, -0.25, 0).normalize(); }
 function run(R, sec, each = null) {
   for (let i = 0; i < Math.round(sec / DT); i++) { R.ctx.tick = Math.round((R.t = (R.t || 0) + DT) * 400); R.cl.update(DT, R.ctx); if (each && each(R.t) === false) return; }
@@ -88,7 +96,7 @@ describe("who can be hurt", () => {
     expect(near).toBe(0);
   });
   it("nor by a wheel that comes flying", () => {
-    const R = rig(), p = meadow(R); camera(R, p); run(R, 0.2);
+    const R = rig(), p = meadow(R, 460); camera(R, p); run(R, 0.2);
     const kid = R.cl._care("KID", p.x, p.y, p.z, 0, 3), part = { x: p.x - 4, y: p.y + 0.6, z: p.z, vx: 25, vy: 0, vz: 0, r: 0.33, mass: 20, hard: 1 };
     R.ctx.loose = [part];
     run(R, 0.4, () => { part.x += part.vx * DT; expect(kid.taken).not.toBe(1); });
@@ -124,10 +132,10 @@ describe("who can be hurt", () => {
   it("whoever has the time jumps clear", () => {
     let struck = 0;
     for (let n = 0; n < 20; n++) {
-      const R = rig("gp", 60 + n), p = meadow(R, 30 + n * 70, 3); camera(R, p); run(R, 0.2);
-      R.cl._care("FAN", p.x, p.y, p.z, n, n * 17 + 1);
+      const R = rig("gp", 60 + n), p = runUp(R, 30 + n * 70); camera(R, p); run(R, 0.2);
+      const a = R.cl._care("FAN", p.x, p.y, p.z, n, n * 17 + 1);
       driveThrough(R, p, 14 + n, { before: 2.5, off: (n % 5 - 2) * 0.35 });
-      struck += R.C.log.length;
+      struck += R.C.log.filter((h) => h.seed === a.seed).length; // not the crowd at the fence that this car comes through
     }
     expect(struck).toBeLessThanOrEqual(3);
   });
@@ -167,7 +175,7 @@ describe("how they come to rest", () => {
     expect(lying).toBeGreaterThan(20);
   });
   it("the same accident in the lap and in the replay, person for person", () => {
-    const R = rig(), p = meadow(R); camera(R, p); run(R, 0.2);
+    const R = rig(), p = meadow(R, 460); camera(R, p); run(R, 0.2);
     for (const [dx, dz, s] of [[0, 0, 3], [0.6, 2, 9]]) { const a = R.cl._care("FAN", p.x + dx, p.y, p.z + dz, 0, s); a.slow = true; a.busy = true; }
     driveThrough(R, p, 30, { yaw: 0 }); run(R, 4);
     const first = hurtOnes(R).map((h) => [h.state, h.region, h.px, h.pz, h.yaw]);
