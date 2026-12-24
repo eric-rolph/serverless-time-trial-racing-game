@@ -6097,7 +6097,7 @@ function applyExhaustPatinaShader(mat, exhaustGlowUniform = null) {
           float exhLip = (1.0 - smoothstep(${axleZ(-0.375)}, ${axleZ(-0.33)}, vExhPos.z)) * 0.18;
           float exhWeld = 0.78 + 0.22 * sin(vExhPos.z * 36.0);
           vec3 exhCol = mix(vec3(0.54, 0.016, 0.002), vec3(0.92, 0.12, 0.008), smoothstep(0.10, 0.90, exhWarm));
-          totalEmissiveRadiance += exhCol * (pow(exhWarm, 1.75) * 1.40 * max(exhCore, exhLip) * exhWeld);
+          totalEmissiveRadiance += exhCol * (pow(exhWarm, 1.75) * 0.50 * max(exhCore, exhLip) * exhWeld);
         }`,
       );
     applyWorldAtmosphere?.(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: false, cloudStrength: 0.55 });
@@ -8009,8 +8009,8 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
           float boreR = length(vBore.xy - vec2(${TAILPIPE[0].toFixed(3)}, ${TAILPIPE[1].toFixed(3)}));
           float boreD = vBore.z - (${TAILPIPE[2].toFixed(3)});
           float boreEnd = smoothstep(0.200, 0.206, boreD), boreRim = smoothstep(0.004, 0.040, boreR);
-          totalEmissiveRadiance *= mix(vec3(0.030, 0.012, 0.006) + vec3(0.20, 0.07, 0.025) * smoothstep(0.05, 0.20, boreD),
-            mix(vec3(0.62), vec3(0.24, 0.085, 0.030), boreRim), boreEnd);`);
+          totalEmissiveRadiance *= mix(vec3(0.006, 0.002, 0.001) + vec3(0.050, 0.013, 0.004) * smoothstep(0.08, 0.20, boreD),
+            mix(vec3(0.34), vec3(0.060, 0.017, 0.005), boreRim), boreEnd);`);
       applyWorldAtmosphere?.(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: false, cloudStrength: 0.55 });
     };
   }
@@ -8150,7 +8150,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   const mountTailpipeBore = () => {
     const [px, py, pz] = TAILPIPE;
     // Turned from the mouth inwards, so its faces look at the middle line.
-    const bore = [[0.0524, 0], [0.050, 0.10], [0.044, 0.20], [0.0015, 0.205]].map(([r, d]) => new THREE.Vector2(r, -d));
+    const bore = [[0.0524, 0], [0.050, 0.10], [0.044, 0.20], [0.0004, 0.205]].map(([r, d]) => new THREE.Vector2(r, -d));
     add(new THREE.LatheGeometry(bore, 24).rotateX(-Math.PI / 2).translate(px, py, pz + 0.006), exhaustInnerMat);
   };
 

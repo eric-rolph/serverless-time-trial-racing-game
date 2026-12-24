@@ -3,12 +3,16 @@ import * as THREE from "../public/vendor/three.module.js";
 import { readFileSync } from "node:fs";
 import { buildReferenceLine, parseTrack } from "../public/js/track.js";
 import { gridState, gridCamera, broadcastPlan, filmPass, photoCamera } from "../public/js/presentation.js";
+import { HUB_R, HUB_X, WING_TIP } from "../public/js/car-size.js";
 import { DistanceTrace } from "../public/js/trace.js";
 import { FanatecFFB } from "../public/js/ffb.js";
 import { Input } from "../public/js/input.js";
 import { brakingZones, hudFrame, lineMode, untilText, venue } from "../public/js/session.js";
 
 afterEach(() => vi.unstubAllGlobals());
+
+// Front wing at the road, tip of the rear wing, top of a rear tyre and its foot.
+const carCorners = [[1.02,-.31,2.34], WING_TIP, [HUB_X + .2,.33,HUB_R], [HUB_X + .16,-.31,HUB_R - .3]];
 
 describe("camera coverage", () => {
   it.each(["week-902651", "club", "gp"])("keeps the centreline car in frame throughout %s", name => {
@@ -73,8 +77,8 @@ describe("camera coverage", () => {
       gridCamera(camera,car,0,orbit);
       expect(Math.abs(camera.position.x)).toBeLessThan(5.4);
       expect(camera.position.y).toBeLessThan(4.7);
-      for (const x of [-1.02,1.02]) for (const z of [-2.18,2.34]) {
-        const p = new THREE.Vector3(x,z < 0 ? .88 : -.31,z).project(camera);
+      for (const [x,y,z] of carCorners) for (const side of [-x,x]) {
+        const p = new THREE.Vector3(side,y,z).project(camera);
         expect(Math.abs(p.x)).toBeLessThan(.98);
         expect(Math.abs(p.y)).toBeLessThan(.85);
       }
@@ -111,9 +115,9 @@ describe("pre-race presentation", () => {
       for (const angle of [0,1,2]) {
         gridCamera(camera,car,angle);
         camera.updateMatrixWorld();
-        for (const z of [-2.2,2.3]) {
-          for (const x of [-.95,.95]) {
-            const point = new THREE.Vector3(x, z < 0 ? .88 : -.1, z).project(camera);
+        for (const [x,y,z] of carCorners) {
+          for (const side of [-x,x]) {
+            const point = new THREE.Vector3(side,y,z).project(camera);
             expect(Math.abs(point.x)).toBeLessThan(1);
             expect(Math.abs(point.y)).toBeLessThan(1);
           }
