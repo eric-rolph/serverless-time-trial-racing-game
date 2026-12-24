@@ -860,6 +860,8 @@ body[data-cam="chase"] .flankChevron.rear {
 .pedal i { width:100%; height:5px; background:rgba(255,255,255,.12); border-radius:2px; position:relative; box-shadow:inset 0 1px 2px rgba(0,0,0,.5) }
 .pedal b { display:block; height:100%; border-radius:2px; background:var(--delta-pb); transform-origin:left }
 #braking { background:#ff463c }
+.pedal u { position:absolute; top:-2px; width:3px; height:9px; margin-left:-1px; border-radius:1px; background:#ffd34d; box-shadow:0 0 0 1px #0a101a }
+#braking.help-fill { background:#ffd34d }
 #braking.lock-fill { background:linear-gradient(90deg,#ff3b2e,#ffaa2e); box-shadow:0 0 10px rgba(255,74,48,.88) }
 .pedal em { position:absolute; height:11px; top:-3px; width:2px; background:white; box-shadow:0 0 3px black }
 #telemetryCanvas { display:block; width:310px; height:112px; background:linear-gradient(155deg,rgba(8,13,22,.90),rgba(12,19,32,.84)); border:1px solid rgba(255,255,255,.12); border-top-color:rgba(255,255,255,.22); box-shadow:0 10px 26px rgba(0,0,0,.46), inset 0 1px 0 rgba(255,255,255,.12); border-radius:6px; padding:0 5px 4px; box-sizing:content-box }

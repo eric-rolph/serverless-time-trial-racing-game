@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { brakePedalAt } from "../public/js/car-data.js";
 import { Input, quantize } from "../public/js/input.js";
 import { registerHidDevice } from "../public/js/hid-input.js";
 import { Sim, STATUS, TICK_RATE } from "../public/js/sim.js";
@@ -84,7 +85,9 @@ describe("digital steering and pedals", () => {
     expect(hold(["Space"], 5, state)).toMatchObject({ handbrake: true, steer: 0 });
     driver.setKbAssist({enabled: false});
     expect(hold(["KeyA", "KeyW"], 400, state)).toMatchObject({ steer: 1, throttle: 1 });
-    expect(hold(["KeyS"], 300, state)).toMatchObject({ steer: 0, throttle: 0, brake: 1 });
+    const stop = hold(["KeyS"], 500, state);
+    expect(stop).toMatchObject({ steer: 0, throttle: 0 });
+    expect(stop.brake).toBeCloseTo(.98 * brakePedalAt(30));
   });
 
   it("releases TC and ABS monotonically even if a wheel remains locked or spinning", () => {
@@ -246,26 +249,21 @@ describe("keyboard source selection", () => {
     const state = { speed: 35, wheels: Array.from({ length: 4 }, () => ({ slipAngle: 0, slipRatio: 0, compression: 0.05 })) };
     driver.setKbAssist({ abs: false });
 
-    // Dry: crisp initial bite to 0.55 knee in ~48 ms, then slower 3.2/s ramp for 65-85% threshold modulation
-    const dryBite = hold(["KeyS"], 45, state);
-    expect(dryBite.brake).toBeGreaterThan(0.50);
-    expect(dryBite.brake).toBeLessThanOrEqual(0.56);
-    const dryMid = hold(["KeyS"], 65, state); // 110 ms total -> ~0.75
-    expect(dryMid.brake).toBeGreaterThan(0.68);
-    expect(dryMid.brake).toBeLessThan(0.84);
-    expect(driver.kAbsEnv).toBe(1);
-    const dryFull = hold(["KeyS"], 150, state); // 260 ms total -> 1.0
-    expect(dryFull.brake).toBe(1);
-
-    // Wet: lower 0.38 knee and gentler 2.4/s upper ramp for progressive wet threshold modulation
-    driver.releaseControls();
-    driver.attachSim({ wet: true, rpm: () => null, gear: () => null });
-    const wetBite = hold(["KeyS"], 35, state);
-    expect(wetBite.brake).toBeGreaterThan(0.36);
-    expect(wetBite.brake).toBeLessThan(0.45);
-    const wetMid = hold(["KeyS"], 85, state); // 120 ms total -> ~0.59
-    expect(wetMid.brake).toBeGreaterThan(0.52);
-    expect(wetMid.brake).toBeLessThan(0.68);
+    // Quick up to 85 % of what the tyres can take at this speed, then slowly to the
+    // point where they brake best. A key alone never locks the wheels on a straight.
+    for (const wet of [false, true]) {
+      driver.releaseControls();
+      driver.attachSim({ wet, rpm: () => null, gear: () => null });
+      const best = brakePedalAt(35, wet);
+      const bite = hold(["KeyS"], wet ? 35 : 50, state).brake;
+      expect(bite).toBeGreaterThan(.7 * best);
+      expect(bite).toBeLessThan(.93 * best);
+      const full = hold(["KeyS"], 250, state).brake;
+      expect(full).toBeGreaterThan(bite);
+      expect(full).toBeCloseTo(.98 * best);
+    }
+    // Slower, with less downforce, the same key asks for less.
+    expect(hold(["KeyS"], 250, { ...state, speed: 15 }).brake).toBeLessThan(.95 * brakePedalAt(35, true));
     expect(driver.kAbsEnv).toBe(1);
   });
 });
@@ -380,8 +378,10 @@ it.each([
     peakRearSlip = Math.max(peakRearSlip, Math.abs(w[2].slipAngle), Math.abs(w[3].slipAngle));
   }
 
-  expect(sumBrake / ticks).toBeGreaterThan(0.50);
-  expect(minBrake).toBeGreaterThan(0.35);
+  // The pedal is stronger than its number: the car still has to lose 26 km/h below.
+  const best = brakePedalAt(vEntry / 3.6);
+expect(sumBrake / ticks).toBeGreaterThan(0.38 * best);
+  expect(minBrake).toBeGreaterThan(0.14);
   expect(zeroDropouts).toBe(0);
   expect(vEntry - state.speed * 3.6).toBeGreaterThan(26);
   expect(-state.pos[2]).toBeGreaterThan(3.2);

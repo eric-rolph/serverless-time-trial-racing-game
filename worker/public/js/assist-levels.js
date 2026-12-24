@@ -6,11 +6,12 @@ export const DEVICES = Object.freeze(["keyboard", "pad", "touch", "wheel"]);
 
 /** What each step switches on. `speedSteer`: full stick is what the front tyres can
  *  use at this speed. `soft`: weaker stability help. `deploy`: wing and battery by
- *  themselves. `gears` and `line`: null leaves the player's own choice alone. */
+ *  themselves. `brakes`: brakes late before a corner when the driver forgets to.
+ *  `gears` and `line`: null leaves the player's own choice alone. */
 export const LEVEL_AIDS = Object.freeze({
-  easy: Object.freeze({ traction: true, abs: true, stability: true, speedSteer: true, soft: false, deploy: true, gears: "auto", line: "zones" }),
-  normal: Object.freeze({ traction: true, abs: true, stability: true, speedSteer: true, soft: true, deploy: false, gears: null, line: null }),
-  pro: Object.freeze({ traction: false, abs: false, stability: false, speedSteer: false, soft: false, deploy: false, gears: "manual", line: "off" }),
+  easy: Object.freeze({ traction: true, abs: true, stability: true, speedSteer: true, soft: false, deploy: true, brakes: true, gears: "auto", line: "zones" }),
+  normal: Object.freeze({ traction: true, abs: true, stability: true, speedSteer: true, soft: true, deploy: false, brakes: false, gears: null, line: null }),
+  pro: Object.freeze({ traction: false, abs: false, stability: false, speedSteer: false, soft: false, deploy: false, brakes: false, gears: "manual", line: "off" }),
 });
 
 const KEY = "sttr-assist-levels-v1";
@@ -83,8 +84,8 @@ const DEVICE_NAMES = Object.freeze({ keyboard: "the keyboard", pad: "the control
 const LEVEL_NAMES = Object.freeze({ easy: "Easy", normal: "Normal", pro: "Pro" });
 // The single switches under the three buttons: element -> what it shows
 const SWITCHES = Object.freeze({
-  kbAssist: ["keyboard", "enabled"], kbSpeedSteer: ["keyboard", "speedSteer"], kbStability: ["keyboard", "stability"], kbTraction: ["keyboard", "traction"], kbAbs: ["keyboard", "abs"],
-  padTraction: ["pad", "traction"], padAbs: ["pad", "abs"], padStability: ["pad", "stability"],
+  kbAssist: ["keyboard", "enabled"], kbSpeedSteer: ["keyboard", "speedSteer"], kbStability: ["keyboard", "stability"], kbTraction: ["keyboard", "traction"], kbAbs: ["keyboard", "abs"], kbBrakes: ["keyboard", "brakes"],
+  padTraction: ["pad", "traction"], padAbs: ["pad", "abs"], padStability: ["pad", "stability"], padBrakes: ["pad", "brakes"],
 });
 
 /** The Easy / Normal / Pro buttons (`[data-level]` inside `root`). They always speak

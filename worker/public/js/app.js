@@ -10,7 +10,7 @@ import { describeTrack, practiceOption, sessionPreferences, debrief, turnSelecto
 import { gridState, gridCamera, contactPatch, createContactPatch, photoCamera, broadcastPlan, filmPass, resetBroadcastDirector, selectBroadcastFocusCar, selectBroadcastInsert, applyBroadcastOnboardCamera, SHELL_Y } from "./presentation.js";
 import { PaceBook, PRACTICE_TICKS, deltaSeconds, referenceAt } from "./pace.js";
 import { Sim, STATUS, FLAG, DT_MS, LapWatch } from "./sim.js";
-import { CAR } from "./car-data.js";
+import { CAR, brakePedalAt } from "./car-data.js";
 import { parseTrack, buildTrackMeshes, buildReferenceLine, referenceLineMaterial, Minimap, fnv1a64 } from "./track.js";
 import { Input, quantize, RIM_LOCK_DEG, OPTIMAL_MANUAL_SHIFT_RPM } from "./input.js";
 import { AIRaceManager, CAR_MASS, DEFAULT_RACE_SETTINGS, computeCircuitDrsZones, fetchAIGrid, buildLocalFallbackGrid } from "./ai-race.js";
@@ -709,6 +709,7 @@ const sessionMgr = new SessionManager({
 if (ranked) sessionMgr.refresh();
 input.setVirtualPads(hidVirtualPads);
 input.attachSim(sim); // auto-gearbox reads sim.rpm()/sim.gear() thresholds (DRIVETRAIN §6)
+input.brakeHelp.load(track, wet);
 // Reopen previously-granted WebHID input devices (permission persists).
 autoReconnectHid().then((n) => {
   if (n) $("calMsg").textContent = `${n} WebHID device(s) reconnected — bindings ready`;
@@ -884,7 +885,7 @@ function setText(el, text) {
 const lapTimeEl = $("lapTime"), speedEl = $("speed"), sectorIdEl = $("sectorId"), sectorNoteEl = $("sectorNote");
 const cornerCueEl = $("cornerCue"), cueNameEl = $("cueName"), cueDistanceEl = $("cueDistance");
 const cueActionEl = $("cueAction"), cueSpeedEl = $("cueSpeed"), revsEl = $("revs");
-const brakingEl = $("braking"), gasEl = $("gas"), refBrakeEl = $("refBrake"), refGasEl = $("refGas");
+const brakingEl = $("braking"), gasEl = $("gas"), refBrakeEl = $("refBrake"), brakeBiteEl = $("brakeBite"), refGasEl = $("refGas");
 const bestValEl = $("bestVal"), lastValEl = $("lastVal"), raceEl = $("race");
 const contactForcesEl = $("contactForces"), tireTempsEl = $("tireTemps"), damageEl = $("damage");
 const damageDiagramEl = $("damageDiagram"), dmgDiagramPctEl = $("dmgDiagramPct");
@@ -1728,6 +1729,8 @@ let _lastLapMs = -1;
 let _lastSpeedInt = -1;
 let _lastRpmInt = -2;
 let _lastBrakeHud = -1;
+let _lastBite = -1;
+let _brakeHelpAt = -1e9; // when the braking help was last on the pedal
 let _lastThrottleHud = -1;
 let _lastRpmClip = -1;
 const deltaEl = $("delta"), deltaBarEl = $("deltaBar"), deltaBarFillEl = $("deltaBarFill");
@@ -4198,6 +4201,7 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   _lastSpeedInt = -1;
   _lastRpmInt = -2;
   _lastBrakeHud = -1;
+  _lastBite = -1;
   _lastThrottleHud = -1;
   _lastRpmClip = -1;
   _impactVisAfter.clear();
@@ -6076,6 +6080,7 @@ const kbAssistPairs = [
   ["kbStability", "stability"],
   ["kbTraction", "traction"],
   ["kbAbs", "abs"],
+  ["kbBrakes", "brakes"],
 ];
 const syncKbAssistDisabled = () => {
   const on = input.kbAssist.enabled;
@@ -6099,6 +6104,7 @@ const padAssistPairs = [
   ["padTraction", "traction"],
   ["padAbs", "abs"],
   ["padStability", "stability"],
+  ["padBrakes", "brakes"],
 ];
 for (const [id, key] of padAssistPairs) {
   const el = $(id);
@@ -11005,8 +11011,11 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     cornerCueEl.hidden = !cue;
     syncTimingBottom?.();
   }
+  if (!viewer && !idle && input.brakeHelping) _brakeHelpAt = now;
+  const brakeHelped = now - _brakeHelpAt < 600;
+  brakingEl.classList.toggle("help-fill", brakeHelped);
   if (cue) {
-    cornerCueEl.classList.toggle("brakeNow", cue.brake);
+    cornerCueEl.classList.toggle("brakeNow", cue.brake || brakeHelped);
     cornerCueEl.classList.toggle("turnLeft", !cue.right);
     updateCue(cueNameEl, "T" + cue.number + (cue.right ? " Right" : " Left"));
     const away = distanceLabel(Math.round(cue.distance / 5) * 5, unitText);
@@ -11014,7 +11023,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       cueDistanceEl.textContent = away;
       cornerCueEl.style.setProperty("--near", `${Math.round(Math.max(0, 100 - cue.distance))}%`);
     }
-    updateCue(cueActionEl, cue.brake ? "Brake" : "Apex");
+    updateCue(cueActionEl, brakeHelped ? "Braking for you" : cue.brake ? "Brake" : "Apex");
     updateCue(cueSpeedEl, Math.round(cue.target * (unitText === "mph" ? 2.236936 : 3.6)) + " " + unitText);
   }
   const rpmInt = rpmNow == null ? -1 : Math.round(rpmNow);
@@ -11025,6 +11034,12 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   if (lastBrake !== _lastBrakeHud) {
     _lastBrakeHud = lastBrake;
     brakingEl.style.transform = `scaleX(${lastBrake})`;
+  }
+  // Where the tyres stop best at this speed: more pedal than that locks the wheels
+  const bite = Math.round(100 * brakePedalAt(curr.speed, !!(sim.wet ?? wet)));
+  if (bite !== _lastBite) {
+    _lastBite = bite;
+    brakeBiteEl.style.left = `${bite}%`;
   }
   if (lastThrottle !== _lastThrottleHud) {
     _lastThrottleHud = lastThrottle;
@@ -12370,6 +12385,7 @@ async function prewarmScene() {
       _lastSpeedInt = -1;
       _lastRpmInt = -2;
       _lastBrakeHud = -1;
+      _lastBite = -1;
       _lastThrottleHud = -1;
       _lastRpmClip = -1;
       _lastTireBg.fill("");
