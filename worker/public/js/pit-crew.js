@@ -11,7 +11,7 @@ export const HUB_X = 0.84, HUB_Z = 1.30, TYRE = 0.33, NUT = 0.118;
 const REST = 0.337;                            // height of a wheel that stands on the ground
 const GUN_OUT = 0.47;                          // how far the gun draws back to let the wheels pass
 const WALK = 1.6;                               // how fast they follow the car while it rolls in, m/s
-const LIFT = 0.095, NOSE = 2.02, TAIL = -1.98; // height of the car on its jacks, and where they take hold of it
+const LIFT = 0.095, NOSE = 2.29, TAIL = -1.98; // height of the car on its jacks, and where they take hold of it
 
 // where the jacks are parked between two stops, [towards the garages, ahead, turned from the way the cars drive towards the lane]
 const PARK = [[1.92, 5.22, 1.57], [1.92, -4.35, 0.12]];

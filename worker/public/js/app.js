@@ -376,6 +376,7 @@ const wallProximity = (() => {
 const wheelMeshes = [];
 for (let i = 0; i < 4; i++) {
   const holder = buildWheel(1, activeTeamLivery.rimLipHex, i >= 2); // racing slicks, wider at the back, and rim
+  holder.userData.setSide?.(i % 2 ? 1 : -1); // the face looks away from the car
   holder.userData.isPlayerWheel = true;
   scene.add(holder);
   wheelMeshes.push(holder);
