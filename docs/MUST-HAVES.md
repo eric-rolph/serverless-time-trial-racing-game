@@ -38,7 +38,7 @@ Everything here works in the browser unless it says otherwise.
 | Feature | State |
 | --- | --- |
 | Up to seven rivals, following your pace or at a fixed level | Done |
-| Pit stops, virtual safety car, stewards | Done |
+| Pit stops, safety car with a queue and a restart (virtual in short races), stewards | Done |
 | Season of six circuits | Done, on the player's device |
 | Rescue crews, and drivers who can be hurt | Done |
 | Races between players | Open |

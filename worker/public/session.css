@@ -846,6 +846,16 @@ body[data-cam="chase"] .flankChevron.rear {
 .raceSummaryStrip .rsVal.up { color: var(--delta-pb); }
 .raceSummaryStrip .rsVal.dn { color: #ff6e54; }
 #result .seasonLine { margin: 10px 0 0; }
+#result .raceStory { margin-top: 12px; }
+#result .raceStory h3 { margin: 0 0 4px; font-size: 14px; }
+#result .raceStory p { margin: 2px 0; font-size: 14px; line-height: 1.4; }
+#result .raceStory svg { display: block; width: 100%; height: auto; margin-top: 8px; border-radius: 6px; background: rgba(255,255,255,.035); }
+.raceStory .line { fill: none; stroke-width: 2.5; stroke-linejoin: round; filter: brightness(1.6) saturate(.85); }
+.raceStory .line.you { stroke-width: 5; filter: brightness(1.25); }
+.raceStory .grid { stroke: rgba(255,255,255,.08); }
+.raceStory .sc { fill: rgba(255,208,56,.16); }
+.raceStory text { fill: #a9b6c7; font: 600 11px/1 var(--mono); }
+.raceStory text.you { fill: #fff; }
 #result .levelAdvice { margin-top: 10px; }
 #result .stewardList { margin-top: 8px; font-size: 14px; }
 #result .stewardList ul { margin: 6px 0 0; padding-left: 18px; }
