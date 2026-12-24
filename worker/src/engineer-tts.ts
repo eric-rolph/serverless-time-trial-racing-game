@@ -3,8 +3,7 @@
 // Provider priority cascade (highest configured quality first, zero-secret Day-1 live fallback):
 //   1. ElevenLabs (`ELEVENLABS_API_KEY`) — `eleven_flash_v2_5` / `eleven_v3` with emotion-steered voice_settings
 //   2. Google Gemini 2.5 TTS (`GEMINI_API_KEY`) — `gemini-2.5-flash-preview-tts` with natural-language pit-wall acting
-//   3. OpenAI TTS (`OPENAI_API_KEY`) — `gpt-4o-mini-tts` with emotional pit-wall `instructions`
-//   4. Cloudflare Workers AI Deepgram Aura-2 (`env.AI`, `@cf/deepgram/aura-2-en`) — `draco` (British male baritone)
+//   3. Cloudflare Workers AI Deepgram Aura-2 (`env.AI`, `@cf/deepgram/aura-2-en`) — `draco` (British male baritone)
 //
 // Security:
 //   - Never logs or echoes API keys.
@@ -27,8 +26,6 @@ export interface EngineerTtsEnv {
   ELEVENLABS_MODEL_ID?: string;
   GEMINI_API_KEY?: string;
   GEMINI_TTS_VOICE?: string;
-  OPENAI_API_KEY?: string;
-  OPENAI_TTS_VOICE?: string;
 }
 
 export interface EngineerSpeakRequest {
@@ -40,7 +37,7 @@ export interface EngineerSpeakRequest {
 export interface EngineerSpeakResult {
   audio: Uint8Array;
   contentType: "audio/mpeg" | "audio/wav";
-  provider: "elevenlabs" | "gemini-tts" | "openai-tts" | "cloudflare-aura-2";
+  provider: "elevenlabs" | "gemini-tts" | "cloudflare-aura-2";
   voice: string;
 }
 
@@ -98,7 +95,6 @@ export function getEngineerTtsStatus(env: EngineerTtsEnv): {
   const configured: string[] = [];
   if (env.ELEVENLABS_API_KEY?.trim()) configured.push("elevenlabs");
   if (env.GEMINI_API_KEY?.trim()) configured.push("gemini-tts");
-  if (env.OPENAI_API_KEY?.trim()) configured.push("openai-tts");
   if (env.AI && typeof env.AI.run === "function") configured.push("cloudflare-aura-2");
   return {
     activeProvider: configured[0] ?? "browser-fallback",
@@ -285,45 +281,6 @@ async function synthGeminiTts(
   };
 }
 
-async function synthOpenAiTts(
-  text: string,
-  emotion: EngineerEmotion,
-  role: EngineerRole,
-  env: EngineerTtsEnv,
-  fetchFn: typeof fetch,
-): Promise<EngineerSpeakResult | null> {
-  const apiKey = env.OPENAI_API_KEY?.trim();
-  if (!apiKey) return null;
-  const voice = env.OPENAI_TTS_VOICE?.trim() || (role === "spotter" ? "onyx" : "ash");
-  const res = await fetchWithTimeout(
-    "https://api.openai.com/v1/audio/speech",
-    {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${apiKey}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        model: "gpt-4o-mini-tts",
-        voice,
-        input: text,
-        instructions: emotionDirection(emotion, role),
-        response_format: "mp3",
-      }),
-    },
-    fetchFn,
-  );
-  if (!res.ok) return null;
-  const buf = new Uint8Array(await res.arrayBuffer());
-  if (buf.byteLength < 64) return null;
-  return {
-    audio: buf,
-    contentType: "audio/mpeg",
-    provider: "openai-tts",
-    voice,
-  };
-}
-
 async function readAudioLike(raw: unknown): Promise<Uint8Array | null> {
   if (!raw) return null;
   if (raw instanceof Uint8Array) return raw.byteLength >= 64 ? raw : null;
@@ -421,7 +378,6 @@ export async function synthesizeEngineerVoice(
   const attempts: Array<[string, () => Promise<EngineerSpeakResult | null>]> = [
     ["elevenlabs", () => synthElevenLabs(text, emotion, role, env, fetchFn)],
     ["gemini-tts", () => synthGeminiTts(text, emotion, role, env, fetchFn)],
-    ["openai-tts", () => synthOpenAiTts(text, emotion, role, env, fetchFn)],
     ["cloudflare-aura-2", () => synthCloudflareAura2(text, role, env)],
   ];
 

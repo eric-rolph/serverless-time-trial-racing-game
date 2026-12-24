@@ -115,14 +115,12 @@ export interface Env {
   REQUIRE_SESSION_PROOF?: string;
   /** Native Cloudflare Workers AI binding (free-tier guarded in RefereeLedger). */
   AI?: WorkersAIBinding;
-  /** Optional paid SOTA emotional voice API keys (checked in order: ElevenLabs -> Gemini -> OpenAI -> CF Aura-2). */
+  /** Optional paid SOTA emotional voice API keys (checked in order: ElevenLabs -> Gemini -> CF Aura-2). */
   ELEVENLABS_API_KEY?: string;
   ELEVENLABS_VOICE_ID?: string;
   ELEVENLABS_MODEL_ID?: string;
   GEMINI_API_KEY?: string;
   GEMINI_TTS_VOICE?: string;
-  OPENAI_API_KEY?: string;
-  OPENAI_TTS_VOICE?: string;
 }
 
 export interface RefereeAssets {
@@ -1475,9 +1473,7 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
             ? `${env.ELEVENLABS_VOICE_ID ?? ""}:${env.ELEVENLABS_MODEL_ID ?? ""}`
             : status.activeProvider === "gemini-tts"
               ? `${env.GEMINI_TTS_VOICE ?? ""}`
-              : status.activeProvider === "openai-tts"
-                ? `${env.OPENAI_TTS_VOICE ?? ""}`
-                : "aura2";
+              : "aura2";
           const cacheHash = await sha256Hex(
             encoder.encode(`v1:${status.activeProvider}:${voiceHint}:${role}:${emotion}:${text}`),
           );
