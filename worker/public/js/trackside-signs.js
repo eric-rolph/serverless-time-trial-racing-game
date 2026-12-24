@@ -124,9 +124,19 @@ function paint(g, sign, seed) {
     g.fillText(label, 186 * k, 86 * k, 190 * k);
     for (let j = 0; j < 12; j++) if ((j + (j >> 1)) % 2) g.fillRect((j % 2 ? 40 : 14) * k, (3 + 26 * (j >> 1)) * k, 26 * k, 26 * k);
   } else {
+    g.save();
+    if (sign.name) {
+      // A corner with a name: number and arrows move up, the name stands below on a dark strip
+      g.fillRect(8 * k, 104 * k, W - 16 * k, 48 * k);
+      g.fillStyle = ground;
+      g.font = `bold ${Math.round(38 * k)}px Arial, sans-serif`;
+      g.fillText(sign.name, W / 2, 129.5 * k, W - 30 * k);
+      g.fillStyle = ink;
+      g.translate(W * 0.17, 4 * k);
+      g.scale(0.66, 0.62);
+    }
     g.font = `bold ${Math.round(116 * k)}px Arial, sans-serif`;
     g.fillText(label, (direction > 0 ? 87 : 233) * k, 86 * k, 143 * k);
-    g.save();
     if (direction < 0) { g.translate(W, 0); g.scale(-1, 1); }
     for (const x of [167, 233]) {
       g.beginPath();

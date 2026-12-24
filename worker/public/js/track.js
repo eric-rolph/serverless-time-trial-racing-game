@@ -16,6 +16,7 @@ import { edgeGeometry, edgeMaterial, EDGE_FACES, gridBoxTexture, marksGeometry, 
 import { STONE_GLSL, stoneTexture } from "./trackside-road.js";
 import { tracksideTexture } from "./trackside-tex.js";
 import { applyWorldAtmosphere, WORLD_ATMO } from "./lighting.js";
+import { nameTurns } from "./corner-names.js";
 import { inferCircuitBiome, parseTrackExt, terrainVertexCount } from "./world-colliders.js";
 
 export { inferCircuitBiome };
@@ -509,7 +510,7 @@ export function circuitGuide(track, kappa = smoothedCurvature(track)) {
     for (let j = -8; j <= 8; j++) sum += (9 - Math.abs(j)) * side[(i + j + n) % n];
     lineOff[i] = Math.max(-1, Math.min(1, sum / 81)) * Math.max(0, track.width[i] / 2 - 1.55);
   }
-  return { length, distance, turns, boards, brake, lineOff };
+  return { length, distance, turns: nameTurns(track, turns), boards, brake, lineOff };
 }
 
 const sRoadRamp = (lo, hi, x) => {

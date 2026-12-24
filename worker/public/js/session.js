@@ -544,7 +544,7 @@ export function turnSelector(track, guide, records, context, watch, drive) {
     $("turnDots").append(dot);
     const btn = document.createElement("button");
     btn.textContent = i+1;
-    btn.setAttribute("aria-label","Turn " + (i+1) + (turn.direction > 0 ? " right" : " left"));
+    btn.setAttribute("aria-label","Turn " + (i+1) + (turn.name ? " " + turn.name + "," : "") + (turn.direction > 0 ? " right" : " left"));
     btn.onclick = () => select(i);
     buttons.push(btn);
     $("turnPicker").append(btn);
@@ -561,7 +561,7 @@ export function turnSelector(track, guide, records, context, watch, drive) {
     $("turnLength").textContent = "Run " + distanceLabel(stationMetres(guide, e.target) - start, unit);
     $("turnUnit").textContent = unit;
     $("turnLength").dataset.unit = unit;
-    $("turnSector").textContent = "Sector " + (1 + track.checkpoints.filter(cp => cp <= turn.peakIdx).length);
+    $("turnSector").textContent = (turn.name ? turn.name + " · " : "") + "Sector " + (1 + track.checkpoints.filter(cp => cp <= turn.peakIdx).length);
     $("turnFocus").setAttribute("d", path(points.slice(turn.start, turn.end+1)));
     $("turnProgress").textContent = records.best.filter(Boolean).length + " of " + count + " turns done";
     $("guideClock").textContent = clock(e.finish-e.start);

@@ -6784,7 +6784,8 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
       const right = v3(pl.right);
       const xf = new THREE.Matrix4().makeBasis(right, upY, normal)
         .scale(new THREE.Vector3(pl.width, pl.height, 1)).setPosition(p);
-      return { ...pl, xf, p, normal };
+      // The board of a turn also shows the name of the corner
+      return { ...pl, xf, p, normal, name: /^T\d+$/.test(pl.label) ? guide?.turns?.[pl.label.slice(1) - 1]?.name : undefined };
     });
     if (placements.length) {
       const supports = new THREE.InstancedMesh(signHardware(), steelMaterial({ vertexColors: true }), placements.length);

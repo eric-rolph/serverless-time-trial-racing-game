@@ -132,7 +132,7 @@ export function adviceFor({ lap, reference, guide, offTrack = null, history = nu
   const [why, tip] = WORDS[rule](f, unit === "mph", spread(history, f.index));
   return {
     turn: f.number, index: f.index, rule, lossSec: f.lossSec, tip,
-    text: `T${f.number} cost you ${f.lossSec.toFixed(2)} s. ${why}`,
+    text: `T${f.number}${guide.turns[f.index]?.name ? ` (${guide.turns[f.index].name})` : ""} cost you ${f.lossSec.toFixed(2)} s. ${why}`,
     worst: worst.slice(0, 3).map(({ index, lossSec }) => ({ index, lossSec })),
   };
 }
