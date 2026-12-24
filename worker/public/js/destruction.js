@@ -10,6 +10,7 @@
 //     grid; nothing here feeds back into the kernel, so lap replays never see it.
 import * as THREE from "../vendor/three.module.js";
 import { inferCircuitBiome } from "./world-colliders.js";
+import { HUB_R } from "./car-size.js";
 
 // Pre-allocated stereo-pan scratch vectors (ZERO allocations in hot loops)
 const _panDelta = new THREE.Vector3();
@@ -61,13 +62,13 @@ const CAR_PART_DEFS = [
   { name: "front_wing_L", bit: 0, pivot: [0.55, 0.14, 2.25], half: [0.42, 0.14, 0.34], mass: 5.5, rest: 0.28, color: 0xed3b31, kick: [2.6, 2.8, 3.2] },
   { name: "front_wing_R", bit: 1, pivot: [-0.55, 0.14, 2.25], half: [0.42, 0.14, 0.34], mass: 5.5, rest: 0.28, color: 0xed3b31, kick: [-2.6, 2.8, 3.2] },
   { name: "nose_cone",    bit: 2, pivot: [0.0, 0.24, 1.92],  half: [0.24, 0.18, 0.56], mass: 8.5, rest: 0.25, color: 0xed3b31, kick: [0.0, 3.4, 3.6] },
-  { name: "rear_wing",    bit: 3, pivot: [0.0, 0.86, -2.02], half: [0.84, 0.28, 0.34], mass: 9.5, rest: 0.26, color: 0x1b1f26, kick: [0.0, 4.2, -3.0] },
+  { name: "rear_wing",    bit: 3, pivot: [0.0, 0.40, HUB_R - 0.45], half: [0.58, 0.31, 0.30], mass: 9.5, rest: 0.26, color: 0x1b1f26, kick: [0.0, 4.2, -3.0] },
   { name: "sidepod_L",    bit: 4, pivot: [0.62, 0.24, -0.15], half: [0.26, 0.24, 0.92], mass: 11.0, rest: 0.24, color: 0xed3b31, kick: [3.8, 2.6, -0.4] },
   { name: "sidepod_R",    bit: 5, pivot: [-0.62, 0.24, -0.15], half: [0.26, 0.24, 0.92], mass: 11.0, rest: 0.24, color: 0xed3b31, kick: [-3.8, 2.6, -0.4] },
   { name: "mirror_L",     bit: 6, pivot: [0.54, 0.45, 0.63], half: [0.12, 0.06, 0.12], mass: 1.2, rest: 0.34, color: 0xed3b31, kick: [3.4, 3.6, 0.8] },
   { name: "mirror_R",     bit: 7, pivot: [-0.54, 0.45, 0.63], half: [0.12, 0.06, 0.12], mass: 1.2, rest: 0.34, color: 0xed3b31, kick: [-3.4, 3.6, 0.8] },
   { name: "engine_cover", bit: 8, pivot: [0.0, 0.56, -0.95], half: [0.32, 0.26, 0.82], mass: 10.5, rest: 0.24, color: 0xed3b31, kick: [0.0, 4.4, -1.8] },
-  { name: "diffuser",     bit: 9, pivot: [0.0, 0.12, -1.96], half: [0.58, 0.14, 0.38], mass: 6.5, rest: 0.26, color: 0x1b1f26, kick: [0.0, 2.4, -3.8] },
+  { name: "diffuser",     bit: 9, pivot: [0.0, -0.075, HUB_R - 0.285], half: [0.375, 0.09, 0.14], mass: 6.5, rest: 0.26, color: 0x1b1f26, kick: [0.0, 2.4, -3.8] },
 ];
 
 // Default wheel hubs in AR-01 local space: 0=FR (-X,+Z), 1=FL (+X,+Z), 2=RR (-X,-Z), 3=RL (+X,-Z)

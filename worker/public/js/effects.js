@@ -16,6 +16,7 @@
 //     around the camera when wetness > 0.45.
 import * as THREE from "../vendor/three.module.js";
 import { applyWorldAtmosphere, atmoCacheKey, WORLD_ATMO } from "./lighting.js";
+import { HUB_R, TAIL_LAMP, TAILPIPE, WING_TIP } from "./car-size.js";
 
 const MAX_SKIDS = 2000;
 const MAX_SMOKE = 1280;
@@ -2234,11 +2235,11 @@ export class RaceEffects {
       side: THREE.FrontSide,
     });
 
-    // Slender asymmetric supersonic twin exhaust plumes (20x18 segments) with out-of-phase seeds & independent jitter
-    this._flameNozzles = [-0.092, 0.092].map((nx, idx) => {
+    // One plume, for the one tailpipe on the middle line
+    this._flameNozzles = [0].map((nx, idx) => {
       const seedVal = idx === 0 ? 0.0 : 2.37;
-      const outerGeo = buildExhaustPlumeGeo(0.032, 0.039, 0.004, 0.58, 20, 18, seedVal);
-      const innerGeo = buildExhaustPlumeGeo(0.022, 0.024, 0.003, 0.44, 20, 18, seedVal + 0.55);
+      const outerGeo = buildExhaustPlumeGeo(0.044, 0.053, 0.005, 0.64, 20, 18, seedVal);
+      const innerGeo = buildExhaustPlumeGeo(0.030, 0.033, 0.004, 0.49, 20, 18, seedVal + 0.55);
       const nozzle = new THREE.Group();
       nozzle.position.set(nx, 0, 0);
       const outer = new THREE.Mesh(outerGeo, this._flameOuterMat);
@@ -4744,7 +4745,7 @@ export class RaceEffects {
       }
     }
 
-    // 2. Engine Oil Smoke (rear engine cover / exhaust outlet at 0, +0.34, -1.92)
+    // 2. Engine Oil Smoke (from the end of the engine cover, over the axle)
     //    + Catastrophic Engine-Bay Fire Tongues, Rising Burning Embers & Flickering PointLight
     //    when engineDmg >= 0.54 OR totaled wreck (overallDmg >= 0.90 && engineDmg >= 0.45)
     if (engineDmg >= 0.45) {
@@ -4764,7 +4765,7 @@ export class RaceEffects {
         this._spawnPos.set(
           (Math.random() - 0.5) * (onFire ? 0.44 : 0.28),
           0.38 + Math.random() * (onFire ? 0.20 : 0.14),
-          -1.46 - Math.random() * 0.48,
+          HUB_R + 0.15 - Math.random() * 0.45,
         ).applyQuaternion(this._dmgQ).add(this._dmgPos);
 
         const slipBack = (onFire ? 0.55 : 1.2) + Math.min(10.5, carSpd * 0.18);
@@ -4793,7 +4794,7 @@ export class RaceEffects {
       }
 
       if (onFire) {
-        this._engineFirePos.set(0, 0.52, -1.48).applyQuaternion(this._dmgQ).add(this._dmgPos);
+        this._engineFirePos.set(0, 0.52, HUB_R - 0.05).applyQuaternion(this._dmgQ).add(this._dmgPos);
         if (carSpd < 1 && this._engineFireAge > 4 && this._scorchPos.distanceToSquared(this._engineFirePos) > 1.5) {
           this._scorchPos.copy(this._engineFirePos);
           this._addStain(STAIN_SCORCH, this._engineFirePos.x, this._dmgPos.y - 0.4, this._engineFirePos.z,
@@ -4819,7 +4820,7 @@ export class RaceEffects {
           this._spawnPos.set(
             (Math.random() - 0.5) * (0.30 + 0.50 * grow),
             0.18 + Math.random() * 0.26,
-            -1.50 + (Math.random() - 0.5) * (0.40 + 1.10 * grow),
+            HUB_R - 0.05 + (Math.random() - 0.5) * (0.40 + 1.10 * grow),
           ).applyQuaternion(this._dmgQ).add(this._dmgPos);
           this._spawnVel.set(
             this._dmgVel.x * 0.55 - this._dmgFwd.x * slipBack * 0.4 + (Math.random() - 0.5) * 0.4,
@@ -4837,7 +4838,7 @@ export class RaceEffects {
             this._spawnPos.set(
               (Math.random() - 0.5) * 0.42,
               0.44 + Math.random() * 0.22,
-              -1.28 - Math.random() * 0.60,
+              HUB_R + 0.15 - Math.random() * 0.60,
             ).applyQuaternion(this._dmgQ).add(this._dmgPos);
             const emberBack = 0.6 + Math.min(10.5, carSpd * 0.20) + Math.random() * 2.2;
             this._spawnVel.set(
@@ -4996,7 +4997,7 @@ export class RaceEffects {
     this._up.set(0, 1, 0).applyQuaternion(carGroup.quaternion).normalize();
     this._right.set(1, 0, 0).applyQuaternion(carGroup.quaternion).normalize();
 
-    this._exhaustPos.set(0, 0.215, -2.135)
+    this._exhaustPos.set(TAILPIPE[0], TAILPIPE[1], TAILPIPE[2])
       .applyQuaternion(carGroup.quaternion)
       .add(carGroup.position);
 
@@ -5014,12 +5015,10 @@ export class RaceEffects {
     // 1. Launch 5-7 cohesive fiery wisps right at the licking tail (-0.28..-0.55 m) so they trail continuously off the flame tips!
     const wispCount = inten > 0.85 ? 7 : (inten > 0.52 ? 6 : 5);
     for (let w = 0; w < wispCount; w++) {
-      const pipeIdx = w & 1;
-      const pipeX = pipeIdx ? 0.092 : -0.092;
       const ejectSpd = 3.2 + Math.random() * (4.3 * Math.min(1.0, inten)); // 3.2..7.5 m/s
       this._spawnPos.copy(this._exhaustPos)
         .addScaledVector(this._fwd, -(0.28 + Math.random() * 0.27))
-        .addScaledVector(this._right, pipeX + (Math.random() - 0.5) * 0.04)
+        .addScaledVector(this._right, (Math.random() - 0.5) * 0.07)
         .addScaledVector(this._up, (Math.random() - 0.35) * 0.04);
       this._spawnVel.set(0, 0, 0)
         .addScaledVector(this._fwd, -ejectSpd)
@@ -5036,16 +5035,15 @@ export class RaceEffects {
       );
     }
 
-    // 2. Launch 36-54 crisp fiery orange->crimson carbon embers fanning organically off the twin exhaust jets
+    // 2. Launch 36-54 crisp fiery orange->crimson carbon embers fanning organically off the exhaust jet
     const count = Math.max(36, Math.min(54, Math.round(38 + 14 * inten)));
     for (let k = 0; k < count; k++) {
-      const pipeX = (k & 1) ? 0.092 : -0.092;
       const backSpd = 3.5 + Math.random() * (10.0 * Math.min(1.0, inten)); // 3.5..13.5 m/s
       const spreadX = (Math.random() - 0.5) * 2.70; // ±1.35 m/s turbulent fan
       const spreadY = 0.15 + (Math.random() - 0.5) * 1.90; // ±0.95 m/s vertical fan
       this._spawnPos.copy(this._exhaustPos)
         .addScaledVector(this._fwd, -(0.08 + Math.random() * 0.47))
-        .addScaledVector(this._right, pipeX + (Math.random() - 0.5) * 0.05)
+        .addScaledVector(this._right, (Math.random() - 0.5) * 0.08)
         .addScaledVector(this._up, (Math.random() - 0.5) * 0.04);
       this._spawnVel.set(0, 0, 0)
         .addScaledVector(this._fwd, -backSpd)
@@ -5372,11 +5370,9 @@ export class RaceEffects {
         const groundY = py + 0.02;
         const count = 10;
         for (let j = 0; j < count; j++) {
-          const pipeX = (j & 1) ? 0.092 : -0.092;
           this._spawnPos.copy(this._rvPos)
-            .addScaledVector(this._rvFwd, -2.14)
-            .addScaledVector(this._rvRight, pipeX);
-          this._spawnPos.y += 0.50;
+            .addScaledVector(this._rvFwd, TAILPIPE[2]);
+          this._spawnPos.y += 0.30 + TAILPIPE[1];
           const backSpd = 12.0 + Math.random() * 10.0;
           this._spawnVel.copy(this._rvFwd).multiplyScalar(-backSpd);
           this._spawnVel.addScaledVector(this._rvRight, (Math.random() - 0.5) * 1.1);
@@ -5455,7 +5451,7 @@ export class RaceEffects {
 
     // Sync rear crimson rain-light scatter point (tight localized central crash-structure glow only;
     // keeps surrounding rear tire spray & rooster-tail mist authentic silver-white/cool-grey!)
-    this._rainLightPos.set(0, 0.52, -2.14)
+    this._rainLightPos.set(0, TAIL_LAMP[1] + 0.38, TAIL_LAMP[2])
       .applyQuaternion(carGroup.quaternion)
       .add(carGroup.position);
     this._puffMat.uniforms.uRainLightPos.value.copy(this._rainLightPos);
@@ -5497,7 +5493,7 @@ export class RaceEffects {
 
     // ---- Update HDR 3D exhaust backfire flame jet + rear flash PointLight + heat-haze screen hint
     let glow = 0; // what the one small lamp at the back of the car should give
-    this._exhaustPos.set(0, 0.215, -2.135)
+    this._exhaustPos.set(TAILPIPE[0], TAILPIPE[1], TAILPIPE[2])
       .applyQuaternion(carGroup.quaternion)
       .add(carGroup.position);
     this.backfireGlow *= Math.exp(-14.5 * dt);
@@ -5513,8 +5509,8 @@ export class RaceEffects {
 
       const flicker = 0.86 + 0.28 * Math.random();
       const gScale = this.backfireGlow * flicker;
-      // Scale each twin tailpipe nozzle locally around its ±0.092 m pipe centerline with out-of-phase asymmetry & jitter
-      for (let ni = 0; ni < 2; ni++) {
+      // The plume breathes about the middle of the pipe
+      for (let ni = 0; ni < this._flameNozzles.length; ni++) {
         const pipeWave = 0.88 + 0.20 * Math.sin(this._fxTime * (72.0 + ni * 31.0) + ni * 2.75);
         const pipeFlicker = (0.86 + 0.26 * Math.random()) * pipeWave;
         const rad = (0.82 + 0.30 * gScale) * (0.90 + 0.14 * pipeWave);
@@ -5541,14 +5537,13 @@ export class RaceEffects {
         const bleedCount = 5 + Math.floor(Math.min(1.0, (this.backfireGlow - 0.22) / 0.78) * 3.99);
         const groundY = carGroup.position.y - 0.35;
         for (let eb = 0; eb < bleedCount; eb++) {
-          const pipeX = (eb & 1) ? 0.092 : -0.092;
           const alongFlame = 0.08 + Math.random() * 0.47; // -0.08..-0.55 m
           const backSpd = 1.5 + Math.random() * 9.5; // 1.5..11.0 m/s
           const spreadX = (Math.random() - 0.5) * 2.90; // ±1.45 m/s
           const spreadY = 0.12 + (Math.random() - 0.5) * 1.90; // ±0.95 m/s
           this._spawnPos.copy(this._exhaustPos)
             .addScaledVector(this._fwd, -alongFlame)
-            .addScaledVector(this._right, pipeX + (Math.random() - 0.5) * 0.055)
+            .addScaledVector(this._right, (Math.random() - 0.5) * 0.085)
             .addScaledVector(this._up, (Math.random() - 0.5) * 0.045);
           this._spawnVel.set(0, 0, 0)
             .addScaledVector(this._fwd, -backSpd)
@@ -6160,7 +6155,7 @@ export class RaceEffects {
         this._sparkBounceMesh.visible = true;
         if (this.backfireGlow < 0.05) {
           this._flameLight.color.setRGB(1.0, 0.52, 0.16);
-          this._flameLight.position.set(0, -0.08, -1.95).applyQuaternion(carGroup.quaternion).add(carGroup.position);
+          this._flameLight.position.set(0, -0.08, HUB_R - 0.45).applyQuaternion(carGroup.quaternion).add(carGroup.position);
           glow = 3.8 * glowAmt;
         }
       } else {
@@ -6173,7 +6168,7 @@ export class RaceEffects {
       if (!frozen) lamp.intensity = next < 0.004 ? 0 : next;
     }
 
-    // ---- Rear-wing tip gossamer condensation vortices anchored strictly to real upper endplate tips (±0.592, 0.912, -2.14)
+    // ---- Rear-wing tip gossamer condensation vortices anchored strictly to real upper endplate tips (WING_TIP)
     {
       const speedNorm = Math.min(1, Math.max(0, (speed - 32) / 30));
       const wetDrive = wetness > 0.30 ? Math.min(1, (wetness - 0.30) / 0.45) * 1.0 : 0;
@@ -6200,7 +6195,7 @@ export class RaceEffects {
         for (let side = 0; side < 2; side++) {
           const sign = side === 0 ? -1 : 1;
           const trail = this._vortexTrails[side];
-          this._vortexTip.set(sign * 0.592, 0.912, -2.14)
+          this._vortexTip.set(sign * WING_TIP[0], WING_TIP[1], WING_TIP[2])
             .applyQuaternion(carGroup.quaternion)
             .add(carGroup.position);
           for (let k = 0; k < VORTEX_NODES; k++) {
@@ -6228,7 +6223,7 @@ export class RaceEffects {
         const sign = side === 0 ? -1 : 1;
         const trail = this._vortexTrails[side];
 
-        this._vortexTip.set(sign * 0.592, 0.912, -2.14)
+        this._vortexTip.set(sign * WING_TIP[0], WING_TIP[1], WING_TIP[2])
           .applyQuaternion(carGroup.quaternion)
           .add(carGroup.position);
 
@@ -6347,14 +6342,14 @@ export class RaceEffects {
         }
       }
 
-      // Subtle trailing condensation micro-puffs off both real rear-wing endplate tips (±0.592, 0.912, -2.16)
+      // Subtle trailing condensation micro-puffs off both real rear-wing endplate tips (WING_TIP)
       if (emitStrength > 0.03 && !frozen) {
         this._vortexPuffAcc += dt;
         if (this._vortexPuffAcc >= 0.044) {
           this._vortexPuffAcc = 0;
           for (let s = 0; s < 2; s++) {
             const sign = s === 0 ? -1 : 1;
-            this._spawnPos.set(sign * 0.592 + (Math.random() - 0.5) * 0.06, 0.912 + (Math.random() - 0.5) * 0.05, -2.16)
+            this._spawnPos.set(sign * WING_TIP[0] + (Math.random() - 0.5) * 0.06, WING_TIP[1] + (Math.random() - 0.5) * 0.05, WING_TIP[2] - 0.02)
               .applyQuaternion(carGroup.quaternion)
               .add(carGroup.position);
             this._spawnVel.set(0, 0, 0)

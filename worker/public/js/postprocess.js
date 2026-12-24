@@ -1271,7 +1271,7 @@ float viewDistance(vec2 uv) {
 }
 
 ${BOUNCE_GLSL}${STREAK_GLSL}
-// Compact, physically anchored twin-nozzle convective exhaust heat-shimmer plume with crisp
+// Compact convective heat-shimmer plume over the one tailpipe with crisp
 // 2-octave upward-advecting air turbulence (~1.4-2.4 px idle/low-speed, ~0.6-1.1 px sheared
 // at 250 km/h), strictly capped below rear-wing mainplane & depth-gated against foreground chassis.
 vec2 applyHeatPlume(vec4 plume, vec2 uv, float rawLinDepth, vec2 invRes, float t, float speedShear) {
@@ -1288,12 +1288,10 @@ vec2 applyHeatPlume(vec4 plume, vec2 uv, float rawLinDepth, vec2 invRes, float t
   if (hNorm <= 0.0 || hNorm >= 1.0) return vec2(0.0);
   float baseHalfW = mix(0.022, 0.015, shear) * pScale;
   float swellW = mix(0.0045, 0.0022, shear) * pScale;
-  float halfW = baseHalfW * (1.0 - 0.42 * hNorm) + swellW * sin(hNorm * 3.14159265);
+  float halfW = baseHalfW * (0.62 + 0.08 * hNorm) + swellW * sin(hNorm * 3.14159265);
   float latNorm = abs(d.x) / max(halfW, 1e-4);
   if (latNorm >= 1.0) return vec2(0.0);
-  float lobeU = (abs(d.x) - 0.0085 * pScale) / max(0.010 * pScale, 1e-4);
-  float twinLobe = exp(-(lobeU * lobeU)) * (1.0 - smoothstep(0.55, 1.0, latNorm * latNorm));
-  float latShape = mix(twinLobe, 1.0 - smoothstep(0.25, 1.0, latNorm * latNorm), smoothstep(0.18, 0.58, hNorm));
+  float latShape = 1.0 - smoothstep(0.25, 1.0, latNorm * latNorm);
   float env = smoothstep(0.0, 0.16, hNorm) * (1.0 - smoothstep(0.50, 1.0, hNorm)) * latShape;
   float plumeInten = sqrt(clamp(plume.w, 0.0, 1.0)) * smoothstep(0.005, 0.06, plume.w);
   float mask = env * depthGate * plumeInten;
@@ -1307,7 +1305,7 @@ vec2 applyHeatPlume(vec4 plume, vec2 uv, float rawLinDepth, vec2 invRes, float t
   float n2x = cos(phase2 - q.x * 8.4 - t * 6.2);
   float n2y = sin(q.x * 11.8 + phase2 * 0.85);
   vec2 curl = vec2(n1x * 0.62 + n2x * 0.38, n1y * 0.58 + n2y * 0.42);
-  return curl * (invRes * mix(2.65, 1.25, shear) * mask);
+  return curl * (invRes * mix(1.75, 1.05, shear) * mask);
 }
 
 void main() {
@@ -1647,7 +1645,7 @@ void main() {
       }
     }
   }
-  // Screen-space twin exhaust heat-shimmer plumes (tight convective/slipstream-sheared 2-octave curl, depth-gated)
+  // Screen-space exhaust heat-shimmer plumes, one for this car and one for a rival (tight convective/slipstream-sheared 2-octave curl, depth-gated)
   if (uHeatPlume0.w > 0.005 || uHeatPlume1.w > 0.005) {
     float plumeLinDepth = viewDistance(vUv);
     vec2 invSceneRes = 1.0 / vec2(textureSize(uScene, 0));

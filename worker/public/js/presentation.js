@@ -1,5 +1,6 @@
 import * as THREE from "../vendor/three.module.js";
 import { WORLD_ATMO, lampsNear } from "./lighting.js";
+import { HUB_R } from "./car-size.js";
 import { turnTitle } from "./corner-names.js";
 
 // The vehicle origin in the simulation is a chassis datum. The shell is built
@@ -39,9 +40,9 @@ function orbitRadius(distance, yaw, pitch) {
 // Outer points on both wings, the floor, slicks and roll hoop. The nearest
 // endplate can grow by 30% in perspective when the orbit is close to a post.
 const silhouette = [
-  [1.02,-.31,2.34], [1.02,.10,2.34], [.86,.88,-2.18], [.86,.48,-2.18],
+  [1.02,-.31,2.34], [1.02,.10,2.34], [.58,.71,HUB_R-.76], [.58,.48,HUB_R-.76],
   [.98,-.35,-1.63], [.98,-.35,1.63], [1.04,.33,1.3], [1.04,.33,-1.3],
-  [.22,.94,-.5], [.75,-.29,-2.18],
+  [.22,.94,-.5], [.38,-.17,HUB_R-.42],
 ];
 const chassisToView = new THREE.Matrix4(), edge = new THREE.Vector3();
 function frameShowroom(camera,car,range,narrow) {
@@ -796,11 +797,11 @@ export function applyBroadcastOnboardCamera(camera, car, mode = "tcam", telemetr
   if (mode === "rearwing") {
     if (reverse) {
       // Rear-facing TV wing-endplate camera looking aft over rear wing at chasing rivals
-      _tvOnboardPos.set(0.0, 1.02, -1.68);
-      _tvOnboardLook.set(0.0, 0.72, -14.0);
+      _tvOnboardPos.set(0.0, 0.90, HUB_R - 0.20);
+      _tvOnboardLook.set(0.0, 0.52, -14.0);
     } else {
       // Classic TV rear-wing / engine-cover shoulder shot looking forward over halo & cockpit into braking zone
-      _tvOnboardPos.set(0.28, 1.02, -2.08);
+      _tvOnboardPos.set(0.24, 0.94, HUB_R - 0.30);
       _tvOnboardLook.set(steer * 0.45, 0.64, 16.0);
     }
   } else {
@@ -1120,7 +1121,7 @@ function getContactPatchAssets() {
     // Swept front wing & endplate drop shadow
     shadow(0, 2.02, 1.04, 0.30, 0.62, 0.48);
     // Rear diffuser exit occlusion
-    shadow(0, -1.82, 0.78, 0.48, 0.62, 0.50);
+    shadow(0, HUB_R - 0.22, 0.78, 0.48, 0.62, 0.50);
     // Tight dark 4-tire ground contact footprints
     for (const x of [-0.84, 0.84]) {
       for (const z of [-1.30, 1.30]) {

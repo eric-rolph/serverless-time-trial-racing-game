@@ -12,3 +12,7 @@ export const TYRE_R = 0.33;
 export const ROAD_Y = -0.30;
 /** The cockpit and everything in it stays here, whatever the length of the car. */
 export const COCKPIT_Z = Object.freeze([-0.36, 0.80]);
+/** The tail, for everything that follows it: mouth of the tailpipe, lamp in the end, upper rear corner of the endplates [x, y, z]. */
+export const TAILPIPE = Object.freeze([0, 0.272, HUB_R - 0.395]);
+export const TAIL_LAMP = Object.freeze([0, 0.13, HUB_R - 0.745]);
+export const WING_TIP = Object.freeze([0.569, 0.695, HUB_R - 0.735]);

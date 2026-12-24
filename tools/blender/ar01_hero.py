@@ -33,6 +33,8 @@ COLOURS = {
     "radiator": "1b2029", "brake": "ff1a14", "rain": "ff1418", "drl": "e2f8ff", "tcam_accent": "f2cf1d",
 }
 SIDES = (-1, 1)
+# Front and rear axle, as in worker/public/js/car-size.js. Parts are tied to them, never to a bare number.
+HUB_F, HUB_R = 1.30, -1.30
 
 
 class Level:
@@ -579,85 +581,176 @@ def build_floor():
         tube(f"Floor_Edge_Wing_{s}", "carbon", edge, [(0.010, 0.004), (0.026, 0.0065), (0.026, 0.0065), (0.010, 0.004)],
              segs=level.n(8, 6), steps=level.n(28, 14))
 
-    def ramp(x, z):
-        back = smooth(-1.62, -2.18, z)
-        return (x, -0.142 + 0.155 * back ** 1.25 - 0.020 * (abs(x) / 0.51) ** 4 * back, z)
-    plate("Rear_Diffuser", "carbon_matte", outline([(-0.500, -1.660, 0.03), (0.500, -1.660, 0.03), (0.512, -2.120, 0.05), (0.400, -2.165, 0.12),
-                                                    (-0.400, -2.165, 0.12), (-0.512, -2.120, 0.05)], 0.22), ramp, 0.016, inner=(0.86, 0.72, 0.55, 0.35))
-    for x in (-0.470, -0.300, -0.130, 0.130, 0.300, 0.470):
-        plate(f"Diffuser_Strake_{x}", "carbon", outline([
-            (-1.680, -0.158, 0.01), (-2.080, -0.150, 0.08), (-2.150, -0.090, 0.06), (-2.140, 0.012, 0.03), (-1.900, -0.060, 0.30), (-1.700, -0.120, 0.05)], 0.45),
-            lambda z, y, x=x: (x * (1 + 0.10 * smooth(-1.70, -2.15, z)), y, z), 0.010, inner=())
+
+def diffuser_roof(d):
+    """Height of the diffuser's roof, d metres ahead of the rear axle. It stays below the engine cover, whose underside is at -0.112."""
+    t = min(1.0, max(0.0, (0.45 - d) / 0.87))
+    return -0.146 + 0.150 * t ** 2.3
+
+
+def build_diffuser():
+    """Roof and side walls are one open channel; the strakes hang from the roof and end above the floor plane."""
+    ds = np.concatenate([np.linspace(0.45, 0.10, level.n(5, 3)), np.linspace(0.10, -0.40, level.n(9, 5))[1:], [-0.418]])
+    rings = []
+    for d in ds:
+        top, wide = diffuser_roof(d) + (0.004 if d < -0.41 else 0.0), 0.352 + 0.020 * smooth(0.45, -0.42, d)
+        foot, thick = -0.163 + 0.022 * smooth(-0.05, -0.42, d), 0.0045
+        foot = min(foot, top - 0.006)
+        bend = min(0.045, (top - foot) * 0.6)
+        turn = np.linspace(0, math.pi / 2, level.n(5, 3))
+        half = [(wide, foot)] + [(wide - bend + bend * math.cos(a), top - bend + bend * math.sin(a)) for a in turn] + [(0.18, top + 0.002)]
+        out = [(x + thick * math.cos(a), y + thick * math.sin(a)) for (x, y), a in zip(half, [0.0] + list(turn) + [math.pi / 2])]
+        inn = [(x - thick * math.cos(a), y - thick * math.sin(a)) for (x, y), a in zip(half, [0.0] + list(turn) + [math.pi / 2])]
+        rings.append([(x, y, HUB_R + d) for x, y in out + [(-x, y) for x, y in out[::-1]] + [(-x, y) for x, y in inn] + inn[::-1]])
+    n, last = len(rings[0]), (len(rings) - 1) * len(rings[0])
+    faces = [(a + k, a + (k + 1) % n, a + n + (k + 1) % n, a + n + k) for a in range(0, last, n) for k in range(n)]
+    faces += [(a + k, a + k + 1, a + n - 2 - k, a + n - 1 - k) for a in (0, last) for k in range(n // 2 - 1)]  # the edge of the sheet at both ends
+    add_mesh("Rear_Diffuser", "carbon_matte", [p for r in rings for p in r], faces)
+    for s in SIDES:
+        for i, x0 in enumerate((0.118, 0.238)):
+            rings = []
+            for d in np.linspace(0.16, -0.396, level.n(9, 5)):
+                x, roof = s * (x0 + 0.012 * smooth(0.16, -0.40, d)), diffuser_roof(d) + 0.001
+                foot = min(roof - 0.004, -0.160 + 0.030 * smooth(-0.10, -0.40, d) + 0.02 * smooth(0.02, 0.16, d))
+                w = 0.0035
+                rings.append([(x - w, foot, HUB_R + d), (x + w, foot, HUB_R + d), (x + w, roof, HUB_R + d), (x - w, roof, HUB_R + d)])
+            loft(f"Diffuser_Strake_{s}_{i}", "carbon", rings)
+
+
+# The gearbox and behind it the crash structure that carries the wing, the tailpipe and the lamp.
+TAIL = Table("cy rx top bot nt nb", [
+    (0.300, 0.085, 0.150, 0.215, 0.200, 3.4, 4.0), (0.120, 0.085, 0.150, 0.210, 0.186, 3.4, 4.0), (-0.020, 0.088, 0.143, 0.124, 0.170, 3.2, 3.8),
+    (-0.200, 0.103, 0.125, 0.104, 0.122, 3.0, 3.4), (-0.400, 0.118, 0.100, 0.086, 0.090, 2.9, 3.0), (-0.600, 0.128, 0.077, 0.074, 0.075, 2.8, 2.8),
+    (-0.735, 0.130, 0.062, 0.072, 0.072, 2.8, 2.8),
+])
+
+
+def build_tail():
+    segs = level.n(32, 18, True)
+    rings = [ring(HUB_R + d, segs=segs, **TAIL(d)) for d in np.linspace(0.300, -0.735, level.n(20, 11))]
+    end = TAIL(-0.735)
+    for d, k in ((-0.744, 0.95), (-0.748, 0.86)):  # a rounded rim, then the glass of the lamp lies in a shallow tray
+        rings.append(ring(HUB_R + d, segs=segs, **{**end, **{q: end[q] * k for q in ("rx", "top", "bot")}}))
+    rings.append(ring(HUB_R - 0.742, segs=segs, **{**end, **{q: end[q] * 0.80 for q in ("rx", "top", "bot")}}))
+    loft("Tail_Structure", "carbon", rings)
+
+    # One pipe on the middle line. It turns in at its end, so that the thin wall is seen from behind.
+    loft("Exhaust_Barrel", "heat_titanium", [ring(HUB_R + d, 0, 0.272, r, r, r, 2, 2, segs=level.n(32, 18, True)) for d, r in (
+        (0.060, 0.0560), (-0.170, 0.0560), (-0.366, 0.0555), (-0.372, 0.0580), (-0.390, 0.0580), (-0.3945, 0.0565), (-0.3950, 0.0545), (-0.392, 0.0530), (-0.250, 0.0520))],
+         front=False, back=False)
+    plate("Exhaust_Bracket", "titanium", outline([(-0.038, 0.190, 0.004), (0.038, 0.190, 0.004), (0.041, 0.2320, 0.002), (0.036, 0.2317, 0.001), (0.018, 0.2211, 0.001), (0, 0.218, 0.001),
+                                                 (-0.018, 0.2211, 0.001), (-0.036, 0.2317, 0.001), (-0.041, 0.2320, 0.002)], 0.8),
+          lambda x, y: (x, y, HUB_R - 0.335), 0.010, 0.002, inner=(), centre=(0, 0.200))
 
 
 def build_running_gear():
-    for s in SIDES:
-        segs = level.n(28, 14)
-        loft(f"Exhaust_Barrel_{s}", "heat_titanium", [ring(z, s * 0.092, 0.215, r, r, r, 2, 2, segs=segs) for z, r in
-             ((-1.86, 0.048), (-1.95, 0.0475), (-2.04, 0.046), (-2.13, 0.044))], front=False, back=False)
-        loft(f"Exhaust_Lip_{s}", "titanium", [ring(z, s * 0.092, 0.215, r, r, r, 2, 2, segs=segs) for z, r in
-             ((-2.124, 0.0455), (-2.142, 0.0458), (-2.149, 0.0440), (-2.150, 0.0405), (-2.145, 0.0375), (-2.020, 0.030))], front=False)
     front = [(0.21, 0.155, 1.48), (0.26, 0.145, 1.12), (0.19, -0.105, 1.46), (0.25, -0.110, 1.10), (0.24, 0.205, 1.24)]
-    rear = [(0.26, 0.125, -1.06), (0.18, 0.130, -1.52), (0.25, -0.115, -1.08), (0.17, -0.110, -1.54), (0.20, 0.195, -1.24)]
     for s in SIDES:
-        for i, (x, y, z) in enumerate(front + rear):
+        for i, (x, y, z) in enumerate(front):
             tube(f"Clevis_{s}_{i}", "titanium", [(s * (x - 0.080), y, z), (s * (x + 0.006), y, z)], (0.015, 0.015), segs=level.n(10, 6))
 
 
 # --- Rear wing (its own file, because it leaves the car as one part) --------
 
+# Leading edge behind the axle and height, chord, angle, thickness and camber of the three elements.
+RW_HALF, RW_MOVE = 0.575, 0.530  # half span, and how far out the moving flaps go
+RW_MAIN = (-0.170, 0.566, 0.280, 0.045, 0.085, -0.062)
+RW_FLAPS = ((-0.440, 0.592, 0.085, 0.25, 0.105, -0.050), (-0.519, 0.6205, 0.100, 0.92, 0.080, -0.045))
+RW_HINGE = (0.6815, HUB_R - 0.5693)  # height and z of the line about which both flaps turn as one
+RW_ROD = ((0.604, HUB_R - 0.372), (0.600, HUB_R - 0.424))  # actuator rod: its joint in the fairing, and on the shut flap
+
+
+def rw_point(part, f):
+    """Middle line of a wing element at the fraction f of its chord: metres ahead of the axle, height."""
+    z, y, chord, angle, _, camber = part
+    b, u = f * chord, camber * 4 * f * (1 - f) * chord
+    return z - b * math.cos(angle) + u * math.sin(angle), y + b * math.sin(angle) + u * math.cos(angle)
+
+
+def rw_element(name, mat, part, xs):
+    z, y, chord, angle, thick, camber = part
+    wing(name, mat, [(x, HUB_R + z, y, chord, angle) for x in xs], thick, camber, "Rear")
+
+
+def standing_blade(name, mat, rows, thick, group, sharp=0.35, points=7):
+    """A thin upright blade, lofted upwards. A row is (y, middle x, front z, rear z, shift): shift(z) moves the height."""
+    f = (1 - np.cos(np.linspace(0, math.pi, points))) / 2
+    rings = []
+    for i, (y, x, z0, z1, shift) in enumerate(rows):
+        a, b = rows[max(0, i - 1)], rows[min(len(rows) - 1, i + 1)]
+        lean = math.hypot(1.0, (b[1] - a[1]) / max(1e-6, b[0] - a[0]))
+        half = [thick * 0.5 * lean * min(1.0, 2.6 * math.sqrt(max(0.0, min(q, (1 - q) / sharp)))) for q in f]
+        z = z0 + (z1 - z0) * f
+        side = [(x + h, y + (shift(q) if shift else 0.0), q) for h, q in zip(half, z)]
+        back = [(x - h, y + (shift(q) if shift else 0.0), q) for h, q in zip(half, z)][::-1][1:-1]
+        rings.append(side + back)
+    return loft(name, mat, rings, group=group)
+
+
+# The endplate: upright beside the wing, then slanting in to the line of the diffuser. Columns: middle x, front and rear edge.
+RW_PLATE = Table("x front rear", [
+    (0.085, 0.358, -0.372, -0.618), (0.095, 0.358, -0.362, -0.630), (0.160, 0.358, -0.350, -0.640), (0.225, 0.364, -0.330, -0.652), (0.270, 0.392, -0.312, -0.665),
+    (0.400, 0.487, -0.236, -0.706), (0.470, 0.538, -0.196, -0.728), (0.520, 0.563, -0.177, -0.740), (0.580, 0.569, -0.168, -0.746), (0.650, 0.569, -0.170, -0.748),
+    (0.680, 0.568, -0.180, -0.745), (0.696, 0.5665, -0.197, -0.736), (0.704, 0.565, -0.222, -0.718),
+])
+
+
 def build_rear_wing():
-    half = 0.58
-    xs = np.linspace(-half, half, 27)
+    xs = np.linspace(-0.570, 0.570, 19)
+    z, y, chord, angle, thick, camber = RW_MAIN
+    rise = [0.024 * smooth(0.30, 0.575, abs(x)) for x in xs]
+    wing("RW_Mainplane", "carbon", [(x, HUB_R + z, y - 0.010 * math.exp(-(x / 0.17) ** 2) + r, chord, angle - r / chord) for x, r in zip(xs, rise)], thick, camber, "Rear")
+    for i, part in enumerate(RW_FLAPS):
+        rw_element(f"RW_DRS_Flap{i}", "scarlet", part, np.linspace(-RW_MOVE, RW_MOVE, 9))
+        for s in SIDES:  # the last 40 mm stay with the endplate
+            rw_element(f"RW_FlapTip_{s}_{i}", "scarlet", part, (s * (RW_MOVE + 0.0035), s * 0.569))
+    a, b = rw_point(RW_FLAPS[0], 0.80), rw_point(RW_FLAPS[1], 0.22)
+    for x in (-0.265, 0.265):  # small plates across the slot make one piece of the two flaps
+        plate(f"RW_DRS_Link_{x}", "scarlet", outline([(a[0] + 0.020, a[1] - 0.006, 0.004), (b[0] + 0.004, b[1] + 0.004, 0.004), (b[0] - 0.020, b[1] + 0.012, 0.004),
+                                                     (a[0] - 0.008, a[1] - 0.004, 0.004)], 1.0), lambda d, y, x=x: (x, y, HUB_R + d), 0.004, 0.001, inner=(), group="Rear")
+    for s in SIDES:  # the pins on which they turn
+        tube(f"RW_DRS_Pin_{s}", "scarlet", [(s * (RW_MOVE - 0.012), RW_HINGE[0], RW_HINGE[1]), (s * (RW_MOVE + 0.016), RW_HINGE[0], RW_HINGE[1])], (0.0036, 0.0036), segs=6, group="Rear")
+    (rod_y, rod_z), (d, y) = RW_ROD[1], rw_point(RW_FLAPS[0], 0.0)
+    rod_z -= HUB_R
+    for x in (-0.0095, 0.0095):  # the ears ahead of the first flap take the rod of the actuator: it never crosses the flap
+        plate(f"RW_DRS_Horn_{x}", "scarlet", outline([(d - 0.030, y + 0.002, 0.002), (d - 0.026, y + 0.012, 0.004), (rod_z + 0.002, rod_y + 0.0065, 0.006), (rod_z + 0.0065, rod_y - 0.004, 0.005),
+                                                     (rod_z - 0.004, rod_y - 0.0065, 0.004), (d - 0.004, y - 0.002, 0.002)], 0.9),
+              lambda d, y, x=x: (x, y, HUB_R + d), 0.004, 0.001, inner=(), group="Rear")
+    pod = Table("cy rx top bot", [(-0.186, 0.568, 0.004, 0.005, 0.005), (-0.200, 0.567, 0.011, 0.016, 0.012), (-0.250, 0.564, 0.021, 0.036, 0.018), (-0.315, 0.563, 0.0245, 0.054, 0.018),
+                                  (-0.365, 0.567, 0.0225, 0.060, 0.018), (-0.392, 0.571, 0.017, 0.056, 0.014), (-0.400, 0.573, 0.011, 0.048, 0.010)])
+    loft("RW_Actuator", "carbon", [ring(HUB_R + d, nt=2.3, nb=2.6, segs=16, **pod(d)) for d in np.linspace(-0.186, -0.400, 12)], group="Rear")
 
-    def tip(a):
-        return max(0.0, (a - 0.72) / 0.28) ** 2.1
-    wing("RW_Mainplane", "carbon", [(x, -1.695 - 0.022 * (abs(x) / half) ** 1.7,
-                                     0.575 - 0.034 * math.exp(-(x / 0.16) ** 2) + 0.062 * tip(abs(x) / half),
-                                     0.330 - 0.028 * (abs(x) / half) ** 1.4, 0.14) for x in xs], 0.100, -0.10, "Rear")
-    for i, (z, y, chord, ang) in enumerate(((-1.800, 0.292, 0.170, 0.16), (-1.950, 0.334, 0.110, 0.42))):
-        wing(f"RW_BeamWing_{i}", "carbon", [(x, z - 0.015 * (x / half) ** 2, y + 0.018 * (1 - (x / half) ** 2), chord, ang)
-                                            for x in np.linspace(-half * 0.97, half * 0.97, 17)], 0.11, -0.09, "Rear")
-    section = outline([(-1.972, 0.704, 0.004), (-1.968, 0.724, 0.02), (-1.996, 0.790, 0.18), (-2.052, 0.866, 0.14), (-2.104, 0.911, 0.004),
-                       (-2.122, 0.908, 0.003), (-2.072, 0.812, 0.6), (-2.024, 0.718, 0.03)], 0.16)
-    loft("RW_DRS_Flap", "scarlet", [[(x, y, z) for z, y in section] for x in np.linspace(-half, half, 13)], group="Rear")
-    pod = Table("cy rx top bot", [(-1.70, 0.668, 0.004, 0.006, 0.006), (-1.73, 0.676, 0.020, 0.030, 0.022), (-1.82, 0.706, 0.027, 0.041, 0.030),
-                                  (-1.92, 0.744, 0.025, 0.040, 0.028), (-2.00, 0.785, 0.016, 0.024, 0.016)])
-    loft("RW_DRS_Pod", "carbon", [ring(z, nt=2.4, nb=2.4, segs=18, **pod(z)) for z in np.linspace(-1.70, -2.00, 12)], group="Rear")
-
+    def main_line(z):  # height of the main plane's middle line above its leading edge
+        f = np.linspace(0, 1, 21)
+        pts = [rw_point(RW_MAIN, q) for q in f]
+        return float(np.interp(HUB_R - z, [-p[0] for p in pts], [p[1] for p in pts]))
+    top = 0.556
     for s in SIDES:
-        plate(f"RW_SwanNeck_{s}", "carbon", outline([
-            (-1.790, 0.180, 0.01), (-1.848, 0.440, 0.20), (-1.832, 0.560, 0.10), (-1.905, 0.640, 0.02), (-1.880, 0.658, 0.02),
-            (-1.780, 0.600, 0.08), (-1.752, 0.430, 0.30), (-1.715, 0.180, 0.01)], 0.22),
-            lambda z, y: (s * 0.065, y, z), 0.014, inner=(), group="Rear")
-        x = half + 0.008
-        plate(f"RW_Endplate_{s}", "scarlet", outline([
-            (-1.690, 0.600, 0.16), (-1.712, 0.780, 0.11), (-1.850, 0.876, 0.16), (-2.110, 0.926, 0.020), (-2.150, 0.914, 0.014),
-            (-2.152, 0.330, 0.030), (-2.090, 0.262, 0.060), (-1.950, 0.262, 0.120), (-1.800, 0.345, 0.200), (-1.722, 0.470, 0.140)], 0.14),
-            lambda z, y: (s * x, y, z), 0.022, 0.007, group="Rear", soft=True)
-        plate(f"RW_LampRail_{s}", "carbon", outline([(-2.132, 0.898, 0.004), (-2.162, 0.892, 0.004), (-2.162, 0.352, 0.004), (-2.132, 0.358, 0.004)], 0.8),
-              lambda z, y: (s * x, y, z), 0.036, 0.004, inner=(), group="Rear")
-        for i in range(3):
-            z, y = -1.830 - 0.030 * i, 0.420 - 0.034 * i
-            plate(f"RW_Louvre_{s}_{i}", "titanium", outline([(z, y, 0.003), (z - 0.215, y - 0.026, 0.003), (z - 0.222, y - 0.036, 0.003), (z - 0.010, y - 0.013, 0.003)], 0.8),
-                  lambda q, h: (s * (half + 0.0195), h, q), 0.005, inner=(), group="Rear")
-        for z, y in ((-1.760, 0.720), (-2.085, 0.862), (-2.090, 0.440)):
-            mark(f"RW_Bolt_{s}_{z}", "titanium", [(s * (half + 0.0198), y + 0.008 * math.cos(k * math.pi / 4), z + 0.008 * math.sin(k * math.pi / 4)) for k in range(8)], (s, 0, 0))
-        for i in range(10):
-            y = 0.390 + 0.047 * i
-            mark(f"RW_BrakeLED_{s}_{i}", "brake", [(s * (x + u), y + v, -2.1645) for u, v in ((-0.011, 0), (0.011, 0.004), (0.011, 0.038), (-0.011, 0.034))], (0, 0, -1))
-        for x0, w in ((0.418, 0.022), (0.456, 0.072)):  # two slashes on the flap, only seen on ghosts
-            def face(u, v):
-                return (s * u, v, -2.1250 + (0.908 - v) * 0.52)
-            mark(f"RW_Slash_{s}_{x0}", "ceramic", [face(x0, 0.735), face(x0 + w, 0.735), face(x0 + w + 0.034, 0.896), face(x0 + 0.034, 0.896)], (0, 0, -1))
+        rows = [(y, s * x, HUB_R - f, HUB_R - f - c, None) for y, x, f, c in (
+            (0.105, 0.078, 0.128, 0.176), (0.200, 0.078, 0.130, 0.170), (0.300, 0.078, 0.144, 0.162), (0.400, 0.078, 0.168, 0.160), (0.480, 0.078, 0.190, 0.168), (0.530, 0.078, 0.200, 0.182))]
+        rows.append((top, s * 0.078, HUB_R - 0.202, HUB_R - 0.202 - 0.196, lambda z: main_line(z) - 0.006 - top))
+        standing_blade(f"RW_Pylon_{s}", "carbon", rows, 0.015, "Rear")
+        ys = [0.085, 0.095, 0.150, 0.195, 0.220, 0.243, 0.266, 0.300, 0.350, 0.400, 0.440, 0.470, 0.495, 0.520, 0.550, 0.600, 0.650, 0.680, 0.696, 0.704]
+        rows = [(y, s * k["x"], HUB_R + k["front"], HUB_R + k["rear"], None) for y, k in ((y, RW_PLATE(y)) for y in ys)]
+        standing_blade(f"RW_Endplate_{s}", "scarlet", rows, 0.011, "Rear", sharp=1.0, points=8)
+        x = RW_PLATE(0.6)["x"]
+        plate(f"RW_LampRail_{s}", "carbon", outline([(-0.738, 0.698, 0.004), (-0.755, 0.692, 0.005), (-0.755, 0.528, 0.005), (-0.736, 0.522, 0.004)], 0.8),
+              lambda d, y: (s * x, y, HUB_R + d), 0.018, 0.003, inner=(), group="Rear")
+        for i in range(8):
+            y = 0.534 + 0.0195 * i
+            mark(f"RW_BrakeLED_{s}_{i}", "brake", [(s * x + u, y + v, HUB_R - 0.7562) for u, v in ((-0.0062, 0), (0.0062, 0), (0.0062, 0.0168), (-0.0062, 0.0168))], (0, 0, -1))
+        a, b = rw_point(RW_FLAPS[1], 0.30), rw_point(RW_FLAPS[1], 0.92)
+        off, turn = 0.0058, RW_FLAPS[1][3]
+        for x0, w in ((0.380, 0.020), (0.415, 0.060)):  # two slashes on the flap, only seen on ghosts
+            mark(f"RW_DRS_Slash_{s}_{x0}", "ceramic", [(s * u, y - off * math.cos(turn), HUB_R + d - off * math.sin(turn)) for u, (d, y) in ((x0, a), (x0 + w, a), (x0 + w + 0.030, b), (x0 + 0.030, b))], (0, 0, -1))
+    # One low bar ties the feet of the endplates to the tail. It carries no air: a flat section without camber.
+    wing("RW_Brace", "carbon", [(x, HUB_R - 0.425, 0.158, 0.078, 0.0) for x in np.linspace(-0.358, 0.358, 5)], 0.17, 0.0, "Rear")
 
-    plate("RW_RainHousing", "carbon", outline([(-2.080, 0.022, 0.008), (-2.156, 0.022, 0.008), (-2.156, 0.198, 0.008), (-2.080, 0.198, 0.008)], 0.6),
-          lambda z, y: (0, y, z), 0.105, 0.008, inner=(), group="Rear")
-    for i in range(5):
+    for i in range(5):  # the lamp in the end of the tail
         for j in (-1, 0, 1):
-            cx, cy = j * 0.027, 0.048 + i * 0.031
-            mark(f"RW_RainLED_{i}_{j}", "rain", [(cx + u, cy + v, -2.1575) for u, v in (
-                (-0.010, -0.007), (-0.007, -0.010), (0.007, -0.010), (0.010, -0.007), (0.010, 0.007), (0.007, 0.010), (-0.007, 0.010), (-0.010, 0.007))], (0, 0, -1))
+            cx, cy = j * 0.0245, 0.130 + (i - 2) * 0.0225
+            mark(f"RW_RainLED_{i}_{j}", "rain", [(cx + u, cy + v, HUB_R - 0.7434) for u, v in (
+                (-0.0100, -0.0060), (-0.0070, -0.0090), (0.0070, -0.0090), (0.0100, -0.0060), (0.0100, 0.0060), (0.0070, 0.0090), (-0.0070, 0.0090), (-0.0100, 0.0060))], (0, 0, -1))
 
 
 def build_far_helmet():
@@ -720,19 +813,32 @@ def corner_normals(co, tri, crease=38):
 
 
 def write_rear_js():
-    lines = ["// Generated by tools/blender/ar01_hero.py. Do not edit.", "export const rearAero = {"]
-    for mat, parts in sorted(triangles("Rear_near").items()):
-        verts, index = {}, []
-        for _, co, tri in parts:
-            normals = corner_normals(co, tri)
-            for t, f in enumerate(tri):
-                for k, v in enumerate(f):
-                    packed = struct.pack("<hhhbbb", *(round(10000 * q) for q in co[v]), *(round(127 * q) for q in normals[t, k]))
-                    index.append(verts.setdefault(packed, len(verts)))
-        raw = b"".join(verts) + struct.pack(f"<{len(index)}H", *index)
-        lines.append(f'  {mat}: [{len(verts)}, "{base64.b64encode(raw).decode("ascii")}"],')
-        print(f"  rear {mat}: {len(verts)} vertices, {len(index) // 3} triangles")
-    OUT_REAR_JS.write_text("\n".join(lines + ["};", ""]), encoding="ascii", newline="\r\n")
+    """The wing leaves the car as one part and its flaps turn, so both have their own entry. The lamp stays in the tail."""
+    sets = {"rearAero": lambda n: not n.startswith("RW_DRS"), "rearFlap": lambda n: n.startswith("RW_DRS")}
+    lines = ["// Generated by tools/blender/ar01_hero.py. Do not edit.",
+             "/** Height and z of the flaps' hinge line, and the two joints of the actuator rod while the flaps are shut. */",
+             f"export const rearHinge = [{RW_HINGE[0]:.4f}, {RW_HINGE[1]:.4f}], rearRod = [{', '.join(f'{v:.4f}' for q in RW_ROD for v in q)}];"]
+    for export, wanted in sets.items():
+        lines.append(f"export const {export} = {{")
+        for mat, parts in sorted(triangles("Rear_near").items()):
+            verts, index = {}, []
+            for name, co, tri in parts:
+                if not wanted(name):
+                    continue
+                normals = corner_normals(co, tri)
+                for t, f in enumerate(tri):
+                    if len({tuple(np.round(10000 * co[v]).astype(int)) for v in f}) < 3:
+                        continue  # too small for the steps of the file
+                    for k, v in enumerate(f):
+                        packed = struct.pack("<hhhbbb", *(round(10000 * q) for q in co[v]), *(round(127 * q) for q in normals[t, k]))
+                        index.append(verts.setdefault(packed, len(verts)))
+            if not index:
+                continue
+            raw = b"".join(verts) + struct.pack(f"<{len(index)}H", *index)
+            lines.append(f'  {mat}: [{len(verts)}, "{base64.b64encode(raw).decode("ascii")}"],')
+            print(f"  {export} {mat}: {len(verts)} vertices, {len(index) // 3} triangles")
+        lines.append("};")
+    OUT_REAR_JS.write_text("\n".join(lines + [""]), encoding="ascii", newline="\r\n")
     print(f"Wrote {OUT_REAR_JS.name}: {OUT_REAR_JS.stat().st_size} bytes")
 
 
@@ -862,6 +968,8 @@ def main():
         build_front_wing()
         build_floor()
         build_running_gear()
+        build_diffuser()
+        build_tail()
     level = NEAR
     build_rear_wing()
     print_parts()

@@ -7,6 +7,7 @@
 // drawn from the stroke alphabet below, so it looks the same on every device.
 
 import * as THREE from "../vendor/three.module.js";
+import { HUB_R } from "./car-size.js";
 import { LOW_PICTURES } from "./loader.js";
 import { packLater } from "./texture-pack.js";
 
@@ -205,9 +206,10 @@ export const LIVERY_ZONES = Object.freeze({
     fin: { z: -1.32, y: 0.590, len: 0.34, cap: 0.042, tilt: 0.17 },
     // Raised by PLATE_LIFT: the endplates have a field of their own above the low nose.
     frontPlate: { z: 1.835, y: 0.078 + PLATE_LIFT, len: 0.19, cap: 0.032, tilt: -0.42 },
-    rearNumber: { z: -1.93, y: 0.690, len: 0.32, cap: 0.130, tilt: 0 },
-    rearPlate: { z: -1.94, y: 0.515, len: 0.32, cap: 0.036, tilt: 0 },
-    safety: { z: -1.95, y: 0.458, len: 0.20, cap: 0.018, tilt: 0 },
+    // On the upright part of the endplate: 0.17 to 0.74 behind the axle, above y 0.47.
+    rearNumber: { z: HUB_R - 0.325, y: 0.605, len: 0.25, cap: 0.115, tilt: 0 },
+    rearPlate: { z: HUB_R - 0.580, y: 0.630, len: 0.25, cap: 0.028, tilt: 0 },
+    safety: { z: HUB_R - 0.580, y: 0.578, len: 0.17, cap: 0.016, tilt: 0 },
   }),
   top: Object.freeze({
     noseCrest: { x: 0, z: 1.92, len: 0.13, cap: 0.13 },
@@ -1155,7 +1157,9 @@ function paintSide(ctx, sCtx, t, dir) {
   DESIGNS[t.id](pen, true, c, t);
   pen.fill([[2.55, -0.30], [2.55, -0.12], [0.75, -0.065], [0.40, -0.050], [-2.35, -0.050], [-2.35, -0.30]], "#14161b", CARBON);
   // Plates of both wings and the mirror housings stand clear of the body in this view.
-  rect(-1.665, Z_REAR - 0.1, 0.275, Y_TOP + 0.1, c[wing.rearPlate]);
+  rect(HUB_R - 0.155, Z_REAR - 0.1, Y_BOTTOM - 0.1, Y_TOP + 0.1, c[wing.rearPlate]);
+  // Bare carbon where the plate slants in to the diffuser.
+  pen.fill([[HUB_R - 0.155, 0.475], [Z_REAR - 0.1, 0.225], [Z_REAR - 0.1, Y_BOTTOM - 0.1], [HUB_R - 0.155, Y_BOTTOM - 0.1]], "#14161b", CARBON);
   rect(1.55, 2.30, 0.26, 0.66, c[wing.frontPlate]);
   rect(0.60, 0.76, 0.435, 0.53, c[wing.mirror]);
 
