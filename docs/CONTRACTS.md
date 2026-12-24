@@ -423,7 +423,8 @@ json   u8[length]  UTF-8, finite numbers with at most 4 decimals
   "terrain":{"verts":N, "cell":12.5, "r0":m, "r1":m},
   "corners":[{"i0","apex","i1","dir":±1 (side the corner turns toward),
               "type":"hairpin|single|tightening|opening|double|chicane|ess|bend",
-              "deg","r","vIn","vApex"}],
+              "deg","r","vIn","vApex",
+              "name":str (only the 3 to 7 corners worth one, at most 32 characters)}],
   "zones":[{"i0","i1"}],                         overtaking spots, best first
   "banks":[{"i","side","len","toe","depth","rise"}],
   "pads":[{"i","side","len","front","depth","y"}] }

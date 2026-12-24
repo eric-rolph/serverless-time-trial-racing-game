@@ -1,5 +1,6 @@
 import * as THREE from "../vendor/three.module.js";
 import { WORLD_ATMO, lampsNear } from "./lighting.js";
+import { turnTitle } from "./corner-names.js";
 
 // The vehicle origin in the simulation is a chassis datum. The shell is built
 // relative to the floor. This offset never enters a state snapshot or a replay.
@@ -372,7 +373,7 @@ export function broadcastPlan(track, guide = null, { heliHeight = 14.5, wallAt =
       : ((shot > 0 && bend >= 0.35) ? ++cornerCount : 0);
     const cornerTag = shot === 0
       ? "Start and finish"
-      : (cornerIdx > 0 ? `Turn ${cornerIdx}` : (bend < 0.35 ? "Straight" : ""));
+      : (cornerIdx > 0 ? turnTitle(guideTurns, cornerIdx - 1) : (bend < 0.35 ? "Straight" : ""));
     // Deterministic TV Broadcast Director onboard insert metadata (never alters trackside shot pos!)
     let onboardInsert = null;
     if (shot > 0 && bend >= 0.62 && (shot % 4 === 1 || bend >= 0.95)) {

@@ -34,6 +34,7 @@ import { createForest } from "./nature-trees.js";
 import { adoptTown, plantForest } from "./nature-forest.js";
 import { createGround, exclusions } from "./nature-ground.js";
 import { TEAM_LIVERIES } from "./liveries.js";
+import { boardNames } from "./corner-names.js";
 import { boardDents, circuitSigns, fenceCloth, openView, panelPost, signHardware } from "./trackside-signs.js";
 import { BARS, buildVenues } from "./trackside-stands.js";
 import { flagMarshal, placeThings, planThings, wornGround } from "./trackside-things.js";
@@ -6815,13 +6816,15 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   // A physical reference on each timing gate. Keep the distance boards
   // in their guide positions and use the free shoulder for sector markers.
   {
+    const nameOf = boardNames(track, guide.turns);
     const placements = layout.signPlacements.map((pl) => {
       const p = v3(pl.p);
       const normal = v3(pl.normal);
       const right = v3(pl.right);
       const xf = new THREE.Matrix4().makeBasis(right, upY, normal)
         .scale(new THREE.Vector3(pl.width, pl.height, 1)).setPosition(p);
-      return { ...pl, xf, p, normal };
+      // The board of a turn also shows the name of the corner
+      return { ...pl, xf, p, normal, name: nameOf(pl.label) };
     });
     if (placements.length) {
       const supports = new THREE.InstancedMesh(signHardware(), steelMaterial({ vertexColors: true }), placements.length);

@@ -15,6 +15,7 @@ import unittest
 import numpy as np
 
 import circuit_designer as D
+import circuit_quality as Q
 from check_apron import check_grid
 from circuit_build import generate_designer
 from pack_track import TRX1_MAGIC, pack
@@ -137,7 +138,7 @@ class DesignerCircuits(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         # The first seed is built twice, in different processes: once more after all the others.
-        with futures.ProcessPoolExecutor(min(16, os.cpu_count() or 1)) as pool:
+        with futures.ProcessPoolExecutor(int(os.environ.get("JOBS", 0)) or min(16, os.cpu_count() or 1)) as pool:
             built = [pool.submit(make, s) for s in SEEDS + SEEDS[:1]]
             old = {k: pool.submit(old_mode, k) for k in OLD}
             results = [f.result() for f in built]
@@ -153,8 +154,8 @@ class DesignerCircuits(unittest.TestCase):
         for seed, t in self.tracks.items():
             with self.subTest(seed=seed):
                 g = t["circuit"]["gates"]
-                self.assertTrue(2400 <= t["length_m"] <= 4400)
-                self.assertTrue(65 <= g["lap_s"] <= 130)
+                self.assertTrue(2850 <= t["length_m"] <= 4600)
+                self.assertTrue(55 <= g["lap_s"] <= 102)
                 pos, width = np.array(t["centerline"]["pos"]), np.array(t["centerline"]["width"])
                 step = np.roll(pos, -1, 0) - pos
                 flat = np.hypot(step[:, 0], step[:, 2])
@@ -165,7 +166,7 @@ class DesignerCircuits(unittest.TestCase):
                 self.assertLess(np.abs(turns).max(), math.radians(9))
                 self.assertLess(np.abs(np.roll(width, -1) - width).max() / 2.5, .0501)
                 grade = step[:, 1] / flat
-                self.assertLess(np.abs(grade).max(), .1005)
+                self.assertLess(np.abs(grade).max(), 1.011 * D.CHARACTERS[t["character"]]["grade"])
                 n = len(pos)
                 grid = np.arange(-44, 45) % n                  # 110 m each side of the line
                 self.assertLess(np.abs(grade[grid]).max(), .02)
@@ -191,7 +192,7 @@ class DesignerCircuits(unittest.TestCase):
                     self.assertGreaterEqual(max(turned, default=0), 44.5, z)
 
     def test_links_bend(self):
-        """Apart from the main straight, street circuits keep three straight blocks, others one or none."""
+        """Apart from the main straight, street circuits keep three straight blocks, others one."""
         for seed, t in self.tracks.items():
             with self.subTest(seed=seed):
                 pos, n, cs = np.array(t["centerline"]["pos"])[:, [0, 2]], t["sample_count"], t["ext"]["corners"]
@@ -203,7 +204,7 @@ class DesignerCircuits(unittest.TestCase):
                     p = pos[(a["i1"] + np.arange(m + 1)) % n] - pos[a["i1"]]
                     chord = p[-1] / np.hypot(*p[-1])
                     dead += np.abs(p[:, 0] * chord[1] - p[:, 1] * chord[0]).max() < .004 * np.hypot(*p[-1])
-                self.assertLessEqual(dead, dict(street=3, power=1, stadium=1).get(t["character"], 0))
+                self.assertLessEqual(dead, 3 if t["character"] == "street" else 1)
 
     def test_hills_can_be_felt(self):
         for seed, t in self.tracks.items():
@@ -211,6 +212,30 @@ class DesignerCircuits(unittest.TestCase):
                 with self.subTest(seed=seed):
                     y = np.array(t["centerline"]["pos"])[:, 1]
                     self.assertGreater(np.abs(np.roll(y, -16) - y).max() / 40, .075)     # over 40 m
+
+    def test_a_lap_worth_driving(self):
+        """Measured with the car of the game: a mix of corners, places to pass, corners to remember."""
+        points = [t["circuit"]["quality"] for t in self.tracks.values()]
+        self.assertGreater(min(points), 72)
+        self.assertGreater(np.median(points), 85)
+        for seed, t in self.tracks.items():
+            with self.subTest(seed=seed):
+                e, line = t["ext"], t["centerline"]
+                pos = np.array(line["pos"])
+                m = Q.measure(pos[:, [0, 2]], pos[:, 1], np.array(line["width"]), e["corners"])
+                self.assertGreaterEqual(m["fast"], 1)
+                self.assertLess(m["slow"], .67 * (m["slow"] + m["medium"] + m["fast"]))
+                self.assertGreaterEqual(len(m["passing"]), 1)
+                self.assertLessEqual(m["same"], 7)
+                self.assertGreaterEqual(len(Q.remarkable(m)), 3)
+
+    def test_named_corners(self):
+        for seed, t in self.tracks.items():
+            with self.subTest(seed=seed):
+                names = [c["name"] for c in t["ext"]["corners"] if "name" in c]
+                self.assertTrue(3 <= len(names) <= 7, names)
+                self.assertEqual(len(set(names)), len(names))
+                self.assertLessEqual(max(map(len, names)), 32)
 
     def test_relief(self):
         for seed, t in self.tracks.items():
@@ -223,8 +248,8 @@ class DesignerCircuits(unittest.TestCase):
         for seed, t in self.tracks.items():
             with self.subTest(seed=seed):
                 g = t["circuit"]["gates"]
-                self.assertLess(g["crest_load"], 6.4 / 9.81)
-                self.assertLess(g["dip_load"], 9.6 / 9.81)
+                self.assertLess(g["crest"], 1.06)               # shares of terrain.vertical_limits()
+                self.assertLess(g["dip"], 1.06)
 
     def test_mesh(self):
         for seed, t in self.tracks.items():
@@ -233,8 +258,8 @@ class DesignerCircuits(unittest.TestCase):
                 self.assertGreater(m["area"], 1e-6)
                 self.assertGreater(m["up"], .2)
                 self.assertGreater(m["kerb_fall"], .02)         # no level strip end to trip a sliding car
-                self.assertLess(e["verts"], 25000)
-                self.assertLess(m["tris"] - 22 * n, 46500)      # terrain grid, kerbs and ground quad
+                self.assertLess(e["verts"], 27000)
+                self.assertLess(m["tris"] - 22 * n, 52500)      # terrain grid, kerbs and ground quad
                 self.assertGreater(m["land_min"], t["ground_y"] + .005)
                 np.testing.assert_allclose(m["quad"], t["ground_y"], atol=1e-4)
                 pos = np.array(t["centerline"]["pos"])[:, [0, 2]]

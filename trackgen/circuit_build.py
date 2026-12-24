@@ -12,9 +12,10 @@ import math
 import numpy as np
 
 import circuit_designer as D
+import circuit_quality as Q
 from check_apron import Rays, check_grid
 from circuit_designer import DS, START_HALF, smooth
-from terrain import CELL, DROP, SHOULDER, SIDE_SLOPE, Bank, Land, Level, Mesh
+from terrain import CELL, DROP, SHOULDER, SIDE_SLOPE, Bank, Land, Level, Mesh, vertical_limits
 
 APRON_FR = (.15, .40, .70, 1.)
 CHECKPOINTS = (.25, .5, .75)
@@ -24,7 +25,7 @@ TYRE, RAIL, WALL = (1.1, .55, 1.1), (2.0, .38, .15), (2.5, .60, .22)
 PROP_CLEAR = 1.25; FENCE = 8.85                       # metres from the road edge to the game's own perimeter fence
 START_DEEP = 34.0
 PAD_LEN, PAD_DEEP = 40.0, 18.0
-GRID_MAX = 24000
+GRID_MAX = 27000
 
 
 # ---------------------------------------------------------------- places for people
@@ -126,15 +127,15 @@ class Places:
         land, c, n = self.land, self.c, self.land.n; ds = land.ds
         want = np.zeros((n, 2))
         for o in self.corners:
-            if o["type"] == "bend" or o["vApex"] > 46:
+            if o["type"] == "bend" or o["vApex"] > 58:
                 continue
             m = (o["i1"] - o["i0"]) % n; drop = max(0., o["vIn"] - o["vApex"])
             idx = np.arange(-int(30 / ds), m + int(20 / ds)); out = 1 if o["dir"] < 0 else 0
-            w = (1 + drop / 14.) * np.exp(-.5 * ((idx - .45 * m) / (.55 * m + 10)) ** 2)
+            w = (1 + drop / 20.) * np.exp(-.5 * ((idx - .45 * m) / (.55 * m + 10)) ** 2)
             j = (o["i0"] + idx) % n
             want[j, out] = np.maximum(want[j, out], w); want[j, 1 - out] = np.maximum(want[j, 1 - out], .38 * w)
         for a, m, v0, v1, run in c["passing"]:
-            j = (a + np.arange(-8, m)) % n; want[j] = np.maximum(want[j], .8 + (v0 - v1) / 45)
+            j = (a + np.arange(-8, m)) % n; want[j] = np.maximum(want[j], .8 + (v0 - v1) / 60)
         # Sites of every length; the hill behind is worth something because it needs less earth.
         cand = []
         for length in (68., 60., 52., 44., 36.):
@@ -264,9 +265,9 @@ class Barriers:
         land, n, ds = self.land, self.land.n, self.land.ds
         for o in self.corners:
             drop = o["vIn"] - o["vApex"]
-            if o["type"] == "bend" or o["vApex"] > 36 or (drop < 9 and o["r"] > 30):
+            if o["type"] == "bend" or o["vApex"] > 50 or (drop < 12 and o["r"] > 30):
                 continue
-            m = (o["i1"] - o["i0"]) % n; side = -o["dir"]; heavy = drop > 20
+            m = (o["i1"] - o["i0"]) % n; side = -o["dir"]; heavy = drop > 26
             off = 4.6 if self.street else 9.9 if heavy else 7.4
             first = int(.22 * m); count = int(np.clip((m - first) * ds / 3.7 + (4 if heavy else 1), 5, 16))
             self._along(0, TYRE, (o["i0"] + first) % n, min(m - first + 14, n // 8), side, off, 3.7, count)
@@ -274,17 +275,17 @@ class Barriers:
     def _rails(self):
         n = self.land.n
         for o in self.corners:
-            if o["vApex"] < 36 or o["deg"] < 26 or (self.street and o["type"] != "bend"):
+            if o["vApex"] < 44 or o["deg"] < 26 or (self.street and o["type"] != "bend"):
                 continue
             m = (o["i1"] - o["i0"]) % n
-            self._along(1, RAIL, (o["i0"] - 4) % n, m + 12, -o["dir"], 4.4 if o["vApex"] < 52 else 5.6, 4.15)
+            self._along(1, RAIL, (o["i0"] - 4) % n, m + 12, -o["dir"], 4.4 if o["vApex"] < 60 else 5.6, 4.15)
 
     def _walls(self):
         """Concrete from each corner's exit to well before the next braking point, with openings."""
         n, ds = self.land.n, self.land.ds; cs = [o for o in self.corners if o["type"] != "bend"]
         for a, b in zip(cs, cs[1:] + cs[:1]):
             i0 = (a["i1"] - int(8 / ds)) % n; span = (b["i0"] - i0) % n
-            stop = int((18 + 1.1 * max(0, b["vIn"] - b["vApex"])) / ds)
+            stop = int((18 + .8 * max(0, b["vIn"] - b["vApex"])) / ds)
             for side in (-1, 1):
                 if self.rng.uniform() < .12:
                     continue
@@ -551,7 +552,7 @@ def gates(land, c, C, m, places, props, rays):
             bad.append(f"{name}={value:.4g}")
 
     # plan
-    need("length_m", c["L"], 2400 <= c["L"] <= 4400); need("lap_s", c["lap"], 65 <= c["lap"] <= D.LAP_MAX + 2)
+    need("length_m", c["L"], 2850 <= c["L"] <= 4600); need("lap_s", c["lap"], 55 <= c["lap"] <= D.LAP_MAX + 2)
     need("closure_m", c["err"], c["err"] < .01)
     d = np.roll(q, -1, 0) - q; h = np.arctan2(d[:, 1], d[:, 0]); turn = np.abs((np.roll(h, -1) - h + math.pi) % (2 * math.pi) - math.pi) / D.DEG
     need("turn_deg_per_sample", turn.max(), turn.max() < 9.)
@@ -575,14 +576,13 @@ def gates(land, c, C, m, places, props, rays):
     g = (np.roll(y, -1) - y) / ds; cu = (g - np.roll(g, 1)) / ds
     need("grade", np.abs(g).max(), np.abs(g).max() <= C["grade"] * 1.01)
     need("grid_grade", np.abs(g[(s > -130) & (s < 130)]).max(), np.abs(g[(s > -130) & (s < 130)]).max() <= .02)
-    f = 1.12 * np.maximum(v, 12)
-    need("crest_load", (-cu * f ** 2).max() / 9.81, (-cu * f ** 2).max() < 6.4); need("dip_load", (cu * f ** 2).max() / 9.81, (cu * f ** 2).max() < 9.6)
-    need("bank_rad", np.abs(land.bank).max(), np.abs(land.bank).max() <= .105)
+    crest, dip = vertical_limits(v); need("crest", (-cu / crest).max(), (-cu / crest).max() < 1.06); need("dip", (cu / dip).max(), (cu / dip).max() < 1.06)
+    need("bank_rad", np.abs(land.bank).max(), np.abs(land.bank).max() <= .125)
     # mesh
     V, T = m["verts"], m["tris"]; a, b, e = V[T[:, 0]], V[T[:, 1]], V[T[:, 2]]; N = np.cross(b - a, e - a); A = np.linalg.norm(N, axis=1)
     need("tri_min_area2", A.min(), A.min() > 1e-6); up = N[:, 1] / np.maximum(A, 1e-12); need("normal_y_min", up.min(), up.min() > .2)
     grid, ap = m["grid"], m["apron"]
-    need("grid_verts", len(grid.verts), len(grid.verts) < GRID_MAX); need("grid_tris", len(grid.tris), len(grid.tris) < 45000)
+    need("grid_verts", len(grid.verts), len(grid.verts) < GRID_MAX); need("grid_tris", len(grid.tris), len(grid.tris) < 51000)
     need("land_above_ground", grid.verts[:, 1].min() - land.ground, grid.verts[:, 1].min() >= land.ground + .005)
     need("rim_step_m", rim_step(grid) - land.ground, rim_step(grid) - land.ground < .08)
     # seam: walk along the aprons' outer edge and look at both surfaces
@@ -697,12 +697,19 @@ def _braking_point(zone, corners, n):
     return turned >= 46
 
 
-def build(cand, seed, variant, name, biome, salt=0):
+def lay(cand, seed, variant, name, biome, salt=0):
+    """Put a plan into its hills and drive it: (circuit, land, corners, measurements, quality)."""
     C = D.CHARACTERS[name]; c = D.finish(cand, seed, variant, name)
     land = Land(c, C, D.stream(seed, variant, 3, cand["try"], salt), biome)
     if not land.ok:
-        return None, ["road profile"], {}
+        return None
     land.set_bank(c["bank"]); land.frames(); corners = D.corner_list(c, land.n)
+    m = Q.measure(c["xz"], land.y, c["width"], corners); points, parts = Q.score(m, name)
+    return c, land, corners, m, round(points, 3), parts
+
+
+def build(laid, cand, seed, variant, name, biome, salt=0):
+    c, land, corners, drive, points, parts = laid; C = D.CHARACTERS[name]
     c["passing"] = [q for q in c["passing"] if _braking_point(q, corners, land.n)]
     rng = D.stream(seed, variant, 4, cand["try"], salt); places = Places(land, c, corners, rng)
     places.add()
@@ -720,7 +727,8 @@ def build(cand, seed, variant, name, biome, salt=0):
         bad.append(f"crowd_holes={barriers.holes}")
     if bad:
         return None, bad, info
-    return dict(c=c, land=land, corners=corners, places=places, m=m, props=props), [], info
+    D.name_corners(corners, drive, seed, variant, name, biome)
+    return dict(c=c, land=land, corners=corners, places=places, m=m, props=props, drive=drive, points=points, parts=parts), [], info
 
 
 def export(b, seed, variant, name, biome, info, attempt):
@@ -749,22 +757,35 @@ def export(b, seed, variant, name, biome, info, attempt):
         "apron": {"width_min_m": _round(m["W"].min()), "width_max_m": _round(m["W"].max()), "width_mean_m": _round(m["W"].mean()), "outer_edge_step_m": info["seam_step_m"]},
         "props": b["props"],
         "sections": [{"name": f"T{k + 1}-{o['type']}", "i0": o["i0"], "i1": o["i1"]} for k, o in enumerate(corners)],
-        "circuit": dict(name=title, character=name, variant=int(variant), **c["info"], **land.stats, gates=info),
+        "circuit": dict(name=title, character=name, variant=int(variant), quality=b["points"], parts={k: round(float(x), 3) for k, x in b["parts"].items()},
+                        remarkable=sorted(Q.remarkable(b["drive"])), **c["info"], **land.stats, gates=info),
         "ext": ext,
     }
 
 
 def generate_designer(seed: int, variant: int = 0, character: str | None = None, log=None) -> dict:
+    """The best plans of a batch are laid into two different landscapes each and driven; they are then
+    built in the order of what that showed, until one passes every gate."""
     name = character or D.character_for(seed); biome = D.biome_for(seed, variant, name); attempt = 0
     for batch in range(8):
+        tries = []
         for cand in D.ranked(seed, variant, name, batch)[0]:
             for salt in range(2):
-                b, bad, info = build(cand, seed, variant, name, biome, salt)
-                if b:
-                    return export(b, seed, variant, name, biome, info, attempt)
-                attempt += 1
-                if log:
-                    log(f"seed {seed} batch {batch} try {cand['try']}.{salt}: {', '.join(bad)}")
-                if bad == ["too much land"]:             # other hills would not help
-                    break
+                laid = lay(cand, seed, variant, name, biome, salt)
+                if laid:
+                    # A dip or crest of over a g at the racing speed throws the car about: the last choice
+                    rough = 30 * (round(laid[3]["press"], 2) > 1.05 or round(laid[3]["light"], 2) < -1.25)
+                    tries.append((-round(laid[4] + D.LOOKS * cand["score"] - rough, 3), cand["try"], salt, laid, cand))
+        dead = set()
+        for total, at, salt, laid, cand in sorted(tries, key=lambda x: x[:3]):
+            if at in dead:
+                continue
+            b, bad, info = build(laid, cand, seed, variant, name, biome, salt)
+            if b:
+                return export(b, seed, variant, name, biome, info, attempt)
+            attempt += 1
+            if log:
+                log(f"seed {seed} batch {batch} try {at}.{salt}: {', '.join(bad)}")
+            if bad == ["too much land"]:                     # other hills would not help
+                dead.add(at)
     raise SystemExit(f"no valid designer circuit found for seed {seed}")

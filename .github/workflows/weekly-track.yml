@@ -112,13 +112,13 @@ jobs:
         run: npm ci
         working-directory: worker
 
-      # Each seed has six designs. The first one that passes the terrain checks and
-      # the world gate, on the exact kernel being deployed, goes live. The venue rules
-      # run too: CI applies them to every committed circuit. If none passes,
-      # the job fails here and the previous track stays live. track.json is large
-      # and can be regenerated, so it stays in the runner's temp folder. A search
-      # that takes over 4 minutes counts as a rejection.
-      - name: Design the circuit and pass every gate (variants 0-5)
+      # Each seed has six designs. All of them go through the terrain checks, the world gate
+      # on the exact kernel being deployed and the venue rules that CI applies to every
+      # committed circuit; the best lap among those that pass goes live
+      # (tools/design_circuit.sh, trackgen/circuit_quality.py). If none passes, the job
+      # fails here and the previous track stays live. track.json is large and can be
+      # regenerated, so it stays in the runner's temp folder.
+      - name: Design six circuits, gate them all, keep the best
         id: gen
         if: steps.seed.outputs.due == 'true'
         env:
@@ -134,27 +134,18 @@ jobs:
             echo "Seed $SEED keeps its committed circuit"
             exit 0
           fi
-          for VARIANT in 0 1 2 3 4 5; do
-            OUT="$RUNNER_TEMP/v$VARIANT/rot-$SEED"
-            echo "::group::Seed $SEED, variant $VARIANT"
-            if timeout 240 python trackgen/generate_track.py --circuit designer --seed "$SEED" --variant "$VARIANT" --out-dir "$OUT" &&
-               python trackgen/check_apron.py "$OUT/track.json" &&
-               python trackgen/pack_track.py "$OUT/track.json" &&
-               node tools/track_gate.mjs "$OUT/track.bin" --wasm worker/assets/sim.wasm &&
-               (cd worker && EXTRA_TRACKS="$RUNNER_TEMP/v$VARIANT" npx vitest run test/race-day-and-pits.test.ts -t "Venue layout rules"); then
-              echo "::endgroup::"
-              mkdir -p "$DIR"
-              cp "$OUT/track.bin" "$OUT/track.meta.json" "$DIR/"
-              cp "$OUT/track.bin" worker/assets/track.bin
-              echo "variant=$VARIANT" >> "$GITHUB_OUTPUT"
-              echo "Seed $SEED goes live with variant $VARIANT"
-              exit 0
-            fi
-            echo "::endgroup::"
-            echo "::warning::Seed $SEED variant $VARIANT was rejected; see its log group for the reasons"
-          done
-          echo "::error::All six variants of seed $SEED were rejected. The previous track stays live."
-          exit 1
+          bash tools/design_circuit.sh "$SEED" "$RUNNER_TEMP/designs" 3 | tee "$RUNNER_TEMP/designs.log"
+          VARIANT=$(tail -n 1 "$RUNNER_TEMP/designs.log" | sed -n 's/^variant=\([0-5]\)$/\1/p')
+          if [ -z "$VARIANT" ]; then
+            echo "::error::All six variants of seed $SEED were rejected. The previous track stays live."
+            exit 1
+          fi
+          OUT="$RUNNER_TEMP/designs/v$VARIANT/rot-$SEED"
+          mkdir -p "$DIR"
+          cp "$OUT/track.bin" "$OUT/track.meta.json" "$DIR/"
+          cp "$OUT/track.bin" worker/assets/track.bin
+          echo "variant=$VARIANT" >> "$GITHUB_OUTPUT"
+          echo "Seed $SEED goes live with variant $VARIANT"
 
       # A ghost, a target and medals from the first visit on. Without them the
       # medals come from the leader, so this step may fail.

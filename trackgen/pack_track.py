@@ -94,6 +94,7 @@ def main() -> None:
     }
     if "ext" in track:
         meta.update({k: track["ext"][k] for k in ("name", "character", "biome")})
+        meta.update({k: track["circuit"][k] for k in ("variant", "quality", "remarkable") if k in track.get("circuit", {})})
     out.with_name("track.meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     print(f"packed {len(blob)} bytes -> {out}  track_hash={h:016x}")
 
