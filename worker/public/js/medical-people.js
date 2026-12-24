@@ -26,8 +26,9 @@ export const POSES = {
   EASY: table({ SB: 0.02, SR: 0.03, HP: 0.10, LR: 0.30, LA: 0.10, LE: 1.05, LT: 0.75, RR: 0.02, RA: 0.12, RE: 0.22, HL: 0.10, KL: 0.18, HR: -0.02, KR: 0.02, HA: 0.05 }),
   HIPS: table({ SB: 0.02, HP: 0.12, LR: -0.34, LA: 0.62, LE: 1.66, LT: 0.90, RR: -0.34, RA: 0.62, RE: 1.66, RT: 0.90, HL: 0.07, KL: 0.12, HR: -0.02, KR: 0.03, HA: 0.08 }),
   // over the side of the cockpit: the thighs lean against the car, the feet stay behind, the back is long
-  LEAN: table({ SB: 0.62, HP: 0.02, LR: 0.9, LA: 0.08, LE: 0.4, RR: 0.9, RA: 0.08, RE: 0.4, HL: -0.10, KL: 0.06, HR: 0.02, KR: 0.16, HA: 0.09 }),
-  LEAN_FAR: table({ SB: 0.98, HP: -0.22, LR: 1.2, LA: 0.08, LE: 0.3, RR: 1.2, RA: 0.08, RE: 0.3, HL: -0.26, KL: 0.05, HR: -0.16, KR: 0.14, HA: 0.10 }),
+  // (both legs as long as they are: a leg with something to spare pushes its knee into the car)
+  LEAN: table({ SB: 0.62, HP: 0.02, LR: 0.9, LA: 0.08, LE: 0.4, RR: 0.9, RA: 0.08, RE: 0.4, HL: -0.14, KL: 0.04, HR: -0.12, KR: 0.04, HA: 0.09 }),
+  LEAN_FAR: table({ SB: 0.98, HP: -0.22, LR: 1.2, LA: 0.08, LE: 0.3, RR: 1.2, RA: 0.08, RE: 0.3, HL: -0.24, KL: 0.03, HR: -0.22, KR: 0.03, HA: 0.10 }),
   KNEE: table({ SB: 0.26, HP: 0.16, LR: 0.7, LA: 0.08, LE: 0.7, RR: 0.7, RA: 0.08, RE: 0.7, HL: 1.42, KL: 1.42, HR: -0.04, KR: 1.55, HA: 0.07 }),
   KNEES: table({ SB: 0.20, HP: 0.30, LR: 0.6, LA: 0.08, LE: 0.7, RR: 0.6, RA: 0.08, RE: 0.7, HL: 0.20, KL: 1.74, HR: 0.16, KR: 1.70, HA: 0.07 }),
   HEELS: table({ SB: 0.34, HP: 0.34, LR: 0.7, LA: 0.08, LE: 0.7, RR: 0.7, RA: 0.08, RE: 0.7, HL: 0.92, KL: 2.42, HR: 0.88, KR: 2.38, HA: 0.09 }),
@@ -62,13 +63,13 @@ export class Person {
   }
   clear() {
     this.actor = null; this.used = false; this.shown = true; this.seed = 0; this.scale = 1;
-    this.x = this.z = this.y = this.yaw = 0; this.up = 0; this.t = 0; this.offX = this.offZ = 0; // off: how far others have pushed him from his place
+    this.x = this.z = this.y = this.yaw = 0; this.sx = this.sz = 0; this.up = 0; this.t = 0; this.offX = this.offZ = 0; // off: how far others have pushed him from his place
     this.wayN = this.wayI = 0; this.v = 0; this.vmax = 1.3; this.want = 0; this.turned = true; this.back = false; this.onEnd = null;
     this.gait = 0; this.legs = 0; this.turn = 0;
     this.poseT = this.poseD = 1; this.free = true; this.still = 0;
     this.lookFn = null; this.ly = this.lp = 0; this.lookW = 0;
     this.help = [0, 0, 0]; this.aid = [0, 0, 0]; // bend, turn and crouch that bring the hands to where they are wanted
-    this.wayNew = false; this.turnI = 0; this.close = true; this.foot = NaN;
+    this.wayNew = false; this.jam = 0; this.left = 1e9; this.turnI = 0; this.close = true; this.foot = NaN;
     for (const h of this.hands) h.clear();
   }
   join(a, seed) { this.actor = a; this.seed = seed; this.scale = a ? a.scale : 1; this.t = seed * 7.3 % 11; return this; }
@@ -88,7 +89,7 @@ export class Person {
   walk(v, pts, yaw = NaN, back = false) {
     this.wayN = pts.length; this.wayI = 0; this.vmax = v; this.back = back;
     for (let k = 0; k < pts.length; k++) { this.way[k * 2] = pts[k][0]; this.way[k * 2 + 1] = pts[k][1]; }
-    this.endYaw = yaw; this.wayNew = true;
+    this.endYaw = yaw; this.wayNew = true; this.jam = 0; this.left = 1e9;
     return this;
   }
   /** Already on his way when the picture begins. */
@@ -115,6 +116,8 @@ export class Person {
     for (let k = this.wayI; k < this.wayN; k++) { left += Math.hypot(this.way[k * 2] - x, this.way[k * 2 + 1] - z); x = this.way[k * 2]; z = this.way[k * 2 + 1]; }
     const v = Math.min(this.vmax, Math.sqrt(2 * 1.5 * left) + 0.08);
     this.v += clamp(v - this.v, -3.2 * dt, (this.vmax > 2 ? 3.4 : 1.7) * dt);
+    this.jam = this.pushed > 0.012 && left > this.left - 0.002 && left < 0.35 ? this.jam + dt : 0; this.left = left;
+    if (this.jam > 0.3) { this.wayI = this.wayN; this.v = 0; } // there is no more room than this
     let ds = this.v * dt;
     while (ds > 0 && this.wayI < this.wayN) {
       const k = this.wayI * 2, dx = this.way[k] - this.x, dz = this.way[k + 1] - this.z, d = Math.hypot(dx, dz);
@@ -137,7 +140,7 @@ export class Person {
   /** Legs from where the feet are: a foot on the ground goes back exactly as fast as he goes forward. */
   _step(dt, way) {
     const P = this.P, v = Math.abs(way) / Math.max(dt, 1e-4), run = clamp((v - 1.9) / 0.8, 0, 1), turning = Math.abs(this.turn) > 0.25;
-    const w = v > 0.06 || turning && this.legs + v > -1 ? 1 : 0;
+    const w = v < 0.9 && this.a1[HL] < -0.1 && this.a1[HR] < -0.1 ? 0 : v > 0.06 || turning && this.legs + v > -1 ? 1 : 0; // who leans over something shuffles, his feet stay behind him
     this.legs += clamp(w - this.legs, -dt / 0.28, dt / 0.16);
     if (this.legs <= 0) return;
     const S = v < 1 ? 0.16 + 0.46 * v : Math.min(1.05, 0.62 + 0.20 * (v - 1)), duty = mix(0.60, 0.36, run);
@@ -212,7 +215,7 @@ export class Person {
   _cost(q, dx = 0, dz = 0, room = null, top = Infinity) {
     const P = this.P, b = P[SB], y = P[SY], l = P[HL], k = P[KL], r = P[HR], n = P[KR];
     P[SB] = b + q[0]; P[SY] = y + q[1]; P[HL] = l + q[2]; P[KL] = k + q[2] * 2; P[HR] = r + q[2]; P[KR] = n + q[2] * 2;
-    let c = 0.25 * q[0] * q[0] + 0.18 * q[1] * q[1] + 1.1 * q[2] * q[2] + 2.4 * (dx * dx + dz * dz);
+    let c = 0.25 * q[0] * q[0] + 0.18 * q[1] * q[1] + 1.1 * q[2] * q[2] + 3 * ((this.sx + dx) ** 2 + (this.sz + dz) ** 2); // everybody has a place of his own: the farther from it, the dearer
     for (let i = 0; i < 2; i++) {
       const h = this.hands[i]; if (!h.on) continue;
       shoulderAt(P, i ? -1 : 1, this.x + dx, this.y, this.z + dz, this.yaw, this.scale, _s);
@@ -229,6 +232,7 @@ export class Person {
     if (!any && !snap) { q[0] = q[1] = q[2] = 0; } else {
       if (!knees || !any) q[2] = 0;
       if (!any) q[0] = q[1] = 0;
+      const deep = knees && room.knee?.(this) ? 0 : MOST[2][1]; if (q[2] > deep) q[2] = Math.max(deep, q[2] - 0.8 * dt); // right in front of the car there is no room for a bent knee
       const step = !snap, turn = this.turnI = (this.turnI + 1) % 6; // on the move one thing at a time, that is enough
       if (!(step && tight && turn & 1)) {
         let best = this._cost(q, 0, 0, tight ? S : null);
@@ -242,12 +246,12 @@ export class Person {
         }
         for (let n = 0, s = snap ? 0.32 : 0.06; n < (snap ? 12 : tight ? 1 : 2); n++, s *= snap ? 0.72 : 0.4) {
           if (any) for (let k = step && tight ? turn >> 1 : 0, to = step && tight ? k + 1 : 3; k < to; k++) { if (k === 2 && (!knees || snap && n < 4)) continue; for (let e = 1; e >= -1; e -= 2) {
-            const was = q[k], base = k ? 0 : P[SB]; q[k] = clamp(was + e * s, MOST[k][0] - base, MOST[k][1] - base);
+            const was = q[k], base = k ? 0 : P[SB]; q[k] = clamp(was + e * s, MOST[k][0] - base, (k === 2 ? Math.max(deep, was) : MOST[k][1]) - base);
             const c = this._cost(q, 0, 0, tight ? S : null, best); if (c < best - 1e-6) { best = c; break; } q[k] = was;
           } }
           if (snap && S) for (let a = 0; a < 6; a++) { // a better place to stand
             const dx = Math.sin(a * 1.0472) * s * 0.5, dz = Math.cos(a * 1.0472) * s * 0.5, far = Math.hypot(this.sx + dx, this.sz + dz); if (far > (this.up ? 0.09 : 0.46) || room.keeps && !room.keeps(this.x + dx, this.z + dz)) continue;
-            const c = this._cost(q, dx, dz, S, best); if (c < best - 1e-5) { best = c - 2.4 * (dx * dx + dz * dz); this.x += dx; this.z += dz; this.sx += dx; this.sz += dz; }
+            const c = this._cost(q, dx, dz, S, best); if (c < best - 1e-5) { best = c; this.x += dx; this.z += dz; this.sx += dx; this.sz += dz; }
           }
         }
         if (snap && S) this.close = room.near?.(this) !== false;

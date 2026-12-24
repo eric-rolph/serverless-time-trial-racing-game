@@ -11,14 +11,14 @@ import { POSES, clamp, ease, mix } from "./medical-people.js";
 
 export const VAN = Object.freeze({ PICKUP: 0, MEDICAL: 1, TRUCK: 2, AMBULANCE: 3 });
 const PI = Math.PI, L = 0, R = 1;                    // hands
-const RIM = 0.79, HALO_Y = 1.075, POD = 0.60;        // edge of the cockpit, top of the halo, top of the side box behind the seat
+const HALO_Y = 1.075, HALO = HALO_Y - 0.30, POD = 0.30; // top of the halo over the ground and in the axes of the car, top of the side box behind the seat in those of the car
 const TO_CAR = -PI / 2;                              // he stands on the left of the car and looks at it
 const line = (T, t) => { let i = 0; while (i < T.length - 2 && T[i + 1][0] <= t) i++; const a = T[i], b = T[i + 1], u = ease(clamp((t - a[0]) / (b[0] - a[0]), 0, 1)); return a.slice(1).map((v, k) => mix(v, b[k + 1], u)); };
 
 // ================================================================ parts that several scenes share
 /** On his knees on the side box behind the seat, both hands on the helmet. */
-function holdsHead(S, p, d = 0) {
-  p.at(0.60, -0.52, -0.28); p.up = POD; p.onCar = true; p.pose("HEELS", d, { SY: -0.42, SR: 0.30, SB: 0.42 }).both(S.on(AT.HEAD, 0.150, 0.05, 0.03), S.on(AT.HEAD, -0.05, 0.175, 0.07), d, "FLAT").look(S.on(AT.HEAD, 0, 0.12, 0.1));
+function holdsHead(S, p, d = 0, z = -0.60, SB = 0.50) {
+  const o = S.onCar(0.64, POD, z)(); p.at(o[0], o[2], -0.24); p.up = o[1] - S.ground(o[0], o[2]); p.onCar = true; p.pose("HEELS", d, { SY: -0.30, SR: 0.10, SB }).both(S.on(AT.HEAD, 0.170, 0.080, 0.0), S.on(AT.HEAD, 0.095, 0.145, 0.085), d, "FLAT").look(S.on(AT.HEAD, 0, 0.12, 0.1));
   return p;
 }
 const watch = (S) => S.bone("head");
@@ -53,14 +53,14 @@ function arrive(S, k) {
     }
   }
   // they
-  const high = !!S._hangs(); m1.at(6.2, 4.4).pose("STAND", 0).walk(3.3, high ? [[2.6, 1.6], [1.95, 1.05]] : [[2.2, 1.0], [1.10, 0.46]], TO_CAR).going();
+  const high = !!S._hangs(); m1.at(6.2, 4.4).pose("STAND", 0).walk(3.3, high ? [[2.6, 1.6], [1.95, 1.05]] : [[2.2, 0.9], [1.22, 0.42]], TO_CAR).going();
   if (high) m1.onEnd = () => { m1.pose("CALL", 0.6).look(watch(S)); S.say("marshal", "Nobody under it. We pull it back first."); };
-  else m1.onEnd = () => { m1.hand(R, S.put(0.32, HALO_Y + 0.02, 0.22), 0.55).look(watch(S)); S.do(S.t + 0.25, () => m1.pose("LEAN", 0.9, { SB: 0.50 })); S.do(S.t + 0.45, () => m1.hand(L, S.put(0.42, 0.80, -0.02), 0.8, "FLAT")); if (awake) S.say("marshal", "Stay still. The doctor is coming."); };
+  else m1.onEnd = () => { m1.hand(L, S.onCar(0.31, HALO, 0.30), 0.55).look(watch(S)); S.do(S.t + 0.10, () => m1.pose("LEAN_FAR", 0.9, { SB: 0.55 })); S.do(S.t + 0.45, () => m1.hand(R, S.onCar(0.42, 0.46, 0.0), 0.8, "FLAT")); if (awake) S.say("marshal", "Stay still. The doctor is coming."); };
   m2.at(7.4, -2.6).pose("STAND", 0).walk(3.0, [[2.9, -1.9], [2.0, -1.5]], 0.9).going();
-  m2.onEnd = () => { m2.pose("CALL", 0.5); S.do(S.t + 2.2, () => m2.pose("STAND", 0.6).walk(1.5, [high ? [2.3, -1.9] : [1.05, -0.35]], TO_CAR)); };
+  m2.onEnd = () => { m2.pose("CALL", 0.5); S.do(S.t + 2.2, () => m2.pose("STAND", 0.6).walk(1.5, [high ? [2.3, -1.9] : [1.16, -0.42]], TO_CAR)); };
   m3.at(8.8, 6.4).pose("CARRY", 0).walk(2.6, [[3.9, 3.7], [3.1, 3.2]], -2.2).going(); S.prop(m3, "EXTINGUISHER"); m3.look(S.put(0, 0.7, -1.2));
   m3.onEnd = () => m3.pose("EASY", 0.7);
-  doc.at(10.5, 2.6).pose("STAND", 0).walk(2.7, [[3.4, 1.75], [2.15, 1.40]], -2.2).going(); S.prop(doc, "BAG"); doc.look(watch(S));
+  doc.at(10.5, 2.6).pose("STAND", 0).walk(2.7, high ? [[4.4, 1.1], [3.15, 0.70]] : [[3.6, 2.05], [2.40, 1.62]], -2.2).going(); S.prop(doc, "BAG"); doc.look(watch(S));
   return { d: 7.6, front: true, see: [watch(S), [0.95, 1.1, 0.46]], cams: [
     { from: [-4.6, 2.3, 9.4], to: [-3.7, 2.05, 7.4], at: [0.25, 0.92, 0.15], fov: 33, fovTo: 19 },
     { from: [3.6, 2.3, 9.8], to: [2.9, 2.05, 7.8], at: [0.15, 0.92, 0.1], fov: 33, fovTo: 19 },
@@ -72,18 +72,20 @@ function talk(S, k) {
   const stay = k.kind === "carried";
   S.dSeat({ bare: true }); if (!stay) S.m.belts.to(1, 0);
   const doc = S.who("doc", "MEDIC", 1), m1 = S.who("m1"), m2 = S.who("m2"), m3 = S.who("m3"), aid = S.who("aid", "MEDIC", 0);
-  doc.at(1.02, 0.34, TO_CAR).pose("KNEE", 0, { SB: 0.40 }).hand(R, S.put(0.60, 0.70, 0.42), 0, "FLAT").hand(L, S.put(0.56, 0.70, 0.02), 0, "FLAT").look(watch(S));
+  // facing the car from this side, the left hand is the one farther ahead; from the other side it is the right one
+  doc.at(1.06, 0.34, TO_CAR).pose("KNEE", 0, { SB: 0.42 }).hand(L, S.onCar(0.62, 0.41, 0.42), 0, "FLAT").hand(R, S.onCar(0.56, 0.41, 0.10), 0, "FLAT").look(watch(S));
   S.kitSet("BAG", 1.62, S.ground(1.62, 1.05), 1.05, 0.9, 0.72);
-  if (stay) holdsHead(S, aid); else { aid.at(1.02, -0.42, TO_CAR).pose("LEAN_FAR", 0).hand(R, S.on(AT.CHEST, 0.17, 0.13, 0.05), 0, "FLAT").hand(L, S.put(0.34, HALO_Y, -0.02), 0).look(watch(S)); }
+  if (stay) holdsHead(S, aid); else { aid.at(0.92, -0.36, TO_CAR).pose("LEAN_FAR", 0).hand(R, S.on(AT.CHEST, 0.17, 0.13, 0.05), 0, "FLAT").hand(L, S.onCar(0.34, HALO, -0.02), 0).look(watch(S)); }
   // the wheel goes from hand to hand and out of the way
   const w = S.m.props.wheel; w.on = true;
   m1.at(-1.02, 0.62, PI / 2 + 0.25).pose("LEAN", 0).hand(R, () => wheelRim(S, m1, 1), 0).hand(L, () => wheelRim(S, m1, -1), 0).look(S.put(-0.4, 1.0, 0.5));
-  S.wheelAt = [-0.34, 1.09, 0.56]; S.every((t) => { const p = line([[0, -0.30, 1.10, 0.56], [0.5, -0.30, 1.10, 0.56], [1.7, -0.62, 1.12, 0.70], [2.2, -0.62, 1.12, 0.70]], t); if (t < 1.9) S.wheelAt = p; else { const y = m1.yaw, s = Math.sin(y), c = Math.cos(y); S.wheelAt = [m1.x + s * 0.36, m1.y + 1.08, m1.z + c * 0.36]; } showWheel(S, t < 1.9 ? PI / 2 + 0.25 : m1.yaw); });
-  S.do(0.7, () => m1.walk(0.6, [[-1.48, 0.70]], PI / 2 + 0.25, true).pose("STAND", 1.2, { SB: 0.05 }));
+  S.wheelAt = [-0.36, 1.10, 0.56]; S.every((t) => { const p = line([[0, -0.36, 1.10, 0.56], [0.4, -0.36, 1.10, 0.56], [1.8, -0.92, 1.12, 0.68], [2.4, -0.92, 1.12, 0.68]], t); if (t < 1.9) S.wheelAt = p; else { const y = m1.yaw, s = Math.sin(y), c = Math.cos(y); S.wheelAt = [m1.x + s * 0.36, m1.y + 1.08, m1.z + c * 0.36]; } showWheel(S, t < 1.9 ? PI / 2 + 0.25 : m1.yaw); });
+  if (!S.stands(-1.62, 0.62, 0.50)) { m1.shown = false; w.on = false; } // something stands there: he has carried it off already
+  S.do(0.5, () => m1.walk(0.45, [[-1.48, 0.70]], PI / 2 + 0.25, true).pose("STAND", 1.2, { SB: 0.05 }));
   S.do(2.0, () => m1.walk(1.0, [[-1.95, 0.1], [-2.3, -1.5], [-2.2, -2.6]], 0.6));
   // the others
-  m2.at(-1.02, -0.10, PI / 2).pose("LEAN_FAR", 0).hand(L, S.put(-0.33, HALO_Y, 0.10), 0).hand(R, S.on(AT.CHEST, -0.18, 0.12, 0.05), 0, "FLAT").look(watch(S));
-  S.do(3.2, () => { m2.hand(R, S.put(-0.31, HALO_Y, -0.18), 0.8); });
+  m2.at(-0.92, -0.06, PI / 2).pose("LEAN_FAR", 0).hand(R, S.onCar(-0.32, HALO, 0.20), 0).hand(L, S.on(AT.CHEST, -0.18, 0.12, 0.05), 0, "FLAT").look(watch(S));
+  S.do(3.2, () => { m2.hand(L, S.onCar(-0.56, 0.36, -0.30), 0.8, "FLAT"); });
   m3.at(2.7, 2.3, -2.2).pose("EASY", 0).look(S.put(0, 0.8, 0)); S.prop(m3, "EXTINGUISHER");
   // he
   if (stay) { S.actor.lap(0); S.do(0.9, () => S.say("doctor", "Don't move your head. We have you.")); S.do(4.2, () => S.say("driver", "Okay.")); S.do(4.4, () => S.m.eyes.to(0.6, 0.6)); }
@@ -92,10 +94,9 @@ function talk(S, k) {
     S.do(2.6, () => { if (k.dizzy) S.m.shake(1.5, 0.16, 1.5); else S.m.nod(2, 0.12, 1.1); });
     S.do(3.4, () => S.say("driver", pain(k)));
     S.do(5.6, () => S.say("doctor", FIRST[k.first] ?? "We'll get you out. Slowly."));
-    S.do(5.0, () => { S.m.belts.to(0, 0.6); doc.hand(R, S.on(AT.CHEST, 0.06, 0.06, 0.18), 0.9, "WORK"); });
+    S.do(5.0, () => { S.m.belts.to(0, 0.6); aid.hand(L, S.on(AT.CHEST, 0.12, 0.06, 0.155), 0.9, "WORK"); });
   }
-  doc.hand(L, S.put(0.56, 0.70, 0.02), 0, "FLAT");
-  S.do(3.4, () => doc.hand(R, S.on(AT.HAND_L, 0, 0.02, 0.05), 0.9, "FLAT"));
+  S.do(3.4, () => doc.hand(R, S.onCar(0.42, 0.485, 0.10), 0.9, "FLAT")); // from his knees he gets no farther than the edge of the cockpit
   return { d: 8.4, front: true, see: [watch(S), [0.9, 1.15, 0.34]], cams: [
     { from: [-4.3, 1.95, 6.4], to: [-3.9, 1.9, 6.0], at: [0.22, 0.93, 0.02], fov: 20 },
     { from: [-6.6, 1.95, 2.4], to: [-6.2, 1.9, 2.2], at: [0.22, 0.93, 0.05], fov: 20 },
@@ -117,7 +118,7 @@ function lift(S, k) {
   m.alert.to(0, 0); m.lookFree(6);
   const head = S.who("aid", "MEDIC", 0), a = S.who("m1"), b = S.who("m2"), c = S.who("f1", "FIRE"), e = S.who("m4"), doc = S.who("doc", "MEDIC", 1);
   // where his hips are, in the axes of the car: height, back, lean of the trunk, and how far the knees are drawn up
-  const way = (t) => line([[0, 0.25, 0.13, -0.95, 0], [1.6 * q, 0.25, 0.13, -0.95, 0], [4.4 * q, 0.62, -0.02, -0.72, 0.8], [7.0 * q, 0.985, -0.03, -0.70, 1], [20, 0.985, -0.03, -0.70, 1]], t), side = (t) => mix(0, 0.22, ease((t - 7.0 * q) / 2.2));
+  const way = (t) => line([[0, 0.25, 0.13, -0.95, 0], [1.6 * q, 0.25, 0.13, -0.95, 0], [4.4 * q, 0.62, -0.02, -0.72, 0.8], [7.0 * q, 0.985, -0.03, -0.70, 1], [20, 0.985, -0.03, -0.70, 1]], t), side = (t) => mix(0, 0.05, ease((t - 7.0 * q) / 2.2)); // as far as those on the other side can still hold him
   S.do(1.5 * q, () => { m.tuck.to(0, 2.6); m.anchor.to(0, 2.2); m.body.tight = false; });
   S.every((t) => {
     const p = way(t), x = side(t); if (t < 1.5 * q) return;
@@ -129,19 +130,25 @@ function lift(S, k) {
     if (!quick) board(S);
   });
   if (!quick) board(S);
-  holdsHead(S, head); S.do(2.6 * q, () => head.pose("KNEE", 1.5 * q, { SB: 0.16, SY: -0.42, SR: 0.14 })); S.do(3.4 * q, () => head.hand(R, S.on(AT.HEAD, -0.150, 0.085, 0.02), 1.0 * q, "FLAT")); S.do(4.2 * q, () => head.pose("STAND", 2.2 * q, { SB: 0.14, SY: -0.42, SR: 0.10 }));
+  holdsHead(S, head, 0, -0.76, 0.72); S.do(2.0 * q, () => head.pose("HEELS", 1.2 * q, { SY: -0.36, SR: 0.10, SB: 0.24 })); S.do(4.0 * q, () => head.pose("KNEE", 1.1 * q, { SB: 0.16, SY: -0.42, SR: 0.10, HL: -0.04, KL: 1.55, HR: 1.10, KR: 1.80 })); /* the knee at the car comes up: the other side is the next man's */ S.do(3.4 * q, () => head.hand(R, S.on(AT.HEAD, -0.150, 0.085, 0.02), 1.0 * q, "FLAT")); S.do(5.1 * q, () => head.pose("STAND", 1.8 * q, { SB: 0.14, SY: -0.42, SR: 0.10 }));
   // the vest has handles at the shoulders and at the hips; the knees come within reach only when he is half-way up
-  const top = (s) => S.on(AT.CHEST, s * 0.185, 0.10, 0.08), hip = (s) => S.on(AT.CHEST, s * 0.185, -0.12, 0.13);
-  const man = (p, x, z, near, far) => {
-    const s = x > 0 ? 1 : -1; p.at(x, z, -s * PI / 2).pose("LEAN_FAR", 0, { SB: 1.02 });
-    p.hand(s > 0 ? R : L, z > 0.3 ? hip(s) : S.on(AT.CHEST, s * 0.20, -0.02, 0.02), 0).hand(s > 0 ? L : R, z > 0.3 ? S.on(AT.CHEST, s * 0.17, 0.0, 0.15) : top(s), 0).look(S.on(AT.CHEST, 0, 0.1, 0.1));
-    S.do(3.4 * q, () => p.hand(s > 0 ? R : L, near(s), 1.1 * q)); S.do(4.0 * q, () => p.hand(s > 0 ? L : R, far(s), 1.1 * q));
-    S.do(2.2 * q, () => p.pose("LEAN", 2.4 * q, { SB: 0.55 })); S.do(4.8 * q, () => p.pose("STAND", 2.2 * q, { SB: 0.16, HL: 0.12, KL: 0.22, HR: 0.02, KR: 0.14 }));
+  // Each has his place along the car and holds what lies before it: the hand nearer the tail behind, the other one in front of it. The hips stay at the car, only the back comes up.
+  // Two begin at his shoulders, under the halo; one hand after the other comes out and takes him again from above. Hips and knees come within reach only then: the two in front wait for them with their hands on the halo.
+  const man = (p, x, z, behind, before) => {
+    const s = x > 0 ? 1 : -1, r = s > 0 ? R : L, f = 1 - r, front = z > 0.2, out = (dz) => S.put(s * 0.47, 1.24, z + dz); p.at(x, z, -s * PI / 2).pose("LEAN_FAR", 0, { SB: front ? 0.60 : 1.02 }).look(S.on(AT.CHEST, 0, 0.1, 0.1));
+    if (front) {
+      p.hand(r, S.onCar(s * 0.30, HALO + 0.015, 0.27), 0).hand(f, S.onCar(s * 0.205, HALO + 0.01, 0.50), 0);
+      S.do(5.0 * q, () => p.hand(r, behind(s), 1.0 * q)); S.do(5.5 * q, () => p.hand(f, before(s), 1.0 * q));
+    } else {
+      p.hand(r, S.on(AT.CHEST, s * 0.16, 0.17, 0.0), 0).hand(f, S.on(AT.CHEST, s * 0.15, 0.13, 0.10), 0);
+      S.do(2.3 * q, () => p.hand(r, out(0.02), 0.6 * q, "OPEN")); S.do(2.9 * q, () => p.hand(r, behind(s), 0.7 * q));
+      S.do(3.2 * q, () => p.hand(f, out(0.12), 0.6 * q, "OPEN")); S.do(3.8 * q, () => p.hand(f, before(s), 0.8 * q));
+    }
+    S.do(2.2 * q, () => p.pose("LEAN_FAR", 2.4 * q, { SB: 0.78 })); S.do(4.8 * q, () => p.pose("LEAN_FAR", 2.2 * q, { SB: 0.48 }));
   };
-  const knee = (s) => S.on(s > 0 ? AT.KNEE_L : AT.KNEE_R, s * 0.02, -0.105, -0.13), low = (s) => (quick ? S.on(AT.PELVIS, s * 0.18, 0.05, -0.02) : onBoard(S, s * 0.255, -0.34)), mid = (s) => (quick ? S.on(AT.CHEST, s * 0.195, -0.08, -0.01) : onBoard(S, s * 0.255, -0.12)), high = (s) => (quick ? S.on(AT.CHEST, s * 0.150, 0.175, -0.02) : onBoard(S, s * 0.255, 0.10)); // the overalls have grips on the shoulders
-  for (const [p, s] of [[a, 1], [b, -1]]) man(p, s * 0.98, 0.52, knee, low);
-  for (const [p, s] of [[c, 1], [e, -1]]) man(p, s * 0.99, 0.02, mid, high);
-  S.do(7.0 * q, () => { a.walk(0.25, [[1.22, 0.42]], -PI / 2, true); c.walk(0.25, [[1.22, -0.12]], -PI / 2, true); });
+  const knee = (s) => S.on(s > 0 ? AT.KNEE_L : AT.KNEE_R, s * 0.02, -0.105, -0.13), low = (s) => (quick ? S.on(AT.PELVIS, s * 0.185, 0.01, 0.07) : onBoard(S, s * 0.255, -0.34)), mid = (s) => (quick ? S.on(AT.CHEST, s * 0.195, -0.08, -0.01) : onBoard(S, s * 0.255, -0.12)), high = (s) => (quick ? S.on(AT.CHEST, s * 0.150, 0.175, -0.02) : onBoard(S, s * 0.255, 0.10)); // the overalls have grips on the shoulders
+  for (const [p, s] of [[a, 1], [b, -1]]) man(p, s * 0.90, 0.53, low, knee);
+  for (const [p, s] of [[c, 1], [e, -1]]) man(p, s * 0.90, -0.05, high, mid);
   doc.at(1.75, 1.15, -2.4).pose("STAND", 0, { SB: 0.12 }).hand(R, S.put(1.35, 1.12, 0.85), 0, "OPEN").look(S.on(AT.CHEST, 0, 0.1, 0.1));
   S.do(quick ? 0.4 : 1.0, () => S.say("doctor", quick ? (k.bleeds ? "He's bleeding. Out, now." : "He can't wait. Out, now.") : "On my count. Three, two, one, up.")); S.do(1.2 * q, () => doc.hand(R, S.put(1.30, 1.42, 0.80), 1.0, "OPEN")); S.do(4.4 * q, () => doc.hand(R, S.put(1.28, 1.55, 0.78), 2.0 * q, "OPEN"));
   S.do(7.2 * q, () => doc.hand(R, null, 0.9));
@@ -235,23 +242,29 @@ function load(S, k) {
   for (const [p, x] of [[a, 1], [c, -1]]) {
     const near = x > 0 ? R : L; // the hand towards the bed
     p.at(X + x * 0.40, z0 - 1.36, x * -0.12).pose("STAND", 0, { SB: 0.12 }).hand(near, S.onBed(-x * 0.285, -0.055, 1.17), 0).hand(1 - near, S.onBed(-x * 0.285, -0.055, 0.90), 0).look(S.onBed(0, 0.2, 0));
-    S.do(0.9, () => p.walk(0.66, [[X + x * 0.36, back - 0.40]], x * -0.10));
-    S.do(1.9, () => p.hand(1 - near, null, 0.8)); S.do(4.9, () => p.letGo(0.7)); S.do(5.2, () => p.walk(0.8, [[X + x * 0.62, back - 1.50]], x * -0.1, true));
+    S.do(0.9, () => p.walk(0.66, [[X + x * 0.36, back - 0.48]], x * -0.10)); S.do(2.6, () => p.pose("STAND", 1.2, { SB: 0.26 }));
+    S.do(1.9, () => p.hand(1 - near, null, 0.8)); S.do(4.8, () => p.letGo(0.6).pose("STAND", 0.8)); S.do(5.0, () => p.walk(0.9, [[x > 0 ? 0.36 : -0.48, back - 1.66]], x * -0.1, true));
   }
   // two guide it at the sill, let go and take the doors
   for (const [p, x] of [[e, 1], [f, -1]]) {
     const near = x > 0 ? R : L;
     p.at(X + x * 0.66, back - 0.62, x * -0.5).pose("STAND", 0, { SB: 0.08 }).hand(near, S.onBed(-x * 0.285, -0.055, -0.10), 0).look(S.onBed(0, 0.2, -0.4));
-    S.do(1.5, () => p.hand(near, S.onBed(-x * 0.285, -0.055, 0.30), 1.2)); S.do(3.0, () => p.hand(near, null, 0.8)); S.do(3.2, () => p.walk(0.8, [[x * 1.42, back - 0.95]], x * -0.5, true));
+    S.do(1.3, () => p.hand(near, S.onBed(-x * 0.285, -0.055, 0.15), 0.8)); S.do(2.1, () => p.hand(near, null, 0.6)); S.do(2.15, () => p.walk(0.9, [[x * 1.62, back - 1.14]], x * -0.5, true)); // out of the way of the two who come after
   }
   aid.at(X + 0.78, z1 + 0.22, -PI / 2); aid.up = 0.655; aid.pose("STAND", 0, { SB: 0.34, HP: -0.1 }).look(S.on(AT.HEAD, 0, 0.05, 0.1));
   S.do(2.6, () => aid.hand(L, S.onBed(-0.285, -0.055, -0.80), 1.0)); S.do(3.4, () => aid.hand(R, S.onBed(-0.285, -0.055, -0.35), 1.0)); S.do(5.6, () => aid.hand(R, S.on(AT.CHEST, -0.14, 0.13, 0.08), 0.9, "FLAT"));
   doc.at(2.35, back - 1.3, -0.9).pose("EASY", 0).look(S.onBed(0, 0.3, -0.5)); doc.shown = false; // on the other side than the camera
-  // the doors: a hand on each edge, all the way round
-  S.do(6.1, () => { v.doorT[2] = v.doorT[3] = 0; });
-  const edge = (x) => { const o = [0, 0, 0], h = v.pivots[x > 0 ? 7 : 8]; return () => { const d = v.doors[x > 0 ? 2 : 3], g = 2.45 * d * d * (3 - 2 * d), w = 0.72; o[0] = h[0] - x * w * Math.cos(g); o[1] = 1.24; o[2] = h[2] - w * Math.sin(g) - 0.12 - 0.09 * (1 - Math.sin(Math.min(g, 1.57))); return o; }; };
-  S.do(5.5, () => { for (const [p, x] of [[e, 1], [f, -1]]) p.hand(x > 0 ? L : R, edge(x), 0.6, "FLAT").look(edge(x)); });
-  S.do(6.0, () => { for (const [p, x] of [[e, 1], [f, -1]]) p.walk(0.95, [[x * 0.62, back - 0.66]], x * -0.15); });
+  // The doors: each takes his leaf by the edge, stands outside the round it sweeps and walks after it; at the end his palm is on its outer side. They move as fast as he brings them round.
+  S.every((t) => { v.doors[2] = v.doors[3] = v.doorT[2] = v.doorT[3] = 1 - clamp((t - 6.0) / 1.7, 0, 1); });
+  const edge = (p, x) => {
+    const o = [0, 0, 0], k = x * S.at.side > 0 ? 7 : 8, h = v.pivots[k], w = Math.abs(h[0]) + 0.01, a = Math.sign(h[0]); // on the leaf as it hangs there, the vehicle may stand on a slope
+    return () => {
+      const d = v.doors[k - 5], u = ease(clamp((d - 0.20) / 0.30, 0, 1)), r = w + mix(-0.17, 0.08, u), X = h[0] - a * r, Y = clamp(p.y + 1.22, 0.8, 2.1), Z = h[2] - mix(0.17, 0.05, u), m = v.bones[k].matrixWorld.elements;
+      o[0] = m[0] * X + m[4] * Y + m[8] * Z + m[12]; o[1] = m[1] * X + m[5] * Y + m[9] * Z + m[13]; o[2] = m[2] * X + m[6] * Y + m[10] * Z + m[14]; return S.local(o, o);
+    };
+  };
+  S.do(5.3, () => { for (const [p, x] of [[e, 1], [f, -1]]) p.hand(x > 0 ? L : R, edge(p, x), 0.6, "FLAT").look(edge(p, x)); });
+  S.do(6.15, () => { for (const [p, x] of [[e, 1], [f, -1]]) p.walk(1.10, [[x * 1.28, back - 1.24], [x * 0.50, back - 0.64]], x * -0.15); });
   S.do(8.0, () => { e.letGo(0.6); f.letGo(0.6); });
   return { d: 8.7, swing: 0.5, then: (side) => { doc.at(side * -2.1, back - 1.25, side * 0.95); doc.late = true; }, see: [S.put(X, 1.6, back - 0.7), S.put(0.2, 1.2, back - 1.5), S.onBed(0, 0.30, 0.42)], cams: [
     { from: [4.6, 2.25, back - 6.4], to: [4.2, 2.15, back - 5.9], at: [-0.1, 1.22, back - 0.5], fov: 27 },
@@ -291,14 +304,18 @@ function helpedOut(S, k) {
   S.do(4.7, () => { S.dHips(AT.CAR, [0.27, 0.875, -0.02], 0.55, 0.16, 0, 1.5, { arc: [0, 0.05, 0] }); S.dBend(0.30, 0, 0, 1.4); arm(1, () => S.dHand(1, AT.CAR, [0.02, 0.752, 0.60], [0.3, 0, 0.95], [0, -1, 0], 1.0, { grip: "bar", arc: [0, 0.10, 0] })); });
   S.do(6.4, () => S.m.nod(1, 0.14, 1));
   if (k.kind === "shaken") return aHand(S, k, a, doc, aid);
-  const held = (p, s, z) => p.at(s * 1.0, z, -s * PI / 2).pose("LEAN_FAR", 0).look(watch(S));
-  held(a, 1, -0.28); held(b, -1, 0.02);
-  a.hand(R, S.on(AT.CHEST, 0.175, 0.045, -0.03), 0, "FLAT").hand(L, S.on(AT.CHEST, 0.10, 0.03, -0.15), 0, "FLAT");
-  b.hand(L, S.on(AT.CHEST, -0.175, 0.045, -0.03), 0, "FLAT").hand(R, S.on(AT.CHEST, -0.10, 0.03, -0.15), 0, "FLAT");
-  S.do(1.0, () => { a.pose("LEAN", 1.8); b.pose("LEAN", 1.8); }); S.do(2.9, () => { a.pose("STAND", 1.8, { SB: 0.20 }); b.pose("STAND", 1.8, { SB: 0.24 }); });
-  S.do(4.6, () => { a.walk(0.5, [[1.16, -0.46]], -PI / 2 + 0.3, true); b.pose("STAND", 1.4, { SB: 0.34 }).hand(R, null, 0.9).hand(L, S.on(AT.PELVIS, -0.15, 0.10, -0.06), 1.1, "FLAT"); });
-  doc.at(1.02, 0.62, TO_CAR - 0.2).pose("STAND", 0, { SB: 0.30 }).hand(R, S.put(0.52, 0.74, 0.52), 0, "FLAT").hand(L, S.put(0.34, HALO_Y, 0.30), 0, "GRIP").look(watch(S));
-  S.do(4.4, () => doc.hand(L, S.on(AT.CHEST, 0.15, 0.06, 0.10), 0.9, "FLAT"));
+  // While he sits, nobody gets a hand behind his back: they take him at the shoulder and by the upper arm. Behind the back only when he is up.
+  const held = (p, s, z) => {
+    const r = s > 0 ? R : L, f = 1 - r; p.at(s * 0.92, z, -s * PI / 2).pose("LEAN_FAR", 0, { SB: 0.90 }).look(watch(S));
+    p.hand(r, S.on(AT.CHEST, s * 0.17, 0.17, 0.0), 0, "FLAT").hand(f, S.on(AT.CHEST, s * 0.20, 0.06, 0.11), 0, "FLAT");
+    S.do(1.0, () => p.pose("LEAN_FAR", 2.6, { SB: 0.50 }).hand(f, S.onCar(s * 0.52, 0.44, 0.34), 0.8, "FLAT")); // the hoop is in the way of the second hand until he is above it
+    S.do(3.1, () => p.hand(f, S.on(AT.CHEST, s * 0.20, -0.02, 0.08), 0.9, "FLAT"));
+  };
+  held(a, 1, -0.16); held(b, -1, -0.06); S.do(1.2, () => b.hand(L, S.onCar(-0.58, 0.355, -0.32), 0.8, "FLAT")); // on the far side one hand under his arm is all that still reaches
+  S.do(4.3, () => a.hand(R, S.on(AT.CHEST, 0.19, 0.10, -0.03), 0.9, "FLAT").hand(L, S.on(AT.CHEST, 0.15, 0.08, 0.13), 0.9, "FLAT")); // he turns towards them: one hand under his arm, one before his shoulder
+  S.do(4.5, () => { a.pose("LEAN_FAR", 0.7, { SB: 0.34 }).walk(0.45, [[0.98, -0.34]], -PI / 2 + 0.2, true); b.letGo(0.8).pose("LEAN_FAR", 0.8, { SB: 0.20 }).walk(0.4, [[-1.04, -0.08]], PI / 2, true); }); S.do(5.4, () => b.pose("STAND", 0.8, { SB: 0.12 })); // to the other side of the car nobody can hold him any longer
+  doc.at(1.02, 0.62, TO_CAR - 0.2).pose("STAND", 0, { SB: 0.30 }).hand(R, S.onCar(0.52, 0.44, 0.52), 0, "FLAT").hand(L, S.onCar(0.34, HALO, 0.30), 0, "GRIP").look(watch(S));
+  S.do(5.0, () => doc.hand(L, S.on(AT.CHEST, -0.13, 0.08, 0.13), 1.0, "FLAT"));
   aid.at(2.3, -0.9, -1.2).pose("STAND", 0).look(watch(S));
   S.dLook(AT.CAR, 0.4, 0.2, 1.4, 4);
   return { d: 7.6, front: true, see: [watch(S), [0.1, 1.45, 0]], cams: [
@@ -328,22 +345,23 @@ function overTheSide(S, k) {
   const grip = (i) => { if (i === bad) S.dHand(i, AT.CHEST, [i ? 0.02 : -0.02, -0.03, 0.155], [i ? 0.95 : -0.95, 0.2, 0], [0, 0, -1], 0, { grip: "soft", pole: [i ? -0.8 : 0.8, -0.8, -0.1] }); };
   const A = S.who("m1"), B = S.who("m2"), doc = S.who("doc", "MEDIC", 1), aid = S.who("aid", "MEDIC", 0);
   const alone = k.kind === "shaken";
-  A.at(1.02, -0.72, -0.72).pose("STAND", 0, { SB: 0.08 }).look(watch(S)); A.hand(L, S.on(AT.CHEST, 0.19, 0.03, 0.02), 0, "FLAT").hand(R, S.on(AT.CHEST, 0.11, 0.03, -0.15), 0, "FLAT");
+  // on either side of him: one hand before the shoulder, one under the arm. Behind his back there is only the cockpit
+  A.at(0.98, -0.64, -1.05).pose("STAND", 0, { SB: 0.14 }).look(watch(S)); A.hand(L, S.on(AT.CHEST, 0.14, 0.09, 0.13), 0, "FLAT").hand(R, S.on(AT.CHEST, 0.205, -0.02, -0.01), 0, "FLAT");
   if (alone) B.at(-1.45, 0.85, PI / 2).pose("EASY", 0).look(watch(S)); // one hand is enough for him; the other waits across the car
-  else B.at(1.02, 0.78, -2.42).pose("STAND", 0, { SB: 0.08 }).look(watch(S)).hand(R, S.on(AT.CHEST, -0.19, 0.03, 0.02), 0, "FLAT").hand(L, S.on(AT.CHEST, -0.11, 0.03, -0.15), 0, "FLAT");
+  else B.at(0.98, 0.66, -2.09).pose("STAND", 0, { SB: 0.14 }).look(watch(S)).hand(R, S.on(AT.CHEST, -0.14, 0.09, 0.13), 0, "FLAT"), S.do(1.7, () => B.hand(L, S.on(AT.CHEST, -0.205, -0.02, -0.01), 0.8, "FLAT"));
   for (let i = 0; i < 2; i++) { grip(i); if (i !== bad) S.dHand(i, AT.CHEST, [i ? -0.30 : 0.30, -0.02, 0.20], [i ? -0.5 : 0.5, -0.2, 0.8], [0, -1, 0], 0, { grip: "hold" }); }
   // the near leg, then the far one
   const over = (i, t, z, d) => { S.do(t, () => S.dFoot(i, AT.CAR, [0.40, 0.90, z + 0.02], 1.35, d * 0.55, { arc: [0, 0.06, 0], knee: [i ? -0.2 : 0.2, 1, 0.8] })); S.do(t + d * 0.55, () => S.dFoot(i, AT.CAR, [0.66, 0.36, z], 1.5, d * 0.5, { knee: [i ? -0.2 : 0.2, 1, 0.8] })); };
   over(0, 0.6, 0.22, 1.7); S.do(1.0, () => S.dHips(AT.CAR, [0.32, 0.862, 0.04], 1.35, 0.02, 0, 1.4)); over(1, 2.4, -0.02, 1.8); S.do(2.6, () => S.dHips(AT.CAR, [0.34, 0.862, 0.06], 1.54, 0.05, 0, 1.4));
-  if (hurt >= 0) { doc.at(1.52, 0.10, TO_CAR).pose("KNEE", 0, { SB: 0.12 }).look(S.bone(hurt ? "footR" : "footL")); const h = S.at.side > 0 ? hurt : 1 - hurt; const at = S.bone(h ? "footR" : "footL"), o = [0, 0, 0], u = [0, 0, 0]; const near = (dx, dy, dz, t) => () => { const p = at(); t[0] = p[0] + dx; t[1] = p[1] + dy; t[2] = p[2] + dz; return t; }; S.do(hurt ? 2.3 : 0.6, () => doc.hand(R, near(0.05, -0.02, 0.05, o), 0.5, "FLAT").hand(L, near(0.02, 0.03, -0.06, u), 0.5, "FLAT")); }
+  if (hurt >= 0) { doc.at(1.42, 0.06, TO_CAR).pose("KNEE", 0, { SB: 0.12 }).look(S.bone(hurt ? "footR" : "footL")); const h = S.at.side > 0 ? hurt : 1 - hurt; const at = S.bone(h ? "footR" : "footL"), o = [0, 0, 0], u = [0, 0, 0]; const near = (dx, dy, dz, t) => () => { const p = at(); t[0] = p[0] + dx; t[1] = p[1] + dy; t[2] = p[2] + dz; return t; }; S.do(hurt ? 3.2 : 1.4, () => doc.hand(R, near(0.05, -0.02, 0.05, o), 0.5, "FLAT").hand(L, near(0.02, 0.03, -0.06, u), 0.5, "FLAT")); }
   else doc.at(1.95, -1.25, -0.75).pose("EASY", 0).look(watch(S));
-  S.do(4.0, () => { if (hurt >= 0) doc.letGo(0.5).pose("STAND", 0.9).walk(0.7, [[2.25, -0.95]], -0.95, true); });
+  S.do(hurt === 1 ? 4.5 : 4.0, () => { if (hurt >= 0) doc.letGo(0.4).pose("STAND", 0.7).walk(0.9, [[2.25, -0.75]], -0.95, true); });
   // down
   const g = S.ground(1.22, 0.05);
   S.do(4.9, () => {
     for (let i = 0; i < 2; i++) S.dFoot(i, AT.WORLD, [1.20, i === hurt ? g + 0.16 : g, i ? -0.06 : 0.16], PI / 2, 1.35, { arc: [0.10, 0.04, 0], knee: [i ? -0.1 : 0.1, 0.2, 1], pitch: i === hurt ? 0.5 : 0, late: 0.15 });
     S.dHips(AT.WORLD, [1.16, g + (hurt >= 0 ? 0.90 : 0.93), 0.05], PI / 2, 0.14, 0, 1.5, { arc: [0.05, 0.05, 0] }); S.dBend(0.22, 0, 0, 1.4);
-    A.pose("STAND", 0.9, { SB: 0.03 }).walk(0.5, [[1.46, -0.74]], -0.35, true).hand(R, null, 0.7).hand(L, S.on(AT.CHEST, 0.20, -0.04, 0.02), 0.9, "FLAT"); if (!alone) B.pose("STAND", 0.9, { SB: 0.03 }).walk(0.5, [[1.46, 0.86]], -2.75, true).hand(L, null, 0.7).hand(R, S.on(AT.CHEST, -0.20, -0.04, 0.02), 0.9, "FLAT");
+    A.pose("STAND", 0.9, { SB: 0.03 }).walk(0.6, [[1.36, -0.60]], -0.35, true).hand(R, null, 0.7).hand(L, S.on(AT.CHEST, 0.20, -0.04, 0.02), 0.9, "FLAT"); if (!alone) B.pose("STAND", 0.9, { SB: 0.03 }).walk(0.6, [[1.36, 0.70]], -2.75, true).hand(L, null, 0.7).hand(R, S.on(AT.CHEST, -0.20, -0.04, 0.02), 0.9, "FLAT");
   });
   S.do(6.6, () => { S.actor.st.seated = false; S.say("doctor", hurt >= 0 ? "No weight on it." : "Easy. Take your time."); });
   aid.at(2.35, -2.35, -0.70).pose("EASY", 0).look(watch(S));
@@ -361,13 +379,15 @@ function away(S, k) {
   S.dStand(0, 0, 0); m.limp = 0; m.air.to(0.9, 0); m.bend(0.16, 0, 0, 0);
   const A = S.who("m1"), B = S.who("m2"), doc = S.who("doc", "MEDIC", 1), aid = S.who("aid", "MEDIC", 0);
   S.dWalk(0, 20, v); S.dYaw = S.worldYaw(0);
-  const sh = (p, i) => { const q = [0, 0, 0], w = [0, 0, 0]; return () => { p.shoulder(i, q); w[0] = q[0] + (i ? 0.05 : -0.05); w[1] = q[1] + 0.01; w[2] = q[2] + 0.115; return w; }; };
-  const keep = (p, s) => { p.at(s * 0.53, 0.03, 0).pose("STAND", 0, { SB: 0.12, SR: s * 0.04 }).walk(v, [[s * 0.53, 20]]).going(); p.look(s > 0 ? S.put(0.4, 0.4, 9) : watch(S)); };
+  const sh = (p, i) => { const q = [0, 0, 0], w = [0, 0, 0]; return () => { p.shoulder(i, q); w[0] = q[0] + (i ? 0.03 : -0.03); w[1] = q[1] + 0.045; w[2] = q[2] + 0.075; return w; }; };
+  const ahead = (p, x, y, d) => { const o = [0, 0, 0]; return () => { o[0] = p.x + x; o[1] = p.y + y; o[2] = p.z + d; return o; }; };
+  // a little ahead of him, so that his arm goes behind their necks and theirs under it round his back
+  const keep = (p, s) => { p.at(s * 0.57, 0.15, 0).pose("STAND", 0, { SB: 0.14, SR: s * 0.05 }).walk(v, [[s * 0.57, 20]]).going(); p.look(ahead(p, s * -0.35, s > 0 ? 0.6 : 1.1, 3.4)); };
   if (two) {
     keep(A, 1); keep(B, -1); A.gait = 0.1; B.gait = 0.55;
     for (const [p, s, i] of [[A, 1, 0], [B, -1, 1]]) {
       const far = sh(p, s > 0 ? 0 : 1); if (i !== bad) S.every(() => { const w = far(), h = m.hands[S._i(i)]; if (S.t < 0.03) S.dHand(i, AT.WORLD, w, [s * 0.6, -0.5, 0.6], [0, -0.8, -0.5], 0, { grip: "hold", pole: [s * 0.2, 0.5, -1] }); const c = S.world(w[0], w[1], w[2]); h.p1[0] = c[0]; h.p1[1] = c[1]; h.p1[2] = c[2]; });
-      p.hand(s > 0 ? R : L, S.on(AT.CHEST, s * -0.02, -0.06, -0.15), 0, "FLAT"); if (i !== bad) p.hand(s > 0 ? L : R, S.on(s > 0 ? AT.HAND_L : AT.HAND_R, 0, -0.02, 0), 0, "GRIP", 0.1);
+      p.hand(s > 0 ? R : L, S.on(AT.CHEST, s * 0.075, s > 0 ? -0.09 : -0.02, -0.165), 0, "FLAT"); if (i !== bad) p.hand(s > 0 ? L : R, S.on(s > 0 ? AT.HAND_L : AT.HAND_R, 0, -0.02, 0), 0, "GRIP", 0.1);
     }
     if (hurt >= 0) { const i = hurt, s = i ? -1 : 1; S.dFoot(i, AT.PELVIS, [s * 0.10, -0.70, -0.26], 0, 0, { pitch: 0.75, knee: [s * 0.1, 0.1, 1] }); S.every(() => { const g = m.gait[S._i(i)], o = m.gait[1 - S._i(i)]; g.u = 1; g.x = g.tx = m.x; g.z = g.tz = m.z; g.pitch = 0; g.since = 9; void o; }); }
     if (k.dizzy) { m.tilt.to(0.12 * side, 0); S.every((t) => { m.side.v = 0.07 * Math.sin(t * 1.9) * side; }); S.dLook(AT.SELF, 0, 0.3, 2.2, 3); }
@@ -380,10 +400,12 @@ function away(S, k) {
     else if (k.thumb) { S.do(3.0, () => S.dHand(1, AT.CHEST, [-0.30, 0.30, 0.36], [0.95, 0.1, 0.3], [0, -0.1, -1], 0.8, { grip: "thumb", pole: [-1, -0.7, -0.1] })); S.do(5.0, () => S.dRest(1, 0.9)); }
     m.limp = 0; S.dLook(AT.SELF, 0, 0.9, 5, 3);
   }
-  const dx = two || bad !== 0 ? 1.42 : 1.75; doc.at(dx, -1.05, 0).pose("STAND", 0).walk(v, [[dx, 20]]).going().look(watch(S)); doc.gait = 0.7; S.prop(doc, "BAG");
-  aid.at(-0.85, -2.3, 0).pose("STAND", 0).walk(v, [[-0.85, 20]]).going().look(watch(S)); aid.gait = 0.2;
   const d = clamp((W.len + 0.9) / v, 4.4, 7.4), far = v * d;
-  for (const p of [A, B, doc, aid]) { p.beside = true; p.way[1] = p.z + far + 0.3; }
+  // the two behind go where there is room all the way, or stay out of the picture
+  const goes = (p, places) => { const q = places.find(([x, z]) => { for (let r = z; r < z + far + 0.4; r += 0.4) if (!S.stands(x, r, 0.32) || S._inWreck(x, r, 0.32)) return false; return true; }); p.at(...(q ?? places[0]), 0).pose("STAND", 0).walk(v, [[p.x, 20]]).going().look(watch(S)); if (!q) p.shown = false; };
+  const dx = two || bad !== 0 ? 1.42 : 1.75; goes(doc, [[dx, -1.05], [dx + 0.3, -0.5], [-dx, -1.05], [0.25, -1.6]]); doc.gait = 0.7; S.prop(doc, "BAG");
+  goes(aid, [[-0.85, -2.3], [-0.55, -2.9], [0.9, -2.4]]); aid.gait = 0.2;
+  for (const p of [A, B, doc, aid]) { p.beside = true; p.way[1] = p.z + far + 1.2; }
   m.vz = 0; { const w = S.world(0, 0, v), u = S.world(0, 0, 0, new Float64Array(3)); m.vx = w[0] - u[0]; m.vz = w[2] - u[2]; }
   const at = () => { const p = S.local(m.body.pelvis); return [p[0], 1.02, p[2]]; };
   return { d, see: [watch(S)], end: [0, 1.2, far - 0.2], cams: [
@@ -399,7 +421,7 @@ function sits(S, k) {
   S.shawl = true; S.warmDriver(30); m.air.to(0.6, 0);
   const doc = S.who("doc", "MEDIC", 1), aid = S.who("aid", "MEDIC", 0), a = S.who("m1"), b = S.who("m2");
   const P = (f, q) => [x + s * f + c * q, z + c * f - s * q];
-  const [dx, dz] = P(1.14, 0.36); doc.at(dx, dz, yaw + PI + 0.12).pose("KNEE", 0, { SB: 0.20 }).look(S.bone("head"));
+  const [dx, dz] = P(1.06, 0.36); doc.at(dx, dz, yaw + PI + 0.12).pose("KNEE", 0, { SB: 0.26 }).look(S.bone("head"));
   const eye = S.on(AT.HEAD, 0.05, 0.02, 0.34), chin = S.on(AT.HEAD, 0.075, -0.03, 0.07); doc.hand(R, eye, 0, "GRIP").hand(L, chin, 0, "FLAT");
   S.dLook(AT.WORLD, dx, y + 1.02, dz, 4);
   S.do(1.0, () => S.say("doctor", k.dizzy ? "Follow the light. Good." : "Breathe in. Slowly.")); S.every((t) => { const p = 0.10 * Math.sin(Math.max(0, t - 0.8) * 1.5); S.m.gazeX = p; });
@@ -448,13 +470,13 @@ function drivenOff(S) {
 function tipped(S, k) {
   const awake = k.kind !== "unconscious" && k.kind !== "lost", push = S.pushSide(); S.dSeat({ awake });
   const m1 = S.who("m1"), m2 = S.who("m2"), m3 = S.who("m3"), doc = S.who("doc", "MEDIC", 1), f1 = S.who("f1", "FIRE"), near = S.reachOf(push);
-  m1.at(push * (near + 5.6), 3.2).pose("STAND", 0).walk(3.2, [[push * (near + 1.4), 1.0], [push * (near + 0.62), 0.30]], push * TO_CAR).going();
+  m1.at(push * (near + 5.6), 3.2).pose("STAND", 0).walk(3.2, [[push * (near + 1.4), 0.7], [push * (near + 0.62), 0.24]], push * TO_CAR).going();
   m1.onEnd = () => { m1.pose("LOW", 0.9).look(watch(S)); S.say("marshal", awake ? "Can you hear me? Don't undo the belts." : "Can you hear me?"); };
   if (awake) { S.do(5.0, () => S.say("driver", k.kind === "shaken" ? "I'm okay. Get me out of here." : "I hear you. It hurts.")); S.do(4.4, () => S.m.nod(1, 0.12, 1.2)); }
   m2.at(push * (near + 6.6), -3.0).pose("STAND", 0).walk(2.9, [[push * (near + 1.3), -1.0], [push * (near + 0.55), -0.58]], push * TO_CAR).going();
   m2.onEnd = () => m2.pose("PUSH", 0.7, { SB: 0.34 }).both(S.onSide(m2, 0.14), S.onSide(m2, -0.14), 0.7, "FLAT").look(S.put(0, 0.8, -0.5));
   m3.at(push * (near + 7.4), -0.4).pose("CARRY", 0).walk(2.5, [[push * (near + 2.7), -0.7]], push * -1.4).going(); S.prop(m3, "EXTINGUISHER"); m3.look(S.put(0, 0.6, -1.0));
-  doc.at(push * (near + 9.0), 5.4).pose("STAND", 0).walk(2.6, [[push * (near + 2.2), 1.2]], push * TO_CAR).going(); S.prop(doc, "BAG"); doc.look(watch(S));
+  doc.at(push * (near + 9.0), 5.4).pose("STAND", 0).walk(2.6, [[push * (near + 2.3), 1.75]], push * TO_CAR).going(); S.prop(doc, "BAG"); doc.look(watch(S));
   f1.at(push * (near + 8.2), -4.4).pose("STAND", 0).walk(2.6, [[push * (near + 1.7), -3.0]], push * -0.7).going().look(S.put(0, 0.6, -0.8));
   return { d: 7.6, tells: 0, see: [watch(S), S.put(push * (near + 0.6), 0.9, 0.3)], cams: [
     { from: [push * 5.2, 2.2, 9.6], to: [push * 4.3, 1.9, 7.8], at: [push * 0.5, 0.72, 0.1], fov: 33, fovTo: 21 },
@@ -501,13 +523,13 @@ function noAnswer(S, k) {
   const awake = k.kind === "carried"; S.dSeat({ bare: true, awake }); const m = S.m;
   const doc = S.who("doc", "MEDIC", 1), aid = S.who("aid", "MEDIC", 0), m1 = S.who("m1"), m2 = S.who("m2"), m3 = S.who("m3"), f1 = S.who("f1", "FIRE");
   holdsHead(S, aid); if (awake) { S.actor.lap(0); m.lookFree(8); } else m.tilt.to(S.side * -0.16, 0); S.do(0.3, () => { m.tilt.to(0, 1.6); S.dLook(AT.CAR, 0, 0.50, 3, 2.2); }); // the head is brought into line
-  doc.at(1.02, 0.34, TO_CAR).pose("LEAN_FAR", 0, { SB: 0.72 }).hand(L, S.on(AT.CHEST, 0.085, 0.235, 0.055), 0, "FLAT").hand(R, S.put(0.60, 0.665, 0.46), 0, "FLAT").look(watch(S));
+  doc.at(0.92, 0.24, TO_CAR).pose("LEAN_FAR", 0, { SB: 0.72 }).hand(R, S.on(AT.CHEST, 0.095, 0.225, 0.085), 0, "FLAT").hand(L, S.onCar(0.58, 0.40, 0.42), 0, "FLAT").look(watch(S));
   S.do(0.6, () => S.say("doctor", awake ? "We have you. Can you move your feet?" : "Can you hear me? Open your eyes.")); S.do(2.6, () => { doc.look(S.on(AT.CHEST, 0, 0.05, 0.15)); });
   if (awake) S.do(2.4, () => S.say("driver", "No. My legs are stuck."));
-  S.do(3.9, () => S.say("doctor", awake ? "Cut him free. You keep looking at me." : k.trapped ? "He's breathing. His legs are trapped. Cut him free." : "No answer. Everybody in, we lift him now.")); S.do(4.2, () => { doc.hand(R, S.on(AT.CHEST, 0.02, 0.27, 0.07), 0.9, "WORK").hand(L, S.on(AT.CHEST, 0.12, 0.27, 0.0), 0.9, "WORK").look(watch(S)); });
+  S.do(3.9, () => S.say("doctor", awake ? "Cut him free. You keep looking at me." : k.trapped ? "He's breathing. His legs are trapped. Cut him free." : "No answer. Everybody in, we lift him now.")); S.do(4.2, () => { doc.hand(L, S.on(AT.CHEST, 0.055, 0.21, 0.145), 0.9, "WORK").hand(R, S.on(AT.CHEST, 0.12, 0.22, 0.07), 0.9, "WORK").look(watch(S)); });
   if (k.trapped) S.do(5.1, () => { S.collar = true; });
-  m1.at(-1.02, 0.48, PI / 2).pose("LEAN_FAR", 0).hand(L, S.put(-0.32, HALO_Y, 0.28), 0).hand(R, S.on(AT.CHEST, -0.06, -0.10, 0.16), 0, "WORK").look(S.on(AT.CHEST, 0, 0, 0.1)); // the belts
-  m2.at(-3.4, 1.0, 1.2).pose("STAND", 0).walk(2.3, [[-1.6, -0.4], [-1.16, -0.18]], PI / 2).going(); m2.onEnd = () => m2.pose("LEAN", 0.7, { SB: 0.40 }).hand(L, S.put(-0.36, HALO_Y + 0.03, 0.02), 0.7).hand(R, S.put(-0.62, 0.70, -0.26), 0.7, "FLAT").look(watch(S));
+  m1.at(-0.92, 0.42, PI / 2).pose("LEAN_FAR", 0).hand(R, S.onCar(-0.27, HALO, 0.40), 0).hand(L, S.on(AT.CHEST, -0.125, 0.01, 0.16), 0, "WORK").look(S.on(AT.CHEST, 0, 0, 0.1)); // the belts
+  m2.at(-3.4, 1.0, 1.2).pose("STAND", 0).walk(2.3, [[-1.6, -0.4], [-1.20, -0.24]], PI / 2).going(); m2.onEnd = () => m2.pose("LEAN_FAR", 0.8, { SB: 0.70 }).hand(R, S.onCar(-0.335, HALO, 0.02), 0.7).hand(L, S.onCar(-0.58, 0.355, -0.32), 0.8, "FLAT").look(watch(S));
   m3.at(2.05, -2.35, -0.6).pose("EASY", 0).look(S.put(0, 0.7, -1.4)); S.prop(m3, "EXTINGUISHER");
   f1.at(4.4, -2.7).pose("STAND", 0).walk(2.4, [[2.1, -1.2], [1.75, -1.0]], -1.0).going(); f1.look(S.put(0.3, 0.9, 0)); if (k.trapped) S.prop(f1, "CUTTER"), f1.pose("CUT", 0, { SB: 0.12 });
   if (k.trapped) S.wreckage();
@@ -525,12 +547,12 @@ function cutFree(S, k) {
   S.every((t) => { const on = t > 0.5 && t < 3.3; S.sparks = on && (t * 1.7 % 1) < 0.82 ? 1 : 0; f1.a1[0] = 0.36 + (on ? 0.012 * Math.sin(t * 71) : 0); });
   S.sparkAt = [0.31, HALO_Y + 0.015, 0.68];
   m1.at(-1.00, 0.60, PI / 2).pose("LEAN", 0).look(S.put(0, HALO_Y, 0.5)); m2.at(-0.98, -0.20, PI / 2).pose("LEAN", 0).look(S.put(0, HALO_Y, 0));
-  m1.hand(R, S.onPiece(-0.34, 0.40), 0).hand(L, S.onPiece(-0.20, 0.55), 0); m2.hand(L, S.onPiece(-0.42, -0.30), 0).hand(R, S.onPiece(-0.42, -0.50), 0);
+  m1.hand(L, S.onPiece(-0.34, 0.40), 0).hand(R, S.onPiece(-0.20, 0.55), 0); m2.hand(R, S.onPiece(-0.42, -0.30), 0).hand(L, S.onPiece(-0.42, -0.50), 0);
   // lifted off, over their side of the car, and laid down there
   S.every((t) => { const q = line([[3.5, 0, 0, 0], [4.7, -0.05, 0.30, 0], [6.1, -0.95, 0.12, 0.2], [30, -0.95, 0.12, 0.2]], Math.max(t, 3.5)); S.piece[0] = p0[0] + q[0]; S.piece[1] = p0[1] + q[1]; S.piece[2] = p0[2]; S.piece[3] = q[2] * 0.0; });
   S.do(3.6, () => S.say("marshal", "It's off. Lifting.")); S.do(3.6, () => { m1.pose("STAND", 1.2, { SB: 0.16 }); m2.pose("STAND", 1.2, { SB: 0.16 }); }); S.do(4.7, () => { m1.walk(0.62, [[-1.86, 0.62]], PI / 2, true); m2.walk(0.62, [[-1.84, -0.22]], PI / 2, true); });
   S.do(3.5, () => { f1.pose("STAND", 1.0, { SB: 0.08 }).hand(R, null, 0.9).hand(L, null, 0.9).walk(0.6, [[1.65, 0.95]], TO_CAR - 0.2, true); });
-  doc.at(1.02, -0.05, TO_CAR + 0.15).pose("LEAN_FAR", 0, { SB: 0.70 }).hand(R, S.on(AT.CHEST, 0.10, 0.05, 0.16), 0, "FLAT").hand(L, S.on(AT.CHEST, 0.14, 0.20, 0.02), 0, "FLAT").look(watch(S)); // his own back between him and the sparks
+  doc.at(0.92, 0.0, TO_CAR + 0.15).pose("LEAN_FAR", 0, { SB: 0.70 }).hand(L, S.on(AT.CHEST, 0.10, 0.05, 0.16), 0, "FLAT").hand(R, S.on(AT.CHEST, 0.15, 0.18, 0.04), 0, "FLAT").look(watch(S)); // his own back between him and the sparks
   m3.at(1.95, -1.55, -0.7).pose("EASY", 0).look(S.put(0.3, 1.0, 0.6)); S.prop(m3, "EXTINGUISHER");
   return { d: 7.2, tells: 1, front: true, later: "Ten minutes later", then: (side, e) => wall(S, ["s1", "s2", "s3"], 0, -0.3, 2.9, 3.1, e, true), see: [S.put(0.3, 1.1, 0.66), S.put(0, 1.1, 0)], cams: [
     { from: [1.0, 2.1, 7.8], to: [0.9, 2.05, 7.3], at: [0.05, 1.05, 0.3], fov: 21 },
@@ -551,7 +573,7 @@ function screened(S, k, stop) {
     doc.at(x - 0.72, z - 0.35, PI / 2).pose("KNEES", 0, { SB: 0.62 }).both(S.on(AT.CHEST, 0.03, 0.05, 0.16), S.on(AT.CHEST, 0.0, 0.03, 0.17), 0, "FLAT").look(S.on(AT.CHEST, 0, 0.1, 0.1));
     S.every((t) => { doc.a1[0] = 0.62 + 0.055 * Math.sin(t * 11.2); });
     aid.at(x + 0.10, z - 1.62, 0).pose("KNEES", 0, { SB: 0.40 }).both(S.on(AT.HEAD, 0.11, 0.04, 0.05), S.on(AT.HEAD, -0.11, 0.04, 0.05), 0, "FLAT").look(S.on(AT.HEAD, 0, 0.05, 0.1)); S.mask = true;
-    a.at(x - 0.95, z + 0.62, PI / 2 + 0.3).pose("STAND", 0, { SB: 0.10 }).hand(R, S.put(x - 0.62, 1.86, z + 0.52), 0).look(S.put(x, 0.4, z)); S.drip = [x - 0.62, 1.80, z + 0.52];
+    a.at(x - 0.95, z + 0.62, PI / 2 + 0.3).pose("STAND", 0, { SB: 0.10 }).hand(R, S.put(x - 0.78, 1.66, z + 0.47), 0).look(S.put(x, 0.4, z)); S.drip = [x - 0.78, 1.60, z + 0.47];
     f1.pose("EASY", 0).look(S.put(x, 0.4, z)); m3.pose("HIPS", 0).look(S.put(x, 0.8, z));
     S.kitSet("BAG", x - 1.35, S.ground(x - 1.35, z - 0.7), z - 0.7, 1.2, 0.72);
     S.do(1.2, () => S.say("doctor", "Keep going."));

@@ -34,11 +34,40 @@ describe("nobody passes through the car, the driver or anybody else", () => {
     const m = await loadModules(root), track = m.parseTrack(Uint8Array.from(readFileSync(path.join(root, "assets/tracks/gp/track.bin"))).buffer);
     R = makeRig(m, { track, layout: m.buildWorldLayout(track), seed: 5 });
   }, 60000);
+  // share of the time in which a hand that has arrived is farther than 6 cm from what it holds; in brackets what it was before everybody had a place and grips he can reach from there
+  const HOLD = { "the lift": 0.15, "do not move": 0.12, "the doctor": 0.16, "over the side": 0.16, "under the arms": 0.25 }; // [0.73, 0.35, 0.34, 0.44, 0.66]
   for (const [hurt, pose] of [["back", "on wheels"], ["leg", "nose up"]]) it(`${hurt}, ${pose}`, () => {
-    const r = measure(R, 100, { kind: { ...crashKind(200), pose, level: 2, hurt: HURT[hurt], fire: false, worldFire: false, two: false, player: true } });
-    const F = r.faults.filter((f) => f.group !== "driver alone"), long = F.reduce((a, f) => a + f.last - f.from, 0), bad = F.filter((f) => f.deep > 0.12 && f.last - f.from > 0.6);
+    const held = {}; let lost = 0;
+    const r = measure(R, 100, { kind: { ...crashKind(200), pose, level: 2, hurt: HURT[hurt], fire: false, worldFire: false, two: false, player: true }, each: () => {
+      const M = R.rd.medical, B = M?.bodies, shot = M?.shot; if (!shot || !B?.list) return;
+      for (const p of B.list) {
+        const C = B.C[p.id]; for (let k = 0; k < 112; k++) if (!Number.isFinite(C[k])) lost++;
+        for (let i = 0; i < 2; i++) {
+          const h = p.hands[i], o = (5 + i * 3) * 7; if (!h.on || h.t < 1) continue; let d = 0;
+          for (let a = 0; a < 3; a++) d += (C[o + a] + (C[o + 3 + a] - C[o + a]) * 0.29 / 0.23 - h.at[a]) ** 2; // the wrist
+          const e = held[shot.name] ??= [0, 0]; e[0]++; if (d > 0.0036) e[1]++;
+        }
+      }
+    } });
+    const F = r.faults.filter((f) => f.group !== "driver alone"), long = F.reduce((a, f) => a + f.last - f.from, 0), bad = F.filter((f) => f.deep > 0.08 || f.last - f.from > 0.5);
     expect(bad.map((f) => `${f.who} ${f.what} ${(f.deep * 100).toFixed(0)} cm ${(f.last - f.from).toFixed(1)} s`)).toEqual([]);
-    expect(long).toBeLessThan(14); // it was about 160 s before there was medical-room.js
+    expect(long).toBeLessThan(1); // it was 3 to 4 s, and about 160 s before there was medical-room.js
+    expect(lost).toBe(0);
+    const seen = Object.keys(HOLD).filter((n) => held[n]); expect(seen.length).toBeGreaterThan(1);
+    expect(seen.filter((n) => held[n][1] / held[n][0] > HOLD[n]).map((n) => `${n} ${(held[n][1] / held[n][0]).toFixed(2)}`)).toEqual([]);
+  }, 60000);
+  it("who leans over the car stands beside it with straight legs, who kneels on it stays up there", () => {
+    let leans = 0, inside = 0, kneels = 0, low = 0;
+    measure(R, 100, { kind: { ...crashKind(200), pose: "on wheels", level: 2, hurt: HURT.back, fire: false, worldFire: false, two: false, player: true }, each: () => {
+      const M = R.rd.medical, B = M?.bodies; if (!B?.list || !["do not move", "the lift"].includes(M.shot?.name)) return;
+      for (const p of B.list) {
+        const C = B.C[p.id];
+        if (p.onCar && M.t < 2) { kneels++; if (p.up < 0.45) low++; }
+        if (!/^LEAN/.test(p.name) || p.poseT < 1 || Math.abs(p.x) > 1.1) continue; leans++;
+        for (const k of [10, 13]) { const o = k * 7; if (Math.abs(C[o + 3]) < 0.785 + C[o + 6] - 0.03) inside++; } // a knee in the side of the car
+      }
+    } });
+    expect(leans).toBeGreaterThan(50); expect(inside / leans).toBeLessThan(0.02); expect(kneels).toBeGreaterThan(20); expect(low).toBe(0);
   }, 60000);
   it("no arm jumps back and forth between two ways out", () => {
     const last = new Map(); let jumps = 0;
