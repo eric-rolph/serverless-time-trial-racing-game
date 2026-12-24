@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ladder, nextStep, snapshot, turnOfTheDay, visitNews } from "../public/js/briefing.js";
+import { fitting, ladder, nextStep, snapshot, turnOfTheDay, visitNews } from "../public/js/briefing.js";
 import { Career } from "../public/js/career.js";
 import { aroundYou } from "../public/js/next-goal.js";
 import { lossAlong, lossLevels, stretches } from "../public/js/lap-review.js";
@@ -16,6 +16,12 @@ describe("what the start screen says", () => {
     expect(rows.filter((r) => r.won).map((r) => r.kind)).toEqual(["gold", "silver", "bronze"]);
     expect(ladder([], null, null)).toEqual([]);
     expect(ladder(board, house, 80000, "anna").map((r) => r.kind)).not.toContain("leader"); // you are the leader yourself
+  });
+  it("drops the medals that matter least when there is no room", () => {
+    const kinds = (ms) => fitting(ladder(board, house, ms)).map((r) => r.kind);
+    expect(kinds(82000)).toEqual(["leader", "you", "gold", "silver"]); // all won: the easiest goes
+    expect(fitting(ladder(board, { author: 60000 }, 95000)).map((r) => r.kind)).toEqual(["silver", "bronze", "leader", "you"]); // none won: the hardest goes
+    expect(kinds(null)).toHaveLength(4);
   });
   it("names the nearest thing worth driving for", () => {
     expect(nextStep({ entries: board, house })).toBe("One clean lap puts you in the standings.");

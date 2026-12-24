@@ -18,6 +18,18 @@ export function ladder(entries, house, bestMs, ownKey = null) {
   return rows.sort((a, b) => a.ms - b.ms || (a.kind === "you" ? -1 : 1));
 }
 
+/** The rows that fit beside the circuit: first without the easiest medals you have, then without the hardest you have not. */
+export function fitting(rows, max = 4) {
+  const left = [...rows], medal = (won) => (r) => MEDAL[r.kind] && Boolean(r.won) === won;
+  while (left.length > max) {
+    let at = left.findLastIndex(medal(true));
+    if (at < 0) at = left.findIndex(medal(false));
+    if (at < 0) break;
+    left.splice(at, 1);
+  }
+  return left;
+}
+
 /** What a later visit compares with. */
 export function snapshot(entries, bestMs, ownKey, now = Date.now()) {
   const own = ownKey ? (entries ?? []).find((e) => e.pubkey === ownKey) : null;
@@ -65,7 +77,7 @@ const store = {
 };
 
 export const briefing = {
-  circuit: "", turns: 0, game: null, news: null, data: null,
+  circuit: "", turns: 0, game: null, news: null, data: null, before: null,
   /** Once: `game` is what screens.install() was given. */
   start(game, place, untilText) {
     Object.assign(this, { game, circuit: place.id, turns: place.turns, untilText });
@@ -85,9 +97,11 @@ export const briefing = {
     if (this.news === null && !offline && ownKey && this.circuit) { // the first board of this visit, once it is known who asks
       const key = `sttr-visit-v1:${this.circuit}`, now = snapshot(entries, bestMs, ownKey);
       this.news = visitNews(store.get(key), now, entries);
+      this.before = bestMs;
       store.set(key, now);
     }
-    const rows = ladder(entries, house, bestMs, ownKey);
+    if (this.news && this.before !== bestMs) this.news = ""; // a new best lap is the news now
+    const rows = fitting(ladder(entries, house, bestMs, ownKey));
     $("briefCount").textContent = entries.length ? people(entries.length) : offline ? "No connection" : "Times to beat";
     const goal = bestMs > 0 ? null : rows[rows.length - 1];
     $("ladder").replaceChildren(...rows.map((row) => {

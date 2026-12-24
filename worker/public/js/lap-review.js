@@ -72,7 +72,7 @@ export function drawLapMap(svg, shape, lap, reference) {
       label.textContent = t ? `T${index + 1}` : "";
       if (!t) return;
       const [x, y] = points[t.peakIdx], dx = x - width / 2, dy = y - height / 2, far = Math.hypot(dx, dy) || 1; // outside of the loop, away from its middle
-      label.setAttribute("x", Math.max(8, Math.min(width - 8, x + 26 * u * dx / far)).toFixed(1));
+      label.setAttribute("x", Math.max(-14 * u, Math.min(width + 14 * u, x + 26 * u * dx / far)).toFixed(1));
       label.setAttribute("y", Math.max(6 * u, Math.min(height + 8, y + 22 * u * dy / far + 6 * u)).toFixed(1));
     },
   };

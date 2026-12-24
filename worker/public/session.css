@@ -2061,7 +2061,9 @@ body:not(.ai-race-mode) #today #layout { flex:none; width:min(11.5vw,24vh); heig
 #dayTurn { display:block; width:100%; margin-top:9px; padding:7px 12px; text-align:left; border:1px solid #59e1d666; border-radius:5px; background:#14364066; line-height:1.25 } #dayTurn:hover { background:#1b4a54 }
 #dayTurn b { display:block; font-size:15px; color:var(--accent) } #dayTurn small { font-size:13px; font-weight:400; color:var(--muted) } #dayTurn.done b::after { content:" \2713" }
 .sr { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap }
+#pbLine:not(.none), #rivalLine:not([hidden]) { display:inline-flex; align-items:center; margin:8px 26px 0 0; vertical-align:middle } /* one line for both */
 #pbLine.none { display:none }
+@media (max-height:850px) { #today { margin:1.2vh 0 1.4vh } #dayTurn small { display:none } }
 #rivalLine b { max-width:22ch; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 #howTo { position:absolute; right:var(--edge); bottom:calc(var(--dock) + 14px); z-index:2; padding:9px 16px; border-radius:6px; background:#07101ce6; border:1px solid #ffffff26 }
 body:has(#howTo:not([hidden])) #vehicle { bottom:calc(var(--dock) + 78px) }
@@ -2205,7 +2207,7 @@ body:has(#board:not([hidden])) #drive { font-size:clamp(19px,1.72vw,30px); white
 }
 /* The start line shows the same controls: a small screen needs the room for the cars. */
 @media (max-width:599px),(max-height:480px) { #howTo { display:none!important } #event { bottom:var(--dock) } #briefing #dayTurn small { display:none } }
-@media (min-width:821px) and (max-width:1180px) and (min-height:481px) { .lvSwatches { flex-wrap:nowrap; gap:6px } .lvSwatch { flex:0 1 auto; width:clamp(38px,4.3vw,50px); height:32px } #liveryPicker { max-width:43vw } #howTo { max-width:50vw } }
+@media (min-width:821px) and (max-width:1180px) and (min-height:481px) { .lvSwatches { flex-wrap:nowrap; gap:6px } .lvSwatch { flex:0 1 auto; width:clamp(38px,4.3vw,50px); height:32px } #liveryPicker { max-width:43vw } }
 /* A phone held low: what you choose beside what it is. */
 @media (max-height:480px) and (orientation:landscape) {
   .eyeline:not(:has(button:not([hidden]))) { display:none } #trackName, body.ai-race-mode h1 { font-size:34px; margin-top:0 }

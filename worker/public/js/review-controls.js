@@ -2,7 +2,7 @@ import { fmtMs } from "./lap.js";
 import { TICK_RATE } from "./sim.js";
 import { cornerSplits } from "./replay.js";
 import { stationMetres } from "./corner-practice.js";
-import { adviceFor, plannedReference, turnTimes } from "./lap-advice.js";
+import { adviceFor, plannedReference, turnFacts, turnTimes } from "./lap-advice.js";
 import { resultView } from "./result-view.js";
 
 const $ = id => document.getElementById(id);
@@ -32,7 +32,7 @@ function findBrakeOnsetBin(brakeArr, lo, hi) {
 export function computeCornerBreakdown(graph, reference, guide, unit = "km/h") {
   if (!graph?.speed || !graph?.tick || !guide?.turns?.length || !guide?.distance?.length) return [];
   const ref = reference?.tick ? reference : null;
-  const splits = cornerSplits(graph, ref, guide);
+  const splits = cornerSplits(graph, ref, guide), facts = turnFacts(graph, ref, guide);
   const BINS = graph.speed.length - 1;
   const count = guide.distance.length - 1;
   const totalM = Math.max(1, guide.distance[count] ?? 1);
@@ -78,7 +78,7 @@ export function computeCornerBreakdown(graph, reference, guide, unit = "km/h") {
     if (pBrkBin >= 0 && rBrkBin >= 0) {
       const pM = stationMetres(guide, pBrkBin / BINS);
       const rM = stationMetres(guide, rBrkBin / BINS);
-      brakeDeltaM = Math.round(pM - rM);
+      brakeDeltaM = Math.round(facts[i]?.brakeM ?? pM - rM); // the same number as in the advice beside the map
       if (Math.abs(brakeDeltaM) <= 2) brakeLabel = "Same place";
       else if (brakeDeltaM < 0) brakeLabel = `${-brakeDeltaM} m early`;
       else brakeLabel = `${brakeDeltaM} m late`;
