@@ -5380,7 +5380,7 @@ const photo = photoControls($("gl"), () => {
   last = performance.now();
   controls.reflect();
 });
-$("takePhoto").onclick = () => { if (viewer) photo.open(viewer.recording,postFxEnabled && postFx.enabled); };
+$("takePhoto").onclick = () => { if (viewer) { photo.open(viewer.recording,postFxEnabled && postFx.enabled); buildStill(); } };
 function syncReviewDirectorBtn() {
   if (!reviewDirectorEl) return;
   reviewDirectorEl.setAttribute("aria-pressed", String(tvDirectorMode));
@@ -10041,7 +10041,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     postFx.setQualityTier?.(nextQTier);
   }
   scene.userData.apexCockpit = started && !photo.active && isCockpitLike(cameraMode);
-  lighting.update(timeSec, camera, idle, !started || photo.active);
+  lighting.update(timeSec, camera, idle, !started || photo.active && stillReady);
   ambience.userData.updateAmbience?.(timeSec, lighting.wetness, car.position);
   ambience.userData.focusVerge(camera);
   renderPitHud(pitSnap);
@@ -11728,6 +11728,11 @@ function buildRest() {
     });
   })().catch((err) => { sttrFault ??= err; });
 }
+/** The finer reflection of a car that stands still has shaders of its own. Built on the start screen when all else is done, or when photo mode opens; until then a photo keeps the reflection of the drive. */
+let stillBuilt = null, stillReady = false;
+function buildStill() {
+  return stillBuilt ??= buildShaders(undefined, undefined, "still", () => {}).then(() => { stillReady = true; }).catch(() => {});
+}
 /** Resolves when nothing is left to prepare. The caller goes on from where the player clicked. */
 function warmUp() {
   return warmth ??= (async () => {
@@ -12404,6 +12409,7 @@ setStatus(plainWorld ? "Some of the scenery did not arrive. The game works witho
 buildRest().then(() => { // what comes now needs shaders of its own, and would wait behind all the others
   letExtrasCome();
   buildFleetWhenIdle();
+  setTimeout(() => { if (!started && !warmth) buildStill(); }, 2500);
 });
 function frame(now) {
   if (graphicsLost || warming) return;
