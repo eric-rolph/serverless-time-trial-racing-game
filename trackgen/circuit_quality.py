@@ -1,0 +1,299 @@
+#!/usr/bin/env python3
+"""How good is a circuit to drive? Measured on the finished road, with the car of the game (numpy only).
+
+  python trackgen/circuit_quality.py assets/tracks/*/track.bin            one line for each circuit
+  python trackgen/circuit_quality.py --pick DIR... [--before DIR]         the best of several variants
+
+measure() lays a racing line, drives it with the grip, brakes and power of worker/public/js/car-data.js
+and reads off what a circuit designer looks at: the mix of slow, medium and fast corners, places to
+pass, rhythm, hills that can be felt, corners worth a name. score() turns that into 0 to 100.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import pathlib
+import struct
+import sys
+
+import numpy as np
+
+G = 9.81
+# The car on a flat road, every 5 m/s: full throttle, brakes, corner (worker/public/js/car-data.js, dry).
+ACCEL = (10.28, 10.28, 10.75, 10.52, 9.27, 8.28, 10.49, 9.03, 9.7, 7.71, 7.39, 5.26, 4.7, 3.05, 2.11, 1.12, .08, 0.)
+BRAKE = (14.38, 14.38, 14.65, 15.11, 16.44, 17.4, 18.31, 19.08, 19.57, 20.25, 20.62, 21.32, 21.92, 22.54, 23.05, 23.05, 23.05, 23.05)
+LATERAL = (12.19, 12.19, 12.19, 13.48, 14.59, 15.5, 16.5, 17.89, 19.55, 21.46, 23.54, 25.84, 28.57, 32., 34.94, 36.78, 36.78, 36.78)
+DRIVER = .92                                   # a good lap uses this much of the grip
+VMAX = 80.
+_V = np.arange(0, 86, .5)
+_A, _B, _Y = (np.interp(_V, np.arange(18) * 5., t) for t in (ACCEL, BRAKE, LATERAL))
+_AL, _BL, _YL = _A.tolist(), (_B * DRIVER).tolist(), (_Y * DRIVER).tolist()
+
+
+# ---------------------------------------------------------------- the line and the lap
+def racing_line(q, side, room):
+    """Offsets along `side` of a quick line inside +/- room: the least change of step from point to point,
+    which is little bending on a short way. A quadratic problem with limits, solved by splitting. q is
+    closed and evenly spaced."""
+    n = len(q); i = np.arange(n); a, b = (i - 1) % n, (i + 1) % n
+    M = np.zeros((2 * n, n)); c = np.concatenate([(q[a] - 2 * q + q[b]).T]).reshape(-1)
+    for k in (0, 1):
+        M[k * n + i, a] += side[a, k]; M[k * n + i, i] -= 2 * side[i, k]; M[k * n + i, b] += side[b, k]
+    rho = 2e-3; K = np.linalg.inv(M.T @ M + rho * np.eye(n)); g = M.T @ c; z = np.zeros(n); u = np.zeros(n)
+    for _ in range(140):
+        x = 1.7 * (K @ (rho * (z - u) - g)) - .7 * z; z = np.clip(x + u, -room, room); u += x - z
+    return z
+
+
+def bending(p, ds=None):
+    """Signed curvature of a closed polyline (positive: heading increases)."""
+    d = np.roll(p, -1, 0) - p; h = np.arctan2(d[:, 1], d[:, 0]); L = np.hypot(*d.T)
+    return ((h - np.roll(h, 1) + math.pi) % (2 * math.pi) - math.pi) / ((L + np.roll(L, 1)) / 2)
+
+
+def drive(k, slope, dip, step):
+    """Speeds of one flying lap. k: curvature of the line, slope: climb per metre, dip: vertical
+    curvature (positive in a hollow, where the tyres carry more), step: metres to the next sample."""
+    n = len(k); k = np.abs(k); lo, hi = np.full(n, 4.), np.full(n, VMAX); grip = np.array(_YL)
+    for _ in range(10):
+        v = (lo + hi) / 2; ok = grip[(v * 2).astype(int)] + DRIVER * 1.2 * dip * v * v > k * v * v; lo, hi = np.where(ok, v, lo), np.where(ok, hi, v)
+    top = lo; z = int(np.argmin(lo)); v = lo.tolist(); k = k.tolist(); up = (G * slope).tolist(); dip = dip.tolist(); step = step.tolist()
+    for m in range(z, z + 2 * n):                                # out of every corner
+        i, j = m % n, (m + 1) % n; x = v[i]; y = _YL[int(x * 2)] + DRIVER * 1.2 * dip[i] * x * x
+        used = min(1., k[i] * x * x / max(y, .5)); w = _AL[int(x * 2)]
+        w = min(w, 11. * math.sqrt(1 - used * used)) if used < 1 else 0.
+        x = math.sqrt(max(16., x * x + 2 * step[i] * (w - up[i])))
+        if x < v[j]:
+            v[j] = x
+    free = v[:]
+    for m in range(z + 2 * n, z, -1):                            # and back from every braking point
+        i, j = (m - 1) % n, m % n; x = v[j]; y = _YL[int(x * 2)] + DRIVER * 1.2 * dip[i] * x * x
+        used = min(1., k[i] * x * x / max(y, .5)); w = _BL[int(x * 2)] * math.sqrt(1 - used * used) if used < 1 else 0.
+        x = math.sqrt(x * x + 2 * step[i] * (w + up[i]))
+        if x < v[i]:
+            v[i] = x
+    return np.array(v), np.array(free), top
+
+
+def runs(f):
+    """Circular runs of True as (start, length)."""
+    n = len(f)
+    if f.all() or not f.any():
+        return []
+    z = int(np.argmin(f)); e = np.diff(np.concatenate([[0], np.roll(f, -z).astype(int), [0]]))
+    return [((int(a) + z) % n, int(b - a)) for a, b in zip(np.flatnonzero(e == 1), np.flatnonzero(e == -1))]
+
+
+def soft(a, w):
+    """Circular moving average over an odd number of samples."""
+    n = len(a); c = np.cumsum(np.concatenate([[0.], a, a, a])); h = w // 2; i = np.arange(n, 2 * n)
+    return (c[i + h + 1] - c[i - h]) / (2 * h + 1)
+
+
+# ---------------------------------------------------------------- what the driver meets
+def measure(xz, y, width, corners):
+    """Everything score() needs. corners: dicts with i0, i1, dir, type, deg, r (samples of xz). Works on
+    every second sample."""
+    n0 = len(xz); n = n0 // 2 * 2; q, z, w = xz[:n:2], soft(np.asarray(y, float), 5)[:n:2], np.asarray(width)[:n:2]; n //= 2
+    t = np.roll(q, -1, 0) - np.roll(q, 1, 0); t /= np.hypot(*t.T)[:, None]; side = np.column_stack([t[:, 1], -t[:, 0]])
+    off = racing_line(q, side, w / 2 - 1.3); p = q + side * off[:, None]
+    ds = np.hypot(*(np.roll(p, -1, 0) - p).T); step = np.hypot(*(np.roll(q, -1, 0) - q).T); k = soft(bending(p), 3)
+    slope = (np.roll(z, -1) - z) / step; dip = soft((slope - np.roll(slope, 1)) / step, 3)
+    v, free, top = drive(k, slope, dip, ds); kmh = 3.6; L = float(step.sum()); mean = float(step.mean())
+    lap = float((ds / v).sum()); acc = (np.roll(v, -1) ** 2 - v ** 2) / (2 * ds)
+    braking = acc < -3.; flat = ~braking & (acc > .55 * np.interp(v, _V, _A) - G * slope - .3) | (v > VMAX - 2.5)
+    # corners: how fast, and does anyone lift for them?
+    cs = []
+    for c in corners:
+        a = c["i0"] // 2; m = max(2, ((c["i1"] - c["i0"]) % n0) // 2); j = (a + np.arange(m + 1)) % n; low = float(v[j].min())
+        before = (a - np.arange(1, int(110 / mean))) % n
+        lift = float(max(v[before].max(), v[j[0]])) - low
+        cs.append(dict(v=low * kmh, drop=lift * kmh, dir=c["dir"], deg=c["deg"], r=c["r"], type=c["type"], at=int(j[int(np.argmin(v[j]))]),
+                       flat=bool(flat[j].mean() > .85), s=float(m * mean), g=float((k[j] * v[j] ** 2).__abs__().max() / G)))
+    turning = [c for c in cs if not c["flat"]]
+    # braking zones, with the run before them
+    zones = []
+    for a, m in runs(braking):
+        v0, v1 = float(v[a]), float(v[(a + m) % n]); run, i = 0, (a - 1) % n
+        while run < n and abs(k[i]) * v[i] ** 2 < 14. and not braking[i]:
+            run += 1; i = (i - 1) % n
+        j = (a + np.arange(m)) % n; end = (a + m) % n
+        if (v0 - v1) * kmh > 40:
+            zones.append(dict(v0=v0 * kmh, v1=v1 * kmh, run=run * mean, at=a, len=m, climb=float(slope[j].mean()), width=float(w[end])))
+    passing = [x for x in zones if x["v0"] - x["v1"] > 85 and x["run"] > 230 and x["v0"] > 215]
+    # hills: what the eye loses behind a crest, what the car feels in a hollow
+    eye = 1.05; hidden = np.zeros(n)
+    for i in range(n):
+        j = (i + np.arange(1, int(170 / mean))) % n; s = np.arange(1, len(j) + 1) * mean; a = (z[j] - z[i] - eye) / s
+        lost = a + .25 / s < np.maximum.accumulate(a) - 1e-9; hidden[i] = lost[int(35 / mean):].sum() * mean
+    blind = [r for r in runs((hidden > 45) & (v > 28)) if r[1] * mean > 12]
+    press = dip * v * v / G; hollows = [r for r in runs(press > .28) if r[1] * mean > 14]
+    long = int(100 / mean); g100 = soft(slope, long | 1)
+    fast_drop = [c for c in cs if slope[(c["at"] + np.arange(-6, 7)) % n].mean() < -.035]
+    uphill = [x for x in zones if x["climb"] > .035 and x["v0"] - x["v1"] > 60]; downhill = [x for x in zones if x["climb"] < -.035 and x["v0"] - x["v1"] > 60]
+    # rhythm: neighbours that ask for something different
+    order = [c for c in cs if c["type"] != "bend" or not c["flat"]]
+    kind = ["slow" if c["v"] < 110 else "medium" if c["v"] < 175 else "fast" for c in order]
+    change = float(np.mean([abs(order[i]["v"] - order[i - 1]["v"]) for i in range(len(order))])) if order else 0.
+    same = max([m for x in ("slow", "medium", "fast") for _, m in runs(np.array([y == x for y in kind]))] or [len(kind)])
+    straight = max((m * mean for _, m in runs(np.abs(soft(bending(q), 3)) < 1 / 700.)), default=0.)
+    dull = max((m * mean for _, m in runs(flat & (np.abs(k) < 1 / 900.) & (np.abs(slope - soft(slope, 9)) < .004))), default=0.)
+    return dict(length=L, lap=lap, mean=L / lap * kmh, top=float(v.max()) * kmh, slowest=float(v.min()) * kmh, full=float((flat * ds / v).sum() / lap),
+                brake=float((braking * ds / v).sum() / lap), corners=cs, slow=kind.count("slow"), medium=kind.count("medium"), fast=kind.count("fast"),
+                kinks=len(cs) - len(order), zones=zones, passing=passing, straight=straight, dull=dull, change=change, same=same, relief=float(np.ptp(z)),
+                climb=float(np.maximum(np.diff(np.append(z, z[0])), 0).sum()), steepest=float(np.abs(g100).max()), up=float(g100.max()), down=float(-g100.min()),
+                blind=len(blind), hollows=len(hollows), press=float(press.max()), light=float(press.min()), uphill=len(uphill), downhill=len(downhill),
+                falling=len(fast_drop), g=float(max((c["g"] for c in cs), default=0)), flips=float(np.mean([order[i]["dir"] != order[i - 1]["dir"] for i in range(len(order))])) if order else 0.,
+                wide=float(w.max() - w.min()), loaded=[c for c in cs if c["s"] > 110 and 3.5 < c["g"] * 9.81 and c["deg"] > 80 and c["v"] > 130],
+                trace=dict(v=v, z=z, k=k, line=p, q=q, slope=slope, mean=mean, blind=blind, hollows=hollows, braking=braking, flat=flat))
+
+
+# ---------------------------------------------------------------- a verdict
+# What each kind of circuit should come out as: km/h of a good lap; corners taken below 110, up to 175
+# and faster; the places to pass a lap needs; metres of height; steepest 100 m; metres of straight. They
+# follow what well-loved real circuits have in common, scaled to laps of 3 to 4.5 km.
+TARGETS = {
+    "power": dict(mean=(198, 240), mix=((2, 5), (2, 4), (3, 6)), passing=3.2, relief=16, steep=.065, straight=(800, 1250)),
+    "technical": dict(mean=(160, 192), mix=((4, 7), (4, 7), (1, 4)), passing=2.0, relief=20, steep=.085, straight=(450, 850)),
+    "flowing": dict(mean=(198, 236), mix=((1, 3), (4, 7), (4, 8)), passing=2.2, relief=26, steep=.085, straight=(500, 900)),
+    "stadium": dict(mean=(172, 212), mix=((3, 6), (3, 6), (2, 5)), passing=2.8, relief=8, steep=.040, straight=(650, 1050)),
+    "mountain": dict(mean=(168, 212), mix=((3, 6), (4, 7), (2, 6)), passing=2.0, relief=36, steep=.105, straight=(450, 800)),
+    "street": dict(mean=(155, 195), mix=((4, 9), (3, 6), (1, 4)), passing=2.8, relief=4, steep=.018, straight=(650, 1050)),
+}
+WEIGHTS = dict(pace=8, mix=18, passing=17, rhythm=17, memory=16, hills=16, flow=8)
+
+
+def _near(x, lo, hi, soft):
+    """1 inside lo..hi, falling to 0 at `soft` outside it."""
+    return max(0., 1 - max(0., lo - x, x - hi) / soft)
+
+
+def remarkable(m):
+    """The kinds of corner on this lap that people would talk about."""
+    cs = m["corners"]; got = set(); n = len(cs)
+    for i, c in enumerate(cs):
+        b = cs[(i + 1) % n]; a = cs[i - 1]
+        if c["type"] == "hairpin" or c["deg"] > 128 and c["v"] < 95:
+            got.add("hairpin")
+        if c["deg"] > 85 and c["s"] > 105 and c["v"] > 120:
+            got.add("long corner")
+        if c["type"] in ("double", "tightening", "opening") and c["deg"] > 95 and c["s"] > 70:
+            got.add("changing radius")
+        if c["dir"] != b["dir"] and c["dir"] != a["dir"] and c["type"] == b["type"] == a["type"] == "ess" and min(a["v"], b["v"], c["v"]) > 125:
+            got.add("fast esses")
+        if c["type"] == b["type"] == "chicane" and c["dir"] != b["dir"]:
+            got.add("chicane")
+        if c["v"] > 200 and c["deg"] > 32 and c["g"] > 2.4:
+            got.add("flat or not")
+    for a, _ in m["trace"]["blind"]:
+        for c in cs:                                             # the road turns where nobody can see it
+            if c["deg"] > 25 and 0 <= (c["at"] - a) % len(m["trace"]["v"]) * m["trace"]["mean"] < 130:
+                got.add("blind corner")
+    if any(abs(m["trace"]["slope"][c["at"]]) > .07 and c["deg"] > 40 and c["v"] < 140 for c in cs):
+        got.add("corner on a steep hill")
+    if m["press"] > .5:
+        got.add("compression")
+    return got
+
+
+def score(m, character, hills=True):
+    """0 to 100, and the parts it is made of (each 0 to 1)."""
+    T = TARGETS[character]; mix = (m["slow"], m["medium"], m["fast"]); zones = sorted(m["passing"], key=lambda x: x["v1"] - x["v0"])
+    worth = [min(1., (x["v0"] - x["v1"]) / 190) * min(1., .4 + x["run"] / 700) * min(1.1, .55 + x["width"] / 28) for x in zones]
+    part = dict(
+        pace=_near(m["mean"], *T["mean"], 30),
+        mix=float(np.mean([_near(x, lo, hi, 3) for x, (lo, hi) in zip(mix, T["mix"])])),
+        passing=min(1., sum(worth) / (T["passing"] * .8)),
+        rhythm=.45 * min(1., m["change"] / 58) + .25 * _near(m["same"], 0, 3, 3) + .15 * _near(m["flips"], .35, .75, .25) + .15 * _near(m["dull"], 0, .5 * T["straight"][1], 300),
+        memory=min(1., len(remarkable(m)) / 5),
+        flow=.4 * _near(m["full"], .50, .74, .12) + .3 * _near(m["brake"], .12, .27, .08) + .3 * _near(m["straight"], *T["straight"], 250))
+    w = dict(WEIGHTS)
+    if hills:
+        part["hills"] = (.25 * min(1., m["relief"] / T["relief"]) + .25 * min(1., max(m["up"], m["down"]) / T["steep"]) + .15 * min(1., m["press"] / .45)
+                         + .15 * min(1., m["uphill"] + .5 * (character == "street")) + .20 * min(1., m["falling"] / 2 + (character == "street")))
+    else:
+        w.pop("hills")
+    return 100 * sum(w[k] * part[k] for k in w) / sum(w.values()), part
+
+
+# ---------------------------------------------------------------- files
+def read_bin(path):
+    """Centreline, heights, widths and the circuit's own data from a track.bin."""
+    b = pathlib.Path(path).read_bytes(); ver, nc = struct.unpack_from("<HH", b, 4); s, v, t = struct.unpack_from("<III", b, 16)
+    a = np.frombuffer(b, "<f4", 10 * s, 28).reshape(s, 10).astype(float); at = 28 + 40 * s + 4 * nc + 12 * v + 12 * t + 12; ext = None
+    if ver >= 2:
+        at += 4 + 36 * struct.unpack_from("<I", b, at)[0]
+        if len(b) > at + 8 and struct.unpack_from("<I", b, at)[0] == 0x31585254:
+            ext = json.loads(b[at + 8:at + 8 + struct.unpack_from("<I", b, at + 4)[0]])
+    return a[:, [0, 2]], a[:, 1], a[:, 9], ext
+
+
+def judge(path):
+    """A finished track.bin: (measurements, points, parts, the circuit's own data)."""
+    xz, y, w, ext = read_bin(path); ext = ext or {}; m = measure(xz, y, w, ext.get("corners", []))
+    points, parts = score(m, ext["character"]) if ext.get("character") in TARGETS else (0., {})
+    return m, points, parts, ext
+
+
+# ---------------------------------------------------------------- the best of several variants
+def outline(xz, m=256):
+    n = len(xz); at = np.arange(m) * n / m; z = sum(f * np.interp(at, np.arange(n + 1), np.append(xz[:, k], xz[0, k])) for k, f in ((0, 1), (1, 1j)))
+    z = z - z.mean()
+    return z / np.linalg.norm(z)
+
+
+def likeness(a, b):
+    """0: the same outline when turned, scaled, mirrored or driven the other way. 1: nothing in common."""
+    best = max(float(np.abs(np.fft.ifft(np.fft.fft(a) * np.conj(np.fft.fft(x)))).max()) for x in (b, b.conj(), b[::-1], b.conj()[::-1]))
+    return math.sqrt(max(0., 1 - best * best))
+
+
+def pick(folders, before):
+    """Ranks finished variants, best first: points for the lap, less for a map or a country that the last
+    circuits already had. before: track.bin files of earlier circuits, newest first."""
+    old = []
+    for f in before:
+        try:
+            xz, _, _, ext = read_bin(f); old.append((outline(xz), (ext or {}).get("biome")))
+        except (OSError, ValueError, KeyError, struct.error) as error:       # an old file must not stop the rotation
+            print(f"skipped {f}: {error}", file=sys.stderr)
+    rows = []
+    for d in folders:
+        xz = read_bin(d / "track.bin")[0]; m, points, parts, ext = judge(d / "track.bin"); less = []
+        for k, (shape, biome) in enumerate(old[:6]):
+            less.append(60 * max(0., .28 - likeness(outline(xz), shape)))
+            if k < 2 and biome and biome == ext.get("biome"):
+                less.append((3., 1.5)[k])
+        rows.append(dict(folder=str(d), name=ext.get("name"), biome=ext.get("biome"), points=round(points, 2), less=round(sum(less), 2), total=round(points - sum(less), 2),
+                         parts={k: round(float(v), 2) for k, v in parts.items()}, remarkable=sorted(remarkable(m)), mean=round(m["mean"]), passing=len(m["passing"])))
+    return sorted(rows, key=lambda r: -r["total"])
+
+
+def _line(f):
+    m, s, part, ext = judge(f)
+    return (f"{f.parent.name:12s} {ext.get('character', '-'):10s} {s:4.0f} {m['length']:5.0f} m lap {m['lap']:5.1f} mean {m['mean']:3.0f} top {m['top']:3.0f} slowest {m['slowest']:3.0f}"
+            f" full {m['full']:.2f} brake {m['brake']:.2f} | s/m/f/kink {m['slow']}/{m['medium']}/{m['fast']}/{m['kinks']} pass {len(m['passing'])} straight {m['straight']:4.0f}"
+            f" change {m['change']:3.0f} same {m['same']} | relief {m['relief']:4.1f} up {m['up'] * 100:4.1f} down {m['down'] * 100:4.1f} blind {m['blind']} hollow {m['hollows']}"
+            f" press {m['press']:.2f} light {m['light']:.2f} uphill {m['uphill']} downhill {m['downhill']} falling {m['falling']} g {m['g']:.1f} | "
+            + " ".join(f"{k} {v:.2f}" for k, v in part.items()) + " | " + ", ".join(sorted(remarkable(m))))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("tracks", nargs="+", type=pathlib.Path, help="track.bin files, or with --pick the folders of the variants")
+    ap.add_argument("--pick", action="store_true", help="print the variants best first, as one JSON line each")
+    ap.add_argument("--before", type=pathlib.Path, help="folder with the earlier circuits (rot-*/track.bin)")
+    args = ap.parse_args()
+    if not args.pick:
+        for f in args.tracks:
+            print(_line(f))
+        return
+    here = {f.name for f in args.tracks}
+    before = sorted((f for f in args.before.glob("rot-*/track.bin") if f.parent.name not in here), key=lambda f: f.parent.name, reverse=True)[:6] if args.before else []
+    for row in pick(args.tracks, before):
+        print(json.dumps(row))
+
+
+if __name__ == "__main__":
+    main()

@@ -320,8 +320,9 @@ describe("Venue layout rules on every circuit", () => {
           });
         });
         if (boxes.length) {
+          // Rocks over 90 m from the road are 1.35 times as large, and so is their roughness
           for (const line of outlines) for (const [x, z] of line) {
-            expect(Math.min(...boxes.map((q) => pointGap(q, x, z))), `${name}: ${f.kind} drawn beyond its boxes`).toBeLessThan(2);
+            expect(Math.min(...boxes.map((q) => pointGap(q, x, z))), `${name}: ${f.kind} drawn beyond its boxes`).toBeLessThan(f.gap > 90 ? 2.7 : 2);
           }
           for (const q of boxes) for (const e of [-1, 1]) {
             const x = q.x - q.az * e * q.hz, z = q.z + q.ax * e * q.hz;

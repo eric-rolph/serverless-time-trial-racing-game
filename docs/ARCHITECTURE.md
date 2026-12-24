@@ -33,8 +33,9 @@ a Cloudflare Worker at the edge is the referee that decides whether a lap is rea
 ┌────────────────────────── GITHUB ACTIONS ─────────────────────────────────┐
 │  daily check 00:00 UTC, new circuit every 72 h                            │
 │    → emcc build sim.wasm → generate_track.py --circuit designer (v0-v5)   │
-│    → check_apron.py + track_gate.mjs + venue rules → wrangler deploy      │
-│    → commit the circuit                                                   │
+│    → check_apron.py + track_gate.mjs + venue rules                        │
+│    → circuit_quality.py picks the best of those that pass                 │
+│    → wrangler deploy → commit the circuit                                 │
 └────────────────────────────────────────────────────────────────────────────┘
 ```
 

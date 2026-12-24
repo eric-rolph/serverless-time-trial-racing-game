@@ -16,6 +16,7 @@ import math
 
 import numpy as np
 
+import circuit_quality as Q
 from circuit_designer import DS, START_HALF, rate_limit, smooth
 
 SHOULDER, DROP, GROUND_DROP = 8.0, 1.2, 1.35       # mirrors of generate_track.py
@@ -63,11 +64,11 @@ def _gauss(y, sigma, ds):
 
 
 def vertical_limits(v):
-    """Largest crest and dip curvature. r0.txt measured at least half the car's weight on the tyres
-    up to 0.0025 at 50 m/s, 0.0020 at 60 and 0.0017 at 68; these stay below that for a car 12%
-    faster than the simulated one."""
-    f = 1.12 * np.maximum(v, 12.)
-    return np.minimum(.0030, 6.0 / f ** 2), np.minimum(.0045, 9.0 / f ** 2)
+    """Largest crest and dip curvature for a lap that is 6% faster than the estimate. The wings press
+    the car down, so a crest may take a third of its weight and half of that downforce away; a dip
+    may add four fifths of its weight. The caps keep slow hills round enough for the mesh."""
+    f = 1.06 * np.maximum(v, 12.); wing = np.interp(f, np.arange(18) * 5., Q.LATERAL) / Q.LATERAL[0] - 1
+    return np.minimum(.0052, (.34 + .50 * wing) * Q.G / f ** 2), np.minimum(.0062, .80 * Q.G / f ** 2)
 
 
 def road_profile(f, v, ds, gmax, flat):
@@ -113,25 +114,64 @@ class Land:
         return h
 
     def _spurs(self, P):
-        """Hillsides with one steep, even face, set where the road runs straight up or down it."""
+        """Hills made for one place on the lap: a hillside with one steep, even face where the road
+        runs straight up or down it, or a brow across the road."""
         h = np.zeros(len(P))
-        for p, d, height, width in self.spurs:
+        for p, d, height, width, brow in self.spurs:
             r = P - p; u, v = r @ d / width, r @ np.array([d[1], -d[0]])
+            if brow:
+                h += height * np.exp(-u * u - (v / 190.) ** 2)
+                continue
             ramp = .11 * (np.logaddexp(0, (u + .5) / .11) - np.logaddexp(0, (u - .5) / .11))
             h += height * ramp * np.exp(-(v / 270.) ** 2 - (np.maximum(u * width - width, 0) / 430.) ** 2)
         return h
 
-    def _climb_sites(self, c):
-        """Where a driver would remember a hill: (sample, up or down). Drops into braking zones and
-        climbs out of slow corners, on road that is close to straight and clear of the start area."""
+    def _hill_sites(self, c, climb):
+        """Where a designer would want a hill: (kind, sample, spurs). Braking uphill or down a slope, a
+        climb out of a slow corner, a pair of bends that falls away, a hollow before a fast corner and
+        a brow that hides one. All on road that is close to straight and clear of the start area."""
         n, ds = self.n, self.ds; v = c["v"]; h = np.unwrap(np.arctan2(self.t[:, 1], self.t[:, 0])); out = []
-        for a, m, v0, v1, run in c["zones"]:
-            for i, up in ((a - int(38 / ds), -1), (a + m + int(105 / ds), 1), (a - int(85 / ds), 1)):
+
+        def add(kind, spurs):
+            for i, up, height, width, brow in spurs:
                 j = (i + np.arange(-26, 27)) % n; turn = np.abs((h[j] - h[i % n] + math.pi) % (2 * math.pi) - math.pi)
-                away = min(i % n, n - i % n) * ds
-                if away > START_HALF + 160 and turn.max() < .75 and v[j].max() < 62:
-                    out.append((i % n, up))
+                if min(i % n, n - i % n) * ds < START_HALF + 85 + .5 * width or turn.max() > (1.5 if kind == "falling" else .8):
+                    return
+            i = spurs[-1][0] % n; out.append((kind, i, [(self.q[i % n], self.t[i % n] * up, height, width, brow) for i, up, height, width, brow in spurs]))
+
+        def face(i, up, width, share=1.):
+            return int(i), up, 1.12 * share * climb * width, width, False
+
+        for a, m, v0, v1, run in c["zones"]:
+            if v0 - v1 < 17:
+                continue
+            width = float(np.clip(m * ds + 70, 125, 190)); mid = a + m / 2 - 12 / ds
+            add("uphill braking", [face(mid, 1, width)]); add("downhill braking", [face(mid, -1, width, .85)])
+            if v1 < 34:
+                add("climb", [face(a + m + 105 / ds, 1, 160.)])
+        secs = [s for s in c["sec"] if s["dir"]]
+        for k, s in enumerate(secs):
+            i0 = s["s0"] / ds; near = float(v[int(i0) % n]); after = secs[(k + 1) % len(secs)]
+            if s["tag"] == "flick" and after["tag"] == "flick":
+                add("falling", [face(s["s1"] / ds, -1, 125., 1.15)])
+            elif s["tag"] in ("ess", "sweep") and secs[k - 1]["tag"] != s["tag"] or s["deg"] > 25 and s["r"] > 85:
+                add("hollow", [face(i0 - 82 / ds, -1, 115., .85), face(i0 + 62 / ds, 1, 125.)])
+            if s["deg"] > 28 and near > 34 and s["tag"] != "flick":
+                w = float(np.clip(1.25 * near, 48, 74)); add("brow", [(int(i0 - 26 / ds), 1, .62 * climb * w, w, True)])
         return out
+
+    def _felt(self, sites, y, v, climb):
+        """How much of each planned hill the finished road really has, 0 to 1."""
+        n, ds = self.n, self.ds; g = (np.roll(y, -8) - np.roll(y, 8)) / (16 * ds); cu = (np.roll(y, -6) - 2 * y + np.roll(y, 6)) / (6 * ds) ** 2; got = []
+        for kind, i, _ in sites:
+            if kind == "hollow":
+                j = (i + np.arange(-60, 8)) % n; x = float((cu[j] * v[j] ** 2).max()) / (.50 * Q.G)
+            elif kind == "brow":
+                j = (i + np.arange(-14, 15)) % n; x = float((-cu[j] * v[j] ** 2).max()) / (.45 * Q.G)
+            else:
+                j = (i + np.arange(-16, 17)) % n; x = float(g[j].mean()) * (-1 if kind in ("downhill braking", "falling") else 1) / (.85 * climb)
+            got.append(min(max(x, 0.), 1.))
+        return got
 
     def _hills(self, c, C, rng):
         """Try a few hill fields and keep the one the lap sits on best."""
@@ -139,16 +179,16 @@ class Land:
         mask = 1 - smootherstep((np.abs(s) - START_HALF) / 75.)
         rows = np.concatenate([self.q + self.side * d for d in (-45, 0, 45)])
         lon0, lat0 = self._start_frame(rows)
-        best = None; sites = self._climb_sites(c) if C["climb"] else []
-        for trial in range(20):
-            if trial > 11 and best[6]:
+        best = None; sites = self._hill_sites(c, C["climb"]) if C["climb"] else []
+        for trial in range(30):
+            if trial > 19 and best[6]:
                 break
-            self.spurs = []
-            for _ in range(2 if sites else 0):
-                i, up = sites[int(rng.integers(len(sites)))]
-                if all(np.hypot(*(self.q[i] - x[0])) > 330 for x in self.spurs):
-                    width = rng.uniform(115, 185); self.spurs.append((self.q[i], self.t[i] * up, 1.12 * C["climb"] * width, width))
-            relief = rng.uniform(*C["relief"]) * (1 if trial < 12 else .8) * (.80 if self.spurs else 1); lam = rng.uniform(*C["wave"]); axis = rng.uniform(0, math.pi)
+            self.spurs, plan = [], []
+            for x in rng.permutation(len(sites)):
+                kind, i, spurs = sites[int(x)]
+                if len(plan) < C["hills"] and sum(p[0] == kind for p in plan) < 1 + (len({p[0] for p in plan}) > 2) and all(np.hypot(*(self.q[i] - self.q[p[1]])) > 250 for p in plan):
+                    plan.append(sites[int(x)]); self.spurs += spurs
+            relief = rng.uniform(*C["relief"]) * (1 if trial < 20 else .8) * (.80 if self.spurs else 1); lam = rng.uniform(*C["wave"]); axis = rng.uniform(0, math.pi)
             spread = rng.uniform(.5, 1.6); d, k, ph, a = [], [], [], []
             for octave, amp, m in ((1., 1., 5), (.52, .40, 6), (.27, .13, 7)):
                 th = axis + rng.normal(0, spread, m) + math.pi * rng.integers(0, 2, m)
@@ -170,8 +210,9 @@ class Land:
             cost += 2.5 * max(0., float((y - y.min() - .24 * (self.r1 - EDGE - SHOULDER - self.half - np.hypot(*(self.q - self.c0).T))).max()))
             if C["climb"]:                         # a hill that is really there beats a long gentle one
                 cost -= 5. * min(float((g > .93 * C["climb"]).sum()) * self.ds, 170.) / 170.
+                felt = self._felt(plan, y, c["v"], C["climb"]); cost -= 4.5 * sum(felt) + 1.5 * len({p[0] for p, x in zip(plan, felt) if x > .6})
             if best is None or cost < best[0]:
-                best = (cost, W, gain, self.off, self.y0, y, ok, relief, self.spurs, dict(cut95=round(rough, 2), cutmax=round(float(cut.max()), 2)))
+                best = (cost, W, gain, self.off, self.y0, y, ok, relief, self.spurs, dict(hills=[p[0] for p, x in zip(plan, self._felt(plan, y, c["v"], C["climb"])) if x > .6] if plan else [], cut95=round(rough, 2), cutmax=round(float(cut.max()), 2)))
         cost, self.W, self.gain, self.off, self.y0, y, self.ok, self.relief, self.spurs, self.stats = best
         shift = float(y.min()); self.off -= shift; self.y0 -= shift; self.y = y - shift
         self.ground = -GROUND_DROP

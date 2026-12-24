@@ -142,5 +142,7 @@ jobs:
           node-version: 22
       - name: World gate on the designer circuit
         run: node tools/track_gate.mjs /tmp/d_a/track.bin --wasm assets/practice/ar01.wasm
+      - name: Circuit quality tests
+        run: python trackgen/test_quality.py
       - name: Designer circuit tests
         run: python trackgen/test_designer.py

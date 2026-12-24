@@ -45,7 +45,7 @@ A Rust client that hosts the physics in `wasmtime` and renders with `wgpu`. It h
 
 ### Circuits, in `trackgen/`
 
-- **Circuit designer:** `--circuit designer --seed <N> --variant <0-5>` draws a circuit of a given character (street, stadium, power, technical, flowing or mountain), the land around it, spectator banks, camp terraces, barriers and a fictional name from one seed. `tools/track_gate.mjs` then drives it with the real kernel among the real world objects and rejects anything that cannot be raced. See [terrain and track design](TERRAIN.md).
+- **Circuit designer:** `--circuit designer --seed <N> --variant <0-5>` draws a circuit of a given character (street, stadium, power, technical, flowing or mountain), the land around it, spectator banks, camp terraces, barriers and a fictional name from one seed. `tools/track_gate.mjs` then drives it with the real kernel among the real world objects and rejects anything that cannot be raced. `trackgen/circuit_quality.py` measures how good a circuit is to drive, and `tools/design_circuit.sh <seed> <folder>` does what the rotation does: six variants, every gate, the best one wins. See [terrain and track design](TERRAIN.md).
 - **Older clothoid composer:** `--circuit seeded --seed <N>` with exact 360° heading closure, POCS loop closure, clockwise and counterclockwise mirroring, C1 elevation anchors and corkscrew drops, fold-capped C1 cosine terrain aprons, tire and Armco collision props, and zero-tolerance mesh and prop checks (`check_apron.py`).
 
 ### Referee, in `worker/src/`
