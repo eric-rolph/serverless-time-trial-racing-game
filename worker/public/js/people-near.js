@@ -554,7 +554,9 @@ const ramp = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))
 const FINE_MAX = 8, FINE_R = 8, PLAIN_MAX = 20, PLAIN_R = 13, LIFE_R = 46;   // people, and metres through the reference lens
 /** Rescue crews and drivers have bodies of their own: marshal, fire, medic, recovery, driver. */
 const NOT_OURS = new Set([4, 9, 10, 11, 12]);
-const KID = 1, MECH = 7, ENGINEER = 8, APRONS = new Set([5, 13, 14, 15]);
+/** Most visitors have a coat with them and put it on in the rain; who works in an apron or a uniform keeps that on. */
+export const coatOf = (seed) => (fract(seed * 17.9) < 0.72 ? F.PONCHO : 0);
+const KID = 1, MECH = 7, ENGINEER = 8, HOST = 16, GUEST = 17, APRONS = new Set([5, 13, 14, 15]);
 
 export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, pool, REC }) {
   const root = new THREE.Group();
@@ -709,7 +711,7 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
       used.fill(0);
       for (let j = Math.max(0, i - 400); j < i; j++) if (Math.hypot(M[j * 16 + 12] - M[m + 12], M[j * 16 + 14] - M[m + 14]) < 5) used[faces[j]]++;
       const face = faces[i] = pickFace({ kid, slight, skin, beard: fract(seed * 3.3) < 0.4, grey, seed }, used);
-      const flags = F.OPEN_GROUND | (kid ? F.KID : 0) | (slight ? F.SLIGHT : 0) | (bare & 1 ? 0 : F.LONG_SLEEVE) | (bare & 2 ? F.SHORTS : 0) | (fract(seed * 41.3) < 0.24 ? F.GLASSES : 0) | (apron ? F.APRON : 0);
+      const flags = F.OPEN_GROUND | (kid ? F.KID : 0) | (slight ? F.SLIGHT : 0) | (bare & 1 ? 0 : F.LONG_SLEEVE) | (bare & 2 ? F.SHORTS : 0) | (fract(seed * 41.3) < 0.24 ? F.GLASSES : 0) | (apron ? F.APRON : coatOf(seed));
       const design = apron ? 0 : bare & 1 ? (plain < 0.35 ? 0 : plain < 0.5 ? 5 : plain < 0.75 ? 13 : 6) : plain < 0.6 ? 8 : 6;
       hairAndHat(hat === 1 ? HEAD.CAP : hat === 2 ? HEAD.HAT : hat === 4 ? HEAD.BEANIE : slight && !(kid && FACES[face].boy) ? HEAD.LONG : HEAD.HAIR, { kid, slight, face, tone: toneOf(skin), seed, dark: luma(hair) < 0.05 }, pair);
       const girth = kid ? 0.03 : slight ? (fract(seed * 5.7) - 0.45) * 0.24 : Math.max(-0.08, (fract(seed * 7.31) ** 2.2 - 0.14) * 0.34), body = bodyOf({ kid, slight, girth, design, flags, grey });
@@ -822,7 +824,7 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
     const kid = a.role === KID, mech = a.role === MECH || a.role === ENGINEER, slight = kid || (!mech && fract(seed * 13.7) < 0.46);
     const bare = same(fore, j, skin, i * 3), p = (arr, k, f = 1) => pack(arr[k] * f, arr[k + 1] * f, arr[k + 2] * f);
     const apron = APRONS.has(a.role) && band[i * 4 + 3] > 0.5, banded = !same(band, i * 4, shirt, i * 3);
-    let flags = F.OPEN_GROUND | (kid ? F.KID : 0) | (slight ? F.SLIGHT : 0) | (bare ? 0 : F.LONG_SLEEVE) | (same(shin, j, skin, i * 3) ? F.SHORTS : 0) | (t(2)[i * 4 + 3] > 0.5 ? F.GLASSES : 0) | (apron ? F.APRON : 0);
+    let flags = F.OPEN_GROUND | (kid ? F.KID : 0) | (slight ? F.SLIGHT : 0) | (bare ? 0 : F.LONG_SLEEVE) | (same(shin, j, skin, i * 3) ? F.SHORTS : 0) | (t(2)[i * 4 + 3] > 0.5 ? F.GLASSES : 0) | (apron ? F.APRON : a.role < 3 || a.role === GUEST || a.role === HOST ? coatOf(seed) : 0);
     const l = shirt[i * 3] * 0.3 + shirt[i * 3 + 1] * 0.59 + shirt[i * 3 + 2] * 0.11, plain = fract(seed * 31.1);
     const design = apron ? 0 : mech ? 1 : banded ? 1 : bare ? (plain < 0.35 ? 0 : plain < 0.5 ? 5 : plain < 0.75 ? 13 : 6) : plain < 0.6 ? 8 : 6;
     const skinP = p(skin, i * 3), hairP = p(hair, i * 3), tone = toneOf(skinP), grey = isGrey(hairP);

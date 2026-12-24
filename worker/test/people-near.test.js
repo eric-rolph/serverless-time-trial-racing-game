@@ -3,7 +3,7 @@ import { readFileSync, statSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import path from "node:path";
 import * as THREE from "../public/vendor/three.module.js";
-import { assignFaces, bodyOf, BODIES, createNearPeople, FACES, hairAndHat, nearStage, pickFace, readPeople, STYLES } from "../public/js/people-near.js";
+import { assignFaces, bodyOf, BODIES, coatOf, createNearPeople, FACES, hairAndHat, nearStage, pickFace, readPeople, STYLES } from "../public/js/people-near.js";
 
 const PUBLIC = path.resolve(import.meta.dirname, "../public"), REC = 20;
 const FILES = ["models/people.bin", "textures/people_faces.webp", "textures/people_folds.webp", "textures/people_hair.webp", "textures/people_masks.webp", "textures/people_shirts.webp", "textures/people_windows.webp"];
@@ -61,6 +61,15 @@ describe("hair, hats and bodies", () => {
     const of = (p) => BODIES[bodyOf({ girth: 0, design: 0, flags: 0, ...p })];
     expect([of({}), of({ slight: true }), of({ kid: true, slight: true }), of({ girth: 0.2 }), of({ slight: true, grey: true }), of({ design: 8, flags: 16 }), of({ slight: true, gown: true })]).toEqual(["man", "woman", "child", "heavy", "elder", "jacket", "dress"]);
     expect(of({ design: 8 })).toBe("man");
+  });
+});
+
+describe("rain", () => {
+  it("puts a coat on most visitors, by the same sign as in the stands", () => {
+    const coats = Array.from({ length: 500 }, (_, i) => coatOf(i / 500));
+    expect(new Set(coats)).toEqual(new Set([0, 131072]));
+    expect(coats.filter(Boolean).length / 500).toBeGreaterThan(0.6);
+    expect(coats.filter(Boolean).length / 500).toBeLessThan(0.85);
   });
 });
 

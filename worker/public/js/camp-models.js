@@ -372,6 +372,11 @@ export function campModels(base) {
         const path = edge.map(([y, z]) => { for (const a of c.arches) { const dy = y - a.y, dz = z - a.z, l = Math.hypot(dy, dz), R = a.r + 0.07; if (l < R && l > 0.01) return P(s, a.y + (Math.abs(dy) / l) * R, a.z + (dz / l) * R); } return P(s, y, z); });
         skin(); k.shade(0.16).near(); k.tube([...path, path[0], path[1]], 0.0048, 4, { caps: false });
         k.paint(0x17191c, 0.55); const h = P(s, wy[0] - 0.11, z0 + 0.13); k.box(h[0] + s * 0.012, h[1], h[2], 0.028, 0.036, 0.20, { r: 0.010 }); k.paint(0x2a2d30, 0.75); k.tube([P(s, low - 0.05, b0), P(s, low - 0.05, Math.min(b1, c.arches[0].z - c.arches[0].r - 0.08))].map((p) => [p[0] + s * 0.004, p[1], p[2]]), 0.017, 6);
+        { // through the pane: back and headrest of the seat, as bright as things look behind tinted glass
+          const y0 = wy[0] + 0.015, za = z0 + 0.05, tall = Math.min(wy[1] - 0.05, top(za + 0.1) - 0.16) - y0;
+          const pane = (ya, yb, a0, a1, b0_, b1_) => { const q = [P(s, ya, a1), P(s, ya, a0), P(s, yb, b0_), P(s, yb, b1_)].map((p) => [p[0] + s * 0.002, p[1], p[2]]); k.quad(...(s > 0 ? q : q.reverse())); };
+          k.use("body"); k.paint([0x6b6257, 0x555c68, 0x75644e][(c.opt.name | 0) % 3], 0.12); pane(y0, y0 + tall * 0.52, za, za + 0.20, za - 0.03, za + 0.13); pane(y0 + tall * 0.52, y0 + tall * 0.62, za - 0.03, za + 0.13, za, za + 0.09); pane(y0 + tall * 0.70, y0 + tall, za - 0.03, za + 0.09, za - 0.03, za + 0.06);
+        }
         if (front) { const t = P(s, wy[0] - 0.13, b1 + 0.07); k.paint(0xff9a22, 0.35, 0, { kind: K_NIGHT, glow: 0.2 }).box(t[0] + s * 0.004, t[1], t[2], 0.014, 0.035, 0.075, { r: 0.005 }); }
       });
       if (!hv && !c.expo) { // bonnet: gap all round, air inlets below the glass
@@ -393,9 +398,16 @@ export function campModels(base) {
         if (y1 - y0 < 0.25) continue; k.use("body"); const n = 8, at = (s, t, o) => { const y = mix(y0, y1, t), z = Z(y), e = 0.02, dz = g * (Z(Math.min(y1, y + e)) - Z(Math.max(y0, y - e))), l = Math.hypot(dz, 2 * e), w = hx * (1 - (camping ? 0 : 0.06) * t); return [s * w, y - (dz / l) * o, z + g * ((2 * e / l) * o - (camping ? 0 : 0.05 * Math.max(0, Math.abs(s) - 0.86) * 4))]; }, camping = c.retro || c.silver;
         k.paint(0x131518, 0.7); const rim = [...at4(n + 1, (i) => at(-1 + (2 * i) / n, 0, 0.006)), ...at4(5, (i) => at(1, (i + 1) / 5, 0.006)), ...at4(n, (i) => at(1 - (2 * (i + 1)) / n, 1, 0.006)), ...at4(5, (i) => at(-1, 1 - (i + 1) / 5, 0.006))]; k.tube(rim, camping ? 0.017 : 0.013, 6, { caps: false });
         if (camping) { for (const s of [-0.36, 0.36]) k.tube(at4(6, (i) => at(s, i / 5, 0.006)), 0.014, 5); k.paint(0xc9ced2, 0.3, 0.8); for (const s of [-0.68, 0, 0.68]) k.box(...at(s, 0.05, 0.022), 0.09, 0.022, 0.016, { sharp: true }); continue; }
-        if ((c.opt.name | 0) % 5 < 3 && !c.bus) { // cover: silver outside, held by straps
+        if ((c.opt.name | 0) % 5 < 2 && !c.bus) { // cover: silver outside, held by straps
           k.canvas({ hex: 0xaab0b5, rough: 0.8, metal: 0.25 }); const puff = (s, t) => 0.022 + 0.012 * Math.abs(Math.sin(s * 9.4)) * Math.abs(Math.sin(t * 9.4)); k.loft(at4(13, (i) => at4(17, (j) => at(-0.97 + (1.94 * j) / 16, 0.02 + (0.96 * i) / 12, puff(-1 + j / 8, i / 12)))), {}); k.paint(0x3a4046, 0.8); for (const t of [0.02, 0.98]) k.tube(at4(9, (j) => at(-0.97 + (1.94 * j) / 8, t, 0.024)), 0.008, 5); for (const s of [-1, 1]) k.tube(at4(4, (j) => at(s * 0.97, 0.02 + (0.96 * j) / 3, 0.024)), 0.008, 5);
-        } else { k.paint(0x15171a, 0.6); if (hx > 0.95) k.tube(at4(5, (i) => at(0, i / 4, 0.008)), 0.012, 6); for (const s of [-0.62, 0.30]) { k.tube([at(s, 0.0, 0.02), at(s + 0.10, 0.22, 0.022), at(s + 0.34, 0.42, 0.018)], 0.007, 5); k.tube([at(s + 0.04, 0.36, 0.012), at(s + 0.52, 0.46, 0.012)], 0.0055, 4); } k.paint(0x20262b, 0.9); }
+        } else {
+          { // the driver's place behind the glass: dashboard with what lies on it, two seats, steering wheel
+            const o = 0.004, flat = (s0, s1, t0, s2, s3, t1) => k.quad(at(s0, t0, o), at(s1, t0, o), at(s3, t1, o), at(s2, t1, o)), v = c.opt.name | 0;
+            k.paint([0x6b6257, 0x555c68, 0x75644e][v % 3], 0.12); for (const s of c.bus ? [0.5] : [-0.46, 0.46]) { flat(s - 0.19, s + 0.19, 0.14, s - 0.18, s + 0.18, 0.52); flat(s - 0.18, s + 0.18, 0.52, s - 0.11, s + 0.11, 0.60); flat(s - 0.09, s + 0.09, 0.66, s - 0.08, s + 0.08, 0.82); }
+            k.paint(0x3a3d40, 0.2); flat(-0.95, 0.95, 0.02, -0.95, 0.95, 0.15); k.paint(0xd9d6c8, 0.3); flat(-0.30, -0.06, 0.05, -0.27, -0.05, 0.12); k.paint([0xc33b2e, 0x2f6da8, 0xe0a92c][v % 3], 0.3); flat(-0.74, -0.60, 0.10, -0.72, -0.62, 0.20);
+            k.paint(0x1c1e21, 0.3); k.tube(at4(13, (i) => at(0.46 + 0.17 * Math.cos((i / 12) * TAU), 0.24 + 0.17 * Math.sin((i / 12) * TAU), 0.007)), 0.011, 4, { caps: false }); k.tube([at(0.30, 0.25, 0.006), at(0.62, 0.25, 0.006)], 0.009, 4, { caps: false });
+          }
+          k.paint(0x15171a, 0.6); if (hx > 0.95) k.tube(at4(5, (i) => at(0, i / 4, 0.008)), 0.012, 6); for (const s of [-0.62, 0.30]) { k.tube([at(s, 0.0, 0.02), at(s + 0.10, 0.22, 0.022), at(s + 0.34, 0.42, 0.018)], 0.007, 5); k.tube([at(s + 0.04, 0.36, 0.012), at(s + 0.52, 0.46, 0.012)], 0.0055, 4); } k.paint(0x20262b, 0.9); }
       }
       if (c.kind === "trailer") this.bow(k, scan(c.top, 2)); else this.cabDoors(k);
     },
@@ -516,6 +528,14 @@ export function campModels(base) {
     [drawDog], [() => {}], [() => {}], [() => {}], [() => {}],
     [(k) => { greasy(k).box(0, 0, -0.03, 0.70, 0.012, 0.42, { r: 0.004 }); for (const s of [-1, 1]) k.box(0, 0.008, -0.03 + s * 0.206, 0.70, 0.024, 0.010, { r: 0.003 }); for (const s of [-1, 1]) k.box(s * 0.346, 0.008, -0.03, 0.010, 0.024, 0.412, { r: 0.003 }); }],
     [() => {}],
+    [(k) => { // the big umbrella for the rain: eight fields, every other one in the colour of the family
+      const N = 8, R = 1.55, ring = (r, y, sag) => (j, m, s) => { const a = ((j + (s * 1) / m) / N) * TAU, q = 1 - sag * Math.sin((s / m) * PI); return [Math.cos(a) * r * q, y, Math.sin(a) * r * q]; };
+      const rows = [ring(0.03, 2.70, 0), ring(0.45, 2.60, 0.02), ring(1.0, 2.42, 0.03), ring(R, 2.21, 0.05), ring(R + 0.01, 2.06, 0.05)];
+      for (let j = 0; j < N; j++) { k.paint(j % 2 ? 0xe9e6dd : 0xffffff, 0.8, 0, { tint: j % 2 ? 0 : 1, kind: K_CLOTH }); k.loft(rows.map((f) => at4(4, (s) => f(j, 3, s)))); }
+      k.paint(0x9ba0a4, 0.35, 0.7).tube([[0, 0.02, 0], [0, 2.72, 0]], 0.021, 7);
+      for (let j = 0; j < N; j++) { const a = (j / N) * TAU, c = Math.cos(a), s = Math.sin(a); k.tube([[c * 0.03, 2.05, s * 0.03], [c * 0.78, 2.47, s * 0.78]], 0.006, 4); }
+      k.paint(0x3a3e42, 0.7).box(0, 0.04, 0, 0.46, 0.08, 0.46, { r: 0.012 });
+    }],
   ];
   function beastY(k, rows, n = 12) { k.loft(rows.map(([y, z, a, b]) => at4(n, (q) => { const t = (q / n) * TAU; return [Math.cos(t) * a, y, z + Math.sin(t) * b]; })), { closed: true, flip: false }); }
 
