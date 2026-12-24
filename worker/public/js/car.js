@@ -9953,24 +9953,24 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         // Grounded lower carbon floor-to-radiator cradle brackets extending from y = -0.10 cleanly up into botTank
         // (they stand inside the dark body under the pod, |x| < 0.47)
         const rearCradle = new THREE.BoxGeometry(0.050, 0.112, 0.052);
-        rearCradle.translate(s * 0.440, -0.044, -0.300); // y = -0.100 .. 0.012 (grounds to floor & embeds into botTank)
+        rearCradle.translate(s * 0.425, -0.044, -0.300); // y = -0.100 .. 0.012 (grounds to floor & embeds into botTank)
         intCarbonGeos.push(rearCradle);
 
         const midCradle = new THREE.BoxGeometry(0.046, 0.146, 0.048);
-        midCradle.translate(s * 0.438, -0.023, -0.140); // y = -0.096 .. +0.050 (embeds cleanly into mid botTank)
+        midCradle.translate(s * 0.420, -0.023, -0.140); // y = -0.096 .. +0.050 (embeds cleanly into mid botTank)
         intCarbonGeos.push(midCradle);
 
         // Longitudinal lower carbon cradle spine tying rear & mid pedestals into a rigid floor subframe
         const cradleRail = new THREE.BoxGeometry(0.032, 0.016, 0.156);
         cradleRail.rotateX(-0.025);
-        cradleRail.translate(s * 0.438, -0.091, -0.220);
+        cradleRail.translate(s * 0.420, -0.091, -0.220);
         intCarbonGeos.push(cradleRail);
 
         // Forward angled carbon cradle stay sweeping from mid cradle up into the forward botTank lip
         const fwdStay = new THREE.BoxGeometry(0.032, 0.024, 0.215);
         fwdStay.rotateX(-0.62);
         fwdStay.rotateY(-s * 0.12);
-        fwdStay.translate(s * 0.414, 0.010, -0.060);
+        fwdStay.translate(s * 0.404, 0.010, -0.060);
         intCarbonGeos.push(fwdStay);
 
         // Inboard carbon monocoque mounting gussets tying the radiator core rigidly to the survival-cell tub
@@ -12009,7 +12009,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     );
     // Braided fire-suppression pull cable tucked neatly from right console into forward bulkhead
     const fireCableCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(-0.215, 0.310, 0.345),
+      new THREE.Vector3(-0.230, 0.326, 0.345),
       new THREE.Vector3(-0.214, 0.274, 0.455),
       new THREE.Vector3(-0.188, 0.278, 0.565),
       new THREE.Vector3(-0.156, 0.297, 0.634),

@@ -202,7 +202,7 @@ export const LIVERY_ZONES = Object.freeze({
     second: { z: -0.03, y: 0.404, len: 0.30, cap: 0.028, tilt: -0.03 },
     crest: { z: 0.795, y: 0.215, len: 0.15, cap: 0.150, tilt: 0 },
     nose: { z: 1.32, y: 0.075, len: 0.34, cap: 0.036, tilt: 0 },
-    fin: { z: -1.00, y: 0.586, len: 0.25, cap: 0.042, tilt: 0.17 },
+    fin: { z: -1.055, y: 0.580, len: 0.21, cap: 0.038, tilt: 0.17 },
     // Raised by PLATE_LIFT: the endplates have a field of their own above the low nose.
     frontPlate: { z: 1.835, y: 0.078 + PLATE_LIFT, len: 0.19, cap: 0.032, tilt: -0.42 },
     rearNumber: { z: -1.93, y: 0.690, len: 0.32, cap: 0.130, tilt: 0 },
@@ -935,7 +935,7 @@ const DESIGNS = {
         pen.disc(x * s, z, r, col, t.coat);
       }
     }
-    const petal = side ? (y) => -1.13 + 0.20 * Math.sin((y - 0.30) * 3.0) : (x) => -1.02 - 0.42 * Math.abs(x) ** 1.4;
+    const petal = side ? (y) => -1.10 + 0.26 * Math.sin((y - 0.30) * 3.0) : (x) => -1.02 - 0.42 * Math.abs(x) ** 1.4;
     behind(pen, side, (v) => petal(v) + 0.045, c.sec, t.coat);
     behind(pen, side, petal, c.acc, t.coat);
     const tip = side ? (y) => 2.09 - 0.5 * (y - 0.03) : (x) => 2.08 + 1.6 * x * x;

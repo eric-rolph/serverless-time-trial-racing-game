@@ -202,6 +202,15 @@ def ring(z, cx=0.0, cy=0.0, rx=0.1, top=0.1, bot=0.1, nt=2.6, nb=3.0, pinch=0.0,
     return pts
 
 
+def closer(edge, step):
+    """The same outline with corners at most `step` apart, for a sheet that bends."""
+    out = []
+    for p, q in zip(edge, list(edge[1:]) + [edge[0]]):
+        n = max(1, math.ceil(math.dist(p, q) / step))
+        out += [tuple(a + (b - a) * i / n for a, b in zip(p, q)) for i in range(n)]
+    return out
+
+
 def plate(name, mat, edge, at, thick, rim=None, inner=(0.66, 0.33), group="Body", centre=None, soft=False):
     """A sheet with rounded rims (two steps when `soft`). `edge` is its outline, `at` puts it in space."""
     edge = np.array(edge, float)
@@ -559,6 +568,16 @@ def soft_max(a, b, k):
     return np.maximum(a, b) + np.maximum(k - np.abs(a - b), 0) ** 2 / (4 * k)
 
 
+def fill_corner(x, r=0.045):
+    """Rounds the hollow corners of a side x(y), given on even steps of 1 mm, with a ball of radius r. Bulges stay as they are."""
+    n = int(r * 1000)
+    wide = np.concatenate([np.full(n, -9.0), x, np.full(n, -9.0)])
+    ball = [math.sqrt(max(0.0, r * r - (i / 1000) ** 2)) for i in range(-n, n + 1)]
+    over = np.max([wide[n + i:len(wide) - n + i] + ball[i + n] for i in range(-n, n + 1)], axis=0)
+    wide = np.concatenate([np.full(n, 9.0), over, np.full(n, 9.0)])
+    return np.maximum(x, np.min([wide[n + i:len(wide) - n + i] - ball[i + n] for i in range(-n, n + 1)], axis=0))
+
+
 def even_half(x, y, count):
     """`count` points on half an outline from the bottom to the top, closer together where it turns."""
     step = np.hypot(np.diff(x), np.diff(y))
@@ -583,6 +602,8 @@ def cover_ring(z, count):
     fin = k["w"] * bulge((y - k["fin"] + 0.014) / 0.014, 2.0) * (y > k["fin"] - 0.014) + k["w"] * (y <= k["fin"] - 0.014)
     cap = bulge((y - top + 0.012) / 0.012, 2.0) * (y > top - 0.012) + (y <= top - 0.012)
     x = np.maximum(soft_max(body, duct, 0.075), fin * (y < k["fin"])) * cap
+    even = np.arange(COVER_LOW, top, 0.001)
+    x = np.maximum(x, np.interp(y, even, fill_corner(np.interp(even, y, x))) * (y < top - 0.014))
     x[0] = x[-1] = 0.0
     x, y = even_half(x, y, count // 2 + 1)
     z = z - 0.10 * (np.clip(y, 0.567, 0.803) - 0.672) * smooth(-0.66, -0.40, z)
@@ -736,9 +757,9 @@ def build_floor():
             def slat(z, y, x0=x0, front=front):
                 q = max(0.0, front - z)
                 return (s * (x0 - 0.20 * q - 0.55 * q * q + 0.05 * max(0.0, y)), y, z)
-            plate(f"Floor_Board_{s}_{i}", "carbon", outline([
-                (front, -0.114, 0.006), (front - 0.012, top - 0.120, 0.10), (front - 0.060, top, 0.035), (front - 0.225, top - 0.040, 0.020), (front - 0.250, -0.114, 0.006)], 0.30),
-                slat, 0.008, inner=(0.55,), soft=True)
+            plate(f"Floor_Board_{s}_{i}", "carbon", closer(outline([
+                (front, -0.114, 0.006), (front - 0.012, top - 0.120, 0.10), (front - 0.060, top, 0.035), (front - 0.225, top - 0.040, 0.020), (front - 0.250, -0.114, 0.006)], 0.30), 0.045 if level.scale > 0.8 else 0.20),
+                slat, 0.008, inner=(0.72, 0.42) if level.scale > 0.8 else (0.55,), soft=True)
         plate(f"Floor_Foot_{s}", "carbon", outline([
             (0.748, 0.560, 0.02), (0.792, z0 - 0.120, 0.05), (0.836, z0 + 0.012, 0.03), (0.882, z0 + 0.006, 0.02), (0.884, z0 - 0.200, 0.10), (0.862, z0 - 0.655, 0.03), (0.748, z0 - 0.690, 0.03)], 0.3),
             lambda x, z: (s * x, FLOOR_Y + 0.030, z), 0.011, inner=(0.5,))
@@ -754,7 +775,7 @@ def build_floor():
                   lambda z, y, x0=x0: (s * (x0 + 0.16 * (z1 - z)), y, z), 0.005, inner=())
         for i, (a, b) in enumerate((((0.540, 0.055, -0.620), (0.735, -0.132, -0.520)), ((0.430, 0.050, -0.820), (0.690, -0.146, -0.700)))):
             shift = astern(0.0, -0.20)
-            tube(f"Floor_Stay_{s}_{i}", "titanium", [(s * p[0], p[1], p[2] + shift) for p in (a, b)], (0.0027, 0.0027), segs=level.n(6, 4))
+            tube(f"Floor_Stay_{s}_{i}", "carbon", [(s * p[0], p[1], p[2] + shift) for p in (a, b)], (0.0027, 0.0027), segs=level.n(6, 4))
 
     def ramp(x, z):
         back = smooth(-1.62, -2.18, z)
