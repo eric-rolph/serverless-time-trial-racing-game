@@ -3,6 +3,10 @@
 // All static meshes enter the same deformable body before the dynamic groups.
 import * as THREE from "../vendor/three.module.js";
 import { rearAero } from "./ar01-mesh.js";
+import { HUB_F } from "./car-size.js";
+import {
+  buildDrumGeometry, buildFrontDuctParts, buildLinkGeometry, buildWheelFace, FRONT_JOINT, FRONT_ROOTS, STEER_ARM,
+} from "./car-corners.js";
 import { applyWorldAtmosphere, HERO_SHADOW_LAYER, WORLD_ATMO } from "./lighting.js";
 import { createAnatomicalDriverRig } from "./driver-rig.js";
 import { repainted } from "./texture-pack.js";
@@ -1787,207 +1791,6 @@ function getWetTireTextures(isRear = false) {
   return pack;
 }
 
-let _rotorCache = null;
-function getBrakeRotorTextures() {
-  if (_rotorCache !== null) return _rotorCache;
-  const S = 512;
-  const alb = makeCanvas(S, S);
-  const rgh = makeCanvas(S, S);
-  const emi = makeCanvas(S, S);
-  if (!alb || !rgh || !emi) {
-    _rotorCache = {};
-    return _rotorCache;
-  }
-  const cx = S / 2;
-  const cy = S / 2;
-  const actx = alb.ctx;
-  const rctx = rgh.ctx;
-  const ectx = emi.ctx;
-
-  // Base bright machined metallic swept iron/carbon-ceramic disc (high contrast behind dark gunmetal spokes)
-  actx.fillStyle = "#a4adb9";
-  actx.fillRect(0, 0, S, S);
-  rctx.fillStyle = "rgb(70,70,70)";
-  rctx.fillRect(0, 0, S, S);
-  ectx.fillStyle = "#000000";
-  ectx.fillRect(0, 0, S, S);
-
-  // Swept friction track glow mask (face occupies r = 0..240; dedicated vented outer rim occupies r = 242..256)
-  const glowGrad = ectx.createRadialGradient(cx, cy, 114, cx, cy, 240);
-  glowGrad.addColorStop(0.00, "#000000");
-  glowGrad.addColorStop(0.14, "#4e4e4e");
-  glowGrad.addColorStop(0.48, "#ffffff");
-  glowGrad.addColorStop(0.86, "#ececec");
-  glowGrad.addColorStop(1.00, "#9e9e9e");
-  ectx.fillStyle = glowGrad;
-  ectx.beginPath();
-  ectx.arc(cx, cy, 242, 0, Math.PI * 2);
-  ectx.fill();
-
-  // Concentric brushed metallic lathe scoring rings (bright 152..196 sRGB iron/ceramic band r = 118..240)
-  const rnd = mulberry32(887766);
-  for (let r = 118; r <= 240; r += 1.5) {
-    const v = Math.max(152, Math.min(196, Math.round(174 + (rnd() - 0.5) * 32 + Math.sin(r * 0.45) * 12)));
-    actx.strokeStyle = `rgb(${v},${Math.min(200, v + 2)},${Math.min(206, v + 6)})`;
-    actx.lineWidth = 1.6;
-    actx.beginPath();
-    actx.arc(cx, cy, r, 0, Math.PI * 2);
-    actx.stroke();
-
-    const rv = 48 + Math.round(rnd() * 34);
-    rctx.strokeStyle = `rgb(${rv},${rv},${rv})`;
-    rctx.lineWidth = 1.4;
-    rctx.beginPath();
-    rctx.arc(cx, cy, r, 0, Math.PI * 2);
-    rctx.stroke();
-  }
-
-  // Dedicated outer ventilated rim band (r = 242..256): solid outer cheeks + 36 radial cooling vane slots
-  actx.strokeStyle = "#3a404a";
-  actx.lineWidth = 14;
-  actx.beginPath();
-  actx.arc(cx, cy, 249, 0, Math.PI * 2);
-  actx.stroke();
-  rctx.strokeStyle = "rgb(112,112,112)";
-  rctx.lineWidth = 14;
-  rctx.beginPath();
-  rctx.arc(cx, cy, 249, 0, Math.PI * 2);
-  rctx.stroke();
-  ectx.strokeStyle = "#b4b4b4";
-  ectx.lineWidth = 14;
-  ectx.beginPath();
-  ectx.arc(cx, cy, 249, 0, Math.PI * 2);
-  ectx.stroke();
-
-  const ventCount = 36;
-  for (let v = 0; v < ventCount; v++) {
-    const a0 = (v / ventCount) * Math.PI * 2;
-    const a1 = a0 + (Math.PI * 2 / ventCount) * 0.48;
-    actx.strokeStyle = "#0b0d12";
-    actx.lineWidth = 7.5;
-    actx.beginPath();
-    actx.arc(cx, cy, 252.5, a0, a1);
-    actx.stroke();
-
-    rctx.strokeStyle = "rgb(230,230,230)";
-    rctx.lineWidth = 7.5;
-    rctx.beginPath();
-    rctx.arc(cx, cy, 252.5, a0, a1);
-    rctx.stroke();
-
-    // Recessed glowing internal vent cavity wall
-    ectx.strokeStyle = "#3a3a3a";
-    ectx.lineWidth = 7.0;
-    ectx.beginPath();
-    ectx.arc(cx, cy, 252.5, a0, a1);
-    ectx.stroke();
-  }
-
-  // Inner dark oxidized rotor hat region
-  actx.fillStyle = "#1b1e24";
-  actx.beginPath();
-  actx.arc(cx, cy, 122, 0, Math.PI * 2);
-  actx.fill();
-  ectx.fillStyle = "#000000";
-  ectx.beginPath();
-  ectx.arc(cx, cy, 120, 0, Math.PI * 2);
-  ectx.fill();
-
-  // 12 curved-arc cross-drilled cooling hole groups + curved thermal slots
-  const heights = new Float32Array(S * S);
-  heights.fill(0.75);
-  const punchCircle = (px, py, rad) => {
-    actx.fillStyle = "#08090c";
-    actx.beginPath();
-    actx.arc(px, py, rad, 0, Math.PI * 2);
-    actx.fill();
-    rctx.fillStyle = "rgb(240,240,240)";
-    rctx.beginPath();
-    rctx.arc(px, py, rad + 0.5, 0, Math.PI * 2);
-    rctx.fill();
-    // Keep cross-drilled holes dark silhouettes against blazing orange-white rotor!
-    ectx.fillStyle = "#060606";
-    ectx.beginPath();
-    ectx.arc(px, py, rad * 0.92, 0, Math.PI * 2);
-    ectx.fill();
-
-    const rInt = Math.ceil(rad + 2);
-    for (let oy = -rInt; oy <= rInt; oy++) {
-      for (let ox = -rInt; ox <= rInt; ox++) {
-        const xx = Math.round(px + ox);
-        const yy = Math.round(py + oy);
-        if (xx >= 0 && xx < S && yy >= 0 && yy < S) {
-          const dist = Math.hypot(ox, oy);
-          if (dist < rad + 1.5) {
-            const k = Math.max(0, Math.min(1, (dist - rad * 0.65) / (rad * 0.55)));
-            heights[yy * S + xx] = Math.min(heights[yy * S + xx], 0.1 + 0.65 * k);
-          }
-        }
-      }
-    }
-  };
-
-  const groups = 12;
-  for (let g = 0; g < groups; g++) {
-    const baseAng = (g / groups) * Math.PI * 2;
-    // 4 staggered cross-drilled holes curving outward (inside r = 240 face band)
-    for (let h = 0; h < 4; h++) {
-      const rr = 140 + h * 25;
-      const ang = baseAng + h * 0.085;
-      punchCircle(cx + Math.cos(ang) * rr, cy + Math.sin(ang) * rr, 5.0);
-    }
-    // Swept cooling slot between drill arcs
-    const slotAng = baseAng + Math.PI / groups;
-    actx.strokeStyle = "#101218";
-    actx.lineWidth = 4.0;
-    actx.lineCap = "round";
-    actx.beginPath();
-    actx.moveTo(cx + Math.cos(slotAng) * 138, cy + Math.sin(slotAng) * 138);
-    actx.lineTo(cx + Math.cos(slotAng + 0.14) * 228, cy + Math.sin(slotAng + 0.14) * 228);
-    actx.stroke();
-
-    ectx.strokeStyle = "#1a1a1a";
-    ectx.lineWidth = 3.4;
-    ectx.lineCap = "round";
-    ectx.beginPath();
-    ectx.moveTo(cx + Math.cos(slotAng) * 138, cy + Math.sin(slotAng) * 138);
-    ectx.lineTo(cx + Math.cos(slotAng + 0.14) * 228, cy + Math.sin(slotAng + 0.14) * 228);
-    ectx.stroke();
-  }
-
-  // Concentric height scoring on face + outer cooling vane relief on rim band
-  for (let y = 0; y < S; y++) {
-    for (let x = 0; x < S; x++) {
-      const r = Math.hypot(x - cx, y - cy);
-      if (r > 122 && r < 240) {
-        heights[y * S + x] += Math.sin(r * 1.4) * 0.035;
-      } else if (r >= 247 && r <= 256) {
-        const ang = (Math.atan2(y - cy, x - cx) + Math.PI * 2) % (Math.PI * 2);
-        const phase = (ang / (Math.PI * 2)) * ventCount;
-        const frac = phase - Math.floor(phase);
-        if (frac < 0.48) heights[y * S + x] = 0.18;
-      }
-    }
-  }
-
-  const map = new THREE.CanvasTexture(alb.cv);
-  map.colorSpace = THREE.SRGBColorSpace;
-  map.anisotropy = 8;
-
-  const roughnessMap = new THREE.CanvasTexture(rgh.cv);
-  roughnessMap.colorSpace = THREE.NoColorSpace;
-  roughnessMap.anisotropy = 4;
-
-  const emissiveMap = new THREE.CanvasTexture(emi.cv);
-  emissiveMap.colorSpace = THREE.NoColorSpace;
-  emissiveMap.anisotropy = 4;
-
-  const normalMap = heightFieldToNormalTexture(heights, S, S, 2.5, false);
-
-  _rotorCache = { map, normalMap, roughnessMap, emissiveMap };
-  return _rotorCache;
-}
-
 let _spokeBlurCache = null;
 /** Cached 512x512 brushed-metal radial motion-blur spoke disc texture (translucent brake window lets glowing rotors shine through!). */
 function getSpokeBlurTextures() {
@@ -3232,127 +3035,6 @@ function buildBeveledSpoke(p0, p1, halfW0, halfW1, depth0, depth1, sideSign) {
   return geo;
 }
 
-/** Build merged symmetric 10-spoke razor-straight beveled CNC forged Y-rim spokes (both wheel faces). */
-function buildForgedYSpokesGeometry(dishX = 0.126, hubX = 0.080, bowlSegments = 40) {
-  const parts = [];
-  const midX = hubX + (dishX - hubX) * 0.26;
-  for (const side of [-1, 1]) {
-    for (let k = 0; k < 5; ++k) {
-      const a = (k * 2 * Math.PI) / 5;
-      // Short sculpted CNC hub root gusset feeding the Y-split
-      const stem = buildBeveledSpoke(
-        new THREE.Vector3(side * hubX, 0, 0.052),
-        new THREE.Vector3(side * midX, 0, 0.086),
-        0.0110, 0.0086, 0.015, 0.0135, side,
-      );
-      parts.push(stem.rotateX(a));
-      // Twin razor-straight beveled diverging forged Y-spokes with wide open brake windows
-      for (const bend of [-1, 1]) {
-        const arm = buildBeveledSpoke(
-          new THREE.Vector3(side * (midX - 0.002), bend * 0.0055, 0.078),
-          new THREE.Vector3(side * dishX, bend * 0.0585, 0.190),
-          0.0064, 0.0054, 0.0145, 0.0120, side,
-        );
-        parts.push(arm.rotateX(a));
-      }
-    }
-    // Crisp stepped CNC center-lock hub bowl
-    const center = new THREE.LatheGeometry([
-      [0.036, 0.000], [0.048, 0.002], [0.060, 0.005], [0.064, 0.010],
-      [0.061, 0.022], [0.051, 0.026], [0.043, 0.023], [0.039, 0.016], [0.036, 0.000],
-    ].map(([r, x]) => new THREE.Vector2(r, (hubX - 0.018) + x)), bowlSegments);
-    parts.push(center.rotateZ((-side * Math.PI) / 2));
-  }
-  return buildMergedGeometry(parts);
-}
-
-/** Build double-sided concave brushed-metal radial motion-blur spoke annulus matching exact Y-spoke dish slope. */
-function buildSpokeBlurDiscGeometry(dishX = 0.126, hubX = 0.080, radialSegs = 48) {
-  const parts = [];
-  const rings = [
-    [0.054, hubX],
-    [0.088, hubX + (dishX - hubX) * 0.25],
-    [0.140, hubX + (dishX - hubX) * 0.64],
-    [0.191, dishX + 0.002],
-  ];
-  const cols = radialSegs + 1;
-  for (const side of [-1, 1]) {
-    const pos = [];
-    const uvs = [];
-    const idx = [];
-    for (let ri = 0; ri < rings.length; ri++) {
-      const [r, ax] = rings[ri];
-      const rNorm = (r / 0.192) * 0.495;
-      for (let j = 0; j <= radialSegs; j++) {
-        const a = (j / radialSegs) * Math.PI * 2;
-        const ca = Math.cos(a), sa = Math.sin(a);
-        pos.push(side * ax, ca * r, sa * r);
-        uvs.push(0.5 + ca * rNorm, 0.5 + sa * rNorm);
-      }
-    }
-    for (let ri = 0; ri < rings.length - 1; ri++) {
-      const rA = ri * cols;
-      const rB = (ri + 1) * cols;
-      for (let j = 0; j < radialSegs; j++) {
-        const a = rA + j, b = rB + j, c = rB + j + 1, d = rA + j + 1;
-        if (side > 0) idx.push(a, b, c, a, c, d);
-        else idx.push(a, c, b, a, d, c);
-      }
-    }
-    const g = new THREE.BufferGeometry();
-    g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-    g.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
-    g.setIndex(idx);
-    g.computeVertexNormals();
-    parts.push(g);
-  }
-  return buildMergedGeometry(parts);
-}
-
-/** Build double-sided cross-drilled carbon-ceramic brake rotor mesh geometry (centered at x = 0)
- *  with 36 physical recessed perimeter cooling-vane flutes & chamfered outer cheeks (R <= 0.170 m). */
-function buildBrakeRotorGeometry() {
-  const parts = [];
-  const R = 0.170;
-  const halfT = 0.0165;
-
-  // +X and -X rotor faces mapped cleanly inside r = 0..240 px (UV radius 0.47) so outer rim stays separate
-  for (const s of [-1, 1]) {
-    const face = new THREE.CircleGeometry(R - 0.0012, 48);
-    const fUv = face.attributes.uv;
-    for (let i = 0; i < fUv.count; i++) {
-      fUv.setXY(i, 0.5 + (fUv.getX(i) - 0.5) * 0.94, 0.5 + (fUv.getY(i) - 0.5) * 0.94);
-    }
-    face.rotateY(s > 0 ? Math.PI / 2 : -Math.PI / 2);
-    face.translate(s * halfT, 0, 0);
-    parts.push(face);
-  }
-  // Ventilated outer edge rim: 72 radial segments (36 physical recessed perimeter cooling-vane flutes!)
-  // + chamfered outer cheeks mapped onto the dedicated radial cooling-vane ring (r = 244..253 px)
-  const rim = new THREE.CylinderGeometry(R, R, halfT * 2, 72, 2, true);
-  rim.rotateZ(Math.PI / 2);
-  const rPos = rim.attributes.position;
-  const rUv = rim.attributes.uv;
-  for (let i = 0; i < rPos.count; i++) {
-    const x = rPos.getX(i), y = rPos.getY(i), z = rPos.getZ(i);
-    const ang = Math.atan2(z, y);
-    const cheek = Math.min(1, Math.abs(x) / halfT); // 0 at center cooling channel, 1 at outer cheeks
-    const rLen = Math.hypot(y, z) || R;
-    // Physical recessed perimeter cooling vanes along center channel (36 alternating vane slots & pillars)
-    const vaneWave = Math.cos(ang * 36.0);
-    const targetR = cheek < 0.35
-      ? (vaneWave < 0 ? R - 0.0045 : R)
-      : (R - 0.0012);
-    const sc = targetR / rLen;
-    rPos.setXYZ(i, x, y * sc, z * sc);
-    const uvR = 0.493 - cheek * 0.015;
-    rUv.setXY(i, 0.5 + Math.cos(ang) * uvR, 0.5 + Math.sin(ang) * uvR);
-  }
-  rim.computeVertexNormals();
-  parts.push(rim);
-  return buildMergedGeometry(parts);
-}
-
 const FRONT_WHEEL_WIDTH_SCALE = 0.29 / 0.312;  // 0.290 m front slick
 const REAR_WHEEL_WIDTH_SCALE = 0.365 / 0.312;  // 0.365 m staggered wide rear slick
 const _sharedWheelGeos = new Map();
@@ -3362,12 +3044,9 @@ function getWheelGeometries(isRear = false, far = false) {
   if (_sharedWheelGeos.has(kind)) return _sharedWheelGeos.get(kind);
   const widthScale = isRear ? REAR_WHEEL_WIDTH_SCALE : FRONT_WHEEL_WIDTH_SCALE;
   const bHalf = 0.146 * widthScale; // 0.1357 m front / 0.1708 m deep-dish rear
-  const dishX = isRear ? 0.156 : 0.124;
-  const hubX = isRear ? 0.088 : 0.078;
   const tire = buildSlickTireGeometry(far ? 48 : 72, widthScale);
 
-  // Stepped multi-piece forged rim barrel (closed double-walled LatheGeometry revolved around X)
-  // Inner barrel clearance strictly stays 0.190 m so 6-piston calipers clear with exact tolerances!
+  // The rim: a double-walled ring with a lip on both sides. The drum turns inside it with 6 mm to spare.
   const barrelPts = [
     new THREE.Vector2(0.214, -bHalf),
     new THREE.Vector2(0.214, bHalf),
@@ -3382,132 +3061,19 @@ function getWheelGeometries(isRear = false, far = false) {
     new THREE.Vector2(0.214, -bHalf),
   ];
   const barrel = new THREE.LatheGeometry(far ? barrelPts.filter((_, i) => i !== 3 && i !== 8) : barrelPts, far ? 36 : 72);
-  const trimParts = [];
-  for (const side of [-1, 1]) {
-    const ring = (radius, tube, x, around = 56) => new THREE.TorusGeometry(radius, tube, far ? 3 : 5, far ? 36 : around)
-      .rotateY(Math.PI / 2).translate(side * x, 0, 0);
-    if (far) {
-      trimParts.push(ring(0.2055, 0.0028, bHalf - 0.0005));
-      continue;
-    }
-    // Crisp CNC diamond-cut outer rim lip highlight + inner center-lock flange rings
-    trimParts.push(
-      ring(0.2055, 0.0028, bHalf - 0.0005),
-      ring(0.1975, 0.0018, bHalf - 0.013),
-      ring(0.045, 0.0028, hubX + 0.013, 28),
-    );
-    // 10 recessed forged hub drive-pin bosses
-    for (let k = 0; k < 10; ++k) {
-      const a = (k * Math.PI) / 5 + Math.PI / 10;
-      const boss = new THREE.CylinderGeometry(0.0038, 0.0046, 0.007, 6)
-        .rotateZ(Math.PI / 2).translate(side * (hubX + 0.007), Math.cos(a) * 0.053, Math.sin(a) * 0.053);
-      trimParts.push(boss);
-    }
-    // P2-1: 90-degree machined billet motorsport rim valve stem seated on inner drop-center barrel
-    const va = Math.PI * 0.25;
-    const vCos = Math.cos(va);
-    const vSin = Math.sin(va);
-    const vX = bHalf - 0.042;
-    const vHexBase = new THREE.CylinderGeometry(0.0052, 0.0058, 0.0045, 6)
-      .rotateX(-va)
-      .translate(side * vX, vCos * 0.186, vSin * 0.186);
-    const vStemRad = new THREE.CylinderGeometry(0.0032, 0.0036, 0.014, 8)
-      .rotateX(-va)
-      .translate(side * vX, vCos * 0.179, vSin * 0.179);
-    const vElbow = new THREE.SphereGeometry(0.0038, 8, 6)
-      .translate(side * vX, vCos * 0.172, vSin * 0.172);
-    const vBarrel = new THREE.CylinderGeometry(0.0030, 0.0034, 0.015, 8)
-      .rotateZ(Math.PI / 2)
-      .translate(side * (vX + 0.007), vCos * 0.172, vSin * 0.172);
-    const vCap = new THREE.CylinderGeometry(0.0036, 0.0036, 0.005, 8)
-      .rotateZ(Math.PI / 2)
-      .translate(side * (vX + 0.015), vCos * 0.172, vSin * 0.172);
-    trimParts.push(vHexBase, vStemRad, vElbow, vBarrel, vCap);
-  }
-  const trim = buildMergedGeometry(trimParts);
   barrel.rotateZ(Math.PI / 2);
+  const lips = buildMergedGeometry([-1, 1].map((side) => new THREE.TorusGeometry(0.2055, 0.0028, far ? 3 : 5, far ? 36 : 56)
+    .rotateY(Math.PI / 2).translate(side * (bHalf - 0.0005), 0, 0)));
 
-  const spokes = buildForgedYSpokesGeometry(dishX, hubX, far ? 14 : 40);
-  const spokeBlur = buildSpokeBlurDiscGeometry(dishX, hubX, 48);
-
-  const stripeX = bHalf - 0.030;
-  const rimStripe = buildMergedGeometry([
-    new THREE.TorusGeometry(0.209, 0.0036, 8, 44).rotateY(Math.PI / 2).translate(stripeX, 0, 0),
-    new THREE.TorusGeometry(0.209, 0.0036, 8, 44).rotateY(Math.PI / 2).translate(-stripeX, 0, 0),
-  ]);
-
-  // Precision CNC machined titanium 6-point center-lock hex nut + stepped splined socket bore
-  const nutParts = [];
-  const clipParts = [];
-  for (const s of [-1, 1]) {
-    // Machined titanium hex nut base collar + 6-point recessed hex flats + central spindle boss
-    nutParts.push(
-      new THREE.CylinderGeometry(0.040, 0.045, 0.010, 24).rotateZ(Math.PI / 2).translate(s * (hubX + 0.004), 0, 0),
-      new THREE.CylinderGeometry(0.032, 0.037, 0.024, 6).rotateZ(Math.PI / 2).translate(s * (hubX + 0.017), 0, 0),
-    );
-    if (far) continue;
-    nutParts.push(
-      new THREE.CylinderGeometry(0.020, 0.023, 0.012, 12).rotateZ(Math.PI / 2).translate(s * (hubX + 0.029), 0, 0),
-      new THREE.TorusGeometry(0.017, 0.0022, 6, 18).rotateY(Math.PI / 2).translate(s * (hubX + 0.035), 0, 0),
-    );
-    // anodized safety retention lock-ring collar + spring retention safety clip (red left / blue right)
-    clipParts.push(
-      new THREE.TorusGeometry(0.0265, 0.0030, 8, 24).rotateY(Math.PI / 2).translate(s * (hubX + 0.027), 0, 0),
-      new THREE.BoxGeometry(0.005, 0.046, 0.0055).translate(s * (hubX + 0.034), 0, 0),
-      new THREE.BoxGeometry(0.005, 0.009, 0.015).translate(s * (hubX + 0.033), 0.021, 0),
-      new THREE.BoxGeometry(0.005, 0.009, 0.015).translate(s * (hubX + 0.033), -0.021, 0),
-    );
-  }
-  const centerNut = buildMergedGeometry(nutParts);
-  const centerLockClip = clipParts.length ? buildMergedGeometry(clipParts) : null;
-
-  const rotor = buildBrakeRotorGeometry();
-
-  // Inner dark-anodized floating aluminum rotor bell/hat with 10 recessed CNC lightening scallops
-  // + 10 separate bright anodized titanium-gold floating-disc bobbins (0xc8a862, zero extra draw calls!)
-  const hatCoreParts = [new THREE.CylinderGeometry(0.088, 0.088, 0.056, far ? 16 : 24).rotateZ(Math.PI / 2)];
-  if (!far) {
-    for (const x of [-0.027, 0.027]) hatCoreParts.push(new THREE.TorusGeometry(0.084, 0.0036, 5, 30).rotateY(Math.PI / 2).translate(x, 0, 0));
-  }
-  const hatScallopParts = [];
-  const bobbinParts = [];
-  for (let b = 0; b < 10 && !far; b++) {
-    const a = (b / 10) * Math.PI * 2;
-    const aMid = a + Math.PI / 10;
-    // Recessed dark-cavity CNC lightening scallop pocket between bobbin bosses on both bell faces
-    for (const sx of [-1, 1]) {
-      hatScallopParts.push(
-        new THREE.CylinderGeometry(0.0095, 0.0085, 0.0035, 10)
-          .rotateZ(Math.PI / 2)
-          .translate(sx * 0.0282, Math.cos(aMid) * 0.068, Math.sin(aMid) * 0.068),
-      );
-      hatCoreParts.push(
-        new THREE.BoxGeometry(0.0045, 0.022, 0.0065)
-          .rotateX(-a)
-          .translate(sx * 0.028, Math.cos(a) * 0.072, Math.sin(a) * 0.072),
-      );
-    }
-    // Bright anodized titanium-gold floating-disc bobbin collar + outer retaining washer
-    bobbinParts.push(
-      new THREE.CylinderGeometry(0.0072, 0.0072, 0.048, 8)
-        .rotateZ(Math.PI / 2)
-        .translate(0, Math.cos(a) * 0.091, Math.sin(a) * 0.091),
-      new THREE.TorusGeometry(0.0070, 0.0018, 4, 10)
-        .rotateY(Math.PI / 2)
-        .translate(0.024, Math.cos(a) * 0.091, Math.sin(a) * 0.091),
-      new THREE.TorusGeometry(0.0070, 0.0018, 4, 10)
-        .rotateY(Math.PI / 2)
-        .translate(-0.024, Math.cos(a) * 0.091, Math.sin(a) * 0.091),
-    );
-  }
-  const rotorHat = buildMergedGeometry(hatCoreParts);
-
-  // Satin forged dark gunmetal barrel + rotor hat + titanium-gold bobbins + CNC lip + center-lock nut
-  // (10 forged Y-spokes kept separate in `spokes` so they smoothly cross-fade into radial blur above 15 m/s!)
+  // The face stands at +x; `setSide` turns it round for the wheels on the right.
+  const face = buildWheelFace(bHalf, isRear, far, buildBeveledSpoke);
+  const spokes = buildMergedGeometry(face.spokes);
+  const centerNut = buildMergedGeometry(face.nut);
+  const centerLockClip = face.clip.length ? buildMergedGeometry(face.clip) : null;
   const alloyParts = [
-    [barrel, 0x161920], [rotorHat, 0x22262e], [trim, 0xd4dce8], [centerNut, 0xb8c2ce],
+    [barrel, 0x161920], [lips, 0xd4dce8], [centerNut, 0xb8c2ce],
+    [buildMergedGeometry(face.cover), 0x24262a], [buildMergedGeometry(face.dish), 0x0c0d10], [buildMergedGeometry(face.bell), 0x3a3d43],
   ];
-  if (!far) alloyParts.push([buildMergedGeometry(hatScallopParts), 0x0b0d12], [buildMergedGeometry(bobbinParts), 0xc8a862]);
   const alloy = buildMergedGeometry(alloyParts.map(([g]) => g.clone()));
   const tint = new Float32Array(alloy.attributes.position.count * 3);
   let offset = 0;
@@ -3516,7 +3082,8 @@ function getWheelGeometries(isRear = false, far = false) {
     for (let i = 0; i < geometry.attributes.position.count; i++, offset += 3) color.toArray(tint, offset);
   }
   alloy.setAttribute("color", new THREE.BufferAttribute(tint, 3));
-  const bundle = { tire, barrel, spokes, spokeBlur, rimStripe, centerNut, centerLockClip, alloy, rotor, widthScale };
+  const rim = buildMergedGeometry([alloyParts[0][0], ...alloyParts.slice(3).map(([g]) => g)].map((g) => g.clone())); // the ghost's, in one colour
+  const bundle = { tire, barrel: rim, spokes, spokeBlur: face.blur, rimStripe: face.stripe, centerNut, centerLockClip, alloy, widthScale };
   _sharedWheelGeos.set(kind, bundle);
   return bundle;
 }
@@ -3601,10 +3168,10 @@ export function setStaticWheelLoad(newtons) {
 }
 
 /**
- * Build a racing slick wheel with beveled profile, staggered widths (0.29 m front / 0.365 m rear),
- * forged 10-spoke concave Y-rim with brushed-metal radial motion-blur crossfade above 15 m/s,
- * titanium centre-lock nut with a locking clip, and a carbon brake disc that glows when hot.
- * Exposes `holder.userData.setBrakeGlow(heat)` (heat 0..1, zero allocations).
+ * Build a racing wheel, 0.29 m wide in front and 0.365 m behind. The face with its cover, ten short spokes and
+ * one nut stands at +x; above 15 m/s a blurred disc takes over from the spokes. The brake is hidden in the drum
+ * on the hub, and only a little of its light comes through behind the spokes.
+ * `holder.userData.setSide(-1)` turns the face to -x, `setBrakeGlow(heat)` takes the heat 0..1 (zero allocations).
  */
 export function buildWheel(opacity = 1, rimAccentHex = null, isRear = false, isRival = false) {
   const translucent = opacity < 1;
@@ -3630,6 +3197,9 @@ export function buildWheel(opacity = 1, rimAccentHex = null, isRear = false, isR
     const spokeMesh = new THREE.Mesh(geos.spokes, std(0x9fb8d6, { metalness: 0.82, roughness: 0.25 }));
     const nutMesh = new THREE.Mesh(geos.centerNut, std(CYAN_HEX, { metalness: 0.65, roughness: 0.25 }));
     holder.add(tireMesh, barrelMesh, spokeMesh, nutMesh);
+    holder.userData.setSide = (side) => {
+      for (const m of [barrelMesh, spokeMesh, nutMesh]) m.rotation.y = side < 0 ? Math.PI : 0;
+    };
     holder.userData.setBrakeGlow = () => {};
     holder.userData.setTireDirt = () => {};
     holder.userData.setTireMarbles = () => {};
@@ -3640,7 +3210,6 @@ export function buildWheel(opacity = 1, rimAccentHex = null, isRear = false, isR
   }
 
   let tireTex = getTireTextures(rearStance);
-  const rotorTex = getBrakeRotorTextures();
   const spokeBlurTex = getSpokeBlurTextures();
 
   const physMat = (opts) => (typeof THREE.MeshPhysicalMaterial === "function")
@@ -3688,7 +3257,7 @@ export function buildWheel(opacity = 1, rimAccentHex = null, isRear = false, isR
   const flatSpot = { value: new THREE.Vector2(0, 0) };
   const sidewallAccent = { value: new THREE.Vector4(0, 0, 0, 0) };
   const brakeHeat = { value: 0 };
-  // The front axle takes most of the braking, so the rear discs stay much darker.
+  // The front axle takes most of the braking, so the rear brakes stay much darker.
   const brakeShare = { value: rearStance ? 0.4 : 1 };
   let explicitTemp = null;
   let explicitDmg = null;
@@ -3934,13 +3503,14 @@ export function buildWheel(opacity = 1, rimAccentHex = null, isRear = false, isR
     applyWorldAtmosphere?.(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: false, cloudStrength: 0.55 });
   };
 
-  // Forged alloy barrel + satin dark gunmetal spokes + CNC titanium center-lock nut with rotor thermal bounce
+  // Rim, cover, dish and nut. The dish takes a little of the light of the brake from the gap at its edge.
   const alloyMat = std(0xffffff, {
     vertexColors: true, roughness: 0.26, metalness: 0.88, envMapIntensity: 1.65,
   });
-  alloyMat.customProgramCacheKey = () => "apex_alloy_thermal_bounce_2026_v2";
+  alloyMat.customProgramCacheKey = () => "apex_alloy_thermal_bounce_2026_v3";
   alloyMat.onBeforeCompile = (shader) => {
     shader.uniforms.uBrakeHeat = brakeHeat;
+    shader.uniforms.uBrakeShare = brakeShare;
     shader.vertexShader =
       "varying vec3 vAlloyPos;\nvarying vec3 vAlloyObjN;\n" +
       shader.vertexShader.replace(
@@ -3948,7 +3518,7 @@ export function buildWheel(opacity = 1, rimAccentHex = null, isRear = false, isR
         "#include <begin_vertex>\nvAlloyPos = position;\nvAlloyObjN = objectNormal;",
       );
     shader.fragmentShader =
-      "uniform float uBrakeHeat;\nuniform float uHeadlightInt;\nvarying vec3 vAlloyPos;\nvarying vec3 vAlloyObjN;\n" +
+      "uniform float uBrakeHeat;\nuniform float uBrakeShare;\nuniform float uHeadlightInt;\nvarying vec3 vAlloyPos;\nvarying vec3 vAlloyObjN;\n" +
       shader.fragmentShader.replace(
         "#include <emissivemap_fragment>",
         `#include <emissivemap_fragment>
@@ -3966,11 +3536,9 @@ export function buildWheel(opacity = 1, rimAccentHex = null, isRear = false, isR
           vec3 alGlow = mix(vec3(0.76, 0.025, 0.002), vec3(1.0, 0.10, 0.005), alHeat);
           float alEye = ${GLOW_EYE};
           totalEmissiveRadiance += alGlow * (pow(alHeat, 1.45) * 0.02 * alMask * alEye);
-          // The disc lights the inside of the barrel a little; the barrel itself never glows.
-          float alBarrelBand = smoothstep(0.142, 0.188, alR) * (1.0 - smoothstep(0.210, 0.228, alR));
-          float alBarrelAxial = 1.0 - smoothstep(0.04, 0.185, abs(vAlloyPos.x));
-          vec3 alBarrelCol = mix(vec3(0.92, 0.12, 0.010), vec3(1.0, 0.36, 0.045), alBarrelH);
-          totalEmissiveRadiance += alBarrelCol * (pow(alBarrelH, 1.38) * 0.035 * alBarrelBand * alBarrelAxial * (0.32 + 0.68 * alInRad) * alEye);
+          float alDish = smoothstep(0.104, 0.146, alR) * (1.0 - smoothstep(0.1465, 0.1480, alR));
+          vec3 alDishCol = mix(vec3(0.92, 0.05, 0.003), vec3(1.0, 0.22, 0.016), alHeat);
+          totalEmissiveRadiance += alDishCol * (pow(alHeat, 1.38) * 0.10 * alDish * alDish * uBrakeShare * alEye);
         }`,
       );
     calmSkyColour(shader, METAL_SKY);
@@ -3979,8 +3547,7 @@ export function buildWheel(opacity = 1, rimAccentHex = null, isRear = false, isR
   const alloyMesh = new THREE.Mesh(geos.alloy, alloyMat);
   alloyMesh.name = "AR-01 / machined flanges";
 
-  // Dedicated forged 10-spoke concave Y-spokes mesh (rich satin forged titanium-gunmetal showroom presence
-  // + smooth angular-velocity handoff into the radial spoke-blur disc at 100-260 km/h — zero checkerboard stipple!)
+  // The ten spokes fade into the blurred disc between 21 and 31 m/s.
   const spokesMat = std(0x565759, {
     roughness: 0.22, metalness: 0.90, envMapIntensity: 1.85,
   });
@@ -4110,124 +3677,18 @@ export function buildWheel(opacity = 1, rimAccentHex = null, isRear = false, isR
     rimStripeMesh.name = "AR-01 / rim accent";
   }
 
-  // Per-wheel cloned material with bright brushed iron/ceramic face + blackbody radial thermal gradient + spin blur
-  const discMat = std(0xe4eaf2, {
-    map: rotorTex.map ?? null,
-    normalMap: rotorTex.normalMap ?? null,
-    normalScale: new THREE.Vector2(0.85, 0.85),
-    roughnessMap: rotorTex.roughnessMap ?? null,
-    roughness: 0.28,
-    metalness: 0.68,
-    emissive: new THREE.Color(0xffffff),
-    emissiveMap: rotorTex.emissiveMap ?? null,
-    emissiveIntensity: 0.0,
-    envMapIntensity: 1.55,
-  });
-  discMat.customProgramCacheKey = () => "apex_rotor_blackbody_2026_v2";
-  discMat.onBeforeCompile = (shader) => {
-    shader.uniforms.uBrakeHeat = brakeHeat;
-    shader.uniforms.uBrakeShare = brakeShare;
-    shader.uniforms.uSpinBlur = spinBlur;
-    shader.vertexShader =
-      "varying vec3 vRotorPos;\n" +
-      shader.vertexShader.replace(
-        "#include <begin_vertex>",
-        "#include <begin_vertex>\nvRotorPos = position;",
-      );
-    shader.fragmentShader =
-      "uniform float uBrakeHeat;\nuniform float uBrakeShare;\nuniform float uHeadlightInt;\nuniform float uSpinBlur;\nvarying vec3 vRotorPos;\n" +
-      shader.fragmentShader
-        .replace(
-          "#include <map_fragment>",
-          `#ifdef USE_MAP
-            vec2 rUv = vMapUv;
-            vec2 rDx = dFdx(rUv), rDy = dFdy(rUv);
-            vec4 rCol = textureGrad(map, rUv, rDx, rDy);
-            if (uSpinBlur > 0.04) {
-              vec2 rSpoke = rUv - 0.5;
-              float rSweep = uSpinBlur * 0.42;
-              vec4 rAcc = rCol * 0.28;
-              for (int tap = 1; tap <= 2; tap++) {
-                float a = rSweep * float(tap) * 0.5;
-                float ca = cos(a), sa = sin(a);
-                vec2 perp = vec2(-rSpoke.y, rSpoke.x);
-                float wt = tap == 1 ? 0.22 : 0.14;
-                rAcc += textureGrad(map, vec2(0.5) + rSpoke * ca + perp * sa, rDx, rDy) * wt;
-                rAcc += textureGrad(map, vec2(0.5) + rSpoke * ca - perp * sa, rDx, rDy) * wt;
-              }
-              rCol = rAcc;
-            }
-            diffuseColor *= rCol;
-          #endif`,
-        )
-        .replace(
-          "#include <normal_fragment_maps>",
-          `#ifdef USE_NORMALMAP_TANGENTSPACE
-            vec3 mapN = texture2D(normalMap, vNormalMapUv).xyz * 2.0 - 1.0;
-            mapN.xy *= normalScale * (1.0 - smoothstep(0.10, 0.65, uSpinBlur) * 0.78);
-            normal = normalize(tbn * mapN);
-          #endif`,
-        )
-        .replace(
-          "#include <emissivemap_fragment>",
-          `float discH = clamp((uBrakeHeat - 0.38) / 0.62, 0.0, 1.0);
-          float discOnset = clamp((uBrakeHeat - 0.26) / 0.74, 0.0, 1.0);
-          float emDrive = max(totalEmissiveRadiance.r, max(totalEmissiveRadiance.g, totalEmissiveRadiance.b));
-          totalEmissiveRadiance = vec3(0.0);
-          if (discOnset > 0.001) {
-            float rNorm = length(vRotorPos.yz) / 0.170;
-            // Tightly concentrate thermal emission along the swept pad contact track (rNorm 0.62..0.92),
-            // keeping inner hub hat & outer ventilated metallic disc rim cool and detailed
-            float padTrack = smoothstep(0.63, 0.70, rNorm) * (1.0 - smoothstep(0.86, 0.92, rNorm));
-            float emMask = 1.0;
-            #ifdef USE_EMISSIVEMAP
-              vec2 eUv = vEmissiveMapUv;
-              vec2 eDx = dFdx(eUv), eDy = dFdy(eUv);
-              emMask = textureGrad(emissiveMap, eUv, eDx, eDy).r;
-              if (uSpinBlur > 0.04) {
-                vec2 eSpoke = eUv - 0.5;
-                float eSweep = uSpinBlur * 0.36;
-                float ca = cos(eSweep), sa = sin(eSweep);
-                vec2 ePerp = vec2(-eSpoke.y, eSpoke.x);
-                emMask = emMask * 0.44
-                  + textureGrad(emissiveMap, vec2(0.5) + eSpoke * ca + ePerp * sa, eDx, eDy).r * 0.28
-                  + textureGrad(emissiveMap, vec2(0.5) + eSpoke * ca - ePerp * sa, eDx, eDy).r * 0.28;
-              }
-            #endif
-            float rDelta = (rNorm - 0.77) / 0.120;
-            float radPeak = 0.34 + 0.66 * exp(-(rDelta * rDelta));
-            float scoreGrain = 0.82 + 0.18 * sin(rNorm * 140.0 + emMask * 3.0);
-            float holeMask = smoothstep(0.20, 0.60, emMask);
-            float bandTemp = clamp(discOnset * padTrack * radPeak * (0.58 + 0.42 * emMask), 0.0, 1.0);
-            float tCherry = smoothstep(0.03, 0.36, bandTemp);
-            float tOrange = smoothstep(0.34, 0.70, bandTemp);
-            float tHot    = smoothstep(0.68, 0.96, bandTemp);
-            // Hot carbon: dull cherry at 600 C, orange at 850 C, yellow-orange only where it peaks
-            vec3 bbCol = mix(vec3(0.62, 0.016, 0.001), vec3(1.0, 0.075, 0.004), tCherry);
-            bbCol = mix(bbCol, vec3(1.0, 0.26, 0.016), tOrange);
-            bbCol = mix(bbCol, vec3(1.0, 0.42, 0.050), tHot);
-            float bbRad = (tCherry * 0.22 + tOrange * 0.52 + tHot * 0.60) * (0.70 + emDrive * 0.06 + discH * 0.30) * scoreGrain;
-            totalEmissiveRadiance = bbCol * (bbRad * padTrack * holeMask * uBrakeShare * ${GLOW_EYE});
-          }`,
-        );
-    applyWorldAtmosphere?.(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: false, cloudStrength: 0.55 });
-  };
-  const discMesh = new THREE.Mesh(geos.rotor, discMat);
-  discMesh.name = "AR-01 / brake rotor";
-
-  // Solid tire carcass casts the complete cylindrical wheel shadow; alloy barrel, spokes, rotor,
-  // center-lock clip, rim pinstripe & spin-blur disc all sit inside the tire silhouette (-24 shadow draws across 6 cars!).
-  for (const noSh of [alloyMesh, spokesMesh, spokeBlurMesh, clipMesh, discMesh, rimStripeMesh]) {
+  // The tyre casts the shadow of the whole wheel; everything else sits inside its outline.
+  for (const noSh of [alloyMesh, spokesMesh, spokeBlurMesh, clipMesh, rimStripeMesh]) {
     if (!noSh) continue;
     noSh.castShadow = false;
     noSh.userData.skipShadowCast = true;
   }
-  for (const noRefl of [spokeBlurMesh, clipMesh, discMesh, rimStripeMesh]) {
+  for (const noRefl of [spokeBlurMesh, clipMesh, rimStripeMesh]) {
     if (!noRefl) continue;
     noRefl.userData.skipReflection = true;
   }
 
-  holder.add(tireMesh, alloyMesh, spokesMesh, spokeBlurMesh, discMesh);
+  holder.add(tireMesh, alloyMesh, spokesMesh, spokeBlurMesh);
   if (clipMesh) holder.add(clipMesh);
   if (rimStripeMesh) holder.add(rimStripeMesh);
   holder.userData.setRimAccent = (hex) => {
@@ -4235,7 +3696,17 @@ export function buildWheel(opacity = 1, rimAccentHex = null, isRear = false, isR
   };
 
   let isWetCompound = false;
-  let lastClipSide = 0;
+  let faceSide = 0;
+  /** Which side of the car the wheel is on: 1 left (+x), -1 right. The face looks away from the car. */
+  holder.userData.setSide = (side) => {
+    if (side === faceSide) return;
+    faceSide = side;
+    const turn = side < 0 ? Math.PI : 0;
+    alloyMesh.rotation.y = spokesMesh.rotation.y = spokeBlurMesh.rotation.y = turn;
+    if (clipMesh) clipMesh.rotation.y = turn;
+    if (rimStripeMesh) rimStripeMesh.rotation.y = turn;
+    if (clipMat) clipMat.color.setHex(side > 0 ? 0xb81e1a : 0x1b56b0); // red left, blue right
+  };
   const applyStance = (wantRear) => {
     if (wantRear === rearStance) return;
     rearStance = wantRear;
@@ -4290,12 +3761,7 @@ export function buildWheel(opacity = 1, rimAccentHex = null, isRear = false, isR
     if ("specularIntensity" in sidewallMat) sidewallMat.specularIntensity = DRY_WALL_SPEC + 0.36 * wet;
 
     const side = slot % 2 ? 1 : -1; // +X is left
-    // Bring cross-drilled rotor proudly outboard behind slim spokes (matched to caliper!) + Left-Red/Right-Blue clip
-    if (side !== lastClipSide) {
-      lastClipSide = side;
-      discMesh.position.x = side * 0.030;
-      if (clipMat) clipMat.color.setHex(side > 0 ? 0xb81e1a : 0x1b56b0);
-    }
+    holder.userData.setSide(side);
     const settle = front ? .04627 : .056898;
     // Mirror vehicle_wheel_kinematics. Apply camber in the upright frame,
     // between steering and spin, including the rear suspension.
@@ -4339,6 +3805,7 @@ export function buildWheel(opacity = 1, rimAccentHex = null, isRear = false, isR
     spokesMesh.rotation.z = rimWobble;
     spokeBlurMesh.rotation.z = rimWobble;
     if (clipMesh) clipMesh.rotation.z = rimWobble;
+    if (rimStripeMesh) rimStripeMesh.rotation.z = rimWobble;
 
     // Sidewall branding stays razor-sharp below 15 m/s (54 km/h); brushed-metal radial spoke blur ramps
     // smoothly across 54..115 km/h (15..32 m/s) with tangential rotational streak smoothing across 100..260 km/h
@@ -4383,12 +3850,8 @@ export function buildWheel(opacity = 1, rimAccentHex = null, isRear = false, isR
     position.needsUpdate = true;
   };
 
-  // Zero-allocation incandescent blackbody thermal driver (strictly dark metallic below 0.38!)
   holder.userData.setBrakeGlow = (heat) => {
-    const h = heat <= 0 ? 0 : heat >= 1 ? 1 : heat;
-    brakeHeat.value = h;
-    const discH = h > 0.38 ? (h - 0.38) / 0.62 : 0;
-    discMat.emissiveIntensity = discH > 0 ? Math.pow(discH, 1.35) * 4.5 : 0;
+    brakeHeat.value = heat <= 0 ? 0 : heat >= 1 ? 1 : heat;
   };
   holder.userData.setTireDirt = (dirt) => {
     tireDirt.value = dirt <= 0 ? 0 : dirt >= 1 ? 1 : dirt;
@@ -5074,7 +4537,7 @@ function bakeReference(group, opacity, paint, accent, brake, rain) {
  *  • `bodyMeshes` — baked static bodywork meshes for Crumple crash deformation
  *  • `updateSuspension(wheelLocalPos)` — 4 Vector3s in car-local space (zero allocs)
  *  • `updateTelemetry({ steerAngle, rimAngle, rpm, brake, throttle, speed, gear, wetness, timeSec, cameraMode, backfire })`
- *  • `setHeadlights(intensity)` — 0..1+ drives laser nose DRLs & volumetric headlight beams
+ *  • `setHeadlights(intensity)` — 0..1+ lights the rear lamps and the cockpit for the night
  */
 // Dark glossy parts show little but the mirrored sky, and a picture of that is navy blue. The eye
 // allows for the colour of the light, so only a share of it stays in what a surface mirrors.
@@ -5251,6 +4714,9 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
             mix(apexLivP.x, clamp(-apexLivP.x * 1.24, -0.55, 0.55), apexRwFront),
             apexRearWingMain
           );
+          // The front flaps run through below the nose: there they take the colour of the wing, not that of the nose.
+          float apexUnderNose = step(1.90, apexLivP.z) * step(apexLivP.z, 2.24) * step(apexLivP.y, 0.004 - 0.115 * (apexLivP.z - 1.98));
+          apexRwX = mix(apexRwX, (apexLivP.x < 0.0 ? -1.0 : 1.0) * max(abs(apexLivP.x), 0.175), apexUnderNose);
           // The upper side of the wing is seen edge-on from the front: letters would smear there.
           float apexRwUp = smoothstep(0.84, 0.94, apexObjN.y) * apexRwFront;
           float apexRwZRear = -1.99 + (apexLivP.y - 0.82) * 0.95;
@@ -5258,7 +4724,7 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
           float apexTopZ = mix(apexLivP.z, mix(apexRwZRear, apexRwZFront, apexRwFront), apexRearWingMain);
           vec2 apexTopUv = vec2(clamp(0.5 - apexRwX * 0.5, 0.001, 0.999), clamp((apexTopZ + 2.25) / 4.70, 0.001, 0.999));
           // The front endplates have their own field in the map, above the low nose.
-          float apexFrontPlate = step(0.80, abs(apexLivP.x)) * step(1.55, apexLivP.z);
+          float apexFrontPlate = step(0.585, abs(apexLivP.x)) * step(1.55, apexLivP.z);
           float apexSideY = clamp((apexLivP.y + 0.18 + 0.45 * apexFrontPlate) / 1.14, 0.003, 0.997);
           // Choose side strip by outward surface normal sign (apexObjN.x >= 0) so BOTH outer & inner wing endplate faces read left-to-right!
           vec2 apexSideUv = apexObjN.x >= 0.0
@@ -8092,18 +7558,6 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     roughness: 0.16,
     metalness: 0.1,
   });
-  const drlMat = stdMat(0xeef8ff, {
-    emissive: new THREE.Color(0xdcf6ff),
-    emissiveIntensity: translucent ? 0.5 : 1.15,
-    roughness: 0.12,
-    metalness: 0.1,
-  });
-  const projectorMat = stdMat(0xfff6e2, {
-    emissive: new THREE.Color(0xfff2d2),
-    emissiveIntensity: translucent ? 0.3 : 0.45,
-    roughness: 0.1,
-    metalness: 0.15,
-  });
 
   const add = (geo, material, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) => {
     const m = new THREE.Mesh(geo, material);
@@ -8114,18 +7568,15 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   };
 
   // Wheel slots in SimStateV1 are FR, FL, RR, RL. Positive X faces left.
+  const frontRoots = (side) => Object.fromEntries(Object.entries(FRONT_ROOTS).map(([k, [x, y, z]]) => [k, [side * x, y, z]]));
   const hardpoints = [
     {
       side: -1, front: true,
-      uF: [-0.21, 0.155, 1.48], uR: [-0.26, 0.145, 1.12],
-      lF: [-0.19, -0.105, 1.46], lR: [-0.25, -0.110, 1.10],
-      pr: [-0.24, 0.205, 1.24],
+      ...frontRoots(-1),
     },
     {
       side: 1, front: true,
-      uF: [0.21, 0.155, 1.48], uR: [0.26, 0.145, 1.12],
-      lF: [0.19, -0.105, 1.46], lR: [0.25, -0.110, 1.10],
-      pr: [0.24, 0.205, 1.24],
+      ...frontRoots(1),
     },
     {
       side: -1, front: false,
@@ -8202,7 +7653,6 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       heat_titanium: heatBlueMat,
       lining,
       radiator: radiatorMat,
-      drl: drlMat,
       tcam_accent: tcamMat,
     };
     heroAssets.ar01Body.scene.updateMatrixWorld(true);
@@ -8611,26 +8061,22 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   } else {
   const radialSegs = translucent ? 16 : 48;
 
-  // 1a. Forward Sculpted Droop Nosecone & Front Bulkhead (z = +2.34 -> +0.82)
-  const noseCtrl = [
-    { z: 2.34, cy: -0.025, rx: 0.068, ryTop: 0.036, ryBot: 0.026, nTop: 2.2, nBot: 2.6, pinch: 0.08 },
-    { z: 2.12, cy: 0.005, rx: 0.128, ryTop: 0.064, ryBot: 0.044, nTop: 2.3, nBot: 2.9, pinch: 0.12 },
-    { z: 1.72, cy: 0.055, rx: 0.185, ryTop: 0.108, ryBot: 0.086, nTop: 2.5, nBot: 3.1, pinch: 0.15 },
-    { z: 1.28, cy: 0.105, rx: 0.245, ryTop: 0.158, ryBot: 0.152, nTop: 2.7, nBot: 3.4, pinch: 0.16 },
-    { z: 0.82, cy: 0.145, rx: 0.325, ryTop: 0.245, ryBot: 0.258, nTop: 2.8, nBot: 3.6, pinch: 0.18 },
-  ];
-  add(
-    buildLoftedSurface(subdivideStations(noseCtrl, translucent ? 1 : 3), radialSegs, { front: true, back: true }),
-    nosePaint,
-  );
-
-  // Sculpted carbon nose tip aero vane + pitot sensor
+  // 1a. Nose and tub, the same table as in ar01_hero.py (z = 2.46 -> 0.82)
+  const noseStation = (z, cy, rx, ryTop, ryBot, nTop, nBot, pinch) => ({ z, cy, rx, ryTop, ryBot, nTop, nBot, pinch });
   add(
     buildLoftedSurface([
-      { z: 2.355, cy: -0.026, rx: 0.044, ryTop: 0.022, ryBot: 0.018, nTop: 2.2, nBot: 2.4 },
-      { z: 2.22, cy: -0.010, rx: 0.102, ryTop: 0.046, ryBot: 0.032, nTop: 2.2, nBot: 2.6 },
-    ], 24, true),
-    carbonGloss,
+      noseStation(HUB_F + 1.158, -0.010, 0.030, 0.008, 0.008, 2.4, 2.4, 0),
+      noseStation(HUB_F + 1.142, -0.009, 0.068, 0.017, 0.017, 2.4, 2.4, 0),
+      noseStation(HUB_F + 1.080, -0.006, 0.112, 0.028, 0.028, 2.5, 2.4, 0.03),
+      noseStation(HUB_F + 0.680, 0.068, 0.146, 0.071, 0.056, 2.8, 3.0, 0.08),
+      noseStation(HUB_F + 0.440, 0.112, 0.162, 0.090, 0.078, 3.0, 3.4, 0.09),
+      noseStation(HUB_F + 0.200, 0.146, 0.184, 0.113, 0.102, 3.2, 3.8, 0.09),
+      noseStation(HUB_F, 0.160, 0.208, 0.140, 0.124, 3.3, 4.2, 0.08),
+      noseStation(1.120, 0.161, 0.254, 0.1715, 0.161, 3.4, 4.6, 0.07),
+      noseStation(0.960, 0.168, 0.299, 0.200, 0.213, 3.5, 4.7, 0.06),
+      noseStation(0.820, 0.183, 0.320, 0.214, 0.257, 3.6, 4.8, 0.05),
+    ], radialSegs, { front: true, back: true }),
+    nosePaint,
   );
 
   // 1b. Lower Survival-Cell Carbon Monocoque Keel under cockpit (z = +0.86 -> -0.46)
@@ -8640,15 +8086,6 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     { z: -0.46, cy: 0.02, rx: 0.355, ryTop: 0.22, ryBot: 0.165, nTop: 3.2, nBot: 3.8, pinch: 0.08 },
   ];
   add(buildLoftedSurface(subdivideStations(keelCtrl, 2), 18, true), carbonGloss);
-
-  // Under the raised nose, carry the lower suspension pickups through to
-  // the central keel. The upper pickups sit on the painted bulkhead.
-  add(buildLoftedSurface([
-    {z:1.62,cy:.012,rx:.084,ryTop:.048,ryBot:.083},
-    {z:1.48,cy:-.018,rx:.168,ryTop:.096,ryBot:.117,nBot:3.8},
-    {z:1.10,cy:-.012,rx:.237,ryTop:.129,ryBot:.131,nBot:3.8},
-    {z:.84,cy:.007,rx:.265,ryTop:.134,ryBot:.145,nBot:3.8},
-  ], 22), carbonSatin);
 
   // Matte interior padding suppresses reflections at the driver's feet.
   for (const side of [-1, 1]) {
@@ -8939,137 +8376,23 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
 
   // 4. MULTI-ELEMENT CAMBERED AIRFOIL FRONT WING + SCULPTED ENDPLATES
   // =========================================================================
-  // 4a. Gull-wing cambered Front Wing Mainplane (swept tips, central nose spoon dip!)
-  add(
-    buildAirfoilWing({
-      span: 1.78,
-      chord: 0.34,
-      tipChord: 0.28,
-      thickness: 0.032,
-      camber: -0.032,
-      aoa: 0.06,
-      sweep: 0.105,
-      centerDrop: 0.042,
-      spanSegs: 22,
-      chordSegs: 12,
-    }),
-    carbonGloss,
-    0, -0.095, 2.10,
-  );
-
-  // 4b. Secondary Cambered Aero Flap (clearcoat painted!)
-  add(
-    buildAirfoilWing({
-      span: 1.775,
-      chord: 0.19,
-      tipChord: 0.16,
-      thickness: 0.022,
-      camber: -0.036,
-      aoa: 0.24,
-      sweep: 0.105,
-      centerDrop: 0.025,
-      spanSegs: 20,
-      chordSegs: 10,
-    }),
-    flapPaint,
-    0, -0.041, 1.94,
-  );
-
-  // 4c. Upper Trim Aero Flap with Ceramic Trailing Accent
-  add(
-    buildAirfoilWing({
-      span: 1.764,
-      chord: 0.125,
-      tipChord: 0.10,
-      thickness: 0.016,
-      camber: -0.030,
-      aoa: 0.38,
-      sweep: 0.105,
-      centerDrop: 0.015,
-      twist: .10, dihedral:.024,
-      spanSegs: 18,
-      chordSegs: 10,
-    }),
-    carbonGloss,
-    0, 0.006, 1.845,
-  );
-
-  // 4d. Sculpted Curved Front Wing Endplates + Outboard Diveplanes + Nose Pylons
-  for (const s of [-1, 1]) {
-    // Centered locally around z=1.95 so slight outward cant pivots flush on wingtip!
-    const fEndShape = [
-      [.273,-.141],[.246,-.075],[.196,.047],[.07,.099],
-      [-.044,.127],[-.174,.132],[-.242,.108],
-      [-.278,.053],[-.28,-.088],[-.215,-.143],
-    ];
-    const fEndGeo = buildExtrudedAero(fEndShape, 0.024, 0.005, 2);
-    fEndGeo.rotateY(-Math.PI / 2);
-    add(fEndGeo, paintSolid, s * 0.892, 0, 1.95, 0, s * 0.04, -s * 0.05);
-
-    // Two ceramic stripes wrap the short endplate just ahead of the canard.
-    const cuts = [.072, .129].map((z, i) => {
-      const width = i ? .043 : .017;
-      const top = .112 - z*.35;
-      const strip = buildExtrudedAero([
-        [z,top], [z + width,top - width*.35],
-        [z + width + .074,-.129], [z + .074,-.129],
-      ], .036, .0007, 1);
-      strip.rotateY(-Math.PI / 2);
-      return strip;
-    });
-    add(cuts[0], flash, s * .892, 0, 1.95, 0, s * .04, -s * .05);
-    add(cuts[1], accentMat, s * .892, 0, 1.95, 0, s * .04, -s * .05);
-
-    // Swept outboard carbon diveplane / canard on front endplate
-    add(
-      buildAirfoilWing({
-        span: 0.055, chord: 0.26, thickness: 0.014, camber: -0.02, aoa: 0.28, spanSegs: 4, chordSegs: 8,
-      }),
-      carbonGloss,
-      s * 0.922, 0.014, 1.92, 0, s * 0.08, s * 0.14,
-    );
-
-    // Front wing swan-neck nose attachment pylons
-    const fPylonGeo = buildExtrudedAero([
-      [2.14, -0.11], [2.16, 0.02], [1.96, 0.05], [1.98, -0.10],
-    ], 0.018, 0.004, 1);
-    fPylonGeo.rotateY(-Math.PI / 2);
-    add(fPylonGeo, carbonGloss, s * 0.115, 0, 0);
+  // Three elements, the walls at their ends, the shelves outside of them and two pylons: ar01_hero.py in simple shapes
+  for (const [chord, tipChord, thickness, aoa, sweep, centerDrop, material, y, z] of [
+    [0.270, 0.220, 0.024, 0.06, 0.175, 0.030, carbonGloss, -0.082, HUB_F + 1.055],
+    [0.158, 0.150, 0.016, 0.30, 0.150, 0.050, flapPaint, -0.030, HUB_F + 0.860],
+    [0.122, 0.112, 0.013, 0.50, 0.125, 0.070, flapPaint, 0.030, HUB_F + 0.733],
+  ]) {
+    add(buildAirfoilWing({ span: 1.25, chord, tipChord, thickness, camber: -0.02, aoa, sweep, centerDrop, spanSegs: 16, chordSegs: 8 }), material, 0, y, z);
   }
-
-  // =========================================================================
-  // Carbon flap supports and flush mounting screws. Group by finish so the
-  // extra fittings only cost one opaque draw per material.
-  if (!translucent) {
-    const brackets = [], fittings = [], serrations = [];
-    for (const sign of [-1,1]) {
-      for (const x of [.354,.67]) {
-        const sweep = .105 * (x/.89)**2;
-        const rib = buildExtrudedAero([[2.012,-.1],[1.998,-.03],[1.875,.037],
-          [1.818,.046],[1.827,-.012],[1.939,-.097]],.008,.002,1);
-        brackets.push(rib.rotateY(-Math.PI/2).translate(x*sign,0,-sweep));
-      }
-      for (const [y,z] of [[.072,1.82],[-.087,2.024],[-.044,1.765]]) {
-        const nut = new THREE.CylinderGeometry(.009,.009,.01,8);
-        fittings.push(nut.rotateZ(Math.PI/2).translate(sign*(.91 + (z-1.95)*.04+y*.05),y,z));
-      }
-      const base = new THREE.CylinderGeometry(.033,.027,.048,12).rotateZ(Math.PI/2);
-      brackets.push(base.translate(.27*sign,.452,-.328));
-      const bezel = new THREE.TorusGeometry(.023,.0033,6,20).scale(1.18,.81,1);
-      fittings.push(bezel.translate(sign*.205,.147,1.665));
-      for (let k=0; k<3; ++k) {
-        const seal = new THREE.TorusGeometry(.05-k*.001,.0025,5,24);
-        fittings.push(seal.translate(.095*sign,.215,-1.986-k*.028));
-      }
-      for (let k=0; k<5; ++k) {
-        const z = .124 - .15*k;
-        const vane = buildExtrudedAero([[.077,-.144],[.018,-.098],[-.024,-.087],[-.048,-.136]],.018,.003,1);
-        serrations.push(vane.rotateY(-Math.PI/2).translate(.776*sign,0,z));
-      }
-    }
-    add(buildMergedGeometry(brackets),carbonGloss);
-    add(buildMergedGeometry(fittings),titaniumMat);
-    add(buildMergedGeometry(serrations),carbonSatin);
+  for (const s of [-1, 1]) {
+    const wall = buildExtrudedAero([
+      [1.048, -0.104], [1.062, -0.066], [0.960, 0.018], [0.790, 0.096], [0.640, 0.118], [0.546, 0.112], [0.530, 0.020], [0.545, -0.104],
+    ].map(([z, y]) => [z - 0.8, y]), 0.010, 0.002, 1);
+    add(wall.rotateY(-Math.PI / 2), paintSolid, s * 0.630, 0, HUB_F + 0.8, 0, -s * 0.11, 0);
+    add(buildLoftedSurface([[1.046, 0.640, 0.020, 0], [0.980, 0.735, 0.120, 0.004], [0.840, 0.762, 0.138, 0.018], [0.532, 0.780, 0.122, 0.034]].map(([z, x, half, rise]) => (
+      { z: HUB_F + z, cx: s * x, cy: -0.086 + rise, rx: half, ryTop: 0.006, ryBot: 0.006, nTop: 3, nBot: 3 })), 12, true), carbonGloss);
+    const pylon = buildExtrudedAero([[1.118, -0.108], [1.066, -0.022], [0.845, 0.012], [0.950, -0.092]], 0.014, 0.003, 1);
+    add(pylon.rotateY(-Math.PI / 2), carbonGloss, s * 0.074, 0, HUB_F);
   }
 
   // 5. Blender-built AR-01 wing, endplates, race numbers and lamp arrays
@@ -9254,28 +8577,6 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     exhaustInnerMat.side = THREE.BackSide;
     add(throat, exhaustInnerMat, s*.095, .215, -2.091);
     add(new THREE.CircleGeometry(.028, 24).rotateY(Math.PI), lining, s*.095, .215, -2.045);
-  }
-
-  // =========================================================================
-  // Swept angular nose laser DRL eyebrow blades + twin recessed LED projector pods
-  for (const s of [-1, 1]) {
-    // Sleek carbon headlight intake cheek bezel
-    const pod = buildLoftedSurface([
-      { z: 1.66, cx: s * 0.195, cy: 0.145, rx: 0.048, ryTop: 0.028, ryBot: 0.022 },
-      { z: 1.46, cx: s * 0.228, cy: 0.165, rx: 0.056, ryTop: 0.034, ryBot: 0.026 },
-    ], 12, true);
-    add(pod, carbonGloss);
-    // Razor-sharp laser DRL eyebrow strip
-    const drlCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(s * 0.165, 0.162, 1.675),
-      new THREE.Vector3(s * 0.210, 0.172, 1.620),
-      new THREE.Vector3(s * 0.245, 0.184, 1.500),
-    ]);
-    add(new THREE.TubeGeometry(drlCurve, 10, 0.0085, 6, false), drlMat);
-    // Recessed projector lamp lens
-    const proj = new THREE.SphereGeometry(0.024, 10, 8);
-    proj.scale(1.1, 0.75, 0.65);
-    add(proj, projectorMat, s * 0.205, 0.148, 1.662);
   }
   } // end else (procedural fallback bodywork)
 
@@ -10199,28 +9500,22 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
 
       // 3. Front Survival-Cell Nose Bulkhead Cap (z = 1.468..1.495, directly behind nose cut plane z = 1.50!)
       const frontBulkPlate = buildExtrudedAero([
-        [-0.184, 0.015], [-0.140, -0.025], [0.140, -0.025], [0.184, 0.015],
-        [0.184, 0.146], [0.128, 0.188], [-0.128, 0.188], [-0.184, 0.146],
+        [-0.166, 0.078], [-0.128, 0.056], [0.128, 0.056], [0.166, 0.078],
+        [0.162, 0.180], [0.124, 0.232], [-0.124, 0.232], [-0.162, 0.180],
       ], 0.016, 0.002, 1);
       frontBulkPlate.translate(0, 0, 1.476);
       intBulkheadGeos.push(frontBulkPlate);
 
-      const lowerKeelCap = buildExtrudedAero([
-        [-0.108, -0.096], [0.108, -0.096], [0.130, -0.020], [-0.130, -0.020],
-      ], 0.014, 0.002, 1);
-      lowerKeelCap.translate(0, 0, 1.474);
-      intBulkheadGeos.push(lowerKeelCap);
-
       // Machined titanium Dzus mounting flange ring + 6 quick-release bayonet pins
       const dzusFlange = new THREE.TorusGeometry(0.112, 0.008, 8, 24);
-      dzusFlange.scale(1.48, 0.86, 1.0);
-      dzusFlange.translate(0, 0.082, 1.488);
+      dzusFlange.scale(1.32, 0.70, 1.0);
+      dzusFlange.translate(0, 0.148, 1.488);
       intMetalGeos.push(dzusFlange);
 
       for (const [bx, by] of [
-        [-0.158, 0.025], [0.158, 0.025],
-        [-0.158, 0.138], [0.158, 0.138],
-        [-0.085, 0.175], [0.085, 0.175],
+        [-0.140, 0.086], [0.140, 0.086],
+        [-0.140, 0.192], [0.140, 0.192],
+        [-0.085, 0.224], [0.085, 0.224],
       ]) {
         const pin = new THREE.CylinderGeometry(0.0065, 0.0065, 0.014, 8);
         pin.rotateX(Math.PI / 2);
@@ -10233,11 +9528,11 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       const frontBellcranksRef = [];
       for (const s of [-1, 1]) {
         const bellPivotX = s * 0.112;
-        const bellPivotY = 0.134;
+        const bellPivotY = 0.182;
         const bellcrankGeo = buildExtrudedAero([
-          [s * 0.068 - bellPivotX, 0.128 - bellPivotY],
-          [s * 0.142 - bellPivotX, 0.156 - bellPivotY],
-          [s * 0.132 - bellPivotX, 0.118 - bellPivotY],
+          [s * 0.068 - bellPivotX, 0.176 - bellPivotY],
+          [s * 0.142 - bellPivotX, 0.204 - bellPivotY],
+          [s * 0.132 - bellPivotX, 0.166 - bellPivotY],
         ], 0.010, 0.0015, 1);
         if (carbonSatin?.userData?.hasBodyDamageShader && !bellcrankGeo.attributes.aStrain) {
           const sa = new THREE.BufferAttribute(new Float32Array(bellcrankGeo.attributes.position.count), 1);
@@ -10252,20 +9547,20 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
 
         const damperBody = new THREE.CylinderGeometry(0.013, 0.013, 0.096, 10);
         damperBody.rotateZ(Math.PI / 2);
-        damperBody.translate(s * 0.062, 0.098, 1.489);
+        damperBody.translate(s * 0.062, 0.150, 1.489);
         intMetalGeos.push(damperBody);
 
         const damperCollar = new THREE.CylinderGeometry(0.016, 0.016, 0.028, 10);
         damperCollar.rotateZ(Math.PI / 2);
-        damperCollar.translate(s * 0.056, 0.098, 1.489);
+        damperCollar.translate(s * 0.056, 0.150, 1.489);
         intCoolantGeos.push(damperCollar);
 
         const masterCyl = new THREE.CylinderGeometry(0.013, 0.014, 0.052, 10);
-        masterCyl.translate(s * 0.044, 0.022, 1.488);
+        masterCyl.translate(s * 0.044, 0.093, 1.488);
         intMetalGeos.push(masterCyl);
 
         const masterCap = new THREE.CylinderGeometry(0.015, 0.015, 0.008, 10);
-        masterCap.translate(s * 0.044, 0.050, 1.488);
+        masterCap.translate(s * 0.044, 0.120, 1.488);
         intCoolantGeos.push(masterCap);
       }
 
@@ -12780,31 +12075,13 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     throttlePedalPivot.add(buildTintedMesh(throttleEntries, pedalBilletMat, "throttle pedal billet"));
     cockpitDetailGroup.add(throttlePedalPivot);
 
-    // P2-1: Compact sculpted twin-pronged carbon/titanium aero pitot mast (y = 0.398, h = 0.044)
-    // with beveled aerodynamic base footplate & twin horizontal L-tip static/sideslip probes
+    // One thin pitot tube on the nose: a mast that grows out of the skin and the probe that looks ahead.
     cockpitCarbonGeos.push(
-      // Beveled tear-drop carbon mounting footplate seated flush on nose vanity cowl
-      new THREE.CylinderGeometry(0.0085, 0.0115, 0.006, 12).scale(0.68, 1.0, 1.75).translate(0, 0.376, 1.04),
-      // Swept airfoil carbon mast blade (compact h = 0.044 centered at y = 0.398)
-      new THREE.BoxGeometry(0.0044, 0.044, 0.018).rotateX(-0.18).translate(0, 0.398, 1.040),
-      // Tapered probe hub collar at mast tip
-      new THREE.CylinderGeometry(0.0036, 0.0044, 0.014, 10).rotateX(Math.PI / 2).translate(0, 0.418, 1.044),
+      new THREE.CylinderGeometry(0.0034, 0.0044, 0.062, 10).scale(0.8, 1, 1.9).rotateX(-0.10).translate(0, 0.366, HUB_F - 0.262),
+      new THREE.CylinderGeometry(0.0044, 0.0120, 0.012, 14).scale(0.8, 1, 1.9).rotateX(0.24).translate(0, 0.3535, HUB_F - 0.262),
     );
     cockpitTiGeos.push(
-      // Primary horizontal L-tip total-pressure titanium pitot tube
-      new THREE.CylinderGeometry(0.0018, 0.0024, 0.056, 7).rotateX(Math.PI / 2).translate(0, 0.418, 1.072),
-      // Secondary stepped twin-prong sideslip sensor L-tube slightly below & forward
-      new THREE.CylinderGeometry(0.0014, 0.0019, 0.042, 6).rotateX(Math.PI / 2).translate(0, 0.406, 1.064),
-      new THREE.BoxGeometry(0.0030, 0.014, 0.006).translate(0, 0.412, 1.046),
-      // Horizontal titanium Kiel/pitot sensor cross-bar + twin fine aerodynamic micro-vanes at x = ±0.011
-      new THREE.BoxGeometry(0.022, 0.0020, 0.0026).translate(0, 0.417, 1.048),
-      new THREE.CylinderGeometry(0.0010, 0.0013, 0.016, 6).rotateX(Math.PI / 2).translate(-0.011, 0.417, 1.055),
-      new THREE.CylinderGeometry(0.0010, 0.0013, 0.016, 6).rotateX(Math.PI / 2).translate(0.011, 0.417, 1.055),
-      new THREE.BoxGeometry(0.0012, 0.0064, 0.0072).translate(-0.011, 0.417, 1.048),
-      new THREE.BoxGeometry(0.0012, 0.0064, 0.0072).translate(0.011, 0.417, 1.048),
-    );
-    cockpitGoldGeos.push(
-      new THREE.TorusGeometry(0.0026, 0.0008, 6, 12).translate(0, 0.418, 1.052),
+      new THREE.CylinderGeometry(0.0016, 0.0032, 0.084, 8).rotateX(Math.PI / 2).translate(0, 0.3945, HUB_F - 0.225),
     );
 
     // Single merged draw call per material (12 static batches + 4 plaques/consoles/LEDs + 2 animated pedals = 18 total!)
@@ -13929,72 +13206,18 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   }
 
   // --- D. Articulated Double-Wishbone (True V-Triangles!) + Pushrod + Tie-Rod Carbon Suspension
-  // Plus sculpted non-spinning carbon uprights, aero brake ducts & 6-piston monobloc calipers
+  // Plus the closed drums with their ducts, which steer with the wheel but do not spin
   const suspRigs = [];
   const caliperHeats = [{ value: 0 }, { value: 0 }, { value: 0 }, { value: 0 }];
-  let wishbones, pushrods, tieRods, rodEnds, halfShafts, cvBoots;
-  let rivalFrontCalMat = null, rivalRearCalMat = null;
+  let wishbones, pushrods, tieRods, halfShafts, cvBoots;
   if (!translucent || !withWheels) {
     const suspGroup = new THREE.Group();
 
-    // Build a symmetric NACA-style teardrop aerodynamic carbon airfoil link spanning exact z = -0.5..+0.5
-    const buildAeroLinkGeo = (chord, thickness) => {
-      const nSec = 14;
-      const ring = [];
-      for (let i = 0; i < nSec; i++) {
-        const t = (i / nSec) * Math.PI * 2;
-        const ct = Math.cos(t);
-        const st = Math.sin(t);
-        // Symmetric teardrop NACA-like chord along local X (fore-aft airflow), thin along local Y
-        const x = ct * (chord * 0.5);
-        const taper = 0.62 + 0.38 * (ct * 0.5 + 0.5);
-        const y = st * (thickness * 0.5) * taper;
-        ring.push([x, y]);
-      }
-      const zStations = [-0.5, -0.44, 0.44, 0.5];
-      const scales = [0.68, 1.0, 1.0, 0.68];
-      const pos = [];
-      const uvs = [];
-      const idx = [];
-      const cols = nSec + 1;
-      for (let iz = 0; iz < zStations.length; iz++) {
-        const z = zStations[iz];
-        const sc = scales[iz];
-        for (let ir = 0; ir <= nSec; ir++) {
-          const [rx, ry] = ring[ir % nSec];
-          pos.push(rx * sc, ry * sc, z);
-          uvs.push(ir / nSec, z + 0.5);
-        }
-      }
-      for (let iz = 0; iz < zStations.length - 1; iz++) {
-        const rA = iz * cols;
-        const rB = (iz + 1) * cols;
-        for (let ir = 0; ir < nSec; ir++) {
-          const a = rA + ir;
-          const b = rA + ir + 1;
-          const c = rB + ir + 1;
-          const d = rB + ir;
-          idx.push(a, c, b, a, d, c);
-        }
-      }
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-      geo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
-      geo.setIndex(idx);
-      geo.computeVertexNormals();
-      return geo;
-    };
-
-    // Sculpted aerodynamic NACA-airfoil carbon wishbone blade (0.066 chord, 0.014 thickness) & aero pushrod/tie-rod
-    const wishboneGeo = buildAeroLinkGeo(0.066, 0.014);
-    const pushrodGeo = buildAeroLinkGeo(0.024, 0.011);
-    const tieRodGeo = buildAeroLinkGeo(0.018, 0.009);
-
-    // Rod ends are the size of a thumb and there are 44 of them: a bearing, a nut and a shank.
-    const rodEndGeo = buildMergedGeometry([
-      new THREE.CylinderGeometry(0.0148, 0.0148, 0.0094, 9),
-      new THREE.CylinderGeometry(0.0056, 0.0080, 0.018, 6, 1, true).rotateX(Math.PI / 2).translate(0, 0, 0.0205),
-    ]);
+    // Every link has closed ends and its blunt side to the front; the ends lie inside the body and inside the drums.
+    const linkSegs = isRival || translucent ? 10 : 16;
+    const wishboneGeo = buildLinkGeometry(0.076, 0.023, linkSegs);
+    const pushrodGeo = buildLinkGeometry(0.056, 0.018, linkSegs);
+    const tieRodGeo = buildLinkGeometry(0.056, 0.018, linkSegs);
 
     // One material on both plain and instanced meshes makes the renderer look its program up
     // again at every change, so the links wear their own copy. Rivals bake their links instead.
@@ -14020,12 +13243,6 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     wishbones = links("wishbones", wishboneGeo, carbonSatin, 16);
     pushrods = links("pushrods", pushrodGeo, carbonGloss, 4);
     tieRods = links("tie rods", tieRodGeo, carbonGloss, 2);
-    if (!skipInterior) {
-      rodEnds = links("rod ends", rodEndGeo, titaniumMat, 44);
-      // Tiny 1 cm wishbone rod ends are sub-texel in the directional shadow map (~20K tris/car saved; wishbones cast crisp shadow)
-      rodEnds.castShadow = false;
-      rodEnds.userData.skipShadowCast = true;
-    }
 
     // 2 articulated carbon rear drive half-shafts + 4 corrugated matte-rubber CV boots (hidden when rear wheel detaches!)
     if (!skipInterior) {
@@ -14044,175 +13261,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       cvBoots.userData.skipShadowCast = true;
     }
 
-    // P1-4: Sculpted CNC machined 6-piston monobloc caliper with weight-saving pockets,
-    // integrated monobloc bores, copper-bronze/crimson pad backing plate, twin titanium pad pins & banjo fitting!
-    const buildMonoblocCaliperGeo = () => {
-      const bodyHex = 0x5c6472;
-      const pocketHex = 0x222730;
-      const bridgeAccentHex = 0x7c1816;
-      const padBackingHex = 0x9e3824;
-      const entries = [];
-      // Main curved radial monobloc caliper jaws straddling 340 mm rotor on -Z arc (clears 190 mm inner barrel!)
-      const outerJaw = buildExtrudedAero([
-        [-0.118, -0.064], [-0.166, -0.049], [-0.180, 0.0],
-        [-0.166, 0.049], [-0.118, 0.064], [-0.112, 0.042], [-0.112, -0.042],
-      ], 0.018, 0.003, isRival ? 1 : 2).rotateY(-Math.PI / 2);
-      const innerJaw = outerJaw.clone();
-      outerJaw.translate(0.024, 0, 0);
-      innerJaw.translate(-0.024, 0, 0);
-      // Outer radial structural bridge spine with machined stiffening arches (max R = 0.1865 < 0.1895)
-      const bridgeSpine = buildExtrudedAero([
-        [-0.173, -0.048], [-0.181, -0.036], [-0.1835, 0.0],
-        [-0.181, 0.036], [-0.173, 0.048], [-0.1715, 0.036], [-0.1725, 0.0], [-0.1715, -0.036],
-      ], 0.060, 0.0028, isRival ? 1 : 2).rotateY(-Math.PI / 2);
-      // Subtle dark-crimson anodized central caliper bridge accent band
-      const bridgeAccent = buildExtrudedAero([
-        [-0.175, -0.017], [-0.1832, -0.012], [-0.1852, 0.0],
-        [-0.1832, 0.012], [-0.175, 0.017], [-0.1735, 0.012], [-0.1745, 0.0], [-0.1735, -0.012],
-      ], 0.064, 0.0014, 1).rotateY(-Math.PI / 2);
-      entries.push([outerJaw, bodyHex], [innerJaw, bodyHex], [bridgeSpine, bodyHex], [bridgeAccent, bridgeAccentHex]);
-
-      // Pistons, pockets, pins and pipes are too small to be seen on another car.
-      if (!isRival) {
-        // Sculpted CNC machined weight-saving pockets & integrated monobloc stiffening ribs between piston bosses
-        for (const sx of [-1, 1]) {
-          for (const pAng of [-0.15, 0.15]) {
-            const py = Math.sin(pAng) * 0.144;
-            const pz = -Math.cos(pAng) * 0.144;
-            // Recessed dark-anodized CNC weight-saving relief pocket milled into monobloc cheek
-            entries.push([
-              new THREE.BoxGeometry(0.0045, 0.015, 0.028).rotateX(pAng).translate(sx * 0.0325, py, pz),
-              pocketHex,
-            ]);
-            // Machined structural web rib bridging outer & inner cheek edge around pocket
-            entries.push([
-              new THREE.BoxGeometry(0.0055, 0.0042, 0.034).rotateX(pAng).translate(sx * 0.034, py, pz - 0.016),
-              bodyHex,
-            ]);
-          }
-          // Sculpted monobloc piston boss housings + recessed bore collars + integrated CNC titanium piston caps
-          for (const ang of [-0.30, 0.0, 0.30]) {
-            const py = Math.sin(ang) * 0.144;
-            const pz = -Math.cos(ang) * 0.144;
-            // Integral cast monobloc boss collar blending smoothly into jaw flank
-            entries.push([
-              new THREE.CylinderGeometry(0.0145, 0.0162, 0.0055, 14).rotateZ(Math.PI / 2).translate(sx * 0.0335, py, pz),
-              bodyHex,
-            ]);
-            // Dark chamfered piston bore shadow ring
-            entries.push([
-              new THREE.TorusGeometry(0.0122, 0.0014, 4, 10).rotateY(Math.PI / 2).translate(sx * 0.0362, py, pz),
-              pocketHex,
-            ]);
-            // Flush integrated CNC machined silver piston cap recessed inside boss bore
-            entries.push([
-              new THREE.CylinderGeometry(0.0108, 0.0114, 0.0045, 12).rotateZ(Math.PI / 2).translate(sx * 0.0362, py, pz),
-              0xc4cdd8,
-            ]);
-          }
-          // Visible copper-bronze/crimson high-temp brake pad backing plate seated straddling the rotor
-          entries.push([
-            new THREE.BoxGeometry(0.0048, 0.086, 0.028).translate(sx * 0.0135, 0, -0.148),
-            padBackingHex,
-          ]);
-        }
-        // Twin machined titanium pad retaining pins crossing bridge window over brake pads + bridge bolts
-        for (const pinAng of [-0.20, 0.20]) {
-          const by = Math.sin(pinAng) * 0.164;
-          const bz = -Math.cos(pinAng) * 0.164;
-          entries.push([
-            new THREE.CylinderGeometry(0.0032, 0.0032, 0.064, 10).rotateZ(Math.PI / 2).translate(0, by, bz),
-            0xd4dce6,
-          ]);
-        }
-        for (const bAng of [-0.18, 0.18]) {
-          const by = Math.sin(bAng) * 0.1775;
-          const bz = -Math.cos(bAng) * 0.1775;
-          entries.push([
-            new THREE.CylinderGeometry(0.0046, 0.0046, 0.066, 8).rotateZ(Math.PI / 2).translate(0, by, bz),
-            0xb8c2ce,
-          ]);
-        }
-        // Top titanium bleeder valve, crossover hydraulic bridge & titanium banjo hydraulic fitting + gold crush washer
-        entries.push(
-          [new THREE.CylinderGeometry(0.0036, 0.0042, 0.014, 8).translate(0.022, 0.066, -0.134), 0xb8c2ce],
-          [new THREE.CylinderGeometry(0.0030, 0.0030, 0.052, 8).rotateZ(Math.PI / 2).translate(0, 0.058, -0.146), 0x8e98a6],
-          [new THREE.CylinderGeometry(0.0074, 0.0074, 0.011, 6).rotateX(Math.PI / 2).translate(-0.022, 0.062, -0.136), 0xc4cdd8],
-          [new THREE.TorusGeometry(0.0076, 0.0014, 6, 14).translate(-0.022, 0.062, -0.131), 0xc8a862],
-          [new THREE.CylinderGeometry(0.0038, 0.0038, 0.022, 8).rotateZ(Math.PI / 2).translate(-0.032, 0.062, -0.136), 0xb8c2ce],
-        );
-      }
-      const merged = buildMergedGeometry(entries.map(([g]) => g));
-      const cBuf = new Float32Array(merged.attributes.position.count * 3);
-      let off = 0;
-      for (const [g, hex] of entries) {
-        const col = new THREE.Color(hex);
-        for (let k = 0; k < g.attributes.position.count; k++, off += 3) col.toArray(cBuf, off);
-      }
-      merged.setAttribute("color", new THREE.BufferAttribute(cBuf, 3));
-      return merged;
-    };
-    const caliperGeo = buildMonoblocCaliperGeo();
-
-    // Zero-light inner caliper bridge thermal bounce (all 4 corners share one compiled shader program; ZERO idle self-glow!)
-    const makeCaliperMat = (heatUniform) => {
-      const m = (!translucent && typeof THREE.MeshPhysicalMaterial === "function")
-        ? new THREE.MeshPhysicalMaterial({
-            color: 0xffffff,
-            vertexColors: true,
-            metalness: 0.80,
-            roughness: 0.24,
-            clearcoat: 0.35,
-            clearcoatRoughness: 0.16,
-            emissive: 0x000000,
-            emissiveIntensity: 0.0,
-            envMapIntensity: 1.35,
-          })
-        : stdMat(0xffffff, {
-            vertexColors: true,
-            metalness: 0.76,
-            roughness: 0.24,
-            emissive: 0x000000,
-            emissiveIntensity: 0.0,
-          });
-      if (!translucent && typeof document !== "undefined") {
-        m.customProgramCacheKey = () => "apex_caliper_thermal_bounce_2026_v2";
-        m.onBeforeCompile = (shader) => {
-          shader.uniforms.uBrakeHeat = heatUniform;
-          shader.vertexShader =
-            "varying vec3 vCalPos;\nvarying vec3 vCalObjN;\n" +
-            shader.vertexShader.replace(
-              "#include <begin_vertex>",
-              "#include <begin_vertex>\nvCalPos = position;\nvCalObjN = objectNormal;",
-            );
-          shader.fragmentShader =
-            "uniform float uBrakeHeat;\nuniform float uHeadlightInt;\nvarying vec3 vCalPos;\nvarying vec3 vCalObjN;\n" +
-            shader.fragmentShader.replace(
-              "#include <emissivemap_fragment>",
-              `#include <emissivemap_fragment>
-              float calH = clamp((uBrakeHeat - 0.44) / 0.56, 0.0, 1.0);
-              if (calH > 0.001) {
-                float calBridge = 1.0 - smoothstep(0.014, 0.042, abs(vCalPos.x));
-                float calInner = clamp(normalize(vCalObjN).z, 0.0, 1.0);
-                float calMask = 0.12 + 0.88 * max(calBridge, calInner);
-                vec3 calBounce = mix(vec3(0.82, 0.04, 0.003), vec3(1.0, 0.16, 0.008), calH);
-                totalEmissiveRadiance += calBounce * (pow(calH, 1.45) * 0.03 * calMask * ${GLOW_EYE});
-              }`,
-            );
-          applyWorldAtmosphere?.(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: false, cloudStrength: 0.55 });
-        };
-      }
-      return m;
-    };
-
-    // Sculpted inboard carbon wheel upright & expanded crescent carbon brake-cooling scoop duct + internal flow splitter
-    const uprightGeo = buildMergedGeometry([
-      new THREE.CylinderGeometry(0.070, 0.078, 0.052, 18).rotateZ(Math.PI / 2),
-      new THREE.CylinderGeometry(0.020, 0.024, 0.238, 10).translate(0, 0.004, 0),
-      new THREE.CylinderGeometry(0.118, 0.118, 0.022, 24, 1, true).rotateZ(Math.PI / 2).translate(-0.012, 0, 0),
-      // Steering knuckle arm boss projecting forward/rearward for tie-rod pickup
-      new THREE.BoxGeometry(0.022, 0.022, 0.105).translate(0, -0.025, 0.052),
-    ]);
+    // What the rear duct is made of; the front one stands on its drum (car-corners.js).
     const buildBrakeDuctGeo = (sideSign) => buildMergedGeometry([
       // Vertical inboard carbon aero cake-tin deflector fence
       buildExtrudedAero([
@@ -14230,8 +13279,9 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       // Horizontal lower brake-duct winglet strake
       new THREE.BoxGeometry(0.052, 0.007, 0.155).translate(-sideSign * 0.028, -0.078, 0.028),
     ]);
-    const ductGeoR = buildBrakeDuctGeo(-1);
-    const ductGeoL = buildBrakeDuctGeo(1);
+    const farDrum = isRival || translucent;
+    const drumGeo = (side, front) => buildDrumGeometry(side, front, farDrum);
+    const frontDuctGeo = (side) => buildMergedGeometry([drumGeo(side, true), ...buildFrontDuctParts(side, farDrum)]);
 
     // Per-corner inboard upright & brake duct carbon materials with molten-orange rotor thermal bounce & crisp 3K weave
     const makeBrakeWellMat = (heatUniform, sideSign, isGloss) => {
@@ -14268,41 +13318,26 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       new THREE.BoxGeometry(0.032, 0.095, 0.052).translate(-0.014, -0.012, 0),
     ]);
     const slotNames = ["FR", "FL", "RR", "RL"];
-    rivalFrontCalMat = isRival ? makeCaliperMat(caliperHeats[0]) : null;
-    rivalRearCalMat = isRival ? makeCaliperMat(caliperHeats[2]) : null;
 
     for (let hi = 0; hi < hardpoints.length; hi++) {
       const hp = hardpoints[hi];
-      // Non-spinning wheel upright + sculpted carbon brake duct + 6-piston monobloc caliper centered on wheel
+      // Drum with axle and duct around the middle of the wheel: it steers, but does not spin
       const hubNode = new THREE.Group();
       hubNode.rotation.order = "YXZ";
-      const upright = new THREE.Mesh(uprightGeo, makeBrakeWellMat(caliperHeats[hi], hp.side, false));
-      upright.position.set(-hp.side * 0.165, 0, 0);
-      const duct = new THREE.Mesh(hp.side > 0 ? ductGeoL : ductGeoR, makeBrakeWellMat(caliperHeats[hi], hp.side, true));
+      const duct = new THREE.Mesh(hp.front ? frontDuctGeo(hp.side) : buildBrakeDuctGeo(hp.side), makeBrakeWellMat(caliperHeats[hi], hp.side, true));
       duct.name = "AR-01 / brake duct " + slotNames[hi];
-      duct.position.set(-hp.side * 0.155, 0.010, 0.012);
-      const calMat = isRival ? (hi < 2 ? rivalFrontCalMat : rivalRearCalMat) : makeCaliperMat(caliperHeats[hi]);
-      const caliper = new THREE.Mesh(caliperGeo, calMat);
-      caliper.name = "AR-01 / caliper " + slotNames[hi];
-      // Caliper sits inside the alloy wheel barrel — skip redundant shadow pass (-4 shadow draws/car)
-      caliper.castShadow = false;
-      caliper.userData.skipShadowCast = true;
-      if (isRival) {
-        upright.castShadow = false;
-        upright.userData.skipShadowCast = true;
-        upright.userData.skipReflection = true;
-        duct.castShadow = false;
-        duct.userData.skipShadowCast = true;
-        duct.userData.skipReflection = true;
-        caliper.userData.skipReflection = true;
+      if (!hp.front) duct.position.set(-hp.side * 0.155, 0.010, 0.012);
+      hubNode.add(duct);
+      if (!hp.front) {
+        const drum = new THREE.Mesh(drumGeo(hp.side, false), makeBrakeWellMat(caliperHeats[hi], hp.side, true));
+        drum.name = "AR-01 / brake duct drum " + slotNames[hi];
+        hubNode.add(drum);
       }
-      // Shift 30 mm outboard to straddle our exposed brake rotor cleanly right behind the forged spokes!
-      caliper.position.set(hp.side * 0.030, 0, 0);
-      if (!hp.front) caliper.rotation.y = Math.PI;
-      if (!isRival) {
-        hubNode.add(upright, duct, caliper);
-      } else {
-        hubNode.add(duct, caliper);
+      if (isRival) {
+        for (const part of hubNode.children) {
+          part.castShadow = false;
+          part.userData.skipShadowCast = part.userData.skipReflection = true;
+        }
       }
       suspGroup.add(hubNode);
 
@@ -14325,7 +13360,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
           lFx: hp.lF[0], lFy: hp.lF[1], lFz: hp.lF[2],
           lRx: hp.lR[0], lRy: hp.lR[1], lRz: hp.lR[2],
           prx: hp.pr[0], pry: hp.pr[1], prz: hp.pr[2],
-          rackX: hp.side * 0.205, rackY: 0.024, rackZ: 1.38,
+          rackX: hp.rack?.[0] ?? 0, rackY: hp.rack?.[1] ?? 0, rackZ: hp.rack?.[2] ?? 0,
         });
       } else {
         suspRigs.push({
@@ -14342,7 +13377,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
           lFx: hp.lF[0], lFy: hp.lF[1], lFz: hp.lF[2],
           lRx: hp.lR[0], lRy: hp.lR[1], lRz: hp.lR[2],
           prx: hp.pr[0], pry: hp.pr[1], prz: hp.pr[2],
-          rackX: hp.side * 0.205, rackY: 0.024, rackZ: 1.38,
+          rackX: hp.rack?.[0] ?? 0, rackY: hp.rack?.[1] ?? 0, rackZ: hp.rack?.[2] ?? 0,
         });
       }
     }
@@ -14477,7 +13512,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       }
     }
   };
-  /** Heat of one corner's caliper and duct (slot 0..3, heat 0..1). The disc itself is lit by the wheel. */
+  /** Heat of one corner's drum and duct (slot 0..3, heat 0..1). */
   group.userData.setCaliperGlow = (slot, heat) => {
     if (translucent || slot < 0 || slot >= caliperHeats.length) return;
     const h = heat <= 0 ? 0 : heat >= 1 ? 1 : heat;
@@ -14586,10 +13621,12 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   }
 
   const rod = new THREE.Object3D();
-  const _UP_HINT = new THREE.Vector3(0, 1, 0);
+  const _linkUp = new THREE.Vector3();
   const _FALLBACK_UP = new THREE.Vector3(0, 0, 1);
   function writeAeroRod(batch, index, ax, ay, az, bx, by, bz) {
-    orientLimb(rod, ax, ay, az, bx, by, bz, _UP_HINT, _FALLBACK_UP);
+    // Links run from the body outwards. The blunt side looks ahead on both sides of the car, 4 degrees down.
+    const out = bx < ax ? -1 : 1;
+    orientLimb(rod, ax, ay, az, bx, by, bz, _linkUp.set(0, out, 0.07 * out), _FALLBACK_UP);
     rod.updateMatrix();
     batch.setMatrixAt(index, rod.matrix);
   }
@@ -14602,52 +13639,36 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     orientRod(drsActuatorRod, DRS_POD_X, DRS_POD_Y, DRS_POD_Z, 0, pinY, pinZ);
   }
   syncDrsActuatorRod(0);
-  function writeRodEnds(baseIdx, ax, ay, az, bx, by, bz, hideOuter = false) {
-    if (!rodEnds) return;
-    const dx = bx - ax, dy = by - ay, dz = bz - az;
-    const len = Math.hypot(dx, dy, dz);
-    if (len < 1e-5) return;
-    _rodDir.set(dx / len, dy / len, dz / len);
-    rod.position.set(ax, ay, az);
-    rod.quaternion.setFromUnitVectors(_Z_AXIS, _rodDir);
-    rod.scale.set(1, 1, 1);
-    rod.updateMatrix();
-    rodEnds.setMatrixAt(baseIdx, rod.matrix);
-
-    if (hideOuter) {
-      rod.scale.set(0, 0, 0);
-    } else {
-      _rodDir.negate();
-      rod.position.set(bx, by, bz);
-      rod.quaternion.setFromUnitVectors(_Z_AXIS, _rodDir);
-      rod.scale.set(1, 1, 1);
-    }
-    rod.updateMatrix();
-    rodEnds.setMatrixAt(baseIdx + 1, rod.matrix);
-  }
   function updateFrontTieRod(i, steerY) {
     if (!tieRods || i > 1 || i >= suspRigs.length) return;
     const r = suspRigs[i];
     if (!r.lastPosInit) return;
     const wp = r.hubNode.position;
     if (r.lastDetached) {
-      const endX = r.rackX + (wp.x - r.side * 0.165 - r.rackX) * 0.42;
+      const endX = r.rackX + (wp.x - r.side * FRONT_JOINT - r.rackX) * 0.42;
       const endY = Math.max(-0.13, r.rackY - 0.068);
       const endZ = r.rackZ + 0.018;
       writeAeroRod(tieRods, i, r.rackX, r.rackY, r.rackZ, endX, endY, endZ);
-      writeRodEnds(40 + i * 2, r.rackX, r.rackY, r.rackZ, endX, endY, endZ, true);
     } else {
       const cs = Math.cos(steerY), sn = Math.sin(steerY);
-      const lx = -r.side * 0.155, ly = -0.025, lz = 0.092;
+      const lx = -r.side * STEER_ARM[0], ly = STEER_ARM[1], lz = STEER_ARM[2];
       const armX = wp.x + lx * cs + lz * sn;
       const armY = wp.y + ly;
       const armZ = wp.z - lx * sn + lz * cs;
       writeAeroRod(tieRods, i, r.rackX, r.rackY, r.rackZ, armX, armY, armZ);
-      writeRodEnds(40 + i * 2, r.rackX, r.rackY, r.rackZ, armX, armY, armZ, false);
     }
   }
 
-  /** Update articulated double-wishbone V-arms, pushrods, tie-rods, titanium heim rod-ends, uprights & calipers (zero allocs).
+  function steerCorner(i, steerY) {
+    const r = suspRigs[i];
+    r.hubNode.rotation.y = steerY;
+    if (i > 1 || steerY === r.lastSteerY) return;
+    r.lastSteerY = steerY;
+    updateFrontTieRod(i, steerY);
+    if (tieRods) tieRods.instanceMatrix.needsUpdate = true;
+  }
+
+  /** Move the arms, push rods, track rods and drums with the wheels (zero allocs).
    *  Optional `damageState = { wheelDamage, wheelDetached }` (ABI order FR, FL, RR, RL)
    *  visibly kinks/bends damaged arms (>0.25) and snaps detached corners to drooping broken stubs. */
   group.userData.updateSuspension = (wheelLocalPos, damageState = null) => {
@@ -14672,11 +13693,11 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       const wx = wp.x;
       const wy = wp.y;
       const wz = wp.z;
-      const jointX = wx - r.side * 0.165;
+      const jointX = wx - r.side * (r.front ? FRONT_JOINT : 0.165);
       const upY = wy + 0.112;
       const loY = wy - 0.105;
 
-      // Track non-spinning upright + aero brake duct + 6-piston caliper position & exact wheel camber
+      // The drum sits in the wheel, with the same camber
       r.hubNode.position.set(wx, wy, wz);
       const suspBump = THREE.MathUtils.clamp(wy - (r.front ? 0.02627 : 0.03690), -0.12, 0.12);
       const camberZ = r.side * ((r.front ? 0.02617994 : 0.01745329) + 0.6981317 * suspBump);
@@ -14707,24 +13728,19 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         writeAeroRod(wishbones, i * 4 + 2, r.lFx, r.lFy, r.lFz, stubX, loAnchorY, stubZ);
         writeAeroRod(wishbones, i * 4 + 3, r.lRx, r.lRy, r.lRz, stubX, loAnchorY, stubZ);
         writeAeroRod(pushrods, i, r.prx, r.pry, r.prz, stubX, prAnchorY, stubZ);
-        writeRodEnds(i * 8, r.uFx, r.uFy, r.uFz, uFEndX, uFEndY, uFEndZ, true);
-        writeRodEnds(i * 8 + 2, r.uRx, r.uRy, r.uRz, uREndX, uREndY, uREndZ, true);
-        writeRodEnds(i * 8 + 4, r.lFx, r.lFy, r.lFz, stubX, loAnchorY, stubZ, true);
-        writeRodEnds(i * 8 + 6, r.lRx, r.lRy, r.lRz, stubX, loAnchorY, stubZ, true);
-        writeRodEnds(32 + i * 2, r.prx, r.pry, r.prz, stubX, prAnchorY, stubZ, true);
       } else if (dmg > 0.25) {
         // Bent/kinked corner: deterministic wishbone sag, toe/camber kink & bent upright tilt
         r.hubNode.visible = true;
         if (r.brokenStub) r.brokenStub.visible = false;
         const bend = (dmg - 0.25) / 0.75;
         r.hubNode.rotation.z = camberZ + r.side * bend * 0.14;
-        const uJx = jointX - r.side * 0.045 * bend;
+        const uJx = jointX - r.side * 0.016 * bend;
         const uJy = upY - 0.038 * bend;
         const uJz = wz + 0.032 * bend * (r.front ? -1 : 1);
         const lJx = jointX + r.side * 0.022 * bend;
         const lJy = loY - 0.024 * bend;
         const lJz = wz - 0.026 * bend * (r.front ? -1 : 1);
-        const prJx = jointX - r.side * 0.034 * bend;
+        const prJx = jointX - r.side * 0.012 * bend;
         const prJy = loY + 0.02 - 0.030 * bend;
         const prJz = wz + 0.022 * bend;
         writeAeroRod(wishbones, i * 4, r.uFx, r.uFy, r.uFz, uJx, uJy, uJz + 0.014 * bend);
@@ -14732,11 +13748,6 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         writeAeroRod(wishbones, i * 4 + 2, r.lFx, r.lFy, r.lFz, lJx, lJy, lJz + 0.010 * bend);
         writeAeroRod(wishbones, i * 4 + 3, r.lRx, r.lRy, r.lRz, lJx, lJy - 0.010 * bend, lJz - 0.014 * bend);
         writeAeroRod(pushrods, i, r.prx, r.pry, r.prz, prJx, prJy, prJz);
-        writeRodEnds(i * 8, r.uFx, r.uFy, r.uFz, uJx, uJy, uJz + 0.014 * bend, false);
-        writeRodEnds(i * 8 + 2, r.uRx, r.uRy, r.uRz, uJx, uJy - 0.012 * bend, uJz - 0.012 * bend, false);
-        writeRodEnds(i * 8 + 4, r.lFx, r.lFy, r.lFz, lJx, lJy, lJz + 0.010 * bend, false);
-        writeRodEnds(i * 8 + 6, r.lRx, r.lRy, r.lRz, lJx, lJy - 0.010 * bend, lJz - 0.014 * bend, false);
-        writeRodEnds(32 + i * 2, r.prx, r.pry, r.prz, prJx, prJy, prJz, false);
       } else {
         // Pristine intact suspension geometry (NACA airfoil wishbones kept strictly horizontal in airflow!)
         r.hubNode.visible = true;
@@ -14750,11 +13761,6 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         writeAeroRod(wishbones, i * 4 + 3, r.lRx, r.lRy, r.lRz, jointX, loY, wz);
         // Diagonal pushrod (chassis rocker -> lower upright clevis)
         writeAeroRod(pushrods, i, r.prx, r.pry, r.prz, jointX, loY + 0.02, wz);
-        writeRodEnds(i * 8, r.uFx, r.uFy, r.uFz, jointX, upY, wz, false);
-        writeRodEnds(i * 8 + 2, r.uRx, r.uRy, r.uRz, jointX, upY, wz, false);
-        writeRodEnds(i * 8 + 4, r.lFx, r.lFy, r.lFz, jointX, loY, wz, false);
-        writeRodEnds(i * 8 + 6, r.lRx, r.lRy, r.lRz, jointX, loY, wz, false);
-        writeRodEnds(32 + i * 2, r.prx, r.pry, r.prz, jointX, loY + 0.02, wz, false);
       }
       if (i < 2) {
         updateFrontTieRod(i, r.lastSteerY);
@@ -14797,7 +13803,6 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       wishbones.instanceMatrix.needsUpdate = true;
       pushrods.instanceMatrix.needsUpdate = true;
       if (tieRods) tieRods.instanceMatrix.needsUpdate = true;
-      if (rodEnds) rodEnds.instanceMatrix.needsUpdate = true;
       if (halfShafts) halfShafts.instanceMatrix.needsUpdate = true;
       if (cvBoots) cvBoots.instanceMatrix.needsUpdate = true;
     }
@@ -14808,6 +13813,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   group.userData.buildDetachedWheelClone = (slot = 0) => {
     const w = buildWheel(1, activeTeam.rimLipHex, slot >= 2);
     const side = (slot % 2) ? 1 : -1; // +X is left (FL=1, RL=3)
+    w.userData.setSide(side);
     const stubGeo = new THREE.CylinderGeometry(0.028, 0.038, 0.095, 10);
     stubGeo.rotateZ(Math.PI / 2);
     const stubMat = new THREE.MeshStandardMaterial({
@@ -15090,20 +14096,9 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       group.userData._bootPivots.right.rotation.x = thrClamped * 0.32;
     }
 
-    // Steer front non-spinning brake calipers, aero ducts & moving steering tie-rods smoothly with front wheel lock
-    let tieRodDirty = false;
-    for (let i = 0; i < suspRigs.length; i++) {
-      const sy = wheelSteer?.[i] ?? (suspRigs[i].front ? steerAngle : 0);
-      suspRigs[i].hubNode.rotation.y = sy;
-      if (i < 2 && sy !== suspRigs[i].lastSteerY) {
-        suspRigs[i].lastSteerY = sy;
-        updateFrontTieRod(i, sy);
-        tieRodDirty = true;
-      }
-    }
-    if (tieRodDirty && tieRods) {
-      tieRods.instanceMatrix.needsUpdate = true;
-      if (rodEnds) rodEnds.instanceMatrix.needsUpdate = true;
+    // Drums, ducts and track rods steer with the front wheels; wheels of its own steer them in setWheelPose
+    for (let i = 0; i < suspRigs.length && !attachedWheelPivots.length; i++) {
+      steerCorner(i, wheelSteer?.[i] ?? (suspRigs[i].front ? steerAngle : 0));
     }
 
     // Active Rear-Wing DRS Articulation (~33° open on high-speed straights, instant snap shut on braking!)
@@ -15186,7 +14181,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         const angL = fwBaseAng + fwOscL + lDroop;
         fwL.rotation.z = angL !== 0 ? -angL : 0;
         fwL.rotation.x = fwOscL * 1.2 + (lLoose > 0 ? Math.cos(timeSec * 25.0) * 0.035 * lLoose * spdFlap : 0);
-        fwL.position.set(0, angL !== 0 ? 0.26 * Math.sin(angL) : 0, 0);
+        fwL.position.set(0, angL !== 0 ? 0.17 * Math.sin(angL) : 0, 0);
       }
       if (fwR && fwR.parent === group) {
         const dR = partDmg("front_wing_R");
@@ -15195,7 +14190,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         const angR = fwBaseAng + fwOscR + rDroop;
         fwR.rotation.z = angR;
         fwR.rotation.x = fwOscR * 1.2 + (rLoose > 0 ? Math.sin(timeSec * 27.0) * 0.035 * rLoose * spdFlap : 0);
-        fwR.position.set(0, angR !== 0 ? 0.26 * Math.sin(angR) : 0, 0);
+        fwR.position.set(0, angR !== 0 ? 0.17 * Math.sin(angR) : 0, 0);
       }
       // Pre-detachment loose-part flutter & droop on damaged left/right mirror housings
       for (let mi = 0; mi < 2; mi++) {
@@ -15683,16 +14678,12 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     if (flameGroup.visible) flameGroup.visible = false;
   };
 
-  /** Nose light blades, lamp projectors and the rear running lights at night. */
+  /** The rear running lights at night. The beam ahead is made by the scene: the car has no lamps in its nose. */
   group.userData.setHeadlights = (intensity = 0) => {
     const v = Math.max(0, Math.min(1.5, intensity));
     headLevel = v;
     mirrorNightUniform.value = Math.min(1, v);
     if (translucent) return;
-    drlMat.emissiveIntensity = 1.05 + v * 3.2;
-    projectorMat.emissiveIntensity = 0.35 + v * 4.8;
-    _tmpColor.setRGB(0.86 + 0.14 * Math.min(1, v), 0.95 + 0.05 * Math.min(1, v), 1.0);
-    drlMat.emissive.copy(_tmpColor);
     if (v > 0.3) {
       if (brakeLightMat.emissiveIntensity < 0.95) brakeLightMat.emissiveIntensity = 0.95;
       if (rainStrobeMat.emissiveIntensity < 0.95) rainStrobeMat.emissiveIntensity = 0.95;
@@ -15747,8 +14738,6 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     // Keep calipers out of static batch (caliper-local vCalPos.x thermal glow shader); keep emissive,
     // team-color T-cam & mirror glass out of vertex-color pooling (still allowing exact-material merge!).
     const noBatchMats = new Set([
-      ...(rivalFrontCalMat ? [rivalFrontCalMat] : []),
-      ...(rivalRearCalMat ? [rivalRearCalMat] : []),
     ]);
     const noVcMats = new Set([
       brakeLightMat,
@@ -15852,7 +14841,9 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       for (let i = 0; i < kids.length; i++) collectRivalRigid(kids[i]);
     };
     collectRivalRigid(group);
-    // Bake static rival suspension links (wishbones, pushrods, tie rods) straight into the existing carbon batches (-15 draws!)
+    // Bake static rival suspension links straight into the existing carbon batches (-15 draws!).
+    // The two track rods stay on their own, because they move with the steering.
+    const steerRods = [];
     const instM = new THREE.Matrix4();
     const instWorld = new THREE.Matrix4();
     for (const inst of [wishbones, pushrods, tieRods]) {
@@ -15864,6 +14855,15 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       inst.updateMatrixWorld(true);
       for (let ii = 0; ii < inst.count; ii++) {
         inst.getMatrixAt(ii, instM);
+        if (inst === tieRods && ii < 2) {
+          const steerRod = new THREE.Mesh(inst.geometry, m);
+          steerRod.name = "AR-01 / track rod " + (ii ? "FL" : "FR");
+          steerRod.matrixAutoUpdate = steerRod.castShadow = false;
+          steerRod.userData.skipShadowCast = steerRod.userData.skipReflection = true;
+          steerRod.matrix.copy(instM);
+          steerRods.push(steerRod);
+          continue;
+        }
         instWorld.multiplyMatrices(inst.matrixWorld, instM);
         relM.multiplyMatrices(invG, instWorld);
         const det = relM.determinant();
@@ -15873,7 +14873,9 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       }
       inst.parent?.remove(inst);
     }
-    wishbones = pushrods = tieRods = null;
+    wishbones = pushrods = null;
+    group.add(...steerRods);
+    tieRods = { setMatrixAt: (i, m) => steerRods[i].matrix.copy(m), instanceMatrix: {} };
     for (const b of rBuckets.values()) {
       if (b.items.length < 2) continue;
       const geos = [];
@@ -15925,6 +14927,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       const pivot = new THREE.Group();
       pivot.position.set(wx, wy, wz);
       const w = buildWheel(opacity, translucent ? null : activeTeam.rimLipHex, wi >= 2, isRival);
+      w.userData.setSide?.(wx < 0 ? -1 : 1);
       pivot.add(w);
       group.add(pivot);
       attachedWheelPivots.push(pivot);
@@ -15939,6 +14942,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     const effLoad = Number.isFinite(loadRatio) ? Math.max(0, loadRatio) : 1.0;
     for (let i = 0; i < attachedWheelPivots.length; i++) {
       attachedWheelPivots[i].rotation.y = i < 2 ? steerRad : 0;
+      if (i < 2 && suspRigs[i]) steerCorner(i, steerRad); // the drum, its duct and the track rod steer along
       const w = attachedWheelSpinners[i];
       w.rotation.set(spinRad, 0, 0);
       w.userData.flex?.(spinRad, effLoad, 0, 0, effSpd, i, i < 2 ? 0.04627 : 0.056898, effWet);

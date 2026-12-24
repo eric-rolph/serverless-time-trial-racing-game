@@ -50,6 +50,7 @@ export class PitStops {
     this._v3 = new T.Vector3(); this._wheels(buildWheel); this._hoses(applyWorldAtmosphere, reels);
     this._m = new T.Matrix4(); this._n = new T.Matrix4(); this._q = new T.Quaternion(); this._r = new T.Quaternion(); this._p = new T.Vector3(); this._one = new T.Vector3(1, 1, 1); this._up = new T.Vector3(0, 1, 0); this._across = new T.Vector3(1, 0, 0); this._ahead = new T.Vector3(0, 0, 1); this._size = new T.Vector3();
     this._base = Array.from({ length: 8 }, () => ({ q: new T.Quaternion(), p: new T.Vector3() })); // the wheels of both cars as they stand on them
+    this._face = { q: new T.Quaternion() }; this._half = new T.Quaternion(0, 1, 0, 0); // the crew's wheels have their face at +x: on the right they stand turned round
     // the engine asks every LOD before it draws: a place to learn where the eye is
     const ear = new T.Object3D(); ear.name = "Pit stops eye"; ear.isLOD = true; ear.autoUpdate = true; ear.levels = [];
     ear.update = (camera) => { if (camera.isPerspectiveCamera) this.eye.setFromMatrixPosition(camera.matrixWorld); };
@@ -66,7 +67,7 @@ export class PitStops {
       const proto = buildWheel(1, null, true, true), accent = new T.InstancedBufferAttribute(new Float32Array(WHEELS * 4), 4), meshes = [];
       proto.updateMatrixWorld(true);
       for (const o of [...proto.children]) {
-        if (!o.isMesh || !o.visible || /rotor|blur|clip|accent/.test(o.name)) continue;
+        if (!o.isMesh || !o.visible || /blur|clip|accent/.test(o.name)) continue;
         const geometry = o.geometry.clone();
         for (const m of Array.isArray(o.material) ? o.material : [o.material]) {
           if (!/sidewall/.test(m.customProgramCacheKey?.() ?? "")) continue;
@@ -363,23 +364,16 @@ export class PitStops {
     for (let k = 0; k < 4; k++) {
       const q = crew.corners[k], B = this._base[k], w = W?.[order[k]], swapped = crew.mode === "go" || (serve && q.fresh.on);
       if (crew.mode === "wait" || crew.mode === "ready") { B.q.setFromAxisAngle(this._up, F.yaw + (k % 2 ? Math.PI : 0)); this.worn[k] = this._own ?? "medium"; }
-      const loose = swapped ? q.old : q.fresh; if (near) this._wrap(q.cover, k > 1, q.warm); if (near && (swapped || q.warm < 1)) this._loose(k > 1, this._pose(loose, B, this._m), swapped ? this.worn[k] : next);
+      let L = B; if (serve && k % 2) { L = this._face; L.q.copy(B.q).multiply(this._half); }
+      const loose = swapped ? q.old : q.fresh; if (near) this._wrap(q.cover, k > 1, q.warm); if (near && (swapped || q.warm < 1)) this._loose(k > 1, this._pose(loose, L, this._m), swapped ? this.worn[k] : next);
       if (!w || !serve) continue;
-      if (swapped) { if (!this.fitted[k]) { this.fitted[k] = true; w.userData.setCompound?.(next); this._own = next; this._rotor(w, null); } }
-      else if (q.old.away > 0) { // his own wheel leaves the car; the disc stays
+      if (swapped) { if (!this.fitted[k]) { this.fitted[k] = true; w.userData.setCompound?.(next); this._own = next; } }
+      else if (q.old.away > 0) { // his own wheel leaves the car; the drum stays
         this._r.setFromAxisAngle(this._up, q.old.yaw); w.quaternion.copy(B.q).premultiply(this._r);
-        w.position.set(F.x + q.old.x * F.c + q.old.z * F.s, F.y + q.old.y, F.z - q.old.x * F.s + q.old.z * F.c); w.updateMatrix(); w.updateMatrixWorld(true); this._rotor(w, B);
+        w.position.set(F.x + q.old.x * F.c + q.old.z * F.s, F.y + q.old.y, F.z - q.old.x * F.s + q.old.z * F.c); w.updateMatrix(); w.updateMatrixWorld(true);
         if (near) this._bare(k, q, crew.ayaw, 0, 0, 0);
       }
     }
-  }
-
-  /** The brake disc is part of the wheel in the model: while the wheel is away it is put back on the hub, against the bell. */
-  _rotor(w, B) {
-    const d = w.userData.pitDisc ??= w.children.find((o) => /rotor/.test(o.name)) ?? null; if (!d) return;
-    const home = d.userData.pitHome ??= d.position.clone();
-    if (!B) { d.position.copy(home); d.quaternion.identity(); d.updateMatrix(); return; }
-    this._n.compose(w.position, w.quaternion, this._one).invert(); this._m.compose(this._p.copy(home).applyQuaternion(B.q).add(B.p), B.q, this._one).premultiply(this._n); this._m.decompose(d.position, d.quaternion, this._p); d.updateMatrix(); d.updateMatrixWorld(true);
   }
 
   _bare(k, q, yaw, x, y, z) {

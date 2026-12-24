@@ -36,10 +36,10 @@ export const CAR_RIDE = 0.30;
  * This is the only place with sizes of the car; crew-space.test.js compares it with the model.
  */
 export const CAR_PIECES = Object.freeze([
-  { name: "nose", bit: 2, c: [0, 0.03, 1.93], h: [0.165, 0.115, 0.41], tilt: 0.12 },
-  { name: "front wing left", bit: 0, c: [0.52, 0.0, 2.0], h: [0.45, 0.19, 0.33] },
-  { name: "front wing right", bit: 1, c: [-0.52, 0.0, 2.0], h: [0.45, 0.19, 0.33] },
-  { name: "nose bulkhead", bit: -1, c: [0, 0.07, 1.22], h: [0.27, 0.225, 0.36], tilt: 0.14 },
+  { name: "nose", bit: 2, c: [0, 0.075, 1.97], h: [0.175, 0.10, 0.48], tilt: 0.172 },
+  { name: "front wing left", bit: 0, c: [0.455, 0.0, 2.16], h: [0.445, 0.12, 0.33] },
+  { name: "front wing right", bit: 1, c: [-0.455, 0.0, 2.16], h: [0.445, 0.12, 0.33] },
+  { name: "nose bulkhead", bit: -1, c: [0, 0.15, 1.22], h: [0.25, 0.17, 0.36], tilt: 0.08 },
   { name: "front axle", bit: -1, c: [0, 0.05, 1.32], h: [0.66, 0.16, 0.22] },
   { name: "tub", bit: -1, c: [0, 0.16, 0.22], h: [0.385, 0.32, 0.76] },
   { name: "halo", bit: -1, c: [0, 0.70, 0.05], h: [0.335, 0.07, 0.42] },

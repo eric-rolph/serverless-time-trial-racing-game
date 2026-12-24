@@ -125,11 +125,11 @@ const PART_TEAR_SEAMS = Object.freeze({
     Object.freeze({ minX: -0.30, maxX: 0.30, minY: -0.15, maxY: 0.30, minZ: 1.50, maxZ: 1.50 }),
   ]),
   front_wing_L: Object.freeze([
-    Object.freeze({ minX: 0.17, maxX: 0.17, minY: -0.15, maxY: 0.10, minZ: 1.50, maxZ: 2.25 }),
+    Object.freeze({ minX: 0.17, maxX: 0.17, minY: -0.15, maxY: 0.10, minZ: 1.50, maxZ: 2.48 }),
     Object.freeze({ minX: 0.17, maxX: 0.32, minY: -0.15, maxY: 0.12, minZ: 1.50, maxZ: 1.50 }),
   ]),
   front_wing_R: Object.freeze([
-    Object.freeze({ minX: -0.17, maxX: -0.17, minY: -0.15, maxY: 0.10, minZ: 1.50, maxZ: 2.25 }),
+    Object.freeze({ minX: -0.17, maxX: -0.17, minY: -0.15, maxY: 0.10, minZ: 1.50, maxZ: 2.48 }),
     Object.freeze({ minX: -0.32, maxX: -0.17, minY: -0.15, maxY: 0.12, minZ: 1.50, maxZ: 1.50 }),
   ]),
   sidepod_L: Object.freeze([

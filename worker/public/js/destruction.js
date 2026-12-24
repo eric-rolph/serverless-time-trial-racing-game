@@ -58,9 +58,9 @@ export const DETACHABLE_PARTS = Object.freeze([
 ]);
 
 const CAR_PART_DEFS = [
-  { name: "front_wing_L", bit: 0, pivot: [0.55, 0.14, 2.25], half: [0.42, 0.14, 0.34], mass: 5.5, rest: 0.28, color: 0xed3b31, kick: [2.6, 2.8, 3.2] },
-  { name: "front_wing_R", bit: 1, pivot: [-0.55, 0.14, 2.25], half: [0.42, 0.14, 0.34], mass: 5.5, rest: 0.28, color: 0xed3b31, kick: [-2.6, 2.8, 3.2] },
-  { name: "nose_cone",    bit: 2, pivot: [0.0, 0.24, 1.92],  half: [0.24, 0.18, 0.56], mass: 8.5, rest: 0.25, color: 0xed3b31, kick: [0.0, 3.4, 3.6] },
+  { name: "front_wing_L", bit: 0, pivot: [0.53, 0.0, 2.16], half: [0.375, 0.125, 0.33], mass: 5.5, rest: 0.28, color: 0xed3b31, kick: [2.6, 2.8, 3.2] },
+  { name: "front_wing_R", bit: 1, pivot: [-0.53, 0.0, 2.16], half: [0.375, 0.125, 0.33], mass: 5.5, rest: 0.28, color: 0xed3b31, kick: [-2.6, 2.8, 3.2] },
+  { name: "nose_cone",    bit: 2, pivot: [0.0, 0.10, 1.98],  half: [0.18, 0.16, 0.49], mass: 8.5, rest: 0.25, color: 0xed3b31, kick: [0.0, 3.4, 3.6] },
   { name: "rear_wing",    bit: 3, pivot: [0.0, 0.86, -2.02], half: [0.84, 0.28, 0.34], mass: 9.5, rest: 0.26, color: 0x1b1f26, kick: [0.0, 4.2, -3.0] },
   { name: "sidepod_L",    bit: 4, pivot: [0.62, 0.24, -0.15], half: [0.26, 0.24, 0.92], mass: 11.0, rest: 0.24, color: 0xed3b31, kick: [3.8, 2.6, -0.4] },
   { name: "sidepod_R",    bit: 5, pivot: [-0.62, 0.24, -0.15], half: [0.26, 0.24, 0.92], mass: 11.0, rest: 0.24, color: 0xed3b31, kick: [-3.8, 2.6, -0.4] },
@@ -986,6 +986,7 @@ export class DestructionManager {
     for (let w = 0; w < 4; w++) {
       const wheelObj = typeof buildWheelFn === "function" ? buildWheelFn(1) : buildFallbackWheel();
       wheelObj.name = `Detached wheel_${w}`;
+      wheelObj.userData.setSide?.(w % 2 ? 1 : -1);
       wheelObj.visible = false;
       this.root.add(wheelObj);
       const body = makeRigid(SHAPE_WHEEL, WHEEL_HALF_W, WHEEL_RADIUS, WHEEL_RADIUS, 0.52, 0.75, 0.10, 0.14, COLLIDER_MATERIAL.RUBBER);

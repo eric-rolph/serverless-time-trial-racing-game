@@ -201,10 +201,10 @@ export const LIVERY_ZONES = Object.freeze({
     driver: { z: 0.30, y: 0.378, len: 0.24, cap: 0.022, tilt: -0.03 },
     second: { z: -0.03, y: 0.372, len: 0.30, cap: 0.028, tilt: -0.03 },
     crest: { z: 0.795, y: 0.215, len: 0.15, cap: 0.150, tilt: 0 },
-    nose: { z: 1.32, y: 0.075, len: 0.34, cap: 0.036, tilt: 0 },
+    nose: { z: 1.725, y: 0.112, len: 0.32, cap: 0.036, tilt: -0.155 }, // ahead of the arms
     fin: { z: -1.32, y: 0.590, len: 0.34, cap: 0.042, tilt: 0.17 },
     // Raised by PLATE_LIFT: the endplates have a field of their own above the low nose.
-    frontPlate: { z: 1.835, y: 0.078 + PLATE_LIFT, len: 0.19, cap: 0.032, tilt: -0.42 },
+    frontPlate: { z: 2.005, y: 0.066 + PLATE_LIFT, len: 0.20, cap: 0.030, tilt: -0.24 },
     rearNumber: { z: -1.93, y: 0.690, len: 0.32, cap: 0.130, tilt: 0 },
     rearPlate: { z: -1.94, y: 0.515, len: 0.32, cap: 0.036, tilt: 0 },
     safety: { z: -1.95, y: 0.458, len: 0.20, cap: 0.018, tilt: 0 },
@@ -214,7 +214,7 @@ export const LIVERY_ZONES = Object.freeze({
     noseNumber: { x: 0, z: 1.50, len: 0.25, cap: 0.13 },
     noseText: { x: 0, z: 1.18, len: 0.30, cap: 0.034 },
     deck: { x: 0.52, z: 0.02, len: 0.62, cap: 0.075, both: true },
-    frontWing: { x: 0.52, z: 1.930, len: 0.44, cap: 0.062, tilt: 0.108, both: true },
+    frontWing: { x: 0.385, z: 2.112, len: 0.30, cap: 0.052, tilt: 0.260, both: true }, // on the lower flap alone
     rearWing: { x: 0, z: -1.99, len: 0.86, cap: 0.090 },
   }),
 });
@@ -1101,8 +1101,9 @@ function paintTop(ctx, sCtx, t) {
   rect(-1.02, 1.02, Z_REAR - 0.1, Z_FRONT + 0.1, c.pri);
   DESIGNS[t.id](pen, false, c, t);
   for (const s of [-1, 1]) {
-    rect(0.16 * s, 1.02 * s, 1.62, 2.24, c[wing.front]);
-    rect(0.16 * s, 1.02 * s, 1.655, 1.675, c[wing.frontPlate]);
+    rect(0.16 * s, 1.02 * s, 1.80, 2.30, c[wing.front]);
+    // A line along the trailing edge, which runs back towards the endplates.
+    pen.fill([[0.16, 1.990], [0.35, 1.977], [0.45, 1.950], [0.55, 1.906], [0.64, 1.862], [0.64, 1.800], [0.16, 1.800]].map(([x, z]) => [x * s, z]), c[wing.frontPlate], t.coat);
     rect(0.42 * s, 0.68 * s, 0.585, 0.80, c[wing.mirror]);
   }
   rect(-0.66, 0.66, -1.80, -2.30, c[wing.rear]);
@@ -1156,7 +1157,7 @@ function paintSide(ctx, sCtx, t, dir) {
   pen.fill([[2.55, -0.30], [2.55, -0.12], [0.75, -0.065], [0.40, -0.050], [-2.35, -0.050], [-2.35, -0.30]], "#14161b", CARBON);
   // Plates of both wings and the mirror housings stand clear of the body in this view.
   rect(-1.665, Z_REAR - 0.1, 0.275, Y_TOP + 0.1, c[wing.rearPlate]);
-  rect(1.55, 2.30, 0.26, 0.66, c[wing.frontPlate]);
+  rect(1.80, 2.42, 0.32, 0.62, c[wing.frontPlate]);
   rect(0.60, 0.76, 0.435, 0.53, c[wing.mirror]);
 
   const tilt = (z) => Math.atan(z.tilt * ((STRIP_H / HEIGHT) / (SIDE_W / LENGTH))) * dir;
