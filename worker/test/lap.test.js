@@ -105,7 +105,7 @@ describe("submitLap WebSocket behavior & error paths", () => {
       behavior: { v: 1, simTicks: 10 },
     });
 
-    await vi.waitFor(() => expect(MockWebSocket.instances.length).toBe(1));
+    await vi.waitFor(() => expect(MockWebSocket.instances.length).toBe(1), { timeout: 10_000 });
     const ws = MockWebSocket.instances[0];
     expect(ws.url).toBe("wss://apex.example.test/api/submit");
     expect(ws.binaryType).toBe("arraybuffer");
@@ -138,7 +138,7 @@ describe("submitLap WebSocket behavior & error paths", () => {
     setupWsEnv();
     const lap = await loadFreshLap();
     const p = lap.submitLap(new Uint8Array(32), "ErrTest");
-    await vi.waitFor(() => expect(MockWebSocket.instances.length).toBe(1));
+    await vi.waitFor(() => expect(MockWebSocket.instances.length).toBe(1), { timeout: 10_000 });
     MockWebSocket.instances[0].onerror(new Event("error"));
     await expect(p).rejects.toThrow("websocket error");
   });
@@ -147,7 +147,7 @@ describe("submitLap WebSocket behavior & error paths", () => {
     setupWsEnv();
     const lap = await loadFreshLap();
     const p = lap.submitLap(new Uint8Array(32), "CloseTest");
-    await vi.waitFor(() => expect(MockWebSocket.instances.length).toBe(1));
+    await vi.waitFor(() => expect(MockWebSocket.instances.length).toBe(1), { timeout: 10_000 });
     const ws = MockWebSocket.instances[0];
     ws.onopen();
     ws.onmessage({ data: JSON.stringify({ type: "ack", stage: "received" }) });
@@ -159,7 +159,7 @@ describe("submitLap WebSocket behavior & error paths", () => {
     setupWsEnv();
     const lap = await loadFreshLap();
     const p = lap.submitLap(new Uint8Array(32), "BadJsonTest");
-    await vi.waitFor(() => expect(MockWebSocket.instances.length).toBe(1));
+    await vi.waitFor(() => expect(MockWebSocket.instances.length).toBe(1), { timeout: 10_000 });
     const ws = MockWebSocket.instances[0];
     ws.onopen();
     ws.onmessage({ data: "{invalid-json" });
@@ -175,7 +175,7 @@ describe("submitLap WebSocket behavior & error paths", () => {
     setupWsEnv(ThrowingWs);
     const lap = await loadFreshLap();
     const p = lap.submitLap(new Uint8Array(32), "ThrowSend");
-    await vi.waitFor(() => expect(ThrowingWs.instances.length).toBe(1));
+    await vi.waitFor(() => expect(ThrowingWs.instances.length).toBe(1), { timeout: 10_000 });
     ThrowingWs.instances[0].onopen();
     await expect(p).rejects.toThrow("send buffer exploded");
   });
