@@ -2502,7 +2502,7 @@ class Actor {
     if (this.free(i)) m.hand(i, AT.OTHER, [d * R.roof[0], R.roof[1], w.z + (i === back ? -0.24 : 0.20)], [-d, 0, 0], [0, -1, 0], 0.7, { grip: "flat", pole: [0, -0.6, -1] });
     if (this.free(1 - i)) m.rest(1 - i, 0.5);
     const thigh = (k) => { if (this.free(k)) m.hand(k, AT.PELVIS, [(k ? -1 : 1) * 0.12, 0.10, 0.36], [(k ? 1 : -1) * 0.1, -0.1, 1], [0, -1, 0], 0.8, { grip: "soft" }); };
-    const end = wayAt(w, w.time), a0 = d * end[3]; // two steps back to the sill first
+    const end = Array.from(wayAt(w, w.time)), a0 = d * end[3]; // two steps back to the sill first; a copy: whoever gets in elsewhere in the meantime uses the same list
     set3(hips, d * end[0], end[1], end[2]);
     m.bend(0.12, 0, 0, 0.6);
     m.pelvis(AT.OTHER, [hips[0], hips[1] - 0.02, hips[2]], a0, 0.06, 0, 1.0);
@@ -2523,7 +2523,7 @@ class Actor {
       for (let k = 0; k < 2; k++) { // the outer leg is the left one on the left side
         const o = 8 + k * 3, leg = k === 0 === d > 0 ? 0 : 1, f = foot[leg];
         set3(f, d * q[o], q[o + 1], q[o + 2]);
-        knee[0] = Math.sin(d * q[3]); knee[1] = 0.5; knee[2] = Math.cos(d * q[3]);
+        knee[0] = Math.sin(d * q[3]) * 0.4; knee[1] = 1.2; knee[2] = Math.cos(d * q[3]) * 0.4; // over the sill with the knee up, not under the foot
         m.foot(leg, AT.OTHER, f, d * q[3], dt + (1 - in0) * 0.25, K);
       }
       if (held && t < w.time * 0.5) { held = false; thigh(i); }
@@ -3291,7 +3291,7 @@ export class DriverScene {
   /** The body as sixteen capsules for a check of what touches what: two ends and a radius each, in the world. Returns how many. */
   capsules(slot, out) {
     const a = this.actors[slot];
-    if (!a?.on) return 0;
+    if (!a?.on || a.absent) return 0; // absent: somewhere else already, nobody has to walk round him
     const m = a.m, b = m.body, h = m.props.helmet, hd = h.f === AT.HEAD ? h.wp : b.pos[BONES.head];
     let n = 0;
     const put = (p, q, r) => {

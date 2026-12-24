@@ -62,7 +62,7 @@ export class Person {
   }
   clear() {
     this.actor = null; this.used = false; this.shown = true; this.seed = 0; this.scale = 1;
-    this.x = this.z = this.y = this.yaw = 0; this.up = 0; this.t = 0;
+    this.x = this.z = this.y = this.yaw = 0; this.up = 0; this.t = 0; this.offX = this.offZ = 0; // off: how far others have pushed him from his place
     this.wayN = this.wayI = 0; this.v = 0; this.vmax = 1.3; this.want = 0; this.turned = true; this.back = false; this.onEnd = null;
     this.gait = 0; this.legs = 0; this.turn = 0;
     this.poseT = this.poseD = 1; this.free = true; this.still = 0;
@@ -74,7 +74,7 @@ export class Person {
   join(a, seed) { this.actor = a; this.seed = seed; this.scale = a ? a.scale : 1; this.t = seed * 7.3 % 11; return this; }
 
   // ---- orders. Seconds are how long the change takes; 0: at once
-  at(x, z, yaw = this.yaw) { this.x = x; this.z = z; this.yaw = this.want = yaw; this.wayN = 0; this.v = 0; this.legs = 0; this.up = 0; this.onCar = false; this.back = false; this.onEnd = null; this.shown = true; return this; }
+  at(x, z, yaw = this.yaw) { this.x = x; this.z = z; this.offX = this.offZ = 0; this.yaw = this.want = yaw; this.wayN = 0; this.v = 0; this.legs = 0; this.up = 0; this.onCar = false; this.shut = false; this.back = false; this.onEnd = null; this.shown = true; return this; }
   pose(name, d = 0.6, more = null) {
     const T = typeof name === "string" ? POSES[name] : name;
     if (d <= 0) { this.a0.set(T); this.a1.set(T); } else { this.a0.set(this.P); this.a1.set(T); const u = this.help, A = this.a0; A[SB] -= u[0]; A[SY] -= u[1]; A[HL] -= u[2]; A[HR] -= u[2]; A[KL] -= u[2] * 2; A[KR] -= u[2] * 2; }
@@ -212,7 +212,7 @@ export class Person {
   _cost(q, dx = 0, dz = 0, room = null, top = Infinity) {
     const P = this.P, b = P[SB], y = P[SY], l = P[HL], k = P[KL], r = P[HR], n = P[KR];
     P[SB] = b + q[0]; P[SY] = y + q[1]; P[HL] = l + q[2]; P[KL] = k + q[2] * 2; P[HR] = r + q[2]; P[KR] = n + q[2] * 2;
-    let c = 0.25 * q[0] * q[0] + 0.18 * q[1] * q[1] + 0.3 * q[2] * q[2] + 2.4 * (dx * dx + dz * dz);
+    let c = 0.25 * q[0] * q[0] + 0.18 * q[1] * q[1] + 1.1 * q[2] * q[2] + 2.4 * (dx * dx + dz * dz);
     for (let i = 0; i < 2; i++) {
       const h = this.hands[i]; if (!h.on) continue;
       shoulderAt(P, i ? -1 : 1, this.x + dx, this.y, this.z + dz, this.yaw, this.scale, _s);

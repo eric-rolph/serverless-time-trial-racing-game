@@ -67,7 +67,7 @@ export class Gait {
     this.seed = seed;
     this.pace = 0.945 + 0.11 * some(seed, 1); this.wide = 0.012 * (some(seed, 2) - 0.4); this.toes = 0.07 + 0.15 * some(seed, 3);
     this.arms = 0.72 + 0.55 * some(seed, 4); this.bounce = 0.8 + 0.45 * some(seed, 5); this.swing = 0.75 + 0.5 * some(seed, 6);
-    this.load = 0; this.limp = 0; this.bad = 0; this.heavy = 0; this.brace = false; this.free = false; this.held = false; this.loose = true;
+    this.load = 0; this.limp = 0; this.bad = 0; this.heavy = 0; this.brace = false; this.free = false; this.held = false; this.loose = true; this.close = false; // close: right in front of something, no knee may come forward
     this.reset();
   }
 
@@ -184,6 +184,7 @@ export class Gait {
       const wide = mix(HIP_X + 0.012, mix(0.056 + this.wide, 0.044, this.run) + 0.028 * this.back + 0.012 * this.load + 0.014 * this.heavy, m);
       const dir = Math.atan2(this.vx, this.vz) + turn, rel = wrap(dir - yaw);
       ox = g * wide * s; oz = this.loose ? this.OZ[i] * s * (1 - m) : 0;
+      if (this.close) { ox = mix(this.HX[i] * s, ox, m); oz = this.HZ[i] * s * (1 - m); } // who leans over something keeps his feet back
       const dx = Math.sin(rel) * ahead, dz = Math.cos(rel) * ahead;
       ox += dx; oz += dz;
       wd = yaw + g * mix(0.16, this.toes * (1 - 0.6 * this.run), m) + (Math.abs(rel) < 1.9 ? clamp(rel, -0.5, 0.5) * 0.8 : 0);
@@ -214,6 +215,7 @@ export class Gait {
     const peak = mix(mix(0.22 + 0.78 * Math.min(1, l), 0.25, b), 0.95 + 0.35 * smooth(2.4, 4.6, this.v), r), land = this._strike(i, l);
     const a = u < 0.26 ? mix(this.P0[i], Math.max(peak, this.P0[i]), smooth(0, 0.26, u)) : mix(Math.max(peak, this.P0[i]), land, smooth(0.26, mix(0.82, 0.90, r), u));
     const up = Math.sin(Math.PI * Math.pow(u, mix(0.8, 0.72, r)));
+    if (this.close && r < 0.5) { this.C[i] = 0.014 * up; return mix(this.P0[i], land * 0.3, smooth(0, 0.8, u)); } // a shuffle
     this.C[i] = up * mix((this.going ? 0.030 : 0.036) + 0.026 * Math.min(1, l) + 0.02 * this.heavy * Math.min(1, l) + (this.FLAT[i] ? 0 : 0.055), 0.07 + 0.10 * smooth(2.2, 4.6, this.v), r); // from the knees it has farther to go
     return a;
   }

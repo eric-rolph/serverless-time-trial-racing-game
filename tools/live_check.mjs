@@ -118,7 +118,7 @@ async function lap(page, faults) {
     if (attempt === 1) await page.click("#drive");
     else if (await page.evaluate(() => Boolean(document.querySelector("#menu[open]")))) await page.click("#again");
     else await page.keyboard.press("KeyR");
-    await page.waitForFunction(() => window.__sttr.info().started && window.__sttr.info().countdownMs <= 0, null, { timeout: 60_000 });
+    await page.waitForFunction(() => window.__sttr.info().started && window.__sttr.info().countdownMs <= 0, null, { timeout: LOAD_MS }); // the first start builds what the start screen did not need
     await page.evaluate(letPilotDrive);
     const started = Date.now();
     let ticks = -1, moved = Date.now();
@@ -139,7 +139,7 @@ async function lap(page, faults) {
 
 async function race(page, faults, seconds) {
   await page.evaluate(() => { void window.__sttr.startAIRace(); });
-  await page.waitForFunction(() => window.__sttr.aiRace.cars.length > 0 && window.__sttr.info().started, null, { timeout: 90_000 });
+  await page.waitForFunction(() => window.__sttr.aiRace.cars.length > 0 && window.__sttr.info().started, null, { timeout: LOAD_MS });
   await page.evaluate(letPilotDrive);
   let last = -1, moved = Date.now(), marks = [];
   for (;;) {

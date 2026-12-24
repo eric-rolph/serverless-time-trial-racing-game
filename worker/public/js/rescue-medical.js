@@ -19,6 +19,7 @@ import { bodyCapsules } from "./crew-space.js";
 import { Person, clamp, ease, mix } from "./medical-people.js";
 import { MedicalKit, PARTS } from "./medical-kit.js";
 import { SCENES } from "./medical-scenes.js";
+import { BodyRoom } from "./medical-room.js";
 import { WreckView } from "./wreck-view.js";
 
 export const KIND = Object.freeze({ SHAKEN: "shaken", HELPED: "helped", CARRIED: "carried", UNCONSCIOUS: "unconscious", LOST: "lost" });
@@ -75,12 +76,12 @@ export class MedicalStage {
     this.at = { ox: 0, oy: 0, oz: 0, yaw: 0, c: 1, s: 0, side: 1 };
     this.home = { ...this.at };
     this.events = []; this.each = []; this._eventAt = 0;
-    this.room = { ground: (x, z) => this.ground(x, z), out: (p) => this._write(p), keeps: (x, z) => this.at.oz !== this.home.oz || this.at.ox !== this.home.ox || Math.abs(x) > (Math.abs(z) < 0.85 ? 0.74 : 1.0) || Math.abs(z) > 2.9,
+    this.room = { ground: (x, z) => this.ground(x, z), out: () => {}, keeps: (x, z) => this.at.oz !== this.home.oz || this.at.ox !== this.home.ox || Math.abs(x) > (Math.abs(z) < 0.85 ? 0.74 : 1.0) || Math.abs(z) > 2.9,
       way: (p) => this._way(p), inside: (p, P, x, z, arm = -1) => this._inside(p, P, x, z, arm), near: (p) => { this.world(p.x, 0, p.z, _v); return Math.hypot(_v[0] - this.sc.pos.x, _v[2] - this.sc.pos.z) < 3.4; } };
     this._caps = new Float64Array(16 * 7); this._path = new Float64Array(24); this._spots = Array.from({ length: 13 }, () => new Float64Array(16)); this._set = 0;
     /** The app is told what is said: { who: "doctor" | "marshal" | "driver" | "pit", text }. */
     this.onSay = null;
-    this._path = new Float64Array(24); this.camOn = false; this.view2 = new WreckView(this); this._clear();
+    this.bodies = new BodyRoom(this); this.camOn = false; this.view2 = new WreckView(this); this._clear();
   }
   _clear() {
     this.live = false; this.sc = null; this.pick = null; this.shots = null; this.k = -1; this.t = 0; this.age = 0; this.over = false; this.d = 0;
@@ -177,13 +178,13 @@ export class MedicalStage {
     sc.staged = false; sc.medicalDone = sc.t; sc.medDone = sc.driverDone = sc.driverOut = true; sc.driver = 3; sc.driverT = 0; sc.okSent = true;
     w.driverOut = true; w.carIndex = sc.carIndex; w.byPlayer = sc.byPlayer;
     for (const v of sc.vehicles) if (v) { v.staged = false; if (v.kind === "firePickup" && v.state === V_PARKED) v.crewOut = 0; }
-    if (this.actor) { const a = this.actor; a.draw = () => { if (a.fig) a.fig.mesh.visible = false; }; Object.assign(a.st, { out: true, clearOfCar: true, done: true, phase: "in the car" }); this._gone = a; this._owned = null; }
+    if (this.actor) { const a = this.actor; a.absent = true; a.draw = () => { if (a.fig) a.fig.mesh.visible = false; }; Object.assign(a.st, { out: true, clearOfCar: true, done: true, phase: "in the car" }); this._gone = a; this._owned = null; }
     this._lit = 2; if (this._dead) this.crowd._somebodyHurt?.(sc.pos.x, sc.gy, sc.pos.z, true); else this.crowd._hurtOver?.();
     const g = this._gone; this._clear(); this._gone = g; this.camOn = false;
   }
   /** The driver belongs to driver-scene.js again. */
   _handBack() {
-    for (const a of [this._owned, this._gone]) if (a) { delete a.update; delete a.draw; }
+    for (const a of [this._owned, this._gone]) if (a) { delete a.update; delete a.draw; a.absent = false; }
     this._owned = this._gone = null;
   }
   /** rescue.js lets go of this scene. */
@@ -242,7 +243,7 @@ export class MedicalStage {
     if (!a || !a.active) return;
     const A = this.at, m = A.side < 0; this.world(p.x, p.y, p.z);
     a.x = _w[0]; a.y = _w[1]; a.z = _w[2]; a.yaw = a.faceYaw = this.worldYaw(p.yaw); a.lift = 0; a.spin = 0; a.moving = false; a.speed = 0; a.lookMode = 0; a.shown = p.shown;
-    p.write(p.out, m); a.own = true; a.posed = false; a.ownPose.set(p.out); a.ownRate = 1e5;
+    p.write(p.out, m); a.own = true; a.posed = false; a.ownPose.set(p.out); a.ownRate = 1e5; a.exact = p.tight;
     p.shapes[0] = p.hands[m ? 1 : 0].shape; p.shapes[1] = p.hands[m ? 0 : 1].shape; a.hands = p.shapes;
   }
 
@@ -346,7 +347,7 @@ export class MedicalStage {
     this.k++;
     if (this.k >= this.shots.length) { this.over = true; return; }
     for (let k = 0; k < 4; k++) if (this.sc.vehicles[k]?.state === V_IN && (k !== 3 || this.k > 1)) this.arrive(k);
-    if (this.k > 1 && this.sc.upside) this._onWheels();
+    if (this.k > 1 && this.sc.upside) this._onWheels(); else if (this.k === 1) this._setDown();
     this.t = 0; this.events.length = this.each.length = 0; this._eventAt = 0; this.go = null;
     for (const p of this.people) { p.used = p.behind = p.late = p.beside = false; if (p.actor) this.prop(p, null); for (const h of p.hands) h.clear(); p.lookFn = null; p.onEnd = null; }
     this.kit?.hideAll(); this.bed.on = this.bed.cover = this.bed.sheet = this.bed.blocks = this.collar = this.shawl = this.mask = this.pieceOn = false; this.sparks = 0; this.drip = this.keeper = null; this.bed.pitch = this.bed.roll = 0; this.dYaw = undefined; if (this.m) this.m.gazeX = 0;
@@ -359,6 +360,8 @@ export class MedicalStage {
     this._kit();
     this._himself();
     for (const p of this.people) if (p.actor) { if (p.used) { this._keepOff(p); p.settle(this.room); if (!p.late && p.shown) this._placed(p); } else { p.shown = false; p.actor.shown = false; } }
+    this.bodies.settle(this.people);
+    for (const p of this.people) if (p.actor && p.used) { p.actor.tread?.reset(); this._write(p); } // everybody stands anew: no feet left where the last shot had them
     this._aim(r);
     this._since(r);
   }
@@ -397,6 +400,23 @@ export class MedicalStage {
     const sc = this.sc, R = this.rescue;
     if (!(sc.righting > 0)) this._readyToRoll();
     sc.righting = 1; R._rolled(sc, 1); R._pushPose(sc); this._isUp();
+  }
+  /** Its nose hangs on a barrier or on another car: nobody can kneel on that. Between two pictures they have pulled it back and set it down. */
+  /** How it stands: null when as good as level, else what is needed to set it down. */
+  _hangs() {
+    const sc = this.sc, R = this.rescue, mine = sc.byPlayer && R.hasCar; if (sc.upside || sc.posed || !sc.hasCar) return null;
+    const q = mine ? R.carQuat : sc.Q0, p = mine ? R.carPos : sc.P0, f = new sc.P0.constructor(0, 0, 1).applyQuaternion(q), u = new sc.P0.constructor(0, 1, 0).applyQuaternion(q), l = Math.hypot(f.x, f.z);
+    if (u.y < 0.3 || l < 0.3) return null;
+    const to = q.clone().setFromAxisAngle(R._up, Math.atan2(f.x, f.z)); R._pitchTo(to, sc);
+    const v = R._v0.set(0, 1, 0).applyQuaternion(to), low = sc.byPlayer ? 0 : 0.30;
+    return u.dot(v) > 0.965 && p.y + low - R._restsAt(to, p.x, p.z) < 0.35 ? null : { q, p, f, l, to, low, mine };
+  }
+  _setDown() {
+    const H = this._hangs(); if (!H) return;
+    const { q, p, f, l, to, low, mine } = H, sc = this.sc, R = this.rescue, dx = f.x / l, dz = f.z / l, back = f.y > 0 ? -1 : 1, solids = this.crowd.casualties?.solids;
+    let x = p.x, z = p.z; for (let d = 0.4; d < 3.2; d += 0.2) { x = p.x + dx * back * d; z = p.z + dz * back * d; let hit = false; for (let k = -2.2; k <= 2.7 && !hit; k += 0.35) hit = !!solids?.hit(x + dx * k, z + dz * k, 0.75); if (!hit) break; }
+    if (mine) { sc.P0.copy(p); sc.Q0.copy(q); }
+    sc.Q1.copy(to); sc.Q.copy(to); sc.P.set(x, R._restsAt(to, x, z) - low, z); sc.posed = true; sc.righting = 1; sc.away = 0; R._pushPose(sc); this._isUp(); sc.settled = 1.2;
   }
   _readyToRoll() {
     const sc = this.sc, R = this.rescue; sc.righting = 1e-3; sc.away = 0; sc.posed = true; sc.settled = 0;
@@ -442,7 +462,7 @@ export class MedicalStage {
       const d = Math.hypot(p.x - ex, p.z - ez), a = Math.max(1, Math.ceil(d / 0.2)); let k = 0; while (k < a && this.stands(ex + (p.x - ex) * k / a, ez + (p.z - ez) * k / a, 0.28)) k++;
       if (k < a) { k = Math.max(0, k - 2); p.x = ex + (p.x - ex) * k / a; p.z = ez + (p.z - ez) * k / a; got = 0; }
     }
-    if (!got) { p.way[0] = ex; p.way[1] = ez; p.wayN = 1; p.wayI = 0; if (!this.stands((p.x + ex) / 2, (p.z + ez) / 2, 0.2)) { p.wayN = 0; p.v = 0; const f = p.onEnd; p.onEnd = null; f?.(); } return; }
+    if (!got) { p.way[0] = ex; p.way[1] = ez; p.wayN = 1; p.wayI = 0; if (!this.stands((p.x + ex) / 2, (p.z + ez) / 2, 0.2)) { p.wayN = 0; p.v = 0; const f = p.onEnd; p.onEnd = null; if (Math.hypot(p.x - ex, p.z - ez) < 0.8) f?.(); else p.shut = true; } return; }
     const m = Math.min(got, 8); for (let k = 0; k < m; k++) { _v[0] = out[(k < m - 1 ? k : got - 1) * 2]; _v[1] = 0; _v[2] = out[(k < m - 1 ? k : got - 1) * 2 + 1]; const l = this.local(_v, this._l ??= [0, 0, 0]); p.way[k * 2] = l[0]; p.way[k * 2 + 1] = l[2]; }
     p.wayN = m; p.wayI = 0;
     if (p.v > 0.3 && this.t < 0.02 && !p.back) p.yaw = p.want = Math.atan2(p.way[0] - p.x, p.way[1] - p.z);
@@ -509,6 +529,8 @@ export class MedicalStage {
     for (let k = 0; k < this.each.length; k++) this.each[k](this.t, dt);
     this._drive(dt);
     for (const p of this.people) if (p.actor && p.used) p.step(dt, this.room);
+    this.bodies.step(this.people, dt);
+    for (const p of this.people) if (p.actor && p.used) this._write(p);
     this._kit();
     this.eye.cut = false;
   }
@@ -522,7 +544,7 @@ export class MedicalStage {
   }
   _drive(dt) {
     const a = this.actor, m = this.m;
-    if (this.hidden) { a.draw = this._hide ??= () => { const f = this.actor?.fig; if (f) f.mesh.visible = false; }; return; }
+    a.absent = this.hidden; if (this.hidden) { a.draw = this._hide ??= () => { const f = this.actor?.fig; if (f) f.mesh.visible = false; }; return; }
     if (a.draw !== a.constructor.prototype.draw) delete a.draw;
     a.dt = dt; a.time += dt; a._car();
     if (this.lain) this._bedFrame();

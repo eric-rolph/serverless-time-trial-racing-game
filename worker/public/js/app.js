@@ -639,6 +639,7 @@ async function raceHouse(level) {
     setStatus("Loading the lap…");
     const rival = await houseRival(level);
     if (!rival || request !== replayId || (started && !frozen)) return;
+    if (!(await readyToStart()) || request !== replayId || (started && !frozen)) return;
     takeRival(rival, `${MEDAL_NAMES[level]} house lap`, null, "house " + level);
     await resetRun({ countdownMs: 3000 });
     setStatus(`Beat ${fmtMs(Math.round(rival.lapTicks * DT_MS))}. Restart keeps this rival.`, "ok");
@@ -654,6 +655,7 @@ async function raceReplay(entry, rank = null) {
     const buf = await fetchReplay(entry.pubkey.slice(0, 16), trackHashHex, entry.ms);
     const rival = await pace.ghostOf(buf, trackHash);
     if (request !== replayId || (started && !frozen)) return;
+    if (!(await readyToStart()) || request !== replayId || (started && !frozen)) return;
     takeRival(rival, entry.name, rank, entry.pubkey);
     await resetRun({ countdownMs: 3000 });
     setStatus(`Beat ${entry.name}: ${fmtMs(entry.ms)}. Restart keeps this rival.`, "ok");
@@ -4545,7 +4547,7 @@ async function startAIRace({ qualifyingLapMs = null } = {}) {
   // Register AI car meshes into live PaintProbe before compile -> rich reflections & zero mid-drive WebGL hitches!
   // Compile with postFx._sceneRT + NoToneMapping (never bare ACESFilmic srgb compile which doubles shader count!)
   for (const m of aiRace._meshPool.values()) lighting.registerProbeReceivers?.(m);
-  await buildShaders([...aiRace._meshPool.values()]);
+  await buildShaders([...aiRace._meshPool.values()], undefined, "rest"); // what only a parked car shows is for photo mode
   $("lapLabel").textContent = "Race";
   $("again").textContent = "Restart race";
   towerRowsByKey.clear();
@@ -4734,7 +4736,8 @@ function leaveTrack() {
 }
 function startFirstRun() {
   if (document.body.classList.contains("loading") || graphicsLost || started || config.open || menu.open) return;
-  audio.start();
+  audio.start(); // at once: browsers allow sound only from the click itself
+  if (!warmed) return void readyToStart().then((go) => { if (go) startFirstRun(); });
   if (raceSettings.sessionMode === "ai_race" && $("board").hidden) {
     if (raceSettings.raceFormat === "qualify_race") {
       qualifyingForRace = true;
@@ -5379,7 +5382,7 @@ const photo = photoControls($("gl"), () => {
   last = performance.now();
   controls.reflect();
 });
-$("takePhoto").onclick = () => { if (viewer) photo.open(viewer.recording,postFxEnabled && postFx.enabled); };
+$("takePhoto").onclick = () => { if (viewer) { photo.open(viewer.recording,postFxEnabled && postFx.enabled); buildStill(); } };
 function syncReviewDirectorBtn() {
   if (!reviewDirectorEl) return;
   reviewDirectorEl.setAttribute("aria-pressed", String(tvDirectorMode));
@@ -5723,7 +5726,8 @@ function ensureGuide() {
     .finally(() => { guideJob = null; });
 }
 async function watch(source, start = 0, { pick = false, pinned = -1, rival = null } = {}) {
-  if (viewer || preparing || config.open) return;
+  if (viewer || preparing || config.open || warming) return;
+  if (!warmed) await warmUp();
   ++replayId;
   const fromMenu = menu.open;
   const rivalTitle = rival ? (rival.rank ? `P${rival.rank} ${rival.entry.name}` : rival.entry.name) : "Rival lap";
@@ -5829,7 +5833,8 @@ $("practiceTurn").onclick = () => {
 };
 
 async function practiceCornerByIndex(turnIdx) {
-  if (preparing || !aids) return;
+  if (preparing || !aids || warming) return;
+  if (!warmed) await warmUp();
   const idx = Math.max(0, Math.min(guide.turns.length - 1, turnIdx | 0));
   if (guideRecording) {
     return startCorner(cornerPractice(guide, guideRecording, idx));
@@ -6796,7 +6801,7 @@ screens.install({
   reload: () => refreshBoard(true),
   guide: () => watch("guide"),
   turns: () => watch("guide", 0, { pick: true }),
-  free: () => { freeRun = true; audio.start(); safeReset({ countdownMs: 3000 }); },
+  free: async () => { audio.start(); if (!warmed && (!(await readyToStart()) || started)) return; freeRun = true; safeReset({ countdownMs: 3000 }); },
   surface: (rain) => {
     const url = new URL(location.href);
     if (rain) url.searchParams.set("surface", "wet"); else url.searchParams.delete("surface");
@@ -7403,6 +7408,7 @@ function pollGamepadUI(dtMs = 16.67) {
   _prevPad.down = np.dpadDown;
   _prevPad.left = np.dpadLeft;
   _prevPad.right = np.dpadRight;
+  if (document.body.classList.contains("loading")) return; // nothing is operated behind the loading picture
 
   // Left-stick menu navigation with comfortable 220 ms repeat
   const stickX = np.steerX < -0.58 ? -1 : np.steerX > 0.58 ? 1 : 0;
@@ -8970,6 +8976,7 @@ function renderFrame(now) {
   }
 }
 
+let justLooking = false; // a frame that only finds out what will be seen
 function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, lastSteer, lastOffTrack, started) {
   if (referenceLine) {
     referenceLine.visible = !viewer && !_hurtShown && !carGivenUp && drivingLineEl.checked;
@@ -10037,7 +10044,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     postFx.setQualityTier?.(nextQTier);
   }
   scene.userData.apexCockpit = started && !photo.active && isCockpitLike(cameraMode);
-  lighting.update(timeSec, camera, idle, !started || photo.active);
+  lighting.update(timeSec, camera, idle, !started || photo.active && stillReady);
   ambience.userData.updateAmbience?.(timeSec, lighting.wetness, car.position);
   ambience.userData.focusVerge(camera);
   renderPitHud(pitSnap);
@@ -10640,6 +10647,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   }
 
   poseHeldWrecks();
+  if (justLooking) return;
   trackGroup.userData.reflectSurface(renderer, scene, camera, curr.lapProgress, lighting.wetness, timeSec);
   scene.userData.apexLatG = liveLatG;
   const exposure = (lighting.currentExposure ?? 1.05) * photo.exposure;
@@ -11627,7 +11635,7 @@ renderer.domElement.addEventListener("webglcontextrestored", () => {
   if (gl && !gl.isContextLost()) {
     for (let i = 0; i < 64 && gl.getError() !== gl.NO_ERROR; i++);
   }
-  if (document.body.classList.contains("loading")) shadersMissing = true;
+  if (!warmed) shadersMissing = true;
   resize();
   graphics.reset();
   snapCamera = snapLens = true;
@@ -11641,19 +11649,8 @@ renderer.domElement.addEventListener("webglcontextrestored", () => {
 });
 
 await loading("shaders", "Preparing the picture…");
-// Pose hero car, wheels, and camera to the start-grid chase position facing +X
-// down the straight toward Turn 1 & the sun BEFORE GPU prewarm runs.
-poseGroup(car, prev, curr, 0);
-poseWheels(prev, curr, 0, sim);
-_camFwd.set(0, 0, 1).applyQuaternion(car.quaternion);
-if (_camFwd.lengthSq() < 1e-6) _camFwd.set(1, 0, 0);
-else _camFwd.normalize();
-camera.position.copy(car.position).addScaledVector(_camFwd, -6.38).addScaledVector(_worldUp, 2.18);
-_camB.copy(car.position).addScaledVector(_camFwd, 1.35);
-_camB.y += 0.98;
-camera.up.copy(_worldUp);
-camera.lookAt(_camB);
-camera.updateMatrixWorld(true);
+// BEFORE the shaders are built: what this camera sees is built first.
+poseForWarmUp();
 
 // Comprehensive GPU pre-warm: temporarily expose every initially-hidden VFX/LOD/car/verge
 // mesh (including BOTH near & far LOD levels, Turn-1 indexed loops, wet planar reflection,
@@ -11661,8 +11658,8 @@ camera.updateMatrixWorld(true);
 // synchronously once at boot BEFORE dismissing #splash (eliminates Run-1 & Turn-1 stalls!).
 /** Hands the shaders to the driver a few per frame, then waits until it has built them all. The page stays alive. */
 let shadersMissing = false; // the graphics were lost while loading, or the warm-up failed
-async function buildShaders(roots, post = postFxEnabled && postFx.enabled) {
-  const gl = renderer.getContext(), asking = lighting.queuePrograms?.(camera, roots, !post), until = performance.now() + 180000;
+async function buildShaders(roots, post = postFxEnabled && postFx.enabled, part = "", tell = (share) => loadMeter.progress(share)) {
+  const gl = renderer.getContext(), asking = lighting.queuePrograms?.(camera, roots, !post, part), until = performance.now() + 180000;
   const programs = () => renderer.info.programs; // a new list after the graphics were lost
   // Some browsers do not say when a program is ready, only wait until it is: ask that of a few at a time
   const telling = renderer.extensions.has("KHR_parallel_shader_compile");
@@ -11674,7 +11671,7 @@ async function buildShaders(roots, post = postFxEnabled && postFx.enabled) {
     return Math.min(waitedFor, all.length);
   };
   while (asking && !asking.next().done) {
-    if (telling) loadMeter.progress(0.9 * count() / Math.max(programs().length, 250));
+    if (telling) tell(0.9 * count() / Math.max(programs().length, part === "first" ? 150 : 250));
     if (document.hidden) continue; // nobody is watching, and pauses are long in the background
     // Not before the driver has read this batch: it does so on the thread that also shows the page
     const read = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0), late = performance.now() + 500;
@@ -11682,16 +11679,18 @@ async function buildShaders(roots, post = postFxEnabled && postFx.enabled) {
     do await new Promise((r) => setTimeout(r, 4)); while (read && performance.now() < late && gl.getSyncParameter(read, gl.SYNC_STATUS) !== gl.SIGNALED);
     gl.deleteSync(read);
   }
-  if (post) postFx.queuePrograms?.();
-  const target = renderer.getRenderTarget();
-  renderer.setRenderTarget(null);
-  renderer.compile(_vmScene, _vmCam); // the mirror above the picture, which can be switched on at any time
-  renderer.setRenderTarget(target);
+  if (post && part !== "still") postFx.queuePrograms?.();
+  if (part !== "first") {
+    const target = renderer.getRenderTarget();
+    renderer.setRenderTarget(null);
+    renderer.compile(_vmScene, _vmCam); // the mirror above the picture, which can be switched on at any time
+    renderer.setRenderTarget(target);
+  }
   for (;;) {
     const ready = count(), all = programs().length;
     if (ready >= all || performance.now() > until) return;
-    setStatus(`Preparing the picture: ${ready} of ${all}`);
-    loadMeter.progress(ready / all);
+    if (part !== "rest" && part !== "still") setStatus(`Preparing the picture: ${ready} of ${all}`);
+    tell(ready / all);
     await new Promise((r) => setTimeout(r, telling ? 60 : 4));
   }
 }
@@ -11699,7 +11698,7 @@ async function buildShaders(roots, post = postFxEnabled && postFx.enabled) {
 function buildFleetWhenIdle() {
   const later = (f, ms) => setTimeout(() => (globalThis.requestIdleCallback ? requestIdleCallback(f, { timeout: 2000 }) : f()), ms);
   const step = () => {
-    if (started || document.hidden || graphicsLost || config.open || menu.open || preparing || viewer) return void later(step, 1500);
+    if (started || document.hidden || graphicsLost || config.open || menu.open || preparing || viewer || warming) return void later(step, 1500);
     const mesh = aiRace.addFleetCar();
     if (!mesh) return;
     lighting.registerProbeReceivers?.(mesh);
@@ -11717,7 +11716,90 @@ function buildFleetWhenIdle() {
   if (pictureQuality() !== "low") later(step, 800);
 }
 let sttrFault = null;
+// The start screen comes as soon as its own shaders are there. The others are built behind it, and before the first drive everything
+// is drawn once behind the loading picture, so that nothing stutters later. Whoever is quicker than that sees the bar once more.
+let warmed = false, warming = false, warmth = null, restBuilt = null, restShare = 0;
+function buildRest() {
+  return restBuilt ??= (async () => {
+    // One rival car, so that the first race need not stop for its shaders
+    aiRace.ensureFleetPool(undefined, 1);
+    for (const m of aiRace._meshPool.values()) lighting.registerProbeReceivers?.(m);
+    try { nearStage.current?.prewarm(renderer); } catch (error) { console.warn("[people-near]", error); }
+    await buildShaders(undefined, undefined, "rest", (share) => {
+      restShare = Math.max(restShare, share);
+      if (warmth && !warming) loadMeter.cover(0.04 + 0.7 * restShare);
+    });
+  })().catch((err) => { sttrFault ??= err; });
+}
+/** The finer reflection of a car that stands still has shaders of its own. Built on the start screen when all else is done, or when photo mode opens; until then a photo keeps the reflection of the drive. */
+let stillBuilt = null, stillReady = false;
+function buildStill() {
+  return stillBuilt ??= buildShaders(undefined, undefined, "still", () => {}).then(() => { stillReady = true; }).catch(() => {});
+}
+/** Resolves when nothing is left to prepare. The caller goes on from where the player clicked. */
+function warmUp() {
+  return warmth ??= (async () => {
+    document.body.classList.add("loading");
+    loadMeter.cover(0);
+    setStatus("Warming up the circuit…");
+    await buildRest();
+    while (graphicsLost) await new Promise((r) => setTimeout(r, 100));
+    warming = true; // the picture stands still while everything that is hidden is drawn once
+    await prewarmScene();
+    while (graphicsLost) await new Promise((r) => setTimeout(r, 100));
+    if (shadersMissing) {
+      shadersMissing = false;
+      await buildShaders(undefined, undefined, "rest").catch(() => {});
+    }
+    car.userData.setHaloCockpitMode?.(haloMode);
+    snapCamera = snapLens = true;
+    warmed = true;
+    warming = false;
+    loadMeter.cover(1, 80);
+    renderFrame(performance.now());
+    document.body.classList.remove("loading");
+    setStatus("");
+  })();
+}
+/** Before every first start. False if the player has gone to another window meanwhile: then the start screen waits for the next click. */
+async function readyToStart() {
+  if (warmed) return true;
+  await warmUp();
+  return !document.hidden && document.hasFocus();
+}
+/** The start grid as the chase camera sees it, facing +X down the straight towards turn 1. */
+function poseForWarmUp() {
+  poseGroup(car, prev, curr, 0);
+  poseWheels(prev, curr, 0, sim);
+  _camFwd.set(0, 0, 1).applyQuaternion(car.quaternion);
+  if (_camFwd.lengthSq() < 1e-6) _camFwd.set(1, 0, 0);
+  else _camFwd.normalize();
+  camera.position.copy(car.position).addScaledVector(_camFwd, -6.38).addScaledVector(_worldUp, 2.18);
+  _camB.copy(car.position).addScaledVector(_camFwd, 1.35);
+  _camB.y += 0.98;
+  camera.up.copy(_worldUp);
+  camera.lookAt(_camB);
+  camera.updateMatrixWorld(true);
+}
+/** What the start screen shows. A frame without drawing first: it puts everything in place, and so decides which programs are asked for. */
+async function buildFirst() {
+  try {
+    lighting.holdProbe = justLooking = true; // drawing the reflections needs programs that do not exist yet
+    updateShadow(wheelMeshes, false);
+    try { for (let k = 0; k < 3; k++) renderFrame(performance.now() + 40 * k); } finally { justLooking = false; } // the crowd takes its places one frame late
+    scene.updateMatrixWorld();
+    camera.updateMatrixWorld(true);
+    await buildShaders(undefined, undefined, "first");
+  } catch (err) {
+    sttrFault = err; // the game runs without it: what is missing is built when it is first drawn
+  } finally {
+    lighting.holdProbe = false;
+    snapCamera = snapLens = true;
+  }
+}
 async function prewarmScene() {
+  poseForWarmUp();
+  const t0 = performance.now() * 0.001;
   const saved = [];
   const savedCulled = [];
   const savedLodAuto = [];
@@ -11755,7 +11837,7 @@ async function prewarmScene() {
     // so none of their internal visibility toggles re-hide meshes prior to compileAsync!
     // The first one leaves the reflections alone: drawing them needs programs that do not exist yet.
     lighting.holdProbe = true;
-    lighting.update(0, camera, false, false);
+    lighting.update(t0, camera, false, false);
     savedWetness = lighting.wetness;
     // Temporarily warm wet-compound tire procedural textures & upload them during boot,
     // then restore the session's real wetness & wheel pose cleanly.
@@ -11809,21 +11891,16 @@ async function prewarmScene() {
       _carTelParams.cameraMode = "chase";
       car.userData.updateTelemetry(_carTelParams);
     }
-    ambience.userData.updateAmbience?.(0, lighting.wetness, car.position);
+    ambience.userData.updateAmbience?.(t0, lighting.wetness, car.position);
     ambience.userData.focusVerge?.(camera);
     ambience.userData.setStartLights?.(5, false);
     ambience.userData.setFlagMode?.(2);
 
     car.userData.setWindscreenCrack?.(0.8);
-    // One rival car, so that the first race need not stop for its shaders
-    aiRace.ensureFleetPool(undefined, 1);
-    for (const m of aiRace._meshPool.values()) lighting.registerProbeReceivers?.(m);
-    await buildShaders();
     lighting.holdProbe = false;
-    await loading("draw", "Warming up the circuit…");
     for (let f = 1; f < 7; f++) {
-      lighting.update(f * 0.016, camera, false, false);
-      loadMeter.progress(f / 14);
+      lighting.update(t0 + f * 0.016, camera, false, false);
+      loadMeter.cover(0.74 + f * 0.01, 60);
       if (f % 2) await new Promise((r) => setTimeout(r, 0));
     }
 
@@ -11872,7 +11949,7 @@ async function prewarmScene() {
       renderer.compile(scene, camera);
     }
     trackGroup.userData.reflectSurface?.(renderer, scene, camera, 0, 1, 0, true);
-    loadMeter.progress(0.65);
+    loadMeter.cover(0.88);
     await new Promise((r) => setTimeout(r, 0));
     const exp = lighting.currentExposure ?? 1.05;
     const focusDist = camera.position.distanceTo(car.position);
@@ -11926,7 +12003,9 @@ async function prewarmScene() {
     // + all SVG solid/dashed states), #damage, #cornerCue, #assistFlags, and #deltaBar never trigger
     // Dawn shader compiles on Run 1 launch or first crash!
     if (typeof document !== "undefined" && typeof requestAnimationFrame === "function") {
-      await loading("hud", "Preparing the dashboard…");
+      loadMeter.cover(0.95);
+      setStatus("Preparing the dashboard…");
+      await new Promise((r) => { requestAnimationFrame(r); setTimeout(r, 90); });
       document.body.classList.add("racing");
       // Pass 1: plain default green #rpmBar (no class), populated #hud text, #tireTemps
       // detached/prelock/locked rings, #damageDiagram + #damage, #cornerCue.brakeNow.turnLeft,
@@ -12315,18 +12394,19 @@ async function prewarmScene() {
     ambience.userData.setFlagMode?.(0);
     lighting.wetness = savedWetness;
     // Restore clean parked grid state & surface reflection wetness before presenting frame 0
-    lighting.update(0, camera, true, true);
+    lighting.update(t0 + 0.12, camera, true, true);
     poseWheels(prev, curr, 0, sim);
     updateShadow(wheelMeshes, true);
     trackGroup.userData.reflectSurface?.(renderer, scene, camera, 0, lighting.wetness, 0, true);
   }
 }
-await prewarmScene();
+await buildFirst();
 await loading("grid", "Rolling onto the grid…");
 while (graphicsLost) await new Promise((r) => setTimeout(r, 100));
 if (shadersMissing) {
   setStatus("Preparing the picture again…");
-  await buildShaders().catch(() => {});
+  shadersMissing = false;
+  await buildShaders(undefined, undefined, "first").catch(() => {});
 }
 car.userData.setHaloCockpitMode?.(haloMode);
 renderFrame(performance.now());
@@ -12334,11 +12414,14 @@ onRetry(null);
 await loadMeter.done();
 $("drive").disabled = graphicsLost;
 document.body.classList.remove("loading");
-letExtrasCome();
 setStatus(plainWorld ? "Some of the scenery did not arrive. The game works without it." : "");
-buildFleetWhenIdle();
+buildRest().then(() => { // what comes now needs shaders of its own, and would wait behind all the others
+  letExtrasCome();
+  buildFleetWhenIdle();
+  setTimeout(() => { if (!started && !warmth) buildStill(); }, 2500);
+});
 function frame(now) {
-  if (graphicsLost) return;
+  if (graphicsLost || warming) return;
   // The grid and pause screen don't need a full-rate render loop. Keep
   // calibration live and return to display refresh immediately when driving.
   if (!viewer && !raceReplayViewer && (!started || menu.open) && !config.open && now - last < 32) return;

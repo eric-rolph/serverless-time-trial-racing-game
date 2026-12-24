@@ -9,7 +9,7 @@
 import { readFileSync, readdirSync, writeFileSync, existsSync } from "node:fs";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import path from "node:path";
-import { depthInVehicle } from "./crew_solid.mjs";
+import { capsulesInVehicle, depthInVehicle } from "./crew_solid.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const FAULT_DEPTH = 0.03, HAND_DEPTH = 0.02, FAULT_TIME = 0.1, BOARD_DEPTH = 0.055; // the last one against drawn triangles in cells of 3 cm
@@ -77,7 +77,8 @@ export function readPerson(cl, a, P) {
     const q = (a.mi * 2 + k) * 16;
     P.local(10 + k * 3, B[THIGH], q, 0, 0, 0, 0, -0.40, 0, 0.066, s);
     P.local(11 + k * 3, B[SHIN], q, 0, 0, 0, 0, -0.35, 0, 0.05, s);
-    P.local(12 + k * 3, B[SHIN], q, 0, -0.405, -0.03, 0, -0.405, 0.135, 0.045, s);
+    const F = a.fr, f = 72 + k * 12, at = (y, z, e) => F[f + 9 + e] + F[f + 3 + e] * y + F[f + 6 + e] * z; // the foot as it stands (F_FOOTL, F_FOOTR), from the ankle
+    P.cap(12 + k * 3, at(-0.045, -0.03, 0), at(-0.045, -0.03, 1), at(-0.045, -0.03, 2), at(-0.045, 0.135, 0), at(-0.045, 0.135, 1), at(-0.045, 0.135, 2), 0.045 * s);
   }
   // what they carry, from the matrix it is drawn with
   for (let k = 0; k < cl._propSlots.length; k++) for (let j = 0; j < cl._propSlots[k].length; j++) {
@@ -282,16 +283,16 @@ export function overlaps(R, wrecks, solids, report, pool = R._pool || (R._pool =
         const t = q / n, x = C[o] + (C[o + 3] - C[o]) * t, y = C[o + 1] + (C[o + 4] - C[o + 1]) * t, z = C[o + 2] + (C[o + 5] - C[o + 2]) * t;
         for (const w of nearW) {
           const l = w.local(x, y, z);
-          if (A.carer && l[2] > -0.45 && l[2] < 0.64 && isArm(part) && (Math.abs(l[0]) < 0.31 && l[1] > 0.02 && l[1] < 0.62 || Math.abs(l[0]) < 0.40 && l[1] > 0.36 && l[1] < 0.62 || Math.abs(l[0]) < 0.27 && l[1] >= 0.62 && l[2] < 0.42)) continue; // in the open cockpit and through the hoop above it, round him: only its rim is solid
+          if (A.carer && m.space.inCockpit(l[0], l[1], l[2])) continue; // in the open cockpit and through the hoop above it, round him: only its rim is solid
           if (A.onCar && part > 9 && l[1] > 0.12) continue; // he kneels on the side box, behind the seat
-          const d = r - m.space.carDistance(...l, w.flags, D); if (d > car) { car = d; piece = m.space.CAR_PIECES[D[7]].name; } }
+          const d = r - (A.carer ? m.space.nearCar : m.space.carDistance)(...l, w.flags, D); if (d > car) { car = d; piece = m.space.CLOSE_PIECES[D[7]].name; } }
         for (const v of nearV) {
           const S = vehicleShape(m.models, v.kind), e = v.body.elements, dx = x - e[12], dy = y - e[13], dz = z - e[14];
-          if (A.carer && isArm(part) && v === rd.medical.van && v.doors[2] > 0.4 && Math.abs(e[0] * dx + e[1] * dy + e[2] * dz) < 0.85 && e[4] * dx + e[5] * dy + e[6] * dz > 0.7 && e[8] * dx + e[9] * dy + e[10] * dz < 0) continue; // through the open back doors
+          if (A.carer && part < 10 && part !== 3 && v === rd.medical.van && v.doors[2] > 0.05 && Math.abs(e[0] * dx + e[1] * dy + e[2] * dz) < 0.85 && e[4] * dx + e[5] * dy + e[6] * dz > 0.7 && e[8] * dx + e[9] * dy + e[10] * dz < 0) continue; // through the open back doors
           if (!(A.boarding && A.veh === v)) { const d = r - bodyDist(S, e[0] * dx + e[1] * dy + e[2] * dz, e[4] * dx + e[5] * dy + e[6] * dz, e[8] * dx + e[9] * dy + e[10] * dz); if (d > body) body = d; }
           for (const [k, b] of S.box) {
             if (k < 9 && v.doors[k - 5] < 0.05) continue; // a shut door is part of the body
-            if (A.veh === v && (A.inside || A.cr && A.boarding)) continue; // measured against the drawn leaf below
+            if (A.veh === v && (A.inside || (A.cr || A.driver) && A.boarding)) continue; // measured against the drawn leaf below
             const M = v.bones[k].matrixWorld.elements, sx = Math.hypot(M[0], M[1], M[2]) || 1, sy = Math.hypot(M[4], M[5], M[6]) || 1, sz = Math.hypot(M[8], M[9], M[10]) || 1, ax = x - M[12], ay = y - M[13], az = z - M[14];
             const u = (M[0] * ax + M[1] * ay + M[2] * az) / sx, w = (M[4] * ax + M[5] * ay + M[6] * az) / sy, q2 = (M[8] * ax + M[9] * ay + M[10] * az) / sz;
             const d = r - boxDist(u - (b[0] + b[3]) / 2 * sx, w - (b[1] + b[4]) / 2 * sy, q2 - (b[2] + b[5]) / 2 * sz, (b[3] - b[0]) / 2 * sx, (b[4] - b[1]) / 2 * sy, (b[5] - b[2]) / 2 * sz);
@@ -311,6 +312,7 @@ export function overlaps(R, wrecks, solids, report, pool = R._pool || (R._pool =
       if (wall > 0.005) report(`p${A.id}-wall-${part}`, wall, FAULT_DEPTH, "circuit", `${nameOf(part)} in ${tag}`, A, null);
     }
     if (A.cr && A.boarding && !A.inside && A.veh) { const d = depthInVehicle(m.models, cl, cl._actors[A.cr.h & 255], A.veh); if (d.deep > 0.005) report(`p${A.id}-board`, d.deep, BOARD_DEPTH, "in and out", d.what, A, null); }
+    if (A.driver && A.boarding && !A.inside && A.veh) { const d = capsulesInVehicle(m.models, C, A.n, A.veh, (k) => nameOf(A.part[k])); if (d.deep > 0.005) report(`p${A.id}-board`, d.deep, BOARD_DEPTH, "in and out", d.what, A, null); }
     if (A.screen) for (const w of wrecks) if (w.on) {
       const { M, o } = A.screen; let deep = 0;
       for (let u = -0.88; u <= 0.881; u += 0.11) for (let v = 0.1; v < 1.86; v += 0.12) {

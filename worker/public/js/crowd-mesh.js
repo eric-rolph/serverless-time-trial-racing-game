@@ -1094,6 +1094,7 @@ const ATMO_OPTS = { cloudShadows: true, dualCascade: true, aerialPerspective: tr
 function crowdMaterial(kind, uniforms, atmosphere) {
   const mat = new THREE.MeshStandardMaterial({ roughness: 0.86, metalness: 0.0, side: THREE.DoubleSide });
   mat.name = ["Crowd near", "Crowd middle", "Crowd far", "Crowd things"][kind];
+  mat.userData.atOnce = kind !== 3; // the crowd shows itself only while the first picture is drawn: too late to ask for its program
   const far = kind === 2;
   if (far) mat.defines = { ...mat.defines, CROWD_FAR: 1 };
   mat.customProgramCacheKey = () => (far ? "ApexCrowdFar2027_v1" : "ApexCrowd2027_v1");
@@ -1124,6 +1125,7 @@ diffuseColor.rgb = crowdCol * vCPri.a;`)
 function shadeMaterial(uniforms) {
   const mat = new THREE.MeshBasicMaterial({ color: 0x05070a, transparent: true, depthWrite: false, fog: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
   mat.name = "Crowd shadows";
+  mat.userData.atOnce = true;
   mat.customProgramCacheKey = () => "ApexCrowdShade2027_v1";
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, { uCrowdClear: uniforms.uCrowdClear, uCrowdEvac: uniforms.uCrowdEvac, uCrowdZone: uniforms.uCrowdZone, uCrowdZoneK: uniforms.uCrowdZoneK, uCrowdSun: WORLD_ATMO?.uSunDir || { value: new THREE.Vector3(0, 1, 0) }, uCrowdSunDisc: WORLD_ATMO?.uSunDisc || { value: 0 } });

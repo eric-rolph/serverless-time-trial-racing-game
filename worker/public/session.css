@@ -2151,7 +2151,8 @@ body:has(#board:not([hidden])) #drive { font-size:clamp(19px,1.72vw,30px); white
 #setupBody .row > .short { width:auto; margin-left:auto }
 #setupBody label small { display:block; margin-top:1px; font-size:13px; font-weight:400; color:#aab8c9; line-height:1.3 }
 #setupBody small:empty, #setupBody .sub:empty { display:none }
-#setupBody .row > input[type=checkbox] { margin-left:auto }
+#setupBody .row > input[type=checkbox] { margin-left:auto; position:relative }
+#setupBody .row > input[type=checkbox]::before { content:""; position:absolute; inset:-13px -10px }
 #setupBody .row > select { margin-left:auto; min-height:38px; min-width:150px; font-size:15px }
 #setupBody .row > meter { flex:1 } #setupBody .row > label + button { margin-left:auto }
 #setupBody .row button { min-height:38px }
