@@ -1,9 +1,10 @@
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as THREE from "../public/vendor/three.module.js";
-import { nameTurns, turnTitle } from "../public/js/corner-names.js";
+import { boardNames, nameTurns, turnTitle } from "../public/js/corner-names.js";
 import { circuitSigns } from "../public/js/trackside-signs.js";
-import { circuitGuide, parseTrack } from "../public/js/track.js";
+import { circuitGuide, fnv1a64, parseTrack } from "../public/js/track.js";
+import { buildWorldLayout } from "../public/js/world-colliders.js";
 
 const load = () => parseTrack(Uint8Array.from(readFileSync(new URL("../../assets/tracks/rot-916937/track.bin", import.meta.url))).buffer);
 
@@ -26,6 +27,17 @@ describe("names of corners", () => {
     expect(turns.some((t) => "name" in t)).toBe(false);
     expect(nameTurns({ S: 100 }, [{ peakIdx: 5, direction: 1 }])).toEqual([{ peakIdx: 5, direction: 1 }]);
     expect(nameTurns({ S: 100, ext: { corners: [{ name: 7, apex: 5, i0: 0, i1: 9, dir: -1 }] } }, [{ peakIdx: 5, direction: 1 }])[0].name).toBeUndefined();
+  });
+
+  it("gives the boards of the world layout the same names as the guide", () => {
+    const track = load(), corners = track.ext.corners.filter((c) => c.type !== "bend" && c.deg > 60).slice(0, 4);
+    corners.forEach((c, k) => { c.name = "Corner " + "ABCD"[k]; });
+    const layout = buildWorldLayout(track, fnv1a64(new Uint8Array(4))), nameOf = boardNames(track, layout.guide.turns);
+    const boards = layout.signPlacements.filter((p) => nameOf(p.label)).map((p) => [p.label, nameOf(p.label)]);
+    const wanted = circuitGuide(track).turns.flatMap((t, i) => (t.name ? [["T" + (i + 1), t.name]] : []));
+    expect(boards).toHaveLength(4);
+    expect(boards).toEqual(wanted);
+    expect(nameOf("150")).toBeUndefined();
   });
 
   it("finds the corner across the timing line", () => {

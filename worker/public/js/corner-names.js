@@ -22,5 +22,11 @@ export function nameTurns(track, turns) {
   return turns;
 }
 
+/** The names for the boards "T1", "T2" ... of the world layout, which counts the same turns but knows no names. */
+export function boardNames(track, turns) {
+  const named = nameTurns(track, turns.map(({ peakIdx, direction }) => ({ peakIdx, direction })));
+  return (label) => (/^T\d+$/.test(label) ? named[label.slice(1) - 1]?.name : undefined);
+}
+
 /** "Turn 5", with its name when it has one. */
 export const turnTitle = (turns, index) => `Turn ${index + 1}${turns?.[index]?.name ? ` ${turns[index].name}` : ""}`;
