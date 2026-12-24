@@ -108,7 +108,7 @@ const LABELS = {
 const MOOD = "today", MOOD_AT = ORDER.push(MOOD) - 1;
 
 // Metres a lamp reaches, and its light on the ground in front of it, for the big masts and the lamps on the fence
-const MAST_REACH = 47, MAST_POWER = 3.4, FENCE_REACH = 36, FENCE_POWER = 2.4;
+const MAST_REACH = 47, MAST_POWER = 3.4, FENCE_REACH = 36, FENCE_POWER = 2.4, STRIP_REACH = 14, STRIP_POWER = 1.7;
 const GROUND_BOUNCE = 0.07; // share of the sunlight that comes back up from the ground
 const DOME_R = 1400;
 const SHADOW_HALF = 24;
@@ -2049,8 +2049,10 @@ export class Lighting {
    * The reflection map on the paint has two sizes (256 px parked, 128 px driving) and each has its
    * own programs. So have the casters in the shadow maps.
    * `toScreen`: the scene goes straight to the screen, without post effects, which takes a set of its own.
+   * `part`: "first" only what can be seen now, with the car parked; "rest" everything a drive can show; "still" the parked
+   * reflection on what was hidden, which only the photo mode can meet. Without it everything.
    */
-  *queuePrograms(cam, roots = [this.scene], toScreen = false, batch = 6) {
+  *queuePrograms(cam, roots = [this.scene], toScreen = false, part = "", batch = 6) {
     const r = this.renderer, scene = this.scene, target = this._envCache?.values().next().value ?? this._autoEnvRT;
     if (!r?.compile || !this._pmrem || !target) return;
     const probe = (this._probe ??= new PaintProbe(scene, this.car, this.dome)), lights = [], pairs = new Map();
@@ -2067,7 +2069,15 @@ export class Lighting {
         pairs.set(key, [o, m]);
       }
     };
-    for (const root of roots) root.traverse(collect);
+    if (part === "first") { // in view, or in the picture that the paint reflects
+      const view = new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse)), layer = new THREE.Layers();
+      layer.set(PROBE_LAYER);
+      const seen = (o) => o.isMesh && !o.isInstancedMesh && !o.isBatchedMesh && o.frustumCulled && !o.layers.test(layer) && o.geometry && !view.intersectsObject(o) ? null : collect(o);
+      for (const root of roots) {
+        root.traverseVisible(seen);
+        root.traverse((o) => { if (o.material?.userData?.atOnce) collect(o); });
+      }
+    } else for (const root of roots) root.traverse(collect);
     const ask = (object, material, view, blending = material.blending) => {
       const { material: own, children } = object, blend = material.blending;
       object.material = material; object.children = []; material.blending = blending;
@@ -2088,12 +2098,43 @@ export class Lighting {
         r.toneMapping = tone;
       }
     };
-    probe._makeLive(r, true);
+    // A pass over the casters that asks instead of drawing: only the engine knows which depth material each of them gets
+    const casters = () => {
+      const shadows = r.shadowMap, draw = r.renderBufferDirect, auto = shadows.autoUpdate, pending = shadows.needsUpdate;
+      const suns = [this.sun, this.sunFar].filter(Boolean), asked = new Set(), culled = [], hidden = [];
+      quietly(() => {
+        try {
+          scene.fog = null;
+          scene.traverse((o) => { // also what is hidden or outside the light's box at this moment
+            if (o.isLight) return;
+            if (o.frustumCulled) { culled.push(o); o.frustumCulled = false; }
+            if (!o.visible && part !== "first") { hidden.push(o); o.visible = true; }
+          });
+          r.renderBufferDirect = (view, _, geometry, material, object) => {
+            const key = pair(object, material);
+            if (!asked.has(key)) { asked.add(key); ask(object, material, view); }
+          };
+          shadows.autoUpdate = shadows.needsUpdate = true;
+          for (const s of suns) s.shadow.needsUpdate = true;
+          shadows.render(suns, scene, cam);
+        } catch {
+          // Nothing is lost: what was not asked for here is built when it is first drawn
+        } finally {
+          for (const o of culled) o.frustumCulled = true;
+          for (const o of hidden) o.visible = false;
+          r.renderBufferDirect = draw;
+          shadows.autoUpdate = auto; shadows.needsUpdate = pending;
+          for (const s of suns) s.shadow.needsUpdate = true;
+        }
+      });
+    };
+    if (part !== "first") probe._makeLive(r, true);
     yield;
+    if (part === "rest") { casters(); yield; } // first: whoever arrives while the others are built casts a shadow at once
     for (const [size, onScreen] of [[256, false], [128, false], [256, true], [128, true]]) {
-      if (onScreen && !toScreen) continue;
+      if (onScreen && !toScreen || size === 128 && (part === "first" || part === "still")) continue;
       const map = Object.assign(new THREE.Texture({ width: size * 3, height: size * 4 }), { mapping: THREE.CubeUVReflectionMapping });
-      const todo = [...pairs.values()].filter(([, m]) => size === 256 || probe.coats.has(m));
+      const todo = [...pairs.values()].filter(([, m]) => { const coat = probe.coats.has(m); return size === 128 || part === "still" ? coat : part !== "rest" || !coat; });
       for (let k = 0; k < todo.length;) {
         quietly(() => {
           probe.applyTexture(map);
@@ -2102,34 +2143,8 @@ export class Lighting {
         yield;
       }
     }
-    // A pass over the casters that asks instead of drawing: only the engine knows which depth material each of them gets
-    const shadows = r.shadowMap, draw = r.renderBufferDirect, auto = shadows.autoUpdate, pending = shadows.needsUpdate;
-    const suns = [this.sun, this.sunFar].filter(Boolean), asked = new Set(), culled = [], hidden = [];
-    quietly(() => {
-      try {
-        scene.fog = null;
-        scene.traverse((o) => { // also what is hidden or outside the light's box at this moment
-          if (o.isLight) return;
-          if (o.frustumCulled) { culled.push(o); o.frustumCulled = false; }
-          if (!o.visible) { hidden.push(o); o.visible = true; }
-        });
-        r.renderBufferDirect = (view, _, geometry, material, object) => {
-          const key = pair(object, material);
-          if (!asked.has(key)) { asked.add(key); ask(object, material, view); }
-        };
-        shadows.autoUpdate = shadows.needsUpdate = true;
-        for (const s of suns) s.shadow.needsUpdate = true;
-        shadows.render(suns, scene, cam);
-      } catch {
-        // Nothing is lost: what was not asked for here is built when it is first drawn
-      } finally {
-        for (const o of culled) o.frustumCulled = true;
-        for (const o of hidden) o.visible = false;
-        r.renderBufferDirect = draw;
-        shadows.autoUpdate = auto; shadows.needsUpdate = pending;
-        for (const s of suns) s.shadow.needsUpdate = true;
-      }
-    });
+    if (part === "rest" || part === "still") return;
+    casters();
     yield;
   }
 
@@ -2561,7 +2576,14 @@ export class Lighting {
     if (floodCones.instanceColor) floodCones.instanceColor.needsUpdate = true;
     floodCones.computeBoundingSphere();
 
-    const bakedMap = bakeCircuitLightMap(this._poleLampPos);
+    // The strips under the roof of the pits shine on the lane, the crews and the shutters. Nothing knocks them down: they only stand in the map
+    const strips = [], roof = this.scene.getObjectByName("Pit overhead LED diffusers");
+    if (roof?.userData.strips) {
+      roof.updateWorldMatrix(true, false);
+      const color = new THREE.Color(0xf4f8ff), normal = new THREE.Vector3(0, 0, -1).transformDirection(roof.matrixWorld);
+      for (const at of roof.userData.strips) strips.push({ pos: new THREE.Vector3(...at).applyMatrix4(roof.matrixWorld), color, normal, level: 1, reach: STRIP_REACH, power: STRIP_POWER });
+    }
+    const bakedMap = bakeCircuitLightMap(this._poleLampPos.concat(strips));
     this._relightMap = bakedMap.relight ?? null;
     // Every lamp has its own brightness (1 lit, 0 dead) on the panels: a falling mast flickers and dies there
     this._lampSets = [faces, small].map((mesh) => {

@@ -10,7 +10,7 @@
 // [step, ms on a first visit, ms on a later one]. The first visit builds every shader.
 export const STEPS = [
   ["code", 700, 300], ["data", 250, 130], ["track", 500, 520], ["assets", 60, 20], ["land", 2000, 2000], ["car", 1500, 1000],
-  ["light", 370, 80], ["shaders", 10000, 900], ["draw", 1800, 1150], ["hud", 700, 230], ["grid", 100, 60],
+  ["light", 370, 80], ["shaders", 10000, 3500], ["grid", 1000, 700],
 ];
 const DOWNLOADS = new Set(["code", "data", "assets"]);
 const named = (folder, type, names) => names.split(" ").map((n) => `${folder}/${n}.${type}`);
@@ -62,8 +62,9 @@ export class LoadEstimate {
     if (this.step >= 0) {
       const gone = now - this.since, plan = cost(this.step);
       // A count of what is done beats any plan, the more so the further it is
-      const guess = this.share > 0.04 ? gone * (1 - this.share) / this.share : Math.max(plan - gone, plan * 0.12);
-      step = this.share > 0.04 ? guess * this.share + Math.max(plan - gone, guess * 0.5) * (1 - this.share) : guess;
+      const guess = this.share > 0.025 ? gone * (1 - this.share) / this.share : Math.max(plan - gone, plan * 0.12);
+      const trust = Math.cbrt(this.share);
+      step = this.share > 0.025 ? guess * trust + Math.max(plan - gone, guess * 0.5) * (1 - trust) : guess;
     }
     for (let i = this.step + 1; i < STEPS.length; i++) later += cost(i);
     return [step, step + later];
@@ -209,6 +210,14 @@ class LoadMeter {
     this.run = this.bar.animate([{ transform: `scaleX(${from.toFixed(4)})` }, { transform: "scaleX(1)" }], { duration: 110, fill: "both" });
     was?.cancel();
     await Promise.race([this.run.finished, new Promise((r) => setTimeout(r, 200))]).catch(() => {});
+  }
+  /** The bar once more, for what is still to do when the player wants to drive: shares from 0 to 1, each reached in about `ms`. */
+  cover(share, ms = 250) {
+    if (!this.bar) return;
+    const from = share > 0 && this.covered || 0, was = this.run;
+    this.covered = Math.max(from, share);
+    this.run = this.bar.animate([{ transform: `scaleX(${from.toFixed(4)})` }, { transform: `scaleX(${this.covered.toFixed(4)})` }], { duration: ms, fill: "both" });
+    was?.cancel();
   }
   /** Loading has failed: the bar stays where it is, unless another step begins after all. */
   stop() {
