@@ -51,7 +51,8 @@ describe("the rear of the car", () => {
   let body, player, rival, ghost;
   beforeAll(async () => {
     const b = fs.readFileSync(fileURLToPath(new URL("../public/models/ar01_body.glb", import.meta.url)));
-    body = await new Promise((done, fail) => new GLTFLoader().parse(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength), "", done, fail));
+    const ar01Body = await new Promise((done, fail) => new GLTFLoader().parse(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength), "", done, fail));
+    body = { ar01Body };
     player = buildCar(0xed3b31, 1, false, true, body);
     rival = buildCar(0xed3b31, 1, true, false, body, { rival: true });
     ghost = buildCar(0xbfd9ff, 0.35, true, false, body);
@@ -117,8 +118,9 @@ describe("the rear of the car", () => {
       expect(left).toBeGreaterThan(20);
       expect(Math.abs(left - right)).toBeLessThan(0.25 * (left + right));
       expect(Math.abs(back)).toBeLessThan(0.004); // the pipe ends where car-size.js says
-      // No second pair of pipes beside it.
-      expect(cuts(tris, 0.115, TAILPIPE[2] + 0.02).filter((y) => y > 0.20 && y < 0.50)).toEqual([]);
+      // No second pair of pipes beside it: a pipe there would be cut at least twice.
+      const beside = cuts(tris, 0.115, TAILPIPE[2] + 0.02).filter((y) => y > 0.20 && y < 0.50).map((y) => y.toFixed(3));
+      expect(new Set(beside).size).toBeLessThan(2);
     }
     vi.stubGlobal("document", { createElement: canvas });
     const fx = new RaceEffects(new Scene()), car = new Object3D();

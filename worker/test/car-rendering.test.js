@@ -2159,7 +2159,7 @@ describe("AR-01 rendering batches", () => {
     const rodEnds = named(car, "rod ends");
     const tieRods = named(car, "tie rods");
     expect(rodEnds?.count).toBe(44);
-    expect(tieRods?.count).toBe(4); // two that steer, and the toe links of the rear wheels
+    expect(tieRods?.count).toBe(2);
 
     const wheels = [
       new Vector3(-0.84, 0.02, 1.30),

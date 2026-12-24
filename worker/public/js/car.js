@@ -4,8 +4,6 @@
 import * as THREE from "../vendor/three.module.js";
 import { rearAero, rearFlap, rearHinge, rearRod } from "./ar01-mesh.js";
 import { HUB_R, TAILPIPE } from "./car-size.js";
-
-const axleZ = (d) => (HUB_R + d).toFixed(3); // for the shaders: d metres ahead of the rear axle
 import { applyWorldAtmosphere, HERO_SHADOW_LAYER, WORLD_ATMO } from "./lighting.js";
 import { createAnatomicalDriverRig } from "./driver-rig.js";
 import { repainted } from "./texture-pack.js";
@@ -7073,6 +7071,26 @@ function buildMergedMultiMaterialGeometry(entries) {
   };
 }
 
+/** For the shaders: the place d metres ahead of the rear axle. */
+const axleZ = (d) => (HUB_R + d).toFixed(3);
+
+/** Brake duct of a rear wheel: a closed drum that takes the arms, an upright scoop ahead of the axle and one fin after it. */
+function buildRearDuct(side) {
+  const mouth = (z, x, rx, ry) => ({ z, cx: -side * x, cy: 0.012, rx, ryTop: ry, ryBot: ry, nTop: 4, nBot: 4 });
+  return buildMergedGeometry([
+    new THREE.CylinderGeometry(side > 0 ? 0.176 : 0.150, side > 0 ? 0.150 : 0.176, 0.056, 28).rotateZ(-Math.PI / 2).translate(side * 0.002, -0.010, -0.012),
+    buildLoftedSurface([
+      mouth(0.085, 0.020, 0.010, 0.060), mouth(0.150, 0.030, 0.0205, 0.082), mouth(0.166, 0.031, 0.0225, 0.085), mouth(0.170, 0.031, 0.0245, 0.087),
+      mouth(0.166, 0.031, 0.0265, 0.089), mouth(0.110, 0.027, 0.0315, 0.088), mouth(0.066, 0.022, 0.0330, 0.084), mouth(0.010, 0.000, 0.018, 0.070),
+    ], 16, true),
+    buildLoftedSurface([
+      { z: -0.186, cx: -side * 0.044, cy: 0.018, rx: 0.003, ryTop: 0.082, ryBot: 0.074, nTop: 6, nBot: 6 },
+      { z: -0.120, cx: -side * 0.014, cy: 0.010, rx: 0.005, ryTop: 0.122, ryBot: 0.116, nTop: 6, nBot: 6 },
+      { z: -0.045, cx: side * 0.004, cy: 0.006, rx: 0.006, ryTop: 0.128, ryBot: 0.128, nTop: 6, nBot: 6 },
+    ], 12, true),
+  ]);
+}
+
 /**
  * Build an asymmetric NACA-airfoil carbon aero-shroud Halo bow
  * with rounded wind-facing leading edge, sharp-tapered aerodynamic trailing tail, subtle
@@ -13804,7 +13822,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   // Plus sculpted non-spinning carbon uprights, aero brake ducts & 6-piston monobloc calipers
   const suspRigs = [];
   const caliperHeats = [{ value: 0 }, { value: 0 }, { value: 0 }, { value: 0 }];
-  let wishbones, pushrods, tieRods, rodEnds, halfShafts, cvBoots;
+  let wishbones, pushrods, tieRods, rodEnds, halfShafts, cvBoots, toeLinks;
   let rivalFrontCalMat = null, rivalRearCalMat = null;
   {
     const suspGroup = new THREE.Group();
@@ -13891,7 +13909,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     }
     wishbones = links("wishbones", wishboneGeo, carbonSatin, 16);
     pushrods = links("pushrods", pushrodGeo, carbonGloss, 4);
-    tieRods = links("tie rods", tieRodGeo, carbonGloss, 4); // 0, 1: steering; 2, 3: toe links of the rear wheels
+    tieRods = links("tie rods", tieRodGeo, carbonGloss, 2);
     if (!skipInterior) {
       rodEnds = links("rod ends", rodEndGeo, titaniumMat, 44);
       // Tiny 1 cm wishbone rod ends are sub-texel in the directional shadow map (~20K tris/car saved; wishbones cast crisp shadow)
@@ -13899,6 +13917,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       rodEnds.userData.skipShadowCast = true;
     }
 
+    toeLinks = links("rear toe links", tieRodGeo, carbonGloss, 2);
     // Drive shafts of the rear wheels: round at the joints, a flat fairing between them, a rubber boot at both ends.
     {
       const at = (z, rx, ry) => ({ z, cx: 0, cy: 0, rx, ryTop: ry, ryBot: ry, nTop: 2, nBot: 2 });
@@ -14101,24 +14120,6 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     ]);
     const ductGeoR = buildBrakeDuctGeo(-1);
     const ductGeoL = buildBrakeDuctGeo(1);
-    // Behind: a closed drum that takes the arms, an upright scoop ahead of the axle and one fin after it.
-    const buildRearDuctGeo = (side) => {
-      const mouth = (z, x, rx, ry) => ({ z, cx: -side * x, cy: 0.012, rx, ryTop: ry, ryBot: ry, nTop: 4, nBot: 4 });
-      const fin = buildLoftedSurface([
-        { z: -0.045, cx: side * 0.004, cy: 0.006, rx: 0.006, ryTop: 0.128, ryBot: 0.128, nTop: 6, nBot: 6 },
-        { z: -0.120, cx: -side * 0.014, cy: 0.010, rx: 0.005, ryTop: 0.122, ryBot: 0.116, nTop: 6, nBot: 6 },
-        { z: -0.186, cx: -side * 0.044, cy: 0.018, rx: 0.003, ryTop: 0.082, ryBot: 0.074, nTop: 6, nBot: 6 },
-      ].reverse(), 12, true);
-      return buildMergedGeometry([
-        new THREE.CylinderGeometry(side > 0 ? 0.176 : 0.150, side > 0 ? 0.150 : 0.176, 0.056, 28).rotateZ(-Math.PI / 2).translate(side * 0.002, -0.010, -0.012),
-        buildLoftedSurface([
-          mouth(0.085, 0.020, 0.010, 0.060), mouth(0.150, 0.030, 0.0205, 0.082), mouth(0.166, 0.031, 0.0225, 0.085), mouth(0.170, 0.031, 0.0245, 0.087),
-          mouth(0.166, 0.031, 0.0265, 0.089), mouth(0.110, 0.027, 0.0315, 0.088), mouth(0.066, 0.022, 0.0330, 0.084), mouth(0.010, 0.000, 0.018, 0.070),
-        ], 16, true),
-        fin,
-      ]);
-    };
-    const rearDuctGeo = { [-1]: buildRearDuctGeo(-1), 1: buildRearDuctGeo(1) };
 
     // Per-corner inboard upright & brake duct carbon materials with molten-orange rotor thermal bounce & crisp 3K weave
     const makeBrakeWellMat = (heatUniform, sideSign, isGloss) => {
@@ -14165,7 +14166,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       hubNode.rotation.order = "YXZ";
       const upright = new THREE.Mesh(uprightGeo, makeBrakeWellMat(caliperHeats[hi], hp.side, false));
       upright.position.set(-hp.side * 0.165, 0, 0);
-      const duct = new THREE.Mesh(!hp.front ? rearDuctGeo[hp.side] : hp.side > 0 ? ductGeoL : ductGeoR, makeBrakeWellMat(caliperHeats[hi], hp.side, true));
+      const duct = new THREE.Mesh(!hp.front ? buildRearDuct(hp.side) : hp.side > 0 ? ductGeoL : ductGeoR, makeBrakeWellMat(caliperHeats[hi], hp.side, true));
       duct.name = "AR-01 / brake duct " + slotNames[hi];
       duct.position.set(-hp.side * 0.155, 0.010, 0.012);
       const calMat = isRival ? (hi < 2 ? rivalFrontCalMat : rivalRearCalMat) : makeCaliperMat(caliperHeats[hi]);
@@ -14359,9 +14360,9 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         halfShafts.setMatrixAt(hi, _ZERO_SCALE_MAT);
         halfShafts.instanceMatrix.needsUpdate = true;
       }
-      if (tieRods) {
-        tieRods.setMatrixAt(slot, _ZERO_SCALE_MAT);
-        tieRods.instanceMatrix.needsUpdate = true;
+      if (toeLinks) {
+        toeLinks.setMatrixAt(hi, _ZERO_SCALE_MAT);
+        toeLinks.instanceMatrix.needsUpdate = true;
       }
       if (cvBoots) {
         cvBoots.setMatrixAt(hi * 2, _ZERO_SCALE_MAT);
@@ -14655,13 +14656,13 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         const hi = i - 2;
         if (det) {
           halfShafts?.setMatrixAt(hi, _ZERO_SCALE_MAT);
-          tieRods?.setMatrixAt(i, _ZERO_SCALE_MAT);
+          toeLinks.setMatrixAt(hi, _ZERO_SCALE_MAT);
           for (let k = 0; k < 2; k++) cvBoots?.setMatrixAt(hi * 2 + k, _ZERO_SCALE_MAT);
         } else {
           const gbX = r.side * 0.105, gbY = 0.068, gbZ = HUB_R;
           const hubX = wx - r.side * 0.148, hubY = wy, hubZ = wz;
           writeAeroRod(halfShafts, hi, gbX, gbY, gbZ, hubX, hubY, hubZ);
-          writeAeroRod(tieRods, i, r.side * 0.088, 0.085, HUB_R - 0.265, jointX, wy + 0.012, wz - 0.125);
+          writeAeroRod(toeLinks, hi, r.side * 0.088, 0.085, HUB_R - 0.265, jointX, wy + 0.012, wz - 0.125);
           const dx = hubX - gbX, dy = hubY - gbY, dz = hubZ - gbZ;
           const len = Math.hypot(dx, dy, dz);
           if (len > 1e-4) { // the wide end of each boot lies at its joint
@@ -14687,6 +14688,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       if (rodEnds) rodEnds.instanceMatrix.needsUpdate = true;
       if (halfShafts) halfShafts.instanceMatrix.needsUpdate = true;
       if (cvBoots) cvBoots.instanceMatrix.needsUpdate = true;
+      if (toeLinks) toeLinks.instanceMatrix.needsUpdate = true;
     }
   };
 
@@ -15743,7 +15745,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     // Bake static rival suspension links (wishbones, pushrods, tie rods) straight into the existing carbon batches (-15 draws!)
     const instM = new THREE.Matrix4();
     const instWorld = new THREE.Matrix4();
-    for (const inst of [wishbones, pushrods, tieRods, halfShafts, cvBoots]) {
+    for (const inst of [wishbones, pushrods, tieRods, halfShafts, cvBoots, toeLinks]) {
       if (!inst || !inst.isInstancedMesh || !inst.material || !inst.geometry?.attributes?.position) continue;
       const m = inst.material;
       const k = m.uuid;
@@ -15761,7 +15763,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       }
       inst.parent?.remove(inst);
     }
-    wishbones = pushrods = tieRods = halfShafts = cvBoots = null;
+    wishbones = pushrods = tieRods = halfShafts = cvBoots = toeLinks = null;
     for (const b of rBuckets.values()) {
       if (b.items.length < 2) continue;
       const geos = [];
