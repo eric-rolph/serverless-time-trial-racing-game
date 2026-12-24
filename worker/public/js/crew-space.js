@@ -76,8 +76,28 @@ export const CAR_PIECES = Object.freeze([
 ]);
 const NPIECE = CAR_PIECES.length;
 // flat copy: centre, half size, sin and cos of the tilt
-const PC = new Float64Array(NPIECE * 8), PK = new Uint8Array(NPIECE), PB = new Int8Array(NPIECE);
-CAR_PIECES.forEach((p, i) => { PC.set([...p.c, ...p.h, Math.sin(p.tilt || 0), Math.cos(p.tilt || 0)], i * 8); PK[i] = p.kind || BOX; PB[i] = p.bit; });
+/**
+ * The same car for whoever works right at it: where the boxes above are generous, the shape as it is drawn (measured in
+ * ar01_body.glb, half width by height and length). The cockpit is open; the halo is a hoop, see nearCar().
+ */
+export const CLOSE_PIECES = Object.freeze([...CAR_PIECES.map((p) => (/^(tub|halo|halo front|helmet|headrest|airbox|engine|shoulder.*)$/.test(p.name) ? { ...p, coarse: true } : p)),
+  { name: "tub", bit: -1, c: [0, 0.125, 0.20], h: [0.385, 0.285, 0.50] },
+  { name: "cockpit rim", bit: -1, c: [0, 0.425, 0.16], h: [0.365, 0.025, 0.46] },
+  { name: "tub front", bit: -1, c: [0, 0.12, 0.84], h: [0.34, 0.27, 0.14] },
+  { name: "headrest", bit: -1, c: [0, 0.26, -0.37], h: [0.31, 0.16, 0.28] },
+  { name: "headrest top", bit: -1, c: [0, 0.46, -0.47], h: [0.25, 0.04, 0.17] },
+  { name: "airbox", bit: 8, c: [0, 0.58, -0.47], h: [0.195, 0.08, 0.17] },
+  { name: "airbox top", bit: 8, c: [0, 0.73, -0.48], h: [0.11, 0.07, 0.18] },
+  { name: "camera", bit: 8, c: [0, 0.87, -0.50], h: [0.15, 0.025, 0.07] },
+  { name: "engine", bit: -1, c: [0, 0.06, -0.86], h: [0.57, 0.19, 0.32] },
+  { name: "shoulder left", bit: 4, c: [0.54, 0.285, 0.29], h: [0.20, 0.06, 0.39] },
+  { name: "shoulder right", bit: 5, c: [-0.54, 0.285, 0.29], h: [0.20, 0.06, 0.39] },
+  { name: "shoulder tail left", bit: 4, c: [0.49, 0.25, -0.31], h: [0.19, 0.05, 0.21] },
+  { name: "shoulder tail right", bit: 5, c: [-0.49, 0.25, -0.31], h: [0.19, 0.05, 0.21] },
+]);
+const NCLOSE = CLOSE_PIECES.length;
+const PC = new Float64Array(NCLOSE * 8), PK = new Uint8Array(NCLOSE), PB = new Int8Array(NCLOSE);
+CLOSE_PIECES.forEach((p, i) => { PC.set([...p.c, ...p.h, Math.sin(p.tilt || 0), Math.cos(p.tilt || 0)], i * 8); PK[i] = p.kind || BOX; PB[i] = p.bit; });
 
 // Losing the nose takes the wings with it, losing a sidepod its mirror
 const withChildren = (f) => f | (f & 4 ? 3 : 0) | (f & 16 ? 64 : 0) | (f & 32 ? 128 : 0);
@@ -116,6 +136,37 @@ export function carDistance(x, y, z, flags = 0, out = null) {
     if (PB[i] >= 0 && f >> PB[i] & 1) continue;
     const d = pieceDistance(i, x, y, z);
     if (d < best) { best = d; bi = i; if (out) for (let k = 0; k < 7; k++) out[k] = S[k]; }
+  }
+  if (out) out[7] = bi;
+  return best;
+}
+
+// The halo as it is drawn (car.js: heroHaloPts, half of it): a slim hoop. The two boxes above are what somebody on foot
+// keeps off; whoever reaches into the cockpit needs the hoop itself and the air above and below it.
+const HOOP = [[0, 0.716, 0.650], [0.062, 0.717, 0.634], [0.148, 0.721, 0.562], [0.268, 0.729, 0.345], [0.316, 0.733, 0.085], [0.296, 0.710, -0.092], [0.248, 0.628, -0.242], [0.196, 0.528, -0.362], [0.156, 0.468, -0.440]];
+const HOOP_R = 0.028, HALO0 = CAR_PIECES.findIndex((p) => p.name === "halo"), COARSE = CLOSE_PIECES.map((p) => !!p.coarse);
+/** Is an arm here inside the open cockpit, where it may be? Axes of the car. */
+export function inCockpit(x, y, z) { return Math.abs(x) < 0.29 && y > 0.10 && y < 0.62 && z > -0.30 && z < 0.60; }
+/** The pieces of the car within r of a point, for nearCar(). Returns how many. */
+export function carPieces(x, y, z, r, flags, list) {
+  const f = withChildren(flags); let n = 0;
+  for (let i = 0; i < NCLOSE; i++) if (!COARSE[i] && !(PB[i] >= 0 && f >> PB[i] & 1) && pieceDistance(i, x, y, z) < r) list[n++] = i;
+  return n;
+}
+/** carDistance() with the halo as a hoop and without the helmet box, for people who reach into the cockpit. out: nearest point, normal, distance, piece. */
+export function nearCar(x, y, z, flags, out = null, list = null, n = 0) {
+  let best = Infinity, bi = -1;
+  if (list) for (let k = 0; k < n; k++) { const d = pieceDistance(list[k], x, y, z); if (d < best) { best = d; bi = list[k]; if (out) for (let q = 0; q < 7; q++) out[q] = S[q]; } }
+  else { const f = withChildren(flags); for (let i = 0; i < NCLOSE; i++) { if (COARSE[i] || PB[i] >= 0 && f >> PB[i] & 1) continue; const d = pieceDistance(i, x, y, z); if (d < best) { best = d; bi = i; if (out) for (let q = 0; q < 7; q++) out[q] = S[q]; } } }
+  if (y > 0.3 && y < 1.1) {
+    const g = x < 0 ? -1 : 1, X = x * g; let m = Infinity, hx = 0, hy = 0, hz = 0;
+    for (let k = 0; k < HOOP.length - 1; k++) {
+      const a = HOOP[k], b = HOOP[k + 1], ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], t = clamp(((X - a[0]) * ux + (y - a[1]) * uy + (z - a[2]) * uz) / (ux * ux + uy * uy + uz * uz), 0, 1);
+      const px = X - a[0] - ux * t, py = y - a[1] - uy * t, pz = z - a[2] - uz * t, d = px * px + py * py + pz * pz;
+      if (d < m) { m = d; hx = px; hy = py; hz = pz; }
+    }
+    m = Math.sqrt(m) || 1e-6;
+    if (m - HOOP_R < best) { best = m - HOOP_R; bi = HALO0; if (out) { out[3] = hx / m * g; out[4] = hy / m; out[5] = hz / m; out[0] = x - out[3] * best; out[1] = y - out[4] * best; out[2] = z - out[5] * best; out[6] = best; } }
   }
   if (out) out[7] = bi;
   return best;
@@ -962,6 +1013,17 @@ export function armTo(P, side, x, y, z, yaw, s, tx, ty, tz, twist = 0.35) {
   const q = Math.abs(a - b) <= Math.abs(a + b) ? a - b : a + b, y2 = Math.sin(q) * x1 + Math.cos(q) * hy;
   P[o] = wrap(Math.atan2(z1, y2) - Math.atan2(az, ay)); P[o + 1] = side * q; P[o + 2] = elbow; P[side > 0 ? 18 : 19] = -side * t;
   return Math.max(0, d - reach) * s;
+}
+/** The angles of one arm (side +1 left, -1 right) whose elbow and wrist are at these places of the world: armTo() backwards. */
+export function armFrom(P, side, x, y, z, yaw, s, ex, ey, ez, hx, hy, hz) {
+  hips(P, x, y, z, yaw, s); chest(P); move(F1, side * SH_X, SH_Y, 0);
+  const o = side > 0 ? 5 : 8, t = side > 0 ? 18 : 19, dx = ex - F1[9], dy = ey - F1[10], dz = ez - F1[11], l = (Math.sqrt(dx * dx + dy * dy + dz * dz) || 1e-6) * s;
+  const ax = (F1[0] * dx + F1[1] * dy + F1[2] * dz) / l, ay = (F1[3] * dx + F1[4] * dy + F1[5] * dz) / l, az = (F1[6] * dx + F1[7] * dy + F1[8] * dz) / l;
+  P[o] = Math.atan2(az, -ay); P[o + 1] = Math.asin(clamp(side * ax, -1, 1));
+  copy(F2, F1); rotX(F2, -P[o]); rotZ(F2, side * P[o + 1]);
+  const fx = hx - ex, fy = hy - ey, fz = hz - ez, m = (Math.sqrt(fx * fx + fy * fy + fz * fz) || 1e-6) * s;
+  const bx = (F2[0] * fx + F2[1] * fy + F2[2] * fz) / m, by = (F2[3] * fx + F2[4] * fy + F2[5] * fz) / m, bz = (F2[6] * fx + F2[7] * fy + F2[8] * fz) / m;
+  P[o + 2] = Math.acos(clamp(-by, -1, 1)); if (P[o + 2] > 0.06) P[t] = Math.atan2(-side * bx, bz);
 }
 const T3 = new Float64Array(3);
 /**

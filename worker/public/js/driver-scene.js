@@ -3291,7 +3291,7 @@ export class DriverScene {
   /** The body as sixteen capsules for a check of what touches what: two ends and a radius each, in the world. Returns how many. */
   capsules(slot, out) {
     const a = this.actors[slot];
-    if (!a?.on) return 0;
+    if (!a?.on || a.absent) return 0; // absent: somewhere else already, nobody has to walk round him
     const m = a.m, b = m.body, h = m.props.helmet, hd = h.f === AT.HEAD ? h.wp : b.pos[BONES.head];
     let n = 0;
     const put = (p, q, r) => {

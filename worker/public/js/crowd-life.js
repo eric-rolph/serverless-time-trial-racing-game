@@ -321,7 +321,7 @@ class Actor {
     this.spin = 0;            // turned about their own length while lying: 0 on the back, pi on the face
     this.slow = false;        // rooted to the spot: notices a car too late
     this.own = false;         // the caller drives the pose channels itself
-    this.ownPose = new Float32Array(NPOSE); this.ownRate = 0;
+    this.ownPose = new Float32Array(NPOSE); this.ownRate = 0; this.exact = false; // exact: somebody has worked out where each limb has room, nothing here may move it
     this.set = false; this.roll = 0; // held in place by castPlace()
     this.deck = NaN; this.yOff = 0; // fixed floor height, or a small offset from the ground
     this.autoProp = -1; this.helmProp = -1; this.team = -1;
@@ -2222,7 +2222,7 @@ export class CrowdLife {
     if (now) { this._freeActor(a); return true; }
     a.cast = a.set = false; a.roll = 0;
     a.gen = (a.gen % 0x3fffff) + 1;
-    a.own = false; a.shown = true;
+    a.own = false; a.exact = false; a.shown = true;
     this._dismiss(a);
     return true;
   }
@@ -2728,7 +2728,7 @@ export class CrowdLife {
     for (let s = 0; s < MAX_ACTORS; s++) if (!this._slotUsed[s]) { a.mi = s; this._slotUsed[s] = 1; break; }
     a.role = role;
     a.scale = role === R_KID ? 0.6 + this._rand() * 0.06 : 0.94 + this._rand() * 0.12;
-    a.cast = false; a.shown = true; a.own = false; a.set = false; a.roll = 0; a.deck = NaN; a.yOff = 0; a.group = 0;
+    a.cast = false; a.shown = true; a.own = false; a.exact = false; a.set = false; a.roll = 0; a.deck = NaN; a.yOff = 0; a.group = 0;
     a.autoProp = -1; a.helmProp = -1; a.watch = 0; a.slope = 0;
     a.dodge = 0; a.dodgeT = 0; a.ghost = false; a.taken = 0; a.spin = 0; a.slow = false;
     a.gazeT = 0; a.gazeWait = 0; a.gazeCar = null;
@@ -6366,10 +6366,11 @@ export class CrowdLife {
         osc[SY] += w * mix(0.075 * u, 0.13, r) * cg * G.swing; osc[HY] -= w * mix(0.06 * u, 0.11, r) * cg * G.swing; osc[HP] -= w * mix(0.010, 0.09, r);
       }
     }
+    G.close = a.exact && a.own;
     G.home(tg, HL, KL, HR, KR, HA, BOB);
     G.held = a.set;
     G.free = a.attachTo >= 0 || a.set || act === A_LIE || act === A_LEAP || act === A_FALL || act === A_GETUP || act === A_GROUND_SIT || act === A_NAP || tg[RP] < -0.1 || tg[RP] > 0.25 || a.spin !== 0 || a.lift > 0.02;
-    G.loose = !legsSet || (act !== A_POSE || isCrew(a.role) && !a.brace) && Math.abs(tg[HL]) + Math.abs(tg[HR]) < 0.2; // no particular place for the feet
+    G.loose = !(a.exact && a.own) && (!legsSet || (act !== A_POSE || isCrew(a.role) && !a.brace) && Math.abs(tg[HL]) + Math.abs(tg[HR]) < 0.2); // no particular place for the feet
     if (G.walk < 0.99 && !G.held) osc[SR] -= 0.055 * G.side * (1 - G.walk) * (G.brace ? 0 : 1); // the shoulder sinks on the side that carries
     if (G.low > 0) osc[SB] += 0.42 * Math.min(1, G.low * 1.6); // up from the knees with the trunk ahead
     G.brace = a.own && !a.dodge && !a.panicStage && !(a.moving || G.going) && (a.brace || !isCrew(a.role) || a.taken > 0);
@@ -6422,7 +6423,7 @@ export class CrowdLife {
       ps[c] = tg[c] + (d + q) * e; sp[c] = (sp[c] - w * q) * e;
       fin[c] = ps[c] + osc[c];
     }
-    if (!a.set) this._limits(fin, act !== A_LIE && Math.abs(fin[RP]) < 0.3, !a.own || isCrew(a.role) && !a.brace);
+    if (!a.set) this._limits(fin, act !== A_LIE && Math.abs(fin[RP]) < 0.3, !a.own || isCrew(a.role) && !a.brace && !a.exact);
     if (a.stand >= 0 && a.attachTo < 0) {
       const st = this._stands[a.stand], back = (a.x - st.ox) * st.fx + (a.z - st.oz) * st.fz;
       if (back < 0.5) this._foldIn(a, fin, (back + 0.1) / a.scale, -Math.sin(a.yaw) * st.fx - Math.cos(a.yaw) * st.fz);
