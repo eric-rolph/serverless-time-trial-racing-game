@@ -12992,7 +12992,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       hubNode.rotation.order = "YXZ";
       const duct = new THREE.Mesh(hp.front ? frontDuctGeo(hp.side) : buildRearDuct(hp.side), makeBrakeWellMat(caliperHeats[hi], hp.side, true));
       duct.name = "AR-01 / brake duct " + slotNames[hi];
-      if (!hp.front) duct.position.set(-hp.side * 0.155, 0.010, 0.012);
+      if (!hp.front) duct.position.set(-hp.side * (isRival || translucent ? 0.168 : 0.155), 0.010, 0.012); // the far car has fuller tyres
       hubNode.add(duct);
       if (!hp.front) {
         const drum = new THREE.Mesh(drumGeo(hp.side, false), makeBrakeWellMat(caliperHeats[hi], hp.side, true));
