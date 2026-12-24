@@ -80,7 +80,7 @@ if ((cpCode & 4) != 0) {
   // some are cleaner than others: a slow change over many metres; and what the rain has washed down the walls
   float grime = 0.55 + 0.9 * textureGrad(uCampWear, q * 0.043 + 0.31, qx * 0.043, qy * 0.043).g;
   vec3 run = textureGrad(uCampWear, q * vec2(1.7, 0.085), qx * vec2(1.7, 0.085), qy * vec2(1.7, 0.085)).rgb;
-  float drip = side * smoothstep(0.52, 0.90, run.g + 0.35 * (d.g - 0.5)) * smoothstep(0.9, 1.5, vCampP.w) * 0.26 * grime * grime, a = grime * (0.13 + 0.62 * low * low) + 0.18 * up;
+  float drip = side * smoothstep(0.52, 0.90, run.g + 0.35 * (d.g - 0.5)) * smoothstep(0.9, 1.5, vCampP.w) * 0.26 * grime * grime, a = (grime * (0.13 + 0.62 * low * low) + 0.18 * up) * (1.0 - 0.6 * up * (1.0 - smoothstep(0.1, 0.3, vCampP.w))); // rugs are swept
   float k = min(0.8, smoothstep(1.0 - a * 0.95, 1.25 - a * 0.55, 1.0 - d.r + a * 0.25 + (d.g - 0.5) * 0.5 * a) * 0.8 + a * (0.22 + 0.62 * d.g) + drip);
   diffuseColor.rgb = mix(diffuseColor.rgb, uCampDust * (0.8 + 0.4 * d.g), k);
   cpMetal = 1.0 - k; cpRough = mix(1.0, 1.0 / max(0.25, vRdSurf.x), k * 0.8) * (1.0 + (d.g - 0.5) * 0.3 + (d.b - 0.35) * 0.45);
