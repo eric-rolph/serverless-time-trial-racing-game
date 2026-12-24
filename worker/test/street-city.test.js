@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as THREE from "../public/vendor/three.module.js";
 import { buildWorldLayout, COLLIDER_KIND, MAX_WORLD_COLLIDERS, parseTrackBytes } from "../public/js/world-colliders.js";
-import { buildCity } from "../public/js/street-city.js";
+import { buildCity, SHOP_SIGNS } from "../public/js/street-city.js";
 import { heightsOf } from "../public/js/city-layout.js";
 
 // The town round a street circuit: it stands on the ground, keeps off the road and out of everything else.
@@ -262,6 +262,16 @@ describe("The town in general", () => {
     const { layout } = world(name, make);
     expect(layout.buildingFootprints.length).toBeLessThan(520); // every later test looks at each of them
   }, 120_000);
+});
+
+describe("Shops", () => {
+  it("have in the window what the sign above it says", () => {
+    const TABLES = 0, BREAD = 1, MEAT = 2, FLOWERS = 5, BOOKS = 6;
+    for (const [names, trades] of Object.values(SHOP_SIGNS)) { expect(names).toHaveLength(24); expect(trades).toHaveLength(24); }
+    const sells = (town, name) => SHOP_SIGNS[town][1][SHOP_SIGNS[town][0].indexOf(name)];
+    expect(["BÄCKEREI", "METZGEREI", "BLUMEN", "BUCHLADEN", "GASTHOF", "WEINSTUBE"].map((n) => sells("alpine", n))).toEqual([BREAD, MEAT, FLOWERS, BOOKS, TABLES, TABLES]);
+    expect(["BAKERY", "FLOWERS", "CANYON BOOKS", "DINER", "SALOON"].map((n) => sells("moab", n))).toEqual([BREAD, FLOWERS, BOOKS, TABLES, TABLES]);
+  });
 });
 
 describe("Drawing the town", () => {

@@ -147,6 +147,9 @@ function surfaceArrays() {
 
 const SHOPS_ALPINE = ["BÄCKEREI", "METZGEREI", "SPORT ALPIN", "GASTHOF", "APOTHEKE", "BLUMEN", "KAFFEEHAUS", "UHREN & SCHMUCK", "BUCHLADEN", "CAFÉ AM ECK", "FRISEUR", "OPTIK", "SCHUHE", "WEINSTUBE", "MARKTHALLE", "BANKHAUS", "KONDITOREI", "ANTIQUITÄTEN", "FAHRRÄDER", "RATHAUS", "EISDIELE", "MUSIKHAUS", "DROGERIE", "KÄSELADEN"];
 const SHOPS_MOAB = ["TRADING POST", "CANYON BOOKS", "DINER", "SALOON", "ROCK SHOP", "GENERAL STORE", "DESERT CAFE", "MOTEL", "OUTFITTERS", "BAKERY", "BIKES & GEAR", "TAQUERIA", "GALLERY", "PHARMACY", "HARDWARE", "TOWN BANK", "BOOTS & HATS", "ICE CREAM", "RECORDS", "TOWN HALL", "BURGERS", "MESA COFFEE", "FLOWERS", "BARBER"];
+/** What each of those shops keeps in its windows: 0 tables, 1 bread and cheese, 2 meat, 3 bright cloth, 4 white packets, 5 flowers, 6 books, 7 leather and wood, 8 all sorts. */
+const TRADE_ALPINE = [1, 2, 3, 0, 4, 5, 0, 7, 6, 0, 0, 4, 7, 0, 8, 0, 1, 7, 3, 0, 0, 7, 4, 1], TRADE_MOAB = [7, 6, 0, 0, 7, 8, 0, 0, 3, 1, 3, 0, 0, 4, 7, 0, 7, 0, 6, 0, 0, 0, 5, 0];
+export const SHOP_SIGNS = { alpine: [SHOPS_ALPINE, TRADE_ALPINE], moab: [SHOPS_MOAB, TRADE_MOAB] };
 const BANNERS = ["GRAND PRIX WEEK", "RACE DAY", "TOWN CIRCUIT", "WELCOME RACERS", "FULL THROTTLE", "TIME TRIAL", "LAP RECORD", "FINAL LAP"];
 
 /** White lettering, two columns of sixteen lines: shops first, banners last. One channel is enough. */
@@ -178,6 +181,7 @@ precision highp sampler2DArray;
 uniform sampler2DArray uCityAlb;
 uniform sampler2DArray uCityNrm;
 uniform sampler2D uCitySigns;
+uniform float uCityTrade[ 24 ];
 uniform sampler2D uTownFolk;
 uniform sampler2D uTownMap;
 uniform vec4 uTownRect;
@@ -191,6 +195,18 @@ float cHash( vec3 p ) {
   p = fract( p * vec3( 0.1031, 0.1130, 0.0973 ) + 0.071 );
   p += dot( p, p.yxz + 33.33 );
   return fract( ( p.x + p.y ) * p.z );
+}
+/** Colour of something for sale, h = 0..1 picks one. */
+vec3 cGoods( float trade, float h ) {
+  vec3 any = 0.5 + 0.5 * cos( vec3( 0.0, 1.7, 3.1 ) + h * 19.0 );
+  if ( trade < 1.5 ) return mix( vec3( 0.46, 0.25, 0.09 ), vec3( 0.74, 0.53, 0.27 ), fract( h * 7.0 ) );
+  if ( trade < 2.5 ) return mix( vec3( 0.42, 0.08, 0.07 ), vec3( 0.72, 0.44, 0.38 ), fract( h * 7.0 ) );
+  if ( trade < 3.5 ) return any * any * 0.85 + 0.04;
+  if ( trade < 4.5 ) return mix( vec3( 0.74, 0.77, 0.76 ), any, 0.22 );
+  if ( trade < 5.5 ) return fract( h * 5.0 ) < 0.5 ? vec3( 0.09, 0.27, 0.07 ) : mix( vec3( 0.80, 0.16, 0.24 ), vec3( 0.86, 0.72, 0.18 ), fract( h * 23.0 ) );
+  if ( trade < 6.5 ) return any * 0.45 + 0.05;
+  if ( trade < 7.5 ) return mix( vec3( 0.14, 0.075, 0.04 ), vec3( 0.46, 0.29, 0.15 ), fract( h * 7.0 ) );
+  return mix( vec3( 0.42, 0.38, 0.32 ), any, 0.30 );
 }
 /** Soft blotches: no edge of a cell ever shows on a wall. */
 float cSoft( vec2 p, float seed ) {
@@ -318,7 +334,7 @@ if ( citySurf < 0.17 ) {
     // ---- Shop front: big panes, a lit room behind them, the name above
     float sn = max( 1.0, floor( len / 4.1 + 0.5 ) ), sw = len / sn;
     float si = clamp( floor( p.x / sw ), 0.0, sn - 1.0 ), sx = p.x - ( si + 0.5 ) * sw;
-    float s1 = cHash( vec3( si + 3.0, 1.0, seed ) ), s2 = cHash( vec3( si + 8.0, 6.0, seed ) );
+    float s1 = cHash( vec3( 3.0, 1.0, seed ) ), s2 = cHash( vec3( 8.0, 6.0, seed ) ), name = floor( cHash( vec3( seed, 4.0, 4.0 ) ) * 23.99 ), trade = uCityTrade[ int( name ) ]; // one shop, whatever its length
     bool sdoor = abs( si - doorBay ) < 0.5;
     float w = sdoor ? 0.62 : sw * 0.5 - 0.24, lo = sdoor ? 0.04 : 0.48, hi = gH - 1.02;
     vec3 wood = mix( cityTrim, vec3( 0.045, 0.047, 0.05 ), step( 0.72, s1 ) );
@@ -338,13 +354,13 @@ if ( citySurf < 0.17 ) {
     vec3 wallC = mix( vec3( 0.50, 0.42, 0.33 ), mix( vec3( 0.32, 0.38, 0.42 ), vec3( 0.56, 0.50, 0.44 ), s2 ), step( 0.4, s1 ) );
     vec3 inside = wallC * 0.55;
     if ( t >= tz - 0.001 ) {
-      if ( s1 < 0.66 ) {
+      if ( trade > 0.5 ) {
         // shelves: goods of one kind stand side by side, with gaps where some were sold
         float sy = hit.y / 0.41, row = floor( sy ), gy = fract( sy ), fam = cHash( vec3( floor( hit.x / 0.86 + s1 * 7.0 ), row, seed + si ) );
-        float wd = mix( 0.07, 0.23, fract( fam * 5.3 ) ), one = cHash( vec3( floor( hit.x / wd ), row, seed + si + 2.0 ) ), tall = mix( 0.40, 0.84, fract( fam * 11.0 ) ) * ( 0.88 + 0.12 * one );
+        float wd = trade == 6.0 ? 0.045 : mix( 0.07, 0.23, fract( fam * 5.3 ) ), one = cHash( vec3( floor( hit.x / wd ), row, seed + si + 2.0 ) ), tall = mix( 0.40, 0.84, fract( fam * 11.0 ) ) * ( 0.88 + 0.12 * one );
         float on = step( 0.13, one ) * step( 0.09, gy ) * step( gy, tall ) * cBox( fract( hit.x / wd ), 0.07, 0.93, 0.12 ) * step( row, 5.5 );
-        vec3 goods = mix( vec3( 0.42, 0.38, 0.32 ), 0.5 + 0.5 * cos( vec3( 0.0, 1.7, 3.1 ) + fam * 19.0 ), 0.30 ) * ( 0.62 + 0.5 * one );
-        goods = mix( goods, vec3( 0.60, 0.58, 0.52 ), 0.55 * cBox( gy / tall, 0.38, 0.66, 0.1 ) * step( 0.4, fract( fam * 3.0 ) ) );
+        vec3 goods = cGoods( trade, trade == 6.0 ? one : fam ) * ( 0.62 + 0.5 * one );
+        goods = mix( goods, vec3( 0.60, 0.58, 0.52 ), ( trade > 3.5 && trade != 5.0 ? 0.55 : 0.0 ) * cBox( gy / tall, 0.38, 0.66, 0.1 ) * step( 0.4, fract( fam * 3.0 ) ) );
         inside = mix( wallC * ( gy < 0.09 ? 0.62 : 0.24 ), goods, mix( on, 0.5, clamp( cityFw.x * 7.0, 0.0, 1.0 ) ) );
       } else {
         // a room with tables: pictures on the wall, a dark counter
@@ -360,7 +376,7 @@ if ( citySurf < 0.17 ) {
       vec2 dq = q - slope * 0.45;
       float dk = floor( dq.x / 0.42 ), dh = cHash( vec3( dk, si + 40.0, seed ) ), dx = ( fract( dq.x / 0.42 ) - 0.5 ) * 0.42, topY = lo + mix( 0.16, 0.95, dh * dh );
       float thing = step( 0.34, dh ) * cBox( abs( dx ), -1.0, mix( 0.06, 0.17, fract( dh * 9.0 ) ) * ( 1.0 - 0.5 * smoothstep( lo + 0.1, topY, dq.y ) * step( 0.6, fract( dh * 5.0 ) ) ), cityFw.x ) * step( dq.y, topY ) * step( abs( dq.x ), sw * 0.5 );
-      vec3 thingC = mix( vec3( 0.34, 0.30, 0.25 ), 0.5 + 0.5 * cos( vec3( 0.0, 1.9, 3.4 ) + dh * 31.0 ), 0.38 ) * ( 0.55 + 0.45 * smoothstep( -0.17, 0.17, dx ) );
+      vec3 thingC = ( trade > 0.5 ? cGoods( trade, dh ) * 0.85 : mix( vec3( 0.34, 0.30, 0.25 ), 0.5 + 0.5 * cos( vec3( 0.0, 1.9, 3.4 ) + dh * 31.0 ), 0.38 ) ) * ( 0.55 + 0.45 * smoothstep( -0.17, 0.17, dx ) );
       float ledge = step( dq.y, lo + 0.05 );
       inside = mix( inside, thingC, thing ); inside = mix( inside, vec3( 0.24, 0.20, 0.15 ), ledge );
     }
@@ -375,7 +391,7 @@ if ( citySurf < 0.17 ) {
     vec3 boardC = mix( cityTrim * 1.25 + 0.015, vec3( 0.62, 0.58, 0.50 ), step( 0.80, cHash( vec3( seed, 9.0, 2.0 ) ) ) );
     float dark = step( 0.30, dot( boardC, vec3( 0.33 ) ) );
     float tw = min( 4.7, len - 0.6 );
-    float ink = cSign( floor( cHash( vec3( seed, 4.0, 4.0 ) ) * 23.99 ), vec2( ( p.x - len * 0.5 ) / tw + 0.5, ( p.y - ( gH - 0.81 ) ) / 0.6 ), cityFw.x * 8.0 / tw );
+    float ink = cSign( name, vec2( ( p.x - len * 0.5 ) / tw + 0.5, ( p.y - ( gH - 0.81 ) ) / 0.6 ), cityFw.x * 8.0 / tw );
     cityAlb = mix( cityAlb, mix( boardC, mix( vec3( 0.80, 0.77, 0.68 ), vec3( 0.05 ), dark ), ink ), board );
     cityGlow += board * ink * ( 1.0 - dark ) * vec3( 1.0, 0.86, 0.62 ) * 0.42;
     cityRough = mix( cityRough, 0.6, board );
@@ -1882,7 +1898,7 @@ export function buildCity(plan, shared) {
 
   const [albedo, bump] = surfaceArrays();
   const uniforms = {
-    uCityAlb: { value: albedo }, uCityNrm: { value: bump }, uCitySigns: { value: signTexture(biome) }, uTownFolk: windowPeople,
+    uCityAlb: { value: albedo }, uCityNrm: { value: bump }, uCitySigns: { value: signTexture(biome) }, uCityTrade: { value: biome === "moab" ? TRADE_MOAB : TRADE_ALPINE }, uTownFolk: windowPeople,
     uTownMap: { value: map.tex }, uTownRect: { value: map.rect }, uTownStrip: { value: map.strip }, uTownSink: { value: new THREE.Vector2(SINK[0], SINK[1]) }, uTownTime: wind,
   };
   const houseMat = registerGlow(glowMaterials, cityMaterial(biome, uniforms), 1.0, 0.0);
