@@ -593,6 +593,8 @@ material.specularF90 = mix( material.specularF90, 0.7, cityGlass );
 material.roughness = mix( material.roughness, 0.09, cityGlass );`)
       .replace("#include <emissivemap_fragment>", "totalEmissiveRadiance = cityGlow * emissive;");
     applyWorldAtmosphere(shader, ATMO);
+    // The floodlights are aimed down at the road: above their heads the houses stand in the dark
+    shader.fragmentShader = shader.fragmentShader.replaceAll("atmoLamps( vAtmoWorldPos )", "( atmoLamps( vAtmoWorldPos ) * ( citySurf < 0.17 ? 1.0 - 0.8 * smoothstep( 5.0, 16.0, vFa.y ) : citySurf < 0.5 ? 0.22 : 1.0 ) )");
     // after the rain has had its say: glass stays glass
     shader.fragmentShader = shader.fragmentShader.replace("#include <roughnessmap_fragment>", "#include <roughnessmap_fragment>\nroughnessFactor = min( roughnessFactor, cityRough );");
   };

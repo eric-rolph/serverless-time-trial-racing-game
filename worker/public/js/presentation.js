@@ -1,5 +1,5 @@
 import * as THREE from "../vendor/three.module.js";
-import { WORLD_ATMO } from "./lighting.js";
+import { WORLD_ATMO, lampsNear } from "./lighting.js";
 
 // The vehicle origin in the simulation is a chassis datum. The shell is built
 // relative to the floor. This offset never enters a state snapshot or a replay.
@@ -1141,10 +1141,11 @@ function getContactPatchAssets() {
  * Works for both the hero car (4-wheel array) and pooled AI rivals (pose object `{ pos, yaw, quat, lift, visible }`).
  * Excluded from PaintProbe (layer 0 only) and planar wet road reflections; smoothly attenuates with
  * wet puddle mirror brightness (`1.0 - wetness * 0.55`) and airborne lift.
+ * At night the same sheet grows and also takes the soft shadows that the car throws away from the nearest floodlights.
  */
 export function createContactPatch(scene) {
   const { tex, geo } = getContactPatchAssets();
-  const patchWetUniform = { value: 0 };
+  const patchWetUniform = { value: 0 }, lampShadows = { value: [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()] }, wide = { value: new THREE.Vector2(1, 1) };
   const mat = new THREE.MeshBasicMaterial({
     map: tex,
     transparent: true,
@@ -1154,14 +1155,28 @@ export function createContactPatch(scene) {
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -3,
   });
-  mat.customProgramCacheKey = () => "apex_contact_patch_wet_feather_2026_v1";
+  mat.customProgramCacheKey = () => "apex_contact_patch_lamps_v1";
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uPatchWet = patchWetUniform;
+    shader.uniforms.uLampShadow = lampShadows;
+    shader.uniforms.uPatchWide = wide;
     shader.vertexShader = shader.vertexShader
-      .replace("#include <common>", "#include <common>\nvarying vec2 vPatchXZ;")
-      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvPatchXZ = position.xz;");
+      .replace("#include <common>", "#include <common>\nuniform vec2 uPatchWide;\nvarying vec2 vPatchXZ;")
+      .replace("#include <uv_vertex>", "#include <uv_vertex>\nvMapUv = (uv - 0.5) * uPatchWide + 0.5;")
+      .replace("#include <begin_vertex>", "#include <begin_vertex>\ntransformed.xz *= uPatchWide;\nvPatchXZ = transformed.xz;");
     shader.fragmentShader = shader.fragmentShader
-      .replace("#include <common>", "#include <common>\nuniform float uPatchWet;\nvarying vec2 vPatchXZ;")
+      .replace("#include <common>", `#include <common>
+uniform float uPatchWet;
+uniform vec4 uLampShadow[3];
+uniform vec2 uPatchWide;
+varying vec2 vPatchXZ;`)
+      .replace("#include <map_pars_fragment>", `#include <map_pars_fragment>
+// The car stands between this place and a lamp: its outline from above, looked up a little nearer to the lamp for each height
+float lampShade(vec4 s) {
+  vec2 step1 = vec2(s.x, -s.y) / vec2(3.2, ${(512 / 96).toFixed(4)});
+  float open = (1.0 - 0.6 * textureLod(map, vMapUv - step1 * 0.12, 2.6).a) * (1.0 - 0.6 * textureLod(map, vMapUv - step1 * 0.30, 3.0).a) * (1.0 - 0.6 * textureLod(map, vMapUv - step1 * 0.48, 3.2).a) * (1.0 - 0.55 * textureLod(map, vMapUv - step1 * 0.66, 3.4).a);
+  return s.w * (1.0 - open);
+}`)
       .replace(
         "#include <map_fragment>",
         `#include <map_fragment>
@@ -1172,7 +1187,8 @@ export function createContactPatch(scene) {
           float pRear = 1.0 - smoothstep(-2.45, -1.05, vPatchXZ.y);
           float pSide = smoothstep(0.62, 1.46, abs(vPatchXZ.x));
           diffuseColor.a *= (1.0 - pWet * clamp(0.58 * pRear + 0.18 * pSide * pRear, 0.0, 0.74));
-        }`,
+        }
+        if (uPatchWide.x > 1.0) diffuseColor.a = 1.0 - (1.0 - diffuseColor.a) * (1.0 - opacity * min(0.62, lampShade(uLampShadow[0]) + lampShade(uLampShadow[1]) + lampShade(uLampShadow[2])));`,
       );
   };
   const mesh = new THREE.Mesh(geo, mat);
@@ -1187,7 +1203,19 @@ export function createContactPatch(scene) {
   scene.add(mesh);
 
   const x = new THREE.Vector3(), y = new THREE.Vector3(), z = new THREE.Vector3(), basis = new THREE.Matrix4();
-  const euler = new THREE.Euler(0, 0, 0, "YXZ");
+  const euler = new THREE.Euler(0, 0, 0, "YXZ"), lamps = [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()], turn = new THREE.Quaternion(), run = new THREE.Vector3();
+  const lampsOn = () => {
+    const at = mesh.position, night = (WORLD_ATMO?.uNightLampStrength?.value ?? 0) > 0.01 && mesh.visible;
+    wide.value.set(night ? 2.1 : 1, night ? 1.66 : 1);
+    if (!night) return;
+    lampsNear(at.x, at.y, at.z, lamps);
+    turn.copy(mesh.quaternion).conjugate();
+    // Between them the lamps hold the light that the one drawn shadow leaves, and a share of its own
+    for (let k = 0; k < 3; k++) {
+      run.set(lamps[k].x, 0, lamps[k].z).applyQuaternion(turn);
+      lampShadows.value[k].set(run.x, run.z, 0, 0.72 * lamps[k].w);
+    }
+  };
 
   const update = (wheelsOrPose, onGrid = false, wetness = null, lift = 0) => {
     const wet = (typeof wetness === "number" && Number.isFinite(wetness))
@@ -1232,6 +1260,7 @@ export function createContactPatch(scene) {
         mesh.position.addScaledVector(x, localSunX).addScaledVector(z, localSunZ);
       }
       mat.opacity = opacity;
+      lampsOn();
     } else if (wheelsOrPose) {
       if (wheelsOrPose.visible === false) {
         mesh.visible = false;
@@ -1256,6 +1285,7 @@ export function createContactPatch(scene) {
         mesh.quaternion.setFromEuler(euler);
       }
       mat.opacity = opacity;
+      lampsOn();
     } else {
       mesh.visible = false;
     }
