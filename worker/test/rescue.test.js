@@ -608,7 +608,7 @@ describe("nobody passes through anybody or anything", () => {
       if (sc.righting > 0 && !hands) { hands = push.filter((c) => c.there && c.hold === 1).length; stance = push.filter((c) => c.grip === 3).length; }
     } });
     expect(sat).toBeGreaterThan(20); expect(early).toBe(0);
-    expect(hands).toBeGreaterThan(2); expect(stance).toBeGreaterThan(0);
+    expect(hands).toBeGreaterThan(1); /* the side boards leave room for two or three */ expect(stance).toBeGreaterThan(0);
   });
 
   it("whoever pushes has one foot flat in front and the toes of the other on the ground far behind", () => {

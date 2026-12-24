@@ -155,7 +155,8 @@ describe("Easy, Normal, Pro", () => {
   });
 
   it("names the nearest step and survives damaged data", () => {
-    expect(nearestLevel({ traction: true, abs: true, stability: true })).toBe("easy");
+    expect(nearestLevel({ traction: true, abs: true, stability: true, brakes: true })).toBe("easy");
+    expect(nearestLevel({ traction: true, abs: true, stability: true })).toBe("normal"); // Easy brakes for you too
     expect(nearestLevel({ traction: true })).toBe("normal");
     expect(nearestLevel({})).toBe("pro");
     for (const text of ["{", "null", '{"pad":"hard"}', "[1]"]) expect(new LevelStore({ get: () => text, set() {} }).get("pad")).toBeNull();

@@ -223,7 +223,7 @@ class DesignerCircuits(unittest.TestCase):
                 e, line = t["ext"], t["centerline"]
                 pos = np.array(line["pos"])
                 m = Q.measure(pos[:, [0, 2]], pos[:, 1], np.array(line["width"]), e["corners"])
-                self.assertGreaterEqual(m["fast"], 1)
+                self.assertTrue(any(c["v"] >= 175 for c in m["corners"]))     # a fast bend, also one that is flat out
                 self.assertLess(m["slow"], .67 * (m["slow"] + m["medium"] + m["fast"]))
                 self.assertGreaterEqual(len(m["passing"]), 1)
                 self.assertLessEqual(m["same"], 7)

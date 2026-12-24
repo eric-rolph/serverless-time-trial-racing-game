@@ -125,11 +125,11 @@ describe("the safety car", () => {
     run(60);
     M.setRescueCaution({ level: 2, s: 900 });
     expect(M.sc.on).toBe(true);
-    run(60);
+    run(35);
     expect(M.sc.phase).toBe("out");
     M.setRescueCaution({ level: 1, s: 900 }); // the truck is off the road, the car still stands there
-    run(20);
-    expect(M.sc.phase).toBe("out");
+    run(8);
+    expect(M.sc.phase).toBe("out"); // for 50 seconds; after that a wreck beside the road does not hold up the race
     M.setRescueCaution({ level: 0, s: 900 });
     expect(run(240, () => !M.sc.on)).toBe(true);
     M.setRescueCaution({ level: 2, s: 900 }); // and it does not turn round at once

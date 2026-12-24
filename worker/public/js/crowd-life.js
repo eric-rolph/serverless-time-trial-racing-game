@@ -3941,9 +3941,9 @@ export class CrowdLife {
     v.x = p.x; v.y = p.y; v.z = p.z;
     // Tyre-trolley mechanics at the neighbour garage
     this._teamIdx = 1 + (Math.abs(nb) % (TEAMS.length - 1));
-    this._pitPt(alongN - 2.6, -1.40, p); // in front of the stacks and bottles at the door, not through them
+    this._pitPt(alongN - 2.6, -0.45, p); // close to the door: further out a car that leaves its box would hit them
     const m1 = this._spawn(R_MECH, p.x, p.y, p.z, pit.alongYaw, v);
-    this._pitPt(alongN - 2.6, -0.92, p);
+    this._pitPt(alongN - 2.6, 0.25, p);
     const m2 = this._spawn(R_MECH, p.x, p.y, p.z, pit.alongYaw, v);
     if (m1 < 0 || m2 < 0) return this._abortPit(v);
     const t1 = this._allocProp(P_TYRE, m1, AT_ROOT);
@@ -5191,9 +5191,9 @@ export class CrowdLife {
         if (v.f[3] > 4.5 + (v.k & 3)) {
           v.f[2] = v.f[2] ? 0 : 1;
           const along = v.f[2] ? v.f[1] : v.f[0];
-          this._pitPt(along, -1.40, p);
+          this._pitPt(along, -0.45, p);
           this._moveTo(m1, p.x, p.y, p.z, 1.15);
-          this._pitPt(along, -0.92, p);
+          this._pitPt(along, 0.25, p);
           this._moveTo(m2, p.x, p.y, p.z, 1.15);
           this._setAct(m1, A_PUSH); this._setAct(m2, A_WALK);
           m1.faceMode = FM_MOVE; m2.faceMode = FM_MOVE;

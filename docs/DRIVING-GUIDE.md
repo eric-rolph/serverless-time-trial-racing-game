@@ -92,7 +92,7 @@ Buttons have the names of an Xbox gamepad. The game shows those of a PlayStation
 | **Normal** | On | Half | Off | Automatic, `G` for manual | Yours |
 | **Pro** | Off | Off | Off | Manual | Yours |
 
-The **braking help** steps on the brake when you are about to be too fast for the next corner, the brake bar turns yellow and the turn sign says **Braking for you**. It waits until the last moment, and after it had to step in it keeps you slower through that corner. Brake for yourself and you are quicker.
+The **braking help** steps on the brake when you are about to be too fast for the next corner, the brake bar turns yellow and the turn sign says **Braking for you**. It waits until the last moment, and after it had to step in it keeps you slower through that corner. Brake for yourself and you are much quicker.
 
 The yellow mark on the brake bar shows how much pedal the tires can take at this speed. Fast, it is the whole pedal. Ease off as the car slows down, or the front wheels lock.
 

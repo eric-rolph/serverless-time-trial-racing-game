@@ -3919,6 +3919,8 @@ let rolloverTicks = 0;
 let sessionGhost = null; // downloaded leaderboard lap (replay viewer)
 let sessionGhostName = null;
 let sessionGhostRank = null; // leaderboard rank of the downloaded lap (1 = P1)
+/** Purple and "fastest of all" are true only against the leader's lap, not against a house lap or another rival. */
+const againstLeader = () => ghost !== null && ghost === sessionGhost && sessionGhostRank === 1;
 let sessionGhostPubkey = null; // pubkey of armed leaderboard rival ghost
 let ghostSectorTicks = null; // the same for whichever ghost drives along, a house lap too: something to measure the very first lap by
 let rivalSectorTicks = null; // exact per-sector tick durations of sessionGhost (for purple logic)
@@ -3986,7 +3988,7 @@ function showSectorBanner(sectorIdx, durationTicks, bestTicks, trapSpeedMps, riv
   if (!sectorBannerEl || viewer || drill) return;
   clearTimeout(sectorBannerTimer);
   clearTimeout(sectorBannerHideTimer);
-  const isSessionBest = Boolean(forcePurple || (ghost === sessionGhost && rivalTicks > 0 && durationTicks < rivalTicks));
+  const isSessionBest = Boolean(forcePurple || (againstLeader() && rivalTicks > 0 && durationTicks < rivalTicks));
   let cls, statusTxt, diff;
   if (isSessionBest) {
     cls = "purple";
@@ -4362,6 +4364,7 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
       if (currentRun !== runId) return;
       behavior.reset(sessionMgr.current?.sid);
     }
+    runChanged ||= rotation.changed; // found out only now: the lap says so from its start
   }
   if (ghost) {
     ghostPath = new GhostPath(ghost.path, ghost.lapTicks);
@@ -5629,6 +5632,7 @@ function openRaceReplay() {
   }));
   const sampleCount = raceReplayRec.sampleAt(startTime, _raceReplaySamplePool);
   _liveCar = crumple.save();
+  $("saveClip").hidden = true; // the clip follows the lap replay; a race has no such recording
   raceReplayViewer = {
     playing: true,
     timeSec: startTime,
@@ -5676,6 +5680,7 @@ function openRaceReplay() {
 function exitRaceReplay() {
   if (!raceReplayViewer) return;
   const { fromMenu, seat } = raceReplayViewer;
+  $("saveClip").hidden = !clip.able;
   raceReplayViewer = null;
   $("review").hidden = true;
   $("reviewTurn").hidden = false;
@@ -6598,7 +6603,7 @@ function advanceMiniSectors(lapProg, elapsedLapTicks, forceFinish = false) {
           cls = "slower";
         }
       } else {
-        const rRef = ghost === sessionGhost && rivalMiniSectorTicks ? rivalMiniSectorTicks[m] : 0;
+        const rRef = againstLeader() && rivalMiniSectorTicks ? rivalMiniSectorTicks[m] : 0;
         const pRef = miniSectorBests[m] > 0 ? miniSectorBests[m] : (pbMiniSectorTicks ? pbMiniSectorTicks[m] : 0);
         if (rRef > 0 && dur < rRef) cls = "purple";
         else if (pRef > 0) cls = dur < pRef ? "faster" : "slower";
@@ -6641,14 +6646,14 @@ function renderSectors(durations) {
     el.style.flexGrow = (widths[i] / total).toFixed(4);
     sectorTimeEls[i].style.flexGrow = el.style.flexGrow;
     if (i < durations.length) {
-      const rivalTicks = ghost === sessionGhost && rivalSectorTicks ? rivalSectorTicks[i] : 0;
+      const rivalTicks = againstLeader() && rivalSectorTicks ? rivalSectorTicks[i] : 0;
       const isPurple = rivalTicks > 0 && durations[i] < rivalTicks;
       const diff = best[i] ? (durations[i] - best[i]) / 400 : null;
       const cls = isPurple ? "purple" : diff === null ? "done" : diff < 0 ? "faster" : "slower";
       const gap = isPurple ? (durations[i] - rivalTicks) / 400 : diff ?? (ghostSectorTicks?.[i] > 0 ? (durations[i] - ghostSectorTicks[i]) / 400 : null);
       el.className = `sector ${cls}`;
       // The sign says it without the colour. Without anything to measure by, the time itself.
-      sectorTimeEls[i].textContent = gap === null ? fmtMs(Math.round((durations[i] * 1000) / 400)).replace(/^0:/, "").slice(0, -1) : signed(gap);
+      sectorTimeEls[i].textContent = gap === null ? fmtMs(Math.round((durations[i] * 1000) / 400)).replace(/^0:/, "").slice(0, -1) : innerWidth < 600 ? signed(gap).slice(0, -1) : signed(gap);
       sectorTimeEls[i].className = gap === null || isPurple ? cls : gap < 0 ? "faster" : "slower";
       const shownDiff = isPurple ? (durations[i] - rivalTicks) / 400 : diff;
       el.title = `S${i + 1} ${fmtMs(Math.round((durations[i] * 1000) / 400))}${shownDiff !== null ? ` (${signed(shownDiff)})` : ""}`;
@@ -8432,7 +8437,7 @@ function advance(dtMs, frameEndMs = Infinity) {
       // Sample-accurate Web Audio sector chime matching the bar colors (purple / green / slow).
       const si = durations.length - 1;
       const bestSect = sectorBests;
-      const rivalTicks = ghost === sessionGhost && rivalSectorTicks ? rivalSectorTicks[si] : 0;
+      const rivalTicks = againstLeader() && rivalSectorTicks ? rivalSectorTicks[si] : 0;
       const isPurple = rivalTicks > 0 && durations[si] < rivalTicks;
       const faster = isPurple || !(bestSect[si] > 0) || durations[si] < bestSect[si];
       if (isQualifyingTower()) {

@@ -108,13 +108,19 @@ const aidsOf = (level) => {
   return { enabled: true, traction, abs, stability, speedSteer, soft, deploy, brakes };
 };
 
+/** Settings from before the braking help existed: whoever had everything of "Easy" gets it too. */
+function withBrakes(options, saved) {
+  if (typeof saved?.brakes !== "boolean") options.brakes = nearestLevel({ ...options, brakes: true }) === "easy";
+  return options;
+}
+
 function keyboardOptions(saved, base = DEFAULT_KB_ASSIST) {
   const options = { ...base };
   for (const key of [...AID_KEYS, "keyboardOnly"]) {
     if (typeof saved?.[key] === "boolean") options[key] = saved[key];
   }
   options.response = finiteRange(saved?.response, 0.6, 1.5, 1);
-  return options;
+  return withBrakes(options, saved);
 }
 
 function padOptions(saved, base = DEFAULT_PAD_ASSIST) {
@@ -122,7 +128,7 @@ function padOptions(saved, base = DEFAULT_PAD_ASSIST) {
   for (const key of AID_KEYS) {
     if (typeof saved?.[key] === "boolean") options[key] = saved[key];
   }
-  return options;
+  return withBrakes(options, saved);
 }
 
 function savedObject(key) {

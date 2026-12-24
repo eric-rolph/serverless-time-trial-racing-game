@@ -1604,7 +1604,7 @@ export class AIRaceManager {
     const was = this._rescueLevel;
     this._rescueLevel = level;
     if (!this.active || this.phase !== "racing") return;
-    if (level === 2 && !this.vsc.active) {
+    if (level === 2 && !this.vsc.active && !(this.raceElapsedMs - this.sc.overAt < 20000)) { // not in the moment of the green flag
       if (!this.callSafetyCar() && this.triggerVsc(25)) this._rescueVsc = true;
     } else if (level < 2 && was === 2 && this._rescueVsc && this.vsc.active) {
       // Vehicles are clear of the road: run the normal "ending" countdown from here.
@@ -3119,7 +3119,8 @@ export class AIRaceManager {
       if (dsPlayerToCar < -4 && -dsPlayerToCar < 1.2 * Math.max(15, c.v) && !c.finished && c.totalDist - this.playerTotalDist > totalLen * 0.65) {
         blueForPlayer = i;
       }
-      if (dsPlayerToCar > 8 && dsPlayerToCar < 75 && c.v < 11 && this.raceElapsedMs > 4000 && !c.finished) spotYellow = true;
+      if (dsPlayerToCar > 8 && dsPlayerToCar < 75 && c.v < 11 && this.raceElapsedMs > 4000 && !c.finished && !this.sc.on
+        && c.v < 0.6 * (this.wet ? this.geom.baseWetSpeeds : this.geom.baseDrySpeeds)[c.idx]) spotYellow = true; // slower than this bend asks for
 
       for (let j = 0; j < this.cars.length; j++) {
         if (j === i) continue;

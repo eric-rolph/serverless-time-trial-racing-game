@@ -67,7 +67,7 @@ def vertical_limits(v):
     """Largest crest and dip curvature for a lap that is 6% faster than the estimate. The wings press
     the car down, so a crest may take a third of its weight and half of that downforce away; a dip
     may add four fifths of its weight. The caps keep slow hills round enough for the mesh."""
-    f = 1.06 * np.maximum(v, 12.); wing = np.interp(f, np.arange(18) * 5., Q.LATERAL) / Q.LATERAL[0] - 1
+    f = 1.06 * np.maximum(v, 12.); wing = np.interp(f, np.arange(len(Q.LATERAL)) * 5., Q.LATERAL) / Q.LATERAL[0] - 1
     return np.minimum(.0052, (.34 + .50 * wing) * Q.G / f ** 2), np.minimum(.0062, .80 * Q.G / f ** 2)
 
 

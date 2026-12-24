@@ -21,7 +21,7 @@ const known = level => LEVELS.includes(level);
 /** The step that comes closest to single switches a player set by hand. */
 export function nearestLevel(aids) {
   if (!aids || aids.enabled === false || !(aids.traction || aids.abs || aids.stability)) return "pro";
-  return aids.traction && aids.abs && aids.stability && !aids.soft ? "easy" : "normal";
+  return aids.traction && aids.abs && aids.stability && aids.brakes && !aids.soft ? "easy" : "normal";
 }
 
 /** Which step was chosen for which device. A device without an entry has the

@@ -59,7 +59,7 @@ class Quality(unittest.TestCase):
         m = Q.measure(q, np.zeros(len(q)), np.full(len(q), 13.0), corners)
         apex = m["corners"][0]["v"] / 3.6
         # v = sqrt(grip * r) for a line that keeps inside the road
-        grip = np.interp(apex, np.arange(18) * 5.0, Q.LATERAL) * Q.DRIVER
+        grip = np.interp(apex, np.arange(len(Q.LATERAL)) * 5.0, Q.LATERAL) * Q.DRIVER
         self.assertTrue(math.sqrt(grip * 54) < apex < math.sqrt(grip * 66), apex)
         self.assertEqual(len(m["passing"]), 2)
         self.assertGreater(m["top"], 240)

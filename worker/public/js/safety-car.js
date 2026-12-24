@@ -11,7 +11,7 @@ export const SAFETY_CAR_LAPS = 5;   // shortest race that gets a real one
 const LAPS_LEFT = 2;                // and so many laps must be left for the leader
 const AHEAD_M = 380;                // it appears this far ahead of the leader
 const CATCH = 0.9, QUEUE = 0.7, WAIT = 0.42, HOME = 0.9; // shares of the usual speed
-const MIN_SEC = 20, MAX_SEC = 120;
+const MIN_SEC = 20, SOON_SEC = 50, MAX_SEC = 110; // from SOON on it is enough that nobody works on the road
 const HALF_W = 0.95, HALF_L = 2.44, MASS = 1850;
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
@@ -120,7 +120,7 @@ export class SafetyCar {
       const side = this.phase === "last" && toPits < 170 ? r.pitLane.sideOut * (r.track.width[idx] * 0.5 - 1.2) : r.geom.lineOff[idx] * 0.4;
       this.lat += clamp((side - this.lat) * 0.9, -2.4, 2.4) * dt;
       if (this.phase === "out") {
-        const clear = r._rescueLevel < 1 || this.clock > MAX_SEC; // not between two trips of the truck
+        const clear = r._rescueLevel < 1 || (r._rescueLevel < 2 && this.clock > SOON_SEC) || this.clock > MAX_SEC; // not between two trips of the truck
         if (this.clock > MIN_SEC && clear && (this._tail() < 0.3 * toPits || this.clock > MAX_SEC) && toPits > 260 && toPits < L * 0.9) {
           this.phase = "last";
           this.lights = false;
@@ -151,6 +151,7 @@ export class SafetyCar {
     this.on = this.lights = this.going = false;
     this.phase = "";
     this.shown = 0;
+    this.overAt = r.raceElapsedMs;
     r._safetyCarOver();
   }
 

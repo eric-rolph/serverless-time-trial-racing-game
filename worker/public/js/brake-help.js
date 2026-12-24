@@ -8,7 +8,7 @@ import { speedPlan } from "./guide-lap.js";
 // Share of the car's speed at the limit. LAST: the help steps in here. SAFE: down to
 // here it brakes for a driver who did not brake at all, so holding the gas key and
 // steering gets round the circuit, but braking for oneself is always quicker.
-const LAST_DRY = 0.96, LAST_WET = 0.89, SAFE = 0.72;
+const LAST_DRY = 0.96, LAST_WET = 0.89, SAFE = 0.6;
 const FAST = 0.09;        // less than that in corners above 200 km/h, where a slip costs most
 const BACK = 0.05 / 400;  // per tick: how fast it trusts the driver with the speed again
 const EARN = 0.34;        // of its faith in the driver, for a corner they braked for alone
