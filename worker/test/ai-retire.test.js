@@ -170,7 +170,7 @@ describe("rescue scenes and the field", () => {
     m._vscCooldownSec = 30; // a scene must not have to wait for the normal cooldown
     m.setRescueCaution({ level: 2, s: 300, lat: 6 });
     expect(m.vsc.active).toBe(true);
-    const out = () => m.onRadio.mock.calls.filter(([t]) => /Virtual Safety Car is out/.test(t)).length;
+    const out = () => m.onRadio.mock.calls.filter(([t]) => /^Safety car\. Slow down/.test(t)).length;
     const hold = (sec) => run(m, p, sec, () => { m.setRescueCaution({ level: 2, s: 300, lat: 6 }); });
     hold(22);
     expect(m.vsc.active).toBe(true);

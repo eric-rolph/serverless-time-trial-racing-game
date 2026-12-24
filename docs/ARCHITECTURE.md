@@ -61,6 +61,39 @@ rival car, and hands them to the driver in batches. A program linked later is a 
 `renderer.info.programs.length` must not grow after loading. A new material belongs in the scene, or in one
 of these functions, before that step.
 
+Files come through `js/loader.js`: 15 seconds without a new byte end a try, and three more follow after 1, 3 and 8 seconds.
+What the game needs (page, circuit, kernel) then asks the player with **Try again** and goes on from there, without
+a reload. What it can do without (a picture, a model, a house lap) gets fewer tries, is replaced by something plain and
+never stops the start. `build.mjs` writes the real packed sizes into the page, so the bar counts bytes that exist.
+
+Whatever is big and only seen later (people close by, the detailed camps) begins with `await startFirst()` of `js/loader.js`,
+so that the start has the line to itself. `app.js` lets it go once the car can be driven.
+
+## When something fails while driving
+
+`js/frame-guard.js` runs every frame. One error is only written to the console; after three failed frames in a row the wheel
+is released and a panel offers to restart, to go back to the menu or to load the page again. Nothing is sent anywhere.
+
+When the graphics card drops the picture, the game pauses and builds it again. `letLostObjectsGo()` then keeps requests to
+delete objects of the lost picture away from WebGL. Without it an error is left behind each time and hides the real ones.
+
+## What stands on the race display
+
+At rest there are five things: clock, order, menu key, map, and one panel with speed, pedals and tyres. `js/race-display.js`
+decides about everything else. `OneMessage` lets one message stand at a time, by urgency; whoever is cut off is not shown again
+with the rest of his time, only signs (off the track, wrong way, pit lane) come back. The answer is written to `data-note` on
+the body and `session.css` hides the others. `GapPill` names one car, when a place has changed hands or somebody is within
+1.5 s. A new message needs a name in `MESSAGES` and a rank in `syncMessages()` of `app.js`, and its line in the style sheet.
+While the car slides or has just been hit (`body.upset`) there are no lessons and no gaps; while somebody is badly hurt
+(`body.hurt`) there is one line about him and nothing else. `rescue.medical.word()` says what somebody can know by then, and
+what is said at the wreck takes the place of that sentence for as long as it takes to read. The result page waits for the scene.
+
+## The detail of the picture
+
+`js/graphics-levels.js` decides for **Automatic**: it compares the time of the graphics card and of the processor with
+the frame target. If fewer pixels would not help, it lowers the detail instead of the resolution. What it learned is kept per
+graphics card, window size and frame target, so that the next start begins there.
+
 ## Why this is cheat-resistant (and where it isn't)
 
 Accepted lap ⇒ there exists an input sequence that, fed through the real physics,

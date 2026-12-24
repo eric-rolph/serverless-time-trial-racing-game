@@ -1,4 +1,4 @@
-// Realistic iRacing-style Pit Lane Controller:
+// Realistic simulator-style Pit Lane Controller:
 //   - Projects car into pitLane coordinates (along, zOff) at 400 Hz
 //   - Auto-engages 80 km/h (22.22 m/s) Pit Speed Limiter at Pit In gantry (+ manual 'K' toggle)
 //   - Guides driver into Box #27 (APEX), runs 3.2 s tire & structural repair service,
@@ -6,11 +6,20 @@
 //   - Strictly preserves bit-exact Time Trial determinism (sim_pit_repair / sim_set_pit_surface
 //     are ONLY called when serviceEnabled is true, i.e., AI Race or Practice!).
 
+import { TEAM_LIVERIES, DEFAULT_TEAM_ID } from "./liveries.js";
+
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+/** Whose garage is behind which box, as ids of teams in the order of `boxes`: the house team at the box of the player, the others in turn. */
+export function boxTeams(boxes) {
+  const others = TEAM_LIVERIES.filter((t) => t.id !== DEFAULT_TEAM_ID); let n = 0;
+  return boxes.map((b) => (b.isPlayer ? DEFAULT_TEAM_ID : others[n++ % others.length].id));
+}
 
 export const PIT_WING_SWAP_SEC = 2.4;
 export const PIT_SERVICE_DURATION_SEC = 5.6;
 const PIT_TIRE_BASE_MAX_SEC = 3.2;
+const LANE_GAP_M = 6.4; // middle to middle, behind a car that stands in the lane
 
 /** Single source-of-truth threshold for front-wing / bodywork swap during pit service (+2.4 s). */
 export function needsWingRepair(overallDmg, frontZoneDmg, partFlags = 0) {
@@ -320,6 +329,8 @@ export class PitLaneManager {
     this.boxRequested = false;
     this.pitVisits = 0;
     this.lastSurfaceSent = -1;
+    this._aheadGapM = Infinity;
+    this._aheadSpeed = 0;
     this._lastStateEmitted = "track";
     this._prevInPitZone = false;
     this._prevAlong = -Infinity;
@@ -397,17 +408,35 @@ export class PitLaneManager {
       raw.brake = 1.0;
       return raw;
     }
-    if (!this.limiterActive) return raw;
-    const limit = this.pitLane.speedLimitMps; // 22.222 m/s (80 km/h)
+    let limit = this.limiterActive ? this.pitLane.speedLimitMps : Infinity; // 22.222 m/s (80 km/h)
+    // With the automatic limiter the car also keeps its distance to one that stops ahead in the lane
+    let hold = 0.72;
+    if (this.serviceEnabled && !this.manualLimiter && this.onPitAsphalt && this._aheadGapM < 60) {
+      const room = Math.max(0, this._aheadGapM - LANE_GAP_M);
+      const safe = Math.sqrt(this._aheadSpeed * this._aheadSpeed + 20 * room);
+      if (safe < limit) { limit = safe; hold = 1; }
+      if (room < 0.4 && this._aheadSpeed < 1 && speedMps < 2) {
+        raw.throttle = 0;
+        raw.brake = Math.max(raw.brake, 0.6);
+        return raw;
+      }
+    }
+    if (limit === Infinity) return raw;
     const err = limit - speedMps;
     if (err < -0.6) {
       raw.throttle = 0;
-      raw.brake = Math.max(raw.brake, clamp((-err - 0.5) * 0.28, 0, 0.72));
+      raw.brake = Math.max(raw.brake, clamp((-err - 0.5) * 0.28, 0, hold));
     } else if (err < 1.8) {
       const cap = clamp((err + 0.6) / 2.4, 0, 1);
       raw.throttle = Math.min(raw.throttle, cap * 0.34);
     }
     return raw;
+  }
+
+  /** Who is ahead in the pit lane: { gapM, speed }, middle to middle, from AIRaceManager.pitCarAhead(). */
+  setCarAhead(ahead) {
+    this._aheadGapM = ahead?.gapM ?? Infinity;
+    this._aheadSpeed = ahead?.speed ?? 0;
   }
 
   /** Alias for step() supporting optional fastLaneBlocked flag. */
@@ -507,6 +536,8 @@ export class PitLaneManager {
         this.cornerProg[0] = this.cornerProg[1] = this.cornerProg[2] = this.cornerProg[3] = 1;
         this.state = "released";
         if (this.serviceEnabled && sim?.pitRepair) {
+          // Only where tyres wear: a ranked lap is driven on the medium ones, and a race sets them back when it ends
+          if (sim.tireWear?.(2) > 0) sim.setCompound?.({ S: 0, H: 2 }[this.nextCompound] ?? 1);
           sim.pitRepair();
         }
         this.onServiceComplete?.(this.snapshot());

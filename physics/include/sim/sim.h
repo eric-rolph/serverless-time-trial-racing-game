@@ -32,6 +32,7 @@ extern "C" {
 #define SIM_STATUS_LAP_COMPLETE 0x00000002u
 #define SIM_STATUS_OFF_TRACK 0x00000004u
 #define SIM_STATUS_LAP_INVALID 0x00000008u
+#define SIM_STATUS_LIMITS 0x00000010u // ABI 1.9: this lap broke the track limits, it cannot be ranked
 #define SIM_STATUS_ERROR 0x80000000u
 
 // Input flag bits (CONTRACTS §2)
@@ -42,6 +43,8 @@ extern "C" {
 // deterministic input log, so replays are bit-honest by construction.
 #define SIM_FLAG_SHIFT_UP 0x0002u
 #define SIM_FLAG_SHIFT_DOWN 0x0004u
+#define SIM_FLAG_DRS 0x0008u   // ABI 1.9: open the rear wing (works inside a zone only)
+#define SIM_FLAG_BOOST 0x0010u // ABI 1.9: spend the energy store
 
 // ---------------------------------------------------------------------------
 // SimStateV1 (CONTRACTS §1.2) — packed little-endian, fixed offsets, 200 bytes
@@ -371,6 +374,67 @@ _Static_assert( sizeof( SimMovedObject ) == 48, "SimMovedObject must be 48 bytes
 // they were first knocked loose. Output only.
 uint32_t sim_moved_count( void );
 sim_ptr_t sim_moved_ptr( void );
+
+// ---------------------------------------------------------------------------
+// ABI 1.9 (additive): DRS, energy store, tyre compounds and wear, track limits.
+// ---------------------------------------------------------------------------
+
+// Zones along the lap, worked out from the centre line at track load. Distances
+// in metres along the centre line from the start line; end_s < start_s when a
+// zone crosses it.
+#define SIM_MAX_DRS_ZONES 2u
+
+typedef struct SimDrsZone
+{
+	float detect_s;
+	float start_s;
+	float end_s;
+	float length;
+} SimDrsZone;
+
+_Static_assert( sizeof( SimDrsZone ) == 16, "SimDrsZone must be 16 bytes" );
+
+uint32_t sim_drs_zone_count( void );
+sim_ptr_t sim_drs_zone_ptr( void );
+
+// Wing position: 0 shut .. 1 open. It opens while SIM_FLAG_DRS is held inside a
+// zone, shuts on brake or lift and then stays shut until the flag is released
+// or the zone ends.
+float sim_drs_open( void );
+
+// Energy store 0..1 (2 MJ), full at reset. Braking fills it at up to 120 kW,
+// SIM_FLAG_BOOST spends it at up to 120 kW above 100 km/h.
+float sim_energy( void );
+float sim_boost( void ); // 0..1, how hard the motor pushes right now
+
+#define SIM_COMPOUND_SOFT 0u
+#define SIM_COMPOUND_MEDIUM 1u
+#define SIM_COMPOUND_HARD 2u
+#define SIM_COMPOUND_COUNT 3u
+
+// Session conditions like the wetness: set after loading a track, kept by reset.
+// A new track is on medium tyres that never wear, which is what ranked laps use.
+// `rate` 0 switches wear off, 1 is the normal rate (a medium set loses about 6 %
+// of its grip in 12 laps), 2 twice that.
+void sim_set_compound( uint32_t compound );
+void sim_set_wear( float rate );
+float sim_tire_wear( uint32_t wheel ); // 0 new .. 1 worn out
+float sim_tire_flat( uint32_t wheel ); // flat spot, 0..1
+
+#define SIM_SURFACE_ROAD 0u
+#define SIM_SURFACE_KERB 1u
+#define SIM_SURFACE_GRASS 2u
+uint32_t sim_tire_surface( uint32_t wheel ); // what the wheel runs over
+
+// Track limits. An excursion is all four wheels beyond the road edge plus the
+// kerb band for more than 0.25 s. One longer than 1 s, or the third in a lap,
+// sets SIM_STATUS_LIMITS until the next start-line crossing. The 2 s after a
+// contact with another car do not count.
+#define SIM_LIMIT_COUNT 0u	 // excursions in this lap
+#define SIM_LIMIT_LONGEST 1u // the longest one, ticks
+#define SIM_LIMIT_NOW 2u	 // ticks outside right now
+#define SIM_LIMIT_TOTAL 3u	 // excursions since the last reset
+uint32_t sim_limits( uint32_t which );
 
 // Native-test helper (not a wasm export): direct state access.
 const SimStateV1* sim_state( void );

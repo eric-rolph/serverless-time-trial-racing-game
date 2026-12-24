@@ -537,7 +537,7 @@ describe("Venue layout rules on every circuit", () => {
   }, 600_000);
 });
 
-describe("Race-day spectators, trackside venues & driveable iRacing pit lane", () => {
+describe("Race-day spectators, trackside venues & driveable pit lane", () => {
   it("opens clear pit throats and populates walking spectators, RV camps, fan plaza, Jumbotrons & Medical bay on all procedural tracks", () => {
     const smoothRe = /smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g;
 
@@ -666,7 +666,7 @@ describe("Race-day spectators, trackside venues & driveable iRacing pit lane", (
       expect(amb.getObjectByName("Pit exit gantry")).toBeTruthy();
       expect(amb.getObjectByName("Pit box 27 pad")).toBeTruthy();
 
-      // Hyper-realistic F1 pit complex, FIA catch-fence, telemetry command stands, gantry traffic lights & Box #27 crew/equipment
+      // Hyper-realistic pit complex, catch-fence, telemetry command stands, gantry traffic lights & Box #27 crew/equipment
       const pitBuilding = amb.getObjectByName("Team garages and race control");
       expect(pitBuilding).toBeTruthy();
       const pitDetailMesh = pitBuilding.getObjectByName("Service apron, shop equipment and team personnel");
@@ -687,9 +687,13 @@ describe("Race-day spectators, trackside venues & driveable iRacing pit lane", (
       expect(epoxyFloor?.isMesh).toBe(true);
       expect(epoxyFloor.material.roughness).toBeLessThan(0.35);
 
-      const pitCatchFence = pitBuilding.getObjectByName("Pit wall FIA catch fence");
+      const pitCatchFence = pitBuilding.getObjectByName("Pit wall catch fence");
       expect(pitCatchFence?.isMesh).toBe(true);
-      expect(pitCatchFence.material.alphaTest).toBeGreaterThan(0.2);
+      // The wire covers a worked-out share of every pixel (trackside-steel.js): blended in, not cut out of a sheet
+      expect(pitCatchFence.material.customProgramCacheKey()).toContain("TracksideFence");
+      expect(pitCatchFence.material.transparent).toBe(true);
+      expect(pitCatchFence.material.depthWrite).toBe(false);
+      expect(pitCatchFence.material.alphaTest).toBeGreaterThan(0);
       expect(pitCatchFence.geometry.attributes.position.count).toBeGreaterThan(24);
 
       expect(pitBuilding.getObjectByName("Pit lane drainage grate")?.isMesh).toBe(true);
@@ -706,7 +710,7 @@ describe("Race-day spectators, trackside venues & driveable iRacing pit lane", (
 
       const exitGantry = amb.getObjectByName("Pit exit gantry");
       expect(exitGantry.getObjectByName("Pit exit gantry lattice truss")?.isMesh).toBe(true);
-      const exitLights = exitGantry.getObjectByName("Pit exit FIA traffic lights");
+      const exitLights = exitGantry.getObjectByName("Pit exit traffic lights");
       expect(exitLights).toBeTruthy();
       expect(exitLights.children.length).toBeGreaterThanOrEqual(4);
 
@@ -762,7 +766,7 @@ describe("Race-day spectators, trackside venues & driveable iRacing pit lane", (
       expect(jumboScreen).toBeTruthy();
       expect(jumbotron.getObjectByName("Jumbotron rear modular cabinets")).toBeTruthy();
       expect(jumbotron.getObjectByName("Jumbotron aviation beacons")).toBeTruthy();
-      expect(amb.getObjectByName("FIA Medical & Safety Car bay")).toBeTruthy();
+      expect(amb.getObjectByName("Medical & Safety Car bay")).toBeTruthy();
 
       // Outdoor SMD LED shader (Jumbotron & Timing Tower) compiles cleanly with strict smoothstep(a < b)
       expect(jumboScreen.material.customProgramCacheKey?.()).toBe("ApexOutdoorSmdLed2026_v1_jumbotron");

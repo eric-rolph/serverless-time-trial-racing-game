@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { PerspectiveCamera, Vector3 } from "../public/vendor/three.module.js";
-import { buildCar, buildWheel } from "../public/js/car.js";
+import { buildCar, buildWheel, setStaticWheelLoad } from "../public/js/car.js";
 
 const part = (obj, name) => obj.getObjectByName("AR-01 / " + name);
 const staticLoad = 1350 * 9.81 / 4;
@@ -30,6 +30,25 @@ describe("AR-01 contact patches", () => {
     expect(adjacent.array).toEqual(initial);
     update(wheel, 0, 0, 0);
     expect(tread.array).toEqual(initial);
+  });
+
+  it("follows the weight of the car it is told about", () => {
+    const wheel = buildWheel(), tread = part(wheel, "carcass").geometry.attributes.position, point = new Vector3();
+    const floor = () => {
+      wheel.rotation.set(0, 0, 0);
+      wheel.userData.flex(0, 1, 0, 0, 23, 0, .04627);
+      let low = Infinity;
+      for (let k = 0; k < tread.count; k++) low = Math.min(low, point.fromBufferAttribute(tread, k).applyQuaternion(wheel.quaternion).y);
+      return low + .33;
+    };
+    expect(floor()).toBeCloseTo(staticLoad / 200000, 3);
+    try {
+      setStaticWheelLoad(800 * 9.81 / 4);
+      expect(floor()).toBeCloseTo(800 * 9.81 / 4 / 200000, 3);
+    } finally {
+      setStaticWheelLoad(staticLoad);
+    }
+    expect(floor()).toBeCloseTo(staticLoad / 200000, 3);
   });
 
   it("mirrors static camber in the steered upright independently of wheel spin", () => {

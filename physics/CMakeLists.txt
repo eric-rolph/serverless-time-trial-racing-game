@@ -24,6 +24,7 @@ endif()
 add_library(sim STATIC
     src/sim.c
     src/road.c
+    src/drs.c
     src/vehicle.c
     src/crash.c
     src/wasm_api.c
@@ -86,6 +87,13 @@ add_executable(test_crash tests/test_crash.c tests/make_test_track.c)
 target_link_libraries(test_crash PRIVATE sim)
 set_target_properties(test_crash PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES)
 add_test(NAME crash COMMAND test_crash)
+
+# test_balance: spins, brakes, tyre wear, wing and battery, track limits and 200
+# random hits on a wide flat oval (docs/DYNAMICS.md).
+add_executable(test_balance tests/test_balance.c)
+target_link_libraries(test_balance PRIVATE sim)
+set_target_properties(test_balance PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES)
+add_test(NAME balance COMMAND test_balance)
 
 # test_track_v2 covers the TRK1 v2 format (static props, CONTRACTS §8), the
 # off-corridor grass fallback (docs/ROAD-SURFACE.md §6) and the off-corridor

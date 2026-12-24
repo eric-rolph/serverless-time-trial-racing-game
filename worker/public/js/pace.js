@@ -1,6 +1,8 @@
 // Personal and leaderboard references share the same 400 Hz input format.
 // Replay in a separate WASM instance, never in the player's live simulation.
-import { ReplayTape } from "./replay.js";
+import { lapStore, packLog } from "./lap-store.js";
+import { GhostPath, ReplayTape } from "./replay.js";
+import { traceInWorker } from "./replay-job.js";
 import { DistanceTrace } from "./trace.js";
 import { Sim, STATUS, TICK_RATE } from "./sim.js";
 import { buildWorldColliders } from "./world-colliders.js";
@@ -8,24 +10,9 @@ import { buildWorldColliders } from "./world-colliders.js";
 export const WEEKLY_TICKS = 180 * TICK_RATE;
 export const PRACTICE_TICKS = 300 * TICK_RATE;
 const RECORD_BYTES = 8;
-
-function encode(bytes) {
-  let raw = "";
-  for (let i = 0; i < bytes.length; i += 32768) {
-    raw += String.fromCharCode(...bytes.subarray(i, i + 32768));
-  }
-  return btoa(raw);
-}
-
-function decode(s, limit) {
-  if (typeof s !== "string" || s.length > 4 * Math.ceil((32 + RECORD_BYTES * limit) / 3)) {
-    throw new Error("Invalid stored lap");
-  }
-  const bin = atob(s);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return bytes;
-}
+const FLAG_MASK = 0x1f; // the buttons the kernel knows, worker/src/protocol.ts
+const TRACK_LIMITS = 0x10;
+const TRACE_VERSION = 1; // raise it when what a trace holds changes
 
 async function trace(track, wet, ticks, lapTicks, limit, finalHash, review, worldColliders = null) {
   if (!Number.isInteger(lapTicks) || lapTicks < 1 || lapTicks > limit ||
@@ -35,26 +22,30 @@ async function trace(track, wet, ticks, lapTicks, limit, finalHash, review, worl
   sim.loadTrack(track, wet);
   const colliders = Array.isArray(worldColliders) ? worldColliders : buildWorldColliders(track);
   if (colliders.length) sim.registerColliders?.(colliders);
-  const tape = review ? new ReplayTape(lapTicks, ticks) : null;
+  const tape = review && review.tape !== false ? new ReplayTape(lapTicks, ticks) : null;
   tape?.capture(sim, 0, 0);
-  const progress = new Float32Array(lapTicks);
+  const progress = new Float32Array(lapTicks), path = GhostPath.room(lapTicks);
+  let limits = false;
+  GhostPath.write(path, 0, sim.state());
   const graph = new DistanceTrace();
   let furthest = 0;
   let sliceStart = performance.now();
   for (let i = 0; i < lapTicks; i++) {
     const o = RECORD_BYTES * i;
     const flags = ticks.getUint16(o + 6, true);
-    if (flags & ~7) throw new Error("Invalid replay controls");
+    if (flags & ~FLAG_MASK) throw new Error("Invalid replay controls");
     const status = sim.step(ticks.getInt16(o, true), ticks.getUint16(o + 2, true),
       ticks.getUint16(o + 4, true), flags);
     if (status & (STATUS.ERROR | STATUS.LAP_INVALID)) throw new Error("Invalid replay lap");
     const finished = Boolean(status & STATUS.LAP_COMPLETE);
+    if (status & TRACK_LIMITS) limits = true;
     if (finished !== (i === lapTicks - 1)) throw new Error("Replay finish does not match lap time");
 
     // The kernel wraps to zero on the finish tick. Keep first passage at each
     // distance, including when the reference spins and retraces some tarmac.
     const state = sim.state();
     tape?.capture(sim, i+1, status);
+    GhostPath.write(path, i + 1, state);
     graph.record(
       state,
       ticks.getUint16(o + 4, true) / 65535,
@@ -73,43 +64,20 @@ async function trace(track, wet, ticks, lapTicks, limit, finalHash, review, worl
   if (sim.lapTimeTicks() !== lapTicks || (finalHash !== undefined && sim.stateHash() !== finalHash)) {
     throw new Error("Replay does not match the current simulation");
   }
-  return { lapTicks, ticks, progress, graph, finalHash, tape, wet };
+  return { lapTicks, ticks, progress, graph, finalHash: finalHash ?? sim.stateHash(), tape, wet, path, limits };
 }
 
-// A lap's key: the track's hash, then the build that can still drive the lap, then perhaps "-wet"
-const LAPS = "sttr-best-";
-const circuitOf = (key) => key.slice(LAPS.length).split("-", 1)[0];
-const buildOf = (key) => key.slice(key.indexOf("-", LAPS.length)).replace(/-wet$/, "");
-
-/**
- * A lap takes about half a megabyte and circuits change every few days. When storage is full, other laps make room:
- * those no build can drive any more, then those of other circuits, and only then this circuit's lap on the other
- * surface. When even that is not enough, they all stay.
- */
-function store(key, text) {
-  const gone = [];
-  for (;;) {
-    try {
-      localStorage.setItem(key, text);
-      return;
-    } catch (full) {
-      const others = [];
-      for (let i = 0; i < localStorage.length; i++) {
-        const k = localStorage.key(i);
-        if (k.startsWith(LAPS) && k !== key) others.push(k);
-      }
-      if (!others.length) {
-        for (const [k, v] of gone) try { localStorage.setItem(k, v); } catch { /* it was there a moment ago */ }
-        throw full;
-      }
-      const old = others.find((k) => buildOf(k) !== buildOf(key)) ?? others.find((k) => circuitOf(k) !== circuitOf(key)) ?? others[0];
-      for (const k of [old, old.replace(LAPS, "sttr-sectors-")]) {
-        const v = localStorage.getItem(k);
-        if (v !== null) gone.push([k, v]);
-        localStorage.removeItem(k);
-      }
-    }
+/** The derived part of a lap as it is stored: everything but the inputs. */
+function packTrace({ progress, graph, path, finalHash, limits }) {
+  return { v: TRACE_VERSION, progress, graph: { ...graph }, path, finalHash, limits };
+}
+function unpackTrace(stored, ticks, lapTicks, finalHash, wet) {
+  if (stored?.v !== TRACE_VERSION || stored.finalHash !== finalHash || stored.progress?.length !== lapTicks) return null;
+  const graph = new DistanceTrace();
+  for (const key of Object.keys(graph)) {
+    if (graph[key]?.length !== stored.graph?.[key]?.length) return null;
   }
+  return { lapTicks, ticks, progress: stored.progress, graph: Object.assign(graph, stored.graph), finalHash, tape: null, wet, path: stored.path, limits: stored.limits };
 }
 
 export class PaceBook {
@@ -119,8 +87,9 @@ export class PaceBook {
     this.key = key;
     this.track = new Uint8Array(trackBuffer);
     this._colliders = null;
-    this._stored = null; // what was in storage when this page last looked
     this.best = null;
+    /** Called once, with a sentence for the player, when the browser has no room to keep a lap. */
+    this.onStoreFailure = null;
   }
 
   _worldColliders() {
@@ -132,27 +101,34 @@ export class PaceBook {
     return this.best ? Math.round(this.best.lapTicks * 1000 / TICK_RATE) : null;
   }
 
+  /** The stored lap of this circuit. With what was worked out last time it needs no driving at all. */
   async restore(trackHash) {
     try {
-      this._stored = localStorage.getItem(this.key);
-      const stored = JSON.parse(this._stored);
-      if (!stored) return;
-      // Older clients stored raw input records and a redundant progress array.
-      // Rebuild that curve from the controls, ignoring the cached approximation.
-      const ghost = stored.logB64 !== undefined
-        ? await this.replay(decode(stored.logB64, this.limit), trackHash)
-        : await trace(
-            this.track,
-            this.wet,
-            new DataView(decode(stored.ticksB64, this.limit).buffer),
-            stored.lapTicks,
-            this.limit,
-            undefined,
-            undefined,
-            this._worldColliders(),
-          );
-      if (!this.best || ghost.lapTicks < this.best.lapTicks) this.best = ghost;
+      const stored = await lapStore.get(this.key);
+      if (stored) {
+        const lap = readLog(stored.log, trackHash, stored.unchecked);
+        const ghost = unpackTrace(stored.trace, lap.ticks, lap.lapTicks, lap.finalHash, this.wet) ?? await this._trace(stored.log, trackHash, stored);
+        if (!this.best || ghost.lapTicks < this.best.lapTicks) this.best = ghost;
+      }
     } catch { /* Storage unavailable, corrupt, or recorded with incompatible physics. */ }
+    void lapStore.migrate();
+  }
+
+  /** Drive a lap again, in a worker where there is one, and remember what came out. */
+  async _trace(log, trackHash, stored = null) {
+    const unchecked = Boolean(stored?.unchecked);
+    const done = await traceInWorker({ trackBuffer: this.track, practice: this.limit === PRACTICE_TICKS, wet: this.wet, log, unchecked });
+    const ghost = done?.reference ?? await this.replay(log, trackHash, undefined, unchecked);
+    ghost.pack = done?.pack;
+    if (stored && !unchecked) void lapStore.addTrace(this.key, ghost.lapTicks, packTrace(ghost)).catch(() => {});
+    return ghost;
+  }
+
+  /** Somebody else's lap as a ghost to race against. Nothing is stored. */
+  async ghostOf(log, trackHash) {
+    const bytes = log instanceof Uint8Array ? log : new Uint8Array(log), ghost = await this._trace(bytes, trackHash);
+    delete ghost.pack;
+    return ghost;
   }
 
   /** Parse LAPLOG v1 from fetchReplay (ArrayBuffer) or buildLapLog (Uint8Array). */
@@ -169,54 +145,55 @@ export class PaceBook {
     );
   }
 
-  async replay(log, trackHash, review) {
-    const bytes = log instanceof Uint8Array ? log : new Uint8Array(log);
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    if (view.byteLength < 32 || view.getUint32(0, true) !== 0x474c5453 ||
-        view.getUint16(4, true) !== 1 || view.getUint16(6, true) !== TICK_RATE) {
-      throw new Error("Unsupported replay format");
-    }
-    if (view.getBigUint64(8, true) !== trackHash) throw new Error("Replay is from a different circuit");
-    const n = view.getUint32(16, true);
-    const size = n * RECORD_BYTES;
-    if (view.byteLength !== 32 + size || view.getUint32(28 + size, true) !== n) {
-      throw new Error("Expected one complete standing-start lap");
-    }
-    const ticks = new DataView(bytes.buffer, bytes.byteOffset + 20, size);
-    return trace(
-      this.track,
-      this.wet,
-      ticks,
-      n,
-      this.limit,
-      view.getBigUint64(20 + size, true),
-      review,
-      this._worldColliders(),
-    );
-  }
-
-  /** The game may be open in a second tab, which has stored a lap of its own. */
-  _changedElsewhere() {
-    try { return localStorage.getItem(this.key) !== this._stored; } catch { return false; }
+  async replay(log, trackHash, review, unchecked = false) {
+    const { ticks, lapTicks, finalHash } = readLog(log, trackHash, unchecked);
+    return trace(this.track, this.wet, ticks, lapTicks, this.limit, finalHash, review, this._worldColliders());
   }
 
   /** Keep the fastest valid reference in memory even when storage is full. */
-  async save(log, trackHash) {
+  async save(log, trackHash, facts = {}) {
+    const bytes = log instanceof Uint8Array ? log : new Uint8Array(log);
+    let ghost;
+    try { ghost = await this._trace(bytes, trackHash); }
+    catch { return false; } // it cannot be driven again, so it is no reference, and the lap before it stays
+    if (ghost.limits || this.best && this.best.lapTicks <= ghost.lapTicks) return false;
     try {
-      const ghost = await this.replay(log, trackHash);
-      if (this._changedElsewhere()) await this.restore(trackHash);
-      if (this.best && this.best.lapTicks <= ghost.lapTicks) return false;
+      const before = this.best, pack = ghost.pack ?? await packLog(bytes);
+      delete ghost.pack;
       this.best = ghost;
-      const logB64 = encode(log instanceof Uint8Array ? log : new Uint8Array(log));
-      const text = JSON.stringify({ lapTicks: ghost.lapTicks, logB64 });
-      store(this.key, text);
-      this._stored = text;
-      return true;
+      const done = await lapStore.put(this.key, { lapTicks: ghost.lapTicks, pack, trace: packTrace(ghost) }, facts);
+      if (done === "saved") return true;
+      // A second tab has stored a faster lap since this page looked
+      this.best = before;
+      await this.restore(trackHash);
+      return false;
     } catch {
       // Saving a local ghost must never abort submission to the referee.
+      this.onStoreFailure?.("This browser has no room to keep your best lap. It counts for this visit only.");
+      this.onStoreFailure = null;
       return false;
     }
   }
+}
+
+/** Parse LAPLOG v1: one complete lap from a standing start on this circuit. */
+function readLog(log, trackHash, unchecked = false) {
+  const bytes = log instanceof Uint8Array ? log : new Uint8Array(log);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (view.byteLength < 32 || view.getUint32(0, true) !== 0x474c5453 ||
+      view.getUint16(4, true) !== 1 || view.getUint16(6, true) !== TICK_RATE) {
+    throw new Error("Unsupported replay format");
+  }
+  if (!unchecked && view.getBigUint64(8, true) !== trackHash) throw new Error("Replay is from a different circuit");
+  const lapTicks = view.getUint32(16, true), size = lapTicks * RECORD_BYTES;
+  if (view.byteLength !== 32 + size || view.getUint32(28 + size, true) !== lapTicks) {
+    throw new Error("Expected one complete standing-start lap");
+  }
+  return {
+    lapTicks,
+    ticks: new DataView(bytes.buffer, bytes.byteOffset + 20, size),
+    finalHash: unchecked ? undefined : view.getBigUint64(20 + size, true),
+  };
 }
 
 // Binary search also works when the *driver* reverses, unlike a forward-only

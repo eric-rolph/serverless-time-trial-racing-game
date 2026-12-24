@@ -2,6 +2,7 @@
 // and WebSocket submission per CONTRACTS §§3-5.
 import * as ed from "../vendor/ed25519.js";
 import { fnv1a64 } from "./track.js";
+import { unpackLog } from "./lap-store.js";
 
 const KEY_STORAGE = "sttr-ed25519-seed";
 const HEX64_RE = /^[0-9a-f]{64}$/i;
@@ -19,11 +20,94 @@ async function identity() {
   } else {
     fallbackSeedHex = hex;
   }
-  const priv = new Uint8Array(32);
-  for (let i = 0; i < 32; i++) priv[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  const priv = seedBytes(hex);
   const pub = await ed.getPublicKeyAsync(priv);
   return { priv, pub };
 }
+
+// ---------------------------------------------------------------- the driver's key as a file or a code
+const OLD_KEYS = "sttr-ed25519-seed-old", CODE_TAG = "APEX1";
+const DIGITS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"; // no I, L, O or U: they get misread
+const CODE_BYTES = 35; // the key and three bytes that catch typing errors
+
+const seedBytes = (hex) => Uint8Array.from({ length: 32 }, (_, i) => parseInt(hex.slice(i * 2, i * 2 + 2), 16));
+async function withCheck(seed) {
+  const sum = new Uint8Array(await crypto.subtle.digest("SHA-256", seed)), out = new Uint8Array(CODE_BYTES);
+  out.set(seed);
+  out.set(sum.subarray(0, 3), 32);
+  return out;
+}
+
+async function seedFromText(text) {
+  let code = String(text).trim();
+  if (code.startsWith("{")) {
+    try { code = String(JSON.parse(code).key); } catch { throw new Error("This file is not a driver key."); }
+  }
+  code = code.toUpperCase().replace(/[^0-9A-Z]/g, "").replace(/O/g, "0").replace(/[IL]/g, "1");
+  if (!code.startsWith(CODE_TAG)) throw new Error(`This is not a driver key. A key starts with ${CODE_TAG}.`);
+  code = code.slice(CODE_TAG.length);
+  const bytes = new Uint8Array(CODE_BYTES);
+  let bits = 0, value = 0, at = 0;
+  for (const c of code) {
+    const d = DIGITS.indexOf(c);
+    if (d < 0 || at >= CODE_BYTES) throw new Error("This key has a typing error. Check it and try again.");
+    value = value << 5 | d; bits += 5;
+    if (bits >= 8) { bits -= 8; bytes[at++] = value >> bits; value &= (1 << bits) - 1; }
+  }
+  const seed = bytes.slice(0, 32);
+  if (at !== CODE_BYTES || (await withCheck(seed)).some((b, i) => b !== bytes[i])) {
+    throw new Error("This key has a typing error. Check it and try again.");
+  }
+  return [...seed].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function oldKeys() {
+  try { return JSON.parse(localStorage.getItem(OLD_KEYS)) ?? []; } catch { return []; }
+}
+
+/** Move a driver to another computer. The key never leaves this page except into the player's own hands. */
+export const driverKey = {
+  warning: "Whoever has this key is you: they can post laps under your name. Keep it to yourself.",
+
+  /** {code, publicKey, fileName, file}: a code to type or paste, and the same as a small file. */
+  async export() {
+    const { priv, pub } = await identity(), bytes = await withCheck(priv);
+    let text = "", bits = 0, value = 0;
+    for (const b of bytes) {
+      value = value << 8 | b; bits += 8;
+      while (bits >= 5) { bits -= 5; text += DIGITS[value >> bits]; value &= (1 << bits) - 1; }
+    }
+    const code = `${CODE_TAG}-${text.match(/.{1,4}/g).join("-")}`;
+    const publicKey = [...pub].map((b) => b.toString(16).padStart(2, "0")).join("");
+    const file = JSON.stringify({ game: "APEX", key: code, note: this.warning }, null, 2);
+    return { code, publicKey, fileName: `apex-driver-${publicKey.slice(0, 6)}.json`, file };
+  },
+
+  /** Become the driver of a code or of a file's text. The key used until now is kept. Reload the page afterwards. */
+  async import(text) {
+    const hex = await seedFromText(text);
+    let now = null;
+    try { now = localStorage.getItem(KEY_STORAGE); } catch { /* blocked: the next line says so */ }
+    try {
+      if (now && now !== hex) localStorage.setItem(OLD_KEYS, JSON.stringify([now, ...oldKeys().filter((k) => k !== now)].slice(0, 5)));
+      localStorage.setItem(KEY_STORAGE, hex);
+    } catch { throw new Error("This browser does not let the game store anything, so the key cannot be kept."); }
+    fallbackSeedHex = hex;
+    return { publicKey: await myPubkeyHex(), changed: now !== hex };
+  },
+
+  /** Can the last import be taken back? */
+  get hasPrevious() { return oldKeys().length > 0; },
+  async usePrevious() {
+    const [last] = oldKeys();
+    if (!last || !HEX64_RE.test(last)) throw new Error("No earlier key is kept here.");
+    const now = localStorage.getItem(KEY_STORAGE);
+    localStorage.setItem(OLD_KEYS, JSON.stringify([now, ...oldKeys().filter((k) => k !== last && k !== now)].filter(Boolean)));
+    localStorage.setItem(KEY_STORAGE, last);
+    fallbackSeedHex = last;
+    return { publicKey: await myPubkeyHex() };
+  },
+};
 
 // Store the quantized command as its exact eight wire bytes, not one JS
 // object per tick. A completed log owns a copy so a restart can reuse storage.
@@ -39,10 +123,15 @@ export class LapInputs {
     this.view = new DataView(new ArrayBuffer(limit*8));
     this.length = 0;
   }
-  /** A race runs on past the limit of a counted lap: it goes on counting, but its inputs are never sent anywhere. */
+  /**
+   * False when there is no room left. A race runs on past the limit of a counted lap: the ticks go on being counted, but
+   * their inputs are not kept, and they are never sent anywhere.
+   */
   push(command) {
-    if ((this.length+1)*8 <= this.view.byteLength) writeCommand(this.view,this.length*8,command);
+    const fits = (this.length+1)*8 <= this.view.byteLength;
+    if (fits) writeCommand(this.view,this.length*8,command);
     ++this.length;
+    return fits;
   }
   clear() { this.length = 0; }
   get bytes() { return new Uint8Array(this.view.buffer,0,Math.min(this.length*8,this.view.byteLength)); }
@@ -214,7 +303,16 @@ export class SessionManager {
   }
 }
 
-export async function submitLap(log, name, onStage, proof = null, opts = null) {
+/** Which circuit a log was driven on, as the referee writes it. */
+export function trackOfLog(log) {
+  return new DataView(log.buffer, log.byteOffset, log.byteLength).getBigUint64(8, true).toString(16).padStart(16, "0");
+}
+
+/**
+ * Everything the referee needs besides the log itself. Signed once and kept: a lap that has to be sent again goes out
+ * with the same signature and the same session, so the referee recognises it.
+ */
+export async function signLap(log, name, proof = null, opts = null) {
   const { priv, pub } = await identity();
   const sig = await signTagged(priv, "sttr-lap-v1", log);
   const claimMode = opts?.claimMode === "deferred" ? "deferred" : "immediate";
@@ -234,8 +332,7 @@ export async function submitLap(log, name, onStage, proof = null, opts = null) {
   // Cryptographically sign header envelope (v2) binding name, claimMode, sessionId, behaviorSha256 & logSha256
   if (log.byteLength >= 16 && typeof crypto?.subtle?.digest === "function") {
     try {
-      const dv = new DataView(log.buffer, log.byteOffset, log.byteLength);
-      const trackHashHex = dv.getBigUint64(8, true).toString(16).padStart(16, "0");
+      const trackHashHex = trackOfLog(log);
       const logSha256 = await sha256Hex(log);
       const behaviorSha256 = behaviorJson ? await sha256Hex(behaviorJson) : "";
       const sessionId = typeof proof?.sessionId === "string"
@@ -248,7 +345,11 @@ export async function submitLap(log, name, onStage, proof = null, opts = null) {
       header.submitSig = b64(envSig);
     } catch {}
   }
+  return header;
+}
 
+/** One attempt. Resolves with the referee's answer, rejects when the connection did not hold until then. */
+export function postLap(header, log, onStage) {
   const payloadBuf = log.byteOffset === 0 && log.byteLength === log.buffer.byteLength
     ? log.buffer
     : log.slice().buffer;
@@ -287,9 +388,33 @@ export async function submitLap(log, name, onStage, proof = null, opts = null) {
     };
     ws.onerror = () => fail(new Error("websocket error"));
     ws.onclose = (e) => {
-      fail(new Error("connection closed (" + e.code + ") before result — your lap is kept locally as your PB ghost; it was not accepted to the leaderboard"));
+      fail(new Error(`the connection closed before the referee answered (${e.code})`));
     };
   });
+}
+
+/** Sign and send once. A lap that must not get lost goes through outbox.js. */
+export async function submitLap(log, name, onStage, proof = null, opts = null) {
+  return postLap(await signLap(log, name, proof, opts), log, onStage);
+}
+
+/**
+ * Does this run count for the standings? Null when it does, otherwise the reason in words. Asked at the start of a lap,
+ * where no session is opened for one that does not count, and again before anything is sent.
+ */
+export function whyUnranked(run = {}) {
+  if (run.localTools) return "Practice on this computer. Not ranked.";
+  if (run.archive) return "A past circuit. Not ranked.";
+  if (run.wet) return "Wet practice. Not ranked.";
+  if (run.corner) return "Corner practice. Not ranked.";
+  if (run.guide) return "Guide lap. Not ranked.";
+  if (run.free) return "Free running. Not ranked.";
+  if (run.race) return "Race lap. Not ranked.";
+  if (run.circuitChanged) return "The circuit has changed. Reload the page to drive the new one.";
+  if (run.limits) return "You left the track too often or for too long, so this lap does not count.";
+  if (run.rescue) return "You touched a rescue vehicle, so this lap does not count.";
+  if (run.tainted) return "Test controls were used. Not ranked.";
+  return null;
 }
 
 /** Cryptographically claim a server-verified unclaimed hot lap under a driver name (POST /api/claim-name). */
@@ -335,24 +460,28 @@ export async function myPubkeyHex() {
   return [...pub].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-export async function fetchLeaderboardPayload({ fresh = false } = {}) {
-  const r = fresh
-    ? await fetch(`/api/leaderboard?_=${Date.now()}`, { cache: "no-store" })
-    : await fetch("/api/leaderboard");
+/** The standings of one circuit: pass the one that is loaded, or the board may belong to the next one already. */
+export async function fetchLeaderboardPayload({ fresh = false, track = "" } = {}) {
+  const query = new URLSearchParams();
+  if (track) query.set("track", track);
+  if (fresh) query.set("_", String(Date.now()));
+  const url = `/api/leaderboard${query.size ? `?${query}` : ""}`;
+  const r = fresh ? await fetch(url, { cache: "no-store" }) : await fetch(url);
   if (!r.ok) throw new Error(`leaderboard: ${r.status}`);
   return r.json();
 }
 
-export async function fetchLeaderboard({ fresh = false } = {}) {
-  return (await fetchLeaderboardPayload({ fresh })).entries;
+export async function fetchLeaderboard(options = {}) {
+  return (await fetchLeaderboardPayload(options)).entries;
 }
 
-/** Download a leaderboard lap's validated input log (LAPLOG bytes). */
-export async function fetchReplay(player16) {
-  const r = await fetch(`/api/replay?player=${player16}`);
+/** Download a leaderboard lap's validated input log (LAPLOG bytes). With its time `ms` from the board it is asked for only once. */
+export async function fetchReplay(player16, track = "", ms = 0) {
+  const r = await fetch(`/api/replay?player=${player16}${track ? `&track=${track}` : ""}${ms ? `&ms=${ms}` : ""}&pack=1`);
   if (r.status === 404) throw new Error("no replay stored for this lap");
   if (!r.ok) throw new Error(`replay: ${r.status}`);
-  return r.arrayBuffer();
+  const bytes = new Uint8Array(await r.arrayBuffer());
+  return (bytes[0] < 2 ? await unpackLog(bytes) : bytes).buffer; // a plain lap begins with its name, "STLG"
 }
 
 export const fmtMs = (ms) => {

@@ -1,54 +1,54 @@
-# Racing simulator must-haves
+# What the game has
 
-Status: ✅ shipped · 🚧 this iteration · ▢ backlog. Web-first: everything must
-work in the browser client unless marked native-only.
+Everything here works in the browser unless it says otherwise.
 
-## Input
+## Driving
 
-| # | feature | status |
-|---|---------|--------|
-| 1 | Keyboard (slewed steering, drivable) | ✅ |
-| 2 | Wheel + pedals via Gamepad API, per-channel calibration wizard | ✅ |
-| 3 | Controller zero-config (standard gamepad mapping: stick + analog triggers) | ✅ |
-| 4 | Wheel torque FFB in the browser — WebHID, Fanatec protocol (experimental) | ✅ shipped, awaiting hardware test |
-| 5 | FFB in native client (DirectInput constant force, ffb.toml) | ✅ awaiting rig test |
-| 6 | Steering sensitivity / rotation-range setting + invert | ✅ |
-| 6b | Physically-based tire model: discretized brush patch, emergent pneumatic trail (SAT/FFB), 2-node thermal + track conduction + lockup flash-heat, combined-slip budget (docs/TIRE-MODEL.md) | ✅ |
-| 6c | Analytic C1 road surface for tires — decoupled from the low-poly visual/collision mesh: CR-interpolated frames, crown, smooth kerb profile, banking-continuous camber; 1600 Hz tire substepping (docs/ROAD-SURFACE.md) | ✅ |
-| 6d | Tire temps on HUD (sim_tire_temp, ABI 1.2) | ✅ |
-| 6e | Physics wave 3: unsprung mass (quarter-car), kinematic camber/toe curves + camber thrust, inertia tensor from mass layout (docs/SUSPENSION.md) | ✅ |
+| Feature | State |
+| --- | --- |
+| Keyboard, gamepad, touch and tilt without any setup | Done |
+| Two keys and two buttons of your choice for every action | Done |
+| Easy, Normal and Pro, separately for each kind of controller | Done |
+| Wheel and pedals with calibration | Done |
+| Force feedback in the browser (WebHID) | Done, needs more tests on real wheels |
+| Force feedback in the native client (DirectInput) | Done, needs more tests on real wheels |
+| Physics at 400 Hz that give the same result everywhere | Done, see [ARCHITECTURE](ARCHITECTURE.md) |
+| Tires with a brush contact patch, heat, wear and three compounds | Done, see [TIRE-MODEL](TIRE-MODEL.md) |
+| Smooth road surface with crown, kerbs and camber | Done, see [ROAD-SURFACE](ROAD-SURFACE.md) |
+| Movable rear wing and battery inside the physics | Done |
+| Damage that changes how the car drives | Done, see [SOFTBODY](SOFTBODY.md) |
+| Own setup of the car (wing, gears, brake balance) | Open, needs a new lap file |
 
-## Driving & timing core
+## Laps
 
-| # | feature | status |
-|---|---------|--------|
-| 7 | Deterministic 400 Hz physics, replay-validated laps | ✅ |
-| 8 | Lap timer, checkpoint validation, corner-cut detection | ✅ |
-| 9 | Standing start with 3-2-1 countdown | ✅ |
-| 10 | Ghost car of your personal best (local, per track) | ✅ |
-| 11 | Live delta-to-best readout | ✅ |
-| 12 | Sector times (from checkpoints) with best comparison | ✅ |
-| 13 | Off-track + rollover auto-respawn | ✅ |
-| 14 | Setup/tuning options (tire pressure, wing, gearing) | ▢ (needs setup hash in LAPLOG to stay fair) |
+| Feature | State |
+| --- | --- |
+| Timing with sectors, and a warning before a lap is lost | Done |
+| Ghosts: own best, any lap on the standings, three house laps | Done |
+| Medals with fixed times, and a next goal | Done |
+| Racing line, braking zones and turn signs | Done |
+| Guide lap and practice of single turns | Done |
+| Advice after a lap, with the place where the time went | Done |
+| Replay with what broke along the road, and a photo mode | Done |
+| Driver page with medals, best times and a copy of the key | Done |
+| Finished circuits, unranked | Done |
 
-## Presentation
+## Racing
 
-| # | feature | status |
-|---|---------|--------|
-| 15 | 3D track + car rendering, chase camera, minimap | ✅ |
-| 16 | Camera toggle (chase / hood) | ✅ |
-| 17 | Engine + tire audio (WebAudio synth) | ✅ |
-| 18 | Aspect-native rendering (21:9/32:9) | ✅ (native + web) |
-| 19 | Proper car model / track-side objects | ▢ |
-| 19b | Track banking + rumble kerbs (physical geometry + striped visuals) | ✅ |
-| 20 | Replay viewer (any leaderboard lap as ghost — logs are public by design) | ✅ |
+| Feature | State |
+| --- | --- |
+| Up to seven rivals, following your pace or at a fixed level | Done |
+| Pit stops, virtual safety car, stewards | Done |
+| Season of six circuits | Done, on the player's device |
+| Rescue crews, and drivers who can be hurt | Done |
+| Races between players | Open |
 
-## Competition & infrastructure
+## Referee and site
 
-| # | feature | status |
-|---|---------|--------|
-| 21 | Global leaderboard (KV), weekly track rotation | ✅ |
-| 22 | Edge anti-cheat: signature + telemetry heuristics + wasm replay | ✅ |
-| 23 | Cost middle-ground: `VALIDATE_MODE=queue` — free-plan Worker defers replay to a GitHub Actions sweeper (results in ≤30 min) | ✅ |
-| 24 | Personal best persistence (local) | ✅ |
-| 25 | Named seasons / multiple concurrent tracks | ▢ |
+| Feature | State |
+| --- | --- |
+| Every ranked lap driven again by the server | Done |
+| New circuit every three days | Done |
+| Laps that wait on the device when the connection breaks | Done |
+| Checks in a scheduled job for the free plan | Done |
+| Play without a connection | Open |

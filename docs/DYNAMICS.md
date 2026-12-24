@@ -1,39 +1,77 @@
 # AR-01 dynamics and steering tests
 
-The AR-01 has a 1,350 kg mass layout, rear drive and the existing six-speed gearbox. The baseline for the measurements below is `f5e5c22`. The revised bundled WebAssembly SHA-256 is `eee6d1fff5eff2c3e3a0e9801bfa618ef68ef0289e970b8cfe4ddd18f294cf12`. Records are scoped to the physics build. A recorded input sequence for another build can take a different path.
+The AR-01 weighs 800 kg with its driver, has rear drive, six gears, a 2 MJ battery and a rear wing that opens on the straights. Until December 2026 it weighed 1,350 kg. The tables below compare the two builds. The current kernel's SHA-256 is written into `worker/public/js/car-data.js`, together with speed tables for acceleration, braking, cornering and steering that `tools/car_table.mjs` measures in it. Records are scoped to the physics build. A recorded input sequence for another build takes a different path.
+
+## What the car does
+
+| Test on a flat road, dry, warm tires | Before | Now |
+| --- | ---: | ---: |
+| 0 to 100 km/h | 4.7 s | 3.0 s |
+| 0 to 200 km/h | 16.0 s | 6.5 s |
+| Top speed | 274 km/h | 289 km/h |
+| Stop from 200 km/h with a careful foot / a flat foot | 127 / 120 m | 84 / 86 m |
+| Stop from 100 km/h with a careful foot / a flat foot | 43 / 38 m | 27 / 30 m |
+| Highest cornering at 60 / 110 / 180 / 250 km/h | 1.1 / 1.2 / 1.4 / 1.7 g | 1.4 / 1.7 / 2.4 / 3.5 g |
+| Time to 90% of the cornering force after a step at 120 km/h | 475 ms | 212 ms |
+| Steady-steering runs at 70, 110, 160, 200 and 240 km/h that end in a spin | 12 of 14 | 0 of 14 |
+| Slide after a lift, 25% brake or 60% brake at 1.08 g | spins | under 3 degrees |
+
+`physics/tests/test_balance.c` holds the car to these limits: no spin, brakes, tire wear, wing, battery, track limits and 200 random hits at up to 300 km/h.
+
+### Brakes
+
+The front wheels lock from about 85% pedal at 100 km/h and never above 200 km/h, where downforce holds them. From 100 km/h on a flat road a careful foot stops the car in 27.0 m and a steady 80% pedal in 27.3 m. A flat foot locks the front wheels and needs 29.9 m, 10% more. The rear valve passes a fifth of the pressure above 80%, so the front always locks first and the car stays straight.
+
+### Tires
+
+A set starts at 70 °C and settles between 85 and 120 °C on a quick lap. Grip is full from 82 to 95 °C. At the end of a quick lap the rear tires, the hottest, still have 97% of it. A gentle lap leaves the front tires at 60 °C with 98%. In ranked laps tires do not wear. A session can switch wear on with `sim_set_wear` and choose a compound with `sim_set_compound`.
+
+| Compound | Grip when new | Life |
+| --- | ---: | ---: |
+| Soft | +1.4% | 0.70 |
+| Medium | 1 | 1 |
+| Hard | −0.9% | 1.55 |
+
+A medium set loses about 6% of its grip in 12 laps. Beyond 75% wear the loss grows quickly. A wheel that stays locked for tens of metres gets a flat spot, which costs up to 3%.
+
+### Wing and battery
+
+Flag bit 3 asks for the wing and bit 4 for the battery. The kernel works out at most two wing zones per circuit from the centerline (`physics/src/drs.c`), with the same rule as the race. Inside a zone the open wing cuts drag by 15% and rear downforce by 25%. It shuts on the brake or when the throttle closes, and stays shut until the driver lets go of the button. The battery holds 2 MJ and gives 120 kW from 100 km/h, less above 180 km/h. Braking charges it with up to 120 kW. From 150 km/h the two together save 0.77 s over 800 m. Outside a zone or with an empty battery the flags change nothing, not even one bit of the state hash.
+
+### Track limits
+
+An excursion is all four wheels beyond the road edge and the kerb for more than 0.25 s. The third in one lap, or one longer than a second, sets status bit 0x10: the lap can be finished but not ranked. The two seconds after contact with another car do not count.
 
 ## From the contact patch to the wheel
 
-The [tire model](TIRE-MODEL.md) integrates the sticking and sliding parts of the footprint separately. The same calculated contact moment changes chassis yaw at all four tires and steering effort at both front wheels. Each front upright has its own turn radius. The handwheel still drives a virtual central wheel through a 13:1 ratio. With input held at 30° of central steer the inside wheel turns about 35° and the outside about 26°, before toe. The grip budget is shared between braking and turning.
+The [tire model](TIRE-MODEL.md) integrates the sticking and sliding parts of the footprint separately. The same calculated contact moment changes chassis yaw at all four tires and steering effort at both front wheels. Each front upright has its own turn radius. The handwheel drives a virtual central wheel through an 11.4:1 ratio. With input held at 30° of central steer the inside wheel turns about 35° and the outside about 26°, before toe. The grip budget is shared between braking and turning.
 
-| Controlled test | Baseline | Revised |
-| --- | ---: | ---: |
-| Warm longitudinal peak slip at 3.5 kN | 13.57% | 11.98% |
-| Warm lateral peak angle at 3.5 kN | 7.75° | 7.80° |
-| Warm lateral peak force at 3.5 kN | 3,990 N | 3,980 N |
-| Distance to build 63.2% lateral slip at 15 m/s, 2 / 3.5 / 6 kN | 0.300 / 0.300 / 0.300 m | 0.262 / 0.300 / 0.328 m |
-| Largest second difference of pneumatic moment in the slip sweep | 0.094950 N·m | 0.000657 N·m |
-| 60 m skidpad limit | 1.089 g | 1.093 g |
-| Front minus rear slip at that limit | 4.13° | 3.64° |
+| Bench test at 3.5 kN | Now |
+| --- | ---: |
+| Longitudinal peak | 4,961 N at 12.4% slip |
+| Lateral peak | 4,703 N at 7.9° |
+| Lateral force left at 15° | 91% |
+| Lateral relaxation length at 2 / 3.5 / 6 kN | 0.244 / 0.262 / 0.272 m |
+| Largest second difference of the pneumatic moment in the slip sweep | 0.0008 N·m |
+| 60 m skidpad limit with downforce at 116 km/h | 1.75 g |
+| Front minus rear slip at that limit | 4.5° |
 
-The moment sweep uses 2,500 equally spaced lateral slip inputs, step 0.0001 in tangent space, at 85 °C and fixed 3.5 kN. The second difference measures small irregularities in the calculated moment curve. It does not measure physical wheel vibration. An independent 2,048-element midpoint sum checks combined forces and pneumatic trail at 5,400 inputs. The tolerances are 0.05% force error and 0.05 mm trail error.
+The moment sweep uses 2,500 equally spaced lateral slip inputs, step 0.0001 in tangent space, at 85 °C. The second difference measures small irregularities in the calculated moment curve. It does not measure physical wheel vibration. An independent 2,048-element midpoint sum checks combined forces and pneumatic trail at 5,400 inputs. The tolerances are 0.05% force error and 0.05 mm trail error.
 
-## Driving measurements
+## Driving measurements on real circuits
 
-The WebAssembly benchmark starts each straight-line test from a fresh, cold reset and holds the brake for one second before accelerating. Steering steps refer to the central road-wheel command. Rack values are signed steering effort in the simulation averaged from 100 to 300 ms after the step.
+The WebAssembly benchmark starts each straight-line test from a fresh reset and holds the brake for one second before accelerating. Steering steps refer to the central road-wheel command. Rack values are signed steering effort in the simulation averaged from 100 to 300 ms after the step.
 
-| Revised test | Dry | Wet |
-| --- | ---: | ---: |
-| Summit Crest, full brake from 80 to ≤1 km/h | 25.37 m | 33.32 m |
-| Summit Crest, full brake from 100 to ≤1 km/h | 38.05 m | 50.46 m |
-| Summit Crest, 55% pedal from 80 to ≤1 km/h | 31.15 m | 36.71 m |
-| Front lock at 55% pedal while ≥10 km/h | 0 ms | 2,700 ms |
-| Rack with 6° left step at 80 km/h | 14.20 N·m | 9.65 N·m |
-| Rack with 14° left step | 11.60 N·m | 8.80 N·m |
-| Rack with 6° left step and 40% brake | 12.45 N·m | 3.18 N·m |
-| Copper Ridge, 100–160 km/h, path-derived | 6.34 s | 6.40 s |
+| Test | Before, dry | Now, dry | Before, wet | Now, wet |
+| --- | ---: | ---: | ---: | ---: |
+| Summit Crest, full brake from 80 to ≤1 km/h | 27.49 m | 20.86 m | 37.15 m | 27.40 m |
+| Summit Crest, 55% pedal from 80 to ≤1 km/h | 32.73 m | 24.87 m | 32.73 m | 24.79 m |
+| Rack with 6° left step at 80 km/h | 13.90 N·m | 11.56 N·m | 9.20 N·m | 7.90 N·m |
+| Rack with 14° left step | 9.67 N·m | 7.31 N·m | 7.09 N·m | 4.67 N·m |
+| Rack with 6° left step and 40% brake | 12.25 N·m | 10.99 N·m | 5.26 N·m | 5.03 N·m |
+| Copper Ridge, 100–160 km/h, path-derived | 5.32 s | 1.83 s | 5.41 s | 2.43 s |
 
-These tests capture the loss of steering effort past the grip peak and under combined braking. The full-brake stops include wheel lock. Fixed pedal levels do not identify an optimum braking technique. Grip, grade and where the car reaches the test speed all matter.
+These tests capture the loss of steering effort past the grip peak and under combined braking. The full-brake stops include wheel lock. Grip, grade and where the car reaches the test speed all matter.
 
 ## Output signal
 
@@ -49,6 +87,7 @@ From the repository root with Node.js and the tracked practice assets, run the f
 node tools/dynamics-benchmark.mjs --guide
 node tools/vehicle_benchmark.mjs
 node tools/vehicle_benchmark.mjs --wet
+node tools/car_table.mjs --check
 ```
 
 For a paired run pass the paths to the previous and updated WASM files after `--guide`. The dynamics tool runs the straight tests twice, requires identical results and checks for damage, road departure, steering polarity and wet stopping distance. The guide option also generates and verifies the Summit Crest demonstration on both surfaces. The native tests are part of the project's CMake/CTest suite. With practice on port 8788 and Playwright installed in `tools`, run `npm run test:feedback --prefix tools` to check a browser CSV, pause, resume and mock disconnect.

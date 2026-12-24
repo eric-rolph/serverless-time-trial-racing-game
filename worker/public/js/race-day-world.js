@@ -8,8 +8,19 @@
 import * as THREE from "../vendor/three.module.js";
 import { applyWorldAtmosphere, atmoCacheKey, WORLD_ATMO } from "./lighting.js";
 import { createJumbotronKit } from "./info-boards.js";
+import { CAR_SHEET, CARS, carShell, onSheet } from "./trackside-cars.js";
+import { carSheet } from "./trackside-tex.js";
 import { COLLIDER_KIND } from "./world-colliders.js";
-import { vehicleGeometry, vehicleSpec } from "./rescue-models.js";
+import { createParkedVehicle, vehicleGeometry } from "./rescue-models.js";
+import { nearStage } from "./people-near.js";
+import { CAMP_FRAG, CAMP_MAPS, CAMP_NORMAL, CAMP_VERT, campColor, campVert, loadCampMaps } from "./camp-look.js";
+import { refineVenues } from "./camp-refine.js";
+import { CELLS, SHEET } from "./camp-atlas.js";
+import { CAMP_LAMPS, LAMPS_GLSL, setCampLamps, stepCampLamps } from "./camp-lamps.js";
+import { startFirst } from "./loader.js";
+import { PitStops } from "./pit-stops.js";
+import { warmTyre } from "./pit-garage.js";
+import { buildWheel } from "./car.js";
 
 const REFLECT_CAR_LAYER = 28;
 
@@ -368,6 +379,7 @@ uniform vec4 uCrowdPanic2;
 uniform float uCrowdPanicAmt2;
 uniform vec4 uPedPass;   // pass number, start time, end time, share that also does something
 uniform float uPedLive;  // 1 while the live cookout has taken over this camp
+uniform float uPedClose; // 1 where people-near.js draws the bodies of those with flag bit 16
 uniform vec2 uPedClearing; // the clear circles are opening | closing: people run out, stand and watch, walk back
 uniform vec4 uPedWayA[${PATHS}]; // ground a car off the road takes: its front end x, z and where it is heading
 uniform vec4 uPedWayB[${PATHS}]; // where it came from x, z, how far ahead people make way, how far they have (below 0: on their way back)
@@ -610,6 +622,9 @@ void apexEvalPedestrian(in vec3 inPos, in vec3 inNrm, in mat4 instMat, out vec3 
   // options this person does not have fold away to nothing
   float want = opt < 0.5 ? 1.0 : opt < 7.5 ? (opt == hat ? 1.0 : 0.0) : opt < 8.5 ? apron : (opt - 16.0 == (film > 0.5 && act > 0.5 ? ${num(P_PHONE)} : prop) ? 1.0 : 0.0);
   if (gone > 0.98 || held < 0.5 || (live > 0.5 && uPedLive > 0.5)) want = 0.0;
+#ifndef PED_POSES
+  if (uPedClose > 0.5 && mod(floor(flags / 16.0), 2.0) > 0.5 && opt < 15.5) want = 0.0;
+#endif
   // into the frame of the instance matrix, which adds place, heading and size again
   p = pedY(p, yaw - yaw0); n = pedY(n, yaw - yaw0);
   outPos = want < 0.5 ? vec3(0.0, -40.0, 0.0) : p + vec3(dot(off, ax), off.y - gone * 1.2, dot(off, az)) / size;
@@ -692,7 +707,7 @@ function bindPeople(shader, U) {
   const u = shader.uniforms;
   u.uPoseTex = U.pose; u.uWindTime = U.wind; u.uCarPos = U.car; u.uCrowdCheer = U.cheer;
   u.uCrowdPanic = U.panic; u.uCrowdPanicAmt = U.panicAmt; u.uCrowdPanic2 = U.panic2; u.uCrowdPanicAmt2 = U.panicAmt2;
-  u.uPedPass = U.pass; u.uPedLive = U.live; u.uPedClearing = U.clearing; u.uPedWayA = U.wayA; u.uPedWayB = U.wayB;
+  u.uPedPass = U.pass; u.uPedLive = U.live; u.uPedClose = U.close || { value: 0 }; u.uPedClearing = U.clearing; u.uPedWayA = U.wayA; u.uPedWayB = U.wayB;
   if (U.bind) U.bind(shader);
   else if (U.cars) { u.uCrowdCars = U.cars; u.uCrowdClear = U.clear; if (U.carVel) u.uCrowdCarVel = U.carVel; }
 }
@@ -702,6 +717,7 @@ const PANTS_P = [0x3a4a60, 0x2c3138, 0x5c626c, 0x857a64, 0x43546e, 0x4a4540, 0xa
 const SKINS_P = [0xebc4ac, 0xdcaa8a, 0xc88d68, 0xa26948, 0x764830, 0xd49c78];
 const HAIRS_P = [0x2a2420, 0x4a3426, 0x6b4a2c, 0x9a7440, 0x1c1a1a, 0x8a8580, 0x5a3020];
 const REF_TAN = Math.tan((62 * Math.PI) / 360); // distances below are for this lens; a longer one brings people closer
+let reach = 1; // share of the distances below that the chosen detail step uses
 const CLOSE_UP = 14, ACROSS = 58, SHADOWED = 44, OUT_OF_SIGHT = 300; // m: full figure, simple figure, own shadow, nobody
 const PEOPLE_ROWS = ["aPath", "aLane", "aJob", "aTint", "aSpec", "aFlee"];
 /**
@@ -742,6 +758,8 @@ class PeopleBatch {
       o.i = i;
     });
     this.path0 = att.aPath.slice(); this.lane0 = att.aLane.slice(); this.rad = rad;
+    this.U = U = { ...U, close: { value: 0 } };
+    this.who = new Uint16Array(n); this.filled = 0; // who stands in which row of the close figures
     const mat = (this.mat = peopleMaterial(U));
     const make = (geo, name, shadow) => {
       const g = new THREE.BufferGeometry(); // the figure itself is shared by all venues
@@ -777,17 +795,26 @@ class PeopleBatch {
     lod.add(this.hi, this.lo, this.slim, cast);
     lod.levels = lod.children.map((object) => ({ distance: 0, hysteresis: 0, object }));
     lod.update = (camera) => this.choose(camera);
+    nearStage.lend(this);
     return this;
+  }
+  /** For people-near.js: the shader that poses these people, and all it reads. */
+  poses() {
+    const shader = { uniforms: {} };
+    bindPeople(shader, this.U);
+    return { uniforms: shader.uniforms, glsl: PEOPLE_GLSL(this.U.pars) };
   }
   _fill(mesh, level, want) {
     const A = mesh.geometry.attributes, list = this.list;
     let k = 0;
     for (let i = 0; i < list.length; i++) {
       if (level[i] !== want) continue;
+      if (mesh === this.hi) this.who[k] = i;
       for (let q = 0; q < 16; q++) mesh.instanceMatrix.array[k * 16 + q] = this.mats[i * 16 + q];
       for (let a = 0; a < PEOPLE_ROWS.length; a++) { const to = A[PEOPLE_ROWS[a]].array, from = this.att[PEOPLE_ROWS[a]]; for (let q = 0; q < 4; q++) to[k * 4 + q] = from[i * 4 + q]; }
       k++;
     }
+    if (mesh === this.hi) { this.filled++; for (let q = 0; q < k; q++) A.aSpec.array[q * 4 + 3] += 16; }
     mesh.instanceMatrix.needsUpdate = true;
     for (let a = 0; a < PEOPLE_ROWS.length; a++) A[PEOPLE_ROWS[a]].needsUpdate = true;
     mesh.count = k; mesh.visible = k > 0;
@@ -797,9 +824,9 @@ class PeopleBatch {
   choose(camera) {
     if ((camera.layers.mask & 1) === 0) return; // mirrors: as the driver sees them
     const e = camera.matrixWorld.elements, c = this.center, x = e[12] - c.x, y = e[13] - c.y, z = e[14] - c.z;
-    const zoom = camera.isPerspectiveCamera ? clampN(1 / camera.projectionMatrix.elements[5] / REF_TAN, 0.12, 2) : 1;
-    const away = Math.hypot(x, y, z) - this.rad, line = away * zoom > OUT_OF_SIGHT ? OUT_OF_SIGHT / zoom : Math.max(ACROSS / zoom, SHADOWED) * 1.08;
-    if (!this.stale && this.lastZoom === zoom && Math.hypot(x - this.lastX, y - this.lastY, z - this.lastZ) < Math.max(0.6, (away - line) * 0.5)) return;
+    const zoom = (camera.isPerspectiveCamera ? clampN(1 / camera.projectionMatrix.elements[5] / REF_TAN, 0.12, 2) : 1) / reach, shadowed = SHADOWED * reach;
+    const away = Math.sqrt(x * x + y * y + z * z) - this.rad, line = away * zoom > OUT_OF_SIGHT ? OUT_OF_SIGHT / zoom : Math.max(ACROSS / zoom, shadowed) * 1.08;
+    if (!this.stale && this.lastZoom === zoom && (x - this.lastX) ** 2 + (y - this.lastY) ** 2 + (z - this.lastZ) ** 2 < Math.max(0.6, (away - line) * 0.5) ** 2) return;
     this.lastX = x; this.lastY = y; this.lastZ = z; this.lastZoom = zoom;
     const hiR = Math.min(CLOSE_UP / zoom, 40), loR = ACROSS / zoom, all = away * zoom > OUT_OF_SIGHT + 12;
     let moved = this.stale ? 31 : 0;
@@ -807,8 +834,8 @@ class PeopleBatch {
       const m = i * 16, was = this.level[i], P = this.att.aPath, p = i * 4;
       let dx = x - this.mats[m + 12], dz = z - this.mats[m + 14];
       if (P[p + 3] > 0.5) { const px = P[p], pz = P[p + 1], t = clampN((dx * px + dz * pz) / (px * px + pz * pz || 1), 0, 1); dx -= px * t; dz -= pz * t; } // walkers: the nearest they can be
-      const d = Math.hypot(dx, y - this.mats[m + 13] - 1, dz);
-      const now = all ? 3 : d < hiR * (was === 0 ? 1.12 : 1) ? 0 : d < loR * (was <= 1 ? 1.08 : 1) ? 1 : 2, shade = !all && d < SHADOWED * (this.shaded[i] ? 1.08 : 1) ? 1 : 0;
+      const dy = y - this.mats[m + 13] - 1, d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      const now = all ? 3 : d < hiR * (was === 0 ? 1.12 : 1) ? 0 : d < loR * (was <= 1 ? 1.08 : 1) ? 1 : 2, shade = !all && d < shadowed * (this.shaded[i] ? 1.08 : 1) ? 1 : 0;
       if (now !== was) { if (was < 3) moved |= 1 << was; if (now < 3) moved |= 1 << now; this.level[i] = now; }
       if (shade !== this.shaded[i]) { moved |= 16; this.shaded[i] = shade; }
     }
@@ -991,8 +1018,8 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
   const pitDetailMaps = makePitDetailMaps(2);
   const throatDetailMaps = pitDetailMaps;
 
-  // 2a. Straight Working Pit Lane Texture (512x512, grounded in F1 Ref Photo 1!):
-  //     Dark smooth asphalt fast lane (u = 0.00..0.48) + crisp solid FIA white borders +
+  // 2a. Straight Working Pit Lane Texture (512x512, grounded in Ref Photo 1!):
+  //     Dark smooth asphalt fast lane (u = 0.00..0.48) + crisp solid white borders +
   //     bright weathered brushed-concrete working apron (u = 0.50..1.00) with expansion joints & curved rubber burnout streaks!
   const pitTex = makeCanvasTexture(512, 512, (ctx, w, h) => {
     // Fast-lane dark weathered asphalt (left half u = 0.00 .. 0.49)
@@ -1046,10 +1073,10 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
       }
     }
 
-    // Crisp FIA white fast-lane outer edge line (pit-wall side u ~ 0.055)
+    // Crisp white fast-lane outer edge line (pit-wall side u ~ 0.055)
     ctx.fillStyle = "rgba(238, 241, 245, 0.90)";
     ctx.fillRect(w * 0.052, 0, w * 0.022, h);
-    // Crisp FIA solid white fast/working lane border + dark asphalt border band (Ref Photo 1!)
+    // Crisp solid white fast/working lane border + dark asphalt border band (Ref Photo 1!)
     ctx.fillStyle = "rgba(32, 36, 42, 0.72)";
     ctx.fillRect(w * 0.465, 0, w * 0.048, h);
     ctx.fillStyle = "rgba(242, 245, 248, 0.92)";
@@ -1061,9 +1088,9 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
   pitTex.wrapS = THREE.ClampToEdgeWrapping;
   pitTex.wrapT = THREE.RepeatWrapping;
 
-  // Dedicated FIA Pit Entry/Exit Throat Asphalt Texture:
+  // Dedicated Pit Entry/Exit Throat Asphalt Texture:
   //   - 100% opaque weathered racing tarmac edge-to-edge (vertex aPitEdge controls exact track-merge vs grass-verge feathering!)
-  //   - Clean dashed white FIA merge/diverge blend line (u ~ 0.09)
+  //   - Clean dashed white merge/diverge blend line (u ~ 0.09)
   //   - Crisp narrow white outer boundary (u ~ 0.89)
   const throatTex = makeCanvasTexture(256, 256, (ctx, w, h) => {
     ctx.fillStyle = "#25292f";
@@ -1078,7 +1105,7 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
     // Subtle center rubber groove along the throat racing path
     ctx.fillStyle = "rgba(14, 16, 20, 0.20)";
     ctx.fillRect(w * 0.42, 0, w * 0.16, h);
-    // Dashed FIA white pit-entry / pit-exit blend line along inner side
+    // Dashed white pit-entry / pit-exit blend line along inner side
     ctx.fillStyle = "rgba(234, 238, 242, 0.84)";
     for (let d = 0; d < 4; d++) {
       ctx.fillRect(w * 0.082, d * (h / 4) + h * 0.03, w * 0.022, h * 0.155);
@@ -1591,7 +1618,7 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
   };
   const pitYaw = Math.atan2(th0[0], th0[2]);
 
-  // 2b. Authentic FIA Painted Pit Box Markings + Curved Vulcanized Rubber Launch Skid Marks
+  // 2b. Authentic Painted Pit Box Markings + Curved Vulcanized Rubber Launch Skid Marks
   const garageSideX = pitLane.sideOut;
   const drawPitBoxCanvas = (ctx, w, h, isPlayer) => {
     ctx.clearRect(0, 0, w, h);
@@ -1628,12 +1655,12 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
     drawSkid(lWheelX, h * 0.34, lWheelX + dirToFast * 96, h * 0.02, 32, 0.20);
     drawSkid(rWheelX, h * 0.34, rWheelX + dirToFast * 96, h * 0.02, 32, 0.20);
 
-    // Clean FIA white dashed working-lane boundary along fast-lane side (Ref Photo 1 & Ref Photo 2!)
+    // Clean white dashed working-lane boundary along fast-lane side (Ref Photo 1 & Ref Photo 2!)
     ctx.fillStyle = "rgba(238, 241, 244, 0.84)";
     for (let dy = 24; dy < h - 24; dy += 116) {
       ctx.fillRect(fastEdgeX - 8, dy, 16, 68);
     }
-    // Crisp FIA corner L-ticks marking the pit-box stall envelope
+    // Crisp corner L-ticks marking the pit-box stall envelope
     const drawCornerL = (cx, cy, sx, sy, color) => {
       ctx.fillStyle = color;
       ctx.fillRect(cx, cy, sx * 76, sy * 14);
@@ -1645,7 +1672,7 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
     drawCornerL(34, h - 24, 1, -1, cornerCol);
     drawCornerL(w - 34, h - 24, -1, -1, cornerCol);
 
-    // Photorealistic FIA painted yellow T-stop front & rear wheel alignment marks (Ref Photo 1 & Ref Photo 2!)
+    // Photorealistic painted yellow T-stop front & rear wheel alignment marks (Ref Photo 1 & Ref Photo 2!)
     const drawYellowT = (tx, ty, flipY = false) => {
       ctx.fillStyle = "rgba(238, 194, 38, 0.90)";
       // Horizontal wheel-stop crossbar
@@ -1659,12 +1686,12 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
     drawYellowT(rWheelX, h * 0.76, true);
 
     if (isPlayer) {
-      // Crisp FIA Box #27 red/white front tire stop bar + clean high-visibility #27 APEX stencil
+      // Crisp Box #27 red/white front tire stop bar + clean high-visibility #27 APEX stencil
       ctx.fillStyle = "rgba(224, 42, 34, 0.92)";
       ctx.fillRect(54, h * 0.105, w - 108, 30);
       ctx.fillStyle = "rgba(244, 247, 250, 0.92)";
       ctx.fillRect(54, h * 0.138, w - 108, 12);
-      // Subtle crisp cyan/white FIA driver sighting bar right ahead of stop line (visible 150 m away without cartoon neon!)
+      // Subtle crisp cyan/white driver sighting bar right ahead of stop line (visible 150 m away without cartoon neon!)
       ctx.fillStyle = "rgba(92, 224, 248, 0.82)";
       ctx.fillRect(w * 0.22, h * 0.072, w * 0.56, 12);
       // Bold stenciled "27" & "APEX" painted directly onto pit concrete
@@ -1682,7 +1709,7 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
       ctx.font = "800 34px system-ui, sans-serif";
       ctx.fillText("BOX STOP", w * 0.5, h * 0.865);
     } else {
-      // Crisp white FIA front tire stop bar on rival boxes
+      // Crisp white front tire stop bar on rival boxes
       ctx.fillStyle = "rgba(236, 240, 244, 0.80)";
       ctx.fillRect(68, h * 0.115, w - 136, 20);
     }
@@ -1751,8 +1778,8 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
     group.add(pad);
   }
 
-  // 2c. FIA Galvanized Steel Space-Frame Lattice Portal Gantries + 5-Lamp LED Pit-Exit Traffic Light Tree
-  const steelDark = new THREE.MeshStandardMaterial({ color: 0x222730, roughness: 0.44, metalness: 0.72 });
+  // 2c. Galvanized Steel Space-Frame Lattice Portal Gantries + 5-Lamp LED Pit-Exit Traffic Light Tree
+  const steelDark = new THREE.MeshStandardMaterial({ color: 0x33363a, roughness: 0.52, metalness: 0.35 });
   const galvSteelMat = new THREE.MeshStandardMaterial({ color: 0xaeb6c0, roughness: 0.38, metalness: 0.78 });
   const plinthConcMat = new THREE.MeshStandardMaterial({ color: 0x9c9d98, roughness: 0.88, metalness: 0.04 });
   const upAxis = new THREE.Vector3(0, 1, 0);
@@ -1895,18 +1922,18 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
     trussMesh.castShadow = true;
     g.add(trussMesh);
 
-    // 3. High-Contrast Illuminated FIA SMD LED Matrix Speed-Limit Board (1024 x 256)
+    // 3. High-Contrast Illuminated SMD LED Matrix Speed-Limit Board (1024 x 256)
     const signTex = makeCanvasTexture(1024, 256, (ctx, w, h2) => {
       ctx.fillStyle = "#0b0f16";
       ctx.fillRect(0, 0, w, h2);
       // Subtle SMD LED matrix pixel scanlines
       ctx.fillStyle = "rgba(255,255,255,0.03)";
       for (let py = 0; py < h2; py += 6) ctx.fillRect(0, py, w, 1);
-      // Top & bottom FIA illuminated header strips
+      // Top & bottom illuminated header strips
       ctx.fillStyle = accentHex;
       ctx.fillRect(0, 0, w, 16);
       ctx.fillRect(0, h2 - 16, w, 16);
-      // Left FIA Speed-Limit Roundel (Amber "80" on entry / Green checkered End-Limit on exit)
+      // Left Speed-Limit Roundel (Amber "80" on entry / Green checkered End-Limit on exit)
       const cx = 128, cy = h2 * 0.5;
       ctx.beginPath();
       ctx.arc(cx, cy, 76, 0, Math.PI * 2);
@@ -1961,10 +1988,10 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
     hood.position.set(0, h + 0.32, 0);
     g.add(hood);
 
-    // 4. Dedicated FIA Pit-Exit 5-Lamp LED Traffic Light Tree (Ref Photo 1!) OR Entry Speed-Trap Radar Pod
+    // 4. Dedicated Pit-Exit 5-Lamp LED Traffic Light Tree (Ref Photo 1!) OR Entry Speed-Trap Radar Pod
     if (isExit) {
       const lightHead = new THREE.Group();
-      lightHead.name = "Pit exit FIA traffic lights";
+      lightHead.name = "Pit exit traffic lights";
       lightHead.position.set(0, 3.44, 0);
       const bodyGeos = [
         makeBoxPart(2.26, 0.44, 0.24, 0, 0, 0),
@@ -1981,7 +2008,7 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
         c.translate(lx, ly, lz);
         arr.push(c);
       };
-      // 5 horizontal twin-lens FIA traffic signal pods (upper GREEN pit-open + lower RED standby)
+      // 5 horizontal twin-lens traffic signal pods (upper GREEN pit-open + lower RED standby)
       for (let i = 0; i < 5; i++) {
         const lx = -0.88 + i * 0.38;
         for (const zDir of [-1, 1]) {
@@ -1998,7 +2025,7 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
           pushLens(redGeos, lx, -0.10, zDir * 0.125, 0.072);
         }
       }
-      // Track-side FIA BLUE merge-warning strobe lens at outer end of 5-lamp tree
+      // Track-side BLUE merge-warning strobe lens at outer end of 5-lamp tree
       const blueX = 0.94;
       for (const zDir of [-1, 1]) {
         const bv = new THREE.CylinderGeometry(0.095, 0.095, 0.09, 12, 1, true);
@@ -2013,7 +2040,7 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
       lightHead.add(new THREE.Mesh(mergeSimpleGeos(blueGeos), exitBlueLedMat));
       g.add(lightHead);
     } else {
-      // Pit Entry FIA Speed-Trap Radar & Optical Timing Camera Pods
+      // Pit Entry Speed-Trap Radar & Optical Timing Camera Pods
       const radarGroup = new THREE.Group();
       radarGroup.name = "Pit entry speed radar";
       const rBodyGeos = [];
@@ -2031,7 +2058,7 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
       g.add(radarGroup);
     }
 
-    // 5. Painted FIA speed-limit line + white optical timing loop strips on tarmac under gantry
+    // 5. Painted speed-limit line + white optical timing loop strips on tarmac under gantry
     const lineMat = new THREE.MeshStandardMaterial({
       color: accentHex,
       roughness: 0.75,
@@ -2089,7 +2116,7 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
   // 2d. Box #27 Flanking Quilted Electric Tire-Blanket Warmers, Quick-Lift Jack, N2 Cage & Sculpted GPU-Animated Pit Crew!
   if (playerBox) {
     const bp = pitPos(playerBox.along, 0.008, playerBox.zOff);
-    const boxGroup = new THREE.Group();
+    const boxGroup = new THREE.Group(), gunnerReels = [];
     boxGroup.name = "Pit box 27 crew";
     boxGroup.userData.skipProbe = true;
     boxGroup.position.set(bp[0], bp[1], bp[2]);
@@ -2140,7 +2167,7 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
     const twMetalGeos = [];
     const twGlowGeos = [];
     const staticShadows = [];
-    for (const tz of [-2.40, -3.28]) {
+    for (const tz of [-2.62, -3.42]) { // clear of the bottles beside them
       const tx = garageSideX * 2.55;
       staticShadows.push(makeShadowOval(1.05, 1.05, tx, tz));
       // Low wheeled steel dolly + 4 casters
@@ -2156,16 +2183,9 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
       // 3 stacked matte-black quilted thermal tire blankets + subtle team crimson bands + digital temperature boxes
       for (let st = 0; st < 3; st++) {
         const ty = 0.255 + st * 0.305;
-        const body = new THREE.CylinderGeometry(0.338, 0.338, 0.285, 16);
-        body.translate(tx, ty, tz);
-        twDarkGeos.push(body);
-        const topRib = new THREE.TorusGeometry(0.336, 0.017, 6, 16);
-        topRib.rotateX(Math.PI * 0.5);
-        topRib.translate(tx, ty + 0.13, tz);
-        twDarkGeos.push(topRib);
-        const band = new THREE.CylinderGeometry(0.343, 0.343, 0.048, 16, 1, true);
-        band.translate(tx, ty, tz);
-        twRedGeos.push(band);
+        const tyre = warmTyre(-garageSideX * Math.PI * 0.5 + (st - 1) * 0.35), off = (st - 1) * 0.012;
+        for (const part of tyre.body) twDarkGeos.push(part.translate(tx + off, ty, tz));
+        twRedGeos.push(tyre.band.translate(tx + off, ty, tz));
         const faceX = tx - garageSideX * 0.352;
         twMetalGeos.push(makeBoxPart(0.044, 0.115, 0.135, faceX, ty, tz));
         twGlowGeos.push(makeBoxPart(0.012, 0.044, 0.078, faceX - garageSideX * 0.026, ty + 0.01, tz));
@@ -2231,8 +2251,8 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
     }
 
     // -------------------------------------------------------------------------
-    // AAA Sculpted 10-Person Dual-Side F1 Pit Crew + Lollipop Controller
-    // + Sculpted Bell/Stilo Helmets + Quilted FIA Nomex PBR Suits + Contact Shadows
+    // AAA Sculpted 10-Person Dual-Side Pit Crew + Lollipop Controller
+    // + Sculpted Helmets + Quilted fireproof PBR Suits + Contact Shadows
     // + Engaged Carbon/Red Quick-Lift Front/Rear Jacks + Sleek Braided Air Hoses!
     //   • 4 Wheel Gunners (FL=0, FR=1, RL=2, RR=3) on BOTH sides of the car
     //   • 4 Tire Carriers (FL=0, FR=1, RL=2, RR=3) holding compound-coded slicks
@@ -2254,10 +2274,10 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
     };
     const pitGarageSideUniform = { value: garageSideX };
 
-    // Procedural 512x512 Quilted FIA Nomex Suit Albedo + 256x256 Fabric Normal + Roughness PBR Maps
+    // Procedural 512x512 Quilted fireproof Suit Albedo + 256x256 Fabric Normal + Roughness PBR Maps
     const makePitSuitPBRMaps = () => {
       const albedo = makeCanvasTexture(512, 512, (ctx, w, h2) => {
-        // Rich team crimson FIA Nomex base cloth
+        // Rich team crimson fireproof base cloth
         ctx.fillStyle = "#c81e1a";
         ctx.fillRect(0, 0, w, h2);
         // Subtle woven aramid micro-grain
@@ -2267,7 +2287,7 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
           ctx.fillStyle = (i & 1) ? "rgba(255,220,210,0.045)" : "rgba(28,8,8,0.065)";
           ctx.fillRect(px, py, 2, 2);
         }
-        // Subtle quilted FIA diamond & horizontal fire-suit stitching channels
+        // Subtle quilted diamond & horizontal fire-suit stitching channels
         ctx.strokeStyle = "rgba(48, 8, 8, 0.28)";
         ctx.lineWidth = 1.6;
         const step = 32;
@@ -2296,7 +2316,7 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
             ctx.fillRect(x, y, 12, 10);
           }
         }
-        // Dark charcoal stretch-Nomex side gussets (mapped to cylinder flanks u ~ 0.22..0.28 & 0.72..0.78)
+        // Dark charcoal stretch-knit side gussets (mapped to cylinder flanks u ~ 0.22..0.28 & 0.72..0.78)
         const drawGusset = (cx) => {
           ctx.fillStyle = "#191d24";
           ctx.fillRect(cx - 22, 48, 44, h2 - 96);
@@ -2321,7 +2341,7 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
         topGrad.addColorStop(1.0, "rgba(28, 32, 42, 0)");
         ctx.fillStyle = topGrad;
         ctx.fillRect(0, 0, w, 118);
-        // Crisp horizontal FIA chest & back team stripe + VALENZA / APEX branding (u = 0.5 front, u = 0.0/1.0 back)
+        // Crisp horizontal chest & back team stripe + team name / APEX branding (u = 0.5 front, u = 0.0/1.0 back)
         ctx.fillStyle = "rgba(18, 21, 28, 0.88)";
         ctx.fillRect(0, 154, w, 54);
         ctx.fillStyle = "#f2f5f8";
@@ -2333,18 +2353,18 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
           ctx.textBaseline = "middle";
           ctx.fillStyle = "#f8fafc";
           ctx.font = "900 26px system-ui, sans-serif";
-          ctx.fillText("VALENZA", cx, 174);
+          ctx.fillText("ROSSAVEL", cx, 174);
           ctx.fillStyle = "#e63228";
           ctx.font = "800 14px system-ui, sans-serif";
           ctx.fillText("APEX MOTORSPORT · 27", cx, 196);
-          // Embroidered FIA chest sponsor patches
+          // Embroidered chest sponsor patches
           ctx.fillStyle = "#f2f5f8";
-          ctx.fillRect(cx - 56, 224, 34, 14);
+          ctx.fillRect(cx - 62, 223, 78, 16);
           ctx.fillStyle = "#161a22";
           ctx.font = "900 10px system-ui, sans-serif";
-          ctx.fillText("FIA", cx - 39, 231);
+          ctx.fillText("APEX SAFETY", cx - 23, 231, 74);
           ctx.fillStyle = "#e8c43a";
-          ctx.fillRect(cx + 22, 224, 34, 14);
+          ctx.fillRect(cx + 22, 223, 34, 16);
           ctx.fillStyle = "#12151a";
           ctx.fillText("27", cx + 39, 231);
           ctx.restore();
@@ -2352,7 +2372,7 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
         drawBrand(w * 0.50);
         drawBrand(w * 0.0);
         drawBrand(w * 1.0);
-        // Embroidered FIA waist belt & natural crease shading near lower hem
+        // Embroidered waist belt & natural crease shading near lower hem
         ctx.fillStyle = "#141820";
         ctx.fillRect(0, 386, w, 34);
         ctx.fillStyle = "#d82620";
@@ -2424,7 +2444,7 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
       return { map: albedo, normalMap, roughnessMap };
     };
 
-    // Procedural 512x256 Bell/Stilo Open-Wheel Pit Helmet Albedo + Roughness Maps (crimson/carbon crown stripes, vents, logos)
+    // Procedural 512x256 Open-Wheel Pit Helmet Albedo + Roughness Maps (crimson/carbon crown stripes, vents, logos)
     const makePitHelmetPBRMaps = () => {
       const map = makeCanvasTexture(512, 256, (ctx, w, h2) => {
         // Pearlescent titanium-white composite motorsport shell
@@ -2472,7 +2492,7 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
           ctx.fillRect(vx, h2 * 0.12, 16, 10);
           ctx.fillRect(vx + 22, h2 * 0.12, 16, 10);
         }
-        // Crisp side temple APEX 27 graphics (u = 0.0/1.0 left temple, u = 0.50 right temple) & rear VALENZA badge
+        // Crisp side temple APEX 27 graphics (u = 0.0/1.0 left temple, u = 0.50 right temple) & rear team name badge
         ctx.fillStyle = "#161a22";
         ctx.font = "900 17px system-ui, sans-serif";
         ctx.textAlign = "center";
@@ -2482,7 +2502,7 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
         ctx.fillText("APEX 27", w * 1.0, h2 * 0.44);
         ctx.fillStyle = "#f8fafc";
         ctx.font = "900 13px system-ui, sans-serif";
-        ctx.fillText("VALENZA", w * 0.75, h2 * 0.48);
+        ctx.fillText("ROSSAVEL", w * 0.75, h2 * 0.48);
       });
       const roughCv = document.createElement("canvas");
       roughCv.width = 256;
@@ -2803,7 +2823,7 @@ varying float vPitLedWork;
       return geo;
     };
 
-    /** Remap geometry UVs into the pure crimson quilted-Nomex cloth region of suitPBR (no torso logo/belt bands on limbs). */
+    /** Remap geometry UVs into the pure crimson quilted-fireproof cloth region of suitPBR (no torso logo/belt bands on limbs). */
     const remapSuitClothUv = (geo) => {
       const uv = geo.attributes.uv;
       if (!uv) return geo;
@@ -2845,7 +2865,7 @@ varying float vPitLedWork;
       return geo;
     };
 
-    /** Contoured FIA high-top fireproof racing boot with rounded toe, vamp, ankle cuff & ribbed sole (planted at y = 0). */
+    /** Contoured high-top fireproof racing boot with rounded toe, vamp, ankle cuff & ribbed sole (planted at y = 0). */
     const makeSculptedBootGeo = (lx, trimOut, whiteOut) => {
       // Ribbed rubber sole planted solidly on concrete (y = 0.00..0.024)
       const sole = new THREE.CylinderGeometry(0.056, 0.060, 0.024, 12);
@@ -2862,14 +2882,14 @@ varying float vPitLedWork;
       ankle.scale(0.94, 1.0, 1.15);
       ankle.translate(lx, 0.078, -0.005);
       trimOut.push(ankle);
-      // Subtle crisp white FIA racing-boot side stripe
+      // Subtle crisp white racing-boot side stripe
       const stripe = new THREE.CylinderGeometry(0.055, 0.058, 0.016, 10, 1, true);
       stripe.scale(0.95, 1.0, 1.25);
       stripe.translate(lx, 0.046, 0.024);
       whiteOut.push(stripe);
     };
 
-    /** Articulated fireproof Nomex racing glove gripping an object cleanly (palm + curled fingers + thumb + knuckle guard). */
+    /** Articulated fireproof racing glove gripping an object cleanly (palm + curled fingers + thumb + knuckle guard). */
     const makeGlovedHandGeo = (hx, hy, hz, gripYaw, gripPitch, sx, trimOut, suitOut) => {
       const m = new THREE.Matrix4().compose(
         new THREE.Vector3(hx, hy, hz),
@@ -2899,7 +2919,7 @@ varying float vPitLedWork;
       thumb.rotateX(0.95);
       thumb.translate(-sx * 0.028, 0.014, 0.026);
       pushLocal(thumb, trimOut);
-      // Team crimson Nomex knuckle-guard accent
+      // Team crimson fireproof knuckle-guard accent
       const knuckle = remapSuitClothUv(new THREE.BoxGeometry(0.056, 0.014, 0.024));
       knuckle.translate(0, 0.026, 0.020);
       pushLocal(knuckle, suitOut);
@@ -2950,9 +2970,9 @@ varying float vPitLedWork;
         makeSculptedBootGeo(lx, trimLocal, whiteLocal);
         const kneeY = 0.44 - crouchDrop * 0.44;
         const kneeZ = 0.072 + crouchDrop * 0.36;
-        // Flared boot-cut Nomex lower leg overlapping high-top boot ankle cleanly
+        // Flared boot-cut fireproof lower leg overlapping high-top boot ankle cleanly
         suitLocal.push(makeOrganicLimbGeo(lx, 0.088, 0.0, lx, kneeY, kneeZ, 0.060, 0.068, 0.011, 12, 5));
-        // Sculpted contoured protective FIA pit kneepad + rear elastic strap (not a floating sphere!)
+        // Sculpted contoured protective pit kneepad + rear elastic strap (not a floating sphere!)
         const padShell = new THREE.CylinderGeometry(0.069, 0.064, 0.115, 12, 2, true, -0.95, 1.90);
         padShell.translate(lx, kneeY, kneeZ + 0.008);
         trimLocal.push(padShell);
@@ -2965,7 +2985,7 @@ varying float vPitLedWork;
       }
 
       const torsoLeanZ = isGunner ? 0.085 : (isFrontJack || isRearJack ? 0.055 : 0.02);
-      // Sculpted single-piece V-tapered athletic FIA Nomex torso & pelvis with smooth chest/waist/shoulder contour
+      // Sculpted single-piece V-tapered athletic fireproof torso & pelvis with smooth chest/waist/shoulder contour
       {
         const tGeo = new THREE.CylinderGeometry(0.205, 0.168, 0.62, 18, 8, false);
         const tp = tGeo.attributes.position;
@@ -2989,7 +3009,7 @@ varying float vPitLedWork;
         suitLocal.push(tGeo);
       }
 
-      // Embroidered FIA waist belt + brushed titanium buckle + compact rear hip pit-radio transceiver pack
+      // Embroidered waist belt + brushed titanium buckle + compact rear hip pit-radio transceiver pack
       const belt = new THREE.CylinderGeometry(0.168, 0.172, 0.048, 14);
       belt.scale(1.06, 1.0, 0.72);
       belt.translate(0, hipY + 0.11, torsoLeanZ * 0.22);
@@ -2997,12 +3017,12 @@ varying float vPitLedWork;
       metalLocal.push(makeBoxPart(0.062, 0.044, 0.022, 0, hipY + 0.11, torsoLeanZ * 0.22 + 0.124));
       trimLocal.push(makeBoxPart(0.074, 0.115, 0.044, 0.09, hipY + 0.13, torsoLeanZ * 0.18 - 0.135));
 
-      // Crisp white FIA shoulder/chest accent piping & dark stretch-Nomex collar/HANS neck yoke
+      // Crisp white shoulder/chest accent piping & dark stretch-knit collar/HANS neck yoke
       const chestPipe = new THREE.CylinderGeometry(0.194, 0.188, 0.020, 14, 1, true);
       chestPipe.scale(1.12, 1.0, 0.74);
       chestPipe.translate(0, hipY + 0.45, torsoLeanZ * 0.76);
       whiteLocal.push(chestPipe);
-      // Layered padded Nomex balaclava neck + carbon HANS/pit collar sealing cleanly into helmet base!
+      // Layered padded fireproof balaclava neck + carbon HANS/pit collar sealing cleanly into helmet base!
       const neckSock = new THREE.CylinderGeometry(0.072, 0.088, 0.135, 12);
       neckSock.translate(0, hipY + 0.61, torsoLeanZ * 0.98);
       trimLocal.push(neckSock);
@@ -3012,18 +3032,18 @@ varying float vPitLedWork;
       hansCollar.translate(0, hipY + 0.585, torsoLeanZ * 0.96);
       trimLocal.push(hansCollar);
 
-      // Sculpted organic arms: quilted red Nomex deltoid/upper-arm sleeves (ZERO naked black ball shoulders!),
-      // contoured elbow pads, tapered forearms with Nomex cuff overlap, and articulated gloved hands gripping tools!
+      // Sculpted organic arms: quilted red fireproof deltoid/upper-arm sleeves (ZERO naked black ball shoulders!),
+      // contoured elbow pads, tapered forearms with fireproof cuff overlap, and articulated gloved hands gripping tools!
       const shY = hipY + 0.51;
       const shZ = torsoLeanZ * 0.88;
       for (const sx of [-1, 1]) {
         const shX = sx * 0.215;
-        // Smooth quilted red Nomex shoulder deltoid cap blending seamlessly into torso & upper sleeve
+        // Smooth quilted red fireproof shoulder deltoid cap blending seamlessly into torso & upper sleeve
         const deltoid = remapSuitClothUv(new THREE.SphereGeometry(0.076, 12, 9));
         deltoid.scale(0.95, 1.08, 0.96);
         deltoid.translate(shX, shY, shZ);
         suitLocal.push(deltoid);
-        // Subtle dark stretch-Nomex armpit gusset inset
+        // Subtle dark stretch-knit armpit gusset inset
         const gusset = new THREE.SphereGeometry(0.052, 8, 6);
         gusset.scale(0.70, 0.95, 0.85);
         gusset.translate(sx * 0.188, shY - 0.048, shZ - 0.005);
@@ -3045,7 +3065,7 @@ varying float vPitLedWork;
             gYaw = domSide * 0.35; gPitch = 0.15;
           }
         } else if (isCarrier) {
-          // Both gloved hands gripping the curved outer sidewall & tread rim of the F1 Pirelli slick tire!
+          // Both gloved hands gripping the curved outer sidewall & tread rim of the slick tire!
           elbX = sx * 0.315; elbY = shY - 0.22; elbZ = shZ + 0.16;
           hndX = sx * 0.205; hndY = 0.90;       hndZ = 0.39;
           gYaw = -sx * 0.65; gPitch = 0.10;
@@ -3070,7 +3090,7 @@ varying float vPitLedWork;
           hndX = sx * 0.21; hndY = shY - 0.40; hndZ = shZ + 0.18;
         }
 
-        // Tapered quilted Nomex upper arm + sculpted elbow pad + tapered Nomex forearm + cuff + articulated glove
+        // Tapered quilted fireproof upper arm + sculpted elbow pad + tapered fireproof forearm + cuff + articulated glove
         suitLocal.push(makeOrganicLimbGeo(shX, shY - 0.01, shZ, elbX, elbY, elbZ, 0.062, 0.050, 0.008, 12, 5));
         const elbowPad = new THREE.SphereGeometry(0.050, 10, 7);
         elbowPad.scale(0.92, 0.95, 1.05);
@@ -3080,7 +3100,7 @@ varying float vPitLedWork;
         makeGlovedHandGeo(hndX, hndY, hndZ, gYaw, gPitch, sx, trimLocal, suitLocal);
       }
 
-      // Sculpted Full-Face Bell/Stilo F1 Pit Helmet (aerodynamic crown, brow ridge, vented chinbar,
+      // Sculpted Full-Face Pit Helmet (aerodynamic crown, brow ridge, vented chinbar,
       // wide wrap-around dark smoked iridium visor shield thetaLength=2.15, eyeport trim, pivot discs & boom mic!)
       const helmY = hipY + 0.745;
       const helmZ = torsoLeanZ + 0.010;
@@ -3091,7 +3111,7 @@ varying float vPitLedWork;
           let x = sp.getX(i);
           let y = sp.getY(i);
           let z = sp.getZ(i);
-          // Real Bell HP7 / Stilo open-wheel proportions: sleek temples, aero rear ducktail, forward jawline
+          // Real open-wheel proportions: sleek temples, aero rear ducktail, forward jawline
           x *= 0.90;
           y *= 1.04;
           z *= 1.14;
@@ -3225,7 +3245,7 @@ varying float vPitLedWork;
         rimHub.rotateZ(Math.PI * 0.5);
         rimHub.translate(0, wheelY, wheelZ);
         wheelMetalLocal.push(rimHub);
-        // Compound-colored Pirelli-style sidewall rings reading shared uPitCompoundColor!
+        // Compound-colored sidewall rings reading shared uPitCompoundColor!
         for (const sx of [-1, 1]) {
           const ring = new THREE.TorusGeometry(0.242, 0.014, 6, 20);
           ring.rotateY(Math.PI * 0.5);
@@ -3445,7 +3465,7 @@ varying float vPitLedWork;
       ctx.fillText("GO!", w * 0.5, h2 * 0.50);
     });
     const lolBackTex = makeCanvasTexture(256, 256, (ctx, w, h2) => {
-      // Matte 3K carbon-fiber rear paddle disc with crimson ring & crisp white #27 / VALENZA team crest
+      // Matte 3K carbon-fiber rear paddle disc with crimson ring & crisp white #27 / team name team crest
       // (NEVER displays contradictory green GO! on the rear face while servicing!)
       ctx.save();
       ctx.beginPath();
@@ -3482,7 +3502,7 @@ varying float vPitLedWork;
       ctx.fillRect(w * 0.24, h2 * 0.56, w * 0.52, 6);
       ctx.fillStyle = "#f2f5f8";
       ctx.font = "900 30px system-ui, sans-serif";
-      ctx.fillText("VALENZA", w * 0.5, h2 * 0.71);
+      ctx.fillText("ROSSAVEL", w * 0.5, h2 * 0.71);
     });
     const paddleRim = new THREE.Mesh(
       new THREE.CylinderGeometry(0.255, 0.255, 0.030, 20).rotateX(Math.PI * 0.5),
@@ -3546,6 +3566,7 @@ varying float vPitLedWork;
     signBack.position.set(0, 0.22, 0.903);
     stickGroup.add(signBack);
     group.userData.lollipopSigns = { front: signFront, back: signBack };
+    lollipopHolder.name = "Pit lollipop holder";
     lollipopHolder.add(stickGroup);
     boxGroup.add(lollipopHolder);
 
@@ -3562,7 +3583,7 @@ varying float vPitLedWork;
       }
       boxGroup.add(mesh);
     };
-    addBatchedCrewMesh(allCrewSuit, crewSuitMat, "Pit crew Nomex suits");
+    addBatchedCrewMesh(allCrewSuit, crewSuitMat, "Pit crew fireproof suits");
     addBatchedCrewMesh(allCrewTrim, crewTrimMat, "Pit crew carbon trim & tires");
     addBatchedCrewMesh(allCrewWhite, crewWhiteMat, "Pit crew piping");
     addBatchedCrewMesh(allCrewHelm, crewHelmetMat, "Pit crew helmets");
@@ -3573,7 +3594,7 @@ varying float vPitLedWork;
     addBatchedCrewMesh(allCrewLed, crewGunLedMat, "Pit crew wheel gun ready LEDs");
     addBatchedCrewMesh(allCrewShadow, crewShadowMat, "Pit crew contact shadows", 4);
 
-    // 6. Clean Connected Overhead F1 Pit Gantry Truss (vertical stanchion strictly behind rear axle z <= -2.2!)
+    // 6. Clean Connected Overhead Pit Gantry Truss (vertical stanchion strictly behind rear axle z <= -2.2!)
     //    + Realistic Overhead Hose Reels + 4 Sleek Matte-Charcoal Braided Catenary Air Hoses!
     {
       const hoseGroup = new THREE.Group();
@@ -3623,6 +3644,7 @@ varying float vPitLedWork;
 
       // Compute outboard drop point (outside each gunner's shoulders!) + attach realistic overhead pneumatic hose reels
       const hoseDropX = (gs) => gs.x - gs.inwardX * 0.30;
+      for (const gs of gunnerSpecs) gunnerReels[(gs.inwardX < 0 ? 0 : 1) + (gs.z > 0 ? 0 : 2)] = [hoseDropX(gs), boomY - 0.26, gs.z];
       for (let hi = 0; hi < gunnerSpecs.length; hi++) {
         const gs = gunnerSpecs[hi];
         const rx = hoseDropX(gs);
@@ -3826,8 +3848,9 @@ uniform vec4 uPitCornerProg;`,
     group.userData.boxYaw = pitYaw;
     group.userData.garageSideX = garageSideX;
     group.userData.lollipopArm = stickGroup;
+    group.userData.hoseReels = gunnerReels;
 
-    // Compact hooded 3-lamp Overhead F1 Pit Release Traffic Light Box suspended cleanly from the overhead gantry truss
+    // Compact hooded 3-lamp Overhead Pit Release Traffic Light Box suspended cleanly from the overhead gantry truss
     // at y = 2.44 m, z = 1.92 m (ZERO vertical stanchion in front of rear axle!; strictly mutually-exclusive RED vs GREEN driven by uPitBox!)
     {
       const relGroup = new THREE.Group();
@@ -3876,7 +3899,7 @@ uniform vec4 uPitCornerProg;`,
         mat.onBeforeCompile = (shader) => {
           shader.uniforms.uPitBox = pitBoxUniform;
           shader.uniforms.uLampRole = { value: roleVec };
-          // Mutually-exclusive FIA Pit Release Traffic Light state driven directly by uPitBox:
+          // Mutually-exclusive Pit Release Traffic Light state driven directly by uPitBox:
           //   ONLY RED during servicing (uPitBox.y > 0.5 && uPitBox.z < 0.5)
           //   OR ONLY GREEN on release (uPitBox.z > 0.5) — NEVER green and red lit simultaneously!
           shader.fragmentShader = shader.fragmentShader
@@ -3962,7 +3985,7 @@ const _hexC = new THREE.Color();
 const hexLin = (hex) => { _hexC.set(hex); return [_hexC.r, _hexC.g, _hexC.b]; };
 
 /** Signs, liveries, flags and banners share one canvas. Everything else samples its white patch. */
-const ATLAS_W = 2048, ATLAS_H = 1024;
+const ATLAS_W = 2048, ATLAS_H = 1024 + CAR_SHEET[1], CAR_AT = 1024; // the pictures of the cars lie below everything drawn here
 const ATLAS = {
   white: [8, 8, 48, 48],
   grill: [64, 0, 512, 128], cafe: [576, 0, 512, 128], drinks: [1088, 0, 512, 128], merch: [64, 128, 512, 128],
@@ -4072,8 +4095,8 @@ function venueAtlas() {
     cell("rug0", (w, h) => { ctx.fillStyle = "#c9bfa8"; ctx.fillRect(0, 0, w, h); ["#7d3428", "#e6dcc4", "#2f5360", "#e6dcc4"].forEach((c, i) => { ctx.strokeStyle = c; ctx.lineWidth = i % 2 ? 4 : 12; const o = 8 + i * 13; ctx.strokeRect(o, o, w - o * 2, h - o * 2); }); ctx.fillStyle = "#7d3428"; for (let y = 0; y < 3; y++) for (let x = 0; x < 3; x++) { ctx.beginPath(); ctx.moveTo(66 + x * 30, 58 + y * 30); ctx.lineTo(78 + x * 30, 70 + y * 30); ctx.lineTo(66 + x * 30, 82 + y * 30); ctx.lineTo(54 + x * 30, 70 + y * 30); ctx.closePath(); ctx.fill(); } });
     cell("rug1", (w, h) => { const c = ["#d8ceb6", "#38606a", "#d8ceb6", "#c08a3a", "#d8ceb6", "#8a3a2e", "#d8ceb6", "#38606a"]; for (let i = 0; i < 24; i++) { ctx.fillStyle = c[i % 8]; ctx.fillRect(0, (i * h) / 24, w, h / 24 + 1); } });
     cell("telly", (w, h) => { ctx.fillStyle = "#7f9fb4"; ctx.fillRect(0, 0, w, h * 0.42); ctx.fillStyle = "#3f6a35"; ctx.fillRect(0, h * 0.42, w, h * 0.58); ctx.fillStyle = "#55585c"; ctx.beginPath(); ctx.moveTo(0, h); ctx.lineTo(w * 0.8, h); ctx.lineTo(w * 0.62, h * 0.44); ctx.lineTo(w * 0.54, h * 0.44); ctx.closePath(); ctx.fill(); ctx.fillStyle = "#c8281f"; ctx.fillRect(w * 0.34, h * 0.66, 58, 20); ctx.fillStyle = "#1c2129"; ctx.fillRect(w * 0.34 + 14, h * 0.59, 28, 12); ctx.fillStyle = "#1c2129"; ctx.fillRect(10, 10, 74, 44); text("LIVE", 47, 22, 18, "#f0c24a", 66); text("LAP 27", 47, 42, 16, "#f3f1ea", 66); });
-    brand("name4", "Dust Devil", "#6a3a1e"); brand("name5", "Homebound", "#3a4a2a"); brand("name6", "Voyageur", "#2a3f6b"); brand("name7", "Slow Lane", "#7a2a4a"); brand("name8", "Kestrel", "#1f5a5a"); brand("name9", "Miles & Co", "#3a3f45");
-    brand("name0", "Roadhawk", "#22344e"); brand("name1", "Wanderlite", "#7a2a20"); brand("name2", "Sunchaser", "#8a5a14"); brand("name3", "Little Nomad", "#25543f");
+    brand("name4", "Dust Devil", "#6a3a1e"); brand("name5", "Homebound", "#3a4a2a"); brand("name6", "Longmile", "#2a3f6b"); brand("name7", "Slow Lane", "#7a2a4a"); brand("name8", "Kestrel", "#1f5a5a"); brand("name9", "Miles & Co", "#3a3f45");
+    brand("name0", "Roadhawk", "#22344e"); brand("name1", "Wanderlite", "#7a2a20"); brand("name2", "Goldmile", "#8a5a14"); brand("name3", "Little Nomad", "#25543f");
     cell("toilet", (w, h) => { ctx.fillStyle = "#e9edf0"; ctx.fillRect(0, 0, w, h); text("WC", w * 0.5, h * 0.52, 66, "#1d4f80", w - 16); });
     cell("arrow", (w, h) => { ctx.fillStyle = "#e9edf0"; ctx.fillRect(0, 0, w, h); ctx.fillStyle = "#c8281f"; ctx.fillRect(18, h * 0.42, w * 0.5, h * 0.16); ctx.beginPath(); ctx.moveTo(w * 0.55, h * 0.2); ctx.lineTo(w - 16, h * 0.5); ctx.lineTo(w * 0.55, h * 0.8); ctx.closePath(); ctx.fill(); });
     cell("plate0", (w, h) => { ctx.fillStyle = "#e6e8ea"; ctx.fillRect(0, 0, w, h); text("RV 4 LIFE", w * 0.5, h * 0.55, 22, "#1b1f25", w - 8); });
@@ -4081,6 +4104,9 @@ function venueAtlas() {
     cell("poster", (w, h) => { ctx.fillStyle = "#d8392c"; ctx.fillRect(0, 0, w, h); ctx.fillStyle = "#f2d48a"; ctx.beginPath(); ctx.arc(w / 2, 70, 44, 0, TAU); ctx.fill(); text("RACE", w / 2, 138, 34, "#f6f3ea", w - 12); text("DAY", w / 2, 168, 30, "#f6f3ea", w - 12); });
     cell("tent0", (w, h) => { ctx.fillStyle = "#1c2027"; ctx.fillRect(0, 0, w, h); text("TEAM 27", w * 0.5, h * 0.53, 84, "#f3efe4", w - 30); });
     cell("tent1", (w, h) => { ctx.fillStyle = "#f3efe4"; ctx.fillRect(0, 0, w, h); text("PADDOCK CLUB", w * 0.5, h * 0.53, 64, "#1e3046", w - 30); });
+    // its alpha tells paint from everything else, so nothing may shine through from below
+    ctx.fillStyle = "#ffffff"; ctx.fillRect(0, CAR_AT, ...CAR_SHEET);
+    carSheet.then((img) => { if (!img) return; ctx.clearRect(0, CAR_AT, ...CAR_SHEET); ctx.drawImage(img, 0, CAR_AT); _atlasTex.needsUpdate = true; });
   });
   _atlasTex.generateMipmaps = true;
   _atlasTex.minFilter = THREE.LinearMipmapLinearFilter;
@@ -4343,7 +4369,7 @@ class VenueKit {
     if (inner) this.loft(over, { paintAt: (i, j) => inner((zs[i] + zs[i + 1]) / 2, -1, j) });
     // upright ends, at full width up to where the roof edge begins to round
     for (const [z, f, k] of [[zs[0], false, 0], [zs[zs.length - 1], true, zs.length - 1]]) {
-      const n = 6, g = [0, 1, 2, 3, 4].map((q) => { const y = q === 4 ? top(z) : mixN(bot(z), top(z) - ch * 0.8, q / 3), w = hw(y, z) - (q === 4 ? ch * 0.7 : 0); return Array.from({ length: n + 1 }, (_, m) => [mixN(-w, w, m / n), y, z]); });
+      const n = this.fine ? 12 : 6, g = [0, 1, 2, 3, 4].map((q) => { const y = q === 4 ? top(z) : mixN(bot(z), top(z) - ch * 0.8, q / 3), w = hw(y, z) - (q === 4 ? ch * 0.7 : 0); return Array.from({ length: n + 1 }, (_, m) => [mixN(-w, w, m / n), y, z]); });
       if (top(z) - bot(z) > 0.02) this.loft(g, { flip: !f, paintAt: (i, j) => rim(z, g[i][0][1] * 0.5 + g[i + 1][0][1] * 0.5, f ? -99 : 99, j) });
     }
     if (under) {
@@ -4510,7 +4536,7 @@ void rdDent(inout vec3 p, vec4 at, vec4 push) {
 }
 void rdItem(in vec3 inP, in vec3 inN, out vec3 p, out vec3 n) {
   vec4 at = rdRow(0), q = rdRow(1), st = rdRow(4);
-  int kind = int(aSurf.w * 255.0 + 0.5);
+  int kind = int(aSurf.w * 255.0 + 0.5) & 7;
   float loose = aSurf.z * 2.0;
   p = inP; n = inN;
   vRdCrush = 0.0;
@@ -4548,11 +4574,12 @@ function venueMaterial(rowTex, windUniform, lamp = 0) {
   const mat = new THREE.MeshStandardMaterial({ map: venueAtlas(), vertexColors: true, roughness: 1, metalness: 1, envMapIntensity: 0.9 });
   mat.name = "Trackside venue";
   mat.userData.hasAtmo = true;
-  mat.customProgramCacheKey = () => "ApexVenueRows2026_v1";
+  mat.customProgramCacheKey = () => "ApexVenueRows2026_v3";
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uRowTex = rowTex;
     shader.uniforms.uWindTime = windUniform;
     shader.uniforms.uVenueLamp = { value: lamp };
+    Object.assign(shader.uniforms, CAMP_MAPS, CAMP_LAMPS);
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", `#include <common>
 uniform float uVenueLamp;
@@ -4560,7 +4587,7 @@ varying float vRdLamp;
 varying vec3 vAtmoWorldPos;
 varying vec3 vAtmoWorldNormal;
 varying float vAtmoSplashY;
-uniform float uNightLampStrength;
+uniform float uNightLampStrength;${CAMP_VERT}
 ${ROW_GLSL}${ITEM_GLSL}`)
       .replace("#include <beginnormal_vertex>", `vec3 rdP, rdN;
 rdItem(position, normal, rdP, rdN);
@@ -4570,30 +4597,40 @@ vAtmoWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
 vAtmoWorldNormal = normalize(mat3(modelMatrix) * objectNormal);
 vAtmoSplashY = transformed.y - rdRow(4).y;
 {
-  int kd = int(aSurf.w * 255.0 + 0.5);
+  int kd = int(aSurf.w * 255.0 + 0.5) & 7;
   float glow = kd == ${K_GLOW} ? aSurf.z * 2.0 : kd == ${K_NIGHT} ? aSurf.z * 2.0 * mix(0.16, 1.0, clamp(uNightLampStrength, 0.0, 1.0)) : 0.0;
   vRdSurf = vec3(aSurf.xy, glow * (1.0 - rdRow(4).w));
   vRdLamp = uVenueLamp * uNightLampStrength * (1.0 - smoothstep(1.7, 3.3, vAtmoSplashY)) * (0.55 + 0.45 * vAtmoWorldNormal.y);
+  ${campVert("position", "normal", "vAtmoSplashY", "int(aSurf.w * 255.0 + 0.5)")}
 }`);
     // colours are stored as square roots so that dark paint keeps its steps
     shader.vertexShader = shader.vertexShader.replace("#include <color_vertex>", `#include <color_vertex>
 vColor.rgb *= vColor.rgb;
-if (int(aSurf.w * 255.0 + 0.5) == ${K_CLOTH} && normal.y < -0.15) vColor.rgb *= 0.62;`);
+if ((int(aSurf.w * 255.0 + 0.5) & 7) == ${K_CLOTH} && normal.y < -0.15) vColor.rgb *= 0.62;`);
     applyWorldAtmosphere?.(shader, {
       cloudShadows: true, dualCascade: true, aerialPerspective: true, wetSurface: true,
       cloudStrength: 0.60, farFadeStart: 145.0, farFadeEnd: 215.0,
     });
     shader.fragmentShader = shader.fragmentShader
-      .replace("#include <common>", "#include <common>\nvarying vec3 vRdSurf;\nvarying float vRdCrush;\nvarying float vRdLamp;")
-      .replace("#include <roughnessmap_fragment>", "float roughnessFactor = mix(roughness * vRdSurf.x, 0.72, vRdCrush * 0.5);")
-      .replace("#include <metalnessmap_fragment>", "float metalnessFactor = metalness * vRdSurf.y;")
+      .replace("#include <common>", "#include <common>\nvarying vec3 vRdSurf;\nvarying float vRdCrush;\nvarying float vRdLamp;" + CAMP_FRAG + (shader.fragmentShader.includes("varying vec3 vAtmoWorldNormal;") ? "" : "\nvarying vec3 vAtmoWorldNormal;") + (shader.fragmentShader.includes("uniform float uNightLampStrength;") ? "" : "\nuniform float uNightLampStrength;") + LAMPS_GLSL)
+      .replace("#include <map_fragment>", campColor("else { sampledDiffuseColor = textureGrad(map, cpUv, cpDx, cpDy); diffuseColor *= sampledDiffuseColor; }"))
+      // the pictures of the cars know which pixel is paint; everything else in the sheet is opaque and takes its colour as ever
+      .replace("#include <color_fragment>", "diffuseColor.rgb *= mix(vec3(1.0), vColor.rgb, clamp(sampledDiffuseColor.a * 2.0 - 1.0, 0.0, 1.0));")
+      .replace("#include <roughnessmap_fragment>", "float roughnessFactor = mix(clamp(roughness * vRdSurf.x * cpRough, 0.04, 1.0), 0.72, vRdCrush * 0.5);")
+      .replace("#include <metalnessmap_fragment>", "float metalnessFactor = metalness * vRdSurf.y * cpMetal;")
       // creased metal and fallen cloth shade by their real facets
       .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>
 if (vRdCrush > 0.02) {
   vec3 facet = normalize(cross(dFdx(vViewPosition), dFdy(vViewPosition)));
   normal = normalize(mix(normal, facet, min(vRdCrush * 0.85, 0.85)));
-}`)
-      .replace("#include <emissivemap_fragment>", `#include <emissivemap_fragment>\ntotalEmissiveRadiance += (diffuseColor.rgb + 0.02) * vRdSurf.z * 5.0 + diffuseColor.rgb * ${LAMP_RGB} * vRdLamp;`);
+}${CAMP_NORMAL}`)
+      // on a picture of embers only what is red hot glows, and it breathes
+      .replace("#include <emissivemap_fragment>", `#include <emissivemap_fragment>
+float cpBreath = 0.8 + 0.2 * sin(uCampTime * 1.9 + vCampP.x * 17.0) * sin(uCampTime * 1.3 - vCampP.z * 23.0);
+vec3 cpLit = diffuseColor.rgb + 0.02; // after dark a lamp burns behind the windows and what the glass mirrored by day is gone
+if (cpPhoto && !cpTv) cpLit = mix(cpLit, cpLit * vec3(1.35, 0.80, 0.38) * (0.25 + 1.9 * dot(cpLit, vec3(0.33))), clamp(uNightLampStrength, 0.0, 1.0));
+totalEmissiveRadiance += ((cpCode & 8) != 0 ? mix(vec3(1.0, 0.30, 0.05), vec3(1.0, 0.62, 0.20), cpCore) * cpFire * cpBreath : cpLit) * vRdSurf.z * 5.0 + diffuseColor.rgb * ${LAMP_RGB} * vRdLamp * 0.4;
+if (uNightLampStrength > 0.004) totalEmissiveRadiance += diffuseColor.rgb * uNightLampStrength * campLampLight(vAtmoWorldPos, inverseTransformDirection(normal, viewMatrix), 0.25);`);
   };
   return mat;
 }
@@ -4615,8 +4652,8 @@ function venueDepthMaterial(rowTex, windUniform) {
 const steelOf = (k) => k.paint(0x9aa1a7, 0.42, 0.6);
 const darkOf = (k) => k.paint(0x15181b, 0.8);
 const plasticOf = (k, hex) => k.paint(hex, 0.62);
-const woodOf = (k) => k.paint(0x9a7146, 0.85);
-const glassOf = (k) => k.paint(0x54636e, 0.10, 0.72); // tinted: mostly a dim mirror of the sky
+const woodOf = (k) => (k.wood ? k.wood(0x9a7146) : k.paint(0x9a7146, 0.85));
+const glassOf = (k) => (k.fine ? k.paint(0x1b2329, 0.06, 0.42) : k.paint(0x54636e, 0.10, 0.72)); // tinted: mostly a dim mirror of the sky
 const lampOf = (k, hex = 0xffd9a0, g = 1) => k.paint(hex, 0.4, 0, { kind: K_NIGHT, glow: g });
 
 /** z samples for a body: outline corners, wheel arches and an even fill in between. */
@@ -4646,6 +4683,7 @@ const archBottom = (base, arches) => (z) => {
 
 /** A bicycle standing on y, its wheels in the x or z direction. */
 function bicycle(k, x, y, z, hex, axis = "x") {
+  if (k.fine) return k.fine.bicycle(k, x, y, z, hex, axis);
   const P = (a, b, c = 0) => (axis === "x" ? [x + a, y + b, z + c] : [x + c, y + b, z + a]), r = 0.33, n = 14;
   k.paint(0x15181b, 0.85);
   for (const s of [-0.52, 0.52]) for (let q = 0; q < n; q++) { const a = (q / n) * TAU, b = ((q + 1) / n) * TAU; k.rod(P(s + Math.cos(a) * r, r + Math.sin(a) * r), P(s + Math.cos(b) * r, r + Math.sin(b) * r), 0.018, 0.018, 3, { caps: false }); }
@@ -4688,7 +4726,7 @@ function modelCoach(k, w, h, d, variant, opt) {
   if (retro) { belt = 1.36; winTop = 1.98; } else if (hivan) { belt = 1.32; winTop = 1.94; } else if (bus) { belt = 1.62; winTop = 2.24; } else if (expo) { belt = 1.86; winTop = 2.36; } else if (carrier) { belt = 1.44; winTop = 2.0; } else if (silver) { belt = 1.30; winTop = 1.92; }
   const top = outline(pts), bot = archBottom(expo ? 0.96 : bus ? 0.52 : camper ? 0.44 : 0.42, arches);
   // windows of the door side (first) and the far side
-  const doorZ = bus ? [bz - 1.10, bz - 0.40] : hivan ? [u(0.38), u(0.38) + 1.06] : camper ? [u(0.50), u(0.50) + 0.68] : [u(0.66), u(0.66) + 0.68];
+  let doorZ = bus ? [bz - 1.10, bz - 0.40] : hivan ? [u(0.38), u(0.38) + 1.06] : camper ? [u(0.50), u(0.50) + 0.68] : [u(0.66), u(0.66) + 0.68];
   let winD, winO = [];
   if (bus) { for (let z = tail + 0.34; z + 0.66 < bz - 0.3; z += 0.80) winO.push([z, z + 0.66]); winD = winO.filter((q) => q[1] < doorZ[0] - 0.06); }
   else if (hivan) { winD = [[u(0.10), u(0.30)], [nose - 1.94, nose - 1.52]]; winO = [[u(0.14), u(0.30)], [u(0.44), u(0.62)], [nose - 1.94, nose - 1.52]]; }
@@ -4700,6 +4738,17 @@ function modelCoach(k, w, h, d, variant, opt) {
       : camper ? [[u(0.10), u(0.24)], [u(0.31), u(0.45)], [u(0.70), u(0.88)]]
         : [[u(0.09), u(0.24)], [u(0.33), u(0.52)], [u(0.80), u(0.92)]];
     winO = kind === "classA" ? [[u(0.14), u(0.30)], [u(0.42), u(0.60)], [u(0.70), u(0.80)], [u(0.88), nose - 0.30]] : [[u(0.12), u(0.30)], [u(0.44), u(0.62)], [u(0.76), u(0.88)]];
+  }
+  if (opt.tv !== undefined && !bus) { // a television stands where the door would open: the door goes to a free piece of wall, a window takes its place
+    const was = doorZ, g = was[1] - was[0], ok = (z) => z > tail + 0.35 && z + g < bodyZ1 - 0.5 && (z + g * 1.5 + 0.1 < opt.tv - 0.5 || z - 0.12 > opt.tv + 0.5) && !arches.some((a) => z < a.z + a.r + 0.06 && z + g > a.z - a.r - 0.06);
+    let best = null;
+    for (let z = tail + 0.35; z < bodyZ1 && !ok(was[0]); z += 0.05) if (ok(z) && (best === null || Math.abs(z - was[0]) < Math.abs(best - was[0]))) best = z;
+    if (best !== null) {
+      const meets = (q, a, b) => q[1] > a && q[0] < b;
+      doorZ = [best, best + g]; winD = winD.filter((q) => !meets(q, best - 0.08, best + g + 0.08));
+      if (!hivan && !meets(was, best - 0.1, best + g + 0.1) && !winD.some((q) => meets(q, was[0] - 0.08, was[1] + 0.08))) winD.push(was);
+      winD.sort((a, b) => a[0] - b[0]);
+    }
   }
   const cuts = [0, 0.26, 0.5, 0.75, 1.001].map((t) => tail + (bodyZ1 - tail) * t);
   const marks = [...cuts.slice(1, 4), ...pts.map((q) => q[0]), ...winD.flat(), ...winO.flat(), ...doorZ];
@@ -4727,7 +4776,8 @@ function modelCoach(k, w, h, d, variant, opt) {
     const onDoor = s === door && z > doorZ[0] && z < doorZ[1];
     const win = (s === door ? winD : winO).some((q) => z > q[0] && z < q[1]);
     if (SILL(r) && win && top(z) > winTop + 0.1) { glassOf(k); return true; }
-    if (onDoor && r > (carrier ? 1 : 0) && !hivan) { if (bus || silver) k.paint(0x9aa3a9, 0.35, 0.6); else k.paint(0xe7e4db, 0.45); if (SILL(r) && !lod) glassOf(k); return true; }
+    if (k.fine && onDoor && opt.open && r > 0 && r < 5) return false; // the open door shows the room behind
+    if (onDoor && !k.fine && r > (carrier ? 1 : 0) && !hivan) { if (bus || silver) k.paint(0x9aa3a9, 0.35, 0.6); else k.paint(0xe7e4db, 0.45); if (SILL(r) && !lod) glassOf(k); return true; }
     if (bus) { if (r === 0) k.paint(0x1d2023, 0.7); else if (z < bz && r === 2) k.paint(0x1b1e21, 0.6); else if (z < bz && r === 4) k.paint(0x23272b, 0.55); else first(); return true; }
     if (silver) { if (r === 2) first(); else metal(); return true; }
     if (hivan) { if (r === 0) k.paint(0x23272b, 0.75); else if (r === 2 && opt.trim) second(); else first(); return true; }
@@ -4751,7 +4801,7 @@ function modelCoach(k, w, h, d, variant, opt) {
     if (silver) { if (inner && Math.abs(slope) > 0.75 && y > 1.52) glassOf(k); else metal(); return true; }
     if (retro && inner && Math.abs(slope) > 0.72 && y > 1.46) { glassOf(k); return true; }
     if (expo) { first(); return true; }
-    if (kind === "trailer" && front && y > 1.5) { glassOf(k); return true; }
+    if (kind === "trailer" && front && y > 1.5 && !k.fine) { glassOf(k); return true; }
     if (Math.abs(slope) > 2 && y < 1.12) { if (retro || camper) first(); else k.paint(0xb9bcbd, 0.5); return true; }
     base();
     return true;
@@ -4764,13 +4814,14 @@ function modelCoach(k, w, h, d, variant, opt) {
     const a = bodyZ1 - 0.03, cp = kind === "alcove" ? [[a, 1.96], [a + 0.42, 1.96], [a + 1.14, 1.30], [nose - 0.12, 1.10], [nose, 0.86]]
       : expo ? [[a, 2.40], [a + 0.05, 2.46], [nose - 0.34, 2.46], [nose - 0.17, 2.30], [nose - 0.05, 1.52], [nose, 1.36]]
         : [[a, 1.76], [a + 0.05, 1.80], [a + 1.02, 1.80], [a + 1.58, 1.26], [nose - 0.14, 1.14], [nose, 0.92]];
-    const ct = outline(cp), wy = expo ? [1.52, 2.20] : [1.28, 1.72], wz = kind === "alcove" ? [[a + 0.16, a + 0.74]] : expo ? [[a + 0.42, nose - 0.30]] : [[a + 0.10, a + 0.54], [a + 0.62, a + 1.22]];
+    const edge = outline(cp), ct = k.fine && !expo ? (z) => (edge(z - 0.14) + edge(z - 0.07) * 2 + edge(z) * 3 + edge(z + 0.07) * 2 + edge(z + 0.14)) / 9 : edge, wy = expo ? [1.52, 2.20] : [1.28, 1.72], wz = kind === "alcove" ? [[a + 0.16, a + 0.74]] : expo ? [[a + 0.42, nose - 0.30]] : [[a + 0.10, a + 0.54], [a + 0.62, a + 1.22]];
     k.shell({
-      zs: bodyStations(a, nose, [...cp.map((q) => q[0]), ...wz.flat()], lod ? [] : arches.slice(0, 1), lod ? 9 : 0.5), top: ct, bot: archBottom(expo ? 0.72 : 0.40, arches.slice(0, 1)), rows: [0, expo ? 0.98 : 0.62, wy[0], wy[1], 9],
+      zs: bodyStations(a, nose, [...cp.map((q) => q[0]), ...wz.flat()], lod ? [] : arches.slice(0, 1), lod ? 9 : k.fine ? 0.14 : 0.5), top: ct, bot: archBottom(expo ? 0.72 : 0.40, arches.slice(0, 1)), rows: [0, expo ? 0.98 : 0.62, wy[0], wy[1], 9],
       hw: (y, z) => cabHw - 0.12 * clamp01((z - nose + 0.7) / 0.7) ** 2 - (y > wy[0] ? (y - wy[0]) * 0.16 : 0),
       side: (s, z, r) => { if (r === 2 && wz.some((q) => z > q[0] && z < q[1]) && ct(z) > wy[0] + 0.22) glassOf(k); else if (r === 0) k.paint(0x23272b, 0.7); else if (kind === "alcove") base(); else first(); return true; },
       rim: (z, y, sl, j) => { if (sl < -0.8 && j > 0 && j < 5 && y > wy[0] - 0.02 && y < ct(a + 0.1) - 0.03) glassOf(k); else if (kind === "alcove") base(); else first(); return true; }, ch: 0.10, under: false,
     });
+    if (k.fine) k.fine.cab = { top: ct, a, wy, wz, hw: (y, z) => cabHw - 0.12 * clamp01((z - nose + 0.7) / 0.7) ** 2 - (y > wy[0] ? (y - wy[0]) * 0.16 : 0) };
     if (!expo) {
       const y0 = kind === "alcove" ? 1.98 : 1.84, z1 = nose - (kind === "alcove" ? 0.34 : 1.04);
       k.hull([[bodyZ1 - 0.03, y0], [bodyZ1 - 0.03, roof], [z1 - 0.42, roof], [z1 - 0.10, roof - 0.20], [z1, y0 + 0.24], [z1 - 0.10, y0]], hwBase, { ch: 0.05, colAt: base });
@@ -4793,6 +4844,7 @@ function modelCoach(k, w, h, d, variant, opt) {
     }
     return;
   }
+  if (k.fine) k.fine.coach = { kind, L, W, H: h, door, nose, tail, len, mid, roof, floor, belt, winTop, hw, hwBase, top, u, panel, arches, doorZ, bodyZ1, bz, cabHw, camper, boxed, bus, hivan, silver, expo, retro, carrier, opt, base, first, second, steelOf, glassOf };
   k.box(0, 0.42, mid, W * 0.5, 0.16, len * 0.94);
   if (expo) k.box(0, 0.80, mid, W * 0.42, 0.34, len * 0.94);
   for (const a of arches) {
@@ -4808,7 +4860,8 @@ function modelCoach(k, w, h, d, variant, opt) {
     k.paint(0x24282c, 0.6, 0.4);
     for (const s of [-1, 1]) k.rod([s * 0.62, 0.46, nose - 0.1], [0, 0.46, L / 2 - 0.12], 0.045, 0.045, 5);
     k.rod([0, 0.5, L / 2 - 0.16], [0, -0.3, L / 2 - 0.16], 0.035, 0.035, 6);
-    k.paint(0xdfe3e6, 0.4, 0.1); k.can(-0.16, 0.5, nose + 0.22, 0.13, 0.42, 9, 0.11); k.can(0.16, 0.5, nose + 0.22, 0.13, 0.42, 9, 0.11);
+    if (k.fine) k.fine.front(k);
+    if (!k.fine) { k.paint(0xdfe3e6, 0.4, 0.1); k.can(-0.16, 0.5, nose + 0.22, 0.13, 0.42, 9, 0.11); k.can(0.16, 0.5, nose + 0.22, 0.13, 0.42, 9, 0.11); }
     for (const z of [tail + 0.4, nose - 0.5]) for (const s of [-1, 1]) { steelOf(k); k.rod([s * (W / 2 - 0.3), 0.45, z], [s * (W / 2 - 0.3), -0.3, z], 0.025, 0.025, 5); }
   } else {
     // half width of whatever carries the lamps, their height, and where the mirrors hang
@@ -4819,17 +4872,17 @@ function modelCoach(k, w, h, d, variant, opt) {
     if (bus) { k.paint(0x15181b, 0.5, 0.3).box(0, 0.94, nose + 0.002, 0.86, 0.34, 0.03); steelOf(k); for (let q = 0; q < 4; q++) k.box(0, 0.83 + q * 0.075, nose + 0.018, 0.82, 0.018, 0.012); k.paint(0xffa22a, 0.4, 0, { kind: K_NIGHT, glow: 0.9 }); for (const x of [-0.62, -0.42, 0.42, 0.62]) k.box(x, roof - 0.07, bz - 0.20, 0.09, 0.06, 0.05); }
     if (hivan || boxed) k.paint(0x15181b, 0.55, 0.2).box(0, ly + 0.02, nose + 0.002, fw * 0.96, 0.17, 0.03);
     k.paint(0xdde4e8, 0.15, 0.1);
-    for (const s of [-1, 1]) if (bus) k.rod([s * (fw - 0.12), ly, nose - 0.08], [s * (fw - 0.12), ly, nose + 0.03], 0.10, 0.10, 10); else k.box(s * (boxed || hivan ? fw - 0.17 : W / 2 - 0.42), ly, nose + 0.005, 0.30, 0.16, 0.06);
+    if (k.fine) { k.fine.front(k); k.use("body"); k.fine.headlamps(k, fw, ly); } else for (const s of [-1, 1]) if (bus) k.rod([s * (fw - 0.12), ly, nose - 0.08], [s * (fw - 0.12), ly, nose + 0.03], 0.10, 0.10, 10); else k.box(s * (boxed || hivan ? fw - 0.17 : W / 2 - 0.42), ly, nose + 0.005, 0.30, 0.16, 0.06);
     k.paint(0x1b1e21, 0.5);
     for (const s of [-1, 1]) { k.rod([s * mw, my, mz], [s * (mw + 0.20), my - 0.04, mz + 0.16], 0.018, 0.018, 4); k.box(s * (mw + 0.21), my - (low ? 0.02 : 0.20), mz + 0.18, 0.06, low ? 0.24 : 0.36, low ? 0.14 : 0.2); }
-    if (kind === "classA") for (const s of [-0.5, 0.5]) k.rod([s * 0.3, 1.36, nose - 0.02], [s * 1.5, 1.44, nose - 0.02], 0.012, 0.012, 4); // wipers
+    if (kind === "classA" && !k.fine) for (const s of [-0.5, 0.5]) k.rod([s * 0.3, 1.36, nose - 0.02], [s * 1.5, 1.44, nose - 0.02], 0.012, 0.012, 4); // wipers
   }
   // tail: lamps, window, ladder or spare wheel, plate, sometimes bicycles on a rack
   const tw = hw(1.0, tail);
-  for (const s of [-1, 1]) k.paint(0x8d1210, 0.3).box(s * (tw - 0.20), expo ? 1.16 : 0.98, tail - 0.012, silver ? 0.14 : 0.22, silver ? 0.14 : 0.3, 0.04);
-  if (expo) { k.paint(0x131416, 0.92).rod([0.42, 1.62, tail + 0.02], [0.42, 1.62, tail - 0.20], 0.48, 0.48, 14); k.paint(0x3a3f45, 0.5, 0.4).rod([0.42, 1.62, tail - 0.19], [0.42, 1.62, tail - 0.215], 0.27, 0.27, 10); }
-  else if (bus) { glassOf(k); for (const s of [-1, 1]) k.box(s * 0.56, 1.95, tail - 0.008, 0.72, 0.52, 0.03); } else if (!silver && !retro) glassOf(k).box(0, 1.78, tail - 0.008, 1.2, 0.5, 0.03);
-  k.paint(0x9aa0a6, 0.4, 0.5).box(0, 0.62, tail - 0.05, Math.min(W * 0.86, tw * 1.9), 0.16, 0.12);
+  if (k.fine) k.fine.tail(k, tw); else for (const s of [-1, 1]) k.paint(0x8d1210, 0.3).box(s * (tw - 0.20), expo ? 1.16 : 0.98, tail - 0.012, silver ? 0.14 : 0.22, silver ? 0.14 : 0.3, 0.04);
+  if (expo && !k.fine) { k.paint(0x131416, 0.92).rod([0.42, 1.62, tail + 0.02], [0.42, 1.62, tail - 0.20], 0.48, 0.48, 14); k.paint(0x3a3f45, 0.5, 0.4).rod([0.42, 1.62, tail - 0.19], [0.42, 1.62, tail - 0.215], 0.27, 0.27, 10); }
+  else if (bus) { glassOf(k); for (const s of [-1, 1]) k.box(s * 0.56, 1.95, tail - 0.008, 0.72, 0.52, 0.03); } else if (!silver && !retro) { if (k.fine) k.fine.window(k, [0.62, 1.50, tail - 0.012], [-0.62, 1.50, tail - 0.012], [-0.62, 2.06, tail - 0.012], [0.62, 2.06, tail - 0.012], 1); else glassOf(k).box(0, 1.78, tail - 0.008, 1.2, 0.5, 0.03); }
+  if (k.fine) k.fine.stern(k, tw); else k.paint(0x9aa0a6, 0.4, 0.5).box(0, 0.62, tail - 0.05, Math.min(W * 0.86, tw * 1.9), 0.16, 0.12);
   k.paint(0xffffff, 0.6); k.quad([0.55, 0.78, tail - 0.03], [0.15, 0.78, tail - 0.03], [0.15, 0.90, tail - 0.03], [0.55, 0.90, tail - 0.03], "plate0");
   k.part("ladder", [-0.78, 1.8, tail - 0.1], [0.2, 1.1, 0.05], { off: 0.7 }); steelOf(k);
   if (!silver && !hivan && !retro) {
@@ -4868,10 +4921,12 @@ function modelCoach(k, w, h, d, variant, opt) {
   // door: frame, handle, lamp, folding steps
   const dm = (doorZ[0] + doorZ[1]) / 2, fx = door * (hw(1.4, dm) + 0.015), dy0 = expo ? 1.02 : carrier ? 1.14 : 0.58, high = expo || carrier, dy1 = Math.min(expo ? 2.5 : bus ? 2.36 : 2.14, roof - 0.12);
   k.use(panel(door, dm));
+  if (k.fine) k.fine.door(k, dm, dy0, dy1, fx); else {
   k.paint(hivan ? 0x15181b : 0x8b9197, 0.45, hivan ? 0 : 0.5);
   for (const z of doorZ) k.box(fx, (dy0 + dy1) / 2, z, 0.03, dy1 - dy0, hivan ? 0.014 : 0.03);
   k.box(fx, dy1, dm, 0.03, hivan ? 0.014 : 0.03, doorZ[1] - doorZ[0] + 0.02); k.paint(0x202428, 0.5); k.box(fx + door * 0.02, dy0 + 0.62, doorZ[0] + 0.1, 0.05, 0.12, 0.04);
   if (hivan) { k.paint(0x15181b, 0.5); k.box(fx, 1.18, u(0.18), 0.02, 0.03, u(0.38) - u(0.02)); glassOf(k).box(fx - door * 0.004, 1.63, dm + 0.05, 0.03, 0.56, 0.72); }
+  }
   k.paint(0xffe2ae, 0.4, 0, { kind: K_NIGHT, glow: 1.1 }).box(fx + door * 0.02, dy1 + 0.10, dm, 0.05, 0.08, 0.22);
   // what makes a white box a motorhome: lockers, vents, filler flap, marker lamps
   if (!retro && !silver && !hivan) {
@@ -4882,6 +4937,7 @@ function modelCoach(k, w, h, d, variant, opt) {
       for (let z0 = tail + 0.16; z0 < bodyZ1 - 0.9; z0 += 0.12) {
         const z1 = z0 + 0.86;
         if (!free(z0, z1) || (s === door && z1 > doorZ[0] - 0.08 && z0 < doorZ[1] + 0.08)) continue;
+        if (k.fine) { k.use(panel(s, (z0 + z1) / 2)); k.fine.locker(k, s, x, y0, y1, z0, z1); z0 = z1 + 0.02; continue; }
         k.use(panel(s, (z0 + z1) / 2)).small(); k.paint(0x5d6468, 0.6);
         for (const y of [y0, y1]) k.box(x, y, (z0 + z1) / 2, 0.008, 0.012, z1 - z0);
         for (const z of [z0, z1]) k.box(x, (y0 + y1) / 2, z, 0.008, y1 - y0, 0.012);
@@ -4892,7 +4948,7 @@ function modelCoach(k, w, h, d, variant, opt) {
     }
     if (!bus && !expo) {
       const vz = u(0.36), vx = -door * (hwBase + 0.006 - inset); k.use(panel(-door, vz));
-      k.paint(0xc4c8ca, 0.6).box(vx, 0.94, vz, 0.012, 0.26, 0.56); k.paint(0x2a2e32, 0.8); for (let q = 0; q < 4; q++) k.box(vx, 0.85 + q * 0.06, vz, 0.022, 0.022, 0.48);
+      if (k.fine) k.fine.fridge(k, -door, vx, vz); else k.paint(0xc4c8ca, 0.6).box(vx, 0.94, vz, 0.012, 0.26, 0.56); if (!k.fine) { k.paint(0x2a2e32, 0.8); for (let q = 0; q < 4; q++) k.box(vx, 0.85 + q * 0.06, vz, 0.022, 0.022, 0.48); }
     }
     k.small(false);
   }
@@ -4904,9 +4960,15 @@ function modelCoach(k, w, h, d, variant, opt) {
   // window frames, curtains and blinds make the glass read as a home
   const blind = [0xc9b993, 0xb7584a, 0x7f97a6, 0x8a9a6a][(opt.name | 0) % 4];
   for (const [s, W0] of [[door, winD], [-door, winO]]) for (const q of W0) {
-    if (top((q[0] + q[1]) / 2) < winTop + 0.1) continue;
+    if (top((q[0] + q[1]) / 2) < winTop + 0.1 || (k.fine && hivan && q[1] > nose - 2)) { // only as far as the roof leaves room for it
+      const g = k.fine ? zs.slice(1).map((z, i) => [zs[i], z]).filter(([a, b]) => a > q[0] - 0.01 && b < q[1] + 0.01 && top((a + b) / 2) > winTop + 0.1).flat() : [];
+      if (g.length) { const P = (y, z) => [s * (hw(y, z) + 0.004), y, z]; k.use(panel(s, g[0])); k.fine.seam(k, [P(belt, g[0]), P(belt, g.at(-1)), P(winTop, g.at(-1)), P(winTop, g[0])]); }
+      continue;
+    }
     const zc = (q[0] + q[1]) / 2, zw = q[1] - q[0], x = s * (hw((belt + winTop) / 2, zc) + 0.01);
-    k.use(panel(s, zc)); k.paint(0x3a3f44, 0.5, 0.2);
+    k.use(panel(s, zc));
+    if (k.fine && !(bus && zc > u(0.8)) && !(hivan && zc > nose - 2)) { const P = (y, z) => [s * (hw(y, z) + 0.004), y, z], a = q[s > 0 ? 1 : 0], b = q[s > 0 ? 0 : 1], e = 0.03 * s; k.fine.window(k, P(belt - 0.03, a + e), P(belt - 0.03, b - e), P(winTop + 0.03, b - e), P(winTop + 0.03, a + e), Math.floor(zc * 7 + (opt.name | 0) * 3 + s)); continue; }
+    k.paint(0x3a3f44, 0.5, 0.2);
     k.box(x, belt, zc, 0.025, 0.035, zw + 0.03); k.box(x, winTop, zc, 0.025, 0.035, zw + 0.03);
     k.box(x, (belt + winTop) / 2, q[0], 0.025, winTop - belt, 0.035); k.box(x, (belt + winTop) / 2, q[1], 0.025, winTop - belt, 0.035);
     if (bus) k.box(x, belt + (winTop - belt) * 0.55, zc, 0.02, 0.022, zw);
@@ -4924,6 +4986,7 @@ function modelCoach(k, w, h, d, variant, opt) {
   // what a torn side shows: floor, bunk, galley, dinette, wardrobe, back wall
   k.use("body");
   const iw = W - (silver ? 0.6 : hivan ? 0.46 : carrier ? 0.66 : 0.34), wall = roof - floor - 0.16, wy = floor + wall / 2, in1 = bus ? bz - 0.2 : hivan ? nose - 1.7 : silver ? u(0.93) : bodyZ1, in0 = silver ? u(0.07) : tail, seat = [0x5d6f86, 0x8a4a3a, 0x5a7a58, 0x9a7a4a][(opt.name | 0) % 4];
+  if (k.fine) { k.fine.room(k, iw, wall, wy, in0, in1); k.fine.extras(k, dm); } else {
   k.paint(0x8a6a4a, 0.8).box(0, floor, (in0 + in1) / 2, iw, 0.06, in1 - in0 - 0.2); // kept inside the wheel wells
   k.paint(0xd9d2c0, 0.8).box(0, wy, u(0.27), iw, wall, 0.05);
   k.paint(0xcfc7b4, 0.8).box(0, wy, u(hivan ? 0.70 : 0.77), iw, wall, 0.05);
@@ -4932,6 +4995,7 @@ function modelCoach(k, w, h, d, variant, opt) {
   if (!silver) k.paint(0xa77f55, 0.7).box(-door * (iw / 2 - 0.19), roof - 0.36, u(0.5), 0.38, 0.40, len * 0.20);
   k.paint(seat, 0.9).box(door * 0.2, floor + 0.28, u(0.34), 1.1, 0.44, 0.5); k.box(door * 0.2, floor + 0.28, u(hivan ? 0.62 : 0.70), 1.1, 0.44, 0.5); k.paint(0xcbb287, 0.6).box(door * 0.2, floor + 0.62, u(0.40), 0.9, 0.05, 0.7);
   k.paint(0xffdca6, 0.6, 0, { kind: K_NIGHT, glow: 0.8 }).box(0, roof - 0.12, u(0.5), 0.3, 0.05, 0.9);
+  }
   if (opt.deck) {
     // roof deck: boards, rails, a parasol of its own
     const y = opt.deck, z0 = opt.dz0, z1 = opt.dz1, ry = y - 0.02;
@@ -4999,111 +5063,76 @@ function modelAwning(k, w, h, d, variant, opt) {
   k.small(false);
 }
 
-const CAR_KINDS = {
-  // hood height, cowl z, screen top z, roof end z, tail glass foot z, deck height, as fractions of length from the nose
-  sedan: { hood: 0.96, belt: 0.96, cowl: 0.28, sTop: 0.44, rEnd: 0.68, rFoot: 0.86, deck: 1.00, H: 1.44, win: [[0.40, 0.555], [0.575, 0.73]] },
-  hatch: { hood: 0.98, belt: 0.98, cowl: 0.25, sTop: 0.42, rEnd: 0.84, rFoot: 0.975, deck: 1.0, H: 1.48, win: [[0.37, 0.56], [0.58, 0.75], [0.78, 0.86]] },
-  wagon: { hood: 0.98, belt: 0.97, cowl: 0.27, sTop: 0.42, rEnd: 0.90, rFoot: 0.985, deck: 0.98, H: 1.50, win: [[0.38, 0.54], [0.56, 0.70], [0.73, 0.89]] },
-  suv: { hood: 1.12, belt: 1.12, cowl: 0.27, sTop: 0.40, rEnd: 0.92, rFoot: 0.985, deck: 1.12, H: 1.78, win: [[0.36, 0.54], [0.56, 0.71], [0.74, 0.90]], tall: 1 },
-  van: { hood: 1.18, belt: 1.18, cowl: 0.15, sTop: 0.31, rEnd: 0.97, rFoot: 0.995, deck: 1.18, H: 1.98, win: [[0.24, 0.40], [0.43, 0.66], [0.69, 0.92]], tall: 1 },
-  truck: { hood: 1.18, belt: 1.17, cowl: 0.27, sTop: 0.40, rEnd: 0.60, rFoot: 0.635, deck: 1.14, H: 1.86, win: [[0.355, 0.475], [0.495, 0.60]], tall: 1, bed: [0.65, 0.985] },
-};
 const CAR_ORDER = ["sedan", "suv", "hatch", "van", "wagon", "truck"];
-/** Family cars and pickups, nose to +Z. Doors, glass, hood and bumpers are parts of their own. */
+const TALL = { suv: 1, van: 1, truck: 1 };
+/** Family cars and pickups, nose to +Z: made shells (trackside-cars.js). Glass, bonnet, bumpers, mirrors and wheels are parts of their own. */
 function modelCar(k, w, h, d, kind, opt) {
-  const C = CAR_KINDS[kind], L = d, W = Math.min(w, 2.0) - 0.05, hwB = W / 2, H = clampN(h, C.H * 0.94, C.H * 1.08), lod = opt.far;
-  const Z = (t) => L / 2 - L * t, r = C.tall ? 0.37 : 0.325;
-  const arches = [{ z: Z(0.175), r: r + 0.055, y: r }, { z: Z(0.795), r: r + 0.055, y: r }];
-  const nose = L / 2, tail = -L / 2, sillY = C.tall ? 0.36 : 0.24;
-  const pts = [[tail, C.deck - 0.16], [tail + 0.05, C.deck - 0.03], [Z(C.rFoot), C.deck], [Z(C.rEnd), H - 0.05], [Z((C.sTop + C.rEnd) / 2), H], [Z(C.sTop), H - 0.03], [Z(C.cowl), C.hood], [Z(0.045), C.hood - 0.15], [nose - 0.03, C.hood - 0.30], [nose, C.hood - 0.42]];
-  if (kind === "truck") pts.splice(0, 3, [tail, C.deck - 0.02], [tail + 0.03, C.deck], [Z(C.rFoot), C.deck]);
-  pts.sort((a, b) => a[0] - b[0]);
-  const top = outline(pts), base = archBottom(sillY, arches), bot = (z) => Math.min(top(z) - 0.02, Math.max(base(z), sillY + 0.18 * Math.max(0, (Math.abs(z) - L * 0.44) / (L * 0.06))));
-  const taper = (z) => { const e = clamp01((Math.abs(z) - L * 0.36) / (L * 0.14)); return e * e * 0.13; };
-  const hw = (y, z) => hwB - taper(z) - (y > C.belt ? (y - C.belt) * 0.30 : Math.pow(Math.abs(y - 0.66) / 0.6, 2) * 0.05);
-  const marks = [...pts.map((q) => q[0]), ...C.win.flat().map(Z), Z(0.33), Z(0.565), Z(0.745)];
-  const zs = bodyStations(tail, nose, lod ? pts.map((q) => q[0]) : marks, lod ? [] : arches, lod ? 9 : 0.4);
-  const glassTop = (z) => top(z) - 0.085, bed = C.bed ? [Z(C.bed[1]), Z(C.bed[0])] : null;
-  k.part("glass", [0, C.belt + 0.25, Z(0.5)], [0.5, 0.2, 0.9], { glass: true });
-  k.part("hood", [0, C.hood - 0.05, Z(0.15)], [hwB - 0.12, 0.05, L * 0.11], { hinge: true, off: 0.85 });
+  const C = CARS[kind], lod = opt.far, sz = d / 4.5, sx = clampN((Math.min(w, 2.0) - 0.05) / 1.79, 0.95, 1.1), sy = mixN(1, sz, 0.6);
+  const [zF, zR, r0] = [-C.wheels[0] * sz, -C.wheels[1] * sz, C.wheels[2] * sy], hwB = 0.89 * sx, H = C.H * sy, belt = C.belt * sy, bed = kind === "truck";
+  const at = (q) => [q[0] * sx, q[1] * sy, q[2] * sz], sheet = ([x, y]) => [x / ATLAS_W, 1 - (CAR_AT + y) / ATLAS_H], shell = carShell(kind, lod ? 1 : 0);
+  // the picture says where paint is, the face how it shines
+  const finish = [0.30, 0.07, 0.62].map((rough) => () => k.paint(0xffffff, rough, 0.02, { tint: 1 }));
+  const loose = { glass: { glass: true }, hood: { hinge: true, off: 0.85 }, bumperF: { off: 0.3 }, bumperR: { off: 0.3 }, mirrorL: { off: 0.22 }, mirrorR: { off: 0.22 }, gate: { off: 0.35 } };
+  for (const p of shell) {
+    if (p.name === "body") k.use("body"); else k.part(p.name, at(p.middle), at(p.half).map((v) => Math.max(0.04, v * 0.92)), loose[p.name]);
+    const id = p.corners.map((c) => { finish[c[8]](); return k.vert(at(c), [c[3], c[4], c[5]], ...sheet([c[6], c[7]])); });
+    for (const f of p.faces) k.face(id[f[0]], id[f[1]], id[f[2]]);
+  }
   k.use("body");
-  const body = () => k.paint(0xffffff, 0.30, 0.02, { tint: 1 });
-  const isWin = (z) => C.win.some((q) => z < Z(q[0]) && z > Z(q[1]));
-  const side = (s, z, i) => {
-    k.use("body");
-    const roofy = top(z) > C.belt + 0.2;
-    if (i === (lod ? 1 : 3) && roofy && isWin(z)) { if (!lod) k.use("glass"); glassOf(k); return true; }
-    if (!lod && i === 0) { k.paint(0x1d2023, 0.7); return true; }
-    body(); return true;
+  // the wheels: a tyre round the picture of the wheel, its middle a little sunk
+  const wheel = (x, z, s, n) => {
+    const wd = 0.21, r = r0, o = (z > 0 ? C.wheels[0] : C.wheels[1]);
+    if (!lod) k.paint(0x131416, 0.9).rod([x - (s * wd) / 2, r, z], [x + s * wd * 0.42, r, z], r, r, n, { caps: false });
+    k.paint(0xffffff, 0.55, 0.1);
+    const ring = (f, out) => Array.from({ length: n }, (_, q) => { const a = (q / n) * TAU, y = Math.sin(a) * f, b = Math.cos(a) * f; return k.vert([x + s * out, r + y * r, z + b * r], unit3([s, y * 0.35, b * 0.35]), ...sheet(onSheet(kind, 0, 0, C.wheels[2] * (1 + y * 0.97), -o + b * C.wheels[2] * 0.97))); });
+    const rim = ring(1, wd * 0.42), lip = lod ? null : ring(0.72, wd * 0.5), hub = lod ? rim : ring(0.64, wd * 0.34), c = k.vert([x + s * wd * (lod ? 0.42 : 0.3), r, z], [s, 0, 0], ...sheet(onSheet(kind, 0, 0, C.wheels[2], -o)));
+    const face = (a, b, e) => (s > 0 ? k.face(a, e, b) : k.face(a, b, e));
+    for (let q = 0; q < n; q++) {
+      const e = (q + 1) % n;
+      if (!lod) for (const [A, B] of [[rim, lip], [lip, hub]]) { face(A[q], A[e], B[e]); face(A[q], B[e], B[q]); }
+      face(hub[q], hub[e], c);
+    }
   };
-  const rim = (z, y, slope, j) => {
-    k.use("body");
-    if (j === -1) { k.paint(0x101214, 0.9); return true; }
-    if (bed && z > bed[0] && z < bed[1] && j > 0 && j < 5 && Math.abs(slope) < 1) return false;
-    const inner = j > 0 && j < 5;
-    if (inner && y > C.belt && ((z < Z(C.cowl) && z > Z(C.sTop)) || (z < Z(C.rEnd) && z > Z(C.rFoot)))) { if (!lod) k.use("glass"); glassOf(k); return true; }
-    if (!lod && z > Z(C.cowl) && z < Z(0.03) && Math.abs(slope) < 90) { k.use("hood"); body(); return true; }
-    if (Math.abs(slope) > 90 && y < sillY + 0.18) { k.paint(0x1d2023, 0.7); return true; }
-    body(); return true;
-  };
-  k.shell({ zs, top, bot, hw, rows: lod ? [0, C.belt, 9] : [0, sillY + 0.14, 0.66, (z) => Math.min(C.belt, top(z) - 0.02), glassTop, 9], side, rim, ch: 0.10, inner: lod ? null : (z, i, j) => { // lining, seen once the glass has gone
-    if (i < 0 && z > Z(C.cowl) && z < Z(0.03)) { k.use("hood"); k.paint(0x4a4d50, 0.85); return true; }
-    if (i >= 0 && z > Z(C.cowl)) { k.use("body"); k.paint(0x26282b, 0.9); return true; }
-    if (z > Z(C.cowl) || z < Z(C.rEnd) - 0.1) return false;
-    if (i >= 0 ? i === 3 && isWin(z) : z > Z(C.sTop) || z < Z(C.rEnd) || j < 0) return false;
-    k.use("body"); k.paint(0x3a3d41, 0.95); return true;
-  } });
-  k.use("body");
-  if (lod) { darkOf(k); if (opt.look === "tent" && C.tall) { const a = Z(C.sTop + 0.02), b = a - 2.02; k.hull([[a, H + 0.06], [a, H + 0.17], [b, H + 1.08], [b, H + 0.06]], 0.64, { ch: 0.02 }); } for (const a of arches) for (const s of [-1, 1]) k.box(s * (hwB - 0.12), a.y, a.z, 0.2, a.y * 1.9, a.y * 1.8); if (bed) k.paint(0x1a1d20, 0.8).box(0, C.deck - 0.3, (bed[0] + bed[1]) / 2, W - 0.3, 0.05, bed[1] - bed[0]); return; }
+  // the dark of the wheel arches and below the floor
+  k.paint(0x0c0d0e, 0.95).box(0, 0.33, (zF + zR) / 2, hwB * 1.72, 0.16, zF - zR + 1.1);
+  if (lod) {
+    for (const z of [zF, zR]) for (const s of [-1, 1]) wheel(s * (hwB - 0.12), z, s, 8);
+    if (opt.look === "tent" && TALL[kind]) { const a = -C.roof[0] * sz - 0.1, b = a - 2.02; darkOf(k); k.hull([[a, H + 0.06], [a, H + 0.17], [b, H + 1.08], [b, H + 0.06]], 0.64, { ch: 0.02 }); }
+    return;
+  }
+  for (const z of [zF, zR]) k.box(0, r0 + 0.14, z, hwB * 1.5, r0 * 1.2, r0 * 2.1);
   // engine, radiator and battery: what a sprung bonnet shows
-  k.paint(0x5a5f64, 0.6, 0.3).box(0.04, C.hood - 0.20, Z(0.17), 0.62, 0.16, 0.42); k.paint(0x9aa1a7, 0.45, 0.6).box(0.04, C.hood - 0.11, Z(0.17), 0.30, 0.05, 0.36); k.paint(0x22262a, 0.8).box(0, C.hood - 0.22, Z(0.07), 0.9, 0.18, 0.05); k.paint(0xb23a2a, 0.6).box(-0.42, C.hood - 0.17, Z(0.24), 0.18, 0.12, 0.24);
-  // cabin block behind the glass, seats, wheel wells
-  k.paint(0x0b0d0f, 0.95);
-  const cab0 = Z(C.rEnd) - 0.05, cab1 = Z(C.cowl) - 0.35;
-  k.box(0, C.belt - 0.06, (cab0 + cab1) / 2, W - 0.24, 0.06, cab1 - cab0);
+  const e = zF, top = belt - 0.16;
+  k.paint(0x5a5f64, 0.6, 0.3).box(0.04, top - 0.12, e, 0.62, 0.16, 0.42); k.paint(0x9aa1a7, 0.45, 0.6).box(0.04, top - 0.03, e, 0.30, 0.05, 0.36); k.paint(0x22262a, 0.8).box(0, top - 0.16, e + 0.36, 0.9, 0.18, 0.05); k.paint(0xb23a2a, 0.6).box(-0.42, top - 0.09, e - 0.28, 0.18, 0.12, 0.24);
+  // cabin behind the glass, seats, and the lining of roof and doors: seen once the glass has gone
+  const cab0 = -C.rear * sz + 0.12, cab1 = -C.cowl * sz - 0.45, seat = -C.roof[0] * sz - 0.5;
+  k.paint(0x0b0d0f, 0.95).box(0, belt - 0.10, (cab0 + cab1) / 2, hwB * 1.6, 0.06, cab1 - cab0);
   k.paint(0x33373c, 0.9);
-  for (const x of [-0.36, 0.36]) for (const z of [Z(C.sTop + 0.06), ...(kind === "truck" ? [] : [Z(C.sTop + 0.24)])]) { k.box(x, C.belt + 0.02, z, 0.42, 0.30, 0.14); k.box(x, C.belt + 0.24, z, 0.22, 0.16, 0.09); }
-  k.paint(0x0c0d0e, 0.95);
-  for (const a of arches) k.box(0, a.y + 0.05, a.z, W - 0.36, a.r * 1.9, a.r * 1.9);
-  for (const a of arches) for (const s of [-1, 1]) {
-    k.part("wheel" + (a.z > 0 ? "F" : "R") + (s > 0 ? "L" : "R"), [s * (hwB - 0.13), a.y, a.z], [0.12, r, r], { off: 0.72, round: true });
-    k.wheel(s * (hwB - 0.13), r, a.z, 0.215, s, { n: 14, rim: [0xb6bcc2, 0x3a3f45, 0x8e959c][(opt.seed | 0) % 3] });
+  for (const x of [-0.36, 0.36]) for (const z of bed || kind === "van" ? [seat] : [seat, seat - 0.85]) { k.box(x, belt - 0.02, z, 0.42, 0.30, 0.14); k.box(x, belt + 0.20, z, 0.22, 0.16, 0.09); }
+  k.paint(0x3a3d41, 0.95);
+  for (const p of shell) if (p.name === "body") for (const f of p.faces) {
+    const q = f.map((i) => p.corners[i]);
+    if (q.some((c) => c[1] < C.belt - 0.12 || -c[2] < C.cowl || -c[2] > C.rear + 0.15)) continue;
+    const id = q.map((c) => k.vert(at([c[0] - c[3] * 0.02, c[1] - c[4] * 0.02, c[2] - c[5] * 0.02]), [-c[3], -c[4], -c[5]]));
+    k.face(id[0], id[2], id[1]);
+  }
+  for (const z of [zF, zR]) for (const s of [-1, 1]) {
+    k.part("wheel" + (z > 0 ? "F" : "R") + (s > 0 ? "L" : "R"), [s * (hwB - 0.12), r0, z], [0.12, r0, r0], { off: 0.72, round: true });
+    wheel(s * (hwB - 0.12), z, s, 14);
   }
   if (bed) {
-    k.use("body");
-    const bz = (bed[0] + bed[1]) / 2, bl = bed[1] - bed[0], fl = C.deck - 0.46;
-    k.paint(0x22262a, 0.8).box(0, fl, bz, W - 0.2, 0.04, bl);
-    for (const s of [-1, 1]) { k.box(s * (hwB - 0.14), fl + 0.23, bz, 0.03, 0.46, bl); body(); k.box(s * (hwB - 0.085), C.deck - 0.012, bz, 0.13, 0.05, bl); k.paint(0x22262a, 0.8); }
-    k.box(0, fl + 0.23, bed[1] - 0.02, W - 0.24, 0.46, 0.03);
-    k.part("gate", [0, C.deck - 0.24, tail + 0.05], [hwB - 0.12, 0.24, 0.04], { off: 0.35 }); body(); k.box(0, C.deck - 0.24, tail + 0.05, W - 0.26, 0.47, 0.07);
-    // a weekend's cargo
-    k.part("cargo", [0.1, C.deck - 0.2, bz + 0.2], [0.5, 0.25, 0.5], { off: 0.2 }).small();
-    k.paint(0xb23a2a, 0.6).box(-0.38, fl + 0.2, bz + 0.38, 0.62, 0.36, 0.42); k.paint(0xf0ede4, 0.6).box(-0.38, fl + 0.4, bz + 0.38, 0.64, 0.07, 0.44);
-    k.paint(0x2f6b3f, 0.5).box(0.40, fl + 0.19, bz + 0.42, 0.24, 0.34, 0.34); k.paint(0x6b7785, 0.9).box(0.28, fl + 0.16, bz - 0.36, 0.8, 0.26, 0.34, { ry: 0.3 });
+    // a weekend's cargo, between the wheel boxes
+    const fl = 0.55 * sy, bz = -1.45 * sz;
+    k.part("cargo", [0.1, fl + 0.26, bz + 0.2], [0.5, 0.25, 0.5], { off: 0.2 }).small();
+    k.paint(0xb23a2a, 0.6).box(-0.12, fl + 0.2, bz + 0.38, 0.60, 0.36, 0.42); k.paint(0xf0ede4, 0.6).box(-0.12, fl + 0.4, bz + 0.38, 0.62, 0.07, 0.44);
+    k.paint(0x2f6b3f, 0.5).box(0.33, fl + 0.19, bz + 0.42, 0.22, 0.34, 0.34); k.paint(0x6b7785, 0.9).box(0.28, fl + 0.16, bz - 0.36, 0.8, 0.26, 0.34, { ry: 0.3 });
     k.small(false);
   }
-  // lamps, grille, plates, bumpers, mirrors, handles, door gaps
-  k.part("bumperF", [0, 0.48, nose - 0.02], [hwB - 0.12, 0.14, 0.08], { off: 0.3 });
-  const chrome = kind === "truck" && opt.seed % 2;
-  k.paint(chrome ? 0xb9c0c6 : 0x2a2e32, chrome ? 0.25 : 0.6, chrome ? 0.8 : 0); k.box(0, 0.47, nose - 0.035, W - 0.28, 0.2, 0.14); k.paint(0x0c0d0e, 0.8).box(0, 0.62, nose - 0.02, W * 0.52, 0.13, 0.05);
-  k.paint(0xffffff, 0.5).quad([-0.22, 0.42, nose + 0.04], [0.22, 0.42, nose + 0.04], [0.22, 0.52, nose + 0.04], [-0.22, 0.52, nose + 0.04], "plate1");
-  k.part("bumperR", [0, 0.5, tail + 0.02], [hwB - 0.12, 0.14, 0.08], { off: 0.3 });
-  k.paint(chrome ? 0xb9c0c6 : 0x2a2e32, chrome ? 0.25 : 0.6, chrome ? 0.8 : 0).box(0, 0.48, tail + 0.03, W - 0.28, 0.2, 0.14);
-  k.paint(0xffffff, 0.5).quad([0.22, 0.60, tail - 0.045], [-0.22, 0.60, tail - 0.045], [-0.22, 0.70, tail - 0.045], [0.22, 0.70, tail - 0.045], "plate1");
-  k.use("body");
-  for (const s of [-1, 1]) {
-    k.paint(0xdfe6ea, 0.12, 0.1).box(s * (hwB - 0.28), C.hood - 0.33, nose - 0.075, 0.34, 0.13, 0.14, { ry: s * 0.25 });
-    k.paint(0x8d1210, 0.25).box(s * (hwB - 0.2), C.deck - 0.24, tail + 0.03, 0.2, kind === "van" || kind === "suv" ? 0.34 : 0.15, 0.08, { ry: s * 0.12 });
-    k.part(s > 0 ? "mirrorL" : "mirrorR", [s * (hw(C.belt, Z(C.cowl + 0.09)) + 0.07), C.belt + 0.07, Z(C.cowl + 0.09)], [0.08, 0.06, 0.05], { off: 0.22 }); k.paint(0x16191c, 0.5).box(s * (hw(C.belt, Z(C.cowl + 0.09)) + 0.07), C.belt + 0.07, Z(C.cowl + 0.09), 0.16, 0.12, 0.1); k.use("body");
-    k.paint(0x0d0f11, 0.8);
-    for (const t of kind === "truck" ? [0.33, 0.485, 0.62] : [0.33, 0.565, 0.745]) k.box(s * (hw(0.8, Z(t)) + 0.001), (C.belt + sillY + 0.2) / 2, Z(t), 0.01, C.belt - sillY - 0.24, 0.012);
-    for (const t of kind === "truck" ? [0.46, 0.60] : [0.535, 0.72]) k.box(s * (hw(C.belt - 0.12, Z(t)) + 0.012), C.belt - 0.13, Z(t), 0.025, 0.03, 0.16);
-  }
-  if (opt.look === "tent" && C.tall) { // roof tent: hard shell hinged in front, canvas below, a ladder down the side
-    const a = Z(C.sTop + 0.02), b = a - 2.02, y0 = H + 0.07, hi = 0.98, x = 0.62, bedless = !bed;
+  if (opt.look === "tent" && TALL[kind]) { // roof tent: hard shell hinged in front, canvas below, a ladder down the side
+    const a = -C.roof[0] * sz - 0.1, b = a - 2.02, y0 = H + 0.07, hi = 0.98, x = 0.62, deck = 1.10 * sy;
     k.part("rooftent", [0, H + 0.5, (a + b) / 2], [x, 0.5, 1.0], { off: 0.45 });
-    k.paint(0x2a2e32, 0.5, 0.4); for (const z of bedless ? [a - 0.3, b + 0.4] : [a - 0.3]) k.box(0, H + 0.035, z, 1.24, 0.05, 0.05);
-    if (bed) for (const s of [-1, 1]) for (const z of [b + 0.18, b + 0.62]) k.rod([s * (hwB - 0.09), C.deck, z], [s * 0.60, y0, z], 0.022, 0.022, 5);
+    k.paint(0x2a2e32, 0.5, 0.4); for (const z of bed ? [a - 0.3] : [a - 0.3, b + 0.4]) k.box(0, H + 0.035, z, 1.24, 0.05, 0.05);
+    if (bed) for (const s of [-1, 1]) for (const z of [b + 0.18, b + 0.62]) k.rod([s * (hwB - 0.09), deck, z], [s * 0.60, y0, z], 0.022, 0.022, 5);
     k.paint(0x33383d, 0.5).box(0, y0 + 0.04, (a + b) / 2, x * 2 + 0.06, 0.10, a - b);
     k.paint([0xb9a98a, 0x6b7355, 0x8d9296][opt.seed % 3], 0.9, 0, { kind: K_CLOTH });
     for (const s of [-1, 1]) { const A = [s * x, y0 + 0.09, a - 0.04], B = [s * x, y0 + 0.09, b + 0.04], T = [s * x, y0 + hi, b + 0.04]; s > 0 ? k.tri(A, B, T) : k.tri(A, T, B); k.paint(0x2b2f35, 0.9, 0, { kind: K_CLOTH }); const M = (u, v) => [s * (x + 0.006), y0 + 0.09 + v * (hi - 0.09), mixN(b + 0.04, a - 0.04, u)]; s > 0 ? k.tri(M(0.42, 0.16), M(0.12, 0.16), M(0.12, 0.62)) : k.tri(M(0.42, 0.16), M(0.12, 0.62), M(0.12, 0.16)); k.paint([0xb9a98a, 0x6b7355, 0x8d9296][opt.seed % 3], 0.9, 0, { kind: K_CLOTH }); }
@@ -5111,30 +5140,30 @@ function modelCar(k, w, h, d, kind, opt) {
     k.paint(0x33383d, 0.45).box(0, y0 + (hi + 0.12) / 2 + 0.02, (a + b) / 2, x * 2 + 0.08, 0.09, Math.hypot(a - b, hi - 0.12), { rx: Math.atan2(hi - 0.12, a - b) });
     k.use("body");
   }
-  if (opt.look !== "tent" && (kind === "suv" || kind === "wagon")) { k.paint(0x3a3f45, 0.45, 0.5); for (const s of [-1, 1]) k.rod([s * (hw(H, 0) - 0.12), H + 0.03, Z(0.47)], [s * (hw(H, 0) - 0.12), H + 0.03, Z(0.86)], 0.018, 0.018, 5); if (opt.seed % 3 === 0) { k.part("rack", [0, H + 0.2, Z(0.64)], [0.4, 0.18, 0.7], { off: 0.3 }); k.paint(0x1d2024, 0.5).box(0, H + 0.2, Z(0.64), 0.78, 0.3, 1.4, { tx: 0.9, tz: 0.88 }); } }
+  if (opt.look !== "tent" && (kind === "suv" || kind === "wagon") && opt.seed % 3 === 0) { k.part("rack", [0, H + 0.2, -0.45 * sz], [0.4, 0.18, 0.7], { off: 0.3 }); k.paint(0x1d2024, 0.5).box(0, H + 0.2, -0.45 * sz, 0.78, 0.3, 1.4, { tx: 0.9, tz: 0.88 }); }
 }
 
 /** Things you eat, all small: burger, sausage on a bun, salad, bottles, cups. y = table top. */
 const FOOD = {
-  burger(k, x, y, z) {
+  burger(k, x, y, z) { if (k.food) return k.food.burger(k,x,y,z);
     k.paint(0xb9793a, 0.75).dome(x, y + 0.028, z, 0.05, { n: 7, m: 2, sy: 0.7, t1: Math.PI / 2 });
     k.paint(0x4a7a2c, 0.8).rod([x, y + 0.018, z], [x, y + 0.030, z], 0.054, 0.054, 7);
     k.paint(0x4a2616, 0.8).rod([x, y + 0.002, z], [x, y + 0.018, z], 0.050, 0.050, 7);
   },
-  patty(k, x, y, z, hex = 0x4a2616) { k.paint(hex, 0.75).rod([x, y, z], [x, y + 0.022, z], 0.052, 0.047, 8); },
-  sausage(k, x, y, z, ry = 0) { const c = Math.cos(ry) * 0.075, s = Math.sin(ry) * 0.075; k.paint(0x8a3a20, 0.6).rod([x - c, y + 0.017, z - s], [x + c, y + 0.017, z + s], 0.017, 0.017, 6); },
-  dog(k, x, y, z, ry = 0) { k.paint(0xc98f4e, 0.8).box(x, y + 0.018, z, 0.15, 0.035, 0.06, { ry: -ry }); FOOD.sausage(k, x, y + 0.02, z, ry); },
-  bowl(k, x, y, z, hex) { k.paint(0xe9ecee, 0.5).rod([x, y, z], [x, y + 0.08, z], 0.07, 0.13, 10); k.paint(hex, 0.9).dome(x, y + 0.07, z, 0.12, { n: 9, m: 2, sy: 0.45, t1: Math.PI / 2 }); },
-  bottle(k, x, y, z, hex, h = 0.17) { k.paint(hex, 0.45).can(x, y, z, 0.03, h * 0.72, 7); k.paint(0xf0ede4, 0.5).can(x, y + h * 0.72, z, 0.014, h * 0.28, 5, 0.006); },
-  cup(k, x, y, z, hex = 0xc0281e) { k.paint(hex, 0.55).can(x, y, z, 0.03, 0.11, 8, 0.04); },
-  can(k, x, y, z, hex) { k.paint(hex, 0.3, 0.5).can(x, y, z, 0.033, 0.12, 8); },
-  plate(k, x, y, z, what = 0, ry = 0) {
+  patty(k, x, y, z, hex = 0x4a2616) { if (k.food) return k.food.patty(k,x,y,z,hex); k.paint(hex, 0.75).rod([x, y, z], [x, y + 0.022, z], 0.052, 0.047, 8); },
+  sausage(k, x, y, z, ry = 0) { if (k.food) return k.food.sausage(k,x,y,z,ry); const c = Math.cos(ry) * 0.075, s = Math.sin(ry) * 0.075; k.paint(0x8a3a20, 0.6).rod([x - c, y + 0.017, z - s], [x + c, y + 0.017, z + s], 0.017, 0.017, 6); },
+  dog(k, x, y, z, ry = 0) { if (k.food) return k.food.dog(k,x,y,z,ry); k.paint(0xc98f4e, 0.8).box(x, y + 0.018, z, 0.15, 0.035, 0.06, { ry: -ry }); FOOD.sausage(k, x, y + 0.02, z, ry); },
+  bowl(k, x, y, z, hex) { if (k.food) return k.food.bowl(k,x,y,z,hex); k.paint(0xe9ecee, 0.5).rod([x, y, z], [x, y + 0.08, z], 0.07, 0.13, 10); k.paint(hex, 0.9).dome(x, y + 0.07, z, 0.12, { n: 9, m: 2, sy: 0.45, t1: Math.PI / 2 }); },
+  bottle(k, x, y, z, hex, h = 0.17) { if (k.food) return k.food.bottle(k,x,y,z,hex,h); k.paint(hex, 0.45).can(x, y, z, 0.03, h * 0.72, 7); k.paint(0xf0ede4, 0.5).can(x, y + h * 0.72, z, 0.014, h * 0.28, 5, 0.006); },
+  cup(k, x, y, z, hex = 0xc0281e) { if (k.food) return k.food.cup(k,x,y,z,hex); k.paint(hex, 0.55).can(x, y, z, 0.03, 0.11, 8, 0.04); },
+  can(k, x, y, z, hex) { if (k.food) return k.food.can(k,x,y,z,hex); k.paint(hex, 0.3, 0.5).can(x, y, z, 0.033, 0.12, 8); },
+  plate(k, x, y, z, what = 0, ry = 0) { if (k.food) return k.food.plate(k,x,y,z,what,ry);
     k.paint(0xf2f0ea, 0.5).rod([x, y, z], [x, y + 0.012, z], 0.085, 0.115, 11);
     if (what === 0) { FOOD.burger(k, x - 0.02, y + 0.012, z); k.paint(0xe0b24a, 0.8); for (let q = 0; q < 5; q++) k.box(x + 0.055, y + 0.022 + (q % 2) * 0.01, z - 0.03 + q * 0.015, 0.06, 0.010, 0.010, { ry: q }); }
     else if (what === 1) { FOOD.dog(k, x, y + 0.012, z, ry); k.paint(0x4a7a2c, 0.9).dome(x + 0.02, y + 0.012, z + 0.06, 0.03, { n: 6, m: 2, t1: Math.PI / 2 }); }
     else { k.paint(0xd9c08a, 0.9).dome(x, y + 0.01, z, 0.06, { n: 7, m: 2, sy: 0.5, t1: Math.PI / 2 }); }
   },
-  tray(k, x, y, z, w, d, fill) {
+  tray(k, x, y, z, w, d, fill) { if (k.food) return k.food.tray(k,x,y,z,w,d,fill);
     k.paint(0xb4babf, 0.35, 0.7).box(x, y + 0.012, z, w, 0.02, d);
     for (const s of [-1, 1]) { k.box(x + s * w / 2, y + 0.03, z, 0.012, 0.05, d); k.box(x, y + 0.03, z + s * d / 2, w, 0.05, 0.012); }
     fill(x, y + 0.022, z);
@@ -5157,8 +5186,8 @@ function modelGrill(k, w, h, d, variant, opt) {
     k.small(false);
   };
   const grate = (x, z, y, gw, gd) => { k.paint(0x3a3f45, 0.5, 0.7); for (let q = 0; q <= 12; q++) k.box(mixN(x - gw / 2, x + gw / 2, q / 12), y, z, 0.010, 0.010, gd); for (const s of [-1, 0, 1]) k.box(x, y, z + s * gd * 0.46, gw, 0.012, 0.014); };
-  const coals = (x, z, y, gw, gd) => {
-    k.use("bowl"); k.paint(0xff5a14, 1, 0, { kind: K_GLOW, glow: 0.28 }).box(x, y - 0.03, z, gw * 0.96, 0.01, gd * 0.92); // the ash bed stays in the bowl
+  const coals = (x, z, y, gw, gd, round) => {
+    k.use("bowl"); k.paint(0xff5a14, 1, 0, { kind: K_GLOW, glow: 0.28 }); if (round) k.rod([x, y - 0.035, z], [x, y - 0.025, z], gw * 0.5, gw * 0.5, 14); else k.box(x, y - 0.03, z, gw * 0.96, 0.01, gd * 0.92); // the ash bed stays in the bowl
     k.part("coals", [x, y, z], [gw / 2, 0.05, gd / 2], { coals: true });
     for (let q = 0; q < 26; q++) {
       const a = q * 2.399, rr = Math.sqrt((q + 0.5) / 26), hot = q % 3;
@@ -5195,7 +5224,7 @@ function modelGrill(k, w, h, d, variant, opt) {
     k.paint(0xffffff, 0.25, 0.1, { tint: 1 }).dome(0, 0.80, 0, 0.30, { t0: Math.PI / 2, t1: Math.PI, n: 16, m: 5, sy: 0.85, inner: true });
     steelOf(k); for (const s of [-1, 1]) { k.rod([s * 0.30, 0.78, -0.08], [s * 0.38, 0.78, -0.08], 0.010, 0.010, 4); k.rod([s * 0.30, 0.78, 0.08], [s * 0.38, 0.78, 0.08], 0.010, 0.010, 4); k.paint(0x7a4f2c, 0.7).rod([s * 0.38, 0.78, -0.09], [s * 0.38, 0.78, 0.09], 0.016, 0.016, 6); steelOf(k); }
     grate(0, 0, 0.81, 0.52, 0.42);
-    coals(0, 0, 0.74, 0.42, 0.42);
+    coals(0, 0, 0.74, 0.42, 0.42, true);
     food(-0.19, 0.19, -0.15, 0.15, 0.82);
     k.part("lid", [0, 0.82, 0.30], [0.3, 0.3, 0.1], { off: 0.15, heavy: true });
     k.at(0, 0.80, 0.30, 0, 1.45).paint(0xffffff, 0.25, 0.1, { tint: 1 }).dome(0, 0, -0.30, 0.302, { t0: 0, t1: Math.PI / 2, n: 16, m: 5, sy: 0.7, inner: true });
@@ -5571,13 +5600,13 @@ function modelSmallTent(k, w, h, d, variant, opt) {
 }
 /** Inflatable pool: fat rings one on the other, water, a toy or two. A hit lets the air out and the water with it. */
 function modelPool(k, w, h, d, variant, opt) {
-  const n = opt.far ? 12 : 22, m = opt.far ? 3 : 7, rings = 3, r = h / 2 / rings + 0.012, R = Math.min(w, d) / 2 - r;
+  const n = opt.far ? 12 : k.fine ? 36 : 22, m = opt.far ? 3 : 7, rings = 3, r = h / 2 / rings + 0.012, R = Math.min(w, d) / 2 - r;
   const skins = [[1, 0, 1], [0xf2efe6, 1, 0xf2efe6], [2, 0xf2efe6, 1]][variant % 3];
   for (let q = 0; q < rings; q++) {
     k.part("ring" + q, [0, r + q * r * 1.9, 0], [w / 2, r, d / 2], { cloth: true });
     const c = skins[q], skin = () => (c === 0 ? k.paint(0x2f8fb0, 0.28, 0, { kind: K_CLOTH }) : c < 9 ? k.paint(0xffffff, 0.28, 0, { tint: c, kind: K_CLOTH }) : k.paint(c, 0.28, 0, { kind: K_CLOTH }));
     skin();
-    const y0 = r + q * r * 1.9, tube = Array.from({ length: m }, (_, i) => { const t = (i / m) * TAU, rr = R + Math.cos(t) * r * 1.12, y = y0 + Math.sin(t) * r; return Array.from({ length: n }, (_, j) => { const a = (j / n) * TAU, puff = opt.far ? 1 : 1 + 0.012 * Math.cos(j * Math.PI); return [Math.cos(a) * rr * puff, y, Math.sin(a) * rr * puff]; }); });
+    const y0 = r + q * r * 1.9, tube = Array.from({ length: m }, (_, i) => { const t = (i / m) * TAU, rr = R + Math.cos(t) * r * 1.12, y = y0 + Math.sin(t) * r; return Array.from({ length: n }, (_, j) => { const a = (j / n) * TAU, puff = opt.far ? 1 : k.fine ? 1 + 0.004 * Math.cos(j * Math.PI * 0.5) : 1 + 0.012 * Math.cos(j * Math.PI); return [Math.cos(a) * rr * puff, y, Math.sin(a) * rr * puff]; }); });
     k.loft([...tube, tube[0]], { closed: true, flip: true });
     // the floor, for when the water is gone
     if (q === 0 && !opt.far) k.paint(0x8fd0e0, 0.4, 0, { kind: K_CLOTH }).loft([0.001, 0.5, 1].map((t) => Array.from({ length: n }, (_, j) => { const a = (j / n) * TAU; return [Math.cos(a) * R * t, 0.035, Math.sin(a) * R * t]; })), { closed: true });
@@ -5688,23 +5717,14 @@ function modelHammock(k, w, h, d, variant, opt) {
   for (const flip of [false, true]) k.loft([-1, -0.5, 0, 0.5, 1].map((z) => Array.from({ length: n + 1 }, (_, q) => P(q, z))), { flip, paintAt: (i, j) => { if (i % 2) k.paint(0xf1eee4, 0.9, 0, { kind: K_CLOTH }); else k.paint(0xffffff, 0.9, 0, { tint: 1, kind: K_CLOTH }); return true; }, loose: (i, j) => (j && j < n ? 0.2 : 0) });
   k.paint(0xd9d3c4, 0.8, 0, { kind: K_ROPE }); for (const s of [-1, 1]) k.rod([s * X, H - 0.03, 0], [s * X * 0.82, H * 0.90, 0], 0.012, 0.012, 4, { caps: false });
 }
-/** Parked service vehicle: the rescue fleet's own geometry, so the car in the bay is the car that drives out. */
+/** Parked service vehicle: the rescue fleet's own geometry, so the car in the bay is the car that drives out. Near it is a mesh of its own. */
+const FLEET_TAGS = new Set(["medical_car", "ambulance", "fire_pickup", "course_car"]);
 function modelFleet(kind) {
   return (k, w, h, d, variant, opt) => {
-    const geo = vehicleGeometry(kind);
+    const geo = vehicleGeometry(kind, { far: opt.far, plain: true });
     if (!geo) { modelCar(k, w, h, d, kind === "course_car" ? "sedan" : "suv", opt); return; }
-    const S = geo.attributes.aSurf, spec = vehicleSpec(kind), P = geo.attributes.position;
-    void spec;
-    if (!opt.far) k.add(geo, (q) => [S ? S.getX(q) : 0.4, S ? S.getY(q) : 0, S && Math.round(S.getZ(q) * 255) >= 10 ? 0.25 : 0, S && Math.round(S.getZ(q) * 255) >= 10 ? K_NIGHT : K_SOLID]);
-    else {
-      // far: a box-ish hull from the real silhouette, in the real average colour
-      const n = 7, L = spec.L, hi = new Array(n).fill(0), C = geo.attributes.color; let r = 0, g = 0, b = 0, c = 0;
-      for (let q = 0; q < P.count; q++) { const s = clampN(Math.floor(((P.getZ(q) + L / 2) / L) * n), 0, n - 1); hi[s] = Math.max(hi[s], P.getY(q)); if (P.getY(q) > 0.6 && C) { r += C.getX(q); g += C.getY(q); b += C.getZ(q); c++; } }
-      const zs = [-L / 2, ...hi.map((_, q) => -L / 2 + ((q + 0.5) / n) * L), L / 2], ys = [hi[0], ...hi, hi[n - 1] * 0.8];
-      k.paint(0xffffff, 0.45); k._col = [clamp01((r / c) * 1.3), clamp01((g / c) * 1.3), clamp01((b / c) * 1.3)]; const col = k._col;
-      k.shell({ zs, top: outline(zs.map((z, q) => [z, ys[q]])), bot: () => 0.34, hw: () => spec.W / 2 - 0.05, rows: [0, 1.1, 9], side: (s, z, i) => { if (i === 1) glassOf(k); else { k.paint(0xffffff, 0.45); k._col = col; } return true; }, rim: () => { k.paint(0xffffff, 0.45); k._col = col; return true; } });
-      darkOf(k); for (const z of [spec.axF, spec.axR]) for (const s of [-1, 1]) k.box(s * (spec.W / 2 - 0.16), spec.wheelR, z, 0.22, spec.wheelR * 1.9, spec.wheelR * 1.9);
-    }
+    const S = geo.attributes.aSurf;
+    k.add(geo, (q) => [S ? S.getX(q) : 0.4, S ? S.getY(q) : 0, S && Math.round(S.getZ(q) * 255) >= 10 ? 0.25 : 0, S && Math.round(S.getZ(q) * 255) >= 10 ? K_NIGHT : K_SOLID]);
   };
 }
 
@@ -5761,6 +5781,7 @@ const VENUE_MODELS = {
 // ---------------------------------------------------------------- placing objects and joining them per venue
 const _v0 = new THREE.Vector3(), _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3();
 const _q0 = new THREE.Quaternion(), _q1 = new THREE.Quaternion(), _m0 = new THREE.Matrix4();
+const _eye = new THREE.Vector3(); // where the last picture was taken from
 const UP = new THREE.Vector3(0, 1, 0);
 const xyz = (a, out) => (Array.isArray(a) || ArrayBuffer.isView(a) ? out.set(a[0], a[1], a[2]) : out.set(a.x, a.y, a.z));
 const hash01 = (n) => { const s = Math.sin(n * 127.1 + 311.7) * 43758.5453; return s - Math.floor(s); };
@@ -5770,7 +5791,7 @@ class TemplateStore {
   constructor() { this.map = new Map(); }
   get(tag, w, h, d, variant, opt) {
     const M = VENUE_MODELS[tag];
-    const key = [tag, w.toFixed(2), h.toFixed(2), d.toFixed(2), variant, opt.far ? 1 : 0, opt.flip ? 1 : 0, opt.deck ? opt.deck.toFixed(2) + opt.dz0.toFixed(1) + opt.dz1.toFixed(1) : "", opt.kind ? [opt.kind, opt.load, opt.bikes, opt.name, opt.trim].join() : opt.look ?? "", tag === "pickup" || tag === "parked_car" ? (opt.seed | 0) % 6 : 0].join("|");
+    const key = [tag, w.toFixed(2), h.toFixed(2), d.toFixed(2), variant, opt.far ? 1 : 0, opt.flip ? 1 : 0, opt.deck ? opt.deck.toFixed(2) + opt.dz0.toFixed(1) + opt.dz1.toFixed(1) : "", opt.kind ? [opt.kind, opt.load, opt.bikes, opt.name, opt.trim, opt.tv ?? ""].join() : opt.look ?? "", tag === "pickup" || tag === "parked_car" ? (opt.seed | 0) % 6 : 0].join("|");
     let t = this.map.get(key);
     if (!t) {
       const k = new VenueKit();
@@ -5790,6 +5811,47 @@ function quarterToward(it, dx, dz, wide) {
   if (wide === undefined || Math.abs(it.half[0] - it.half[2]) < 0.02) return Math.abs(lz) >= Math.abs(lx) ? (lz >= 0 ? 0 : 2) : lx >= 0 ? 1 : 3;
   if (wide ? longX : !longX) return lz >= 0 ? 0 : 2;
   return lx >= 0 ? 1 : 3;
+}
+
+/** Joins models into the arrays of one mesh. list: { row: first row of the object, tints, plain: the parts its rows stand for, model }. */
+export function joinModels(list, which) {
+  const use = [];
+  let nv = 0, ni = 0;
+  for (const o of list) {
+    const t = o.model, idx = t?.[which];
+    if (!idx?.length) continue;
+    // compact: only the vertices this list uses
+    const map = new Int32Array(t.n).fill(-1); let c = 0;
+    for (const i of idx) if (map[i] < 0) map[i] = c++;
+    use.push({ ...o, t, idx, map, base: nv }); nv += c; ni += idx.length;
+  }
+  if (!nv) return null;
+  const P = new Float32Array(nv * 3), N = new Int8Array(nv * 4), C = new Uint8Array(nv * 4), U = new Uint16Array(nv * 2), S = new Uint8Array(nv * 4), R = new Uint16Array(nv);
+  const I = nv > 65535 ? new Uint32Array(ni) : new Uint16Array(ni);
+  let w = 0;
+  for (const { row, tints, plain, t, idx, map, base } of use) {
+    // another version of a model may have its parts in another order, or centred elsewhere
+    const other = t.parts !== plain, rowOf = other ? t.parts.map((p) => Math.max(0, plain.findIndex((q) => q.name === p.name))) : null;
+    for (let i = 0; i < t.n; i++) {
+      const k = map[i];
+      if (k < 0) continue;
+      const v = base + k;
+      let part = t.r[i], x = t.p[i * 3], y = t.p[i * 3 + 1], z = t.p[i * 3 + 2];
+      if (other) { const a = t.parts[part].pivot, b = plain[rowOf[part]].pivot; x += a[0] - b[0]; y += a[1] - b[1]; z += a[2] - b[2]; part = rowOf[part]; }
+      P[v * 3] = x; P[v * 3 + 1] = y; P[v * 3 + 2] = z;
+      for (let q = 0; q < 3; q++) N[v * 4 + q] = Math.round(clampN(t.nrm[i * 3 + q], -1, 1) * 127);
+      const tint = t.t[i] ? tints[t.t[i] - 1] : null;
+      // square root keeps dark paint free of banding; the shader squares it again
+      for (let q = 0; q < 3; q++) C[v * 4 + q] = Math.round(255 * Math.sqrt(clamp01(t.c[i * 3 + q] * (tint ? tint[q] : 1))));
+      C[v * 4 + 3] = 255;
+      U[v * 2] = Math.round(clamp01(t.u[i * 2]) * 65535); U[v * 2 + 1] = Math.round(clamp01(t.u[i * 2 + 1]) * 65535);
+      S[v * 4] = Math.round(clamp01(t.s[i * 4]) * 255); S[v * 4 + 1] = Math.round(clamp01(t.s[i * 4 + 1]) * 255);
+      S[v * 4 + 2] = Math.round(clamp01(t.s[i * 4 + 2] / 2) * 255); S[v * 4 + 3] = t.s[i * 4 + 3];
+      R[v] = row + part;
+    }
+    for (const i of idx) I[w++] = base + map[i];
+  }
+  return { P, N, C, U, S, R, I };
 }
 
 /**
@@ -5848,17 +5910,27 @@ class Venue {
     this.big = add(near, "Venue objects", "big", false);
     this.small = add(near, "Venue small props", "small", false);
     if (this.small) this.small.receiveShadow = true;
+    // service vehicles bring their own paint, glass and lettering
+    this.fleet = this.objs.filter((o) => FLEET_TAGS.has(o.tag)).map((o) => {
+      const m = createParkedVehicle(o.tag, { applyWorldAtmosphere, own: true });
+      m.matrixAutoUpdate = false; m.userData.skipProbe = true;
+      near.add(m);
+      return { m, dent: m.material.userData.uDent.value, f: o.row * RF, p: o.tpl.parts[0].pivot };
+    });
+    this._park();
     lod.addLevel(near, 0);
     const farG = new THREE.Group();
     this.farMesh = add(farG, "Venue far version", "big", true);
     this.nearDist = this.radius + (this.key.includes("park") ? 34 : 62);
     this.farDist = this.radius + (this.key.includes("park") ? 420 : 640);
     lod.addLevel(farG, this.nearDist, 0.06);
+    lod.userData.nearDist = this.nearDist;
     lod.addLevel(new THREE.Object3D(), this.farDist, 0.04);
     // Through a long replay lens a camp far away fills the picture: it counts as near as it looks, up to a limit
     const choose = lod.update;
     lod.update = (camera) => {
       const zoom = camera.zoom, driver = (camera.layers.mask & 1) !== 0 && camera.isPerspectiveCamera; // mirrors stay cheap
+      if (driver) _eye.setFromMatrixPosition(camera.matrixWorld);
       if (driver) camera.zoom = 1 / clampN(1 / camera.projectionMatrix.elements[5] / REF_TAN, 0.35, 1);
       choose.call(lod, camera);
       camera.zoom = zoom;
@@ -5876,61 +5948,36 @@ class Venue {
     this.data[f + 17] = o.ground - this.center.y;
   }
   _merge(which, far, ctx) {
-    const list = [];
-    let nv = 0, ni = 0;
-    for (const o of this.objs) {
-      const t = far ? ctx.farOf(o) : o.tpl;
-      if (!t) continue;
-      const idx = far ? t.big : t[which];
-      if (!idx.length) continue;
-      // compact: only the vertices this list uses
-      const map = new Int32Array(t.n).fill(-1); let c = 0;
-      for (const i of idx) if (map[i] < 0) map[i] = c++;
-      list.push({ o, t, idx, map, c, base: nv }); nv += c; ni += idx.length;
-    }
-    if (!nv) return null;
-    const P = new Float32Array(nv * 3), N = new Int8Array(nv * 4), C = new Uint8Array(nv * 4), U = new Uint16Array(nv * 2), S = new Uint8Array(nv * 4), R = new Uint16Array(nv);
-    const I = nv > 65535 ? new Uint32Array(ni) : new Uint16Array(ni);
-    let w = 0;
-    const srgb = (v) => Math.round(255 * (v <= 0.0031308 ? v * 12.92 : 1.055 * Math.pow(v, 1 / 2.4) - 0.055));
-    void srgb;
-    for (const { o, t, idx, map, c, base } of list) {
-      const rowOf = far ? t.parts.map((p) => Math.max(0, o.tpl.parts.findIndex((q) => q.name === p.name))) : null;
-      for (let i = 0; i < t.n; i++) {
-        const k = map[i];
-        if (k < 0) continue;
-        const v = base + k;
-        let part = t.r[i], x = t.p[i * 3], y = t.p[i * 3 + 1], z = t.p[i * 3 + 2];
-        if (far) { const a = t.parts[part].pivot, b = o.tpl.parts[rowOf[part]].pivot; x += a[0] - b[0]; y += a[1] - b[1]; z += a[2] - b[2]; part = rowOf[part]; }
-        P[v * 3] = x; P[v * 3 + 1] = y; P[v * 3 + 2] = z;
-        for (let q = 0; q < 3; q++) N[v * 4 + q] = Math.round(clampN(t.nrm[i * 3 + q], -1, 1) * 127);
-        const tint = t.t[i] ? o.tints[t.t[i] - 1] : null;
-        // square root keeps dark paint free of banding; the shader squares it again through vertex colour maths below
-        for (let q = 0; q < 3; q++) C[v * 4 + q] = Math.round(255 * Math.sqrt(clamp01(t.c[i * 3 + q] * (tint ? tint[q] : 1))));
-        C[v * 4 + 3] = 255;
-        U[v * 2] = Math.round(clamp01(t.u[i * 2]) * 65535); U[v * 2 + 1] = Math.round(clamp01(t.u[i * 2 + 1]) * 65535);
-        S[v * 4] = Math.round(clamp01(t.s[i * 4]) * 255); S[v * 4 + 1] = Math.round(clamp01(t.s[i * 4 + 1]) * 255);
-        S[v * 4 + 2] = Math.round(clamp01(t.s[i * 4 + 2] / 2) * 255); S[v * 4 + 3] = t.s[i * 4 + 3];
-        R[v] = o.row + part;
-      }
-      for (const i of idx) I[w++] = base + map[i];
-      void c;
-    }
+    const list = this.objs.map((o) => ({ row: o.row, tints: o.tints, plain: o.tpl.parts, model: far ? ctx.farOf(o) : FLEET_TAGS.has(o.tag) ? null : o.tpl }));
+    return this.geometry(joinModels(list, far ? "big" : which));
+  }
+  /** Joined arrays as a mesh of this place. */
+  geometry(a) {
+    if (!a) return null;
     const g = new THREE.BufferGeometry();
-    g.setAttribute("position", new THREE.BufferAttribute(P, 3));
-    g.setAttribute("normal", new THREE.BufferAttribute(N, 4, true));
-    g.setAttribute("color", new THREE.BufferAttribute(C, 4, true));
-    g.setAttribute("uv", new THREE.BufferAttribute(U, 2, true));
-    g.setAttribute("aSurf", new THREE.BufferAttribute(S, 4, true));
-    g.setAttribute("aRow", new THREE.BufferAttribute(R, 1));
-    g.setIndex(new THREE.BufferAttribute(I, 1));
+    g.setAttribute("position", new THREE.BufferAttribute(a.P, 3));
+    g.setAttribute("normal", new THREE.BufferAttribute(a.N, 4, true));
+    g.setAttribute("color", new THREE.BufferAttribute(a.C, 4, true));
+    g.setAttribute("uv", new THREE.BufferAttribute(a.U, 2, true));
+    g.setAttribute("aSurf", new THREE.BufferAttribute(a.S, 4, true));
+    g.setAttribute("aRow", new THREE.BufferAttribute(a.R, 1));
+    g.setIndex(new THREE.BufferAttribute(a.I, 1));
     // vertices are part-local, so the bounds come from the venue itself, with room for wreckage
     g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 1.5, 0), this.radius + 9);
     g.boundingBox = new THREE.Box3(new THREE.Vector3(-this.radius - 9, -8, -this.radius - 9), new THREE.Vector3(this.radius + 9, 14, this.radius + 9));
     return g;
   }
   touch() { this.dirty = true; }
-  flush() { if (this.dirty) { this.tex.needsUpdate = true; this.dirty = false; } }
+  flush() { if (this.dirty) { this.tex.needsUpdate = true; this.dirty = false; this._park(); } }
+  /** Own meshes follow their row: a parked ambulance can be hit and pushed. */
+  _park() {
+    const D = this.data;
+    for (const { m, dent, f, p } of this.fleet) {
+      m.matrix.compose(_v0.set(D[f], D[f + 1], D[f + 2]), _q0.set(D[f + 4], D[f + 5], D[f + 6], D[f + 7]), _v1.setScalar(D[f + 3])).multiply(_m0.makeTranslation(-p[0], -p[1], -p[2]));
+      m.matrix.decompose(m.position, m.quaternion, m.scale); m.updateMatrix(); m.matrixWorldNeedsUpdate = true;
+      for (let k = 0; k < 2; k++) { const s = f + (k ? 20 : 8); dent[k * 2].set(D[s] + p[0], D[s + 1] + p[1], D[s + 2] + p[2], D[s + 3]); dent[k * 2 + 1].set(D[s + 4], D[s + 5], D[s + 6], D[s + 7]); }
+    }
+  }
 }
 
 // ---------------------------------------------------------------- wrecking
@@ -6302,6 +6349,9 @@ function campExtras(layout, items, gy) {
 const WHEELED = { coach: 0.13, pickup: 0.24, parked_car: 0.26, food_truck: 0.16, tv_truck: 0.12, medical_car: 0.2, ambulance: 0.2, fire_pickup: 0.2, course_car: 0.2 };
 const LEANS = { paddling_pool: 0.12, rug: 0.35, beanbags: 0.2, tyres: 0.12, firebowl: 0.2, log: 0.3, planter: 0.12, bike: 0.15, moped: 0.2, hammock: 0.12, telly: 0.06, small_tent: 0.4, booth: 0.05, restroom: 0.04, cooler: 0.12, bin: 0.12 };
 
+/** What camp-models.js needs from here. */
+export const CAMP_KIT = { VenueKit, THREE, VENUE_MODELS, K_SOLID, K_CLOTH, K_GLOW, K_NIGHT, FLEET_TAGS, plain: { camp_chair: modelCampChair } };
+const CAMP_DUST = { moab: 0x9a6a48, alpine: 0x6a5c48, other: 0x5c4c38 };
 /** Build every venue. Returns the groups, the movables and the hooks the entry point hands out. */
 function buildVenues(layout, windUniform, U0, track) {
   const root = new THREE.Group();
@@ -6360,6 +6410,8 @@ function buildVenues(layout, windUniform, U0, track) {
     const opt = { seed: it.seed % 60, flip: it.seed % 2 === 1 && (it.tag === "coach" || it.tag === "food_truck" || it.tag === "tv_truck"), far: false };
     if (it.tag === "coach") {
       Object.assign(opt, looks.get(it.index));
+      const tv = nearest(items.filter((q) => q.tag === "telly" && q.owner === it.owner), it); // along the coach, in the metres of its model
+      if (tv) { _v0.set(tv.pos[0] - p.x, 0, tv.pos[2] - p.z).applyQuaternion(turn.clone().premultiply(q).invert()); if (Math.abs(_v0.x) < Math.max(w, d) / 2 + 0.8 && _v0.z > 0 && _v0.z < 3) opt.tv = Math.round(_v0.x * (opt.flip ? 10 : -10)) / 10; }
       const roofs = (camp?.stations?.roofs || []).filter((r) => { const dx = r.pos[0] - it.pos[0], dz = r.pos[2] - it.pos[2], c = Math.cos(it.yaw), s = Math.sin(it.yaw); return Math.abs(dx * c - dz * s) < it.half[0] && Math.abs(dx * s + dz * c) < it.half[2]; });
       if (roofs.length && it.half[0] < 3.7) opt.kind = "trailer"; // the only short one that carries a deck
       if (roofs.length) {
@@ -6414,6 +6466,15 @@ function buildVenues(layout, windUniform, U0, track) {
     V.objs.push(o);
     objOf.get(a.index)?.links.push(o); objOf.get(b.index)?.links.push(o);
   });
+
+  // strings of bulbs under the canopies, a lantern on every table, the fires
+  const lamps = [];
+  for (const o of objOf.values()) {
+    if (!/^(camp|fan):\d+$/.test(o.venue.key)) continue;
+    const L = o.tag === "awning" || o.tag === "gazebo" ? [0, 2.15, o.d * 0.18, 1.0] : o.tag === "booth" || o.tag === "food_truck" ? [0, 2.2, o.d / 2 + 0.7, 0.9] : o.tag === "table" ? [0, 1.12, 0, 0.5] : o.tag === "firebowl" ? [0, 0.75, 0, -1.2] : null;
+    if (L) { _v0.set(L[0], L[1], L[2]).applyQuaternion(o.turn).applyQuaternion(o.q).add(o.p); lamps.push([_v0.x, _v0.y, _v0.z, L[3], o]); }
+  }
+  setCampLamps(lamps);
 
   const farOf = (o) => (o.noFar || ["camp_chair", "cooler", "bin", "rope_post", "rug", "bike", "telly", "planter", "beanbags", "tyres", "firebowl", "log"].includes(o.tag) ? null : store.get(o.tag, o.w, o.h, o.d, o.variant, { ...o.opt, far: true }));
   const lampOf = (V) => (/^camp:\d+$/.test(V.key) ? 0.19 : /^fan:\d+$/.test(V.key) ? 0.20 : 0);
@@ -6837,10 +6898,18 @@ function buildVenues(layout, windUniform, U0, track) {
       else if (w.on && (w.past += dt) > 0.6) { w.on = false; w.end = t; p.z = t; }
     }
     for (const V of venues.values()) if (V.tex) V.flush();
+    CAMP_MAPS.uCampTime.value = t % 3600; stepCampLamps(_eye, t);
+    if (finer) finer.step(); else if (!asked && globalThis.WebGL2RenderingContext) refine().catch(() => {}); // first picture is out: now is the time
   };
-  return { root, pedestrians, rvCamps, fanZone, other, venues, crowds, movables, campPeople, update, objOf, solids, wreck, smoke, looks, loose, restoreLoose };
+  // The detailed models are looked for once everything needed to start is there; without them the plain ones stay
+  let finer = null, asked = null;
+  CAMP_MAPS.uCampDust.value.setHex(CAMP_DUST[layout.biome] ?? CAMP_DUST.other);
+  const refine = () => (asked ??= startFirst().then(loadCampMaps).then(() => (finer = refineVenues(venues, _eye, FLEET_TAGS))));
+  return { root, pedestrians, rvCamps, fanZone, other, venues, crowds, movables, campPeople, update, refine, objOf, solids, wreck, smoke, looks, loose, restoreLoose };
 }
 
+// where the picture of the ground lies on the sheet of the camps, a little inside its edge
+const POOL_CELL = [CELLS.ground[0] + 3, CELLS.ground[1] + 3, CELLS.ground[2] - 6, CELLS.ground[3] - 6].map((v) => (v / SHEET).toFixed(6));
 /** Soft shade and worn grass under everything that stands on the ground: one thin transparent mesh per venue. */
 function groundMarks(V, gy, camp, park, sand) {
   const P = [], C = [], I = [], c = V.center;
@@ -6858,7 +6927,7 @@ function groundMarks(V, gy, camp, park, sand) {
   /** All the lamps of a camp together, out to the rope and a little beyond: weak, almost only added light, and fading out without an edge. */
   const wash = (camp) => {
     const T = camp.toTrack, R = camp.right, hx = 25, hz = 14.5, nx = 26, nz = 15, w = nx + 1, at = [], y = [];
-    const rgb = sand ? [0.40, 0.27, 0.13] : [0.33, 0.29, 0.115];
+    const rgb = sand ? [0.42, 0.30, 0.17] : [0.20, 0.23, 0.085]; // what the light falls on
     const X = (i, j) => camp.pos[0] + R[0] * (j / nx * 2 - 1) * hx + T[0] * (3.5 + (i / nz * 2 - 1) * hz);
     const Z = (i, j) => camp.pos[2] + R[2] * (j / nx * 2 - 1) * hx + T[2] * (3.5 + (i / nz * 2 - 1) * hz);
     for (let i = 0; i <= nz; i++) for (let j = 0; j <= nx; j++) y.push(gy(X(i, j), Z(i, j)));
@@ -6893,9 +6962,8 @@ function groundMarks(V, gy, camp, park, sand) {
     const h = o.it.half, big = ["coach", "pickup", "parked_car", "food_truck", "tv_truck", "medical_car", "ambulance", "fire_pickup", "course_car", "booth", "restroom", "small_tent"].includes(o.tag);
     if (big) patch(o.p.x, o.p.z, o.it.yaw, h[0] * 0.86, h[2] * 0.86, 0.38, dark, o.tag === "small_tent" ? 0.4 : 0.66, h[0] > 2.5 || h[2] > 2.5 ? 4 : 2, 0.022, o);
     else if (["table", "prep_table", "serving_table", "grill", "cooler", "bin", "umbrella_table", "camp_chair", "paddling_pool", "beanbags", "tyres", "moped", "telly", "planter", "firebowl", "log"].includes(o.tag)) patch(o.p.x, o.p.z, o.it.yaw, h[0] * 0.6, h[2] * 0.6, 0.3, dark, o.tag === "serving_table" || o.tag === "cooler" || o.tag === "bin" ? 0.5 : 0.30, 1, 0.024, o);
-    if (o.tag === "firebowl") patch(o.p.x, o.p.z, 0.8, 0.35, 0.35, 1.8, [0.11, 0.036, 0.007], 0.62, 3, 0.03, o, 1); // firelight, gone with the bowl
   }
-  if (!park && /^(camp|fan):/.test(V.key)) {
+  if (!park && /^fan:/.test(V.key)) {
     const pool = sand ? [0.062, 0.042, 0.020] : [0.058, 0.044, 0.016], S = camp?.stations, T = camp?.toTrack;
     for (const o of V.objs) {
       if (o.tag === "awning" || o.tag === "gazebo") patch(o.p.x, o.p.z, o.it.yaw, o.it.half[0] * 0.7, o.it.half[2] * 0.7, 2.6, pool, 0.55, 4, 0.03, null, 1);
@@ -6913,17 +6981,31 @@ function groundMarks(V, gy, camp, park, sand) {
   g.setIndex(P.length / 3 > 65535 ? new THREE.BufferAttribute(new Uint32Array(I), 1) : new THREE.BufferAttribute(new Uint16Array(I), 1));
   g.computeBoundingSphere();
   if (!groundMarks.mat) {
-    groundMarks.mat = new THREE.MeshStandardMaterial({ vertexColors: true, transparent: true, depthWrite: false, roughness: 1, metalness: 0, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3, envMapIntensity: 0.2 });
+    groundMarks.mat = new THREE.MeshStandardMaterial({ vertexColors: true, transparent: true, depthWrite: false, roughness: 1, metalness: 0, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3, envMapIntensity: 0.2, premultipliedAlpha: true });
     groundMarks.mat.name = "Venue ground marks"; groundMarks.mat.userData.allowTransparentAtmo = true;
     groundMarks.mat.customProgramCacheKey = () => "ApexVenueGround2026_v2";
     groundMarks.mat.onBeforeCompile = (shader) => {
-      shader.uniforms.uPoolNight = WORLD_ATMO.uNightLampStrength;
-      shader.vertexShader = shader.vertexShader.replace("#include <common>", "#include <common>\nattribute float aPool;\nuniform float uPoolNight;\nvarying float vPool;")
-        .replace("#include <begin_vertex>", "#include <begin_vertex>\nvPool = aPool;\nif (aPool > 0.5 && uPoolNight < 0.004) transformed = vec3(0.0); // no pool by day: nothing to fill");
+      shader.uniforms.uPoolNight = WORLD_ATMO.uNightLampStrength; shader.uniforms.uCampMap = CAMP_MAPS.uCampMap; Object.assign(shader.uniforms, CAMP_LAMPS);
+      shader.vertexShader = shader.vertexShader.replace("#include <common>", "#include <common>\nattribute float aPool;\nuniform float uPoolNight;\nvarying float vPool;\nvarying vec3 vPoolAt;")
+        .replace("#include <begin_vertex>", "#include <begin_vertex>\nvPool = aPool;\nvPoolAt = (modelMatrix * vec4(position, 1.0)).xyz;\nif (aPool > 0.5 && uPoolNight < 0.004) transformed = vec3(0.0); // no pool by day: nothing to fill");
       shader.fragmentShader = shader.fragmentShader
-        .replace("#include <common>", "#include <common>\nuniform float uPoolNight;\nvarying float vPool;")
-        .replace("#include <color_fragment>", "#include <color_fragment>\nvec3 poolLight = diffuseColor.rgb * vPool * uPoolNight;\nif (vPool > 0.5) { diffuseColor.a = diffuseColor.a * diffuseColor.a * 1.6 * uPoolNight; diffuseColor.rgb = vec3(0.0); }")
-        .replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\ntotalEmissiveRadiance += poolLight;");
+        .replace("#include <common>", `#include <common>
+uniform float uPoolNight;
+varying float vPool;
+varying vec3 vPoolAt;
+uniform sampler2D uCampMap;
+${LAMPS_GLSL}`)
+        // the ground itself is drawn by others: here only what the lamps add to it, seen through a picture of trodden grass, laid there and back
+        .replace("#include <color_fragment>", `#include <color_fragment>
+vec3 poolLight = vec3(0.0);
+if (vPool > 0.5) {
+  vec2 q = vPoolAt.xz / 1.9, dx = dFdx(q) * ${POOL_CELL[2]}, dy = dFdy(q) * ${POOL_CELL[3]}, c = abs(fract(q * 0.5) * 2.0 - 1.0);
+  vec3 g = textureGrad(uCampMap, vec2(${POOL_CELL[0]}, ${POOL_CELL[1]}) + c * vec2(${POOL_CELL[2]}, ${POOL_CELL[3]}), dx, dy).rgb;
+  poolLight = diffuseColor.rgb * (0.12 + 9.0 * g * g) * uPoolNight * smoothstep(0.0, 0.16, diffuseColor.a) * (vec3(0.030, 0.020, 0.010) + campLampLight(vPoolAt, vec3(0.0, 1.0, 0.0), 0.1));
+  diffuseColor.rgb = vec3(0.0);
+}`)
+        .replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\ntotalEmissiveRadiance += poolLight;")
+        .replace("#include <premultiplied_alpha_fragment>", "if (vPool > 0.5) gl_FragColor.a = 0.0; else gl_FragColor.rgb *= gl_FragColor.a;"); // light is added, shade covers
     };
   }
   const m = new THREE.Mesh(g, groundMarks.mat);
@@ -7026,7 +7108,7 @@ function buildRaceDayOps(layout, track = null, venue = "APEX CIRCUIT") {
   // 4b. Medical bay: concrete slabs laid piece by piece on the ground, lines painted on. The vehicles are layout items.
   if (sites.medicalBay) {
     const mb = sites.medicalBay, bay = new THREE.Group();
-    bay.name = "FIA Medical & Safety Car bay";
+    bay.name = "Medical & Safety Car bay";
     const { x0, x1, z0, z1, local } = medicalPad(layout, gy), nx = Math.max(1, Math.round((x1 - x0) / 2.4)), nz = Math.max(1, Math.round((z1 - z0) / 2.4)), k = new VenueKit(), g = 0.02;
     const at = (x, z, dy) => [x, local(x, z) + dy, z], rect = (ax, bx, az, bz, dy) => k.quad(at(ax, bz, dy), at(bx, bz, dy), at(bx, az, dy), at(ax, az, dy));
     for (let i = 0; i < nx; i++) for (let j = 0; j < nz; j++) {
@@ -7181,7 +7263,7 @@ export function buildRaceDayWorld(layout, windUniform, carPosUniform, crowdCheer
       "Pit lollipop arm",
       "Pit box 27 release lights",
       "Pit box 27 quick-lift jack",
-      "Pit exit FIA traffic lights",
+      "Pit exit traffic lights",
     ]);
     const walk = (node) => {
       if (!node || !node.visible || node.userData?.dynamicTransform || SKIP_SUBTREES.has(node.name)) return;
@@ -7277,7 +7359,7 @@ export function buildRaceDayWorld(layout, windUniform, carPosUniform, crowdCheer
     "Pit box 27 nitrogen cage",
     "Pit box 27 quick-lift jack",
     "Pit entry bollard",
-    "Pit exit FIA traffic lights",
+    "Pit exit traffic lights",
     "Jumbotron SMD LED screen",
     "Jumbotron rear modular cabinets",
     "Jumbotron aviation beacons",
@@ -7434,6 +7516,8 @@ export function buildRaceDayWorld(layout, windUniform, carPosUniform, crowdCheer
     applyCompoundColor(compoundHex);
   };
 
+  let pitStops = null;
+
   /** Zero-alloc helper resolving Box #27 wheel-gun world position & outward N2 exhaust direction for corners 0..3 (FL,FR,RL,RR). */
   const getPitCornerWorldPos = (cornerIdx, outPos = null, outDir = null) => {
     const bpWorld = pitVisuals?.userData?.boxWorldPos;
@@ -7474,6 +7558,7 @@ export function buildRaceDayWorld(layout, windUniform, carPosUniform, crowdCheer
     pitBoxUniform.value.set(active ? 1 : 0, servicing ? 1 : 0, released ? 1 : 0, prog);
     applyCornerProg(prog, cornerProg4);
     applyCompoundColor(compoundHex);
+    pitStops?.state(active, servicing, released, prog, cornerProg4, compoundHex);
 
     // Smooth target pose for lollipop arm: down at 0.08 rad during service (0..0.86), raised -1.18 rad on 0.86..1.00 / release ("GO!")
     lollipopTargetRot = (released || (servicing && prog >= 0.86)) ? -1.18 : (servicing ? 0.08 : (active ? 0.0 : -0.45));
@@ -7482,7 +7567,7 @@ export function buildRaceDayWorld(layout, windUniform, carPosUniform, crowdCheer
       lollipopInitialized = true;
     }
 
-    // Mutually-exclusive Overhead 3-lamp FIA Pit Release Traffic Light Box:
+    // Mutually-exclusive Overhead 3-lamp Pit Release Traffic Light Box:
     //   ONLY RED during servicing (uPitBox.y > 0.5 && uPitBox.z < 0.5)
     //   OR ONLY GREEN on release (uPitBox.z > 0.5) — NEVER green and red lit simultaneously!
     if (releaseLights) {
@@ -7509,6 +7594,13 @@ export function buildRaceDayWorld(layout, windUniform, carPosUniform, crowdCheer
   const updatePitChoreography = (timeSec = 0, breakageRate = 1) => {
     const t = Number.isFinite(timeSec) ? timeSec : 0;
     world.update(t, breakageRate);
+    if (pitStops) {
+      pitStops.update(t);
+      if (firstCrew.shown === pitStops.ready) { // the first crew stays until the second one is there
+        firstCrew.shown = !pitStops.ready;
+        for (const o of firstCrew.parts) o.visible = firstCrew.shown;
+      }
+    }
     if (lastPitChoreoTime === null) {
       lastPitChoreoTime = t;
       return;
@@ -7525,6 +7617,17 @@ export function buildRaceDayWorld(layout, windUniform, carPosUniform, crowdCheer
     const alpha = 1 - Math.exp(-11.5 * dt);
     lollipopArm.rotation.x += (lollipopTargetRot - lollipopArm.rotation.x) * alpha;
   };
+  const firstCrew = { shown: true, parts: [] }, boxOf = pitVisuals?.userData?.boxGroup;
+  if (boxOf && typeof document !== "undefined") {
+    const V = pitVisuals.userData, at = V.boxWorldPos;
+    boxOf.traverse((o) => { if (/^Pit crew |^Pit lollipop holder|quick-lift jack$|air hoses mesh$/.test(o.name)) firstCrew.parts.push(o); });
+    pitStops = new PitStops({
+      THREE, buildWheel, applyWorldAtmosphere, night: WORLD_ATMO.uNightDarken, sideX: V.garageSideX, boxes: layout?.pitLane?.boxes ?? [],
+      frame: { x: at[0], y: at[1], z: at[2], yaw: V.boxYaw }, reels: V.hoseReels?.length === 4 ? V.hoseReels : null,
+    });
+    root.add(pitStops.group);
+    root.userData.pitStops = pitStops;
+  }
   setPitBoxState(false, false, false, 0);
 
   // Expose updatePitCrewState & helpers cleanly on root.userData, pitVisuals.userData, boxGroup.userData, AND return value!
@@ -7547,7 +7650,14 @@ export function buildRaceDayWorld(layout, windUniform, carPosUniform, crowdCheer
     }
   }
 
+  /** 'low' | 'medium' | 'high': how near a camp or a person must be to be drawn in full. Nothing that can be hit goes away. */
+  const setDetail = (level) => {
+    reach = level === "low" ? 0.5 : level === "medium" ? 0.75 : 1;
+    root.traverse((o) => { if (o.isLOD && o.userData.nearDist) o.levels[1].distance = o.userData.nearDist * reach; });
+  };
+
   return {
+    setDetail,
     group: root,
     userData: root.userData,
     pedestrians,
@@ -7559,6 +7669,8 @@ export function buildRaceDayWorld(layout, windUniform, carPosUniform, crowdCheer
     campPeople,
     wreck: world.wreck,
     venues: world.venues,
+    /** Fetch the detailed camp models and swap them in, place by place. Resolves with { left } or rejects and changes nothing. Starts by itself with the first picture. */
+    refineCamps: world.refine,
     coachLooks: world.looks,
     loose: world.loose,
     restoreLoose: world.restoreLoose,
@@ -7566,6 +7678,7 @@ export function buildRaceDayWorld(layout, windUniform, carPosUniform, crowdCheer
     updatePitCrewState,
     getPitCornerWorldPos,
     updatePitChoreography,
+    tellPits: (state) => pitStops?.tell(state),
     updateJumbotrons: ops?.userData?.updateJumbotrons || null,
     jumbotronBeaconMat: ops?.userData?.jumbotronBeaconMat || null,
   };

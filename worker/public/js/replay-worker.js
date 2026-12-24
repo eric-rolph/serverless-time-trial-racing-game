@@ -1,7 +1,12 @@
-import { buildRecording } from "./replay-job.js";
+import { buildRecording, buildTrace } from "./replay-job.js";
 
 self.onmessage = async ({data}) => {
   try {
+    if (data.source === "trace") {
+      const {reference, pack} = await buildTrace(data);
+      self.postMessage({reference, pack}, [reference.progress.buffer, reference.path, pack.buffer]);
+      return;
+    }
     const {tape, ...reference} = await buildRecording(data,
       progress => self.postMessage({progress}), undefined, true);
     // Send large, read-only arrays by ownership transfer. The UI creates

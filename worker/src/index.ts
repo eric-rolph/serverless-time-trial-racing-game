@@ -19,6 +19,8 @@ import {
   type AIGridRequest,
   type WorkersAIBinding,
 } from "./ai-race";
+// @ts-expect-error -- the game is plain JavaScript
+import { packLog } from "../public/js/lap-store.js";
 import { WORLD_LAYOUT_VERSION } from "../public/js/world-colliders.js";
 import {
   AURA2_NEURONS_PER_CHAR,
@@ -28,7 +30,7 @@ import {
   sanitizeEngineerText,
   synthesizeEngineerVoice,
 } from "./engineer-tts";
-import { computeLapFingerprint, findReplayClone } from "./fingerprint";
+import { computeLapFingerprint, findReplayClone, isHouseLap } from "./fingerprint";
 import { analyzeTelemetry, type HeuristicContext } from "./heuristics";
 import {
   bytesToHex,
@@ -57,7 +59,14 @@ import {
   topEntries,
   type LeaderboardEntry,
 } from "./leaderboard";
-import { createLedgerClient, RefereeLedger, type LedgerClient, type StagedUnclaimedRecord } from "./ledger";
+import {
+  createLedgerClient,
+  RefereeLedger,
+  type LedgerClient,
+  type SessionClaim,
+  type StagedUnclaimedRecord,
+  type VerdictLedger,
+} from "./ledger";
 import {
   b64decode,
   b64encode,
@@ -68,13 +77,17 @@ import {
   parseLapLog,
   parseSubmitHeader,
   ticksToMs,
+  type LapLog,
   type SubmitHeader,
 } from "./protocol";
 import { replayLap } from "./replay";
 import {
   finalizeClaimedSession,
   issueSessionToken,
+  keepAnswerKV,
+  LATE_LAP_MS,
   markSessionUsed,
+  recallAnswerKV,
   resolveSessionSecret,
   tryClaimSession,
   verifySessionToken,
@@ -88,6 +101,8 @@ export interface Env {
   /** Strongly-consistent SQLite Durable Object backing atomic nonce burn,
    *  rate limits, hash-chained standings, and deferred driver name claims. */
   REFEREE_LEDGER?: DurableObjectNamespace;
+  /** The static files: the house laps of the circuit are read from here to recognise copies of them. */
+  ASSETS?: Fetcher;
   /** "edge" (default): replay at the edge, needs Workers Paid CPU budget.
    *  "queue": free-tier mode — verify signature + heuristics here, park the
    *  log in KV as pending:*, and let the GitHub Actions sweeper replay it. */
@@ -131,7 +146,10 @@ const CLAIM_WINDOW_MS = 600_000;
 const CLAIM_TTL_MS = 7 * 24 * 3600 * 1000;
 const CLAIM_TTL_S = 7 * 24 * 3600;
 const CLAIM_TIMESTAMP_WINDOW_MS = 5 * 60 * 1000;
-const SESSION_USED_TTL_MS = (6 * 3600 + 300) * 1000;
+const SESSION_USED_TTL_MS = LATE_LAP_MS + 300_000;
+const CHECK_FAILED = { type: "result", status: "rejected", reason: "check_failed" };
+/** A circuit without house laps is asked for again after this long, in case the files were only late. */
+const HOUSE_RETRY_MS = 60_000;
 
 const SECURITY_HEADERS: Record<string, string> = {
   "x-content-type-options": "nosniff",
@@ -280,6 +298,13 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
   const localBuckets = new Map<string, number[]>();
   const localNonces = new Map<string, number>();
 
+  interface HouseGuard {
+    hashes: Set<string>;
+    laps: string[];
+    retryAt: number;
+  }
+  let houseGuard: HouseGuard | null = null;
+
   async function checkRateLimit(
     ledger: LedgerClient | null,
     bucket: string,
@@ -358,26 +383,40 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
     return { entries: sorted, chainHead };
   }
 
-  const binaryWithEtag = (
+  let zippedTrack: Promise<ArrayBuffer> | null = null;
+  /** The edge packs text and wasm by itself, but not unknown binary data: the circuit would go out at its full size. */
+  const zipTrack = (): Promise<ArrayBuffer> => {
+    zippedTrack ??= new Response(new Blob([trackBuf]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer();
+    zippedTrack.catch(() => { zippedTrack = null; });
+    return zippedTrack;
+  };
+
+  const binaryWithEtag = async (
     request: Request,
-    body: BodyInit,
+    body: ArrayBuffer,
     contentType: string,
     hashHeader: string,
     hashHex: string,
-  ): Response => {
+    forever = false,
+  ): Promise<Response> => {
     const etag = `"${hashHex}"`;
     const headers: Record<string, string> = {
       "content-type": contentType,
       [hashHeader]: hashHex,
       "x-event-hash": eventKey(trackHashHex),
       etag,
-      "cache-control": "no-cache",
+      "cache-control": forever ? "public, max-age=31536000, immutable" : "no-cache",
       "access-control-allow-origin": "*",
       ...SECURITY_HEADERS,
     };
     const inm = request.headers.get("if-none-match");
     if (inm && inm.split(",").some((t) => t.trim().replace(/^W\//, "") === etag || t.trim() === "*")) {
       return new Response(null, { status: 304, headers });
+    }
+    const accepts = request.cf?.clientAcceptEncoding ?? request.headers.get("accept-encoding") ?? "";
+    if (body === trackBuf && /\bgzip\b/.test(String(accepts))) {
+      const init = { headers: { ...headers, "content-encoding": "gzip", vary: "accept-encoding" }, encodeBody: "manual" as const };
+      return new Response(await zipTrack(), init);
     }
     return new Response(body, { headers });
   };
@@ -545,6 +584,7 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
     let expectedSid: string | undefined;
     let sessionElapsedMs: number | undefined;
     let heuristicContext: HeuristicContext | undefined;
+    const labels: { input?: string; assist?: string } = {};
 
     if (header.sessionToken !== undefined) {
       const sv = await verifySessionToken(
@@ -555,7 +595,7 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
         ticksToMs(Math.max(log.tickCount, log.claimedLapTicks)),
         Date.now(),
         env.LEADERBOARD,
-        { pubkeyPrefix: pubkeyHex.slice(0, 16), ipSubnetHash: ipHash },
+        { pubkeyPrefix: pubkeyHex.slice(0, 16), ipSubnetHash: ipHash, maxAgeMs: LATE_LAP_MS },
       );
       if (sv.tampered) {
         return done({
@@ -651,7 +691,11 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
           detail: "telemetry_log_mismatch",
         });
       }
-      if (bv.parsed) heuristicContext = { inputMode: bv.parsed.inputMode };
+      if (bv.parsed) {
+        heuristicContext = { inputMode: bv.parsed.inputMode };
+        labels.input = bv.parsed.inputMode;
+        if (bv.parsed.assist) labels.assist = bv.parsed.assist;
+      }
       for (const f of bv.flags) combinedFlags.add(f);
     }
 
@@ -666,41 +710,109 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
       });
     }
 
-    // Atomically burn the single-use session token BEFORE heuristics/replay (DO linearizable + KV mirror).
-    if (expectedSid) {
-      if (ledger) {
-        const claimed = await ledger.consumeSession(expectedSid, pubkeyHex, SESSION_USED_TTL_MS);
-        if (!claimed) {
-          return done({
-            type: "result",
-            status: "rejected",
-            reason: "telemetry_tampered",
-            detail: "session_token_reused",
-          });
-        }
-        await markSessionUsed(env.LEADERBOARD, expectedSid, pubkeyHex).catch(() => {});
-      } else {
-        const claimed = await tryClaimSession(env.LEADERBOARD, expectedSid);
-        if (!claimed) {
-          return done({
-            type: "result",
-            status: "rejected",
-            reason: "telemetry_tampered",
-            detail: "session_token_reused",
-          });
-        }
-        let burned = false;
-        try {
-          await finalizeClaimedSession(env.LEADERBOARD, expectedSid, pubkeyHex, true);
-          burned = true;
-        } finally {
-          if (!burned) {
-            await finalizeClaimedSession(env.LEADERBOARD, expectedSid, pubkeyHex, false);
-          }
-        }
+    // From here on the token is used up. The verdict is kept beside it: a driver whose connection broke sends the
+    // same lap again and must get that verdict, while any other lap with this token stays refused.
+    const sid = expectedSid;
+    if (sid) {
+      const claim = await claimSession(env, ledger, sid, pubkeyHex, logSha256);
+      if (claim.state === "answered") return done(claim.answer);
+      if (claim.state === "checking") return done({ type: "result", status: "checking", retryAfterMs: 3000 });
+      if (claim.state === "used") {
+        return done({
+          type: "result",
+          status: "rejected",
+          reason: "telemetry_tampered",
+          detail: "session_token_reused",
+        });
       }
     }
+    const settle = async (msg: Record<string, unknown>): Promise<void> => {
+      if (sid && ledger) await ledger.storeAnswer(sid, pubkeyHex, logSha256, msg);
+      else if (sid) await keepAnswerKV(env.LEADERBOARD, sid, pubkeyHex, logSha256, msg);
+      done(msg);
+    };
+    try {
+      await judge({
+        ws, env, header, raw, rawBytes, log, pubkeyHex, ledger, masterSecret, logSha256, hasBehavior, combinedFlags,
+        heuristicContext, labels, settle,
+      });
+    } catch (err) {
+      if (sid && ledger) await ledger.releaseSession(sid, pubkeyHex, logSha256).catch(() => {});
+      else if (sid) await keepAnswerKV(env.LEADERBOARD, sid, pubkeyHex, logSha256, CHECK_FAILED).catch(() => {});
+      throw err;
+    }
+  }
 
+  /** Burn the single-use session token, atomically in the ledger, or say what became of it. */
+  async function claimSession(
+    env: Env,
+    ledger: VerdictLedger | null,
+    sid: string,
+    pubkeyHex: string,
+    logSha256: string,
+  ): Promise<SessionClaim> {
+    if (ledger) {
+      const claim = await ledger.claimSession(sid, pubkeyHex, logSha256, SESSION_USED_TTL_MS);
+      if (claim.state === "check") await markSessionUsed(env.LEADERBOARD, sid, pubkeyHex).catch(() => {});
+      return claim;
+    }
+    if (!(await tryClaimSession(env.LEADERBOARD, sid))) {
+      return recallAnswerKV(env.LEADERBOARD, sid, pubkeyHex, logSha256);
+    }
+    let burned = false;
+    try {
+      await keepAnswerKV(env.LEADERBOARD, sid, pubkeyHex, logSha256, null);
+      await finalizeClaimedSession(env.LEADERBOARD, sid, pubkeyHex, true);
+      burned = true;
+    } finally {
+      if (!burned) await finalizeClaimedSession(env.LEADERBOARD, sid, pubkeyHex, false);
+    }
+    return { state: "check" };
+  }
+
+  /** The laps the game itself drove on this circuit are public files, so a copy of one is nobody's lap. */
+  async function loadHouseLaps(env: Env): Promise<HouseGuard> {
+    if (houseGuard && (houseGuard.laps.length > 0 || Date.now() < houseGuard.retryAt)) return houseGuard;
+    const guard: HouseGuard = { hashes: new Set(), laps: [], retryAt: Date.now() + HOUSE_RETRY_MS };
+    try {
+      const file = `https://assets.internal/house/${trackHashHex}-${simHashHex}.json`;
+      const resp = await env.ASSETS?.fetch(file);
+      const house = resp?.ok ? ((await resp.json()) as { guard?: Array<{ sha256?: unknown; fp?: unknown }> }) : null;
+      for (const lap of house?.guard ?? []) {
+        if (typeof lap.sha256 === "string") guard.hashes.add(lap.sha256);
+        if (typeof lap.fp === "string") guard.laps.push(lap.fp);
+      }
+    } catch {
+      // Without the file the lap is judged as before; the next one asks again.
+    }
+    houseGuard = guard;
+    return guard;
+  }
+
+  interface Submission {
+    ws: WebSocket;
+    env: Env;
+    header: SubmitHeader;
+    raw: ArrayBuffer;
+    rawBytes: Uint8Array;
+    log: LapLog;
+    pubkeyHex: string;
+    ledger: LedgerClient | null;
+    masterSecret: Uint8Array;
+    logSha256: string;
+    hasBehavior: boolean;
+    combinedFlags: Set<string>;
+    heuristicContext?: HeuristicContext;
+    labels: { input?: string; assist?: string };
+    settle: (msg: Record<string, unknown>) => Promise<void>;
+  }
+
+  /** Forensics, copies, replay and the board. Every verdict goes through `settle`. */
+  async function judge(submission: Submission): Promise<void> {
+    const {
+      ws, env, header, raw, rawBytes, log, pubkeyHex, ledger, masterSecret, logSha256, hasBehavior, combinedFlags,
+      heuristicContext, labels, settle,
+    } = submission;
     if (!header.sessionToken || !hasBehavior) {
       combinedFlags.add("no_session_proof");
     }
@@ -711,8 +823,9 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
     const dupCheck = ledger
       ? await ledger.checkLogHash(evKey, logSha256, pubkeyHex)
       : await checkAndRecordLogHashKV(env.LEADERBOARD, evKey, logSha256, pubkeyHex);
-    if (dupCheck.duplicateOfOther) {
-      return done({
+    const house = await loadHouseLaps(env);
+    if (dupCheck.duplicateOfOther || house.hashes.has(logSha256)) {
+      return settle({
         type: "result",
         status: "rejected",
         reason: "heuristics_failed",
@@ -726,8 +839,8 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
     const fp = computeLapFingerprint(log.steer, log.throttle, log.brake);
     const { entries: existingTop } = await loadVerifiedStandings(env, ledger, masterSecret, evKey, 100);
     const cloneMatch = findReplayClone(fp, pubkeyHex, existingTop);
-    if (cloneMatch?.severe) {
-      return done({
+    if (cloneMatch?.severe || isHouseLap(fp, house.laps)) {
+      return settle({
         type: "result",
         status: "rejected",
         reason: "heuristics_failed",
@@ -738,7 +851,7 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
 
     const allFlags = [...combinedFlags];
     if (allFlags.length >= 2) {
-      return done({
+      return settle({
         type: "result",
         status: "rejected",
         reason: "heuristics_failed",
@@ -773,13 +886,18 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
         }),
         { expirationTtl: CLAIM_TTL_S },
       );
-      return done({ type: "result", status: "pending", lapTimeMs: ticksToMs(log.claimedLapTicks) });
+      return settle({ type: "result", status: "pending", lapTimeMs: ticksToMs(log.claimedLapTicks) });
     }
 
     // 3+4. Headless replay through the exact canonical WASM physics binary -------
     const replay = replayLap(simModule, trackBytes, log, rawBytes);
     if (!replay.ok) {
-      return done({ type: "result", status: "rejected", reason: "replay_mismatch", detail: replay.reason });
+      return settle({
+        type: "result",
+        status: "rejected",
+        reason: replay.reason === "track_limits" ? "track_limits" : "replay_mismatch",
+        detail: replay.reason,
+      });
     }
     safeSend(ws, JSON.stringify({ type: "ack", stage: "replayed" }));
 
@@ -818,6 +936,7 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
         submittedAt,
         claimMac,
         expiresAt,
+        ...labels,
       };
       const stagedRes = ledger
         ? await ledger.stageUnclaimed(record, nowMs)
@@ -843,7 +962,7 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
         trust,
       };
       if (allFlags.length > 0) unclaimedMsg.flags = allFlags;
-      return done(unclaimedMsg);
+      return settle(unclaimedMsg);
     }
 
     // 5B. Immediate named lap: HMAC-seal & commit atomically (DO hash chain + KV mirror)
@@ -858,6 +977,7 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
       trust,
       stateHash: stateHashHex,
       logSha256,
+      ...labels,
     });
 
     let improved: boolean;
@@ -891,7 +1011,7 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
       entryMac: sealedEntry.mac,
     };
     if (allFlags.length > 0) acceptedMsg.flags = allFlags;
-    done(acceptedMsg);
+    return settle(acceptedMsg);
   }
 
   async function handleClaimName(request: Request, env: Env): Promise<Response> {
@@ -1054,6 +1174,8 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
       trust: stored.trust,
       stateHash: stored.stateHash,
       logSha256: stored.logSha256,
+      ...(stored.input ? { input: stored.input } : {}),
+      ...(stored.assist ? { assist: stored.assist } : {}),
     });
 
     let improved = false;
@@ -1252,9 +1374,12 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
           }
           const bytes = await env.LEADERBOARD.get(`log:${eventKey(t)}:${player}`, "arrayBuffer");
           if (!bytes) return json({ error: "no replay stored" }, 404);
-          return new Response(bytes, {
+          // Asked for by the time on the board, the answer can never change. Storage may still hold an older lap for a minute.
+          const ticks = new DataView(bytes).getUint32(bytes.byteLength - 4, true), settled = url.searchParams.get("ms") === String(ticksToMs(ticks));
+          return new Response(url.searchParams.get("pack") === "1" ? await packLog(new Uint8Array(bytes)) : bytes, {
             headers: {
               "content-type": "application/octet-stream",
+              "cache-control": settled ? "public, max-age=604800, immutable" : "no-cache",
               "access-control-allow-origin": "*",
               ...SECURITY_HEADERS,
             },
@@ -1263,6 +1388,11 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
 
         case "/api/track/current":
           return binaryWithEtag(request, trackBuf, "application/octet-stream", "x-track-hash", trackHashHex);
+        // The same under names that never change their content, so that a second visit need not ask at all
+        case `/api/track/${trackHashHex}`:
+          return binaryWithEtag(request, trackBuf, "application/octet-stream", "x-track-hash", trackHashHex, true);
+        case `/api/sim/${simHashHex}`:
+          return binaryWithEtag(request, simBuf, "application/wasm", "x-sim-hash", simHashHex, true);
 
         case "/api/leaderboard": {
           const track = url.searchParams.get("track") ?? trackHashHex;
@@ -1278,6 +1408,8 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
               sim: simHashHex,
               event: evKey,
               rotation: currentRotationInfo(),
+              // What is checked now, whichever circuit was asked for: an open page learns of the change from this
+              live: { track: trackHashHex, sim: simHashHex },
               digest,
               chainHead,
               entries,
@@ -1544,8 +1676,13 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
           return new Response(null, { status: 101, webSocket: pair[0] });
         }
 
-        default:
+        default: {
+          // A page loaded in the seconds of a deploy may ask for the circuit before or after this one. It works out
+          // for itself which one it got, so the current one is the right answer.
+          const file = /^\/api\/(track|sim)\/[0-9a-f]{16}$/.exec(url.pathname);
+          if (file) return new Response(null, { status: 307, headers: { location: `/api/${file[1]}/current`, "cache-control": "no-store" } });
           return json({ error: "not found" }, 404);
+        }
       }
     },
   };

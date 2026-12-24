@@ -8,11 +8,12 @@ import { buildWorldColliders, packWorldColliders } from "../public/js/world-coll
 // Status bits — CONTRACTS §1.3
 const LAP_COMPLETE = 0x2;
 const LAP_INVALID = 0x8;
+const TRACK_LIMITS = 0x10; // set by kernels that count excursions; older ones never do
 const SIM_ERROR = 0x80000000;
 
 export interface ReplayResult {
   ok: boolean;
-  reason?: "sim_error" | "track_load_failed" | "lap_not_complete" | "lap_invalid" | "hash_mismatch" | "time_mismatch";
+  reason?: "sim_error" | "track_load_failed" | "lap_not_complete" | "lap_invalid" | "track_limits" | "hash_mismatch" | "time_mismatch";
   lapTicks?: number;
   lapTimeMs?: number;
   stateHash?: bigint;
@@ -159,6 +160,8 @@ export function replayLap(
     if (lapTicks !== log.claimedLapTicks) {
       return { ok: false, reason: "time_mismatch", lapTicks, stateHash, replayCpuMs };
     }
+    // Last, so that the answer is only given for a lap that really was driven like this
+    if (status & TRACK_LIMITS) return { ok: false, reason: "track_limits", lapTicks, stateHash, replayCpuMs };
     return { ok: true, lapTicks, lapTimeMs: ticksToMs(lapTicks), stateHash, replayCpuMs };
   } catch {
     cachedInstance = null;

@@ -28,6 +28,8 @@
 // only; tests elsewhere should rely on the interface above.
 import * as THREE from "../vendor/three.module.js";
 import { applyWorldAtmosphere, atmoCacheKey, WORLD_ATMO } from "./lighting.js";
+import { assignFaces, createNearPeople } from "./people-near.js";
+import { startFirst } from "./loader.js";
 
 // ---------------------------------------------------------------------------
 // Bodies. One mesh per detail level; the vertex shader poses it from a few numbers per person.
@@ -420,6 +422,17 @@ export function flagTexel(k, u, v, out) {
   out[0] = 0.92 + 0.08 * Math.sin(u * 40) * Math.sin(v * 31); out[1] = g; out[2] = 0;
 }
 
+/** The same with soft edges: a ramp from colour to colour that the shader cuts sharp again at any size. */
+function flagRamp(k, u, v, out) {
+  const N = 7, wide = 6 / 128;
+  let r = 0, g = 0;
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    flagTexel(k, Math.max(0.001, Math.min(0.999, u + (x / (N - 1) - 0.5) * wide)), Math.max(0.001, Math.min(0.999, v + (y / (N - 1) - 0.5) * wide)), out);
+    r += out[0]; g += out[1];
+  }
+  out[0] = r / (N * N); out[1] = g / (N * N);
+}
+
 const BANNER_TEXT = ["COME ON!", "FULL THROTTLE", "WE LOVE RACING", "GO GO GO"];
 
 /** Lettering for the banners; a plain striped cloth when there is no 2D canvas (tests, workers). */
@@ -467,7 +480,7 @@ function crowdAtlas() {
   cell(256, 512, 256, 256, headTexel, 1);
   cell(512, 512, 256, 128, (_k, _u, _v, o) => { o[0] = 1; o[1] = 0; o[2] = 0; }, 0);                       // plain
   cell(512, 640, 256, 128, (_k, u, v, o) => { o[0] = 0.80 + 0.20 * Math.sin(u * 190 + Math.sin(v * 7) * 2.5); o[1] = 0; o[2] = 0; }, 0); // hair
-  for (let k = 0; k < 4; k++) cell(768 + (k & 1) * 128, 512 + (k >> 1) * 128, 128, 128, flagTexel, k);
+  for (let k = 0; k < 4; k++) cell(768 + (k & 1) * 128, 512 + (k >> 1) * 128, 128, 128, flagRamp, k);
   paintBanners(data);
   const tex = new THREE.DataTexture(data, ATLAS, ATLAS, THREE.RGBAFormat, THREE.UnsignedByteType);
   tex.name = "Crowd atlas";
@@ -565,12 +578,14 @@ uniform float uCrowdNight;
 uniform vec4 uCrowdWave;
 uniform vec4 uCrowdWaveAxis;
 uniform vec4 uCrowdLook;
+uniform vec4 uCrowdMourn;
 uniform vec4 uCrowdZone[2];
 uniform vec4 uCrowdZoneK[2];
 uniform vec4 uCrowdEvac[2];
 uniform vec4 uCrowdRates;
 uniform vec4 uCrowdLod;
-uniform float uCrowdKind;
+uniform float uCrowdKind;   // -1: only the pose is wanted (people-near.js)
+uniform float uCrowdClose;  // 1: people-near.js draws the bodies close by, the seat and what is held stay here
 varying vec2 vCUv;
 varying vec4 vCPri;
 varying vec4 vCSec;
@@ -592,7 +607,7 @@ float cHash(float a, float b) { return fract(sin(a * 12.9898 + b * 78.233) * 437
 vec4 gArmL, gArmR;
 vec3 gHip, gAnkL, gAnkR, gMove;
 vec2 gToe;
-float gBend, gTwist, gRoll, gHeadYaw, gHeadPitch, gTurn, gGone, gKneeOut, gHold, gFilm;
+float gBend, gTwist, gRoll, gHeadYaw, gHeadPitch, gTurn, gGone, gKneeOut, gHold, gFilm, gPut;
 
 void crowdDrive(float seed, int fl, float scl) {
   int mode = fl & ${F.MODE};
@@ -607,6 +622,12 @@ void crowdDrive(float seed, int fl, float scl) {
   float h1 = fract(seed * 17.93), h2 = fract(seed * 41.37), h3 = fract(seed * 73.19), h4 = fract(seed * 97.51);
   float h5 = fract(seed * 131.7), h6 = fract(seed * 171.3), h7 = fract(seed * 211.9), h8 = fract(seed * 257.3);
   float cheer = max(uCrowdCheer, 0.0), hush = clamp(-uCrowdCheer, 0.0, 1.0);
+  // Somebody has been badly hurt: silence spreads from there, and after a while people sit down.
+  float mourn = clamp(uCrowdMourn.w, 0.0, 1.0) * (1.0 - smoothstep(uCrowdMourn.z - 16.0, uCrowdMourn.z, distance(wp.xz, uCrowdMourn.xy) + 12.0 * h5));
+  hush = max(hush, mourn); cheer *= 1.0 - mourn;
+  // Flags are furled and banners folded a few seconds later, one after the other, and then put away.
+  gPut = clamp(uCrowdMourn.w, 0.0, 1.0) * smoothstep(20.0, 110.0, uCrowdMourn.z - distance(wp.xz, uCrowdMourn.xy) - 60.0 * h5);
+  float stayUp = 0.60 - 0.46 * mourn * clamp(uCrowdMourn.w - 1.0, 0.0, 1.0);
 
   // ---- Cars: where to look, and how exciting it is. Each person sees them a little late.
   float delay = 0.10 + 0.35 * h1, passing = 0.0, best = 0.0, wSum = 1e-5;
@@ -687,7 +708,7 @@ void crowdDrive(float seed, int fl, float scl) {
   float along = dot(wr, uCrowdWaveAxis.zw), lat = dot(wr, vec2(-uCrowdWaveAxis.w, uCrowdWaveAxis.z));
   float wd = (along - uCrowdWave.x) / max(uCrowdWave.w, 0.5);
   float wave = clamp(uCrowdWave.y, 0.0, 1.0) * step(abs(along), uCrowdWave.z + 1.0) * step(-2.0, lat) * step(lat, 23.0)
-    * exp(-wd * wd) * (0.85 + 0.3 * h7) * (1.0 - afraid) * (openGround ? 0.0 : 1.0);
+    * exp(-wd * wd) * (0.85 + 0.3 * h7) * (1.0 - afraid) * (1.0 - mourn) * (openGround ? 0.0 : 1.0);
 
   // ---- What people do when nothing forces them. Some talk, eat or look at a phone even while cars pass.
   float ep = t / (8.0 + 6.0 * h2) + h3 * 11.0, ef = fract(ep), eh = cHash(floor(ep), seed);
@@ -702,20 +723,20 @@ void crowdDrive(float seed, int fl, float scl) {
   if ((fl & ${F.CUP}) != 0) { eat = max(eat, busy); phoneLow = 0.0; }
 
   // ---- Excitement
-  float party = uFlagMode > 2.5 ? 0.35 : 0.0, yellow = uFlagMode > 1.5 && uFlagMode < 2.5 ? 0.5 : 1.0;
+  float party = uFlagMode > 2.5 && uFlagMode < 3.5 ? 0.35 : 0.0, yellow = uFlagMode > 3.5 ? 0.25 : uFlagMode > 1.5 && uFlagMode < 2.5 ? 0.5 : 1.0;
   float excite = (passing * (0.52 + 0.10 * sin(t * 0.21 + h5 * 6.3)) * (1.0 - 0.6 * max(busy, chatWindow)) + cheer * 0.95 + party) * (1.0 - still) * (1.0 - afraid) * yellow;
   float act = smoothstep(0.26 + 0.56 * h5, 0.46 + 0.56 * h5, excite);
   float eager = h4 * 0.95 + (mode == 2 ? 0.22 : 0.0);
   float seatRise = mode == 1 || mode == 3 ? 1.0 : 0.0;
   seatRise = max(seatRise, smoothstep(0.12 + eager, 0.36 + eager, passing * 0.55 * yellow * (1.0 - still) + cheer * 0.85));
   seatRise = max(seatRise, smoothstep(0.15, 0.55, wave));
-  seatRise = max(seatRise, smoothstep(0.18, 0.60, shock + 0.35 * hush) * step(h6, 0.60));
+  seatRise = max(seatRise, smoothstep(0.18, 0.60, shock + 0.35 * hush) * (1.0 - smoothstep(stayUp, stayUp + 0.04, h6)));
   float crouch = duck;
   seatRise = max(seatRise, max(run, step(0.25, shift) * smoothstep(0.25, 0.7, shift)));
   if (wheels) { seatRise = 0.0; act *= 0.8; }
-  float flagAction = (fl & ${F.FLAG}) != 0 ? (1.0 - still * 0.75) * (1.0 - afraid) : 0.0;
+  float flagAction = (fl & ${F.FLAG}) != 0 ? (1.0 - still * 0.75) * (1.0 - afraid) * (1.0 - smoothstep(0.0, 0.6, gPut)) : 0.0;
   if (flagAction > 0.0) seatRise = max(seatRise, smoothstep(0.1, 0.3, excite));
-  if (holder) seatRise = 1.0;
+  if (holder) seatRise = max(seatRise, 1.0 - smoothstep(0.7, 1.0, gPut));
 
   // ---- Where to look
   float onCar = smoothstep(0.03, 0.22, best) * (1.0 - max(max(busy, chatWindow) , 0.0));
@@ -805,10 +826,11 @@ void crowdDrive(float seed, int fl, float scl) {
     float wv = sin(uCrowdFlagPhase * 2.4 + h2 * 6.28);
     gArmR = mix(gArmR, mix(vec4(0.90, 0.15, 1.10, 0.20), vec4(2.35 + 0.22 * wv, 0.20 + 0.34 * wv, 0.42, 0.0), smoothstep(0.05, 0.4, excite)), flagAction);
   }
-  gHold = 1.0 - smoothstep(0.1, 0.4, afraid);        // flags and banners are dropped when there is danger
+  gHold = (1.0 - smoothstep(0.1, 0.4, afraid)) * (1.0 - smoothstep(0.75, 1.0, gPut));        // flags and banners are dropped when there is danger
   if (holder) {
     float high = smoothstep(0.10, 0.45, excite + 0.18 * sin(t * 0.23 + h1 * 20.0)) * (1.0 - still), b1 = 0.05 * sin(t * 1.7 + h2 * 6.28);
     vec4 grip = mix(vec4(1.15 + b1, 0.12, 1.25, 0.0), vec4(2.72 + b1, 0.10, 0.36, 0.0), high);
+    grip = mix(grip, vec4(0.42, 0.12, 0.80, 0.0), smoothstep(0.0, 0.5, gPut));
     gArmL = mix(gArmL, grip, gHold); gArmR = mix(gArmR, grip, gHold);
     float free = 1.0 - gHold;
     gTwist *= free; gTurn *= free; gRoll *= free; gBend = mix(gBend, 0.02, gHold); gHip.x *= free; bodyYaw = mix(bodyYaw, yaw, gHold);
@@ -893,7 +915,7 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
   // ---- Detail level of this person. The change-over distance differs per person, so a stand never changes at once.
   vec3 toCam = cameraPosition - (iA.xyz + vec3(0.0, 0.8, 0.0));
   float dCam = length(toCam), nearR = uCrowdLod.x * (0.86 + 0.14 * fract(seed * 73.1)), midR = uCrowdLod.y * (0.84 + 0.16 * fract(seed * 37.7));
-  bool show = uCrowdKind < 0.5 ? dCam < nearR : uCrowdKind < 1.5 ? dCam >= nearR && dCam < midR : uCrowdKind < 2.5 ? dCam >= midR : dCam < uCrowdLod.z;
+  bool show = uCrowdKind < -0.5 ? true : uCrowdKind < 0.5 ? dCam < nearR : uCrowdKind < 1.5 ? dCam >= nearR && dCam < midR : uCrowdKind < 2.5 ? dCam >= midR : dCam < uCrowdLod.z;
   show = show && ((fl & ${F.SMASHED}) == 0 || (vis != ${VIS.SEAT} && uCrowdEvac[0].w + uCrowdEvac[1].w > 0.02));
   // Parts that this person does not have: hats, hair, glasses, things in the hand, the seat.
   bool visor = head == ${HEADS.CAP} || head == ${HEADS.BACKWARDS} || head == ${HEADS.LONG_CAP};
@@ -901,6 +923,8 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
   show = show && (vis == ${VIS.PROP} || (fl & (vis == ${VIS.SEAT} ? ${F.SEAT} : ${F.PERSON})) != 0);
   show = show && (vis != ${VIS.DOME} || head != ${HEADS.SHAVED}) && (vis != ${VIS.VISOR} || visor) && (vis != ${VIS.BRIM} || head == ${HEADS.HAT}) && (vis != ${VIS.LONG_HAIR} || longHair);
   show = show && (vis != ${VIS.GLASSES} || (fl & ${F.GLASSES}) != 0) && (vis != ${VIS.EARS} || (fl & ${F.EARS}) != 0) && (vis != ${VIS.CUP} || (fl & ${F.CUP}) != 0) && (vis != ${VIS.PHONE} || (fl & ${F.CUP}) == 0);
+
+  show = show && (abs(uCrowdKind) > 0.5 || uCrowdClose < 0.5 || vis == ${VIS.SEAT} || vis == ${VIS.PHONE} || vis == ${VIS.CUP});
 
   if (show) {
     vec3 sec, pri = slotColor(slot, fl, kinds, sec);
@@ -1004,6 +1028,7 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
         }
       } else if (chain == ${CH.FLAG}) {
         // The pole stands in the fist; the cloth streams and lags behind the hand.
+        float furl = smoothstep(0.1, 0.7, gPut); if (slot == ${SL.CLOTH}) p.x *= 1.0 - 0.94 * furl;
         float fly = p.x, ph = uCrowdFlagPhase * 5.2 + fract(seed * 19.7) * 6.28, wv = sin(uCrowdFlagPhase * 2.4 + fract(seed * 41.37) * 6.28 - 0.5);
         if (slot == ${SL.CLOTH}) {
           p.z = 0.13 * fly * sin(ph - fly * 6.5) + 0.05 * fly * sin(ph * 1.7 - fly * 11.0 + p.y * 3.0);
@@ -1011,10 +1036,11 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
           n = normalize(vec3(-0.8 * cos(ph - fly * 6.5) * fly, 0.0, 1.0));
           vCUv = flagUv;
         }
-        mat3 S = cMz(-0.42 * wv) * cMx(0.25);
+        mat3 S = cMz(-0.42 * wv * (1.0 - furl)) * cMx(0.25);
         q = hand + S * p * gHold * (1.0 - smoothstep(uCrowdLod.z * 0.82, uCrowdLod.z, dCam)); m = S * n;
       } else if (chain == ${CH.BANNER}) {
-        float sag = 1.0 - 4.0 * p.x * p.x, wv = uCrowdFlagPhase * 1.9 + seed * 20.0, amp = 0.3 - p.y * 1.4;
+        float fold = 1.0 - 0.93 * smoothstep(0.1, 0.7, gPut); p.y *= fold;
+        float sag = 1.0 - 4.0 * p.x * p.x, wv = uCrowdFlagPhase * 1.9 + seed * 20.0, amp = (0.3 - p.y * 1.4) * fold;
         q = vec3(p.x * iE.z * gHold, hand.y + 0.02 + (p.y - 0.045 * sag * (1.0 + p.y)) * gHold, hand.z + 0.03 + 0.045 * sin(p.x * 9.0 + wv) * amp * gHold);
         m = normalize(vec3(-0.4 * cos(p.x * 9.0 + wv) * amp, 0.0, 1.0));
         float k = float((kinds >> 4) & 3);
@@ -1083,6 +1109,7 @@ function crowdMaterial(kind, uniforms, atmosphere) {
       .replace("#include <common>", `#include <common>\n${CROWD_FRAGMENT}`)
       .replace("#include <color_fragment>", `
 vec3 crowdMask = texture2D(uCrowdAtlas, vCUv).rgb;
+if (vCUv.x > 0.75 && vCUv.y > 0.5 && vCUv.y < 0.75) crowdMask.g = clamp((crowdMask.g - 0.5) / clamp(fwidth(crowdMask.g), 0.02, 1.0) + 0.5, 0.0, 1.0); // flags
 vec3 crowdCol = mix(mix(vCPri.rgb, vCSec.rgb, crowdMask.g), vec3(0.80), crowdMask.b) * crowdMask.r;
 diffuseColor.rgb = crowdCol * vCPri.a;`)
       .replace("#include <emissivemap_fragment>", "totalEmissiveRadiance += crowdCol * vCSec.a;");
@@ -1158,8 +1185,10 @@ export function standAisles(L) {
 // Fan colours: [shirt, trim]. Rich, a little faded, never neon.
 const TEAMS = [[0xb82420, 0xe3ddd2], [0x1e3046, 0xc9962c], [0x24528a, 0xdfe4e8], [0xd96424, 0x23282f], [0x1f4739, 0xd8c069], [0x2c3038, 0xb82420], [0xc9962c, 0x1e3046], [0x5e7d94, 0xe9e6df]];
 const PLAIN = [0xdedad0, 0xb4bcc4, 0x2c3038, 0x1e222a, 0x8d8578, 0x5e7d94, 0x255b5a, 0x8c211e, 0x6f7f5a, 0xa9927a, 0x40566b, 0xcfc4ae, 0x7a4a4f, 0x3c4a3a];
+const EVERYDAY = [0xdedad0, 0xc9ccd0, 0xb4bcc4, 0x7f858c, 0x2c3038, 0x1e222a, 0x26344c, 0x40566b, 0x6f8fae, 0x9db4c6, 0x5e7d94, 0x6f7f5a, 0x4d5a42, 0x8d8578, 0xb9a88c, 0xd8c9a8, 0x7a5a48, 0x96606a, 0xc8a0a2, 0xb98d4a, 0x3f6f6c, 0x6b5f7c, 0x8a4038];
+const EVERYDAY_TRIMS = [0xe8e4da, 0x1e222a, 0x5b646e, 0x8d8578, 0x26344c, 0xb9a88c];
 const TRIMS = [0xe8e4da, 0x1e222a, 0xb82420, 0x24528a, 0xc9962c, 0x8d8578];
-const PANTS = [0x273549, 0x42566d, 0x242830, 0x252d3a, 0x8c7d65, 0x43493a, 0x1c1f24, 0x33465c, 0x9a917f];
+const PANTS = [0x273549, 0x42566d, 0x566f8a, 0x242830, 0x252d3a, 0x8c7d65, 0x43493a, 0x1c1f24, 0x33465c, 0x9a917f];
 const SKINS = [0xd9ae8c, 0xd2a27d, 0xcb9670, 0xbb8560, 0xa56f4c, 0x885638, 0x6a3f29, 0x50301f];
 const HAIRS = [0x1b1817, 0x2e221b, 0x4a3324, 0x6d4b32, 0x9c7a4d, 0x7a3d24, 0x9b9994, 0x231a16];
 const HATS = [0xb82420, 0x1e3046, 0xd96424, 0x1f4739, 0x262a32, 0xdad6cc, 0x24528a, 0xc9962c];
@@ -1217,12 +1246,35 @@ function dress(rnd, zone, group, mode, covered, kidChance) {
   if (!kid && rnd() < 0.10) flags |= F.CUP;
   const beard = !slight && rnd() < 0.36 ? 1 : 0;
   const girth = kid ? 0.02 : slight ? (rnd() - 0.45) * 0.22 : Math.max(-0.10, (rnd() * rnd() - 0.12) * 0.42);
-  return {
+  return ownClothes({
     seed: rnd(), group, flags, scale: kid ? 0.62 + rnd() * 0.20 : (slight ? 0.90 : 0.95) + rnd() * 0.11,
     shirt: pack(shirt), trim: pack(trim), pants: pack(rnd.pick(PANTS)), skin: pack(rnd.pick(SKINS)), hair: pack(rnd.pick(HAIRS)),
     hat: pack(wearsTeam && rnd() < 0.6 ? team[0] : rnd.pick(HATS)),
     kinds: design | (head << 6) | (beard << 9), girth, kid,
-  };
+  }, wearsTeam);
+}
+
+/**
+ * About three in ten wear the colours of a team, the others what they put on that morning. Decided by the person's own
+ * number, so that nobody else changes, moves or goes home because of it. Some women wear a dress: a skirt in the colour
+ * of the top over bare legs.
+ */
+function ownClothes(p, wearsTeam) {
+  const h = (k) => { const x = p.seed * k; return x - Math.floor(x); }, of = (list, k) => list[Math.floor(h(k) * list.length)];
+  if (wearsTeam && h(613.7) > 0.46) {
+    p.shirt = pack(of(EVERYDAY, 131.9)); p.trim = pack(of(EVERYDAY_TRIMS, 277.3)); p.hat = pack(of(EVERYDAY, 419.1));
+    const design = p.kinds & 15;
+    if (design !== 9) p.kinds += of([0, 0, 0, 5, 6, 7, 13, 14, 8], 787.3) - design;
+    p.flags &= ~F.RAGLAN;
+  }
+  if (p.flags & F.SLIGHT && !(p.flags & F.KID) && p.flags & F.SHORTS && h(911.3) < 0.65) {
+    p.shirt = pack(of(EVERYDAY, 521.7)); p.trim = pack(of(EVERYDAY_TRIMS, 277.3));
+    p.pants = p.shirt;
+    p.kinds += of([0, 0, 5, 13, 14], 353.9) - (p.kinds & 15);
+    p.flags &= ~F.RAGLAN;
+  }
+  if (p.flags & F.KID && p.hair === pack(0x9b9994)) p.hair = pack(of(HAIRS, 173.3) === 0x9b9994 ? 0x6d4b32 : of(HAIRS, 173.3));
+  return p;
 }
 
 /** Everything one stand, bank or rail needs: a flat list of records sorted by block and cell. */
@@ -1398,6 +1450,7 @@ function peopleRail(v, def, seed, groundAt) {
 // ---------------------------------------------------------------------------
 const BUDGET = 215000;                     // triangles for everybody in view, props come on top
 const NEAR_MAX = 80;                       // people drawn with the near body at most
+const FACES_R = 25, FACES_MAX = 340, FACES_CAP = 1200; // once people-near.js draws them: how far, how many in view, how many records may come along
 const MID_MIN = 340, MID_MAX = 700;        // the middle body takes what the budget leaves
 const NEAR_R = 12, MID_R = 58;             // metres at a 50 degree lens; long lenses reach farther
 const HURRY_NEAR = 0.6, HURRY_MID = 0.7;   // shorter reaches for a camera that rushes by with the car
@@ -1450,6 +1503,7 @@ export function createCrowdSystem({
   const clear = { value: [V4(), V4()] };
   const evac = { value: [V4(), V4()] };
   const zone = { value: [V4(), V4()] }, zoneK = { value: [V4(), V4()] };
+  const mourn = { value: new THREE.Vector4(0, 0, 0, 0) };
   const look = { value: V4() }, rates = { value: V4() }, lod = { value: new THREE.Vector4(NEAR_R, MID_R, 150, 0) };
   const uniforms = {
     uCrowdAtlas: { value: crowdAtlas() },
@@ -1457,7 +1511,7 @@ export function createCrowdSystem({
     uFlagMode: flagModeUniform || { value: 0 }, uCrowdWet: wetUniform, uCrowdNight: WORLD_ATMO?.uNightLampStrength || { value: 0 },
     uCrowdShock: react.uCrowdShock, uCrowdWave: react.uCrowdWave, uCrowdWaveAxis: react.uCrowdWaveAxis,
     uCrowdCars: cars, uCrowdCarVel: carVel, uCrowdClear: clear, uCrowdEvac: evac, uCrowdZone: zone, uCrowdZoneK: zoneK,
-    uCrowdLook: look, uCrowdRates: rates, uCrowdLod: lod,
+    uCrowdLook: look, uCrowdRates: rates, uCrowdLod: lod, uCrowdMourn: mourn, uCrowdClose: { value: 0 },
   };
   // All double sided, so that near, middle and hand-held things share one compiled program.
   const mats = [0, 1, 2, 3].map((kind) => crowdMaterial(kind, uniforms, atmosphere));
@@ -1501,9 +1555,15 @@ export function createCrowdSystem({
     close.add(mesh);
     return { kind, cap, array, buffer, geo, mesh, count: 0, key: -1, range: { start: 0, count: 0 }, tris: bodies[kind].triangles };
   };
-  const nearPool = makePool("near", NEAR_MAX + 48, mats[0], "Crowd torso pose, near bodies");
+  const nearPool = makePool("near", typeof window === "undefined" ? NEAR_MAX + 48 : FACES_CAP, mats[0], "Crowd torso pose, near bodies");
   const midPool = makePool("mid", MID_MAX + 420, mats[1], "Crowd middle bodies");
   const propPools = PROP_KINDS.map((k) => makePool(k, PROP_CAPS[k], mats[3], `Crowd ${k}s`));
+  // Faces, hands and real clothes for whoever is close. The files come later; until then, or without them, the bodies above do.
+  const nearPeople = typeof window === "undefined" ? null : createNearPeople({ atmosphere, crowdVertex: CROWD_VERTEX, uniforms, pool: nearPool, REC });
+  if (nearPeople) {
+    group.add(nearPeople.root);
+    startFirst().then(() => nearPeople.load());
+  }
   const upload = (pool) => {
     pool.geo.instanceCount = pool.count;
     pool.mesh.visible = pool.count > 0;
@@ -1517,7 +1577,9 @@ export function createCrowdSystem({
   // ---- Flat lists over all venues (grown while building, read every frame)
   let cells = { n: 0, x: [], y: [], z: [], r: [], start: [], count: [], venue: [] };
   let blocks = { n: 0, x: [], y: [], z: [], r: [], props: [] };
+  // Math.hypot makes an array at every call: these loops take the root themselves
   const cellDist = [], midDist = [], order = [];
+  let ordered = 0;
   let version = 0; // bumped when records change
 
   function addVenue(v, name) {
@@ -1528,6 +1590,7 @@ export function createCrowdSystem({
     const body = v.items.filter((i) => i.kind === "body").sort((a, b) => a.block - b.block || a.cell - b.cell);
     const array = new Float32Array(Math.max(1, body.length) * REC);
     body.forEach((it, i) => array.set(it.rec, i * REC));
+    assignFaces(array, body.length, REC);
     const buffer = new THREE.InstancedInterleavedBuffer(array, REC, 1);
     const venue = { v, g, array, buffer, count: body.length, unit: null, offset: 0, props: {}, x: 0, y: 0, z: 0, r: 0 };
     const sphere = (from, to) => {
@@ -1623,24 +1686,30 @@ export function createCrowdSystem({
   // ---- Levels of detail
   const _m = new THREE.Matrix4(), _f = new THREE.Frustum(), _s = new THREE.Sphere();
   const inView = (x, y, z, r) => { _s.center.set(x, y, z); _s.radius = r; return _f.intersectsSphere(_s); };
-  const budget = BUDGET * Math.min(1, quality);
+  let budget = BUDGET * Math.min(1, quality);
+  /** 'low' | 'medium' | 'high': who is drawn how well, never who is there. */
+  function setDetail(level) {
+    quality = level === "low" ? 0.4 : level === "medium" ? 0.7 : 1;
+    budget = BUDGET * quality;
+    version++;
+  }
   let lastX = 0, lastZ = 0, lastT = 0, hurry = 0;
   const BINS = 96, bins = new Uint32Array(BINS);
 
   /** Copy the records of all cells nearer than `reach` into a pool, if that is another set than last time. */
   function gather(pool, dist, reach) {
     let key = version, n = 0;
-    order.length = 0;
+    ordered = 0;
     for (let i = 0; i < cells.n; i++) {
       if (dist[i] < 0 || dist[i] - cells.r[i] > reach || n + cells.count[i] > pool.cap) continue;
-      order.push(i);
+      order[ordered++] = i;
       n += cells.count[i];
       key = (Math.imul(key, 31) + i + 1) | 0;
     }
     if (key === pool.key) return;
     pool.key = key;
     n = 0;
-    for (let k = 0; k < order.length; k++) {
+    for (let k = 0; k < ordered; k++) {
       const c = order[k], src = venues[cells.venue[c]].array, from = cells.start[c] * REC, len = cells.count[c] * REC;
       for (let q = 0, to = n * REC; q < len; q++) pool.array[to + q] = src[from + q];
       n += cells.count[c];
@@ -1649,12 +1718,45 @@ export function createCrowdSystem({
     upload(pool);
   }
 
+  /** How far the people with faces reach: counts heads in view, not blocks of seats, so a full stand has them ten metres deep. */
+  function facesReach(nearR, cx, cy, cz) {
+    bins.fill(0);
+    let records = 0;
+    for (let i = 0; i < cells.n; i++) {
+      if (cellDist[i] < 0) continue;
+      const src = venues[cells.venue[i]].array, end = (cells.start[i] + cells.count[i]) * REC;
+      records += cells.count[i];
+      for (let o = cells.start[i] * REC; o < end; o += REC) {
+        const dx = src[o] - cx, dy = src[o + 1] + 0.8 - cy, dz = src[o + 2] - cz, d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (d < nearR && inView(src[o], src[o + 1] + 0.8, src[o + 2], 1)) bins[Math.floor((d / nearR) * BINS)]++;
+      }
+    }
+    let sum = 0;
+    for (let b = 0; b < BINS; b++) if ((sum += bins[b]) > FACES_MAX * quality) { nearR *= b / BINS; break; }
+    // Whole blocks are copied: not more than fit
+    for (; records > FACES_CAP; nearR *= 0.95) {
+      records = 0;
+      for (let i = 0; i < cells.n; i++) if (cellDist[i] >= 0 && cellDist[i] - cells.r[i] <= nearR) records += cells.count[i];
+      if (records <= FACES_CAP) break;
+    }
+    return nearR;
+  }
+
+  /** What people hold and sit on is all that is left of the near bodies once they have faces. */
+  function onlyProps(pool) {
+    const { aPart } = pool.geo.attributes, index = pool.geo.index.array, keep = [];
+    for (let i = 0; i < index.length; i += 3) { const v = Math.round(aPart.getW(index[i])); if (v === VIS.SEAT || v === VIS.PHONE || v === VIS.CUP) keep.push(index[i], index[i + 1], index[i + 2]); }
+    pool.geo.setIndex(keep);
+    pool.tris = keep.length / 3;
+  }
+
   function chooseLevels(camera) {
     const cam = camera.matrixWorld.elements, cx = cam[12], cy = cam[13], cz = cam[14];
     if ((camera.layers.mask & 1) === 0) {
       // Mirrors see the far bodies only; the blurred paint probe (a cube face, 90 degrees) sees nobody.
       const probe = Math.abs(camera.fov) > 89; // the faces of a cube camera have a negative angle
       lod.value.set(0, 0, 0, 0);
+      nearPeople?.hide();
       for (let i = 0; i < units.length; i++) {
         units[i].mesh.visible = !probe;
         units[i].mesh.geometry.setDrawRange(0, FAR_CHEAP_INDICES);
@@ -1676,36 +1778,38 @@ export function createCrowdSystem({
     }
 
     // Near radius: as wished, or smaller when that would be too many people.
-    let nearR = Math.min(NEAR_R * quality * (1 + (HURRY_NEAR - 1) * hurry) / zoom, 90);
+    let nearR = Math.min((nearPeople?.ready ? FACES_R : NEAR_R) * quality * (1 + (HURRY_NEAR - 1) * hurry) / zoom, 90);
     bins.fill(0);
     for (let i = 0; i < cells.n; i++) {
-      const d = Math.hypot(cells.x[i] - cx, cells.y[i] - cy, cells.z[i] - cz);
+      const dx = cells.x[i] - cx, dy = cells.y[i] - cy, dz = cells.z[i] - cz, d = Math.sqrt(dx * dx + dy * dy + dz * dz);
       cellDist[i] = d;
       if (d - cells.r[i] > nearR || !inView(cells.x[i], cells.y[i], cells.z[i], cells.r[i] + 1.5)) { cellDist[i] = -1; continue; }
       bins[Math.min(BINS - 1, Math.floor((Math.max(0, d - cells.r[i]) / nearR) * BINS))] += cells.count[i];
     }
     let sum = 0;
-    for (let b = 0; b < BINS; b++) {
+    if (nearPeople?.ready) { nearR = facesReach(nearR, cx, cy, cz); sum = FACES_MAX; }
+    else for (let b = 0; b < BINS; b++) {
       sum += bins[b];
-      if (sum > NEAR_MAX) { nearR *= Math.max(0, b) / BINS; break; }
+      if (sum > NEAR_MAX * quality) { nearR *= Math.max(0, b) / BINS; break; }
     }
     // Middle radius: what is left of the budget after the near people and everybody far away.
-    const tinyR = FAR_TINY_R / zoom;
+    const tinyR = FAR_TINY_R * quality / zoom;
     let base = 0;   // triangles of the far bodies in view, without arms and legs
     for (let i = 0; i < units.length; i++) {
       const v = units[i];
-      v.dist = Math.hypot(v.x - cx, v.y - cy, v.z - cz) - v.r;
+      const dx = v.x - cx, dy = v.y - cy, dz = v.z - cz;
+      v.dist = Math.sqrt(dx * dx + dy * dy + dz * dz) - v.r;
       v.seen = inView(v.x, v.y, v.z, v.r + 1.5);
       v.tris = (v.dist < tinyR ? FAR_CHEAP_INDICES : FAR_TINY_INDICES) / 3;
       if (v.seen) base += v.count * v.tris;
     }
     const farTris = bodies.far.triangles, cheapTris = FAR_CHEAP_INDICES / 3, midTris = bodies.mid.triangles;
-    const midMax = Math.max(MID_MIN, Math.min(MID_MAX, (budget - base - Math.min(sum, NEAR_MAX) * nearPool.tris) / midTris));
+    const midMax = Math.max(MID_MIN * quality, Math.min(MID_MAX * quality, (budget - base - Math.min(sum, NEAR_MAX * quality) * nearPool.tris) / midTris));
     let midR = Math.min(MID_R * quality * (1 + (HURRY_MID - 1) * hurry) / zoom, 420);
     const inner = nearR * 0.86;
     bins.fill(0);
     for (let i = 0; i < cells.n; i++) {
-      const r = cells.r[i], d = Math.hypot(cells.x[i] - cx, cells.y[i] - cy, cells.z[i] - cz);
+      const r = cells.r[i], dx = cells.x[i] - cx, dy = cells.y[i] - cy, dz = cells.z[i] - cz, d = Math.sqrt(dx * dx + dy * dy + dz * dz);
       midDist[i] = -1;
       if (d - r >= midR || d + r <= inner || !(cellDist[i] >= 0 || inView(cells.x[i], cells.y[i], cells.z[i], r + 1.5))) continue;
       midDist[i] = d;
@@ -1720,18 +1824,20 @@ export function createCrowdSystem({
 
     gather(nearPool, cellDist, nearR);
     gather(midPool, midDist, midR);
-    lod.value.set(nearR, midR, 150 / zoom, 0);
+    lod.value.set(nearR, midR, 150 * quality / zoom, 0);
+    const faces = nearPeople?.choose(camera, nearR, zoom, quality);
+    if (nearPeople?.ready && !uniforms.uCrowdClose.value) { uniforms.uCrowdClose.value = 1; onlyProps(nearPool); }
 
     // The far bodies of a venue are one draw. People who are drawn better already fold away in the vertex shader.
     const mid = midPool.count;
     let far = 0, draws = (nearPool.count ? 1 : 0) + (mid ? 1 : 0), tris = nearPool.count * nearPool.tris + mid * midTris + base, propKey = version;
     for (let i = 0; i < blocks.n; i++) {
-      const d = Math.hypot(blocks.x[i] - cx, blocks.y[i] - cy, blocks.z[i] - cz), r = blocks.r[i];
-      if (d - r > PROP_FAR / zoom || !inView(blocks.x[i], blocks.y[i], blocks.z[i], r + 1.5)) continue;
+      const dx = blocks.x[i] - cx, dy = blocks.y[i] - cy, dz = blocks.z[i] - cz, r = blocks.r[i];
+      if (Math.sqrt(dx * dx + dy * dy + dz * dz) - r > PROP_FAR * quality / zoom || !inView(blocks.x[i], blocks.y[i], blocks.z[i], r + 1.5)) continue;
       propKey = (Math.imul(propKey, 31) + i + 1) | 0;
     }
     // Arms and legs for the nearest far venues, while the budget lasts.
-    let fullR = FAR_FULL_R / zoom;
+    let fullR = FAR_FULL_R * quality / zoom;
     bins.fill(0);
     for (let i = 0; i < units.length; i++) {
       const v = units[i];
@@ -1745,9 +1851,9 @@ export function createCrowdSystem({
     for (let i = 0; i < units.length; i++) {
       const v = units[i];
       const cheap = v.dist >= fullR;
-      if (v.stairs) v.stairs.visible = v.dist < STAIR_R / zoom;
+      if (v.stairs) v.stairs.visible = v.dist < STAIR_R * quality / zoom;
       if (v.shade) {
-        v.shade.visible = v.seen && v.dist < SHADE_R / zoom;
+        v.shade.visible = v.seen && v.dist < SHADE_R * quality / zoom;
         if (v.shade.visible) { draws++; tris += v.count * 2; }
       }
       v.mesh.visible = v.dist + 2 * v.r > midR * 0.84;
@@ -1764,13 +1870,13 @@ export function createCrowdSystem({
       fillProps(cx, cy, cz, zoom, raining);
     }
     for (let k = 0; k < propPools.length; k++) if (propPools[k].count) { draws++; tris += propPools[k].count * propPools[k].tris; }
-    stats.near = nearPool.count; stats.mid = mid; stats.far = far; stats.draws = draws; stats.triangles = tris;
+    stats.near = nearPool.count; stats.mid = mid; stats.far = far; stats.draws = draws + (faces?.draws ?? 0); stats.triangles = tris + (faces?.triangles ?? 0);
   }
 
   /** Flags, banners, umbrellas, wheelchairs and blankets of the blocks in view. */
   function fillProps(cx, cy, cz, zoom, raining) {
     for (let k = 0; k < propPools.length; k++) {
-      const pool = propPools[k], range = PROP_R[pool.kind] / zoom;
+      const pool = propPools[k], range = PROP_R[pool.kind] * quality / zoom;
       pool.count = 0;
       if (pool.kind !== "umbrella" || raining) {
         for (let b = 0; b < blocks.n && pool.count < pool.cap; b++) {
@@ -1886,6 +1992,7 @@ export function createCrowdSystem({
         p.x = x; p.y = y; p.z = z;
       }
     }
+    if (r.mourn !== undefined && r.mournPos) mourn.value.set(clampFinite(r.mournPos.x, -1e5, 1e5, 0), clampFinite(r.mournPos.z, -1e5, 1e5, 0), clampFinite(r.mournRadius, 0, 1e4, 0), clampFinite(r.mourn, 0, 2, 0));
     if (r.panicRadius !== undefined) p.w = clampFinite(r.panicRadius, 0.01, 120, p.w);
     if (r.panicIntensity !== undefined) amt.value = clampFinite(r.panicIntensity, 0, 1.5, amt.value);
     if (waveHalfL > 0) {
@@ -1995,7 +2102,7 @@ export function createCrowdSystem({
       shader.uniforms.uCrowdCarVel = carVel;
       shader.uniforms.uCrowdClear = clear;
     },
-    seatStand, fillBank, fillRail, update, setCars, setClear, setCheer, setReaction, setWaveAxis, smashArea, restore, chooseLevels,
+    seatStand, fillBank, fillRail, update, setCars, setClear, setCheer, setReaction, setWaveAxis, smashArea, restore, chooseLevels, setDetail,
     dispose() {
       group.removeFromParent();
       group.traverse((o) => { if (o.isMesh) o.geometry.dispose(); });

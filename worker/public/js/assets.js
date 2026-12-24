@@ -1,10 +1,9 @@
-// Unified offline/edge 3D hero asset & PBR texture preloader.
-// Loads vendored GLB hero models (Blender 5.3 AR-01 F1/SF chassis + Meshy
-// sculpted F1 cockpit wheel & aero helmet) and high-res photographic foliage
-// atlases from worker/public/models/ and worker/public/textures/.
-// In Node/Vitest or if any file is absent, degrades cleanly without throwing.
+// Models and pictures the game starts with. Whatever does not arrive is null, and the world is built without it.
 import * as THREE from "../vendor/three.module.js";
 import { GLTFLoader } from "../vendor/GLTFLoader.js";
+import { loadLand, resetLand } from "./nature-hills.js";
+import { FOR_EXTRAS, LOW_PICTURES, get, picture, sized, sizedTexture, startFirst } from "./loader.js";
+import { fetchPacked } from "./packed.js";
 
 const loader = typeof window !== "undefined" ? new GLTFLoader() : null;
 const texLoader = typeof window !== "undefined" ? new THREE.TextureLoader() : null;
@@ -12,16 +11,18 @@ const texLoader = typeof window !== "undefined" ? new THREE.TextureLoader() : nu
 async function loadGLB(url) {
   if (!loader) return null;
   try {
-    return await loader.loadAsync(url);
+    const model = await loader.parseAsync(await fetchPacked(url, FOR_EXTRAS), url.slice(0, url.lastIndexOf("/") + 1));
+    if (LOW_PICTURES) await Promise.all((await model.parser.getDependencies("texture")).map(async (t) => { if (t) { await sizedTexture(t); t.needsUpdate = true; } }));
+    return model;
   } catch {
     return null;
   }
 }
 
-async function loadTex(url, { srgb = true, repeat = false, anisotropy = 8 } = {}) {
+async function loadTex(url, { srgb = true, repeat = false, anisotropy = 8, whole = false } = {}) {
   if (!texLoader) return null;
   try {
-    const tex = await texLoader.loadAsync(url);
+    const tex = await picture(url, async (here) => { const t = await texLoader.loadAsync(here); return whole ? t : sizedTexture(t); });
     tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
     tex.wrapS = tex.wrapT = repeat ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
     tex.anisotropy = anisotropy;
@@ -33,12 +34,11 @@ async function loadTex(url, { srgb = true, repeat = false, anisotropy = 8 } = {}
 }
 
 let _cached = null;
-const _gisCache = new Map();
 
 /** Clear cached hero asset promise so subsequent loads can retry cleanly. */
 export function resetHeroAssetsCache() {
   _cached = null;
-  _gisCache.clear();
+  resetLand();
 }
 
 /** Parse compact GDM1 polar 16-bit GIS DEM heightfield produced by tools/gis_mountains.py. */
@@ -64,43 +64,36 @@ export function parseGisDem(buf) {
   return { cols, rows, minH, maxH, rInOffset, rOutOffset, heights };
 }
 
-/** Load real 30m GIS DEM mesh + 2048x512 geological normal & slope/concavity/AO maps for a circuit. */
-export function loadGisMountain(site = "alpine") {
-  if (_gisCache.has(site)) return _gisCache.get(site);
-  if (typeof window === "undefined") {
-    const p = Promise.resolve(null);
-    _gisCache.set(site, p);
-    return p;
-  }
-  const loadPolarTex = async (url) => {
-    if (!texLoader) return null;
-    try {
-      const tex = await texLoader.loadAsync(url);
-      tex.colorSpace = THREE.NoColorSpace;
-      tex.flipY = false; // row 0 = inner valley (v=0), row H-1 = distant summits (v=1)
-      tex.wrapS = THREE.RepeatWrapping; // seamless 360-degree periodic azimuth
-      tex.wrapT = THREE.ClampToEdgeWrapping;
-      tex.anisotropy = 8;
-      tex.needsUpdate = true;
-      return tex;
-    } catch {
-      return null;
-    }
-  };
-  const p = Promise.all([
-    fetch(`/textures/gis/${site}_dem.bin`)
-      .then((r) => (r.ok ? r.arrayBuffer() : null))
-      .then((buf) => parseGisDem(buf))
-      .catch(() => null),
-    loadPolarTex(`/textures/gis/${site}_norm.webp`),
-    loadPolarTex(`/textures/gis/${site}_geo.webp`),
-  ]).then(([dem, normMap, geoMap]) => (dem && normMap && geoMap ? { site, dem, normMap, geoMap } : null));
-  _gisCache.set(site, p);
-  return p;
+/** The land beyond the circuit, one landscape per country. Null where it cannot be had. */
+export const loadGisMountain = (site = "alpine", trackHash = null) => loadLand(site, trackHash);
+
+const LAYERED = new Set(["bark", "turf", "sand", "props"]); // cut into layers later, so they stay whole
+const FAR_TREES = { wood: "tree_far_wood", woodN: "tree_far_wood_n", dry: "tree_far_dry", dryN: "tree_far_dry_n" };
+/** Far trees start with a picture of a quarter the width; the whole one takes its place once the car can drive. */
+async function sharpen(t, url) {
+  if (typeof createImageBitmap !== "function") return;
+  try {
+    await startFirst();
+    const answer = await get(url, FOR_EXTRAS);
+    if (!answer.ok) return;
+    const image = await sized(await createImageBitmap(await answer.blob(), { premultiplyAlpha: "none", colorSpaceConversion: "none", imageOrientation: t.flipY ? "flipY" : "none" }));
+    t.dispose(); t.image = image; t.flipY = false; t.needsUpdate = true;
+  } catch { /* the small one stays */ }
+}
+/** Boughs, bark and the pictures of far trees (nature-trees.js). null unless all of the first three are there.
+ *  Nothing on a dry circuit wears the pictures of the green woods, so they wait until it is known where the circuit lies. */
+async function loadTrees(land) {
+  const t = Object.fromEntries(await Promise.all(Object.entries({
+    leaf: ["tree_leaf", true, 4], leafN: ["tree_leaf_n", false, 2], bark: ["tree_bark", true, 4],
+    wood: ["tree_far_wood_s", true, 1], woodN: ["tree_far_wood_n_s", false, 1], dry: ["tree_far_dry_s", true, 1], dryN: ["tree_far_dry_n_s", false, 1],
+    turf: ["ground_turf", true, 1], sand: ["land/sand", true, 1], strip: ["ground_strip", true, 4], props: ["ground_props", true, 1],
+  }).map(async ([key, [file, srgb, anisotropy]]) => [key, (await land === "dry" ? key.startsWith("wood") || key === "turf" : key === "sand") ? null : await loadTex(`/textures/${file}.webp`, { srgb, repeat: false, anisotropy, whole: LAYERED.has(key) })])));
+  for (const [key, file] of Object.entries(FAR_TREES)) if (t[key]) sharpen(t[key], `/textures/${file}.webp`);
+  return t.leaf && t.leafN && t.bark ? t : null;
 }
 
 /** Preload all AAA 3D hero GLBs and photographic PBR maps in parallel once. */
-export function loadHeroAssets() {
+export function loadHeroAssets(land = "green") {
   if (_cached) return _cached;
   if (typeof window === "undefined") {
     _cached = Promise.resolve({});
@@ -110,14 +103,12 @@ export function loadHeroAssets() {
     loadGLB("/models/ar01_body.glb"),
     loadGLB("/models/f1_wheel.glb"),
     loadGLB("/models/f1_helmet.glb"),
-    loadTex("/textures/foliage_atlas.webp", { srgb: true, repeat: false, anisotropy: 8 }),
-    loadTex("/textures/foliage_normal.webp", { srgb: false, repeat: false, anisotropy: 4 }),
-  ]).then(([ar01Body, f1Wheel, f1Helmet, foliageAtlas, foliageNormal]) => ({
+    loadTrees(land),
+  ]).then(([ar01Body, f1Wheel, f1Helmet, trees]) => ({
     ar01Body,
     f1Wheel,
     f1Helmet,
-    foliageAtlas,
-    foliageNormal,
+    trees,
   }));
   return _cached;
 }

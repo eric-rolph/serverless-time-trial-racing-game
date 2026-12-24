@@ -1,0 +1,71 @@
+// "Automatic": first the resolution gives way (frame-budget.js). That helps only while the graphics card is the slow
+// part. When the processor is, or when the resolution is at its lowest, this file finds that out from the frames of a
+// drive and asks for a simpler picture instead. What it learned is kept for this graphics card and window size.
+
+export const LEVELS = ["high", "medium", "low"];
+const WINDOW_MS = 6000, LEAST_FRAMES = 90;
+const KEY = "sttr-picture-learned", KEPT = 6;
+
+/** Judges a drive. One frame at a time, no allocation. */
+export class Judge {
+  constructor(targetFps = 60) { this.setTarget(targetFps); }
+  setTarget(fps) { this.budget = fps ? 1000 / fps : 0; this.clear(); }
+  clear() { this.windows = this.processor = this.card = this.allMs = this.allFrames = 0; this._begin(); }
+  _begin() { this.ms = this.frames = this.late = this.gpuMs = this.gpuFrames = 0; }
+  /** Mean time from picture to picture in this drive. */
+  get mean() { return this.allFrames ? this.allMs / this.allFrames : 0; }
+  /** What was too slow for at least half of the drive: "processor", "card" or null. */
+  get cause() {
+    const slow = this.processor + this.card;
+    return !this.windows || slow * 2 < this.windows ? null : this.processor >= this.card ? "processor" : "card";
+  }
+  /** frameMs: from picture to picture. gpuMs: time of the graphics card, or 0 where nobody knows it. scale: resolution in use. */
+  add(frameMs, gpuMs, scale, lowest) {
+    if (!this.budget || !(frameMs > 0) || frameMs > 250) return; // a pause or another tab, not a slow frame
+    this.ms += frameMs; this.frames++; this.allMs += frameMs; this.allFrames++;
+    if (frameMs > this.budget * 1.3) this.late++;
+    if (gpuMs > 0) { this.gpuMs += gpuMs; this.gpuFrames++; }
+    if (this.ms < WINDOW_MS || this.frames < LEAST_FRAMES) return;
+    const slow = this.late > this.frames * 0.3, gpu = this.gpuFrames > 8 ? this.gpuMs / this.gpuFrames : 0;
+    this._begin();
+    this.windows++;
+    if (!slow) return;
+    if (gpu > 0 && gpu < this.budget * 0.8) this.processor++;
+    else if (scale <= lowest + 0.01) this.card++; // before that the resolution has its turn
+  }
+}
+
+/** Which picture to draw. Knows no page: `store` keeps text, `place` names graphics card and window. */
+export class AutoLevel {
+  constructor(store, place = "") { this.store = store; this.move(place); }
+  move(place) {
+    this.place = place;
+    const all = this.read(), own = all.find((e) => e.place === place);
+    this.level = LEVELS.includes(own?.level) ? own.level : "high";
+    this.scale = own?.scale >= 0.5 && own.scale <= 1 ? own.scale : 1;
+    this.before = 0; // time of a frame before the last step down
+    this.firm = own?.firm === true; // going lower has been tried and did not help
+  }
+  read() { try { const all = JSON.parse(this.store.get(KEY)); return Array.isArray(all) ? all.filter((e) => e && typeof e.place === "string") : []; } catch { return []; } }
+  keep() {
+    const entry = { place: this.place, level: this.level, scale: this.scale, firm: this.firm };
+    this.store.set(KEY, JSON.stringify([entry, ...this.read().filter((e) => e.place !== this.place)].slice(0, KEPT)));
+  }
+  learnScale(scale) { if (scale !== this.scale) { this.scale = scale; this.keep(); } }
+  /** After a drive: the level for the next one. A step that gained nothing is taken back, so nobody looks at a poor picture for no reason. */
+  next(judge) {
+    const at = LEVELS.indexOf(this.level), mean = judge.mean;
+    if (this.before && mean) {
+      const gained = mean < this.before * 0.93;
+      this.before = 0;
+      if (!gained && at > 0) { this.level = LEVELS[at - 1]; this.firm = true; this.keep(); judge.clear(); return this.level; }
+    }
+    if (judge.cause && !this.firm && at < LEVELS.length - 1) {
+      this.before = mean;
+      this.level = LEVELS[at + 1];
+      this.keep();
+    }
+    judge.clear();
+    return this.level;
+  }
+}

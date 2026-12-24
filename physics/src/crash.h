@@ -36,6 +36,8 @@ typedef struct Movable
 	uint32_t record;	 // index into CrashWorld.moved once it has moved
 	uint32_t awake_ticks;
 	uint32_t slow_ticks;
+	b3Vec3 lean_pos; // where the car last leaned on it
+	uint32_t leans;	 // how often it did there without moving it
 	b3Vec3 home;
 	b3Quat quat;
 	b3Vec3 vel;

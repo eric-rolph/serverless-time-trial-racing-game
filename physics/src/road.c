@@ -316,7 +316,7 @@ float road_dry_grip( const RoadQuery* q )
 		return 1.0f;
 	}
 	float edge = b3AbsFloat( q->lateral ) - q->half_width;
-	// Smooth 5 cm blends for dry painted white edge and FIA kerb bands.
+	// Smooth 5 cm blends for dry painted white edge and kerb bands.
 	float paint = sRamp( -0.28f, -0.18f, edge ) * ( 1.0f - sRamp( -0.07f, 0.03f, edge ) );
 	float curb = q->kerb ? sRamp( -0.05f, 0.05f, edge ) * ( 1.0f - sRamp( 1.05f, 1.15f, edge ) ) : 0.0f;
 	float paint_curb = b3MinFloat( 1.0f, paint + curb );
@@ -775,7 +775,7 @@ void road_query( const Road* r, b3Vec3 p, uint32_t hint, RoadQuery* out )
 	{
 		// TRK1 v2 corridor (grass_fallback != 0): C1 laser-scanned asphalt
 		// micro-topography, braking-zone washboard, expansion-joint seams,
-		// crisp 0.42 m asymmetric FIA sawtooth kerbs, and bumpy grass shoulders.
+		// crisp 0.42 m asymmetric sawtooth kerbs, and bumpy grass shoulders.
 		const float* s_cum = r->kappa + 2 * (size_t)n;
 		const float* brake_zone = r->kappa + 3 * (size_t)n + 1;
 		float total_len = s_cum[n];
@@ -858,7 +858,7 @@ void road_query( const Road* r, b3Vec3 p, uint32_t hint, RoadQuery* out )
 			float ak = b3AbsFloat( kappa );
 			if ( over <= ROAD_KERB_WIDTH && ak > ROAD_KERB_KAPPA )
 			{
-				// Crisp C1 asymmetric FIA sawtooth kerb (~0.42 m tooth pitch,
+				// Crisp C1 asymmetric sawtooth kerb (~0.42 m tooth pitch,
 				// 20 mm sawtooth + 8 mm raised outer shoulder lip -> ~24-28 mm peak)
 				// with smooth entry/exit curvature taper and chamfered bevels.
 				float k_blend = sRamp( ROAD_KERB_KAPPA, ROAD_KERB_KAPPA + 0.003f, ak );

@@ -23,7 +23,7 @@ SHOULDER_WIDTH_M = 8.0
 SHOULDER_DROP_M = 1.2
 MAX_GRADE = 0.08  # 8% — keeps the racing line drivable
 MIN_WIDTH_M = 11.2
-GRID_STRAIGHT_WIDTH_M = 14.6  # FIA 2-wide staggered grid + 3-wide T1 launch room
+GRID_STRAIGHT_WIDTH_M = 14.6  # 2-wide staggered grid + 3-wide T1 launch room
 CHECKPOINT_FRACTIONS = (0.25, 0.5, 0.75)
 
 # Banking: corners lean into the turn, proportional to smoothed curvature.
@@ -130,7 +130,7 @@ def generate(seed: int) -> dict:
         p2 = ctrl[ch] + chord * 15.0 - perp * amp
         ctrl = np.vstack([ctrl[:ch], [p1, p2], ctrl[ch + 1 :]])
 
-        # Esses: a rapid alternating flick (Suzuka S-curves family), placed a
+        # Esses: a rapid alternating flick (S-curves), placed a
         # quarter-lap from the hairpin so the three signature sections spread.
         m = len(ctrl)
         es = (hp + m // 4) % m
@@ -220,7 +220,7 @@ def generate(seed: int) -> dict:
             continue
 
         # Width choreography: generous multi-car race widths (11.2–14.6 m) with
-        # a smooth FIA start/finish grid flare (>= 14.6 m) for standing starts.
+        # a smooth start/finish grid flare (>= 14.6 m) for standing starts.
         width = 11.8 + loop_harmonics(rng, u, freqs=(2, 7), amps=(1.1, 0.5))
         width = width + 2.6 * np.minimum(1.0, np.abs(kappa) / 0.03)
         s_loop = np.arange(n) * SAMPLE_SPACING_M
@@ -773,7 +773,7 @@ def assemble_circuit(pos: np.ndarray, sections, seed: int) -> dict:
     kernel = np.ones(CURVATURE_SMOOTH_WINDOW) / CURVATURE_SMOOTH_WINDOW
     kappa = np.convolve(np.tile(kappa, 3), kernel, mode="same")[n:2 * n]
 
-    # Width choreography: FIA-grade multi-car racing width (11.8–14.6 m) +
+    # Width choreography: race-grade multi-car racing width (11.8–14.6 m) +
     # smooth start/finish grid straight flare (>= 14.6 m) for 2-wide standing starts.
     width = 11.8 + 2.6 * np.minimum(1.0, np.abs(kappa) / 0.03)
     s_loop = np.arange(n) * spacing

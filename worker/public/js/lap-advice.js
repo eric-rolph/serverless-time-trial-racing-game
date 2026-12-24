@@ -1,0 +1,163 @@
+// One sentence that helps: the turn that cost most, and why.
+// Works on two distance traces (speed, brake, throttle and tick per station).
+import { TICK_RATE } from "./sim.js";
+import { speedPlan, guidePace } from "./guide-lap.js";
+import { stationMetres } from "./corner-practice.js";
+
+export const RULES = Object.freeze(["brakedEarly", "lateAndWide", "slowApex", "lateThrottle", "straight", "offTrack", "inconsistent", "clean"]);
+/** Below this a turn is not worth a word. */
+export const QUIET_SEC = 0.08;
+
+const LIMIT = { earlyM: 10, lateM: 6, apexKmh: 6, throttleSec: 0.3, wideM: 0.8, spreadSec: 0.25 };
+
+/** Bins of the trace that belong to each turn, split half-way between two apexes. */
+export function turnWindows(guide, bins) {
+  const n = guide.distance.length - 1;
+  const at = (station) => Math.max(0, Math.min(bins, Math.round(bins * station / n)));
+  let from = 0;
+  return guide.turns.map((turn, i) => {
+    const next = guide.turns[i + 1];
+    const to = next ? at((turn.peakIdx + next.peakIdx) / 2) : bins;
+    const w = { index: i, number: i + 1, right: turn.direction > 0, from, entry: Math.max(from, at(turn.start)), apex: Math.max(from, Math.min(to, at(turn.peakIdx))), exit: Math.max(from, Math.min(to, at(turn.end))), to };
+    from = to;
+    return w;
+  });
+}
+
+const seconds = (g, a, b) => (g.tick[b] - g.tick[a]) / TICK_RATE;
+
+function brakeOnset(brake, from, to) {
+  if (!brake) return -1;
+  let i = from;
+  while (i <= to && brake[i] >= 0.14) i++; // still on the brake from the turn before
+  if (i > to) return -1;
+  for (; i <= to; i++) if (brake[i] >= 0.2 || (brake[i] >= 0.12 && brake[i + 1] >= 0.12)) return i;
+  return -1;
+}
+function slowest(speed, from, to) {
+  let at = from;
+  for (let i = from; i <= to; i++) if (speed[i] < speed[at]) at = i;
+  return at;
+}
+function throttleOn(g, from, to) {
+  if (!g.throttle) return -1;
+  for (let i = from; i <= to; i++) if (g.throttle[i] >= 0.6) return i;
+  return -1;
+}
+/** How far outside the reference path the car ran between apex and exit, in metres. */
+function ranWide(lap, ref, w) {
+  if (!lap.x || !ref.x) return null;
+  let far = null;
+  for (let i = Math.max(1, w.apex); i <= Math.min(w.to, w.exit + 3); i++) {
+    const fx = ref.x[i] - ref.x[i - 1], fz = ref.z[i] - ref.z[i - 1], len = Math.hypot(fx, fz);
+    if (len < 0.01) continue;
+    const left = ((lap.x[i] - ref.x[i]) * fz - (lap.z[i] - ref.z[i]) * fx) / len;
+    const out = w.right ? left : -left;
+    if (far === null || out > far) far = out;
+  }
+  return far;
+}
+
+/** Everything that can be said about each turn, compared with a reference trace. */
+export function turnFacts(lap, reference, guide) {
+  if (!lap?.tick || !reference?.tick || !guide?.turns?.length) return [];
+  const bins = lap.tick.length - 1;
+  return turnWindows(guide, bins).map((w) => {
+    const lossSec = seconds(lap, w.from, w.to) - seconds(reference, w.from, w.to);
+    const mine = slowest(lap.speed, w.entry, w.exit), theirs = slowest(reference.speed, w.entry, w.exit);
+    const lead = Math.max(w.from, w.entry - Math.round(bins * 0.16));
+    const a = brakeOnset(lap.brake, lead, w.apex), b = brakeOnset(reference.brake, lead, w.apex);
+    const metres = (i) => stationMetres(guide, i / bins);
+    const onA = throttleOn(lap, mine, w.to), onB = throttleOn(reference, theirs, w.to);
+    return {
+      ...w, lossSec,
+      straightSec: seconds(lap, w.exit, w.to) - seconds(reference, w.exit, w.to),
+      brakeM: a >= 0 && b >= 0 ? metres(a) - metres(b) : null,
+      apexKmh: (lap.speed[mine] - reference.speed[theirs]) * 3.6,
+      throttleSec: onA >= 0 && onB >= 0 && !reference.planned
+        ? seconds(lap, mine, onA) - seconds(reference, theirs, onB) : null,
+      wideM: ranWide(lap, reference, w),
+    };
+  });
+}
+
+function reason(f, offTrack, bins, history) {
+  if (offTrack?.some((p) => p * bins >= f.from && p * bins <= f.to)) return "offTrack";
+  if (f.brakeM !== null && f.brakeM < -LIMIT.earlyM) return "brakedEarly";
+  if (f.brakeM !== null && f.brakeM > LIMIT.lateM && f.wideM !== null && f.wideM > LIMIT.wideM) return "lateAndWide";
+  if (f.throttleSec !== null && f.throttleSec > LIMIT.throttleSec && f.apexKmh > -2 * LIMIT.apexKmh) return "lateThrottle";
+  if (f.apexKmh < -LIMIT.apexKmh) return "slowApex";
+  if (f.straightSec > 0.6 * f.lossSec) return "straight";
+  if (spread(history, f.index) > LIMIT.spreadSec) return "inconsistent";
+  return f.apexKmh < 0 ? "slowApex" : "straight";
+}
+
+function spread(history, index) {
+  const times = (history ?? []).map((lap) => lap?.[index]).filter(Number.isFinite);
+  return times.length >= 3 ? Math.max(...times) - Math.min(...times) : 0;
+}
+
+const WORDS = {
+  brakedEarly: (f) => [`You braked ${Math.round(-f.brakeM)} m early.`, "Brake a little later each lap."],
+  lateAndWide: (f) => [`You braked ${Math.round(f.brakeM)} m late and ran wide.`, "Brake sooner and turn in calmly."],
+  slowApex: (f, mph) => {
+    const slower = Math.round(-f.apexKmh * (mph ? 0.621371 : 1));
+    return [slower >= 1 ? `You were ${slower} ${mph ? "mph" : "km/h"} slower at the apex.` : "You could carry more speed through it.", "Come off the brake sooner."];
+  },
+  lateThrottle: (f) => [`You were ${f.throttleSec.toFixed(1)} s late on the throttle.`, "Accelerate as soon as the car points out of the turn."],
+  straight: () => ["You lost it on the straight after it.", "Get on full throttle early and stay on it."],
+  offTrack: () => ["You left the track there.", "Slow down more before you turn in."],
+  inconsistent: (f, mph, range) => [`Your times there vary by ${range.toFixed(1)} s.`, "Brake at the same place every lap."],
+};
+
+/** Time per turn in seconds, to keep for the "inconsistent" rule. */
+export const turnTimes = (lap, guide) => turnWindows(guide, lap.tick.length - 1).map((w) => seconds(lap, w.from, w.to));
+
+/**
+ * @param {object} o lap, reference: traces; guide; offTrack: fractions of the lap where the car left the road;
+ *   history: turnTimes() of earlier laps; unit: "km/h" or "mph"
+ * @returns {{turn:number|null, index:number, rule:string, lossSec:number, text:string, tip:string, worst:{index:number,lossSec:number}[]}|null}
+ */
+export function adviceFor({ lap, reference, guide, offTrack = null, history = null, unit = "km/h", than = "" } = {}) {
+  const facts = turnFacts(lap, reference, guide);
+  if (!facts.length) return null;
+  const worst = facts.filter((f) => f.lossSec >= QUIET_SEC).sort((a, b) => b.lossSec - a.lossSec);
+  if (!worst.length) {
+    const best = facts.reduce((a, b) => (b.lossSec < a.lossSec ? b : a));
+    return { turn: null, index: -1, rule: "clean", lossSec: 0, worst: [], tip: "",
+      text: best.lossSec <= -QUIET_SEC ? `Clean lap. Your best turn was T${best.number}, ${(-best.lossSec).toFixed(2)} s faster${than ? ` than ${than}` : ""}.` : "Clean lap. No turn cost you time." };
+  }
+  const f = worst[0], bins = lap.tick.length - 1;
+  const rule = reason(f, offTrack, bins, history);
+  const [why, tip] = WORDS[rule](f, unit === "mph", spread(history, f.index));
+  return {
+    turn: f.number, index: f.index, rule, lossSec: f.lossSec, tip,
+    text: `T${f.number} cost you ${f.lossSec.toFixed(2)} s. ${why}`,
+    worst: worst.slice(0, 3).map(({ index, lossSec }) => ({ index, lossSec })),
+  };
+}
+
+/**
+ * A reference for the very first lap on a circuit nobody has driven: the pace plan of the guide,
+ * from a standing start, as a trace. Costs a few passes over the centre line, no simulation.
+ */
+export function plannedReference(track, guide, wet = false, bins = 640) {
+  const { lateral, braking } = guidePace(wet);
+  const limit = speedPlan(track, lateral, braking), n = track.S, d = guide.distance;
+  const v = new Float64Array(n + 1), t = new Float64Array(n + 1);
+  for (let i = 0; i < n; i++) {
+    const ds = d[i + 1] - d[i], push = Math.max(0.6, Math.min(8, 11 - 0.17 * v[i]));
+    v[i + 1] = Math.min(limit[(i + 1) % n], Math.sqrt(v[i] * v[i] + 2 * push * ds));
+    t[i + 1] = t[i] + 2 * ds / Math.max(1, v[i] + v[i + 1]);
+  }
+  const g = { planned: true, speed: new Float32Array(bins + 1), brake: new Float32Array(bins + 1), throttle: new Float32Array(bins + 1), tick: new Uint32Array(bins + 1) };
+  for (let b = 0; b <= bins; b++) {
+    const i = Math.min(n, Math.round(n * b / bins)), j = Math.max(0, i - 1), ds = Math.max(0.1, d[i] - d[j]);
+    const a = i ? (v[i] * v[i] - v[j] * v[j]) / (2 * ds) : 1;
+    g.speed[b] = v[i];
+    g.tick[b] = Math.round(t[i] * TICK_RATE);
+    g.brake[b] = a < -1.2 ? Math.min(1, -a / braking) : 0;
+    g.throttle[b] = a > -0.3 ? 1 : 0;
+  }
+  return g;
+}

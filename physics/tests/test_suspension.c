@@ -45,8 +45,8 @@ static int g_failures = 0;
 	} while ( 0 )
 
 // Constants mirroring kTuning in src/vehicle.c (deliberately static there).
-#define K_SPRING_FRONT 66000.0f
-#define K_SPRING_REAR 74000.0f
+#define K_SPRING_FRONT 40000.0f
+#define K_SPRING_REAR 46000.0f
 #define K_SPRING K_SPRING_FRONT
 #define K_TIRE 200000.0f
 #define M_UNSPRUNG 22.0f
@@ -55,10 +55,10 @@ static int g_failures = 0;
 #define GRAVITY 9.81f
 #define SUB_DT ( 0.0025f / 4.0f ) // 1600 Hz
 
-// Static loads (docs/SUSPENSION.md §1/§4): sprung 1262 kg on the composite
-// CoM at z = -0.13393 between hardpoints at z = ±1.3.
-#define SPRUNG_FRONT_N 2776.2f // per wheel
-#define SPRUNG_REAR_N 3414.0f
+// Static loads (docs/SUSPENSION.md §1/§4): sprung 712 kg on the composite
+// CoM at z = -0.2260 between hardpoints at z = ±1.3.
+#define SPRUNG_FRONT_N 1442.6f // per wheel
+#define SPRUNG_REAR_N 2049.8f
 #define CORNER_FRONT_N ( SPRUNG_FRONT_N + M_UNSPRUNG * GRAVITY )
 #define CORNER_REAR_N ( SPRUNG_REAR_N + M_UNSPRUNG * GRAVITY )
 
@@ -134,7 +134,8 @@ int main( void )
 				(double)md.center.y, (double)md.center.z );
 		printf( "inertia: pitch %.1f, yaw %.1f, roll %.1f kg m^2\n", (double)md.inertia.cx.x, (double)md.inertia.cy.y,
 				(double)md.inertia.cz.z );
-		CHECK( fabsf( md.mass - 1262.0f ) < 0.5f, "sprung mass = 1350 - 4*22 = 1262 kg" );
+		CHECK( fabsf( md.mass - 712.0f ) < 0.5f, "sprung mass = 800 - 4*22 = 712 kg" );
+		CHECK( md.center.z < -0.20f && md.center.z > -0.25f, "59 % of the weight on the rear axle" );
 		CHECK( md.center.x == 0.0f, "CoM on the centerline" );
 		CHECK( md.inertia.cy.y < 2600.0f, "yaw inertia well under the old hand-set 2600" );
 		CHECK( md.inertia.cx.x > md.inertia.cy.y * 0.5f && md.inertia.cz.z < md.inertia.cx.x,
@@ -369,7 +370,7 @@ int main( void )
 
 	// --- (e) digressive damper, progressive bump stop, contact_normal & yaw aero ---
 	{
-		// Digressive bump knee at v_knee = 0.055 m/s (front slow bump 5200 N*s/m, 0.32x slope above knee)
+		// Digressive bump knee at v_knee = 0.055 m/s (front slow bump 3380 N*s/m, 0.32x slope above knee)
 		WheelRuntime w_lo = { 0 }, w_hi = { 0 };
 		w_lo.travel = REST_LENGTH - 0.05f;
 		w_lo.travel_vel = -0.04f; // c_dot = +0.04 m/s (below 0.055 knee)
@@ -380,8 +381,8 @@ int main( void )
 		vehicle_suspension_step( &w_hi, 0.5f, 0.0f, GRAVITY, 0.0f, SUB_DT, &ft_hi, &fs_hi );
 		float damp_lo = fs_lo - K_SPRING_FRONT * 0.05f;
 		float damp_hi = fs_hi - K_SPRING_FRONT * 0.05f;
-		float linear_hi = 5200.0f * 0.50f;
-		CHECK( fabsf( damp_lo - 208.0f ) < 1.0f, "damper below 0.055 m/s knee uses full linear slope (208 N)" );
+		float linear_hi = 3380.0f * 0.50f;
+		CHECK( fabsf( damp_lo - 135.2f ) < 1.0f, "damper below 0.055 m/s knee uses full linear slope (135 N)" );
 		CHECK( damp_hi < linear_hi * 0.45f && damp_hi > damp_lo, "damper above 0.055 m/s blows off at 0.32x slope" );
 
 		// Progressive bump stop over the final 30 mm of 145 mm race travel (c > 0.115 m)

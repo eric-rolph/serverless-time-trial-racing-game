@@ -593,9 +593,10 @@ static void test_zones_parts_wheel_shear_and_scrape( void )
 	b3CreateHullShape( gbody, &gshape, &gbox.base );
 
 	// Build two vehicles: pristine control vs severely damaged/sheared FL wheel.
-	Vehicle v_clean, v_wreck;
+	Vehicle v_clean, v_wreck, v_rear;
 	vehicle_create( world, &v_clean, ( b3Vec3 ){ -20.0f, 0.85f, 0.0f }, 0.0f );
 	vehicle_create( world, &v_wreck, ( b3Vec3 ){ 20.0f, 0.85f, 0.0f }, 0.0f );
+	vehicle_create( world, &v_rear, ( b3Vec3 ){ 40.0f, 0.85f, 0.0f }, 0.0f );
 
 	// Severe front-left corner concrete strikes -> bend FL toe/camber, detach
 	// FRONT_WING_L & MIRROR_L, and shear WHEEL_FL.
@@ -622,16 +623,28 @@ static void test_zones_parts_wheel_shear_and_scrape( void )
 	CHECK( vehicle_effect_aero_rear( &v_wreck ) < vehicle_effect_aero_rear( &v_clean ) * 0.5f,
 		   "detached REAR_WING sharply reduces rear downforce" );
 
-	// Launch both cars at 22 m/s coasting on the flat ground plane; the wrecked
-	// car with sheared WHEEL_FL drops its front-left corner onto the upright
-	// stub, generating scrape_intensity > 0 and decelerating dramatically faster.
+	// A third car loses its rear-left wheel, where most of the weight is.
+	for ( int k = 0; k < 3; ++k )
+	{
+		vehicle_apply_impact_ex( &v_rear, 24.0f, ( b3Vec3 ){ 0.75f, 0.0f, -2.0f }, SIM_COLLIDER_CONCRETE_WALL,
+								 SIM_MAT_CONCRETE, NULL );
+	}
+	CHECK( ( v_rear.part_flags & SIM_PART_WHEEL_RL ) != 0u, "WHEEL_RL sheared off" );
+
+	// Launch the cars at 22 m/s coasting on the flat ground plane; a car that
+	// lost a wheel drops that corner onto the upright stub, generating
+	// scrape_intensity > 0 and decelerating faster. A light car with its weight
+	// at the back almost balances on three wheels without a front one, so the
+	// drag is far greater with a rear wheel gone.
 	b3Body_SetLinearVelocity( v_clean.chassis, ( b3Vec3 ){ 0.0f, 0.0f, 22.0f } );
 	b3Body_SetLinearVelocity( v_wreck.chassis, ( b3Vec3 ){ 0.0f, 0.0f, 22.0f } );
+	b3Body_SetLinearVelocity( v_rear.chassis, ( b3Vec3 ){ 0.0f, 0.0f, 22.0f } );
 	float max_scrape = 0.0f;
 	for ( int tick = 0; tick < 600; ++tick )
 	{
 		vehicle_update( world, &v_clean, NULL, 0.0f, 0.0f, 0.0f, 0u );
 		vehicle_update( world, &v_wreck, NULL, 0.0f, 0.0f, 0.0f, 0u );
+		vehicle_update( world, &v_rear, NULL, 0.0f, 0.0f, 0.0f, 0u );
 		b3World_Step( world, SIM_DT, 4 );
 		if ( v_wreck.scrape_intensity > max_scrape )
 		{
@@ -640,11 +653,13 @@ static void test_zones_parts_wheel_shear_and_scrape( void )
 	}
 	float clean_sp = b3Length( b3Body_GetLinearVelocity( v_clean.chassis ) );
 	float wreck_sp = b3Length( b3Body_GetLinearVelocity( v_wreck.chassis ) );
-	printf( "sheared FL coast: clean_sp=%.2f wreck_sp=%.2f max_scrape=%.3f\n", (double)clean_sp, (double)wreck_sp,
-			(double)max_scrape );
+	float rear_sp = b3Length( b3Body_GetLinearVelocity( v_rear.chassis ) );
+	printf( "sheared coast: clean_sp=%.2f, FL off %.2f, RL off %.2f, max_scrape=%.3f\n", (double)clean_sp,
+			(double)wreck_sp, (double)rear_sp, (double)max_scrape );
 	CHECK( max_scrape > 0.1f, "sheared wheel produces real scrape_intensity > 0" );
 	CHECK( v_clean.scrape_intensity == 0.0f, "pristine car has zero scrape_intensity" );
-	CHECK( wreck_sp < clean_sp - 2.0f, "sheared wheel + damaged aero causes real extra drag" );
+	CHECK( rear_sp < clean_sp - 4.0f, "a sheared rear wheel causes real extra drag" );
+	CHECK( wreck_sp < clean_sp - 0.3f, "sheared front wheel + damaged aero causes extra drag" );
 
 	// Verify tire stack material softens damage vs concrete at identical speed.
 	Vehicle v_tire = { 0 }, v_conc = { 0 };
@@ -657,6 +672,7 @@ static void test_zones_parts_wheel_shear_and_scrape( void )
 
 	vehicle_destroy( &v_clean );
 	vehicle_destroy( &v_wreck );
+	vehicle_destroy( &v_rear );
 	b3DestroyWorld( world );
 }
 
@@ -772,17 +788,18 @@ static void test_foam_bollard_no_part_detachment_and_nudge( const uint8_t* blob,
 		frangs[i].break_speed = is_foam ? 2.5f : 3.0f;
 		frangs[i].deform_max = 0.0f;
 	}
+	const SimStateV1* s = sim_state();
 	CHECK( sim_register_colliders( (sim_ptr_t)frangs, 10u ) == 10, "register 5 foam boards + 5 bollards" );
 	sim_reset();
 
-	const SimStateV1* s = sim_state();
 	float max_pitch_rate = 0.0f;
 	for ( int tick = 0; tick < 1800; ++tick )
 	{
 		sim_step( 0, 65535u, 0, 0 );
 		// Car drives along +X, so pitch is rotation around world Z (ang_vel[2]).
 		float pr = fabsf( s->ang_vel[2] );
-		if ( pr > max_pitch_rate )
+		// The car leaves the oval further on: only the stretch with the boards counts.
+		if ( pr > max_pitch_rate && s->pos[0] < 34.0f )
 		{
 			max_pitch_rate = pr;
 		}
@@ -840,8 +857,8 @@ static void test_foam_bollard_no_part_detachment_and_nudge( const uint8_t* blob,
 	for ( int tick = 0; tick < 1200; ++tick )
 	{
 		// Maintain a gentle ~0.25 m/s creep into the foam board (below 0.45 m/s fold threshold).
-		uint32_t br = s->speed > 0.25f ? 28000u : 0u;
-		sim_step( 0, 0, br, 0 );
+		uint32_t br = s->speed > 0.25f ? 28000u : 0u, th = s->speed < 0.22f ? 6000u : 0u;
+		sim_step( 0, th, br, 0 );
 		if ( s->pos[0] > creep_max_x )
 		{
 			creep_max_x = s->pos[0];

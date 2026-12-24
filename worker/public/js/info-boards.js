@@ -1,4 +1,4 @@
-// Ultra-Realistic FIA Grade-1 Trackside Audience Information Boards:
+// Ultra-Realistic Trackside Audience Information Boards:
 //   1. Outdoor SMD LED Matrix & Anti-Glare Louver Shader (distance-filtered zero-moiré RGB diodes,
 //      horizontal matte-black sun louvers, modular cabinet tile seams, & day/night auto-nit curve)
 //   2. Giant Trackside LED Broadcast Jumbotron (galvanized 3D lattice truss towers, poured concrete
@@ -117,7 +117,7 @@ export function buildCircuitMapProjection(track, mapW, mapH, pad = 26) {
     traceTrack();
     g.stroke();
 
-    // Crisp bright FIA track ribbon outline
+    // Crisp bright track ribbon outline
     g.strokeStyle = "#e8eef6";
     g.lineWidth = Math.max(5.5, mapW * 0.024);
     traceTrack();
@@ -383,7 +383,7 @@ function createRearCabinetTexture() {
 
 // ---------------------------------------------------------------------------
 // Live Giant Trackside LED Broadcast Jumbotron Controller (1024 × 512)
-// Matches FIA Grade-1 reference photograph (ref_jumbotron_real)
+// Matches reference photograph (ref_jumbotron_real)
 // ---------------------------------------------------------------------------
 
 export function createJumbotronBoardController(track, venue = "APEX CIRCUIT") {
@@ -397,6 +397,7 @@ export function createJumbotronBoardController(track, venue = "APEX CIRCUIT") {
   const mapCache = buildCircuitMapProjection(track, mapBox.w, mapBox.h, 24);
 
   const texture = new THREE.CanvasTexture(canvas);
+  texture.userData.live = true; // repainted while racing
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.anisotropy = 8;
 
@@ -436,7 +437,7 @@ export function createJumbotronBoardController(track, venue = "APEX CIRCUIT") {
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, W, H);
 
-    // ---- 2. Top FIA Broadcast Header Band (y = 0 .. 76)
+    // ---- 2. Top Broadcast Header Band (y = 0 .. 76)
     const hdrG = ctx.createLinearGradient(0, 0, 0, 76);
     hdrG.addColorStop(0, "#232a36");
     hdrG.addColorStop(1, "#181e28");
@@ -491,11 +492,14 @@ export function createJumbotronBoardController(track, venue = "APEX CIRCUIT") {
     ctx.font = "700 28px Arial, system-ui, sans-serif";
     ctx.fillText(subText, 422, 39, 176);
 
-    // Right Slanted FIA Track Status Banner (matching reference diagonal cut!)
+    // Right Slanted Track Status Banner (matching reference diagonal cut!)
     let statusBg = "#1eb852";
     let statusFg = "#ffffff";
     let statusLabel = "TRACK CLEAR";
-    if (flagMode === 3) {
+    if (flagMode === 4) {
+      statusBg = "#c9161d";
+      statusLabel = "RED FLAG";
+    } else if (flagMode === 3) {
       statusBg = "#e8edf5";
       statusFg = "#0d1118";
       statusLabel = "CHECKERED";
@@ -664,7 +668,7 @@ export function createJumbotronBoardController(track, venue = "APEX CIRCUIT") {
       ctx.textAlign = "left";
       ctx.fillText(codeStr, tx + 86, ry + rowH * 0.52, 160);
 
-      // Right-aligned gap or lap time (tighter balance to code column like real F1 broadcast)
+      // Right-aligned gap or lap time (tighter balance to code column like real broadcast)
       ctx.fillStyle = (i === 0 && isAiRace) ? "#ffffff" : (isHighlight ? "#ffe8e0" : "#dde6f2");
       ctx.font = "800 28px Consolas, monospace";
       ctx.textAlign = "right";
@@ -1234,7 +1238,7 @@ export function createJumbotronKit(track, venue = "APEX CIRCUIT") {
 
 // ---------------------------------------------------------------------------
 // Live Vertical 3-Sided Pit-Complex Timing / Scoring Tower Controller (384 × 1536)
-// Matches FIA Grade-1 Vertical Pylon Reference Photograph (ref_timing_tower_real)
+// Matches Vertical Pylon Reference Photograph (ref_timing_tower_real)
 // ---------------------------------------------------------------------------
 
 export function createTimingTowerController(track, guide, venue = "APEX CIRCUIT") {
@@ -1248,6 +1252,7 @@ export function createTimingTowerController(track, guide, venue = "APEX CIRCUIT"
   const mapCache = buildCircuitMapProjection(track, W - 28, mapH - 22, 18);
 
   const texture = new THREE.CanvasTexture(canvas);
+  texture.userData.live = true; // repainted while racing
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.anisotropy = 8;
 
@@ -1284,11 +1289,14 @@ export function createTimingTowerController(track, guide, venue = "APEX CIRCUIT"
     ctx.fillStyle = "#10141b";
     ctx.fillRect(0, 0, W, H);
 
-    // ---- 1. Top FIA Status / Lap Banner (y = 0 .. 142) — exact green/flag header from ref!
+    // ---- 1. Top Status / Lap Banner (y = 0 .. 142) — exact green/flag header from ref!
     let hdrBg = "#1cb549";
     let hdrFg = "#ffffff";
     let hdrText = "TIME TRIAL";
-    if (flagMode === 3) {
+    if (flagMode === 4) {
+      hdrBg = "#c9161d";
+      hdrText = "RED FLAG";
+    } else if (flagMode === 3) {
       hdrBg = "#eef2f7";
       hdrFg = "#10141b";
       hdrText = "FINISH";
@@ -1458,7 +1466,7 @@ export function createTimingTowerController(track, guide, venue = "APEX CIRCUIT"
         ctx.textAlign = "right";
         ctx.fillText(mainText, W - 18, ry + rowH * 0.52, W - 165);
       } else if (leftPos) {
-        // Iconic giant FIA P1..P10 "1  VER" broadcast layout!
+        // Iconic giant P1..P10 "1  ABC" broadcast layout!
         ctx.fillStyle = "#e8eef7";
         ctx.font = "900 62px Arial, system-ui, sans-serif";
         ctx.textAlign = "center";
@@ -1546,7 +1554,7 @@ export function createTimingTowerController(track, guide, venue = "APEX CIRCUIT"
 }
 
 /**
- * Builds the true-to-life FIA Grade-1 Vertical 3-Sided Timing Tower Pylon directly into `pg`
+ * Builds the true-to-life Vertical 3-Sided Timing Tower Pylon directly into `pg`
  * (compatible with batchArchitecture(pg): keeps shared archConcreteAoMat / archSteelMat /
  * archSteelLightMat + brushed aluminum curved fairings, sculpted dark crown pod, twin red
  * aviation obstruction beacons + whip antenna, and 3-sided recessed SMD LED scoring screens).

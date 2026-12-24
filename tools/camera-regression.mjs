@@ -6,6 +6,7 @@ import { readFile } from "node:fs/promises";
 
 const port = Number(process.argv[2] || 8788);
 const steps = Number(process.argv[3] || 72);
+const layouts = (process.argv[4] || "current,club,gp").split(",");
 assert.ok(port>0 && port<65536 && Number.isInteger(port));
 assert.ok(steps>0 && Number.isInteger(steps));
 
@@ -34,7 +35,7 @@ function visible(fraction) {
     if (Math.abs(frame[i]-background[i]) + Math.abs(frame[i+1]-background[i+1]) +
       Math.abs(frame[i+2]-background[i+2]) > 55) different++;
   }
-  return different;
+  return Math.round(different * 640 * 360 / (width * height)); // as if the picture were 640 x 360
 }
 
 const browser = await chromium.launch({
@@ -46,14 +47,16 @@ try {
   const page = await browser.newPage({viewport:{width:640,height:360}});
   page.on("pageerror", e=>issues.push(e.message));
   page.on("console", m=>{ if (m.type()==="error") issues.push(m.text().slice(0,240)); });
-  for (const layout of ["current","club","gp"]) {
+  for (const layout of layouts) {
     await page.goto(`http://127.0.0.1:${port}/?layout=${layout}`);
-    await page.waitForFunction(()=>window.__sttr);
+    await page.waitForFunction(()=>window.__sttr, null, {timeout:150000}); // a busy computer takes its time to build the world
     await page.click("#pickCircuit");
     await page.waitForSelector(".route");
     await page.waitForFunction(() => [...document.querySelectorAll(".route img")].every(img=>img.complete));
-    const loaded = await page.locator(".route img").evaluateAll(images=>images.filter(img=>img.naturalWidth>0).length);
-    assert.equal(loaded,3);
+    // A layout without a photograph of its own hides the picture; all that are shown must have loaded
+    const photos = await page.locator(".route img").evaluateAll(images=>images.map(img=>img.hidden ? "none" : img.naturalWidth>0 ? "loaded" : "broken"));
+    assert.equal(photos.length,3);
+    assert.ok(!photos.includes("broken") && photos.includes("loaded"),"circuit pictures: "+photos);
     await page.click("#closeCircuits");
     await page.click("#btnSetup");
     for (const id of ["display","assists","rig","feedback"]) {
@@ -62,13 +65,16 @@ try {
       assert.equal(await page.locator('[role="tabpanel"]:visible').count(),1);
     }
     await page.click("#dismiss");
+    // The buttons that turn the car are left out on a phone held sideways
+    await page.setViewportSize({width:1280,height:720});
     for (let i=0;i<3;i++) {
       const size = await page.evaluate(visible);
       assert.ok(size>2800,`Grid ${layout} view ${i} has only ${size} changed pixels`);
       await page.click("#nextAngle");
     }
+    await page.setViewportSize({width:640,height:360});
     await page.click("#watchGuide");
-    await page.waitForSelector("#review");
+    await page.waitForSelector("#review", {timeout:150000}); // the guide lap is driven and checked first
     await page.click("#playRecording");
     await page.evaluate(()=>{ __sttr.setCamera("tv"); __sttr.setLighting("midday"); });
     // Retain shots where a 50 m board on Falcon Park and the sector 3 sign

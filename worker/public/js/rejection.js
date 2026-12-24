@@ -1,41 +1,48 @@
 // Pure rejection-detail & anti-TAS flag formatting shared with app.js and unit tests.
 
+const AGAIN = "Reload the page and drive another lap.";
+const DAMAGED = `The record of your controls arrived damaged. ${AGAIN}`, OTHER_LAP = `The record of your controls does not belong to this lap. ${AGAIN}`;
+const LIMITS = "You left the track with all four wheels three times, or once for more than a second.";
+const UNCHECKED = "The referee could not check this lap.";
+
 export const REJECTION_DETAIL_MAP = {
-  no_session_proof: "Live session proof was missing (offline at lap start) — return to the grid to reconnect and drive a fresh lap.",
-  session_expired: "Session expired — start a fresh lap from the grid to reconnect.",
-  session_event_mismatch: "Circuit updated — reload the page to load the current rotating track.",
-  session_pubkey_mismatch: "Session token did not match this driver key — start a fresh lap from the grid.",
-  session_proof_required: "Live session proof is required — return to the grid while online and drive a fresh lap.",
-  submit_envelope_invalid: "Submission header signature did not match — reload and try another lap.",
-  too_many_submissions: "Too many submissions in one minute — wait a moment before submitting again.",
-  session_ip_drift: "Network changed mid-session — keep a stable connection during competitive runs.",
-  session_token_reused: "Session already used — start a fresh lap from the grid.",
-  invalid_session_mac: "Session proof invalid — reload and drive a fresh lap.",
-  behavior_log_hash_mismatch: "Telemetry did not match lap recording — reload and retry.",
-  behavior_bad_signature: "Telemetry signature invalid — reload and retry.",
-  behavior_session_mismatch: "Session changed mid-lap — start a fresh lap from the grid.",
-  behavior_too_large: "Telemetry proof exceeded size limit — reload and drive a fresh lap.",
-  behavior_sig_malformed: "Telemetry signature was malformed — reload and drive a fresh lap.",
-  behavior_schema_invalid: "Telemetry proof format was invalid — reload the page to update your client.",
-  incomplete_behavior_envelope: "Incomplete telemetry proof — reload and retry.",
-  timescale_manipulation: "Unusual clock speed detected — keep the browser tab active while driving.",
-  synthetic_dom_events: "Synthetic input events detected — drive with physical keyboard, pad or wheel.",
-  synthetic_frame_clock: "Non-standard display clock detected — drive in a standard browser tab.",
-  subhuman_key_dwell: "Macro or sub-human key timing detected — disable input macros.",
-  telemetry_log_mismatch: "Input telemetry mismatch — reload and drive a fresh lap.",
-  replay_clone: "Inputs matched an existing leaderboard lap — drive your own lap.",
-  flat_runs: "Steering stayed abnormally flat — drive directly without macros or frozen virtual axes.",
-  spline_smooth: "Steering curve looked synthetically smooth — disable steering scripts or smoothing macros.",
-  value_grid: "Steering used too few distinct steps — disable macro step tables or re-calibrate your device.",
-  no_sensor_noise: "Missing natural steering sensor variation — drive with physical controls instead of scripted input.",
-  inhuman_slew: "Instantaneous full-lock steering snaps detected — disable steering macros or scripts.",
-  pedal_staircase: "Throttle or brake held in artificial stepped plateaus — disable pedal macros.",
-  sync_macro: "Simultaneous steering and pedal snaps detected — disable synchronized input macros.",
-  pwm_micro_pulse: "Rapid macro pulsing detected — disable throttle/brake macros.",
-  hf_bot_oscillation: "Automated steering oscillation detected — disable steering scripts.",
-  shift_bot_spam: "Automated shift spam detected — use standard manual or auto shifting.",
-  synthetic_dither: "Synthetic input noise detected — use genuine driver controls.",
-  session_clock_impossible: "Lap submitted faster than real time — drive live in one session.",
+  no_session_proof: "There was no connection when this lap began. Drive another one while you are online.",
+  track_limits: LIMITS,
+  check_failed: UNCHECKED,
+  session_expired: "This lap arrived more than three days after it was driven.",
+  session_event_mismatch: "The circuit or the car has changed since this lap. Reload the page to drive the new one.",
+  session_pubkey_mismatch: "This lap began under another driver key. Drive another one.",
+  session_proof_required: "There was no connection when this lap began. Drive another one while you are online.",
+  submit_envelope_invalid: `This lap arrived damaged. ${AGAIN}`,
+  too_many_submissions: "Too many laps in one minute. Wait a moment before the next one.",
+  session_ip_drift: "Your connection changed during the lap. Drive another one.",
+  session_token_reused: "Another lap was sent for the same start. Restart from the grid and drive again.",
+  invalid_session_mac: `The referee does not know the start of this lap. ${AGAIN}`,
+  behavior_log_hash_mismatch: OTHER_LAP,
+  behavior_bad_signature: OTHER_LAP,
+  behavior_session_mismatch: OTHER_LAP,
+  behavior_too_large: DAMAGED,
+  behavior_sig_malformed: DAMAGED,
+  behavior_schema_invalid: DAMAGED,
+  incomplete_behavior_envelope: DAMAGED,
+  timescale_manipulation: "The clock ran unevenly during the lap. Keep the game in front while you drive.",
+  synthetic_dom_events: "Some key presses came from a program. Drive with a real keyboard, gamepad or wheel.",
+  synthetic_frame_clock: "The browser reported frame times that cannot be. Drive in an ordinary browser window.",
+  subhuman_key_dwell: "Some key presses were shorter than a hand can make them. Switch off key macros.",
+  telemetry_log_mismatch: OTHER_LAP,
+  replay_clone: "This lap is nearly the same as one the referee already knows. Drive your own.",
+  flat_runs: "The steering stood perfectly still for too long. Switch off macros and check your wheel or gamepad.",
+  spline_smooth: "The steering was smoother than a hand can be. Switch off steering scripts.",
+  value_grid: "The steering only moved in a few fixed steps. Switch off macros and check your wheel or gamepad.",
+  no_sensor_noise: "The steering had none of the small movements a hand makes. Switch off steering scripts.",
+  inhuman_slew: "The steering jumped from side to side in an instant. Switch off steering macros.",
+  pedal_staircase: "The pedals moved in even steps. Switch off pedal macros.",
+  sync_macro: "Steering and pedals kept jumping at the same instant. Switch off macros.",
+  pwm_micro_pulse: "The pedals were tapped faster than a foot or hand can. Switch off pedal macros.",
+  hf_bot_oscillation: "The steering shook faster than a hand can. Switch off steering scripts.",
+  shift_bot_spam: "The gears changed faster than a hand can shift. Switch off shift macros.",
+  synthetic_dither: "The controls carried artificial noise. Drive without scripts.",
+  session_clock_impossible: "This lap arrived sooner than it can be driven.",
 };
 
 export const FLAG_LABELS = {
@@ -60,28 +67,46 @@ export const FLAG_LABELS = {
   session_clock_impossible: "session timing",
 };
 
-export function formatRejection(reason, detail = "") {
-  const d = String(detail || "");
-  const tokens = d.split(",").map((t) => t.trim()).filter(Boolean);
-  const withGhostNote = (msg) => (/pb ghost/i.test(msg) ? msg : `${msg} Your local PB ghost is still saved.`);
-  const matched = tokens.find((t) => t !== "no_session_proof" && Object.hasOwn(REJECTION_DETAIL_MAP, t));
-  if (matched) return withGhostNote(`Rejected · ${REJECTION_DETAIL_MAP[matched]}`);
-  if (tokens.includes("no_session_proof") && tokens.every((t) => t === "no_session_proof")) {
-    return withGhostNote(`Rejected · ${REJECTION_DETAIL_MAP.no_session_proof}`);
-  }
-  const reasonMap = {
-    track_mismatch: "Circuit updated — reload the page for the current rotating track.",
-    rate_limited: "Too many submissions in a short time — wait a moment and try again.",
-    replay_mismatch: "Physics version changed — reload the page to sync the simulator.",
-    bad_signature: "Driver key signature failed — reload and try another lap.",
-    telemetry_tampered: "Session or telemetry proof failed — reload and drive a fresh lap.",
-    session_expired: "Session expired — start a fresh lap from the grid to reconnect.",
-    session_token_reused: "Session already used — start a fresh lap from the grid.",
-    heuristics_failed: "Input verification flagged anomalous patterns — disable macros/scripts and retry.",
-    log_malformed: "Lap recording was incomplete — start a fresh lap from the grid.",
-    too_large: "Lap recording exceeded size limit — complete a faster clean lap.",
-    internal: "Referee error — your PB ghost is saved locally; try submitting again.",
-  };
-  if (Object.hasOwn(reasonMap, reason)) return withGhostNote(`Rejected · ${reasonMap[reason]}`);
-  return withGhostNote(`Rejected · ${reason || "unknown"}${d ? ` (${d})` : ""}`);
+const REASONS = {
+  track_mismatch: "The circuit has changed. Reload the page to drive the new one.",
+  rate_limited: "Too many laps in a short time. Wait a moment before the next one.",
+  replay_mismatch: `The referee's car did not finish this lap in the same time. ${AGAIN}`,
+  bad_signature: `This lap arrived damaged. ${AGAIN}`,
+  telemetry_tampered: OTHER_LAP,
+  session_expired: REJECTION_DETAIL_MAP.session_expired,
+  session_token_reused: REJECTION_DETAIL_MAP.session_token_reused,
+  heuristics_failed: "The controls did not move like a hand moves them. Switch off macros and scripts, then drive another lap.",
+  log_malformed: `This lap arrived damaged. ${AGAIN}`,
+  too_large: "This lap took too long to count.",
+  track_limits: LIMITS,
+  check_failed: UNCHECKED,
+  internal: UNCHECKED,
+};
+
+const NOT_WAITING = "This lap is no longer waiting for a name. Drive a new one.";
+const CLAIMS = {
+  event_mismatch: "The circuit has changed since this lap. Reload the page to drive the new one.",
+  no_unclaimed_lap: NOT_WAITING,
+  claim_id_mismatch: NOT_WAITING,
+  claim_expired: "This lap waited too long for a name. Drive a new one.",
+  invalid_name: "Please choose another name.",
+  rate_limited: "Too many tries. Wait a minute, then post it again.",
+  timestamp_expired: "The clock of this device is wrong. Set it, then post your time again.",
+};
+/** Why a time could not be posted under a name. `err` comes from claimDriverName: with a code, or from a dead connection. */
+export function claimProblem(err) {
+  const text = Object.hasOwn(CLAIMS, err?.code ?? "") ? CLAIMS[err.code]
+    : err?.code ? "The referee could not take it. Try again in a minute." : "There is no connection. Your lap is kept, try again later.";
+  return `Not posted. ${text}`;
+}
+
+/** Why a lap was refused, in words for the driver. `lead` goes in front: pass "" where the sentence before says it already. */
+export function formatRejection(reason, detail = "", lead = "Not accepted. ") {
+  const d = String(detail || ""), tokens = d.split(",").map((t) => t.trim()).filter(Boolean);
+  const why = tokens.find((t) => t !== "no_session_proof" && Object.hasOwn(REJECTION_DETAIL_MAP, t))
+    ?? (tokens.length && tokens.every((t) => t === "no_session_proof") ? "no_session_proof" : null);
+  const text = why ? REJECTION_DETAIL_MAP[why]
+    : Object.hasOwn(REASONS, reason) ? REASONS[reason]
+      : `The referee's reason was: ${reason || "none"}${d ? ` (${d})` : ""}.`;
+  return `${lead}${text} Your best lap stays on this device.`;
 }

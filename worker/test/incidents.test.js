@@ -40,6 +40,15 @@ describe("WreckWatch", () => {
     expect(run(w, 60, 0)).toEqual([]); // once is enough
   });
 
+  it("calls at once, and for everybody, when the driver cannot go on", () => {
+    const w = new WreckWatch(); w.out = true;
+    let said = "", t = 0;
+    for (; t < 3 && !said; t += 0.1) said = w.update(0.1, 12, 1, false, false); // still sliding
+    expect(said).toBe("");
+    for (t = 0; t < 3 && !said; t += 0.1) said = w.update(0.1, 0.2, 1, false, false);
+    expect(said).toBe("wreck"); expect(t).toBeLessThan(0.8); expect(w.level).toBe(HELP.EMERGENCY);
+    w.reset(); expect(w.out).toBe(false);
+  });
   it("does not mind a short stop on the way", () => {
     const w = new WreckWatch();
     w.hit(AT, N, 1.0, GRADE.SERIOUS);
@@ -123,6 +132,7 @@ describe("WreckWatch", () => {
     run(w, giveUpAfter(true) + 0.1, 0, { upY: -1, trying: true }); // no throttle helps a car on its roof
     expect(w.stuck).toBeGreaterThan(giveUpAfter(true));
     expect(giveUpAfter(false)).toBeGreaterThan(giveUpAfter(true));
+    expect(giveUpAfter(false, true)).toBeLessThan(1); expect(giveUpAfter(true, true)).toBeLessThan(1); // nobody sits in a fire and tries the throttle
     w.reset();
     expect(w.stuck).toBe(0);
   });
@@ -190,7 +200,7 @@ describe("VehicleContacts with the real physics", () => {
   });
 
   it("stops the car against a parked truck without letting it inside", async () => {
-    const r = await drive({ ahead: 60 });
+    const r = await drive({ ahead: 36 }); // about 95 km/h
     expect(r.hits.length).toBeGreaterThanOrEqual(1);
     expect(r.hits[0].approach).toBeGreaterThan(12);
     // Nose against the tail: car centre stays 2.2 + 3.3 m behind, give or take the crumple

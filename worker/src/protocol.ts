@@ -12,6 +12,8 @@ export const SIGNING_DOMAIN_TAG = "sttr-lap-v1";
 export const BEHAVIOR_DOMAIN_TAG = "sttr-behavior-v1";
 export { SUBMIT_V2_DOMAIN_TAG, CLAIM_NAME_DOMAIN_TAG };
 export const MAX_LOG_BYTES = 1024 * 1024;
+/** Tick flags a lap may carry: handbrake, shift up, shift down, drag reduction, boost (CONTRACTS section 2). */
+export const TICK_FLAG_MASK = 0x001f;
 
 export interface LapLog {
   version: number;
@@ -24,7 +26,7 @@ export interface LapLog {
   throttle: Uint16Array;
   /** u16 brake values, one per tick */
   brake: Uint16Array;
-  /** u16 bitfield flags, one per tick (bit 0=handbrake, bit 1=shiftUp, bit 2=shiftDown) */
+  /** u16 bitfield flags, one per tick (TICK_FLAG_MASK) */
   flags: Uint16Array;
   /** byte offset of the 8·N tick-record block inside the raw buffer */
   ticksByteOffset: number;
@@ -65,9 +67,7 @@ export function parseLapLog(data: ArrayBuffer | ArrayBufferView): LapLog {
     throttle[i] = dv.getUint16(o + 2, true);
     brake[i] = dv.getUint16(o + 4, true);
     const f = dv.getUint16(o + 6, true);
-    // CONTRACTS §2: bit 0 = handbrake, bit 1 = shift up, bit 2 = shift down
-    // (drivetrain wave, DRIVETRAIN.md §1); bits 3–15 stay reserved (must be 0).
-    if ((f & ~0x0007) !== 0) throw new LogFormatError("reserved flag bits set");
+    if ((f & ~TICK_FLAG_MASK) !== 0) throw new LogFormatError("reserved flag bits set");
     flags[i] = f;
   }
   return {

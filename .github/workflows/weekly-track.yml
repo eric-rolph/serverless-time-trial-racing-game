@@ -156,21 +156,40 @@ jobs:
           echo "::error::All six variants of seed $SEED were rejected. The previous track stays live."
           exit 1
 
+      # A ghost, a target and medals from the first visit on. Without them the
+      # medals come from the leader, so this step may fail.
+      - name: Drive the house laps
+        if: steps.seed.outputs.due == 'true'
+        continue-on-error: true
+        timeout-minutes: 8
+        run: node tools/house_laps.mjs worker/assets/track.bin --wasm worker/assets/sim.wasm
+
+      # Reads the circuit that ends now from the live site. The rotation goes on
+      # when this fails; that circuit is then missing in the archive.
+      - name: Archive the circuit that ends
+        if: steps.seed.outputs.due == 'true'
+        continue-on-error: true
+        timeout-minutes: 5
+        run: node tools/archive_circuit.mjs --next worker/assets/track.bin
+
+      # wrangler runs worker/build.mjs first. KEEP_BUILD_OF: pages that are open
+      # now can go on loading parts of the build they came from.
       - name: Deploy referee Worker globally
         if: steps.seed.outputs.due == 'true'
         run: npx wrangler deploy
         working-directory: worker
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          KEEP_BUILD_OF: https://sttr-referee.ericrolph.workers.dev
 
       # The next daily check finds this commit and stops, so it must not fail:
       # worker/assets is git-ignored and naming it here makes git add exit 1.
-      - name: Commit generated track for provenance
+      - name: Commit generated track and archive
         if: steps.seed.outputs.due == 'true'
         run: |
           git config user.name "game-master[bot]"
           git config user.email "game-master@users.noreply.github.com"
-          git add assets/tracks/
+          git add assets/tracks/ worker/public/archive/
           if git diff --cached --quiet; then
             echo "This track is already committed."
             exit 0

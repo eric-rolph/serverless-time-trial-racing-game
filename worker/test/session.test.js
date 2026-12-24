@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as THREE from "../public/vendor/three.module.js";
 import { readFileSync } from "node:fs";
-import { parseTrack } from "../public/js/track.js";
+import { buildReferenceLine, parseTrack } from "../public/js/track.js";
 import { gridState, gridCamera, broadcastPlan, filmPass, photoCamera } from "../public/js/presentation.js";
 import { DistanceTrace } from "../public/js/trace.js";
 import { FanatecFFB } from "../public/js/ffb.js";
 import { Input } from "../public/js/input.js";
-import { venue } from "../public/js/session.js";
+import { brakingZones, hudFrame, lineMode, untilText, venue } from "../public/js/session.js";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -43,6 +43,25 @@ describe("camera coverage", () => {
       expect(maxX).toBeLessThan(1);
       expect(maxY).toBeLessThan(1);
     }
+  });
+  it("keeps every TV lens clear of the crowns of a wood beside the road", () => {
+    const track = parseTrack(Uint8Array.from(readFileSync(new URL("../../assets/tracks/gp/track.bin", import.meta.url))).buffer), trees = [];
+    for (let i = 0; i < track.S; i += 3) for (const s of [-1, 1]) { // a row of 17 m trees, 14 m from the road edge
+      const c = track.center[i], t = track.tangent[i], d = s * (track.width[i] / 2 + 14), x = c[0] + t[2] * d, z = c[2] - t[0] * d;
+      if (track.center.every((p, k) => Math.hypot(p[0] - x, p[2] - z) > track.width[k] / 2 + 12)) trees.push({ x, y: c[1] - 1, z, H: 17, R: 4 });
+    }
+    const flights = (plan) => plan.shots.filter(s => s.archetype === "helicopter"), shut = (s) => { // share of the flight without sight of the car
+      let n = 0;
+      for (let i = s.first; i < s.end; i++) {
+        const p = track.center[i], t = track.tangent[i], from = [p[0] + s.side[0] * s.heliSide + t[0] * 6, p[1] + s.heliHeight, p[2] + s.side[2] * s.heliSide + t[2] * 6];
+        for (let k = 0.02; k < 1; k += 0.02) { const q = from.map((v, a) => v + (p[a] - v) * k); if (trees.some(r => Math.hypot(q[0] - r.x, q[2] - r.z) < r.R * 0.5 && q[1] < r.y + r.H * 0.9 && q[1] > r.y + r.H * 0.2)) { n++; break; } }
+      }
+      return n / (s.end - s.first);
+    };
+    const blind = broadcastPlan(track, null, { colliders: [] }), seeing = broadcastPlan(track, null, { colliders: [], trees });
+    expect(flights(blind).some(s => shut(s) > 0.1)).toBe(true);
+    for (const s of flights(seeing)) expect(shut(s)).toBe(0);
+    for (const s of seeing.shots) expect(s.hidden).toBeLessThan(0.05);
   });
   it("keeps the showroom lens inside the gantry through an orbit", () => {
     const camera = new THREE.PerspectiveCamera(60,16/9,.1,2400);
@@ -153,5 +172,47 @@ describe("venue names", () => {
       expect(venue(track, 0xa536a86bb2ea2e20n)).toEqual(["Copper", "Ridge"]);
       expect(venue(track, 0n)).toEqual(["Summit", "Vale"]);
     }
+  });
+});
+
+describe("the driving display", () => {
+  // The lap time is 34 units high at rest and 28 in a race; 2.2 % of the height is the floor.
+  it.each([[1280,720],[1366,768],[1920,1080],[2560,1440],[3440,1440],[3840,2160]])("grows with a window of %i x %i", (w, h) => {
+    const { scale, gutter } = hudFrame(w, h);
+    expect(scale * 28 / h).toBeGreaterThan(0.022);
+    expect(scale).toBeGreaterThanOrEqual(1); // nothing under 12 px
+    expect(w / scale - 2 * gutter).toBeGreaterThanOrEqual(1000);
+    expect(gutter * scale).toBeCloseTo(Math.max(0, (w - h * 16 / 9) / 2), 5);
+  });
+  it("follows the player's size and width, inside the window", () => {
+    expect(hudFrame(1920, 1080, { size: 120 }).scale).toBeCloseTo(hudFrame(1920, 1080).scale * 1.2);
+    expect(hudFrame(1280, 720, { size: 200 }).scale).toBeLessThanOrEqual(1.3);
+    expect(hudFrame(3440, 1440, { width: "full" }).gutter).toBe(0);
+    expect(hudFrame(844, 390, { touch: true })).toEqual({ scale: 1, gutter: 0 });
+  });
+  it("keeps the old racing line switch working under the new choice", () => {
+    expect(lineMode(null, "true", false)).toBe("full");
+    expect(lineMode(null, "false", true)).toBe("off");
+    expect(lineMode(null, null, true)).toBe("zones");
+    expect(lineMode(null, null, false)).toBe("off");
+    expect(lineMode("zones", "true", false)).toBe("zones");
+  });
+  it("draws only the marks that ask for a lift or the brake", () => {
+    const track = parseTrack(Uint8Array.from(readFileSync(new URL("../../assets/tracks/club/track.bin", import.meta.url))).buffer);
+    const bins = 640, at = (k) => Float32Array.from({ length: bins + 1 }, (_, i) => track.center[Math.min(track.S - 1, Math.floor(i * track.S / bins))][k]);
+    const brake = new Float32Array(bins + 1).fill(1, 200, 240);
+    const area = (mesh) => {
+      const p = mesh.geometry.getAttribute("position"), a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+      let sum = 0;
+      for (let i = 0; i + 2 < p.count; i += 3) sum += new THREE.Triangle(a.fromBufferAttribute(p, i), b.fromBufferAttribute(p, i + 1), c.fromBufferAttribute(p, i + 2)).getArea();
+      return sum;
+    };
+    const graph = { x: at(0), z: at(2), brake, tick: new Uint32Array(bins + 1) };
+    const all = area(buildReferenceLine(track, graph)), zones = area(brakingZones(buildReferenceLine(track, graph)));
+    expect(zones).toBeGreaterThan(0);
+    expect(zones).toBeLessThan(all * 0.25);
+  });
+  it("says when the circuit changes in days, hours or minutes", () => {
+    expect([1.6 * 864e5, 3.35 * 36e5, 59000].map(untilText)).toEqual(["1 d 14 h", "3 h 21 min", "1 min"]);
   });
 });

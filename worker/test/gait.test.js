@@ -1,0 +1,127 @@
+import { readFileSync } from "node:fs";
+import { beforeAll, describe, expect, it } from "vitest";
+import { Gait, within } from "../public/js/gait.js";
+import * as F from "../public/js/crew-figures.js";
+import { crashKind, loadModules, makeRig, measure } from "../../tools/crew_clip.mjs";
+import { Feet, beyond } from "../../tools/gait_check.mjs";
+
+let R, m, hill = 0;
+const ground = (x, z) => 5 + hill * z + (hill ? 0.05 * Math.sin(x * 1.3) * Math.sin(z * 0.9) : 0);
+beforeAll(async () => {
+  m = await loadModules();
+  const track = m.parseTrack(Uint8Array.from(readFileSync(new URL("../../assets/tracks/club/track.bin", import.meta.url))).buffer);
+  R = makeRig(m, { track, layout: m.buildWorldLayout(track), seed: 3, drivers: null });
+  R.cl._amb.userData.sampleGroundHeight = ground;
+  R.cc.camFwd.set(0, 0, 1); R.cc.carPos.set(9000, 0, 9000);
+}, 120_000);
+
+/** Six people one after the other, driven like the crews: `way(t)` gives speed, heading and where they look. */
+function people(way, { seconds = 6, before = null, each = null } = {}) {
+  const { cl, cc } = R, slides = [], out = { slides, high: 0, low: 0, off: 0, frames: 0, joints: [], rise: 0, slow: 0 };
+  for (let q = 0; q < 6; q++) {
+    const h = cl.castClaim(q & 1 ? "FIRE" : "MARSHAL", 0, 5, 0, 0, { seed: 11 + q * 7, group: 1 }), a = cl._actors[h & 255], feet = new Feet(), dt = q & 2 ? 1 / 30 : 1 / 60, p = new m.THREE.Vector3(), hips = [];
+    let v = 0, yaw = 0;
+    before?.(h, cl);
+    for (let t = 0; t < seconds; t += dt) {
+      const [want, dir, face] = way(t);
+      cl.castPos(h, p); cl.castStop(h); v += Math.max(-9 * dt, Math.min(3 * dt, want - v));
+      if (v >= 0.2) cl.castWalk(h, p.x + Math.sin(dir), p.z + Math.cos(dir), v);
+      yaw += Math.max(-2.7 * dt, Math.min(2.7 * dt, Math.atan2(Math.sin(face - yaw), Math.cos(face - yaw)) * 5 * dt)); cl.castYaw(h, yaw);
+      each?.(h, cl, t);
+      cc.camPos.set(a.x, a.y + 2, a.z - 6); cl.update(dt, cc);
+      if (!a.posed) continue;
+      feet.look(F, a, ground, dt, (e) => { if (e.time > 0.06) slides.push(e.slide); });
+      out.frames++; if (v < 2) { out.high = Math.max(out.high, feet.low); if (Math.abs(feet.low) > 0.02) out.off++; } out.low = Math.min(out.low, feet.low);
+      const b = beyond(a.fin); if (b) out.joints.push(b);
+      hips.push([t, a.fr[22]]); while (hips.length > 1 && t - hips[0][0] > 0.121) hips.shift();
+      out.rise = Math.max(out.rise, a.fr[22] - hips[0][1]);
+    }
+    cl.castRelease(h, true);
+  }
+  slides.sort((a, b) => a - b);
+  out.most = slides[Math.floor(slides.length * 0.95)] ?? 0;
+  return out;
+}
+
+describe("how people walk", () => {
+  it.each([["slowly", 0.7], ["at a walk", 1.4], ["briskly", 1.9], ["at a jog", 2.7], ["at a run", 4.2]])("%s: a foot that carries stays where it is", (_, v) => {
+    hill = 0;
+    const r = people((t) => [t < 4.5 ? v : 0, 0, 0]);
+    expect(r.slides.length).toBeGreaterThan(40);
+    expect(r.most).toBeLessThan(0.015); expect(r.slides.at(-1)).toBeLessThan(0.03);
+    expect(r.low).toBeGreaterThan(-0.02); expect(r.off / r.frames).toBeLessThan(0.01);
+    expect(r.joints).toEqual([]);
+  });
+  it("backwards, sideways, round a curve and turning on the spot", () => {
+    hill = 0;
+    for (const way of [() => [0.9, Math.PI, 0], () => [0.6, Math.PI / 2, 0], (t) => [1.4, t * 0.5, t * 0.5], (t) => [0, 0, t < 1 ? 0 : 2.6]]) {
+      const r = people(way);
+      expect(r.most).toBeLessThan(0.03); expect(r.slides.at(-1)).toBeLessThan(0.055); expect(r.joints).toEqual([]);
+    }
+  });
+  it("both soles follow a slope with waves in it", () => {
+    hill = 0.13; // with the waves up to 19 in 100
+    for (const dir of [0.4, Math.PI]) {
+      const r = people((t) => [t < 5 ? 1.4 : 0, dir, dir]);
+      expect(r.most).toBeLessThan(0.03); expect(r.off / r.frames).toBeLessThan(0.01); expect(r.low).toBeGreaterThan(-0.03);
+    }
+    hill = 0;
+  });
+  it("up from one knee takes its time, and the hips never jump", () => {
+    const P = new Float64Array(20); P[0] = 0.3; P[11] = 1.5; P[12] = 1.55; P[14] = 1.62;
+    const r = people(() => [0, 0, 0], { seconds: 5, each: (h, cl, t) => { if (t < 2.5) cl.castPose(h, P, 0.35); else cl.castAct(h, "IDLE"); } });
+    expect(r.rise).toBeLessThan(0.10); expect(r.rise).toBeGreaterThan(0.02);
+  });
+  it("nobody walks in step with his neighbour, and one drags a leg", () => {
+    const P = new Float64Array(20), flat = { under: () => 0 }, go = (q, v) => { for (let i = 0; i < 600; i++) { q.clock(0, i / 60 * v, 0, 1, 1 / 60); q.home(P, 11, 12, 13, 14, 17, 15); q.solve(0, 0.9, flat); } };
+    const g = [0.1, 0.35, 0.8].map((s) => new Gait(s));
+    for (const q of g) go(q, 1.4);
+    const rates = g.map((q) => q.cad);
+    expect(Math.max(...rates) - Math.min(...rates)).toBeGreaterThan(0.02);
+    for (const c of rates) { expect(c).toBeGreaterThan(1.7); expect(c).toBeLessThan(2.15); } // 102 to 129 steps a minute
+    const lame = new Gait(0.5); lame.limp = 0.8; lame.bad = 0;
+    go(lame, 0.8);
+    expect(lame.DUTY[1]).toBeGreaterThan(lame.DUTY[0] + 0.05); // the good leg carries longer
+  });
+  it("makes no garbage of its own", () => {
+    const g = new Gait(0.3), P = new Float64Array(20), flat = { under: () => 0 }, keep = Object.entries(g).filter(([, v]) => typeof v === "object").map(([k, v]) => [k, v]);
+    for (let i = 0; i < 300; i++) { g.clock(0, i / 60, 0, 1, 1 / 60); g.home(P, 11, 12, 13, 14, 17, 15); g.solve(0, 0.9, flat); }
+    for (const [k, v] of keep) expect(g[k], k).toBe(v);
+  });
+});
+
+describe("what a body can do", () => {
+  it("holds softly and never gives way", () => {
+    expect(within(0.4, 0.5, 0.8)).toBe(0.4);
+    let was = 0.5;
+    for (let x = 0.5; x < 6; x += 0.1) { const y = within(x, 0.5, 0.8); expect(y).toBeLessThanOrEqual(0.8); expect(y).toBeGreaterThanOrEqual(was); expect(within(-x, 0.5, 0.8)).toBe(-y); was = y; }
+  });
+  it("a doctor on one knee who is told to look at a head right above her does not break her neck", () => {
+    const P = new Float64Array(20); P[0] = 0.3; P[3] = 0.3; P[11] = 1.5; P[12] = 1.55; P[14] = 1.62;
+    let up = 0;
+    const r = people(() => [0, 0, 0], { seconds: 3, each: (h, cl) => { const a = cl._actors[h & 255]; cl.castPose(h, P, 0.2); cl.castLook(h, 1, a.x + 0.1, a.y + 1.5, a.z + 0.35); up = Math.min(up, a.fin[3]); } });
+    expect(r.joints).toEqual([]); expect(up).toBeGreaterThan(-0.86);
+  });
+  it("looks behind only as far as neck and back turn", () => {
+    const r = people(() => [0, 0, 0], { seconds: 4, each: (h, cl, t) => { const a = cl._actors[h & 255]; cl.castLook(h, 1, a.x + (t % 2 < 1 ? 0.4 : -0.4), a.y + 1.6, a.z - 4); } });
+    expect(r.joints).toEqual([]);
+  });
+});
+
+describe("who waits", () => {
+  it("has something to do, and no two beside each other the same", () => {
+    const track = m.parseTrack(Uint8Array.from(readFileSync(new URL("../../assets/tracks/gp/track.bin", import.meta.url))).buffer), rig = makeRig(m, { track, layout: m.buildWorldLayout(track), seed: 5 }), { rd } = rig;
+    const WAITS = [-1, 0, 3, 14], spot = new Map(); let all = 0, idle = 0, long = 0, same = 0, near = 0, jobs = 0;
+    measure(rig, 9, { kind: crashKind(9), every: 99, each(t, dt) {
+      const there = rd.crew.filter((c) => c.phase === 3);
+      for (const c of there) {
+        const waits = WAITS.includes(c.task); all++; if (waits) idle++; if (c.task === 15) jobs++;
+        const w = spot.get(c.h) ?? [c.px, c.pz, 0]; if (!waits || Math.hypot(w[0] - c.px, w[1] - c.pz) > 0.4) { w[0] = c.px; w[1] = c.pz; w[2] = 0; } else w[2] += dt; spot.set(c.h, w); long = Math.max(long, w[2]);
+        for (const o of there) if (o.id > c.id && Math.hypot(o.px - c.px, o.pz - c.pz) < 3) { near++; if (o.act === "REST" && c.act === "REST" && rd.idle.book[o.id].rests === rd.idle.book[c.id].rests) same++; }
+      }
+    } });
+    expect(all).toBeGreaterThan(5000); expect(jobs / all).toBeGreaterThan(0.08);
+    expect(idle / all).toBeLessThan(0.30); expect(long).toBeLessThan(45);
+    expect(same).toBeLessThan(near * 0.03 + 1);
+  }, 120_000);
+});

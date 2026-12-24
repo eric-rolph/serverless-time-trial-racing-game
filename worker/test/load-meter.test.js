@@ -1,6 +1,6 @@
 import { readFileSync, statSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { BYTES, LoadCurve, LoadEstimate, STEPS } from "../public/js/load-meter.js";
+import { BYTES, FILES, landFiles, LoadCurve, LoadEstimate, STEPS } from "../public/js/load-meter.js";
 
 const PUBLIC = new URL("../public/", import.meta.url);
 const read = (path) => readFileSync(new URL(path, PUBLIC), "utf8");
@@ -149,11 +149,22 @@ describe("the loading bar", () => {
     expect(sizes.size).toBeGreaterThan(40);
     expect(BYTES.code / code).toBeGreaterThan(0.9);
     expect(BYTES.code / code).toBeLessThan(1.1);
-    const files = ["models/ar01_body.glb", "models/f1_helmet.glb", "models/f1_wheel.glb", "textures/foliage_atlas.webp", "textures/foliage_normal.webp",
-      "textures/gis/alpine_dem.bin", "textures/gis/alpine_geo.webp", "textures/gis/alpine_norm.webp"];
-    const assets = files.reduce((n, f) => n + statSync(new URL(f, PUBLIC)).size, 0);
-    expect(BYTES.assets / assets).toBeGreaterThan(0.85);
-    expect(BYTES.assets / assets).toBeLessThan(1.15);
+    for (const site of ["alpine", "eifel", "moab"]) {
+      const assets = [...FILES, ...landFiles(site)].reduce((n, f) => n + statSync(new URL(f, PUBLIC)).size, 0);
+      expect(BYTES.assets / assets, site).toBeGreaterThan(0.85);
+      expect(BYTES.assets / assets, site).toBeLessThan(1.15);
+    }
+  });
+
+  it("counts every file that the first step of the world asks for", () => {
+    const names = (path, pattern) => [...read(path).matchAll(pattern)].map((m) => m[1]);
+    const asked = [
+      ...names("js/assets.js", /loadGLB\("\/(models\/[\w.]+)"\)/g),
+      ...names("js/assets.js", /\["((?:tree|ground)_\w+)", (?:true|false), \d+\]/g).map((n) => `textures/${n}.webp`),
+      ...names("js/trackside-tex.js", /^ {2}(\w+): \[\[/gm).map((n) => `textures/${n}.webp`),
+    ];
+    const land = landFiles("alpine").filter((f) => !f.includes("/land/"));
+    expect(asked.sort()).toEqual([...FILES, ...land].sort());
   });
 
   it("is on the page before the game's code has arrived", () => {

@@ -77,6 +77,48 @@ A slow write postpones the next driving command. A release bypasses that
 gate. A 100 ms timer requests neutral on stale output, but cannot run
 if the browser event loop is blocked. No software timer guarantees release.
 
+### Weight of the wheel
+
+The car weighs 800 kg and its wings load the front axle with speed. Its rack
+gives 9 N·m in a corner at 70 km/h, 12 to 20 N·m above 200 km/h and up to
+25 N·m over a bump there. `rackWeight()` in `ffb.js` bends that range:
+
+```text
+wheel = 1.25 · rack / √(1 + (rack / 18.4)²)
+```
+
+Slow corners keep a wheel that can be felt, fast ones stay below the soft
+limiter, and the wheel still gets heavier with speed. The curve only works on
+torque that comes with driving hints. A bare `sample(torque, dt)` passes
+through unchanged. On the grand prix track, driven by the guide at 1.45 times
+its usual pace:
+
+| | first season's car | this car without the curve | with the curve |
+|---|---|---|---|
+| peak command | 0.82 | 0.98 | 0.82 |
+| corners at 50, 100, 200 km/h, median | 0.63, 0.69, not reached | 0.50, 0.55, 0.79 | 0.54, 0.58, 0.71 |
+| time at full scale | 0 s | 0.08 s | 0 s |
+
+### Short signals
+
+`haptics.js` gives four signals to whatever the driver holds: the wheel, the
+pad's motors or a phone. `CarSignals` watches the car once per tick and finds
+three of them; the track limits come from the page.
+
+| signal | when | wheel | pad | phone |
+|---|---|---|---|---|
+| `lock` | a front wheel stops under the brakes | the shudder it had before | one low thud | 22 ms |
+| `wing` | the rear wing has opened | one tick, 34 Hz | one light tick | 12 ms |
+| `empty` | the battery has run out | two ticks, 22 Hz | two light ticks | 12 ms |
+| `limit` | beyond the track limits | two beats, 15 Hz | two low beats | 40 ms |
+
+On the wheel a signal swings around zero, so it cannot pull to a side.
+
+`node tools/feedback-regression.mjs lap` drives that lap without a browser. It
+fails when a peak moves by more than 10%, when the output reaches full scale,
+when the wheel does not get heavier with speed, or when it is not neutral after
+a pause, the finish and a crash.
+
 The Feedback tab shows the peak delivered-interval demand before gain
 and the fraction of measured simulation time at full pre-compression
 demand. The graph and CSV separately show raw simulated torque,

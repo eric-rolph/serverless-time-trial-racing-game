@@ -2,7 +2,7 @@
 //
 // Provider priority cascade (highest configured quality first, zero-secret Day-1 live fallback):
 //   1. ElevenLabs (`ELEVENLABS_API_KEY`) — `eleven_flash_v2_5` / `eleven_v3` with emotion-steered voice_settings
-//   2. Google Gemini 2.5 TTS (`GEMINI_API_KEY`) — `gemini-2.5-flash-preview-tts` with natural-language F1 pit-wall acting
+//   2. Google Gemini 2.5 TTS (`GEMINI_API_KEY`) — `gemini-2.5-flash-preview-tts` with natural-language pit-wall acting
 //   3. OpenAI TTS (`OPENAI_API_KEY`) — `gpt-4o-mini-tts` with emotional pit-wall `instructions`
 //   4. Cloudflare Workers AI Deepgram Aura-2 (`env.AI`, `@cf/deepgram/aura-2-en`) — `draco` (British male baritone)
 //
@@ -145,8 +145,8 @@ function emotionDirection(emotion: EngineerEmotion, role: EngineerRole): string 
   const persona = role === "spotter"
     ? "a sharp motorsport race spotter on team radio"
     : role === "race-control"
-      ? "a calm, authoritative Formula 1 race director on team radio"
-      : "a seasoned British Formula 1 race engineer on the pit wall talking naturally to your driver over cockpit radio";
+      ? "a calm, authoritative motorsport race director on team radio"
+      : "a seasoned British motorsport race engineer on the pit wall talking naturally to your driver over cockpit radio";
   switch (emotion) {
     case "urgent":
       return `Speak as ${persona} with crisp, immediate urgency and razor focus, tight natural cadence, no robotic pause`;
@@ -356,7 +356,7 @@ async function synthCloudflareAura2(
   env: EngineerTtsEnv,
 ): Promise<EngineerSpeakResult | null> {
   if (!env.AI || typeof env.AI.run !== "function") return null;
-  // Deepgram Aura-2 voices: `draco` = warm British male baritone (ideal F1 engineer),
+  // Deepgram Aura-2 voices: `draco` = warm British male baritone (ideal race engineer),
   // `orion` = crisp focused spotter, `apollo` = steady authoritative race control
   const speaker = role === "spotter" ? "orion" : role === "race-control" ? "apollo" : "draco";
   // Call as a method: the Workers AI binding relies on `this` (detaching `run` throws

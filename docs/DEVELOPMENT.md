@@ -6,6 +6,8 @@ How to build, test, change and deploy the project. To play, see the [README](../
 | --- | --- |
 | Learn what each part does | [What is in it](#what-is-in-it) |
 | Design and drive a circuit | [Make a circuit](#make-a-circuit) |
+| Move a barrier or a wall | [Change the solid world](#change-the-solid-world) |
+| Make medal laps or keep an old circuit | [House laps and finished circuits](#house-laps-and-finished-circuits) |
 | Build the physics to WebAssembly | [Build the physics](#build-the-physics) |
 | Race in the native client | [Run the native client](#run-the-native-client) |
 | Run the tests and benchmarks | [Reproduce the checks](#reproduce-the-checks) |
@@ -20,7 +22,8 @@ Run every command from the repository root unless it says otherwise.
 
 A C17 kernel built on Erin Catto's [Box3D](https://github.com/erincatto/box3d). It is compiled once to WebAssembly with strict IEEE-754 determinism (`-ffp-contract=off`). The browser client and the native Rust `wasmtime` client run it at a fixed 400 Hz timestep, with 1600 Hz wheel and tire substeps. The Cloudflare Worker replays the same bytes in V8 at full speed.
 
-- **Tires:** an N=16 brush contact patch with a continuous Stribeck transition into sliding, emergent pneumatic trail, a combined-slip friction circle, a slip relaxation length and a 2-node thermal model with track conduction.
+- **Car:** 800 kg, 0 to 200 km/h in 6.5 s, about 290 km/h at the top, with a movable rear wing and a 120 kW battery. `worker/public/js/car-data.js` holds its measured numbers and is written by `node tools/car_table.mjs` after every kernel change.
+- **Tires:** three compounds, wear for races and practice, an N=16 brush contact patch with a continuous Stribeck transition into sliding, emergent pneumatic trail, a combined-slip friction circle, a slip relaxation length and a 2-node thermal model with track conduction.
 - **Suspension:** 1600 Hz quarter-car unsprung mass, kinematic camber and toe, and anti-roll bars.
 - **Drivetrain:** a 6-speed sequential gearbox with a viscous limited-slip differential and downshift rev-match shock.
 - **Body and road:** downforce that grows with speed squared, an analytic C1 road surface and deterministic soft-body crash damage.
@@ -28,9 +31,13 @@ A C17 kernel built on Erin Catto's [Box3D](https://github.com/erincatto/box3d). 
 ### Browser game, in `worker/public/`
 
 - **Renderer:** Three.js and WebGL 2 with local assets. The AR-01 has an articulated driver, working dash, live mirrors and tire deformation. The circuits have graded guardrails, marshal panels that respond to weather, rolling terrain, floodlights and wet asphalt reflections. Depth-based lens blur is reserved for the grid, trackside and photo views.
-- **Controls:** `worker/public/js/input.js` processes steering, traction control and braking at 400 Hz before quantization. So does `client/src/input.rs` in the native client. The browser timestamps key events so both ends of a short tap can land within a single rendered frame.
+- **Loading:** `loader.js` fetches with a time limit and three tries, and `load-meter.js` counts every module, model and picture for the bar. Add new files there.
+- **Errors:** `frame-guard.js` stops the game with a panel after three failed frames in a row, and releases the wheel.
+- **Picture detail:** Low, Medium and High change what is drawn. `graphics-levels.js` finds the right one for a computer.
+- **Controls:** `worker/public/js/input.js` processes steering, traction control and braking at 400 Hz before quantization. `bindings.js` is the one table of keys and buttons, `assist-levels.js` holds the three steps of driving help. So does `client/src/input.rs` in the native client. The browser timestamps key events so both ends of a short tap can land within a single rendered frame.
 - **Sound:** `audio.js` and `combustion.js` use a four-cylinder pressure model with separate exhaust and induction paths. AudioWorklet runs at the device sample rate. Browsers without worklet support use synchronized loops synthesized locally by the same model.
-- **HUD:** shows your gap, sector progress, optimal time and heading.
+- **Pages:** `session.js` runs the start page, the result page and the settings, `lap.js` and `outbox.js` post laps, `career.js` keeps medals and best times on the player's device.
+- **Crashes:** `rescue.js` sends marshals, tow truck and ambulance, `injury.js` works out what a crash does to people. No wounds are shown.
 
 ### Native client, in `client/`
 
@@ -62,6 +69,21 @@ The referee checks the Ed25519 signature, then the input channels, then replays 
 
 The input heuristics look at steering slew, jerk and sensor noise, pedal staircases and synchronized macros. Among their flags are `flat_runs`, `spline_smooth`, `value_grid`, `no_sensor_noise`, `inhuman_slew`, `pedal_staircase` and `sync_macro`. The reasoning is in [DECISIONS](DECISIONS.md), ADR-006 and ADR-009.
 
+## Change the solid world
+
+Laps are replayed among the same barriers, walls and posts the player met. After any change to `world-colliders.js` or to something it places, raise `WORLD_LAYOUT_VERSION` once. The version is part of the event key in the page, the Worker and `tools/validate_pending.mjs`, so the change starts new standings. `worker/test/collider-determinism.test.ts` fails until the recorded layout and the version fit together.
+
+## House laps and finished circuits
+
+| To | Run |
+| --- | --- |
+| Drive the reference lap and the medal laps of a circuit | `node tools/house_laps.mjs worker/assets/track.bin --wasm worker/assets/sim.wasm` |
+| Keep the circuit that is about to end | `node tools/archive_circuit.mjs --next new-track.bin` |
+| Fit the rivals to a new kernel | `node tools/rival_calibrate.mjs` |
+| Drive races without a browser | `node tools/race_batch.mjs --laps 3 --seeds 2` |
+
+The rotation workflow runs the first two by itself. The archive holds no names and no keys. These tools need Node.js 22.18 or newer.
+
 ## Make a circuit
 
 You need Python and Node.js.
@@ -77,6 +99,8 @@ cd .. && node tools/practice.mjs --track assets/tracks/dev/track.bin   # drive i
 `python trackgen/generate_practice.py` rebuilds the two fixed practice circuits, Falcon Park and Copper Ridge. `python trackgen/test_practice.py` verifies their geometry and clearance. With `worker/assets/sim.wasm` present, the test also drives both laps and checks their replay hashes.
 
 ### What local practice loads
+
+Add `--visitor` to see the game as a visitor of the site does, without the local tools. Add `--dir dist` after `npm run build` in `worker/` to run the bundled build that is deployed.
 
 `node tools/practice.mjs` listens only on your computer. It uses the included `assets/practice/ar01.wasm` and Summit Crest from week 902651. If both `worker/assets/track.bin` and `worker/assets/sim.wasm` are staged, it uses those instead. To keep racing a saved personal best, use the same browser profile, port, circuit and physics build.
 
@@ -128,7 +152,7 @@ Use `--input keyboard` to ignore a connected wheel, and `--shift-down-button` an
 
 ### Without a browser
 
-From `worker/`, run `npm ci`, `npm run check` and `npm test`. The practice tests run the bundled WebAssembly on all three layouts, dry and wet, including a restored timed attempt at all 35 turns.
+From `worker/`, run `npm ci`, `npm run check` and `npm test`. The practice tests run the bundled WebAssembly on all three layouts, dry and wet, including a restored timed attempt at all 35 turns. `race-length.test.js` drives a race beyond the time limit of a single lap.
 
 | To check | Run |
 | --- | --- |
@@ -158,7 +182,7 @@ Results are in the [dynamics report](DYNAMICS.md), the [engine measurements](ENG
 ```sh
 cd worker && npm ci
 npm run check && npm test
-npx wrangler deploy   # needs CLOUDFLARE_API_TOKEN; assets/ staged by CI
+npx wrangler deploy   # runs build.mjs first; needs CLOUDFLARE_API_TOKEN; assets/ staged by CI
 ```
 
 > [!IMPORTANT]
@@ -166,7 +190,7 @@ npx wrangler deploy   # needs CLOUDFLARE_API_TOKEN; assets/ staged by CI
 
 The rotation workflow does this for you. Run it with `redeploy` to put new code live with the circuit that is already committed.
 
-Every three days at 00:00 UTC, the same workflow compiles the canonical kernel and designs a fresh circuit from the date, with terrain aprons and collision props. It checks the terrain and prop clearance, drives a full lap among the real world objects as a gate, and redeploys the Worker.
+Every three days at 00:00 UTC, the same workflow compiles the canonical kernel and designs a fresh circuit from the date, with terrain aprons and collision props. It drives the house laps and archives the circuit that ends. It checks the terrain and prop clearance, drives a full lap among the real world objects as a gate, and redeploys the Worker.
 
 ## Edit the AR-01
 

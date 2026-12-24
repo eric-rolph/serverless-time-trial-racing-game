@@ -1,7 +1,13 @@
 // Browser host for sim.wasm — the same canonical binary the referee replays
 // (fetched from /api/sim/current so client and validator can never diverge).
 
-export const STATUS = { RUNNING: 0x1, LAP_COMPLETE: 0x2, OFF_TRACK: 0x4, LAP_INVALID: 0x8, ERROR: 0x80000000 };
+import { get } from "./loader.js";
+
+export const STATUS = { RUNNING: 0x1, LAP_COMPLETE: 0x2, OFF_TRACK: 0x4, LAP_INVALID: 0x8, LIMITS: 0x10, ERROR: 0x80000000 };
+// Bits of the flags word of step(). DRS and BOOST are requests: the kernel
+// decides whether the wing opens and whether there is energy left.
+export const FLAG = { HANDBRAKE: 0x1, SHIFT_UP: 0x2, SHIFT_DOWN: 0x4, DRS: 0x8, BOOST: 0x10 };
+export const COMPOUND = { SOFT: 0, MEDIUM: 1, HARD: 2 };
 export const TICK_RATE = 400;
 export const DT_MS = 2.5; // dyadic (2^1 + 2^-1) — accumulator subtraction is exact
 
@@ -68,7 +74,7 @@ let cachedModule = null;
 export class Sim {
   static async load() {
     if (!cachedModule) {
-      const resp = await fetch("/api/sim/current");
+      const resp = await get("/api/sim/current");
       if (!resp.ok) throw new Error(`sim fetch failed: ${resp.status}`);
       Sim.build = resp.headers.get("x-sim-hash") ?? "legacy";
       // Streaming compile overlaps download and compilation, but the engine
@@ -268,6 +274,56 @@ export class Sim {
    *  §6.5 item 10), so the HUD numeral flips at engagement, not request. */
   gear() { return this.e.sim_gear ? this.e.sim_gear() : null; }
 
+  /** Stretches of this track where the wing may open:
+   *  `[{ detectS, startS, endS, length }]` in metres from the line, going
+   *  round past it when endS < startS. Empty on older binaries. */
+  drsZones() {
+    if (!this.e.sim_drs_zone_count) return [];
+    const n = this.e.sim_drs_zone_count() >>> 0;
+    if (n === 0) return [];
+    const dv = new DataView(this.e.memory.buffer, this.e.sim_drs_zone_ptr(), n * 16);
+    return Array.from({ length: n }, (_, i) => ({
+      detectS: dv.getFloat32(i * 16, true),
+      startS: dv.getFloat32(i * 16 + 4, true),
+      endS: dv.getFloat32(i * 16 + 8, true),
+      length: dv.getFloat32(i * 16 + 12, true),
+    }));
+  }
+
+  /** How far the rear wing is open, 0..1 (0 on older binaries). */
+  drsOpen() { return this.e.sim_drs_open ? this.e.sim_drs_open() : 0; }
+
+  /** Charge of the hybrid battery, 0..1 (0 on older binaries). */
+  energy() { return this.e.sim_energy ? this.e.sim_energy() : 0; }
+
+  /** How hard the electric motor pushes right now, 0..1. */
+  boost() { return this.e.sim_boost ? this.e.sim_boost() : 0; }
+
+  /** Tyre compound for the session: 0 soft, 1 medium, 2 hard. Ranked laps are
+   *  replayed on medium; pitRepair() fits a new set of the chosen one. */
+  setCompound(c) { this.e.sim_set_compound?.(c >>> 0); }
+
+  /** Tyre wear for the session: false or 0 = none (ranked laps), true or 1 =
+   *  real, above 1 = faster. */
+  setWear(on) { this.e.sim_set_wear?.(Number(on)); }
+
+  /** Wear of tyre 0..3 (FR FL RR RL), 0 = new, 1 = worn out. */
+  tireWear(i) { return this.e.sim_tire_wear ? this.e.sim_tire_wear(i) : 0; }
+
+  /** Flat spot on tyre 0..3 from a long lock-up, 0..1. */
+  tireFlat(i) { return this.e.sim_tire_flat ? this.e.sim_tire_flat(i) : 0; }
+
+  /** Track limits of this lap: how many excursions, the longest one, and the
+   *  one under way (0 while a wheel is on the track). STATUS.LIMITS tells
+   *  whether the lap still counts. */
+  limits(out = {}) {
+    const f = this.e.sim_limits;
+    out.count = f ? f(0) >>> 0 : 0;
+    out.longestMs = f ? (f(1) >>> 0) * DT_MS : 0;
+    out.currentMs = f ? (f(2) >>> 0) * DT_MS : 0;
+    return out;
+  }
+
   /** Register collidable / destructible world objects (ABI 1.6; no-op on
    *  older binaries). Packs 48-byte SimWorldCollider records into a reusable
    *  WASM heap buffer and calls sim_register_colliders. */
@@ -433,13 +489,109 @@ export class Sim {
     if (this.e.sim_set_draft_factor) this.e.sim_set_draft_factor(dragScale, frontAeroScale);
   }
 
-  /** ABI 1.7 (iRacing Pit Stop): repair all chassis/wheel/aero damage & fit fresh warm 85 C slicks. */
+  /** ABI 1.7 (Pit Stop): repair all chassis/wheel/aero damage & fit fresh warm 85 C slicks. */
   pitRepair() {
     if (this.e.sim_pit_repair) this.e.sim_pit_repair();
   }
 
-  /** ABI 1.7 (iRacing Pit Lane): treat pit-lane apron as paved asphalt (no grass drag). */
+  /** ABI 1.7 (Pit Lane): treat pit-lane apron as paved asphalt (no grass drag). */
   setPitSurface(onPitAsphalt) {
     if (this.e.sim_set_pit_surface) this.e.sim_set_pit_surface(onPitAsphalt ? 1 : 0);
+  }
+}
+
+const SPACING = 2.5; // metres between two centre line samples
+
+/** Says in plain words why a lap does not count, and warns before it is lost.
+ *  It only reads the kernel. Call reset() with every new start and step() after
+ *  every sim.step(). An event comes back once; the fields hold what a chip or a
+ *  label shows. No allocation per step. */
+export class LapWatch {
+  constructor(track) {
+    this.track = track;
+    this._limits = {};
+    this._event = { cause: "", sector: 0, text: "" };
+    this.reset();
+  }
+
+  reset() {
+    this.offTrack = false;  // after 0.3 s beyond the road edge, until 0.5 s after the return
+    this.wrongWay = false;
+    this.hint = "";         // what to do now, while offTrack
+    this.lost = null;       // { cause, sector, text } once the lap does not count or is not ranked
+    this._mask = 0;
+    this._count = 0;
+    this._near = 0;
+    this._out = this._in = this._against = this._along = 0;
+  }
+
+  /** `sim` after its step, the status it returned and sim.state(). Returns null or
+   *  { cause, sector, text }, valid until the next event. Causes: "gate", "order"
+   *  (the lap is void), "limits" (not ranked), "warning", "wrong_way". */
+  step(sim, status, state) {
+    const { track } = this, last = this._mask, mask = state.checkpoints;
+    const station = state.lapProgress * track.S;
+    this._mask = mask;
+    if (!(status & (STATUS.LAP_INVALID | STATUS.LIMITS))) this.lost = null; // a new lap has begun
+    let event = null;
+
+    if (status & STATUS.OFF_TRACK) { this._out++; this._in = 0; } else { this._in++; if (this._in >= 200) this._out = 0; }
+    this.offTrack = this._out > 120;
+    let near = 0;
+    if (this.offTrack) {
+      const gates = track.checkpoints;
+      for (let i = 0; i < gates.length && !near; i++) {
+        if (!(mask & (1 << i)) && gates[i] > station) near = (gates[i] - station) * SPACING < 150 ? i + 2 : -1;
+      }
+    }
+    if (near !== this._near) {
+      this._near = near;
+      this.hint = near > 0 ? `Get back on the track before the Sector ${near} line.` : "";
+    }
+
+    const tangent = track.tangent[Math.floor(station) % track.S], velocity = state.linVel;
+    const along = (velocity[0] * tangent[0] + velocity[2] * tangent[2]) / Math.max(.1, state.speed);
+    if (state.speed > 5 && along < -.3) { this._against++; this._along = 0; }
+    else if (along > 0 && ++this._along >= 120) this._against = 0;
+    const wrong = this._against > 480;
+    if (wrong && !this.wrongWay) event = this._say("wrong_way", 0, "Wrong way. Turn around.");
+    this.wrongWay = wrong;
+
+    const { count } = sim.limits(this._limits);
+    if (count > this._count && !(status & STATUS.LIMITS)) {
+      event = this._say("warning", 0, `All four wheels off the track: ${count} of 2 allowed.`);
+    }
+    this._count = count;
+    if (status & STATUS.LIMITS && !this.lost) {
+      event = this._lose("limits", 0, count > 2
+        ? "Lap not ranked: off the track three times."
+        : "Lap not ranked: off the track for more than a second.");
+    }
+
+    if (status & STATUS.LAP_INVALID && this.lost?.cause !== "gate" && this.lost?.cause !== "order") {
+      const gained = mask & ~last;
+      let missed = 0;
+      if (gained || mask < last) {
+        while ((mask < last ? last : mask) & (1 << missed)) missed++;
+        event = this._lose("order", missed + 2, `Lap not counted: you missed the Sector ${missed + 2} line.`);
+      } else {
+        track.checkpoints.forEach((cp, i) => {
+          if (Math.abs(cp - station) < Math.abs(track.checkpoints[missed] - station)) missed = i;
+        });
+        event = this._lose("gate", missed + 2, `Lap not counted: you were off the track at the Sector ${missed + 2} line.`);
+      }
+    }
+    return event;
+  }
+
+  _say(cause, sector, text) {
+    const e = this._event;
+    e.cause = cause; e.sector = sector; e.text = text;
+    return e;
+  }
+
+  _lose(cause, sector, text) {
+    this.lost = { cause, sector, text };
+    return this.lost;
   }
 }

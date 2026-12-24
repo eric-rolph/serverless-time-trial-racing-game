@@ -448,6 +448,16 @@ static void sRelease( CrashWorld* c, SimColliderRuntime* e )
 	sRecordPose( c, m );
 }
 
+// Leaning on something that has nowhere to go must not wake it forever: after a
+// few tries on the same spot it takes a real push.
+static int sYieldsToLean( Movable* m, const SimColliderRuntime* e, float v_n )
+{
+	b3Vec3 d = b3Sub( e->pos, m->lean_pos );
+	m->leans = b3Dot( d, d ) < 0.02f * 0.02f ? m->leans + 1u : 0u;
+	m->lean_pos = e->pos;
+	return m->leans < 4u || v_n > 0.05f;
+}
+
 static void sEmit( SimImpactSink* sink, const SimColliderRuntime* e, b3Vec3 world, b3Vec3 local, b3Vec3 normal,
 				   float speed, float impulse, uint32_t flags )
 {
@@ -1196,8 +1206,9 @@ static float sSolveHit( CrashWorld* c, CarNow* car, const CarHit* h, float share
 	}
 
 	// Leaning on something light shoves it along, however slowly the car rolls. Heavy things (a parked car,
-	// a motorhome) still need a real hit.
-	if ( e->movable != 0u && e->mass < 1000.0f && !e->is_awake && v_n < 1.0f && j > 0.9f * SIM_G * SIM_DT * e->mass )
+	// a motorhome) still need a real hit, and what the car lies on only carries it.
+	if ( e->movable != 0u && e->mass < 1000.0f && !e->is_awake && v_n < 1.0f && b3AbsFloat( n.y ) < 0.5f &&
+		 j > 0.9f * SIM_G * SIM_DT * e->mass && sYieldsToLean( &c->movables[e->movable - 1u], e, v_n ) )
 	{
 		int first = !e->broken;
 		sRelease( c, e );
@@ -1539,6 +1550,8 @@ void crash_reset( CrashWorld* c )
 		m->state = SIM_MOVABLE_HOME;
 		m->just_moved = 0u;
 		m->scan_valid = 0u;
+		m->leans = 0u;
+		m->lean_pos = b3Vec3_zero;
 		m->vel = b3Vec3_zero;
 		m->quat = sYawQuat( e->yaw );
 		e->pos = m->home;

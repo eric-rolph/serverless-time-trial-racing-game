@@ -3,8 +3,8 @@
 // kernel and the original week-902651 circuit. No network, lap logs or hardware.
 //
 // AR-01, stock reset temperatures. Hold the service brake for 1 s to settle
-// the suspension. Launch at full throttle, shifting up once per gear at 7000
-// rpm. On the first tick at or above 100 km/h, switch directly to full brake
+// the suspension. Launch at full throttle, shifting up once per gear at the car's
+// change point. On the first tick at or above 100 km/h, switch directly to full brake
 // and stay in gear until <= 1 km/h. Repeat with fixed partial brake inputs.
 // Zero steer, no handbrake or input assists.
 // Distances are measured along the straight's horizontal axis, not integrated
@@ -14,6 +14,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { Sim, STATUS, TICK_RATE } from "../worker/public/js/sim.js";
 import { parseTrack } from "../worker/public/js/track.js";
+import { CAR } from "../worker/public/js/car-data.js";
 
 const read = path => readFileSync(new URL("../" + path, import.meta.url));
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
@@ -73,7 +74,7 @@ function run(braking = 1) {
   while (state.speed * 3.6 < 100) {
     assert(state.tick - start.tick < 12 * TICK_RATE, "Failed to reach 100 km/h");
     const gear = sim.gear();
-    const shift = gear < 6 && gear > lastShiftGear && sim.rpm() >= 7000;
+    const shift = gear < 6 && gear > lastShiftGear && sim.rpm() >= CAR.shiftUpRpm;
     if (shift) lastShiftGear = gear;
     state = tick(65535, 0, shift ? 2 : 0);
     if (state.speed * 3.6 >= 10) {
@@ -103,7 +104,7 @@ console.log([
   `WASM SHA-256 ${hash(bytes)}`,
   `Track SHA-256 ${hash(track.bytes)}`,
   "Stock reset, 1 s brake hold, zero steering, no input assists or handbrake.",
-  "Full throttle, upshift at 7000 rpm. Full service brake at 100 km/h to <=1 km/h, no downshifts.",
+  `Full throttle, upshift at ${CAR.shiftUpRpm} rpm. Full service brake at 100 km/h to <=1 km/h, no downshifts.`,
   `Launch ${start.kmh.toFixed(2)} to ${brake.kmh.toFixed(2)} km/h in ${seconds(brake.tick - start.tick)} s over ${(brake.x - start.x).toFixed(2)} m, gear ${brakeGear}.`,
   `Braking to ${end.kmh.toFixed(2)} km/h in ${seconds(end.tick - brake.tick)} s over ${(end.x - brake.x).toFixed(2)} m.`,
   `At >=10 km/h, peak rear drive slip ${peakRearSlip.toFixed(3)}, any wheel at <= -0.99 slip under braking for ${seconds(lockTicks)} s.`,
@@ -112,7 +113,7 @@ console.log([
 ].join("\n"));
 
 console.log("Brake input   Distance   Elapsed   Near lock (>=10 km/h)");
-for (const percent of [50, 60, 70, 80, 90, 100]) {
+for (const percent of [50, 60, 70, 80, 85, 90, 100]) {
   const sample = percent === 100 ? result : run(percent / 100);
   if (percent !== 100) assert.deepEqual(run(percent / 100), sample, "Brake sweep replay diverged");
   assert.deepEqual(sample.brake, brake, "Different starting conditions in brake sweep");

@@ -152,7 +152,7 @@ describe("submitLap WebSocket behavior & error paths", () => {
     ws.onopen();
     ws.onmessage({ data: JSON.stringify({ type: "ack", stage: "received" }) });
     ws.onclose({ code: 1006 });
-    await expect(p).rejects.toThrow(/connection closed \(1006\) before result/);
+    await expect(p).rejects.toThrow(/connection closed before the referee answered \(1006\)/);
   });
 
   it("rejects on malformed referee JSON", async () => {

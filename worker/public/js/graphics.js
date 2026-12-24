@@ -1,4 +1,5 @@
-import { FrameBudget, GpuTimer } from "./frame-budget.js";
+import { FrameBudget, GpuTimer, LOWEST } from "./frame-budget.js";
+import { AutoLevel, Judge } from "./graphics-levels.js";
 
 const $ = id=>document.getElementById(id);
 const targetKey = "sttr-frame-target";
@@ -6,21 +7,29 @@ const statsKey = "sttr-engine-stats";
 const storageGet = k => { try { return localStorage.getItem(k); } catch { return null; } };
 const storageSet = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
 
-export function graphicsControls(renderer, pipeline) {
+/** `picture`: { automatic(), apply(level) }, asked and told when nobody drives. */
+export function graphicsControls(renderer, pipeline, picture = null) {
   const target = $("frameTarget"), stats = $("engineStats"), panel = $("frameMeter");
   const gl = renderer.getContext();
   let timer = new GpuTimer(gl);
   const saved = storageGet(targetKey);
   if (Array.from(target.options).some(o=>o.value===saved)) target.value = saved;
-  const budget = new FrameBudget(Number(target.value));
+  const budget = new FrameBudget(Number(target.value)), judge = new Judge(Number(target.value));
+  const card = (() => { const info = gl.getExtension("WEBGL_debug_renderer_info"); return String(info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : ""); })();
+  const place = () => `${card}|${gl.drawingBufferWidth}x${gl.drawingBufferHeight}|${target.value}`;
+  const learned = new AutoLevel({ get: storageGet, set: storageSet }, place());
+  let settle = 0, lastFrame = 0;
   let live = false, visible = false, gpu = 0, frames = 0, start = 0, nextQuery = 0;
   const times = new Float32Array(240);
   let last = 0, rafLast = 0, count = 0;
 
   function reset() {
     timer.clear();
-    budget.reset(Number(target.value));
-    pipeline.scale = 1;
+    if (learned.place !== place()) learned.move(place());
+    budget.reset(Number(target.value), learned.scale);
+    if (judge.budget !== (budget.target ? 1000 / budget.target : 0)) judge.setTarget(budget.target);
+    lastFrame = 0;
+    pipeline.scale = budget.scale;
     live = false;
     gpu = frames = start = last = rafLast = count = nextQuery = 0;
   }
@@ -28,16 +37,13 @@ export function graphicsControls(renderer, pipeline) {
   function refresh() {
     reset();
     const postReady = Boolean(pipeline.enabled && $("postFx").checked);
-    const hasGpuTimer = Boolean(timer.ext);
     const canAdapt = postReady;
     target.disabled = !canAdapt;
     $("frameHint").textContent = !postReady
-      ? "Enable Post-FX for dynamic scale"
+      ? "Needs the picture effects"
       : !budget.target
-        ? "Fixed"
-        : hasGpuTimer
-          ? "Dynamic scale"
-          : "Dynamic scale (frame pacing)";
+        ? "Fixed resolution"
+        : "Resolution follows the computer";
     visible = stats.checked;
     panel.hidden = !visible;
   }
@@ -60,8 +66,18 @@ export function graphicsControls(renderer, pipeline) {
 
   function begin(now, active) {
     if (active !== live) {
+      if (live && budget.target && pipeline.enabled) learned.learnScale(budget.scale);
       reset();
       live = active;
+      settle = live ? 0 : now + 900; // another picture takes a moment to build: not while a result is just appearing
+    }
+    if (settle && now > settle) {
+      settle = 0;
+      if (picture?.automatic() && budget.target) picture.apply(learned.next(judge));
+    }
+    if (live && budget.target) {
+      if (lastFrame) judge.add(now - lastFrame, gpu, budget.scale, pipeline.enabled ? LOWEST : 1);
+      lastFrame = now;
     }
     const adaptive = live && !target.disabled && budget.target && pipeline.enabled;
     if (!adaptive && !visible) return;
@@ -106,5 +122,5 @@ export function graphicsControls(renderer, pipeline) {
       frames++;
     }
   }
-  return { begin, end:()=>timer.end(), reset, toggle:()=>stats.click() };
+  return { begin, end:()=>timer.end(), reset, get level() { return learned.level; } };
 }

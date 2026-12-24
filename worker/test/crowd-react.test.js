@@ -434,9 +434,12 @@ describe("gradeCrash", () => {
 
   it("sets fire to some of the worst crashes, not all of them", () => {
     expect(fireChance(GRADE.SERIOUS, 1.04, "", false)).toBe(0);
-    expect(fireChance(GRADE.HORROR, 1.05, "", false)).toBeCloseTo(0.3);
-    expect(fireChance(GRADE.HORROR, 1.5, "", false)).toBeGreaterThan(0.7);
-    expect(fireChance(GRADE.HORROR, 9, "", false)).toBeLessThanOrEqual(0.85);
+    expect(fireChance(GRADE.HORROR, 1.05, "", false)).toBeCloseTo(0.02);
+    expect(fireChance(GRADE.HORROR, 1.5, "", false)).toBeGreaterThan(0.05);
+    expect(fireChance(GRADE.HORROR, 9, "", false)).toBeLessThanOrEqual(0.12); // most crashes do not burn
+    expect(fireChance(GRADE.HORROR, 9, "", false, 0)).toBe(0); // what the hit did to the tank decides, if it is known
+    expect(fireChance(GRADE.HORROR, 9, "", false, 1)).toBe(0);
+    expect(fireChance(GRADE.SERIOUS, 0.9, "", false, 2)).toBe(1);
     expect(fireChance(GRADE.HORROR, 0.2, "camp_chair", true)).toBe(0); // a chair at speed is horror, not fuel
     expect(fireChance(GRADE.SERIOUS, 0.2, "grill", true)).toBeGreaterThan(0.4);
     expect(fireChance(GRADE.SERIOUS, 0.2, "grill", false)).toBe(0); // nudged, still standing

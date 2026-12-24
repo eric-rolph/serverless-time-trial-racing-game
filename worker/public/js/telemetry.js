@@ -7,6 +7,7 @@
 //   • Compact 20 Hz lap telemetry ring/log for 1-click CSV export (KeyX).
 import { RIM_LOCK_DEG } from "./input.js";
 import { TICK_RATE } from "./sim.js";
+import { CAR } from "./car-data.js";
 
 const TRACE_HZ = 100;
 const TRACE_LEN = TRACE_HZ * 4;
@@ -15,10 +16,9 @@ const TAPE_STRIDE = TICK_RATE / TRACE_HZ; // 4 physics ticks per 100 Hz sample
 const TAPE_RECORD_BYTES = 8;
 const TAPE_SNAPSHOT_BYTES = 200 + 34 * 4; // matches ReplayTape BYTES (SimStateV1 + 34 info floats)
 const GRAVITY = 9.81;
-const STATIC_WEIGHT_N = 13243; // AR-01 nominal 1350 kg static weight (N)
 const MAX_SUSP_TRAVEL_M = 0.25;
 const DRAW_MIN_MS = 16; // 60 Hz cap for 2D Skia telemetry redraws
-const G_METER_MAX = 3.0; // 3.0 G full scale (1G / 2G / 3G rings)
+const G_METER_MAX = 4; // the outer ring: fast turns reach 3.8
 const ROW_STRIDE = 55;
 const INIT_ROW_CAP = 2560; // ~128 s at 20 Hz without reallocation
 // 4 batched alpha buckets for zero-allocation G-force breadcrumb trail (4 strokes vs 44)
@@ -127,7 +127,7 @@ export class RackTrace {
     this.rack = new Float32Array(limit);
     this.speed = new Float32Array(limit);
     this.steer = new Int16Array(limit);
-    // 0..25.6 Nm histogram in 0.1 Nm bins (256 buckets) for 1-click iRacing Auto-FFB
+    // 0..25.6 Nm histogram in 0.1 Nm bins (256 buckets) for 1-click Auto-FFB
     this.hist = new Uint32Array(256);
     this.histSamples = 0;
     this.clear();
@@ -157,7 +157,7 @@ export class RackTrace {
   }
 
   /**
-   * 1-click iRacing-style Auto-FFB calibration:
+   * 1-click simulator-style Auto-FFB calibration:
    * returns clamp(P98(|rackNm|) / 0.92, 4.5, 24.0), or null if fewer than 400 clean samples.
    */
   computeAutoFfbMaxNm() {
@@ -776,8 +776,8 @@ export class TelemetryHUD {
 
   // Each dot is a force vector. Rotate lateral force into the driver's view
   // (+Fy is left) and express the radius as a fraction of available grip.
-  // Also displays Surface vs. Core temps, thermal grip %, suspension travel /
-  // bumpstop micro-bars, and live aero downforce + F/R balance readout.
+  // Beside it the surface temperature and the load, under it the heat of the
+  // surface and the core as two bars. The last line has downforce and balance.
   drawTires(canvas, state, sim, wet) {
     if (innerHeight <= 605 || innerWidth <= 805) return;
     const tick = Math.floor(state.tick / 8);
@@ -788,12 +788,12 @@ export class TelemetryHUD {
     c.setTransform(2, 0, 0, 2, 0, 0);
     c.clearRect(0, 0, 212, 124);
     c.textAlign = "left";
-    c.font = '700 10px "Titillium Web",sans-serif';
+    c.font = '700 12px "Titillium Web",sans-serif';
     c.fillStyle = "#f4f7ff";
-    c.fillText("TIRE FORCES", 8, 13);
+    c.fillText("Tyre grip in use", 8, 14);
     c.textAlign = "right";
     c.fillStyle = wet ? "#70dafa" : "#b2bdce";
-    c.fillText(wet ? "WET" : "DRY", 204, 13);
+    c.fillText(wet ? "Wet" : "Dry", 204, 14);
 
     const hubs = driverWheelIndices(state);
     const wheels = state.wheels;
@@ -804,11 +804,10 @@ export class TelemetryHUD {
       const i = hubs[n];
       const ox = n % 2 === 0 ? 6 : 109;
       const x = ox + 21;
-      const y = 41 + (n >> 1) * 44;
+      const y = 38 + (n >> 1) * 40;
       const load = sim.tireLoad(i) ?? 0;
       const tSurf = sim.tireTemp(i) ?? 0;
       const tCore = sim.tireCore?.(i);
-      const tGrip = sim.tireGrip?.(i);
       const u = Math.max(0, Math.min(1, sim.tireUtilization(i) ?? 0));
       const fx = sim.tireFx(i) ?? 0;
       const fy = sim.tireFy(i) ?? 0;
@@ -849,65 +848,43 @@ export class TelemetryHUD {
       c.beginPath(); c.arc(px, py, 2.5, 0, Math.PI * 2);
       c.fillStyle = load > 0 ? color : "#647181"; c.fill();
 
-      // 3. Compact right-side readout: Surface °C + Grip %, Core °C + S/C bar, Load kN
-      const tx = ox + 39;
+      // 3. Surface temperature, load, and the heat of surface and core as bars
+      const tx = ox + 41;
       c.textAlign = "left";
-      c.font = '700 9.5px "Titillium Web",sans-serif';
-      c.fillStyle = "#bbc6d9";
-      c.fillText(WHEEL_NAMES[n].toUpperCase(), tx, y - 6);
-      c.font = '700 10px "JetBrains Mono",monospace';
+      c.font = '700 13px "JetBrains Mono",monospace';
       c.fillStyle = tempColor(tSurf);
-      c.fillText(Math.round(tSurf) + "°", tx + 14, y - 6);
-      if (Number.isFinite(tGrip) && tGrip > 0) {
-        const gPct = Math.round(tGrip * 100);
-        c.font = '600 8.5px "JetBrains Mono",monospace';
-        c.fillStyle = gPct >= 98 ? "#90eab5" : gPct >= 93 ? "#ffc15a" : "#81caff";
-        c.fillText(gPct + "%", tx + 39, y - 6);
-      }
-
-      // Surface vs. Core temperature indicator (core °C + dual stacked heat bars)
-      const hasCore = Number.isFinite(tCore);
-      c.font = '600 8.5px "JetBrains Mono",monospace';
-      c.fillStyle = "#8a98ad";
-      c.fillText("C", tx, y + 4);
-      c.fillStyle = hasCore ? tempColor(tCore) : "#8a98ad";
-      c.fillText(hasCore ? Math.round(tCore) + "°" : "—", tx + 7, y + 4);
-      // Dual 22 px thermal strip: top = Surface (20..130°C), bottom = Core (20..130°C)
-      const stripX = tx + 34;
-      const stripW = 24;
+      c.fillText(Math.round(tSurf) + "\u00b0C", tx, y - 3);
       const surfNorm = Math.max(0, Math.min(1, (tSurf - 20) / 110));
-      const coreNorm = hasCore ? Math.max(0, Math.min(1, (tCore - 20) / 110)) : surfNorm;
+      const coreNorm = Number.isFinite(tCore) ? Math.max(0, Math.min(1, (tCore - 20) / 110)) : surfNorm;
       c.fillStyle = "rgba(233,237,244,0.12)";
-      c.fillRect(stripX, y - 2, stripW, 2.5);
-      c.fillRect(stripX, y + 1.5, stripW, 2.5);
+      c.fillRect(tx, y + 1, 48, 2);
+      c.fillRect(tx, y + 4, 48, 2);
       c.fillStyle = tempColor(tSurf);
-      c.fillRect(stripX, y - 2, stripW * surfNorm, 2.5);
-      c.fillStyle = hasCore ? tempColor(tCore) : "#62eddb";
-      c.fillRect(stripX, y + 1.5, stripW * coreNorm, 2.5);
-
-      // Vertical load in kN
+      c.fillRect(tx, y + 1, 48 * surfNorm, 2);
+      c.fillStyle = Number.isFinite(tCore) ? tempColor(tCore) : "#62eddb";
+      c.fillRect(tx, y + 4, 48 * coreNorm, 2);
       c.fillStyle = "#f6f8fc";
-      c.font = '9px "JetBrains Mono",monospace';
-      c.fillText(state.tick ? (load / 1000).toFixed(2) + " kN" : "— kN", tx, y + 14);
+      c.font = '600 12px "JetBrains Mono",monospace';
+      c.fillText(state.tick ? (load / 1000).toFixed(1) + " kN" : "\u2013", tx, y + 17);
     }
 
-    // 4. Compact live Aero Downforce (+X.X kN) & F/R Balance footer
+    // 4. Downforce and how much of the load the front tyres carry
     c.fillStyle = "rgba(233,237,244,0.12)";
-    c.fillRect(8, 106, 196, 1);
-    c.font = '600 9px "JetBrains Mono",monospace';
+    c.fillRect(8, 101, 196, 1);
+    c.font = '600 12px "Titillium Web",sans-serif';
     c.textAlign = "left";
-    const aeroN = state.tick ? Math.max(0, totalLoad - STATIC_WEIGHT_N) : 0;
+    const aeroN = state.tick ? Math.max(0, totalLoad - CAR.weightN) : 0;
     const aeroKn = aeroN / 1000;
     c.fillStyle = aeroKn > 0.25 ? "#62eddb" : "#9aa8bd";
-    c.fillText(state.tick ? `DF +${aeroKn.toFixed(1)} kN` : "DF — kN", 8, 118);
+    c.fillText(state.tick ? `Downforce ${aeroKn.toFixed(1)} kN` : "Downforce \u2013", 8, 116);
     c.textAlign = "right";
     if (state.tick && totalLoad > 500) {
       const fPct = Math.max(0, Math.min(100, Math.round((frontLoad / totalLoad) * 100)));
       c.fillStyle = "#dbe4f0";
-      c.fillText(`BAL ${fPct}/${100 - fPct} F/R`, 204, 118);
+      c.fillText(`Front ${fPct}%`, 204, 116);
     } else {
       c.fillStyle = "#9aa8bd";
-      c.fillText("BAL —", 204, 118);
+      c.fillText("Front \u2013", 204, 116);
     }
     c.textAlign = "left";
   }
@@ -979,23 +956,23 @@ export class TelemetryHUD {
     ctx.clearRect(0, 0, this.w, this.h);
 
     // ---- 1. Rolling 4s Pedal & Steering Trace (left 168 px) ----------------
-    const gx = 6, gy = 14, gw = 158, gh = 78;
+    const gx = 6, gy = 17, gw = 158, gh = 74;
 
     // ---- 1a. Compact Understeer / Oversteer Slip-Balance Bar (top header y=2..10) ----
     const bal = Math.max(-1, Math.min(1, this.slipBalance || 0));
     const absBal = Math.abs(bal);
-    const sbX = gx + 15;
-    const sbW = gw - 30;
-    const sbY = 4;
+    const sbX = gx + 38;
+    const sbW = gw - 70;
+    const sbY = 5;
     const sbH = 4;
     const sbMid = sbX + sbW * 0.5;
-    ctx.font = '700 8px "JetBrains Mono", monospace';
+    ctx.font = '600 12px "Titillium Web", sans-serif';
     ctx.textAlign = "left";
-    ctx.fillStyle = bal < -0.18 ? (bal < -0.58 ? "#ff594f" : "#ffb32c") : "rgba(219,228,240,0.48)";
-    ctx.fillText("US", gx, 9);
+    ctx.fillStyle = bal < -0.18 ? (bal < -0.58 ? "#ff594f" : "#ffb32c") : "rgba(219,228,240,0.72)";
+    ctx.fillText("Under", gx, 11);
     ctx.textAlign = "right";
-    ctx.fillStyle = bal > 0.18 ? (bal > 0.58 ? "#c084fc" : "#22e0d0") : "rgba(219,228,240,0.48)";
-    ctx.fillText("OS", gx + gw, 9);
+    ctx.fillStyle = bal > 0.18 ? (bal > 0.58 ? "#c084fc" : "#22e0d0") : "rgba(219,228,240,0.72)";
+    ctx.fillText("Over", gx + gw, 11);
     ctx.textAlign = "left";
     // Track trough & neutral emerald sweet-spot window (±16% around center)
     ctx.fillStyle = "rgba(233,237,244,0.14)";
@@ -1041,23 +1018,14 @@ export class TelemetryHUD {
     this._drawSeries(ctx, this.traceBrake, "#ff4b42", gx, gy, gw, gh, 1, 0.96, 1.8);
     this._drawSeries(ctx, this.traceThrottle, "#37d67a", gx, gy, gw, gh, 1, 0.96, 1.8);
 
-    // Compact legend caption beneath trace
-    ctx.font = '600 10px "JetBrains Mono", monospace';
-    ctx.fillStyle = "#dbe4f0";
-    ctx.fillText("THR", gx, gy + gh + 14);
-    ctx.fillStyle = "#37d67a"; ctx.fillRect(gx + 22, gy + gh + 8, 8, 3);
-    ctx.fillStyle = "#dbe4f0";
-    ctx.fillText("BRK", gx + 38, gy + gh + 14);
-    ctx.fillStyle = "#ff4b42"; ctx.fillRect(gx + 60, gy + gh + 8, 8, 3);
-    ctx.fillStyle = "#dbe4f0";
-    ctx.fillText("STR", gx + 76, gy + gh + 14);
-    ctx.fillStyle = "#22e0d0"; ctx.fillRect(gx + 98, gy + gh + 8, 8, 3);
+    // The words carry the colour of their line
+    ctx.font = '700 12px "Titillium Web", sans-serif';
+    ctx.fillStyle = "#37d67a"; ctx.fillText("Gas", gx, gy + gh + 15);
+    ctx.fillStyle = "#ff6a61"; ctx.fillText("Brake", gx + 28, gy + gh + 15);
+    ctx.fillStyle = "#22e0d0"; ctx.fillText("Steering", gx + 66, gy + gh + 15);
     if (this.hasRefTrace) {
       ctx.fillStyle = "rgba(219,228,240,0.72)";
-      ctx.fillText("REF", gx + 114, gy + gh + 14);
-      ctx.fillStyle = "rgba(255,118,108,0.75)";
-      ctx.fillRect(gx + 136, gy + gh + 8, 4, 2);
-      ctx.fillRect(gx + 142, gy + gh + 8, 4, 2);
+      ctx.fillText("- Ghost", gx + 118, gy + gh + 15);
     }
 
     // ---- 2. Live Vertical Pedal + FFB Command Bars ------------
@@ -1088,37 +1056,38 @@ export class TelemetryHUD {
     }
     if (this.lockup) {
       ctx.fillStyle = "#ff4b42";
-      ctx.font = '700 10px "JetBrains Mono", monospace';
-      ctx.fillText("LOCK", bx - 1, gy - 3);
+      ctx.font = '700 12px "Titillium Web", sans-serif';
+      ctx.fillText("Lock", bx, gy - 5);
     } else if (this.preLock) {
       ctx.fillStyle = "#ffb32c";
-      ctx.font = '700 10px "JetBrains Mono", monospace';
-      ctx.fillText("SLIP", bx - 1, gy - 3);
+      ctx.font = '700 12px "Titillium Web", sans-serif';
+      ctx.fillText("Slip", bx, gy - 5);
     }
     ctx.fillStyle = "#dbe4f0";
-    ctx.font = '600 9px "JetBrains Mono", monospace';
-    ctx.fillText("B", bx + 1, gy + gh + 13);
-    ctx.fillText("T", bx + 12, gy + gh + 13);
-    ctx.fillText(ffb ? "F" : "–", bx + 23, gy + gh + 13);
+    ctx.font = '600 12px "Titillium Web", sans-serif';
+    ctx.fillText("B", bx, gy + gh + 15);
+    ctx.fillText("G", bx + 11, gy + gh + 15);
+    ctx.fillText(ffb ? "F" : "", bx + 22, gy + gh + 15);
 
     // ---- 3. 3.0 G Dynamic 2D Friction Circle (right 92 px) -----------------
     const cx = 258, cy = 53, rad = 38;
     const gScale = rad / G_METER_MAX;
     const gClamp = G_METER_MAX + 0.05;
 
-    // Dark outer halo + 3G / 2G / 1G rings + crosshairs
+    // Dark outer halo, one ring per g and crosshairs
     ctx.strokeStyle = "rgba(5,9,15,0.6)";
     ctx.lineWidth = 3;
     ctx.beginPath(); ctx.arc(cx, cy, rad, 0, Math.PI * 2); ctx.stroke();
 
     ctx.strokeStyle = "rgba(233,237,244,0.24)";
     ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.arc(cx, cy, rad, 0, Math.PI * 2); ctx.stroke(); // 3.0 G outer ring
+    ctx.beginPath(); ctx.arc(cx, cy, rad, 0, Math.PI * 2); ctx.stroke();
     ctx.strokeStyle = "rgba(233,237,244,0.14)";
     ctx.beginPath();
-    ctx.arc(cx, cy, rad * (2 / G_METER_MAX), 0, Math.PI * 2); // 2.0 G ring
-    ctx.moveTo(cx + rad * (1 / G_METER_MAX), cy);
-    ctx.arc(cx, cy, rad * (1 / G_METER_MAX), 0, Math.PI * 2); // 1.0 G ring
+    for (let g = 1; g < G_METER_MAX; g++) {
+      ctx.moveTo(cx + rad * (g / G_METER_MAX), cy);
+      ctx.arc(cx, cy, rad * (g / G_METER_MAX), 0, Math.PI * 2);
+    }
     ctx.stroke();
     ctx.strokeStyle = "rgba(233,237,244,0.12)";
     ctx.beginPath();
@@ -1126,13 +1095,11 @@ export class TelemetryHUD {
     ctx.moveTo(cx, cy - rad); ctx.lineTo(cx, cy + rad);
     ctx.stroke();
 
-    // Subtle 1G / 2G / 3G ring markers (cleanly spaced, zero overlap)
-    ctx.font = '600 7.5px "JetBrains Mono", monospace';
-    ctx.fillStyle = "rgba(219,228,240,0.48)";
+    // Only the outer ring is named; the rings inside it are 1, 2 and 3
+    ctx.font = '600 12px "Titillium Web", sans-serif';
+    ctx.fillStyle = "rgba(219,228,240,0.72)";
     ctx.textAlign = "left";
-    ctx.fillText("1", cx + 2.5, cy - rad * (1 / G_METER_MAX) + 2);
-    ctx.fillText("2", cx + 2.5, cy - rad * (2 / G_METER_MAX) + 2);
-    ctx.fillText("3G", cx + rad * 0.68, cy - rad * 0.76);
+    ctx.fillText("4 g", cx + rad * 0.76, cy - rad * 0.76);
 
     // Batched breadcrumb trail: 4 alpha buckets (4 strokes instead of 44, zero allocations)
     const count = this.gTrailCount;
@@ -1168,10 +1135,10 @@ export class TelemetryHUD {
     ctx.beginPath(); ctx.arc(gxDot, gyDot, 3.4, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
 
     // Numeric G readout
-    ctx.font = '600 10px "JetBrains Mono", monospace';
+    ctx.font = '600 12px "Titillium Web", sans-serif';
     ctx.fillStyle = "#eef2f6";
     ctx.textAlign = "center";
-    ctx.fillText(`${Math.hypot(this.latG, this.lonG).toFixed(2)}G  PK ${this.peakG.toFixed(1)}`, cx, gy + gh + 14);
+    ctx.fillText(`${Math.hypot(this.latG, this.lonG).toFixed(1)} g \u00b7 most ${this.peakG.toFixed(1)}`, cx, gy + gh + 15);
     ctx.textAlign = "left";
   }
 }

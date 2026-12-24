@@ -1,4 +1,4 @@
-# Free-tier validation sweeper (docs/MUST-HAVES.md #23). Only does work when
+# Free-tier validation sweeper (docs/MUST-HAVES.md). Only does work when
 # the Worker runs with VALIDATE_MODE=queue; otherwise the pending: prefix is
 # empty and this exits in seconds.
 

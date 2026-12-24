@@ -1,9 +1,32 @@
+import fs from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { ShaderLib } from "../public/vendor/three.module.js";
+import { GLTFLoader } from "../public/vendor/GLTFLoader.js";
 import { buildCar } from "../public/js/car.js";
+import { PLATE_LIFT } from "../public/js/liveries.js";
 import { Crumple } from "../public/js/crumple.js";
 
 const player = () => buildCar(0xed3b31, 1, false, true);
 const part = (car, name) => car.getObjectByName("AR-01 / " + name);
+const bodyFile = fileURLToPath(new URL("../public/models/ar01_body.glb", import.meta.url));
+const loadBody = () => {
+  const b = fs.readFileSync(bodyFile);
+  return new Promise((done, fail) => new GLTFLoader().parse(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength), "", done, fail));
+};
+const triangles = (mesh) => {
+  const g = mesh.geometry;
+  return Math.round((g.index ? g.index.count : g.attributes.position.count) / 3) * (mesh.isInstancedMesh ? mesh.count : 1);
+};
+const seen = (car) => {
+  let meshes = 0, tris = 0;
+  car.traverseVisible((o) => {
+    if (!o.isMesh) return;
+    meshes++;
+    tris += triangles(o);
+  });
+  return { meshes, tris };
+};
 
 describe("AR-01 Blender assembly", () => {
   it("loads all six indexed material batches in car space and binds them to the shell", () => {
@@ -91,5 +114,69 @@ describe("AR-01 Blender assembly", () => {
     expect(other).toEqual(initial);
     crumple.reset();
     expect(body).toEqual(initial);
+  });
+
+  it("holds the body in two levels of detail with the same outline and a small file", async () => {
+    const { scene } = await loadBody();
+    scene.updateMatrixWorld(true);
+    const level = { near_: 0, far_: 0 }, box = { near_: [9, -9], far_: [9, -9] };
+    scene.traverse((node) => {
+      const key = Object.keys(level).find((k) => node.isMesh && node.name.startsWith(k));
+      if (!key) return;
+      level[key] += triangles(node);
+      node.geometry.computeBoundingBox();
+      const b = node.geometry.boundingBox.clone().applyMatrix4(node.matrixWorld);
+      box[key] = [Math.min(box[key][0], b.min.z), Math.max(box[key][1], b.max.z)];
+    });
+    expect(scene.getObjectByName("helmet_far")?.isMesh).toBe(true);
+    expect(level.near_).toBeGreaterThan(40000);
+    expect(level.near_).toBeLessThan(52000);
+    expect(level.far_ / level.near_).toBeLessThan(0.4);
+    expect(box.far_[0]).toBeCloseTo(box.near_[0], 2);
+    expect(box.far_[1]).toBeCloseTo(box.near_[1], 2);
+    // 650,628 bytes was the size of the body before it had rounded parts.
+    expect(fs.statSync(bodyFile).size).toBeLessThan(650628 + 300 * 1024);
+  });
+
+  it("gives rivals the lighter car under both names of the option", async () => {
+    const assets = { ar01Body: await loadBody() };
+    const own = seen(buildCar("solara", 1, false, true, assets)); // its wheels are built on their own
+    const rival = seen(buildCar("solara", 1, true, false, assets, { detail: "rival" }));
+    expect(seen(buildCar("solara", 1, true, false, assets, { rival: true }))).toEqual(rival);
+    expect(seen(buildCar("solara", 1, false, true, assets, { detail: "player" }))).toEqual(own);
+    const withWheels = seen(buildCar("solara", 1, true, true, assets));
+    expect(own.meshes).toBeLessThanOrEqual(176);
+    expect(own.tris).toBeLessThanOrEqual(172000);
+    expect(rival.tris / withWheels.tris).toBeLessThanOrEqual(0.4);
+  }, 60000);
+
+  it("folds the sleeves with the bend of each elbow", () => {
+    const car = player();
+    const { arms } = car.userData.driverRig;
+    const pose = (rimAngle) => {
+      car.userData.updateTelemetry({ cameraMode: "cockpit", rimAngle, steerAngle: rimAngle / 13 });
+      return arms.map(({ sleeveBend: b, shoulderPos, elbowPos, wristPos }) => {
+        const upper = elbowPos.clone().sub(shoulderPos), fore = wristPos.clone().sub(elbowPos);
+        expect(b.z).toBeGreaterThan(0.2);
+        expect(Math.hypot(b.x, b.y)).toBeCloseTo(upper.angleTo(fore), 3);
+        return Math.hypot(b.x, b.y);
+      });
+    };
+    const straight = pose(0), turned = pose(1.4);
+    expect(arms[0].sleeveBend).not.toBe(arms[1].sleeveBend);
+    expect(Math.min(...straight)).toBeGreaterThan(0.2);
+    expect(Math.abs(turned[0] - straight[0]) + Math.abs(turned[1] - straight[1])).toBeGreaterThan(0.05);
+  });
+
+  it("reads the front endplates from the field where the livery paints them", () => {
+    let source = "";
+    player().traverse((o) => {
+      const m = Array.isArray(o.material) ? o.material[0] : o.material;
+      if (source || !m?.customProgramCacheKey?.().includes("auto_paint")) return;
+      const shader = { uniforms: {}, vertexShader: ShaderLib.physical.vertexShader, fragmentShader: ShaderLib.physical.fragmentShader };
+      m.onBeforeCompile(shader);
+      source = shader.fragmentShader;
+    });
+    expect(source).toContain(`${PLATE_LIFT.toFixed(2)} * apexFrontPlate`);
   });
 });

@@ -6,6 +6,7 @@
 import * as THREE from "../vendor/three.module.js";
 import { applyWorldAtmosphere, atmoCacheKey } from "./lighting.js";
 import { heightsOf } from "./city-layout.js";
+import { windowPeople } from "./people-near.js";
 
 const ATMO = {
   cloudShadows: true, dualCascade: true, aerialPerspective: true, wetSurface: true,
@@ -144,8 +145,8 @@ function surfaceArrays() {
   });
 }
 
-const SHOPS_ALPINE = ["BÄCKEREI", "METZGEREI", "SPORT ALPIN", "GASTHOF", "APOTHEKE", "BLUMEN", "KAFFEEHAUS", "UHREN & SCHMUCK", "BUCHLADEN", "CAFÉ AM ECK", "FRISEUR", "OPTIK", "SCHUHE", "WEINSTUBE", "MARKTHALLE", "SPARKASSE", "KONDITOREI", "ANTIQUITÄTEN", "FAHRRÄDER", "RATHAUS", "EISDIELE", "MUSIKHAUS", "DROGERIE", "KÄSELADEN"];
-const SHOPS_MOAB = ["TRADING POST", "CANYON BOOKS", "DINER", "SALOON", "ROCK SHOP", "GENERAL STORE", "DESERT CAFE", "MOTEL", "OUTFITTERS", "BAKERY", "BIKES & GEAR", "TAQUERIA", "GALLERY", "PHARMACY", "HARDWARE", "FIRST BANK", "BOOTS & HATS", "ICE CREAM", "RECORDS", "TOWN HALL", "BURGERS", "MESA COFFEE", "FLOWERS", "BARBER"];
+const SHOPS_ALPINE = ["BÄCKEREI", "METZGEREI", "SPORT ALPIN", "GASTHOF", "APOTHEKE", "BLUMEN", "KAFFEEHAUS", "UHREN & SCHMUCK", "BUCHLADEN", "CAFÉ AM ECK", "FRISEUR", "OPTIK", "SCHUHE", "WEINSTUBE", "MARKTHALLE", "BANKHAUS", "KONDITOREI", "ANTIQUITÄTEN", "FAHRRÄDER", "RATHAUS", "EISDIELE", "MUSIKHAUS", "DROGERIE", "KÄSELADEN"];
+const SHOPS_MOAB = ["TRADING POST", "CANYON BOOKS", "DINER", "SALOON", "ROCK SHOP", "GENERAL STORE", "DESERT CAFE", "MOTEL", "OUTFITTERS", "BAKERY", "BIKES & GEAR", "TAQUERIA", "GALLERY", "PHARMACY", "HARDWARE", "TOWN BANK", "BOOTS & HATS", "ICE CREAM", "RECORDS", "TOWN HALL", "BURGERS", "MESA COFFEE", "FLOWERS", "BARBER"];
 const BANNERS = ["GRAND PRIX WEEK", "RACE DAY", "TOWN CIRCUIT", "WELCOME RACERS", "FULL THROTTLE", "TIME TRIAL", "LAP RECORD", "FINAL LAP"];
 
 /** White lettering, two columns of sixteen lines: shops first, banners last. One channel is enough. */
@@ -177,6 +178,7 @@ precision highp sampler2DArray;
 uniform sampler2DArray uCityAlb;
 uniform sampler2DArray uCityNrm;
 uniform sampler2D uCitySigns;
+uniform sampler2D uTownFolk;
 uniform sampler2D uTownMap;
 uniform vec4 uTownRect;
 flat varying vec4 vWall;
@@ -190,8 +192,23 @@ float cHash( vec3 p ) {
   p += dot( p, p.yxz + 33.33 );
   return fract( ( p.x + p.y ) * p.z );
 }
+/** Soft blotches: no edge of a cell ever shows on a wall. */
+float cSoft( vec2 p, float seed ) {
+  vec2 i = floor( p ), f = p - i;
+  f *= f * ( 3.0 - 2.0 * f );
+  return mix( mix( cHash( vec3( i, seed ) ), cHash( vec3( i + vec2( 1.0, 0.0 ), seed ) ), f.x ), mix( cHash( vec3( i + vec2( 0.0, 1.0 ), seed ) ), cHash( vec3( i + 1.0, seed ) ), f.x ), f.y );
+}
 float cBox( float x, float a, float b, float w ) {
   return clamp( ( x - a ) / w + 0.5, 0.0, 1.0 ) * clamp( ( b - x ) / w + 0.5, 0.0, 1.0 );
+}
+/** Where a ray meets a box round c with half sizes h: distance and the side it met; more than 90 is a miss. */
+vec4 cHit( vec3 ro, vec3 inv, vec3 c, vec3 h ) {
+  vec3 a = ( c - ro ) * inv, b = abs( inv ) * h, n = a - b, f = a + b;
+  float t0 = max( n.x, max( n.y, n.z ) ), t1 = min( f.x, min( f.y, f.z ) );
+  return t0 > t1 || t0 < 0.0 ? vec4( 99.0 ) : vec4( t0, step( vec3( t0 ), n ) );
+}
+vec3 cPaint( float h ) {
+  return h < 0.24 ? vec3( 0.62, 0.62, 0.60 ) : h < 0.44 ? vec3( 0.34, 0.35, 0.36 ) : h < 0.62 ? vec3( 0.045, 0.047, 0.052 ) : h < 0.76 ? vec3( 0.055, 0.10, 0.21 ) : h < 0.88 ? vec3( 0.30, 0.035, 0.03 ) : vec3( 0.17, 0.20, 0.15 );
 }
 float cSign( float idx, vec2 uv, float px ) {
   // uv 0..1 inside one line of the lettering
@@ -226,11 +243,25 @@ if ( citySurf < 0.17 ) {
   vec2 slope = clamp( vt.xy / vt.z, vec2( -5.0 ), vec2( 5.0 ) );
   vec2 p = vFa;
   // Weather: dirt from the street, streaks from above, broad blotches
-  float blotch = cHash( vec3( floor( p * 0.31 ), seed ) );
-  float streak = cHash( vec3( floor( p.x * 2.6 ), 3.0, seed ) );
-  cityAlb *= 0.93 + 0.07 * blotch;
-  cityAlb *= 1.0 - 0.20 * exp( -max( p.y, 0.0 ) * 1.5 );
-  cityAlb *= 1.0 - 0.13 * streak * smoothstep( hW - 2.6, hW, p.y );
+  float blotch = cSoft( p * vec2( 0.36, 0.30 ), seed ), fine = cSoft( p * vec2( 1.9, 1.3 ), seed + 2.0 );
+  float streak = cSoft( vec2( p.x * 5.2, p.y * 0.22 ), seed + 5.0 );
+  cityAlb *= 0.84 + 0.17 * blotch + 0.07 * fine;
+  // splashes from the street climb to knee height, uneven; soot hangs under the eaves in runs
+  cityAlb = mix( cityAlb, vec3( 0.16, 0.145, 0.12 ), 0.46 * exp( -max( p.y, 0.0 ) * ( 2.6 - 1.4 * fine ) ) );
+  cityAlb *= 1.0 - 0.24 * smoothstep( 0.45, 0.95, streak ) * smoothstep( hW - 1.2 - 2.6 * blotch, hW, p.y );
+  // damp climbs from the ground to an uneven line with a pale rim of salt
+  float damp = 0.22 + 0.85 * cSoft( vec2( p.x * 0.55, 3.0 ), seed + 13.0 ) + 0.16 * fine;
+  cityAlb *= 1.0 - 0.17 * smoothstep( damp + 0.03, damp - 0.22, p.y );
+  cityAlb *= 1.0 + 0.10 * exp( -pow( ( p.y - damp - 0.03 ) * 16.0, 2.0 ) );
+  // one place where the gutter runs over: a broad dark tongue that frays downward, on half of the walls
+  {
+    float leakX = ( 0.08 + 0.84 * cHash( vec3( seed, 21.0, floor( len ) ) ) ) * len, leakL = mix( 1.4, 6.0, cHash( vec3( seed, 22.0, floor( len ) ) ) ), dn = hW - p.y;
+    float wide = ( 0.16 + 0.10 * dn ) * ( 0.6 + 0.9 * streak ), tongue = exp( -pow( ( p.x - leakX + 0.12 * ( fine - 0.5 ) ) / wide, 2.0 ) ) * smoothstep( leakL, 0.0, dn + 0.9 * streak ) * step( 0.0, dn );
+    cityAlb = mix( cityAlb, cityAlb * vec3( 0.50, 0.52, 0.47 ), 0.75 * tongue * step( 0.5, cHash( vec3( seed, 23.0, floor( len ) ) ) ) );
+  }
+  // new plaster where a crack was filled
+  float mend = smoothstep( 0.80, 0.84, cSoft( p * 0.55 + 40.0, seed + 9.0 ) ) * step( vLook.x, 0.5 );
+  cityAlb = mix( cityAlb, cityAlb * 1.10 + 0.012, mend );
   cityAO *= 1.0 - 0.34 * smoothstep( hW - 0.75, hW, p.y ) * step( p.y, hW + 0.02 );
   if ( p.y < 0.42 && !shop ) { cityAlb = mix( cityAlb, vec3( 0.17, 0.165, 0.155 ), 0.55 ); }
 
@@ -273,6 +304,14 @@ if ( citySurf < 0.17 ) {
     cityBump *= 1.0 - b * 0.5;
   }
 
+  // rain pipe at one end of the wall, with its brackets
+  {
+    float px = ( mod( seed, 2.0 ) < 1.0 ? p.x : len - p.x ) - 0.17, on = step( 5.0, len ) * step( st, 3.5 ) * ( 1.0 - far );
+    float pipe = cBox( px, -0.05, 0.05, cityFw.x ) * on * step( p.y, hW - 0.05 ), clip = step( abs( fract( p.y / 2.1 ) - 0.5 ), 0.016 );
+    cityAlb = mix( cityAlb, vec3( 0.23, 0.225, 0.21 ) * ( 0.62 + 0.62 * clamp( ( px + 0.05 ) * 10.0, 0.0, 1.0 ) ) * ( 1.0 - 0.45 * clip ), pipe );
+    cityAO *= 1.0 - 0.30 * cBox( px, 0.05, 0.17, 0.05 ) * on * step( p.y, hW );
+  }
+
   bool ground = up < 0.5;
   bool door = ground && doorway && !shop && abs( ix - doorBay ) < 0.5 && ( st < 3.5 || st > 6.5 && st < 7.5 );
   if ( ground && shop && st < 3.5 || ground && shop && st > 6.5 && st < 7.5 ) {
@@ -299,15 +338,32 @@ if ( citySurf < 0.17 ) {
     vec3 wallC = mix( vec3( 0.50, 0.42, 0.33 ), mix( vec3( 0.32, 0.38, 0.42 ), vec3( 0.56, 0.50, 0.44 ), s2 ), step( 0.4, s1 ) );
     vec3 inside = wallC * 0.55;
     if ( t >= tz - 0.001 ) {
-      vec2 g = vec2( hit.x * 2.2 + s1 * 9.0, hit.y * 2.05 );
-      float item = cHash( vec3( floor( g ), seed + si ) );
-      vec2 gf = fract( g );
-      float on = step( 0.32, item ) * step( 0.12, gf.x ) * step( gf.x, 0.9 ) * step( gf.y, 0.30 + 0.55 * fract( item * 7.0 ) ) * step( 0.12, gf.y );
-      vec3 goods = mix( vec3( 0.62, 0.54, 0.42 ), 0.5 + 0.42 * cos( vec3( 0.0, 1.3, 2.4 ) + item * 23.0 ), 0.45 );
-      inside = mix( wallC * 0.6, goods, on );
-      inside *= 1.0 - 0.55 * step( gf.y, 0.10 );
+      if ( s1 < 0.66 ) {
+        // shelves: goods of one kind stand side by side, with gaps where some were sold
+        float sy = hit.y / 0.41, row = floor( sy ), gy = fract( sy ), fam = cHash( vec3( floor( hit.x / 0.86 + s1 * 7.0 ), row, seed + si ) );
+        float wd = mix( 0.07, 0.23, fract( fam * 5.3 ) ), one = cHash( vec3( floor( hit.x / wd ), row, seed + si + 2.0 ) ), tall = mix( 0.40, 0.84, fract( fam * 11.0 ) ) * ( 0.88 + 0.12 * one );
+        float on = step( 0.13, one ) * step( 0.09, gy ) * step( gy, tall ) * cBox( fract( hit.x / wd ), 0.07, 0.93, 0.12 ) * step( row, 5.5 );
+        vec3 goods = mix( vec3( 0.42, 0.38, 0.32 ), 0.5 + 0.5 * cos( vec3( 0.0, 1.7, 3.1 ) + fam * 19.0 ), 0.30 ) * ( 0.62 + 0.5 * one );
+        goods = mix( goods, vec3( 0.60, 0.58, 0.52 ), 0.55 * cBox( gy / tall, 0.38, 0.66, 0.1 ) * step( 0.4, fract( fam * 3.0 ) ) );
+        inside = mix( wallC * ( gy < 0.09 ? 0.62 : 0.24 ), goods, mix( on, 0.5, clamp( cityFw.x * 7.0, 0.0, 1.0 ) ) );
+      } else {
+        // a room with tables: pictures on the wall, a dark counter
+        vec2 g = vec2( hit.x / 0.95 + s2, ( hit.y - 1.62 ) / 0.62 ), gf = abs( fract( g + vec2( 0.0, 0.5 ) ) - 0.5 );
+        float frame = step( 0.35, cHash( vec3( floor( g ), seed + 6.0 ) ) ) * step( abs( hit.y - 1.62 ), 0.31 ) * step( gf.x, 0.30 ) * step( gf.y, 0.40 );
+        inside = mix( wallC * 0.72, mix( vec3( 0.07, 0.055, 0.04 ), wallC * vec3( 0.5, 0.62, 0.66 ), step( gf.x, 0.25 ) * step( gf.y, 0.32 ) ), frame );
+        inside = mix( inside, vec3( 0.10, 0.065, 0.04 ), step( hit.y, 1.06 ) );
+      }
     } else if ( ty < tx ) inside = rd.y > 0.0 ? wallC * 1.15 : vec3( 0.26, 0.19, 0.13 );
     inside *= 1.0 - 0.13 * hit.z;
+    // what stands in the window itself, half a step behind the pane
+    if ( !sdoor ) {
+      vec2 dq = q - slope * 0.45;
+      float dk = floor( dq.x / 0.42 ), dh = cHash( vec3( dk, si + 40.0, seed ) ), dx = ( fract( dq.x / 0.42 ) - 0.5 ) * 0.42, topY = lo + mix( 0.16, 0.95, dh * dh );
+      float thing = step( 0.34, dh ) * cBox( abs( dx ), -1.0, mix( 0.06, 0.17, fract( dh * 9.0 ) ) * ( 1.0 - 0.5 * smoothstep( lo + 0.1, topY, dq.y ) * step( 0.6, fract( dh * 5.0 ) ) ), cityFw.x ) * step( dq.y, topY ) * step( abs( dq.x ), sw * 0.5 );
+      vec3 thingC = mix( vec3( 0.34, 0.30, 0.25 ), 0.5 + 0.5 * cos( vec3( 0.0, 1.9, 3.4 ) + dh * 31.0 ), 0.38 ) * ( 0.55 + 0.45 * smoothstep( -0.17, 0.17, dx ) );
+      float ledge = step( dq.y, lo + 0.05 );
+      inside = mix( inside, thingC, thing ); inside = mix( inside, vec3( 0.24, 0.20, 0.15 ), ledge );
+    }
     float open = step( 0.16, s2 );
     vec3 lamp = mix( vec3( 1.0, 0.70, 0.40 ), vec3( 1.0, 0.90, 0.74 ), s1 );
     float ceilL = rd.y > 0.0 && ty < tx && t < tz ? 1.6 * step( abs( abs( hit.x ) - rx * 0.45 ), 0.22 ) : 0.0;
@@ -353,6 +409,10 @@ if ( citySurf < 0.17 ) {
     cityAlb = mix( cityAlb, stone, around * show * ( 1.0 - far ) );
     float under = cBox( xr, -hw - 0.1, hw + 0.1, 0.1 ) * smoothstep( y0 - 0.55, y0 - 0.12, yr ) * step( yr, y0 - 0.10 );
     cityAO *= 1.0 - 0.28 * under * ( 1.0 - far );
+    // rain leaves a sill at its ends: here long, there short, at most windows not at all
+    float hs = cHash( vec3( ix * 2.0 + step( 0.0, xr ), iy + 17.0, seed + 4.0 ) ), wob = cSoft( vec2( p.x * 8.0, p.y * 1.1 ), seed + 6.0 );
+    float run = step( 0.58, hs ) * exp( -max( y0 - 0.1 - yr, 0.0 ) / mix( 0.12, 1.1, fract( hs * 7.0 ) ) ) * step( yr, y0 - 0.1 ) * exp( -pow( ( abs( xr ) - hw - 0.02 + 0.10 * ( wob - 0.5 ) ) / mix( 0.03, 0.085, fract( hs * 13.0 ) ), 2.0 ) );
+    cityAlb *= 1.0 - 0.40 * run * ( 0.45 + 0.75 * wob ) * ( 1.0 - far );
     if ( shutters ) {
       float sw2 = hw * 0.92, sxr = abs( xr ) - hw - 0.05;
       float S = cBox( sxr, 0.0, sw2, cityFw.x ) * cBox( yr, y0 - 0.03, y1 + 0.03, cityFw.y ) * step( h2, 0.93 );
@@ -374,15 +434,50 @@ if ( citySurf < 0.17 ) {
       cityAlb = mix( cityAlb, vec3( 0.10, 0.13, 0.14 ), strip ); cityGlass = strip; cityRough = mix( cityRough, 0.12, strip );
       cityGlow += strip * vec3( 0.80, 0.92, 1.0 ) * 0.22;
     } else if ( st > 5.5 && st < 6.5 ) {
-      // open car decks: dark, a row of tubes under the ceiling, roofs of parked cars
-      vec2 c = vec2( xr, yr ) - slope * 2.2;
-      float cx = c.x + 0.6 * ( h1 - 0.5 ), carOn = step( h2, 0.72 );
-      float car = carOn * ( cBox( abs( cx ), -1.0, 0.86, 0.06 ) * cBox( c.y, 0.0, 0.92, 0.06 ) + cBox( abs( cx ), -1.0, 0.66, 0.08 ) * cBox( c.y, 0.9, 1.42, 0.06 ) );
-      vec3 deck = vec3( 0.050, 0.052, 0.055 ) * ( 0.6 + 0.4 * smoothstep( 0.4, 2.6, yr ) );
-      deck = mix( deck, ( 0.5 + 0.45 * cos( vec3( 0.0, 1.2, 2.1 ) + h3 * 19.0 ) ) * 0.16, clamp( car, 0.0, 1.0 ) );
-      cityAlb = mix( cityAlb, deck, O );
-      vec2 l = vec2( xr, yr ) - slope * 1.3;
-      cityGlow += O * vec3( 0.86, 0.95, 1.0 ) * ( 0.10 + 1.0 * cBox( abs( l.x ), -1.0, 0.62, 0.06 ) * cBox( l.y, 2.42, 2.52, 0.05 ) );
+      // Open car decks, looked into: soffit with beams and tubes, floor with its bays, columns, two rows of cars, the back wall
+      vec3 ro = vec3( xr + ( ix + 0.5 ) * bw, yr, 0.0 ), rd = vec3( -slope, 1.0 );
+      rd = mix( rd, vec3( 0.0011, 0.0007, 1.0 ), vec3( lessThan( abs( rd ), vec3( 1e-3 ) ) ) );
+      vec3 inv = 1.0 / rd;
+      float slot = bw * 0.5, tY = rd.y < 0.0 ? ( ro.y + 0.04 ) * -inv.y : ( 2.64 - ro.y ) * inv.y, t = clamp( min( tY, 15.0 ), 0.0, 15.0 );
+      vec3 hit = ro + rd * t, inC;
+      float tube = 0.0, soft = clamp( cityFw.x * 2.4, 0.0, 0.8 ), lane = hit.x - ( floor( hit.x / bw ) + 0.5 ) * bw, dust = cSoft( hit.xz * 0.9, seed );
+      if ( tY > 14.99 ) inC = mix( vec3( 0.30, 0.30, 0.29 ) * ( 0.75 + 0.4 * dust ), mix( vec3( 0.06, 0.20, 0.34 ), vec3( 0.42, 0.20, 0.03 ), step( 0.5, fract( iy * 0.5 + 0.25 ) ) ), cBox( hit.y, 1.0, 1.36, 0.05 ) );
+      else if ( rd.y < 0.0 ) {
+        float bay = abs( hit.x - floor( hit.x / slot + 0.5 ) * slot );
+        inC = vec3( 0.165, 0.165, 0.16 ) * ( 0.7 + 0.5 * dust );
+        inC = mix( inC, vec3( 0.42 ), step( bay, 0.055 ) * ( step( hit.z, 5.2 ) + step( 10.0, hit.z ) ) * ( 1.0 - soft ) );
+      } else {
+        float beam = step( abs( abs( lane ) - bw * 0.5 ), 0.17 ), run = fract( hit.z / 3.7 + 0.12 );
+        inC = vec3( 0.36, 0.355, 0.34 ) * ( 0.78 + 0.3 * dust ) * ( 1.0 - 0.42 * beam );
+        tube = ( 1.0 - smoothstep( 0.045, 0.06 + cityFw.x, abs( lane ) ) ) * step( run, 0.40 );
+        inC *= 1.0 + 0.9 * exp( -abs( lane ) * 2.2 );
+      }
+      for ( int k = 0; k < 3; k++ ) {
+        float zc = k == 2 ? 12.4 : 2.95, at = ro.x + rd.x * ( k == 0 ? 1.3 : k == 1 ? 4.4 : 11.4 ), s = floor( at / slot ), own = cHash( vec3( s, iy + float( k / 2 ) * 40.0, seed + 5.0 ) );
+        if ( own > 0.74 || s < 0.0 || s * slot > len - slot ) continue;
+        float cx = ( s + 0.5 ) * slot + ( fract( own * 17.0 ) - 0.5 ) * 0.3, tall = 0.9 + 0.35 * fract( own * 23.0 );
+        vec4 body = cHit( ro, inv, vec3( cx, 0.60, zc ), vec3( 0.86, 0.33, 2.15 ) ), cab = cHit( ro, inv, vec3( cx, 0.55 + 0.47 * tall, zc + 0.25 ), vec3( 0.68, 0.47 * tall, 1.25 ) ), n = body.x < cab.x ? body : cab;
+        if ( n.x > t ) continue;
+        t = n.x; hit = ro + rd * t; tube = 0.0;
+        vec3 paint = cPaint( fract( own * 41.0 ) );
+        float sx = hit.x - cx, topC = 0.55 + 0.94 * tall;
+        if ( body.x < cab.x ) {
+          float lamps = n.w * cBox( hit.y, 0.60, 0.76, 0.04 ) * cBox( abs( sx ), 0.52, 0.80, 0.04 );
+          inC = paint * ( n.z > 0.5 ? 1.25 : n.w > 0.5 ? 0.85 : 0.6 );
+          inC = mix( inC, fract( own * 7.0 ) < 0.5 ? vec3( 0.55 ) : vec3( 0.34, 0.02, 0.015 ), lamps );
+          inC = mix( inC, vec3( 0.50 ), n.w * cBox( hit.y, 0.42, 0.53, 0.02 ) * step( abs( sx ), 0.25 ) );
+        } else {
+          float pillar = max( step( topC - 0.09, hit.y ), n.w * step( 0.60, abs( sx ) ) );
+          inC = mix( vec3( 0.022, 0.026, 0.030 ) + 0.05 * smoothstep( topC - 0.45, topC, hit.y ), paint * 0.8, max( pillar, n.z ) );
+        }
+      }
+      for ( int k = 0; k < 2; k++ ) {
+        float zc = k == 0 ? 5.7 : 10.6, cx = ro.x + rd.x * zc, off = cx - floor( cx / bw + 0.5 ) * bw;
+        if ( zc < t && abs( off ) < 0.21 ) { t = zc; hit = ro + rd * t; tube = 0.0; inC = mix( vec3( 0.34, 0.335, 0.32 ), vec3( 0.46, 0.33, 0.03 ), step( hit.y, 0.95 ) ) * ( 0.8 + 0.25 * off * 4.0 ); }
+      }
+      cityAlb = mix( cityAlb, inC * ( 0.52 * exp( -hit.z * 0.30 ) + 0.035 ), G );
+      cityGlow += G * vec3( 0.90, 0.97, 1.0 ) * ( inC * ( 0.34 + 0.16 * min( hit.z, 5.0 ) ) * 0.42 / max( cityOn, 0.42 ) + tube * 2.0 / max( cityOn, 0.35 ) );
+      cityRough = mix( cityRough, 0.85, G ); cityBump *= 1.0 - G;
     } else {
       float fb = 0.055;
       float P = G * cBox( q.x, -hw + fb, hw - fb, cityFw.x ) * cBox( q.y, y0 + fb, ytq - fb, cityFw.y );
@@ -402,6 +497,17 @@ if ( citySurf < 0.17 ) {
       vec3 cloth = mix( vec3( 0.52, 0.50, 0.45 ), vec3( 0.40, 0.33, 0.27 ), step( 0.7, h1 ) ) * fold;
       vec3 back = mix( vec3( 0.030, 0.034, 0.040 ), cloth * 0.42, curtain );
       cityAlb = mix( cityAlb, back, P );
+      // Race day: somebody stands at this window and looks out
+      float folk = step( 0.86, cHash( vec3( ix + 2.0, iy + 31.0, seed + 11.0 ) ) ) * step( st, 3.4 ) * ( 1.0 - far );
+      if ( folk > 0.5 ) {
+        vec2 w = vec2( xr, yr ) - slope * ( dep + 0.12 ) - vec2( ( h1 - 0.5 ) * hw * 0.9, y0 + 0.46 );
+        // Twelve pictures of people from the waist up, some of them mirrored
+        vec2 at = vec2( ( h3 < 0.5 ? w.x : -w.x ) / 0.70 + 0.5, ( w.y + 0.46 ) / 0.98 ); float one = floor( fract( h2 * 7.13 + h1 * 3.7 ) * 12.0 );
+        vec4 who = textureLod( uTownFolk, vec2( ( mod( one, 6.0 ) + clamp( at.x, 0.01, 0.99 ) ) / 6.0, ( floor( one / 6.0 ) + 1.0 - clamp( at.y, 0.01, 0.99 ) ) * 0.5 ), log2( max( cityFw.x * 206.0, 1.0 ) ) );
+        float body = P * who.a * step( abs( at.x - 0.5 ), 0.49 ) * step( at.y, 0.99 );
+        cityAlb = mix( cityAlb, who.rgb * 0.75, body );
+        curtain *= 1.0 - body;
+      }
       float lit = step( h1, litShare );
       if ( st > 1.5 && st < 2.5 ) { lit = step( cHash( vec3( floor( ix / 3.0 ), iy, seed ) ), litShare * 0.8 ); warm = vec3( 0.92, 0.95, 1.0 ); }
       if ( st > 3.5 && st < 4.5 ) { lit = 0.62; float gem = cHash( vec3( floor( q * vec2( 3.4, 3.2 ) ), seed ) ); warm = gem < 0.3 ? vec3( 0.10, 0.20, 0.62 ) : gem < 0.55 ? vec3( 0.62, 0.10, 0.06 ) : gem < 0.8 ? vec3( 0.86, 0.52, 0.13 ) : vec3( 0.10, 0.32, 0.16 ); curtain = 0.0; cityAlb = mix( cityAlb, warm * 0.12, P ); }
@@ -449,20 +555,20 @@ diffuseColor.rgb = cityAlb * cityAO * vTint.a;
 function cityMaterial(biome, uniforms) {
   const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, roughness: 1.0, metalness: 0.0 });
   mat.name = "Town houses";
-  mat.customProgramCacheKey = () => "TownHouses_v2_" + atmoCacheKey(ATMO);
+  mat.customProgramCacheKey = () => "TownHouses_v5_" + atmoCacheKey(ATMO);
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", `#include <common>
 attribute vec4 aWall; attribute vec4 aLook; attribute vec4 aTint; attribute vec4 aTrim;
-uniform float uTownTime;
+uniform float uTownTime; uniform vec2 uTownSink;
 flat varying vec4 vWall; flat varying vec4 vLook; flat varying vec4 vTrimK;
 varying vec4 vTint; varying vec2 vFa; varying vec3 vCityN;`)
       .replace("#include <begin_vertex>", `#include <begin_vertex>
 vWall = aWall; vLook = aLook; vTint = aTint; vTrimK = aTrim; vFa = uv;
 if ( aTrim.a > 0.2 && aWall.w != 0.0 ) {
   // how far this point sticks out: down for what stands on a roof, else into the wall, whose direction goes with it
-  float k = smoothstep( ${SINK[0].toFixed( 1 )}, ${SINK[1].toFixed( 1 )}, distance( ( modelMatrix * vec4( position, 1.0 ) ).xyz, cameraPosition ) );
+  float k = smoothstep( uTownSink.x, uTownSink.y, distance( ( modelMatrix * vec4( position, 1.0 ) ).xyz, cameraPosition ) );
   if ( aWall.w < 0.0 ) transformed.y += aWall.w * k;
   else { float a = floor( aWall.w / 8.0 ); transformed += vec3( cos( a * 0.001 ), 0.0, sin( a * 0.001 ) ) * ( aWall.w - a * 8.0 ) * k; }
 }
@@ -601,7 +707,7 @@ class Mason {
   }
 }
 
-const _c = new THREE.Color();
+const _c = new THREE.Color(), _v = new THREE.Vector3();
 const _packed = new Map();
 /** Colour as square roots of the linear values, so dark tones keep their steps in a byte. */
 function packed(hex) {
@@ -859,10 +965,63 @@ function gableRoof(M, hx, hz, H, s, b) {
   }
 }
 
+/** (x, z, r) => is a place r metres clear of every house. */
+function roomBetween(buildings) {
+  const cells = new Map(), C = 40, key = (x, z) => Math.floor(x / C) * 4096 + Math.floor(z / C);
+  for (const b of buildings) {
+    const reach = Math.hypot(b.hx, b.hz) + 1;
+    for (let i = Math.floor((b.x - reach) / C); i <= Math.floor((b.x + reach) / C); i++) for (let j = Math.floor((b.z - reach) / C); j <= Math.floor((b.z + reach) / C); j++) { const k = i * 4096 + j; if (!cells.has(k)) cells.set(k, []); cells.get(k).push(b); }
+  }
+  return (x, z, r) => !(cells.get(key(x, z)) ?? []).some((b) => { const dx = x - b.x, dz = z - b.z; return Math.abs(dx * b.rx + dz * b.rz) < b.hx + r && Math.abs(dz * b.rx - dx * b.rz) < b.hz + r; });
+}
+/**
+ * What closes the gap between a house and the next: a garden wall with a door, boards, a hedge, or a garage set back a little.
+ * Drawing only, and only where no paving runs through. at(x, z, r) = is there room, done = the middles of gaps that are closed.
+ */
+export function closeGaps(M, b, s, { height, clear, paveAt, desert, done, hedge, shrub }) {
+  if (b.kind !== "villa" && b.kind !== "house") return;
+  const r = prng(b.seed * 7 + 3), spot = (u, v) => [b.x + b.rx * u - b.rz * v, b.z + b.rz * u + b.rx * v], back = -b.hz + 0.5 + r() * 0.9;
+  for (const dir of [1, -1]) {
+    let gap = 0;
+    for (let q = 0.5; q <= 10; q += 0.25) if (!clear(...spot(dir * (b.hx + q), back), 0)) { gap = q; break; }
+    if (gap < 1.6 || gap > 9.5) continue;
+    const mid = spot(dir * (b.hx + gap / 2), back), deep = spot(dir * (b.hx + gap / 2), back + 3.5);
+    if (paveAt(...mid) < -1.4 || paveAt(...deep) < -0.4 || done.some(([x, z]) => Math.hypot(x - mid[0], z - mid[1]) < 3)) continue;
+    const g = [0.1, 0.5, 0.9].map((k) => height(...spot(dir * (b.hx + gap * k), back)) - b.y), lo = Math.min(...g), hi = Math.max(...g);
+    if (hi - lo > 1.3) continue;
+    done.push(mid);
+    M.at(b); M.front = null; M.onRoof(lo - 0.05); // from far away it sinks into the ground
+    const u0 = dir * b.hx, u1 = dir * (b.hx + gap + 0.15), cx = (u0 + u1) / 2, half = Math.abs(u1 - u0) / 2, pick = r(), foot = lo - 0.35;
+    const door = (u, w, h, tint) => { M.use(PLAIN, BOARDS, tint); M.box(u, hi + h / 2 - 0.03, back - 0.13, w / 2, h / 2, 0.04, "bu"); M.use(PLAIN, STONE, 0x8d877b, { shade: 0.9 }); M.box(u, hi - 0.04, back - 0.32, w / 2 + 0.15, 0.09, 0.2, "bu"); };
+    if (gap > 3.4 && gap < 6.4 && pick < 0.4) {
+      // a garage as wide as the gap, one step behind the front of the house
+      const v0 = back + 1.0, top = hi + 2.45, dv = 2.7, layer = s.layer === BEAMS ? RENDER : s.layer;
+      if (!clear(...spot(cx, v0 + 2 * dv), 0.4)) continue;
+      M.onRoof(lo - 0.05);
+      M.use(PLAIN, layer, s.tint, { shade: 0.94 }); M.side(cx + half, v0, cx - half, v0, foot, top); M.side(cx - half, v0 + 2 * dv, cx + half, v0 + 2 * dv, foot, top);
+      M.use(PLAIN, METAL, 0x4a4d50); M.box(cx, top + 0.07, v0 + dv - 0.12, half, 0.09, dv + 0.2, "lru");
+      const w = Math.min(1.3, half - 0.35); M.use(PLAIN, BOARDS, r() < 0.5 ? 0xd9d6cd : s.trim, { shade: 0.95 }); M.box(cx, hi + 1.06, v0 - 0.02, w, 1.06, 0.03, "bu");
+      M.use(PLAIN, STONE, 0x77736b, { shade: 0.6 }); M.box(cx, hi + 2.16, v0 - 0.03, w + 0.08, 0.05, 0.06, "bu");
+      continue;
+    }
+    if (!desert && b.band < 2 && pick > 0.72) { for (let k = 0, m = Math.max(1, Math.round(gap)); k < m; k++) { const [x, z] = spot(dir * (b.hx + (gap * (k + 0.5)) / m), back); hedge.push({ x, z, yaw: Math.atan2(-b.rz, b.rx), l: gap / m, h: 1.35 + 0.35 * r() * 0.3 + (b.seed % 5) * 0.08, seed: b.seed + k }); } shrub(deep); continue; }
+    const boards = !desert && pick > 0.52, h = boards ? 1.55 : 1.75 + 0.3 * r();
+    if (boards) {
+      M.use(PLAIN, BOARDS, 0x7b654d, { shade: 0.95 }); M.box(cx, (foot + hi + h) / 2, back, half, (hi + h - foot) / 2, 0.025, "u");
+      M.use(PLAIN, BOARDS, 0x5d4c3b); for (let k = 0, m = Math.max(1, Math.round(gap / 2)); k <= m; k++) M.box(u0 + (dir * (gap - 0.1) * k) / m + dir * 0.05, (foot + hi + h + 0.1) / 2, back - 0.05, 0.055, (hi + h + 0.1 - foot) / 2, 0.055, "u");
+    } else {
+      const own = r() < 0.6; M.use(PLAIN, own && s.layer !== BOARDS ? s.layer : desert ? ADOBE : STONE, own && s.layer !== BOARDS ? s.tint : desert ? 0xc39a72 : 0xa09a8e, { shade: 0.92 }); M.box(cx, (foot + hi + h) / 2, back, half, (hi + h - foot) / 2, 0.12, "tu");
+      M.use(PLAIN, desert ? ADOBE : TILE, desert ? 0xb58a64 : 0x74665c); M.box(cx, hi + h + 0.04, back, half, 0.05, 0.19);
+    }
+    door(cx + dir * (r() - 0.5) * Math.max(0, gap - 1.8), 0.98, h - 0.1, boards ? 0x6b573f : s.trim);
+    if (r() < 0.6) shrub(deep);
+  }
+}
+
 const isLandmark = (b) => b.kind === "church" || b.kind === "hall" || b.kind === "hotel" || b.kind === "garage";
 
 /** Things that stick out of a house: seen only from near. */
-function buildDetails(M, b, s, biome, site) {
+function buildDetails(M, b, s, biome, site, folk = null) {
   M.at(b); M.front = M.roof = null;
   const landmark = isLandmark(b);
   if (!landmark) M.outOf(b); // landmarks keep everything at any distance
@@ -888,9 +1047,13 @@ function buildDetails(M, b, s, biome, site) {
   // ---- timber balconies across the front, with flower boxes
   if (s.balconies) {
     const from = biome === "alpine" && s.layer === BOARDS ? 0 : 0.18 * len, half = hx - 0.25 - from * 0.5;
+    // A balcony with people on it stays where it is at any distance
+    const party = folk && b.band === 0 && half > 1.6 && folk.length < 8 && (seed * 37) % 100 < 55 ? 0 : -1, sunk = M.front;
     for (let k = 0; k < Math.min(b.floors - 1, 3); k++) {
+      M.front = k === party ? null : sunk;
       if (k > 0 && r() < 0.25) continue;
       const y = G + k * F, out = 1.05;
+      if (k === party) folk.push({ base: [b.x + b.rz * (hz + out), b.y + y + 0.05, b.z - b.rx * (hz + out)], th: [b.rx, 0, b.rz], sh: [-b.rz, 0, b.rx], out: 1, L: 2 * half - 0.5, rows: 1 });
       M.use(PLAIN, BOARDS, s.timber, { seed });
       M.box(0, y - 0.02, -hz - out / 2, half, 0.07, out / 2, "b");
       M.box(0, y + 0.92, -hz - out, half, 0.05, 0.05, "");
@@ -907,6 +1070,7 @@ function buildDetails(M, b, s, biome, site) {
         }
       }
     }
+    M.front = sunk;
   }
   // ---- slabs of the loggias stand proud of the wall
   if (s.style === 7) {
@@ -1171,8 +1335,28 @@ function hall(M, b, s, biome) {
 
 // ------------------------------------------- Ground
 
+/** Where paved strips almost meet, single cells stay open and grass shows in the pavement: closes every hole of at most `most` cells. */
+export function closeHoles(pave, road, W, H, most = 12) {
+  const open = (k) => pave[k] > -0.02 && road[k] > -0.02, seen = new Uint8Array(W * H), cells = [];
+  let closed = 0;
+  for (let k = 0; k < W * H; k++) {
+    if (seen[k] || !open(k)) continue;
+    cells.length = 0; cells.push(k); seen[k] = 1;
+    let rim = false; // a hole at the edge of the plan is open land
+    for (let c = 0; c < cells.length; c++) {
+      const q = cells[c], i = q % W, j = (q - i) / W;
+      if (i === 0 || j === 0 || i === W - 1 || j === H - 1) { rim = true; continue; }
+      for (let v = -W; v <= W; v += W) for (let u = -1; u <= 1; u++) if (!seen[q + v + u] && open(q + v + u)) { seen[q + v + u] = 1; cells.push(q + v + u); }
+    }
+    if (rim || cells.length > most) continue;
+    for (const q of cells) pave[q] = -0.3;
+    closed++;
+  }
+  return closed;
+}
+
 /** Plan of the town in a texture: r = metres to a carriageway, g = to paving, b = lamp light, a = kind of paving. */
-function townMap(plan, track) {
+function townMap(plan, track, walls = []) {
   const n = track.n ?? track.center.length;
   let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
   const grow = (x, z, r) => { x0 = Math.min(x0, x - r); x1 = Math.max(x1, x + r); z0 = Math.min(z0, z - r); z1 = Math.max(z1, z + r); };
@@ -1222,6 +1406,29 @@ function townMap(plan, track) {
     const r = l.r ?? 11;
     stamp(l.x, l.z, r, (k, x, z) => { const d = Math.hypot(x - l.x, z - l.z) / r; if (d < 1) light[k] += (l.k ?? 1) * (1 - d * d) ** 2; });
   }
+  // The strip between the race road and the houses, as [metres from the edge of the road, metres to the nearest wall or rail]: hard everywhere
+  const strip = new Uint8Array(W * H * 2), beside = new Float32Array(W * H).fill(99), wall = new Float32Array(W * H).fill(99);
+  for (let i = 0; i < n; i++) {
+    const a = track.center[i], b = track.center[(i + 1) % n], ux = b[0] - a[0], uz = b[2] - a[2], l2 = ux * ux + uz * uz || 1, wa = track.width[i] / 2, wb = track.width[(i + 1) % n] / 2;
+    stamp((a[0] + b[0]) / 2, (a[2] + b[2]) / 2, Math.max(wa, wb) + Math.sqrt(l2) / 2 + 14, (k, x, z) => {
+      const t = clamp(((x - a[0]) * ux + (z - a[2]) * uz) / l2, 0, 1), d = Math.hypot(x - a[0] - ux * t, z - a[2] - uz * t) - wa - (wb - wa) * t;
+      if (d < beside[k]) beside[k] = d;
+    });
+  }
+  for (const [a, b] of walls) {
+    const ux = b[0] - a[0], uz = b[2] - a[2], l2 = ux * ux + uz * uz || 1;
+    stamp((a[0] + b[0]) / 2, (a[2] + b[2]) / 2, Math.sqrt(l2) / 2 + 5, (k, x, z) => {
+      const t = clamp(((x - a[0]) * ux + (z - a[2]) * uz) / l2, 0, 1), d = Math.hypot(x - a[0] - ux * t, z - a[2] - uz * t);
+      if (d < wall[k]) wall[k] = d;
+    });
+  }
+  for (let k = 0; k < W * H; k++) {
+    if (beside[k] < 99) pave[k] = Math.min(pave[k], Math.max(0.25 - beside[k], beside[k] - 9.6));
+    strip[k * 2] = clamp(beside[k] * 16 + 32, 0, 255); strip[k * 2 + 1] = clamp(wall[k] * 50, 0, 255);
+  }
+  closeHoles(pave, road, W, H);
+  const stripTex = new THREE.DataTexture(strip, W, H, THREE.RGFormat);
+  stripTex.minFilter = stripTex.magFilter = THREE.LinearFilter; stripTex.generateMipmaps = false; stripTex.needsUpdate = true;
   const data = new Uint8Array(W * H * 4);
   const bake = (k) => {
     data[k * 4] = clamp(128 - road[k] * 15.9, 0, 255); data[k * 4 + 1] = clamp(128 - pave[k] * 15.9, 0, 255);
@@ -1247,13 +1454,13 @@ function townMap(plan, track) {
     });
     tex.needsUpdate = true;
   };
-  return { tex, rect: new THREE.Vector4(x0, z0, 1 / (W * cell), 1 / (H * cell)), paveAt, lampSet };
+  return { tex, strip: stripTex, rect: new THREE.Vector4(x0, z0, 1 / (W * cell), 1 / (H * cell)), paveAt, lampSet };
 }
 
 function pavingMaterial(uniforms) {
   const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, roughness: 0.92, metalness: 0, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 });
   mat.name = "Town paving";
-  mat.customProgramCacheKey = () => "TownPaving_v1_" + atmoCacheKey(ATMO);
+  mat.customProgramCacheKey = () => "TownPaving_v3_" + atmoCacheKey(ATMO);
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
     shader.fragmentShader = shader.fragmentShader
@@ -1262,6 +1469,7 @@ precision highp sampler2DArray;
 uniform sampler2DArray uCityAlb;
 uniform sampler2DArray uCityNrm;
 uniform sampler2D uTownMap;
+uniform sampler2D uTownStrip;
 uniform vec4 uTownRect;`)
       .replace("#include <map_fragment>", `
 vec2 gp = vAtmoWorldPos.xz;
@@ -1273,9 +1481,14 @@ vec4 gSlab = texture( uCityAlb, vec3( gst, 10.0 ) ), gSett = texture( uCityAlb, 
 vec2 nSlab = texture( uCityNrm, vec3( gst, 10.0 ) ).xy, nSett = texture( uCityNrm, vec3( gst, 11.0 ) ).xy, nTar = texture( uCityNrm, vec3( gst * 0.8, 12.0 ) ).xy;
 float gFw = max( fwidth( gRoad ), 0.02 );
 if ( max( gPave, gRoad ) < 0.0 ) discard;
+// Beside the race road: cobbles up to the foot of the wall, driven on by nobody and never swept in the joints
+vec2 gRace = texture2D( uTownStrip, ( gp - uTownRect.xy ) * uTownRect.zw ).rg;
+float gOff = gRace.x * 15.94 - 2.0, gWall = gRace.y * 5.1, gStrip = ( 1.0 - smoothstep( 9.0, 9.7, gOff ) ) * step( 0.0, 9.9 - gOff );
+gRoad = mix( gRoad, min( gRoad, -1.0 ), smoothstep( 7.6, 7.0, gOff ) );
+float gCobble = max( town.a, gStrip * smoothstep( -0.4, 0.4, 6.4 - gOff + ( gBig.g - 0.5 ) * 3.0 ) );
 float gIsRoad = smoothstep( -gFw, gFw, gRoad );
 float gKerb = ( 1.0 - gIsRoad ) * ( 1.0 - smoothstep( 0.20, 0.20 + gFw, -gRoad ) );
-vec3 gCol = mix( gSlab.rgb * vec3( 0.47, 0.455, 0.43 ), gSett.rgb * vec3( 0.46, 0.43, 0.39 ), town.a );
+vec3 gCol = mix( gSlab.rgb * vec3( 0.47, 0.455, 0.43 ), gSett.rgb * vec3( 0.46, 0.43, 0.39 ), gCobble );
 gCol *= 0.70 + 0.42 * gBig.r;
 vec3 gTarC = gTar.rgb * vec3( 0.125, 0.127, 0.132 ) * ( 0.74 + 0.4 * gBig.g );
 float gGutter = 1.0 - smoothstep( 0.05, 0.42, gRoad );
@@ -1284,7 +1497,13 @@ gCol = mix( gCol, gTarC, gIsRoad );
 gCol = mix( gCol, vec3( 0.44, 0.43, 0.41 ) * ( 0.75 + 0.35 * gTar.r ), gKerb );
 float gEdge = 1.0 - smoothstep( 0.14, 0.14 + max( fwidth( gPave ), 0.02 ), max( gPave, gRoad ) );
 gCol = mix( gCol, vec3( 0.36, 0.35, 0.33 ), gEdge * 0.8 );
-vec2 gN = mix( mix( nSlab, nSett, town.a ), nTar, gIsRoad ) - 0.5;
+// Dust, rubber crumbs and leaf litter gather away from the wheels: a film near the road, a dark line at the foot of the wall
+vec4 gDrift = texture( uCityAlb, vec3( gp / 5.3 + 0.4, 0.0 ) );
+float gFilm = gStrip * smoothstep( 0.30, 0.95, gDrift.g * 0.55 + gBig.b * 0.45 ), gFoot = exp( - gWall * gWall / 0.10 ) + 0.45 * exp( - gWall / 0.55 );
+gCol = mix( gCol, vec3( 0.205, 0.190, 0.165 ), 0.42 * gFilm );
+gCol = mix( gCol, vec3( 0.075, 0.068, 0.058 ), clamp( gFoot * ( 0.45 + 0.7 * gDrift.r ), 0.0, 0.82 ) );
+gCol *= 1.0 - 0.26 * gStrip * smoothstep( 2.4, 1.1, gOff ) * gBig.r;
+vec2 gN = mix( mix( nSlab, nSett, gCobble ), nTar, gIsRoad ) - 0.5;
 diffuseColor.rgb = gCol * 0.64;`)
       .replace("#include <normal_fragment_maps>", `
 {
@@ -1293,13 +1512,20 @@ diffuseColor.rgb = gCol * 0.64;`)
   normal = normalize( mix( normal, ( viewMatrix * vec4( nW, 0.0 ) ).xyz, 0.8 ) );
 }`)
       .replace("#include <emissivemap_fragment>", "totalEmissiveRadiance = diffuseColor.rgb * vec3( 1.0, 0.72, 0.42 ) * town.b * uNightLampStrength * 1.8;");
-    applyWorldAtmosphere(shader, ATMO);
+    applyWorldAtmosphere(shader, { ...ATMO, wetDarken: 0.76 });
+    // Wet stone is dark: only the tops of the stones, and here and there a film of water, throw the sky back
+    shader.fragmentShader = shader.fragmentShader.replace("#include <lights_physical_fragment>", `#include <lights_physical_fragment>
+{
+  float gTop = smoothstep( 0.30, 0.72, mix( mix( gSlab.g, gSett.g, gCobble ), gTar.g, gIsRoad ) ), gPool = smoothstep( 0.60, 0.80, gBig.b * 0.6 + gDrift.r * 0.4 );
+  material.specularF90 = mix( 1.0, 0.10 + 0.22 * gTop + 0.45 * gPool, atmoWetMask );
+  material.roughness = mix( material.roughness, mix( 0.55, 0.22, gPool ), atmoWetMask );
+}`);
   };
   return mat;
 }
 
 /** The terrain's own triangles again wherever there is paving, so nothing can float or sink. */
-function buildPaving(track, map, mat) {
+function buildPaving(track, map, mat, desert) {
   const { verts, tris } = track, vcount = verts.length / 3;
   // the loose kerb strips of the physics mesh lie on the road, far from any paving
   const list = [], P = (k) => [verts[k * 3], verts[k * 3 + 2]];
@@ -1320,10 +1546,27 @@ function buildPaving(track, map, mat) {
   });
   const g = new THREE.BufferGeometry();
   g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(pos), 3));
-  g.setIndex(idx); g.computeVertexNormals(); g.computeBoundingSphere();
-  const m = new THREE.Mesh(g, mat);
-  m.name = "Town paving"; m.renderOrder = 2.2; m.receiveShadow = true; m.userData.skipShadowCast = true; m.userData.skipProbe = true;
-  return m;
+  g.setIndex(idx); g.computeVertexNormals(); g.computeBoundingBox();
+  // Cut into quarters of the town, so that what lies behind the driver is not drawn; all share one set of corners
+  const box = g.boundingBox, group = new THREE.Group(), quarters = [[], [], [], [], [], []];
+  const wide = box.max.x - box.min.x > box.max.z - box.min.z, [cu, cv] = !desert ? [2, 2] : wide ? [3, 2] : [2, 3]; // an adobe town has more houses, so its ground must cost less
+  for (let t = 0; t < idx.length; t += 3) {
+    const x = (pos[idx[t] * 3] + pos[idx[t + 1] * 3] + pos[idx[t + 2] * 3]) / 3, z = (pos[idx[t] * 3 + 2] + pos[idx[t + 1] * 3 + 2] + pos[idx[t + 2] * 3 + 2]) / 3;
+    const u = Math.min(cu - 1, Math.floor(((x - box.min.x) / (box.max.x - box.min.x)) * cu)), v = Math.min(cv - 1, Math.floor(((z - box.min.z) / (box.max.z - box.min.z)) * cv));
+    quarters[v * cu + u].push(idx[t], idx[t + 1], idx[t + 2]);
+  }
+  for (const own of quarters) {
+    if (!own.length) continue;
+    const q = new THREE.BufferGeometry(), span = new THREE.Box3();
+    q.setAttribute("position", g.attributes.position); q.setAttribute("normal", g.attributes.normal);
+    q.setIndex(own);
+    for (const k of own) span.expandByPoint(_v.set(pos[k * 3], pos[k * 3 + 1], pos[k * 3 + 2]));
+    q.boundingBox = span; q.boundingSphere = span.getBoundingSphere(new THREE.Sphere());
+    const m = new THREE.Mesh(q, mat);
+    m.name = "Town paving"; m.renderOrder = 2.2; m.receiveShadow = true; m.userData.skipShadowCast = true; m.userData.skipProbe = true;
+    group.add(m);
+  }
+  return group;
 }
 
 /** Paint on the ground: thin quads that follow the terrain. */
@@ -1635,30 +1878,33 @@ export function buildCity(plan, shared) {
     for (let k = 3; k < st.pts.length; k += 6) lights.push({ x: st.pts[k][0], z: st.pts[k][1], r: 12, k: 0.6 });
   }
   const town = { ...plan, fronts, lights };
-  const map = townMap(town, track);
+  const map = townMap(town, track, shared.walls);
 
   const [albedo, bump] = surfaceArrays();
   const uniforms = {
-    uCityAlb: { value: albedo }, uCityNrm: { value: bump }, uCitySigns: { value: signTexture(biome) },
-    uTownMap: { value: map.tex }, uTownRect: { value: map.rect }, uTownTime: wind,
+    uCityAlb: { value: albedo }, uCityNrm: { value: bump }, uCitySigns: { value: signTexture(biome) }, uTownFolk: windowPeople,
+    uTownMap: { value: map.tex }, uTownRect: { value: map.rect }, uTownStrip: { value: map.strip }, uTownSink: { value: new THREE.Vector2(SINK[0], SINK[1]) }, uTownTime: wind,
   };
   const houseMat = registerGlow(glowMaterials, cityMaterial(biome, uniforms), 1.0, 0.0);
   const paveMat = pavingMaterial(uniforms);
 
   // ---- Houses
   // All walls are a few ten thousand triangles: whole they cost less than the calls to draw them in pieces
-  const front = new Mason(), behind = new Mason(), details = new Map();
+  const front = new Mason(), behind = new Mason(), details = new Map(), balconies = [];
   const sides = plan.streets.filter((st) => st.kind === "side").map(({ pts: [a, b] }) => {
     const l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
     return { x: (a[0] + b[0]) / 2, z: (a[1] + b[1]) / 2, ux: (b[0] - a[0]) / l, uz: (b[1] - a[1]) / l, half: l / 2 + 3 };
   });
   const cellOf = (key) => { let m = details.get(key); if (!m) details.set(key, m = new Mason()); return m; };
+  const desert = biome === "moab", hedges = [], shrubs = [], closed = [];
+  const yard = { height, desert, done: closed, hedge: hedges, paveAt: map.paveAt, clear: roomBetween(plan.buildings), shrub: ([x, z]) => shrubs.push({ x, z, s: 0.42 + (shrubs.length % 5) * 0.06, seed: 7919 * (shrubs.length + 1) }) };
   for (const b of plan.buildings) {
     const s = styleOf(b, biome), site = siteOf(b, s, height, sides), near = b.band < 2;
     buildShell(near ? front : behind, b, s, site);
     // landmarks keep their towers at any distance
     if (isLandmark(b)) buildDetails(front, b, s, biome, site);
-    else buildDetails(cellOf(Math.floor(b.x / DETAIL_CELL) + "," + Math.floor(b.z / DETAIL_CELL)), b, s, biome, site);
+    else buildDetails(cellOf(Math.floor(b.x / DETAIL_CELL) + "," + Math.floor(b.z / DETAIL_CELL)), b, s, biome, site, balconies);
+    if (b.band < (desert ? 2 : 3)) closeGaps(cellOf(Math.floor(b.x / DETAIL_CELL) + "," + Math.floor(b.z / DETAIL_CELL)), b, s, yard);
   }
   // ---- Strings of pennants over the closed side streets
   for (const st of plan.streets) {
@@ -1680,13 +1926,13 @@ export function buildCity(plan, shared) {
     const whole = M.geometry(), { center, radius } = whole.boundingSphere.clone(), m = new THREE.Mesh(whole.translate(-center.x, -center.y, -center.z), houseMat), lod = new THREE.LOD();
     m.name = "Town details"; m.receiveShadow = true; m.userData.skipShadowCast = true; m.userData.skipProbe = true;
     lod.position.copy(center);
-    lod.addLevel(m, 0); lod.addLevel(new THREE.Object3D(), SINK[1] + radius); // by then even the nearest has drawn back
+    lod.addLevel(m, 0); lod.addLevel(new THREE.Object3D(), SINK[1] + radius); lod.userData.sunk = radius; // by then even the nearest has drawn back
     lod.updateMatrix();
     group.add(lod);
   }
 
   // ---- Ground
-  group.add(buildPaving(track, map, paveMat));
+  group.add(buildPaving(track, map, paveMat, desert));
   const paint = buildMarkings(town, layout, uniforms);
   if (paint) group.add(paint);
 
@@ -1732,7 +1978,7 @@ export function buildCity(plan, shared) {
   }
 
   // ---- Plants
-  const desert = biome === "moab", leaf = desert ? 0x9aa078 : biome === "eifel" ? 0x8aa060 : 0x82a062;
+  const leaf = desert ? 0x9aa078 : biome === "eifel" ? 0x8aa060 : 0x82a062;
   const tubBig = new Gardener().solid(new THREE.BoxGeometry(1.9, 0.8, 1.9), 0xa39d90, 0, 0.4, 0).solid(new THREE.BoxGeometry(1.7, 0.06, 1.7), 0x3b2f24, 0, 0.8, 0)
     .solid(new THREE.CylinderGeometry(0.07, 0.11, 2.4, 6), 0x5b4a3a, 0, 1.9, 0).crown(4.1, 1.5, 1.4, 46, 0.6, leaf, 11).done();
   const tubSmall = new Gardener().solid(new THREE.BoxGeometry(1.24, 0.62, 1.24), 0x8d877b, 0, 0.31, 0).solid(new THREE.BoxGeometry(1.1, 0.04, 1.1), 0x3b2f24, 0, 0.62, 0)
@@ -1752,6 +1998,16 @@ export function buildCity(plan, shared) {
   const trees = [], further = [];
   for (const k of byTag.get("town_tree") ?? []) { const p = plan.props[k]; trees.push({ x: p.x, z: p.z, s: 0.95 + (p.seed % 100) / 250, seed: p.seed }); }
   for (const g of plan.gardens) if (!g.near) further.push({ x: g.x, z: g.z, s: g.scale, seed: g.seed });
+  further.push(...shrubs);
+  if (hedges.length) {
+    // a metre of clipped hedge: a dark heart with leaves on every side of it
+    const G = new Gardener().solid(new THREE.BoxGeometry(1, 0.96, 0.44), 0x56683a, 0, 0.48, 0), uv = [[0.03, 0.55], [0.47, 0.55], [0.47, 0.97], [0.03, 0.97]], low = [0.8, 0.8, 1.3, 1.3];
+    for (const z of [-1, 1]) for (const x of [-0.25, 0.25]) G.quad([[x - 0.4, -0.06, 0.27 * z], [x + 0.4, -0.06, 0.27 * z], [x + 0.4, 1.02, 0.23 * z], [x - 0.4, 1.02, 0.23 * z]], [0, 0.72, 0.69 * z], uv, leaf, low);
+    for (const x of [-0.25, 0.25]) G.quad([[x - 0.4, 0.95, 0.31], [x + 0.4, 0.95, 0.31], [x + 0.4, 0.985, -0.31], [x - 0.4, 0.985, -0.31]], [0, 1, 0], uv, leaf);
+    const mesh = instances(G.done(), plantMat, hedges.length, "Town hedges", false);
+    hedges.forEach((q, i) => { mesh.setMatrixAt(i, M4.compose(V.set(q.x, height(q.x, q.z) - 0.06, q.z), Q.setFromAxisAngle(UP, q.yaw), SC.set(q.l, q.h, 1))); mesh.setColorAt(i, _c.set([0xffffff, 0xe6ecd0, 0xd2e0c4][q.seed % 3])); });
+    finish(mesh);
+  }
   // Woods begin where the town ends
   const woods = [];
   for (let i = 0; i < n; i += 2) {
@@ -1780,7 +2036,13 @@ export function buildCity(plan, shared) {
   plant(desert ? further.concat(woods.map((w) => ({ ...w, s: w.s * 0.6 }))) : further, simple, "Town trees further out", hues, false);
   if (!desert) plant(woods, new Gardener().fir(10.5, 2.5, 0x5d7a55).done(), "Woods beyond the town", [0xffffff, 0xd8e6d4, 0xe8ead0], false);
 
-  return { group, movables: new Map(), update() {} };
+  /** 'low' | 'medium' | 'high': how far away balconies, awnings and shutters still stand out of the walls. */
+  const setDetail = (level) => {
+    const k = level === "low" ? 0.5 : level === "medium" ? 0.75 : 1;
+    uniforms.uTownSink.value.set(SINK[0] * k, SINK[1] * k);
+    group.traverse((o) => { if (o.userData.sunk !== undefined) o.levels[1].distance = SINK[1] * k + o.userData.sunk; });
+  };
+  return { group, movables: new Map(), update() {}, setDetail, balconies };
 }
 
 /** Heavy things keep their drawing when the physics says they broke loose: it moves them, nothing replaces them. */

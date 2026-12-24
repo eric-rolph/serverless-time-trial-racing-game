@@ -2,6 +2,8 @@ import { fmtMs } from "./lap.js";
 import { TICK_RATE } from "./sim.js";
 import { cornerSplits } from "./replay.js";
 import { stationMetres } from "./corner-practice.js";
+import { adviceFor, plannedReference, turnTimes } from "./lap-advice.js";
+import { resultView } from "./result-view.js";
 
 const $ = id => document.getElementById(id);
 const clock = tick => fmtMs(Math.round(tick * 1000 / TICK_RATE));
@@ -72,18 +74,18 @@ export function computeCornerBreakdown(graph, reference, guide, unit = "km/h") {
     const pBrkBin = findBrakeOnsetBin(graph.brake, appLo, appHi);
     const rBrkBin = reference?.brake ? findBrakeOnsetBin(reference.brake, appLo, appHi) : -1;
     let brakeDeltaM = null;
-    let brakeLabel = reference?.brake ? "Flat" : "—";
+    let brakeLabel = reference?.brake ? "Flat out" : "";
     if (pBrkBin >= 0 && rBrkBin >= 0) {
       const pM = stationMetres(guide, pBrkBin / BINS);
       const rM = stationMetres(guide, rBrkBin / BINS);
       brakeDeltaM = Math.round(pM - rM);
-      if (brakeDeltaM === 0) brakeLabel = "Brk ±0m";
-      else if (brakeDeltaM < 0) brakeLabel = `Brk ${brakeDeltaM}m early`;
-      else brakeLabel = `Brk +${brakeDeltaM}m late`;
+      if (brakeDeltaM === 0) brakeLabel = "Same place";
+      else if (brakeDeltaM < 0) brakeLabel = `${-brakeDeltaM} m early`;
+      else brakeLabel = `${brakeDeltaM} m late`;
     } else if (pBrkBin >= 0 && reference?.brake) {
       brakeLabel = "Braked";
     } else if (rBrkBin >= 0) {
-      brakeLabel = "No brk";
+      brakeLabel = "Not braked";
     }
 
     segStart = segEnd;
@@ -104,151 +106,143 @@ export function computeCornerBreakdown(graph, reference, guide, unit = "km/h") {
   });
 }
 
-export function opportunities(graph, reference, guide, jump, options = null) {
-  const practice = typeof options === "function" ? options : (options?.practice ?? null);
-  const unit =
-    (typeof options === "object" && options?.unit) ||
-    (typeof document !== "undefined" && $("speedUnit")?.textContent === "mph" ? "mph" : "km/h");
-  const rows = computeCornerBreakdown(graph, reference, guide, unit);
-  if (!rows.length) return null;
+const signedSec = (d) => `${d > 0 ? "+" : d < 0 ? "\u2212" : ""}${Math.abs(d).toFixed(2)}`;
+const TURN_LAPS = 6;
+let history = { guide: null, laps: [] }; // time per turn of the laps driven since the page was opened
 
-  const topLosses = rows
-    .filter((r) => Number.isFinite(r.delta) && r.delta > 0.05)
-    .sort((a, b) => b.delta - a.delta);
-  const topLossSet = new Set(topLosses.slice(0, 3).map((r) => r.number));
+/**
+ * The details of a finished lap: one sentence of advice at the top of the page, a chart and a table by turn.
+ * options: { unit, practice(index) | null, wet, offTrack: [fractions], reference, track }
+ */
+export function opportunities(graph, reference, guide, jump, options = null) {
+  const o = typeof options === "function" ? { practice: options } : options ?? {};
+  const unit = o.unit === "mph" ? "mph" : "km/h";
+  if (!guide?.turns?.length || !graph?.tick) return null;
+  const ghost = reference?.tick ? reference : null;
+  const against = ghost ?? o.reference ?? (o.track ?? resultView.track ? plannedReference(o.track ?? resultView.track, guide, o.wet) : null);
+  const rows = computeCornerBreakdown(graph, ghost, guide, unit);
+  if (!rows.length) return null;
+  if (history.guide !== guide) history = { guide, laps: [] };
+  history.laps.push(turnTimes(graph, guide));
+  if (history.laps.length > TURN_LAPS) history.laps.shift();
+  if (against) {
+    const name = resultView.ghostName;
+    const advice = adviceFor({ lap: graph, reference: against, guide, offTrack: o.offTrack ?? null, history: history.laps, unit,
+      than: !ghost ? "the guide" : name && !/your/i.test(name) ? (/house lap$/.test(name) ? `the ${name}` : name) : "before" });
+    resultView.advice(advice, { watch: (index) => jump(rows[index].tick, index), practise: o.practice ?? null });
+  }
 
   const group = document.createElement("div");
   group.className = "opportunities";
-  group.style.cssText =
-    "grid-column:1 / -1;display:flex;flex-direction:column;align-items:stretch;gap:6px;margin-top:10px";
+  const old = $("result")?.querySelector(".analysis"); // the older, unscaled chart
+  const chart = lapChart(graph, ghost, o.label ?? resultView.ghostName ?? "Your best before", guide, unit);
+  if (old) old.replaceWith(chart); else group.append(chart);
 
-  const header = document.createElement("div");
-  header.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap";
-  const title = document.createElement("span");
-  title.textContent = "Corner-by-corner breakdown";
-  title.style.cssText = "margin-right:auto;font:700 13px 'Titillium Web',sans-serif;letter-spacing:.03em;color:#e4ecf7";
-  header.append(title);
-  if (topLosses.length) {
-    const worst = topLosses[0];
-    const badge = document.createElement("span");
-    badge.textContent = `Biggest loss: T${worst.number} +${worst.delta.toFixed(2)} s`;
-    badge.style.cssText =
-      "margin:0;font:600 11.5px var(--mono,monospace);color:#ff947d;background:rgba(255,89,79,.14);padding:2px 7px;border-radius:3px";
-    header.append(badge);
-  }
-  group.append(header);
-
-  const wrap = document.createElement("div");
-  wrap.style.cssText =
-    "max-height:210px;overflow-y:auto;border:1px solid rgba(255,255,255,.10);border-radius:4px;background:rgba(7,11,21,.55)";
+  const lost = new Set(rows.filter((r) => r.delta > 0.05).sort((a, b) => b.delta - a.delta).slice(0, 3).map((r) => r.index));
   const table = document.createElement("table");
-  table.className = "cornerBreakdown";
-  table.style.cssText = "width:100%;border-collapse:collapse;font:600 11.5px/1.35 var(--mono,monospace)";
-
-  const hasRef = Boolean(reference?.tick);
-  const thead = document.createElement("thead");
-  const headRow = document.createElement("tr");
-  for (const [label, align] of [
-    ["Turn", "left"],
-    [hasRef ? "ΔTime" : "Time", "right"],
-    ["Apex", "right"],
-    ["Braking", "left"],
-    ["", "right"],
-  ]) {
-    const th = document.createElement("th");
-    th.textContent = label;
-    th.style.cssText =
-      `text-align:${align};padding:5px 7px;font:700 9.5px/1 var(--mono,monospace);letter-spacing:.06em;` +
-      "text-transform:uppercase;color:#8c9db4;border-bottom:1px solid rgba(255,255,255,.12)";
-    headRow.append(th);
-  }
-  thead.append(headRow);
-  table.append(thead);
-
-  const tbody = document.createElement("tbody");
+  table.className = "turnTable";
+  const head = table.createTHead().insertRow();
+  for (const text of ["Turn", ghost ? "Difference" : "Time", `Slowest, ${unit}`, "Braked", ""]) { const th = document.createElement("th"); th.textContent = text; head.append(th); }
+  const body = table.createTBody();
   for (const row of rows) {
-    const tr = document.createElement("tr");
-    const isLoss = topLossSet.has(row.number);
-    tr.style.cssText =
-      "border-bottom:1px solid rgba(255,255,255,.06);" +
-      (isLoss ? "background:rgba(255,89,79,.08);" : "");
-
-    // Turn number & direction arrow
-    const tdTurn = document.createElement("td");
-    tdTurn.textContent = `T${row.number} ${row.direction === "Right" ? "↱" : "↰"}`;
-    tdTurn.style.cssText = "padding:4px 7px;color:#e6eef9;white-space:nowrap";
-
-    // Δtime (green gained / red lost)
-    const tdDelta = document.createElement("td");
-    const d = row.delta;
-    if (Number.isFinite(d)) {
-      tdDelta.textContent = `${d > 0 ? "+" : ""}${d.toFixed(2)} s`;
-      const dColor = d < -0.005 ? "#37d67a" : d > 0.005 ? "#ff6e54" : "#9aa8bd";
-      tdDelta.style.cssText = `padding:4px 7px;text-align:right;white-space:nowrap;color:${dColor}`;
-    } else {
-      tdDelta.textContent = Number.isFinite(row.time) ? `${row.time.toFixed(2)} s` : "—";
-      tdDelta.style.cssText = "padding:4px 7px;text-align:right;white-space:nowrap;color:#9aa8bd";
-    }
-
-    // Apex min speed & Δkm/h
-    const tdApex = document.createElement("td");
-    tdApex.style.cssText = "padding:4px 7px;text-align:right;white-space:nowrap;color:#cbd6e7";
-    if (row.apexSpeedDelta !== null) {
-      const sign = row.apexSpeedDelta > 0 ? "+" : "";
-      const sColor = row.apexSpeedDelta > 0 ? "#37d67a" : row.apexSpeedDelta < 0 ? "#ff8c73" : "#8c9db4";
-      tdApex.textContent = `${row.apexSpeed} ${unit} `;
-      const dSpan = document.createElement("span");
-      dSpan.textContent = `(${sign}${row.apexSpeedDelta})`;
-      dSpan.style.cssText = `margin:0;color:${sColor}`;
-      tdApex.append(dSpan);
-    } else {
-      tdApex.textContent = `${row.apexSpeed} ${unit}`;
-    }
-
-    // Braking point Δm (early / late)
-    const tdBrk = document.createElement("td");
-    tdBrk.textContent = row.brakeLabel;
-    const bColor =
-      row.brakeDeltaM === null
-        ? "#7f91a8"
-        : row.brakeDeltaM < -2
-          ? "#ffbe87"
-          : row.brakeDeltaM > 2
-            ? "#7be5d9"
-            : "#b4c3d6";
-    tdBrk.style.cssText = `padding:4px 7px;white-space:nowrap;color:${bColor}`;
-
-    // 1-click Watch T# and optional Practice T# buttons
-    const tdAct = document.createElement("td");
-    tdAct.style.cssText = "padding:3px 6px;text-align:right;white-space:nowrap";
-    const watchBtn = document.createElement("button");
-    watchBtn.type = "button";
-    watchBtn.textContent = `Watch T${row.number}`;
-    watchBtn.title = `Watch the approach to turn ${row.number}`;
-    watchBtn.style.cssText = "padding:3px 7px;font:600 11px var(--mono,monospace);margin-left:4px";
-    watchBtn.onclick = () => jump(row.tick, row.index);
-    tdAct.append(watchBtn);
-
-    if (typeof practice === "function") {
-      const pracBtn = document.createElement("button");
-      pracBtn.type = "button";
-      pracBtn.textContent = `Practice T${row.number}`;
-      pracBtn.title = `Practice corner ${row.number}`;
-      pracBtn.style.cssText =
-        "padding:3px 7px;font:600 11px var(--mono,monospace);margin-left:4px;color:#59e1d6";
-      pracBtn.onclick = () => practice(row.index);
-      tdAct.append(pracBtn);
-    }
-
-    tr.append(tdTurn, tdDelta, tdApex, tdBrk, tdAct);
-    tbody.append(tr);
+    const tr = body.insertRow(), d = row.delta, known = Number.isFinite(d);
+    tr.classList.toggle("loss", lost.has(row.index));
+    const put = (text, cls = "") => { const td = tr.insertCell(); td.textContent = text; td.className = cls; return td; };
+    put(`T${row.number} ${row.direction === "Right" ? "\u21b1" : "\u21b0"}`);
+    put(known ? `${signedSec(d)} s` : Number.isFinite(row.time) ? `${row.time.toFixed(2)} s` : "", known ? d < -0.005 ? "gain" : d > 0.005 ? "lost" : "" : "");
+    const diff = row.apexSpeedDelta;
+    put(`${row.apexSpeed}${diff ? ` (${diff > 0 ? "+" : "\u2212"}${Math.abs(diff)})` : ""}`, diff > 0 ? "gain" : diff < 0 ? "lost" : "");
+    put(row.brakeLabel);
+    const acts = tr.insertCell();
+    const add = (text, name, go) => { const b = document.createElement("button"); b.type = "button"; b.textContent = text; b.setAttribute("aria-label", `${name} turn ${row.number}`); b.onclick = go; acts.append(b); };
+    add("Watch", "Watch", () => jump(row.tick, row.index));
+    if (typeof o.practice === "function") add("Practise", "Practise", () => o.practice(row.index));
   }
-
-  table.append(tbody);
-  wrap.append(table);
-  group.append(wrap);
+  group.append(table);
   $("result")?.append(group);
   return group;
+}
+
+/** Speed, time gained or lost, and pedals over the lap, drawn at the size it is shown. */
+export function lapChart(lap, ref, label, guide, unit = "km/h") {
+  const box = document.createElement("div"), canvas = document.createElement("canvas"), out = document.createElement("output"), legend = document.createElement("div");
+  box.className = "lapChart";
+  legend.className = "legend";
+  for (const [text, color] of [["This lap", "#59e1d6"], ...(ref ? [[label, "#d1d9e8"]] : []), ["Brake", "#ff594f"], ["Gas", "#37d67a"]]) {
+    const item = document.createElement("em"), dot = document.createElement("i");
+    item.style.cssText = "font-style:normal;display:inline-flex;align-items:center;gap:6px";
+    dot.style.cssText = `width:14px;height:3px;background:${color}`;
+    item.append(dot, text);
+    legend.append(item);
+  }
+  canvas.setAttribute("role", "img");
+  canvas.setAttribute("aria-label", "Speed and pedals over the lap");
+  box.append(legend, canvas, out);
+  const bins = lap.speed.length - 1, n = guide.distance.length - 1, ratio = unit === "mph" ? 2.236936 : 3.6;
+  let top = 1, far = 0.2;
+  for (let i = 0; i <= bins; i++) {
+    top = Math.max(top, lap.speed[i], ref ? ref.speed[i] : 0);
+    if (ref) far = Math.max(far, Math.abs(lap.tick[i] - ref.tick[i]) / TICK_RATE);
+  }
+  let at = -1, drawn = "";
+  const draw = () => {
+    const w = canvas.clientWidth, h = canvas.clientHeight, dpr = Math.min(3, (devicePixelRatio || 1) * (canvas.getBoundingClientRect().width / w || 1));
+    if (!w || !h) return;
+    const key = `${w} ${h} ${dpr} ${at}`;
+    if (key === drawn) return;
+    drawn = key;
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); }
+    const c = canvas.getContext("2d");
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    c.fillStyle = "#080e1a"; c.fillRect(0, 0, w, h);
+    const x = (i) => w * i / bins, speedLow = h * (ref ? 0.52 : 0.66), speedTop = 8, gapTop = h * 0.55, gapLow = h * 0.74, mid = (gapTop + gapLow) / 2, pedalTop = h * (ref ? 0.77 : 0.71), low = h - 19;
+    const path = (value) => { c.beginPath(); for (let i = 1; i <= bins; i++) { const y = value(i); if (i === 1) c.moveTo(x(i), y); else c.lineTo(x(i), y); } };
+    const line = (value, color, width) => { path(value); c.strokeStyle = color; c.lineWidth = width; c.stroke(); };
+    const area = (value, base, color) => { path(value); c.lineTo(w, base); c.lineTo(x(1), base); c.closePath(); c.fillStyle = color; c.fill(); };
+    c.font = '600 12px "Titillium Web", sans-serif'; c.textBaseline = "alphabetic"; c.textAlign = "center";
+    let last = -99;
+    guide.turns.forEach((t, i) => {
+      const px = w * t.peakIdx / n;
+      c.fillStyle = "#ffffff14"; c.fillRect(Math.round(px), speedTop, 1, low - speedTop);
+      if (px - last < 21) return;
+      last = px;
+      c.fillStyle = "#a9b8cb"; c.fillText(`${i + 1}`, Math.max(8, Math.min(w - 8, px)), h - 5);
+    });
+    const speedY = (v) => speedLow - (speedLow - speedTop) * v / top;
+    const step = top * ratio > 240 ? 100 : 50;
+    for (let v = step; v < top * ratio; v += step) { c.fillStyle = "#ffffff12"; c.fillRect(0, Math.round(speedY(v / ratio)), w, 1); }
+    if (ref) line((i) => speedY(ref.speed[i]), "#d1d9e8b0", 1.4);
+    line((i) => speedY(lap.speed[i]), "#59e1d6", 2);
+    c.textAlign = "left"; c.fillStyle = "#c9d5e5";
+    for (let v = step; v < top * ratio; v += step) c.fillText(v + (v === step ? ` ${unit}` : ""), 4, speedY(v / ratio) - 3);
+    if (ref) {
+      const y = (i) => mid + (gapLow - mid) * Math.max(-1, Math.min(1, (lap.tick[i] - ref.tick[i]) / TICK_RATE / far));
+      for (const [from, to, fill, color] of [[gapTop, mid, "#37d67a40", "#37d67a"], [mid, gapLow, "#ff594f40", "#ff7a6b"]]) {
+        c.save(); c.beginPath(); c.rect(0, from, w, to - from); c.clip(); area(y, mid, fill); line(y, color, 1.6); c.restore();
+      }
+      c.fillStyle = "#ffffff40"; c.fillRect(0, Math.round(mid), w, 1);
+      c.fillStyle = "#c9d5e5"; c.fillText("faster", 4, gapTop + 11); c.fillText("slower", 4, gapLow - 1);
+    }
+    const pedal = (a) => (i) => low - (low - pedalTop) * a[i];
+    area(pedal(lap.throttle ?? lap.brake), low, "#37d67a38");
+    area(pedal(lap.brake), low, "#ff594f8c");
+    if (at > 0) { c.fillStyle = "#fff"; c.fillRect(Math.round(x(at)), 0, 1, low); }
+  };
+  const say = () => {
+    if (at < 1) { out.textContent = "Point at the chart to read a place."; return; }
+    const m = Math.round(stationMetres(guide, at / bins) / 10) * 10, v = (g) => Math.round(g.speed[at] * ratio);
+    out.textContent = `${m} m \u00b7 ${v(lap)}${ref ? ` / ${v(ref)}` : ""} ${unit}${ref ? ` \u00b7 ${signedSec((lap.tick[at] - ref.tick[at]) / TICK_RATE)} s` : ""}`;
+  };
+  canvas.onpointermove = canvas.onpointerdown = (e) => {
+    const r = canvas.getBoundingClientRect();
+    at = Math.max(1, Math.min(bins, Math.round(bins * (e.clientX - r.left) / r.width)));
+    draw(); say();
+  };
+  canvas.onpointerleave = () => { at = -1; draw(); say(); };
+  say();
+  new ResizeObserver(draw).observe(canvas);
+  document.fonts?.ready.then(() => { drawn = ""; draw(); });
+  return box;
 }
 
 export function reviewControls(track, guide, { seek, toggle: onToggle, camera, telemetry: onTelemetry, race, close }) {
@@ -284,7 +278,7 @@ export function reviewControls(track, guide, { seek, toggle: onToggle, camera, t
     const button = $("practiceTurn");
     if (Number(button.dataset.turn) !== turn) {
       button.dataset.turn = turn;
-      button.textContent = "Drive T" + (turn+1);
+      button.textContent = "Practise T" + (turn+1);
     }
     const label = current.playing ? "Pause replay" : "Play replay";
     if ($("playRecording").getAttribute("aria-label") !== label || !$("playGlyph").hasAttribute("d")) {
@@ -376,6 +370,24 @@ export function orbitDrag(layer, orbit, allowed, tap) {
   layer.addEventListener("lostpointercapture", () => { drag=null; layer.classList.remove("rotating"); });
 }
 
+/** Circuit on the left, lap time on the right. */
+function photoCaption() {
+  const name = [...$("trackName").children].map((n) => n.textContent).join(" ");
+  return { name, time: $("duration").textContent.replace(/^\/\s*/, "") };
+}
+function withCaption(source, { name, time }) {
+  const copy = document.createElement("canvas"), W = copy.width = source.width, H = copy.height = source.height, c = copy.getContext("2d");
+  const size = Math.max(16, Math.round(Math.min(H * 0.04, W * 0.035))), pad = Math.round(size * 1.1), y = H - pad;
+  c.drawImage(source, 0, 0);
+  const shade = c.createLinearGradient(0, H - size * 4, 0, H);
+  shade.addColorStop(0, "rgba(6,10,18,0)"); shade.addColorStop(1, "rgba(6,10,18,.78)");
+  c.fillStyle = shade; c.fillRect(0, H - size * 4, W, size * 4);
+  c.fillStyle = "#fff"; c.textBaseline = "alphabetic";
+  c.font = `700 ${size}px "Titillium Web", sans-serif`; c.fillText(name, pad, y, W * 0.6);
+  c.font = `700 ${size}px "JetBrains Mono", monospace`; c.textAlign = "right"; c.fillText(time, W - pad, y);
+  return copy;
+}
+
 export function photoControls(canvas, resume) {
   const studio = $("studio"), lens = $("focal"), target = $("focusPoint");
   const blur = $("blur"), ev = $("exposure"), save = $("savePhoto");
@@ -442,15 +454,17 @@ export function photoControls(canvas, resume) {
     finishFrame() {
       if (!capture) return;
       capture = false;
-      canvas.toBlob(blob => {
+      const done = blob => {
         save.disabled = false;
-        if (!blob) { save.textContent = "Retry PNG"; return; }
+        if (!blob) { save.textContent = "Try again"; return; }
         const a = document.createElement("a");
-        a.download = "APEX-AR01-" + Date.now() + ".png";
+        a.download = "apex-photo-" + Date.now() + ".png";
         a.href = URL.createObjectURL(blob);
         a.click();
         setTimeout(()=>URL.revokeObjectURL(a.href),30000);
-      }, "image/png");
+      };
+      const words = $("photoCaption")?.checked ? photoCaption() : null;
+      (words ? withCaption(canvas, words) : canvas).toBlob(done, "image/png");
     }
   };
 }

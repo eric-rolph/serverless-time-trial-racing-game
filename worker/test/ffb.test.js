@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { FanatecFFB } from "../public/js/ffb.js";
+import { FanatecFFB, rackWeight } from "../public/js/ffb.js";
+import { signal } from "../public/js/haptics.js";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -252,6 +253,44 @@ describe("WebHID force output", async () => {
     expect(last()[0]).toBe(0x13);
     expect([ffb.command, ffb.saturated]).toEqual([0, false]);
     expect(device.close).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the light car's rack inside the range of the wheel and heavier with speed", () => {
+    // Typical rack torque in a corner at 50, 100, 150 and 200 km/h, and the most ever seen
+    const wheel = [8.8, 9.9, 12, 16, 25.5].map(rackWeight);
+    for (let i = 1; i < wheel.length; ++i) expect(wheel[i]).toBeGreaterThan(wheel[i - 1] + 0.8);
+    expect(wheel[0]).toBeGreaterThan(9.5);
+    expect(wheel.at(-1)).toBeLessThan(19);
+    // The limiter starts at 85% of full output, gain 0.8 and 18 Nm
+    expect(wheel.at(-1) / 18 * 0.8).toBeLessThan(0.85);
+    expect(rackWeight(-12)).toBe(-rackWeight(12));
+    expect(rackWeight(0)).toBe(0);
+  });
+
+  it("plays short signals that swing around zero and end by themselves", async () => {
+    const { ffb, advance, signed } = rig();
+    const hints = { speedMps: 60, steer: 0, rawSteer: 0 };
+    let sum = 0, most = 0, ticks = 0;
+    const run = async (n) => {
+      for (let i = 0; i < n; ++i) {
+        ffb.sample(0, 1 / 400, hints);
+        if (i % 4 === 3) { await advance(10); ffb.flush(); if (ffb.lastValue !== null) { sum += signed(); most = Math.max(most, Math.abs(signed())); ++ticks; } }
+      }
+    };
+    await run(40);
+    expect(most).toBe(0);
+    signal("limit", 1e9);
+    await run(160);
+    expect(most).toBeGreaterThan(400);
+    expect(Math.abs(sum / ticks)).toBeLessThan(most * 0.1);
+    most = 0;
+    await run(40);
+    expect(most).toBe(0);
+    // A pause takes a signal with it
+    ffb.signal("limit");
+    ffb.neutral();
+    await run(80);
+    expect(most).toBe(0);
   });
 
   it("integrates 400 Hz tactile gyro, steering-velocity damping, progressive soft-lock, minForce & slew cap", async () => {

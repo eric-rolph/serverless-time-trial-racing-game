@@ -13,8 +13,20 @@ export const STEPS = [
   ["light", 370, 80], ["shaders", 10000, 900], ["draw", 1800, 1150], ["hud", 700, 230], ["grid", 100, 60],
 ];
 const DOWNLOADS = new Set(["code", "data", "assets"]);
-// Uncompressed size of what these steps wait for; load-meter.test.js keeps the numbers right
-export const BYTES = { code: 7_190_000, assets: 3_750_000 };
+const named = (folder, type, names) => names.split(" ").map((n) => `${folder}/${n}.${type}`);
+/** Everything the step "assets" waits for. load-meter.test.js compares it with what the modules ask for. */
+export const FILES = [
+  ...named("models", "glb", "ar01_body f1_helmet f1_wheel"),
+  ...named("textures", "webp", "tree_leaf tree_leaf_n tree_bark tree_far_dry_s tree_far_dry_n_s ground_strip ground_props"),
+  ...named("textures", "webp", "rail rail_n zinc edge marks kerb kerb_n tram concrete concrete_n wall wall_n"),
+];
+/** One of these landscapes besides, or one of its size from the same country. The dry one does without the green woods. */
+export const landFiles = (site) => [`textures/land/${site}_land.bin`, `textures/land/${site}_color.webp`, `textures/land/${site}_shape.webp`,
+  ...(site === "moab" ? named("textures/land", "webp", "moab_wall rocks_color rocks_relief rocks_face rocks_scree").concat("textures/land/rocks_land.bin", "textures/land/sand.webp")
+    : named("textures", "webp", "tree_far_wood_s tree_far_wood_n_s ground_turf land/trees land/canopy")), ...(site === "alpine" ? ["textures/land/alpine_wall.webp"] : [])];
+// Size of the plain files. build.mjs packs them and writes the sizes it got into the page.
+export const BYTES = globalThis.apexBytes ?? { code: 9_300_000, assets: 7_400_000 };
+const NO_NEWS = 20_000; // so long without a file while the code arrives, and the page says that it is waiting
 const KEY = "sttr-load-times";
 // One visit on a busy computer should not set the pace for the next
 const mean = (now, last) => Object.fromEntries(Object.entries(now).map(([k, v]) => [k, last?.[k] > 0 ? Math.round((v + last[k]) / 2) : v]));
@@ -92,6 +104,43 @@ class LoadMeter {
     this.seen = { code: 0, assets: 0, wire: 0 };
     this.watcher = new PerformanceObserver((list) => this._arrived(list.getEntries()));
     this.watcher.observe({ type: "resource", buffered: true });
+    this._wait();
+    this._move();
+  }
+  /** Nothing tells a page that a script hangs. */
+  _wait() {
+    clearTimeout(this.waiting);
+    if (STEPS[this.estimate.step]?.[0] === "code") this.waiting = setTimeout(() => {
+      this._say("Your connection is slow. Still waiting for the game.", "info");
+      this._offer();
+    }, NO_NEWS);
+  }
+  _say(words, cls) {
+    const text = document.querySelector("#statusText");
+    text.textContent = words;
+    text.className = cls;
+    document.querySelector("#status").hidden = false;
+  }
+  /** The button under the bar. Without `then` it loads the page again; what has arrived is not fetched twice. */
+  _offer(words = "Try again", then = null) {
+    const button = document.querySelector("#tryAgain");
+    if (!button) return;
+    button.textContent = words;
+    button.onclick = () => { button.hidden = true; then ? then() : location.reload(); };
+    button.hidden = false;
+  }
+  /** Says what is missing and resolves when the player wants another try. */
+  async ask(text, words) {
+    this._say(text, "bad");
+    this.stop();
+    if (!this.over) await new Promise((resolve) => this._offer(words, resolve));
+    this._goOn();
+  }
+  _goOn() {
+    this.halted = false;
+    this.bar?.parentElement.classList.remove("stopped");
+    const button = document.querySelector("#tryAgain");
+    if (button) button.hidden = true;
     this._move();
   }
   _arrived(entries) {
@@ -100,6 +149,7 @@ class LoadMeter {
       if (kind) this.seen[kind] += e.decodedBodySize;
       this.seen.wire += e.transferSize > 0 ? e.encodedBodySize : 0;
     }
+    this._wait();
     const id = STEPS[this.estimate.step]?.[0];
     if (id === "code" || id === "assets") this.progress(this.seen[id] / BYTES[id]);
   }
@@ -108,10 +158,7 @@ class LoadMeter {
     if (this.halted) return; // the game has said what is wrong
     const missing = e.target?.tagName === "SCRIPT";
     if (!missing && !(e instanceof ErrorEvent && e.filename.startsWith(location.origin) && !e.message.startsWith("ResizeObserver"))) return;
-    const text = document.querySelector("#statusText");
-    text.textContent = missing ? "Part of the game did not arrive. Reload to try again" : `failed to load: ${e.error?.message ?? e.message} \u2014 reload to retry`;
-    text.className = "bad";
-    document.querySelector("#status").hidden = false;
+    this._say(missing ? "Part of the game did not arrive. Reload to try again." : `The game could not start: ${e.error?.message ?? e.message}. Reload to try again.`, "bad");
     this.stop();
   }
   _move() {
@@ -125,10 +172,7 @@ class LoadMeter {
   /** Begin a step. Resolves when the page has drawn it, so that the work that follows may block. */
   start(id) {
     if (this.over) return Promise.resolve();
-    if (this.halted) { // what went wrong did not stop the game
-      this.halted = false;
-      this.bar.parentElement.classList.remove("stopped");
-    }
+    if (this.halted) this._goOn(); // what went wrong did not stop the game
     const now = performance.now(), e = this.estimate;
     if (id === "data") {
       // The size of the code tells versions apart: a new one builds its shaders again
@@ -141,6 +185,7 @@ class LoadMeter {
       if (!same && rate > 0 && this.seen.wire > 200_000) e.expected.assets = Math.max(20, BYTES.assets / rate - e.expected.track);
     }
     e.start(id, now);
+    clearTimeout(this.waiting);
     performance.mark(`load:${id}`);
     if (id === "assets") this.progress(this.seen.assets / BYTES.assets); else this._move();
     this.hidden ||= document.hidden;
@@ -174,8 +219,10 @@ class LoadMeter {
     this.run?.cancel();
     this.bar.style.transform = `scaleX(${c.from.toFixed(4)})`;
     this.bar.parentElement.classList.add("stopped");
+    this._offer();
   }
   _letGo() {
+    clearTimeout(this.waiting);
     this.watcher.disconnect();
     removeEventListener("error", this.onError, true);
   }

@@ -5,31 +5,38 @@ How to get more out of Apex once you can get round a lap. For the main controls 
 | I want to | Go to |
 | --- | --- |
 | Look up a key | [All keys](#all-keys) |
-| Race other cars | [AI Race](#ai-race) |
+| Choose how much the game helps | [Easy, Normal and Pro](#easy-normal-and-pro) |
+| Know when a lap counts | [Medals and rules](#medals-and-rules) |
+| Race other cars | [Race](#race) |
 | Drive better with a keyboard | [Drive with the keyboard](#drive-with-the-keyboard) |
+| Drive on a phone | [Drive with a phone or tablet](#drive-with-a-phone-or-tablet) |
 | Learn a circuit turn by turn | [Learn a turn](#learn-a-turn) |
 | See where I lost time | [Review a lap](#review-a-lap) |
 | Set up a wheel, pedals or force feedback | [Calibrate a wheel and pedals](#calibrate-a-wheel-and-pedals) |
-| Fix a low frame rate | [Frame pacing](#frame-pacing) |
+| Fix a low frame rate | [Picture and speed](#picture-and-speed) |
 | Change the sound | [Tune the sound](#tune-the-sound) |
 | Take a picture | [Photograph a lap](#photograph-a-lap) |
 
-Rain, corner practice, the guide lap and the choice of circuits are only in [local practice](../README.md#drive-the-browser-build-locally).
-
 ## All keys
+
+These are the keys the game starts with. Under **Setup → Controls** every driving action can have two keys and two buttons. The game shows the new names everywhere.
 
 ### On the track
 
-| Action | Key |
-| --- | --- |
-| Throttle, brake | `W` `S` or `↑` `↓` |
-| Steer | `A` `D` or `←` `→` |
-| Fine steering, half pedals | Hold `Shift` |
-| Shift down, up | `Q` `E` |
-| Automatic or manual gears | `G` |
-| Handbrake | `Space` |
-| Restart | `R` |
-| Session menu | `Esc` |
+| Action | Key | Gamepad |
+| --- | --- | --- |
+| Throttle, brake | `W` `S` or `↑` `↓` | `RT` `LT` |
+| Steer | `A` `D` or `←` `→` | Left stick |
+| Fine steering, half pedals | Hold `Shift` | |
+| Shift down, up | `Q` `E` | `LB` `RB`, or `X` `B` |
+| Open the rear wing | `F` | Press the right stick |
+| Battery boost | `X` | `A` |
+| Automatic or manual gears | `G` | |
+| Handbrake | `Space` | Press the left stick |
+| Restart | `R` | View button |
+| Session menu | `Esc` | Menu button |
+
+Buttons have the names of an Xbox gamepad. The game shows those of a PlayStation gamepad when you use one.
 
 ### View and screen
 
@@ -38,29 +45,27 @@ Rain, corner practice, the guide lap and the choice of circuits are only in [loc
 | Next camera | `C` |
 | Pick a camera: chase, cockpit, helmet, T-Cam, bumper, trackside, rear wing | `1` to `7` |
 | Look left, right, back | `[` `]` `B` |
-| Virtual mirror | `V` |
-| Reference line | `Shift+V` |
-| Halo: hidden, ghosted, solid | `H` |
-| HUD layout: full, cockpit, broadcast | `U` |
-| Telemetry | `T` |
-| Performance display | `F` |
-| Lighting: auto, golden hour, midday, hazy, overcast, night | `L` |
-| Steering wheel display page | `N` |
-| Visor tear-off, in the cockpit | `O` |
+| Mirror at the top | `V` |
+| Racing line | `Shift+V` |
+| Halo: hidden, see-through, solid | `H` |
+| Display: full, cockpit wheel only, television | `U` |
+| Pedal and tire traces | `T` |
+| Light: local time, golden hour, midday, hazy, overcast, night | `L` |
+| Page on the wheel display | `N` |
+| Clear the visor, in the cockpit | `O` |
 | Seat position | `Alt` with arrows or `[` `]` |
-| Driver setup | `I` |
-| Mute | `M` |
-| Export lap CSV | `X` |
+| Setup | `I` |
+| Sound on or off | `M` |
+| Keys and rules | `F1` |
 
-### AI Race and pits
+### Race and pits
 
 | Action | Key |
 | --- | --- |
-| Pit menu, on circuits with a pit lane | `P` |
+| Pit strategy, on circuits with a pit lane | `P` |
 | Call a pit stop | `Shift+P` |
-| Pit speed limiter | `K` |
-| ERS mode: balanced, overtake, harvest | `X` |
-| Gaps to nearby cars | `F2` |
+| Pit limiter | `K` |
+| Whole field or the cars near you | `F2` |
 | Ask the race engineer | `F3` |
 | Next car, with the trackside camera | `Tab` |
 
@@ -74,44 +79,88 @@ Rain, corner practice, the guide lap and the choice of circuits are only in [loc
 | Hide or show the controls | `H` |
 | Show the ghost | `G` |
 | Photo mode | `P` |
+| Save the lap as CSV | `X` |
 | Leave | `Esc` |
 
-## AI Race
+## Easy, Normal and Pro
 
-Choose **AI Race** on the grid, set it up and press **Start Race**.
+**Setup → Driving** has three steps. Each kind of controller keeps its own.
+
+| Step | Traction control and ABS | Stability help | Gears | Rear wing and battery |
+| --- | --- | --- | --- | --- |
+| **Easy** | On | Full | Automatic | Work by themselves |
+| **Normal** | On | Half | Automatic, `G` for manual | Yours |
+| **Pro** | Off | Off | Manual | Yours |
+
+A new driver starts on **Easy**, a wheel on **Pro**. After two spins in one lap the game offers the step below once. Every step counts for the standings: the help changes your inputs before they are recorded, so the referee replays what the car was given.
+
+The **rear wing** opens only in the marked zones, usually the longest straights, and shuts when you brake. The **battery** charges when you brake and pushes for as long as you hold the key. Use it early on a straight, where the car is still slow enough to gain from it.
+
+## Medals and rules
+
+Every circuit comes with laps of bronze, silver and gold, and the medals ask for the same all over the world until the circuit is over. The first ghost is the bronze lap. After your first lap your own best takes over. Choose any row of **Standings** to race that lap instead.
+
+A lap counts when:
+
+- it starts from standstill,
+- the car is on the track at every sector line,
+- all four wheels leave the track less than three times and never for more than a second,
+- it takes no longer than three minutes,
+- it touches no rescue vehicle.
+
+The game says so on the screen while you drive when a lap no longer counts. The clock runs on, and the time is not kept as your best. Every posted lap is driven again by the referee.
+
+The page after a lap shows your medal, the next goal, where the time went and one sentence of advice. **Your driver page**, beside your name, keeps medals and best times of every circuit you have driven.
+
+If the connection breaks, the lap waits on your device and is sent on your next visit, as long as its circuit is still running.
+
+## Race
+
+Choose **Race** on the grid, set it up and press **Start race**.
 
 | Setting | Choices |
 | --- | --- |
-| Skill | Adaptive, Rookie, Club, Pro or Alien |
+| Rivals | Adaptive follows your pace. Or pick a fixed level from Rookie to Extreme |
 | Grid | 4, 6 or 8 cars |
 | Laps | 3, 5 or 10 |
-| Format | **Race** starts at once. **Qualify** gives you a lap first |
-| Start, under **Race rules** | Random, or a grid slot you pick |
+| Format | **Race** starts at once. **Qualify first** gives you a lap for your place on the grid |
+| Goal | One goal for the season if you like: beat a rival, no contact, or gain a place |
+| Start and order, under **Race rules** | Random, or a place you pick. The fastest car starts first or last |
 | Style, under **Race rules** | Mixed, Clean, Balanced or Hard |
+| Penalties, under **Race rules** | Auto warns against slow rivals and adds seconds against fast ones |
 
-- **DRS** opens by itself when you are allowed to use it. It stays shut in the rain and under the virtual safety car.
-- **Pit stops** change tires (soft, medium or hard in the dry) and repair the car. The limit in the pit lane is 80 km/h.
-- **Penalties** are added at the finish: two seconds for a jump start and five for speeding in the pit lane.
+- **Rear wing:** within a second of the car in front you may open it in the marked zones. It stays shut in the rain and behind the virtual safety car.
+- **Pit stops** change tires and repair the car. Only races of 10 laps need one. The limit in the pit lane is 80 km/h.
+- **The screen** shows five things at rest: the clock, the order, the menu button, the map with the number of the next turn, and one panel with speed, pedals and tyres. One message stands at a time. A small radar comes up only while a car is beside or behind you, and the gap to a rival only when you are within 1.5 seconds or a place has changed. The button above the order (or `F2`) changes between the gap to the next car, the gap to the first and the cars near you.
+- **Stewards** look at jump starts, contact, speeding in the pit lane and short cuts. The page after the race lists every decision.
+- **Season:** the next six circuits are its rounds. You have three tries on each, and the best one counts.
+- **Crashes:** marshals, a tow truck and an ambulance come to a wreck, and the race slows down around them. After a very hard crash a driver can be seriously hurt. **Setup → Display → Serious injuries** turns that part of the scene off.
 
-Race laps are never sent to the leaderboard. On the live site, the lap you drive under **Qualify** counts as a time trial and is sent.
+Race laps are never sent to the leaderboard. The lap you drive under **Qualify first** counts as a time trial and is sent.
 
 ## Drive with the keyboard
 
 **Tap A/D** for a correction or hold to build up steering angle. The same applies to the arrow keys. **Hold either Shift** for finer steering and a 50% limit on the gas and brake pedals. On the grid, Shift holds slightly more throttle for a clean launch. Pressing brake takes priority over throttle. A held key builds pedal pressure progressively. With assists on, tire slip determines when to back off.
 
-Under **I → Driving**, start at **100% turn speed**. Lower that for gentler turn-in or raise it for a faster response. If a connected rig or gamepad takes over, enable **Keyboard only**. This pauses force feedback and keeps bindings for your next wheel session.
+Under **Setup → Driving → More**, start at **100% steering speed**. Lower that for gentler turn-in or raise it for a faster response. If a connected rig or gamepad takes over, enable **Keyboard only**. This pauses force feedback and keeps bindings for your next wheel session.
+
+## Drive with a phone or tablet
+
+Hold it sideways. The left thumb steers: wherever it lands is the middle, and the further you slide, the more the car turns. The right thumb has gas and brake, and can slide from one to the other. **Setup → Controls** offers arrows or tilt steering instead, and gas that works by itself.
 
 ## Drive in the wet
 
-On the practice grid choose **Surface** to switch between **Dry** and **Wet**. This reloads the session and disarms force feedback. Wet laps have separate records, sectors and ghosts. The referee's circuit is always dry.
+Choose **Practice → Surface → Wet**. This loads the page again and disarms force feedback. Wet laps have separate records, sectors and ghosts. The referee's circuit is always dry.
 
 Brake earlier in rain. The polished line, white edge paint, kerbs and standing water reduce grip by different amounts at each contact patch. The rain guide uses an earlier braking point. The water pattern is fixed during a session. See [surface equations and limits](ROAD-SURFACE.md#7-wet-practice) and [tire dynamics](TIRE-MODEL.md).
 
 ![Wet track with reflected scenery](assets/ar01-rain.jpg)
 
-## Choose a practice circuit
+## Choose another circuit
 
-**Circuits** opens the local practice layouts.
+**Practice → Past circuits** opens circuits that are over, with their final times. Laps there set your own best and are not ranked.
+
+In [local practice](../README.md#drive-the-browser-build-locally), **Circuits** opens three more layouts.
 
 | Circuit | Length | Character |
 | --- | --- | --- |
@@ -119,22 +168,22 @@ Brake earlier in rain. The polished line, white edge paint, kerbs and standing w
 | Summit Crest, or the circuit you staged | 3.105 km | National circuit |
 | Copper Ridge | 4.159 km, counterclockwise | Long straight and flowing esses |
 
-Each layout has a separate personal best, splits and ghost. Practice allows five minutes per lap. A lap for the leaderboard keeps its three-minute limit.
+Each layout has a separate personal best, splits and ghost. Practice laps may take five minutes.
 
 ![Three practice layouts](assets/practice-circuits.jpg)
 
 ## Learn a turn
 
-1. **Pick a turn.** Choose **Corners** on the local grid, or **Practice turns** in the session menu. Pick a numbered bend on the map or use `←` `→`. The teal trace shows guide speed over the entire run. Orange shows braking. Compare entry, apex and exit speeds before choosing **Watch** or **Drive**.
+1. **Pick a turn.** Choose **Practice → Practise a turn**, or **Practise a turn** in the session menu. Pick a numbered bend on the map or use `←` `→`. The teal trace shows guide speed over the entire run. Orange shows braking. Compare entry, apex and exit speeds before choosing **Watch** or **Drive**.
 2. **Drive it.** **Drive T8**, for example, puts you in the car up to 2.5 seconds before turn eight. The clock stops about 60 metres past the bend or at the finish line. Check your three speeds against the reference at the same points on the road. Press `R` to restore the approach, including gear, tire temperatures and suspension state, or choose the next turn after a clean run.
-3. **Watch a whole lap.** Choose **Guide**. The AR-01 drives in a separate simulation. Use **Corner** to jump to an approach. Try ¼ speed to study brake release.
-4. **Chase it.** Choose **Race ghost** in a replay to run a full lap. `Shift+V` toggles the reference path while you drive. Amber and red arrows show light and heavy braking.
+3. **Watch a whole lap.** Choose **Practice → Watch the guide**. The AR-01 drives in a separate simulation. Use **Corner** to jump to an approach. Try ¼ speed to study brake release.
+4. **Chase it.** Choose **Race ghost** in a replay to run a full lap. `Shift+V` shows or hides the racing line while you drive. Yellow means lift, red means brake. **Setup → Driving → Racing line** can show the braking zones only.
 
 After a lap, click a turn in **Time lost by turn** to inspect the approach. These gaps include adjoining straights, divided halfway between apexes.
 
 Guide-based turn bests are stored in this browser by circuit, surface and physics build. Attempts from other replays stay with that session. Turn practice never submits a lap or changes your full-lap or sector records.
 
-**I → Display → Turn cues** controls practice prompts for direction, distance to apex, target speed and braking. They use your current speed and the dry or wet guide pace. They never apply the brakes or steer.
+**Setup → Driving → Turn signs** shows direction, distance, target speed and braking for the next turn. They use your current speed and the dry or wet guide pace. They never apply the brakes or steer.
 
 | Guide lap | Turn eight practice |
 | --- | --- |
@@ -146,20 +195,20 @@ The white ticks on the pedal bars show reference inputs at the same distance. Hi
 
 ![Comparing speed and brake pressure against the guide lap](assets/apex-analysis.jpg)
 
-### Telemetry
+### Traces
 
-`T` toggles telemetry and remembers your choice. On larger screens the four plots show tire force direction, surface temperature and vertical load. A dot near the rim means high use of estimated peak grip. Watch slip separately for a locked wheel. The overlay shows **LOCK** when braking above 10 km/h with any loaded wheel at a slip ratio of −0.45 or lower, or −0.35 in the wet.
+`T` shows or hides the traces and remembers your choice. On larger screens the four plots show tire force direction, surface temperature and vertical load. A dot near the rim means high use of estimated peak grip. Watch slip separately for a locked wheel. The overlay shows **LOCK** when braking above 10 km/h with any loaded wheel at a slip ratio of −0.45 or lower, or −0.35 in the wet.
 
-`X` exports metric CSV data at 20 Hz of simulation time plus a final sample at the finish. In an AI Race, use **Export CSV** in the session menu instead. Recording and export work with the plots hidden.
+**Save lap as CSV** in the session menu exports metric data at 20 Hz of simulation time plus a final sample at the finish. Recording and export work with the plots hidden.
 
 The file has 55 columns, including the track condition, per-wheel load, longitudinal and lateral force, thermal grip, force utilization and core temperature. Each tire has separate slip angle, slip ratio, temperature and suspension compression channels. Positive steering wheel degrees mean left. `ffb_nm` is simulated steering torque. `ffb_command` is the last signed normalized output, and `ffb_saturated` means demand reached full scale. Both output fields are blank without a connected device.
 
 ## Calibrate a wheel and pedals
 
-1. **Prepare.** Open **Setup** with `I` and select **Controller & wheel**. Move each control once, then center the wheel and release both pedals. Select the actual lock-to-lock rotation configured on the base. In **Display**, uncheck **Virtual wheel** to hide the rim and hands in cockpit view.
-2. **Steering.** Choose **Detect**. Wait for the prompt and save each stop separately. The game preserves your previous binding until you finish. At zero center dead zone, steering tracks the rim degree for degree up to ±390° on bases with at least 780° rotation. Shorter ranges scale to full lock. The **Auto** wheel range uses the steering gain instead.
-3. **Pedals.** Detect each pedal separately. For a load cell, apply your usual maximum braking pressure when prompted. **Brake rest** removes initial input and **Full brake** sets the point that produces 100% braking. **Brake curve** at 1.0 is linear between them.
-4. **Shifters.** Map **Shift up** and **Shift down** to your paddles.
+1. **Prepare.** Open **Setup** with `I` and select **Controls**. Move each control once, then center the wheel and release both pedals. Select the actual lock-to-lock rotation configured on the base. In **Display → More**, uncheck **Steering wheel and hands** to hide them in cockpit view.
+2. **Steering.** Choose **Detect**. Wait for the prompt and save each stop separately. The game preserves your previous binding until you finish. With no **quiet zone in the middle**, steering tracks the rim degree for degree up to ±390° on bases with at least 780° rotation. Shorter ranges scale to full lock. The **Auto** wheel range uses the steering gain instead.
+3. **Pedals.** Detect each pedal separately. For a load cell, apply your usual maximum braking pressure when prompted. **Brake starts at** removes initial input and **Full brake at** sets the point that produces 100% braking. **Brake curve** at 1.0 is linear between them.
+4. **Shifters.** Under **More**, set **Shift up** and **Shift down** to your paddles.
 
 ![Physical rig cockpit view at Copper Ridge with the virtual wheel hidden](assets/copper-ridge-cockpit.jpg)
 
@@ -168,25 +217,27 @@ The file has 55 columns, including the track condition, per-wheel load, longitud
 Force feedback is experimental and off until you connect a wheel. It uses WebHID, which needs Chrome or Edge.
 
 > [!WARNING]
-> Move **Gain** to zero before connecting, and keep a way to switch the wheel base off by hand. The game cannot measure or limit torque at the physical rim.
+> Move **Strength** to zero before connecting, and keep a way to switch the wheel base off by hand. The game cannot measure or limit torque at the physical rim.
 
-1. Open **Feedback** and choose **Connect DD wheel**. The code covers Fanatec, Logitech and wheels that follow the USB force feedback standard (PID). Firmware support varies.
-2. Raise **Gain** slowly.
-3. Watch the **F** bar. It shows the magnitude of the last normalized command and turns red when demand reaches full scale before compression. If red is frequent, increase **Torque scale** from 18 toward 50 N·m.
+1. Open **Feedback** and choose **Connect wheel**. The code covers Fanatec, Logitech and wheels that follow the USB force feedback standard (PID). Firmware support varies.
+2. Raise **Strength** slowly.
+3. Watch **Output now** under **More**. If it often hits the end, increase **Strongest force** from 18 toward 50 N·m.
 
 Changing circuits reloads the page and requires a fresh connection.
 
-**Setup → Feedback** also works without a wheel. The graph shows the last five seconds of simulated steering torque before output filtering. **Export CSV** saves every 400 Hz tick of the current or last driven run, including steering angle, speed and torque. Starting another run clears the trace.
+**Setup → Feedback** also works without a wheel. The graph shows the last five seconds of simulated steering torque before output filtering. **Save as CSV** saves every 400 Hz tick of the current or last driven run, including steering angle, speed and torque. Starting another run clears the trace.
 
-The browser filters signed steering torque at 400 Hz and averages samples over each output interval. This keeps short kerb impulses and reduces false steady pull from vibration. **Run peak** shows the largest magnitude of this average before gain. **Clip** shows how much of the active signal reached full scale before compression, weighted by simulation time. Both reset on the next run.
+The browser filters signed steering torque at 400 Hz and averages samples over each output interval. This keeps short kerb impulses and reduces false steady pull from vibration. **Strongest this run** shows the largest magnitude of this average before the strength is applied. **Too strong** shows how much of the active signal reached full scale before compression, weighted by simulation time. Both reset on the next run.
 
 While you drive, commands go out on their own timer rather than with each picture. A slow write blocks new force commands while release commands take priority. Pausing clears pending samples. If reports stop, a browser timer attempts to release the wheel after 100 ms. This depends on a responsive page and a working connection. See [force feedback design](FFB.md).
 
-## Frame pacing
+## Picture and speed
 
-Use **Setup → Display → Frame target** to choose 60 (default), 90, 120, 144 or 165 fps, or lock the render scale. This is a time budget, not a frame limiter. During driving and replay, sustained load can reduce each 3D dimension to 60% of the chosen scale. The HUD stays at full resolution. Without post effects the scale stays fixed.
+**Setup → Display** has four steps: **Low**, **Medium**, **High** and **Automatic**. Automatic finds out whether the graphics card or the processor holds the game back, changes the resolution or the detail to match, and remembers the answer for this computer.
 
-Press `F` to show fps, smoothed GPU time where available, the 95th percentile of recent frame intervals and the current 3D resolution. The compact phone display shows just fps and GPU time. A graphics interruption pauses a live lap while WebGL resources are rebuilt.
+Under **More**, **Keep up this speed** chooses 60 (default), 90, 120, 144 or 165 fps. This is a goal, not a limit: during driving and replay, sustained load can lower each dimension of the 3D picture to 60% of the chosen resolution. The display stays sharp. Without picture effects the resolution stays fixed.
+
+**Show speed of the game** shows fps, smoothed GPU time where available, the 95th percentile of recent frame intervals and the current 3D resolution. The compact phone display shows just fps and GPU time. A graphics interruption pauses a live lap while the picture is rebuilt.
 
 Physics still runs at 400 Hz. The client recovers up to 250 ms of simulation per frame after a hitch. Guide generation and replay checks use a background worker with the same compiled WebAssembly module as the game. A time-sliced fallback supports browsers that block workers. Reopening a guide reuses its verified recording for the current session.
 
@@ -194,11 +245,11 @@ See [engine measurements and reproduction steps](ENGINE.md) for the before/after
 
 ## Tune the sound
 
-Open **I → Sound → Preview** to hear a launch, shifts, braking and tire slip without moving your car. Adjust exhaust, intake, gearbox, tires and brakes, road and wind, crowd, and master level. Levels and mute persist in this browser.
+Open **Setup → Sound → More → Preview** to hear a launch, shifts, braking and tire slip without moving your car. Adjust exhaust, intake, gearbox, tires and brakes, road and wind, crowd, and master level. Levels and mute persist in this browser.
 
 The camera changes the perspective, from the exhaust in chase view to the intake and gearbox in the cockpit. Trackside cameras hear the car approach and recede.
 
-**Race engineer** in the same tab turns on spoken radio. It is off by default.
+**Race engineer** in the same tab chooses between voice, text only and off. The voice is off by default.
 
 ## Photograph a lap
 
@@ -212,11 +263,11 @@ Choose **Photo** or press `P` to pause on a frame.
 | Scroll wheel or **Lens** | Zooms |
 | **Aim** | Moves the subject along the car from rear to nose |
 | **EV** | Adjusts exposure |
-| **Blur** | Uses scene depth and requires post effects |
+| **Blur** | Uses scene depth and requires picture effects |
 | **Save PNG** | Exports the frame without overlays at the current drawing buffer resolution |
 | `Esc` or `P` | Returns to the same paused frame and camera |
 
-With post effects, exports up to nine megapixels average eight subpixel views in linear light for smoother edges and lens blur. Larger exports and the direct renderer use regular rendering.
+With picture effects, exports up to nine megapixels average eight subpixel views in linear light for smoother edges and lens blur. Larger exports and the direct renderer use regular rendering.
 
 ![An in-game AR-01 photograph at Summit Crest](assets/apex-photo.jpg)
 

@@ -555,11 +555,11 @@ static void test_grass_drive( void )
 // ---------------------------------------------------------------------------
 
 // Reference captures for TRK1 v2 with C1 laser-scanned asphalt micro-topography,
-// FIA asymmetric sawtooth kerbs, and bumpy off-track grass undulations.
+// Asymmetric sawtooth kerbs, and bumpy off-track grass undulations.
 // straight full-throttle drive from spawn — 800 ticks on-corridor, and 2400
 // ticks with a lift to 40% throttle once pos.x > 50 for the excursion.
-#define CAPTURE_ONCORRIDOR_800 0x7f6c2d4731aa27bcull
-#define CAPTURE_EXCURSION_MISS_2400 0x28089d30c04ace44ull
+#define CAPTURE_ONCORRIDOR_800 0x2baa64ef5c8fa517ull
+#define CAPTURE_EXCURSION_MISS_2400 0x4dcf1e96be9d5330ull
 
 static uint64_t v2_state_hash( void )
 {
@@ -696,7 +696,7 @@ static void test_terrain_raycast( void )
 
 		for ( int t = 0; t < 2400; ++t )
 		{
-			uint32_t throttle = s->pos[0] > 40.0f ? 26214u : 55705u;
+			uint32_t throttle = s->pos[0] > 40.0f ? 26214u : s->speed < 19.0f ? 55705u : 9000u;
 			int16_t st16 = 0;
 			uint16_t th16 = (uint16_t)throttle, br16 = 0, fl16 = 0;
 			memcpy( slope_log + 8 * (size_t)t + 0, &st16, 2 );

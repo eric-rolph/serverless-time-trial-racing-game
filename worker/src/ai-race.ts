@@ -1,18 +1,13 @@
-// SOTA Cloudflare Workers AI Race Director & Adaptive Grid Strategist.
+// The rival field for AI races and the advice after a lap.
 //
-// Zero-dollar architecture:
-//   - Uses Cloudflare's native `[ai] binding = "AI"` (zero external API keys).
-//   - Targets `@cf/meta/llama-3.2-3b-instruct` with strict JSON Schema structured
-//     outputs (~15-22 Neurons per call vs 10,000 free Neurons/day = ~450-650
-//     fresh AI calls/day at $0.00!).
-//   - Enforces a hard daily soft-cap (8,000 / 10,000 free Neurons/day) inside
-//     the strongly-consistent RefereeLedger SQLite Durable Object, plus KV
-//     caching for standard preset requests -> strictly $0.00 overage spend.
-//   - Falls back instantaneously to a high-fidelity deterministic motorsport
-//     strategist if offline, capped, or if Workers AI times out.
+// Who races is fixed: the drivers come from public/data/rivals.json, the same file the game reads. The language model
+// (Cloudflare Workers AI, free tier only) may word the remark about the circuit and nothing else, and what it writes is
+// checked before anybody sees it. Every call is paid from a daily budget kept in the ledger, with a hard stop at 80 % of
+// the free tier; without budget, model or network a fixed answer is given.
 
-import { sanitizeDriverName, sha256Hex } from "./integrity";
+import { sha256Hex } from "./integrity";
 import type { LedgerClient } from "./ledger";
+import castFile from "../public/data/rivals.json";
 
 export const AI_PRIMARY_MODEL = "@cf/meta/llama-3.2-3b-instruct";
 export const AI_FREE_TIER_DAILY_NEURONS = 10_000;
@@ -24,28 +19,33 @@ export type RacecraftStyle = "clean" | "opportunistic" | "late_braker" | "defens
 export type SkillTier = "adaptive" | "rookie" | "club" | "pro" | "alien";
 export type AggressionPreset = "realistic" | "clean" | "balanced" | "aggressive";
 
-export interface AIDriverProfile {
+interface CastDriver {
   id: string;
   name: string;
   code: string;
   number: number;
-  team: string;
-  colorHex: number;
-  accentHex: number;
-  helmetHex: number;
-  skill: number;            // 0.58..1.08 relative pace multiplier
-  aggression: number;       // 0.14..0.82 wheel-to-wheel lunge appetite (calibrated for open-wheel realism)
-  caution: number;          // 0.55..0.96 iRacing Safety Rating / real-world self-preservation
-  awareness: number;        // 0.72..0.98 spatial & lead-car braking anticipation
-  optimism: number;         // 0.20..0.96 braking marker & apex grip confidence (iRacing-style)
-  smoothness: number;       // 0.25..0.96 steering precision vs snappy corrections
-  consistency: number;      // 0.45..0.98 lap-to-lap pace variance floor
-  defensiveBias: number;    // 0.10..0.95 propensity to hold inside line under attack
-  draftingAffinity: number; // 0.25..0.95 slipstream tow exploitation down straights
-  wetSkill: number;         // 0.65..1.06 relative wet grip confidence
+  teamId: string;
+  reserve: boolean;
   style: RacecraftStyle;
-  bio: string;
+  strengths: string[];
+  bio: string[];
+  pace: number;             // percent of a lap against the middle of the field, minus is faster
+  wet: number;              // the same, on top, in the rain
+  aggression: number;       // 0..1: how readily he goes for a gap
+  caution: number;          // 0..1: the room he leaves
+  awareness: number;        // 0..1: how early he sees the car ahead brake
+  optimism: number;         // 0..1: trust in a late braking point
+  smoothness: number;
+  consistency: number;
+  defensiveBias: number;
+  draftingAffinity: number;
 }
+
+export interface AIDriverProfile extends Omit<CastDriver, "reserve"> {
+  skill: number;            // the author's lap time divided by his: 1 laps in the author's time
+  wetSkill: number;
+}
+
 
 export interface AIGridRequest {
   trackHash?: string;
@@ -57,6 +57,8 @@ export interface AIGridRequest {
   skillMode?: SkillTier;
   skillRating?: number; // optional manual 0.60..1.08 override
   aggressionPreset?: AggressionPreset;
+  playerTeamId?: string; // the player drives one of the eight cars, so its regular driver sits this one out
+  out?: string[];        // ids of drivers who cannot start; reserves take their cars
   playerProfile?: {
     bestLapMs?: number | null;
     referenceLapMs?: number | null;
@@ -137,184 +139,44 @@ export interface WorkersAIBinding {
 const clamp = (v: number, lo: number, hi: number): number =>
   Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : lo;
 
-// Distinct motorsport team palettes (every hex chosen to contrast sharply with player's #27 Scarlet 0xed3b31)
-const LIVERY_PALETTE: ReadonlyArray<{
-  team: string;
-  colorHex: number;
-  accentHex: number;
-  helmetHex: number;
-  defaultDriver: string;
-  code: string;
-  number: number;
-  style: RacecraftStyle;
-  agg: number;
-  caution: number;
-  awareness: number;
-  opt: number;
-  sm: number;
-  def: number;
-  draft: number;
-  bio: string;
-}> = [
-  {
-    team: "Kronos Aeroworks",
-    colorHex: 0xeef2f8,
-    accentHex: 0x0e52c8,
-    helmetHex: 0xf4f7fc,
-    defaultDriver: "Lukas Brenner",
-    code: "BRE",
-    number: 11,
-    style: "clean",
-    agg: 0.28,
-    caution: 0.94,
-    awareness: 0.96,
-    opt: 0.76,
-    sm: 0.91,
-    def: 0.42,
-    draft: 0.74,
-    bio: "Clinical apex precision; leaves generous open-wheel room and protects equipment.",
-  },
-  {
-    team: "Solara Papaya GP",
-    colorHex: 0xf26a10,
-    accentHex: 0x1ce4f2,
-    helmetHex: 0xffd230,
-    defaultDriver: "Mateo Alvarez",
-    code: "ALV",
-    number: 4,
-    style: "late_braker",
-    agg: 0.56,
-    caution: 0.78,
-    awareness: 0.90,
-    opt: 0.85,
-    sm: 0.72,
-    def: 0.54,
-    draft: 0.86,
-    bio: "Calculated threshold braker who sets up clean passes before turn-in.",
-  },
-  {
-    team: "Thornhill British Works",
-    colorHex: 0x09583e,
-    accentHex: 0xc9f227,
-    helmetHex: 0x14b878,
-    defaultDriver: "Callum Fraser",
-    code: "FRA",
-    number: 18,
-    style: "defensive",
-    agg: 0.46,
-    caution: 0.86,
-    awareness: 0.93,
-    opt: 0.72,
-    sm: 0.84,
-    def: 0.82,
-    draft: 0.68,
-    bio: "Disciplined single-move inside defender; leaves a full car's width at apex.",
-  },
-  {
-    team: "Kurokawa Racing",
-    colorHex: 0xf4f5f8,
-    accentHex: 0xdc1c26,
-    helmetHex: 0xf4f5f8,
-    defaultDriver: "Kenji Sato",
-    code: "SAT",
-    number: 63,
-    style: "opportunistic",
-    agg: 0.42,
-    caution: 0.88,
-    awareness: 0.94,
-    opt: 0.78,
-    sm: 0.86,
-    def: 0.50,
-    draft: 0.92,
-    bio: "Patient slipstream tactician; builds tow and passes cleanly down long straights.",
-  },
-  {
-    team: "Nocturne Gold Special",
-    colorHex: 0x0d1016,
-    accentHex: 0xe4ba52,
-    helmetHex: 0x161a24,
-    defaultDriver: "Soren Lindqvist",
-    code: "LIN",
-    number: 77,
-    style: "charger",
-    agg: 0.65,
-    caution: 0.72,
-    awareness: 0.86,
-    opt: 0.88,
-    sm: 0.64,
-    def: 0.64,
-    draft: 0.82,
-    bio: "Firm, committed racer who hunts exit switchbacks while respecting braking zones.",
-  },
-  {
-    team: "Marlin Heritage",
-    colorHex: 0x4eb8e8,
-    accentHex: 0xf46e18,
-    helmetHex: 0x4eb8e8,
-    defaultDriver: "Claire Moreau",
-    code: "MOR",
-    number: 14,
-    style: "clean",
-    agg: 0.25,
-    caution: 0.95,
-    awareness: 0.97,
-    opt: 0.72,
-    sm: 0.93,
-    def: 0.38,
-    draft: 0.78,
-    bio: "Silky-smooth trail braker with A-license safety rating and elite wet control.",
-  },
-  {
-    team: "Hyperion Brawnworks",
-    colorHex: 0xcfd6e0,
-    accentHex: 0xc8ff1a,
-    helmetHex: 0xc8ff1a,
-    defaultDriver: "Marco Bellini",
-    code: "BEL",
-    number: 31,
-    style: "opportunistic",
-    agg: 0.52,
-    caution: 0.82,
-    awareness: 0.91,
-    opt: 0.82,
-    sm: 0.78,
-    def: 0.58,
-    draft: 0.88,
-    bio: "Reads ahead cleanly and executes decisive over-under passes on missed apexes.",
-  },
-];
+const CAST = castFile.drivers as CastDriver[];
 
-const VALID_STYLES: ReadonlySet<RacecraftStyle> = new Set([
-  "clean",
-  "opportunistic",
-  "late_braker",
-  "defensive",
-  "charger",
-]);
+/** The rivals of a race: always the same people, whatever the settings are. Fastest first. */
+export function pickCast(count: number, playerTeamId = "valenza", out: string[] = []): CastDriver[] {
+  const gone = new Set(Array.isArray(out) ? out.map(String) : []);
+  const spare = CAST.filter((d) => d.reserve && !gone.has(d.id));
+  const field: CastDriver[] = [];
+  for (const d of CAST) {
+    if (d.reserve || d.teamId === playerTeamId) continue;
+    if (!gone.has(d.id)) { field.push(d); continue; }
+    const at = spare.findIndex((r) => r.teamId === d.teamId);
+    const sub = spare.splice(at < 0 ? 0 : at, 1)[0];
+    if (sub) field.push({ ...sub, teamId: d.teamId, number: d.number });
+  }
+  field.sort((a, b) => a.pace - b.pace);
+  const n = Math.min(count, field.length);
+  return Array.from({ length: n }, (_, i) => field[n > 1 ? Math.round((i * (field.length - 1)) / (n - 1)) : 0]);
+}
 
 export function utcDayString(nowMs = Date.now()): string {
   return new Date(nowMs).toISOString().slice(0, 10);
 }
 
+/** The author's lap time divided by the lap time of the middle of the field. Same figures as LEVELS in rival-pace.js. */
 export function baseSkillForMode(req: AIGridRequest): number {
   const mode = req.skillMode ?? "adaptive";
-  if (Number.isFinite(req.skillRating)) {
-    return clamp(Number(req.skillRating), 0.62, 1.08);
-  }
-  if (mode === "rookie") return 0.76;
-  if (mode === "club") return 0.86;
-  if (mode === "pro") return 0.96;
-  if (mode === "alien") return 1.04;
-  // Adaptive: start calibrated from player's prior pace if available, else approachable competitive club/pro band
+  if (Number.isFinite(req.skillRating)) return clamp(Number(req.skillRating), 0.68, 1.06);
+  if (mode === "rookie") return 1 / 1.18;
+  if (mode === "club") return 1 / 1.10;
+  if (mode === "pro") return 1 / 1.03;
+  if (mode === "alien") return 1 / 0.97;
+  // Adaptive: as fast as the player has been here, or a rookie field for somebody new
   const p = req.playerProfile;
-  if (p?.recentSkill && Number.isFinite(p.recentSkill)) {
-    return clamp(p.recentSkill, 0.70, 1.07);
-  }
   if (p?.bestLapMs && p?.referenceLapMs && p.bestLapMs > 15_000 && p.referenceLapMs > 15_000) {
-    const ratio = p.referenceLapMs / p.bestLapMs; // >1 means player beat reference pace
-    return clamp(0.86 * ratio, 0.72, 1.06);
+    return clamp(p.referenceLapMs / p.bestLapMs, 0.68, 1.04);
   }
-  return 0.89;
+  if (p?.recentSkill && Number.isFinite(p.recentSkill)) return clamp(p.recentSkill, 0.68, 1.04);
+  return 1 / 1.18;
 }
 
 function aggressionScale(preset: AggressionPreset | undefined, raw: number): number {
@@ -336,98 +198,91 @@ function cautionScale(
   return clamp(raw + adaptiveBoost, 0.76, 0.96); // "realistic" emphasizes clean self-preservation
 }
 
-function sanitizeCode(raw: unknown, fallbackName: string, used: Set<string>): string {
-  const clean = String(raw ?? "")
-    .toUpperCase()
-    .replace(/[^A-Z]/g, "");
-  let code = clean.slice(0, 3);
-  if (code.length < 3) {
-    const parts = fallbackName.toUpperCase().replace(/[^A-Z ]/g, "").trim().split(/\s+/);
-    const tail = parts[parts.length - 1] ?? "DRV";
-    code = (tail + "XYZ").slice(0, 3);
-  }
-  let attempt = code;
-  let n = 0;
-  while (used.has(attempt) && n < 26) {
-    attempt = code.slice(0, 2) + String.fromCharCode(65 + n++);
-  }
-  used.add(attempt);
-  return attempt;
-}
+const DRY_REMARKS = [
+  "A good tow down the longest straight sets up the best passing place.",
+  "Brake in a straight line for the slow corners and the exits come to you.",
+  "Traction out of the slow corners decides the race here.",
+  "The first corner narrows quickly, so pick a lane early.",
+];
+const WET_REMARKS = [
+  "Stay off the shiny line in the corners, the grip is further out.",
+  "Brake early and gently, the rain does not forgive a late move.",
+  "Smooth hands win in the rain, the throttle can wait.",
+];
 
-/** Deterministic zero-cost high-fidelity fallback grid generator. */
-export function buildDeterministicGrid(
+const textSeed = (text: string): number => {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193) >>> 0;
+  return h;
+};
+
+function gridAnswer(
   req: AIGridRequest,
+  remark: string | null,
+  source: AIGridResponse["source"],
+  model: string,
   budget: AIGridResponse["budget"],
 ): AIGridResponse {
-  const rivalCount = Math.round(clamp((req.gridSize ?? 6) - 1, 3, 7));
-  const baseSkill = baseSkillForMode(req);
-  const aggPreset = req.aggressionPreset ?? "realistic";
-  // Seeded shuffle offset from trackHash so grids feel fresh per circuit
-  let hashSeed = 0x811c9dc5;
-  const hStr = String(req.trackHash ?? "apex-circuit");
-  for (let i = 0; i < hStr.length; i++) {
-    hashSeed ^= hStr.charCodeAt(i);
-    hashSeed = Math.imul(hashSeed, 0x01000193) >>> 0;
-  }
-  const rot = hashSeed % LIVERY_PALETTE.length;
-  const usedCodes = new Set<string>();
-  const rivals: AIDriverProfile[] = [];
-
-  for (let i = 0; i < rivalCount; i++) {
-    const p = LIVERY_PALETTE[(rot + i) % LIVERY_PALETTE.length];
-    // Spread skill realistically across the grid: frontrunners slightly quicker, midfield tight, tail close behind
-    const rankFrac = rivalCount > 1 ? i / (rivalCount - 1) : 0.5; // 0 = fastest rival, 1 = slowest rival
-    const spread = (0.5 - rankFrac) * 0.085; // ±4.25% spread around baseSkill
-    const skill = clamp(baseSkill + spread, 0.62, 1.08);
-    const agg = aggressionScale(aggPreset, p.agg);
-    const caution = cautionScale(aggPreset, req.skillMode, p.caution);
-    const awareness = clamp(p.awareness + (skill - 0.85) * 0.18, 0.72, 0.98);
-    const opt = clamp(p.opt * (0.88 + 0.14 * (skill - 0.7)), 0.25, 0.96);
-    const wetSkill = clamp(skill + (p.sm - 0.72) * 0.14, 0.64, 1.06);
-
-    rivals.push({
-      id: `ai-${i + 1}`,
-      name: p.defaultDriver,
-      code: sanitizeCode(p.code, p.defaultDriver, usedCodes),
-      number: p.number,
-      team: p.team,
-      colorHex: p.colorHex,
-      accentHex: p.accentHex,
-      helmetHex: p.helmetHex,
-      skill: +skill.toFixed(3),
-      aggression: +agg.toFixed(3),
-      caution: +caution.toFixed(3),
-      awareness: +awareness.toFixed(3),
-      optimism: +opt.toFixed(3),
-      smoothness: +p.sm.toFixed(3),
-      consistency: +clamp(0.70 + p.sm * 0.24, 0.55, 0.97).toFixed(3),
-      defensiveBias: +aggressionScale(aggPreset, p.def).toFixed(3),
-      draftingAffinity: +p.draft.toFixed(3),
-      wetSkill: +wetSkill.toFixed(3),
-      style: p.style,
-      bio: p.bio,
-    });
-  }
-
-  rivals.sort((a, b) => b.skill - a.skill);
-  const trackLabel = sanitizeDriverName(req.trackName ?? "this circuit", { fallbackAnon: false }) || "this circuit";
-  const wetNote = req.wet ? "Wet asphalt elevates smooth trail-brakers and punishes late lunges." : "Slipstream tow down the main straight sets up prime braking-zone passes.";
-  const modeNote = (req.skillMode ?? "adaptive") === "adaptive"
-    ? "Adaptive pace telemetry active: the pack will calibrate cleanly to your real cornering speed without artificial rubber-banding."
-    : `Fixed ${(req.skillMode ?? "club").toUpperCase()} grid benchmark locked across ${rivalCount + 1} cars.`;
-
+  const base = baseSkillForMode(req);
+  const preset = req.aggressionPreset ?? "realistic";
+  const field = pickCast(Math.round(clamp((req.gridSize ?? 6) - 1, 3, 7)), req.playerTeamId, req.out);
+  const mean = field.reduce((a, d) => a + d.pace, 0) / Math.max(1, field.length);
+  const rivals = field.map(({ reserve: _reserve, ...d }): AIDriverProfile => {
+    const skill = base / (1 + (d.pace - mean) / 100);
+    return {
+      ...d,
+      skill: +clamp(skill, 0.62, 1.10).toFixed(4),
+      wetSkill: +clamp(skill / (1 + d.wet / 100), 0.62, 1.10).toFixed(4),
+      aggression: +aggressionScale(preset, d.aggression).toFixed(3),
+      caution: +cautionScale(preset, req.skillMode, d.caution).toFixed(3),
+      defensiveBias: +aggressionScale(preset, d.defensiveBias).toFixed(3),
+    };
+  });
+  const remarks = req.wet ? WET_REMARKS : DRY_REMARKS;
   return {
-    source: "deterministic-fallback",
-    model: "apex-deterministic-strategist-v1",
-    trackBrief: `${trackLabel}: ${wetNote}`,
-    raceEngineerIntro: modeNote,
+    source,
+    model,
+    trackBrief: remark ?? remarks[textSeed(String(req.trackHash ?? "")) % remarks.length],
+    raceEngineerIntro: "Radio check. Watch the lights, and get a clean launch.",
     rivals,
     budget,
   };
 }
 
-/** Deterministic zero-cost post-lap adaptive skill & tactical adjustment solver. */
+/** The answer without a language model. */
+export function buildDeterministicGrid(req: AIGridRequest, budget: AIGridResponse["budget"]): AIGridResponse {
+  return gridAnswer(req, null, "deterministic-fallback", "fixed-answers", budget);
+}
+
+const CAST_WORDS = new Set(CAST.flatMap((d) => [...d.name.split(" "), d.code]));
+const NAME_LIKE = new Set(["Turn", "Turns", "DRS", "P1", "P2", "P3", "I", "T1", "T2"]);
+const OPENERS = new Set(
+  ("a all an any as at avoid be brake braking build carry clean corner corners cover drive early enter every exit exits expect fast "
+    + "find first focus get go good hard heavy high hit hold if in it keep late leave let lift long look low maintain "
+    + "make manage many mind nail no on one patience pick plan prepare protect push rain save set several short "
+    + "slippery slow smooth some stay steady straight take technical that the there this three tight trail traction tricky try two use "
+    + "wait watch wet when wide with work you your").split(" "),
+);
+
+/**
+ * A sentence of the model is only used if it cannot name a real person, team or place: every word written with a capital
+ * must belong to the cast or open a sentence with an everyday word.
+ */
+export function checkRemark(raw: unknown, maxLen = 150): string | null {
+  const text = String(raw ?? "").replace(/\s+/g, " ").trim();
+  if (text.length < 12 || text.length > maxLen || !/^[A-Za-z0-9 ,.!?'\u2019:;%()/-]+$/.test(text)) return null;
+  let opening = true;
+  for (const m of text.matchAll(/[A-Za-z][A-Za-z0-9'\u2019]*|[.!?:]/g)) {
+    const w = m[0];
+    if (/^[.!?:]$/.test(w)) { opening = true; continue; }
+    const bare = w.replace(/['\u2019]s?$/, "");
+    if (/[A-Z]/.test(w) && !CAST_WORDS.has(bare) && !NAME_LIKE.has(bare) && !(opening && OPENERS.has(bare.toLowerCase()))) return null;
+    opening = false;
+  }
+  return text;
+}
+
+/** Advice after a lap without a language model. */
 export function buildDeterministicAdapt(
   req: AIAdaptRequest,
   budget: AIAdaptResponse["budget"],
@@ -479,23 +334,14 @@ export function buildDeterministicAdapt(
   });
 
   let radioMessage: string;
-  if (lateRace && req.playerPos === 1) {
-    radioMessage = "Last lap now — keep it tidy on entry, don't give them a tow down the straight. Bring it home!";
-  } else if (lateRace && req.playerPos <= 3) {
-    radioMessage = `You're P${req.playerPos} with ${Math.max(1, req.totalLaps - req.lap)} to go — get a mega exit onto the main straight and use the slipstream.`;
-  } else if (targetSkillDelta > 0.01) {
-    radioMessage = "Cracking pace on that last lap — the guys around you are pushing harder now, so stay sharp.";
-  } else if (targetSkillDelta < -0.01) {
-    radioMessage = "Nice and smooth on the exits — the pack's settling down, you can reel them back in here.";
-  } else if (req.contactCount > 0) {
-    radioMessage = "Let's keep it clean wheel-to-wheel — the pack's giving a bit more room, look after the front wing.";
-  } else {
-    radioMessage = `Good lap ${req.lap} of ${req.totalLaps} — focus on your slow-corner exits and set up the pass down the straight.`;
-  }
+  if (lateRace && req.playerPos === 1) radioMessage = "Last lap now. Keep it tidy and bring it home.";
+  else if (lateRace && req.playerPos <= 3) radioMessage = `P${req.playerPos}, last lap. Get the exit right and use the tow.`;
+  else if (req.contactCount > 0) radioMessage = "Easy on the contact. We need that front wing.";
+  else radioMessage = `Lap ${req.lap} of ${req.totalLaps} done. Work on the exits of the slow corners.`;
 
   return {
     source: "deterministic-fallback",
-    model: "apex-deterministic-strategist-v1",
+    model: "fixed-answers",
     targetSkillDelta: +clamp(targetSkillDelta, -0.04, 0.04).toFixed(4),
     aggressionShift: +clamp(aggressionShift, -0.08, 0.08).toFixed(3),
     radioMessage,
@@ -534,33 +380,8 @@ function parseJsonFromAiOutput(raw: unknown): Record<string, unknown> | null {
 
 const GRID_JSON_SCHEMA = {
   type: "object",
-  properties: {
-    trackBrief: { type: "string" },
-    raceEngineerIntro: { type: "string" },
-    rivals: {
-      type: "array",
-      items: {
-        type: "object",
-        properties: {
-          name: { type: "string" },
-          code: { type: "string" },
-          team: { type: "string" },
-          skillOffset: { type: "number" },
-          aggression: { type: "number" },
-          caution: { type: "number" },
-          awareness: { type: "number" },
-          optimism: { type: "number" },
-          smoothness: { type: "number" },
-          defensiveBias: { type: "number" },
-          draftingAffinity: { type: "number" },
-          style: { type: "string", enum: ["clean", "opportunistic", "late_braker", "defensive", "charger"] },
-          bio: { type: "string" },
-        },
-        required: ["name", "code", "skillOffset", "aggression", "optimism", "smoothness", "style", "bio"],
-      },
-    },
-  },
-  required: ["trackBrief", "raceEngineerIntro", "rivals"],
+  properties: { trackBrief: { type: "string" } },
+  required: ["trackBrief"],
 };
 
 const ADAPT_JSON_SCHEMA = {
@@ -644,154 +465,64 @@ export async function getAiSystemStatus(
   };
 }
 
-/** Generate a realistic, personality-diverse AI grid via Cloudflare Workers AI (free-tier guarded + KV cached). */
+/** The field for a race, with a remark about the circuit that the model may word (budgeted, cached, checked). */
 export async function generateAIGrid(
   req: AIGridRequest,
   deps: { ai?: WorkersAIBinding; kv?: KVNamespace; ledger: LedgerClient | null },
   nowMs = Date.now(),
 ): Promise<AIGridResponse> {
-  const rivalCount = Math.round(clamp((req.gridSize ?? 6) - 1, 3, 7));
-  const baseSkill = baseSkillForMode(req);
-  const aggPreset: AggressionPreset =
-    req.aggressionPreset === "clean" ||
-    req.aggressionPreset === "balanced" ||
-    req.aggressionPreset === "aggressive"
-      ? req.aggressionPreset
-      : "realistic";
-
-  // Quantized KV cache key so standard presets reuse Workers AI rosters at 0 Neurons!
-  const skillBand = Math.round(baseSkill * 25); // 4% buckets
-  const cacheSig = await sha256Hex(
-    `grid-v3|${req.trackHash ?? "default"}|${rivalCount}|${req.skillMode ?? "adaptive"}|${skillBand}|${aggPreset}|${req.wet ? 1 : 0}`,
-  );
-  const cacheKey = `ai_grid_v2:${cacheSig.slice(0, 24)}`;
+  const lengthM = Math.round(clamp(Number(req.circuitLengthM ?? 3000) || 3000, 500, 20_000) / 100) * 100;
+  const turns = Math.round(clamp(Number(req.circuitTurns ?? 12) || 12, 1, 60));
+  // Only the remark is kept, so one circuit needs two calls at most: one for the dry and one for the rain
+  const sig = await sha256Hex(`remark-v4|${req.trackHash ?? "default"}|${lengthM}|${turns}|${req.wet ? 1 : 0}`);
+  const cacheKey = `ai_grid_v4:${sig.slice(0, 24)}`;
 
   if (deps.kv) {
     try {
-      const cached = (await deps.kv.get(cacheKey, "json")) as AIGridResponse | null;
-      if (cached && Array.isArray(cached.rivals) && cached.rivals.length === rivalCount) {
+      const cached = (await deps.kv.get(cacheKey, "json")) as { remark?: unknown } | null;
+      if (typeof cached?.remark === "string") {
         const status = await getAiSystemStatus(deps.ai, deps.ledger, nowMs);
-        return {
-          ...cached,
-          source: "cloudflare-kv-cache",
-          budget: status.budget,
-        };
+        return gridAnswer(req, checkRemark(cached.remark), "cloudflare-kv-cache", AI_PRIMARY_MODEL, status.budget);
       }
     } catch {
       /* cache miss */
     }
   }
 
-  const fallbackStatus = await getAiSystemStatus(deps.ai, deps.ledger, nowMs);
   if (!deps.ai) {
-    return buildDeterministicGrid(req, fallbackStatus.budget);
+    return buildDeterministicGrid(req, (await getAiSystemStatus(deps.ai, deps.ledger, nowMs)).budget);
   }
-
   const reservation = await reserveBudget(deps.ledger, AI_GRID_RESERVE_NEURONS, nowMs);
-  if (!reservation.allowed) {
-    return buildDeterministicGrid(req, reservation.budget);
-  }
-
-  const baseline = buildDeterministicGrid(req, reservation.budget);
-  // The answer is cached and served to everyone, so no free text from the request goes into the prompt
-  const prompt = [
-    `Create ${rivalCount} realistic, self-preserving open-wheel Formula AI rival drivers for a motorsport race on a closed circuit (${Math.round(clamp(Number(req.circuitLengthM ?? 3000) || 3000, 500, 20_000))}m, ${Math.round(clamp(Number(req.circuitTurns ?? 12) || 12, 1, 60))} turns, ${req.wet ? "WET" : "DRY"}).`,
-    `Mode: ${req.skillMode ?? "adaptive"} (base pace ${baseSkill.toFixed(2)}), aggression setting: ${aggPreset}.`,
-    req.playerProfile?.bestLapMs
-      ? `Human best lap: ${(req.playerProfile.bestLapMs / 1000).toFixed(2)}s, gearbox: ${req.playerProfile.preferredTransmission === "manual" ? "manual" : "auto"}.`
-      : `Human telemetry: first session on this grid.`,
-    `Give each driver a realistic international name (no copyrighted F1 names), 3-letter code, motorsport team, skillOffset in [-0.045,0.045], realistic open-wheel aggression in [0.22,0.65], high self-preservation caution in [0.72,0.96], awareness in [0.78,0.98], optimism/smoothness/defensiveBias/draftingAffinity in [0.25,0.94], style, and a short 6-word bio emphasizing clean racecraft. Keep trackBrief and raceEngineerIntro under 14 words each.`,
-  ].join(" ");
+  if (!reservation.allowed) return buildDeterministicGrid(req, reservation.budget);
 
   try {
+    // The answer is cached and served to everyone, so no free text from the request goes into the prompt
     const raw = await deps.ai.run(AI_PRIMARY_MODEL, {
       messages: [
         {
           role: "system",
-          content:
-            "You are an FIA motorsport race director designing realistic, self-preserving open-wheel AI drivers inspired by iRacing A-license Safety Rating and GT Sophy. Real open-wheel drivers prioritize survival, avoiding rear-end contact, never divebombing the vortex of danger, and leaving clean side-by-side daylight. Output valid JSON strictly matching the schema.",
+          content: "You are a calm race engineer. Write one plain sentence of advice for a driver. Name no people, teams, places, brands or series. Answer in JSON that matches the schema.",
         },
-        { role: "user", content: prompt },
+        {
+          role: "user",
+          content: `The circuit is ${lengthM} m long with ${turns} turns and it is ${req.wet ? "raining" : "dry"}. Write trackBrief: one sentence, at most 16 words, about what matters most when racing other cars here.`,
+        },
       ],
       response_format: { type: "json_schema", json_schema: GRID_JSON_SCHEMA },
-      max_tokens: 1150,
-      temperature: 0.65,
+      max_tokens: 80,
+      temperature: 0.6,
     });
-
-    const parsed = parseJsonFromAiOutput(raw);
-    const llmRivals = Array.isArray(parsed?.rivals) ? parsed.rivals : [];
-    if (llmRivals.length === 0) {
-      return baseline;
-    }
-
-    const usedCodes = new Set<string>();
-    const merged: AIDriverProfile[] = baseline.rivals.map((base, idx) => {
-      const cand = (llmRivals[idx] && typeof llmRivals[idx] === "object"
-        ? llmRivals[idx]
-        : {}) as Record<string, unknown>;
-      const cleanName = sanitizeDriverName(String(cand.name ?? ""), { fallbackAnon: false }) || base.name;
-      const cleanTeam = sanitizeDriverName(String(cand.team ?? ""), { fallbackAnon: false }) || base.team;
-      const cleanBio = String(cand.bio ?? base.bio)
-        .replace(/[\r\n\t]+/g, " ")
-        .trim()
-        .slice(0, 140) || base.bio;
-      const styleRaw = String(cand.style ?? base.style) as RacecraftStyle;
-      const style: RacecraftStyle = VALID_STYLES.has(styleRaw) ? styleRaw : base.style;
-      const skillOffset = clamp(Number(cand.skillOffset), -0.048, 0.048);
-      const skill = clamp(baseSkill + (Number.isFinite(Number(cand.skillOffset)) ? skillOffset : (base.skill - baseSkill)), 0.62, 1.08);
-      const rawAgg = Number.isFinite(Number(cand.aggression)) ? Number(cand.aggression) : base.aggression;
-      const rawCaution = Number.isFinite(Number(cand.caution)) ? Number(cand.caution) : base.caution;
-      const rawAwareness = Number.isFinite(Number(cand.awareness)) ? Number(cand.awareness) : base.awareness;
-      const rawOpt = Number.isFinite(Number(cand.optimism)) ? Number(cand.optimism) : base.optimism;
-      const rawSm = Number.isFinite(Number(cand.smoothness)) ? Number(cand.smoothness) : base.smoothness;
-      const rawDef = Number.isFinite(Number(cand.defensiveBias)) ? Number(cand.defensiveBias) : base.defensiveBias;
-      const rawDraft = Number.isFinite(Number(cand.draftingAffinity)) ? Number(cand.draftingAffinity) : base.draftingAffinity;
-
-      const sm = clamp(rawSm, 0.25, 0.96);
-      const boundedAgg = clamp(rawAgg, 0.16, 0.72);
-      return {
-        ...base,
-        name: cleanName,
-        code: sanitizeCode(cand.code, cleanName, usedCodes),
-        team: cleanTeam,
-        skill: +skill.toFixed(3),
-        aggression: +aggressionScale(aggPreset, boundedAgg).toFixed(3),
-        caution: +cautionScale(aggPreset, req.skillMode, clamp(rawCaution, 0.55, 0.96)).toFixed(3),
-        awareness: +clamp(rawAwareness, 0.72, 0.98).toFixed(3),
-        optimism: +clamp(rawOpt, 0.22, 0.96).toFixed(3),
-        smoothness: +sm.toFixed(3),
-        consistency: +clamp(0.68 + sm * 0.26, 0.52, 0.97).toFixed(3),
-        defensiveBias: +aggressionScale(aggPreset, clamp(rawDef, 0.12, 0.88)).toFixed(3),
-        draftingAffinity: +clamp(rawDraft, 0.25, 0.96).toFixed(3),
-        wetSkill: +clamp(skill + (sm - 0.72) * 0.14, 0.64, 1.06).toFixed(3),
-        style,
-        bio: cleanBio,
-      };
-    });
-
-    merged.sort((a, b) => b.skill - a.skill);
-    const trackBrief = String(parsed?.trackBrief ?? baseline.trackBrief).replace(/[\r\n]+/g, " ").trim().slice(0, 180) || baseline.trackBrief;
-    const raceEngineerIntro = String(parsed?.raceEngineerIntro ?? baseline.raceEngineerIntro).replace(/[\r\n]+/g, " ").trim().slice(0, 180) || baseline.raceEngineerIntro;
-
-    const result: AIGridResponse = {
-      source: "cloudflare-workers-ai",
-      model: AI_PRIMARY_MODEL,
-      trackBrief,
-      raceEngineerIntro,
-      rivals: merged,
-      budget: reservation.budget,
-    };
-
-    if (deps.kv) {
-      deps.kv.put(cacheKey, JSON.stringify(result), { expirationTtl: 6 * 3600 }).catch(() => {});
-    }
-    return result;
+    const remark = checkRemark(parseJsonFromAiOutput(raw)?.trackBrief);
+    // A useless answer is remembered too, for a day, so that nobody pays for the same question again and again
+    deps.kv?.put(cacheKey, JSON.stringify({ remark: remark ?? "" }), { expirationTtl: (remark ? 7 : 1) * 86_400 }).catch(() => {});
+    if (!remark) return buildDeterministicGrid(req, reservation.budget);
+    return gridAnswer(req, remark, "cloudflare-workers-ai", AI_PRIMARY_MODEL, reservation.budget);
   } catch {
-    return baseline;
+    return buildDeterministicGrid(req, reservation.budget);
   }
 }
 
-/** Adaptive post-lap race engineer & rival tactical adjustment via Cloudflare Workers AI (free-tier guarded). */
+/** Advice after a lap. The game of today works this out itself; older pages still ask for it. */
 export async function adaptAIRace(
   req: AIAdaptRequest,
   deps: { ai?: WorkersAIBinding; ledger: LedgerClient | null },
@@ -817,7 +548,7 @@ export async function adaptAIRace(
     `Lap ${req.lap}/${req.totalLaps} completed (${req.wet ? "WET" : "DRY"}, mode=${req.skillMode}).`,
     `Player P${req.playerPos}/${req.totalCars}, lap=${(req.playerLapMs / 1000).toFixed(2)}s (ref ${(req.referenceLapMs / 1000).toFixed(2)}s), gapToLeader=${req.leaderGapSec.toFixed(2)}s, offTracks=${req.offTrackCount}, contacts=${req.contactCount}.`,
     `Rivals: ${compactRivals}.`,
-    `Recommend smooth rubber-band-free targetSkillDelta in [-0.036, 0.036] (0 if not adaptive), aggressionShift in [-0.08, 0.08], a natural conversational 1-sentence British F1 race engineer radioMessage (warm, helpful, human — never stiff or robotic), and per-rival tactics.`,
+    `Recommend smooth rubber-band-free targetSkillDelta in [-0.036, 0.036] (0 if not adaptive), aggressionShift in [-0.08, 0.08], a radioMessage of one short, plain sentence to the driver that names nobody and says nothing about how fast the rivals are set, and per-rival tactics.`,
   ].join(" ");
 
   try {
@@ -826,7 +557,7 @@ export async function adaptAIRace(
         {
           role: "system",
           content:
-            "You are an expert FIA motorsport race engineer and iRacing/GT-Sophy adaptive AI strategist. Prioritize clean wheel-to-wheel self-preservation, avoiding contact when contacts > 0, and adjusting rival pace realistically without fake rubber-banding. Output strict JSON matching the schema.",
+            "You are a calm race engineer. Prefer clean racing, and less risk after contact. Name no real people, teams, places, brands or series. Answer in JSON that matches the schema.",
         },
         { role: "user", content: prompt },
       ],
@@ -843,11 +574,8 @@ export async function adaptAIRace(
       ? clamp(Number(parsed.targetSkillDelta ?? baseline.targetSkillDelta), -0.038, 0.038)
       : 0;
     const aggressionShift = clamp(Number(parsed.aggressionShift ?? baseline.aggressionShift), -0.08, 0.08);
-    const radioMessage =
-      String(parsed.radioMessage ?? baseline.radioMessage)
-        .replace(/[\r\n]+/g, " ")
-        .trim()
-        .slice(0, 150) || baseline.radioMessage;
+    const said = checkRemark(parsed.radioMessage);
+    const radioMessage = said && !/pack|field|rival|difficult|adaptive/i.test(said) ? said : baseline.radioMessage;
 
     const llmTactics = new Map<string, Record<string, unknown>>();
     if (Array.isArray(parsed.rivalTactics)) {

@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Input, quantize, sanitizeSteerSettings } from "../public/js/input.js";
-import { touchControls } from "../public/js/session.js";
 
 let db;
 let pads;
@@ -202,7 +201,7 @@ describe("CAL_KEY corruption & throwing localStorage resilience", () => {
   });
 });
 
-describe("queueKey timestamps, standard gamepad deadZone override, and touchControls", () => {
+describe("queueKey timestamps and the dead zone of a standard gamepad", () => {
   it("clamps negative, NaN, and far-future event timeStamps to performance.now()", () => {
     const input = new Input();
     const events = [];
@@ -215,9 +214,9 @@ describe("queueKey timestamps, standard gamepad deadZone override, and touchCont
 
     expect(input.pendingKeys.map((k) => k.at)).toEqual([2500, 2500, 2500]);
     expect(events).toEqual([
-      { code: "KeyW", down: true, trusted: true, at: 2500 },
-      { code: "KeyW", down: false, trusted: true, at: 2500 },
-      { code: "KeyA", down: true, trusted: false, at: 2500 },
+      { code: "gas", down: true, trusted: true, at: 2500 },
+      { code: "gas", down: false, trusted: true, at: 2500 },
+      { code: "steerLeft", down: true, trusted: false, at: 2500 },
     ]);
   });
 
@@ -245,118 +244,6 @@ describe("queueKey timestamps, standard gamepad deadZone override, and touchCont
     input.setSteerSettings({ deadZone: 0.1 });
     pad.axes[0] = -0.09;
     expect(input.sample(1 / 400).steer + 0).toBe(0);
-  });
-
-  it("fires onBehaviorKey from touchControls on pointerdown and final lostpointercapture", () => {
-    const makeButton = (key) => {
-      const target = new EventTarget();
-      target.dataset = { key };
-      target.setPointerCapture = vi.fn();
-      return target;
-    };
-    const btnGas = makeButton("KeyW");
-    const classList = { toggle: vi.fn() };
-    vi.stubGlobal("document", {
-      body: { classList },
-      getElementById: () => null,
-      querySelectorAll: (sel) => (sel === "#touch button" ? [btnGas] : []),
-    });
-
-    const input = new Input();
-    const calls = [];
-    input.onBehaviorKey = (code, down, trusted, at) => calls.push({ code, down, trusted, at });
-
-    touchControls(input);
-
-    // First finger presses gas -> fires keydown
-    const down1 = Object.assign(new Event("pointerdown"), { pointerId: 1 });
-    Object.defineProperty(down1, "timeStamp", { value: 1234 });
-    btnGas.dispatchEvent(down1);
-    expect(input.keys.has("KeyW")).toBe(true);
-    expect(calls).toHaveLength(1);
-    expect(calls[0]).toMatchObject({ code: "KeyW", down: true, at: 1234 });
-
-    // Second finger on same button -> already held, does NOT duplicate keydown
-    const down2 = Object.assign(new Event("pointerdown"), { pointerId: 2 });
-    btnGas.dispatchEvent(down2);
-    expect(calls).toHaveLength(1);
-
-    // First finger lifts -> still held by pointer 2
-    btnGas.dispatchEvent(Object.assign(new Event("lostpointercapture"), { pointerId: 1 }));
-    expect(input.keys.has("KeyW")).toBe(true);
-    expect(calls).toHaveLength(1);
-
-    // Second finger lifts -> released and fires keyup
-    nowMs = 1500;
-    const up2 = Object.assign(new Event("lostpointercapture"), { pointerId: 2 });
-    Object.defineProperty(up2, "timeStamp", { value: 1500 });
-    btnGas.dispatchEvent(up2);
-    expect(input.keys.has("KeyW")).toBe(false);
-    expect(calls).toHaveLength(2);
-    expect(calls[1]).toEqual({ code: "KeyW", down: false, trusted: false, at: 1500 });
-  });
-
-  it("releases cleanly via pointerup/pointercancel when setPointerCapture throws, is idempotent, and propagates isTrusted + bounded timeStamp", () => {
-    const makeMockButton = (key) => {
-      const listeners = new Map();
-      return {
-        dataset: { key },
-        setPointerCapture: vi.fn(() => {
-          throw new Error("pointer capture unsupported");
-        }),
-        addEventListener: (type, fn) => {
-          if (!listeners.has(type)) listeners.set(type, []);
-          listeners.get(type).push(fn);
-        },
-        emit: (type, ev) => {
-          for (const fn of listeners.get(type) ?? []) fn(ev);
-        },
-      };
-    };
-
-    const btnGas = makeMockButton("KeyW");
-    const classList = { toggle: vi.fn() };
-    vi.stubGlobal("document", {
-      body: { classList },
-      getElementById: () => null,
-      querySelectorAll: (sel) => (sel === "#touch button" ? [btnGas] : []),
-    });
-
-    const input = new Input();
-    const calls = [];
-    input.onBehaviorKey = (code, down, trusted, at) => calls.push({ code, down, trusted, at });
-
-    touchControls(input);
-
-    // 1. Trusted press + pointerup release even though setPointerCapture throws
-    nowMs = 2000;
-    btnGas.emit("pointerdown", { pointerId: 10, isTrusted: true, timeStamp: 1980, preventDefault: vi.fn() });
-    expect(btnGas.setPointerCapture).toHaveBeenCalledWith(10);
-    expect(input.keys.has("KeyW")).toBe(true);
-    expect(calls[0]).toEqual({ code: "KeyW", down: true, trusted: true, at: 1980 });
-
-    nowMs = 2150;
-    btnGas.emit("pointerup", { pointerId: 10, isTrusted: true, timeStamp: 2140 });
-    expect(input.keys.has("KeyW")).toBe(false);
-    expect(calls).toHaveLength(2);
-    expect(calls[1]).toEqual({ code: "KeyW", down: false, trusted: true, at: 2140 });
-
-    // Duplicate lostpointercapture / pointercancel after pointerup must be idempotent
-    btnGas.emit("lostpointercapture", { pointerId: 10, isTrusted: true, timeStamp: 2150 });
-    btnGas.emit("pointercancel", { pointerId: 10, isTrusted: true, timeStamp: 2150 });
-    expect(calls).toHaveLength(2);
-
-    // 2. Untrusted press + pointercancel release with out-of-bounds timeStamps clamped to performance.now()
-    nowMs = 3000;
-    btnGas.emit("pointerdown", { pointerId: 11, isTrusted: false, timeStamp: -50, preventDefault: vi.fn() });
-    expect(input.keys.has("KeyW")).toBe(true);
-    expect(calls[2]).toEqual({ code: "KeyW", down: true, trusted: false, at: 3000 });
-
-    nowMs = 3250;
-    btnGas.emit("pointercancel", { pointerId: 11, isTrusted: false, timeStamp: 999_999 });
-    expect(input.keys.has("KeyW")).toBe(false);
-    expect(calls).toHaveLength(4);
-    expect(calls[3]).toEqual({ code: "KeyW", down: false, trusted: false, at: 3250 });
   });
 });
 
@@ -443,6 +330,9 @@ describe("hid-input WebHID trust guards", () => {
 });
 
 describe("standard gamepad speed-sensitive scaling, asymmetric slew, and counter-steer catch", () => {
+  // A controller set up before the three steps of help existed drives as it always did.
+  beforeEach(() => db.set("sttr-pad-assist", JSON.stringify({ enabled: true, traction: false, abs: false, stability: false })));
+
   const makePad = (ax0 = 0) => ({
     id: "Xbox Wireless Controller",
     index: 0,

@@ -157,6 +157,21 @@ describe("crowd-mesh", () => {
     expect(crowd.group.isGroup).toBeUndefined(); // three.js would not call update(camera) otherwise
   });
 
+  it("draws the same crowd more simply on the lower steps and exactly as before on the high one", () => {
+    const { crowd, see, step } = world();
+    step();
+    const view = [[10, 4, -20], [10, 4, 5]], high = see(...view);
+    crowd.setDetail("medium"); step();
+    const medium = see(...view);
+    crowd.setDetail("low"); step();
+    const low = see(...view);
+    expect(medium.triangles).toBeLessThan(high.triangles);
+    expect(low.triangles).toBeLessThan(medium.triangles * 0.8);
+    expect(low.near + low.mid + low.far).toBeGreaterThan(100); // nobody goes home
+    crowd.setDetail("high"); step();
+    expect(see(...view)).toEqual(high);
+  });
+
   it("draws fewer detailed people for a camera that rushes past, and all of them again when it stops or cuts", () => {
     const { crowd } = world();
     let t = 1000;

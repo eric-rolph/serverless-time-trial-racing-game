@@ -32,6 +32,7 @@
  * Strictly zero per-sample heap allocations, 100% bit-exact across 128-sample quanta,
  * sample-rate invariant across 32–96 kHz, denormal-safe, NaN-proof, and exact 0.0 at rest.
  */
+import { LowRate } from "./sound-math.js";
 
 const TWO_PI = Math.PI * 2;
 const WHEEL_CIRC = TWO_PI * 0.33; // ~2.073 m race slick circumference
@@ -1036,36 +1037,40 @@ if (typeof registerProcessor === "function") {
     static get parameterDescriptors() {
       return [
         { name: "brake", defaultValue: 0, minValue: 0, maxValue: 1 },
-        { name: "speed", defaultValue: 0, minValue: 0, maxValue: 150 },
-        { name: "rollL", defaultValue: 1, minValue: 0, maxValue: 1 },
-        { name: "rollR", defaultValue: 1, minValue: 0, maxValue: 1 },
-        { name: "loadL", defaultValue: 1, minValue: 0, maxValue: 1.5 },
-        { name: "loadR", defaultValue: 1, minValue: 0, maxValue: 1.5 },
-        { name: "heatL", defaultValue: 0.25, minValue: 0, maxValue: 1 },
-        { name: "heatR", defaultValue: 0.25, minValue: 0, maxValue: 1 },
-        { name: "preLockL", defaultValue: 0, minValue: 0, maxValue: 1 },
-        { name: "preLockR", defaultValue: 0, minValue: 0, maxValue: 1 },
-        { name: "wetness", defaultValue: 0, minValue: 0, maxValue: 1 },
-        { name: "surface", defaultValue: 1, minValue: 0, maxValue: 1 },
-        { name: "cockpit", defaultValue: 0, minValue: 0, maxValue: 1 },
-        { name: "doppler", defaultValue: 1, minValue: 0.5, maxValue: 1.8 },
-        { name: "bumpL", defaultValue: 0, minValue: -5, maxValue: 5 },
-        { name: "bumpR", defaultValue: 0, minValue: -5, maxValue: 5 },
-        { name: "decel", defaultValue: 0, minValue: 0, maxValue: 4 },
-        { name: "steer", defaultValue: 0, minValue: -1, maxValue: 1 },
-        { name: "absEnabled", defaultValue: 1, minValue: 0, maxValue: 1 },
-        { name: "rearLock", defaultValue: 0, minValue: 0, maxValue: 1 },
+        { name: "speed", defaultValue: 0, minValue: 0, maxValue: 150, automationRate: "k-rate" },
+        { name: "rollL", defaultValue: 1, minValue: 0, maxValue: 1, automationRate: "k-rate" },
+        { name: "rollR", defaultValue: 1, minValue: 0, maxValue: 1, automationRate: "k-rate" },
+        { name: "loadL", defaultValue: 1, minValue: 0, maxValue: 1.5, automationRate: "k-rate" },
+        { name: "loadR", defaultValue: 1, minValue: 0, maxValue: 1.5, automationRate: "k-rate" },
+        { name: "heatL", defaultValue: 0.25, minValue: 0, maxValue: 1, automationRate: "k-rate" },
+        { name: "heatR", defaultValue: 0.25, minValue: 0, maxValue: 1, automationRate: "k-rate" },
+        { name: "preLockL", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
+        { name: "preLockR", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
+        { name: "wetness", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
+        { name: "surface", defaultValue: 1, minValue: 0, maxValue: 1, automationRate: "k-rate" },
+        { name: "cockpit", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
+        { name: "doppler", defaultValue: 1, minValue: 0.5, maxValue: 1.8, automationRate: "k-rate" },
+        { name: "bumpL", defaultValue: 0, minValue: -5, maxValue: 5, automationRate: "k-rate" },
+        { name: "bumpR", defaultValue: 0, minValue: -5, maxValue: 5, automationRate: "k-rate" },
+        { name: "decel", defaultValue: 0, minValue: 0, maxValue: 4, automationRate: "k-rate" },
+        { name: "steer", defaultValue: 0, minValue: -1, maxValue: 1, automationRate: "k-rate" },
+        { name: "absEnabled", defaultValue: 1, minValue: 0, maxValue: 1, automationRate: "k-rate" },
+        { name: "rearLock", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
       ];
     }
 
-    synth = new BrakeSynth(sampleRate);
+    low = new LowRate(sampleRate, 2);
+    synth = new BrakeSynth(this.low.rate);
+    raw = {};
 
     process(_, outputs, params) {
-      const out = outputs[0];
+      const out = outputs[0], { low, raw } = this;
       if (!out || out.length === 0) return true;
-      const outL = out[0];
-      const outR = out[1] || outL;
-      this.synth.render(outL, outR, params);
+      const m = low.need(out[0].length), x = low.inputs(m);
+      for (const k in params) raw[k] = params[k];
+      raw.brake = low.param(params.brake, m);
+      this.synth.render(x[0], x[1], raw);
+      low.output(out, m);
       return true;
     }
   });

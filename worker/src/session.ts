@@ -5,12 +5,18 @@
 // the claimed lap duration, blocking instant offline solver uploads and
 // fast-forward speedhacks without introducing KV write latency.
 
-import type { LedgerClient } from "./ledger";
+import type { LedgerClient, SessionClaim } from "./ledger";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const SESSION_TTL_MS = 6 * 3600 * 1000; // 6 hours max validity
-const SESSION_USED_TTL_S = 6 * 3600 + 300; // slightly exceeds token TTL to prevent replay
+/**
+ * How long a finished lap may take to arrive. It may have been driven offline, so this is as long as a circuit lives.
+ * The lower bound (no lap faster than real time) is what stops solvers; an upper bound does not, since a solver can
+ * ask for a token after it has finished computing.
+ */
+export const LATE_LAP_MS = 75 * 3600 * 1000;
+const SESSION_USED_TTL_S = LATE_LAP_MS / 1000 + 300; // outlives every token it guards
 const SESSION_USED_TTL_MS = SESSION_USED_TTL_S * 1000;
 const MAX_USED_SIDS = 4096;
 const MIN_WALL_RATIO = 0.94; // allow minor clock skew / NTP step (~6% margin)
@@ -53,6 +59,8 @@ export interface SessionTokenPayload {
 export interface SessionBindOptions {
   pubkeyPrefix?: string;
   ipSubnetHash?: string;
+  /** Oldest token to accept, 6 hours unless said otherwise. */
+  maxAgeMs?: number;
 }
 
 export interface SessionVerification {
@@ -258,7 +266,7 @@ export async function verifySessionToken(
   }
 
   const elapsedMs = nowMs - payload.iat;
-  if (elapsedMs < -5000 || elapsedMs > SESSION_TTL_MS) {
+  if (elapsedMs < -5000 || elapsedMs > (bind?.maxAgeMs ?? SESSION_TTL_MS)) {
     return { ok: false, tampered: true, reason: "session_expired", payload, elapsedMs, flags: ["telemetry_tampered"] };
   }
 
@@ -313,6 +321,30 @@ export async function finalizeClaimedSession(
   } finally {
     inFlightSids.delete(sid);
   }
+}
+
+/** Without the ledger the answers live in KV, one entry beside each used token. */
+export async function keepAnswerKV(
+  kv: KVNamespace,
+  sid: string,
+  pubkey: string,
+  logSha256: string,
+  answer: Record<string, unknown> | null,
+): Promise<void> {
+  await kv.put(`ans:${sid}`, JSON.stringify({ pubkey, logSha256, answer }), { expirationTtl: SESSION_USED_TTL_S });
+}
+
+export async function recallAnswerKV(
+  kv: KVNamespace,
+  sid: string,
+  pubkey: string,
+  logSha256: string,
+): Promise<SessionClaim> {
+  const kept = await kv
+    .get<{ pubkey: string; logSha256: string; answer: Record<string, unknown> | null }>(`ans:${sid}`, "json")
+    .catch(() => null);
+  if (!kept || kept.pubkey !== pubkey || kept.logSha256 !== logSha256) return { state: "used" };
+  return kept.answer ? { state: "answered", answer: kept.answer } : { state: "checking" };
 }
 
 /** Check whether a session challenge ID has already been consumed by a validated submission. */

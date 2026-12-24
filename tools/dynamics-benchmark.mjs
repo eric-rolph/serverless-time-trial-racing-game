@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { Sim, STATUS, TICK_RATE, DT_MS } from "../worker/public/js/sim.js";
 import { buildRecording } from "../worker/public/js/replay-job.js";
 import { parseTrack } from "../worker/public/js/track.js";
+import { CAR } from "../worker/public/js/car-data.js";
 
 const asset = path => fileURLToPath(new URL("../assets/" + path, import.meta.url));
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
@@ -65,9 +66,10 @@ async function launch(module, wet, longRun = false) {
   const startX = s.pos[0];
   let shiftGear = 0, peakRearSlip = 0;
   const path = [];
-  while (s.speed * 3.6 < (longRun ? 170 : 80)) {
+  // The 0.8 s speed average lags a quick car by more than 10 km/h.
+  while (s.speed * 3.6 < (longRun ? 185 : 80) && s.pos[0] - startX < 405) {
     assert(tick < TICK_RATE * 20, "Could not reach launch target");
-    const shift = sim.gear() > shiftGear && sim.gear() < 6 && sim.rpm() >= 7000;
+    const shift = sim.gear() > shiftGear && sim.gear() < 6 && sim.rpm() >= CAR.shiftUpRpm;
     if (shift) shiftGear = sim.gear();
     s = step(0, 1, 0, shift);
     if (longRun && tick % toTicks(50) === 0) path.push([...s.pos]);
@@ -262,8 +264,8 @@ console.log(JSON.stringify({
   track: "week-902651", trackSha256: sha256(track.bytes), gpTrackSha256: sha256(gp.bytes),
   tickHz: TICK_RATE, straightRepeats: 2,
   protocol: {
-    launch: "1 s brake hold, full throttle to 80 km/h, upshift at 7000 rpm. Rear slip peak above 10 km/h.",
-    gp100To160Seconds: "Copper Ridge straight, same launch to 170 km/h. Linear crossing times from 20 Hz 3D path speeds averaged over 0.8 s.",
+    launch: `1 s brake hold, full throttle to 80 km/h, upshift at ${CAR.shiftUpRpm} rpm. Rear slip peak above 10 km/h.`,
+    gp100To160Seconds: "Copper Ridge straight, same launch to 185 km/h or 405 m. Linear crossing times from 20 Hz 3D path speeds averaged over 0.8 s.",
     braking: "Step brake to <= 1 km/h. Horizontal distance. Lock is either tire on axle <= -0.99 slip. Slip, force, rack and lock sampled at >= 10 km/h.",
     steering: "300 ms road-angle step then opposite for 300 ms. Held values average 100–300 ms of first pulse. Brake maintained across both pulses.",
     guide: guide ? "Verified demonstration lap, 20 Hz. 3D path speed over 0.8 s. Acceleration from 1 s speed change and horizontal velocity projected across the mid-interval heading. Nearest-sample quantiles." : undefined,

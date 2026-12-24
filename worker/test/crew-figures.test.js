@@ -1,0 +1,326 @@
+import { readFileSync, statSync } from "node:fs";
+import { gunzipSync } from "node:zlib";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import * as THREE from "../public/vendor/three.module.js";
+import { CrowdLife } from "../public/js/crowd-life.js";
+import { CrewFigures, HANDS, THING, bones, crewLook, lookOf, standing, unfold } from "../public/js/crew-figures.js";
+
+const MODELS = new URL("../public/models/", import.meta.url), BODIES = 8, STEPS = 3, THINGS = 5, NB = 31, CAP = 44, WIDE = 128;
+const F_HEAD = 36, F_HANDL = 48, F_HANDR = 60, FARM = 0.29, ROLES = ["MARSHAL", "FIRE", "MEDIC", "RECOVERY"];
+const read = () => { const raw = gunzipSync(readFileSync(new URL("crew.bin", MODELS))); return raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength); };
+let kit;
+beforeAll(() => { kit = unfold(read()); });
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+/** The show alone, on flat ground, with the camera a few metres away; `ready` puts the bodies there without a graphics card. */
+function show({ ready = true } = {}) {
+  const scene = new THREE.Scene(), cl = new CrowdLife({ scene, THREE, applyWorldAtmosphere: null, seed: 5, ambience: { userData: { sampleGroundHeight: () => 0 } }, layout: null, track: null });
+  cl._dirTimer = cl._pitCd = 1e9; cl.externalCamps = true;
+  if (ready) { cl.figures.ready = true; cl.figures.parts = kit.parts; }
+  const ctx = { carPos: new THREE.Vector3(999, 0, 0), carSpeed: 0, camPos: new THREE.Vector3(0, 1.6, 8), camFwd: new THREE.Vector3(0, 0, -1), caution: false, flagMode: 0, paused: false, rivals: null };
+  return { cl, scene, step: (n) => { for (let i = 0; i < n; i++) cl.update(1 / 60, ctx); } };
+}
+const simpleHidden = (cl, a) => cl._trim[0].array[a.mi * cl._bodyMult[0] * 4 + 3] === -1; // the actor's own place, also after its release
+/** The bone b of a row as crowd-life frames it: where the body's point p of the standing pose has gone. */
+function place(F, row, b, p) {
+  const d = F.data, o = row * WIDE * 4 + b * 12;
+  return [0, 4, 8].map((r) => d[o + r] * p[0] + d[o + r + 1] * p[1] + d[o + r + 2] * p[2] + d[o + r + 3]);
+}
+
+describe("the crew file", () => {
+  it("holds eight bodies in three steps of detail within the budget", () => {
+    expect(kit.parts).toHaveLength(BODIES * STEPS + THINGS * 2);
+    for (let b = 0; b < BODIES; b++) {
+      const n = [0, 1, 2].map((s) => kit.parts[b * STEPS + s].count / 3);
+      expect(n[0]).toBeGreaterThan(8000); expect(n[0]).toBeLessThanOrEqual(12000);
+      expect(n[1]).toBeLessThanOrEqual(2700); expect(n[2]).toBeLessThanOrEqual(750); // the simple figure has about 1,500
+    }
+  });
+
+  it("weighs less than 3.5 MB with all its pictures", () => {
+    let bytes = statSync(new URL("crew.bin", MODELS)).size;
+    for (let i = 0; i < BODIES + 3; i++) for (const s of ["", "_s"]) bytes += statSync(new URL(`crew_${i}${s}.webp`, MODELS)).size;
+    bytes += statSync(new URL("crew_11.webp", MODELS)).size; // the faces
+    expect(bytes).toBeLessThan(3.5e6);
+  });
+
+  it("has whole triangles, whole weights and only bones that exist", () => {
+    const n = kit.position.length / 4;
+    let high = 0;
+    for (const i of kit.index) if (i > high) high = i;
+    expect(high).toBe(n - 1);
+    let bad = 0;
+    for (let i = 0; i < n; i++) {
+      const w = kit.weight.subarray(i * 4, i * 4 + 4), s = kit.skin.subarray(i * 4, i * 4 + 4);
+      if (w[0] + w[1] + w[2] + w[3] !== 255 || Math.max(...s) >= NB) bad++;
+    }
+    expect(bad).toBe(0);
+  });
+
+  it("stands upright on the ground, as wide as the clear space it was measured for", () => {
+    for (let b = 0; b < BODIES; b++) {
+      const p = kit.parts[b * STEPS];
+      let low = 9, top = 0, front = 0;
+      for (let k = p.start; k < p.start + p.count; k++) { const v = kit.index[k] * 4; low = Math.min(low, kit.position[v + 1] / 4096); top = Math.max(top, kit.position[v + 1] / 4096); front = Math.max(front, Math.abs(kit.position[v + 2] / 4096)); }
+      expect(Math.abs(low)).toBeLessThan(0.02); expect(top).toBeGreaterThan(1.68); expect(top).toBeLessThan(1.8); expect(front).toBeLessThan(0.25);
+    }
+  });
+
+  it("holds the things of the crews where the simple ones hang", () => {
+    const box = (thing, step) => {
+      const p = kit.parts[BODIES * STEPS + thing * 2 + step], lo = [9, 9, 9], hi = [-9, -9, -9];
+      for (let k = p.start; k < p.start + p.count; k++) for (let c = 0; c < 3; c++) { const x = kit.position[kit.index[k] * 4 + c] / 4096; lo[c] = Math.min(lo[c], x); hi[c] = Math.max(hi[c], x); }
+      return { lo, hi, n: p.count / 3 };
+    };
+    for (const [name, lo, hi] of [["EXTINGUISHER", [-0.09, -0.49, -0.10], [0.09, 0.03, 0.13]], ["BAG", [-0.12, -0.42, -0.25], [0.12, 0.02, 0.25]], ["CUTTER", [-0.16, -0.18, -0.29], [0.16, 0.18, 0.46]], ["STRETCHER", [-0.30, -0.13, -2.24], [0.30, 0.06, 0.40]], ["RADIO", [-0.05, -0.08, -0.04], [0.05, 0.12, 0.04]]])
+      for (const step of [0, 1]) {
+        const b = box(THING[name], step);
+        for (let c = 0; c < 3; c++) { expect(b.lo[c], `${name} ${step}`).toBeGreaterThan(lo[c]); expect(b.hi[c], `${name} ${step}`).toBeLessThan(hi[c]); }
+        expect(b.n).toBeLessThanOrEqual(step ? 600 : 2600);
+      }
+  });
+
+  it("refuses anything else", () => { expect(() => unfold(new ArrayBuffer(64))).toThrow("not a crew file"); });
+});
+
+describe("the bones", () => {
+  it("leave the standing body as it is in the file", () => {
+    const rest = standing(), f = new Float64Array(NB * 12), P = new Float64Array(20);
+    P[6] = P[9] = 0.55; P[17] = 0.09; f[0] = f[4] = f[8] = 1; f[10] = 0.9;
+    bones(f, P, [0, 0, 0, 0, 0], [0, 0, 0, 0, 0], null, null, null);
+    for (let b = 0; b < NB; b++) for (let c = 0; c < 3; c++) {
+      const o = b * 12, back = f[o + c] * rest[o + 9] + f[o + 3 + c] * rest[o + 10] + f[o + 6 + c] * rest[o + 11] + f[o + 9 + c];
+      expect(back).toBeCloseTo(0, 9); // each joint goes back to the origin
+    }
+  });
+
+  it("put head and hands where the simple figure has them, in every act of a rescue", () => {
+    const rest = standing(), joint = (b) => { const o = b * 12; return [0, 1, 2].map((r) => -(rest[o + r * 3] * rest[o + 9] + rest[o + r * 3 + 1] * rest[o + 10] + rest[o + r * 3 + 2] * rest[o + 11])); };
+    // what a hand holds lies on the straight line through the forearm, a little beyond the wrist
+    const palm = (b) => { const e = joint(b), w = joint(b + 1), l = Math.hypot(w[0] - e[0], w[1] - e[1], w[2] - e[2]); return e.map((x, k) => x + (w[k] - x) / l * FARM); };
+    const { cl, step } = show();
+    ["IDLE", "KNEEL_WORK", "PUSH", "CARRY", "SPRAY", "ARMS_CROSSED", "SIGNAL", "STEADY", "KNEEL", "RADIO", "FLAG"].forEach((act, i) => {
+      const h = cl.castClaim(ROLES[i % 4], i * 1.5 - 7, 0, 0, 0.4 * i, { seed: 11 * i + 3, scale: 0.94 + 0.01 * i });
+      cl.castAct(h, act); step(50 + 7 * i);
+      const a = cl._castOf(h), F = cl.figures;
+      expect(a.fig, act).toBeGreaterThanOrEqual(0);
+      for (const [bone, frame, p] of [[4, F_HEAD, joint(4)], [8, F_HANDL, palm(8)], [21, F_HANDR, palm(21)]]) {
+        const at = place(F, a.fig, bone, p);
+        for (let k = 0; k < 3; k++) expect(Math.abs(at[k] - a.fr[frame + 9 + k]), `${act} ${bone}`).toBeLessThan(0.002);
+      }
+      cl.castRelease(h, true);
+    });
+  });
+
+  it("keep both soles out of the ground while somebody kneels, walks and runs", () => {
+    const { cl, step } = show();
+    let low = 9;
+    const lowest = (row, body) => {
+      const p = kit.parts[body * STEPS + 2];
+      for (let k = p.start; k < p.start + p.count; k++) {
+        const v = kit.index[k] * 4; let y = 0;
+        for (let b = 0; b < 4; b++) if (kit.weight[v + b]) y += kit.weight[v + b] / 255 * place(cl.figures, row, kit.skin[v + b], [kit.position[v] / 4096, kit.position[v + 1] / 4096, kit.position[v + 2] / 4096])[1];
+        low = Math.min(low, y);
+      }
+    };
+    for (const act of ["IDLE", "KNEEL_WORK", "KNEEL"]) {
+      const h = cl.castClaim("MARSHAL", 0, 0, 0, 0, { seed: 4, scale: 1 }), a = cl._castOf(h);
+      cl.castAct(h, act); step(90); lowest(a.fig, cl.figures.rows[a.fig].body); cl.castRelease(h, true);
+    }
+    expect(low).toBeGreaterThan(-0.035);
+  });
+});
+
+describe("who is who", () => {
+  it("sends one doctor at most", () => {
+    for (let seed = 0; seed < 30; seed++) {
+      const rows = [];
+      for (let i = 0; i < 4; i++) { const L = crewLook("MEDIC", seed * 3.1 + i, -1, rows); rows.push({ used: true, body: L.body, word: L.word, hat: L.hat[1], fade: L.suit[0] }); }
+      expect(rows.filter((r) => r.word === 4).length).toBeLessThanOrEqual(1);
+    }
+    expect(lookOf("MEDIC", 3, 1).word).toBe(4); // asked for
+  });
+
+  it("dresses every role in its own bodies and words", () => {
+    for (let s = 0; s < 40; s++) {
+      expect([0, 1, 5]).toContain(lookOf("MARSHAL", s).body); expect(lookOf("MARSHAL", s).word).toBe(0);
+      expect([2, 6]).toContain(lookOf("MEDIC", s).body); expect([1, 4]).toContain(lookOf("MEDIC", s).word);
+      expect([3, 7]).toContain(lookOf("FIRE", s).body); expect(lookOf("FIRE", s).word).toBe(2);
+      const R = lookOf("RECOVERY", s); expect([4, 5]).toContain(R.body); expect(R.word).toBe(3); // the third man is the older marshal in yellow
+      if (R.body !== 4) expect(R.suit[3]).toBeGreaterThan(0);
+    }
+  });
+
+  it("shows no face twice in the largest rescue, and as few bodies twice as there can be", () => {
+    for (let seed = 0; seed < 60; seed++) {
+      const rows = [];
+      for (const [role, n] of [["MARSHAL", 4], ["MEDIC", 3], ["RECOVERY", 3], ["FIRE", 3], ["MEDIC", 1]]) for (let i = 0; i < n; i++) {
+        const L = crewLook(role, seed * 7.3 + i, -1, rows), head = L.body * 2 + L.face;
+        expect(L.face === 0 || L.face === 1).toBe(true); expect(rows.some((r) => r.head === head), `${role} ${seed}`).toBe(false);
+        rows.push({ used: true, body: L.body, head, word: L.word, hat: L.hat[1], fade: L.suit[0] });
+      }
+      const M = rows.filter((r) => r.word === 0); expect(new Set(M.map((r) => r.body)).size).toBe(3); // four marshals, three bodies
+    }
+  });
+
+  it("puts nobody beside his double while there is another choice", () => {
+    for (let seed = 0; seed < 30; seed++) {
+      const rows = [];
+      for (const [role, n] of [["MARSHAL", 3], ["MEDIC", 2], ["FIRE", 2]]) for (let i = 0; i < n; i++) {
+        const L = crewLook(role, seed * 7.3 + i, -1, rows);
+        expect(rows.some((r) => r.body === L.body), `${role} ${seed}`).toBe(false);
+        rows.push({ used: true, body: L.body, head: L.body * 2 + L.face, word: L.word, hat: L.hat[1], fade: L.suit[0] });
+      }
+    }
+  });
+
+  it("knows the same hands for all", () => { for (const h of Object.values(HANDS)) { expect(h).toHaveLength(5); expect(h.every(Number.isFinite)).toBe(true); } });
+});
+
+describe("in the show", () => {
+  it("replaces the simple figure of a rescuer and gives the row back", () => {
+    const { cl, step } = show();
+    const h = cl.castClaim("MEDIC", 0, 0, 0, 0, { seed: 3 }), guest = cl.castClaim("SPECTATOR", 2, 0, 0, 0, { seed: 4 });
+    step(5);
+    const a = cl._castOf(h);
+    expect(a.fig).toBe(0); expect(simpleHidden(cl, a)).toBe(true); expect(cl.figures.stats.rows).toBe(1); expect(cl.figures.mesh.visible).toBe(true);
+    if (guest) expect(cl._castOf(guest)?.fig ?? -1).toBe(-1);
+    cl.castRelease(h, true); step(2);
+    expect(cl.figures.stats.rows).toBe(0); expect(cl.figures.mesh.visible).toBeFalsy(); expect(a.fig).toBe(-1); expect(simpleHidden(cl, a)).toBe(false);
+  });
+
+  it("keeps the simple figure where the files do not come, and says so once", async () => {
+    vi.stubGlobal("createImageBitmap", undefined);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {}), { cl, step } = show({ ready: false });
+    const h = cl.castClaim("MARSHAL", 0, 0, 0, 0, { seed: 3 });
+    step(1200); await cl.figures.load(); step(5);
+    expect(cl.figures.failed).toBe(true); expect(cl._castOf(h).fig).toBe(-1); expect(simpleHidden(cl, cl._castOf(h))).toBe(false); expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not change somebody the camera is looking at when the bodies arrive", () => {
+    const { cl, step } = show({ ready: false });
+    vi.spyOn(cl.figures, "load").mockResolvedValue(false);
+    const h = cl.castClaim("MARSHAL", 0, 0, 0, 0, { seed: 3 }), a = cl._castOf(h);
+    step(5); cl.figures.ready = true; cl.figures.parts = kit.parts; step(5);
+    expect(a.fig).toBe(-1); expect(simpleHidden(cl, a)).toBe(false);
+    const k = cl.castClaim("FIRE", 1, 0, 0, 0, { seed: 4 }); step(2);
+    expect(cl._castOf(k).fig).toBe(0);
+  });
+
+  it("goes back to the simple figure when the graphics card forgets the pictures, and fetches them again", () => {
+    const { cl, step } = show(), F = cl.figures, h = cl.castClaim("MARSHAL", 0, 0, 0, 0, { seed: 3 }), a = cl._castOf(h);
+    step(5); expect(a.fig).toBe(0);
+    const load = vi.spyOn(F, "load").mockResolvedValue(true), old = F.uniforms.uFigColor.value = { dispose: vi.fn() };
+    F.restore(); step(1);
+    expect(F.uniforms.uFigColor.value).toBe(F._blank[0]); expect(old.dispose).not.toHaveBeenCalled(); // it belongs to the lost context
+    expect(load).toHaveBeenCalledTimes(1); expect(a.fig).toBe(-1); expect(simpleHidden(cl, a)).toBe(false); expect(F.stats.rows).toBe(0);
+  });
+
+  it("asks for the files as soon as the show runs, long before the first rescuer, and only once", () => {
+    const { cl, step } = show({ ready: false }), load = vi.spyOn(cl.figures, "load").mockResolvedValue(false);
+    step(60); expect(load).not.toHaveBeenCalled();
+    step(60 * 3); expect(load).toHaveBeenCalledTimes(1);
+    cl.castClaim("MARSHAL", 0, 0, 0, 0, { seed: 3 }); step(600); expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks again until everything is there, and keeps what has arrived", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      vi.stubGlobal("createImageBitmap", async () => ({ width: 640, close() {} }));
+      const packed = readFileSync(new URL("crew.bin", MODELS)), asked = new Map(); let broken = true;
+      vi.stubGlobal("fetch", async (url) => {
+        const name = String(url).split("/").pop(); asked.set(name, (asked.get(name) || 0) + 1);
+        if (broken && name === "crew_4.webp") return new Response("", { status: 503 });
+        return new Response(name === "crew.bin" ? packed : new Uint8Array(8));
+      });
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {}), F = new CrewFigures({ THREE });
+      const settled = async (p) => { let done = false, value; p.then((v) => { done = true; value = v; }); while (!done) { await vi.advanceTimersByTimeAsync(200); await new Promise((r) => setImmediate(r)); } return value; };
+      expect(await settled(F.load())).toBe(false);
+      expect(F.failed).toBe(true); expect(asked.get("crew_4.webp")).toBe(3);
+      await vi.advanceTimersByTimeAsync(20000); expect(await settled(F.load())).toBe(false);
+      broken = false; await vi.advanceTimersByTimeAsync(20000);
+      expect(await settled(F.load())).toBe(true);
+      expect(F.failed).toBe(false); expect(asked.get("crew.bin")).toBe(1); expect(asked.get("crew_0.webp")).toBe(1); expect(asked.get("crew_4.webp")).toBe(7);
+      expect(warn).toHaveBeenCalledTimes(1); expect(F._layers.pictures).toHaveLength(23);
+      F.dispose();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("has a row for everybody a rescue can need, and none for one more", () => {
+    const { cl } = show(), F = cl.figures, look = lookOf("MARSHAL", 1);
+    for (let i = 0; i < CAP; i++) expect(F.wear(look)).toBe(i);
+    expect(F.wear(look)).toBe(-1);
+    F.drop(7, false); expect(F.wear(look)).toBe(7);
+  });
+
+  it("draws everybody with one call, finer from near than from afar, and nobody behind the camera", () => {
+    const { cl, step } = show(), F = cl.figures;
+    for (const [x, z] of [[0, 5], [0, -12], [0, -70], [0, 30]]) cl.castClaim("MARSHAL", x, 0, z, 0, { seed: 3 + z });
+    step(3);
+    const cam = new THREE.PerspectiveCamera(40, 16 / 9, 0.1, 500); cam.position.set(0, 1.6, 8); cam.updateMatrixWorld(); cam.updateProjectionMatrix();
+    const renderer = { getRenderTarget: () => null, getDrawingBufferSize: (v) => v.set(1920, 1080), copyTextureToTexture() {} };
+    F.mesh.onBeforeRender(renderer, null, cam);
+    const n = [...F.mesh._multiDrawCounts.slice(0, 4)].map((c) => c / 3);
+    expect(n[0]).toBeGreaterThan(8000); expect(n[1]).toBeLessThanOrEqual(2700); expect(n[1]).toBeGreaterThan(1500); expect(n[2]).toBeLessThanOrEqual(750); expect(n[2]).toBeGreaterThan(0); expect(n[3]).toBe(0);
+    expect(F.stats).toMatchObject({ draws: 3, triangles: n[0] + n[1] + n[2] });
+  });
+
+  it("writes its shader into the standard one completely", () => {
+    const F = new CrewFigures({ THREE, doc: null }), s = { vertexShader: THREE.ShaderLib.standard.vertexShader, fragmentShader: THREE.ShaderLib.standard.fragmentShader, uniforms: {} };
+    F.material.onBeforeCompile(s);
+    for (const t of ["figSkin(figRow)", "vFigP ="]) expect(s.vertexShader).toContain(t);
+    for (const t of ["diffuseColor.rgb = figC", "roughnessFactor = figRough", "figN.x", "reflectedLight.directDiffuse *= 0.45"]) expect(s.fragmentShader).toContain(t);
+    expect(Object.keys(s.uniforms)).toEqual(expect.arrayContaining(["uFigBones", "uFigColor", "uFigShape", "uFigWords", "uFigEyes", "uFigWordAt"]));
+    F.dispose();
+  });
+});
+
+describe("what the crews hold", () => {
+  const P_EXT = 7, P_KIT = 12, T_BAG = 1, near = (cl, slots) => slots.filter((p) => p.active);
+  const kitShape = (cl, p) => cl._propKit[P_KIT].array[p.idx * 4];
+
+  it("is drawn with the people, in place of the simple shape and exactly where that was", () => {
+    const { cl, step } = show(), medic = cl.castClaim("MEDIC", 0, 0, 0, 0, { seed: 4 }), fire = cl.castClaim("FIRE", 1, 0, 0, 0, { seed: 3 });
+    cl.castProp(medic, "BAG"); cl.castProp(fire, "EXTINGUISHER"); step(30);
+    const F = cl.figures, [bag] = near(cl, cl._propSlots[P_KIT]), [ext] = near(cl, cl._propSlots[P_EXT]);
+    expect(F._shown).toBe(2);
+    expect(kitShape(cl, bag)).toBe(-9); expect(cl._propMesh[P_EXT].visible).toBe(false);
+    expect(bag.zeroed || ext.zeroed).toBe(false); // the matrices stay for whoever measures the clear space
+    const held = F.held.slice(0, 2), of = (kind) => held.findIndex((h) => h.body === kind);
+    for (const [kind, k, p] of [[THING.EXTINGUISHER, P_EXT, ext], [THING.BAG, P_KIT, bag]]) {
+      const o = (CAP + of(kind)) * WIDE * 4, m = cl._propArr[k];
+      expect(of(kind)).toBeGreaterThanOrEqual(0);
+      for (let r = 0; r < 3; r++) for (let c = 0; c < 4; c++) expect(F.data[o + r * 4 + c]).toBeCloseTo(m[p.idx * 16 + c * 4 + r], 5);
+    }
+  });
+
+  it("is simple as long as the bodies are not there, and again when they are lost", () => {
+    const { cl, step } = show({ ready: false }), medic = cl.castClaim("MEDIC", 0, 0, 0, 0, { seed: 4 }), fire = cl.castClaim("FIRE", 1, 0, 0, 0, { seed: 3 });
+    cl.castProp(medic, "BAG"); cl.castProp(fire, "EXTINGUISHER"); step(30);
+    const [bag] = near(cl, cl._propSlots[P_KIT]);
+    expect(kitShape(cl, bag)).toBe(T_BAG); expect(cl._propMesh[P_EXT].visible).toBe(true); expect(cl.figures._shown).toBe(0);
+    cl.figures.ready = true; cl.figures.parts = kit.parts; step(2);
+    expect(kitShape(cl, bag)).toBe(-9); expect(cl._propMesh[P_EXT].visible).toBe(false);
+    cl.figures.ready = false; step(2);
+    expect(kitShape(cl, bag)).toBe(T_BAG); expect(cl._propMesh[P_EXT].visible).toBe(true);
+  });
+
+  it("puts a radio in the left hand of whoever speaks into it", () => {
+    const { cl, step } = show(), h = cl.castClaim("MARSHAL", 0, 0, 0, 0, { seed: 9 });
+    cl.castAct(h, "RADIO"); step(90);
+    const F = cl.figures, a = cl._actors.find((x) => x.active && x.fig >= 0);
+    expect(F._shown).toBe(1); expect(F.held[0].body).toBe(THING.RADIO);
+    const hand = a.fr.slice(F_HANDL + 9, F_HANDL + 12), r = F.held[0], head = a.fr.slice(F_HEAD + 9, F_HEAD + 12);
+    expect(Math.hypot(r.x - hand[0], r.y - hand[1], r.z - hand[2])).toBeLessThan(0.13);
+    expect(Math.hypot(r.x - head[0], r.y - head[1], r.z - head[2])).toBeLessThan(0.36);
+    cl.castAct(h, "ARMS_CROSSED"); step(3);
+    expect(F._shown).toBe(0);
+  });
+
+  it("falls back to the simple shapes when there is no room for more", () => {
+    const { cl } = show(), F = cl.figures, m = new Float32Array(16); m[0] = m[5] = m[10] = m[15] = 1;
+    let n = 0; while (F.thing(THING.BAG, m, 0)) n++;
+    expect(n).toBe(20); expect(F.thing(THING.BAG, m, 0)).toBe(false);
+    F.finish(); expect(F.thing(THING.BAG, m, 0)).toBe(true);
+  });
+});

@@ -75,7 +75,7 @@ try {
       await page.waitForSelector("#review");
       await page.click("#playRecording");
       const [masts, halos] = await page.evaluate(() => [
-        __sttr.scene.getObjectByName("Circuit floodlights").count, __sttr.lighting.halos.count,
+        __sttr.scene.getObjectByName("Circuit floodlights").count + (__sttr.scene.getObjectByName("Fence floodlights")?.count ?? 0), __sttr.lighting.halos.count,
       ]);
       assert.ok(masts > 0 && masts === halos);
       let count = 0;

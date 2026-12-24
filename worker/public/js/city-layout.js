@@ -21,6 +21,7 @@ const STREETS = [
 const SIDE_HALF = 3.1;    // carriageway of a side street
 const SIDE_ROOM = 5.4;    // the same with its pavements
 const KERB_ROOM = 4.7;    // no house stands nearer to the middle of a side street
+const EAVES_ROOM = 1.7;   // m between two houses that share no wall: both roofs stand out over it
 const REACH = 60;         // m from the road a car can get to: every house up to there is solid
 const MAX_SOLIDS = 1150;  // walls come first; in a very large town the last gardens get no tree
 const MAX_STEP = 1.2;     // m from the pavement up to a door in the first row
@@ -302,9 +303,9 @@ export function planCity(ctx) {
     return { front, back, door, lo };
   };
   let steep = false; // the last house found no place because its front would hang in the air
-  const put = (band, q, kind, floors, more = {}) => {
+  const put = (band, q, kind, floors, more = {}, beside = null) => { // beside: the house before it in the row
     steep = false;
-    if (!ways.clear(q, 0) || !houses.clear(q, -0.06)) return null;
+    if (!ways.clear(q, 0) || !houses.clear(q, -0.06) || !houses.clear(q, EAVES_ROOM, [beside])) return null;
     const g = groundUnder(q, band > 1);
     // a hill behind the house is dug into, up to the ceiling of the ground floor, rather than lifting the front off the street
     const y = Math.max(g.front + 0.14, Math.min(g.back - 1.1, g.front + 0.7));
@@ -480,9 +481,9 @@ export function planCity(ctx) {
         steep = false;
         const q = footprint(stationAt(mid), out, B.front, wide, d, B.toRoad);
         if (!taken.clear(q, 0.35) || (band === 0 && !rectClearOfProps(q, 1.4)) || !offRoad(q, q.i, out, Math.max(B.front, B.back), 3, B.clear - 0.8)) return false;
-        const b = put(band, q, kind, floors, more);
+        const b = put(band, q, kind, floors, more, last);
         if (!b) return false;
-        if (last && !single && rectGap(q, lastQ) < 0.35) {
+        if (last && rectGap(q, lastQ) < 0.35) {
           // they share a wall as high as the lower of the two; "right" is +r, which runs along the lap on one side only
           const along = (b.x - last.x) * last.rx + (b.z - last.z) * last.rz > 0;
           if (along) { last.right = b.id + 1; b.left = last.id + 1; } else { last.left = b.id + 1; b.right = last.id + 1; }

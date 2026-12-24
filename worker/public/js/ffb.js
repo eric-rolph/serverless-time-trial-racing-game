@@ -12,6 +12,8 @@
 // Firmware support varies. A sent command is not confirmation of the physical
 // wheel's output. Keep a way to disable the base independently of the page.
 
+import { receivers } from "./haptics.js";
+
 const FANATEC_VID = 0x0eb7;
 const LOGITECH_VID = 0x046d;
 const PID_USAGE_PAGE = 0x000f;
@@ -21,6 +23,27 @@ const REPORT_MS = 8;
 const KEEPALIVE_MS = 50;
 const STALE_MS = 100;
 const WHEEL_RADIUS_M = 0.33;
+
+// The AR-01 weighs 800 kg, so its rack is light in slow corners, and its wings
+// press the front down so hard that the rack passes 25 Nm in fast ones. The
+// curve lifts the light end and bends the heavy one towards RACK_TOP: the wheel
+// still gets heavier with speed, and its loudest moment stays below the point
+// where the output would flatten.
+const RACK_LIFT = 1.25;
+const RACK_BEND_NM = 18.4;
+export function rackWeight(nm) {
+  const x = nm / RACK_BEND_NM;
+  return RACK_LIFT * nm / Math.sqrt(1 + x * x);
+}
+
+// Short signals: strength in Nm, frequency, length and number of beats. All of
+// them swing around zero, so none can pull the wheel to a side.
+const CUES = Object.freeze({
+  wing: { nm: 0.55, hz: 34, sec: 0.07, beats: 1 },
+  empty: { nm: 0.5, hz: 22, sec: 0.09, beats: 2 },
+  limit: { nm: 1.1, hz: 15, sec: 0.14, beats: 2 },
+});
+const CUE_PAUSE_SEC = 0.07;
 
 // USB HID PID 1.0 Usage IDs (Usage Page 0x000F)
 const PID_U_SET_EFFECT = 0x000f0021;
@@ -323,11 +346,14 @@ export class FanatecFFB {
     this._lockPhase = 0;
     this._scrubPhase = 0;
     this._shiftKickNm = 0;
+    this._cue = null;
+    this._cueSec = 0;
     this._prevSteer = null;
     this._steerVel = 0;
     this._prevMeanNm = 0;
     this._prevOutNm = 0;
     this._hasPrevOut = false;
+    receivers.wheel = this;
     this.resetStats();
     // Input-axis decoding for WebHID devices lives in hid-input.js — app.js
     // registers this device there on connect, so torque and steering input
@@ -592,6 +618,26 @@ export class FanatecFFB {
       Math.abs(this._shiftKickNm) > 1e-4 || this._suspBumpJolt > 1e-3;
   }
 
+  /** A short signal on top of the road: "wing", "empty" or "limit". A locked wheel
+   *  needs none, its shudder is part of the hints. */
+  signal(name) {
+    const cue = CUES[name];
+    if (!cue || this.stopped || (this._cue?.nm ?? 0) > cue.nm) return;
+    this._cue = cue;
+    this._cueSec = 0;
+  }
+
+  _cueTorque(dt) {
+    const cue = this._cue, beat = cue.sec + CUE_PAUSE_SEC, t = this._cueSec;
+    this._cueSec += dt;
+    if (t >= beat * cue.beats) {
+      this._cue = null;
+      return 0;
+    }
+    const s = t % beat;
+    return s < cue.sec ? cue.nm * Math.sin(2 * Math.PI * cue.hz * s) * Math.sin(Math.PI * s / cue.sec) : 0;
+  }
+
   /** Sample once per physics tick (400 Hz). No HID traffic in the normal hot path.
    *  Optional 3rd arg `hints` accepts `{ kerbDelta, frontUndersteer, speedMps, steer, yawRate, frontLock, rawSteer, frontUtil, shiftDir, wheelDamage, flatSpotSev, bumpstop, wheelSpeed }`. */
   sample(torqueNm, dtSec, hints = null) {
@@ -620,6 +666,7 @@ export class FanatecFFB {
         hints.bumpstop ?? 0,
         hints.wheelSpeed ?? 0,
       );
+      torqueNm = rackWeight(torqueNm);
     }
     // Keep the original 120 Hz pole, now evaluated on the simulation clock.
     // Integrate *signed* torque so an oscillating kerb cannot become a steady
@@ -761,7 +808,7 @@ export class FanatecFFB {
         if (this._suspBumpJolt < 1e-3) this._suspBumpJolt = 0;
       }
 
-      this._tactileImpulse += (kerbNm + lockNm + gyroNm + dampNm + bumpstopNm + scrubNm + shiftNm + flatSpotNm + suspBumpNm) * dtSec;
+      this._tactileImpulse += (kerbNm + lockNm + gyroNm + dampNm + bumpstopNm + scrubNm + shiftNm + flatSpotNm + suspBumpNm + (this._cue ? this._cueTorque(dtClamped) : 0)) * dtSec;
       this._usImpulse += this._tactileUndersteer * dtSec;
     }
 
@@ -910,6 +957,7 @@ export class FanatecFFB {
     this._scrubPhase = this._shiftKickNm = this._tactileFrontUtil = 0;
     this._tactileSuspBump = this._prevSuspBump = this._suspBumpJolt = this._suspBumpPhase = 0;
     this._tactileWheelSpeed = 0;
+    this._cue = null;
     this._hasWheelImperfection = false;
     if (this._wheelDmg) this._wheelDmg.fill(0);
     if (this._flatSpot) this._flatSpot.fill(0);
@@ -941,6 +989,7 @@ export class FanatecFFB {
   async stop() {
     if (this.stopped) return;
     this.stopHighRatePump();
+    if (receivers.wheel === this) receivers.wheel = null;
     // Render frames can still arrive while the disable report is pending.
     this.neutral();
     this.stopped = true;

@@ -1,5 +1,30 @@
 # physics/ — implementation notes, discoveries, contract deviations
 
+## The light car (December 2026)
+
+- Mass 1,350 → 800 kg. Springs, dampers, bars, brakes, gears, engine, downforce
+  and tires were tuned together. Tables with today's values:
+  [suspension](../docs/SUSPENSION.md), [drivetrain](../docs/DRIVETRAIN.md),
+  [tires](../docs/TIRE-MODEL.md). Measured results: [dynamics](../docs/DYNAMICS.md).
+- The spins had one cause: both axles reached their limit at the same slip angle
+  and the rear built its force later than the front. The rear tires are now 14%
+  stiffer per degree and have 8% more grip than the fronts, and two thirds of the
+  anti-roll stiffness sit at the front. The front lets go first at every speed.
+- `src/drs.c` works out the wing zones when a track is loaded. It repeats
+  `computeCircuitDrsZones()` of `worker/public/js/ai-race.js` step by step. If one
+  changes, change the other: `worker/test/car-class.test.js` compares them.
+- Wing, battery, wear and track limits are part of the vehicle state but not of
+  the 200-byte frame or the hash. They act on the forces, so a difference shows
+  up in the hash a few ticks later.
+- A light car can stand on a loose object. `crash.c` leaves an object asleep
+  while the car only rests on it, and stops nudging one that it has leaned
+  against four times on the same spot.
+- After every kernel change run `node tools/car_table.mjs`: rivals, driver aids,
+  sound and screens read the car from `worker/public/js/car-data.js`.
+- The two vehicle hashes in `tests/test_track_v2.c` come from a build in which the
+  off-road terrain ray always misses (`if ( 0 && tray.hit )`). Capture them again
+  after every change to the car and compare with the normal build.
+
 ## Contact dynamics and wet practice
 
 The current kernel applies a load-dependent longitudinal relaxation time
@@ -21,13 +46,10 @@ The chassis faces +Z with +Y up. The left axis is +X. The four stored slots
 are **FR, FL, RR, RL**. The wheel loop uses one side sign for hardpoint X,
 toe, camber thrust and scrub torque. Positive steering turns left.
 
-The struts have a 0.31 m rest length and 0.25 m of travel. The wheel centers
+The struts have a 0.31 m rest length and 0.145 m of travel. The wheel centers
 are 0.84 m either side of the centerline. At rest, the front and rear springs
-compress about 46 and 57 mm respectively. The current brush model uses
-`brush_mu_s = 1.325`, `k_load = 0.19` and `camber_thrust = 0.6`. The
-[calibration results](../docs/SUSPENSION.md#load-transfer-calibration) explain
-the measured load-transfer effect. The corrected side signs and tire forces
-change replay hashes without changing the wheel slots or binary layout.
+compress 36 and 45 mm. The corrected side signs and tire forces change replay
+hashes without changing the wheel slots or binary layout.
 
 The dated notes below preserve earlier configurations and measurements.
 For current values, see `kTuning` in [vehicle.c](src/vehicle.c).
