@@ -14,6 +14,7 @@
 import { fetchPacked } from "./packed.js";
 import { get, sized, startFirst } from "./loader.js";
 import { settle } from "./gait.js";
+import { BEATS, BEATS_GLSL } from "./rescue-lights.js";
 
 const CAP = 44, HELD = 20, ROWS = CAP + HELD;           // rows for people, then for what they hold
 const WIDE = 128, NB = 31, LOOK = 96;                   // texels per row, bones, first texel of the looks
@@ -227,7 +228,7 @@ const FRAGMENT_PARS = `#include <common>
 ${VARY}precision highp sampler2DArray;
 uniform sampler2DArray uFigColor; uniform sampler2DArray uFigShape; uniform sampler2D uFigWords; uniform vec4 uFigEyes[${BODIES}]; uniform vec2 uFigWordAt[${WORDS.length}]; uniform vec4 uFigFaceAt[${BODIES}];
 uniform vec3 uHeadlightPos; uniform vec3 uHeadlightDir; uniform float uHeadlightInt;
-float figRough, figBand; vec3 figN; vec3 figEye;
+${BEATS_GLSL}float figRough, figBand; vec3 figN; vec3 figEye;
 float figHash(vec3 p) { p = fract(p * vec3(0.1031, 0.1030, 0.0973)); p += dot(p, p.yxz + 33.33); return fract((p.x + p.y) * p.z); }
 float figNoise(vec3 p) { // -1..1, smooth
   vec3 i = floor(p), f = p - i; f = f * f * (3.0 - 2.0 * f);
@@ -355,6 +356,7 @@ const FRAGMENT_GLOW = `#include <emissivemap_fragment>
   float back = smoothstep(0.90, 0.998, dot(to, normalize(cameraPosition - vAtmoWorldPos)));
   vec3 lamp = atmoLamps(vAtmoWorldPos);
   totalEmissiveRadiance += figC * figBand * (vec3(1.0, 0.98, 0.94) * beam * (0.25 + 1.9 * back) + lamp * 0.22);
+  totalEmissiveRadiance += beatLight(vAtmoWorldPos, inverseTransformDirection(normal, viewMatrix), figC, figBand) * vFigI.x;
 }
 `;
 
@@ -374,7 +376,7 @@ export class CrewFigures {
     this._blank = [this._array(1, 1, true), this._array(1, 1, false)];
     this.uniforms = {
       uFigBones: { value: T }, uFigColor: { value: this._blank[0] }, uFigShape: { value: this._blank[1] }, uFigWords: { value: this._words(doc) },
-      uFigEyes: { value: EYES.map((e) => new THREE.Vector4(...e)) }, uFigFaceAt: { value: FACE_AT.map((f, i) => new THREE.Vector4(...f, EYE_MID[i])) }, uFigWordAt: { value: WORD_AT.map((w) => new THREE.Vector2(...w)) },
+      uFigEyes: { value: EYES.map((e) => new THREE.Vector4(...e)) }, uFigFaceAt: { value: FACE_AT.map((f, i) => new THREE.Vector4(...f, EYE_MID[i])) }, uFigWordAt: { value: WORD_AT.map((w) => new THREE.Vector2(...w)) }, ...BEATS,
     };
     this.material = this._material(applyWorldAtmosphere);
     this.mesh = this._mesh();
@@ -437,7 +439,7 @@ worldPosition = figHere;`);
       if (atmosphere) f = f.replace("#include <emissivemap_fragment>", FRAGMENT_GLOW);
       s.fragmentShader = f;
     };
-    m.customProgramCacheKey = () => "crew-figure-4";
+    m.customProgramCacheKey = () => "crew-figure-5";
     return m;
   }
 

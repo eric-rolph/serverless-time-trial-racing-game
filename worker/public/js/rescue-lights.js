@@ -8,6 +8,25 @@
 import { BEACON_CYCLE } from "./fleet-surface.js";
 
 export const NGLOW = 72;
+/** The three vehicles nearest to the camera, for whoever stands in their light: roof [x, y, z, way to the front], forward [x, y, z, headlamps], colour of the beacons now. */
+export const BEATS = { uBeatAt: { value: new Float32Array(12) }, uBeatTo: { value: new Float32Array(12) }, uBeatCol: { value: new Float32Array(9) } };
+export const BEATS_GLSL = `uniform vec4 uBeatAt[3];
+uniform vec4 uBeatTo[3];
+uniform vec3 uBeatCol[3];
+/** Light on a surface of colour c at wp; band 0 to 1: cloth that throws light back to where it came from. */
+vec3 beatLight(vec3 wp, vec3 n, vec3 c, float band) {
+  vec3 sum = vec3(0.0), eye = normalize(cameraPosition - wp);
+  for (int i = 0; i < 3; i++) {
+    if (uBeatAt[i].w <= 0.0) continue;
+    vec3 l = uBeatAt[i].xyz - wp; float d = max(dot(l, l), 0.5); l *= inversesqrt(d);
+    vec3 h = uBeatAt[i].xyz + uBeatTo[i].xyz * uBeatAt[i].w - vec3(0.0, 1.1, 0.0) - wp; float f = max(dot(h, h), 1.0); h *= inversesqrt(f);
+    float cone = smoothstep(0.78, 0.96, dot(-h, uBeatTo[i].xyz)) * uBeatTo[i].w * min(1.0, 70.0 / f);
+    sum += uBeatCol[i] * (c * (1.1 * max(0.0, dot(n, l) * 0.8 + 0.2)) + band * (0.16 + 0.9 * smoothstep(0.88, 0.995, dot(l, eye)))) / (1.0 + 0.045 * d);
+    sum += vec3(1.0, 0.95, 0.86) * cone * (c * (0.9 * max(0.0, dot(n, h))) + band * 0.5 * smoothstep(0.88, 0.995, dot(h, eye)));
+  }
+  return sum;
+}
+`;
 const BLUE = 0, AMBER = 1, SLOTS = 7; // as many vehicles as the fleet has
 /** The two nets: knots across and along, where they begin and how far apart the knots are [m]. Even numbers of meshes, so that every second line is a net of its own. */
 const NETS = [{ nx: 5, nz: 11, x: -3.4, z: 0, dx: 1.7, dz: 1.26 }, { nx: 11, nz: 11, x: -6.5, z: -6.5, dx: 1.3, dz: 1.3 }], KNOTS = NETS.map((q) => q.nx * q.nz), EACH = KNOTS[0] + KNOTS[1];
@@ -91,7 +110,7 @@ void main() {
     this.glows.name = "Rescue lamp glows"; this.glows.renderOrder = 6; this.pools.name = "Rescue light on the ground"; this.pools.renderOrder = 4.2; // over road paint, worn verges and tyre marks, under smoke
   }
 
-  begin(cam, fwd, night, time, dt) { this.cam.copy(cam); this.fwd.copy(fwd); this.night = night; this.time = time; this.dt = dt; this.n = this.m = 0; for (const q of this.tint) q.set(0, 0, 0); }
+  begin(cam, fwd, night, time, dt) { this.cam.copy(cam); this.fwd.copy(fwd); this.night = night; this.time = time; this.dt = dt; this.n = this.m = 0; for (const q of this.tint) q.set(0, 0, 0); this.beats = 0; BEATS.uBeatAt.value.fill(0); }
 
   /** Brightness of one beacon slot now, as the lens shows it. */
   flash(v, slot) {
@@ -123,7 +142,17 @@ void main() {
     const b = blue * dim, a = amber * dim, head = this.tint[s * 2], beat = this.tint[s * 2 + 1];
     if (h > 0.05) head.set(4.6 * h * dim, 4.3 * h * dim, 3.7 * h * dim);
     if (b + a > 0.02) beat.set(0.25 * b + 4.2 * a, 0.9 * b + 1.7 * a, 5.6 * b + 0.12 * a);
+    if (h > 0.05 || b + a > 0.02) this._beat(e, far, H[2], h * dim, beat);
     if (h > 0.05 || b + a > 0.02) { this.m++; this._lay(v, ground, s, H[2]); }
+  }
+
+  _beat(e, far, front, head, colour) {
+    const D = this._far ??= new Float64Array(3); let k = this.beats;
+    if (k > 2) { k = D[0] > D[1] ? (D[0] > D[2] ? 0 : 2) : D[1] > D[2] ? 1 : 2; if (D[k] <= far) return; } else this.beats++;
+    D[k] = far; const A = BEATS.uBeatAt.value, F = BEATS.uBeatTo.value, C = BEATS.uBeatCol.value, o = k * 4;
+    A[o] = e[4] * 2 + e[12]; A[o + 1] = e[5] * 2 + e[13]; A[o + 2] = e[6] * 2 + e[14]; A[o + 3] = front;
+    F[o] = e[8]; F[o + 1] = e[9]; F[o + 2] = e[10]; F[o + 3] = head;
+    C[k * 3] = colour.x; C[k * 3 + 1] = colour.y; C[k * 3 + 2] = colour.z;
   }
 
   _glow(e, L, size, r, g, b) {
@@ -166,6 +195,6 @@ void main() {
     if (on) { this.laid.fill(NaN); for (let i = 0; i < p.count; i++) p.setXYZ(i, x + (i % 5) * 0.004, y + (i % 3) * 0.004, z); p.needsUpdate = true; }
     this.pools.visible = !!on;
   }
-  hide() { this.glows.visible = this.pools.visible = false; }
+  hide() { this.glows.visible = this.pools.visible = false; BEATS.uBeatAt.value.fill(0); }
   dispose() { for (const m of [this.glows, this.pools]) { m.removeFromParent(); m.geometry.dispose(); m.material.dispose(); } this.glows.dispose(); }
 }
