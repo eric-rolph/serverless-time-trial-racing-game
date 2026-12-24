@@ -6,7 +6,7 @@ import { REJECTION_DETAIL_MAP, FLAG_LABELS, claimProblem, formatRejection } from
 import { prepareRecording } from "./replay-job.js";
 import { opportunities, reviewControls, orbitDrag, photoControls } from "./review-controls.js";
 import { DistanceTrace, lapGraph } from "./trace.js";
-import { describeTrack, practiceOption, sessionPreferences, debrief, turnSelector, cornerDebrief, distanceLabel, loadingCircuit, screens, hud, brakingZones, untilText } from "./session.js";
+import { describeTrack, practiceOption, sessionPreferences, debrief, turnSelector, cornerDebrief, distanceLabel, loadingCircuit, screens, hud, brakingZones, untilText, place as venueNow } from "./session.js";
 import { gridState, gridCamera, contactPatch, createContactPatch, photoCamera, broadcastPlan, filmPass, resetBroadcastDirector, selectBroadcastFocusCar, selectBroadcastInsert, applyBroadcastOnboardCamera, SHELL_Y } from "./presentation.js";
 import { PaceBook, PRACTICE_TICKS, deltaSeconds, referenceAt } from "./pace.js";
 import { Sim, STATUS, FLAG, DT_MS, LapWatch } from "./sim.js";
@@ -46,6 +46,7 @@ import { voiceClips } from "./voice-clips.js";
 import { setupSound } from "./sound-setup.js";
 import { buildCar, buildWheel, setStaticWheelLoad } from "./car.js";
 import { DEFAULT_TEAM_ID, resolveTeamLivery, TEAM_LIVERIES } from "./liveries.js";
+import { clipControls } from "./replay-clip.js";
 import { loadHeroAssets, loadGisMountain } from "./assets.js";
 import { Crumple } from "./crumple.js";
 import { DestructionManager } from "./destruction.js";
@@ -3893,6 +3894,7 @@ let sessionGhost = null; // downloaded leaderboard lap (replay viewer)
 let sessionGhostName = null;
 let sessionGhostRank = null; // leaderboard rank of the downloaded lap (1 = P1)
 let sessionGhostPubkey = null; // pubkey of armed leaderboard rival ghost
+let ghostSectorTicks = null; // the same for whichever ghost drives along, a house lap too: something to measure the very first lap by
 let rivalSectorTicks = null; // exact per-sector tick durations of sessionGhost (for purple logic)
 let prevDeltaSec = 0;
 let deltaRate = 0;
@@ -3970,21 +3972,21 @@ function showSectorBanner(sectorIdx, durationTicks, bestTicks, trapSpeedMps, riv
     statusTxt = "Your best sector";
     diff = (durationTicks - bestTicks) / 400;
   } else if (!(bestTicks > 0)) {
-    cls = "neutral";
-    statusTxt = "Sector time";
-    diff = null;
+    diff = ghost && ghostSectorTicks?.[sectorIdx] > 0 ? (durationTicks - ghostSectorTicks[sectorIdx]) / 400 : null;
+    cls = diff === null ? "neutral" : diff < 0 ? "green" : "amber";
+    statusTxt = diff === null ? "Sector time" : diff < 0 ? "Faster than the ghost" : "Behind the ghost";
   } else {
     cls = "amber";
     statusTxt = "Slower";
     diff = (durationTicks - bestTicks) / 400;
   }
-  const unitText = speedUnit.textContent;
-  const trapSpeed = Math.round(trapSpeedMps * (unitText === "mph" ? 2.236936 : 3.6));
   sbBadgeEl.textContent = `S${sectorIdx + 1}`;
   sbStatusEl.textContent = statusTxt;
-  sbTrapEl.textContent = `${trapSpeed} ${unitText}`;
-  sbTimeEl.textContent = fmtMs(Math.round(durationTicks * DT_MS));
-  sbDeltaEl.textContent = diff !== null ? signed(diff) : "—";
+  // What a driver wants to know at the line: how the whole lap stands, not how fast the car was there
+  const lapGap = ghost && !isLiveAiRace() ? deltaSeconds(ghost, curr.lapProgress, ticks.length) : null;
+  sbTrapEl.textContent = lapGap === null ? "" : `Lap ${signed(lapGap)}`;
+  sbTimeEl.textContent = fmtMs(Math.round(durationTicks * DT_MS)).replace(/^0:/, "");
+  sbDeltaEl.textContent = diff !== null ? signed(diff) : "";
   const hasPit = Boolean(pitHudEl && !pitHudEl.hidden);
   const hasComp = Boolean(ghost && deltaBarEl && deltaBarEl.style.display === "block");
   sectorBannerEl.className = `hud ${cls}${hasPit ? " below-pit" : hasComp ? " below-comparison" : ""}`;
@@ -4001,7 +4003,7 @@ function showSectorBanner(sectorIdx, durationTicks, bestTicks, trapSpeedMps, riv
  *  touches the sim, the input quantiser, or the lap log). Big countdown type
  *  by default; inline color/fontSize override per message, cleared on the next
  *  resetRun. hideAfterMs > 0 auto-hides. Unboxed, per APEX. */
-function showOverlay(text, { color = "", fontSize = "", hideAfterMs = 0 } = {}) {
+function showOverlay(text, { color = "", fontSize = "", hideAfterMs = 0, head = "" } = {}) {
   const el = $("countdown");
   clearTimeout(countdownHideTimer);
   gantryFadedForLap = true;
@@ -4009,6 +4011,7 @@ function showOverlay(text, { color = "", fontSize = "", hideAfterMs = 0 } = {}) 
   startGantryWrapEl?.classList.remove("faded");
   el.classList.remove("launch", "go");
   el.textContent = text;
+  el.dataset.head = head;
   el.style.color = color;
   el.style.fontSize = fontSize;
   el.style.display = "block";
@@ -4159,7 +4162,7 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   clearTimeout(countdownHideTimer);
   gantryFadedForLap = false;
   startGantryWrapEl?.classList.remove("faded");
-  $("countdown").classList.remove("launch", "go", "checkered", "pb-banner", "record-banner");
+  $("countdown").classList.remove("launch", "go", "checkered", "pb-banner", "record-banner", "finish-banner");
   $("countdown").style.display = "none";
   setStatus("");
   $("lapLabel").textContent = drill ? `Turn ${drill.number}` : "Lap time";
@@ -4293,7 +4296,7 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   countdownTotalMs = countdownMs;
   countdownLitN = 0; // re-arm the per-pod start tones
   clearTimeout(countdownHideTimer);
-  $("countdown").classList.remove("launch", "go", "checkered", "pb-banner", "record-banner");
+  $("countdown").classList.remove("launch", "go", "checkered", "pb-banner", "record-banner", "finish-banner");
   $("countdown").style.color = "";
   $("countdown").style.fontSize = "";
 
@@ -4304,7 +4307,8 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   ghost = (grid || keepAiRace || isLiveAiRace()) ? null : drill?.recording ?? sessionGhost ?? pace.best ?? houseGhost;
   rivalSectorTicks = ghost && ghost === sessionGhost ? ghostSectorDurations(ghost) : null;
   rivalMiniSectorTicks = ghost && ghost === sessionGhost ? ghostMiniSectorDurations(ghost) : null;
-  pbMiniSectorTicks = pace.best ? ghostMiniSectorDurations(pace.best) : null;
+  ghostSectorTicks = ghost ? ghostSectorDurations(ghost) : null;
+  pbMiniSectorTicks = pace.best || ghost ? ghostMiniSectorDurations(pace.best ?? ghost) : null;
   if (keepAiRace || isLiveAiRace()) aiSessionMiniBests.fill(0);
   resetLiveMiniSectors();
   drawLine();
@@ -4408,6 +4412,7 @@ function syncOptions() {
       : (raceSettings.raceFormat === "qualify_race" ? "Start qualifying" : "Start race");
   }
   $("gridBest").textContent = bestMs == null ? "—" : fmtMs(bestMs);
+  $("pbLine").classList.toggle("none", bestMs == null);
   const hasRival = Boolean(sessionGhost && sessionGhostName);
   $("rivalLine").hidden = !hasRival;
   if (hasRival) {
@@ -5339,6 +5344,16 @@ syncTimingBottom = () => {
 if (typeof ResizeObserver !== "undefined" && timingEl) {
   new ResizeObserver(syncTimingBottom).observe(timingEl);
 }
+const clip = clipControls($("gl"), () => ({ circuit: venueNow.name, driver: $("name").value.trim(), sound: audio.ctx && !audio.muted ? audio.masterOut : null, play: () => { if (viewer && !viewer.recording.tape.playing) $("playRecording").click(); } }));
+const _clipState = { lapMs: 0, speed: 0, unit: "km/h", gear: "", throttle: 0, brake: 0 };
+function clipFrame() {
+  const s = _clipState, mph = speedUnit.textContent === "mph";
+  s.lapMs = viewer ? Math.round(viewer.recording.tape.time * DT_MS) : null;
+  s.speed = curr.speed * (mph ? 2.236936 : 3.6); s.unit = mph ? "mph" : "km/h";
+  s.gear = gearEl.textContent; s.throttle = lastThrottle; s.brake = lastBrake;
+  clip.frame(s);
+  if (viewer && !viewer.recording.tape.playing && clip.now() - clip.began > 1500) clip.stop(true); // paused, or the lap is over
+}
 const controls = reviewControls(track, guide, {
   seek(jumpTicks = Infinity) {
     if (!document.hidden) audio.start();
@@ -5421,6 +5436,7 @@ function exitReplay(race) {
   }
   if (reviewFocusEl) reviewFocusEl.hidden = true;
   controls.hide();
+  clip.stop();
   if (tvCamPillEl) tvCamPillEl.hidden = true;
   _lastTvCamLabel = "";
   document.body.classList.remove("reviewing");
@@ -5892,6 +5908,7 @@ async function startCorner(exercise) {
       cameraMode = viewer.seat;
       viewer = null;
       controls.hide();
+      clip.stop();
       document.body.classList.remove("reviewing");
     }
     if (turnsDialog.open) turnsDialog.close();
@@ -6496,7 +6513,7 @@ function ghostMiniSectorDurations(g) {
   return out;
 }
 
-const sectorEls = [];
+const sectorEls = [], sectorTimeEls = [];
 const miniSectorEls = [];
 {
   const wrap = $("sectors");
@@ -6511,6 +6528,9 @@ const miniSectorEls = [];
     }
     wrap.appendChild(el);
     sectorEls.push(el);
+    const time = document.createElement("span");
+    $("sectorTimes").append(time);
+    sectorTimeEls.push(time);
   }
 }
 
@@ -6589,12 +6609,17 @@ function renderSectors(durations) {
   for (let i = 0; i < sectorCount; i++) {
     const el = sectorEls[i];
     el.style.flexGrow = (widths[i] / total).toFixed(4);
+    sectorTimeEls[i].style.flexGrow = el.style.flexGrow;
     if (i < durations.length) {
       const rivalTicks = ghost === sessionGhost && rivalSectorTicks ? rivalSectorTicks[i] : 0;
       const isPurple = rivalTicks > 0 && durations[i] < rivalTicks;
       const diff = best[i] ? (durations[i] - best[i]) / 400 : null;
       const cls = isPurple ? "purple" : diff === null ? "done" : diff < 0 ? "faster" : "slower";
+      const gap = isPurple ? (durations[i] - rivalTicks) / 400 : diff ?? (ghostSectorTicks?.[i] > 0 ? (durations[i] - ghostSectorTicks[i]) / 400 : null);
       el.className = `sector ${cls}`;
+      // The sign says it without the colour. Without anything to measure by, the time itself.
+      sectorTimeEls[i].textContent = gap === null ? fmtMs(Math.round((durations[i] * 1000) / 400)).replace(/^0:/, "").slice(0, -1) : signed(gap);
+      sectorTimeEls[i].className = gap === null || isPurple ? cls : gap < 0 ? "faster" : "slower";
       const shownDiff = isPurple ? (durations[i] - rivalTicks) / 400 : diff;
       el.title = `S${i + 1} ${fmtMs(Math.round((durations[i] * 1000) / 400))}${shownDiff !== null ? ` (${signed(shownDiff)})` : ""}`;
       if (i === durations.length - 1 && shownDiff !== null) {
@@ -6604,6 +6629,7 @@ function renderSectors(durations) {
     } else {
       el.className = i === durations.length && !drill ? "sector current" : "sector";
       el.title = `S${i + 1}`;
+      sectorTimeEls[i].textContent = "";
     }
   }
   $("sectorNote").textContent = note;
@@ -6801,6 +6827,9 @@ screens.install({
   reload: () => refreshBoard(true),
   guide: () => watch("guide"),
   turns: () => watch("guide", 0, { pick: true }),
+  practise: aids ? (index) => { audio.start(); void practiceCornerByIndex(index); } : null,
+  turnBest: (index) => turnRecords?.best[index] ?? null,
+  leftMs: () => (ranked && !pastCircuit ? nextRotationMs() - Date.now() : 0),
   free: async () => { audio.start(); if (!warmed && (!(await readyToStart()) || started)) return; freeRun = true; safeReset({ countdownMs: 3000 }); },
   surface: (rain) => {
     const url = new URL(location.href);
@@ -6958,8 +6987,9 @@ async function onLapComplete() {
     raceEl?.classList.remove("pb-pulse", "record-pulse");
     const cdEl = $("countdown");
     if (cdEl) {
-      cdEl.classList.remove("pb-banner", "record-banner", "checkered", "launch", "go");
+      cdEl.classList.remove("pb-banner", "record-banner", "finish-banner", "checkered", "launch", "go");
       cdEl.style.display = "none";
+      cdEl.dataset.head = "";
     }
     showMenu(qualifyingForRace ? "Qualifying complete" : "Lap complete", pendingReport.message);
     if (pendingReport.cls || pendingReport.title) {
@@ -6981,6 +7011,7 @@ async function onLapComplete() {
       topSpeedMps: lapTopSpeedMps,
       unit: speedUnit.textContent === "mph" ? "mph" : "km/h",
       medal: tier,
+      ghostSectors: ghostSectorTicks,
       counts: clean,
       wet,
     });
@@ -7003,25 +7034,26 @@ async function onLapComplete() {
     if (pendingClaim) applyClaim(pendingClaim);
   };
 
-  // Skippable 950 ms unboxed TV celebration banner on PB / Rival-Beat lap completion!
+  // The time stands over the finish line for a moment before the page opens. Enter, Space or Escape goes on at once.
   const celebratePb = Boolean((isPB && priorBestMs !== null) || beatRivalGhost || beatOwnGhost);
   if (celebratePb) {
     const isRecordBeat = beatRivalGhost && sessionGhostRank === 1;
     const refDiffMs = beatRivalGhost && vsRivalMs !== null ? vsRivalMs : vsPbMs;
-    const diffTag = refDiffMs !== null && refDiffMs < 0 ? ` · −${(Math.abs(refDiffMs) / 1000).toFixed(3)}s` : "";
-    const bannerTxt = isRecordBeat
-      ? `NEW TRACK RECORD${diffTag}`
-      : beatRivalGhost
-        ? `RIVAL BEATEN${diffTag}`
-        : `NEW PERSONAL BEST${diffTag}`;
+    const diffTag = refDiffMs !== null && refDiffMs < 0 ? `  −${(Math.abs(refDiffMs) / 1000).toFixed(3)}` : "";
+    const head = isRecordBeat ? "New track record" : beatRivalGhost ? "Rival beaten" : isPB ? "New personal best" : "Ghost beaten";
     clearTimeout(checkeredCooldownTimer);
     checkeredPendingOpen = openDebrief;
-    showOverlay(bannerTxt, { hideAfterMs: 0 });
+    showOverlay(fmtMs(lastMs) + diffTag, { head });
     $("countdown")?.classList.add(isRecordBeat || beatRivalGhost ? "record-banner" : "pb-banner");
     raceEl?.classList.add(isRecordBeat || beatRivalGhost ? "record-pulse" : "pb-pulse");
-    checkeredCooldownTimer = setTimeout(openDebrief, 950);
+    checkeredCooldownTimer = setTimeout(openDebrief, 1300);
   } else {
-    openDebrief();
+    clearTimeout(checkeredCooldownTimer);
+    checkeredPendingOpen = openDebrief;
+    const behind = vsPbMs ?? vsRivalMs;
+    showOverlay(fmtMs(lastMs) + (behind > 0 ? `  +${(behind / 1000).toFixed(3)}` : ""), { head: clean ? "Lap complete" : "Lap does not count" });
+    $("countdown")?.classList.add("finish-banner");
+    checkeredCooldownTimer = setTimeout(openDebrief, 1000);
   }
 
   const report = (message, cls = "", title = "") => {
@@ -10755,6 +10787,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   blitVirtualMirror();
 
   photo.finishFrame();
+  if (clip.recording) clipFrame();
 
   // Audio follows the current frame with full physics-coupled tires, brakes, marbles, DRS, slipstream & pit-limiter.
   audio.setScene(soundScene());
@@ -11037,9 +11070,9 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     refGasEl.style.left = `${ref.throttle * 100}%`;
   }
   const bestStr = bestMs ? fmtMs(bestMs) : "—";
-  if (bestValEl.textContent !== bestStr) bestValEl.textContent = bestStr;
+  if (bestValEl.textContent !== bestStr) { bestValEl.textContent = bestStr; bestValEl.parentElement.classList.remove("none"); }
   const lastStr = lastMs ? fmtMs(lastMs) : "—";
-  if (lastValEl.textContent !== lastStr) lastValEl.textContent = lastStr;
+  if (lastValEl.textContent !== lastStr) { lastValEl.textContent = lastStr; lastValEl.parentElement.classList.remove("none"); }
   const forward = _camA.set(0, 0, 1).applyQuaternion(car.quaternion);
   _carMinimapPos[0] = car.position.x;
   _carMinimapPos[1] = car.position.y;
@@ -12246,7 +12279,7 @@ async function prewarmScene() {
       syncStartGantry(0, false, false);
       const cdEl = $("countdown");
       if (cdEl) {
-        cdEl.classList.remove("launch", "go", "pb-banner", "record-banner");
+        cdEl.classList.remove("launch", "go", "pb-banner", "record-banner", "finish-banner");
         cdEl.textContent = "";
         cdEl.style.display = "none";
       }

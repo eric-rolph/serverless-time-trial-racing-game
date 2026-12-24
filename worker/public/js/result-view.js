@@ -2,7 +2,8 @@
 // Everything below the buttons' height scrolls; the buttons never do.
 import { fmtMs } from "./lap.js";
 import { names } from "./first-steps.js";
-import { medalTimes, medalOf, nextMedal, nextGoal, placeOf, goalName } from "./next-goal.js";
+import { medalTimes, medalOf, nextMedal, nextGoal, placeOf, goalName, aroundYou } from "./next-goal.js";
+import { drawLapMap } from "./lap-review.js";
 
 const $ = (id) => document.getElementById(id);
 const svgNS = "http://www.w3.org/2000/svg";
@@ -104,18 +105,39 @@ function standing() {
   const times = medalTimes(house, known ? Math.min(...entries.map((e) => e.ms)) : null);
   const best = Number.isFinite(last.bestMs) ? Math.min(last.bestMs, lapMs) : lapMs;
   const goal = nextGoal(entries, house, best, { ownKey });
-  const place = valid === false ? null : last.rank ?? (known ? placeOf(entries, lapMs, ownKey) : null);
+  const slower = best < lapMs, place = valid === false ? null : last.rank ?? (known ? placeOf(entries, best, ownKey) : null);
   const medal = valid === false ? null : medalOf(lapMs, times) ?? (times ? null : last.medal ?? null);
-  const parts = [place ? `P${place}` : "", medal ? MEDAL_NAME[medal] : ""].filter(Boolean);
+  const parts = [place ? `${slower ? "Still " : ""}P${place}` : "", medal ? MEDAL_NAME[medal] : ""].filter(Boolean);
   text("standingPlace", parts.join(" \u00b7 "));
   $("standingPlace").dataset.medal = medal ?? "";
   text("standingGap", goal && goal.gapMs !== null ? `${((lapMs - goal.ms) / 1000).toFixed(2)} s to ${goalName(goal)}`
     : place === 1 ? "The fastest lap of this circuit" : "");
-  const race = $("raceNext"), can = goal && last.raceNext;
+  const rows = valid === false ? [] : aroundYou(entries, house, best, { ownKey });
+  drawAround(rows, goal);
+  const race = $("raceNext"), can = goal && last.raceNext && !rows.length;
   race.hidden = !can;
   if (can) { text("raceNext", `Race ${goalName(goal)}`); race.onclick = () => last.raceNext(goal); }
   $("standing").hidden = !parts.length && !$("standingGap").textContent && race.hidden;
   drawMedals(lapMs, times);
+}
+
+/** Who is just ahead and who just behind, with the lap to chase one press away. */
+function drawAround(rows, goal) {
+  const list = $("around"), cell = (cls, words) => { const n = document.createElement("span"); n.className = cls; n.textContent = words; return n; };
+  list.hidden = rows.length < 2;
+  list.replaceChildren(...rows.map((row) => {
+    const li = document.createElement("li"), next = goal && !row.you && row.ms === goal.ms && goalName(row) === goalName(goal);
+    li.className = row.you ? "you" : row.house ? "house" : "";
+    li.append(cell("rank", row.rank ? String(row.rank) : ""), cell("who", row.you ? "You" : goalName(row)), cell("t", fmtMs(row.ms)),
+      cell("gap", row.you ? "" : signed(row.gapMs)));
+    if (next && last.raceNext) {
+      const b = document.createElement("button");
+      b.type = "button"; b.textContent = "Race"; b.setAttribute("aria-label", `Race the lap of ${goalName(row)}`);
+      b.onclick = () => last.raceNext(goal);
+      li.append(b);
+    }
+    return li;
+  }));
 }
 
 function drawMedals(ms, times) {
@@ -148,21 +170,52 @@ function details(open) {
   $("moreToggle").setAttribute("aria-expanded", String(open));
 }
 
-function drawAdvice() {
-  const map = $("adviceMap"), advice = adviceNow?.advice;
-  $("advice").hidden = !advice;
-  if (!advice) return;
-  text("adviceText", advice.text);
-  text("adviceTip", advice.tip ?? "");
-  const turn = advice.turn, { watch, practise } = adviceNow;
+let map = null, chart = null; // the lap on the map and in the chart: pointing at one shows the place on the other
+
+/** One of the costly turns: why, what to do, and the two ways to work on it. */
+function chooseTurn(k) {
+  const { advice, watch, practise } = adviceNow, one = advice.worst[k] ?? advice, turn = one.turn;
+  text("adviceText", one.text.replace(/^T\d+ cost you [\d.]+ s\. /, ""));
+  text("adviceTip", one.tip ?? "");
   const a = $("practiseTurn"), b = $("watchTurnBtn");
   a.hidden = !(turn && practise); b.hidden = !(turn && watch);
   if (turn) {
     text("practiseTurn", `Practise T${turn}`); text("watchTurnBtn", `Watch T${turn}`);
-    a.onclick = () => practise(advice.index); b.onclick = () => watch(advice.index);
+    a.onclick = () => practise(one.index); b.onclick = () => watch(one.index);
   }
-  map.toggleAttribute("hidden", !shape);
-  if (!shape) return;
+  [...$("adviceTurns").children].forEach((c, i) => c.setAttribute("aria-pressed", String(i === k)));
+  map?.turn(turn ? one.index : -1);
+  chart?.shade(turn ? one.index : -1);
+}
+
+function drawAdvice() {
+  const advice = adviceNow?.advice, box = $("adviceMap");
+  $("advice").hidden = !advice;
+  map = null;
+  if (!advice) return;
+  $("adviceTurns").replaceChildren(...advice.worst.map((w, k) => {
+    const b = document.createElement("button"), time = document.createElement("b");
+    b.type = "button"; b.append(`T${w.turn}`, time); time.textContent = `+${w.lossSec.toFixed(2)}`;
+    b.setAttribute("aria-label", `Turn ${w.turn}, ${w.lossSec.toFixed(2)} seconds lost`);
+    b.onclick = () => chooseTurn(k);
+    return b;
+  }));
+  const than = adviceNow.than ? `against ${adviceNow.than}` : "";
+  text("adviceThan", than);
+  const traces = adviceNow.lap && adviceNow.reference;
+  $("adviceKey").hidden = !traces;
+  box.toggleAttribute("hidden", !shape);
+  if (!shape) return chooseTurn(0);
+  if (traces) {
+    map = drawLapMap(box, shape, adviceNow.lap, adviceNow.reference);
+    return chooseTurn(0);
+  }
+  oldMap(box, advice);
+  chooseTurn(0);
+}
+/** Without the traces: only the circuit and its three turns. */
+function oldMap(map, advice) {
+  const turn = advice.turn;
   map.setAttribute("viewBox", shape.viewBox);
   const path = (d, cls) => { const p = document.createElementNS(svgNS, "path"); p.setAttribute("d", d); p.setAttribute("class", cls); return p; };
   const nodes = [path(shape.path(shape.points) + "Z", "road")];
@@ -182,7 +235,8 @@ function drawAdvice() {
 function clear() {
   last = adviceNow = null;
   menu().classList.remove("result", "race", "practiceResult");
-  for (const id of ["resultHead", "medalBar", "advice", "driverNotes", "news", "standing"]) $(id).hidden = true;
+  chart = null;
+  for (const id of ["resultHead", "medalBar", "advice", "driverNotes", "news", "standing", "around"]) $(id).hidden = true;
   $("claimPrompt").hidden = $("shareLap").hidden = true;
   $("again").classList.remove("primary");
 }
@@ -260,7 +314,13 @@ export const resultView = {
   /** Board or house laps arrived after the page opened. */
   refresh() { if (last) { Object.assign(last, places?.() ?? {}, { rank: last.rank }); standing(); } },
   /** The turn that cost most, with what the two buttons do. */
-  advice(advice, actions = {}) { adviceNow = advice ? { advice, ...actions } : null; drawAdvice(); },
+  advice(advice, actions = {}) { chart = null; adviceNow = advice ? { advice, ...actions } : null; drawAdvice(); },
+  /** The chart of the same lap, from review-controls.js. */
+  chart(box) {
+    chart = box;
+    box.onplace = (f) => map?.point(f);
+    if (adviceNow) chooseTurn(0);
+  },
   /** At most two lines about the driver, from the injury package. */
   drivers(lines) {
     const box = $("driverNotes"), rows = (lines ?? []).filter(Boolean).slice(0, 2).map((line) => {

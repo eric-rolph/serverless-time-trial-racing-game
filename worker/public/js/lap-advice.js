@@ -4,11 +4,11 @@ import { TICK_RATE } from "./sim.js";
 import { speedPlan, guidePace } from "./guide-lap.js";
 import { stationMetres } from "./corner-practice.js";
 
-export const RULES = Object.freeze(["brakedEarly", "lateAndWide", "slowApex", "lateThrottle", "straight", "offTrack", "inconsistent", "clean"]);
+export const RULES = Object.freeze(["brakedEarly", "lateAndWide", "slowApex", "coasted", "lateThrottle", "straight", "offTrack", "inconsistent", "clean"]);
 /** Below this a turn is not worth a word. */
 export const QUIET_SEC = 0.08;
 
-const LIMIT = { earlyM: 10, lateM: 6, apexKmh: 6, throttleSec: 0.3, wideM: 0.8, spreadSec: 0.25 };
+const LIMIT = { earlyM: 10, lateM: 6, apexKmh: 6, throttleSec: 0.3, wideM: 0.8, spreadSec: 0.25, coastSec: 0.5 };
 
 /** Bins of the trace that belong to each turn, split half-way between two apexes. */
 export function turnWindows(guide, bins) {
@@ -44,6 +44,13 @@ function throttleOn(g, from, to) {
   for (let i = from; i <= to; i++) if (g.throttle[i] >= 0.6) return i;
   return -1;
 }
+/** Seconds on neither pedal. Nothing slows and nothing drives the car then, so it is time given away. */
+function coasting(g, from, to) {
+  if (!g.throttle || !g.brake) return 0;
+  let sum = 0;
+  for (let i = Math.max(1, from); i <= to; i++) if (g.throttle[i] < 0.08 && g.brake[i] < 0.05) sum += seconds(g, i - 1, i);
+  return sum;
+}
 /** How far outside the reference path the car ran between apex and exit, in metres. */
 function ranWide(lap, ref, w) {
   if (!lap.x || !ref.x) return null;
@@ -77,6 +84,7 @@ export function turnFacts(lap, reference, guide) {
       throttleSec: onA >= 0 && onB >= 0 && !reference.planned
         ? seconds(lap, mine, onA) - seconds(reference, theirs, onB) : null,
       wideM: ranWide(lap, reference, w),
+      coastSec: reference.planned ? 0 : coasting(lap, lead, w.apex) - coasting(reference, lead, w.apex),
     };
   });
 }
@@ -87,6 +95,7 @@ function reason(f, offTrack, bins, history) {
   if (f.brakeM !== null && f.brakeM > LIMIT.lateM && f.wideM !== null && f.wideM > LIMIT.wideM) return "lateAndWide";
   if (f.throttleSec !== null && f.throttleSec > LIMIT.throttleSec && f.apexKmh > -2 * LIMIT.apexKmh) return "lateThrottle";
   if (f.apexKmh < -LIMIT.apexKmh) return "slowApex";
+  if (f.coastSec > LIMIT.coastSec) return "coasted";
   if (f.straightSec > 0.6 * f.lossSec) return "straight";
   if (spread(history, f.index) > LIMIT.spreadSec) return "inconsistent";
   return f.apexKmh < 0 ? "slowApex" : "straight";
@@ -100,6 +109,7 @@ function spread(history, index) {
 const WORDS = {
   brakedEarly: (f) => [`You braked ${Math.round(-f.brakeM)} m early.`, "Brake a little later each lap."],
   lateAndWide: (f) => [`You braked ${Math.round(f.brakeM)} m late and ran wide.`, "Brake sooner and turn in calmly."],
+  coasted: (f) => [`You rolled ${f.coastSec.toFixed(1)} s longer on neither pedal.`, "Stay on the throttle longer, then brake harder."],
   slowApex: (f, mph) => {
     const slower = Math.round(-f.apexKmh * (mph ? 0.621371 : 1));
     return [slower >= 1 ? `You were ${slower} ${mph ? "mph" : "km/h"} slower at the apex.` : "You could carry more speed through it.", "Come off the brake sooner."];
@@ -116,7 +126,8 @@ export const turnTimes = (lap, guide) => turnWindows(guide, lap.tick.length - 1)
 /**
  * @param {object} o lap, reference: traces; guide; offTrack: fractions of the lap where the car left the road;
  *   history: turnTimes() of earlier laps; unit: "km/h" or "mph"
- * @returns {{turn:number|null, index:number, rule:string, lossSec:number, text:string, tip:string, worst:{index:number,lossSec:number}[]}|null}
+ * @returns {{turn:number|null, index:number, rule:string, lossSec:number, text:string, tip:string,
+ *   worst:{turn:number,index:number,rule:string,lossSec:number,text:string,tip:string}[]}|null} the three worst turns, each with its reason
  */
 export function adviceFor({ lap, reference, guide, offTrack = null, history = null, unit = "km/h", than = "" } = {}) {
   const facts = turnFacts(lap, reference, guide);
@@ -127,14 +138,11 @@ export function adviceFor({ lap, reference, guide, offTrack = null, history = nu
     return { turn: null, index: -1, rule: "clean", lossSec: 0, worst: [], tip: "",
       text: best.lossSec <= -QUIET_SEC ? `Clean lap. Your best turn was T${best.number}, ${(-best.lossSec).toFixed(2)} s faster${than ? ` than ${than}` : ""}.` : "Clean lap. No turn cost you time." };
   }
-  const f = worst[0], bins = lap.tick.length - 1;
-  const rule = reason(f, offTrack, bins, history);
-  const [why, tip] = WORDS[rule](f, unit === "mph", spread(history, f.index));
-  return {
-    turn: f.number, index: f.index, rule, lossSec: f.lossSec, tip,
-    text: `T${f.number} cost you ${f.lossSec.toFixed(2)} s. ${why}`,
-    worst: worst.slice(0, 3).map(({ index, lossSec }) => ({ index, lossSec })),
-  };
+  const three = worst.slice(0, 3).map((f) => {
+    const rule = reason(f, offTrack, lap.tick.length - 1, history), [why, tip] = WORDS[rule](f, unit === "mph", spread(history, f.index));
+    return { turn: f.number, index: f.index, rule, lossSec: f.lossSec, tip, text: `T${f.number} cost you ${f.lossSec.toFixed(2)} s. ${why}` };
+  });
+  return { ...three[0], worst: three };
 }
 
 /**
