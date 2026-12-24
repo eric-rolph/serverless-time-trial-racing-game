@@ -124,7 +124,7 @@ function vehicleShape(models, kind) {
   let S = shapes.get(kind);
   if (S) return S;
   const g = models.vehicleGeometry(kind, { skinned: true }), p = g.attributes.position.array, bone = g.attributes.skinIndex, ix = g.index?.array, n = ix ? ix.length : p.length / 3;
-  const nz = 72, ny = 24; S = { z0: -nz * GRID / 2, nz, ny, w: new Float32Array(nz * ny), box: new Map() };
+  const nz = 72, ny = 24; S = { z0: -nz * GRID / 2, nz, ny, w: new Float32Array(nz * ny), lo: new Float32Array(nz * ny).fill(9), hi: new Float32Array(nz * ny).fill(-9), box: new Map() };
   for (let t = 0; t < n; t += 3) {
     const a = ix ? ix[t] : t, b = ix ? ix[t + 1] : t + 1, c = ix ? ix[t + 2] : t + 2, k = bone.getX(a);
     if (k >= 5) { // a moving part
@@ -136,7 +136,8 @@ function vehicleShape(models, kind) {
     for (let i = 0; i <= m; i++) for (let j = 0; j <= m - i; j++) {
       const u = i / m, v = j / m, w = 1 - u - v, x = Math.abs(p[a * 3] * w + p[b * 3] * u + p[c * 3] * v), y = p[a * 3 + 1] * w + p[b * 3 + 1] * u + p[c * 3 + 1] * v, z = p[a * 3 + 2] * w + p[b * 3 + 2] * u + p[c * 3 + 2] * v;
       const qz = Math.floor((z - S.z0) / GRID), qy = clamp(Math.floor(y / GRID), 0, ny - 1);
-      if (qz >= 0 && qz < nz && x > S.w[qz * ny + qy]) S.w[qz * ny + qy] = x;
+      if (qz < 0 || qz >= nz) continue;
+      const at = qz * ny + qy; if (x > S.w[at]) S.w[at] = x; if (z < S.lo[at]) S.lo[at] = z; if (z > S.hi[at]) S.hi[at] = z;
     }
   }
   shapes.set(kind, S);
@@ -146,11 +147,13 @@ function vehicleShape(models, kind) {
 function bodyDist(S, x, y, z) {
   x = Math.abs(x);
   const cz = Math.floor((z - S.z0) / GRID), cy = Math.floor(y / GRID), at = (a, b) => (a < 0 || b < 0 || a >= S.nz || b >= S.ny ? 0 : S.w[a * S.ny + b]);
-  if (at(cz, cy) > x) { // inside: the shortest way out
+  // where the vehicle ends inside a cell: a lamp that sticks out by a centimetre does not make the whole cell solid
+  const from = (a, b) => (at(a - 1, b) ? a * GRID + S.z0 : S.lo[a * S.ny + b]), to = (a, b) => (at(a + 1, b) ? (a + 1) * GRID + S.z0 : S.hi[a * S.ny + b]);
+  if (at(cz, cy) > x && z >= from(cz, cy) && z <= to(cz, cy)) { // inside: the shortest way out
     let d = at(cz, cy) - x;
     for (let q = 1; q * GRID < d + GRID; q++) {
-      if (at(cz + q, cy) <= x) d = Math.min(d, (cz + q) * GRID + S.z0 - z);
-      if (at(cz - q, cy) <= x) d = Math.min(d, z - (cz - q + 1) * GRID - S.z0);
+      if (at(cz + q, cy) <= x) d = Math.min(d, at(cz + q - 1, cy) > x ? to(cz + q - 1, cy) - z : 9);
+      if (at(cz - q, cy) <= x) d = Math.min(d, at(cz - q + 1, cy) > x ? z - from(cz - q + 1, cy) : 9);
       if (at(cz, cy + q) <= x) d = Math.min(d, (cy + q) * GRID - y);
     }
     return -d;
@@ -158,7 +161,7 @@ function bodyDist(S, x, y, z) {
   let d = 9;
   for (let a = cz - 2; a <= cz + 2; a++) for (let b = cy - 2; b <= cy + 2; b++) {
     const w = at(a, b); if (!w) continue;
-    const dz = Math.max(0, a * GRID + S.z0 - z, z - (a + 1) * GRID - S.z0), dy = Math.max(0, b * GRID - y, y - (b + 1) * GRID), dx = Math.max(0, x - w);
+    const dz = Math.max(0, from(a, b) - z, z - to(a, b)), dy = Math.max(0, b * GRID - y, y - (b + 1) * GRID), dx = Math.max(0, x - w);
     d = Math.min(d, Math.sqrt(dx * dx + dy * dy + dz * dz));
   }
   return d;

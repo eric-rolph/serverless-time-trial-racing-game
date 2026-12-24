@@ -37,7 +37,7 @@ const ARM_OUT = 0.55, LEG_OUT = 0.09;                   // how the bodies stand 
 
 /** Turn, bend and fingers of a hand: [palm down, bent back, knuckles, finger ends, thumb]. */
 export const HANDS = Object.freeze({
-  LOOSE: [0.15, 0.05, 0.16, 0.22, 0], GRIP: [0, 0, 1.05, 1.25, 0.55], FLAT: [1.4, 1.15, -0.12, -0.2, -0.1], PRESS: [1.35, 0.55, 0.12, 0.2, 0.1],
+  LOOSE: [0.15, 0.05, 0.16, 0.22, 0], GRIP: [0, 0, 1.05, 1.25, 0.55], FLAT: [1.4, 1.15, -0.12, -0.2, -0.1], PRESS: [1.35, 0.55, 0.12, 0.2, 0.1], PALM: [1.4, 0.15, 0.04, 0.08, 0.05],
   RADIO: [-0.57, 0.39, 0.80, 1.05, 0.5], OPEN: [0, 0.1, -0.1, -0.15, -0.15], WORK: [0.8, 0.25, 0.45, 0.6, 0.35], FIST: [0, 0, 1.35, 1.5, 0.75], THUMB: [0, 0, 1.4, 1.5, -0.35], TUCK: [0.35, 0, 0.3, 0.35, 0.1],
 });
 const HAND_LIST = Object.values(HANDS);
