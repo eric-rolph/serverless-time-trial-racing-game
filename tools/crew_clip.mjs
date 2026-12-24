@@ -9,7 +9,7 @@
 import { readFileSync, readdirSync, writeFileSync, existsSync } from "node:fs";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import path from "node:path";
-import { depthInVehicle } from "./crew_solid.mjs";
+import { capsulesInVehicle, depthInVehicle } from "./crew_solid.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const FAULT_DEPTH = 0.03, HAND_DEPTH = 0.02, FAULT_TIME = 0.1, BOARD_DEPTH = 0.055; // the last one against drawn triangles in cells of 3 cm
@@ -292,7 +292,7 @@ export function overlaps(R, wrecks, solids, report, pool = R._pool || (R._pool =
           if (!(A.boarding && A.veh === v)) { const d = r - bodyDist(S, e[0] * dx + e[1] * dy + e[2] * dz, e[4] * dx + e[5] * dy + e[6] * dz, e[8] * dx + e[9] * dy + e[10] * dz); if (d > body) body = d; }
           for (const [k, b] of S.box) {
             if (k < 9 && v.doors[k - 5] < 0.05) continue; // a shut door is part of the body
-            if (A.veh === v && (A.inside || A.cr && A.boarding)) continue; // measured against the drawn leaf below
+            if (A.veh === v && (A.inside || (A.cr || A.driver) && A.boarding)) continue; // measured against the drawn leaf below
             const M = v.bones[k].matrixWorld.elements, sx = Math.hypot(M[0], M[1], M[2]) || 1, sy = Math.hypot(M[4], M[5], M[6]) || 1, sz = Math.hypot(M[8], M[9], M[10]) || 1, ax = x - M[12], ay = y - M[13], az = z - M[14];
             const u = (M[0] * ax + M[1] * ay + M[2] * az) / sx, w = (M[4] * ax + M[5] * ay + M[6] * az) / sy, q2 = (M[8] * ax + M[9] * ay + M[10] * az) / sz;
             const d = r - boxDist(u - (b[0] + b[3]) / 2 * sx, w - (b[1] + b[4]) / 2 * sy, q2 - (b[2] + b[5]) / 2 * sz, (b[3] - b[0]) / 2 * sx, (b[4] - b[1]) / 2 * sy, (b[5] - b[2]) / 2 * sz);
@@ -312,6 +312,7 @@ export function overlaps(R, wrecks, solids, report, pool = R._pool || (R._pool =
       if (wall > 0.005) report(`p${A.id}-wall-${part}`, wall, FAULT_DEPTH, "circuit", `${nameOf(part)} in ${tag}`, A, null);
     }
     if (A.cr && A.boarding && !A.inside && A.veh) { const d = depthInVehicle(m.models, cl, cl._actors[A.cr.h & 255], A.veh); if (d.deep > 0.005) report(`p${A.id}-board`, d.deep, BOARD_DEPTH, "in and out", d.what, A, null); }
+    if (A.driver && A.boarding && !A.inside && A.veh) { const d = capsulesInVehicle(m.models, C, A.n, A.veh, (k) => nameOf(A.part[k])); if (d.deep > 0.005) report(`p${A.id}-board`, d.deep, BOARD_DEPTH, "in and out", d.what, A, null); }
     if (A.screen) for (const w of wrecks) if (w.on) {
       const { M, o } = A.screen; let deep = 0;
       for (let u = -0.88; u <= 0.881; u += 0.11) for (let v = 0.1; v < 1.86; v += 0.12) {

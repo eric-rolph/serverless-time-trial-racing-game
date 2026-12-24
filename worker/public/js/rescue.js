@@ -741,7 +741,7 @@ const ROOM = { stand: 0.32, talk: 0.36, hips: 0.38, reach: 0.46, push: 0.4, cut:
 /** How far the doors of a vehicle swing [rad]. The step of the crane truck lies right behind the hinge: its doors open wider. */
 export const DOOR_OPEN = 1.22, DOOR_WIDE = 1.5;
 const TAIL_OPEN = 2.45;
-const ROOF_HAND = [0.62, 1.71]; // edge of the medical car's roof over its rear doors: where a hand goes
+const ROOF_HAND = [0.62, 1.74]; // edge of the medical car's roof over its rear doors: where a hand goes
 const DOOR_CLEAR = [0.92, 1.24]; // clear of the open leaf: out from the side of the body, back from the hinge [m]
 /** Mirrors: how far out, how far forward and how high on the vehicle [m]. */
 const MIRROR = { firePickup: [1.14, 0.83, 1.3], medicalCar: [1.16, 0.86, 1.2], ambulance: [1.32, 1.88, 1.6], rescueTruck: [1.32, 2.10, 1.6], craneFlatbed: [1.41, 4.08, 1.9] };

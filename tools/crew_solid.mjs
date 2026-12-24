@@ -91,6 +91,26 @@ function pointsOf(g, trim, some = 48) {
   known[key] = Float32Array.from(out); shapes.set(g, known);
   return known[key];
 }
+/** The same for a person given as capsules (from, to, radius): the skin of each, in steps of 7 cm. */
+export function capsulesInVehicle(models, C, n, v, name = String) {
+  const S = vehicleSolids(models, v.kind), best = { deep: 0, what: "" }, sky = (models.vehicleSpec(v.kind).entry?.ceiling ?? 9) + 0.015; // a hand may lie on the roof: its top is 3.5 cm above the headlining
+  for (const [k, solid] of S) {
+    const e = (k ? v.bones[k].matrixWorld : v.body).elements;
+    for (let c = 0; c < n; c++) {
+      const o = c * 7, ax = C[o + 3] - C[o], ay = C[o + 4] - C[o + 1], az = C[o + 5] - C[o + 2], l = Math.hypot(ax, ay, az), r = C[o + 6], steps = Math.max(1, Math.ceil(l / 0.07));
+      const d = l > 1e-4 ? [ax / l, ay / l, az / l] : [0, 1, 0], p = Math.abs(d[1]) < 0.8 ? [0, 1, 0] : [1, 0, 0], u = [d[1] * p[2] - d[2] * p[1], d[2] * p[0] - d[0] * p[2], d[0] * p[1] - d[1] * p[0]], h = Math.hypot(...u); u[0] /= h; u[1] /= h; u[2] /= h;
+      const w = [d[1] * u[2] - d[2] * u[1], d[2] * u[0] - d[0] * u[2], d[0] * u[1] - d[1] * u[0]];
+      for (let q = 0; q <= steps; q++) for (let a = 0; a < 8; a++) {
+        const t = q / steps, s = Math.sin(a * Math.PI / 4) * r, g = Math.cos(a * Math.PI / 4) * r;
+        const X = C[o] + ax * t + u[0] * g + w[0] * s - e[12], Y = C[o + 1] + ay * t + u[1] * g + w[1] * s - e[13], Z = C[o + 2] + az * t + u[2] * g + w[2] * s - e[14];
+        const y = e[4] * X + e[5] * Y + e[6] * Z; if (!k && y > sky) continue;
+        const deep = solid.depth(e[0] * X + e[1] * Y + e[2] * Z, y, e[8] * X + e[9] * Y + e[10] * Z);
+        if (deep > best.deep) { best.deep = deep; best.what = `${name(c)} in ${k ? "the door" : "the body"} of ${v.kind}`; }
+      }
+    }
+  }
+  return best;
+}
 /** Deepest point of a drawn person of crowd-life.js in the drawn body of a vehicle or in one of its doors, however far they stand open. */
 export function depthInVehicle(models, cl, a, v) {
   const S = vehicleSolids(models, v.kind), best = { deep: 0, what: "" };
