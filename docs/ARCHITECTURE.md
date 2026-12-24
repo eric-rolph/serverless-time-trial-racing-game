@@ -58,10 +58,12 @@ always stands for the rest of the wait.
 The start screen builds only the shaders it shows (`buildFirst()`), so it comes sooner. `buildRest()` builds the others behind it, and
 `warmUp()` draws everything once before the first drive; whoever clicks earlier sees the bar once more. A material that shows itself only
 while the first picture is drawn needs `userData.atOnce`. `buildShaders()` in `app.js` collects the shaders through
-`Lighting.queuePrograms()` and `PostProcessPipeline.queuePrograms()`, for every light, both reflection sizes and one
+`Lighting.queuePrograms()` and `PostProcessPipeline.queuePrograms()`, for every light and one
 rival car, and hands them to the driver in batches. A program linked later is a pause while driving, so
-`renderer.info.programs.length` must not grow after `warmUp()`, except for the finer reflection of photo mode (`buildStill()`), further
-rival cars and files that arrive late. Every way into a drive or a replay has to await `readyToStart()` or `warmUp()`. A new material belongs in the scene, or in one
+`renderer.info.programs.length` must not grow after `warmUp()`, except for further
+rival cars and files that arrive late. three.js writes the size of a reflection map into the shaders, which would double those of the car;
+`lighting.js` lets the shader ask the map instead, so every such map has to go through `oneHeight()`. `rehearseDashboard()` shows the
+dashboard in all its states behind the loading picture, beside the building of the shaders. Every way into a drive or a replay has to await `readyToStart()` or `warmUp()`. A new material belongs in the scene, or in one
 of these functions, before that step.
 
 Files come through `js/loader.js`: 15 seconds without a new byte end a try, and three more follow after 1, 3 and 8 seconds.
@@ -96,6 +98,22 @@ what is said at the wreck takes the place of that sentence for as long as it tak
 `js/graphics-levels.js` decides for **Automatic**: it compares the time of the graphics card and of the processor with
 the frame target. If fewer pixels would not help, it lowers the detail instead of the resolution. What it learned is kept per
 graphics card, window size and frame target, so that the next start begins there.
+
+## Memory on the graphics card
+
+`js/texture-pack.js` sits between three.js and WebGL and packs every picture of 256 x 256 or more that has smaller copies
+to BC7, a quarter of the size, with a shader while it is loaded. Nothing else in the code has to know. This follows from it:
+
+- A canvas that is painted again while somebody drives goes through `repainted()`, or each painting is packed again. On the
+  practice page `__sttr.packedPictures.again` counts those that were missed and must stay 0.
+- A texture array needs its layers whole and one by one, and `renderer.initTexture()` once the array has its images,
+  or it gets no smaller copies and sparkles in the distance.
+- `gl.getParameter()` mostly waits until the card has finished all its work. `answerAtOnce()` answers what three.js and the packing ask.
+- The low step has pictures at half their size (`LOW_PICTURES` in `js/loader.js`), reflections of 128 instead of 256, and the
+  plain camps. A telephone starts with it (`firstLevel()`). It does not know BC7, so there the largest copy of everything
+  from 512 x 512 on is left out instead. No shader may count the points of such a picture (`texelFetch`, `textureSize`).
+
+A race of eight cars takes about 540 MB on the high step, 300 MB on the low one and 330 MB on a telephone; 150 MB of it are corners of meshes.
 
 ## Why this is cheat-resistant (and where it isn't)
 

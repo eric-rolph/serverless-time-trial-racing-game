@@ -11,7 +11,7 @@
 // Every vertex fetches its bones from a texture with one row for each person or tool. Which step of detail is drawn
 // follows from the size on the screen, for every camera and shadow map on its own.
 import { fetchPacked } from "./packed.js";
-import { get, FOR_EXTRAS } from "./loader.js";
+import { get, sized, startFirst, FOR_EXTRAS } from "./loader.js";
 import { paintSuits } from "./pit-suits.js";
 
 const CAP = 72, WIDE = 128, NB = 31, LOOK = 96;  // rows, texels per row, bones, first texel of the looks
@@ -295,7 +295,7 @@ vFigSuit = texelFetch(uFigBones, ivec2(${LOOK}, figRow), 0); vFigTrim = texelFet
   // ---------------------------------------------------------------- loading
   load() {
     if (typeof createImageBitmap !== "function") { this.failed = true; return Promise.resolve(false); } // no pictures here: a test
-    return this._coming ??= this._load().catch((error) => { this.failed = true; console.warn("[pit-figures]", error); return false; });
+    return this._coming ??= startFirst().then(() => this._load()).catch((error) => { this.failed = true; console.warn("[pit-figures]", error); return false; });
   }
 
   async _load() {
@@ -304,14 +304,14 @@ vFigSuit = texelFetch(uFigBones, ivec2(${LOOK}, figRow), 0); vFigTrim = texelFet
     const open = async (url) => {
       const answer = await get(url, FOR_EXTRAS);
       if (!answer.ok) throw new Error(`${url}: ${answer.status}`);
-      return createImageBitmap(await answer.blob(), { premultiplyAlpha: "none", colorSpaceConversion: "none" });
+      return sized(await createImageBitmap(await answer.blob(), { premultiplyAlpha: "none", colorSpaceConversion: "none" }), false, 640);
     };
     for (let i = 0; i < LAYERS; i++) { pictures.push(await open(`${this.files}_${i}.webp`), await open(`${this.files}_${i}_s.webp`)); }
     const g = new T.BufferGeometry(), add = (name, array, n, norm) => g.setAttribute(name, new T.BufferAttribute(array, n, norm));
     add("position", kit.position, 4, true); add("normal", kit.normal, 4, true); add("uv", kit.uv, 2, true); add("aSkin", kit.skin, 4, false); add("aWeight", kit.weight, 4, true); add("aInfo", kit.info, 4, true);
     g.setIndex(new T.BufferAttribute(kit.index, 1)); g.boundingSphere = new T.Sphere(new T.Vector3(), 2);
     this._kit = { g, parts: kit.parts };
-    this._layers = { pictures, at: 0, labels: paintSuits(), color: this._array(1024, LAYERS + 1, true), shape: this._array(pictures[1].width, LAYERS, false) };
+    this._layers = { pictures, at: 0, labels: await sized(paintSuits(), false, 640), color: this._array(pictures[0].width, LAYERS + 1, true), shape: this._array(pictures[1].width, LAYERS, false) };
     this.mesh.visible = true; // the pictures go up from its draw, one a frame
     return true;
   }
@@ -320,6 +320,7 @@ vFigSuit = texelFetch(uFigBones, ivec2(${LOOK}, figRow), 0); vFigTrim = texelFet
   _upload(renderer) {
     const L = this._layers;
     if (!L) return;
+    if (!L.room) { for (const t of [L.color, L.shape]) renderer.initTexture(t); L.room = true; } // for the smaller copies too, before they are switched off below
     if (L.labels) { // what is printed on the suits has a layer of its own
       const from = new this.#T.CanvasTexture(L.labels); L.labels = null; L.color.generateMipmaps = false;
       renderer.copyTextureToTexture(from, L.color, null, new this.#T.Vector3(0, 0, LAYERS), 0); from.dispose(); return;

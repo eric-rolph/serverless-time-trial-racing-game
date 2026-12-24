@@ -50,6 +50,14 @@ function rig(sites = [], road = null, lampPerPanel = false) {
   return { scene, car, lighting, surface };
 }
 
+describe("reflection maps", () => {
+  it("of every size are read by the same program", () => { // or the car needs all its shaders twice, parked and driving
+    const chunk = THREE.ShaderChunk.cube_uv_reflection_fragment;
+    expect(chunk).not.toMatch(/CUBEUV_(TEXEL|MAX)/);
+    expect(chunk.match(/textureSize\( envMap, 0 \)/g)).toHaveLength(2);
+  });
+});
+
 describe("circuit lighting", () => {
   it("tracks the camera and switches every condition without moving the vehicle", () => {
     const { scene, car, lighting, surface } = rig();

@@ -36,10 +36,11 @@ import { RotationWatch, rotationText } from "./rotation-watch.js";
 import { driverPage } from "./driver-page.js";
 import { useNames } from "./first-steps.js";
 import { GapPill, OneMessage, besideOrBehind, raceSector } from "./race-display.js";
-import { get, holdExtras, onRetry } from "./loader.js";
+import { get, holdExtras, LOW_PICTURES, onRetry } from "./loader.js";
 import { nearStage } from "./people-near.js";
 import { guardFrames, letLostObjectsGo } from "./frame-guard.js";
 import { tracksidePictures } from "./trackside-tex.js";
+import { answerAtOnce, packPictures, slimShadows } from "./texture-pack.js";
 import { inferCircuitBiome, TOWN_WALL_AT, WORLD_LAYOUT_VERSION } from "./world-colliders.js";
 import { EngineAudio, RIVAL_HEAR_M } from "./audio.js";
 import { voiceClips } from "./voice-clips.js";
@@ -192,6 +193,10 @@ try {
   setStatus("Your browser cannot show 3D graphics. Turn on hardware acceleration in its settings, or update the graphics driver.", "bad");
   throw err;
 }
+const packedPictures = packPictures(renderer.getContext(), LOW_PICTURES);
+slimShadows(renderer.getContext());
+answerAtOnce(renderer.getContext());
+renderer.debug.checkShaderErrors = false; // three.js would ask the driver about each program and wait for the answer; buildShaders() looks itself
 renderer.setPixelRatio(pixelRatio());
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -983,9 +988,9 @@ function resetCrowdReactions() {
   _aiPrevDmg.fill(0);
 }
 
-// After a reset or a replay jump the stands are re-staffed in one go, once the camera has reached its new
-// place and the timeline has been still for a moment (about 10 ms of work, never while driving).
-let _crowdSettleAt = Infinity;
+// After a reset or a replay jump the stands are re-staffed within a few pictures, once the camera has reached its new
+// place and the timeline has been still for a moment (never while driving).
+let _crowdSettleAt = Infinity, _crowdSettleSteps = 0;
 function resetCrowd(delayMs = 0) {
   rescue?.reset(); // gives its people back before the crowd is cleared
   campLife?.reset();
@@ -996,6 +1001,7 @@ function resetCrowd(delayMs = 0) {
   takeBackCar();
   resetCrowdReactions();
   _crowdSettleAt = performance.now() + delayMs;
+  _crowdSettleSteps = 0;
 }
 
 /** Advance the living crowd, the camps and the rescue crews from the filled _crowdLifeCtx. */
@@ -1004,7 +1010,11 @@ function stepCrowdLife(dtSec, paused) {
   c.paused = paused;
   if (performance.now() >= _crowdSettleAt) {
     _crowdSettleAt = Infinity;
-    crowdLife.settle?.(c, 600);
+    _crowdSettleSteps = 600;
+  }
+  if (_crowdSettleSteps > 0) { // over thirty pictures: all at once they made one of 90 ms at every start
+    crowdLife.settle?.(c, 20);
+    _crowdSettleSteps -= 20;
   }
   const dt = paused ? 0 : dtSec;
   crowdLife.update?.(dt, c);
@@ -5382,7 +5392,7 @@ const photo = photoControls($("gl"), () => {
   last = performance.now();
   controls.reflect();
 });
-$("takePhoto").onclick = () => { if (viewer) { photo.open(viewer.recording,postFxEnabled && postFx.enabled); buildStill(); } };
+$("takePhoto").onclick = () => { if (viewer) { photo.open(viewer.recording,postFxEnabled && postFx.enabled); } };
 function syncReviewDirectorBtn() {
   if (!reviewDirectorEl) return;
   reviewDirectorEl.setAttribute("aria-pressed", String(tvDirectorMode));
@@ -10044,7 +10054,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     postFx.setQualityTier?.(nextQTier);
   }
   scene.userData.apexCockpit = started && !photo.active && isCockpitLike(cameraMode);
-  lighting.update(timeSec, camera, idle, !started || photo.active && stillReady);
+  lighting.update(timeSec, camera, idle, !started || photo.active);
   ambience.userData.updateAmbience?.(timeSec, lighting.wetness, car.position);
   ambience.userData.focusVerge(camera);
   renderPitHud(pitSnap);
@@ -11656,6 +11666,15 @@ poseForWarmUp();
 // mesh (including BOTH near & far LOD levels, Turn-1 indexed loops, wet planar reflection,
 // dummy reference line, motion blur & wet cockpit visor passes) and drain the GPU pipeline
 // synchronously once at boot BEFORE dismissing #splash (eliminates Run-1 & Turn-1 stalls!).
+const looked = new WeakSet();
+/** On the practice page: says which shader has a mistake. */
+function lookForMistakes(gl) {
+  for (const p of renderer.info.programs) {
+    if (looked.has(p.program)) continue;
+    looked.add(p.program);
+    if (!gl.getProgramParameter(p.program, gl.LINK_STATUS)) console.error(`Shader of ${p.name || p.type}:`, gl.getProgramInfoLog(p.program), gl.getShaderInfoLog(p.vertexShader), gl.getShaderInfoLog(p.fragmentShader));
+  }
+}
 /** Hands the shaders to the driver a few per frame, then waits until it has built them all. The page stays alive. */
 let shadersMissing = false; // the graphics were lost while loading, or the warm-up failed
 async function buildShaders(roots, post = postFxEnabled && postFx.enabled, part = "", tell = (share) => loadMeter.progress(share)) {
@@ -11666,7 +11685,11 @@ async function buildShaders(roots, post = postFxEnabled && postFx.enabled, part 
   let waitedFor = 0;
   const count = () => {
     const all = programs();
-    if (telling) { let n = 0; for (const p of all) if (p.isReady()) n++; return n; }
+    if (telling) { // they become ready about in the order they were asked for, and each question to the driver takes its time
+      let n = 0, open = 0;
+      for (const p of all) if (open < 5) p.isReady() ? n++ : open++;
+      return n;
+    }
     for (const t = performance.now(); waitedFor < all.length && performance.now() - t < 12;) gl.getProgramParameter(all[waitedFor++].program, gl.LINK_STATUS);
     return Math.min(waitedFor, all.length);
   };
@@ -11679,7 +11702,7 @@ async function buildShaders(roots, post = postFxEnabled && postFx.enabled, part 
     do await new Promise((r) => setTimeout(r, 4)); while (read && performance.now() < late && gl.getSyncParameter(read, gl.SYNC_STATUS) !== gl.SIGNALED);
     gl.deleteSync(read);
   }
-  if (post && part !== "still") postFx.queuePrograms?.();
+  if (post) postFx.queuePrograms?.();
   if (part !== "first") {
     const target = renderer.getRenderTarget();
     renderer.setRenderTarget(null);
@@ -11688,8 +11711,8 @@ async function buildShaders(roots, post = postFxEnabled && postFx.enabled, part 
   }
   for (;;) {
     const ready = count(), all = programs().length;
-    if (ready >= all || performance.now() > until) return;
-    if (part !== "rest" && part !== "still") setStatus(`Preparing the picture: ${ready} of ${all}`);
+    if (ready >= all || performance.now() > until) return practice && lookForMistakes(gl);
+    if (part !== "rest") setStatus(`Preparing the picture: ${ready} of ${all}`);
     tell(ready / all);
     await new Promise((r) => setTimeout(r, telling ? 60 : 4));
   }
@@ -11715,6 +11738,33 @@ function buildFleetWhenIdle() {
   };
   if (pictureQuality() !== "low") later(step, 800);
 }
+/** While somebody reads the start screen: the pictures of everything that is not in view go to the graphics card, a few at a time. Then warmUp() has less to do. */
+function sendPicturesWhenIdle() {
+  const all = new Set(), known = renderer.properties;
+  const look = (v) => { if (v?.isTexture && v.image && v.image.complete !== false && !v.isRenderTargetTexture && !v.isVideoTexture && v.version > 0 && known.get(v).__version !== v.version) all.add(v); };
+  scene.traverse((o) => {
+    for (const m of o.material ? [o.material].flat() : []) {
+      for (const k in m) look(m[k]);
+      const own = known.get(m).uniforms;
+      for (const k in own) { const v = own[k]?.value; if (Array.isArray(v)) v.forEach(look); else look(v); }
+    }
+  });
+  const list = all.values(), step = () => {
+    if (warmth || graphicsLost) return;
+    if (!document.hidden && !config.open && !menu.open) for (const t0 = performance.now(); performance.now() - t0 < 6;) {
+      const { value, done } = list.next();
+      if (done) return;
+      renderer.initTexture(value);
+    }
+    setTimeout(step, 40);
+  };
+  step();
+}
+/** One corner of a reference line, so that its shader is there before the first ghost lap is. */
+const lineSpeck = new THREE.Mesh(new THREE.BufferGeometry(), referenceLineMaterial());
+lineSpeck.geometry.setAttribute("position", new THREE.Float32BufferAttribute([0, 0, 0, 0.02, 0, 0, 0, 0.02, 0], 3));
+lineSpeck.geometry.setAttribute("color", new THREE.Float32BufferAttribute([0.31, 1, 0.92, 0.31, 1, 0.92, 0.31, 1, 0.92], 3));
+lineSpeck.visible = lineSpeck.frustumCulled = false;
 let sttrFault = null;
 // The start screen comes as soon as its own shaders are there. The others are built behind it, and before the first drive everything
 // is drawn once behind the loading picture, so that nothing stutters later. Whoever is quicker than that sees the bar once more.
@@ -11725,16 +11775,18 @@ function buildRest() {
     aiRace.ensureFleetPool(undefined, 1);
     for (const m of aiRace._meshPool.values()) lighting.registerProbeReceivers?.(m);
     try { nearStage.current?.prewarm(renderer); } catch (error) { console.warn("[people-near]", error); }
-    await buildShaders(undefined, undefined, "rest", (share) => {
+    rescue?._dress(); // the driver who climbs out of a wreck brings materials of his own
+    lighting.pinBackground();
+    scene.add(lineSpeck);
+    const nothing = new THREE.Scene();
+    car.userData.renderMirrors?.(renderer, nothing, 0, true, 0); // the glass that shows what is behind the car is there only from the cockpit
+    const built = buildShaders(undefined, undefined, "rest", (share) => {
       restShare = Math.max(restShare, share);
-      if (warmth && !warming) loadMeter.cover(0.04 + 0.7 * restShare);
+      if (warmth) loadMeter.cover(0.04 + 0.7 * restShare);
     });
+    car.userData.renderMirrors?.(renderer, nothing, 0, false, 0); // now it is noted, and the start screen need not wait for it
+    await built;
   })().catch((err) => { sttrFault ??= err; });
-}
-/** The finer reflection of a car that stands still has shaders of its own. Built on the start screen when all else is done, or when photo mode opens; until then a photo keeps the reflection of the drive. */
-let stillBuilt = null, stillReady = false;
-function buildStill() {
-  return stillBuilt ??= buildShaders(undefined, undefined, "still", () => {}).then(() => { stillReady = true; }).catch(() => {});
 }
 /** Resolves when nothing is left to prepare. The caller goes on from where the player clicked. */
 function warmUp() {
@@ -11742,10 +11794,12 @@ function warmUp() {
     document.body.classList.add("loading");
     loadMeter.cover(0);
     setStatus("Warming up the circuit…");
+    warming = true; // the picture stands still while everything that is hidden is drawn once
+    const dashboard = rehearseDashboard();
     await buildRest();
     while (graphicsLost) await new Promise((r) => setTimeout(r, 100));
-    warming = true; // the picture stands still while everything that is hidden is drawn once
     await prewarmScene();
+    await dashboard;
     while (graphicsLost) await new Promise((r) => setTimeout(r, 100));
     if (shadersMissing) {
       shadersMissing = false;
@@ -11812,24 +11866,9 @@ async function prewarmScene() {
   campLife?.setPrewarm(true, anchorPos);
   rescue?.setPrewarm(true, anchorPos);
 
-  // Dummy 1-triangle reference line in the material of buildReferenceLine()
-  // so Three.js compiles & caches its WebGLProgram before a ghost lap is ever armed.
-  const refDummyGeo = new THREE.BufferGeometry();
-  const ax = anchorPos.x, ay = anchorPos.y, az = anchorPos.z;
-  refDummyGeo.setAttribute("position", new THREE.Float32BufferAttribute([
-    ax, ay, az,
-    ax + 0.02, ay, az,
-    ax, ay + 0.02, az,
-  ], 3));
-  refDummyGeo.setAttribute("color", new THREE.Float32BufferAttribute([
-    0.31, 1.0, 0.92,
-    0.31, 1.0, 0.92,
-    0.31, 1.0, 0.92,
-  ], 3));
-  const refDummyMat = referenceLineMaterial();
-  const refDummyMesh = new THREE.Mesh(refDummyGeo, refDummyMat);
-  refDummyMesh.frustumCulled = false;
-  scene.add(refDummyMesh);
+  scene.add(lineSpeck);
+  lineSpeck.position.copy(anchorPos);
+  lineSpeck.visible = true;
 
   let savedWetness = lighting.wetness;
   try {
@@ -11931,15 +11970,9 @@ async function prewarmScene() {
       }
     });
 
-    // 3. THIRD: pre-bake all weather PMREM cubemaps & NoToneMapping probe shaders +
-    // parallel HDR-target compileAsync (matching postFx._sceneRT + NoToneMapping!) +
+    // 3. THIRD: parallel HDR-target compileAsync (matching postFx._sceneRT + NoToneMapping!) +
     // BOTH mirror materials (mirrorGlass & mirrorFeed) + planar wet-road reflection +
     // BOTH postFx passes (cockpit: false & cockpit: true).
-    if (typeof lighting.prewarmPresetsAsync === "function") {
-      await lighting.prewarmPresetsAsync(camera);
-    } else {
-      lighting.prewarmPresets?.(camera);
-    }
     car.userData.renderMirrors?.(renderer, scene, 0, false, 0);
     if (postFxEnabled && postFx.enabled && typeof postFx.compileSceneAsync === "function") {
       await postFx.compileSceneAsync(scene, camera);
@@ -11996,15 +12029,48 @@ async function prewarmScene() {
     car.userData.renderMirrors?.(renderer, scene, 0, false, 0);
     // Synchronously drain GPU shader/PSO builds & buffer uploads ONCE at boot before dismissing #splash.
     renderer.getContext()?.finish?.();
-    // 4. FOURTH: Pre-warm Chrome Skia Graphite (Dawn) 2D HUD compositor pipelines while #splash covers
+  } catch (err) {
+    // The game runs without the warm-up. Kept for diagnosis (never emit console.warn in headless regression suites)
+    sttrFault = err;
+    shadersMissing = true;
+  } finally {
+    lighting.holdProbe = false;
+    scene.remove(lineSpeck);
+    lineSpeck.geometry.dispose(); // not the material: its programs would go with it, just before the first lap needs them
+    for (let i = 0; i < savedLodAuto.length; i++) savedLodAuto[i].obj.autoUpdate = savedLodAuto[i].autoUpdate;
+    for (let i = 0; i < savedCulled.length; i++) savedCulled[i].frustumCulled = true;
+    for (let i = 0; i < saved.length; i++) saved[i].visible = false;
+    delete scene.userData.apexPrewarm;
+    effects.setPrewarm?.(false);
+    destruction.setPrewarm?.(false);
+    crumple.rehearse?.();
+    crowdLife?.setPrewarm?.(false);
+    campLife?.setPrewarm(false);
+    rescue?.setPrewarm(false);
+    car.userData.setWindscreenCrack?.(0);
+    car.userData.setRaceWear?.(0, 0, 0, 0);
+    postFx.setVisorState?.(0, 0, 0);
+    car.userData.renderMirrors?.(renderer, scene, 0, false);
+    ambience.userData.setStartLights?.(0, false);
+    ambience.userData.setFlagMode?.(0);
+    lighting.wetness = savedWetness;
+    // Restore clean parked grid state & surface reflection wetness before presenting frame 0
+    lighting.update(t0 + 0.12, camera, true, true);
+    poseWheels(prev, curr, 0, sim);
+    updateShadow(wheelMeshes, true);
+    trackGroup.userData.reflectSurface?.(renderer, scene, camera, 0, lighting.wetness, 0, true);
+  }
+}
+/** The dashboard in all its states, behind the loading picture. It runs beside the building of the shaders. */
+async function rehearseDashboard() {
+  try {
+    // Pre-warm Chrome Skia Graphite (Dawn) 2D HUD compositor pipelines while #splash covers
     // the viewport (z-index: 20, opacity: 0.999 to prevent Viz occlusion culling) so
     // #startGantry, #countdown.launch.go, #sectorBanner, #sectors, #minimap, #rpmBar (all 4
     // states + shift-flash keyframe), #tireTemps lock/detached rings, #damageDiagram (backdrop-filter
     // + all SVG solid/dashed states), #damage, #cornerCue, #assistFlags, and #deltaBar never trigger
     // Dawn shader compiles on Run 1 launch or first crash!
     if (typeof document !== "undefined" && typeof requestAnimationFrame === "function") {
-      loadMeter.cover(0.95);
-      setStatus("Preparing the dashboard…");
       await new Promise((r) => { requestAnimationFrame(r); setTimeout(r, 90); });
       document.body.classList.add("racing");
       // Pass 1: plain default green #rpmBar (no class), populated #hud text, #tireTemps
@@ -12234,12 +12300,8 @@ async function prewarmScene() {
       await new Promise((r) => requestAnimationFrame(r));
     }
   } catch (err) {
-    // The game runs without the warm-up. Kept for diagnosis (never emit console.warn in headless regression suites)
-    sttrFault = err;
-    shadersMissing = true;
+    sttrFault ??= err;
   } finally {
-    lighting.holdProbe = false;
-    // 5. FIFTH: cleanly restore all 2D HUD, scene visibility, car/ambience/lighting state
     if (typeof document !== "undefined") {
       document.body.classList.remove("racing");
       startGantryWrapEl?.classList.remove("faded");
@@ -12374,30 +12436,6 @@ async function prewarmScene() {
       _lastRpmClip = -1;
       _lastTireBg.fill("");
     }
-    scene.remove(refDummyMesh);
-    refDummyGeo.dispose(); // not the material: its programs would go with it, just before the first lap needs them
-    for (let i = 0; i < savedLodAuto.length; i++) savedLodAuto[i].obj.autoUpdate = savedLodAuto[i].autoUpdate;
-    for (let i = 0; i < savedCulled.length; i++) savedCulled[i].frustumCulled = true;
-    for (let i = 0; i < saved.length; i++) saved[i].visible = false;
-    delete scene.userData.apexPrewarm;
-    effects.setPrewarm?.(false);
-    destruction.setPrewarm?.(false);
-    crumple.rehearse?.();
-    crowdLife?.setPrewarm?.(false);
-    campLife?.setPrewarm(false);
-    rescue?.setPrewarm(false);
-    car.userData.setWindscreenCrack?.(0);
-    car.userData.setRaceWear?.(0, 0, 0, 0);
-    postFx.setVisorState?.(0, 0, 0);
-    car.userData.renderMirrors?.(renderer, scene, 0, false);
-    ambience.userData.setStartLights?.(0, false);
-    ambience.userData.setFlagMode?.(0);
-    lighting.wetness = savedWetness;
-    // Restore clean parked grid state & surface reflection wetness before presenting frame 0
-    lighting.update(t0 + 0.12, camera, true, true);
-    poseWheels(prev, curr, 0, sim);
-    updateShadow(wheelMeshes, true);
-    trackGroup.userData.reflectSurface?.(renderer, scene, camera, 0, lighting.wetness, 0, true);
   }
 }
 await buildFirst();
@@ -12417,8 +12455,8 @@ document.body.classList.remove("loading");
 setStatus(plainWorld ? "Some of the scenery did not arrive. The game works without it." : "");
 buildRest().then(() => { // what comes now needs shaders of its own, and would wait behind all the others
   letExtrasCome();
+  sendPicturesWhenIdle();
   buildFleetWhenIdle();
-  setTimeout(() => { if (!started && !warmth) buildStill(); }, 2500);
 });
 function frame(now) {
   if (graphicsLost || warming) return;
@@ -12523,6 +12561,7 @@ const sttrHandle = {
   crumple,
   destruction,
   ambience,
+  packedPictures,
   crowdLife,
   campLife,
   rescue,

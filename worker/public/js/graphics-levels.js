@@ -3,6 +3,10 @@
 // drive and asks for a simpler picture instead. What it learned is kept for this graphics card and window size.
 
 export const LEVELS = ["high", "medium", "low"];
+/** What somebody starts with whose device has shown nothing yet. A telephone or tablet: the simple picture, a quarter of the memory. */
+export function firstLevel(page = globalThis) {
+  try { return page.matchMedia("(hover: none) and (pointer: coarse)").matches ? "low" : "high"; } catch { return "high"; }
+}
 const WINDOW_MS = 6000, LEAST_FRAMES = 90;
 const KEY = "sttr-picture-learned", KEPT = 6;
 
@@ -37,11 +41,11 @@ export class Judge {
 
 /** Which picture to draw. Knows no page: `store` keeps text, `place` names graphics card and window. */
 export class AutoLevel {
-  constructor(store, place = "") { this.store = store; this.move(place); }
+  constructor(store, place = "", first = "high") { this.store = store; this.first = first; this.move(place); }
   move(place) {
     this.place = place;
     const all = this.read(), own = all.find((e) => e.place === place);
-    this.level = LEVELS.includes(own?.level) ? own.level : "high";
+    this.level = LEVELS.includes(own?.level) ? own.level : this.first;
     this.scale = own?.scale >= 0.5 && own.scale <= 1 ? own.scale : 1;
     this.before = 0; // time of a frame before the last step down
     this.firm = own?.firm === true; // going lower has been tried and did not help

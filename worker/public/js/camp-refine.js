@@ -30,11 +30,13 @@ export function refineVenues(venues, eye, own) {
       model: own.has(o.tag) ? null : o.tag === "rope" ? o.tpl : undefined,
     })));
   };
-  /** Once per picture: at most one mesh, since the graphics card has to take it in. */
+  /** Once per picture: at most one mesh, since the graphics card has to take it in. It is drawn at once, wherever it stands: else several would go there together when a corner brings them into view. */
+  let fresh = null;
   function step() {
+    if (fresh) { fresh.frustumCulled = true; fresh = null; }
     const job = ready[0]; if (!job) return;
     const [V, made] = job, which = made.big ? "big" : "small";
-    if (made[which] && V[which]) { const old = V[which].geometry; V[which].geometry = V.geometry(made[which]); old.dispose(); }
+    if (made[which] && V[which]) { const old = V[which].geometry; V[which].geometry = V.geometry(made[which]); old.dispose(); fresh = V[which]; fresh.frustumCulled = false; }
     made[which] = null;
     if (!made.big && !made.small) { ready.shift(); self.left--; }
   }

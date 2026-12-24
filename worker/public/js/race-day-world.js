@@ -17,7 +17,7 @@ import { CAMP_FRAG, CAMP_MAPS, CAMP_NORMAL, CAMP_VERT, campColor, campVert, load
 import { refineVenues } from "./camp-refine.js";
 import { CELLS, SHEET } from "./camp-atlas.js";
 import { CAMP_LAMPS, LAMPS_GLSL, setCampLamps, stepCampLamps } from "./camp-lamps.js";
-import { startFirst } from "./loader.js";
+import { LOW_PICTURES, startFirst } from "./loader.js";
 import { PitStops } from "./pit-stops.js";
 import { warmTyre } from "./pit-garage.js";
 import { buildWheel } from "./car.js";
@@ -6899,9 +6899,10 @@ function buildVenues(layout, windUniform, U0, track) {
     }
     for (const V of venues.values()) if (V.tex) V.flush();
     CAMP_MAPS.uCampTime.value = t % 3600; stepCampLamps(_eye, t);
-    if (finer) finer.step(); else if (!asked && globalThis.WebGL2RenderingContext) refine().catch(() => {}); // first picture is out: now is the time
+    if (finer) finer.step(); else if (!asked && !LOW_PICTURES && globalThis.WebGL2RenderingContext) refine().catch(() => {}); // first picture is out: now is the time
   };
-  // The detailed models are looked for once everything needed to start is there; without them the plain ones stay
+  // The detailed models are looked for once everything needed to start is there; without them the plain ones stay,
+  // as they do on the low step of the picture: 40 MB on the graphics card
   let finer = null, asked = null;
   CAMP_MAPS.uCampDust.value.setHex(CAMP_DUST[layout.biome] ?? CAMP_DUST.other);
   const refine = () => (asked ??= startFirst().then(loadCampMaps).then(() => (finer = refineVenues(venues, _eye, FLEET_TAGS))));

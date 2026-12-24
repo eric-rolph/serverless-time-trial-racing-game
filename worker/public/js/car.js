@@ -5,6 +5,7 @@ import * as THREE from "../vendor/three.module.js";
 import { rearAero } from "./ar01-mesh.js";
 import { applyWorldAtmosphere, HERO_SHADOW_LAYER, WORLD_ATMO } from "./lighting.js";
 import { createAnatomicalDriverRig } from "./driver-rig.js";
+import { repainted } from "./texture-pack.js";
 import {
   FineSideMap,
   getNeutralLiveryFallbackTexture,
@@ -122,12 +123,12 @@ function mulberry32(seed) {
   };
 }
 
-function makeCanvas(w, h) {
+function makeCanvas(w, h, read = false) { // `read`: its pixels are asked for, so it is not painted on the graphics card
   if (typeof document === "undefined") return null;
   const cv = document.createElement("canvas");
   cv.width = w;
   cv.height = h;
-  const ctx = cv.getContext("2d");
+  const ctx = cv.getContext("2d", read ? { willReadFrequently: true } : undefined);
   return ctx ? { cv, ctx } : null;
 }
 
@@ -1587,7 +1588,7 @@ function getTireTextures(isRear = false) {
   const baseFront = isRear ? getTireTextures(false) : null;
   const trAlb = baseFront?.treadMap ? null : makeCanvas(S, S);
   const trRgh = baseFront?.treadRoughness ? null : makeCanvas(S, S);
-  const swAlb = makeCanvas(S, S);
+  const swAlb = makeCanvas(S, S, true);
   const swRgh = makeCanvas(S, S);
   if (!swAlb || !swRgh || (!baseFront?.treadMap && (!trAlb || !trRgh))) {
     if (isRear) {
@@ -1782,7 +1783,7 @@ function getWetTireTextures(isRear = false) {
   const baseFront = isRear ? getWetTireTextures(false) : null;
   const trAlb = baseFront?.treadMap ? null : makeCanvas(S, S);
   const trRgh = baseFront?.treadRoughness ? null : makeCanvas(S, S);
-  const swAlb = makeCanvas(S, S);
+  const swAlb = makeCanvas(S, S, true);
   const swRgh = makeCanvas(S, S);
   if (!swAlb || !swRgh || (!baseFront?.treadMap && (!trAlb || !trRgh))) {
     if (isRear) {
@@ -4596,7 +4597,7 @@ function createOledDisplay() {
   const res = makeCanvas(512, 256);
   if (!res) return null;
   const { cv, ctx } = res;
-  const tex = new THREE.CanvasTexture(cv);
+  const tex = new THREE.CanvasTexture(repainted(cv));
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 8;
 

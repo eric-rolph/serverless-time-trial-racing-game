@@ -1227,7 +1227,7 @@ export function buildWorldLayout(trackOrBytes, hash = null) {
     return Math.sqrt(bestD2);
   };
 
-  // Fixed per-biome GIS inner offset matching worker/public/textures/gis/*_dem.bin
+  // Fixed per-biome inner edge of the land beyond the circuit,
   // so Moab canyon benches/mesas never drift between headless referee and browser.
   const gisRInOffset = biome === "moab" || club ? 155 : 165;
   const moabFoothillStart = maxR + Math.max(36, gisRInOffset - 90);

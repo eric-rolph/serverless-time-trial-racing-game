@@ -554,6 +554,7 @@ worldPosition = figHere;`);
     const L = this._layers;
     if (!L) return;
     if (!this._canvas) { this._canvas = renderer.domElement; this._canvas?.addEventListener?.("webglcontextrestored", this._again); }
+    if (!L.at) for (const t of [L.color, L.shape]) renderer.initTexture(t); // room for the smaller copies too, before they are switched off below
     const T = this.#T, i = L.at++, { image, layer, relief } = L.pictures[i], to = relief ? L.shape : L.color, from = new T.Texture(image);
     to.generateMipmaps = i >= L.pictures.length - 2; // the last of each kind
     this._at ??= new T.Vector3(); this._at.z = layer;

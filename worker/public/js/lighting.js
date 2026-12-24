@@ -3,6 +3,7 @@
 // presets and clock interpolation have no effect on car physics.
 import * as THREE from "../vendor/three.module.js";
 import { AIR, AIR_GLSL, CLOUD_VIEW, CloudLayer, patchFogChunk, setAir } from "./nature-sky.js";
+import { LOW_PICTURES } from "./loader.js";
 
 const smoothstep = (u) => u * u * (3 - 2 * u);
 const DEG = Math.PI / 180;
@@ -1175,6 +1176,14 @@ function isProbeExcluded(obj) {
   return false;
 }
 
+// three.js writes the size of the reflection map into the shader, so the parked and the driving reflection each needed
+// their own programs. Here the shader asks the map, and every map gives the same height to three.js.
+const ONE_HEIGHT = 1024, REFLECTED = LOW_PICTURES ? 128 : 256;
+const oneHeight = (map) => { map.texture.image.height = ONE_HEIGHT; return map; };
+THREE.ShaderChunk.cube_uv_reflection_fragment = THREE.ShaderChunk.cube_uv_reflection_fragment
+  .replace("uv.y += 4.0 * ( exp2( CUBEUV_MAX_MIP ) - faceSize );", "vec2 mapSize = vec2( textureSize( envMap, 0 ) );\n\t\tuv.y += mapSize.y - 4.0 * faceSize;")
+  .replace("uv.x *= CUBEUV_TEXEL_WIDTH;", "uv /= mapSize;").replace("uv.y *= CUBEUV_TEXEL_HEIGHT;", "")
+  .replace("cubeUV_m0, CUBEUV_MAX_MIP )", "cubeUV_m0, floor( log2( float( textureSize( envMap, 0 ).y ) ) - 1.5 ) )");
 const PROBE_LAYER = 29;
 const REFLECT_CAR_LAYER = 28;
 // The mirrors and the wet road need the rails and similar long runs, the 128 px paint cube does not
@@ -1207,7 +1216,7 @@ class PaintProbe {
     this.origin = new THREE.Vector3();
     this.liveOrigin = new THREE.Vector3();
     this.savedDome = new THREE.Vector3();
-    this.cube = new THREE.WebGLCubeRenderTarget(256, { type: THREE.HalfFloatType });
+    this.cube = new THREE.WebGLCubeRenderTarget(REFLECTED, { type: THREE.HalfFloatType });
     this.camera = new THREE.CubeCamera(.1, 2200, this.cube);
     this.camera.layers.set(PROBE_LAYER);
     this.liveCube = null;
@@ -1329,7 +1338,7 @@ class PaintProbe {
       if ("toneMapping" in renderer) renderer.toneMapping = THREE.NoToneMapping;
       this.dome.position.copy(this.camera.position);
       this.camera.update(renderer, scene);
-      this.filtered = pmrem.fromCubemap(this.cube.texture, this.filtered);
+      this.filtered = oneHeight(pmrem.fromCubemap(this.cube.texture, this.filtered));
       this._pmremWasLive = false;
       this.origin.copy(position);
       this.envId = envId;
@@ -1495,7 +1504,7 @@ class PaintProbe {
       if (this._liveFace >= 6) {
         this._liveFace = 0;
         this.liveCube.texture.needsPMREMUpdate = true;
-        this.liveFiltered = this.livePmrem.fromCubemap(this.liveCube.texture, this.liveFiltered);
+        this.liveFiltered = oneHeight(this.livePmrem.fromCubemap(this.liveCube.texture, this.liveFiltered));
         this._pmremWasLive = true;
         this._liveReady = true;
       }
@@ -1930,6 +1939,8 @@ export class Lighting {
         !this.renderer.extensions.has("EXT_color_buffer_half_float")) return;
     try {
       this._pmrem = new THREE.PMREMGenerator(this.renderer);
+      const size = this._pmrem._setSize; // of the sky three.js makes 256 whatever is asked
+      this._pmrem._setSize = function (n) { size.call(this, Math.min(n, REFLECTED)); };
       this._envScene = new THREE.Scene();
       const envSphere = new THREE.Mesh(
         new THREE.SphereGeometry(20, 32, 18),
@@ -2023,7 +2034,7 @@ export class Lighting {
     }
     let rt;
     try {
-      rt = this._pmrem.fromScene(this._envScene, 0.013);
+      rt = oneHeight(this._pmrem.fromScene(this._envScene, 0.013));
     } catch {
       // The sky, key light and hemispheric fill still work if HDR filtering
       // is unavailable. Avoid retrying the expensive probe every frame.
@@ -2046,11 +2057,9 @@ export class Lighting {
    * Ask the driver for every program the scene needs without drawing, so that it builds them side by
    * side. Yields after every few new ones: the driver reads them on the thread that also shows the
    * page, which would stand still for seconds otherwise.
-   * The reflection map on the paint has two sizes (256 px parked, 128 px driving) and each has its
-   * own programs. So have the casters in the shadow maps.
+   * The casters in the shadow maps have programs of their own.
    * `toScreen`: the scene goes straight to the screen, without post effects, which takes a set of its own.
-   * `part`: "first" only what can be seen now, with the car parked; "rest" everything a drive can show; "still" the parked
-   * reflection on what was hidden, which only the photo mode can meet. Without it everything.
+   * `part`: "first" only what can be seen now, with the car parked; "rest" everything else. Without it everything.
    */
   *queuePrograms(cam, roots = [this.scene], toScreen = false, part = "", batch = 6) {
     const r = this.renderer, scene = this.scene, target = this._envCache?.values().next().value ?? this._autoEnvRT;
@@ -2131,10 +2140,8 @@ export class Lighting {
     if (part !== "first") probe._makeLive(r, true);
     yield;
     if (part === "rest") { casters(); yield; } // first: whoever arrives while the others are built casts a shadow at once
-    for (const [size, onScreen] of [[256, false], [128, false], [256, true], [128, true]]) {
-      if (onScreen && !toScreen || size === 128 && (part === "first" || part === "still")) continue;
-      const map = Object.assign(new THREE.Texture({ width: size * 3, height: size * 4 }), { mapping: THREE.CubeUVReflectionMapping });
-      const todo = [...pairs.values()].filter(([, m]) => { const coat = probe.coats.has(m); return size === 128 || part === "still" ? coat : part !== "rest" || !coat; });
+    for (const onScreen of toScreen ? [false, true] : [false]) {
+      const map = Object.assign(new THREE.Texture({ width: 768, height: ONE_HEIGHT }), { mapping: THREE.CubeUVReflectionMapping }), todo = [...pairs.values()];
       for (let k = 0; k < todo.length;) {
         quietly(() => {
           probe.applyTexture(map);
@@ -2143,239 +2150,23 @@ export class Lighting {
         yield;
       }
     }
-    if (part === "rest" || part === "still") return;
+    if (part === "rest") return;
     casters();
     yield;
   }
 
-  /**
-   * Pre-bake all discrete weather PMREM cubemaps, pin PMREMGenerator's internal
-   * PMREM.Background shader so its refcount never drops to 0 (preventing runtime
-   * linkProgram/deleteProgram churn & ANGLE D3D11 glGetProgramiv races), and
-   * precompile PROBE_LAYER materials under NoToneMapping so live PaintProbe faces
-   * never link a shader mid-drive or on weather toggle.
-   */
-  /**
-   * Async variant of prewarmPresets() that compiles PROBE_LAYER materials in parallel
-   * via WebGLRenderer.compileAsync (KHR_parallel_shader_compile) during boot.
-   */
-  async prewarmPresetsAsync(cam) {
-    if (!this.renderer || typeof this.renderer.compile !== "function") return;
-    const prevA = this._A, prevB = this._B, prevU = this._u;
-    const prevActiveEnvId = this._activeEnvId;
-    const prevEnv = this.scene.environment;
-    const prevTone = this.renderer.toneMapping;
-    const prevRT = this.renderer.getRenderTarget?.() ?? null;
-    const prevFace = this.renderer.getActiveCubeFace?.() ?? 0;
-    const prevMip = this.renderer.getActiveMipmapLevel?.() ?? 0;
-    const prevTop = this.domeUniforms.topColor.value.clone();
-    const prevHorizon = this.domeUniforms.horizonColor.value.clone();
-    const prevBottom = this.domeUniforms.bottomColor.value.clone();
-    const prevFog = this.domeUniforms.fogColor.value.clone();
-    const prevGlow = this.domeUniforms.glowColor.value.clone();
-    const prevCloudTint = this.domeUniforms.cloudTint.value.clone();
-    const prevCloudShadow = this.domeUniforms.cloudShadow.value.clone();
-    const prevGlowAmt = this.domeUniforms.glowAmount.value;
-    const prevDisc = this.domeUniforms.discVis.value;
-    const prevCloudCov = this.domeUniforms.cloudCover.value;
-    const prevCirrus = this.domeUniforms.cirrusCover.value;
-    const prevStars = this.domeUniforms.starVis.value;
-    const prevPole = this.domeUniforms.poleVis.value;
-    const prevHazeBoost = this.domeUniforms.hazeBoost.value;
-    const prevSunDir = this.domeUniforms.sunDir.value.clone();
-
-    const probeCam = new THREE.PerspectiveCamera(90, 1, 0.1, 2200);
-    probeCam.layers.set(PROBE_LAYER);
-    probeCam.layers.enable(REFLECT_CAR_LAYER);
-    if (cam) probeCam.position.copy(cam.position);
-
+  /** Keeps the program alive with which three.js paints the background of a reflection map. It would be built and thrown away with each of them. */
+  pinBackground() {
+    const r = this.renderer, map = this._envCache.values().next().value;
+    if (!r?.compile || !this._pmremBgKeep || !map) return;
+    const tone = r.toneMapping, was = r.getRenderTarget(), face = r.getActiveCubeFace(), mip = r.getActiveMipmapLevel();
     try {
-      if (this._pmrem && this._envScene) {
-        const pinBgKeeper = () => {
-          const sampleRT = this._envCache.values().next().value ?? null;
-          if (!this._pmremBgKeep || !sampleRT) return false;
-          this.renderer.setRenderTarget(sampleRT);
-          if ("toneMapping" in this.renderer) this.renderer.toneMapping = THREE.NoToneMapping;
-          this.renderer.compile(this._pmremBgKeep, probeCam);
-          return true;
-        };
-        let pinned = pinBgKeeper();
-        const U = this.domeUniforms;
-        for (let i = 0; i < ORDER.length; i++) {
-          const key = ORDER[i];
-          if (!key || !COND[key] || this._envCache.has(i)) continue;
-          const C = COND[key];
-          this._A = this._B = C;
-          this._u = 0;
-          const el = C.el * DEG, azr = C.az * DEG;
-          U.topColor.value.set(C.skyTop);
-          U.horizonColor.value.set(C.skyHorizon);
-          U.bottomColor.value.set(C.skyBottom);
-          U.fogColor.value.set(C.fog);
-          U.glowColor.value.set(C.glowC);
-          U.cloudTint.value.set(C.cloudTint);
-          U.cloudShadow.value.set(C.cloudShadow);
-          U.glowAmount.value = C.haze;
-          U.discVis.value = C.disc;
-          U.cloudCover.value = C.cloudCover;
-          U.cirrusCover.value = C.cirrusCover;
-          U.starVis.value = C.stars;
-          U.poleVis.value = C.pole;
-          U.hazeBoost.value = C.atmoHaze ?? 0;
-          U.sunDir.value.set(
-            Math.cos(azr) * Math.cos(el),
-            Math.sin(el),
-            Math.sin(azr) * Math.cos(el),
-          ).normalize();
-          this._syncEnvMap(i, false);
-          if (!pinned) pinned = pinBgKeeper();
-        }
-      }
-
-      const probeRT = this._probe?.liveCube ?? this._probe?.cube ?? this._envCache.values().next().value ?? null;
-      if (probeRT) {
-        this.renderer.setRenderTarget(probeRT, 0, 0);
-        if ("toneMapping" in this.renderer) this.renderer.toneMapping = THREE.NoToneMapping;
-        if (typeof this.renderer.compileAsync === "function") {
-          await this.renderer.compileAsync(this.scene, probeCam);
-        } else {
-          this.renderer.compile(this.scene, probeCam);
-        }
-      }
-    } catch {
-      // Non-fatal: headless/mock renderers without full WebGL targets skip safely.
+      r.toneMapping = THREE.NoToneMapping;
+      r.setRenderTarget(map);
+      r.compile(this._pmremBgKeep, new THREE.PerspectiveCamera(90, 1, 0.1, 100));
     } finally {
-      this._A = prevA;
-      this._B = prevB;
-      this._u = prevU;
-      this._activeEnvId = prevActiveEnvId;
-      this.scene.environment = prevEnv;
-      this.domeUniforms.topColor.value.copy(prevTop);
-      this.domeUniforms.horizonColor.value.copy(prevHorizon);
-      this.domeUniforms.bottomColor.value.copy(prevBottom);
-      this.domeUniforms.fogColor.value.copy(prevFog);
-      this.domeUniforms.glowColor.value.copy(prevGlow);
-      this.domeUniforms.cloudTint.value.copy(prevCloudTint);
-      this.domeUniforms.cloudShadow.value.copy(prevCloudShadow);
-      this.domeUniforms.glowAmount.value = prevGlowAmt;
-      this.domeUniforms.discVis.value = prevDisc;
-      this.domeUniforms.cloudCover.value = prevCloudCov;
-      this.domeUniforms.cirrusCover.value = prevCirrus;
-      this.domeUniforms.starVis.value = prevStars;
-      this.domeUniforms.poleVis.value = prevPole;
-      this.domeUniforms.hazeBoost.value = prevHazeBoost;
-      this.domeUniforms.sunDir.value.copy(prevSunDir);
-      if ("toneMapping" in this.renderer) this.renderer.toneMapping = prevTone;
-      this.renderer.setRenderTarget?.(prevRT, prevFace, prevMip);
-    }
-  }
-
-  prewarmPresets(cam) {
-    if (!this.renderer || typeof this.renderer.compile !== "function") return;
-    const prevA = this._A, prevB = this._B, prevU = this._u;
-    const prevActiveEnvId = this._activeEnvId;
-    const prevEnv = this.scene.environment;
-    const prevTone = this.renderer.toneMapping;
-    const prevRT = this.renderer.getRenderTarget?.() ?? null;
-    const prevFace = this.renderer.getActiveCubeFace?.() ?? 0;
-    const prevMip = this.renderer.getActiveMipmapLevel?.() ?? 0;
-    const prevTop = this.domeUniforms.topColor.value.clone();
-    const prevHorizon = this.domeUniforms.horizonColor.value.clone();
-    const prevBottom = this.domeUniforms.bottomColor.value.clone();
-    const prevFog = this.domeUniforms.fogColor.value.clone();
-    const prevGlow = this.domeUniforms.glowColor.value.clone();
-    const prevCloudTint = this.domeUniforms.cloudTint.value.clone();
-    const prevCloudShadow = this.domeUniforms.cloudShadow.value.clone();
-    const prevGlowAmt = this.domeUniforms.glowAmount.value;
-    const prevDisc = this.domeUniforms.discVis.value;
-    const prevCloudCov = this.domeUniforms.cloudCover.value;
-    const prevCirrus = this.domeUniforms.cirrusCover.value;
-    const prevStars = this.domeUniforms.starVis.value;
-    const prevPole = this.domeUniforms.poleVis.value;
-    const prevHazeBoost = this.domeUniforms.hazeBoost.value;
-    const prevSunDir = this.domeUniforms.sunDir.value.clone();
-
-    const probeCam = new THREE.PerspectiveCamera(90, 1, 0.1, 2200);
-    probeCam.layers.set(PROBE_LAYER);
-    probeCam.layers.enable(REFLECT_CAR_LAYER);
-    if (cam) probeCam.position.copy(cam.position);
-
-    try {
-      // 1. Pin PMREM.Background program & pre-bake all 5 static weather presets.
-      if (this._pmrem && this._envScene) {
-        const pinBgKeeper = () => {
-          const sampleRT = this._envCache.values().next().value ?? null;
-          if (!this._pmremBgKeep || !sampleRT) return false;
-          this.renderer.setRenderTarget(sampleRT);
-          if ("toneMapping" in this.renderer) this.renderer.toneMapping = THREE.NoToneMapping;
-          this.renderer.compile(this._pmremBgKeep, probeCam);
-          return true;
-        };
-        let pinned = pinBgKeeper();
-        const U = this.domeUniforms;
-        for (let i = 0; i < ORDER.length; i++) {
-          const key = ORDER[i];
-          if (!key || !COND[key] || this._envCache.has(i)) continue;
-          const C = COND[key];
-          this._A = this._B = C;
-          this._u = 0;
-          const el = C.el * DEG, azr = C.az * DEG;
-          U.topColor.value.set(C.skyTop);
-          U.horizonColor.value.set(C.skyHorizon);
-          U.bottomColor.value.set(C.skyBottom);
-          U.fogColor.value.set(C.fog);
-          U.glowColor.value.set(C.glowC);
-          U.cloudTint.value.set(C.cloudTint);
-          U.cloudShadow.value.set(C.cloudShadow);
-          U.glowAmount.value = C.haze;
-          U.discVis.value = C.disc;
-          U.cloudCover.value = C.cloudCover;
-          U.cirrusCover.value = C.cirrusCover;
-          U.starVis.value = C.stars;
-          U.poleVis.value = C.pole;
-          U.hazeBoost.value = C.atmoHaze ?? 0;
-          U.sunDir.value.set(
-            Math.cos(azr) * Math.cos(el),
-            Math.sin(el),
-            Math.sin(azr) * Math.cos(el),
-          ).normalize();
-          this._syncEnvMap(i, false);
-          if (!pinned) pinned = pinBgKeeper();
-        }
-      }
-
-      // 2. Precompile PROBE_LAYER materials under PaintProbe's NoToneMapping + Linear RT state.
-      const probeRT = this._probe?.liveCube ?? this._probe?.cube ?? this._envCache.values().next().value ?? null;
-      if (probeRT) {
-        this.renderer.setRenderTarget(probeRT, 0, 0);
-        if ("toneMapping" in this.renderer) this.renderer.toneMapping = THREE.NoToneMapping;
-        this.renderer.compile(this.scene, probeCam);
-      }
-    } catch {
-      // Non-fatal: headless/mock renderers without full WebGL targets skip safely.
-    } finally {
-      this._A = prevA;
-      this._B = prevB;
-      this._u = prevU;
-      this._activeEnvId = prevActiveEnvId;
-      this.scene.environment = prevEnv;
-      this.domeUniforms.topColor.value.copy(prevTop);
-      this.domeUniforms.horizonColor.value.copy(prevHorizon);
-      this.domeUniforms.bottomColor.value.copy(prevBottom);
-      this.domeUniforms.fogColor.value.copy(prevFog);
-      this.domeUniforms.glowColor.value.copy(prevGlow);
-      this.domeUniforms.cloudTint.value.copy(prevCloudTint);
-      this.domeUniforms.cloudShadow.value.copy(prevCloudShadow);
-      this.domeUniforms.glowAmount.value = prevGlowAmt;
-      this.domeUniforms.discVis.value = prevDisc;
-      this.domeUniforms.cloudCover.value = prevCloudCov;
-      this.domeUniforms.cirrusCover.value = prevCirrus;
-      this.domeUniforms.starVis.value = prevStars;
-      this.domeUniforms.poleVis.value = prevPole;
-      this.domeUniforms.hazeBoost.value = prevHazeBoost;
-      this.domeUniforms.sunDir.value.copy(prevSunDir);
-      if ("toneMapping" in this.renderer) this.renderer.toneMapping = prevTone;
-      this.renderer.setRenderTarget?.(prevRT, prevFace, prevMip);
+      r.toneMapping = tone;
+      r.setRenderTarget(was, face, mip);
     }
   }
 

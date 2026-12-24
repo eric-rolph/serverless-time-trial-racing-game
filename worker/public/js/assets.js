@@ -41,29 +41,6 @@ export function resetHeroAssetsCache() {
   resetLand();
 }
 
-/** Parse compact GDM1 polar 16-bit GIS DEM heightfield produced by tools/gis_mountains.py. */
-export function parseGisDem(buf) {
-  if (!buf || buf.byteLength < 24) return null;
-  const view = new DataView(buf);
-  if (
-    view.getUint8(0) !== 0x47 || view.getUint8(1) !== 0x44 ||
-    view.getUint8(2) !== 0x4d || view.getUint8(3) !== 0x31
-  ) return null;
-  const cols = view.getUint16(4, true);
-  const rows = view.getUint16(6, true);
-  const minH = view.getFloat32(8, true);
-  const maxH = view.getFloat32(12, true);
-  const rInOffset = view.getFloat32(16, true);
-  const rOutOffset = view.getFloat32(20, true);
-  if (cols < 16 || rows < 4 || buf.byteLength < 24 + cols * rows * 2) return null;
-  const heights = new Float32Array(cols * rows);
-  const span = maxH - minH;
-  for (let i = 0; i < heights.length; i++) {
-    heights[i] = minH + (view.getUint16(24 + i * 2, true) / 65535) * span;
-  }
-  return { cols, rows, minH, maxH, rInOffset, rOutOffset, heights };
-}
-
 /** The land beyond the circuit, one landscape per country. Null where it cannot be had. */
 export const loadGisMountain = (site = "alpine", trackHash = null) => loadLand(site, trackHash);
 
