@@ -208,7 +208,7 @@ export class PitStops {
     this.figures.finish();
     if (!this.ready) { if (!this.spare && (this._seek -= dt) <= 0) { this._seek = 0.5; this._look(); } return; } // the shape of the nose is needed before the first crash
     if ((this._seek -= dt) <= 0 || !this.player) { this._seek = 2; this._look(); }
-    this.figures.uniforms.uFigTubes.value = 0.30 * clamp(this.night?.value ?? 0, 0, 1);
+    this.figures.uniforms.uFigTubes.value = 0.55 * clamp(this.night?.value ?? 0, 0, 1);
     const F = this.frame, eye = Math.hypot(this.eye.x - F.x, this.eye.z - F.z);
     for (const s of this.sets) s.count = 0; this.bell.count = 0;
     this._playerStop(dt, eye); this._rivalStop(dt);

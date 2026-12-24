@@ -783,11 +783,11 @@ function paddock(pg, bays, width, height, venue, lampMaterial, glowMaterials = n
       g.fillStyle = "#6e7e92"; g.fillRect(34 + k * 76, 89, 62, 4);
     }
   });
-  const doorMat = wirePaddockAtmo(
-    new THREE.MeshStandardMaterial({ map: shutterMap, roughness: 0.48, metalness: 0.52 }),
+  const doorMat = lampLit(wirePaddockAtmo(
+    new THREE.MeshStandardMaterial({ map: shutterMap, roughness: 0.52, metalness: 0.30 }),
     "ApexPaddockDoor2026_v1",
     0.58,
-  );
+  ));
 
   // Shared emissive & special materials (ZERO PointLights!)
   const soffitLedMat = wirePaddockAtmo(new THREE.MeshStandardMaterial({
@@ -1087,7 +1087,10 @@ function paddock(pg, bays, width, height, venue, lampMaterial, glowMaterials = n
     }
 
     if (closed(i)) {
-      const shutter = new THREE.Mesh(new THREE.PlaneGeometry(w - 0.39, 3.41), doorMat);
+      const slats = new THREE.PlaneGeometry(w - 0.39, 3.41, 1, 6), lit = slats.getAttribute("position"), glow = new Float32Array(lit.count);
+      for (let k = 0; k < glow.length; k++) glow[k] = Math.min(1, 3 * lampAt(x, 1.73 + lit.getY(k), 0.1, 0, 0, -1, w, width / 2)); // the strips under the roof shine down on it
+      slats.setAttribute("aLamp", new THREE.BufferAttribute(glow, 1));
+      const shutter = new THREE.Mesh(slats, doorMat);
       shutter.position.set(x, 1.73, 0.176);
       shutter.rotation.y = Math.PI;
       pg.add(shutter);
@@ -1556,6 +1559,7 @@ function paddock(pg, bays, width, height, venue, lampMaterial, glowMaterials = n
   if (soffitQuads.length) {
     const m = new THREE.Mesh(mergeSimpleGeos(soffitQuads), soffitLedMat);
     m.name = "Pit overhead LED diffusers";
+    m.userData.strips = Array.from({ length: bays }, (_, i) => [width * 0.5 - (i + 0.5) * w, 4.16, -3.6]); // where their light falls from, for the baked map of all lamps
     m.layers.enable(REFLECT_CAR_LAYER);
     pg.add(m);
     for (const g of soffitQuads) g.dispose();
