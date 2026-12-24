@@ -47,6 +47,13 @@ export const ACHIEVEMENTS = Object.freeze({
   rain: ["Rain driver", "Finish a clean lap in the wet"], streak: ["Never miss one", "Five circuits in a row"],
 });
 
+// The licence follows from the medals alone: [id, name, what the next one takes, circuits needed]
+export const LICENCES = Object.freeze([
+  ["none", "No licence yet", "Finish one clean lap", 1], ["rookie", "Rookie", "Beat the bronze time on a circuit", 1],
+  ["bronze", "Bronze", "Beat the silver time on two circuits", 2], ["silver", "Silver", "Beat the gold time on three circuits", 3],
+  ["gold", "Gold", "Be faster than the house lap on three circuits", 3], ["apex", "Apex", "", 0],
+]);
+
 export class Career {
   /** @param {{getItem:Function,setItem:Function}|null} storage usually localStorage */
   constructor(storage = globalThis.localStorage ?? null, now = Date.now) {
@@ -170,6 +177,24 @@ export class Career {
     const list = this.circuits();
     return { km: m / 1000, laps, races, wins, podiums, circuits: list.length, streak: this.streak(),
       gold: list.filter((c) => c.medal === "gold").length, silver: list.filter((c) => c.medal === "silver").length, bronze: list.filter((c) => c.medal === "bronze").length };
+  }
+  /** { level, id, name, next, have, need, nextName }: the licence and how far it is to the one after it. */
+  licence() {
+    const c = this.data.c, medals = (m) => c.filter((r) => r[4] >= m).length;
+    const have = [this.data.t[1] > 0 ? 1 : 0, medals(1), medals(2), medals(3), c.filter((r) => r[8] && r[3] && r[3] < r[8]).length];
+    let level = 0;
+    while (level < have.length && have[level] >= LICENCES[level][3]) level++;
+    const [id, name, next, need] = LICENCES[level];
+    return { level, id, name, next, need, have: Math.min(need, have[level] ?? 0), nextName: LICENCES[level + 1]?.[1] ?? "" };
+  }
+  /** Achievements that can be counted and are still open, the nearest first: [{ title, how, have, need }]. */
+  nearest(count = 3) {
+    const c = this.data.c, [m, laps, races, wins, podiums] = this.data.t, most = (i) => c.reduce((a, r) => Math.max(a, r[i] | 0), 0);
+    const counted = { first: [laps, 1], bronze: [c.filter((r) => r[4] >= 1).length, 1], silver: [c.filter((r) => r[4] >= 2).length, 1], gold: [c.filter((r) => r[4] === 3).length, 1],
+      race: [races, 1], turn: [most(7), 1], ten: [most(6), 10], golds: [c.filter((r) => r[4] === 3).length, 5], hundred: [laps, 100], km100: [Math.floor(m / 1000), 100],
+      km1000: [Math.floor(m / 1000), 1000], turns: [most(7), 10], win: [wins, 1], podiums: [podiums, 10], streak: [this.streak(), 5] };
+    return Object.entries(counted).filter(([id]) => !this.data.a[id]).map(([id, [have, need]], order) => ({ id, title: ACHIEVEMENTS[id][0], how: ACHIEVEMENTS[id][1], have: Math.min(have, need), need, order }))
+      .sort((a, b) => b.have / b.need - a.have / a.need || a.order - b.order).slice(0, count);
   }
   achievements() {
     return Object.entries(ACHIEVEMENTS).map(([id, [title, how]]) => ({ id, title, how, day: this.data.a[id] ? this.data.a[id] * DAY : null }));

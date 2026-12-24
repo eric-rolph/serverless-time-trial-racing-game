@@ -1148,6 +1148,9 @@ body[data-cam="chase"] .flankChevron.rear {
 #reviewActions button:hover { filter:brightness(1.23) }
 #transport { bottom:var(--rim); left:50%; transform:translateX(-50%); width:min(760px,100vw - 480px); flex-direction:column; padding:10px 14px 7px; gap:6px; border:var(--rule); pointer-events:auto }
 .transportRow { width:100%; gap:7px; flex-wrap:nowrap }
+#saveClip i { width:12px; height:12px; margin-right:8px; border-radius:50%; background:#ff5449 } #saveClip.on i { border-radius:2px } #saveClip.on { background:#5b1a18; border-color:#ff5449 }
+#clipNote { position:absolute; left:50%; bottom:calc(var(--rim) + 92px); transform:translateX(-50%); display:flex; align-items:center; gap:14px; padding:9px 16px; border-radius:6px; background:#0c1524f2; border:1px solid #ffffff2b; font-size:15px; font-weight:600; pointer-events:auto } #clipNote[hidden] { display:none }
+#clipSend { min-height:34px; padding:3px 14px; background:#143640; border:1px solid #59e1d680; border-radius:4px; color:var(--accent); font-weight:700 }
 .spacer { flex:1; min-width:4px }
 #transport button,#transport select { background:#ffffff10; padding:5px 8px; min-height:32px; border:none; border-radius:4px; font-size:13px; font-weight:700; cursor:pointer; color:white; white-space:nowrap; flex-shrink:0 }
 #transport button:hover,#transport select:hover { background:#ffffff23 }
@@ -1546,6 +1549,12 @@ body:is(.cleanView,.photographing,.loading) #frameMeter { display:none }
 
 #countdown.launch { position:relative; top:auto; left:auto; transform:none; font-size:clamp(20px,3.6vh,34px); line-height:1; letter-spacing:.10em; background:rgba(7,12,22,.92); padding:6px 20px 7px; border-radius:999px; border:1px solid rgba(255,255,255,.16); border-bottom:2px solid var(--accent) }
 #countdown.launch.go { color:var(--delta-pb); border-color:rgba(52,224,130,.36); border-bottom-color:var(--delta-pb); text-shadow:0 0 18px rgba(52,224,130,.65) }
+/* The time at the line, as a broadcast shows it: large, on one plate, with the difference beside it */
+#countdown:is(.pb-banner,.record-banner,.finish-banner) { top:30%; padding:12px 34px 14px; font:700 clamp(34px,6.4vh,72px)/1.05 var(--mono); font-style:normal; letter-spacing:-.05em; white-space:pre; text-align:center; background:linear-gradient(90deg,#070c16d9,#0c1524f2 20% 80%,#070c16d9); border-top:4px solid #dfe8f4; border-radius:4px; text-shadow:none; color:#fff; animation:finishIn .28s cubic-bezier(.16,1,.3,1) }
+#countdown.pb-banner { border-color:var(--delta-pb); color:#5cf0a0 } #countdown.record-banner { border-color:var(--delta-session); color:#d9b3ff }
+#countdown:is(.pb-banner,.record-banner,.finish-banner)[data-head]:not([data-head=""])::before { content:attr(data-head); display:block; margin-bottom:4px; font:italic 800 .5em/1.1 Barlow,sans-serif; letter-spacing:.01em; color:#fff }
+@keyframes finishIn { from { opacity:0; clip-path:inset(0 50%) } to { opacity:1; clip-path:inset(0) } }
+@media (prefers-reduced-motion:reduce) { #countdown:is(.pb-banner,.record-banner,.finish-banner) { animation:none } }
 #countdown.checkered { font-size:clamp(34px,5.6vh,62px); line-height:1.05; letter-spacing:.04em; color:#ffffff; text-shadow:0 4px 16px rgba(0,0,0,.88), 0 0 36px rgba(255,208,56,.42) }
 
 @media(max-height:500px) and (orientation:landscape) {
@@ -1608,7 +1617,15 @@ body:not(.ai-race-active) #dockTC:has(#delta:not(:empty)) { --slot:78px }
 #lapInfo .lbl { letter-spacing:.03em }
 #lapInfo .val { margin-right:0 }
 #nextLine { margin-top:5px; font-size:13px; font-weight:600; line-height:1.25; color:#e6eef9; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+#lapInfo.none { display:none!important }
+#sectorTimes { display:flex; gap:4px; height:17px; margin-top:4px; font:700 13px/17px var(--mono); letter-spacing:-.04em; color:#e6eef9 }
+#sectorTimes span { flex:1 1 0; min-width:0; text-align:center; white-space:nowrap }
+#sectorTimes .faster { color:var(--delta-pb) } #sectorTimes .slower { color:var(--delta-off) } #sectorTimes .purple { color:#d3aaff }
+body.ai-race-active #sectorTimes, .drilling #sectorTimes { display:none }
 #nextLine:empty { display:none }
+@media (max-width:600px) { #nextLine { white-space:normal } } /* the time stands at the end: never cut it off */
+body:not(.ai-race-active,.drilling):has(#sectorTimes span:not(:empty)) #sectorNote { display:none } /* the row above says the same for every sector */
+#race:has(#countdown:is(.pb-banner,.record-banner,.finish-banner)) #comparison { visibility:hidden } /* the plate has the difference */
 #nextLine b { color:var(--accent); font-weight:700 }
 #practiceTag { display:none; margin-top:5px; font-size:12px; font-weight:700; color:var(--delta-off) }
 .drilling #practiceTag, .practising #practiceTag { display:block }
@@ -1764,6 +1781,8 @@ body.racing:not(.reviewing) #tvCamPill { left:calc(var(--hud-gutter,0px)*var(--h
 .keyLine kbd { min-width:28px; height:28px; display:inline-grid; place-items:center; padding:0 7px; font-size:14px; border-radius:5px; background:#ffffff1c; border-color:#ffffff4d; color:#fff }
 #howDrive.big { bottom:auto; top:42%; border-color:var(--accent) }
 #howDrive.big .keyLine { font-size:24px }
+body:has(#howDrive.big:not([hidden])) #countdown.launch:not(.go) { visibility:hidden } /* one text at a time: the lights already say "get ready" */
+@media (max-height:500px),(max-width:600px) { body:has(#howDrive:not([hidden])) #countdown.launch:not(.go) { visibility:hidden } }
 
 /* Replay: the transport needs the bottom edge. */
 .reviewing :is(#dockBL,#dockBR) { bottom:calc(124px/var(--hud,1)) }
@@ -1880,14 +1899,42 @@ body.driverOut :is(#howDrive, #hint), body.carLeft :is(#dockBL, #dockBR, #timing
 .medalLine i.won { background:var(--c) }
 .medalLine .bronze { --c:#e29a68 } .medalLine .silver { --c:#cfd9e6 } .medalLine .gold { --c:#ffd038 }
 .medalLine b { position:absolute; top:-8px; margin-left:-5px; border:5px solid transparent; border-top:8px solid #fff; border-bottom:0 }
-#advice { display:flex; gap:16px; align-items:center; margin-top:12px; padding:12px 14px; border-radius:6px; background:#ffffff0f }
-#advice > div { flex:1; min-width:0 }
-#adviceMap { width:112px; height:78px; flex:none; overflow:visible }
-#adviceMap path { fill:none; stroke-linejoin:round; stroke-linecap:round }
+#around { list-style:none; margin:12px 0 0; padding:0; border-top:var(--rule) }
+#around li { display:grid; grid-template-columns:30px minmax(0,1fr) auto 74px; align-items:center; gap:0 10px; min-height:34px; padding:2px 8px 2px 0; border-bottom:1px solid #ffffff17; font-size:15px; font-weight:600 }
+#around li:has(button) { grid-template-columns:30px minmax(0,1fr) auto auto 74px }
+#around .rank { text-align:right; font:700 14px var(--mono); color:var(--muted) }
+#around .who { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+#around .t { font:600 14px var(--mono) }
+#around .gap { order:3; text-align:right; font:600 13px var(--mono); color:var(--muted) }
+#around .house { color:#b9c7da }
+#around .house .who::before { content:"House "; color:#93a5bb; font-weight:400 }
+#around .you { background:#59e1d61f; box-shadow:inset 3px 0 var(--accent); color:#fff }
+#around .you :is(.rank,.t) { color:var(--accent) }
+#around button { order:2; min-height:28px; padding:2px 12px!important; font-size:13px!important; font-weight:700; background:#143640!important; border-color:#59e1d680!important; color:var(--accent) }
+#advice { display:flex; gap:20px; align-items:center; padding:14px clamp(16px,2.2vw,28px); border-top:var(--rule); background:#ffffff0a }
+#adviceMapBox { flex:0 0 42%; max-width:300px; margin:0 }
+#adviceBody { flex:1; min-width:0 }
+#advice h3 { margin:0 0 8px; font:700 17px/1.25 "Titillium Web",sans-serif; letter-spacing:0; text-transform:none; color:#fff }
+#adviceThan { font-size:14px; font-weight:400; color:var(--muted) }
+#adviceTurns { display:flex; gap:6px; margin-bottom:9px }
+#adviceTurns button { flex:1 1 0; display:flex; flex-direction:column; align-items:flex-start; gap:0; min-height:46px; padding:5px 10px!important; line-height:1.2; font-size:13px!important; font-weight:700; background:#182236!important; border-bottom:3px solid transparent!important }
+#adviceTurns button b { font:700 16px/1.25 var(--mono); letter-spacing:-.03em; color:#ffb19f }
+#adviceTurns button[aria-pressed=true] { background:#24334b!important; border-bottom-color:var(--accent)!important; color:#fff }
+#adviceMap { display:block; width:100%; height:clamp(112px,20vh,190px); overflow:visible }
+#adviceMap path { fill:none; stroke-linejoin:round; stroke-linecap:round; stroke-width:calc(5px*var(--u,1)) }
+#adviceMap .bed { stroke:#050912; stroke-width:calc(13px*var(--u,1)) }
+#adviceMap .even { stroke:#93a4ba } #adviceMap .won { stroke:#4fc3f7; stroke-width:calc(6px*var(--u,1)) }
+#adviceMap .lost1 { stroke:#ffd38a } #adviceMap .lost2 { stroke:#ff9a45; stroke-width:calc(7px*var(--u,1)) } #adviceMap .lost3 { stroke:#ff4f42; stroke-width:calc(9.5px*var(--u,1)) }
+#adviceMap .focus { stroke:#fff; stroke-width:calc(2px*var(--u,1)) }
+#adviceMap .start { fill:#fff; stroke:#050912; stroke-width:calc(1.5px*var(--u,1)) }
+#adviceMap .at { fill:var(--accent); stroke:#050912; stroke-width:calc(2.5px*var(--u,1)) }
+#adviceKey { display:flex; align-items:center; justify-content:center; margin:6px 0 0; font-size:12px; color:var(--muted) }
+#adviceKey[hidden] { display:none }
+#adviceKey i { width:18px; height:5px; margin-right:6px; border-radius:3px; background:#4fc3f7 } #adviceKey i.lost3 { background:#ff4f42; height:8px } #adviceKey i.won { margin-left:16px }
 #adviceMap .road { stroke:#c9d6e7; stroke-width:5 }
 #adviceMap .loss { stroke-width:12 } #adviceMap .l0 { stroke:#ff4f42 } #adviceMap .l1 { stroke:#ff9a45 } #adviceMap .l2 { stroke:#ffd55a }
 #adviceMap text { font:700 28px "Titillium Web",sans-serif; fill:#fff; text-anchor:middle; paint-order:stroke; stroke:#0c1320; stroke-width:6px }
-#adviceText { margin:0; font-size:17px; font-weight:600; line-height:1.3 }
+#adviceText { margin:0; font-size:16px; font-weight:600; line-height:1.3 }
 #adviceTip { display:block; margin-top:2px; font-size:14px; color:var(--muted) }
 #adviceTip:empty { display:none }
 #adviceButtons { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px }
@@ -1899,8 +1946,14 @@ body.driverOut :is(#howDrive, #hint), body.carLeft :is(#dockBL, #dockBR, #timing
 #menu:not(:has(.raceResultsTable)) #resultMore.closed > :not(#moreToggle) { display:none!important }
 #menu:not(:has(.raceResultsTable)) #resultMore.closed { flex:none }
 #result { padding-bottom:10px }
-#result .split { display:grid; grid-template-columns:1fr auto 85px; padding:6px 0; border-bottom:var(--rule); font:14px var(--mono) }
-#result .split.best :is(span:nth-child(2),b) { color:var(--delta-session) }
+.sectorStrip { display:grid; grid-template-columns:repeat(var(--n,3),minmax(0,1fr)); gap:6px; margin:4px 0 0 }
+.sectorStrip::after { content:attr(data-than); grid-column:1/-1; font-size:13px; color:var(--muted) }
+.sectorStrip:not([data-than])::after { display:none }
+#result .split { display:flex; flex-direction:column; padding:6px 10px 7px; border:0; border-top:3px solid #8ea0b6; border-radius:3px; background:#ffffff0d; font:13px/1.35 "Titillium Web",sans-serif; color:var(--muted) }
+#result .split strong { font:700 18px/1.2 var(--mono); letter-spacing:-.04em; color:#fff }
+#result .split b { min-height:18px; text-align:left; font:600 13px/1.35 var(--mono) }
+#result .split.faster { border-color:var(--delta-pb) } #result .split.slower { border-color:var(--delta-off) } #result .split.best { border-color:var(--delta-session) }
+#result .split.best b { color:#d3aaff }
 .lapFacts { display:flex; flex-wrap:wrap; gap:4px 22px; margin:2px 0 10px; font-size:14px; color:var(--muted) }
 .lapFacts b { font:700 15px var(--mono); color:var(--ink); margin-left:6px }
 #result .caption { margin:12px 0 2px }
@@ -1927,11 +1980,18 @@ body.driverOut :is(#howDrive, #hint), body.carLeft :is(#dockBL, #dockBR, #timing
 #result .raceResultsTable :is(td,th) { padding:6px 8px } #result .raceResultsTable td:nth-child(n+4) { font-family:var(--mono); font-size:14px }
 #result .rsLbl { font:600 13px "Titillium Web",sans-serif; letter-spacing:0; text-transform:none } #result .rsVal { font-size:15px }
 @media (min-width:1100px) and (min-height:560px) {
-  #menu.result[open] { width:min(1040px,94vw); display:grid; grid-template:"top more" minmax(0,1fr) "actions actions" auto/minmax(0,1.05fr) minmax(0,1fr) }
+  #menu.result[open] { width:min(1180px,calc(95vw/var(--ui,1))); display:grid; grid-template:"top advice" auto "top more" minmax(0,1fr) "actions actions" auto/minmax(0,.72fr) minmax(0,1fr) }
+  #menu.result #advice { grid-area:advice; border-top:0; border-left:var(--rule) }
   #menu.result #resultTop { grid-area:top; padding-bottom:18px }
   #menu.result #resultMore { grid-area:more; border-top:0; border-left:var(--rule); padding-top:clamp(8px,1.6vh,18px) }
+  #menu.result #advice:not([hidden]) + #resultMore { border-top:var(--rule) }
+  #menu.result:has(#advice[hidden]):not(:has(.raceResultsTable)) #resultMore { grid-row:1/3 }
   #menu.result .actions { grid-area:actions; flex-wrap:nowrap }
-  #moreToggle { pointer-events:none } #moreToggle::after { display:none }
+  #menu:not(:has(.raceResultsTable)) #moreToggle { display:none }
+}
+@media (min-width:600px) and (max-width:1099px) and (min-height:481px) { /* a tablet scrolls one page instead of three boxes */
+  #menu.result:not(:has(.raceResultsTable))[open] { display:block; overflow:auto } #menu.result:not(:has(.raceResultsTable)) :is(#resultTop,#resultMore) { overflow:visible }
+  #menu.result .actions { position:sticky; bottom:0; z-index:2 }
 }
 @media (max-height:480px) and (orientation:landscape) {
   #menu { max-height:calc(100dvh/var(--ui,1)); width:min(820px,100vw) }
@@ -1941,12 +2001,14 @@ body.driverOut :is(#howDrive, #hint), body.carLeft :is(#dockBL, #dockBR, #timing
   #menu.result #resultTop { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:0 20px; align-content:start }
   #menu.result #resultTop > :is(.sessionContext) { display:none }
   #menu.result #resultTop > #resultHead { grid-row:2/span 2 }
-  #menu.result #resultTop > :is(#medalBar,#advice,#news) { margin-top:6px }
+  #menu.result #resultTop > :is(#medalBar,#around,#news) { margin-top:6px }
+  #menu.result:not(:has(.raceResultsTable))[open] { display:block; overflow:auto } #menu.result:not(:has(.raceResultsTable)) :is(#resultTop,#resultMore) { overflow:visible } #menu.result .actions { position:sticky; bottom:0 }
+  #menu.result #resultTop > #around { grid-column:2; grid-row:1/span 7 }
   #verdict { font-size:27px }
   #resultTime { font-size:36px }
   #standing { font-size:16px; margin-top:0 }
   #response { margin-top:2px; font-size:14px }
-  #advice { padding:8px 10px; gap:10px } #adviceMap { width:76px; height:56px } #adviceText { font-size:15px }
+  #adviceText { font-size:15px }
   #menu .actions { padding-block:6px 8px; gap:6px; flex-wrap:nowrap; overflow-x:auto }
   #menu .actions button, #menu:not(.result) .actions .primary { min-height:42px; flex:1 0 auto; font-size:15px }
   #menu .actions .primary { font-size:19px }
@@ -1957,6 +2019,7 @@ body.driverOut :is(#howDrive, #hint), body.carLeft :is(#dockBL, #dockBR, #timing
   #menu .actions button { flex:1 1 40%; min-height:46px; font-size:15px }
   #menu .actions .primary { flex-basis:100%; font-size:20px }
   #standing button { margin-left:0; width:100% }
+  #advice { flex-direction:column; align-items:stretch; gap:12px } #adviceMapBox { flex:none; max-width:none; order:1 } #adviceTurns button { min-height:48px } #around button { min-height:40px } #around li { min-height:44px }
   #resultMore { overflow:visible } #menu.result[open] { overflow:auto; display:block }
   #menu.result #resultTop { overflow:visible }
   #menu.result .actions { position:sticky; bottom:0 }
@@ -1990,6 +2053,29 @@ h1 { font-size:min(5.7vw,11vh) }
 #raceConfig { width:min(520px,44vw) }
 .rcPills button { min-height:32px }
 .rcLbl { width:52px } .rcInline:first-child .rcLbl { width:52px }
+/* What there is to do today, beside the circuit */
+#today { display:flex; align-items:center; gap:clamp(14px,1.6vw,30px); margin:2vh 0 2.4vh }
+body:not(.ai-race-mode) #today #layout { flex:none; width:min(11.5vw,24vh); height:21vh; max-height:none; margin:0 }
+#briefing { width:min(300px,22vw); min-width:252px; padding:11px 14px 12px; border-radius:6px; background:#0a1322c4; border:1px solid #ffffff1f }
+#briefing[hidden], body.ai-race-mode #briefing, #briefDays[hidden], #dayTurn[hidden], #ladder[hidden] { display:none }
+.briefHead { display:flex; justify-content:space-between; gap:10px; font-size:13px; font-weight:600; color:var(--muted) } #briefLeft { color:#fff }
+#briefDays { height:3px; margin:6px 0 4px; border-radius:2px; background:#ffffff26; overflow:hidden } #briefDays i { display:block; height:100%; background:var(--accent); transform-origin:left }
+#ladder { list-style:none; margin:4px 0 0; padding:0 }
+#ladder li { display:flex; align-items:center; gap:9px; min-height:27px; margin:0 -6px; padding:0 6px; font-size:15px; font-weight:600; color:#e3ebf6 }
+#ladder .who { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+#ladder b { font:600 14px var(--mono); letter-spacing:-.02em }
+#ladder i { flex:none; width:12px; height:12px; box-sizing:border-box; border-radius:50%; border:2px solid var(--of,#fff) }
+#ladder .gold { --of:#ffd038 } #ladder .silver { --of:#cfd9e6 } #ladder .bronze { --of:#e29a68 } #ladder .won i { background:var(--of) }
+#ladder .leader i { border:0; border-radius:0; background:conic-gradient(#fff 25%,#1b2536 0 50%,#fff 0 75%,#1b2536 0) 0 0/6px 6px }
+#ladder .you { border-radius:3px; background:#59e1d62b; color:#fff } #ladder .you b { color:var(--accent) } #ladder .you i { border:0; border-radius:0; background:var(--accent); clip-path:polygon(0 0,100% 50%,0 100%) }
+#ladder .first { border-radius:3px; background:#ffffff14; color:#fff }
+#todo { margin:8px 0 0; font-size:15px; font-weight:600; line-height:1.3; color:#fff } #todo:empty { display:none }
+#dayTurn { display:block; width:100%; margin-top:9px; padding:7px 12px; text-align:left; border:1px solid #59e1d666; border-radius:5px; background:#14364066; line-height:1.25 } #dayTurn:hover { background:#1b4a54 }
+#dayTurn b { display:block; font-size:15px; color:var(--accent) } #dayTurn small { font-size:13px; font-weight:400; color:var(--muted) } #dayTurn.done b::after { content:" \2713" }
+.sr { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap }
+#pbLine:not(.none), #rivalLine:not([hidden]) { display:inline-flex; align-items:center; margin:8px 26px 0 0; vertical-align:middle } /* one line for both */
+#pbLine.none { display:none }
+@media (max-height:850px) { #today { margin:1.2vh 0 1.4vh } #dayTurn small { display:none } }
 #rivalLine b { max-width:22ch; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 #howTo { position:absolute; right:var(--edge); bottom:calc(var(--dock) + 14px); z-index:2; padding:9px 16px; border-radius:6px; background:#07101ce6; border:1px solid #ffffff26 }
 body:has(#howTo:not([hidden])) #vehicle { bottom:calc(var(--dock) + 78px) }
@@ -2000,7 +2086,7 @@ body:has(#howTo:not([hidden])) #vehicle { bottom:calc(var(--dock) + 78px) }
 
 /* The parts with fixed sizes grow with a large window; the big type does by itself. */
 @media (min-width:1500px) and (min-height:870px) and (pointer:fine) {
-  .tools, .eyeline, #stats, #liveryPicker, #raceConfig, #pbLine, #rivalLine, #howTo, #board, #practicePage, #challengeCard, .switch { zoom:var(--ui,1) }
+  .tools, .eyeline, #stats, #briefing, #liveryPicker, #raceConfig, #pbLine, #rivalLine, #howTo, #board, #practicePage, #challengeCard, .switch { zoom:var(--ui,1) }
   #options .arrow, #drive .icon { zoom:var(--ui,1) }   #options span, #vehicle small { font-size:calc(12px*var(--ui,1)) } #options .icon { width:calc(26px*var(--ui,1)); height:calc(26px*var(--ui,1)) }
   nav button { font-size:calc(17px*var(--ui,1)) } .wordmark { zoom:calc(var(--ui,1)/1.2) }
   #board, #practicePage { left:calc(var(--edge)/var(--ui,1)); top:calc((100% + (var(--head) - var(--dock))/var(--ui,1))/2); max-height:calc(100% - (var(--head) + var(--dock) + 20px)/var(--ui,1)) }
@@ -2123,7 +2209,7 @@ body:has(#board:not([hidden])) #drive { font-size:clamp(19px,1.72vw,30px); white
   .ai-race-mode #event { bottom:var(--dock) } .ai-race-mode :is(#vehicle,#layout) { display:none }
   #setupBody .row:has(#frameHint) { flex-wrap:wrap } #frameHint { flex:0 0 100% }
   #trackName, body.ai-race-mode h1 { font-size:min(12.5vw,60px) }
-  #layout { position:static; width:min(210px,50vw); height:auto; margin:12px 0 }
+  body:not(.ai-race-mode) #today #layout { position:static; width:24vw; height:150px } #today { align-items:flex-start; margin:12px 0 } #briefing { flex:1; width:auto; min-width:0; background:#0a1322e0 } #ladder li { min-height:29px }
   footer { flex-direction:column-reverse; justify-content:center; gap:6px } #options, #drive { width:100% } #options { flex:none } #drive { height:54px; padding:0 8% }
   #options button + button { padding-left:6px }
   #vehicle { left:auto; right:var(--edge) }
@@ -2131,10 +2217,13 @@ body:has(#board:not([hidden])) #drive { font-size:clamp(19px,1.72vw,30px); white
   #practiceCards { grid-template-columns:1fr }
   #challengeCard { flex-wrap:wrap; justify-content:flex-end; padding:12px 14px; width:auto; left:var(--edge); right:var(--edge); transform:none } #challengeCard p { width:100% }
 }
+/* The start line shows the same controls: a small screen needs the room for the cars. */
+@media (max-width:599px),(max-height:480px) { #howTo { display:none!important } #event { bottom:var(--dock) } #briefing #dayTurn small { display:none } }
+@media (min-width:821px) and (max-width:1180px) and (min-height:481px) { .lvSwatches { flex-wrap:nowrap; gap:6px } .lvSwatch { flex:0 1 auto; width:clamp(38px,4.3vw,50px); height:32px } #liveryPicker { max-width:43vw } }
 /* A phone held low: what you choose beside what it is. */
 @media (max-height:480px) and (orientation:landscape) {
   .eyeline:not(:has(button:not([hidden]))) { display:none } #trackName, body.ai-race-mode h1 { font-size:34px; margin-top:0 }
-  body:not(.ai-race-mode) #event #layout { height:72px; width:112px; margin:6px 0 }
+  body:not(.ai-race-mode) #event #layout { height:72px; width:96px; margin:0 } #today { margin:6px 0; gap:12px } #briefing { width:266px; min-width:0; padding:6px 10px } #ladder { margin-top:0 } #ladder li { min-height:23px; font-size:14px } #ladder li:not(.you,.first,.leader), #briefDays, #dayTurn small { display:none!important } #todo { margin-top:3px; font-size:14px } #dayTurn { margin-top:5px; padding:5px 10px }
   .ai-race-mode #event { width:auto; right:0; display:grid; grid-template-columns:minmax(0,300px) minmax(0,1fr); grid-auto-rows:max-content; gap:0 22px; align-content:start }
   .ai-race-mode #event > * { grid-column:1 } .ai-race-mode #event #raceConfig { grid-column:2; grid-row:1/12; margin:0; align-self:start; background:#0a1322f2; gap:6px; padding:8px 12px }
   .ai-race-mode :is(#layout,#vehicle) { display:none }
@@ -2229,7 +2318,15 @@ body:has(#board:not([hidden])) #drive { font-size:clamp(19px,1.72vw,30px); white
 #driverDialog .panelTitle, #shareDialog .panelTitle { position:sticky; top:0; z-index:2; padding:14px 26px 12px; background:#1a2638 }
 #driverDialog h2, #shareDialog h2 { font-size:36px }
 #driverBody { padding:16px 26px 26px }
-.totals { display:grid; grid-template-columns:repeat(auto-fit,minmax(118px,1fr)); gap:14px 8px; margin:0 0 8px }
+.licence { position:relative; overflow:hidden; display:grid; grid-template-columns:minmax(0,1.1fr) minmax(0,1fr); gap:10px 34px; align-items:center; padding:20px 26px 20px 32px; border-radius:10px; color:#fff; background:linear-gradient(115deg,#1d2b42,#0c1524 62%); box-shadow:inset 0 0 0 1px #ffffff26 }
+.licence::before { content:""; position:absolute; inset:0 auto 0 0; width:10px; background:var(--of) }
+.licence .who > * { display:block } .licence .who strong { font:italic 800 clamp(38px,5.4vw,58px)/.95 Barlow,sans-serif; text-transform:uppercase; color:var(--of) } .licence .who span { margin-top:8px; font-size:19px; font-weight:700; overflow:hidden; text-overflow:ellipsis }
+.licence small { font-size:14px; font-weight:600; color:var(--muted) } .licence .next { position:relative; z-index:1 } .licence .next b { display:block; margin:2px 0 10px; font-size:18px; line-height:1.25 } .licence .next .bar + small { display:block; margin-top:5px }
+.licence .no { position:absolute; right:14px; bottom:-34px; font:italic 800 150px/1 Barlow,sans-serif; color:#ffffff0b; pointer-events:none }
+.bar { height:8px; border-radius:4px; background:#ffffff24; overflow:hidden } .bar i { display:block; height:100%; transform-origin:left; background:var(--of,var(--accent)) }
+.nearest { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:10px }
+.nearest > div { padding:12px 14px; border-radius:6px; background:#ffffff0c } .nearest b { display:block; font-size:17px; line-height:1.2; color:#fff } .nearest small { display:block; margin:2px 0 9px; font-size:14px; color:var(--muted) } .nearest .count { margin:5px 0 0; font:600 13px var(--mono) }
+.totals { display:grid; grid-template-columns:repeat(auto-fit,minmax(118px,1fr)); gap:14px 8px; margin:18px 0 8px }
 .totals div { font-size:14px; color:var(--muted) } .totals b { display:block; font:700 26px/1.15 var(--mono); letter-spacing:-.04em; color:#fff }
 #driverBody h3 { margin:22px 0 10px; font-size:14px; letter-spacing:.06em; color:var(--accent) }
 .driven { display:grid; grid-template-columns:repeat(auto-fill,minmax(172px,1fr)); gap:10px }
@@ -2254,4 +2351,4 @@ body:has(#board:not([hidden])) #drive { font-size:clamp(19px,1.72vw,30px); white
 #shareRow { display:flex; flex-wrap:wrap; gap:8px; margin:12px 26px 0 } #shareRow input { flex:1 1 240px; min-height:46px; padding:4px 12px; font:400 14px var(--mono); background:#0a1220; border:var(--rule); border-radius:4px } #shareRow button { min-height:46px } #shareRow .primary { font-size:20px; padding:4px 22px }
 #shareNote { min-height:22px; margin:8px 26px 20px; font-size:15px; color:var(--good) }
 #captionWrap { pointer-events:auto; display:inline-flex; align-items:center; gap:8px; min-height:38px; padding:4px 14px; font-size:15px; font-weight:600; background:#0b1321ed; border:var(--rule); border-radius:4px; cursor:pointer }
-@media (max-width:600px) { #driverBody { padding:12px 14px } .totals { grid-template-columns:repeat(3,1fr) } .driven { grid-template-columns:1fr 1fr } #shareCanvas { width:calc(100% - 28px); margin-inline:14px } #shareText, #shareRow, #shareNote { margin-inline:14px } }
+@media (max-width:600px) { .licence { grid-template-columns:1fr; padding:16px 16px 18px 26px } .licence .no { bottom:auto; top:-8px; font-size:110px } #driverBody { padding:12px 14px } .totals { grid-template-columns:repeat(3,1fr) } .driven { grid-template-columns:1fr 1fr } #shareCanvas { width:calc(100% - 28px); margin-inline:14px } #shareText, #shareRow, #shareNote { margin-inline:14px } }

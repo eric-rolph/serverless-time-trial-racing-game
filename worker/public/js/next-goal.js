@@ -83,6 +83,22 @@ export function placeOf(entries, ms, ownKey = null) {
   return place;
 }
 
+/**
+ * The standings around a lap: at most `size` rows by time, the lap itself as `you`, house laps between the people.
+ * On an empty board the house laps alone show how far it is to the next one.
+ */
+export function aroundYou(entries, house, ms, { ownKey = null, size = 5 } = {}) {
+  if (!Number.isFinite(ms) || ms <= 0) return [];
+  const others = boardRows((entries ?? []).filter((e) => !ownKey || e.pubkey !== ownKey), house);
+  let at = others.findIndex((r) => r.ms > ms);
+  if (at < 0) at = others.length;
+  const people = others.filter((r) => !r.house), place = 1 + people.filter((r) => r.ms < ms).length;
+  const rows = [...others.slice(0, at), { you: true, name: "You", ms, rank: people.length ? place : null }, ...others.slice(at)]
+    .map((r, i) => ({ ...r, rank: r.house ? null : i > at ? r.rank + 1 : r.rank, gapMs: r.ms - ms }));
+  const from = Math.max(0, Math.min(at - Math.ceil((size - 1) / 2), rows.length - size));
+  return rows.slice(from, from + size);
+}
+
 const seconds = (ms, digits = 2) => (Math.max(0, ms) / 1000).toFixed(digits);
 export const goalName = (goal) => !goal ? "" : goal.house ? `House ${goal.name}` : goal.name;
 
