@@ -35,7 +35,7 @@ export const WORLD_COLLIDER_STRIDE = 48;
  * Raise this whenever a change here moves, adds or removes a collider on any circuit. It is part of the event
  * key, so a page with the old layout is told to reload instead of driving a lap the referee cannot reproduce.
  */
-export const WORLD_LAYOUT_VERSION = 2;
+export const WORLD_LAYOUT_VERSION = 3;
 
 // What a car does to each thing it can reach beside the road: kind, material, kg, the impact
 // speed (m/s) that moves or breaks it, and metres of crush. Light things are plastic or foam, so
@@ -124,6 +124,8 @@ const BOULDER_COS = Math.cos((25 * Math.PI) / 180);
 
 const LAND_CELL = 16; // m between the nodes of the coarse grid that woods, service roads and rock are planned on
 const ROAD_ROOM = 3.4; // m from the middle of a service road to anything built
+const RAIL_KAPPA = 0.013; // 1/m: up to here a rail stands beside the road on both sides
+const LANE_RAIL = 4.1; // m from the middle of the lane into or out of the pits to the rail beside it
 const MIN_RAIL_M = 9; // m: a shorter piece of armco on its own is left out
 /** Height (m) of the advertising boards in front of the grass banks. */
 export const BANK_BOARD_H = 0.88;
@@ -739,16 +741,12 @@ export function roadSpeeds(track, kappa = smoothedCurvatureRaw(track)) {
 export const runOffRoom = (v) => Math.min(46, Math.max(9, 9 + 0.5 * (v - 18)));
 
 /**
- * Rocks that a car could slide into: on the road's side of a rail or tyre wall, or with none in front and nearer than the speed there allows.
- * rocks = [{ p, sx, sz }], barriers = [[ax, az, bx, bz]] on the ground. behind: the part of that room which must be free behind
- * a barrier too, for a car that goes over it. Returns the ones that may not stay.
+ * How far out from the middle of the road the first barrier stands, at every station: wall[0] on the side of the road's own
+ * side vector, wall[1] on the other. barriers = [[ax, az, bx, bz]] on the ground, FAR where none stands.
  */
-export function rocksInTheWay(track, rocks, barriers, speeds = roadSpeeds(track), behind = 0) {
-  const n = track.S, out = new Set(), REACH = 48, ahead = 24, FAR = 1e9;
-  if (!rocks.length) return out;
-  const cx = Float64Array.from({ length: n }, (_, i) => track.center[i][0]), cz = Float64Array.from({ length: n }, (_, i) => track.center[i][2]), road = pointBuckets(cx, cz, 12);
+export function barrierReach(track, barriers, FAR = 1e9) {
+  const n = track.S, cx = Float64Array.from({ length: n }, (_, i) => track.center[i][0]), cz = Float64Array.from({ length: n }, (_, i) => track.center[i][2]), road = pointBuckets(cx, cz, 12);
   const dir = Float64Array.from({ length: n * 2 }, (_, k) => { const s = track.tangent[k >> 1], l = Math.sqrt(s[0] * s[0] + s[2] * s[2]) || 1; return (k & 1 ? s[2] : s[0]) / l; });
-  // How far out the first barrier stands at every station, left and right
   const wall = [new Float64Array(n).fill(FAR), new Float64Array(n).fill(FAR)];
   for (const [ax, az, bx, bz] of barriers) {
     const l = Math.sqrt((bx - ax) * (bx - ax) + (bz - az) * (bz - az)), m = Math.max(1, Math.ceil(l / 2.4));
@@ -760,6 +758,18 @@ export function rocksInTheWay(track, rocks, barriers, speeds = roadSpeeds(track)
       });
     }
   }
+  return { wall, road, cx, cz, dir };
+}
+
+/**
+ * Rocks that a car could slide into: on the road's side of a rail or tyre wall, or with none in front and nearer than the speed there allows.
+ * rocks = [{ p, sx, sz }], barriers = [[ax, az, bx, bz]] on the ground. behind: the part of that room which must be free behind
+ * a barrier too, for a car that goes over it. Returns the ones that may not stay.
+ */
+export function rocksInTheWay(track, rocks, barriers, speeds = roadSpeeds(track), behind = 0) {
+  const n = track.S, out = new Set(), REACH = 48, ahead = 24, FAR = 1e9;
+  if (!rocks.length) return out;
+  const { wall, road, cx, cz, dir } = barrierReach(track, barriers, FAR);
   for (const b of rocks) {
     const x = b.p[0], z = b.p[2], r = Math.max(b.sx, b.sz) * 0.84;
     if (road(x, z, REACH + r + 14, (i) => {
@@ -1412,6 +1422,7 @@ export function buildWorldLayout(trackOrBytes, hash = null) {
 
   // ------------------------------------------- Ground rules for everything built beside the road
   const claims = []; // rectangles that something already stands on
+  const guardedMore = []; // [station, side, metres]: things that cannot stand behind a barrier and get a rail of their own
   const views = []; // sight lines kept open: no trees, rocks or masts
   const nearRoad = pointBuckets(trackFlatX, trackFlatZ, 24);
   let maxHW = 0;
@@ -2117,7 +2128,10 @@ export function buildWorldLayout(trackOrBytes, hash = null) {
       const out = insideSign(z.peakIdx), fr = sideFrame(z.peakIdx, out);
       for (const lat of [14.5, 18, 23]) {
         const p = besideRoad(z.peakIdx, fr, lat);
-        if (raceDaySites.jumbotrons.length < 2 && addScreen(p[0], p[1], -fr.fwdOut[0], -fr.fwdOut[2], relief)) break;
+        if (raceDaySites.jumbotrons.length < 2 && addScreen(p[0], p[1], -fr.fwdOut[0], -fr.fwdOut[2], relief)) {
+          guardedMore.push([z.peakIdx, out, 13]);
+          break;
+        }
       }
     }
 
@@ -2586,34 +2600,180 @@ export function buildWorldLayout(trackOrBytes, hash = null) {
     return false;
   };
 
+  // ------------------------------------------- 4a. Where the guard rails will run
+  // Needed twice: masts, panels and flags stand behind them, and section 8 builds them round everything that stands by then.
+  const lapStart = (() => { let k = 0; for (let i = 1; i < n; i++) if (Math.abs(kappa[i]) > Math.abs(kappa[k])) k = i; return k; })(); // in the tightest bend no rail is cut
+  const planRails = () => {
+    const spans = [];
+    // Samples with spectators right behind the armco line: they get a rail through corners too.
+    const guarded = { [-1]: new Uint8Array(n), 1: new Uint8Array(n) };
+    const guard = (i, out, len) => {
+      const reach = Math.ceil((len * 0.5 + 15) / 2.5);
+      for (let k = -reach; k <= reach; k++) guarded[out][at(i + k)] = 1;
+    };
+    for (const sd of standDefs) guard(sd.idx, sd.out, sd.L);
+    for (const b of banks) guard(b.idx, b.out, b.L);
+    for (const c of raceDaySites.rvCamps) guard(c.idx, c.side, 34);
+    for (const [i, out, len] of guardedMore) guard(i, out, len);
+    const nearLane = (x, z) => {
+      let best = 1e9;
+      for (const p of pitLane.waypoints) best = Math.min(best, Math.hypot(p[0] - x, p[2] - z));
+      return best;
+    };
+    /** Along the far side of the lane into the pits or out of them, as far as the line of the other rails. */
+    const besideLane = (pts) => {
+      const { base, th0, pitL } = pitPlacement, line = [];
+      for (let k = 0; k < pts.length; k++) {
+        const a = pts[Math.max(0, k - 1)], b = pts[Math.min(pts.length - 1, k + 1)], l = Math.hypot(b[0] - a[0], b[2] - a[2]) || 1;
+        // (dz, -dx) is the road's side vector for this direction
+        const x = pts[k][0] + ((b[2] - a[2]) / l) * pitPlacement.sideOut * LANE_RAIL, z = pts[k][2] - ((b[0] - a[0]) / l) * pitPlacement.sideOut * LANE_RAIL;
+        const along = Math.abs((x - base[0]) * th0[0] + (z - base[2]) * th0[2]);
+        if (along > pitL * 0.5 + 2.4 && clearOfTrack(x, z, 9.6)) line.push([x, z]);
+      }
+      return line;
+    };
+    for (const sign of [-1, 1]) {
+      let run = [];
+      let people = false;
+      const flush = () => {
+        const shortest = people ? 2 : 18;
+        if (run.length) {
+          const firstPt = run[0], lastPt = run[run.length - 1];
+          const d = Math.hypot(firstPt[0] - lastPt[0], firstPt[1] - lastPt[1], firstPt[2] - lastPt[2]);
+          // A panel or two squeezed in beside a tyre wall guards nothing the tyres do not
+          const stray = d < 8 && run.every((pt) => !clearOfProps(pt[0], pt[2], 2.2));
+          if (d >= shortest && !stray) {
+            for (let pass = 0; pass < 2; pass++) {
+              const nextPts = run.map((pt) => [pt[0], pt[1], pt[2]]);
+              for (let j = 1; j < run.length - 1; j++) {
+                const sx = 0.25 * run[j - 1][0] + 0.50 * run[j][0] + 0.25 * run[j + 1][0];
+                const sz = 0.25 * run[j - 1][2] + 0.50 * run[j][2] + 0.25 * run[j + 1][2];
+                const hit = groundHit(sx, sz);
+                if (
+                  hit && hit.face.normal.y >= APRON_COS &&
+                  clearOfTrack(sx, sz, 7.9) && clearOfProps(sx, sz, people ? 0.35 : 2.0) && clearOfClaims(sx, sz, 0.5)
+                ) {
+                  nextPts[j] = [sx, hit.point.y, sz];
+                }
+              }
+              run = nextPts;
+            }
+            for (let j = 1; j < run.length; j++) spans.push([run[j - 1], run[j]]);
+          }
+        }
+        run = [];
+        people = false;
+      };
+      const push = (px, pz, room, wanted) => {
+        const hit = groundHit(px, pz);
+        if (!hit || hit.face.normal.y < APRON_COS || !clearOfTrack(px, pz, 8.1) || !clearOfProps(px, pz, room) || !clearOfClaims(px, pz, 0.6)) return flush();
+        const p = [px, hit.point.y, pz];
+        const prev = run.length ? run[run.length - 1] : null;
+        if (prev) {
+          const mx = prev[0] + (p[0] - prev[0]) * 0.5;
+          const my = prev[1] + (p[1] - prev[1]) * 0.5;
+          const mz = prev[2] + (p[2] - prev[2]) * 0.5;
+          const ground = groundHit(mx, mz);
+          if (
+            !ground || Math.abs(ground.point.y - my) > 0.14 ||
+            Math.abs(p[1] - prev[1]) > 0.85 || !clearOfTrack(mx, mz, 8.1)
+          ) {
+            flush();
+          }
+        }
+        run.push(p);
+        if (wanted) people = true;
+      };
+      const pits = pitLane && sign === pitPlacement.sideOut, pitSkipIdx = pits ? Math.max(10, Math.ceil((pitPlacement.pitL * 0.5 + 42.0) / 2.5)) : 0;
+      for (let k = 0, i = lapStart; k < n; i = at(lapStart + (k += (Math.abs(kappa[i]) > 0.002 ? 1 : 2)))) {
+        const sfIdxDist = Math.min(i, n - i), bend = Math.abs(kappa[i]), outside = sign !== insideSign(i);
+        const f = frame(i);
+        const dist = sign * (track.width[i] / 2 + 8.85);
+        const px = f.c[0] + f.side[0] * dist;
+        const pz = f.c[2] + f.side[2] * dist;
+        // Beside the pits the rail follows the far side of their lane
+        const lane = pits && sfIdxDist < pitSkipIdx && (sfIdxDist * 2.5 < pitPlacement.pitL * 0.5 + 2.4 || nearLane(px, pz) < LANE_RAIL);
+        // The outside of a bend is closed wherever the track has no tyres; the inside stays open where cars are slow
+        const closed = guarded[sign][i] || (outside && bend > RAIL_KAPPA);
+        if (lane || bend > (closed ? 0.06 : 0.022)) {
+          flush();
+          continue;
+        }
+        push(px, pz, closed ? 0.35 : 2.2, closed);
+      }
+      flush();
+      if (pits) for (const pts of [pitLane.exitPts, pitLane.entryPts]) {
+        for (const [x, z] of besideLane(pts)) push(x, z, 0.35, true);
+        flush();
+      }
+    }
+    // Where one run begins a few steps past the end of another, as beside the lane into the pits, they are one rail
+    const lines = [];
+    for (const sp of spans) if (lines.length && lines[lines.length - 1][lines[lines.length - 1].length - 1][1] === sp[0]) lines[lines.length - 1].push(sp); else lines.push([sp]);
+    const toward = (p, q) => { const x = q[0] - p[0], z = q[2] - p[2], l = Math.sqrt(x * x + z * z) || 1; return [x / l, z / l, l]; };
+    for (let a = 0; a < lines.length; a++) for (let b = 0; b < lines.length; b++) {
+      if (a === b || !lines[a].length || !lines[b].length) continue;
+      const last = lines[a][lines[a].length - 1], first = lines[b][0], p = last[1], q = first[0], way = toward(p, q), u = toward(...last), v = toward(...first);
+      if (way[2] > 6.5 || way[0] * u[0] + way[1] * u[1] < 0.8 || way[0] * v[0] + way[1] * v[1] < 0.8) continue;
+      const mx = (p[0] + q[0]) * 0.5, mz = (p[2] + q[2]) * 0.5, ground = groundHit(mx, mz);
+      if (!ground || Math.abs(ground.point.y - (p[1] + q[1]) * 0.5) > 0.14 || !clearOfTrack(mx, mz, 8.1) || !clearOfProps(mx, mz, 0.35) || !clearOfClaims(mx, mz, 0.6)) continue;
+      lines[a].push([p, q], ...lines[b]);
+      lines[b] = [];
+      b = -1; // and what follows on that
+    }
+    return lines.flat();
+  };
+
+  const plannedWalls = barrierReach(track, props ? planRails().map(([a, b]) => [a[0], a[2], b[0], b[2]])
+    .concat(propRects.map((q) => { const [a, b] = [rectPoint(q, -q.hx, 0), rectPoint(q, q.hx, 0)]; return [a[0], a[1], b[0], b[1]]; })) : []).wall;
+  /** Metres from the edge of the road to the barrier at station i, 0 where a car could get past it on its way along the lap. */
+  const barrierAt = (i, sign) => {
+    let far = 0, holes = 0;
+    for (let k = -6; k <= 2; k++) {
+      const j = at(i + k), d = plannedWalls[sign > 0 ? 0 : 1][j] - track.width[j] * 0.5;
+      if (d > 20) { if (k > -3 || ++holes > 1) return 0; } else far = Math.max(far, d);
+    }
+    return far;
+  };
+
   // ------------------------------------------- 4b. Floodlight masts
   const mastSites = [];
   {
     const mastCount = Math.max(16, Math.round(n / 24));
+    // Every mast stands behind a rail, a tyre wall or a wall, a little up or down the road or on the other side if need be.
     const mastPlaces = [];
-    for (const shift of [0, 3, -3, 6, -6]) for (const extra of [12.5, 16.5, 11.1]) mastPlaces.push([shift, extra]);
+    for (const shift of [0, 3, -3, 6, -6, 9, -9]) mastPlaces.push([shift, true]);
+    for (const shift of [0, 3, -3, 6, -6]) mastPlaces.push([shift, false]); // nowhere behind one: it gets a rail of its own
+    const put = (idx, sgn, extra, room) => {
+      const f = frame(idx), dist = track.width[idx] * 0.5 + extra;
+      const px = f.c[0] + f.side[0] * sgn * dist;
+      let py = groundY;
+      const pz = f.c[2] + f.side[2] * sgn * dist;
+      if (!clearOfTrack(px, pz, 9.9) || !clearOfBuildings(px, pz, 1.4) || !clearOfProps(px, pz, room) || inSight(px, pz, 1.6)) return null;
+      const hit = groundHit(px, pz);
+      if (hit) {
+        if (Math.abs(hit.face.normal.y) < APRON_COS) return null;
+        py = hit.point.y;
+      }
+      const ttx = f.c[0] - px, ttz = f.c[2] - pz;
+      const ttLen = Math.hypot(ttx, ttz) || 1;
+      const toTrack = [ttx / ttLen, 0, ttz / ttLen];
+      return { p: [px, py, pz], toTrack, yaw: Math.atan2(toTrack[0], toTrack[2]), colliderId: 0 };
+    };
     for (let k = 0; k < mastCount; k++) {
       const idx0 = Math.floor((n * (k + 0.25)) / mastCount) % n;
       const prefSide = k % 2 === 0 ? -insideSign(idx0) : insideSign(idx0);
       let placed = null;
-      for (const [shift, extra] of mastPlaces) {
+      for (const [shift, covered] of mastPlaces) {
+        const idx = at(idx0 + shift);
         for (const sgn of [prefSide, -prefSide]) {
-          const idx = at(idx0 + shift), f = frame(idx);
-          const dist = track.width[idx] * 0.5 + extra;
-          const px = f.c[0] + f.side[0] * sgn * dist;
-          let py = groundY;
-          const pz = f.c[2] + f.side[2] * sgn * dist;
-          if (!clearOfTrack(px, pz, 9.9) || !clearOfBuildings(px, pz, 1.4) || !clearOfProps(px, pz, 4.4) || inSight(px, pz, 1.6)) continue;
-          const hit = groundHit(px, pz);
-          if (hit) {
-            if (Math.abs(hit.face.normal.y) < APRON_COS) continue;
-            py = hit.point.y;
+          const front = covered ? barrierAt(idx, sgn) : 0;
+          if (covered && !front) continue;
+          for (const extra of covered ? [2.2, 3.6, 5.2, 7.6] : [12.5, 16.5, 11.1]) {
+            if (!placed && front + extra < 24) placed = put(idx, sgn, front + extra, covered ? 1.4 : 4.4);
           }
-          const ttx = f.c[0] - px, ttz = f.c[2] - pz;
-          const ttLen = Math.hypot(ttx, ttz) || 1;
-          const toTrack = [ttx / ttLen, 0, ttz / ttLen];
-          const yaw = Math.atan2(toTrack[0], toTrack[2]);
-          placed = { p: [px, py, pz], toTrack, yaw, colliderId: 0 };
+          if (!placed) continue;
+          if (!covered) guardedMore.push([idx, sgn, 6]);
           break;
         }
         if (placed) break;
@@ -2651,17 +2811,27 @@ export function buildWorldLayout(trackOrBytes, hash = null) {
 
     let count = 0;
     for (let pi = 0; pi < panelIndices.length; pi++) {
-      const idx = panelIndices[pi];
-      const f = frame(idx);
-      const out = -insideSign(idx);
-      const dist = track.width[idx] * 0.5 + 3.2;
-      const px = f.c[0] + f.side[0] * out * dist;
-      let py = f.c[1] + f.side[1] * out * dist;
-      const pz = f.c[2] + f.side[2] * out * dist;
-      if (!clearOfProps(px, pz, 1.2) || !clearOfClaims(px, pz, 0.8)) continue;
-      const hit = groundHit(px, pz);
-      if (props && (!hit || Math.abs(hit.face.normal.y) < APRON_COS)) continue;
-      if (hit) py = hit.point.y;
+      // Light panel, marshal and flag stand behind the barrier. Where there is none within reach, they get a rail.
+      const idx0 = panelIndices[pi], out = -insideSign(idx0);
+      /** A free place behind the barrier near station i: [x, y, z, station]. */
+      const behind = (i, shifts, extras, room, near) => {
+        for (const open of [false, true]) for (const shift of shifts) {
+          const j = at(i + shift), front = !props ? near : open ? 8.85 : barrierAt(j, out); // the oldest circuits have no barriers here
+          if (!front) continue;
+          const f = frame(j);
+          for (const extra of extras) {
+            const d = (track.width[j] * 0.5 + front + extra) * out, x = f.c[0] + f.side[0] * d, z = f.c[2] + f.side[2] * d, hit = groundHit(x, z);
+            if (props && (!hit || Math.abs(hit.face.normal.y) < APRON_COS)) continue;
+            if (!clearOfTrack(x, z, Math.min(front, 8)) || !clearOfClaims(x, z, room) || !rectClearOfProps(makeRect(x, z, 1, 0, 0.3, 0.3, "", ""), 0.35)) continue;
+            if (open) guardedMore.push([j, out, 6]);
+            return [x, hit ? hit.point.y : f.c[1] + f.side[1] * d, z, j];
+          }
+        }
+        return null;
+      };
+      const spot = behind(idx0, [0, -2, 2, -4, 4, -6, 6, -8, 8, -11, 11, -14, 14], [0.95, 1.7, 2.4], 0.8, 2.25);
+      if (!spot) continue;
+      const [px, py, pz, idx] = spot, f = frame(idx);
 
       const tLenH = Math.hypot(f.t[0], f.t[2]) || 1;
       const tx0 = f.t[0] / tLenH, tz0 = f.t[2] / tLenH;
@@ -2674,23 +2844,23 @@ export function buildWorldLayout(trackOrBytes, hash = null) {
       const across = [az, 0, -ax];
       const mYaw = Math.atan2(ax, az);
       const mCid = registerItem(addItem("marshal_post", "", px, pz, mYaw, [0.52, 1.45, 0.22], { y: py, variant: count }));
+      const away = across[0] * f.side[0] * out + across[2] * f.side[2] * out > 0 ? 1 : -1;
       marshalSites.push({
         index: count,
         p: [px, py, pz],
         ahead,
         across,
+        away, // which way of "across" leads away from the road
         yaw: mYaw,
         colliderId: mCid,
       });
       count++;
-      claim(makeRect(px, pz, ax, az, 0.6, 0.6, "post", ""));
+      // With room for the marshal beside it, and none taken from the rail in front
+      claim(makeRect(px + ax * 0.8 + across[0] * away * 0.75, pz + az * 0.8 + across[2] * away * 0.75, ax, az, 1.5, 0.8, "post", ""));
 
-      const fpDist = track.width[idx] * 0.5 + 4.8;
-      const fpx = f.c[0] + f.side[0] * out * fpDist;
-      const fpz = f.c[2] + f.side[2] * out * fpDist;
-      const fHit = groundHit(fpx, fpz);
-      if (clearOfTrack(fpx, fpz, 2.5) && clearOfProps(fpx, fpz, 0.9) && clearOfClaims(fpx, fpz, 0.6) && (!props || (fHit && Math.abs(fHit.face.normal.y) >= APRON_COS))) {
-        const fpy = fHit ? fHit.point.y : py;
+      const flag = behind(at(idx - 2), [0, -1, 5, -2, 6, -3, 7], [1.2, 2.0, 2.8], 0.6, 3.6);
+      if (flag) {
+        const [fpx, fpy, fpz] = flag;
         claim(makeRect(fpx, fpz, 1, 0, 0.3, 0.3, "post", ""));
         flagSites.push({
           p: [fpx, fpy, fpz],
@@ -3693,93 +3863,10 @@ export function buildWorldLayout(trackOrBytes, hash = null) {
   let guardrailLayout = null;
   const v1ArmcoUse = [];
   if (props) {
-    const spans = [];
-    // Samples with spectators right behind the armco line: they get a rail through corners too.
-    const guarded = { [-1]: new Uint8Array(n), 1: new Uint8Array(n) };
-    const guard = (i, out, len) => {
-      const reach = Math.ceil((len * 0.5 + 15) / 2.5);
-      for (let k = -reach; k <= reach; k++) guarded[out][at(i + k)] = 1;
-    };
-    for (const sd of standDefs) guard(sd.idx, sd.out, sd.L);
-    for (const b of banks) guard(b.idx, b.out, b.L);
-    for (const c of raceDaySites.rvCamps) guard(c.idx, c.side, 34);
-    for (const sign of [-1, 1]) {
-      let run = [];
-      let people = false;
-      const flush = () => {
-        const shortest = people ? 2 : 44;
-        if (run.length) {
-          const firstPt = run[0], lastPt = run[run.length - 1];
-          const d = Math.hypot(firstPt[0] - lastPt[0], firstPt[1] - lastPt[1], firstPt[2] - lastPt[2]);
-          // A panel or two squeezed in beside a tyre wall guards nothing the tyres do not
-          const stray = d < 8 && run.every((pt) => !clearOfProps(pt[0], pt[2], 2.2));
-          if (d >= shortest && !stray) {
-            for (let pass = 0; pass < 2; pass++) {
-              const nextPts = run.map((pt) => [pt[0], pt[1], pt[2]]);
-              for (let j = 1; j < run.length - 1; j++) {
-                const sx = 0.25 * run[j - 1][0] + 0.50 * run[j][0] + 0.25 * run[j + 1][0];
-                const sz = 0.25 * run[j - 1][2] + 0.50 * run[j][2] + 0.25 * run[j + 1][2];
-                const hit = groundHit(sx, sz);
-                if (
-                  hit && hit.face.normal.y >= APRON_COS &&
-                  clearOfTrack(sx, sz, 7.9) && clearOfProps(sx, sz, people ? 0.35 : 2.0) && clearOfClaims(sx, sz, 0.5)
-                ) {
-                  nextPts[j] = [sx, hit.point.y, sz];
-                }
-              }
-              run = nextPts;
-            }
-            for (let j = 1; j < run.length; j++) spans.push([run[j - 1], run[j]]);
-          }
-        }
-        run = [];
-        people = false;
-      };
-      const pitSkipIdx = pitLane ? Math.max(10, Math.ceil((pitPlacement.pitL * 0.5 + 42.0) / 2.5)) : 10;
-      for (let i = 0; i < n; i += (Math.abs(kappa[i]) > 0.002 ? 1 : 2)) {
-        const sfIdxDist = Math.min(i, n - i);
-        if (
-          Math.abs(kappa[i]) > (guarded[sign][i] ? 0.06 : 0.013) ||
-          sfIdxDist < 10 ||
-          (pitLane && sign === pitPlacement.sideOut && sfIdxDist < pitSkipIdx)
-        ) {
-          flush();
-          continue;
-        }
-        const f = frame(i);
-        const dist = sign * (track.width[i] / 2 + 8.85);
-        const px = f.c[0] + f.side[0] * dist;
-        const pz = f.c[2] + f.side[2] * dist;
-        const hit = groundHit(px, pz);
-        if (
-          !hit || hit.face.normal.y < APRON_COS ||
-          !clearOfTrack(px, pz, 8.1) || !clearOfProps(px, pz, guarded[sign][i] ? 0.35 : 2.2) || !clearOfClaims(px, pz, 0.6)
-        ) {
-          flush();
-          continue;
-        }
-        const p = [px, hit.point.y, pz];
-        const prev = run.length ? run[run.length - 1] : null;
-        if (prev) {
-          const mx = prev[0] + (p[0] - prev[0]) * 0.5;
-          const my = prev[1] + (p[1] - prev[1]) * 0.5;
-          const mz = prev[2] + (p[2] - prev[2]) * 0.5;
-          const ground = groundHit(mx, mz);
-          if (
-            !ground || Math.abs(ground.point.y - my) > 0.14 ||
-            Math.abs(p[1] - prev[1]) > 0.85 || !clearOfTrack(mx, mz, 8.1)
-          ) {
-            flush();
-          }
-        }
-        run.push(p);
-        if (guarded[sign][i]) people = true;
-      }
-      flush();
-    }
+    const spans = planRails();
 
-    // A camp looks over the bare armco, not through the mesh
-    perimeterLayout = computePerimeterFencingLayout(spans, groundHit, (x, z) => raceDaySites.rvCamps.some((c) => {
+    // A camp looks over the bare armco, not through the mesh. The same for a marshal: drivers must see the light panel and the flag.
+    perimeterLayout = computePerimeterFencingLayout(spans, groundHit, (x, z) => marshalSites.some((m) => Math.hypot(x - m.p[0], z - m.p[2]) < 3.4) || raceDaySites.rvCamps.some((c) => {
       const dx = x - c.pos[0], dz = z - c.pos[2];
       const o = dx * c.right[0] + dz * c.right[2], ahead = dx * c.toTrack[0] + dz * c.toTrack[2];
       return Math.abs(o) < 11 && ahead > 9 && ahead < 26;
@@ -4054,7 +4141,7 @@ export function buildWorldLayout(trackOrBytes, hash = null) {
     }
   }
 
-  // ------------------------------------------- 9b. Tyres behind a belt in front of whatever stands bare beside the start straight
+  // ------------------------------------------- 9b. Tyres behind a belt in front of whatever a car would meet bare or head-on
   // Bolted blocks, two or three tyres deep: as thick as the kernel lets a tyre wall give way. type and half as a tyre
   // prop of the track file, face: the way its belt looks.
   const tyreRows = [], tyreRects = [];
@@ -4062,19 +4149,21 @@ export function buildWorldLayout(trackOrBytes, hash = null) {
   if (props) {
     const THICK = 0.94, HIGH = 0.55;
     const road0 = frame(0), l0 = Math.sqrt(road0.t[0] * road0.t[0] + road0.t[2] * road0.t[2]) || 1;
-    const along0 = [road0.t[0] / l0, road0.t[2] / l0], solids = worldColliders.filter((c) => c.kind !== COLLIDER_KIND.FLEX_BOLLARD && c.kind !== COLLIDER_KIND.FOAM_BOARD)
+    const along0 = [road0.t[0] / l0, road0.t[2] / l0], solids = worldColliders.concat(city?.colliders ?? []).filter((c) => c.kind !== COLLIDER_KIND.FLEX_BOLLARD && c.kind !== COLLIDER_KIND.FOAM_BOARD)
       .map((c) => ({ c, q: makeRect(c.pos[0], c.pos[2], Math.cos(c.yaw), -Math.sin(c.yaw), c.half[0], c.half[2], "", "") }));
-    /** A block with its front against cars that come along the lap: hx half its depth, hz half its width. */
-    const guard = (x, z, hx, hz) => {
-      const q = makeRect(x, z, along0[0], along0[1], hx, hz, "tyres", "");
+    // A rail behind tyres is one straight box for several bent panels: they may touch it
+    const solidNear = solids.filter(({ c }) => c.kind !== CK_ARMCO).map(({ q }) => q), railNear = solids.filter(({ c }) => c.kind === CK_ARMCO).map(({ q }) => q);
+    /** A block with its front against cars that come along `way`: hx half its depth, hz half its width, room: m to the road's edge. */
+    const guard = (x, z, hx, hz, way = along0, why = "start", room = 0.5) => {
+      const q = makeRect(x, z, way[0], way[1], hx, hz, "tyres", "");
       const hit = groundHit(x, z);
-      if (!hit || hit.face.normal.y < APRON_COS || !rectClearOfRoad(q, 0.5) || !rectClearOfProps(q, 0.05)) return false;
+      if (!hit || hit.face.normal.y < APRON_COS || !rectClearOfRoad(q, room) || !rectClearOfProps(q, 0.05)) return false;
       // The lane into the pits stays as wide as it was
       if (pitLane?.waypoints.some((p) => rectDistance(q, p[0], p[2]) < pitLane.laneHalfWidth)) return false;
-      if (solids.some(({ q: o }) => rectGap(q, o) < -0.02)) return false;
-      const pos = [x, hit.point.y + HIGH - 0.1, z], yaw = Math.atan2(-along0[1], along0[0]), half = [hx, HIGH, hz];
+      if (!rectClearOf(solidNear, q, -0.02) || !rectClearOf(railNear, q, why === "rail" ? -0.45 : -0.02) || (why !== "start" && !rectClearOf(tyreRects, q, -0.3))) return false;
+      const pos = [x, hit.point.y + HIGH - 0.1, z], yaw = Math.atan2(-way[1], way[0]), half = [hx, HIGH, hz];
       addWorldCollider({ kind: CK_TIRE, material: CM_RUBBER, pos, yaw, half, deformMax: 0.35 });
-      tyreRows.push({ type: 0, pos, yaw, half, face: [-along0[0], -along0[1]] }); tyreRects.push(q);
+      tyreRows.push({ type: 0, pos, yaw, half, face: [-way[0], -way[1]], why }); tyreRects.push(q);
       return true;
     };
     /** The same before something solid: x, z = its middle, reach = metres from there to its near end. */
@@ -4093,6 +4182,104 @@ export function buildWorldLayout(trackOrBytes, hash = null) {
         return { near: dx * th0[0] + dz * th0[2] - c.half[0] - 0.25, out: dx * fwdOut[0] + dz * fwdOut[2], deep: c.half[2] };
       }).filter((e) => e.near > pitL * 0.5 && e.near < pitL * 0.5 + 70 && e.out > 0 && e.out < 20).sort((a, b) => a.near - b.near)[0];
       if (ends) for (const less of [0, 2, 4]) if (put(ends.near, ends.out + less * 0.5, THICK, ends.deep - less * 0.5)) break;
+    }
+
+    // --- The rest of the lap
+    const speeds = roadSpeeds(track, kappa), propLines = props.map((p, k) => {
+      const q = propRects[k], long = q.hx >= q.hz;
+      const a = rectPoint(q, long ? -q.hx : 0, long ? 0 : -q.hz), b = rectPoint(q, long ? q.hx : 0, long ? 0 : q.hz);
+      return { type: p.type, a, b, thin: Math.min(q.hx, q.hz) };
+    });
+    const { wall, road, cx: roadX, cz: roadZ, dir } = barrierReach(track, perimeterLayout.railSpans.map(([a, b]) => [a[0], a[2], b[0], b[2]]).concat(propLines.map(({ a, b }) => [...a, ...b])));
+    /** The nearest station: [i, metres from the road's edge, side as in barrierReach]. */
+    const beside = (x, z, reach = 34) => {
+      let best = 1e9, i = -1;
+      road(x, z, reach, (k) => { const d = (x - roadX[k]) * (x - roadX[k]) + (z - roadZ[k]) * (z - roadZ[k]); if (d < best) { best = d; i = k; } });
+      if (i < 0) return null;
+      const w = (z - roadZ[i]) * dir[i * 2] - (x - roadX[i]) * dir[i * 2 + 1];
+      return [i, Math.sqrt(best) - track.width[i] * 0.5, w > 0 ? 1 : 0];
+    };
+    // (a) Ends of rails that point at the traffic
+    for (const tm of perimeterLayout.terminals.concat(guardrailLayout?.terminals ?? [])) {
+      const at0 = beside(tm.anchor[0], tm.anchor[2]);
+      if (!at0 || tm.dir[0] * dir[at0[0] * 2] + tm.dir[2] * dir[at0[0] * 2 + 1] > -0.4 || speeds[at0[0]] < 18) continue;
+      const way = [-tm.dir[0], -tm.dir[2]];
+      for (const [hx, hz] of [[THICK * 1.5, THICK * 1.25], [THICK, THICK], [THICK * 0.7, THICK * 0.7]]) {
+        const far = tm.len + 0.1 + hx;
+        if (guard(tm.anchor[0] + tm.dir[0] * far, tm.anchor[2] + tm.dir[2] * far, hx, hz, way, "end", 1)) break;
+      }
+    }
+    // and of the walls and rails of the track file, where the next piece does not stand right before them
+    for (let k = 0; k < propLines.length; k++) {
+      const { type, a, b, thin } = propLines[k];
+      if (type === 0) continue;
+      for (const [near, far] of [[a, b], [b, a]]) {
+        const l = Math.hypot(far[0] - near[0], far[1] - near[1]) || 1, way = [(far[0] - near[0]) / l, (far[1] - near[1]) / l], at0 = beside(near[0], near[1]);
+        if (!at0 || way[0] * dir[at0[0] * 2] + way[1] * dir[at0[0] * 2 + 1] < 0.4 || speeds[at0[0]] < 18) continue;
+        const x = near[0] - way[0] * 0.5, z = near[1] - way[1] * 0.5;
+        if (propRects.some((q, j) => j !== k && rectDistance(q, x, z) < 0.3)) continue;
+        for (const [hx, hz] of [[THICK * 1.5, THICK * 1.25], [THICK, THICK], [THICK * 0.7, THICK * 0.7]]) {
+          const off = 0.1 + hx;
+          if (guard(near[0] - way[0] * off, near[1] - way[1] * off, hx, Math.max(hz, thin), way, "end", 1)) break;
+        }
+      }
+    }
+    // (b) Rails and walls that a car meets steeply and fast: how a car that slides straight on from further back gets there
+    const cameras = broadcastCameras(track, city ? { wallAt: TOWN_WALL_AT } : undefined);
+    const metHard = (a, b, steep, fast) => {
+      const x = (a[0] + b[0]) * 0.5, z = (a[1] + b[1]) * 0.5, l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, nx = (b[1] - a[1]) / l, nz = -(b[0] - a[0]) / l, here = beside(x, z);
+      if (!here || here[1] > 24 || wall[here[2]][here[0]] < here[1] + track.width[here[0]] * 0.5 - 1.2) return null;
+      for (let k = 0; k <= 30; k++) {
+        const j = at(here[0] - k), half = track.width[j] * 0.5, s = here[2] ? 1 : -1; // side vector of the slide: (-dir z, dir x) * s
+        const ex = roadX[j] - dir[j * 2 + 1] * half * s, ez = roadZ[j] + dir[j * 2] * half * s, dx = x - ex, dz = z - ez, d = Math.sqrt(dx * dx + dz * dz) || 1;
+        const v2 = speeds[j] * speeds[j] - 10 * d, out = (dz * dir[j * 2] - dx * dir[j * 2 + 1]) * s / d;
+        if (v2 < fast * fast || out < 0 || (dx * dir[j * 2] + dz * dir[j * 2 + 1]) <= 0 || out * out > Math.min(0.5, (56 * half) / (speeds[j] * speeds[j]))) continue; // as far across as grip lets a car turn
+        if (Math.abs(dx * nx + dz * nz) / d < steep) continue;
+        if (!clearOfTrack(ex + dx * 0.5, ez + dz * 0.5, 0) || !clearOfTrack(ex + dx * 0.75, ez + dz * 0.75, 0)) continue;
+        // across the wall, away from the road
+        return dx * nx + dz * nz > 0 ? [nx, nz] : [-nx, -nz];
+      }
+      return null;
+    };
+    const line = (lines, thin, steep, fast, room, why) => {
+      const need = lines.map(([a, b]) => metHard(a, b, steep, fast));
+      const joined = (k) => k > 0 && Math.hypot(lines[k][0][0] - lines[k - 1][1][0], lines[k][0][1] - lines[k - 1][1][1]) < 0.4;
+      // One more piece on both sides of what is met, so that nobody comes past the end of the tyres
+      const wide = need.map((w, k) => w || (joined(k) && need[k - 1]) || (k + 1 < lines.length && joined(k + 1) && need[k + 1]) || null);
+      for (let k = 0; k < lines.length; k++) {
+        if (!wide[k]) continue;
+        let e = k;
+        const from = lines[k][0], angle = (q) => Math.atan2(lines[q][1][1] - lines[q][0][1], lines[q][1][0] - lines[q][0][0]);
+        while (e + 1 < lines.length && wide[e + 1] && joined(e + 1) && Math.hypot(lines[e + 1][1][0] - from[0], lines[e + 1][1][1] - from[1]) < 6.2 && Math.abs(Math.sin(angle(e + 1) - angle(k))) < 0.12) e++;
+        const to = lines[e][1], l = Math.hypot(to[0] - from[0], to[1] - from[1]), way = [(to[1] - from[1]) / l, -(to[0] - from[0]) / l];
+        if (way[0] * wide[k][0] + way[1] * wide[k][1] < 0) { way[0] = -way[0]; way[1] = -way[1]; }
+        const mx = (from[0] + to[0]) * 0.5, mz = (from[1] + to[1]) * 0.5;
+        if (l > 1.4) for (const hx of [THICK, 0.7, 0.36]) {
+          const off = thin + 0.1 + hx, x = mx - way[0] * off, z = mz - way[1] * off;
+          if (cameras.some((c) => Math.hypot(c.pos[0] - x, c.pos[2] - z) < l * 0.5 + 1.4)) break;
+          if (guard(x, z, hx, l * 0.5 - 0.06, way, why, room)) break;
+        }
+        k = e;
+      }
+    };
+    line(perimeterLayout.railSpans.map(([a, b]) => [[a[0], a[2]], [b[0], b[2]]]), 0.2, 0.55, 33, 2.4, "rail");
+    line(propLines.filter((p) => p.type === 2).map(({ a, b }) => [a, b]), 0.22, 0.42, 25, 1, "wall");
+    // (c) Whatever hard thing still stands open to the road
+    const reach = barrierReach(track, perimeterLayout.railSpans.map(([a, b]) => [a[0], a[2], b[0], b[2]]).concat(propLines.map(({ a, b }) => [...a, ...b]))).wall;
+    for (const c of worldColliders.concat(city?.colliders ?? [])) {
+      if (c.kind !== COLLIDER_KIND.FLOODLIGHT_MAST && c.kind !== COLLIDER_KIND.BREAKABLE_POST && (c.kind !== COLLIDER_KIND.MOVABLE || c.mass < 300)) continue;
+      const here = beside(c.pos[0], c.pos[2], 32);
+      if (!here || here[1] > 20 || pitLane?.waypoints.some((p) => Math.hypot(p[0] - c.pos[0], p[2] - c.pos[2]) < 14)) continue;
+      const [i, off, s] = here;
+      let open = 0;
+      for (let k = -6; k <= 2; k++) { const j = at(i + k); if (reach[s][j] > off + track.width[j] * 0.5) open++; }
+      if (open < 2) continue;
+      // Two blocks: one against cars that come across, one against cars that come along
+      const r = Math.max(c.half[0], c.half[2]), out = s ? 1 : -1, ox = -dir[i * 2 + 1] * out, oz = dir[i * 2] * out;
+      for (const a of r > 1.5 ? [0.35] : [0.45, 1.2]) {
+        const way = [ox * Math.cos(a) + dir[i * 2] * Math.sin(a), oz * Math.cos(a) + dir[i * 2 + 1] * Math.sin(a)], far = r > 1.5 ? Math.min(c.half[0], c.half[2]) + 0.9 : r + 0.5;
+        for (const [hx, hz] of [[THICK, Math.max(THICK * 1.5, Math.min(r, 3))], [THICK, THICK], [0.7, 0.7]]) if (guard(c.pos[0] - way[0] * (far + hx), c.pos[2] - way[1] * (far + hx), hx, hz, way, "thing", 2)) break;
+      }
     }
   }
 

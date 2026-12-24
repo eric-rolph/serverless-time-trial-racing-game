@@ -132,6 +132,8 @@ export interface RockFormation {
 }
 
 export const MAX_WORLD_COLLIDERS: number;
+/** Metres from the middle of the road to the first barrier at every station, by side; FAR where none stands. barriers = [[ax, az, bx, bz]]. */
+export function barrierReach(track: unknown, barriers: readonly (readonly number[])[], FAR?: number): { wall: [Float64Array, Float64Array]; [key: string]: any };
 /** Height (m) of the advertising boards in front of the grass banks. */
 export const BANK_BOARD_H: number;
 /** m past the road edge: the nearest a town's catch fence stands, and so the limit for its TV cameras. */
