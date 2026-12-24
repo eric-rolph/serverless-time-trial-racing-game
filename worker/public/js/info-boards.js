@@ -12,6 +12,7 @@
 
 import * as THREE from "../vendor/three.module.js";
 import { applyWorldAtmosphere } from "./lighting.js";
+import { repainted } from "./texture-pack.js";
 
 const REFLECT_CAR_LAYER = 28;
 
@@ -398,6 +399,7 @@ export function createJumbotronBoardController(track, venue = "APEX CIRCUIT") {
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.userData.live = true; // repainted while racing
+  repainted(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.anisotropy = 8;
 
@@ -1253,6 +1255,7 @@ export function createTimingTowerController(track, guide, venue = "APEX CIRCUIT"
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.userData.live = true; // repainted while racing
+  repainted(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.anisotropy = 8;
 

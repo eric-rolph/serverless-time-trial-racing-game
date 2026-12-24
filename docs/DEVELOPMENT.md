@@ -45,7 +45,7 @@ A Rust client that hosts the physics in `wasmtime` and renders with `wgpu`. It h
 
 ### Circuits, in `trackgen/`
 
-- **Circuit designer:** `--circuit designer --seed <N> --variant <0-5>` draws a circuit of a given character (street, stadium, power, technical, flowing or mountain), the land around it, spectator banks, camp terraces, barriers and a fictional name from one seed. `tools/track_gate.mjs` then drives it with the real kernel among the real world objects and rejects anything that cannot be raced. See [terrain and track design](TERRAIN.md).
+- **Circuit designer:** `--circuit designer --seed <N> --variant <0-5>` draws a circuit of a given character (street, stadium, power, technical, flowing or mountain), the land around it, spectator banks, camp terraces, barriers and a fictional name from one seed. `tools/track_gate.mjs` then drives it with the real kernel among the real world objects and rejects anything that cannot be raced. `trackgen/circuit_quality.py` measures how good a circuit is to drive, and `tools/design_circuit.sh <seed> <folder>` does what the rotation does: six variants, every gate, the best one wins. See [terrain and track design](TERRAIN.md).
 - **Older clothoid composer:** `--circuit seeded --seed <N>` with exact 360° heading closure, POCS loop closure, clockwise and counterclockwise mirroring, C1 elevation anchors and corkscrew drops, fold-capped C1 cosine terrain aprons, tire and Armco collision props, and zero-tolerance mesh and prop checks (`check_apron.py`).
 
 ### Referee, in `worker/src/`
@@ -72,6 +72,10 @@ The input heuristics look at steering slew, jerk and sensor noise, pedal stairca
 ## Change the solid world
 
 Laps are replayed among the same barriers, walls and posts the player met. After any change to `world-colliders.js` or to something it places, raise `WORLD_LAYOUT_VERSION` once. The version is part of the event key in the page, the Worker and `tools/validate_pending.mjs`, so the change starts new standings. `worker/test/collider-determinism.test.ts` fails until the recorded layout and the version fit together.
+
+`node tools/trackside_check.mjs <track.bin>...` slides a car straight off the road from every place, at the speed driven there, and counts what it finds: hard things without a barrier before them (`open`), hard things it can still reach (`bare`), ends of rails that point at traffic, and walls and rails met at a steep angle. `--list` names each one, `--town` builds a permanent circuit as a town.
+
+After a change, drive the house laps again before the release (next section): their file names the layout they belong to. Replays in the archive are only offered in the layout they were driven in.
 
 ## House laps and finished circuits
 

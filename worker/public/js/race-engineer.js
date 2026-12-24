@@ -1256,7 +1256,7 @@ export class RaceEngineerDirector {
     if (inPit || speed < 10) return null;
 
     // --- PRIORITY 2: Tactical Racecraft & Helpful Braking Coaching ---
-    if (inRace) {
+    if (inRace && !tel.neutral) { // nobody attacks or defends behind a safety car
       if (tel.rivalLockupAhead && tel.rivalLockupCode) {
         const rCode = tel.rivalLockupCode;
         if (rCode !== this._prevRivalLockCode) {
@@ -1424,7 +1424,7 @@ export class RaceEngineerDirector {
 
   /**
    * Spoken cockpit radio cue via SOTA emotional neural voice (`/api/engineer/speak`:
-   * ElevenLabs -> Gemini 2.5 TTS -> OpenAI `gpt-4o-mini-tts` -> Cloudflare Workers AI Deepgram Aura-2 `draco`),
+   * ElevenLabs -> Gemini 2.5 TTS -> Cloudflare Workers AI Deepgram Aura-2 `draco`),
    * played through Web Audio `audio.playRadioVoiceBuffer()` with LRU caching, AbortController preemption,
    * PTT squelch clicks, and -3.5 dB sidechain ducking. Gracefully falls back to speechSynthesis offline.
    */

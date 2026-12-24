@@ -6,6 +6,7 @@ import { GLTFLoader } from "../public/vendor/GLTFLoader.js";
 import { buildCar } from "../public/js/car.js";
 import { PLATE_LIFT } from "../public/js/liveries.js";
 import { Crumple } from "../public/js/crumple.js";
+import { HUB_R } from "../public/js/car-size.js";
 
 const player = () => buildCar(0xed3b31, 1, false, true);
 const part = (car, name) => car.getObjectByName("AR-01 / " + name);
@@ -29,9 +30,9 @@ const seen = (car) => {
 };
 
 describe("AR-01 Blender assembly", () => {
-  it("loads all six indexed material batches in car space and binds them to the shell", () => {
+  it("loads the indexed material batches of the rear in car space and binds them to the shell", () => {
     const car = player();
-    for (const key of ["scarlet", "carbon", "ceramic", "brake", "rain", "titanium"]) {
+    for (const key of ["scarlet", "carbon", "brake", "rain"]) {
       const mesh = part(car, key);
       expect(car.userData.bodyMeshes.includes(mesh)).toBe(true);
       const { index, attributes: { position, normal, uv } } = mesh.geometry;
@@ -44,9 +45,9 @@ describe("AR-01 Blender assembly", () => {
       expect(index.array.every(i => i < position.count)).toBe(true);
       mesh.geometry.computeBoundingBox();
       const { min, max } = mesh.geometry.boundingBox;
-      expect(max.z).toBeLessThan(-1.6);
-      expect(min.z).toBeGreaterThan(-2.3);
-      expect(max.y).toBeLessThan(1);
+      expect(max.z).toBeLessThan(HUB_R - 0.12);
+      expect(min.z).toBeGreaterThan(HUB_R - 0.80);
+      expect(max.y).toBeLessThan(0.72);
       expect(min.y).toBeGreaterThan(0);
     }
   });

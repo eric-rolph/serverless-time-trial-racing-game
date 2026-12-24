@@ -43,7 +43,7 @@ describe("a lap that leaves the track", () => {
     expect(clean.seen & STATUS.LIMITS).toBe(0);
     expect(replayLap(wasm, trackBytes, parseLapLog(clean.log.slice().buffer), clean.log)).toMatchObject({ ok: true });
 
-    const wide = await drive((tick, steer) => (tick > 1700 && tick < 2100 ? 9000 : steer));
+    const wide = await drive((tick, steer) => (tick > 1500 && tick < 1800 ? 6000 : steer));
     expect(wide.seen & STATUS.LIMITS).toBe(STATUS.LIMITS);
     const parsed = parseLapLog(wide.log.slice().buffer), verdict = replayLap(wasm, trackBytes, parsed, wide.log);
     expect(verdict).toMatchObject({ ok: false, reason: "track_limits", stateHash: parsed.finalStateHash, lapTicks: parsed.claimedLapTicks });

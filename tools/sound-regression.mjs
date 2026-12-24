@@ -176,6 +176,16 @@ try {
       const l = steps(x), soft = l.map((_, i) => (l[Math.max(0, i - 1)] + l[i] + l[Math.min(l.length - 1, i + 1)]) / 3), top = soft.indexOf(Math.max(...soft));
       out.tvLoudest = -240 + 80 * (top + 0.5) * 0.05; out.tvAfter = soft[Math.min(soft.length - 1, Math.round((240 + 230) / 80 * 20))] - soft[top];
     }
+    { // The engine stays in the picture under braking, and a stand beside the microphone sends the car back
+      const brake = (t, s, state) => { s.rpm = 6600 - 1500 * ((t * 2) % 1); s.gear = 4; s.gas = 0; s.brake = 0.9; state.speed = 60 - 8 * t; for (const w of state.wheels) w.slipRatio = -0.06; };
+      const engine = loud(cut((await run(3, brake, { mix: { tires: 0, road: 0, crowd: 0 } })).x, 1, 3)), rest = loud(cut((await run(3, brake, { mix: { exhaust: 0, intake: 0, gears: 0, crowd: 0 } })).x, 1, 3));
+      out.engineUnderBraking = engine - rest;
+      const straight = Array.from({ length: 200 }, (_, i) => [0, 0, i * 4 - 400]), track = { center: straight, tangent: straight.map(() => [0, 0, 1]), up: straight.map(() => [0, 1, 0]), width: straight.map(() => 12), S: 200 };
+      const side = async (stand) => (await run(6, (t, s, state) => { const z = -240 + 80 * t; s.camera = "tv"; s.gear = 6; state.speed = 80; state.pos = [0, 0, z]; state.linVel = [0, 0, 80]; s.eye = { x: -12, y: 2, z: 0 }; s.extras.camVel = { x: 0, y: 0, z: 0 }; s.extras.camRight = { x: 0, y: 0, z: -1 }; },
+        { mix: { crowd: 0 }, prepare: (a) => a.setSurroundings(track, stand ? [{ pos: [22, 5, 0], half: [1, 5, 390], yaw: 0, kind: 2, material: 2 }] : []) })).x;
+      const open = await side(false), stand = await side(true), gone = (x) => loud(cut(x, 4, 5.2));
+      out.standAnswers = gone(stand) - gone(open);
+    }
     { // Two wheels on the grass, or in the gravel
       const mix = { exhaust: 0, intake: 0, gears: 0, crowd: 0 }, ground = async (under) => cut((await run(3, (t, s, state) => { s.rpm = 5200; s.gas = 0.5; state.speed = 50; s.extras.wheelSurfaces = under; }, { mix })).x, 1, 3);
       const road = await ground([0, 0, 0, 0]), left = {}, right = {};
@@ -215,6 +225,8 @@ try {
   within(take.rival60, -20, -16, "a car at 60 m against 8 m"); within(take.rival250, -36, -30, "a car at 250 m against 8 m");
   check(take.rivalStep < 3, "step of a passing car " + take.rivalStep);
   within(take.tvLoudest, -15, 15, "trackside: loudest at"); check(take.tvAfter < -17, "trackside: 230 m later " + take.tvAfter);
+  check(take.engineUnderBraking > -4, "engine against tyres and brakes under braking " + take.engineUnderBraking);
+  within(take.standAnswers, 1, 7, "a stand beside the microphone adds dB");
   check(take.grassGain >= 8 && take.grassSide >= 6 && take.gravelBrighter >= 2 && Math.abs(take.gravelLevel) < 6, "ground under two wheels");
   for (const [d, ms] of Object.entries(take.echoMs)) within(ms / ((2000 * d) / 343), 0.9, 1.1, `echo of a wall ${d} m away`);
   check(take.pauseFadeMs >= 100 && take.pauseFadeMs <= 250 && take.pauseLeft < -12, "pause fades in " + take.pauseFadeMs);
@@ -253,8 +265,9 @@ try {
   assert.equal(await page.inputValue("#listening"), "night");
   assert.equal(await page.isChecked("#musicOn"), false);
   assert.equal(musicFiles.length, 0); // music off costs nothing
+  const asked = page.waitForRequest(request => request.url().includes("/js/music.js")); // the browser lists only the first 250 files itself
   await page.check("#musicOn");
-  await page.waitForFunction(() => performance.getEntriesByType("resource").some(e => e.name.includes("/js/music.js")));
+  await asked;
   await page.selectOption("#listening", "headphones");
   await page.click("#resetSound");
   assert.equal(await page.inputValue("#mixExhaust"), "90");

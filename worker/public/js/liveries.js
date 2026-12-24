@@ -7,7 +7,9 @@
 // drawn from the stroke alphabet below, so it looks the same on every device.
 
 import * as THREE from "../vendor/three.module.js";
+import { HUB_R } from "./car-size.js";
 import { LOW_PICTURES } from "./loader.js";
+import { packLater } from "./texture-pack.js";
 
 const team = (t) => Object.freeze({
   ...t,
@@ -195,25 +197,26 @@ export const PLATE_LIFT = 0.45;
  */
 export const LIVERY_ZONES = Object.freeze({
   side: Object.freeze({
-    title: { z: -0.10, y: 0.178, len: 1.00, cap: 0.130, tilt: 0.125 },
-    number: { z: -0.60, y: 0.535, len: 0.42, cap: 0.150, tilt: 0 },
-    driver: { z: 0.30, y: 0.378, len: 0.24, cap: 0.022, tilt: -0.03 },
-    second: { z: -0.03, y: 0.372, len: 0.30, cap: 0.028, tilt: -0.03 },
+    title: { z: -0.10, y: 0.186, len: 1.00, cap: 0.130, tilt: 0.140 },
+    number: { z: -0.62, y: 0.622, len: 0.36, cap: 0.150, tilt: 0 },
+    driver: { z: 0.30, y: 0.384, len: 0.24, cap: 0.022, tilt: -0.03 },
+    second: { z: -0.03, y: 0.404, len: 0.30, cap: 0.028, tilt: -0.03 },
     crest: { z: 0.795, y: 0.215, len: 0.15, cap: 0.150, tilt: 0 },
-    nose: { z: 1.32, y: 0.075, len: 0.34, cap: 0.036, tilt: 0 },
-    fin: { z: -1.32, y: 0.590, len: 0.34, cap: 0.042, tilt: 0.17 },
+    nose: { z: 1.725, y: 0.112, len: 0.32, cap: 0.036, tilt: -0.155 }, // ahead of the arms
+    fin: { z: -1.055, y: 0.580, len: 0.21, cap: 0.038, tilt: 0.17 },
     // Raised by PLATE_LIFT: the endplates have a field of their own above the low nose.
-    frontPlate: { z: 1.835, y: 0.078 + PLATE_LIFT, len: 0.19, cap: 0.032, tilt: -0.42 },
-    rearNumber: { z: -1.93, y: 0.690, len: 0.32, cap: 0.130, tilt: 0 },
-    rearPlate: { z: -1.94, y: 0.515, len: 0.32, cap: 0.036, tilt: 0 },
-    safety: { z: -1.95, y: 0.458, len: 0.20, cap: 0.018, tilt: 0 },
+    frontPlate: { z: 2.005, y: 0.066 + PLATE_LIFT, len: 0.20, cap: 0.030, tilt: -0.24 },
+    // On the upright part of the endplate: 0.17 to 0.74 behind the axle, above y 0.47.
+    rearNumber: { z: HUB_R - 0.325, y: 0.605, len: 0.25, cap: 0.115, tilt: 0 },
+    rearPlate: { z: HUB_R - 0.580, y: 0.630, len: 0.25, cap: 0.028, tilt: 0 },
+    safety: { z: HUB_R - 0.580, y: 0.578, len: 0.17, cap: 0.016, tilt: 0 },
   }),
   top: Object.freeze({
     noseCrest: { x: 0, z: 1.92, len: 0.13, cap: 0.13 },
     noseNumber: { x: 0, z: 1.50, len: 0.25, cap: 0.13 },
     noseText: { x: 0, z: 1.18, len: 0.30, cap: 0.034 },
     deck: { x: 0.52, z: 0.02, len: 0.62, cap: 0.075, both: true },
-    frontWing: { x: 0.52, z: 1.930, len: 0.44, cap: 0.062, tilt: 0.108, both: true },
+    frontWing: { x: 0.385, z: 2.112, len: 0.30, cap: 0.052, tilt: 0.260, both: true }, // on the lower flap alone
     rearWing: { x: 0, z: -1.99, len: 0.86, cap: 0.090 },
   }),
 });
@@ -934,7 +937,7 @@ const DESIGNS = {
         pen.disc(x * s, z, r, col, t.coat);
       }
     }
-    const petal = side ? (y) => -1.13 + 0.20 * Math.sin((y - 0.30) * 3.0) : (x) => -1.02 - 0.42 * Math.abs(x) ** 1.4;
+    const petal = side ? (y) => -1.10 + 0.26 * Math.sin((y - 0.30) * 3.0) : (x) => -1.02 - 0.42 * Math.abs(x) ** 1.4;
     behind(pen, side, (v) => petal(v) + 0.045, c.sec, t.coat);
     behind(pen, side, petal, c.acc, t.coat);
     const tip = side ? (y) => 2.09 - 0.5 * (y - 0.03) : (x) => 2.08 + 1.6 * x * x;
@@ -1100,9 +1103,11 @@ function paintTop(ctx, sCtx, t) {
   rect(-1.02, 1.02, Z_REAR - 0.1, Z_FRONT + 0.1, c.pri);
   DESIGNS[t.id](pen, false, c, t);
   for (const s of [-1, 1]) {
-    rect(0.16 * s, 1.02 * s, 1.62, 2.24, c[wing.front]);
-    rect(0.16 * s, 1.02 * s, 1.655, 1.675, c[wing.frontPlate]);
-    rect(0.42 * s, 0.68 * s, 0.585, 0.80, c[wing.mirror]);
+    rect(0.16 * s, 1.02 * s, 1.80, 2.30, c[wing.front]);
+    // A line along the trailing edge, which runs back towards the endplates.
+    pen.fill([[0.16, 1.990], [0.35, 1.977], [0.45, 1.950], [0.55, 1.906], [0.64, 1.862], [0.64, 1.800], [0.16, 1.800]].map(([x, z]) => [x * s, z]), c[wing.frontPlate], t.coat);
+    rect(0.44 * s, 0.61 * s, 0.608, 0.74, c[wing.mirror]); // ends short of the inlet's lip below it
+    rect(0.61 * s, 0.70 * s, 0.575, 0.74, c[wing.mirror]);
   }
   rect(-0.66, 0.66, -1.80, -2.30, c[wing.rear]);
 
@@ -1154,9 +1159,11 @@ function paintSide(ctx, sCtx, t, dir) {
   DESIGNS[t.id](pen, true, c, t);
   pen.fill([[2.55, -0.30], [2.55, -0.12], [0.75, -0.065], [0.40, -0.050], [-2.35, -0.050], [-2.35, -0.30]], "#14161b", CARBON);
   // Plates of both wings and the mirror housings stand clear of the body in this view.
-  rect(-1.665, Z_REAR - 0.1, 0.275, Y_TOP + 0.1, c[wing.rearPlate]);
-  rect(1.55, 2.30, 0.26, 0.66, c[wing.frontPlate]);
-  rect(0.60, 0.76, 0.435, 0.53, c[wing.mirror]);
+  rect(HUB_R - 0.155, Z_REAR - 0.1, Y_BOTTOM - 0.1, Y_TOP + 0.1, c[wing.rearPlate]);
+  // Bare carbon where the plate slants in to the diffuser.
+  pen.fill([[HUB_R - 0.155, 0.475], [Z_REAR - 0.1, 0.225], [Z_REAR - 0.1, Y_BOTTOM - 0.1], [HUB_R - 0.155, Y_BOTTOM - 0.1]], "#14161b", CARBON);
+  rect(1.80, 2.42, 0.32, 0.62, c[wing.frontPlate]);
+  rect(0.575, 0.74, 0.47, 0.56, c[wing.mirror]);
 
   const tilt = (z) => Math.atan(z.tilt * ((STRIP_H / HEIGHT) / (SIDE_W / LENGTH))) * dir;
   const L = LETTERING[t.id], N = NUMERALS[t.id], num = String(t.number);
@@ -1265,7 +1272,8 @@ export class FineSideMap {
     this.texture = null;
     this.team = null;
     this.next = 0;
-    this.tile = null;
+    this.tile = this.job = null;
+    this.small = false; // packed
   }
 
   /** Begin again for a team. Returns false where the pictures cannot be made. */
@@ -1284,47 +1292,72 @@ export class FineSideMap {
       src.minFilter = THREE.LinearFilter;
       this.tile = { ...res, src };
     }
-    if (!this.texture) {
-      const x = new THREE.DataTexture(null, SIDE_W * FINE, SIDE_H * FINE);
-      x.colorSpace = THREE.SRGBColorSpace;
-      x.wrapS = x.wrapT = THREE.ClampToEdgeWrapping;
-      x.magFilter = THREE.LinearFilter;
-      x.minFilter = THREE.LinearMipmapLinearFilter;
-      x.generateMipmaps = true;
-      x.flipY = true;
-      x.anisotropy = 8;
-      x.source.dataReady = false; // room on the card only, the tiles bring the picture
-      x.needsUpdate = true;
-      renderer.initTexture(x);
-      this.texture = x;
-    }
+    if (this.small) this.dispose(false); // no tile fits into a packed picture
+    this.job = null;
+    this.texture ??= this._room(renderer);
     return true;
   }
 
+  _room(renderer) {
+    const x = new THREE.DataTexture(null, SIDE_W * FINE, SIDE_H * FINE);
+    x.colorSpace = THREE.SRGBColorSpace;
+    x.wrapS = x.wrapT = THREE.ClampToEdgeWrapping;
+    x.magFilter = THREE.LinearFilter;
+    x.minFilter = THREE.LinearMipmapLinearFilter;
+    x.generateMipmaps = true;
+    x.flipY = true;
+    x.anisotropy = 8;
+    x.source.dataReady = false; // room on the card only, the tiles bring the picture
+    x.needsUpdate = true;
+    renderer.initTexture(x);
+    return x;
+  }
+
   get done() {
-    return this.next >= 16;
+    return this.next >= 17;
+  }
+
+  /** Once all tiles are there the picture is packed (texture-pack.js). True when nothing is left to do. */
+  _pack(renderer) {
+    if (!this.job) {
+      this.job = packLater(renderer, this.texture);
+      if (this.job) return false;
+    } else {
+      if (!this.job.ready) return false;
+      const small = this.job.into(() => this._room(renderer));
+      this.texture.dispose();
+      this.texture = small;
+      this.job = null;
+      this.small = true;
+    }
+    this.next++;
+    return true;
   }
 
   /** Paint one tile. True when the last one is on the card. */
   step(renderer) {
     if (this.done || !this.texture) return this.done;
+    if (this.next === 16) return this._pack(renderer);
     const cols = (SIDE_W * FINE) / TILE_W, rows = (SIDE_H * FINE) / TILE_H;
     const i = this.next % cols, j = Math.floor(this.next / cols);
     const { ctx, src } = this.tile;
     ctx.setTransform(FINE, 0, 0, FINE, -i * TILE_W, -j * TILE_H);
     paintSide(ctx, null, this.team, j < rows / 2 ? 1 : -1);
     this.next++;
-    this.texture.generateMipmaps = this.done;
+    this.texture.generateMipmaps = this.next === 16;
     // Rows of the picture run downwards, rows of the texture upwards.
     renderer.copyTextureToTexture(src, this.texture, null, _tileAt.set(i * TILE_W, (rows - 1 - j) * TILE_H));
-    return this.done;
+    return this.next === 16 && this._pack(renderer);
   }
 
-  dispose() {
+  dispose(all = true) {
     this.texture?.dispose();
-    this.tile?.src.dispose();
-    this.texture = this.tile = null;
+    this.texture = this.job = null;
+    this.small = false;
     this.next = 0;
+    if (!all) return;
+    this.tile?.src.dispose();
+    this.tile = null;
   }
 }
 const _tileAt = new THREE.Vector2();

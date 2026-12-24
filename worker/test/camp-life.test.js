@@ -5,6 +5,7 @@ import { parseTrack } from "../public/js/track.js";
 import { buildWorldLayout } from "../public/js/world-colliders.js";
 import { CampLife, CAMP_LIFE_LIMITS } from "../public/js/camp-life.js";
 import { CrowdLife } from "../public/js/crowd-life.js";
+import { WORLD_ATMO } from "../public/js/lighting.js";
 
 // The cookouts: a kitchen that keeps running, people who keep out of each other's way, and what they do
 // when a car goes by, crashes, or comes straight at them.
@@ -327,6 +328,28 @@ function facing(a, x, z) {
 }
 /** World position for something `along` metres down the road from the camp and `lat` metres off the centre line. */
 const beside = (r, along, lat) => { const p = roadAt(r, along, lat); return { x: p[0], y: p[1], z: p[2] }; };
+
+describe("camp life: rain", () => {
+  it("puts umbrellas over the grill and the picnic tables, clear of every roof, and folds them when it dries", () => {
+    const SHADE = CAMP_LIFE_LIMITS.things.length - 1, wet = WORLD_ATMO.uWetness, was = wet.value, up = (r) => r.camp._pool[SHADE].filter((th) => th.on);
+    try {
+      for (const name of DEEP) {
+        const r = rig(name); wet.value = 0;
+        for (let k = 0; k < r.camp._sites.length; k++) {
+          const S = visit(r, k);
+          run(r, 0.3); expect(up(r)).toHaveLength(0);
+          wet.value = 0.8; run(r, 0.3);
+          const L = up(r); expect(L).toHaveLength(1 + Math.min(2, S.tables.length));
+          for (const th of L) {
+            expect(Math.min(...[S.grill, ...S.tables].map((p) => Math.hypot(p.x - th.x, p.z - th.z)))).toBeLessThan(0.7);
+            for (const it of r.layout.items) if (["gazebo", "awning", "coach"].includes(it.tag)) { const p = S._piece(it), dx = th.x - p.x, dz = th.z - p.z, c = Math.cos(p.yaw), s = Math.sin(p.yaw); expect(Math.max(Math.abs(dx * c - dz * s) - p.hx, Math.abs(dx * s + dz * c) - p.hz)).toBeGreaterThan(1.55); }
+          }
+          wet.value = 0; run(r, 0.1); expect(up(r)).toHaveLength(0);
+        }
+      }
+    } finally { wet.value = was; }
+  });
+});
 
 describe("camp life: watching the race", () => {
   it("most people look at a passing car, never all of them, over twenty passes", () => {

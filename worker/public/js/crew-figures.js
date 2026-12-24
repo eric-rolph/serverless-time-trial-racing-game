@@ -37,7 +37,7 @@ const ARM_OUT = 0.55, LEG_OUT = 0.09;                   // how the bodies stand 
 
 /** Turn, bend and fingers of a hand: [palm down, bent back, knuckles, finger ends, thumb]. */
 export const HANDS = Object.freeze({
-  LOOSE: [0.15, 0.05, 0.16, 0.22, 0], GRIP: [0, 0, 1.05, 1.25, 0.55], FLAT: [1.4, 1.15, -0.12, -0.2, -0.1], PRESS: [1.35, 0.55, 0.12, 0.2, 0.1],
+  LOOSE: [0.15, 0.05, 0.16, 0.22, 0], GRIP: [0, 0, 1.05, 1.25, 0.55], FLAT: [1.4, 1.15, -0.12, -0.2, -0.1], PRESS: [1.35, 0.55, 0.12, 0.2, 0.1], PALM: [1.4, 0.15, 0.04, 0.08, 0.05],
   RADIO: [-0.57, 0.39, 0.80, 1.05, 0.5], OPEN: [0, 0.1, -0.1, -0.15, -0.15], WORK: [0.8, 0.25, 0.45, 0.6, 0.35], FIST: [0, 0, 1.35, 1.5, 0.75], THUMB: [0, 0, 1.4, 1.5, -0.35], TUCK: [0.35, 0, 0.3, 0.35, 0.1],
 });
 const HAND_LIST = Object.values(HANDS);
@@ -355,7 +355,7 @@ const FRAGMENT_GLOW = `#include <emissivemap_fragment>
   float beam = smoothstep(0.55, 0.92, dot(-to, normalize(uHeadlightDir))) * uHeadlightInt * min(1.0, 420.0 / (d * d));
   float back = smoothstep(0.90, 0.998, dot(to, normalize(cameraPosition - vAtmoWorldPos)));
   vec3 lamp = atmoLamps(vAtmoWorldPos);
-  totalEmissiveRadiance += figC * figBand * (vec3(1.0, 0.98, 0.94) * beam * (0.25 + 1.9 * back) + lamp * 0.22);
+  totalEmissiveRadiance += figC * figBand * (vec3(1.0, 0.98, 0.94) * beam * (0.25 + 1.9 * back) + lamp * 0.09);
   totalEmissiveRadiance += beatLight(vAtmoWorldPos, inverseTransformDirection(normal, viewMatrix), figC, figBand) * vFigI.x;
 }
 `;
@@ -554,6 +554,7 @@ worldPosition = figHere;`);
     const L = this._layers;
     if (!L) return;
     if (!this._canvas) { this._canvas = renderer.domElement; this._canvas?.addEventListener?.("webglcontextrestored", this._again); }
+    if (!L.at) for (const t of [L.color, L.shape]) renderer.initTexture(t); // room for the smaller copies too, before they are switched off below
     const T = this.#T, i = L.at++, { image, layer, relief } = L.pictures[i], to = relief ? L.shape : L.color, from = new T.Texture(image);
     to.generateMipmaps = i >= L.pictures.length - 2; // the last of each kind
     this._at ??= new T.Vector3(); this._at.z = layer;

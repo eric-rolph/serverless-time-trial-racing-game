@@ -29,6 +29,7 @@ import { CAMP_MAPS, CAMP_NORMAL, THING_COLOR, THING_FRAG, THING_VERT, thingSkin,
 import { DOG, DOG_JOINTS } from "./camp-dog.js";
 import { fineThings } from "./camp-refine.js";
 import { CAMP_LAMPS, LAMPS_GLSL } from "./camp-lamps.js";
+import { WORLD_ATMO } from "./lighting.js";
 
 const TAU = Math.PI * 2;
 const hyp = (x, y) => Math.sqrt(x * x + y * y); // Math.hypot is slow and leaves garbage
@@ -90,8 +91,8 @@ const P_BACK = pose({ SB: -0.16, HP: -0.1, LR: -0.62, LA: 0.3, LE: 1.5, LT: 0.5,
 const T_PLATE = 0, T_BUNB = 1, T_BUNT = 2, T_SAUSAGE = 3, T_SKEWER = 4, T_PATTY = 5, T_CORN = 6, T_EGG = 7, T_SIDE = 8, T_SAUCE = 9,
   T_CAN = 10, T_PLATTER = 11, T_RAWTRAY = 12, T_BUNTRAY = 13, T_CRATE = 14, T_TONGS = 15, T_SPATULA = 16, T_KNIFE = 17, T_SPOON = 18,
   T_BOTTLE = 19, T_LID_BARREL = 20, T_LID_KETTLE = 21, T_LID_GAS = 22, T_BALL = 23, T_STACK = 24, T_BOWL = 25, T_CHOPPED = 26, T_VEG = 27,
-  T_SHELF = 28, T_PHONE = 29, T_DOG_BODY = 30, T_DOG_HEAD = 31, T_DOG_TAIL = 32, T_DOG_UPPER = 33, T_DOG_LOWER = 34, T_GRIDDLE = 35, T_DOG_PAW = 36;
-const THING_COUNT = [14, 22, 22, 26, 18, 26, 14, 14, 14, 14, 16, 2, 1, 1, 1, 2, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1, 2, 3, 2, 4, 1, 1, 1, 4, 4, 1, 4];
+  T_SHELF = 28, T_PHONE = 29, T_DOG_BODY = 30, T_DOG_HEAD = 31, T_DOG_TAIL = 32, T_DOG_UPPER = 33, T_DOG_LOWER = 34, T_GRIDDLE = 35, T_DOG_PAW = 36, T_SHADE = 37;
+const THING_COUNT = [14, 22, 22, 26, 18, 26, 14, 14, 14, 14, 16, 2, 1, 1, 1, 2, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1, 2, 3, 2, 4, 1, 1, 1, 4, 4, 1, 4, 3];
 const N_KINDS = THING_COUNT.length;
 const DOG_KINDS = new Map([[T_DOG_BODY, 0], [T_DOG_HEAD, 1], [T_DOG_TAIL, 2], [T_DOG_UPPER, 3], [T_DOG_LOWER, 7], [T_DOG_PAW, 11]]); // and the first of their joints
 
@@ -303,6 +304,10 @@ function buildThingGeometry(T) {
   add(T_DOG_UPPER, cyl(0.034, 0.024, 0.16, 7, 0, -0.1, 0), W);
   add(T_DOG_LOWER, cyl(0.024, 0.018, 0.19, 7, 0, -0.095, 0), W);
   add(T_DOG_PAW, box(0.044, 0.030, 0.07, 0, -0.014, 0.014), 0xefe3d2);
+
+  // the big umbrella that comes out in the rain (origin on the ground)
+  add(T_SHADE, cyl(0.022, 0.022, 2.6, 6, 0, 1.3, 0), 0x8a8f94);
+  add(T_SHADE, cyl(0.05, 1.55, 0.46, 8, 0, 2.44, 0), W);
 
   let slots = 0, verts = 0;
   const first = new Int32Array(N_KINDS);
@@ -876,6 +881,7 @@ export class CampLife {
     this._amb = ambience;
     this._effects = effects;
     this._crowd = crowdLife;
+    this._wet = WORLD_ATMO?.uWetness || { value: 0 }; this._shaded = false;
     this._track = track;
     this._seed0 = (seed >>> 0) || 0xC00C;
     this._rs = this._seed0;
@@ -1031,6 +1037,7 @@ export class CampLife {
     this._watchCars(dt);
     this._watchDanger(dt);
     this._stepAlarm(dt);
+    this._shade(S);
     this._stepFood(dt);
     this._stepTalk(dt);
     this._routes();
@@ -1222,7 +1229,7 @@ export class CampLife {
     S.live = false; S.free();
     this._live = null;
     this._lamp.value.w = 0;
-    this._mesh.visible = false;
+    this._mesh.visible = false; this._shaded = false;
     this.emitters[0].active = false; this.emitters[0].level = 0;
     this._stats.live = -1; this._stats.people = 0; this._stats.queue = 0; this._stats.eating = 0; this._stats.drawCalls = 0;
   }
@@ -1455,7 +1462,21 @@ export class CampLife {
   /** Offsets of the eight places on a platter, tray or basket. */
   _cell(k, out) { out[0] = ((k % 4) - 1.5) * 0.098; out[2] = ((k >> 2) - 0.5) * 0.135; out[1] = 0.028; return out; }
 
+  /** Rain: a big umbrella over the grill, and one through the middle of each picnic table. They fold away when it dries. */
+  _shade(S) {
+    const wet = !S.wrecked && this._wet.value > 0.3;
+    if (wet === this._shaded) return;
+    this._shaded = wet;
+    if (!wet) { for (const th of this._pool[T_SHADE]) if (th.on) this._clearThing(th); return; }
+    for (let k = 0; k < 1 + Math.min(2, S.tables.length); k++) {
+      const p = k ? S.tables[k - 1] : S.grill, i = this._takeThing(T_SHADE), x = k ? p.x : p.x + 0.12, z = k ? p.z : p.z + (p.z > S.cook.z ? 1 : -1) * (p.hz + 0.16); // behind the fire
+      this._tint(i, this._paint.cans[(S.index + (k ? 2 : 0)) % 5]);
+      this._give(i, H_FIXED, -1, x, S.ground(x, z), z, S.index + k, 0);
+    }
+  }
+
   _layKitchen(S) {
+    this._shaded = false;
     const K = this.K, G = S.grill, st = S.style;
     K.style = st;
     K.lid = st.restOpen ? 1 : 0; K.lidTo = K.lid; K.lidBy = -1; K.lidT = 0; K.away = 0; K.puff = 0;

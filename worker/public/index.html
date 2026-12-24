@@ -141,10 +141,19 @@
     <h1 id="trackName"></h1>
     <div id="stats"><span id="distance"></span><span id="turns"></span><span id="gates"></span>
       <button id="pickTurn" hidden>Practise a turn <svg class="icon"><use href="#next"/></svg></button></div>
+    <div id="today">
     <svg id="layout" viewBox="0 0 255 164" role="img" aria-label="Circuit layout and split points">
       <path id="courseBed"/><path id="course"/><path id="firstSector"/><g id="markers"></g>
       <polygon id="runDirection" points="-5,-6 6,0 -5,6 -2,0" fill="#fff" stroke="#e62f24" stroke-width="1.4" stroke-linejoin="round"/>
     </svg>
+    <div id="briefing" hidden>
+      <div class="briefHead"><span id="briefCount"></span><span id="briefLeft"></span></div>
+      <div id="briefDays" aria-hidden="true" hidden><i></i></div>
+      <ol id="ladder" aria-label="Times to beat"></ol>
+      <p id="todo"></p>
+      <button id="dayTurn" type="button" hidden></button>
+    </div>
+    </div>
     <div id="liveryPicker" aria-label="Team livery">
       <div class="lvHead" hidden>
         <b id="liveryName">Rossavel Racing #27</b>
@@ -310,7 +319,8 @@
       <div class="lapTop"><span id="lapLabel">Lap time</span><span id="sectorId">S1</span></div>
       <div id="lapTime">0:00.000</div>
       <div id="sectors"></div>
-      <div id="lapInfo">
+      <div id="sectorTimes"></div>
+      <div id="lapInfo" class="none">
         <span class="lbl">Best</span> <span id="bestVal" class="val accent">—</span>
         <span class="lbl">Last</span> <span id="lastVal" class="val">—</span>
       </div>
@@ -487,7 +497,7 @@
             <span id="damage"></span>
           </div>
         </div>
-        <div class="pedal"><span>Brake</span><i class="pTrack"><b id="braking"></b><em id="refBrake"></em></i></div>
+        <div class="pedal"><span>Brake</span><i class="pTrack"><b id="braking"></b><u id="brakeBite"></u><em id="refBrake"></em></i></div>
         <div class="pedal"><span>Gas</span><i class="pTrack"><b id="gas"></b><em id="refGas"></em></i></div>
         <div id="towBar" hidden aria-hidden="true"><span>Tow</span><i><b id="towFill"></b></i></div>
         <div id="hudSlots"><span id="slotWear" hidden></span><span id="slotLimits" hidden></span></div>
@@ -562,10 +572,12 @@
   <div id="reviewActions">
     <button id="cleanReplay" title="Hide overlays (H). Tap the track to restore." aria-label="Hide replay overlays"><svg class="icon"><use href="#eye"/></svg></button>
     <button id="takePhoto" title="Photo mode (P)" aria-label="Photo mode"><svg class="icon"><use href="#lens"/></svg><span>Photo</span></button>
+    <button id="saveClip" type="button" aria-pressed="false" title="The next ten seconds as a video file" hidden><i></i><span>Clip</span></button>
     <button id="practiceTurn" title="Practice this turn from the replay approach">Drive T1</button>
     <button id="raceRecording">Race ghost</button>
     <button id="leaveReview">Exit replay</button>
   </div>
+  <div id="clipNote" role="status" hidden><span id="clipWords"></span><button id="clipSend" type="button" hidden>Share</button></div>
   <div id="transport">
     <div class="transportRow">
       <button id="playRecording" aria-label="Pause replay" title="Play or pause (Space)"><svg viewBox="0 0 16 16"><path id="playGlyph" fill="currentColor"/></svg></button>
@@ -633,17 +645,23 @@
       <small id="claimHint" role="status"></small>
     </div>
     <div id="medalBar" hidden></div>
-    <div id="advice" hidden>
-      <svg id="adviceMap" viewBox="0 0 120 120" aria-hidden="true"></svg>
-      <div><p id="adviceText"></p><small id="adviceTip"></small>
-        <div id="adviceButtons"><button id="practiseTurn" type="button" hidden></button><button id="watchTurnBtn" type="button" hidden></button></div></div>
-    </div>
+    <ol id="around" aria-label="The standings around you" hidden></ol>
     <div id="news" hidden></div>
     <div id="pauseQuick">
       <label for="quickVolume">Volume</label><input type="range" id="quickVolume" min="0" max="100" step="5"><output id="quickVolumeVal"></output>
       <label for="quickHud">Display size</label><input type="range" id="quickHud" min="80" max="200" step="5"><output id="quickHudVal"></output>
     </div>
   </div>
+  <section id="advice" aria-labelledby="adviceTitle" hidden>
+    <div id="adviceMapBox"><svg id="adviceMap" viewBox="0 0 120 120" aria-hidden="true"></svg>
+      <p id="adviceKey" hidden><i class="lost3"></i>Time lost<i class="won"></i>Time won</p></div>
+    <div id="adviceBody">
+      <h3 id="adviceTitle">Where the time went <span id="adviceThan"></span></h3>
+      <div id="adviceTurns" role="group" aria-label="The turns that cost most"></div>
+      <p id="adviceText" role="status"></p><small id="adviceTip"></small>
+      <div id="adviceButtons"><button id="practiseTurn" type="button" hidden></button><button id="watchTurnBtn" type="button" hidden></button></div>
+    </div>
+  </section>
   <div id="resultMore">
     <button id="moreToggle" type="button" aria-expanded="true" aria-controls="result">Lap details</button>
     <div id="result"></div>
@@ -752,12 +770,14 @@
           <label class="chk"><input type="checkbox" id="kbStability" checked> <span>Stability help</span></label>
           <label class="chk"><input type="checkbox" id="kbTraction" checked> <span>Traction control</span></label>
           <label class="chk"><input type="checkbox" id="kbAbs" checked> <span>Anti-lock brakes</span></label>
+          <label class="chk"><input type="checkbox" id="kbBrakes" checked> <span>Braking help</span></label>
         </div>
         <h3>Controller</h3>
         <div class="assist-grid">
           <label class="chk"><input type="checkbox" id="padTraction" checked> <span>Traction control</span></label>
           <label class="chk"><input type="checkbox" id="padAbs" checked> <span>Anti-lock brakes</span></label>
           <label class="chk"><input type="checkbox" id="padStability" checked> <span>Stability help</span></label>
+          <label class="chk"><input type="checkbox" id="padBrakes" checked> <span>Braking help</span></label>
         </div>
       </details>
     </section>

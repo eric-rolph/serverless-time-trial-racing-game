@@ -21,6 +21,7 @@
 // Render-only and strictly zero-allocation in every runtime method. Never touches
 // sim.wasm, input quantization, lap logging, or replay determinism.
 import * as THREE from "../vendor/three.module.js";
+import { HUB_R } from "./car-size.js";
 
 // ---- Anatomical lattice resolution: 5 × 4 × 11 = 220 nodes ----------------
 const NX = 5, NY = 4, NZ = 11;
@@ -125,35 +126,37 @@ const PART_TEAR_SEAMS = Object.freeze({
     Object.freeze({ minX: -0.30, maxX: 0.30, minY: -0.15, maxY: 0.30, minZ: 1.50, maxZ: 1.50 }),
   ]),
   front_wing_L: Object.freeze([
-    Object.freeze({ minX: 0.17, maxX: 0.17, minY: -0.15, maxY: 0.10, minZ: 1.50, maxZ: 2.25 }),
+    Object.freeze({ minX: 0.17, maxX: 0.17, minY: -0.15, maxY: 0.10, minZ: 1.50, maxZ: 2.48 }),
     Object.freeze({ minX: 0.17, maxX: 0.32, minY: -0.15, maxY: 0.12, minZ: 1.50, maxZ: 1.50 }),
   ]),
   front_wing_R: Object.freeze([
-    Object.freeze({ minX: -0.17, maxX: -0.17, minY: -0.15, maxY: 0.10, minZ: 1.50, maxZ: 2.25 }),
+    Object.freeze({ minX: -0.17, maxX: -0.17, minY: -0.15, maxY: 0.10, minZ: 1.50, maxZ: 2.48 }),
     Object.freeze({ minX: -0.32, maxX: -0.17, minY: -0.15, maxY: 0.12, minZ: 1.50, maxZ: 1.50 }),
   ]),
   sidepod_L: Object.freeze([
-    Object.freeze({ minX: 0.395, maxX: 0.395, minY: -0.12, maxY: 0.43, minZ: -1.20, maxZ: 0.72 }),
+    Object.freeze({ minX: 0.395, maxX: 0.395, minY: -0.14, maxY: 0.36, minZ: -0.98, maxZ: 0.62 }),
   ]),
   sidepod_R: Object.freeze([
-    Object.freeze({ minX: -0.395, maxX: -0.395, minY: -0.12, maxY: 0.43, minZ: -1.20, maxZ: 0.72 }),
+    Object.freeze({ minX: -0.395, maxX: -0.395, minY: -0.14, maxY: 0.36, minZ: -0.98, maxZ: 0.62 }),
   ]),
   engine_cover: Object.freeze([
-    Object.freeze({ minX: -0.36, maxX: 0.36, minY: 0.38, maxY: 0.38, minZ: -1.85, maxZ: -0.35 }),
-    Object.freeze({ minX: -0.34, maxX: 0.34, minY: 0.38, maxY: 0.78, minZ: -0.35, maxZ: -0.35 }),
+    Object.freeze({ minX: -0.33, maxX: 0.33, minY: 0.38, maxY: 0.38, minZ: -1.25, maxZ: -0.385 }),
+    Object.freeze({ minX: -0.33, maxX: 0.33, minY: 0.38, maxY: 0.78, minZ: -0.385, maxZ: -0.385 }),
   ]),
   diffuser: Object.freeze([
-    Object.freeze({ minX: -0.56, maxX: 0.56, minY: -0.18, maxY: 0.12, minZ: -1.58, maxZ: -1.58 }),
-    Object.freeze({ minX: -0.54, maxX: 0.54, minY: 0.12, maxY: 0.12, minZ: -2.18, maxZ: -1.58 }),
+    Object.freeze({ minX: -0.37, maxX: 0.37, minY: -0.17, maxY: -0.05, minZ: HUB_R - 0.15, maxZ: HUB_R - 0.15 }),
+    Object.freeze({ minX: -0.12, maxX: 0.12, minY: -0.02, maxY: -0.02, minZ: HUB_R - 0.42, maxZ: HUB_R - 0.15 }),
   ]),
   rear_wing: Object.freeze([
-    Object.freeze({ minX: -0.26, maxX: 0.26, minY: 0.08, maxY: 0.52, minZ: -1.96, maxZ: -1.96 }),
+    Object.freeze({ minX: -0.085, maxX: 0.085, minY: 0.14, maxY: 0.18, minZ: HUB_R - 0.30, maxZ: HUB_R - 0.13 }), // feet of the pylons
   ]),
   mirror_L: Object.freeze([
-    Object.freeze({ minX: 0.395, maxX: 0.395, minY: 0.36, maxY: 0.48, minZ: 0.46, maxZ: 0.74 }),
+    Object.freeze({ minX: 0.29, maxX: 0.32, minY: 0.38, maxY: 0.41, minZ: 0.60, maxZ: 0.69 }), // feet of the two stays
+    Object.freeze({ minX: 0.60, maxX: 0.61, minY: 0.33, maxY: 0.35, minZ: 0.45, maxZ: 0.54 }),
   ]),
   mirror_R: Object.freeze([
-    Object.freeze({ minX: -0.395, maxX: -0.395, minY: 0.36, maxY: 0.48, minZ: 0.46, maxZ: 0.74 }),
+    Object.freeze({ minX: -0.32, maxX: -0.29, minY: 0.38, maxY: 0.41, minZ: 0.60, maxZ: 0.69 }),
+    Object.freeze({ minX: -0.61, maxX: -0.60, minY: 0.33, maxY: 0.35, minZ: 0.45, maxZ: 0.54 }),
   ]),
 });
 

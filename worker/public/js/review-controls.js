@@ -2,7 +2,7 @@ import { fmtMs } from "./lap.js";
 import { TICK_RATE } from "./sim.js";
 import { cornerSplits } from "./replay.js";
 import { stationMetres } from "./corner-practice.js";
-import { adviceFor, plannedReference, turnTimes } from "./lap-advice.js";
+import { adviceFor, plannedReference, turnFacts, turnTimes } from "./lap-advice.js";
 import { resultView } from "./result-view.js";
 
 const $ = id => document.getElementById(id);
@@ -32,7 +32,7 @@ function findBrakeOnsetBin(brakeArr, lo, hi) {
 export function computeCornerBreakdown(graph, reference, guide, unit = "km/h") {
   if (!graph?.speed || !graph?.tick || !guide?.turns?.length || !guide?.distance?.length) return [];
   const ref = reference?.tick ? reference : null;
-  const splits = cornerSplits(graph, ref, guide);
+  const splits = cornerSplits(graph, ref, guide), facts = turnFacts(graph, ref, guide);
   const BINS = graph.speed.length - 1;
   const count = guide.distance.length - 1;
   const totalM = Math.max(1, guide.distance[count] ?? 1);
@@ -74,18 +74,23 @@ export function computeCornerBreakdown(graph, reference, guide, unit = "km/h") {
     const pBrkBin = findBrakeOnsetBin(graph.brake, appLo, appHi);
     const rBrkBin = reference?.brake ? findBrakeOnsetBin(reference.brake, appLo, appHi) : -1;
     let brakeDeltaM = null;
-    let brakeLabel = reference?.brake ? "Flat out" : "";
+    let brakeLabel = "";
     if (pBrkBin >= 0 && rBrkBin >= 0) {
       const pM = stationMetres(guide, pBrkBin / BINS);
       const rM = stationMetres(guide, rBrkBin / BINS);
-      brakeDeltaM = Math.round(pM - rM);
-      if (brakeDeltaM === 0) brakeLabel = "Same place";
+      brakeDeltaM = Math.round(facts[i]?.brakeM ?? pM - rM); // the same number as in the advice beside the map
+      if (Math.abs(brakeDeltaM) <= 2) brakeLabel = "Same place";
       else if (brakeDeltaM < 0) brakeLabel = `${-brakeDeltaM} m early`;
       else brakeLabel = `${brakeDeltaM} m late`;
-    } else if (pBrkBin >= 0 && reference?.brake) {
-      brakeLabel = "Braked";
+    } else if (pBrkBin >= 0) {
+      if (reference?.brake) brakeLabel = "Braked";
     } else if (rBrkBin >= 0) {
       brakeLabel = "Not braked";
+    } else {
+      // On the brake from the turn before, or hardly at all: only a car that kept its speed was driven flat out
+      let fastest = 0;
+      for (let b = appLo; b <= winHi; b++) fastest = Math.max(fastest, graph.speed[b]);
+      brakeLabel = minSpd > 0.95 * fastest ? "Flat out" : "Lifted";
     }
 
     segStart = segEnd;
@@ -129,7 +134,8 @@ export function opportunities(graph, reference, guide, jump, options = null) {
     const name = resultView.ghostName;
     const advice = adviceFor({ lap: graph, reference: against, guide, offTrack: o.offTrack ?? null, history: history.laps, unit,
       than: !ghost ? "the guide" : name && !/your/i.test(name) ? (/house lap$/.test(name) ? `the ${name}` : name) : "before" });
-    resultView.advice(advice, { watch: (index) => jump(rows[index].tick, index), practise: o.practice ?? null });
+    resultView.advice(advice, { watch: (index) => jump(rows[index].tick, index), practise: o.practice ?? null, lap: graph, reference: against,
+      than: !ghost ? "the guide" : name ? (/house lap$/.test(name) ? `the ${name}` : name) : "your best" });
   }
 
   const group = document.createElement("div");
@@ -137,6 +143,7 @@ export function opportunities(graph, reference, guide, jump, options = null) {
   const old = $("result")?.querySelector(".analysis"); // the older, unscaled chart
   const chart = lapChart(graph, ghost, o.label ?? resultView.ghostName ?? "Your best before", guide, unit);
   if (old) old.replaceWith(chart); else group.append(chart);
+  resultView.chart(chart);
 
   const lost = new Set(rows.filter((r) => r.delta > 0.05).sort((a, b) => b.delta - a.delta).slice(0, 3).map((r) => r.index));
   const table = document.createElement("table");
@@ -184,11 +191,11 @@ export function lapChart(lap, ref, label, guide, unit = "km/h") {
     top = Math.max(top, lap.speed[i], ref ? ref.speed[i] : 0);
     if (ref) far = Math.max(far, Math.abs(lap.tick[i] - ref.tick[i]) / TICK_RATE);
   }
-  let at = -1, drawn = "";
+  let at = -1, drawn = "", band = null;
   const draw = () => {
     const w = canvas.clientWidth, h = canvas.clientHeight, dpr = Math.min(3, (devicePixelRatio || 1) * (canvas.getBoundingClientRect().width / w || 1));
     if (!w || !h) return;
-    const key = `${w} ${h} ${dpr} ${at}`;
+    const key = `${w} ${h} ${dpr} ${at} ${band}`;
     if (key === drawn) return;
     drawn = key;
     if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); }
@@ -199,6 +206,7 @@ export function lapChart(lap, ref, label, guide, unit = "km/h") {
     const path = (value) => { c.beginPath(); for (let i = 1; i <= bins; i++) { const y = value(i); if (i === 1) c.moveTo(x(i), y); else c.lineTo(x(i), y); } };
     const line = (value, color, width) => { path(value); c.strokeStyle = color; c.lineWidth = width; c.stroke(); };
     const area = (value, base, color) => { path(value); c.lineTo(w, base); c.lineTo(x(1), base); c.closePath(); c.fillStyle = color; c.fill(); };
+    if (band) { c.fillStyle = "#59e1d61c"; c.fillRect(w * band[0], 0, w * (band[1] - band[0]), low); }
     c.font = '600 12px "Titillium Web", sans-serif'; c.textBaseline = "alphabetic"; c.textAlign = "center";
     let last = -99;
     guide.turns.forEach((t, i) => {
@@ -237,8 +245,15 @@ export function lapChart(lap, ref, label, guide, unit = "km/h") {
     const r = canvas.getBoundingClientRect();
     at = Math.max(1, Math.min(bins, Math.round(bins * (e.clientX - r.left) / r.width)));
     draw(); say();
+    box.onplace?.(at / bins);
   };
-  canvas.onpointerleave = () => { at = -1; draw(); say(); };
+  canvas.onpointerleave = () => { at = -1; draw(); say(); box.onplace?.(-1); };
+  /** Shades one turn from its entry to the straight after it. */
+  box.shade = (index) => {
+    const t = guide.turns[index], next = guide.turns[index + 1];
+    band = t ? [t.start / n, Math.min(1, (next ? next.start : n) / n)] : null;
+    draw();
+  };
   say();
   new ResizeObserver(draw).observe(canvas);
   document.fonts?.ready.then(() => { drawn = ""; draw(); });

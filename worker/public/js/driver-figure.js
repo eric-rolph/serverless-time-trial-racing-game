@@ -1828,7 +1828,7 @@ const FRAG = `
   vec2 arm = vec2(${num(FIGURE.arm[0])}, ${num(FIGURE.arm[1])}); float along = dot(vec2(abs(vRest.x), vRest.y) - vec2(${num(SHOULDER[0])}, ${num(SHOULDER[1])}), arm);
   if (part == 0) {
     float p0 = along - 0.055, p1 = abs(vRest.x) - 0.205, pk = max(0.03 - abs(p0 - p1), 0.0) / 0.03, hole = min(p0, p1) - pk * pk * 0.0075 + 0.022, wide = max(fwidth(hole), 0.0004), up = step(1.22, vRest.y);
-    float sleeve = smoothstep(-wide, wide, hole) * up * max(step(vFigUv.y, 0.5505), 1.0 - smoothstep(0.070, 0.0705, along)); mk *= 1.0 - sleeve;
+    float sleeve = smoothstep(-wide, wide, hole) * up * max(step(vFigUv.y, 0.5505), 1.0 - smoothstep(0.070, 0.0705, along)); mk = mix(mk, vec3(1.0, 0.0, 0.0), sleeve); // the sleeves one sees from the cockpit
     mk.b = max(mk.b, (1.0 - smoothstep(0.0008, 0.0008 + 2.0 * wide, abs(hole - 0.002))) * up * step(along, 0.20));
     c = mix(mix(mix(uDark, uPri, mk.r), uPipe, mk.g), uInk, ink) * (1.0 - 0.45 * mk.b) * (0.93 + 0.14 * figNoise(vRest * 90.0)); figRough = 0.90 - 0.10 * mk.g;
     if (uBelts > 0.0 && vRest.z > 0.0) {

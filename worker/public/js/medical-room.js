@@ -19,7 +19,7 @@ const R_UP = 0.050, R_FORE = 0.037, R_HAND = 0.022, TWISTS = [0.35, 0.9, 1.4, 0,
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const ease = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * t * (t * (6 * t - 15) + 10));
 
-class Arm { constructor() { this.e = new Float64Array(3); this.h = new Float64Array(3); this.bent = false; this.left = 0; this.last = new Float64Array(6); this.k = 1; } }
+class Arm { constructor() { this.fn = null; this.e = new Float64Array(3); this.h = new Float64Array(3); this.bent = false; this.left = 0; this.last = new Float64Array(6); this.k = 1; } }
 
 const _n = new Float64Array(8), _p = new Float64Array(3), _q = new Float64Array(3), _g = new Float64Array(5);
 /** Nearest points of two segments: _g = share on the first, share on the second, distance; _q = from the second to the first. */
@@ -41,7 +41,7 @@ export class BodyRoom {
     this.C = Array.from({ length: 13 }, () => new Float64Array(CAPS * 7)); this.arms = Array.from({ length: 13 }, () => [new Arm(), new Arm()]);
     this.him = new Float64Array(CAPS * 7); this.nHim = 0;
     this.M = new Float64Array(12); this.near = Array.from({ length: 13 }, () => new Int16Array(40)); this.nNear = new Int16Array(13); this.flags = 0; this.car = false;
-    this.O2 = new Float64Array(2); this.van = null; this._tail = { x: 1, y: 2.6, z: -3, open: false }; this.list = []; this.S3 = new Float64Array(3); this.E = new Float64Array(3); this.H = new Float64Array(3); this.T = new Float64Array(3); this.bE = new Float64Array(3); this.bH = new Float64Array(3);
+    this.O2 = new Float64Array(2); this.van = null; this._tail = { x: 1, y: 2.6, z: -3, lean: 0, open: false }; this._h0 = 0; this.list = []; this.S3 = new Float64Array(3); this.E = new Float64Array(3); this.H = new Float64Array(3); this.T = new Float64Array(3); this.bE = new Float64Array(3); this.bH = new Float64Array(3);
   }
 
   // ---- what is where
@@ -49,7 +49,8 @@ export class BodyRoom {
     const S = this.S, sc = S.sc, R = S.rescue, W = R.space.wrecks[sc.index], M = this.M, w = S._look3 ??= new Float64Array(3), c = S._look4 ??= new Float64Array(3);
     this.car = !!W?.on; this.flags = W?.flags ?? 0;
     if (this.car) for (let k = 0; k < 4; k++) { S.world(k === 1 ? 1 : 0, k === 2 ? 1 : 0, k === 3 ? 1 : 0, w); R.space.toCar(sc.index, w[0], w[1], w[2], c); for (let a = 0; a < 3; a++) M[(k + 3) % 4 * 3 + a] = k ? c[a] - M[9 + a] : c[a]; }
-    const v = S.van, T = this._tail; this.van = v?.spec && Math.hypot(S.at.ox - v.x, S.at.oz - v.z) < 0.05 ? T : null; if (this.van) { T.x = v.spec.W / 2; T.y = v.spec.H ?? 2.6; T.z = -v.spec.L / 2; T.open = v.doors[2] > 0.4; }
+    const v = S.van, T = this._tail; this.van = v?.spec && Math.hypot(S.at.ox - v.x, S.at.oz - v.z) < 0.05 ? T : null; if (this.van) { T.x = v.spec.W / 2; T.y = v.spec.H ?? 2.6; T.open = v.doors[2] > 0.4;
+      const m = v.body.elements, h = -v.spec.L / 2; for (let k = 0; k < 2; k++) { const y = k * 1.5; w[0] = m[4] * y + m[8] * h + m[12]; w[1] = m[5] * y + m[9] * h + m[13]; w[2] = m[6] * y + m[10] * h + m[14]; S.local(w, c); if (k) T.lean = (c[2] - T.z) / Math.max(0.5, c[1] - this._h0); else { T.z = c[2]; this._h0 = c[1]; } } T.z -= T.lean * this._h0; } // it stands on a slope: its tail leans
     this.nHim = 0;
     if (!S.hidden && S.m) {
       this.nHim = R.drivers.capsules(sc.index, this.him);
@@ -84,15 +85,15 @@ export class BodyRoom {
   _onto(p, down) {
     const C = this.C[p.id]; let up = 0, gap = 9;
     for (let k = 3; k < 16; k++) {
-      if (k > 3 && k < 10) continue; const o = k * 7;
-      for (let i = 0; i < 4; i++) {
+      if (k > 3 && k < 10) continue; const o = k * 7, flat = (k === 12 || k === 15) && Math.abs(C[o - 6] - C[o - 3]) < 0.2; // the foot of a shin that lies on the ground is stretched out behind it
+      for (let i = 0; i < (flat ? 1 : 4); i++) {
         const u = i / 3, d = C[o + 6] + 0.004 - this._toCar(p, C[o] + (C[o + 3] - C[o]) * u, C[o + 1] + (C[o + 4] - C[o + 1]) * u, C[o + 2] + (C[o + 5] - C[o + 2]) * u, false);
-        if (d > 0) up = Math.max(up, d / Math.max(0.5, _n[4])); gap = Math.min(gap, -d);
+        if (d > 0 && _n[4] > 0.6) up = Math.max(up, d / _n[4]); gap = Math.min(gap, -d); // only what lies under him lifts him
       }
     }
     return up > 0 ? up : down && gap < 0.4 ? -gap : 0;
   }
-  _raise(p, h) { p.y += h; const C = this.C[p.id]; for (let i = 0; i < CAPS; i++) { C[i * 7 + 1] += h; C[i * 7 + 4] += h; } }
+  _raise(p, h) { if (h > 0 && p.up > 0.95) return; p.y += h; p.up += h; const C = this.C[p.id]; for (let i = 0; i < CAPS; i++) { C[i * 7 + 1] += h; C[i * 7 + 4] += h; } }
   /** One look at what somebody's body is in; the way out goes to _p, its length is returned. */
   _pressed(p) {
     const C = this.C[p.id]; let worst = 0, wx = 0, wz = 0;
@@ -110,7 +111,7 @@ export class BodyRoom {
       }
     }
     if (this.van && !p.up) for (const k of CORE) { // the tail of the vehicle he is loaded into
-      const o = k * 7; for (let e = 0; e < 6; e += 3) { const x = C[o + e], z = C[o + e + 2]; if (z > this.van.z || Math.abs(x) > this.van.x + 0.1) continue; const d = z + C[o + 6] + GAP - (this.van.z - (this.van.open && Math.abs(x) < 0.8 && C[o + e + 1] > 0.75 ? 9 : 0)); if (d > worst && d < 1) { worst = d; wx = 0; wz = -1; } }
+      const o = k * 7; for (let e = 0; e < 6; e += 3) { const x = C[o + e], z = C[o + e + 2]; const tail = this.van.z + this.van.lean * C[o + e + 1]; if (z > tail || Math.abs(x) > this.van.x + 0.1) continue; const d = z + C[o + 6] + GAP - (tail - (this.van.open && Math.abs(x) < 0.8 && C[o + e + 1] > 0.75 ? 9 : 0)); if (d > worst && d < 1) { worst = d; wx = 0; wz = -1; } }
     }
     if (this.nHim) for (const k of CORE) for (let j = 0; j < this.nHim; j++) {
       const i = j < 4 ? -1 : (j - 4) % 6; if (i > 0 && i < 3 || i === 0 && k) continue; // his arms may lie on somebody, only not across a face
@@ -156,13 +157,13 @@ export class BodyRoom {
   // ---- arms
   /** Everything in the way of one arm pushes it; returns how deep it still was. k: 0 upper arm, 1 forearm with the hand. */
   _way(p, i, k, A, B, r, wa, wb) {
-    let deep = 0; const m = k ? 5 : 3, C = this.C;
+    let deep = 0; const m = 5, C = this.C;
     if (this.nNear[p.id]) for (let j = k ? 0 : 1; j < m; j++) { // against the car in points, the last of them the fingertips
       const u = k ? 0.25 + 0.245 * j : j / (m - 1), q = k && u > 0.88 ? R_HAND : r, x = A[0] + (B[0] - A[0]) * u, y = A[1] + (B[1] - A[1]) * u, z = A[2] + (B[2] - A[2]) * u, d = q + GAP - this._toCar(p, x, y, z, true);
       if (d > 0) { deep = Math.max(deep, d - GAP); this._push(A, B, u, d, _n[3], _n[4], _n[5], wa, wb); }
     }
     if (this.van && !p.up) for (let j = 1; j < m; j++) {
-      const u = k ? 0.25 + 0.245 * j : j / (m - 1), q = k && u > 0.88 ? R_HAND : r, x = A[0] + (B[0] - A[0]) * u, y = A[1] + (B[1] - A[1]) * u, z = A[2] + (B[2] - A[2]) * u, d = z + q + GAP + (this.van.open ? 0 : 0.10) - this.van.z;
+      const u = k ? 0.25 + 0.245 * j : j / (m - 1), q = k && u > 0.88 ? R_HAND : r, x = A[0] + (B[0] - A[0]) * u, y = A[1] + (B[1] - A[1]) * u, z = A[2] + (B[2] - A[2]) * u, d = z + q + GAP + (this.van.open ? 0 : 0.04) - this.van.z - this.van.lean * y;
       if (d > 0 && d < 0.8 && Math.abs(x) < this.van.x + 0.02 && y < this.van.y && !(this.van.open && Math.abs(x) < 0.82 && y > 0.7)) { deep = Math.max(deep, d - GAP); this._push(A, B, u, d, 0, 0, -1, wa, wb); }
     }
     const tx = k ? A[0] + (B[0] - A[0]) * 1.23 : B[0], ty = k ? A[1] + (B[1] - A[1]) * 1.23 : B[1], tz = k ? A[2] + (B[2] - A[2]) * 1.23 : B[2], long = k ? 1.23 : 1;
@@ -200,7 +201,7 @@ export class BodyRoom {
     const C = this.C[p.id], S = this.S3, E = this.E, H = this.H, o = (4 + i * 3) * 7, f = 1.23;
     for (let a = 0; a < 3; a++) { C[o + a] = S[a]; C[o + 3 + a] = E[a]; C[o + 7 + a] = E[a]; C[o + 10 + a] = E[a] + (H[a] - E[a]) * 0.79; C[o + 14 + a] = E[a] + (H[a] - E[a]) * 0.9; C[o + 17 + a] = E[a] + (H[a] - E[a]) * f; }
   }
-  _arm(p, i, cut) {
+  _arm(p, i, cut, dt = 0) {
     const C = this.C[p.id], o = (4 + i * 3) * 7, A = this.arms[p.id][i], h = p.hands[i], S = this.S3, E = this.E, H = this.H, T = this.T, s = p.scale, e0 = this._e0 ??= new Float64Array(3);
     for (let a = 0; a < 3; a++) { S[a] = C[o + a]; e0[a] = C[o + 3 + a]; H[a] = e0[a] + (C[o + 10 + a] - C[o + 7 + a]) * F / 0.23; } // where the pose has them
     const k = h.on ? ease(h.t) : 0; for (let a = 0; a < 3; a++) T[a] = H[a] + (h.at[a] - H[a]) * k;
@@ -233,7 +234,8 @@ export class BodyRoom {
       const D = this._d ??= new Float64Array(6), L = A.last; let back = 0;
       for (let a = 0; a < 3; a++) { D[a] = E[a] - S[a] - A.e[a]; D[3 + a] = H[a] - S[a] - A.h[a]; }
       for (let a = 0; a < 6; a++) { back += D[a] * L[a]; L[a] = D[a]; }
-      A.k = back < -1e-6 ? Math.max(0.04, A.k * 0.5) : Math.min(1, A.k * 1.02);
+      if (A.fn !== h.fn) { A.fn = h.fn; A.k = 1; } // a new order: he sets out with all he has
+      A.k = back < -4e-5 ? Math.max(0.06, A.k * 0.6) : Math.min(1, A.k * (1 + 3 * dt));
       const far = Math.max(Math.hypot(D[0], D[1], D[2]), Math.hypot(D[3], D[4], D[5])), k1 = Math.min(Math.sqrt(A.k), far > 1e-6 ? 3 * this.dt / far : 1);
       if (k1 < 1) {
         for (let a = 0; a < 3; a++) { E[a] = S[a] + A.e[a] + D[a] * k1; H[a] = S[a] + A.h[a] + D[3 + a] * k1; }
@@ -250,15 +252,20 @@ export class BodyRoom {
     if (!this.on || !this.S.sc) return;
     this._look(people); this._bodies(40, 0.5, true);
     for (const p of this.list) { p.offX = p.offZ = 0; for (const A of this.arms[p.id]) { A.k = 1; A.last.fill(0); } }
-    for (const p of this.list) { this._reachOf(p); p.tight = this._tight(p); if (p.shut || !p.up && !this.S.stands(p.x, p.z, 0.14)) p.shown = false; } // no room at all between the car and a wall: nobody there
+    for (const p of this.list) { this._reachOf(p); p.tight = this._tight(p); if (p.shut || !p.up && !this._fits(p)) p.shown = false; } // no room at all between the car and a wall: nobody there
     this.list = this.list.filter((p) => p.shown);
     for (let n = 0; n < 2; n++) for (const p of this.list) for (let i = 0; i < 2; i++) this._arm(p, i, true);
+  }
+  /** Room for him where he is, and for his feet where he leans over something. */
+  _fits(p) {
+    const P = p.P, f = P[11] < 0 && P[13] < 0 && P[12] < 0.5 ? 0.24 * p.scale : 0;
+    return this.S.stands(p.x, p.z, 0.20) && (!f || this.S.stands(p.x - Math.sin(p.yaw) * f, p.z - Math.cos(p.yaw) * f, 0.10) && this.S.stands(p.x + Math.sin(p.yaw) * 0.35, p.z + Math.cos(p.yaw) * 0.35, 0.22));
   }
   step(people, dt) {
     if (!this.on || !this.S.sc) return;
     this.dt = dt; this._look(people); for (const p of this.list) this._return(p, dt);
     this._bodies(2, 0.6 * dt, false);
     for (const p of this.list) if (!p.tight) p.tight = this._tight(p);
-    for (const p of this.list) for (let i = 0; i < 2; i++) this._arm(p, i, false);
+    for (const p of this.list) for (let i = 0; i < 2; i++) this._arm(p, i, false, dt);
   }
 }

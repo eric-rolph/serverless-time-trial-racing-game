@@ -17,8 +17,9 @@ import {
 } from "./gamepad-profiles.js";
 import { LEVEL_AIDS, LevelButtons, LEVELS, LevelStore, nearestLevel, offerHelp, SpinWatch } from "./assist-levels.js";
 import { Bindings, BindingsPanel } from "./bindings.js";
-import { CAR, lateralAt, steeringAt } from "./car-data.js";
+import { CAR, brakePedalAt, lateralAt, steeringAt } from "./car-data.js";
 import { autoDeploy } from "./guide-lap.js";
+import { BrakeHelp } from "./brake-help.js";
 import { CarSignals } from "./haptics.js";
 import { TouchControls } from "./touch-controls.js";
 
@@ -95,17 +96,23 @@ const PAD_ASSIST_KEY = "sttr-pad-assist";
 export const LAUNCH_FINE_THROTTLE = 0.58; // lands cleanly inside the 4,200–5,600 RPM standing-start launch zone
 const GEARBOX_KEY = "sttr-shift-mode"; // "auto" | "manual" (absent = auto, the default; key shared with the HUD's fallback read)
 const DEFAULT_KB_ASSIST = {
-  enabled: true, speedSteer: true, stability: true, traction: true, abs: true, soft: false, deploy: false, response: 1, keyboardOnly: false,
+  enabled: true, speedSteer: true, stability: true, traction: true, abs: true, soft: false, deploy: false, brakes: false, response: 1, keyboardOnly: false,
 };
 // A controller somebody has set up by hand before the three steps existed.
 const DEFAULT_PAD_ASSIST = {
-  enabled: true, traction: false, abs: false, stability: false, speedSteer: false, soft: false, deploy: false,
+  enabled: true, traction: false, abs: false, stability: false, speedSteer: false, soft: false, deploy: false, brakes: false,
 };
-const AID_KEYS = ["enabled", "speedSteer", "stability", "traction", "abs", "soft", "deploy"];
+const AID_KEYS = ["enabled", "speedSteer", "stability", "traction", "abs", "soft", "deploy", "brakes"];
 const aidsOf = (level) => {
-  const { traction, abs, stability, speedSteer, soft, deploy } = LEVEL_AIDS[level];
-  return { enabled: true, traction, abs, stability, speedSteer, soft, deploy };
+  const { traction, abs, stability, speedSteer, soft, deploy, brakes } = LEVEL_AIDS[level];
+  return { enabled: true, traction, abs, stability, speedSteer, soft, deploy, brakes };
 };
+
+/** Settings from before the braking help existed: whoever had everything of "Easy" gets it too. */
+function withBrakes(options, saved) {
+  if (typeof saved?.brakes !== "boolean") options.brakes = nearestLevel({ ...options, brakes: true }) === "easy";
+  return options;
+}
 
 function keyboardOptions(saved, base = DEFAULT_KB_ASSIST) {
   const options = { ...base };
@@ -113,7 +120,7 @@ function keyboardOptions(saved, base = DEFAULT_KB_ASSIST) {
     if (typeof saved?.[key] === "boolean") options[key] = saved[key];
   }
   options.response = finiteRange(saved?.response, 0.6, 1.5, 1);
-  return options;
+  return withBrakes(options, saved);
 }
 
 function padOptions(saved, base = DEFAULT_PAD_ASSIST) {
@@ -121,7 +128,7 @@ function padOptions(saved, base = DEFAULT_PAD_ASSIST) {
   for (const key of AID_KEYS) {
     if (typeof saved?.[key] === "boolean") options[key] = saved[key];
   }
-  return options;
+  return withBrakes(options, saved);
 }
 
 function savedObject(key) {
@@ -151,12 +158,13 @@ function limitPedal(value, demand, step, release, dt) {
   return Math.max(0, Math.min(demand, value + Math.max(-release * dt, step)));
 }
 
+const INNER_SHARE = 0.5, INNER_MOST = 0.2;
 // Quadratic load-weighted axle braking slip so an unloaded inside tire during
 // trail-braking never collapses brake pressure while the heavily loaded outside
 // tire still has threshold grip. Smoothly enforces peak slip when straight
 // (balanced axle load) so straight-line dry/wet braking stays arrow-straight.
 // Falls back to peak slip when suspension compression is unavailable (mocks).
-function computeAxleLock(sr0, sr1, comp0, comp1) {
+export function computeAxleLock(sr0, sr1, comp0, comp1) {
   const l0 = Math.max(0, -sr0);
   const l1 = Math.max(0, -sr1);
   const peakLock = Math.max(l0, l1);
@@ -176,10 +184,9 @@ function computeAxleLock(sr0, sr1, comp0, comp1) {
   const weighted = (wH * heavyLock + wL * lightEff) / (wH + wL);
   const sT = Math.max(0, Math.min(1, (balance - 0.86) / 0.10));
   const straight = sT * sT * (3 - 2 * sT);
-  // An inner wheel that stands still gives a little back: more turning for no
-  // loss in braking, because the outer wheel does the work.
-  const inner = 0.03 * Math.max(0, Math.min(1, (lightLock - 0.2) / 0.25));
-  return weighted + (peakLock - weighted) * straight + inner;
+  // The inner wheel may slip twice as much as the outer one, but it has to turn: a
+  // locked one steers nothing, smokes and is ground flat.
+  return Math.max(weighted + (peakLock - weighted) * straight, Math.min(INNER_MOST, INNER_SHARE * lightLock));
 }
 
 // Axis channels (per-device analog detect). Shifter buttons ("shiftUp" /
@@ -325,6 +332,7 @@ export class Input {
     this.kbStability = new Stability();
     this.padStability = new Stability();
     this.guard = new PedalGuard();
+    this.brakeHelp = new BrakeHelp(); // the page tells it the circuit: brakeHelp.load(track, wet)
     this.spins = new SpinWatch();
     this.carSignals = new CarSignals();
     this._deploy = { speed: 0, throttle: 0, brake: 0, steer: 0, energy: 1, slip: 0 };
@@ -374,8 +382,10 @@ export class Input {
     // replays honest. Switches saved earlier stay as they are; who has none
     // starts with all the help.
     const kbSaved = savedObject(KB_ASSIST_KEY), padSaved = savedObject(PAD_ASSIST_KEY);
-    this.kbAssist = keyboardOptions(kbSaved, kbSaved ? DEFAULT_KB_ASSIST : { ...DEFAULT_KB_ASSIST, ...aidsOf("easy") });
-    this.padAssist = padOptions(padSaved, padSaved ? DEFAULT_PAD_ASSIST : aidsOf("easy"));
+    // A step chosen before a new help existed brings that help along.
+    const kbLevel = this.levels.get("keyboard") ?? (kbSaved ? null : "easy"), padLevel = this.levels.get("pad") ?? (padSaved ? null : "easy");
+    this.kbAssist = keyboardOptions(kbSaved, kbLevel ? { ...DEFAULT_KB_ASSIST, ...aidsOf(kbLevel), speedSteer: true } : DEFAULT_KB_ASSIST);
+    this.padAssist = padOptions(padSaved, padLevel ? aidsOf(padLevel) : DEFAULT_PAD_ASSIST);
     this.touchAssist = aidsOf(this.levels.get("touch") ?? "easy");
     this.wheelAssist = aidsOf(this.levels.get("wheel") ?? "pro");
     // Gearbox mode: AUTO by default; mapping a wheel shifter flips the
@@ -456,6 +466,7 @@ export class Input {
     this.padBrake = 0;
     this.padStability?.reset();
     this.guard?.reset();
+    this.brakeHelp?.reset();
     this.drsOn = this.drsHeld = false;
     this.cornerUse = 0;
     this.autoPulseBits = this.autoPulseT = this.autoCooldown = 0;
@@ -547,6 +558,22 @@ export class Input {
     t.left = t.right = t.gas = t.stop = false;
     t.live = t.buttons = t.handbrake = t.shiftUp = t.shiftDown = t.drs = t.boost = false;
     t.steer = t.throttle = t.brake = 0;
+  }
+
+  /** True while the braking help presses harder than the driver. */
+  get brakeHelping() { return this.brakeHelp.active; }
+
+  /** The second brake pedal of the braking help for this tick, on the help of the
+   *  device that drives. `foot` = the driver's own pedal of the tick before. */
+  _helpBrake(aids, simState, foot) {
+    const help = this.brakeHelp;
+    if (aids?.enabled && aids.brakes && simState && help.speeds) help.step(simState, foot);
+    else {
+      help.brake = 0;
+      help.gas = 1;
+      help.active = false;
+    }
+    return help;
   }
 
   /** True when either keyboard or controller TC is actively reducing throttle (< 0.94). */
@@ -1271,7 +1298,7 @@ export class Input {
     const leftHeld = b.pressed(keys, "steerLeft") || touch.left;
     const rightHeld = b.pressed(keys, "steerRight") || touch.right;
     const thHeld = b.pressed(keys, "gas") || touch.gas || (touch.buttons && touch.autoGas && simState?.tick > 0);
-    const brHeld = b.pressed(keys, "brake") || touch.stop;
+    const brPressed = b.pressed(keys, "brake") || touch.stop;
     const hbHeld = b.pressed(keys, "handbrake");
 
     const tel = this.readLiveTelemetry(simState);
@@ -1309,9 +1336,15 @@ export class Input {
     // Brake wins a key overlap. Integrate the pedal at the requested rate
     // until measured wheel slip calls for a hold or release. This avoids the
     // old fixed ABS floor, which could keep wet tires locked indefinitely.
+    const help = this._helpBrake(this._keyAids, simState, brPressed ? 1 : 0);
+    const brHeld = brPressed || help.brake > 0;
     const gas = thHeld && !brHeld;
-    const gasTarget = gas ? (fine ? this.getLaunchThrottleTarget(tel.speed) : 1) : 0;
-    const brakeTarget = brHeld ? travel * (enabled && abs ? pedalShare(use) : 1) : 0;
+    const gasTarget = gas ? Math.min(help.gas, fine ? this.getLaunchThrottleTarget(tel.speed) : 1) : 0;
+    // A key has no in-between, so without ABS it stops where the tyres brake best on a
+    // straight, less as the downforce goes. In a corner that locks a wheel: tap it.
+    const best = brakePedalAt(tel.speed, wet);
+    const press = brPressed ? travel * (enabled && abs ? 1 : tel.speed > 2.5 ? Math.min(1, 0.98 * best) : 1) : 0;
+    const brakeTarget = Math.max(press, help.brake) * (enabled && abs ? pedalShare(use) : 1);
     // Below 4% slip, let the pedals take up normally. Throttle watches the
     // highest-spin rear tire; braking uses quadratic load-weighted front slip
     // plus friction-circle & rear-lock stability modulation so trail-braking
@@ -1364,8 +1397,8 @@ export class Input {
     } else if (brHeld && tel.speed > 2.5) {
       // Two-stage progressive pedal for ABS OFF: crisp initial bite up to the
       // knee, then slower modulation so keyboard drivers can tap 60-85% threshold.
-      const knee = wet ? 0.38 : 0.55;
-      const slowRise = wet ? 2.4 : 3.2;
+      const knee = 0.85 * best;
+      const slowRise = wet ? 1.1 : 1.6;
       if (this.kBrake >= knee) {
         brakeRiseRate = slowRise;
         brakeStep = slowRise * dtSec;
@@ -1475,6 +1508,11 @@ export class Input {
     }
     this.padThrottle = gas;
     this.padBrake = brake;
+    if (helped && !handbrake) {
+      const help = this._helpBrake(aids, simState, brake);
+      gas = Math.min(gas, help.gas);
+      brake = Math.max(brake, help.brake);
+    }
     const use = this.cornerUse = tel ? this._corneringUse(tel, wet) : 0;
     const guard = this.guard;
     if (helped && aids.stability && speed > 6 && !handbrake) this.stickSteer = this.padStability.apply(steer, tel, dt, wet, aids.soft ? 0.55 : 1);
@@ -1607,8 +1645,9 @@ export class Input {
             if ((wheel.traction || wheel.abs) && simState !== null && (rigThrottle !== null || rigBrake !== null)) {
               if (!telRead) { this.readLiveTelemetry(simState); telRead = true; }
               const tel = this._liveOut, wet = !!this.sim()?.wet, use = this.cornerUse = this._corneringUse(tel, wet);
-              if (wheel.traction && rigThrottle !== null && !out.handbrake) out.throttle = this.guard.limitGas(rigThrottle, tel, wet, dtSec, use, this._rearHeat());
-              if (wheel.abs && rigBrake !== null && tel.speed > 2.5) out.brake = this.guard.limitBrake(rigBrake, tel, wet, dtSec, use);
+              const help = this._helpBrake(wheel, simState, rigBrake ?? 0);
+              if (wheel.traction && rigThrottle !== null && !out.handbrake) out.throttle = this.guard.limitGas(Math.min(rigThrottle, help.gas), tel, wet, dtSec, use, this._rearHeat());
+              if (wheel.abs && rigBrake !== null && tel.speed > 2.5) out.brake = this.guard.limitBrake(Math.max(rigBrake, help.brake), tel, wet, dtSec, use);
             }
             out.source = rawSteer !== null || rawThrottle !== null || rawBrake !== null ? "analog" : "keyboard";
             out.padTs = rigTs;

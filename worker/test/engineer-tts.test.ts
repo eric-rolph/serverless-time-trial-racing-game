@@ -46,12 +46,19 @@ describe("SOTA Emotional Race Engineer TTS (engineer-tts.ts)", () => {
     const st = getEngineerTtsStatus({
       ELEVENLABS_API_KEY: "sk_live_secret_123",
       GEMINI_API_KEY: "AIza_secret",
-      OPENAI_API_KEY: "sk-openai-secret",
       AI: { run: async () => new Uint8Array() },
     });
     expect(st.activeProvider).toBe("elevenlabs");
-    expect(st.configuredProviders).toEqual(["elevenlabs", "gemini-tts", "openai-tts", "cloudflare-aura-2"]);
+    expect(st.configuredProviders).toEqual(["elevenlabs", "gemini-tts", "cloudflare-aura-2"]);
     expect(JSON.stringify(st)).not.toContain("secret");
+  });
+
+  it("never calls OpenAI, even when a key for it is still set", async () => {
+    const mockFetch = vi.fn(async () => new Response(makeDummyAudio(192, 0x33), { status: 200 })) as unknown as typeof fetch;
+    const env = { OPENAI_API_KEY: "oa-key" } as Parameters<typeof synthesizeEngineerVoice>[1];
+    expect(getEngineerTtsStatus(env).available).toBe(false);
+    expect(await synthesizeEngineerVoice({ text: "Box this lap." }, env, mockFetch)).toBeNull();
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 
   it("prefers ElevenLabs with emotion-steered voice_settings when configured", async () => {
@@ -68,7 +75,7 @@ describe("SOTA Emotional Race Engineer TTS (engineer-tts.ts)", () => {
 
     const out = await synthesizeEngineerVoice(
       { text: "Get in there! New track record!", emotion: "excited", role: "engineer" },
-      { ELEVENLABS_API_KEY: "el-key", OPENAI_API_KEY: "oa-key" },
+      { ELEVENLABS_API_KEY: "el-key", GEMINI_API_KEY: "gem-key" },
       mockFetch,
     );
     expect(out?.provider).toBe("elevenlabs");
@@ -77,7 +84,7 @@ describe("SOTA Emotional Race Engineer TTS (engineer-tts.ts)", () => {
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
-  it("cascades cleanly from failing ElevenLabs -> Gemini 2.5 TTS WAV -> OpenAI -> Cloudflare Aura-2", async () => {
+  it("cascades cleanly from failing ElevenLabs -> Gemini 2.5 TTS WAV -> Cloudflare Aura-2", async () => {
     // 1. ElevenLabs 500 -> Gemini 2.5 TTS succeeds with PCM wrapped in WAV
     const pcmRaw = makeDummyAudio(200, 0x12);
     let bin = "";
@@ -103,23 +110,7 @@ describe("SOTA Emotional Race Engineer TTS (engineer-tts.ts)", () => {
     expect(gemOut?.contentType).toBe("audio/wav");
     expect(gemOut?.audio.byteLength).toBe(44 + 200);
 
-    // 2. OpenAI gpt-4o-mini-tts when only OPENAI_API_KEY is set
-    const oaMp3 = makeDummyAudio(192, 0x33);
-    const mockFetch2 = vi.fn(async (url: string, init?: RequestInit) => {
-      expect(url).toContain("api.openai.com/v1/audio/speech");
-      const body = JSON.parse(String(init?.body));
-      expect(body.model).toBe("gpt-4o-mini-tts");
-      expect(body.instructions).toContain("motorsport race engineer");
-      return new Response(oaMp3, { status: 200 });
-    }) as unknown as typeof fetch;
-    const oaOut = await synthesizeEngineerVoice(
-      { text: "Nice rhythm out front.", emotion: "reassuring", role: "engineer" },
-      { OPENAI_API_KEY: "oa-key" },
-      mockFetch2,
-    );
-    expect(oaOut?.provider).toBe("openai-tts");
-
-    // 3. Cloudflare Workers AI Deepgram Aura-2 (`draco` for engineer, `orion` for spotter).
+    // 2. Cloudflare Workers AI Deepgram Aura-2 (`draco` for engineer, `orion` for spotter).
     // The mock is a class method that depends on `this`, like the real binding, so a detached call fails.
     const auraMp3 = makeDummyAudio(320, 0x55);
     const aiRun = vi.fn(async (model: string, input: Record<string, unknown>, _options?: Record<string, unknown>) => {

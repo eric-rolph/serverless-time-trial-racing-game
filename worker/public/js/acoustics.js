@@ -94,8 +94,9 @@ const spots = new WeakMap();
 /**
  * What the four wheels stand on, in the order of state.wheels: 0 road, 1 grass, 2 gravel, with a soft edge of 0.3 m.
  * `gravelMask` holds two values per station (left, right), 1 for gravel; without it everything beside the road is grass.
+ * `kerbs` gets how far each of the four wheels stands on a kerb (0-1).
  */
-export function wheelSurfaces(track, state, gravelMask = null, out = new Float32Array(4)) {
+export function wheelSurfaces(track, state, gravelMask = null, out = new Float32Array(4), kerbs = null) {
   const S = track.center.length;
   let at = spots.get(track) ?? -1;
   const px = state.pos[0], pz = state.pos[2], d2 = (i) => (px - track.center[i][0]) ** 2 + (pz - track.center[i][2]) ** 2;
@@ -108,10 +109,11 @@ export function wheelSurfaces(track, state, gravelMask = null, out = new Float32
   const len = Math.hypot(sx, sz) || 1; sx /= len; sz /= len;
   const next = track.tangent[(best + 1) % S], prev = track.tangent[(best - 1 + S) % S], cn = track.center[(best + 1) % S], cp = track.center[(best - 1 + S) % S];
   const curve = Math.hypot(next[0] - prev[0], next[2] - prev[2]) / Math.max(0.5, Math.hypot(cn[0] - cp[0], cn[2] - cp[2]));
-  const edge = track.width[best] / 2 + (curve > KERB_CURVE ? KERB_M : 0);
+  const half = track.width[best] / 2, kerbed = curve > KERB_CURVE, edge = half + (kerbed ? KERB_M : 0);
   for (let i = 0; i < 4; i++) {
     const w = state.wheels[i]?.pos, lat = ((w ? w[0] : px) - c[0]) * sx + ((w ? w[2] : pz) - c[2]) * sz;
     const off = clamp((Math.abs(lat) - edge) / 0.3), airborne = state.wheels[i]?.load === 0 || state.wheels[i]?.contact === false;
+    if (kerbs) kerbs[i] = kerbed && !airborne ? clamp((Math.abs(lat) - half + 0.15) / 0.3) * (1 - off) : 0; // a tyre is 0.3 m wide
     out[i] = airborne ? 0 : off * (gravelMask?.[best * 2 + (lat > 0 ? 0 : 1)] ? 2 : 1);
   }
   return out;
@@ -158,7 +160,7 @@ export class EchoField {
       if (pan.pan) pan.pan.value = 0.8 * side;
       pan.connect(this.out);
       const taps = [0, 1].map(() => { const d = ctx.createDelay(0.4), level = g(0); d.delayTime.value = 0.05; damp.connect(d); d.connect(level); level.connect(pan); return { d: d.delayTime, level: level.gain, metres: -1 }; });
-      return { taps, now: 0, changedAt: -1, level: 0 };
+      return { taps, now: 0, changedAt: -1, level: 0, pan: pan.pan ?? null, home: 0.8 * side };
     });
     this.hall = null;
     if (ctx.createConvolver) {
@@ -168,6 +170,7 @@ export class EchoField {
       this.hall = { conv, level: level.gain, plugged: false, quiet: -1, sent: 0 };
     }
     this.damp = damp;
+    this.eyeAt = -1; this.passing = false;
     this.at = -1;
     this.closed = 0;        // how much the place is a hall (0-1): the open country is not heard in it
     this.metres = [99, 99]; // left and right of the car
@@ -190,6 +193,7 @@ export class EchoField {
       return (this.closed = 0);
     }
     this.lastUsed = t; this._plug(true);
+    if (this.passing) { this.passing = false; for (const s of this.sides) { s.taps[s.now].metres = -99; s.pan?.setTargetAtTime(s.home, t, 0.03); } }
     const k = this.at = locate(profile, pos[0], pos[2], this.at), sx = profile.sideX[k], sz = profile.sideZ[k];
     const lat = (pos[0] - profile.x[k]) * sx + (pos[2] - profile.z[k]) * sz;
     // Driving the other way round swaps the sides of the car
@@ -202,6 +206,40 @@ export class EchoField {
     this.closed = clamp(Math.max(roof * 0.9, Math.sqrt(wL * wR)));
     this._room(this.closed > 0.05 ? amount * 0.42 * this.closed : 0, t);
     return roof;
+  }
+
+  /**
+   * The same walls for somebody beside the track. A stand sends the car back as if a second car drove behind it: later,
+   * from its own direction, and with its own Doppler, because the way over the wall changes at another speed. The echo is
+   * still high when the car itself has gone low. `right` points to the right of the listener.
+   */
+  pass(profile, pos, eye, right, amount, t) {
+    if (!profile || !pos || !eye || !(amount > 0)) return this.update(null, null, 0, 0, 0, t);
+    this.lastUsed = t; this._plug(true); this.passing = true;
+    const k = this.at = locate(profile, pos[0], pos[2], this.at), e = this.eyeAt = locate(profile, eye.x, eye.z, this.eyeAt), n = profile.n;
+    let way = (e - k + n) % n; if (way > n / 2) way -= n;
+    const m = (k + Math.round(way / 2) + n) % n, sx = profile.sideX[m], sz = profile.sideZ[m], half = profile.half[m];
+    const dx = pos[0] - eye.x, dy = pos[1] - eye.y, dz = pos[2] - eye.z, straight = Math.max(1, Math.hypot(dx, dy, dz));
+    const car = (pos[0] - profile.x[m]) * sx + (pos[2] - profile.z[m]) * sz, ear = (eye.x - profile.x[m]) * sx + (eye.z - profile.z[m]) * sz;
+    // In a bend the two do not see the same wall
+    const seen = clamp(1.6 - straight / 160) * (Math.abs(car) < half + 12 ? 1 : 0);
+    for (let i = 0; i < 2; i++) {
+      const s = this.sides[i], sign = i ? -1 : 1, wall = i ? profile.right[m] : profile.left[m], hard = i ? profile.hardR[m] : profile.hardL[m];
+      const on = seen > 0 && hard > 0.02 && wall < REACH_M && ear * sign < wall - 0.5 && car * sign < wall;
+      const move = on ? 2 * (sign * wall - car) : 0, ix = dx + move * sx, iz = dz + move * sz, far = Math.max(straight, Math.hypot(ix, dy, iz)), later = Math.min(0.39, (far - straight) / SOUND_MPS);
+      let tap = s.taps[s.now];
+      if (on && Math.abs(later - tap.metres) > 0.04) { // another wall
+        tap.level.setTargetAtTime(0, t, 0.02);
+        s.now ^= 1; s.level = -1; tap = s.taps[s.now]; tap.d.cancelScheduledValues?.(t); tap.d.setValueAtTime(later, t); tap.metres = later;
+      } else if (on && Math.abs(later - tap.metres) > 2e-5) { tap.metres = later; tap.d.setTargetAtTime(later, t, 0.02); }
+      const level = on ? amount * hard * seen * Math.min(1, straight / far) : 0;
+      if (Math.abs(level - s.level) > 0.004 || (level === 0 && s.level !== 0)) { s.level = level; tap.level.setTargetAtTime(level, t, 0.03); }
+      if (on && s.pan && right) s.pan.setTargetAtTime(clamp((ix * right.x + iz * right.z) / Math.max(3, far), -0.9, 0.9), t, 0.03);
+    }
+    const wL = profile.hardL[e] * clamp(1.25 - profile.left[e] / 45), wR = profile.hardR[e] * clamp(1.25 - profile.right[e] / 45);
+    this.closed = clamp(Math.max(profile.roof[e] * 0.6, Math.sqrt(wL * wR)));
+    this._room(this.closed > 0.05 ? amount * 0.4 * this.closed : 0, t);
+    return 0;
   }
 
   _side(s, metres, hard, amount, t) {

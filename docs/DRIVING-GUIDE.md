@@ -86,11 +86,15 @@ Buttons have the names of an Xbox gamepad. The game shows those of a PlayStation
 
 **Setup → Driving** has three steps. Each kind of controller keeps its own.
 
-| Step | Traction control and ABS | Stability help | Gears | Rear wing and battery |
-| --- | --- | --- | --- | --- |
-| **Easy** | On | Full | Automatic | Work by themselves |
-| **Normal** | On | Half | Automatic, `G` for manual | Yours |
-| **Pro** | Off | Off | Manual | Yours |
+| Step | Traction control and ABS | Stability help | Braking help | Gears | Rear wing and battery |
+| --- | --- | --- | --- | --- | --- |
+| **Easy** | On | Full | On | Automatic | Work by themselves |
+| **Normal** | On | Half | Off | Automatic, `G` for manual | Yours |
+| **Pro** | Off | Off | Off | Manual | Yours |
+
+The **braking help** steps on the brake when you are about to be too fast for the next corner, the brake bar turns yellow and the turn sign says **Braking for you**. It waits until the last moment, and after it had to step in it keeps you slower through that corner. Brake for yourself and you are much quicker.
+
+The yellow mark on the brake bar shows how much pedal the tires can take at this speed. Fast, it is the whole pedal. Ease off as the car slows down, or the front wheels lock.
 
 A new driver starts on **Easy**, a wheel on **Pro**. After two spins in one lap the game offers the step below once. Every step counts for the standings: the help changes your inputs before they are recorded, so the referee replays what the car was given.
 
@@ -129,10 +133,12 @@ Choose **Race** on the grid, set it up and press **Start race**.
 | Style, under **Race rules** | Mixed, Clean, Balanced or Hard |
 | Penalties, under **Race rules** | Auto warns against slow rivals and adds seconds against fast ones |
 
-- **Rear wing:** within a second of the car in front you may open it in the marked zones. It stays shut in the rain and behind the virtual safety car.
+- **Rear wing:** within a second of the car in front you may open it in the marked zones. It stays shut in the rain and behind the safety car.
 - **Pit stops** change tires and repair the car. Only races of 10 laps need one. The limit in the pit lane is 80 km/h.
 - **The screen** shows five things at rest: the clock, the order, the menu button, the map with the number of the next turn, and one panel with speed, pedals and tyres. One message stands at a time. A small radar comes up only while a car is beside or behind you, and the gap to a rival only when you are within 1.5 seconds or a place has changed. The button above the order (or `F2`) changes between the gap to the next car, the gap to the first and the cars near you.
 - **Stewards** look at jump starts, contact, speeding in the pit lane and short cuts. The page after the race lists every decision.
+- **Safety car:** in races of 5 laps or more a white car comes out while a wreck is fetched from the road. Close up to the queue and do not pass. When it leaves, the first car chooses when to go, and the race is on again at the line. If you pass somebody by accident, slow down until that car is by again. Shorter races have a speed limit instead.
+- **After the race** the result page tells how it went, with a chart of the places over the laps. Whoever you fight most becomes your rival, and the engineer names the score before the next start.
 - **Season:** the next six circuits are its rounds. You have three tries on each, and the best one counts.
 - **Crashes:** marshals, a tow truck and an ambulance come to a wreck, and the race slows down around them. After a very hard crash a driver can be seriously hurt. **Setup → Display → Serious injuries** turns that part of the scene off.
 

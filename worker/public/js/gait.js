@@ -74,7 +74,7 @@ export class Gait {
   reset() {
     this.on = false; this.n = 0; this.v = this.vx = this.vz = this.w = this.acc = 0; this.ph = some(this.seed, 7); this.going = false;
     this.walk = this.run = this.back = this.across = 0; this.cad = 2; this.side = 0; this.sideV = 0; this.low = 0; this.high = this.up = NaN; this.base = this.soft = this.softV = this.short = 0; this.front = 0; this.drop = 0; this.reach = 0; this.lower = 0; this.dx = 0; this.roll = this.turn = 0; this.dz = 0;
-    this.blend = 1; this.lean = 0; this.rest = 1 + 6 * some(this.seed, 8); this.settle = 0; this.calm = 0; this.k = 0; this.dt = 0; this.miss = 0; this.relax = 0; this.sat = false;
+    this.blend = 1; this.lean = 0; this.leans = false; this.more = 0; this.rest = 1 + 6 * some(this.seed, 8); this.settle = 0; this.calm = 0; this.k = 0; this.dt = 0; this.miss = 0; this.relax = 0; this.sat = false;
     this._stance(0); this._stance(1);
   }
 
@@ -98,7 +98,7 @@ export class Gait {
     this.n++;
     this.x = x; this.z = z; this.yaw = yaw;
     const root = Math.sqrt(s), v = this.v / root, f = Math.sin(yaw) * this.vx + Math.cos(yaw) * this.vz, was = this.going;
-    this.going = this.going ? v > 0.10 : v > 0.19;
+    this.going = this.leans && v < 0.9 ? false : this.going ? v > 0.10 : v > 0.19;
     const away = this.v > 0.05 && f < -0.35 * this.v ? 1 : 0;
     this.back += (away - this.back) * ease(9, dt);
     const l = this.v > 0.05 ? Math.abs(Math.cos(yaw) * this.vx - Math.sin(yaw) * this.vz) / this.v : 0; this.across += (smooth(0.45, 1, l) - this.across) * ease(9, dt);
@@ -141,13 +141,32 @@ export class Gait {
       const flat = Math.cos(e) > 0.45 && y < ANKLE + 0.13;
       this.HF[i] = flat ? 1 : 0; this.HY[i] = flat ? 0 : Math.max(0.03, y);
     }
+    this.leans = !this.loose && !this.free && !this.sits && this.HZ[0] < -0.12 && this.HZ[1] < -0.12 && this.HF[0] > 0 && this.HF[1] > 0;
+  }
+
+  /** Who leans over something with his feet behind him has both legs straight, whatever the ground does: a knee with something to spare would go into what he leans over. */
+  _behind(i, y, under) {
+    const z = this.HZ[i]; if (!this.close && !this.leans || !(z < -0.04) || !this.HF[i]) return z;
+    const h = this.hips - HIP_H - ANKLE - (under - y) / this.s, w = Math.abs(this.HX[i]) - HIP_X, r = (LONGEST - 0.002) * (LONGEST - 0.002) - h * h - w * w;
+    return clamp(r > 0 ? -Math.sqrt(r) : 0, z - 0.20, z + 0.10);
+  }
+  /** Over something with his feet behind him (`leans`, see home()): how much higher his hips have to be so that the straighter one of the legs he stands on is straight. */
+  _rise(hips, y) {
+    const s = this.s, c = Math.cos(this.yaw), n = Math.sin(this.yaw); let most = 0;
+    for (let i = 0; i < 2; i++) {
+      if (this.U[i] >= 0 || !this.FLAT[i]) continue;
+      const g = i ? -1 : 1, kx = (this.X[i] - this.x) / s, kz = (this.Z[i] - this.z) / s, lx = c * kx - n * kz - g * HIP_X, lz = n * kx + c * kz;
+      most = Math.max(most, (this.Y[i] - y) / s + ANKLE + Math.sqrt(Math.max(0.09, LONGEST * LONGEST - lx * lx - lz * lz)) + HIP_H - 0.001 - hips);
+    }
+    return Math.min(most, 0.04);
   }
 
   /** Put both feet where the pose has them, without a step: somebody has just come into view, sits or lies. */
   _plant(y, ground) {
     const s = Math.sin(this.yaw), c = Math.cos(this.yaw);
     for (let i = 0; i < 2; i++) {
-      const g = i ? -1 : 1, own = this.loose && !this.held, x = (this.HX[i] + (own ? g * this.OX[i] : 0)) * this.s, z = (this.HZ[i] + (own ? this.OZ[i] : 0)) * this.s;
+      const g = i ? -1 : 1, own = this.loose && !this.held, x = (this.HX[i] + (own ? g * this.OX[i] : 0)) * this.s; let z = (this.HZ[i] + (own ? this.OZ[i] : 0)) * this.s;
+      if (this.close || this.leans) z = this._behind(i, y, ground.under(this.x + c * x + s * z, this.z - s * x + c * z)) * this.s;
       this.X[i] = this.x + c * x + s * z; this.Z[i] = this.z - s * x + c * z; this.W[i] = this.yaw + g * (own ? this.OW[i] : 0.05); this.U[i] = -1; this.P[i] = 0; this.AGE[i] = 9; this.DUE[i] = 1; this.LONG[i] = 0; this.C[i] = 0;
       this.FLAT[i] = this.HF[i]; this.LOW[i] = this.HY[i]; this.LIE[i] = this.HF[i] ? 0 : 1; this.Y[i] = ground.under(this.X[i], this.Z[i]); this._slope(i, ground); this.TILT[i] = this.TT[i]; this.SIDE[i] = this.ST[i];
     }
@@ -190,6 +209,7 @@ export class Gait {
       wd = yaw + g * mix(0.16, this.toes * (1 - 0.6 * this.run), m) + (Math.abs(rel) < 1.9 ? clamp(rel, -0.5, 0.5) * 0.8 : 0);
     } else {
       ox = (this.HX[i] + (this.loose ? g * this.OX[i] : 0)) * s; oz = (this.HZ[i] + (this.loose ? this.OZ[i] : 0)) * s;
+      if (this.close || this.leans) oz = this._behind(i, y, ground.under(bx + c * ox + n * oz, bz - n * ox + c * oz)) * s;
       wd = yaw + g * (this.loose ? this.OW[i] : 0.05) + clamp(this.w * 0.22, -0.45, 0.45);
     }
     const j = 1 - i;
@@ -215,7 +235,7 @@ export class Gait {
     const peak = mix(mix(0.22 + 0.78 * Math.min(1, l), 0.25, b), 0.95 + 0.35 * smooth(2.4, 4.6, this.v), r), land = this._strike(i, l);
     const a = u < 0.26 ? mix(this.P0[i], Math.max(peak, this.P0[i]), smooth(0, 0.26, u)) : mix(Math.max(peak, this.P0[i]), land, smooth(0.26, mix(0.82, 0.90, r), u));
     const up = Math.sin(Math.PI * Math.pow(u, mix(0.8, 0.72, r)));
-    if (this.close && r < 0.5) { this.C[i] = 0.014 * up; return mix(this.P0[i], land * 0.3, smooth(0, 0.8, u)); } // a shuffle
+    if ((this.close || this.leans) && r < 0.5) { this.C[i] = 0.014 * up; return mix(this.P0[i], land * 0.3, smooth(0, 0.8, u)); } // a shuffle
     this.C[i] = up * mix((this.going ? 0.030 : 0.036) + 0.026 * Math.min(1, l) + 0.02 * this.heavy * Math.min(1, l) + (this.FLAT[i] ? 0 : 0.055), 0.07 + 0.10 * smooth(2.2, 4.6, this.v), r); // from the knees it has farther to go
     return a;
   }
@@ -231,7 +251,7 @@ export class Gait {
    * `brace`: hands are on something, so the hips stay exactly where the pose has them.
    */
   solve(y, hips, ground) {
-    const dt = this.dt, s = this.s, free = this.free || this.sits;
+    const dt = this.dt, s = this.s, free = this.free || this.sits; this.hips = hips;
     if (free || !this.on) {
       this._plant(y, ground); this.on = true; this.settle = 0;
       if (this.n <= 1 || !(this.high > 0)) { this.blend = free ? 0 : 1; this.base = y; this.high = this.up = this.soft = hips; this.softV = this.short = this.side = this.sideV = this.dx = this.roll = this.turn = 0; }
@@ -239,6 +259,7 @@ export class Gait {
     this.blend = !free && this.sat ? 1 : clamp(this.blend + (free ? this.held ? -10 : -4 : 4) * dt, 0, 1); // up from a seat: the feet stay where they stood before it
     this.sat = free && (this.held || this.sits && !this.free);
     if (free) { this._ease(dt, hips, y); return; }
+    if (this.leans) this.brace = true;
     this._feet(y, ground, dt);
     // --- the hips
     this.base = Math.abs(y - this.base) > 0.5 || free ? y : this.base + (y - this.base) * (this.brace ? 1 : ease(this.v > 0.1 ? 16 : 10, dt)); // uneven ground is taken up by the knees
@@ -257,7 +278,8 @@ export class Gait {
   /** The hips rise and fall over the legs that carry them, and never higher than those reach. */
   _height(hips, dt, W, run, y, p) {
     const s = this.s, h = Math.min(dt, 0.04);
-    if (this.brace && Math.abs(this.soft - hips) < 0.03) { this.high = this.up = this.soft = hips; this.base = y; this.softV = this.short = this.low = 0; return; }
+    const more = this.leans ? this._rise(hips, y) : 0; this.more += (more - this.more) * ease(more > this.more ? 40 : 12, dt);
+    if (this.brace && Math.abs(this.soft - hips) < 0.03) { this.soft = hips; this.high = this.up = hips + this.more; this.base = y; this.softV = this.short = this.low = 0; return; }
     const want = hips - 0.014 * Math.abs(this.side);
     if (!(this.soft > 0)) this.soft = want;
     this.softV = clamp(this.softV + (15 * 15 * (want - this.soft) - 30 * this.softV) * h, -0.95, 0.52); this.soft += this.softV * h; // nobody jumps up from his knees
@@ -344,14 +366,15 @@ export class Gait {
     const c = Math.cos(this.yaw), n = Math.sin(this.yaw), s = this.s;
     let worst = -1, most = 1;
     for (let i = 0; i < 2; i++) {
-      const g = i ? -1 : 1, ox = (this.HX[i] + (this.loose ? g * this.OX[i] : 0)) * s, oz = (this.HZ[i] + (this.loose ? this.OZ[i] : 0)) * s;
+      const g = i ? -1 : 1, ox = (this.HX[i] + (this.loose ? g * this.OX[i] : 0)) * s, oz = this.close || this.leans ? this._behind(i, y, this.Y[i]) * s : (this.HZ[i] + (this.loose ? this.OZ[i] : 0)) * s;
       const ex = this.x + c * ox + n * oz - this.X[i], ez = this.z - n * ox + c * oz - this.Z[i], e = Math.hypot(ex, ez) / s, a = Math.abs(wrap(this.yaw + g * (this.loose ? this.OW[i] : 0.05) - this.W[i]));
       const tight = this.settle > 0 || this.relax > 0 || !this.loose;
-      const off = this.HF[i] !== this.FLAT[i] ? 3 : !this.FLAT[i] ? e / 0.10 : Math.max(e / (tight ? 0.055 : 0.13), a / (tight ? 0.24 : 0.44)) * (this.relax > 0 && (this.lean > 0 ? 1 : 0) !== i ? 0.3 : 1);
+      const off = this.leans && this.FLAT[i] ? Math.max(e / 0.035, a / 0.30) : this.HF[i] !== this.FLAT[i] ? 3 : !this.FLAT[i] ? e / 0.10 : Math.max(e / (tight ? 0.055 : 0.13), a / (tight ? 0.24 : 0.44)) * (this.relax > 0 && (this.lean > 0 ? 1 : 0) !== i ? 0.3 : 1);
       if (off > most) { most = off; worst = i; }
     }
     if (worst < 0) { this.relax = 0; return; }
     const i = worst; this.relax = 0;
+    if (this.leans && this.FLAT[i]) { this._lift(i, 0.22); this._aim(i, y, ground); this.calm = 0; return; } // short quick steps: his knees must not get in front of him
     this._lift(i, this.FLAT[i] ? clamp(0.34 + 0.05 * this._rand() - 0.04 * Math.abs(this.w), 0.24, 0.40) : 0.58); this._aim(i, y, ground);
     this.calm = this.DUR[i] + (Math.abs(this.w) > 0.8 ? 0.02 : 0.06 + 0.10 * this._rand());
   }
@@ -404,6 +427,10 @@ export class Gait {
         // out of reach: the heel comes up before the foot leaves its place, or the toes where the foot is ahead
         if (sw * x + cw * z < 0) lift = Math.min(1.15, Math.max(lift, 0) + (D - LONGEST) * 7 + 0.004);
         else { if (lift <= -0.5) break; lift = Math.max(-0.5, Math.min(lift, 0) - (D - LONGEST) * 9 - 0.004); }
+      }
+      if (this.leans && this.U[i] >= 0 && D < LONGEST - 0.003) { // through the air the leg swings back, straight: a knee that is raised would go into what he leans over
+        const a = Math.sin(this.yaw), c = Math.cos(this.yaw), h = -(x * a + z * c), e = Math.min(0.16 * s, Math.sqrt(h * h + (LONGEST * LONGEST - D * D) * s * s) - h) * smooth(0, 0.18, this.U[i]) * (1 - smooth(0.80, 1, this.U[i]));
+        x -= a * e; z -= c * e; D = Math.sqrt(x * x + y * y + z * z) / s;
       }
       if (D > LONGEST) { if (this.U[i] < 0 && D > LONGEST + 0.012) this.miss++; D = LONGEST; }
       if (this.U[i] < 0 && lift !== this.P[i]) this.P[i] = lift;

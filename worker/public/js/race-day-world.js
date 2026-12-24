@@ -17,7 +17,7 @@ import { CAMP_FRAG, CAMP_MAPS, CAMP_NORMAL, CAMP_VERT, campColor, campVert, load
 import { refineVenues } from "./camp-refine.js";
 import { CELLS, SHEET } from "./camp-atlas.js";
 import { CAMP_LAMPS, LAMPS_GLSL, setCampLamps, stepCampLamps } from "./camp-lamps.js";
-import { startFirst } from "./loader.js";
+import { LOW_PICTURES, startFirst } from "./loader.js";
 import { PitStops } from "./pit-stops.js";
 import { warmTyre } from "./pit-garage.js";
 import { buildWheel } from "./car.js";
@@ -2123,7 +2123,7 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
     boxGroup.rotation.y = pitYaw;
 
     // Materials for Box #27 apron equipment (tucked well back against the garage wall behind rear axle so NOTHING blocks front staging!)
-    const blanketMat = new THREE.MeshStandardMaterial({ color: 0x1b1e24, roughness: 0.74, metalness: 0.10 });
+    const blanketMat = new THREE.MeshStandardMaterial({ color: 0x3a414c, roughness: 0.82, metalness: 0.04 });
     const crimsonAnodMat = new THREE.MeshStandardMaterial({ color: 0xd8221c, roughness: 0.30, metalness: 0.58 });
     const brassValMat = new THREE.MeshStandardMaterial({ color: 0xc8a23e, roughness: 0.34, metalness: 0.78 });
     const cylinderTankMat = new THREE.MeshStandardMaterial({ color: 0x363d46, roughness: 0.44, metalness: 0.52 });
@@ -2184,7 +2184,7 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
       for (let st = 0; st < 3; st++) {
         const ty = 0.255 + st * 0.305;
         const tyre = warmTyre(-garageSideX * Math.PI * 0.5 + (st - 1) * 0.35), off = (st - 1) * 0.012;
-        for (const part of tyre.body) twDarkGeos.push(part.translate(tx + off, ty, tz));
+        tyre.body.forEach((part, n) => (n > 1 ? twMetalGeos : twDarkGeos).push(part.translate(tx + off, ty, tz))); for (const part of tyre.seams) twMetalGeos.push(part.translate(tx + off, ty, tz));
         twRedGeos.push(tyre.band.translate(tx + off, ty, tz));
         const faceX = tx - garageSideX * 0.352;
         twMetalGeos.push(makeBoxPart(0.044, 0.115, 0.135, faceX, ty, tz));
@@ -6899,9 +6899,10 @@ function buildVenues(layout, windUniform, U0, track) {
     }
     for (const V of venues.values()) if (V.tex) V.flush();
     CAMP_MAPS.uCampTime.value = t % 3600; stepCampLamps(_eye, t);
-    if (finer) finer.step(); else if (!asked && globalThis.WebGL2RenderingContext) refine().catch(() => {}); // first picture is out: now is the time
+    if (finer) finer.step(); else if (!asked && !LOW_PICTURES && globalThis.WebGL2RenderingContext) refine().catch(() => {}); // first picture is out: now is the time
   };
-  // The detailed models are looked for once everything needed to start is there; without them the plain ones stay
+  // The detailed models are looked for once everything needed to start is there; without them the plain ones stay,
+  // as they do on the low step of the picture: 40 MB on the graphics card
   let finer = null, asked = null;
   CAMP_MAPS.uCampDust.value.setHex(CAMP_DUST[layout.biome] ?? CAMP_DUST.other);
   const refine = () => (asked ??= startFirst().then(loadCampMaps).then(() => (finer = refineVenues(venues, _eye, FLEET_TAGS))));

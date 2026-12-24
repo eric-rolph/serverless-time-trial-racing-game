@@ -8,6 +8,7 @@ import { Career, ACHIEVEMENTS, packOutline } from "./career.js";
 import { firstSteps, device, keyLine, coarse } from "./first-steps.js";
 import { challenge } from "./challenge.js";
 import { driverPage } from "./driver-page.js";
+import { briefing } from "./briefing.js";
 
 const $ = id => document.getElementById(id);
 const svgNS = "http://www.w3.org/2000/svg";
@@ -544,7 +545,7 @@ export function turnSelector(track, guide, records, context, watch, drive) {
     $("turnDots").append(dot);
     const btn = document.createElement("button");
     btn.textContent = i+1;
-    btn.setAttribute("aria-label","Turn " + (i+1) + (turn.direction > 0 ? " right" : " left"));
+    btn.setAttribute("aria-label","Turn " + (i+1) + (turn.name ? " " + turn.name + "," : "") + (turn.direction > 0 ? " right" : " left"));
     btn.onclick = () => select(i);
     buttons.push(btn);
     $("turnPicker").append(btn);
@@ -561,7 +562,7 @@ export function turnSelector(track, guide, records, context, watch, drive) {
     $("turnLength").textContent = "Run " + distanceLabel(stationMetres(guide, e.target) - start, unit);
     $("turnUnit").textContent = unit;
     $("turnLength").dataset.unit = unit;
-    $("turnSector").textContent = "Sector " + (1 + track.checkpoints.filter(cp => cp <= turn.peakIdx).length);
+    $("turnSector").textContent = (turn.name ? turn.name + " · " : "") + "Sector " + (1 + track.checkpoints.filter(cp => cp <= turn.peakIdx).length);
     $("turnFocus").setAttribute("d", path(points.slice(turn.start, turn.end+1)));
     $("turnProgress").textContent = records.best.filter(Boolean).length + " of " + count + " turns done";
     $("guideClock").textContent = clock(e.finish-e.start);
@@ -653,10 +654,12 @@ export function debrief(lapMs, record, sectors, prior, rivalSectorTicks = null, 
   const medal = medalOf(lapMs, medalTimes(house, entries?.length ? entries[0].ms : null)) ?? MEDAL_WORD[m.medal] ?? null;
   if (m.counts !== false && place.id) {
     const before = career.circuits().find((c) => c.id === place.id)?.medal ?? null;
+    const licence = career.licence().level;
     news.push(...achieved(career.lap({ circuit: circuitEntry(house?.author ?? null), ms: lapMs, medal, wet: Boolean(m.wet) })));
     if (medal && medal !== before && (!before || ["bronze", "silver", "gold"].indexOf(medal) > ["bronze", "silver", "gold"].indexOf(before))) {
       news.unshift(`New medal on this circuit: ${medal}.`);
     }
+    if (career.licence().level > Math.max(1, licence)) news.unshift(`New licence: ${career.licence().name}. It is on your driver page.`);
     news.unshift(...firstSteps.lapDone({ medal, laps: career.totals().laps }));
   }
   $("result").replaceChildren();
@@ -682,24 +685,29 @@ export function debrief(lapMs, record, sectors, prior, rivalSectorTicks = null, 
   if (top > 0) fact("Top speed", `${top} ${unit}`);
   if (facts.childElementCount) $("result").append(facts);
 
+  const strip = document.createElement("div"), against = prior?.some((t) => t > 0) ? "your best" : (rivalSectorTicks ?? m.ghostSectors)?.some?.((t) => t > 0) ? (m.rivalLabel ? `${/house lap$/.test(m.rivalLabel) ? "the " : ""}${m.rivalLabel}` : "the ghost") : "";
+  strip.className = "sectorStrip";
+  strip.style?.setProperty("--n", String(sectors.length));
+  $("result").append(strip);
   sectors.forEach((ticks, i) => {
     const row = document.createElement("div");
     row.className = "split";
-    const name = document.createElement("span"), value = document.createElement("span");
+    const name = document.createElement("span"), value = document.createElement("strong");
     const diff = document.createElement("b");
     name.textContent = "Sector " + (i + 1);
-    value.textContent = clock(ticks);
-    const priorTicks = prior?.[i] ?? 0;
-    const gap = (ticks - priorTicks) / 400;
-    diff.textContent = priorTicks ? (gap > 0 ? "+" : gap < 0 ? "\u2212" : "") + Math.abs(gap).toFixed(3) : "";
-    const rivalTicks = Array.isArray(rivalSectorTicks) ? rivalSectorTicks[i] : 0;
+    value.textContent = clock(ticks).replace(/^0:/, "");
+    const priorTicks = prior?.[i] ?? 0, rivalTicks = Array.isArray(rivalSectorTicks) ? rivalSectorTicks[i] : 0;
+    const than = priorTicks || rivalTicks || m.ghostSectors?.[i] || 0, gap = (ticks - than) / 400;
+    diff.textContent = than ? (gap > 0 ? "+" : gap < 0 ? "\u2212" : "\u00b1") + Math.abs(gap).toFixed(3) : "";
+    if (than) diff.title = `Against ${against}`;
     const best = Boolean(m.sectorStates?.[i] === 3 || m.sessionBestSectors?.[i]
       || (rivalTicks > 0 && ticks > 0 && ticks <= rivalTicks && (!priorTicks || ticks <= priorTicks)));
-    diff.classList.toggle("faster", !priorTicks || gap <= 0);
-    row.classList.toggle("best", best);
+    diff.classList.toggle("faster", gap <= 0);
+    row.classList.add(best ? "best" : !than ? "first" : gap <= 0 ? "faster" : "slower");
     row.append(name, value, diff);
-    $("result").append(row);
+    strip.append(row);
   });
+  if (against) strip.dataset.than = `Difference to ${against}`;
   const share = $("shareLap");
   share.hidden = false;
   share.onclick = () => challenge.share({ ms: lapMs, name: ($("name").value || "").trim(), medal, circuit: place, key: screens.data.ownKey });
@@ -723,6 +731,7 @@ export const screens = {
     resultView.sources(() => ({ ...this.data, raceNext: app.race ? (goal) => this.chase(goal) : null }));
     firstSteps.start({ state: game.state, best: () => this.data.bestMs, bronze: () => medalTimes(this.data.house, this.data.entries[0]?.ms)?.bronze ?? null });
     if (game.guide || game.turns) this.practicePage();
+    if (place.id) briefing.start(game, place, untilText);
     $("ghostChoice").addEventListener("ghostchoice", () => { picked = false; this.armGhost(); });
     $("boardMe").onclick = () => $("entries").querySelector(".you,.mine")?.scrollIntoView({ block: "center", behavior: "smooth" });
     $("boardTop").onclick = () => $("entries").scrollTo({ top: 0, behavior: "smooth" });
@@ -746,18 +755,19 @@ export const screens = {
   /** New standings, house laps or best lap. */
   board(news) {
     Object.assign(this.data, news);
-    const { entries, house, ownKey, bestMs } = this.data;
+    const { entries, house, ownKey, bestMs } = this.data, offline = Boolean(this.data.offline); // until a board arrives, whatever else is new
     drawBoard($("entries"), { ...this.data, armedKey: app?.armed?.() ?? null });
     const rows = $("entries").querySelectorAll("li").length, mine = $("entries").querySelector(".you,.mine");
-    $("boardHead").hidden = !rows || Boolean(news.offline);
+    $("boardHead").hidden = !rows || offline;
     $("boardMe").hidden = !mine || rows < 9;
     $("boardTop").hidden = $("entries").scrollTop < 40;
-    $("boardRetry").hidden = !news.offline;
+    $("boardRetry").hidden = !offline;
     $("ghostHelp").hidden = !entries.length;
     $("ghostHelp").textContent = "Choose Race to drive against a lap.";
     const goal = nextGoal(entries, house, bestMs, { ownKey });
     if ($("nextLine").textContent !== goalLine(goal)) $("nextLine").textContent = goalLine(goal);
     resultView.refresh();
+    briefing.update({ ...this.data, offline });
     this.armGhost();
     if (!career.data.g && place.id && (entries.length || house)) {
       career.adopt(circuitEntry(house?.author ?? null), bestMs, medalOf(bestMs, medalTimes(house, entries[0]?.ms)));

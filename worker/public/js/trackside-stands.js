@@ -513,8 +513,12 @@ function frame(vb, fr, s, design) {
   if (temp) {
     // Printed tarpaulin tied to the tubes, with the slack it always has
     for (let i = 0; i < n; i++) {
-      const xa = (i / n - 0.5) * L, xb = ((i + 1) / n - 0.5) * L, xm = (xa + xb) / 2, y0 = Math.max(0.9, topY - 2.6), c = i % 7 === 3 ? trim : 0xd9d9d3;
-      for (const [p, q, a, b] of [[xa, xm, 0, 0.10], [xm, xb, 0.10, 0]]) vb.quad("steel", fr, [p, y0, backZ + 0.05 + a], [q, y0, backZ + 0.05 + b], [q, sheetTop, backZ + 0.05 + b], [p, sheetTop, backZ + 0.05 + a], c, { both: true, shade: 0.92, ...PAINT });
+      // One cloth to a field, laced to its uprights with a gap to the next: weighted hem in the stand's colour, a stripe on top, some older than others, now and then a corner that has come loose
+      const xa = (i / n - 0.5) * L + 0.05, xb = ((i + 1) / n - 0.5) * L - 0.05, xm = (xa + xb) / 2, own = hashOf(i, L + depth), y0 = Math.max(0.9, topY - 2.6), c = i % 7 === 3 ? trim : own < 0.25 ? 0xc6c7bf : own > 0.8 ? 0xe6e4da : 0xd9d9d3, z = backZ + 0.05;
+      const loose = own > 0.90 ? 0.85 : 0, slack = 0.05 + 0.10 * own, low = (x) => y0 + (x === xb ? loose : 0), hem = 0.24, band = c === trim ? 0xd9d9d3 : trim === 0xc9ccca ? 0x4b5155 : trim, o = { both: true, shade: 0.84 + 0.12 * own, ...PAINT };
+      for (const [p, q, a, b] of [[xa, xm, 0, slack], [xm, xb, slack, loose * 0.4]]) vb.quad("steel", fr, [p, low(p) + hem, z + a], [q, low(q) + hem, z + b], [q, sheetTop - 0.42, z + (q === xm ? slack * 0.6 : 0)], [p, sheetTop - 0.42, z + (p === xm ? slack * 0.6 : 0)], c, o);
+      vb.quad("steel", fr, [xa, y0, z + 0.02], [xb, y0 + loose, z + 0.02 + loose * 0.4], [xb, y0 + loose + hem, z + loose * 0.4], [xa, y0 + hem, z], band, o);
+      vb.quad("steel", fr, [xa, sheetTop - 0.42, z], [xb, sheetTop - 0.42, z], [xb, sheetTop, z], [xa, sheetTop, z], band, o);
     }
   } else vb.box("steel", fr, 0, topY + 0.55, depth + 0.56, L, 1.2, 0.06, wood ? 0x8d7759 : trim, { faces: "zZxXy", ribs: !wood, ao: [0.82, 0.96], ...PAINT });
   vb.bar("steel", fr, -L * 0.5, sheetTop + 0.03, depth + 0.56, L * 0.5, sheetTop + 0.03, depth + 0.56, 0.035, hex, { sides: 4, ...tone });

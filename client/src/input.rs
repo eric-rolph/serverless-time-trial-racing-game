@@ -601,7 +601,7 @@ impl KbState {
             brake_step = if err >= 0.0 {
                 (brake_rise * STEP).min((3.4 + err * 105.0) * STEP - 1.25 * d_front.max(0.0))
             } else {
-                (-14.5 * STEP).max(err * 65.0 * STEP - 1.25 * d_front)
+                (-20.0 * STEP).max(err * 95.0 * STEP - 1.6 * d_front)
             };
         }
         self.previous_rear = rear;

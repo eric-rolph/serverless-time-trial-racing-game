@@ -18,7 +18,7 @@ differs, it is history: the rules hold, the numbers belong to the 1,350 kg car.
 | Engine | 738 Nm at 4,200 rpm, 445 kW near 6,600 rpm, limiter 7,500 rpm |
 | Torque map | at most 300 / 355 / 480 / 610 / 715 / 800 Nm at the crank in reverse and 1st to 5th gear. In the rain 35% less in 1st, falling to nothing less in 6th |
 | Best automatic changes | up at 6,950 rpm, down at 4,300 rpm |
-| Brakes | 1,450 Nm front, 880 Nm rear per wheel. Above 80% pressure the rear gets a fifth of the rest |
+| Brakes | 2,250 Nm front, 1,630 Nm rear per wheel. By wire the rear is held to 540 Nm + 0.27 Nm per m²/s², 30% less on a soaked road |
 | Anti-roll bars | 23 kN/m front, 11 kN/m rear |
 | Battery | 2 MJ, 120 kW from 100 km/h, falling to 45% of that at 270 km/h. At most 260 Nm at the crank |
 
@@ -40,7 +40,8 @@ the same, so charging never changes the balance.
   (rising edge = one shift request; previous-flags state lives in Vehicle).
   Replays are bit-honest by construction.
 - **Shift dynamics**: upshift = ignition cut, torque 0 for a fixed 28 ticks
-  (70 ms), then engaged in the next gear. Downshift = 48-tick (120 ms)
+  (70 ms), then engaged in the next gear. During the cut the engine comes down to
+  18 rad/s above the speed of that gear, so it does not kick the rear tires. Downshift = 48-tick (120 ms)
   engagement delay; on engage, engine speed snaps to the wheel-matched value
   (auto-blip illusion) with a brief deterministic driveline shock torque.
   **Downshift protection**: refuse any downshift that would put the engine

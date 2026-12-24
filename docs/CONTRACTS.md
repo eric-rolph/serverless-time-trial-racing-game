@@ -327,7 +327,7 @@ leaderboard entry for audit.
 
 ## 7. Leaderboard (Cloudflare KV, binding `LEADERBOARD`)
 
-- The event key is `{track_hash_hex}-{sim_hash_hex}-w{WORLD_LAYOUT_VERSION}` on the current referee. `WORLD_LAYOUT_VERSION` (`worker/public/js/world-colliders.js`) goes up whenever anything solid beside the road moves, so that laps driven in different worlds never share a board. It is 2 since the car became lighter and got its battery and its wing; a lap from before gets the detail `session_event_mismatch` and is asked to reload. The `x-event-hash` header identifies the active key for queued replay validation. Older track-only records stay separate.
+- The event key is `{track_hash_hex}-{sim_hash_hex}-w{WORLD_LAYOUT_VERSION}` on the current referee. `WORLD_LAYOUT_VERSION` (`worker/public/js/world-colliders.js`) goes up whenever anything solid beside the road moves, so that laps driven in different worlds never share a board. It is 3 since the barriers were closed around everything hard: masts, light panels and screens stand behind rails, and tyres lie before rail ends and walls that are met head-on; a lap from before gets the detail `session_event_mismatch` and is asked to reload. The `x-event-hash` header identifies the active key for queued replay validation. Older track-only records stay separate.
 - Entry: `lb:{event}:{lap_ticks zero-padded to 8}:{pubkey_hex[:16]}`
   → JSON `{ pubkey, name, ticks, ms, submittedAt, flags, fp, trust }`, mirrored
   identically in KV entry `metadata` so `GET /api/leaderboard` reads top 100
@@ -423,7 +423,8 @@ json   u8[length]  UTF-8, finite numbers with at most 4 decimals
   "terrain":{"verts":N, "cell":12.5, "r0":m, "r1":m},
   "corners":[{"i0","apex","i1","dir":±1 (side the corner turns toward),
               "type":"hairpin|single|tightening|opening|double|chicane|ess|bend",
-              "deg","r","vIn","vApex"}],
+              "deg","r","vIn","vApex",
+              "name":str (only the 3 to 7 corners worth one, at most 32 characters)}],
   "zones":[{"i0","i1"}],                         overtaking spots, best first
   "banks":[{"i","side","len","toe","depth","rise"}],
   "pads":[{"i","side","len","front","depth","y"}] }

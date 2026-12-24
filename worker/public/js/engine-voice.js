@@ -17,11 +17,14 @@ const PITCH_MIN = 0.15, PITCH_MAX = 3.5;
 // Where in the cycle of two turns each cylinder fires. Two cylinders share a crank pin: 90, 150, 90, 150 ... degrees
 const FIRE = Float64Array.from([0, 90, 240, 330, 480, 570], (d) => d / 720);
 const STRONG = [1.45, 0.62, 0.84, 0.70, 1.26, 1.13]; // no two cylinders breathe alike
-const HEADER_M = [0.30, 0.34, 0.31, 0.36, 0.29, 0.335];
-const COLLECTOR_M = [0.52, 0.61], TAILPIPE_M = 0.74;
+const HEADER_M = [0.385, 0.435, 0.395, 0.46, 0.37, 0.43];
+const COLLECTOR_M = [0.45, 0.53], TAILPIPE_M = 0.76;
 const BODY_MS = [2.76, 4.02, 6.44, 10.32]; // the net of delays
-// What the tailpipe gives: chest and throat, the edge of the pulses, their scream, and the roar of the gas
-const LOW = 4.2, MID = 0.3, PUSH = 1.3, SCREAM = 9, HARD = 0.1, RUSH = 0.5, JET = 2, MOUTH = 2700, LOUD = 0.27;
+// What the tailpipe gives: chest and throat, the edge of the pulses, their scream, and the roar of the gas.
+// A pipe radiates how its flow changes, not the flow, so the edge leads. The lengths and these shares were searched for
+// together so that no single note carries the sound: with the pipes all in tune with the firing beat (3rd order) that one
+// line held two thirds of the power, and the engine was a siren.
+const LOW = 1, MID = 1, PUSH = 5, SCREAM = 2, HARD = 0.08, RUSH = 0.52, JET = 2.35, MOUTH = 1820, LOUD = 0.66;
 const LUCK = 0.33; // how much one combustion differs from the next in strength
 const LATE = 0.9; // and in degrees of the crank
 
@@ -92,7 +95,7 @@ export class EngineVoice {
     this.turboHz = spool * d;
     // Pulses get shorter as the engine turns faster: they last a certain part of a turn
     for (let k = 0; k < 6; k++) {
-      this.kd[k] = Math.exp(-(720 * cyc) / (36 + 10 * (1 - open) + 3 * STRONG[(k + 2) % 6]) / r);
+      this.kd[k] = Math.exp(-(720 * cyc) / (14 + 12 * (1 - open) + 3 * STRONG[(k + 2) % 6]) / r);
       this.ka[k] = Math.exp(-1 / ((0.00013 - 0.00007 * open) * r));
     }
   }
@@ -132,6 +135,7 @@ export class EngineVoice {
       if (rpm > 7420 && load > 0.25) { this.cutIn -= 1 / r; if (this.cutIn <= 0) { this.cutOn = !this.cutOn; this.cutIn = this.cutOn ? 0.030 + 0.012 * (0.5 + 0.5 * this.noise()) : 0.024 + 0.008 * (0.5 + 0.5 * this.noise()); } } else { this.cutOn = false; this.cutIn = 0; }
       if (upshift - this.lastUp > 0.2) this.shiftCut = 0.034 - 0.012 * clamp((gear - 1) / 5, 0, 1);
       this.lastUp = upshift; if (this.shiftCut > 0) this.shiftCut -= 1 / r;
+      if (upshift > 0.9 && this.shiftCut <= 0) this.shiftCut = 1 / r; // no spark before the next gear is in
       let pitCut = false;
       if (pit > 0.25 && (load > 0.02 || pit > 0.7)) { this.pitPh += 16 / r; if (this.pitPh >= 1) this.pitPh -= 1; pitCut = this.pitPh < 0.55 * pit; }
       const dead = this.cutOn || this.shiftCut > 0 || pitCut;
@@ -163,16 +167,16 @@ export class EngineVoice {
         this.prev[k] = p;
         this.hit[k] *= this.kd[k]; this.hitFast[k] *= this.ka[k];
         const flow = this.hit[k] - this.hitFast[k]; gas += flow;
-        const wave = this.headers[k].step(flow, h.header[k], -0.36, 0.62);
+        const wave = this.headers[k].step(flow, h.header[k], -0.46, 0.62);
         if (k & 1) sum1 += wave; else sum0 += wave;
         const q = p - 0.52; if (q > 0 && q < 0.3) suck += sin(q * 10.472) * (0.85 + 0.15 * STRONG[k]);
       }
-      const a = this.collectors[0].step(sum0, h.collector[0], 0.22, 0.5), b = this.collectors[1].step(sum1, h.collector[1], 0.22, 0.5);
+      const a = this.collectors[0].step(sum0, h.collector[0], 0.19, 0.5), b = this.collectors[1].step(sum1, h.collector[1], 0.19, 0.5);
       // Gas at the speed of sound steepens every pulse before it reaches the open air
-      const joined = (a + 0.93 * b) * (0.9 + 0.7 * open), steep = tanh(joined * (0.75 + 0.55 * open) + 0.16 * joined * joined);
+      const joined = (a + b) * (0.9 + 0.7 * open), steep = tanh(joined * 1.14 * (0.75 + 0.55 * open) + 0.16 * joined * joined);
       const wA = this.noise(), wB = this.noise(), flowing = Math.min(2.2, gas) * (0.3 + 0.7 * open);
       // The jet roars inside the pipe too, so its noise carries the notes of the pipe
-      const pipeEnd = this.tail.step(steep + JET * (this.even ? 0.9 : 1) * this.jet.step(wA) * flowing, h.tail, -0.30, 0.4);
+      const pipeEnd = this.tail.step(steep + JET * (this.even ? 0.9 : 1) * this.jet.step(wA) * flowing, h.tail, -0.22, 0.4);
       this.roar *= 1 - 1.15 * cyc / r * 6 * 0.5;
       this.pop *= 1 - 1 / (0.016 * r); if (this.pop < 1e-4) this.pop = 0;
       const push = pipeEnd - this.pre; this.pre = pipeEnd; // what leaves the pipe is the change of the flow

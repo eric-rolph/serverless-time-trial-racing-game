@@ -710,7 +710,7 @@ static void test_brake_hold_and_smooth_clutch( void )
 	for ( int t = 0; t < 400; ++t )
 	{
 		float w_prev = v.wheels[2].omega;
-		vehicle_update( world, &v, NULL, 0.0f, 0.0f, 0.20f, 0u );
+		vehicle_update( world, &v, NULL, 0.0f, 0.0f, 0.11f, 0u ); // about 180 Nm per rear wheel
 		b3World_Step( world, SIM_DT, 4 );
 		float dw = v.wheels[2].omega - w_prev;
 		if ( t > 5 )

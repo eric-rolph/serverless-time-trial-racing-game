@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import { medalFor } from "../worker/public/js/house-laps.js";
 import { packLog } from "../worker/public/js/lap-store.js";
 import { circuitGuide, fnv1a64, inferCircuitBiome, parseTrack } from "../worker/public/js/track.js";
+import { WORLD_LAYOUT_VERSION } from "../worker/public/js/world-colliders.js";
 
 export const KEEP_DRIVABLE = 40;
 const REPLAYS = 3, OUTLINE_POINTS = 72, TRIES = 3, TIMEOUT_MS = 20_000;
@@ -84,7 +85,7 @@ export async function archiveCircuit({ site, out, next = null, now = Date.now(),
       replays.push({ rank: i + 1, ms: e.ms, file });
     } catch (error) { say(`Replay ${i + 1} is left out: ${error.message}`); }
   }
-  writeFileSync(join(part, "meta.json"), JSON.stringify({ v: 1, id, sim, times, standings, replays }) + "\n");
+  writeFileSync(join(part, "meta.json"), JSON.stringify({ v: 1, id, sim, layout: house?.layout ?? WORLD_LAYOUT_VERSION, times, standings, replays }) + "\n");
 
   const startsAt = rotates ? (seed - SEED_OFFSET) * PERIOD_MS : null;
   const line = {

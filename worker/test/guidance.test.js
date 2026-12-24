@@ -116,6 +116,20 @@ describe("one sentence of advice", () => {
     expect(a.worst[0]).toMatchObject({ index: 1 });
     expect(adviceFor({ lap: drive({ apex: at(0, 15, 20) }), reference, guide, unit: "mph" }).text).toContain("11 mph slower");
   });
+  it("keeps the other expensive turns ready, dearest first", () => {
+    const a = adviceFor({ lap: drive({ brakeAt: at(1, 95, 60), apex: at(0, 14, 20), gasLate: at(3, 16, 0) }), reference, guide });
+    expect(a.worst).toHaveLength(3);
+    expect(a.worst[0]).toMatchObject({ turn: a.turn, rule: a.rule, text: a.text });
+    expect(new Set(a.worst.map((w) => w.turn))).toEqual(new Set([1, 2, 4]));
+    for (let i = 1; i < 3; i++) expect(a.worst[i].lossSec).toBeLessThanOrEqual(a.worst[i - 1].lossSec);
+    for (const w of a.worst) { expect(w.text).toMatch(/^T\d+ cost you \d/); expect(w.tip.length).toBeGreaterThan(10); }
+  });
+  it("sees a car that rolls into the turn on neither pedal", () => {
+    const lap = drive({ apex: at(1, 19, 20) }), w = turnWindows(guide, BINS)[1];
+    for (let b = w.apex - bin(70); b < w.apex; b++) { lap.brake[b] = 0; lap.throttle[b] = 0; }
+    const held = drive(); for (let b = w.apex - bin(70); b < w.apex; b++) held.brake[b] = Math.max(held.brake[b], 0.3);
+    expect(adviceFor({ lap, reference: held, guide })).toMatchObject({ turn: 2, rule: "coasted" });
+  });
   it("notices a turn that is different every lap", () => {
     const lap = drive({ apex: at(2, 18.6, 20) });
     const history = [0, 0.4, 0.1].map((d) => turnTimes(lap, guide).map((t, i) => (i === 2 ? t + d : t)));

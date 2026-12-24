@@ -5,7 +5,7 @@
 // warm new tyres. Read them through the functions at the end (no allocation).
 
 /** SHA-256 of the kernel these numbers were measured in. */
-export const KERNEL = "200b88600d440d6c1e374da6ac2e7981ecb78bde045e5108dc40a7dbb9ef1643";
+export const KERNEL = "5ca1c973a684cc220148547424fbde4975e026cbadd130e9b625cad09f5b2a6b";
 export const SPEED_STEP = 5;
 
 export const CAR = Object.freeze({
@@ -20,11 +20,11 @@ export const CAR = Object.freeze({
   shiftDownRpm: 4300,
   topSpeed: 80.4,
   steeringLockDeg: 30,
-  zeroTo100: 3.02,
-  zeroTo200: 6.46,
+  zeroTo100: 3.04,
+  zeroTo200: 6.58,
   /** Shortest stops in metres from 100 and 200 km/h. */
-  stop100: 27,
-  stop200: 85.7,
+  stop100: 26.9,
+  stop200: 75.9,
 });
 
 /** Hybrid battery and movable wing (physics/src/vehicle.c). The motor gives full
@@ -33,25 +33,31 @@ export const HYBRID = Object.freeze({ capacityJ: 2e6, powerW: 120e3, minSpeed: 1
 export const DRS = Object.freeze({ drag: 0.85, rearDownforce: 0.75, minThrottle: 0.2 });
 
 /** Full throttle with automatic gears; with the battery; with the wing open. */
-export const ACCEL = [10.28, 10.28, 10.75, 10.52, 9.27, 8.28, 10.49, 9.03, 9.7, 7.71, 7.39, 5.26, 4.7, 3.05, 2.11, 1.12, 0.08, 0];
-export const ACCEL_BOOST = [10.28, 10.28, 10.75, 10.52, 9.27, 8.28, 12.95, 11.89, 10.65, 11.87, 10.03, 7.09, 6.49, 4.28, 3.23, 2, 0.72, 0.72];
-export const ACCEL_DRS = [10.26, 10.26, 10.62, 10.71, 9.31, 8.35, 10.63, 9.2, 9.9, 7.88, 7.7, 5.61, 5.15, 3.52, 2.7, 1.81, 0.71, 0.71];
+export const ACCEL = [10.28, 10.28, 10.75, 10.52, 9.27, 8.02, 9.94, 8.47, 9.77, 7.46, 7.38, 5.15, 4.71, 2.98, 2.11, 1.12, 0.08, 0];
+export const ACCEL_BOOST = [10.28, 10.28, 10.75, 10.52, 9.27, 8.02, 12.11, 11.2, 13.19, 9.63, 10.01, 6.9, 6.5, 4.19, 3.23, 2, 0.72, 0.72];
+export const ACCEL_DRS = [10.26, 10.26, 10.62, 10.71, 9.31, 8.1, 10.04, 8.61, 9.92, 7.64, 7.68, 5.44, 5.14, 3.44, 2.7, 1.81, 0.71, 0.71];
 /** Slowing down with no pedal pressed. */
 export const COAST = [1.2, 1.2, 1.2, 1.63, 2, 2.02, 2.01, 2.21, 2.54, 2.9, 3.3, 3.81, 4.42, 5.07, 5.73, 6.44, 6.44, 6.44];
 /** Straight-line braking with a careful foot, wheels just short of locking. */
 export const BRAKING = {
-  dry: [14.38, 14.38, 14.65, 15.11, 16.44, 17.4, 18.31, 19.08, 19.57, 20.25, 20.62, 21.32, 21.92, 22.54, 23.05, 23.05, 23.05, 23.05],
-  wet: [8.76, 8.76, 7.53, 7.62, 8.14, 8.74, 9.76, 9.89, 10.65, 11.81, 12.11, 13.25, 15.69, 16.86, 17.18, 17.18, 17.18, 17.18],
+  dry: [14.26, 14.26, 14.27, 14.62, 15.43, 16.94, 18.95, 20.88, 23.23, 26.04, 29.26, 31.89, 34.22, 35.73, 35.82, 35.82, 35.82, 35.82],
+  wet: [9.56, 9.56, 9.96, 10.56, 11.08, 11.93, 12.61, 13.89, 14.36, 15.69, 16.84, 17.48, 19.67, 20.81, 20.09, 20.09, 20.09, 20.09],
+};
+/** The brake pedal (0..1) of those stops: with more the front wheels lock. It falls
+ *  with the speed, because the downforce goes. */
+export const BRAKE_PEDAL = {
+  dry: [0.59, 0.59, 0.59, 0.58, 0.57, 0.6, 0.66, 0.7, 0.75, 0.83, 0.92, 0.98, 1, 1, 1, 1, 1, 1],
+  wet: [0.37, 0.37, 0.37, 0.38, 0.38, 0.39, 0.39, 0.43, 0.41, 0.43, 0.45, 0.44, 0.51, 0.51, 0.46, 0.46, 0.46, 0.46],
 };
 /** Highest cornering acceleration at a held speed. */
 export const LATERAL = {
-  dry: [12.19, 12.19, 12.19, 13.48, 14.59, 15.5, 16.5, 17.89, 19.55, 21.46, 23.54, 25.84, 28.57, 32, 34.94, 36.78, 36.78, 36.78],
-  wet: [10.83, 10.83, 10.84, 11.94, 12.75, 13.25, 14.12, 14.91, 15.75, 16.66, 17.96, 19.27, 21.34, 23.77, 25.76, 27.03, 27.03, 27.03],
+  dry: [12.18, 12.18, 12.18, 13.48, 14.6, 15.5, 16.43, 17.88, 19.45, 21.46, 23.52, 25.88, 28.58, 32.06, 34.91, 36.79, 36.79, 36.79],
+  wet: [10.83, 10.83, 10.84, 11.94, 12.76, 13.24, 13.95, 14.89, 15.66, 16.75, 18.03, 19.29, 21.39, 23.75, 25.74, 27.02, 27.02, 27.02],
 };
 /** Share of the steering lock at which the front tyres grip most. */
 export const STEERING = {
-  dry: [1, 1, 0.684, 0.422, 0.309, 0.245, 0.188, 0.16, 0.16, 0.16, 0.16, 0.16, 0.16, 0.132, 0.101, 0.098, 0.098, 0.098],
-  wet: [1, 1, 0.662, 0.416, 0.278, 0.196, 0.17, 0.154, 0.154, 0.138, 0.129, 0.12, 0.104, 0.104, 0.08, 0.066, 0.066, 0.066],
+  dry: [1, 1, 0.684, 0.422, 0.309, 0.245, 0.211, 0.165, 0.165, 0.165, 0.165, 0.165, 0.153, 0.132, 0.1, 0.096, 0.096, 0.096],
+  wet: [1, 1, 0.663, 0.416, 0.279, 0.195, 0.177, 0.16, 0.16, 0.145, 0.134, 0.123, 0.107, 0.107, 0.08, 0.066, 0.066, 0.066],
 };
 
 /** Index = value of Sim.setCompound(). `grip` new, relative to medium; `life`
@@ -73,6 +79,8 @@ export const boostAccelAt = speed => at(ACCEL_BOOST, speed);
 export const drsAccelAt = speed => at(ACCEL_DRS, speed);
 export const coastAt = speed => at(COAST, speed);
 export const brakingAt = (speed, wet = false) => at(wet ? BRAKING.wet : BRAKING.dry, speed);
+/** 0..1: the pedal at which the tyres stop best. */
+export const brakePedalAt = (speed, wet = false) => at(wet ? BRAKE_PEDAL.wet : BRAKE_PEDAL.dry, speed);
 export const lateralAt = (speed, wet = false) => at(wet ? LATERAL.wet : LATERAL.dry, speed);
 /** 0..1 of the lock: more only scrubs the front tyres. */
 export const steeringAt = (speed, wet = false) => at(wet ? STEERING.wet : STEERING.dry, speed);

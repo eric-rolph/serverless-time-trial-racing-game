@@ -495,8 +495,12 @@ void main() {
     reflCol = mix(crispCol, roughGlow + crispCol * 0.35, 0.14 + 0.18 * hitFrac);
     conf = bodyMask * 0.25;
   } else if (uWetness > 0.12) {
-    // Wet tarmac & hill crests where planar reflections fade: crisp close, softly prefiltered far
-    reflCol = mix(crispCol, roughGlow * 0.85 + crispCol * 0.40, clamp(hitFrac * 0.65, 0.0, 0.65));
+    // Falling rain never lets the water rest: what it shows is softer than the thing itself and drawn out upright
+    vec2 soft = texel * (1.6 + 9.0 * hitFrac);
+    vec3 wide = 0.25 * (textureLod(uScene, hitUv + soft * vec2(-0.6, -1.7), 0.0).rgb + textureLod(uScene, hitUv + soft * vec2(0.6, 1.7), 0.0).rgb
+      + textureLod(uScene, hitUv + soft * vec2(0.9, -0.6), 0.0).rgb + textureLod(uScene, hitUv + soft * vec2(-0.9, 0.6), 0.0).rgb);
+    wide = clamp(wide, vec3(0.0), vec3(6.0));
+    reflCol = mix(wide, roughGlow * 0.85 + wide * 0.40, clamp(hitFrac * 0.65, 0.0, 0.65));
     conf = isRoad * roadRange * wetRoad * 0.26;
   } else {
     // Dry dusk/night tarmac grazing specular sheen strictly driven by glowing taillights, rotors, sparks & floodlights
@@ -722,7 +726,7 @@ void main() {
         float cone = pow(clamp(-near.y / sqrt(far2 + 4.0), 0.0, 1.0), 3.6) * (1.0 - smoothstep(24.0, 44.0, sqrt(far2)))
           * (1.0 - 0.85 * smoothstep(0.02, 0.24, rayDir.y));
         float off = sqrt(max(dot(to, to) - along * along, 0.0) + 217.0), start = atan((2.0 - along) / off);
-        vec3 lit = uNearestPoleColor * (cone * uPoleGlow[k].w * 217.0 / off * 0.0040 * (0.55 + 0.85 * uWetness + 0.45 * uMistDensity));
+        vec3 lit = uNearestPoleColor * (cone * uPoleGlow[k].w * 217.0 / off * 0.0030 * (0.55 + 0.85 * uWetness + 0.45 * uMistDensity));
         gathered += dot(lit, vec3(1.0)) * (atan((vec4(17.0, 29.1, 49.7, 84.9) - along) / off) - start);
         volAccum += lit * (atan((145.0 - along) / off) - start);
       }
@@ -1267,7 +1271,7 @@ float viewDistance(vec2 uv) {
 }
 
 ${BOUNCE_GLSL}${STREAK_GLSL}
-// Compact, physically anchored twin-nozzle convective exhaust heat-shimmer plume with crisp
+// Compact convective heat-shimmer plume over the one tailpipe with crisp
 // 2-octave upward-advecting air turbulence (~1.4-2.4 px idle/low-speed, ~0.6-1.1 px sheared
 // at 250 km/h), strictly capped below rear-wing mainplane & depth-gated against foreground chassis.
 vec2 applyHeatPlume(vec4 plume, vec2 uv, float rawLinDepth, vec2 invRes, float t, float speedShear) {
@@ -1284,12 +1288,10 @@ vec2 applyHeatPlume(vec4 plume, vec2 uv, float rawLinDepth, vec2 invRes, float t
   if (hNorm <= 0.0 || hNorm >= 1.0) return vec2(0.0);
   float baseHalfW = mix(0.022, 0.015, shear) * pScale;
   float swellW = mix(0.0045, 0.0022, shear) * pScale;
-  float halfW = baseHalfW * (1.0 - 0.42 * hNorm) + swellW * sin(hNorm * 3.14159265);
+  float halfW = baseHalfW * (0.62 + 0.08 * hNorm) + swellW * sin(hNorm * 3.14159265);
   float latNorm = abs(d.x) / max(halfW, 1e-4);
   if (latNorm >= 1.0) return vec2(0.0);
-  float lobeU = (abs(d.x) - 0.0085 * pScale) / max(0.010 * pScale, 1e-4);
-  float twinLobe = exp(-(lobeU * lobeU)) * (1.0 - smoothstep(0.55, 1.0, latNorm * latNorm));
-  float latShape = mix(twinLobe, 1.0 - smoothstep(0.25, 1.0, latNorm * latNorm), smoothstep(0.18, 0.58, hNorm));
+  float latShape = 1.0 - smoothstep(0.25, 1.0, latNorm * latNorm);
   float env = smoothstep(0.0, 0.16, hNorm) * (1.0 - smoothstep(0.50, 1.0, hNorm)) * latShape;
   float plumeInten = sqrt(clamp(plume.w, 0.0, 1.0)) * smoothstep(0.005, 0.06, plume.w);
   float mask = env * depthGate * plumeInten;
@@ -1303,7 +1305,7 @@ vec2 applyHeatPlume(vec4 plume, vec2 uv, float rawLinDepth, vec2 invRes, float t
   float n2x = cos(phase2 - q.x * 8.4 - t * 6.2);
   float n2y = sin(q.x * 11.8 + phase2 * 0.85);
   vec2 curl = vec2(n1x * 0.62 + n2x * 0.38, n1y * 0.58 + n2y * 0.42);
-  return curl * (invRes * mix(2.65, 1.25, shear) * mask);
+  return curl * (invRes * mix(1.75, 1.05, shear) * mask);
 }
 
 void main() {
@@ -1334,6 +1336,9 @@ void main() {
   float dropEdge = 0.0;
   float dropCaustic = 0.0;
   float dropInside = 0.0;
+  // A drop is a small lens: it shows the view upside down, the bright sky at its foot and the ground at its top
+  float lensIn = 0.0;
+  vec2 lensOff = vec2(0.0);
   float visorWiped = 0.0;
   float tearEdgeSpec = 0.0;
   float visorSprayMist = 0.0;
@@ -1393,13 +1398,14 @@ void main() {
           vec2 cell = floor(grid);
           vec2 f = fract(grid) - 0.5;
           float h = fract(sin(dot(cell, vec2(127.1, 311.7)) + float(dl) * 53.1) * 43758.5453);
-          float thresh = dl == 0 ? 0.54 : (dl == 1 ? 0.48 : 0.46);
+          float thresh = dl == 0 ? 0.54 : (dl == 1 ? 0.50 : 0.62);
           if (h > thresh) {
             float life = fract(uTime * (0.12 + 0.11 * fract(h * 13.7)) + h * 7.3);
             float fade = smoothstep(0.0, 0.14, life) * (1.0 - smoothstep(0.84, 1.0, life));
             vec2 j = vec2((fract(h * 19.3) - 0.5) * 0.28, (fract(h * 47.7) - 0.5) * 0.20 - (life - 0.5) * 0.14);
             vec2 d = f - j;
-            d.y *= 0.84;
+            d *= vec2(0.80 + 0.45 * fract(h * 31.3), 0.84);
+            d.x += d.y * (fract(h * 57.9) - 0.5) * 0.7;
             float radMin = 0.11;
             float radSpan = 0.07;
             float rad = (radMin + fract(h * 71.1) * radSpan) * (0.72 + 0.28 * fade);
@@ -1412,6 +1418,8 @@ void main() {
               vec2 refrDir = vec2(dDir.x * invAspect, dDir.y) * centerSmooth;
               sampleUv -= refrDir * (0.017 * dome * (1.0 - dist / max(rad, 1e-4)) * min(layerW, 1.10));
               dropInside = max(dropInside, dome * layerW);
+              float lensW = (1.0 - smoothstep(rad * 0.55, rad, dist)) * fade * min(layerW, 1.0);
+              if (lensW > lensIn) { lensIn = lensW; lensOff = -d * vec2(invAspect, 1.0) * (0.17 / rad); }
               // Razor-sharp glass pinpoint glint + subtle lower backlit caustic + fine meniscus rim
               float spRaw = smoothstep(0.70, 0.98, dot(dDir, vec2(-0.34, 0.94)));
               float specArc = (spRaw > 0.0 ? pow(max(spRaw, 0.0), 4.2) : 0.0)
@@ -1475,6 +1483,8 @@ void main() {
               screenDir.x *= invAspect;
               sampleUv -= screenDir * (0.020 * dome * (1.0 - headDist / max(headRad, 1e-4)) * min(aeroWeight, 1.15));
               dropInside = max(dropInside, dome * aeroWeight);
+              float lensW = (1.0 - smoothstep(headRad * 0.50, headRad, headDist)) * fade * cellFade * min(aeroWeight, 1.0) * 0.8;
+              if (lensW > lensIn) { lensIn = lensW; lensOff = -screenDir * (0.14 * headDist / headRad); }
               float spHead = smoothstep(0.70, 0.98, dot(hdDir, vec2(-0.34, 0.94)));
               float specArc = (spHead > 0.0 ? pow(max(spHead, 0.0), 4.2) : 0.0)
                             * smoothstep(headRad * 0.26, headRad * 0.84, headDist)
@@ -1533,6 +1543,8 @@ void main() {
           float dome = (1.0 - smoothstep(rad * 0.14, rad, dist)) * fade;
           sampleUv -= vec2(dDir.x * invAspect, dDir.y) * (0.032 * dome * (1.0 - dist / max(rad, 1e-4)) * lensRim);
           dropInside = max(dropInside, dome * lensRim * 0.90);
+          lensIn = (1.0 - smoothstep(rad * 0.50, rad, dist)) * fade * lensRim;
+          lensOff = -vec2(dDir.x * invAspect, dDir.y) * (0.17 * dist / rad);
           float spLens = smoothstep(0.54, 0.94, dot(dDir, vec2(-0.34, 0.94)));
           float specArc = (spLens > 0.0 ? pow(spLens, 1.8) : 0.0)
                         * smoothstep(rad * 0.36, rad * 0.88, dist) * fade;
@@ -1633,7 +1645,7 @@ void main() {
       }
     }
   }
-  // Screen-space twin exhaust heat-shimmer plumes (tight convective/slipstream-sheared 2-octave curl, depth-gated)
+  // Screen-space exhaust heat-shimmer plumes, one for this car and one for a rival (tight convective/slipstream-sheared 2-octave curl, depth-gated)
   if (uHeatPlume0.w > 0.005 || uHeatPlume1.w > 0.005) {
     float plumeLinDepth = viewDistance(vUv);
     vec2 invSceneRes = 1.0 / vec2(textureSize(uScene, 0));
@@ -1724,15 +1736,16 @@ void main() {
     // Refractive blurred lens interior sampled from HDR bloom mip + soft 4-tap scene blur
     // eliminates flat gray circles and gives beads realistic glossy sky/headlight bokeh
     if (dropInside > 0.001) {
-      vec2 bPx = 2.0 / vec2(textureSize(uScene, 0));
+      vec2 bPx = (lensIn > 0.003 ? 7.0 : 2.0) / vec2(textureSize(uScene, 0));
+      vec2 dropUv = lensIn > 0.003 ? 1.0 - abs(1.0 - abs(vUv + lensOff)) : baseUv;
       vec3 blurRef = 0.25 * (
-        textureLod(uScene, clamp(baseUv + vec2(-bPx.x, -bPx.y), vec2(0.001), vec2(0.999)), 0.0).rgb +
-        textureLod(uScene, clamp(baseUv + vec2( bPx.x, -bPx.y), vec2(0.001), vec2(0.999)), 0.0).rgb +
-        textureLod(uScene, clamp(baseUv + vec2(-bPx.x,  bPx.y), vec2(0.001), vec2(0.999)), 0.0).rgb +
-        textureLod(uScene, clamp(baseUv + vec2( bPx.x,  bPx.y), vec2(0.001), vec2(0.999)), 0.0).rgb
+        textureLod(uScene, clamp(dropUv + vec2(-bPx.x, -bPx.y), vec2(0.001), vec2(0.999)), 0.0).rgb +
+        textureLod(uScene, clamp(dropUv + vec2( bPx.x, -bPx.y), vec2(0.001), vec2(0.999)), 0.0).rgb +
+        textureLod(uScene, clamp(dropUv + vec2(-bPx.x,  bPx.y), vec2(0.001), vec2(0.999)), 0.0).rgb +
+        textureLod(uScene, clamp(dropUv + vec2( bPx.x,  bPx.y), vec2(0.001), vec2(0.999)), 0.0).rgb
       );
       vec3 dropGlow = textureLod(uBloom, baseUv, 0.0).rgb;
-      float lensMix = min(dropInside * 0.20, 0.20);
+      float lensMix = max(min(dropInside * 0.20, 0.20), lensIn * 0.62);
       sceneCol = mix(sceneCol, blurRef * 1.03 + dropGlow * 0.14, lensMix);
     }
     float localLuma = dot(max(sceneCol, vec3(0.0)), vec3(0.2126, 0.7152, 0.0722));
@@ -1740,8 +1753,8 @@ void main() {
     if (dropEdge > 0.001) sceneCol *= 1.0 - min(dropEdge, 0.24);
     if (dropCaustic > 0.001) sceneCol *= 1.0 + min(dropCaustic, 0.30);
     if (dropSpec > 0.001) {
-      vec3 rimTint = mix(vec3(0.86, 0.94, 1.0), max(uSunColor, vec3(0.65)), 0.22);
-      sceneCol += rimTint * min(dropSpec, 0.55) * localVis;
+      // The gleam is the sky's own light: white dots before a dark wood would look like snow
+      sceneCol *= 1.0 + 0.7 * min(dropSpec, 0.55) * localVis;
     }
   }
   if (visorGrimeDark > 0.001) {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AutoLevel, Judge } from "../public/js/graphics-levels.js";
+import { AutoLevel, firstLevel, Judge } from "../public/js/graphics-levels.js";
 import { FrameBudget, LOWEST } from "../public/js/frame-budget.js";
 
 const drive = (judge, frameMs, gpuMs, scale, seconds = 20) => { for (let t = 0; t < seconds * 1000; t += frameMs) judge.add(frameMs, gpuMs, scale, LOWEST); return judge; };
@@ -61,5 +61,18 @@ describe("which picture a computer can draw", () => {
     expect(b.scale).toBe(1);
     b.reset();
     expect(b.scale).toBe(1);
+  });
+});
+
+describe("the picture of a first visit", () => {
+  const page = (telephone) => ({ matchMedia: (q) => ({ matches: telephone && q.includes("coarse") }) });
+  it("is the simple one on a telephone and the full one elsewhere", () => {
+    expect([firstLevel(page(true)), firstLevel(page(false)), firstLevel({})]).toEqual(["low", "high", "high"]);
+  });
+  it("gives way to what was learned", () => {
+    const store = memory();
+    expect(new AutoLevel(store, "card A", "low").level).toBe("low");
+    store.set("sttr-picture-learned", JSON.stringify([{ place: "card A", level: "medium", scale: 1 }]));
+    expect(new AutoLevel(store, "card A", "low").level).toBe("medium");
   });
 });

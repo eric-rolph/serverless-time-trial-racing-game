@@ -174,29 +174,37 @@ export class Stewards {
       if (!now) continue;
       this._order[i] = now;
       if (!was || was === now || c.retired || c.finished || c.pitPhase !== "track" || Math.abs(d) > 30) continue;
-      if (!race.isYellowAt(c.s) || c.spinTimer > 0) continue;
+      if (!race.isYellowAt(c.s) || c.spinTimer > 0 || (race.sc.on && race.sc.clock < 4)) continue; // what was under way when it came out counts
       const by = now > 0 ? PLAYER : i, from = now > 0 ? i : PLAYER;
       // A car that crawls, spins or has just been hit may be passed anywhere
-      const slow = 0.6 * race._vscSpeedAt(race.idxAt(c.s));
+      const slow = race.sc.on ? 7 : 0.6 * race._vscSpeedAt(race.idxAt(c.s));
       if ((from === PLAYER ? race.playerPrevSpeed : c.v) < slow || t - this._file(by).hitAt < EXCUSE_SEC || race._ghostPlayer) continue;
       if (this._cases.some((k) => k.by === by && k.from === from)) continue;
+      if (by !== PLAYER && this.owes(by)) continue; // he only takes back what was his
       this._cases.push({ by, from, left: GIVE_BACK_SEC });
-      if (by === PLAYER) this._say(by, "yellow", `Passed under yellow. Give the place back to ${this._code(from)}.`, 0);
+      if (by === PLAYER) this._say(by, "yellow", `Passed under ${race.sc.on ? "the safety car" : "yellow"}. Give the place back to ${this._code(from)}.`, 0);
       else race.cars[by].yieldTo = GIVE_BACK_SEC; // a rival lets him by again
     }
+  }
+
+  /** Does the player have to let this rival by again? */
+  owes(rival) {
+    for (const k of this._cases) if (k.by === PLAYER && k.from === rival) return true;
+    return false;
   }
 
   _giveBack(race, dt, t) {
     for (let k = this._cases.length - 1; k >= 0; k--) {
       const w = this._cases[k];
-      const back = this._dist(race, w.from) > this._dist(race, w.by);
+      const back = this._dist(race, w.from) > this._dist(race, w.by) + 3.5; // by as much as _places needs to see it
+      if (race.sc.on && !back) w.left += dt * 0.5; // in the queue it takes a little longer
       const gone = w.from !== PLAYER && (race.cars[w.from].retired || race.cars[w.from].pitPhase !== "track");
       w.left -= dt;
       if (!back && !gone && w.left > 0) continue;
       this._cases.splice(k, 1);
       if (w.by !== PLAYER) race.cars[w.by].yieldTo = 0;
       if (back) { if (w.by === PLAYER) this._say(w.by, "yellow", "Place given back, no penalty.", 0); }
-      else if (!gone) this._fine(w.by, this._file(w.by), "yellow", "Passed under yellow");
+      else if (!gone) this._fine(w.by, this._file(w.by), "yellow", `Passed under ${race.sc.on ? "the safety car" : "yellow"}`);
     }
     void t;
   }
@@ -215,10 +223,16 @@ export class Stewards {
     }
   }
 
-  _fine(who, f, reason, what) {
+  /** The player led and drove past the safety car: twice the usual penalty, and the race is on again. */
+  passedSafetyCar() {
+    if (this.mode === "off" || !this._race) return;
+    this._fine(PLAYER, this.player, "delta", "Passed the safety car", 2 * PENALTY_SEC);
+  }
+
+  _fine(who, f, reason, what, seconds = PENALTY_SEC) {
     if (this.mode === "warnings") { this._say(who, reason, `${what}. That is a warning.`, 0); return; }
-    f.seconds += PENALTY_SEC;
-    this._say(who, reason, `${what}: ${PENALTY_SEC} seconds added.`, PENALTY_SEC);
+    f.seconds += seconds;
+    this._say(who, reason, `${what}: ${seconds} seconds added.`, seconds);
   }
 
   _say(who, reason, text, seconds) {

@@ -19,6 +19,31 @@ function totals(t) {
   }
   return box;
 }
+const LICENCE = { none: "#9fb0c6", rookie: "#59e1d6", bronze: "#e29a68", silver: "#cfd9e6", gold: "#ffd038", apex: "#ff4337" };
+const bar = (have, need) => { const b = el("div", "bar"), i = el("i"); i.style.transform = `scaleX(${need ? have / need : 1})`; b.append(i); return b; };
+/** The card at the top: who you are, what you hold, and what the next one takes. */
+function licenceCard(name) {
+  const l = career.licence(), card = el("section", "licence"), who = el("div", "who"), next = el("div", "next");
+  card.style.setProperty("--of", LICENCE[l.id]);
+  who.append(el("small", "", "Racing licence"), el("strong", "", l.name), el("span", "", name || "Driver"));
+  if (l.next) {
+    next.append(el("small", "", `Next: ${l.nextName}`), el("b", "", l.next), bar(l.have, l.need));
+    if (l.need > 1) next.append(el("small", "", `${l.have} of ${l.need} circuits`));
+  } else next.append(el("b", "", "There is no higher one."), el("small", "", "Every circuit is a new chance to defend it."));
+  const number = el("div", "no", $("carNumBadge")?.textContent ?? "");
+  number.setAttribute("aria-hidden", "true");
+  card.append(who, next, number);
+  return card;
+}
+function nearest() {
+  const box = el("div", "nearest");
+  for (const a of career.nearest(3)) {
+    const cell = el("div");
+    cell.append(el("b", "", a.title), el("small", "", a.how), bar(a.have, a.need), el("small", "count", `${a.have} of ${a.need}`));
+    box.append(cell);
+  }
+  return box;
+}
 function circuitCard(c) {
   const card = el("article");
   if (c.medal) card.style.setProperty("--medal", MEDAL[c.medal]);
@@ -101,12 +126,14 @@ function keyBox(key) {
 
 function draw() {
   const body = $("driverBody"), list = career.circuits(), parts = [], name = ($("name")?.value ?? "").trim();
-  $("driverTitle").textContent = name || "Driver";
-  const head = (text) => parts.push(el("h3", "", text));
-  parts.push(totals(career.totals()));
-  head("Circuits");
-  if (!list.length) parts.push(el("p", "empty", "Nothing here yet. Finish a clean lap and the circuit stays on this page for good."));
-  else {
+  $("driverTitle").textContent = "Driver";
+  const head = (text) => parts.push(el("h3", "", text)), sum = career.totals();
+  parts.push(licenceCard(name));
+  if (sum.laps || sum.races) parts.push(totals(sum));
+  const near = nearest();
+  if (near.childElementCount) { head("Within reach"); parts.push(near); }
+  if (list.length) {
+    head("Circuits");
     const grid = el("div", "driven");
     grid.append(...list.slice(0, shown).map(circuitCard));
     parts.push(grid);

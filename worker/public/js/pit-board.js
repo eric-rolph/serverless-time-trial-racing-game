@@ -3,6 +3,8 @@
 //   const board = new PitBoard({ THREE, applyWorldAtmosphere, sideX, at })    at: { x, y, z, wall } his place, and the height of the wall
 //   board.tell(state)               what the info boards of the circuit are told: playerRank, lap, totalLaps, lastMs, bestMs
 //   board.update(dt, car)           car: [x, z] in the same frame, or null; afterwards `poleA` and `poleB` are the two grips
+import { repainted } from "./texture-pack.js";
+
 const W = 0.58, H = 0.92, POLE = 0.98;            // metres; the pole points from the edge of the board to the man
 const PX = [256, 384];
 const smooth = (t) => { t = t < 0 ? 0 : t > 1 ? 1 : t; return t * t * (3 - 2 * t); };
@@ -14,7 +16,7 @@ export class PitBoard {
     this.side = sideX; this.at = at; this.out = 0; this.lines = ["P1", "", ""]; this.shown = null; this.next = null;
     this.poleA = new Float64Array(3); this.poleB = new Float64Array(3);
     const c = this.canvas = document.createElement("canvas"); [c.width, c.height] = PX;
-    this.texture = new T.CanvasTexture(c); this.texture.colorSpace = T.SRGBColorSpace; this.texture.anisotropy = 8;
+    this.texture = new T.CanvasTexture(repainted(c)); this.texture.colorSpace = T.SRGBColorSpace; this.texture.anisotropy = 8;
     // one shape: the panel shows the picture, everything else its dark corner
     const P = [], N = [], U = [], box = (x0, x1, y0, y1, z0, z1, face) => {
       const v = [[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1], [x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0]];

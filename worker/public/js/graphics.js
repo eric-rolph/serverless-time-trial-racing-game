@@ -1,5 +1,5 @@
 import { FrameBudget, GpuTimer, LOWEST } from "./frame-budget.js";
-import { AutoLevel, Judge } from "./graphics-levels.js";
+import { AutoLevel, firstLevel, Judge } from "./graphics-levels.js";
 
 const $ = id=>document.getElementById(id);
 const targetKey = "sttr-frame-target";
@@ -17,7 +17,7 @@ export function graphicsControls(renderer, pipeline, picture = null) {
   const budget = new FrameBudget(Number(target.value)), judge = new Judge(Number(target.value));
   const card = (() => { const info = gl.getExtension("WEBGL_debug_renderer_info"); return String(info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : ""); })();
   const place = () => `${card}|${gl.drawingBufferWidth}x${gl.drawingBufferHeight}|${target.value}`;
-  const learned = new AutoLevel({ get: storageGet, set: storageSet }, place());
+  const learned = new AutoLevel({ get: storageGet, set: storageSet }, place(), firstLevel());
   let settle = 0, lastFrame = 0;
   let live = false, visible = false, gpu = 0, frames = 0, start = 0, nextQuery = 0;
   const times = new Float32Array(240);

@@ -38,12 +38,13 @@ export class Season {
       const d = JSON.parse(this.storage?.getItem(SEASON_KEY) ?? "null");
       if (d && d.v === 1 && Array.isArray(d.rounds)) {
         d.duels = d.duels && typeof d.duels === "object" ? d.duels : {};
+        d.heat = d.heat && typeof d.heat === "object" ? d.heat : {};
         d.old = Array.isArray(d.old) ? d.old : [];
         d.hurt = d.hurt && typeof d.hurt === "object" ? d.hurt : {};
         return d;
       }
     } catch { /* unreadable: start afresh */ }
-    return { v: 1, n: 1, start: null, field: [], rounds: [], duels: {}, goals: 0, old: [], hurt: {} };
+    return { v: 1, n: 1, start: null, field: [], rounds: [], duels: {}, heat: {}, goals: 0, old: [], hurt: {} };
   }
 
   _save() {
@@ -105,7 +106,7 @@ export class Season {
    * hurt 3 misses three races, more than that the rest of the season.
    * Returns what it means for the season; `counted` is false when the three tries were used up.
    */
-  record({ period = this.now?.period, circuit = this.now?.circuit ?? "", rows, contacts = 0 }) {
+  record({ period = this.now?.period, circuit = this.now?.circuit ?? "", rows, contacts = 0, fights = null }) {
     const d = this.data;
     if (!Number.isInteger(period) || !Array.isArray(rows) || rows.length < 2) return null;
     if (d.start !== null && period >= d.start + SEASON_ROUNDS) this._close();
@@ -128,6 +129,10 @@ export class Season {
       w[ahead ? 0 : 1]++;
       (ahead ? beaten : lostTo).push(r.id);
     }
+
+    // Whoever fought with you is remembered, and slowly forgotten again
+    for (const id in d.heat) d.heat[id] = Math.round(d.heat[id] * 60) / 100;
+    for (const id in fights ?? {}) if (this._who(id)) d.heat[id] = Math.min(99, Math.round(((d.heat[id] ?? 0) + fights[id].sec / 20 + fights[id].swaps * 1.5) * 100) / 100);
 
     const g = this.goal;
     let goal = null;
@@ -155,7 +160,24 @@ export class Season {
     for (const id in d.hurt) if (--d.hurt[id] <= 0) delete d.hurt[id];
     for (const r of order) if (!r.isPlayer && r.hurt >= 3) d.hurt[r.id] = Math.max(d.hurt[r.id] ?? 0, r.hurt === 3 ? 3 : 999);
     this._save();
-    return { round: n + 1, place, points: this._scoreOf(round, ME), counted, improved, triesLeft: this.triesLeft(period), goal, beaten, lostTo, view: this.view() };
+    return { round: n + 1, place, points: this._scoreOf(round, ME), counted, improved, triesLeft: this.triesLeft(period), goal, beaten, lostTo, rival: this.rival(), view: this.view() };
+  }
+
+  /** The driver the player has fought most lately: { id, code, name, ahead, behind }, or null when nobody stands out yet. */
+  rival() {
+    let id = "", most = 3;
+    for (const k in this.data.heat) if (this.data.heat[k] > most && this._who(k)) { most = this.data.heat[k]; id = k; }
+    if (!id) return null;
+    const who = this._who(id), [ahead, behind] = this.data.duels[id] ?? [0, 0];
+    return { id, code: who.code, name: who.name, ahead, behind };
+  }
+
+  /** What the engineer says about him before the start. */
+  rivalLine(rows = null) {
+    const r = this.rival();
+    if (!r || (rows && !rows.some((q) => q.id === r.id))) return "";
+    const score = r.ahead > r.behind ? `${r.ahead} to ${r.behind} for you so far` : r.ahead < r.behind ? `${r.behind} to ${r.ahead} for ${r.code} so far` : `${r.ahead} all so far`;
+    return `${r.code} is your rival, ${score}.`;
   }
 
   /** Everything a page needs to show the season. */

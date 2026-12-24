@@ -753,7 +753,7 @@ describe("AR-01 TiresRoadSynth physical DSP & EngineAudio wiring", () => {
     expect(live.tiresFallbackGate.gain.value).toBe(0);
     expect(live.roadFallbackGate.gain.value).toBe(0);
     expect(live.brakeFallbackGate.gain.value).toBe(0);
-    expect(connections.some(c => c.name === "ar01-tires-road" && c.outIdx === 0 && c.dest === live.channels.tires)).toBe(true);
+    expect(connections.some(c => c.name === "ar01-tires-road" && c.outIdx === 0 && c.dest === live.tyreTrim)).toBe(true); // and from there into the tyre channel
     expect(connections.some(c => c.name === "ar01-tires-road" && c.outIdx === 1 && c.dest === live.channels.road)).toBe(true);
 
     // RIGHT_FIRST layout (wheels[1] -> driver FL, wheels[0] -> driver FR)
@@ -3040,5 +3040,64 @@ describe("material-aware crash, part-detach, debris & continuous damage audio", 
     const tL = new Float32Array(SR), tR = new Float32Array(SR), rL = new Float32Array(SR), rR = new Float32Array(SR);
     ts.render(tL, tR, rL, rR, tiresRoadParams({ speed: [38], slipFL: [2.1], slipFR: [2.1], lockFL: [1], lockFR: [1], cockpit: [1] }));
     expect(hfRatio(tL.subarray(SR / 4), SR, 3200)).toBeLessThan(0.14);
+  });
+});
+
+describe("gear changes as they are heard", () => {
+  // What the kernel tells frame by frame: 70 ms without drive before it names the new gear, then a slipping clutch
+  function play(frames, throttle) {
+    const names = ["rpm", "load", "upshift"], params = new Map(names.map((n) => [n, new Param()])), heard = [];
+    sound.engine = { parameters: params }; sound._voice = true;
+    for (let k = 0; k < frames.length; k++) {
+      const [rpm, g, road] = frames[k];
+      sound.ctx.currentTime += 1 / 60;
+      sim.rpm = () => rpm; gear = g;
+      state.tick += 1;
+      for (const w of state.wheels) w.slipRatio = throttle ? 0.03 : 0; // the driven tyres creep under power
+      state.speed = (0.33 * road) / 9.5493 / GEAR_RATIOS[g] / (throttle ? 1.03 : 1);
+      sound.update(state, throttle, sim, 1000 / 60, false, false, throttle ? 0 : 0.8, "chase");
+      heard.push({ gear: g, rpm: params.get("rpm").value, up: params.get("upshift").value, load: sound.loadTarget });
+    }
+    return heard;
+  }
+
+  it("cuts the spark before the kernel names the higher gear and falls to its note at once", () => {
+    const next = 6950 * GEAR_RATIOS[5] / GEAR_RATIOS[4];
+    const frames = [...Array.from({ length: 30 }, (_, k) => [6900 + k * 1.7, 4, 6900 + k * 1.7]),
+      [6940, 4, 6950], [6860, 4, 6950], [6780, 4, 6950], [6700, 4, 6950], [6500, 5, next], [6380, 5, next], [6240, 5, next], [6100, 5, next], [6000, 5, next], ...Array(12).fill([next, 5, next])];
+    const h = play(frames, 1), named = frames.findIndex((f) => f[1] === 5);
+    expect(h[named - 3].up).toBe(1);
+    expect(h[named - 1].rpm).toBeLessThan(next * 1.02); // the kernel still tells 6640
+    expect(h[named + 1].rpm).toBeLessThan(next * 1.02); // and slides on for five frames
+    expect(h[named + 1].up).toBe(0);
+    expect(h[named + 1].load).toBeGreaterThan(0.8);
+    expect(h.at(-1).rpm).toBeCloseTo(next, 0);
+  });
+
+  it("drums on a kerb by where the wheels are, not by what the suspension shows in one frame", () => {
+    const n = 120, turn = (i) => (2 * Math.PI * i) / n, bend = { center: [], tangent: [], up: [], width: [], S: n }, params = new Map();
+    for (let i = 0; i < n; i++) { bend.center.push([40 * Math.cos(turn(i)), 0, 40 * Math.sin(turn(i))]); bend.tangent.push([-Math.sin(turn(i)), 0, Math.cos(turn(i))]); bend.up.push([0, 1, 0]); bend.width.push(12); }
+    sound.setSurroundings(bend, []);
+    sound.tiresRoadWorklet = { parameters: { get: (k) => params.get(k) ?? params.set(k, new Param()).get(k) } };
+    const at = (x) => {
+      state.pos = [x, 0, 0]; state.tick += 6; sound.ctx.currentTime += 1 / 60;
+      for (const [i, w] of state.wheels.entries()) w.pos = [x + (i % 2 ? -0.85 : 0.85), 0, 0];
+      sound.update(state, 0.5, sim, 1000 / 60, false, false, 0, "chase");
+      return [params.get("kerbL").value, params.get("kerbR").value];
+    };
+    expect(Math.max(...at(40))).toBeLessThan(0.05);
+    const on = at(34.4); // the inner wheels 0.45 m beyond the edge
+    expect(Math.max(...on)).toBeGreaterThan(0.8);
+    expect(Math.min(...on)).toBeLessThan(0.05);
+  });
+
+  it("opens the throttle while the engine revs up into a lower gear, not after it", () => {
+    const low = 4300, high = low * GEAR_RATIOS[3] / GEAR_RATIOS[4];
+    const frames = [...Array.from({ length: 30 }, () => [low, 4, low]), [4250, 4, low], [4180, 4, low], [4110, 4, low], [4330, 4, low], [4560, 4, low], [4790, 4, low], [5000, 4, low], ...Array(12).fill([high, 3, high])];
+    const h = play(frames, 0), rises = frames.findIndex((f) => f[0] === 4560);
+    expect(h[20].load).toBeLessThan(0.2);
+    expect(h[rises].load).toBeGreaterThan(0.6); // 0.05 before: it rose without a sound
+    expect(h.at(-1).load).toBeLessThan(0.5);
+    expect(h.every((e) => e.up === 0)).toBe(true);
   });
 });
