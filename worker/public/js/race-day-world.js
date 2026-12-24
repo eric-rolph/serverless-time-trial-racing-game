@@ -2123,7 +2123,7 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
     boxGroup.rotation.y = pitYaw;
 
     // Materials for Box #27 apron equipment (tucked well back against the garage wall behind rear axle so NOTHING blocks front staging!)
-    const blanketMat = new THREE.MeshStandardMaterial({ color: 0x1b1e24, roughness: 0.74, metalness: 0.10 });
+    const blanketMat = new THREE.MeshStandardMaterial({ color: 0x3a414c, roughness: 0.82, metalness: 0.04 });
     const crimsonAnodMat = new THREE.MeshStandardMaterial({ color: 0xd8221c, roughness: 0.30, metalness: 0.58 });
     const brassValMat = new THREE.MeshStandardMaterial({ color: 0xc8a23e, roughness: 0.34, metalness: 0.78 });
     const cylinderTankMat = new THREE.MeshStandardMaterial({ color: 0x363d46, roughness: 0.44, metalness: 0.52 });
@@ -2184,7 +2184,7 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
       for (let st = 0; st < 3; st++) {
         const ty = 0.255 + st * 0.305;
         const tyre = warmTyre(-garageSideX * Math.PI * 0.5 + (st - 1) * 0.35), off = (st - 1) * 0.012;
-        for (const part of tyre.body) twDarkGeos.push(part.translate(tx + off, ty, tz));
+        tyre.body.forEach((part, n) => (n > 1 ? twMetalGeos : twDarkGeos).push(part.translate(tx + off, ty, tz))); for (const part of tyre.seams) twMetalGeos.push(part.translate(tx + off, ty, tz));
         twRedGeos.push(tyre.band.translate(tx + off, ty, tz));
         const faceX = tx - garageSideX * 0.352;
         twMetalGeos.push(makeBoxPart(0.044, 0.115, 0.135, faceX, ty, tz));

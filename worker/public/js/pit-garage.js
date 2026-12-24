@@ -201,5 +201,6 @@ export function warmTyre(face = 0) {
   const P = [[0.150, 0.060], [0.175, 0.118], [0.235, 0.146], [0.300, 0.140], [0.338, 0.098], [0.350, 0.040]], line = [...P.map(([r, y]) => new THREE.Vector2(r, -y)), ...P.slice().reverse().map(([r, y]) => new THREE.Vector2(r, y))];
   const body = [new THREE.LatheGeometry(line, 20), new THREE.CircleGeometry(0.16, 14).rotateX(-Math.PI / 2).translate(0, 0.055, 0)];
   for (let k = 0; k < 4; k++) { const a = face + 0.75 + k * 1.571; body.push(new THREE.BoxGeometry(0.045, 0.19, 0.016).translate(0, 0, 0.349).rotateY(a), new THREE.BoxGeometry(0.045, 0.012, 0.12).translate(0, 0.143, 0.265).rotateY(a)); }
-  return { body, band: new THREE.CylinderGeometry(0.3535, 0.3535, 0.062, 8, 1, true, face - 0.5, 1.0) };
+  const seams = [-0.052, 0.052].map((y) => new THREE.CylinderGeometry(0.3515, 0.3515, 0.007, 20, 1, true).translate(0, y, 0)); // where the quilt is stitched
+  return { body, seams, band: new THREE.CylinderGeometry(0.3535, 0.3535, 0.062, 8, 1, true, face - 0.5, 1.0) };
 }

@@ -19,6 +19,7 @@ import { buildRocks, rockInBox, rockMaterial, standing } from "./nature-rocks.js
 import { buildCity } from "./street-city.js";
 import { buildRaceDayWorld } from "./race-day-world.js";
 import { boxTeams } from "./pit-lane.js";
+import { STOOLS, DOOR_AT } from "./pit-room.js";
 import { garageFloor, garageWalls, lampAt, lampLit, paintScreens, warmTyre, SCREEN, screenAt } from "./pit-garage.js";
 import { createTimingTowerController, addPitTimingTowerToGroup } from "./info-boards.js";
 import {
@@ -604,7 +605,7 @@ function pitDrainGrateTexture() {
 
 // Recessed team bays have a real floor, service partitions and equipment.
 // Only the rear cabinetry and the lintel numbers share printed atlases.
-function paddock(pg, bays, width, height, venue, lampMaterial, glowMaterials = null, playerBoxLocalX = null, pitWallTopY = 1.15, wallSideLift = 0, windUniform = null, stalls = []) {
+function paddock(pg, bays, width, height, venue, lampMaterial, glowMaterials = null, playerBoxLocalX = null, pitWallTopY = 1.15, wallSideLift = 0, windUniform = null, stalls = [], ahead = 1) {
   const w = width / bays;
   const detail = buildingDetails(pg);
   const { block, beam, add } = detail;
@@ -634,6 +635,9 @@ function paddock(pg, bays, width, height, venue, lampMaterial, glowMaterials = n
     for (let i = 0; i < bays; i++) { const d = Math.abs(width * 0.5 - (i + 0.5) * w - st.x); if (!owner[i] && d < most) { most = d; best = i; } }
     if (best >= 0) owner[best] = roster.get(st.team) ?? null;
   }
+  // The house team has the next garage as well, if it is free: there its crew waits between two stops (see pit-room.js)
+  let crewBay = -1;
+  if (stalls.length && playerBoxLocalX !== null) for (let i = 0; i < bays; i++) if (!owner[i] && Math.abs(ahead * (width * 0.5 - (i + 0.5) * w - playerBoxLocalX) - w * 0.5) < 0.5) { crewBay = i; owner[i] = teamRoster[0]; }
   if (!stalls.length) for (let i = 0; i < bays - 1; i++) owner[i] ??= teamRoster[1 + (i % (teamRoster.length - 1))];
   const bayTeam = (i) => owner[i] ?? spareBay, closed = (i) => !owner[i];
 
@@ -953,7 +957,7 @@ function paddock(pg, bays, width, height, venue, lampMaterial, glowMaterials = n
     for (let j = 0; j < 3; j++) {
       const ty = 0.255 + j * 0.308;
       const tyre = warmTyre(Math.PI + (j - 1) * 0.35), off = (j - 1) * 0.012;
-      tyre.body.forEach((part, n) => add(part, n === 1 ? 0x07080a : n ? 0x3a414b : 0x24282f, tx + off, ty, tz));
+      tyre.body.forEach((part, n) => add(part, n === 1 ? 0x07080a : n ? 0xa4abb5 : 0x3d444f, tx + off, ty, tz)); tyre.seams.forEach((part) => add(part, 0x6d7683, tx + off, ty, tz));
       add(tyre.band, bandColor, tx + off, ty, tz);
       // Mounted digital temperature controller box on pit-facing (-Z) face
       block(tx, ty, tz - 0.352, 0.135, 0.115, 0.044, silver);
@@ -1064,6 +1068,26 @@ function paddock(pg, bays, width, height, venue, lampMaterial, glowMaterials = n
     block(wx, 0.45, wz - 0.28, 0.15, 0.06, 0.18, carbon, -0.14, 0);
   };
 
+  // Helper: a rack with two rows of wheels: round shoulders, a rim in the middle, the colour of the compound as a ring on the sidewall
+  const tyreRack = (rackX, rackZ, seed) => {
+    for (const endZ of [-0.88, 0.88]) {
+      beam(rackX - 0.30, 0.04, rackZ + endZ, rackX - 0.30, 1.76, rackZ + endZ, 0.028, silver, 6);
+      beam(rackX + 0.30, 0.04, rackZ + endZ, rackX + 0.30, 1.76, rackZ + endZ, 0.028, silver, 6);
+    }
+    for (const tierY of [0.36, 1.16]) {
+      beam(rackX - 0.22, tierY, rackZ - 0.90, rackX - 0.22, tierY, rackZ + 0.90, 0.024, graphite, 6);
+      beam(rackX + 0.22, tierY, rackZ - 0.90, rackX + 0.22, tierY, rackZ + 0.90, 0.024, graphite, 6);
+      const compound = [0xe42622, 0xf2c822, 0xe8ecf0, 0x2f9e4f, 0xf2c822][(seed + (tierY < 0.8 ? 0 : 2)) % 5];
+      for (let t = 0; t < 4; t++) {
+        const tz = rackZ - 0.58 + t * 0.39, ty = tierY + 0.275;
+        add(new THREE.LatheGeometry([[0.205, 0.095], [0.216, 0.135], [0.285, 0.140], [0.319, 0.112], [0.319, -0.112], [0.285, -0.140], [0.216, -0.135]].map(([r, y]) => new THREE.Vector2(r, -y)), 14).rotateX(Math.PI * 0.5), rubber, rackX, ty, tz);
+        add(new THREE.CircleGeometry(0.21, 12).rotateY(Math.PI), 0x3a424c, rackX, ty, tz - 0.092);
+        add(new THREE.RingGeometry(0.085, 0.150, 10).rotateY(Math.PI), 0x12151a, rackX, ty, tz - 0.094); add(new THREE.CircleGeometry(0.034, 6).rotateY(Math.PI), chrome, rackX, ty, tz - 0.097);
+        add(new THREE.RingGeometry(0.252, 0.274, 14).rotateY(Math.PI), compound, rackX, ty, tz - 0.1425);
+      }
+    }
+  };
+
   for (let i = 0; i < bays; i++) {
     const x = width * 0.5 - (i + 0.5) * w;
     const tm = bayTeam(i);
@@ -1136,6 +1160,21 @@ function paddock(pg, bays, width, height, venue, lampMaterial, glowMaterials = n
       block(x, 3.31, lz, w * 0.58, 0.08, 0.17, graphite);
     }
 
+    const rearScreens = () => { // The two wide monitors on the rear wall run as well: the line of the lap beside the times
+      for (const ms of [-1, 1]) for (const half of [0, 1]) pushPlaneTo(telemetryQuads, x + ms * 2.265 + (half ? -0.535 : 0.535), 2.565, 5.262, 1.03, 0.68, 0, Math.PI, ...screenAt(ms < 0 ? [SCREEN.TIMES, SCREEN.MAP][half] : [teamScreen, SCREEN.RADAR + (i + half) % 4][half]));
+    };
+    const teamScreen = SCREEN.TEAM + Math.max(0, TEAM_LIVERIES.findIndex((t) => t.number === Number(tm.num)));
+    if (i === crewBay) { // stools instead of desks
+      rearScreens();
+      for (const [g, along] of STOOLS) {
+        const sx = playerBoxLocalX + ahead * along, sz = g - DOOR_AT;
+        add(new THREE.CylinderGeometry(0.175, 0.165, 0.055, 12), carbon, sx, 0.47, sz); add(new THREE.CylinderGeometry(0.179, 0.179, 0.018, 12, 1, true), red, sx, 0.468, sz);
+        add(new THREE.CylinderGeometry(0.026, 0.030, 0.40, 8), chrome, sx, 0.25, sz); add(new THREE.CylinderGeometry(0.19, 0.205, 0.03, 12), graphite, sx, 0.058, sz);
+      }
+      tyreRack(x + ahead * (innerHalf - 0.44), 3.55, i);
+      continue;
+    }
+
     // Dual-Monitor Glowing Engineering Workstation inside rear bay (z = 3.45, Ref Photo 2!)
     const wsX = x + (i % 2 ? -0.35 : 0.35);
     const wsZ = 3.48;
@@ -1145,7 +1184,6 @@ function paddock(pg, bays, width, height, venue, lampMaterial, glowMaterials = n
       block(wsX - 0.44, 0.22 + dr * 0.19, wsZ - 0.38, 0.72, 0.16, 0.03, silver);
       block(wsX - 0.44, 0.25 + dr * 0.19, wsZ - 0.40, 0.56, 0.02, 0.02, graphite);
     }
-    const teamScreen = SCREEN.TEAM + Math.max(0, TEAM_LIVERIES.findIndex((t) => t.number === Number(tm.num)));
     // Twin angled glowing telemetry monitors facing -Z (visible through open garage mouth!)
     for (const ms of [-0.42, 0.42]) {
       beam(wsX + ms, 1.10, wsZ + 0.14, wsX + ms, 1.54, wsZ + 0.12, 0.022, silver, 6);
@@ -1158,10 +1196,7 @@ function paddock(pg, bays, width, height, venue, lampMaterial, glowMaterials = n
         ...screenAt(ms < 0 ? teamScreen : SCREEN.TRACES + (i * 2) % 6),
       );
     }
-    // The two wide monitors on the rear wall run as well: the line of the lap beside the times
-    for (const ms of [-1, 1]) {
-      for (const half of [0, 1]) pushPlaneTo(telemetryQuads, x + ms * 2.265 + (half ? -0.535 : 0.535), 2.565, 5.262, 1.03, 0.68, 0, Math.PI, ...screenAt(ms < 0 ? [SCREEN.TIMES, SCREEN.MAP][half] : [teamScreen, SCREEN.RADAR + (i + half) % 4][half]));
-    }
+    rearScreens();
 
     // Rolling aluminum-trimmed road flight cases tucked along garage side walls (Ref Photo 1 & 2)
     const sideSign = isApex ? 1 : (i % 2 ? 1 : -1);
@@ -1169,22 +1204,7 @@ function paddock(pg, bays, width, height, venue, lampMaterial, glowMaterials = n
     addFlightCase(x - sideSign * (innerHalf - 0.48), 2.72, 0.76, 0.56, 0.48, accent);
 
     // 2-tier tubular steel spare slick tire rack along rear side wall (z = 3.55, Ref Photo 1!)
-    const rackX = x + sideSign * (innerHalf - 0.44);
-    const rackZ = 3.55;
-    for (const endZ of [-0.88, 0.88]) {
-      beam(rackX - 0.30, 0.04, rackZ + endZ, rackX - 0.30, 1.76, rackZ + endZ, 0.028, silver, 6);
-      beam(rackX + 0.30, 0.04, rackZ + endZ, rackX + 0.30, 1.76, rackZ + endZ, 0.028, silver, 6);
-    }
-    for (const tierY of [0.36, 1.16]) {
-      beam(rackX - 0.22, tierY, rackZ - 0.90, rackX - 0.22, tierY, rackZ + 0.90, 0.024, graphite, 6);
-      beam(rackX + 0.22, tierY, rackZ - 0.90, rackX + 0.22, tierY, rackZ + 0.90, 0.024, graphite, 6);
-      const compColor = tierY < 0.8 ? (i % 2 === 0 ? 0xe42622 : 0xf2c822) : 0xe8ecf0;
-      for (let t = 0; t < 4; t++) {
-        const tz = rackZ - 0.58 + t * 0.39;
-        add(new THREE.CylinderGeometry(0.31, 0.31, 0.27, 12).rotateX(Math.PI * 0.5), rubber, rackX, tierY + 0.25, tz);
-        add(new THREE.CylinderGeometry(0.315, 0.315, 0.042, 12, 1, true).rotateX(Math.PI * 0.5), compColor, rackX, tierY + 0.25, tz);
-      }
-    }
+    tyreRack(x + sideSign * (innerHalf - 0.44), 3.55, i);
 
     // Garage mouth equipment — STRICTLY z >= -0.58 (huge clearance behind driveable pit lane z = -0.85 .. -4.45!)
     // On active #27 APEX bay, keep mouth framing clean (zero double-stacking with race-day-world Box #27 warmers/jack/N2!)
@@ -1620,6 +1640,7 @@ function paddock(pg, bays, width, height, venue, lampMaterial, glowMaterials = n
   detail.build("Service apron, shop equipment and team personnel", lamp);
   staff.build("Pit staff", lamp);
   if (staffAt.length) pg.children.at(-1).userData.people = staffAt;
+  if (staffAt.length && crewBay >= 0) pg.children.at(-1).userData.room = { x: playerBoxLocalX, z: 0, at: [DOOR_AT, 0] };
 }
 
 /** 512×256 architectural pit-building upper hospitality glass curtain-wall texture (albedo + emissiveMap). */
@@ -4300,7 +4321,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         : null;
       const pitBoxes = layout.pitLane?.boxes ?? [], boxOf = boxTeams(pitBoxes), stalls = pitBoxes.map((b, i) => ({ x: rightAlong.dot(th0) * b.along, team: boxOf[i], isPlayer: b.isPlayer }));
       const prePaddockLen = pg.children.length;
-      paddock(pg, bayCount, pitL, garageH, venue, garageLedMat, glowMaterials, playerBoxLocalX, pitWallTopY, wallSideLift, windUniform, stalls);
+      paddock(pg, bayCount, pitL, garageH, venue, garageLedMat, glowMaterials, playerBoxLocalX, pitWallTopY, wallSideLift, windUniform, stalls, rightAlong.dot(th0));
       // Recessed garage-bay interiors, equipment & floor decals are invisible inside 128px PaintProbe / 256px mirrors / 512px puddles;
       // outer facade, columns, mezzanine, hospitality glass, Race Control, canopy, sponsor barrier & Timing Tower stay on PROBE_LAYER!
       for (let pi = prePaddockLen; pi < pg.children.length; pi++) {

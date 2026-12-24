@@ -706,8 +706,10 @@ function buildPropGeos(THREE) {
     finishGeo(THREE, (() => { const g = new THREE.CylinderGeometry(0.012, 0.016, 0.26, 6, 1); g.rotateX(Math.PI * 0.5); g.translate(0.0, -0.06, 0.13); return g; })(), 0.08, 0.08, 0.08),
   ]);
   const tyre = mergeGeos(THREE, [
-    finishGeo(THREE, (() => { const g = new THREE.TorusGeometry(0.25, 0.1, 6, 16); g.rotateX(Math.PI * 0.5); return g; })(), 0.07, 0.07, 0.075),
-    finishGeo(THREE, (() => { const g = new THREE.CylinderGeometry(0.17, 0.17, 0.12, 12, 1); return g; })(), 0.55, 0.55, 0.58),
+    finishGeo(THREE, new THREE.LatheGeometry([[0.205, -0.075], [0.218, -0.105], [0.300, -0.108], [0.330, -0.075], [0.330, 0.075], [0.300, 0.108], [0.218, 0.105], [0.205, 0.075]].map(([r, y]) => new THREE.Vector2(r, y)), 16), 0.055, 0.055, 0.06),
+    finishGeo(THREE, new THREE.RingGeometry(0.248, 0.272, 16).rotateX(-Math.PI / 2).translate(0, 0.1085, 0), 0.92, 0.70, 0.08), // the colour of the compound
+    finishGeo(THREE, new THREE.CylinderGeometry(0.206, 0.206, 0.13, 14, 1), 0.16, 0.17, 0.19),
+    finishGeo(THREE, new THREE.CylinderGeometry(0.045, 0.05, 0.16, 8, 1), 0.62, 0.62, 0.64),
   ]);
   const laptop = mergeGeos(THREE, [
     finishGeo(THREE, box(THREE, 0.34, 0.02, 0.24, 0, 0, 0), 0.22, 0.23, 0.25),
@@ -3939,9 +3941,9 @@ export class CrowdLife {
     v.x = p.x; v.y = p.y; v.z = p.z;
     // Tyre-trolley mechanics at the neighbour garage
     this._teamIdx = 1 + (Math.abs(nb) % (TEAMS.length - 1));
-    this._pitPt(alongN - 2.6, -0.45, p);
+    this._pitPt(alongN - 2.6, -1.40, p); // in front of the stacks and bottles at the door, not through them
     const m1 = this._spawn(R_MECH, p.x, p.y, p.z, pit.alongYaw, v);
-    this._pitPt(alongN - 2.6, 0.25, p);
+    this._pitPt(alongN - 2.6, -0.92, p);
     const m2 = this._spawn(R_MECH, p.x, p.y, p.z, pit.alongYaw, v);
     if (m1 < 0 || m2 < 0) return this._abortPit(v);
     const t1 = this._allocProp(P_TYRE, m1, AT_ROOT);
@@ -5189,9 +5191,9 @@ export class CrowdLife {
         if (v.f[3] > 4.5 + (v.k & 3)) {
           v.f[2] = v.f[2] ? 0 : 1;
           const along = v.f[2] ? v.f[1] : v.f[0];
-          this._pitPt(along, -0.45, p);
+          this._pitPt(along, -1.40, p);
           this._moveTo(m1, p.x, p.y, p.z, 1.15);
-          this._pitPt(along, 0.25, p);
+          this._pitPt(along, -0.92, p);
           this._moveTo(m2, p.x, p.y, p.z, 1.15);
           this._setAct(m1, A_PUSH); this._setAct(m2, A_WALK);
           m1.faceMode = FM_MOVE; m2.faceMode = FM_MOVE;

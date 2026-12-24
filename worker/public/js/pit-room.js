@@ -1,0 +1,127 @@
+// Where the crew is between two stops: on stools in the second garage of its team, helmets on, the new wheels stacked in
+// their blankets beside the door. When the box is called they get up, take what they need and go to their marks; when
+// the car does not come after all they go back the same way. Places are [towards the garages, the way the cars drive]
+// in the frame of the box; the building tells whether there is such a garage.
+import { smooth, GRIP } from "./pit-body.js";
+
+const SIT = [ // heavy on both feet, or leaning on the knees, or one leg stretched
+  { hip: 0.53, back: -0.02, lean: 0.14, left: [0.15, 0.40, 0.18, 0], right: [-0.14, 0.36, -0.16, 0] },
+  { hip: 0.53, back: -0.02, lean: 0.52, left: [0.19, 0.34, 0.25, 0], right: [-0.19, 0.38, -0.25, 0] },
+  { hip: 0.53, back: -0.05, lean: 0.02, tilt: 0.04, left: [0.12, 0.36, 0.10, 0], right: [-0.17, 0.52, -0.22, 0] },
+];
+const UP = { hip: 0.878, back: -0.02, lean: 0.02, sx: 0.03, tilt: 0.03, left: [0.13, 0.10, 0.30, 0], right: [-0.14, 0.16, -0.22, 0] };
+const WALK = { hip: 0.872, back: 0, lean: 0.05, left: [0.09, 0, 0.05, 0], right: [-0.09, 0, -0.05, 0] };
+const RUN = { hip: 0.85, back: 0, lean: 0.24, left: [0.08, 0, 0.03, 0], right: [-0.08, 0, -0.03, 0] };
+const LOAD = { hip: 0.86, back: 0, lean: -0.02, left: [0.11, 0, 0.08, 0], right: [-0.11, 0, -0.08, 0] };
+const STOOP = { hip: 0.72, back: -0.12, lean: 0.80, left: [0.20, 0.12, 0.25, 0], right: [-0.19, 0.02, -0.25, 0] };
+
+/** The stools: along the wall between the two garages and along the rear wall. The building draws them here. */
+export const STOOLS = Object.freeze([[4.10, 0.92, 0], [4.76, 0.92, 0], [5.42, 0.92, 0], [6.08, 0.92, 0], [6.82, 1.62, 1], [6.82, 2.27, 1], [6.82, 2.92, 1], [6.82, 3.57, 1], [6.82, 4.22, 1], [6.82, 4.87, 1], [6.82, 5.52, 1]].map(Object.freeze));
+/** Two stacks of two wheels: those of the rear axle beside the door, those of the front axle behind them. */
+export const STACKS = Object.freeze([Object.freeze([3.42, 0.84]), Object.freeze([2.62, 0.84])]);
+export const THICK = [0.335, 0.415];            // a front and a rear wheel in its blanket, lying down
+
+// Who sits where, by [corner on the side of the garages, at the front][job]; jobs as in pit-crew.js: gun, wheel off, wheel on
+const PLACE = { far: { rear: [1, 2, 0], front: [3, 4, 5] }, near: { rear: [6, 7, -1], front: [8, 9, 10] } };
+const DELAY = { far: { rear: [0, 0.10, 0.15], front: [0.35, 0.45, 0.55] }, near: { rear: [0.70, 0.85, 0.70], front: [1.0, 1.15, 1.1] } };
+const DOOR = [2.45, 1.95];
+export const DOOR_AT = 2.15;                    // the front of the building, from the middle of the box
+
+export class PitRoom {
+  /** side: +1 when the garages are on the left of the cars. */
+  constructor(side) {
+    this.side = side; this.open = false;         // whether the building has the second garage
+    this.base = 0;                               // height of its floor at the door above the box
+    this.ways = []; this.p = new Float64Array(3);
+    for (let k = 0; k < 4; k++) {
+      const near = (k % 2 ? -1 : 1) === side ? "near" : "far", end = k < 2 ? "front" : "rear";
+      for (let job = 0; job < 3; job++) {
+        const at = PLACE[near][end][job], stool = STOOLS[at], from = stool ?? [3.35, 1.75, 0], n = [[from[0], from[1]]], stack = STACKS[k < 2 ? 0 : 1];
+        if (stool?.[2]) n.push([5.4, 1.75 + 0.12 * job]);
+        if (job === 2) n.push([stack[0] + (near === "far" ? (k < 2 ? -0.20 : -0.37) : k < 2 ? 0.24 : 0.10), stack[1] + 0.64]); // to the wheels first, each from his side
+        const pick = job === 2 ? n.length - 1 : -1; n.push([DOOR[0], DOOR[1] + (end === "front" ? 0.35 : -0.25)]);
+        if (near === "far") n.push(end === "front" ? [0.2, 2.15 - 0.45 * job] : [0.2, 0.75 - 0.5 * job]); else if (end === "rear") n.push([1.62 - 0.1 * job, 0.1]);
+        this.ways.push(this._way(n, { stool: !!stool, yaw: !stool ? -side * 1.9 : stool[2] ? -side * Math.PI / 2 : 0, wait: DELAY[near][end][job], pick, load: job === 2 }));
+      }
+    }
+    this.ways[14] = this._way([[2.55, 3.05]], { yaw: -side * 1.75, wait: 0.5 });
+  }
+
+  _way(nodes, o) { return { n: nodes, m: nodes.length + 1, s: 1e9, v: 0, t: 0, held: 1, down: 1, there: true, len: 0, at: new Float64Array(3), ...o }; }
+
+  /** Everybody at once on his stool, or at his mark. */
+  settle(home) { for (const w of this.ways) if (w) { w.s = home ? 0 : 1e9; w.v = 0; w.t = 0; w.held = w.down = home ? 0 : 1; w.there = !home; } }
+
+  /** Height of the ground at x: the floor of the garages lies a little higher than the lane and rises towards the rear. */
+  floor(x) { const d = x * this.side - DOOR_AT; return !this.open || d < -0.12 ? 0 : (this.base + 0.036) * Math.min(1, (d + 0.12) / 0.16) + 0.024 * Math.max(0, Math.min(1, (d - 2.75) / 1.45)) + 0.016 * Math.max(0, Math.min(1, (d - 4.2) / 1.45)); }
+
+  /** Whether everybody has arrived. */
+  get out() { for (const w of this.ways) if (w && !w.there) return false; return true; }
+
+  _spot(w, i, px, pz) { // corner i of his way; the last one is where he works, which moves with the car
+    const p = this.p; if (i >= w.n.length) { p[0] = px; p[1] = pz; } else { p[0] = this.side * w.n[i][0]; p[1] = w.n[i][1]; } return p;
+  }
+
+  /**
+   * One tick for somebody whose mark is at px, pz. False when he is there and works; otherwise he sits, walks or takes his
+   * wheel, and the body is placed. hurry: the car is already in the pit lane.
+   */
+  guide(i, b, dt, home, hurry, px, pz, people = null) {
+    const w = this.ways[i]; if (!w || (w.there && !home)) { if (w) w.back = false; return false; }
+    if (w.there && w.load && w.down > 0) { w.back = true; w.down = Math.max(0, w.down - dt / 0.7); return false; } // first the wheel comes up from the ground
+    let len = 0, stop = -1; const p = this.p, m = w.m; { let x = 0, z = 0; for (let k = 0; k < m; k++) { this._spot(w, k, px, pz); if (k) len += Math.hypot(p[0] - x, p[1] - z); if (k === w.pick) stop = len; x = p[0]; z = p[1]; } } w.len = len;
+    w.there = false; if (w.s > len) w.s = len; w.t = home ? 0 : w.t + dt;
+    let to = home ? -1.35 : w.t < w.wait * (hurry ? 0.75 : 1.9) ? 0 : (hurry ? 3.7 : 1.7) * (w.load && w.held > 0 ? 0.88 : 1);
+    to *= w.slow ?? 1; if (home && w.s <= 0) to = 0;
+    if (stop >= 0) { // at the stack: he bends, takes his wheel and goes on; or he puts it back
+      const by = Math.abs(w.s - stop) < 0.05;
+      if (by && !home && w.held < 1) { w.held = Math.min(1, w.held + dt / (hurry ? 0.40 : 0.75)); to = 0; } else if (by && home && w.held > 0) { w.held = Math.max(0, w.held - dt / 0.8); to = 0; }
+      if (by && to === 0) w.s = stop;
+    }
+    w.v += Math.max(-9 * dt, Math.min(7 * dt, to - w.v)); if (to === 0) w.v = 0; const was = w.s; w.s = Math.max(0, Math.min(len, w.s + w.v * dt));
+    if (stop >= 0) { if (!home && was < stop && w.s > stop && w.held < 1) w.s = stop; if (home && was > stop && w.s < stop && w.held > 0) w.s = stop; }
+    if (!home && w.s >= len) { w.there = true; w.down = 0; return false; }
+
+    b.quick = 4.2; b.haste = w.s <= 0 ? 6 : w.load && w.held > 0 ? 8 : 11;
+    if (w.s <= 0 && (home || w.t < w.wait)) { // on the stool, or beside the door
+      this._spot(w, 0, px, pz); b.place(p[0], p[1], w.yaw + (w.stool ? 0.10 * Math.sin(i * 5.1) : 0), w.stool ? SIT[(i * 5 + (b.clock / 23 | 0)) % 3] : UP);
+      const n = (b.clock / 6.5 + i * 0.37) % 3, side = i % 2 ? 1 : -1, c = Math.cos(w.yaw), s = Math.sin(w.yaw), to0 = n < 1.6 ? 0.2 : n < 2.4 ? side * 1.4 : -0.6; // most watch the lane, now and then one speaks to his neighbour
+      b.look[0] = p[0] + s * 3 + c * to0 * 2; b.look[1] = n < 1.6 ? 1.35 : 1.15; b.look[2] = p[1] + c * 3 - s * to0 * 2; if (w.stool && w.yaw === 0) { b.look[0] -= this.side * 3; }
+      if (w.stool) { b.rest(0, "knee"); b.rest(1, "knee"); } else { b.rest(0); b.rest(1); }
+      return true;
+    }
+    let x = 0, z = 0, dx = 0, dz = 1, left = w.s;
+    for (let k = 0; k < m; k++) { this._spot(w, k, px, pz); if (k) { const l = Math.hypot(p[0] - x, p[1] - z) || 1e-6; dx = (p[0] - x) / l; dz = (p[1] - z) / l; if (left <= l || k === m - 1) { x += dx * Math.min(left, l); z += dz * Math.min(left, l); break; } left -= l; } x = p[0]; z = p[1]; }
+    if (home) { dx = -dx; dz = -dz; }
+    let aside = 0; w.slow = 1; if (people && w.v !== 0) for (let j = 0; j < people.length; j++) { // nobody walks through a colleague: behind one who walks he slows down, round one who stands he steps aside
+      if (j === i) continue; const o = people[j].at, rx = o[0] - x, rz = o[2] - z, d = Math.hypot(rx, rz), front = rx * dx + rz * dz; if (d > 0.72 || front < -0.12) continue;
+      const u = this.ways[j], goes = u && !u.there && Math.abs(u.v) > 0.4 && Math.sin(people[j].yaw) * dx + Math.cos(people[j].yaw) * dz > 0.3;
+      if (goes) { if (front > 0.08 || j < i) w.slow = Math.min(w.slow, Math.max(0.12, (d - 0.34) / 0.38)); } else aside += (rx * dz - rz * dx >= 0 ? -1 : 1) * (0.72 - d) * 1.1;
+    }
+    w.off = (w.off || 0) + (Math.max(-0.55, Math.min(0.55, aside)) * Math.min(1, w.s / 0.5) - (w.off || 0)) * (1 - Math.exp(-7 * dt)); x += dz * w.off; z -= dx * w.off;
+    const fast = Math.abs(w.v) > 2.4, bends = stop >= 0 && Math.abs(w.s - stop) < 0.05 && w.held < 1; let yaw = Math.atan2(dx, dz);
+    if (bends) { const q = STACKS[i < 6 ? 0 : 1]; yaw = Math.atan2(this.side * q[0] - x, q[1] - z); }
+    b.place(x, z, yaw, bends ? STOOP : w.load && w.held > 0 ? LOAD : fast ? RUN : WALK);
+    b.look[0] = x + Math.sin(yaw) * 4; b.look[1] = bends ? 0.4 : 1.2; b.look[2] = z + Math.cos(yaw) * 4;
+    if (w.load && (w.held > 0 || bends)) { /* the hands are on the wheel: see carry() */ } else if (fast) for (let k = 0; k < 2; k++) this._swing(b, k); else { b.rest(0); b.rest(1); }
+    return true;
+  }
+
+  /** At a run the arms are bent and swing against the legs. */
+  _swing(b, k) {
+    const s = Math.sin(b.yaw), c = Math.cos(b.yaw), f = b.feet[1 - k], g = k ? -1 : 1, a = Math.max(-1, Math.min(1, ((f.x - b.at[0]) * s + (f.z - b.at[2]) * c) / 0.38)), l = g * (0.26 - 0.05 * Math.max(0, a)), d = 0.10 + 0.20 * a;
+    b.hold(k, "run", b.at[0] + c * l + s * d, 1.03 + 0.13 * a, b.at[2] - s * l + c * d, -g * c, -0.1, g * s, s, 0.25 + 0.5 * a, c, GRIP.TUBE, 0.2);
+  }
+
+  /** The wheel of corner k while it is not at its mark: `wheel` is filled with its place. Only for those who carry. */
+  carry(k, b, wheel, dt) {
+    const w = this.ways[k * 3 + 2], rear = k > 1 ? 1 : 0, stack = STACKS[rear], top = (k % 2 ? -1 : 1) === this.side ? 1 : 0, h = THICK[rear], a = smooth(w.held);
+    if (w.there && !w.back) { w.down = Math.min(1, w.down + dt / 0.55); if (w.down >= 1) { wheel.flat = 0; return; } }
+    const s = Math.sin(b.yaw), c = Math.cos(b.yaw), up = 0.93, inward = (k % 2 ? 1 : -1) * Math.PI / 2; // the way the axle looks when it stands at its mark
+    let x = b.at[0] + s * 0.36, y = up, z = b.at[2] + c * 0.36, yaw = b.yaw - inward, flat = 1 - a;
+    if (a < 1) { const sx = this.side * stack[0], sy = h * (0.5 + top) + this.floor(this.side * stack[0]), sz = stack[1]; x = sx + (x - sx) * a; y = sy + (y - sy) * a + 0.10 * Math.sin(Math.PI * a); z = sz + (z - sz) * a; }
+    if (w.there) { const d = smooth(w.down); x += (wheel.x - x) * d; y += (wheel.y - y) * d; z += (wheel.z - z) * d; yaw += Math.atan2(Math.sin(wheel.yaw - yaw), Math.cos(wheel.yaw - yaw)) * d; flat = 0; }
+    wheel.x = x; wheel.y = y; wheel.z = z; wheel.yaw = yaw; wheel.flat = flat; if (w.there) return;
+    if (w.held > 0 || (Math.abs(b.leanTo - STOOP.lean) < 0.01)) for (let n = 0; n < 2; n++) { const g = n ? -1 : 1, r = 0.355; b.hold(n, "carry", x + c * g * r, y - 0.04, z - s * g * r, -g * c, 0.12, g * s, s, 0.05, c, GRIP.WHEEL, 0.22); }
+  }
+}
