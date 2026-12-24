@@ -12,7 +12,8 @@ import { BONE, standingFrames, unfold } from "../public/js/pit-figures.js";
 const DT = 1 / 60, STOP = 2.45, START = [0.18, 0.3, 0.22, 0.34];
 
 const kit = unfold(new Uint8Array(gunzipSync(readFileSync(new URL("../public/models/pit.bin", import.meta.url)))).buffer);
-const JACK = [...new Set(kit.index.subarray(kit.parts[15].start, kit.parts[15].start + kit.parts[15].count))].map((v) => [0, 1, 2].map((k) => kit.position[v * 4 + k] / 4096).concat(kit.skin[v * 4])).filter((p) => p[1] < 0.15);
+const ARM = [...new Set(kit.index.subarray(kit.parts[15].start, kit.parts[15].start + kit.parts[15].count))].map((v) => [0, 1, 2].map((k) => kit.position[v * 4 + k] / 4096).concat(kit.skin[v * 4]));
+const JACK = ARM.filter((p) => p[1] < 0.15);
 
 /** A whole stop: the car rolls in, stands `at` metres past the mark, is served and leaves. */
 function stop({ side = 1, at = 0.1, out = 0, yaw = 0, last = STOP, hurt = false, dec = 9, each }) {
@@ -78,6 +79,18 @@ describe("a pit stop", () => {
       } });
       expect(low).toBeGreaterThan(-0.002); expect(bar).toBeGreaterThan(0.18);
     }
+  });
+
+  it("the rear jack carries the tail: its arm ends at the underside, while the car stands and while it hangs", () => {
+    const rest = new Map();
+    stop({ each: (crew, car) => {
+      if (!car.near || car.v > 0.01 || !car.serving) return;
+      let top = -9;
+      for (const [x, y, z, arm] of ARM) if (arm) top = Math.max(top, crew.pads[1][10] + crew.pads[1][1] * x + crew.pads[1][4] * y + crew.pads[1][7] * z);
+      if (crew.pull[1] > 0.99 && car.lift > 0.09) rest.set("up", top - (car.y + car.lift));
+    } });
+    expect(rest.get("up")).toBeGreaterThan(0.03); // the tail is 0.05 above the car's origin there
+    expect(rest.get("up")).toBeLessThan(0.07);
   });
 
   it("a foot on the ground does not slide", () => {

@@ -4,6 +4,7 @@
 import { Body, GRIP, smooth } from "./pit-body.js";
 import { CREW_A, CREW_B, GUN, JACK } from "./pit-figures.js";
 import { PitRoom } from "./pit-room.js";
+import { HUB_R } from "./car-size.js";
 
 const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
 const mix = (a, b, t) => a + (b - a) * t, near = (a) => Math.atan2(Math.sin(a), Math.cos(a));
@@ -11,7 +12,8 @@ export const HUB_X = 0.84, HUB_Z = 1.30, TYRE = 0.33, NUT = 0.118;
 const REST = 0.337;                            // height of a wheel that stands on the ground
 const GUN_OUT = 0.47;                          // how far the gun draws back to let the wheels pass
 const WALK = 1.6;                               // how fast they follow the car while it rolls in, m/s
-const LIFT = 0.095, NOSE = 2.29, TAIL = -1.98; // height of the car on its jacks, and where they take hold of it
+const LIFT = 0.095, NOSE = 2.29, TAIL = HUB_R - 0.65; // height of the car on its jacks, and where they take hold of it
+const TALL = 2.92, SOLE = 0.03;                 // the tail stands higher than the nose: so much taller is the arm of the rear jack, above its foot
 
 // where the jacks are parked between two stops, [towards the garages, ahead, turned from the way the cars drive towards the lane]
 const PARK = [[1.92, 5.22, 1.57], [1.92, -4.35, 0.12]];
@@ -325,8 +327,8 @@ export class PitCrew {
     const L = this.pull, lift = L[i] = this.fresh ? want : L[i] + clamp(want - L[i], -dt / 0.12, dt / 0.34);
     const ax = px - dx * 0.175, az = pz - dz * 0.175, h = 0.062;
     for (let n = 0; n < 2; n++) {
-      const f = n ? this.pads[i] : this.jack[i], a = n ? PAD * lift : -LEVER * (1 - Math.min(1, lift)), cy = Math.cos(a), sy = Math.sin(a);
-      f[0] = dz; f[1] = 0; f[2] = -dx; f[6] = dx * cy; f[7] = sy; f[8] = dz * cy; f[3] = -dx * sy; f[4] = cy; f[5] = -dz * sy; f[9] = ax - f[3] * h; f[10] = h - f[4] * h; f[11] = az - f[5] * h;
+      const f = n ? this.pads[i] : this.jack[i], a = n ? PAD * lift : -LEVER * (1 - Math.min(1, lift)), cy = Math.cos(a), sy = Math.sin(a), k = n && i ? TALL : 1, o = SOLE * (1 - k) - h;
+      f[0] = dz; f[1] = 0; f[2] = -dx; f[6] = dx * cy; f[7] = sy; f[8] = dz * cy; f[9] = ax - dx * sy * o; f[10] = h + cy * o; f[11] = az - dz * sy * o; f[3] = -dx * sy * k; f[4] = cy * k; f[5] = -dz * sy * k;
     }
   }
 

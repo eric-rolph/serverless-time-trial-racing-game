@@ -21,6 +21,7 @@
 // Render-only and strictly zero-allocation in every runtime method. Never touches
 // sim.wasm, input quantization, lap logging, or replay determinism.
 import * as THREE from "../vendor/three.module.js";
+import { HUB_R } from "./car-size.js";
 
 // ---- Anatomical lattice resolution: 5 × 4 × 11 = 220 nodes ----------------
 const NX = 5, NY = 4, NZ = 11;
@@ -143,11 +144,11 @@ const PART_TEAR_SEAMS = Object.freeze({
     Object.freeze({ minX: -0.33, maxX: 0.33, minY: 0.38, maxY: 0.78, minZ: -0.385, maxZ: -0.385 }),
   ]),
   diffuser: Object.freeze([
-    Object.freeze({ minX: -0.56, maxX: 0.56, minY: -0.18, maxY: 0.12, minZ: -1.58, maxZ: -1.58 }),
-    Object.freeze({ minX: -0.54, maxX: 0.54, minY: 0.12, maxY: 0.12, minZ: -2.18, maxZ: -1.58 }),
+    Object.freeze({ minX: -0.37, maxX: 0.37, minY: -0.17, maxY: -0.05, minZ: HUB_R - 0.15, maxZ: HUB_R - 0.15 }),
+    Object.freeze({ minX: -0.12, maxX: 0.12, minY: -0.02, maxY: -0.02, minZ: HUB_R - 0.42, maxZ: HUB_R - 0.15 }),
   ]),
   rear_wing: Object.freeze([
-    Object.freeze({ minX: -0.26, maxX: 0.26, minY: 0.08, maxY: 0.52, minZ: -1.96, maxZ: -1.96 }),
+    Object.freeze({ minX: -0.085, maxX: 0.085, minY: 0.14, maxY: 0.18, minZ: HUB_R - 0.30, maxZ: HUB_R - 0.13 }), // feet of the pylons
   ]),
   mirror_L: Object.freeze([
     Object.freeze({ minX: 0.29, maxX: 0.32, minY: 0.38, maxY: 0.41, minZ: 0.60, maxZ: 0.69 }), // feet of the two stays

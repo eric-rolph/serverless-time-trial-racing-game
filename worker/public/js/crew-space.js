@@ -22,6 +22,7 @@
  * World space is x, z on the ground and y up; a yaw of 0 looks along +z, and the left hand is on the +x side.
  * Lists of points are flat: x0, z0, x1, z1 ...
  */
+import { HUB_R } from "./car-size.js";
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const TAU = Math.PI * 2;
@@ -73,11 +74,12 @@ export const CAR_PIECES = Object.freeze([
   { name: "fin", bit: 8, c: [0, 0.58, -0.92], h: [0.07, 0.17, 0.32], tilt: -0.15 },
   { name: "engine", bit: -1, c: [0, 0.08, -0.77], h: [0.50, 0.23, 0.20] },
   { name: "engine tail", bit: -1, c: [0, 0.09, -1.12], h: [0.33, 0.24, 0.17] },
-  { name: "gearbox", bit: -1, c: [0, 0.10, -1.56], h: [0.27, 0.24, 0.48] },
-  { name: "gearbox cover", bit: -1, c: [0, 0.34, -1.36], h: [0.10, 0.12, 0.22], tilt: -0.30 },
+  { name: "gearbox", bit: -1, c: [0, 0.09, HUB_R + 0.03], h: [0.155, 0.21, 0.28] },
+  { name: "tail", bit: -1, c: [0, 0.125, HUB_R - 0.50], h: [0.115, 0.10, 0.255] },
+  { name: "tailpipe", bit: -1, c: [0, 0.272, HUB_R - 0.18], h: [0.060, 0.060, 0.22] },
   { name: "rear axle", bit: -1, c: [0, 0.05, -1.26], h: [0.66, 0.16, 0.22] },
-  { name: "diffuser", bit: 9, c: [0, -0.04, -1.90], h: [0.55, 0.14, 0.31] },
-  { name: "rear wing", bit: 3, c: [0, 0.57, -1.91], h: [0.62, 0.355, 0.285] },
+  { name: "diffuser", bit: 9, c: [0, -0.075, HUB_R - 0.14], h: [0.38, 0.095, 0.285] },
+  { name: "rear wing", bit: 3, c: [0, 0.395, HUB_R - 0.46], h: [0.585, 0.315, 0.305] },
   { name: "wheel front right", bit: 10, kind: WHEEL, c: [-0.84, 0.03, 1.30], h: [0.155, 0.34, 0] },
   { name: "wheel front left", bit: 11, kind: WHEEL, c: [0.84, 0.03, 1.30], h: [0.155, 0.34, 0] },
   { name: "wheel rear right", bit: 12, kind: WHEEL, c: [-0.84, 0.03, -1.30], h: [0.195, 0.34, 0] },

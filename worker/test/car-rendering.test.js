@@ -6,6 +6,7 @@ import { BufferGeometry, Color, Float32BufferAttribute, Matrix4, ShaderLib, Text
 import { GLTFLoader } from "../public/vendor/GLTFLoader.js";
 import { buildCar, buildWheel, clipGeometryByPlane } from "../public/js/car.js";
 import { Crumple } from "../public/js/crumple.js";
+import { HUB_R, TAIL_LAMP } from "../public/js/car-size.js";
 
 const player = () => buildCar(0xed3b31, 1, false, true);
 const named = (car, name) => car.getObjectByName("AR-01 / " + name);
@@ -263,7 +264,7 @@ describe("AR-01 rendering batches", () => {
     expect(wash?.isMesh).toBe(true);
     expect(wash.geometry.parameters.width).toBeCloseTo(1.90, 2);
     expect(wash.geometry.parameters.height).toBeCloseTo(1.55, 2);
-    expect(wash.position.z).toBeCloseTo(-2.38, 2);
+    expect(wash.position.z).toBeCloseTo(HUB_R - 0.98, 2); // just behind the tail
 
     car.userData.setHeadlights(0);
     car.userData.updateTelemetry({ brake: 1, wetness: 0, timeSec: 1.0 });
@@ -411,8 +412,8 @@ describe("AR-01 rendering batches", () => {
     };
     carbonGloss.onBeforeCompile(glossShader);
     expect(glossShader.fragmentShader).toContain("vec3(0.016, 0.018, 0.022) + sampledDiffuseColor.rgb * 0.52");
-    expect(glossShader.fragmentShader).toContain("length(vCarbonPos - vec3(0.0, 0.14, -2.14))");
-    expect(glossShader.fragmentShader).toContain("exp(-dRain * dRain * 18.0)");
+    expect(glossShader.fragmentShader).toContain(`length(vCarbonPos - vec3(0.0, 0.13, ${TAIL_LAMP[2].toFixed(3)}))`);
+    expect(glossShader.fragmentShader).toContain("exp(-dRain * dRain * 55.0)");
     expect(glossShader.fragmentShader).toContain("rbEndplate");
     expect(glossShader.fragmentShader).not.toContain("smoothstep(-1.80, -2.05");
 

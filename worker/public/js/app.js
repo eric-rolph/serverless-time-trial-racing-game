@@ -46,6 +46,7 @@ import { EngineAudio, RIVAL_HEAR_M } from "./audio.js";
 import { voiceClips } from "./voice-clips.js";
 import { setupSound } from "./sound-setup.js";
 import { buildCar, buildWheel, setStaticWheelLoad } from "./car.js";
+import { TAILPIPE } from "./car-size.js";
 import { DEFAULT_TEAM_ID, resolveTeamLivery, TEAM_LIVERIES } from "./liveries.js";
 import { clipControls } from "./replay-clip.js";
 import { loadHeroAssets, loadGisMountain } from "./assets.js";
@@ -10725,13 +10726,13 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   if (postFxEnabled) {
     // Sync camera world/inverse matrices before projecting exhaust plumes so shimmer never lags 1 frame
     camera.updateMatrixWorld();
-    // Zero-alloc exhaust thermal plume projection anchored at true twin tailpipes (0, 0.22, -2.18)
+    // Zero-alloc exhaust thermal plume projection anchored just behind the mouth of the tailpipe
     // with exponential aerodynamic slipstream dissipation & wet cooling (player -> _heatPlume0, ahead rival -> _heatPlume1)
     const wetCoolExh = 1.0 - Math.min(0.70, (lighting.wetness || 0) * 0.70);
     if (started && !photo.active && (isCockpitLike(cameraMode) || cameraMode === "bumper")) {
       _heatPlume0.set(0, 0, 0, 0);
     } else {
-      car.localToWorld(_heatWorld.set(0, 0.22, -2.18));
+      car.localToWorld(_heatWorld.set(0, TAILPIPE[1], TAILPIPE[2] - 0.05));
       _heatProj.copy(_heatWorld).applyMatrix4(camera.matrixWorldInverse);
       const linZ0 = -_heatProj.z;
       _heatProj.copy(_heatWorld).project(camera);
@@ -10766,7 +10767,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
         bestRival = rc;
       }
       if (bestRival?.mesh) {
-        bestRival.mesh.localToWorld(_heatWorld.set(0, 0.22, -2.18));
+        bestRival.mesh.localToWorld(_heatWorld.set(0, TAILPIPE[1], TAILPIPE[2] - 0.05));
         _heatProj.copy(_heatWorld).applyMatrix4(camera.matrixWorldInverse);
         const linZ1 = -_heatProj.z;
         _heatProj.copy(_heatWorld).project(camera);
