@@ -1083,9 +1083,13 @@ function paddock(pg, bays, width, height, venue, lampMaterial, glowMaterials = n
       const compound = [0xe42622, 0xf2c822, 0xe8ecf0, 0x2f9e4f, 0xf2c822][(seed + (tierY < 0.8 ? 0 : 2)) % 5];
       for (let t = 0; t < 4; t++) {
         const tz = rackZ - 0.58 + t * 0.39, ty = tierY + 0.275;
-        add(new THREE.LatheGeometry([[0.205, 0.095], [0.216, 0.135], [0.285, 0.140], [0.319, 0.112], [0.319, -0.112], [0.285, -0.140], [0.216, -0.135]].map(([r, y]) => new THREE.Vector2(r, -y)), 14).rotateX(Math.PI * 0.5), rubber, rackX, ty, tz);
-        add(new THREE.CircleGeometry(0.21, 12).rotateY(Math.PI), 0x3a424c, rackX, ty, tz - 0.092);
-        add(new THREE.RingGeometry(0.085, 0.150, 10).rotateY(Math.PI), 0x12151a, rackX, ty, tz - 0.094); add(new THREE.CircleGeometry(0.034, 6).rotateY(Math.PI), chrome, rackX, ty, tz - 0.097);
+        // Only the outer two show a side of their own: rims and inner walls of the others would never be seen
+        add(new THREE.LatheGeometry([[0.205, 0.095], [0.216, 0.135], [0.285, 0.140], [0.319, 0.112], [0.319, -0.112], [0.285, -0.140], [0.216, -0.135]].slice(0, t === 3 ? 7 : 5).map(([r, y]) => new THREE.Vector2(r, -y)), 14).rotateX(Math.PI * 0.5), rubber, rackX, ty, tz);
+        if (t === 3) add(new THREE.CircleGeometry(0.22, 12), 0x3a424c, rackX, ty, tz + 0.1);
+        if (t === 0) {
+          add(new THREE.CircleGeometry(0.21, 12).rotateY(Math.PI), 0x3a424c, rackX, ty, tz - 0.092);
+          add(new THREE.RingGeometry(0.085, 0.150, 10).rotateY(Math.PI), 0x12151a, rackX, ty, tz - 0.094); add(new THREE.CircleGeometry(0.034, 6).rotateY(Math.PI), chrome, rackX, ty, tz - 0.097);
+        }
         add(new THREE.RingGeometry(0.252, 0.274, 14).rotateY(Math.PI), compound, rackX, ty, tz - 0.1425);
       }
     }
