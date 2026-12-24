@@ -1256,7 +1256,7 @@ export class RaceEngineerDirector {
     if (inPit || speed < 10) return null;
 
     // --- PRIORITY 2: Tactical Racecraft & Helpful Braking Coaching ---
-    if (inRace) {
+    if (inRace && !tel.neutral) { // nobody attacks or defends behind a safety car
       if (tel.rivalLockupAhead && tel.rivalLockupCode) {
         const rCode = tel.rivalLockupCode;
         if (rCode !== this._prevRivalLockCode) {

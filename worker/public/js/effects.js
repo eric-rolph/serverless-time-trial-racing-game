@@ -3225,6 +3225,17 @@ export class RaceEffects {
     return n;
   }
 
+  /** A dead engine: the thick pale trail of burning oil behind a car that rolls out. `amount` 0..1; call it every 0.05 s or so. */
+  emitEngineSmoke(pos, amount = 1) {
+    const p = this._readPos(pos, this._fxPos);
+    if (!p) return;
+    const a = Math.max(0, Math.min(1, amount));
+    this._spawnPos.set(p.x + (Math.random() - 0.5) * 0.3, p.y, p.z + (Math.random() - 0.5) * 0.3);
+    this._spawnVel.set((Math.random() - 0.5) * 0.8, 0.5 + Math.random() * 0.6, (Math.random() - 0.5) * 0.8);
+    this._spawnSmoke(this._spawnPos, this._spawnVel, 0.35 + 0.25 * a, 1.4 + (1.6 + Math.random()) * a, 1.6 + 1.4 * a + Math.random() * 0.6,
+      Math.random() > 0.4 ? 0xd3d8de : 0xaeb5bd, 0.18 + 0.3 * a, 1.1, 0.3, 1.0, p.y - 0.6);
+  }
+
   /** Glowing coals or embers knocked out of a fire: they arc with `vel`, cool and go out. */
   emitEmbers(pos, vel = null, count = 12) {
     const p = this._readPos(pos, this._fxPos);

@@ -558,3 +558,18 @@ describe("DestructionManager.smashSpectatorArea", () => {
     }
   });
 });
+
+describe("engine smoke", () => {
+  it("puts a trail behind a dead engine that is seen from far, not the wisp of a grill", () => {
+    const fx = new RaceEffects(new THREE.Scene()), at = new THREE.Vector3(0, 1, 0);
+    const seen = (emit) => {
+      for (const p of fx._smokePool) p.alive = false;
+      for (let k = 0; k < 20; k++) emit();
+      return fx._smokePool.reduce((sum, p) => sum + (p.alive ? p.size1 * p.size1 * p.peakAlpha : 0), 0);
+    };
+    const engine = seen(() => fx.emitEngineSmoke(at, 1)), stands = seen(() => fx.emitEngineSmoke(at, 0.25)), grill = seen(() => fx.emitGrillSmoke(at, 1));
+    expect(engine).toBeGreaterThan(5 * grill);
+    expect(engine).toBeGreaterThan(3 * stands);
+    expect(stands).toBeGreaterThan(0);
+  });
+});

@@ -334,7 +334,19 @@ export function solvePace(track, geom, targetMs, style = EVEN, wet = false) {
   const grip = (lo + hi) / 2, plan = speedsFor(geom, line, grip, style, wet);
   const at = lapMsOn(line, plan, wet, 1, null, false, deploy);
   const sens = Math.min(-0.12, (lapMsOn(line, plan, wet, 1.01, null, false, deploy) / at - 1) / 0.01);
-  return { grip, plan, sens, line, deploy, lapMs: at * FOLLOW_LOSS };
+  // What is left of the brakes when he stops the car as he does on every lap: that is what a late lunge can use
+  const spare = clamp(0.96 - BRAKE * grip ** 1.5 * style.brake, 0.03, 0.17);
+  return { grip, plan, sens, line, deploy, spare, apex: nextApex(plan), lapMs: at * FOLLOW_LOSS };
+}
+/** For every sample the next place where the car is slowest: the point a driver brakes for. */
+function nextApex(plan) {
+  const S = plan.length, out = new Int32Array(S);
+  for (let i = 2 * S - 1, at = 0; i >= 0; i--) {
+    const j = i % S;
+    if (plan[j] < 90 && plan[j] < plan[(j + 1) % S] && plan[j] <= plan[(j - 1 + S) % S]) at = j;
+    out[j] = at;
+  }
+  return out;
 }
 /** A driver follows his speeds with a small delay and is never quite on the line. */
 const FOLLOW_LOSS = 1.0015;

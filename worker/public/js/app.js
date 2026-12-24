@@ -54,6 +54,8 @@ import { buildAmbience } from "./ambience.js";
 import { PitLaneManager, PIT_SERVICE_DURATION_SEC, PIT_WING_SWAP_SEC, needsWingRepair } from "./pit-lane.js";
 import { Lighting, WORLD_ATMO, applyWorldAtmosphere } from "./lighting.js";
 import { SEASON_ROUNDS, SEASON_TRIES, Season, periodOf } from "./season.js";
+import { SAFETY_CAR_LAPS } from "./safety-car.js";
+import { SafetyCarView } from "./safety-car-view.js";
 import { LEVELS, nearestLevel } from "./rival-pace.js";
 import { moodFor } from "./track-moods.js";
 import { graphicsControls } from "./graphics.js";
@@ -1421,6 +1423,7 @@ function onAiIncident(ev) {
   _contactPos.set(ev.pos[0], ev.pos[1] + 0.4, ev.pos[2]);
   _contactNrm.set(ev.normal[0], ev.normal[1], ev.normal[2]);
   if (ev.type === "ai_retired") {
+    if (ev.cause === "engine") return; // no crash: it only rolls out, smoking
     effects.emitImpactBurst?.(_contactPos, _contactNrm, ev.severity, 1.4);
     const d = camera.position.distanceTo(_contactPos);
     if (d < 400) audio.worldCrash?.("armco", ev.severity, _contactPos, 18);
@@ -2030,7 +2033,7 @@ const _engTel = {
   unsafeReleaseHold: false, frontWingDamage: 0, damage: 0, partFlags: 0,
   gapAheadSec: Infinity, gapBehindSec: Infinity, aheadCode: "", behindCode: "",
   playerPos: 1, drsEligible: false, raceElapsedSec: 0,
-  rivalLockupAhead: false, rivalLockupCode: "",
+  neutral: false, rivalLockupAhead: false, rivalLockupCode: "",
 };
 const _tvOnboardOpts = { cornerTag: "", didCut: false, reverse: false };
 const _tvInsertOpts = { allowOnboard: true, dynamicBrakingInsert: true };
@@ -2368,6 +2371,9 @@ engineer.onBoxToggle = (confirmed) => {
   syncPitMfdUI();
 };
 const season = new Season({ playerTeamId: activeTeamLivery.id });
+const _smokeAt = new THREE.Vector3();
+let _engineSmokeSec = 0;
+let safetyCarView = null; // made with the first race that is long enough for one
 const aiRace = new AIRaceManager(track, {
   scene,
   heroAssets,
@@ -3671,7 +3677,7 @@ function onAIRaceFinished(standings, red = false) {
   if (!after.out.solemn) crowdLife?.notify?.("checkered", _clCheck);
 
   const seasonResult = !ranked ? null
-    : season.record({ period: periodOf({ nextRotationMs: nextRotationMs() }), circuit: $("trackName")?.textContent || "", rows, contacts: aiRace.totalContacts });
+    : season.record({ period: periodOf({ nextRotationMs: nextRotationMs() }), circuit: $("trackName")?.textContent || "", rows, contacts: aiRace.totalContacts, fights: aiRace.story.playerFights() });
 
   // Identify fastest-lap holder across final classification
   let flId = null;
@@ -3767,7 +3773,12 @@ function onAIRaceFinished(standings, red = false) {
       `<div class="rsCell"><span class="rsLbl">Places won</span><span class="rsVal ${gdCls}">${gdStr}</span></div>` +
       penCell;
     if (!solemn) $("result").append(podiumWrap);
+    const story = document.createElement("section"), told = solemn ? [] : aiRace.story.report(rows);
+    story.className = "raceStory";
+    if (told.length) story.append(Object.assign(document.createElement("h3"), { textContent: "The race" }), ...told.map((s) => Object.assign(document.createElement("p"), { textContent: s })));
+    if (told.length && aiRace.story.chart.length > 4) story.insertAdjacentHTML("beforeend", aiRace.story.svg(rows, (r) => r.hexCss || "#59e1d6"));
     $("result").append(tbl, strip);
+    if (told.length) $("result").append(story);
     const decisions = aiRace.stewards.list();
     if (decisions.length) {
       const box = document.createElement("details"), list = document.createElement("ul");
@@ -3798,7 +3809,7 @@ function onAIRaceFinished(standings, red = false) {
       const line = document.createElement("p"), r = seasonResult;
       line.className = "seasonLine";
       line.textContent = !r.counted ? `Season: your ${SEASON_TRIES} tries on this circuit are used up.`
-        : `Season round ${r.round} of ${SEASON_ROUNDS}: ${r.points} points${r.improved ? "" : " from your best try"}, P${r.view.place} overall. ${r.triesLeft ? `${r.triesLeft} ${r.triesLeft === 1 ? "try" : "tries"} left here.` : "No tries left here."}${r.goal ? ` Goal ${r.goal.done ? "reached" : "missed"}: ${r.goal.text.toLowerCase()}.` : ""}`;
+        : `Season round ${r.round} of ${SEASON_ROUNDS}: ${r.points} points${r.improved ? "" : " from your best try"}, P${r.view.place} overall. ${r.triesLeft ? `${r.triesLeft} ${r.triesLeft === 1 ? "try" : "tries"} left here.` : "No tries left here."}${r.goal ? ` Goal ${r.goal.done ? "reached" : "missed"}: ${r.goal.text.toLowerCase()}.` : ""}${r.rival ? ` Your rival ${r.rival.name}: ${r.rival.ahead} to ${r.rival.behind}.` : ""}`;
       syncGoals();
       $("result").append(line);
     }
@@ -4561,7 +4572,8 @@ async function startAIRace({ qualifyingLapMs = null } = {}) {
   // Register AI car meshes into live PaintProbe before compile -> rich reflections & zero mid-drive WebGL hitches!
   // Compile with postFx._sceneRT + NoToneMapping (never bare ACESFilmic srgb compile which doubles shader count!)
   for (const m of aiRace._meshPool.values()) lighting.registerProbeReceivers?.(m);
-  await buildShaders([...aiRace._meshPool.values()], undefined, "rest"); // what only a parked car shows is for photo mode
+  if (raceSettings.laps >= SAFETY_CAR_LAPS) safetyCarView ??= new SafetyCarView(scene, { applyWorldAtmosphere });
+  await buildShaders([...aiRace._meshPool.values(), ...(safetyCarView ? [safetyCarView.mesh] : [])], undefined, "rest"); // what only a parked car shows is for photo mode
   $("lapLabel").textContent = "Race";
   $("again").textContent = "Restart race";
   towerRowsByKey.clear();
@@ -4576,7 +4588,7 @@ async function startAIRace({ qualifyingLapMs = null } = {}) {
   renderRaceTower(true);
   const gridCallout = aiRace.getGridRadioCallout?.(setup.playerGridPos)
     || `Alright, starting P${setup.playerGridPos} on the grid — keep your eye on the lights and get a clean launch.`;
-  engineer.emitExternal?.(gridCallout, "engineer", ENGINEER_PRIORITY.STRATEGY, performance.now() * 0.001, { emotion: "focused" });
+  engineer.emitExternal?.(`${gridCallout} ${season.rivalLine(aiRace.cars.map((c) => c.profile))}`.trim(), "engineer", ENGINEER_PRIORITY.STRATEGY, performance.now() * 0.001, { emotion: "focused" });
   setStatus(`You start in place ${setup.playerGridPos}. ${raceSettings.laps} laps`, "ok");
 }
 function selectCamera(seat) {
@@ -10151,6 +10163,14 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       camera.position, audioCamRight, _camVel, _camForwardVec,
     )
     : null;
+  if (aiFrame && !idle && (_engineSmokeSec -= dtSec) <= 0) {
+    _engineSmokeSec = 0.06;
+    for (const c of aiRace.cars) {
+      if (!c.smoking || !c.mesh?.visible || c.wreckPosed) continue; // until the truck has it
+      effects.emitEngineSmoke(_smokeAt.set(c.shown[0] - Math.sin(c.yaw) * 1.7, c.shown[1] + 0.6, c.shown[2] - Math.cos(c.yaw) * 1.7), c.v > 3 ? 1 : 0.25);
+    }
+  }
+  safetyCarView?.update(dtSec, aiFrame && !viewer ? aiRace.sc : null, aiRace.sc.on ? aiRace.safetyCarAt() : null, lighting.conditionKey === "night" ? 1 : 0);
   // Stamp exact world (x, y, z) coordinates onto AI audio snapshots for true 3D HRTF PannerNode positioning (zero GC)
   if (aiFrame?.nearestAudio?.length && aiRace.cars.length) {
     const na = aiFrame.nearestAudio;
@@ -10606,6 +10626,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _engTel.nextDrsM = isLiveAiRace() ? aiRace.playerNextDrsM : 0;
     _engTel.totalLaps = isLiveAiRace() ? aiRace.totalLaps : 0;
     _engTel.raceElapsedSec = isLiveAiRace() ? (aiRace.raceElapsedMs * 0.001) : (ticks.length * DT_MS * 0.001);
+    _engTel.neutral = isLiveAiRace() && aiRace.vsc.active;
     _engTel.rivalLockupAhead = false;
     _engTel.rivalLockupCode = "";
     if (isLiveAiRace() && aiRace.cars.length) {
@@ -10620,7 +10641,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
         const fwdD = dx * fxE + dz * fzE;
         if (fwdD > 3 && fwdD < bestLockD && Math.hypot(dx, dz) < 46) {
           bestLockD = fwdD;
-          _engTel.rivalLockupAhead = true;
+          _engTel.rivalLockupAhead = aiRace.raceElapsedMs - aiRace._slipToldMs > 5000; // the race has just said it
           _engTel.rivalLockupCode = rc.code || rc.name || "Rival";
         }
       }
@@ -11130,7 +11151,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       const dStr = `${_vscDeltaSec >= 0 ? "+" : "−"}${Math.abs(_vscDeltaSec).toFixed(2)}s`;
       const limVal = Math.round(targetV * (unitText === "mph" ? 2.236936 : 3.6));
       const limStr = `${limVal} ${unitText.toUpperCase()}`;
-      const tagStr = ending ? "Safety car ends" : "Virtual safety car";
+      const tagStr = !aiRace.sc.on ? (ending ? "Safety car ends" : "Virtual safety car") : aiRace.sc.inLane ? "Restart at the line" : ending ? "Safety car in this lap" : "Safety car";
       const vKey = `${tagStr}|${dStr}|${limStr}|${ending ? 1 : 0}|${over ? 1 : 0}`;
       if (vKey !== _lastVscKey) {
         _lastVscKey = vKey;
