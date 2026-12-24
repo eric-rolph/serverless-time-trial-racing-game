@@ -1503,6 +1503,7 @@ describe("AR-01 rendering batches", () => {
     let sidepodStraddle = 0;
     for (const bm of car.userData.bodyMeshes) {
       if (bm.name === "AR-01 / halo post") continue;
+      const floor = !Array.isArray(bm.material) && /_satin/.test(bm.material.customProgramCacheKey?.() ?? ""); // stays under the car in one piece
       const g = bm.geometry;
       const p = g.attributes.position.array;
       const idx = g.index ? g.index.array : null;
@@ -1518,7 +1519,7 @@ describe("AR-01 rendering batches", () => {
         const maxX = Math.max(p[i0], p[i1], p[i2]);
         const minY = Math.min(p[i0 + 1], p[i1 + 1], p[i2 + 1]);
         const maxY = Math.max(p[i0 + 1], p[i1 + 1], p[i2 + 1]);
-        if (minZ > -1.20 + EPS && maxZ < 0.72 - EPS && minY > -0.12 + EPS && maxY < 0.43 - EPS) {
+        if (!floor && minZ > -1.20 + EPS && maxZ < 0.72 - EPS && minY > -0.12 + EPS && maxY < 0.43 - EPS) {
           if (minX < 0.395 - EPS && maxX > 0.395 + EPS) sidepodStraddle++;
           if (minX < -0.395 - EPS && maxX > -0.395 + EPS) sidepodStraddle++;
         }
@@ -1930,7 +1931,7 @@ describe("AR-01 rendering batches", () => {
         for (let k = grp.start; k < grp.start + grp.count; k++) {
           const vi = gIdx ? gIdx[k] : k;
           const x = p.getX(vi), y = p.getY(vi), z = p.getZ(vi);
-          if (key.includes("_gloss") && Math.abs(x) > 0.18 && Math.abs(x) < 0.36 && y > 0.36 && y < 0.46 && z > 0.45 && z < 0.86) glbRimHorns++;
+          if (!bm.userData.whole && key.includes("_gloss") && Math.abs(x) > 0.18 && Math.abs(x) < 0.36 && y > 0.41 && y < 0.46 && z > 0.45 && z < 0.86) glbRimHorns++;
           if (key === "apex_radiator_louver_2026" && z > 0) glbRadMaxZ = Math.max(glbRadMaxZ, z);
         }
       }

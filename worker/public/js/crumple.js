@@ -133,14 +133,14 @@ const PART_TEAR_SEAMS = Object.freeze({
     Object.freeze({ minX: -0.32, maxX: -0.17, minY: -0.15, maxY: 0.12, minZ: 1.50, maxZ: 1.50 }),
   ]),
   sidepod_L: Object.freeze([
-    Object.freeze({ minX: 0.395, maxX: 0.395, minY: -0.12, maxY: 0.43, minZ: -1.20, maxZ: 0.72 }),
+    Object.freeze({ minX: 0.395, maxX: 0.395, minY: -0.14, maxY: 0.36, minZ: -0.98, maxZ: 0.62 }),
   ]),
   sidepod_R: Object.freeze([
-    Object.freeze({ minX: -0.395, maxX: -0.395, minY: -0.12, maxY: 0.43, minZ: -1.20, maxZ: 0.72 }),
+    Object.freeze({ minX: -0.395, maxX: -0.395, minY: -0.14, maxY: 0.36, minZ: -0.98, maxZ: 0.62 }),
   ]),
   engine_cover: Object.freeze([
-    Object.freeze({ minX: -0.36, maxX: 0.36, minY: 0.38, maxY: 0.38, minZ: -1.85, maxZ: -0.35 }),
-    Object.freeze({ minX: -0.34, maxX: 0.34, minY: 0.38, maxY: 0.78, minZ: -0.35, maxZ: -0.35 }),
+    Object.freeze({ minX: -0.33, maxX: 0.33, minY: 0.38, maxY: 0.38, minZ: -1.25, maxZ: -0.385 }),
+    Object.freeze({ minX: -0.33, maxX: 0.33, minY: 0.38, maxY: 0.78, minZ: -0.385, maxZ: -0.385 }),
   ]),
   diffuser: Object.freeze([
     Object.freeze({ minX: -0.56, maxX: 0.56, minY: -0.18, maxY: 0.12, minZ: -1.58, maxZ: -1.58 }),
@@ -150,10 +150,12 @@ const PART_TEAR_SEAMS = Object.freeze({
     Object.freeze({ minX: -0.26, maxX: 0.26, minY: 0.08, maxY: 0.52, minZ: -1.96, maxZ: -1.96 }),
   ]),
   mirror_L: Object.freeze([
-    Object.freeze({ minX: 0.395, maxX: 0.395, minY: 0.36, maxY: 0.48, minZ: 0.46, maxZ: 0.74 }),
+    Object.freeze({ minX: 0.29, maxX: 0.32, minY: 0.38, maxY: 0.41, minZ: 0.60, maxZ: 0.69 }), // feet of the two stays
+    Object.freeze({ minX: 0.60, maxX: 0.61, minY: 0.33, maxY: 0.35, minZ: 0.45, maxZ: 0.54 }),
   ]),
   mirror_R: Object.freeze([
-    Object.freeze({ minX: -0.395, maxX: -0.395, minY: 0.36, maxY: 0.48, minZ: 0.46, maxZ: 0.74 }),
+    Object.freeze({ minX: -0.32, maxX: -0.29, minY: 0.38, maxY: 0.41, minZ: 0.60, maxZ: 0.69 }),
+    Object.freeze({ minX: -0.61, maxX: -0.60, minY: 0.33, maxY: 0.35, minZ: 0.45, maxZ: 0.54 }),
   ]),
 });
 

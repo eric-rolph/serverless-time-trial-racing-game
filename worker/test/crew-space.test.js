@@ -1,5 +1,7 @@
+import fs from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
 import * as THREE from "../public/vendor/three.module.js";
+import { GLTFLoader } from "../public/vendor/GLTFLoader.js";
 import { buildCar } from "../public/js/car.js";
 import { armTo, bodyCapsules, BODY_KINDS, CAP_NAMES, CAR_PIECES, CAR_RIDE, carDistance, CrewSpace, groundOutline, shoulderAt, _test } from "../public/js/crew-space.js";
 
@@ -11,8 +13,10 @@ const make = (o) => { const s = new CrewSpace(o); s.field(0, 0, 0); return s; };
 
 describe("the car's outline", () => {
   let verts, tris;
-  beforeAll(() => {
-    const car = buildCar(0xed3b31, 1, true, false, null, { rival: true }), v = new THREE.Vector3(), m = new THREE.Matrix4();
+  beforeAll(async () => {
+    const b = fs.readFileSync(new URL("../public/models/ar01_body.glb", import.meta.url)); // the car as it is raced, not the plain one without its file
+    const ar01Body = await new Promise((done, fail) => new GLTFLoader().parse(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength), "", done, fail));
+    const car = buildCar(0xed3b31, 1, true, false, { ar01Body }, { rival: true }), v = new THREE.Vector3(), m = new THREE.Matrix4();
     car.updateMatrixWorld(true); verts = []; tris = [];
     const seen = (o) => { for (let p = o; p; p = p.parent) if (!p.visible) return false; return true; };
     car.traverse((o) => {
@@ -258,7 +262,7 @@ describe("what they carry and how they stand", () => {
   it("lays a palm on the bodywork, neither in it nor above it", () => {
     const s = make(), P = new Float64Array(20), o = new Float64Array(8); let laid = 0; s.wreck(0, RIDE, LEVEL);
     for (let q = 0; q < 12; q++) {
-      const z = -0.6 + q * 0.1, x = 1.02 + (q % 3) * 0.03, side = q & 1 ? 1 : -1, yaw = -Math.PI / 2;
+      const z = -0.6 + q * 0.1, x = 0.95 + (q % 3) * 0.03, side = q & 1 ? 1 : -1, yaw = -Math.PI / 2;
       P.fill(0); P[0] = 0.8;
       s.surface(0, x - 0.3, 1.0, z - side * 0.16, o);
       const miss = s.press(0, P, side, x, 0, z, yaw, 1, o[0], o[1], o[2], o[3], o[4], o[5]);

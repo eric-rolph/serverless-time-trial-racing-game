@@ -30,9 +30,11 @@ OUT_BLEND = HERE / "AR-01-Hero.blend"
 COLOURS = {
     "scarlet": "b3122f", "obsidian": "0e1117", "carbon": "22262e", "carbon_matte": "14171d",
     "ceramic": "f4f6f9", "titanium": "b6c0ca", "heat_titanium": "5a6584", "lining": "14161c",
-    "radiator": "1b2029", "brake": "ff1a14", "rain": "ff1418", "drl": "e2f8ff", "tcam_accent": "f2cf1d",
+    "radiator": "1b2029", "brake": "ff1a14", "rain": "ff1418", "drl": "e2f8ff", "tcam_accent": "f2cf1d", "suit": "8a1a22", "suit_dark": "17191e",
 }
 SIDES = (-1, 1)
+# Front and rear axle, as in worker/public/js/car-size.js. Parts are tied to them, never to a bare number.
+HUB_F, HUB_R = 1.30, -1.30
 
 
 class Level:
@@ -127,7 +129,8 @@ def to_bl(p):
     return Vector((p[0], -p[2], p[1]))
 
 
-def add_mesh(name, mat, verts, faces, group="Body", outward=None):
+def add_mesh(name, mat, verts, faces, group="Body", outward=None, seen=None):
+    """`outward` turns every face that way; `seen` turns an open piece as a whole towards the place it is looked at from."""
     data = bpy.data.meshes.new(name)
     bm = bmesh.new()
     vs = [bm.verts.new(to_bl(p)) for p in verts]
@@ -140,6 +143,10 @@ def add_mesh(name, mat, verts, faces, group="Body", outward=None):
     bmesh.ops.dissolve_degenerate(bm, dist=1e-5, edges=bm.edges[:])
     if outward is None:
         bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+        if seen is not None:
+            eye = to_bl(seen)
+            if sum(f.calc_area() * f.normal.dot((eye - f.calc_center_median()).normalized()) for f in bm.faces) < 0:
+                bmesh.ops.reverse_faces(bm, faces=bm.faces[:])
     else:
         want = to_bl(outward)
         for f in bm.faces:
@@ -161,7 +168,7 @@ def add_mesh(name, mat, verts, faces, group="Body", outward=None):
     return obj
 
 
-def loft(name, mat, rings, front=True, back=True, group="Body"):
+def loft(name, mat, rings, front=True, back=True, group="Body", seen=None):
     count = len(rings[0])
     verts = [tuple(p) for r in rings for p in r]
     faces = []
@@ -172,7 +179,7 @@ def loft(name, mat, rings, front=True, back=True, group="Body"):
         if on:
             verts.append(tuple(np.mean(np.array(rings[r], float), axis=0)))
             faces += [(len(verts) - 1, r * count + k, r * count + (k + 1) % count) for k in range(count)]
-    return add_mesh(name, mat, verts, faces, group)
+    return add_mesh(name, mat, verts, faces, group, seen=seen)
 
 
 def ring(z, cx=0.0, cy=0.0, rx=0.1, top=0.1, bot=0.1, nt=2.6, nb=3.0, pinch=0.0, dip=0.0, skew=0.0,
@@ -328,51 +335,145 @@ def build_nose():
         (-0.48, 0.005, 0.342, 0.205, 0.158, 3.6, 4.8)])
     loft("Survival_Keel", "carbon", [ring(z, segs=level.n(28, 16, True), **keel(z)) for z in np.linspace(1.68, -0.48, level.n(15, 9))])
 
-    rim = Table("cx cy rx top bot nt nb", [
-        (1.02, 0.165, 0.195, 0.042, 0.105, 0.120, 3.0, 3.6), (0.78, 0.258, 0.238, 0.058, 0.145, 0.175, 3.2, 3.8),
-        (0.48, 0.318, 0.258, 0.060, 0.148, 0.185, 3.0, 3.8), (0.06, 0.330, 0.285, 0.058, 0.152, 0.192, 3.0, 3.8),
-        (-0.32, 0.260, 0.302, 0.056, 0.134, 0.190, 2.8, 3.8), (-0.62, 0.196, 0.246, 0.044, 0.084, 0.135, 2.6, 3.6), (-0.82, 0.150, 0.210, 0.032, 0.045, 0.095, 2.4, 3.2)])
+
+# --- Cockpit rim, headrest, driver of the far car ----------------------------
+
+def ahead(now, later):
+    """A place between the cockpit and the front axle: for the axle at 1.30, and for the long car with it at 1.70."""
+    return now + (later - now) * (HUB_F - 1.30) / 0.40
+
+
+def astern(now, later):
+    """The same behind the cockpit, for the rear axle at -1.30 and at -1.70."""
+    return now + (later - now) * (-1.30 - HUB_R) / 0.40
+
+
+def cull(obj, hidden):
+    """Takes out the faces of which every corner lies where nobody can see it."""
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    gone = [f for f in bm.faces if all(hidden(v.co.x, v.co.z, -v.co.y) for v in f.verts)]
+    bmesh.ops.delete(bm, geom=gone, context="FACES")
+    bm.to_mesh(obj.data)
+    bm.free()
+    return obj
+
+
+# The cockpit side: low beside the wheel, up to the height of the chin beside the head, then into the engine cover.
+RIM = Table("cx cy rx top bot nt nb", [
+    (1.020, 0.185, 0.195, 0.042, 0.100, 0.120, 3.0, 3.6), (0.780, 0.262, 0.238, 0.055, 0.130, 0.175, 3.0, 3.8),
+    (0.480, 0.318, 0.258, 0.060, 0.150, 0.185, 3.0, 3.8), (0.200, 0.328, 0.274, 0.058, 0.164, 0.190, 3.0, 3.8),
+    (0.000, 0.326, 0.288, 0.057, 0.184, 0.195, 3.0, 3.8), (-0.160, 0.310, 0.298, 0.057, 0.212, 0.190, 3.0, 3.8),
+    (-0.320, 0.284, 0.304, 0.058, 0.226, 0.190, 2.9, 3.8), (-0.500, 0.240, 0.284, 0.056, 0.194, 0.170, 2.6, 3.6),
+    (-0.700, 0.200, 0.250, 0.050, 0.136, 0.140, 2.4, 3.4), (-0.880, 0.170, 0.215, 0.040, 0.080, 0.110, 2.3, 3.2),
+])
+
+
+def rim_ring(z, s, segs):
+    k = RIM(z)
+    k["cx"] *= s
+    return ring(z, pinch=0.06, skew=-s * 0.015, segs=segs, **k)
+
+
+def build_cockpit():
     for s in SIDES:
-        rings = []
-        for z in np.linspace(1.02, -0.82, level.n(32, 14)):
-            k = rim(z)
-            k["cx"] *= s
-            rings.append(ring(z, pinch=0.06, skew=-s * 0.015, segs=level.n(28, 16, True), **k))
-        loft(f"Cockpit_Coaming_{s}", "scarlet", rings)
-        pad = Table("cx cy rx top bot", [(0.04, 0.270, 0.275, 0.031, 0.130, 0.18), (-0.24, 0.272, 0.280, 0.036, 0.145, 0.17)])
-        rings = []
-        for z in np.linspace(0.04, -0.24, 5):
-            k = pad(z)
-            k["cx"] *= s
-            rings.append(ring(z, nt=3.0, nb=3.0, segs=14, **k))
-        loft(f"Cockpit_Pad_{s}", "lining", rings)
+        loft(f"Cockpit_Coaming_{s}", "scarlet", [rim_ring(z, s, level.n(26, 16, True)) for z in np.linspace(1.02, -0.88, level.n(30, 15))])
+
+        # A thin black edge where the paint ends and the lining begins.
+        path = []
+        for z in np.linspace(0.700, -0.340, level.n(18, 10)):
+            pts = [p for p in rim_ring(z, 1, 72) if p[1] > RIM(z)["cy"]]
+            x, y, _ = min(pts, key=lambda p: p[0] * 0.80 - p[1] * 0.60)
+            path.append((s * (x - 0.0005), y - 0.0015, z))
+        tube(f"Cockpit_Edge_{s}", "carbon", path, [(0.0045, 0.0070)] * 2, segs=level.n(8, 5))
+
+    # One horseshoe round the head: low at the arms, as high as the visor's lower edge behind.
+    half = [(0.262, 0.399, 0.245, 0.018, 0.014), (0.250, 0.424, 0.180, 0.028, 0.032), (0.238, 0.440, 0.060, 0.036, 0.048), (0.230, 0.458, -0.080, 0.040, 0.062),
+            (0.208, 0.470, -0.205, 0.038, 0.072), (0.150, 0.477, -0.302, 0.032, 0.076), (0.070, 0.480, -0.340, 0.027, 0.078)]
+    line = spline(half + [(0.0, 0.481, -0.347, 0.026, 0.079)] + [(-x, y, z, w, h) for x, y, z, w, h in half[::-1]], level.n(33, 19) // 2 * 2 + 1)
+    rings, segs = [], level.n(18, 10, True)
+    for i, (x, y, z, w, h) in enumerate(line):
+        t = line[min(i + 1, len(line) - 1)][:3] - line[max(i - 1, 0)][:3]
+        out = np.array([t[2], -t[0]]) / math.hypot(t[0], t[2])
+        pts = []
+        for k in range(segs):
+            a = k / segs * math.tau
+            u = math.copysign(abs(math.cos(a)) ** 0.72, math.cos(a)) * w
+            v = math.copysign(abs(math.sin(a)) ** 0.72, math.sin(a)) * h
+            pts.append((x + out[0] * u, y + v, z + out[1] * u))
+        rings.append(pts)
+    loft("Cockpit_Headrest", "lining", rings)
     plate("Cockpit_Floor", "lining", outline([(-0.28, 0.04, 0.01), (0.28, 0.04, 0.01), (0.28, 0.76, 0.01), (-0.28, 0.76, 0.01)]),
           lambda x, z: (x, 0.170, z), 0.060, 0.005, inner=())
+    if not level.small_parts:
+        build_far_driver()
+
+
+def build_far_driver():
+    """What one sees of a rival below the helmet: lined walls, chest, arms, gloves on a wheel, thighs, belts. The suit has
+    materials of its own, because the game takes the driver away when he has got out."""
+    for s in SIDES:
+        wall = [[(s * (x + 0.004), y, z) for x, y in ((k["cx"] - k["rx"] * 0.98, 0.19), (k["cx"] - k["rx"] * 0.99, 0.32), (k["cx"] - k["rx"] * 0.94, k["cy"] + k["top"] * 0.80))]
+                for z in (0.66, 0.44, 0.22, 0.0, -0.16, -0.32) for k in (RIM(z),)]
+        verts = [p for row in wall for p in row]
+        faces = [(r * 3 + k, r * 3 + k + 1, r * 3 + k + 4, r * 3 + k + 3) for r in range(5) for k in range(2)]
+        add_mesh(f"Cockpit_Wall_{s}", "lining", verts, faces, outward=(-s, 0, 0))
+        tube(f"Driver_Upper_{s}", "suit", [(s * 0.165, 0.440, -0.150), (s * 0.215, 0.395, -0.060), (s * 0.232, 0.335, 0.075)], [(0.052, 0.052), (0.044, 0.046)], segs=7)
+        tube(f"Driver_Fore_{s}", "suit", [(s * 0.234, 0.330, 0.060), (s * 0.205, 0.345, 0.200), (s * 0.158, 0.368, 0.330)], [(0.043, 0.043), (0.030, 0.031)], segs=7)
+        tube(f"Driver_Glove_{s}", "suit_dark", [(s * 0.160, 0.368, 0.322), (s * 0.140, 0.374, 0.372), (s * 0.128, 0.368, 0.412)], [(0.031, 0.034), (0.026, 0.040)], segs=7)
+        tube(f"Driver_Thigh_{s}", "suit", [(s * 0.085, 0.245, 0.060), (s * 0.090, 0.275, 0.300), (s * 0.095, 0.262, 0.560)], [(0.070, 0.066), (0.056, 0.058)], segs=7)
+    add_mesh("Cockpit_Bulkhead", "lining", [(-0.30, 0.190, 0.655), (0.30, 0.190, 0.655), (0.29, 0.350, 0.655), (0.20, 0.390, 0.655), (-0.20, 0.390, 0.655), (-0.29, 0.350, 0.655)],
+             [(0, 1, 2, 3, 4, 5)], outward=(0, 0, -1))
+    chest = Table("cy rx top bot", [(0.130, 0.270, 0.120, 0.070, 0.09), (0.020, 0.320, 0.165, 0.090, 0.12), (-0.120, 0.370, 0.190, 0.095, 0.16), (-0.250, 0.390, 0.190, 0.085, 0.18)])
+    loft("Driver_Chest", "suit", [ring(z, nt=2.4, nb=2.4, segs=12, **chest(z)) for z in (0.130, 0.080, 0.0, -0.120, -0.250)], back=False)
+    def on_chest(x, z):
+        pts = [p for p in ring(z, nt=2.4, nb=2.4, segs=48, **chest(z)) if p[1] >= chest(z)["cy"]]
+        pts.sort()
+        return float(np.interp(x, [p[0] for p in pts], [p[1] for p in pts]))
+    for s in SIDES:
+        zs = np.linspace(0.105, -0.235, 6)
+        verts = [(s * x, on_chest(x, z) + 0.004, z) for z in zs for x in (0.052 + 0.10 * (0.105 - z), 0.094 + 0.10 * (0.105 - z))]
+        add_mesh(f"Driver_Belt_{s}", "suit_dark", verts, [(2 * k, 2 * k + 1, 2 * k + 3, 2 * k + 2) for k in range(5)], outward=(0, 1, 0))
+    wheel = outline([(-0.138, -0.052, 0.03), (-0.128, 0.050, 0.03), (-0.050, 0.066, 0.03), (0.050, 0.066, 0.03), (0.128, 0.050, 0.03), (0.138, -0.052, 0.03),
+                     (0.060, -0.070, 0.03), (-0.060, -0.070, 0.03)], 0.7)
+    lean = 0.42
+    plate("Driver_Wheel", "carbon", wheel, lambda u, v: (u, 0.362 + v * math.cos(lean), 0.428 + v * math.sin(lean)), 0.030, 0.008, inner=())
+    tube("Driver_Column", "carbon", [(0, 0.360, 0.430), (0, 0.315, 0.660)], (0.022, 0.022), segs=6)
 
 
 # --- Sidepods ---------------------------------------------------------------
 
-POD = Table("cx cy rx top bot nt nb pinch dip", [
-    (0.585, 0.505, 0.230, 0.253, 0.114, 0.060, 4.4, 2.7, 0.04, 0.003),
-    (0.300, 0.528, 0.214, 0.272, 0.147, 0.112, 4.2, 2.6, 0.06, 0.016),
-    (-0.140, 0.502, 0.178, 0.266, 0.147, 0.150, 3.7, 2.6, 0.10, 0.026),
-    (-0.660, 0.405, 0.118, 0.217, 0.129, 0.152, 3.3, 2.7, 0.14, 0.022),
-    (-1.180, 0.252, 0.078, 0.140, 0.095, 0.128, 2.9, 2.8, 0.12, 0.008),
-    (-1.480, 0.160, 0.072, 0.082, 0.070, 0.100, 2.6, 2.6, 0.08, 0.002),
-    (-1.780, 0.090, 0.068, 0.030, 0.034, 0.050, 2.4, 2.4, 0.04, 0.000),
+# Outer and inner side, roof, height of the widest line, underside. The underside lies high beside the driver and runs down
+# to the floor behind him; the outer side draws in before the rear wheel and ends inside the engine cover.
+POD = Table("out in roof cy low nt nb", [
+    (0.585, 0.702, 0.300, 0.345, 0.236, 0.112, 3.7, 2.5), (0.300, 0.736, 0.300, 0.350, 0.230, 0.086, 3.7, 2.5),
+    (0.000, 0.738, 0.290, 0.331, 0.200, 0.034, 3.5, 2.5), (astern(-0.300, -0.340), 0.702, 0.260, 0.290, 0.156, -0.040, 3.2, 2.6),
+    (astern(-0.600, -0.760), 0.602, 0.210, 0.238, 0.102, -0.110, 3.0, 2.7), (astern(-0.850, -1.120), 0.446, 0.180, 0.198, 0.062, -0.142, 2.7, 2.8),
+    (astern(-0.950, -1.260), 0.366, 0.140, 0.180, 0.053, -0.130, 2.5, 2.7), (HUB_R + 0.250, 0.298, 0.100, 0.164, 0.044, -0.108, 2.4, 2.6),
+    (HUB_R + 0.170, 0.258, 0.080, 0.148, 0.040, -0.086, 2.3, 2.5), (HUB_R + 0.120, 0.232, 0.060, 0.138, 0.040, -0.074, 2.3, 2.5),
 ])
-# The dark body below the pod. It stands well inside the painted flank and runs out into the floor.
-LOWER = Table("outer top nt", [
-    (0.520, 0.440, 0.100, 2.4), (0.470, 0.535, 0.105, 2.6), (0.380, 0.602, 0.110, 2.8), (0.240, 0.645, 0.110, 3.0),
-    (0.050, 0.655, 0.105, 3.0), (-0.200, 0.652, 0.095, 3.0), (-0.450, 0.628, 0.080, 3.0), (-0.800, 0.500, 0.065, 3.0),
-    (-1.240, 0.350, 0.050, 3.0), (-1.680, 0.165, 0.030, 3.0),
+# The dark body under the pod: it leaves the tub behind the inlet and swells into the floor.
+LOWER = Table("out top", [
+    (0.565, 0.300, 0.170), (0.500, 0.345, 0.170), (0.400, 0.392, 0.160), (0.250, 0.430, 0.145), (0.000, 0.472, 0.100),
+    (astern(-0.250, -0.290), 0.502, 0.030), (astern(-0.500, -0.640), 0.472, -0.030), (astern(-0.750, -0.990), 0.380, -0.060), (astern(-0.950, -1.250), 0.270, -0.070),
 ])
+POD_FRONT = 0.585
 
 
-def pod_ring(z, s, segs):
-    k = POD(z)
-    k["cx"] *= s
-    return ring(z, skew=-s * 0.030, segs=segs, **k)
+def pod_front(x, y):
+    """How far the edge of the inlet lies ahead of its plane: roof before underside, swept back outwards, and drawn
+    forward along the tub, so that both lips run out into it."""
+    x = abs(x)
+    return 0.24 * (y - 0.235) - 0.17 * max(0.0, x - 0.44) + 0.075 * min(1.0, max(0.0, (0.46 - x) / 0.12)) ** 2
+
+
+def pod_ring(z, s, segs, inset=0.0, duct=0.0):
+    """`inset` draws the outline in; `duct` (0 to 1) brings the inner side out of the tub."""
+    k = POD(min(z, POD_FRONT))
+    out, inner = k["out"] - inset, k["in"] + (0.392 - k["in"]) * duct + inset * 0.4
+    follow = smooth(0.24, POD_FRONT, z)
+    return ring(z, s * (out + inner) / 2, k["cy"], (out - inner) / 2, k["roof"] - k["cy"] - inset, k["cy"] - k["low"] - inset, k["nt"], k["nb"],
+                segs=segs, skew=s * 0.010, shear=lambda x, y: pod_front(x, y) * follow)
 
 
 def pod_top(x, z):
@@ -381,109 +482,162 @@ def pod_top(x, z):
     return float(np.interp(x, [p[0] for p in pts], [p[1] for p in pts]))
 
 
-def inlet_rings(s, segs):
-    """Outer edge, rolled lip, then the duct that narrows to the radiator."""
-    k = POD(0.585)
-    path = [(0.560, 0.0015, 0.0), (0.590, 0.0035, 0.3), (0.612, 0.0030, 0.8), (0.626, -0.001, 1.0), (0.633, -0.008, 1.0),
-            (0.632, -0.016, 1.0), (0.622, -0.024, 1.0), (0.602, -0.032, 0.7), (0.555, -0.0485, 0.0)]
-    if level.scale < 0.8:
-        path = path[::2]
-    out = []
-    for z, grow, lean in path:
-        f = min(1.0, max(0.0, -grow / 0.0485))
-        out.append(ring(
-            z, s * k["cx"], k["cy"] + (0.246 - k["cy"]) * f, k["rx"] + grow, k["top"] + grow * 1.05,
-            k["bot"] + (grow if grow > 0 else 0.0), k["nt"] + (2.8 - k["nt"]) * f, 2.7, 0.04 * (1 - f), 0.0, -s * 0.030 * (1 - f),
-            segs=segs, shear=lambda x, y, lean=lean: lean * (0.30 * (y - 0.245) - 0.13 * (abs(x) - 0.505))))
-    return out
-
-
 def build_sidepods():
-    segs = level.n(44, 22, True)
+    segs = level.n(42, 22, True)
+    inside = lambda x, y, z: abs(x) < (0.312 if z > -0.45 else COVER(z)["b"] - 0.045) and z < 0.52
     for s in SIDES:
-        zs = np.concatenate([np.linspace(0.585, 0.30, level.n(7, 4)), np.linspace(0.30, -1.78, level.n(36, 18))[1:]])
-        loft(f"Sidepod_Body_{s}", "scarlet", [pod_ring(z, s, segs) for z in zs], front=False)
-        loft(f"Sidepod_Inlet_{s}", "carbon", inlet_rings(s, segs), front=False, back=False)
+        zs = np.concatenate([np.linspace(POD_FRONT, 0.30, level.n(8, 5)), np.linspace(0.30, HUB_R + 0.450, level.n(24, 11))[1:], np.linspace(HUB_R + 0.450, HUB_R + 0.120, level.n(12, 6))[1:]])
+        cull(loft(f"Sidepod_Body_{s}", "scarlet", [pod_ring(z, s, segs) for z in zs], front=False), inside)
+
+        # The lip starts on the edge of the paint, turns round in 8 mm and becomes the duct.
+        turn = np.linspace(0, math.pi, level.n(7, 4))
+        lip = [(POD_FRONT + 0.013 * math.sin(a), 0.0085 * (1 - math.cos(a)), 0.0) for a in turn] + [(POD_FRONT - 0.035, 0.0205, 0.20)]
+        duct = [lip[-1], (POD_FRONT - 0.080, 0.026, 0.85), (POD_FRONT - 0.150, 0.034, 1.0), (POD_FRONT - 0.270, 0.046, 1.0)]
+
+        def inlet(rows):
+            rings = []
+            for z, inset, out in rows:
+                r = pod_ring(POD_FRONT, s, segs, inset, out)
+                back = smooth(POD_FRONT - 0.270, POD_FRONT, z)
+                rings.append([(x, y - 0.030 * (1 - back), z + (q - POD_FRONT) * (0.35 + 0.65 * back)) for x, y, q in r])
+            return rings
+        mouth = (s * 0.54, 0.235, POD_FRONT - 0.02)
+        loft(f"Sidepod_Inlet_{s}", "carbon", inlet(lip), front=False, back=False, seen=(s * 0.54, 0.235, POD_FRONT + 0.5))
+        loft(f"Sidepod_Duct_{s}", "lining", inlet(duct), front=False, back=False, seen=mouth)
+        loft(f"Sidepod_Core_{s}", "radiator", inlet([duct[-1], (duct[-1][0] - 0.004, 0.046, 1.0)]), front=False, seen=mouth)
 
         rings = []
-        for z in [0.524, 0.518, 0.505] + list(np.linspace(0.480, -1.680, level.n(23, 12))):
-            k = LOWER(min(z, 0.520))
-            squeeze = {0.524: 0.10, 0.518: 0.55, 0.505: 0.85}.get(z, 1.0)
-            inner = 0.200 if z > -1.0 else 0.200 - (-1.0 - z) * 0.18
-            half = (k["outer"] - inner) / 2
-            rings.append(ring(z, s * (inner + half), -0.030, half * squeeze, k["top"] + 0.030, 0.104, k["nt"], 5.0,
-                              foot=0.020 * squeeze, segs=level.n(26, 14, True)))
-        loft(f"Sidepod_Undercut_{s}", "obsidian", rings)
+        zs = [0.565] + list(np.linspace(0.520, LOWER.z[0], level.n(20, 11)))
+        for z in zs:
+            k = LOWER(z)
+            inner, low = 0.180, -0.144
+            half, mid = (k["out"] - inner) / 2, (k["top"] + low) / 2
+            rings.append(ring(z, s * (inner + half), mid, half, k["top"] - mid, mid - low, 3.0, 4.0, foot=0.045 * smooth(0.56, 0.35, z), segs=level.n(26, 14, True)))
+        cull(loft(f"Sidepod_Undercut_{s}", "obsidian", rings), lambda x, y, z: abs(x) < 0.26)
 
-        if not level.small_parts:
-            continue
-        for g in range(6):  # cooling slats behind the lettering on the deck
-            z0 = -0.400 - g * 0.070
-            wide = 0.150 - g * 0.010
-            x0 = POD(z0)["cx"] + 0.030
+        for g in range(6):  # gills: the skin rises to the rear over a dark slot
+            z0, long = astern(-0.345, -0.420) - g * astern(0.062, 0.075), 0.044
+            out = POD(z0)["out"]
+            x0, wide = out - 0.215 + 0.010 * g, 0.066 - 0.004 * g
+            us, vs = np.linspace(-1, 1, level.n(9, 5)), np.linspace(0, 1, level.n(5, 3))
+            lift = lambda u, v: -0.0015 + 0.0125 * v ** 1.4 * (1 - abs(u) ** 5)
 
-            def slat(x, z, z0=z0):
-                back = (z0 + 0.022 - z) / 0.044
-                return (s * x, pod_top(x, z) - 0.004 + 0.013 * back, z)
-            plate(f"Sidepod_Slat_{s}_{g}", "obsidian", outline([
-                (x0 - wide / 2, z0 + 0.026, 0.008), (x0 + wide / 2, z0 + 0.012, 0.008),
-                (x0 + wide / 2 - 0.006, z0 - 0.018, 0.012), (x0 - wide / 2 + 0.006, z0 - 0.022, 0.012)], 0.5), slat, 0.004, inner=())
+            def at(u, v, up):
+                x, z = x0 + wide * u, z0 - long * v - 0.012 * (1 - u) * 0.5
+                return (s * x, pod_top(x, z) + up, z)
+            if level.small_parts:
+                verts = [at(u, v, lift(u, v)) for v in vs for u in us]
+                n = len(us)
+                faces = [(r * n + k, r * n + k + 1, r * n + n + k + 1, r * n + n + k) for r in range(len(vs) - 1) for k in range(n - 1)]
+                add_mesh(f"Sidepod_Gill_{s}_{g}", "scarlet", verts, faces, outward=(0, 1, 0))
+            else:
+                verts, n = [at(u, 1.0, 0.0008) for u in us], len(us)
+            slot = [at(u, 1.0, lift(u, 1.0) - 0.0008) for u in us] + [at(u, 1.0 + 0.25 * (1 - u * u), 0.0012) for u in us]
+            add_mesh(f"Sidepod_Slot_{s}_{g}", "obsidian", slot, [(k, k + 1, n + k + 1, n + k) for k in range(n - 1)], outward=(0, 0.6, -0.8))
 
 
 # --- Engine cover, air intake, spine and camera -----------------------------
 
-ENGINE = Table("cy rx top bot nt nb pinch ridge", [
-    (-0.34, 0.24, 0.332, 0.538, 0.34, 2.40, 4.0, 0.56, 0.000), (-0.62, 0.23, 0.312, 0.540, 0.34, 2.30, 4.0, 0.58, 0.004),
-    (-1.06, 0.18, 0.248, 0.415, 0.28, 2.20, 3.6, 0.54, 0.014), (-1.54, 0.13, 0.168, 0.258, 0.23, 2.35, 3.2, 0.40, 0.012),
-    (-1.92, 0.12, 0.114, 0.152, 0.18, 2.50, 3.0, 0.22, 0.004), (-2.13, 0.12, 0.070, 0.086, 0.11, 2.50, 2.8, 0.10, 0.000),
+# One skin: a low wide body, the tall narrow duct behind the intake and the fin, joined by soft fillets.
+# Body: half width, widest line, top, squareness; duct: half width, widest line, top; fin: crest, half thickness; and how
+# far the round roof of the duct has become a slope that runs out into the fin.
+COVER = Table("b cb tb nt d yd td fin w slope", [
+    (-0.388, 0.296, 0.200, 0.478, 2.7, 0.1265, 0.660, 0.805, 0.800, 0.0120, 0.0), (-0.425, 0.326, 0.200, 0.508, 2.7, 0.128, 0.658, 0.805, 0.800, 0.0120, 0.0),
+    (astern(-0.500, -0.520), 0.334, 0.200, 0.500, 2.6, 0.129, 0.645, 0.804, 0.800, 0.0120, 0.10),
+    (astern(-0.640, -0.760), 0.332, 0.190, 0.462, 2.5, 0.112, 0.560, 0.782, 0.782, 0.0120, 0.55), (astern(-0.825, -1.180), 0.322, 0.170, 0.412, 2.4, 0.084, 0.450, 0.700, 0.732, 0.0120, 1.0),
+    (astern(-1.000, -1.390), 0.294, 0.130, 0.376, 2.3, 0.060, 0.390, 0.600, 0.686, 0.0110, 1.0), (HUB_R + 0.150, 0.252, 0.100, 0.350, 2.3, 0.040, 0.350, 0.500, 0.652, 0.0090, 1.0),
+    (HUB_R + 0.112, 0.240, 0.092, 0.345, 2.3, 0.034, 0.345, 0.455, 0.610, 0.0078, 1.0), (HUB_R + 0.082, 0.230, 0.086, 0.340, 2.3, 0.030, 0.340, 0.410, 0.500, 0.0066, 1.0),
+    (HUB_R + 0.050, 0.220, 0.080, 0.336, 2.3, 0.026, 0.330, 0.368, 0.372, 0.0055, 1.0),
 ])
+COVER_LOW = -0.112
+INTAKE = dict(cy=0.672, rx=0.124, top=0.131, bot=0.104, nt=2.3, nb=2.6, pinch=0.24)
+INTAKE_Z = -0.366
+
+
+def soft_max(a, b, k):
+    k = np.minimum(k, 2 * np.maximum(a, b) + 1e-6)
+    return np.maximum(a, b) + np.maximum(k - np.abs(a - b), 0) ** 2 / (4 * k)
+
+
+def even_half(x, y, count):
+    """`count` points on half an outline from the bottom to the top, closer together where it turns."""
+    step = np.hypot(np.diff(x), np.diff(y))
+    keep = np.concatenate([[True], step > 1e-7])
+    x, y = x[keep], y[keep]
+    dx, dy = np.diff(x), np.diff(y)
+    step, way = np.hypot(dx, dy), np.unwrap(np.arctan2(dy, dx))
+    turn = np.abs(np.diff(way, prepend=way[0])) + np.abs(np.diff(way, append=way[-1]))
+    s = np.concatenate([[0], np.cumsum(step / step.sum() + 0.42 * turn / turn.sum())])
+    at = np.linspace(0, s[-1], count)
+    return np.interp(at, s, x), np.interp(at, s, y)
+
+
+def cover_ring(z, count):
+    k = COVER(z)
+    top = max(k["tb"], k["td"], k["fin"])
+    y = COVER_LOW + (top - COVER_LOW) * (1 - np.cos(np.linspace(0, math.pi, 900))) / 2
+    bulge = lambda t, n: np.maximum(0.0, 1 - np.clip(np.abs(t), 0, 1) ** n) ** (1 / n)
+    body = k["b"] * np.where(y > k["cb"], bulge((y - k["cb"]) / (k["tb"] - k["cb"]), k["nt"]), bulge((k["cb"] - y) / (k["cb"] - COVER_LOW), 4.0))
+    t = np.clip((y - k["yd"]) / (k["td"] - k["yd"]), 0, 1)
+    duct = (1 - k["slope"]) * k["d"] * bulge(t, 2.4) + k["slope"] * (k["w"] + (k["d"] - k["w"]) * (1 - t * t * (3 - 2 * t)))
+    fin = k["w"] * bulge((y - k["fin"] + 0.014) / 0.014, 2.0) * (y > k["fin"] - 0.014) + k["w"] * (y <= k["fin"] - 0.014)
+    cap = bulge((y - top + 0.012) / 0.012, 2.0) * (y > top - 0.012) + (y <= top - 0.012)
+    x = np.maximum(soft_max(body, duct, 0.075), fin * (y < k["fin"])) * cap
+    x[0] = x[-1] = 0.0
+    x, y = even_half(x, y, count // 2 + 1)
+    z = z - 0.10 * (np.clip(y, 0.567, 0.803) - 0.672) * smooth(-0.66, -0.40, z)
+    return [(a, b, c) for a, b, c in zip(x, y, z)] + [(-a, b, c) for a, b, c in zip(x[-2:0:-1], y[-2:0:-1], z[-2:0:-1])]
+
+
+def intake_ring(count, inset=0.0, back=0.0, drop=0.0):
+    k = {**INTAKE, **{q: INTAKE[q] - inset for q in ("rx", "top", "bot")}}
+    pts = np.array(ring(0.0, segs=720, **k))
+    half = pts[pts[:, 0] >= -1e-9]
+    half = half[np.argsort(np.arctan2(half[:, 0], -(half[:, 1] - k["cy"])))]
+    x, y = even_half(half[:, 0], half[:, 1], count // 2 + 1)
+    x[0] = x[-1] = 0.0
+    z = INTAKE_Z - back - 0.10 * (y - 0.672)  # the roof of the mouth stands a little behind its floor
+    y = y - drop
+    return [(a, b, c) for a, b, c in zip(x, y, z)] + [(-a, b, c) for a, b, c in zip(x[-2:0:-1], y[-2:0:-1], z[-2:0:-1])]
+
+
+def intake_behind(cover, grow, back):
+    """The edge of the intake with one corner for each corner of the first ring of the cover, seen from the middle of the mouth."""
+    dense = np.array(intake_ring(720, -grow, back)[:361])
+    way = lambda x, y: np.arctan2(x, -(y - INTAKE["cy"]))
+    n = len(cover) // 2 + 1
+    half = np.array(cover[:n])
+    at = np.maximum.accumulate(way(half[:, 0], half[:, 1]))
+    at = np.linspace(0, 1, n) * 1e-3 + at * (1 - 1e-3 / math.pi)
+    pts = [tuple(np.interp(a, way(dense[:, 0], dense[:, 1]), dense[:, i]) for i in range(3)) for a in at]
+    return pts + [(-x, y, z) for x, y, z in pts[-2:0:-1]]
 
 
 def build_engine_cover():
-    segs = level.n(44, 22, True)
-    loft("Engine_Cover", "scarlet", [ring(z, segs=segs, **ENGINE(z)) for z in np.linspace(-0.34, -2.13, level.n(40, 18))])
+    segs = level.n(56, 28, True)
+    zs = np.concatenate([[-0.388], np.linspace(-0.405, HUB_R + 0.150, level.n(22, 11)), np.linspace(HUB_R + 0.150, HUB_R + 0.050, level.n(8, 5))[1:]])
+    rings = [cover_ring(z, segs) for z in zs]
+    loft("Engine_Cover", "scarlet", [intake_behind(rings[0], 0.0, 0.0), intake_behind(rings[0], 0.0025, 0.014)] + rings, front=False, back=False)
+    end = np.array(cover_ring(HUB_R + 0.050, segs))
+    mid = np.array([0.0, 0.110, 0.0])
+    loft("Engine_Exit", "lining", [[tuple(mid + (p - mid) * (f, f, 1) + (0, 0, dz)) for p in end] for f, dz in ((1.0, 0.0), (0.985, -0.003), (0.965, 0.0), (0.93, 0.055))], front=False, seen=(0, 0.12, HUB_R - 0.4))
 
-    # The spine: a blade that grows out of the cover in one curve and has a soft root.
-    crest = spline([(-0.50, 0.764), (-0.72, 0.768), (-1.02, 0.746), (-1.30, 0.700), (-1.55, 0.628), (-1.73, 0.532), (-1.835, 0.420), (-1.860, 0.330)], level.n(34, 14))
-    rings = []
-    for z, y in crest:
-        k = ENGINE(z)
-        root = min(y - 0.004, k["cy"] + k["top"] - 0.035)
-        h, ring_pts = y - root, []
-        levels = np.linspace(0, 1, level.n(9, 5))
-        width = lambda t: 0.0068 + 0.034 * (1 - t) ** 3.2
-        for t in levels:
-            ring_pts.append((width(t), root + h * t * 0.985, z))
-        ring_pts += [(0.0050, y - 0.0012, z), (0.0, y, z), (-0.0050, y - 0.0012, z)]
-        for t in levels[::-1]:
-            ring_pts.append((-width(t), root + h * t * 0.985, z))
-        rings.append(ring_pts)
-    loft("Engine_Spine", "scarlet", rings)
+    turn = np.linspace(0, math.pi, level.n(7, 4))
+    segs = level.n(36, 20, True)
+    edge = [intake_ring(segs, 0.0085 * (1 - math.cos(a)), -0.012 * math.sin(a)) for a in turn] + [intake_ring(segs, 0.0185, 0.030)]
+    loft("Airbox_Lip", "carbon", edge, front=False, back=False, seen=(0, 0.68, 0.2))
+    loft("Airbox_Duct", "lining", [edge[-1], intake_ring(segs, 0.022, 0.090, 0.006), intake_ring(segs, 0.030, 0.200, 0.030)], front=False, seen=(0, 0.68, INTAKE_Z))
+    plate("Airbox_Divider", "carbon", outline([(INTAKE_Z - 0.026, 0.578, 0.004), (INTAKE_Z - 0.100, 0.572, 0.004), (INTAKE_Z - 0.114, 0.782, 0.004), (INTAKE_Z - 0.040, 0.788, 0.004)], 0.8),
+          lambda z, y: (0, y, z), 0.011, inner=())
 
-    hoop = dict(nt=2.2, nb=3.0)
-    segs = level.n(32, 18, True)
-    loft("Airbox_Lip", "carbon", [
-        ring(-0.495, 0, 0.648, 0.096, 0.110, 0.064, pinch=0.40, segs=segs, **hoop),
-        ring(-0.400, 0, 0.655, 0.118, 0.115, 0.069, pinch=0.39, segs=segs, **hoop),
-        ring(-0.345, 0, 0.658, 0.128, 0.115, 0.070, pinch=0.38, segs=segs, **hoop),
-        ring(-0.318, 0, 0.658, 0.125, 0.112, 0.069, pinch=0.38, segs=segs, **hoop),
-        ring(-0.304, 0, 0.658, 0.118, 0.106, 0.065, pinch=0.38, segs=segs, **hoop),
-        ring(-0.302, 0, 0.658, 0.110, 0.099, 0.060, pinch=0.38, segs=segs, **hoop),
-        ring(-0.316, 0, 0.658, 0.104, 0.094, 0.055, pinch=0.38, segs=segs, **hoop),
-        ring(-0.390, 0, 0.657, 0.098, 0.089, 0.051, pinch=0.38, segs=segs, **hoop),
-    ], front=False, back=False)
-    loft("Airbox_Core", "radiator", [
-        ring(-0.372, 0, 0.657, 0.101, 0.092, 0.054, pinch=0.37, segs=16, **hoop),
-        ring(-0.400, 0, 0.656, 0.099, 0.090, 0.052, pinch=0.37, segs=16, **hoop)])
-    plate("Airbox_Divider", "carbon", outline([(-0.318, 0.598, 0.006), (-0.392, 0.598, 0.006), (-0.392, 0.750, 0.006), (-0.318, 0.750, 0.006)], 0.6),
-          lambda z, y: (0, y, z), 0.012, inner=())
-    plate("TCam_Stem", "carbon", outline([(-0.455, 0.745, 0.01), (-0.575, 0.745, 0.01), (-0.552, 0.888, 0.01), (-0.482, 0.888, 0.01)], 0.5),
-          lambda z, y: (0, y, z), 0.026, 0.010, inner=())
-    wing("TCam_Bar", "tcam_accent", [(x, -0.483 - 0.012 * (x / 0.15) ** 2, 0.888, 0.066 - 0.010 * (x / 0.15) ** 2, 0.0)
-                                     for x in np.linspace(-0.150, 0.150, level.n(12, 6))], 0.34, 0.0)
-    for s in SIDES:
-        loft(f"TCam_Lens_{s}", "obsidian", [ring(z, s * 0.132, 0.888, r, r, r, 2.0, 2.0, segs=12)
-                                            for z, r in ((-0.468, 0.007), (-0.472, 0.013), (-0.548, 0.013), (-0.552, 0.007))])
+    # The camera: a short foot and a small wing-like body with the lens in its nose.
+    plate("TCam_Stem", "carbon", outline([(-0.438, 0.786, 0.01), (-0.528, 0.786, 0.01), (-0.512, 0.850, 0.01), (-0.456, 0.850, 0.01)], 0.5),
+          lambda z, y: (0, y, z), 0.022, 0.008, inner=())
+    half = 0.086
+    wing("TCam_Bar", "tcam_accent", [(half * math.sin(a), -0.436 - 0.014 * math.sin(a) ** 2, 0.857, 0.088 - 0.020 * math.sin(a) ** 2, 0.0) for a in np.linspace(-1.42, 1.42, level.n(13, 7))], 0.40, 0.0)
+    loft("TCam_Lens", "obsidian", [ring(z, 0, 0.857, r, r, r, 2.0, 2.0, segs=12) for z, r in ((-0.440, 0.0120), (-0.4335, 0.0120), (-0.4320, 0.0100))], back=False)
+    if level.small_parts:
+        tube("Antenna", "carbon", [(0, 0.775, -0.600), (0, 0.850, -0.612)], [(0.0030, 0.0030), (0.0014, 0.0014)], segs=6)
 
 
 # --- Front wing -------------------------------------------------------------
@@ -554,30 +708,53 @@ def build_front_wing():
 
 # --- Floor ------------------------------------------------------------------
 
+FLOOR_Y = -0.150
+
+
 def build_floor():
-    half = [(0.340, 0.880, 0.10), (0.600, 0.700, 0.16), (0.770, 0.430, 0.20), (0.812, 0.200, 0.25), (0.812, -0.560, 0.14),
-            (0.590, -0.880, 0.16), (0.542, -1.200, 0.30), (0.542, -1.780, 0.15), (0.460, -2.060, 0.05)]
+    """The flat floor with the narrow bib ahead of it, its curled edge, the board on each side, the plank with its skids."""
+    half = [(0.270, ahead(0.930, 1.340), 0.08), (0.335, ahead(0.780, 1.000), 0.14), (0.352, 0.652, 0.05), (0.700, 0.622, 0.05), (0.776, 0.540, 0.08),
+            (0.776, -0.100, 0.40), (0.764, astern(-0.560, -0.900), 0.30), (0.705, HUB_R + 0.372, 0.03), (0.440, HUB_R + 0.360, 0.05), (0.385, HUB_R + 0.415, 0.03)]
 
     def floor(x, z):
-        return (x, -0.150 + 0.014 * smooth(0.60, 0.82, abs(x)) - 0.006 * smooth(0.75, 0.90, z), z)
-    plate("Venturi_Floor", "carbon_matte", outline(half + [(-x, z, r) for x, z, r in half[::-1]], 0.16), floor, 0.034, 0.012, soft=True,
-          inner=(0.86, 0.62, 0.30), centre=(0, -0.55))
+        curl = smooth(0.725, 0.776, abs(x)) * smooth(0.64, 0.48, z)
+        return (x, FLOOR_Y + 0.024 * curl, z)
+    plate("Venturi_Floor", "carbon_matte", outline(half + [(-x, z, r) for x, z, r in half[::-1]], 0.16), floor, 0.022, 0.010, soft=True,
+          inner=(0.93, 0.86, 0.50), centre=(0, -0.10))
+    plate("Floor_Plank", "lining", outline([(-0.125, HUB_F - 0.43, 0.06), (0.125, HUB_F - 0.43, 0.06), (0.125, HUB_R + 0.35, 0.02), (-0.125, HUB_R + 0.35, 0.02)], 0.6),
+          lambda x, z: (x, FLOOR_Y - 0.0155, z), 0.013, 0.003, inner=())
+    for x, z, wide in ((0.0, HUB_F - 0.52, 0.085), (0.075, HUB_R + 0.44, 0.030), (-0.075, HUB_R + 0.44, 0.030)):
+        plate(f"Floor_Skid_{x}", "titanium", outline([(x - wide, z + 0.045, 0.01), (x + wide, z + 0.045, 0.01), (x + wide, z - 0.045, 0.01), (x - wide, z - 0.045, 0.01)], 0.8),
+              lambda u, v: (u, FLOOR_Y - 0.0215, v), 0.004, 0.001, inner=())
 
-    fences = ((0.400, 0.800, 0.300, 0.020), (0.520, 0.745, 0.250, 0.048), (0.640, 0.670, 0.180, 0.062), (0.742, 0.545, 0.080, 0.034))
+    z0 = ahead(0.800, 1.050)
     for s in SIDES:
-        for i, (x0, z0, z1, top) in enumerate(fences):
-            long = z0 - z1
+        # The board behind the front wheel: three slats that turn the air inwards, on one foot, held by one brace.
+        for i, (d, top, x0) in enumerate(((0.0, 0.232, 0.862), (0.205, 0.172, 0.852), (0.400, 0.090, 0.840))):
+            front = z0 - d
 
-            def fence(z, y, x0=x0, z0=z0, long=long):
-                back = max(0.0, (z0 - z) / long)
-                return (s * (x0 + 0.050 * back ** 2 + 0.10 * (y + 0.15) * back), y, z)
+            def slat(z, y, x0=x0, front=front):
+                q = max(0.0, front - z)
+                return (s * (x0 - 0.20 * q - 0.55 * q * q + 0.05 * max(0.0, y)), y, z)
+            plate(f"Floor_Board_{s}_{i}", "carbon", outline([
+                (front, -0.114, 0.006), (front - 0.012, top - 0.120, 0.10), (front - 0.060, top, 0.035), (front - 0.225, top - 0.040, 0.020), (front - 0.250, -0.114, 0.006)], 0.30),
+                slat, 0.008, inner=(0.55,), soft=True)
+        plate(f"Floor_Foot_{s}", "carbon", outline([
+            (0.748, 0.560, 0.02), (0.792, z0 - 0.120, 0.05), (0.836, z0 + 0.012, 0.03), (0.882, z0 + 0.006, 0.02), (0.884, z0 - 0.200, 0.10), (0.862, z0 - 0.655, 0.03), (0.748, z0 - 0.690, 0.03)], 0.3),
+            lambda x, z: (s * x, FLOOR_Y + 0.030, z), 0.011, inner=(0.5,))
+        tube(f"Floor_Brace_{s}", "carbon", [(s * 0.833, 0.020, z0 - 0.110), (s * 0.560, 0.010, z0 - 0.140), (s * 0.290, -0.010, z0 - 0.170)], [(0.019, 0.0045)] * 2, segs=level.n(10, 6), steps=level.n(6, 3))
+        for i, x0 in enumerate((0.395, 0.475) if level.small_parts else ()):  # two low fences on the leading edge
+            def fence(z, y, x0=x0):
+                return (s * (x0 + 0.35 * max(0.0, 0.66 - z) ** 2 + 0.18 * (0.66 - z)), y, z)
             plate(f"Floor_Fence_{s}_{i}", "carbon_matte", outline([
-                (z0, -0.150, 0.008), (z0 - 0.012, -0.100, 0.10), (z0 - 0.120, top - 0.012, 0.22), (z1 + 0.060, top, 0.11),
-                (z1, top - 0.060, 0.11), (z1 + 0.010, -0.150, 0.008)], 0.30), fence, 0.009, inner=(0.55,))
-        edge = [(s * 0.745, -0.124, 0.500), (s * 0.812, -0.114, 0.300), (s * 0.836, -0.110, 0.050), (s * 0.838, -0.110, -0.300),
-                (s * 0.812, -0.113, -0.560), (s * 0.700, -0.120, -0.760), (s * 0.618, -0.124, -0.880)]
-        tube(f"Floor_Edge_Wing_{s}", "carbon", edge, [(0.010, 0.004), (0.026, 0.0065), (0.026, 0.0065), (0.010, 0.004)],
-             segs=level.n(8, 6), steps=level.n(28, 14))
+                (0.645, -0.146, 0.006), (0.600, -0.050, 0.05), (0.480, -0.034, 0.04), (0.400, -0.146, 0.006)], 0.35), fence, 0.007, inner=())
+        for i, x0 in enumerate((0.560, 0.618, 0.676) if level.small_parts else ()):  # small fins ahead of the rear wheel
+            z1 = HUB_R + 0.545
+            plate(f"Floor_Fin_{s}_{i}", "carbon", outline([(z1, -0.144, 0.004), (z1 - 0.045, -0.086, 0.03), (z1 - 0.128, -0.086, 0.012), (z1 - 0.138, -0.144, 0.004)], 0.5),
+                  lambda z, y, x0=x0: (s * (x0 + 0.16 * (z1 - z)), y, z), 0.005, inner=())
+        for i, (a, b) in enumerate((((0.540, 0.055, -0.620), (0.735, -0.132, -0.520)), ((0.430, 0.050, -0.820), (0.690, -0.146, -0.700)))):
+            shift = astern(0.0, -0.20)
+            tube(f"Floor_Stay_{s}_{i}", "titanium", [(s * p[0], p[1], p[2] + shift) for p in (a, b)], (0.0027, 0.0027), segs=level.n(6, 4))
 
     def ramp(x, z):
         back = smooth(-1.62, -2.18, z)
@@ -857,6 +1034,7 @@ def main():
         mat.diffuse_color = (*lin, 1.0)
     for level in (NEAR, FAR):
         build_nose()
+        build_cockpit()
         build_sidepods()
         build_engine_cover()
         build_front_wing()
