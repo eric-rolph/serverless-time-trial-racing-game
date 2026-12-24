@@ -8,6 +8,7 @@
 
 import * as THREE from "../vendor/three.module.js";
 import { LOW_PICTURES } from "./loader.js";
+import { packLater } from "./texture-pack.js";
 
 const team = (t) => Object.freeze({
   ...t,
@@ -1265,7 +1266,8 @@ export class FineSideMap {
     this.texture = null;
     this.team = null;
     this.next = 0;
-    this.tile = null;
+    this.tile = this.job = null;
+    this.small = false; // packed
   }
 
   /** Begin again for a team. Returns false where the pictures cannot be made. */
@@ -1284,47 +1286,72 @@ export class FineSideMap {
       src.minFilter = THREE.LinearFilter;
       this.tile = { ...res, src };
     }
-    if (!this.texture) {
-      const x = new THREE.DataTexture(null, SIDE_W * FINE, SIDE_H * FINE);
-      x.colorSpace = THREE.SRGBColorSpace;
-      x.wrapS = x.wrapT = THREE.ClampToEdgeWrapping;
-      x.magFilter = THREE.LinearFilter;
-      x.minFilter = THREE.LinearMipmapLinearFilter;
-      x.generateMipmaps = true;
-      x.flipY = true;
-      x.anisotropy = 8;
-      x.source.dataReady = false; // room on the card only, the tiles bring the picture
-      x.needsUpdate = true;
-      renderer.initTexture(x);
-      this.texture = x;
-    }
+    if (this.small) this.dispose(false); // no tile fits into a packed picture
+    this.job = null;
+    this.texture ??= this._room(renderer);
     return true;
   }
 
+  _room(renderer) {
+    const x = new THREE.DataTexture(null, SIDE_W * FINE, SIDE_H * FINE);
+    x.colorSpace = THREE.SRGBColorSpace;
+    x.wrapS = x.wrapT = THREE.ClampToEdgeWrapping;
+    x.magFilter = THREE.LinearFilter;
+    x.minFilter = THREE.LinearMipmapLinearFilter;
+    x.generateMipmaps = true;
+    x.flipY = true;
+    x.anisotropy = 8;
+    x.source.dataReady = false; // room on the card only, the tiles bring the picture
+    x.needsUpdate = true;
+    renderer.initTexture(x);
+    return x;
+  }
+
   get done() {
-    return this.next >= 16;
+    return this.next >= 17;
+  }
+
+  /** Once all tiles are there the picture is packed (texture-pack.js). True when nothing is left to do. */
+  _pack(renderer) {
+    if (!this.job) {
+      this.job = packLater(renderer, this.texture);
+      if (this.job) return false;
+    } else {
+      if (!this.job.ready) return false;
+      const small = this.job.into(() => this._room(renderer));
+      this.texture.dispose();
+      this.texture = small;
+      this.job = null;
+      this.small = true;
+    }
+    this.next++;
+    return true;
   }
 
   /** Paint one tile. True when the last one is on the card. */
   step(renderer) {
     if (this.done || !this.texture) return this.done;
+    if (this.next === 16) return this._pack(renderer);
     const cols = (SIDE_W * FINE) / TILE_W, rows = (SIDE_H * FINE) / TILE_H;
     const i = this.next % cols, j = Math.floor(this.next / cols);
     const { ctx, src } = this.tile;
     ctx.setTransform(FINE, 0, 0, FINE, -i * TILE_W, -j * TILE_H);
     paintSide(ctx, null, this.team, j < rows / 2 ? 1 : -1);
     this.next++;
-    this.texture.generateMipmaps = this.done;
+    this.texture.generateMipmaps = this.next === 16;
     // Rows of the picture run downwards, rows of the texture upwards.
     renderer.copyTextureToTexture(src, this.texture, null, _tileAt.set(i * TILE_W, (rows - 1 - j) * TILE_H));
-    return this.done;
+    return this.next === 16 && this._pack(renderer);
   }
 
-  dispose() {
+  dispose(all = true) {
     this.texture?.dispose();
-    this.tile?.src.dispose();
-    this.texture = this.tile = null;
+    this.texture = this.job = null;
+    this.small = false;
     this.next = 0;
+    if (!all) return;
+    this.tile?.src.dispose();
+    this.tile = null;
   }
 }
 const _tileAt = new THREE.Vector2();

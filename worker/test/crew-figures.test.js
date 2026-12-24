@@ -242,6 +242,10 @@ describe("in the show", () => {
       expect(await settled(F.load())).toBe(true);
       expect(F.failed).toBe(false); expect(asked.get("crew.bin")).toBe(1); expect(asked.get("crew_0.webp")).toBe(1); expect(asked.get("crew_4.webp")).toBe(7);
       expect(warn).toHaveBeenCalledTimes(1); expect(F._layers.pictures).toHaveLength(23);
+      // The card is asked for room with all the smaller copies before the first picture goes up: without them the suits sparkle in the distance
+      const did = [], card = { initTexture: (t) => did.push(`room ${t.generateMipmaps}`), copyTextureToTexture: () => did.push("picture") };
+      F._upload(card); F._upload(card);
+      expect(did).toEqual(["room true", "room true", "picture", "picture"]);
       F.dispose();
     } finally { vi.useRealTimers(); }
   });
