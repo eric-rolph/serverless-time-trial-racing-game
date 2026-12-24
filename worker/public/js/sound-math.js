@@ -1,5 +1,6 @@
 // Arithmetic that the engine, the tyres and the brakes share. A file of its own, because each of the three goes to the
-// audio thread by itself: a synth inside another one's bundle would try to register twice.
+// audio thread by itself: a synth inside another one's bundle would try to register twice. At the end what the way through
+// the open air does to a sound: the own car and the others need the same.
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
@@ -92,4 +93,25 @@ export class LowRate {
     if (up > 1) end = this.at + n * down - m * up;
     this.at = up === 1 ? 0 : end;
   }
+}
+
+/** Slow restless weather between a source and the ear: about -1..1, new every quarter of a second. One object a source. */
+export class Breeze {
+  constructor(seed = 1) { this.seed = (Math.imul(seed + 1, 0x9e3779b1) >>> 0) || 1; this.a = 0; this.b = 0; }
+  _luck() { let s = this.seed; s ^= s << 13; s ^= s >>> 17; s ^= s << 5; this.seed = s >>> 0; return this.seed / 2147483648 - 1; }
+  step(dt) {
+    const k = clamp(dt || 0, 0, 0.1) / 0.16, kick = Math.sqrt(3 * k);
+    this.a = clamp(this.a * (1 - k) + kick * 0.62 * this._luck(), -2, 2); // the whole sound
+    this.b = clamp(this.b * (1 - k) + kick * 0.62 * this._luck(), -2, 2); // its high notes, which suffer more
+  }
+}
+
+/**
+ * How much later the sound comes that touches the road on its way from the tail pipe to a microphone: metres apart, the
+ * height of the microphone over that road. The two meet and take whole notes out of each other; the gap wanders down
+ * while a car comes near and up again when it has gone.
+ */
+export function roadBounce(metres, high) {
+  const from = 0.45, ear = clamp(high || 2, 0.4, 30), flat2 = Math.max(1, metres * metres - (ear - from) ** 2);
+  return (Math.sqrt(flat2 + (ear + from) ** 2) - Math.sqrt(flat2 + (ear - from) ** 2)) / 343;
 }

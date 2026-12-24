@@ -53,6 +53,19 @@ describe("the engine as it is heard", () => {
     expect(db(near(x, f) / near(x, f * 2))).toBeGreaterThan(-15); // the uneven beat of a 90 degree V6
   });
 
+  it("lets no single note carry it: in a siren one line has two thirds of the power", () => {
+    const share = [];
+    for (const rpm of [5400, 5800, 6600, 7000]) {
+      const x = run(1.2, () => ({ rpm, load: 1, ...driving }))[0].subarray(SR * 0.4), f = cycleHz(rpm) * 2;
+      let sum = 0; for (let i = 0; i < x.length; i++) sum += (x[i] * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / x.length))) ** 2;
+      const lines = [1.5, 3, 4.5, 7.5].map((o) => { let e = 0; for (let k = -6; k <= 6; k++) e += near(x, o * f + k * 1.5, 0) / x.length * 2.4; return e / sum; });
+      share.push(lines);
+    }
+    const mean = [0, 1, 2, 3].map((k) => db(share.reduce((s, l) => s + l[k], 0) / share.length));
+    expect(Math.max(mean[0], mean[1]) - mean[2]).toBeLessThan(11); // 16 before
+    expect(Math.max(mean[0], mean[1]) - mean[3]).toBeLessThan(20); // 26 before
+  });
+
   it("roars under load and burbles without", () => {
     for (const rpm of [3500, 5500, 7200]) {
       const on = power(run(1.5, () => ({ rpm, load: 1, ...driving }))[0], SR / 2), off = power(run(1.5, () => ({ rpm, load: 0, ...driving }))[0], SR / 2);

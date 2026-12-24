@@ -1,11 +1,12 @@
 // The AR-01's sound is synthesized entirely from the live drivetrain and hubs.
 // Local synthesis only. The audio clock never drives the simulation.
 import { airCutoff, RivalField, RIVAL_HEAR_M } from "./rival-loops.js";
-import { Combustion, gearTeeth } from "./combustion.js";
+import { Combustion, GEAR_RATIOS, gearTeeth } from "./combustion.js";
 import { BrakeSynth } from "./brakes.js";
 import { CrowdCheerSynth, CrowdPlaces, crowdPlaces } from "./crowd-audio.js";
 import { crashStruct, IncidentAudio } from "./crash-audio.js";
 import { buildAcoustics, EchoField, wheelSurfaces } from "./acoustics.js";
+import { Breeze, roadBounce } from "./sound-math.js";
 import { driverWheelIndices } from "./telemetry.js";
 
 export { RIVAL_HEAR_M };
@@ -17,9 +18,10 @@ const LEVEL = Object.freeze({
   own: 0.62,     // exhaust, intake and turbo at the source (-4 dB)
   sum: 0.44,     // cars and crowd into the sum (-7 dB), which leaves 12 dB of room above full throttle
   impact: 0.95,  // a crash is the loudest thing in the game
-  rivals: 1.35,
+  rivals: 1.05,
   voice: 0.72,   // radio, start lights and warnings
 });
+const WHEEL_M = 0.33; // radius of a tyre
 /** A trackside microphone hears a car at this distance at full level. */
 const TV_NEAR_M = 12;
 const SURF = ["surfFL", "surfFR", "surfRL", "surfRR"];
@@ -641,10 +643,13 @@ export class EngineAudio {
     this._track = null;      // the circuit and what stands beside it: setSurroundings()
     this._profile = null;
     this._gravel = null;
-    this._under = new Float32Array(4);
+    this._under = new Float32Array(4); this._onKerb = new Float32Array(4);
     this.echo = null;
     this._light = 0; // 0 everything, 1 fewer cars placed, 2 no rooms and echoes: see _watchLoad()
     this._teeth = gearTeeth();
+    this._ratios = GEAR_RATIOS;
+    this._air = new Breeze(7);
+    this._lastRpm = this._blip = this._gripAt = this._cutAt = this._cutGear = 0; this._cutting = false; // see _hearShift()
     this._field = new RivalField(); // the other cars
     this._nearRival = Infinity;
     this.tires = [{ rumble: 0 }, { rumble: 0 }, { rumble: 0 }, { rumble: 0 }]; // voices are added without a worklet
@@ -761,7 +766,7 @@ export class EngineAudio {
   }
 
   /** Ratios by gear, reverse first, as the drivetrain has them: the gear whine follows. */
-  setGearRatios(ratios) { this._teeth = gearTeeth(ratios); }
+  setGearRatios(ratios) { this._teeth = gearTeeth(ratios); this._ratios = ratios; }
 
   /**
    * The finished circuit: from here the echoes know the walls and the tyres the ground. `gravelMask` has two values per
@@ -782,6 +787,7 @@ export class EngineAudio {
     this.popAfter = this.blipEnd = 0;
     this.brakePopAfter = 0;
     this.lastPopIntensity = 0;
+    this._lastRpm = this._blip = this._gripAt = 0; this._cutting = false;
     this._exhaustPopAfter = 0;
     this._gridRpm = 900;
     this._gridLimDrop = false;
@@ -989,6 +995,14 @@ export class EngineAudio {
       ? vehicle.connect(this.distanceFilter).connect(this.cameraBodyEq).connect(this.cameraAirShelf).connect(this.vehiclePan)
       : vehicle.connect(this.distanceFilter).connect(this.cameraBodyEq).connect(this.cameraAirShelf);
     vehiclePostEq.connect(this.playback);
+    // Beside the track the road throws the sound back once more. Between the seats of the own car it does not matter.
+    this.roadEcho = null;
+    if (ctx.createDelay) {
+      const later = ctx.createDelay(0.02), off = gain(ctx, 0);
+      this.roadBranch = this._branch(off, this.vehiclePan || this.playback);
+      this.cameraAirShelf.connect(later).connect(off);
+      this.roadEcho = { later: later.delayTime, level: off.gain };
+    }
     // While the car is silent (menus, a still picture) the whole of it hangs loose and costs nothing
     this.ownBranch = this._branch(this.playback, this.radioDuck);
     this.ownBranch.wake(t);
@@ -1146,9 +1160,11 @@ export class EngineAudio {
     this.revTarget = 900;
     this.loadTarget = 0;
     this.brakeBus = gain(ctx, 1.38);
-    const brakeTrim = gain(ctx, 0.66); // braking is quieter than full throttle, and the engine is heard through it
+    const brakeTrim = gain(ctx, 0.36); // the engine and its downshifts lead in a braking zone, the discs growl below
     brakeTrim.connect(ch.tires);
     this.brakeBranch = this._branch(this.brakeBus, brakeTrim);
+    this.tyreTrim = gain(ctx, 1.4); // the engine fills the middle of the spectrum: a tyre has to speak up to warn in time
+    this.tyreTrim.connect(ch.tires);
     this.brakeFallbackGate = gain(ctx, 0);
     this.brakeFallbackGate.connect(ch.tires);
     this.crowdBus = gain(ctx, 1);
@@ -1185,7 +1201,7 @@ export class EngineAudio {
     this.roadFallbackGate.connect(ch.road);
     this.ready = this.connectEngine(
       hasWorklet, pipe, intakeIn, this.brakeBus, this.brakeFallbackGate,
-      ch.tires, ch.road, this.tiresFallbackGate, this.roadFallbackGate, this.crowdBus, auxIn
+      this.tyreTrim, ch.road, this.tiresFallbackGate, this.roadFallbackGate, this.crowdBus, auxIn
     );
 
     // Keep the rev cut at audio rate even at low display frame rates.
@@ -4615,6 +4631,38 @@ export class EngineAudio {
     }
   }
 
+  /**
+   * The engine speed as it is heard through a gear change. The kernel opens the clutch for 70 ms, tells of the new gear
+   * at the end and lets the clutch slip for a tenth of a second more; a racing gearbox is there at once. So the ignition
+   * goes out in the first frame in which the engine slows down under power (unless a wheel had been spinning), the note
+   * falls straight to where the next gear will hold it, and the spark comes back with that gear. Downwards the engine
+   * revs up on its own before the lower gear goes in: that is the bark of a downshift, and it needs an open throttle.
+   */
+  _hearShift(state, rpm, gear, throttle, dtSec, t) {
+    const last = this._lastRpm;
+    this._lastRpm = rpm;
+    const rise = (rpm - last) / Math.max(0.2, dtSec * 60);
+    const drive = (Math.abs(finite(state.speed)) * (throttle > 0.3 ? 1.03 : 1) * 9.5493) / WHEEL_M; // under power the tyres creep by 3 %
+    const held = (g) => clamp(drive * this._ratios[g], 900, 8500);
+    if (!(gear >= 1) || !(last > 0) || drive < 60) { this._cutting = false; this._blip = 0; return rpm; }
+    const up = this.engine?.parameters?.get?.("upshift");
+    if (this._cutting) {
+      if (gear !== this._cutGear || throttle < 0.3 || rise > -40 || t - this._cutAt > 0.12) { // a wheel that finds grip again also slows the engine, for one frame
+        this._cutting = false;
+        if (gear > this._cutGear) this._gripAt = t;
+        else if (up) { hold(up, t); rampLin(up, 0, t + 0.004, 0, 1); }
+      }
+    } else if (gear < 6 && throttle > 0.5 && rpm > 3500 && rise < -58 && last < 1.07 * held(gear) && !(t - this._gripAt < 0.35)) {
+      this._cutting = true; this._cutGear = gear; this._cutAt = t;
+      if (up) { hold(up, t); setParamAt(up, 1, t, 0, 1); }
+    }
+    const rev = throttle < 0.3 && rise > 90 && rpm > 2500 && rpm < 1.02 * held(Math.max(1, gear - 1));
+    this._blip = rev ? 0.85 : this._blip > 0.05 ? this._blip * Math.exp(-dtSec / 0.02) : 0;
+    if (this._cutting) return Math.max(rpm * 0.8, Math.min(rpm, held(gear + 1)));
+    const slip = 1 - clamp((t - this._gripAt - 0.16) / 0.08); // from here on the kernel has caught up
+    return this._gripAt > 0 && slip > 0 && throttle > 0.3 && rpm > held(gear) ? rpm + (held(gear) - rpm) * slip : rpm;
+  }
+
   // 8-speed Seamless-Shift Gearbox (SSG): millisecond torque-overlap upshift
   // micro-crack, crisp carbon-fiber paddle switch double-click, and compressed rev-matched downshift bark.
   shiftCut(isDownshift = false) {
@@ -4630,8 +4678,9 @@ export class EngineAudio {
     const hiGearNorm = toG >= 1 ? clamp((toG - 1) / 5, 0, 1) : 0.4;
     // Millisecond torque-overlap dip (wider 24 ms on 1->2 down to tight 14 ms on 5->6; pneumatic N->1st engagement bite)
     const dipDur = isNeutralToFirst ? 0.028 : isDownshift ? 0.020 : (0.024 - 0.010 * hiGearNorm);
-    rampLin(duck, isNeutralToFirst ? 0.78 : isDownshift ? 0.72 : (0.58 + 0.08 * hiGearNorm), t + 0.002, 0, 1);
-    rampLin(duck, 1, t + dipDur, 0, 1);
+    const cutDone = !isDownshift && t > 0 && this._gripAt === t; // the cut is over: only the spark comes back
+    rampLin(duck, cutDone ? 0.9 : isNeutralToFirst ? 0.78 : isDownshift ? 0.72 : (0.58 + 0.08 * hiGearNorm), t + 0.002, 0, 1);
+    rampLin(duck, 1, t + (cutDone ? 0.006 : dipDur), 0, 1);
     // Dry carbon-fiber magnetic paddle switch double-click (tactile "tck!" in Cockpit & T-Cam, softened out of harsh >6 kHz range!)
     this.burst(isDownshift ? 3200 : 3550, 0.62 * paddleMul, 0.012, 3.2, 0, this.channels.gears);
     this.burst(isDownshift ? 4800 : 5200, 0.34 * paddleMul, 0.010, 2.6, 0.0022, this.channels.gears);
@@ -4659,11 +4708,14 @@ export class EngineAudio {
       const up = this.engine?.parameters?.get?.("upshift");
       if (up) {
         hold(up, t);
-        setParamAt(up, 1.0, t, 0, 1);
-        setParamAt(up, 1.0, t + dipDur, 0, 1);
-        rampLin(up, 0.0, t + dipDur + 0.014, 0, 1);
+        if (cutDone) rampLin(up, 0.0, t + 0.004, 0, 1);
+        else {
+          setParamAt(up, 1.0, t, 0, 1);
+          setParamAt(up, 1.0, t + dipDur, 0, 1);
+          rampLin(up, 0.0, t + dipDur + 0.014, 0, 1);
+        }
       }
-      const relOff = Math.max(0.011, dipDur - 0.004);
+      const relOff = cutDone ? 0.004 : Math.max(0.011, dipDur - 0.004);
       this.burst(215 + 45 * hiGearNorm, 0.62 - 0.12 * hiGearNorm, 0.030, 1.05, relOff, exhaustCrackDest);
       this.burst(720 + 140 * hiGearNorm, 0.68, 0.022, 1.25, relOff, exhaustCrackDest);
       this.burst(1280 + 180 * hiGearNorm, 0.52, 0.018, 1.30, relOff, exhaustCrackDest);
@@ -4773,6 +4825,7 @@ export class EngineAudio {
     }
     const rpm = clamp(finite(reported, 900 + speed * 260 + throttle * 600), 900, 8500);
     const rev = clamp((rpm - 900) / 6600);
+    const turning = playbackRate <= 1.5 && !idle && !allowRevOnGrid ? this._hearShift(state, rpm, gear, throttle, dtSec, t) : rpm;
     if (!allowRevOnGrid && gear != null && this.prevGear != null && gear !== this.prevGear && playbackRate <= 1.5) {
       this._shiftFromGear = this.prevGear;
       this._shiftToGear = gear;
@@ -4838,9 +4891,21 @@ export class EngineAudio {
     }
     // No delay for the way of the sound: held at the value of the camera cut it made the car loudest 70 m past the camera
     // Level by distance as in open air. A trackside microphone is set for a car about 14 m away.
-    const distGain = tv ? Math.min(1, TV_NEAR_M / distance) : 1.0;
+    // Hot air and wind between the car and the microphone never stand still: the farther away, the more the sound sways
+    const sway = tv ? 0.15 + 3.2 * clamp(distance / 170) : 0;
+    if (tv) this._air.step(dtSec);
+    const distGain = tv ? Math.min(1, TV_NEAR_M / distance) * dB(sway * this._air.a) : 1.0;
     const distNorm = tv ? clamp((distance - 5.5) / 110, 0, 1) : 0;
     const tvRecede = tv ? fade(-toward, -6, 20) : 0;
+    // The tail pipe points backwards. Of a car that comes one hears the turbo, the gears and the tyres, of one that goes the exhaust
+    const facing = hasTvGeom && speed > 8 ? clamp(toward / speed, -1, 1) : 0, front = fade(facing, 0, 0.9), rear = fade(-facing, 0, 0.8);
+    if (this.roadEcho) {
+      if (hasTvGeom) {
+        this.roadBranch.wake(t, 1);
+        target(this.roadEcho.later, roadBounce(distance, eye.y - state.pos[1] + 0.35), t, 0.02, 0.002);
+      }
+      target(this.roadEcho.level, hasTvGeom ? 0.72 : 0, t, 0.04);
+    }
     target(this.distanceGain, this.carDead ? 0 : distGain, t, 0.025);
     // A broken engine does not idle on in a wreck: it dies within a moment, and comes back when the car can still go
     const broken = this._damageEngine >= 0.69 && speed < 1 && (idle || !(throttle > 0.08));
@@ -4861,7 +4926,7 @@ export class EngineAudio {
     }
     if (this.cameraAirShelf) {
       const camShelfHz = cockpit ? 5400 : tcam ? 3800 : bumper ? 3800 : tv ? 3600 : 4200;
-      const camShelfDb = cockpit ? -4.7 : tcam ? 1.6 : bumper ? 2.4 : tv ? (2.2 * (1 - distNorm) + 0.8 * tvRecede) : 3.4;
+      const camShelfDb = cockpit ? -4.7 : tcam ? 1.6 : bumper ? 2.4 : tv ? (1.2 * (1 - distNorm) + 1.8 * rear - 3.5 * front + 1.3 * sway * this._air.b) : 3.4;
       target(this.cameraAirShelf.frequency, clampHz(camShelfHz, 1200, 6000, nyq), t, 0.04);
       target(this.cameraAirShelf.gain, clamp(camShelfDb, -12, 12), t, 0.04);
     }
@@ -4880,15 +4945,15 @@ export class EngineAudio {
     }
     // Crisp quadratic auto-blip decay so overrun crackles unblock promptly on trailing throttle
     const blipRem = clamp((this.blipEnd - t) / 0.044);
-    const opening = Math.max(throttle, 0.82 * blipRem * blipRem);
+    const opening = this._cutting ? throttle : Math.max(throttle, 0.82 * blipRem * blipRem, this._blip);
     // Approach and replay speed bend the pitch only. The engine is told its true speed, or it would hit its limiter.
     const pitchAll = clamp(pitch * playbackRate, 0.15, 3.5);
-    this.revTarget = clamp(rpm * pitchAll, 600, 11500);
+    this.revTarget = clamp(turning * pitchAll, 600, 11500);
     const prevLoadTgt = this.loadTarget;
     this.loadTarget = opening;
     if (this.engine) {
       const ep = this.engine.parameters;
-      setParam(ep, "rpm", rpm, t, 0.017, 0.001);
+      setParam(ep, "rpm", turning, t, 0.017, 0.001);
       setParam(ep, "pitchFactor", pitchAll, t, 0.020, 0.001);
       setParam(ep, "load", opening, t, opening < prevLoadTgt ? 0.014 : 0.022);
     } else if (this.playbackRates) {
@@ -4919,7 +4984,7 @@ export class EngineAudio {
     this._misfireMul = misfireMul;
     const camDriveOff = cockpit ? -0.08 : bumper ? -0.06 : (!tcam && !tv) ? 0.12 : 0;
     const camBodyGainOff = cockpit ? 0.2 : tcam ? 0.0 : bumper ? -1.2 : tv ? (1.5 * tvRecede) : 1.5;
-    const camPresGainOff = cockpit ? -3.0 : tcam ? 0.4 : bumper ? -1.6 : tv ? (0.8 * tvRecede) : 2.4;
+    const camPresGainOff = cockpit ? -3.0 : tcam ? 0.4 : bumper ? -1.6 : tv ? (1.6 * rear - 3.4 * front) : 2.4;
     const camCutoffMul = cockpit ? 0.56 : tcam ? 0.88 : bumper ? 0.66 : tv ? clamp(pitch, 0.78, 1.28) : 1.24;
     const camPipeMul = cockpit ? 0.58 : tcam ? 0.86 : bumper ? 0.50 : tv ? (0.94 + 0.21 * tvRecede) : 1.14;
     const camIndBase = cockpit ? 0.95 : tcam ? 0.84 : bumper ? 0.72 : tv ? (0.40 - 0.12 * tvRecede) : 0.24;
@@ -4934,9 +4999,9 @@ export class EngineAudio {
       target(this.pipePresenceFreq, clampHz((920 + 260 * load) * pitch, 280, 4400, nyq), t, 0.03);
       target(this.pipePresenceGain, 1.0 + 2.4 * load + 0.9 * rev - 0.4 * overrun + camPresGainOff, t, 0.03);
     }
-    target(this.cutoff, clamp((2450 + 3850 * load + 4150 * rev * (0.58 + 0.42 * load)) * camCutoffMul, 40, nyq), t);
+    target(this.cutoff, clamp((2450 + 3850 * load + 4150 * rev * (0.58 + 0.42 * load) + 1500 * overrun) * camCutoffMul, 40, nyq), t);
     // The loops that stand in for the engine are even in level: idle and overrun need less help, full load more
-    const loop = !this.engine, pipeOverrun = loop ? overrun * 0.22 : this._voice ? 0 : overrun, pipeIdle = loop ? idleBoost * 0.17 : idleBoost;
+    const loop = !this.engine, pipeOverrun = loop ? overrun * 0.22 : overrun, pipeIdle = loop ? idleBoost * 0.17 : idleBoost;
     const pull = loop ? 1 + 0.9 * load : 1;
     target(this.pipeLevel, (0.145 + 0.205 * load + 0.056 * rev + 0.58 * pipeOverrun + 0.40 * pipeIdle) * pull * camPipeMul * misfireMul, t);
     target(this.runner, clamp((560 + 140 * load) * pitch, 40, nyq), t);
@@ -4945,7 +5010,7 @@ export class EngineAudio {
     target(this.induction, camIndBase * load * (0.45 + rev) * pull * (0.65 + 0.35 * misfireMul), t);
     // Camera-voiced Output 2 (`aux`): sits organically beneath the soaring V6 roar & straight-cut gearbox whine!
     if (this.auxLevel) {
-      const camAuxMul = cockpit ? 0.34 : tcam ? 0.30 : bumper ? 0.22 : tv ? (0.34 - 0.18 * tvRecede) : 0.20;
+      const camAuxMul = cockpit ? 0.34 : tcam ? 0.30 : bumper ? 0.22 : tv ? (0.34 + 0.26 * front - 0.18 * tvRecede) : 0.20;
       const camAuxPeak = cockpit ? 0.4 : tcam ? 1.0 : bumper ? 0.4 : tv ? (1.2 * (1 - tvRecede)) : 0.2;
       const camAuxLp = cockpit ? 8200 : tcam ? 9800 : bumper ? 9200 : tv ? (9800 * clamp(pitch, 0.78, 1.26)) : 9600;
       target(this.auxLevel, camAuxMul * (0.75 + 0.25 * misfireMul), t, 0.03);
@@ -4975,7 +5040,8 @@ export class EngineAudio {
       }
     }
     let closed = 0;
-    if (this.echo && this._profile) {
+    if (this.echo && this._profile && hasTvGeom && this._light < 2) this.echo.pass(this._profile, state.pos, eye, extras?.camRight, 1.7, t); // both ears into one costs a car at the side half its level
+    else if (this.echo && this._profile) {
       const p = this._pose, vx = finite(state.linVel?.[0]), vz = finite(state.linVel?.[2]), level = tv || this._light > 1 || (idle && !allowRevOnGrid) ? 0 : cockpit ? 0.55 : tcam ? 0.8 : 1;
       proxTop = Math.max(proxTop, 0.8 * this.echo.update(this._profile, state.pos, p.set ? p.fx : vx, p.set ? p.fz : vz, level, t));
       closed = this.echo.closed;
@@ -5041,7 +5107,7 @@ export class EngineAudio {
     // moves the engine. The final drive follows the wheels and does not care about the gear.
     const gIdx = (gear != null && gear >= 0 && gear <= 6) ? (gear | 0) : -1;
     const teeth = this._teeth[gIdx >= 0 ? gIdx : 6];
-    const meshHz = clamp((rpm / 60) * teeth * pitchAll, 40, nyqCap * 0.48);
+    const meshHz = clamp((turning / 60) * teeth * pitchAll, 40, nyqCap * 0.48);
     const pinionHz = clamp(shaftHz * 36 * pitchAll, 30, nyqCap * 0.45);
     target(this.gearPitch, meshHz, t, 0.02, 0.001);
     if (this.gear2Pitch) target(this.gear2Pitch, clamp(meshHz * 2, 80, nyqCap), t, 0.02, 0.001);
@@ -5060,7 +5126,7 @@ export class EngineAudio {
     const g3HiTaper = 1 - 0.62 * fade(meshHz * 3, 2200, 4800);
     if (this.gear2Level) target(this.gear2Level, (0.68 + 0.17 * load + 0.12 * overrun) * g2HiTaper, t, 0.03);
     if (this.gear3Level) target(this.gear3Level, (0.03 + 0.03 * load + 0.02 * overrun) * g3HiTaper, t, 0.03);
-    const camGearMul = cockpit ? 3.0 : tcam ? 1.05 : bumper ? 0.56 : tv ? 0.48 : 0.46;
+    const camGearMul = cockpit ? 3.0 : tcam ? 1.05 : bumper ? 0.56 : tv ? 0.48 + 0.9 * front : 0.46;
     const isNeutralGear = allowRevOnGrid || (idle && speed < 0.8) || (gear === 0 && speed < 1.2);
     const gearProgMul = gIdx >= 1 ? (0.86 + 0.07 * (gIdx - 1)) : 1.0;
     target(this.gearLevel, isNeutralGear ? 0 : moving * (0.017 + 0.026 * load + 0.014 * overrun) * gearProgMul * camGearMul, t);
@@ -5302,7 +5368,7 @@ export class EngineAudio {
       if (this.brakeLoop) {
         target(this.brakeLoop.rate, clamp((0.86 + speed / 220) * pitch * playbackRate, 0.72, 1.32), t, 0.02);
         target(this.brakeLoop.cutoff, clampHz(cockpit ? 3600 : 11200, 40, 11200, nyq), t, 0.03);
-        target(this.brakeLoop.level, 1.15 * brakeMoving * Math.pow(brake, 0.78) * brakeSurface, t, 0.015);
+        target(this.brakeLoop.level, 2.1 * brakeMoving * Math.pow(brake, 0.78) * brakeSurface, t, 0.015);
       }
       // Telemetry-coupled fallback brake voices (skipped when ar01-brakes worklet is live!)
       const frontHeat = 0.5 * (this.brakeHeat[0] + this.brakeHeat[1]);
@@ -5540,13 +5606,15 @@ export class EngineAudio {
       setParam(tp, "preLockFR", cornerPreLocks[1], t, 0.012);
       setParam(tp, "tempF", 0.5 * (cornerTemps[0] + cornerTemps[1]), t, 0.08);
       setParam(tp, "tempR", 0.5 * (cornerTemps[2] + cornerTemps[3]), t, 0.08);
-      setParam(tp, "kerbL", kerbLVal, t, 0.012);
-      setParam(tp, "kerbR", kerbRVal, t, 0.012);
       setParam(tp, "bumpL", bumpLVal, t, 0.016);
       setParam(tp, "bumpR", bumpRVal, t, 0.016);
       setParam(tp, "offTrack", offTrack ? 1 : 0, t, 0.025);
       // What every wheel stands on: 0 road, 1 grass, 2 gravel. Without that, the whole car is on grass or not.
-      const under = extras?.wheelSurfaces ?? (this._track && !idle && state.pos ? wheelSurfaces(this._track, state, this._gravel, this._under) : null), whole = offTrack ? 1 : 0;
+      const under = extras?.wheelSurfaces ?? (this._track && !idle && state.pos ? wheelSurfaces(this._track, state, this._gravel, this._under, this._onKerb.fill(0)) : null), whole = offTrack ? 1 : 0;
+      // The teeth of a kerb pass faster than the pictures: the suspension of one frame does not show them, the place does
+      const kerb = this._onKerb, bite = 0.9 * fade(speed, 4, 22), o0 = order?.[0] ?? 0, o1 = order?.[1] ?? 1, o2 = order?.[2] ?? 2, o3 = order?.[3] ?? 3;
+      setParam(tp, "kerbL", Math.max(kerbLVal, bite * Math.max(kerb[o0], kerb[o2])), t, 0.012);
+      setParam(tp, "kerbR", Math.max(kerbRVal, bite * Math.max(kerb[o1], kerb[o3])), t, 0.012);
       for (let c = 0; c < 4; c++) setParam(tp, SURF[c], under ? clamp(finite(under[order?.[c] ?? c], whole), 0, 2) : whole, t, 0.004);
       setParam(tp, "wetness", wet, t, 0.06);
       setParam(tp, "brake", brake, t, 0.014);

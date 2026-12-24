@@ -9,6 +9,8 @@
  * of the head), which needs no panner nodes and no automation: one message a frame carries the whole field.
  */
 
+import { Breeze, roadBounce } from "./sound-math.js";
+
 /** How far other cars can be heard, in metres: one constant for the race, the replay and the sound. */
 export const RIVAL_HEAR_M = 350;
 /** Beyond this the cars melt into one distant field. */
@@ -22,7 +24,7 @@ const LOOP_SEC = 0.9;
 const LOADS = Object.freeze([1, 0]);
 
 const FIELDS = Object.freeze(["on", "rpm", "pitch", "load", "gain", "cut", "near", "az", "air", "airHz", "screech",
-  "screechHz", "spray", "tilt", "shift", "pop", "popLevel", "detune"]);
+  "screechHz", "spray", "tilt", "shift", "pop", "popLevel", "detune", "bounce"]);
 const NF = FIELDS.length;
 const F = Object.freeze(Object.fromEntries(FIELDS.map((k, i) => [k, i])));
 export const CAR_FIELDS = F;
@@ -167,6 +169,7 @@ class CarVoice {
     this.lp1 = 0; this.lp2 = 0; this.tiltLp = 0;
     this.bpA = 0; this.bpB = 0; this.airA = 0; this.airB = 0; this.popA = 0; this.popB = 0; this.sprLo = 0; this.sprHi = 0;
     this.line = new Float32Array(128); this.w = 0;
+    this.road = new Float32Array(256); this.rw = 0; this.roadLp = 0; // the same sound once more, by way of the road
     this.ears = new Float32Array(4); this.ear0 = new Float32Array(4); // [delay, shadow] left, right
     this.shL = 0; this.shR = 0; this.shXL = 0; this.shXR = 0;
   }
@@ -176,7 +179,7 @@ class CarVoice {
     this.now[F.gain] = 0; this.now[F.air] = 0; this.now[F.spray] = 0; this.now[F.screech] = 0;
     this.cycle = start * 97; this.shiftSeq = this.want[F.shift]; this.popSeq = this.want[F.pop];
     this.shift = this.popEnv = this.relight = 0;
-    this.line.fill(0);
+    this.line.fill(0); this.road.fill(0); this.roadLp = 0;
     this.lp1 = this.lp2 = this.tiltLp = this.bpA = this.bpB = this.airA = this.airB = this.popA = this.popB = this.sprLo = this.sprHi = 0;
     this.shL = this.shR = this.shXL = this.shXR = 0;
     this.on = true;
@@ -252,6 +255,9 @@ export class RivalSynth {
       }
       this.active++;
       const rpm0 = now[F.rpm], pitch0 = now[F.pitch], load0 = now[F.load], gain0 = now[F.gain], near0 = now[F.near];
+      const bounce0 = now[F.bounce] * rate;
+      now[F.bounce] += (want[F.bounce] - now[F.bounce]) * kPitch;
+      const bounce1 = Math.min(now[F.bounce] * rate, 250), road = v.road;
       const air0 = now[F.air], spray0 = now[F.spray], scr0 = now[F.screech];
       now[F.rpm] += (want[F.rpm] - rpm0) * kPitch; now[F.pitch] += (want[F.pitch] - pitch0) * kPitch;
       now[F.load] += (want[F.load] - load0) * kLoad; now[F.gain] += (want[F.gain] - gain0) * kGain;
@@ -325,6 +331,13 @@ export class RivalSynth {
           v.sprHi += kSprHi * (this.noise() - v.sprHi); v.sprLo += kSprLo * (v.sprHi - v.sprLo);
           s += (v.sprHi - v.sprLo) * (spray0 + (now[F.spray] - spray0) * u);
         }
+        if (bounce1 > 0.01) { // road and direct sound take notes out of each other
+          const g = bounce0 + (bounce1 - bounce0) * u, ig = g | 0, a = road[(v.rw - ig) & 255];
+          v.rw = (v.rw + 1) & 255; road[v.rw] = s;
+          const b = road[(v.rw - ig) & 255];
+          v.roadLp += 0.6 * (b + (a - b) * (g - ig) - v.roadLp);
+          s = (s + 0.72 * v.roadLp) * 0.82;
+        }
         if (toPack) { // the blurred field and the single car do not add up in step: share the power, not the level
           const near = clamp(near0 + (now[F.near] - near0) * u), q = s * Math.sqrt(1 - near);
           this._packIn(i, q * pkL, q * pkR, n); s *= Math.sqrt(near);
@@ -386,7 +399,7 @@ export class RivalField {
   constructor() {
     this.node = null;
     this.ready = false;
-    this.slots = Array.from({ length: MAX_CARS }, () => ({ id: null, serial: 0, seen: -1, gear: null, rpm: 0, load: 0, shift: 0, pop: 0, popAfter: 0, near: 1, voice: null }));
+    this.slots = Array.from({ length: MAX_CARS }, (_, i) => ({ id: null, serial: 0, seen: -1, gear: null, rpm: 0, load: 0, shift: 0, pop: 0, popAfter: 0, near: 1, voice: null, wind: new Breeze(i + 11) }));
     this.data = new Float32Array(MAX_CARS * NF + 2);
     this.serial = 0;
     this.quiet = true;
@@ -479,7 +492,13 @@ export class RivalField {
         s.gear = gear; s.rpm = rpm; s.load = load;
         const doppler = clamp(finite(r.doppler, 1), 0.7, 1.4);
         // What comes closer throws its sound ahead of itself, what leaves takes it along
-        const gain = rivalGain(dist) * level * Math.pow(doppler, 0.65);
+        // Its tail pipe points backwards: a car that comes at the listener, or follows, is duller and softer than one that
+        // drives away or ahead. 1 = its nose, -1 = its tail. Beside the track the way it moves tells, on the road the view.
+        const p = r.pos, x = Number.isFinite(r.x) ? r.x : p ? p.x ?? p[0] : NaN, z = Number.isFinite(r.z) ? r.z : p ? p.z ?? p[2] : NaN, seen = ear.set && Number.isFinite(x) && Number.isFinite(z);
+        const nose = tv ? (speed > 8 ? clamp(((1 - 1 / doppler) * 343) / speed, -1, 1) : 0) : seen ? clamp(-((x - ear.x) * ear.fx + (z - ear.z) * ear.fz) / Math.max(3, dist), -1, 1) : 0;
+        s.wind.step(clamp(t - s.at, 0, 0.1));
+        const sway = (tv ? 0.15 : 0) + 3.2 * clamp((dist - (tv ? 0 : 25)) / 170);
+        const gain = rivalGain(dist) * level * Math.pow(doppler, 0.65) * Math.pow(10, (sway * s.wind.a - 1.8 * Math.max(0, nose)) / 20);
         // Rushing air of a car going past, and tyres of one that locks up beside you
         const close = clamp(1 - (dist - 3) / 30);
         s.rush = Math.max(clamp(Math.abs(doppler - 1) / 0.12), s.rush - clamp(t - s.at, 0, 0.1) * 1.5); s.at = t;
@@ -496,11 +515,11 @@ export class RivalField {
         d[o + F.screech] = lock * gain;
         d[o + F.screechHz] = (1500 + 700 * clamp(speed / 65)) * doppler;
         d[o + F.spray] = wet > 0.05 ? wet * fade(speed, 10, 55) * Math.pow(clamp(1 - (dist - 6) / 36), 0.6) * 0.70 * level * (tv ? 0.6 : 1) : 0;
-        d[o + F.tilt] = s.voice.tilt; d[o + F.detune] = s.voice.detune;
+        d[o + F.tilt] = s.voice.tilt - 1.9 * Math.max(0, nose) + 0.5 * Math.max(0, -nose) + 0.5 * sway * s.wind.b;
+        d[o + F.bounce] = tv ? roadBounce(dist, (seen && Number.isFinite(r.y) ? ear.y - r.y : 2.5) + 0.35) : 0; d[o + F.detune] = s.voice.detune;
         d[o + F.shift] = s.shift; d[o + F.pop] = s.pop;
         let side, ahead;
-        const p = r.pos, x = Number.isFinite(r.x) ? r.x : p ? p.x ?? p[0] : NaN, z = Number.isFinite(r.z) ? r.z : p ? p.z ?? p[2] : NaN;
-        if (ear.set && Number.isFinite(x) && Number.isFinite(z)) {
+        if (seen) {
           const y = Number.isFinite(r.y) ? r.y : p ? p.y ?? p[1] : ear.y, dx = x - ear.x, dy = y - ear.y, dz = z - ear.z;
           side = dx * ear.rx + dy * ear.ry + dz * ear.rz; ahead = dx * ear.fx + dy * ear.fy + dz * ear.fz;
         } else { // only a side is known: assume the car is ahead

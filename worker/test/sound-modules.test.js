@@ -3,6 +3,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Breeze, roadBounce } from "../public/js/sound-math.js";
 import { buildAcoustics, echoDelay, EchoField, locate, wheelSurfaces } from "../public/js/acoustics.js";
 import { MusicSynth, PIECES } from "../public/js/music.js";
 import { renderUiSound, shortLoudness, soundFor, UI_SOUNDS } from "../public/js/ui-audio.js";
@@ -83,6 +84,34 @@ describe("acoustics", () => {
     expect(best(echo.sides[1]).level.value).toBe(0);
   });
 
+  it("sends a car back from the wall behind it to somebody beside the track, later and at another pitch", () => {
+    const track = oval(), p = buildAcoustics(track, [wall(16, 100, 90)]); // the eye stands on the right, the wall on the left
+    const param = () => ({ value: 0, setTargetAtTime(v) { this.value = v; }, setValueAtTime(v) { this.value = v; }, cancelScheduledValues() {} });
+    const node = () => ({ gain: param(), frequency: param(), Q: param(), delayTime: param(), pan: param(), connect: (n) => n, disconnect() {} });
+    const ctx = { sampleRate: 8000, createGain: node, createBiquadFilter: node, createDelay: node, createStereoPanner: node, createConvolver: node, createBuffer: () => ({ getChannelData: () => new Float32Array(9000) }) };
+    const echo = new EchoField(ctx, node(), node()), eye = { x: -12, y: 2, z: 100 }, right = { x: 0, z: -1 }, left = echo.sides[0], tap = () => left.taps[left.now];
+    const heard = (z) => { echo.pass(p, [0, 0.5, z], eye, right, 1, 1 + z / 70); return { later: tap().d.value, level: tap().level.value, pan: left.pan.value }; };
+    const beside = heard(100);
+    expect(beside.later * 343).toBeCloseTo(43.6 - 12.1, 0); // over the wall and back, less the straight way
+    expect(beside.level).toBeGreaterThan(0.1);
+    expect(Math.abs(beside.pan)).toBeLessThan(0.05);
+    const a = heard(130), b = heard(140); // driving away the echo catches up with the car: it is higher than the car itself
+    expect(b.later).toBeLessThan(a.later - 0.003);
+    expect(a.pan).toBeLessThan(-0.3);
+    expect(echo.sides[1].taps[echo.sides[1].now].level.value).toBe(0); // nothing stands on the right
+    echo.pass(p, [0, 0.5, 100], eye, right, 0, 9);
+    expect(tap().level.value).toBe(0);
+  });
+
+  it("lets road and air have their say: the gap to the ground echo closes with distance, the wind never rests", () => {
+    expect(roadBounce(8, 2) * 1000).toBeGreaterThan(0.5);
+    expect(roadBounce(60, 2)).toBeLessThan(roadBounce(8, 2) / 5);
+    expect(roadBounce(0, NaN)).toBeGreaterThanOrEqual(0);
+    const wind = new Breeze(3), v = Array.from({ length: 6000 }, () => (wind.step(1 / 60), wind.a));
+    expect(Math.sqrt(v.reduce((s, x) => s + x * x, 0) / v.length)).toBeGreaterThan(0.4);
+    expect(Math.max(...v.slice(1).map((x, i) => Math.abs(x - v[i])))).toBeLessThan(0.6);
+  });
+
   it("tells grass from gravel under each wheel", () => {
     const track = oval(), S = track.center.length, mask = new Uint8Array(S * 2);
     for (let i = 0; i < S; i++) mask[i * 2 + 1] = 1; // gravel all along the right
@@ -92,6 +121,12 @@ describe("acoustics", () => {
     expect([...wheelSurfaces(track, car(-6), mask)]).toEqual([0, 2, 0, 2]);
     expect([...wheelSurfaces(track, car(-9), null)]).toEqual([1, 1, 1, 1]);
     expect(wheelSurfaces(track, car(5.25), mask)[0]).toBeCloseTo(0.5, 1);
+    // In a tight bend the first 1.1 m beside the road is a kerb: neither road nor grass
+    const n = 120, turn = (i) => (2 * Math.PI * i) / n, bend = { center: [], tangent: [], up: [], width: [], S: n }, kerbs = new Float32Array(4);
+    for (let i = 0; i < n; i++) { bend.center.push([40 * Math.cos(turn(i)), 0, 40 * Math.sin(turn(i))]); bend.tangent.push([-Math.sin(turn(i)), 0, Math.cos(turn(i))]); bend.up.push([0, 1, 0]); bend.width.push(12); }
+    const under = [...wheelSurfaces(bend, { pos: [34.6, 0, 0], wheels: [35.5, 33.7, 35.5, 32].map((x) => ({ pos: [x, 0, 0] })) }, null, new Float32Array(4), kerbs)];
+    expect([...kerbs]).toEqual([0, 1, 0, 0]);
+    expect(under).toEqual([0, 0, 0, 1]);
   });
 });
 
