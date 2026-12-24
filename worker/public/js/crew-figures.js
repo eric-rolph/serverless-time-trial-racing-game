@@ -355,7 +355,7 @@ const FRAGMENT_GLOW = `#include <emissivemap_fragment>
   float beam = smoothstep(0.55, 0.92, dot(-to, normalize(uHeadlightDir))) * uHeadlightInt * min(1.0, 420.0 / (d * d));
   float back = smoothstep(0.90, 0.998, dot(to, normalize(cameraPosition - vAtmoWorldPos)));
   vec3 lamp = atmoLamps(vAtmoWorldPos);
-  totalEmissiveRadiance += figC * figBand * (vec3(1.0, 0.98, 0.94) * beam * (0.25 + 1.9 * back) + lamp * 0.22);
+  totalEmissiveRadiance += figC * figBand * (vec3(1.0, 0.98, 0.94) * beam * (0.25 + 1.9 * back) + lamp * 0.09);
   totalEmissiveRadiance += beatLight(vAtmoWorldPos, inverseTransformDirection(normal, viewMatrix), figC, figBand) * vFigI.x;
 }
 `;

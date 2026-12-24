@@ -1043,7 +1043,8 @@ attribute vec4 aRainMeta; // x=len, y=windX, z=windZ, w=phase
 uniform float uRainWrapMode;
 uniform vec3 uRainCenter;
 uniform float uRainTime;
-uniform vec3 uRainRake;
+uniform vec3 uRainRake; // the camera's own flight
+uniform vec3 uRainTurn; // and how it turns
 uniform float uRainStretch;
 varying vec2 vUv;
 varying float vCamDist;
@@ -1074,7 +1075,7 @@ void main() {
     vec3 center = mod(rawPos - origin, span) + origin;
     // A thread is the way a drop goes past the camera while the shutter is open: short and steep when the
     // camera rests, long and flat when it flies through them. Big drops are few, fall faster and draw thicker.
-    vec3 past = vec3(aRainMeta.y - uRainRake.x, -aRainSeed.w, aRainMeta.z - uRainRake.z);
+    vec3 past = vec3(aRainMeta.y, -aRainSeed.w, aRainMeta.z) - uRainRake - cross(uRainTurn, center - cameraPosition);
     float speed = length(past);
     vec3 sDir = past / max(speed, 1e-3);
     vec3 toCam = cameraPosition - center;
@@ -1086,7 +1087,7 @@ void main() {
     float rawHalfW = abs(position.x) * mix(0.55, 1.75, fract(aRainMeta.w * 7.31));
     // Too close for the lens: wide and faint. Too far for a pixel: a pixel wide and fainter still.
     vSoft = 1.0 - smoothstep(1.4, 4.6, camD);
-    float effHalfW = max(rawHalfW * (1.0 + 5.0 * vSoft), camD * 0.00105);
+    float effHalfW = max(rawHalfW * (1.0 + 5.0 * vSoft), camD * 0.0016);
     vWidthAtten = clamp(rawHalfW / max(effHalfW, 1e-5), 0.10, 1.0);
     vec3 worldV = center + side * (sign(position.x) * effHalfW) + sDir * (sign(position.y) * 0.5 * len);
     wp = vec4(worldV, 1.0);
@@ -1096,6 +1097,38 @@ void main() {
   vCamDist = -mvPosition.z;
   gl_Position = projectionMatrix * mvPosition;
 }`;
+
+/** How fast the camera itself flies (m/s) and turns (rad/s): rain is drawn along the way it goes past the lens. */
+export class CameraFlight {
+  constructor(speed = new THREE.Vector3(), turn = new THREE.Vector3()) {
+    this.speed = speed;
+    this.turn = turn;
+    this._at = new THREE.Vector3();
+    this._look = new THREE.Quaternion();
+    this._q = new THREE.Quaternion();
+    this._known = false;
+  }
+  /** dt: seconds since the last picture. vx, vz: what to believe on the first picture and after a cut. */
+  step(camera, dt, vx = 0, vz = 0) {
+    const p = camera.position, at = this._at;
+    if (dt > 1e-4) {
+      const x = (p.x - at.x) / dt, y = (p.y - at.y) / dt, z = (p.z - at.z) / dt;
+      if (!this._known || dt > 0.25 || x * x + y * y + z * z > 140 * 140) {
+        this.speed.set(vx, 0, vz);
+        this.turn.set(0, 0, 0);
+      } else {
+        const near = Math.min(1, dt * 30); // a shaking camera must not shake the rain
+        this.speed.set(this.speed.x + (x - this.speed.x) * near, this.speed.y + (y - this.speed.y) * near, this.speed.z + (z - this.speed.z) * near);
+        const q = this._q.copy(this._look).conjugate().premultiply(camera.quaternion), k = (q.w < 0 ? -2 : 2) / dt;
+        this.turn.set(this.turn.x + (q.x * k - this.turn.x) * near, this.turn.y + (q.y * k - this.turn.y) * near, this.turn.z + (q.z * k - this.turn.z) * near);
+      }
+      this._known = true;
+      at.copy(p);
+      this._look.copy(camera.quaternion);
+    }
+    return this;
+  }
+}
 
 const RAIN_FRAG = /* glsl */ `
 uniform float uOpacity;
@@ -2374,6 +2407,7 @@ export class RaceEffects {
         uRainCenter: { value: new THREE.Vector3() },
         uRainTime: { value: 0.0 },
         uRainRake: { value: new THREE.Vector3() },
+        uRainTurn: { value: new THREE.Vector3() },
         uRainStretch: { value: 1.0 },
         uSunDir: WORLD_ATMO.uSunDir,
         uSunDisc: WORLD_ATMO.uSunDisc,
@@ -2561,6 +2595,7 @@ export class RaceEffects {
     this._prevThrottle = 0;
     this._popCooldown = 0;
     this._rainTime = 0;
+    this._flight = new CameraFlight(this._rainMat.uniforms.uRainRake.value, this._rainMat.uniforms.uRainTurn.value);
     this._fxTime = 0;
     this._prevCamPos = new THREE.Vector3();
     this._camVel = new THREE.Vector3();
@@ -6899,7 +6934,8 @@ export class RaceEffects {
     this._rainMesh.visible = rainActive;
     if (rainActive) {
       const rainVis = Math.min(1, Math.max(0, (wetness - 0.45) / 0.50));
-      this._rainTime += frozen && !state.tick && sim?.playing == null ? frame : dt;
+      const fell = frozen && !state.tick && sim?.playing == null ? frame : dt;
+      this._rainTime += fell;
 
       // Center rain box slightly ahead of camera so visible density is maximized
       camera.getWorldDirection(this._camFwd);
@@ -6907,13 +6943,14 @@ export class RaceEffects {
 
       const vx = state.linVel ? state.linVel[0] : this._fwd.x * speed;
       const vz = state.linVel ? state.linVel[2] : this._fwd.z * speed;
+      const rides = camera.position.distanceToSquared(carGroup.position) < 200;
+      this._flight.step(camera, fell, rides ? vx : 0, rides ? vz : 0);
 
       const rU = this._rainMat.uniforms;
       rU.uOpacity.value = rainVis * 0.52;
       rU.uRainWrapMode.value = 1.0;
       rU.uRainCenter.value.copy(this._rainBoxCenter);
       rU.uRainTime.value = this._rainTime;
-      rU.uRainRake.value.set(vx * 0.78, 0, vz * 0.78);
       rU.uRainStretch.value = 0.024; // seconds the shutter is open
       this._rainMesh.count = MAX_RAIN;
 
