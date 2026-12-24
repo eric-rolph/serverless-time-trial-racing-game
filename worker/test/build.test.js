@@ -121,6 +121,8 @@ describe("the build", () => {
       expect(at, key).toBeGreaterThanOrEqual(0);
       expect(at, key).toBeLessThan(heading);
     }
+    // Cloudflare refuses the whole deploy on the free plan when a CPU limit is set.
+    expect(lines).not.toContain("[limits]");
   });
 
   it("stops when the page has no program", async () => {

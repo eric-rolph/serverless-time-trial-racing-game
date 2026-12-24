@@ -75,7 +75,7 @@ This document records the comprehensive security audit of the `sttr-referee` Clo
 - `inputMode` accepts `touch`. `assist` (`easy`, `normal`, `pro`) is a label for the standings: an unknown value is dropped, and neither field ever changes rank or acceptance. The labels are signed by the driver and are claims, not proof.
 
 ### Finding 9 — Cost of One Request (`LOW`)
-- `limits.cpu_ms = 5000` caps a single request. The longest lap that counts (180 s) took 0.9 to 1.3 s of CPU in a fresh instance on a busy desktop computer. This has not been measured on Cloudflare's own machines.
+- No CPU limit of our own is set: the account is on the free plan, where Cloudflare refuses one, so only Cloudflare's own cap applies. On Workers Paid, set `limits.cpu_ms = 5000`. The longest lap that counts (180 s) took 0.9 to 1.3 s of CPU in a fresh instance on a busy desktop computer. This has not been measured on Cloudflare's own machines.
 - `/api/track/<hash>` and `/api/sim/<hash>` may be cached for a year, because the name is the hash. A hash that is not live is sent on to `/current` and never cached.
 - The daily check (`tools/live_check.mjs`) and the archive (`tools/archive_circuit.mjs`) only read. The check blocks every other request and every WebSocket inside its browser. The archive holds times and medals, no names and no public keys.
 
