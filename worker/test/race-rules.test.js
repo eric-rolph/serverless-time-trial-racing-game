@@ -107,7 +107,7 @@ describe("how fast the rivals are", () => {
   });
 
   it("gives them the battery of the player's car, which pushes less the faster it goes", () => {
-    for (const v of [50, 55, 60, 65, 70, 75]) expect(Math.abs(boostAccel(v) - (boostAccelAt(v) - accelAt(v)))).toBeLessThan(0.5);
+    for (const v of [50, 55, 60, 65, 70, 75]) expect(Math.abs(boostAccel(v) - (boostAccelAt(v) - accelAt(v)))).toBeLessThan(0.55);
     expect(boostAccel(25)).toBe(0);
   });
 

@@ -61,7 +61,7 @@ export class TestDriver {
     d.sim.setCompound(compound);
     for (let i = 0; i < HZ; i++) d.sim.step(0, 0, 65535, 0);
     d.sim.pitRepair();
-    d.s = d.sim.state(); d.ticks = 0; d.wait = 0; d.pedal = 0.4;
+    d.s = d.sim.state(); d.ticks = 0; d.wait = 0; d.pedal = 0.4; d.locked = 0; d.wet = wet;
     return d;
   }
 
@@ -90,18 +90,25 @@ export class TestDriver {
   /** One tick of the best braking a careful foot manages. */
   brakeHard() {
     const locked = Math.min(...slip(this.s, 0, 1), ...slip(this.s, 2, 3));
-    this.pedal = Math.max(0.05, Math.min(1, this.pedal + (locked < -0.1 ? -0.012 : 0.012)));
+    // The foot follows the slip at which the tyres stop best, and gives way early
+    // when it grows: a wet tyre lets go sooner.
+    const move = (locked + (this.wet ? 0.075 : 0.11)) * 0.1 + (locked - this.locked) * 1.5;
+    this.locked = locked;
+    this.pedal = Math.max(0.05, Math.min(1, this.pedal + Math.max(-0.03, Math.min(0.012, move))));
     return this.step(0, 0, this.pedal);
   }
 }
 
-/** Change of speed per second around every multiple of STEP, from a run that `drive` steps. */
-function curve(driver, drive, from, to) {
-  const up = to > from, at = [], crossed = new Map();
+/** Change of speed per second around every multiple of STEP, from a run that `drive` steps.
+ *  `pedal`, when given, collects the mean brake pedal of the same steps. */
+function curve(driver, drive, from, to, pedal = null) {
+  const up = to > from, at = [], crossed = new Map(), sum = [], count = [];
   let last = driver.s.speed;
   for (let i = 0; i < 90 * HZ; i++) {
     drive(driver);
-    const v = driver.s.speed;
+    const v = driver.s.speed, bin = Math.round(v / STEP);
+    sum[bin] = (sum[bin] ?? 0) + driver.pedal;
+    count[bin] = (count[bin] ?? 0) + 1;
     for (let edge = STEP / 2; edge < 100; edge += STEP) {
       if (!crossed.has(edge) && (up ? last < edge && v >= edge : last > edge && v <= edge)) {
         crossed.set(edge, driver.ticks - (v - edge) / (v - last));
@@ -112,7 +119,10 @@ function curve(driver, drive, from, to) {
   }
   for (let v = STEP; v < 100; v += STEP) {
     const a = crossed.get(v - STEP / 2), b = crossed.get(v + STEP / 2);
-    if (a !== undefined && b !== undefined) at[v / STEP] = STEP * HZ / Math.abs(b - a);
+    if (a !== undefined && b !== undefined) {
+      at[v / STEP] = STEP * HZ / Math.abs(b - a);
+      if (pedal) pedal[v / STEP] = sum[v / STEP] / count[v / STEP];
+    }
   }
   return at;
 }
@@ -129,8 +139,8 @@ export async function standingStart(module, flags = 0) {
 export async function stopFrom(module, speed, wet = false) {
   const d = await TestDriver.create(module, { wet });
   if (!d.reach(speed)) return null;
-  const z = d.s.pos[2], table = curve(d, x => x.brakeHard(), speed, 0.5);
-  return { table, metres: d.s.pos[2] - z };
+  const z = d.s.pos[2], pedal = [], table = curve(d, x => x.brakeHard(), speed, 0.5, pedal);
+  return { table, pedal, metres: d.s.pos[2] - z };
 }
 
 async function coastDown(module, speed) {
@@ -218,15 +228,24 @@ export async function measure(wasmPath) {
   const accel = pull(start.table);
   accel.push([top, 0]);
 
-  const braking = {}, lateral = {}, steering = {};
+  const braking = {}, pedal = {}, lateral = {}, steering = {};
   for (const wet of [false, true]) {
     const name = wet ? "wet" : "dry", grid = [];
     // Several stops, because the foot hunts around the point of locking. The
     // first entry of each holds the time the foot needs to go down.
     const runs = [];
-    for (const from of [79, 78.2, 77.4, 76.6]) runs.push((await stopFrom(module, from, wet)).table.slice(0, 15));
-    for (let i = 1; i < 15; i++) grid.push([i * STEP, runs.length / runs.reduce((sum, t) => sum + 1 / t[i], 0)]);
+    const feet = [], travel = [];
+    for (const from of [79, 78.2, 77.4, 76.6]) {
+      const stop = await stopFrom(module, from, wet);
+      runs.push(stop.table.slice(0, 15));
+      feet.push(stop.pedal);
+    }
+    for (let i = 1; i < 15; i++) {
+      grid.push([i * STEP, runs.length / runs.reduce((sum, t) => sum + 1 / t[i], 0)]);
+      travel.push([i * STEP, feet.reduce((sum, t) => sum + t[i], 0) / feet.length]);
+    }
     braking[name] = onGrid(grid, count);
+    pedal[name] = onGrid(travel, count);
     const corner = [];
     for (let v = 10; v <= 75; v += STEP) corner.push(await cornerAt(module, v, wet));
     lateral[name] = onGrid(corner.map(c => [c.speed, c.lateral]), count);
@@ -250,6 +269,7 @@ export async function measure(wasmPath) {
     accelDrs: fixed(onGrid(pull(open.table), count).map(v => Math.max(0, v))),
     coast: fixed(onGrid(pull(coast), count)),
     braking: { dry: fixed(braking.dry), wet: fixed(braking.wet) },
+    pedal: { dry: fixed(pedal.dry), wet: fixed(pedal.wet) },
     lateral: { dry: fixed(lateral.dry), wet: fixed(lateral.wet) },
     steering: { dry: fixed(steering.dry, 3), wet: fixed(steering.wet, 3) },
     compounds: compounds.map(v => +(v / compounds[1]).toFixed(3)),
@@ -303,6 +323,12 @@ export const BRAKING = {
   dry: ${list(m.braking.dry)},
   wet: ${list(m.braking.wet)},
 };
+/** The brake pedal (0..1) of those stops: with more the front wheels lock. It falls
+ *  with the speed, because the downforce goes. */
+export const BRAKE_PEDAL = {
+  dry: ${list(m.pedal.dry)},
+  wet: ${list(m.pedal.wet)},
+};
 /** Highest cornering acceleration at a held speed. */
 export const LATERAL = {
   dry: ${list(m.lateral.dry)},
@@ -333,6 +359,8 @@ export const boostAccelAt = speed => at(ACCEL_BOOST, speed);
 export const drsAccelAt = speed => at(ACCEL_DRS, speed);
 export const coastAt = speed => at(COAST, speed);
 export const brakingAt = (speed, wet = false) => at(wet ? BRAKING.wet : BRAKING.dry, speed);
+/** 0..1: the pedal at which the tyres stop best. */
+export const brakePedalAt = (speed, wet = false) => at(wet ? BRAKE_PEDAL.wet : BRAKE_PEDAL.dry, speed);
 export const lateralAt = (speed, wet = false) => at(wet ? LATERAL.wet : LATERAL.dry, speed);
 /** 0..1 of the lock: more only scrubs the front tyres. */
 export const steeringAt = (speed, wet = false) => at(wet ? STEERING.wet : STEERING.dry, speed);

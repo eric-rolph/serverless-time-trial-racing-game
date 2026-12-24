@@ -6,7 +6,7 @@ import * as THREE from "../vendor/three.module.js";
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const finite = (v, fallback = 0) => (Number.isFinite(v) ? v : fallback);
-// The AR-01 corners at up to 2.9 g and brakes at 2.4 g. The head follows small
+// The AR-01 corners at up to 2.9 g and brakes at 3.7 g. The head follows small
 // loads in full and big ones less and less, so that the view never swings
 // further than a driver can look through.
 const headLoad = (g) => g / Math.sqrt(1 + (g / 3.6) * (g / 3.6));
@@ -581,7 +581,7 @@ export class CockpitFeel {
     const h = dt / steps;
     const sLat = clamp(finite(latG), -3.5, 3.5);
     const hLat = headLoad(sLat);
-    const hLon = headLoad(clamp(finite(lonG), -3.5, 3.5));
+    const hLon = headLoad(clamp(finite(lonG), -4, 4));
     const targetLat = -hLat * 0.0115 * gGain;
     const targetLon = -hLon * 0.0145 * gGain;
 

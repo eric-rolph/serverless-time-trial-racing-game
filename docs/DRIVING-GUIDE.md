@@ -86,11 +86,15 @@ Buttons have the names of an Xbox gamepad. The game shows those of a PlayStation
 
 **Setup → Driving** has three steps. Each kind of controller keeps its own.
 
-| Step | Traction control and ABS | Stability help | Gears | Rear wing and battery |
-| --- | --- | --- | --- | --- |
-| **Easy** | On | Full | Automatic | Work by themselves |
-| **Normal** | On | Half | Automatic, `G` for manual | Yours |
-| **Pro** | Off | Off | Manual | Yours |
+| Step | Traction control and ABS | Stability help | Braking help | Gears | Rear wing and battery |
+| --- | --- | --- | --- | --- | --- |
+| **Easy** | On | Full | On | Automatic | Work by themselves |
+| **Normal** | On | Half | Off | Automatic, `G` for manual | Yours |
+| **Pro** | Off | Off | Off | Manual | Yours |
+
+The **braking help** steps on the brake when you are about to be too fast for the next corner, the brake bar turns yellow and the turn sign says **Braking for you**. It waits until the last moment, and after it had to step in it keeps you slower through that corner. Brake for yourself and you are quicker.
+
+The yellow mark on the brake bar shows how much pedal the tires can take at this speed. Fast, it is the whole pedal. Ease off as the car slows down, or the front wheels lock.
 
 A new driver starts on **Easy**, a wheel on **Pro**. After two spins in one lap the game offers the step below once. Every step counts for the standings: the help changes your inputs before they are recorded, so the referee replays what the car was given.
 
