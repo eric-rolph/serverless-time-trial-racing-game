@@ -7,6 +7,7 @@ import { GLTFLoader } from "../public/vendor/GLTFLoader.js";
 import { buildCar, buildWheel } from "../public/js/car.js";
 import { buildDrumGeometry, buildFrontDuctParts, buildLinkGeometry, FRONT_JOINT, FRONT_ROOTS } from "../public/js/car-corners.js";
 import { HUB_F, HUB_X } from "../public/js/car-size.js";
+import { LIVERY_ZONES } from "../public/js/liveries.js";
 
 // The corners of the car: every link is a closed body that begins in the hull and ends in the drum, whatever the wheels do.
 
@@ -69,7 +70,8 @@ describe("shapes of the corners", () => {
 describe("joints of the front corners", () => {
   it("begin inside the hull and end inside the drum, from full droop to full bump", () => {
     car.updateMatrixWorld(true);
-    const hull = car.userData.bodyMeshes, ray = new Raycaster(), arms = named(car, "wishbones"), rods = named(car, "pushrods");
+    const drum = buildDrumGeometry(1, true); drum.computeBoundingBox();
+    const drumFace = -drum.boundingBox.min.x, hull = car.userData.bodyMeshes, ray = new Raycaster(), arms = named(car, "wishbones"), rods = named(car, "pushrods");
     for (const bump of [-0.06, 0.02, 0.08]) {
       car.userData.updateSuspension(wheelsAt(bump));
       for (const slot of [0, 1]) {
@@ -85,6 +87,30 @@ describe("joints of the front corners", () => {
           const inX = side * (tip.x - side * HUB_X);
           expect(inX).toBeCloseTo(-FRONT_JOINT, 5);
           expect(Math.hypot(tip.y - bump, tip.z - HUB_F)).toBeLessThan(0.15);
+          expect(FRONT_JOINT).toBeLessThan(drumFace - 0.005);
+        }
+      }
+    }
+    car.userData.updateSuspension(wheelsAt(0.02));
+  });
+
+  it("keep the arms out of the rim and the tyre at full lock", () => {
+    const wheel = buildWheel(1), rim = wheel.getObjectByName("AR-01 / machined flanges"), tyre = wheel.getObjectByName("AR-01 / carcass");
+    tyre.geometry.computeBoundingBox();
+    const half = tyre.geometry.boundingBox.max.x, p = rim.geometry.attributes.position, m = new Matrix4(), v = new Vector3(), up = new Vector3(0, 1, 0);
+    let inside = 9; // radius of the opening on the inner side of the rim
+    for (let i = 0; i < p.count; i++) if (p.getX(i) < -0.12) inside = Math.min(inside, Math.hypot(p.getY(i), p.getZ(i)));
+    expect(inside).toBeGreaterThan(0.19);
+    car.userData.updateSuspension(wheelsAt(0.026));
+    for (const slot of [0, 1]) for (const lock of [-0.5236, 0.5236]) {
+      for (const [name, first, n] of [["wishbones", slot * 4, 4], ["pushrods", slot, 1]]) {
+        const batch = named(car, name), a = batch.geometry.attributes.position;
+        for (let k = first; k < first + n; k++) {
+          batch.getMatrixAt(k, m);
+          for (let i = 0; i < a.count; i++) for (let t = 0; t <= 1; t += 0.05) { // along each edge of the link
+            v.set(a.getX(i), a.getY(i), t - 0.5).applyMatrix4(m).sub(new Vector3(slot ? HUB_X : -HUB_X, 0.026, HUB_F)).applyAxisAngle(up, -lock);
+            if (Math.abs(v.x) < half) expect(Math.hypot(v.y, v.z), `${name} ${k} at ${lock}`).toBeLessThan(inside);
+          }
         }
       }
     }
@@ -125,5 +151,27 @@ describe("drums and wheels that steer", () => {
     let least = 9;
     for (let i = 0; i < rim.count; i++) if (Math.abs(rim.getX(i)) < 0.05 && Math.hypot(rim.getY(i), rim.getZ(i)) > 0.16) least = Math.min(least, Math.hypot(rim.getY(i), rim.getZ(i)));
     expect(least - widest).toBeGreaterThan(0.005);
+  });
+});
+
+describe("the lettering on the front wing", () => {
+  it("stands on one flap and does not run over the gap to the next", () => {
+    car.updateMatrixWorld(true);
+    const { x, z, len, cap, tilt } = LIVERY_ZONES.top.frontWing, ray = new Raycaster(), down = new Vector3(0, -1, 0), from = new Vector3();
+    for (const side of [1, -1]) {
+      for (const along of [-0.5, -0.25, 0, 0.25, 0.5]) {
+        let before = null;
+        for (const up of [-0.5, -0.25, 0, 0.25, 0.5]) {
+          const px = x + along * len;
+          from.set(side * px, 1, z - tilt * along * len + up * cap);
+          ray.set(from, down);
+          const hit = ray.intersectObjects(car.userData.bodyMeshes, false)[0], where = `${from.x.toFixed(3)}, ${from.z.toFixed(3)}`;
+          expect(hit, where).toBeTruthy();
+          expect(hit.object.name, where).toMatch(/front_wing/);
+          if (before !== null) expect(Math.abs(hit.point.y - before), where).toBeLessThan(0.014);
+          before = hit.point.y;
+        }
+      }
+    }
   });
 });

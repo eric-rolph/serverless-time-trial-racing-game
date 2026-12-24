@@ -4714,6 +4714,9 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
             mix(apexLivP.x, clamp(-apexLivP.x * 1.24, -0.55, 0.55), apexRwFront),
             apexRearWingMain
           );
+          // The front flaps run through below the nose: there they take the colour of the wing, not that of the nose.
+          float apexUnderNose = step(1.90, apexLivP.z) * step(apexLivP.z, 2.24) * step(apexLivP.y, 0.004 - 0.115 * (apexLivP.z - 1.98));
+          apexRwX = mix(apexRwX, (apexLivP.x < 0.0 ? -1.0 : 1.0) * max(abs(apexLivP.x), 0.175), apexUnderNose);
           // The upper side of the wing is seen edge-on from the front: letters would smear there.
           float apexRwUp = smoothstep(0.84, 0.94, apexObjN.y) * apexRwFront;
           float apexRwZRear = -1.99 + (apexLivP.y - 0.82) * 0.95;

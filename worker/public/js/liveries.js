@@ -214,7 +214,7 @@ export const LIVERY_ZONES = Object.freeze({
     noseNumber: { x: 0, z: 1.50, len: 0.25, cap: 0.13 },
     noseText: { x: 0, z: 1.18, len: 0.30, cap: 0.034 },
     deck: { x: 0.52, z: 0.02, len: 0.62, cap: 0.075, both: true },
-    frontWing: { x: 0.385, z: 2.062, len: 0.36, cap: 0.062, tilt: 0.190, both: true },
+    frontWing: { x: 0.385, z: 2.112, len: 0.30, cap: 0.052, tilt: 0.260, both: true }, // on the lower flap alone
     rearWing: { x: 0, z: -1.99, len: 0.86, cap: 0.090 },
   }),
 });
