@@ -639,6 +639,7 @@ async function raceHouse(level) {
     setStatus("Loading the lap…");
     const rival = await houseRival(level);
     if (!rival || request !== replayId || (started && !frozen)) return;
+    if (!(await readyToStart()) || request !== replayId || (started && !frozen)) return;
     takeRival(rival, `${MEDAL_NAMES[level]} house lap`, null, "house " + level);
     await resetRun({ countdownMs: 3000 });
     setStatus(`Beat ${fmtMs(Math.round(rival.lapTicks * DT_MS))}. Restart keeps this rival.`, "ok");
@@ -654,6 +655,7 @@ async function raceReplay(entry, rank = null) {
     const buf = await fetchReplay(entry.pubkey.slice(0, 16), trackHashHex, entry.ms);
     const rival = await pace.ghostOf(buf, trackHash);
     if (request !== replayId || (started && !frozen)) return;
+    if (!(await readyToStart()) || request !== replayId || (started && !frozen)) return;
     takeRival(rival, entry.name, rank, entry.pubkey);
     await resetRun({ countdownMs: 3000 });
     setStatus(`Beat ${entry.name}: ${fmtMs(entry.ms)}. Restart keeps this rival.`, "ok");
@@ -4545,7 +4547,7 @@ async function startAIRace({ qualifyingLapMs = null } = {}) {
   // Register AI car meshes into live PaintProbe before compile -> rich reflections & zero mid-drive WebGL hitches!
   // Compile with postFx._sceneRT + NoToneMapping (never bare ACESFilmic srgb compile which doubles shader count!)
   for (const m of aiRace._meshPool.values()) lighting.registerProbeReceivers?.(m);
-  await buildShaders([...aiRace._meshPool.values()]);
+  await buildShaders([...aiRace._meshPool.values()], undefined, "rest"); // what only a parked car shows is for photo mode
   $("lapLabel").textContent = "Race";
   $("again").textContent = "Restart race";
   towerRowsByKey.clear();
@@ -4735,7 +4737,7 @@ function leaveTrack() {
 function startFirstRun() {
   if (document.body.classList.contains("loading") || graphicsLost || started || config.open || menu.open) return;
   audio.start(); // at once: browsers allow sound only from the click itself
-  if (!warmed) return void warmUp().then(startFirstRun);
+  if (!warmed) return void readyToStart().then((go) => { if (go) startFirstRun(); });
   if (raceSettings.sessionMode === "ai_race" && $("board").hidden) {
     if (raceSettings.raceFormat === "qualify_race") {
       qualifyingForRace = true;
@@ -6799,7 +6801,7 @@ screens.install({
   reload: () => refreshBoard(true),
   guide: () => watch("guide"),
   turns: () => watch("guide", 0, { pick: true }),
-  free: () => { freeRun = true; audio.start(); safeReset({ countdownMs: 3000 }); },
+  free: async () => { audio.start(); if (!warmed && (!(await readyToStart()) || started)) return; freeRun = true; safeReset({ countdownMs: 3000 }); },
   surface: (rain) => {
     const url = new URL(location.href);
     if (rain) url.searchParams.set("surface", "wet"); else url.searchParams.delete("surface");
@@ -7406,6 +7408,7 @@ function pollGamepadUI(dtMs = 16.67) {
   _prevPad.down = np.dpadDown;
   _prevPad.left = np.dpadLeft;
   _prevPad.right = np.dpadRight;
+  if (document.body.classList.contains("loading")) return; // nothing is operated behind the loading picture
 
   // Left-stick menu navigation with comfortable 220 ms repeat
   const stickX = np.steerX < -0.58 ? -1 : np.steerX > 0.58 ? 1 : 0;
@@ -11757,6 +11760,12 @@ function warmUp() {
     document.body.classList.remove("loading");
     setStatus("");
   })();
+}
+/** Before every first start. False if the player has gone to another window meanwhile: then the start screen waits for the next click. */
+async function readyToStart() {
+  if (warmed) return true;
+  await warmUp();
+  return !document.hidden && document.hasFocus();
 }
 /** The start grid as the chase camera sees it, facing +X down the straight towards turn 1. */
 function poseForWarmUp() {

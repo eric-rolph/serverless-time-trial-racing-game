@@ -55,10 +55,13 @@ times (`STEPS`); a returning browser's own times (`sttr-load-times` in local sto
 counts, bytes and finished shaders, correct the estimate inside the long steps, so the rest of the bar
 always stands for the rest of the wait.
 
-Every shader is built before the first start: `buildShaders()` in `app.js` collects them through
+The start screen builds only the shaders it shows (`buildFirst()`), so it comes sooner. `buildRest()` builds the others behind it, and
+`warmUp()` draws everything once before the first drive; whoever clicks earlier sees the bar once more. A material that shows itself only
+while the first picture is drawn needs `userData.atOnce`. `buildShaders()` in `app.js` collects the shaders through
 `Lighting.queuePrograms()` and `PostProcessPipeline.queuePrograms()`, for every light, both reflection sizes and one
 rival car, and hands them to the driver in batches. A program linked later is a pause while driving, so
-`renderer.info.programs.length` must not grow after loading. A new material belongs in the scene, or in one
+`renderer.info.programs.length` must not grow after `warmUp()`, except for the finer reflection of photo mode (`buildStill()`), further
+rival cars and files that arrive late. Every way into a drive or a replay has to await `readyToStart()` or `warmUp()`. A new material belongs in the scene, or in one
 of these functions, before that step.
 
 Files come through `js/loader.js`: 15 seconds without a new byte end a try, and three more follow after 1, 3 and 8 seconds.
@@ -67,7 +70,7 @@ a reload. What it can do without (a picture, a model, a house lap) gets fewer tr
 never stops the start. `build.mjs` writes the real packed sizes into the page, so the bar counts bytes that exist.
 
 Whatever is big and only seen later (people close by, the detailed camps) begins with `await startFirst()` of `js/loader.js`,
-so that the start has the line to itself. `app.js` lets it go once the car can be driven.
+so that the start has the line to itself. `app.js` lets it go once `buildRest()` is done.
 
 ## When something fails while driving
 
