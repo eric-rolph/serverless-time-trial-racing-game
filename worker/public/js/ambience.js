@@ -640,6 +640,9 @@ function paddock(pg, bays, width, height, venue, lampMaterial, glowMaterials = n
   if (stalls.length && playerBoxLocalX !== null) for (let i = 0; i < bays; i++) if (!owner[i] && Math.abs(ahead * (width * 0.5 - (i + 0.5) * w - playerBoxLocalX) - w * 0.5) < 0.5) { crewBay = i; owner[i] = teamRoster[0]; }
   if (!stalls.length) for (let i = 0; i < bays - 1; i++) owner[i] ??= teamRoster[1 + (i % (teamRoster.length - 1))];
   const bayTeam = (i) => owner[i] ?? spareBay, closed = (i) => !owner[i];
+  // Every team fits out its garage in its own way (0 = the house team): panels, bands, where the tyres wait, a shutter left half down
+  const fitOf = (i) => (i === apexBay || i === crewBay || closed(i) ? 0 : 1 + (Number(bayTeam(i).num || 0) + i) % 4);
+  const wallTint = (i) => { const c = new THREE.Color(bayTeam(i).hex); return [[1, 1, 1], [1.55, 1.56, 1.60], [0.55, 0.60, 0.68], [0.45 + c.r * 1.1, 0.45 + c.g * 1.1, 0.45 + c.b * 1.1], [1.30, 1.18, 0.98]][fitOf(i)]; };
 
   // Shared emissive & special pit-complex geometry accumulators (batched to 1 draw call per material!)
   const telemetryQuads = [];
@@ -768,9 +771,9 @@ function paddock(pg, bays, width, height, venue, lampMaterial, glowMaterials = n
   printedFascia(pg, 0, height - 0.39, -0.238, width, 0.80, headers, 0.34);
 
   // 2. Walls of the open garages: tools, shelves, the sign of the team and its partners, all in one draw
-  const open = []; for (let i = 0; i < bays; i++) if (!closed(i)) open.push({ x: width * 0.5 - (i + 0.5) * w, wide: w, team: TEAM_LIVERIES.findIndex((t) => t.number === Number(bayTeam(i).num)) });
+  const open = []; for (let i = 0; i < bays; i++) if (!closed(i)) open.push({ x: width * 0.5 - (i + 0.5) * w, wide: w, tint: wallTint(i), team: TEAM_LIVERIES.findIndex((t) => t.number === Number(bayTeam(i).num)) });
   const inside = garageWalls(open), walls = new THREE.Mesh(inside.geo, wirePaddockAtmo(new THREE.MeshStandardMaterial({
-    map: inside.map, emissiveMap: inside.map, emissive: 0xffffff, emissiveIntensity: 0.55, roughness: 0.62, metalness: 0.06,
+    map: inside.map, emissiveMap: inside.map, emissive: 0xffffff, emissiveIntensity: 0.34, roughness: 0.62, metalness: 0.06, vertexColors: true,
   }), "PaddockGarageWalls", 0.56));
   walls.name = "Garage walls"; walls.receiveShadow = true; pg.add(walls);
 
@@ -1095,12 +1098,15 @@ function paddock(pg, bays, width, height, venue, lampMaterial, glowMaterials = n
     const isApex = i === apexBay;
     const r = x + w * 0.5;
     const innerHalf = Math.max(2.2, w * 0.5 - 0.36);
+    const fit = fitOf(i), mix = (hex, k) => new THREE.Color(hex).multiplyScalar(k).getHex();
+    const panel = [carbon, 0xc3c9d0, 0x4c5763, mix(accent, 0.42), 0x8f98a1][fit], bands = [[2.22, 0.07, 2.98, 0.05], [0.62, 0.90, 2.98, 0.05], [2.22, 0.30, 2.84, 0.05], [1.30, 0.05, 2.98, 0.12], [0.30, 0.52, 1.18, 0.10]][fit];
 
     // Concrete bay dividing wall + protective front steel bumper & fire extinguisher
     block(r, 1.95, 2.75, 0.17, 3.90, 5.5, graphite);
     block(r - 0.112, 1.91, 2.8, 0.062, 3.74, 5.48, carbon);
     block(r, 1.39, -0.058, 0.29, 2.78, 0.19, silver);
-    block(r, 0.55, -0.16, 0.33, 0.78, 0.055, red);
+    block(r, 0.55, -0.16, 0.33, 0.78, 0.055, fit ? accent : red);
+    if (fit) block(r, 1.86, -0.156, 0.30, 1.80, 0.016, fit === 1 ? white : fit === 3 ? accent : graphite);
     block(x, height - 0.39, -0.076, w, 0.80, 0.30, carbon);
     block(x, 3.36, 0.04, w - 0.22, 0.092, 0.44, silver);
 
@@ -1124,9 +1130,14 @@ function paddock(pg, bays, width, height, venue, lampMaterial, glowMaterials = n
     // Gloss-carbon interior modular side partition walls with crimson/team horizontal stripe (Ref Photo 2!)
     for (const side of [-1, 1]) {
       const wx = x + side * (innerHalf - 0.04);
-      block(wx, 1.55, 2.72, 0.08, 3.04, 4.95, carbon);
-      block(wx - side * 0.046, 2.22, 2.72, 0.015, 0.07, 4.92, accent);
-      block(wx - side * 0.046, 2.98, 2.72, 0.015, 0.05, 4.92, accent);
+      block(wx, 1.55, 2.72, 0.08, 3.04, 4.95, panel);
+      block(wx - side * 0.046, bands[0], 2.72, 0.015, bands[1], 4.92, accent);
+      block(wx - side * 0.046, bands[2], 2.72, 0.015, bands[3], 4.92, accent);
+    }
+    if (fit === 2 || fit === 4) { // the roller shutter hangs down a little
+      const drop = fit === 2 ? 0.62 : 0.36, top = 3.33;
+      block(x, top - drop / 2, 0.16, w - 0.42, drop, 0.03, 0xa3aab1); block(x, top - drop, 0.15, w - 0.42, 0.07, 0.06, accent);
+      for (let k = 1; k < drop / 0.12; k++) block(x, top - k * 0.12, 0.143, w - 0.42, 0.014, 0.006, 0x676e76);
     }
     // Red emergency pit fire extinguisher tucked inside column edge
     add(new THREE.CylinderGeometry(0.072, 0.072, 0.48, 10), red, x + (innerHalf - 0.14), 0.28, 0.32);
@@ -1214,8 +1225,9 @@ function paddock(pg, bays, width, height, venue, lampMaterial, glowMaterials = n
       addFlightCase(x - sideSign * (innerHalf - 0.54), 1.18, 0.86, 0.72, 0.56, red);
     } else {
       addNitrogenCage(x + sideSign * (innerHalf - 0.44), 0.16);
-      addTireWarmerStack(x + sideSign * (innerHalf - 1.16), -0.22, accent);
-      addQuickLiftJack(x + sideSign * (innerHalf - 1.70), -0.22);
+      const mouth = fit % 2 ? sideSign : -sideSign, off = fit % 2 ? 1.16 : 0.52;
+      addTireWarmerStack(x + mouth * (innerHalf - off), -0.22, accent);
+      addQuickLiftJack(x + mouth * (innerHalf - off - 0.54), -0.22);
     }
 
     // Wheeled Spare Carbon AR-01 Front-Wing Trolley inside bay mouth (z = +1.25 on #27, +1.15 on alternating bays, Ref Photo 2!)
@@ -1285,7 +1297,7 @@ function paddock(pg, bays, width, height, venue, lampMaterial, glowMaterials = n
     // Garage engineers inside bay (at glowing workstation, realistic team jacket!) & helmeted mechanics on non-Box-27 bays
     crew(wsX + 0.18, wsZ - 0.82, teamJacket, Math.PI, { helmeted: false, seated: false });
     if (!isApex && (i % 2 === 0 || i === bays - 1)) {
-      crew(x + 0.35, -0.44, accent, i % 2 === 0 ? 0.58 : -0.78, { helmeted: true });
+      crew(x + [0.35, 0.35, -0.2, 0.9, 0.1][fit], -0.44, accent, i % 2 === 0 ? 0.58 : -0.78, { helmeted: true });
     }
   }
 

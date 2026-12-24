@@ -3,6 +3,7 @@ import { gunzipSync } from "node:zlib";
 import * as THREE from "../public/vendor/three.module.js";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { PitBoard } from "../public/js/pit-board.js";
+import { garageWalls } from "../public/js/pit-garage.js";
 import { PitCrew } from "../public/js/pit-crew.js";
 import { PitStaff } from "../public/js/pit-staff.js";
 import { PitRoom, STACKS, STOOLS } from "../public/js/pit-room.js";
@@ -165,6 +166,19 @@ describe("the file of the bodies", () => {
   it("gives every vertex its whole weight on bones that exist", () => {
     let bad = 0; for (let i = 0; i < kit.weight.length; i += 4) { if (kit.weight[i] + kit.weight[i + 1] + kit.weight[i + 2] + kit.weight[i + 3] !== 255) bad++; for (let k = 0; k < 4; k++) if (kit.skin[i + k] > 30) bad++; }
     expect(bad).toBe(0); expect(standingFrames()).toHaveLength(31 * 12);
+  });
+});
+
+describe("garages", () => {
+  it("are fitted out in the colours of their teams, and the signs keep theirs", () => {
+    const pen = new Proxy({}, { get: (o, k) => o[k] ?? (() => ({ addColorStop() {}, width: 10 })), set: (o, k, v) => { o[k] = v; return true; } });
+    vi.stubGlobal("document", { createElement: () => ({ getContext: () => pen }) });
+    const { geo } = garageWalls([{ x: 0, wide: 6.5, team: 1, tint: [0.5, 0.6, 0.7] }, { x: 7, wide: 6.5, team: 2 }]), c = geo.attributes.color;
+    expect(c.count).toBe(geo.attributes.position.count);
+    const of = (from, to) => new Set(Array.from({ length: to - from }, (_, i) => c.getX(from + i).toFixed(1)));
+    expect(of(0, c.count / 2)).toEqual(new Set(["0.5", "1.0"]));
+    expect(of(c.count / 2, c.count)).toEqual(new Set(["1.0"]));
+    vi.unstubAllGlobals();
   });
 });
 

@@ -122,23 +122,24 @@ function paint() {
   });
 }
 
-/** Walls, signs and mats of all open garages in one mesh, in the frame of the paddock (the mouth looks to -z). `bays` are { x, wide, team }. */
+const BARE = [1, 1, 1];
+/** Walls, signs and mats of all open garages in one mesh, in the frame of the paddock (the mouth looks to -z). `bays` are { x, wide, team, tint }: tint colours the panels, not the signs. */
 export function garageWalls(bays) {
-  const pos = [], nrm = [], uv = [], S = 1 / SHEET;
-  const quad = (o, a, b, n, x, y, w, h) => { // corner, along, up; the part of the picture it shows
-    for (const [s, t] of [[0, 0], [1, 0], [1, 1], [0, 0], [1, 1], [0, 1]]) { pos.push(o[0] + a[0] * s + b[0] * t, o[1] + a[1] * s + b[1] * t, o[2] + a[2] * s + b[2] * t); nrm.push(...n); uv.push((x + w * s) * S, 1 - (y + h * (1 - t)) * S); }
+  const pos = [], nrm = [], uv = [], col = [], S = 1 / SHEET;
+  const quad = (o, a, b, n, x, y, w, h, c = BARE) => { // corner, along, up; the part of the picture it shows; its tint
+    for (const [s, t] of [[0, 0], [1, 0], [1, 1], [0, 0], [1, 1], [0, 1]]) { pos.push(o[0] + a[0] * s + b[0] * t, o[1] + a[1] * s + b[1] * t, o[2] + a[2] * s + b[2] * t); nrm.push(...n); uv.push((x + w * s) * S, 1 - (y + h * (1 - t)) * S); col.push(...c); }
   };
-  bays.forEach(({ x, wide, team }, i) => {
+  bays.forEach(({ x, wide, team, tint = BARE }, i) => {
     const k = i % 2, i0 = Math.max(0, team), cx = (i0 % 4) * 512, cy = 1024 + (i0 >> 2) * 512, e = 2, inner = Math.max(2.2, wide / 2 - 0.36) - 0.09;
-    quad([x + inner, 0.03, 5.29], [-2 * inner, 0, 0], [0, HIGH, 0], [0, 0, -1], k * 1024 + e, e, 1024 - 2 * e, 512 - 2 * e);
+    quad([x + inner, 0.03, 5.29], [-2 * inner, 0, 0], [0, HIGH, 0], [0, 0, -1], k * 1024 + e, e, 1024 - 2 * e, 512 - 2 * e, tint);
     quad([x + 1.10, 2.16, 5.275], [-2.2, 0, 0], [0, 1.1, 0], [0, 0, -1], cx, cy, 512, 256);
     // seen from inside, the wall on the +x side runs from the mouth to the right, the other one to the left
-    quad([x + inner, 0.03, 0.24], [0, 0, DEPTH], [0, 3.05, 0], [-1, 0, 0], k * 1024 + e, 512 + e, 1024 - 2 * e, 512 - 2 * e);
-    quad([x - inner, 0.03, 0.24 + DEPTH], [0, 0, -DEPTH], [0, 3.05, 0], [1, 0, 0], (1 - k) * 1024 + 1024 - e, 512 + e, 2 * e - 1024, 512 - 2 * e);
+    quad([x + inner, 0.03, 0.24], [0, 0, DEPTH], [0, 3.05, 0], [-1, 0, 0], k * 1024 + e, 512 + e, 1024 - 2 * e, 512 - 2 * e, tint);
+    quad([x - inner, 0.03, 0.24 + DEPTH], [0, 0, -DEPTH], [0, 3.05, 0], [1, 0, 0], (1 - k) * 1024 + 1024 - e, 512 + e, 2 * e - 1024, 512 - 2 * e, tint);
     quad([x + inner - 0.02, 2.30, 1.1], [0, 0, 3.0], [0, 0.5625, 0], [-1, 0, 0], cx, cy + 256, 512, 96); quad([x - inner + 0.02, 2.30, 4.1], [0, 0, -3.0], [0, 0.5625, 0], [1, 0, 0], cx, cy + 256, 512, 96);
     quad([x + 1.6, 0.046, 0.30], [-3.2, 0, 0], [0, 0, 1.0], [0, 1, 0], cx, cy + 352, 512, 160);
   });
-  const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3)); geo.setAttribute("normal", new THREE.Float32BufferAttribute(nrm, 3)); geo.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+  const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3)); geo.setAttribute("normal", new THREE.Float32BufferAttribute(nrm, 3)); geo.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2)); geo.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
   const map = paint(); return { geo, map };
 }
 
