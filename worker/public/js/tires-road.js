@@ -787,8 +787,8 @@ export class TiresRoadSynth {
     this.rainDec = Math.exp(-1 / (0.0018 * sr));
     this.sprayBodyL = new SVF(sr, 480, 0.85);
     this.sprayBodyR = new SVF(sr, 520, 0.85);
-    this.spraySheetL = new SVF(sr, 2350, 0.82);
-    this.spraySheetR = new SVF(sr, 2550, 0.82);
+    this.spraySheetL = new SVF(sr, 2900, 0.95);
+    this.spraySheetR = new SVF(sr, 3100, 0.95);
     this.hydroBowL = new SVF(sr, 520, 0.95);
     this.hydroBowR = new SVF(sr, 560, 0.95);
     this.hydroSprayL = new SVF(sr, 2950, 0.88);
@@ -1568,12 +1568,12 @@ export class TiresRoadSynth {
           const wetSp = this.wetPace * moving * wet;
           const pudL = 0.78 + 0.16 * sin(this.asphDistM * 0.52) + 0.10 * sin(this.asphDistM * 1.27 + 0.9) + 0.14 * tanh(ouPL);
           const pudR = 0.78 + 0.16 * sin(this.asphDistM * 0.52 + 1.45) + 0.10 * sin(this.asphDistM * 1.27 + 2.3) + 0.14 * tanh(ouPR);
-          // Water thrown against the floor, heard most from inside the car
-          const under = 0.62 + 0.75 * cock;
+          // Water thrown against the floor, heard most from inside the car. What one knows of a wet race is the hiss of the sheet above it
+          const under = 0.38 + 0.26 * cock;
           const spBodyL = (this.sprayBodyL.stepUnitBP((pL * 0.75 + wL * 0.25) * pudL) + this.floorWaterL.stepUnitBP(pL * pudL * pudL)) * under * draftSprayBoost * draftSideL;
           const spBodyR = (this.sprayBodyR.stepUnitBP((pR * 0.75 + wR * 0.25) * pudR) + this.floorWaterR.stepUnitBP(pR * pudR * pudR)) * under * draftSprayBoost * draftSideR;
-          const spSheetL = this.spraySheetL.stepLP((wL * 0.60 + pL * 0.40) * pudL) * (0.30 - 0.12 * cock) * draftSprayBoost * draftSideL;
-          const spSheetR = this.spraySheetR.stepLP((wR * 0.60 + pR * 0.40) * pudR) * (0.30 - 0.12 * cock) * draftSprayBoost * draftSideR;
+          const spSheetL = this.spraySheetL.stepLP((wL * 0.8 + pL * 0.2) * pudL) * (0.30 - 0.13 * cock) * draftSprayBoost * draftSideL;
+          const spSheetR = this.spraySheetR.stepLP((wR * 0.8 + pR * 0.2) * pudR) * (0.30 - 0.13 * cock) * draftSprayBoost * draftSideR;
           // Hydroplane bow-wave (340–880 Hz) + spray (2.2–4.2 kHz) coupled to wet * (sl*0.75 + lk*0.95) * pudSide
           const slipL = Math.max(sFL, sRL);
           const slipR = Math.max(sFR, sRR);
