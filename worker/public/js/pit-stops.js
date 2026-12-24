@@ -11,6 +11,8 @@
 import { PitFigures } from "./pit-figures.js";
 import { PitCrew, HUB_X, HUB_Z, SPARE_Y, STAND_YAW } from "./pit-crew.js";
 import { PitStaff } from "./pit-staff.js";
+import { THICK } from "./pit-room.js";
+import { warmTyre } from "./pit-garage.js";
 import { PitBoard } from "./pit-board.js";
 import { teamCell, trimOf } from "./pit-suits.js";
 
@@ -46,7 +48,7 @@ export class PitStops {
     this.box = { active: false, serving: false, released: false, prog: 0, corner: [0, 0, 0, 0], compound: "medium" };
     this.worn = ["medium", "medium", "medium", "medium"]; this.fitted = [false, false, false, false];
     this._v3 = new T.Vector3(); this._wheels(buildWheel); this._hoses(applyWorldAtmosphere, reels);
-    this._m = new T.Matrix4(); this._n = new T.Matrix4(); this._q = new T.Quaternion(); this._r = new T.Quaternion(); this._p = new T.Vector3(); this._one = new T.Vector3(1, 1, 1); this._up = new T.Vector3(0, 1, 0); this._across = new T.Vector3(1, 0, 0);
+    this._m = new T.Matrix4(); this._n = new T.Matrix4(); this._q = new T.Quaternion(); this._r = new T.Quaternion(); this._p = new T.Vector3(); this._one = new T.Vector3(1, 1, 1); this._up = new T.Vector3(0, 1, 0); this._across = new T.Vector3(1, 0, 0); this._ahead = new T.Vector3(0, 0, 1); this._size = new T.Vector3();
     this._base = Array.from({ length: 8 }, () => ({ q: new T.Quaternion(), p: new T.Vector3() })); // the wheels of both cars as they stand on them
     // the engine asks every LOD before it draws: a place to learn where the eye is
     const ear = new T.Object3D(); ear.name = "Pit stops eye"; ear.isLOD = true; ear.autoUpdate = true; ear.levels = [];
@@ -114,7 +116,7 @@ export class PitStops {
     m.onBeforeCompile = (s) => atmosphere?.(s, { cloudShadows: true, dualCascade: true, aerialPerspective: true, wetSurface: true, cloudStrength: 0.6 }); m.customProgramCacheKey = () => "pit-hose-1";
     this.hose = new T.Mesh(g, m); this.hose.name = "pit air hoses"; this.hose.castShadow = this.hose.receiveShadow = true; this.hose.visible = false; this.hose.userData.skipProbe = true;
     this.group.add(this.hose);
-    this._stand(atmosphere); this._bells();
+    this._stand(atmosphere); this._bells(); this._blankets(atmosphere);
     this.bends = Array.from({ length: HOSES }, () => ({ p: new Float64Array(6), v: new Float64Array(6), on: false }));
   }
 
@@ -168,7 +170,7 @@ export class PitStops {
   }
 
   /** What the info boards of the circuit show: place, lap and times of the player. */
-  tell(state) { this.board.tell(state); }
+  tell(state) { this.board.tell(state); this.box.called = !!state.boxCalled; }
 
   /** The cars and wheels of the scene; looked for again now and then, since rivals come later. */
   _scene() { let s = this.group; while (s.parent) s = s.parent; return s; }
@@ -182,6 +184,7 @@ export class PitStops {
       if (o.name !== "Pit staff" || !o.userData.people) return;
       const v = this._p, t = [0, 0, 0]; o.updateWorldMatrix(true, false); const turn = Math.atan2(o.matrixWorld.elements[8], o.matrixWorld.elements[10]) - this.frame.yaw;
       this.staff = new PitStaff(o.userData.people.map((p) => { v.set(p.x, p.y, p.z).applyMatrix4(o.matrixWorld); this._into(v, t); return { ...p, x: t[0], y: t[1], z: t[2], yaw: p.yaw + turn }; }).filter((p) => Math.abs(p.z) < 70)); this.staffOld = o;
+      const R = o.userData.room; if (R) { v.set(R.x, 0, R.z).applyMatrix4(o.matrixWorld); this._into(v, t); const m = this.crews[0].room; m.open = Math.hypot(t[0] - this.side * R.at[0], t[2] - R.at[1]) < 0.15; m.base = t[1]; this.crews[0].settle(); } // the stools are where the crew looks for them
       const w = this.staff.people.find((p) => p.board); if (w) { const at = this._v3.set(0, w.board, 0).applyMatrix4(o.matrixWorld).y - this.frame.y; this.board.at = { x: w.x, y: w.y, z: w.z, wall: at }; this.held = true; this.staff.give(this.board); }
     });
     if (car && this.spare?.of !== car) this._spareNose(car);
@@ -210,7 +213,7 @@ export class PitStops {
     if ((this._seek -= dt) <= 0 || !this.player) { this._seek = 2; this._look(); }
     this.figures.uniforms.uFigTubes.value = 0.55 * clamp(this.night?.value ?? 0, 0, 1);
     const F = this.frame, eye = Math.hypot(this.eye.x - F.x, this.eye.z - F.z);
-    for (const s of this.sets) s.count = 0; this.bell.count = 0;
+    for (const s of this.sets) s.count = 0; this.bell.count = this.cover.count = 0;
     this._playerStop(dt, eye); this._rivalStop(dt);
     if (this.staff) {
       if (this.staffOld.visible) { this.staffOld.visible = false; const c = new (this.#T.Color)(), T = c; this.staff.dress(this.figures, (p) => { T.set(p.color); const s = [T.r, T.g, T.b]; return { suit: s, trim: [0.86, 0.87, 0.88], hat: s }; }); }
@@ -225,6 +228,7 @@ export class PitStops {
     for (const s of this.sets) for (const m of s.meshes) { m.count = s.count; m.visible = s.count > 0; if (s.count) { m.instanceMatrix.needsUpdate = true; } }
     for (const s of this.sets) if (s.count) s.accent.needsUpdate = true;
     this.bell.visible = this.bell.count > 0; if (this.bell.visible) this.bell.instanceMatrix.needsUpdate = true;
+    this.cover.visible = this.cover.count > 0; if (this.cover.visible) this.cover.instanceMatrix.needsUpdate = true;
     this.figures.finish();
   }
 
@@ -247,7 +251,7 @@ export class PitStops {
     const e = S.wreck = o.clone(); e.geometry = w; e.name = "pit broken nose"; this.group.add(e); // the one that comes off the car
     let low = 9; const a = S.made, end = S.parts.find((q) => q.k > 0).at * 3; for (let i = 0; i < end; i += 3) if (a[i] > 0.38 && a[i] < 0.52 && a[i + 1] < low) low = a[i + 1]; // what the bars of the stand carry
     const v = own[0].userData.pivot, crew = this.crews[0]; crew.wing.pivot = [Math.abs(v.x), v.y, v.z];
-    this.rack.position.set(this.side * crew.stand[0], 0, crew.stand[1]); this.rack.rotation.y = -this.side * STAND_YAW; this.rack.scale.y = clamp((SPARE_Y + (low < 9 ? low - v.y : -0.1)) / RACK, 0.5, 1.6); this.rack.updateMatrix();
+    this.rack.position.set(this.side * crew.stand[0], crew.room.floor(this.side * crew.stand[0]), crew.stand[1]); this.rack.rotation.y = -this.side * STAND_YAW; this.rack.scale.y = clamp((SPARE_Y + (low < 9 ? low - v.y : -0.1)) / RACK, 0.5, 1.6); this.rack.updateMatrix();
   }
 
   /** Whether the nose or the wing of the player's car is bent or gone, as anybody at the box can see when it comes. */
@@ -309,7 +313,7 @@ export class PitStops {
     } else if (S.moved) { S.moved = false; for (const q of S.parts) { q.mesh.matrixWorldAutoUpdate = true; q.mesh.matrixWorldNeedsUpdate = true; } }
     if (!serve && !(go && change)) S.bent = false;
     const o = S.mesh, e = S.wreck; this.rack.visible = near || change; o.visible = (near || change) && !(go && change); e.visible = S.bent;
-    if (o.visible) { this._place(W.neu, o.matrix); o.matrixWorldNeedsUpdate = true; }
+    if (o.visible) { this._place(W.neu, o.matrix); o.matrix.elements[13] += this.rack.position.y * (1 - clamp((W.neu.a || 0) * 3, 0, 1)); o.matrixWorldNeedsUpdate = true; }
     if (e.visible) { this._place(W.old, e.matrix); e.matrixWorldNeedsUpdate = true; }
   }
 
@@ -329,6 +333,7 @@ export class PitStops {
     if (!b.serving && !b.released) { car.rest = car.y; }
     car.lift = Math.max(0, car.y - (car.rest ?? car.y));
     car.coming = b.active && !b.released && car.z < 6; car.serving = b.serving; car.released = b.released; car.prog = b.prog; car.unseen = car.far > 60 && eye > 40;
+    car.hurry = car.z > -170 && car.z < 8 && Math.abs(car.x) < 7 && car.v > 4; car.home = !b.active && !b.called && !car.hurry; // or he comes without a word
     for (let k = 0; k < 4; k++) car.corner[k] = b.corner[k];
     if (this.spare?.mesh && !b.serving && !b.released && (this.spare.next -= dt) <= 0) { this.spare.next = 0.4; car.hurt = car.z > -170 && car.z < 20 && Math.abs(car.x) < 9 && this._hurt(); } // they see it from far
     const order = this._order ?? [1, 0, 3, 2], W = this.playerWheels;
@@ -348,6 +353,7 @@ export class PitStops {
 
   _pose(q, B, out) { // a wheel of the crew as a matrix in the frame of the box: turned as the wheel of the car was
     this._r.setFromAxisAngle(this._up, (q.yaw || 0) - this.frame.yaw); this._q.copy(this._r).multiply(B.q);
+    if (q.flat > 0) { this._q.setFromAxisAngle(this._up, -this.frame.yaw).multiply(B.q); this._r.setFromAxisAngle(this._ahead, q.flat * Math.PI / 2).multiply(this._q); this._q.setFromAxisAngle(this._up, q.yaw || 0).multiply(this._r); } // it lies on its side
     out.compose(this._p.set(q.x, q.y, q.z), this._q, this._one); return out;
   }
 
@@ -357,7 +363,7 @@ export class PitStops {
     for (let k = 0; k < 4; k++) {
       const q = crew.corners[k], B = this._base[k], w = W?.[order[k]], swapped = crew.mode === "go" || (serve && q.fresh.on);
       if (crew.mode === "wait" || crew.mode === "ready") { B.q.setFromAxisAngle(this._up, F.yaw + (k % 2 ? Math.PI : 0)); this.worn[k] = this._own ?? "medium"; }
-      const loose = swapped ? q.old : q.fresh; if (near) this._loose(k > 1, this._pose(loose, B, this._m), swapped ? this.worn[k] : next);
+      const loose = swapped ? q.old : q.fresh; if (near) this._wrap(q.cover, k > 1, q.warm); if (near && (swapped || q.warm < 1)) this._loose(k > 1, this._pose(loose, B, this._m), swapped ? this.worn[k] : next);
       if (!w || !serve) continue;
       if (swapped) { if (!this.fitted[k]) { this.fitted[k] = true; w.userData.setCompound?.(next); this._own = next; this._rotor(w, null); } }
       else if (q.old.away > 0) { // his own wheel leaves the car; the disc stays
@@ -392,6 +398,20 @@ export class PitStops {
     for (const e of [-1, 1]) for (const y of [-0.036, 0.036]) { const g = new T.BoxGeometry(0.150, 0.018, 0.030); g.rotateX(e * y * 3); g.translate(-0.078, y, e * 0.118); add(g, carbon); }
     const g = new T.BufferGeometry(); g.setAttribute("position", new T.Float32BufferAttribute(P, 3)); g.setAttribute("normal", new T.Float32BufferAttribute(N, 3)); g.setAttribute("color", new T.Float32BufferAttribute(C, 3)); g.boundingSphere = this.reach;
     const o = this.bell = new T.InstancedMesh(g, this.rack.material, WHEELS); o.name = "pit bare hubs"; o.instanceMatrix.setUsage(T.DynamicDrawUsage); o.boundingSphere = this.reach; o.castShadow = o.receiveShadow = true; o.visible = false; o.count = 0; o.userData.skipProbe = true; this.group.add(o);
+  }
+
+  /** The electric blankets of the four wheels that wait: one draw. Off the wheel they lie flat on the ground. */
+  _blankets(atmosphere) {
+    const T = this.#T, P = [], N = [], C = [], add = (g, c) => { const n = g.index ? g.toNonIndexed() : g, a = n.attributes; P.push(...a.position.array); N.push(...a.normal.array); for (let i = 0; i < a.position.count; i++) C.push(...c); g.dispose(); n.dispose(); };
+    const t = warmTyre(0); t.body.forEach((g, i) => add(g, i === 1 ? [0.012, 0.013, 0.015] : i ? [0.42, 0.43, 0.45] : [0.045, 0.050, 0.062])); t.seams.forEach((g) => add(g, [0.13, 0.14, 0.16])); add(t.band, [0.50, 0.03, 0.025]);
+    const g = new T.BufferGeometry(); g.setAttribute("position", new T.Float32BufferAttribute(P, 3)); g.setAttribute("normal", new T.Float32BufferAttribute(N, 3)); g.setAttribute("color", new T.Float32BufferAttribute(C, 3)); g.rotateZ(Math.PI / 2); g.boundingSphere = this.reach; // the axle along x, as the wheels have it
+    const m = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.82, metalness: 0 }); m.onBeforeCompile = (s) => atmosphere?.(s, { cloudShadows: true, dualCascade: true, aerialPerspective: true, wetSurface: true, cloudStrength: 0.6 }); m.customProgramCacheKey = () => "pit-stand-1"; // the same shader as the stand and the hubs
+    const o = this.cover = new T.InstancedMesh(g, m, 4); o.name = "pit tyre blankets"; o.instanceMatrix.setUsage(T.DynamicDrawUsage); o.boundingSphere = this.reach; o.castShadow = o.receiveShadow = true; o.visible = false; o.count = 0; o.userData.skipProbe = true; this.group.add(o);
+  }
+  _wrap(c, rear, warm) {
+    if (this.cover.count >= 4) return; const off = 1 - warm, thick = THICK[rear ? 1 : 0] / 0.292;
+    this._r.setFromAxisAngle(this._ahead, c.flat * Math.PI / 2); this._q.setFromAxisAngle(this._up, c.yaw || 0).multiply(this._r);
+    this.cover.setMatrixAt(this.cover.count++, this._m.compose(this._p.set(c.x, c.y, c.z), this._q, this._size.set(thick * (1 - 0.72 * off), 1 + 0.10 * off, 1 - 0.12 * off)));
   }
 
   // ---------------------------------------------------------------- a rival
@@ -442,5 +462,5 @@ export class PitStops {
   }
 
   /** While the game loads: everything once in view, so that no shader is built later. */
-  setPrewarm(on) { this.figures.setPrewarm(on); this.hose.visible = this.rack.visible = this.bell.visible = this.board.mesh.visible = !!on; this.bell.count = on ? 1 : 0; for (const s of this.sets) for (const m of s.meshes) { m.visible = !!on; m.count = on ? 1 : 0; } }
+  setPrewarm(on) { this.figures.setPrewarm(on); this.hose.visible = this.rack.visible = this.bell.visible = this.cover.visible = this.board.mesh.visible = !!on; this.bell.count = this.cover.count = on ? 1 : 0; for (const s of this.sets) for (const m of s.meshes) { m.visible = !!on; m.count = on ? 1 : 0; } }
 }

@@ -133,10 +133,13 @@ export function createGround({ track, kappa, kerbKappa, biome = "alpine", seed =
       float gOut = smoothstep(5.0, 15.0, gLane.x);
       gGround *= mix(vec3(1.0), mix(vec3(0.80, 0.765, 0.73), vec3(1.13, 1.12, 1.10), smoothstep(-1.4, 1.4, gWide.x + 0.45 * gBroad.x + 0.2 * gMacro.x)), 0.35 + 0.65 * gOut);
       float gWay = dot(gAt, vec2(-0.42, 0.91)) + 34.0 * sin(dot(gAt, vec2(0.0171, 0.0079))) + 13.0 * sin(dot(gAt, vec2(0.041, 0.022)) + 1.3) + 1.6 * gMacro.x;
-      float gBed = abs(mod(gWay, 240.0) - 120.0) / clamp(4.2 + 1.4 * gBroad.x, 2.2, 7.0), gRan = smoothstep(-1.3, -0.3, gWide.y) * gOut;
-      gGround *= mix(1.0, mix(1.20, 0.80, smoothstep(0.75, 1.15, gBed)), gRan * (1.0 - smoothstep(1.15, 2.3, gBed)));
-      float gGravel = smoothstep(0.5, 1.5, 0.35 * gBroad.y - gWide.y + 0.55 * gMacro.x) * gOut;
-      gGround = mix(gGround, uStone * (0.42 + 0.50 * gStones), 0.50 * gGravel);
+      float gSide = mod(gWay, 170.0) - 85.0, gBed = abs(gSide) / clamp(5.0 + 1.8 * gBroad.x, 2.6, 8.5), gRan = smoothstep(-1.6, -0.7, gWide.y) * gOut;
+      float gCut = smoothstep(0.70, 1.02, gBed + 0.10 * gDetail.x + 0.07 * gFine.x), gCobble = texture(uTurfTile, vec3(mat2(0.085, 0.031, -0.031, 0.085) * gAt, 0.0)).a * ${(1 / STONE_MEAN).toFixed(4)};
+      // A pale bed of sand with bars of cobbles, its bank cut steeper and darker where the sun does not reach, damp crust beyond
+      vec3 gSand = mix(gGround * 1.32, uStone * (0.35 + 0.75 * gCobble), 0.55 * smoothstep(0.1, 0.9, gMacro.y + 0.5 * gBroad.x + 0.8 * (gCobble - 1.0)));
+      gGround = mix(gGround, mix(gSand, gGround * (gSide > 0.0 ? 0.52 : 0.74), gCut), gRan * (1.0 - smoothstep(1.12, gSide > 0.0 ? 1.7 : 2.1, gBed)));
+      float gGravel = smoothstep(0.1, 1.35, 0.40 * gBroad.y - gWide.y + 0.50 * gMacro.x + 0.34 * gDetail.x + 0.30 * gFine.y) * gOut;
+      gGround = mix(gGround, uStone * (0.20 + 0.36 * gStones + 0.40 * gCobble), 0.66 * gGravel);
       float gRun = dot(gAt, vec2(0.83, 0.56)) + 9.0 * sin(dot(gAt, vec2(-0.0073, 0.0108))), gRut = abs(abs(mod(gRun, 130.0) - 65.0) - 0.84);
       gGround *= 1.0 - 0.42 * (1.0 - smoothstep(0.12, 0.30, gRut)) * gOut * (0.55 + 0.45 * smoothstep(-0.6, 0.4, gDetail.x)) * (1.0 - smoothstep(0.12, 0.7, fwidth(gRun)));
       gGround = mix(gGround, uEarth * gStones, 0.65 * clamp(1.1 * exp(-max(gLane.x, 0.0) / 0.5) + gLane.y * (1.0 - smoothstep(0.0, 4.0, gLane.x)), 0.0, 1.0));

@@ -10231,6 +10231,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     }
     _infoBoardState.playerRank = pRank;
     _infoBoardState.timeSec = timeSec;
+    _infoBoardState.boxCalled = Boolean(started && !viewer && pitMgr.boxRequested && (curr.lapProgress > 0.62 || pitMgr.onPitAsphalt)); // the crew comes out for the last third of the lap
     ambience.userData.updateInfoBoards(_infoBoardState, false);
   }
 

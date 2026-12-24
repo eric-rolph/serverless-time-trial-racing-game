@@ -3,8 +3,10 @@ import { gunzipSync } from "node:zlib";
 import * as THREE from "../public/vendor/three.module.js";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { PitBoard } from "../public/js/pit-board.js";
+import { garageWalls } from "../public/js/pit-garage.js";
 import { PitCrew } from "../public/js/pit-crew.js";
 import { PitStaff } from "../public/js/pit-staff.js";
+import { PitRoom, STACKS, STOOLS } from "../public/js/pit-room.js";
 import { BONE, standingFrames, unfold } from "../public/js/pit-figures.js";
 
 const DT = 1 / 60, STOP = 2.45, START = [0.18, 0.3, 0.22, 0.34];
@@ -164,5 +166,73 @@ describe("the file of the bodies", () => {
   it("gives every vertex its whole weight on bones that exist", () => {
     let bad = 0; for (let i = 0; i < kit.weight.length; i += 4) { if (kit.weight[i] + kit.weight[i + 1] + kit.weight[i + 2] + kit.weight[i + 3] !== 255) bad++; for (let k = 0; k < 4; k++) if (kit.skin[i + k] > 30) bad++; }
     expect(bad).toBe(0); expect(standingFrames()).toHaveLength(31 * 12);
+  });
+});
+
+describe("garages", () => {
+  it("are fitted out in the colours of their teams, and the signs keep theirs", () => {
+    const pen = new Proxy({}, { get: (o, k) => o[k] ?? (() => ({ addColorStop() {}, width: 10 })), set: (o, k, v) => { o[k] = v; return true; } });
+    vi.stubGlobal("document", { createElement: () => ({ getContext: () => pen }) });
+    const { geo } = garageWalls([{ x: 0, wide: 6.5, team: 1, tint: [0.5, 0.6, 0.7] }, { x: 7, wide: 6.5, team: 2 }]), c = geo.attributes.color;
+    expect(c.count).toBe(geo.attributes.position.count);
+    const of = (from, to) => new Set(Array.from({ length: to - from }, (_, i) => c.getX(from + i).toFixed(1)));
+    expect(of(0, c.count / 2)).toEqual(new Set(["0.5", "1.0"]));
+    expect(of(c.count / 2, c.count)).toEqual(new Set(["1.0"]));
+    vi.unstubAllGlobals();
+  });
+});
+
+describe("the crew between two stops", () => {
+  const blank = () => ({ near: false, x: 0, z: -400, y: 0.3, yaw: 0, v: 0, lift: 0, coming: false, serving: false, released: false, unseen: false, home: true, prog: 0, corner: [0, 0, 0, 0], wheels: [0, 1, 2, 3].map(() => [0, 0, 0]) });
+  const team = (side) => { const crew = new PitCrew(1, side, true); crew.room.open = true; return crew; };
+  const ground = (f) => [f[9], f[11]];
+
+  for (const side of [1, -1]) it(`garages on the ${side > 0 ? "left" : "right"}: sits in the garage, comes out with the wheels when it is called, and goes back`, () => {
+    const crew = team(side), car = blank(); let was = null, most = 0, what = "", close = 0;
+    const run = (seconds, each) => { for (let n = 0; n < seconds * 60; n++) {
+      crew.update(DT, car); each?.();
+      const now = crew.people.map((b) => ground(b.f)).concat(crew.corners.map((q) => [q.fresh.x, q.fresh.z]));
+      if (was) now.forEach((p, i) => { const d = Math.hypot(p[0] - was[i][0], p[1] - was[i][1]); if (d > most) { most = d; what = i < 19 ? `person ${i}` : `wheel ${i - 19}`; } });
+      for (let i = 0; i < 19; i++) for (let j = 0; j < i; j++) { const d = Math.hypot(now[i][0] - now[j][0], now[i][1] - now[j][1]); if (was && d < 0.26) close++; }
+      was = now;
+    } };
+    run(2); most = close = 0;
+    const seated = crew.people.filter((b, i) => i < 12 && b.f[10] < 0.62);
+    expect(seated).toHaveLength(STOOLS.length);
+    for (const b of crew.people.slice(0, 12)) expect(b.f[9] * side).toBeGreaterThan(2.15);
+    for (const q of crew.corners) { expect(q.fresh.flat).toBe(1); expect(q.cover).toMatchObject({ x: q.fresh.x, y: q.fresh.y, z: q.fresh.z }); }
+    expect(crew.corners.every((q) => q.gun[10] < 0.1)).toBe(true); // the guns lie at the marks
+
+    car.home = false; let carried = 0, miss = 0;
+    run(14, () => crew.corners.forEach((q, k) => { const w = crew.room.ways[k * 3 + 2], b = crew.people[k * 3 + 2]; if (w.held >= 1 && !w.there && b.hands[0].t >= 1 && b.hands[1].t >= 1) { carried++; for (let n = 0; n < 2; n++) miss = Math.max(miss, far(wrist(b, n), held(b.hands[n]))); } }));
+    expect(carried).toBeGreaterThan(200); expect(miss).toBeLessThan(0.05);
+    expect(crew.room.out).toBe(true); expect(crew.parked).toEqual([0, 0]);
+    crew.corners.forEach((q, k) => { // gun in hand, on one knee; the wheel upright in front of its man, still warm
+      expect(crew.people[k * 3].f[10]).toBeLessThan(0.62); expect(far(wrist(crew.people[k * 3], 1), held(crew.people[k * 3].hands[1]))).toBeLessThan(0.02); expect(q.gun[10]).toBeGreaterThan(0.25);
+      expect(q.fresh.flat).toBe(0); expect(Math.abs(q.fresh.z)).toBeGreaterThan(1.9); expect(q.warm).toBe(1);
+    });
+
+    car.home = true; run(20);
+    expect(crew.people.filter((b, i) => i < 12 && b.f[10] < 0.62)).toHaveLength(STOOLS.length);
+    expect(crew.corners.every((q) => q.fresh.flat === 1)).toBe(true);
+    expect(most, what).toBeLessThan(0.12); expect(close).toBeLessThan(60); // frames in 34 seconds in which two of nineteen brush against each other
+  });
+
+  it("is at its marks in time for a car that comes in without a word, and the blankets are off", () => {
+    const crew = team(-1), car = blank(); for (let n = 0; n < 60; n++) crew.update(DT, car);
+    car.home = false; car.hurry = true; car.z = -150; car.v = 22; let t = 0;
+    while (car.z < -0.1 && t < 20) { t += DT; car.coming = car.z > -75; car.v = Math.min(22, Math.sqrt(2 * 9 * Math.max(0, -car.z)) + 0.05); car.z += car.v * DT; car.near = Math.abs(car.z) < 16; crew.update(DT, car); if (car.z < -9) continue; expect(crew.room.out, `at ${car.z.toFixed(1)} m`).toBe(true); }
+    for (const q of crew.corners) { expect(q.warm).toBe(0); expect(q.cover.y).toBeLessThan(0.08); expect(Math.hypot(q.cover.x - q.fresh.x, q.cover.z - q.fresh.z)).toBeGreaterThan(0.6); }
+  });
+
+  it("stays at its marks where the building has no second garage", () => {
+    const crew = new PitCrew(1, 1, true), car = blank(); for (let n = 0; n < 30; n++) crew.update(DT, car);
+    expect(crew.home).toBe(false); expect(crew.room.out).toBe(true); expect(crew.corners.every((q) => q.fresh.flat === 0)).toBe(true);
+  });
+
+  it("the stools stand clear of the walls, the wheels and each other", () => {
+    for (const [g, z] of STOOLS) { expect(g).toBeLessThan(7.2); expect(z).toBeGreaterThan(0.6); expect(z).toBeLessThan(6.5); for (const s of STACKS) expect(Math.hypot(g - s[0], z - s[1])).toBeGreaterThan(0.6); }
+    for (const a of STOOLS) for (const b of STOOLS) if (a !== b) expect(Math.hypot(a[0] - b[0], a[1] - b[1])).toBeGreaterThan(0.6);
+    expect(new PitRoom(1).ways.filter((w) => w?.stool)).toHaveLength(STOOLS.length);
   });
 });

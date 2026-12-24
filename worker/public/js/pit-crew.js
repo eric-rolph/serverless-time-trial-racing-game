@@ -3,6 +3,7 @@
 // holds it is placed so that he can reach it. All in the frame of the box: +z the way the cars drive, +x to their left.
 import { Body, GRIP, smooth } from "./pit-body.js";
 import { CREW_A, CREW_B, GUN, JACK } from "./pit-figures.js";
+import { PitRoom } from "./pit-room.js";
 
 const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
 const mix = (a, b, t) => a + (b - a) * t, near = (a) => Math.atan2(Math.sin(a), Math.cos(a));
@@ -11,6 +12,10 @@ const REST = 0.337;                            // height of a wheel that stands 
 const GUN_OUT = 0.47;                          // how far the gun draws back to let the wheels pass
 const WALK = 1.6;                               // how fast they follow the car while it rolls in, m/s
 const LIFT = 0.095, NOSE = 2.02, TAIL = -1.98; // height of the car on its jacks, and where they take hold of it
+
+// where the jacks are parked between two stops, [towards the garages, ahead, turned from the way the cars drive towards the lane]
+const PARK = [[1.92, 5.22, 1.57], [1.92, -4.35, 0.12]];
+const BLANKET = 38;                             // so far away the car is when the blankets come off, m
 
 // feet: [to the left, ahead, turned, heel]
 const STAND = { hip: 0.885, back: 0, lean: 0.03, left: [0.12, 0.13, 0.16, 0], right: [-0.12, 0.09, -0.16, 0] };
@@ -58,13 +63,14 @@ export class PitCrew {
     this.rows = null; this.guns = null; this.jacks = null;
     // corners as the pit lane counts them: front left, front right, rear left, rear right
     this.corners = [0, 1, 2, 3].map((k) => ({ g: k % 2 ? -1 : 1, e: k < 2 ? 1 : -1, x: 0, y: REST, z: 0, p: 0, sx: 0, sz: 0, keep: 1,
-      gun: new Float64Array(12), old: { x: 0, y: 0, z: 0, yaw: 0, shift: 0 }, fresh: { x: 0, y: 0, z: 0, yaw: 0 }, fire: 0 }));
+      gun: new Float64Array(12), old: { x: 0, y: 0, z: 0, yaw: 0, shift: 0 }, fresh: { x: 0, y: 0, z: 0, yaw: 0, flat: 0 }, fire: 0, warm: 1, taken: 1, cover: { x: 0, y: 0, z: 0, yaw: 0, flat: 0 } }));
     this.jack = [new Float64Array(12), new Float64Array(12)]; this.pads = [new Float64Array(12), new Float64Array(12)]; this.pull = [0, 0]; // how far down the handles are
     this.mode = "wait"; this.t = 0; this.ax = this.gx = 0; this.az = this.gz = 0; this.ayaw = this.gyaw = 0; this.v = 0; this.near = false;
     this.brakes = 8.5; this.serve = -1; this.gone = -1; this.dur = 2.4; this.prog = 0; this.lift = 0; this.under = 0; this.behind = 0; this.fresh = true; this.hoses = new Float64Array(4 * 6);
     this.driver = new Float64Array([0, 0.9, 0]);
     // the nose with its front wing: `on` it is changed in this stop, `w` how far that has come, `side` the jack stands at the side for it
     this.wing = { on: false, w: 0, dur: 5, side: false, way: 0, pivot: [0.6, -0.12, 2.1], torn: [false, false, false], half: [0.97, 0.97], old: { x: 0, y: 0, z: 0, yaw: 0 }, neu: { x: 0, y: 0, z: 0, yaw: 0 } };
+    this.room = new PitRoom(sideX); this.home = false; this.hot = false; this.parked = [0, 0]; // the garage they sit in between two stops, and how far the jacks are parked there
     this.stand = [3.55, 4.3];                     // where the new one waits: in the garage, and ahead
   }
 
@@ -98,6 +104,9 @@ export class PitCrew {
     if (this.mode === "go" && was !== "go") { this.gone = 0; if (was !== "serve") this.serve = 9; }
     if (this.mode === "serve") { this.serve += dt; const d = car.prog - this.prog; if (d > 1e-5 && dt > 0 && car.prog > 0.02) this.dur += (dt / d - this.dur) * 0.3; this.prog = car.prog; }
     if (this.mode === "go") this.gone += dt;
+    this.home = this.mode === "wait" && !!car.home && this.room.open; this.hot = this.mode === "ready" || !!car.hurry; if (this.fresh) { this.room.settle(this.home); this.parked[0] = this.parked[1] = this.home ? 1 : 0; for (const q of this.corners) q.warm = 1; }
+    for (let k = 0; k < 2; k++) this.parked[k] = clamp(this.parked[k] + (this.home ? dt / 3.4 : -dt / (this.hot ? 1.5 : 2.8)), 0, 1);
+    const cool = this.mode !== "wait" && (!car.coming || car.z > -BLANKET); for (const q of this.corners) q.warm = this.mode !== "wait" ? clamp(q.warm - (cool ? dt / 0.7 : 0), 0, 1) : this.home && !this.room.ways[2].there ? 1 : q.warm;
     const W = this.wing; if (this.mode === "wait" || this.mode === "ready") { if (car.hurt && this.spare && car.z < -30) W.side = true; else if (!car.hurt) W.side = false; }
     W.way = clamp(W.way + (W.side ? dt / 1.9 : -dt / 2.4), 0, 1); if (this.fresh) W.way = W.side ? 1 : 0;
     if (this.mode === "wait" || this.mode === "ready") { W.on = false; W.w = 0; } else if (this.mode === "serve") { if (this.spare && !W.on && this.serve > 0.2 && this.dur > 3.6) { W.on = true; W.dur = this.dur; } if (W.on) W.w = clamp(this.serve / (W.dur - 0.05), W.w, 1); } else if (W.on) W.w = 1;
@@ -165,7 +174,8 @@ export class PitCrew {
     const sh = fire * 0.0025, a = this.t * 190 + k * 2, dn = 0.05 + (wait ? 0.55 : 0) * far;
     const G = this.people[k * 3 + GUNNER], up = go ? after(this.gone, 0.1, 0.5) : p > 0.97 ? after(p, 0.97, 0.03) * 0.4 : 0;
     let gx, gy, gz, zx = -ox, zy, zz = -oz;
-    if (wait) { gx = X(0.72, 0.02); gy = 0.70; gz = Z(0.72, 0.02); zy = -0.75; } else {
+    const gi = k * 3 + GUNNER; q.taken = !this.home && this.room.ways[gi].there ? 1 : 0; // until somebody holds it the gun lies beside the mark
+    if (!q.taken) { gx = X(0.98, 0.10 * e); gy = 0.062; gz = Z(0.98, 0.10 * e); zy = 0; } else if (wait) { gx = X(NUT + GUN_OUT, 0.02); gy = q.y - 0.02; gz = Z(NUT + GUN_OUT, 0.02); zy = -0.42; } else {
       gx = X(NUT + GUN_OUT * far + sh * Math.sin(a), 0.02 * far) + gX; gy = q.y + 0.06 * far + sh * Math.cos(a * 1.3) + up * 0.12; gz = Z(NUT + GUN_OUT * far, 0.02 * far) + gZ; zy = -0.16 * far + up * 0.35;
     }
     const f = q.gun, m = this.fresh ? 1 : 1 - Math.exp(-(serve ? 60 : wait ? 12 : 26) * dt);
@@ -173,20 +183,24 @@ export class PitCrew {
     if (!serve) q.met = false; else if (Math.hypot(gx - (q.tx ?? gx), gy - (q.ty ?? gy), gz - (q.tz ?? gz)) < 0.05) q.met = true; // from here on the gun follows the nut
     const most = ((q.met && this.serve > 0.55) || go ? 9 : SOFT) * dt; if (go1 > most && !this.fresh) { vx *= most / go1; vy *= most / go1; vz *= most / go1; }
     q.tx = (q.tx ?? gx) + vx; q.ty = (q.ty ?? gy) + vy; q.tz = (q.tz ?? gz) + vz; const tip = most > 0.1 || this.fresh ? 9 : 0.8 * dt; q.zy = (q.zy ?? zy) + clamp((zy - (q.zy ?? zy)) * m, -tip, tip);
-    frame(f, q.tx, q.ty, q.tz, zx, q.zy, zz); if (fire) spin(f, 0.045 * Math.sin(a * 0.7));
+    q.roll = this.fresh ? 1 - q.taken : clamp((q.roll ?? 0) + (q.taken ? -dt / 0.35 : dt / 0.35), 0, 1);
+    frame(f, q.tx, q.ty, q.tz, zx, q.zy, zz); if (q.roll > 0) spin(f, 1.48 * smooth(q.roll)); if (fire) spin(f, 0.045 * Math.sin(a * 0.7));
     G.haste = haste;
-    if (wait) { G.place(X(1.16, 0.04), Z(1.16, 0.04), inward + 0.2 * e, k % 3 ? EASY : STAND); this._aim(G, this.driver[0], 1.3, this.driver[2]); }
+    if (this.room.guide(gi, G, dt, this.home, this.hot, X(1.25, 0.02), Z(1.25, 0.02), this.people)) G.solve(dt); else {
+    if (wait) { G.place(X(1.25, 0.02), Z(1.25, 0.02), inward + 0.10 * e, KNEEL); this._aim(G, this.driver[0], 1.0, this.driver[2]); }
     else { G.place(X(1.25, 0.02) + sX, Z(1.25, 0.02) + sZ, inward, KNEEL); this._aim(G, serve ? q.x : mix(q.x, this.driver[0], this.v > 5 ? 0.7 : 0), serve ? q.y : 0.6, serve ? q.z : mix(q.z, this.driver[2], this.v > 5 ? 0.7 : 0)); if (go) this._aim(G, this.driver[0], 0.8, this.driver[2]); }
     this._tool(G, 1, f, "gun", -0.022, -0.115, -0.205, 0.85, 0, 0.5, 0, -0.25, 1);
-    if (!wait && !go && p <= 0.985) this._tool(G, 0, f, "gun", 0, 0.146, -0.166, 0, -1, 0, -1, 0, 0.25);
+    if (wait) G.rest(0, k % 3 ? "knee" : "side");
+    else if (!go && p <= 0.985) this._tool(G, 0, f, "gun", 0, 0.146, -0.166, 0, -1, 0, -1, 0, 0.25);
     else if (!wait && (go ? this.gone < 1.3 : true)) G.hold(0, "up", G.hip[0] - ox * 0.12 + lx * 0.05 + (-oz) * 0.30, 1.42, G.hip[2] - oz * 0.12 + lz * 0.05 + ox * 0.30, -ox, 0, -oz, 0, 1, 0, GRIP.OPEN, 0.36);
     else G.rest(0);
-    G.solve(dt);
+    G.solve(dt); }
 
     // ---- the wheel comes off ...
     const A = this.people[k * 3 + OFF], B = this.people[k * 3 + ON], v = smooth(u);
     A.haste = haste;
-    if (wait) { A.place(X(1.08, -0.70), Z(1.08, -0.70), inward - 0.35 * e * g, EASY); this._aim(A, this.driver[0], 1.3, this.driver[2]); A.rest(0); A.rest(1); }
+    if (this.room.guide(k * 3 + OFF, A, dt, this.home, this.hot, X(1.08, -0.70), Z(1.08, -0.70), this.people)) { /* on his way */ }
+    else if (wait) { const low = (k + this.turn) % 3 !== 0; A.place(X(1.08, -0.70), Z(1.08, -0.70), inward - 0.35 * e * g, low ? READY : EASY); this._aim(A, this.driver[0], 1.1, this.driver[2]); A.rest(0, low ? "knee" : "side"); A.rest(1, low ? "knee" : "side"); } // hands on the knees
     else if (go && this.gone > 0.25) { A.place(old.x + ox * 0.52 - lx * 0.24, old.z + oz * 0.52 - lz * 0.24, inward, BENT); this._aim(A, this.driver[0], 0.8, this.driver[2]); this._grip(A, old, q, -1, 0); }
     else {
       const mo = mix(0.64, 0.52, v), ml = mix(-0.70, -0.24, v), mx = old.x + ox * mo + lx * ml + sX * (1 - v), mz = old.z + oz * mo + lz * ml + sZ * (1 - v); A.place(mx, mz, Math.atan2(old.x + sX * (1 - v) - mx, old.z + sZ * (1 - v) - mz), BENT);
@@ -198,15 +212,24 @@ export class PitCrew {
     // ---- ... and the new one goes on
     B.haste = haste;
     const free = go || p > 0.80;
-    if (wait) { B.place(X(1.16, 0.98), Z(1.16, 0.98), inward + 0.5 * e * g, k % 2 ? STAND : EASY); this._aim(B, this.driver[0], 1.3, this.driver[2]); B.rest(0); B.rest(1); }
+    if (this.room.guide(k * 3 + ON, B, dt, this.home, this.hot, neu.x + ox * 0.70 + lx * 0.38, neu.z + oz * 0.70 + lz * 0.38, this.people)) this.room.carry(k, B, neu, dt);
     else {
       const r = smooth(w / 0.7), mo = mix(0.70, 0.66, r) + (free ? (this.wing.side && e > 0 && g === this.side ? 0.50 : 0.82) : 0), ml = mix(0.38, 0.70, r) + (free ? 0.05 : 0), mx = neu.x + ox * mo + lx * ml, mz = neu.z + oz * mo + lz * ml;
       B.place(mx, mz, Math.atan2(neu.x - mx, neu.z - mz), free && (go ? this.gone > 1.2 : false) ? STAND : free ? (g * e > 0 ? KNEEL : KNEEL_L) : p > 0.30 ? BENT : g * e > 0 ? KNEEL : KNEEL_L);
+      if (this.room.ways[k * 3 + ON].down < 1) this.room.carry(k, B, neu, dt); else neu.flat = 0;
       if (!free) { this._aim(B, serve ? mix(neu.x, q.x, 0.5) : this.driver[0], serve ? 0.45 : 0.8, serve ? mix(neu.z, q.z, 0.5) : this.driver[2]); this._grip(B, neu, q, 1, 1 - w); }
       else { this._aim(B, go ? this.driver[0] : q.x, go ? 0.8 : q.y, go ? this.driver[2] : q.z); const h = g * e > 0 ? 1 : 0, a = h ? -1 : 1; // out of the way and low; the hand away from the car says that it sits
         if (go && this.gone > 1.2) { B.rest(0); B.rest(1); } else { B.rest(1 - h, "knee"); if (p > 0.86) B.hold(h, "up", B.hip[0] - ox * 0.33 - oz * a * 0.31, 1.25, B.hip[2] - oz * 0.33 + ox * a * 0.31, -ox, 0, -oz, 0, 1, 0, GRIP.OPEN, 0.45); else B.rest(h, "knee"); } }
     }
-    B.solve(dt);
+    B.solve(dt); this._cover(q, X, Z);
+  }
+
+  /** The blanket: around the wheel until the car is in the lane, then pulled off and dropped behind the one who holds the wheel. */
+  _cover(q, X, Z) {
+    const c = q.cover, n = q.fresh, a = 1 - q.warm, d = smooth(a);
+    if (a <= 0) { c.x = n.x; c.y = n.y; c.z = n.z; c.yaw = n.yaw; c.flat = n.flat; c.gone = 0; return; }
+    if (a >= 1 && c.gone >= 1) return; // it lies there until everything is put back
+    const o = 1.62, l = 1.18; c.x = mix(n.x, X(o, l), d); c.z = mix(n.z, Z(o, l), d); c.y = mix(n.y, 0.055, smooth(a * a)) + 0.25 * Math.sin(Math.PI * a); c.yaw = n.yaw + 0.8 * d; c.flat = smooth(a * 1.3); c.gone = a;
   }
 
   /**
@@ -231,6 +254,12 @@ export class PitCrew {
     for (let k = 0; k < 2; k++) { const e = (k ? 1 : -1) * g * 0.19; b.hold(k, "wing", hx + s * e * ct + s * st * 0.03, U.y - 0.03 * ct + e * st, hz + c * e * ct + c * st * 0.03, -fx * 0.25 - s * st, ct, -fz * 0.25 - c * st, fx, 0.1, fz, GRIP.WHEEL, dur); }
   }
 
+  /** Arms folded: nothing to do but watch. */
+  _fold(b) {
+    const s = Math.sin(b.yaw), c = Math.cos(b.yaw), y = b.at[1] + 0.335 + 0.006 * Math.sin(b.clock * 1.7);
+    for (let k = 0; k < 2; k++) { const g = k ? -1 : 1; b.hold(k, "fold", b.at[0] - c * g * 0.115 + s * (0.235 + 0.03 * k), y - 0.045 * k, b.at[2] + s * g * 0.115 + c * (0.235 + 0.03 * k), -s, 0.1, -c, -g * c, 0.15, g * s, GRIP.WHEEL, 0.5); }
+  }
+
   /** Hands ready in front of the body. */
   _poise(b) {
     const s = Math.sin(b.yaw), c = Math.cos(b.yaw); for (let k = 0; k < 2; k++) { const g = k ? -1 : 1; b.hold(k, "ready", b.at[0] + s * 0.38 + c * g * 0.17, 0.62, b.at[2] + c * 0.38 - s * g * 0.17, s * 0.2 - c * g * 0.6, -0.7, c * 0.2 + s * g * 0.6, s, -0.25, c, GRIP.WHEEL, 0.3); }
@@ -240,7 +269,7 @@ export class PitCrew {
   _take(dt, side) {
     const W = this.wing, G = this.side, g = side ? -1 : 1, b = this.people[17 + side], U = W.old, ready = this.mode === "ready" || this.mode === "serve", x = this.ax, z = this.az;
     if (!W.side) { // nothing to do: they watch from the door of the garage
-      b.haste = 6; b.place(G * (3.9 + 0.5 * side), 6.1 + 0.75 * side, -G * (2.3 - 0.3 * side), side ? STAND : EASY); this._aim(b, this.driver[0], 1.1, this.driver[2]); b.rest(0); b.rest(1); b.solve(dt); return;
+      b.haste = 6; b.place(G * (2.72 + 0.80 * side), 6.20 + 0.10 * side, -G * (1.5 - 2.6 * side * (this.home ? 1 : 0) - 0.3 * side), side ? STAND : EASY); if (this.home && (b.clock / 11 | 0) % 3) this._aim(b, G * (side ? 2.7 : 3.6), 1.5, 6.3); else this._aim(b, this.driver[0], 1.1, this.driver[2]); if (side) { b.rest(0); b.rest(1); } else this._fold(b); b.solve(dt); return;
     }
     if (!W.on) { b.haste = 9; b.place(x + g * (ready ? 1.95 : 2.2), z + 3.75, Math.PI + g * 0.55, ready ? READY : EASY); this._aim(b, this.driver[0], 0.6, this.driver[2]); if (ready) this._poise(b); else { b.rest(0); b.rest(1); } b.solve(dt); return; }
     const go = after(W.w, 0.050, 0.145), move = after(W.w, 0.24, 0.08), end = this.mode === "go" && this.gone > 0.2, half = W.half[side];
@@ -256,7 +285,7 @@ export class PitCrew {
   _bring(dt, side) {
     const W = this.wing, G = this.side, g = side ? -1 : 1, b = this.people[15 + side], n = W.neu, lane = g === G;
     if (!W.side) { // beside the stand, out of the way of the others
-      b.haste = 6; b.place(G * (this.stand[0] + (lane ? 0.25 : 0.55)), n.z + (lane ? 1.35 : -1.30), -G * (lane ? 2.2 : 1.9), lane ? EASY : STAND); this._aim(b, this.driver[0], 1.1, this.driver[2]); b.rest(0); b.rest(1); b.solve(dt); return;
+      b.haste = 6; b.place(G * (this.stand[0] + (lane ? 0.25 : 0.55)), n.z + (lane ? 1.35 : -1.30), -G * (lane ? 2.2 : 1.9), lane ? EASY : STAND); this._aim(b, this.driver[0], 1.1, this.driver[2]); if (lane) { b.rest(0); b.rest(1); } else this._fold(b); b.solve(dt); return;
     }
     const done = smooth((W.w - 0.91) / 0.09), home = n.a > 0.97;
     const c = Math.cos(this.ayaw), s = Math.sin(this.ayaw), u = g * 0.55, v = 0.75; // ahead of those who did the wheels
@@ -316,6 +345,13 @@ export class PitCrew {
     this._aim(b, this.mode === "serve" ? this.ax : this.driver[0], 0.6, this.mode === "serve" ? this.az + 0.4 : this.driver[2]); b.solve(dt);
   }
 
+  /** A jack at the door of the garage, or on its way from there to where it waits; its man behind it. */
+  _parked(i, b, x, z, dx, dz, dt) {
+    const P = PARK[i], G = this.side, t = smooth(this.parked[i]), to = Math.atan2(dx, dz), yaw = to + near(-G * P[2] - to) * t, ex = Math.sin(yaw), ez = Math.cos(yaw);
+    this._lever(i, mix(x, G * P[0], t), mix(z, P[1], t), ex, ez, 0, dt); this._man(b, this.jack[i], ex, ez, 0, 10, 0.40); b.quick = 4.2;
+    const talk = (b.clock / 9 + i * 0.4) % 2 < 1; this._aim(b, talk ? 0 : this.driver[0], 1.25, talk ? (i ? -4 : 3) : this.driver[2]); b.solve(dt);
+  }
+
   _front(dt) {
     if (this.wing.way > 0) { this._aside(dt, this.people[12]); return; }
     const b = this.people[12], G = this.side, c = Math.cos(this.ayaw), s = Math.sin(this.ayaw), go = this.mode === "go", wait = this.mode === "wait";
@@ -323,7 +359,9 @@ export class PitCrew {
     const flee = go ? after(this.fall, 0.10, 0.45) : 0, beta = mix(0.62, 1.15, flee), back = (1 - smooth(this.under)) * 0.35, dx = -G * Math.sin(beta - this.ayaw * G), dz = -Math.cos(beta - this.ayaw * G);
     const px = this.ax + s * NOSE - dx * back + G * (wait ? 0.9 : 0) + G * 1.10 * flee, pz = this.az + c * NOSE - dz * back + 0.35 * flee + (wait ? 0.3 : 0);
     const most = this.fresh || this.fx === undefined ? 1e9 : (go ? 4.5 : SOFT * 0.62) * dt; this.fx = (this.fx ?? px) + clamp(px - (this.fx ?? px), -most, most); this.fz = (this.fz ?? pz) + clamp(pz - (this.fz ?? pz), -most, most);
-    const lift = clamp(this.lift, 0, 1.05) * (go ? 1 : 1 - smooth((Math.hypot(px - this.fx, pz - this.fz) - 0.03) / 0.10)); this._lever(0, this.fx, this.fz, dx, dz, lift, dt);
+    const lift = clamp(this.lift, 0, 1.05) * (go ? 1 : 1 - smooth((Math.hypot(px - this.fx, pz - this.fz) - 0.03) / 0.10));
+    if (this.parked[0] > 0) { this._parked(0, b, this.fx, this.fz, dx, dz, dt); return; }
+    this._lever(0, this.fx, this.fz, dx, dz, lift, dt);
     this._man(b, this.jack[0], dx, dz, lift, go || this.serve > 0.6 ? 14 : 8, 0.37 + 0.09 * smooth(flee * 4));
     if (wait) this._aim(b, this.driver[0], 1.2, this.driver[2]); else this._aim(b, this.driver[0], 0.7, this.driver[2]);
     b.solve(dt);
@@ -334,7 +372,8 @@ export class PitCrew {
     const back = this.mode === "go" ? (1 - smooth(this.under)) * 0.35 : 0, px = mix(this.ax + G * REAR[0], this.ax + s * TAIL, r) - dx * back, pz = mix(this.az + REAR[1], this.az + c * TAIL, r) - dz * back;
     const free = this.fresh || this.bx === undefined; let mx = px - (this.bx ?? px), mz = pz - (this.bz ?? pz); const m = Math.hypot(mx, mz), most = free ? 1e9 : SOFT * dt; if (m > most) { mx *= most / m; mz *= most / m; }
     this.bx = (this.bx ?? px) + mx; this.bz = (this.bz ?? pz) + mz;
-    const lift = clamp(this.lift, 0, 1.05) * (1 - smooth((m - 0.03) / 0.10)); this._lever(1, this.bx, this.bz, dx, dz, lift, dt);
+    const lift = clamp(this.lift, 0, 1.05) * (1 - smooth((m - 0.03) / 0.10)); if (this.parked[1] > 0) { this._parked(1, b, this.bx, this.bz, dx, dz, dt); return; }
+    this._lever(1, this.bx, this.bz, dx, dz, lift, dt);
     this._man(b, this.jack[1], dx, dz, lift, this.serve < 0.6 ? 9 : 13);
     this._aim(b, this.mode === "serve" ? this.ax : this.driver[0], this.mode === "wait" ? 1.2 : 0.5, this.mode === "serve" ? this.az - 1 : this.driver[2]);
     b.solve(dt);
@@ -344,6 +383,7 @@ export class PitCrew {
   _release(dt, car) {
     // on the side of the garages: across the lane he would stand before the camera that shows the stop
     const b = this.people[14], G = this.side, go = this.mode === "go", wait = this.mode === "wait", x = G * 1.55, aim = this.az + (this.wing.side ? 9.6 : 4.4), z = this.rz = this.fresh || this.rz === undefined ? aim : this.rz + clamp(aim - this.rz, -1.9 * dt, 1.9 * dt);
+    if (this.room.guide(14, b, dt, this.home, this.hot, x, z, this.people)) { b.solve(dt); return; }
     b.haste = 9; b.place(x, z, Math.PI + G * 0.45, wait ? EASY : STAND); this._aim(b, this.driver[0], go ? 1.0 : 0.9, this.driver[2]);
     const arm = G > 0 ? 1 : 0, other = 1 - arm, hx = b.hip[0], hz = b.hip[2]; // the arm on the side of the lane
     if (wait) { b.rest(0); b.rest(1); } else if (go && this.gone < 1.6) {
@@ -355,7 +395,7 @@ export class PitCrew {
   /** Hand everything over to the common draw. */
   draw(figures, x = 0, z = 0, y = 0) {
     const r = this.rows; if (!r) return;
-    const n = this.people.length; for (let i = 0; i < n; i++) figures.body(r[i], this.people[i].f, x, y, z);
+    const n = this.people.length; for (let i = 0; i < n; i++) figures.body(r[i], this.people[i].f, x, y + this.room.floor(this.people[i].at[0]), z);
     for (let k = 0; k < 4; k++) figures.tool(r[n + k], this.corners[k].gun, x, y, z);
     for (let k = 0; k < 2; k++) figures.tool(r[n + 4 + k], this.jack[k], x, y, z, this.pads[k]);
   }
