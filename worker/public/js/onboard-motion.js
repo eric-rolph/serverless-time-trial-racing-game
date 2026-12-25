@@ -1,9 +1,10 @@
-// How a Formula 1 driver's head and hands move in the cockpit, measured on one flying lap (122 s, 3,650 pictures) filmed from the
-// driver's eye: angle of the wheel, tilt and turn of the head against the cockpit, picture by picture. Only the numbers are used.
+// How Formula 1 drivers move their head and hands in the cockpit, measured picture by picture on laps of two drivers (2016 and 2022,
+// 5,270 pictures) filmed from the driver's eye. Only the numbers are used.
 //   wheel turned by      13 deg   32 deg   62 deg
-//   head tilts inwards   3.1      5.4      7.0 deg     (at the same moment)
-//   eyes turn inwards    3.6      7.3      10.7 deg    (0.43 s before the hands; the lens is an estimate)
-// The hands stay at nine and three: the tightest corners took about 75 deg.
+//   head tilts inwards   3.1      6.0      7.0 deg     (at the same moment; both drivers alike)
+//   eyes turn inwards    2.8      6.6      8.5 deg     (up to 0.4 s before the hands; the drivers differ by half)
+// The hands stay at nine and three: the tightest corners took about 75 deg. The forearms point almost straight down, 12 deg outwards.
+// On the straights a thumb wanders by 4 to 5 mm and reaches for a button every 2 to 4 s.
 
 const DIRECT = 225, FREE = 0.3, REST = 26; // deg per full steer, up to which steer it is direct, deg left beyond that
 /**
@@ -19,9 +20,19 @@ export const rimDeg = (steer, device, wheelLockDeg) => (device === "wheel" ? ste
 
 const curve = (deg, most, soft) => Math.sign(deg) * most * (1 - Math.exp(-Math.abs(deg) / soft)) * (Math.PI / 180);
 /** Tilt of the head into the corner, rad, for a wheel turned by deg (sign kept: + = left). */
-export const headLean = (deg) => curve(deg, 7.3, 24);
+export const headLean = (deg) => curve(deg, 7.4, 21);
 /** Turn of the eyes into the corner, rad. */
-export const headLook = (deg) => curve(deg, 13, 38);
+export const headLook = (deg) => curve(deg, 9.4, 30);
+
+const THUMB = 0.05, bump = (x) => (x <= 0 || x >= 1 ? 0 : Math.sin(Math.PI * x) ** 2);
+/** A thumb at time t (s): out[0] = angle along the face of the wheel, rad, + = towards its middle; out[1] = how far it is on its way to a button, 0-1. */
+export function thumbAt(t, side, out) {
+  const p = side > 0 ? 0 : 2.4, wander = (0.0052 * Math.sin(t * 1.7 + p) + 0.0034 * Math.sin(t * 3.9 + 2 * p + 1) + 0.0018 * Math.sin(t * 7.3 + p + 4)) / THUMB;
+  const slot = side > 0 ? 2.6 : 3.2, n = Math.floor(t / slot), h = Math.sin(n * 91.7 + p * 13.1) * 43758.5453, r = h - Math.floor(h); // one reach a slot, at its own moment
+  out[1] = bump((t - (n + 0.1 + 0.55 * r) * slot) / (0.45 + 0.35 * r));
+  out[0] = wander + (0.014 / THUMB) * out[1];
+  return out;
+}
 
 const WHEELBASE = 3.6, FULL = 30; // m, deg of the front wheels at full lock
 /** Wheel angle, deg, that a bend of this curvature (1/m, + = left) is going to need: the eyes go there first. */

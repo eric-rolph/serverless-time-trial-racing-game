@@ -40,7 +40,8 @@ function shadowMaterials(uniforms) {
   cast.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
     shader.vertexShader = shader.vertexShader
-      .replace("#include <common>", `#include <common>\nuniform vec2 uGrid;\n${VERTEX}`)
+      // After three.js's own part: a browser without WEBGL_multi_draw (Firefox) gets its gl_DrawID there
+      .replace("#include <batching_pars_vertex>", `#include <batching_pars_vertex>\nuniform vec2 uGrid;\n${VERTEX}`)
       .replace("#include <batching_vertex>", "mat4 batchingMatrix = mat4(1.0);")
       .replace("#include <begin_vertex>", "vec3 transformed, nearNrm;\nnearVertex(transformed, nearNrm);");
   };
@@ -494,7 +495,7 @@ function nearMaterial(uniforms, atmosphere) {
     Object.assign(shader.uniforms, uniforms, CAMP_LAMPS);
     const lit = shader.fragmentShader.includes("varying vec3 vAtmoWorldPos;") && shader.fragmentShader.includes("uniform float uNightLampStrength;"); // by the bulbs and fires of the camps
     shader.vertexShader = shader.vertexShader
-      .replace("#include <common>", `#include <common>\nuniform vec2 uGrid;\n${VERTEX}`)
+      .replace("#include <batching_pars_vertex>", `#include <batching_pars_vertex>\nuniform vec2 uGrid;\n${VERTEX}`)
       .replace("#include <batching_vertex>", "mat4 batchingMatrix = mat4(1.0);")
       .replace("#include <beginnormal_vertex>", "vec3 nearPos, nearNrm;\nnearVertex(nearPos, nearNrm);\nvec3 objectNormal = nearNrm;")
       .replace("#include <begin_vertex>", "vec3 transformed = nearPos;");

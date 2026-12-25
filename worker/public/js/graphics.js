@@ -18,7 +18,7 @@ export function graphicsControls(renderer, pipeline, picture = null) {
   const card = (() => { const info = gl.getExtension("WEBGL_debug_renderer_info"); return String(info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : ""); })();
   const place = () => `${card}|${gl.drawingBufferWidth}x${gl.drawingBufferHeight}|${target.value}`;
   const learned = new AutoLevel({ get: storageGet, set: storageSet }, place(), firstLevel());
-  let settle = 0, lastFrame = 0;
+  let settle = 0, lastFrame = 0, began = 0, busy = 0;
   let live = false, visible = false, gpu = 0, frames = 0, start = 0, nextQuery = 0;
   const times = new Float32Array(240);
   let last = 0, rafLast = 0, count = 0;
@@ -30,6 +30,7 @@ export function graphicsControls(renderer, pipeline, picture = null) {
     if (judge.budget !== (budget.target ? 1000 / budget.target : 0)) judge.setTarget(budget.target);
     lastFrame = 0;
     pipeline.scale = budget.scale;
+    pipeline.processorBound = false;
     live = false;
     gpu = frames = start = last = rafLast = count = nextQuery = 0;
   }
@@ -65,6 +66,7 @@ export function graphicsControls(renderer, pipeline, picture = null) {
   refresh();
 
   function begin(now, active) {
+    began = performance.now();
     if (active !== live) {
       if (live && budget.target && pipeline.enabled) learned.learnScale(budget.scale);
       reset();
@@ -86,7 +88,7 @@ export function graphicsControls(renderer, pipeline, picture = null) {
         const ms = timer.poll();
         if (ms != null && ms > 0) {
           gpu = gpu ? gpu * .78 + ms * .22 : ms;
-          if (adaptive) budget.sample(ms);
+          if (adaptive) { budget.sample(ms, busy); pipeline.processorBound = budget.processorBound; }
         }
         pipeline.scale = adaptive ? budget.scale : 1;
         timer.begin();
@@ -96,7 +98,8 @@ export function graphicsControls(renderer, pipeline, picture = null) {
       // Cross-browser smooth rAF frame-time governor fallback (skip hidden tabs)
       const hidden = typeof document !== "undefined" && document.hidden;
       if (!hidden && rafLast && now > rafLast) {
-        budget.sampleFrame(now - rafLast);
+        budget.sampleFrame(now - rafLast, busy);
+        pipeline.processorBound = budget.processorBound;
       }
       rafLast = hidden ? 0 : now;
       pipeline.scale = budget.scale;
@@ -122,5 +125,10 @@ export function graphicsControls(renderer, pipeline, picture = null) {
       frames++;
     }
   }
-  return { begin, end:()=>timer.end(), reset, get level() { return learned.level; } };
+  function end() {
+    timer.end();
+    const took = performance.now() - began;
+    busy += (took - busy) * (busy ? 0.2 : 1);
+  }
+  return { begin, end, reset, get level() { return learned.level; } };
 }

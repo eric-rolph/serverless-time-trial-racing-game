@@ -78,7 +78,9 @@ describe("the lap store", () => {
   it("does not let a slower lap in, however two tabs write at once", async () => {
     const fast = { lapTicks: 40, log: someLap(1, 40) }, slow = { lapTicks: 44, log: someLap(2, 44) };
     const done = await Promise.all([lapStore.put(key(1), slow), lapStore.put(key(1), fast), lapStore.put(key(1), slow)]);
-    expect(done.at(-1)).toBe("slower");
+    expect(done[1]).toBe("saved"); // packing takes a different time for each, so a slow one may get in before it, never after it
+    expect(same((await lapStore.get(key(1))).log, fast.log)).toBe(true);
+    expect(await lapStore.put(key(1), slow)).toBe("slower");
     expect(same((await lapStore.get(key(1))).log, fast.log)).toBe(true);
   });
 

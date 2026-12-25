@@ -59,6 +59,18 @@ describe("the driver's place", () => {
     expect(top).toBeLessThan(0.4); // at .418 it stood in the picture as a black fin
   });
 
+  it("tucks the forearms in and moves them without a jump over the whole turn of the wheel", () => {
+    const rig = player().userData.driverRig, last = [null, null];
+    for (let deg = -95; deg <= 95; deg += 1) {
+      rig.update({ rimAngle: (deg * Math.PI) / 180 });
+      rig.arms.forEach((a, i) => {
+        if (last[i]) expect(a.elbowPos.distanceTo(last[i])).toBeLessThan(Math.abs(deg) < 40 ? 0.010 : 0.018);
+        last[i] = a.elbowPos.clone();
+        if (deg === 0) expect(Math.abs(a.elbowPos.x)).toBeLessThan(0.155); // inside the hands: 0.155
+      });
+    }
+  });
+
   it("closes the legs: thighs almost touch and the shins end inside the boots", () => {
     const thighs = named(player(), "driver thighs").geometry, p = thighs.attributes.position;
     let gap = 1, far = 0;

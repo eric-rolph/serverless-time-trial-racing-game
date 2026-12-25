@@ -10123,11 +10123,12 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     nextQTier = 0;
   } else {
     const s = postFx.scale;
-    if (s <= 0.72) nextQTier = 2;
+    const lighter = s <= 0.72 || postFx.processorBound === true;
+    if (lighter) nextQTier = 2;
     else if (s <= 0.84) nextQTier = Math.max(_lastQualityTier, 1);
     const elapsedTier = timeSec - _lastQualityTierChangeAt;
     const canPromote = elapsedTier < 0 || elapsedTier >= 5.5;
-    if (canPromote) {
+    if (canPromote && !lighter) {
       if (_lastQualityTier >= 2 && s >= 0.82) nextQTier = 1;
       if (_lastQualityTier === 1 && s >= 0.98) nextQTier = 0;
     }
