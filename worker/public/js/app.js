@@ -50,6 +50,7 @@ import { TAILPIPE } from "./car-size.js";
 import { DEFAULT_TEAM_ID, resolveTeamLivery, TEAM_LIVERIES } from "./liveries.js";
 import { clipControls } from "./replay-clip.js";
 import { loadHeroAssets, loadGisMountain } from "./assets.js";
+import { cleanPaint, paintTeam, randomPaint, PAINT_COLOURS, PAINT_DESIGNS, PAINT_FINISHES } from "./paint-designs.js";
 import { Crumple } from "./crumple.js";
 import { DestructionManager } from "./destruction.js";
 import { buildAmbience } from "./ambience.js";
@@ -275,7 +276,9 @@ if (ambience.userData.worldColliders?.length) {
 
 await loading("car", "Preparing the AR-01…");
 setStaticWheelLoad(CAR.weightN / 4); // the tyres sit on the road as deep as in the kernel
-let activeTeamLivery = resolveTeamLivery(storageGet("sttr-team-livery") || DEFAULT_TEAM_ID);
+let carPaint = cleanPaint(null); // the player's own paint: "team" three times is the paint of the team
+try { carPaint = cleanPaint(JSON.parse(storageGet("sttr-paint") || "null")); } catch {}
+let activeTeamLivery = paintTeam(resolveTeamLivery(storageGet("sttr-team-livery") || DEFAULT_TEAM_ID), carPaint);
 const car = buildCar(activeTeamLivery, 1, false, true, heroAssets); // deformable body for crash denting
 scene.add(car);
 // Cosmetic crash deformation (SOFTBODY.md Phase 1). Only the player car owns a
@@ -4917,12 +4920,30 @@ function syncLiveryPickerUI() {
       btn.setAttribute("aria-pressed", String(btn.dataset.team === activeTeamLivery.id));
     }
   }
+  for (const k of ["design", "colours", "finish"]) if ($("paint-" + k)) $("paint-" + k).value = carPaint[k];
+  if ($("paintTeam")) $("paintTeam").hidden = !activeTeamLivery.custom;
+}
+
+/** The player's own paint, kept for whichever team is chosen. */
+function choosePaint(next) {
+  carPaint = cleanPaint({ ...carPaint, ...next });
+  storageSet("sttr-paint", JSON.stringify(carPaint));
+  return selectTeamLivery(activeTeamLivery.id);
+}
+if ($("paintRow")) {
+  for (const [k, list, own] of [["design", PAINT_DESIGNS, "Team design"], ["colours", PAINT_COLOURS, "Team colours"], ["finish", PAINT_FINISHES, "Team finish"]]) {
+    const box = $("paint-" + k);
+    box.replaceChildren(...[{ id: "team", name: own }, ...list].map((x) => new Option(x.name, x.id)));
+    box.onchange = () => { choosePaint({ [k]: box.value }); box.blur(); };
+  }
+  $("paintRandom").onclick = () => { choosePaint(randomPaint(carPaint)); $("paintRandom").blur(); };
+  $("paintTeam").onclick = () => { choosePaint({ design: "team", colours: "team", finish: "team" }); $("paintTeam").blur(); };
 }
 
 function selectTeamLivery(teamId) {
-  activeTeamLivery = resolveTeamLivery(teamId);
+  activeTeamLivery = paintTeam(resolveTeamLivery(teamId), carPaint);
   storageSet("sttr-team-livery", activeTeamLivery.id);
-  car.userData.setLivery?.(activeTeamLivery.id);
+  car.userData.setLivery?.(activeTeamLivery);
   if (car.userData.shape && car.userData.shape !== activeTeamLivery.id) { // each team has its own body: bend the undamaged one, then dents start from there
     crumple.reset();
     car.userData.setShape(activeTeamLivery.id);
@@ -12615,6 +12636,7 @@ const sttrHandle = {
     }
   },
   setLivery: (teamId) => selectTeamLivery(teamId),
+  setPaint: (paint) => choosePaint(paint),
   teamLiveries: TEAM_LIVERIES,
   setPostFx: (v) => { postFxEnabled = !!v; },
   setTelemetryVisible: (v) => {
