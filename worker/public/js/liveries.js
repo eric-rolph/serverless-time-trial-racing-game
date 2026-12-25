@@ -8,6 +8,7 @@
 
 import * as THREE from "../vendor/three.module.js";
 import { HUB_R } from "./car-size.js";
+import { teamZones } from "./car-shape.js";
 import { LOW_PICTURES } from "./loader.js";
 import { packLater } from "./texture-pack.js";
 
@@ -1097,7 +1098,7 @@ const luma = (css) => {
 function paintTop(ctx, sCtx, t) {
   const pen = new Pen(ctx, sCtx, TOP_W / 2, TOP_H / LENGTH, (x, z) => [(0.5 - x / 2) * TOP_W, ((Z_FRONT - z) / LENGTH) * TOP_H], 1);
   pen.unmap = (px, py) => [(0.5 - px / TOP_W) * 2, Z_FRONT - (py / TOP_H) * LENGTH];
-  const c = colours(t), ink = INKS[t.id], wing = WINGS[t.id], Z = LIVERY_ZONES.top;
+  const c = colours(t), ink = INKS[t.id], wing = WINGS[t.id], Z = teamZones(t.id, LIVERY_ZONES).top;
   pen.print = t.finish === "satin" ? PRINT_SATIN : PRINT;
   const rect = (x0, x1, z0, z1, col, finish = t.coat) => pen.fill([[x0, z0], [x1, z0], [x1, z1], [x0, z1]], col, finish);
   rect(-1.02, 1.02, Z_REAR - 0.1, Z_FRONT + 0.1, c.pri);
@@ -1145,7 +1146,7 @@ function paintSide(ctx, sCtx, t, dir) {
   pen.unmap = dir > 0
     ? (px, py) => [Z_FRONT - (px / SIDE_W) * LENGTH, Y_TOP - ((py - y0) / STRIP_H) * HEIGHT]
     : (px, py) => [Z_REAR + (px / SIDE_W) * LENGTH, Y_TOP - ((py - y0) / STRIP_H) * HEIGHT];
-  const c = colours(t), ink = INKS[t.id], wing = WINGS[t.id], Z = LIVERY_ZONES.side;
+  const c = colours(t), ink = INKS[t.id], wing = WINGS[t.id], Z = teamZones(t.id, LIVERY_ZONES).side;
   pen.print = t.finish === "satin" ? PRINT_SATIN : PRINT;
   for (const g of [ctx, sCtx]) {
     if (!g) continue;

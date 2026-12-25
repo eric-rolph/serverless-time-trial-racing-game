@@ -1411,6 +1411,22 @@ export class Crumple {
     this._roofOpen = kept.roofOpen;
   }
 
+  /** The body has got another shape while it was whole (another team): from now on this is the undamaged one. */
+  rebase() {
+    for (let mi = 0; mi < this.meshes.length; mi++) {
+      const { position, normal } = this.meshes[mi].geometry.attributes, o = this.orig[mi], b = this._meshBounds, b6 = mi * 6;
+      o.set(position.array);
+      this._origNormals[mi].set(normal.array);
+      b[b6] = b[b6 + 1] = b[b6 + 2] = Infinity;
+      b[b6 + 3] = b[b6 + 4] = b[b6 + 5] = -Infinity;
+      for (let i = 0; i < o.length; i++) {
+        const k = b6 + (i % 3);
+        if (o[i] < b[k]) b[k] = o[i];
+        if (o[i] > b[k + 3]) b[k + 3] = o[i];
+      }
+    }
+  }
+
   /** Restore every node, beam, detached part flag, and dirty mesh back to
    *  100% pristine (< 0.3 ms, zero computeVertexNormals(), zero heap allocations). */
   reset() {

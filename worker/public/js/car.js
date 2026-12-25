@@ -4,6 +4,7 @@
 import * as THREE from "../vendor/three.module.js";
 import { rearAero, rearFlap, rearHinge, rearRod } from "./ar01-mesh.js";
 import { HUB_F, HUB_R, TAILPIPE } from "./car-size.js";
+import { bendPoint, teamBend } from "./car-shape.js";
 import {
   buildDrumGeometry, buildFrontDuctParts, buildLinkGeometry, buildWheelFace, FRONT_JOINT, FRONT_ROOTS, STEER_ARM,
 } from "./car-corners.js";
@@ -4529,6 +4530,85 @@ function bakeReference(group, opacity, paint, accent, brake, rain) {
   ref.name = "AR-01 / reference shell";
   group.add(depth,ref);
   group.userData.staticReference = true;
+}
+
+const _shapeBase = new WeakMap(); // geometry -> its points and normals on the shared car, and the car that owns it
+const _identity = new THREE.Matrix4(), _toCar = new THREE.Matrix4(), _fromCar = new THREE.Matrix4(), _shapeN = new THREE.Matrix3(), _shapeP = new THREE.Vector3(), _shapeM = new THREE.Vector3(), _bent = new Float64Array(6);
+
+/**
+ * Gives a finished car the body of its team (car-shape.js). Always starts from the shared body, so any order of teams gives
+ * the same points. Returns true when something changed.
+ */
+function shapeCar(group, id) {
+  if (group.userData.shape === id) return false;
+  const bend = teamBend(id);
+  if (!bend) return false;
+  group.updateMatrixWorld(true);
+  const toGroup = new THREE.Matrix4().copy(group.matrixWorld).invert();
+  const seen = new Map(); // geometry -> the place it was bent at in this round
+  group.traverse((m) => {
+    if (!m.isMesh || !m.geometry?.attributes?.position) return;
+    _toCar.multiplyMatrices(toGroup, m.matrixWorld);
+    if (m.isInstancedMesh) return shapeInstances(m, bend);
+    if (seen.get(m.geometry)?.equals(_toCar)) return; // two meshes in one place, such as the two layers of the ghost
+    if (Math.abs(_toCar.determinant()) < 1e-9) return;
+    let geo = m.geometry, base = _shapeBase.get(geo);
+    if (seen.has(geo) || (base && base.car !== group)) { // a geometry lent to two places or two cars: the second gets its own
+      geo = geo.clone();
+      if (base) restoreShape(geo, base);
+      base = null;
+    }
+    const P = geo.attributes.position, M = geo.attributes.normal, n = P.count, still = _toCar.equals(_identity);
+    _fromCar.copy(_toCar).invert();
+    for (let i = 0, j = 0; i < n; i++, j += 3) {
+      if (base) _shapeP.fromArray(base.p, j); else _shapeP.fromBufferAttribute(P, i);
+      if (M) { if (base) _shapeM.fromArray(base.n, j); else _shapeM.fromBufferAttribute(M, i); }
+      const px = _shapeP.x, py = _shapeP.y, pz = _shapeP.z;
+      if (!still) { _shapeP.applyMatrix4(_toCar); if (M) _shapeM.applyMatrix3(_shapeN.getNormalMatrix(_toCar)).normalize(); }
+      if (!bendPoint(bend, _shapeP.x, _shapeP.y, _shapeP.z, _shapeM.x, _shapeM.y, _shapeM.z, _bent)) {
+        if (base) { P.setXYZ(i, px, py, pz); M?.setXYZ(i, base.n[j], base.n[j + 1], base.n[j + 2]); }
+        continue;
+      }
+      if (!base) {
+        base = { car: group, p: new Float32Array(n * 3), n: new Float32Array(M ? n * 3 : 0) };
+        for (let q = 0; q < n; q++) { base.p[q * 3] = P.getX(q); base.p[q * 3 + 1] = P.getY(q); base.p[q * 3 + 2] = P.getZ(q); if (M) { base.n[q * 3] = M.getX(q); base.n[q * 3 + 1] = M.getY(q); base.n[q * 3 + 2] = M.getZ(q); } }
+      }
+      _shapeP.set(_bent[0], _bent[1], _bent[2]);
+      _shapeM.set(_bent[3], _bent[4], _bent[5]);
+      if (!still) { _shapeP.applyMatrix4(_fromCar); _shapeM.applyMatrix3(_shapeN.getNormalMatrix(_fromCar)).normalize(); }
+      P.setXYZ(i, _shapeP.x, _shapeP.y, _shapeP.z);
+      M?.setXYZ(i, _shapeM.x, _shapeM.y, _shapeM.z);
+    }
+    if (!base) return;
+    m.geometry = geo;
+    seen.set(geo, _toCar.clone());
+    _shapeBase.set(geo, base);
+    P.needsUpdate = true;
+    if (M) M.needsUpdate = true;
+    if (geo.boundingBox) geo.computeBoundingBox();
+    if (geo.boundingSphere) geo.computeBoundingSphere();
+  });
+  group.userData.shape = id;
+  return true;
+}
+
+function restoreShape(geo, base) {
+  geo.attributes.position.array.set(base.p);
+  if (geo.attributes.normal && base.n.length) for (let i = 0; i < base.n.length; i += 3) geo.attributes.normal.setXYZ(i / 3, base.n[i], base.n[i + 1], base.n[i + 2]);
+}
+
+/** Bolts, louvres and other small parts drawn many times: each goes along with the skin below it. The links of the wheels stay. */
+function shapeInstances(m, bend) {
+  if (/wishbone|pushrod|push rod|tie rod|track rod|toe link|half shaft|cv boot|rod end/i.test(m.name)) return;
+  const own = m.userData.shapeBase ??= Float32Array.from(m.instanceMatrix.array), one = new THREE.Matrix4();
+  _fromCar.copy(_toCar).invert();
+  for (let i = 0; i < m.count; i++) {
+    one.fromArray(own, i * 16);
+    _shapeP.setFromMatrixPosition(one).applyMatrix4(_toCar);
+    if (bend(_shapeP.x, _shapeP.y, _shapeP.z, _bent)) one.setPosition(_shapeP.set(_bent[0], _bent[1], _bent[2]).applyMatrix4(_fromCar));
+    m.setMatrixAt(i, one);
+  }
+  m.instanceMatrix.needsUpdate = true;
 }
 
 // ---------------------------------------------------------------------------
@@ -14807,8 +14887,13 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
 
   // Position the articulated driver before the first telemetry sample.
   group.userData.updateTelemetry();
+  // Last of all the body takes the shape of its team; whoever keeps copies of its points must renew them after a change.
+  // The simple car without the model file keeps the shared body, and so does `shape: null`.
+  group.userData.setShape = (id) => useHeroBody && opts?.shape !== null && shapeCar(group, resolveTeamLivery(id).id);
+  if (!translucent) group.userData.setShape(activeTeam.id);
   if (withWheels && translucent) {
     bakeReference(group, opacity, paintSolid, accentMat, brakeLightMat, rainStrobeMat);
   }
+  if (translucent && opts?.shape) group.userData.setShape(opts.shape);
   return group;
 }
