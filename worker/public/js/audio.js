@@ -756,7 +756,7 @@ export class EngineAudio {
     this._crowdZones = null;
     this._campRadios = [];
     this._emitterLists = [null, this._campRadios];
-    this._crowdMood = { hush: 0, worry: 0, hushFrom: -1, hushTo: -1 };
+    this._crowdMood = { hush: 0, worry: 0, hushFrom: -1, hushTo: -1, glad: 0, gladIn: 0, gladLeft: 0, gladPan: 0, gladPos: null };
     this.resetMotion();
   }
 
@@ -2605,14 +2605,30 @@ export class EngineAudio {
   }
 
   /** The driver is out and waves: breath comes back, then applause. No horns, nobody is celebrating. */
-  crowdRelief(intensity = 1, pan = 0) {
-    this.triggerCrowdCheer("relief", intensity, pan);
+  crowdRelief(intensity = 1, pan = 0, pos = null, glad = 0) {
+    this.triggerCrowdCheer("relief", intensity, pan, pos);
+    // Nothing is wrong with him: after the breath out comes the cheer, from those who can see him first
+    if (glad > 0) { const m = this._crowdMood; m.gladIn = 0.7; m.glad = clamp(finite(glad, 1), 0, 1); m.gladPan = pan; m.gladLeft = 4; m.gladPos = pos; }
+  }
+
+  _stepGlad(dt) {
+    const m = this._crowdMood;
+    if (!(m.gladLeft > 0)) return;
+    if (m.worry > 0.5 || m.hushFrom >= 0) { m.gladLeft = 0; return; } // the next accident
+    if ((m.gladIn -= dt) > 0) return;
+    const first = m.gladLeft === 4, k = m.glad * (first ? 1 : 0.8 - 0.12 * (4 - m.gladLeft));
+    this.places?.event("cheer", 1.15 * k, m.gladPos, 170);
+    if (first) {
+      this._crowdBurst = Math.max(this._crowdBurst, 0.95 * k); this._crowdBurstApplause = Math.max(this._crowdBurstApplause, 0.95 * k);
+      this._crowdBurstDecay = 0.22; this._crowdBurstPan = clamp(finite(m.gladPan, 0), -0.9, 0.9);
+    }
+    m.gladLeft--; m.gladIn = 0.9 + 0.7 * Math.random();
   }
 
   /** Smoothly clear active crowd celebration bursts (on restart, replay entry, or menu exit). */
   stopCrowdCheer() {
     const mood = this._crowdMood;
-    mood.hush = mood.worry = 0; mood.hushFrom = mood.hushTo = -1;
+    mood.hush = mood.worry = mood.gladLeft = 0; mood.hushFrom = mood.hushTo = -1;
     this.places?.clear();
     this._crowdBurst = 0;
     this._crowdBurstApplause = 0;
@@ -3624,6 +3640,7 @@ export class EngineAudio {
 
     const active = !!opts && !opts.silent;
     // A stunned crowd. crowd-life's own `hush` decides when there is one; otherwise crowdIncident()'s timing does
+    this._stepGlad(clamp(finite(dtSec, 0.016), 0, 0.1));
     const mood = this._crowdMood, clock = this.ctx ? this.ctx.currentTime : 0;
     const wantHush = Number.isFinite(opts?.hush) ? clamp(opts.hush, 0, 1) : clock >= mood.hushFrom && clock < mood.hushTo ? 1 : 0;
     mood.hush += (wantHush - mood.hush) * (1 - Math.exp(-dt / (wantHush > mood.hush ? 0.7 : 1.6)));

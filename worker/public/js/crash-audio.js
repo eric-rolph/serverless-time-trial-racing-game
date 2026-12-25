@@ -1,17 +1,20 @@
 // Incident sound: crashes, the things they wreck, and the crews and camps working beside the track.
 // Runs in AudioWorklets ("ar01-crash", "ar01-trackside") and as plain JS (tests).
 //
-//   CrashSynth      One crash is not one sound. It is a hard first contact, a crush phase in which hundreds
-//                   of small fractures follow each other at random, whatever the struck object is made of
-//                   (rail, masonry, RV skin and cabinets, tent cloth, bleacher tubes ...), and a tail of
-//                   settling metal, falling glass, a rolling wheel, dripping and ticking. So the synth plays
-//                   "layers" that throw "grains": damped resonances and short filtered noise bursts, each
-//                   with its own random pitch, size and time. No two hits are alike.
+//   CrashSynth      The body of a crash is noise in 18 bands that rises and falls as real crashes were measured to
+//                   (crash-shapes.js): nearly full level for a tenth of a second and more, even from the lowest
+//                   bass to 2 kHz, and hardly a clean tone anywhere. Low, middle and high bands come from
+//                   different recordings each time, stretched and shaken a little, so no two hits are alike.
+//                   On top come "grains", short bursts of noise for single cracks, and whatever the struck
+//                   object is made of (rail, masonry, RV skin, tent cloth, bleacher tubes ...).
+//                   Nothing here may whistle, chime or slide in pitch: that is what makes a crash a cartoon.
 //   TracksideSynth  Eight mono voices for sirens, diesels, fire, extinguishers, cranes, reversing beepers,
 //                   brooms, grills, hand clapping and a camp radio. Every kind is a small physical model.
 //
 // Everything is allocated once in the constructors. Control work happens every 32 samples on a grid fixed to
 // the synth's own clock, so the result does not depend on the block size. Strictly finite, exact 0 at rest.
+
+import { BANDS, HIGHEST, LOWEST, MOMENTS, SHAPES, SPANS } from "./crash-shapes.js";
 
 const TWO_PI = Math.PI * 2;
 const CHUNK = 32;
@@ -75,6 +78,57 @@ class Biquad {
   }
 }
 
+// ------------------------------------------------------------------------------------- measured crashes
+
+/** The measured shapes as loudness 0..1 per moment and band, each scaled so that its loudest 100 ms have the power 1. */
+const MEASURED = {};
+for (const name in SHAPES) {
+  const raw = decode64(SHAPES[name]), t = new Float32Array(MOMENTS * BANDS);
+  for (let i = 0; i < t.length; i++) { const v = i & 1 ? raw[i >> 1] & 15 : raw[i >> 1] >> 4; t[i] = v ? Math.pow(10, (v - 15) * 0.15) : 0; }
+  let most = 0;
+  for (let m = 0; m + 20 <= 48; m++) { let p = 0; for (let i = m * BANDS; i < (m + 20) * BANDS; i++) p += t[i] * t[i]; most = Math.max(most, p / 20); }
+  const k = 1 / Math.sqrt(most);
+  for (let i = 0; i < t.length; i++) t[i] *= k;
+  MEASURED[name] = t;
+}
+/** atob() does not exist in an AudioWorklet. */
+function decode64(s) {
+  const abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", out = new Uint8Array(Math.floor(s.length * 0.75));
+  let n = 0, bits = 0, o = 0;
+  for (let i = 0; i < s.length; i++) {
+    const v = abc.indexOf(s[i]);
+    if (v < 0) break;
+    bits = (bits << 6) | v; n += 6;
+    if (n >= 8) { n -= 8; out[o++] = (bits >> n) & 255; }
+  }
+  return out;
+}
+/** Where on the list of moments a time lies, with the fraction to the next one; past the end: MOMENTS. */
+function momentAt(t) {
+  let from = 0;
+  for (let i = 0; i < SPANS.length; i++) {
+    const n = SPANS[i][0], d = SPANS[i][1];
+    if (t < n * d) return from + t / d;
+    t -= n * d; from += n;
+  }
+  return MOMENTS;
+}
+const MEASURED_SEC = SPANS.reduce((a, s) => a + s[0] * s[1], 0);
+const BAND_HZ = Array.from({ length: BANDS }, (_, b) => LOWEST * Math.pow(HIGHEST / LOWEST, (b + 0.5) / BANDS));
+const BAND_Q = 1 / (Math.pow(HIGHEST / LOWEST, 0.5 / BANDS) - Math.pow(HIGHEST / LOWEST, -0.5 / BANDS));
+const MAX_BODIES = 6;
+/** What comes back from the ground, the wall and the stands: after how long [s], how loud on the left and on the right. The last one goes round again. */
+const ECHOES = [[0.009, 0.26, 0.20], [0.021, 0.15, 0.24], [0.043, 0.22, 0.10], [0.071, 0.09, 0.18], [0.118, 0.14, 0.08], [0.187, 0.06, 0.12], [0.291, 0.09, 0.07]];
+const ECHO_SEC = 2.6, ECHO_ROUND = 0.26;
+
+function makeBody() {
+  return {
+    on: false, bus: 0, wait: 0, t: 0, stretch: 1, amp: 0, low: null, mid: null, high: null, bright: false, gL: 1, gR: 1, p: 0, crack: 0,
+    tilt: new Float32Array(BANDS), shake: new Float32Array(BANDS).fill(1), was: new Float32Array(BANDS), left: new Int32Array(BANDS),
+    b0: new Float64Array(BANDS), a1: new Float64Array(BANDS), a2: new Float64Array(BANDS), z: new Float64Array(BANDS * 4),
+  };
+}
+
 // ---------------------------------------------------------------------------------------------- crashes
 
 // Mode ratios and relative loudness of the bodies that ring when struck
@@ -86,7 +140,7 @@ const LID_MODES = [418, 694, 1127, 1783, 2510];
 // Grain recipes: what one small contact inside a crash sounds like
 const G = Object.freeze({
   CARBON: 0, SHEET: 1, PLATE: 2, TUBE: 3, GLASS: 4, WOOD: 5, STONE: 6, CROCKERY: 7, PAN: 8, PLASTIC: 9,
-  RUBBER: 10, DRIP: 11, TICK: 12, BOLT: 13, LINK: 14, FLAP: 15, THUD: 16, LEAF: 17, LID: 18, RIP: 19,
+  RUBBER: 10, BOLT: 13, LINK: 14, FLAP: 15, THUD: 16, LEAF: 17, LID: 18, RIP: 19,
 });
 
 // What was hit
@@ -126,7 +180,7 @@ export function crashStruct(tag, material = 2) {
 }
 
 // Layer kinds
-const L_GRAINS = 1, L_BED = 2, L_TEAR = 3, L_ROLL = 4, L_HISS = 5, L_SETTLE = 6;
+const L_GRAINS = 1, L_BED = 2, L_TEAR = 3, L_HISS = 5;
 const MAX_LAYERS = 56;
 /** Output buses: 0 is the stereo bus of the player's own car, 1..3 are mono and get placed in the world. */
 export const CRASH_BUSES = 4;
@@ -137,7 +191,7 @@ function makeLayer() {
     rate: 0, rateFall: 1, grain: 0, lo: 0, hi: 0, drift: 0, next: 0,
     env: 0, jit: 1, jitTo: 1, jitLeft: 0, jitHz: 90, wave: 0, hold: 0, tau: 0.1, hp: 0, lp: 0, hpK: 0, lpK: 0,
     sL: 0, sR: 0, nL: 0, nR: 0, ph: 0, f0: 0, f1: 0, rough: 0, kick: 0, q: 8,
-    b0: new Biquad(), b1: new Biquad(), b2: new Biquad(), h0: 0, h1: 0, h2: 0, gap: 0, ratio: 0, gL: 1, gR: 1,
+    b0: new Biquad(), b1: new Biquad(), b2: new Biquad(), h0: 0, h1: 0, h2: 0, gL: 1, gR: 1,
   };
 }
 
@@ -250,81 +304,74 @@ class GrainPool {
         break;
       case G.SHEET: { // thin sheet kinks: a cluster of dull inharmonic modes
         const f = hz, tau = R.r(0.018, 0.075);
-        for (let k = 0; k < 4; k++) {
-          const m = SHEET_MODES[(k + ((R.u() * 2) | 0)) % SHEET_MODES.length] * R.r(0.96, 1.05);
-          this._ping(f * m, amp * R.r(0.3, 0.62) / (1 + k * 0.4), tau / (1 + k * 0.35), bus, pan, wait);
+        for (let k = 0; k < 3; k++) {
+          const m = SHEET_MODES[(k + ((R.u() * 3) | 0)) % SHEET_MODES.length] * R.r(0.94, 1.07);
+          this._burst(1, f * m, R.r(3, 6), amp * R.r(0.4, 0.75) / (1 + k * 0.4), 0.0006, 0, tau / (1 + k * 0.35), bus, pan, wait);
         }
         this._burst(1, Math.min(f * 7, 9000), 0.7, amp * 0.55, 0.0005, 0, tau * 0.35, bus, pan, wait);
         break;
       }
-      case G.PLATE: { // W-beam rail: long, loud, clangy
+      case G.PLATE: { // W-beam rail: bolted down every two metres, so it clanks and does not ring
         const d = R.r(0.93, 1.07);
         for (let k = 0; k < 4; k++) {
           const m = RAIL_MODES[(R.u() * RAIL_MODES.length) | 0] * d * (hz / 500);
-          this._ping(m, amp * R.r(0.22, 0.5), R.r(0.09, 0.34) * Math.min(1.4, 620 / m + 0.35), bus, pan, wait, m * R.r(0.93, 0.99), 0.2);
+          this._burst(1, m, R.r(6, 13), amp * R.r(0.25, 0.5), 0.0005, 0, R.r(0.03, 0.10) * Math.min(1.3, 620 / m + 0.35), bus, pan, wait);
         }
         this._burst(1, R.f(1200, 5200), 0.8, amp * 0.5, 0.0004, 0, R.r(0.004, 0.016), bus, pan, wait);
         break;
       }
-      case G.TUBE: { // aluminium tube: bright and clean
-        const tau = clamp(120 / hz, 0.12, 0.62) * R.r(0.6, 1.25);
+      case G.TUBE: { // aluminium tube, clamped and bent: a clank with a little tone in it
+        const tau = clamp(40 / hz, 0.03, 0.14) * R.r(0.6, 1.25);
         const n = hz > 900 ? 2 : 3;
         for (let k = 0; k < n; k++) {
-          this._ping(hz * TUBE_MODES[k] * R.r(0.985, 1.015), amp * R.r(0.3, 0.6) / (1 + k * 0.55), tau / (1 + k * 0.9), bus, pan, wait);
+          const m = hz * TUBE_MODES[k] * R.r(0.97, 1.03);
+          this._burst(1, m, 11, amp * R.r(0.35, 0.65) / (1 + k * 0.55), 0.0004, 0, tau / (1 + k * 0.9), bus, pan, wait);
+          if (k === 0) this._ping(m, amp * 0.12, tau, bus, pan, wait);
         }
         this._burst(0, Math.min(hz * 9, 9500), 0.9, amp * 0.3, 0.0003, 0, 0.0025, bus, pan, wait);
         break;
       }
       case G.GLASS: { // shard on a hard surface
-        const tau = R.r(0.005, 0.034);
-        this._ping(hz, amp * 0.42, tau, bus, pan, wait);
-        this._ping(hz * R.r(1.35, 1.95), amp * 0.32, tau * 0.7, bus, pan, wait);
+        const tau = R.r(0.002, 0.012);
+        this._ping(hz, amp * 0.22, tau, bus, pan, wait);
+        this._burst(0, hz * R.r(1.2, 1.7), 4, amp * 0.4, 0.0002, 0, tau * 0.8, bus, pan, wait);
         this._burst(0, Math.min(hz * 1.5, 13000), 1.2, amp * 0.5, 0.0002, 0, 0.0016, bus, pan, wait);
         break;
       }
       case G.WOOD: // timber: splinter crack plus a hollow knock
         this._burst(1, hz * 2.3, 1.6, amp * 0.8, 0.0004, 0, R.r(0.003, 0.014), bus, pan, wait);
-        this._ping(hz, amp * 0.55, R.r(0.009, 0.028), bus, pan, wait);
-        this._ping(hz * 2.42, amp * 0.3, R.r(0.005, 0.014), bus, pan, wait);
+        this._burst(2, hz, 2.4, amp * 0.8, 0.0006, 0, R.r(0.008, 0.022), bus, pan, wait);
         break;
       case G.STONE: // rubble or gravel: dry, broad, dead
         this._burst(1, hz, 1.1, amp * 0.95, 0.0004, 0, R.r(0.004, 0.017), bus, pan, wait);
-        if (R.u() < 0.4) this._ping(hz * 0.42, amp * 0.35, R.r(0.005, 0.012), bus, pan, wait);
+        if (R.u() < 0.4) this._burst(1, hz * 0.42, 2, amp * 0.5, 0.0004, 0, R.r(0.005, 0.012), bus, pan, wait);
         break;
       case G.CROCKERY: { // plates and mugs
-        const tau = R.r(0.02, 0.075);
-        this._ping(hz, amp * 0.44, tau, bus, pan, wait);
-        this._ping(hz * R.r(1.5, 1.72), amp * 0.26, tau * 0.6, bus, pan, wait);
+        const tau = R.r(0.006, 0.022); // broken, not chiming
+        this._ping(hz, amp * 0.16, tau, bus, pan, wait);
+        this._burst(1, hz * R.r(1.2, 1.7), 4, amp * 0.5, 0.0003, 0, tau * 0.8, bus, pan, wait);
         this._burst(0, 6200, 0.9, amp * 0.42, 0.0002, 0, 0.0028, bus, pan, wait);
         break;
       }
       case G.PAN: { // pots, pans, hubcaps
-        const tau = R.r(0.08, 0.26);
-        for (let k = 0; k < 3; k++) this._ping(hz * SHEET_MODES[k + 1] * R.r(0.97, 1.03), amp * 0.4 / (1 + k * 0.5), tau / (1 + k * 0.5), bus, pan, wait);
+        const tau = R.r(0.02, 0.07);
+        for (let k = 0; k < 3; k++) this._burst(1, hz * SHEET_MODES[k + 1] * R.r(0.95, 1.05), 8, amp * 0.5 / (1 + k * 0.5), 0.0005, 0, tau / (1 + k * 0.5), bus, pan, wait);
         this._burst(1, 3400, 0.9, amp * 0.42, 0.0003, 0, 0.004, bus, pan, wait);
         break;
       }
       case G.PLASTIC:
-        this._ping(hz, amp * 0.5, R.r(0.006, 0.013), bus, pan, wait);
+        this._burst(1, hz, 2.2, amp * 0.7, 0.0005, 0, R.r(0.006, 0.013), bus, pan, wait);
         this._burst(1, hz * 3.1, 1, amp * 0.72, 0.0005, 0, R.r(0.003, 0.009), bus, pan, wait);
         break;
       case G.RUBBER: // tyre carcass: heavy and damped
-        this._ping(hz, amp * 0.95, R.r(0.03, 0.06), bus, pan, wait, hz * 0.62, 0.04);
+        this._burst(2, hz, 1.5, amp * 1.25, 0.004, 0.004, R.r(0.03, 0.06), bus, pan, wait);
         this._burst(2, hz * 3, 0.8, amp * 0.65, 0.002, 0, R.r(0.012, 0.03), bus, pan, wait);
         this._burst(0, R.f(500, 1100), 1.2, amp * 0.2, 0.002, 0, 0.012, bus, pan, wait);
         break;
-      case G.DRIP: // a bubble closing: short upward chirp
-        this._ping(hz, amp * 0.8, R.r(0.007, 0.018), bus, pan, wait, hz * R.r(1.5, 2.1), 0.012);
-        this._burst(0, 5200, 1, amp * 0.2, 0.0004, 0, 0.002, bus, pan, wait);
-        break;
-      case G.TICK: // hot metal shrinking
-        this._ping(hz, amp * 0.7, R.r(0.0016, 0.005), bus, pan, wait);
-        this._ping(hz * 1.61, amp * 0.35, 0.0018, bus, pan, wait);
-        break;
       case G.BOLT: {
         const tau = R.r(0.016, 0.07);
-        this._ping(hz, amp * 0.44, tau, bus, pan, wait);
-        this._ping(hz * 2.71, amp * 0.26, tau * 0.5, bus, pan, wait);
+        this._burst(1, hz, 9, amp * 0.5, 0.0004, 0, tau * 0.7, bus, pan, wait);
+        this._burst(1, hz * 2.71, 7, amp * 0.3, 0.0003, 0, tau * 0.35, bus, pan, wait);
         this._burst(0, 7000, 0.9, amp * 0.34, 0.0002, 0, 0.0018, bus, pan, wait);
         break;
       }
@@ -338,7 +385,7 @@ class GrainPool {
         this._burst(0, hz * 9, 0.6, amp * 0.3, 0.002, 0, R.r(0.006, 0.014), bus, pan, wait);
         break;
       case G.THUD: // something heavy landing
-        this._ping(hz, amp, R.r(0.05, 0.12), bus, pan, wait, hz * 0.66, 0.06);
+        this._burst(2, hz, 1.3, amp * 1.4, 0.003, 0.006, R.r(0.04, 0.10), bus, pan, wait);
         this._burst(2, hz * 2.6, 0.7, amp * 0.8, 0.001, 0.004, R.r(0.02, 0.05), bus, pan, wait);
         this._burst(1, hz * 14, 0.8, amp * 0.3, 0.0006, 0, 0.01, bus, pan, wait);
         break;
@@ -347,7 +394,7 @@ class GrainPool {
         break;
       case G.LID: { // a steel lid rocking on its rim
         const d = hz / 418;
-        for (let k = 0; k < LID_MODES.length; k++) this._ping(LID_MODES[k] * d * R.r(0.99, 1.01), amp * R.r(0.2, 0.42) / (1 + 0.3 * k), R.r(0.2, 0.42) / (1 + 0.6 * k), bus, pan, wait);
+        for (let k = 0; k < LID_MODES.length; k++) this._burst(1, LID_MODES[k] * d * R.r(0.97, 1.03), 12, amp * R.r(0.2, 0.42) / (1 + 0.3 * k), 0.0005, 0, R.r(0.04, 0.10) / (1 + 0.4 * k), bus, pan, wait);
         this._burst(1, 3800, 0.8, amp * 0.34, 0.0003, 0, 0.005, bus, pan, wait);
         break;
       }
@@ -427,7 +474,7 @@ class GrainPool {
 
 export class CrashSynth extends GrainPool {
   constructor(sampleRate = 48000, seed = 0x2f6e2b1) {
-    super(sampleRate, seed, CRASH_BUSES, 192, 64);
+    super(sampleRate, seed, CRASH_BUSES, 96, 160);
     this.count = 0;         // how many hits so far: the seed of the next one
     this.lastHit = -1e9;    // clock of the last slam on the player's bus
     this.lastSlam = 0;
@@ -436,6 +483,12 @@ export class CrashSynth extends GrainPool {
 
     this.layers = Array.from({ length: MAX_LAYERS }, makeLayer);
     this.lLive = 0;
+    this.bodies = Array.from({ length: MAX_BODIES }, makeBody);
+    this.kLive = 0;
+    this.crackL = new Float64Array(CHUNK); this.crackR = new Float64Array(CHUNK);
+    // The road, the wall and the stands throw the player's own crash back
+    this.room = new Float32Array(Math.ceil(0.4 * this.sr)); this.roomAt = 0; this.roomLeft = 0; this.roomLow = 0; this.roomAmount = 1;
+    this.taps = ECHOES.map(([sec]) => Math.round(sec * this.sr));
 
     this.dcX = new Float64Array(CRASH_BUSES + 1); this.dcY = new Float64Array(CRASH_BUSES + 1);
     this.airK = new Float64Array(CRASH_BUSES + 1).fill(1); this.airZ = new Float64Array(CRASH_BUSES + 1);
@@ -444,7 +497,7 @@ export class CrashSynth extends GrainPool {
     this.fade = 1; this.fading = false;
   }
 
-  get idle() { return this.pLive === 0 && this.bLive === 0 && this.lLive === 0; }
+  get idle() { return this.pLive === 0 && this.bLive === 0 && this.lLive === 0 && this.kLive === 0 && this.roomLeft === 0; }
 
   /** Nothing sounding and nothing left in the filters. */
   get asleep() { return this.idle && !this.fading && this._settled(); }
@@ -457,6 +510,9 @@ export class CrashSynth extends GrainPool {
     this._dropGrains();
     this.lLive = 0;
     for (const l of this.layers) l.on = false;
+    this.kLive = 0;
+    for (const k of this.bodies) k.on = false;
+    this.room.fill(0); this.roomLeft = 0; this.roomLow = 0;
     this.airZ.fill(0); this.dcX.fill(0); this.dcY.fill(0);
     this.tailUntil.fill(0); this.tailLevel.fill(0);
     this.lastHit = -1e9; this.lastSlam = 0;
@@ -505,20 +561,40 @@ export class CrashSynth extends GrainPool {
     return l;
   }
 
-  /** Something rocking to rest: contacts that come faster and softer until they stop, like a dropped plate. */
-  _settle(g, bus, pan, delay, gap, ratio, n, hz, amp) {
-    const l = this._layer(L_SETTLE, bus, pan, delay, n, amp);
-    l.grain = g; l.gap = gap; l.ratio = ratio; l.lo = hz; l.hi = hz * 1.06; l.next = 0; l.wide = 0.1;
-    return l;
+  /**
+   * The noise of a measured crash. `low`, `mid`, `high`: names of the shapes that the bass, the middle and the top follow;
+   * `stretch` its length, `dark` dB that every octave above 500 Hz loses (or gains, below 0), `amp` 1 = a full slam.
+   */
+  _body(low, mid, high, bus, pan, delay, amp, stretch = 1, dark = 0) {
+    if (!(amp > 1e-3)) return;
+    let k = null, old = null;
+    for (const o of this.bodies) { if (!o.on) { k = o; break; } if (!old || o.t > old.t) old = o; }
+    if (!k) { if (old.t < 0.4) return; k = old; this.kLive--; } // the one that has nearly died away makes room
+    const R = this.rng, sr = this.sr;
+    k.on = true; this.kLive++;
+    k.bus = bus; k.wait = Math.max(0, delay); k.t = 0; k.stretch = stretch * R.r(0.92, 1.1); k.amp = amp;
+    k.low = MEASURED[low]; k.mid = MEASURED[mid]; k.high = MEASURED[high]; k.bright = high === "glass";
+    k.p = (R.u() * NOISE_LEN) | 0; k.crack = 0; k.z.fill(0); k.was.fill(0); k.left.fill(0);
+    const a = (clamp(pan * 0.7, -1, 1) + 1) * 0.25 * Math.PI;
+    k.gL = bus === 0 ? Math.cos(a) * 1.3 : 1; k.gR = bus === 0 ? Math.sin(a) * 1.3 : 0;
+    for (let b = 0; b < BANDS; b++) {
+      const hz = BAND_HZ[b] * R.r(0.95, 1.05), q = BAND_Q;
+      if (hz > this.nyq) { k.tilt[b] = 0; k.b0[b] = k.a1[b] = k.a2[b] = 0; continue; }
+      const w = (TWO_PI * hz) / sr, al = Math.sin(w) / (2 * q), a0 = 1 + al;
+      k.b0[b] = al / a0; k.a1[b] = (-2 * Math.cos(w)) / a0; k.a2[b] = (1 - al) / a0;
+      // unit power out of white noise, then the tilt and up to 2 dB of chance
+      const unit = 1 / Math.sqrt((1 / 3) * Math.min(1, (Math.PI * hz / q) / sr));
+      k.tilt[b] = unit * Math.pow(10, (R.r(-2, 2) + (b < 5 ? 2 : 0) - Math.max(0, Math.log2(hz / 500)) * dark) / 20);
+    }
   }
 
   // ---- what happens
 
   /**
    * The car hits something. `sev` 0..1.5. Light touches are a knock and a scrape of paint; hard ones crush.
-   * Repeated contacts of one long accident add crunching without repeating the first bang.
+   * Repeated contacts of one long accident add crunching without repeating the first bang. `inside`: heard from the seat.
    */
-  hit(struct, sev, speed = 20, bus = 0, pan = 0, delay = 0, seed = 0) {
+  hit(struct, sev, speed = 20, bus = 0, pan = 0, delay = 0, seed = 0, inside = false) {
     const x = clamp(num(sev) / 1.3, 0, 1.12);
     if (!(x > 0.02)) return;
     const R = this.rng;
@@ -542,33 +618,53 @@ export class CrashSynth extends GrainPool {
     const slam = Math.pow(x, 0.62) * fresh;
     const absorb = struct === S.TYRES ? 0.5 : struct === S.TENT || struct === S.TABLE || struct === S.SIGN || struct === S.FENCE ? 0.34 : 1;
 
-    // First contact: a click as hard as the surfaces, then the shell going
-    this._burst(1, R.f(1700, 2900) * lerp(0.55, 1, absorb), 0.5, 1.5 * slam * absorb, 0.0002, 0.0006, lerp(0.0022, 0.005, heavy), bus, pan, w);
-    this._burst(0, 7600, 0.45, 1.15 * slam * lerp(0.35, 1, heavy) * absorb, 0.0002, 0.0008, 0.0045, bus, pan, w);
-    // Low body: the mass of the car stopping. Deeper and longer the harder it is
-    const f = lerp(104, 66, heavy) * R.r(0.93, 1.07);
-    this._ping(f, 0.95 * slam * lerp(0.6, 1, absorb), lerp(0.035, 0.115, heavy), bus, pan * 0.4, w, f * 0.58, lerp(0.03, 0.1, heavy));
-    this._burst(2, 128, 0.6, 1.0 * slam * lerp(0.7, 1, absorb), 0.0009, 0.012 + 0.03 * heavy, lerp(0.02, 0.09, heavy), bus, pan * 0.4, w);
-    if (ruin > 0) {
-      this._ping(41 * R.r(0.94, 1.06), 0.7 * ruin * slam * absorb, 0.21, bus, 0, w + 0.004 * this.sr, 29, 0.2);
-      // The tail of the car follows the nose in
-      const second = R.r(0.12, 0.21);
-      this._ping(82 * R.r(0.9, 1.1), 0.5 * ruin * fresh * absorb, 0.09, bus, -pan * 0.3, w + second * this.sr, 50, 0.08);
-      this._burst(1, R.f(700, 1500), 0.6, 0.6 * ruin * fresh * absorb, 0.0006, 0.004, 0.018, bus, -pan * 0.5, w + second * this.sr);
-    }
+    // First contact: a click as hard as the surfaces
+    this._burst(1, R.f(1300, 2600) * lerp(0.55, 1, absorb), 0.5, 1.1 * slam * absorb, 0.0002, 0.0006, lerp(0.0022, 0.005, heavy), bus, pan, w);
+    this._burst(2, lerp(170, 92, heavy) * R.r(0.9, 1.1), 0.7, 0.8 * slam * lerp(0.7, 1, absorb), 0.0006, 0.01, lerp(0.018, 0.05, heavy), bus, pan * 0.4, w);
+    this._crush(struct, x, heavy, ruin, inside, bus, pan, delay, slam, fresh);
     if (x > 0.14) {
-      // Crush: carbon and honeycomb failing, first as a wall of noise, then as separate cracks
+      // Single cracks that stand out of the noise: laminate, suspension, windows
       const D = lerp(0.05, 0.34, heavy) * R.r(0.88, 1.15);
-      const c = lerp(0.35, 1, heavy) * lerp(0.55, 1, absorb) * lerp(0.6, 1, fresh);
-      this._bed(bus, pan, delay + 0.002, D * lerp(0.12, 0.42, heavy), D * 0.42, 0.74 * c * slam, lerp(1500, 900, heavy), 19000, lerp(190, 95, heavy));
-      this._grains(G.CARBON, bus, pan, delay + 0.004, D * 1.7, lerp(70, 230, heavy), 1100, 11500, 0.8 * c, 1.1, 1.3, -0.4);
-      // Suspension, wheels and floor
-      if (x > 0.26) this._grains(G.BOLT, bus, pan, delay + 0.012, D * 1.5, lerp(12, 34, heavy), 700, 3600, 0.4 * c, 1.3, 1.2, 0);
-      if (heavy > 0.3) this._grains(G.SHEET, bus, pan, delay + 0.01, D * 1.4, lerp(10, 30, heavy), 170, 620, 0.42 * c * heavy, 1.2, 1.1, 0.3);
-      if (ruin > 0.2) this._grains(G.GLASS, bus, pan, delay + 0.03, 0.5, 60 * ruin, 2800, 9000, 0.22 * ruin * c, 1, 1.6, 0.2);
+      const c = lerp(0.35, 1, heavy) * lerp(0.55, 1, absorb) * lerp(0.6, 1, fresh) * (inside ? 0.5 : 1);
+      this._grains(G.CARBON, bus, pan, delay + 0.004, D * 1.9, lerp(50, 120, heavy), 700, 7500, 0.62 * c, 1.1, 1.3, -0.3);
+      if (x > 0.26) this._grains(G.BOLT, bus, pan, delay + 0.012, D * 1.6, lerp(10, 26, heavy), 320, 1900, 0.4 * c, 1.3, 1.2, 0);
+      if (heavy > 0.3) this._grains(G.SHEET, bus, pan, delay + 0.01, D * 1.5, lerp(8, 22, heavy), 150, 560, 0.5 * c * heavy, 1.2, 1.1, 0);
     }
     this._struck(struct, x, heavy, ruin, spd, bus, pan, delay, 1);
     if (x > 0.3) this.tail(sev * lerp(0.75, 1, fresh), bus, pan, delay + lerp(0.12, 0.3, heavy), struct, seed);
+  }
+
+  /** The noise of the crash itself, after recordings of the same kind of thing. */
+  _crush(struct, x, heavy, ruin, inside, bus, pan, delay, slam, fresh) {
+    const R = this.rng, k = 0.5 * slam, light = 1 - heavy;
+    if (bus === 0) this.roomAmount = inside ? 0.45 : 1;
+    if (x < 0.3) { // a knock on the bodywork
+      this._body("hood", "hood", "hood", bus, pan, delay, k * 0.9, lerp(0.16, 0.8, (x / 0.3) ** 2), 1.5);
+      if (x > 0.15) { // and something on it rattles
+        this._body("hood", "fall2", "fall2", bus, -pan, delay + R.r(0.05, 0.09), k * 0.32, lerp(0.15, 0.4, x / 0.3), 1);
+        this._grains(G.BOLT, bus, pan, delay + 0.03, 0.35, 16, 300, 1500, 0.22 * slam, 1.2, 1.2, 0);
+      }
+      return;
+    }
+    const len = lerp(0.55, 1.15, heavy), pick = R.u();
+    let low = pick < 0.5 ? "big" : "ext", mid = pick < 0.35 ? "ext" : pick < 0.7 ? "big" : "mid", high = R.u() < 0.5 ? "ext" : "mid", dark = 1.5 * light, amp = k;
+    switch (struct) {
+      case S.RAIL: mid = "swipe"; high = pick < 0.6 ? "swipe" : "ext"; break;
+      case S.STAND: case S.TOWER: mid = "swipe"; high = pick < 0.5 ? "fall" : "mid"; break;
+      case S.TYRES: low = "big"; mid = "hood"; high = "hood"; dark = 3.5; break;
+      case S.TREE: low = "mid"; mid = pick < 0.5 ? "fall" : "ext"; high = "fall"; break;
+      case S.RV: case S.TRUCK: case S.VEHICLE: high = "glass"; mid = pick < 0.5 ? "glass" : "ext"; break;
+      case S.TENT: case S.TABLE: case S.SIGN: case S.FENCE: low = mid = "hood"; high = "mid"; amp *= 0.6; break;
+      case S.BOOTH: case S.RESTROOM: case S.GRILL: mid = "fall"; amp *= 0.8; break;
+      default: break;
+    }
+    if (inside) { low = "int"; if (pick < 0.6) mid = "int"; dark += 2; } // from the seat it is a blow in the bones first
+    this._body(low, mid, high, bus, pan, delay, amp, len, dark);
+    // The tail of the car follows the nose in, and what broke off comes down
+    if (ruin > 0.05) {
+      this._body("mid", pick < 0.5 ? "mid" : "ext", "ext", bus, -pan * 0.5, delay + R.r(0.22, 0.42), k * 0.5 * ruin * fresh, 0.7, dark + 1);
+      this._body("fall", "fall2", "fall2", bus, pan * 0.3, delay + R.r(0.3, 0.6), k * 0.2 * ruin * fresh, 1.2, dark + 1.5);
+    }
   }
 
   /** Boards, cones and bollards: a pop, a hollow knock and a skitter, whatever the speed. */
@@ -594,8 +690,8 @@ export class CrashSynth extends GrainPool {
       case S.RAIL: { // the whole run of rail answers, then the posts let go one after the other
         const d = R.r(0.94, 1.07);
         for (let k = 0; k < RAIL_MODES.length; k++) {
-          const m = RAIL_MODES[k] * d * R.r(0.98, 1.02);
-          this._ping(m, a * R.r(0.1, 0.26) * (k < 4 ? 1 : 0.75), lerp(0.1, 0.42, x) * Math.min(1.2, 700 / m + 0.3), bus, pan, w + R.r(0, 0.004) * this.sr, m * lerp(0.98, 0.9, heavy), 0.16);
+          const m = RAIL_MODES[k] * d * R.r(0.97, 1.03);
+          this._burst(1, m, R.r(7, 14), a * R.r(0.12, 0.3) * (k < 4 ? 1 : 0.75), 0.0006, 0, lerp(0.05, 0.16, x) * Math.min(1.2, 700 / m + 0.3), bus, pan, w + R.r(0, 0.012) * this.sr);
         }
         this._grains(G.PLATE, bus, pan, delay + 0.015, lerp(0.14, 0.62, heavy), lerp(16, 30, heavy), 420, 640, 0.5 * a, 1.2, 1.2, 0, 0.9);
         const slide = clamp(spd / 40, 0, 1);
@@ -603,7 +699,6 @@ export class CrashSynth extends GrainPool {
         break;
       }
       case S.CONCRETE: // masonry does not ring: a dead slam, then lumps and grit
-        this._ping(58 * R.r(0.93, 1.07), 0.6 * a * heavy, 0.075, bus, pan * 0.3, w, 39, 0.06);
         this._burst(2, 330, 0.7, 0.55 * a, 0.0005, 0.006, 0.03, bus, pan, w);
         this._grains(G.STONE, bus, pan, delay + 0.03, lerp(0.2, 1.25, heavy), lerp(18, 62, heavy), 520, 3600, 0.46 * a, 1.2, 1.7, 0.35, 0.85);
         break;
@@ -619,15 +714,14 @@ export class CrashSynth extends GrainPool {
         break;
       }
       case S.TREE: {
-        this._ping(118 * R.r(0.9, 1.1), 0.75 * a, 0.045, bus, pan, w, 92, 0.05);
-        this._ping(274 * R.r(0.93, 1.07), 0.32 * a, 0.026, bus, pan, w);
+        this._grain(G.THUD, 118 * R.r(0.9, 1.1), 0.6 * a, bus, pan, w);
+        this._burst(2, 274, 2, 0.5 * a, 0.0008, 0, 0.03, bus, pan, w);
         this._grains(G.WOOD, bus, pan, delay + 0.004, lerp(0.12, 0.75, heavy), lerp(26, 52, heavy), 260, 1150, 0.68 * a, 1, 1.5, 0.2, 0.5);
         if (ruin > 0.1) this._tear(bus, pan, delay + 0.22, lerp(0.35, 0.95, ruin), 24, 74, 0.55 * ruin * own, 330, 720, 1480, 11, 0.8); // the trunk leaning
         this._grains(G.LEAF, bus, pan, delay + 0.05, 0.9 + 0.9 * heavy, 46, 2600, 7400, 0.2 * a, 1.1, 1, 0.2, 1);
         break;
       }
       case S.ROCK:
-        this._ping(R.f(480, 760), 0.35 * a, 0.012, bus, pan, w);
         this._burst(1, 1500, 0.8, 0.9 * a, 0.0003, 0.002, 0.012, bus, pan, w);
         this._grains(G.STONE, bus, pan, delay + 0.02, lerp(0.25, 0.9, heavy), lerp(20, 44, heavy), 900, 5200, 0.4 * a, 1.3, 1.6, 0.4, 0.8);
         break;
@@ -651,7 +745,7 @@ export class CrashSynth extends GrainPool {
       case S.GRILL:
         this._grain(G.LID, 418 * R.r(0.9, 1.1), 0.8 * a, bus, pan, w);
         this._grains(G.SHEET, bus, pan, delay + 0.01, 0.4, 24, 260, 620, 0.5 * a, 1.1, 1.2);
-        this._settle(G.LID, bus, pan + 0.2, delay + 0.34, 0.3, 0.83, 13, 440 * R.r(0.9, 1.1), 0.34 * a);
+        this._grain(G.LID, 440 * R.r(0.9, 1.1), 0.3 * a, bus, pan + 0.2, w + R.r(0.3, 0.5) * this.sr);
         this._grains(G.STONE, bus, pan, delay + 0.08, 0.8, 30, 1500, 4200, 0.2 * a, 1.2, 1.5);
         this._hiss(bus, pan, delay + 0.1, 1.5, 0.1 * a, 4200, 0.7);
         break;
@@ -664,7 +758,7 @@ export class CrashSynth extends GrainPool {
         this._grain(G.THUD, 82, 0.5 * a, bus, pan + 0.3, w + R.r(0.42, 0.62) * this.sr);
         break;
       case S.STAND: { // aluminium terrace: planks, tubes, concrete toe
-        this._ping(52 * R.r(0.94, 1.06), 0.7 * a, 0.16, bus, pan * 0.3, w, 36, 0.12);
+        this._grain(G.THUD, 58, 1.9 * a, bus, pan * 0.3, w);
         this._grains(G.STONE, bus, pan, delay + 0.02, 0.8, 50 * heavy, 480, 2600, 0.42 * a, 1.2, 1.5, 0.2, 0.7);
         this._grains(G.TUBE, bus, pan, delay + 0.03, lerp(0.7, 1.9, heavy), lerp(14, 27, heavy), 180, 980, 0.5 * a, 1, 1.35, 0.1, 1);
         this._grains(G.SHEET, bus, pan, delay + 0.05, lerp(0.5, 1.7, heavy), lerp(8, 17, heavy), 110, 300, 0.66 * a, 0.9, 1.2, 0, 1);
@@ -677,23 +771,22 @@ export class CrashSynth extends GrainPool {
       case S.FENCE: { // mesh shaking itself quiet, a post humming
         const l = this._grains(G.LINK, bus, pan, delay, lerp(0.5, 1.3, heavy), lerp(110, 190, heavy), 1300, 5400, 0.3 * a, 1.1, 0.5, 0, 1);
         l.wave = 6.5 * R.r(0.9, 1.1); // the net swings: contacts come in waves
-        this._ping(R.f(170, 230), 0.4 * a, 0.35, bus, pan, w);
-        this._grains(G.TUBE, bus, pan, delay + 0.03, 0.6, 8, 260, 700, 0.3 * a, 1.2, 1.2);
+        this._grains(G.TUBE, bus, pan, delay + 0.01, 0.6, 9, 260, 700, 0.3 * a, 1.2, 1.2);
         break;
       }
       case S.SIGN:
         this._grain(G.TUBE, R.f(230, 420), 0.7 * a, bus, pan, w);
         this._grains(G.SHEET, bus, pan, delay + 0.006, 0.3, 24, 280, 700, 0.42 * a, 1.1, 1.2);
-        this._settle(G.TUBE, bus, pan + 0.2, delay + 0.3, 0.26, 0.74, 7, R.f(420, 760), 0.32 * a);
+        this._grain(G.TUBE, R.f(300, 560), 0.3 * a, bus, pan + 0.2, w + R.r(0.3, 0.6) * this.sr);
         break;
       case S.RESTROOM: // hollow moulded box
-        this._ping(R.f(120, 150), 0.7 * a, 0.055, bus, pan, w, 98, 0.05);
-        this._ping(R.f(225, 270), 0.4 * a, 0.035, bus, pan, w);
+        this._burst(2, R.f(120, 150), 2.2, 1.1 * a, 0.001, 0.004, 0.05, bus, pan, w);
+        this._burst(2, R.f(225, 270), 2.2, 0.6 * a, 0.001, 0.002, 0.035, bus, pan, w);
         this._grains(G.PLASTIC, bus, pan, delay + 0.004, 0.55, 48, 230, 820, 0.62 * a, 1, 1.3);
         this._grain(G.THUD, 104, 0.55 * a, bus, pan, w + R.r(0.38, 0.6) * this.sr);
         break;
-      case S.TOWER: // tall steel: a deep bell, then groaning
-        for (let k = 0; k < 4; k++) this._ping([88, 171, 292, 468][k] * R.r(0.97, 1.03), a * [0.5, 0.36, 0.26, 0.18][k], [0.75, 0.6, 0.42, 0.3][k], bus, pan, w);
+      case S.TOWER: // tall steel: a dull boom, then groaning
+        for (let k = 0; k < 4; k++) this._burst(2, [88, 171, 292, 468][k] * R.r(0.95, 1.05), 9, a * [0.6, 0.42, 0.3, 0.2][k], 0.002, 0, [0.3, 0.24, 0.18, 0.12][k], bus, pan, w);
         this._grains(G.PLATE, bus, pan, delay + 0.02, 0.6, 16, 340, 560, 0.42 * a);
         if (heavy > 0.3) this._tear(bus, pan, delay + 0.25, 1.15, 46, 27, 0.5 * heavy * own, 188, 402, 910, 16, 0.65);
         this._grains(G.GLASS, bus, pan, delay + 0.3, 0.9, 46 * heavy, 2600, 8200, 0.22 * a, 1, 1.3);
@@ -716,8 +809,8 @@ export class CrashSynth extends GrainPool {
     const rv = struct === S.RV, big = rv || struct === S.TRUCK;
     // The body panel booms like a drum
     const boom = (rv ? 74 : big ? 82 : 118) * R.r(0.92, 1.08);
-    this._ping(boom, 0.8 * a, big ? 0.13 : 0.07, bus, pan * 0.4, w + 0.003 * this.sr, boom * 0.78, 0.12);
-    this._ping(boom * 2.13, 0.36 * a, 0.07, bus, pan * 0.4, w + 0.003 * this.sr, boom * 1.9, 0.12);
+    this._burst(2, boom, 2.2, 1.1 * a, 0.002, 0.004, big ? 0.10 : 0.06, bus, pan * 0.4, w + 0.003 * this.sr);
+    this._burst(2, boom * 2.13, 2.2, 0.5 * a, 0.002, 0.002, 0.06, bus, pan * 0.4, w + 0.003 * this.sr);
     this._grains(G.SHEET, bus, pan, delay + 0.004, lerp(0.2, big ? 0.95 : 0.6, heavy), lerp(26, 58, heavy), rv ? 130 : 170, rv ? 520 : 760, 0.62 * a, 1, 1.2, 0.2, 0.7);
     if (heavy > 0.15) {
       this._tear(bus, pan, delay + 0.035, lerp(0.16, 0.55, heavy), lerp(120, 205, R.u()), 64, 0.46 * heavy * a, rv ? 520 : 640, rv ? 1270 : 1580, 2900, 7, 0.65);
@@ -729,8 +822,8 @@ export class CrashSynth extends GrainPool {
     if (rv || struct === S.TRUCK) {
       // Cupboards empty themselves for a second and a half
       const spill = lerp(0.35, 1, heavy);
-      this._grains(G.CROCKERY, bus, pan, delay + 0.09, lerp(0.7, 1.7, heavy), 21 * spill, 1300, 4300, 0.32 * a, 0.9, 1.3, 0, 0.8);
-      this._grains(G.PAN, bus, pan, delay + 0.13, lerp(0.7, 1.6, heavy), 7.5 * spill, 420, 1150, 0.4 * a, 0.9, 1.1, 0, 0.8);
+      this._grains(G.CROCKERY, bus, pan, delay + 0.09, lerp(0.5, 1.2, heavy), 16 * spill, 900, 3600, 0.2 * a, 0.9, 1.3, 0, 0.8);
+      this._grains(G.PAN, bus, pan, delay + 0.13, lerp(0.5, 1.2, heavy), 5 * spill, 300, 800, 0.24 * a, 0.9, 1.1, 0, 0.8);
       if (rv) this._grains(G.WOOD, bus, pan, delay + 0.05, lerp(0.4, 1.2, heavy), 20 * spill, 170, 640, 0.55 * a, 1, 1.4, 0, 0.6);
     } else {
       this._grains(G.PLASTIC, bus, pan, delay + 0.03, 0.6, 24, 330, 950, 0.36 * a, 1.1, 1.3);
@@ -760,10 +853,12 @@ export class CrashSynth extends GrainPool {
     this.rng.seed((seed | 0) + 104729 * ++this.count);
     const heavy = fadeIn(x, 0.2, 0.75), ruin = fadeIn(x, 0.55, 1);
     if (struct === S.FOAM || struct === S.PLASTIC) { this._softHit(struct, x, bus, pan, delay); return; }
-    if (heavy > 0) {
-      const D = lerp(0.1, 0.42, heavy);
-      const loose = struct === S.TENT || struct === S.TABLE || struct === S.SIGN || struct === S.FENCE;
-      this._bed(bus, pan, delay, D * 0.3, D * 0.5, (loose ? 0.1 : 0.24) * heavy, 180, 11500, 80);
+    const loose = struct === S.TENT || struct === S.TABLE || struct === S.SIGN || struct === S.FENCE;
+    if (!loose) {
+      const big = struct === S.STAND || struct === S.TOWER, shell = struct === S.RV || struct === S.TRUCK || struct === S.VEHICLE, k = (big ? 0.4 : 0.5) * Math.pow(x, 0.62);
+      if (struct === S.TYRES) this._body("big", "hood", "hood", bus, pan, delay, k, lerp(0.6, 1.1, heavy), 6);
+      else this._body(big ? "fall" : "big", "fall", shell ? "glass" : "fall", bus, pan, delay, k, lerp(0.6, big ? 1.5 : 1.1, heavy), shell ? 0 : big ? 6 : 1);
+      if (big && heavy > 0.3) this._body("fall2", "fall2", "fall", bus, pan, delay + this.rng.r(0.35, 0.7), k * 0.7 * heavy, 1.4, 6);
     }
     this._struck(struct, x, heavy, ruin, 20, bus, pan, delay, 1.25);
   }
@@ -792,32 +887,20 @@ export class CrashSynth extends GrainPool {
     const m = a * (quietThing ? 0.6 : 1);
 
     // Loose metal and carbon finding the ground, ever fewer and smaller
-    this._grains(G.BOLT, bus, pan, delay, len * 0.85, 9, 620, 3300, 0.27 * m, 1.7, 1.7, 0.2, 1);
+    this._grains(G.BOLT, bus, pan, delay, len * 0.85, 7, 420, 2200, 0.2 * m, 1.7, 1.7, 0.2, 1);
     this._grains(G.CARBON, bus, pan, delay, len * 0.6, 30, 1500, 8800, 0.34 * m, 1.7, 1.9, 0.2, 1);
-    this._grains(steel ? G.PLATE : G.SHEET, bus, pan, delay + 0.1, len * 0.8, steel ? 3.6 : 3, steel ? 380 : 190, steel ? 620 : 520, 0.3 * m, 1.3, 1.2, 0, 1);
+    this._grains(steel ? G.PLATE : G.SHEET, bus, pan, delay + 0.1, len * 0.8, steel ? 3.6 : 3, steel ? 380 : 190, steel ? 620 : 520, 0.24 * m, 1.3, 1.2, 0, 1);
     // Grit and gravel
     this._grains(G.STONE, bus, pan, delay, len * 0.7, struct === S.CONCRETE || struct === S.ROCK ? 34 : 19, 1100, 5600, 0.17 * m, 1.7, 2.1, 0.5, 1);
     // Glass keeps dropping out of its frame
     if (shell || heavy > 0.55) this._grains(G.GLASS, bus, pan, delay + 0.15, len * 0.85, shell ? 30 : 13, 3200, 10500, (shell ? 0.2 : 0.13) * m, 1.4, 1.9, 0.1, 1);
     if (heavy > 0.2) {
-      // A panel or a hubcap spins down on its rim
-      if (R.u() < 0.75) this._settle(R.u() < 0.5 ? G.PAN : G.PLATE, bus, pan + R.r(-0.6, 0.6), delay + R.r(0.25, 0.7), R.r(0.2, 0.3), R.r(0.8, 0.88), 15, R.f(380, 720), 0.26 * m);
-      // The wreck creaks as it takes its own weight
-      this._tear(bus, pan, delay + R.r(0.5, 1.1), R.r(0.35, 0.8), R.r(22, 40), R.r(12, 24), 0.2 * m * heavy, R.f(260, 420), R.f(620, 900), R.f(1400, 2100), 15, 0.7);
+      // The wreck shifts once more as it takes its own weight
+      this._tear(bus, pan, delay + R.r(0.5, 1.1), R.r(0.2, 0.45), R.r(34, 60), R.r(20, 34), 0.13 * m * heavy, R.f(260, 420), R.f(620, 900), R.f(1400, 2100), 6, 0.85);
       this._grain(G.THUD, R.f(70, 110), 0.3 * m * heavy, bus, pan * 0.5, (delay + R.r(0.35, 0.9)) * this.sr);
     }
-    if (heavy > 0.45) {
-      // A lost wheel rolls off and falls over
-      if (!quietThing && R.u() < 0.7 && add > 0.5) {
-        const l = this._layer(L_ROLL, bus, clamp(pan + R.r(-0.7, 0.7), -1, 1), delay + 0.12, R.r(1.7, 2.6), 0.2 * m);
-        l.f0 = R.r(6.2, 8.4); l.f1 = 1.9; l.b0.band(148, 0.9, this.sr); l.b1.band(520, 0.8, this.sr);
-        this._settle(G.RUBBER, bus, l.pan, delay + 0.12 + l.dur, 0.21, 0.76, 8, R.r(92, 124), 0.13 * m);
-      }
-      // Water, oil and heat
-      this._hiss(bus, pan, delay + 0.2, len * 1.05, 0.026 * m * heavy, R.r(3600, 5000), 0.55);
-      this._grains(G.DRIP, bus, pan, delay + 1.1, Math.max(1, len - 0.6), 5, 520, 1150, 0.15 * m, 0.5, 0.4, 0, 0.5);
-      this._grains(G.TICK, bus, pan, delay + 0.8, len, 6.5, 2300, 5600, 0.15 * m, 0.7, 0.8, 0, 0.6);
-    }
+    // Water, oil and heat
+    if (heavy > 0.45) this._hiss(bus, pan, delay + 0.2, len * 1.05, 0.011 * m * heavy, R.r(3200, 4400), 0.55);
   }
 
   // ---- rendering
@@ -853,27 +936,94 @@ export class CrashSynth extends GrainPool {
           if (l.t >= l.dur) this._endLayer(l);
           break;
         }
-        case L_SETTLE: { // dur counts contacts
-          l.t += dt;
-          while (l.on && l.next < l.t) {
-            const amp = l.amp * R.r(0.75, 1.1);
-            this._grain(l.grain, R.r(l.lo, l.hi), amp, l.bus, l.pan, Math.max(0, (l.next - l.t + dt) * sr));
-            l.gap = Math.max(0.021, l.gap * l.ratio * R.r(0.95, 1.05));
-            l.amp *= 0.8;
-            l.next += l.gap;
-            if (--l.dur <= 0) this._endLayer(l);
-          }
-          break;
-        }
         case L_BED: this._renderBed(l, n, dt); break;
         case L_TEAR: this._renderTear(l, n, dt); break;
-        case L_ROLL: this._renderRoll(l, n, dt); break;
         case L_HISS: this._renderHiss(l, n, dt); break;
       }
     }
   }
 
   _endLayer(l) { l.on = false; this.lLive--; }
+
+  /** Dull copies of the player's own crash, a little later each. */
+  _renderRoom(n) {
+    const L = this.bufs[0], Rr = this.bufs[1], D = this.room, len = D.length, T = this.taps, k = 1 - Math.exp((-TWO_PI * 2600) / this.sr), a = this.roomAmount;
+    let peak = 0;
+    for (let j = 0; j < n; j++) { const v = Math.abs(L[j]) + Math.abs(Rr[j]); if (v > peak) peak = v; }
+    if (peak > 1e-4) this.roomLeft = Math.round(ECHO_SEC * this.sr);
+    if (this.roomLeft === 0) return;
+    let w = this.roomAt, low = this.roomLow;
+    for (let j = 0; j < n; j++) {
+      low += (0.5 * (L[j] + Rr[j]) - low) * k;
+      let l = 0, r = 0, v = 0;
+      for (let e = 0; e < T.length; e++) { let i = w - T[e]; if (i < 0) i += len; v = D[i]; l += v * ECHOES[e][1]; r += v * ECHOES[e][2]; }
+      D[w] = low + v * ECHO_ROUND;
+      if (++w === len) w = 0;
+      L[j] += l * a; Rr[j] += r * a;
+    }
+    this.roomAt = w; this.roomLow = low;
+    this.roomLeft = Math.max(0, this.roomLeft - n);
+    if (this.roomLeft === 0) { D.fill(0); this.roomLow = 0; }
+  }
+
+  _renderBodies(n) {
+    const noise = this.noise, sr = this.sr, R = this.rng;
+    for (let i = 0; i < MAX_BODIES; i++) {
+      const k = this.bodies[i];
+      if (!k.on) continue;
+      if (k.wait > 0) { k.wait -= n / sr; if (k.wait > 0) continue; }
+      const L = this.bufs[k.bus === 0 ? 0 : k.bus + 1], Rr = k.bus === 0 ? this.bufs[1] : null;
+      const at = momentAt(k.t / k.stretch), m = Math.min(MOMENTS - 1, Math.floor(at)), f = at - m, next = m + 1;
+      const over = at >= MOMENTS, late = clamp(k.t / 0.7, 0, 1);
+      let loud = 0;
+      // Something that breaks makes one short crack, and that crack holds every pitch at the same instant. Noise of its own for each band
+      // is steam; cracks they all share are a crash. Thousands a second at first, then so few that one hears single pieces.
+      const xL = this.crackL, xR = this.crackR, rate = 260 + 3400 * Math.exp(-k.t / (0.13 * k.stretch)), per = rate / sr;
+      const hiss = 0.3 + 0.15 * (1 - late), hard = Math.sqrt((1 - hiss * hiss) / 3 / per);
+      for (let j = 0, p = k.p; j < n; j++) { p = (p + 1) & NOISE_MASK; xL[j] = noise[p] * hiss; xR[j] = noise[(p + 29989) & NOISE_MASK] * hiss; }
+      while (k.crack < n) {
+        const j = k.crack | 0, a = Math.exp(1.05 * (R.u() + R.u() + R.u() + R.u() - 2) * 1.73 - 1.1) * (R.u() < 0.5 ? -hard : hard), side = R.u();
+        xL[j] += a * Math.sqrt(1.6 * (1 - side) + 0.2); xR[j] += a * Math.sqrt(1.6 * side + 0.2);
+        k.crack += Math.max(0.5, -Math.log(1 - R.u() * 0.9999) / per);
+      }
+      k.crack -= n;
+      for (let b = 0; b < BANDS; b++) {
+        if (k.tilt[b] === 0) continue;
+        const S = b < 5 ? k.low : b < 11 ? k.mid : k.high;
+        const g0 = S[m * BANDS + b], g1 = next < MOMENTS ? S[next * BANDS + b] : 0;
+        // Between two measured moments the middle and the top still crackle: many weak instants, few strong ones
+        k.left[b] -= n;
+        if (k.left[b] <= 0) {
+          const u = R.u(), rough = b < 5 ? 0 : b < 11 ? 0.3 : 0.4;
+          k.shake[b] = 1 - rough + rough * (0.25 + 2.1 * u * u);
+          k.left[b] = sr * (b < 11 ? 0.0032 : 0.0011) * R.r(0.5, 1.6);
+        }
+        // what is still loud after the crush is heavy: the top goes first, otherwise it hisses
+        const dull = b > 9 && !k.bright ? 1 - late * (b - 9) * 0.075 : 1;
+        const want = over ? 0 : (g0 + (g1 - g0) * f) * k.shake[b] * k.tilt[b] * k.amp * dull, from = k.was[b];
+        k.was[b] = want;
+        if (want < 1e-5 && from < 1e-5) { k.z[b * 4] = k.z[b * 4 + 1] = k.z[b * 4 + 2] = k.z[b * 4 + 3] = 0; continue; }
+        loud = 1;
+        const step = (want - from) / n, b0 = k.b0[b], a1 = k.a1[b], a2 = k.a2[b], o = b * 4, wide = b > 4;
+        let g = from, p = (k.p + b * 3671) & NOISE_MASK, z1 = k.z[o], z2 = k.z[o + 1], y1 = k.z[o + 2], y2 = k.z[o + 3];
+        for (let j = 0; j < n; j++) {
+          g += step;
+          const x = wide ? xL[j] : noise[p = (p + 1) & NOISE_MASK], y = b0 * x + z1;
+          z1 = z2 - a1 * y; z2 = -b0 * x - a2 * y;
+          L[j] += y * g * k.gL;
+          if (!Rr) continue;
+          if (wide) { // every piece has its place, but the bass comes from everywhere
+            const v = xR[j], q = b0 * v + y1;
+            y1 = y2 - a1 * q; y2 = -b0 * v - a2 * q;
+            Rr[j] += q * g * k.gR;
+          } else Rr[j] += y * g * k.gR;
+        }
+        k.z[o] = z1; k.z[o + 1] = z2; k.z[o + 2] = y1; k.z[o + 3] = y2;
+      }
+      k.p = (k.p + n) & NOISE_MASK; k.t += n / sr;
+      if (over && !loud) { k.on = false; this.kLive--; }
+    }
+  }
 
   _renderBed(l, n, dt) {
     const L = this.bufs[l.bus === 0 ? 0 : l.bus + 1], Rr = l.bus === 0 ? this.bufs[1] : null;
@@ -947,31 +1097,6 @@ export class CrashSynth extends GrainPool {
     if (l.t >= l.dur && env < 1e-3) this._endLayer(l);
   }
 
-  _renderRoll(l, n, dt) {
-    const sr = this.sr;
-    const k = clamp(l.t / l.dur, 0, 1);
-    const rev = lerp(l.f0, l.f1, k);
-    const L = this.bufs[l.bus === 0 ? 0 : l.bus + 1], Rr = l.bus === 0 ? this.bufs[1] : null;
-    const fade = Math.min(1, l.t / 0.09) * Math.min(1, (1 - k) / 0.12);
-    const e1 = Math.max(0, fade) * l.amp * (1 - 0.45 * k), e0 = l.env;
-    const noise = this.noise;
-    let ph = l.ph, p = l.nL;
-    for (let i = 0; i < n; i++) {
-      ph += rev / sr;
-      if (ph >= 1) ph -= 1;
-      // The buckled rim knocks once a turn, the rubber hums in between
-      const knock = Math.exp(-ph * 9) * 1.5 + Math.exp(-((ph + 0.41) % 1) * 13) * 0.6;
-      const x = noise[p = (p + 1) & NOISE_MASK];
-      const e = e0 + ((e1 - e0) * i) / n;
-      const y = (l.b0.tick(x) * 3.4 * (0.35 + knock) + l.b1.tick(x) * 0.75 * (0.15 + knock)) * e;
-      L[i] += y * l.gL;
-      if (Rr) Rr[i] += y * l.gR;
-    }
-    l.ph = ph; l.nL = p; l.env = e1;
-    l.t += dt;
-    if (l.t >= l.dur) this._endLayer(l);
-  }
-
   _renderHiss(l, n, dt) {
     const k = clamp(l.t / l.dur, 0, 1);
     l.jitLeft -= n;
@@ -1018,8 +1143,10 @@ export class CrashSynth extends GrainPool {
       }
       for (let c = 0; c < CH; c++) for (let j = 0; j < m; j++) bufs[c][j] = 0;
       this._stepLayers(m);
+      this._renderBodies(m);
       this._renderPings(m);
       this._renderBursts(m);
+      this._renderRoom(m);
       const f0 = this.fade, df = this.fading ? -1 / (0.015 * this.sr) : 0;
       for (let c = 0; c < CH; c++) {
         const b = bufs[c], out = outs[c], k = this.airK[c], r = this.dcR;
@@ -1698,7 +1825,7 @@ export class IncidentAudio {
   /** The player's own crash. `struct` from crashStruct(); severity 0..1.5. */
   hit(struct, sev, speed, pan, cockpit) {
     this._air(cockpit);
-    this.crash.port.postMessage({ k: "hit", struct, sev, speed, bus: 0, pan, delay: 0, seed: this.seed = (this.seed + 1) & 0xffff, at: this.ctx.currentTime });
+    this.crash.port.postMessage({ k: "hit", struct, sev, speed, inside: !!cockpit, bus: 0, pan, delay: 0, seed: this.seed = (this.seed + 1) & 0xffff, at: this.ctx.currentTime });
   }
 
   /** A longer tail around the player's own car. */
@@ -1810,7 +1937,7 @@ if (typeof registerProcessor === "function" && typeof AudioWorkletProcessor === 
         const m = q[i];
         if (m.at > currentTime + 0.003) { i++; continue; }
         q.splice(i, 1);
-        if (m.k === "hit") s.hit(m.struct, m.sev, m.speed, m.bus, m.pan, m.delay, m.seed);
+        if (m.k === "hit") s.hit(m.struct, m.sev, m.speed, m.bus, m.pan, m.delay, m.seed, m.inside);
         else if (m.k === "collapse") s.collapse(m.struct, m.sev, m.bus, m.pan, m.delay, m.seed);
         else if (m.k === "tail") s.tail(m.sev, m.bus, m.pan, m.delay, m.struct, m.seed);
       }

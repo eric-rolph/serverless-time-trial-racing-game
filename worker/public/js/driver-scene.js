@@ -168,8 +168,15 @@ const _v = V(), _w = V(), _u = V(), _q = Q(), _q2 = Q();
 const UP = 0, SIDE = 1, ROOF = 2;
 const FAR_ENOUGH = 10.5; // metres from the wreck to a place in the open where somebody may wait
 /** What he does when only the level of his injuries is known. */
+/** How glad people are who see him climb out by himself: nothing at all, or only the breath knocked out of him. For everything else they clap. */
+export const UNHURT = Object.freeze({ ok: 1, winded: 0.85 });
 const BY_LEVEL = { unhurt: "ok", bruised: "winded", hurt: "dizzy", serious: "hurt", critical: "unconscious", dead: "dead" };
 const HEAT = 5.4;        // metres from a car that has burned
+/**
+ * People do not finish one movement and then begin the next: while a hand still settles, the hips are on their way. The scripts below say how long
+ * each movement takes; the next one begins when the last sixth of it is left, where next to nothing of the way is (2 % of it).
+ */
+const flowing = (w) => (w > 0.15 ? w - Math.min(0.18, 0.16 * w) : w);
 /** Lets a second script run beside the first, on its own clock. */
 const beside = (T, dt) => {
   T.wait -= dt;
@@ -504,7 +511,7 @@ class Actor {
         this.wait = 0;
         break;
       }
-      this.wait += n.value;
+      this.wait += this.known ? flowing(n.value) : n.value; // (while the car still slides the blows come when they come)
     }
     if (!this.on) return; // he has just gone back to being the usual driver
     if (m.hipsAuto) {
@@ -2063,7 +2070,7 @@ class Actor {
       this.look(c.x, c.y, c.z);
       yield* this.turnTo(c.x, c.z);
       if (r() < 0.5) yield* this.clap(); else yield* this.wave();
-      this.o.crowdLife?.notify?.("driver_ok", { pos: { x: m.x, y: m.y, z: m.z } });
+      this.o.crowdLife?.notify?.("driver_ok", { pos: { x: m.x, y: m.y, z: m.z }, unhurt: UNHURT[this.cond] ?? 0 });
       this.face = null;
     }
     let k = Math.floor(r() * 4), last = -1;

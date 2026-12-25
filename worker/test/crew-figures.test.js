@@ -197,14 +197,14 @@ describe("in the show", () => {
     expect(cl.figures.failed).toBe(true); expect(cl._castOf(h).fig).toBe(-1); expect(simpleHidden(cl, cl._castOf(h))).toBe(false); expect(warn).toHaveBeenCalledTimes(1);
   });
 
-  it("does not change somebody the camera is looking at when the bodies arrive", () => {
+  it("gives the real bodies to those already there as soon as they arrive, one after the other", () => {
     const { cl, step } = show({ ready: false });
     vi.spyOn(cl.figures, "load").mockResolvedValue(false);
-    const h = cl.castClaim("MARSHAL", 0, 0, 0, 0, { seed: 3 }), a = cl._castOf(h);
-    step(5); cl.figures.ready = true; cl.figures.parts = kit.parts; step(5);
-    expect(a.fig).toBe(-1); expect(simpleHidden(cl, a)).toBe(false);
-    const k = cl.castClaim("FIRE", 1, 0, 0, 0, { seed: 4 }); step(2);
-    expect(cl._castOf(k).fig).toBe(0);
+    const all = [0, 1, 2].map((x) => cl._castOf(cl.castClaim("MARSHAL", x, 0, 0, 0, { seed: 3 + x })));
+    step(5); for (const a of all) expect(simpleHidden(cl, a)).toBe(false);
+    cl.figures.ready = true; cl.figures.parts = kit.parts; step(2);
+    expect(all.filter((a) => a.fig >= 0)).toHaveLength(1); // not the whole crew in one picture
+    step(30); for (const a of all) { expect(a.fig).toBeGreaterThanOrEqual(0); expect(simpleHidden(cl, a)).toBe(true); }
   });
 
   it("goes back to the simple figure when the graphics card forgets the pictures, and fetches them again", () => {
@@ -218,8 +218,8 @@ describe("in the show", () => {
 
   it("asks for the files as soon as the show runs, long before the first rescuer, and only once", () => {
     const { cl, step } = show({ ready: false }), load = vi.spyOn(cl.figures, "load").mockResolvedValue(false);
-    step(60); expect(load).not.toHaveBeenCalled();
-    step(60 * 3); expect(load).toHaveBeenCalledTimes(1);
+    step(20); expect(load).not.toHaveBeenCalled(); // the first pictures have the line to themselves
+    step(60); expect(load).toHaveBeenCalledTimes(1);
     cl.castClaim("MARSHAL", 0, 0, 0, 0, { seed: 3 }); step(600); expect(load).toHaveBeenCalledTimes(1);
   });
 

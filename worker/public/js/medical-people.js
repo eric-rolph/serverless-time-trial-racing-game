@@ -59,10 +59,13 @@ class Hand {
   clear() { this.on = false; this.fresh = false; this.fn = null; this.t = 1; this.d = 1; this.shape = "LOOSE"; this.twist = 0.35; this.miss = 0; }
 }
 
+const LATE = new Float32Array(N); LATE[LR] = LATE[RR] = 0.07; LATE[LA] = LATE[RA] = 0.10; LATE[LE] = LATE[RE] = 0.16; LATE[LT] = LATE[RT] = 0.14; LATE[HP] = 0.05;
+
 export class Person {
   constructor(id) {
     this.id = id;
     this.P = new Float32Array(N); this.a0 = new Float32Array(N); this.a1 = new Float32Array(N); this.out = new Float32Array(N); this.ik = new Float32Array(N);
+    this.v0 = new Float32Array(N); this.vel = new Float32Array(N); this.base = new Float32Array(N);
     this.hands = [new Hand(), new Hand()]; this.shapes = ["LOOSE", "LOOSE"]; this.way = new Float64Array(32);
     this.clear();
   }
@@ -85,6 +88,7 @@ export class Person {
     const T = typeof name === "string" ? POSES[name] : name;
     if (d <= 0) { this.a0.set(T); this.a1.set(T); } else { this.a0.set(this.P); this.a1.set(T); const u = this.help, A = this.a0; A[SB] -= u[0]; A[SY] -= u[1]; A[HL] -= u[2]; A[HR] -= u[2]; A[KL] -= u[2] * 2; A[KR] -= u[2] * 2; }
     if (more) for (const k in more) { this.a1[CH[k]] = more[k]; if (d <= 0) this.a0[CH[k]] = more[k]; }
+    for (let k = 0; k < N; k++) this.v0[k] = d > 0 && this.poseT < this.poseD && k < HL ? clamp(this.vel[k], -2.5, 2.5) : 0;
     this.poseT = 0; this.poseD = Math.max(d, 1e-3); this.name = name; this.kneel = d > 0.25 ? knees(this.a0, this.a1) : 0; this.life = name in LIFE ? LIFE[name] : "wait";
     if (d <= 0) this.P.set(this.a1);
     this.free = name === "STAND" || name === "EASY";
@@ -180,7 +184,12 @@ export class Person {
     this.y = room.ground(this.x, this.z) + this.up;
     // the pose, and what nobody can help: breathing, and the weight that goes from one leg to the other
     const P = this.P, come = this.poseT < this.poseD ? Math.min(1, (this.poseT += dt) / this.poseD) : 1, u = ease(come), t = this.t, s = this.seed * 6.28;
-    for (let k = 0; k < N; k++) P[k] = mix(this.a0[k], this.a1[k], u);
+    const on = come < 1 ? come * (1 - come) ** 3 * this.poseD : 0;
+    for (let k = 0; k < N; k++) {
+      const l = LATE[k], was = this.base[k]; // the back goes first, the arms come after it
+      P[k] = mix(this.a0[k], this.a1[k], l && come < 1 ? ease((come - l) / (1 - l)) : u) + (on ? this.v0[k] * on : 0); // what still moves goes on moving
+      if (dt > 1e-4) this.vel[k] = (P[k] - was) / dt; this.base[k] = P[k];
+    }
     if (come < 1 && this.kneel) { if (this.kneel > 0) down(P, this.a0, this.a1, come); else down(P, this.a1, this.a0, 1 - come); } // down on his knees and up again as people do it: the back first
     P[SB] += 0.010 * Math.sin(t * 1.55 + s); // breath
     if (this.life) sway(P, this.life, t, this.seed % 1, (this.hands[0].on || this.hands[1].on ? 0.4 : this.life === "wait" ? 0.8 : 0.6) * (1 - this.legs), this.free ? 0.6 : 0); // with a hand on somebody he stays with him

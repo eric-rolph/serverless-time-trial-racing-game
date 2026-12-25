@@ -27,7 +27,7 @@ import { boardAt, boardWay } from "./rescue-boarding.js";
 import { CrewThings } from "./rescue-things.js";
 import { CrewIdle } from "./crew-idle.js";
 import { CrewSpace, CAR_RIDE, touch } from "./crew-space.js";
-import { DriverScene } from "./driver-scene.js";
+import { DriverScene, UNHURT } from "./driver-scene.js";
 import { DrawnSolids } from "./drawn-solids.js";
 import { MedicalStage } from "./rescue-medical.js";
 import { RescueRiders } from "./rescue-riders.js";
@@ -3312,7 +3312,7 @@ void main() {
       return;
     }
     sc.clearT += dt;
-    if (!sc.okSent && sc.driverT > 1.5) { sc.okSent = true; sc.applause = 6; this.crowdLife?.notify?.("driver_ok", sc.data); }
+    if (!sc.okSent && sc.driverT > 1.5) { sc.okSent = true; sc.applause = 6; sc.data.unhurt = sc.freed ? 0 : UNHURT[D.condition] ?? 0; this.crowdLife?.notify?.("driver_ok", sc.data); }
     if (D.wants === "ride" && sc.driver === 2) { sc.driver = 3; sc.driverT = 0; }
     if (sc.driver === 2 && sc.clearT > 80) { sc.driver = 3; sc.driverT = 0; }
     if (sc.driver < 3) return;

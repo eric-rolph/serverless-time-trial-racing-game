@@ -545,18 +545,20 @@ worldPosition = figHere;`);
   async _load() {
     const T = this.#T, kit = this._kit ? null : unfold(await fetchPacked(`${this.files}.bin`, PATIENT)), have = this._have ??= new Map();
     if (kit) await new Promise((r) => setTimeout(r, 0));
-    const pictures = [], open = async (layer, relief) => { // what has arrived stays, whatever happens to the rest
+    const pictures = [], open = async (at, layer, relief) => { // what has arrived stays, whatever happens to the rest
       const url = `${this.files}_${layer}${relief ? "_s" : ""}.webp`;
       if (!have.has(url)) {
         const answer = await get(url, PATIENT);
         if (!answer.ok) throw new Error(`${url}: ${answer.status}`);
         have.set(url, await sized(await createImageBitmap(await answer.blob(), { premultiplyAlpha: "none", colorSpaceConversion: "none" }), false, 640));
       }
-      pictures.push({ image: have.get(url), layer, relief });
+      pictures[at] = { image: have.get(url), layer, relief };
     };
     try {
-      for (let i = 0; i < LAYERS; i++) { await open(i, false); await open(i, true); }
-      await open(FACES, false);
+      // four at a time: on a telephone each answer takes a while, and until the last one is here the crews are jointed dolls
+      const all = LAYERS * 2 + 1; let next = 0;
+      const lane = async () => { while (next < all) { const i = next++; await open(i, i === all - 1 ? FACES : i >> 1, i < all - 1 && (i & 1) === 1); } };
+      await Promise.all([lane(), lane(), lane(), lane()]);
     } catch (error) { if (kit) this._keep(kit); throw error; }
     if (this._gone) return false;
     if (kit) this._keep(kit);

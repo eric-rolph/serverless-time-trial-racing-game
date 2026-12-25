@@ -580,6 +580,7 @@ uniform vec4 uCrowdWave;
 uniform vec4 uCrowdWaveAxis;
 uniform vec4 uCrowdLook;
 uniform vec4 uCrowdMourn;
+uniform vec4 uCrowdGlad;   // x, z, how far, how much: the driver has climbed out unhurt
 uniform vec4 uCrowdZone[2];
 uniform vec4 uCrowdZoneK[2];
 uniform vec4 uCrowdEvac[2];
@@ -626,6 +627,9 @@ void crowdDrive(float seed, int fl, float scl) {
   // Somebody has been badly hurt: silence spreads from there, and after a while people sit down.
   float mourn = clamp(uCrowdMourn.w, 0.0, 1.0) * (1.0 - smoothstep(uCrowdMourn.z - 16.0, uCrowdMourn.z, distance(wp.xz, uCrowdMourn.xy) + 12.0 * h5));
   hush = max(hush, mourn); cheer *= 1.0 - mourn;
+  float glad = uCrowdGlad.w * (1.0 - smoothstep(uCrowdGlad.z * 0.6, uCrowdGlad.z, distance(wp.xz, uCrowdGlad.xy) + 20.0 * h5)) * (1.0 - mourn);
+  glad = smoothstep(0.55 * h6, 0.55 * h6 + 0.4, glad);   // one after the other
+  cheer = max(cheer, 1.05 * glad); hush *= 1.0 - glad;
   // Flags are furled and banners folded a few seconds later, one after the other, and then put away.
   gPut = clamp(uCrowdMourn.w, 0.0, 1.0) * smoothstep(20.0, 110.0, uCrowdMourn.z - distance(wp.xz, uCrowdMourn.xy) - 60.0 * h5);
   float stayUp = 0.60 - 0.46 * mourn * clamp(uCrowdMourn.w - 1.0, 0.0, 1.0);
@@ -701,7 +705,7 @@ void crowdDrive(float seed, int fl, float scl) {
 
   // ---- Shock and hush
   float shock = clamp(uCrowdShock, 0.0, 1.2) * (0.75 + 0.5 * h8) * (1.0 - duck);
-  shock = max(shock, hush * 0.55 * step(h8, 0.55));
+  shock = max(shock * (1.0 - glad), hush * 0.55 * step(h8, 0.55));
   float still = max(hush, clamp(shock * 1.3, 0.0, 1.0));
 
   // ---- Stadium wave (main stand)
@@ -725,6 +729,7 @@ void crowdDrive(float seed, int fl, float scl) {
 
   // ---- Excitement
   float party = uFlagMode > 2.5 && uFlagMode < 3.5 ? 0.35 : 0.0, yellow = uFlagMode > 3.5 ? 0.25 : uFlagMode > 1.5 && uFlagMode < 2.5 ? 0.5 : 1.0;
+  yellow = max(yellow, glad);
   float excite = (passing * (0.52 + 0.10 * sin(t * 0.21 + h5 * 6.3)) * (1.0 - 0.6 * max(busy, chatWindow)) + cheer * 0.95 + party) * (1.0 - still) * (1.0 - afraid) * yellow;
   float act = smoothstep(0.26 + 0.56 * h5, 0.46 + 0.56 * h5, excite);
   float eager = h4 * 0.95 + (mode == 2 ? 0.22 : 0.0);
@@ -809,15 +814,17 @@ void crowdDrive(float seed, int fl, float scl) {
   // ---- Joy: clap, both arms up, fist, filming, pointing. The choice lasts a few seconds.
   float jp = t / (4.5 + 3.0 * h6) + h1 * 7.0, jf = fract(jp), jh = cHash(floor(jp) + 31.0, seed);
   float jenv = act * smoothstep(0.0, 0.10, jf) * (1.0 - smoothstep(0.92, 1.0, jf));
-  float beat = sin(t * 9.5 * (0.88 + 0.24 * h2) + h3 * 6.28), pump = sin(t * (6.0 + 2.0 * h1) + h2 * 6.28);
+  float bp = t * 9.5 * (0.88 + 0.24 * h2) + h3 * 6.28, pp = t * (6.0 + 2.0 * h1) + h2 * 6.28, vigour = 0.70 + 0.30 * sin(t * 0.85 + h4 * 30.0);
+  float beat = sin(bp) * vigour, pump = sin(pp) * vigour, fore = sin(pp - 1.0) * vigour, off = sin(pp - 0.5 - h3) * vigour, half2 = sin(pp * 0.5 + h5 * 6.28);   // the forearms come after the shoulders, left and right not together
+  gTwist += 0.08 * jenv * half2; gRoll += 0.030 * jenv * sin(pp * 0.5 + 0.8 + h5 * 6.28); gBend += jenv * (0.030 * sin(pp - 0.4) - 0.03); lp += 0.05 * jenv * sin(pp - 1.2);
   vec4 aL = vec4(1.02, 0.02, 1.55, 0.40 + 0.15 * beat), aR = aL;
   if (jh > 0.74) {
     if (jh < 0.90) { aL = vec4(1.22, 0.0, 1.45, 0.62); aR = vec4(1.42, 0.0, 1.12, 0.38); gFilm = jenv; }
     else { aL = gArmL; aR = vec4(1.50, clamp(gTwist + gTurn - ly, -0.5, 1.2), 0.08, 0.0); }
   } else if (jh > 0.36) {
     float hi = mix(0.62, 1.0, seatRise);
-    if (jh < 0.58) { aL = vec4(2.72 * hi + 0.14 * pump, 0.40, 0.32 + 0.12 * pump, 0.0); aR = vec4(2.72 * hi - 0.10 * pump, 0.40, 0.32 - 0.12 * pump, 0.0); }
-    else { aR = vec4(2.25 + 0.40 * pump, 0.14, 1.35 - 0.85 * max(pump, 0.0), 0.2); aL = vec4(0.7, 0.10, 1.6, 0.4); }
+    if (jh < 0.58) { aL = vec4(2.68 * hi + 0.20 * pump, 0.40 + 0.08 * half2, 0.36 + 0.24 * fore, 0.0); aR = vec4(2.68 * hi + 0.18 * off, 0.40 - 0.08 * half2, 0.36 + 0.22 * sin(pp - 1.5 - h3) * vigour, 0.0); }
+    else { aR = vec4(2.25 + 0.40 * pump, 0.14, 1.10 - 0.62 * fore, 0.2); aL = vec4(0.7, 0.10, 1.6, 0.4); }
   }
   gArmL = mix(gArmL, aL, jenv);
   gArmR = mix(gArmR, aR, jenv);
@@ -1506,7 +1513,7 @@ export function createCrowdSystem({
   const clear = { value: [V4(), V4()] };
   const evac = { value: [V4(), V4()] };
   const zone = { value: [V4(), V4()] }, zoneK = { value: [V4(), V4()] };
-  const mourn = { value: new THREE.Vector4(0, 0, 0, 0) };
+  const mourn = { value: new THREE.Vector4(0, 0, 0, 0) }, glad = { value: new THREE.Vector4(0, 0, 100, 0) };
   const look = { value: V4() }, rates = { value: V4() }, lod = { value: new THREE.Vector4(NEAR_R, MID_R, 150, 0) };
   const uniforms = {
     uCrowdAtlas: { value: crowdAtlas() },
@@ -1514,7 +1521,7 @@ export function createCrowdSystem({
     uFlagMode: flagModeUniform || { value: 0 }, uCrowdWet: wetUniform, uCrowdNight: WORLD_ATMO?.uNightLampStrength || { value: 0 },
     uCrowdShock: react.uCrowdShock, uCrowdWave: react.uCrowdWave, uCrowdWaveAxis: react.uCrowdWaveAxis,
     uCrowdCars: cars, uCrowdCarVel: carVel, uCrowdClear: clear, uCrowdEvac: evac, uCrowdZone: zone, uCrowdZoneK: zoneK,
-    uCrowdLook: look, uCrowdRates: rates, uCrowdLod: lod, uCrowdMourn: mourn, uCrowdClose: { value: 0 },
+    uCrowdLook: look, uCrowdRates: rates, uCrowdLod: lod, uCrowdMourn: mourn, uCrowdGlad: glad, uCrowdClose: { value: 0 },
   };
   // All double sided, so that near, middle and hand-held things share one compiled program.
   const mats = [0, 1, 2, 3].map((kind) => crowdMaterial(kind, uniforms, atmosphere));
@@ -2000,6 +2007,7 @@ export function createCrowdSystem({
       }
     }
     if (r.mourn !== undefined && r.mournPos) mourn.value.set(clampFinite(r.mournPos.x, -1e5, 1e5, 0), clampFinite(r.mournPos.z, -1e5, 1e5, 0), clampFinite(r.mournRadius, 0, 1e4, 0), clampFinite(r.mourn, 0, 2, 0));
+    if (r.glad !== undefined) glad.value.set(clampFinite(r.gladX, -1e5, 1e5, 0), clampFinite(r.gladZ, -1e5, 1e5, 0), clampFinite(r.gladRadius, 1, 1e4, 100), clampFinite(r.glad, 0, 1, 0));
     if (r.panicRadius !== undefined) p.w = clampFinite(r.panicRadius, 0.01, 120, p.w);
     if (r.panicIntensity !== undefined) amt.value = clampFinite(r.panicIntensity, 0, 1.5, amt.value);
     if (waveHalfL > 0) {

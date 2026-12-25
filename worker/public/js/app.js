@@ -990,7 +990,7 @@ const _crowdReact = {
   smashCd: new EscalatingCooldown(0.6), crashCd: new EscalatingCooldown(0.35),
   position: new HeldValue(0.5), leader: new HeldValue(0.8), nearMiss: new NearMissWatch(),
   leadCheerAfter: 0, dismayAfter: 0, prevCaution: false, cautionEdgeAt: -99,
-  prevOffTrack: false, offTrackGaspAfter: 0, standPos: 0, standTotal: 0, lastVisual: 0, thanks: 0,
+  prevOffTrack: false, offTrackGaspAfter: 0, standPos: 0, standTotal: 0, lastVisual: 0, thanks: 0, glad: 0,
 };
 
 function resetCrowdReactions() {
@@ -1008,7 +1008,7 @@ function resetCrowdReactions() {
   r.prevOffTrack = false;
   r.offTrackGaspAfter = 0;
   r.standPos = r.standTotal = 0;
-  r.lastVisual = r.thanks = 0;
+  r.lastVisual = r.thanks = r.glad = 0;
   _aiPrevSpin.fill(0);
   _aiPrevDmg.fill(0);
 }
@@ -11092,8 +11092,10 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _crowdParams.hush = hush;
     const thanks = after.out.solemn ? 0 : crowdLife?.applause ?? 0; // the driver has climbed out
     if (thanks > 0) _crowdParams.applause = Math.max(_crowdParams.applause, thanks);
-    if (thanks > 0.05 && !(_crowdReact.thanks > 0.05)) audio.crowdRelief?.(1, bestPan);
-    _crowdReact.thanks = thanks;
+    const glad = after.out.solemn ? 0 : crowdLife?.joy ?? 0; // and nothing is wrong with him: they cheer
+    if (glad > 0.05 && !(_crowdReact.glad > 0.05)) audio.crowdRelief?.(1, bestPan, crowdLife.joyAt, glad);
+    else if (thanks > 0.05 && !(_crowdReact.thanks > 0.05)) audio.crowdRelief?.(1, bestPan);
+    _crowdReact.thanks = thanks; _crowdReact.glad = glad;
     _crowdParams.proximity = Math.max(bestProx, frozen && started && !carGivenUp ? 0.94 : 0.25);
     _crowdParams.pan = bestPan;
     _crowdParams.cockpit = started && !photo.active && isCockpitLike(cameraMode) ? 1 : 0;
