@@ -9,7 +9,7 @@ import {
   buildDrumGeometry, buildFrontDuctParts, buildLinkGeometry, buildWheelFace, FRONT_JOINT, FRONT_ROOTS, STEER_ARM,
 } from "./car-corners.js";
 import { applyWorldAtmosphere, HERO_SHADOW_LAYER, WORLD_ATMO } from "./lighting.js";
-import { createAnatomicalDriverRig } from "./driver-rig.js";
+import { createAnatomicalDriverRig, thighSag } from "./driver-rig.js";
 import { buildMirror, mirrorGround, onMirrorEdge } from "./car-mirrors.js";
 import { repainted } from "./texture-pack.js";
 import {
@@ -10036,12 +10036,18 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         ),
       );
     }
-    const driverThighs = new THREE.Mesh(buildMergedGeometry(thighGeos), suitMat);
+    const sag = (geo) => {
+      const p = geo.attributes.position;
+      for (let i = 0; i < p.count; i++) p.setY(i, p.getY(i) - thighSag(p.getZ(i)));
+      geo.computeVertexNormals();
+      return geo;
+    };
+    const driverThighs = new THREE.Mesh(sag(buildMergedGeometry(thighGeos)), suitMat);
     driverThighs.name = "AR-01 / driver thighs";
     const driverKneePads = new THREE.Mesh(buildMergedGeometry(kneePadGeos), kneePadMat);
     driverKneePads.name = "AR-01 / driver knee pads";
     const legPipingMat = stdMat(translucent ? colorHex : 0xd9d6cf, { roughness: 0.82, metalness: 0.02 });
-    driverLegsGroup.add(pelvis, driverThighs, driverKneePads, new THREE.Mesh(buildMergedGeometry(legPipingGeos), legPipingMat));
+    driverLegsGroup.add(pelvis, driverThighs, driverKneePads, new THREE.Mesh(sag(buildMergedGeometry(legPipingGeos)), legPipingMat));
     // Sculpted low-profile aramid racing boots pitching live with brake (left +X) & throttle (right -X) pedals
     // Parented to driverLegsGroup so they hide cleanly during setEmptySeatShowcase(true)!
     if (!translucent) {

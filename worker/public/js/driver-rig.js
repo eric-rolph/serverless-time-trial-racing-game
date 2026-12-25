@@ -19,6 +19,7 @@
 // Zero per-frame heap allocations!
 
 import * as THREE from "../vendor/three.module.js";
+import { thumbAt } from "./onboard-motion.js";
 
 // Pre-allocated scratch math objects (strictly zero GC during live frames)
 const _wristPos = new THREE.Vector3();
@@ -138,6 +139,11 @@ export const FOREARM_LEN = 0.270;
 // Exact cockpit inner tub wall curve (matches car.js buildContouredTubWall)
 function wallInnerX(z) {
   return z <= 0.32 ? 0.246 : 0.246 - (z - 0.32) * 0.155;
+}
+
+/** m that the thighs of the seated driver lie lower between hip and knee, so that the forearms can hang almost straight down over them. */
+export function thighSag(z) {
+  return 0.030 * smoothstep3((z - 0.02) / 0.08) * (1 - smoothstep3((z - 0.22) / 0.12));
 }
 
 /** Exact zero-allocation closest points between two 3D line segments [p1,q1] & [p2,q2]. */
@@ -1061,7 +1067,7 @@ export function createAnatomicalDriverRig({
       const kBell = Math.exp(-Math.pow((z - 0.340) / 0.040, 2));
       topY = Math.max(topY, 0.232 + kBell * 0.0045);
     }
-    return topY;
+    return topY - thighSag(z);
   };
 
   /**
@@ -1404,6 +1410,8 @@ export function createAnatomicalDriverRig({
    * 2-arm crossover separation + unfrozen humeral axial rotation + distributed
    * radioulnar pronation/supination + live biomechanical telemetry (zero allocs!).
    */
+  let livingT = 0;
+  const thumb = [0, 0];
   function update({
     visible = true,
     rimAngle,
@@ -1431,6 +1439,7 @@ export function createAnatomicalDriverRig({
     const tLonG = Number.isFinite(lonG) ? lonG : 0;
     const tKick = Number.isFinite(rackKick) ? rackKick : 0;
     const tDt = Number.isFinite(dt) && dt > 0 ? Math.min(dt, 0.1) : 0;
+    livingT += tDt;
     if (tDt > 1e-4) {
       const gAlpha = 1 - Math.exp(-10 * tDt);
       smoothLatG += (tLatG - smoothLatG) * gAlpha;
@@ -1484,7 +1493,11 @@ export function createAnatomicalDriverRig({
         gripFingersPivot.rotation.set(0, s * fOpen * 0.72, 0);
       }
       if (thumbPivot) {
-        thumbPivot.rotation.set(-fOpen * 0.16, s * fOpen * 0.46, -s * fOpen * 0.26);
+        // Never quite still, as measured; reaches for a button only while the wheel is nearly straight
+        const calm = livingT > 0 ? 1 - Math.min(1, fOpen * 4) : 0, straight = THREE.MathUtils.clamp(1.5 - Math.abs(signedRimAngle) * 6, 0, 1);
+        if (calm > 0) thumbAt(livingT, s, thumb); else thumb[0] = thumb[1] = 0;
+        const along = (thumb[0] - 0.28 * thumb[1] * (1 - straight)) * calm;
+        thumbPivot.rotation.set(-fOpen * 0.16, s * (fOpen * 0.46 + 0.10 * thumb[1] * straight * calm), -s * (fOpen * 0.26 - along));
       }
       if (shiftFingerPivot) {
         const paddlePull = rig.lift < 0.15 && s === shiftPullSide ? shiftPullEnv : 0;
@@ -1531,8 +1544,10 @@ export function createAnatomicalDriverRig({
       computeCircle(rig);
       const lowHand = THREE.MathUtils.clamp((0.305 - _wristPos.y) / 0.09, 0, 1);
       const highHand = THREE.MathUtils.clamp((_wristPos.y - 0.345) / 0.135, 0, 1);
+      const droop = smoothstep3((0.356 - _wristPos.y) / 0.06); // the lower hand takes its elbow out beside the thigh, bit by bit
       _pole.set(
-        s * (0.32 + 0.24 * highHand - 0.22 * across - 0.08 * lowHand - rig.lift * 0.14 - brakeBrace * 0.075),
+        // Tucked in front of the body: in a real cockpit the forearms point almost straight down (onboard-motion.js)
+        s * (-0.26 + 0.26 * highHand + (0.20 - 0.42 * droop) * across - 0.08 * lowHand + 0.58 * droop - rig.lift * 0.14 - brakeBrace * 0.075),
         -0.93 + 0.38 * highHand - 0.06 * lowHand - rig.lift * 0.08 - brakeBrace * 0.045,
         -0.16 - 0.08 * highHand,
       );

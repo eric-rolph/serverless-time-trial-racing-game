@@ -9,6 +9,9 @@ import { buildAcoustics, EchoField, wheelSurfaces } from "./acoustics.js";
 import { Breeze, roadBounce } from "./sound-math.js";
 import { driverWheelIndices } from "./telemetry.js";
 
+// A browser without sound (or with it switched off) still gets the race
+const MUTE = typeof window !== "undefined" && typeof AudioContext === "undefined";
+
 export { RIVAL_HEAR_M };
 const MASTER = 0.78;
 export const MIX = Object.freeze({master: 0.8, exhaust: 0.9, intake: 0.84, gears: 0.68, tires: 0.92, road: 0.78, crowd: 0.85,
@@ -874,6 +877,7 @@ export class EngineAudio {
    * first click has nothing left to do but let the clock run.
    */
   prepare() {
+    if (MUTE) return Promise.resolve(false);
     if (this._prepared || (this._built && this.ready)) return this._prepared || this.ready;
     this._create();
     if (this.ctx.state === "running" && !this._awake) this.ctx.suspend().catch(() => {});
@@ -888,6 +892,7 @@ export class EngineAudio {
 
   /** For the first click and every return to the game. */
   resume() {
+    if (MUTE) return;
     this._awake = true;
     if (!this.ctx) this.prepare();
     this._wake();
@@ -895,6 +900,7 @@ export class EngineAudio {
 
   /** resume(), but without a prepare() before it everything is built at once. */
   start() {
+    if (MUTE) return;
     this._awake = true;
     if (!this.ctx) this._create();
     if (!this._built && !this._prepared) this._work(Infinity);

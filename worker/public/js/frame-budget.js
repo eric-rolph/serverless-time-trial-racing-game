@@ -4,6 +4,7 @@
 // and a VSync-safe rAF frame-time governor fallback when timer queries are absent.
 const scales = [1, .92, .84, .76, .68, .6];
 export const LOWEST = scales.at(-1);
+const SHARP = 2; // the step below which a picture gets no smaller while the processor is what holds it up
 export class FrameBudget {
   constructor(target = 60) {
     this.reset(target);
@@ -17,6 +18,7 @@ export class FrameBudget {
     this.filtered = 0;
     this.rafFiltered = 0;
     this.over = this.under = this.settle = 0;
+    this.processorBound = false;
   }
 
   get scale() { return scales[this.step]; }
@@ -25,7 +27,8 @@ export class FrameBudget {
   // Fast asymmetric downscale: drops 2 steps immediately when sustained load exceeds
   // 1.35x budget, keeps the EMA warm across transitions, and uses a shorter settle
   // window on drop (2) than on upward recovery (5).
-  sample(ms) {
+  // The clock runs on while the card waits for a slow processor: a time that the game's own code (`busyMs`) explains is not the card's.
+  sample(ms, busyMs = 0) {
     if (!this.target || !Number.isFinite(ms) || ms <= 0 || ms > 200) return;
     if (this.settle > 0) { this.settle--; return; }
     const budget = 1000 / this.target;
@@ -40,8 +43,9 @@ export class FrameBudget {
       delta = -1;
     }
     if (!delta) return;
-    const prev = this.step;
-    const next = Math.max(0, Math.min(scales.length - 1, prev + delta));
+    const prev = this.step, full = delta > 0 && busyMs > budget * 0.6 && this.filtered < busyMs * 1.7;
+    if (full) this.processorBound = true;
+    const next = Math.max(0, Math.min(full ? Math.max(prev, SHARP) : scales.length - 1, prev + delta));
     if (next === prev) return;
     this.step = next;
     this.settle = delta > 0 ? 2 : 5;
@@ -54,7 +58,9 @@ export class FrameBudget {
   // Smooth VSync-safe rAF frame-time governor fallback when WebGL2 GPU timer queries
   // are unavailable (Safari, Firefox, certain ANGLE/integrated drivers).
   // Uses >1.14x budget threshold so healthy VSync-locked displays (1.00x) stay crisp at 1.0x!
-  sampleFrame(dtMs) {
+  // `busyMs`: what the game's own code takes of a frame. When that fills the frame, fewer pixels change nothing: the picture stays
+  // sharp and `processorBound` asks for lighter effects instead, until the next restart.
+  sampleFrame(dtMs, busyMs = 0) {
     if (!this.target || !Number.isFinite(dtMs) || dtMs <= 1 || dtMs > 150) return;
     if (this.settle > 0) { this.settle--; return; }
     const budget = 1000 / this.target;
@@ -72,8 +78,9 @@ export class FrameBudget {
       delta = -1;
     }
     if (!delta) return;
-    const prev = this.step;
-    const next = Math.max(0, Math.min(scales.length - 1, prev + delta));
+    const prev = this.step, full = delta > 0 && busyMs > this.rafFiltered * 0.7;
+    if (full) this.processorBound = true;
+    const next = Math.max(0, Math.min(full ? Math.max(prev, SHARP) : scales.length - 1, prev + delta));
     if (next === prev) return;
     this.step = next;
     this.settle = delta > 0 ? (delta >= 2 ? 14 : 20) : 36;
