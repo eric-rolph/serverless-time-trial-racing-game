@@ -2287,6 +2287,13 @@ export class CampLife {
     t[HL] = t[HR] = 0.05; t[KL] = t[KR] = 0.1; t[HA] = 0;
     if (run) t[SB] += 0.14;
     t[SY] += 0.06 * sg;
+    const O = this._crowd.castSwing ? this._crowd.castSwing(a.h) : null; // each in his own way, as real people do
+    if (O) {
+      t[SY] += O[2] - 0.06 * sg; t[HY] += O[4];
+      if (!a.useL && !a.handsFull) { t[LR] = O[13] + O[5]; t[LA] = O[14] + O[6]; t[LE] = O[15] + O[7]; t[LT] = O[16] + O[8]; }
+      if (!a.useR && !a.handsFull && a.can < 0) { t[RR] = O[17] + O[9]; t[RA] = O[18] + O[10]; t[RE] = O[19] + O[11]; t[RT] = O[20] + O[12]; }
+      return;
+    }
     if (!a.useR && !a.handsFull && a.can < 0) { t[RR] = (run ? 0.2 : 0) + (run ? 0.75 : 0.34) * sg; t[RE] = run ? 1.45 : 0.3; t[RA] = 0.09; t[RT] = 0; }
     if (!a.useL && !a.handsFull) { t[LR] = (run ? 0.2 : 0) - (run ? 0.75 : 0.34) * sg; t[LE] = run ? 1.45 : 0.3; t[LA] = 0.09; t[LT] = 0; }
   }

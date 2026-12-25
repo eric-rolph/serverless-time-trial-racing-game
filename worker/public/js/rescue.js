@@ -36,6 +36,8 @@ import { NGLOW, RescueLights } from "./rescue-lights.js";
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const mix = (a, b, t) => a + (b - a) * t;
+/** Past somebody: the shoulder on that side goes back, the forearm before the belly. side 1 left, -1 right. */
+const tuckArm = (P, side) => { P[2] = 0.38 * side; const q = side > 0 ? 5 : 8; P[q] = 0.34; P[q + 1] = -0.24; P[q + 2] = 1.30; P[side > 0 ? 18 : 19] = 0.75; };
 const smooth = (t) => { const u = clamp(t, 0, 1); return u * u * (3 - 2 * u); };
 const OTHERS = 800; // from here on the bodies in the space are people who do not belong to the crews
 const headingOf = (q) => Math.atan2(2 * (q.x * q.z + q.w * q.y), 1 - 2 * (q.x * q.x + q.y * q.y));
@@ -2298,10 +2300,21 @@ void main() {
   }
 
   _gapAt(x, z, r) { return this.space.thing(x, z, r) > r - 0.01 && !this.plan.hit(x, z, r); }
+  /** Is somebody close beside them, or about to be? c.tuck: on which side, 1 left, -1 right. */
+  _passing(c, dt) {
+    let near = 1.05, side = 0; const s = Math.sin(c.yaw), k = Math.cos(c.yaw), C = this.crew, E = this.scenes;
+    for (let i = 0; i < C.length + E.length; i++) {
+      const o = i < C.length ? C[i] : E[i - C.length].drv; if (!o || o === c || i < C.length && o.h < 0) continue;
+      const dx = (i < C.length ? o.px : o.x) - c.px, dz = (i < C.length ? o.pz : o.z) - c.pz, d = Math.hypot(dx, dz), l = dx * k - dz * s;
+      if (d < near && d > 0.05 && Math.abs(l) < 0.75 && dx * s + dz * k > -0.35) { near = d; side = l > 0 ? 1 : -1; }
+    }
+    if (side) { if (!(c.tuckT > 0)) c.tuck = side; c.tuckT = 0.35; } else c.tuckT = Math.max(0, (c.tuckT || 0) - dt);
+    return side !== 0;
+  }
   /** Something heavy in the hand hangs still at their side; where it is narrow they hold it before them with both arms. */
   _burden(c, dt) {
     if (c.hold > 0 || c.act !== "IDLE" && c.act !== "LOAD") return;
-    const load = c.prop === "BAG" || c.prop === "EXTINGUISHER", tightBy = c.now > 0 && (this.space.beside < 0.6 || this.plan.hit(c.px, c.pz, 0.6) !== 0), by = (c.nearBy = tightBy ? 0.7 : Math.max(0, (c.nearBy || 0) - dt)) > 0; // and a moment longer: not in and out with every post they pass
+    const load = c.prop === "BAG" || c.prop === "EXTINGUISHER", tightBy = c.now > 0 && (this.space.beside < 0.6 || this.plan.hit(c.px, c.pz, 0.6) !== 0), past = this._passing(c, dt), by = (c.nearBy = tightBy || past ? 0.7 : Math.max(0, (c.nearBy || 0) - dt)) > 0; // and a moment longer: not in and out with every post they pass
     if (!load && !by) { if (c.act === "LOAD") this._act(c, "IDLE"); return; }
     if (load && !((c.swap -= dt) > 0)) { // beside them if there is room for it
       const S = this.space, s = Math.sin(c.yaw), k = Math.cos(c.yaw), f = S.burden(c.px, c.pz, c.yaw, true), h = S.burden(c.px, c.pz, c.yaw, false);
@@ -2309,11 +2322,18 @@ void main() {
     }
     c.runs += clamp((c.now > (c.runs > 0.5 ? 2.1 : 2.6) ? 1 : 0) - c.runs, -3.5 * dt, 3.5 * dt); c.goes += clamp((c.now > 0 ? 1 : 0) - c.goes, -5 * dt, 5 * dt);
     const P = c.P, r = smooth(c.runs), g = smooth(c.goes), s = Math.sin(this.cast.castStride ? this.cast.castStride(c.h) : (c.gait += dt * c.now * (r > 0.5 ? 2.55 : 4.5))); // the arms go with the legs
+    const O = this.cast.castSwing?.(c.h) ?? null; // the free arm swings the way this person walks
     P.fill(0);
-    if (!load) { P[5] = -0.08 * s * g; P[8] = 0.08 * s * g; P[7] = P[10] = 0.22; } // close to the car the arms stay down
+    if (!load) { // close to the car the arms stay down, and who passes somebody takes the arm on that side before his body
+      P[5] = -0.08 * s * g; P[8] = 0.08 * s * g; P[7] = P[10] = 0.22;
+      if (c.tuckT > 0) tuckArm(P, c.tuck);
+    }
     else if (c.front) { P[0] = 0.05; P[5] = P[8] = 0.40; P[6] = -0.45; P[9] = -0.55; P[7] = P[10] = 1.35; }
     else { // from a walk to a run and back without a jump: how much of each
-      P[0] = 0.2 * r; P[1] = 0.05 * (1 - r); P[8] = 0.05 * r; P[9] = mix(0.10, 0.16, r); P[10] = mix(0.12, 0.55, r); P[5] = g * mix(-0.32 * s, 0.2 - 0.75 * s, r); P[7] = mix(0.3, 1.3, r) - 0.18 * r * g * s;
+      P[0] = 0.2 * r; P[1] = 0.05 * (1 - r); P[8] = 0.05 * r; P[9] = mix(0.10, 0.16, r); P[10] = mix(0.12, 0.55, r); 
+      if (O) { P[5] = g * (O[13] + O[5]); P[6] = g * (O[14] + 0.5 * O[6]); P[7] = mix(0.3, O[15] + O[7], g); P[18] = g * (O[16] + O[8]); }
+      else { P[5] = g * mix(-0.32 * s, 0.2 - 0.75 * s, r); P[7] = mix(0.3, 1.3, r) - 0.18 * r * g * s; }
+      if (c.tuckT > 0 && c.tuck > 0) { P[5] = 0; P[6] = -0.10; P[7] = 0.12; P[18] = 0; } // the right hand holds the load: no turn with it, the free arm hangs close and still
     }
     c.moves = Math.max(0, (c.moves || 0) - dt);
     this.cast.castPose?.(c.h, P, 0.18 + 0.3 * c.moves); // from the side to the front with it takes a moment

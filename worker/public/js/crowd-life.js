@@ -31,6 +31,7 @@ import { Casualties } from "./casualties.js";
 import { CrewFigures, HANDS, THING, crewLook } from "./crew-figures.js";
 import { nearStage } from "./people-near.js";
 import { Gait, settle, within } from "./gait.js";
+import { carry, GAIT_N } from "./human-gait.js";
 
 const MAX_CROWD = 36;    // stands, banks, fan zones and pits
 const MAX_RESCUE = 38;   // borrowed by rescue.js: two full crews
@@ -56,6 +57,7 @@ const WAVE_WIDTH = 4.0;  // Mexican-wave crest half-width [m]; keep equal to uCr
 // Pose channels (radians unless noted)
 const SB = 0, SR = 1, SY = 2, HP = 3, HY = 4, LR = 5, LA = 6, LE = 7, RR = 8, RA = 9, RE = 10;
 const HL = 11, KL = 12, HR = 13, KR = 14, BOB = 15, RP = 16, HA = 17, LT = 18, RT = 19;
+const ARMS = [LR, LA, LE, LT, RR, RA, RE, RT]; // in the order of human-gait.js
 
 // Skeleton (metres, adult scale 1.0 ≈ 1.72 m)
 const HIP_H = 0.05, HIP_X = 0.09, THIGH = 0.40, SHIN = 0.45;
@@ -334,7 +336,7 @@ class Actor {
     this.spin = 0;            // turned about their own length while lying: 0 on the back, pi on the face
     this.slow = false;        // rooted to the spot: notices a car too late
     this.own = false;         // the caller drives the pose channels itself
-    this.calm = 0; this.ownPose = new Float32Array(NPOSE); this.ownRate = 0; this.exact = false; // exact: somebody has worked out where each limb has room, nothing here may move it
+    this.calm = 0; this.elbows = 1; this.ownPose = new Float32Array(NPOSE); this.ownRate = 0; this.exact = false; // exact: somebody has worked out where each limb has room, nothing here may move it
     this.set = false; this.roll = 0; // held in place by castPlace()
     this.deck = NaN; this.yOff = 0; // fixed floor height, or a small offset from the ground
     this.autoProp = -1; this.helmProp = -1; this.team = -1;
@@ -1054,7 +1056,7 @@ export class CrowdLife {
     this._euler = new T.Euler();
     this._tmp = new Float64Array(24);
     this._treadOf = null; this._tread = { under: (x, z) => this._underFoot(this._treadOf, x, z) };
-    this._osc = new Float32Array(NPOSE);
+    this._osc = new Float32Array(NPOSE); this._own = new Float64Array(GAIT_N); this._asked = new Float64Array(GAIT_N);
     this._hasCar = false;
     this._carSpeed = 0; this._carYaw = NaN;
     this._cockpit = false;
@@ -2363,6 +2365,13 @@ export class CrowdLife {
   castLow(h) { const a = this._castOf(h); return a && a.posed ? a.tread.low : 0; }
   /** Where they are in their stride, for arms that somebody else moves: the sine is the way the left leg swings, forwards above 0. */
   castStride(h) { const a = this._castOf(h); return a ? a.gait : 0; }
+  /** How this person's arms swing at this moment (human-gait.js), or null; good until somebody else asks. */
+  castSwing(h) {
+    const a = this._castOf(h); if (!a) return null;
+    const O = carry(this._asked, a.seed, a.tread.ph, a.tread.run, a.tread.v / Math.sqrt(a.scale));
+    if (isCrew(a.role)) for (let c = 5; c < 13; c++) O[c] *= a.elbows;
+    return O;
+  }
   /** How well they walk: 0 like everybody, up to 1 with one leg dragged (right: that one). */
   castLimp(h, much, right = false) { const a = this._castOf(h); if (a) { a.tread.limp = clamp(much, 0, 1); a.tread.bad = right ? 1 : 0; } }
   /** World frame of a hand: unit x, y, z axes (the forearm runs along -y, thumb side +z), then the position. */
@@ -5994,7 +6003,7 @@ export class CrowdLife {
     switch (act) {
       case A_IDLE: case A_WALK: case A_RUN:
         freeArms = true;
-        if (act === A_IDLE) {
+        if (act === A_IDLE && !(a.moving && a.f_delay <= 0)) { // nobody walks or runs with his arms crossed
           if (s < 0.25) { tg[RR] = 0.46; tg[RA] = -0.13; tg[RE] = 1.66; tg[RT] = 1.42; tg[LR] = 0.51; tg[LA] = -0.08; tg[LE] = 1.54; tg[LT] = 1.42; freeArms = false; } // arms crossed
           else if (s < 0.45) { tg[LR] = -0.12; tg[RR] = -0.12; tg[LA] = 0.2; tg[RA] = 0.2; tg[LE] = 0.5; tg[RE] = 0.5; } // hands in pockets
           osc[SR] = 0.03 * Math.sin(t * 0.55 + s * 9);
@@ -6465,26 +6474,18 @@ export class CrowdLife {
       // The legs come from gait.js, here only what the body does along with them
       tg[HL] = tg[HR] = 0.03; tg[KL] = tg[KR] = 0.06; tg[HA] = 0;
       osc[HL] = osc[HR] = osc[KL] = osc[KR] = 0;
-      if (freeArms) {
-        const r = G.run, v = Math.min(G.v, 2.1);
-        tg[LR] = mix(-0.08, 0.06, r); tg[RR] = tg[LR]; tg[LA] = tg[RA] = mix(0.11, 0.17, r);
-        tg[LE] = mix(0.18 + 0.12 * v, 1.42, r); tg[RE] = tg[LE]; tg[LT] = tg[RT] = mix(0.08, 0.30, r);
-      }
+      if (freeArms) { const O = carry(this._own, a.seed, G.ph, G.run, G.v / Math.sqrt(a.scale)); for (let c = 0; c < 8; c++) tg[ARMS[c]] = O[13 + c]; }
       rate = Math.max(rate, 10);
     }
     a.gait = TAU * G.ph + Math.PI / 2;
     if (G.walk > 0.01 && a.attachTo < 0) {
-      const cg = Math.cos(TAU * G.ph), r = G.run, w = G.walk, u = Math.min(G.v / 1.4, 1.5), away = 1 - 1.6 * G.back;
-      if (freeArms) {
-        const sw = w * G.arms * mix(0.31 * u * (1 - 0.45 * G.back), 0.62, r);
-        osc[LR] -= sw * cg; osc[RR] += sw * cg;
-        osc[LE] += w * mix(0.10 * u, 0.16, r) * (1 - cg); osc[RE] += w * mix(0.10 * u, 0.16, r) * (1 + cg);
-      }
+      // as real people do it, each in his own way (human-gait.js)
+      const r = G.run, w = G.walk * (1 - 0.45 * G.back), u = Math.min(G.v / 1.4, 1.5), O = carry(this._own, a.seed, G.ph, r, G.v / Math.sqrt(a.scale));
+      const crew = isCrew(a.role), swing = crew ? w * this._elbowRoom(a, dt) : w;
+      if (freeArms) for (let c = 0; c < 8; c++) osc[ARMS[c]] += swing * O[5 + c] * (crew && (c & 3) === 1 ? 0.5 : 1); // among cars and doors elbows stay in
       if (act !== A_POSE || !a.brace) {
-        osc[SB] += w * (mix(0.028 * u, 0.13 + 0.012 * G.v, r) * away + mix(0.012, 0.03, r) * Math.cos(2 * TAU * (G.ph - 0.03)));
-        const over = Math.sin(TAU * (G.ph - 0.06));
-        osc[SR] += w * mix(0.028, 0.018, r) * over * G.swing; // the shoulders stay nearly level over tilting hips
-        osc[SY] += w * mix(0.105 * u, 0.15, r) * cg * G.swing; osc[HY] -= w * mix(0.06 * u, 0.11, r) * cg * G.swing; osc[HP] -= w * mix(0.010, 0.09, r);
+        osc[SB] += G.walk * mix(0.028 * u, 0.13 + 0.012 * G.v, r) * (1 - 1.6 * G.back) + w * O[0]; osc[SR] += w * O[1]; osc[SY] += w * O[2];
+        osc[HP] += w * O[3] - G.walk * mix(0.010, 0.09, r); osc[HY] += w * O[4];
       }
     }
     G.close = a.exact && a.own && !(G.v > 0.4); // small steps only for whoever shifts about, not for whoever walks
@@ -6589,6 +6590,15 @@ export class CrowdLife {
       if (d > most) fin[c] = was[c] + most; else if (d < -most) fin[c] = was[c] - most;
     }
     was.set(fin);
+  }
+
+  /** How far the arms of a crew swing: hardly at all with somebody right beside them or close to a vehicle. */
+  _elbowRoom(a, dt) {
+    let d = 9;
+    for (let i = MAX_CROWD; i < MAX_ACTORS; i++) { const b = this._actors[i]; if (b !== a && b.active && b.shown) { const q = (a.x - b.x) ** 2 + (a.z - b.z) ** 2; if (q < d) d = q; } }
+    const x = clamp((Math.sqrt(d) - 0.75) / 0.6, 0, 1), to = (0.2 + 0.8 * x * x * (3 - 2 * x)) * (1 - 0.7 * a.calm);
+    a.elbows += (to - a.elbows) * (1 - Math.exp(-(to < a.elbows ? 9 : 3) * dt));
+    return a.elbows;
   }
 
   /** Nobody bends farther than a body does, whoever wrote the pose: soft up to the first number, never beyond the second. */

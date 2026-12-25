@@ -136,6 +136,17 @@ describe("vehicles", () => {
     }
   });
 
+  it("who passes somebody close by takes the shoulder and the arm on that side out of the way", () => {
+    const { rd } = rig("gp"), [c, o] = rd.crew, keep = [c, o].map((q) => [q.h, q.px, q.pz, q.yaw]);
+    c.h = o.h = 1; c.px = c.pz = c.yaw = 0; c.tuckT = 0; o.pz = 0.5;
+    for (const side of [1, -1]) { c.tuckT = 0; o.px = 0.45 * side; expect(rd._passing(c, 1 / 60)).toBe(true); expect(c.tuck).toBe(side); }
+    o.px = 0.45; o.pz = -0.7; expect(rd._passing(c, 1 / 60)).toBe(false); // behind them: past already
+    expect(c.tuckT).toBeGreaterThan(0.2); // and only then does the arm come back
+    for (let k = 0; k < 30; k++) rd._passing(c, 1 / 60);
+    expect(c.tuckT).toBe(0);
+    [c, o].forEach((q, i) => { [q.h, q.px, q.pz, q.yaw] = keep[i]; });
+  });
+
   it("the version for other materials holds no glass, no pictures and nobody inside", () => {
     for (const kind of VEHICLE_KINDS) {
       const g = vehicleGeometry(kind, { plain: true });

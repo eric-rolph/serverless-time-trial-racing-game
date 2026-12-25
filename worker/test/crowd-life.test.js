@@ -823,6 +823,17 @@ describe("CrowdLife and how bad it looks", () => {
     expect(a.pose[LR]).toBeCloseTo(from[LR] + 1, 1);
   });
 
+  it("runs with bent elbows that swing by turns, also somebody who stood there with his arms crossed", () => {
+    const { cl, ctx, free } = audience(5), LR = 5, LE = 7, RR = 8, LT = 18, near = free().find((p) => p.stand < 0), h = cl.castClaim("MARSHAL", near.x, NaN, near.z, 0); lookAt(ctx, new THREE.Vector3(near.x, near.y + 2, near.z + 6), new THREE.Vector3(near.x, near.y + 1, near.z));
+    expect(h).toBeGreaterThanOrEqual(0); const a = cl._castOf(h); a.seed = 0.1; a.tread.is(0.1); run(cl, ctx, 2);
+    expect(a.fin[LT]).toBeGreaterThan(1.2); // arms crossed
+    cl.castWalk(h, a.x + 30, a.z, 3.2); run(cl, ctx, 1.2);
+    let l = [9, -9], r = [9, -9], elbow = 9, twist = 0;
+    run(cl, ctx, 1.6, () => { const f = a.fin; l = [Math.min(l[0], f[LR]), Math.max(l[1], f[LR])]; r = [Math.min(r[0], f[RR]), Math.max(r[1], f[RR])]; elbow = Math.min(elbow, f[LE]); twist = Math.max(twist, f[LT]); });
+    expect(a.tread.run).toBeGreaterThan(0.9); expect(elbow).toBeGreaterThan(1.3); expect(twist).toBeLessThan(0.9);
+    for (const q of [l, r]) { expect(q[1] - q[0]).toBeGreaterThan(0.35); expect(q[0]).toBeLessThan(-0.4); expect(q[1]).toBeLessThan(0.5); } // elbows go back, hands do not reach out ahead
+  });
+
   it("holds the applause while something still burns", () => {
     const { cl, ctx, crash } = audience(5, { emitExtinguisherSpray: () => 0, suppressWorldFire: () => 1 });
     crash();

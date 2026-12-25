@@ -1579,8 +1579,10 @@ export class Mover {
       const h = F[i ? AT.HANG_R : AT.HANG_L];
       copy(h.p, b.limbs[i].shoulder);
       turn(_a, b.chestQ, FWD);
-      euler(h.q, Math.atan2(_a[0], _a[2]), (i ? 1 : -1) * this.swing * (0.9 - 0.42 * this.pump) - 0.06 * brisk - 0.66 * this.pump, 0);
-      h.p[1] += 0.19 * this.pump;
+      // measured on people who walk (human-gait.js): one arm swings farther than the other, and the elbow folds as the arm goes ahead
+      const go = (i ? 1 : -1) * this.swing * (1 + (i ? 1 : -1) * 0.22 * Math.sin(this.seed * 2.3)), ahead = Math.max(0, -go) * (1 - this.pump);
+      euler(h.q, Math.atan2(_a[0], _a[2]), go * (0.9 - 0.42 * this.pump) - 0.06 * brisk - 0.66 * this.pump - 0.25 * ahead, 0);
+      h.p[1] += 0.19 * this.pump + 0.11 * ahead;
       addS(h.p, h.p, _a, -0.10 * this.pump);
     }
     for (let i = 0; i < 2; i++) {
