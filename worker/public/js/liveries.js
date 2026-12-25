@@ -9,6 +9,7 @@
 import * as THREE from "../vendor/three.module.js";
 import { HUB_R } from "./car-size.js";
 import { teamZones } from "./car-shape.js";
+import { DRAWINGS } from "./paint-designs.js";
 import { LOW_PICTURES } from "./loader.js";
 import { packLater } from "./texture-pack.js";
 
@@ -146,6 +147,7 @@ export function resolveTeamLivery(input) {
   if (typeof input === "string") return resolveByText(input) ?? first;
   if (typeof input === "number") return resolveTeamByHex(input);
   if (typeof input !== "object") return first;
+  if (input.custom) return input; // the player's own paint (paint-designs.js)
   if (TEAM_BY_ID.has(input.teamId)) return TEAM_BY_ID.get(input.teamId);
   if (TEAM_BY_ID.has(input.id)) return TEAM_BY_ID.get(input.id);
   const named = typeof input.team === "string" ? resolveByText(input.team) : null;
@@ -1095,14 +1097,49 @@ const luma = (css) => {
   return 0.299 * ((h >> 16) & 255) + 0.587 * ((h >> 8) & 255) + 0.114 * (h & 255);
 };
 
+const drawDesign = (pen, side, c, t) => (DESIGNS[t.design ?? t.id] ?? DRAWINGS[t.design])(pen, side, c, t);
+
+/**
+ * Ink of a printed mark. The teams' own paint has it by hand; on the player's own paint it is the colour of the car that
+ * reads best on what lies below, and where the ground is busy the mark gets a plate of its own, as on real cars.
+ * Worked out once for each paint on the whole picture; the fine picture is painted in tiles and takes the same.
+ */
+function printer(pen, t, view, c, ink) {
+  if (!t.custom) return (key) => c[ink[key]];
+  const known = (t.inks[view] ??= {});
+  return (key, zone, u = 0, v = 0, along = [1, 0], plate = true) => {
+    if (!zone) return c.hi;
+    const name = `${key} ${u.toFixed(2)} ${v.toFixed(2)}`;
+    if (!known[name]) {
+      const m = pen.ctx.getTransform(), tones = [];
+      for (const q of [-0.42, -0.21, 0, 0.21, 0.42]) for (const h of [-0.3, 0.3]) {
+        const [x, y] = pen.map(u + along[0] * q * zone.len + along[1] * h * zone.cap, v + along[1] * q * zone.len + along[0] * h * zone.cap);
+        const d = pen.ctx.getImageData(Math.round(m.a * x + m.e), Math.round(m.d * y + m.f), 1, 1).data;
+        tones.push([0.299 * d[0] + 0.587 * d[1] + 0.114 * d[2], `#${[d[0], d[1], d[2]].map((n) => n.toString(16).padStart(2, "0")).join("")}`]);
+      }
+      const worst = (col, all) => Math.min(...all.map(([l]) => Math.abs(l - luma(col))));
+      const inks = [c.hi, c.acc, c.sec, c.pri, "#ffffff", "#0b0d12"], best = (all) => inks.find((i) => worst(i, all) > 105) ?? inks.reduce((a, b) => (worst(b, all) > worst(a, all) ? b : a));
+      const colour = best(tones);
+      if (worst(colour, tones) > 62) known[name] = { colour };
+      else { const ground = tones.sort((a, b) => a[0] - b[0])[tones.length >> 1]; known[name] = { colour: best([ground]), ground: ground[1] }; }
+    }
+    const { colour, ground } = known[name];
+    if (ground && plate) pen.fill([[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([q, h]) => { const a = q * zone.len * 0.54, b = h * zone.cap * 0.85, k = zone.tilt ?? 0; return along[0] ? [u + a, v + b + a * k] : [u + b, v + a]; }), ground, t.coat);
+    return colour;
+  };
+}
+
+/** Second colour of a crest on the player's own paint: whichever of the car's colours stands out most from the first. */
+const against = (first, c) => [c.pri, c.sec, c.acc, c.hi].reduce((a, b) => (Math.abs(luma(b) - luma(first)) > Math.abs(luma(a) - luma(first)) + 12 ? b : a));
+
 function paintTop(ctx, sCtx, t) {
   const pen = new Pen(ctx, sCtx, TOP_W / 2, TOP_H / LENGTH, (x, z) => [(0.5 - x / 2) * TOP_W, ((Z_FRONT - z) / LENGTH) * TOP_H], 1);
   pen.unmap = (px, py) => [(0.5 - px / TOP_W) * 2, Z_FRONT - (py / TOP_H) * LENGTH];
-  const c = colours(t), ink = INKS[t.id], wing = WINGS[t.id], Z = teamZones(t.id, LIVERY_ZONES).top;
+  const c = colours(t), ink = INKS[t.id], wing = t.wings ?? WINGS[t.id], Z = teamZones(t.id, LIVERY_ZONES).top, say = printer(pen, t, "top", c, ink);
   pen.print = t.finish === "satin" ? PRINT_SATIN : PRINT;
   const rect = (x0, x1, z0, z1, col, finish = t.coat) => pen.fill([[x0, z0], [x1, z0], [x1, z1], [x0, z1]], col, finish);
   rect(-1.02, 1.02, Z_REAR - 0.1, Z_FRONT + 0.1, c.pri);
-  DESIGNS[t.id](pen, false, c, t);
+  drawDesign(pen, false, c, t);
   for (const s of [-1, 1]) {
     rect(0.16 * s, 1.02 * s, 1.80, 2.30, c[wing.front]);
     // A line along the trailing edge, which runs back towards the endplates.
@@ -1114,14 +1151,14 @@ function paintTop(ctx, sCtx, t) {
 
   // Nose marks are read from the front.
   const back = Math.PI;
-  drawCrest(pen, t, Z.noseCrest.x, Z.noseCrest.z, Z.noseCrest.cap / 2, t.id === "nocturne" ? -back / 2 : back, c[ink.body], c[CREST_INK[t.id] ?? ink.number], c[ink.body]);
-  pen.text(String(t.number), 0, Z.noseNumber.z, Z.noseNumber.len, Z.noseNumber.cap, back, c[ink.number], NUMERALS[t.id]);
-  drawPartner(pen, t.partners[2], Z.noseText, 0, Z.noseText.z, back, c[ink.body]);
+  drawCrest(pen, t, Z.noseCrest.x, Z.noseCrest.z, Z.noseCrest.cap / 2, t.id === "nocturne" ? -back / 2 : back, say("body", Z.noseCrest, 0, Z.noseCrest.z), t.custom ? against(say("body", Z.noseCrest, 0, Z.noseCrest.z, [1, 0], false), c) : c[CREST_INK[t.id] ?? ink.number], say("body", Z.noseCrest, 0, Z.noseCrest.z, [1, 0], false));
+  pen.text(String(t.number), 0, Z.noseNumber.z, Z.noseNumber.len, Z.noseNumber.cap, back, say("number", Z.noseNumber, 0, Z.noseNumber.z), NUMERALS[t.id]);
+  drawPartner(pen, t.partners[2], Z.noseText, 0, Z.noseText.z, back, say("body", Z.noseText, 0, Z.noseText.z));
   for (const s of [-1, 1]) {
-    drawPartner(pen, t.partners[1], Z.deck, Z.deck.x * s, Z.deck.z, (s * Math.PI) / 2, c[ink.body]);
-    drawPartner(pen, t.partners[0], Z.frontWing, Z.frontWing.x * s, Z.frontWing.z, back - Math.atan(Z.frontWing.tilt) * s, c[ink.front]);
+    drawPartner(pen, t.partners[1], Z.deck, Z.deck.x * s, Z.deck.z, (s * Math.PI) / 2, say("body", Z.deck, Z.deck.x * s, Z.deck.z, [0, 1]));
+    drawPartner(pen, t.partners[0], Z.frontWing, Z.frontWing.x * s, Z.frontWing.z, back - Math.atan(Z.frontWing.tilt) * s, say("front", Z.frontWing, Z.frontWing.x * s, Z.frontWing.z, [1, 0], false));
   }
-  pen.text(t.titleSponsor, 0, Z.rearWing.z, Z.rearWing.len, Z.rearWing.cap, 0, c[ink.wing], LETTERING[t.id]);
+  pen.text(t.titleSponsor, 0, Z.rearWing.z, Z.rearWing.len, Z.rearWing.cap, 0, say("wing", Z.rearWing, 0, Z.rearWing.z), LETTERING[t.id]);
   paintRescueSigns(pen);
 }
 
@@ -1146,7 +1183,7 @@ function paintSide(ctx, sCtx, t, dir) {
   pen.unmap = dir > 0
     ? (px, py) => [Z_FRONT - (px / SIDE_W) * LENGTH, Y_TOP - ((py - y0) / STRIP_H) * HEIGHT]
     : (px, py) => [Z_REAR + (px / SIDE_W) * LENGTH, Y_TOP - ((py - y0) / STRIP_H) * HEIGHT];
-  const c = colours(t), ink = INKS[t.id], wing = WINGS[t.id], Z = teamZones(t.id, LIVERY_ZONES).side;
+  const c = colours(t), ink = INKS[t.id], wing = t.wings ?? WINGS[t.id], Z = teamZones(t.id, LIVERY_ZONES).side, say = printer(pen, t, `side${dir}`, c, ink), on = (key, z) => say(key, z, z.z, z.y);
   pen.print = t.finish === "satin" ? PRINT_SATIN : PRINT;
   for (const g of [ctx, sCtx]) {
     if (!g) continue;
@@ -1157,7 +1194,7 @@ function paintSide(ctx, sCtx, t, dir) {
   }
   const rect = (z0, z1, a, b, col, finish = t.coat) => pen.fill([[z0, a], [z1, a], [z1, b], [z0, b]], col, finish);
   rect(Z_REAR - 0.1, Z_FRONT + 0.1, Y_BOTTOM - 0.1, Y_TOP + 0.1, c.pri);
-  DESIGNS[t.id](pen, true, c, t);
+  drawDesign(pen, true, c, t);
   pen.fill([[2.55, -0.30], [2.55, -0.12], [0.75, -0.065], [0.40, -0.050], [-2.35, -0.050], [-2.35, -0.30]], "#14161b", CARBON);
   // Plates of both wings and the mirror housings stand clear of the body in this view.
   rect(HUB_R - 0.155, Z_REAR - 0.1, Y_BOTTOM - 0.1, Y_TOP + 0.1, c[wing.rearPlate]);
@@ -1168,13 +1205,13 @@ function paintSide(ctx, sCtx, t, dir) {
 
   const tilt = (z) => Math.atan(z.tilt * ((STRIP_H / HEIGHT) / (SIDE_W / LENGTH))) * dir;
   const L = LETTERING[t.id], N = NUMERALS[t.id], num = String(t.number);
-  pen.text(t.titleSponsor, Z.title.z, Z.title.y, Z.title.len, Z.title.cap, tilt(Z.title), c[ink.body], L);
-  pen.text(num, Z.number.z, Z.number.y, Z.number.len, Z.number.cap, 0, c[ink.number], N);
-  pen.text(t.driverShort, Z.driver.z, Z.driver.y, Z.driver.len, Z.driver.cap, tilt(Z.driver), c[ink.body], PLAIN);
-  drawPartner(pen, t.secondarySponsor, Z.second, Z.second.z, Z.second.y, tilt(Z.second), c[ink.body]);
-  drawCrest(pen, t, Z.crest.z, Z.crest.y, Z.crest.cap / 2, 0, c[ink.body], c[CREST_INK[t.id] ?? ink.number], c[ink.body]);
-  drawPartner(pen, t.partners[3], Z.nose, Z.nose.z, Z.nose.y, tilt(Z.nose), c[ink.body]);
-  if (ink.fin) drawPartner(pen, t.partners[1], Z.fin, Z.fin.z, Z.fin.y, tilt(Z.fin), c[ink.fin]);
+  pen.text(t.titleSponsor, Z.title.z, Z.title.y, Z.title.len, Z.title.cap, tilt(Z.title), on("body", Z.title), L);
+  pen.text(num, Z.number.z, Z.number.y, Z.number.len, Z.number.cap, 0, on("number", Z.number), N);
+  pen.text(t.driverShort, Z.driver.z, Z.driver.y, Z.driver.len, Z.driver.cap, tilt(Z.driver), on("body", Z.driver), PLAIN);
+  drawPartner(pen, t.secondarySponsor, Z.second, Z.second.z, Z.second.y, tilt(Z.second), on("body", Z.second));
+  drawCrest(pen, t, Z.crest.z, Z.crest.y, Z.crest.cap / 2, 0, on("body", Z.crest), t.custom ? against(on("body", Z.crest), c) : c[CREST_INK[t.id] ?? ink.number], on("body", Z.crest));
+  drawPartner(pen, t.partners[3], Z.nose, Z.nose.z, Z.nose.y, tilt(Z.nose), on("body", Z.nose));
+  if (ink.fin) drawPartner(pen, t.partners[1], Z.fin, Z.fin.z, Z.fin.y, tilt(Z.fin), on("fin", Z.fin));
   const plateInk = (ground, wanted) => (Math.abs(luma(c[wanted]) - luma(c[ground])) > 60 ? c[wanted] : luma(c[ground]) > 120 ? c.sec : c.hi);
   drawPartner(pen, t.partners[0], Z.frontPlate, Z.frontPlate.z, Z.frontPlate.y, tilt(Z.frontPlate), plateInk(wing.frontPlate, ink.plate));
   pen.text(num, Z.rearNumber.z, Z.rearNumber.y, Z.rearNumber.len, Z.rearNumber.cap, 0, plateInk(wing.rearPlate, ink.rear), N);
@@ -1228,14 +1265,19 @@ export function getNeutralLiveryFallbackTexture() {
 /** The pictures of a team, painted once. Without a canvas (tests, tools) all of them are null. */
 export function getTeamLiveryTextures(teamInput) {
   const t = resolveTeamLivery(teamInput);
-  if (_teamTexCache.has(t.id)) return _teamTexCache.get(t.id);
+  const key = t.paintKey ?? t.id;
+  if (_teamTexCache.has(key)) return _teamTexCache.get(key);
+  if (t.custom) for (const [k, old] of _teamTexCache) if (old.team.custom) { // only the paint on the car is kept, not every one that was tried
+    for (const x of [old.topMap, old.sideMap, old.topSpecMap, old.sideSpecMap, old.helmetMap]) x?.dispose();
+    _teamTexCache.delete(k);
+  }
 
   const k = LOW_PICTURES ? 0.5 : 1, sheet = (w, h, scale) => { const c = makeCanvas(w * scale, h * scale); c?.ctx.scale(scale, scale); return c; };
   const top = sheet(TOP_W, TOP_H, k), side = sheet(SIDE_W, SIDE_H, k);
   const topFinish = sheet(TOP_W, TOP_H, k / 2), sideFinish = sheet(SIDE_W, SIDE_H, k / 2);
   if (!top || !side || !topFinish || !sideFinish) {
     const empty = { team: t, topMap: null, sideMap: null, topSpecMap: null, sideSpecMap: null, helmetMap: null };
-    _teamTexCache.set(t.id, empty);
+    _teamTexCache.set(key, empty);
     return empty;
   }
   paintTop(top.ctx, topFinish.ctx, t);
@@ -1257,7 +1299,7 @@ export function getTeamLiveryTextures(teamInput) {
     sideSpecMap: texture(sideFinish.cv, false),
     helmetMap: createTeamHelmetTexture(t),
   };
-  _teamTexCache.set(t.id, pack);
+  _teamTexCache.set(key, pack);
   return pack;
 }
 

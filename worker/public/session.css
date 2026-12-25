@@ -2352,3 +2352,11 @@ body:has(#board:not([hidden])) #drive { font-size:clamp(19px,1.72vw,30px); white
 #shareNote { min-height:22px; margin:8px 26px 20px; font-size:15px; color:var(--good) }
 #captionWrap { pointer-events:auto; display:inline-flex; align-items:center; gap:8px; min-height:38px; padding:4px 14px; font-size:15px; font-weight:600; background:#0b1321ed; border:var(--rule); border-radius:4px; cursor:pointer }
 @media (max-width:600px) { .licence { grid-template-columns:1fr; padding:16px 16px 18px 26px } .licence .no { bottom:auto; top:-8px; font-size:110px } #driverBody { padding:12px 14px } .totals { grid-template-columns:repeat(3,1fr) } .driven { grid-template-columns:1fr 1fr } #shareCanvas { width:calc(100% - 28px); margin-inline:14px } #shareText, #shareRow, #shareNote { margin-inline:14px } }
+
+/* Paint of the player's own car: design, colours and finish below the teams. */
+#paintRow { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px }
+#paintRow select, #paintRow button { min-height:34px; padding:4px 10px; border:1px solid #ffffff40; border-radius:4px; background:#111827e0; color:#fff; font:600 14px/1.2 "Titillium Web",sans-serif; cursor:pointer }
+#paintRow select { flex:1 1 118px; min-width:0 }
+#paintRow select:hover, #paintRow button:hover { border-color:#fff }
+body.ai-race-mode #paintRow { flex-wrap:nowrap; width:min(520px,46vw) } body.ai-race-mode #paintRow select { flex:1 1 0; padding-inline:6px 2px; font-size:13px } body.ai-race-mode #paintRow button { flex:none; padding-inline:8px; font-size:13px }
+@media (max-width:820px) { #paintRow { gap:8px } #paintRow select, #paintRow button { min-height:40px } }

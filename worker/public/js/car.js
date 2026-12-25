@@ -7171,7 +7171,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
 
   // --- Procedural PBR Material Palette --------------------------------------
   const carbonTex = translucent ? {} : getCarbonTextures();
-  const teamPack = translucent ? {} : getTeamLiveryTextures(activeTeam.id);
+  const teamPack = translucent ? {} : getTeamLiveryTextures(activeTeam);
   const liveryTex = translucent ? {} : getLiveryTextures(colorHex);
   const grilleTex = translucent ? {} : getRadiatorMeshTextures();
   const nomexTex = translucent ? {} : getNomexTextures();
@@ -14831,14 +14831,14 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
           fineSide.begun = fineSide.on;
         } else if (fineSide.map.step(renderer)) {
           liveryUniforms.uLiverySide.value = fineSide.map.texture;
-          getTeamLiveryTextures(activeTeam.id).sideMap?.dispose(); // off the card, not gone: whoever shows it again brings it back
+          getTeamLiveryTextures(activeTeam).sideMap?.dispose(); // off the card, not gone: whoever shows it again brings it back
         }
       };
     }
     group.userData.setLiveryDetail = (on) => {
       if (fineSide.on === Boolean(on)) return;
       fineSide.on = Boolean(on);
-      liveryUniforms.uLiverySide.value = getTeamLiveryTextures(activeTeam.id).sideMap ?? neutralFallbackTex;
+      liveryUniforms.uLiverySide.value = getTeamLiveryTextures(activeTeam).sideMap ?? neutralFallbackTex;
       if (!on) fineSide.map?.dispose();
       restartFineSide();
     };
@@ -14851,7 +14851,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     const next = resolveTeamLivery(nextTeamOrId);
     activeTeam = next;
     group.userData.teamLivery = next;
-    const nextPack = getTeamLiveryTextures(next.id);
+    const nextPack = getTeamLiveryTextures(next);
     const hasTex = Boolean(nextPack.topMap && nextPack.sideMap);
     liveryUniforms.uHasLivery.value = hasTex ? 1.0 : 0.0;
     liveryUniforms.uLiveryTop.value = nextPack.topMap ?? neutralFallbackTex;
