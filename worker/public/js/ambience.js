@@ -3814,6 +3814,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     });
   };
   let tireFasciaMesh = null;
+  const drawnFronts = []; // the same seen from above, for whoever walks there (drawn-solids.js)
   const tireWallRecords = [];
   const tiresByProp = new Map();
   const tyreChunks = [], farDrums = [];
@@ -5839,7 +5840,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
         let windSum = 0;
         for (let i = 0; i < pts.length; i++) {
           const pt = pts[i];
-          if (i > 0) uAcc += Math.hypot(pt.x - pts[i - 1].x, pt.z - pts[i - 1].z);
+          if (i > 0) { uAcc += Math.hypot(pt.x - pts[i - 1].x, pt.z - pts[i - 1].z); drawnFronts.push(pts[i - 1].x, pts[i - 1].z, pt.x, pt.z); }
           if (i < pts.length - 1) {
             const tx = pts[i + 1].x - pt.x;
             const tz = pts[i + 1].z - pt.z;
@@ -9023,6 +9024,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   }
 
   group.userData.worldColliders = worldColliders;
+  group.userData.drawnFronts = drawnFronts;
   group.userData.layout = layout;
   group.userData.grandstands = grandstands;
   group.userData.pitLane = layout.pitLane || null;

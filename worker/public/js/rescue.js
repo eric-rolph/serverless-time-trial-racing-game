@@ -28,6 +28,7 @@ import { CrewThings } from "./rescue-things.js";
 import { CrewIdle } from "./crew-idle.js";
 import { CrewSpace, CAR_RIDE, touch } from "./crew-space.js";
 import { DriverScene } from "./driver-scene.js";
+import { DrawnSolids } from "./drawn-solids.js";
 import { MedicalStage } from "./rescue-medical.js";
 import { RescueRiders } from "./rescue-riders.js";
 import { NGLOW, RescueLights } from "./rescue-lights.js";
@@ -57,6 +58,7 @@ export class RescuePlanner {
     this.track = track;
     this.layout = layout;
     this.ground = ground;
+    this.drawn = null; // drawn-solids.js: only people ask it, the lanes of the vehicles are laid without it
     this.ready = false;
     // results of locate() and at()
     this.s = 0; this.lat = 0; this.dist = 0;
@@ -167,7 +169,7 @@ export class RescuePlanner {
       const o = this.cellItems[q] * 7, dx = x - B[o], dz = z - B[o + 1];
       if (Math.abs(dx * B[o + 2] - dz * B[o + 3]) <= B[o + 4] + m && Math.abs(dx * B[o + 3] + dz * B[o + 2]) <= B[o + 5] + m) return B[o + 6] || 1e-6;
     }
-    return 0;
+    return this.drawn?.hit(x, z, m) ? -1e6 : 0;
   }
 
   /** Does an upright box (half length hl along its heading, half width hw) touch anything solid? */
@@ -1143,6 +1145,7 @@ void main() {
     sc.acc = ok ? left : -left;
     sc.sweepX = pos.x; sc.sweepZ = pos.z;
     if (sc.upside) this._roll(sc);
+    (this.plan.drawn ??= new DrawnSolids(this.ambience)).near(pos.x, pos.z);
     this.space.field(sc.index, pos.x, pos.z);
   }
 
@@ -2262,6 +2265,8 @@ void main() {
     if (!K.castPos(c.h, p)) { this._lost(c); return; } // taken back by crowd-life
     K.castBrace?.(c.h, c.hold > 0, c.prop === "BAG" || c.prop === "EXTINGUISHER" ? 0.6 : 0);
     c.px = p.x; c.pz = p.z; c.py = p.y; S.about(c.px, c.pz);
+    if (((c.beat = (c.beat | 0) + 1) & 7) === 0) c.tightly = this.plan.hit(c.px, c.pz, 0.5) ? 1 : 1 - clamp((S.room(c.px, c.pz, c.id) - 0.35) / 0.45, 0, 1);
+    K.castCalm?.(c.h, c.tightly || 0);
     c.yaw = wrapPi(c.yaw + wrapPi(c.face - c.yaw) * (1 - Math.exp(-(c.moving ? 7 : 4.5) * dt)));
     const known = c.hint >= 0, lat0 = c.lat;
     c.hint = this.plan.locate(c.px, c.pz, c.hint); c.s = this.plan.s; c.lat = this.plan.lat;

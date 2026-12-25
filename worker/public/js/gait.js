@@ -22,6 +22,8 @@ const SPRING = Math.atan2(TIP, TOE - BALL);             // from here on a rollin
 const LONGEST = Math.sqrt(THIGH * THIGH + SHANK * SHANK + 2 * THIGH * SHANK * Math.cos(0.12)); // no knee is ever quite straight
 const FREE_HIP = 1.1;                                   // both thighs higher than this: they sit, and the pose keeps the legs
 
+const SWIFT = [14, 12, 20, 30, 30];                       // the fastest a leg turns, spreads, swings, bends and rolls over the foot [rad/s]
+
 const clamp = (x, a, b) => x < a ? a : x > b ? b : x;
 const mix = (a, b, t) => a + (b - a) * t;
 const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
@@ -53,11 +55,11 @@ export class Gait {
     this.U = new Float64Array([-1, -1]);                                      // how far a step has come, -1: the foot stands
     this.X0 = pair(); this.Y0 = pair(); this.Z0 = pair(); this.W0 = pair(); this.P0 = pair();
     this.XT = pair(); this.YT = pair(); this.ZT = pair(); this.WT = pair();
-    this.DUR = pair(); this.LONG = pair(); this.AGE = pair(); this.DUE = pair(); this.SET = pair(); this.C = pair(); this.NEED = pair();
+    this.DUR = pair(); this.LONG = pair(); this.AGE = pair(); this.DUE = pair(); this.SET = pair(); this.C = pair(); this.NEED = pair(); this.NEW = pair();
     this.HX = pair(); this.HZ = pair(); this.HY = pair(); this.HF = new Float64Array([1, 1]);
     this.FLAT = new Float64Array([1, 1]); this.LOW = pair(); this.LIE = pair(); this.TT = pair(); this.ST = pair(); this.GX = pair(); this.GZ = pair(); // a shin that lies on the ground: height of the ankle, how far the foot has turned over
     this.OX = pair(); this.OZ = pair(); this.OW = pair();                     // how they like to stand
-    this.DUTY = pair(); this.leg = new Float64Array(33);                      // see legs(); 12: how far the legs are the ones worked out here, from 13 on how the feet lie
+    this.DUTY = pair(); this.leg = new Float64Array(33); this.was = new Float64Array(14); this.cut = true;                      // see legs(); 12: how far the legs are the ones worked out here, from 13 on how the feet lie
     this.on = false;
     this.is(seed);
   }
@@ -186,7 +188,7 @@ export class Gait {
 
   _lift(i, dur) {
     this.U[i] = 0; this.DUR[i] = dur; this.X0[i] = this.X[i]; this.Y0[i] = this.Y[i]; this.Z0[i] = this.Z[i]; this.W0[i] = this.W[i]; this.P0[i] = this.P[i]; this.SET[i] = 0; this.DUE[i] = 0;
-    this.XT[i] = this.X[i]; this.ZT[i] = this.Z[i]; this.YT[i] = this.Y[i]; this.WT[i] = this.W[i];
+    this.XT[i] = this.X[i]; this.ZT[i] = this.Z[i]; this.YT[i] = this.Y[i]; this.WT[i] = this.W[i]; this.NEW[i] = 1;
   }
 
   /** Where the foot in the air will come down: ahead of where the body will be by then. */
@@ -219,7 +221,12 @@ export class Gait {
     }
     const l = Math.hypot(ox, oz), most = 0.60 * s;
     if (l > most) { ox *= most / l; oz *= most / l; }
-    this.XT[i] = bx + c * ox + n * oz; this.ZT[i] = bz - n * ox + c * oz; this.WT[i] = wd;
+    let tx = bx + c * ox + n * oz, tz = bz - n * ox + c * oz;
+    if (!this.NEW[i]) { // under way already: another place is reached by a bend, not by a jump
+      const ex = tx - this.XT[i], ez = tz - this.ZT[i], e = Math.hypot(ex, ez), can = (2.2 * s + 1.4 * this.v) * this.dt; if (e > can) { tx = this.XT[i] + ex / e * can; tz = this.ZT[i] + ez / e * can; }
+      wd = this.WT[i] + clamp(wrap(wd - this.WT[i]), -7 * this.dt, 7 * this.dt);
+    }
+    this.NEW[i] = 0; this.XT[i] = tx; this.ZT[i] = tz; this.WT[i] = wd;
     this.YT[i] = ground.under(this.XT[i], this.ZT[i]);
   }
 
@@ -329,7 +336,7 @@ export class Gait {
         if (this.going) this.DUR[i] = Math.min(0.62, 2 * (1 - duty) / this.cad);
         // the other foot is being left behind to the side, or twisted: hurry
         const lat = this.going ? Math.abs((this.X[j] - this.x) * this.vz - (this.Z[j] - this.z) * this.vx) / (this.v * s) : 0, far = this.going && this.run < 0.5 ? -((this.X[j] - this.x) * this.vx + (this.Z[j] - this.z) * this.vz) / (this.v * s) - 0.47 * Math.min(1.1, this.v / s * duty * 2 / this.cad) : 0;
-        this.U[i] += dt / this.DUR[i] * (this.U[j] < 0 ? 1 + 2 * smooth(0.20, 0.42, lat) + 2 * smooth(0.05, 0.22, far) + smooth(0.6, 1.1, Math.abs(wrap(this.W[j] - this.yaw))) : 1);
+        this.U[i] += dt / Math.max(0.20 * Math.sqrt(s), this.DUR[i] / Math.min(2.2, this.U[j] < 0 ? 1 + 2 * smooth(0.20, 0.42, lat) + 2 * smooth(0.05, 0.22, far) + smooth(0.6, 1.1, Math.abs(wrap(this.W[j] - this.yaw))) : 1)); // nobody puts a foot anew in less than a fifth of a second
         if (this.U[i] < 0.90) this._aim(i, y, ground);
         if (this.U[i] >= 0.74 && this.SET[i] < 2) {
           this.SET[i] = this.U[i] >= 0.90 ? 2 : 1; this._slope(i, ground);
@@ -410,6 +417,8 @@ export class Gait {
    * hip, knee, foot against the shin, foot tilted. `P` with its indices: the angles of the pose, for those who sit or lie.
    */
   legs(f, o, P, HL, KL, HR, KR, HA) {
+    // no leg jumps, whatever it was told; only after a cut it may be somewhere else at once
+    const was = this.was, keep = !this.cut && this.dt > 0 && this.dt < 0.25 && Math.hypot(f[o + 9] - was[12], f[o + 11] - was[13]) < 0.4 + 8 * this.dt; was.set(this.leg.subarray(0, 12)); was[12] = f[o + 9]; was[13] = f[o + 11]; this.cut = false;
     const out = this.leg, b = out[12] = this.blend * this.blend * (3 - 2 * this.blend), s = this.s;
     for (let i = 0; i < 2; i++) {
       const g = i ? -1 : 1, q = i * 6, ph = P[i ? HR : HL], pk = P[i ? KR : KL], pa = P[HA];
@@ -445,6 +454,7 @@ export class Gait {
       out[q] = t * e; out[q + 1] = mix(pa, a * g, e); out[q + 2] = mix(ph, h, e); out[q + 3] = mix(pk, k, e); out[q + 4] = mix(clamp(lift - up + h - k, -0.62, 1.0), 0.95, lie);
       if (this.U[i] < 0) this.NEED[i] = Math.max(0, -0.42 - (lift - up + h - k)); // no ankle bends farther: the heel has to come up
       out[q + 5] = clamp(this.SIDE[i] - a, -0.4, 0.4) * e * (1 - lie);
+      if (keep) for (let n = 0; n < 5; n++) { const most = SWIFT[n] * this.dt, d = out[q + n] - was[q + n]; if (d > most) out[q + n] = was[q + n] + most; else if (d < -most) out[q + n] = was[q + n] - most; }
       // the sole as it lies on the ground: across, up, ahead
       const tip = h - k - out[q + 4], ch = Math.cos(tip), sh = Math.sin(tip), o3 = this.SIDE[i], cs = Math.cos(o3), ss = Math.sin(o3), m = 13 + i * 9;
       out[31 + i] = e * (1 - lie);
