@@ -689,7 +689,7 @@ describe("CrowdLife at the front rail", () => {
 describe("CrowdLife and how bad it looks", () => {
   const { POINT, PHONE, ARMS_CROSSED, COVER_MOUTH, TURN_AWAY, GASP, CLAP, THUMBS_UP } = CROWD_LIFE_LIMITS.acts;
   /** What people do who have seen something terrible. */
-  const SOLEMN = [GASP, POINT, PHONE, ARMS_CROSSED, HANDS_HEAD, COVER_MOUTH, TURN_AWAY];
+  const SOLEMN = [GASP, POINT, PHONE, ARMS_CROSSED, HANDS_HEAD, COVER_MOUTH, TURN_AWAY, 82, 83, 86, 88]; // the last ones: on their knees, weeping, hands folded, awe-struck
   /** Everybody in front of the main stand; the player's car sits at the wall it hit. */
   const audience = (seed = 5, effects) => {
     const r = rig("gp", { seed, effects });
@@ -1012,23 +1012,23 @@ describe("CrowdLife people for other modules", () => {
     expect(heard[0][1]).toBe(data);
   });
 
-  it("keeps 14 crew and 20 camp places, and never takes a spectator's", () => {
+  it("keeps 26 crew and 20 camp places, and never takes a spectator's", () => {
     const { cl, ctx, o } = stage();
-    expect(CROWD_LIFE_LIMITS).toMatchObject({ maxActors: 70, crowdActors: 36, rescueActors: 14, campActors: 20 });
+    expect(CROWD_LIFE_LIMITS).toMatchObject({ maxActors: 82, crowdActors: 36, rescueActors: 26, campActors: 20 });
     const crew = [], camp = [];
     for (let i = 0; i < 30; i++) {
       crew.push(cl.castClaim(CREW[i % CREW.length], o.x + i * 0.7, NaN, o.z, 0, { group: 3 }));
       camp.push(cl.castClaim(CAMP[i % CAMP.length], o.x + i * 0.7, NaN, o.z + 3, 0, { group: 4 }));
     }
-    expect(crew.filter((h) => h > 0)).toHaveLength(14);
+    expect(crew.filter((h) => h > 0)).toHaveLength(26);
     expect(camp.filter((h) => h > 0)).toHaveLength(20);
-    expect(new Set([...crew, ...camp].filter((h) => h > 0)).size).toBe(34);
-    expect([cl.castCount(3), cl.castCount(4)]).toEqual([14, 20]);
+    expect(new Set([...crew, ...camp].filter((h) => h > 0)).size).toBe(46);
+    expect([cl.castCount(3), cl.castCount(4)]).toEqual([26, 20]);
     expect(cl.castClaim("DOG", o.x, NaN, o.z, 0)).toBe(-1);
     expect(cl.castClaim("MARSHAL", NaN, 0, o.z, 0)).toBe(-1);
     cl._dirTimer = 0;
     run(cl, ctx, 8);
-    expect(cl.stats.castActors).toBe(34);
+    expect(cl.stats.castActors).toBe(46);
     expect(activeActors(cl).filter((a) => a.i < 36 && !a.cast).length).toBeGreaterThan(5);
     // Everybody has a set of limbs to themselves
     const slots = activeActors(cl).map((a) => a.mi);

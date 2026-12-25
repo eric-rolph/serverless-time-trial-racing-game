@@ -295,7 +295,7 @@ const DECK_Z = -1.62;      // where a car's middle rests on it
 
 /** Lamps that get a glow around them: [x, y, z, colour 0 blue 1 amber 2 green, flash slot 0 left 1 right 2 centre]. */
 const BLUE = 0, AMBER = 1;
-const FLEET = ["firePickup", "medicalCar", "rescueTruck", "ambulance", "craneFlatbed", "firePickup", "medicalCar"];
+const FLEET = ["firePickup", "medicalCar", "rescueTruck", "ambulance", "craneFlatbed", "firePickup", "medicalCar", "rescueTruck", "ambulance", "craneFlatbed"]; // two of everything: a second accident does not wait for the first
 
 class Vehicle {
   constructor(dir, kind, index) {
@@ -726,7 +726,7 @@ const J_M1 = 0, J_M2 = 1, J_F1 = 2, J_F2 = 3, J_D1 = 4, J_D2 = 5, J_T1 = 6, J_T2
 const NJOB = 13;
 const JOB_ROLE = ["MARSHAL", "MARSHAL", "FIRE", "FIRE", "MEDIC", "MEDIC", "RECOVERY", "RECOVERY", "RECOVERY", "MEDIC", "MEDIC", "RECOVERY", "RECOVERY"];
 const CREW_OF = { firePickup: [J_F1, J_F2], medicalCar: [J_D1, J_D2], rescueTruck: [J_T1, J_T2, J_T3], ambulance: [J_A1, J_A2], craneFlatbed: [J_R1, J_R2] };
-const MAX_CREW = 14;
+const MAX_CREW = 26;
 
 // What they can be busy with
 const T_NONE = -1, T_WAIT = 0, T_HOME = 1, T_FIRE = 2, T_LOOK = 3, T_GUARD = 4, T_TEND = 5, T_CUT = 6, T_SCREEN = 7, T_PUSH = 8, T_STRAP = 9, T_FLAG = 10, T_CONTROL = 11, T_SWEEP = 12, T_HOST = 13, T_ASIDE = 14, T_ERRAND = 15;
@@ -825,6 +825,9 @@ const NOSE = [1.5, 0.8, 0, 0, 0];
 const CONTROL_AT = [3.5, 4.6, 3.2, 0]; // the crane operator, metres ahead of the middle of the truck: load side twice, then the other
 
 const MAX_SCENES = 2;
+const ONE_PLACE = 40;            // wrecks nearer to each other than this share a crew [m]
+/** Triage: who gets help first. The player, then fire, then a car on its roof, then the harder crash; and nobody waits for ever. */
+const urgency = (q) => (q.byPlayer ? 40 : 0) + (q.fire ? 9 : 0) + (q.overturned ? 5 : 0) + 3 * q.level + 2 * (q.severity || 0) + Math.min(6, q.age / 30);
 const NBLOB = 24;
 
 // ================================================================ the director
@@ -867,7 +870,7 @@ export class RescueDirector {
     this._ownDrivers = drivers === undefined;
     this.drivers = drivers !== undefined ? drivers : new DriverScene({ THREE: T, scene, ambience, layout: this.layout, track, crowdLife, applyWorldAtmosphere, seed });
     if (this.drivers) this.drivers.held = (slot) => { const s = this.scenes[slot]; return s?.on && s.posed ? s : null; };
-    this.queue = Array.from({ length: 3 }, () => ({ on: false, pos: new T.Vector3(), quat: new T.Quaternion(), hasQuat: false, level: 1, fire: false, overturned: false, byPlayer: false, carIndex: -1, hasCar: true, rolling: false, age: 0, flags: 0, severity: 0.5, hitBy: undefined, model: undefined, team: undefined, condition: undefined }));
+    this.queue = Array.from({ length: 3 }, () => ({ on: false, asked: false, looked: 0, pos: new T.Vector3(), quat: new T.Quaternion(), hasQuat: false, level: 1, fire: false, overturned: false, byPlayer: false, carIndex: -1, hasCar: true, rolling: false, age: 0, flags: 0, severity: 0.5, hitBy: undefined, model: undefined, team: undefined, condition: undefined }));
     this.crew = Array.from({ length: MAX_CREW }, (_, i) => new Crew(i));
     this._try = new Float64Array(24); // a way that is only looked at
     this.idle = new CrewIdle(this); // what they do while nothing is asked of them
@@ -1039,7 +1042,7 @@ void main() {
     let slot = null; // the same car may be waiting already
     for (const q of this.queue) if (q.on && q.hasCar && d.hasCar !== false && q.byPlayer === player && q.carIndex === index) slot = q;
     for (const q of this.queue) if (slot ? q === slot : !q.on) {
-      if (!slot) q.flags = 0; // nothing is known to be missing from this car yet
+      if (!slot) q.flags = q.looked = 0; // nothing is known to be missing from this car yet
       q.on = true; q.age = 0; q.rolling = false;
       q.pos.copy(d.pos); q.level = level; q.fire = !!d.fire; q.overturned = !!d.overturned; q.byPlayer = player;
       q.carIndex = index; q.hasCar = d.hasCar !== false;
@@ -1074,10 +1077,24 @@ void main() {
     this._startQueued();
   }
 
-  /** The player comes first; anything else within 60 m of a scene that is already running waits for its crew. */
+  /** A wreck that waits for a crew of its own, near this scene, and that nobody has looked at yet: somebody walks over (crew-idle.js). */
+  unseenWreck(sc) {
+    let best = null;
+    for (const q of this.queue) {
+      if (!q.on || !q.hasCar || q.rolling || q.fire || q.looked === q.carIndex * 2 + (q.byPlayer ? 1 : 0) + 3) continue;
+      const dx = q.pos.x - sc.pos.x, dz = q.pos.z - sc.pos.z;
+      if (dx * dx + dz * dz < 36 * 36 && Math.abs(q.pos.y - sc.pos.y) < 3 && (!best || urgency(q) > urgency(best))) best = q;
+    }
+    return best;
+  }
+  /** The most urgent first; anything within ONE_PLACE of a scene that is already running waits for its crew. */
   _startQueued() {
-    for (let pass = 0; pass < 2; pass++) for (const q of this.queue) {
-      if (!q.on || (pass === 0 && !q.byPlayer)) continue;
+    for (const q of this.queue) q.asked = false;
+    for (;;) {
+      let q = null;
+      for (const o of this.queue) if (o.on && !o.asked && (!q || urgency(o) > urgency(q))) q = o;
+      if (!q) return;
+      q.asked = true;
       if (q.rolling) { // pushed on from its first crew: help goes to where it comes to rest
         if (this.carSpeed > 1) continue;
         q.rolling = false; q.pos.copy(this.carPos); q.quat.copy(this.carQuat); q.overturned = this.carUp < 0.35;
@@ -1086,7 +1103,7 @@ void main() {
       for (const s of this.scenes) {
         if (!s.on) { if (!free || this.wreckPose[free.index].removed) free = s; continue; } // a car that was taken away stays away: better not its place
         const dx = s.pos.x - q.pos.x, dz = s.pos.z - q.pos.z;
-        if (dx * dx + dz * dz < 60 * 60 && !(q.byPlayer && !s.hasCar)) near = true;
+        if (dx * dx + dz * dz < ONE_PLACE * ONE_PLACE && !(q.byPlayer && !s.hasCar)) near = true;
       }
       if (!free || near) continue;
       q.on = false;
@@ -1551,6 +1568,7 @@ void main() {
     if (!this.active) { this.drivers?.update(dt, ctx, this.space); this._idle(); return; } // the drivers watch for the blow
 
     this.time += dt; this._ways = 2; this._looks = 9;
+    for (const q of this.queue) if (q.on) q.age += dt;
     this._syncSpace();
     this._syncOthers(dt);
     LAMP_TIME.value = this.time % (BEACON_CYCLE * 1000);
@@ -3098,7 +3116,7 @@ void main() {
     let near = false;
     for (const s of this.scenes) if (s.on) {
       if (s.hasCar && ((s.pos.x - p.x) ** 2 + (s.pos.z - p.z) ** 2 < 2 || s.posed && (s.P.x - p.x) ** 2 + (s.P.z - p.z) ** 2 < 2)) return false;
-      near ||= (s.pos.x - p.x) ** 2 + (s.pos.z - p.z) ** 2 < 1600;
+      near ||= (s.pos.x - p.x) ** 2 + (s.pos.z - p.z) ** 2 < 3600; // as far as the way home goes
     }
     if (!near) return false;
     for (const q of this.queue) if (q.on && q.hasCar && (q.pos.x - p.x) ** 2 + (q.pos.z - p.z) ** 2 < 2) return false;

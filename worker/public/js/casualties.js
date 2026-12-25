@@ -24,7 +24,7 @@ import { DrawnSolids } from "./drawn-solids.js";
 const { SB, SR, SY, HP, HY, LR, LA, LE, RR, RA, RE, HL, KL, HR, KR, BOB, RP, HA, LT, RT } = CH;
 const { SHAKEN, WALKING, SITTING, WEAK, STILL, DEAD } = STATE;
 const TAU = Math.PI * 2, HALF_PI = Math.PI / 2, NPOSE = 20;
-const MAX_HURT = 12, MAX_HELP = 28, MAX_FROZEN = 6;
+const MAX_HURT = 12, MAX_DIVE = 6, MAX_HELP = 28, MAX_FROZEN = 6;
 const HAND_L = 57, HAND_R = 69, HEAD_AT = 45; // origins of the hand and head frames in actor.fr
 // Numbers in the shared room (crew-space.js): people 600+, bystanders 640+, cars 690+, the hurt 700+
 const ID_HELP = 600, ID_BY = 640, ID_VAN = 670, ID_LEAF = 684, ID_CAR = 690, ID_HURT = 700;
@@ -44,7 +44,12 @@ export const JOB_NAME = Object.freeze(["", "beside them", "first aid", "holds th
 const GO = 0, DO = 1, MEDIC_ROLE = 10; // R_MEDIC of crowd-life.js
 
 // ---------------------------------------------------------------- how the hurt lie, sit and stand
+const LEGS = [HL, KL, HR, KR];
 const FALLING = pose({ LR: 0.9, LA: 0.8, LE: 0.5, RR: 1.1, RA: 0.9, RE: 0.4, HL: 0.5, KL: 0.65, HR: 0.1, KR: 0.5, SB: 0.1, HP: -0.1 });
+/** Headlong: arms ahead of the head, one leg still pushing. */
+const DIVING = pose({ LR: 2.55, LA: 0.2, LE: 0.35, RR: 2.35, RA: 0.28, RE: 0.5, HL: 0.55, KL: 0.9, HR: -0.3, KR: 0.35, SB: 0.12, HP: -0.32 });
+/** What people do to themselves when they throw themselves on the ground: hands, wrists, shoulders, knees, now and then the head. */
+const DIVE_HURTS = [REGION.ARMS, REGION.LEGS, REGION.ARMS, REGION.CHEST, REGION.LEGS, REGION.ARMS, REGION.HEAD];
 // Every arm, knee and foot carries its weight on the ground: nothing hangs in the air, and nobody lies there like a board
 const BACK = [
   pose({ LR: -0.33, LA: 0.44, LE: 0.28, RR: -0.27, RA: 0.31, RE: 0.2, HL: 0.02, KL: 0.05, HR: 0.1, KR: 0.26, HA: 0.1, HY: 0.42, HP: 0.05 }),
@@ -62,6 +67,8 @@ const ON_SIDE = 1.42, FRONT_A = 1.95, FRONT_B = 1.85; // how far they are turned
 const SIDE = both({ SB: 0.04, SR: 0.05, SY: 0.42, HP: -0.3, HY: -0.9, LR: 0.25, LA: -0.11, LE: 0.09, LT: 1.15, RR: 1.32, RA: -0.12, RE: 1.39, RT: 0.73, HL: -0.17, KL: 1.37, HR: -0.17, KR: 0.99, HA: -0.06 });
 const FRONT = both({ SB: -0.02, SR: -0.06, SY: 0.46, HP: 0.17, HY: 0.51, LR: -0.28, LA: 0.33, LE: 0.23, LT: 0.72, RR: 1.53, RA: -0.1, RE: 1.16, RT: -0.33, HL: 0.58, KL: 0.42, HR: 1.31, KR: 1.45, HA: -0.14 });
 const FRONT2 = both({ SB: 0.03, SR: 0.19, SY: 0.41, HP: 0.43, HY: 0.36, LR: 2.23, LA: -0.17, LE: 0.43, LT: 0.33, RR: 1.27, RA: -0.12, RE: 1.12, RT: 0.13, HL: 0.77, KL: 0.44, HR: 1.19, KR: 0.93, HA: -0.15 });
+// While they roll over: arms held to the chest, knees a little drawn up, so that nothing drags through the ground
+const TUCKED = pose({ SB: 0.16, HP: 0.32, LR: 0.62, LA: -0.05, LE: 2.05, LT: 0.8, RR: 0.62, RA: -0.05, RE: 2.05, RT: 0.8, HL: 0.42, KL: 0.62, HR: 0.36, KR: 0.55, HA: 0.02 });
 // Laid straight, for the stretcher and under a sheet
 const STRAIGHT = pose({ LR: -0.16, LA: 0.16, LE: 0.12, RR: -0.16, RA: 0.16, RE: 0.12, HL: 0.01, KL: 0.03, HR: 0.01, KR: 0.03, HA: 0.02, HP: 0.02 });
 const LEGS_SIT = { HL: 1.46, KL: 0.07, HR: 2.18, KR: 1.47, HA: 0.08 };
@@ -144,7 +151,7 @@ class Hurt extends Walker {
     this.stand = -1; this.side = 1; this.team = 0; this.over = false; this.cover = 0; this.coverTo = 0; this.kit = -1; this.collar = -1; this.bed = -1; this.bedAt = 0; this.bedLong = 0; this.bagAt = this.helmet = this.belts = -1;
     this.ex = this.ez = NaN; this.cared = 0; this.lay = 1; this.laid = false; this.adjX = this.adjZ = 0; this.dur = 1; this.pitch = 0; this.roll = 0; this.boxed = 0; this.tread = 0;
     this.drv = null; this.leg = 0; this.asked = this.held = 0; this.room = 1; this.back = false; this.tx = this.tz = this.tyaw = this.fx = this.fz = this.fyaw = 0;
-    this.wayAt = 0;
+    this.wayAt = 0; this.tuck = 0; this.dive = 0; this.quiet = this.clipped = false; this.e = null;
     if (this.who) { this.who.fill(null); this.wait.fill(0); this.no.fill(0); this.shut.fill(0); }
   }
 }
@@ -175,7 +182,7 @@ export class Casualties {
     this._by = new Array(MAX_BY).fill(null); this._nBy = 0;
     this.log = []; this.replaying = false; this._next = 0;
     this.scene = { active: false, x: 0, y: 0, z: 0, r: 0, worst: 0, dead: false, count: 0, sec: 0 };
-    this.stats = { struck: 0, saved: 0, ms: 0 };
+    this.stats = { struck: 0, saved: 0, dived: 0, ms: 0 };
     this._info = { state: 0, dead: false, byPlayer: false, deliberate: false, x: 0, y: 0, z: 0, tick: 0 };
     this._sent = [null, null]; this._partHits = new Uint8Array(64); this._heading = new Float64Array(8);
     this.reset(true);
@@ -247,7 +254,7 @@ export class Casualties {
           for (let q = 0; q <= 3 && !on; q++) { const x = dx - ux * go * q / 3, z = dz - uz * go * q / 3; on = Math.abs(x * hs + z * hc) < 2.6 && Math.abs(x * hc - z * hs) < 1.2; }
           if (!on) continue;
         }
-        if (a.taken === 1) { this._pushOut(a, c, ux, uz, lat, along, W); continue; }
+        if (a.taken === 1) { const h = this._of(a); if (h?.dive && !h.clipped && h.phase <= LIE) this._clip(h, c, v, deep); this._pushOut(a, c, ux, uz, lat, along, W); continue; }
         if (C.isChild(a)) { this._pullAway(a, uz, -ux, lat, W); continue; }
         const graze = clamp(1 - deep / 0.45, 0, 1);
         if (a.dodge && graze > 0.5) continue; // just made it
@@ -346,6 +353,37 @@ export class Casualties {
     C._moveTo(a, x, a.stand >= 0 ? a.y : C._floor(a, x, z), z, 9);
   }
 
+  /** May people throw themselves aside? Not where injuries are not shown, and in a replay only those who did. */
+  get canDive() { return this.shown && !this.replaying; }
+  /**
+   * Headlong out of the way of a car, along (dx, dz), leaving the ground at v [m/s]. Two in three get up unhurt; the others have grazed
+   * their hands, sprained a wrist or an ankle, or broken something. false: no room, or nobody can be spared for it.
+   */
+  dive(a, dx, dz, v) {
+    const C = this.crowd;
+    let used = 0; for (const h of this.hurt) if (h.on) used++;
+    if (used >= MAX_DIVE || a.stand >= 0 || C.isChild(a) || C.isCrew(a)) return false;
+    for (let d = 0.6; d < 2.5; d += 0.6) if (this.solids.hit(a.x + dx * d, a.z + dz * d, 0.3)) return false;
+    for (const o of C._actors) if (o.active && o.attachTo === a.i) return false; // nobody with a child on the shoulders
+    const u = chance(this.trackId, this.tick, Math.floor(a.seed * 1e6), 7), state = u < 0.04 ? SITTING : u < 0.17 ? WALKING : SHAKEN;
+    const e = { tick: this.tick, x: a.x, y: a.y, z: a.z, yaw: a.yaw, vx: dx * v, vz: dz * v, state, ais: state - 1, region: DIVE_HURTS[Math.floor(a.seed * 83) % DIVE_HURTS.length], down: true, seed: a.seed, stand: -1, role: -1, dive: u < 0.34 ? 1 : 2 };
+    const h = this._begin(a, e);
+    if (!h) return false;
+    if (this.log.length < 30) this.log.push(e);
+    this.stats.dived++;
+    if (state >= WALKING) this._tell(e, false, false);
+    return true;
+  }
+  /** Not quite far enough: the car catches somebody who is already in the air or on the ground, mostly at the legs. */
+  _clip(h, c, v, deep) {
+    h.clipped = true;
+    const o = strike({ v, mass: 800, high: 0.3, hard: 1, graze: clamp(1 - deep / 1.1, 0, 0.9) }, chance(this.trackId, this.tick, Math.floor(h.a.seed * 1e6), 8), _hit), e = h.e;
+    if (o.state <= h.state || !e) return;
+    h.state = e.state = o.state; h.ais = e.ais = o.ais; h.region = e.region = REGION.LEGS; h.dive = e.dive = 1; h.quiet = false;
+    this.stats.struck++; if (c.player) this._lastHit = this.time;
+    this._mark(h); this._tell(e, c.player, false);
+  }
+
   /** The car is still moving where somebody already lies: they are pushed aside, not driven over. */
   _pushOut(a, c, ux, uz, lat, along, W = 1.2) {
     const h = this._of(a); if (!h || h.phase >= LOAD) return;
@@ -401,7 +439,7 @@ export class Casualties {
     for (const w of this.help) if (w.on && w.a === a) this._drop(w, false); // a helper has been hit
     for (const f of this.frozen) if (f.a === a) f.a = null;
     C._take(a, 1);
-    h.clear(); h.on = true; h.a = a; h.state = e.state; h.ais = e.ais; h.region = e.region; h.u = e.seed * 7.31 % 1; h.stand = a.stand;
+    h.clear(); h.on = true; h.a = a; h.e = e; h.dive = e.dive | 0; h.quiet = h.dive === 2; h.state = e.state; h.ais = e.ais; h.region = e.region; h.u = e.seed * 7.31 % 1; h.stand = a.stand;
     h.px = a.x; h.pz = a.z; h.y = a.y; h.vx = e.vx; h.vz = e.vz;
     let v = Math.hypot(e.vx, e.vz);
     if (v > 15) { h.vx *= 15 / v; h.vz *= 15 / v; v = 15; }
@@ -410,8 +448,9 @@ export class Casualties {
     }
     const down = e.down || e.state >= SITTING, dir = v > 0.3 ? Math.atan2(h.vx, h.vz) : a.yaw + Math.PI;
     h.yaw = wrap(dir + Math.PI); h.spin = wrap(a.yaw - h.yaw);
-    h.vy = down ? Math.min(2.4, v * 0.17) : 0; h.tipT = clamp(0.62 - v * 0.02 + h.u * 0.12, 0.34, 0.75);
+    h.vy = h.dive ? 1.9 : down ? Math.min(2.4, v * 0.17) : 0; h.tipT = h.dive ? 0.46 : clamp(0.62 - v * 0.02 + h.u * 0.12, 0.34, 0.75);
     const q = Math.abs(h.spin); h.spinTo = h.stand >= 0 || q < 0.9 ? 0 : (q > 2.2 ? h.u < 0.6 ? FRONT_A : FRONT_B : ON_SIDE) * Math.sign(h.spin);
+    if (h.dive && q < 0.9) h.spinTo = ON_SIDE * (h.spin < 0 ? -1 : 1); // nobody lands on the back of the head
     a.pose.forEach((x, k) => { h.Q[k] = x; }); h.own = true;
     if (!down) { h.phase = STAND; h.t = 0; h.yaw = a.yaw; h.spin = h.spinTo = 0; h.vx *= 0.4; h.vz *= 0.4; }
     else { h.phase = FALL; h.t = 0; this._foresee(h); }
@@ -420,15 +459,19 @@ export class Casualties {
       h.phase = LIE; h.t = 0; h.Q.set(this._rest(h)); h.spin = h.spinTo;
     }
     this._layOut(h);
-    if (!this.n) { this.first = this.time; this.teamAt = this.time + 15 + 9 * h.u; this.teams = 0; }
+    if (!this.n || !h.quiet && !this.scene.active) { this.first = this.time; this.teamAt = this.time + 15 + 9 * h.u; this.teams = 0; }
     this.n++;
     if (this.crowd._amb) (this.solids.drawn ??= new DrawnSolids(this.crowd._amb)).near(h.px, h.pz);
     this.space.field(this.n > 1 && !this.space.mapped(h.px, h.pz) ? 1 : 0, h.px, h.pz);
-    const s = this.scene;
-    s.active = true; s.count++; if (h.state >= s.worst) { s.worst = h.state; s.x = h.px; s.y = h.y; s.z = h.pz; } s.r = 6; s.dead ||= h.state === DEAD;
-    if (h.state >= WALKING) C._somebodyHurt(h.px, h.y, h.pz, h.state === DEAD);
+    if (!h.quiet) this._mark(h);
     C._leadChildrenAway(h.px, h.y, h.pz, 28);
     return h;
+  }
+  /** From now on this is a place where somebody has been hurt. */
+  _mark(h) {
+    const s = this.scene, C = this.crowd;
+    s.active = true; s.count++; if (h.state >= s.worst) { s.worst = h.state; s.x = h.px; s.y = h.y; s.z = h.pz; } s.r = 6; s.dead ||= h.state === DEAD;
+    if (h.state >= WALKING) C._somebodyHurt(h.px, h.y, h.pz, h.state === DEAD);
   }
 
   /** Where they will come to rest, and which way round there is room for them. */
@@ -438,7 +481,7 @@ export class Casualties {
     while (t < 3.5) {
       const v = Math.hypot(vx, vz); if (v < 0.05 && t > h.tipT) break;
       t += dt; vy -= 9.81 * dt; y = Math.max(0, y + vy * dt);
-      const k = y > 0 ? 1 : Math.max(0, 1 - 6.2 * dt / Math.max(v, 1e-6)); vx *= k; vz *= k;
+      const k = y > 0 ? 1 : Math.max(0, 1 - (h.dive ? 9 : 6.2) * dt / Math.max(v, 1e-6)); vx *= k; vz *= k;
       const nx = x + vx * dt, nz = z + vz * dt;
       if (h.stand < 0 && this.solids.hit(nx, nz, 0.28)) { vx = vz = 0; continue; }
       x = nx; z = nz;
@@ -478,14 +521,14 @@ export class Casualties {
     h.t += dt;
     h.tip = Math.min(1, h.t / h.tipT);
     h.vy -= 9.81 * dt; h.lift = Math.max(0, h.lift + h.vy * dt); if (h.lift === 0 && h.vy < 0) h.vy = 0;
-    const v = Math.hypot(h.vx, h.vz), k = h.lift > 0 ? 1 : Math.max(0, 1 - 6.2 * dt / Math.max(v, 1e-6));
+    const v = Math.hypot(h.vx, h.vz), k = h.lift > 0 ? 1 : Math.max(0, 1 - (h.dive ? 9 : 6.2) * dt / Math.max(v, 1e-6));
     h.vx *= k; h.vz *= k;
     const x = h.px + (h.vx + h.adjX) * dt, z = h.pz + (h.vz + h.adjZ) * dt;
     if (h.stand >= 0 || !this.solids.hit(x, z, 0.24) || this.solids.hit(h.px, h.pz, 0.24)) { h.px = x; h.pz = z; } else h.vx = h.vz = 0;
     const u = ease(h.t / Math.max(h.dur, h.tipT)); h.yaw = wrap(h.yaw + wrap(h.yawTo - h.yaw) * Math.min(1, u * u * 0.25 + (h.tip >= 1 ? 6 * dt : 0)));
     h.spin += (h.spinTo - h.spin) * (1 - Math.exp(-(h.tip > 0.45 ? 7 : 2) * dt));
-    const R = this._rest(h), q = ease((h.t - h.tipT * 0.55) / 0.42);
-    for (let c = 0; c < NPOSE; c++) h.P[c] = FALLING[c] + (R[c] - FALLING[c]) * q;
+    const R = this._rest(h), F = h.dive ? DIVING : FALLING, q = ease((h.t - h.tipT * 0.55) / 0.42);
+    for (let c = 0; c < NPOSE; c++) h.P[c] = F[c] + (R[c] - F[c]) * q;
     this._blend(h, dt, 14);
     if (h.tip >= 1 && h.t >= h.dur && h.lift <= 0) { h.phase = LIE; h.t = 0; h.adjX = h.adjZ = 0; h.yaw = h.yawTo; this._settle(h); }
   }
@@ -535,7 +578,7 @@ export class Casualties {
     const s = Math.sin(h.yaw), c = Math.cos(h.yaw), H = hipHeight(h.Q) * a.scale, k = Math.sin(rp) * H;
     a.x = h.px - s * k; a.z = h.pz - c * k; a.yaw = h.yaw; a.faceYaw = h.yaw;
     if (h.stand < 0 && h.phase < LOAD) { const g = this.crowd._ground(a.x, a.z, h.y); h.y = Number.isFinite(g) ? g : h.y; }
-    a.y = h.y; a.spin = lying > 0.02 || h.phase === FALL ? h.spin - h.roll * lying : 0; a.lift = h.phase === DRAW ? h.lift - Math.sin(h.pitch) * H : h.lift;
+    a.y = h.y; a.spin = lying > 0.02 || h.phase === FALL ? h.spin - h.roll * lying : 0; a.lift = h.phase === DRAW ? h.lift - Math.sin(h.pitch) * H : h.phase === SITS_UP ? h.lift + Math.cos(rp) * (hipHeight(SITS[h.region] || SITS[1]) * a.scale - H) : h.lift; // the seat stays on the ground while the back comes up
     a.moving = false; a.own = true; a.ownPose.set(h.Q); a.ownRate = 1e5;
   }
 
@@ -556,16 +599,24 @@ export class Casualties {
           if (Math.abs(h.spinTo) < 0.5) { P[HR] += 0.35 * q; P[KR] += 0.72 * q; P[LE] += 0.3 * (1 - w); P[RR] += 0.15 * q; P[RE] += (1.5 - P[RE]) * q; P[RT] += (1 - P[RT]) * q; }
         }
         if (h.spinTo !== 0 && (h.over || st >= WEAK && (this._busy(h, AID) || this._busy(h, MEDIC)))) { h.spinTo = 0; } // turned onto the back, gently, by whoever has got there first
-        const dead = st === DEAD;
-        h.spin += clamp(h.spinTo - h.spin, -1.6 * dt, 1.6 * dt);
-        this._blend(h, dt, dead ? 5 : 3.2);
-        const wait = st === SHAKEN ? 2 + 2 * h.u : st === WALKING ? 4.5 + 4 * h.u : 6 + 4 * h.u;
+        const dead = st === DEAD, far = Math.abs(h.spin - h.spinTo), rolls = !h.over && h.spinTo === 0 && far > 0.02;
+        h.tuck = clamp(h.tuck + (rolls && far > 0.3 ? dt / 0.4 : -dt / 0.5), 0, 1);
+        if (h.tuck > 0) for (let c = 0; c < NPOSE; c++) P[c] += (TUCKED[c] - P[c]) * h.tuck;
+        const turn = (rolls ? 1.7 * h.tuck + (far > 0.3 ? 0 : 0.6) : 1.6) * dt;
+        h.spin += clamp(h.spinTo - h.spin, -turn, turn);
+        this._blend(h, dt, dead ? 5 : rolls ? 9 : 3.2);
+        const wait = h.quiet ? 0.7 + 1.1 * h.u : st === SHAKEN ? 2 + 2 * h.u : st === WALKING ? 4.5 + 4 * h.u : 6 + 4 * h.u;
         if (st <= SITTING && h.t > wait) { if (Math.abs(h.spin) > 0.05) { h.spinTo = 0; h.t = Math.min(h.t, wait + 0.01); } else { h.phase = SITS_UP; h.t = 0; this._box(h); } }
         break;
       }
       case SITS_UP:
         P.set(SITS[h.region] || SITS[1]);
-        this._blend(h, dt, 3.4);
+        { // the legs stay on the ground while the trunk comes up: they bend at the hips only as far as the back has risen
+          const down = 1 - ease((h.t - 0.5) / 1.3), k = 1 - Math.exp(-(5 + 9 * ease(h.t / 0.5)) * dt);
+          P[HL] -= HALF_PI * down; P[HR] -= HALF_PI * down;
+          this._blend(h, dt, 3.4);
+          for (const c of LEGS) h.Q[c] += (P[c] - h.Q[c]) * k;
+        }
         if (h.t > 2.1) { h.phase = SIT; h.t = 0; h.spin = 0; }
         break;
       case SIT: {
@@ -574,7 +625,7 @@ export class Casualties {
         P[SB] += 0.03 * Math.sin(T * 1.9) + 0.06 * Math.sin(T * 0.31); P[HP] += 0.12 * Math.sin(T * 0.43); P[HY] += 0.22 * Math.sin(T * 0.29 + 1);
         this._blend(h, dt, 3);
         // Up again when somebody is there to help, or in the end alone
-        if (st <= WALKING && (this._busy(h, KIN) && h.t > (st === SHAKEN ? 3 : 12) || h.t > (st === SHAKEN ? 9 : 45))) { h.phase = RISES; h.t = 0; this.space.unbox(h.id); }
+        if (h.quiet ? h.t > 0.5 + 1.4 * h.u : st <= WALKING && (this._busy(h, KIN) && h.t > (st === SHAKEN ? 3 : 12) || h.t > (st === SHAKEN ? 9 : 45))) { h.phase = RISES; h.t = 0; this.space.unbox(h.id); }
         break;
       }
       case RISES: {
@@ -594,7 +645,8 @@ export class Casualties {
         if (D === BENT && h.t < 5) this._hands(h, 0.30, 0.13, 0.56, 0.2); else this._holds(h);
         this._blend(h, dt, 4);
         this.space.body(h.id, h.px, h.pz, 0.3); this.space.rank(h.id, 6);
-        if (h.t > (st === SHAKEN ? 9 : 5) + 6 * h.u && h.stand < 0) this._lead(h);
+        if (h.quiet) { if (h.t > 1 + 2 * h.u) this._finish(h); } // nothing broken: brushes off the dust and stays with the others
+        else if (h.t > (st === SHAKEN ? 9 : 5) + 6 * h.u && h.stand < 0) this._lead(h);
         break;
       }
       case LED: this._walkOut(h, dt); break;
@@ -769,7 +821,7 @@ export class Casualties {
       if (h.phase < LED) { this._box(h); if (h.phase === LIE) this._settle(h); }
       const seat = h.stand >= 0, bad = h.state >= WEAK, calm = h.phase !== FALL;
       if (!calm || h.phase >= LED || h.drv) continue; // around a wreck only the crews
-      if (h.age > 1.2 + h.u) this._need(h, KIN, 30);
+      if (h.age > 1.2 + h.u && !h.quiet) this._need(h, KIN, 30);
       if (h.state >= SITTING && h.age > 2.6 && !h.team && !seat) this._need(h, AID, 30);
       if (bad && h.age > 5 && !h.team) this._need(h, HOLD, 26);
       if (h.state >= SITTING && h.age > 2 && !h.team && !seat && this.time > this._callAt && !this._anyJob(CALL)) { this._callAt = this.time + 60; this._need(h, CALL, 34); }

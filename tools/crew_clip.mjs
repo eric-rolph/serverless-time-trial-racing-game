@@ -3,7 +3,7 @@
 // 16 capsules per person from the poses crowd-life.js really draws, plus whatever they carry, against each other,
 // the pieces of the car, the vehicles with doors and crane, and every solid of the circuit. No browser needed.
 //
-//   node tools/crew_clip.mjs [--runs 200] [--tracks gp,club | --dir folder/with/tracks] [--from 0] [--rescue file.js] [--json out.json] [--verbose] [--no-driver]
+//   node tools/crew_clip.mjs [--runs 200] [--tracks gp,club | --dir folder/with/tracks] [--from 0] [--rescue file.js] [--json out.json] [--verbose] [--no-driver] [--second 46: a second car that far along the road, every time]
 //
 // A fault is an overlap deeper than 3 cm (hands on the surface they work on: 2 cm) that lasts longer than 0.1 s.
 import { readFileSync, readdirSync, writeFileSync, existsSync } from "node:fs";
@@ -216,7 +216,7 @@ export function crash(R, n, kind = crashKind(n)) {
   rd.notify("wreck", data);
   let second = null;
   if (kind.two) {
-    P.at(s + 4.6, side * Math.max(0, Math.min(hw + 1.0, room - 1.2)));
+    P.at(s + (kind.apart ?? 4.6), side * Math.max(0, Math.min(hw + 1.0, room - 1.2)));
     second = { pos: new THREE.Vector3(P.x, rd.ground(P.x, P.z), P.z), normal: null, severity: 1, level: 2, fire: false, overturned: false, byPlayer: false, carIndex: 2, quat: new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), road + 1.1), partFlags: 0 };
   }
   if (kind.worldFire) effects.fires.push({ id: 5, active: true, smoldering: false, strength: 1, pos: new THREE.Vector3(x + Math.sin(yaw) * 2.6, gy + 0.2, z + Math.cos(yaw) * 2.6) });
@@ -432,7 +432,7 @@ async function main() {
   for (let k = 0; k < files.length; k++) {
     const track = m.parseTrack(Uint8Array.from(readFileSync(files[k][1])).buffer), layout = m.buildWorldLayout(track), R = makeRig(m, { track, layout, seed: 5 + k, drivers: process.argv.includes("--no-driver") ? null : undefined });
     for (let n = from + k; n < from + runs; n += files.length) {
-      const r = measure(R, n); r.track = files[k][0]; all.push(r);
+      const apart = Number(arg("second", 0)), r = measure(R, n, apart ? { kind: { ...crashKind(n), two: true, apart } } : {}); r.track = files[k][0]; all.push(r);
       if (verbose) {
         console.log(`${files[k][0]} #${n} ${r.kind.pose} L${r.kind.level}${r.kind.hurt ? " " + r.kind.hurt : ""}${r.kind.fire ? " fire" : ""}${r.kind.two ? " two" : ""}${r.kind.player ? " player" : ""} ${r.kind.fps}/s: clear ${r.clear.toFixed(0)} s${r.hung ? " HUNG" : ""}, ${r.people} people, ${r.faults.filter((f) => f.group !== "driver alone").length} faults + ${r.faults.filter((f) => f.group === "driver alone").length} of the driver, ${r.ms.toFixed(2)} ms`);
         for (const f of r.faults.sort((a, b) => (a.group === "driver alone") - (b.group === "driver alone") || b.deep - a.deep).slice(0, Number(arg("show", 6)))) console.log(`    ${f.from.toFixed(1)}-${f.last.toFixed(1)} s  ${(f.deep * 100).toFixed(0)} cm  ${f.group}: ${f.what}  [${f.who}]`);

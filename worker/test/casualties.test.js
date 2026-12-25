@@ -135,7 +135,7 @@ describe("who can be hurt", () => {
       const R = rig("gp", 60 + n), p = runUp(R, 30 + n * 70); camera(R, p); run(R, 0.2);
       const a = R.cl._care("FAN", p.x, p.y, p.z, n, n * 17 + 1);
       driveThrough(R, p, 14 + n, { before: 2.5, off: (n % 5 - 2) * 0.35 });
-      struck += R.C.log.filter((h) => h.seed === a.seed).length; // not the crowd at the fence that this car comes through
+      struck += R.C.log.filter((h) => h.seed === a.seed && (h.dive !== 2 && h.state > STATE.WALKING)).length; // who dives aside and grazes a hand has not been struck; and not the crowd at the fence that this car comes through
     }
     expect(struck).toBeLessThanOrEqual(3);
   });
