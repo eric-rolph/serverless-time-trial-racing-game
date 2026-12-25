@@ -25,6 +25,7 @@
  * externalRescue / externalCamps: set once somebody else looks after accidents / the RV camps.
  */
 
+import { sway } from "./crew-motion.js";
 import { Casualties } from "./casualties.js";
 import { CrewFigures, HANDS, THING, crewLook } from "./crew-figures.js";
 import { nearStage } from "./people-near.js";
@@ -40,6 +41,7 @@ const MAX_VIG = 15;
 const MAX_AMBIENT_VIG = 8;
 const MAX_FIRES = 4;
 const NPOSE = 20;
+const QUICK = [7, 5, 7, 8, 8, 14, 14, 16, 14, 14, 16, 12, 15, 12, 15, 2.5, 6, 8, 12, 12]; // how fast people turn each joint at most [rad/s], in the order of the pose
 const MAX_PATH = 8;      // queued waypoints per walker
 const WAVE_WIDTH = 4.0;  // Mexican-wave crest half-width [m]; keep equal to uCrowdWave.w in ambience.js
 
@@ -305,7 +307,7 @@ class Actor {
     this.fig = -1; this.look = -1; this.hands = null; this.simple = false; this.figT = 0; // the body from crew-figures.js
     this.pose = new Float32Array(NPOSE); this.speeds = new Float32Array(NPOSE);
     this.tgt = new Float32Array(NPOSE);
-    this.fin = new Float32Array(NPOSE);
+    this.fin = new Float32Array(NPOSE); this.was = new Float32Array(NPOSE);
     this.fr = new Float64Array(108);
     this.tread = new Gait();  // where the feet stand and how the hips move over them
     this.brace = false;       // the hands are on something: the body stays where the pose has it
@@ -321,7 +323,7 @@ class Actor {
     this.spin = 0;            // turned about their own length while lying: 0 on the back, pi on the face
     this.slow = false;        // rooted to the spot: notices a car too late
     this.own = false;         // the caller drives the pose channels itself
-    this.ownPose = new Float32Array(NPOSE); this.ownRate = 0; this.exact = false; // exact: somebody has worked out where each limb has room, nothing here may move it
+    this.calm = 0; this.ownPose = new Float32Array(NPOSE); this.ownRate = 0; this.exact = false; // exact: somebody has worked out where each limb has room, nothing here may move it
     this.set = false; this.roll = 0; // held in place by castPlace()
     this.deck = NaN; this.yOff = 0; // fixed floor height, or a small offset from the ground
     this.autoProp = -1; this.helmProp = -1; this.team = -1;
@@ -2331,6 +2333,8 @@ export class CrowdLife {
   }
   /** Their hands rest on something (a car, somebody hurt): nothing below them may sway. `load`: 0 to 1, how heavy what they carry is. */
   castBrace(h, on, load = 0) { const a = this._castOf(h); if (a) { a.brace = !!on; a.tread.load = load; } }
+  /** Somebody or something stands within arm's reach: the closer, the less they move about while they stand there. 0: free, 1: right beside them. */
+  castCalm(h, much) { const a = this._castOf(h); if (a) a.calm += (clamp(much, 0, 1) - a.calm) * 0.12; }
   /** How many people who only watch are near this place, and whether a stand is. */
   castFolk(x, z, r) {
     let n = 0;
@@ -6335,6 +6339,13 @@ export class CrowdLife {
         break;
     }
 
+    // The crews move as real ones were filmed; whose hands rest on something, or whose limbs somebody else has laid out, holds still
+    if (a.cast && !a.exact && !a.brace && !a.taken && isCrew(a.role) && G.walk < 0.99) {
+      const low = Math.max(tg[KL], tg[KR]) > 1.35, plain = act === A_IDLE || act === A_POSE || act === A_KNEEL_WORK || act === A_RADIO;
+      if (act === A_KNEEL_WORK) { osc[RE] *= 0.4; osc[LE] *= 0.4; osc[RR] *= 0.4; osc[SY] = 0; } else if (act === A_IDLE) osc[SR] = 0;
+      sway(osc, low ? "kneel" : tg[SB] > 0.55 ? "lift" : tg[SB] > 0.28 ? "lean" : "wait", t, s % 1, (low ? 0.8 : 0.9) * (1 - G.walk) * (1 - 0.9 * a.calm), plain ? a.propR >= 0 ? 0.25 : 0.8 : 0);
+    }
+
     // Locomotion legs (and arm swing when the arms are free)
     if (a.attachTo >= 0) {
       // On someone's shoulders: any arm pose, always straddling legs
@@ -6369,7 +6380,9 @@ export class CrowdLife {
       }
     }
     G.close = a.exact && a.own && !(G.v > 0.4); // small steps only for whoever shifts about, not for whoever walks
-    G.home(tg, HL, KL, HR, KR, HA, BOB);
+    if (a.taken && G.walk > 0) { // who walks in a scene brings legs that already step: the hips go by a standing man, not by a bent knee in the air
+      const w = G.walk, l = tg[HL], kl = tg[KL], r = tg[HR], kr = tg[KR]; tg[HL] = mix(l, 0.03, w); tg[KL] = mix(kl, 0.06, w); tg[HR] = mix(r, 0.03, w); tg[KR] = mix(kr, 0.06, w); G.home(tg, HL, KL, HR, KR, HA, BOB); tg[HL] = l; tg[KL] = kl; tg[HR] = r; tg[KR] = kr;
+    } else G.home(tg, HL, KL, HR, KR, HA, BOB);
     G.held = a.set;
     G.free = a.attachTo >= 0 || a.set || act === A_LIE || act === A_LEAP || act === A_FALL || act === A_GETUP || act === A_GROUND_SIT || act === A_NAP || tg[RP] < -0.1 || tg[RP] > 0.25 || a.spin !== 0 || a.lift > 0.02;
     G.loose = !(a.exact && a.own) && (!legsSet || (act !== A_POSE || isCrew(a.role) && !a.brace) && Math.abs(tg[HL]) + Math.abs(tg[HR]) < 0.2); // no particular place for the feet
@@ -6430,6 +6443,13 @@ export class CrowdLife {
       const st = this._stands[a.stand], back = (a.x - st.ox) * st.fx + (a.z - st.oz) * st.fz;
       if (back < 0.5) this._foldIn(a, fin, (back + 0.1) / a.scale, -Math.sin(a.yaw) * st.fx - Math.cos(a.yaw) * st.fz);
     }
+    // No limb is somewhere else from one picture to the next, whoever changed his mind about the pose
+    const was = a.was;
+    if (a.posed && !a.zeroed && !a.taken && dt > 0 && dt < 0.25 && (isCrew(a.role) || !(a.own && a.ownRate > 1e3))) for (let c = 0; c < NPOSE; c++) {
+      const most = QUICK[c] * dt, d = c === LR || c === RR || c === LT || c === RT ? wrapPi(fin[c] - was[c]) : fin[c] - was[c];
+      if (d > most) fin[c] = was[c] + most; else if (d < -most) fin[c] = was[c] - most;
+    }
+    was.set(fin);
   }
 
   /** Nobody bends farther than a body does, whoever wrote the pose: soft up to the first number, never beyond the second. */

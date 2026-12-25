@@ -72,6 +72,32 @@ function turn(f, o, a, p, q) { // the column p turns towards q
 const rx = (f, o, a) => turn(f, o, a, 3, 6), ry = (f, o, a) => turn(f, o, a, 6, 0), rz = (f, o, a) => turn(f, o, a, 0, 3);
 function widen(f, o, x, y, z) { for (let k = 0; k < 3; k++) { f[o + k] *= x; f[o + 3 + k] *= y; f[o + 6 + k] *= z; } }
 
+const _d = new Float64Array(3), _m = new Float64Array(3), _A = new Float64Array(9), _B = new Float64Array(9), _S = new Float64Array(9);
+/** The shortest turn from the direction a to b, as three columns. */
+function arc(out, ax, ay, az, bx, by, bz) {
+  const c = ax * bx + ay * by + az * bz, x = ay * bz - az * by, y = az * bx - ax * bz, z = ax * by - ay * bx, k = 1 / Math.max(1e-6, 1 + c);
+  out[0] = c + x * x * k; out[1] = z + x * y * k; out[2] = -y + x * z * k; out[3] = -z + x * y * k; out[4] = c + y * y * k; out[5] = x + y * z * k; out[6] = y + x * z * k; out[7] = -x + y * z * k; out[8] = c + z * z * k;
+}
+/** A frame that hangs on the chest at `c` with the turn L (three columns); the place stays. */
+function hang(f, o, c, L) { for (let j = 0; j < 3; j++) for (let r = 0; r < 3; r++) f[o + j * 3 + r] = f[c + r] * L[j * 3] + f[c + 3 + r] * L[j * 3 + 1] + f[c + 6 + r] * L[j * 3 + 2]; }
+/**
+ * The shoulder (at b) and the upper arm (at b + 12) between the chest at `c` and the arm at `e`, which is where it has to be. The shoulder goes
+ * half of the way, by the front and the side when the arm points straight up; the sleeve takes half of the turn of the arm about itself. Both only
+ * depend on where the arm is, not on the angles that led there: those go round in circles, and half of a full circle is the wrong side out.
+ */
+function shoulder(f, b, c, e, g) {
+  const s = f[c] * f[c] + f[c + 1] * f[c + 1] + f[c + 2] * f[c + 2] || 1, sx = g * Math.sin(ARM_OUT), sy = -Math.cos(ARM_OUT);
+  for (let r = 0; r < 3; r++) _d[r] = -(f[c + r * 3] * f[e + 3] + f[c + r * 3 + 1] * f[e + 4] + f[c + r * 3 + 2] * f[e + 5]) / s;
+  const l = Math.hypot(_d[0], _d[1], _d[2]) || 1, dx = _d[0] / l, dy = _d[1] / l, dz = _d[2] / l, far = (1 - sx * dx - sy * dy) / 2, k = 0.6 * far * far;
+  _m[0] = sx + dx + g * 0.6 * k; _m[1] = sy + dy; _m[2] = dz + 0.8 * k; const n = Math.hypot(_m[0], _m[1], _m[2]) || 1, mx = _m[0] / n, my = _m[1] / n, mz = _m[2] / n;
+  arc(_A, sx, sy, 0, mx, my, mz); arc(_B, mx, my, mz, dx, dy, dz);
+  for (let j = 0; j < 3; j++) for (let r = 0; r < 3; r++) _S[j * 3 + r] = _B[r] * _A[j * 3] + _B[3 + r] * _A[j * 3 + 1] + _B[6 + r] * _A[j * 3 + 2];
+  hang(f, b, c, _A); hang(f, b + 12, c, _S); rz(f, b + 12, g * ARM_OUT);
+  // the turn about the arm: from the sleeve as it came along to the arm as it is
+  let x = 0, z = 0; for (let r = 0; r < 3; r++) { x += f[b + 12 + r] * f[e + 6 + r]; z += f[b + 18 + r] * f[e + 6 + r]; }
+  const a = Math.atan2(x, z), q = Math.abs(a); ry(f, b + 12, Math.sign(a) * (q < 2 ? q * 0.5 : (Math.PI - q) / (Math.PI - 2)));
+}
+
 /**
  * All 31 bones from the angles P. The frame at 0 is the pelvis as crowd-life.js has it; every other one hangs on it with the same
  * lengths and turns. Between two parts lies a joint that turns half as far, so that a bent knee stays a knee.
@@ -88,9 +114,8 @@ export function bones(f, P, left, right, ground, up, face, legs = null, base = n
   for (let side = 0; side < 2; side++) {
     const g = side ? -1 : 1, b = at(B_ARM + side * SIDE), raise = P[side ? RR : LR], out = P[side ? RA : LA], elbow = P[side ? RE : LE], twist = P[side ? RT : LT], h = side ? right : left;
     copy(f, b, at(2)); move(f, b, g * SH_X, SH_Y, 0); copy(f, b + 12, b);
-    rx(f, b, -raise * 0.5); rz(f, b, g * (out - ARM_OUT) * 0.5);
-    rx(f, b + 12, -raise); rz(f, b + 12, g * out); copy(f, b + 36, b + 12); // the forearm follows from here
-    ry(f, b + 12, -g * twist * 0.5); ry(f, b + 36, -g * twist);
+    copy(f, b + 36, b); rx(f, b + 36, -raise); rz(f, b + 36, g * out); ry(f, b + 36, -g * twist); // the forearm follows from here
+    shoulder(f, b, at(2), b + 36, g);
     move(f, b + 36, 0, -UARM, 0); copy(f, b + 24, b + 36); rx(f, b + 24, -elbow * 0.5); rx(f, b + 36, -elbow);
     const w = b + 48;
     copy(f, w, b + 36); ry(f, b + 36, -g * h[0] * 0.45);

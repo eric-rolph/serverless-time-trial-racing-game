@@ -19,6 +19,7 @@
  */
 import { chance, strike, injuriesShown, STATE, REGION } from "./injury.js";
 import { CrewSpace, armTo, BODY, CH } from "./crew-space.js";
+import { DrawnSolids } from "./drawn-solids.js";
 
 const { SB, SR, SY, HP, HY, LR, LA, LE, RR, RA, RE, HL, KL, HR, KR, BOB, RP, HA, LT, RT } = CH;
 const { SHAKEN, WALKING, SITTING, WEAK, STILL, DEAD } = STATE;
@@ -97,7 +98,7 @@ const GRID = 8;
 /** Everything of the circuit nobody walks or falls through, with its height. */
 export class Solids {
   constructor(layout, track, ground) {
-    this.cells = new Map(); this.B = [];
+    this.cells = new Map(); this.B = []; this.drawn = null;
     const add = (p, yaw, h) => {
       const g = ground(p[0], p[2]), base = Number.isFinite(g) ? g : p[1] - h[1];
       if (p[1] - h[1] > base + 2.1) return; // walked under
@@ -115,7 +116,7 @@ export class Solids {
   hit(x, z, m = 0) {
     const L = this._cell(x, z);
     if (L) for (let k = 0; k < L.length; k++) { const b = L[k], dx = x - b.x, dz = z - b.z; if (Math.abs(dx * b.c - dz * b.s) <= b.hx + m && Math.abs(dx * b.s + dz * b.c) <= b.hz + m) return 1; }
-    return 0;
+    return this.drawn ? this.drawn.hit(x, z, m) : 0;
   }
   /** Does something stand between two points that reaches up to the height y there? */
   between(x0, z0, x1, z1, y) {
@@ -421,6 +422,7 @@ export class Casualties {
     this._layOut(h);
     if (!this.n) { this.first = this.time; this.teamAt = this.time + 15 + 9 * h.u; this.teams = 0; }
     this.n++;
+    if (this.crowd._amb) (this.solids.drawn ??= new DrawnSolids(this.crowd._amb)).near(h.px, h.pz);
     this.space.field(this.n > 1 && !this.space.mapped(h.px, h.pz) ? 1 : 0, h.px, h.pz);
     const s = this.scene;
     s.active = true; s.count++; if (h.state >= s.worst) { s.worst = h.state; s.x = h.px; s.y = h.y; s.z = h.pz; } s.r = 6; s.dead ||= h.state === DEAD;

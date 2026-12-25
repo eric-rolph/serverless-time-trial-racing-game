@@ -552,11 +552,11 @@ export function readPeople(buffer) {
 const CAP_FINE = 12, CAP_ALL = 520, LIFE_ROWS = 128, DAY_ROWS = 160, CAST_MAX = 48, SHADOW_R = 40, SHADE_MAX = 96, RIDING = 36;
 const ramp = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 const FINE_MAX = 8, FINE_R = 8, PLAIN_MAX = 20, PLAIN_R = 13, LIFE_R = 46;   // people, and metres through the reference lens
-/** Rescue crews and drivers have bodies of their own: marshal, fire, medic, recovery, driver. */
-const NOT_OURS = new Set([4, 9, 10, 11, 12]);
+/** Rescue crews have bodies of their own: marshal, fire, medic, recovery. So has a driver in a rescue; one who meets the fans is dressed here. */
+const NOT_OURS = new Set([4, 9, 10, 11]);
 /** Most visitors have a coat with them and put it on in the rain; who works in an apron or a uniform keeps that on. */
 export const coatOf = (seed) => (fract(seed * 17.9) < 0.72 ? F.PONCHO : 0);
-const KID = 1, MECH = 7, ENGINEER = 8, HOST = 16, GUEST = 17, APRONS = new Set([5, 13, 14, 15]);
+const KID = 1, MECH = 7, ENGINEER = 8, RACER = 12, HOST = 16, GUEST = 17, APRONS = new Set([5, 13, 14, 15]);
 
 export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, pool, REC }) {
   const root = new THREE.Group();
@@ -821,7 +821,7 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
   function dress(L, a) {
     const i = a.mi, o = i * INSTANCE, R = life.rec, c = (m) => L._body[m].instanceColor.array, t = (m) => L._trim[m].array, j = i * 6, seed = fract(a.seed * 7.31 + a.i * 0.137 + 0.01);
     const shirt = c(1), pants = c(0), skin = c(2), hair = c(3), fore = c(5), shin = c(7), band = t(1);
-    const kid = a.role === KID, mech = a.role === MECH || a.role === ENGINEER, slight = kid || (!mech && fract(seed * 13.7) < 0.46);
+    const kid = a.role === KID, mech = a.role === MECH || a.role === ENGINEER || a.role === RACER, slight = kid || (!mech && fract(seed * 13.7) < 0.46);
     const bare = same(fore, j, skin, i * 3), p = (arr, k, f = 1) => pack(arr[k] * f, arr[k + 1] * f, arr[k + 2] * f);
     const apron = APRONS.has(a.role) && band[i * 4 + 3] > 0.5, banded = !same(band, i * 4, shirt, i * 3);
     let flags = F.OPEN_GROUND | (kid ? F.KID : 0) | (slight ? F.SLIGHT : 0) | (bare ? 0 : F.LONG_SLEEVE) | (same(shin, j, skin, i * 3) ? F.SHORTS : 0) | (t(2)[i * 4 + 3] > 0.5 ? F.GLASSES : 0) | (apron ? F.APRON : a.role < 3 || a.role === GUEST || a.role === HOST ? coatOf(seed) : 0);
@@ -859,7 +859,7 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
       const a = actors[q], i = a.mi;
       if (!a.active || i < 0 || i >= LIFE_ROWS) continue;
       const id = a.i * 4194304 + (a.gen || 0) * 32 + a.role, mine = life.key[i] === id, dx = a.x - eye.x, dy = a.y - eye.y, dz = a.z - eye.z, reach = LIFE_R * wide * (mine ? 1.08 : 1);
-      const want = !a.zeroed && a.shown && !a.ghost && !NOT_OURS.has(a.role) && !(a.helmProp >= 0) && dx * dx + dy * dy + dz * dz < reach * reach;
+      const want = !a.zeroed && a.shown && !a.ghost && !NOT_OURS.has(a.role) && !(a.role === RACER && a.cast) && !(a.helmProp >= 0) && dx * dx + dy * dy + dz * dz < reach * reach;
       const o1 = i * 16, posed = B[1][o1 + 15] !== 0 && (B[1][o1 + 5] !== 0 || B[1][o1 + 4] !== 0 || B[1][o1 + 6] !== 0);
       if (!want) {
         if (mine && !a.zeroed && !posed) give(L, i);

@@ -191,6 +191,7 @@ export const HELMET_AT = V(0, 1.622, 0.010);
 REST[B.helmet] = HELMET_AT;
 REST[B.hans] = REST[B.chest];
 REST[B.hairA] = REST[B.hairB] = REST[B.head];
+export const _test = { REST };
 for (const n of ["cloth", "wheel", "headrest", "gloveL", "gloveR"]) REST[B[n]] = V();
 const D_SPINE = sub(V(), REST[B.spine], REST[B.pelvis]),
   D_CHEST = sub(V(), REST[B.chest], REST[B.spine]),

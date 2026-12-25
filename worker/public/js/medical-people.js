@@ -10,6 +10,7 @@
  * when it is written out, so one choreography does for both. A foot stands where it was put until it is lifted again.
  */
 import { CH, BODY, armTo, shoulderAt } from "./crew-space.js";
+import { down, knees, sway } from "./crew-motion.js";
 
 const { SB, SR, SY, HP, HY, LR, LA, LE, RR, RA, RE, HL, KL, HR, KR, BOB, RP, HA, LT, RT } = CH;
 const N = 20, TAU = Math.PI * 2, LEGS = [HL, KL, HR, KR, HA], ARMS = [[LR, LA, LE, LT], [RR, RA, RE, RT]];
@@ -46,6 +47,10 @@ export const POSES = {
   CLAP: table({ SB: 0.03, HP: 0.05, LR: 0.72, LA: 0.02, LE: 1.25, LT: 0.42, RR: 0.72, RA: 0.02, RE: 1.25, RT: 0.42, HL: 0.05, KL: 0.08, HR: -0.02, KR: 0.03, HA: 0.05 }),
 };
 
+/** Which of the captured movements goes with a pose (crew-motion.js), and how much of it: somebody who lies or crawls holds still. */
+const LIFE = { LEAN: "lean", LEAN_FAR: "lean", CUT: "lean", BEND: "lift", SQUAT: "lift", PUSH: "push", KNEE: "kneel", KNEES: "kneel", HEELS: "kneel", LOW: null };
+/** The height of an arm as one goes round with it: from behind the back over the front to overhead, never the other way. */
+const before = (a) => { a = wrap(a); return a < -1.5 ? a + TAU : a; };
 const Q0 = [0, 0, 0], _s = new Float64Array(3), LONG = 0.545, MOST = [[-0.25, 1.35], [-0.6, 0.6], [0, 0.85]];
 
 /** One hand: where it goes, and from which angles of the arm it set out. */
@@ -66,7 +71,7 @@ export class Person {
     this.x = this.z = this.y = this.yaw = 0; this.sx = this.sz = 0; this.up = 0; this.t = 0; this.offX = this.offZ = 0; // off: how far others have pushed him from his place
     this.wayN = this.wayI = 0; this.v = 0; this.vmax = 1.3; this.want = 0; this.turned = true; this.back = false; this.onEnd = null;
     this.gait = 0; this.legs = 0; this.turn = 0;
-    this.poseT = this.poseD = 1; this.free = true; this.still = 0;
+    this.anew = true; this.dt = 0; this.hung = [0, 0]; this.poseT = this.poseD = 1; this.free = true; this.still = 0; this.kneel = 0; this.life = "wait";
     this.lookFn = null; this.ly = this.lp = 0; this.lookW = 0;
     this.help = [0, 0, 0]; this.aid = [0, 0, 0]; // bend, turn and crouch that bring the hands to where they are wanted
     this.wayNew = false; this.jam = 0; this.left = 1e9; this.turnI = 0; this.close = true; this.foot = NaN;
@@ -80,7 +85,7 @@ export class Person {
     const T = typeof name === "string" ? POSES[name] : name;
     if (d <= 0) { this.a0.set(T); this.a1.set(T); } else { this.a0.set(this.P); this.a1.set(T); const u = this.help, A = this.a0; A[SB] -= u[0]; A[SY] -= u[1]; A[HL] -= u[2]; A[HR] -= u[2]; A[KL] -= u[2] * 2; A[KR] -= u[2] * 2; }
     if (more) for (const k in more) { this.a1[CH[k]] = more[k]; if (d <= 0) this.a0[CH[k]] = more[k]; }
-    this.poseT = 0; this.poseD = Math.max(d, 1e-3); this.name = name;
+    this.poseT = 0; this.poseD = Math.max(d, 1e-3); this.name = name; this.kneel = d > 0.25 ? knees(this.a0, this.a1) : 0; this.life = name in LIFE ? LIFE[name] : "wait";
     if (d <= 0) this.P.set(this.a1);
     this.free = name === "STAND" || name === "EASY";
     return this;
@@ -165,7 +170,7 @@ export class Person {
   }
 
   step(dt, room, snap = false) {
-    this.t += dt;
+    this.t += dt; this.dt = dt;
     if (this.wayNew) { this.wayNew = false; if (this.wayN) room.way?.(this); }
     const x0 = this.x, z0 = this.z;
     this._advance(dt);
@@ -174,9 +179,11 @@ export class Person {
     const mx = this.x - x0, mz = this.z - z0, along = mx * Math.sin(this.yaw) + mz * Math.cos(this.yaw), way = Math.hypot(mx, mz) * (along < 0 ? -1 : 1);
     this.y = room.ground(this.x, this.z) + this.up;
     // the pose, and what nobody can help: breathing, and the weight that goes from one leg to the other
-    const P = this.P, u = this.poseT < this.poseD ? ease((this.poseT += dt) / this.poseD) : 1, t = this.t, s = this.seed * 6.28;
+    const P = this.P, come = this.poseT < this.poseD ? Math.min(1, (this.poseT += dt) / this.poseD) : 1, u = ease(come), t = this.t, s = this.seed * 6.28;
     for (let k = 0; k < N; k++) P[k] = mix(this.a0[k], this.a1[k], u);
-    P[SB] += 0.010 * Math.sin(t * 1.55 + s); P[SR] += 0.012 * Math.sin(t * 0.53 + s * 2); P[HP] += 0.02 * Math.sin(t * 0.41 + s); P[HY] += 0.04 * Math.sin(t * 0.33 + s * 3);
+    if (come < 1 && this.kneel) { if (this.kneel > 0) down(P, this.a0, this.a1, come); else down(P, this.a1, this.a0, 1 - come); } // down on his knees and up again as people do it: the back first
+    P[SB] += 0.010 * Math.sin(t * 1.55 + s); // breath
+    if (this.life) sway(P, this.life, t, this.seed % 1, (this.hands[0].on || this.hands[1].on ? 0.4 : this.life === "wait" ? 0.8 : 0.6) * (1 - this.legs), this.free ? 0.6 : 0); // with a hand on somebody he stays with him
     if (!snap) this._planted(ease(this.legs)); else this.foot = NaN;
     this._step(dt, way);
     // eyes
@@ -197,8 +204,8 @@ export class Person {
       if (h.fresh && h.on) { h.fresh = false; if (room.inside && !snap) this._elbow(Q, i, room); }
       h.miss = h.on ? armTo(Q, i ? -1 : 1, this.x, this.y, this.z, this.yaw, this.scale, h.at[0], h.at[1], h.at[2], h.twist) : 0;
       if (h.t < 1) h.t = Math.min(1, h.t + dt / h.d);
-      const k = ease(h.t), fold = h.t < 1 ? Math.sin(Math.PI * k) * clamp(Math.abs(wrap(Q[A[0]] - h.from[0])) - 0.35, 0, 0.8) * clamp(1.6 - h.from[2] - Math.max(0, Q[A[2]]) * 0.5, 0, 1) : 0; // up along the body and then out, not in one stiff arc
-      for (let c = 0; c < 4; c++) { const e = A[c]; P[e] = h.t < 1 ? h.from[c] + (c === 0 ? wrap(Q[e] - h.from[c]) : Q[e] - h.from[c]) * k + (c === 2 ? fold : c === 0 ? -0.45 * fold : 0) : Q[e]; h.now[c] = P[e]; }
+      const k = ease(h.t), fold = h.t < 1 ? Math.sin(Math.PI * k) * clamp(Math.abs(before(Q[A[0]]) - before(h.from[0])) - 0.35, 0, 0.8) * clamp(1.6 - h.from[2] - Math.max(0, Q[A[2]]) * 0.5, 0, 1) : 0; // up along the body and then out, not in one stiff arc
+      for (let c = 0; c < 4; c++) { const e = A[c]; const f = c ? h.from[c] : before(h.from[c]), q = c ? Q[e] : before(Q[e]); P[e] = h.t < 1 ? f + (q - f) * k + (c === 2 ? fold : c === 0 ? -0.45 * fold : 0) : q; if (c === 0) P[e] = Math.max(P[e], -1.05); else if (c === 2) P[e] = Math.min(P[e], 2.55); if (!snap) { const most = (c === 2 ? 13 : 10) * dt, d = c === 1 || c === 2 ? P[e] - h.now[c] : wrap(P[e] - h.now[c]); if (Math.abs(d) > most) P[e] = h.now[c] + Math.sign(d) * most; } h.now[c] = P[e]; } // an elbow that has to change sides swings over
     }
     room.out(this);
   }
@@ -267,6 +274,8 @@ export class Person {
     const w = this.wayN, v = this.v; this.wayN = 0; this.poseT = this.poseD; this.sx = this.sz = 0;
     for (const h of this.hands) h.t = 1;
     for (const h of this.hands) h.fresh = false;
+    if (this.actor?.tread) this.actor.tread.cut = true;
+    this.anew = true;
     this.step(1e-4, room, true); this.step(1e-4, room, true);
     if (room.inside && (!this.up || this.onCar)) for (let i = 0; i < 2; i++) if (this.hands[i].on) { this.ik.set(this.P); this._elbow(this.ik, i, room); }
     this.wayN = w; this.v = v; this.legs = v > 0.05 ? 1 : 0;
@@ -277,6 +286,11 @@ export class Person {
   /** For the actor of crowd-life.js: the angles, mirrored if the scene is. */
   write(O, mirrored) {
     const P = this.P;
+    for (let i = 0; i < 2; i++) { // at the end of a straight arm a hand turns over, it does not flip
+      const e = ARMS[i][3], d = wrap(P[e] - this.hung[i]), most = 10 * this.dt; if (!this.anew && P[ARMS[i][2]] < 0.35 && Math.abs(d) > most) P[e] = this.hung[i] + Math.sign(d) * most;
+      this.hung[i] = P[e];
+    }
+    this.anew = false;
     O.set(P);
     if (!mirrored) return;
     O[SR] = -P[SR]; O[SY] = -P[SY]; O[HY] = -P[HY];
