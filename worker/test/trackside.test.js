@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import * as THREE from "../public/vendor/three.module.js";
 import { CARS, CAR_SHEET, carShell, onSheet } from "../public/js/trackside-cars.js";
-import { EDGE_FACES, EDGE_ROWS, edgeGeometry, marksGeometry, rimRule, tramGeometry } from "../public/js/trackside-edge.js";
+import { EDGE_FACES, EDGE_ROWS, edgeGeometry, marksGeometry, PAINT_ROWS, paintedKerbs, rimRule, tramGeometry } from "../public/js/trackside-edge.js";
 import { gravelMaterial, pebbleTile, stoneTile } from "../public/js/trackside-road.js";
 import { circuitSigns, clockHour, fenceCloth, openView, panelPost, signHardware } from "../public/js/trackside-signs.js";
 import { buildVenues, designOf } from "../public/js/trackside-stands.js";
@@ -144,6 +144,42 @@ describe("road edge", () => {
     expect(rim(0, 1)).toBe(true);
     expect(rim(201, -1)).toBe(true);
     expect(rim(120, 1)).toBe(false);
+  });
+});
+
+describe("painted kerbs of the faster corners", () => {
+  const n = 400, distance = Float64Array.from({ length: n + 1 }, (_, i) => i * 2.5);
+  // One right-hander, radius 80 m, 100 m long
+  const kappa = Float32Array.from({ length: n }, (_, i) => (i >= 150 && i < 190 ? 0.0125 * Math.sin((Math.PI * (i - 149)) / 41) : 0));
+  const turn = { start: 150, end: 190, peak: 0.0125, peakIdx: 170, direction: 1 }, at = (o = {}) => paintedKerbs({ n, distance, kappa, turns: [turn], raised: () => false, ...o });
+  const has = (runs, s, sign) => runs.some((r) => r.sign === sign && (s - r.start + n) % n < r.len);
+
+  it("lie inside at the apex and outside at the turn-in and the exit", () => {
+    const runs = at();
+    expect(has(runs, 170, -1)).toBe(true); // a right-hander: inside is right, -1
+    expect(has(runs, 170, 1)).toBe(false);
+    expect(has(runs, 195, 1)).toBe(true);
+    expect(has(runs, 146, 1)).toBe(true);
+    expect(has(runs, 60, 1) || has(runs, 60, -1)).toBe(false);
+  });
+
+  it("mirror for a left-hander, and work over the finish line", () => {
+    expect(has(at({ turns: [{ ...turn, direction: -1 }] }), 170, 1)).toBe(true);
+    const k = Float32Array.from({ length: n }, (_, i) => kappa[(i + 175) % n]), runs = at({ kappa: k, turns: [{ ...turn, start: 375, end: 400, peakIdx: 395 }] });
+    expect(has(runs, 395, -1)).toBe(true);
+    expect(has(runs, 2, -1)).toBe(true);
+    expect(runs.every((r) => r.start >= 0 && r.start < n && r.len < n / 2)).toBe(true);
+  });
+
+  it("leave the raised kerbs and the pit entry alone", () => {
+    const runs = at({ raised: (s) => s >= 165 && s < 176, clear: (s) => s > 188 });
+    for (let s = 161; s < 180; s++) expect(has(runs, s, -1) || has(runs, s, 1)).toBe(false);
+    for (let s = 189; s < 230; s++) expect(has(runs, s, 1)).toBe(false);
+  });
+
+  it("stay flat and inside the strip with full grip", () => {
+    expect(Math.max(...PAINT_ROWS.map((r) => r[1]))).toBeLessThan(0.04);
+    expect(Math.max(...PAINT_ROWS.map((r) => r[0]))).toBeLessThan(1.35);
   });
 });
 

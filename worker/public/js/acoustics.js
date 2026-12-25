@@ -94,7 +94,7 @@ const spots = new WeakMap();
 /**
  * What the four wheels stand on, in the order of state.wheels: 0 road, 1 grass, 2 gravel, with a soft edge of 0.3 m.
  * `gravelMask` holds two values per station (left, right), 1 for gravel; without it everything beside the road is grass.
- * `kerbs` gets how far each of the four wheels stands on a kerb (0-1).
+ * `kerbs` gets how far each of the four wheels stands on a kerb (0-1; the flat painted ones of track.painted, left and right per station, count 0.45).
  */
 export function wheelSurfaces(track, state, gravelMask = null, out = new Float32Array(4), kerbs = null) {
   const S = track.center.length;
@@ -109,11 +109,12 @@ export function wheelSurfaces(track, state, gravelMask = null, out = new Float32
   const len = Math.hypot(sx, sz) || 1; sx /= len; sz /= len;
   const next = track.tangent[(best + 1) % S], prev = track.tangent[(best - 1 + S) % S], cn = track.center[(best + 1) % S], cp = track.center[(best - 1 + S) % S];
   const curve = Math.hypot(next[0] - prev[0], next[2] - prev[2]) / Math.max(0.5, Math.hypot(cn[0] - cp[0], cn[2] - cp[2]));
-  const half = track.width[best] / 2, kerbed = curve > KERB_CURVE, edge = half + (kerbed ? KERB_M : 0);
+  const half = track.width[best] / 2, kerbed = curve > KERB_CURVE;
   for (let i = 0; i < 4; i++) {
     const w = state.wheels[i]?.pos, lat = ((w ? w[0] : px) - c[0]) * sx + ((w ? w[2] : pz) - c[2]) * sz;
+    const flat = !kerbed && track.painted?.[best * 2 + (lat > 0 ? 0 : 1)] === 1, edge = half + (kerbed || flat ? KERB_M : 0);
     const off = clamp((Math.abs(lat) - edge) / 0.3), airborne = state.wheels[i]?.load === 0 || state.wheels[i]?.contact === false;
-    if (kerbs) kerbs[i] = kerbed && !airborne ? clamp((Math.abs(lat) - half + 0.15) / 0.3) * (1 - off) : 0; // a tyre is 0.3 m wide
+    if (kerbs) kerbs[i] = (kerbed || flat) && !airborne ? (flat ? 0.45 : 1) * clamp((Math.abs(lat) - half + 0.15) / 0.3) * (1 - off) : 0; // a tyre is 0.3 m wide
     out[i] = airborne ? 0 : off * (gravelMask?.[best * 2 + (lat > 0 ? 0 : 1)] ? 2 : 1);
   }
   return out;

@@ -12,7 +12,7 @@
 //     staggered starting grid boxes, and multi-tone mowed alpine turf + grass normal map;
 //   • Crisp broadcast-style Minimap with racing stroke, checkered start bar, heading chevron & ghost.
 import * as THREE from "../vendor/three.module.js";
-import { edgeGeometry, edgeMaterial, EDGE_FACES, gridBoxTexture, marksGeometry, rimRule, tramGeometry, TRAM_FACES } from "./trackside-edge.js";
+import { edgeGeometry, edgeMaterial, EDGE_FACES, gridBoxTexture, marksGeometry, PAINT_ROWS, paintedKerbs, rimRule, tramGeometry, TRAM_FACES } from "./trackside-edge.js";
 import { STONE_GLSL, stoneTexture } from "./trackside-road.js";
 import { tracksideTexture } from "./trackside-tex.js";
 import { applyWorldAtmosphere, WORLD_ATMO } from "./lighting.js";
@@ -413,6 +413,8 @@ export function buildReferenceLine(track, graph, finish = 1) {
 
 export const KERB_KAPPA = 0.022;
 export const KERB_SMOOTH = 15;
+/** m on both sides of the line without painted kerbs: the pit lane leaves and joins the road there. */
+const PAINT_CLEAR = 90;
 
 /** Smoothed signed curvature per centerline sample (sign = turn direction). */
 export function smoothedCurvature(track, smooth = KERB_SMOOTH) {
@@ -2786,6 +2788,16 @@ varying vec3 vMarkWorld;`,
     return { x, z, roadY, terrY: exactY !== null ? exactY : linTerrY };
   };
 
+  // Flat painted kerbs where a corner is too fast for the raised ones of the physics; none by the pit entry and exit
+  const painted = paintedKerbs({
+    n, distance, kappa, turns: guide.turns, raised: (s) => Math.abs(kappa[s]) > KERB_KAPPA,
+    clear: (s) => distance[s] < PAINT_CLEAR || distance[n] - distance[s] < PAINT_CLEAR,
+  });
+
+  // Two values per station (left, right), for the sound of the wheels
+  track.painted = new Uint8Array(n * 2);
+  for (const r of painted) for (let j = 0; j < r.len; j++) track.painted[((r.start + j) % n) * 2 + (r.sign > 0 ? 0 : 1)] = 1;
+
   // Line, paved margin, edging and gravel in one ribbon a side; marks, repairs and drains in one mesh
   const edgeMat = edgeMaterial(biome, applyWetRoadMarkingShader, track.ext?.character === "street");
   let marksMat = null, tramMat = null;
@@ -2797,7 +2809,7 @@ varying vec3 vMarkWorld;`,
       const l = Math.hypot(x, y, z) || 1, h = roadH(Math.max(-1, Math.min(1, lat / half(s)))) + lift;
       return [c[0] + (x * lat) / l + u[0] * h, c[1] + (y * lat) / l + u[1] * h, c[2] + (z * lat) / l + u[2] * h];
     };
-    const town = track.ext?.character === "street", rim = rimRule({ n, distance, city: town, kerbAt: (s) => Math.abs(kappa[s]) > KERB_KAPPA });
+    const town = track.ext?.character === "street", rim = rimRule({ n, distance, city: town, kerbAt: (s, side) => Math.abs(kappa[s]) > KERB_KAPPA || track.painted[s * 2 + (side > 0 ? 0 : 1)] === 1 });
     const ribbon = new THREE.Mesh(edgeGeometry({ n, distance, half, at: sampleShoulder, on, rim }), edgeMat);
     ribbon.name = "Road edge";
     ribbon.renderOrder = 3;
@@ -3160,6 +3172,30 @@ varying vec3 vMarkWorld;`,
             if (sign > 0) astroIdx.push(a0, b0, a1, b0, b1, a1);
             else astroIdx.push(a0, a1, b0, b0, a1, b1);
           }
+        }
+      }
+    }
+
+    // The painted ones go into the same mesh: no draw call more
+    const PAINT_SUB = 2, PR = PAINT_ROWS.length;
+    for (const { start, len, sign } of painted) {
+      const count = (len - 1) * PAINT_SUB + 1, base = kerbPos.length / 3;
+      let along = 0, before = 0;
+      for (let k = 0; k < count; k++) {
+        const kf = k / PAINT_SUB, whole = Math.floor(kf), frac = kf - whole, s = (start + whole) % n, s0 = microSync.sCum[s];
+        const here = s0 + frac * (microSync.sCum[s + 1] - s0);
+        if (k === 0) along = here; else along += here - before < -kerbTotalLen / 2 ? here - before + kerbTotalLen : here - before;
+        before = here;
+        const wide = 0.12 + 0.88 * smooth01(Math.min(kf, len - 1 - kf) / 3), u = kerbCyclesLoop * (along / kerbTotalLen) / 24;
+        for (const [d, h, v] of PAINT_ROWS) {
+          const p = sampleShoulderFrac(s, frac, sign, d <= 0.07 ? d : d * wide, d < 0 ? 0.35 : 0.85), ground = d < 0 ? p.roadY : Math.max(p.terrY, p.roadY * (1 - 0.5 * d) + p.terrY * 0.5 * d);
+          kerbPos.push(p.x, ground + h, p.z);
+          kerbUv.push(u, v);
+        }
+        if (k === 0) continue;
+        for (let p = 0; p < PR - 1; p++) {
+          const b0 = base + k * PR + p, a0 = b0 - PR, a1 = a0 + 1, b1 = b0 + 1;
+          if (sign > 0) kerbIdx.push(a0, b0, a1, b0, b1, a1); else kerbIdx.push(a0, a1, b0, b0, a1, b1);
         }
       }
     }

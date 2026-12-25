@@ -127,6 +127,16 @@ describe("acoustics", () => {
     const under = [...wheelSurfaces(bend, { pos: [34.6, 0, 0], wheels: [35.5, 33.7, 35.5, 32].map((x) => ({ pos: [x, 0, 0] })) }, null, new Float32Array(4), kerbs)];
     expect([...kerbs]).toEqual([0, 1, 0, 0]);
     expect(under).toEqual([0, 0, 0, 1]);
+    // A flat painted kerb on the left of a fast bend: a lighter rumble there, gravel on the other side
+    track.painted = new Uint8Array(S * 2);
+    for (let i = 0; i < S; i++) track.painted[i * 2] = 1;
+    const on = (x) => [[...wheelSurfaces(track, car(x), mask, new Float32Array(4), kerbs.fill(0))], [...kerbs]];
+    const left = on(5.6), right = on(-5.9);
+    expect(left[0]).toEqual([0, 0, 0, 0]);
+    expect(left[1][0]).toBeCloseTo(0.45, 5);
+    expect(left[1][1]).toBe(0);
+    expect(right[0][1]).toBeGreaterThan(1.5);
+    expect(right[1]).toEqual([0, 0, 0, 0]);
   });
 });
 

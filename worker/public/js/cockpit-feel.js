@@ -2,6 +2,7 @@
 // 4-corner suspension shock impulses, sequential shift torque kick, and visual
 // steering-column micro-feedback. Read-only on simulation state; zero per-frame
 // allocations; zero effect on physics or replay determinism.
+import { heldRim, headLean, headLook, wheelForBend } from "./onboard-motion.js";
 import * as THREE from "../vendor/three.module.js";
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -55,6 +56,8 @@ export class CockpitFeel {
       pitchOffset: 0,
       rollOffset: 0,
       lookYaw: 0,
+      eyeYaw: 0, // cockpit and helmet: measured on a real driver (onboard-motion.js)
+      eyeRoll: 0,
       rackKick: 0,
       gradeRoll: 0,
       shiftFovKick: 0,
@@ -89,6 +92,7 @@ export class CockpitFeel {
     this.lonPos = 0;
     this.lonVel = 0;
     this.lookYaw = 0;
+    this.eyeYaw = this.eyeLean = 0;
     this.rackKick = 0;
     this.rackKickVel = 0;
     this.gravelPhase = 0;
@@ -109,6 +113,7 @@ export class CockpitFeel {
     this.out.pitchOffset = 0;
     this.out.rollOffset = 0;
     this.out.lookYaw = 0;
+    this.out.eyeYaw = this.out.eyeRoll = 0;
     this.out.rackKick = 0;
     this.out.gradeRoll = 0;
     this.out.shiftFovKick = 0;
@@ -676,6 +681,12 @@ export class CockpitFeel {
     const apexRate = turningIn ? 10.5 : 7.2;
     this.lookYaw += (apexTarget - this.lookYaw) * (1 - Math.exp(-apexRate * dt));
 
+    // The driver's own eyes: into the corner ahead of the hands, the head tilted inwards with them. In a slide both stay with the corner.
+    const held = heldRim(st), lean = held * (1 - counterBlend) + clamp(sLat, -2, 2) * 22 * counterBlend;
+    const eyeTo = headLook(0.45 * held + 0.55 * wheelForBend(rawApexCurv)) * (1 - counterBlend) * moving * gGain + apexTarget * counterBlend;
+    this.eyeYaw += (eyeTo - this.eyeYaw) * (1 - Math.exp(-7 * dt));
+    this.eyeLean += (headLean(lean) * moving * gGain - this.eyeLean) * (1 - Math.exp(-9 * dt));
+
     // Clamp outputs tightly inside helmet visor clearance box
     this.out.headX = clamp(this.latPos, -0.028, 0.028);
     this.out.headY = clamp(this.heave, -0.014, 0.014);
@@ -686,6 +697,8 @@ export class CockpitFeel {
     this.out.pitchOffset = clamp(horizonPitch + this.pitchShock + gPitchNod, -0.18, 0.18);
     this.out.rollOffset = clamp(-this.rollShock + gRollLean, -0.12, 0.12);
     this.out.lookYaw = this.lookYaw;
+    this.out.eyeYaw = this.eyeYaw;
+    this.out.eyeRoll = clamp(this.eyeLean - this.rollShock, -0.16, 0.16);
     this.out.rackKick = clamp(this.rackKick, -0.038, 0.038);
     this.out.gradeRoll = this.gradeRoll;
     this.out.shiftFovKick = this.shiftFovKick;
